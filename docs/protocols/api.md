@@ -277,6 +277,30 @@
 | GET | `/api/rustup/export-tasks/{jobId}/download` | `downloadTask` |
 | GET | `/api/rustup/export-tasks/{jobId}/artifacts/{fileName}/download` | `downloadArtifact` |
 
+### 导出任务实现约定
+
+实现位置：`crates/rsp-rustup/src/export_task.rs`（服务与请求规整）、`crates/rsp-api/src/routes/rustup_export_task.rs`（路由）。任务类型复用 `JobType::Export = 4`。
+
+请求体 `CreateRustupExportTaskRequest`：
+
+| 字段 | 类型 | 默认 | 说明 |
+| --- | --- | --- | --- |
+| `mode` | int | `1` | `1` = 全部版本、`2` = 指定版本、`3` = channel 指针版本；其他值返回 `RUSTUP_EXPORT_MODE_INVALID` |
+| `versions` | string[] | `[]` | 版本号，`trim` + 小写后必须匹配 `[a-z0-9._+-]+`，去重保序 |
+| `versionSelections` | object[] | `[]` | 版本链选择 `{version, scope, hostTriples, targetTriples, components}` |
+| `downloadedOnly` | bool | `true` | 仅导出已下载文件 |
+| `includeReleaseCatalog` | bool | `true` | 包含发布版本目录 |
+| `includeChannelPointers` | bool | `true` | 包含 channel 指针 |
+| `maxVolumeSizeBytes` | int | 空 | 非空时走多卷导出，必须 `>= 67108864`（64 MiB），否则 `RUSTUP_EXPORT_VOLUME_SIZE_TOO_SMALL` |
+
+- `mode = 2` 且 `versions` 为空、`versionSelections` 也无选择时返回 `RUSTUP_EXPORT_VERSIONS_EMPTY`；`maxVolumeSizeBytes <= 0` 返回 `RUSTUP_EXPORT_VOLUME_SIZE_INVALID`。
+- 任务标题：`mode = 1` 为「rustup 导出 全部版本」，`mode = 2` 为「rustup 导出 {版本逗号列表}」（`versionSelections` 优先），其余为「rustup 导出 channel 指针版本」。
+- 创建后立即返回 `JobView`（`type = 4`），导出在后台执行：起始进度 5，按已完成字节数线性推进到最多 95，进度变化 `>= 2` 才写库。
+- `resultJson` 为 `RustupExportTaskResult`：`relativePath`、`fileName`、`sizeBytes`、`sha256`、`snapshotCount`、`versions`、`downloadedOnly`、`mode`、`includeReleaseCatalog`、`includeChannelPointers`、`maxVolumeSizeBytes`、`artifacts[]`。单卷时 `artifacts[0].kind = 1`（`ARCHIVE`）；多卷时为 `kind = 2`（`MANIFEST`）加每个分卷的 `kind = 3`（`VOLUME`）。
+- `GET /{jobId}/download` 只对 `status = 3`（成功）开放，返回主产物二进制流（单卷为 `.tar`，多卷为清单 `.json`）。
+- `GET /{jobId}/artifacts/{fileName}/download` 先校验文件名（空、超过 255 字符、含 `/`、`\`、`..` 均返回 `RUSTUP_EXPORT_FILE_NAME_INVALID`），再在 `artifacts` 中精确匹配，未命中返回 `RUSTUP_EXPORT_ARTIFACT_NOT_FOUND`；响应带 `ETag: "{sha256}"`。
+- 错误码：`RUSTUP_EXPORT_TASK_NOT_FOUND`（404）、`RUSTUP_EXPORT_TASK_TYPE_INVALID`（400）、`RUSTUP_EXPORT_TASK_NOT_READY`（400）、`RUSTUP_EXPORT_RESULT_INVALID`（500）、`RUSTUP_EXPORT_FILE_NOT_FOUND`（404）、`RUSTUP_EXPORT_FILE_NAME_INVALID`（400）、`RUSTUP_EXPORT_ARTIFACT_NOT_FOUND`（404）。
+
 ## RustupProxyController
 
 基址：`/api/rustup`
@@ -325,6 +349,33 @@
 | GET | `/api/rustup-repositories/{repositoryCode}/exports/{fileName}` | `downloadRepositoryFile` |
 | POST | `/api/rustup-repositories/{repositoryCode}/import` | `importRepository` |
 | POST | `/api/rustup-repositories/{repositoryCode}/import-multivolume` | `importRepositoryMultiVolume` |
+
+### 仓库离线包实现约定
+
+实现位置：`crates/rsp-rustup/src/bundle/`（`planner.rs` 选材、`exporter.rs` 写包、`importer.rs` 导入、`upload.rs` 多卷上传会话）、`crates/rsp-rustup/src/export_task.rs`（异步导出任务）、`crates/rsp-api/src/routes/rustup_repository.rs`（路由）。
+
+**仓库编码**：`{repositoryCode}` 经 `trim` + 小写后必须等于 `rustup`，否则返回 `RUSTUP_REPOSITORY_CODE_INVALID`（400，「rustup 仓库当前只支持 rustup」）。
+
+**v2 包格式**（`format = "rust-rsp-rustup-repository-v2"`，`version = 2`）：单层 tar，第一条必须是 `manifest.json`，随后是 7 个 zstd 压缩的 JSONL 元数据（`metadata/snapshots.jsonl.zst`、`metadata/package-files.jsonl.zst`、`metadata/matrix.jsonl.zst`、`metadata/release-catalog.jsonl.zst`、`metadata/channel-pointers.jsonl.zst`、`metadata/dist-cache-files.jsonl.zst`、`metadata/update-cache-files.jsonl.zst`），最后是原始 blob（`blobs/dist/`、`blobs/manifests/`、`blobs/dist-cache/`、`blobs/update-cache/` 前缀）。`manifest.json` 记录 `counts`（各类条目数与 `blobFiles`、`metadataOnlyFiles`、`blobBytes`）、`metadata` 路径映射与 `requiredFeatures`（白名单 `single-layer-tar`、`zstd-jsonl`、`raw-blobs`）。
+
+**多卷布局**：每个分卷都是自包含 tar（各自携带 `manifest.json` 与 7 个元数据），额外生成 `{prefix}-manifest.json`（`format = "rust-rsp-rustup-repository-v2-multivolume"`，`version = 1`，含 `totalVolumes`、`maxVolumeSizeBytes`、`volumes[{volumeIndex,fileName,sizeBytes,sha256}]`）。默认单卷上限 `4294967296` 字节（4 GiB），最小 `67108864` 字节。
+
+**导出**：`GET /export?downloadedOnly=true` 与 `POST /export` 返回单卷 tar 二进制；`GET|POST /export-multivolume` 返回 `RustupRepositoryMultiVolumeExportResponse`（`manifestRelativePath`、`manifestFileName`、`volumeRelativePaths`、`volumeFileNames`、`totalVolumes`、`totalSizeBytes`、`snapshotCount`、`versions`、`downloadedOnly`、`maxVolumeSizeBytes`）。`downloadedOnly` 默认 `true`，为 `true` 时缺失磁盘文件的条目会被跳过，且若无任何可用 blob 则返回 `RUSTUP_EXPORT_BLOBS_EMPTY`。产物写入 `exports/`，文件名前缀 `rust-rsp-rustup-repository-v2-{%Y%m%d%H%M%S}-{uuid}`。
+
+**导入** `POST /import`（multipart：`file` 必填、`selection` 可选 JSON）：流式解析 tar，校验顺序为「首条 manifest」→ 条目路径安全 → 重复条目 → 元数据条目 → blob 声明与摘要。落库在单个事务内完成：快照 upsert（`versionKey` 取 `requestedVersion` 的 dated 形式优先，否则取解析后版本）、包文件 upsert（内容冲突只计 `duplicateFiles` 并告警）、矩阵 upsert、发布目录 upsert、channel 指针 upsert、制品登记（`kind = 2`、`source = 4`）与快照计数刷新。响应为 `RustupSnapshotImportResponse[]`：`{snapshotId, version, importedFiles, skippedFiles, reusedFiles, metadataOnlyFiles, updatedMetadata, duplicateFiles}`。
+
+**多卷导入** `POST /import-multivolume`（multipart：`manifest`、多个 `volumes`、可选 `selection`）：先按清单顺序校验每个分卷的大小与 SHA-256，再逐卷以 `strictBlobCompleteness = false` 解析，跨卷校验 `manifest`、元数据条目集合与 blob 声明集合完全一致、无重复 blob、无缺失 blob、`blobBytes` 与实测一致。
+
+**多卷上传会话**（会话目录 `tmp/rustup-multivolume-upload/{uploadId}`，`uploadId` 为清单与筛选条件字节的 SHA-256 小写十六进制）：
+
+1. `POST .../import-multivolume-sessions` 提交 `{manifest, selection}`，校验 `totalVolumes` 与 `volumes` 数量一致、索引连续、文件名安全、`sizeBytes > 0`、`sha256` 为 64 位十六进制；返回 `{uploadId, uploadedVolumes}`。
+2. `POST .../{uploadId}/volumes/{volumeIndex}` 逐卷上传（multipart 字段 `file`）：文件名必须与清单一致，写入后比对大小与 SHA-256，不符删除临时文件并返回 `RUSTUP_UPLOAD_VOLUME_CHECKSUM_MISMATCH`；`uploadedVolumes` 只比对文件大小，不重算摘要。
+3. `POST .../{uploadId}/complete` 校验分卷齐全后调用多卷导入，成功后删除会话目录；再次查询该会话返回 `RUSTUP_UPLOAD_NOT_FOUND`。
+4. `GET .../{uploadId}` 返回会话状态；会话 `manifest.json` 的修改时间超过 `chunk_upload.session_ttl_ms`（默认 24 小时）后由后台任务按 `chunk_upload.cleanup_delay_ms`（默认 15 分钟）周期清理。
+
+`GET /{repositoryCode}/exports/{fileName}` 下载已导出的包文件，文件名含 `/`、`\`、`..` 时返回 `RUSTUP_EXPORT_FILE_NAME_INVALID`。
+
+错误码（除上述）：`RUSTUP_REPOSITORY_V2_MANIFEST_MISSING`（400）、`RUSTUP_REPOSITORY_V2_MANIFEST_NOT_FOUND`（404）、`RUSTUP_REPOSITORY_V2_FORMAT_INVALID`（400）、`RUSTUP_REPOSITORY_V2_ENTRY_DUPLICATE`（400）、`RUSTUP_REPOSITORY_V2_ENTRY_UNEXPECTED`（400）、`RUSTUP_REPOSITORY_V2_ENTRY_PATH_INVALID`（400）、`RUSTUP_REPOSITORY_V2_METADATA_MISSING`（400）、`RUSTUP_REPOSITORY_V2_BLOB_MISSING`（400）、`RUSTUP_REPOSITORY_V2_BLOB_DUPLICATE`（400）、`RUSTUP_REPOSITORY_V2_BLOB_UNDECLARED`（400）、`RUSTUP_REPOSITORY_V2_BLOB_SIZE_MISMATCH`（400）、`RUSTUP_REPOSITORY_V2_BLOB_SHA256_MISMATCH`（400）、`RUSTUP_REPOSITORY_V2_COUNT_MISMATCH`（400）、`RUSTUP_REPOSITORY_V2_VOLUMES_EMPTY`（400）、`RUSTUP_REPOSITORY_V2_VOLUME_COUNT_MISMATCH`（400）、`RUSTUP_REPOSITORY_V2_VOLUME_NOT_FOUND`（404）、`RUSTUP_REPOSITORY_V2_VOLUME_SIZE_MISMATCH`（400）、`RUSTUP_REPOSITORY_V2_VOLUME_SHA256_MISMATCH`（400）、`RUSTUP_REPOSITORY_V2_VOLUME_METADATA_MISMATCH`（400）、`RUSTUP_UPLOAD_MANIFEST_INVALID`（400）、`RUSTUP_UPLOAD_ID_INVALID`（400）、`RUSTUP_UPLOAD_NOT_FOUND`（404）、`RUSTUP_UPLOAD_VOLUME_INVALID`（400）、`RUSTUP_UPLOAD_VOLUME_CHECKSUM_MISMATCH`（400）、`RUSTUP_UPLOAD_INCOMPLETE`（400）。
 
 ## RustupSnapshotController
 

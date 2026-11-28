@@ -68,10 +68,10 @@ Java 版每项能力在 Rust 版的状态，作为迁移进度唯一事实来源
 | 通道指针 | `/api/rustup/channels` | 已实现 |
 | 同步任务 | `/api/rustup/sync-tasks` | 已实现（创建/列表/详情/文件/暂停/继续/停止/取消/重跑失败/删除） |
 | 实时状态流 | `GET /api/rustup/sync-tasks/{taskId}/live` | 已实现（进度百分比、可用动作、文件计数与分页文件） |
-| 快照导出 | `/api/rustup-repositories/{code}/export*` | 未开始 |
-| 快照导入 | `/api/rustup-repositories/{code}/import*` | 未开始 |
-| 多卷导入 | `.../import-multivolume-sessions` | 未开始 |
-| 导出任务 | `/api/rustup/export-tasks` | 未开始 |
+| 快照导出 | `/api/rustup-repositories/{code}/export*` | 已实现（v2 单卷 tar 与多卷分卷 + 集合清单，`downloadedOnly` 默认 true） |
+| 快照导入 | `/api/rustup-repositories/{code}/import*` | 已实现（manifest-first 流式校验、blob 摘要与大小校验、快照/包文件/矩阵/目录/指针落库） |
+| 多卷导入 | `.../import-multivolume-sessions` | 已实现（会话创建、分卷上传校验、跨卷元数据指纹一致性、过期会话定时清理） |
+| 导出任务 | `/api/rustup/export-tasks` | 已实现（四端点，后台导出 + 产物下载 + 进度回报） |
 
 ## 运维能力
 

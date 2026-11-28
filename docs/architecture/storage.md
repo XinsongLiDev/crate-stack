@@ -45,6 +45,9 @@ data/
     chunk-upload/{uploadId}/manifest.json      # 分片上传会话清单
     chunk-upload/{uploadId}/chunks/{i}.part    # 分片文件
     chunk-upload/{uploadId}/bundle.zip         # 合并后的离线包（导入后删除）
+    rustup-multivolume-upload/{uploadId}/manifest.json   # rustup 多卷会话清单
+    rustup-multivolume-upload/{uploadId}/selection.json  # rustup 多卷导入筛选条件（可选）
+    rustup-multivolume-upload/{uploadId}/volumes/{i}.tar # rustup 多卷分卷（导入后删除）
 ~~~
 
 ## 路径规则
@@ -79,6 +82,7 @@ data/
 | --- | --- |
 | `tmp/` | 保留 24 小时，定时清理 |
 | `tmp/chunk-upload/` | 会话清单超过 `chunk_upload.session_ttl_ms`（默认 24 小时）未活动即整体删除 |
+| `tmp/rustup-multivolume-upload/` | 同上，会话清单超过 `chunk_upload.session_ttl_ms` 未活动即整体删除；导入成功后立即删除 |
 | `exports/` | TTL 7 天，定时清理；受 `export-capacity` 容量保护 |
 | `imports/` 与 `*/imports/staging/` | TTL 24 小时 |
 | `import-inbox/processed/`、`import-inbox/failed/` | 不自动清理，按需人工归档 |
