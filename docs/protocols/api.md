@@ -327,6 +327,22 @@
 | GET | `/api/rustup/snapshots/{snapshotId}/options` | `getOptions` |
 | DELETE | `/api/rustup/snapshots/{snapshotId}` | `deleteSnapshot` |
 
+### 快照查询实现约定
+
+- 列表 `GET /api/rustup/snapshots?keyword=&page=1&size=20`：按 `created_at` 倒序；`keyword` 非空时对 `version` 与 `requested_version` 做 `LIKE` 匹配；`size` 上限 `100`（`DEFAULT_MAX_SIZE`）。
+- `releaseStatus` 落库为空时按 `status` 推导：`status = 3`（SUCCESS）取 `3`（READY），其余取 `1`（DISCOVERED）。
+- 包文件 `GET /api/rustup/snapshots/{snapshotId}/files?keyword=&page=1&size=50`：按 `package_name, host_triple, target_triple` 升序；`keyword` 匹配 `package_name`、`host_triple`、`target_triple`、`file_name`、`sha256`；`size` 上限 `200`（`RUSTUP_DETAIL_MAX_SIZE`）。
+- `sizeBytes <= 0` 时先按 `storage_path` 读取磁盘大小，再回退 `artifact` 表（`kind = 2`，RUSTUP_FILE）按 `sha256` 匹配 `size_bytes > 0` 的第一条。
+- 矩阵 `GET /api/rustup/snapshots/{snapshotId}/matrix?keyword=&page=1&size=50`：`entries` 只含 `available = true` 且命中 `keyword` 的项，按 `host_triple, target_triple, component_name` 升序；`hosts`、`targets`、`components` 是该快照的**全量**去重轴（不受 `available` 与 `keyword` 过滤），`size` 上限 `200`。
+- 选择项 `GET /api/rustup/snapshots/{snapshotId}/options`：返回全量去重且升序的 `hosts`、`targets`、`components`，以及该快照全部包文件的去重 `packages`；所有取值 `trim` 后去空。
+- 删除 `DELETE /api/rustup/snapshots/{snapshotId}?force=false`：单事务内依次删除 `rustup_sync_task_file`、`rustup_sync_task`、`rustup_package_file`、`rustup_snapshot`，`force = true` 时一并删除引用它的 `rustup_channel_pointer`；事务提交后才在 `spawn_blocking` 中删除磁盘文件，返回 `{snapshotId, version, deletedFiles, deletedBytes, deletedTasks, deletedTaskFiles}`。
+
+错误码：
+
+- `RUSTUP_SNAPSHOT_NOT_FOUND`（404）：快照不存在
+- `SNAPSHOT_NOT_FOUND`（404）：删除时快照不存在
+- `SNAPSHOT_IN_USE`（409）：快照仍被 channel 指针引用且未指定 `force=true`
+
 ## RustupSyncTaskController
 
 基址：`/api/rustup/sync-tasks`

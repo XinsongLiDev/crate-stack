@@ -8,6 +8,7 @@ pub mod manifest;
 pub mod path;
 pub mod proxy;
 pub mod registry;
+pub mod snapshot_service;
 
 pub use channel::Channel;
 pub use channel_service::{
@@ -39,4 +40,8 @@ pub use registry::{
     PACKAGE_FILE_STATUS_DOWNLOADED, PACKAGE_FILE_STATUS_FAILED, RELEASE_STATUS_READY,
     RUSTUP_CONTENT_TYPE, RustupArtifactRegistryService, SNAPSHOT_STATUS_FAILED,
     SNAPSHOT_STATUS_SUCCESS, slash_path,
+};
+pub use snapshot_service::{
+    RustupMatrixEntryView, RustupMatrixView, RustupPackageFileView, RustupSnapshotDeleteView,
+    RustupSnapshotOptionsView, RustupSnapshotService, RustupSnapshotView, effective_release_status,
 };
