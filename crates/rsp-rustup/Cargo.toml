@@ -17,3 +17,14 @@ serde_json.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 chrono.workspace = true
+url = "2"
+regex = "1"
+sha2 = "0.10"
+hex = "0.4"
+toml = { workspace = true }
+sea-orm = { version = "2", features = ["sqlx-postgres", "runtime-tokio-rustls", "macros"] }
+tokio = { version = "1", features = ["fs", "io-util", "rt"] }
+uuid = { workspace = true }
+
+[dev-dependencies]
+tokio.workspace = true

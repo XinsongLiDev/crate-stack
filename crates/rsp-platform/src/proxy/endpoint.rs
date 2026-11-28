@@ -388,6 +388,8 @@ pub struct ProxyCacheRequest {
     pub expected_size: Option<u64>,
     /// 期望 SHA-256。
     pub expected_sha256: Option<String>,
+    /// 上游相对路径覆盖值；为空时按缓存路径推导。
+    pub upstream_path: Option<String>,
 }
 
 impl ProxyCacheRequest {
@@ -420,7 +422,20 @@ impl ProxyCacheRequest {
             content_type,
             expected_size: None,
             expected_sha256: None,
+            upstream_path: None,
         })
+    }
+
+    /// 指定上游相对路径，用于缓存路径与上游路径不一致的场景（如 rustup dist）。
+    pub fn with_upstream_path(mut self, upstream_path: impl Into<String>) -> Self {
+        let value = upstream_path.into();
+        let trimmed = value.trim().trim_start_matches('/').to_owned();
+        self.upstream_path = if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed)
+        };
+        self
     }
 
     /// 设置期望大小与摘要。

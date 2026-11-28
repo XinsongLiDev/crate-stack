@@ -1,0 +1,396 @@
+//! rustup dist / update 代理。
+//!
+//! 对应 Java 版 RustupProxyServiceImpl：dist 通道命中本地提升的 channel manifest
+//! 时直接返回，否则回源并把下载地址重写为当前服务地址；update 通道按 rustup 自更新
+//! 目录回源并登记制品。
+
+use std::path::{Path, PathBuf};
+
+use rsp_common::{AppError, ErrorCode};
+use rsp_config::Config;
+use rsp_infra::storage::LocalStorage;
+use rsp_platform::proxy::{
+    DEFAULT_RUSTUP_PROXY_CODE, EffectiveProxyEndpoint, ProxyCacheNamespace, ProxyCacheRequest,
+    ProxyEndpointKind, ProxyFetcher, ProxyService,
+};
+use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter};
+
+use crate::client_manifest::{ensure_checksum, materialize, resolve_dist_server};
+use crate::manifest::RustupManifestIntegrityResolver;
+use crate::path::{
+    ManifestIdentity, dist_cache_path, dist_upstream_path, identity_from_path, manifest_file_name,
+    manifest_path_for, normalize_proxy_path, normalize_version,
+};
+use crate::registry::RustupArtifactRegistryService;
+
+/// rustup 仓库编码。
+pub const RUSTUP_REPOSITORY_CODE: &str = "rustup";
+/// rustup 文件内容类型。
+pub const RUSTUP_MEDIA_TYPE: &str = "application/octet-stream";
+/// 客户端 dist 服务配置键说明（用于错误提示）。
+pub const DIST_SERVER_CONFIG_KEY: &str = "rust-rsp.rustup-client.dist-server";
+
+/// 代理响应。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RustupProxyResponse {
+    /// 磁盘路径。
+    pub path: PathBuf,
+    /// 建议文件名。
+    pub file_name: String,
+    /// 内容类型。
+    pub content_type: String,
+    /// ETag。
+    pub etag: Option<String>,
+}
+
+/// rustup 代理服务。
+#[derive(Debug, Clone)]
+pub struct RustupProxyService {
+    db: DatabaseConnection,
+    config: Config,
+    storage: LocalStorage,
+    fetcher: ProxyFetcher,
+    registry: RustupArtifactRegistryService,
+}
+
+impl RustupProxyService {
+    /// 构造服务。
+    pub fn new(db: DatabaseConnection, config: Config, storage: LocalStorage) -> Self {
+        let fetcher = ProxyFetcher::new(db.clone(), config.clone(), storage.clone());
+        let registry = RustupArtifactRegistryService::new(db.clone(), storage.clone());
+        Self {
+            db,
+            config,
+            storage,
+            fetcher,
+            registry,
+        }
+    }
+
+    /// dist 通道：返回 manifest 或工具链文件。
+    pub async fn dist(&self, path: &str) -> Result<RustupProxyResponse, AppError> {
+        let normalized = normalize_proxy_path(path)?;
+        let identity = identity_from_path(&normalized);
+        if let Some(identity) = identity.as_ref() {
+            if let Some(response) = self.local_manifest_response(identity).await? {
+                return Ok(response);
+            }
+            return self
+                .rewritten_manifest_response(&normalized, identity)
+                .await
+                .map_err(|error| describe_manifest_miss(error, identity, &normalized));
+        }
+        let cache_path = dist_cache_path(&normalized);
+        let resolver = self.integrity_resolver().await?;
+        let expected = resolver.resolve(&normalized)?;
+        let mut request = ProxyCacheRequest::new(
+            ProxyCacheNamespace::RustupDist,
+            RUSTUP_REPOSITORY_CODE,
+            crate::path::DIST_CACHE_ROOT,
+            cache_path.as_str(),
+            Some(RUSTUP_MEDIA_TYPE),
+        )?;
+        if let Some(expected) = expected {
+            request =
+                request.with_expectations(Some(expected.size_bytes), expected.sha256.as_deref());
+        }
+        let endpoints = self.endpoints(ProxyEndpointKind::RustupDist).await?;
+        let upstream = dist_upstream_path(
+            self.upstream_root(ProxyEndpointKind::RustupDist),
+            &normalized,
+        );
+        request = request.with_upstream_path(upstream);
+        let result = self.fetcher.fetch_object(&request, &endpoints).await?;
+        if result.domain_registration_required {
+            self.registry
+                .register_proxy_cached(&cache_path, &result.stored)
+                .await?;
+            self.fetcher
+                .metadata()
+                .mark_domain_registered(
+                    request.namespace,
+                    &request.repository_code,
+                    &request.cache_key(),
+                    true,
+                )
+                .await;
+        }
+        Ok(RustupProxyResponse {
+            path: result.stored.relative_path,
+            file_name: file_name_of(&cache_path),
+            content_type: RUSTUP_MEDIA_TYPE.to_owned(),
+            etag: Some(format!("\"{}\"", result.stored.sha256)),
+        })
+    }
+
+    /// update 通道：rustup 自更新文件。
+    pub async fn update(&self, path: &str) -> Result<RustupProxyResponse, AppError> {
+        let normalized = normalize_proxy_path(path)?;
+        let request = ProxyCacheRequest::new(
+            ProxyCacheNamespace::RustupUpdate,
+            RUSTUP_REPOSITORY_CODE,
+            crate::path::UPDATE_CACHE_ROOT,
+            normalized.as_str(),
+            Some(RUSTUP_MEDIA_TYPE),
+        )?;
+        let endpoints = self.endpoints(ProxyEndpointKind::RustupUpdate).await?;
+        let result = self
+            .fetcher
+            .fetch_object(&request, &endpoints)
+            .await
+            .map_err(|error| enrich_intranet_miss(error, &normalized))?;
+        if result.domain_registration_required {
+            self.registry
+                .register_proxy_cached(&normalized, &result.stored)
+                .await?;
+            self.fetcher
+                .metadata()
+                .mark_domain_registered(
+                    request.namespace,
+                    &request.repository_code,
+                    &request.cache_key(),
+                    true,
+                )
+                .await;
+        }
+        Ok(RustupProxyResponse {
+            path: result.stored.relative_path,
+            file_name: file_name_of(&normalized),
+            content_type: RUSTUP_MEDIA_TYPE.to_owned(),
+            etag: Some(format!("\"{}\"", result.stored.sha256)),
+        })
+    }
+
+    /// 生成本地提升的 channel manifest（若存在）。
+    async fn local_manifest_response(
+        &self,
+        identity: &ManifestIdentity,
+    ) -> Result<Option<RustupProxyResponse>, AppError> {
+        let Some(pointer) = self.find_promoted_pointer(identity).await? else {
+            return Ok(None);
+        };
+        let Some(manifest_path) = pointer.manifest_path.as_deref() else {
+            return Ok(None);
+        };
+        if manifest_path.trim().is_empty() {
+            return Ok(None);
+        }
+        let absolute = self
+            .storage
+            .resolve(Path::new(manifest_path))
+            .map_err(|error| {
+                AppError::with_message(
+                    ErrorCode::RustupChannelManifestInvalid,
+                    "无法生成本地 rustup channel manifest",
+                )
+                .with_source(error)
+            })?;
+        let target_directory = absolute
+            .parent()
+            .map(|parent| parent.join(crate::path::CLIENT_MANIFEST_DIRECTORY))
+            .unwrap_or_else(|| absolute.clone());
+        let dist_server = self.dist_server()?;
+        let target = materialize(
+            &absolute,
+            &target_directory,
+            &manifest_file_name(identity),
+            &dist_server,
+        )?;
+        Ok(Some(RustupProxyResponse {
+            path: target,
+            file_name: manifest_file_name(identity),
+            content_type: RUSTUP_MEDIA_TYPE.to_owned(),
+            etag: None,
+        }))
+    }
+
+    /// 回源拉取上游 manifest 并重写下载地址。
+    async fn rewritten_manifest_response(
+        &self,
+        request_path: &str,
+        identity: &ManifestIdentity,
+    ) -> Result<RustupProxyResponse, AppError> {
+        let checksum = request_path.to_ascii_lowercase().ends_with(".sha256");
+        let manifest_path = if checksum {
+            request_path
+                .strip_suffix(".sha256")
+                .or_else(|| request_path.strip_suffix(".SHA256"))
+                .unwrap_or(request_path)
+                .to_owned()
+        } else {
+            request_path.to_owned()
+        };
+        let cache_path = dist_cache_path(&manifest_path);
+        let endpoints = self.endpoints(ProxyEndpointKind::RustupDist).await?;
+        let upstream = dist_upstream_path(
+            self.upstream_root(ProxyEndpointKind::RustupDist),
+            &manifest_path,
+        );
+        let request = ProxyCacheRequest::new(
+            ProxyCacheNamespace::RustupManifest,
+            RUSTUP_REPOSITORY_CODE,
+            crate::path::DIST_CACHE_ROOT,
+            cache_path.as_str(),
+            Some(RUSTUP_MEDIA_TYPE),
+        )?
+        .with_upstream_path(upstream);
+        let result = self.fetcher.fetch_object(&request, &endpoints).await?;
+        let source_file = result.stored.relative_path.clone();
+        let target_directory = source_file
+            .parent()
+            .map(|parent| parent.join(crate::path::CLIENT_MANIFEST_DIRECTORY))
+            .unwrap_or_else(|| source_file.clone());
+        let dist_server = self.dist_server()?;
+        let file_name = manifest_file_name(identity);
+        let mut target = materialize(&source_file, &target_directory, &file_name, &dist_server)?;
+        if checksum {
+            target = ensure_checksum(&target)?;
+        }
+        Ok(RustupProxyResponse {
+            path: target,
+            file_name: if checksum {
+                format!("{file_name}.sha256")
+            } else {
+                file_name
+            },
+            content_type: RUSTUP_MEDIA_TYPE.to_owned(),
+            etag: None,
+        })
+    }
+
+    async fn find_promoted_pointer(
+        &self,
+        identity: &ManifestIdentity,
+    ) -> Result<Option<rsp_infra::entity::rustup_channel_pointer::Model>, AppError> {
+        use rsp_infra::entity::rustup_channel_pointer;
+        let channel = match identity {
+            ManifestIdentity::Channel(channel) => Some(channel.clone()),
+            _ => None,
+        };
+        let Some(channel) = channel else {
+            return Ok(None);
+        };
+        let row = rustup_channel_pointer::Entity::find()
+            .filter(rustup_channel_pointer::Column::Channel.eq(channel))
+            .filter(rustup_channel_pointer::Column::Status.eq(PROMOTED_STATUS))
+            .one(&self.db)
+            .await
+            .map_err(map_db_error)?;
+        Ok(row)
+    }
+
+    async fn integrity_resolver(&self) -> Result<RustupManifestIntegrityResolver, AppError> {
+        let root = self
+            .storage
+            .resolve(Path::new(crate::path::DIST_CACHE_ROOT))?;
+        Ok(RustupManifestIntegrityResolver::new(root.join("dist")))
+    }
+
+    async fn endpoints(
+        &self,
+        kind: ProxyEndpointKind,
+    ) -> Result<Vec<EffectiveProxyEndpoint>, AppError> {
+        let service = ProxyService::new(self.db.clone(), self.config.clone())?;
+        let repository_code = normalize_proxy_repository_code(&self.config);
+        service.effective_endpoints(&repository_code, kind).await
+    }
+
+    fn upstream_root(&self, kind: ProxyEndpointKind) -> &str {
+        match kind {
+            ProxyEndpointKind::RustupUpdate => self
+                .config
+                .proxy
+                .rustup
+                .update_root
+                .as_deref()
+                .unwrap_or("https://static.rust-lang.org/rustup"),
+            _ => self
+                .config
+                .proxy
+                .rustup
+                .dist_server
+                .as_deref()
+                .unwrap_or("https://static.rust-lang.org"),
+        }
+    }
+
+    fn dist_server(&self) -> Result<String, AppError> {
+        resolve_dist_server(None, self.config.server.public_base_url.as_deref())
+    }
+}
+
+/// 已提升的 channel 指针状态。
+const PROMOTED_STATUS: i32 = 4;
+
+fn normalize_proxy_repository_code(_config: &Config) -> String {
+    DEFAULT_RUSTUP_PROXY_CODE.to_owned()
+}
+
+fn file_name_of(path: &str) -> String {
+    path.rsplit('/')
+        .next()
+        .filter(|value| !value.is_empty())
+        .unwrap_or("rustup-file")
+        .to_owned()
+}
+
+fn describe_manifest_miss(error: AppError, identity: &ManifestIdentity, path: &str) -> AppError {
+    if error.code() != ErrorCode::ProxyCacheMissingIntranet {
+        return error;
+    }
+    if let Some(channel) = identity.rolling_channel() {
+        return AppError::with_message(
+            ErrorCode::RustupChannelPointerMissing,
+            format!(
+                "内网 rustup channel {channel} 未提升且没有缓存: {path}，请先同步对应快照并提升 channel 指针，或导入包含该 manifest 的离线包"
+            ),
+        );
+    }
+    AppError::with_message(
+        ErrorCode::ProxyCacheMissingIntranet,
+        format!(
+            "rustup manifest 未在本地提升且没有缓存: {path}，请先同步并提升对应快照，或导入包含该 manifest 的离线包"
+        ),
+    )
+}
+
+fn enrich_intranet_miss(error: AppError, path: &str) -> AppError {
+    if error.code() != ErrorCode::ProxyCacheMissingIntranet {
+        return error;
+    }
+    AppError::with_message(
+        ErrorCode::ProxyCacheMissingIntranet,
+        format!(
+            "rustup 自更新文件未预缓存: {path}，请先执行 update-root 同步预缓存，或导入包含该文件的离线包"
+        ),
+    )
+}
+
+fn map_db_error(error: sea_orm::DbErr) -> AppError {
+    tracing::error!(error = %error, "rustup 代理查询失败");
+    AppError::new(ErrorCode::InternalError).with_source(error)
+}
+
+/// 版本 manifest 路径。
+pub fn version_manifest_path(version: &str) -> Result<String, AppError> {
+    let version = normalize_version(version)?;
+    Ok(manifest_path_for(&ManifestIdentity::Version(version)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn file_name_uses_last_segment() {
+        assert_eq!(file_name_of("dist/2024-01-01/rustc.tar.gz"), "rustc.tar.gz");
+    }
+
+    #[test]
+    fn manifest_path_uses_channel() {
+        assert_eq!(
+            version_manifest_path("1.79.0").unwrap(),
+            "channel-rust-1.79.0.toml"
+        );
+    }
+}

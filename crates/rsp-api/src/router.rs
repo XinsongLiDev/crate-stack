@@ -55,6 +55,7 @@ pub fn build_routes(state: Arc<AppState>) -> Router {
         .merge(routes::local_scan::routes())
         .merge(routes::repository::routes())
         .merge(routes::proxy::routes())
+        .merge(routes::rustup::routes())
         .merge(routes::system::routes())
         .fallback(error::not_found)
         .method_not_allowed_fallback(error::method_not_allowed)

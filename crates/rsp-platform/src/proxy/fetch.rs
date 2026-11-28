@@ -511,8 +511,11 @@ impl ProxyFetcher {
     }
 }
 
-/// 上游相对路径：优先使用 Cargo crate 下载模板，其余按原样拼接。
+/// 上游相对路径：优先使用显式覆盖值，其次 Cargo crate 下载模板，其余按原样拼接。
 fn upstream_path_of(request: &ProxyCacheRequest, root: &str) -> String {
+    if let Some(path) = request.upstream_path.as_deref() {
+        return path.to_owned();
+    }
     if request.namespace == ProxyCacheNamespace::CargoCrate {
         let mut parts = request.cache_path.components();
         let crate_name = parts

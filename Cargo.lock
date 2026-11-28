@@ -2512,14 +2512,22 @@ name = "rsp-rustup"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "hex",
+ "regex",
  "rsp-common",
  "rsp-config",
  "rsp-infra",
  "rsp-platform",
+ "sea-orm",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "thiserror",
+ "tokio",
+ "toml",
  "tracing",
+ "url",
+ "uuid",
 ]
 
 [[package]]
