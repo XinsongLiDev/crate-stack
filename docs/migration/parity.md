@@ -49,7 +49,7 @@ Java 版每项能力在 Rust 版的状态，作为迁移进度唯一事实来源
 | 当前用户 | `GET .../api/v1/me` | 已实现 |
 | Cargo 用户管理 | `/api/admin/cargo-users` | 已实现（八个端点，token 仅创建与重置返回） |
 | Cargo token 认证 | `/api/cargo/*/**` | 已实现（403 + `WWW-Authenticate: Cargo login_url`） |
-| 索引重建 | `POST /api/cargo/{registry}/indexes/rebuild` | 未开始 |
+| 索引重建 | `POST /api/cargo/{registry}/indexes/rebuild` | 已实现（扫描磁盘补登记、校验修剪、staging 原子替换物理索引） |
 | 代理索引 | `GET /api/cargo/{registry}/proxy/{*indexPath}` | 未开始 |
 | 代理 crate 下载 | `GET .../proxy-api/v1/crates/{name}/{version}/download` | 未开始 |
 | 仓库导出 | `GET /api/cargo-repositories/{registry}/export` | 未开始 |

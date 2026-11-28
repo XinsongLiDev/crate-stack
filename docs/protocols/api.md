@@ -596,3 +596,26 @@ Cargo token 认证中间件（`crates/rsp-api/src/cargo_auth.rs`）只作用于 
 
 - `api` = `{baseUrl}/api/cargo/{registry}/proxy-api`；`dl` = `{api}/v1/crates/{crate}/{version}/download`。
 - `auth-required` 与普通 `config.json` 一致，取 `cargo.auth.enabled`。
+### Cargo 索引重建实现约定
+
+`POST /api/cargo/{registry}/indexes/rebuild` 返回统一 `ApiResult<CargoIndexRebuildResponse>`，字段与 Java 同名：
+
+| 字段 | 含义 |
+| --- | --- |
+| `registryCode` | 规范化后的 registry 编码 |
+| `crateCount` / `versionCount` | 写入物理索引的 crate 数与版本数 |
+| `indexRoot` | 物理索引相对路径，固定 `cargo/index/{registry}` |
+| `scannedFileCount` | 扫描到的 `.crate` 文件数 |
+| `registeredVersionCount` / `refreshedVersionCount` | 补登记与刷新条数 |
+| `skippedFileCount` / `failedFileCount` | 跳过与解析失败条数 |
+| `validatedVersionCount` / `invalidVersionCount` / `prunedVersionCount` | 校验、不可用与修剪条数 |
+
+重建规则：
+
+- 扫描根目录顺序固定：`cargo/{registry}/uploads`、`cargo/hosted/{registry}`、`cargo/mirror/{registry}`、`cargo/proxy-cache/{registry}/crates`；hosted 追加 `cargo/hosted/imports`，其余追加 `cargo/{registry}/imports`。
+- 文件路径推断的 registry 与请求不一致时计入 `skippedFileCount`，不写库。
+- artifact 按 `(kind=1, sha256)` 去重：已存在且存储路径可用时保留原路径，否则改用当前相对路径；字段有变化才更新。
+- 版本已存在且 SHA-256 不同、旧文件仍可用时跳过，避免覆盖正常记录。
+- 校验阶段取 `source <> 4` 的全部版本，存储路径为空、文件缺失、包内名称或版本不一致都判定不可用并直接删除记录。
+- 物理索引先写 `cargo/index/{registry}.staging-{uuid}`，再备份旧目录、原子替换；失败时回滚并清理 staging。空 registry 也必须创建目录。
+- 重建成功后服务端主动失效该 registry 的内存索引缓存，保证下一次读取拿到新内容。
