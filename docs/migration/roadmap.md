@@ -68,7 +68,7 @@ Java → Rust 迁移的阶段划分、每阶段交付物与验收标准，以及
 - 空库执行迁移后与 [../architecture/data-model.md](../architecture/data-model.md) 完全一致
 - 重复执行迁移幂等
 
-### 阶段 4：平台域（进行中）
+### 阶段 4：平台域（已交付）
 
 交付：仓库 CRUD、代理仓库与绑定、代理预设、网络探测、任务队列。
 
@@ -92,7 +92,19 @@ Java → Rust 迁移的阶段划分、每阶段交付物与验收标准，以及
    `crates/rsp-api/src/routes/job.rs`、`crates/rsp-api/src/routes/admin.rs` 与 `crates/rsp-api/src/auth.rs`，
    集成测试 `crates/rsp-api/tests/job.rs` 覆盖 14 条成功与错误路径。
 
-剩余：任务队列执行器（JobRunr 等价实现）、`POST /api/jobs/rustup-sync`（依赖 rustup 域）。
+5. 进程内任务队列执行器与 `POST /api/jobs/rustup-sync`：
+   - 队列代码见 `crates/rsp-platform/src/job/runner.rs`（`JobQueue`/`JobTask`/`JobHandler`），
+     处理器注册见 `crates/rsp-api/src/job_handlers.rs`，
+     配置段 `[job_queue]` 见 `crates/rsp-config/src/model.rs`。
+   - 五个后台入口接入队列：仓库离线包导入（`JobType::Import`）、本地扫描三类
+     （`LocalImportScan`/`MetadataRebuild`/`StorageReconcile`）、Cargo 仓库导出
+     （`CargoExport`）、rustup 仓库导出（`Export`）、rustup 同步（`RustupSync`）。
+   - `POST /api/jobs/rustup-sync` 复用 rustup 同步任务服务并返回通用任务记录，
+     语义与 Java 版 `JobServiceImpl#createRustupSync` 一致。
+   - 测试：`crates/rsp-platform/tests/job_queue.rs` 覆盖 4 条队列行为，
+     `crates/rsp-api/tests/job.rs` 新增 3 条端点用例。
+
+阶段 4 已全部交付。
 
 ### 阶段 5：Cargo 域（进行中）
 

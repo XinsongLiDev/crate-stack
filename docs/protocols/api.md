@@ -531,7 +531,13 @@
 
 `GET /api/jobs/{jobId}` 查不到返回 `404` + `JOB_NOT_FOUND`。
 
-`POST /api/jobs/rustup-sync` 依赖 rustup 同步任务实现，rustup 域迁移完成后挂载；在此之前该路径返回 `405`。
+`POST /api/jobs/rustup-sync` 创建 rustup 同步任务，请求体与 `POST /api/rustup/sync-tasks` 相同，语义对齐 Java 版 `JobController#createRustupSync`：
+
+1. 先校验当前部署模式允许在线 rustup 同步，`offline_lock` 或内网模式返回 `DEPLOYMENT_ONLINE_RUSTUP_DISABLED`。
+2. 委托 rustup 同步任务服务创建任务并排队执行，参数校验失败的错误码与 `POST /api/rustup/sync-tasks` 完全一致（如 `RUSTUP_VERSION_INVALID`、`RUSTUP_SYNC_PROXY_REQUIRED`）。
+3. 返回通用任务记录 `JobResponse`（`type = 1`），而不是同步任务视图；需要任务明细时再查 `GET /api/rustup/sync-tasks/{taskId}`。
+
+任务执行由进程内队列承担：`job_queue.enabled = true` 时按 `type` 注册的处理器在 `worker_count` 并发上限内执行，处理器异常退出按 `retry_count` 重试；队列不可用（容量已满或类型未注册处理器）返回 `503` + `JOB_QUEUE_UNAVAILABLE`。
 
 ### 管理端会话实现约定
 

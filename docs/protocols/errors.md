@@ -287,9 +287,11 @@
 | 280 | `UPLOAD_FILE_NAME_INVALID` | BAD REQUEST | 上传文件名不合法 |
 | 281 | `VALIDATION_FAILED` | BAD REQUEST | 请求参数校验失败 |
 | 282 | `ZIP_ENTRY_PATH_INVALID` | BAD REQUEST | zip 包内路径不合法 |
+| 283 | `JOB_QUEUE_UNAVAILABLE` | SERVICE UNAVAILABLE | 任务队列不可用，请稍后重试 |
 
 ## 约束
 
 - 错误码是 API、GUI、CLI 共用协议值，发布后不可重命名或复用。
+- 第 1–282 条来自 Java 源，按错误码名称字母序排列；Rust 侧新增的错误码追加在表末并顺延编号，不改动既有编号。
 - Rust 侧定义在 crates/rsp-common/src/error/code.rs 的 ErrorCode 枚举，as_str() 返回本表名称。
 - HTTP 状态默认值由本表决定，单次调用可通过 AppError::with_status 覆盖。

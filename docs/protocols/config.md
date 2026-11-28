@@ -136,6 +136,16 @@ max_concurrent_jobs = 1
 
 [import_staging]
 ttl_ms = 86400000
+cleanup_delay_ms = 3600000
+
+[job_queue]
+enabled = true
+worker_count = 4
+queue_capacity = 1024
+retry_count = 1
+retry_backoff_ms = 5000
+recover_pending_on_startup = true
+recover_lookback_ms = 86400000
 
 [chunk_upload]
 session_ttl_ms = 86400000
@@ -168,6 +178,7 @@ cleanup_delay_ms = 900000
 | `[export_retention]` | `ExportRetentionConfig` | 已实现，`cleanup_delay_ms` 必须大于 0，`max_total_bytes` 不得为负（0 表示不限） |
 | `[export_capacity]` | `ExportCapacityConfig` | 已实现，`min_free_bytes` 不得为负，`safety_factor` 必须有限且大于 0，`max_concurrent_jobs` 为 0 时回退 1 |
 | `[import_staging]` | `ImportStagingConfig` | 已实现，`cleanup_delay_ms` 必须大于 0 |
+| `[job_queue]` | `JobQueueConfig` | 已实现，`worker_count`、`queue_capacity`、`recover_lookback_ms` 必须大于 0 |
 
 约束：
 
@@ -177,6 +188,7 @@ cleanup_delay_ms = 900000
 - `local_scan.max_files_per_run` 为负数时不限制单次导入文件数，为 0 时回退 200；`local_scan.sha256_parallelism` 为 0 或负数表示自动；`local_scan.batch_update_size` 不大于 0 时回退 500；`local_scan.import_inbox_root` 为空时取 `{storage.root}/import-inbox`。
 - `export_capacity.min_free_bytes` 为导出前必须保留的磁盘空间（默认 10 GiB）；`safety_factor` 用于放大预估字节数，非有限或非正值回退 1.0；`max_concurrent_jobs` 为进程内并发导出的许可数，0 回退 1。空间不足与并发占满分别返回 `EXPORT_CAPACITY_INSUFFICIENT`、`EXPORT_CAPACITY_BUSY`（HTTP 409）。
 - `export_retention` 以 `*-manifest.json` 为锚点整组清理多卷导出文件；`max_total_bytes = 0` 表示只按 TTL 清理，不限制总量。
+- `job_queue.enabled = false` 时后台任务回退为提交即 `tokio::spawn`，失去并发上限与启动恢复；`worker_count` 为进程内并发执行上限，`queue_capacity` 为待执行队列长度，`retry_count` 为处理器异常退出后的重试次数，`retry_backoff_ms` 为线性退避基数，`recover_pending_on_startup` 控制启动时是否重新投递窗口内遗留的 `Pending` 任务，窗口由 `recover_lookback_ms` 决定。
 - `cargo.auth.enabled = true` 时，Cargo 客户端请求必须携带 `Authorization` token，认证失败按 `docs/protocols/http.md` 的 Cargo 错误格式返回并附 `WWW-Authenticate: Cargo login_url="{login_url}"`。
 - `config/default.toml` 必须与本节默认值逐项一致，修改默认值需同时改文档、配置样例与 `crates/rsp-config/src/model.rs` 的 `Default` 实现。
 
