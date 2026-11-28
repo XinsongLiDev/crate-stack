@@ -81,6 +81,22 @@ Cargo 域独立在 `rsp-cargo`，内部按职责分文件：
 `rsp-api` 的 `routes/` 目录与 `rsp-platform` 子模块一一对应，路由只做参数提取与响应包装，
 业务规则一律留在平台域，禁止在 handler 中直接写 SQL 或事务。
 
+### `rsp-api` 内部结构
+
+| 路径 | 职责 |
+| --- | --- |
+| `crates/rsp-api/src/router.rs` | 合并全部领域路由并套通用中间件与鉴权层 |
+| `crates/rsp-api/src/routes/` | 19 个子模块，与领域一一对应，只做参数提取与响应包装 |
+| `crates/rsp-api/src/auth.rs` | 管理端认证层与 `PROTECTED_PATTERNS`（18 条 Ant 模式） |
+| `crates/rsp-api/src/cargo_auth.rs` | Cargo 发布令牌认证中间件与 `PUBLIC_PATTERNS` |
+| `crates/rsp-api/src/openapi/` | OpenAPI 3.1 文档与 Swagger UI，见 `docs/protocols/openapi.md` |
+| `crates/rsp-api/src/background.rs` | 后台定时任务：分片上传清理、导出保留清理、导入 staging 清理、本地扫描调度、rustup 多卷清理、发布目录同步 |
+| `crates/rsp-api/src/file_response.rs` | 二进制响应、ETag/304、Range/206/416 |
+
+`openapi/` 内部再分四层：`document.rs` 装配元信息与安全方案，`paths/` 逐模块声明路径，
+`schema.rs` 注册组件，`support.rs` 收敛重复构造；`routes.rs` 提供 `GET /api/openapi.json`
+与 `/swagger-ui*` 静态资源。该模块**不依赖任何业务 DTO 的 derive**，DTO 改动不会静默改变文档。
+
 ## 目录约定
 
 ~~~text

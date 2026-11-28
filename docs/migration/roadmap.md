@@ -173,7 +173,13 @@ Java → Rust 迁移的阶段划分、每阶段交付物与验收标准，以及
    定时任务见 `crates/rsp-api/src/background.rs` 的 `spawn_export_retention_cleanup`
    与 `spawn_import_staging_cleanup`。
 
-剩余：OpenAPI 文档（Swagger 页面与在线调试）。
+4. OpenAPI 文档与在线调试：`crates/rsp-api/src/openapi/`（`document.rs`、`schema.rs`、`support.rs`、
+   `routes.rs` 与 `paths/` 下 18 个子模块）手写 94 条路径与 41 个组件 schema，
+   暴露 `GET /api/openapi.json` 与 `/swagger-ui*`；集成测试 `crates/rsp-api/tests/openapi.rs` 覆盖
+   路径完整性、`$ref` 可解析、标签与服务地址、Swagger UI 首页/静态资源/未命中 404。
+   协议说明见 `docs/protocols/openapi.md`。
+
+阶段 7 已全部交付。
 
 ## 阶段验收通则
 

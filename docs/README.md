@@ -9,21 +9,22 @@
 2. [architecture/modules.md](architecture/modules.md) —— Rust workspace 的 crate 划分与依赖方向
 3. [protocols/http.md](protocols/http.md) —— 统一响应、分页、错误、requestId
 4. [protocols/api.md](protocols/api.md) —— 全量端点清单
-5. [protocols/errors.md](protocols/errors.md) —— 282 条稳定错误码
-6. [protocols/enums.md](protocols/enums.md) —— 稳定 int 枚举协议
-7. [architecture/storage.md](architecture/storage.md) —— 存储目录布局与生命周期
-8. [architecture/data-model.md](architecture/data-model.md) —— 数据库表与索引
-9. [protocols/config.md](protocols/config.md) —— 配置项与 profile 语义
-10. [operations/deployment.md](operations/deployment.md) —— 部署模式与运行约束
-11. [migration/roadmap.md](migration/roadmap.md) —— 迁移阶段与验收标准
-12. [migration/parity.md](migration/parity.md) —— Java → Rust 功能对照表
+5. [protocols/openapi.md](protocols/openapi.md) —— OpenAPI 文档与 Swagger UI
+6. [protocols/errors.md](protocols/errors.md) —— 282 条稳定错误码
+7. [protocols/enums.md](protocols/enums.md) —— 稳定 int 枚举协议
+8. [architecture/storage.md](architecture/storage.md) —— 存储目录布局与生命周期
+9. [architecture/data-model.md](architecture/data-model.md) —— 数据库表与索引
+10. [protocols/config.md](protocols/config.md) —— 配置项与 profile 语义
+11. [operations/deployment.md](operations/deployment.md) —— 部署模式与运行约束
+12. [migration/roadmap.md](migration/roadmap.md) —— 迁移阶段与验收标准
+13. [migration/parity.md](migration/parity.md) —— Java → Rust 功能对照表
 
 ## 目录约定
 
 | 目录 | 内容 |
 | --- | --- |
 | `architecture/` | 系统结构、模块划分、存储与数据模型 |
-| `protocols/` | 对外协议：HTTP、错误码、枚举、Cargo 索引、rustup dist、配置 |
+| `protocols/` | 对外协议：HTTP、错误码、枚举、Cargo 索引、rustup dist、OpenAPI、配置 |
 | `migration/` | 迁移计划、阶段验收、功能对照、风险 |
 | `operations/` | 部署、运维、容量与排障 |
 | `decisions/` | 架构决策记录（ADR），编号 `NNNN-短横线标题.md` |

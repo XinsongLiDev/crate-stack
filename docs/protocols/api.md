@@ -446,6 +446,17 @@
 - `RUSTUP_SYNC_PROXY_REQUIRED`（400）/ `RUSTUP_SYNC_PROXY_INVALID`（400）/ `RUSTUP_SYNC_PROXY_MISSING`（400）/ `RUSTUP_SELECTED_FILTER_REQUIRED`（400）/ `RUSTUP_SYNC_FILES_EMPTY`（400）
 - `RUSTUP_SYNC_UPSTREAM_NOT_FOUND`（404）/ `RUSTUP_SYNC_UPSTREAM_ERROR`（502）/ `RUSTUP_SYNC_INVALID_CONTENT_RANGE`（502）/ `RUSTUP_SYNC_FILE_SIZE_MISMATCH`（502）/ `RUSTUP_SYNC_FILE_SHA256_MISMATCH`（502）
 
+## OpenAPI 文档与 Swagger UI
+
+| 方法 | 路径 | 鉴权 | 处理器 |
+| --- | --- | --- | --- |
+| GET | `/api/openapi.json` | 公开 | `openapi_json` |
+| GET | `/swagger-ui` | 公开 | `swagger_index` |
+| GET | `/swagger-ui/` | 公开 | `swagger_index` |
+| GET | `/swagger-ui/{*path}` | 公开 | `swagger_asset` |
+
+实现位于 `crates/rsp-api/src/openapi/`，文档手写构建（不使用 `ToSchema` 派生），
+共 94 条路径、41 个组件 schema、19 个分组标签。详细约定见 [openapi.md](openapi.md)。
 ## SystemEnvironmentController
 
 基址：`/api/system`
