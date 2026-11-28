@@ -287,6 +287,7 @@ pub struct BundleEntry {
 }
 
 /// Cargo 仓库包导出服务。
+#[derive(Debug, Clone)]
 pub struct CargoRepositoryExportService {
     db: DatabaseConnection,
     storage: LocalStorage,
