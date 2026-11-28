@@ -1,7 +1,8 @@
 //! 路由装配。
 //!
 //! 领域路由先在各自的 crate 内组装成 Router，最终由 build_router 合并并统一套上
-//! 通用中间件。中间件顺序：请求链路 ID 最先执行，保证任何失败响应都带 requestId。
+//! 通用中间件。中间件顺序：请求链路 ID 最先执行，保证任何失败响应都带 requestId；
+//! 管理端认证在其后，失败时同样携带 requestId。
 
 use std::sync::Arc;
 
@@ -9,8 +10,10 @@ use axum::Router;
 use axum::extract::State;
 use axum::routing::get;
 use rsp_common::ApiResult;
+use rsp_platform::AdminAuth;
 use tower_http::catch_panic::CatchPanicLayer;
 
+use crate::auth::AdminAuthLayer;
 use crate::error;
 use crate::middleware::{RequestIdLayer, current_request_id};
 use crate::routes;
@@ -18,7 +21,9 @@ use crate::state::AppState;
 
 /// 构建全部路由（已套通用中间件）。
 pub fn build_router(state: Arc<AppState>) -> Router {
-    with_common_layers(build_routes(state))
+    let auth = AdminAuth::new(state.config().admin.auth.clone());
+    // 认证层必须位于请求链路 ID 层之内，否则 401 响应体拿不到本次请求的 requestId。
+    with_common_layers(with_admin_auth(build_routes(state), auth))
 }
 
 /// 只构建路由，不套中间件；供测试合并自定义路由后统一套层。
@@ -26,6 +31,8 @@ pub fn build_routes(state: Arc<AppState>) -> Router {
     let state_for_health = Arc::clone(&state);
     Router::new()
         .route("/api/health", get(health))
+        .merge(routes::admin::routes())
+        .merge(routes::job::routes())
         .merge(routes::repository::routes())
         .merge(routes::proxy::routes())
         .merge(routes::system::routes())
@@ -43,6 +50,13 @@ pub fn with_common_layers(router: Router) -> Router {
             error::internal_error_response()
         }))
         .layer(RequestIdLayer)
+}
+
+/// 给路由套上管理端认证中间件。
+///
+/// 必须在 `with_common_layers` 之前调用，保证 401 响应体与响应头使用同一个 requestId。
+pub fn with_admin_auth(router: Router, auth: AdminAuth) -> Router {
+    router.layer(AdminAuthLayer::new(auth))
 }
 
 /// 健康检查响应体。

@@ -1,5 +1,7 @@
-//! 领域路由模块。
+//! HTTP 路由。
 
+pub mod admin;
+pub mod job;
 pub mod proxy;
 pub mod repository;
 pub mod system;
