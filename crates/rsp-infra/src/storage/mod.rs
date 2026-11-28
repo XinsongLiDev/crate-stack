@@ -16,6 +16,12 @@ use std::path::{Component, Path, PathBuf};
 use rsp_common::{AppError, ErrorCode};
 use sha2::{Digest, Sha256};
 
+pub mod capacity;
+pub mod retention;
+
+pub use capacity::{ExportCapacityGuard, ExportCapacityLease};
+pub use retention::{cleanup_expired_exports, cleanup_import_staging};
+
 /// 读写缓冲区大小，64 KiB。
 const IO_BUFFER_SIZE: usize = 64 * 1024;
 /// 临时文件目录名，位于存储根目录下。

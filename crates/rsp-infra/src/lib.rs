@@ -9,4 +9,7 @@ pub mod storage;
 
 pub use db::{connect, run_migrations};
 pub use error::InfraError;
-pub use storage::{LocalStorage, StoredObject};
+pub use storage::{
+    ExportCapacityGuard, ExportCapacityLease, LocalStorage, StoredObject, cleanup_expired_exports,
+    cleanup_import_staging,
+};
