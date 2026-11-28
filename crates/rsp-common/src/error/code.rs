@@ -1,6 +1,6 @@
 //! 稳定错误码目录。
 //!
-//! 由 docs/protocols/errors.md 机械生成，共 282 条；错误码名称与默认 HTTP 状态
+//! 由 docs/protocols/errors.md 机械生成，共 283 条；错误码名称与默认 HTTP 状态
 //! 必须与 Java 版逐条一致，发布后不可重命名或复用。新增错误码时先改文档再同步本文件。
 
 use std::fmt;
@@ -222,6 +222,8 @@ pub enum ErrorCode {
     JobJsonInvalid,
     /// 任务不存在
     JobNotFound,
+    /// 任务队列不可用
+    JobQueueUnavailable,
     /// 已有本地扫描任务正在执行，请等待完成或租约到期后重试
     LocalScanAlreadyRunning,
     /// 归档目标名称已耗尽
@@ -684,6 +686,7 @@ impl ErrorCode {
         Self::InternalError,
         Self::JobJsonInvalid,
         Self::JobNotFound,
+        Self::JobQueueUnavailable,
         Self::LocalScanAlreadyRunning,
         Self::LocalScanArchiveTargetExhausted,
         Self::LocalScanCrateMetadataInvalid,
@@ -975,6 +978,7 @@ impl ErrorCode {
             Self::InternalError => "INTERNAL_ERROR",
             Self::JobJsonInvalid => "JOB_JSON_INVALID",
             Self::JobNotFound => "JOB_NOT_FOUND",
+            Self::JobQueueUnavailable => "JOB_QUEUE_UNAVAILABLE",
             Self::LocalScanAlreadyRunning => "LOCAL_SCAN_ALREADY_RUNNING",
             Self::LocalScanArchiveTargetExhausted => "LOCAL_SCAN_ARCHIVE_TARGET_EXHAUSTED",
             Self::LocalScanCrateMetadataInvalid => "LOCAL_SCAN_CRATE_METADATA_INVALID",
@@ -1291,6 +1295,7 @@ impl ErrorCode {
             Self::InternalError => 500,
             Self::JobJsonInvalid => 500,
             Self::JobNotFound => 404,
+            Self::JobQueueUnavailable => 503,
             Self::LocalScanAlreadyRunning => 409,
             Self::LocalScanArchiveTargetExhausted => 500,
             Self::LocalScanCrateMetadataInvalid => 422,
@@ -1589,6 +1594,7 @@ impl ErrorCode {
             Self::InternalError => "未预期服务端错误",
             Self::JobJsonInvalid => "任务参数无法序列化",
             Self::JobNotFound => "任务不存在",
+            Self::JobQueueUnavailable => "任务队列不可用，请稍后重试",
             Self::LocalScanAlreadyRunning => "已有本地扫描任务正在执行，请等待完成或租约到期后重试",
             Self::LocalScanArchiveTargetExhausted => "归档目标名称已耗尽",
             Self::LocalScanCrateMetadataInvalid => "本地扫描发现的 crate 元数据无效",
@@ -1808,8 +1814,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn catalog_has_282_entries() {
-        assert_eq!(ErrorCode::ALL.len(), 282);
+    fn catalog_has_283_entries() {
+        assert_eq!(ErrorCode::ALL.len(), 283);
     }
 
     #[test]
