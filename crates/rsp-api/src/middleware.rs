@@ -8,6 +8,18 @@ use axum::response::Response;
 use rsp_common::{REQUEST_ID_HEADER, RequestId};
 use tower::{Layer, Service};
 
+tokio::task_local! {
+    /// 当前请求的链路 ID，供 `IntoResponse` 实现读取。
+    static CURRENT_REQUEST_ID: RequestId;
+}
+
+/// 取当前请求的链路 ID；不在请求上下文中时临时生成一个。
+pub fn current_request_id() -> RequestId {
+    CURRENT_REQUEST_ID
+        .try_with(Clone::clone)
+        .unwrap_or_else(|_| RequestId::generate())
+}
+
 /// 请求链路 ID 中间件层。
 #[derive(Debug, Clone, Copy, Default)]
 pub struct RequestIdLayer;
@@ -51,10 +63,11 @@ where
 
         req.extensions_mut().insert(request_id.clone());
         let echo = request_id.as_str().to_owned();
-
+        let scope_id = request_id.clone();
         let future = self.inner.call(req);
+
         Box::pin(async move {
-            let mut response = future.await?;
+            let mut response = CURRENT_REQUEST_ID.scope(scope_id, future).await?;
             if let Ok(value) = echo.parse() {
                 response.headers_mut().insert(header, value);
             }

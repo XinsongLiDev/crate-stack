@@ -1,14 +1,33 @@
-//! 健康检查端点的集成测试。
+//! 健康检查与错误响应端点的集成测试。
 
 use std::sync::Arc;
 
+use axum::Router;
+use axum::routing::get;
 use axum_test::TestServer;
 use rsp_api::AppState;
+use rsp_common::ErrorCode;
 use rsp_config::Config;
+
+async fn panic_handler() -> axum::http::StatusCode {
+    panic!("模拟 panic，验证统一 500 响应");
+}
 
 fn server() -> TestServer {
     let state = AppState::new(Config::default());
     TestServer::new(rsp_api::build_router(Arc::clone(&state))).expect("测试服务器应可创建")
+}
+
+fn server_with_extra_routes() -> TestServer {
+    let state = AppState::new(Config::default());
+    let extra = Router::new()
+        .route(
+            "/api/boom",
+            get(|| async { rsp_api::ApiError::new(ErrorCode::ArtifactNotFound) }),
+        )
+        .route("/api/panic", get(panic_handler));
+    let app = rsp_api::with_common_layers(rsp_api::build_routes(Arc::clone(&state)).merge(extra));
+    TestServer::new(app).expect("测试服务器应可创建")
 }
 
 #[tokio::test]
@@ -38,7 +57,56 @@ async fn health_echoes_incoming_request_id() {
 }
 
 #[tokio::test]
-async fn unknown_route_is_404() {
+async fn unknown_route_returns_unified_404() {
     let response = server().get("/api/unknown").await;
     response.assert_status_not_found();
+
+    let body: serde_json::Value = response.json();
+    assert_eq!(body["code"], "RESOURCE_NOT_FOUND");
+    assert!(body.get("data").is_none());
+    assert!(
+        response
+            .header("x-request-id")
+            .to_str()
+            .is_ok_and(|v| !v.is_empty())
+    );
+}
+
+#[tokio::test]
+async fn wrong_method_returns_unified_405() {
+    let response = server().post("/api/health").await;
+    response.assert_status(axum::http::StatusCode::METHOD_NOT_ALLOWED);
+
+    let body: serde_json::Value = response.json();
+    assert_eq!(body["code"], "HTTP_METHOD_NOT_ALLOWED");
+}
+
+#[tokio::test]
+async fn app_error_maps_to_status_and_code() {
+    let response = server_with_extra_routes().get("/api/boom").await;
+    response.assert_status(axum::http::StatusCode::NOT_FOUND);
+
+    let body: serde_json::Value = response.json();
+    assert_eq!(body["code"], "ARTIFACT_NOT_FOUND");
+    assert_eq!(body["message"], "制品不存在");
+    assert!(body.get("data").is_none());
+}
+
+#[tokio::test]
+async fn panic_is_caught_and_returns_unified_500() {
+    let response = server_with_extra_routes().get("/api/panic").await;
+    response.assert_status_internal_server_error();
+
+    let body: serde_json::Value = response.json();
+    assert_eq!(body["code"], "INTERNAL_ERROR");
+    assert!(body.get("data").is_none());
+}
+
+#[tokio::test]
+async fn success_envelope_is_camel_case() {
+    let response = server().get("/api/health").await;
+    let body: serde_json::Value = response.json();
+    assert_eq!(body["code"], "OK");
+    assert!(body.get("requestId").is_some());
+    assert!(body.get("request_id").is_none());
 }

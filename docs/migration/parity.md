@@ -10,10 +10,10 @@ Java 版每项能力在 Rust 版的状态，作为迁移进度唯一事实来源
 
 | 能力 | Java 位置 | Rust 目标 | 状态 |
 | --- | --- | --- | --- |
-| 统一响应 `ApiResult` | `rp-common/.../common/api/ApiResult.java` | `rsp-common` | 进行中 |
-| 分页 `PageResult` | `rp-common/.../common/api/PageResult.java` | `rsp-common` | 进行中 |
-| 错误码 282 条 | `rp-common/.../exception/ErrorCode.java` | `rsp-common::error` | 未开始 |
-| requestId 过滤 | `rp-common/.../common/web/RequestIdFilter.java` | `rsp-api` 中间件 | 进行中 |
+| 统一响应 `ApiResult` | `rp-common/.../common/api/ApiResult.java` | `rsp-common` | 已对齐 |
+| 分页 `PageResult` | `rp-common/.../common/api/PageResult.java` | `rsp-common` | 已对齐 |
+| 错误码 282 条 | `rp-common/.../exception/ErrorCode.java` | `rsp-common::error` | 已对齐 |
+| requestId 过滤 | `rp-common/.../common/web/RequestIdFilter.java` | `rsp-api` 中间件 | 已对齐 |
 | 存储抽象 | `rp-infrastructure/.../storage/` | `rsp-infra::storage` | 未开始 |
 | 数据库实体 | `rp-infrastructure/.../entity/` | `rsp-infra::entity` | 未开始 |
 | 配置与 profile | `application*.yml` | `rsp-config` | 进行中 |
@@ -81,7 +81,7 @@ Java 版每项能力在 Rust 版的状态，作为迁移进度唯一事实来源
 | 分片上传 | `/api/chunk-uploads` | 未开始 |
 | 制品检索 | `GET /api/artifacts` | 未开始 |
 | 制品下载 | `GET /api/artifacts/{id}/download` | 未开始 |
-| 健康检查 | `GET /api/health` | 进行中 |
+| 健康检查 | `GET /api/health` | 已对齐 |
 
 ## 不迁移
 
