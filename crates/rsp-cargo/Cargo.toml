@@ -26,7 +26,7 @@ tar = "0.4"
 flate2 = "1"
 toml = { workspace = true }
 sea-orm = { version = "2", features = ["sqlx-postgres", "runtime-tokio-rustls", "macros"] }
-tokio = { version = "1", features = ["fs", "io-util"] }
+tokio = { version = "1", features = ["fs", "io-util", "rt"] }
 uuid = { workspace = true }
 
 [dev-dependencies]

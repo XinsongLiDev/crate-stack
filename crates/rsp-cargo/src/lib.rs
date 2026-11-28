@@ -7,6 +7,7 @@ pub mod line;
 pub mod manifest;
 pub mod model;
 pub mod owner;
+pub mod proxy;
 pub mod publish;
 pub mod rebuild;
 pub mod registry;
@@ -30,6 +31,7 @@ pub use model::{
     CargoUserResponse, CargoUserUpdateRequest,
 };
 pub use owner::CargoOwnerService;
+pub use proxy::{CargoProxyCrateService, CargoProxyIndexProvider, ProxyCrateFile, to_storage_path};
 pub use publish::{
     CargoPublishPayload, CargoPublishService, MAX_CRATE_BYTES, MAX_METADATA_BYTES, read_payload,
 };
