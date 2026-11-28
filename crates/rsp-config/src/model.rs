@@ -142,6 +142,16 @@ pub enum DeploymentMode {
 }
 
 impl DeploymentMode {
+    /// 稳定协议值：`auto`=1、`intranet`=2、`internet`=3、`mixed`=4。
+    pub const fn code(self) -> i32 {
+        match self {
+            Self::Auto => 1,
+            Self::Intranet => 2,
+            Self::Internet => 3,
+            Self::Mixed => 4,
+        }
+    }
+
     /// 是否为内网硬边界模式。
     pub fn is_intranet(self) -> bool {
         matches!(self, Self::Intranet)
