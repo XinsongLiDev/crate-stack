@@ -179,6 +179,39 @@ async fn seed_version(database: &DatabaseConnection, crate_name: &str, version: 
     .id
 }
 
+/// 插入一条代理缓存版本记录（source = 4）。
+async fn seed_proxy_version(database: &DatabaseConnection, crate_name: &str, version: &str) -> i64 {
+    let now = chrono::Utc::now().fixed_offset();
+    crate_version::Entity::insert(crate_version::ActiveModel {
+        registry_code: sea_orm::Set("hosted".to_owned()),
+        crate_name: sea_orm::Set(crate_name.to_owned()),
+        crate_display_name: sea_orm::Set(Some(crate_name.to_owned())),
+        crate_version: sea_orm::Set(version.to_owned()),
+        semver_key: sea_orm::Set(Some(version.to_owned())),
+        dependencies_json: sea_orm::Set("[]".to_owned()),
+        features_json: sea_orm::Set("{}".to_owned()),
+        features2_json: sea_orm::Set(None),
+        links: sea_orm::Set(None),
+        rust_version: sea_orm::Set(None),
+        description: sea_orm::Set(Some("代理缓存".to_owned())),
+        yanked: sea_orm::Set(false),
+        size_bytes: sea_orm::Set(8),
+        sha256: sea_orm::Set("c".repeat(64)),
+        file_name: sea_orm::Set(format!("{crate_name}-{version}.crate")),
+        storage_path: sea_orm::Set(format!(
+            "cargo/proxy-cache/hosted/crates/{crate_name}/{version}.crate"
+        )),
+        source: sea_orm::Set(4),
+        created_at: sea_orm::Set(now),
+        updated_at: sea_orm::Set(now),
+        ..Default::default()
+    })
+    .exec_with_returning(database)
+    .await
+    .expect("插入代理缓存版本失败")
+    .id
+}
+
 #[tokio::test]
 async fn publish_stores_crate_and_reports_warnings() {
     let Some((state, database)) = prepare().await else {
@@ -515,4 +548,65 @@ async fn admin_cargo_user_rejects_duplicate_and_invalid_username() {
     response.assert_status_bad_request();
     let body: Value = response.json();
     assert_eq!(body["message"], json!("用户名长度必须在 3-128 之间"));
+}
+
+#[tokio::test]
+async fn search_lists_local_crates_and_excludes_proxy_cache() {
+    let Some((state, database)) = prepare().await else {
+        return;
+    };
+    seed_version(&database, "serde", "1.0.0").await;
+    seed_version(&database, "serde", "1.0.1").await;
+    seed_proxy_version(&database, "serde", "9.9.9").await;
+    let server = server(state);
+
+    let response = server.get("/api/cargo/hosted/api/v1/crates?q=ser").await;
+    response.assert_status_ok();
+    let body: Value = response.json();
+    assert_eq!(body["meta"]["total"], json!(1));
+    assert_eq!(body["crates"][0]["name"], json!("serde"));
+    assert_eq!(body["crates"][0]["max_version"], json!("1.0.1"));
+
+    let response = server
+        .get("/api/cargo/hosted/proxy-api/api/v1/crates?q=ser")
+        .await;
+    response.assert_status_ok();
+    let body: Value = response.json();
+    assert_eq!(body["crates"][0]["max_version"], json!("9.9.9"));
+}
+
+#[tokio::test]
+async fn search_versions_filters_by_keyword() {
+    let Some((state, database)) = prepare().await else {
+        return;
+    };
+    seed_version(&database, "serde", "1.0.0").await;
+    seed_version(&database, "tokio", "1.2.3").await;
+    let server = server(state);
+
+    let response = server.get("/api/cargo/hosted/versions?keyword=tok").await;
+    response.assert_status_ok();
+    let body: Value = response.json();
+    assert_eq!(body["data"]["total"], json!(1));
+    assert_eq!(body["data"]["items"][0]["crateName"], json!("tokio"));
+    assert_eq!(body["data"]["items"][0]["crateVersion"], json!("1.2.3"));
+}
+
+#[tokio::test]
+async fn proxy_config_points_at_proxy_api() {
+    let Some((state, _database)) = prepare().await else {
+        return;
+    };
+    let server = server(state);
+    let response = server.get("/api/cargo/hosted/proxy/config.json").await;
+    response.assert_status_ok();
+    let body: Value = response.json();
+    assert_eq!(
+        body["api"],
+        json!("http://localhost/api/cargo/hosted/proxy-api")
+    );
+    assert_eq!(
+        body["dl"],
+        json!("http://localhost/api/cargo/hosted/proxy-api/v1/crates/{crate}/{version}/download")
+    );
 }

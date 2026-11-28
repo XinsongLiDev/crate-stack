@@ -9,6 +9,7 @@ pub mod model;
 pub mod owner;
 pub mod publish;
 pub mod registry;
+pub mod search;
 pub mod service;
 pub mod user;
 pub mod version;
@@ -32,6 +33,10 @@ pub use publish::{
     CargoPublishPayload, CargoPublishService, MAX_CRATE_BYTES, MAX_METADATA_BYTES, read_payload,
 };
 pub use registry::{DEFAULT_REGISTRY_CODE, normalize_registry_code, resolve_public_base_url};
+pub use search::{
+    CargoSearchCrateResponse, CargoSearchMetaResponse, CargoSearchResponse, CargoSearchService,
+    CrateVersionView, normalize_keyword, select_search_entry,
+};
 pub use service::{
     CargoIndexService, INDEX_CACHE_MAX_BYTES, INDEX_CACHE_MAX_ENTRIES, INDEX_CACHE_TTL,
     NoProxyIndex, ProxyIndexProvider, UpstreamIndex, build_snapshot,

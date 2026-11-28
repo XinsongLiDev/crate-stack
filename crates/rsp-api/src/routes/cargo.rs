@@ -6,7 +6,7 @@
 use std::sync::Arc;
 
 use axum::body::Body;
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, put};
@@ -15,14 +15,37 @@ use futures_util::TryStreamExt;
 use rsp_cargo::{
     CARGO_INDEX_MEDIA_TYPE, CargoApiOkResponse, CargoErrorResponse, CargoOwnerMutationRequest,
     CargoOwnerService, CargoPublishService, CargoRegistryConfigView, CargoRegistryService,
-    CargoUserResponse, format_http_date, is_not_modified, normalize_registry_code, read_payload,
-    resolve_public_base_url,
+    CargoSearchService, CargoUserResponse, CrateVersionView, format_http_date, is_not_modified,
+    normalize_registry_code, read_payload, resolve_public_base_url,
 };
-use rsp_common::AppError;
+use rsp_common::{ApiResult, AppError, PageResult};
+use serde::Deserialize;
 
 use crate::cargo_auth::CargoUser;
+use crate::error::ApiError;
 use crate::file_response::{FileResponse, build_file_response};
+use crate::middleware::current_request_id;
 use crate::state::AppState;
+
+/// `cargo search` 查询参数。
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct SearchQuery {
+    /// 关键字。
+    pub q: Option<String>,
+    /// 每页数量，默认 10、上限 100。
+    pub per_page: Option<i64>,
+}
+
+/// 管理端版本列表查询参数。
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct VersionQuery {
+    /// 关键字，匹配 crate 名称、版本或 SHA-256。
+    pub keyword: Option<String>,
+    /// 页码，默认 1。
+    pub page: Option<u64>,
+    /// 每页数量，默认 20、上限 100。
+    pub size: Option<u64>,
+}
 
 /// Cargo registry 协议响应媒体类型。
 pub const CARGO_REGISTRY_MEDIA_TYPE: &str = "application/vnd.rust.package-registry.v1+json";
@@ -52,6 +75,16 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route(
             "/api/cargo/{registry_code}/api/v1/crates/{crate_name}/{crate_version}/unyank",
             put(unyank),
+        )
+        .route("/api/cargo/{registry_code}/api/v1/crates", get(search))
+        .route("/api/cargo/{registry_code}/versions", get(versions))
+        .route(
+            "/api/cargo/{registry_code}/proxy/config.json",
+            get(proxy_config),
+        )
+        .route(
+            "/api/cargo/{registry_code}/proxy-api/api/v1/crates",
+            get(proxy_search),
         )
         .route("/api/cargo/{registry_code}/{*index_path}", get(index))
 }
@@ -329,6 +362,83 @@ async fn remove_owners(
     }
 }
 
+/// `GET /api/cargo/{registry}/api/v1/crates?q&per_page`：cargo search。
+async fn search(
+    State(state): State<Arc<AppState>>,
+    Path(registry_code): Path<String>,
+    Query(query): Query<SearchQuery>,
+) -> Response {
+    let service = match search_service(&state) {
+        Ok(service) => service,
+        Err(error) => return cargo_error(error),
+    };
+    match service
+        .search(&registry_code, query.q.as_deref(), query.per_page)
+        .await
+    {
+        Ok(view) => Json(view).into_response(),
+        Err(error) => cargo_error(error),
+    }
+}
+
+/// `GET /api/cargo/{registry}/versions?keyword&page&size`：管理端版本列表。
+async fn versions(
+    State(state): State<Arc<AppState>>,
+    Path(registry_code): Path<String>,
+    Query(query): Query<VersionQuery>,
+) -> Result<Json<ApiResult<PageResult<CrateVersionView>>>, ApiError> {
+    let service = search_service(&state).map_err(ApiError::from)?;
+    let page = query.page.unwrap_or(1);
+    let size = query.size.unwrap_or(20);
+    let result = service
+        .search_versions(Some(&registry_code), query.keyword.as_deref(), page, size)
+        .await
+        .map_err(ApiError::from)?;
+    Ok(Json(ApiResult::ok(
+        result,
+        current_request_id().into_string(),
+    )))
+}
+
+/// `GET /api/cargo/{registry}/proxy/config.json`：代理 registry 配置。
+async fn proxy_config(
+    State(state): State<Arc<AppState>>,
+    Path(registry_code): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    match proxy_config_view(&state, &registry_code, &headers) {
+        Ok(view) => {
+            let body = serde_json::to_string(&view).unwrap_or_else(|_| "{}".to_string());
+            let mut response = Response::new(Body::from(body));
+            response.headers_mut().insert(
+                header::CONTENT_TYPE,
+                HeaderValue::from_static(CARGO_REGISTRY_MEDIA_TYPE),
+            );
+            response
+        }
+        Err(error) => cargo_error(error),
+    }
+}
+
+/// `GET /api/cargo/{registry}/proxy-api/api/v1/crates?q&per_page`：只检索代理缓存。
+async fn proxy_search(
+    State(state): State<Arc<AppState>>,
+    Path(registry_code): Path<String>,
+    Query(query): Query<SearchQuery>,
+) -> Response {
+    let service = match search_service(&state) {
+        Ok(service) => service,
+        Err(error) => return cargo_error(error),
+    };
+    match service
+        .proxy_search(&registry_code, query.q.as_deref(), query.per_page)
+        .await
+    {
+        Ok(view) => Json(view).into_response(),
+        Err(error) => cargo_error(error),
+    }
+}
+
 /// 执行 yank 状态切换并失效索引缓存。
 async fn set_yanked(
     state: Arc<AppState>,
@@ -362,6 +472,11 @@ fn registry_service(state: &AppState) -> Result<CargoRegistryService, AppError> 
     ))
 }
 
+/// 构造 Cargo 检索服务。
+fn search_service(state: &AppState) -> Result<CargoSearchService, AppError> {
+    Ok(CargoSearchService::new(state.require_database()?.clone()))
+}
+
 /// 构造 Cargo owner 业务服务。
 fn owner_service(state: &AppState) -> Result<CargoOwnerService, AppError> {
     Ok(CargoOwnerService::new(state.require_database()?.clone()))
@@ -391,6 +506,37 @@ fn config_view(
     )?;
     let api = format!("{base_url}/api/cargo/{registry}");
     let dl = format!("{api}/api/v1/crates/{{crate}}/{{version}}/download");
+    Ok(CargoRegistryConfigView {
+        dl,
+        api,
+        auth_required: config.cargo.auth.enabled,
+    })
+}
+
+/// 构造代理 `config.json` 视图。
+fn proxy_config_view(
+    state: &AppState,
+    registry_code: &str,
+    headers: &HeaderMap,
+) -> Result<CargoRegistryConfigView, AppError> {
+    let registry = normalize_registry_code(registry_code)?;
+    let config = state.config();
+    let base_url = resolve_public_base_url(
+        config
+            .server
+            .public_base_url
+            .as_deref()
+            .filter(|value| !value.trim().is_empty()),
+        config.server.forward_headers,
+        header_str(headers, header::HOST),
+        header_str(
+            headers,
+            header::HeaderName::from_static("x-forwarded-proto"),
+        ),
+        header_str(headers, header::HeaderName::from_static("x-forwarded-host")),
+    )?;
+    let api = format!("{base_url}/api/cargo/{registry}/proxy-api");
+    let dl = format!("{api}/v1/crates/{{crate}}/{{version}}/download");
     Ok(CargoRegistryConfigView {
         dl,
         api,
