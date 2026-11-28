@@ -1,0 +1,435 @@
+//! rustup 仓库 v2 离线包 tar 写入器。
+//!
+//! 对应 Java 版 `RustupRepositoryV2Exporter` 与 `RustupVolumeWriter`：按固定顺序写入
+//! `manifest.json`、7 个 zstd JSONL 元数据条目与原始 blob，支持单卷与按大小切卷。
+
+use std::fs::File;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+use chrono::Utc;
+use rsp_common::{AppError, ErrorCode};
+use rsp_infra::storage::LocalStorage;
+use sha2::{Digest, Sha256};
+
+use super::planner::RustupRepositoryExportPlanner;
+use super::{
+    EXPORT_DIRECTORY, MANIFEST_ENTRY, MULTIVOLUME_FORMAT, MULTIVOLUME_VERSION,
+    RustupRepositoryExportPlan, RustupRepositoryExportResult, RustupRepositoryExportSelection,
+    RustupRepositoryMultiVolumeExportResponse, RustupRepositoryV2MultiVolumeManifest,
+    RustupRepositoryV2VolumeMetadata, saturated_add,
+};
+
+/// 单个 tar 条目的 512 字节对齐余量，用于切卷预估。
+const TAR_ENTRY_OVERHEAD_BYTES: i64 = 1024;
+
+/// 导出进度回调。
+pub type ExportProgress<'a> = dyn FnMut(i64, i64) + Send + 'a;
+
+/// 带计数与摘要的写入器。
+struct HashingWriter {
+    file: File,
+    hasher: Sha256,
+    size: i64,
+}
+
+impl HashingWriter {
+    fn create(path: &Path) -> Result<Self, AppError> {
+        let file = File::create(path)
+            .map_err(|error| AppError::new(ErrorCode::InternalError).with_source(error))?;
+        Ok(Self {
+            file,
+            hasher: Sha256::new(),
+            size: 0,
+        })
+    }
+
+    fn size(&self) -> i64 {
+        self.size
+    }
+
+    fn finish(self) -> Result<(i64, String), AppError> {
+        self.file
+            .sync_all()
+            .map_err(|error| AppError::new(ErrorCode::InternalError).with_source(error))?;
+        Ok((self.size, hex::encode(self.hasher.finalize())))
+    }
+}
+
+impl Write for HashingWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let written = self.file.write(buf)?;
+        self.hasher.update(&buf[..written]);
+        self.size += written as i64;
+        Ok(written)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.file.flush()
+    }
+}
+
+/// 已发布分卷信息。
+#[derive(Debug, Clone)]
+struct PublishedVolume {
+    metadata: RustupRepositoryV2VolumeMetadata,
+    path: PathBuf,
+}
+
+/// rustup 仓库 v2 导出服务。
+#[derive(Debug, Clone)]
+pub struct RustupRepositoryExportService {
+    planner: RustupRepositoryExportPlanner,
+    storage: LocalStorage,
+}
+
+impl RustupRepositoryExportService {
+    /// 构造导出服务。
+    pub fn new(planner: RustupRepositoryExportPlanner, storage: LocalStorage) -> Self {
+        Self { planner, storage }
+    }
+
+    /// 导出单卷 tar 包。
+    pub async fn export_single(
+        &self,
+        selection: Option<&RustupRepositoryExportSelection>,
+    ) -> Result<RustupRepositoryExportResult, AppError> {
+        self.export_single_with_progress(selection, |_, _| {}).await
+    }
+
+    /// 导出单卷 tar 包，并上报导出进度。
+    pub async fn export_single_with_progress<F>(
+        &self,
+        selection: Option<&RustupRepositoryExportSelection>,
+        mut progress: F,
+    ) -> Result<RustupRepositoryExportResult, AppError>
+    where
+        F: FnMut(i64, i64) + Send + 'static,
+    {
+        let plan = self.planner.build_plan(selection).await?;
+        let storage = self.storage.clone();
+        tokio::task::spawn_blocking(move || write_export(&storage, plan, None, &mut progress))
+            .await
+            .map_err(|error| AppError::new(ErrorCode::InternalError).with_source(error))?
+    }
+
+    /// 按单卷大小上限导出多卷 tar 包。
+    pub async fn export_multi_volume(
+        &self,
+        selection: Option<&RustupRepositoryExportSelection>,
+        max_volume_size_bytes: i64,
+    ) -> Result<RustupRepositoryMultiVolumeExportResponse, AppError> {
+        self.export_multi_volume_with_progress(selection, max_volume_size_bytes, |_, _| {})
+            .await
+    }
+
+    /// 按单卷大小上限导出多卷 tar 包，并上报导出进度。
+    pub async fn export_multi_volume_with_progress<F>(
+        &self,
+        selection: Option<&RustupRepositoryExportSelection>,
+        max_volume_size_bytes: i64,
+        mut progress: F,
+    ) -> Result<RustupRepositoryMultiVolumeExportResponse, AppError>
+    where
+        F: FnMut(i64, i64) + Send + 'static,
+    {
+        let plan = self.planner.build_plan(selection).await?;
+        let downloaded_only = selection
+            .map(|value| value.downloaded_only != Some(false))
+            .unwrap_or(true);
+        let storage = self.storage.clone();
+        let result = tokio::task::spawn_blocking(move || {
+            write_export(&storage, plan, Some(max_volume_size_bytes), &mut progress)
+        })
+        .await
+        .map_err(|error| AppError::new(ErrorCode::InternalError).with_source(error))??;
+        let mut volume_relative_paths: Vec<String> = Vec::new();
+        let mut volume_file_names: Vec<String> = Vec::new();
+        for volume in &result.volume_metadata {
+            volume_file_names.push(volume.file_name.clone());
+        }
+        for path in &result.volume_paths {
+            volume_relative_paths.push(path.clone());
+        }
+        Ok(RustupRepositoryMultiVolumeExportResponse {
+            manifest_relative_path: result.manifest_path.clone().unwrap_or_default(),
+            manifest_file_name: result
+                .manifest_path
+                .as_deref()
+                .and_then(|path| Path::new(path).file_name())
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+            volume_relative_paths,
+            volume_file_names,
+            total_volumes: result.volume_metadata.len() as i32,
+            total_size_bytes: result.total_size_bytes,
+            snapshot_count: result.snapshot_count,
+            versions: result.versions,
+            downloaded_only,
+            max_volume_size_bytes,
+        })
+    }
+}
+
+fn write_export(
+    storage: &LocalStorage,
+    plan: RustupRepositoryExportPlan,
+    max_volume_size_bytes: Option<i64>,
+    progress: &mut ExportProgress<'_>,
+) -> Result<RustupRepositoryExportResult, AppError> {
+    let exports_dir = storage.resolve(Path::new(EXPORT_DIRECTORY))?;
+    std::fs::create_dir_all(&exports_dir)
+        .map_err(|error| AppError::new(ErrorCode::InternalError).with_source(error))?;
+    let timestamp = Utc::now().format("%Y%m%d%H%M%S").to_string();
+    let prefix = format!(
+        "rust-rsp-rustup-repository-v2-{timestamp}-{}",
+        uuid::Uuid::new_v4()
+    );
+    let multi_volume = max_volume_size_bytes.is_some();
+    let total_bytes = plan.blob_bytes.max(0);
+    let step = (total_bytes / 100).max(64 * 1024 * 1024);
+    let mut completed = 0_i64;
+    let mut next_report = step;
+    let mut published: Vec<PublishedVolume> = Vec::new();
+    let result = (|| -> Result<RustupRepositoryExportResult, AppError> {
+        let mut volumes: Vec<RustupRepositoryV2VolumeMetadata> = Vec::new();
+        let mut volume_paths: Vec<String> = Vec::new();
+        let mut total_size_bytes = 0_i64;
+        let volume_limit = max_volume_size_bytes.unwrap_or_default();
+
+        let open_volume = |index: i32| -> Result<VolumeWriter, AppError> {
+            let file_name = if multi_volume {
+                format!("{prefix}-volume-{index}.tar")
+            } else {
+                format!("{prefix}.tar")
+            };
+            VolumeWriter::open(&exports_dir, &file_name)
+        };
+
+        let mut current = open_volume(0)?;
+        write_header(&mut current, &plan)?;
+        let mut header_size = current.size();
+        for blob in &plan.blobs {
+            let size = blob.size_bytes;
+            if multi_volume
+                && current.size() > header_size
+                && saturated_add(
+                    current.size(),
+                    saturated_add(size, TAR_ENTRY_OVERHEAD_BYTES),
+                ) > volume_limit
+            {
+                let index = volumes.len() as i32;
+                let finished = current.publish(index)?;
+                total_size_bytes = saturated_add(total_size_bytes, finished.metadata.size_bytes);
+                volume_paths.push(relative_export_path(storage, &finished.path));
+                published.push(finished.clone());
+                volumes.push(finished.metadata);
+                current = open_volume(index + 1)?;
+                write_header(&mut current, &plan)?;
+                header_size = current.size();
+            }
+            current.append_file(&blob.entry_path, &blob.source_path)?;
+            completed = saturated_add(completed, size);
+            if completed >= next_report || completed >= total_bytes {
+                next_report = saturated_add(next_report, step);
+                progress(completed, total_bytes);
+            }
+        }
+        let index = volumes.len() as i32;
+        let finished = current.publish(index)?;
+        total_size_bytes = saturated_add(total_size_bytes, finished.metadata.size_bytes);
+        volume_paths.push(relative_export_path(storage, &finished.path));
+        if multi_volume {
+            published.push(finished.clone());
+            volumes.push(finished.metadata.clone());
+            let manifest = RustupRepositoryV2MultiVolumeManifest {
+                format: MULTIVOLUME_FORMAT.to_owned(),
+                version: MULTIVOLUME_VERSION,
+                total_volumes: volumes.len() as i32,
+                max_volume_size_bytes: volume_limit,
+                volumes: volumes.clone(),
+            };
+            let manifest_bytes = serde_json::to_vec(&manifest).map_err(|error| {
+                AppError::new(ErrorCode::RustupExportJsonInvalid).with_source(error)
+            })?;
+            let manifest_name = format!("{prefix}-manifest.json");
+            let manifest_path = write_atomic(&exports_dir, &manifest_name, &manifest_bytes)?;
+            let manifest_digest = super::bytes_digest(&manifest_bytes);
+            Ok(RustupRepositoryExportResult {
+                archive_path: None,
+                manifest_path: Some(relative_export_path(storage, &manifest_path)),
+                volume_paths,
+                volume_metadata: volumes,
+                total_size_bytes: saturated_add(total_size_bytes, manifest_bytes.len() as i64),
+                snapshot_count: plan.manifest.counts.snapshots,
+                versions: plan.versions.clone(),
+                archive_sha256: None,
+                manifest_size_bytes: manifest_bytes.len() as i64,
+                manifest_sha256: Some(manifest_digest),
+                multi_volume: true,
+            })
+        } else {
+            let archive_sha256 = finished.metadata.sha256.clone();
+            Ok(RustupRepositoryExportResult {
+                archive_path: Some(relative_export_path(storage, &finished.path)),
+                manifest_path: None,
+                volume_paths,
+                volume_metadata: vec![finished.metadata],
+                total_size_bytes,
+                snapshot_count: plan.manifest.counts.snapshots,
+                versions: plan.versions.clone(),
+                archive_sha256: Some(archive_sha256),
+                manifest_size_bytes: 0,
+                manifest_sha256: None,
+                multi_volume: false,
+            })
+        }
+    })();
+    if result.is_err() {
+        for volume in &published {
+            let _ = std::fs::remove_file(&volume.path);
+        }
+    }
+    for entry in &plan.metadata_entries {
+        let _ = std::fs::remove_file(&entry.temp_path);
+    }
+    result
+}
+
+fn write_header(
+    writer: &mut VolumeWriter,
+    plan: &RustupRepositoryExportPlan,
+) -> Result<(), AppError> {
+    writer.append_bytes(MANIFEST_ENTRY, &plan.manifest_bytes)?;
+    for entry in &plan.metadata_entries {
+        writer.append_file(&entry.entry_path, &entry.temp_path)?;
+    }
+    Ok(())
+}
+
+fn relative_export_path(storage: &LocalStorage, absolute: &Path) -> String {
+    absolute
+        .strip_prefix(storage.root())
+        .map(|path| path.to_string_lossy().replace('\\', "/"))
+        .unwrap_or_else(|_| absolute.to_string_lossy().replace('\\', "/"))
+}
+
+fn write_atomic(directory: &Path, file_name: &str, bytes: &[u8]) -> Result<PathBuf, AppError> {
+    let target = directory.join(file_name);
+    let temp = directory.join(format!(".{file_name}.tmp-{}", uuid::Uuid::new_v4()));
+    let result = (|| -> Result<(), AppError> {
+        let mut file = File::create(&temp)
+            .map_err(|error| AppError::new(ErrorCode::InternalError).with_source(error))?;
+        file.write_all(bytes)
+            .map_err(|error| AppError::new(ErrorCode::InternalError).with_source(error))?;
+        file.sync_all()
+            .map_err(|error| AppError::new(ErrorCode::InternalError).with_source(error))?;
+        Ok(())
+    })();
+    if let Err(error) = result {
+        let _ = std::fs::remove_file(&temp);
+        return Err(error);
+    }
+    std::fs::rename(&temp, &target)
+        .map_err(|error| AppError::new(ErrorCode::InternalError).with_source(error))?;
+    Ok(target)
+}
+
+struct VolumeWriter {
+    temp_path: PathBuf,
+    target_path: PathBuf,
+    builder: Option<tar::Builder<HashingWriter>>,
+    size: i64,
+}
+
+impl VolumeWriter {
+    fn open(directory: &Path, file_name: &str) -> Result<Self, AppError> {
+        let target_path = directory.join(file_name);
+        let temp_path = directory.join(format!(".{file_name}.tmp-{}", uuid::Uuid::new_v4()));
+        let writer = HashingWriter::create(&temp_path)?;
+        Ok(Self {
+            temp_path,
+            target_path,
+            builder: Some(tar::Builder::new(writer)),
+            size: 0,
+        })
+    }
+
+    fn size(&self) -> i64 {
+        self.size
+    }
+
+    fn builder(&mut self) -> Result<&mut tar::Builder<HashingWriter>, AppError> {
+        self.builder
+            .as_mut()
+            .ok_or_else(|| AppError::new(ErrorCode::InternalError))
+    }
+
+    fn append_bytes(&mut self, entry_path: &str, bytes: &[u8]) -> Result<(), AppError> {
+        let header = tar_header(entry_path, bytes.len() as i64)?;
+        let builder = self.builder()?;
+        builder
+            .append(&header, bytes)
+            .map_err(|error| AppError::new(ErrorCode::InternalError).with_source(error))?;
+        self.size = builder.get_ref().size();
+        Ok(())
+    }
+
+    fn append_file(&mut self, entry_path: &str, source: &Path) -> Result<(), AppError> {
+        let metadata = std::fs::metadata(source)
+            .map_err(|error| AppError::new(ErrorCode::InternalError).with_source(error))?;
+        let header = tar_header(
+            entry_path,
+            i64::try_from(metadata.len()).unwrap_or(i64::MAX),
+        )?;
+        let file = File::open(source)
+            .map_err(|error| AppError::new(ErrorCode::InternalError).with_source(error))?;
+        let builder = self.builder()?;
+        builder
+            .append(&header, file)
+            .map_err(|error| AppError::new(ErrorCode::InternalError).with_source(error))?;
+        self.size = builder.get_ref().size();
+        Ok(())
+    }
+
+    fn publish(mut self, index: i32) -> Result<PublishedVolume, AppError> {
+        if let Some(builder) = self.builder.take() {
+            let mut writer = builder
+                .into_inner()
+                .map_err(|error| AppError::new(ErrorCode::InternalError).with_source(error))?;
+            writer
+                .flush()
+                .map_err(|error| AppError::new(ErrorCode::InternalError).with_source(error))?;
+            let (size, sha256) = writer.finish()?;
+            std::fs::rename(&self.temp_path, &self.target_path)
+                .map_err(|error| AppError::new(ErrorCode::InternalError).with_source(error))?;
+            let file_name = self
+                .target_path
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            return Ok(PublishedVolume {
+                metadata: RustupRepositoryV2VolumeMetadata {
+                    volume_index: index,
+                    file_name,
+                    size_bytes: size,
+                    sha256,
+                },
+                path: self.target_path,
+            });
+        }
+        Err(AppError::new(ErrorCode::InternalError))
+    }
+}
+
+fn tar_header(entry_path: &str, size: i64) -> Result<tar::Header, AppError> {
+    let mut header = tar::Header::new_gnu();
+    header
+        .set_path(entry_path)
+        .map_err(|error| AppError::new(ErrorCode::InternalError).with_source(error))?;
+    header.set_size(u64::try_from(size).unwrap_or(0));
+    header.set_mode(0o644);
+    header.set_mtime(Utc::now().timestamp().max(0) as u64);
+    header.set_cksum();
+    Ok(header)
+}

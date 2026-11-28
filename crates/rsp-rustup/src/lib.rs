@@ -1,9 +1,11 @@
 //! rustup 域：dist / update 镜像、快照与同步任务。
 
+pub mod bundle;
 pub mod channel;
 pub mod channel_service;
 pub mod client_manifest;
 pub mod digest;
+pub mod export_task;
 pub mod manifest;
 pub mod path;
 pub mod proxy;
@@ -23,6 +25,10 @@ pub use client_manifest::{
     rewrite_urls,
 };
 pub use digest::{normalize_sha256, sha256_bytes, sha256_file};
+pub use export_task::{
+    CreateRustupExportTaskRequest, NormalizedRustupExportRequest, RustupExportArtifact,
+    RustupExportFile, RustupExportTaskResult, RustupExportTaskService,
+};
 pub use manifest::{
     KIND_COMPONENT, KIND_EXTENSION, KIND_PACKAGE, RustupExpectedFile, RustupManifest,
     RustupManifestFile, RustupManifestIntegrityResolver, RustupManifestMatrixEntry, parse_manifest,

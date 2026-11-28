@@ -8,6 +8,8 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+zstd = "0.13"
+tar = "0.4"
 rsp-common.workspace = true
 rsp-config.workspace = true
 rsp-infra.workspace = true
