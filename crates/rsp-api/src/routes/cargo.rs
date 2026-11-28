@@ -1,4 +1,4 @@
-//! Cargo registry 原生协议路由：`config.json` 与 sparse index。
+//! Cargo registry 原生协议路由：`config.json`、sparse index、下载、yank、发布与 owner。
 //!
 //! 协议约束见 `docs/protocols/http.md`：`/api/cargo/{registry}/...` 成功返回 Cargo 原生内容，
 //! 不套统一响应包装；失败返回 `{"errors":[{"detail":"..."}]}`。
@@ -9,15 +9,18 @@ use axum::body::Body;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
-use axum::{Json, Router};
+use axum::routing::{get, put};
+use axum::{Extension, Json, Router};
+use futures_util::TryStreamExt;
 use rsp_cargo::{
-    CARGO_INDEX_MEDIA_TYPE, CargoApiOkResponse, CargoErrorResponse, CargoRegistryConfigView,
-    CargoRegistryService, format_http_date, is_not_modified, normalize_registry_code,
+    CARGO_INDEX_MEDIA_TYPE, CargoApiOkResponse, CargoErrorResponse, CargoOwnerMutationRequest,
+    CargoOwnerService, CargoPublishService, CargoRegistryConfigView, CargoRegistryService,
+    CargoUserResponse, format_http_date, is_not_modified, normalize_registry_code, read_payload,
     resolve_public_base_url,
 };
 use rsp_common::AppError;
 
+use crate::cargo_auth::CargoUser;
 use crate::file_response::{FileResponse, build_file_response};
 use crate::state::AppState;
 
@@ -31,6 +34,13 @@ pub const CRATE_MEDIA_TYPE: &str = "application/gzip";
 pub fn routes() -> Router<Arc<AppState>> {
     Router::new()
         .route("/api/cargo/{registry_code}/config.json", get(config))
+        .route("/api/cargo/{registry_code}/login", get(login))
+        .route("/api/cargo/{registry_code}/api/v1/me", get(current_user))
+        .route("/api/cargo/{registry_code}/api/v1/crates/new", put(publish))
+        .route(
+            "/api/cargo/{registry_code}/api/v1/crates/{crate_name}/owners",
+            get(list_owners).put(add_owners).delete(remove_owners),
+        )
         .route(
             "/api/cargo/{registry_code}/api/v1/crates/{crate_name}/{crate_version}/download",
             get(download),
@@ -41,7 +51,7 @@ pub fn routes() -> Router<Arc<AppState>> {
         )
         .route(
             "/api/cargo/{registry_code}/api/v1/crates/{crate_name}/{crate_version}/unyank",
-            axum::routing::put(unyank),
+            put(unyank),
         )
         .route("/api/cargo/{registry_code}/{*index_path}", get(index))
 }
@@ -64,6 +74,23 @@ async fn config(
         }
         Err(error) => cargo_error(error),
     }
+}
+
+/// `GET /api/cargo/{registry}/login`：返回给 cargo 客户端的登录说明。
+async fn login(Path(registry_code): Path<String>) -> Response {
+    let registry = match normalize_registry_code(&registry_code) {
+        Ok(value) => value,
+        Err(error) => return cargo_error(error),
+    };
+    let body = format!(
+        "Rust RSP Cargo registry: {registry}\n请由管理员在 Rust RSP 管理端创建或重置 Cargo 用户 token，然后执行：\ncargo login --registry <registry-name> <token>\n"
+    );
+    let mut response = Response::new(Body::from(body));
+    response.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/plain; charset=utf-8"),
+    );
+    response
 }
 
 /// `GET /api/cargo/{registry}/{*index_path}`。
@@ -169,6 +196,139 @@ async fn unyank(
     set_yanked(state, registry_code, crate_name, crate_version, false).await
 }
 
+/// `PUT /api/cargo/{registry}/api/v1/crates/new`：发布 crate。
+async fn publish(
+    State(state): State<Arc<AppState>>,
+    Path(registry_code): Path<String>,
+    publisher: Option<Extension<CargoUser>>,
+    request: axum::extract::Request,
+) -> Response {
+    let database = match state.require_database() {
+        Ok(database) => database.clone(),
+        Err(error) => return cargo_error(error),
+    };
+    let temp_dir = std::env::temp_dir();
+    let mut body = request.into_body().into_data_stream();
+    let mut buffer = Vec::new();
+    loop {
+        match body.try_next().await {
+            Ok(Some(chunk)) => buffer.extend_from_slice(&chunk),
+            Ok(None) => break,
+            Err(error) => {
+                tracing::warn!(error = %error, "读取 Cargo publish 请求体失败");
+                return cargo_error(AppError::with_message(
+                    rsp_common::ErrorCode::CratePublishBodyTruncated,
+                    "Cargo publish 请求体被截断",
+                ));
+            }
+        }
+    }
+    let mut cursor = std::io::Cursor::new(buffer);
+    let payload = match read_payload(&mut cursor, &temp_dir) {
+        Ok(payload) => payload,
+        Err(error) => return cargo_error(error),
+    };
+    let service = CargoPublishService::new(database, state.storage().clone());
+    let login = publisher.map(|Extension(user)| user.username);
+    match service
+        .publish(&registry_code, payload, login.as_deref())
+        .await
+    {
+        Ok(response) => {
+            if let Some(index) = state.cargo_index() {
+                index.invalidate(&registry_code);
+            }
+            Json(response).into_response()
+        }
+        Err(error) => cargo_error(error),
+    }
+}
+
+/// `GET /api/cargo/{registry}/api/v1/me`：返回当前认证用户。
+async fn current_user(publisher: Option<Extension<CargoUser>>) -> Response {
+    let Some(Extension(user)) = publisher else {
+        return cargo_error(AppError::new(rsp_common::ErrorCode::CargoAuthRequired));
+    };
+    Json(CargoUserResponse {
+        id: 0,
+        username: user.username,
+        token: None,
+        enabled: true,
+        description: None,
+        created_at: chrono::Utc::now(),
+        updated_at: chrono::Utc::now(),
+        last_used_at: None,
+    })
+    .into_response()
+}
+
+/// `GET /api/cargo/{registry}/api/v1/crates/{crate}/owners`。
+async fn list_owners(
+    State(state): State<Arc<AppState>>,
+    Path((registry_code, crate_name)): Path<(String, String)>,
+) -> Response {
+    let service = match owner_service(&state) {
+        Ok(service) => service,
+        Err(error) => return cargo_error(error),
+    };
+    match service.list_owners(&registry_code, &crate_name).await {
+        Ok(view) => Json(view).into_response(),
+        Err(error) => cargo_error(error),
+    }
+}
+
+/// `PUT /api/cargo/{registry}/api/v1/crates/{crate}/owners`。
+async fn add_owners(
+    State(state): State<Arc<AppState>>,
+    Path((registry_code, crate_name)): Path<(String, String)>,
+    publisher: Option<Extension<CargoUser>>,
+    Json(request): Json<CargoOwnerMutationRequest>,
+) -> Response {
+    let service = match owner_service(&state) {
+        Ok(service) => service,
+        Err(error) => return cargo_error(error),
+    };
+    let login = publisher.map(|Extension(user)| user.username);
+    match service
+        .add_owners(
+            &registry_code,
+            &crate_name,
+            &request.users,
+            login.as_deref(),
+        )
+        .await
+    {
+        Ok(view) => Json(view).into_response(),
+        Err(error) => cargo_error(error),
+    }
+}
+
+/// `DELETE /api/cargo/{registry}/api/v1/crates/{crate}/owners`。
+async fn remove_owners(
+    State(state): State<Arc<AppState>>,
+    Path((registry_code, crate_name)): Path<(String, String)>,
+    publisher: Option<Extension<CargoUser>>,
+    Json(request): Json<CargoOwnerMutationRequest>,
+) -> Response {
+    let service = match owner_service(&state) {
+        Ok(service) => service,
+        Err(error) => return cargo_error(error),
+    };
+    let login = publisher.map(|Extension(user)| user.username);
+    match service
+        .remove_owners(
+            &registry_code,
+            &crate_name,
+            &request.users,
+            login.as_deref(),
+        )
+        .await
+    {
+        Ok(view) => Json(view).into_response(),
+        Err(error) => cargo_error(error),
+    }
+}
+
 /// 执行 yank 状态切换并失效索引缓存。
 async fn set_yanked(
     state: Arc<AppState>,
@@ -201,6 +361,12 @@ fn registry_service(state: &AppState) -> Result<CargoRegistryService, AppError> 
         state.storage().clone(),
     ))
 }
+
+/// 构造 Cargo owner 业务服务。
+fn owner_service(state: &AppState) -> Result<CargoOwnerService, AppError> {
+    Ok(CargoOwnerService::new(state.require_database()?.clone()))
+}
+
 /// 构造 `config.json` 视图。
 fn config_view(
     state: &AppState,

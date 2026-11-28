@@ -29,10 +29,16 @@ pub fn build_router(state: Arc<AppState>) -> Router {
 /// 只构建路由，不套中间件；供测试合并自定义路由后统一套层。
 pub fn build_routes(state: Arc<AppState>) -> Router {
     let state_for_health = Arc::clone(&state);
+    // Cargo 原生协议路由单独套 Cargo token 认证，避免与管理端共享 token 混用。
+    let cargo_routes = routes::cargo::routes().layer(axum::middleware::from_fn_with_state(
+        Arc::clone(&state),
+        crate::cargo_auth::cargo_auth,
+    ));
     Router::new()
         .route("/api/health", get(health))
         .merge(routes::admin::routes())
-        .merge(routes::cargo::routes())
+        .merge(routes::cargo_user::routes())
+        .merge(cargo_routes)
         .merge(routes::job::routes())
         .merge(routes::repository::routes())
         .merge(routes::proxy::routes())

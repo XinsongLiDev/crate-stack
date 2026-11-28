@@ -2,6 +2,7 @@
 
 pub mod admin;
 pub mod cargo;
+pub mod cargo_user;
 pub mod job;
 pub mod proxy;
 pub mod repository;

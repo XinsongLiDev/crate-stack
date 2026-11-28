@@ -1,0 +1,518 @@
+//! Cargo 发布、owner、用户与认证集成测试。
+//!
+//! 需要本地 PostgreSQL（同 cargo.rs）。数据库不可用时跳过。
+
+use std::io::Write;
+use std::sync::Arc;
+
+use axum_test::TestServer;
+use rsp_api::AppState;
+use rsp_config::Config;
+use rsp_infra::entity::{cargo_crate_owner, cargo_user, crate_version};
+use sea_orm::{
+    ConnectOptions, ConnectionTrait, Database, DatabaseConnection, EntityTrait, PaginatorTrait,
+};
+use serde_json::{Value, json};
+
+static SCHEMA_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn database_url() -> String {
+    std::env::var("RSP_TEST_DATABASE_URL")
+        .unwrap_or_else(|_| "postgres://rust_rsp:rust_rsp@127.0.0.1:5432/postgres".to_owned())
+}
+
+async fn prepare() -> Option<(Arc<AppState>, DatabaseConnection)> {
+    prepare_with(|_| {}).await
+}
+
+async fn prepare_with(
+    tune: impl FnOnce(&mut Config),
+) -> Option<(Arc<AppState>, DatabaseConnection)> {
+    let url = database_url();
+    let admin = match Database::connect(url.as_str()).await {
+        Ok(conn) => conn,
+        Err(error) => {
+            eprintln!("跳过 Cargo 发布集成测试：无法连接数据库（{error}）");
+            return None;
+        }
+    };
+    let schema = format!(
+        "rsp_publish_it_{}_{}",
+        std::process::id(),
+        SCHEMA_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    );
+    let drop_sql = format!("DROP SCHEMA IF EXISTS {schema} CASCADE");
+    let create_sql = format!("CREATE SCHEMA IF NOT EXISTS {schema}");
+    if admin.execute_unprepared(&drop_sql).await.is_err()
+        || admin.execute_unprepared(&create_sql).await.is_err()
+    {
+        eprintln!("跳过 Cargo 发布集成测试：准备 schema 失败");
+        return None;
+    }
+    let mut options = ConnectOptions::new(url.clone());
+    options
+        .max_connections(5)
+        .min_connections(1)
+        .sqlx_logging(false)
+        .set_schema_search_path(schema);
+    let database = match Database::connect(options).await {
+        Ok(conn) => conn,
+        Err(error) => {
+            eprintln!("跳过 Cargo 发布集成测试：连接 schema 失败（{error}）");
+            return None;
+        }
+    };
+    if rsp_infra::run_migrations(&database).await.is_err() {
+        eprintln!("跳过 Cargo 发布集成测试：迁移失败");
+        return None;
+    }
+    let mut config = Config::default();
+    config.database.url = url;
+    config.storage.root =
+        std::env::temp_dir().join(format!("rsp-publish-it-{}", std::process::id()));
+    tune(&mut config);
+    let state = AppState::with_database(config, database.clone());
+    Some((state, database))
+}
+
+fn server(state: Arc<AppState>) -> TestServer {
+    TestServer::new(rsp_api::build_router(state)).expect("测试服务器构建失败")
+}
+
+/// 构造 Cargo publish 请求体：小端 u32 元数据长度 + JSON + 小端 u32 crate 长度 + crate 字节。
+fn publish_body(metadata: &Value, crate_bytes: &[u8]) -> Vec<u8> {
+    let metadata = serde_json::to_vec(metadata).expect("元数据序列化失败");
+    let mut body = Vec::new();
+    body.extend_from_slice(&(metadata.len() as u32).to_le_bytes());
+    body.extend_from_slice(&metadata);
+    body.extend_from_slice(&(crate_bytes.len() as u32).to_le_bytes());
+    body.extend_from_slice(crate_bytes);
+    body
+}
+
+/// 构造一个合法的 `.crate` 包（gzip + tar，内含 `{name}-{version}/Cargo.toml`）。
+fn crate_archive(name: &str, version: &str) -> Vec<u8> {
+    let manifest = format!(
+        "[package]\nname = \"{name}\"\nversion = \"{version}\"\ndescription = \"测试 crate\"\n\n[dependencies]\nserde = \"1.0\"\n"
+    );
+    let mut tar_bytes = Vec::new();
+    {
+        let mut builder = tar::Builder::new(&mut tar_bytes);
+        let mut header = tar::Header::new_gnu();
+        header.set_size(manifest.len() as u64);
+        header.set_mode(0o644);
+        header.set_cksum();
+        builder
+            .append_data(
+                &mut header,
+                format!("{name}-{version}/Cargo.toml"),
+                manifest.as_bytes(),
+            )
+            .expect("写入 tar 失败");
+        builder.finish().expect("结束 tar 失败");
+    }
+    let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    encoder.write_all(&tar_bytes).expect("写入 gzip 失败");
+    encoder.finish().expect("结束 gzip 失败")
+}
+
+fn metadata(name: &str, version: &str) -> Value {
+    json!({
+        "name": name,
+        "vers": version,
+        "deps": [],
+        "features": {},
+        "authors": [],
+        "description": "测试 crate",
+        "categories": ["development-tools", "not-a-category"],
+        "badges": { "appveyor": { "repository": "owner/repo", "url": "http://ci.example.com/badge" } }
+    })
+}
+
+async fn seed_user(database: &DatabaseConnection, username: &str, raw_token: &str) -> i64 {
+    let now = chrono::Utc::now().fixed_offset();
+    cargo_user::Entity::insert(cargo_user::ActiveModel {
+        username: sea_orm::Set(username.to_owned()),
+        token: sea_orm::Set(rsp_cargo::hash_token(raw_token)),
+        enabled: sea_orm::Set(true),
+        description: sea_orm::Set(None),
+        created_at: sea_orm::Set(now),
+        updated_at: sea_orm::Set(now),
+        last_used_at: sea_orm::Set(None),
+        ..Default::default()
+    })
+    .exec_with_returning(database)
+    .await
+    .expect("插入 cargo 用户失败")
+    .id
+}
+
+async fn seed_version(database: &DatabaseConnection, crate_name: &str, version: &str) -> i64 {
+    let now = chrono::Utc::now().fixed_offset();
+    crate_version::Entity::insert(crate_version::ActiveModel {
+        registry_code: sea_orm::Set("hosted".to_owned()),
+        crate_name: sea_orm::Set(crate_name.to_owned()),
+        crate_display_name: sea_orm::Set(Some(crate_name.to_owned())),
+        crate_version: sea_orm::Set(version.to_owned()),
+        semver_key: sea_orm::Set(Some(version.to_owned())),
+        dependencies_json: sea_orm::Set("[]".to_owned()),
+        features_json: sea_orm::Set("{}".to_owned()),
+        features2_json: sea_orm::Set(None),
+        links: sea_orm::Set(None),
+        rust_version: sea_orm::Set(None),
+        description: sea_orm::Set(None),
+        yanked: sea_orm::Set(false),
+        size_bytes: sea_orm::Set(16),
+        sha256: sea_orm::Set("b".repeat(64)),
+        file_name: sea_orm::Set(format!("{crate_name}-{version}.crate")),
+        storage_path: sea_orm::Set(format!(
+            "cargo/hosted/hosted/{crate_name}/{version}/{crate_name}-{version}.crate"
+        )),
+        source: sea_orm::Set(1),
+        created_at: sea_orm::Set(now),
+        updated_at: sea_orm::Set(now),
+        ..Default::default()
+    })
+    .exec_with_returning(database)
+    .await
+    .expect("插入 crate 版本失败")
+    .id
+}
+
+#[tokio::test]
+async fn publish_stores_crate_and_reports_warnings() {
+    let Some((state, database)) = prepare().await else {
+        return;
+    };
+    let server = server(state);
+    let body = publish_body(&metadata("demo", "0.1.0"), &crate_archive("demo", "0.1.0"));
+    let response = server
+        .put("/api/cargo/hosted/api/v1/crates/new")
+        .content_type("application/octet-stream")
+        .bytes(body.into())
+        .await;
+    response.assert_status_ok();
+    let body: Value = response.json();
+    let invalid_categories = body["warnings"]["invalid_categories"]
+        .as_array()
+        .expect("缺少 invalid_categories");
+    assert_eq!(invalid_categories.len(), 1);
+    assert_eq!(invalid_categories[0], json!("not-a-category"));
+    let invalid_badges = body["warnings"]["invalid_badges"]
+        .as_array()
+        .expect("缺少 invalid_badges");
+    assert_eq!(invalid_badges.len(), 1);
+    assert_eq!(invalid_badges[0], json!("http://ci.example.com/badge"));
+
+    let stored = crate_version::Entity::find()
+        .count(&database)
+        .await
+        .expect("统计失败");
+    assert_eq!(stored, 1);
+}
+
+#[tokio::test]
+async fn publish_rejects_metadata_mismatch() {
+    let Some((state, _database)) = prepare().await else {
+        return;
+    };
+    let server = server(state);
+    let body = publish_body(&metadata("demo", "0.1.0"), &crate_archive("other", "0.1.0"));
+    let response = server
+        .put("/api/cargo/hosted/api/v1/crates/new")
+        .content_type("application/octet-stream")
+        .bytes(body.into())
+        .await;
+    response.assert_status_bad_request();
+    let body: Value = response.json();
+    assert_eq!(
+        body["errors"][0]["detail"],
+        json!("publish 元数据与 Cargo.toml 不一致")
+    );
+}
+
+#[tokio::test]
+async fn publish_duplicate_version_is_rejected() {
+    let Some((state, database)) = prepare().await else {
+        return;
+    };
+    seed_version(&database, "demo", "0.1.0").await;
+    let server = server(state);
+    let body = publish_body(&metadata("demo", "0.1.0"), &crate_archive("demo", "0.1.0"));
+    let response = server
+        .put("/api/cargo/hosted/api/v1/crates/new")
+        .content_type("application/octet-stream")
+        .bytes(body.into())
+        .await;
+    response.assert_status_conflict();
+    let body: Value = response.json();
+    assert_eq!(body["errors"][0]["detail"], json!("crate 版本已存在"));
+}
+
+#[tokio::test]
+async fn publish_rejects_truncated_body() {
+    let Some((state, _database)) = prepare().await else {
+        return;
+    };
+    let server = server(state);
+    let response = server
+        .put("/api/cargo/hosted/api/v1/crates/new")
+        .content_type("application/octet-stream")
+        .bytes(vec![1u8, 0].into())
+        .await;
+    response.assert_status_bad_request();
+    let body: Value = response.json();
+    assert_eq!(
+        body["errors"][0]["detail"],
+        json!("Cargo publish 请求体长度不完整")
+    );
+}
+
+#[tokio::test]
+async fn owners_are_listed_and_added() {
+    let Some((state, database)) = prepare().await else {
+        return;
+    };
+    seed_user(&database, "alice", "token-alice").await;
+    let owner_id = seed_user(&database, "bob", "token-bob").await;
+    seed_version(&database, "demo", "0.1.0").await;
+    let server = server(state);
+
+    let response = server
+        .put("/api/cargo/hosted/api/v1/crates/demo/owners")
+        .add_header("authorization", "token-alice")
+        .json(&json!({ "users": ["bob"] }))
+        .await;
+    response.assert_status_ok();
+    let body: Value = response.json();
+    assert_eq!(body["ok"], json!(true));
+
+    let response = server
+        .get("/api/cargo/hosted/api/v1/crates/demo/owners")
+        .await;
+    response.assert_status_ok();
+    let body: Value = response.json();
+    let users = body["users"].as_array().expect("缺少 users");
+    let logins: Vec<&str> = users
+        .iter()
+        .filter_map(|item| item["login"].as_str())
+        .collect();
+    assert_eq!(logins, vec!["alice", "bob"]);
+    assert_eq!(users[1]["id"], json!(owner_id));
+
+    let owners = cargo_crate_owner::Entity::find()
+        .count(&database)
+        .await
+        .expect("统计失败");
+    assert_eq!(owners, 2);
+}
+
+#[tokio::test]
+async fn owners_require_manage_permission() {
+    let Some((state, database)) = prepare().await else {
+        return;
+    };
+    seed_user(&database, "alice", "token-alice").await;
+    seed_user(&database, "bob", "token-bob").await;
+    seed_version(&database, "demo", "0.1.0").await;
+    let server = server(state);
+
+    let response = server
+        .put("/api/cargo/hosted/api/v1/crates/demo/owners")
+        .add_header("authorization", "token-alice")
+        .json(&json!({ "users": ["bob"] }))
+        .await;
+    response.assert_status_ok();
+
+    let response = server
+        .put("/api/cargo/hosted/api/v1/crates/demo/owners")
+        .add_header("authorization", "token-bob")
+        .json(&json!({ "users": ["alice"] }))
+        .await;
+    response.assert_status_forbidden();
+    let body: Value = response.json();
+    assert_eq!(
+        body["errors"][0]["detail"],
+        json!("当前用户无权管理该 crate 的 owner")
+    );
+}
+
+#[tokio::test]
+async fn owners_cannot_remove_last_owner() {
+    let Some((state, database)) = prepare().await else {
+        return;
+    };
+    seed_user(&database, "alice", "token-alice").await;
+    seed_version(&database, "demo", "0.1.0").await;
+    let server = server(state);
+
+    let response = server
+        .put("/api/cargo/hosted/api/v1/crates/demo/owners")
+        .add_header("authorization", "token-alice")
+        .json(&json!({ "users": [] }))
+        .await;
+    response.assert_status_bad_request();
+
+    let response = server
+        .delete("/api/cargo/hosted/api/v1/crates/demo/owners")
+        .add_header("authorization", "token-alice")
+        .json(&json!({ "users": ["alice"] }))
+        .await;
+    response.assert_status_bad_request();
+    let body: Value = response.json();
+    assert_eq!(
+        body["errors"][0]["detail"],
+        json!("不能删除 crate 的最后一个 owner")
+    );
+}
+
+#[tokio::test]
+async fn cargo_write_requires_token_when_auth_enabled() {
+    let Some((state, _database)) = prepare_with(|config| {
+        config.cargo.auth.enabled = true;
+        config.cargo.auth.login_url = String::new();
+    })
+    .await
+    else {
+        return;
+    };
+    let server = server(state);
+    let response = server
+        .delete("/api/cargo/hosted/api/v1/crates/demo/0.1.0/yank")
+        .await;
+    response.assert_status_forbidden();
+    assert!(
+        response
+            .headers()
+            .get("www-authenticate")
+            .and_then(|value| value.to_str().ok())
+            .is_some_and(|value| value.contains("Cargo login_url=\""))
+    );
+    let body: Value = response.json();
+    assert_eq!(body["errors"][0]["detail"], json!("CARGO_AUTH_REQUIRED"));
+}
+
+#[tokio::test]
+async fn cargo_config_json_stays_public_when_auth_enabled() {
+    let Some((state, _database)) = prepare_with(|config| {
+        config.cargo.auth.enabled = true;
+    })
+    .await
+    else {
+        return;
+    };
+    let server = server(state);
+    let response = server.get("/api/cargo/hosted/config.json").await;
+    response.assert_status_ok();
+    let body: Value = response.json();
+    assert_eq!(body["auth-required"], json!(true));
+}
+
+#[tokio::test]
+async fn current_user_requires_token() {
+    let Some((state, database)) = prepare_with(|config| {
+        config.cargo.auth.enabled = true;
+    })
+    .await
+    else {
+        return;
+    };
+    seed_user(&database, "alice", "token-alice").await;
+    let server = server(state);
+
+    let response = server.get("/api/cargo/hosted/api/v1/me").await;
+    response.assert_status_forbidden();
+
+    let response = server
+        .get("/api/cargo/hosted/api/v1/me")
+        .add_header("authorization", "token-alice")
+        .await;
+    response.assert_status_ok();
+    let body: Value = response.json();
+    assert_eq!(body["username"], json!("alice"));
+    assert!(body.get("token").is_none());
+}
+
+#[tokio::test]
+async fn admin_cargo_user_lifecycle() {
+    let Some((state, _database)) = prepare().await else {
+        return;
+    };
+    let server = server(state);
+
+    let response = server
+        .post("/api/admin/cargo-users")
+        .json(&json!({ "username": "alice", "description": "测试用户" }))
+        .await;
+    response.assert_status_ok();
+    let body: Value = response.json();
+    assert_eq!(body["code"], json!("OK"));
+    let token = body["data"]["token"]
+        .as_str()
+        .expect("创建用户应返回 token")
+        .to_owned();
+    assert_eq!(token.len(), 36);
+
+    let response = server.get("/api/admin/cargo-users").await;
+    response.assert_status_ok();
+    let body: Value = response.json();
+    assert_eq!(body["data"]["total"], json!(1));
+    assert!(body["data"]["items"][0].get("token").is_none());
+
+    let response = server
+        .post("/api/admin/cargo-users/alice/regenerate-token")
+        .await;
+    response.assert_status_ok();
+    let body: Value = response.json();
+    let rotated = body["data"]["token"]
+        .as_str()
+        .expect("重置应返回新 token")
+        .to_owned();
+    assert_ne!(rotated, token);
+
+    let response = server.put("/api/admin/cargo-users/alice/disable").await;
+    response.assert_status_ok();
+    let body: Value = response.json();
+    assert_eq!(body["data"], json!("用户已禁用"));
+
+    let response = server
+        .patch("/api/admin/cargo-users/alice")
+        .json(&json!({ "description": "已更新" }))
+        .await;
+    response.assert_status_ok();
+
+    let response = server.delete("/api/admin/cargo-users/alice").await;
+    response.assert_status_ok();
+
+    let response = server.get("/api/admin/cargo-users/alice").await;
+    response.assert_status_not_found();
+}
+
+#[tokio::test]
+async fn admin_cargo_user_rejects_duplicate_and_invalid_username() {
+    let Some((state, _database)) = prepare().await else {
+        return;
+    };
+    let server = server(state);
+    let response = server
+        .post("/api/admin/cargo-users")
+        .json(&json!({ "username": "alice" }))
+        .await;
+    response.assert_status_ok();
+
+    let response = server
+        .post("/api/admin/cargo-users")
+        .json(&json!({ "username": "alice" }))
+        .await;
+    response.assert_status_conflict();
+    let body: Value = response.json();
+    assert_eq!(body["code"], json!("CARGO_USER_EXISTS"));
+
+    let response = server
+        .post("/api/admin/cargo-users")
+        .json(&json!({ "username": "a" }))
+        .await;
+    response.assert_status_bad_request();
+    let body: Value = response.json();
+    assert_eq!(body["message"], json!("用户名长度必须在 3-128 之间"));
+}

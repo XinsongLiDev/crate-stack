@@ -25,6 +25,11 @@ tracing.workspace = true
 chrono.workspace = true
 http.workspace = true
 sea-orm = { version = "2", features = ["sqlx-postgres", "runtime-tokio-rustls", "macros"] }
+futures-util = "0.3"
+
 [dev-dependencies]
 axum-test = "18"
 tokio.workspace = true
+tar = "0.4"
+flate2 = "1"
+

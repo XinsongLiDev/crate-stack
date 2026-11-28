@@ -1,0 +1,392 @@
+//! crate 包内 Cargo.toml 元数据读取。
+//!
+//! 对应 Java CrateMetadataReader：解压 gzip + tar，取第一个以 /Cargo.toml 结尾的普通文件，
+//! 解析 package 段、依赖与 features，产出可直接落库的元数据。
+
+use std::fs::File;
+use std::io::Read;
+use std::path::Path;
+
+use flate2::read::GzDecoder;
+use rsp_common::{AppError, ErrorCode};
+use toml::Value;
+
+use crate::model::CargoIndexDependency;
+
+/// Cargo.toml 最大允许字节数。
+pub const MAX_CARGO_TOML_BYTES: u64 = 1024 * 1024;
+
+/// crate 包内元数据。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CrateMetadata {
+    /// crate 名称，保留 Cargo.toml 中的原始大小写。
+    pub name: String,
+    /// crate 版本号。
+    pub version: String,
+    /// package.description。
+    pub description: Option<String>,
+    /// 依赖数组 JSON，结构为 sparse index 依赖。
+    pub dependencies_json: String,
+    /// features 映射 JSON。
+    pub features_json: String,
+    /// features2 映射 JSON，当前恒为 None。
+    pub features2_json: Option<String>,
+    /// package.links。
+    pub links: Option<String>,
+    /// package.rust-version。
+    pub rust_version: Option<String>,
+}
+
+/// 读取 crate 包内的 Cargo.toml 元数据。
+pub fn read_metadata(crate_path: &Path) -> Result<CrateMetadata, AppError> {
+    let manifest = read_manifest_text(crate_path)?;
+    parse_manifest(&manifest)
+}
+
+/// 解压 crate 包并读取 Cargo.toml 文本。
+fn read_manifest_text(crate_path: &Path) -> Result<String, AppError> {
+    let file = File::open(crate_path).map_err(|error| {
+        tracing::error!(error = %error, "打开 crate 包失败");
+        AppError::with_message(
+            ErrorCode::CrateManifestNotFound,
+            "crate 包内未找到 Cargo.toml",
+        )
+        .with_source(error)
+    })?;
+    let decoder = GzDecoder::new(file);
+    let mut archive = tar::Archive::new(decoder);
+    let entries = archive.entries().map_err(|error| {
+        tracing::error!(error = %error, "读取 crate 包目录失败");
+        AppError::with_message(
+            ErrorCode::CrateManifestNotFound,
+            "crate 包内未找到 Cargo.toml",
+        )
+        .with_source(error)
+    })?;
+    for entry in entries {
+        let mut entry = match entry {
+            Ok(value) => value,
+            Err(error) => {
+                tracing::warn!(error = %error, "跳过无法读取的 crate 包条目");
+                continue;
+            }
+        };
+        let path = match entry.path() {
+            Ok(value) => value.to_string_lossy().replace('\\', "/"),
+            Err(_) => continue,
+        };
+        if !path.ends_with("/Cargo.toml") {
+            continue;
+        }
+        if !entry.header().entry_type().is_file() {
+            continue;
+        }
+        let declared = entry.header().size().unwrap_or(0);
+        if declared > MAX_CARGO_TOML_BYTES {
+            return Err(AppError::with_message(
+                ErrorCode::CrateManifestTooLarge,
+                "Cargo.toml 过大",
+            ));
+        }
+        let mut buffer = Vec::new();
+        let read = entry
+            .by_ref()
+            .take(MAX_CARGO_TOML_BYTES + 1)
+            .read_to_end(&mut buffer)
+            .map_err(|error| {
+                tracing::error!(error = %error, "读取 Cargo.toml 失败");
+                AppError::with_message(ErrorCode::CrateManifestInvalid, "Cargo.toml 解析失败")
+                    .with_source(error)
+            })?;
+        if read as u64 > MAX_CARGO_TOML_BYTES {
+            return Err(AppError::with_message(
+                ErrorCode::CrateManifestTooLarge,
+                "Cargo.toml 过大",
+            ));
+        }
+        return String::from_utf8(buffer).map_err(|error| {
+            AppError::with_message(ErrorCode::CrateManifestInvalid, "Cargo.toml 解析失败")
+                .with_source(error)
+        });
+    }
+    Err(AppError::with_message(
+        ErrorCode::CrateManifestNotFound,
+        "crate 包内未找到 Cargo.toml",
+    ))
+}
+
+/// 解析 Cargo.toml 文本。
+pub fn parse_manifest(text: &str) -> Result<CrateMetadata, AppError> {
+    let document: Value = toml::from_str(text).map_err(|error| {
+        AppError::with_message(ErrorCode::CrateManifestInvalid, "Cargo.toml 解析失败")
+            .with_source(error)
+    })?;
+    let package = document
+        .get("package")
+        .and_then(Value::as_table)
+        .ok_or_else(|| {
+            AppError::with_message(
+                ErrorCode::CratePackageMissing,
+                "Cargo.toml 缺少 package 配置",
+            )
+        })?;
+    let name = package
+        .get("name")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(package_invalid)?;
+    let version = package
+        .get("version")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(package_invalid)?;
+    let version = crate::version::validate(version)?.to_owned();
+    let dependencies = read_dependencies(&document);
+    let features = read_features(&document);
+    Ok(CrateMetadata {
+        name: name.to_owned(),
+        version,
+        description: normalize_optional(package.get("description").and_then(Value::as_str)),
+        dependencies_json: write_json(&dependencies)?,
+        features_json: write_json(&features)?,
+        features2_json: None,
+        links: normalize_optional(package.get("links").and_then(Value::as_str)),
+        rust_version: normalize_optional(package.get("rust-version").and_then(Value::as_str)),
+    })
+}
+
+/// 读取全部依赖：普通、dev、build 以及 target 下的三张表。
+fn read_dependencies(document: &Value) -> Vec<CargoIndexDependency> {
+    let mut dependencies = Vec::new();
+    collect_dependencies(document, None, &mut dependencies);
+    if let Some(targets) = document.get("target").and_then(Value::as_table) {
+        for (target, table) in targets {
+            if table.as_table().is_none() {
+                continue;
+            }
+            collect_dependencies(table, Some(target), &mut dependencies);
+        }
+    }
+    dependencies
+}
+
+/// 读取单个表下的三类依赖。
+fn collect_dependencies(
+    table: &Value,
+    target: Option<&str>,
+    dependencies: &mut Vec<CargoIndexDependency>,
+) {
+    for (key, kind) in [
+        ("dependencies", "normal"),
+        ("dev-dependencies", "dev"),
+        ("build-dependencies", "build"),
+    ] {
+        let Some(entries) = table.get(key).and_then(Value::as_table) else {
+            continue;
+        };
+        for (name, value) in entries {
+            if let Some(dependency) = dependency_of(name, value, target, kind) {
+                dependencies.push(dependency);
+            }
+        }
+    }
+}
+
+/// 将单个依赖声明转换为 index 依赖；path 与 git 依赖直接跳过。
+fn dependency_of(
+    name: &str,
+    value: &Value,
+    target: Option<&str>,
+    kind: &str,
+) -> Option<CargoIndexDependency> {
+    let target = target.map(str::to_owned);
+    match value {
+        Value::String(requirement) => Some(CargoIndexDependency {
+            name: name.to_owned(),
+            req: requirement.clone(),
+            features: Vec::new(),
+            optional: false,
+            default_features: true,
+            target,
+            kind: kind.to_owned(),
+            registry: None,
+            package: None,
+        }),
+        Value::Table(table) => {
+            let requirement = table.get("version").and_then(Value::as_str)?;
+            Some(CargoIndexDependency {
+                name: name.to_owned(),
+                req: requirement.to_owned(),
+                features: string_array(table.get("features")),
+                optional: table
+                    .get("optional")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+                default_features: table
+                    .get("default-features")
+                    .or_else(|| table.get("default_features"))
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true),
+                target,
+                kind: kind.to_owned(),
+                registry: table
+                    .get("registry")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+                package: table
+                    .get("package")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+            })
+        }
+        _ => None,
+    }
+}
+
+/// 读取 [features] 中值为数组的键。
+fn read_features(document: &Value) -> std::collections::BTreeMap<String, Vec<String>> {
+    let mut features = std::collections::BTreeMap::new();
+    let Some(table) = document.get("features").and_then(Value::as_table) else {
+        return features;
+    };
+    for (key, value) in table {
+        if value.as_array().is_none() {
+            continue;
+        }
+        features.insert(key.clone(), string_array(Some(value)));
+    }
+    features
+}
+
+/// 只保留数组中的字符串元素。
+fn string_array(value: Option<&Value>) -> Vec<String> {
+    value
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// 序列化为 JSON，失败时返回元数据序列化错误。
+fn write_json<T: serde::Serialize>(value: &T) -> Result<String, AppError> {
+    serde_json::to_string(value).map_err(|error| {
+        AppError::with_message(
+            ErrorCode::CrateMetadataJsonInvalid,
+            "Cargo.toml 元数据无法序列化",
+        )
+        .with_source(error)
+    })
+}
+
+/// 空白字符串归一为 None。
+fn normalize_optional(value: Option<&str>) -> Option<String> {
+    value
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned)
+}
+
+/// package 缺少 name 或 version 的统一错误。
+fn package_invalid() -> AppError {
+    AppError::with_message(
+        ErrorCode::CratePackageInvalid,
+        "Cargo.toml 缺少 package.name 或 package.version",
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const MANIFEST: &str = r#"
+[package]
+name = "Demo-Crate"
+version = "1.2.3"
+description = "示例 crate"
+links = "demo"
+rust-version = "1.88"
+
+[dependencies]
+serde = { version = "1", features = ["derive"], optional = true }
+log = "0.4"
+
+[dev-dependencies]
+tempfile = "3"
+
+[build-dependencies]
+cc = { version = "1", default-features = false }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[features]
+default = ["serde"]
+extra = []
+"#;
+
+    #[test]
+    fn manifest_extracts_package_and_dependencies() {
+        let metadata = parse_manifest(MANIFEST).expect("应解析成功");
+        assert_eq!(metadata.name, "Demo-Crate");
+        assert_eq!(metadata.version, "1.2.3");
+        assert_eq!(metadata.description.as_deref(), Some("示例 crate"));
+        assert_eq!(metadata.links.as_deref(), Some("demo"));
+        assert_eq!(metadata.rust_version.as_deref(), Some("1.88"));
+        assert!(metadata.features2_json.is_none());
+        let dependencies: Vec<CargoIndexDependency> =
+            serde_json::from_str(&metadata.dependencies_json).expect("应可解析");
+        assert_eq!(dependencies.len(), 5);
+        let serde = dependencies
+            .iter()
+            .find(|item| item.name == "serde")
+            .expect("应包含 serde");
+        assert!(serde.optional);
+        assert_eq!(serde.features, vec!["derive".to_owned()]);
+        let cc = dependencies
+            .iter()
+            .find(|item| item.name == "cc")
+            .expect("应包含 cc");
+        assert_eq!(cc.kind, "build");
+        assert!(!cc.default_features);
+        let libc = dependencies
+            .iter()
+            .find(|item| item.name == "libc")
+            .expect("应包含 libc");
+        assert_eq!(libc.target.as_deref(), Some("cfg(unix)"));
+    }
+
+    #[test]
+    fn manifest_features_are_captured() {
+        let metadata = parse_manifest(MANIFEST).expect("应解析成功");
+        let features: std::collections::BTreeMap<String, Vec<String>> =
+            serde_json::from_str(&metadata.features_json).expect("应可解析");
+        assert_eq!(features.get("default"), Some(&vec!["serde".to_owned()]));
+    }
+
+    #[test]
+    fn manifest_without_package_is_rejected() {
+        let error = parse_manifest("[dependencies]\nlog = \"0.4\"\n").expect_err("应失败");
+        assert_eq!(error.code(), ErrorCode::CratePackageMissing);
+    }
+
+    #[test]
+    fn manifest_with_invalid_version_is_rejected() {
+        let text = "[package]\nname = \"demo\"\nversion = \"1\"\n";
+        let error = parse_manifest(text).expect_err("应失败");
+        assert_eq!(error.code(), ErrorCode::CrateVersionInvalid);
+    }
+
+    #[test]
+    fn path_dependency_is_skipped() {
+        let text = "[package]\nname = \"demo\"\nversion = \"1.0.0\"\n\n[dependencies]\nlocal = { path = \"../local\" }\n";
+        let metadata = parse_manifest(text).expect("应解析成功");
+        assert_eq!(metadata.dependencies_json, "[]");
+    }
+}

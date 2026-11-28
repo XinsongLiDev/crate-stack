@@ -1,6 +1,7 @@
 //! axum 路由、中间件与错误映射。
 
 pub mod auth;
+pub mod cargo_auth;
 pub mod error;
 pub mod file_response;
 pub mod middleware;
@@ -9,6 +10,7 @@ pub mod routes;
 pub mod state;
 
 pub use auth::{AdminAuthLayer, is_protected};
+pub use cargo_auth::{CargoUser, cargo_auth};
 pub use error::{ApiError, render as render_error};
 pub use file_response::{ByteRange, FileResponse, build_file_response, parse_range};
 pub use middleware::current_request_id;

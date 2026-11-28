@@ -108,6 +108,136 @@ pub struct CargoIndexDependency {
     pub package: Option<String>,
 }
 
+/// Cargo publish 请求元数据。
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+pub struct CargoPublishMetadata {
+    /// crate 名称。
+    pub name: Option<String>,
+    /// crate 版本号，Cargo 协议字段名为 vers。
+    pub vers: Option<String>,
+    /// 依赖数组，保留 Cargo Web API 原始结构。
+    #[serde(default)]
+    pub deps: Option<Vec<serde_json::Value>>,
+    /// features 映射。
+    #[serde(default)]
+    pub features: Option<std::collections::BTreeMap<String, Vec<String>>>,
+    /// features2 映射。
+    #[serde(default)]
+    pub features2: Option<std::collections::BTreeMap<String, Vec<String>>>,
+    /// links 字段。
+    #[serde(default)]
+    pub links: Option<String>,
+    /// rust-version 字段。
+    #[serde(default)]
+    pub rust_version: Option<String>,
+    /// 分类列表。
+    #[serde(default)]
+    pub categories: Option<Vec<String>>,
+    /// 徽章映射，值保留原始 JSON。
+    #[serde(default)]
+    pub badges: Option<std::collections::BTreeMap<String, serde_json::Value>>,
+}
+
+/// Cargo publish 警告响应。
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CargoPublishWarningsResponse {
+    /// 无效 category 警告列表。
+    #[serde(rename = "invalid_categories")]
+    pub invalid_categories: Vec<String>,
+    /// 无效 badge 警告列表。
+    #[serde(rename = "invalid_badges")]
+    pub invalid_badges: Vec<String>,
+    /// 其他警告列表。
+    pub other: Vec<String>,
+}
+
+/// Cargo publish 响应。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CargoPublishResponse {
+    /// 客户端可展示的警告。
+    pub warnings: CargoPublishWarningsResponse,
+}
+
+/// Cargo owner 列表响应。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CargoOwnerListResponse {
+    /// crate owner 列表。
+    pub users: Vec<CargoOwnerUserResponse>,
+}
+
+/// Cargo owner 列表中的单个用户。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CargoOwnerUserResponse {
+    /// Cargo 用户 ID，用户已删除时为 0。
+    pub id: i64,
+    /// 用户登录名。
+    pub login: String,
+    /// 用户显示名。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
+/// Cargo owner 添加或删除响应。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CargoOwnerMutationResponse {
+    /// 操作是否成功。
+    pub ok: bool,
+    /// 展示给 Cargo 用户的说明。
+    pub msg: String,
+}
+
+/// Cargo owner 添加或删除请求。
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct CargoOwnerMutationRequest {
+    /// 需要添加或删除的 owner 登录名。
+    pub users: Vec<String>,
+}
+
+/// Cargo 用户响应。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CargoUserResponse {
+    /// 用户 ID。
+    pub id: i64,
+    /// 用户名。
+    pub username: String,
+    /// API Token，仅在创建与重置时返回。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub token: Option<String>,
+    /// 是否启用。
+    pub enabled: bool,
+    /// 用户描述。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// 创建时间。
+    pub created_at: chrono::DateTime<chrono::Utc>,
+    /// 更新时间。
+    pub updated_at: chrono::DateTime<chrono::Utc>,
+    /// 最后使用时间。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_used_at: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+/// Cargo 用户创建请求。
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct CargoUserCreateRequest {
+    /// 用户名。
+    pub username: String,
+    /// 用户描述。
+    #[serde(default)]
+    pub description: Option<String>,
+}
+
+/// Cargo 用户更新请求。
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct CargoUserUpdateRequest {
+    /// 用户描述。
+    #[serde(default)]
+    pub description: Option<String>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
