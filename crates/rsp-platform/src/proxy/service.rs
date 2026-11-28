@@ -15,6 +15,7 @@ use sea_orm::{
 };
 
 use super::discovery::{self, UpstreamDiscovery};
+use super::endpoint::{EffectiveProxyEndpoint, endpoint_of, usable_endpoints};
 use super::model::{
     CreateBindingRequest, CreateProxyRepositoryRequest, ProxyEndpointKind, ProxyEndpointTestView,
     ProxyFields, ProxyProtocolType, ProxyRepositoryPageView, ProxyTestView,
@@ -340,6 +341,65 @@ impl ProxyService {
             .await
             .map_err(map_db_error)?;
         Ok(())
+    }
+
+    /// 解析某仓库某端点类型下的生效端点，按绑定优先级升序。
+    ///
+    /// 仓库不存在或未启用时返回空列表；代理仓库缺失、禁用或协议不匹配的绑定
+    /// 仍会保留占位行，但会被 `usable_endpoints` 过滤掉。
+    pub async fn effective_endpoints(
+        &self,
+        repository_code: &str,
+        kind: ProxyEndpointKind,
+    ) -> Result<Vec<EffectiveProxyEndpoint>, AppError> {
+        let code = normalize_code(repository_code)?;
+        let Some(repository) = repository::Entity::find()
+            .filter(repository::Column::Code.eq(code))
+            .one(&self.db)
+            .await
+            .map_err(map_db_error)?
+        else {
+            return Ok(Vec::new());
+        };
+        if !repository.enabled {
+            return Ok(Vec::new());
+        }
+        let bindings = repository_proxy_binding::Entity::find()
+            .filter(repository_proxy_binding::Column::RepositoryId.eq(repository.id))
+            .filter(repository_proxy_binding::Column::Enabled.eq(true))
+            .order_by_asc(repository_proxy_binding::Column::Priority)
+            .order_by_asc(repository_proxy_binding::Column::Id)
+            .all(&self.db)
+            .await
+            .map_err(map_db_error)?;
+        if bindings.is_empty() {
+            return Ok(Vec::new());
+        }
+        let proxy_ids = bindings
+            .iter()
+            .map(|row| row.proxy_repository_id)
+            .collect::<Vec<_>>();
+        let proxies = proxy_repository::Entity::find()
+            .filter(proxy_repository::Column::Id.is_in(proxy_ids))
+            .all(&self.db)
+            .await
+            .map_err(map_db_error)?;
+        let mut by_id = HashMap::new();
+        for proxy in proxies {
+            by_id.insert(proxy.id, proxy);
+        }
+        let rows = bindings
+            .iter()
+            .map(|binding| {
+                endpoint_of(
+                    &repository.code,
+                    kind,
+                    binding,
+                    by_id.get(&binding.proxy_repository_id),
+                )
+            })
+            .collect::<Vec<_>>();
+        Ok(usable_endpoints(&rows).into_iter().cloned().collect())
     }
 
     /// 测试全部有效端点。

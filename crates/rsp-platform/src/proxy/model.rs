@@ -77,6 +77,20 @@ impl ProxyEndpointKind {
         }
     }
 
+    /// 由端点类型值解析。
+    pub fn from_code(code: i32) -> Result<Self, AppError> {
+        match code {
+            1 => Ok(Self::CargoIndex),
+            2 => Ok(Self::CargoCrates),
+            3 => Ok(Self::RustupDist),
+            4 => Ok(Self::RustupUpdate),
+            other => Err(AppError::with_message(
+                ErrorCode::ValidationFailed,
+                format!("未知代理端点类型 code: {other}"),
+            )),
+        }
+    }
+
     /// 该端点归属的代理协议。
     pub const fn protocol(self) -> ProxyProtocolType {
         match self {

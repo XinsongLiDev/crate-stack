@@ -2425,6 +2425,7 @@ name = "rsp-platform"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "hex",
  "reqwest",
  "rsp-common",
  "rsp-config",
@@ -2432,6 +2433,7 @@ dependencies = [
  "sea-orm",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "thiserror",
  "tokio",
  "tracing",

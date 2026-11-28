@@ -1,0 +1,367 @@
+//! 代理缓存元数据：`proxy_cache_entry` 表的读写。
+//!
+//! 对应 Java 版 `ProxyCacheMetadataService`。所有元数据写入失败都只记录日志，
+//! 不影响已经落盘的缓存文件被继续使用。
+
+use chrono::Utc;
+use rsp_common::AppError;
+use rsp_infra::entity::proxy_cache_entry;
+use rsp_infra::storage::{LocalStorage, StoredObject};
+use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, Set};
+
+use super::endpoint::{
+    ProxyCacheEntryState, ProxyCacheNamespace, ProxyCacheRequest, normalize_repository_code,
+    to_slash,
+};
+
+/// 上游响应元数据。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct UpstreamMetadata {
+    /// 上游 ETag。
+    pub etag: Option<String>,
+    /// 上游 Last-Modified 原文。
+    pub last_modified: Option<String>,
+    /// 来源端点指纹。
+    pub source_fingerprint: Option<String>,
+    /// 来源代理仓库 ID。
+    pub proxy_repository_id: Option<i64>,
+    /// 来源代理仓库编码。
+    pub proxy_code: Option<String>,
+    /// 来源上游根地址。
+    pub upstream_root: Option<String>,
+}
+
+/// 代理缓存元数据服务。
+#[derive(Debug, Clone)]
+pub struct ProxyCacheMetadataService {
+    db: DatabaseConnection,
+    storage: LocalStorage,
+    last_access_update_interval_ms: i64,
+}
+
+impl ProxyCacheMetadataService {
+    /// 构造服务。
+    pub fn new(
+        db: DatabaseConnection,
+        storage: LocalStorage,
+        last_access_update_interval_ms: u64,
+    ) -> Self {
+        Self {
+            db,
+            storage,
+            last_access_update_interval_ms: last_access_update_interval_ms as i64,
+        }
+    }
+
+    /// 查询缓存条目；任何异常按「无元数据」处理。
+    pub async fn find(
+        &self,
+        namespace: ProxyCacheNamespace,
+        repository_code: &str,
+        cache_key: &str,
+    ) -> Option<proxy_cache_entry::Model> {
+        match self.lookup(namespace, repository_code, cache_key).await {
+            Ok(entry) => entry,
+            Err(error) => {
+                tracing::warn!(error = %error, cache_key, "代理缓存元数据查询失败，按无元数据处理");
+                None
+            }
+        }
+    }
+
+    /// 记录一次完整下载：状态置为 READY 并重算新鲜期。
+    pub async fn record_ready(
+        &self,
+        request: &ProxyCacheRequest,
+        stored: &StoredObject,
+        upstream: Option<&UpstreamMetadata>,
+        ttl_ms: u64,
+    ) {
+        let now = Utc::now().timestamp_millis();
+        let expires_at = now + positive_millis(ttl_ms);
+        let identity = self.identity(request, stored).await;
+        let mut active = identity;
+        active.state = Set(ProxyCacheEntryState::Ready.code());
+        active.verified = Set(true);
+        active.fetched_at = Set(now);
+        active.last_validated_at = Set(now);
+        active.last_access_at = Set(now);
+        active.expires_at = Set(expires_at);
+        active.updated_at = Set(now);
+        if let Some(upstream) = upstream {
+            apply_upstream(&mut active, upstream);
+        }
+        self.save(request, active, now).await;
+    }
+
+    /// 仅登记文件摘要，不认为内容新鲜。
+    pub async fn record_digest(&self, request: &ProxyCacheRequest, stored: &StoredObject) {
+        let now = Utc::now().timestamp_millis();
+        let mut active = self.identity(request, stored).await;
+        active.state = Set(ProxyCacheEntryState::Stale.code());
+        active.verified = Set(true);
+        active.fetched_at = Set(0);
+        active.last_validated_at = Set(0);
+        active.last_access_at = Set(now);
+        active.expires_at = Set(0);
+        active.updated_at = Set(now);
+        self.save(request, active, now).await;
+    }
+
+    /// 记录一次 304 重新验证。
+    pub async fn record_validated(
+        &self,
+        request: &ProxyCacheRequest,
+        stored: &StoredObject,
+        upstream: Option<&UpstreamMetadata>,
+        ttl_ms: u64,
+    ) {
+        let existing = self
+            .find(
+                request.namespace,
+                &request.repository_code,
+                &request.cache_key(),
+            )
+            .await;
+        if existing.is_none() {
+            self.record_ready(request, stored, upstream, ttl_ms).await;
+            return;
+        }
+        let now = Utc::now().timestamp_millis();
+        let mut active = self.identity(request, stored).await;
+        active.state = Set(ProxyCacheEntryState::Ready.code());
+        active.verified = Set(true);
+        active.last_validated_at = Set(now);
+        active.last_access_at = Set(now);
+        active.expires_at = Set(now + positive_millis(ttl_ms));
+        active.updated_at = Set(now);
+        if let Some(upstream) = upstream {
+            apply_upstream(&mut active, upstream);
+        }
+        self.save(request, active, now).await;
+    }
+
+    /// 按节流间隔刷新最近访问时间。
+    pub async fn touch_access(&self, entry: &proxy_cache_entry::Model) {
+        let now = Utc::now().timestamp_millis();
+        if now - entry.last_access_at < self.last_access_update_interval_ms {
+            return;
+        }
+        let active = proxy_cache_entry::ActiveModel {
+            id: Set(entry.id),
+            last_access_at: Set(now),
+            updated_at: Set(now),
+            ..Default::default()
+        };
+        if let Err(error) = proxy_cache_entry::Entity::update(active)
+            .exec(&self.db)
+            .await
+        {
+            tracing::debug!(error = %error, id = entry.id, "刷新代理缓存访问时间失败");
+        }
+    }
+
+    /// 更新条目状态。
+    pub async fn mark_state(&self, request: &ProxyCacheRequest, state: ProxyCacheEntryState) {
+        let Some(entry) = self
+            .find(
+                request.namespace,
+                &request.repository_code,
+                &request.cache_key(),
+            )
+            .await
+        else {
+            return;
+        };
+        let now = Utc::now().timestamp_millis();
+        let active = proxy_cache_entry::ActiveModel {
+            id: Set(entry.id),
+            state: Set(state.code()),
+            updated_at: Set(now),
+            ..Default::default()
+        };
+        if let Err(error) = proxy_cache_entry::Entity::update(active)
+            .exec(&self.db)
+            .await
+        {
+            tracing::debug!(error = %error, id = entry.id, "更新代理缓存状态失败");
+        }
+    }
+
+    /// 标记该缓存文件是否已经登记到领域表。
+    pub async fn mark_domain_registered(
+        &self,
+        namespace: ProxyCacheNamespace,
+        repository_code: &str,
+        cache_key: &str,
+        registered: bool,
+    ) {
+        let Some(entry) = self.find(namespace, repository_code, cache_key).await else {
+            return;
+        };
+        let now = Utc::now().timestamp_millis();
+        let active = proxy_cache_entry::ActiveModel {
+            id: Set(entry.id),
+            domain_registered: Set(registered),
+            updated_at: Set(now),
+            ..Default::default()
+        };
+        if let Err(error) = proxy_cache_entry::Entity::update(active)
+            .exec(&self.db)
+            .await
+        {
+            tracing::debug!(error = %error, id = entry.id, "更新代理缓存登记标记失败");
+        }
+    }
+
+    /// 删除缓存条目。
+    pub async fn delete(&self, entry: &proxy_cache_entry::Model) {
+        if let Err(error) = proxy_cache_entry::Entity::delete_by_id(entry.id)
+            .exec(&self.db)
+            .await
+        {
+            tracing::warn!(error = %error, id = entry.id, "删除代理缓存条目失败");
+        }
+    }
+
+    async fn lookup(
+        &self,
+        namespace: ProxyCacheNamespace,
+        repository_code: &str,
+        cache_key: &str,
+    ) -> Result<Option<proxy_cache_entry::Model>, AppError> {
+        let repository_code = normalize_repository_code(repository_code);
+        proxy_cache_entry::Entity::find()
+            .filter(proxy_cache_entry::Column::Namespace.eq(namespace.code()))
+            .filter(proxy_cache_entry::Column::RepositoryCode.eq(repository_code))
+            .filter(proxy_cache_entry::Column::CacheKey.eq(cache_key))
+            .one(&self.db)
+            .await
+            .map_err(map_db_error)
+    }
+
+    async fn identity(
+        &self,
+        request: &ProxyCacheRequest,
+        stored: &StoredObject,
+    ) -> proxy_cache_entry::ActiveModel {
+        let relative = request.cache_relative_path();
+        let file_modified_at = file_modified_millis(&self.storage, &relative).await;
+        proxy_cache_entry::ActiveModel {
+            namespace: Set(request.namespace.code()),
+            repository_code: Set(request.repository_code.clone()),
+            cache_key: Set(request.cache_key()),
+            storage_path: Set(to_slash(&relative)),
+            size_bytes: Set(stored.size as i64),
+            sha256: Set(stored.sha256.clone()),
+            content_type: Set(Some(request.content_type.clone())),
+            file_modified_at: Set(file_modified_at),
+            ..Default::default()
+        }
+    }
+
+    async fn save(
+        &self,
+        request: &ProxyCacheRequest,
+        active: proxy_cache_entry::ActiveModel,
+        now: i64,
+    ) {
+        match proxy_cache_entry::Entity::insert(active.clone())
+            .exec(&self.db)
+            .await
+        {
+            Ok(_) => return,
+            Err(error) if is_unique_violation(&error) => {
+                tracing::debug!(error = %error, "代理缓存条目已存在，改为更新");
+            }
+            Err(error) => {
+                tracing::warn!(error = %error, "写入代理缓存元数据失败");
+                return;
+            }
+        }
+        let Some(existing) = self
+            .find(
+                request.namespace,
+                &request.repository_code,
+                &request.cache_key(),
+            )
+            .await
+        else {
+            return;
+        };
+        let mut update = active;
+        update.id = Set(existing.id);
+        update.created_at = Set(existing.created_at);
+        update.updated_at = Set(now);
+        if let Err(error) = proxy_cache_entry::Entity::update(update)
+            .exec(&self.db)
+            .await
+        {
+            tracing::warn!(error = %error, "更新代理缓存元数据失败");
+        }
+    }
+}
+
+/// 读取文件最后修改时间，失败回退当前时间。
+async fn file_modified_millis(storage: &LocalStorage, relative: &std::path::Path) -> i64 {
+    let Ok(path) = storage.resolve(relative) else {
+        return Utc::now().timestamp_millis();
+    };
+    match tokio::fs::metadata(&path).await {
+        Ok(metadata) => metadata
+            .modified()
+            .ok()
+            .and_then(|value| value.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|value| value.as_millis() as i64)
+            .unwrap_or_else(|| Utc::now().timestamp_millis()),
+        Err(_) => Utc::now().timestamp_millis(),
+    }
+}
+
+/// TTL 规整：非正数回退 1 毫秒。
+fn positive_millis(ttl_ms: u64) -> i64 {
+    if ttl_ms == 0 { 1 } else { ttl_ms as i64 }
+}
+
+fn apply_upstream(active: &mut proxy_cache_entry::ActiveModel, upstream: &UpstreamMetadata) {
+    active.upstream_etag = Set(upstream.etag.clone());
+    active.upstream_last_modified = Set(upstream.last_modified.clone());
+    active.source_fingerprint = Set(upstream.source_fingerprint.clone());
+    active.source_proxy_repository_id = Set(upstream.proxy_repository_id);
+    active.source_proxy_code = Set(upstream.proxy_code.clone());
+    active.source_upstream_root = Set(upstream.upstream_root.clone());
+}
+
+fn is_unique_violation(error: &sea_orm::DbErr) -> bool {
+    let text = error.to_string().to_ascii_lowercase();
+    text.contains("duplicate key") || text.contains("unique constraint")
+}
+
+fn map_db_error(error: sea_orm::DbErr) -> AppError {
+    tracing::error!(error = %error, "代理缓存元数据数据库操作失败");
+    AppError::new(rsp_common::ErrorCode::InternalError).with_source(error)
+}
+
+/// 读取缓存条目所属的存储相对路径。
+pub fn storage_path_of(entry: &proxy_cache_entry::Model) -> &str {
+    &entry.storage_path
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn positive_ttl_falls_back_to_one_millisecond() {
+        assert_eq!(positive_millis(0), 1);
+        assert_eq!(positive_millis(1_800_000), 1_800_000);
+    }
+
+    #[test]
+    fn unique_violation_is_detected_from_message() {
+        let error = sea_orm::DbErr::Query(sea_orm::RuntimeErr::Internal(
+            "duplicate key value violates unique constraint uk_proxy_cache".to_owned(),
+        ));
+        assert!(is_unique_violation(&error));
+    }
+}

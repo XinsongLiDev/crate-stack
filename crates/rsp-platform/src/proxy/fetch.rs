@@ -1,0 +1,730 @@
+//! 代理回源拉取：把上游内容落到本地缓存并维护元数据。
+//!
+//! 对应 Java 版 `HttpProxyFetchService` + `ProxyFetchSupport`。差异：
+//! - 没有边下边回传的 tee 通道，代理下载一律先完整落盘再返回文件响应；
+//! - 后台重新验证用 `tokio::spawn` 触发，失败只记录日志并保留旧内容。
+
+use std::collections::HashMap;
+use std::io::Cursor;
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use chrono::Utc;
+use rsp_common::{AppError, ErrorCode};
+use rsp_config::Config;
+use rsp_infra::storage::{LocalStorage, StoredObject};
+use sea_orm::DatabaseConnection;
+
+use crate::environment::EnvironmentService;
+
+use super::cache::{ProxyCacheMetadataService, UpstreamMetadata};
+use super::endpoint::{
+    EffectiveProxyEndpoint, ProxyCacheEntryState, ProxyCacheNamespace, ProxyCachePolicy,
+    ProxyCacheRequest, source_fingerprint, usable_endpoints,
+};
+use super::model::ProxyEndpointKind;
+use super::support;
+
+/// 代理拉取结果。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProxyFetchResult {
+    /// 落盘后的对象。
+    pub stored: StoredObject,
+    /// 本次是否真的回源。
+    pub fetched_from_upstream: bool,
+    /// 是否需要把缓存文件登记到领域表。
+    pub domain_registration_required: bool,
+}
+
+/// 代理回源拉取服务。
+#[derive(Clone)]
+pub struct ProxyFetcher {
+    db: DatabaseConnection,
+    config: Config,
+    storage: LocalStorage,
+    metadata: ProxyCacheMetadataService,
+    flights: Arc<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
+}
+
+impl std::fmt::Debug for ProxyFetcher {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("ProxyFetcher")
+            .finish_non_exhaustive()
+    }
+}
+
+impl ProxyFetcher {
+    /// 构造服务。
+    pub fn new(db: DatabaseConnection, config: Config, storage: LocalStorage) -> Self {
+        let metadata = ProxyCacheMetadataService::new(
+            db.clone(),
+            storage.clone(),
+            config.proxy.cache.last_access_update_interval_ms,
+        );
+        Self {
+            db,
+            config,
+            storage,
+            metadata,
+            flights: Arc::new(Mutex::new(HashMap::new())),
+        }
+    }
+
+    /// 缓存元数据服务。
+    pub fn metadata(&self) -> &ProxyCacheMetadataService {
+        &self.metadata
+    }
+
+    /// 拉取一个缓存对象。
+    pub async fn fetch_object(
+        &self,
+        request: &ProxyCacheRequest,
+        endpoints: &[EffectiveProxyEndpoint],
+    ) -> Result<ProxyFetchResult, AppError> {
+        let policy = request.policy(&self.config.proxy.cache);
+        let relative = request.cache_relative_path();
+        let cached = self.cached_file(&relative).await;
+        let intranet = self.is_intranet().await;
+        let endpoints = usable_endpoints(endpoints);
+
+        if policy.immutable {
+            if cached.is_some() {
+                return self.cached_result(request, policy).await;
+            }
+            if intranet {
+                return Err(missing_in_cache(&relative));
+            }
+            return self
+                .fetch_with_single_flight(request, &endpoints, None, policy)
+                .await;
+        }
+
+        let owned = endpoints
+            .iter()
+            .map(|row| (*row).clone())
+            .collect::<Vec<_>>();
+        let fingerprint = source_fingerprint(&owned);
+        let Some(_) = cached else {
+            if intranet {
+                return Err(missing_in_cache(&relative));
+            }
+            return self
+                .fetch_with_single_flight(request, &endpoints, None, policy)
+                .await;
+        };
+
+        let entry = self
+            .metadata
+            .find(
+                request.namespace,
+                &request.repository_code,
+                &request.cache_key(),
+            )
+            .await
+            .filter(|row| row.state != ProxyCacheEntryState::Invalid.code());
+        let now = Utc::now().timestamp_millis();
+
+        if is_fresh(entry.as_ref(), &fingerprint, policy, now) {
+            if let Some(row) = entry.as_ref() {
+                self.metadata.touch_access(row).await;
+            }
+            return self.cached_result(request, policy).await;
+        }
+
+        if endpoints.is_empty() || intranet {
+            return self.cached_result(request, policy).await;
+        }
+
+        let can_serve_stale = entry
+            .as_ref()
+            .is_none_or(|row| now <= row.expires_at + policy.stale_ttl_ms as i64);
+        if can_serve_stale {
+            self.metadata
+                .mark_state(request, ProxyCacheEntryState::Stale)
+                .await;
+            if policy.stale_while_revalidate {
+                let fetcher = self.clone();
+                let task_request = request.clone();
+                let endpoints = endpoints
+                    .iter()
+                    .map(|row| (*row).clone())
+                    .collect::<Vec<_>>();
+                tokio::spawn(async move {
+                    let borrowed = endpoints.iter().collect::<Vec<_>>();
+                    if let Err(error) = fetcher
+                        .revalidate(&task_request, &borrowed, entry.as_ref(), policy)
+                        .await
+                    {
+                        tracing::warn!(error = %error, "后台重新验证代理缓存失败");
+                        fetcher
+                            .metadata
+                            .mark_state(&task_request, ProxyCacheEntryState::Stale)
+                            .await;
+                    }
+                });
+                return self.cached_result(request, policy).await;
+            }
+        } else {
+            self.metadata
+                .mark_state(request, ProxyCacheEntryState::Revalidating)
+                .await;
+        }
+
+        self.fetch_with_single_flight(request, &endpoints, entry.as_ref(), policy)
+            .await
+    }
+
+    /// 拉取上游文本，超过上限直接报错。
+    pub async fn fetch_text(
+        &self,
+        endpoints: &[EffectiveProxyEndpoint],
+        upstream_path: &str,
+        max_bytes: usize,
+    ) -> Result<String, AppError> {
+        let endpoints = usable_endpoints(endpoints);
+        let Some(first) = endpoints.first() else {
+            return Err(AppError::with_message(
+                ErrorCode::ProxyUpstreamMissing,
+                "代理上游未配置",
+            ));
+        };
+        let kind = ProxyEndpointKind::from_code(first.endpoint_kind)?;
+        support::ensure_capability_allowed(&self.config, kind)?;
+        let mut last_error: Option<AppError> = None;
+        for endpoint in endpoints {
+            let attempts = endpoint.retry_attempts();
+            for attempt in 1..=attempts {
+                match self.request_text(endpoint, upstream_path, max_bytes).await {
+                    Ok(text) => return Ok(text),
+                    Err(error) => {
+                        last_error = Some(error);
+                        sleep_before_retry(endpoint, attempt, attempts).await?;
+                    }
+                }
+            }
+        }
+        Err(last_error.unwrap_or_else(|| {
+            AppError::with_message(ErrorCode::ProxyUpstreamMissing, "代理上游未配置")
+        }))
+    }
+
+    async fn request_text(
+        &self,
+        endpoint: &EffectiveProxyEndpoint,
+        upstream_path: &str,
+        max_bytes: usize,
+    ) -> Result<String, AppError> {
+        let root = endpoint.root().ok_or_else(|| {
+            AppError::with_message(ErrorCode::ProxyUpstreamMissing, "代理上游未配置")
+        })?;
+        let url = support::build_upstream_uri(root, upstream_path)?;
+        let client = self.client(endpoint)?;
+        let response = client.get(&url).send().await.map_err(upstream_io)?;
+        let status = response.status();
+        if !status.is_success() {
+            return Err(status_error(status.as_u16()));
+        }
+        if let Some(length) = response.content_length()
+            && length > max_bytes as u64
+        {
+            return Err(AppError::with_message(
+                ErrorCode::ProxyTextTooLarge,
+                format!("上游文本响应超过大小上限: {max_bytes}"),
+            ));
+        }
+        let bytes = response.bytes().await.map_err(upstream_io)?;
+        if bytes.len() > max_bytes {
+            return Err(AppError::with_message(
+                ErrorCode::ProxyTextTooLarge,
+                format!("上游文本响应超过大小上限: {max_bytes}"),
+            ));
+        }
+        String::from_utf8(bytes.to_vec()).map_err(|error| {
+            AppError::with_message(
+                ErrorCode::ProxyUpstreamInvalid,
+                "上游文本响应不是合法 UTF-8",
+            )
+            .with_source(error)
+        })
+    }
+
+    async fn revalidate(
+        &self,
+        request: &ProxyCacheRequest,
+        endpoints: &[&EffectiveProxyEndpoint],
+        entry: Option<&rsp_infra::entity::proxy_cache_entry::Model>,
+        policy: ProxyCachePolicy,
+    ) -> Result<ProxyFetchResult, AppError> {
+        self.fetch_with_single_flight(request, endpoints, entry, policy)
+            .await
+    }
+
+    async fn fetch_with_single_flight(
+        &self,
+        request: &ProxyCacheRequest,
+        endpoints: &[&EffectiveProxyEndpoint],
+        entry: Option<&rsp_infra::entity::proxy_cache_entry::Model>,
+        policy: ProxyCachePolicy,
+    ) -> Result<ProxyFetchResult, AppError> {
+        if endpoints.is_empty() {
+            return Err(AppError::with_message(
+                ErrorCode::ProxyUpstreamMissing,
+                "代理上游未配置",
+            ));
+        }
+        let flight = self.flight_lock(&flight_key(request));
+        let guard = flight.lock().await;
+        let result = self
+            .fetch_and_cache(request, endpoints, entry, policy)
+            .await;
+        drop(guard);
+        result
+    }
+
+    fn flight_lock(&self, key: &str) -> Arc<tokio::sync::Mutex<()>> {
+        let mut flights = match self.flights.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        flights
+            .entry(key.to_owned())
+            .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+            .clone()
+    }
+
+    async fn fetch_and_cache(
+        &self,
+        request: &ProxyCacheRequest,
+        endpoints: &[&EffectiveProxyEndpoint],
+        entry: Option<&rsp_infra::entity::proxy_cache_entry::Model>,
+        policy: ProxyCachePolicy,
+    ) -> Result<ProxyFetchResult, AppError> {
+        let fingerprint = source_fingerprint(
+            endpoints
+                .iter()
+                .map(|row| (*row).clone())
+                .collect::<Vec<_>>()
+                .as_slice(),
+        );
+        let mut last_error: Option<AppError> = None;
+        for endpoint in endpoints {
+            let kind = ProxyEndpointKind::from_code(endpoint.endpoint_kind)?;
+            support::ensure_capability_allowed(&self.config, kind)?;
+            let attempts = endpoint.retry_attempts();
+            for attempt in 1..=attempts {
+                match self
+                    .attempt(request, endpoint, entry, &fingerprint, policy)
+                    .await
+                {
+                    Ok(result) => return Ok(result),
+                    Err(error) => {
+                        let retryable = is_retryable(&error);
+                        last_error = Some(error);
+                        if !retryable {
+                            return Err(last_error
+                                .unwrap_or_else(|| AppError::new(ErrorCode::ProxyUpstreamError)));
+                        }
+                        sleep_before_retry(endpoint, attempt, attempts).await?;
+                    }
+                }
+            }
+        }
+        Err(last_error.unwrap_or_else(|| {
+            AppError::with_message(ErrorCode::ProxyUpstreamMissing, "代理上游未配置")
+        }))
+    }
+
+    async fn attempt(
+        &self,
+        request: &ProxyCacheRequest,
+        endpoint: &EffectiveProxyEndpoint,
+        entry: Option<&rsp_infra::entity::proxy_cache_entry::Model>,
+        fingerprint: &str,
+        policy: ProxyCachePolicy,
+    ) -> Result<ProxyFetchResult, AppError> {
+        let root = endpoint.root().ok_or_else(|| {
+            AppError::with_message(ErrorCode::ProxyUpstreamMissing, "代理上游未配置")
+        })?;
+        let upstream_path = upstream_path_of(request, root);
+        let url = support::build_upstream_uri(root, &upstream_path)?;
+        let client = self.client(endpoint)?;
+        let mut builder = client.get(&url);
+        if let Some(headers) = conditional_headers(entry, fingerprint) {
+            builder = builder.headers(headers);
+        }
+        let response = builder.send().await.map_err(upstream_io)?;
+        let status = response.status();
+        if status.as_u16() == 304
+            && let Some(entry) = entry
+            && self
+                .cached_file(&request.cache_relative_path())
+                .await
+                .is_some()
+        {
+            let stored = self.stored_from_disk(request).await?;
+            let upstream = upstream_metadata(&response, fingerprint, endpoint);
+            self.metadata
+                .record_validated(request, &stored, Some(&upstream), policy.ttl_ms)
+                .await;
+            return Ok(ProxyFetchResult {
+                stored,
+                fetched_from_upstream: false,
+                domain_registration_required: !entry.domain_registered,
+            });
+        }
+        if !status.is_success() {
+            return Err(status_error(status.as_u16()));
+        }
+        let response_size = response.content_length();
+        let expected_size = merge_expected_size(response_size, request.expected_size)?;
+        let upstream = upstream_metadata(&response, fingerprint, endpoint);
+        let bytes = response.bytes().await.map_err(upstream_io)?;
+        if let Some(expected) = expected_size
+            && expected != bytes.len() as u64
+        {
+            return Err(AppError::with_message(
+                ErrorCode::StorageSizeMismatch,
+                format!(
+                    "文件大小校验失败，期望 {expected} 字节，实际 {} 字节",
+                    bytes.len()
+                ),
+            ));
+        }
+        let relative = request.cache_relative_path();
+        let storage = self.storage.clone();
+        let sha256 = request.expected_sha256.clone();
+        let data = bytes.to_vec();
+        let stored = tokio::task::spawn_blocking(move || {
+            let mut cursor = Cursor::new(data);
+            storage.save_verified(&relative, &mut cursor, expected_size, sha256.as_deref())
+        })
+        .await
+        .map_err(|error| {
+            AppError::with_message(ErrorCode::InternalError, format!("存储任务失败: {error}"))
+        })??;
+        self.metadata
+            .record_ready(request, &stored, Some(&upstream), policy.ttl_ms)
+            .await;
+        Ok(ProxyFetchResult {
+            stored,
+            fetched_from_upstream: true,
+            domain_registration_required: true,
+        })
+    }
+
+    async fn cached_result(
+        &self,
+        request: &ProxyCacheRequest,
+        _policy: ProxyCachePolicy,
+    ) -> Result<ProxyFetchResult, AppError> {
+        let stored = self.stored_from_disk(request).await?;
+        let entry = self
+            .metadata
+            .find(
+                request.namespace,
+                &request.repository_code,
+                &request.cache_key(),
+            )
+            .await;
+        let domain_registration_required = entry.is_none_or(|row| !row.domain_registered);
+        Ok(ProxyFetchResult {
+            stored,
+            fetched_from_upstream: false,
+            domain_registration_required,
+        })
+    }
+
+    async fn stored_from_disk(
+        &self,
+        request: &ProxyCacheRequest,
+    ) -> Result<StoredObject, AppError> {
+        let relative = request.cache_relative_path();
+        let storage = self.storage.clone();
+        tokio::task::spawn_blocking(move || {
+            let absolute = storage.resolve(&relative)?;
+            let metadata = std::fs::metadata(&absolute).map_err(|error| {
+                AppError::with_message(ErrorCode::ProxyCacheMissingIntranet, "代理缓存文件不存在")
+                    .with_source(error)
+            })?;
+            let sha256 = sha256_file(&absolute)?;
+            Ok(StoredObject {
+                relative_path: absolute,
+                size: metadata.len(),
+                sha256,
+            })
+        })
+        .await
+        .map_err(|error| {
+            AppError::with_message(
+                ErrorCode::InternalError,
+                format!("读取缓存任务失败: {error}"),
+            )
+        })?
+    }
+
+    async fn cached_file(&self, relative: &Path) -> Option<std::path::PathBuf> {
+        let Ok(absolute) = self.storage.resolve(relative) else {
+            return None;
+        };
+        match tokio::fs::metadata(&absolute).await {
+            Ok(metadata) if metadata.is_file() => Some(absolute),
+            _ => None,
+        }
+    }
+
+    async fn is_intranet(&self) -> bool {
+        let service = EnvironmentService::with_database(self.config.clone(), self.db.clone());
+        let view = service.current_environment().await;
+        view.offline_lock || view.environment == 1
+    }
+
+    fn client(&self, endpoint: &EffectiveProxyEndpoint) -> Result<reqwest::Client, AppError> {
+        let mut builder = reqwest::Client::builder()
+            .connect_timeout(Duration::from_millis(endpoint.connect_timeout() as u64))
+            .timeout(Duration::from_millis(endpoint.response_timeout() as u64))
+            .redirect(reqwest::redirect::Policy::limited(
+                endpoint.max_redirects() as usize
+            ))
+            .danger_accept_invalid_certs(!endpoint.tls_verify.unwrap_or(true));
+        if let Some(agent) = endpoint.user_agent.as_deref()
+            && !agent.trim().is_empty()
+        {
+            builder = builder.user_agent(agent.trim());
+        }
+        if let Some(proxy_url) = endpoint.http_proxy_url.as_deref()
+            && !proxy_url.trim().is_empty()
+        {
+            let proxy = reqwest::Proxy::all(proxy_url.trim()).map_err(|error| {
+                AppError::with_message(ErrorCode::ProxyUpstreamInvalid, "HTTP 代理地址不合法")
+                    .with_source(error)
+            })?;
+            builder = builder.proxy(proxy);
+        }
+        builder.build().map_err(|error| {
+            AppError::with_message(
+                ErrorCode::InternalError,
+                format!("构建 HTTP 客户端失败: {error}"),
+            )
+        })
+    }
+}
+
+/// 上游相对路径：优先使用 Cargo crate 下载模板，其余按原样拼接。
+fn upstream_path_of(request: &ProxyCacheRequest, root: &str) -> String {
+    if request.namespace == ProxyCacheNamespace::CargoCrate {
+        let mut parts = request.cache_path.components();
+        let crate_name = parts
+            .next()
+            .map(|value| value.as_os_str().to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let file = request
+            .cache_path
+            .file_name()
+            .map(|value| value.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let version = file
+            .strip_prefix(&format!("{crate_name}-"))
+            .and_then(|rest| rest.strip_suffix(".crate"))
+            .unwrap_or_default()
+            .to_owned();
+        if !crate_name.is_empty() && !version.is_empty() {
+            return support::cargo_crate_download_path(root, &crate_name, &version);
+        }
+    }
+    request
+        .cache_path
+        .components()
+        .map(|component| component.as_os_str().to_string_lossy().into_owned())
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+fn flight_key(request: &ProxyCacheRequest) -> String {
+    format!(
+        "{}|{}|{}",
+        request.namespace.code(),
+        request.repository_code,
+        request.cache_key()
+    )
+}
+
+fn conditional_headers(
+    entry: Option<&rsp_infra::entity::proxy_cache_entry::Model>,
+    fingerprint: &str,
+) -> Option<reqwest::header::HeaderMap> {
+    let entry = entry?;
+    if entry.source_fingerprint.as_deref() != Some(fingerprint) {
+        return None;
+    }
+    let mut headers = reqwest::header::HeaderMap::new();
+    let mut any = false;
+    if let Some(etag) = entry.upstream_etag.as_deref()
+        && !etag.trim().is_empty()
+        && let Ok(value) = reqwest::header::HeaderValue::from_str(etag.trim())
+    {
+        headers.insert(reqwest::header::IF_NONE_MATCH, value);
+        any = true;
+    }
+    if let Some(modified) = entry.upstream_last_modified.as_deref()
+        && !modified.trim().is_empty()
+        && let Ok(value) = reqwest::header::HeaderValue::from_str(modified.trim())
+    {
+        headers.insert(reqwest::header::IF_MODIFIED_SINCE, value);
+        any = true;
+    }
+    any.then_some(headers)
+}
+
+fn upstream_metadata(
+    response: &reqwest::Response,
+    fingerprint: &str,
+    endpoint: &EffectiveProxyEndpoint,
+) -> UpstreamMetadata {
+    let header = |name: reqwest::header::HeaderName| {
+        response
+            .headers()
+            .get(name)
+            .and_then(|value| value.to_str().ok())
+            .map(|value| value.to_owned())
+    };
+    UpstreamMetadata {
+        etag: header(reqwest::header::ETAG),
+        last_modified: header(reqwest::header::LAST_MODIFIED),
+        source_fingerprint: Some(fingerprint.to_owned()),
+        proxy_repository_id: endpoint.proxy_repository_id,
+        proxy_code: endpoint.proxy_code.clone(),
+        upstream_root: endpoint.root().map(|value| value.to_owned()),
+    }
+}
+
+fn is_fresh(
+    entry: Option<&rsp_infra::entity::proxy_cache_entry::Model>,
+    fingerprint: &str,
+    policy: ProxyCachePolicy,
+    now: i64,
+) -> bool {
+    let Some(entry) = entry else {
+        return false;
+    };
+    entry.verified
+        && entry.state == ProxyCacheEntryState::Ready.code()
+        && entry.expires_at > now
+        && (!policy.source_bound || entry.source_fingerprint.as_deref() == Some(fingerprint))
+}
+
+fn merge_expected_size(
+    response_size: Option<u64>,
+    expected_size: Option<u64>,
+) -> Result<Option<u64>, AppError> {
+    if let (Some(response), Some(expected)) = (response_size, expected_size)
+        && response != expected
+    {
+        return Err(AppError::with_message(
+            ErrorCode::StorageSizeMismatch,
+            "上游 Content-Length 与 manifest 期望大小不一致",
+        ));
+    }
+    Ok(response_size.or(expected_size))
+}
+
+fn status_error(status: u16) -> AppError {
+    if status == 404 {
+        return AppError::with_message(ErrorCode::ProxyUpstreamNotFound, "上游文件不存在");
+    }
+    AppError::with_message(
+        ErrorCode::ProxyUpstreamError,
+        format!("上游拉取失败，状态码: {status}"),
+    )
+}
+
+fn upstream_io(error: reqwest::Error) -> AppError {
+    AppError::with_message(ErrorCode::ProxyUpstreamError, "代理上游请求失败").with_source(error)
+}
+
+fn missing_in_cache(relative: &Path) -> AppError {
+    AppError::with_message(
+        ErrorCode::ProxyCacheMissingIntranet,
+        format!(
+            "内网环境缺少缓存文件，请导入离线包: {}",
+            super::endpoint::to_slash(relative)
+        ),
+    )
+}
+
+fn is_retryable(error: &AppError) -> bool {
+    match error.code() {
+        ErrorCode::ProxyUpstreamError => error
+            .message()
+            .rsplit_once(": ")
+            .and_then(|(_, status)| status.trim().parse::<u16>().ok())
+            .is_some_and(|status| status == 408 || status == 429 || status >= 500),
+        ErrorCode::ProxyUpstreamNotFound | ErrorCode::ProxyUpstreamInvalid => false,
+        _ => true,
+    }
+}
+
+async fn sleep_before_retry(
+    endpoint: &EffectiveProxyEndpoint,
+    attempt: i32,
+    attempts: i32,
+) -> Result<(), AppError> {
+    if attempt >= attempts {
+        return Ok(());
+    }
+    let backoff = endpoint.retry_backoff();
+    if backoff <= 0 {
+        return Ok(());
+    }
+    tokio::time::sleep(Duration::from_millis(backoff as u64)).await;
+    Ok(())
+}
+
+fn sha256_file(path: &Path) -> Result<String, AppError> {
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+
+    let mut file = std::fs::File::open(path).map_err(|error| {
+        AppError::with_message(ErrorCode::InternalError, format!("打开文件失败: {error}"))
+    })?;
+    let mut hasher = Sha256::new();
+    let mut buffer = vec![0_u8; 64 * 1024];
+    loop {
+        let read = file.read(&mut buffer).map_err(|error| {
+            AppError::with_message(ErrorCode::InternalError, format!("读取文件失败: {error}"))
+        })?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+    }
+    Ok(hex::encode(hasher.finalize()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn expected_size_mismatch_is_rejected() {
+        let error = merge_expected_size(Some(10), Some(20)).expect_err("must reject");
+        assert_eq!(error.code(), ErrorCode::StorageSizeMismatch);
+        assert_eq!(merge_expected_size(Some(10), None).unwrap(), Some(10));
+        assert_eq!(merge_expected_size(None, Some(20)).unwrap(), Some(20));
+    }
+
+    #[test]
+    fn status_mapping_distinguishes_not_found() {
+        assert_eq!(status_error(404).code(), ErrorCode::ProxyUpstreamNotFound);
+        assert_eq!(status_error(500).code(), ErrorCode::ProxyUpstreamError);
+    }
+
+    #[test]
+    fn retryable_statuses_are_detected() {
+        assert!(is_retryable(&status_error(503)));
+        assert!(is_retryable(&status_error(429)));
+        assert!(!is_retryable(&status_error(400)));
+        assert!(!is_retryable(&status_error(404)));
+    }
+}

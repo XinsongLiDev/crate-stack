@@ -6,9 +6,13 @@
 //! - preset：内置上游预设
 //! - discovery：上游地址归一化与端点推断
 //! - probe：上游连通性探测
+//! - endpoint：生效端点、缓存命名空间与缓存策略
 //! - service：领域服务
 
+pub mod cache;
 pub mod discovery;
+pub mod endpoint;
+pub mod fetch;
 pub mod model;
 pub mod preset;
 pub mod probe;
@@ -16,6 +20,13 @@ pub mod service;
 pub mod support;
 
 pub use crate::repository::model::{ProxyBindingView, ProxyRepositoryView};
+pub use cache::{ProxyCacheMetadataService, UpstreamMetadata, storage_path_of};
+pub use endpoint::{
+    EffectiveProxyEndpoint, ProxyCacheEntryState, ProxyCacheNamespace, ProxyCachePolicy,
+    ProxyCacheRequest, endpoint_of, normalize_repository_code, positive, source_fingerprint,
+    to_slash, usable_endpoints,
+};
+pub use fetch::{ProxyFetchResult, ProxyFetcher};
 pub use model::{
     CreateBindingRequest, CreateProxyRepositoryRequest, DiscoverProxyUpstreamRequest,
     ProxyDiscoveryConfidence, ProxyDiscoverySource, ProxyEndpointKind, ProxyEndpointTestView,
