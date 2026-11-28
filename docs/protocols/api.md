@@ -568,3 +568,31 @@ Cargo token 认证中间件（`crates/rsp-api/src/cargo_auth.rs`）只作用于 
 | 明文兼容 | 先按 SHA-256 摘要查，未命中再按明文查并自动升级为摘要 |
 
 `GET /api/cargo/{registry}/login` 返回纯文本说明，指引管理员在管理端生成 token 后执行 `cargo login`。
+
+### Cargo 检索与版本列表实现约定
+
+| 端点 | 返回格式 | 说明 |
+| --- | --- | --- |
+| `GET /api/cargo/{registry}/api/v1/crates?q&per_page` | Cargo 原生 JSON | 只检索本地版本（`source <> 4`） |
+| `GET /api/cargo/{registry}/proxy-api/api/v1/crates?q&per_page` | Cargo 原生 JSON | 只检索代理缓存（`source = 4`） |
+| `GET /api/cargo/{registry}/versions?keyword&page&size` | 统一 `ApiResult<PageResult>` | 管理端版本列表 |
+| `GET /api/cargo/{registry}/proxy/config.json` | Cargo 原生 JSON | 代理客户端配置 |
+
+检索规则：
+
+- `per_page` 缺省 10，上限 100，非正数回退缺省值。
+- 两阶段查询：先 `SELECT DISTINCT crate_name ... ORDER BY crate_name ASC LIMIT n`，再只取这些 crate 的版本行，避免全表扫描。
+- 每个 crate 选版本时优先未 yanked 的最高版本，全部 yanked 时退回最高版本；结果按 crate 名忽略大小写升序。
+- `meta.total` 为该过滤条件下的 `COUNT(DISTINCT crate_name)`，可能大于本次返回条数。
+- 代理检索不转发上游搜索，避免 hosted 私有 crate 与代理缓存互相泄漏。
+
+版本列表规则：
+
+- `page` 缺省 1、`size` 缺省 20 上限 100；`keyword` 非空时对 `crate_name`、`crate_version`、`sha256` 做小写模糊匹配。
+- 排序固定 `updated_at DESC, id DESC`。
+- 返回字段：`id`、`registryCode`、`crateName`、`crateVersion`、`yanked`、`sizeBytes`、`sha256`、`source`、`createdAt`、`updatedAt`。
+
+代理 `config.json` 规则：
+
+- `api` = `{baseUrl}/api/cargo/{registry}/proxy-api`；`dl` = `{api}/v1/crates/{crate}/{version}/download`。
+- `auth-required` 与普通 `config.json` 一致，取 `cargo.auth.enabled`。

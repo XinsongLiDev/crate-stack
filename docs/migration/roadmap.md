@@ -120,7 +120,7 @@ Java → Rust 迁移的阶段划分、每阶段交付物与验收标准，以及
    `crates/rsp-api/src/cargo_auth.rs` 中间件校验 `Authorization` 并写 `WWW-Authenticate`，
    `crates/rsp-api/tests/cargo_publish.rs` 覆盖 12 条成功与错误路径。
 
-剩余：版本列表、索引重建、代理索引与代理 crate 下载、仓库导入导出与导出任务。
+剩余：索引重建、代理索引、代理 crate 下载、仓库导入导出与导出任务。
 
 ### 阶段 6：rustup 域
 
