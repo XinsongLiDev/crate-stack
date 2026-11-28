@@ -1,5 +1,6 @@
 //! Cargo 域：私有 registry、sparse index、发布下载与代理缓存。
 
+pub mod bundle;
 pub mod download;
 pub mod http_cache;
 pub mod index;
@@ -12,10 +13,18 @@ pub mod publish;
 pub mod rebuild;
 pub mod registry;
 pub mod search;
+pub mod semver_req;
 pub mod service;
 pub mod user;
 pub mod version;
 
+pub use bundle::{
+    BUNDLE_CONTENT_TYPE, CARGO_REPOSITORY_V2_FORMAT, CHECKSUMS_ENTRY, CargoRepositoryBundleCrate,
+    CargoRepositoryBundleManifest, CargoRepositoryExportBundleResult,
+    CargoRepositoryExportSelection, CargoRepositoryExportService, MANIFEST_ENTRY,
+    MAX_MANIFEST_BYTES, PackedBundle, bundle_file_name, expected_bundle_path, file_digest,
+    normalize_selection, safe_filename, safe_zip_path_segment, validate_safe_zip_entry_path,
+};
 pub use download::{CargoRegistryService, CrateFile, SOURCE_PROXY_CACHE};
 pub use http_cache::{
     CARGO_INDEX_MEDIA_TYPE, CargoIndexSnapshot, build_etag, format_http_date, is_not_modified,
