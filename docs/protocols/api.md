@@ -373,6 +373,28 @@
 | POST | `/api/rustup/sync-tasks/{taskId}/retry-failed` | `retryFailed` |
 | DELETE | `/api/rustup/sync-tasks/{taskId}` | `deleteTask` |
 
+### 同步任务实现约定
+
+- **创建** `POST /api/rustup/sync-tasks`：先经 `EnvironmentService::require_online_rustup_allowed` 校验（失败 `DEPLOYMENT_ONLINE_RUSTUP_DISABLED`，400）。请求体 `{channel, target, version, mode, includeRustup, hostTriples, targetTriples, components, proxySelectionMode, proxyRepositoryIds}`；版本取 `version` 与 `channel` 中第一个非空值（都空则 `RUSTUP_VERSION_INVALID`，400）。`mode` 缺省 `1`（METADATA），`proxySelectionMode` 缺省 `1`（AUTO）。创建时写入 `job`（`type = 1` RUSTUP_SYNC，标题 `rustup 同步 {version}`）、任务行（`status = 1`、`phase = 1`、计数全 0）与代理快照，随后在后台启动编排。
+- **代理快照**：AUTO 取 `rustup` 仓库的 `RUSTUP_DIST` 有效端点（`priority = binding_priority`）；INCLUDE 按 `proxyRepositoryIds` 顺序去重，优先级从 `10` 起每项 `+10`，代理不存在或未启用返回 `RUSTUP_SYNC_PROXY_INVALID`（400），列表为空返回 `RUSTUP_SYNC_PROXY_REQUIRED`（400），最终无可用代理返回 `RUSTUP_SYNC_PROXY_MISSING`（400）。
+- **编排阶段**：`METADATA(1) → PLANNING(2) → DOWNLOADING(3) → COMPLETED(5)`。METADATA 阶段按任务代理快照拉取 `channel-rust-*.toml`，写入快照、包文件与目标矩阵；`mode = 1` 时该阶段结束即置 `SUCCESS(6)`。
+- **文件筛选**：`mode = 3`（FULL）选取快照内全部 `available = true` 的包文件；`mode = 2`（SELECTED）按 `hostTriples`、`targetTriples`、`components` 过滤（`components` 同时匹配 `-preview` 后缀），三者全空返回 `RUSTUP_SELECTED_FILTER_REQUIRED`（400），过滤后为空返回 `RUSTUP_SYNC_FILES_EMPTY`（400）。
+- **下载**：每个文件任务按代理优先级遍历上游，落盘 `rustup/dist-cache/{cachePath}`，临时文件 `tmp/rustup-download/{taskId}/{fileTaskId}.part`；支持 `Range` 续传（校验 `Content-Range`，无效返回 `RUSTUP_SYNC_INVALID_CONTENT_RANGE`，502）、按 `expectedSizeBytes` 与 `expectedSha256` 校验（`RUSTUP_SYNC_FILE_SIZE_MISMATCH`、`RUSTUP_SYNC_FILE_SHA256_MISMATCH`，502），校验通过后原子重命名并回写包文件状态。本地缓存已存在且大小与摘要一致时直接置 `SKIPPED(7)`。并发上限取 `[rustup_download] max_concurrent_downloads`（默认 32，非正值回退 4）。
+- **控制动作**（全部条件更新，冲突返回 409）：`pause`（`1,2,3,4 → 3`，失败 `RUSTUP_SYNC_TASK_TERMINAL`）、`resume`（`3,5 → 1` 并换发 `runToken`，SUCCESS 返回 `RUSTUP_SYNC_TASK_DONE`、其他状态返回 `RUSTUP_SYNC_TASK_NOT_RESUMABLE`）、`stop`（`1,2,3,4 → 4`）、`cancel`（`1,2,3,4 → 10`）、`retry-failed`（`7,8 → 1`，其他状态 `RUSTUP_SYNC_TASK_NOT_RETRYABLE`）。`resume`、`retry-failed` 需通过在线 rustup 校验。
+- **删除** `DELETE /api/rustup/sync-tasks/{taskId}?force=false`：非 `force` 时仅允许删除 `5,6,7,8,9` 状态，否则 `RUSTUP_SYNC_TASK_NOT_DELETABLE`（409）；事务内依次删除文件任务、代理快照、任务行与关联 `job`。
+- **列表与文件**：`GET` 列表按 `created_at DESC, id DESC`，`page` 从 1、`size` 默认 20 上限 100，`status` 可选；`GET /{taskId}/files` 按 `id ASC`，`size` 默认 50，`status` 可选。
+- **实时视图** `GET /{taskId}/live?filePage=1&fileSize=100&fileStatus=`：返回 `{task, hostTriples, targetTriples, components, proxyRepositoryIds, availableActions, fileCounts, files, progressPercent, serverTime}`。`fileCounts.running` 为 `QUEUED + RUNNING` 数量；`progressPercent` 在 `SUCCESS` 时为 `100`，总数为 0 时 METADATA 阶段为 `10` 否则 `0`，其余按 `(downloaded + skipped + failed) / total` 取整并截断到 `99`。
+- **可用动作**：`PENDING/RUNNING → [1,3,4,6]`、`PAUSED → [2,3,4,6]`、`STOPPING → [4,6]`、`STOPPED → [2,6]`、`SUCCESS/CANCELED → [6]`、`PARTIAL_FAILED/FAILED → [5,6]`、`CANCELING → [6]`。
+- **任务状态联动**：每次计数刷新后，`stop_requested` 且无运行中文件时置 `STOPPED(5)`（原为 `CANCELING` 则 `CANCELED(9)`），`pause_requested` 且无运行中文件时置 `PAUSED(3)`，全部文件结束且失败数为 0 置 `SUCCESS(6)`、否则 `PARTIAL_FAILED(7)`（错误摘要「存在下载失败文件，请查看文件任务明细」）；关联 `job` 同步为 `Pending(1)/Running(2)/Success(3)/Failed(4)/Canceled(5)`。
+
+错误码：
+
+- `RUSTUP_VERSION_INVALID`（400）：版本为空或含非法字符
+- `RUSTUP_SYNC_TASK_NOT_FOUND`（404）：任务不存在
+- `RUSTUP_SYNC_TASK_TERMINAL`（409）/ `RUSTUP_SYNC_TASK_DONE`（409）/ `RUSTUP_SYNC_TASK_NOT_RESUMABLE`（409）/ `RUSTUP_SYNC_TASK_NOT_RETRYABLE`（409）/ `RUSTUP_SYNC_TASK_NOT_DELETABLE`（409）
+- `RUSTUP_SYNC_PROXY_REQUIRED`（400）/ `RUSTUP_SYNC_PROXY_INVALID`（400）/ `RUSTUP_SYNC_PROXY_MISSING`（400）/ `RUSTUP_SELECTED_FILTER_REQUIRED`（400）/ `RUSTUP_SYNC_FILES_EMPTY`（400）
+- `RUSTUP_SYNC_UPSTREAM_NOT_FOUND`（404）/ `RUSTUP_SYNC_UPSTREAM_ERROR`（502）/ `RUSTUP_SYNC_INVALID_CONTENT_RANGE`（502）/ `RUSTUP_SYNC_FILE_SIZE_MISMATCH`（502）/ `RUSTUP_SYNC_FILE_SHA256_MISMATCH`（502）
+
 ## SystemEnvironmentController
 
 基址：`/api/system`
