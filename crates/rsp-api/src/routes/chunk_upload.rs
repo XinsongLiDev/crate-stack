@@ -43,7 +43,8 @@ fn service(state: &AppState) -> Result<ChunkUploadService, ApiError> {
         state.storage().clone(),
         state.config().chunk_upload.clone(),
         state.config().cargo.import.clone(),
-    ))
+    )
+    .with_queue(state.job_queue().cloned()))
 }
 
 /// 创建或复用分片上传会话。

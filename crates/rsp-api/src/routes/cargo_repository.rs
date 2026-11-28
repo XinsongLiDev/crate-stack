@@ -229,7 +229,8 @@ fn export_task_service(state: &AppState) -> Result<CargoExportTaskService, ApiEr
         state.require_database()?.clone(),
         state.storage().clone(),
         state.config(),
-    ))
+    )
+    .with_queue(state.job_queue().cloned()))
 }
 
 /// 输出离线包二进制响应。

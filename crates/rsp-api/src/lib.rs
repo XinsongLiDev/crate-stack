@@ -5,6 +5,7 @@ pub mod background;
 pub mod cargo_auth;
 pub mod error;
 pub mod file_response;
+pub mod job_handlers;
 pub mod middleware;
 pub mod openapi;
 pub mod router;
@@ -19,6 +20,7 @@ pub use background::{
 pub use cargo_auth::{CargoUser, cargo_auth};
 pub use error::{ApiError, render as render_error};
 pub use file_response::{ByteRange, FileResponse, build_file_response, parse_range};
+pub use job_handlers::{recover_pending, register_handlers};
 pub use middleware::current_request_id;
 pub use openapi::document as openapi_document;
 pub use router::{build_router, build_routes, with_common_layers};

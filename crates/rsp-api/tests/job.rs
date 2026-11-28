@@ -342,3 +342,61 @@ async fn session_endpoint_stays_public_when_auth_enabled() {
     assert_eq!(body["data"]["enabled"], true);
     assert_eq!(body["data"]["authenticated"], false);
 }
+
+#[tokio::test]
+async fn create_rustup_sync_rejects_empty_version() {
+    let Some(database) = prepare().await else {
+        return;
+    };
+    let mut config = test_config();
+    config.deployment.mode = rsp_config::DeploymentMode::Mixed;
+    let response = server(config, database)
+        .post("/api/jobs/rustup-sync")
+        .json(&serde_json::json!({}))
+        .await;
+    response.assert_status_bad_request();
+    let body: Value = response.json();
+    assert_eq!(body["code"].as_str(), Some("RUSTUP_VERSION_INVALID"));
+}
+
+#[tokio::test]
+async fn create_rustup_sync_requires_online_rustup() {
+    let Some(database) = prepare().await else {
+        return;
+    };
+    let mut config = test_config();
+    config.deployment.offline_lock = true;
+    let response = server(config, database)
+        .post("/api/jobs/rustup-sync")
+        .json(&serde_json::json!({ "version": "stable" }))
+        .await;
+    response.assert_status_bad_request();
+    let body: Value = response.json();
+    assert_eq!(
+        body["code"].as_str(),
+        Some("DEPLOYMENT_ONLINE_RUSTUP_DISABLED")
+    );
+}
+
+#[tokio::test]
+async fn create_rustup_sync_returns_job_view() {
+    let Some(database) = prepare().await else {
+        return;
+    };
+    let mut config = test_config();
+    config.deployment.mode = rsp_config::DeploymentMode::Mixed;
+    let response = server(config, database)
+        .post("/api/jobs/rustup-sync")
+        .json(&serde_json::json!({ "version": "stable", "mode": 1 }))
+        .await;
+    response.assert_status_ok();
+    let body: Value = response.json();
+    assert_eq!(body["code"].as_str(), Some("OK"));
+    assert_eq!(body["data"]["type"].as_i64(), Some(1));
+    assert_eq!(body["data"]["status"].as_i64(), Some(1));
+    assert!(
+        body["data"]["title"]
+            .as_str()
+            .is_some_and(|title| title.starts_with("rustup 同步"))
+    );
+}

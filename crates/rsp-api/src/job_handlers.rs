@@ -1,0 +1,152 @@
+//! 任务队列处理器注册。
+//!
+//! 把各业务服务的后台执行入口注册到进程内队列，使任务具备并发上限、失败重试与
+//! 启动恢复能力。处理器自身负责把任务从 `Pending` 迁移到终态，因此重复投递幂等。
+
+use std::sync::Arc;
+
+use rsp_cargo::{CargoExportTaskService, ChunkUploadService, LocalScanService};
+use rsp_platform::job::{JobQueue, JobTask, JobType};
+use rsp_rustup::{RustupExportTaskService, RustupSyncTaskService};
+
+use crate::state::AppState;
+
+/// 把全部可排队任务类型的处理器注册到进程内队列。
+///
+/// 队列未启用或数据库不可用时直接返回，业务服务会退回直接 spawn 的行为。
+pub fn register_handlers(state: &Arc<AppState>) {
+    let Some(queue) = state.job_queue().cloned() else {
+        tracing::info!("任务队列未启用，后台任务沿用直接提交方式");
+        return;
+    };
+    let Ok(database) = state.require_database() else {
+        tracing::warn!("数据库不可用，跳过任务队列处理器注册");
+        return;
+    };
+    let database = database.clone();
+    let storage = state.storage().clone();
+    let config = state.config();
+
+    register_chunk_upload(&queue, &database, &storage, config);
+    register_local_scan(&queue, &database, &storage, config);
+    register_cargo_export(&queue, &database, &storage, config);
+    register_rustup_export(&queue, &database, &storage, config);
+    register_rustup_sync(&queue, &database, &storage, config);
+
+    tracing::info!(
+        handlers = queue.stats().handlers,
+        workers = config.job_queue.effective_worker_count(),
+        "任务队列处理器注册完成"
+    );
+}
+
+/// 注册仓库离线包导入处理器。
+fn register_chunk_upload(
+    queue: &Arc<JobQueue>,
+    database: &sea_orm::DatabaseConnection,
+    storage: &rsp_infra::LocalStorage,
+    config: &rsp_config::Config,
+) {
+    let service = ChunkUploadService::new(
+        database.clone(),
+        storage.clone(),
+        config.chunk_upload.clone(),
+        config.cargo.import.clone(),
+    );
+    queue.register(JobType::Import, move |task: JobTask| {
+        let service = service.clone();
+        tokio::spawn(async move { service.run_queued_job(task.job_id).await })
+    });
+}
+
+/// 注册本地扫描三类处理器（导入收件箱、元数据重建、存储对账）。
+fn register_local_scan(
+    queue: &Arc<JobQueue>,
+    database: &sea_orm::DatabaseConnection,
+    storage: &rsp_infra::LocalStorage,
+    config: &rsp_config::Config,
+) {
+    let service = LocalScanService::new(database.clone(), storage.clone(), config.clone());
+    for job_type in [
+        JobType::LocalImportScan,
+        JobType::MetadataRebuild,
+        JobType::StorageReconcile,
+    ] {
+        let service = service.clone();
+        queue.register(job_type, move |task: JobTask| {
+            let service = service.clone();
+            tokio::spawn(async move { service.run_task(task.job_id).await })
+        });
+    }
+}
+
+/// 注册 Cargo 仓库导出处理器。
+fn register_cargo_export(
+    queue: &Arc<JobQueue>,
+    database: &sea_orm::DatabaseConnection,
+    storage: &rsp_infra::LocalStorage,
+    config: &rsp_config::Config,
+) {
+    let service = CargoExportTaskService::from_config(database.clone(), storage.clone(), config);
+    queue.register(JobType::CargoExport, move |task: JobTask| {
+        let service = service.clone();
+        tokio::spawn(async move { service.run_export_task(task.job_id).await })
+    });
+}
+
+/// 注册 rustup 仓库导出处理器。
+fn register_rustup_export(
+    queue: &Arc<JobQueue>,
+    database: &sea_orm::DatabaseConnection,
+    storage: &rsp_infra::LocalStorage,
+    config: &rsp_config::Config,
+) {
+    let service = RustupExportTaskService::from_config(database.clone(), storage.clone(), config);
+    queue.register(JobType::Export, move |task: JobTask| {
+        let service = service.clone();
+        tokio::spawn(async move { service.run_export_task(task.job_id).await })
+    });
+}
+
+/// 注册 rustup 同步处理器。
+///
+/// 投递时 job_id 承载同步任务 ID，payload 承载本次运行的 run_token。
+fn register_rustup_sync(
+    queue: &Arc<JobQueue>,
+    database: &sea_orm::DatabaseConnection,
+    storage: &rsp_infra::LocalStorage,
+    config: &rsp_config::Config,
+) {
+    let service = RustupSyncTaskService::new(database.clone(), config.clone(), storage.clone());
+    queue.register(JobType::RustupSync, move |task: JobTask| {
+        let service = service.clone();
+        tokio::spawn(async move {
+            let run_token = task.payload.clone().unwrap_or_default();
+            service.run_queued_job(task.job_id, run_token).await;
+        })
+    });
+}
+
+/// 重新投递进程重启前遗留的待执行任务。
+///
+/// 仅在 `job_queue.recover_pending_on_startup` 为真时执行，恢复窗口由
+/// `job_queue.recover_lookback_ms` 控制。
+pub async fn recover_pending(state: &Arc<AppState>) {
+    let config = state.config();
+    if !config.job_queue.enabled || !config.job_queue.recover_pending_on_startup {
+        return;
+    }
+    let (Some(queue), Ok(database)) = (state.job_queue(), state.require_database()) else {
+        return;
+    };
+    match queue
+        .recover_pending(database, config.job_queue.recover_lookback_ms)
+        .await
+    {
+        Ok(submitted) if submitted > 0 => {
+            tracing::info!(submitted, "已恢复未完成的后台任务");
+        }
+        Ok(_) => {}
+        Err(error) => tracing::warn!(%error, "恢复未完成后台任务失败"),
+    }
+}

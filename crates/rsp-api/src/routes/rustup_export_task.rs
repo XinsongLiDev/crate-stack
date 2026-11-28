@@ -96,5 +96,6 @@ fn service(state: &AppState) -> Result<RustupExportTaskService, ApiError> {
         state.require_database()?.clone(),
         state.storage().clone(),
         state.config(),
-    ))
+    )
+    .with_queue(state.job_queue().cloned()))
 }

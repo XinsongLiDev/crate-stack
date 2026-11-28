@@ -25,6 +25,19 @@ pub fn add(builder: PathsBuilder) -> PathsBuilder {
             ),
         )
         .path(
+            "/api/jobs/rustup-sync",
+            op(
+                HttpMethod::Post,
+                "createRustupSync",
+                "任务",
+                "创建 rustup 同步任务",
+                "先校验部署模式允许在线 rustup 同步，再创建同步任务并排队执行，最后返回通用任务记录。",
+                Vec::new(),
+                Some(json_body(object(), false)),
+                with_ok(ok(Some(reference("JobView")))),
+            ),
+        )
+        .path(
             "/api/jobs/{job_id}",
             op(
                 HttpMethod::Get,

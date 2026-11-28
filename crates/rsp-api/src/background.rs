@@ -24,7 +24,8 @@ pub fn spawn_chunk_upload_cleanup(state: Arc<AppState>) {
         state.storage().clone(),
         state.config().chunk_upload.clone(),
         state.config().cargo.import.clone(),
-    );
+    )
+    .with_queue(state.job_queue().cloned());
     tokio::spawn(async move {
         let mut ticker = tokio::time::interval(delay);
         ticker.tick().await;
@@ -86,7 +87,8 @@ pub fn spawn_local_scan_scheduler(state: Arc<AppState>) {
     };
     let delay = std::time::Duration::from_millis(state.config().local_scan.fixed_delay_ms);
     let service =
-        rsp_cargo::LocalScanService::new(database, state.storage().clone(), state.config().clone());
+        rsp_cargo::LocalScanService::new(database, state.storage().clone(), state.config().clone())
+            .with_queue(state.job_queue().cloned());
     tokio::spawn(async move {
         let mut ticker = tokio::time::interval(delay);
         ticker.tick().await;

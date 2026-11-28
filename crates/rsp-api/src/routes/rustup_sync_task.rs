@@ -80,15 +80,15 @@ pub struct TaskDeleteQuery {
     pub force: Option<bool>,
 }
 
-fn service(state: &AppState) -> Result<RustupSyncTaskService, ApiError> {
+/// 构造 rustup 同步任务服务，注入进程内任务队列。
+pub(crate) fn service(state: &AppState) -> Result<RustupSyncTaskService, ApiError> {
     let database: &DatabaseConnection = state.require_database()?;
     let storage: &LocalStorage = state.storage();
     let config: &Config = state.config();
-    Ok(RustupSyncTaskService::new(
-        database.clone(),
-        config.clone(),
-        storage.clone(),
-    ))
+    Ok(
+        RustupSyncTaskService::new(database.clone(), config.clone(), storage.clone())
+            .with_queue(state.job_queue().cloned()),
+    )
 }
 
 async fn create_task(
@@ -233,7 +233,8 @@ async fn delete_task(
     Ok(Json(ApiResult::ok((), current_request_id().into_string())))
 }
 
-async fn ensure_online(state: &AppState) -> Result<(), ApiError> {
+/// 校验当前部署模式允许在线 rustup 同步。
+pub(crate) async fn ensure_online(state: &AppState) -> Result<(), ApiError> {
     let environment = match state.database() {
         Some(database) => {
             EnvironmentService::with_database(state.config().clone(), database.clone())

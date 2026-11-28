@@ -5,6 +5,7 @@ use std::sync::Arc;
 use rsp_cargo::{CargoIndexService, CargoProxyIndexProvider};
 use rsp_config::Config;
 use rsp_infra::{ExportCapacityGuard, LocalStorage};
+use rsp_platform::job::JobQueue;
 use sea_orm::DatabaseConnection;
 
 /// sparse index 服务类型：本地版本优先，缺失时合并上游代理索引。
@@ -19,10 +20,11 @@ pub struct AppState {
     storage: LocalStorage,
     cargo_index: Option<Arc<CargoIndex>>,
     export_capacity: Arc<ExportCapacityGuard>,
+    job_queue: Option<Arc<JobQueue>>,
 }
 
 impl AppState {
-    /// 由配置构造共享状态，不含数据库连接。
+    /// 由配置构造共享状态，不含数据库连接与任务队列。
     ///
     /// 用于健康检查与单元测试；需要业务域的进程必须调用 AppState::with_database。
     pub fn new(config: Config) -> Arc<Self> {
@@ -35,16 +37,25 @@ impl AppState {
             storage,
             cargo_index: None,
             export_capacity,
+            job_queue: None,
         })
     }
 
     /// 由配置与数据库连接构造共享状态。
+    ///
+    /// `job_queue.enabled` 为真时同时创建进程内任务队列；处理器由调用方通过
+    /// [`AppState::job_queue`] 注册，未注册处理器的任务类型仍走直接 spawn。
     pub fn with_database(config: Config, database: DatabaseConnection) -> Arc<Self> {
         let storage = storage_of(&config);
         let provider =
             CargoProxyIndexProvider::new(database.clone(), config.clone(), storage.clone());
         let cargo_index = Arc::new(CargoIndexService::new(database.clone(), provider));
         let export_capacity = ExportCapacityGuard::from_config(&config);
+        let job_queue = if config.job_queue.enabled {
+            Some(JobQueue::new(&config.job_queue))
+        } else {
+            None
+        };
         Arc::new(Self {
             config: Arc::new(config),
             started_at: chrono::Utc::now(),
@@ -52,6 +63,7 @@ impl AppState {
             storage,
             cargo_index: Some(cargo_index),
             export_capacity,
+            job_queue,
         })
     }
 
@@ -88,6 +100,11 @@ impl AppState {
     /// 重型导出容量保护器。
     pub fn export_capacity(&self) -> &Arc<ExportCapacityGuard> {
         &self.export_capacity
+    }
+
+    /// 进程内任务队列，未启用时为 None。
+    pub fn job_queue(&self) -> Option<&Arc<JobQueue>> {
+        self.job_queue.as_ref()
     }
 
     /// Cargo sparse index 服务，未初始化时为 None。

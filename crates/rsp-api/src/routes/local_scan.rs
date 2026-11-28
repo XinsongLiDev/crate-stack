@@ -38,7 +38,8 @@ fn service(state: &AppState) -> Result<LocalScanService, ApiError> {
         state.require_database()?.clone(),
         state.storage().clone(),
         state.config().clone(),
-    ))
+    )
+    .with_queue(state.job_queue().cloned()))
 }
 
 /// 查询本地扫描配置。
