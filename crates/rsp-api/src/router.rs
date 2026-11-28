@@ -34,11 +34,16 @@ pub fn build_routes(state: Arc<AppState>) -> Router {
         Arc::clone(&state),
         crate::cargo_auth::cargo_auth,
     ));
+    // Cargo 仓库离线包导入与打包需要大请求体，按配置覆盖 axum 默认的 2 MiB 上限。
+    let cargo_repository_routes = routes::cargo_repository::routes().layer(
+        routes::cargo_repository::body_limit_layer(state.config().server.request_body_limit_bytes),
+    );
     Router::new()
         .route("/api/health", get(health))
         .merge(routes::admin::routes())
         .merge(routes::cargo_user::routes())
         .merge(cargo_routes)
+        .merge(cargo_repository_routes)
         .merge(routes::job::routes())
         .merge(routes::repository::routes())
         .merge(routes::proxy::routes())
