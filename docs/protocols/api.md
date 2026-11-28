@@ -433,3 +433,20 @@
 | `/api/rustup/export-tasks/**` | rustup 导出任务 |
 
 `/api/admin/session` 与 `/api/health` 不在保护范围内。认证失败返回统一错误体（`{code, message, requestId, timestamp}`），状态码 `401`，并带 `x-request-id` 响应头；Java 版使用 RFC 7807 `ProblemDetail`，此处按本仓库统一响应模型收敛。
+
+### 任务生命周期实现约定
+
+`rsp-platform::job::JobLifecycle` 是 `job` 表状态迁移的唯一入口，业务服务不得自行拼接状态更新 SQL。
+
+| 方法 | 前置状态 | 结果 |
+| --- | --- | --- |
+| `create` | — | 插入 `status = 1`、`progress = 0` 的记录 |
+| `mark_running` | `1` | `status = 2`，`progress` 限制在 `1..=99` |
+| `update_progress` | `2` | 仅更新 `progress`，限制在 `0..=100` |
+| `mark_success` | `2` | `status = 3`、`progress = 100`、清空 `errorMessage` |
+| `mark_failed` | `2` | `status = 4`、`progress = 100`、写入 `errorMessage` |
+| `mark_pending_failed` | `1` | `status = 4`、`progress = 100`，用于调度提交失败兜底 |
+| `mark_canceled` | `1` 或 `2` | `status = 5` |
+| `apply_snapshot` | 任意 | 覆盖状态、进度、结果与错误；只更新 `type` 与期望类型一致的行 |
+
+全部迁移都以条件更新（`WHERE status = ...`）实现，返回 `bool` 的方法表示本次调用是否真正改变了状态；重复回调与并发取消不会覆盖已进入终态的任务。`is_terminal(3|4|5)` 为 `true`，未知状态码返回 `false`。

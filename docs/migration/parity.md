@@ -17,13 +17,13 @@ Java 版每项能力在 Rust 版的状态，作为迁移进度唯一事实来源
 | 存储抽象 | `rp-infrastructure/.../storage/` | `rsp-infra::storage` | 未开始 |
 | 数据库实体 | `rp-infrastructure/.../entity/` | `rsp-infra::entity` | 已对齐 |
 | 配置与 profile | `application*.yml` | `rsp-config` | 已对齐（proxy 段已落地，presets 外部文件待实现） |
-| 任务队列（JobRunr） | `rp-platform` | `rsp-platform::job` | 进行中（查询已实现，执行器待迁移） |
+| 任务队列（JobRunr） | `rp-platform` | `rsp-platform::job` | 进行中（生命周期与查询已实现，调度执行器待迁移） |
 
 ## 平台域
 
 | 能力 | 端点 | 状态 |
 | --- | --- | --- |
-| 仓库 CRUD | `/api/repositories` | 进行中 |
+| 仓库 CRUD | `/api/repositories` | 已实现（7 个端点；导出导入见下一行） |
 | 仓库配置导入导出 | `/api/repositories/{kind}/export\|import` | 未开始 |
 | 代理仓库管理 | `/api/proxy-repositories` | 已实现 |
 | 代理预设与发现 | `/api/proxy-repositories/presets\|discover` | 已实现 |
