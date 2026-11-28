@@ -229,6 +229,43 @@
 | GET | `/api/rustup/channels/page` | `listPointers` |
 | POST | `/api/rustup/channels/{snapshotId}/promote` | `promoteSnapshot` |
 
+### channel 指针实现约定
+
+实现位置：`crates/rsp-rustup/src/channel_service.rs`（服务与校验）、`crates/rsp-rustup/src/client_manifest.rs`（客户端 manifest 重写），路由在 `crates/rsp-api/src/routes/rustup_channel.rs`。
+
+三个端点均为管理端接口，受 `AdminAuthLayer` 保护（`/api/rustup/channels/**` 在 `PROTECTED_PATTERNS` 内）。
+
+`PromoteRustupChannelRequest`：
+
+| 字段 | 类型 | 约束 |
+| --- | --- | --- |
+| `channel` | string | 必填，去首尾空白后转小写，仅支持 `stable`、`beta`、`nightly`，最长 64 |
+| `description` | string? | 可选，空白视为 `null`，最长 512 |
+
+`RustupChannelPointerResponse`：`id, channel, version, snapshotId, status, manifestPath, description, createdAt, updatedAt`，时间一律 RFC 3339 UTC。
+
+列表与分页均按 `channel` 升序；分页默认 `page = 1`、`size = 20`，响应为统一 `{items, page, size, total, hasNext}`。
+
+提升流程（单事务）：
+
+1. 按 `snapshotId` 加排他锁读取 `rustup_snapshot`，不存在返回 `404` + `RUSTUP_SNAPSHOT_NOT_FOUND`。
+2. 校验快照可提升：`status` 必须为 `3`（SUCCESS），否则 `400` + `RUSTUP_SNAPSHOT_NOT_READY`；`manifest_path` 为空、路径不合法或文件不存在分别返回 `400` + `RUSTUP_SNAPSHOT_MANIFEST_MISSING`；`available = true` 的包文件为空，或任一文件 `status != 3`、缺 `storage_path` / `sha256`、文件缺失、大小或摘要不一致，返回 `409` + `RUSTUP_SNAPSHOT_INCOMPLETE`。
+3. 按 `channel` upsert `rustup_channel_pointer`：`version`、`snapshot_id`、`status = 4`（PROMOTED）、`manifest_path` 取快照值，`created_at` 仅首次写入。
+4. 把同 `channel` 的其他快照 `promoted_channel` 清空并回退 `release_status = 3`（READY）。
+5. 当前快照写 `promoted_channel = channel`、`release_status = 4`（PROMOTED）。
+
+包文件校验（`verify_package_file`）在 `spawn_blocking` 中执行，逐项比对磁盘文件大小与 SHA-256（摘要比较忽略大小写）。
+
+客户端 manifest 生成：提升后的指针可被 dist 通道直接使用——`crates/rsp-rustup/src/proxy.rs` 在 `channel-rust-{channel}.toml` 与 `.sha256` 请求上命中 `status = 4` 的指针时，把快照 manifest 的 `url` / `xz_url` / `zst_url` 重写为 `{distServer}/dist/{cachePath}`，落到同目录 `client-manifests/channel-rust-{channel}.toml`；精确版本走 `version_manifest`，按 `version_key` 优先、再按 `version` 匹配快照。
+
+错误码：
+
+- `RUSTUP_CHANNEL_INVALID`（400）：channel 为空或不在白名单
+- `RUSTUP_SNAPSHOT_NOT_FOUND`（404）、`RUSTUP_SNAPSHOT_NOT_READY`（400）、`RUSTUP_SNAPSHOT_MANIFEST_MISSING`（400）、`RUSTUP_SNAPSHOT_INCOMPLETE`（409）
+- `RUSTUP_CHANNEL_POINTER_MISSING`（404）、`RUSTUP_CHANNEL_MANIFEST_MISSING`（404）、`RUSTUP_CHANNEL_MANIFEST_INVALID`（500）
+- `RUSTUP_VERSION_MANIFEST_MISSING`（404）、`RUSTUP_VERSION_MANIFEST_INVALID`（404）
+- `VALIDATION_FAILED`（400）：channel 超过 64 字符或 description 超过 512 字符
+
 ## RustupExportTaskController
 
 基址：`/api/rustup/export-tasks`

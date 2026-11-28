@@ -65,7 +65,7 @@ Java 版每项能力在 Rust 版的状态，作为迁移进度唯一事实来源
 | update 镜像 | `GET /api/rustup/update/{*path}` | 已实现（`RustupUpdate` 命名空间缓存与制品登记） |
 | 发布版本目录 | `/api/rustup/releases` | 未开始 |
 | 快照管理 | `/api/rustup/snapshots` | 未开始 |
-| 通道指针 | `/api/rustup/channels` | 未开始 |
+| 通道指针 | `/api/rustup/channels` | 已实现 |
 | 同步任务 | `/api/rustup/sync-tasks` | 未开始 |
 | 实时状态流 | `GET /api/rustup/sync-tasks/{taskId}/live` | 未开始 |
 | 快照导出 | `/api/rustup-repositories/{code}/export*` | 未开始 |
