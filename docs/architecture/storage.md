@@ -8,8 +8,10 @@
 
 - 根目录由配置 `storage.root` 指定，默认 `./data`。
 - 所有相对路径均相对于存储根解析：`root.join(rel).normalize()`。
-- 解析结果必须落在根目录内；出现 `..` 逃逸时返回 `STORAGE_PATH_INVALID`。
+- 解析结果必须落在根目录内；出现绝对路径、`..` 段或符号链接逃逸时返回 `STORAGE_PATH_ESCAPE`（400）。
 - 临时目录固定为 `<root>/tmp`，跨设备移动时先写 tmp 再原子重命名。
+- 大小不一致返回 `STORAGE_SIZE_MISMATCH`（502），SHA-256 不一致返回 `STORAGE_SHA256_MISMATCH`（502），
+  源文件不是普通文件返回 `STORAGE_SOURCE_FILE_INVALID`（400）。
 
 ## 目录结构
 
@@ -75,3 +77,21 @@ data/
 - 数据库只保存相对路径，禁止保存绝对路径。
 - 删除文件必须先确认没有其他元数据引用同一 `storage_path`。
 - 同一内容按 SHA-256 去重时，只允许在 `artifact` 表登记一次（唯一索引 `uk_artifact_kind_sha256`）。
+
+## Rust 侧落地
+
+`rsp-infra::storage::LocalStorage` 是唯一的本地文件存储实现，全部方法都是**阻塞 IO**，调用方必须包在 `tokio::task::spawn_blocking` 中。
+
+| 方法 | 行为 |
+| --- | --- |
+| `LocalStorage::new(root, fsync)` | 构造句柄；`root` 与 `fsync` 来自 `storage.root` / `storage.fsync` |
+| `resolve(&Path)` | 解析相对路径；绝对路径、`..` 段、符号链接逃逸返回 `STORAGE_PATH_ESCAPE` |
+| `save(&Path, &mut dyn Read)` | 写入 `<root>/tmp` 临时文件后原子重命名，返回 `StoredObject` |
+| `save_verified(rel, reader, size, sha256)` | 同上并校验期望大小与 SHA-256 |
+| `save_file(rel, source)` | 复制本地普通文件；源不是普通文件返回 `STORAGE_SOURCE_FILE_INVALID` |
+| `exists(&Path)` / `remove(&Path)` | 判断存在、删除；删除不存在视为成功 |
+
+`StoredObject { relative_path, size, sha256 }` 中 `sha256` 为小写十六进制，`relative_path` 为规范化后的绝对路径。
+写入失败会删除临时文件，不留半成品。`fsync = true` 时在重命名前 `sync_all`。
+
+`AppState::storage()` 暴露按配置构造的 `LocalStorage`，业务域禁止自行拼接存储路径。
