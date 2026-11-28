@@ -4,6 +4,7 @@
 //! docs/protocols/errors.md。
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use chrono::Utc;
 use rsp_common::{AppError, ErrorCode, PageResult, normalize_page, normalize_size};
@@ -22,7 +23,7 @@ use super::model::{
     ProxyUpstreamDiscoveryView, ProxyUpstreamPresetView, UpdateBindingRequest,
     UpdateProxyRepositoryRequest,
 };
-use super::preset;
+use super::preset::ProxyPresetRegistry;
 use super::probe::{ProbeOutcome, UpstreamProber};
 use super::support;
 use crate::repository::model::{
@@ -45,16 +46,28 @@ pub struct ProxyService {
     config: Config,
     discovery: UpstreamDiscovery,
     prober: UpstreamProber,
+    presets: Arc<ProxyPresetRegistry>,
 }
 
 impl ProxyService {
-    /// 由数据库连接与运行配置构造。
+    /// 由数据库连接与运行配置构造，使用进程级默认预设注册表。
     pub fn new(db: DatabaseConnection, config: Config) -> Result<Self, AppError> {
+        let presets = Arc::new(ProxyPresetRegistry::builtin());
+        Self::with_presets(db, config, presets)
+    }
+
+    /// 由数据库连接、运行配置与预设注册表构造。
+    pub fn with_presets(
+        db: DatabaseConnection,
+        config: Config,
+        presets: Arc<ProxyPresetRegistry>,
+    ) -> Result<Self, AppError> {
         Ok(Self {
             db,
             config,
-            discovery: UpstreamDiscovery::new()?,
+            discovery: UpstreamDiscovery::with_presets(Arc::clone(&presets))?,
             prober: UpstreamProber::new()?,
+            presets,
         })
     }
 
@@ -223,9 +236,9 @@ impl ProxyService {
         self.discovery.discover(url).await
     }
 
-    /// 列出内置上游预设。
+    /// 列出上游预设。
     pub fn presets(&self) -> Vec<ProxyUpstreamPresetView> {
-        preset::list_views()
+        self.presets.list_views()
     }
 
     /// 列出本地仓库的全部代理绑定。

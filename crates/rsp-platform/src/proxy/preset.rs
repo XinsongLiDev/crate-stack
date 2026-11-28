@@ -1,7 +1,13 @@
-//! 内置上游镜像预设。
+//! 上游镜像预设与预设注册表。
 //!
-//! 与 Java 版 proxy-upstream-presets.yml 的 11 条预设保持一致；Rust 侧改为编译期
-//! 常量，避免引入 YAML 解析依赖。新增预设必须同步 docs/protocols/api.md。
+//! 内置 11 条预设与 Java 版 proxy-upstream-presets.yml 保持一致；外部 TOML 文件
+//! 存在时整体替换内置预设，文件不存在则回退编译期常量。外部文件格式见
+//! docs/protocols/config.md 的 proxy.presets 段。
+
+use std::sync::Arc;
+
+use rsp_common::{AppError, ErrorCode};
+use rsp_config::ProxyPresetConfig;
 
 use super::model::{ProxyProtocolType, ProxyUpstreamPresetView};
 
@@ -9,21 +15,21 @@ use super::model::{ProxyProtocolType, ProxyUpstreamPresetView};
 #[derive(Debug, Clone)]
 pub struct ProxyUpstreamPreset {
     /// 预设标识。
-    pub id: &'static str,
+    pub id: String,
     /// 预设名称。
-    pub name: &'static str,
+    pub name: String,
     /// 匹配的主机名列表，小写。
-    pub hosts: &'static [&'static str],
+    pub hosts: Vec<String>,
     /// Cargo sparse index 模板，空串表示不支持。
-    pub cargo_index_url: &'static str,
+    pub cargo_index_url: String,
     /// Cargo crate 下载模板，空串表示不支持。
-    pub cargo_crates_url: &'static str,
+    pub cargo_crates_url: String,
     /// rustup dist 模板，空串表示不支持。
-    pub rustup_dist_url: &'static str,
+    pub rustup_dist_url: String,
     /// rustup update 模板，空串表示不支持。
-    pub rustup_update_url: &'static str,
+    pub rustup_update_url: String,
     /// 使用提示。
-    pub warnings: &'static [&'static str],
+    pub warnings: Vec<String>,
 }
 
 impl ProxyUpstreamPreset {
@@ -69,140 +75,384 @@ impl ProxyUpstreamPreset {
 }
 
 /// 全部内置预设。
-pub static PRESETS: &[ProxyUpstreamPreset] = &[
+pub static PRESETS: std::sync::LazyLock<Vec<ProxyUpstreamPreset>> = std::sync::LazyLock::new(
+    || {
+        vec![
     ProxyUpstreamPreset {
-        id: "rsproxy",
-        name: "RsProxy",
-        hosts: &["rsproxy.cn"],
-        cargo_index_url: "{origin}/index/",
-        cargo_crates_url: "{origin}/api/v1/crates",
-        rustup_dist_url: "{origin}",
-        rustup_update_url: "{origin}/rustup",
-        warnings: &[],
+        id: "rsproxy".to_owned(),
+        name: "RsProxy".to_owned(),
+        hosts: vec!["rsproxy.cn".to_owned()],
+        cargo_index_url: "{origin}/index/".to_owned(),
+        cargo_crates_url: "{origin}/api/v1/crates".to_owned(),
+        rustup_dist_url: "{origin}".to_owned(),
+        rustup_update_url: "{origin}/rustup".to_owned(),
+        warnings: Vec::new(),
     },
     ProxyUpstreamPreset {
-        id: "crates-io",
-        name: "crates.io 官方",
-        hosts: &["crates.io", "index.crates.io", "static.crates.io"],
-        cargo_index_url: "https://index.crates.io/",
-        cargo_crates_url: "https://static.crates.io/crates",
-        rustup_dist_url: "https://static.rust-lang.org",
-        rustup_update_url: "https://static.rust-lang.org/rustup",
-        warnings: &["crates.io 不提供 rustup 镜像，rustup 将使用 Rust 官方源，请确认内网可访问"],
-    },
-    ProxyUpstreamPreset {
-        id: "rustup-official",
-        name: "Rust 官方 rustup",
-        hosts: &["static.rust-lang.org"],
-        cargo_index_url: "https://index.crates.io/",
-        cargo_crates_url: "https://static.crates.io/crates",
-        rustup_dist_url: "https://static.rust-lang.org",
-        rustup_update_url: "https://static.rust-lang.org/rustup",
-        warnings: &[
-            "static.rust-lang.org 不提供 Cargo 镜像，Cargo 将使用 crates.io 官方源，请确认内网可访问",
+        id: "crates-io".to_owned(),
+        name: "crates.io 官方".to_owned(),
+        hosts: vec![
+            "crates.io".to_owned(),
+            "index.crates.io".to_owned(),
+            "static.crates.io".to_owned(),
+        ],
+        cargo_index_url: "https://index.crates.io/".to_owned(),
+        cargo_crates_url: "https://static.crates.io/crates".to_owned(),
+        rustup_dist_url: "https://static.rust-lang.org".to_owned(),
+        rustup_update_url: "https://static.rust-lang.org/rustup".to_owned(),
+        warnings: vec![
+            "crates.io 不提供 rustup 镜像，rustup 将使用 Rust 官方源，请确认内网可访问".to_owned(),
         ],
     },
     ProxyUpstreamPreset {
-        id: "tuna",
-        name: "清华 TUNA",
-        hosts: &["mirrors.tuna.tsinghua.edu.cn"],
-        cargo_index_url: "{origin}/crates.io-index/",
-        cargo_crates_url: "https://static.crates.io/crates",
-        rustup_dist_url: "{origin}/rustup",
-        rustup_update_url: "{origin}/rustup/rustup",
-        warnings: &["TUNA 的 sparse index 声明 crate 下载仍指向 static.crates.io"],
-    },
-    ProxyUpstreamPreset {
-        id: "ustc",
-        name: "中科大 USTC",
-        hosts: &["mirrors.ustc.edu.cn"],
-        cargo_index_url: "{origin}/crates.io-index/",
-        cargo_crates_url: "{origin}/crates.io/api/v1/crates",
-        rustup_dist_url: "{origin}/rust-static",
-        rustup_update_url: "{origin}/rust-static/rustup",
-        warnings: &[],
-    },
-    ProxyUpstreamPreset {
-        id: "sjtu",
-        name: "上海交大 SJTU",
-        hosts: &["mirrors.sjtug.sjtu.edu.cn"],
-        cargo_index_url: "{origin}/crates.io-index/",
-        cargo_crates_url: "{origin}/crates.io/crates/{crate}/{crate}-{version}.crate",
-        rustup_dist_url: "{origin}/rust-static",
-        rustup_update_url: "{origin}/rust-static/rustup",
-        warnings: &[],
-    },
-    ProxyUpstreamPreset {
-        id: "aliyun",
-        name: "阿里云",
-        hosts: &["mirrors.aliyun.com"],
-        cargo_index_url: "{origin}/crates.io-index/",
-        cargo_crates_url: "{origin}/crates/api/v1/crates",
-        rustup_dist_url: "{origin}/rustup",
-        rustup_update_url: "{origin}/rustup/rustup",
-        warnings: &[],
-    },
-    ProxyUpstreamPreset {
-        id: "huawei",
-        name: "华为云",
-        hosts: &["mirrors.huaweicloud.com"],
-        cargo_index_url: "{origin}/repository/rust/crates.io-index/",
-        cargo_crates_url: "{origin}/rust/crates",
-        rustup_dist_url: "{origin}/rustup",
-        rustup_update_url: "{origin}/rustup/rustup",
-        warnings: &["华为云镜像目录可能调整，保存前请测试 Cargo crates 端点"],
-    },
-    ProxyUpstreamPreset {
-        id: "nju",
-        name: "南京大学 NJU",
-        hosts: &["mirrors.nju.edu.cn", "mirror.nju.edu.cn"],
-        cargo_index_url: "{origin}/crates.io-index/",
-        cargo_crates_url: "{origin}/crates.io/crates/{crate}/{crate}-{version}.crate",
-        rustup_dist_url: "{origin}/rustup",
-        rustup_update_url: "{origin}/rustup/rustup",
-        warnings: &[],
-    },
-    ProxyUpstreamPreset {
-        id: "bfsu",
-        name: "北京外国语大学 BFSU",
-        hosts: &["mirrors.bfsu.edu.cn"],
-        cargo_index_url: "{origin}/crates.io-index/",
-        cargo_crates_url: "https://static.crates.io/crates",
-        rustup_dist_url: "https://static.rust-lang.org",
-        rustup_update_url: "https://static.rust-lang.org/rustup",
-        warnings: &[
-            "BFSU 不提供 rustup 镜像，crate 下载和 rustup 将使用 Rust 官方源，请确认内网可访问",
+        id: "rustup-official".to_owned(),
+        name: "Rust 官方 rustup".to_owned(),
+        hosts: vec!["static.rust-lang.org".to_owned()],
+        cargo_index_url: "https://index.crates.io/".to_owned(),
+        cargo_crates_url: "https://static.crates.io/crates".to_owned(),
+        rustup_dist_url: "https://static.rust-lang.org".to_owned(),
+        rustup_update_url: "https://static.rust-lang.org/rustup".to_owned(),
+        warnings: vec![
+            "static.rust-lang.org 不提供 Cargo 镜像，Cargo 将使用 crates.io 官方源，请确认内网可访问".to_owned(),
         ],
     },
     ProxyUpstreamPreset {
-        id: "tencent",
-        name: "腾讯云",
-        hosts: &["mirrors.cloud.tencent.com"],
-        cargo_index_url: "https://index.crates.io/",
-        cargo_crates_url: "https://static.crates.io/crates",
-        rustup_dist_url: "{origin}/rustup",
-        rustup_update_url: "{origin}/rustup/rustup",
-        warnings: &["腾讯云不提供 Cargo 镜像，Cargo 将使用 crates.io 官方源，请确认内网可访问"],
+        id: "tuna".to_owned(),
+        name: "清华 TUNA".to_owned(),
+        hosts: vec!["mirrors.tuna.tsinghua.edu.cn".to_owned()],
+        cargo_index_url: "{origin}/crates.io-index/".to_owned(),
+        cargo_crates_url: "https://static.crates.io/crates".to_owned(),
+        rustup_dist_url: "{origin}/rustup".to_owned(),
+        rustup_update_url: "{origin}/rustup/rustup".to_owned(),
+        warnings: vec![
+            "TUNA 的 sparse index 声明 crate 下载仍指向 static.crates.io".to_owned(),
+        ],
     },
-];
+    ProxyUpstreamPreset {
+        id: "ustc".to_owned(),
+        name: "中科大 USTC".to_owned(),
+        hosts: vec!["mirrors.ustc.edu.cn".to_owned()],
+        cargo_index_url: "{origin}/crates.io-index/".to_owned(),
+        cargo_crates_url: "{origin}/crates.io/api/v1/crates".to_owned(),
+        rustup_dist_url: "{origin}/rust-static".to_owned(),
+        rustup_update_url: "{origin}/rust-static/rustup".to_owned(),
+        warnings: Vec::new(),
+    },
+    ProxyUpstreamPreset {
+        id: "sjtu".to_owned(),
+        name: "上海交大 SJTU".to_owned(),
+        hosts: vec!["mirrors.sjtug.sjtu.edu.cn".to_owned()],
+        cargo_index_url: "{origin}/crates.io-index/".to_owned(),
+        cargo_crates_url: "{origin}/crates.io/crates/{crate}/{crate}-{version}.crate".to_owned(),
+        rustup_dist_url: "{origin}/rust-static".to_owned(),
+        rustup_update_url: "{origin}/rust-static/rustup".to_owned(),
+        warnings: Vec::new(),
+    },
+    ProxyUpstreamPreset {
+        id: "aliyun".to_owned(),
+        name: "阿里云".to_owned(),
+        hosts: vec!["mirrors.aliyun.com".to_owned()],
+        cargo_index_url: "{origin}/crates.io-index/".to_owned(),
+        cargo_crates_url: "{origin}/crates/api/v1/crates".to_owned(),
+        rustup_dist_url: "{origin}/rustup".to_owned(),
+        rustup_update_url: "{origin}/rustup/rustup".to_owned(),
+        warnings: Vec::new(),
+    },
+    ProxyUpstreamPreset {
+        id: "huawei".to_owned(),
+        name: "华为云".to_owned(),
+        hosts: vec!["mirrors.huaweicloud.com".to_owned()],
+        cargo_index_url: "{origin}/repository/rust/crates.io-index/".to_owned(),
+        cargo_crates_url: "{origin}/rust/crates".to_owned(),
+        rustup_dist_url: "{origin}/rustup".to_owned(),
+        rustup_update_url: "{origin}/rustup/rustup".to_owned(),
+        warnings: vec![
+            "华为云镜像目录可能调整，保存前请测试 Cargo crates 端点".to_owned(),
+        ],
+    },
+    ProxyUpstreamPreset {
+        id: "nju".to_owned(),
+        name: "南京大学 NJU".to_owned(),
+        hosts: vec![
+            "mirrors.nju.edu.cn".to_owned(),
+            "mirror.nju.edu.cn".to_owned(),
+        ],
+        cargo_index_url: "{origin}/crates.io-index/".to_owned(),
+        cargo_crates_url: "{origin}/crates.io/crates/{crate}/{crate}-{version}.crate".to_owned(),
+        rustup_dist_url: "{origin}/rustup".to_owned(),
+        rustup_update_url: "{origin}/rustup/rustup".to_owned(),
+        warnings: Vec::new(),
+    },
+    ProxyUpstreamPreset {
+        id: "bfsu".to_owned(),
+        name: "北京外国语大学 BFSU".to_owned(),
+        hosts: vec!["mirrors.bfsu.edu.cn".to_owned()],
+        cargo_index_url: "{origin}/crates.io-index/".to_owned(),
+        cargo_crates_url: "https://static.crates.io/crates".to_owned(),
+        rustup_dist_url: "https://static.rust-lang.org".to_owned(),
+        rustup_update_url: "https://static.rust-lang.org/rustup".to_owned(),
+        warnings: vec![
+            "BFSU 不提供 rustup 镜像，crate 下载和 rustup 将使用 Rust 官方源，请确认内网可访问".to_owned(),
+        ],
+    },
+    ProxyUpstreamPreset {
+        id: "tencent".to_owned(),
+        name: "腾讯云".to_owned(),
+        hosts: vec!["mirrors.cloud.tencent.com".to_owned()],
+        cargo_index_url: "https://index.crates.io/".to_owned(),
+        cargo_crates_url: "https://static.crates.io/crates".to_owned(),
+        rustup_dist_url: "{origin}/rustup".to_owned(),
+        rustup_update_url: "{origin}/rustup/rustup".to_owned(),
+        warnings: vec![
+            "腾讯云不提供 Cargo 镜像，Cargo 将使用 crates.io 官方源，请确认内网可访问".to_owned(),
+        ],
+    },
+]
+    },
+);
 
-/// 按主机名查找预设，支持子域后缀匹配。
-pub fn find(host: &str) -> Option<&'static ProxyUpstreamPreset> {
-    let lowered = host.trim().to_ascii_lowercase();
-    if lowered.is_empty() {
-        return None;
-    }
-    PRESETS.iter().find(|preset| {
-        preset
-            .hosts
-            .iter()
-            .any(|candidate| lowered == *candidate || lowered.ends_with(&format!(".{candidate}")))
-    })
+/// 预设注册表。
+///
+/// 进程启动时由配置决定使用外部 TOML 文件还是编译期内置预设；注册表初始化后只读，
+/// 通过 Arc 共享给发现、服务与路由层。
+#[derive(Debug, Clone)]
+pub struct ProxyPresetRegistry {
+    presets: Arc<Vec<ProxyUpstreamPreset>>,
+    source: ProxyPresetSource,
 }
 
-/// 列出全部预设视图。
+/// 预设来源。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProxyPresetSource {
+    /// 编译期内置预设。
+    Builtin,
+    /// 外部 TOML 文件。
+    External,
+}
+
+impl ProxyPresetSource {
+    /// 来源名称，用于日志与文档。
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Builtin => "builtin",
+            Self::External => "external",
+        }
+    }
+}
+
+/// 外部预设文件的反序列化结构。
+#[derive(Debug, Clone, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PresetFile {
+    presets: Vec<PresetEntry>,
+}
+
+#[derive(Debug, Clone, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PresetEntry {
+    id: String,
+    name: String,
+    hosts: Vec<String>,
+    #[serde(default)]
+    cargo_index_url: String,
+    #[serde(default)]
+    cargo_crates_url: String,
+    #[serde(default)]
+    rustup_dist_url: String,
+    #[serde(default)]
+    rustup_update_url: String,
+    #[serde(default)]
+    warnings: Vec<String>,
+}
+
+impl ProxyPresetRegistry {
+    /// 使用编译期内置预设。
+    pub fn builtin() -> Self {
+        Self {
+            presets: Arc::new(PRESETS.clone()),
+            source: ProxyPresetSource::Builtin,
+        }
+    }
+
+    /// 从外部 TOML 文件加载预设。
+    pub fn from_file(path: &std::path::Path) -> Result<Self, AppError> {
+        let text = std::fs::read_to_string(path).map_err(|error| {
+            AppError::with_message(
+                ErrorCode::ProxyPresetFileInvalid,
+                format!("读取代理镜像预设外部文件失败: {}", path.display()),
+            )
+            .with_source(error)
+        })?;
+        let parsed: PresetFile = toml::from_str(&text).map_err(|error| {
+            AppError::with_message(
+                ErrorCode::ProxyPresetFileInvalid,
+                format!("解析代理镜像预设外部文件失败: {}", path.display()),
+            )
+            .with_source(error)
+        })?;
+        let presets = parsed
+            .presets
+            .into_iter()
+            .map(PresetEntry::into_preset)
+            .collect::<Vec<_>>();
+        Self::validated(presets, ProxyPresetSource::External)
+    }
+
+    /// 按配置加载：文件存在则读外部，否则回退内置。
+    pub fn load(config: &ProxyPresetConfig) -> Result<Self, AppError> {
+        let Some(path) = config.effective_external_path() else {
+            return Ok(Self::builtin());
+        };
+        let path = std::path::Path::new(path);
+        if !path.is_file() {
+            tracing::info!(
+                path = %path.display(),
+                "代理镜像预设外部文件不存在，使用内置预设"
+            );
+            return Ok(Self::builtin());
+        }
+        let registry = Self::from_file(path)?;
+        tracing::info!(
+            path = %path.display(),
+            count = registry.len(),
+            "代理镜像预设加载完成"
+        );
+        Ok(registry)
+    }
+
+    /// 校验并构造注册表。
+    fn validated(
+        presets: Vec<ProxyUpstreamPreset>,
+        source: ProxyPresetSource,
+    ) -> Result<Self, AppError> {
+        if presets.is_empty() {
+            return Err(AppError::with_message(
+                ErrorCode::ProxyPresetFileInvalid,
+                "代理镜像预设不能为空",
+            ));
+        }
+        let mut seen: std::collections::HashSet<&str> = std::collections::HashSet::new();
+        for preset in &presets {
+            if !seen.insert(preset.id.as_str()) {
+                return Err(AppError::with_message(
+                    ErrorCode::ProxyPresetFileInvalid,
+                    format!("代理镜像预设 id 重复: {}", preset.id),
+                ));
+            }
+            if preset.cargo_index_url.is_empty()
+                || preset.cargo_crates_url.is_empty()
+                || preset.rustup_dist_url.is_empty()
+                || preset.rustup_update_url.is_empty()
+            {
+                return Err(AppError::with_message(
+                    ErrorCode::ProxyPresetFileInvalid,
+                    format!(
+                        "代理镜像预设必须同时提供 Cargo 和 rustup 四个端点: {}",
+                        preset.id
+                    ),
+                ));
+            }
+            if preset.hosts.is_empty() {
+                return Err(AppError::with_message(
+                    ErrorCode::ProxyPresetFileInvalid,
+                    format!("代理镜像预设缺少主机名: {}", preset.id),
+                ));
+            }
+        }
+        Ok(Self {
+            presets: Arc::new(presets),
+            source,
+        })
+    }
+
+    /// 预设来源。
+    pub fn source(&self) -> ProxyPresetSource {
+        self.source
+    }
+
+    /// 预设数量。
+    pub fn len(&self) -> usize {
+        self.presets.len()
+    }
+
+    /// 是否没有任何预设。
+    pub fn is_empty(&self) -> bool {
+        self.presets.is_empty()
+    }
+
+    /// 全部预设。
+    pub fn presets(&self) -> &[ProxyUpstreamPreset] {
+        &self.presets
+    }
+
+    /// 按主机名查找预设，支持子域后缀匹配。
+    pub fn find(&self, host: &str) -> Option<&ProxyUpstreamPreset> {
+        let lowered = host.trim().to_ascii_lowercase();
+        if lowered.is_empty() {
+            return None;
+        }
+        self.presets.iter().find(|preset| {
+            preset.hosts.iter().any(|candidate| {
+                lowered == *candidate || lowered.ends_with(&format!(".{candidate}"))
+            })
+        })
+    }
+
+    /// 列出全部预设视图。
+    pub fn list_views(&self) -> Vec<ProxyUpstreamPresetView> {
+        self.presets
+            .iter()
+            .map(ProxyUpstreamPreset::to_view)
+            .collect()
+    }
+}
+
+impl PresetEntry {
+    fn into_preset(self) -> ProxyUpstreamPreset {
+        ProxyUpstreamPreset {
+            id: self.id.trim().to_owned(),
+            name: self.name.trim().to_owned(),
+            hosts: self
+                .hosts
+                .into_iter()
+                .map(|host| host.trim().to_ascii_lowercase())
+                .filter(|host| !host.is_empty())
+                .collect(),
+            cargo_index_url: self.cargo_index_url.trim().to_owned(),
+            cargo_crates_url: self.cargo_crates_url.trim().to_owned(),
+            rustup_dist_url: self.rustup_dist_url.trim().to_owned(),
+            rustup_update_url: self.rustup_update_url.trim().to_owned(),
+            warnings: self
+                .warnings
+                .into_iter()
+                .map(|item| item.trim().to_owned())
+                .filter(|item| !item.is_empty())
+                .collect(),
+        }
+    }
+}
+
+/// 进程级默认注册表，未显式注入时使用内置预设。
+static DEFAULT_REGISTRY: std::sync::OnceLock<ProxyPresetRegistry> = std::sync::OnceLock::new();
+
+/// 安装进程级默认注册表，重复安装只保留首次结果。
+pub fn install_default(registry: ProxyPresetRegistry) -> &'static ProxyPresetRegistry {
+    DEFAULT_REGISTRY.get_or_init(|| registry)
+}
+
+/// 当前进程级默认注册表。
+pub fn default_registry() -> &'static ProxyPresetRegistry {
+    DEFAULT_REGISTRY.get_or_init(ProxyPresetRegistry::builtin)
+}
+
+/// 按主机名查找预设，使用进程级默认注册表。
+pub fn find(host: &str) -> Option<&'static ProxyUpstreamPreset> {
+    default_registry().find(host)
+}
+
+/// 列出全部预设视图，使用进程级默认注册表。
 pub fn list_views() -> Vec<ProxyUpstreamPresetView> {
-    PRESETS.iter().map(ProxyUpstreamPreset::to_view).collect()
+    default_registry().list_views()
 }
 
 #[cfg(test)]
@@ -211,20 +461,68 @@ mod tests {
 
     #[test]
     fn preset_lookup_matches_subdomains() {
-        assert_eq!(find("rsproxy.cn").map(|preset| preset.id), Some("rsproxy"));
+        let registry = ProxyPresetRegistry::builtin();
         assert_eq!(
-            find("mirror.rsproxy.cn").map(|preset| preset.id),
+            registry.find("rsproxy.cn").map(|preset| preset.id.as_str()),
             Some("rsproxy")
         );
-        assert!(find("example.com").is_none());
+        assert_eq!(
+            registry
+                .find("mirror.rsproxy.cn")
+                .map(|preset| preset.id.as_str()),
+            Some("rsproxy")
+        );
+        assert!(registry.find("example.com").is_none());
     }
 
     #[test]
     fn preset_protocol_types_cover_both() {
-        let rsproxy = find("rsproxy.cn");
+        let registry = ProxyPresetRegistry::builtin();
         assert_eq!(
-            rsproxy.map(ProxyUpstreamPreset::protocol_types),
+            registry
+                .find("rsproxy.cn")
+                .map(ProxyUpstreamPreset::protocol_types),
             Some(vec![1, 2])
         );
+    }
+
+    #[test]
+    fn external_presets_replace_builtin() {
+        let registry = ProxyPresetRegistry::validated(
+            vec![ProxyUpstreamPreset {
+                id: "internal".to_owned(),
+                name: "内网镜像".to_owned(),
+                hosts: vec!["mirror.internal".to_owned()],
+                cargo_index_url: "{origin}/index/".to_owned(),
+                cargo_crates_url: "{origin}/api/v1/crates".to_owned(),
+                rustup_dist_url: "{origin}".to_owned(),
+                rustup_update_url: "{origin}/rustup".to_owned(),
+                warnings: Vec::new(),
+            }],
+            ProxyPresetSource::External,
+        )
+        .expect("registry should build");
+        assert_eq!(registry.len(), 1);
+        assert_eq!(registry.source(), ProxyPresetSource::External);
+        assert!(registry.find("rsproxy.cn").is_none());
+        assert!(registry.find("mirror.internal").is_some());
+    }
+
+    #[test]
+    fn duplicate_preset_id_is_rejected() {
+        let entry = || ProxyUpstreamPreset {
+            id: "dup".to_owned(),
+            name: "重复".to_owned(),
+            hosts: vec!["dup.example".to_owned()],
+            cargo_index_url: "{origin}/index/".to_owned(),
+            cargo_crates_url: "{origin}/api/v1/crates".to_owned(),
+            rustup_dist_url: "{origin}".to_owned(),
+            rustup_update_url: "{origin}/rustup".to_owned(),
+            warnings: Vec::new(),
+        };
+        let error =
+            ProxyPresetRegistry::validated(vec![entry(), entry()], ProxyPresetSource::External)
+                .expect_err("duplicate id should fail");
+        assert!(error.to_string().contains("id 重复"));
     }
 }

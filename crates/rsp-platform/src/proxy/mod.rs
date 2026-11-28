@@ -21,6 +21,7 @@ pub mod support;
 
 pub use crate::repository::model::{ProxyBindingView, ProxyRepositoryView};
 pub use cache::{ProxyCacheMetadataService, UpstreamMetadata, storage_path_of};
+pub use discovery::UpstreamDiscovery;
 pub use endpoint::{
     EffectiveProxyEndpoint, ProxyCacheEntryState, ProxyCacheNamespace, ProxyCachePolicy,
     ProxyCacheRequest, endpoint_of, normalize_repository_code, positive, source_fingerprint,
@@ -33,5 +34,8 @@ pub use model::{
     ProxyProtocolType, ProxyRepositoryPageView, ProxyTestView, ProxyUpstreamDiscoveryView,
     ProxyUpstreamEndpointView, ProxyUpstreamPresetView, UpdateBindingRequest,
     UpdateProxyRepositoryRequest,
+};
+pub use preset::{
+    PRESETS, ProxyPresetRegistry, ProxyPresetSource, default_registry, install_default,
 };
 pub use service::{DEFAULT_CARGO_PROXY_CODE, DEFAULT_RUSTUP_PROXY_CODE, ProxyService};

@@ -3,6 +3,7 @@
 //! 语义对齐 Java 版 ProxyUpstreamDiscoveryService：先按内置预设匹配主机，
 //! 未命中则读取 Cargo sparse index 的 config.json 推导，最后回退到通用路径约定。
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use rsp_common::{AppError, ErrorCode};
@@ -12,7 +13,7 @@ use super::model::{
     ProxyDiscoveryConfidence, ProxyDiscoverySource, ProxyUpstreamDiscoveryView,
     ProxyUpstreamEndpointView,
 };
-use super::preset::{self, ProxyUpstreamPreset};
+use super::preset::{ProxyPresetRegistry, ProxyUpstreamPreset};
 
 /// Cargo sparse index 配置文件名。
 const CARGO_CONFIG_PATH: &str = "config.json";
@@ -50,11 +51,17 @@ const CRATE_TEMPLATE_SUFFIXES: &[&str] = &[
 #[derive(Debug, Clone)]
 pub struct UpstreamDiscovery {
     client: reqwest::Client,
+    presets: Arc<ProxyPresetRegistry>,
 }
 
 impl UpstreamDiscovery {
-    /// 构造发现器。
+    /// 构造发现器，使用进程级默认预设注册表。
     pub fn new() -> Result<Self, AppError> {
+        Self::with_presets(Arc::new(ProxyPresetRegistry::builtin()))
+    }
+
+    /// 构造发现器，使用指定预设注册表。
+    pub fn with_presets(presets: Arc<ProxyPresetRegistry>) -> Result<Self, AppError> {
         let client = reqwest::Client::builder()
             .connect_timeout(Duration::from_millis(DISCOVERY_CONNECT_TIMEOUT_MS))
             .timeout(Duration::from_millis(DISCOVERY_TIMEOUT_MS))
@@ -65,7 +72,7 @@ impl UpstreamDiscovery {
                 AppError::with_message(ErrorCode::InternalError, "构造上游发现客户端失败")
                     .with_source(error)
             })?;
-        Ok(Self { client })
+        Ok(Self { client, presets })
     }
 
     /// 发现上游端点。
@@ -76,7 +83,7 @@ impl UpstreamDiscovery {
         })?;
         let host = parsed.host_str().unwrap_or_default().to_ascii_lowercase();
         let origin = origin_of(&parsed);
-        match preset::find(&host) {
+        match self.presets.find(&host) {
             Some(found) => Ok(preset_result(found, &origin)),
             None => Ok(self.conventional_result(&base_url).await),
         }
@@ -160,7 +167,7 @@ impl UpstreamDiscovery {
 }
 
 /// 预设命中结果。
-fn preset_result(found: &'static ProxyUpstreamPreset, origin: &str) -> ProxyUpstreamDiscoveryView {
+fn preset_result(found: &ProxyUpstreamPreset, origin: &str) -> ProxyUpstreamDiscoveryView {
     let mut warnings: Vec<String> = found
         .warnings
         .iter()
@@ -169,9 +176,9 @@ fn preset_result(found: &'static ProxyUpstreamPreset, origin: &str) -> ProxyUpst
     let mut endpoints: Vec<ProxyUpstreamEndpointView> = Vec::with_capacity(4);
 
     for (kind, template) in [
-        (1, found.cargo_index_url),
-        (3, found.rustup_dist_url),
-        (4, found.rustup_update_url),
+        (1, found.cargo_index_url.as_str()),
+        (3, found.rustup_dist_url.as_str()),
+        (4, found.rustup_update_url.as_str()),
     ] {
         if template.is_empty() {
             continue;
