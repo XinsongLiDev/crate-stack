@@ -823,3 +823,64 @@ Cargo token 认证中间件（`crates/rsp-api/src/cargo_auth.rs`）只作用于 
 清理：服务端按 `[chunk_upload] cleanup_delay_ms`（默认 900000 ms）周期扫描，删除 `manifest.json` 最后修改时间早于 `session_ttl_ms`（默认 86400000 ms）的会话目录。
 
 错误码：`CHUNK_UPLOAD_ID_INVALID`、`CHUNK_UPLOAD_NOT_FOUND`、`CHUNK_UPLOAD_FILENAME_MISSING`、`CHUNK_UPLOAD_REPOSITORY_KIND_MISSING`、`CHUNK_UPLOAD_REPOSITORY_KIND_INVALID`、`CHUNK_UPLOAD_SHA256_INVALID`、`CHUNK_UPLOAD_SHA256_MISMATCH`、`CHUNK_UPLOAD_SIZE_MISMATCH`、`CHUNK_UPLOAD_SIZE_INVALID`、`CHUNK_UPLOAD_SESSION_CONFLICT`、`CHUNK_UPLOAD_INCOMPLETE`、`CHUNK_UPLOAD_COMPLETED`、`CHUNK_UPLOAD_TYPE_MISSING`、`CHUNK_UPLOAD_TYPE_INVALID`、`CHUNK_UPLOAD_REGISTRY_INVALID`、`CHUNK_FILE_EMPTY`、`CHUNK_INDEX_INVALID`、`CHUNK_SIZE_INVALID`、`CHUNK_COUNT_INVALID`。
+
+### 本地扫描实现约定
+
+七个端点：`GET /api/local-scans/config`、`POST /api/local-scans/import-inbox`、`POST /api/local-scans/rebuild-metadata`、`POST /api/local-scans/storage-reconcile`、`POST /api/local-scans/tasks`、`GET /api/local-scans/tasks/{jobId}`、`POST /api/local-scans/tasks/{jobId}/cancel`。
+
+扫描请求体（三个扫描端点均可省略）：
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `rootPath` | string | 扫描根；`import-inbox` 缺省取 `[local_scan] import_inbox_root`，空时取 `{storage.root}/import-inbox` |
+| `dryRun` | bool | 缺省 `true`；为真时只统计不落盘、不移动文件 |
+
+`POST /api/local-scans/tasks` 请求体：`scanType` 必填（`1` 导入目录扫描、`2` 元数据重建、`3` 存储对账），`rootPath`、`dryRun` 同上；缺 `scanType` 返回 `400` + `LOCAL_SCAN_TYPE_REQUIRED`，非法值返回 `400` + `LOCAL_SCAN_TYPE_INVALID`。任务类型映射为 `5`（`LOCAL_IMPORT_SCAN`）、`6`（`METADATA_REBUILD`）、`7`（`STORAGE_RECONCILE`）；`dryRun` 为真时标题追加「（预检）」。
+
+响应结构 `LocalScanResponse`：`scanType`、`rootPath`、`dryRun`、`scannedFiles`、`imported`、`skipped`、`failed`、`moved`、`copied`、`deleted`、`durationMillis`、`items`、`totalItems`、`itemsTruncated`。`items` 最多保留 200 条，`itemsTruncated` 表示 `totalItems > items.length`；条目字段为 `path`、`fileType`、`status`、`message`。
+
+枚举稳定 `int code`：
+
+| 枚举 | 取值 |
+| --- | --- |
+| 扫描类型 | `1` 导入目录、`2` 元数据重建、`3` 存储对账 |
+| 条目状态 | `1` 已导入、`2` 跳过、`3` 失败、`4` 移动、`5` 复制、`6` 删除 |
+| 文件类型 | `1` Cargo crate、`2` Cargo 离线包、`3` rustup 单文件、`4` rustup 离线包、`5` 元数据记录 |
+
+导入收件箱语义：
+
+- 依次扫描 `cargo-crates`、`cargo-bundles`、`rustup-files`、`rustup-snapshots` 四个子目录，按路径升序、单次最多 `[local_scan] max_files_per_run` 个文件（负数不限）。
+- 后缀必须匹配：`.crate`、`.zip`、`.tar` 以及 rustup 支持的 `.tar.xz`、`.tar.gz`、`.tar.zst`、`.tar`、`.xz`、`.gz`、`.zst`、`.zip`、`.exe`、`.msi`、`.pkg`、`.asc`；否则记 `skipped`「文件后缀不匹配，已跳过」。
+- 文件最后修改时间距当前小于 `stable_quiet_period_ms` 时记 `skipped`「文件仍在变化，等待下次扫描」；非 `dryRun` 时先等待该批次最新文件进入稳定期。
+- `.crate` 导入受部署模式约束，`directUploadAllowed = false` 时记 `skipped`；`.zip` 按 Cargo v2 离线包导入，`registryCode` 取 manifest 内声明。
+- rustup 单文件与 rustup 离线包在 rustup 域迁移前统一记 `skipped`「rustup 域尚未迁移，本次跳过」。
+- 成功导入后归档到 `{importInboxRoot}/processed/{yyyyMMdd}/{相对路径}`，失败归档到 `failed/`；原子移动失败退化为复制 + 删除，分别计入 `moved` 与 `copied`。
+
+元数据重建与存储对账语义：
+
+- `rootPath` 非空时必须与 `storage.root` 指向同一绝对路径，否则 `400` + `LOCAL_SCAN_STORAGE_ROOT_FORBIDDEN`；目录不存在或既无 `cargo/` 也无 `rustup/` 子目录返回 `409` + `LOCAL_SCAN_STORAGE_ROOT_INVALID`。
+- 元数据重建按 `artifact.id` 升序分页（页大小 `[local_scan] batch_update_size`，非正值回退 500），逐条校验 `storage_path` 指向的文件：缺失时按 `sha256`、再按唯一同名文件重新定位并更新路径，仍找不到则按缺失记录处理。
+- 存储对账先统计 `cargo/` 下 `.crate` 文件数；为 0 时不删除缺失记录，记 `skipped`「正式存储未发现任何可索引文件，疑似 storage.root 配置错误，本次保留缺失记录」。
+- 对账补登记：按 `(kind=1, sha256)` 查重，命中则刷新 `storage_path`/`file_name`/`size_bytes`/`sha256`，未命中则插入 `artifact`（`source` 由路径推断）并在版本缺失时补登记 `crate_version`（`source = 7`）。
+- rustup 分支在 rustup 域迁移前统一记 `skipped`「rustup 域尚未迁移，本次跳过 rustup 存储对账」。
+- `dryRun` 为真时不写库、不移动文件，删除类操作记为状态 `6` 并附「预检」文案。
+
+任务与租约：
+
+- 扫描任务通过 `JobLifecycle` 落库，状态流转 `PENDING → RUNNING → SUCCESS/FAILED/CANCELED`；有失败条目时任务记 `FAILED`，`errorMessage` 为「存在失败条目，请查看任务结果明细」。
+- 手动扫描端点与定时扫描共用 `local_scan_lease` 全局租约（`lock_name = global`），并发触发返回 `409` + `LOCAL_SCAN_ALREADY_RUNNING`；租约过期时间由 `[local_scan] lease_ttl_ms` 控制。
+- 定时扫描由 `[local_scan] enabled` 与 `fixed_delay_ms` 控制，默认关闭；开启后以固定间隔执行一次非预检的导入目录扫描。
+
+存储布局（相对存储根）：
+
+| 路径 | 说明 |
+| --- | --- |
+| `import-inbox/cargo-crates/` | 待导入 `.crate` 文件 |
+| `import-inbox/cargo-bundles/` | 待导入 Cargo v2 离线包 |
+| `import-inbox/rustup-files/` | 待导入 rustup 单文件（当前跳过） |
+| `import-inbox/rustup-snapshots/` | 待导入 rustup 离线包（当前跳过） |
+| `import-inbox/processed/{yyyyMMdd}/` | 导入成功归档 |
+| `import-inbox/failed/{yyyyMMdd}/` | 导入失败归档 |
+| `cargo/hosted/uploads/{uuid}-{file}` | 单 crate 导入落地位置 |
+
+错误码：`LOCAL_SCAN_TYPE_REQUIRED`、`LOCAL_SCAN_TYPE_INVALID`、`LOCAL_SCAN_TASK_REQUEST_INVALID`、`LOCAL_SCAN_TASK_NOT_FOUND`、`LOCAL_SCAN_TASK_TYPE_INVALID`、`LOCAL_SCAN_ALREADY_RUNNING`、`LOCAL_SCAN_PATH_ESCAPE`、`LOCAL_SCAN_STORAGE_ROOT_FORBIDDEN`、`LOCAL_SCAN_STORAGE_ROOT_INVALID`、`LOCAL_SCAN_CRATE_METADATA_INVALID`、`LOCAL_SCAN_ARCHIVE_TARGET_EXHAUSTED`、`LOCAL_SCAN_WALK_FAILED`、`LOCAL_SCAN_JOB_JSON_INVALID`、`LOCAL_SCAN_TASK_JSON_INVALID`、`LOCAL_SCAN_INTERRUPTED`。

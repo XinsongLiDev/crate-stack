@@ -8,6 +8,7 @@ pub mod http_cache;
 pub mod import;
 pub mod index;
 pub mod line;
+pub mod local_scan;
 pub mod manifest;
 pub mod model;
 pub mod owner;
@@ -50,6 +51,12 @@ pub use import::{
     MAX_CHECKSUMS_BYTES, RepositoryImportResult,
 };
 pub use index::{CRATE_NAME_MAX_LEN, CargoIndexPath};
+pub use local_scan::{
+    CARGO_BUNDLES_DIR, CARGO_CRATES_DIR, CreateLocalScanTaskRequest, LocalScanConfigResponse,
+    LocalScanFileType, LocalScanItemResponse, LocalScanItemStatus, LocalScanRequest,
+    LocalScanResponse, LocalScanService, LocalScanType, MAX_ITEMS, PROCESSED_DIR, RUSTUP_FILES_DIR,
+    RUSTUP_SNAPSHOTS_DIR,
+};
 pub use manifest::{CrateMetadata, MAX_CARGO_TOML_BYTES, parse_manifest, read_metadata};
 pub use model::{
     CargoApiOkResponse, CargoErrorDetail, CargoErrorResponse, CargoIndexDependency, CargoIndexLine,

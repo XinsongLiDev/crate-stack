@@ -1,0 +1,407 @@
+//! 本地扫描集成测试。
+//!
+//! 需要本地 PostgreSQL（同 cargo.rs）。数据库不可用时跳过。
+
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use axum_test::TestServer;
+use rsp_api::AppState;
+use rsp_config::{Config, DeploymentMode};
+use sea_orm::{
+    ActiveModelTrait, ConnectOptions, ConnectionTrait, Database, DatabaseConnection, EntityTrait,
+    PaginatorTrait,
+};
+use serde_json::{Value, json};
+
+static SCHEMA_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn database_url() -> String {
+    std::env::var("RSP_TEST_DATABASE_URL")
+        .unwrap_or_else(|_| "postgres://rust_rsp:rust_rsp@127.0.0.1:5432/postgres".to_owned())
+}
+
+async fn prepare() -> Option<(Arc<AppState>, DatabaseConnection, PathBuf)> {
+    let url = database_url();
+    let admin = match Database::connect(url.as_str()).await {
+        Ok(conn) => conn,
+        Err(error) => {
+            eprintln!("跳过本地扫描集成测试：无法连接数据库（{error}）");
+            return None;
+        }
+    };
+    let seq = SCHEMA_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let schema = format!("rsp_scan_it_{}_{}", std::process::id(), seq);
+    let drop_sql = format!("DROP SCHEMA IF EXISTS {schema} CASCADE");
+    let create_sql = format!("CREATE SCHEMA IF NOT EXISTS {schema}");
+    if admin.execute_unprepared(&drop_sql).await.is_err()
+        || admin.execute_unprepared(&create_sql).await.is_err()
+    {
+        eprintln!("跳过本地扫描集成测试：准备 schema 失败");
+        return None;
+    }
+    let mut options = ConnectOptions::new(url.clone());
+    options
+        .max_connections(5)
+        .min_connections(1)
+        .sqlx_logging(false)
+        .set_schema_search_path(schema);
+    let database = match Database::connect(options).await {
+        Ok(conn) => conn,
+        Err(error) => {
+            eprintln!("跳过本地扫描集成测试：连接 schema 失败（{error}）");
+            return None;
+        }
+    };
+    if rsp_infra::run_migrations(&database).await.is_err() {
+        eprintln!("跳过本地扫描集成测试：迁移失败");
+        return None;
+    }
+    let storage_root =
+        std::env::temp_dir().join(format!("rsp-scan-it-{}-{}", std::process::id(), seq));
+    if std::fs::create_dir_all(storage_root.join("cargo")).is_err() {
+        eprintln!("跳过本地扫描集成测试：创建存储目录失败");
+        return None;
+    }
+    let mut config = Config::default();
+    config.database.url = url;
+    config.storage.root = storage_root.clone();
+    // 固定为 mixed，避免自动探测导致直传能力不确定。
+    config.deployment.mode = DeploymentMode::Mixed;
+    config.local_scan.stable_quiet_period_ms = 0;
+    let state = AppState::with_database(config, database.clone());
+    Some((state, database, storage_root))
+}
+
+fn server(state: Arc<AppState>) -> TestServer {
+    TestServer::new(rsp_api::build_router(state)).expect("测试服务器构建失败")
+}
+
+/// 构造合法 `.crate` 包（gzip + tar，内含 `{name}-{version}/Cargo.toml`）。
+fn crate_archive(name: &str, version: &str) -> Vec<u8> {
+    let manifest = format!(
+        "[package]\nname = \"{name}\"\nversion = \"{version}\"\ndescription = \"测试 crate\"\n"
+    );
+    let mut tar_bytes = Vec::new();
+    {
+        let mut builder = tar::Builder::new(&mut tar_bytes);
+        let mut header = tar::Header::new_gnu();
+        header.set_size(manifest.len() as u64);
+        header.set_mode(0o644);
+        header.set_cksum();
+        builder
+            .append_data(
+                &mut header,
+                format!("{name}-{version}/Cargo.toml"),
+                manifest.as_bytes(),
+            )
+            .expect("写入 tar 失败");
+        builder.finish().expect("结束 tar 失败");
+    }
+    let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    encoder.write_all(&tar_bytes).expect("写入 gzip 失败");
+    encoder.finish().expect("结束 gzip 失败")
+}
+
+async fn build_bundle(state: &AppState) -> Vec<u8> {
+    let service = rsp_cargo::CargoRepositoryExportService::new(
+        state.require_database().expect("数据库未初始化").clone(),
+        state.storage().clone(),
+    );
+    let files = vec![(
+        "beta-0.1.0.crate".to_owned(),
+        crate_archive("beta", "0.1.0"),
+    )];
+    let packed = service
+        .pack(Some("hosted"), files)
+        .await
+        .expect("打包离线包失败");
+    let path = state
+        .storage()
+        .resolve(Path::new(&packed.relative_path))
+        .expect("解析离线包路径失败");
+    std::fs::read(path).expect("读取离线包失败")
+}
+
+fn inbox_root(state: &AppState) -> PathBuf {
+    state
+        .config()
+        .local_scan
+        .effective_import_inbox_root(&state.storage().root().to_path_buf())
+}
+
+#[tokio::test]
+async fn config_reports_storage_and_inbox_roots() {
+    let Some((state, _database, root)) = prepare().await else {
+        return;
+    };
+    let server = server(Arc::clone(&state));
+    let response = server.get("/api/local-scans/config").await;
+    response.assert_status_ok();
+    let body: Value = response.json();
+    assert_eq!(body["code"], "OK");
+    assert_eq!(body["data"]["enabled"], false);
+    assert_eq!(body["data"]["stableQuietPeriodMillis"], 0);
+    let inbox = body["data"]["importInboxRoot"]
+        .as_str()
+        .expect("缺少收件箱路径");
+    assert!(
+        inbox.ends_with("/import-inbox"),
+        "unexpected inbox: {inbox}"
+    );
+    let storage = body["data"]["storageRoot"].as_str().expect("缺少存储路径");
+    assert_eq!(storage, root.to_string_lossy().replace('\\', "/").as_str());
+    assert_eq!(body["data"]["fixedDelay"], "PT3600S");
+}
+
+#[tokio::test]
+async fn import_inbox_dry_run_reports_candidates() {
+    let Some((state, _database, _root)) = prepare().await else {
+        return;
+    };
+    let server = server(Arc::clone(&state));
+    let inbox = inbox_root(&state);
+    let crate_dir = inbox.join("cargo-crates");
+    std::fs::create_dir_all(&crate_dir).expect("创建收件箱目录失败");
+    std::fs::write(
+        crate_dir.join("alpha-0.1.0.crate"),
+        crate_archive("alpha", "0.1.0"),
+    )
+    .expect("写入 crate 失败");
+
+    let response = server.post("/api/local-scans/import-inbox").await;
+    response.assert_status_ok();
+    let body: Value = response.json();
+    assert_eq!(body["data"]["scanType"], 1);
+    assert_eq!(body["data"]["dryRun"], true);
+    assert_eq!(body["data"]["scannedFiles"], 1);
+    assert_eq!(body["data"]["skipped"], 1);
+    assert_eq!(body["data"]["imported"], 0);
+    assert_eq!(body["data"]["items"][0]["status"], 2);
+    assert_eq!(body["data"]["items"][0]["fileType"], 1);
+    // 预检模式不得移动文件。
+    assert!(crate_dir.join("alpha-0.1.0.crate").is_file());
+}
+
+#[tokio::test]
+async fn import_inbox_imports_crate_and_archives_it() {
+    let Some((state, database, _root)) = prepare().await else {
+        return;
+    };
+    let server = server(Arc::clone(&state));
+    let inbox = inbox_root(&state);
+    let crate_dir = inbox.join("cargo-crates");
+    std::fs::create_dir_all(&crate_dir).expect("创建收件箱目录失败");
+    let file = crate_dir.join("alpha-0.1.0.crate");
+    std::fs::write(&file, crate_archive("alpha", "0.1.0")).expect("写入 crate 失败");
+
+    let response = server
+        .post("/api/local-scans/import-inbox")
+        .json(&json!({ "dryRun": false }))
+        .await;
+    response.assert_status_ok();
+    let body: Value = response.json();
+    assert_eq!(body["data"]["imported"], 1);
+    assert_eq!(body["data"]["moved"], 1);
+    assert!(!file.exists(), "已导入文件应被归档");
+
+    let versions = rsp_infra::entity::crate_version::Entity::find()
+        .count(&database)
+        .await
+        .expect("统计版本失败");
+    assert_eq!(versions, 1);
+    let artifacts = rsp_infra::entity::artifact::Entity::find()
+        .count(&database)
+        .await
+        .expect("统计制品失败");
+    assert_eq!(artifacts, 1);
+}
+
+#[tokio::test]
+async fn import_inbox_imports_bundle_directory() {
+    let Some((state, database, _root)) = prepare().await else {
+        return;
+    };
+    let server = server(Arc::clone(&state));
+    let bundle = build_bundle(&state).await;
+    let bundle_dir = inbox_root(&state).join("cargo-bundles");
+    std::fs::create_dir_all(&bundle_dir).expect("创建收件箱目录失败");
+    std::fs::write(bundle_dir.join("bundle.zip"), bundle).expect("写入离线包失败");
+
+    let response = server
+        .post("/api/local-scans/import-inbox")
+        .json(&json!({ "dryRun": false }))
+        .await;
+    response.assert_status_ok();
+    let body: Value = response.json();
+    assert_eq!(body["data"]["imported"], 1);
+    assert_eq!(body["data"]["items"][0]["fileType"], 2);
+
+    let versions = rsp_infra::entity::crate_version::Entity::find()
+        .count(&database)
+        .await
+        .expect("统计版本失败");
+    assert_eq!(versions, 1);
+}
+
+#[tokio::test]
+async fn rebuild_metadata_rejects_foreign_storage_root() {
+    let Some((state, _database, _root)) = prepare().await else {
+        return;
+    };
+    let server = server(Arc::clone(&state));
+    let response = server
+        .post("/api/local-scans/rebuild-metadata")
+        .json(&json!({ "rootPath": "/tmp", "dryRun": true }))
+        .await;
+    assert_eq!(response.status_code().as_u16(), 400);
+    let body: Value = response.json();
+    assert_eq!(body["code"], "LOCAL_SCAN_STORAGE_ROOT_FORBIDDEN");
+}
+
+#[tokio::test]
+async fn rebuild_metadata_reports_missing_records() {
+    let Some((state, database, _root)) = prepare().await else {
+        return;
+    };
+    let server = server(Arc::clone(&state));
+    // 先登记一条 artifact，但不落盘文件，模拟本地文件缺失。
+    rsp_infra::entity::artifact::ActiveModel {
+        kind: sea_orm::Set(1),
+        source: sea_orm::Set(2),
+        package_name: sea_orm::Set(Some("ghost".to_owned())),
+        package_version: sea_orm::Set(Some("0.1.0".to_owned())),
+        file_name: sea_orm::Set("ghost-0.1.0.crate".to_owned()),
+        storage_path: sea_orm::Set("cargo/hosted/ghost/0.1.0/ghost-0.1.0.crate".to_owned()),
+        size_bytes: sea_orm::Set(10),
+        sha256: sea_orm::Set("0".repeat(64)),
+        content_type: sea_orm::Set(Some("application/gzip".to_owned())),
+        created_at: sea_orm::Set(chrono::Utc::now().fixed_offset()),
+        updated_at: sea_orm::Set(chrono::Utc::now().fixed_offset()),
+        ..Default::default()
+    }
+    .insert(&database)
+    .await
+    .expect("插入制品失败");
+
+    let response = server
+        .post("/api/local-scans/rebuild-metadata")
+        .json(&json!({ "dryRun": true }))
+        .await;
+    response.assert_status_ok();
+    let body: Value = response.json();
+    assert_eq!(body["data"]["scannedFiles"], 1);
+    assert_eq!(body["data"]["deleted"], 1);
+    assert_eq!(body["data"]["items"][0]["status"], 6);
+    // 预检不得真正删除记录。
+    let count = rsp_infra::entity::artifact::Entity::find()
+        .count(&database)
+        .await
+        .expect("统计制品失败");
+    assert_eq!(count, 1);
+}
+
+#[tokio::test]
+async fn storage_reconcile_registers_copied_crate() {
+    let Some((state, database, root)) = prepare().await else {
+        return;
+    };
+    let server = server(Arc::clone(&state));
+    let target = root.join("cargo/hosted/gamma/0.2.0/gamma-0.2.0.crate");
+    std::fs::create_dir_all(target.parent().expect("缺少父目录")).expect("创建目录失败");
+    std::fs::write(&target, crate_archive("gamma", "0.2.0")).expect("写入 crate 失败");
+
+    let response = server
+        .post("/api/local-scans/storage-reconcile")
+        .json(&json!({ "dryRun": false }))
+        .await;
+    response.assert_status_ok();
+    let body: Value = response.json();
+    assert_eq!(body["data"]["scanType"], 3);
+    assert!(body["data"]["imported"].as_i64().unwrap_or_default() >= 1);
+    let versions = rsp_infra::entity::crate_version::Entity::find()
+        .count(&database)
+        .await
+        .expect("统计版本失败");
+    assert_eq!(versions, 1);
+}
+
+#[tokio::test]
+async fn scan_task_runs_and_reports_result() {
+    let Some((state, _database, _root)) = prepare().await else {
+        return;
+    };
+    let server = server(Arc::clone(&state));
+    let created = server
+        .post("/api/local-scans/tasks")
+        .json(&json!({ "scanType": 1, "dryRun": true }))
+        .await;
+    created.assert_status_ok();
+    let body: Value = created.json();
+    assert_eq!(body["data"]["type"], 5);
+    let job_id = body["data"]["id"].as_i64().expect("缺少任务 ID");
+
+    let mut status = 0;
+    for _ in 0..200 {
+        let fetched = server
+            .get(&format!("/api/local-scans/tasks/{job_id}"))
+            .await;
+        fetched.assert_status_ok();
+        let body: Value = fetched.json();
+        status = body["data"]["status"].as_i64().unwrap_or_default();
+        if status == 3 || status == 4 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert_eq!(status, 3, "本地扫描任务应成功结束");
+}
+
+#[tokio::test]
+async fn scan_task_requires_type_and_rejects_unknown() {
+    let Some((state, _database, _root)) = prepare().await else {
+        return;
+    };
+    let server = server(Arc::clone(&state));
+    let missing = server.post("/api/local-scans/tasks").json(&json!({})).await;
+    assert_eq!(missing.status_code().as_u16(), 400);
+    let body: Value = missing.json();
+    assert_eq!(body["code"], "LOCAL_SCAN_TYPE_REQUIRED");
+
+    let unknown = server
+        .post("/api/local-scans/tasks")
+        .json(&json!({ "scanType": 99 }))
+        .await;
+    assert_eq!(unknown.status_code().as_u16(), 400);
+    let body: Value = unknown.json();
+    assert_eq!(body["code"], "LOCAL_SCAN_TYPE_INVALID");
+
+    let missing_job = server.get("/api/local-scans/tasks/999999").await;
+    assert_eq!(missing_job.status_code().as_u16(), 404);
+    let body: Value = missing_job.json();
+    assert_eq!(body["code"], "LOCAL_SCAN_TASK_NOT_FOUND");
+}
+
+#[tokio::test]
+async fn scan_task_cancel_marks_terminal() {
+    let Some((state, _database, _root)) = prepare().await else {
+        return;
+    };
+    let server = server(Arc::clone(&state));
+    let created = server
+        .post("/api/local-scans/tasks")
+        .json(&json!({ "scanType": 2, "dryRun": true }))
+        .await;
+    created.assert_status_ok();
+    let body: Value = created.json();
+    let job_id = body["data"]["id"].as_i64().expect("缺少任务 ID");
+
+    let canceled = server
+        .post(&format!("/api/local-scans/tasks/{job_id}/cancel"))
+        .await;
+    canceled.assert_status_ok();
+    let body: Value = canceled.json();
+    let status = body["data"]["status"].as_i64().unwrap_or_default();
+    assert!(status == 5 || status == 3, "unexpected status: {status}");
+}

@@ -46,6 +46,17 @@ proxy_index_max_bytes = 8388608
 session_ttl_ms = 86400000
 cleanup_delay_ms = 900000
 
+[local_scan]
+enabled = false
+import_inbox_root = ""
+fixed_delay_ms = 3600000
+stable_quiet_period_ms = 3000
+max_files_per_run = -1
+lease_ttl_ms = 86400000
+sha256_parallelism = -1
+sha256_mtime_cache_enabled = true
+batch_update_size = 500
+
 [admin.auth]
 enabled = false
 token = ""

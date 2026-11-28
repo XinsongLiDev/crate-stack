@@ -39,3 +39,45 @@ pub fn spawn_chunk_upload_cleanup(state: Arc<AppState>) {
         }
     });
 }
+
+/// 启动本地扫描定时循环。
+///
+/// 按 `local_scan.fixed_delay_ms` 周期执行导入收件箱扫描；`local_scan.enabled` 为
+/// false 时服务层直接返回 None，不产生任何扫描动作。数据库不可用时直接跳过。
+pub fn spawn_local_scan_scheduler(state: Arc<AppState>) {
+    if !state.config().local_scan.enabled {
+        return;
+    }
+    let Some(database) = state.database().cloned() else {
+        tracing::warn!("数据库不可用，跳过启动本地扫描定时任务");
+        return;
+    };
+    let delay = std::time::Duration::from_millis(state.config().local_scan.fixed_delay_ms);
+    let service =
+        rsp_cargo::LocalScanService::new(database, state.storage().clone(), state.config().clone());
+    tokio::spawn(async move {
+        let mut ticker = tokio::time::interval(delay);
+        ticker.tick().await;
+        loop {
+            ticker.tick().await;
+            match service.scheduled_scan().await {
+                Ok(Some(response)) if response.failed > 0 => {
+                    tracing::warn!(
+                        imported = response.imported,
+                        failed = response.failed,
+                        "本地扫描定时任务存在失败条目"
+                    );
+                }
+                Ok(Some(response)) => {
+                    tracing::info!(
+                        imported = response.imported,
+                        skipped = response.skipped,
+                        "本地扫描定时任务完成"
+                    );
+                }
+                Ok(None) => {}
+                Err(error) => tracing::warn!(%error, "本地扫描定时任务失败"),
+            }
+        }
+    });
+}

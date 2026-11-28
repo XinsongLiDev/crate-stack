@@ -52,6 +52,7 @@ pub fn build_routes(state: Arc<AppState>) -> Router {
         .merge(cargo_repository_routes)
         .merge(chunk_upload_routes)
         .merge(routes::job::routes())
+        .merge(routes::local_scan::routes())
         .merge(routes::repository::routes())
         .merge(routes::proxy::routes())
         .merge(routes::system::routes())

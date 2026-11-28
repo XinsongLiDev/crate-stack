@@ -11,7 +11,7 @@ pub mod routes;
 pub mod state;
 
 pub use auth::{AdminAuthLayer, is_protected};
-pub use background::spawn_chunk_upload_cleanup;
+pub use background::{spawn_chunk_upload_cleanup, spawn_local_scan_scheduler};
 pub use cargo_auth::{CargoUser, cargo_auth};
 pub use error::{ApiError, render as render_error};
 pub use file_response::{ByteRange, FileResponse, build_file_response, parse_range};

@@ -34,6 +34,13 @@ data/
     imports/staging/                           # 快照导入暂存
   imports/{uuid}-{filename}                    # 通用导入暂存
   exports/{filename}                           # 导出产物
+  import-inbox/                                # 本地扫描收件箱（可由 local_scan.import_inbox_root 覆盖）
+    cargo-crates/                              # 待导入 .crate
+    cargo-bundles/                             # 待导入 Cargo v2 离线包
+    rustup-files/                              # 待导入 rustup 单文件（rustup 域迁移前跳过）
+    rustup-snapshots/                          # 待导入 rustup 离线包（rustup 域迁移前跳过）
+    processed/{yyyyMMdd}/                      # 导入成功归档
+    failed/{yyyyMMdd}/                         # 导入失败归档
   tmp/                                         # 临时文件
     chunk-upload/{uploadId}/manifest.json      # 分片上传会话清单
     chunk-upload/{uploadId}/chunks/{i}.part    # 分片文件
@@ -70,6 +77,7 @@ data/
 | `tmp/chunk-upload/` | 会话清单超过 `chunk_upload.session_ttl_ms`（默认 24 小时）未活动即整体删除 |
 | `exports/` | TTL 7 天，定时清理；受 `export-capacity` 容量保护 |
 | `imports/` 与 `*/imports/staging/` | TTL 24 小时 |
+| `import-inbox/processed/`、`import-inbox/failed/` | 不自动清理，按需人工归档 |
 | `cargo/*/uploads`、`rustup/uploads` | 分片会话过期后清理（默认 24 小时） |
 | `cargo/proxy-cache` | 按 TTL 与容量淘汰，见 [../protocols/config.md](../protocols/config.md) |
 | 制品本体 | 由元数据引用，删除时先删元数据再删文件，孤儿文件由存储对账任务回收 |

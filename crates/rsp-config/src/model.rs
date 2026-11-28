@@ -18,6 +18,7 @@ pub struct Config {
     pub admin: AdminConfig,
     pub cargo: CargoConfig,
     pub chunk_upload: ChunkUploadConfig,
+    pub local_scan: LocalScanConfig,
     pub proxy: ProxyConfig,
 }
 
@@ -403,6 +404,67 @@ impl Default for ChunkUploadConfig {
         Self {
             session_ttl_ms: 86_400_000,
             cleanup_delay_ms: 900_000,
+        }
+    }
+}
+
+/// 本地扫描配置。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct LocalScanConfig {
+    /// 是否启用定时导入目录扫描，默认 false。
+    pub enabled: bool,
+    /// 导入收件箱根目录，空表示使用 storage.root 下的 import-inbox。
+    pub import_inbox_root: String,
+    /// 定时扫描间隔，默认 3600000 ms（1 小时）。
+    pub fixed_delay_ms: u64,
+    /// 文件稳定静默期，默认 3000 ms。
+    pub stable_quiet_period_ms: u64,
+    /// 单次扫描最多处理的文件数，-1 表示不限，默认 -1。
+    pub max_files_per_run: i64,
+    /// 扫描租约有效期，默认 86400000 ms（24 小时）。
+    pub lease_ttl_ms: u64,
+    /// SHA-256 并行度，-1 表示自动，默认 -1。
+    pub sha256_parallelism: i64,
+    /// 是否启用 SHA-256 的 mtime 缓存，默认 true。
+    pub sha256_mtime_cache_enabled: bool,
+    /// 元数据重建的批处理大小，默认 500。
+    pub batch_update_size: u32,
+}
+
+impl Default for LocalScanConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            import_inbox_root: String::new(),
+            fixed_delay_ms: 3_600_000,
+            stable_quiet_period_ms: 3_000,
+            max_files_per_run: -1,
+            lease_ttl_ms: 86_400_000,
+            sha256_parallelism: -1,
+            sha256_mtime_cache_enabled: true,
+            batch_update_size: 500,
+        }
+    }
+}
+
+impl LocalScanConfig {
+    /// 生效的导入收件箱根目录：配置为空时使用 storage_root/import-inbox。
+    pub fn effective_import_inbox_root(&self, storage_root: &std::path::Path) -> PathBuf {
+        let configured = self.import_inbox_root.trim();
+        if configured.is_empty() {
+            storage_root.join("import-inbox")
+        } else {
+            PathBuf::from(configured)
+        }
+    }
+
+    /// 生效的批处理大小：0 回退 500。
+    pub fn effective_batch_update_size(&self) -> u64 {
+        if self.batch_update_size == 0 {
+            500
+        } else {
+            u64::from(self.batch_update_size)
         }
     }
 }

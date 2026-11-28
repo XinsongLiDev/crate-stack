@@ -192,6 +192,16 @@ fn validate(config: &Config) -> Result<(), ConfigError> {
             "chunk_upload.cleanup_delay_ms 必须大于 0".to_owned(),
         ));
     }
+    if config.local_scan.fixed_delay_ms == 0 {
+        return Err(ConfigError::Invalid(
+            "local_scan.fixed_delay_ms 必须大于 0".to_owned(),
+        ));
+    }
+    if config.local_scan.lease_ttl_ms == 0 {
+        return Err(ConfigError::Invalid(
+            "local_scan.lease_ttl_ms 必须大于 0".to_owned(),
+        ));
+    }
     if config.proxy.cache.swr_queue_capacity == 0 {
         return Err(ConfigError::Invalid(
             "proxy.cache.swr_queue_capacity 必须大于 0".to_owned(),
