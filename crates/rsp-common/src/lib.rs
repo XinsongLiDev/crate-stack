@@ -2,8 +2,12 @@
 
 pub mod api;
 pub mod error;
+pub mod page;
 pub mod request_id;
 
 pub use api::{ApiResult, CODE_OK, MESSAGE_OK, PageResult};
 pub use error::{AppError, ErrorCode};
+pub use page::{
+    CATALOG_MAX_SIZE, DEFAULT_MAX_SIZE, RUSTUP_DETAIL_MAX_SIZE, normalize_page, normalize_size,
+};
 pub use request_id::{REQUEST_ID_HEADER, RequestId};
