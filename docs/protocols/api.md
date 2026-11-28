@@ -450,3 +450,34 @@
 | `apply_snapshot` | 任意 | 覆盖状态、进度、结果与错误；只更新 `type` 与期望类型一致的行 |
 
 全部迁移都以条件更新（`WHERE status = ...`）实现，返回 `bool` 的方法表示本次调用是否真正改变了状态；重复回调与并发取消不会覆盖已进入终态的任务。`is_terminal(3|4|5)` 为 `true`，未知状态码返回 `false`。
+
+### Cargo registry 协议实现约定
+
+`/api/cargo/{registry}/...` 是 Cargo 客户端协议，**不使用统一响应包装**：
+
+| 场景 | 状态码 | 响应体 |
+| --- | --- | --- |
+| `config.json` 成功 | 200 | `{"dl":"...","api":"...","auth-required":false}` |
+| 索引成功 | 200 | 每行一个索引 JSON，`Content-Type: text/plain; charset=utf-8` |
+| 条件请求命中 | 304 | 空体，仍带 `ETag` 与 `Last-Modified` |
+| 任何失败 | 错误码对应状态码 | `{"errors":[{"detail":"<message>"}]}` |
+
+字段与规则：
+
+| 项 | 值 |
+| --- | --- |
+| `api` | `{baseUrl}/api/cargo/{registry}` |
+| `dl` | `{api}/api/v1/crates/{crate}/{version}/download` |
+| `auth-required` | 取 `cargo.auth.enabled`，字段名带连字符 |
+| `baseUrl` | `server.public_base_url` 优先；为空时由 `Host`（或 `x-forwarded-host`，`server.forward_headers` 为真时）推导 |
+| `registry` 缺省 | 空或空白回退 `hosted` |
+| `registry` 约束 | 小写后只允许 `[a-z0-9_-]`，最长 64，否则 `CARGO_REGISTRY_INVALID` |
+| 索引路径 | 必须与 crate 名称按 1/2/3/≥4 规则推出的路径一致，否则 `CARGO_INDEX_PATH_MISMATCH` |
+| 索引排序 | yanked 升序 → 版本降序（SemVer）→ 版本忽略大小写升序 |
+| 索引过滤 | 排除 `source = 4`（代理缓存）的版本记录 |
+| ETag | `"<正文 SHA-256 十六进制>"` |
+| 缓存 | 进程内 5 秒 TTL，最多 512 条、64 MiB |
+| 缺失 crate | `CRATE_INDEX_NOT_FOUND`（404） |
+
+上游代理索引通过 `ProxyIndexProvider` 注入，当前默认实现 `NoProxyIndex` 恒返回空，
+因此索引只包含本地版本；代理索引接入后同一入口自动合并，本地版本优先。

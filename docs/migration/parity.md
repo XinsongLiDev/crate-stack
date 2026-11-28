@@ -37,8 +37,8 @@ Java 版每项能力在 Rust 版的状态，作为迁移进度唯一事实来源
 
 | 能力 | 端点 | 状态 |
 | --- | --- | --- |
-| sparse index 读取 | `GET /api/cargo/{registry}/{*indexPath}` | 未开始 |
-| registry 配置 | `GET /api/cargo/{registry}/config.json` | 未开始 |
+| sparse index 读取 | `GET /api/cargo/{registry}/{*indexPath}` | 已实现（本地索引；上游代理索引待接入） |
+| registry 配置 | `GET /api/cargo/{registry}/config.json` | 已实现 |
 | crate 发布 | `PUT /api/cargo/{registry}/api/v1/crates/new` | 未开始 |
 | crate 下载 | `GET .../api/v1/crates/{name}/{version}/download` | 未开始 |
 | 版本列表 | `GET .../api/v1/crates` | 未开始 |

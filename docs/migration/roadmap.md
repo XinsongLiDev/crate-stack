@@ -94,9 +94,24 @@ Java → Rust 迁移的阶段划分、每阶段交付物与验收标准，以及
 
 剩余：仓库配置导入导出、任务队列执行器（JobRunr 等价实现）、`POST /api/jobs/rustup-sync`（依赖 rustup 域）。
 
-### 阶段 5：Cargo 域
+### 阶段 5：Cargo 域（进行中）
 
 交付：sparse index、发布、下载、yank/unyank、owner、代理索引与制品缓存、导入导出。
+
+已完成：
+
+1. `[cargo.auth]` / `[cargo.import]` / `[cargo.merge]` 三个配置段，代码见 `crates/rsp-config/src/model.rs`。
+2. Cargo 协议基础层：索引路径解析（`crates/rsp-cargo/src/index.rs`）、SemVer 校验与排序
+   （`crates/rsp-cargo/src/version.rs`）、索引行构造（`crates/rsp-cargo/src/line.rs`）、
+   registry 编码与对外地址解析（`crates/rsp-cargo/src/registry.rs`）、
+   条件请求与 ETag（`crates/rsp-cargo/src/http_cache.rs`）、
+   索引快照生成与 5 秒进程内缓存（`crates/rsp-cargo/src/service.rs`）。
+3. 两个 Cargo 原生协议端点：`GET /api/cargo/{registry}/config.json` 与
+   `GET /api/cargo/{registry}/{*indexPath}`，代码见 `crates/rsp-api/src/routes/cargo.rs`，
+   集成测试 `crates/rsp-api/tests/cargo.rs` 覆盖 7 条成功与错误路径。
+
+剩余：crate 发布、下载、版本列表、yank/unyank、owner、Cargo 用户管理、索引重建、
+代理索引与代理 crate 下载、仓库导入导出与导出任务。
 
 ### 阶段 6：rustup 域
 

@@ -58,6 +58,18 @@ rsp-server
 | `job` | 任务生命周期状态迁移（创建/运行/进度/成功/失败/取消/快照）与列表、详情查询 | 已实现生命周期服务与两个端点 |
 | `admin` | 管理端共享 token 认证与会话状态、登录、登出 | 已实现三个端点与认证中间件 |
 
+Cargo 域独立在 `rsp-cargo`，内部按职责分文件：
+
+| 文件 | 职责 |
+| --- | --- |
+| `crates/rsp-cargo/src/index.rs` | 索引路径与 crate 名称规整、`crateNameFromPath` 校验 |
+| `crates/rsp-cargo/src/version.rs` | SemVer 校验、唯一键、registry 输出排序 |
+| `crates/rsp-cargo/src/line.rs` | 实体到 `CargoIndexLine` 的构造与元数据 JSON 解析 |
+| `crates/rsp-cargo/src/registry.rs` | registry 编码规整与 `public_base_url` 解析 |
+| `crates/rsp-cargo/src/http_cache.rs` | 索引快照、ETag、`If-None-Match` / `If-Modified-Since` |
+| `crates/rsp-cargo/src/service.rs` | 索引生成、5 秒进程内缓存、上游索引注入点 |
+| `crates/rsp-cargo/src/model.rs` | Cargo 原生协议 DTO（`config.json`、错误体、索引行） |
+
 `rsp-api` 的 `routes/` 目录与 `rsp-platform` 子模块一一对应，路由只做参数提取与响应包装，
 业务规则一律留在平台域，禁止在 handler 中直接写 SQL 或事务。
 
