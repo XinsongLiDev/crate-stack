@@ -83,8 +83,8 @@ data/
 | `tmp/` | 保留 24 小时，定时清理 |
 | `tmp/chunk-upload/` | 会话清单超过 `chunk_upload.session_ttl_ms`（默认 24 小时）未活动即整体删除 |
 | `tmp/rustup-multivolume-upload/` | 同上，会话清单超过 `chunk_upload.session_ttl_ms` 未活动即整体删除；导入成功后立即删除 |
-| `exports/` | TTL 7 天，定时清理；受 `export-capacity` 容量保护 |
-| `imports/` 与 `*/imports/staging/` | TTL 24 小时 |
+| `exports/` | 按 `export_retention.ttl_ms`（默认 7 天）整组清理，多卷 tar 与其 `-manifest.json` 同删；`max_total_bytes > 0` 时再按组从旧到新删除直到不超限，`.` 开头的临时文件不参与容量清理；写入前受 `export_capacity` 容量保护 |
+| `imports/`、`rustup/imports/staging/`、`cargo/*/imports/staging/` | 按 `import_staging.ttl_ms`（默认 24 小时）清理超期普通文件 |
 | `import-inbox/processed/`、`import-inbox/failed/` | 不自动清理，按需人工归档 |
 | `cargo/*/uploads`、`rustup/uploads` | 分片会话过期后清理（默认 24 小时） |
 | `rustup/dist-cache`、`rustup/update-cache` | dist 不可变缓存长期保留；manifest 与 update 按 TTL 与 SWR 淘汰，见 [../protocols/config.md](../protocols/config.md) |
@@ -98,6 +98,7 @@ data/
 - 数据库只保存相对路径，禁止保存绝对路径。
 - 删除文件必须先确认没有其他元数据引用同一 `storage_path`。
 - 同一内容按 SHA-256 去重时，只允许在 `artifact` 表登记一次（唯一索引 `uk_artifact_kind_sha256`）。
+- 重型导出（Cargo 仓库包、rustup 单卷/多卷包）在写文件前必须取得 `ExportCapacityGuard` 租约：并发许可由 `export_capacity.max_concurrent_jobs` 限制，空间校验要求可用空间不小于 `预计字节数 × safety_factor + min_free_bytes + 已预留字节数`，不满足分别返回 `EXPORT_CAPACITY_BUSY` 与 `EXPORT_CAPACITY_INSUFFICIENT`。
 
 ## Rust 侧落地
 

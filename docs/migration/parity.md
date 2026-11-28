@@ -14,7 +14,7 @@ Java 版每项能力在 Rust 版的状态，作为迁移进度唯一事实来源
 | 分页 `PageResult` | `rp-common/.../common/api/PageResult.java` | `rsp-common` | 已对齐 |
 | 错误码 282 条 | `rp-common/.../exception/ErrorCode.java` | `rsp-common::error` | 已对齐 |
 | requestId 过滤 | `rp-common/.../common/web/RequestIdFilter.java` | `rsp-api` 中间件 | 已对齐 |
-| 存储抽象 | `rp-infrastructure/.../storage/` | `rsp-infra::storage` | 已实现（本地 NIO 实现与校验；容量保护、TTL 清理待迁移） |
+| 存储抽象 | `rp-infrastructure/.../storage/` | `rsp-infra::storage` | 已实现（本地 NIO 实现与校验、`ExportCapacityGuard` 容量保护、导出保留与导入 staging 定时清理） |
 | 数据库实体 | `rp-infrastructure/.../entity/` | `rsp-infra::entity` | 已对齐 |
 | 配置与 profile | `application*.yml` | `rsp-config` | 已对齐（proxy 段已落地，presets 外部文件待实现） |
 | 任务队列（JobRunr） | `rp-platform` | `rsp-platform::job` | 进行中（生命周期与查询已实现，调度执行器待迁移） |
