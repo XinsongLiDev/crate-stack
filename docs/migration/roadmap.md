@@ -113,8 +113,14 @@ Java → Rust 迁移的阶段划分、每阶段交付物与验收标准，以及
    `crates/rsp-api/src/file_response.rs` 提供 ETag/304/Range/416 通用文件响应，
    路由见 `crates/rsp-api/src/routes/cargo.rs`；`crates/rsp-api/tests/cargo.rs` 追加 7 条测试。
 
-剩余：crate 发布、版本列表、owner、Cargo 用户管理、索引重建、
-代理索引与代理 crate 下载、仓库导入导出与导出任务。
+5. crate 发布与 owner 管理：`crates/rsp-cargo/src/publish.rs`（二进制长度前缀解析、
+   `crates/rsp-cargo/src/manifest.rs` 读包内 Cargo.toml、发布告警、artifact 去重登记）、
+   `crates/rsp-cargo/src/owner.rs`，路由见 `crates/rsp-api/src/routes/cargo.rs`。
+6. Cargo 用户与 token 认证：`crates/rsp-cargo/src/user.rs` 提供八个管理端点，
+   `crates/rsp-api/src/cargo_auth.rs` 中间件校验 `Authorization` 并写 `WWW-Authenticate`，
+   `crates/rsp-api/tests/cargo_publish.rs` 覆盖 12 条成功与错误路径。
+
+剩余：版本列表、索引重建、代理索引与代理 crate 下载、仓库导入导出与导出任务。
 
 ### 阶段 6：rustup 域
 

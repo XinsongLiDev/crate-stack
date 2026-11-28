@@ -511,3 +511,60 @@ yank 与 unyank 为 `DELETE` / `PUT .../api/v1/crates/{name}/{version}/{yank|uny
 | 错误格式 | 与其余 Cargo 端点一致，`{"errors":[{"detail":"..."}]}` |
 
 代理缓存下载（`/proxy-api/...` 与缓存未命中时回源）尚未迁移，当前 hosted 下载只服务本地已发布文件。
+
+### Cargo 发布、owner 与用户实现约定
+
+`PUT /api/cargo/{registry}/api/v1/crates/new` 采用 Cargo 原生长度前缀协议：
+
+| 段 | 说明 |
+| --- | --- |
+| 元数据长度 | 小端 `u32`，上限 1 MiB，超限 `CRATE_METADATA_TOO_LARGE` |
+| 元数据 JSON | `CargoPublishMetadata`，缺少 `name`/`vers` 返回 `CRATE_METADATA_MISSING` |
+| crate 长度 | 小端 `u32`，上限 256 MiB，超限 `CRATE_FILE_TOO_LARGE` |
+| crate 字节 | gzip + tar，服务端落盘后读包内 `Cargo.toml` |
+| 长度不足 | `CRATE_PUBLISH_BODY_TRUNCATED`（「Cargo publish 请求体长度不完整」） |
+| 尾部多余字节 | `CRATE_PUBLISH_BODY_TRAILING` |
+
+发布流程与 Java 一致：校验元数据 → 读包内 `Cargo.toml` 并比对名称与版本（不一致 `CRATE_METADATA_MISMATCH`）→ owner 权限校验 → 按 `semver_key` 查重（存在 `CRATE_VERSION_EXISTS`）→ 落盘到 `cargo/hosted/{registry}/{crate}/{version}/{uuid}-{crate}-{version}.crate` → 单事务写入 `crate_version`、`cargo_crate_owner` 与 `artifact`（按 `(kind=1, sha256)` 去重，`source=5`）→ 失效该 registry 索引缓存。事务失败会删除已落盘文件。
+
+响应为 `{"warnings":{"invalid_categories":[],"invalid_badges":[],"other":[]}}`：分类不在内置 crates.io 分类表（59 个 slug）时原样回传；徽章地址只收集含 `://` 的字符串，非 `https://` 开头即告警。
+
+owner 端点：
+
+| 端点 | 行为 |
+| --- | --- |
+| `GET .../crates/{crate}/owners` | 按 `owner_login` 升序返回 `{"users":[{"id":1,"login":"alice"}]}`；crate 不存在 `CRATE_INDEX_NOT_FOUND` |
+| `PUT .../owners` | 请求体 `{"users":["login"]}`；空列表 `CARGO_OWNER_USERS_REQUIRED`；无权限 `CARGO_OWNER_FORBIDDEN`；用户不存在或禁用 `CARGO_USER_NOT_FOUND`；成功返回 `{"ok":true,"msg":"..."}` |
+| `DELETE .../owners` | 删除后至少保留一个 owner，否则 `CARGO_OWNER_LAST` |
+
+`GET .../api/v1/me` 返回当前 token 对应用户，不含 `token` 字段；未认证返回 `CARGO_AUTH_REQUIRED`。
+
+Cargo 用户管理端点（管理端统一响应包装）：
+
+| 端点 | 行为 |
+| --- | --- |
+| `POST /api/admin/cargo-users` | 创建用户并返回一次性明文 token（UUID v4），库内只存 SHA-256 |
+| `GET /api/admin/cargo-users?page&size` | 按 `created_at DESC, id DESC` 分页，全部省略 token |
+| `GET /api/admin/cargo-users/{username}` | 详情，省略 token |
+| `POST /api/admin/cargo-users/{username}/regenerate-token` | 重置 token 并返回新明文 |
+| `PUT /api/admin/cargo-users/{username}/enable` 与 `disable` | 返回「用户已启用」/「用户已禁用」 |
+| `PATCH /api/admin/cargo-users/{username}` | 更新描述，返回「用户信息已更新」 |
+| `DELETE /api/admin/cargo-users/{username}` | 先清理 `cargo_crate_owner` 再删用户，返回「用户已删除」 |
+
+用户名校验：3–128 字符且只允许 `[A-Za-z0-9_-]`；描述最多 512 字符。
+
+Cargo token 认证中间件（`crates/rsp-api/src/cargo_auth.rs`）只作用于 `/api/cargo/{registry}/...`：
+
+| 项 | 值 |
+| --- | --- |
+| 免认证路径 | `config.json`、`proxy/config.json`、`login`、`versions`、`indexes/rebuild` |
+| 开关 | `cargo.auth.enabled`，关闭时全部放行 |
+| 缺少凭据 | 403 `CARGO_AUTH_REQUIRED`，detail 为 `Missing Authorization header` |
+| 凭据无效 | 403 `CARGO_AUTH_INVALID`，detail 为 `Invalid or disabled token` |
+| 响应体 | 与其余 Cargo 端点一致，`errors[0].detail` 为错误码；`verbose_error` 为真时追加 `: <detail>` |
+| 响应头 | `WWW-Authenticate: Cargo login_url="<url>"`，URL 中引号替换为 `%22` |
+| login_url | 配置非空则替换 `{registryCode}` 占位符，否则 `{baseUrl}/api/cargo/{registry}/login` |
+| last_used_at | `cargo.auth.update_last_used_time` 为真且距上次更新超过 10 分钟时刷新，失败仅告警 |
+| 明文兼容 | 先按 SHA-256 摘要查，未命中再按明文查并自动升级为摘要 |
+
+`GET /api/cargo/{registry}/login` 返回纯文本说明，指引管理员在管理端生成 token 后执行 `cargo login`。
