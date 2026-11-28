@@ -72,9 +72,17 @@ Java → Rust 迁移的阶段划分、每阶段交付物与验收标准，以及
 
 交付：仓库 CRUD、代理仓库与绑定、代理预设、网络探测、任务队列。
 
-已完成：仓库 CRUD 七个端点（列表、配置列表、配置详情、创建、创建配置、更新配置、删除配置），
-代码见 `crates/rsp-platform/src/repository/` 与 `crates/rsp-api/src/routes/repository.rs`，
-集成测试 `crates/rsp-api/tests/repository.rs` 覆盖 10 条成功与错误路径。
+已完成：
+
+1. 仓库 CRUD 七个端点（列表、配置列表、配置详情、创建、创建配置、更新配置、删除配置），
+   代码见 `crates/rsp-platform/src/repository/` 与 `crates/rsp-api/src/routes/repository.rs`，
+   集成测试 `crates/rsp-api/tests/repository.rs` 覆盖 10 条成功与错误路径。
+2. 代理仓库域十三项能力（列表、创建、更新、删除、上游发现、预设、全量连通性测试、单仓库连通性测试、
+   绑定列表/分页列表、创建绑定、更新绑定、删除绑定），
+   代码见 `crates/rsp-platform/src/proxy/` 与 `crates/rsp-api/src/routes/proxy.rs`，
+   集成测试 `crates/rsp-api/tests/proxy.rs` 覆盖 11 条成功与错误路径。
+
+剩余：仓库配置导入导出、任务队列、仪表盘、网络环境探测、管理端会话。
 
 ### 阶段 5：Cargo 域
 

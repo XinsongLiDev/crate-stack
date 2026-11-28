@@ -25,9 +25,9 @@ Java 版每项能力在 Rust 版的状态，作为迁移进度唯一事实来源
 | --- | --- | --- |
 | 仓库 CRUD | `/api/repositories` | 进行中 |
 | 仓库配置导入导出 | `/api/repositories/{kind}/export\|import` | 未开始 |
-| 代理仓库管理 | `/api/proxy-repositories` | 未开始 |
-| 代理预设与发现 | `/api/proxy-repositories/presets\|discover` | 未开始 |
-| 代理连通性测试 | `/api/proxy-repositories/{id}/test` | 未开始 |
+| 代理仓库管理 | `/api/proxy-repositories` | 已实现 |
+| 代理预设与发现 | `/api/proxy-repositories/presets\|discover` | 已实现 |
+| 代理连通性测试 | `/api/proxy-repositories/{id}/test` | 已实现 |
 | 任务查询 | `/api/jobs` | 未开始 |
 | 仪表盘 | `/api/dashboard` | 未开始 |
 | 网络环境探测 | `/api/system/network-environment` | 未开始 |

@@ -141,7 +141,7 @@
 
 | 方法 | 路径 | 处理器 |
 | --- | --- | --- |
-| GET | `/api/proxy-repositories/page` | `listProxyRepositories` |
+| GET | `/api/proxy-repositories` | `listProxyRepositories` |
 | GET | `/api/proxy-repositories/test` | `testEffectiveEndpoints` |
 | GET | `/api/proxy-repositories/presets` | `listProxyUpstreamPresets` |
 | GET | `/api/proxy-repositories/{proxyRepositoryId}/test` | `testProxyRepository` |
@@ -149,11 +149,20 @@
 | POST | `/api/proxy-repositories` | `createProxyRepository` |
 | PUT | `/api/proxy-repositories/{proxyRepositoryId}` | `updateProxyRepository` |
 | DELETE | `/api/proxy-repositories/{proxyRepositoryId}` | `deleteProxyRepository` |
-| GET | `/api/proxy-repositories/bindings` | `listBindings` |
-| GET | `/api/proxy-repositories/bindings` | `listBindings` |
+| GET | `/api/proxy-repositories/bindings` | `listBindings`（不带 page/size 返回数组，带齐返回分页对象） |
 | POST | `/api/proxy-repositories/bindings` | `createBinding` |
 | PUT | `/api/proxy-repositories/bindings/{bindingId}` | `updateBinding` |
 | DELETE | `/api/proxy-repositories/bindings/{bindingId}` | `deleteBinding` |
+
+### 代理仓库域实现约定
+
+- 列表端点统一为 `GET /api/proxy-repositories`，分页参数 `page`（默认 1）、`size`（默认 20，上限 100）。
+- 排序：代理仓库按 `protocol_type ASC, id ASC`；绑定按 `priority ASC, id ASC`。
+- 预设内置于 `crates/rsp-platform/src/proxy/preset.rs`，共 11 条（`rsproxy`、`crates-io`、`rustup-official`、`tuna`、`ustc`、`sjtu`、`aliyun`、`huawei`、`nju`、`bfsu`、`tencent`），不再读取外部 YAML。
+- 上游发现：`POST /api/proxy-repositories/discover` 命中预设时返回 `source = 1`（PRESET）、`confidence = 1`（HIGH）；否则读取上游 `config.json`，成功返回 `source = 2`（CARGO_CONFIG）/`confidence = 2`（MEDIUM），失败回退通用路径返回 `source = 3`（CONVENTION）/`confidence = 3`（LOW）。
+- 网络默认值：`connectTimeoutMs = 10000`、`readTimeoutMs = 30000`、`responseTimeoutMs = 30000`、`downloadIdleTimeoutMs = 60000`、`downloadTotalTimeoutMs = 300000`、`retryCount = 0`、`retryBackoffMs = 500`、`maxRedirects = 10`、`maxConcurrentDownloads = 64`、`tlsVerify = true`。
+- 探测路径：Cargo sparse index 用 `config.json`，Cargo crates 用 `cfg-if/cfg-if-1.0.0.crate`（或 `{crate}/{version}/download` 形式），rustup dist 用 `dist/channel-rust-stable.toml`，rustup update 用 `release-stable.toml`。
+- 默认代理仓库编码 `crates-io`、`rust-lang-static` 与默认绑定（`hosted` + `crates-io`、`rustup` + `rust-lang-static`）禁止删除，需改为禁用。
 
 ## RepositoryController
 
