@@ -1,0 +1,525 @@
+//! rustup 仓库级离线包路由：导出、导入、多卷导出与多卷上传会话。
+//!
+//! 对齐 Java 版 `RustupRepositoryBundleController` 的 11 个端点。导出与下载直接返回
+//! 二进制流；导入与多卷导出返回统一响应包装。
+
+use std::path::{Path as FsPath, PathBuf};
+use std::sync::Arc;
+
+use axum::body::Bytes;
+use axum::extract::{DefaultBodyLimit, Multipart, Path, Query, State};
+use axum::http::HeaderMap;
+use axum::response::Response;
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use rsp_common::{ApiResult, ErrorCode};
+use rsp_rustup::bundle::{
+    DEFAULT_RUSTUP_REPOSITORY_CODE, RustupMultiVolumeUploadService,
+    RustupMultiVolumeUploadSessionRequest, RustupMultiVolumeUploadSessionResponse,
+    RustupRepositoryExportPlanner, RustupRepositoryExportSelection, RustupRepositoryExportService,
+    RustupRepositoryImportSelection, RustupRepositoryMultiVolumeExportResponse,
+    RustupRepositoryV2Importer, RustupSnapshotImportResponse,
+};
+use serde::Deserialize;
+
+use crate::error::ApiError;
+use crate::middleware::current_request_id;
+use crate::routes::cargo_repository::{
+    body_limit_layer, bundle_response, multipart_error, read_single_field,
+};
+use crate::state::AppState;
+
+/// 多卷导出单卷字节数默认值（4 GiB）。
+const DEFAULT_MAX_VOLUME_SIZE_BYTES: i64 = 4_294_967_296;
+/// 单卷字节数下限，与导出服务保持一致。
+const MIN_VOLUME_SIZE_BYTES: i64 = 64 * 1024 * 1024;
+/// 一次性导入临时目录。
+const IMPORT_TEMP_DIRECTORY: &str = "tmp/rustup-import";
+
+/// 导出查询参数。
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportQuery {
+    /// 是否仅导出已下载文件，缺省为 true。
+    pub downloaded_only: Option<bool>,
+}
+
+/// 多卷导出查询参数。
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MultiVolumeExportQuery {
+    /// 是否仅导出已下载文件，缺省为 true。
+    pub downloaded_only: Option<bool>,
+    /// 单卷字节上限，缺省 4 GiB。
+    pub max_volume_size_bytes: Option<i64>,
+}
+
+/// 组装 rustup 仓库离线包路由。
+pub fn routes() -> Router<Arc<AppState>> {
+    Router::new()
+        .route(
+            "/api/rustup-repositories/{repository_code}/import-multivolume-sessions",
+            post(create_upload_session),
+        )
+        .route(
+            "/api/rustup-repositories/{repository_code}/import-multivolume-sessions/{upload_id}",
+            get(get_upload_session),
+        )
+        .route(
+            "/api/rustup-repositories/{repository_code}/import-multivolume-sessions/{upload_id}/volumes/{volume_index}",
+            post(upload_volume),
+        )
+        .route(
+            "/api/rustup-repositories/{repository_code}/import-multivolume-sessions/{upload_id}/complete",
+            post(complete_upload_session),
+        )
+        .route(
+            "/api/rustup-repositories/{repository_code}/export",
+            get(export_bundle).post(export_bundle_with_selection),
+        )
+        .route(
+            "/api/rustup-repositories/{repository_code}/export-multivolume",
+            get(export_multi_volume).post(export_multi_volume_with_selection),
+        )
+        .route(
+            "/api/rustup-repositories/{repository_code}/exports/{file_name}",
+            get(download_export_file),
+        )
+        .route(
+            "/api/rustup-repositories/{repository_code}/import",
+            post(import_bundle),
+        )
+        .route(
+            "/api/rustup-repositories/{repository_code}/import-multivolume",
+            post(import_multi_volume),
+        )
+}
+
+/// 请求体上限层，覆盖 axum 默认的 2 MiB 限制。
+pub fn rustup_bundle_body_limit_layer(limit_bytes: u64) -> DefaultBodyLimit {
+    body_limit_layer(limit_bytes)
+}
+
+/// 校验 rustup 仓库编码，当前只支持 `rustup`。
+fn normalize_repository_code(value: &str) -> Result<String, ApiError> {
+    let normalized = value.trim().to_ascii_lowercase();
+    if normalized != DEFAULT_RUSTUP_REPOSITORY_CODE {
+        return Err(ApiError::with_message(
+            ErrorCode::RustupRepositoryCodeInvalid,
+            "rustup 仓库当前只支持 rustup",
+        ));
+    }
+    Ok(normalized)
+}
+
+/// 创建多卷上传会话。
+async fn create_upload_session(
+    State(state): State<Arc<AppState>>,
+    Path(repository_code): Path<String>,
+    request: Option<Json<RustupMultiVolumeUploadSessionRequest>>,
+) -> Result<Json<ApiResult<RustupMultiVolumeUploadSessionResponse>>, ApiError> {
+    normalize_repository_code(&repository_code)?;
+    let response = upload_service(&state)?
+        .create_session(request.map(|Json(value)| value))
+        .await
+        .map_err(ApiError::from)?;
+    Ok(Json(ApiResult::ok(
+        response,
+        current_request_id().into_string(),
+    )))
+}
+
+/// 查询多卷上传会话。
+async fn get_upload_session(
+    State(state): State<Arc<AppState>>,
+    Path((repository_code, upload_id)): Path<(String, String)>,
+) -> Result<Json<ApiResult<RustupMultiVolumeUploadSessionResponse>>, ApiError> {
+    normalize_repository_code(&repository_code)?;
+    let response = upload_service(&state)?
+        .get_session(&upload_id)
+        .await
+        .map_err(ApiError::from)?;
+    Ok(Json(ApiResult::ok(
+        response,
+        current_request_id().into_string(),
+    )))
+}
+
+/// 上传单个分卷，multipart 字段名固定为 `file`。
+async fn upload_volume(
+    State(state): State<Arc<AppState>>,
+    Path((repository_code, upload_id, volume_index)): Path<(String, String, i32)>,
+    mut multipart: Multipart,
+) -> Result<Json<ApiResult<RustupMultiVolumeUploadSessionResponse>>, ApiError> {
+    normalize_repository_code(&repository_code)?;
+    let (file_name, bytes) = read_named_file(&mut multipart, "file").await?;
+    if bytes.is_empty() {
+        return Err(ApiError::with_message(
+            ErrorCode::RustupUploadVolumeInvalid,
+            "卷文件名或内容不合法",
+        ));
+    }
+    let response = upload_service(&state)?
+        .upload_volume(&upload_id, volume_index, &file_name, bytes.to_vec())
+        .await
+        .map_err(ApiError::from)?;
+    Ok(Json(ApiResult::ok(
+        response,
+        current_request_id().into_string(),
+    )))
+}
+
+/// 提交多卷上传会话，执行导入。
+async fn complete_upload_session(
+    State(state): State<Arc<AppState>>,
+    Path((repository_code, upload_id)): Path<(String, String)>,
+) -> Result<Json<ApiResult<Vec<RustupSnapshotImportResponse>>>, ApiError> {
+    normalize_repository_code(&repository_code)?;
+    let response = upload_service(&state)?
+        .complete(&upload_id)
+        .await
+        .map_err(ApiError::from)?;
+    Ok(Json(ApiResult::ok(
+        response,
+        current_request_id().into_string(),
+    )))
+}
+
+/// 导出单卷包：`GET /api/rustup-repositories/{repositoryCode}/export`。
+async fn export_bundle(
+    State(state): State<Arc<AppState>>,
+    Path(repository_code): Path<String>,
+    Query(query): Query<ExportQuery>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    normalize_repository_code(&repository_code)?;
+    let selection = RustupRepositoryExportSelection {
+        downloaded_only: Some(query.downloaded_only.unwrap_or(true)),
+        ..Default::default()
+    };
+    export_single_response(&state, &selection, &headers).await
+}
+
+/// 按请求体导出单卷包：`POST /api/rustup-repositories/{repositoryCode}/export`。
+async fn export_bundle_with_selection(
+    State(state): State<Arc<AppState>>,
+    Path(repository_code): Path<String>,
+    headers: HeaderMap,
+    request: Option<Json<RustupRepositoryExportSelection>>,
+) -> Result<Response, ApiError> {
+    normalize_repository_code(&repository_code)?;
+    let selection = request.map(|Json(value)| value).unwrap_or_default();
+    export_single_response(&state, &selection, &headers).await
+}
+
+/// 多卷导出：`GET /api/rustup-repositories/{repositoryCode}/export-multivolume`。
+async fn export_multi_volume(
+    State(state): State<Arc<AppState>>,
+    Path(repository_code): Path<String>,
+    Query(query): Query<MultiVolumeExportQuery>,
+) -> Result<Json<ApiResult<RustupRepositoryMultiVolumeExportResponse>>, ApiError> {
+    normalize_repository_code(&repository_code)?;
+    let selection = RustupRepositoryExportSelection {
+        downloaded_only: Some(query.downloaded_only.unwrap_or(true)),
+        ..Default::default()
+    };
+    let max_volume_size_bytes = resolve_max_volume_size(query.max_volume_size_bytes)?;
+    let response = export_service(&state)?
+        .export_multi_volume(Some(&selection), max_volume_size_bytes)
+        .await
+        .map_err(ApiError::from)?;
+    Ok(Json(ApiResult::ok(
+        response,
+        current_request_id().into_string(),
+    )))
+}
+
+/// 按请求体多卷导出：`POST /api/rustup-repositories/{repositoryCode}/export-multivolume`。
+async fn export_multi_volume_with_selection(
+    State(state): State<Arc<AppState>>,
+    Path(repository_code): Path<String>,
+    Query(query): Query<MultiVolumeExportQuery>,
+    request: Option<Json<RustupRepositoryExportSelection>>,
+) -> Result<Json<ApiResult<RustupRepositoryMultiVolumeExportResponse>>, ApiError> {
+    normalize_repository_code(&repository_code)?;
+    let selection = request.map(|Json(value)| value).unwrap_or_default();
+    let max_volume_size_bytes = resolve_max_volume_size(query.max_volume_size_bytes)?;
+    let response = export_service(&state)?
+        .export_multi_volume(Some(&selection), max_volume_size_bytes)
+        .await
+        .map_err(ApiError::from)?;
+    Ok(Json(ApiResult::ok(
+        response,
+        current_request_id().into_string(),
+    )))
+}
+
+/// 下载已导出的包文件：`GET /api/rustup-repositories/{repositoryCode}/exports/{fileName}`。
+async fn download_export_file(
+    State(state): State<Arc<AppState>>,
+    Path((repository_code, file_name)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    normalize_repository_code(&repository_code)?;
+    let name = file_name.trim();
+    if name.is_empty() || name.contains('/') || name.contains('\\') || name.contains("..") {
+        return Err(ApiError::new(ErrorCode::RustupExportFileNameInvalid));
+    }
+    let relative = format!("exports/{name}");
+    let path = state
+        .storage()
+        .resolve(FsPath::new(&relative))
+        .map_err(|_| ApiError::new(ErrorCode::RustupExportFileNotFound))?;
+    if !path.is_file() {
+        return Err(ApiError::new(ErrorCode::RustupExportFileNotFound));
+    }
+    bundle_response(path, name.to_owned(), None, &headers).await
+}
+
+/// 导入单卷包，multipart 字段为 `file` 与可选 `selection`。
+async fn import_bundle(
+    State(state): State<Arc<AppState>>,
+    Path(repository_code): Path<String>,
+    mut multipart: Multipart,
+) -> Result<Json<ApiResult<Vec<RustupSnapshotImportResponse>>>, ApiError> {
+    normalize_repository_code(&repository_code)?;
+    let payload = read_single_field(&mut multipart, "file").await?;
+    if payload.is_empty() {
+        return Err(ApiError::new(ErrorCode::UploadFileEmpty));
+    }
+    let selection = read_selection_part(&mut multipart).await?;
+    let directory = prepare_temp_directory(&state).await?;
+    let path = directory.join("bundle.tar");
+    tokio::fs::write(&path, &payload)
+        .await
+        .map_err(|error| io_error(&error))?;
+    let result = importer(&state)?.import_bundle(path, selection).await;
+    cleanup_temp_directory(&directory).await;
+    let response = result.map_err(ApiError::from)?;
+    Ok(Json(ApiResult::ok(
+        response,
+        current_request_id().into_string(),
+    )))
+}
+
+/// 导入多卷包，multipart 字段为 `manifest`、多个 `volumes` 与可选 `selection`。
+async fn import_multi_volume(
+    State(state): State<Arc<AppState>>,
+    Path(repository_code): Path<String>,
+    mut multipart: Multipart,
+) -> Result<Json<ApiResult<Vec<RustupSnapshotImportResponse>>>, ApiError> {
+    normalize_repository_code(&repository_code)?;
+    let mut manifest: Option<Bytes> = None;
+    let mut volumes: Vec<(String, Bytes)> = Vec::new();
+    let mut selection_json: Option<Bytes> = None;
+    while let Some(field) = multipart.next_field().await.map_err(multipart_error)? {
+        match field.name() {
+            Some("manifest") => {
+                manifest = Some(field.bytes().await.map_err(multipart_error)?);
+            }
+            Some("volumes") => {
+                let file_name = field.file_name().unwrap_or_default().to_owned();
+                let bytes = field.bytes().await.map_err(multipart_error)?;
+                volumes.push((file_name, bytes));
+            }
+            Some("selection") => {
+                selection_json = Some(field.bytes().await.map_err(multipart_error)?);
+            }
+            _ => {}
+        }
+    }
+    let manifest = manifest.ok_or_else(|| ApiError::new(ErrorCode::RustupUploadManifestInvalid))?;
+    if manifest.is_empty() {
+        return Err(ApiError::new(ErrorCode::RustupUploadManifestInvalid));
+    }
+    if volumes.is_empty() {
+        return Err(ApiError::with_message(
+            ErrorCode::RustupRepositoryV2VolumesEmpty,
+            "rustup 仓库多卷导入缺少卷文件",
+        ));
+    }
+    let selection = parse_selection(selection_json.as_deref())?;
+    let directory = prepare_temp_directory(&state).await?;
+    let manifest_path = directory.join("manifest.json");
+    tokio::fs::write(&manifest_path, &manifest)
+        .await
+        .map_err(|error| io_error(&error))?;
+    let mut volume_paths: Vec<PathBuf> = Vec::new();
+    for (index, (file_name, bytes)) in volumes.iter().enumerate() {
+        let name = safe_volume_file_name(file_name, index);
+        let path = directory.join(&name);
+        tokio::fs::write(&path, bytes)
+            .await
+            .map_err(|error| io_error(&error))?;
+        volume_paths.push(path);
+    }
+    let result = importer(&state)?
+        .import_multi_volume(manifest_path, volume_paths, selection)
+        .await;
+    cleanup_temp_directory(&directory).await;
+    let response = result.map_err(ApiError::from)?;
+    Ok(Json(ApiResult::ok(
+        response,
+        current_request_id().into_string(),
+    )))
+}
+
+async fn export_single_response(
+    state: &AppState,
+    selection: &RustupRepositoryExportSelection,
+    headers: &HeaderMap,
+) -> Result<Response, ApiError> {
+    let result = export_service(state)?
+        .export_single(Some(selection))
+        .await
+        .map_err(ApiError::from)?;
+    let archive_path = result
+        .archive_path
+        .as_deref()
+        .ok_or_else(|| ApiError::new(ErrorCode::RustupExportResultInvalid))?;
+    let path = state
+        .storage()
+        .resolve(FsPath::new(archive_path))
+        .map_err(ApiError::from)?;
+    let file_name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    bundle_response(path, file_name, None, headers).await
+}
+
+fn resolve_max_volume_size(value: Option<i64>) -> Result<i64, ApiError> {
+    let value = value.unwrap_or(DEFAULT_MAX_VOLUME_SIZE_BYTES);
+    if value <= 0 {
+        return Err(ApiError::with_message(
+            ErrorCode::RustupExportVolumeSizeInvalid,
+            "单卷大小必须大于 0",
+        ));
+    }
+    if value < MIN_VOLUME_SIZE_BYTES {
+        return Err(ApiError::new(ErrorCode::RustupExportVolumeSizeTooSmall));
+    }
+    Ok(value)
+}
+
+fn export_service(state: &AppState) -> Result<RustupRepositoryExportService, ApiError> {
+    Ok(RustupRepositoryExportService::new(
+        RustupRepositoryExportPlanner::new(
+            state.require_database()?.clone(),
+            state.storage().clone(),
+        ),
+        state.storage().clone(),
+    ))
+}
+
+fn importer(state: &AppState) -> Result<RustupRepositoryV2Importer, ApiError> {
+    Ok(RustupRepositoryV2Importer::new(
+        state.require_database()?.clone(),
+        state.storage().clone(),
+    ))
+}
+
+fn upload_service(state: &AppState) -> Result<RustupMultiVolumeUploadService, ApiError> {
+    Ok(RustupMultiVolumeUploadService::new(
+        state.require_database()?.clone(),
+        state.storage().clone(),
+        state.config().chunk_upload.clone(),
+    ))
+}
+
+async fn read_named_file(
+    multipart: &mut Multipart,
+    name: &str,
+) -> Result<(String, Bytes), ApiError> {
+    while let Some(field) = multipart.next_field().await.map_err(multipart_error)? {
+        if field.name() != Some(name) {
+            continue;
+        }
+        let file_name = field.file_name().unwrap_or_default().to_owned();
+        let bytes = field.bytes().await.map_err(multipart_error)?;
+        return Ok((file_name, bytes));
+    }
+    Err(ApiError::new(ErrorCode::UploadFileEmpty))
+}
+
+async fn read_selection_part(
+    multipart: &mut Multipart,
+) -> Result<Option<RustupRepositoryImportSelection>, ApiError> {
+    while let Some(field) = multipart.next_field().await.map_err(multipart_error)? {
+        if field.name() != Some("selection") {
+            continue;
+        }
+        let bytes = field.bytes().await.map_err(multipart_error)?;
+        return parse_selection(Some(&bytes));
+    }
+    Ok(None)
+}
+
+fn parse_selection(
+    bytes: Option<&[u8]>,
+) -> Result<Option<RustupRepositoryImportSelection>, ApiError> {
+    let Some(bytes) = bytes else {
+        return Ok(None);
+    };
+    if bytes.iter().all(u8::is_ascii_whitespace) {
+        return Ok(None);
+    }
+    let selection =
+        serde_json::from_slice::<RustupRepositoryImportSelection>(bytes).map_err(|error| {
+            tracing::warn!(%error, "解析 rustup 导入筛选条件失败");
+            ApiError::with_message(ErrorCode::ValidationFailed, "导入筛选条件不合法")
+        })?;
+    Ok(Some(selection))
+}
+
+fn safe_volume_file_name(file_name: &str, index: usize) -> String {
+    let trimmed = file_name.trim();
+    let candidate = FsPath::new(trimmed)
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    if candidate.is_empty()
+        || candidate.contains("..")
+        || candidate.contains('/')
+        || candidate.contains('\\')
+    {
+        format!("volume-{index}.tar")
+    } else {
+        candidate
+    }
+}
+
+async fn prepare_temp_directory(state: &AppState) -> Result<PathBuf, ApiError> {
+    let root = state
+        .storage()
+        .resolve(FsPath::new(IMPORT_TEMP_DIRECTORY))
+        .map_err(ApiError::from)?;
+    let directory = root.join(temp_directory_name());
+    tokio::fs::create_dir_all(&directory)
+        .await
+        .map_err(|error| io_error(&error))?;
+    Ok(directory)
+}
+
+/// 生成唯一的临时目录名：毫秒时间戳 + 进程内自增序号。
+fn temp_directory_name() -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+    let millis = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|value| value.as_millis())
+        .unwrap_or_default();
+    let sequence = SEQUENCE.fetch_add(1, Ordering::Relaxed);
+    format!("{millis}-{sequence}")
+}
+
+async fn cleanup_temp_directory(directory: &FsPath) {
+    if let Err(error) = tokio::fs::remove_dir_all(directory).await {
+        tracing::warn!(path = %directory.display(), %error, "清理 rustup 导入临时目录失败");
+    }
+}
+
+fn io_error(error: &std::io::Error) -> ApiError {
+    tracing::error!(%error, "rustup 仓库包临时文件操作失败");
+    ApiError::new(ErrorCode::InternalError)
+}

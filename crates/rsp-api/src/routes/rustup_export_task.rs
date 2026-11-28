@@ -1,0 +1,99 @@
+//! rustup 仓库异步导出任务路由。
+//!
+//! 对齐 Java 版 `RustupExportTaskController` 的 4 个端点：创建任务、查询任务、
+//! 下载主产物与下载单个产物。
+
+use std::sync::Arc;
+
+use axum::extract::{Path, State};
+use axum::http::HeaderMap;
+use axum::response::Response;
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use rsp_common::ApiResult;
+use rsp_platform::job::JobView;
+use rsp_rustup::export_task::{CreateRustupExportTaskRequest, RustupExportTaskService};
+
+use crate::error::ApiError;
+use crate::middleware::current_request_id;
+use crate::routes::cargo_repository::bundle_response;
+use crate::state::AppState;
+
+/// 组装 rustup 导出任务路由。
+pub fn routes() -> Router<Arc<AppState>> {
+    Router::new()
+        .route("/api/rustup/export-tasks", post(create_task))
+        .route("/api/rustup/export-tasks/{job_id}", get(get_task))
+        .route(
+            "/api/rustup/export-tasks/{job_id}/download",
+            get(download_task),
+        )
+        .route(
+            "/api/rustup/export-tasks/{job_id}/artifacts/{file_name}/download",
+            get(download_artifact),
+        )
+}
+
+/// 创建导出任务：`POST /api/rustup/export-tasks`。
+async fn create_task(
+    State(state): State<Arc<AppState>>,
+    request: Option<Json<CreateRustupExportTaskRequest>>,
+) -> Result<Json<ApiResult<JobView>>, ApiError> {
+    let view = service(&state)?
+        .create_task(request.map(|Json(value)| value))
+        .await
+        .map_err(ApiError::from)?;
+    Ok(Json(ApiResult::ok(
+        view,
+        current_request_id().into_string(),
+    )))
+}
+
+/// 查询导出任务：`GET /api/rustup/export-tasks/{jobId}`。
+async fn get_task(
+    State(state): State<Arc<AppState>>,
+    Path(job_id): Path<i64>,
+) -> Result<Json<ApiResult<JobView>>, ApiError> {
+    let view = service(&state)?
+        .get_task(job_id)
+        .await
+        .map_err(ApiError::from)?;
+    Ok(Json(ApiResult::ok(
+        view,
+        current_request_id().into_string(),
+    )))
+}
+
+/// 下载任务主产物：`GET /api/rustup/export-tasks/{jobId}/download`。
+async fn download_task(
+    State(state): State<Arc<AppState>>,
+    Path(job_id): Path<i64>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    let file = service(&state)?
+        .download_task(job_id)
+        .await
+        .map_err(ApiError::from)?;
+    bundle_response(file.path, file.file_name, file.etag, &headers).await
+}
+
+/// 下载任务单个产物。
+async fn download_artifact(
+    State(state): State<Arc<AppState>>,
+    Path((job_id, file_name)): Path<(i64, String)>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    let file = service(&state)?
+        .download_artifact(job_id, &file_name)
+        .await
+        .map_err(ApiError::from)?;
+    bundle_response(file.path, file.file_name, file.etag, &headers).await
+}
+
+/// 取导出任务服务。
+fn service(state: &AppState) -> Result<RustupExportTaskService, ApiError> {
+    Ok(RustupExportTaskService::new(
+        state.require_database()?.clone(),
+        state.storage().clone(),
+    ))
+}

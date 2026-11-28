@@ -40,6 +40,37 @@ pub fn spawn_chunk_upload_cleanup(state: Arc<AppState>) {
     });
 }
 
+/// 启动 rustup 多卷上传过期会话清理循环。
+///
+/// 复用 `chunk_upload.cleanup_delay_ms` 周期与 `chunk_upload.session_ttl_ms` 过期时间，
+/// 扫描 `tmp/rustup-multivolume-upload` 下长时间未活动的会话目录。
+pub fn spawn_rustup_multivolume_cleanup(state: Arc<AppState>) {
+    let Some(database) = state.database().cloned() else {
+        tracing::warn!("数据库不可用，跳过启动 rustup 多卷上传清理任务");
+        return;
+    };
+    let delay = std::time::Duration::from_millis(state.config().chunk_upload.cleanup_delay_ms);
+    let service = rsp_rustup::bundle::RustupMultiVolumeUploadService::new(
+        database,
+        state.storage().clone(),
+        state.config().chunk_upload.clone(),
+    );
+    tokio::spawn(async move {
+        let mut ticker = tokio::time::interval(delay);
+        ticker.tick().await;
+        loop {
+            ticker.tick().await;
+            match service.cleanup_expired_sessions().await {
+                Ok(removed) if removed > 0 => {
+                    tracing::info!(removed, "已清理过期的 rustup 多卷上传会话");
+                }
+                Ok(_) => {}
+                Err(error) => tracing::warn!(%error, "清理 rustup 多卷上传会话失败"),
+            }
+        }
+    });
+}
+
 /// 启动本地扫描定时循环。
 ///
 /// 按 `local_scan.fixed_delay_ms` 周期执行导入收件箱扫描；`local_scan.enabled` 为

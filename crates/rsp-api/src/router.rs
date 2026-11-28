@@ -39,6 +39,12 @@ pub fn build_routes(state: Arc<AppState>) -> Router {
         routes::cargo_repository::body_limit_layer(state.config().server.request_body_limit_bytes),
     );
     // 分片上传单请求最大 512 MiB，同样需要覆盖 axum 默认的 2 MiB 上限。
+    // rustup 离线包导入需要大请求体（单卷 tar 可达数 GiB），同样覆盖默认上限。
+    let rustup_repository_routes = routes::rustup_repository::routes().layer(
+        routes::rustup_repository::rustup_bundle_body_limit_layer(
+            state.config().server.request_body_limit_bytes,
+        ),
+    );
     let chunk_upload_routes =
         routes::chunk_upload::routes().layer(routes::chunk_upload::chunk_body_limit_layer(
             state.config().server.request_body_limit_bytes,
@@ -60,6 +66,8 @@ pub fn build_routes(state: Arc<AppState>) -> Router {
         .merge(routes::rustup_snapshot::routes())
         .merge(routes::rustup_sync_task::routes())
         .merge(routes::rustup_release::routes())
+        .merge(rustup_repository_routes)
+        .merge(routes::rustup_export_task::routes())
         .merge(routes::system::routes())
         .fallback(error::not_found)
         .method_not_allowed_fallback(error::method_not_allowed)
