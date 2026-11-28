@@ -29,8 +29,8 @@ Java 版每项能力在 Rust 版的状态，作为迁移进度唯一事实来源
 | 代理预设与发现 | `/api/proxy-repositories/presets\|discover` | 已实现 |
 | 代理连通性测试 | `/api/proxy-repositories/{id}/test` | 已实现 |
 | 任务查询 | `/api/jobs` | 未开始 |
-| 仪表盘 | `/api/dashboard` | 未开始 |
-| 网络环境探测 | `/api/system/network-environment` | 未开始 |
+| 仪表盘 | `/api/dashboard` | 已实现 |
+| 网络环境探测 | `/api/system/network-environment` | 已实现 |
 | 管理端会话 | `/api/admin/session` | 未开始 |
 
 ## Cargo 域

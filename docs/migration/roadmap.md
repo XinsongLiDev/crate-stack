@@ -82,7 +82,11 @@ Java → Rust 迁移的阶段划分、每阶段交付物与验收标准，以及
    代码见 `crates/rsp-platform/src/proxy/` 与 `crates/rsp-api/src/routes/proxy.rs`，
    集成测试 `crates/rsp-api/tests/proxy.rs` 覆盖 11 条成功与错误路径。
 
-剩余：仓库配置导入导出、任务队列、仪表盘、网络环境探测、管理端会话。
+3. 仪表盘统计与网络环境判定两个端点（`GET /api/dashboard`、`GET /api/system/network-environment`），
+   代码见 `crates/rsp-platform/src/dashboard.rs`、`crates/rsp-platform/src/environment/` 与 `crates/rsp-api/src/routes/system.rs`，
+   集成测试 `crates/rsp-api/tests/system.rs` 覆盖 7 条成功与错误路径。
+
+剩余：仓库配置导入导出、任务队列、管理端会话。
 
 ### 阶段 5：Cargo 域
 

@@ -315,3 +315,40 @@
 | 方法 | 路径 | 处理器 |
 | --- | --- | --- |
 | GET | `/api/system/network-environment` | `getNetworkEnvironment` |
+
+### 控制台与系统环境域实现约定
+
+`GET /api/dashboard` 返回五项统计，全部为 `int64`：
+
+| 字段 | 含义 | 计算方式 |
+| --- | --- | --- |
+| `cargoArtifacts` | Cargo crate 制品数 | `artifact.kind = 1` 计数 |
+| `cargoRegistryVersions` | Cargo registry 版本数 | `crate_version` 计数 |
+| `rustupArtifacts` | rustup 文件数 | `artifact.kind = 2` 计数 |
+| `repositories` | 本地仓库数 | `repository` 计数 |
+| `storageBytes` | 去重存储字节数 | `artifact`、`crate_version`、`rustup_package_file`、`proxy_cache_entry` 四表按 `storage_path` 去重取 `MAX(size_bytes)` 后求和 |
+
+`storageBytes` 只统计 `storage_path` 非空且 `size_bytes` 非空的行，`COALESCE(SUM(...), 0)` 保证空库返回 `0`。
+
+`GET /api/system/network-environment` 返回部署模式与四项能力开关：
+
+| 字段 | 类型 | 含义 |
+| --- | --- | --- |
+| `deploymentMode` | int | 1 auto、2 intranet、3 internet、4 mixed |
+| `environment` | int | 0 unknown、1 intranet、2 internet、3 mixed、4 locked_offline |
+| `offlineLock` | bool | 配置中的离线锁定 |
+| `directUploadAllowed` | bool | 是否允许直传单个制品文件 |
+| `onlineRustupAllowed` | bool | 是否允许在线 rustup 同步或下载 |
+| `cargoProxyFetchAllowed` | bool | 是否允许代理回源拉取缺失缓存 |
+| `detectedAt` | string | RFC 3339 UTC 计算时间 |
+| `reasons` | string[] | 判断依据，按产生顺序排列 |
+
+判定规则：
+
+1. `offlineLock = true` 时 `environment` 恒为 `4`，三项能力全部为 `false`，并追加理由「offline-lock 已启用，所有直传和外联能力被强制关闭」。
+2. 显式模式直接确定环境，理由分别为「配置指定 intranet 模式」「配置指定 internet 模式」「配置指定 mixed 模式」。
+3. `auto` 模式未启用 `deployment.network_probe_enabled` 时返回 `0`，理由「auto 模式未启用网络探测，按未知内网安全策略处理」。
+4. `auto` 模式探测目标优先取已启用的代理仓库端点，缺失时回退到 `proxy.cargo.upstream_index`、`proxy.cargo.upstream_crates`、`proxy.rustup.dist_server`、`proxy.rustup.update_root`；全部不可达为内网、全部可达为外网、部分可达为混合；无目标时返回 `0`，理由「没有配置可探测上游，按未知内网安全策略处理」。
+5. `directUploadAllowed` 仅在 `internet` 或 `mixed` 环境且开关开启时为 `true`。
+6. `onlineRustupAllowed`、`cargoProxyFetchAllowed` 要求部署模式非 `intranet`、环境不是 `locked_offline` 或 `unknown`，且对应开关开启。
+7. 探测使用 `HEAD` 请求，超时 `5000` ms，状态码 `200..500` 视为可达；受部署模式能力约束的端点直接判定为不可达。
