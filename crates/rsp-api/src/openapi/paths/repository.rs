@@ -142,7 +142,7 @@ pub fn add(builder: PathsBuilder) -> PathsBuilder {
                 "exportRepositoryBundle",
                 "仓库",
                 "按仓库类型导出离线包",
-                "`kind` 接受 `cargo`、`rustup` 或稳定 code；rustup 仓库导出当前返回特性未实现错误。",
+                "`kind` 接受 `cargo`、`rustup` 或稳定 code。Cargo 仓库按 `registryCode` 导出 crate 包；rustup 仓库按 `downloadedOnly` 导出快照离线包。",
                 vec![
                     path_param("kind", "仓库类型：`cargo` 或 `rustup`"),
                     query_param("downloadedOnly", "仅导出已下载文件", boolean()),
@@ -159,7 +159,7 @@ pub fn add(builder: PathsBuilder) -> PathsBuilder {
                 "importRepositoryBundle",
                 "仓库",
                 "按仓库类型导入离线包",
-                "上传离线包并返回导入统计与完整性报告；空文件返回 `RepositoryImportFileEmpty`。",
+                "上传离线包并返回导入统计与完整性报告；Cargo 仓库携带 `completeness`，rustup 仓库返回快照数且 `completeness` 省略。空文件返回 `RepositoryImportFileEmpty`。",
                 vec![
                     path_param("kind", "仓库类型：`cargo` 或 `rustup`"),
                     query_param("downloadedOnly", "仅导入已下载文件", boolean()),

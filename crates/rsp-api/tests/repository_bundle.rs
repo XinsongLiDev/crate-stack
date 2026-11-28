@@ -145,6 +145,96 @@ async fn seed_demo(state: &AppState, database: &DatabaseConnection) {
     .expect("插入版本失败");
 }
 
+/// 写入 dist manifest 与包文件，并插入快照与包文件记录。
+async fn seed_rustup_snapshot(
+    database: &DatabaseConnection,
+    root: &std::path::Path,
+    version: &str,
+) {
+    use rsp_infra::entity::rustup_package_file;
+    use rsp_infra::entity::rustup_snapshot;
+    use sea_orm::{ActiveModelTrait, Set};
+    use sha2::{Digest, Sha256};
+
+    let now = chrono::Utc::now().fixed_offset();
+    let package = format!("rust-package-{version}").into_bytes();
+    let package_relative =
+        format!("rustup/dist-cache/dist/{version}/rustc-{version}-x86_64.tar.xz");
+    let package_path = root.join(&package_relative);
+    std::fs::create_dir_all(package_path.parent().expect("包目录")).expect("创建包目录失败");
+    std::fs::write(&package_path, &package).expect("写入包文件失败");
+    let manifest_relative = format!("rustup/dist-cache/dist/channel-rust-{version}.toml");
+    let manifest_path = root.join(&manifest_relative);
+    std::fs::create_dir_all(manifest_path.parent().expect("清单目录")).expect("创建清单目录失败");
+    std::fs::write(&manifest_path, format!("manifest-{version}")).expect("写入清单失败");
+    let mut hasher = Sha256::new();
+    hasher.update(&package);
+    let package_sha = hex::encode(hasher.finalize());
+    let snapshot = rustup_snapshot::ActiveModel {
+        requested_version: Set(Some(version.to_owned())),
+        version: Set(version.to_owned()),
+        version_key: Set(Some(version.to_owned())),
+        channel: Set("stable".to_owned()),
+        release_date: Set(Some("2024-07-25".to_owned())),
+        sync_mode: Set(1),
+        status: Set(3),
+        release_status: Set(Some(3)),
+        promoted_channel: Set(None),
+        total_files: Set(1),
+        downloaded_files: Set(1),
+        failed_files: Set(0),
+        total_bytes: Set(package.len() as i64),
+        downloaded_bytes: Set(package.len() as i64),
+        manifest_path: Set(Some(manifest_relative)),
+        error_message: Set(None),
+        created_at: Set(now),
+        updated_at: Set(now),
+        ..Default::default()
+    }
+    .insert(database)
+    .await
+    .expect("插入快照失败");
+    rustup_package_file::ActiveModel {
+        snapshot_id: Set(snapshot.id),
+        package_name: Set("rustc".to_owned()),
+        component_kind: Set("package".to_owned()),
+        host_triple: Set(Some("x86_64-unknown-linux-gnu".to_owned())),
+        target_triple: Set(None),
+        file_name: Set(format!("rustc-{version}-x86_64.tar.xz")),
+        upstream_url: Set(format!(
+            "https://static.rust-lang.org/dist/{version}/rustc-{version}-x86_64.tar.xz"
+        )),
+        storage_path: Set(Some(package_relative)),
+        sha256: Set(Some(package_sha)),
+        size_bytes: Set(package.len() as i64),
+        available: Set(true),
+        status: Set(3),
+        retry_count: Set(0),
+        error_message: Set(None),
+        created_at: Set(now),
+        updated_at: Set(now),
+        ..Default::default()
+    }
+    .insert(database)
+    .await
+    .expect("插入包文件失败");
+}
+
+/// 清空快照与包文件，模拟空库导入。
+async fn clear_rustup_snapshots(database: &DatabaseConnection) {
+    use rsp_infra::entity::rustup_package_file;
+    use rsp_infra::entity::rustup_snapshot;
+
+    rustup_package_file::Entity::delete_many()
+        .exec(database)
+        .await
+        .expect("清理包文件失败");
+    rustup_snapshot::Entity::delete_many()
+        .exec(database)
+        .await
+        .expect("清理快照失败");
+}
+
 #[tokio::test]
 async fn export_and_import_through_repository_kind() {
     let Some((state, database, _root)) = prepare().await else {
@@ -182,7 +272,7 @@ async fn export_and_import_through_repository_kind() {
 }
 
 #[tokio::test]
-async fn rustup_kind_is_unsupported() {
+async fn rustup_export_without_snapshots_reports_empty() {
     let Some((state, _database, _root)) = prepare().await else {
         return;
     };
@@ -191,16 +281,44 @@ async fn rustup_kind_is_unsupported() {
     let exported = server.get("/api/repositories/rustup/export").await;
     exported.assert_status_bad_request();
     let body: Value = exported.json();
-    assert_eq!(body["code"], "RUSTUP_REPOSITORY_V2_FEATURE_UNSUPPORTED");
+    assert_eq!(body["code"], "RUSTUP_EXPORT_SNAPSHOTS_EMPTY");
+}
 
-    let form = MultipartForm::new().add_part("file", Part::bytes(vec![0u8; 4]));
+#[tokio::test]
+async fn rustup_export_and_import_through_repository_kind() {
+    let Some((state, database, root)) = prepare().await else {
+        return;
+    };
+    seed_rustup_snapshot(&database, &root, "1.80.0").await;
+    let server = server(Arc::clone(&state));
+
+    let exported = server.get("/api/repositories/rustup/export").await;
+    exported.assert_status_ok();
+    let bytes = exported.as_bytes().to_vec();
+    assert!(bytes.len() > 512, "导出的 rustup 包过小");
+
+    clear_rustup_snapshots(&database).await;
+
+    let form = MultipartForm::new().add_part("file", Part::bytes(bytes).file_name("bundle.tar"));
     let imported = server
         .post("/api/repositories/2/import")
         .multipart(form)
         .await;
-    imported.assert_status_bad_request();
+    imported.assert_status_ok();
     let body: Value = imported.json();
-    assert_eq!(body["code"], "RUSTUP_REPOSITORY_V2_FEATURE_UNSUPPORTED");
+    assert_eq!(body["code"], "OK");
+    assert_eq!(body["data"]["repositoryKind"], 2);
+    assert_eq!(body["data"]["imported"], 1);
+    assert_eq!(body["data"]["conflicts"], 0);
+    assert_eq!(body["data"]["snapshots"], 1);
+    assert!(body["data"].get("completeness").is_none());
+
+    let rows = rsp_infra::entity::rustup_snapshot::Entity::find()
+        .all(&database)
+        .await
+        .expect("查询快照失败");
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].version, "1.80.0");
 }
 
 #[tokio::test]

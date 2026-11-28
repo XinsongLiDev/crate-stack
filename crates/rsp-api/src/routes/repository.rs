@@ -1,6 +1,6 @@
 //! 仓库域路由：本地仓库 CRUD、代理聚合配置与仓库级离线包导入导出。
 
-use std::path::Path as FsPath;
+use std::path::{Path as FsPath, PathBuf};
 use std::sync::Arc;
 
 use axum::extract::{Multipart, Path, Query, State};
@@ -17,12 +17,19 @@ use rsp_platform::repository::{
     CreateRepositoryRequest, RepositoryConfigRequest, RepositoryConfigView, RepositoryKind,
     RepositoryService, RepositoryView,
 };
+use rsp_rustup::bundle::{
+    RustupRepositoryExportPlanner, RustupRepositoryExportSelection, RustupRepositoryExportService,
+    RustupRepositoryImportSelection, RustupRepositoryV2Importer, RustupSnapshotImportResponse,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::error::ApiError;
 use crate::middleware::current_request_id;
 use crate::routes::cargo_repository::{bundle_response, read_single_field};
 use crate::state::AppState;
+
+/// 一次性导入临时目录。
+const IMPORT_TEMP_DIRECTORY: &str = "tmp/repository-import";
 
 /// 分页查询参数。
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -185,11 +192,27 @@ impl RepositoryImportResponse {
             completeness: Some(response.completeness),
         }
     }
+
+    /// 由 rustup 导入结果构造仓库级导入结果。
+    ///
+    /// 快照数量取导入的快照数；新增与跳过数量为各快照的文件计数之和；
+    /// 冲突数固定为 0，完整性报告为空。
+    fn from_rustup(kind: RepositoryKind, responses: &[RustupSnapshotImportResponse]) -> Self {
+        Self {
+            repository_kind: kind.code(),
+            imported: responses.iter().map(|item| item.imported_files).sum(),
+            skipped: responses.iter().map(|item| item.skipped_files).sum(),
+            conflicts: 0,
+            snapshots: responses.len() as i64,
+            completeness: None,
+        }
+    }
 }
 
 /// 按仓库类型导出离线包：`GET /api/repositories/{kind}/export`。
 ///
-/// `kind` 兼容 `cargo`/`rustup` 与 `1`/`2`。rustup 仓库离线包依赖快照能力，尚未迁移。
+/// `kind` 兼容 `cargo`/`rustup` 与 `1`/`2`。Cargo 仓库导出 `registryCode` 指定注册表
+/// （缺省 `hosted`）的 crate 包；rustup 仓库按 `downloadedOnly` 导出快照离线包。
 async fn export_repository(
     State(state): State<Arc<AppState>>,
     Path(kind): Path<String>,
@@ -197,11 +220,46 @@ async fn export_repository(
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
     let kind = RepositoryKind::parse_path(&kind).map_err(ApiError::from)?;
-    if kind != RepositoryKind::Cargo {
-        return Err(ApiError::new(
-            ErrorCode::RustupRepositoryV2FeatureUnsupported,
+    match kind {
+        RepositoryKind::Cargo => export_cargo_repository(&state, &query, &headers).await,
+        RepositoryKind::Rustup => export_rustup_repository(&state, &query, &headers).await,
+    }
+}
+
+/// 按仓库类型导入离线包：`POST /api/repositories/{kind}/import`。
+///
+/// multipart 字段名固定为 `file`；Cargo 仓库编码通过查询参数 `registryCode` 传入，
+/// rustup 仓库固定为 `rustup`。
+async fn import_repository(
+    State(state): State<Arc<AppState>>,
+    Path(kind): Path<String>,
+    Query(query): Query<RepositoryExportQuery>,
+    mut multipart: Multipart,
+) -> Result<Json<ApiResult<RepositoryImportResponse>>, ApiError> {
+    let kind = RepositoryKind::parse_path(&kind).map_err(ApiError::from)?;
+    let payload = read_single_field(&mut multipart, "file").await?;
+    if payload.is_empty() {
+        return Err(ApiError::with_message(
+            ErrorCode::RepositoryImportFileEmpty,
+            "仓库导入包不能为空",
         ));
     }
+    let response = match kind {
+        RepositoryKind::Cargo => import_cargo_repository(&state, &query, payload).await?,
+        RepositoryKind::Rustup => import_rustup_repository(&state, payload).await?,
+    };
+    Ok(Json(ApiResult::ok(
+        response,
+        current_request_id().into_string(),
+    )))
+}
+
+/// 导出 Cargo 仓库离线包。
+async fn export_cargo_repository(
+    state: &AppState,
+    query: &RepositoryExportQuery,
+    headers: &HeaderMap,
+) -> Result<Response, ApiError> {
     let service = CargoRepositoryExportService::from_config(
         state.require_database()?.clone(),
         state.storage().clone(),
@@ -222,31 +280,15 @@ async fn export_repository(
         .storage()
         .resolve(FsPath::new(&bundle.relative_path))
         .map_err(ApiError::from)?;
-    bundle_response(path, bundle.file_name, None, &headers).await
+    bundle_response(path, bundle.file_name, None, headers).await
 }
 
-/// 按仓库类型导入离线包：`POST /api/repositories/{kind}/import`。
-///
-/// multipart 字段名固定为 `file`；仓库编码通过查询参数 `registryCode` 传入。
-async fn import_repository(
-    State(state): State<Arc<AppState>>,
-    Path(kind): Path<String>,
-    Query(query): Query<RepositoryExportQuery>,
-    mut multipart: Multipart,
-) -> Result<Json<ApiResult<RepositoryImportResponse>>, ApiError> {
-    let kind = RepositoryKind::parse_path(&kind).map_err(ApiError::from)?;
-    if kind != RepositoryKind::Cargo {
-        return Err(ApiError::new(
-            ErrorCode::RustupRepositoryV2FeatureUnsupported,
-        ));
-    }
-    let payload = read_single_field(&mut multipart, "file").await?;
-    if payload.is_empty() {
-        return Err(ApiError::with_message(
-            ErrorCode::RepositoryImportFileEmpty,
-            "仓库导入包不能为空",
-        ));
-    }
+/// 导入 Cargo 仓库离线包。
+async fn import_cargo_repository(
+    state: &AppState,
+    query: &RepositoryExportQuery,
+    payload: axum::body::Bytes,
+) -> Result<RepositoryImportResponse, ApiError> {
     let service = CargoRepositoryImportService::new(
         state.require_database()?.clone(),
         state.storage().clone(),
@@ -259,8 +301,116 @@ async fn import_repository(
         )
         .await
         .map_err(ApiError::from)?;
-    Ok(Json(ApiResult::ok(
-        RepositoryImportResponse::from_cargo(kind, response),
-        current_request_id().into_string(),
-    )))
+    Ok(RepositoryImportResponse::from_cargo(
+        RepositoryKind::Cargo,
+        response,
+    ))
+}
+
+/// 导出 rustup 仓库离线包。
+async fn export_rustup_repository(
+    state: &AppState,
+    query: &RepositoryExportQuery,
+    headers: &HeaderMap,
+) -> Result<Response, ApiError> {
+    let selection = RustupRepositoryExportSelection {
+        downloaded_only: Some(query.downloaded_only.unwrap_or(true)),
+        ..Default::default()
+    };
+    let result = rustup_export_service(state)?
+        .export_single(Some(&selection))
+        .await
+        .map_err(ApiError::from)?;
+    let archive_path = result
+        .archive_path
+        .as_deref()
+        .ok_or_else(|| ApiError::new(ErrorCode::RustupExportResultInvalid))?;
+    let path = state
+        .storage()
+        .resolve(FsPath::new(archive_path))
+        .map_err(ApiError::from)?;
+    let file_name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    bundle_response(path, file_name, None, headers).await
+}
+
+/// 导入 rustup 仓库离线包。
+async fn import_rustup_repository(
+    state: &AppState,
+    payload: axum::body::Bytes,
+) -> Result<RepositoryImportResponse, ApiError> {
+    let directory = prepare_import_directory(state).await?;
+    let path = directory.join("bundle.tar");
+    let written = tokio::fs::write(&path, &payload).await;
+    if let Err(error) = written {
+        cleanup_import_directory(&directory).await;
+        return Err(ApiError::from(
+            rsp_common::AppError::new(ErrorCode::InternalError).with_source(error),
+        ));
+    }
+    let result = rustup_importer(state)?
+        .import_bundle(path, Some(RustupRepositoryImportSelection::default()))
+        .await;
+    cleanup_import_directory(&directory).await;
+    let responses = result.map_err(ApiError::from)?;
+    Ok(RepositoryImportResponse::from_rustup(
+        RepositoryKind::Rustup,
+        &responses,
+    ))
+}
+
+/// 构造 rustup 仓库导出服务。
+fn rustup_export_service(state: &AppState) -> Result<RustupRepositoryExportService, ApiError> {
+    Ok(RustupRepositoryExportService::from_config(
+        RustupRepositoryExportPlanner::new(
+            state.require_database()?.clone(),
+            state.storage().clone(),
+        ),
+        state.storage().clone(),
+        state.config(),
+    ))
+}
+
+/// 构造 rustup 仓库导入服务。
+fn rustup_importer(state: &AppState) -> Result<RustupRepositoryV2Importer, ApiError> {
+    Ok(RustupRepositoryV2Importer::new(
+        state.require_database()?.clone(),
+        state.storage().clone(),
+    ))
+}
+
+/// 准备一次性导入目录。
+async fn prepare_import_directory(state: &AppState) -> Result<PathBuf, ApiError> {
+    let root = state
+        .storage()
+        .resolve(FsPath::new(IMPORT_TEMP_DIRECTORY))
+        .map_err(ApiError::from)?;
+    let directory = root.join(import_directory_name());
+    tokio::fs::create_dir_all(&directory)
+        .await
+        .map_err(|error| {
+            ApiError::from(rsp_common::AppError::new(ErrorCode::InternalError).with_source(error))
+        })?;
+    Ok(directory)
+}
+
+/// 生成唯一的临时目录名：毫秒时间戳 + 进程内自增序号。
+fn import_directory_name() -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+    let millis = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|value| value.as_millis())
+        .unwrap_or_default();
+    let sequence = SEQUENCE.fetch_add(1, Ordering::Relaxed);
+    format!("{millis}-{sequence}")
+}
+
+/// 清理一次性导入目录。
+async fn cleanup_import_directory(directory: &FsPath) {
+    if let Err(error) = tokio::fs::remove_dir_all(directory).await {
+        tracing::warn!(path = %directory.display(), %error, "清理仓库导入临时目录失败");
+    }
 }
