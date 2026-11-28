@@ -82,7 +82,7 @@ Java 版每项能力在 Rust 版的状态，作为迁移进度唯一事实来源
 | 元数据重建 | `POST /api/local-scans/rebuild-metadata` | 未开始 |
 | 存储对账 | `POST /api/local-scans/storage-reconcile` | 未开始 |
 | 扫描任务查询 | `GET /api/local-scans/tasks/{jobId}` | 未开始 |
-| 分片上传 | `/api/chunk-uploads` | 未开始 |
+| 分片上传 | `/api/chunk-uploads` | 已实现（会话清单 + 分片落盘 + `IMPORT` 任务合并导入，过期会话定时清理） |
 | 制品检索 | `GET /api/artifacts` | 已实现（keyword/kind 过滤，按 `created_at` 倒序分页） |
 | 制品下载 | `GET /api/artifacts/{id}/download` | 已实现（ETag/Range，文件缺失报 `ARTIFACT_FILE_NOT_FOUND`） |
 | 健康检查 | `GET /api/health` | 已对齐 |

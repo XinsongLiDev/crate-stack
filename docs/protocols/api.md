@@ -775,3 +775,51 @@ Cargo token 认证中间件（`crates/rsp-api/src/cargo_auth.rs`）只作用于 
 - rustup 分支尚未迁移，`kind = rustup`/`2` 时导出与导入均返回 `400` + `RUSTUP_REPOSITORY_V2_FEATURE_UNSUPPORTED`「rustup v2 包特性不受支持」。
 - 导入请求未携带 `file` 字段或字段内容为空时返回 `400` + `REPOSITORY_IMPORT_FILE_EMPTY`「仓库导入包不能为空」。
 - 导入语义、包格式与错误码与 [Cargo 仓库离线包实现约定](#cargo-仓库离线包实现约定) 相同，本端点仅做仓库类型分派与响应包装。
+
+### 分片上传实现约定
+
+分片上传用于在浏览器或 CLI 无法一次提交大文件时，把仓库离线包切成多片顺序上传，全部到齐后由后台任务合并、校验并复用仓库离线包导入流程。
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| POST | `/api/chunk-uploads` | 创建或复用会话，返回 `ChunkUploadSessionResponse` |
+| GET | `/api/chunk-uploads/{uploadId}` | 查询会话与已上传分片 |
+| POST | `/api/chunk-uploads/{uploadId}/chunks/{chunkIndex}` | multipart 字段名固定 `file`，上传单个分片 |
+| POST | `/api/chunk-uploads/{uploadId}/complete` | 校验分片齐全后创建 `IMPORT` 任务（`type = 3`） |
+
+创建请求字段：`uploadType`、`fileName`、`totalSize`、`sha256`、`chunkSize`、`toolchain`、`target`、`repositoryKind`、`registryCode`、`selection`。
+
+约束：
+
+- 当前仅支持 `uploadType = 5`（仓库级离线包），其他取值返回 `400` + `CHUNK_UPLOAD_TYPE_INVALID`「分片上传类型不支持」；缺失返回 `400` + `CHUNK_UPLOAD_TYPE_MISSING`。
+- `totalSize` 必须在 `1..=274877906944`（256 GiB）之间，否则 `400` + `CHUNK_UPLOAD_SIZE_INVALID`。
+- `chunkSize` 缺省 `67108864`（64 MiB），合法区间 `1048576..=536870912`（1 MiB–512 MiB），否则 `400` + `CHUNK_SIZE_INVALID`「分片大小超出允许范围」。
+- `totalChunks = ceil(totalSize / chunkSize)`，超过 `2147483647` 返回 `400` + `CHUNK_COUNT_INVALID`。
+- `sha256` 缺省或空白表示不校验；非空时必须是 64 位十六进制，服务端统一转小写，否则 `400` + `CHUNK_UPLOAD_SHA256_INVALID`。
+- `repositoryKind` 必填，取值 `1`（Cargo）或 `2`（rustup）；`registryCode` 可选，小写 `[a-z0-9_-]+`、最长 64，否则 `400` + `CHUNK_UPLOAD_REGISTRY_INVALID`。
+- 会话 ID 形如 `{uploadType}-{totalSize}-{安全化文件名}-{后缀}`，同一组参数重复创建返回同一会话；参数不一致返回 `409` + `CHUNK_UPLOAD_SESSION_CONFLICT`。
+
+分片上传：
+
+- `chunkIndex` 必须在 `0..totalChunks` 内，否则 `400` + `CHUNK_INDEX_INVALID`；请求体为空返回 `400` + `CHUNK_FILE_EMPTY`。
+- 分片字节数必须等于 `min(chunkSize, totalSize - chunkIndex * chunkSize)`，否则 `400` + `CHUNK_SIZE_INVALID`「分片大小与会话不匹配」。
+- 会话已完成时上传或再次提交返回 `409` + `CHUNK_UPLOAD_COMPLETED`；分片未全部到齐时提交返回 `409` + `CHUNK_UPLOAD_INCOMPLETE`「分片未全部上传」。
+
+完成语义：
+
+- 提交成功后创建 `IMPORT` 任务，标题为 `导入仓库离线包 {fileName}`，`requestJson` 为 `{"uploadId":"..."}`；任务进度先置 `5`，合并前推进到 `20`。
+- 后台任务顺序读取 `chunks/{index}.part` 合并为 `bundle.zip`，累加字节数并计算 SHA-256；总大小不符返回 `CHUNK_UPLOAD_SIZE_MISMATCH`，摘要不符返回 `CHUNK_UPLOAD_SHA256_MISMATCH`，任务标记失败并保留原始错误文案。
+- 合并成功后调用与 `/api/cargo-repositories/{registryCode}/import` 相同的导入流程，任务结果写入 `CompleteChunkUploadResponse`：`uploadId`、`uploadType`、`artifact`（恒为 `null`）、`importResult`（恒为 `null`）、`rustupSnapshotImportResult`（恒为 `null`）、`repositoryImportResult`。
+- 导入成功后会话标记 `completed = true` 并删除 `chunks/` 与合并包，重复查询仍可看到 `completed = true`。
+
+存储布局（相对存储根）：
+
+| 路径 | 说明 |
+| --- | --- |
+| `tmp/chunk-upload/{uploadId}/manifest.json` | 会话清单，原子写替换 |
+| `tmp/chunk-upload/{uploadId}/chunks/{index}.part` | 分片文件 |
+| `tmp/chunk-upload/{uploadId}/bundle.zip` | 合并结果，导入结束后删除 |
+
+清理：服务端按 `[chunk_upload] cleanup_delay_ms`（默认 900000 ms）周期扫描，删除 `manifest.json` 最后修改时间早于 `session_ttl_ms`（默认 86400000 ms）的会话目录。
+
+错误码：`CHUNK_UPLOAD_ID_INVALID`、`CHUNK_UPLOAD_NOT_FOUND`、`CHUNK_UPLOAD_FILENAME_MISSING`、`CHUNK_UPLOAD_REPOSITORY_KIND_MISSING`、`CHUNK_UPLOAD_REPOSITORY_KIND_INVALID`、`CHUNK_UPLOAD_SHA256_INVALID`、`CHUNK_UPLOAD_SHA256_MISMATCH`、`CHUNK_UPLOAD_SIZE_MISMATCH`、`CHUNK_UPLOAD_SIZE_INVALID`、`CHUNK_UPLOAD_SESSION_CONFLICT`、`CHUNK_UPLOAD_INCOMPLETE`、`CHUNK_UPLOAD_COMPLETED`、`CHUNK_UPLOAD_TYPE_MISSING`、`CHUNK_UPLOAD_TYPE_INVALID`、`CHUNK_UPLOAD_REGISTRY_INVALID`、`CHUNK_FILE_EMPTY`、`CHUNK_INDEX_INVALID`、`CHUNK_SIZE_INVALID`、`CHUNK_COUNT_INVALID`。

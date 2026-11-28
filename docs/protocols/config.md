@@ -161,7 +161,8 @@ cleanup_delay_ms = 900000
 | `[proxy.rustup]` | `RustupUpstreamConfig` | 已实现 |
 | `[proxy.cache]` | `ProxyCacheConfig` | 已实现，18 个键全部就位 |
 | `[proxy.presets]` | — | 未落地：预设目前是 `crates/rsp-platform/src/proxy/preset.rs` 中的编译期常量，暂不支持外部文件覆盖 |
-| `[rustup_download]`、`[export_retention]`、`[export_capacity]`、`[import_staging]`、`[chunk_upload]` | — | 未落地，随对应能力实现 |
+| `[chunk_upload]` | `ChunkUploadConfig` | 已实现，`session_ttl_ms` 与 `cleanup_delay_ms` 必须大于 0 |
+| `[rustup_download]`、`[export_retention]`、`[export_capacity]`、`[import_staging]` | — | 未落地，随对应能力实现 |
 
 约束：
 

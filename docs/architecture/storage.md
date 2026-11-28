@@ -35,6 +35,9 @@ data/
   imports/{uuid}-{filename}                    # 通用导入暂存
   exports/{filename}                           # 导出产物
   tmp/                                         # 临时文件
+    chunk-upload/{uploadId}/manifest.json      # 分片上传会话清单
+    chunk-upload/{uploadId}/chunks/{i}.part    # 分片文件
+    chunk-upload/{uploadId}/bundle.zip         # 合并后的离线包（导入后删除）
 ~~~
 
 ## 路径规则
@@ -64,6 +67,7 @@ data/
 | 目录 | 清理策略 |
 | --- | --- |
 | `tmp/` | 保留 24 小时，定时清理 |
+| `tmp/chunk-upload/` | 会话清单超过 `chunk_upload.session_ttl_ms`（默认 24 小时）未活动即整体删除 |
 | `exports/` | TTL 7 天，定时清理；受 `export-capacity` 容量保护 |
 | `imports/` 与 `*/imports/staging/` | TTL 24 小时 |
 | `cargo/*/uploads`、`rustup/uploads` | 分片会话过期后清理（默认 24 小时） |
