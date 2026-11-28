@@ -1,3 +1,4 @@
-//! 领域路由装配。
+//! 领域路由模块。
 
+pub mod proxy;
 pub mod repository;

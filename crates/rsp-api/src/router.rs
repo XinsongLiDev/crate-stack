@@ -27,6 +27,7 @@ pub fn build_routes(state: Arc<AppState>) -> Router {
     Router::new()
         .route("/api/health", get(health))
         .merge(routes::repository::routes())
+        .merge(routes::proxy::routes())
         .fallback(error::not_found)
         .method_not_allowed_fallback(error::method_not_allowed)
         .with_state(state_for_health)
