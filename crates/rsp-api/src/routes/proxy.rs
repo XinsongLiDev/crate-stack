@@ -67,8 +67,12 @@ pub fn routes() -> Router<Arc<AppState>> {
 
 /// 取代理仓库域服务。
 fn service(state: &AppState) -> Result<ProxyService, ApiError> {
-    ProxyService::new(state.require_database()?.clone(), state.config().clone())
-        .map_err(ApiError::from)
+    ProxyService::with_presets(
+        state.require_database()?.clone(),
+        state.config().clone(),
+        Arc::clone(state.proxy_presets()),
+    )
+    .map_err(ApiError::from)
 }
 
 async fn list(
@@ -120,17 +124,22 @@ async fn discover(
     State(state): State<Arc<AppState>>,
     Json(request): Json<DiscoverProxyUpstreamRequest>,
 ) -> Result<Json<ApiResult<ProxyUpstreamDiscoveryView>>, ApiError> {
-    let data = service(&state)?.discover(&request.url).await?;
+    // 上游发现只依赖预设注册表与 HTTP 客户端，不需要数据库连接。
+    let discovery =
+        rsp_platform::proxy::UpstreamDiscovery::with_presets(Arc::clone(state.proxy_presets()))
+            .map_err(ApiError::from)?;
+    let data = discovery.discover(&request.url).await?;
     Ok(Json(ApiResult::ok(
         data,
         current_request_id().into_string(),
     )))
 }
 
+/// 列出上游预设。预设来自启动期加载的注册表，不依赖数据库。
 async fn list_presets(
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<ApiResult<Vec<ProxyUpstreamPresetView>>>, ApiError> {
-    let data = service(&state)?.presets();
+    let data = state.proxy_presets().list_views();
     Ok(Json(ApiResult::ok(
         data,
         current_request_id().into_string(),

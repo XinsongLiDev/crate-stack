@@ -29,6 +29,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     };
 
+    let state = match rsp_api::install_proxy_presets(state).await {
+        Ok(state) => state,
+        Err(error) => {
+            tracing::error!(%error, "代理镜像预设加载失败，服务启动中止");
+            return Err(Box::new(error) as Box<dyn std::error::Error>);
+        }
+    };
+
     rsp_api::register_handlers(&state);
     rsp_api::recover_pending(&state).await;
 

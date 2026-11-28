@@ -6,6 +6,7 @@ use rsp_cargo::{CargoIndexService, CargoProxyIndexProvider};
 use rsp_config::Config;
 use rsp_infra::{ExportCapacityGuard, LocalStorage};
 use rsp_platform::job::JobQueue;
+use rsp_platform::proxy::ProxyPresetRegistry;
 use sea_orm::DatabaseConnection;
 
 /// sparse index 服务类型：本地版本优先，缺失时合并上游代理索引。
@@ -21,6 +22,7 @@ pub struct AppState {
     cargo_index: Option<Arc<CargoIndex>>,
     export_capacity: Arc<ExportCapacityGuard>,
     job_queue: Option<Arc<JobQueue>>,
+    proxy_presets: Arc<ProxyPresetRegistry>,
 }
 
 impl AppState {
@@ -38,6 +40,7 @@ impl AppState {
             cargo_index: None,
             export_capacity,
             job_queue: None,
+            proxy_presets: Arc::new(ProxyPresetRegistry::builtin()),
         })
     }
 
@@ -64,6 +67,7 @@ impl AppState {
             cargo_index: Some(cargo_index),
             export_capacity,
             job_queue,
+            proxy_presets: Arc::new(ProxyPresetRegistry::builtin()),
         })
     }
 
@@ -105,6 +109,28 @@ impl AppState {
     /// 进程内任务队列，未启用时为 None。
     pub fn job_queue(&self) -> Option<&Arc<JobQueue>> {
         self.job_queue.as_ref()
+    }
+
+    /// 上游预设注册表。
+    pub fn proxy_presets(&self) -> &Arc<ProxyPresetRegistry> {
+        &self.proxy_presets
+    }
+
+    /// 替换上游预设注册表，返回新的共享状态。
+    ///
+    /// 进程启动时由 rsp_api::install_proxy_presets 调用，用于把外部 TOML 预设
+    /// 注入到状态与进程级默认注册表。
+    pub fn with_proxy_presets(self: Arc<Self>, presets: Arc<ProxyPresetRegistry>) -> Arc<Self> {
+        Arc::new(Self {
+            config: Arc::clone(&self.config),
+            started_at: self.started_at,
+            database: self.database.clone(),
+            storage: self.storage.clone(),
+            cargo_index: self.cargo_index.clone(),
+            export_capacity: Arc::clone(&self.export_capacity),
+            job_queue: self.job_queue.clone(),
+            proxy_presets: presets,
+        })
     }
 
     /// Cargo sparse index 服务，未初始化时为 None。

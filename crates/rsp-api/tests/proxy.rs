@@ -278,6 +278,115 @@ async fn discover_uses_preset_without_network() {
     assert_eq!(body["data"]["endpoints"].as_array().map(Vec::len), Some(4));
 }
 
+/// 写入外部预设文件并返回其路径。
+fn write_external_presets(name: &str, body: &str) -> std::path::PathBuf {
+    let path = std::env::temp_dir().join(format!(
+        "rsp-proxy-presets-{}-{name}.toml",
+        std::process::id()
+    ));
+    std::fs::write(&path, body).expect("写入外部预设文件失败");
+    path
+}
+
+const EXTERNAL_PRESETS: &str = r#"
+[[presets]]
+id = "internal"
+name = "内网镜像"
+hosts = ["mirror.internal.example"]
+cargo_index_url = "{origin}/crates.io-index/"
+cargo_crates_url = "{origin}/api/v1/crates"
+rustup_dist_url = "{origin}/rustup"
+rustup_update_url = "{origin}/rustup/rustup"
+warnings = ["内网镜像由运维维护"]
+"#;
+
+#[tokio::test]
+async fn external_presets_replace_builtin_presets() {
+    let path = write_external_presets("replace", EXTERNAL_PRESETS);
+    let mut config = Config::default();
+    config.proxy.presets.external_path = path.display().to_string();
+    let state = rsp_api::install_proxy_presets(AppState::new(config))
+        .await
+        .expect("外部预设应加载成功");
+
+    let response = server(state).get("/api/proxy-repositories/presets").await;
+    response.assert_status_ok();
+    let body: Value = response.json();
+    let presets = body["data"].as_array().expect("预设应为数组");
+    assert_eq!(presets.len(), 1);
+    assert_eq!(presets[0]["id"], "internal");
+    assert_eq!(presets[0]["baseUrl"], "https://mirror.internal.example");
+    assert_eq!(presets[0]["protocolTypes"], json!([1, 2]));
+    let _ = std::fs::remove_file(path);
+}
+
+#[tokio::test]
+async fn external_presets_drive_discovery() {
+    let path = write_external_presets("discover", EXTERNAL_PRESETS);
+    let mut config = Config::default();
+    config.proxy.presets.external_path = path.display().to_string();
+    let state = rsp_api::install_proxy_presets(AppState::new(config))
+        .await
+        .expect("外部预设应加载成功");
+
+    let response = server(state)
+        .post("/api/proxy-repositories/discover")
+        .json(&json!({ "url": "https://mirror.internal.example/index/" }))
+        .await;
+    response.assert_status_ok();
+    let body: Value = response.json();
+    assert_eq!(
+        body["data"]["upstreamBaseUrl"],
+        "https://mirror.internal.example"
+    );
+    assert_eq!(body["data"]["source"], 1);
+    assert_eq!(body["data"]["confidence"], 1);
+    assert_eq!(body["data"]["warnings"], json!(["内网镜像由运维维护"]));
+    let _ = std::fs::remove_file(path);
+}
+
+#[tokio::test]
+async fn missing_external_preset_file_falls_back_to_builtin() {
+    let mut config = Config::default();
+    config.proxy.presets.external_path = std::env::temp_dir()
+        .join("rsp-proxy-presets-does-not-exist.toml")
+        .display()
+        .to_string();
+    let state = rsp_api::install_proxy_presets(AppState::new(config))
+        .await
+        .expect("文件缺失应回退内置预设");
+
+    let response = server(state).get("/api/proxy-repositories/presets").await;
+    response.assert_status_ok();
+    let body: Value = response.json();
+    assert_eq!(body["data"].as_array().map(Vec::len), Some(11));
+}
+
+#[tokio::test]
+async fn invalid_external_presets_fail_fast() {
+    let path = write_external_presets(
+        "invalid",
+        r#"
+[[presets]]
+id = "broken"
+name = "缺端点"
+hosts = ["broken.example"]
+cargo_index_url = "{origin}/index/"
+cargo_crates_url = ""
+rustup_dist_url = "{origin}"
+rustup_update_url = "{origin}/rustup"
+"#,
+    );
+    let mut config = Config::default();
+    config.proxy.presets.external_path = path.display().to_string();
+    let error = rsp_api::install_proxy_presets(AppState::new(config))
+        .await
+        .expect_err("缺少端点应加载失败");
+    assert_eq!(error.code().as_str(), "PROXY_PRESET_FILE_INVALID");
+    assert!(error.to_string().contains("四个端点"));
+    let _ = std::fs::remove_file(path);
+}
+
 #[tokio::test]
 async fn bindings_create_and_list() {
     let Some((state, database)) = prepare().await else {

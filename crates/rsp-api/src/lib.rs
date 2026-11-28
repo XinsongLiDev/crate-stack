@@ -8,6 +8,7 @@ pub mod file_response;
 pub mod job_handlers;
 pub mod middleware;
 pub mod openapi;
+pub mod proxy_presets;
 pub mod router;
 pub mod routes;
 pub mod state;
@@ -23,5 +24,6 @@ pub use file_response::{ByteRange, FileResponse, build_file_response, parse_rang
 pub use job_handlers::{recover_pending, register_handlers};
 pub use middleware::current_request_id;
 pub use openapi::document as openapi_document;
+pub use proxy_presets::install as install_proxy_presets;
 pub use router::{build_router, build_routes, with_common_layers};
 pub use state::AppState;
