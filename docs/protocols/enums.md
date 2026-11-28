@@ -1,0 +1,73 @@
+# 枚举协议
+
+## 本文档回答什么
+
+跨 API、数据库、GUI 传输的枚举取值约定。
+
+## 规则
+
+- 枚举在 JSON、数据库、跨服务传输中**一律使用稳定 `int code`**，禁止持久化或传输枚举名称。
+- 已发布的 code 不可修改、不可复用；废弃枚举保留 code 并标注废弃。
+- Rust 侧使用 `#[repr(i32)]` 枚举 + `TryFrom<i32>`，转换失败返回 `AppError`。
+- 数据库列使用 `INTEGER`，不使用 PG enum 类型。
+
+## 取值表
+
+### 仓库与制品
+
+| 枚举 | code |
+| --- | --- |
+| `RepositoryKind` | CARGO=1, RUSTUP=2 |
+| `ArtifactKind` | CARGO_CRATE=1, RUSTUP_FILE=2, EXPORT_BUNDLE=3 |
+| `ArtifactSource` | WEB_UPLOAD=1, CLI_UPLOAD=2, PROXY_CACHE=3, SYNC=4, CARGO_PUBLISH=5, LOCAL_SCAN=6 |
+| `CrateVersionSource` | CARGO_PUBLISH=1, WEB_UPLOAD=2, CLI_UPLOAD=3, PROXY_CACHE=4, SYNC=5, LOCAL_SCAN=6 |
+
+### 任务
+
+| 枚举 | code |
+| --- | --- |
+| `JobStatus` | PENDING=1, RUNNING=2, SUCCESS=3, FAILED=4, CANCELED=5 |
+| `JobType` | RUSTUP_SYNC=1, CARGO_PROXY_PREFETCH=2, IMPORT=3, EXPORT=4, LOCAL_IMPORT_SCAN=5, METADATA_REBUILD=6, STORAGE_RECONCILE=7, CARGO_EXPORT=8 |
+
+### 代理
+
+| 枚举 | code |
+| --- | --- |
+| `ProxyProtocolType` | CARGO=1, RUSTUP=2 |
+| `ProxyEndpointKind` | CARGO_INDEX=1, CARGO_CRATES=2, RUSTUP_DIST=3, RUSTUP_UPDATE=4 |
+| `ProxyCacheNamespace` | GENERIC=1, CARGO_INDEX=2, CARGO_CRATE=3, RUSTUP_DIST=4, RUSTUP_UPDATE=5, RUSTUP_MANIFEST=6 |
+| `ProxyCacheEntryState` | READY=1, STALE=2, REVALIDATING=3, INVALID=4 |
+| `ProxyDiscoverySource` | PRESET=1, CARGO_CONFIG=2, CONVENTION=3 |
+| `ProxyDiscoveryConfidence` | HIGH=1, MEDIUM=2, LOW=3 |
+
+### rustup
+
+| 枚举 | code |
+| --- | --- |
+| `RustupSnapshotMode` | METADATA=1, SELECTED=2, FULL=3 |
+| `RustupSnapshotStatus` | PENDING=1, RUNNING=2, SUCCESS=3, FAILED=4 |
+| `RustupChannelPointerStatus` | DISCOVERED=1, MIRRORING=2, READY=3, PROMOTED=4 |
+| `RustupPackageFileStatus` | PENDING=1, DOWNLOADING=2, DOWNLOADED=3, FAILED=4 |
+| `RustupSyncTaskStatus` | PENDING=1, RUNNING=2, PAUSED=3, STOPPING=4, STOPPED=5, SUCCESS=6, PARTIAL_FAILED=7, FAILED=8, CANCELED=9, CANCELING=10 |
+| `RustupSyncTaskPhase` | METADATA=1, PLANNING=2, DOWNLOADING=3, VERIFYING=4, COMPLETED=5 |
+| `RustupSyncTaskAction` | PAUSE=1, RESUME=2, STOP=3, CANCEL=4, RETRY_FAILED=5, DELETE=6 |
+| `RustupSyncFileStatus` | PENDING=1, QUEUED=2, RUNNING=3, PAUSED=4, DOWNLOADED=5, FAILED=6, SKIPPED=7 |
+| `RustupExportSelectionMode` | ALL=1, VERSIONS=2, CHANNEL_POINTERS=3 |
+| `RustupProxySelectionMode` | AUTO=1, INCLUDE=2 |
+| `RustupVersionChainScope` | FULL=1, SELECTED=2 |
+
+### 本地扫描与分片上传
+
+| 枚举 | code |
+| --- | --- |
+| `LocalScanType` | IMPORT_INBOX=1, REBUILD_METADATA=2, STORAGE_RECONCILE=3 |
+| `LocalScanFileType` | CARGO_CRATE=1, CARGO_REPOSITORY_BUNDLE=2, RUSTUP_FILE=3, RUSTUP_REPOSITORY_BUNDLE=4, METADATA_RECORD=5 |
+| `LocalScanItemStatus` | IMPORTED=1, SKIPPED=2, FAILED=3, MOVED=4, COPIED=5, DELETED=6 |
+| `ChunkUploadType` | REPOSITORY_BUNDLE=5 |
+
+## 新增枚举流程
+
+1. 在本文档登记名称与 code。
+2. 在 `rsp-common/src/enums/` 增加 `#[repr(i32)]` 定义与 `TryFrom<i32>`。
+3. 数据库列使用 `INTEGER`，迁移脚本只加列不加约束枚举。
+4. 若属于破坏性变更，必须新增 ADR。

@@ -1,0 +1,71 @@
+# 部署与运维
+
+## 本文档回答什么
+
+Rust 版的部署模式、进程拓扑、启动检查项与常见故障处置。
+
+## 进程拓扑
+
+| 进程 | 职责 | 是否必需 |
+| --- | --- | --- |
+| `rsp-server` | HTTP API + 内嵌 Worker | 是 |
+| `rsp-server --worker-only` | 仅后台任务（同步、扫描、清理） | 否，规模化时拆分 |
+
+拆分时两个进程必须指向同一数据库与同一存储根，且存储必须支持跨进程原子重命名。
+
+## 部署模式
+
+见 [../protocols/config.md](../protocols/config.md)。生产默认 `deployment.mode = intranet` 或显式 `mixed`，
+禁止在无外网的生产环境使用 `internet`。
+
+## 启动检查清单
+
+1. 配置可解析：`RSP_*` 环境变量与 `config/default.toml` 合并无冲突。
+2. 数据库连通：连接池在 `acquire_timeout` 内取到连接，迁移版本已是最新。
+3. 存储根可写：创建 `tmp/` 并做一次写-读-删探针。
+4. 目录就绪：`cargo/`、`rustup/`、`imports/`、`exports/`、`tmp/` 存在。
+5. 端口可绑定：`server.host:server.port` 未被占用。
+6. 模式一致性：`intranet` 下确认在线开关全部为 false。
+
+任一项失败必须启动中止并输出可定位的错误，禁止降级启动。
+
+## 健康检查
+
+- `GET /api/health` 返回进程存活与依赖状态。
+- 数据库不可用时返回 `503`，响应体仍使用统一错误模型。
+- 不得在该端点做重查询；只做轻量 ping。
+
+## 优雅关闭
+
+- 收到 `SIGTERM` 后停止接收新请求，等待在途请求完成（默认 30 秒）。
+- 后台任务保存检查点后退出，重启后从检查点续跑。
+- 正在写入的临时文件保留在 `tmp/`，由启动清理逻辑处理。
+
+## 容量与清理
+
+| 资源 | 控制手段 |
+| --- | --- |
+| 导出产物 | `export_retention.ttl_ms` + `export_capacity` 三重保护（最小剩余空间、安全系数、并发数） |
+| 代理缓存 | TTL + `max_total_bytes` + `eviction_target_percent` |
+| 导入暂存 | `import_staging.ttl_ms` |
+| 分片上传 | `chunk_upload.session_ttl_ms` |
+| 临时文件 | `proxy.cache.tmp_retention_ms` |
+
+磁盘剩余空间低于 `export_capacity.min_free_bytes` 时，导出任务必须拒绝创建并返回明确错误码。
+
+## 常见故障
+
+| 现象 | 排查方向 |
+| --- | --- |
+| 启动即退出 | 配置解析错误、数据库不可达、存储根不可写 |
+| `/api/health` 503 | 连接池耗尽或数据库宕机 |
+| Cargo 拉取 404 | registry 未注册、index 未生成、crate 名称大小写不一致 |
+| rustup 更新失败 | dist 缓存缺失、上游不可达、模式为 intranet 但未预置快照 |
+| 同步任务卡在 RUNNING | Worker 未启动、文件级租约未释放、上游超时 |
+| 磁盘持续增长 | 导出未清理、代理缓存未淘汰、孤儿文件未对账 |
+
+## 日志
+
+- 结构化 JSON 输出，字段至少包含 `timestamp`、`level`、`target`、`request_id`、`message`。
+- 禁止输出 token、密码、Cookie 原文。
+- 敏感字段统一脱敏为 `***`。

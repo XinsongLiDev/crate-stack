@@ -1,0 +1,103 @@
+# 迁移路线
+
+## 本文档回答什么
+
+Java → Rust 迁移的阶段划分、每阶段交付物与验收标准，以及阶段间的依赖顺序。
+
+## 原则
+
+- **文档先行**：任何阶段的实现开始前，对应协议与结构文档必须先落地。
+- **行为等价优先于结构等价**：允许内部重构，但对外协议（路径、字段、错误码、枚举值）必须逐字对齐。
+- **可运行优先**：每个阶段结束时 `cargo build` + `cargo test` 必须通过，主干始终可启动。
+- **一次一个域**：不同时推进 Cargo 域与 rustup 域，避免半成品交叉依赖。
+
+## 阶段
+
+### 阶段 0：文档与仓库基线（当前）
+
+交付：
+
+- `docs/` 全量文档体系（本目录 + architecture + protocols + operations）
+- `AGENTS.md` 补全项目定位、技术栈、模块划分、文档规范、git 提交规则
+- `.gitignore`、`README.md`
+- `git init` 与首次提交
+
+验收：
+
+- `docs/README.md` 中每个链接可打开
+- 错误码目录 282 条、枚举表、端点清单与 Java 源一致
+- git 历史存在且提交信息符合规范
+
+### 阶段 1：workspace 骨架
+
+交付：
+
+- Cargo workspace：`rsp-common`、`rsp-config`、`rsp-infra`、`rsp-api`、`rsp-server`
+- `rust-toolchain.toml` 固定 2024 edition 与最低 rustc
+- 配置加载、日志初始化、优雅关闭
+
+验收：
+
+- `cargo build --workspace` 通过
+- `cargo run -p rsp-server` 可启动并输出结构化日志
+- `cargo clippy --workspace -- -D warnings` 无告警
+
+### 阶段 2：基础协议层
+
+交付：
+
+- `ApiResult` / `PageResult` 与序列化行为（空值省略）
+- `ErrorCode` 282 条枚举 + `AppError` + `IntoResponse`
+- requestId 中间件、访问日志、CORS、统一 panic 捕获
+- `/api/health`、`/api/dashboard`
+
+验收：
+
+- 任意错误路径响应包含 `requestId`、稳定错误码与正确 HTTP 状态
+- 单元测试覆盖 `AppError` → 状态码映射
+
+### 阶段 3：数据层
+
+交付：
+
+- SeaORM 实体与迁移，覆盖 19 张表与全部索引
+- 连接池、事务封装、健康检查
+
+验收：
+
+- 空库执行迁移后与 [../architecture/data-model.md](../architecture/data-model.md) 完全一致
+- 重复执行迁移幂等
+
+### 阶段 4：平台域
+
+交付：仓库 CRUD、代理仓库与绑定、代理预设、网络探测、任务队列。
+
+### 阶段 5：Cargo 域
+
+交付：sparse index、发布、下载、yank/unyank、owner、代理索引与制品缓存、导入导出。
+
+### 阶段 6：rustup 域
+
+交付：dist/update 镜像、发布版本目录、快照、同步任务、多卷导入导出。
+
+### 阶段 7：运维能力
+
+交付：本地扫描、存储对账、分片上传、导出容量保护、仪表盘统计、OpenAPI 文档。
+
+## 阶段验收通则
+
+每个阶段必须同时满足：
+
+1. `cargo build --workspace` 与 `cargo test --workspace` 通过。
+2. `cargo clippy --workspace -- -D warnings` 与 `cargo fmt --check` 通过。
+3. 新增或修改的协议已在 `docs/` 同步，`migration/parity.md` 状态列已更新。
+4. 该阶段涉及的端点至少有一个集成测试覆盖成功路径与一个错误路径。
+
+## 风险
+
+| 风险 | 影响 | 缓解 |
+| --- | --- | --- |
+| rustup 同步状态机复杂（10 种状态、6 种动作） | 迁移后行为漂移 | 先写状态迁移表与测试，再实现 |
+| 代理缓存 SWR 与容量淘汰 | 缓存一致性 | 复用既有 TTL/容量语义，补并发测试 |
+| 导入导出格式兼容 | 存量包不可用 | 以 Java 版产物做黄金样本回归 |
+| 大文件流式处理 | 内存占用 | 全程流式，禁止 `read_to_end` |

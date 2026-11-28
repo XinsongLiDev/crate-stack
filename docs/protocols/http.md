@@ -1,0 +1,89 @@
+# HTTP 协议约定
+
+## 本文档回答什么
+
+所有对外 HTTP 接口的通用约定：响应包装、分页、错误模型、请求链路、下载语义。
+
+## 统一响应
+
+普通 JSON 接口返回：
+
+~~~json
+{
+  "code": "OK",
+  "message": "操作成功",
+  "requestId": "9f1c2a5e-...",
+  "timestamp": "2026-11-28T12:00:00Z",
+  "data": {}
+}
+~~~
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `code` | string | 成功固定 `OK`；失败为 [errors.md](errors.md) 中的稳定错误码 |
+| `message` | string | 成功固定「操作成功」；失败为可读说明，不保证稳定 |
+| `requestId` | string | 请求链路 ID，与响应头 `X-Request-Id` 一致 |
+| `timestamp` | RFC 3339 | 服务端生成时间，UTC |
+| `data` | any | 业务载荷，失败时为 `null`（序列化时省略空值） |
+
+失败响应同样使用该结构，HTTP 状态码取自错误码的默认状态。
+
+## 分页
+
+~~~json
+{
+  "items": [],
+  "page": 1,
+  "size": 20,
+  "total": 0,
+  "hasNext": false
+}
+~~~
+
+- `page` 从 **1** 开始，`size` 默认 20。
+- `hasNext` 由 `page * size < total` 计算，客户端不得自行推断。
+- 分页对象放在统一响应的 `data` 字段内。
+
+## 请求链路 ID
+
+- 入站若带 `X-Request-Id` 且格式合法则沿用，否则服务端生成 UUID v4。
+- 该 ID 必须：
+  - 注入到响应体 `requestId` 与响应头 `X-Request-Id`
+  - 写入 `tracing` span，供日志关联
+  - 在认证失败、限流、解析失败等**所有**响应中携带
+- 中间件顺序：requestId → 访问日志 → CORS → 认证 → 路由。
+
+## 文件下载
+
+- 直接返回二进制流，不使用统一 JSON 包装。
+- 必须设置 `Content-Length`、`ETag`（内容 SHA-256）、`Last-Modified`。
+- 大文件必须支持 `Range` 请求，返回 `206` 与 `Content-Range`；不支持的场景返回 `416`。
+- 支持 `If-None-Match` / `If-Modified-Since` 协商缓存，命中返回 `304`。
+- 下载失败（文件缺失等）仍返回统一 JSON 错误体。
+
+## 文件上传
+
+- 单文件上传使用 `multipart/form-data`。
+- 大文件使用分片会话：`POST /api/chunk-uploads` 建会话 → 逐片 `PUT` → `POST .../complete` 合并。
+- 分片按 `chunkIndex` 幂等，重复上传同一片覆盖而非报错。
+- 上传过程中不得把整文件读入内存，必须流式落盘。
+
+## Cargo 客户端兼容
+
+`/api/cargo/{registry}/...` 下的接口必须满足 Cargo 客户端协议：
+
+- 索引与下载成功时返回 Cargo 期望的原始内容，**不套**统一 JSON 包装。
+- 错误必须返回 Cargo 错误模型：
+
+~~~json
+{ "errors": [{ "detail": "..." }] }
+~~~
+
+- 认证失败返回 `401` 并带 `WWW-Authenticate: Cargo login_url="..."`。
+
+## 约定
+
+- 所有时间字段使用 RFC 3339 UTC，禁止本地时区字符串。
+- 所有 ID 使用字符串，禁止依赖自增数值。
+- 未知字段在反序列化时忽略；禁止因新增字段导致旧客户端失败。
+- 空值字段不序列化（等价 Jackson `NON_NULL`）。

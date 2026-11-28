@@ -1,0 +1,33 @@
+# Rust 构建产物
+/target/
+**/*.rs.bk
+
+# 运行态数据与临时目录
+/data/
+/tmp/
+/imports/
+/exports/
+
+# 本地配置与密钥
+/config/local.toml
+*.local.toml
+.env
+.env.*
+/secrets/
+
+# 日志
+*.log
+logs/
+
+# IDE
+.idea/
+.vscode/
+*.iml
+
+# 系统文件
+.DS_Store
+Thumbs.db
+
+# 测试与覆盖率
+/coverage/
+*.profraw

@@ -1,0 +1,164 @@
+# 配置项
+
+## 本文档回答什么
+
+Rust 版配置结构、键名、默认值与 profile 语义；迁移时必须与 Java 版语义等价。
+
+## 加载顺序
+
+1. 内置默认值（`Config::default()`）
+2. 配置文件 `config/default.toml`
+3. 环境前缀 `RSP_` 覆盖（如 `RSP_SERVER__PORT=9090`，`__` 表示层级分隔）
+4. 命令行参数（仅 `--config` 与 `--mode`）
+
+加载失败必须启动即退出并输出明确错误，禁止带病启动。
+
+## 顶层结构
+
+~~~toml
+[server]
+host = "0.0.0.0"
+port = 8080
+public_base_url = "http://localhost:8080"
+request_body_limit_bytes = 8589934592   # 8 GiB
+forward_headers = true
+
+[database]
+url = "postgres://rust_rsp:rust_rsp@localhost:5432/rust_rsp"
+max_connections = 20
+min_connections = 8
+acquire_timeout_ms = 3000
+
+[storage]
+root = "./data"
+fsync = false
+
+[deployment]
+mode = "auto"                 # auto | intranet | internet | mixed
+offline_lock = false
+direct_upload_enabled = true
+online_rustup_enabled = true
+cargo_proxy_fetch_enabled = true
+network_probe_enabled = true
+probe_timeout_ms = 2000
+probe_cache_ttl_ms = 300000
+
+[admin.auth]
+enabled = false
+token = ""
+cookie_name = "rust_rsp_admin"
+session_ttl_ms = 43200000     # 12h
+cookie_secure = false
+
+[cargo.auth]
+enabled = false
+login_url = ""
+update_last_used_time = true
+
+[cargo.import]
+allow_partial = false
+batch_size = 100
+
+[cargo.merge]
+proxy_index_enabled = true
+proxy_index_max_bytes = 8388608
+
+[local_scan]
+enabled = false
+import_inbox_root = ""
+fixed_delay_ms = 3600000
+stable_quiet_period_ms = 3000
+max_files_per_run = -1        # -1 表示不限
+lease_ttl_ms = 86400000
+sha256_parallelism = -1
+sha256_mtime_cache_enabled = true
+batch_update_size = 500
+
+[rustup_release_sync]
+enabled = false
+official_releases_url = "https://blog.rust-lang.org/releases/"
+fixed_delay_ms = 43200000
+initial_delay_ms = 60000
+bundled_fallback_enabled = true
+bundled_catalog_path = "rustup/bundled-release-versions.json"
+
+[rustup_download]
+max_concurrent_downloads = 32
+
+[proxy.presets]
+external_path = "config/proxy-upstream-presets.yml"
+classpath_path = "proxy/proxy-upstream-presets.yml"
+
+[proxy.concurrency]
+max = 32
+cargo = 32
+rustup = 32
+
+[proxy.cargo]
+upstream_index = "https://rsproxy.cn/index/"
+upstream_crates = "https://rsproxy.cn/api/v1/crates"
+
+[proxy.rustup]
+dist_server = "https://rsproxy.cn"
+update_root = "https://rsproxy.cn/rustup"
+
+[proxy.cache]
+cargo_index_ttl_ms = 1800000
+cargo_index_stale_ttl_ms = 3600000
+rustup_manifest_ttl_ms = 300000
+rustup_manifest_stale_ttl_ms = 3600000
+rustup_update_ttl_ms = 1800000
+rustup_update_stale_ttl_ms = 86400000
+generic_ttl_ms = 300000
+generic_stale_ttl_ms = 3600000
+cleanup_delay_ms = 3600000
+orphan_retention_ms = 2592000000
+tmp_retention_ms = 86400000
+max_total_bytes = 0           # 0 表示不限制
+eviction_target_percent = 90
+max_text_bytes = 16777216
+last_access_update_interval_ms = 600000
+stale_while_revalidate = true
+swr_max_concurrency = 32
+swr_queue_capacity = 512
+
+[export_retention]
+ttl_ms = 604800000
+cleanup_delay_ms = 3600000
+max_total_bytes = 0
+
+[export_capacity]
+min_free_bytes = 10737418240
+safety_factor = 1.2
+max_concurrent_jobs = 1
+
+[import_staging]
+ttl_ms = 86400000
+
+[chunk_upload]
+session_ttl_ms = 86400000
+cleanup_delay_ms = 900000
+~~~
+
+## profile 语义
+
+Java 版用 Spring profile 表达部署模式，Rust 版统一收敛到 `deployment.mode`：
+
+| 模式 | 等价 Java profile | 关键差异 |
+| --- | --- | --- |
+| `intranet` | `intranet` | `offline_lock`、`direct_upload_enabled`、`online_rustup_enabled`、`cargo_proxy_fetch_enabled`、`network_probe_enabled` 全部关闭 |
+| `internet` | `internet` | 全部默认开启 |
+| `mixed` | `mixed` | 逐项开关生效，不强制覆盖 |
+| `auto` | 无 | 启动时探测，落到上述之一后**冻结**，运行期不再切换 |
+
+约束：
+
+- `intranet` 是硬边界：即使单项配置为 true，也必须被模式覆盖为 false。
+- 模式切换只能通过重启完成，禁止运行期热切换。
+- `deployment.mode = auto` 探测失败时落到 `intranet`（安全默认）。
+
+## 密钥处理
+
+- `admin.auth.token`、数据库密码等敏感项禁止写入仓库配置文件。
+- 生产环境通过环境变量 `RSP_ADMIN__AUTH__TOKEN` 等注入。
+- 日志中必须脱敏，禁止打印 token 原文。

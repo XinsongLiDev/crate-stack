@@ -1,0 +1,92 @@
+# 功能对照
+
+## 本文档回答什么
+
+Java 版每项能力在 Rust 版的状态，作为迁移进度唯一事实来源。
+
+状态词定义见 [../README.md](../README.md#文档状态标记)。
+
+## 基础设施
+
+| 能力 | Java 位置 | Rust 目标 | 状态 |
+| --- | --- | --- | --- |
+| 统一响应 `ApiResult` | `rp-common/.../common/api/ApiResult.java` | `rsp-common` | 未开始 |
+| 分页 `PageResult` | `rp-common/.../common/api/PageResult.java` | `rsp-common` | 未开始 |
+| 错误码 282 条 | `rp-common/.../exception/ErrorCode.java` | `rsp-common::error` | 未开始 |
+| requestId 过滤 | `rp-common/.../common/web/RequestIdFilter.java` | `rsp-api` 中间件 | 未开始 |
+| 存储抽象 | `rp-infrastructure/.../storage/` | `rsp-infra::storage` | 未开始 |
+| 数据库实体 | `rp-infrastructure/.../entity/` | `rsp-infra::entity` | 未开始 |
+| 配置与 profile | `application*.yml` | `rsp-config` | 未开始 |
+| 任务队列（JobRunr） | `rp-platform` | `rsp-platform::job` | 未开始 |
+
+## 平台域
+
+| 能力 | 端点 | 状态 |
+| --- | --- | --- |
+| 仓库 CRUD | `/api/repositories` | 未开始 |
+| 仓库配置导入导出 | `/api/repositories/{kind}/export\|import` | 未开始 |
+| 代理仓库管理 | `/api/proxy-repositories` | 未开始 |
+| 代理预设与发现 | `/api/proxy-repositories/presets\|discover` | 未开始 |
+| 代理连通性测试 | `/api/proxy-repositories/{id}/test` | 未开始 |
+| 任务查询 | `/api/jobs` | 未开始 |
+| 仪表盘 | `/api/dashboard` | 未开始 |
+| 网络环境探测 | `/api/system/network-environment` | 未开始 |
+| 管理端会话 | `/api/admin/session` | 未开始 |
+
+## Cargo 域
+
+| 能力 | 端点 | 状态 |
+| --- | --- | --- |
+| sparse index 读取 | `GET /api/cargo/{registry}/{*indexPath}` | 未开始 |
+| registry 配置 | `GET /api/cargo/{registry}/config.json` | 未开始 |
+| crate 发布 | `PUT /api/cargo/{registry}/api/v1/crates/new` | 未开始 |
+| crate 下载 | `GET .../api/v1/crates/{name}/{version}/download` | 未开始 |
+| 版本列表 | `GET .../api/v1/crates` | 未开始 |
+| yank / unyank | `DELETE\|PUT .../yank` | 未开始 |
+| owner 管理 | `GET\|PUT\|DELETE .../owners` | 未开始 |
+| 当前用户 | `GET .../api/v1/me` | 未开始 |
+| Cargo 用户管理 | `/api/admin/cargo-users` | 未开始 |
+| 索引重建 | `POST /api/cargo/{registry}/indexes/rebuild` | 未开始 |
+| 代理索引 | `GET /api/cargo/{registry}/proxy/{*indexPath}` | 未开始 |
+| 代理 crate 下载 | `GET .../proxy-api/v1/crates/{name}/{version}/download` | 未开始 |
+| 仓库导出 | `GET /api/cargo-repositories/{registry}/export` | 未开始 |
+| 仓库导入 | `POST /api/cargo-repositories/{registry}/import` | 未开始 |
+| 导出任务 | `/api/cargo-repositories/export-tasks` | 未开始 |
+
+## rustup 域
+
+| 能力 | 端点 | 状态 |
+| --- | --- | --- |
+| dist 镜像 | `GET /api/rustup/dist/{*path}` | 未开始 |
+| update 镜像 | `GET /api/rustup/update/{*path}` | 未开始 |
+| 发布版本目录 | `/api/rustup/releases` | 未开始 |
+| 快照管理 | `/api/rustup/snapshots` | 未开始 |
+| 通道指针 | `/api/rustup/channels` | 未开始 |
+| 同步任务 | `/api/rustup/sync-tasks` | 未开始 |
+| 实时状态流 | `GET /api/rustup/sync-tasks/{taskId}/live` | 未开始 |
+| 快照导出 | `/api/rustup-repositories/{code}/export*` | 未开始 |
+| 快照导入 | `/api/rustup-repositories/{code}/import*` | 未开始 |
+| 多卷导入 | `.../import-multivolume-sessions` | 未开始 |
+| 导出任务 | `/api/rustup/export-tasks` | 未开始 |
+
+## 运维能力
+
+| 能力 | 端点 | 状态 |
+| --- | --- | --- |
+| 本地扫描配置 | `GET /api/local-scans/config` | 未开始 |
+| 导入收件箱扫描 | `POST /api/local-scans/import-inbox` | 未开始 |
+| 元数据重建 | `POST /api/local-scans/rebuild-metadata` | 未开始 |
+| 存储对账 | `POST /api/local-scans/storage-reconcile` | 未开始 |
+| 扫描任务查询 | `GET /api/local-scans/tasks/{jobId}` | 未开始 |
+| 分片上传 | `/api/chunk-uploads` | 未开始 |
+| 制品检索 | `GET /api/artifacts` | 未开始 |
+| 制品下载 | `GET /api/artifacts/{id}/download` | 未开始 |
+| 健康检查 | `GET /api/health` | 未开始 |
+
+## 不迁移
+
+| 能力 | 原因 |
+| --- | --- |
+| Spring Boot Actuator | 由 `/api/health` 与 `tracing` 指标替代 |
+| JobRunr 仪表盘 | 产品明确关闭；改由 `/api/jobs` 提供 |
+| MyBatis-Flex / AutoTable | 由 SeaORM 实体与迁移替代 |
