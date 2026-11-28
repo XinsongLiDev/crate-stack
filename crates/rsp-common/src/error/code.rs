@@ -1,6 +1,6 @@
 //! 稳定错误码目录。
 //!
-//! 由 docs/protocols/errors.md 机械生成，共 283 条；错误码名称与默认 HTTP 状态
+//! 由 docs/protocols/errors.md 机械生成，共 284 条；错误码名称与默认 HTTP 状态
 //! 必须与 Java 版逐条一致，发布后不可重命名或复用。新增错误码时先改文档再同步本文件。
 
 use std::fmt;
@@ -268,6 +268,8 @@ pub enum ErrorCode {
     ProxyPathEmpty,
     /// 代理路径不合法
     ProxyPathInvalid,
+    /// 代理镜像预设外部文件不合法
+    ProxyPresetFileInvalid,
     /// 代理仓库编码已存在
     ProxyRepositoryCodeExists,
     /// 代理仓库不存在
@@ -709,6 +711,7 @@ impl ErrorCode {
         Self::ProxyHttpUrlInvalid,
         Self::ProxyPathEmpty,
         Self::ProxyPathInvalid,
+        Self::ProxyPresetFileInvalid,
         Self::ProxyRepositoryCodeExists,
         Self::ProxyRepositoryNotFound,
         Self::ProxyRepositoryProtocolMismatch,
@@ -1001,6 +1004,7 @@ impl ErrorCode {
             Self::ProxyHttpUrlInvalid => "PROXY_HTTP_URL_INVALID",
             Self::ProxyPathEmpty => "PROXY_PATH_EMPTY",
             Self::ProxyPathInvalid => "PROXY_PATH_INVALID",
+            Self::ProxyPresetFileInvalid => "PROXY_PRESET_FILE_INVALID",
             Self::ProxyRepositoryCodeExists => "PROXY_REPOSITORY_CODE_EXISTS",
             Self::ProxyRepositoryNotFound => "PROXY_REPOSITORY_NOT_FOUND",
             Self::ProxyRepositoryProtocolMismatch => "PROXY_REPOSITORY_PROTOCOL_MISMATCH",
@@ -1318,6 +1322,7 @@ impl ErrorCode {
             Self::ProxyHttpUrlInvalid => 400,
             Self::ProxyPathEmpty => 400,
             Self::ProxyPathInvalid => 400,
+            Self::ProxyPresetFileInvalid => 500,
             Self::ProxyRepositoryCodeExists => 409,
             Self::ProxyRepositoryNotFound => 404,
             Self::ProxyRepositoryProtocolMismatch => 409,
@@ -1621,6 +1626,7 @@ impl ErrorCode {
             Self::ProxyHttpUrlInvalid => "HTTP 代理地址无效",
             Self::ProxyPathEmpty => "代理路径不能为空",
             Self::ProxyPathInvalid => "代理路径不合法",
+            Self::ProxyPresetFileInvalid => "代理镜像预设外部文件不合法",
             Self::ProxyRepositoryCodeExists => "代理仓库编码已存在",
             Self::ProxyRepositoryNotFound => "代理仓库不存在",
             Self::ProxyRepositoryProtocolMismatch => "代理仓库协议与绑定不匹配",
@@ -1814,8 +1820,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn catalog_has_283_entries() {
-        assert_eq!(ErrorCode::ALL.len(), 283);
+    fn catalog_has_284_entries() {
+        assert_eq!(ErrorCode::ALL.len(), 284);
     }
 
     #[test]
