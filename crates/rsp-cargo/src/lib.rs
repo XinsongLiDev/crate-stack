@@ -3,6 +3,7 @@
 pub mod bundle;
 pub mod download;
 pub mod http_cache;
+pub mod import;
 pub mod index;
 pub mod line;
 pub mod manifest;
@@ -29,6 +30,11 @@ pub use download::{CargoRegistryService, CrateFile, SOURCE_PROXY_CACHE};
 pub use http_cache::{
     CARGO_INDEX_MEDIA_TYPE, CargoIndexSnapshot, build_etag, format_http_date, is_not_modified,
     parse_http_date,
+};
+pub use import::{
+    ArtifactImportResponse, CargoImportCompletenessReport, CargoImportMetadataOnlyEntry,
+    CargoImportMissingDependency, CargoImportUnresolvedDependency, CargoRepositoryImportService,
+    MAX_CHECKSUMS_BYTES,
 };
 pub use index::{CRATE_NAME_MAX_LEN, CargoIndexPath};
 pub use manifest::{CrateMetadata, MAX_CARGO_TOML_BYTES, parse_manifest, read_metadata};

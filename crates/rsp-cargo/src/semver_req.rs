@@ -367,12 +367,17 @@ fn parse_wildcard(text: &str) -> Option<Vec<Comparator>> {
 ///
 /// 约束无法解析时返回 `false`，调用方据此把依赖归入「无法判定」。
 pub fn any_matches(requirement: &str, candidates: &[String]) -> bool {
-    let Some(requirement) = Requirement::parse(requirement) else {
-        return false;
-    };
-    candidates.iter().any(|candidate| {
+    matches_requirement(requirement, candidates).unwrap_or(false)
+}
+
+/// 三态判定：`None` 表示约束无法解析，`Some(true)` 表示存在匹配版本，`Some(false)` 表示全部不匹配。
+///
+/// 导入完整性分析需要区分「无法判定」与「确实缺失」，因此单独暴露三态接口。
+pub fn matches_requirement(requirement: &str, candidates: &[String]) -> Option<bool> {
+    let requirement = Requirement::parse(requirement)?;
+    Some(candidates.iter().any(|candidate| {
         SemverVersion::parse(candidate).is_some_and(|version| requirement.matches(&version))
-    })
+    }))
 }
 
 /// 约束是否可解析。
