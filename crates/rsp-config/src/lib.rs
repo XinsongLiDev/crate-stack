@@ -8,7 +8,8 @@ pub mod model;
 
 pub use loader::{ConfigError, DEFAULT_CONFIG_PATH, load, load_default};
 pub use model::{
-    AdminAuthConfig, AdminConfig, CargoUpstreamConfig, Config, DatabaseConfig, DeploymentConfig,
-    DeploymentMode, ProxyCacheConfig, ProxyConcurrencyConfig, ProxyConfig, RustupUpstreamConfig,
-    ServerConfig, StorageConfig,
+    AdminAuthConfig, AdminConfig, CargoAuthConfig, CargoConfig, CargoImportConfig,
+    CargoMergeConfig, CargoUpstreamConfig, Config, DEFAULT_PROXY_INDEX_MAX_BYTES, DatabaseConfig,
+    DeploymentConfig, DeploymentMode, ProxyCacheConfig, ProxyConcurrencyConfig, ProxyConfig,
+    RustupUpstreamConfig, ServerConfig, StorageConfig,
 };

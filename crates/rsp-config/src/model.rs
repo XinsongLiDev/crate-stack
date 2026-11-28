@@ -16,6 +16,7 @@ pub struct Config {
     pub storage: StorageConfig,
     pub deployment: DeploymentConfig,
     pub admin: AdminConfig,
+    pub cargo: CargoConfig,
     pub proxy: ProxyConfig,
 }
 
@@ -311,6 +312,81 @@ impl Default for ProxyCacheConfig {
 fn positive(value: Option<u32>) -> Option<u32> {
     value.filter(|value| *value > 0)
 }
+/// Cargo 域配置。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct CargoConfig {
+    pub auth: CargoAuthConfig,
+    pub import: CargoImportConfig,
+    pub merge: CargoMergeConfig,
+}
+
+/// Cargo token 认证配置。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct CargoAuthConfig {
+    /// 是否要求 Cargo 客户端携带 token。
+    pub enabled: bool,
+    /// 认证失败时返回给 Cargo 客户端的登录地址。
+    pub login_url: String,
+    /// 认证成功是否刷新 token 的最后使用时间。
+    pub update_last_used_time: bool,
+    /// 认证失败是否返回详细原因。
+    pub verbose_error: bool,
+}
+
+impl Default for CargoAuthConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            login_url: String::new(),
+            update_last_used_time: true,
+            verbose_error: false,
+        }
+    }
+}
+
+/// Cargo 仓库包导入配置。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct CargoImportConfig {
+    /// 是否允许部分成功的导入继续推进。
+    pub allow_partial: bool,
+    /// 单批写入条数。
+    pub batch_size: u32,
+}
+
+impl Default for CargoImportConfig {
+    fn default() -> Self {
+        Self {
+            allow_partial: false,
+            batch_size: 100,
+        }
+    }
+}
+
+/// Cargo sparse index 与代理索引合并配置。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct CargoMergeConfig {
+    /// 是否把上游代理索引合并进本地 sparse index。
+    pub proxy_index_enabled: bool,
+    /// 单个代理索引文件允许的最大字节数。
+    pub proxy_index_max_bytes: u64,
+}
+
+impl Default for CargoMergeConfig {
+    fn default() -> Self {
+        Self {
+            proxy_index_enabled: true,
+            proxy_index_max_bytes: 8_388_608,
+        }
+    }
+}
+
+/// 代理索引文件默认上限，配置值非正时回退。
+pub const DEFAULT_PROXY_INDEX_MAX_BYTES: u64 = 8_388_608;
+
 /// 管理端配置。
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -360,6 +436,13 @@ mod tests {
         assert!(!config.storage.fsync);
         assert_eq!(config.deployment.mode, DeploymentMode::Auto);
         assert_eq!(config.deployment.probe_timeout_ms, 2_000);
+        assert!(!config.cargo.auth.enabled);
+        assert!(config.cargo.auth.login_url.is_empty());
+        assert!(config.cargo.auth.update_last_used_time);
+        assert!(!config.cargo.import.allow_partial);
+        assert_eq!(config.cargo.import.batch_size, 100);
+        assert!(config.cargo.merge.proxy_index_enabled);
+        assert_eq!(config.cargo.merge.proxy_index_max_bytes, 8_388_608);
         assert_eq!(config.admin.auth.cookie_name, "rust_rsp_admin");
         assert_eq!(config.admin.auth.session_ttl_ms, 43_200_000);
         assert_eq!(config.proxy.concurrency.effective_max(), 64);

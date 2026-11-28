@@ -28,6 +28,20 @@ network_probe_enabled = true
 probe_timeout_ms = 2000
 probe_cache_ttl_ms = 300000
 
+[cargo.auth]
+enabled = false
+login_url = ""
+update_last_used_time = true
+verbose_error = false
+
+[cargo.import]
+allow_partial = false
+batch_size = 100
+
+[cargo.merge]
+proxy_index_enabled = true
+proxy_index_max_bytes = 8388608
+
 [admin.auth]
 enabled = false
 token = ""

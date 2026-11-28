@@ -6,7 +6,7 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::model::{Config, DeploymentMode};
+use crate::model::{Config, DEFAULT_PROXY_INDEX_MAX_BYTES, DeploymentMode};
 
 /// 默认配置文件相对路径。
 pub const DEFAULT_CONFIG_PATH: &str = "config/default.toml";
@@ -122,11 +122,23 @@ fn apply_env(config: &mut Config) -> Result<(), ConfigError> {
     if let Some(value) = env("RSP_ADMIN__AUTH__TOKEN") {
         config.admin.auth.token = value;
     }
+    if let Some(value) = parse_env::<bool>("RSP_CARGO__AUTH__ENABLED")? {
+        config.cargo.auth.enabled = value;
+    }
+    if let Some(value) = env("RSP_CARGO__AUTH__LOGIN_URL") {
+        config.cargo.auth.login_url = value;
+    }
+    if let Some(value) = parse_env::<bool>("RSP_CARGO__MERGE__PROXY_INDEX_ENABLED")? {
+        config.cargo.merge.proxy_index_enabled = value;
+    }
     Ok(())
 }
 
-/// 内网是硬边界：模式为 intranet 时强制关闭全部出网能力。
+/// 归一化配置：内网硬边界与零值回退。
 fn normalize(config: &mut Config) {
+    if config.cargo.merge.proxy_index_max_bytes == 0 {
+        config.cargo.merge.proxy_index_max_bytes = DEFAULT_PROXY_INDEX_MAX_BYTES;
+    }
     if config.deployment.mode.is_intranet() {
         config.deployment.offline_lock = true;
         config.deployment.direct_upload_enabled = false;
@@ -163,6 +175,11 @@ fn validate(config: &Config) -> Result<(), ConfigError> {
     if config.proxy.cache.swr_max_concurrency == 0 {
         return Err(ConfigError::Invalid(
             "proxy.cache.swr_max_concurrency 必须大于 0".to_owned(),
+        ));
+    }
+    if config.cargo.import.batch_size == 0 {
+        return Err(ConfigError::Invalid(
+            "cargo.import.batch_size 必须大于 0".to_owned(),
         ));
     }
     if config.proxy.cache.swr_queue_capacity == 0 {

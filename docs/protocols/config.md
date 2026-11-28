@@ -153,6 +153,9 @@ cleanup_delay_ms = 900000
 | `[storage]` | `StorageConfig` | 已实现 |
 | `[deployment]` | `DeploymentConfig` | 已实现，含 intranet 硬边界规整 |
 | `[admin.auth]` | `AdminAuthConfig` | 已实现 |
+| `[cargo.auth]` | `CargoAuthConfig` | 已实现 |
+| `[cargo.import]` | `CargoImportConfig` | 已实现 |
+| `[cargo.merge]` | `CargoMergeConfig` | 已实现，`proxy_index_max_bytes` 为 0 时回退 8388608 |
 | `[proxy.concurrency]` | `ProxyConcurrencyConfig` | 已实现，`effective_max/effective_cargo/effective_rustup` |
 | `[proxy.cargo]` | `CargoUpstreamConfig` | 已实现 |
 | `[proxy.rustup]` | `RustupUpstreamConfig` | 已实现 |
@@ -164,6 +167,8 @@ cleanup_delay_ms = 900000
 
 - `[proxy.concurrency]` 的 `max` 非正值回退 64；`cargo`、`rustup` 缺省或为 0 时继承 `effective_max()`。
 - `proxy.cache.eviction_target_percent` 取值必须在 `1..=100`，`swr_max_concurrency` 与 `swr_queue_capacity` 必须大于 0，否则启动即失败。
+- `cargo.merge.proxy_index_max_bytes` 为 0 时回退 `8388608`（8 MiB）；`cargo.import.batch_size` 必须大于 0。
+- `cargo.auth.enabled = true` 时，Cargo 客户端请求必须携带 `Authorization` token，认证失败按 `docs/protocols/http.md` 的 Cargo 错误格式返回并附 `WWW-Authenticate: Cargo login_url="{login_url}"`。
 - `config/default.toml` 必须与本节默认值逐项一致，修改默认值需同时改文档、配置样例与 `crates/rsp-config/src/model.rs` 的 `Default` 实现。
 
 ## profile 语义
