@@ -106,7 +106,7 @@ Java → Rust 迁移的阶段划分、每阶段交付物与验收标准，以及
 
 阶段 4 已全部交付。
 
-### 阶段 5：Cargo 域（进行中）
+### 阶段 5：Cargo 域（已交付）
 
 交付：sparse index、发布、下载、yank/unyank、owner、代理索引与制品缓存、导入导出。
 
@@ -148,7 +148,7 @@ Java → Rust 迁移的阶段划分、每阶段交付物与验收标准，以及
    `crates/rsp-platform/src/artifact.rs`（制品检索与下载）；路由见
    `crates/rsp-api/src/routes/cargo_repository.rs` 与 `crates/rsp-api/src/routes/artifact.rs`。
 
-剩余：无（本阶段能力已全部落地）。
+阶段 5 已全部交付。
 
 ### 阶段 6：rustup 域（已完成）
 
@@ -168,7 +168,7 @@ Java → Rust 迁移的阶段划分、每阶段交付物与验收标准，以及
 验收：`crates/rsp-api/tests/` 下 rustup 相关集成测试覆盖 dist/update、发布目录、快照、channel、
 同步任务、仓库离线包与导出任务的成功与错误路径。
 
-### 阶段 7：运维能力（进行中）
+### 阶段 7：运维能力（已交付）
 
 交付：本地扫描、存储对账、分片上传、导出容量保护、仪表盘统计、OpenAPI 文档。
 

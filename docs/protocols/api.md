@@ -182,7 +182,7 @@
 
 ### 仓库域请求与响应
 
-七个已实现端点（导出/导入待实现）的字段与规则如下，JSON 一律 camelCase。
+九个已实现端点（含仓库级离线包导出与导入）的字段与规则如下，JSON 一律 camelCase。
 
 `CreateRepositoryRequest`：
 
@@ -922,12 +922,13 @@ Cargo token 认证中间件（`crates/rsp-api/src/cargo_auth.rs`）只作用于 
 
 响应：
 
-- 导出：`Content-Type: application/octet-stream`，不带 `ETag`，支持 `Range`。包体与 `/api/cargo-repositories/{registryCode}/export` 完全一致（v2 格式）。
+- 导出：`Content-Type: application/octet-stream`，不带 `ETag`，支持 `Range`。Cargo 分支包体与 `/api/cargo-repositories/{registryCode}/export` 完全一致（v2 格式）；rustup 分支包体与 `/api/rustup-repositories/rustup/export` 一致（rustup v2 单卷 tar）。
 - 导入：`ApiResult<RepositoryImportResponse>`，`RepositoryImportResponse` 字段为 `{repositoryKind, imported, skipped, conflicts, snapshots, completeness}`；Cargo 分支 `snapshots = 0`，`completeness` 为完整性报告；rustup 分支 `completeness` 省略。
 
 约束：
 
-- rustup 分支尚未迁移，`kind = rustup`/`2` 时导出与导入均返回 `400` + `RUSTUP_REPOSITORY_V2_FEATURE_UNSUPPORTED`「rustup v2 包特性不受支持」。
+- rustup 分支复用 rustup 仓库 v2 离线包实现：导出固定仓库编码 `rustup`，按 `downloadedOnly` 决定是否携带二进制，包格式与 `/api/rustup-repositories/rustup/export` 完全一致；导入接受同一 tar 包并返回 `snapshots` = 导入快照数，`imported`/`skipped` 为各快照文件计数之和，`conflicts` 固定 `0`、`completeness` 省略。
+- rustup 仓库无快照时导出返回 `400` + `RUSTUP_EXPORT_SNAPSHOTS_EMPTY`「没有可导出的快照」。
 - 导入请求未携带 `file` 字段或字段内容为空时返回 `400` + `REPOSITORY_IMPORT_FILE_EMPTY`「仓库导入包不能为空」。
 - 导入语义、包格式与错误码与 [Cargo 仓库离线包实现约定](#cargo-仓库离线包实现约定) 相同，本端点仅做仓库类型分派与响应包装。
 
