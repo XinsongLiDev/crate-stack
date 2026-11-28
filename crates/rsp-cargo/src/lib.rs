@@ -1,5 +1,6 @@
 //! Cargo 域：私有 registry、sparse index、发布下载与代理缓存。
 
+pub mod download;
 pub mod http_cache;
 pub mod index;
 pub mod line;
@@ -8,8 +9,10 @@ pub mod registry;
 pub mod service;
 pub mod version;
 
+pub use download::{CargoRegistryService, CrateFile, SOURCE_PROXY_CACHE};
 pub use http_cache::{
     CARGO_INDEX_MEDIA_TYPE, CargoIndexSnapshot, build_etag, format_http_date, is_not_modified,
+    parse_http_date,
 };
 pub use index::{CRATE_NAME_MAX_LEN, CargoIndexPath};
 pub use model::{
