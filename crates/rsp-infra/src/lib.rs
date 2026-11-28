@@ -2,6 +2,9 @@
 //!
 //! 本层不感知具体业务域，只暴露可复用的技术能力。
 
+pub mod db;
+pub mod entity;
 pub mod error;
 
+pub use db::{connect, run_migrations};
 pub use error::InfraError;

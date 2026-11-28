@@ -15,8 +15,8 @@ Java 版每项能力在 Rust 版的状态，作为迁移进度唯一事实来源
 | 错误码 282 条 | `rp-common/.../exception/ErrorCode.java` | `rsp-common::error` | 已对齐 |
 | requestId 过滤 | `rp-common/.../common/web/RequestIdFilter.java` | `rsp-api` 中间件 | 已对齐 |
 | 存储抽象 | `rp-infrastructure/.../storage/` | `rsp-infra::storage` | 未开始 |
-| 数据库实体 | `rp-infrastructure/.../entity/` | `rsp-infra::entity` | 未开始 |
-| 配置与 profile | `application*.yml` | `rsp-config` | 进行中 |
+| 数据库实体 | `rp-infrastructure/.../entity/` | `rsp-infra::entity` | 已对齐 |
+| 配置与 profile | `application*.yml` | `rsp-config` | 已对齐 |
 | 任务队列（JobRunr） | `rp-platform` | `rsp-platform::job` | 未开始 |
 
 ## 平台域

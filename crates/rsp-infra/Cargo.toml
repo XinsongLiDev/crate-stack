@@ -15,3 +15,5 @@ thiserror.workspace = true
 tracing.workspace = true
 tokio.workspace = true
 chrono.workspace = true
+sea-orm = { version = "2", features = ["sqlx-postgres", "runtime-tokio-rustls", "macros"] }
+sea-orm-migration = { version = "2", features = ["runtime-tokio-rustls", "sqlx-postgres"] }

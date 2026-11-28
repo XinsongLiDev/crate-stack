@@ -550,3 +550,14 @@ SHA-256 mtime 缓存表
 索引：
 
 - `uk_sha256_cache_path`（UNIQUE）`file_path` —— 文件路径唯一索引
+
+## Rust 侧落地
+
+- 初始迁移：`migrations/20260101000000_init_schema.sql`，19 张表 + 79 条索引，全部 `IF NOT EXISTS`，可重复执行。
+- 实体：`crates/rsp-infra/src/entity/`，每个表一个文件，由 `DeriveEntityModel` 生成 `Entity` / `Column` / `ActiveModel`。
+- 迁移执行：`rsp_infra::run_migrations(&db)` 读取 `migrations/` 下全部 `.sql`，按文件名前缀版本号排序，
+  已应用版本记录在 `rsp_schema_migrations(version, file_name, applied_at)`，每个文件在独立事务内执行。
+- 保留字列：`job.type` 在 Rust 中映射为 `job_type` 字段 + `#[sea_orm(column_name = "type")]`。
+- 一致性校验：`crates/rsp-infra/tests/entity_columns.rs` 断言 19 张表的列数与本文档一致；
+  `crates/rsp-infra/examples/schema_verify.rs` 在独立 schema 中执行迁移并核对表与列数。
+- 时间列在实体中为 `DateTimeWithTimeZone`，`sha256_mtime_cache.mtime` / `last_accessed_at` 为毫秒时间戳 `i64`，不转时间类型。

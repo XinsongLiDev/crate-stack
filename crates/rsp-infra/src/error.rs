@@ -16,4 +16,7 @@ pub enum InfraError {
     /// 资源不存在。
     #[error("资源不存在: {0}")]
     NotFound(String),
+    /// 数据库迁移失败。
+    #[error("数据库迁移失败: {0}")]
+    Migration(String),
 }
