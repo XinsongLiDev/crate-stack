@@ -230,7 +230,7 @@ fn export_task_service(state: &AppState) -> Result<CargoExportTaskService, ApiEr
 }
 
 /// 输出离线包二进制响应。
-async fn bundle_response(
+pub(crate) async fn bundle_response(
     path: PathBuf,
     file_name: String,
     etag: Option<String>,
@@ -250,7 +250,10 @@ async fn export_file_response(file: ExportFile, headers: &HeaderMap) -> Result<R
 }
 
 /// 读取指定名称的单个 multipart 字段。
-async fn read_single_field(multipart: &mut Multipart, name: &str) -> Result<Bytes, ApiError> {
+pub(crate) async fn read_single_field(
+    multipart: &mut Multipart,
+    name: &str,
+) -> Result<Bytes, ApiError> {
     let mut payload: Option<Bytes> = None;
     while let Some(field) = multipart.next_field().await.map_err(multipart_error)? {
         if field.name() != Some(name) || payload.is_some() {
@@ -279,7 +282,7 @@ async fn read_file_fields(multipart: &mut Multipart) -> Result<Vec<(String, Vec<
 }
 
 /// 把 multipart 解析失败映射成统一的请求错误。
-fn multipart_error(error: axum::extract::multipart::MultipartError) -> ApiError {
+pub(crate) fn multipart_error(error: axum::extract::multipart::MultipartError) -> ApiError {
     tracing::warn!(error = %error, "解析 multipart 请求失败");
     ApiError::with_message(ErrorCode::CargoRequestInvalid, error.body_text())
 }
