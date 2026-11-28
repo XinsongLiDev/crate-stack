@@ -69,6 +69,7 @@ pub fn build_routes(state: Arc<AppState>) -> Router {
         .merge(rustup_repository_routes)
         .merge(routes::rustup_export_task::routes())
         .merge(routes::system::routes())
+        .merge(crate::openapi::routes())
         .fallback(error::not_found)
         .method_not_allowed_fallback(error::method_not_allowed)
         .with_state(state_for_health)

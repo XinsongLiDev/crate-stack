@@ -26,6 +26,8 @@ chrono.workspace = true
 http.workspace = true
 sea-orm = { version = "2", features = ["sqlx-postgres", "runtime-tokio-rustls", "macros"] }
 futures-util = "0.3"
+utoipa = { version = "6", default-features = false, features = ["macros"] }
+utoipa-swagger-ui = { version = "10.0.2", default-features = false, features = ["vendored"] }
 
 [dev-dependencies]
 axum-test = "18"
@@ -34,4 +36,3 @@ tar = "0.4"
 flate2 = "1"
 sha2 = "0.10"
 hex = "0.4"
-

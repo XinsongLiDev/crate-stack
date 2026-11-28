@@ -1,0 +1,133 @@
+//! OpenAPI 文档与 Swagger UI 集成测试。
+//!
+//! 不依赖数据库：两个端点都是纯静态资源，直接用无库 AppState 构建路由。
+
+use axum_test::TestServer;
+use rsp_api::AppState;
+use rsp_config::Config;
+use serde_json::Value;
+
+/// 构造无数据库的测试服务器。
+fn server() -> TestServer {
+    let state = AppState::new(Config::default());
+    TestServer::new(rsp_api::build_router(state)).expect("测试服务器构建失败")
+}
+
+#[tokio::test]
+async fn openapi_document_exposes_all_paths() {
+    let server = server();
+    let response = server.get("/api/openapi.json").await;
+    response.assert_status_ok();
+    let body: Value = response.json();
+    assert_eq!(body["openapi"], "3.1.0");
+    assert_eq!(body["info"]["title"], "RSP Manager API");
+    let paths = body["paths"].as_object().expect("paths 必须是对象");
+    assert!(paths.len() >= 80, "路径数量不足：{}", paths.len());
+    for expected in [
+        "/api/health",
+        "/api/admin/session",
+        "/api/repositories",
+        "/api/proxy-repositories",
+        "/api/cargo/{registry_code}/config.json",
+        "/api/cargo/{registry_code}/api/v1/crates/new",
+        "/api/cargo/{registry_code}/proxy/{*index_path}",
+        "/api/cargo-repositories/{registry_code}/export",
+        "/api/rustup/sync-tasks/{task_id}/live",
+        "/api/rustup-repositories/{repository_code}/export-multivolume",
+        "/api/dashboard",
+    ] {
+        assert!(paths.contains_key(expected), "缺少路径 {expected}");
+    }
+    let schemas = body["components"]["schemas"]
+        .as_object()
+        .expect("components.schemas 必须是对象");
+    assert!(schemas.contains_key("PageResult"));
+    assert!(schemas.contains_key("RustupSyncTaskView"));
+    assert!(body["components"]["securitySchemes"]["adminToken"].is_object());
+    assert!(body["components"]["securitySchemes"]["cargoToken"].is_object());
+}
+
+#[tokio::test]
+async fn openapi_references_are_resolvable() {
+    let server = server();
+    let body: Value = server.get("/api/openapi.json").await.json();
+    let schemas = body["components"]["schemas"]
+        .as_object()
+        .expect("components.schemas 必须是对象");
+    let mut missing: Vec<String> = Vec::new();
+    collect_schema_refs(&body, &mut |name| {
+        if !schemas.contains_key(name) {
+            missing.push(name.to_owned());
+        }
+    });
+    assert!(missing.is_empty(), "存在未定义的 schema 引用：{missing:?}");
+}
+
+/// 递归收集文档中全部 `#/components/schemas/{name}` 引用。
+fn collect_schema_refs(value: &Value, visit: &mut impl FnMut(&str)) {
+    match value {
+        Value::Object(map) => {
+            for (key, child) in map {
+                if key == "$ref"
+                    && let Some(name) = child
+                        .as_str()
+                        .and_then(|r| r.strip_prefix("#/components/schemas/"))
+                {
+                    visit(name);
+                    continue;
+                }
+                collect_schema_refs(child, visit);
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                collect_schema_refs(item, visit);
+            }
+        }
+        _ => {}
+    }
+}
+
+#[tokio::test]
+async fn openapi_document_has_tags_and_servers() {
+    let server = server();
+    let body: Value = server.get("/api/openapi.json").await.json();
+    let tags = body["tags"].as_array().expect("tags 必须是数组");
+    assert!(tags.len() >= 15, "标签数量不足：{}", tags.len());
+    assert_eq!(body["servers"][0]["url"], "/");
+}
+
+#[tokio::test]
+async fn swagger_ui_index_is_served() {
+    let server = server();
+    let response = server.get("/swagger-ui").await;
+    response.assert_status_ok();
+    let content_type = response
+        .headers()
+        .get("content-type")
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default()
+        .to_owned();
+    assert!(
+        content_type.contains("text/html"),
+        "content-type: {content_type}"
+    );
+    let body = response.text();
+    assert!(body.contains("swagger-ui"));
+}
+
+#[tokio::test]
+async fn swagger_ui_asset_is_served() {
+    let server = server();
+    let response = server.get("/swagger-ui/swagger-initializer.js").await;
+    response.assert_status_ok();
+    let body = response.text();
+    assert!(body.contains("/api/openapi.json"));
+}
+
+#[tokio::test]
+async fn swagger_ui_unknown_asset_returns_404() {
+    let server = server();
+    let response = server.get("/swagger-ui/not-exists.js").await;
+    response.assert_status_not_found();
+}

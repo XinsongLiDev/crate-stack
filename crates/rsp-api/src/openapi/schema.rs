@@ -1,0 +1,1092 @@
+//! OpenAPI 组件 schema。
+//!
+//! 只为响应外壳与高频视图定义精确 schema；字段极多的内部结构用自由对象表示，
+//! 避免把 200 余个 DTO 全部改造成 `ToSchema`。
+
+use utoipa::openapi::{Components, ComponentsBuilder, RefOr, Schema};
+
+use super::support::{array, boolean, date_time, int64, integer, obj, object, reference, string};
+
+/// 分页响应体。
+fn page_result() -> RefOr<Schema> {
+    obj(
+        &[
+            ("items", array(object())),
+            ("page", int64()),
+            ("size", int64()),
+            ("total", int64()),
+            ("hasNext", boolean()),
+        ],
+        &["items", "page", "size", "total", "hasNext"],
+    )
+}
+
+/// 构造全部组件。
+pub fn components() -> Components {
+    let builder = ComponentsBuilder::new()
+        .schema("PageResult", page_result())
+        .schema("CargoErrorResponse", cargo_error_response())
+        .schema("JobView", job_view())
+        .schema("RepositoryView", repository_view())
+        .schema("RepositoryConfigView", repository_config_view())
+        .schema("ProxyRepositoryView", proxy_repository_view())
+        .schema("ProxyBindingView", proxy_binding_view())
+        .schema("ProxyEndpointTestView", proxy_endpoint_test_view())
+        .schema("ProxyTestView", proxy_test_view())
+        .schema("ProxyUpstreamDiscoveryView", proxy_discovery_view())
+        .schema("ProxyUpstreamPresetView", proxy_preset_view())
+        .schema("AdminSessionView", admin_session_view())
+        .schema("ArtifactView", artifact_view())
+        .schema("DashboardView", dashboard_view())
+        .schema("NetworkEnvironmentView", network_environment_view())
+        .schema("CargoUserResponse", cargo_user_view())
+        .schema("CrateVersionView", crate_version_view())
+        .schema("CargoIndexRebuildResponse", cargo_rebuild_view())
+        .schema("ChunkUploadSessionResponse", chunk_session_view())
+        .schema("ChunkUploadPartResponse", chunk_part_view())
+        .schema("ArtifactImportResponse", artifact_import_view())
+        .schema("RepositoryImportResponse", repository_import_view())
+        .schema("CargoExportTaskResult", cargo_export_result_view())
+        .schema("CargoRepositoryExportBundleResult", cargo_bundle_view())
+        .schema("LocalScanConfigResponse", local_scan_config_view())
+        .schema("LocalScanResponse", local_scan_response_view())
+        .schema("RustupSnapshotView", rustup_snapshot_view())
+        .schema("RustupPackageFileView", rustup_package_file_view())
+        .schema("RustupMatrixView", rustup_matrix_view())
+        .schema("RustupSnapshotOptionsView", rustup_snapshot_options_view())
+        .schema("RustupSnapshotDeleteView", rustup_snapshot_delete_view())
+        .schema("RustupReleaseVersionView", rustup_release_view())
+        .schema("RustupReleaseSyncView", rustup_release_sync_view())
+        .schema("RustupChannelPointerView", rustup_channel_view())
+        .schema("RustupSyncTaskView", rustup_sync_task_view())
+        .schema("RustupSyncTaskFileView", rustup_sync_file_view())
+        .schema("RustupSyncTaskLiveView", rustup_sync_live_view())
+        .schema("RustupSyncTaskControlView", rustup_sync_control_view())
+        .schema("RustupExportTaskResult", rustup_export_result_view())
+        .schema("RustupSnapshotImportResponse", rustup_import_view())
+        .schema(
+            "RustupMultiVolumeUploadSessionResponse",
+            rustup_upload_session_view(),
+        )
+        .schema(
+            "RustupRepositoryMultiVolumeExportResponse",
+            rustup_multivolume_export_view(),
+        );
+    builder.build()
+}
+
+/// Cargo 原生错误响应。
+fn cargo_error_response() -> RefOr<Schema> {
+    obj(
+        &[("errors", array(obj(&[("detail", string())], &["detail"])))],
+        &["errors"],
+    )
+}
+
+/// 任务视图。
+fn job_view() -> RefOr<Schema> {
+    obj(
+        &[
+            ("id", int64()),
+            ("jobType", integer()),
+            ("status", integer()),
+            ("title", string()),
+            ("progress", integer()),
+            ("requestJson", string()),
+            ("resultJson", string()),
+            ("errorMessage", string()),
+            ("createdAt", date_time()),
+            ("updatedAt", date_time()),
+        ],
+        &[
+            "id",
+            "jobType",
+            "status",
+            "title",
+            "progress",
+            "createdAt",
+            "updatedAt",
+        ],
+    )
+}
+
+/// 仓库视图。
+fn repository_view() -> RefOr<Schema> {
+    obj(
+        &[
+            ("id", int64()),
+            ("code", string()),
+            ("name", string()),
+            ("kind", integer()),
+            ("description", string()),
+            ("enabled", boolean()),
+            ("createdAt", date_time()),
+            ("updatedAt", date_time()),
+        ],
+        &[
+            "id",
+            "code",
+            "name",
+            "kind",
+            "enabled",
+            "createdAt",
+            "updatedAt",
+        ],
+    )
+}
+
+/// 仓库配置视图。
+fn repository_config_view() -> RefOr<Schema> {
+    obj(
+        &[
+            ("repository", reference("RepositoryView")),
+            ("proxyMembers", array(reference("ProxyBindingView"))),
+            (
+                "availableProxyRepositories",
+                array(reference("ProxyRepositoryView")),
+            ),
+        ],
+        &["repository", "proxyMembers", "availableProxyRepositories"],
+    )
+}
+
+/// 代理仓库视图。
+fn proxy_repository_view() -> RefOr<Schema> {
+    let optional_strings = [
+        "upstreamBaseUrl",
+        "cargoIndexUrl",
+        "cargoCratesUrl",
+        "rustupDistUrl",
+        "rustupUpdateUrl",
+        "httpProxyUrl",
+        "userAgent",
+    ];
+    let optional_ints = [
+        "connectTimeoutMs",
+        "readTimeoutMs",
+        "responseTimeoutMs",
+        "downloadIdleTimeoutMs",
+        "downloadTotalTimeoutMs",
+        "retryCount",
+        "retryBackoffMs",
+        "maxRedirects",
+        "maxConcurrentDownloads",
+    ];
+    let mut props: Vec<(&str, RefOr<Schema>)> = vec![
+        ("id", int64()),
+        ("code", string()),
+        ("name", string()),
+        ("protocolType", integer()),
+    ];
+    for name in optional_strings {
+        props.push((name, string()));
+    }
+    props.push(("enabled", boolean()));
+    for name in optional_ints {
+        props.push((name, integer()));
+    }
+    props.push(("tlsVerify", boolean()));
+    props.push(("createdAt", date_time()));
+    props.push(("updatedAt", date_time()));
+    obj(
+        &props,
+        &[
+            "id",
+            "code",
+            "name",
+            "protocolType",
+            "enabled",
+            "createdAt",
+            "updatedAt",
+        ],
+    )
+}
+
+/// 代理绑定视图。
+fn proxy_binding_view() -> RefOr<Schema> {
+    obj(
+        &[
+            ("id", int64()),
+            ("repositoryId", int64()),
+            ("proxyRepositoryId", int64()),
+            ("priority", integer()),
+            ("failoverPolicy", string()),
+            ("enabled", boolean()),
+            ("proxyRepository", reference("ProxyRepositoryView")),
+            ("createdAt", date_time()),
+            ("updatedAt", date_time()),
+        ],
+        &[
+            "id",
+            "repositoryId",
+            "proxyRepositoryId",
+            "priority",
+            "failoverPolicy",
+            "enabled",
+            "createdAt",
+            "updatedAt",
+        ],
+    )
+}
+
+/// 单个端点探测结果。
+fn proxy_endpoint_test_view() -> RefOr<Schema> {
+    obj(
+        &[
+            ("endpointType", integer()),
+            ("name", string()),
+            ("upstreamRoot", string()),
+            ("probePath", string()),
+            ("probeUrl", string()),
+            ("success", boolean()),
+            ("statusCode", integer()),
+            ("elapsedMillis", int64()),
+            ("message", string()),
+            ("repositoryId", int64()),
+            ("repositoryCode", string()),
+            ("repositoryName", string()),
+            ("proxyRepositoryId", int64()),
+            ("proxyRepositoryCode", string()),
+            ("proxyRepositoryName", string()),
+            ("bindingId", int64()),
+            ("priority", integer()),
+            ("bindingEnabled", boolean()),
+            ("proxyRepositoryEnabled", boolean()),
+        ],
+        &["name", "success", "elapsedMillis", "message"],
+    )
+}
+
+/// 端点探测汇总。
+fn proxy_test_view() -> RefOr<Schema> {
+    obj(
+        &[
+            ("enabled", boolean()),
+            ("endpoints", array(reference("ProxyEndpointTestView"))),
+        ],
+        &["enabled", "endpoints"],
+    )
+}
+
+/// 上游发现结果。
+fn proxy_discovery_view() -> RefOr<Schema> {
+    obj(
+        &[
+            ("upstreamBaseUrl", string()),
+            ("source", integer()),
+            ("confidence", integer()),
+            (
+                "endpoints",
+                array(obj(
+                    &[("kind", integer()), ("url", string())],
+                    &["kind", "url"],
+                )),
+            ),
+            ("warnings", array(string())),
+        ],
+        &[
+            "upstreamBaseUrl",
+            "source",
+            "confidence",
+            "endpoints",
+            "warnings",
+        ],
+    )
+}
+
+/// 内置预设。
+fn proxy_preset_view() -> RefOr<Schema> {
+    obj(
+        &[
+            ("id", string()),
+            ("name", string()),
+            ("baseUrl", string()),
+            ("protocolTypes", array(integer())),
+        ],
+        &["id", "name", "baseUrl", "protocolTypes"],
+    )
+}
+
+/// 管理端会话视图。
+fn admin_session_view() -> RefOr<Schema> {
+    obj(
+        &[("enabled", boolean()), ("authenticated", boolean())],
+        &["enabled", "authenticated"],
+    )
+}
+
+/// 制品视图。
+fn artifact_view() -> RefOr<Schema> {
+    obj(
+        &[
+            ("id", int64()),
+            ("kind", integer()),
+            ("source", integer()),
+            ("packageName", string()),
+            ("packageVersion", string()),
+            ("fileName", string()),
+            ("sizeBytes", int64()),
+            ("sha256", string()),
+            ("contentType", string()),
+            ("createdAt", date_time()),
+            ("updatedAt", date_time()),
+        ],
+        &[
+            "id",
+            "kind",
+            "source",
+            "fileName",
+            "sizeBytes",
+            "sha256",
+            "createdAt",
+            "updatedAt",
+        ],
+    )
+}
+
+/// 仪表盘视图。
+fn dashboard_view() -> RefOr<Schema> {
+    obj(
+        &[
+            ("cargoArtifacts", int64()),
+            ("cargoRegistryVersions", int64()),
+            ("rustupArtifacts", int64()),
+            ("repositories", int64()),
+            ("storageBytes", int64()),
+        ],
+        &[
+            "cargoArtifacts",
+            "cargoRegistryVersions",
+            "rustupArtifacts",
+            "repositories",
+            "storageBytes",
+        ],
+    )
+}
+
+/// 网络环境视图。
+fn network_environment_view() -> RefOr<Schema> {
+    obj(
+        &[
+            ("deploymentMode", integer()),
+            ("environment", integer()),
+            ("offlineLock", boolean()),
+            ("directUploadAllowed", boolean()),
+            ("onlineRustupAllowed", boolean()),
+            ("cargoProxyFetchAllowed", boolean()),
+            ("detectedAt", date_time()),
+            ("reasons", array(string())),
+        ],
+        &[
+            "deploymentMode",
+            "environment",
+            "offlineLock",
+            "directUploadAllowed",
+            "onlineRustupAllowed",
+            "cargoProxyFetchAllowed",
+            "detectedAt",
+            "reasons",
+        ],
+    )
+}
+
+/// Cargo 用户视图。
+fn cargo_user_view() -> RefOr<Schema> {
+    obj(
+        &[
+            ("id", int64()),
+            ("username", string()),
+            ("token", string()),
+            ("enabled", boolean()),
+            ("description", string()),
+            ("createdAt", date_time()),
+            ("updatedAt", date_time()),
+            ("lastUsedAt", date_time()),
+        ],
+        &["id", "username", "enabled", "createdAt", "updatedAt"],
+    )
+}
+
+/// crate 版本视图。
+fn crate_version_view() -> RefOr<Schema> {
+    obj(
+        &[
+            ("id", int64()),
+            ("registryCode", string()),
+            ("crateName", string()),
+            ("crateVersion", string()),
+            ("yanked", boolean()),
+            ("sizeBytes", int64()),
+            ("sha256", string()),
+            ("source", integer()),
+            ("createdAt", date_time()),
+            ("updatedAt", date_time()),
+        ],
+        &[
+            "id",
+            "registryCode",
+            "crateName",
+            "crateVersion",
+            "yanked",
+            "sizeBytes",
+            "sha256",
+            "source",
+            "createdAt",
+            "updatedAt",
+        ],
+    )
+}
+
+/// 索引重建结果。
+fn cargo_rebuild_view() -> RefOr<Schema> {
+    obj(
+        &[
+            ("registryCode", string()),
+            ("crateCount", int64()),
+            ("versionCount", int64()),
+            ("indexRoot", string()),
+            ("scannedFileCount", int64()),
+            ("registeredVersionCount", int64()),
+            ("refreshedVersionCount", int64()),
+            ("skippedFileCount", int64()),
+            ("failedFileCount", int64()),
+            ("validatedVersionCount", int64()),
+            ("invalidVersionCount", int64()),
+            ("prunedVersionCount", int64()),
+        ],
+        &["registryCode", "crateCount", "versionCount", "indexRoot"],
+    )
+}
+
+/// 分片上传会话。
+fn chunk_session_view() -> RefOr<Schema> {
+    obj(
+        &[
+            ("uploadId", string()),
+            ("uploadType", integer()),
+            ("fileName", string()),
+            ("totalSize", int64()),
+            ("sha256", string()),
+            ("chunkSize", int64()),
+            ("totalChunks", integer()),
+            ("uploadedChunks", array(integer())),
+            ("uploadedBytes", int64()),
+            ("completed", boolean()),
+        ],
+        &[
+            "uploadId",
+            "uploadType",
+            "fileName",
+            "totalSize",
+            "chunkSize",
+            "totalChunks",
+            "uploadedChunks",
+            "uploadedBytes",
+            "completed",
+        ],
+    )
+}
+
+/// 分片上传结果。
+fn chunk_part_view() -> RefOr<Schema> {
+    obj(
+        &[
+            ("uploadId", string()),
+            ("chunkIndex", integer()),
+            ("chunkSize", int64()),
+            ("uploadedChunks", integer()),
+            ("totalChunks", integer()),
+        ],
+        &[
+            "uploadId",
+            "chunkIndex",
+            "chunkSize",
+            "uploadedChunks",
+            "totalChunks",
+        ],
+    )
+}
+
+/// 离线包导入结果。
+fn artifact_import_view() -> RefOr<Schema> {
+    obj(
+        &[
+            ("imported", int64()),
+            ("skipped", int64()),
+            ("conflicts", int64()),
+            ("completeness", object()),
+        ],
+        &["imported", "skipped", "conflicts"],
+    )
+}
+
+/// Cargo 导出任务结果。
+fn cargo_export_result_view() -> RefOr<Schema> {
+    obj(
+        &[
+            ("relativePath", string()),
+            ("fileName", string()),
+            ("sizeBytes", int64()),
+            ("sha256", string()),
+            ("crateCount", integer()),
+            ("skippedMissingCount", integer()),
+            ("registryCode", string()),
+            ("packageName", string()),
+            ("packageVersion", string()),
+            ("source", integer()),
+            ("strict", boolean()),
+            ("registryCodes", array(string())),
+            ("artifacts", array(object())),
+        ],
+        &[
+            "sizeBytes",
+            "crateCount",
+            "strict",
+            "registryCodes",
+            "artifacts",
+        ],
+    )
+}
+
+/// Cargo 仓库包导出结果。
+fn cargo_bundle_view() -> RefOr<Schema> {
+    obj(
+        &[
+            ("relativePath", string()),
+            ("fileName", string()),
+            ("sizeBytes", int64()),
+            ("sha256", string()),
+            ("crateCount", integer()),
+            ("skippedMissingCount", integer()),
+            ("registryCode", string()),
+        ],
+        &[
+            "relativePath",
+            "fileName",
+            "sizeBytes",
+            "sha256",
+            "crateCount",
+            "registryCode",
+        ],
+    )
+}
+
+/// 本地扫描配置。
+fn local_scan_config_view() -> RefOr<Schema> {
+    obj(
+        &[
+            ("enabled", boolean()),
+            ("importInboxRoot", string()),
+            ("storageRoot", string()),
+            ("fixedDelay", int64()),
+            ("stableQuietPeriodMillis", int64()),
+            ("maxFilesPerRun", int64()),
+        ],
+        &[
+            "enabled",
+            "importInboxRoot",
+            "storageRoot",
+            "fixedDelay",
+            "stableQuietPeriodMillis",
+            "maxFilesPerRun",
+        ],
+    )
+}
+
+/// 本地扫描结果。
+fn local_scan_response_view() -> RefOr<Schema> {
+    obj(
+        &[
+            ("scanType", integer()),
+            ("rootPath", string()),
+            ("dryRun", boolean()),
+            ("scannedFiles", int64()),
+            ("imported", int64()),
+            ("skipped", int64()),
+            ("failed", int64()),
+            ("moved", int64()),
+            ("copied", int64()),
+            ("deleted", int64()),
+            ("durationMillis", int64()),
+            ("items", array(object())),
+            ("totalItems", int64()),
+            ("itemsTruncated", boolean()),
+        ],
+        &[
+            "scanType",
+            "rootPath",
+            "dryRun",
+            "scannedFiles",
+            "imported",
+            "skipped",
+            "failed",
+            "durationMillis",
+        ],
+    )
+}
+
+/// rustup 快照视图。
+fn rustup_snapshot_view() -> RefOr<Schema> {
+    obj(
+        &[
+            ("id", int64()),
+            ("requestedVersion", string()),
+            ("version", string()),
+            ("channel", string()),
+            ("releaseDate", string()),
+            ("syncMode", integer()),
+            ("status", integer()),
+            ("releaseStatus", integer()),
+            ("promotedChannel", string()),
+            ("totalFiles", int64()),
+            ("downloadedFiles", int64()),
+            ("failedFiles", int64()),
+            ("totalBytes", int64()),
+            ("downloadedBytes", int64()),
+            ("manifestPath", string()),
+            ("errorMessage", string()),
+            ("createdAt", date_time()),
+            ("updatedAt", date_time()),
+        ],
+        &[
+            "id",
+            "version",
+            "channel",
+            "syncMode",
+            "status",
+            "releaseStatus",
+            "totalFiles",
+            "downloadedFiles",
+            "failedFiles",
+            "totalBytes",
+            "downloadedBytes",
+            "createdAt",
+            "updatedAt",
+        ],
+    )
+}
+
+/// rustup 包文件视图。
+fn rustup_package_file_view() -> RefOr<Schema> {
+    obj(
+        &[
+            ("id", int64()),
+            ("snapshotId", int64()),
+            ("packageName", string()),
+            ("componentKind", string()),
+            ("hostTriple", string()),
+            ("targetTriple", string()),
+            ("fileName", string()),
+            ("upstreamUrl", string()),
+            ("storagePath", string()),
+            ("sha256", string()),
+            ("sizeBytes", int64()),
+            ("available", boolean()),
+            ("status", integer()),
+            ("retryCount", integer()),
+            ("errorMessage", string()),
+            ("createdAt", date_time()),
+            ("updatedAt", date_time()),
+        ],
+        &[
+            "id",
+            "snapshotId",
+            "packageName",
+            "componentKind",
+            "fileName",
+            "upstreamUrl",
+            "sizeBytes",
+            "available",
+            "status",
+            "createdAt",
+            "updatedAt",
+        ],
+    )
+}
+
+/// rustup 矩阵视图。
+fn rustup_matrix_view() -> RefOr<Schema> {
+    obj(
+        &[
+            ("snapshotId", int64()),
+            ("version", string()),
+            ("hosts", array(string())),
+            ("targets", array(string())),
+            ("components", array(string())),
+            ("page", int64()),
+            ("size", int64()),
+            ("total", int64()),
+            ("hasNext", boolean()),
+            ("entries", array(object())),
+        ],
+        &[
+            "snapshotId",
+            "version",
+            "hosts",
+            "targets",
+            "components",
+            "page",
+            "size",
+            "total",
+            "hasNext",
+            "entries",
+        ],
+    )
+}
+
+/// rustup 快照可选项视图。
+fn rustup_snapshot_options_view() -> RefOr<Schema> {
+    obj(
+        &[
+            ("snapshotId", int64()),
+            ("version", string()),
+            ("hosts", array(string())),
+            ("targets", array(string())),
+            ("components", array(string())),
+            ("packages", array(string())),
+        ],
+        &[
+            "snapshotId",
+            "version",
+            "hosts",
+            "targets",
+            "components",
+            "packages",
+        ],
+    )
+}
+
+/// rustup 快照删除结果。
+fn rustup_snapshot_delete_view() -> RefOr<Schema> {
+    obj(
+        &[
+            ("snapshotId", int64()),
+            ("version", string()),
+            ("deletedFiles", integer()),
+            ("deletedBytes", int64()),
+            ("deletedTasks", integer()),
+            ("deletedTaskFiles", integer()),
+        ],
+        &[
+            "snapshotId",
+            "version",
+            "deletedFiles",
+            "deletedBytes",
+            "deletedTasks",
+            "deletedTaskFiles",
+        ],
+    )
+}
+
+/// rustup 发布版本视图。
+fn rustup_release_view() -> RefOr<Schema> {
+    obj(
+        &[
+            ("id", int64()),
+            ("version", string()),
+            ("channel", string()),
+            ("releaseDate", string()),
+            ("announcementUrl", string()),
+            ("manifestPath", string()),
+            ("available", boolean()),
+            ("source", string()),
+        ],
+        &[
+            "id",
+            "version",
+            "channel",
+            "manifestPath",
+            "available",
+            "source",
+        ],
+    )
+}
+
+/// rustup 发布目录同步结果。
+fn rustup_release_sync_view() -> RefOr<Schema> {
+    obj(
+        &[
+            ("imported", integer()),
+            ("updated", integer()),
+            ("total", integer()),
+            ("source", string()),
+            ("sourceKind", integer()),
+            ("fallbackUsed", boolean()),
+            ("message", string()),
+        ],
+        &[
+            "imported",
+            "updated",
+            "total",
+            "source",
+            "sourceKind",
+            "fallbackUsed",
+            "message",
+        ],
+    )
+}
+
+/// rustup channel 指针视图。
+fn rustup_channel_view() -> RefOr<Schema> {
+    obj(
+        &[
+            ("id", int64()),
+            ("channel", string()),
+            ("version", string()),
+            ("snapshotId", int64()),
+            ("status", integer()),
+            ("manifestPath", string()),
+            ("description", string()),
+            ("createdAt", date_time()),
+            ("updatedAt", date_time()),
+        ],
+        &[
+            "id",
+            "channel",
+            "version",
+            "snapshotId",
+            "status",
+            "createdAt",
+            "updatedAt",
+        ],
+    )
+}
+
+/// rustup 同步任务视图。
+fn rustup_sync_task_view() -> RefOr<Schema> {
+    obj(
+        &[
+            ("id", int64()),
+            ("jobId", int64()),
+            ("snapshotId", int64()),
+            ("requestedVersion", string()),
+            ("resolvedVersion", string()),
+            ("syncMode", integer()),
+            ("includeRustup", boolean()),
+            ("status", integer()),
+            ("phase", integer()),
+            ("proxySelectionMode", integer()),
+            ("totalFiles", int64()),
+            ("finishedFiles", int64()),
+            ("failedFiles", int64()),
+            ("skippedFiles", int64()),
+            ("totalBytes", int64()),
+            ("downloadedBytes", int64()),
+            ("pauseRequested", boolean()),
+            ("stopRequested", boolean()),
+            ("errorMessage", string()),
+            ("createdAt", date_time()),
+            ("updatedAt", date_time()),
+        ],
+        &[
+            "id",
+            "requestedVersion",
+            "syncMode",
+            "includeRustup",
+            "status",
+            "phase",
+            "proxySelectionMode",
+            "totalFiles",
+            "finishedFiles",
+            "failedFiles",
+            "skippedFiles",
+            "totalBytes",
+            "downloadedBytes",
+            "pauseRequested",
+            "stopRequested",
+            "createdAt",
+            "updatedAt",
+        ],
+    )
+}
+
+/// rustup 同步任务文件视图。
+fn rustup_sync_file_view() -> RefOr<Schema> {
+    obj(
+        &[
+            ("id", int64()),
+            ("taskId", int64()),
+            ("snapshotId", int64()),
+            ("rustupPackageFileId", int64()),
+            ("status", integer()),
+            ("upstreamUrl", string()),
+            ("cachePath", string()),
+            ("tempPath", string()),
+            ("expectedSha256", string()),
+            ("expectedSizeBytes", int64()),
+            ("downloadedBytes", int64()),
+            ("retryCount", integer()),
+            ("lastProxyRepositoryId", int64()),
+            ("lastError", string()),
+            ("createdAt", date_time()),
+            ("updatedAt", date_time()),
+        ],
+        &[
+            "id",
+            "taskId",
+            "snapshotId",
+            "rustupPackageFileId",
+            "status",
+            "upstreamUrl",
+            "cachePath",
+            "expectedSizeBytes",
+            "downloadedBytes",
+            "retryCount",
+            "createdAt",
+            "updatedAt",
+        ],
+    )
+}
+
+/// rustup 同步任务实时视图。
+fn rustup_sync_live_view() -> RefOr<Schema> {
+    obj(
+        &[
+            ("task", reference("RustupSyncTaskView")),
+            ("hostTriples", array(string())),
+            ("targetTriples", array(string())),
+            ("components", array(string())),
+            ("proxyRepositoryIds", array(int64())),
+            ("availableActions", array(integer())),
+        ],
+        &[
+            "task",
+            "hostTriples",
+            "targetTriples",
+            "components",
+            "proxyRepositoryIds",
+            "availableActions",
+        ],
+    )
+}
+
+/// rustup 同步任务控制结果。
+fn rustup_sync_control_view() -> RefOr<Schema> {
+    obj(
+        &[
+            ("task", reference("RustupSyncTaskView")),
+            ("message", string()),
+        ],
+        &["task", "message"],
+    )
+}
+
+/// rustup 导出任务结果。
+fn rustup_export_result_view() -> RefOr<Schema> {
+    obj(
+        &[
+            ("relativePath", string()),
+            ("fileName", string()),
+            ("sizeBytes", int64()),
+            ("sha256", string()),
+            ("snapshotCount", int64()),
+            ("versions", array(string())),
+            ("downloadedOnly", boolean()),
+            ("mode", integer()),
+            ("includeReleaseCatalog", boolean()),
+            ("includeChannelPointers", boolean()),
+            ("maxVolumeSizeBytes", int64()),
+            ("artifacts", array(object())),
+        ],
+        &[
+            "relativePath",
+            "fileName",
+            "sizeBytes",
+            "snapshotCount",
+            "versions",
+            "downloadedOnly",
+            "mode",
+            "includeReleaseCatalog",
+            "includeChannelPointers",
+            "artifacts",
+        ],
+    )
+}
+
+/// rustup 快照导入结果。
+fn rustup_import_view() -> RefOr<Schema> {
+    obj(
+        &[
+            ("snapshotId", int64()),
+            ("version", string()),
+            ("importedFiles", int64()),
+            ("skippedFiles", int64()),
+            ("reusedFiles", int64()),
+            ("metadataOnlyFiles", int64()),
+            ("updatedMetadata", int64()),
+            ("duplicateFiles", int64()),
+        ],
+        &[
+            "snapshotId",
+            "version",
+            "importedFiles",
+            "skippedFiles",
+            "reusedFiles",
+            "metadataOnlyFiles",
+            "updatedMetadata",
+            "duplicateFiles",
+        ],
+    )
+}
+
+/// 多卷上传会话视图。
+fn rustup_upload_session_view() -> RefOr<Schema> {
+    obj(
+        &[
+            ("uploadId", string()),
+            ("uploadedVolumes", array(integer())),
+        ],
+        &["uploadId", "uploadedVolumes"],
+    )
+}
+
+/// 多卷导出结果。
+fn rustup_multivolume_export_view() -> RefOr<Schema> {
+    obj(
+        &[
+            ("manifestRelativePath", string()),
+            ("manifestFileName", string()),
+            ("volumeRelativePaths", array(string())),
+            ("volumeFileNames", array(string())),
+            ("totalVolumes", integer()),
+            ("totalSizeBytes", int64()),
+            ("snapshotCount", int64()),
+            ("versions", array(string())),
+            ("downloadedOnly", boolean()),
+            ("maxVolumeSizeBytes", int64()),
+        ],
+        &[
+            "manifestRelativePath",
+            "manifestFileName",
+            "volumeRelativePaths",
+            "volumeFileNames",
+            "totalVolumes",
+            "totalSizeBytes",
+            "snapshotCount",
+            "versions",
+            "downloadedOnly",
+            "maxVolumeSizeBytes",
+        ],
+    )
+}
+
+/// 仓库级导入结果。
+fn repository_import_view() -> RefOr<Schema> {
+    obj(
+        &[
+            ("repositoryKind", integer()),
+            ("imported", int64()),
+            ("skipped", int64()),
+            ("conflicts", int64()),
+            ("snapshots", int64()),
+            ("completeness", object()),
+        ],
+        &[
+            "repositoryKind",
+            "imported",
+            "skipped",
+            "conflicts",
+            "snapshots",
+        ],
+    )
+}
