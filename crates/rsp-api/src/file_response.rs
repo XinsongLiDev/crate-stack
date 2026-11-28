@@ -1,0 +1,378 @@
+//! HTTP 文件响应构造：强 ETag、Last-Modified、`Range` 与 304。
+//!
+//! 对应 Java `HttpFileResponseBuilder`。下载接口直接返回二进制流，不套统一响应包装；
+//! 条件请求与分段下载的语义按 RFC 9110 实现。
+
+use axum::body::Body;
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::response::Response;
+use chrono::{DateTime, Timelike, Utc};
+use rsp_cargo::{format_http_date, is_not_modified as cargo_is_not_modified, parse_http_date};
+use rsp_common::{AppError, ErrorCode};
+use tokio::io::{AsyncReadExt, AsyncSeekExt};
+
+/// `Accept-Ranges` 值。
+pub const ACCEPT_RANGES_BYTES: &str = "bytes";
+
+/// 文件响应参数。
+#[derive(Debug, Clone)]
+pub struct FileResponse {
+    /// 文件绝对路径。
+    pub path: std::path::PathBuf,
+    /// 下载文件名。
+    pub file_name: String,
+    /// 媒体类型。
+    pub content_type: String,
+    /// 是否内联展示（否则为附件下载）。
+    pub inline: bool,
+    /// 强 ETag，已含引号；为空表示不发送。
+    pub etag: Option<String>,
+    /// 文件字节数。
+    pub size: u64,
+    /// 文件最后修改时间。
+    pub last_modified: DateTime<Utc>,
+}
+
+impl FileResponse {
+    /// 由路径、文件名与媒体类型构造，自动读取元数据。
+    pub async fn from_path(
+        path: impl Into<std::path::PathBuf>,
+        file_name: impl Into<String>,
+        content_type: impl Into<String>,
+        inline: bool,
+        etag: Option<String>,
+    ) -> Result<Self, AppError> {
+        let path = path.into();
+        let metadata = tokio::fs::metadata(&path).await.map_err(|error| {
+            tracing::warn!(path = %path.display(), error = %error, "读取文件元数据失败");
+            AppError::new(ErrorCode::CrateFileNotFound)
+        })?;
+        if !metadata.is_file() {
+            return Err(AppError::new(ErrorCode::CrateFileNotFound));
+        }
+        let last_modified = metadata
+            .modified()
+            .map(DateTime::<Utc>::from)
+            .unwrap_or_else(|_| Utc::now());
+        Ok(Self {
+            path,
+            file_name: file_name.into(),
+            content_type: content_type.into(),
+            inline,
+            etag,
+            size: metadata.len(),
+            last_modified,
+        })
+    }
+}
+
+/// 构造文件响应，处理 `If-None-Match`、`If-Modified-Since`、`If-Range` 与 `Range`。
+pub async fn build_file_response(
+    response: FileResponse,
+    headers: &HeaderMap,
+) -> Result<Response, AppError> {
+    if is_not_modified(headers, response.etag.as_deref(), response.last_modified) {
+        let mut result = Response::new(Body::empty());
+        *result.status_mut() = StatusCode::NOT_MODIFIED;
+        apply_validators(&mut result, &response);
+        return Ok(result);
+    }
+
+    let range = range_header(headers).filter(|_value| if_range_matches(headers, &response));
+    match range {
+        None => full_response(response).await,
+        Some(value) => match parse_range(&value, response.size) {
+            Ok(range) => partial_response(response, range).await,
+            Err(_) => Ok(range_not_satisfiable(&response)),
+        },
+    }
+}
+
+/// 完整文件响应。
+async fn full_response(response: FileResponse) -> Result<Response, AppError> {
+    let body = read_body(&response.path, 0, response.size).await?;
+    let mut result = Response::new(body);
+    result.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_str(&response.content_type).map_err(invalid_header)?,
+    );
+    result.headers_mut().insert(
+        header::CONTENT_LENGTH,
+        HeaderValue::from_str(&response.size.to_string()).map_err(invalid_header)?,
+    );
+    result.headers_mut().insert(
+        header::ACCEPT_RANGES,
+        HeaderValue::from_static(ACCEPT_RANGES_BYTES),
+    );
+    result.headers_mut().insert(
+        header::CONTENT_DISPOSITION,
+        HeaderValue::from_str(&content_disposition(&response.file_name, response.inline))
+            .map_err(invalid_header)?,
+    );
+    apply_validators(&mut result, &response);
+    Ok(result)
+}
+
+/// 206 分段响应。
+async fn partial_response(response: FileResponse, range: ByteRange) -> Result<Response, AppError> {
+    let length = range.length();
+    let body = read_body(&response.path, range.start, length).await?;
+    let mut result = Response::new(body);
+    *result.status_mut() = StatusCode::PARTIAL_CONTENT;
+    result.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_str(&response.content_type).map_err(invalid_header)?,
+    );
+    result.headers_mut().insert(
+        header::CONTENT_LENGTH,
+        HeaderValue::from_str(&length.to_string()).map_err(invalid_header)?,
+    );
+    result.headers_mut().insert(
+        header::CONTENT_RANGE,
+        HeaderValue::from_str(&format!(
+            "bytes {}-{}/{}",
+            range.start, range.end, response.size
+        ))
+        .map_err(invalid_header)?,
+    );
+    result.headers_mut().insert(
+        header::ACCEPT_RANGES,
+        HeaderValue::from_static(ACCEPT_RANGES_BYTES),
+    );
+    result.headers_mut().insert(
+        header::CONTENT_DISPOSITION,
+        HeaderValue::from_str(&content_disposition(&response.file_name, response.inline))
+            .map_err(invalid_header)?,
+    );
+    apply_validators(&mut result, &response);
+    Ok(result)
+}
+
+/// 416 响应。
+fn range_not_satisfiable(response: &FileResponse) -> Response {
+    let mut result = Response::new(Body::empty());
+    *result.status_mut() = StatusCode::RANGE_NOT_SATISFIABLE;
+    result
+        .headers_mut()
+        .insert(header::CONTENT_LENGTH, HeaderValue::from_static("0"));
+    result.headers_mut().insert(
+        header::ACCEPT_RANGES,
+        HeaderValue::from_static(ACCEPT_RANGES_BYTES),
+    );
+    if let Ok(value) = HeaderValue::from_str(&format!("bytes */{}", response.size)) {
+        result.headers_mut().insert(header::CONTENT_RANGE, value);
+    }
+    apply_validators(&mut result, response);
+    result
+}
+
+/// 写入 `ETag` 与 `Last-Modified`。
+fn apply_validators(response: &mut Response, file: &FileResponse) {
+    if let Some(etag) = file.etag.as_deref()
+        && let Ok(value) = HeaderValue::from_str(etag)
+    {
+        response.headers_mut().insert(header::ETAG, value);
+    }
+    if let Ok(value) = HeaderValue::from_str(&format_http_date(file.last_modified)) {
+        response.headers_mut().insert(header::LAST_MODIFIED, value);
+    }
+}
+
+/// 按偏移读取文件内容。
+async fn read_body(path: &std::path::Path, offset: u64, length: u64) -> Result<Body, AppError> {
+    let mut file = tokio::fs::File::open(path).await.map_err(|error| {
+        tracing::warn!(path = %path.display(), error = %error, "打开文件失败");
+        AppError::new(ErrorCode::CrateFileNotFound)
+    })?;
+    if offset > 0 {
+        file.seek(std::io::SeekFrom::Start(offset))
+            .await
+            .map_err(io_error)?;
+    }
+    let mut buffer = vec![0_u8; usize::try_from(length).unwrap_or(usize::MAX)];
+    file.read_exact(&mut buffer).await.map_err(io_error)?;
+    Ok(Body::from(buffer))
+}
+
+/// 字节区间。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ByteRange {
+    /// 起始偏移。
+    pub start: u64,
+    /// 结束偏移（含）。
+    pub end: u64,
+}
+
+impl ByteRange {
+    /// 区间长度。
+    pub fn length(&self) -> u64 {
+        self.end - self.start + 1
+    }
+}
+
+/// 解析单段 `Range` 头；多段与非法输入返回错误（对应 416）。
+pub fn parse_range(header_value: &str, size: u64) -> Result<ByteRange, AppError> {
+    let value = header_value.trim().to_ascii_lowercase();
+    let Some(rest) = value.strip_prefix("bytes=") else {
+        return Err(range_invalid());
+    };
+    if rest.contains(',') {
+        return Err(range_invalid());
+    }
+    let rest = rest.trim();
+    let Some((start_text, end_text)) = rest.split_once('-') else {
+        return Err(range_invalid());
+    };
+    let start_text = start_text.trim();
+    let end_text = end_text.trim();
+    if size == 0 {
+        return Err(range_invalid());
+    }
+    let (start, end) = if start_text.is_empty() {
+        let suffix: u64 = end_text.parse().map_err(|_| range_invalid())?;
+        if suffix == 0 {
+            return Err(range_invalid());
+        }
+        (size.saturating_sub(suffix), size - 1)
+    } else {
+        let start: u64 = start_text.parse().map_err(|_| range_invalid())?;
+        let end: u64 = if end_text.is_empty() {
+            size - 1
+        } else {
+            end_text.parse().map_err(|_| range_invalid())?
+        };
+        (start, end)
+    };
+    if start >= size || end < start {
+        return Err(range_invalid());
+    }
+    Ok(ByteRange {
+        start,
+        end: end.min(size - 1),
+    })
+}
+
+/// 条件请求是否命中。
+fn is_not_modified(headers: &HeaderMap, etag: Option<&str>, last_modified: DateTime<Utc>) -> bool {
+    cargo_is_not_modified(
+        header_str(headers, header::IF_NONE_MATCH),
+        header_str(headers, header::IF_MODIFIED_SINCE),
+        etag.unwrap_or_default(),
+        last_modified,
+    )
+}
+
+/// `If-Range` 校验：不匹配时忽略 `Range`，返回完整内容。
+fn if_range_matches(headers: &HeaderMap, file: &FileResponse) -> bool {
+    let Some(value) = header_str(headers, header::IF_RANGE).map(str::trim) else {
+        return true;
+    };
+    if value.starts_with('"') || value.to_ascii_lowercase().starts_with("w/") {
+        if value.to_ascii_lowercase().starts_with("w/") {
+            return false;
+        }
+        let Some(etag) = file.etag.as_deref() else {
+            return false;
+        };
+        return normalize_etag(value) == normalize_etag(etag);
+    }
+    match parse_http_date(value) {
+        Some(validator) => {
+            let truncated = truncate_to_seconds(file.last_modified);
+            truncated <= truncate_to_seconds(validator)
+        }
+        None => false,
+    }
+}
+
+/// 读取请求头字符串。
+fn header_str(headers: &HeaderMap, name: header::HeaderName) -> Option<&str> {
+    headers.get(name).and_then(|value| value.to_str().ok())
+}
+
+/// 读取 `Range` 头。
+fn range_header(headers: &HeaderMap) -> Option<String> {
+    header_str(headers, header::RANGE)
+        .filter(|value| !value.trim().is_empty())
+        .map(str::to_owned)
+}
+
+/// 去掉 ETag 两侧引号。
+fn normalize_etag(value: &str) -> String {
+    let trimmed = value.trim();
+    trimmed
+        .strip_prefix('"')
+        .and_then(|rest| rest.strip_suffix('"'))
+        .unwrap_or(trimmed)
+        .to_owned()
+}
+
+/// 构造 `Content-Disposition`。
+fn content_disposition(file_name: &str, inline: bool) -> String {
+    let kind = if inline { "inline" } else { "attachment" };
+    let safe = file_name.replace('"', "");
+    format!("{kind}; filename=\"{safe}\"")
+}
+
+fn truncate_to_seconds(value: DateTime<Utc>) -> DateTime<Utc> {
+    value.with_nanosecond(0).unwrap_or(value)
+}
+
+fn invalid_header(error: axum::http::header::InvalidHeaderValue) -> AppError {
+    AppError::from(ErrorCode::InternalError).with_source(error)
+}
+
+fn io_error(error: std::io::Error) -> AppError {
+    tracing::warn!(error = %error, "读取文件失败");
+    AppError::new(ErrorCode::CrateFileNotFound)
+}
+
+fn range_invalid() -> AppError {
+    AppError::new(ErrorCode::HttpRangeNotSatisfiable)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_closed_range() {
+        let range = parse_range("bytes=0-9", 100).expect("应解析成功");
+        assert_eq!(range, ByteRange { start: 0, end: 9 });
+        assert_eq!(range.length(), 10);
+    }
+
+    #[test]
+    fn parses_suffix_range() {
+        let range = parse_range("bytes=-10", 100).expect("应解析成功");
+        assert_eq!(range, ByteRange { start: 90, end: 99 });
+    }
+
+    #[test]
+    fn clamps_end_beyond_size() {
+        let range = parse_range("bytes=90-200", 100).expect("应解析成功");
+        assert_eq!(range.end, 99);
+    }
+
+    #[test]
+    fn rejects_multi_range_and_out_of_bounds() {
+        assert!(parse_range("bytes=0-1,3-4", 100).is_err());
+        assert!(parse_range("bytes=100-200", 100).is_err());
+        assert!(parse_range("bytes=5-1", 100).is_err());
+        assert!(parse_range("items=0-1", 100).is_err());
+    }
+
+    #[test]
+    fn content_disposition_strips_quotes() {
+        assert_eq!(
+            content_disposition("a\"b.crate", false),
+            "attachment; filename=\"ab.crate\""
+        );
+    }
+
+    #[test]
+    fn truncates_to_seconds() {
+        let value = Utc::now().with_nanosecond(123_456_789).expect("纳秒合法");
+        assert_eq!(truncate_to_seconds(value).nanosecond(), 0);
+    }
+}

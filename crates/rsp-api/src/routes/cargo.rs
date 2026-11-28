@@ -12,20 +12,37 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
 use rsp_cargo::{
-    CARGO_INDEX_MEDIA_TYPE, CargoErrorResponse, CargoRegistryConfigView, format_http_date,
-    is_not_modified, normalize_registry_code, resolve_public_base_url,
+    CARGO_INDEX_MEDIA_TYPE, CargoApiOkResponse, CargoErrorResponse, CargoRegistryConfigView,
+    CargoRegistryService, format_http_date, is_not_modified, normalize_registry_code,
+    resolve_public_base_url,
 };
 use rsp_common::AppError;
 
+use crate::file_response::{FileResponse, build_file_response};
 use crate::state::AppState;
 
 /// Cargo registry 协议响应媒体类型。
 pub const CARGO_REGISTRY_MEDIA_TYPE: &str = "application/vnd.rust.package-registry.v1+json";
 
+/// crate 文件媒体类型。
+pub const CRATE_MEDIA_TYPE: &str = "application/gzip";
+
 /// 组装 Cargo registry 路由。
 pub fn routes() -> Router<Arc<AppState>> {
     Router::new()
         .route("/api/cargo/{registry_code}/config.json", get(config))
+        .route(
+            "/api/cargo/{registry_code}/api/v1/crates/{crate_name}/{crate_version}/download",
+            get(download),
+        )
+        .route(
+            "/api/cargo/{registry_code}/api/v1/crates/{crate_name}/{crate_version}/yank",
+            axum::routing::delete(yank),
+        )
+        .route(
+            "/api/cargo/{registry_code}/api/v1/crates/{crate_name}/{crate_version}/unyank",
+            axum::routing::put(unyank),
+        )
         .route("/api/cargo/{registry_code}/{*index_path}", get(index))
 }
 
@@ -100,6 +117,90 @@ async fn index(
     response
 }
 
+/// `GET /api/cargo/{registry}/api/v1/crates/{crate}/{version}/download`。
+async fn download(
+    State(state): State<Arc<AppState>>,
+    Path((registry_code, crate_name, crate_version)): Path<(String, String, String)>,
+    headers: HeaderMap,
+) -> Response {
+    let service = match registry_service(&state) {
+        Ok(service) => service,
+        Err(error) => return cargo_error(error),
+    };
+    let file = match service
+        .download(&registry_code, &crate_name, &crate_version)
+        .await
+    {
+        Ok(file) => file,
+        Err(error) => return cargo_error(error),
+    };
+    let etag = format!("\"{}\"", file.sha256);
+    let response = match FileResponse::from_path(
+        file.path,
+        file.file_name,
+        CRATE_MEDIA_TYPE,
+        false,
+        Some(etag),
+    )
+    .await
+    {
+        Ok(response) => response,
+        Err(error) => return cargo_error(error),
+    };
+    match build_file_response(response, &headers).await {
+        Ok(response) => response,
+        Err(error) => cargo_error(error),
+    }
+}
+
+/// `DELETE /api/cargo/{registry}/api/v1/crates/{crate}/{version}/yank`。
+async fn yank(
+    State(state): State<Arc<AppState>>,
+    Path((registry_code, crate_name, crate_version)): Path<(String, String, String)>,
+) -> Response {
+    set_yanked(state, registry_code, crate_name, crate_version, true).await
+}
+
+/// `PUT /api/cargo/{registry}/api/v1/crates/{crate}/{version}/unyank`。
+async fn unyank(
+    State(state): State<Arc<AppState>>,
+    Path((registry_code, crate_name, crate_version)): Path<(String, String, String)>,
+) -> Response {
+    set_yanked(state, registry_code, crate_name, crate_version, false).await
+}
+
+/// 执行 yank 状态切换并失效索引缓存。
+async fn set_yanked(
+    state: Arc<AppState>,
+    registry_code: String,
+    crate_name: String,
+    crate_version: String,
+    yanked: bool,
+) -> Response {
+    let service = match registry_service(&state) {
+        Ok(service) => service,
+        Err(error) => return cargo_error(error),
+    };
+    if let Err(error) = service
+        .set_yanked(&registry_code, &crate_name, &crate_version, yanked)
+        .await
+    {
+        return cargo_error(error);
+    }
+    // yank 状态是 sparse index 的协议字段，数据库更新后只需失效索引缓存。
+    if let Some(index) = state.cargo_index() {
+        index.invalidate(&registry_code);
+    }
+    Json(CargoApiOkResponse { ok: true }).into_response()
+}
+
+/// 构造 Cargo registry 业务服务。
+fn registry_service(state: &AppState) -> Result<CargoRegistryService, AppError> {
+    Ok(CargoRegistryService::new(
+        state.require_database()?.clone(),
+        state.storage().clone(),
+    ))
+}
 /// 构造 `config.json` 视图。
 fn config_view(
     state: &AppState,
