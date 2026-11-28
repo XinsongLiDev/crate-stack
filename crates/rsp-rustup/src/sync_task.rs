@@ -16,7 +16,7 @@ use rsp_infra::entity::{
 };
 use rsp_infra::storage::{LocalStorage, StoredObject};
 use rsp_platform::environment::EnvironmentService;
-use rsp_platform::job::{JobLifecycle, JobStatus, JobType};
+use rsp_platform::job::{JobLifecycle, JobQueue, JobStatus, JobTask, JobType};
 use rsp_platform::proxy::support::build_upstream_uri;
 use rsp_platform::proxy::{
     DEFAULT_RUSTUP_PROXY_CODE, EffectiveProxyEndpoint, ProxyEndpointKind, ProxyProtocolType,
@@ -428,6 +428,7 @@ pub struct RustupSyncTaskService {
     db: DatabaseConnection,
     config: Config,
     storage: LocalStorage,
+    queue: Option<std::sync::Arc<JobQueue>>,
 }
 
 impl RustupSyncTaskService {
@@ -437,7 +438,14 @@ impl RustupSyncTaskService {
             db,
             config,
             storage,
+            queue: None,
         }
+    }
+
+    /// 注入任务队列；未注入时回退为直接 spawn。
+    pub fn with_queue(mut self, queue: Option<std::sync::Arc<JobQueue>>) -> Self {
+        self.queue = queue;
+        self
     }
 
     fn lifecycle(&self) -> JobLifecycle {
@@ -1534,6 +1542,11 @@ impl RustupSyncTaskService {
         Ok(())
     }
 
+    /// 队列入口：payload 携带 run_token。
+    pub async fn run_queued_job(&self, task_id: i64, run_token: String) {
+        self.run_task(task_id, run_token).await;
+    }
+
     /// 后台执行同步任务。
     pub async fn run_task(&self, task_id: i64, run_token: String) {
         if run_token.is_empty() {
@@ -1783,6 +1796,16 @@ impl RustupSyncTaskService {
     }
 
     fn spawn_run_task(&self, task_id: i64, run_token: String) {
+        if let Some(queue) = self.queue.as_ref()
+            && queue
+                .submit(
+                    JobTask::new(task_id, JobType::RustupSync)
+                        .with_payload(Some(run_token.clone())),
+                )
+                .is_ok()
+        {
+            return;
+        }
         let service = self.clone();
         match tokio::runtime::Handle::try_current() {
             Ok(handle) => {

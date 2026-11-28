@@ -25,7 +25,7 @@ use sha2::{Digest, Sha256};
 use rsp_common::{AppError, ErrorCode};
 use rsp_config::{CargoImportConfig, ChunkUploadConfig};
 use rsp_infra::storage::LocalStorage;
-use rsp_platform::job::{JobLifecycle, JobStatus, JobType, JobView};
+use rsp_platform::job::{JobLifecycle, JobQueue, JobStatus, JobTask, JobType, JobView};
 
 use crate::import::{CargoRepositoryImportService, RepositoryImportResult};
 
@@ -197,6 +197,7 @@ pub struct ChunkUploadService {
     storage: LocalStorage,
     config: ChunkUploadConfig,
     import: CargoImportConfig,
+    queue: Option<std::sync::Arc<JobQueue>>,
 }
 
 impl ChunkUploadService {
@@ -212,7 +213,14 @@ impl ChunkUploadService {
             storage,
             config,
             import,
+            queue: None,
         }
+    }
+
+    /// 注入任务队列；未注入时回退为直接 spawn。
+    pub fn with_queue(mut self, queue: Option<std::sync::Arc<JobQueue>>) -> Self {
+        self.queue = queue;
+        self
     }
 
     /// 会话空闲过期时间。
@@ -362,26 +370,60 @@ impl ChunkUploadService {
             }
         };
 
+        self.dispatch(job.id, manifest.upload_id.clone()).await;
+        Ok(JobView::from_model(&job))
+    }
+
+    /// 提交后台导入任务：优先投递到任务队列，队列不可用时回退直接 spawn。
+    async fn dispatch(&self, job_id: i64, upload_id: String) {
+        if let Some(queue) = self.queue.as_ref()
+            && queue.submit(JobTask::new(job_id, JobType::Import)).is_ok()
+        {
+            return;
+        }
         let service = self.clone();
-        let upload_id_owned = manifest.upload_id.clone();
         match tokio::runtime::Handle::try_current() {
             Ok(handle) => {
                 handle.spawn(async move {
-                    service.run_complete(job.id, upload_id_owned).await;
+                    service.run_complete(job_id, upload_id).await;
                 });
             }
             Err(error) => {
-                tracing::error!(%error, job_id = job.id, "后台导入任务无法提交");
-                remove_completing(&manifest.upload_id);
-                if let Err(failure) = lifecycle
-                    .mark_pending_failed(job.id, "提交仓库导入任务失败，请重试")
+                tracing::error!(%error, job_id, "后台导入任务无法提交");
+                remove_completing(&upload_id);
+                if let Err(failure) = JobLifecycle::new(self.db.clone())
+                    .mark_pending_failed(job_id, "提交仓库导入任务失败，请重试")
                     .await
                 {
-                    tracing::error!(%failure, job_id = job.id, "标记任务失败状态失败");
+                    tracing::error!(%failure, job_id, "标记任务失败状态失败");
                 }
             }
         }
-        Ok(JobView::from_model(&job))
+    }
+
+    /// 队列入口：从任务请求反查 uploadId 后执行导入。
+    pub async fn run_queued_job(&self, job_id: i64) {
+        let lifecycle = JobLifecycle::new(self.db.clone());
+        let Ok(job) = lifecycle.require_job(job_id).await else {
+            return;
+        };
+        let upload_id = job
+            .request_json
+            .as_deref()
+            .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
+            .and_then(|value| {
+                value
+                    .get("uploadId")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_owned)
+            });
+        let Some(upload_id) = upload_id else {
+            let _ = lifecycle
+                .mark_pending_failed(job_id, "仓库导入任务缺少 uploadId")
+                .await;
+            return;
+        };
+        self.run_complete(job_id, upload_id).await;
     }
 
     /// 后台执行仓库离线包导入。

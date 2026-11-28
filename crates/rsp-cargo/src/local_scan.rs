@@ -14,7 +14,7 @@ use rsp_infra::entity::artifact::{self, Column as ArtifactColumn, Entity as Arti
 use rsp_infra::entity::crate_version::{self, Column as VersionColumn, Entity as VersionEntity};
 use rsp_infra::entity::local_scan_lease::{self, Column as LeaseColumn, Entity as LeaseEntity};
 use rsp_platform::environment::EnvironmentService;
-use rsp_platform::job::{JobLifecycle, JobStatus, JobType, JobView};
+use rsp_platform::job::{JobLifecycle, JobQueue, JobStatus, JobTask, JobType, JobView};
 use sea_orm::sea_query::Expr;
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, Condition, DatabaseConnection, EntityTrait, QueryFilter,
@@ -441,6 +441,7 @@ pub struct LocalScanService {
     db: DatabaseConnection,
     storage: LocalStorage,
     config: Config,
+    queue: Option<std::sync::Arc<JobQueue>>,
 }
 
 impl LocalScanService {
@@ -450,7 +451,14 @@ impl LocalScanService {
             db,
             storage,
             config,
+            queue: None,
         }
+    }
+
+    /// 注入任务队列；未注入时回退为直接 spawn。
+    pub fn with_queue(mut self, queue: Option<std::sync::Arc<JobQueue>>) -> Self {
+        self.queue = queue;
+        self
     }
 
     /// 扫描配置响应。
@@ -527,7 +535,7 @@ impl LocalScanService {
             .create(scan_type.job_type(), &title, Some(&request_json))
             .await?;
         let job_id = job.id;
-        self.enqueue(job_id).await;
+        self.enqueue(job_id, scan_type.job_type()).await;
         self.get_task(job_id).await
     }
 
@@ -624,8 +632,13 @@ impl LocalScanService {
         self.scan_import_inbox(&request).await.map(Some)
     }
 
-    /// 提交后台任务。
-    async fn enqueue(&self, job_id: i64) {
+    /// 提交后台任务：优先投递到任务队列，队列不可用时回退直接 spawn。
+    async fn enqueue(&self, job_id: i64, job_type: JobType) {
+        if let Some(queue) = self.queue.as_ref()
+            && queue.submit(JobTask::new(job_id, job_type)).is_ok()
+        {
+            return;
+        }
         match tokio::runtime::Handle::try_current() {
             Ok(handle) => {
                 let service = self.clone();

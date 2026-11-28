@@ -13,7 +13,7 @@ use uuid::Uuid;
 use rsp_common::{AppError, ErrorCode};
 use rsp_infra::entity::job::{self, Entity as JobEntity};
 use rsp_infra::storage::LocalStorage;
-use rsp_platform::job::{JobLifecycle, JobStatus, JobType, JobView};
+use rsp_platform::job::{JobLifecycle, JobQueue, JobStatus, JobTask, JobType, JobView};
 
 use crate::bundle::{
     CargoRepositoryExportBundleResult, CargoRepositoryExportSelection,
@@ -181,6 +181,7 @@ pub struct CargoExportTaskService {
     db: DatabaseConnection,
     storage: LocalStorage,
     export: CargoRepositoryExportService,
+    queue: Option<std::sync::Arc<JobQueue>>,
 }
 
 impl CargoExportTaskService {
@@ -194,7 +195,14 @@ impl CargoExportTaskService {
             export: CargoRepositoryExportService::new(db.clone(), storage.clone(), capacity),
             db,
             storage,
+            queue: None,
         }
+    }
+
+    /// 注入任务队列；未注入时回退为直接 spawn。
+    pub fn with_queue(mut self, queue: Option<std::sync::Arc<JobQueue>>) -> Self {
+        self.queue = queue;
+        self
     }
 
     /// 依据全局配置构造导出任务服务。
@@ -495,6 +503,13 @@ impl CargoExportTaskService {
     }
 
     async fn enqueue(&self, job_id: i64) {
+        if let Some(queue) = self.queue.as_ref()
+            && queue
+                .submit(JobTask::new(job_id, JobType::CargoExport))
+                .is_ok()
+        {
+            return;
+        }
         let service = self.clone();
         match tokio::runtime::Handle::try_current() {
             Ok(handle) => {
