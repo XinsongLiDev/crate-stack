@@ -634,3 +634,90 @@ Cargo token 认证中间件（`crates/rsp-api/src/cargo_auth.rs`）只作用于 
 - 校验阶段取 `source <> 4` 的全部版本，存储路径为空、文件缺失、包内名称或版本不一致都判定不可用并直接删除记录。
 - 物理索引先写 `cargo/index/{registry}.staging-{uuid}`，再备份旧目录、原子替换；失败时回滚并清理 staging。空 registry 也必须创建目录。
 - 重建成功后服务端主动失效该 registry 的内存索引缓存，保证下一次读取拿到新内容。
+
+### Cargo 仓库离线包实现约定
+
+`/api/cargo-repositories/**` 属管理端接口，受 `admin.auth` 保护，返回统一响应包装或二进制流。
+
+| 端点 | 响应 | 说明 |
+| --- | --- | --- |
+| `GET /api/cargo-repositories/{registryCode}/export` | 二进制 `application/octet-stream` | 查询参数 `packageName`、`packageVersion`、`source`、`strict`（缺省 `true`）；不返回 ETag |
+| `POST /api/cargo-repositories/{registryCode}/import` | `ApiResult<ArtifactImportResponse>` | multipart 字段名固定 `file` |
+| `POST /api/cargo-repositories/{registryCode}/bundles/pack` | 二进制 `application/octet-stream` | multipart 字段名固定 `files`，可重复 |
+| `POST /api/cargo-repositories/export-tasks` | `ApiResult<JobResponse>` | 请求体 `CreateCargoExportTaskRequest`，省略 body 等价于默认值 |
+| `GET /api/cargo-repositories/export-tasks/{jobId}` | `ApiResult<JobResponse>` | 任务详情 |
+| `GET /api/cargo-repositories/export-tasks/{jobId}/download` | 二进制 | 主制品；任务未成功返回 `CARGO_EXPORT_TASK_NOT_READY`（409） |
+| `GET /api/cargo-repositories/export-tasks/{jobId}/artifacts/{fileName}/download` | 二进制 | 单个制品，ETag 为 `"<sha256>"` |
+
+导入与打包端点按 `server.request_body_limit_bytes`（默认 8 GiB）放开请求体上限，覆盖 axum 默认的 2 MiB。
+
+#### 离线包格式 v2
+
+`format = rust-rsp-cargo-repository-v2` 的 zip 包，条目顺序固定：
+
+| 顺序 | 条目 | 内容 |
+| --- | --- | --- |
+| 1 | `manifest.json` | `{format, repositoryCode, createdAt, crates[]}`，`crates[]` 每项 `{path, name, version, fileName, sizeBytes, sha256}` |
+| 2 | `checksums.sha256` | 每行 `{sha256}  {path}`，SHA-256 小写十六进制 |
+| 3.. | `crates/{name}/{version}/{fileName}` | `STORED`（不压缩）的 `.crate` 文件 |
+
+约束：
+
+- `manifest.json` 必须是第一条目，否则 `CARGO_REPOSITORY_ZIP_MANIFEST_FIRST_REQUIRED`；空包返回 `CARGO_REPOSITORY_ZIP_EMPTY`。
+- `manifest.json` 上限 64 MiB（`MAX_MANIFEST_BYTES = 67108864`），超限 `CARGO_REPOSITORY_ZIP_MANIFEST_TOO_LARGE`；内容为空或无法解析返回 `CARGO_REPOSITORY_ZIP_MANIFEST_INVALID`。
+- `checksums.sha256` 必须是第二条目，否则 `CARGO_REPOSITORY_ZIP_CHECKSUMS_REQUIRED`；内容不可解析或路径重复返回 `CARGO_REPOSITORY_ZIP_CHECKSUMS_INVALID`。
+- `path` 必须等于 `crates/{safe(name)}/{safe(version)}/{fileName}`，其中 `safe()` 把 `[A-Za-z0-9._+-]` 之外的字符替换为 `_`；不符返回 `CARGO_REPOSITORY_ZIP_MANIFEST_INVALID`。
+- 未在 manifest 声明的条目返回 `CARGO_REPOSITORY_ZIP_UNEXPECTED_ENTRY`；重复条目返回 `CARGO_REPOSITORY_ZIP_DUPLICATE_ENTRY`；非 `STORED` 返回 `CARGO_REPOSITORY_ZIP_COMPRESSION_INVALID`。
+- 摘要不一致返回 `CARGO_REPOSITORY_ZIP_SHA256_MISMATCH`，大小不一致返回 `CARGO_REPOSITORY_ZIP_SIZE_MISMATCH`。
+- 包内 `Cargo.toml` 的名称（小写归一后）或版本与 manifest 不一致返回 `CARGO_REPOSITORY_ZIP_METADATA_MISMATCH`。
+- 导出时 `strict = true` 缺文件返回 `CARGO_REPOSITORY_EXPORT_FILE_MISSING`（409）、大小或摘要不符返回 `CARGO_REPOSITORY_EXPORT_FILE_CORRUPTED`（409）；`strict = false` 只计入 `skippedMissingCount`。
+
+#### 导入语义
+
+- 目标 registry：请求路径非空白时以路径为准，否则取 manifest 的 `repositoryCode`；均归一为小写并校验 `[a-z0-9_-]{1,64}`。
+- 已存在同 `(registry, crate, semver)` 且 SHA-256 相同的版本计入 `skipped`，不同计入 `conflicts`；命中已有 artifact（`kind = 1` 且 `sha256` 相同）时复用其存储路径，不重复落盘。
+- 新落盘路径为 `cargo/{registry}/imports/{uuid}-{fileName}`；登记 `artifact.source = 2`（CLI 上传）与 `crate_version.source = 3`。
+- 写入按 `cargo.import.batch_size`（默认 100）分批，每批一个事务；批次失败时删除该批已落盘文件。
+- `cargo.import.allow_partial = false`（默认）时，manifest 声明但包内缺失的条目返回 `CARGO_REPOSITORY_ZIP_MISSING_ENTRY`；为 `true` 时仅在完整性报告中列出。
+
+`ArtifactImportResponse`：`{imported, skipped, conflicts, completeness}`，计数均为 `i64`。
+
+`completeness`（`CargoImportCompletenessReport`）：
+
+| 字段 | 含义 |
+| --- | --- |
+| `registryCode` | 目标 registry |
+| `checkedVersions` | 参与依赖检查的版本数 |
+| `metadataOnlySkipped` | 仅有元数据、缺少 `.crate` 的条目数 |
+| `missingDependencyCount` / `unresolvedDependencyCount` | 缺失依赖与无法判定依赖的数量 |
+| `metadataOnlyEntries` | `{registryCode, crateName, crateVersion, sha256, reason}`，`reason` 固定为「manifest 声明但离线包中缺少 .crate 文件」 |
+| `missingDependencies` | `{registryCode, crateName, crateVersion, dependencyName, requirement, kind, target, optional}` |
+| `unresolvedDependencies` | 同上并追加 `reason`，取值为「依赖指定外部 registry，无法在当前 registry 内自动判定」或「版本约束无法自动解析」 |
+
+#### 导出任务语义
+
+`CreateCargoExportTaskRequest`：`{registryCode?, registryCodes?, packageName?, packageVersion?, source?, strict?}`。
+
+- `registryCode` 最长 128，`registryCodes` 每项最长 128，去重保序；全部为空时取 `hosted`；超过 50 个返回 `CARGO_EXPORT_REGISTRY_LIMIT_EXCEEDED`。
+- `packageName` 最长 256、`packageVersion` 最长 128，超限返回 `VALIDATION_FAILED`。
+- `source` 取值 `1..=6`，否则 `CARGO_EXPORT_SOURCE_INVALID`；`strict` 缺省 `true`。
+- 任务类型固定 `type = 8`（Cargo 导出），标题形如 `Cargo 导出 hosted,backup`，可选追加包名与版本。
+- 单个仓库产出一个 zip 制品（`kind = 1`，带 `registryCode`）；多于一个仓库时额外产出集合清单（`kind = 2`，`registryCode` 为 `null`）并作为主制品。
+- 任一仓库导出失败时删除本任务已生成的包文件，任务标记 `status = 4` 并写入错误信息。
+
+集合清单 `format = rust-rsp-cargo-repository-set-v1`，`version = 1`，字段 `{format, version, createdAt, packageName, packageVersion, source, strict, repositories[]}`，`repositories[]` 每项 `{registryCode, fileName, sizeBytes, sha256, crateCount, skippedMissingCount}`。
+
+`CargoExportTaskResult`（写入 `job.result_json`）：`{relativePath, fileName, sizeBytes, crateCount, skippedMissingCount, registryCode, packageName, packageVersion, source, strict, registryCodes, artifacts[]}`；`artifacts[]` 每项 `{kind, relativePath, fileName, sizeBytes, sha256, registryCode}`。
+
+#### 存储路径
+
+| 用途 | 相对路径 |
+| --- | --- |
+| 导出包 | `exports/rust-rsp-cargo-{registry}-{yyyyMMddHHmmss}-{uuid}.zip` |
+| 打包结果 | `exports/rust-rsp-cargo-{registry}-{yyyyMMddHHmmss}-{uuid}.zip` |
+| 集合清单 | `exports/rust-rsp-cargo-repositories-{yyyyMMddHHmmss}-{uuid}-manifest.json` |
+| 导入落地 | `cargo/{registry}/imports/{uuid}-{fileName}` |
+| 打包暂存 | `tmp/cargo-pack-{uuid}` |
+
+所有导出产物先写 `.{fileName}.tmp-{uuid}` 再原子改名；导入文件先写 `tmp/` 暂存并校验大小与 SHA-256 后原子改名。
+
