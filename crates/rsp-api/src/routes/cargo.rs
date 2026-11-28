@@ -9,14 +9,15 @@ use axum::body::Body;
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, put};
+use axum::routing::{get, post, put};
 use axum::{Extension, Json, Router};
 use futures_util::TryStreamExt;
 use rsp_cargo::{
-    CARGO_INDEX_MEDIA_TYPE, CargoApiOkResponse, CargoErrorResponse, CargoOwnerMutationRequest,
-    CargoOwnerService, CargoPublishService, CargoRegistryConfigView, CargoRegistryService,
-    CargoSearchService, CargoUserResponse, CrateVersionView, format_http_date, is_not_modified,
-    normalize_registry_code, read_payload, resolve_public_base_url,
+    CARGO_INDEX_MEDIA_TYPE, CargoApiOkResponse, CargoErrorResponse, CargoIndexRebuildResponse,
+    CargoIndexRebuildService, CargoOwnerMutationRequest, CargoOwnerService, CargoPublishService,
+    CargoRegistryConfigView, CargoRegistryService, CargoSearchService, CargoUserResponse,
+    CrateVersionView, format_http_date, is_not_modified, normalize_registry_code, read_payload,
+    resolve_public_base_url,
 };
 use rsp_common::{ApiResult, AppError, PageResult};
 use serde::Deserialize;
@@ -78,6 +79,10 @@ pub fn routes() -> Router<Arc<AppState>> {
         )
         .route("/api/cargo/{registry_code}/api/v1/crates", get(search))
         .route("/api/cargo/{registry_code}/versions", get(versions))
+        .route(
+            "/api/cargo/{registry_code}/indexes/rebuild",
+            post(rebuild_index),
+        )
         .route(
             "/api/cargo/{registry_code}/proxy/config.json",
             get(proxy_config),
@@ -437,6 +442,27 @@ async fn proxy_search(
         Ok(view) => Json(view).into_response(),
         Err(error) => cargo_error(error),
     }
+}
+
+/// `POST /api/cargo/{registry}/indexes/rebuild`：按磁盘清单重建 sparse index。
+async fn rebuild_index(
+    State(state): State<Arc<AppState>>,
+    Path(registry_code): Path<String>,
+) -> Result<Json<ApiResult<CargoIndexRebuildResponse>>, ApiError> {
+    let database = state.require_database().map_err(ApiError::from)?.clone();
+    let service = CargoIndexRebuildService::new(database, state.storage().clone());
+    let response = service
+        .rebuild(&registry_code)
+        .await
+        .map_err(ApiError::from)?;
+    // 物理索引已重建，内存快照必须失效，否则会继续返回旧内容。
+    if let Some(index) = state.cargo_index() {
+        index.invalidate(&response.registry_code);
+    }
+    Ok(Json(ApiResult::ok(
+        response,
+        current_request_id().into_string(),
+    )))
 }
 
 /// 执行 yank 状态切换并失效索引缓存。

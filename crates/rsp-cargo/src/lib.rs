@@ -8,6 +8,7 @@ pub mod manifest;
 pub mod model;
 pub mod owner;
 pub mod publish;
+pub mod rebuild;
 pub mod registry;
 pub mod search;
 pub mod service;
@@ -31,6 +32,10 @@ pub use model::{
 pub use owner::CargoOwnerService;
 pub use publish::{
     CargoPublishPayload, CargoPublishService, MAX_CRATE_BYTES, MAX_METADATA_BYTES, read_payload,
+};
+pub use rebuild::{
+    CargoIndexRebuildResponse, CargoIndexRebuildService, CargoIndexRebuildStats,
+    infer_artifact_source, infer_registry_code, to_crate_version_source,
 };
 pub use registry::{DEFAULT_REGISTRY_CODE, normalize_registry_code, resolve_public_base_url};
 pub use search::{
