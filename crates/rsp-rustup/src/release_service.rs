@@ -641,8 +641,8 @@ mod tests {
 
     #[test]
     fn splits_official_url() {
-        let (origin, path) = split_official_url("https://blog.rust-lang.org/releases/")
-            .expect("官方地址应可拆分");
+        let (origin, path) =
+            split_official_url("https://blog.rust-lang.org/releases/").expect("官方地址应可拆分");
         assert_eq!(origin, "https://blog.rust-lang.org");
         assert_eq!(path, "releases/");
     }
