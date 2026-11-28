@@ -16,6 +16,7 @@ pub struct Config {
     pub storage: StorageConfig,
     pub deployment: DeploymentConfig,
     pub admin: AdminConfig,
+    pub proxy: ProxyConfig,
 }
 
 /// HTTP 服务配置。
@@ -158,6 +159,148 @@ impl DeploymentMode {
     }
 }
 
+/// 代理与上游配置。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ProxyConfig {
+    pub concurrency: ProxyConcurrencyConfig,
+    pub cargo: CargoUpstreamConfig,
+    pub rustup: RustupUpstreamConfig,
+    pub cache: ProxyCacheConfig,
+}
+
+/// 代理并发上限。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ProxyConcurrencyConfig {
+    /// 全局并发上限，默认 64。
+    pub max: u32,
+    /// Cargo 端点并发上限，缺省继承 `max`。
+    pub cargo: Option<u32>,
+    /// rustup 端点并发上限，缺省继承 `max`。
+    pub rustup: Option<u32>,
+}
+
+impl Default for ProxyConcurrencyConfig {
+    fn default() -> Self {
+        Self {
+            max: 64,
+            cargo: None,
+            rustup: None,
+        }
+    }
+}
+
+impl ProxyConcurrencyConfig {
+    /// 全局并发上限，非正值回退 64。
+    pub fn effective_max(&self) -> u32 {
+        if self.max == 0 { 64 } else { self.max }
+    }
+
+    /// Cargo 并发上限，未配置时继承全局上限。
+    pub fn effective_cargo(&self) -> u32 {
+        positive(self.cargo).unwrap_or_else(|| self.effective_max())
+    }
+
+    /// rustup 并发上限，未配置时继承全局上限。
+    pub fn effective_rustup(&self) -> u32 {
+        positive(self.rustup).unwrap_or_else(|| self.effective_max())
+    }
+}
+
+/// 默认 Cargo 上游地址。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct CargoUpstreamConfig {
+    /// 默认 sparse index 地址。
+    pub upstream_index: Option<String>,
+    /// 默认 crate 下载根地址。
+    pub upstream_crates: Option<String>,
+}
+
+impl Default for CargoUpstreamConfig {
+    fn default() -> Self {
+        Self {
+            upstream_index: Some("https://rsproxy.cn/index/".to_owned()),
+            upstream_crates: Some("https://rsproxy.cn/api/v1/crates".to_owned()),
+        }
+    }
+}
+
+/// 默认 rustup 上游地址。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct RustupUpstreamConfig {
+    /// dist 根地址。
+    pub dist_server: Option<String>,
+    /// update 根地址。
+    pub update_root: Option<String>,
+}
+
+impl Default for RustupUpstreamConfig {
+    fn default() -> Self {
+        Self {
+            dist_server: Some("https://rsproxy.cn".to_owned()),
+            update_root: Some("https://rsproxy.cn/rustup".to_owned()),
+        }
+    }
+}
+
+/// 代理缓存配置。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ProxyCacheConfig {
+    pub cargo_index_ttl_ms: u64,
+    pub cargo_index_stale_ttl_ms: u64,
+    pub rustup_manifest_ttl_ms: u64,
+    pub rustup_manifest_stale_ttl_ms: u64,
+    pub rustup_update_ttl_ms: u64,
+    pub rustup_update_stale_ttl_ms: u64,
+    pub generic_ttl_ms: u64,
+    pub generic_stale_ttl_ms: u64,
+    pub cleanup_delay_ms: u64,
+    pub orphan_retention_ms: u64,
+    pub tmp_retention_ms: u64,
+    /// 缓存总容量上限，0 表示不限制。
+    pub max_total_bytes: u64,
+    /// 淘汰目标水位百分比，取值 1..=100。
+    pub eviction_target_percent: u8,
+    pub max_text_bytes: u64,
+    pub last_access_update_interval_ms: u64,
+    pub stale_while_revalidate: bool,
+    pub swr_max_concurrency: u32,
+    pub swr_queue_capacity: u32,
+}
+
+impl Default for ProxyCacheConfig {
+    fn default() -> Self {
+        Self {
+            cargo_index_ttl_ms: 1_800_000,
+            cargo_index_stale_ttl_ms: 3_600_000,
+            rustup_manifest_ttl_ms: 300_000,
+            rustup_manifest_stale_ttl_ms: 3_600_000,
+            rustup_update_ttl_ms: 1_800_000,
+            rustup_update_stale_ttl_ms: 86_400_000,
+            generic_ttl_ms: 300_000,
+            generic_stale_ttl_ms: 3_600_000,
+            cleanup_delay_ms: 3_600_000,
+            orphan_retention_ms: 2_592_000_000,
+            tmp_retention_ms: 86_400_000,
+            max_total_bytes: 0,
+            eviction_target_percent: 90,
+            max_text_bytes: 16_777_216,
+            last_access_update_interval_ms: 600_000,
+            stale_while_revalidate: true,
+            swr_max_concurrency: 64,
+            swr_queue_capacity: 512,
+        }
+    }
+}
+
+/// 非零正整数选项。
+fn positive(value: Option<u32>) -> Option<u32> {
+    value.filter(|value| *value > 0)
+}
 /// 管理端配置。
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -209,6 +352,40 @@ mod tests {
         assert_eq!(config.deployment.probe_timeout_ms, 2_000);
         assert_eq!(config.admin.auth.cookie_name, "rust_rsp_admin");
         assert_eq!(config.admin.auth.session_ttl_ms, 43_200_000);
+        assert_eq!(config.proxy.concurrency.effective_max(), 64);
+        assert_eq!(config.proxy.concurrency.effective_cargo(), 64);
+        assert_eq!(config.proxy.concurrency.effective_rustup(), 64);
+        assert_eq!(
+            config.proxy.cargo.upstream_index.as_deref(),
+            Some("https://rsproxy.cn/index/")
+        );
+        assert_eq!(
+            config.proxy.rustup.update_root.as_deref(),
+            Some("https://rsproxy.cn/rustup")
+        );
+        assert_eq!(config.proxy.cache.cargo_index_ttl_ms, 1_800_000);
+        assert_eq!(config.proxy.cache.orphan_retention_ms, 2_592_000_000);
+        assert_eq!(config.proxy.cache.eviction_target_percent, 90);
+        assert_eq!(config.proxy.cache.swr_max_concurrency, 64);
+    }
+
+    #[test]
+    fn proxy_concurrency_overrides_inherit_global_max() {
+        let config = ProxyConcurrencyConfig {
+            max: 16,
+            cargo: Some(4),
+            rustup: None,
+        };
+        assert_eq!(config.effective_cargo(), 4);
+        assert_eq!(config.effective_rustup(), 16);
+
+        let zero = ProxyConcurrencyConfig {
+            max: 0,
+            cargo: Some(0),
+            rustup: Some(0),
+        };
+        assert_eq!(zero.effective_cargo(), 64);
+        assert_eq!(zero.effective_rustup(), 64);
     }
 
     #[test]

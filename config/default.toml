@@ -35,3 +35,37 @@ cookie_name = "rust_rsp_admin"
 session_ttl_ms = 43200000
 cookie_secure = false
 verbose_error = false
+# 代理并发上限，缺省 cargo / rustup 继承 max。
+[proxy.concurrency]
+max = 64
+
+# 默认 Cargo 上游地址，用于首次启动的默认代理仓库。
+[proxy.cargo]
+upstream_index = "https://rsproxy.cn/index/"
+upstream_crates = "https://rsproxy.cn/api/v1/crates"
+
+# 默认 rustup 上游地址。
+[proxy.rustup]
+dist_server = "https://rsproxy.cn"
+update_root = "https://rsproxy.cn/rustup"
+
+# 代理缓存 TTL 与容量，时间单位毫秒，0 表示不限制容量。
+[proxy.cache]
+cargo_index_ttl_ms = 1800000
+cargo_index_stale_ttl_ms = 3600000
+rustup_manifest_ttl_ms = 300000
+rustup_manifest_stale_ttl_ms = 3600000
+rustup_update_ttl_ms = 1800000
+rustup_update_stale_ttl_ms = 86400000
+generic_ttl_ms = 300000
+generic_stale_ttl_ms = 3600000
+cleanup_delay_ms = 3600000
+orphan_retention_ms = 2592000000
+tmp_retention_ms = 86400000
+max_total_bytes = 0
+eviction_target_percent = 90
+max_text_bytes = 16777216
+last_access_update_interval_ms = 600000
+stale_while_revalidate = true
+swr_max_concurrency = 64
+swr_queue_capacity = 512

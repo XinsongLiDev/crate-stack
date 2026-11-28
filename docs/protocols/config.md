@@ -91,9 +91,10 @@ external_path = "config/proxy-upstream-presets.yml"
 classpath_path = "proxy/proxy-upstream-presets.yml"
 
 [proxy.concurrency]
-max = 32
-cargo = 32
-rustup = 32
+max = 64
+# cargo / rustup 缺省继承 max，不写即为 64
+# cargo = 64
+# rustup = 64
 
 [proxy.cargo]
 upstream_index = "https://rsproxy.cn/index/"
@@ -120,7 +121,7 @@ eviction_target_percent = 90
 max_text_bytes = 16777216
 last_access_update_interval_ms = 600000
 stale_while_revalidate = true
-swr_max_concurrency = 32
+swr_max_concurrency = 64
 swr_queue_capacity = 512
 
 [export_retention]
@@ -140,6 +141,30 @@ ttl_ms = 86400000
 session_ttl_ms = 86400000
 cleanup_delay_ms = 900000
 ~~~
+
+## Rust 侧落地状态
+
+已落地到 `crates/rsp-config` 的配置段与对应字段：
+
+| 配置段 | 结构体 | 状态 |
+| --- | --- | --- |
+| `[server]` | `ServerConfig` | 已实现 |
+| `[database]` | `DatabaseConfig` | 已实现 |
+| `[storage]` | `StorageConfig` | 已实现 |
+| `[deployment]` | `DeploymentConfig` | 已实现，含 intranet 硬边界规整 |
+| `[admin.auth]` | `AdminAuthConfig` | 已实现 |
+| `[proxy.concurrency]` | `ProxyConcurrencyConfig` | 已实现，`effective_max/effective_cargo/effective_rustup` |
+| `[proxy.cargo]` | `CargoUpstreamConfig` | 已实现 |
+| `[proxy.rustup]` | `RustupUpstreamConfig` | 已实现 |
+| `[proxy.cache]` | `ProxyCacheConfig` | 已实现，18 个键全部就位 |
+| `[proxy.presets]` | — | 未落地：预设目前是 `crates/rsp-platform/src/proxy/preset.rs` 中的编译期常量，暂不支持外部文件覆盖 |
+| `[rustup_download]`、`[export_retention]`、`[export_capacity]`、`[import_staging]`、`[chunk_upload]` | — | 未落地，随对应能力实现 |
+
+约束：
+
+- `[proxy.concurrency]` 的 `max` 非正值回退 64；`cargo`、`rustup` 缺省或为 0 时继承 `effective_max()`。
+- `proxy.cache.eviction_target_percent` 取值必须在 `1..=100`，`swr_max_concurrency` 与 `swr_queue_capacity` 必须大于 0，否则启动即失败。
+- `config/default.toml` 必须与本节默认值逐项一致，修改默认值需同时改文档、配置样例与 `crates/rsp-config/src/model.rs` 的 `Default` 实现。
 
 ## profile 语义
 

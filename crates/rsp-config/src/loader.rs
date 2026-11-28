@@ -155,6 +155,21 @@ fn validate(config: &Config) -> Result<(), ConfigError> {
             "admin.auth.enabled 为 true 时 admin.auth.token 不能为空".to_owned(),
         ));
     }
+    if !(1..=100).contains(&config.proxy.cache.eviction_target_percent) {
+        return Err(ConfigError::Invalid(
+            "proxy.cache.eviction_target_percent 必须在 1 到 100 之间".to_owned(),
+        ));
+    }
+    if config.proxy.cache.swr_max_concurrency == 0 {
+        return Err(ConfigError::Invalid(
+            "proxy.cache.swr_max_concurrency 必须大于 0".to_owned(),
+        ));
+    }
+    if config.proxy.cache.swr_queue_capacity == 0 {
+        return Err(ConfigError::Invalid(
+            "proxy.cache.swr_queue_capacity 必须大于 0".to_owned(),
+        ));
+    }
     Ok(())
 }
 
