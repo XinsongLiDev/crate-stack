@@ -1,6 +1,7 @@
 //! rustup 域：dist / update 镜像、快照与同步任务。
 
 pub mod channel;
+pub mod channel_service;
 pub mod client_manifest;
 pub mod digest;
 pub mod manifest;
@@ -9,6 +10,10 @@ pub mod proxy;
 pub mod registry;
 
 pub use channel::Channel;
+pub use channel_service::{
+    POINTER_STATUS_PROMOTED, POINTER_STATUS_READY, PromoteRustupChannelRequest,
+    RustupChannelPointerView, RustupChannelService, SUPPORTED_CHANNELS,
+};
 pub use client_manifest::{
     cache_path_of, ensure_checksum, is_local_dist_url, materialize, resolve_dist_server,
     rewrite_urls,

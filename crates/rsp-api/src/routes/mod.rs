@@ -11,4 +11,5 @@ pub mod local_scan;
 pub mod proxy;
 pub mod repository;
 pub mod rustup;
+pub mod rustup_channel;
 pub mod system;
