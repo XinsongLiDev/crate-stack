@@ -42,7 +42,7 @@ Java → Rust 迁移的阶段划分、每阶段交付物与验收标准，以及
 - `cargo run -p rsp-server` 可启动并输出结构化日志
 - `cargo clippy --workspace -- -D warnings` 无告警
 
-### 阶段 2：基础协议层（进行中）
+### 阶段 2：基础协议层（已完成）
 
 交付：
 
@@ -56,7 +56,7 @@ Java → Rust 迁移的阶段划分、每阶段交付物与验收标准，以及
 - 任意错误路径响应包含 `requestId`、稳定错误码与正确 HTTP 状态
 - 单元测试覆盖 `AppError` → 状态码映射
 
-### 阶段 3：数据层
+### 阶段 3：数据层（已完成）
 
 交付：
 
@@ -68,9 +68,13 @@ Java → Rust 迁移的阶段划分、每阶段交付物与验收标准，以及
 - 空库执行迁移后与 [../architecture/data-model.md](../architecture/data-model.md) 完全一致
 - 重复执行迁移幂等
 
-### 阶段 4：平台域
+### 阶段 4：平台域（进行中）
 
 交付：仓库 CRUD、代理仓库与绑定、代理预设、网络探测、任务队列。
+
+已完成：仓库 CRUD 七个端点（列表、配置列表、配置详情、创建、创建配置、更新配置、删除配置），
+代码见 `crates/rsp-platform/src/repository/` 与 `crates/rsp-api/src/routes/repository.rs`，
+集成测试 `crates/rsp-api/tests/repository.rs` 覆盖 10 条成功与错误路径。
 
 ### 阶段 5：Cargo 域
 

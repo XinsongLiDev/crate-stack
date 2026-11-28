@@ -161,7 +161,7 @@
 
 | 方法 | 路径 | 处理器 |
 | --- | --- | --- |
-| GET | `/api/repositories/page` | `listRepositories` |
+| GET | `/api/repositories` | `listRepositories` |
 | GET | `/api/repositories/configs` | `listRepositoryConfigs` |
 | GET | `/api/repositories/{repositoryId}/config` | `getRepositoryConfig` |
 | POST | `/api/repositories` | `createRepository` |
@@ -170,6 +170,45 @@
 | DELETE | `/api/repositories/{repositoryId}/config` | `deleteRepositoryConfig` |
 | GET | `/api/repositories/{kind}/export` | `exportRepository` |
 | POST | `/api/repositories/{kind}/import` | `importRepository` |
+
+### 仓库域请求与响应
+
+七个已实现端点（导出/导入待实现）的字段与规则如下，JSON 一律 camelCase。
+
+`CreateRepositoryRequest`：
+
+| 字段 | 类型 | 约束 |
+| --- | --- | --- |
+| `code` | string | 必填，去空白转小写后匹配 `[a-z0-9_-]+`，最长 128 |
+| `name` | string | 必填，去首尾空白后非空，最长 256 |
+| `kind` | int | 必填，`1` = Cargo、`2` = rustup |
+| `description` | string? | 可选，空白视为 `null`，最长 4096 |
+| `enabled` | bool | 必填 |
+
+`RepositoryConfigRequest` 在以上字段外增加：
+
+| 字段 | 类型 | 约束 |
+| --- | --- | --- |
+| `proxyMembers` | array? | 省略等价于空数组，每项为 `{proxyRepositoryId, priority, failoverPolicy?, enabled}` |
+
+`failoverPolicy` 去空白转大写，缺省 `FIRST_SUCCESS`，最长 64。
+
+`RepositoryResponse`：`id, code, name, kind, description, enabled, createdAt, updatedAt`。
+
+`RepositoryConfigResponse`：`repository, proxyMembers[], availableProxyRepositories[]`；
+`proxyMembers` 按 `priority` 升序、`id` 升序，内嵌 `proxyRepository`；
+`availableProxyRepositories` 为同 `protocolType` 且未被绑定的代理仓库，按 `id` 升序。
+
+代理仓库响应中 `httpProxyUrl` 必须脱敏：`http://user:pass@host:port` 渲染为 `http://********:********@host:port`。
+
+业务规则：
+
+1. `code` 全局唯一，重复返回 `REPOSITORY_CODE_EXISTS`。
+2. 更新时 `kind` 变化返回 `REPOSITORY_KIND_IMMUTABLE`，`code` 变化返回 `REPOSITORY_CODE_IMMUTABLE`。
+3. 删除 `hosted` 与 `rustup` 两个默认仓库返回 `DEFAULT_REPOSITORY_DELETE_DENIED`。
+4. 代理成员 `proxyRepositoryId` 重复返回 `REPOSITORY_PROXY_MEMBER_DUPLICATED`，不存在返回 `PROXY_REPOSITORY_NOT_FOUND`，协议与仓库 `kind` 不一致返回 `REPOSITORY_PROXY_PROTOCOL_MISMATCH`。
+5. 仓库不存在返回 `REPOSITORY_NOT_FOUND`，提示语「本地仓库不存在」。
+6. 成员替换在单个事务内完成：先按 `repository_id` 全删，再按请求顺序插入。
 
 ## RustupChannelPointerController
 

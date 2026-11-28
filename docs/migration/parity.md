@@ -23,7 +23,7 @@ Java 版每项能力在 Rust 版的状态，作为迁移进度唯一事实来源
 
 | 能力 | 端点 | 状态 |
 | --- | --- | --- |
-| 仓库 CRUD | `/api/repositories` | 未开始 |
+| 仓库 CRUD | `/api/repositories` | 进行中 |
 | 仓库配置导入导出 | `/api/repositories/{kind}/export\|import` | 未开始 |
 | 代理仓库管理 | `/api/proxy-repositories` | 未开始 |
 | 代理预设与发现 | `/api/proxy-repositories/presets\|discover` | 未开始 |

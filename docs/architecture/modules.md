@@ -45,6 +45,17 @@ rsp-server
 - `rsp-cargo` 与 `rsp-rustup` 互不依赖；共享能力放 `rsp-platform`。
 - `rsp-api` 是唯一依赖 `axum` 的 crate（`rsp-server` 除外，用于启动监听）。
 
+## 平台域模块现状
+
+`rsp-platform` 按业务域分子模块，每个子模块包含 `model.rs`（DTO、枚举与字段规整）与 `service.rs`（业务编排）：
+
+| 子模块 | 职责 | 状态 |
+| --- | --- | --- |
+| `repository` | 本地仓库 CRUD、代理聚合成员校验与配置聚合视图 | 已实现七个端点 |
+
+`rsp-api` 的 `routes/` 目录与 `rsp-platform` 子模块一一对应，路由只做参数提取与响应包装，
+业务规则一律留在平台域，禁止在 handler 中直接写 SQL 或事务。
+
 ## 目录约定
 
 ~~~text
