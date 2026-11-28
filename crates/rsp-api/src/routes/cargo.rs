@@ -14,10 +14,10 @@ use axum::{Extension, Json, Router};
 use futures_util::TryStreamExt;
 use rsp_cargo::{
     CARGO_INDEX_MEDIA_TYPE, CargoApiOkResponse, CargoErrorResponse, CargoIndexRebuildResponse,
-    CargoIndexRebuildService, CargoOwnerMutationRequest, CargoOwnerService, CargoPublishService,
-    CargoRegistryConfigView, CargoRegistryService, CargoSearchService, CargoUserResponse,
-    CrateVersionView, format_http_date, is_not_modified, normalize_registry_code, read_payload,
-    resolve_public_base_url,
+    CargoIndexRebuildService, CargoOwnerMutationRequest, CargoOwnerService, CargoProxyCrateService,
+    CargoProxyIndexProvider, CargoPublishService, CargoRegistryConfigView, CargoRegistryService,
+    CargoSearchService, CargoUserResponse, CrateVersionView, format_http_date, is_not_modified,
+    normalize_registry_code, read_payload, resolve_public_base_url,
 };
 use rsp_common::{ApiResult, AppError, PageResult};
 use serde::Deserialize;
@@ -53,6 +53,9 @@ pub const CARGO_REGISTRY_MEDIA_TYPE: &str = "application/vnd.rust.package-regist
 
 /// crate 文件媒体类型。
 pub const CRATE_MEDIA_TYPE: &str = "application/gzip";
+
+/// 不可变代理缓存响应的缓存策略。
+pub const IMMUTABLE_CACHE_CONTROL: &str = "public, max-age=31536000, immutable";
 
 /// 组装 Cargo registry 路由。
 pub fn routes() -> Router<Arc<AppState>> {
@@ -90,6 +93,14 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route(
             "/api/cargo/{registry_code}/proxy-api/api/v1/crates",
             get(proxy_search),
+        )
+        .route(
+            "/api/cargo/{registry_code}/proxy-api/v1/crates/{crate_name}/{crate_version}/download",
+            get(proxy_download),
+        )
+        .route(
+            "/api/cargo/{registry_code}/proxy/{*index_path}",
+            get(proxy_index),
         )
         .route("/api/cargo/{registry_code}/{*index_path}", get(index))
 }
@@ -154,8 +165,13 @@ async fn index(
         Ok(value) => value,
         Err(error) => return cargo_error(error),
     };
-    let if_none_match = header_str(&headers, header::IF_NONE_MATCH);
-    let if_modified_since = header_str(&headers, header::IF_MODIFIED_SINCE);
+    index_response(snapshot, &headers)
+}
+
+/// 按 ETag/Last-Modified 生成 sparse index 响应，支持 304。
+fn index_response(snapshot: rsp_cargo::CargoIndexSnapshot, headers: &HeaderMap) -> Response {
+    let if_none_match = header_str(headers, header::IF_NONE_MATCH);
+    let if_modified_since = header_str(headers, header::IF_MODIFIED_SINCE);
     let mut response = if is_not_modified(
         if_none_match,
         if_modified_since,
@@ -192,30 +208,121 @@ async fn download(
         Ok(service) => service,
         Err(error) => return cargo_error(error),
     };
-    let file = match service
+    match service
         .download(&registry_code, &crate_name, &crate_version)
         .await
     {
-        Ok(file) => file,
-        Err(error) => return cargo_error(error),
-    };
-    let etag = format!("\"{}\"", file.sha256);
-    let response = match FileResponse::from_path(
-        file.path,
-        file.file_name,
-        CRATE_MEDIA_TYPE,
-        false,
-        Some(etag),
-    )
-    .await
-    {
-        Ok(response) => response,
-        Err(error) => return cargo_error(error),
-    };
-    match build_file_response(response, &headers).await {
-        Ok(response) => response,
+        Ok(file) => {
+            crate_file_response(file.path, file.file_name, file.sha256, &headers, None).await
+        }
+        Err(error) if error.code() == rsp_common::ErrorCode::CrateVersionNotFound => {
+            // 本地缺失时回源代理缓存，与 Java 版 download 的代理回退语义一致。
+            let proxy = match proxy_crate_service(&state) {
+                Ok(service) => service,
+                Err(error) => return cargo_error(error),
+            };
+            match proxy
+                .download(&registry_code, &crate_name, &crate_version)
+                .await
+            {
+                Ok(file) => {
+                    crate_file_response(
+                        file.path,
+                        file.file_name,
+                        file.sha256,
+                        &headers,
+                        Some(IMMUTABLE_CACHE_CONTROL),
+                    )
+                    .await
+                }
+                Err(error) => cargo_error(error),
+            }
+        }
         Err(error) => cargo_error(error),
     }
+}
+
+/// `GET /api/cargo/{registry}/proxy-api/v1/crates/{crate}/{version}/download`。
+async fn proxy_download(
+    State(state): State<Arc<AppState>>,
+    Path((registry_code, crate_name, crate_version)): Path<(String, String, String)>,
+    headers: HeaderMap,
+) -> Response {
+    let service = match proxy_crate_service(&state) {
+        Ok(service) => service,
+        Err(error) => return cargo_error(error),
+    };
+    match service
+        .download(&registry_code, &crate_name, &crate_version)
+        .await
+    {
+        Ok(file) => {
+            crate_file_response(
+                file.path,
+                file.file_name,
+                file.sha256,
+                &headers,
+                Some(IMMUTABLE_CACHE_CONTROL),
+            )
+            .await
+        }
+        Err(error) => cargo_error(error),
+    }
+}
+
+/// `GET /api/cargo/{registry}/proxy/{*index_path}`：返回代理缓存的 sparse index 原文。
+async fn proxy_index(
+    State(state): State<Arc<AppState>>,
+    Path((registry_code, index_path)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> Response {
+    let database = match state.require_database() {
+        Ok(database) => database.clone(),
+        Err(error) => return cargo_error(error),
+    };
+    let registry = match normalize_registry_code(&registry_code) {
+        Ok(value) => value,
+        Err(error) => return cargo_error(error),
+    };
+    let provider =
+        CargoProxyIndexProvider::new(database, state.config().clone(), state.storage().clone());
+    let upstream = match provider.fetch_index(&registry, &index_path).await {
+        Ok(Some(upstream)) => upstream,
+        Ok(None) => return cargo_error(AppError::new(rsp_common::ErrorCode::CrateIndexNotFound)),
+        Err(error) => return cargo_error(error),
+    };
+    let snapshot = rsp_cargo::CargoIndexSnapshot::new(
+        upstream.body,
+        upstream.last_modified,
+        chrono::Utc::now(),
+    );
+    index_response(snapshot, &headers)
+}
+
+/// 以 crate 文件流返回响应，可按需附加 `Cache-Control`。
+async fn crate_file_response(
+    path: std::path::PathBuf,
+    file_name: String,
+    sha256: String,
+    headers: &HeaderMap,
+    cache_control: Option<&'static str>,
+) -> Response {
+    let etag = format!("\"{sha256}\"");
+    let response =
+        match FileResponse::from_path(path, file_name, CRATE_MEDIA_TYPE, false, Some(etag)).await {
+            Ok(response) => response,
+            Err(error) => return cargo_error(error),
+        };
+    let mut response = match build_file_response(response, headers).await {
+        Ok(response) => response,
+        Err(error) => return cargo_error(error),
+    };
+    if let Some(value) = cache_control {
+        response
+            .headers_mut()
+            .insert(header::CACHE_CONTROL, HeaderValue::from_static(value));
+    }
+    response
 }
 
 /// `DELETE /api/cargo/{registry}/api/v1/crates/{crate}/{version}/yank`。
@@ -501,6 +608,15 @@ fn registry_service(state: &AppState) -> Result<CargoRegistryService, AppError> 
 /// 构造 Cargo 检索服务。
 fn search_service(state: &AppState) -> Result<CargoSearchService, AppError> {
     Ok(CargoSearchService::new(state.require_database()?.clone()))
+}
+
+/// 构造代理 crate 下载服务。
+fn proxy_crate_service(state: &AppState) -> Result<CargoProxyCrateService, AppError> {
+    Ok(CargoProxyCrateService::new(
+        state.require_database()?.clone(),
+        state.config().clone(),
+        state.storage().clone(),
+    ))
 }
 
 /// 构造 Cargo owner 业务服务。

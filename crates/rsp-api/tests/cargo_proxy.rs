@@ -1,0 +1,308 @@
+//! Cargo 代理索引与代理 crate 下载集成测试。
+//!
+//! 需要本地 PostgreSQL：默认 postgres://rust_rsp:rust_rsp@127.0.0.1:5432/postgres，
+//! 可用 RSP_TEST_DATABASE_URL 覆盖。每个测试在独立 schema 中执行全部迁移，
+//! 数据库不可用时测试直接跳过并打印提示。
+
+use std::io::Write;
+use std::sync::Arc;
+
+use axum::routing::get;
+use axum::{Router, response::IntoResponse};
+use axum_test::TestServer;
+use rsp_api::AppState;
+use rsp_config::Config;
+use rsp_infra::entity::{proxy_repository, repository, repository_proxy_binding};
+use sea_orm::{
+    ActiveModelTrait, ConnectOptions, ConnectionTrait, Database, DatabaseConnection, Set,
+};
+use serde_json::Value;
+
+/// 测试 schema 序号，保证并行测试互不干扰。
+static SCHEMA_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// 读取测试数据库地址。
+fn database_url() -> String {
+    std::env::var("RSP_TEST_DATABASE_URL")
+        .unwrap_or_else(|_| "postgres://rust_rsp:rust_rsp@127.0.0.1:5432/postgres".to_owned())
+}
+
+/// 准备独立 schema 的数据库连接并执行迁移。
+async fn prepare() -> Option<(Arc<AppState>, DatabaseConnection)> {
+    let url = database_url();
+    let admin = match Database::connect(url.as_str()).await {
+        Ok(conn) => conn,
+        Err(error) => {
+            eprintln!("跳过 Cargo 代理集成测试：无法连接数据库（{error}）");
+            return None;
+        }
+    };
+    let schema = format!(
+        "rsp_cargo_proxy_it_{}_{}",
+        std::process::id(),
+        SCHEMA_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    );
+    let drop_sql = format!("DROP SCHEMA IF EXISTS {schema} CASCADE");
+    let create_sql = format!("CREATE SCHEMA IF NOT EXISTS {schema}");
+    if let Err(error) = admin.execute_unprepared(&drop_sql).await {
+        eprintln!("跳过 Cargo 代理集成测试：清理 schema 失败（{error}）");
+        return None;
+    }
+    if let Err(error) = admin.execute_unprepared(&create_sql).await {
+        eprintln!("跳过 Cargo 代理集成测试：创建 schema 失败（{error}）");
+        return None;
+    }
+
+    let mut options = ConnectOptions::new(url.clone());
+    options
+        .max_connections(5)
+        .min_connections(1)
+        .sqlx_logging(false)
+        .set_schema_search_path(schema);
+    let database = match Database::connect(options).await {
+        Ok(conn) => conn,
+        Err(error) => {
+            eprintln!("跳过 Cargo 代理集成测试：连接 schema 失败（{error}）");
+            return None;
+        }
+    };
+    if let Err(error) = rsp_infra::run_migrations(&database).await {
+        eprintln!("跳过 Cargo 代理集成测试：迁移失败（{error}）");
+        return None;
+    }
+
+    let mut config = Config::default();
+    config.database.url = url;
+    config.storage.root = std::env::temp_dir().join(format!(
+        "rsp-cargo-proxy-it-{}-{}",
+        std::process::id(),
+        SCHEMA_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
+    let state = AppState::with_database(config, database.clone());
+    Some((state, database))
+}
+
+/// 构造测试服务器。
+fn server(state: Arc<AppState>) -> TestServer {
+    TestServer::new(rsp_api::build_router(state)).expect("测试服务器构建失败")
+}
+
+/// 启动上游桩服务并返回根地址。
+async fn upstream<F>(handler: F) -> String
+where
+    F: Fn(String) -> (u16, Vec<u8>) + Send + Sync + 'static,
+{
+    let handler = Arc::new(handler);
+    let app = Router::new().route(
+        "/{*path}",
+        get(
+            move |axum::extract::Path(path): axum::extract::Path<String>| {
+                let handler = Arc::clone(&handler);
+                async move {
+                    let (status, body) = handler(path);
+                    let status = axum::http::StatusCode::from_u16(status)
+                        .unwrap_or(axum::http::StatusCode::INTERNAL_SERVER_ERROR);
+                    (status, body).into_response()
+                }
+            },
+        ),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("绑定上游桩端口失败");
+    let address = listener.local_addr().expect("读取桩地址失败");
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    format!("http://{address}")
+}
+
+/// 插入本地仓库并返回 ID。
+async fn seed_repository(database: &DatabaseConnection, code: &str) -> i64 {
+    let now = chrono::Utc::now().fixed_offset();
+    repository::ActiveModel {
+        code: Set(code.to_owned()),
+        name: Set(format!("仓库 {code}")),
+        kind: Set(1),
+        enabled: Set(true),
+        created_at: Set(now),
+        updated_at: Set(now),
+        ..Default::default()
+    }
+    .insert(database)
+    .await
+    .expect("插入仓库失败")
+    .id
+}
+
+/// 插入代理仓库与绑定并返回代理 ID。
+async fn seed_proxy(
+    database: &DatabaseConnection,
+    repository_id: i64,
+    code: &str,
+    index_url: Option<&str>,
+    crates_url: Option<&str>,
+) -> i64 {
+    let now = chrono::Utc::now().fixed_offset();
+    let proxy_id = proxy_repository::ActiveModel {
+        code: Set(code.to_owned()),
+        name: Set(format!("代理 {code}")),
+        protocol_type: Set(1),
+        cargo_index_url: Set(index_url.map(str::to_owned)),
+        cargo_crates_url: Set(crates_url.map(str::to_owned)),
+        enabled: Set(true),
+        created_at: Set(now),
+        updated_at: Set(now),
+        ..Default::default()
+    }
+    .insert(database)
+    .await
+    .expect("插入代理仓库失败")
+    .id;
+    repository_proxy_binding::ActiveModel {
+        repository_id: Set(repository_id),
+        proxy_repository_id: Set(proxy_id),
+        priority: Set(10),
+        failover_policy: Set("FIRST_SUCCESS".to_owned()),
+        enabled: Set(true),
+        created_at: Set(now),
+        updated_at: Set(now),
+        ..Default::default()
+    }
+    .insert(database)
+    .await
+    .expect("插入代理绑定失败");
+    proxy_id
+}
+
+/// 构造最小可用 crate 包（tar.gz）。
+fn crate_archive(name: &str, version: &str) -> Vec<u8> {
+    let manifest = format!("[package]\nname = \"{name}\"\nversion = \"{version}\"\n");
+    let mut tar_bytes = Vec::new();
+    {
+        let mut builder = tar::Builder::new(&mut tar_bytes);
+        let mut header = tar::Header::new_gnu();
+        header.set_size(manifest.len() as u64);
+        header.set_mode(0o644);
+        header.set_cksum();
+        builder
+            .append_data(
+                &mut header,
+                format!("{name}-{version}/Cargo.toml"),
+                manifest.as_bytes(),
+            )
+            .expect("写入 tar 条目失败");
+        builder.finish().expect("结束 tar 失败");
+    }
+    let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    encoder.write_all(&tar_bytes).expect("压缩 crate 失败");
+    encoder.finish().expect("结束压缩失败")
+}
+
+#[tokio::test]
+async fn proxy_index_returns_upstream_lines() {
+    let Some((state, database)) = prepare().await else {
+        return;
+    };
+    let line = "{\"name\":\"demo\",\"vers\":\"1.0.0\",\"deps\":[],\"cksum\":\"aa\",\"features\":{},\"yanked\":false}\n";
+    let body = line.to_owned();
+    let root = upstream(move |path| {
+        if path == "de/mo/demo" {
+            (200, body.clone().into_bytes())
+        } else {
+            (404, Vec::new())
+        }
+    })
+    .await;
+    let repository_id = seed_repository(&database, "hosted").await;
+    seed_proxy(&database, repository_id, "mirror", Some(&root), None).await;
+
+    let response = server(state.clone())
+        .get("/api/cargo/hosted/proxy/de/mo/demo")
+        .await;
+    response.assert_status_ok();
+    assert_eq!(response.text(), line);
+
+    // 本地无版本时，sparse index 合并上游内容。
+    let merged = server(state).get("/api/cargo/hosted/de/mo/demo").await;
+    merged.assert_status_ok();
+    assert!(merged.text().contains("\"vers\":\"1.0.0\""));
+}
+
+#[tokio::test]
+async fn proxy_index_reports_upstream_missing() {
+    let Some((state, database)) = prepare().await else {
+        return;
+    };
+    let root = upstream(|_path| (404, Vec::new())).await;
+    let repository_id = seed_repository(&database, "hosted").await;
+    seed_proxy(&database, repository_id, "mirror", Some(&root), None).await;
+
+    let response = server(state)
+        .get("/api/cargo/hosted/proxy/de/mo/demo")
+        .await;
+    response.assert_status_not_found();
+    let body: Value = response.json();
+    assert_eq!(body["errors"][0]["detail"], "上游文件不存在");
+}
+
+#[tokio::test]
+async fn proxy_download_caches_crate_and_registers_version() {
+    let Some((state, database)) = prepare().await else {
+        return;
+    };
+    let archive = crate_archive("demo", "1.0.0");
+    let served = archive.clone();
+    let root = upstream(move |path| {
+        if path == "demo/1.0.0/download" {
+            (200, served.clone())
+        } else {
+            (404, Vec::new())
+        }
+    })
+    .await;
+    let repository_id = seed_repository(&database, "hosted").await;
+    let crates_url = format!("{root}/api/v1/crates");
+    seed_proxy(&database, repository_id, "mirror", None, Some(&crates_url)).await;
+
+    let response = server(state.clone())
+        .get("/api/cargo/hosted/proxy-api/v1/crates/demo/1.0.0/download")
+        .await;
+    response.assert_status_ok();
+    assert_eq!(response.as_bytes().to_vec(), archive);
+    assert_eq!(
+        response
+            .headers()
+            .get("cache-control")
+            .and_then(|value| value.to_str().ok()),
+        Some("public, max-age=31536000, immutable")
+    );
+
+    // 回源后登记为代理缓存版本，普通下载路径与代理检索都能看到。
+    let download = server(state.clone())
+        .get("/api/cargo/hosted/api/v1/crates/demo/1.0.0/download")
+        .await;
+    download.assert_status_ok();
+    assert_eq!(download.as_bytes().to_vec(), archive);
+
+    let search = server(state)
+        .get("/api/cargo/hosted/proxy-api/api/v1/crates?q=demo")
+        .await;
+    search.assert_status_ok();
+    let body: Value = search.json();
+    assert_eq!(body["crates"][0]["name"], "demo");
+    assert_eq!(body["meta"]["total"], 1);
+}
+
+#[tokio::test]
+async fn proxy_download_requires_upstream_endpoint() {
+    let Some((state, _database)) = prepare().await else {
+        return;
+    };
+    let response = server(state)
+        .get("/api/cargo/hosted/proxy-api/v1/crates/demo/1.0.0/download")
+        .await;
+    response.assert_status_not_found();
+    let body: Value = response.json();
+    assert_eq!(body["errors"][0]["detail"], "crate 版本不存在");
+}

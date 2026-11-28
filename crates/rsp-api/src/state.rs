@@ -2,13 +2,13 @@
 
 use std::sync::Arc;
 
-use rsp_cargo::{CargoIndexService, NoProxyIndex};
+use rsp_cargo::{CargoIndexService, CargoProxyIndexProvider};
 use rsp_config::Config;
 use rsp_infra::LocalStorage;
 use sea_orm::DatabaseConnection;
 
-/// 默认 sparse index 服务类型（暂未接入上游代理索引）。
-pub type CargoIndex = CargoIndexService<NoProxyIndex>;
+/// sparse index 服务类型：本地版本优先，缺失时合并上游代理索引。
+pub type CargoIndex = CargoIndexService<CargoProxyIndexProvider>;
 
 /// 全局共享状态，通过 axum::extract::State<Arc<AppState>> 注入。
 #[derive(Debug)]
@@ -38,7 +38,9 @@ impl AppState {
     /// 由配置与数据库连接构造共享状态。
     pub fn with_database(config: Config, database: DatabaseConnection) -> Arc<Self> {
         let storage = storage_of(&config);
-        let cargo_index = Arc::new(CargoIndexService::new(database.clone(), NoProxyIndex));
+        let provider =
+            CargoProxyIndexProvider::new(database.clone(), config.clone(), storage.clone());
+        let cargo_index = Arc::new(CargoIndexService::new(database.clone(), provider));
         Arc::new(Self {
             config: Arc::new(config),
             started_at: chrono::Utc::now(),
