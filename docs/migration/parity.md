@@ -12,11 +12,11 @@ Java 版每项能力在 Rust 版的状态，作为迁移进度唯一事实来源
 | --- | --- | --- | --- |
 | 统一响应 `ApiResult` | `rp-common/.../common/api/ApiResult.java` | `rsp-common` | 已对齐 |
 | 分页 `PageResult` | `rp-common/.../common/api/PageResult.java` | `rsp-common` | 已对齐 |
-| 错误码 283 条 | `rp-common/.../exception/ErrorCode.java` | `rsp-common::error` | 已对齐 |
+| 错误码 284 条 | `rp-common/.../exception/ErrorCode.java` | `rsp-common::error` | 已对齐 |
 | requestId 过滤 | `rp-common/.../common/web/RequestIdFilter.java` | `rsp-api` 中间件 | 已对齐 |
 | 存储抽象 | `rp-infrastructure/.../storage/` | `rsp-infra::storage` | 已实现（本地 NIO 实现与校验、`ExportCapacityGuard` 容量保护、导出保留与导入 staging 定时清理） |
 | 数据库实体 | `rp-infrastructure/.../entity/` | `rsp-infra::entity` | 已对齐 |
-| 配置与 profile | `application*.yml` | `rsp-config` | 已对齐（proxy 段已落地，presets 外部文件待实现） |
+| 配置与 profile | `application*.yml` | `rsp-config` | 已对齐（proxy 段与 `[proxy.presets]` 外部 TOML 预设均已落地） |
 | 任务队列（JobRunr） | `rp-platform` | `rsp-platform::job` | 已实现（`JobQueue` 进程内队列：并发上限、失败重试、启动恢复；不照搬 JobRunr 存储引擎） |
 
 ## 平台域
@@ -26,7 +26,7 @@ Java 版每项能力在 Rust 版的状态，作为迁移进度唯一事实来源
 | 仓库 CRUD | `/api/repositories` | 已实现（7 个端点；导出导入见下一行） |
 | 仓库配置导入导出 | `/api/repositories/{kind}/export\|import` | 已实现（Cargo 分支复用 Cargo 仓库 v2 离线包，rustup 分支复用 rustup 仓库 v2 离线包，导入统一返回 `RepositoryImportResponse`） |
 | 代理仓库管理 | `/api/proxy-repositories` | 已实现 |
-| 代理预设与发现 | `/api/proxy-repositories/presets\|discover` | 已实现 |
+| 代理预设与发现 | `/api/proxy-repositories/presets\|discover` | 已实现（支持 `[proxy.presets]` 外部 TOML 整体替换内置预设） |
 | 代理连通性测试 | `/api/proxy-repositories/{id}/test` | 已实现 |
 | 任务查询与创建 | `/api/jobs` | 已实现（列表、详情、`POST /api/jobs/rustup-sync`） |
 | 仪表盘 | `/api/dashboard` | 已实现 |

@@ -104,6 +104,12 @@ Java → Rust 迁移的阶段划分、每阶段交付物与验收标准，以及
    - 测试：`crates/rsp-platform/tests/job_queue.rs` 覆盖 4 条队列行为，
      `crates/rsp-api/tests/job.rs` 新增 3 条端点用例。
 
+6. 代理镜像预设外部文件覆盖：`[proxy.presets] external_path` 指向的 TOML 文件存在时整体替换内置预设，
+   不存在时回退 `crates/rsp-platform/src/proxy/preset.rs` 的 11 条内置预设；
+   加载与校验见 `ProxyPresetRegistry`（`crates/rsp-platform/src/proxy/preset.rs`），
+   启动注入见 `crates/rsp-api/src/proxy_presets.rs`，样例见 `config/proxy-upstream-presets.example.toml`，
+   集成测试 `crates/rsp-api/tests/proxy.rs` 新增 4 条用例。
+
 阶段 4 已全部交付。
 
 ### 阶段 5：Cargo 域（已交付）

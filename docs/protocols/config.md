@@ -86,9 +86,9 @@ bundled_catalog_path = "rustup/bundled-release-versions.json"
 [rustup_download]
 max_concurrent_downloads = 32
 
+# 代理镜像预设：外部 TOML 文件存在时整体替换编译期内置预设。
 [proxy.presets]
-external_path = "config/proxy-upstream-presets.yml"
-classpath_path = "proxy/proxy-upstream-presets.yml"
+external_path = "config/proxy-upstream-presets.toml"
 
 [proxy.concurrency]
 max = 64
@@ -170,7 +170,7 @@ cleanup_delay_ms = 900000
 | `[proxy.cargo]` | `CargoUpstreamConfig` | 已实现 |
 | `[proxy.rustup]` | `RustupUpstreamConfig` | 已实现 |
 | `[proxy.cache]` | `ProxyCacheConfig` | 已实现，18 个键全部就位 |
-| `[proxy.presets]` | — | 未落地：预设目前是 `crates/rsp-platform/src/proxy/preset.rs` 中的编译期常量，暂不支持外部文件覆盖 |
+| `[proxy.presets]` | `ProxyPresetConfig` | 已实现，`external_path` 指向外部 TOML 预设文件；文件不存在时回退 `crates/rsp-platform/src/proxy/preset.rs` 的 11 条内置预设 |
 | `[chunk_upload]` | `ChunkUploadConfig` | 已实现，`session_ttl_ms` 与 `cleanup_delay_ms` 必须大于 0 |
 | `[local_scan]` | `LocalScanConfig` | 已实现，`fixed_delay_ms` 与 `lease_ttl_ms` 必须大于 0；`max_files_per_run` 为负表示不限、为 0 回退 200 |
 | `[rustup_release_sync]` | `RustupReleaseSyncConfig` | 已实现，`fixed_delay_ms` 必须大于 0；内置目录编译进二进制，`bundled_catalog_path` 仅用于 `source` 字段展示 |
@@ -189,6 +189,7 @@ cleanup_delay_ms = 900000
 - `export_capacity.min_free_bytes` 为导出前必须保留的磁盘空间（默认 10 GiB）；`safety_factor` 用于放大预估字节数，非有限或非正值回退 1.0；`max_concurrent_jobs` 为进程内并发导出的许可数，0 回退 1。空间不足与并发占满分别返回 `EXPORT_CAPACITY_INSUFFICIENT`、`EXPORT_CAPACITY_BUSY`（HTTP 409）。
 - `export_retention` 以 `*-manifest.json` 为锚点整组清理多卷导出文件；`max_total_bytes = 0` 表示只按 TTL 清理，不限制总量。
 - `job_queue.enabled = false` 时后台任务回退为提交即 `tokio::spawn`，失去并发上限与启动恢复；`worker_count` 为进程内并发执行上限，`queue_capacity` 为待执行队列长度，`retry_count` 为处理器异常退出后的重试次数，`retry_backoff_ms` 为线性退避基数，`recover_pending_on_startup` 控制启动时是否重新投递窗口内遗留的 `Pending` 任务，窗口由 `recover_lookback_ms` 决定。
+- `[proxy.presets]` 的 `external_path` 不能为空；指向的 TOML 文件存在时整体替换内置预设，不存在时回退内置预设（启动日志记录 `source=builtin|external`）。预设校验失败（空列表、`id` 重复、四个端点任一为空、缺少 `hosts`）会使服务启动失败并返回 `PROXY_PRESET_FILE_INVALID`。样例见 `config/proxy-upstream-presets.example.toml`。
 - `cargo.auth.enabled = true` 时，Cargo 客户端请求必须携带 `Authorization` token，认证失败按 `docs/protocols/http.md` 的 Cargo 错误格式返回并附 `WWW-Authenticate: Cargo login_url="{login_url}"`。
 - `config/default.toml` 必须与本节默认值逐项一致，修改默认值需同时改文档、配置样例与 `crates/rsp-config/src/model.rs` 的 `Default` 实现。
 
