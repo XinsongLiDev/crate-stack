@@ -1,0 +1,399 @@
+//! 本地文件存储：以相对路径为键，落在 `storage.root` 之下。
+//!
+//! 语义对齐 Java 版 `LocalNioStorageService`：
+//!
+//! - 写入先落到 `tmp/` 下的临时文件，校验大小与 SHA-256 后原子重命名到目标路径；
+//! - 路径必须位于存储根目录内，且不允许通过符号链接逃逸；
+//! - 失败时清理临时文件，不留下半成品。
+//!
+//! 所有 IO 都是阻塞调用，调用方必须在 `tokio::task::spawn_blocking` 中使用，
+//! 禁止在 async 任务中直接调用。
+
+use std::fs::{self, File};
+use std::io::{Read, Write};
+use std::path::{Component, Path, PathBuf};
+
+use rsp_common::{AppError, ErrorCode};
+use sha2::{Digest, Sha256};
+
+/// 读写缓冲区大小，64 KiB。
+const IO_BUFFER_SIZE: usize = 64 * 1024;
+/// 临时文件目录名，位于存储根目录下。
+const TMP_DIR: &str = "tmp";
+
+/// 已保存文件的元数据。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredObject {
+    /// 存储根目录下的相对路径。
+    pub relative_path: PathBuf,
+    /// 文件字节数。
+    pub size: u64,
+    /// 内容 SHA-256，小写十六进制。
+    pub sha256: String,
+}
+
+/// 本地文件存储。
+#[derive(Debug, Clone)]
+pub struct LocalStorage {
+    root: PathBuf,
+    fsync: bool,
+}
+
+impl LocalStorage {
+    /// 以存储根目录与 fsync 开关构造。
+    pub fn new(root: impl Into<PathBuf>, fsync: bool) -> Self {
+        Self {
+            root: root.into(),
+            fsync,
+        }
+    }
+
+    /// 存储根目录（绝对化并规范化）。
+    pub fn root(&self) -> PathBuf {
+        self.root.clone()
+    }
+
+    /// 解析相对路径为本地真实路径，越界时返回 `STORAGE_PATH_ESCAPE`。
+    pub fn resolve(&self, relative_path: &Path) -> Result<PathBuf, AppError> {
+        let root = absolute(&self.root)?;
+        reject_unsafe_components(relative_path)?;
+        let target = normalize(&root.join(relative_path));
+        if !target.starts_with(&root) {
+            return Err(AppError::with_message(
+                ErrorCode::StoragePathEscape,
+                "存储路径不能逃逸根目录",
+            ));
+        }
+        verify_no_symlink_escape(&root, &target)?;
+        Ok(target)
+    }
+
+    /// 保存数据流到相对路径，不校验期望值。
+    pub fn save(
+        &self,
+        relative_path: &Path,
+        reader: &mut dyn Read,
+    ) -> Result<StoredObject, AppError> {
+        self.save_verified(relative_path, reader, None, None)
+    }
+
+    /// 保存数据流并校验期望大小与 SHA-256。
+    pub fn save_verified(
+        &self,
+        relative_path: &Path,
+        reader: &mut dyn Read,
+        expected_size: Option<u64>,
+        expected_sha256: Option<&str>,
+    ) -> Result<StoredObject, AppError> {
+        let target = self.resolve(relative_path)?;
+        if let Some(parent) = target.parent() {
+            fs::create_dir_all(parent).map_err(|error| io_error(parent, error))?;
+        }
+        let tmp_dir = self.resolve(Path::new(TMP_DIR))?;
+        fs::create_dir_all(&tmp_dir).map_err(|error| io_error(&tmp_dir, error))?;
+        let tmp_file = create_temp_file(&tmp_dir)?;
+
+        let result = write_and_move(
+            self,
+            &tmp_file,
+            &target,
+            reader,
+            expected_size,
+            expected_sha256,
+        );
+        if result.is_err() {
+            let _ = fs::remove_file(&tmp_file);
+        }
+        result
+    }
+
+    /// 保存本地已存在的普通文件到相对路径。
+    pub fn save_file(&self, relative_path: &Path, source: &Path) -> Result<StoredObject, AppError> {
+        if !source.is_file() {
+            return Err(AppError::with_message(
+                ErrorCode::StorageSourceFileInvalid,
+                "源文件不存在或不是普通文件",
+            ));
+        }
+        let mut file = File::open(source).map_err(|error| io_error(source, error))?;
+        self.save(relative_path, &mut file)
+    }
+
+    /// 判断相对路径对应的文件是否存在。
+    pub fn exists(&self, relative_path: &Path) -> Result<bool, AppError> {
+        Ok(self.resolve(relative_path)?.is_file())
+    }
+
+    /// 删除相对路径对应的文件，文件不存在时视为成功。
+    pub fn remove(&self, relative_path: &Path) -> Result<(), AppError> {
+        let target = self.resolve(relative_path)?;
+        match fs::remove_file(&target) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(io_error(&target, error)),
+        }
+    }
+}
+
+fn write_and_move(
+    storage: &LocalStorage,
+    tmp_file: &Path,
+    target: &Path,
+    reader: &mut dyn Read,
+    expected_size: Option<u64>,
+    expected_sha256: Option<&str>,
+) -> Result<StoredObject, AppError> {
+    let mut hasher = Sha256::new();
+    let mut size: u64 = 0;
+    {
+        let mut file = File::create(tmp_file).map_err(|error| io_error(tmp_file, error))?;
+        let mut buffer = vec![0_u8; IO_BUFFER_SIZE];
+        loop {
+            let read = reader
+                .read(&mut buffer)
+                .map_err(|error| io_error(tmp_file, error))?;
+            if read == 0 {
+                break;
+            }
+            hasher.update(&buffer[..read]);
+            file.write_all(&buffer[..read])
+                .map_err(|error| io_error(tmp_file, error))?;
+            size += read as u64;
+        }
+        file.flush().map_err(|error| io_error(tmp_file, error))?;
+        if storage.fsync {
+            file.sync_all().map_err(|error| io_error(tmp_file, error))?;
+        }
+    }
+    let sha256 = hex::encode(hasher.finalize());
+    verify(expected_size, expected_sha256, size, &sha256)?;
+    move_into_place(tmp_file, target)?;
+    Ok(StoredObject {
+        relative_path: normalize(target),
+        size,
+        sha256,
+    })
+}
+
+fn verify(
+    expected_size: Option<u64>,
+    expected_sha256: Option<&str>,
+    size: u64,
+    sha256: &str,
+) -> Result<(), AppError> {
+    if let Some(expected) = expected_size
+        && expected != size
+    {
+        return Err(AppError::with_message(
+            ErrorCode::StorageSizeMismatch,
+            format!("文件大小校验失败，期望 {expected} 字节，实际 {size} 字节"),
+        ));
+    }
+    let Some(expected) = expected_sha256.map(str::trim).filter(|v| !v.is_empty()) else {
+        return Ok(());
+    };
+    let normalized = expected.to_ascii_lowercase();
+    let valid = normalized.len() == 64 && normalized.bytes().all(|b| b.is_ascii_hexdigit());
+    if !valid || normalized != sha256 {
+        return Err(AppError::with_message(
+            ErrorCode::StorageSha256Mismatch,
+            "文件 SHA-256 校验失败",
+        ));
+    }
+    Ok(())
+}
+
+fn move_into_place(tmp_file: &Path, target: &Path) -> Result<(), AppError> {
+    match fs::rename(tmp_file, target) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::CrossesDevices => {
+            tracing::warn!(target = %target.display(), "文件系统不支持原子移动，退回复制后删除");
+            fs::copy(tmp_file, target).map_err(|error| io_error(target, error))?;
+            fs::remove_file(tmp_file).map_err(|error| io_error(tmp_file, error))
+        }
+        Err(error) => Err(io_error(target, error)),
+    }
+}
+
+fn create_temp_file(dir: &Path) -> Result<PathBuf, AppError> {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|value| value.as_nanos())
+        .unwrap_or(0);
+    let candidate = dir.join(format!("upload-{}-{nanos}.tmp", std::process::id()));
+    File::create(&candidate).map_err(|error| io_error(&candidate, error))?;
+    Ok(candidate)
+}
+
+fn absolute(path: &Path) -> Result<PathBuf, AppError> {
+    let base = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .map_err(|error| io_error(path, error))?
+            .join(path)
+    };
+    Ok(normalize(&base))
+}
+
+/// 去掉 `.` 与 `..` 段的纯路径规范化，不访问文件系统。
+fn normalize(path: &Path) -> PathBuf {
+    let mut parts: Vec<Component<'_>> = Vec::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if matches!(parts.last(), Some(Component::Normal(_))) {
+                    parts.pop();
+                } else {
+                    parts.push(component);
+                }
+            }
+            other => parts.push(other),
+        }
+    }
+    let mut result = PathBuf::new();
+    for part in parts {
+        result.push(part.as_os_str());
+    }
+    result
+}
+
+fn reject_unsafe_components(relative_path: &Path) -> Result<(), AppError> {
+    if relative_path.is_absolute() {
+        return Err(AppError::with_message(
+            ErrorCode::StoragePathEscape,
+            "存储路径必须是相对路径",
+        ));
+    }
+    for component in relative_path.components() {
+        if matches!(
+            component,
+            Component::ParentDir | Component::RootDir | Component::Prefix(_)
+        ) {
+            return Err(AppError::with_message(
+                ErrorCode::StoragePathEscape,
+                "存储路径不能包含上级目录引用",
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn verify_no_symlink_escape(root: &Path, target: &Path) -> Result<(), AppError> {
+    if !root.exists() {
+        return Ok(());
+    }
+    let real_root = fs::canonicalize(root).map_err(|error| io_error(root, error))?;
+    let mut existing = target;
+    while !existing.exists() {
+        existing = match existing.parent() {
+            Some(parent) => parent,
+            None => return Ok(()),
+        };
+    }
+    let real_existing = fs::canonicalize(existing).map_err(|error| io_error(existing, error))?;
+    if !real_existing.starts_with(&real_root) {
+        return Err(AppError::with_message(
+            ErrorCode::StoragePathEscape,
+            "存储路径不能通过符号链接逃逸根目录",
+        ));
+    }
+    Ok(())
+}
+
+fn io_error(path: &Path, error: std::io::Error) -> AppError {
+    tracing::error!(path = %path.display(), error = %error, "文件存储操作失败");
+    AppError::new(ErrorCode::InternalError).with_source(error)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Cursor;
+
+    fn temp_root(name: &str) -> PathBuf {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|value| value.as_nanos())
+            .unwrap_or(0);
+        let root = std::env::temp_dir().join(format!("rsp-storage-{name}-{nanos}"));
+        fs::create_dir_all(&root).expect("创建临时根目录失败");
+        root
+    }
+
+    #[test]
+    fn save_writes_file_and_reports_digest() {
+        let root = temp_root("save");
+        let storage = LocalStorage::new(&root, false);
+        let mut cursor = Cursor::new(b"hello".to_vec());
+        let stored = storage
+            .save(Path::new("cargo/hosted/hello.txt"), &mut cursor)
+            .expect("保存失败");
+        assert_eq!(stored.size, 5);
+        assert_eq!(
+            stored.sha256,
+            "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
+        );
+        let content = fs::read(root.join("cargo/hosted/hello.txt")).expect("读取失败");
+        assert_eq!(content, b"hello");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn size_mismatch_is_rejected_and_tmp_is_cleaned() {
+        let root = temp_root("size");
+        let storage = LocalStorage::new(&root, false);
+        let mut cursor = Cursor::new(b"hello".to_vec());
+        let error = storage
+            .save_verified(Path::new("a.txt"), &mut cursor, Some(9), None)
+            .expect_err("应校验失败");
+        assert_eq!(error.code(), ErrorCode::StorageSizeMismatch);
+        assert!(!root.join("a.txt").exists());
+        let tmp_entries = fs::read_dir(root.join(TMP_DIR))
+            .map(|dir| dir.count())
+            .unwrap_or(0);
+        assert_eq!(tmp_entries, 0);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn digest_mismatch_is_rejected() {
+        let root = temp_root("digest");
+        let storage = LocalStorage::new(&root, false);
+        let mut cursor = Cursor::new(b"hello".to_vec());
+        let wrong = "0".repeat(64);
+        let error = storage
+            .save_verified(Path::new("a.txt"), &mut cursor, None, Some(&wrong))
+            .expect_err("应校验失败");
+        assert_eq!(error.code(), ErrorCode::StorageSha256Mismatch);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn parent_directory_reference_is_rejected() {
+        let root = temp_root("escape");
+        let storage = LocalStorage::new(&root, false);
+        let error = storage
+            .resolve(Path::new("../outside.txt"))
+            .expect_err("应拒绝越界路径");
+        assert_eq!(error.code(), ErrorCode::StoragePathEscape);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn remove_is_idempotent() {
+        let root = temp_root("remove");
+        let storage = LocalStorage::new(&root, false);
+        let mut cursor = Cursor::new(b"x".to_vec());
+        storage
+            .save(Path::new("dir/x.bin"), &mut cursor)
+            .expect("保存失败");
+        storage.remove(Path::new("dir/x.bin")).expect("删除失败");
+        storage
+            .remove(Path::new("dir/x.bin"))
+            .expect("重复删除应成功");
+        assert!(!storage.exists(Path::new("dir/x.bin")).expect("判断失败"));
+        let _ = fs::remove_dir_all(&root);
+    }
+}

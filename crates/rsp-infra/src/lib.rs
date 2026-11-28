@@ -5,6 +5,8 @@
 pub mod db;
 pub mod entity;
 pub mod error;
+pub mod storage;
 
 pub use db::{connect, run_migrations};
 pub use error::InfraError;
+pub use storage::{LocalStorage, StoredObject};

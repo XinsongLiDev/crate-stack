@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use rsp_config::Config;
+use rsp_infra::LocalStorage;
 use sea_orm::DatabaseConnection;
 
 /// 全局共享状态，通过 axum::extract::State<Arc<AppState>> 注入。
@@ -11,6 +12,7 @@ pub struct AppState {
     config: Arc<Config>,
     started_at: chrono::DateTime<chrono::Utc>,
     database: Option<DatabaseConnection>,
+    storage: LocalStorage,
 }
 
 impl AppState {
@@ -18,19 +20,23 @@ impl AppState {
     ///
     /// 用于健康检查与单元测试；需要业务域的进程必须调用 AppState::with_database。
     pub fn new(config: Config) -> Arc<Self> {
+        let storage = storage_of(&config);
         Arc::new(Self {
             config: Arc::new(config),
             started_at: chrono::Utc::now(),
             database: None,
+            storage,
         })
     }
 
     /// 由配置与数据库连接构造共享状态。
     pub fn with_database(config: Config, database: DatabaseConnection) -> Arc<Self> {
+        let storage = storage_of(&config);
         Arc::new(Self {
             config: Arc::new(config),
             started_at: chrono::Utc::now(),
             database: Some(database),
+            storage,
         })
     }
 
@@ -58,4 +64,14 @@ impl AppState {
             )
         })
     }
+
+    /// 本地文件存储。
+    pub fn storage(&self) -> &LocalStorage {
+        &self.storage
+    }
+}
+
+/// 依据配置构造本地存储句柄。
+fn storage_of(config: &Config) -> LocalStorage {
+    LocalStorage::new(config.storage.root.clone(), config.storage.fsync)
 }
