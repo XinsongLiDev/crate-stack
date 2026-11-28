@@ -2,8 +2,10 @@
 
 pub mod lifecycle;
 pub mod model;
+pub mod runner;
 pub mod service;
 
 pub use lifecycle::JobLifecycle;
 pub use model::{JobStatus, JobType, JobView};
+pub use runner::{JobHandler, JobQueue, JobQueueStats, JobTask};
 pub use service::JobService;

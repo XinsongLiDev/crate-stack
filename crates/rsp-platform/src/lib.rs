@@ -14,6 +14,6 @@ pub use artifact::{ArtifactCatalogService, ArtifactDownload, ArtifactView};
 pub use dashboard::{DashboardService, DashboardView};
 pub use environment::{EnvironmentService, NetworkEnvironment, NetworkEnvironmentView};
 pub use error::PlatformError;
-pub use job::{JobService, JobStatus, JobType, JobView};
+pub use job::{JobQueue, JobQueueStats, JobService, JobStatus, JobTask, JobType, JobView};
 pub use proxy::ProxyService;
 pub use repository::RepositoryService;
