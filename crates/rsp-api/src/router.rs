@@ -41,6 +41,7 @@ pub fn build_routes(state: Arc<AppState>) -> Router {
     Router::new()
         .route("/api/health", get(health))
         .merge(routes::admin::routes())
+        .merge(routes::artifact::routes())
         .merge(routes::cargo_user::routes())
         .merge(cargo_routes)
         .merge(cargo_repository_routes)

@@ -1,6 +1,7 @@
 //! HTTP 路由。
 
 pub mod admin;
+pub mod artifact;
 pub mod cargo;
 pub mod cargo_repository;
 pub mod cargo_user;

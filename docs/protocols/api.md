@@ -721,3 +721,32 @@ Cargo token 认证中间件（`crates/rsp-api/src/cargo_auth.rs`）只作用于 
 
 所有导出产物先写 `.{fileName}.tmp-{uuid}` 再原子改名；导入文件先写 `tmp/` 暂存并校验大小与 SHA-256 后原子改名。
 
+
+### 制品目录实现约定
+
+对应 Java `ArtifactController` / `ArtifactCatalogServiceImpl`。
+
+| 方法 | 路径 | 响应 |
+| --- | --- | --- |
+| GET | `/api/artifacts` | `ApiResult<PageResult<ArtifactView>>` |
+| GET | `/api/artifacts/{artifactId}/download` | 二进制流，`application/octet-stream` |
+
+查询参数：`keyword`（可选）、`kind`（可选，制品类型稳定 `int code`）、`page`（默认 1）、`size`（默认 20，上限 100）。
+
+- `keyword` 去空白后对 `package_name`、`package_version`、`file_name`、`sha256` 四列做 `LIKE '%keyword%'`，四者取「或」。
+- 结果按 `created_at` 倒序，`PageResult` 字段为 `{items, page, size, total, hasNext}`。
+- 响应不返回 `storage_path`，避免泄露部署目录。
+
+`ArtifactView` 字段：`{id, kind, source, packageName, packageVersion, fileName, sizeBytes, sha256, contentType, createdAt, updatedAt}`。
+
+下载语义：
+
+| 情形 | 结果 |
+| --- | --- |
+| 记录不存在 | `404` + `ARTIFACT_NOT_FOUND`「制品不存在」 |
+| 记录存在但文件缺失或非普通文件 | `404` + `ARTIFACT_FILE_NOT_FOUND`「制品文件不存在」 |
+| 正常 | `200`，`Content-Type: application/octet-stream`，`ETag: "<sha256>"` |
+
+下载响应支持 `If-None-Match`（`304`）、`If-Modified-Since`、`Range`（`206` / `416`），复用通用文件响应实现，见 [../architecture/storage.md](../architecture/storage.md)。
+
+制品检索结果当前不做服务端缓存；Java 侧 `SearchCacheNamespaces.ARTIFACTS` 缓存尚未迁移，属已知差异。
