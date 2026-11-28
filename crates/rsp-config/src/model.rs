@@ -21,6 +21,9 @@ pub struct Config {
     pub local_scan: LocalScanConfig,
     pub rustup_release_sync: RustupReleaseSyncConfig,
     pub rustup_download: RustupDownloadConfig,
+    pub export_retention: ExportRetentionConfig,
+    pub export_capacity: ExportCapacityConfig,
+    pub import_staging: ImportStagingConfig,
     pub proxy: ProxyConfig,
 }
 
@@ -551,6 +554,89 @@ impl LocalScanConfig {
     }
 }
 
+/// 导出文件保留策略。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ExportRetentionConfig {
+    /// 导出包与多卷清单最长保留时间，默认 604800000 ms（7 天）。
+    pub ttl_ms: u64,
+    /// 过期清理间隔，默认 3600000 ms（1 小时）。
+    pub cleanup_delay_ms: u64,
+    /// 导出目录总容量上限，0 表示不按容量清理。
+    pub max_total_bytes: i64,
+}
+
+impl Default for ExportRetentionConfig {
+    fn default() -> Self {
+        Self {
+            ttl_ms: 604_800_000,
+            cleanup_delay_ms: 3_600_000,
+            max_total_bytes: 0,
+        }
+    }
+}
+
+/// 重型导出容量保护配置。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ExportCapacityConfig {
+    /// 导出完成后必须保留的最小可用空间，默认 10737418240 字节（10 GiB）。
+    pub min_free_bytes: i64,
+    /// 预计输出大小的安全系数，默认 1.2。
+    pub safety_factor: f64,
+    /// 同时执行的重型导出任务上限，默认 1。
+    pub max_concurrent_jobs: u32,
+}
+
+impl Default for ExportCapacityConfig {
+    fn default() -> Self {
+        Self {
+            min_free_bytes: 10_737_418_240,
+            safety_factor: 1.2,
+            max_concurrent_jobs: 1,
+        }
+    }
+}
+
+impl ExportCapacityConfig {
+    /// 生效的安全系数：非正数回退 1.0。
+    pub fn effective_safety_factor(&self) -> f64 {
+        if self.safety_factor.is_finite() && self.safety_factor > 0.0 {
+            self.safety_factor
+        } else {
+            1.0
+        }
+    }
+
+    /// 生效的并发上限：0 回退 1。
+    pub fn effective_max_concurrent_jobs(&self) -> u32 {
+        if self.max_concurrent_jobs == 0 {
+            1
+        } else {
+            self.max_concurrent_jobs
+        }
+    }
+}
+
+/// 导入临时文件与 staging 文件保留策略。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ImportStagingConfig {
+    /// staging 文件最长保留时间，默认 86400000 ms（24 小时）。
+    pub ttl_ms: u64,
+    /// 清理任务执行间隔，默认 3600000 ms（1 小时）。
+    pub cleanup_delay_ms: u64,
+}
+
+impl Default for ImportStagingConfig {
+    fn default() -> Self {
+        Self {
+            ttl_ms: 86_400_000,
+            cleanup_delay_ms: 3_600_000,
+        }
+    }
+}
+
 /// 管理端配置。
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -624,6 +710,14 @@ mod tests {
         assert_eq!(config.proxy.cache.orphan_retention_ms, 2_592_000_000);
         assert_eq!(config.proxy.cache.eviction_target_percent, 90);
         assert_eq!(config.proxy.cache.swr_max_concurrency, 64);
+        assert_eq!(config.export_retention.ttl_ms, 604_800_000);
+        assert_eq!(config.export_retention.cleanup_delay_ms, 3_600_000);
+        assert_eq!(config.export_retention.max_total_bytes, 0);
+        assert_eq!(config.export_capacity.min_free_bytes, 10_737_418_240);
+        assert!((config.export_capacity.effective_safety_factor() - 1.2).abs() < f64::EPSILON);
+        assert_eq!(config.export_capacity.effective_max_concurrent_jobs(), 1);
+        assert_eq!(config.import_staging.ttl_ms, 86_400_000);
+        assert_eq!(config.import_staging.cleanup_delay_ms, 3_600_000);
     }
 
     #[test]

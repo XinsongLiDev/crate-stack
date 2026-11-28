@@ -212,6 +212,33 @@ fn validate(config: &Config) -> Result<(), ConfigError> {
             "proxy.cache.swr_queue_capacity 必须大于 0".to_owned(),
         ));
     }
+    if config.export_retention.cleanup_delay_ms == 0 {
+        return Err(ConfigError::Invalid(
+            "export_retention.cleanup_delay_ms 必须大于 0".to_owned(),
+        ));
+    }
+    if config.export_retention.max_total_bytes < 0 {
+        return Err(ConfigError::Invalid(
+            "export_retention.max_total_bytes 不能为负数".to_owned(),
+        ));
+    }
+    if config.export_capacity.min_free_bytes < 0 {
+        return Err(ConfigError::Invalid(
+            "export_capacity.min_free_bytes 不能为负数".to_owned(),
+        ));
+    }
+    if !config.export_capacity.safety_factor.is_finite()
+        || config.export_capacity.safety_factor <= 0.0
+    {
+        return Err(ConfigError::Invalid(
+            "export_capacity.safety_factor 必须为大于 0 的有限数".to_owned(),
+        ));
+    }
+    if config.import_staging.cleanup_delay_ms == 0 {
+        return Err(ConfigError::Invalid(
+            "import_staging.cleanup_delay_ms 必须大于 0".to_owned(),
+        ));
+    }
     Ok(())
 }
 

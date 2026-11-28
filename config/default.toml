@@ -109,3 +109,20 @@ last_access_update_interval_ms = 600000
 stale_while_revalidate = true
 swr_max_concurrency = 64
 swr_queue_capacity = 512
+
+# 导出文件保留策略，时间单位毫秒，max_total_bytes 为 0 表示不按容量清理。
+[export_retention]
+ttl_ms = 604800000
+cleanup_delay_ms = 3600000
+max_total_bytes = 0
+
+# 重型导出容量保护：预计输出大小乘以安全系数后仍需保留 min_free_bytes 可用空间。
+[export_capacity]
+min_free_bytes = 10737418240
+safety_factor = 1.2
+max_concurrent_jobs = 1
+
+# 导入临时文件与 staging 文件保留策略。
+[import_staging]
+ttl_ms = 86400000
+cleanup_delay_ms = 3600000
