@@ -52,7 +52,7 @@ rsp-server
 | 子模块 | 职责 | 状态 |
 | --- | --- | --- |
 | `repository` | 本地仓库 CRUD、代理聚合成员校验与配置聚合视图 | 已实现七个端点 |
-| `proxy` | 代理仓库 CRUD、上游发现、预设、绑定、连通性探测 | 已实现十三个端点 |
+| `proxy` | 代理仓库 CRUD、上游发现、预设、绑定、连通性探测；`endpoint.rs` 解析生效端点与缓存策略，`cache.rs` 维护 `proxy_cache_entry` 元数据，`fetch.rs` 负责回源、条件请求、重试与落盘 | 已实现十三个端点与回源缓存层 |
 | `dashboard` | 控制台概览统计（制品、版本、仓库、去重存储字节） | 已实现一个端点 |
 | `environment` | 部署模式、网络环境判定与直传/在线能力校验 | 已实现一个端点与三条能力校验 |
 | `job` | 任务生命周期状态迁移（创建/运行/进度/成功/失败/取消/快照）与列表、详情查询 | 已实现生命周期服务与两个端点 |
@@ -68,7 +68,15 @@ Cargo 域独立在 `rsp-cargo`，内部按职责分文件：
 | `crates/rsp-cargo/src/registry.rs` | registry 编码规整与 `public_base_url` 解析 |
 | `crates/rsp-cargo/src/http_cache.rs` | 索引快照、ETag、`If-None-Match` / `If-Modified-Since` |
 | `crates/rsp-cargo/src/service.rs` | 索引生成、5 秒进程内缓存、上游索引注入点 |
-| `crates/rsp-cargo/src/model.rs` | Cargo 原生协议 DTO（`config.json`、错误体、索引行） |
+| `crates/rsp-cargo/src/model.rs` | Cargo 原生协议 DTO（`config.json`、错误体、索引行、发布、owner、用户） |
+| `crates/rsp-cargo/src/download.rs` | crate 版本查找（精确 + `semver_key`）与本地文件定位、yank 状态切换 |
+| `crates/rsp-cargo/src/manifest.rs` | 读 crate 包内 `Cargo.toml`，产出依赖与 features 元数据 |
+| `crates/rsp-cargo/src/publish.rs` | 发布二进制协议解析、包校验、落盘与 artifact 去重登记 |
+| `crates/rsp-cargo/src/owner.rs` | crate owner 列表、增删、发布权限校验 |
+| `crates/rsp-cargo/src/user.rs` | Cargo 用户管理与 token 摘要 |
+| `crates/rsp-cargo/src/search.rs` | cargo 检索（两阶段查询）与版本列表分页 |
+| `crates/rsp-cargo/src/rebuild.rs` | 磁盘清单扫描、版本校验修剪、物理索引原子重建 |
+| `crates/rsp-cargo/src/proxy.rs` | 代理索引读取（`ProxyIndexProvider` 实现）与代理 crate 下载登记 |
 
 `rsp-api` 的 `routes/` 目录与 `rsp-platform` 子模块一一对应，路由只做参数提取与响应包装，
 业务规则一律留在平台域，禁止在 handler 中直接写 SQL 或事务。

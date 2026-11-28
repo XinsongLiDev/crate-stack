@@ -479,8 +479,8 @@
 | 缓存 | 进程内 5 秒 TTL，最多 512 条、64 MiB |
 | 缺失 crate | `CRATE_INDEX_NOT_FOUND`（404） |
 
-上游代理索引通过 `ProxyIndexProvider` 注入，当前默认实现 `NoProxyIndex` 恒返回空，
-因此索引只包含本地版本；代理索引接入后同一入口自动合并，本地版本优先。
+上游代理索引通过 `ProxyIndexProvider` 注入；生产装配使用 `CargoProxyIndexProvider`，
+从 `cargo/proxy-cache/{registry}/index/{indexPath}` 读取上游索引正文并与本地版本合并，本地版本优先。
 
 ### Cargo 下载与 yank 实现约定
 
@@ -510,7 +510,22 @@ yank 与 unyank 为 `DELETE` / `PUT .../api/v1/crates/{name}/{version}/{yank|uny
 | 版本缺失 | `CRATE_VERSION_NOT_FOUND`（404） |
 | 错误格式 | 与其余 Cargo 端点一致，`{"errors":[{"detail":"..."}]}` |
 
-代理缓存下载（`/proxy-api/...` 与缓存未命中时回源）尚未迁移，当前 hosted 下载只服务本地已发布文件。
+### Cargo 代理索引与代理下载实现约定
+
+| 端点 | 行为 |
+| --- | --- |
+| `GET /api/cargo/{registry}/proxy/{*indexPath}` | 回源 `CARGO_INDEX` 端点并落盘到 `cargo/proxy-cache/{registry}/index/{indexPath}`，返回 `text/plain; charset=utf-8` 原文，带 `ETag`/`Last-Modified`，支持 304 |
+| `GET /api/cargo/{registry}/proxy-api/v1/crates/{name}/{version}/download` | 回源 `CARGO_CRATES` 端点落盘到 `cargo/proxy-cache/{registry}/crates/{name}/{name}-{version}.crate`，返回 `application/gzip` 文件流，附 `Cache-Control: public, max-age=31536000, immutable` |
+| `GET /api/cargo/{registry}/api/v1/crates/{name}/{version}/download` | 本地未命中且返回 `CRATE_VERSION_NOT_FOUND` 时自动回退代理下载，命中后同样附不可变缓存头 |
+
+规则：
+
+- 代理索引正文超过 `cargo.merge.proxy_index_max_bytes`（默认 8388608）或内容空白视为缺失；
+- 回源错误码 `PROXY_UPSTREAM_NOT_FOUND`、`PROXY_UPSTREAM_MISSING`、`PROXY_CACHE_MISSING_INTRANET`、`DEPLOYMENT_PROXY_FETCH_DISABLED` 在合并索引场景降级为「无上游内容」，在 `/proxy/...` 端点直接返回该错误；
+- 代理缓存命名空间：索引 `CARGO_INDEX = 2`（TTL 取 `proxy.cache.cargo_index_ttl_ms`，默认 30 分钟，source-bound），crate 文件 `CARGO_CRATE = 3`（不可变，TTL 36500 天）；
+- 首次回源下载 crate 后登记 `crate_version`（`source = 4`）与 `artifact`（`kind = 1`、`source = 3`），并把 `proxy_cache_entry.domain_registered` 置真，登记失败只记录日志、不影响文件可用；
+- 代理下载期望摘要取自本地代理索引缓存中该版本的 `cksum`，缺失则不校验；大小不一致返回 `STORAGE_SIZE_MISMATCH`；
+- 内网模式（`offline_lock = true` 或 `environment = 1`）缺缓存返回 `PROXY_CACHE_MISSING_INTRANET`，不回源。
 
 ### Cargo 发布、owner 与用户实现约定
 

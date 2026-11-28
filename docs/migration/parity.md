@@ -37,11 +37,11 @@ Java 版每项能力在 Rust 版的状态，作为迁移进度唯一事实来源
 
 | 能力 | 端点 | 状态 |
 | --- | --- | --- |
-| sparse index 读取 | `GET /api/cargo/{registry}/{*indexPath}` | 已实现（本地索引；上游代理索引待接入） |
+| sparse index 读取 | `GET /api/cargo/{registry}/{*indexPath}` | 已实现（本地索引优先，合并代理索引缓存） |
 | 通用文件响应 | 所有二进制下载 | 已实现（ETag/304、Range/206、416） |
 | registry 配置 | `GET /api/cargo/{registry}/config.json` | 已实现 |
 | crate 发布 | `PUT /api/cargo/{registry}/api/v1/crates/new` | 已实现（二进制长度前缀协议、包内 Cargo.toml 校验、artifact 登记） |
-| crate 下载 | `GET .../api/v1/crates/{name}/{version}/download` | 已实现（本地文件流；支持 Range 与 ETag；上游代理下载待接入） |
+| crate 下载 | `GET .../api/v1/crates/{name}/{version}/download` | 已实现（本地文件流；支持 Range 与 ETag；本地缺失时回退代理下载） |
 | 版本列表 | `GET /api/cargo/{registry}/versions` | 已实现（keyword/page/size，按 updated_at 倒序） |
 | cargo 检索 | `GET .../api/v1/crates`、`GET .../proxy-api/api/v1/crates` | 已实现（两阶段查询，代理检索只看 source=4） |
 | yank / unyank | `DELETE\|PUT .../yank` | 已实现 |
@@ -50,8 +50,8 @@ Java 版每项能力在 Rust 版的状态，作为迁移进度唯一事实来源
 | Cargo 用户管理 | `/api/admin/cargo-users` | 已实现（八个端点，token 仅创建与重置返回） |
 | Cargo token 认证 | `/api/cargo/*/**` | 已实现（403 + `WWW-Authenticate: Cargo login_url`） |
 | 索引重建 | `POST /api/cargo/{registry}/indexes/rebuild` | 已实现（扫描磁盘补登记、校验修剪、staging 原子替换物理索引） |
-| 代理索引 | `GET /api/cargo/{registry}/proxy/{*indexPath}` | 未开始 |
-| 代理 crate 下载 | `GET .../proxy-api/v1/crates/{name}/{version}/download` | 未开始 |
+| 代理索引 | `GET /api/cargo/{registry}/proxy/{*indexPath}` | 已实现（CARGO_INDEX 命名空间，超限按缺失处理） |
+| 代理 crate 下载 | `GET .../proxy-api/v1/crates/{name}/{version}/download` | 已实现（CARGO_CRATE 不可变缓存 + 领域表登记） |
 | 仓库导出 | `GET /api/cargo-repositories/{registry}/export` | 未开始 |
 | 仓库导入 | `POST /api/cargo-repositories/{registry}/import` | 未开始 |
 | 导出任务 | `/api/cargo-repositories/export-tasks` | 未开始 |

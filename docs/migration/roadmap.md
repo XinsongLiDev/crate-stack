@@ -125,7 +125,12 @@ Java → Rust 迁移的阶段划分、每阶段交付物与验收标准，以及
    校验并修剪失效版本，再用 staging 目录原子替换 `cargo/index/{registry}`；路由见
    `crates/rsp-api/src/routes/cargo.rs`，集成测试 `crates/rsp-api/tests/cargo_rebuild.rs` 覆盖 5 条路径。
 
-剩余：代理索引、代理 crate 下载、仓库导入导出与导出任务。
+8. 代理索引与代理 crate 下载：`crates/rsp-platform/src/proxy/endpoint.rs`（生效端点与缓存策略）、
+   `crates/rsp-platform/src/proxy/cache.rs`（缓存元数据）、`crates/rsp-platform/src/proxy/fetch.rs`
+   （回源、条件请求、重试、落盘）与 `crates/rsp-cargo/src/proxy.rs`；路由见
+   `crates/rsp-api/src/routes/cargo.rs`，集成测试 `crates/rsp-api/tests/cargo_proxy.rs` 覆盖 4 条路径。
+
+剩余：仓库导入导出与导出任务。
 
 ### 阶段 6：rustup 域
 
