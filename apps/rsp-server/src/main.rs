@@ -31,6 +31,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     rsp_api::spawn_chunk_upload_cleanup(Arc::clone(&state));
     rsp_api::spawn_local_scan_scheduler(Arc::clone(&state));
+    rsp_api::spawn_rustup_release_scheduler(Arc::clone(&state));
 
     let app = rsp_api::build_router(Arc::clone(&state));
 

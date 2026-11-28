@@ -12,5 +12,6 @@ pub mod proxy;
 pub mod repository;
 pub mod rustup;
 pub mod rustup_channel;
+pub mod rustup_release;
 pub mod rustup_snapshot;
 pub mod system;

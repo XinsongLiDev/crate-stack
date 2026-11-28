@@ -63,7 +63,7 @@ Java 版每项能力在 Rust 版的状态，作为迁移进度唯一事实来源
 | --- | --- | --- |
 | dist 镜像 | `GET /api/rustup/dist/{*path}` | 已实现（本地提升 manifest 重写、上游 manifest 重写与 `.sha256` 生成、完整性索引校验、代理缓存与制品登记） |
 | update 镜像 | `GET /api/rustup/update/{*path}` | 已实现（`RustupUpdate` 命名空间缓存与制品登记） |
-| 发布版本目录 | `/api/rustup/releases` | 未开始 |
+| 发布版本目录 | `/api/rustup/releases` | 已实现（列表/官方同步/内置目录导入，空目录自动兜底） |
 | 快照管理 | `/api/rustup/snapshots` | 已实现（列表/详情/包文件/矩阵/选择项/强制删除） |
 | 通道指针 | `/api/rustup/channels` | 已实现 |
 | 同步任务 | `/api/rustup/sync-tasks` | 未开始 |

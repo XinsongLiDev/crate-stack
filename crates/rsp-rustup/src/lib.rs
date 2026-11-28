@@ -8,6 +8,7 @@ pub mod manifest;
 pub mod path;
 pub mod proxy;
 pub mod registry;
+pub mod release_service;
 pub mod snapshot_service;
 
 pub use channel::Channel;
@@ -40,6 +41,12 @@ pub use registry::{
     PACKAGE_FILE_STATUS_DOWNLOADED, PACKAGE_FILE_STATUS_FAILED, RELEASE_STATUS_READY,
     RUSTUP_CONTENT_TYPE, RustupArtifactRegistryService, SNAPSHOT_STATUS_FAILED,
     SNAPSHOT_STATUS_SUCCESS, slash_path,
+};
+pub use release_service::{
+    DEFAULT_BUNDLED_CATALOG_PATH, RELEASE_CHANNEL_STABLE, RELEASE_DEFAULT_PAGE_SIZE,
+    RustupReleaseCatalogEntry, RustupReleaseService, RustupReleaseSyncView,
+    RustupReleaseVersionView, SOURCE_BUNDLED_RELEASES, SOURCE_KIND_BUNDLED, SOURCE_KIND_OFFICIAL,
+    SOURCE_OFFICIAL_RELEASES, parse_bundled_catalog, parse_release_catalog,
 };
 pub use snapshot_service::{
     RustupMatrixEntryView, RustupMatrixView, RustupPackageFileView, RustupSnapshotDeleteView,

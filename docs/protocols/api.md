@@ -296,6 +296,18 @@
 | POST | `/api/rustup/releases/sync` | `syncReleaseVersions` |
 | POST | `/api/rustup/releases/sync-bundled` | `syncBundledReleaseVersions` |
 
+### 发布版本目录实现约定
+
+查询参数：`keyword`（匹配 `version` 或 `release_date`）、`page`（默认 1）、`size`（默认 100，上限 `CATALOG_MAX_SIZE=500`）。只返回 `available = true` 的记录，按 `release_date DESC, version DESC` 排序。
+
+- **空目录兜底**：`rustup_release_sync.bundled_fallback_enabled = true` 且可用记录数为 0 时，列表请求会先执行一次内置目录导入，再返回结果。
+- **官方同步** `POST /sync`：先经 `EnvironmentService::require_online_rustup_allowed` 校验部署模式（失败返回 `DEPLOYMENT_ONLINE_RUSTUP_DISABLED`，400）；随后按 `rustup_release_sync.official_releases_url` 拉取公告页 HTML，用正则提取 `<a href>` 中的 `/{yyyy}/{mm}/{dd}/` 日期与 `Rust x.y[.z]` 版本号，按版本去重后以 `source = rust-blog-releases`、`sourceKind = 1`、`overwriteExisting = true` 写入。拉取或解析失败且允许兜底时，自动改用内置目录，返回 `fallbackUsed = true`、`sourceKind = 2` 与消息「官方 Rust 发布版本目录不可用，已使用服务内置版本目录兜底: …」。
+- **内置导入** `POST /sync-bundled`：读取编译期资源 `crates/rsp-rustup/resources/rustup/bundled-release-versions.json`（`include_str!`），以 `source = classpath:{bundled_catalog_path}`、`sourceKind = 2`、`overwriteExisting = false` 写入；已存在的版本不覆盖。
+- **写入字段**：`version`、`channel = "stable"`、`release_date`、`announcement_url`、`manifest_path = channel-rust-{version}.toml`、`available = true`、`source`、`updated_at`；`created_at` 仅首次写入。全部写入在单个事务内完成。
+- **响应**：`{imported, updated, total, source, sourceKind, fallbackUsed, message}`。
+- **定时任务**：`rustup_release_sync.enabled = true` 时，服务启动后先等待 `initial_delay_ms`，再按 `fixed_delay_ms` 周期执行官方同步；部署模式禁止在线 rustup 时跳过本轮，`AtomicBool` 防止上一轮未完成时重入。
+- **错误码**：`RUSTUP_RELEASE_CATALOG_EMPTY`（502，官方目录为空）、`RUSTUP_BUNDLED_RELEASE_CATALOG_EMPTY`（500）、`RUSTUP_BUNDLED_RELEASE_CATALOG_INVALID`（500）、`RUSTUP_BUNDLED_RELEASE_CATALOG_MISSING`（500）、`DEPLOYMENT_ONLINE_RUSTUP_DISABLED`（400）。
+
 ## RustupRepositoryBundleController
 
 基址：`/api/rustup-repositories`

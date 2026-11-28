@@ -57,6 +57,14 @@ sha256_parallelism = -1
 sha256_mtime_cache_enabled = true
 batch_update_size = 500
 
+[rustup_release_sync]
+enabled = false
+official_releases_url = "https://blog.rust-lang.org/releases/"
+fixed_delay_ms = 43200000
+initial_delay_ms = 60000
+bundled_fallback_enabled = true
+bundled_catalog_path = "rustup/bundled-release-versions.json"
+
 [admin.auth]
 enabled = false
 token = ""

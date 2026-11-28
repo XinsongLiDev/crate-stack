@@ -163,6 +163,7 @@ cleanup_delay_ms = 900000
 | `[proxy.presets]` | — | 未落地：预设目前是 `crates/rsp-platform/src/proxy/preset.rs` 中的编译期常量，暂不支持外部文件覆盖 |
 | `[chunk_upload]` | `ChunkUploadConfig` | 已实现，`session_ttl_ms` 与 `cleanup_delay_ms` 必须大于 0 |
 | `[local_scan]` | `LocalScanConfig` | 已实现，`fixed_delay_ms` 与 `lease_ttl_ms` 必须大于 0；`max_files_per_run` 为负表示不限、为 0 回退 200 |
+| `[rustup_release_sync]` | `RustupReleaseSyncConfig` | 已实现，`fixed_delay_ms` 必须大于 0；内置目录编译进二进制，`bundled_catalog_path` 仅用于 `source` 字段展示 |
 | `[rustup_download]`、`[export_retention]`、`[export_capacity]`、`[import_staging]` | — | 未落地，随对应能力实现 |
 
 约束：

@@ -19,6 +19,7 @@ pub struct Config {
     pub cargo: CargoConfig,
     pub chunk_upload: ChunkUploadConfig,
     pub local_scan: LocalScanConfig,
+    pub rustup_release_sync: RustupReleaseSyncConfig,
     pub proxy: ProxyConfig,
 }
 
@@ -388,6 +389,59 @@ impl Default for CargoMergeConfig {
 
 /// 代理索引文件默认上限，配置值非正时回退。
 pub const DEFAULT_PROXY_INDEX_MAX_BYTES: u64 = 8_388_608;
+
+/// rustup 官方发布版本目录同步配置。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct RustupReleaseSyncConfig {
+    /// 是否启用定时同步，默认 false。
+    pub enabled: bool,
+    /// Rust 官方发布公告页 URL。
+    pub official_releases_url: String,
+    /// 定时同步固定延迟，默认 43200000 ms（12 小时）。
+    pub fixed_delay_ms: u64,
+    /// 启动后首次同步延迟，默认 60000 ms（1 分钟）。
+    pub initial_delay_ms: u64,
+    /// 官方目录不可用或数据库为空时是否启用内置目录兜底，默认 true。
+    pub bundled_fallback_enabled: bool,
+    /// 内置目录资源路径，默认 rustup/bundled-release-versions.json。
+    pub bundled_catalog_path: String,
+}
+
+impl Default for RustupReleaseSyncConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            official_releases_url: "https://blog.rust-lang.org/releases/".to_owned(),
+            fixed_delay_ms: 43_200_000,
+            initial_delay_ms: 60_000,
+            bundled_fallback_enabled: true,
+            bundled_catalog_path: "rustup/bundled-release-versions.json".to_owned(),
+        }
+    }
+}
+
+impl RustupReleaseSyncConfig {
+    /// 生效的官方目录 URL：空白时回退官方 releases 页面。
+    pub fn effective_official_releases_url(&self) -> &str {
+        let configured = self.official_releases_url.trim();
+        if configured.is_empty() {
+            "https://blog.rust-lang.org/releases/"
+        } else {
+            configured
+        }
+    }
+
+    /// 生效的内置目录资源路径：空白时回退默认值。
+    pub fn effective_bundled_catalog_path(&self) -> &str {
+        let configured = self.bundled_catalog_path.trim();
+        if configured.is_empty() {
+            "rustup/bundled-release-versions.json"
+        } else {
+            configured
+        }
+    }
+}
 
 /// 分片上传配置。
 #[derive(Debug, Clone, Serialize, Deserialize)]

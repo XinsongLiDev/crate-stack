@@ -81,3 +81,56 @@ pub fn spawn_local_scan_scheduler(state: Arc<AppState>) {
         }
     });
 }
+
+/// 启动 rustup 发布版本目录定时同步循环。
+///
+/// 对齐 Java 版 `RustupReleaseVersionScheduler`：先等待 `initial_delay_ms`，之后每
+/// `fixed_delay_ms` 触发一次官方目录同步。`rustup_release_sync.enabled` 为 false 时
+/// 直接返回；部署模式禁止在线 rustup 时跳过本轮；用 `AtomicBool` 防止重入。
+pub fn spawn_rustup_release_scheduler(state: Arc<AppState>) {
+    if !state.config().rustup_release_sync.enabled {
+        return;
+    }
+    let Some(database) = state.database().cloned() else {
+        tracing::warn!("数据库不可用，跳过启动 rustup 版本目录同步任务");
+        return;
+    };
+    let config = state.config().clone();
+    let initial_delay =
+        std::time::Duration::from_millis(config.rustup_release_sync.initial_delay_ms);
+    let fixed_delay = std::time::Duration::from_millis(config.rustup_release_sync.fixed_delay_ms);
+    let service = rsp_rustup::RustupReleaseService::new(
+        database.clone(),
+        state.storage().clone(),
+        config.clone(),
+    );
+    let running = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    tokio::spawn(async move {
+        tokio::time::sleep(initial_delay).await;
+        let mut ticker = tokio::time::interval(fixed_delay);
+        loop {
+            ticker.tick().await;
+            if running.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                tracing::warn!("上一轮 rustup 版本目录同步仍在执行，跳过本轮");
+                continue;
+            }
+            let environment =
+                rsp_platform::EnvironmentService::with_database(config.clone(), database.clone());
+            if let Err(error) = environment.require_online_rustup_allowed().await {
+                running.store(false, std::sync::atomic::Ordering::SeqCst);
+                tracing::info!(%error, "当前部署模式禁止在线 rustup，跳过版本目录同步");
+                continue;
+            }
+            match service.sync_official().await {
+                Ok(response) => tracing::info!(
+                    imported = response.imported,
+                    updated = response.updated,
+                    total = response.total,
+                    "rustup 版本目录定时同步完成"
+                ),
+                Err(error) => tracing::warn!(%error, "rustup 版本目录定时同步失败"),
+            }
+            running.store(false, std::sync::atomic::Ordering::SeqCst);
+        }
+    });
+}
