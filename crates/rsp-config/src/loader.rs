@@ -239,6 +239,21 @@ fn validate(config: &Config) -> Result<(), ConfigError> {
             "import_staging.cleanup_delay_ms 必须大于 0".to_owned(),
         ));
     }
+    if config.job_queue.worker_count == 0 {
+        return Err(ConfigError::Invalid(
+            "job_queue.worker_count 必须大于 0".to_owned(),
+        ));
+    }
+    if config.job_queue.queue_capacity == 0 {
+        return Err(ConfigError::Invalid(
+            "job_queue.queue_capacity 必须大于 0".to_owned(),
+        ));
+    }
+    if config.job_queue.recover_lookback_ms == 0 {
+        return Err(ConfigError::Invalid(
+            "job_queue.recover_lookback_ms 必须大于 0".to_owned(),
+        ));
+    }
     Ok(())
 }
 

@@ -24,6 +24,7 @@ pub struct Config {
     pub export_retention: ExportRetentionConfig,
     pub export_capacity: ExportCapacityConfig,
     pub import_staging: ImportStagingConfig,
+    pub job_queue: JobQueueConfig,
     pub proxy: ProxyConfig,
 }
 
@@ -633,6 +634,60 @@ impl Default for ImportStagingConfig {
         Self {
             ttl_ms: 86_400_000,
             cleanup_delay_ms: 3_600_000,
+        }
+    }
+}
+
+/// 进程内任务队列执行器配置。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct JobQueueConfig {
+    /// 是否启用进程内任务队列，默认 true；关闭后业务服务回退为直接 spawn。
+    pub enabled: bool,
+    /// worker 并发数，默认 4。
+    pub worker_count: usize,
+    /// 队列容量，默认 1024。
+    pub queue_capacity: usize,
+    /// 单任务失败重试次数，默认 1。
+    pub retry_count: u32,
+    /// 重试退避基数，默认 5000 ms。
+    pub retry_backoff_ms: u64,
+    /// 启动时是否恢复未完成（Pending）任务，默认 true。
+    pub recover_pending_on_startup: bool,
+    /// 启动恢复的时间窗口，默认 86400000 ms（24 小时）。
+    pub recover_lookback_ms: u64,
+}
+
+impl Default for JobQueueConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            worker_count: 4,
+            queue_capacity: 1024,
+            retry_count: 1,
+            retry_backoff_ms: 5_000,
+            recover_pending_on_startup: true,
+            recover_lookback_ms: 86_400_000,
+        }
+    }
+}
+
+impl JobQueueConfig {
+    /// 生效的 worker 并发数：0 回退 1。
+    pub fn effective_worker_count(&self) -> usize {
+        if self.worker_count == 0 {
+            1
+        } else {
+            self.worker_count
+        }
+    }
+
+    /// 生效的队列容量：0 回退 1。
+    pub fn effective_queue_capacity(&self) -> usize {
+        if self.queue_capacity == 0 {
+            1
+        } else {
+            self.queue_capacity
         }
     }
 }

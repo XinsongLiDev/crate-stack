@@ -126,3 +126,13 @@ max_concurrent_jobs = 1
 [import_staging]
 ttl_ms = 86400000
 cleanup_delay_ms = 3600000
+
+# 进程内任务队列执行器：worker 并发、队列容量、失败重试与启动恢复。
+[job_queue]
+enabled = true
+worker_count = 4
+queue_capacity = 1024
+retry_count = 1
+retry_backoff_ms = 5000
+recover_pending_on_startup = true
+recover_lookback_ms = 86400000
