@@ -92,7 +92,7 @@ Java → Rust 迁移的阶段划分、每阶段交付物与验收标准，以及
    `crates/rsp-api/src/routes/job.rs`、`crates/rsp-api/src/routes/admin.rs` 与 `crates/rsp-api/src/auth.rs`，
    集成测试 `crates/rsp-api/tests/job.rs` 覆盖 14 条成功与错误路径。
 
-剩余：仓库配置导入导出、任务队列执行器（JobRunr 等价实现）、`POST /api/jobs/rustup-sync`（依赖 rustup 域）。
+剩余：任务队列执行器（JobRunr 等价实现）、`POST /api/jobs/rustup-sync`（依赖 rustup 域）。
 
 ### 阶段 5：Cargo 域（进行中）
 
@@ -156,9 +156,24 @@ Java → Rust 迁移的阶段划分、每阶段交付物与验收标准，以及
 验收：`crates/rsp-api/tests/` 下 rustup 相关集成测试覆盖 dist/update、发布目录、快照、channel、
 同步任务、仓库离线包与导出任务的成功与错误路径。
 
-### 阶段 7：运维能力
+### 阶段 7：运维能力（进行中）
 
 交付：本地扫描、存储对账、分片上传、导出容量保护、仪表盘统计、OpenAPI 文档。
+
+已完成：
+
+1. 本地扫描、存储对账与分片上传：`crates/rsp-cargo/src/local_scan.rs`、
+   `crates/rsp-cargo/src/chunk_upload.rs`，路由见 `crates/rsp-api/src/routes/local_scan.rs`
+   与 `crates/rsp-api/src/routes/chunk_upload.rs`。
+2. 导出容量保护：`crates/rsp-infra/src/storage/capacity.rs` 的 `ExportCapacityGuard`
+   限制并发导出并校验可用空间，Cargo 与 rustup 导出服务在写文件前申请租约；
+   集成测试 `crates/rsp-api/tests/export_capacity.rs` 覆盖空间不足与并发占满两条错误路径。
+3. 文件保留清理：`crates/rsp-infra/src/storage/retention.rs` 按集合整组清理过期导出，
+   并清理 `imports/`、`rustup/imports/staging/`、`cargo/*/imports/staging/` 的超期文件；
+   定时任务见 `crates/rsp-api/src/background.rs` 的 `spawn_export_retention_cleanup`
+   与 `spawn_import_staging_cleanup`。
+
+剩余：OpenAPI 文档（Swagger 页面与在线调试）。
 
 ## 阶段验收通则
 
