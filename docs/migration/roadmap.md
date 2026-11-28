@@ -130,11 +130,31 @@ Java → Rust 迁移的阶段划分、每阶段交付物与验收标准，以及
    （回源、条件请求、重试、落盘）与 `crates/rsp-cargo/src/proxy.rs`；路由见
    `crates/rsp-api/src/routes/cargo.rs`，集成测试 `crates/rsp-api/tests/cargo_proxy.rs` 覆盖 4 条路径。
 
-剩余：仓库导入导出与导出任务。
+9. 仓库导入导出与导出任务：`crates/rsp-cargo/src/bundle.rs`（v2 离线包打包与导出）、
+   `crates/rsp-cargo/src/import.rs`（manifest-first 流式导入与完整性报告）、
+   `crates/rsp-cargo/src/export_task.rs`（异步导出任务与集合清单）、
+   `crates/rsp-platform/src/artifact.rs`（制品检索与下载）；路由见
+   `crates/rsp-api/src/routes/cargo_repository.rs` 与 `crates/rsp-api/src/routes/artifact.rs`。
 
-### 阶段 6：rustup 域
+剩余：无（本阶段能力已全部落地）。
+
+### 阶段 6：rustup 域（已完成）
 
 交付：dist/update 镜像、发布版本目录、快照、同步任务、多卷导入导出。
+
+已完成：
+
+1. dist 与 update 代理通道（`crates/rsp-rustup/src/proxy.rs`、`client_manifest.rs`、`registry.rs`），
+   含本地提升 manifest 重写、`.sha256` 生成与完整性索引校验。
+2. 发布版本目录（`crates/rsp-rustup/src/release_service.rs`）与内置目录兜底、定时同步。
+3. 快照管理（`crates/rsp-rustup/src/snapshot_service.rs`）与 channel 指针（`channel_service.rs`）。
+4. 同步任务编排与文件下载（`crates/rsp-rustup/src/sync_task.rs`、`snapshot_sync.rs`）。
+5. v2 仓库离线包：`crates/rsp-rustup/src/bundle/` 的 `planner.rs`（选材）、`exporter.rs`（单卷与多卷 tar）、
+   `importer.rs`（流式解析、blob 摘要校验、事务落库）、`upload.rs`（多卷上传会话与过期清理）。
+6. 异步导出任务（`crates/rsp-rustup/src/export_task.rs`），复用 `JobType::Export = 4`。
+
+验收：`crates/rsp-api/tests/` 下 rustup 相关集成测试覆盖 dist/update、发布目录、快照、channel、
+同步任务、仓库离线包与导出任务的成功与错误路径。
 
 ### 阶段 7：运维能力
 

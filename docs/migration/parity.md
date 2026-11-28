@@ -24,11 +24,11 @@ Java 版每项能力在 Rust 版的状态，作为迁移进度唯一事实来源
 | 能力 | 端点 | 状态 |
 | --- | --- | --- |
 | 仓库 CRUD | `/api/repositories` | 已实现（7 个端点；导出导入见下一行） |
-| 仓库配置导入导出 | `/api/repositories/{kind}/export\|import` | 已实现（Cargo 分支复用 v2 离线包；rustup 分支待 rustup 域快照能力） |
+| 仓库配置导入导出 | `/api/repositories/{kind}/export\|import` | 已实现（Cargo 分支复用 v2 离线包；rustup 分支见「rustup 域」离线包端点） |
 | 代理仓库管理 | `/api/proxy-repositories` | 已实现 |
 | 代理预设与发现 | `/api/proxy-repositories/presets\|discover` | 已实现 |
 | 代理连通性测试 | `/api/proxy-repositories/{id}/test` | 已实现 |
-| 任务查询 | `/api/jobs` | 已实现（列表与详情；`POST /rustup-sync` 待 rustup 域） |
+| 任务查询 | `/api/jobs` | 已实现（列表与详情；`POST /api/jobs/rustup-sync` 未实现，等价能力见 `/api/rustup/sync-tasks`） |
 | 仪表盘 | `/api/dashboard` | 已实现 |
 | 网络环境探测 | `/api/system/network-environment` | 已实现 |
 | 管理端会话 | `/api/admin/session` | 已实现（含认证中间件） |
