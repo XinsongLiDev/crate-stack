@@ -20,6 +20,7 @@ pub struct Config {
     pub chunk_upload: ChunkUploadConfig,
     pub local_scan: LocalScanConfig,
     pub rustup_release_sync: RustupReleaseSyncConfig,
+    pub rustup_download: RustupDownloadConfig,
     pub proxy: ProxyConfig,
 }
 
@@ -389,6 +390,33 @@ impl Default for CargoMergeConfig {
 
 /// 代理索引文件默认上限，配置值非正时回退。
 pub const DEFAULT_PROXY_INDEX_MAX_BYTES: u64 = 8_388_608;
+
+/// rustup 文件下载并发配置。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct RustupDownloadConfig {
+    /// 全局最大并发下载数，默认 32；非正值回退 4。
+    pub max_concurrent_downloads: i32,
+}
+
+impl Default for RustupDownloadConfig {
+    fn default() -> Self {
+        Self {
+            max_concurrent_downloads: 32,
+        }
+    }
+}
+
+impl RustupDownloadConfig {
+    /// 生效的并发下载数：非正值回退 4。
+    pub fn effective_max_concurrent_downloads(&self) -> usize {
+        if self.max_concurrent_downloads <= 0 {
+            4
+        } else {
+            self.max_concurrent_downloads as usize
+        }
+    }
+}
 
 /// rustup 官方发布版本目录同步配置。
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -65,6 +65,9 @@ initial_delay_ms = 60000
 bundled_fallback_enabled = true
 bundled_catalog_path = "rustup/bundled-release-versions.json"
 
+[rustup_download]
+max_concurrent_downloads = 32
+
 [admin.auth]
 enabled = false
 token = ""

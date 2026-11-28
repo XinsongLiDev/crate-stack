@@ -58,6 +58,7 @@ pub fn build_routes(state: Arc<AppState>) -> Router {
         .merge(routes::rustup::routes())
         .merge(routes::rustup_channel::routes())
         .merge(routes::rustup_snapshot::routes())
+        .merge(routes::rustup_sync_task::routes())
         .merge(routes::rustup_release::routes())
         .merge(routes::system::routes())
         .fallback(error::not_found)

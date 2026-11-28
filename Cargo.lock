@@ -2512,8 +2512,10 @@ name = "rsp-rustup"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "futures-util",
  "hex",
  "regex",
+ "reqwest",
  "rsp-common",
  "rsp-config",
  "rsp-infra",

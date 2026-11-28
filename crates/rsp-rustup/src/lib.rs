@@ -10,6 +10,8 @@ pub mod proxy;
 pub mod registry;
 pub mod release_service;
 pub mod snapshot_service;
+pub mod snapshot_sync;
+pub mod sync_task;
 
 pub use channel::Channel;
 pub use channel_service::{
@@ -51,4 +53,22 @@ pub use release_service::{
 pub use snapshot_service::{
     RustupMatrixEntryView, RustupMatrixView, RustupPackageFileView, RustupSnapshotDeleteView,
     RustupSnapshotOptionsView, RustupSnapshotService, RustupSnapshotView, effective_release_status,
+};
+pub use snapshot_sync::{
+    PACKAGE_FILE_STATUS_PENDING, RELEASE_STATUS_DISCOVERED, RustupSnapshotOnlineSyncService,
+    RustupSnapshotSyncRequest, SNAPSHOT_CHANNEL_VERSION, SNAPSHOT_MODE_FULL,
+    SNAPSHOT_MODE_METADATA, SNAPSHOT_MODE_SELECTED, SNAPSHOT_STALE_MESSAGE,
+    SNAPSHOT_STATUS_PENDING, normalize_hash, resolve_mode,
+};
+pub use sync_task::{
+    ACTION_CANCEL, ACTION_DELETE, ACTION_PAUSE, ACTION_RESUME, ACTION_RETRY_FAILED, ACTION_STOP,
+    CreateRustupSyncTaskRequest, FILE_STATUS_DOWNLOADED, FILE_STATUS_FAILED, FILE_STATUS_PAUSED,
+    FILE_STATUS_PENDING, FILE_STATUS_QUEUED, FILE_STATUS_RUNNING, FILE_STATUS_SKIPPED,
+    PROXY_SELECTION_AUTO, PROXY_SELECTION_INCLUDE, RustupSyncTaskControlView,
+    RustupSyncTaskFileCountsView, RustupSyncTaskFileView, RustupSyncTaskLiveView,
+    RustupSyncTaskService, RustupSyncTaskView, TASK_DEFAULT_PAGE_SIZE, TASK_FILE_DEFAULT_PAGE_SIZE,
+    TASK_LIVE_FILE_PAGE_SIZE, TASK_PHASE_COMPLETED, TASK_PHASE_DOWNLOADING, TASK_PHASE_METADATA,
+    TASK_PHASE_PLANNING, TASK_STATUS_CANCELED, TASK_STATUS_CANCELING, TASK_STATUS_FAILED,
+    TASK_STATUS_PARTIAL_FAILED, TASK_STATUS_PAUSED, TASK_STATUS_PENDING, TASK_STATUS_RUNNING,
+    TASK_STATUS_STOPPED, TASK_STATUS_STOPPING, TASK_STATUS_SUCCESS,
 };

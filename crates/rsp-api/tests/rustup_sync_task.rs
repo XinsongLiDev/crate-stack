@@ -1,0 +1,547 @@
+//! rustup 同步任务集成测试。
+//!
+//! 需要本地 PostgreSQL（同 rustup_channel.rs）。数据库不可用时跳过。
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use axum::Router;
+use axum::routing::get;
+use axum_test::TestServer;
+use rsp_api::AppState;
+use rsp_config::Config;
+use rsp_infra::entity::{proxy_repository, repository, repository_proxy_binding};
+use sea_orm::{
+    ActiveModelTrait, ConnectOptions, ConnectionTrait, Database, DatabaseConnection, Set,
+};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+
+static SCHEMA_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn database_url() -> String {
+    std::env::var("RSP_TEST_DATABASE_URL")
+        .unwrap_or_else(|_| "postgres://rust_rsp:rust_rsp@127.0.0.1:5432/postgres".to_owned())
+}
+
+async fn prepare() -> Option<(Arc<AppState>, DatabaseConnection, PathBuf)> {
+    let url = database_url();
+    let admin = match Database::connect(url.as_str()).await {
+        Ok(conn) => conn,
+        Err(error) => {
+            eprintln!("跳过 rustup 同步任务集成测试：无法连接数据库（{error}）");
+            return None;
+        }
+    };
+    let seq = SCHEMA_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let schema = format!("rsp_rustup_sync_task_it_{}_{}", std::process::id(), seq);
+    let drop_sql = format!("DROP SCHEMA IF EXISTS {schema} CASCADE");
+    let create_sql = format!("CREATE SCHEMA IF NOT EXISTS {schema}");
+    if admin.execute_unprepared(&drop_sql).await.is_err()
+        || admin.execute_unprepared(&create_sql).await.is_err()
+    {
+        eprintln!("跳过 rustup 同步任务集成测试：准备 schema 失败");
+        return None;
+    }
+    let mut options = ConnectOptions::new(url.clone());
+    options
+        .max_connections(5)
+        .min_connections(1)
+        .sqlx_logging(false)
+        .set_schema_search_path(schema);
+    let database = match Database::connect(options).await {
+        Ok(conn) => conn,
+        Err(error) => {
+            eprintln!("跳过 rustup 同步任务集成测试：连接 schema 失败（{error}）");
+            return None;
+        }
+    };
+    if rsp_infra::run_migrations(&database).await.is_err() {
+        eprintln!("跳过 rustup 同步任务集成测试：迁移失败");
+        return None;
+    }
+    let root = std::env::temp_dir().join(format!(
+        "rsp-rustup-sync-task-it-{}-{seq}",
+        std::process::id()
+    ));
+    let mut config = Config::default();
+    config.database.url = url;
+    config.deployment.mode = rsp_config::DeploymentMode::Mixed;
+    config.storage.root = root.clone();
+    let state = AppState::with_database(config, database.clone());
+    Some((state, database, root))
+}
+
+fn server(state: Arc<AppState>) -> TestServer {
+    TestServer::new(rsp_api::build_router(state)).expect("测试服务器构建失败")
+}
+
+/// 启动上游桩服务，返回根地址。
+async fn upstream<F>(handler: F) -> String
+where
+    F: Fn(String) -> (u16, Vec<u8>) + Send + Sync + 'static,
+{
+    let handler = Arc::new(handler);
+    let app = Router::new().route(
+        "/{*path}",
+        get(
+            move |axum::extract::Path(path): axum::extract::Path<String>| {
+                let handler = Arc::clone(&handler);
+                async move {
+                    let (status, body) = handler(path);
+                    let status = axum::http::StatusCode::from_u16(status)
+                        .unwrap_or(axum::http::StatusCode::INTERNAL_SERVER_ERROR);
+                    (status, body)
+                }
+            },
+        ),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("绑定上游桩端口失败");
+    let address = listener.local_addr().expect("读取桩地址失败");
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    format!("http://{address}")
+}
+
+/// 启动上游桩服务，处理器可读取自身根地址。
+async fn upstream_with<B, H>(build: B) -> String
+where
+    B: FnOnce(String) -> H,
+    H: Fn(String) -> (u16, Vec<u8>) + Send + Sync + 'static,
+{
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("绑定上游桩端口失败");
+    let address = listener.local_addr().expect("读取桩地址失败");
+    let base = format!("http://{address}");
+    let handler = Arc::new(build(base.clone()));
+    let app = Router::new().route(
+        "/{*path}",
+        get(
+            move |axum::extract::Path(path): axum::extract::Path<String>| {
+                let handler = Arc::clone(&handler);
+                async move {
+                    let (status, body) = handler(path);
+                    let status = axum::http::StatusCode::from_u16(status)
+                        .unwrap_or(axum::http::StatusCode::INTERNAL_SERVER_ERROR);
+                    (status, body)
+                }
+            },
+        ),
+    );
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    base
+}
+
+/// 插入 rustup 仓库与代理绑定，返回代理 ID。
+async fn seed_rustup_proxy(database: &DatabaseConnection, dist_url: &str) -> i64 {
+    let now = chrono::Utc::now().fixed_offset();
+    let repository_id = repository::ActiveModel {
+        code: Set("rustup".to_owned()),
+        name: Set("rustup 仓库".to_owned()),
+        kind: Set(2),
+        enabled: Set(true),
+        created_at: Set(now),
+        updated_at: Set(now),
+        ..Default::default()
+    }
+    .insert(database)
+    .await
+    .expect("插入仓库失败")
+    .id;
+    let proxy_id = proxy_repository::ActiveModel {
+        code: Set("rust-lang-static".to_owned()),
+        name: Set("rustup 官方".to_owned()),
+        protocol_type: Set(2),
+        rustup_dist_url: Set(Some(dist_url.to_owned())),
+        rustup_update_url: Set(None),
+        enabled: Set(true),
+        created_at: Set(now),
+        updated_at: Set(now),
+        ..Default::default()
+    }
+    .insert(database)
+    .await
+    .expect("插入代理仓库失败")
+    .id;
+    repository_proxy_binding::ActiveModel {
+        repository_id: Set(repository_id),
+        proxy_repository_id: Set(proxy_id),
+        priority: Set(10),
+        failover_policy: Set("FIRST_SUCCESS".to_owned()),
+        enabled: Set(true),
+        created_at: Set(now),
+        updated_at: Set(now),
+        ..Default::default()
+    }
+    .insert(database)
+    .await
+    .expect("插入代理绑定失败");
+    proxy_id
+}
+
+/// 最小 channel manifest（不含包下载地址）。
+fn manifest_text() -> String {
+    let mut text = String::from("[pkg.rust]\nversion = \"1.79.0\"\ndate = \"2024-06-13\"\n");
+    text.push_str("[pkg.rust.target.x86_64-unknown-linux-gnu]\navailable = true\n");
+    text.push_str("xz_url = \"https://static.rust-lang.org/dist/2024-06-13/rustc-1.79.0-x86_64-unknown-linux-gnu.tar.xz\"\n");
+    text.push_str("xz_hash = \"");
+    text.push_str(&"a".repeat(64));
+    text.push_str("\"\nxz_size = 1234\n");
+    text
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(bytes);
+    hex::encode(hasher.finalize())
+}
+
+/// 带可下载包的 manifest。
+fn manifest_with_package(root: &str, payload: &[u8]) -> String {
+    let mut text = String::from("[pkg.rust]\nversion = \"1.79.0\"\ndate = \"2024-06-13\"\n");
+    text.push_str("[pkg.rust.target.x86_64-unknown-linux-gnu]\navailable = true\n");
+    text.push_str(&format!(
+        "xz_url = \"{root}/dist/2024-06-13/rustc-1.79.0-x86_64-unknown-linux-gnu.tar.xz\"\n"
+    ));
+    text.push_str(&format!("xz_hash = \"{}\"\n", sha256_hex(payload)));
+    text.push_str(&format!("xz_size = {}\n", payload.len()));
+    text
+}
+
+async fn create_task(server: &TestServer, body: Value) -> axum_test::TestResponse {
+    server.post("/api/rustup/sync-tasks").json(&body).await
+}
+
+/// 轮询任务直到进入给定状态。
+async fn wait_for_status(server: &TestServer, task_id: i64, expected: &[i64]) -> Value {
+    for _ in 0..200 {
+        let response = server
+            .get(&format!("/api/rustup/sync-tasks/{task_id}"))
+            .await;
+        response.assert_status_ok();
+        let body: Value = response.json();
+        let status = body["data"]["status"].as_i64().unwrap_or(0);
+        if expected.contains(&status) {
+            return body;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("任务 {task_id} 未进入期望状态 {expected:?}");
+}
+
+#[tokio::test]
+async fn create_metadata_task_syncs_snapshot() {
+    let Some((state, database, _root)) = prepare().await else {
+        return;
+    };
+    let body = manifest_text();
+    let root = upstream(move |path| {
+        if path == "dist/channel-rust-stable.toml" {
+            (200, body.clone().into_bytes())
+        } else {
+            (404, Vec::new())
+        }
+    })
+    .await;
+    let proxy_id = seed_rustup_proxy(&database, &root).await;
+
+    let response = create_task(
+        &server(Arc::clone(&state)),
+        json!({
+            "version": "stable",
+            "mode": 1,
+            "proxySelectionMode": 2,
+            "proxyRepositoryIds": [proxy_id]
+        }),
+    )
+    .await;
+    response.assert_status_ok();
+    let created: Value = response.json();
+    let task_id = created["data"]["id"].as_i64().expect("任务 ID");
+    assert_eq!(created["data"]["status"].as_i64(), Some(1));
+    assert_eq!(created["data"]["phase"].as_i64(), Some(1));
+
+    let task = wait_for_status(&server(Arc::clone(&state)), task_id, &[6]).await;
+    assert_eq!(task["data"]["resolvedVersion"].as_str(), Some("1.79.0"));
+    assert!(task["data"]["snapshotId"].as_i64().is_some());
+    assert_eq!(task["data"]["phase"].as_i64(), Some(5));
+
+    let snapshot_id = task["data"]["snapshotId"].as_i64().expect("快照 ID");
+    let snapshot = server(Arc::clone(&state))
+        .get(&format!("/api/rustup/snapshots/{snapshot_id}"))
+        .await;
+    snapshot.assert_status_ok();
+    let snapshot: Value = snapshot.json();
+    assert_eq!(snapshot["data"]["version"].as_str(), Some("1.79.0"));
+    assert_eq!(snapshot["data"]["totalFiles"].as_i64(), Some(1));
+}
+
+#[tokio::test]
+async fn create_task_rejects_empty_version() {
+    let Some((state, _database, _root)) = prepare().await else {
+        return;
+    };
+    let response = create_task(&server(state), json!({})).await;
+    response.assert_status_bad_request();
+    let body: Value = response.json();
+    assert_eq!(body["code"].as_str(), Some("RUSTUP_VERSION_INVALID"));
+}
+
+#[tokio::test]
+async fn create_task_requires_online_rustup() {
+    let Some((state, _database, _root)) = prepare().await else {
+        return;
+    };
+    let mut config = (*state.config()).clone();
+    config.deployment.offline_lock = true;
+    let locked = AppState::with_database(config, state.require_database().expect("数据库").clone());
+    let response = create_task(&server(locked), json!({ "version": "stable" })).await;
+    response.assert_status_bad_request();
+    let body: Value = response.json();
+    assert_eq!(
+        body["code"].as_str(),
+        Some("DEPLOYMENT_ONLINE_RUSTUP_DISABLED")
+    );
+}
+
+#[tokio::test]
+async fn create_task_requires_proxy_ids_for_include_mode() {
+    let Some((state, _database, _root)) = prepare().await else {
+        return;
+    };
+    let response = create_task(
+        &server(state),
+        json!({ "version": "stable", "proxySelectionMode": 2 }),
+    )
+    .await;
+    response.assert_status_bad_request();
+    let body: Value = response.json();
+    assert_eq!(body["code"].as_str(), Some("RUSTUP_SYNC_PROXY_REQUIRED"));
+}
+
+#[tokio::test]
+async fn create_task_requires_existing_proxy() {
+    let Some((state, _database, _root)) = prepare().await else {
+        return;
+    };
+    let response = create_task(
+        &server(state),
+        json!({ "version": "stable", "proxySelectionMode": 2, "proxyRepositoryIds": [987654] }),
+    )
+    .await;
+    response.assert_status_bad_request();
+    let body: Value = response.json();
+    assert_eq!(body["code"].as_str(), Some("RUSTUP_SYNC_PROXY_INVALID"));
+}
+
+#[tokio::test]
+async fn list_and_live_views_expose_task_state() {
+    let Some((state, database, _root)) = prepare().await else {
+        return;
+    };
+    let body = manifest_text();
+    let root = upstream(move |path| {
+        if path == "dist/channel-rust-stable.toml" {
+            (200, body.clone().into_bytes())
+        } else {
+            (404, Vec::new())
+        }
+    })
+    .await;
+    let proxy_id = seed_rustup_proxy(&database, &root).await;
+    let server = server(Arc::clone(&state));
+    let response = create_task(
+        &server,
+        json!({
+            "version": "stable",
+            "mode": 1,
+            "proxySelectionMode": 2,
+            "proxyRepositoryIds": [proxy_id],
+            "hostTriples": ["x86_64-unknown-linux-gnu"]
+        }),
+    )
+    .await;
+    let task_id = response.json::<Value>()["data"]["id"]
+        .as_i64()
+        .expect("任务 ID");
+    wait_for_status(&server, task_id, &[6]).await;
+
+    let list = server.get("/api/rustup/sync-tasks?page=1&size=10").await;
+    list.assert_status_ok();
+    let list: Value = list.json();
+    assert_eq!(list["data"]["total"].as_i64(), Some(1));
+    assert_eq!(list["data"]["items"][0]["id"].as_i64(), Some(task_id));
+
+    let files = server
+        .get(&format!("/api/rustup/sync-tasks/{task_id}/files"))
+        .await;
+    files.assert_status_ok();
+    let files: Value = files.json();
+    assert_eq!(files["data"]["total"].as_i64(), Some(0));
+
+    let live = server
+        .get(&format!("/api/rustup/sync-tasks/{task_id}/live"))
+        .await;
+    live.assert_status_ok();
+    let live: Value = live.json();
+    assert_eq!(live["data"]["task"]["status"].as_i64(), Some(6));
+    assert_eq!(live["data"]["progressPercent"].as_i64(), Some(100));
+    assert_eq!(
+        live["data"]["proxyRepositoryIds"][0].as_i64(),
+        Some(proxy_id)
+    );
+    assert_eq!(
+        live["data"]["hostTriples"][0].as_str(),
+        Some("x86_64-unknown-linux-gnu")
+    );
+    assert_eq!(live["data"]["availableActions"][0].as_i64(), Some(6));
+}
+
+#[tokio::test]
+async fn pause_and_resume_terminal_task_reports_errors() {
+    let Some((state, database, _root)) = prepare().await else {
+        return;
+    };
+    let body = manifest_text();
+    let root = upstream(move |path| {
+        if path == "dist/channel-rust-stable.toml" {
+            (200, body.clone().into_bytes())
+        } else {
+            (404, Vec::new())
+        }
+    })
+    .await;
+    let proxy_id = seed_rustup_proxy(&database, &root).await;
+    let server = server(Arc::clone(&state));
+    let response = create_task(
+        &server,
+        json!({
+            "version": "stable",
+            "mode": 1,
+            "proxySelectionMode": 2,
+            "proxyRepositoryIds": [proxy_id]
+        }),
+    )
+    .await;
+    let task_id = response.json::<Value>()["data"]["id"]
+        .as_i64()
+        .expect("任务 ID");
+    wait_for_status(&server, task_id, &[6]).await;
+
+    let pause = server
+        .post(&format!("/api/rustup/sync-tasks/{task_id}/pause"))
+        .await;
+    pause.assert_status_conflict();
+    let pause: Value = pause.json();
+    assert_eq!(pause["code"].as_str(), Some("RUSTUP_SYNC_TASK_TERMINAL"));
+
+    let resume = server
+        .post(&format!("/api/rustup/sync-tasks/{task_id}/resume"))
+        .await;
+    resume.assert_status_conflict();
+    let resume: Value = resume.json();
+    assert_eq!(resume["code"].as_str(), Some("RUSTUP_SYNC_TASK_DONE"));
+}
+
+#[tokio::test]
+async fn delete_terminal_task_removes_it() {
+    let Some((state, database, _root)) = prepare().await else {
+        return;
+    };
+    let body = manifest_text();
+    let root = upstream(move |path| {
+        if path == "dist/channel-rust-stable.toml" {
+            (200, body.clone().into_bytes())
+        } else {
+            (404, Vec::new())
+        }
+    })
+    .await;
+    let proxy_id = seed_rustup_proxy(&database, &root).await;
+    let server = server(Arc::clone(&state));
+    let response = create_task(
+        &server,
+        json!({
+            "version": "stable",
+            "mode": 1,
+            "proxySelectionMode": 2,
+            "proxyRepositoryIds": [proxy_id]
+        }),
+    )
+    .await;
+    let task_id = response.json::<Value>()["data"]["id"]
+        .as_i64()
+        .expect("任务 ID");
+    wait_for_status(&server, task_id, &[6]).await;
+
+    let deleted = server
+        .delete(&format!("/api/rustup/sync-tasks/{task_id}"))
+        .await;
+    deleted.assert_status_ok();
+
+    let missing = server
+        .get(&format!("/api/rustup/sync-tasks/{task_id}"))
+        .await;
+    missing.assert_status_not_found();
+    let missing: Value = missing.json();
+    assert_eq!(missing["code"].as_str(), Some("RUSTUP_SYNC_TASK_NOT_FOUND"));
+}
+
+#[tokio::test]
+async fn full_mode_downloads_files_to_dist_cache() {
+    let Some((state, database, root)) = prepare().await else {
+        return;
+    };
+    let payload = b"fake-rust-package-bytes".to_vec();
+    let stub_payload = payload.clone();
+    let root_url = upstream_with(move |base| {
+        let manifest = manifest_with_package(&base, &stub_payload);
+        let package = stub_payload.clone();
+        move |path: String| {
+            if path == "dist/channel-rust-stable.toml" {
+                (200, manifest.clone().into_bytes())
+            } else if path == "dist/2024-06-13/rustc-1.79.0-x86_64-unknown-linux-gnu.tar.xz" {
+                (200, package.clone())
+            } else {
+                (404, Vec::new())
+            }
+        }
+    })
+    .await;
+    let proxy_id = seed_rustup_proxy(&database, &root_url).await;
+    let server = server(Arc::clone(&state));
+    let response = create_task(
+        &server,
+        json!({
+            "version": "stable",
+            "mode": 3,
+            "proxySelectionMode": 2,
+            "proxyRepositoryIds": [proxy_id]
+        }),
+    )
+    .await;
+    let task_id = response.json::<Value>()["data"]["id"]
+        .as_i64()
+        .expect("任务 ID");
+    let task = wait_for_status(&server, task_id, &[6, 7, 8]).await;
+    assert_eq!(
+        task["data"]["status"].as_i64(),
+        Some(6),
+        "任务应成功：{task}"
+    );
+    assert_eq!(task["data"]["totalFiles"].as_i64(), Some(1));
+    assert_eq!(task["data"]["finishedFiles"].as_i64(), Some(1));
+
+    let cached =
+        root.join("rustup/dist-cache/dist/2024-06-13/rustc-1.79.0-x86_64-unknown-linux-gnu.tar.xz");
+    assert!(cached.is_file(), "缓存文件应存在：{}", cached.display());
+    let bytes = std::fs::read(&cached).expect("读取缓存文件");
+    assert_eq!(bytes, payload);
+}
