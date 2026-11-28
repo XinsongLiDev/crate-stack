@@ -202,9 +202,10 @@ async fn export_repository(
             ErrorCode::RustupRepositoryV2FeatureUnsupported,
         ));
     }
-    let service = CargoRepositoryExportService::new(
+    let service = CargoRepositoryExportService::from_config(
         state.require_database()?.clone(),
         state.storage().clone(),
+        state.config(),
     );
     let selection = CargoRepositoryExportSelection {
         registry_code: query.registry_code.clone(),

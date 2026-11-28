@@ -33,6 +33,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     rsp_api::spawn_local_scan_scheduler(Arc::clone(&state));
     rsp_api::spawn_rustup_multivolume_cleanup(Arc::clone(&state));
     rsp_api::spawn_rustup_release_scheduler(Arc::clone(&state));
+    rsp_api::spawn_export_retention_cleanup(Arc::clone(&state));
+    rsp_api::spawn_import_staging_cleanup(Arc::clone(&state));
 
     let app = rsp_api::build_router(Arc::clone(&state));
 

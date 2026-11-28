@@ -88,9 +88,10 @@ async fn export_bundle(
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
     let registry_code = normalize_registry_code(&registry_code).map_err(ApiError::from)?;
-    let service = CargoRepositoryExportService::new(
+    let service = CargoRepositoryExportService::from_config(
         state.require_database()?.clone(),
         state.storage().clone(),
+        state.config(),
     );
     let selection = CargoRepositoryExportSelection {
         registry_code: Some(registry_code),
@@ -149,9 +150,10 @@ async fn pack_bundle(
 ) -> Result<Response, ApiError> {
     let registry_code = normalize_registry_code(&registry_code).map_err(ApiError::from)?;
     let files = read_file_fields(&mut multipart).await?;
-    let service = CargoRepositoryExportService::new(
+    let service = CargoRepositoryExportService::from_config(
         state.require_database()?.clone(),
         state.storage().clone(),
+        state.config(),
     );
     let bundle = service
         .pack(Some(&registry_code), files)
@@ -223,9 +225,10 @@ async fn download_export_artifact(
 
 /// 取导出任务服务。
 fn export_task_service(state: &AppState) -> Result<CargoExportTaskService, ApiError> {
-    Ok(CargoExportTaskService::new(
+    Ok(CargoExportTaskService::from_config(
         state.require_database()?.clone(),
         state.storage().clone(),
+        state.config(),
     ))
 }
 

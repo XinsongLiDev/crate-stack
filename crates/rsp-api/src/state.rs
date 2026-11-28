@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use rsp_cargo::{CargoIndexService, CargoProxyIndexProvider};
 use rsp_config::Config;
-use rsp_infra::LocalStorage;
+use rsp_infra::{ExportCapacityGuard, LocalStorage};
 use sea_orm::DatabaseConnection;
 
 /// sparse index 服务类型：本地版本优先，缺失时合并上游代理索引。
@@ -18,6 +18,7 @@ pub struct AppState {
     database: Option<DatabaseConnection>,
     storage: LocalStorage,
     cargo_index: Option<Arc<CargoIndex>>,
+    export_capacity: Arc<ExportCapacityGuard>,
 }
 
 impl AppState {
@@ -26,12 +27,14 @@ impl AppState {
     /// 用于健康检查与单元测试；需要业务域的进程必须调用 AppState::with_database。
     pub fn new(config: Config) -> Arc<Self> {
         let storage = storage_of(&config);
+        let export_capacity = ExportCapacityGuard::from_config(&config);
         Arc::new(Self {
             config: Arc::new(config),
             started_at: chrono::Utc::now(),
             database: None,
             storage,
             cargo_index: None,
+            export_capacity,
         })
     }
 
@@ -41,12 +44,14 @@ impl AppState {
         let provider =
             CargoProxyIndexProvider::new(database.clone(), config.clone(), storage.clone());
         let cargo_index = Arc::new(CargoIndexService::new(database.clone(), provider));
+        let export_capacity = ExportCapacityGuard::from_config(&config);
         Arc::new(Self {
             config: Arc::new(config),
             started_at: chrono::Utc::now(),
             database: Some(database),
             storage,
             cargo_index: Some(cargo_index),
+            export_capacity,
         })
     }
 
@@ -78,6 +83,11 @@ impl AppState {
     /// 本地文件存储。
     pub fn storage(&self) -> &LocalStorage {
         &self.storage
+    }
+
+    /// 重型导出容量保护器。
+    pub fn export_capacity(&self) -> &Arc<ExportCapacityGuard> {
+        &self.export_capacity
     }
 
     /// Cargo sparse index 服务，未初始化时为 None。

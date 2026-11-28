@@ -92,8 +92,9 @@ async fn download_artifact(
 
 /// 取导出任务服务。
 fn service(state: &AppState) -> Result<RustupExportTaskService, ApiError> {
-    Ok(RustupExportTaskService::new(
+    Ok(RustupExportTaskService::from_config(
         state.require_database()?.clone(),
         state.storage().clone(),
+        state.config(),
     ))
 }

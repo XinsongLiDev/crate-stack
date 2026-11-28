@@ -185,12 +185,29 @@ pub struct CargoExportTaskService {
 
 impl CargoExportTaskService {
     /// 构造导出任务服务。
-    pub fn new(db: DatabaseConnection, storage: LocalStorage) -> Self {
+    pub fn new(
+        db: DatabaseConnection,
+        storage: LocalStorage,
+        capacity: std::sync::Arc<rsp_infra::ExportCapacityGuard>,
+    ) -> Self {
         Self {
-            export: CargoRepositoryExportService::new(db.clone(), storage.clone()),
+            export: CargoRepositoryExportService::new(db.clone(), storage.clone(), capacity),
             db,
             storage,
         }
+    }
+
+    /// 依据全局配置构造导出任务服务。
+    pub fn from_config(
+        db: DatabaseConnection,
+        storage: LocalStorage,
+        config: &rsp_config::Config,
+    ) -> Self {
+        Self::new(
+            db,
+            storage,
+            rsp_infra::ExportCapacityGuard::from_config(config),
+        )
     }
 
     /// 创建导出任务并提交后台执行。

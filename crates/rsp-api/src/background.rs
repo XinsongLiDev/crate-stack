@@ -1,6 +1,7 @@
 //! 后台维护任务。
 //!
-//! 目前只有分片上传过期会话清理，对齐 Java 版 Scheduled 清理任务。
+//! 包含分片上传 / rustup 多卷上传过期会话清理、导出文件保留清理、导入 staging 清理
+//! 与本地扫描、rustup 发布目录同步定时循环，对齐 Java 版 Scheduled 任务。
 
 use std::sync::Arc;
 
@@ -162,6 +163,68 @@ pub fn spawn_rustup_release_scheduler(state: Arc<AppState>) {
                 Err(error) => tracing::warn!(%error, "rustup 版本目录定时同步失败"),
             }
             running.store(false, std::sync::atomic::Ordering::SeqCst);
+        }
+    });
+}
+
+/// 启动导出文件保留清理循环。
+///
+/// 按 `export_retention.cleanup_delay_ms` 周期扫描 `exports/`，整组删除超过
+/// `export_retention.ttl_ms` 的导出集合；`max_total_bytes > 0` 时再按组从旧到新删除，
+/// 直到总量不超限。磁盘扫描是阻塞 IO，统一放到 `spawn_blocking` 中执行。
+pub fn spawn_export_retention_cleanup(state: Arc<AppState>) {
+    let delay = std::time::Duration::from_millis(state.config().export_retention.cleanup_delay_ms);
+    let storage = state.storage().clone();
+    let config = state.config().export_retention.clone();
+    tokio::spawn(async move {
+        let mut ticker = tokio::time::interval(delay);
+        ticker.tick().await;
+        loop {
+            ticker.tick().await;
+            let storage = storage.clone();
+            let config = config.clone();
+            let result = tokio::task::spawn_blocking(move || {
+                rsp_infra::cleanup_expired_exports(&storage, &config)
+            })
+            .await;
+            match result {
+                Ok(Ok(removed)) if removed > 0 => {
+                    tracing::info!(removed, "已清理过期的导出文件");
+                }
+                Ok(Ok(_)) => {}
+                Ok(Err(error)) => tracing::warn!(%error, "清理导出文件失败"),
+                Err(error) => tracing::warn!(%error, "导出清理任务异常退出"),
+            }
+        }
+    });
+}
+
+/// 启动导入 staging 清理循环。
+///
+/// 按 `import_staging.cleanup_delay_ms` 周期清理 `imports/`、`rustup/imports/staging/`
+/// 与 `cargo/*/imports/staging/` 中超过 `import_staging.ttl_ms` 的普通文件。
+pub fn spawn_import_staging_cleanup(state: Arc<AppState>) {
+    let delay = std::time::Duration::from_millis(state.config().import_staging.cleanup_delay_ms);
+    let ttl_ms = state.config().import_staging.ttl_ms;
+    let storage = state.storage().clone();
+    tokio::spawn(async move {
+        let mut ticker = tokio::time::interval(delay);
+        ticker.tick().await;
+        loop {
+            ticker.tick().await;
+            let storage = storage.clone();
+            let result = tokio::task::spawn_blocking(move || {
+                rsp_infra::cleanup_import_staging(&storage, ttl_ms)
+            })
+            .await;
+            match result {
+                Ok(Ok(removed)) if removed > 0 => {
+                    tracing::info!(removed, "已清理过期的导入临时文件");
+                }
+                Ok(Ok(_)) => {}
+                Ok(Err(error)) => tracing::warn!(%error, "清理导入临时文件失败"),
+                Err(error) => tracing::warn!(%error, "导入临时文件清理任务异常退出"),
+            }
         }
     });
 }

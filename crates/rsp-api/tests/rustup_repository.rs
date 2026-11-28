@@ -70,6 +70,8 @@ async fn prepare() -> Option<(Arc<AppState>, DatabaseConnection, PathBuf)> {
     config.deployment.mode = rsp_config::DeploymentMode::Mixed;
     config.server.public_base_url = Some("https://mirror.example.com".to_owned());
     config.storage.root = root.clone();
+    // 集成测试运行在 tmpfs 上，默认 10 GiB 最小保留空间会直接拒绝导出。
+    config.export_capacity.min_free_bytes = 0;
     let state = AppState::with_database(config, database.clone());
     Some((state, database, root))
 }

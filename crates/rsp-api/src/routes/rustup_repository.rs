@@ -403,12 +403,13 @@ fn resolve_max_volume_size(value: Option<i64>) -> Result<i64, ApiError> {
 }
 
 fn export_service(state: &AppState) -> Result<RustupRepositoryExportService, ApiError> {
-    Ok(RustupRepositoryExportService::new(
+    Ok(RustupRepositoryExportService::from_config(
         RustupRepositoryExportPlanner::new(
             state.require_database()?.clone(),
             state.storage().clone(),
         ),
         state.storage().clone(),
+        state.config(),
     ))
 }
 

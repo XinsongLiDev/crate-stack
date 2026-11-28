@@ -3,6 +3,7 @@
 use std::collections::BTreeSet;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use chrono::{DateTime, FixedOffset, Utc};
 use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, QueryOrder};
@@ -12,10 +13,14 @@ use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
 use rsp_common::{AppError, ErrorCode};
+use rsp_config::Config;
 use rsp_infra::entity::crate_version::{self, Column as VersionColumn, Entity as VersionEntity};
-use rsp_infra::storage::LocalStorage;
+use rsp_infra::storage::{ExportCapacityGuard, ExportCapacityLease, LocalStorage};
 
 use crate::registry::normalize_registry_code;
+
+/// 导出包元数据的预留字节数（清单与校验和条目）。
+pub const EXPORT_METADATA_RESERVE_BYTES: i64 = 1024 * 1024;
 
 /// Cargo 仓库包格式标识。
 pub const CARGO_REPOSITORY_V2_FORMAT: &str = "rust-rsp-cargo-repository-v2";
@@ -291,12 +296,34 @@ pub struct BundleEntry {
 pub struct CargoRepositoryExportService {
     db: DatabaseConnection,
     storage: LocalStorage,
+    capacity: Arc<ExportCapacityGuard>,
 }
 
 impl CargoRepositoryExportService {
     /// 创建导出服务。
-    pub fn new(db: DatabaseConnection, storage: LocalStorage) -> Self {
-        Self { db, storage }
+    pub fn new(
+        db: DatabaseConnection,
+        storage: LocalStorage,
+        capacity: Arc<ExportCapacityGuard>,
+    ) -> Self {
+        Self {
+            db,
+            storage,
+            capacity,
+        }
+    }
+
+    /// 依据全局配置创建导出服务。
+    pub fn from_config(db: DatabaseConnection, storage: LocalStorage, config: &Config) -> Self {
+        Self::new(db, storage, ExportCapacityGuard::from_config(config))
+    }
+
+    /// 申请导出容量租约，租约在导出结束时释放。
+    fn acquire_capacity(&self, estimated_bytes: i64) -> Result<ExportCapacityLease, AppError> {
+        let export_dir = self
+            .storage
+            .resolve(Path::new(rsp_infra::storage::retention::EXPORT_DIRECTORY))?;
+        self.capacity.acquire(&export_dir, estimated_bytes)
     }
 
     /// 按筛选条件生成 v2 仓库包。
@@ -334,6 +361,12 @@ impl CargoRepositoryExportService {
                 "所有匹配的 Cargo crate 文件均缺失，无法生成导出包",
             ));
         }
+        let estimated_bytes = entries
+            .iter()
+            .fold(EXPORT_METADATA_RESERVE_BYTES, |total, entry| {
+                total.saturating_add(entry.crate_entry.size_bytes)
+            });
+        let lease = self.acquire_capacity(estimated_bytes)?;
         let file_name = bundle_file_name(&registry_code, Utc::now());
         let relative_path = format!("exports/{file_name}");
         let crate_count = entries.len() as i32;
@@ -349,6 +382,7 @@ impl CargoRepositoryExportService {
             .await
             .map_err(join_error)??
         };
+        drop(lease);
         Ok(CargoRepositoryExportBundleResult {
             relative_path,
             file_name,
@@ -370,11 +404,19 @@ impl CargoRepositoryExportService {
         if files.is_empty() {
             return Err(AppError::new(ErrorCode::CargoRepositoryPackEmpty));
         }
+        let estimated_bytes = files
+            .iter()
+            .fold(EXPORT_METADATA_RESERVE_BYTES, |total, (_, content)| {
+                total.saturating_add(content.len() as i64)
+            });
+        let lease = self.acquire_capacity(estimated_bytes)?;
         let storage = self.storage.clone();
         let registry = registry_code.clone();
-        tokio::task::spawn_blocking(move || pack_bundle(&storage, &registry, files))
+        let result = tokio::task::spawn_blocking(move || pack_bundle(&storage, &registry, files))
             .await
-            .map_err(join_error)?
+            .map_err(join_error)?;
+        drop(lease);
+        result
     }
 
     fn prepare_entries(

@@ -111,6 +111,7 @@ async fn build_bundle(state: &AppState) -> Vec<u8> {
     let service = rsp_cargo::CargoRepositoryExportService::new(
         state.require_database().expect("数据库未初始化").clone(),
         state.storage().clone(),
+        state.export_capacity().clone(),
     );
     let files = vec![(
         "alpha-0.1.0.crate".to_owned(),

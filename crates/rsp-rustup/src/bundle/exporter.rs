@@ -6,10 +6,11 @@
 use std::fs::File;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use chrono::Utc;
 use rsp_common::{AppError, ErrorCode};
-use rsp_infra::storage::LocalStorage;
+use rsp_infra::storage::{ExportCapacityGuard, LocalStorage};
 use sha2::{Digest, Sha256};
 
 use super::planner::RustupRepositoryExportPlanner;
@@ -81,12 +82,39 @@ struct PublishedVolume {
 pub struct RustupRepositoryExportService {
     planner: RustupRepositoryExportPlanner,
     storage: LocalStorage,
+    capacity: Arc<ExportCapacityGuard>,
 }
 
 impl RustupRepositoryExportService {
     /// 构造导出服务。
-    pub fn new(planner: RustupRepositoryExportPlanner, storage: LocalStorage) -> Self {
-        Self { planner, storage }
+    pub fn new(
+        planner: RustupRepositoryExportPlanner,
+        storage: LocalStorage,
+        capacity: Arc<ExportCapacityGuard>,
+    ) -> Self {
+        Self {
+            planner,
+            storage,
+            capacity,
+        }
+    }
+
+    /// 依据全局配置构造导出服务。
+    pub fn from_config(
+        planner: RustupRepositoryExportPlanner,
+        storage: LocalStorage,
+        config: &rsp_config::Config,
+    ) -> Self {
+        Self::new(planner, storage, ExportCapacityGuard::from_config(config))
+    }
+
+    /// 申请导出容量租约，租约在导出结束时释放。
+    fn acquire_capacity(
+        &self,
+        estimated_bytes: i64,
+    ) -> Result<rsp_infra::storage::ExportCapacityLease, AppError> {
+        let export_dir = self.storage.resolve(Path::new(EXPORT_DIRECTORY))?;
+        self.capacity.acquire(&export_dir, estimated_bytes)
     }
 
     /// 导出单卷 tar 包。
@@ -107,10 +135,14 @@ impl RustupRepositoryExportService {
         F: FnMut(i64, i64) + Send + 'static,
     {
         let plan = self.planner.build_plan(selection).await?;
+        let lease = self.acquire_capacity(plan.estimated_bytes)?;
         let storage = self.storage.clone();
-        tokio::task::spawn_blocking(move || write_export(&storage, plan, None, &mut progress))
-            .await
-            .map_err(|error| AppError::new(ErrorCode::InternalError).with_source(error))?
+        let result =
+            tokio::task::spawn_blocking(move || write_export(&storage, plan, None, &mut progress))
+                .await
+                .map_err(|error| AppError::new(ErrorCode::InternalError).with_source(error))?;
+        drop(lease);
+        result
     }
 
     /// 按单卷大小上限导出多卷 tar 包。
@@ -137,12 +169,14 @@ impl RustupRepositoryExportService {
         let downloaded_only = selection
             .map(|value| value.downloaded_only != Some(false))
             .unwrap_or(true);
+        let lease = self.acquire_capacity(plan.estimated_bytes)?;
         let storage = self.storage.clone();
         let result = tokio::task::spawn_blocking(move || {
             write_export(&storage, plan, Some(max_volume_size_bytes), &mut progress)
         })
         .await
         .map_err(|error| AppError::new(ErrorCode::InternalError).with_source(error))??;
+        drop(lease);
         let mut volume_relative_paths: Vec<String> = Vec::new();
         let mut volume_file_names: Vec<String> = Vec::new();
         for volume in &result.volume_metadata {
