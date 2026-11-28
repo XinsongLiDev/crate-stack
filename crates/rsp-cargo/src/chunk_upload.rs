@@ -1,0 +1,1045 @@
+//! 分片上传：会话清单、分片落盘与仓库离线包导入编排。
+//!
+//! 对齐 Java 版 `ChunkUploadServiceImpl`：
+//!
+//! - 会话清单落在 `tmp/chunk-upload/{uploadId}/manifest.json`，分片落在同目录 `chunks/{index}.part`；
+//! - 分片大小必须与会话声明的切片大小一致，最后一片按剩余字节数计算；
+//! - 全部上传完成后创建 `IMPORT` 任务，后台合并分片、校验大小与 SHA-256 后调用 Cargo 仓库包导入；
+//! - 过期会话由服务端定时清理，默认 24 小时未活动即删除。
+//!
+//! 所有文件读写都是阻塞调用，统一在 `tokio::task::spawn_blocking` 中执行。
+
+use std::collections::HashSet;
+use std::fs;
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, SystemTime};
+
+use chrono::{DateTime, Utc};
+use sea_orm::DatabaseConnection;
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use sha2::{Digest, Sha256};
+
+use rsp_common::{AppError, ErrorCode};
+use rsp_config::{CargoImportConfig, ChunkUploadConfig};
+use rsp_infra::storage::LocalStorage;
+use rsp_platform::job::{JobLifecycle, JobStatus, JobType, JobView};
+
+use crate::import::{CargoRepositoryImportService, RepositoryImportResult};
+
+/// 默认分片大小，64 MiB。
+pub const DEFAULT_CHUNK_SIZE: u64 = 64 * 1024 * 1024;
+/// 最小分片大小，1 MiB。
+pub const MIN_CHUNK_SIZE: u64 = 1024 * 1024;
+/// 最大分片大小，512 MiB。
+pub const MAX_CHUNK_SIZE: u64 = 512 * 1024 * 1024;
+/// 单次上传最大总大小，256 GiB。
+pub const MAX_UPLOAD_SIZE: u64 = 256 * 1024 * 1024 * 1024;
+/// 分片上传会话根目录（相对存储根）。
+pub const CHUNK_UPLOAD_ROOT: &str = "tmp/chunk-upload";
+/// 仓库级离线包上传类型。
+pub const REPOSITORY_BUNDLE_UPLOAD_TYPE: i32 = 5;
+
+/// 会话清单文件名。
+const MANIFEST_FILE: &str = "manifest.json";
+/// 分片子目录名。
+const CHUNKS_DIR: &str = "chunks";
+/// 合并后的离线包文件名。
+const MERGED_FILE: &str = "bundle.zip";
+/// 摘要计算缓冲区，1 MiB。
+const DIGEST_BUFFER_SIZE: usize = 1024 * 1024;
+
+/// 进程内正在完成的会话集合，防止同一会话并发提交。
+fn completing_uploads() -> &'static Mutex<HashSet<String>> {
+    static COMPLETING: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+    COMPLETING.get_or_init(|| Mutex::new(HashSet::new()))
+}
+
+/// 创建分片上传会话请求。
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateChunkUploadRequest {
+    /// 上传类型，当前仅支持 5（仓库级离线包）。
+    pub upload_type: Option<i32>,
+    /// 原始文件名。
+    pub file_name: Option<String>,
+    /// 文件总字节数。
+    pub total_size: Option<u64>,
+    /// 期望的整包 SHA-256，可选。
+    pub sha256: Option<String>,
+    /// 分片大小，缺省 64 MiB。
+    pub chunk_size: Option<u64>,
+    /// rustup 工具链，仓库级离线包场景为空。
+    pub toolchain: Option<String>,
+    /// rustup 目标平台，仓库级离线包场景为空。
+    pub target: Option<String>,
+    /// 仓库类型，仓库级离线包必须指定。
+    pub repository_kind: Option<i32>,
+    /// registry 编码，可选。
+    pub registry_code: Option<String>,
+    /// rustup 版本选择，仓库级离线包场景为空。
+    pub selection: Option<serde_json::Value>,
+}
+
+/// 分片上传会话清单，持久化为 `manifest.json`。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChunkUploadSessionManifest {
+    /// 会话 ID。
+    pub upload_id: String,
+    /// 上传类型。
+    pub upload_type: i32,
+    /// 原始文件名。
+    pub file_name: String,
+    /// 文件总字节数。
+    pub total_size: u64,
+    /// 期望的整包 SHA-256。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
+    /// 分片大小。
+    pub chunk_size: u64,
+    /// 分片总数。
+    pub total_chunks: i32,
+    /// rustup 工具链。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub toolchain: Option<String>,
+    /// rustup 目标平台。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
+    /// 仓库类型。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repository_kind: Option<i32>,
+    /// registry 编码。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub registry_code: Option<String>,
+    /// rustup 版本选择。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selection: Option<serde_json::Value>,
+    /// 是否已完成合并与导入。
+    pub completed: bool,
+    /// 创建时间。
+    pub created_at: DateTime<Utc>,
+    /// 最近活动时间。
+    pub updated_at: DateTime<Utc>,
+}
+
+/// 分片上传会话视图。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ChunkUploadSessionResponse {
+    /// 会话 ID。
+    pub upload_id: String,
+    /// 上传类型。
+    pub upload_type: i32,
+    /// 原始文件名。
+    pub file_name: String,
+    /// 文件总字节数。
+    pub total_size: u64,
+    /// 期望的整包 SHA-256。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
+    /// 分片大小。
+    pub chunk_size: u64,
+    /// 分片总数。
+    pub total_chunks: i32,
+    /// 已上传分片索引。
+    pub uploaded_chunks: Vec<i32>,
+    /// 已上传字节数。
+    pub uploaded_bytes: u64,
+    /// 是否已完成。
+    pub completed: bool,
+}
+
+/// 分片上传结果。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ChunkUploadPartResponse {
+    /// 会话 ID。
+    pub upload_id: String,
+    /// 本次上传的分片索引。
+    pub chunk_index: i32,
+    /// 本次分片字节数。
+    pub chunk_size: u64,
+    /// 已上传分片数量。
+    pub uploaded_chunks: i32,
+    /// 分片总数。
+    pub total_chunks: i32,
+}
+
+/// 完成分片上传后的响应。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CompleteChunkUploadResponse {
+    /// 会话 ID。
+    pub upload_id: String,
+    /// 上传类型。
+    pub upload_type: i32,
+    /// 单制品上传结果，当前恒为空。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub artifact: Option<serde_json::Value>,
+    /// 单制品导入结果，当前恒为空。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub import_result: Option<serde_json::Value>,
+    /// rustup 快照导入结果，当前恒为空。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rustup_snapshot_import_result: Option<serde_json::Value>,
+    /// 仓库级离线包导入结果。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repository_import_result: Option<RepositoryImportResult>,
+}
+
+/// 分片上传服务。
+#[derive(Debug, Clone)]
+pub struct ChunkUploadService {
+    db: DatabaseConnection,
+    storage: LocalStorage,
+    config: ChunkUploadConfig,
+    import: CargoImportConfig,
+}
+
+impl ChunkUploadService {
+    /// 构造分片上传服务。
+    pub fn new(
+        db: DatabaseConnection,
+        storage: LocalStorage,
+        config: ChunkUploadConfig,
+        import: CargoImportConfig,
+    ) -> Self {
+        Self {
+            db,
+            storage,
+            config,
+            import,
+        }
+    }
+
+    /// 会话空闲过期时间。
+    pub fn session_ttl(&self) -> Duration {
+        Duration::from_millis(self.config.session_ttl_ms)
+    }
+
+    /// 创建或复用分片上传会话。
+    pub async fn create_session(
+        &self,
+        request: CreateChunkUploadRequest,
+    ) -> Result<ChunkUploadSessionResponse, AppError> {
+        let upload_type = request
+            .upload_type
+            .ok_or_else(|| AppError::new(ErrorCode::ChunkUploadTypeMissing))?;
+        if upload_type != REPOSITORY_BUNDLE_UPLOAD_TYPE {
+            return Err(AppError::with_message(
+                ErrorCode::ChunkUploadTypeInvalid,
+                "分片上传类型不支持",
+            ));
+        }
+        let file_name = normalize_file_name(request.file_name.as_deref())?;
+        let total_size = match request.total_size {
+            Some(value) if value > 0 && value <= MAX_UPLOAD_SIZE => value,
+            _ => return Err(AppError::new(ErrorCode::ChunkUploadSizeInvalid)),
+        };
+        let chunk_size = request.chunk_size.unwrap_or(DEFAULT_CHUNK_SIZE);
+        if !(MIN_CHUNK_SIZE..=MAX_CHUNK_SIZE).contains(&chunk_size) {
+            return Err(AppError::with_message(
+                ErrorCode::ChunkSizeInvalid,
+                "分片大小超出允许范围",
+            ));
+        }
+        let total_chunks = total_size.div_ceil(chunk_size);
+        if total_chunks > i32::MAX as u64 {
+            return Err(AppError::new(ErrorCode::ChunkCountInvalid));
+        }
+        let sha256 = normalize_sha256(request.sha256.as_deref())?;
+        let repository_kind = normalize_repository_kind(request.repository_kind)?;
+        let registry_code = normalize_registry_code(request.registry_code.as_deref())?;
+        let upload_id = build_upload_id(
+            upload_type,
+            &file_name,
+            total_size,
+            chunk_size,
+            sha256.as_deref(),
+            repository_kind,
+            registry_code.as_deref(),
+        );
+        let now = Utc::now();
+        let manifest = ChunkUploadSessionManifest {
+            upload_id,
+            upload_type,
+            file_name,
+            total_size,
+            sha256,
+            chunk_size,
+            total_chunks: total_chunks as i32,
+            toolchain: normalize_optional(request.toolchain.as_deref()),
+            target: normalize_optional(request.target.as_deref()),
+            repository_kind: Some(repository_kind),
+            registry_code,
+            selection: request.selection,
+            completed: false,
+            created_at: now,
+            updated_at: now,
+        };
+        let storage = self.storage.clone();
+        tokio::task::spawn_blocking(move || {
+            let manifest = create_or_reuse_session(&storage, manifest)?;
+            to_response(&storage, &manifest)
+        })
+        .await
+        .map_err(join_error)?
+    }
+
+    /// 查询会话状态。
+    pub async fn get_session(
+        &self,
+        upload_id: &str,
+    ) -> Result<ChunkUploadSessionResponse, AppError> {
+        validate_upload_id(upload_id)?;
+        let storage = self.storage.clone();
+        let upload_id = upload_id.to_owned();
+        tokio::task::spawn_blocking(move || {
+            let manifest = read_manifest(&storage, &upload_id)?;
+            to_response(&storage, &manifest)
+        })
+        .await
+        .map_err(join_error)?
+    }
+
+    /// 上传单个分片。
+    pub async fn upload_chunk(
+        &self,
+        upload_id: &str,
+        chunk_index: i32,
+        bytes: Vec<u8>,
+    ) -> Result<ChunkUploadPartResponse, AppError> {
+        validate_upload_id(upload_id)?;
+        let storage = self.storage.clone();
+        let upload_id = upload_id.to_owned();
+        tokio::task::spawn_blocking(move || store_chunk(&storage, &upload_id, chunk_index, &bytes))
+            .await
+            .map_err(join_error)?
+    }
+
+    /// 提交完成请求，创建后台导入任务。
+    pub async fn complete(&self, upload_id: &str) -> Result<JobView, AppError> {
+        validate_upload_id(upload_id)?;
+        let storage = self.storage.clone();
+        let upload_id_owned = upload_id.to_owned();
+        let manifest = tokio::task::spawn_blocking(move || {
+            let manifest = read_manifest(&storage, &upload_id_owned)?;
+            ensure_not_completed(&manifest)?;
+            ensure_all_chunks_uploaded(&storage, &manifest)?;
+            touch_activity(&storage, manifest)
+        })
+        .await
+        .map_err(join_error)??;
+
+        {
+            let mut completing = lock_completing();
+            if !completing.insert(manifest.upload_id.clone()) {
+                return Err(AppError::with_message(
+                    ErrorCode::ChunkUploadCompleted,
+                    "分片上传正在完成，请查询任务状态",
+                ));
+            }
+        }
+
+        let lifecycle = JobLifecycle::new(self.db.clone());
+        let request_json = json!({ "uploadId": manifest.upload_id }).to_string();
+        let title = format!("导入仓库离线包 {}", manifest.file_name);
+        let job = match lifecycle
+            .create(JobType::Import, &title, Some(&request_json))
+            .await
+        {
+            Ok(job) => job,
+            Err(error) => {
+                remove_completing(&manifest.upload_id);
+                tracing::error!(%error, "创建仓库导入任务失败");
+                return Err(AppError::with_message(
+                    ErrorCode::InternalError,
+                    "提交仓库导入任务失败，请重试",
+                ));
+            }
+        };
+
+        let service = self.clone();
+        let upload_id_owned = manifest.upload_id.clone();
+        match tokio::runtime::Handle::try_current() {
+            Ok(handle) => {
+                handle.spawn(async move {
+                    service.run_complete(job.id, upload_id_owned).await;
+                });
+            }
+            Err(error) => {
+                tracing::error!(%error, job_id = job.id, "后台导入任务无法提交");
+                remove_completing(&manifest.upload_id);
+                if let Err(failure) = lifecycle
+                    .mark_pending_failed(job.id, "提交仓库导入任务失败，请重试")
+                    .await
+                {
+                    tracing::error!(%failure, job_id = job.id, "标记任务失败状态失败");
+                }
+            }
+        }
+        Ok(JobView::from_model(&job))
+    }
+
+    /// 后台执行仓库离线包导入。
+    pub async fn run_complete(&self, job_id: i64, upload_id: String) {
+        let result = self.run_complete_inner(job_id, &upload_id).await;
+        remove_completing(&upload_id);
+        if let Err(error) = result {
+            tracing::error!(%error, job_id, "仓库离线包导入失败");
+            let lifecycle = JobLifecycle::new(self.db.clone());
+            let message = safe_message(&error);
+            if let Err(failure) = lifecycle.mark_failed(job_id, &message, None).await {
+                tracing::error!(%failure, job_id, "标记任务失败状态失败");
+            }
+        }
+    }
+
+    async fn run_complete_inner(&self, job_id: i64, upload_id: &str) -> Result<(), AppError> {
+        let lifecycle = JobLifecycle::new(self.db.clone());
+        let job = lifecycle.require_job(job_id).await?;
+        if job.status != JobStatus::Pending.code() {
+            return Ok(());
+        }
+        if !lifecycle.mark_running(job_id, 5).await? {
+            return Ok(());
+        }
+        let storage = self.storage.clone();
+        let upload_id_owned = upload_id.to_owned();
+        let manifest =
+            tokio::task::spawn_blocking(move || read_manifest(&storage, &upload_id_owned))
+                .await
+                .map_err(join_error)??;
+        if manifest.completed {
+            lifecycle.mark_success(job_id, None).await?;
+            return Ok(());
+        }
+        if manifest.upload_type != REPOSITORY_BUNDLE_UPLOAD_TYPE {
+            return Err(AppError::with_message(
+                ErrorCode::ChunkUploadTypeInvalid,
+                "仅支持仓库级离线包上传",
+            ));
+        }
+        lifecycle.update_progress(job_id, 20).await?;
+        let response = self.complete_repository_bundle(manifest).await?;
+        let result_json = serde_json::to_string(&response).map_err(json_error)?;
+        lifecycle.mark_success(job_id, Some(&result_json)).await?;
+        Ok(())
+    }
+
+    /// 合并分片、校验摘要并导入仓库离线包。
+    async fn complete_repository_bundle(
+        &self,
+        manifest: ChunkUploadSessionManifest,
+    ) -> Result<CompleteChunkUploadResponse, AppError> {
+        let storage = self.storage.clone();
+        let merge_manifest = manifest.clone();
+        let merged = tokio::task::spawn_blocking(move || merge_chunks(&storage, &merge_manifest))
+            .await
+            .map_err(join_error)?;
+
+        let merged = match merged {
+            Ok(path) => path,
+            Err(error) => {
+                let storage = self.storage.clone();
+                let upload_id = manifest.upload_id.clone();
+                let _ =
+                    tokio::task::spawn_blocking(move || cleanup_chunks(&storage, &upload_id)).await;
+                return Err(error);
+            }
+        };
+
+        let import = CargoRepositoryImportService::new(
+            self.db.clone(),
+            self.storage.clone(),
+            self.import.clone(),
+        );
+        let registry_code = manifest.registry_code.clone().unwrap_or_default();
+        let import_result = import
+            .import_bundle_from_path(merged.clone(), &registry_code)
+            .await;
+
+        let storage = self.storage.clone();
+        let upload_id = manifest.upload_id.clone();
+        let merged_for_cleanup = merged.clone();
+        let _ = tokio::task::spawn_blocking(move || {
+            let _ = fs::remove_file(&merged_for_cleanup);
+            cleanup_chunks(&storage, &upload_id)
+        })
+        .await;
+
+        let response = import_result?;
+        let storage = self.storage.clone();
+        let mut completed = manifest.clone();
+        completed.completed = true;
+        completed.updated_at = Utc::now();
+        tokio::task::spawn_blocking(move || write_manifest(&storage, &completed))
+            .await
+            .map_err(join_error)??;
+
+        Ok(CompleteChunkUploadResponse {
+            upload_id: manifest.upload_id,
+            upload_type: manifest.upload_type,
+            artifact: None,
+            import_result: None,
+            rustup_snapshot_import_result: None,
+            repository_import_result: Some(RepositoryImportResult::from_cargo(response)),
+        })
+    }
+
+    /// 清理过期会话，返回删除的会话数量。
+    pub async fn cleanup_expired_sessions(&self) -> Result<usize, AppError> {
+        let storage = self.storage.clone();
+        let ttl = self.session_ttl();
+        tokio::task::spawn_blocking(move || cleanup_expired(&storage, ttl))
+            .await
+            .map_err(join_error)?
+    }
+}
+
+fn lock_completing() -> std::sync::MutexGuard<'static, HashSet<String>> {
+    match completing_uploads().lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    }
+}
+
+fn remove_completing(upload_id: &str) {
+    lock_completing().remove(upload_id);
+}
+
+/// 校验会话 ID 只包含安全字符。
+fn validate_upload_id(upload_id: &str) -> Result<(), AppError> {
+    if upload_id.is_empty()
+        || !upload_id
+            .chars()
+            .all(|value| value.is_ascii_alphanumeric() || matches!(value, '.' | '_' | '-'))
+    {
+        return Err(AppError::new(ErrorCode::ChunkUploadIdInvalid));
+    }
+    Ok(())
+}
+
+fn normalize_file_name(value: Option<&str>) -> Result<String, AppError> {
+    let raw = value.map(str::trim).unwrap_or_default();
+    if raw.is_empty() {
+        return Err(AppError::new(ErrorCode::ChunkUploadFilenameMissing));
+    }
+    let name = raw.rsplit(['/', '\\']).next().unwrap_or(raw).trim();
+    if name.is_empty() || name == "." || name == ".." {
+        return Err(AppError::new(ErrorCode::ChunkUploadFilenameMissing));
+    }
+    Ok(name.to_owned())
+}
+
+fn normalize_sha256(value: Option<&str>) -> Result<Option<String>, AppError> {
+    let raw = value.map(str::trim).unwrap_or_default();
+    if raw.is_empty() {
+        return Ok(None);
+    }
+    let lowered = raw.to_ascii_lowercase();
+    if lowered.len() != 64 || !lowered.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err(AppError::new(ErrorCode::ChunkUploadSha256Invalid));
+    }
+    Ok(Some(lowered))
+}
+
+fn normalize_repository_kind(value: Option<i32>) -> Result<i32, AppError> {
+    let kind = value.ok_or_else(|| AppError::new(ErrorCode::ChunkUploadRepositoryKindMissing))?;
+    if !matches!(kind, 1 | 2) {
+        return Err(AppError::new(ErrorCode::ChunkUploadRepositoryKindInvalid));
+    }
+    Ok(kind)
+}
+
+fn normalize_registry_code(value: Option<&str>) -> Result<Option<String>, AppError> {
+    let raw = value.map(str::trim).unwrap_or_default();
+    if raw.is_empty() {
+        return Ok(None);
+    }
+    let lowered = raw.to_ascii_lowercase();
+    if lowered.len() > 64
+        || !lowered.chars().all(|value| {
+            value.is_ascii_lowercase() || value.is_ascii_digit() || matches!(value, '_' | '-')
+        })
+    {
+        return Err(AppError::new(ErrorCode::ChunkUploadRegistryInvalid));
+    }
+    Ok(Some(lowered))
+}
+
+fn normalize_optional(value: Option<&str>) -> Option<String> {
+    value
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned)
+}
+
+/// 由请求参数生成确定性会话 ID。
+#[allow(clippy::too_many_arguments)]
+fn build_upload_id(
+    upload_type: i32,
+    file_name: &str,
+    total_size: u64,
+    chunk_size: u64,
+    sha256: Option<&str>,
+    repository_kind: i32,
+    registry_code: Option<&str>,
+) -> String {
+    let sanitized: String = file_name
+        .chars()
+        .map(|value| {
+            if value.is_ascii_alphanumeric() || matches!(value, '.' | '_' | '-') {
+                value
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let registry_key = registry_code.unwrap_or_default();
+    let key = match sha256 {
+        Some(digest) => format!("{upload_type}|{repository_kind}|{registry_key}|{digest}"),
+        None => format!(
+            "{upload_type}|{repository_kind}|{registry_key}|{file_name}|{total_size}|{chunk_size}"
+        ),
+    };
+    // 用 SHA-256 派生确定性后缀，等价于 Java 侧 nameUUIDFromBytes 的用途（仅需同请求同 ID）。
+    let generated = hex::encode(Sha256::digest(key.as_bytes()));
+    let suffix = if sha256.is_some() {
+        generated[..16].to_owned()
+    } else {
+        generated
+    };
+    format!("{upload_type}-{total_size}-{sanitized}-{suffix}")
+}
+
+/// 单分片期望字节数。
+fn expected_chunk_size(manifest: &ChunkUploadSessionManifest, index: i32) -> u64 {
+    let offset = u64::from(index as u32) * manifest.chunk_size;
+    manifest.chunk_size.min(manifest.total_size - offset)
+}
+
+fn session_dir(storage: &LocalStorage, upload_id: &str) -> Result<PathBuf, AppError> {
+    storage.resolve(&Path::new(CHUNK_UPLOAD_ROOT).join(upload_id))
+}
+
+fn manifest_path(storage: &LocalStorage, upload_id: &str) -> Result<PathBuf, AppError> {
+    Ok(session_dir(storage, upload_id)?.join(MANIFEST_FILE))
+}
+
+fn chunk_path(storage: &LocalStorage, upload_id: &str, index: i32) -> Result<PathBuf, AppError> {
+    Ok(session_dir(storage, upload_id)?
+        .join(CHUNKS_DIR)
+        .join(format!("{index}.part")))
+}
+
+fn create_or_reuse_session(
+    storage: &LocalStorage,
+    manifest: ChunkUploadSessionManifest,
+) -> Result<ChunkUploadSessionManifest, AppError> {
+    let path = manifest_path(storage, &manifest.upload_id)?;
+    if path.is_file() {
+        let existing = read_manifest(storage, &manifest.upload_id)?;
+        validate_compatible_request(&existing, &manifest)?;
+        if existing.completed {
+            cleanup_session(storage, &manifest.upload_id)?;
+            write_manifest(storage, &manifest)?;
+            return Ok(manifest);
+        }
+        return Ok(existing);
+    }
+    write_manifest(storage, &manifest)?;
+    Ok(manifest)
+}
+
+fn validate_compatible_request(
+    existing: &ChunkUploadSessionManifest,
+    incoming: &ChunkUploadSessionManifest,
+) -> Result<(), AppError> {
+    let same_sha = match (&existing.sha256, &incoming.sha256) {
+        (None, None) => true,
+        (Some(left), Some(right)) => left.eq_ignore_ascii_case(right),
+        _ => false,
+    };
+    let compatible = existing.upload_type == incoming.upload_type
+        && existing.repository_kind == incoming.repository_kind
+        && existing.registry_code == incoming.registry_code
+        && existing.selection == incoming.selection
+        && existing.file_name == incoming.file_name
+        && existing.total_size == incoming.total_size
+        && existing.chunk_size == incoming.chunk_size
+        && same_sha;
+    if !compatible {
+        return Err(AppError::new(ErrorCode::ChunkUploadSessionConflict));
+    }
+    Ok(())
+}
+
+fn read_manifest(
+    storage: &LocalStorage,
+    upload_id: &str,
+) -> Result<ChunkUploadSessionManifest, AppError> {
+    validate_upload_id(upload_id)?;
+    let path = manifest_path(storage, upload_id)?;
+    if !path.is_file() {
+        return Err(AppError::new(ErrorCode::ChunkUploadNotFound));
+    }
+    let bytes = fs::read(&path).map_err(|error| io_error(&path, error))?;
+    serde_json::from_slice(&bytes).map_err(|error| {
+        tracing::error!(%error, upload_id, "分片上传会话清单无法解析");
+        AppError::new(ErrorCode::InternalError).with_source(error)
+    })
+}
+
+fn write_manifest(
+    storage: &LocalStorage,
+    manifest: &ChunkUploadSessionManifest,
+) -> Result<(), AppError> {
+    let path = manifest_path(storage, &manifest.upload_id)?;
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|error| io_error(parent, error))?;
+    }
+    let payload = serde_json::to_vec(manifest).map_err(json_error)?;
+    let temp = path.with_extension(format!("json.tmp-{}", uuid::Uuid::new_v4()));
+    let result = fs::write(&temp, &payload)
+        .and_then(|()| fs::rename(&temp, &path))
+        .map_err(|error| io_error(&path, error));
+    if result.is_err() {
+        let _ = fs::remove_file(&temp);
+    }
+    result
+}
+
+fn touch_activity(
+    storage: &LocalStorage,
+    mut manifest: ChunkUploadSessionManifest,
+) -> Result<ChunkUploadSessionManifest, AppError> {
+    manifest.updated_at = Utc::now();
+    write_manifest(storage, &manifest)?;
+    Ok(manifest)
+}
+
+fn ensure_not_completed(manifest: &ChunkUploadSessionManifest) -> Result<(), AppError> {
+    if manifest.completed {
+        return Err(AppError::with_message(
+            ErrorCode::ChunkUploadCompleted,
+            "分片上传已完成",
+        ));
+    }
+    Ok(())
+}
+
+fn uploaded_chunks(
+    storage: &LocalStorage,
+    manifest: &ChunkUploadSessionManifest,
+) -> Result<Vec<i32>, AppError> {
+    let mut uploaded = Vec::new();
+    for index in 0..manifest.total_chunks {
+        let path = chunk_path(storage, &manifest.upload_id, index)?;
+        let expected = expected_chunk_size(manifest, index);
+        if let Ok(metadata) = fs::metadata(&path)
+            && metadata.is_file()
+            && metadata.len() == expected
+        {
+            uploaded.push(index);
+        }
+    }
+    Ok(uploaded)
+}
+
+fn ensure_all_chunks_uploaded(
+    storage: &LocalStorage,
+    manifest: &ChunkUploadSessionManifest,
+) -> Result<(), AppError> {
+    if uploaded_chunks(storage, manifest)?.len() != manifest.total_chunks as usize {
+        return Err(AppError::with_message(
+            ErrorCode::ChunkUploadIncomplete,
+            "分片未全部上传",
+        ));
+    }
+    Ok(())
+}
+
+fn to_response(
+    storage: &LocalStorage,
+    manifest: &ChunkUploadSessionManifest,
+) -> Result<ChunkUploadSessionResponse, AppError> {
+    let uploaded_chunks = uploaded_chunks(storage, manifest)?;
+    let uploaded_bytes = uploaded_chunks
+        .iter()
+        .map(|index| expected_chunk_size(manifest, *index))
+        .sum();
+    Ok(ChunkUploadSessionResponse {
+        upload_id: manifest.upload_id.clone(),
+        upload_type: manifest.upload_type,
+        file_name: manifest.file_name.clone(),
+        total_size: manifest.total_size,
+        sha256: manifest.sha256.clone(),
+        chunk_size: manifest.chunk_size,
+        total_chunks: manifest.total_chunks,
+        uploaded_chunks,
+        uploaded_bytes,
+        completed: manifest.completed,
+    })
+}
+
+fn store_chunk(
+    storage: &LocalStorage,
+    upload_id: &str,
+    chunk_index: i32,
+    bytes: &[u8],
+) -> Result<ChunkUploadPartResponse, AppError> {
+    let manifest = read_manifest(storage, upload_id)?;
+    ensure_not_completed(&manifest)?;
+    if chunk_index < 0 || chunk_index >= manifest.total_chunks {
+        return Err(AppError::new(ErrorCode::ChunkIndexInvalid));
+    }
+    if bytes.is_empty() {
+        return Err(AppError::new(ErrorCode::ChunkFileEmpty));
+    }
+    let expected = expected_chunk_size(&manifest, chunk_index);
+    if bytes.len() as u64 != expected {
+        return Err(AppError::with_message(
+            ErrorCode::ChunkSizeInvalid,
+            "分片大小与会话不匹配",
+        ));
+    }
+    let path = chunk_path(storage, upload_id, chunk_index)?;
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|error| io_error(parent, error))?;
+    }
+    let temp = path.with_extension(format!("part.tmp-{}", uuid::Uuid::new_v4()));
+    let result = fs::write(&temp, bytes)
+        .and_then(|()| fs::rename(&temp, &path))
+        .map_err(|error| io_error(&path, error));
+    if result.is_err() {
+        let _ = fs::remove_file(&temp);
+    }
+    result?;
+    let manifest = touch_activity(storage, manifest)?;
+    let uploaded = uploaded_chunks(storage, &manifest)?.len();
+    Ok(ChunkUploadPartResponse {
+        upload_id: upload_id.to_owned(),
+        chunk_index,
+        chunk_size: expected,
+        uploaded_chunks: uploaded as i32,
+        total_chunks: manifest.total_chunks,
+    })
+}
+
+/// 合并分片为单个离线包并校验大小与摘要。
+fn merge_chunks(
+    storage: &LocalStorage,
+    manifest: &ChunkUploadSessionManifest,
+) -> Result<PathBuf, AppError> {
+    ensure_all_chunks_uploaded(storage, manifest)?;
+    let dir = session_dir(storage, &manifest.upload_id)?;
+    fs::create_dir_all(&dir).map_err(|error| io_error(&dir, error))?;
+    let merged = dir.join(MERGED_FILE);
+    let mut hasher = Sha256::new();
+    let mut total: u64 = 0;
+    {
+        let mut output = fs::File::create(&merged).map_err(|error| io_error(&merged, error))?;
+        let mut buffer = vec![0_u8; DIGEST_BUFFER_SIZE];
+        for index in 0..manifest.total_chunks {
+            let path = chunk_path(storage, &manifest.upload_id, index)?;
+            let mut chunk = fs::File::open(&path).map_err(|error| io_error(&path, error))?;
+            loop {
+                let read = chunk
+                    .read(&mut buffer)
+                    .map_err(|error| io_error(&path, error))?;
+                if read == 0 {
+                    break;
+                }
+                hasher.update(&buffer[..read]);
+                output
+                    .write_all(&buffer[..read])
+                    .map_err(|error| io_error(&merged, error))?;
+                total += read as u64;
+            }
+        }
+        output
+            .sync_all()
+            .map_err(|error| io_error(&merged, error))?;
+    }
+    if total != manifest.total_size {
+        let _ = fs::remove_file(&merged);
+        return Err(AppError::new(ErrorCode::ChunkUploadSizeMismatch));
+    }
+    if let Some(expected) = manifest.sha256.as_deref() {
+        let actual = hex::encode(hasher.finalize());
+        if !actual.eq_ignore_ascii_case(expected) {
+            let _ = fs::remove_file(&merged);
+            return Err(AppError::new(ErrorCode::ChunkUploadSha256Mismatch));
+        }
+    }
+    Ok(merged)
+}
+
+fn cleanup_chunks(storage: &LocalStorage, upload_id: &str) -> Result<(), AppError> {
+    let dir = session_dir(storage, upload_id)?.join(CHUNKS_DIR);
+    match fs::remove_dir_all(&dir) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(io_error(&dir, error)),
+    }
+}
+
+fn cleanup_session(storage: &LocalStorage, upload_id: &str) -> Result<(), AppError> {
+    let dir = session_dir(storage, upload_id)?;
+    match fs::remove_dir_all(&dir) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(io_error(&dir, error)),
+    }
+}
+
+fn cleanup_expired(storage: &LocalStorage, ttl: Duration) -> Result<usize, AppError> {
+    let root = storage.resolve(Path::new(CHUNK_UPLOAD_ROOT))?;
+    if !root.is_dir() {
+        return Ok(0);
+    }
+    let now = SystemTime::now();
+    let mut removed = 0;
+    let entries = fs::read_dir(&root).map_err(|error| io_error(&root, error))?;
+    for entry in entries {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(error) => {
+                tracing::warn!(%error, "读取分片上传会话目录失败");
+                continue;
+            }
+        };
+        let path = entry.path();
+        if !path.is_dir() {
+            continue;
+        }
+        let manifest = path.join(MANIFEST_FILE);
+        let metadata = match fs::metadata(&manifest) {
+            Ok(metadata) if metadata.is_file() => metadata,
+            _ => continue,
+        };
+        let modified = match metadata.modified() {
+            Ok(modified) => modified,
+            Err(error) => {
+                tracing::warn!(%error, "读取会话清单修改时间失败");
+                continue;
+            }
+        };
+        let expired = match now.duration_since(modified) {
+            Ok(age) => age > ttl,
+            Err(_) => false,
+        };
+        if !expired {
+            continue;
+        }
+        match fs::remove_dir_all(&path) {
+            Ok(()) => removed += 1,
+            Err(error) => tracing::warn!(%error, "删除过期分片上传会话失败"),
+        }
+    }
+    Ok(removed)
+}
+
+fn safe_message(error: &AppError) -> String {
+    let message = error.message().to_owned();
+    if error.code() == ErrorCode::InternalError {
+        format!("仓库导入失败：{message}")
+    } else {
+        message
+    }
+}
+
+fn json_error(error: serde_json::Error) -> AppError {
+    tracing::error!(%error, "分片上传 JSON 序列化失败");
+    AppError::new(ErrorCode::InternalError).with_source(error)
+}
+
+fn join_error(error: tokio::task::JoinError) -> AppError {
+    tracing::error!(%error, "分片上传后台任务失败");
+    AppError::new(ErrorCode::InternalError).with_source(error)
+}
+
+fn io_error(path: &Path, error: std::io::Error) -> AppError {
+    tracing::error!(%error, path = %path.display(), "分片上传文件操作失败");
+    AppError::new(ErrorCode::InternalError).with_source(error)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn manifest(total_size: u64, chunk_size: u64) -> ChunkUploadSessionManifest {
+        ChunkUploadSessionManifest {
+            upload_id: "5-1-a-abc".to_owned(),
+            upload_type: REPOSITORY_BUNDLE_UPLOAD_TYPE,
+            file_name: "bundle.zip".to_owned(),
+            total_size,
+            sha256: None,
+            chunk_size,
+            total_chunks: total_size.div_ceil(chunk_size) as i32,
+            toolchain: None,
+            target: None,
+            repository_kind: Some(1),
+            registry_code: Some("hosted".to_owned()),
+            selection: None,
+            completed: false,
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+        }
+    }
+
+    #[test]
+    fn upload_id_is_deterministic_for_same_request() {
+        let first = build_upload_id(5, "bundle.zip", 1024, 512, None, 1, Some("hosted"));
+        let second = build_upload_id(5, "bundle.zip", 1024, 512, None, 1, Some("hosted"));
+        assert_eq!(first, second);
+        assert!(first.starts_with("5-1024-bundle.zip-"));
+    }
+
+    #[test]
+    fn upload_id_differs_when_total_size_changes() {
+        let first = build_upload_id(5, "bundle.zip", 1024, 512, None, 1, Some("hosted"));
+        let second = build_upload_id(5, "bundle.zip", 2048, 512, None, 1, Some("hosted"));
+        assert_ne!(first, second);
+    }
+
+    #[test]
+    fn expected_chunk_size_handles_last_chunk() {
+        let value = manifest(1000, 300);
+        assert_eq!(expected_chunk_size(&value, 0), 300);
+        assert_eq!(expected_chunk_size(&value, 2), 300);
+        assert_eq!(expected_chunk_size(&value, 3), 100);
+    }
+
+    #[test]
+    fn sha256_requires_lowercase_hex() {
+        let digest = "A".repeat(64);
+        assert_eq!(
+            normalize_sha256(Some(&digest)).unwrap(),
+            Some("a".repeat(64))
+        );
+        assert!(normalize_sha256(Some("xyz")).is_err());
+        assert_eq!(normalize_sha256(Some("   ")).unwrap(), None);
+    }
+
+    #[test]
+    fn registry_code_is_normalized_to_lowercase() {
+        assert_eq!(
+            normalize_registry_code(Some(" Hosted ")).unwrap(),
+            Some("hosted".to_owned())
+        );
+        assert!(normalize_registry_code(Some("bad code")).is_err());
+        assert_eq!(normalize_registry_code(None).unwrap(), None);
+    }
+
+    #[test]
+    fn upload_id_rejects_unsafe_characters() {
+        assert!(validate_upload_id("abc-123_a.b").is_ok());
+        assert!(validate_upload_id("abc/123").is_err());
+        assert!(validate_upload_id("").is_err());
+    }
+}

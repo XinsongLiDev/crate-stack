@@ -1,8 +1,9 @@
 //! Cargo 仓库包（v2 ZIP）导入与完整性分析。
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::io::{Cursor, Read};
-use std::path::Path;
+use std::fs::File;
+use std::io::{BufReader, Cursor, Read, Seek};
+use std::path::{Path, PathBuf};
 
 use chrono::Utc;
 use sea_orm::{
@@ -142,6 +143,38 @@ pub struct ArtifactImportResponse {
     pub completeness: CargoImportCompletenessReport,
 }
 
+/// 仓库级导入结果，对齐 Java `RepositoryImportResponse`。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct RepositoryImportResult {
+    /// 仓库类型稳定 code：Cargo=1、rustup=2。
+    pub repository_kind: i32,
+    /// 新增数量；Cargo 表示制品数量。
+    pub imported: i64,
+    /// 跳过数量。
+    pub skipped: i64,
+    /// 同版本不同内容的冲突数量。
+    pub conflicts: i64,
+    /// rustup 快照数量；Cargo 固定为 0。
+    pub snapshots: i64,
+    /// Cargo 导入完整性报告。
+    pub completeness: CargoImportCompletenessReport,
+}
+
+impl RepositoryImportResult {
+    /// 由 Cargo 仓库包导入结果构造仓库级导入结果。
+    pub fn from_cargo(response: ArtifactImportResponse) -> Self {
+        Self {
+            repository_kind: 1,
+            imported: response.imported,
+            skipped: response.skipped,
+            conflicts: response.conflicts,
+            snapshots: 0,
+            completeness: response.completeness,
+        }
+    }
+}
+
 /// 已登记的制品引用。
 #[derive(Debug, Clone)]
 struct ArtifactRef {
@@ -224,25 +257,62 @@ impl CargoRepositoryImportService {
         let bytes = std::sync::Arc::new(bytes);
         let parsed = {
             let bytes = bytes.clone();
-            tokio::task::spawn_blocking(move || read_bundle(bytes.as_slice()))
+            tokio::task::spawn_blocking(move || read_bundle(Cursor::new(bytes.as_slice())))
                 .await
                 .map_err(join_error)??
         };
         let registry = resolve_registry(registry_code, &parsed.manifest)?;
-        let mut artifacts = self.preload_artifacts(&parsed).await?;
-        let mut versions = self.preload_versions(&registry, &parsed).await?;
-
         let prepared = {
             let storage = self.storage.clone();
-            let registry = registry.clone();
             let parsed = parsed.clone();
             let bytes = bytes.clone();
+            let registry = registry.clone();
             tokio::task::spawn_blocking(move || {
-                extract_crates(&storage, bytes.as_slice(), &parsed, &registry)
+                extract_crates(&storage, Cursor::new(bytes.as_slice()), &parsed, &registry)
             })
             .await
             .map_err(join_error)??
         };
+        self.import_prepared(parsed, prepared, registry_code).await
+    }
+
+    /// 从磁盘上的 Cargo 仓库包导入，避免把整包读入内存。
+    pub async fn import_bundle_from_path(
+        &self,
+        path: PathBuf,
+        registry_code: &str,
+    ) -> Result<ArtifactImportResponse, AppError> {
+        let parsed = {
+            let path = path.clone();
+            tokio::task::spawn_blocking(move || open_bundle(&path))
+                .await
+                .map_err(join_error)??
+        };
+        let registry = resolve_registry(registry_code, &parsed.manifest)?;
+        let prepared = {
+            let storage = self.storage.clone();
+            let parsed = parsed.clone();
+            let path = path.clone();
+            let registry = registry.clone();
+            tokio::task::spawn_blocking(move || {
+                let mut reader = open_bundle_reader(&path)?;
+                extract_crates(&storage, &mut reader, &parsed, &registry)
+            })
+            .await
+            .map_err(join_error)??
+        };
+        self.import_prepared(parsed, prepared, registry_code).await
+    }
+
+    async fn import_prepared(
+        &self,
+        parsed: ParsedBundle,
+        prepared: Vec<PreparedCrate>,
+        registry_code: &str,
+    ) -> Result<ArtifactImportResponse, AppError> {
+        let registry = resolve_registry(registry_code, &parsed.manifest)?;
+        let mut artifacts = self.preload_artifacts(&parsed).await?;
+        let mut versions = self.preload_versions(&registry, &parsed).await?;
 
         let batch_size = self.config.batch_size.max(1) as usize;
         let mut imported = 0_i64;
@@ -528,9 +598,21 @@ impl CargoRepositoryImportService {
     }
 }
 
+/// 打开磁盘上的仓库包并解析清单。
+fn open_bundle(path: &Path) -> Result<ParsedBundle, AppError> {
+    let mut reader = open_bundle_reader(path)?;
+    read_bundle(&mut reader)
+}
+
+/// 以缓冲读取方式打开磁盘上的仓库包。
+fn open_bundle_reader(path: &Path) -> Result<BufReader<File>, AppError> {
+    let file = File::open(path).map_err(io_error)?;
+    Ok(BufReader::new(file))
+}
+
 /// 解析仓库包：清单、校验和与条目列表。
-fn read_bundle(bytes: &[u8]) -> Result<ParsedBundle, AppError> {
-    let mut archive = ZipArchive::new(Cursor::new(bytes)).map_err(zip_error)?;
+fn read_bundle<R: Read + Seek>(reader: R) -> Result<ParsedBundle, AppError> {
+    let mut archive = ZipArchive::new(reader).map_err(zip_error)?;
     if archive.is_empty() {
         return Err(AppError::new(ErrorCode::CargoRepositoryZipEmpty));
     }
@@ -560,8 +642,8 @@ fn read_bundle(bytes: &[u8]) -> Result<ParsedBundle, AppError> {
 }
 
 /// 读取并校验第一个条目 manifest.json。
-fn read_manifest(
-    archive: &mut ZipArchive<Cursor<&[u8]>>,
+fn read_manifest<R: Read + Seek>(
+    archive: &mut ZipArchive<R>,
 ) -> Result<CargoRepositoryBundleManifest, AppError> {
     let file = archive.by_index(0).map_err(zip_error)?;
     let path = file.name().to_owned();
@@ -600,8 +682,8 @@ fn read_manifest(
 }
 
 /// 读取并解析第二个条目 checksums.sha256。
-fn read_checksums(
-    archive: &mut ZipArchive<Cursor<&[u8]>>,
+fn read_checksums<R: Read + Seek>(
+    archive: &mut ZipArchive<R>,
 ) -> Result<BTreeMap<String, String>, AppError> {
     if archive.len() < 2 {
         return Err(AppError::new(
@@ -704,13 +786,13 @@ fn validate_manifest_crates(
 }
 
 /// 逐条校验并落盘 crate 条目。
-fn extract_crates(
+fn extract_crates<R: Read + Seek>(
     storage: &LocalStorage,
-    bytes: &[u8],
+    reader: R,
     parsed: &ParsedBundle,
     registry: &str,
 ) -> Result<Vec<PreparedCrate>, AppError> {
-    let mut archive = ZipArchive::new(Cursor::new(bytes)).map_err(zip_error)?;
+    let mut archive = ZipArchive::new(reader).map_err(zip_error)?;
     let mut prepared = Vec::new();
     let mut seen: BTreeSet<String> = BTreeSet::new();
     for entry in &parsed.entries {

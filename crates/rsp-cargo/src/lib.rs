@@ -1,6 +1,7 @@
 //! Cargo 域：私有 registry、sparse index、发布下载与代理缓存。
 
 pub mod bundle;
+pub mod chunk_upload;
 pub mod download;
 pub mod export_task;
 pub mod http_cache;
@@ -27,6 +28,11 @@ pub use bundle::{
     MAX_MANIFEST_BYTES, PackedBundle, bundle_file_name, expected_bundle_path, file_digest,
     normalize_selection, safe_filename, safe_zip_path_segment, validate_safe_zip_entry_path,
 };
+pub use chunk_upload::{
+    CHUNK_UPLOAD_ROOT, ChunkUploadPartResponse, ChunkUploadService, ChunkUploadSessionManifest,
+    ChunkUploadSessionResponse, CompleteChunkUploadResponse, CreateChunkUploadRequest,
+    REPOSITORY_BUNDLE_UPLOAD_TYPE,
+};
 pub use download::{CargoRegistryService, CrateFile, SOURCE_PROXY_CACHE};
 pub use export_task::{
     ARTIFACT_KIND_MANIFEST, ARTIFACT_KIND_ZIP, CargoExportArtifact, CargoExportTaskResult,
@@ -41,7 +47,7 @@ pub use http_cache::{
 pub use import::{
     ArtifactImportResponse, CargoImportCompletenessReport, CargoImportMetadataOnlyEntry,
     CargoImportMissingDependency, CargoImportUnresolvedDependency, CargoRepositoryImportService,
-    MAX_CHECKSUMS_BYTES,
+    MAX_CHECKSUMS_BYTES, RepositoryImportResult,
 };
 pub use index::{CRATE_NAME_MAX_LEN, CargoIndexPath};
 pub use manifest::{CrateMetadata, MAX_CARGO_TOML_BYTES, parse_manifest, read_metadata};
