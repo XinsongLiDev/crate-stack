@@ -5,6 +5,7 @@ pub mod artifact;
 pub mod cargo;
 pub mod cargo_repository;
 pub mod cargo_user;
+pub mod chunk_upload;
 pub mod job;
 pub mod proxy;
 pub mod repository;

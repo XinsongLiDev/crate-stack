@@ -38,6 +38,11 @@ pub fn build_routes(state: Arc<AppState>) -> Router {
     let cargo_repository_routes = routes::cargo_repository::routes().layer(
         routes::cargo_repository::body_limit_layer(state.config().server.request_body_limit_bytes),
     );
+    // 分片上传单请求最大 512 MiB，同样需要覆盖 axum 默认的 2 MiB 上限。
+    let chunk_upload_routes =
+        routes::chunk_upload::routes().layer(routes::chunk_upload::chunk_body_limit_layer(
+            state.config().server.request_body_limit_bytes,
+        ));
     Router::new()
         .route("/api/health", get(health))
         .merge(routes::admin::routes())
@@ -45,6 +50,7 @@ pub fn build_routes(state: Arc<AppState>) -> Router {
         .merge(routes::cargo_user::routes())
         .merge(cargo_routes)
         .merge(cargo_repository_routes)
+        .merge(chunk_upload_routes)
         .merge(routes::job::routes())
         .merge(routes::repository::routes())
         .merge(routes::proxy::routes())

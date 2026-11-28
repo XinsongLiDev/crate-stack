@@ -29,6 +29,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     };
 
+    rsp_api::spawn_chunk_upload_cleanup(Arc::clone(&state));
+
     let app = rsp_api::build_router(Arc::clone(&state));
 
     let listener = tokio::net::TcpListener::bind(&addr).await?;

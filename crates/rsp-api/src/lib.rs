@@ -1,6 +1,7 @@
 //! axum 路由、中间件与错误映射。
 
 pub mod auth;
+pub mod background;
 pub mod cargo_auth;
 pub mod error;
 pub mod file_response;
@@ -10,6 +11,7 @@ pub mod routes;
 pub mod state;
 
 pub use auth::{AdminAuthLayer, is_protected};
+pub use background::spawn_chunk_upload_cleanup;
 pub use cargo_auth::{CargoUser, cargo_auth};
 pub use error::{ApiError, render as render_error};
 pub use file_response::{ByteRange, FileResponse, build_file_response, parse_range};
