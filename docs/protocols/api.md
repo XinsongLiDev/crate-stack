@@ -884,3 +884,69 @@ Cargo token 认证中间件（`crates/rsp-api/src/cargo_auth.rs`）只作用于 
 | `cargo/hosted/uploads/{uuid}-{file}` | 单 crate 导入落地位置 |
 
 错误码：`LOCAL_SCAN_TYPE_REQUIRED`、`LOCAL_SCAN_TYPE_INVALID`、`LOCAL_SCAN_TASK_REQUEST_INVALID`、`LOCAL_SCAN_TASK_NOT_FOUND`、`LOCAL_SCAN_TASK_TYPE_INVALID`、`LOCAL_SCAN_ALREADY_RUNNING`、`LOCAL_SCAN_PATH_ESCAPE`、`LOCAL_SCAN_STORAGE_ROOT_FORBIDDEN`、`LOCAL_SCAN_STORAGE_ROOT_INVALID`、`LOCAL_SCAN_CRATE_METADATA_INVALID`、`LOCAL_SCAN_ARCHIVE_TARGET_EXHAUSTED`、`LOCAL_SCAN_WALK_FAILED`、`LOCAL_SCAN_JOB_JSON_INVALID`、`LOCAL_SCAN_TASK_JSON_INVALID`、`LOCAL_SCAN_INTERRUPTED`。
+
+### rustup 代理实现约定
+
+实现位置：`crates/rsp-rustup/src/proxy.rs`（服务）、`crates/rsp-rustup/src/path.rs`（路径规整）、`crates/rsp-rustup/src/manifest.rs`（manifest 解析与完整性索引）、`crates/rsp-rustup/src/client_manifest.rs`（客户端地址重写）、`crates/rsp-rustup/src/registry.rs`（制品登记与快照计数），路由在 `crates/rsp-api/src/routes/rustup.rs`。
+
+端点：
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET | `/api/rustup/dist/{*path}` | dist 通道：channel manifest、`.sha256` 校验文件、工具链产物 |
+| GET | `/api/rustup/update/{*path}` | update 通道：rustup 自更新文件 |
+
+两条路径均为公开下载接口，返回二进制流，不套统一响应包装；错误仍使用统一错误模型（`code` / `message` / `requestId` / `timestamp`）。
+
+路径规整（`normalize_proxy_path`）：
+
+- 空白返回 `400` + `PROXY_PATH_EMPTY`。
+- 去掉一个前导 `/`，按路径分段折叠 `.`；结果为空、以 `..` 开头、包含 `/../`、以 `/..` 结尾或为绝对路径返回 `400` + `PROXY_PATH_INVALID`。
+
+dist 通道分支：
+
+1. `identity_from_path` 识别三类 manifest：`channel-rust-{stable|beta|nightly}.toml`、`{yyyy-mm-dd}/channel-rust-{channel}.toml`、`channel-rust-{version}.toml`，`.sha256` 后缀先剥离。
+2. rolling channel（`stable` / `beta` / `nightly`）命中 `rustup_channel_pointer` 中 `status = 4`（PROMOTED）且 `manifest_path` 非空时，直接生成本地 manifest：把 manifest 内的 `url` / `xz_url` / `zst_url` 重写为 `{distServer}/dist/{cachePath}`，写入同目录 `client-manifests/channel-rust-{channel}.toml`；请求 `.sha256` 时额外生成 `{sha256}  {fileName}` 校验文件。
+3. 未命中本地指针或精确版本快照时回源：按 `RustupManifest` 命名空间缓存到 `rustup/dist-cache/dist/...`，再按同一规则重写并落地到 `client-manifests/`。
+4. 非 manifest 路径按 `RustupDist` 命名空间缓存到 `rustup/dist-cache/dist/...`；缓存前用 `RustupManifestIntegrityResolver` 在 `rustup/dist-cache/dist` 下扫描深度 3 的 `.toml`（跳过 `client-manifests`）建立「上游路径 → size/sha256」索引，命中则带上 `expected_size` 与 `expected_sha256` 做完整性校验。
+5. 上游根地址已以 `/dist` 结尾时不再重复拼接 `dist/`。
+
+update 通道：按 `RustupUpdate` 命名空间缓存到 `rustup/update-cache/{path}`，无期望大小与摘要；命中后登记 artifact（`kind = 2`、`source = 3`），避免被孤儿文件回收。
+
+缓存与制品：
+
+| 命名空间 | 缓存根 | TTL |
+| --- | --- | --- |
+| `RustupDist` (4) | `rustup/dist-cache` | 不可变，36500 天 |
+| `RustupManifest` (6) | `rustup/dist-cache` | `[proxy.cache] rustup_manifest_ttl_ms`，带 stale 与 SWR |
+| `RustupUpdate` (5) | `rustup/update-cache` | `[proxy.cache] rustup_update_ttl_ms`，带 stale 与 SWR |
+
+- 制品登记：`kind = 2`（rustup 文件）、`source = 3`（代理缓存）、`content_type = application/octet-stream`，按 `(kind, sha256)` 去重；`.toml` 不登记（由快照模型管理）。
+- 回填：按 `rustup_package_file.upstream_url LIKE '%/{cachePath}'` 找候选，再用「存储路径以 `fileName` 结尾」过滤；多候选时用 sha256 唯一匹配，仍不唯一则跳过并告警。命中后更新 `storage_path`、`sha256`、`size_bytes`、`status = 3`（DOWNLOADED）并清空 `error_message`。
+- 快照计数：`refresh_snapshot_counters` 在事务内锁定快照行，聚合 `available = true` 的包文件：`total_files`、`downloaded_files`、`failed_files`、`total_bytes`、`downloaded_bytes`；`failed_files > 0` 时快照记 `status = 4`（FAILED）并写「部分 rustup 文件下载失败，请查看文件明细」，否则记 `status = 3`（SUCCESS）；`failed_files == 0` 且 `downloaded_files > 0` 时 `release_status = 3`（READY）。
+
+客户端 dist 服务地址（`resolve_dist_server`）：
+
+- 优先级：显式配置（当前未落地配置段）→ `server.public_base_url` + `/api/rustup` → `http://localhost:8080/api/rustup`。
+- 必须是带 host 的 `http` / `https` 站点根地址，且不能带 query、fragment；路径不能以 `/dist` 结尾，否则返回 `400` + `RUSTUP_CLIENT_DIST_SERVER_INVALID`。
+
+错误码：
+
+- `PROXY_PATH_EMPTY`、`PROXY_PATH_INVALID`（400）
+- `PROXY_CACHE_MISSING_INTRANET`（404）：dist 非 manifest 缺缓存，或 update 缺缓存（文案追加「rustup 自更新文件未预缓存: {path}，请先执行 update-root 同步预缓存，或导入包含该文件的离线包」）
+- `RUSTUP_CHANNEL_POINTER_MISSING`（404）：内网 rolling channel 未提升且无缓存
+- `RUSTUP_CLIENT_DIST_SERVER_INVALID`（400）
+- `RUSTUP_MANIFEST_INVALID`、`RUSTUP_MANIFEST_PACKAGE_MISSING`、`RUSTUP_MANIFEST_URL_INVALID`、`RUSTUP_MANIFEST_FETCH_FAILED`
+- `RUSTUP_CHANNEL_MANIFEST_INVALID`、`RUSTUP_CHANNEL_MANIFEST_MISSING`
+- `DEPLOYMENT_ONLINE_RUSTUP_DISABLED`（400）：部署模式禁止在线 rustup 下载
+- `PROXY_UPSTREAM_MISSING`（404）、`PROXY_UPSTREAM_URL_INVALID`（400）
+
+存储布局（相对存储根）：
+
+| 路径 | 说明 |
+| --- | --- |
+| `rustup/dist-cache/dist/{path}` | dist 通道缓存与上游 manifest |
+| `rustup/dist-cache/dist/{...}/client-manifests/{fileName}` | 重写后的客户端 manifest 与 `.sha256` |
+| `rustup/update-cache/{path}` | update 通道缓存 |
+| `tmp/` | 缓存写入暂存目录（写入后原子改名） |
+

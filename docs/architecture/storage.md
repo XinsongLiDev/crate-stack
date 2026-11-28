@@ -69,6 +69,10 @@ data/
 保持上游 dist 的原始相对路径结构（`dist/{yyyy-mm-dd}/{component}-{version}-{host}.tar.xz` 等），
 缓存目录前缀为 `rustup/dist-cache`；update 通道前缀为 `rustup/update-cache`。
 
+- 上游 channel manifest 落在 `rustup/dist-cache/dist/channel-rust-{channel}.toml` 与 `rustup/dist-cache/dist/{yyyy-mm-dd}/channel-rust-{channel}.toml`。
+- 重写后的客户端 manifest 落在同目录的 `client-manifests/` 下，校验文件为 `{fileName}.sha256`，内容格式 `{sha256}  {fileName}\n`。
+- update 通道文件落在 `rustup/update-cache/{path}`，与上游相对路径一致。
+
 ## 生命周期
 
 | 目录 | 清理策略 |
@@ -79,6 +83,7 @@ data/
 | `imports/` 与 `*/imports/staging/` | TTL 24 小时 |
 | `import-inbox/processed/`、`import-inbox/failed/` | 不自动清理，按需人工归档 |
 | `cargo/*/uploads`、`rustup/uploads` | 分片会话过期后清理（默认 24 小时） |
+| `rustup/dist-cache`、`rustup/update-cache` | dist 不可变缓存长期保留；manifest 与 update 按 TTL 与 SWR 淘汰，见 [../protocols/config.md](../protocols/config.md) |
 | `cargo/proxy-cache` | 按 TTL 与容量淘汰，见 [../protocols/config.md](../protocols/config.md) |
 | 制品本体 | 由元数据引用，删除时先删元数据再删文件，孤儿文件由存储对账任务回收 |
 
