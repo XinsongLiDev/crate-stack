@@ -24,6 +24,7 @@ thiserror.workspace = true
 tracing.workspace = true
 chrono.workspace = true
 http.workspace = true
+sea-orm = { version = "2", features = ["sqlx-postgres", "runtime-tokio-rustls", "macros"] }
 [dev-dependencies]
 axum-test = "18"
 tokio.workspace = true

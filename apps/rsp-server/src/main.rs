@@ -17,7 +17,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let addr = format!("{}:{}", config.server.host, config.server.port);
     let shutdown_timeout = std::time::Duration::from_millis(config.server.shutdown_timeout_ms);
 
-    let state = AppState::new(config);
+    let state = match rsp_infra::connect(&config).await {
+        Ok(database) => {
+            let applied = rsp_infra::run_migrations(&database).await?;
+            tracing::info!(applied, "数据库迁移完成");
+            AppState::with_database(config, database)
+        }
+        Err(error) => {
+            tracing::error!(%error, "数据库连接失败，业务接口将返回内部错误");
+            AppState::new(config)
+        }
+    };
+
     let app = rsp_api::build_router(Arc::clone(&state));
 
     let listener = tokio::net::TcpListener::bind(&addr).await?;

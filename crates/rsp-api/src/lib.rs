@@ -3,6 +3,7 @@
 pub mod error;
 pub mod middleware;
 pub mod router;
+pub mod routes;
 pub mod state;
 
 pub use error::{ApiError, render as render_error};
