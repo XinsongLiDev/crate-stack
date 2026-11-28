@@ -1,9 +1,14 @@
-//! Cargo sparse index 路径推导。
+//! Cargo sparse index 路径推导与 crate 名校验。
 //!
 //! 规则见 `docs/architecture/storage.md`：长度 1 → `1/{name}`，长度 2 → `2/{name}`，
 //! 长度 3 → `3/{首字母}/{name}`，其余 → `{name[0..2]}/{name[2..4]}/{name}`。
 
-/// 索引路径推导器。
+use rsp_common::{AppError, ErrorCode};
+
+/// crate 名称最大长度。
+pub const CRATE_NAME_MAX_LEN: usize = 64;
+
+/// 索引路径推导与解析。
 #[derive(Debug, Clone, Copy, Default)]
 pub struct CargoIndexPath;
 
@@ -23,6 +28,85 @@ impl CargoIndexPath {
             _ => format!("{}/{}/{name}", &name[..2], &name[2..4]),
         }
     }
+
+    /// 校验并归一化 crate 展示名：保留大小写，只做合法性检查。
+    pub fn normalize_crate_display_name(name: &str) -> Result<String, AppError> {
+        if name.trim().is_empty() {
+            return Err(AppError::with_message(
+                ErrorCode::CrateNameInvalid,
+                "crate 名称不能为空",
+            ));
+        }
+        let normalized = name.trim();
+        if normalized.len() > CRATE_NAME_MAX_LEN
+            || !normalized
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
+        {
+            return Err(AppError::with_message(
+                ErrorCode::CrateNameInvalid,
+                "crate 名称最长 64 个字符，且只能包含 ASCII 字母、数字、下划线和连字符",
+            ));
+        }
+        Ok(normalized.to_owned())
+    }
+
+    /// 校验并归一化 crate 名（小写）。
+    pub fn parse_crate_name(name: &str) -> Result<String, AppError> {
+        Self::normalize_crate_display_name(name).map(|value| value.to_ascii_lowercase())
+    }
+
+    /// 由 sparse index 路径反解 crate 名，同时校验路径规范形。
+    pub fn crate_name_from_path(path: &str) -> Result<String, AppError> {
+        if path.trim().is_empty() {
+            return Err(AppError::with_message(
+                ErrorCode::CargoIndexPathInvalid,
+                "Cargo index 路径不能为空",
+            ));
+        }
+        let normalized = normalize_index_path(path)?;
+        if normalized.starts_with("..") || normalized.contains("/../") || normalized.contains("//")
+        {
+            return Err(AppError::with_message(
+                ErrorCode::CargoIndexPathInvalid,
+                "Cargo index 路径不合法",
+            ));
+        }
+        let name = match normalized.rsplit_once('/') {
+            Some((_, name)) => name,
+            None => normalized.as_str(),
+        };
+        if name.trim().is_empty() {
+            return Err(AppError::with_message(
+                ErrorCode::CargoIndexPathInvalid,
+                "Cargo index 路径缺少 crate 名称",
+            ));
+        }
+        let crate_name = Self::parse_crate_name(name)?;
+        if Self::to_index_path(&crate_name) != normalized {
+            return Err(AppError::new(ErrorCode::CargoIndexPathMismatch));
+        }
+        Ok(crate_name)
+    }
+}
+
+/// 归一化索引路径：反斜杠转正斜杠，去掉 `.` 段与首尾斜杠。
+fn normalize_index_path(path: &str) -> Result<String, AppError> {
+    let unified = path.trim().replace('\\', "/");
+    let mut segments: Vec<&str> = Vec::new();
+    for segment in unified.split('/') {
+        match segment {
+            "" | "." => {}
+            other => segments.push(other),
+        }
+    }
+    if segments.is_empty() {
+        return Err(AppError::with_message(
+            ErrorCode::CargoIndexPathInvalid,
+            "Cargo index 路径不能为空",
+        ));
+    }
+    Ok(segments.join("/"))
 }
 
 #[cfg(test)]
@@ -52,5 +136,42 @@ mod tests {
     #[test]
     fn name_is_lowercased() {
         assert_eq!(CargoIndexPath::to_index_path("Serde"), "se/rd/serde");
+    }
+
+    #[test]
+    fn path_round_trips_to_crate_name() {
+        let crate_name = CargoIndexPath::crate_name_from_path("se/rd/serde").expect("应解析成功");
+        assert_eq!(crate_name, "serde");
+    }
+
+    #[test]
+    fn path_with_leading_slash_is_accepted() {
+        let crate_name = CargoIndexPath::crate_name_from_path("/se/rd/serde").expect("应解析成功");
+        assert_eq!(crate_name, "serde");
+    }
+
+    #[test]
+    fn mismatched_path_is_rejected() {
+        let error = CargoIndexPath::crate_name_from_path("ser/de/serde").expect_err("应拒绝");
+        assert_eq!(error.code(), ErrorCode::CargoIndexPathMismatch);
+    }
+
+    #[test]
+    fn parent_directory_reference_is_rejected() {
+        let error = CargoIndexPath::crate_name_from_path("../se/rd/serde").expect_err("应拒绝");
+        assert_eq!(error.code(), ErrorCode::CargoIndexPathInvalid);
+    }
+
+    #[test]
+    fn invalid_crate_name_is_rejected() {
+        let error = CargoIndexPath::parse_crate_name("serde!").expect_err("应拒绝");
+        assert_eq!(error.code(), ErrorCode::CrateNameInvalid);
+    }
+
+    #[test]
+    fn overlong_crate_name_is_rejected() {
+        let name = "a".repeat(65);
+        let error = CargoIndexPath::parse_crate_name(&name).expect_err("应拒绝");
+        assert_eq!(error.code(), ErrorCode::CrateNameInvalid);
     }
 }
