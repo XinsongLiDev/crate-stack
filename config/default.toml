@@ -42,6 +42,10 @@ batch_size = 100
 proxy_index_enabled = true
 proxy_index_max_bytes = 8388608
 
+[chunk_upload]
+session_ttl_ms = 86400000
+cleanup_delay_ms = 900000
+
 [admin.auth]
 enabled = false
 token = ""

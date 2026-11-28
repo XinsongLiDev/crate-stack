@@ -17,6 +17,7 @@ pub struct Config {
     pub deployment: DeploymentConfig,
     pub admin: AdminConfig,
     pub cargo: CargoConfig,
+    pub chunk_upload: ChunkUploadConfig,
     pub proxy: ProxyConfig,
 }
 
@@ -386,6 +387,25 @@ impl Default for CargoMergeConfig {
 
 /// 代理索引文件默认上限，配置值非正时回退。
 pub const DEFAULT_PROXY_INDEX_MAX_BYTES: u64 = 8_388_608;
+
+/// 分片上传配置。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ChunkUploadConfig {
+    /// 会话空闲过期时间，默认 86400000 ms（24 小时）。
+    pub session_ttl_ms: u64,
+    /// 过期会话清理间隔，默认 900000 ms（15 分钟）。
+    pub cleanup_delay_ms: u64,
+}
+
+impl Default for ChunkUploadConfig {
+    fn default() -> Self {
+        Self {
+            session_ttl_ms: 86_400_000,
+            cleanup_delay_ms: 900_000,
+        }
+    }
+}
 
 /// 管理端配置。
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

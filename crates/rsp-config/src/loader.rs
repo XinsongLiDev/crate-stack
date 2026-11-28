@@ -182,6 +182,16 @@ fn validate(config: &Config) -> Result<(), ConfigError> {
             "cargo.import.batch_size 必须大于 0".to_owned(),
         ));
     }
+    if config.chunk_upload.session_ttl_ms == 0 {
+        return Err(ConfigError::Invalid(
+            "chunk_upload.session_ttl_ms 必须大于 0".to_owned(),
+        ));
+    }
+    if config.chunk_upload.cleanup_delay_ms == 0 {
+        return Err(ConfigError::Invalid(
+            "chunk_upload.cleanup_delay_ms 必须大于 0".to_owned(),
+        ));
+    }
     if config.proxy.cache.swr_queue_capacity == 0 {
         return Err(ConfigError::Invalid(
             "proxy.cache.swr_queue_capacity 必须大于 0".to_owned(),
