@@ -109,8 +109,11 @@ Java → Rust 迁移的阶段划分、每阶段交付物与验收标准，以及
 3. 两个 Cargo 原生协议端点：`GET /api/cargo/{registry}/config.json` 与
    `GET /api/cargo/{registry}/{*indexPath}`，代码见 `crates/rsp-api/src/routes/cargo.rs`，
    集成测试 `crates/rsp-api/tests/cargo.rs` 覆盖 7 条成功与错误路径。
+4. crate 下载与 yank/unyank：`crates/rsp-cargo/src/download.rs` 提供版本查找与文件定位，
+   `crates/rsp-api/src/file_response.rs` 提供 ETag/304/Range/416 通用文件响应，
+   路由见 `crates/rsp-api/src/routes/cargo.rs`；`crates/rsp-api/tests/cargo.rs` 追加 7 条测试。
 
-剩余：crate 发布、下载、版本列表、yank/unyank、owner、Cargo 用户管理、索引重建、
+剩余：crate 发布、版本列表、owner、Cargo 用户管理、索引重建、
 代理索引与代理 crate 下载、仓库导入导出与导出任务。
 
 ### 阶段 6：rustup 域

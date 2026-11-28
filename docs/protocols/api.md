@@ -481,3 +481,33 @@
 
 上游代理索引通过 `ProxyIndexProvider` 注入，当前默认实现 `NoProxyIndex` 恒返回空，
 因此索引只包含本地版本；代理索引接入后同一入口自动合并，本地版本优先。
+
+### Cargo 下载与 yank 实现约定
+
+crate 文件下载复用通用文件响应器（`crates/rsp-api/src/file_response.rs`），返回 Cargo 原生二进制流：
+
+| 项 | 值 |
+| --- | --- |
+| `Content-Type` | `application/gzip` |
+| `Content-Disposition` | `attachment; filename="<crate>-<version>.crate"` |
+| `ETag` | `"<sha256>"`，取 `crate_version.sha256` |
+| `Accept-Ranges` | `bytes` |
+| `Last-Modified` | 取存储文件 mtime，秒级截断 |
+| 条件请求 | `If-None-Match` 命中返回 304；`If-Modified-Since` 在无 `If-None-Match` 时生效 |
+| Range 请求 | 支持 `bytes=a-b` 与 `bytes=-n`，返回 206 与 `Content-Range: bytes a-b/total` |
+| 非法 Range | 返回 416 与 `Content-Range: bytes */total` |
+| 版本缺失 | `CRATE_VERSION_NOT_FOUND`（404，「crate 版本不存在」） |
+| 文件缺失 | `CRATE_FILE_NOT_FOUND`（404） |
+
+版本查找规则与 Java 一致：先按 `(registry_code, crate_name, crate_version)` 精确匹配，未命中再按 `semver_key`（去掉 `+build`）匹配；均排除 `source = 4`（代理缓存）记录，因此代理缓存版本不会通过 hosted 下载入口暴露。
+
+yank 与 unyank 为 `DELETE` / `PUT .../api/v1/crates/{name}/{version}/{yank|unyank}`：
+
+| 项 | 值 |
+| --- | --- |
+| 成功响应 | `{"ok":true}` |
+| 副作用 | 更新 `crate_version.yanked` 与 `updated_at`，随后失效该 registry 的索引缓存 |
+| 版本缺失 | `CRATE_VERSION_NOT_FOUND`（404） |
+| 错误格式 | 与其余 Cargo 端点一致，`{"errors":[{"detail":"..."}]}` |
+
+代理缓存下载（`/proxy-api/...` 与缓存未命中时回源）尚未迁移，当前 hosted 下载只服务本地已发布文件。
