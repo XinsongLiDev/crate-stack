@@ -1,0 +1,29 @@
+[package]
+name = "rsp-api"
+description = "axum 路由、中间件与错误映射"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+rsp-common.workspace = true
+rsp-config.workspace = true
+rsp-infra.workspace = true
+rsp-platform.workspace = true
+rsp-cargo.workspace = true
+rsp-rustup.workspace = true
+axum.workspace = true
+tokio.workspace = true
+tower.workspace = true
+tower-http.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+chrono.workspace = true
+http.workspace = true
+[dev-dependencies]
+axum-test = "18"
+tokio.workspace = true

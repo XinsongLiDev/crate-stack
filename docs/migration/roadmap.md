@@ -13,7 +13,7 @@ Java → Rust 迁移的阶段划分、每阶段交付物与验收标准，以及
 
 ## 阶段
 
-### 阶段 0：文档与仓库基线（当前）
+### 阶段 0：文档与仓库基线（已完成）
 
 交付：
 
@@ -28,13 +28,13 @@ Java → Rust 迁移的阶段划分、每阶段交付物与验收标准，以及
 - 错误码目录 282 条、枚举表、端点清单与 Java 源一致
 - git 历史存在且提交信息符合规范
 
-### 阶段 1：workspace 骨架
+### 阶段 1：workspace 骨架（已完成）
 
 交付：
 
-- Cargo workspace：`rsp-common`、`rsp-config`、`rsp-infra`、`rsp-api`、`rsp-server`
-- `rust-toolchain.toml` 固定 2024 edition 与最低 rustc
-- 配置加载、日志初始化、优雅关闭
+- Cargo workspace：`rsp-common`、`rsp-config`、`rsp-infra`、`rsp-platform`、`rsp-cargo`、`rsp-rustup`、`rsp-api`、`rsp-server`（`apps/rsp-server`）
+- `rust-toolchain.toml` 固定 1.99.0 工具链，`Cargo.toml` 声明 `edition = 2024` / `rust-version = 1.88`
+- 配置加载（默认值 → `config/default.toml` → `RSP_` 环境变量）、tracing 日志初始化、SIGINT/SIGTERM 优雅关闭
 
 验收：
 
@@ -42,7 +42,7 @@ Java → Rust 迁移的阶段划分、每阶段交付物与验收标准，以及
 - `cargo run -p rsp-server` 可启动并输出结构化日志
 - `cargo clippy --workspace -- -D warnings` 无告警
 
-### 阶段 2：基础协议层
+### 阶段 2：基础协议层（进行中）
 
 交付：
 

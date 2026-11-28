@@ -1,0 +1,17 @@
+[package]
+name = "rsp-infra"
+description = "数据库、存储、HTTP 客户端与缓存基础设施"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+rsp-common.workspace = true
+rsp-config.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+tokio.workspace = true
+chrono.workspace = true

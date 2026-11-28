@@ -1,0 +1,17 @@
+[package]
+name = "rsp-platform"
+description = "仓库、代理源、绑定、任务与仪表盘领域"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+rsp-common.workspace = true
+rsp-config.workspace = true
+rsp-infra.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+chrono.workspace = true

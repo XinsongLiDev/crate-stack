@@ -1,0 +1,42 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/rsp-common",
+    "crates/rsp-config",
+    "crates/rsp-infra",
+    "crates/rsp-platform",
+    "crates/rsp-cargo",
+    "crates/rsp-rustup",
+    "crates/rsp-api",
+    "apps/rsp-server",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+license = "Apache-2.0"
+publish = false
+
+[workspace.dependencies]
+rsp-common = { path = "crates/rsp-common" }
+rsp-config = { path = "crates/rsp-config" }
+rsp-infra = { path = "crates/rsp-infra" }
+rsp-platform = { path = "crates/rsp-platform" }
+rsp-cargo = { path = "crates/rsp-cargo" }
+rsp-rustup = { path = "crates/rsp-rustup" }
+rsp-api = { path = "crates/rsp-api" }
+
+axum = "0.8"
+tokio = { version = "1", features = ["full"] }
+tower = "0.5"
+tower-http = { version = "0.6", features = ["trace", "cors", "request-id"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
+toml = "0.8"
+chrono = { version = "0.4", features = ["serde"] }
+uuid = { version = "1", features = ["v4", "serde"] }
+http = "1"

@@ -1,0 +1,189 @@
+//! 配置加载与校验。
+//!
+//! 加载顺序见 `docs/protocols/config.md`：
+//! 默认值 → `config/default.toml` → `RSP_` 环境变量（`__` 分隔层级）→ 命令行。
+//! 加载失败必须启动即退出，禁止带病启动。
+
+use std::path::{Path, PathBuf};
+
+use crate::model::{Config, DeploymentMode};
+
+/// 默认配置文件相对路径。
+pub const DEFAULT_CONFIG_PATH: &str = "config/default.toml";
+
+/// 配置加载错误。
+#[derive(Debug, thiserror::Error)]
+pub enum ConfigError {
+    /// 配置文件读取失败。
+    #[error("读取配置文件失败 {path}: {source}")]
+    Read {
+        path: String,
+        #[source]
+        source: std::io::Error,
+    },
+    /// 配置文件解析失败。
+    #[error("解析配置文件失败 {path}: {source}")]
+    Parse {
+        path: String,
+        #[source]
+        source: toml::de::Error,
+    },
+    /// 环境变量取值非法。
+    #[error("环境变量取值非法 {key}: {value}")]
+    Env { key: String, value: String },
+    /// 配置校验失败。
+    #[error("配置校验失败: {0}")]
+    Invalid(String),
+}
+
+/// 按默认路径加载配置；`config/default.toml` 不存在时仅使用默认值与环境变量。
+pub fn load_default() -> Result<Config, ConfigError> {
+    let path = PathBuf::from(DEFAULT_CONFIG_PATH);
+    load(if path.exists() {
+        Some(path.as_path())
+    } else {
+        None
+    })
+}
+
+/// 按「默认值 → 指定文件 → 环境变量」的顺序加载配置。
+pub fn load(path: Option<&Path>) -> Result<Config, ConfigError> {
+    let mut config = match path {
+        Some(path) if path.exists() => {
+            let text = std::fs::read_to_string(path).map_err(|source| ConfigError::Read {
+                path: path.display().to_string(),
+                source,
+            })?;
+            toml::from_str(&text).map_err(|source| ConfigError::Parse {
+                path: path.display().to_string(),
+                source,
+            })?
+        }
+        _ => Config::default(),
+    };
+
+    apply_env(&mut config)?;
+    normalize(&mut config);
+    validate(&config)?;
+    Ok(config)
+}
+
+fn env(key: &str) -> Option<String> {
+    std::env::var(key)
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+}
+
+fn parse_env<T: std::str::FromStr>(key: &str) -> Result<Option<T>, ConfigError> {
+    match env(key) {
+        None => Ok(None),
+        Some(value) => value
+            .trim()
+            .parse::<T>()
+            .map(Some)
+            .map_err(|_| ConfigError::Env {
+                key: key.to_owned(),
+                value,
+            }),
+    }
+}
+
+fn apply_env(config: &mut Config) -> Result<(), ConfigError> {
+    if let Some(value) = env("RSP_SERVER__HOST") {
+        config.server.host = value;
+    }
+    if let Some(value) = parse_env::<u16>("RSP_SERVER__PORT")? {
+        config.server.port = value;
+    }
+    if let Some(value) = env("RSP_SERVER__PUBLIC_BASE_URL") {
+        config.server.public_base_url = Some(value);
+    }
+    if let Some(value) = parse_env::<u64>("RSP_SERVER__REQUEST_BODY_LIMIT_BYTES")? {
+        config.server.request_body_limit_bytes = value;
+    }
+    if let Some(value) = env("RSP_DATABASE__URL") {
+        config.database.url = value;
+    }
+    if let Some(value) = parse_env::<u32>("RSP_DATABASE__MAX_CONNECTIONS")? {
+        config.database.max_connections = value;
+    }
+    if let Some(value) = env("RSP_STORAGE__ROOT") {
+        config.storage.root = value.into();
+    }
+    if let Some(value) = env("RSP_DEPLOYMENT__MODE") {
+        config.deployment.mode = DeploymentMode::parse(&value).ok_or_else(|| ConfigError::Env {
+            key: "RSP_DEPLOYMENT__MODE".to_owned(),
+            value,
+        })?;
+    }
+    if let Some(value) = parse_env::<bool>("RSP_DEPLOYMENT__OFFLINE_LOCK")? {
+        config.deployment.offline_lock = value;
+    }
+    if let Some(value) = env("RSP_ADMIN__AUTH__TOKEN") {
+        config.admin.auth.token = value;
+    }
+    Ok(())
+}
+
+/// 内网是硬边界：模式为 intranet 时强制关闭全部出网能力。
+fn normalize(config: &mut Config) {
+    if config.deployment.mode.is_intranet() {
+        config.deployment.offline_lock = true;
+        config.deployment.direct_upload_enabled = false;
+        config.deployment.online_rustup_enabled = false;
+        config.deployment.cargo_proxy_fetch_enabled = false;
+        config.deployment.network_probe_enabled = false;
+    }
+}
+
+fn validate(config: &Config) -> Result<(), ConfigError> {
+    if config.server.port == 0 {
+        return Err(ConfigError::Invalid("server.port 不能为 0".to_owned()));
+    }
+    if config.database.max_connections == 0 {
+        return Err(ConfigError::Invalid(
+            "database.max_connections 必须大于 0".to_owned(),
+        ));
+    }
+    if config.database.min_connections > config.database.max_connections {
+        return Err(ConfigError::Invalid(
+            "database.min_connections 不能大于 database.max_connections".to_owned(),
+        ));
+    }
+    if config.admin.auth.enabled && config.admin.auth.token.trim().is_empty() {
+        return Err(ConfigError::Invalid(
+            "admin.auth.enabled 为 true 时 admin.auth.token 不能为空".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_file_falls_back_to_defaults() {
+        let config = load(Some(Path::new("/nonexistent/rsp.toml"))).expect("默认配置应可用");
+        assert_eq!(config.server.port, 8080);
+    }
+
+    #[test]
+    fn intranet_mode_forces_offline_capabilities() {
+        let mut config = Config::default();
+        config.deployment.mode = DeploymentMode::Intranet;
+        normalize(&mut config);
+        assert!(config.deployment.offline_lock);
+        assert!(!config.deployment.direct_upload_enabled);
+        assert!(!config.deployment.online_rustup_enabled);
+        assert!(!config.deployment.cargo_proxy_fetch_enabled);
+        assert!(!config.deployment.network_probe_enabled);
+    }
+
+    #[test]
+    fn enabled_auth_requires_token() {
+        let mut config = Config::default();
+        config.admin.auth.enabled = true;
+        assert!(validate(&config).is_err());
+    }
+}

@@ -1,0 +1,37 @@
+# 默认配置示例，键名与默认值必须与 docs/protocols/config.md 保持一致。
+# 生产环境请通过 RSP_ 环境变量覆盖敏感项，禁止把 token 写入本文件。
+
+[server]
+host = "0.0.0.0"
+port = 8080
+request_body_limit_bytes = 8589934592
+forward_headers = true
+shutdown_timeout_ms = 30000
+
+[database]
+url = "postgres://rust_rsp:rust_rsp@localhost:5432/rust_rsp"
+max_connections = 20
+min_connections = 8
+acquire_timeout_ms = 3000
+
+[storage]
+root = "./data"
+fsync = false
+
+[deployment]
+mode = "auto"
+offline_lock = false
+direct_upload_enabled = true
+online_rustup_enabled = true
+cargo_proxy_fetch_enabled = true
+network_probe_enabled = true
+probe_timeout_ms = 2000
+probe_cache_ttl_ms = 300000
+
+[admin.auth]
+enabled = false
+token = ""
+cookie_name = "rust_rsp_admin"
+session_ttl_ms = 43200000
+cookie_secure = false
+verbose_error = false

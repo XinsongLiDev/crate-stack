@@ -1,0 +1,23 @@
+[package]
+name = "rsp-server"
+description = "RSP Manager 服务端入口"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "rsp-server"
+path = "src/main.rs"
+
+[dependencies]
+rsp-api.workspace = true
+rsp-common.workspace = true
+rsp-config.workspace = true
+rsp-infra.workspace = true
+axum.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+thiserror.workspace = true

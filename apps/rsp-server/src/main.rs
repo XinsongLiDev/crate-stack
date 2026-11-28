@@ -1,0 +1,63 @@
+//! RSP Manager 服务端入口。
+
+use std::sync::Arc;
+
+use rsp_api::AppState;
+use tracing_subscriber::EnvFilter;
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
+        )
+        .init();
+
+    let config = rsp_config::load_default()?;
+    let addr = format!("{}:{}", config.server.host, config.server.port);
+    let shutdown_timeout = std::time::Duration::from_millis(config.server.shutdown_timeout_ms);
+
+    let state = AppState::new(config);
+    let app = rsp_api::build_router(Arc::clone(&state));
+
+    let listener = tokio::net::TcpListener::bind(&addr).await?;
+    tracing::info!(%addr, "rsp-server 已启动");
+
+    axum::serve(listener, app)
+        .with_graceful_shutdown(shutdown_signal(shutdown_timeout))
+        .await?;
+
+    tracing::info!("rsp-server 已退出");
+    Ok(())
+}
+
+async fn shutdown_signal(timeout: std::time::Duration) {
+    let ctrl_c = async {
+        if let Err(error) = tokio::signal::ctrl_c().await {
+            tracing::error!(%error, "监听中断信号失败");
+        }
+    };
+
+    #[cfg(unix)]
+    let terminate = async {
+        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+            Ok(mut stream) => {
+                stream.recv().await;
+            }
+            Err(error) => {
+                tracing::error!(%error, "监听 SIGTERM 失败");
+                std::future::pending::<()>().await;
+            }
+        }
+    };
+
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+
+    tokio::select! {
+        () = ctrl_c => tracing::info!("收到中断信号，开始优雅关闭"),
+        () = terminate => tracing::info!("收到 SIGTERM，开始优雅关闭"),
+    }
+
+    tracing::info!(timeout_ms = timeout.as_millis(), "等待在途请求结束");
+}
