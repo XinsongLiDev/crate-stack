@@ -86,7 +86,13 @@ Java → Rust 迁移的阶段划分、每阶段交付物与验收标准，以及
    代码见 `crates/rsp-platform/src/dashboard.rs`、`crates/rsp-platform/src/environment/` 与 `crates/rsp-api/src/routes/system.rs`，
    集成测试 `crates/rsp-api/tests/system.rs` 覆盖 7 条成功与错误路径。
 
-剩余：仓库配置导入导出、任务队列、管理端会话。
+4. 任务查询两个端点（`GET /api/jobs`、`GET /api/jobs/{jobId}`）与管理端会话三个端点
+   （`GET|POST|DELETE /api/admin/session`）加管理端认证中间件，
+   代码见 `crates/rsp-platform/src/job/`、`crates/rsp-platform/src/admin/`、
+   `crates/rsp-api/src/routes/job.rs`、`crates/rsp-api/src/routes/admin.rs` 与 `crates/rsp-api/src/auth.rs`，
+   集成测试 `crates/rsp-api/tests/job.rs` 覆盖 14 条成功与错误路径。
+
+剩余：仓库配置导入导出、任务队列执行器（JobRunr 等价实现）、`POST /api/jobs/rustup-sync`（依赖 rustup 域）。
 
 ### 阶段 5：Cargo 域
 

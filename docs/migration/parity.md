@@ -17,7 +17,7 @@ Java 版每项能力在 Rust 版的状态，作为迁移进度唯一事实来源
 | 存储抽象 | `rp-infrastructure/.../storage/` | `rsp-infra::storage` | 未开始 |
 | 数据库实体 | `rp-infrastructure/.../entity/` | `rsp-infra::entity` | 已对齐 |
 | 配置与 profile | `application*.yml` | `rsp-config` | 已对齐（proxy 段已落地，presets 外部文件待实现） |
-| 任务队列（JobRunr） | `rp-platform` | `rsp-platform::job` | 未开始 |
+| 任务队列（JobRunr） | `rp-platform` | `rsp-platform::job` | 进行中（查询已实现，执行器待迁移） |
 
 ## 平台域
 
@@ -28,10 +28,10 @@ Java 版每项能力在 Rust 版的状态，作为迁移进度唯一事实来源
 | 代理仓库管理 | `/api/proxy-repositories` | 已实现 |
 | 代理预设与发现 | `/api/proxy-repositories/presets\|discover` | 已实现 |
 | 代理连通性测试 | `/api/proxy-repositories/{id}/test` | 已实现 |
-| 任务查询 | `/api/jobs` | 未开始 |
+| 任务查询 | `/api/jobs` | 已实现（列表与详情；`POST /rustup-sync` 待 rustup 域） |
 | 仪表盘 | `/api/dashboard` | 已实现 |
 | 网络环境探测 | `/api/system/network-environment` | 已实现 |
-| 管理端会话 | `/api/admin/session` | 未开始 |
+| 管理端会话 | `/api/admin/session` | 已实现（含认证中间件） |
 
 ## Cargo 域
 

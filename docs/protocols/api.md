@@ -117,7 +117,7 @@
 
 | 方法 | 路径 | 处理器 |
 | --- | --- | --- |
-| GET | `/api/jobs/page` | `listJobs` |
+| GET | `/api/jobs` | `listJobs` |
 | GET | `/api/jobs/{jobId}` | `getJob` |
 | POST | `/api/jobs/rustup-sync` | `createRustupSync` |
 
@@ -352,3 +352,84 @@
 5. `directUploadAllowed` 仅在 `internet` 或 `mixed` 环境且开关开启时为 `true`。
 6. `onlineRustupAllowed`、`cargoProxyFetchAllowed` 要求部署模式非 `intranet`、环境不是 `locked_offline` 或 `unknown`，且对应开关开启。
 7. 探测使用 `HEAD` 请求，超时 `5000` ms，状态码 `200..500` 视为可达；受部署模式能力约束的端点直接判定为不可达。
+
+### 任务域实现约定
+
+`GET /api/jobs` 支持 `page`、`size`、`type` 三个查询参数：
+
+| 参数 | 默认 | 说明 |
+| --- | --- | --- |
+| `page` | `1` | 从 1 开始，小于 1 按 1 处理 |
+| `size` | `20` | 上限 `100`，超出按上限处理 |
+| `type` | 不传 | 任务类型过滤；传入未知值返回 `VALIDATION_FAILED` |
+
+排序固定为 `created_at DESC, id DESC`，与 Java 版 `orderBy(CREATED_AT desc)` 一致并补上 `id` 兜底，保证同毫秒创建的任务顺序稳定。
+
+`JobResponse` 字段：
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `id` | int64 | 任务 ID |
+| `type` | int | 任务类型，见 [enums.md](enums.md#任务) |
+| `status` | int | 任务状态，见 [enums.md](enums.md#任务) |
+| `title` | string | 任务标题 |
+| `progress` | int | 进度百分比 `0..100` |
+| `requestJson` | string? | 创建请求快照 |
+| `resultJson` | string? | 执行结果快照 |
+| `errorMessage` | string? | 失败原因 |
+| `createdAt` | string | RFC 3339 UTC |
+| `updatedAt` | string | RFC 3339 UTC |
+
+`GET /api/jobs/{jobId}` 查不到返回 `404` + `JOB_NOT_FOUND`。
+
+`POST /api/jobs/rustup-sync` 依赖 rustup 同步任务实现，rustup 域迁移完成后挂载；在此之前该路径返回 `405`。
+
+### 管理端会话实现约定
+
+`/api/admin/session` 是唯一免认证的管理端路径，其余受保护前缀见下表。
+
+| 方法 | 行为 |
+| --- | --- |
+| `GET` | 返回 `{enabled, authenticated}`；认证关闭时恒为 `{false, true}` |
+| `POST` | 请求体 `{token}`；校验通过后写 `Set-Cookie`，认证关闭时不写 |
+| `DELETE` | 清空会话 Cookie，返回 `{enabled, !enabled}` |
+
+登录校验规则：
+
+1. `token` 去空白后为空 → `400` + `VALIDATION_FAILED`，消息「管理端 token 不能为空」。
+2. 认证关闭（`admin.auth.enabled = false`）→ 直接返回 `{enabled: false, authenticated: true}`，不写 Cookie。
+3. 认证启用时按原始字节常量时间比较配置中的 `admin.auth.token`；不相等 → `401` + `ADMIN_UNAUTHORIZED`。
+4. 失败消息由 `admin.auth.verbose_error` 决定：`true` 为「管理端 token 缺失或无效」，`false` 为 `Unauthorized`。
+
+会话 Cookie 格式：
+
+```text
+{cookie_name}={token}; HttpOnly; SameSite=Strict; Path=/; Max-Age={session_ttl_ms / 1000}
+```
+
+`admin.auth.cookie_secure = true` 时追加 `; Secure`；登出时 `Max-Age=0`。
+
+管理端认证中间件保护的路径前缀：
+
+| 前缀 | 说明 |
+| --- | --- |
+| `/api/admin/**` | 管理端接口 |
+| `/api/repositories/**` | 本地仓库 |
+| `/api/cargo-repositories/**` | Cargo 仓库包 |
+| `/api/rustup-repositories/**` | rustup 仓库包 |
+| `/api/chunk-uploads/**` | 分片上传 |
+| `/api/artifacts/**` | 制品检索与下载 |
+| `/api/jobs/**` | 任务 |
+| `/api/proxy-repositories/**` | 代理仓库 |
+| `/api/local-scans/**` | 本地扫描 |
+| `/api/dashboard/**` | 控制台 |
+| `/api/system/**` | 系统环境 |
+| `/api/cargo/*/versions` | 版本列表 |
+| `/api/cargo/*/indexes/rebuild` | 索引重建 |
+| `/api/rustup/snapshots/**` | rustup 快照 |
+| `/api/rustup/channels/**` | 通道指针 |
+| `/api/rustup/sync-tasks/**` | rustup 同步任务 |
+| `/api/rustup/releases/**` | rustup 发布版本 |
+| `/api/rustup/export-tasks/**` | rustup 导出任务 |
+
+`/api/admin/session` 与 `/api/health` 不在保护范围内。认证失败返回统一错误体（`{code, message, requestId, timestamp}`），状态码 `401`，并带 `x-request-id` 响应头；Java 版使用 RFC 7807 `ProblemDetail`，此处按本仓库统一响应模型收敛。
