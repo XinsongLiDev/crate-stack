@@ -2,9 +2,13 @@
 
 use std::sync::Arc;
 
+use rsp_cargo::{CargoIndexService, NoProxyIndex};
 use rsp_config::Config;
 use rsp_infra::LocalStorage;
 use sea_orm::DatabaseConnection;
+
+/// 默认 sparse index 服务类型（暂未接入上游代理索引）。
+pub type CargoIndex = CargoIndexService<NoProxyIndex>;
 
 /// 全局共享状态，通过 axum::extract::State<Arc<AppState>> 注入。
 #[derive(Debug)]
@@ -13,6 +17,7 @@ pub struct AppState {
     started_at: chrono::DateTime<chrono::Utc>,
     database: Option<DatabaseConnection>,
     storage: LocalStorage,
+    cargo_index: Option<Arc<CargoIndex>>,
 }
 
 impl AppState {
@@ -26,17 +31,20 @@ impl AppState {
             started_at: chrono::Utc::now(),
             database: None,
             storage,
+            cargo_index: None,
         })
     }
 
     /// 由配置与数据库连接构造共享状态。
     pub fn with_database(config: Config, database: DatabaseConnection) -> Arc<Self> {
         let storage = storage_of(&config);
+        let cargo_index = Arc::new(CargoIndexService::new(database.clone(), NoProxyIndex));
         Arc::new(Self {
             config: Arc::new(config),
             started_at: chrono::Utc::now(),
             database: Some(database),
             storage,
+            cargo_index: Some(cargo_index),
         })
     }
 
@@ -68,6 +76,21 @@ impl AppState {
     /// 本地文件存储。
     pub fn storage(&self) -> &LocalStorage {
         &self.storage
+    }
+
+    /// Cargo sparse index 服务，未初始化时为 None。
+    pub fn cargo_index(&self) -> Option<&Arc<CargoIndex>> {
+        self.cargo_index.as_ref()
+    }
+
+    /// 取 sparse index 服务，未初始化时返回统一内部错误。
+    pub fn require_cargo_index(&self) -> Result<&Arc<CargoIndex>, rsp_common::AppError> {
+        self.cargo_index.as_ref().ok_or_else(|| {
+            rsp_common::AppError::with_message(
+                rsp_common::ErrorCode::InternalError,
+                "Cargo 索引服务未初始化",
+            )
+        })
     }
 }
 
