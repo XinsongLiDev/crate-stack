@@ -1,0 +1,25 @@
+# 代理镜像预设外部文件示例。
+# 把本文件复制为 config/proxy-upstream-presets.toml 后生效；文件存在时整体替换
+# crates/rsp-platform/src/proxy/preset.rs 的 11 条内置预设。
+# 约束：id 唯一；hosts 非空；Cargo 与 rustup 四个端点必须同时提供，不允许为空串。
+# 模板占位符 {origin} 会在发现时替换为归一化后的镜像源地址。
+
+[[presets]]
+id = "internal"
+name = "内网镜像"
+hosts = ["mirror.internal.example"]
+cargo_index_url = "{origin}/crates.io-index/"
+cargo_crates_url = "{origin}/api/v1/crates"
+rustup_dist_url = "{origin}/rustup"
+rustup_update_url = "{origin}/rustup/rustup"
+warnings = ["内网镜像由运维维护，地址变更请同步本文件"]
+
+[[presets]]
+id = "rsproxy-mirror"
+name = "RsProxy 内网副本"
+hosts = ["rsproxy.internal.example", "mirror.rsproxy.internal.example"]
+cargo_index_url = "{origin}/index/"
+cargo_crates_url = "{origin}/api/v1/crates"
+rustup_dist_url = "{origin}"
+rustup_update_url = "{origin}/rustup"
+warnings = []

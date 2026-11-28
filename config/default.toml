@@ -110,6 +110,10 @@ stale_while_revalidate = true
 swr_max_concurrency = 64
 swr_queue_capacity = 512
 
+# 代理镜像预设：外部 TOML 文件存在时整体替换编译期内置预设。
+[proxy.presets]
+external_path = "config/proxy-upstream-presets.toml"
+
 # 导出文件保留策略，时间单位毫秒，max_total_bytes 为 0 表示不按容量清理。
 [export_retention]
 ttl_ms = 604800000
@@ -126,6 +130,7 @@ max_concurrent_jobs = 1
 [import_staging]
 ttl_ms = 86400000
 cleanup_delay_ms = 3600000
+
 
 # 进程内任务队列执行器：worker 并发、队列容量、失败重试与启动恢复。
 [job_queue]

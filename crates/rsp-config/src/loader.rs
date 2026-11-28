@@ -254,6 +254,11 @@ fn validate(config: &Config) -> Result<(), ConfigError> {
             "job_queue.recover_lookback_ms 必须大于 0".to_owned(),
         ));
     }
+    if config.proxy.presets.external_path.trim().is_empty() {
+        return Err(ConfigError::Invalid(
+            "proxy.presets.external_path 不能为空，如需禁用外部预设请删除该配置段".to_owned(),
+        ));
+    }
     Ok(())
 }
 

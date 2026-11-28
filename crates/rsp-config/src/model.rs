@@ -186,6 +186,38 @@ pub struct ProxyConfig {
     pub cargo: CargoUpstreamConfig,
     pub rustup: RustupUpstreamConfig,
     pub cache: ProxyCacheConfig,
+    pub presets: ProxyPresetConfig,
+}
+
+/// 代理上游预设来源。
+///
+/// 外部 TOML 文件存在时整体替换编译期内置预设；文件不存在时回退
+/// `crates/rsp-platform/src/proxy/preset.rs` 的 11 条内置预设。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ProxyPresetConfig {
+    /// 外部预设文件路径，相对路径基于进程工作目录。
+    pub external_path: String,
+}
+
+impl Default for ProxyPresetConfig {
+    fn default() -> Self {
+        Self {
+            external_path: "config/proxy-upstream-presets.toml".to_owned(),
+        }
+    }
+}
+
+impl ProxyPresetConfig {
+    /// 归一化后的外部路径，空白表示只使用内置预设。
+    pub fn effective_external_path(&self) -> Option<&str> {
+        let trimmed = self.external_path.trim();
+        if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed)
+        }
+    }
 }
 
 /// 代理并发上限。
