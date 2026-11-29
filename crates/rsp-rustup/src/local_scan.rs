@@ -26,6 +26,7 @@ use rsp_platform::environment::EnvironmentService;
 use rsp_platform::local_scan::{
     RustupImportOutcome, RustupScanDelegate, RustupScanFileType, RustupScanSink,
 };
+use rsp_platform::sha256_cache::Sha256MtimeCache;
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, QueryOrder,
     QuerySelect, Set,
@@ -34,7 +35,7 @@ use sea_orm::{
 use crate::bundle::importer::RustupRepositoryV2Importer;
 use crate::channel_service::POINTER_STATUS_PROMOTED;
 use crate::channel_service::{PromoteRustupChannelRequest, RustupChannelService};
-use crate::digest::{normalize_sha256, sha256_file};
+use crate::digest::normalize_sha256;
 use crate::manifest::parse_manifest;
 use crate::path::{DIST_CACHE_ROOT, ROLLING_CHANNELS, dist_cache_path, parse_identity};
 use crate::registry::{
@@ -78,15 +79,18 @@ pub struct RustupLocalScanService {
     db: DatabaseConnection,
     storage: LocalStorage,
     config: Config,
+    sha256: Sha256MtimeCache,
 }
 
 impl RustupLocalScanService {
     /// 创建服务。
     pub fn new(db: DatabaseConnection, storage: LocalStorage, config: Config) -> Self {
+        let sha256 = Sha256MtimeCache::new(db.clone(), &config.local_scan);
         Self {
             db,
             storage,
             config,
+            sha256,
         }
     }
 
@@ -98,6 +102,29 @@ impl RustupLocalScanService {
     /// 本地存储。
     pub fn storage(&self) -> &LocalStorage {
         &self.storage
+    }
+
+    /// 构建 rustup 正式存储索引，走 SHA-256 mtime 缓存与并行计算。
+    async fn build_storage_index(
+        &self,
+        storage_root: &Path,
+        dry_run: bool,
+    ) -> Result<StorageIndex, AppError> {
+        let mut files = Vec::new();
+        collect_payload_files(storage_root, &mut files);
+        let digests = self.sha256.index_files_by_sha256(&files, !dry_run).await?;
+        let mut index = StorageIndex::default();
+        for (sha256, file) in digests {
+            if let Some(name) = file.file_name().and_then(|value| value.to_str()) {
+                index
+                    .by_file_name
+                    .entry(name.to_owned())
+                    .or_default()
+                    .push(file.clone());
+            }
+            index.by_sha256.insert(sha256, file);
+        }
+        Ok(index)
     }
 
     /// 导入收件箱中的 rustup 单文件。
@@ -227,10 +254,7 @@ impl RustupScanDelegate for RustupLocalScanService {
         sink: &'a mut dyn RustupScanSink,
     ) -> Pin<Box<dyn Future<Output = Result<(), AppError>> + Send + 'a>> {
         Box::pin(async move {
-            let root = storage_root.to_path_buf();
-            let index = tokio::task::spawn_blocking(move || build_storage_index(&root))
-                .await
-                .map_err(join_error)??;
+            let index = self.build_storage_index(storage_root, dry_run).await?;
             self.rebuild_snapshots_from_local_manifests(storage_root, dry_run, &index, sink)
                 .await?;
             self.rebuild_rustup_package_metadata(storage_root, dry_run, Some(&index), sink)
@@ -288,9 +312,8 @@ impl StorageIndex {
     }
 }
 
-/// 构建 rustup 正式存储索引，只收录可登记为制品的文件。
-fn build_storage_index(storage_root: &Path) -> Result<StorageIndex, AppError> {
-    let mut index = StorageIndex::default();
+/// 可登记为 rustup 制品的普通文件批量收集。
+fn collect_payload_files(storage_root: &Path, out: &mut Vec<PathBuf>) {
     for root in RUSTUP_STORAGE_ROOTS {
         let directory = storage_root.join(root);
         if !directory.is_dir() {
@@ -299,22 +322,8 @@ fn build_storage_index(storage_root: &Path) -> Result<StorageIndex, AppError> {
         let mut files = Vec::new();
         collect_regular_files(&directory, &mut files);
         files.sort();
-        for file in files {
-            if !is_payload_file(&file) {
-                continue;
-            }
-            let sha256 = sha256_file(&file)?;
-            if let Some(name) = file.file_name().and_then(|value| value.to_str()) {
-                index
-                    .by_file_name
-                    .entry(name.to_owned())
-                    .or_default()
-                    .push(file.clone());
-            }
-            index.by_sha256.entry(sha256).or_insert(file);
-        }
+        out.extend(files.into_iter().filter(|file| is_payload_file(file)));
     }
-    Ok(index)
 }
 
 impl RustupLocalScanService {
@@ -670,14 +679,9 @@ impl RustupLocalScanService {
         let Some(path) = resolved else {
             return Ok(());
         };
-        let path_for_digest = path.clone();
-        let (size, actual) = tokio::task::spawn_blocking(move || {
-            let size = file_size(&path_for_digest)?;
-            let digest = sha256_file(&path_for_digest)?;
-            Ok::<(i64, String), AppError>((size, digest))
-        })
-        .await
-        .map_err(join_error)??;
+        let write_cache = !dry_run;
+        let actual = self.sha256.sha256(&path, write_cache).await?;
+        let size = file_size(&path)?;
         let relative = storage_relative_path(&path, storage_root);
         let expected = normalize_sha256(row.sha256.as_deref());
         let mut model = rustup_package_file::ActiveModel {
@@ -1082,14 +1086,8 @@ impl RustupLocalScanService {
             );
             return Ok(());
         }
-        let path = file.to_path_buf();
-        let (size, sha256) = tokio::task::spawn_blocking(move || {
-            let size = file_size(&path)?;
-            let digest = sha256_file(&path)?;
-            Ok::<(i64, String), AppError>((size, digest))
-        })
-        .await
-        .map_err(join_error)??;
+        let sha256 = self.sha256.sha256(file, !dry_run).await?;
+        let size = file_size(file)?;
         let existing = ArtifactEntity::find()
             .filter(ArtifactColumn::Kind.eq(ARTIFACT_KIND_RUSTUP_FILE))
             .filter(ArtifactColumn::Sha256.eq(sha256.as_str()))
