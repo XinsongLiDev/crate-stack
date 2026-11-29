@@ -276,3 +276,31 @@ pub fn spawn_proxy_cache_cleanup(state: Arc<AppState>) {
         }
     });
 }
+/// 启动 SHA-256 mtime 缓存清理循环。
+///
+/// 按固定周期（`CACHE_CLEANUP_DELAY_MS`，24 小时）删除 `sha256_mtime_cache` 表
+/// 中超过 30 天未访问的记录，并清空进程内副本，避免缓存表无限增长。
+pub fn spawn_sha256_cache_cleanup(state: Arc<AppState>) {
+    let Some(database) = state.database().cloned() else {
+        tracing::warn!("数据库不可用，跳过启动 SHA-256 缓存清理任务");
+        return;
+    };
+    let cache =
+        rsp_platform::sha256_cache::Sha256MtimeCache::new(database, &state.config().local_scan);
+    let delay =
+        std::time::Duration::from_millis(rsp_platform::sha256_cache::CACHE_CLEANUP_DELAY_MS as u64);
+    tokio::spawn(async move {
+        let mut ticker = tokio::time::interval(delay);
+        ticker.tick().await;
+        loop {
+            ticker.tick().await;
+            match cache.cleanup_expired().await {
+                Ok(removed) if removed > 0 => {
+                    tracing::info!(removed, "已清理过期的 SHA-256 缓存记录");
+                }
+                Ok(_) => {}
+                Err(error) => tracing::warn!(%error, "清理 SHA-256 缓存记录失败"),
+            }
+        }
+    });
+}
