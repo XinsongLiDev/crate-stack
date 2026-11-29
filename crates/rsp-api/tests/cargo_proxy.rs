@@ -29,6 +29,14 @@ fn database_url() -> String {
 
 /// 准备独立 schema 的数据库连接并执行迁移。
 async fn prepare() -> Option<(Arc<AppState>, DatabaseConnection)> {
+    prepare_with(|_| {}).await
+}
+
+/// 按需调整配置后准备集成测试环境。
+async fn prepare_with<F>(adjust: F) -> Option<(Arc<AppState>, DatabaseConnection)>
+where
+    F: FnOnce(&mut Config),
+{
     let url = database_url();
     let admin = match Database::connect(url.as_str()).await {
         Ok(conn) => conn,
@@ -78,6 +86,7 @@ async fn prepare() -> Option<(Arc<AppState>, DatabaseConnection)> {
         std::process::id(),
         SCHEMA_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
     ));
+    adjust(&mut config);
     let state = AppState::with_database(config, database.clone());
     Some((state, database))
 }
@@ -306,4 +315,40 @@ async fn proxy_download_requires_upstream_endpoint() {
     response.assert_status_not_found();
     let body: Value = response.json();
     assert_eq!(body["errors"][0]["detail"], "crate 版本不存在");
+}
+
+#[tokio::test]
+async fn proxy_merge_can_be_disabled_by_config() {
+    let Some((state, database)) = prepare_with(|config| {
+        config.cargo.merge.proxy_index_enabled = false;
+    })
+    .await
+    else {
+        return;
+    };
+    let line = "{\"name\":\"demo\",\"vers\":\"1.0.0\",\"deps\":[],\"cksum\":\"aa\",\"features\":{},\"yanked\":false}\n";
+    let body = line.to_owned();
+    let root = upstream(move |path| {
+        if path == "de/mo/demo" {
+            (200, body.clone().into_bytes())
+        } else {
+            (404, Vec::new())
+        }
+    })
+    .await;
+    let repository_id = seed_repository(&database, "hosted").await;
+    seed_proxy(&database, repository_id, "mirror", Some(&root), None).await;
+
+    // 关闭 `cargo.merge.proxy-index-enabled` 后，sparse index 不再合并上游内容。
+    let merged = server(state.clone())
+        .get("/api/cargo/hosted/de/mo/demo")
+        .await;
+    merged.assert_status_not_found();
+
+    // 代理通道本身仍然可用，只是宿主入口不再自动回源。
+    let direct = server(state)
+        .get("/api/cargo/hosted/proxy/de/mo/demo")
+        .await;
+    direct.assert_status_ok();
+    assert_eq!(direct.text(), line);
 }
