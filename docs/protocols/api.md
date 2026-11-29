@@ -1187,6 +1187,16 @@ update 通道：按 `RustupUpdate` 命名空间缓存到 `rustup/update-cache/{p
 - 代理键优先级：`proxyRepositoryId` → `proxyCode` → `upstreamRoot`，即 `id:{id}` / `code:{code}` / `upstream:{root}`。
 - 等待名额被取消时返回 `500` + `PROXY_FETCH_INTERRUPTED`「等待代理下载并发名额时被中断」。
 
+#### 后台重新验证有界执行器
+
+实现位置：`crates/rsp-platform/src/proxy/revalidation.rs`，由 `ProxyFetcher::start_revalidation` 调用。语义对齐 Java `HttpProxyFetchService.revalidationExecutor()`：
+
+- 并发上限取 `[proxy.cache] swr_max_concurrency`（`clamp(1, 1024)`，默认 64），排队容量取 `swr_queue_capacity`（最小 1，默认 512）；准入总量上限为「并发数 + 排队容量」，超出即拒绝。
+- 同一 `flightKey`（`{namespace}|{repositoryCode}|{cacheKey}`）同时只允许一个在飞任务，重复提交返回 `Inflight` 并跳过，不做排队。
+- 队列满返回 `Rejected`：不阻塞客户端、保留旧缓存内容直接返回，并记告警「代理缓存后台重新验证队列已满，保留旧内容」。
+- 任务开始先置 `REVALIDATING`，失败置 `STALE` 并记告警「后台重新验证代理缓存失败」，成功则更新元数据；无论成功、失败还是 panic，守卫都会归还在飞键与准入名额。
+- 队列为进程级单例（`global_revalidation_queue`），与 Java 的 `@PreDestroy shutdownRevalidationExecutor` 等价语义由进程退出隐式完成。
+
 #### 活跃缓存路径
 
 `ProxyFetcher::fetch_object` 进入时把 `request.cacheKey()` 归一化后登记到进程级活跃集合，返回结果或报错时由守卫自动移除；`ProxyCacheCleanupService` 用同一集合判定「正在下载」，避免清理任务删掉正在写入的缓存文件。这与 Java `HttpProxyFetchService.activeCachePaths` 语义一致，仅进程内可见。
