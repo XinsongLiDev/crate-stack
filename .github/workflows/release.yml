@@ -1,0 +1,136 @@
+# 多平台发行包构建与校验。
+#
+# 触发：推送 v* 标签，或在 Actions 页面手动运行。
+# 产物：6 个目标三元组的发行包 + SHA256SUMS，作为 Release 附件发布。
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  # 质量门：格式化、clippy、全量测试（PostgreSQL service 容器）。
+  check:
+    runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: rust_rsp
+          POSTGRES_PASSWORD: rust_rsp
+          POSTGRES_DB: postgres
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd pg_isready --health-interval 10s
+          --health-timeout 5s --health-retries 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo test --workspace
+        env:
+          RSP_TEST_DATABASE_URL: postgres://rust_rsp:rust_rsp@127.0.0.1:5432/postgres
+          RSP_MIGRATIONS_DIR: ${{ github.workspace }}/migrations
+          RSP_TEST_REQUIRE_DB: "1"
+
+  # Linux 四目标：glibc / musl 各自 x86_64 与 aarch64。
+  build-linux:
+    needs: check
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-gnu
+            linker: gcc
+          - target: aarch64-unknown-linux-gnu
+            linker: aarch64-linux-gnu-gcc
+          - target: x86_64-unknown-linux-musl
+            linker: rust-lld
+            musl: "1"
+          - target: aarch64-unknown-linux-musl
+            linker: rust-lld
+            musl: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+      - name: 安装交叉工具链
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-aarch64-linux-gnu musl-tools
+      - name: 构建
+        env:
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER: rust-lld
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: rust-lld
+        run: cargo build --release --locked -p rsp-server --target ${{ matrix.target }}
+      - name: 打包
+        run: scripts/package.sh ${{ matrix.target }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-${{ matrix.target }}
+          path: dist/*.tar.gz
+
+  # Windows 两目标：x64 用 GNU 工具链（MSVC 产物同样可直接产出，见 packaging.md），
+  # ARM64 只有 gnullvm 变体（rustup 不存在 aarch64-pc-windows-gnu）。
+  build-windows:
+    needs: check
+    runs-on: windows-2022
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-pc-windows-gnu
+          - target: aarch64-pc-windows-gnullvm
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+      - name: 构建
+        run: cargo build --release --locked -p rsp-server --target ${{ matrix.target }}
+      - name: 打包
+        shell: pwsh
+        run: ./scripts/package.ps1 ${{ matrix.target }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-${{ matrix.target }}
+          path: dist/*.zip
+
+  # 汇总校验和并发布。
+  publish:
+    needs: [build-linux, build-windows]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: 生成 SHA256SUMS
+        run: |
+          cd dist
+          sha256sum $(ls -1 *.tar.gz *.zip | sort) > SHA256SUMS
+          cat SHA256SUMS
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/*.tar.gz
+            dist/*.zip
+            dist/SHA256SUMS
