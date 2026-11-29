@@ -66,7 +66,10 @@ fn register_local_scan(
     storage: &rsp_infra::LocalStorage,
     config: &rsp_config::Config,
 ) {
-    let service = LocalScanService::new(database.clone(), storage.clone(), config.clone());
+    let rustup =
+        rsp_rustup::RustupLocalScanService::new(database.clone(), storage.clone(), config.clone());
+    let service = LocalScanService::new(database.clone(), storage.clone(), config.clone())
+        .with_rustup(Some(std::sync::Arc::new(rustup)));
     for job_type in [
         JobType::LocalImportScan,
         JobType::MetadataRebuild,

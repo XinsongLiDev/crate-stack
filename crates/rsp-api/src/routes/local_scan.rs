@@ -34,12 +34,7 @@ pub fn routes() -> Router<Arc<AppState>> {
 }
 
 fn service(state: &AppState) -> Result<LocalScanService, ApiError> {
-    Ok(LocalScanService::new(
-        state.require_database()?.clone(),
-        state.storage().clone(),
-        state.config().clone(),
-    )
-    .with_queue(state.job_queue().cloned()))
+    crate::local_scan_support::build_service(state)
 }
 
 /// 查询本地扫描配置。

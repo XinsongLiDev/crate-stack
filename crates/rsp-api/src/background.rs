@@ -86,9 +86,15 @@ pub fn spawn_local_scan_scheduler(state: Arc<AppState>) {
         return;
     };
     let delay = std::time::Duration::from_millis(state.config().local_scan.fixed_delay_ms);
+    let rustup = rsp_rustup::RustupLocalScanService::new(
+        database.clone(),
+        state.storage().clone(),
+        state.config().clone(),
+    );
     let service =
         rsp_cargo::LocalScanService::new(database, state.storage().clone(), state.config().clone())
-            .with_queue(state.job_queue().cloned());
+            .with_queue(state.job_queue().cloned())
+            .with_rustup(Some(std::sync::Arc::new(rustup)));
     tokio::spawn(async move {
         let mut ticker = tokio::time::interval(delay);
         ticker.tick().await;
