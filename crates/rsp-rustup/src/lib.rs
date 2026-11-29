@@ -6,6 +6,7 @@ pub mod channel_service;
 pub mod client_manifest;
 pub mod digest;
 pub mod export_task;
+pub mod local_scan;
 pub mod manifest;
 pub mod path;
 pub mod proxy;
@@ -29,6 +30,7 @@ pub use export_task::{
     CreateRustupExportTaskRequest, NormalizedRustupExportRequest, RustupExportArtifact,
     RustupExportFile, RustupExportTaskResult, RustupExportTaskService,
 };
+pub use local_scan::RustupLocalScanService;
 pub use manifest::{
     KIND_COMPONENT, KIND_EXTENSION, KIND_PACKAGE, RustupExpectedFile, RustupManifest,
     RustupManifestFile, RustupManifestIntegrityResolver, RustupManifestMatrixEntry, parse_manifest,
