@@ -236,3 +236,43 @@ pub fn spawn_import_staging_cleanup(state: Arc<AppState>) {
         }
     });
 }
+
+/// 启动代理缓存治理循环。
+///
+/// 按 `proxy.cache.cleanup_delay_ms` 周期依次执行：过期条目淘汰、容量水位淘汰、
+/// 孤儿文件回收与临时文件清理。正在下载的缓存路径由进程级活跃路径集合保护，
+/// rustup 引导目录永远跳过。
+pub fn spawn_proxy_cache_cleanup(state: Arc<AppState>) {
+    let Some(database) = state.database().cloned() else {
+        tracing::warn!("数据库不可用，跳过代理缓存清理任务");
+        return;
+    };
+    let delay = std::time::Duration::from_millis(state.config().proxy.cache.cleanup_delay_ms);
+    let storage = state.storage().clone();
+    let config = state.config().proxy.cache.clone();
+    let service = rsp_platform::proxy::ProxyCacheCleanupService::new(
+        database,
+        storage,
+        config,
+        rsp_platform::proxy::global_active_paths(),
+    );
+    tokio::spawn(async move {
+        let mut ticker = tokio::time::interval(delay);
+        ticker.tick().await;
+        loop {
+            ticker.tick().await;
+            match service.cleanup().await {
+                Ok(report) if !report.is_empty() => tracing::info!(
+                    expired = report.expired_entries,
+                    capacity = report.capacity_entries,
+                    orphan = report.orphan_files,
+                    temporary = report.temporary_files,
+                    bytes = report.bytes_freed,
+                    "代理缓存治理完成"
+                ),
+                Ok(_) => {}
+                Err(error) => tracing::warn!(%error, "代理缓存治理失败"),
+            }
+        }
+    });
+}
