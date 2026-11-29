@@ -12,6 +12,7 @@ use chrono::{DateTime, FixedOffset, Utc};
 use futures_util::StreamExt;
 use rsp_common::{AppError, ErrorCode, PageResult, normalize_page, normalize_size};
 use rsp_config::Config;
+use rsp_infra::db::with_row_lock;
 use rsp_infra::entity::{
     rustup_package_file, rustup_sync_task, rustup_sync_task_file, rustup_sync_task_proxy,
 };
@@ -26,7 +27,7 @@ use rsp_platform::repository::DEFAULT_RUSTUP_REPOSITORY_CODE;
 use sea_orm::sea_query::Expr;
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, PaginatorTrait, QueryFilter,
-    QueryOrder, QuerySelect, Set, TransactionTrait,
+    QueryOrder, Set, TransactionTrait,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -1671,11 +1672,13 @@ impl RustupSyncTaskService {
 
     async fn plan_files(&self, task_id: i64, run_token: &str) -> Result<(), AppError> {
         let txn = self.db.begin().await.map_err(map_db_error)?;
-        let task = rustup_sync_task::Entity::find_by_id(task_id)
-            .lock_exclusive()
-            .one(&txn)
-            .await
-            .map_err(map_db_error)?;
+        let task = with_row_lock(
+            rustup_sync_task::Entity::find_by_id(task_id),
+            self.db.get_database_backend(),
+        )
+        .one(&txn)
+        .await
+        .map_err(map_db_error)?;
         let Some(task) = task else {
             txn.commit().await.map_err(map_db_error)?;
             return Err(AppError::new(ErrorCode::RustupSyncTaskNotFound));

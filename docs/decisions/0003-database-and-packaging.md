@@ -37,7 +37,8 @@ Windows 客户端环境（Win10 / Win11）缺少可执行产物。
 负面：
 
 - 每个新增迁移必须提交两份方言脚本，且版本号必须一致（启动时校验）。
-- SQLite 不支持 `SELECT ... FOR UPDATE`，行级锁降级为依赖单车写者事务；`--worker-only` 拆分部署必须使用 PostgreSQL。
+- SQLite 不支持 `SELECT ... FOR UPDATE`，行级锁降级为依赖单写者事务；将来引入多进程
+  （`--worker-only` 拆分部署，尚未实现）时必须使用 PostgreSQL。
 - 原生 SQL 禁止硬编码 `DbBackend::Postgres`，聚合必须显式 `CAST(... AS BIGINT)`。
 - CI 需要 Windows runner，单次发布构建时间约翻倍。
 

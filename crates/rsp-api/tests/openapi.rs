@@ -22,7 +22,9 @@ async fn openapi_document_exposes_all_paths() {
     assert_eq!(body["openapi"], "3.1.0");
     assert_eq!(body["info"]["title"], "RSP Manager API");
     let paths = body["paths"].as_object().expect("paths 必须是对象");
-    assert!(paths.len() >= 80, "路径数量不足：{}", paths.len());
+    // 数量与 docs/protocols/api.md、docs/protocols/openapi.md 的声明一致；
+    // 新增或删除端点时必须同步这两篇文档与本断言。
+    assert_eq!(paths.len(), 96, "路径数量与文档不一致：{}", paths.len());
     for expected in [
         "/api/health",
         "/api/admin/session",
@@ -41,6 +43,13 @@ async fn openapi_document_exposes_all_paths() {
     let schemas = body["components"]["schemas"]
         .as_object()
         .expect("components.schemas 必须是对象");
+    // 与 docs/protocols/openapi.md 声明的 42 个组件 schema 一致。
+    assert_eq!(
+        schemas.len(),
+        42,
+        "schema 数量与文档不一致：{}",
+        schemas.len()
+    );
     assert!(schemas.contains_key("PageResult"));
     assert!(schemas.contains_key("RustupSyncTaskView"));
     assert!(body["components"]["securitySchemes"]["adminToken"].is_object());
@@ -93,7 +102,8 @@ async fn openapi_document_has_tags_and_servers() {
     let server = server();
     let body: Value = server.get("/api/openapi.json").await.json();
     let tags = body["tags"].as_array().expect("tags 必须是数组");
-    assert!(tags.len() >= 15, "标签数量不足：{}", tags.len());
+    // 与 docs/protocols/api.md 声明的 19 个分组标签一致。
+    assert_eq!(tags.len(), 19, "标签数量与文档不一致：{}", tags.len());
     assert_eq!(body["servers"][0]["url"], "/");
 }
 

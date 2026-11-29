@@ -98,7 +98,7 @@ WAL 的 checkpoint 抖动。该规整在配置加载阶段完成后由 `rsp_infr
 
 | 限制 | 说明 |
 | --- | --- |
-| 单进程 | SQLite 只支持单进程部署，`--worker-only` 拆分模式必须使用 PostgreSQL |
+| 单进程 | SQLite 只支持单进程部署；需要多进程（API 与 Worker 拆分，`--worker-only` 尚未实现）时必须使用 PostgreSQL |
 | 单写者 | 同一时刻只有一个写事务；高并发发布、同步任务应使用 PostgreSQL |
 | 无跨后端迁移 | 不提供 PostgreSQL → SQLite 的数据搬运；切换后端需重新导入 Cargo / rustup 离线包 |
 | 备份 | 复制 `.db` 与 `-wal`、`-shm`；停写不可行时用 `VACUUM INTO` 生成一致的快照文件 |

@@ -5,10 +5,11 @@
 
 use chrono::Utc;
 use rsp_common::{AppError, ErrorCode};
+use rsp_infra::db::with_row_lock;
 use rsp_infra::entity::{artifact, rustup_package_file, rustup_snapshot};
 use rsp_infra::storage::{LocalStorage, StoredObject};
 use sea_orm::{
-    ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, QuerySelect, Set,
+    ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, Set,
     TransactionError, TransactionTrait,
 };
 
@@ -209,14 +210,15 @@ impl RustupArtifactRegistryService {
 
     /// 重算快照统计，并按失败数决定快照状态。
     pub async fn refresh_snapshot_counters(&self, snapshot_id: i64) -> Result<(), AppError> {
+        let backend = self.db.get_database_backend();
         let db = self.db.clone();
         db.transaction(move |txn| {
             Box::pin(async move {
-                let snapshot = rustup_snapshot::Entity::find_by_id(snapshot_id)
-                    .lock_exclusive()
-                    .one(txn)
-                    .await
-                    .map_err(map_db_error)?;
+                let snapshot =
+                    with_row_lock(rustup_snapshot::Entity::find_by_id(snapshot_id), backend)
+                        .one(txn)
+                        .await
+                        .map_err(map_db_error)?;
                 let Some(snapshot) = snapshot else {
                     return Ok(());
                 };

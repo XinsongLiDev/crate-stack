@@ -460,7 +460,7 @@
 | GET | `/swagger-ui/{*path}` | 公开 | `swagger_asset` |
 
 实现位于 `crates/rsp-api/src/openapi/`，文档手写构建（不使用 `ToSchema` 派生），
-共 94 条路径、41 个组件 schema、19 个分组标签。详细约定见 [openapi.md](openapi.md)。
+共 96 条路径、42 个组件 schema、19 个分组标签。详细约定见 [openapi.md](openapi.md)。
 ## SystemEnvironmentController
 
 基址：`/api/system`

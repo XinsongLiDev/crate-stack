@@ -1,4 +1,7 @@
 //! 临时探针：验证数据库连通性与建库权限。
+//!
+//! 仅支持 PostgreSQL：查询使用 current_user、pg_roles 等 PG 系统视图与 `::text` 强转，
+//! 因此这里显式固定 `DbBackend::Postgres`，不要据此判断其他后端能力。
 
 use sea_orm::{ConnectionTrait, Database, DatabaseConnection, DbBackend, Statement};
 

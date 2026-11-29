@@ -196,7 +196,7 @@ Java → Rust 迁移的阶段划分、每阶段交付物与验收标准，以及
    与 `spawn_import_staging_cleanup`。
 
 4. OpenAPI 文档与在线调试：`crates/rsp-api/src/openapi/`（`document.rs`、`schema.rs`、`support.rs`、
-   `routes.rs` 与 `paths/` 下 18 个子模块）手写 94 条路径与 41 个组件 schema，
+   `routes.rs` 与 `paths/` 下 18 个子模块）手写 96 条路径与 42 个组件 schema，
    暴露 `GET /api/openapi.json` 与 `/swagger-ui*`；集成测试 `crates/rsp-api/tests/openapi.rs` 覆盖
    路径完整性、`$ref` 可解析、标签与服务地址、Swagger UI 首页/静态资源/未命中 404。
    协议说明见 `docs/protocols/openapi.md`。
@@ -224,28 +224,29 @@ Java → Rust 迁移的阶段划分、每阶段交付物与验收标准，以及
 3. 消除 PostgreSQL 专属：`rsp_infra::db::placeholder_of` 与 `supports_row_lock` 收敛方言判断；
    仪表盘 SUM 聚合显式 `CAST(... AS BIGINT)`；Cargo 检索计数改用后端占位符；
    4 处 `lock_exclusive()` 在 SQLite 下跳过 `FOR UPDATE`。
-4. 跨平台：`crates/rsp-infra/src/storage/capacity.rs` 的 `usable_space` 增加 Windows 分支
-   （`GetDiskFreeSpaceExW`），不再是「非 Unix 直接放行」。
+4. 跨平台：`crates/rsp-infra/src/storage/capacity.rs` 的 `usable_space` 目前只有 Unix
+   （`libc::statvfs`）分支，非 Unix 回退为「不做可用空间校验」（返回 `i64::MAX`）。
+   Windows 的 `GetDiskFreeSpaceExW` 分支尚未实现，属待补项。
 
 验收：`crates/rsp-infra/tests/sqlite_migrations.rs` 覆盖建表与幂等；
 `crates/rsp-api/tests/sqlite_backend.rs` 覆盖健康检查、仓库 CRUD、仪表盘统计、Cargo 检索与 channel 提升；
 PostgreSQL 全量回归保持通过。
 
-### 阶段 9：多平台打包（已交付）
+### 阶段 9：多平台打包（进行中）
 
-交付：release profile、构建脚本、CI 矩阵、发行包布局。
+目标：release profile、构建脚本、CI 矩阵、发行包布局。
 
-已完成：
+现状：
 
-1. `Cargo.toml` 的 `[profile.release]`：`opt-level=3`、`lto="thin"`、`codegen-units=4`、`panic="abort"`、`strip="symbols"`。
-2. 打包脚本 `scripts/package.sh`（Linux）与 `scripts/package.ps1`（Windows），产出 `dist/` 下的
-   发行目录、`tar.gz` / `zip` 与 `SHA256SUMS`。
-3. CI `.github/workflows/release.yml`：`ubuntu-22.04` 与 `windows-2022` 两个构建作业，
-   推送 `v*` tag 触发，上传产物与校验和。
-4. 协议与运维说明：`docs/operations/packaging.md`。
+1. `Cargo.toml` 的 `[profile.release]` **未配置**，release 构建仍用 Cargo 默认值。
+   目标参数为 `opt-level=3`、`lto="thin"`、`codegen-units=4`、`panic="abort"`、`strip="symbols"`。
+2. 打包脚本 `scripts/package.sh`（Linux）与 `scripts/package.ps1`（Windows）**不存在**；
+   `dist/` 下的发行目录、`tar.gz` / `zip` 与 `SHA256SUMS` 目前只能手工组装。
+3. CI `.github/workflows/release.yml` **不存在**，仓库内无 `.github/` 目录。
+4. 文档 `docs/operations/packaging.md` 已写好目标布局与验证清单，并在每处标注了「尚未提供」。
 
-验收：本地 `bash scripts/package.sh` 可在 Linux 上生成发行包并自检 `--version`；
-Windows 产物由 CI 的 `windows-2022` 作业产出并在 Win10 1809+ / Win11 上完成启动自检。
+剩余工作：补 `[profile.release]`、两个打包脚本与 release 工作流；补 `--version`/`--print-config`
+参数后，验收才能按「产物自检 `--version`」执行。
 
 ## 阶段验收通则
 

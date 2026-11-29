@@ -3,8 +3,8 @@
 use rsp_common::AppError;
 use rsp_infra::entity::{artifact, crate_version, repository};
 use sea_orm::{
-    ColumnTrait, DatabaseConnection, DbBackend, EntityTrait, FromQueryResult, PaginatorTrait,
-    QueryFilter, Statement,
+    ColumnTrait, DatabaseConnection, EntityTrait, FromQueryResult, PaginatorTrait, QueryFilter,
+    Statement,
 };
 use serde::Serialize;
 
@@ -83,10 +83,13 @@ async fn distinct_storage_bytes(db: &DatabaseConnection) -> Result<i64, AppError
 
     const SQL: &str = "SELECT CAST(COALESCE(SUM(size_bytes), 0) AS BIGINT) AS total FROM (SELECT storage_path, MAX(size_bytes) AS size_bytes FROM (SELECT storage_path, size_bytes FROM artifact WHERE storage_path IS NOT NULL AND storage_path <> '' AND size_bytes IS NOT NULL UNION ALL SELECT storage_path, size_bytes FROM crate_version WHERE storage_path IS NOT NULL AND storage_path <> '' AND size_bytes IS NOT NULL UNION ALL SELECT storage_path, size_bytes FROM rustup_package_file WHERE storage_path IS NOT NULL AND storage_path <> '' AND size_bytes IS NOT NULL UNION ALL SELECT storage_path, size_bytes FROM proxy_cache_entry WHERE storage_path IS NOT NULL AND storage_path <> '' AND size_bytes IS NOT NULL) AS storage_candidates GROUP BY storage_path) AS distinct_storage";
 
-    let row = Total::find_by_statement(Statement::from_string(DbBackend::Postgres, SQL.to_owned()))
-        .one(db)
-        .await
-        .map_err(map_db_error)?;
+    let row = Total::find_by_statement(Statement::from_string(
+        db.get_database_backend(),
+        SQL.to_owned(),
+    ))
+    .one(db)
+    .await
+    .map_err(map_db_error)?;
     Ok(row.and_then(|row| row.total).unwrap_or(0).max(0))
 }
 

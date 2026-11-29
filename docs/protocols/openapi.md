@@ -25,7 +25,7 @@ OpenAPI 文档从哪里来、包含哪些端点、如何访问 Swagger UI，以�
 | --- | --- |
 | `crates/rsp-api/src/openapi/document.rs` | 装配 `Info`、`Server`、`Tags` 与两个安全方案 |
 | `crates/rsp-api/src/openapi/paths/` | 按 `routes/` 一一对应的 18 个子模块，逐条声明路径、参数、请求体与响应 |
-| `crates/rsp-api/src/openapi/schema.rs` | 41 个组件 schema：响应外壳、视图 DTO、Cargo 错误体 |
+| `crates/rsp-api/src/openapi/schema.rs` | 42 个组件 schema：响应外壳、视图 DTO、Cargo 错误体 |
 | `crates/rsp-api/src/openapi/support.rs` | 统一构造函数：`op`、`ok`、`ok_page`、`path_param`、`json_body` 等 |
 | `crates/rsp-api/src/openapi/routes.rs` | `GET /api/openapi.json` 与 Swagger UI 静态资源 |
 
@@ -74,7 +74,7 @@ Cargo 协议端点用 `only(...)`，因为其错误格式与统一外壳不同�
 
 ## 组件 schema
 
-`schema.rs` 注册 41 个 schema，命名与 Rust 视图类型一一对应（如 `RustupSyncTaskView`）。
+`schema.rs` 注册 42 个 schema，命名与 Rust 视图类型一一对应（如 `RustupSyncTaskView`）。
 字段极多的内部结构用 `object()`（自由对象）占位，仅对以下两类给出精确字段：
 
 1. 响应外壳：`PageResult`、`CargoErrorResponse`。

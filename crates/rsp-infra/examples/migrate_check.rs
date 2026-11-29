@@ -8,16 +8,21 @@ use sea_orm::{ConnectionTrait, DbBackend, Statement};
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let config = load_default()?;
     let db = connect(&config).await?;
+    let backend = db.get_database_backend();
 
     let first = run_migrations(&db).await?;
     let second = run_migrations(&db).await?;
 
+    let sql = match backend {
+        DbBackend::Sqlite => {
+            "SELECT name AS tablename FROM sqlite_master \
+             WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name"
+        }
+        _ => "SELECT tablename FROM pg_tables WHERE schemaname = 'public' ORDER BY tablename",
+    };
+
     let tables = db
-        .query_all_raw(Statement::from_string(
-            DbBackend::Postgres,
-            "SELECT tablename FROM pg_tables WHERE schemaname = 'public' ORDER BY tablename"
-                .to_owned(),
-        ))
+        .query_all_raw(Statement::from_string(backend, sql.to_owned()))
         .await?;
 
     let names: Vec<String> = tables

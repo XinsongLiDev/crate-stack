@@ -1,32 +1,229 @@
 //! 数据库连接池与迁移执行。
 //!
-//! 连接参数来自 `database` 配置段，连接池上限与获取超时见 `docs/protocols/config.md`。
+//! 支持 PostgreSQL 与 SQLite 两个后端，后端由 `database.url` 的 scheme 决定：
+//! `postgres://`、`postgresql://` 走 PostgreSQL，`sqlite:`、`sqlite://` 走 SQLite。
+//! 连接参数与方言差异见 `docs/architecture/database.md`。
 
 pub mod migrate;
 
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use rsp_config::Config;
-use sea_orm::{ConnectOptions, Database, DatabaseConnection, DbErr};
+use sea_orm::{
+    ConnectOptions, Database, DatabaseConnection, DbBackend, DbErr, EntityTrait, QuerySelect,
+    Select,
+};
+use sqlx::sqlite::{SqliteJournalMode, SqliteSynchronous};
 
 pub use migrate::run_migrations;
 
+/// SQLite 连接池空闲连接数：单文件后端不需要常驻连接，固定规整为 1。
+const SQLITE_MIN_CONNECTIONS: u32 = 1;
+
+/// 数据库后端。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Backend {
+    /// PostgreSQL。
+    Postgres,
+    /// SQLite。
+    Sqlite,
+}
+
+impl Backend {
+    /// 按 `database.url` 的 scheme 判定后端；不支持的 scheme 返回错误。
+    ///
+    /// 错误信息固定为 `database.url 的 scheme 不受支持`，见 `docs/architecture/database.md`。
+    pub fn from_url(url: &str) -> Result<Self, DbErr> {
+        let lowered = url.trim().to_ascii_lowercase();
+        if lowered.starts_with("postgres://") || lowered.starts_with("postgresql://") {
+            Ok(Self::Postgres)
+        } else if lowered.starts_with("sqlite:") {
+            Ok(Self::Sqlite)
+        } else {
+            Err(DbErr::Custom("database.url 的 scheme 不受支持".to_owned()))
+        }
+    }
+
+    /// 对应的 sea-orm 方言。
+    pub fn driver(self) -> DbBackend {
+        match self {
+            Self::Postgres => DbBackend::Postgres,
+            Self::Sqlite => DbBackend::Sqlite,
+        }
+    }
+
+    /// 后端名称，用于日志与错误信息。
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Postgres => "postgres",
+            Self::Sqlite => "sqlite",
+        }
+    }
+}
+
+/// 按方言生成第 `index`（从 1 开始）个 SQL 占位符：PostgreSQL 为 `$index`，SQLite 为 `?`。
+pub fn placeholder_of(backend: DbBackend, index: usize) -> String {
+    match backend {
+        DbBackend::Sqlite => "?".to_owned(),
+        _ => format!("${index}"),
+    }
+}
+
+/// 该方言是否支持 `SELECT ... FOR UPDATE` 行级锁。
+///
+/// SQLite 不支持行级锁，`lock_exclusive()` 只在返回 `true` 时调用；
+/// SQLite 依赖单写者事务与 WAL 的写互斥，语义等价于 `FOR UPDATE` 的串行化效果。
+pub fn supports_row_lock(backend: DbBackend) -> bool {
+    matches!(backend, DbBackend::Postgres | DbBackend::MySql)
+}
+
+/// 按方言决定是否加行级锁：支持 `FOR UPDATE` 的后端加锁，SQLite 原样返回。
+///
+/// 调用方统一写成 `with_row_lock(rustup_snapshot::Entity::find_by_id(id), backend)`，
+/// 既满足「只在支持的方言上加锁」，也避免业务代码散落 `if backend` 分支。
+pub fn with_row_lock<E>(query: Select<E>, backend: DbBackend) -> Select<E>
+where
+    E: EntityTrait,
+{
+    if supports_row_lock(backend) {
+        query.lock_exclusive()
+    } else {
+        query
+    }
+}
+
 /// 建立数据库连接池。
 pub async fn connect(config: &Config) -> Result<DatabaseConnection, DbErr> {
+    let backend = Backend::from_url(&config.database.url)?;
+    let acquire_timeout = Duration::from_millis(config.database.acquire_timeout_ms);
+    let min_connections = match backend {
+        Backend::Postgres => config.database.min_connections,
+        Backend::Sqlite => SQLITE_MIN_CONNECTIONS,
+    };
+
     let mut options = ConnectOptions::new(config.database.url.clone());
     options
         .max_connections(config.database.max_connections)
-        .min_connections(config.database.min_connections)
-        .acquire_timeout(Duration::from_millis(config.database.acquire_timeout_ms))
-        .sqlx_logging(false)
-        .set_schema_search_path("public".to_owned());
+        .min_connections(min_connections)
+        .acquire_timeout(acquire_timeout)
+        .sqlx_logging(false);
+
+    match backend {
+        Backend::Postgres => {
+            options.set_schema_search_path("public".to_owned());
+        }
+        Backend::Sqlite => {
+            // SQLite 无 schema 概念，不设置 search_path；建库参数一次性固定，避免运行期 drift。
+            let file = sqlite_file(&config.database.url);
+            if let Some(parent) = file.parent()
+                && !parent.as_os_str().is_empty()
+            {
+                tokio::fs::create_dir_all(parent).await.map_err(|error| {
+                    DbErr::Custom(format!(
+                        "创建 SQLite 数据库目录 {} 失败: {error}",
+                        parent.display()
+                    ))
+                })?;
+            }
+            options.map_sqlx_sqlite_opts(move |opts| {
+                opts.create_if_missing(true)
+                    .journal_mode(SqliteJournalMode::Wal)
+                    .synchronous(SqliteSynchronous::Normal)
+                    .foreign_keys(true)
+                    .busy_timeout(acquire_timeout)
+            });
+        }
+    }
 
     tracing::info!(
+        backend = backend.as_str(),
         max_connections = config.database.max_connections,
-        min_connections = config.database.min_connections,
+        min_connections,
         acquire_timeout_ms = config.database.acquire_timeout_ms,
         "正在连接数据库"
     );
 
     Database::connect(options).await
+}
+
+/// 从 `database.url` 解析 SQLite 数据库文件路径。
+///
+/// `sqlite://data/rsp.db` 与 `sqlite:data/rsp.db` 都得到相对路径 `data/rsp.db`（相对进程工作目录）；
+/// 查询参数（`?...`）不参与路径。
+pub fn sqlite_file(url: &str) -> PathBuf {
+    let trimmed = url.trim();
+    let without_scheme = trimmed
+        .strip_prefix("sqlite://")
+        .or_else(|| trimmed.strip_prefix("sqlite:"))
+        .unwrap_or(trimmed);
+    let without_query = without_scheme
+        .split_once('?')
+        .map(|(path, _)| path)
+        .unwrap_or(without_scheme);
+    Path::new(without_query).to_path_buf()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn backend_is_detected_from_url_scheme() {
+        assert_eq!(
+            Backend::from_url("postgres://user:pw@127.0.0.1:5432/rsp").ok(),
+            Some(Backend::Postgres)
+        );
+        assert_eq!(
+            Backend::from_url("postgresql://user:pw@127.0.0.1:5432/rsp").ok(),
+            Some(Backend::Postgres)
+        );
+        assert_eq!(
+            Backend::from_url("sqlite://data/rsp.db").ok(),
+            Some(Backend::Sqlite)
+        );
+        assert_eq!(
+            Backend::from_url("sqlite::memory:").ok(),
+            Some(Backend::Sqlite)
+        );
+    }
+
+    #[test]
+    fn unsupported_scheme_is_rejected_with_documented_message() {
+        let error = Backend::from_url("mysql://user@127.0.0.1/rsp").expect_err("必须拒绝");
+        let DbErr::Custom(message) = &error else {
+            panic!("必须是 DbErr::Custom，实际: {error:?}");
+        };
+        assert_eq!(message, "database.url 的 scheme 不受支持");
+    }
+
+    #[test]
+    fn placeholders_follow_backend_dialect() {
+        assert_eq!(placeholder_of(DbBackend::Postgres, 1), "$1");
+        assert_eq!(placeholder_of(DbBackend::Postgres, 3), "$3");
+        assert_eq!(placeholder_of(DbBackend::Sqlite, 1), "?");
+        assert_eq!(placeholder_of(DbBackend::Sqlite, 3), "?");
+    }
+
+    #[test]
+    fn row_lock_support_matches_sqlite_limitation() {
+        assert!(supports_row_lock(DbBackend::Postgres));
+        assert!(!supports_row_lock(DbBackend::Sqlite));
+    }
+
+    #[test]
+    fn sqlite_url_is_reduced_to_a_relative_path() {
+        assert_eq!(
+            sqlite_file("sqlite://data/rsp.db"),
+            PathBuf::from("data/rsp.db")
+        );
+        assert_eq!(
+            sqlite_file("sqlite:data/rsp.db"),
+            PathBuf::from("data/rsp.db")
+        );
+        assert_eq!(
+            sqlite_file("sqlite://data/rsp.db?mode=rwc"),
+            PathBuf::from("data/rsp.db")
+        );
+    }
 }

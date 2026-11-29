@@ -34,16 +34,15 @@ cargo build --release --locked -p rsp-server --target x86_64-unknown-linux-gnu
 
 # Windows（在 Windows 主机或 CI 的 windows-2022 runner 上）
 cargo build --release --locked -p rsp-server --target x86_64-pc-windows-msvc
-
-# 打包（生成 dist/ 下的发行目录与压缩包）
-bash scripts/package.sh
 ~~~
 
-Windows 下用 PowerShell 执行等价脚本：`powershell -File scripts/package.ps1`。
+打包脚本 `scripts/package.sh`（Linux）与 `scripts/package.ps1`（Windows）**尚未提供**，
+`ci` 的 `.github/workflows/release.yml` 同样**尚未创建**；当前只能手工执行上面的
+`cargo build` 并按下方「产物布局」自行组装发行目录。
 
 ## release profile
 
-`Cargo.toml` 的 `[profile.release]` 固定为：
+`Cargo.toml` 的 `[profile.release]` **尚未配置**（当前使用 Cargo 内置默认值）。目标参数为：
 
 | 键 | 值 | 理由 |
 | --- | --- | --- |
@@ -58,7 +57,7 @@ Windows 下用 PowerShell 执行等价脚本：`powershell -File scripts/package
 
 ## 产物布局
 
-`bash scripts/package.sh` 产出 `dist/`：
+打包脚本（尚未提供）的目标产出 `dist/`：
 
 ~~~text
 dist/
@@ -94,11 +93,16 @@ dist/
 
 ~~~bash
 # Linux
-./rsp-server --config config/default.toml
+./rsp-server
 
 # Windows（PowerShell）
-.\rsp-server.exe --config config\default.toml
+.\rsp-server.exe
 ~~~
+
+启动参数：`apps/rsp-server/src/main.rs` **当前不解析任何命令行参数**，配置只来自
+`config/default.toml` 与 `RSP_` 前缀环境变量（见 [../protocols/config.md](../protocols/config.md)）。
+`--config`、`--mode`、`--version`、`--print-config` 与 `--worker-only` 均**尚未实现**，
+传入会被忽略；下面的验证清单采用等价的环境变量与 HTTP 探测方式。
 
 首启动行为：
 
@@ -108,7 +112,7 @@ dist/
 
 ## CI 构建矩阵
 
-`.github/workflows/release.yml` 在推送 `v*` tag 时构建三平台产物：
+目标 CI 工作流 `.github/workflows/release.yml`（尚未创建）在推送 `v*` tag 时构建三平台产物：
 
 | 作业 | runner | target | 说明 |
 | --- | --- | --- | --- |
@@ -120,7 +124,8 @@ dist/
 1. `cargo fmt --all --check`
 2. `cargo clippy --workspace --all-targets -- -D warnings`
 3. `cargo test --workspace`（PostgreSQL service 容器；SQLite 用例不依赖外部服务）
-4. 产物自检：`rsp-server --version` 退出码为 0，`--print-config` 能输出解析后的配置。
+4. 产物自检：启动产物后 `curl -fsS http://127.0.0.1:8080/api/health` 返回 200
+   （`--version` 与 `--print-config` 尚未实现，暂不能作为自检手段）。
 
 ## 本地替代方案
 
@@ -138,9 +143,9 @@ dist/
 
 发布前必须逐项确认：
 
-1. `rsp-server --version` 与 `VERSION` 文件一致。
+1. 发行包内 `rsp-server` 与 `VERSION` 中的 workspace 版本一致（`--version` 尚未实现）。
 2. 空目录首启动：自动建库（SQLite）、自动建迁移表、`GET /api/health` 返回 200。
-3. `GET /api/openapi.json` 返回 94 条路径，Swagger UI 可打开。
+3. `GET /api/openapi.json` 返回 96 条路径，Swagger UI 可打开。
 4. 迁移幂等：连续启动两次，第二次日志 `数据库迁移完成 applied=0`。
 5. 产物目录 `find . -name '*.pem' -o -name '*.key' -o -name 'local.toml'` 无命中。
 6. Windows 产物在 Win10 1809 与 Win11 各跑一次上述 1 到 4 项。

@@ -8,12 +8,16 @@ Rust 版的部署模式、进程拓扑、启动检查项与常见故障处置。
 
 | 进程 | 职责 | 是否必需 |
 | --- | --- | --- |
-| `rsp-server` | HTTP API + 内嵌 Worker | 是 |
-| `rsp-server --worker-only` | 仅后台任务（同步、扫描、清理） | 否，规模化时拆分 |
+| `rsp-server` | HTTP API + 内嵌 Worker（同一进程） | 是 |
 
-拆分时两个进程必须指向同一数据库与同一存储根，且存储必须支持跨进程原子重命名。
-SQLite 后端不支持跨进程共享（单写者 + 文件锁），拆分布局**必须**使用 PostgreSQL。构建与发行包见
-[packaging.md](packaging.md)。
+当前只有一个进程形态：API 与后台任务（同步、扫描、清理、恢复）都在同一个 `rsp-server`
+进程内，入口见 `apps/rsp-server/src/main.rs`（`register_handlers`、`recover_pending` 与各
+`spawn_*` 调度器）。**`--worker-only` 拆分模式尚未实现**：`main.rs` 不解析任何命令行参数，
+传入该参数会被忽略并以完整模式启动。
+
+需要横向扩展时的既定方向是多实例共享同一 PostgreSQL 与同一存储根，存储必须支持跨进程原子
+重命名；SQLite 后端不支持跨进程共享（单写者 + 文件锁），任何多进程布局**必须**使用 PostgreSQL。
+构建与发行包见 [packaging.md](packaging.md)。
 
 ## 数据库后端
 

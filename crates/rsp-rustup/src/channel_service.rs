@@ -7,11 +7,12 @@ use std::path::{Path, PathBuf};
 
 use chrono::Utc;
 use rsp_common::{AppError, ErrorCode, PageResult, normalize_page, normalize_size};
+use rsp_infra::db::with_row_lock;
 use rsp_infra::entity::{rustup_channel_pointer, rustup_package_file, rustup_snapshot};
 use rsp_infra::storage::LocalStorage;
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, DatabaseConnection, DbErr, EntityTrait, PaginatorTrait,
-    QueryFilter, QueryOrder, QuerySelect, Set, TransactionTrait,
+    QueryFilter, QueryOrder, Set, TransactionTrait,
 };
 use serde::{Deserialize, Serialize};
 
@@ -133,20 +134,21 @@ impl RustupChannelService {
         let channel = normalize_channel(&request.channel)?;
         let description = normalize_description(request.description.as_deref())?;
         let storage = self.storage.clone();
+        let backend = self.db.get_database_backend();
         let db = self.db.clone();
         db.transaction(move |txn| {
             Box::pin(async move {
-                let snapshot = rustup_snapshot::Entity::find_by_id(snapshot_id)
-                    .lock_exclusive()
-                    .one(txn)
-                    .await
-                    .map_err(map_db_error)?
-                    .ok_or_else(|| {
-                        AppError::with_message(
-                            ErrorCode::RustupSnapshotNotFound,
-                            "rustup 快照不存在",
-                        )
-                    })?;
+                let snapshot =
+                    with_row_lock(rustup_snapshot::Entity::find_by_id(snapshot_id), backend)
+                        .one(txn)
+                        .await
+                        .map_err(map_db_error)?
+                        .ok_or_else(|| {
+                            AppError::with_message(
+                                ErrorCode::RustupSnapshotNotFound,
+                                "rustup 快照不存在",
+                            )
+                        })?;
                 validate_snapshot_ready(&storage, txn, &snapshot).await?;
                 let now = Utc::now().fixed_offset();
                 let existing = rustup_channel_pointer::Entity::find()

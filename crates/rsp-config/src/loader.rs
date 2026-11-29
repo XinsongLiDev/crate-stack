@@ -110,6 +110,12 @@ fn apply_env(config: &mut Config) -> Result<(), ConfigError> {
     if let Some(value) = parse_env::<u32>("RSP_DATABASE__MAX_CONNECTIONS")? {
         config.database.max_connections = value;
     }
+    if let Some(value) = parse_env::<u32>("RSP_DATABASE__MIN_CONNECTIONS")? {
+        config.database.min_connections = value;
+    }
+    if let Some(value) = parse_env::<u64>("RSP_DATABASE__ACQUIRE_TIMEOUT_MS")? {
+        config.database.acquire_timeout_ms = value;
+    }
     if let Some(value) = env("RSP_STORAGE__ROOT") {
         config.storage.root = value.into();
     }

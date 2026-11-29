@@ -30,6 +30,7 @@ use crate::registry::{
 use crate::snapshot_sync::{SNAPSHOT_MODE_METADATA, normalize_hash};
 use chrono::{DateTime, FixedOffset, Utc};
 use rsp_common::{AppError, ErrorCode};
+use rsp_infra::db::with_row_lock;
 use rsp_infra::entity::{
     artifact, rustup_channel_pointer, rustup_package_file, rustup_release_version, rustup_snapshot,
     rustup_target_matrix,
@@ -37,7 +38,7 @@ use rsp_infra::entity::{
 use rsp_infra::storage::{LocalStorage, StoredObject};
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, ConnectionTrait, DatabaseConnection, EntityTrait, QueryFilter,
-    QuerySelect, Set, TransactionTrait,
+    Set, TransactionTrait,
 };
 
 /// 包文件状态：已下载。
@@ -1311,12 +1312,14 @@ async fn refresh_snapshot_counters_in_txn<C: ConnectionTrait>(
     snapshot_id: i64,
     now: DateTime<FixedOffset>,
 ) -> Result<rustup_snapshot::Model, AppError> {
-    let snapshot = rustup_snapshot::Entity::find_by_id(snapshot_id)
-        .lock_exclusive()
-        .one(txn)
-        .await
-        .map_err(map_db_error)?
-        .ok_or_else(|| AppError::new(ErrorCode::RustupSnapshotNotFound))?;
+    let snapshot = with_row_lock(
+        rustup_snapshot::Entity::find_by_id(snapshot_id),
+        txn.get_database_backend(),
+    )
+    .one(txn)
+    .await
+    .map_err(map_db_error)?
+    .ok_or_else(|| AppError::new(ErrorCode::RustupSnapshotNotFound))?;
     let files = rustup_package_file::Entity::find()
         .filter(rustup_package_file::Column::SnapshotId.eq(snapshot_id))
         .filter(rustup_package_file::Column::Available.eq(true))

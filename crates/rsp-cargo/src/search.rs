@@ -10,13 +10,14 @@ use std::sync::Arc;
 use chrono::{DateTime, Utc};
 use rsp_common::page::normalize_limit;
 use rsp_common::{AppError, ErrorCode, PageResult, normalize_page, normalize_size};
+use rsp_infra::db::placeholder_of;
 use rsp_infra::entity::crate_version;
 use rsp_platform::search::{
     CARGO_PROXY_SEARCH, CARGO_SEARCH, CRATE_VERSIONS, SearchCache, cache_key, key_part,
 };
 use sea_orm::{
-    ColumnTrait, DatabaseConnection, DbBackend, EntityTrait, ExprTrait, FromQueryResult,
-    PaginatorTrait, QueryFilter, QueryOrder, QuerySelect, Statement,
+    ColumnTrait, DatabaseConnection, EntityTrait, ExprTrait, FromQueryResult, PaginatorTrait,
+    QueryFilter, QueryOrder, QuerySelect, Statement,
 };
 use serde::{Deserialize, Serialize};
 
@@ -308,20 +309,27 @@ impl CargoSearchService {
         query: Option<&str>,
         proxy_only: bool,
     ) -> Result<i64, AppError> {
+        // 原生 SQL 必须按方言生成占位符：PostgreSQL 用 $1，SQLite 用 ?。
+        let backend = self.db.get_database_backend();
+        let first = placeholder_of(backend, 1);
+        let second = placeholder_of(backend, 2);
         let source_filter = if proxy_only {
-            "source = $2"
+            format!("source = {second}")
         } else {
-            "source <> $2"
+            format!("source <> {second}")
         };
         let mut sql = format!(
-            "SELECT COUNT(DISTINCT crate_name) AS total FROM crate_version WHERE registry_code = $1 AND {source_filter}"
+            "SELECT COUNT(DISTINCT crate_name) AS total FROM crate_version WHERE registry_code = {first} AND {source_filter}"
         );
         let mut values = vec![registry.into(), SOURCE_PROXY_CACHE.into()];
         if let Some(keyword) = query.map(str::trim).filter(|value| !value.is_empty()) {
-            sql.push_str(" AND crate_name LIKE $3");
+            sql.push_str(&format!(
+                " AND crate_name LIKE {}",
+                placeholder_of(backend, 3)
+            ));
             values.push(format!("%{}%", keyword.to_lowercase()).into());
         }
-        let statement = Statement::from_sql_and_values(DbBackend::Postgres, sql, values);
+        let statement = Statement::from_sql_and_values(backend, sql, values);
         let row = Total::find_by_statement(statement)
             .one(&self.db)
             .await

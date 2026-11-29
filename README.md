@@ -64,7 +64,7 @@ RSP_DATABASE__URL=sqlite://data/rsp.db cargo run -p rsp-server
 
 ~~~bash
 cargo build --release --locked -p rsp-server
-bash scripts/package.sh
 ~~~
 
-支持 Linux x86_64 与 Windows 10/11 x64，详见 [docs/operations/packaging.md](docs/operations/packaging.md)。
+支持 Linux x86_64 与 Windows 10/11 x64。打包脚本 `scripts/package.sh` 与 CI 工作流尚未提供，
+产物布局与目标参数见 [docs/operations/packaging.md](docs/operations/packaging.md)。

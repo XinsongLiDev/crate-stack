@@ -1,4 +1,7 @@
 //! 在独立 schema 中执行初始迁移，核对表与列数量是否与 docs/architecture/data-model.md 一致。
+//!
+//! 仅支持 PostgreSQL：校验依赖 information_schema 与 pg_indexes，SQLite 的表结构由
+//! `cargo test -p rsp-infra --test sqlite_migrations` 覆盖。
 
 use rsp_config::load_default;
 use rsp_infra::connect;
@@ -32,6 +35,10 @@ const EXPECTED: &[(&str, i64)] = &[
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let config = load_default()?;
     let db = connect(&config).await?;
+    let backend = db.get_database_backend();
+    if backend != DbBackend::Postgres {
+        return Err("schema_verify 仅支持 PostgreSQL；SQLite 表结构请运行 cargo test -p rsp-infra --test sqlite_migrations".into());
+    }
     let sql = std::fs::read_to_string("migrations/20260101000000_init_schema.sql")?;
 
     db.execute_unprepared(&format!(
@@ -41,7 +48,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let rows = db
         .query_all_raw(Statement::from_string(
-            DbBackend::Postgres,
+            backend,
             format!(
                 "SELECT table_name, COUNT(*) AS columns FROM information_schema.columns \
                  WHERE table_schema = '{SCHEMA}' GROUP BY table_name ORDER BY table_name"
@@ -69,7 +76,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let indexes = db
         .query_all_raw(Statement::from_string(
-            DbBackend::Postgres,
+            backend,
             format!(
                 "SELECT indexname FROM pg_indexes WHERE schemaname = '{SCHEMA}' ORDER BY indexname"
             ),
