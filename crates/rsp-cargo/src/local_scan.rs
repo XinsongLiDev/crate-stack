@@ -1,8 +1,9 @@
 //! 本地扫描：导入目录扫描、元数据重建、存储对账与后台扫描任务。
 //!
 //! 对齐 Java 版 LocalScanServiceImpl、LocalScanTaskServiceImpl 与
-//! LocalScanStorageIndexer 的 Cargo 分支。rustup 相关能力尚未迁移，
-//! 对应步骤以 skipped 条目显式说明，不静默跳过。
+//! LocalScanStorageIndexer。本模块负责收件箱遍历、静默期判断、归档与任务
+//! 生命周期，Cargo 步骤在本地实现；rustup 步骤通过 RustupScanDelegate
+//! 注入，从而保持 rsp-cargo 与 rsp-rustup 互不依赖。
 
 use std::path::{Path, PathBuf};
 
@@ -15,6 +16,7 @@ use rsp_infra::entity::crate_version::{self, Column as VersionColumn, Entity as 
 use rsp_infra::entity::local_scan_lease::{self, Column as LeaseColumn, Entity as LeaseEntity};
 use rsp_platform::environment::EnvironmentService;
 use rsp_platform::job::{JobLifecycle, JobQueue, JobStatus, JobTask, JobType, JobView};
+use rsp_platform::local_scan::{RustupScanDelegate, RustupScanFileType, RustupScanSink};
 use sea_orm::sea_query::Expr;
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, Condition, DatabaseConnection, EntityTrait, QueryFilter,
@@ -435,6 +437,71 @@ impl LocalScanAccumulator {
     }
 }
 
+impl RustupScanSink for LocalScanAccumulator {
+    fn increment_scanned(&mut self) {
+        self.scanned_files += 1;
+    }
+
+    fn record_imported(
+        &mut self,
+        path: &str,
+        file_type: RustupScanFileType,
+        count: i64,
+        message: &str,
+    ) {
+        LocalScanAccumulator::record_imported(
+            self,
+            path.to_owned(),
+            rustup_file_type(file_type),
+            count,
+            message.to_owned(),
+        );
+    }
+
+    fn record_skipped(
+        &mut self,
+        path: &str,
+        file_type: RustupScanFileType,
+        count: i64,
+        message: &str,
+    ) {
+        LocalScanAccumulator::record_skipped(
+            self,
+            path.to_owned(),
+            rustup_file_type(file_type),
+            count,
+            message.to_owned(),
+        );
+    }
+
+    fn record_failed(&mut self, path: &str, file_type: RustupScanFileType, message: &str) {
+        LocalScanAccumulator::record_failed(
+            self,
+            path.to_owned(),
+            rustup_file_type(file_type),
+            message.to_owned(),
+        );
+    }
+
+    fn record_deleted(&mut self, path: &str, file_type: RustupScanFileType, message: &str) {
+        LocalScanAccumulator::record_deleted(
+            self,
+            path.to_owned(),
+            rustup_file_type(file_type),
+            message.to_owned(),
+        );
+    }
+}
+
+/// 把 rustup 扫描文件类型映射为本地扫描文件类型。
+fn rustup_file_type(file_type: RustupScanFileType) -> LocalScanFileType {
+    match file_type {
+        RustupScanFileType::RustupFile => LocalScanFileType::RustupFile,
+        RustupScanFileType::RustupRepositoryBundle => LocalScanFileType::RustupRepositoryBundle,
+        RustupScanFileType::MetadataRecord => LocalScanFileType::MetadataRecord,
+    }
+}
+
 /// 本地扫描服务。
 #[derive(Debug, Clone)]
 pub struct LocalScanService {
@@ -442,6 +509,7 @@ pub struct LocalScanService {
     storage: LocalStorage,
     config: Config,
     queue: Option<std::sync::Arc<JobQueue>>,
+    rustup: Option<std::sync::Arc<dyn RustupScanDelegate>>,
 }
 
 impl LocalScanService {
@@ -452,7 +520,14 @@ impl LocalScanService {
             storage,
             config,
             queue: None,
+            rustup: None,
         }
+    }
+
+    /// 注入 rustup 域扫描委托；未注入时 rustup 步骤以 skipped 条目说明。
+    pub fn with_rustup(mut self, rustup: Option<std::sync::Arc<dyn RustupScanDelegate>>) -> Self {
+        self.rustup = rustup;
+        self
     }
 
     /// 注入任务队列；未注入时回退为直接 spawn。
@@ -937,10 +1012,24 @@ impl LocalScanService {
                 })
             }
             LocalScanFileType::RustupFile | LocalScanFileType::RustupRepositoryBundle => {
+                let scan_file_type = if matches!(file_type, LocalScanFileType::RustupFile) {
+                    RustupScanFileType::RustupFile
+                } else {
+                    RustupScanFileType::RustupRepositoryBundle
+                };
+                let Some(delegate) = self.rustup.as_ref() else {
+                    return Ok(ImportOutcome {
+                        imported: 0,
+                        skipped: 1,
+                        message: "rustup 域尚未迁移，本次跳过".to_owned(),
+                        registry_code: None,
+                    });
+                };
+                let outcome = delegate.import_inbox_file(file, scan_file_type).await?;
                 Ok(ImportOutcome {
-                    imported: 0,
-                    skipped: 1,
-                    message: "rustup 域尚未迁移，本次跳过".to_owned(),
+                    imported: outcome.imported,
+                    skipped: outcome.skipped,
+                    message: outcome.message,
                     registry_code: None,
                 })
             }
@@ -1092,6 +1181,11 @@ impl LocalScanService {
         );
         self.rebuild_artifact_metadata(&storage_root, &mut accumulator, false)
             .await?;
+        if let Some(delegate) = self.rustup.as_ref() {
+            delegate
+                .rebuild_metadata(&storage_root, request.dry_run(), &mut accumulator)
+                .await?;
+        }
         let response = accumulator.finish();
         if !request.dry_run() {
             self.refresh_indexes(&[DEFAULT_REGISTRY.to_owned()]).await;
@@ -1110,7 +1204,12 @@ impl LocalScanService {
             to_slash_path(&storage_root),
             request.dry_run(),
         );
-        let indexed_files = count_crate_files(&storage_root.join("cargo"));
+        let indexed_files = count_crate_files(&storage_root.join("cargo"))
+            + self
+                .rustup
+                .as_ref()
+                .map(|delegate| delegate.count_payload_files(&storage_root))
+                .unwrap_or(0);
         let remove_missing_records = indexed_files > 0;
         if !remove_missing_records {
             accumulator.record_skipped(
@@ -1124,12 +1223,18 @@ impl LocalScanService {
             .await?;
         self.reconcile_cargo_storage(&storage_root, &mut accumulator)
             .await?;
-        accumulator.record_skipped(
-            "rustup",
-            LocalScanFileType::MetadataRecord,
-            1,
-            "rustup 域尚未迁移，本次跳过 rustup 存储对账",
-        );
+        if let Some(delegate) = self.rustup.as_ref() {
+            delegate
+                .reconcile_storage(&storage_root, request.dry_run(), &mut accumulator)
+                .await?;
+        } else {
+            accumulator.record_skipped(
+                "rustup",
+                LocalScanFileType::MetadataRecord,
+                1,
+                "rustup 域尚未迁移，本次跳过 rustup 存储对账",
+            );
+        }
         let response = accumulator.finish();
         if !request.dry_run() {
             self.refresh_indexes(&[DEFAULT_REGISTRY.to_owned()]).await;
