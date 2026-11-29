@@ -10,6 +10,7 @@ pub mod local_scan;
 pub mod proxy;
 pub mod repository;
 pub mod search;
+pub mod sha256_cache;
 
 pub use admin::{AdminAuth, AdminSessionRequest, AdminSessionService, AdminSessionView};
 pub use artifact::{ArtifactCatalogService, ArtifactDownload, ArtifactView};
@@ -21,3 +22,4 @@ pub use local_scan::{RustupImportOutcome, RustupScanDelegate, RustupScanFileType
 pub use proxy::ProxyService;
 pub use repository::RepositoryService;
 pub use search::SearchCache;
+pub use sha256_cache::Sha256MtimeCache;
