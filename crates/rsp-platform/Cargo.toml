@@ -25,4 +25,5 @@ hex = "0.4"
 tokio.workspace = true
 
 [dev-dependencies]
+chrono.workspace = true
 tokio.workspace = true
