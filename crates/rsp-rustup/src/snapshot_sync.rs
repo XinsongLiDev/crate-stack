@@ -141,9 +141,18 @@ impl RustupSnapshotOnlineSyncService {
             )
             .await?;
         if request.include_rustup {
+            // update-root 与 dist 共用同一批上游：先按 dist 端点过滤 update 端点，
+            // 保证自更新与首次引导两条链路走同一个代理仓库。
+            let service = crate::update_root::RustupUpdateRootSyncService::new(
+                self.db.clone(),
+                self.config.clone(),
+                self.storage.clone(),
+            );
+            let rustup_version = service.sync(&request.host_triples, endpoints).await?;
             tracing::debug!(
                 snapshot_id = snapshot.id,
-                "rustup update-root 同步尚未迁移，本次跳过"
+                rustup_version,
+                "rustup update-root 预缓存完成"
             );
         }
         Ok(snapshot)

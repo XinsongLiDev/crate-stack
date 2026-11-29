@@ -15,6 +15,7 @@ pub mod release_service;
 pub mod snapshot_service;
 pub mod snapshot_sync;
 pub mod sync_task;
+pub mod update_root;
 
 pub use channel::Channel;
 pub use channel_service::{
@@ -79,4 +80,9 @@ pub use sync_task::{
     TASK_PHASE_PLANNING, TASK_STATUS_CANCELED, TASK_STATUS_CANCELING, TASK_STATUS_FAILED,
     TASK_STATUS_PARTIAL_FAILED, TASK_STATUS_PAUSED, TASK_STATUS_PENDING, TASK_STATUS_RUNNING,
     TASK_STATUS_STOPPED, TASK_STATUS_STOPPING, TASK_STATUS_SUCCESS,
+};
+pub use update_root::{
+    ARCHIVE_PREFIX, BOOTSTRAP_PREFIX, RELEASE_MANIFEST_FILE_NAME, RUSTUP_INIT_FILE_NAME,
+    RUSTUP_INIT_WINDOWS_FILE_NAME, RustupUpdateRootSyncService, SHA256_SUFFIX,
+    normalize_host_triples, parse_rustup_version, rustup_init_file_name,
 };
