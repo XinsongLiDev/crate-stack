@@ -235,7 +235,7 @@ async fn update_file_is_cached_and_registered() {
         return;
     };
     let root = upstream(|path| {
-        if path == "rustup/release-stable.toml" {
+        if path == "release-stable.toml" {
             (200, b"schema-version = \"1\"\n".to_vec())
         } else {
             (404, Vec::new())
@@ -266,7 +266,12 @@ async fn dist_without_endpoint_reports_upstream_missing() {
     let response = server(state)
         .get("/api/rustup/dist/channel-rust-stable.toml")
         .await;
-    response.assert_status_not_found();
+    // 与 Java 一致：端点未配置时返回 PROXY_UPSTREAM_MISSING（400），不是 404。
+    response.assert_status_bad_request();
+    assert_eq!(
+        response.json::<serde_json::Value>()["code"],
+        "PROXY_UPSTREAM_MISSING"
+    );
 }
 
 #[tokio::test]

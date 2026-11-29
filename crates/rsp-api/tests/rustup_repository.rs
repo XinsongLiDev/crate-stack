@@ -350,7 +350,8 @@ async fn multi_volume_export_and_upload_session_round_trip() {
             "/api/rustup-repositories/rustup/import-multivolume-sessions/{upload_id}"
         ))
         .await;
-    missing.assert_status_bad_request();
+    // Java ErrorCode.RUSTUP_UPLOAD_NOT_FOUND 为 404，会话在 complete 后已清理。
+    missing.assert_status_not_found();
     let body: Value = missing.json();
     assert_eq!(body["code"], "RUSTUP_UPLOAD_NOT_FOUND");
 }

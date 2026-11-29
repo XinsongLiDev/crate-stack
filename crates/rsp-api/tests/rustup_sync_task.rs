@@ -141,6 +141,15 @@ where
 
 /// 插入 rustup 仓库与代理绑定，返回代理 ID。
 async fn seed_rustup_proxy(database: &DatabaseConnection, dist_url: &str) -> i64 {
+    seed_rustup_proxy_with_update(database, dist_url, None).await
+}
+
+/// 插入 rustup 仓库与代理绑定，可同时配置 update-root。
+async fn seed_rustup_proxy_with_update(
+    database: &DatabaseConnection,
+    dist_url: &str,
+    update_url: Option<&str>,
+) -> i64 {
     let now = chrono::Utc::now().fixed_offset();
     let repository_id = repository::ActiveModel {
         code: Set("rustup".to_owned()),
@@ -160,7 +169,7 @@ async fn seed_rustup_proxy(database: &DatabaseConnection, dist_url: &str) -> i64
         name: Set("rustup 官方".to_owned()),
         protocol_type: Set(2),
         rustup_dist_url: Set(Some(dist_url.to_owned())),
-        rustup_update_url: Set(None),
+        rustup_update_url: Set(update_url.map(str::to_owned)),
         enabled: Set(true),
         created_at: Set(now),
         updated_at: Set(now),
@@ -544,4 +553,115 @@ async fn full_mode_downloads_files_to_dist_cache() {
     assert!(cached.is_file(), "缓存文件应存在：{}", cached.display());
     let bytes = std::fs::read(&cached).expect("读取缓存文件");
     assert_eq!(bytes, payload);
+}
+
+#[tokio::test]
+async fn include_rustup_caches_update_root_files() {
+    let Some((state, database, root)) = prepare().await else {
+        return;
+    };
+    let manifest = manifest_text();
+    let init_bytes = b"fake-rustup-init".to_vec();
+    let init_sha = sha256_hex(&init_bytes);
+    let release = "schema-version = \"1\"\nversion = \"1.28.1\"\n";
+    let stub = upstream(move |path| {
+        let body: Option<Vec<u8>> = match path.as_str() {
+            "dist/channel-rust-stable.toml" => Some(manifest.clone().into_bytes()),
+            "release-stable.toml" => Some(release.as_bytes().to_vec()),
+            "archive/1.28.1/x86_64-unknown-linux-gnu/rustup-init"
+            | "dist/x86_64-unknown-linux-gnu/rustup-init" => Some(init_bytes.clone()),
+            "archive/1.28.1/x86_64-unknown-linux-gnu/rustup-init.sha256"
+            | "dist/x86_64-unknown-linux-gnu/rustup-init.sha256" => {
+                Some(init_sha.clone().into_bytes())
+            }
+            _ => None,
+        };
+        match body {
+            Some(bytes) => (200, bytes),
+            None => (404, Vec::new()),
+        }
+    })
+    .await;
+    let proxy_id = seed_rustup_proxy_with_update(&database, &stub, Some(&stub)).await;
+    let server = server(Arc::clone(&state));
+    let response = create_task(
+        &server,
+        json!({
+            "version": "stable",
+            "mode": 1,
+            "includeRustup": true,
+            "hostTriples": ["x86_64-unknown-linux-gnu"],
+            "proxySelectionMode": 2,
+            "proxyRepositoryIds": [proxy_id]
+        }),
+    )
+    .await;
+    response.assert_status_ok();
+    let task_id = response.json::<Value>()["data"]["id"]
+        .as_i64()
+        .expect("任务 ID");
+    let task = wait_for_status(&server, task_id, &[6, 7, 8]).await;
+    assert_eq!(
+        task["data"]["status"].as_i64(),
+        Some(6),
+        "任务应成功：{task}"
+    );
+
+    let update_root = root.join("rustup/update-cache");
+    for relative in [
+        "release-stable.toml",
+        "archive/1.28.1/x86_64-unknown-linux-gnu/rustup-init",
+        "archive/1.28.1/x86_64-unknown-linux-gnu/rustup-init.sha256",
+        "dist/x86_64-unknown-linux-gnu/rustup-init",
+        "dist/x86_64-unknown-linux-gnu/rustup-init.sha256",
+    ] {
+        let cached = update_root.join(relative);
+        assert!(
+            cached.is_file(),
+            "update-root 缓存应存在：{}",
+            cached.display()
+        );
+    }
+    let cached_init = update_root.join("dist/x86_64-unknown-linux-gnu/rustup-init");
+    let bytes = std::fs::read(&cached_init).expect("读取 update-root 缓存");
+    assert_eq!(bytes, b"fake-rustup-init".to_vec());
+}
+
+#[tokio::test]
+async fn include_rustup_rejects_unsafe_host_triple() {
+    let Some((state, database, _root)) = prepare().await else {
+        return;
+    };
+    let manifest = manifest_text();
+    let release = "version = \"1.28.1\"\n";
+    let stub = upstream(move |path| match path.as_str() {
+        "dist/channel-rust-stable.toml" => (200, manifest.clone().into_bytes()),
+        "release-stable.toml" => (200, release.as_bytes().to_vec()),
+        _ => (404, Vec::new()),
+    })
+    .await;
+    let proxy_id = seed_rustup_proxy_with_update(&database, &stub, Some(&stub)).await;
+    let server = server(Arc::clone(&state));
+    let response = create_task(
+        &server,
+        json!({
+            "version": "stable",
+            "mode": 1,
+            "includeRustup": true,
+            "hostTriples": ["../etc/passwd"],
+            "proxySelectionMode": 2,
+            "proxyRepositoryIds": [proxy_id]
+        }),
+    )
+    .await;
+    response.assert_status_ok();
+    let task_id = response.json::<Value>()["data"]["id"]
+        .as_i64()
+        .expect("任务 ID");
+    let task = wait_for_status(&server, task_id, &[6, 7, 8]).await;
+    assert_eq!(
+        task["data"]["status"].as_i64(),
+        Some(8),
+        "非法 host triple 应让任务失败：{task}"
+    );
 }

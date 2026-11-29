@@ -64,7 +64,10 @@ async fn prepare() -> Option<(Arc<AppState>, DatabaseConnection)> {
 }
 
 fn server(state: Arc<AppState>) -> TestServer {
-    TestServer::new(rsp_api::build_router(state)).expect("测试服务器构建失败")
+    // 真实请求一定带 Host 头，axum-test 默认不发；对外地址推导依赖它。
+    let mut server = TestServer::new(rsp_api::build_router(state)).expect("测试服务器构建失败");
+    server.add_header(http::header::HOST, "localhost");
+    server
 }
 
 /// 插入一条 crate 版本记录并返回 ID。
@@ -205,7 +208,8 @@ async fn mismatched_index_path_is_rejected() {
     };
     let server = server(state);
     let response = server.get("/api/cargo/hosted/cf/g-/cfg").await;
-    response.assert_status(axum::http::StatusCode::BAD_REQUEST);
+    // Java CARGO_INDEX_PATH_MISMATCH 为 404。
+    response.assert_status(axum::http::StatusCode::NOT_FOUND);
     let body: Value = response.json();
     assert_eq!(
         body["errors"][0]["detail"],

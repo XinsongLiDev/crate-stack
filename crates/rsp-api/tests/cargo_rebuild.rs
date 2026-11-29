@@ -214,20 +214,41 @@ async fn rebuild_prunes_version_without_file() {
 }
 
 #[tokio::test]
-async fn rebuild_skips_files_from_other_registry() {
+async fn rebuild_ignores_files_outside_registry_scan_roots() {
     let Some((state, _database, root)) = prepare().await else {
         return;
     };
+    // 扫描根固定为 cargo/{registry}/uploads、cargo/hosted/{registry}、
+    // cargo/mirror/{registry}、cargo/proxy-cache/{registry}/crates 与 imports，
+    // 与 Java CargoCrateDiskCatalogService.cargoCrateScanRoots 完全一致；
+    // cargo/hosted/acme 不在 hosted 的扫描根内，因此既不计入 scanned 也不计入 skipped。
     write_crate(&root, "cargo/hosted/acme/demo/0.1.0", "demo", "0.1.0");
     let server = server(state);
 
     let response = server.post("/api/cargo/hosted/indexes/rebuild").await;
     response.assert_status_ok();
     let body: Value = response.json();
-    assert_eq!(body["data"]["scannedFileCount"], 1);
-    assert_eq!(body["data"]["skippedFileCount"], 1);
+    assert_eq!(body["data"]["scannedFileCount"], 0);
+    assert_eq!(body["data"]["skippedFileCount"], 0);
     assert_eq!(body["data"]["registeredVersionCount"], 0);
     assert_eq!(body["data"]["crateCount"], 0);
+}
+
+#[tokio::test]
+async fn rebuild_scans_files_under_registry_roots() {
+    let Some((state, _database, root)) = prepare().await else {
+        return;
+    };
+    write_crate(&root, "cargo/hosted/hosted/demo/0.1.0", "demo", "0.1.0");
+    let server = server(state);
+
+    let response = server.post("/api/cargo/hosted/indexes/rebuild").await;
+    response.assert_status_ok();
+    let body: Value = response.json();
+    assert_eq!(body["data"]["scannedFileCount"], 1);
+    assert_eq!(body["data"]["skippedFileCount"], 0);
+    assert_eq!(body["data"]["registeredVersionCount"], 1);
+    assert_eq!(body["data"]["crateCount"], 1);
 }
 
 #[tokio::test]
@@ -237,7 +258,10 @@ async fn rebuild_rejects_invalid_registry_code() {
     };
     let server = server(state);
 
-    let response = server.post("/api/cargo/Bad Registry/indexes/rebuild").await;
+    // axum-test 在构造请求时校验 URI，空格必须百分号编码才能到达 handler。
+    let response = server
+        .post("/api/cargo/Bad%20Registry/indexes/rebuild")
+        .await;
     response.assert_status_bad_request();
     let body: Value = response.json();
     assert_eq!(body["code"], "CARGO_REGISTRY_INVALID");

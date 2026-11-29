@@ -96,7 +96,11 @@ async fn seed_artifact(
         file_name: Set(format!("demo-{size_bytes}.crate")),
         storage_path: Set(storage_path.to_owned()),
         size_bytes: Set(size_bytes),
-        sha256: Set("0".repeat(64)),
+        // artifact 上有 (kind, sha256) 唯一索引，每个制品需要独立的摘要。
+        sha256: Set(format!(
+            "{:064x}",
+            ARTIFACT_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        )),
         content_type: Set(None),
         created_at: Set(now),
         updated_at: Set(now),
@@ -106,6 +110,9 @@ async fn seed_artifact(
     .await;
     assert!(inserted.is_ok(), "插入制品失败");
 }
+
+/// 制品摘要生成序号，避免 (kind, sha256) 唯一索引冲突。
+static ARTIFACT_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 /// 插入一个本地仓库登记行。
 async fn seed_repository(database: &DatabaseConnection, code: &str) {

@@ -151,7 +151,8 @@ async fn create_duplicate_code_is_rejected() {
         .await
         .assert_status_ok();
     let response = server.post("/api/repositories").json(&payload).await;
-    response.assert_status_bad_request();
+    // Java REPOSITORY_CODE_EXISTS 为 409。
+    response.assert_status_conflict();
     let body: Value = response.json();
     assert_eq!(body["code"], "REPOSITORY_CODE_EXISTS");
     assert!(body.get("data").is_none());
@@ -343,7 +344,8 @@ async fn missing_proxy_member_is_rejected() {
             ]
         }))
         .await;
-    response.assert_status_bad_request();
+    // Java PROXY_REPOSITORY_NOT_FOUND 为 404。
+    response.assert_status_not_found();
     let body: Value = response.json();
     assert_eq!(body["code"], "PROXY_REPOSITORY_NOT_FOUND");
 }

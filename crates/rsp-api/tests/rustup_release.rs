@@ -173,8 +173,12 @@ async fn sync_bundled_imports_without_overwriting() {
     assert_eq!(body["data"]["sourceKind"], 2);
     assert_eq!(body["data"]["fallbackUsed"], false);
     assert_eq!(body["data"]["updated"], 0);
-    assert!(body["data"]["imported"].as_i64().unwrap_or(0) > 0);
-    assert_eq!(body["data"]["total"], body["data"]["imported"]);
+    let imported = body["data"]["imported"].as_i64().unwrap_or(0);
+    let total = body["data"]["total"].as_i64().unwrap_or(0);
+    // 与 Java 一致：total 是内置目录条目数，imported 只统计新插入的行，
+    // 已存在的 1.80.0 被跳过（overwriteExisting=false），因此 imported = total - 1。
+    assert_eq!(total, 58);
+    assert_eq!(imported, total - 1);
     let existing = rustup_release_version::Entity::find()
         .filter(rustup_release_version::Column::Version.eq("1.80.0"))
         .one(&database)
@@ -186,10 +190,17 @@ async fn sync_bundled_imports_without_overwriting() {
 
 #[tokio::test]
 async fn sync_official_falls_back_to_bundled_catalog() {
-    let Some((state, database, _root)) = prepare().await else {
+    let Some((state, _database, _root)) = prepare().await else {
         return;
     };
-    let response = server(state).post("/api/rustup/releases/sync").await;
+    // 官方发布页在测试机上通常可达，这里显式指向不可达地址以稳定触发内置目录兜底。
+    let mut config = state.config().clone();
+    config.rustup_release_sync.official_releases_url = "http://127.0.0.1:1/releases/".to_owned();
+    let database = state.require_database().expect("数据库应可用").clone();
+    let offline_official = AppState::with_database(config, database.clone());
+    let response = server(offline_official)
+        .post("/api/rustup/releases/sync")
+        .await;
     response.assert_status_ok();
     let body: Value = response.json();
     assert_eq!(body["data"]["fallbackUsed"], true);
@@ -234,7 +245,7 @@ async fn sync_bundled_requires_admin_token_when_enabled() {
     response.assert_status_unauthorized();
     let allowed = server(guarded)
         .post("/api/rustup/releases/sync-bundled")
-        .add_header("x-admin-token", "secret-token")
+        .add_header("authorization", "Bearer secret-token")
         .await;
     allowed.assert_status_ok();
     let body: Value = allowed.json();

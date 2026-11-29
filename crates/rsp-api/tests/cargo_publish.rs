@@ -76,7 +76,10 @@ async fn prepare_with(
 }
 
 fn server(state: Arc<AppState>) -> TestServer {
-    TestServer::new(rsp_api::build_router(state)).expect("测试服务器构建失败")
+    // 真实请求一定带 Host 头，axum-test 默认不发；对外地址推导依赖它。
+    let mut server = TestServer::new(rsp_api::build_router(state)).expect("测试服务器构建失败");
+    server.add_header(http::header::HOST, "localhost");
+    server
 }
 
 /// 构造 Cargo publish 请求体：小端 u32 元数据长度 + JSON + 小端 u32 crate 长度 + crate 字节。
@@ -303,7 +306,12 @@ async fn publish_rejects_truncated_body() {
 
 #[tokio::test]
 async fn owners_are_listed_and_added() {
-    let Some((state, database)) = prepare().await else {
+    // owner 变更依赖认证中间件注入的 Cargo 用户，与 Java 一致需启用 cargo.auth。
+    let Some((state, database)) = prepare_with(|config| {
+        config.cargo.auth.enabled = true;
+    })
+    .await
+    else {
         return;
     };
     seed_user(&database, "alice", "token-alice").await;
@@ -322,6 +330,7 @@ async fn owners_are_listed_and_added() {
 
     let response = server
         .get("/api/cargo/hosted/api/v1/crates/demo/owners")
+        .add_header("authorization", "token-alice")
         .await;
     response.assert_status_ok();
     let body: Value = response.json();
@@ -342,11 +351,17 @@ async fn owners_are_listed_and_added() {
 
 #[tokio::test]
 async fn owners_require_manage_permission() {
-    let Some((state, database)) = prepare().await else {
+    // owner 变更依赖认证中间件注入的 Cargo 用户，与 Java 一致需启用 cargo.auth。
+    let Some((state, database)) = prepare_with(|config| {
+        config.cargo.auth.enabled = true;
+    })
+    .await
+    else {
         return;
     };
     seed_user(&database, "alice", "token-alice").await;
     seed_user(&database, "bob", "token-bob").await;
+    let _carol_id = seed_user(&database, "carol", "token-carol").await;
     seed_version(&database, "demo", "0.1.0").await;
     let server = server(state);
 
@@ -357,9 +372,10 @@ async fn owners_require_manage_permission() {
         .await;
     response.assert_status_ok();
 
+    // carol 不是 owner，无权继续管理 owner 列表。
     let response = server
         .put("/api/cargo/hosted/api/v1/crates/demo/owners")
-        .add_header("authorization", "token-bob")
+        .add_header("authorization", "token-carol")
         .json(&json!({ "users": ["alice"] }))
         .await;
     response.assert_status_forbidden();
@@ -372,7 +388,12 @@ async fn owners_require_manage_permission() {
 
 #[tokio::test]
 async fn owners_cannot_remove_last_owner() {
-    let Some((state, database)) = prepare().await else {
+    // owner 变更依赖认证中间件注入的 Cargo 用户，与 Java 一致需启用 cargo.auth。
+    let Some((state, database)) = prepare_with(|config| {
+        config.cargo.auth.enabled = true;
+    })
+    .await
+    else {
         return;
     };
     seed_user(&database, "alice", "token-alice").await;

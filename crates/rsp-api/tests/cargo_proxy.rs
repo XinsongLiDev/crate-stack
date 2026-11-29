@@ -254,7 +254,8 @@ async fn proxy_download_caches_crate_and_registers_version() {
     let archive = crate_archive("demo", "1.0.0");
     let served = archive.clone();
     let root = upstream(move |path| {
-        if path == "demo/1.0.0/download" {
+        // crate 下载根是 API 形式（.../api/v1/crates），相对路径再追加 {crate}/{version}/download。
+        if path == "api/v1/crates/demo/1.0.0/download" {
             (200, served.clone())
         } else {
             (404, Vec::new())

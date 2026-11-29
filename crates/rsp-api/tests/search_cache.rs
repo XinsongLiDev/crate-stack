@@ -89,7 +89,10 @@ async fn seed_artifact(database: &DatabaseConnection, name: &str) -> i64 {
         file_name: Set(format!("{name}-1.0.0.bin")),
         storage_path: Set(format!("artifacts/{name}-1.0.0.bin")),
         size_bytes: Set(8),
-        sha256: Set("c".repeat(64)),
+        // (kind, sha256) 唯一：按名称派生摘要，避免同一用例内的制品互相冲突。
+        sha256: Set(hex::encode(<sha2::Sha256 as sha2::Digest>::digest(
+            name.as_bytes(),
+        ))),
         content_type: Set(Some("application/octet-stream".to_owned())),
         created_at: Set(now),
         updated_at: Set(now),

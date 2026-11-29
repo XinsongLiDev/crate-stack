@@ -6,7 +6,7 @@
 use axum_test::TestServer;
 use rsp_api::AppState;
 use rsp_config::Config;
-use rsp_infra::entity::job;
+use rsp_infra::entity::{job, proxy_repository, repository, repository_proxy_binding};
 use sea_orm::{
     ActiveModelTrait, ConnectOptions, ConnectionTrait, Database, DatabaseConnection, Set,
 };
@@ -99,6 +99,56 @@ async fn seed_job(database: &DatabaseConnection, job_type: i32, status: i32, tit
     .await;
     assert!(inserted.is_ok(), "插入任务失败");
     inserted.expect("插入任务失败").id
+}
+
+/// 为 rustup 仓库插入一个可用的 dist 代理绑定。
+///
+/// rustup 同步任务要求 rustup 仓库存在启用的 RUSTUP_DIST 端点，否则返回
+/// RUSTUP_SYNC_PROXY_MISSING（Java ErrorCode.java:509，400）。
+async fn seed_rustup_proxy(database: &DatabaseConnection) -> i64 {
+    let now = chrono::Utc::now().fixed_offset();
+    let repository_id = repository::ActiveModel {
+        code: Set("rustup".to_owned()),
+        name: Set("rustup 仓库".to_owned()),
+        kind: Set(2),
+        enabled: Set(true),
+        created_at: Set(now),
+        updated_at: Set(now),
+        ..Default::default()
+    }
+    .insert(database)
+    .await
+    .expect("插入仓库失败")
+    .id;
+    let proxy_id = proxy_repository::ActiveModel {
+        code: Set("rust-lang-static".to_owned()),
+        name: Set("rustup 官方".to_owned()),
+        protocol_type: Set(2),
+        rustup_dist_url: Set(Some("https://static.rust-lang.org".to_owned())),
+        rustup_update_url: Set(Some("https://static.rust-lang.org/rustup".to_owned())),
+        enabled: Set(true),
+        created_at: Set(now),
+        updated_at: Set(now),
+        ..Default::default()
+    }
+    .insert(database)
+    .await
+    .expect("插入代理仓库失败")
+    .id;
+    repository_proxy_binding::ActiveModel {
+        repository_id: Set(repository_id),
+        proxy_repository_id: Set(proxy_id),
+        priority: Set(10),
+        failover_policy: Set("FIRST_SUCCESS".to_owned()),
+        enabled: Set(true),
+        created_at: Set(now),
+        updated_at: Set(now),
+        ..Default::default()
+    }
+    .insert(database)
+    .await
+    .expect("插入代理绑定失败");
+    proxy_id
 }
 
 #[tokio::test]
@@ -383,6 +433,7 @@ async fn create_rustup_sync_returns_job_view() {
     let Some(database) = prepare().await else {
         return;
     };
+    seed_rustup_proxy(&database).await;
     let mut config = test_config();
     config.deployment.mode = rsp_config::DeploymentMode::Mixed;
     let response = server(config, database)

@@ -147,7 +147,7 @@ async fn seed_snapshot(
         file_name: Set("rustc-1.79.0-x86_64-unknown-linux-gnu.tar.xz".to_owned()),
         upstream_url: Set("https://static.rust-lang.org/dist/2024-06-13/rustc-1.79.0-x86_64-unknown-linux-gnu.tar.xz".to_owned()),
         storage_path: Set(Some(package_relative)),
-        sha256: Set(Some("b".repeat(64))),
+        sha256: Set(Some(hex::encode(<sha2::Sha256 as sha2::Digest>::digest(package)))),
         size_bytes: Set(package.len() as i64),
         available: Set(true),
         status: Set(package_status),
@@ -307,11 +307,11 @@ async fn promote_requires_admin_token_when_enabled() {
         .await;
     response.assert_status_unauthorized();
     let body: Value = response.json();
-    assert_eq!(body["code"], "ADMIN_AUTH_REQUIRED");
+    assert_eq!(body["code"], "ADMIN_UNAUTHORIZED");
 
     let response = server
         .post(&format!("/api/rustup/channels/{snapshot_id}/promote"))
-        .add_header("x-admin-token", "s3cret")
+        .add_header("authorization", "Bearer s3cret")
         .json(&json!({ "channel": "stable" }))
         .await;
     response.assert_status_ok();
