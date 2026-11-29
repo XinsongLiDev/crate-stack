@@ -30,7 +30,7 @@ Java 版每项能力在 Rust 版的状态，作为迁移进度唯一事实来源
 | 代理连通性测试 | `/api/proxy-repositories/{id}/test` | 已实现 |
 | 任务查询与创建 | `/api/jobs` | 已实现（列表、详情、`POST /api/jobs/rustup-sync`） |
 | 仪表盘 | `/api/dashboard` | 已实现 |
-| 网络环境探测 | `/api/system/network-environment` | 已实现 |
+| 网络环境探测 | `/api/system/network-environment` | 已实现；探测结果按 `probe_cache_ttl_ms` 进程级缓存 + single-flight，超时取 `probe_timeout_ms`，auto 模式含 rustup 官方目录探测目标 |
 | 管理端会话 | `/api/admin/session` | 已实现（含认证中间件） |
 
 ## Cargo 域
