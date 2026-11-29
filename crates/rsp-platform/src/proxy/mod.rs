@@ -10,6 +10,8 @@
 //! - service：领域服务
 
 pub mod cache;
+pub mod cleanup;
+pub mod concurrency;
 pub mod discovery;
 pub mod endpoint;
 pub mod fetch;
@@ -20,7 +22,17 @@ pub mod service;
 pub mod support;
 
 pub use crate::repository::model::{ProxyBindingView, ProxyRepositoryView};
-pub use cache::{ProxyCacheMetadataService, UpstreamMetadata, storage_path_of};
+pub use cache::{ProxyCacheMetadataService, UpstreamMetadata, normalize_path_key, storage_path_of};
+pub use cleanup::{
+    CARGO_PROXY_CACHE_ROOT, CLIENT_MANIFEST_DIRECTORY, ProxyCacheCleanupReport,
+    ProxyCacheCleanupService, RUSTUP_DIST_CACHE_ROOT, RUSTUP_UPDATE_BOOTSTRAP_ROOT,
+    RUSTUP_UPDATE_CACHE_ROOT, TMP_ROOT, is_derived_client_manifest, is_rustup_bootstrap_file,
+};
+pub use concurrency::{
+    ActiveCachePathGuard, ActiveCachePaths, DEFAULT_MAX_CONCURRENT_DOWNLOADS,
+    ProxyDownloadConcurrencyLimiter, ProxyDownloadPermit, endpoint_key, global_active_paths,
+    global_limiter, global_limiter_arc,
+};
 pub use discovery::UpstreamDiscovery;
 pub use endpoint::{
     EffectiveProxyEndpoint, ProxyCacheEntryState, ProxyCacheNamespace, ProxyCachePolicy,

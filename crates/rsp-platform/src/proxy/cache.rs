@@ -7,7 +7,7 @@ use chrono::Utc;
 use rsp_common::AppError;
 use rsp_infra::entity::proxy_cache_entry;
 use rsp_infra::storage::{LocalStorage, StoredObject};
-use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, Set};
+use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, QueryOrder, Set};
 
 use super::endpoint::{
     ProxyCacheEntryState, ProxyCacheNamespace, ProxyCacheRequest, normalize_repository_code,
@@ -224,6 +224,54 @@ impl ProxyCacheMetadataService {
         }
     }
 
+    /// 列出全部缓存条目，供清理任务遍历。
+    pub async fn find_all(&self) -> Result<Vec<proxy_cache_entry::Model>, AppError> {
+        proxy_cache_entry::Entity::find()
+            .order_by_asc(proxy_cache_entry::Column::Id)
+            .all(&self.db)
+            .await
+            .map_err(map_db_error)
+    }
+
+    /// 过滤出仍被领域表引用的相对路径。
+    ///
+    /// 对应 Java 版 `findDomainReferencedPaths`：按 500 一批查询 `artifact`、
+    /// `crate_version`、`rustup_package_file` 的存储路径；查询异常时按「全部已引用」
+    /// 返回，避免误删仍在使用的缓存文件。
+    pub async fn find_domain_referenced_paths(
+        &self,
+        paths: &[String],
+    ) -> std::collections::HashSet<String> {
+        const BATCH_SIZE: usize = 500;
+        let mut referenced = std::collections::HashSet::new();
+        for batch in paths.chunks(BATCH_SIZE) {
+            let candidates: Vec<String> = batch
+                .iter()
+                .map(|value| normalize_path_key(value))
+                .filter(|value| !value.is_empty())
+                .collect();
+            if candidates.is_empty() {
+                continue;
+            }
+            match domain_paths(&self.db, &candidates).await {
+                Ok(found) => referenced.extend(found.into_iter().map(|v| normalize_path_key(&v))),
+                Err(error) => {
+                    tracing::warn!(
+                        error = %error,
+                        "查询代理缓存领域引用失败，按全部已引用处理"
+                    );
+                    referenced.extend(candidates);
+                }
+            }
+        }
+        referenced
+    }
+
+    /// 底层存储句柄。
+    pub fn storage(&self) -> &LocalStorage {
+        &self.storage
+    }
+
     async fn lookup(
         &self,
         namespace: ProxyCacheNamespace,
@@ -340,6 +388,58 @@ fn is_unique_violation(error: &sea_orm::DbErr) -> bool {
 fn map_db_error(error: sea_orm::DbErr) -> AppError {
     tracing::error!(error = %error, "代理缓存元数据数据库操作失败");
     AppError::new(rsp_common::ErrorCode::InternalError).with_source(error)
+}
+
+/// 存储相对路径归一化：统一正斜杠并去掉 `.` 段。
+///
+/// 对应 Java 版 `ProxyFetchSupport.normalizedPathKey`。
+pub fn normalize_path_key(value: &str) -> String {
+    let trimmed = value.trim().replace('\\', "/");
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let mut parts: Vec<&str> = Vec::new();
+    for part in trimmed.split('/') {
+        match part {
+            "" | "." => continue,
+            ".." => {
+                parts.pop();
+            }
+            other => parts.push(other),
+        }
+    }
+    parts.join("/")
+}
+
+/// 在领域表中查找给定存储路径的引用情况。
+async fn domain_paths(
+    db: &DatabaseConnection,
+    candidates: &[String],
+) -> Result<Vec<String>, AppError> {
+    use rsp_infra::entity::{artifact, crate_version, rustup_package_file};
+
+    let mut referenced: Vec<String> = Vec::new();
+    let artifacts = artifact::Entity::find()
+        .filter(artifact::Column::StoragePath.is_in(candidates.iter().cloned()))
+        .all(db)
+        .await
+        .map_err(map_db_error)?;
+    referenced.extend(artifacts.into_iter().map(|row| row.storage_path));
+
+    let versions = crate_version::Entity::find()
+        .filter(crate_version::Column::StoragePath.is_in(candidates.iter().cloned()))
+        .all(db)
+        .await
+        .map_err(map_db_error)?;
+    referenced.extend(versions.into_iter().map(|row| row.storage_path));
+
+    let files = rustup_package_file::Entity::find()
+        .filter(rustup_package_file::Column::StoragePath.is_in(candidates.iter().cloned()))
+        .all(db)
+        .await
+        .map_err(map_db_error)?;
+    referenced.extend(files.into_iter().filter_map(|row| row.storage_path));
+    Ok(referenced)
 }
 
 /// 读取缓存条目所属的存储相对路径。

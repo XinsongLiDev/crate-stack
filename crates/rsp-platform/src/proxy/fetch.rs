@@ -19,6 +19,10 @@ use sea_orm::DatabaseConnection;
 use crate::environment::EnvironmentService;
 
 use super::cache::{ProxyCacheMetadataService, UpstreamMetadata};
+use super::concurrency::{
+    ActiveCachePathGuard, ActiveCachePaths, ProxyDownloadConcurrencyLimiter, global_active_paths,
+    global_limiter_arc,
+};
 use super::endpoint::{
     EffectiveProxyEndpoint, ProxyCacheEntryState, ProxyCacheNamespace, ProxyCachePolicy,
     ProxyCacheRequest, source_fingerprint, usable_endpoints,
@@ -45,6 +49,8 @@ pub struct ProxyFetcher {
     storage: LocalStorage,
     metadata: ProxyCacheMetadataService,
     flights: Arc<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
+    concurrency: Arc<ProxyDownloadConcurrencyLimiter>,
+    active_paths: Arc<ActiveCachePaths>,
 }
 
 impl std::fmt::Debug for ProxyFetcher {
@@ -63,12 +69,15 @@ impl ProxyFetcher {
             storage.clone(),
             config.proxy.cache.last_access_update_interval_ms,
         );
+        let concurrency = global_limiter_arc(&config);
         Self {
             db,
             config,
             storage,
             metadata,
             flights: Arc::new(Mutex::new(HashMap::new())),
+            concurrency,
+            active_paths: global_active_paths(),
         }
     }
 
@@ -85,6 +94,7 @@ impl ProxyFetcher {
     ) -> Result<ProxyFetchResult, AppError> {
         let policy = request.policy(&self.config.proxy.cache);
         let relative = request.cache_relative_path();
+        let _active = self.mark_active(request);
         let cached = self.cached_file(&relative).await;
         let intranet = self.is_intranet().await;
         let endpoints = usable_endpoints(endpoints);
@@ -176,6 +186,11 @@ impl ProxyFetcher {
             .await
     }
 
+    /// 登记活跃缓存路径，供清理任务跳过正在写入的文件。
+    fn mark_active(&self, request: &ProxyCacheRequest) -> ActiveCachePathGuard {
+        self.active_paths.insert(&request.cache_key())
+    }
+
     /// 拉取上游文本，超过上限直接报错。
     pub async fn fetch_text(
         &self,
@@ -196,6 +211,7 @@ impl ProxyFetcher {
         for endpoint in endpoints {
             let attempts = endpoint.retry_attempts();
             for attempt in 1..=attempts {
+                let _permit = self.concurrency.acquire(endpoint).await?;
                 match self.request_text(endpoint, upstream_path, max_bytes).await {
                     Ok(text) => return Ok(text),
                     Err(error) => {
@@ -314,6 +330,7 @@ impl ProxyFetcher {
             support::ensure_capability_allowed(&self.config, kind)?;
             let attempts = endpoint.retry_attempts();
             for attempt in 1..=attempts {
+                let _permit = self.concurrency.acquire(endpoint).await?;
                 match self
                     .attempt(request, endpoint, entry, &fingerprint, policy)
                     .await
