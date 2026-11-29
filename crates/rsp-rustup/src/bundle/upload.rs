@@ -132,13 +132,17 @@ impl RustupMultiVolumeUploadService {
         validate_upload_id(upload_id)?;
         let storage = self.storage.clone();
         let upload_id_owned = upload_id.to_owned();
-        let (manifest_path, volume_paths, selection) =
+        let prepared =
             tokio::task::spawn_blocking(move || prepare_complete(&storage, &upload_id_owned))
                 .await
                 .map_err(join_error)??;
         let responses = self
             .importer
-            .import_multi_volume(manifest_path, volume_paths, selection)
+            .import_multi_volume(
+                prepared.manifest_path,
+                prepared.volume_paths,
+                prepared.selection,
+            )
             .await?;
         let storage = self.storage.clone();
         let upload_id_owned = upload_id.to_owned();
@@ -297,17 +301,17 @@ fn store_volume(
     })
 }
 
-fn prepare_complete(
-    storage: &LocalStorage,
-    upload_id: &str,
-) -> Result<
-    (
-        PathBuf,
-        Vec<PathBuf>,
-        Option<RustupRepositoryImportSelection>,
-    ),
-    AppError,
-> {
+/// 提交阶段从会话目录整理出的导入入参。
+struct PreparedComplete {
+    /// 多卷清单路径。
+    manifest_path: PathBuf,
+    /// 分卷清单：含 manifest 记录的文件名与本地落盘路径。
+    volume_paths: Vec<(String, PathBuf)>,
+    /// 可选导入筛选条件。
+    selection: Option<RustupRepositoryImportSelection>,
+}
+
+fn prepare_complete(storage: &LocalStorage, upload_id: &str) -> Result<PreparedComplete, AppError> {
     let manifest = read_session_manifest(storage, upload_id)?;
     let manifest_path = session_manifest_path(storage, upload_id)?;
     let mut volume_paths = Vec::with_capacity(manifest.volumes.len());
@@ -321,11 +325,17 @@ fn prepare_complete(
                 "分卷未全部上传",
             ));
         }
-        volume_paths.push(path);
+        // 会话落盘名是 index.tar，导入侧按 manifest 记录的文件名匹配分卷，
+        // 因此这里必须把原始文件名一并带回。
+        volume_paths.push((volume.file_name.trim().to_owned(), path));
     }
     touch_session(storage, upload_id, &manifest)?;
     let selection = read_session_selection(storage, upload_id)?;
-    Ok((manifest_path, volume_paths, selection))
+    Ok(PreparedComplete {
+        manifest_path,
+        volume_paths,
+        selection,
+    })
 }
 
 fn read_session_manifest(

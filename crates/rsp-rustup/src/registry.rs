@@ -85,7 +85,7 @@ impl RustupArtifactRegistryService {
             package_name: Set(package_name.map(str::to_owned)),
             package_version: Set(package_version.map(str::to_owned)),
             file_name: Set(file_name.to_owned()),
-            storage_path: Set(slash_path(&stored.relative_path)),
+            storage_path: Set(self.storage_relative_path(&stored.relative_path)),
             size_bytes: Set(stored.size as i64),
             sha256: Set(sha256),
             content_type: Set(Some(RUSTUP_CONTENT_TYPE.to_owned())),
@@ -95,6 +95,17 @@ impl RustupArtifactRegistryService {
         };
         model.insert(&self.db).await.map_err(map_db_error)?;
         Ok(())
+    }
+
+    /// 把存储层返回的绝对路径转成入库用的相对路径。
+    ///
+    /// StoredObject.relative_path 是规范化后的绝对路径，直接入库会让下载与对账
+    /// 都无法按存储根解析，因此统一剥离存储根后再写库。
+    fn storage_relative_path(&self, absolute: &std::path::Path) -> String {
+        match absolute.strip_prefix(self.storage.root()) {
+            Ok(relative) => slash_path(relative),
+            Err(_) => slash_path(absolute),
+        }
     }
 
     /// 登记代理缓存命中的 rustup 文件，并返回关联到的快照 ID。

@@ -25,7 +25,7 @@ use super::{
 use crate::path::{DIST_CACHE_ROOT, dist_cache_path};
 use crate::registry::{
     ARTIFACT_KIND_RUSTUP_FILE, ARTIFACT_SOURCE_SYNC, PARTIAL_FAILURE_MESSAGE, RUSTUP_CONTENT_TYPE,
-    SNAPSHOT_STATUS_FAILED, slash_path,
+    SNAPSHOT_STATUS_FAILED,
 };
 use crate::snapshot_sync::{SNAPSHOT_MODE_METADATA, normalize_hash};
 use chrono::{DateTime, FixedOffset, Utc};
@@ -150,7 +150,7 @@ impl RustupRepositoryV2Importer {
     pub async fn import_multi_volume(
         &self,
         manifest_path: PathBuf,
-        volume_paths: Vec<PathBuf>,
+        volume_paths: Vec<(String, PathBuf)>,
         selection: Option<RustupRepositoryImportSelection>,
     ) -> Result<Vec<RustupSnapshotImportResponse>, AppError> {
         if !manifest_path.is_file() {
@@ -1021,7 +1021,8 @@ async fn upsert_bundle_package_file<C: ConnectionTrait>(
             return Ok(());
         }
         if is_reusable_downloaded_file(model, file, storage) {
-            let active = package_file_active(Some(model), file, None, storage, now);
+            let mut active = package_file_active(Some(model), file, None, storage, now);
+            active.snapshot_id = Set(snapshot_id);
             active.update(txn).await.map_err(map_db_error)?;
             stats.reused_files += 1;
             stats.updated_metadata += 1;
@@ -1030,7 +1031,9 @@ async fn upsert_bundle_package_file<C: ConnectionTrait>(
     }
     match blob {
         Some(stored) => {
-            let active = package_file_active(existing.as_ref(), file, Some(stored), storage, now);
+            let mut active =
+                package_file_active(existing.as_ref(), file, Some(stored), storage, now);
+            active.snapshot_id = Set(snapshot_id);
             match &existing {
                 Some(_) => {
                     active.update(txn).await.map_err(map_db_error)?;
@@ -1042,6 +1045,7 @@ async fn upsert_bundle_package_file<C: ConnectionTrait>(
             }
             register_imported_artifact(
                 txn,
+                storage,
                 Some(file.package_name.as_str()),
                 Some(snapshot_version),
                 &file.file_name,
@@ -1052,7 +1056,8 @@ async fn upsert_bundle_package_file<C: ConnectionTrait>(
             stats.imported_files += 1;
         }
         None => {
-            let active = package_file_active(existing.as_ref(), file, None, storage, now);
+            let mut active = package_file_active(existing.as_ref(), file, None, storage, now);
+            active.snapshot_id = Set(snapshot_id);
             match &existing {
                 Some(_) => {
                     active.update(txn).await.map_err(map_db_error)?;
@@ -1078,6 +1083,7 @@ async fn upsert_bundle_package_file<C: ConnectionTrait>(
 /// 在调用方事务内登记 rustup 制品。
 async fn register_imported_artifact<C: ConnectionTrait>(
     txn: &C,
+    storage: &LocalStorage,
     package_name: Option<&str>,
     package_version: Option<&str>,
     file_name: &str,
@@ -1103,7 +1109,7 @@ async fn register_imported_artifact<C: ConnectionTrait>(
         package_name: Set(package_name.map(str::to_owned)),
         package_version: Set(package_version.map(str::to_owned)),
         file_name: Set(file_name.to_owned()),
-        storage_path: Set(slash_path(&stored.relative_path)),
+        storage_path: Set(storage_relative_path(&stored.relative_path, storage)),
         size_bytes: Set(stored.size as i64),
         sha256: Set(sha256),
         content_type: Set(Some(RUSTUP_CONTENT_TYPE.to_owned())),
@@ -1476,7 +1482,7 @@ fn validate_multi_volume_plans(plans: &[ImportPlan]) -> Result<(), AppError> {
 fn import_multi_volume_sync(
     storage: &LocalStorage,
     manifest_path: &Path,
-    volume_paths: &[PathBuf],
+    volume_paths: &[(String, PathBuf)],
     selection: Option<&RustupRepositoryImportSelection>,
 ) -> Result<Vec<ImportPlan>, AppError> {
     let bytes = std::fs::read(manifest_path).map_err(io_error)?;
@@ -1491,23 +1497,20 @@ fn import_multi_volume_sync(
         ));
     }
     let mut by_name: BTreeMap<String, &Path> = BTreeMap::new();
-    for path in volume_paths {
+    for (name, path) in volume_paths {
         if !path.is_file() {
             return Err(AppError::new(ErrorCode::RustupRepositoryV2VolumeNotFound));
         }
-        let Some(name) = path.file_name().and_then(|value| value.to_str()) else {
-            return Err(AppError::with_message(
-                ErrorCode::RustupRepositoryV2VolumeInvalid,
-                "rustup 仓库多卷文件名不合法",
-            ));
-        };
-        if name.trim().is_empty() {
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
             return Err(AppError::with_message(
                 ErrorCode::RustupRepositoryV2VolumeInvalid,
                 "rustup 仓库多卷文件名不合法",
             ));
         }
-        by_name.insert(name.to_owned(), path.as_path());
+        if by_name.insert(trimmed.to_owned(), path.as_path()).is_some() {
+            return Err(AppError::new(ErrorCode::RustupRepositoryV2VolumeDuplicate));
+        }
     }
     let mut ordered: Vec<PathBuf> = Vec::new();
     for volume in &manifest.volumes {

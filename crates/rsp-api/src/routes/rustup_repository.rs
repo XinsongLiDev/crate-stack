@@ -345,14 +345,14 @@ async fn import_multi_volume(
     tokio::fs::write(&manifest_path, &manifest)
         .await
         .map_err(|error| io_error(&error))?;
-    let mut volume_paths: Vec<PathBuf> = Vec::new();
+    let mut volume_paths: Vec<(String, PathBuf)> = Vec::new();
     for (index, (file_name, bytes)) in volumes.iter().enumerate() {
         let name = safe_volume_file_name(file_name, index);
         let path = directory.join(&name);
         tokio::fs::write(&path, bytes)
             .await
             .map_err(|error| io_error(&error))?;
-        volume_paths.push(path);
+        volume_paths.push((name, path));
     }
     let result = importer(&state)?
         .import_multi_volume(manifest_path, volume_paths, selection)
@@ -405,13 +405,13 @@ fn resolve_max_volume_size(value: Option<i64>) -> Result<i64, ApiError> {
 }
 
 fn export_service(state: &AppState) -> Result<RustupRepositoryExportService, ApiError> {
-    Ok(RustupRepositoryExportService::from_config(
+    Ok(RustupRepositoryExportService::new(
         RustupRepositoryExportPlanner::new(
             state.require_database()?.clone(),
             state.storage().clone(),
         ),
         state.storage().clone(),
-        state.config(),
+        Arc::clone(state.export_capacity()),
     ))
 }
 
