@@ -9,6 +9,7 @@ pub mod job;
 pub mod local_scan;
 pub mod proxy;
 pub mod repository;
+pub mod search;
 
 pub use admin::{AdminAuth, AdminSessionRequest, AdminSessionService, AdminSessionView};
 pub use artifact::{ArtifactCatalogService, ArtifactDownload, ArtifactView};
@@ -19,3 +20,4 @@ pub use job::{JobQueue, JobQueueStats, JobService, JobStatus, JobTask, JobType, 
 pub use local_scan::{RustupImportOutcome, RustupScanDelegate, RustupScanFileType, RustupScanSink};
 pub use proxy::ProxyService;
 pub use repository::RepositoryService;
+pub use search::SearchCache;
