@@ -18,6 +18,7 @@ pub mod fetch;
 pub mod model;
 pub mod preset;
 pub mod probe;
+pub mod revalidation;
 pub mod service;
 pub mod support;
 
@@ -50,4 +51,5 @@ pub use model::{
 pub use preset::{
     PRESETS, ProxyPresetRegistry, ProxyPresetSource, default_registry, install_default,
 };
+pub use revalidation::{ProxyRevalidationQueue, RevalidationAdmission, global_revalidation_queue};
 pub use service::{DEFAULT_CARGO_PROXY_CODE, DEFAULT_RUSTUP_PROXY_CODE, ProxyService};

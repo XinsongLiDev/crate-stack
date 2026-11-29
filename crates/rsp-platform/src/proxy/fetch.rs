@@ -2,7 +2,7 @@
 //!
 //! 对应 Java 版 `HttpProxyFetchService` + `ProxyFetchSupport`。差异：
 //! - 没有边下边回传的 tee 通道，代理下载一律先完整落盘再返回文件响应；
-//! - 后台重新验证用 `tokio::spawn` 触发，失败只记录日志并保留旧内容。
+//! - 后台重新验证由 `ProxyRevalidationQueue` 有界执行器承载，队列满时保留旧内容。
 
 use std::collections::HashMap;
 use std::io::Cursor;
@@ -28,6 +28,9 @@ use super::endpoint::{
     ProxyCacheRequest, source_fingerprint, usable_endpoints,
 };
 use super::model::ProxyEndpointKind;
+use super::revalidation::{
+    ProxyRevalidationQueue, RevalidationAdmission, global_revalidation_queue,
+};
 use super::support;
 
 /// 代理拉取结果。
@@ -51,6 +54,7 @@ pub struct ProxyFetcher {
     flights: Arc<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
     concurrency: Arc<ProxyDownloadConcurrencyLimiter>,
     active_paths: Arc<ActiveCachePaths>,
+    revalidation: Arc<ProxyRevalidationQueue>,
 }
 
 impl std::fmt::Debug for ProxyFetcher {
@@ -70,6 +74,7 @@ impl ProxyFetcher {
             config.proxy.cache.last_access_update_interval_ms,
         );
         let concurrency = global_limiter_arc(&config);
+        let revalidation = global_revalidation_queue(&config);
         Self {
             db,
             config,
@@ -78,6 +83,7 @@ impl ProxyFetcher {
             flights: Arc::new(Mutex::new(HashMap::new())),
             concurrency,
             active_paths: global_active_paths(),
+            revalidation,
         }
     }
 
@@ -155,25 +161,7 @@ impl ProxyFetcher {
                 .mark_state(request, ProxyCacheEntryState::Stale)
                 .await;
             if policy.stale_while_revalidate {
-                let fetcher = self.clone();
-                let task_request = request.clone();
-                let endpoints = endpoints
-                    .iter()
-                    .map(|row| (*row).clone())
-                    .collect::<Vec<_>>();
-                tokio::spawn(async move {
-                    let borrowed = endpoints.iter().collect::<Vec<_>>();
-                    if let Err(error) = fetcher
-                        .revalidate(&task_request, &borrowed, entry.as_ref(), policy)
-                        .await
-                    {
-                        tracing::warn!(error = %error, "后台重新验证代理缓存失败");
-                        fetcher
-                            .metadata
-                            .mark_state(&task_request, ProxyCacheEntryState::Stale)
-                            .await;
-                    }
-                });
+                self.start_revalidation(request, &endpoints, entry.as_ref(), policy);
                 return self.cached_result(request, policy).await;
             }
         } else {
@@ -264,6 +252,53 @@ impl ProxyFetcher {
             )
             .with_source(error)
         })
+    }
+
+    /// 提交一次有界后台重新验证；队列满时直接放弃并保留旧内容。
+    fn start_revalidation(
+        &self,
+        request: &ProxyCacheRequest,
+        endpoints: &[&EffectiveProxyEndpoint],
+        entry: Option<&rsp_infra::entity::proxy_cache_entry::Model>,
+        policy: ProxyCachePolicy,
+    ) {
+        let fetcher = self.clone();
+        let task_request = request.clone();
+        let endpoints = endpoints
+            .iter()
+            .map(|row| (*row).clone())
+            .collect::<Vec<_>>();
+        let owned_entry = entry.cloned();
+        let admission = self.revalidation.submit(flight_key(request), async move {
+            let borrowed = endpoints.iter().collect::<Vec<_>>();
+            if let Err(error) = fetcher
+                .revalidate(&task_request, &borrowed, owned_entry.as_ref(), policy)
+                .await
+            {
+                tracing::warn!(error = %error, "后台重新验证代理缓存失败");
+                fetcher
+                    .metadata
+                    .mark_state(&task_request, ProxyCacheEntryState::Stale)
+                    .await;
+            }
+        });
+        match admission {
+            RevalidationAdmission::Rejected => {
+                tracing::warn!(
+                    namespace = request.namespace.label(),
+                    path = %request.cache_path.display(),
+                    "代理缓存后台重新验证队列已满，保留旧内容"
+                );
+            }
+            RevalidationAdmission::Inflight => {
+                tracing::debug!(
+                    namespace = request.namespace.label(),
+                    path = %request.cache_path.display(),
+                    "代理缓存已有在飞重新验证任务，跳过重复提交"
+                );
+            }
+            RevalidationAdmission::Accepted => {}
+        }
     }
 
     async fn revalidate(
