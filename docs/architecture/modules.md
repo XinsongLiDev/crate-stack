@@ -117,7 +117,10 @@ rsp-manager/
     rsp-api/
   apps/
     rsp-server/         # 二进制
-  migrations/           # SeaORM 迁移，YYYYMMDDHHMMSS_name.sql
+  migrations/           # 迁移脚本，YYYYMMDDHHMMSS_name.sql
+    sqlite/             # SQLite 方言迁移，版本号与上级一一对应
+  scripts/              # 构建与打包脚本（package.sh / package.ps1）
+  .github/workflows/    # CI 构建矩阵
   docs/
 ~~~
 

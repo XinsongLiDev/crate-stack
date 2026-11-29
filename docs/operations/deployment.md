@@ -12,6 +12,19 @@ Rust 版的部署模式、进程拓扑、启动检查项与常见故障处置。
 | `rsp-server --worker-only` | 仅后台任务（同步、扫描、清理） | 否，规模化时拆分 |
 
 拆分时两个进程必须指向同一数据库与同一存储根，且存储必须支持跨进程原子重命名。
+SQLite 后端不支持跨进程共享（单写者 + 文件锁），拆分布局**必须**使用 PostgreSQL。构建与发行包见
+[packaging.md](packaging.md)。
+
+## 数据库后端
+
+| 后端 | 适用场景 | 关键约束 |
+| --- | --- | --- |
+| PostgreSQL | 生产、多进程、高并发同步与发布 | 需 14 及以上版本 |
+| SQLite | 单机、内网小规模、开发与评测 | 单进程；`data/rsp.db` 与 `-wal`、`-shm` 必须同目录；备份用 `VACUUM INTO` 或停写后复制 |
+
+后端由 `database.url` 的 scheme 决定（`postgres://` / `sqlite://`），连接参数与方言差异见
+[../architecture/database.md](../architecture/database.md)。SQLite 首次启动自动建库并执行
+`migrations/sqlite/` 下的迁移，无需预置任何数据库组件。
 
 ## 部署模式
 

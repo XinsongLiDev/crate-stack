@@ -10,10 +10,11 @@
 
 ## 决策
 
-将服务端迁移为 Rust 实现，edition 2024，最低 `rustc 1.88`：
+将服务端迁移为 Rust 实现，edition 2024：
 
 - Web：axum 0.8 + tokio
-- 数据：SeaORM 2 + PostgreSQL
+- 数据：SeaORM 2，支持 PostgreSQL 与 SQLite 双后端（后端由 `database.url` 决定，见 ADR 0003）；
+  真实 MSRV 由 SeaORM 2 与 sqlx 0.9 决定为 `rustc 1.94`，仓库 `rust-toolchain.toml` 锁定 1.99.0
 - 错误：thiserror + 统一 `AppError`
 - 文档：utoipa 生成 OpenAPI
 - 日志：tracing
@@ -37,6 +38,7 @@
 负面：
 
 - 需要重写全部 117 个端点与 282 条错误码，工作量集中在协议对齐。
+- 双后端意味着每个新增迁移要写两份方言脚本，原生 SQL 必须经 `db.get_database_backend()` 取方言。
 - 团队需要 Rust 异步与所有权经验。
 - SeaORM 与 AutoTable 的迁移语义不同，需要显式迁移脚本。
 

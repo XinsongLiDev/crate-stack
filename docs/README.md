@@ -14,19 +14,21 @@
 7. [protocols/enums.md](protocols/enums.md) —— 稳定 int 枚举协议
 8. [architecture/storage.md](architecture/storage.md) —— 存储目录布局与生命周期
 9. [architecture/data-model.md](architecture/data-model.md) —— 数据库表与索引
-10. [protocols/config.md](protocols/config.md) —— 配置项与 profile 语义
-11. [operations/deployment.md](operations/deployment.md) —— 部署模式与运行约束
-12. [migration/roadmap.md](migration/roadmap.md) —— 迁移阶段与验收标准
-13. [migration/parity.md](migration/parity.md) —— Java → Rust 功能对照表
+10. [architecture/database.md](architecture/database.md) —— 数据库后端、连接与方言差异
+11. [protocols/config.md](protocols/config.md) —— 配置项与 profile 语义
+12. [operations/deployment.md](operations/deployment.md) —— 部署模式与运行约束
+13. [operations/packaging.md](operations/packaging.md) —— Linux / Windows 构建与发行包
+14. [migration/roadmap.md](migration/roadmap.md) —— 迁移阶段与验收标准
+15. [migration/parity.md](migration/parity.md) —— Java → Rust 功能对照表
 
 ## 目录约定
 
 | 目录 | 内容 |
 | --- | --- |
-| `architecture/` | 系统结构、模块划分、存储与数据模型 |
+| `architecture/` | 系统结构、模块划分、存储、数据模型与数据库后端 |
 | `protocols/` | 对外协议：HTTP、错误码、枚举、Cargo 索引、rustup dist、OpenAPI、配置 |
 | `migration/` | 迁移计划、阶段验收、功能对照、风险 |
-| `operations/` | 部署、运维、容量与排障 |
+| `operations/` | 部署、构建打包、运维、容量与排障 |
 | `decisions/` | 架构决策记录（ADR），编号 `NNNN-短横线标题.md` |
 
 ## 写作规范

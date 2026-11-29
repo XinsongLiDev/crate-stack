@@ -25,9 +25,11 @@ forward_headers = true
 shutdown_timeout_ms = 30000    # 优雅关闭最长等待
 
 [database]
+# PostgreSQL（默认）或 SQLite；后端由 URL scheme 决定，见 docs/architecture/database.md
 url = "postgres://rust_rsp:rust_rsp@localhost:5432/rust_rsp"
+# url = "sqlite://data/rsp.db"
 max_connections = 20
-min_connections = 8
+min_connections = 8      # SQLite 下强制规整为 1
 acquire_timeout_ms = 3000
 
 [storage]
@@ -163,7 +165,7 @@ cleanup_delay_ms = 900000
 | 配置段 | 结构体 | 状态 |
 | --- | --- | --- |
 | `[server]` | `ServerConfig` | 已实现 |
-| `[database]` | `DatabaseConfig` | 已实现 |
+| `[database]` | `DatabaseConfig` | 已实现，后端由 `url` scheme 决定：`postgres://` / `postgresql://` / `sqlite:` / `sqlite://` |
 | `[storage]` | `StorageConfig` | 已实现 |
 | `[deployment]` | `DeploymentConfig` | 已实现，含 intranet 硬边界规整 |
 | `[admin.auth]` | `AdminAuthConfig` | 已实现 |
@@ -187,6 +189,7 @@ cleanup_delay_ms = 900000
 
 约束：
 
+- `database.url` 的 scheme 必须是 `postgres`、`postgresql`、`sqlite` 之一，否则启动即失败（`database.url 的 scheme 不受支持`）；SQLite 的 `min_connections` 在连接阶段规整为 1，`acquire_timeout_ms` 同时作为 `busy_timeout`。方言细节见 [../architecture/database.md](../architecture/database.md)。
 - `rustup_sync.counter_refresh_delay_ms` 必须大于 0。单个 rustup 同步文件任务结束后只写入进程级脏标记，由后台循环按该周期批量刷新任务统计；刷新失败的任务会重新入队等待下个周期，脏标记总数上限 10000。
 - `[proxy.concurrency]` 的 `max` 非正值回退 64；`cargo`、`rustup` 缺省或为 0 时继承 `effective_max()`。
 - `deployment.probe_cache_ttl_ms` 为网络环境探测结果的进程级缓存时长（默认 300000，`0` 表示每次都重新判定）；`deployment.probe_timeout_ms` 为单次探测请求超时（默认 2000，`0` 回退 5000）；auto 模式额外把 `rustup_release_sync.official_releases_url` 作为探测目标。

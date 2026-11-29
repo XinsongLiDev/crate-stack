@@ -2,9 +2,9 @@
 
 企业级 Rust 依赖仓库平台，由 Java（Spring Boot 3.5 / JDK 21）实现迁移而来。
 
-- 语言 / 工具链：Rust 2024 edition，要求 `rustc >= 1.88`
+- 语言 / 工具链：Rust 2024 edition，要求 `rustc >= 1.94`（由 SeaORM 2 与 sqlx 0.9 决定）
 - 服务端框架：axum 0.8 + tokio 1
-- 数据访问：SeaORM 2（PostgreSQL）
+- 数据访问：SeaORM 2，支持 PostgreSQL（默认）与 SQLite
 - 文档入口：[docs/README.md](docs/README.md)
 - 协作规范：[AGENTS.md](AGENTS.md)
 
@@ -30,3 +30,20 @@ cargo build --workspace
 cargo test --workspace
 cargo run -p rsp-server
 ~~~
+
+### SQLite 单机模式
+
+~~~bash
+RSP_DATABASE__URL=sqlite://data/rsp.db cargo run -p rsp-server
+~~~
+
+首次启动自动创建数据库文件并执行 `migrations/sqlite/` 下的迁移。
+
+### 发行包
+
+~~~bash
+cargo build --release --locked -p rsp-server
+bash scripts/package.sh
+~~~
+
+支持 Linux x86_64 与 Windows 10/11 x64，详见 [docs/operations/packaging.md](docs/operations/packaging.md)。

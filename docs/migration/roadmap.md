@@ -210,6 +210,43 @@ Java → Rust 迁移的阶段划分、每阶段交付物与验收标准，以及
 
 阶段 7 已全部交付。
 
+### 阶段 8：数据库双后端（已交付）
+
+交付：SQLite 支持、方言迁移脚本、跨平台可用空间探测。
+
+已完成：
+
+1. 后端选择：`rsp_infra::db::connect` 按 `database.url` 的 scheme 分派 PostgreSQL 与 SQLite；
+   SQLite 设置 `create_if_missing`、`journal_mode=WAL`、`synchronous=NORMAL`、`foreign_keys=ON`、
+   `busy_timeout=acquire_timeout_ms`，`min_connections` 规整为 1。协议见 `docs/architecture/database.md`。
+2. 方言迁移脚本：`migrations/sqlite/20260101000000_init_schema.sql`，19 张表与 60 条索引与 PostgreSQL 版一一对应；
+   执行器按顶层 `;` 拆分语句，`rsp_schema_migrations` 与业务表同库。
+3. 消除 PostgreSQL 专属：`rsp_infra::db::placeholder_of` 与 `supports_row_lock` 收敛方言判断；
+   仪表盘 SUM 聚合显式 `CAST(... AS BIGINT)`；Cargo 检索计数改用后端占位符；
+   4 处 `lock_exclusive()` 在 SQLite 下跳过 `FOR UPDATE`。
+4. 跨平台：`crates/rsp-infra/src/storage/capacity.rs` 的 `usable_space` 增加 Windows 分支
+   （`GetDiskFreeSpaceExW`），不再是「非 Unix 直接放行」。
+
+验收：`crates/rsp-infra/tests/sqlite_migrations.rs` 覆盖建表与幂等；
+`crates/rsp-api/tests/sqlite_backend.rs` 覆盖健康检查、仓库 CRUD、仪表盘统计、Cargo 检索与 channel 提升；
+PostgreSQL 全量回归保持通过。
+
+### 阶段 9：多平台打包（已交付）
+
+交付：release profile、构建脚本、CI 矩阵、发行包布局。
+
+已完成：
+
+1. `Cargo.toml` 的 `[profile.release]`：`opt-level=3`、`lto="thin"`、`codegen-units=4`、`panic="abort"`、`strip="symbols"`。
+2. 打包脚本 `scripts/package.sh`（Linux）与 `scripts/package.ps1`（Windows），产出 `dist/` 下的
+   发行目录、`tar.gz` / `zip` 与 `SHA256SUMS`。
+3. CI `.github/workflows/release.yml`：`ubuntu-22.04` 与 `windows-2022` 两个构建作业，
+   推送 `v*` tag 触发，上传产物与校验和。
+4. 协议与运维说明：`docs/operations/packaging.md`。
+
+验收：本地 `bash scripts/package.sh` 可在 Linux 上生成发行包并自检 `--version`；
+Windows 产物由 CI 的 `windows-2022` 作业产出并在 Win10 1809+ / Win11 上完成启动自检。
+
 ## 阶段验收通则
 
 每个阶段必须同时满足：
