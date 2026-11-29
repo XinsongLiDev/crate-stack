@@ -1,0 +1,60 @@
+//! 网络环境探测结果缓存与 single-flight 单元测试。
+//!
+//! 用例只使用无需联网的部署模式，避免测试依赖外网可达性。
+
+use std::time::Duration;
+
+use rsp_config::{Config, DeploymentMode};
+use rsp_platform::environment::EnvironmentService;
+
+/// 关闭探测的 auto 模式配置：结果确定为 unknown，便于观察缓存行为。
+fn offline_probe_config(ttl_ms: u64) -> Config {
+    let mut config = Config::default();
+    config.deployment.mode = DeploymentMode::Auto;
+    config.deployment.network_probe_enabled = false;
+    config.deployment.probe_cache_ttl_ms = ttl_ms;
+    config
+}
+
+#[tokio::test]
+async fn probe_result_is_cached_within_ttl() {
+    let service = EnvironmentService::new(offline_probe_config(300_000));
+    let first = service.current_environment().await;
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    let second = service.current_environment().await;
+    assert_eq!(
+        first.detected_at, second.detected_at,
+        "TTL 内应复用缓存结果"
+    );
+    assert_eq!(first.environment, 0, "auto 模式未启用探测时应为 unknown");
+    assert_eq!(first.reasons.len(), second.reasons.len());
+}
+
+#[tokio::test]
+async fn probe_cache_is_bypassed_when_ttl_is_zero() {
+    let service = EnvironmentService::new(offline_probe_config(0));
+    let first = service.current_environment().await;
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    let second = service.current_environment().await;
+    assert!(
+        second.detected_at > first.detected_at,
+        "TTL 为 0 时每次都要重新判定"
+    );
+}
+
+#[tokio::test]
+async fn probe_cache_key_separates_deployment_modes() {
+    let mut intranet = offline_probe_config(300_000);
+    intranet.deployment.mode = DeploymentMode::Intranet;
+    let service = EnvironmentService::new(intranet);
+    let view = service.current_environment().await;
+    assert_eq!(view.environment, 1, "intranet 模式应直接返回内网环境");
+    assert!(!view.online_rustup_allowed, "内网模式禁止在线能力");
+}
+
+#[tokio::test]
+async fn concurrent_probes_share_single_flight() {
+    let service = EnvironmentService::new(offline_probe_config(300_000));
+    let (a, b) = tokio::join!(service.current_environment(), service.current_environment());
+    assert_eq!(a.detected_at, b.detected_at, "并发调用应共享同一份探测结果");
+}

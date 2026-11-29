@@ -1,6 +1,7 @@
 //! 网络环境探测与部署能力判定服务。
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use chrono::{DateTime, Utc};
 use rsp_common::{AppError, ErrorCode};
@@ -14,8 +15,11 @@ use crate::proxy::support::{
 };
 use crate::proxy::{ProxyEndpointKind, ProxyProtocolType};
 
-/// 探测单个上游的默认超时，单位毫秒。
-const PROBE_TIMEOUT_MS: u64 = 5_000;
+/// 探测单个上游的兜底超时，配置未给出正数时使用，单位毫秒。
+const DEFAULT_PROBE_TIMEOUT_MS: u64 = 5_000;
+
+/// 进程级探测结果缓存的键上限，超过后清理过期条目。
+const PROBE_CACHE_MAX_KEYS: usize = 64;
 
 /// 网络环境稳定 code。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -92,7 +96,76 @@ impl EnvironmentService {
     }
 
     /// 计算当前网络环境与能力开关。
+    ///
+    /// 结果按配置指纹在进程内缓存 `deployment.probe_cache_ttl_ms`，并发调用按同一键
+    /// single-flight，避免上游探测风暴。TTL 为 0 时每次实时探测。
     pub async fn current_environment(&self) -> NetworkEnvironmentView {
+        let ttl_ms = self.config.deployment.probe_cache_ttl_ms;
+        if ttl_ms == 0 {
+            return self.detect().await;
+        }
+        let key = self.probe_cache_key();
+        let now = Utc::now();
+        if let Some(view) = probe_cache_get(&key, ttl_ms, now) {
+            return view;
+        }
+        let flight = probe_flight_lock(&key);
+        let guard = flight.lock().await;
+        if let Some(view) = probe_cache_get(&key, ttl_ms, now) {
+            drop(guard);
+            return view;
+        }
+        let view = self.detect().await;
+        probe_cache_store(&key, &view, ttl_ms);
+        drop(guard);
+        view
+    }
+
+    /// 缓存键：能影响探测结果的配置指纹，保证不同部署模式互不串味。
+    fn probe_cache_key(&self) -> String {
+        let deployment = &self.config.deployment;
+        let dist_server = self
+            .config
+            .proxy
+            .rustup
+            .dist_server
+            .as_deref()
+            .unwrap_or_default();
+        let update_root = self
+            .config
+            .proxy
+            .rustup
+            .update_root
+            .as_deref()
+            .unwrap_or_default();
+        format!(
+            "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
+            deployment.mode.code(),
+            deployment.offline_lock,
+            deployment.direct_upload_enabled,
+            deployment.online_rustup_enabled,
+            deployment.cargo_proxy_fetch_enabled,
+            deployment.network_probe_enabled,
+            deployment.probe_timeout_ms,
+            deployment.probe_cache_ttl_ms,
+            self.config
+                .proxy
+                .cargo
+                .upstream_index
+                .as_deref()
+                .unwrap_or_default(),
+            self.config
+                .proxy
+                .cargo
+                .upstream_crates
+                .as_deref()
+                .unwrap_or_default(),
+            dist_server,
+            update_root,
+        )
+    }
+    /// 真实执行一次探测。
+    async fn detect(&self) -> NetworkEnvironmentView {
         let mode = self.config.deployment.mode;
         let mut reasons = Vec::new();
         let environment = self.resolve_environment(mode, &mut reasons).await;
@@ -192,12 +265,21 @@ impl EnvironmentService {
             return NetworkEnvironment::Unknown;
         }
         let targets = self.probe_targets().await;
-        let configured = targets.len();
-        if configured == 0 {
+        let mut configured = targets.len();
+        if configured == 0 && self.additional_probe_urls().is_empty() {
             reasons.push("没有配置可探测上游，按未知内网安全策略处理".to_owned());
             return NetworkEnvironment::Unknown;
         }
         let mut reachable = 0;
+        for url in self.additional_probe_urls() {
+            configured += 1;
+            if probe_url(&self.config, &url).await {
+                reachable += 1;
+                reasons.push(format!("探测可达: {url}"));
+            } else {
+                reasons.push(format!("探测不可达: {url}"));
+            }
+        }
         for (label, root, kind) in targets {
             if probe_upstream(&self.config, &root, kind).await {
                 reachable += 1;
@@ -213,6 +295,21 @@ impl EnvironmentService {
             return NetworkEnvironment::Internet;
         }
         NetworkEnvironment::Mixed
+    }
+
+    /// 额外探测目标：rustup 官方发布目录，用于识别可访问外网但镜像不可达的情形。
+    fn additional_probe_urls(&self) -> Vec<String> {
+        let url = self
+            .config
+            .rustup_release_sync
+            .effective_official_releases_url()
+            .trim()
+            .to_owned();
+        if url.is_empty() {
+            Vec::new()
+        } else {
+            vec![url]
+        }
     }
 
     /// 收集探测目标：优先取已启用的代理仓库端点，缺失时回退到配置里的默认上游。
@@ -294,6 +391,20 @@ fn online_allowed(mode: DeploymentMode, environment: NetworkEnvironment, enabled
         )
 }
 
+/// 探测单个完整 URL，2xx..4xx 视为可达。
+async fn probe_url(config: &Config, url: &str) -> bool {
+    let Ok(client) = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_millis(probe_timeout_ms(config)))
+        .build()
+    else {
+        return false;
+    };
+    match client.head(url).send().await {
+        Ok(response) => (200..500).contains(&response.status().as_u16()),
+        Err(_) => false,
+    }
+}
+
 /// 探测单个上游根地址，2xx..4xx 视为可达。
 async fn probe_upstream(config: &Config, root: &str, kind: ProxyEndpointKind) -> bool {
     if ensure_capability_allowed(config, kind).is_err() {
@@ -309,7 +420,7 @@ async fn probe_upstream(config: &Config, root: &str, kind: ProxyEndpointKind) ->
         return false;
     };
     let Ok(client) = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_millis(PROBE_TIMEOUT_MS))
+        .timeout(std::time::Duration::from_millis(probe_timeout_ms(config)))
         .build()
     else {
         return false;
@@ -318,4 +429,60 @@ async fn probe_upstream(config: &Config, root: &str, kind: ProxyEndpointKind) ->
         Ok(response) => (200..500).contains(&response.status().as_u16()),
         Err(_) => false,
     }
+}
+
+/// 单次探测超时：配置为正数时优先使用配置。
+fn probe_timeout_ms(config: &Config) -> u64 {
+    match config.deployment.probe_timeout_ms {
+        0 => DEFAULT_PROBE_TIMEOUT_MS,
+        value => value,
+    }
+}
+
+/// 进程级探测结果缓存。
+static PROBE_CACHE: OnceLock<Mutex<HashMap<String, NetworkEnvironmentView>>> = OnceLock::new();
+
+/// 探测 single-flight 锁表。
+static PROBE_FLIGHTS: OnceLock<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>> =
+    OnceLock::new();
+
+/// 读取仍在有效期内的缓存结果。
+fn probe_cache_get(key: &str, ttl_ms: u64, now: DateTime<Utc>) -> Option<NetworkEnvironmentView> {
+    let cache = PROBE_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let guard = match cache.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    let view = guard.get(key)?;
+    let ttl = chrono::Duration::milliseconds(ttl_ms as i64);
+    (view.detected_at + ttl > now).then(|| view.clone())
+}
+
+/// 写入缓存结果，必要时清理过期条目避免无界增长。
+fn probe_cache_store(key: &str, view: &NetworkEnvironmentView, ttl_ms: u64) {
+    let ttl = chrono::Duration::milliseconds(ttl_ms as i64);
+    let cache = PROBE_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut guard = match cache.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    let now = Utc::now();
+    if guard.len() >= PROBE_CACHE_MAX_KEYS {
+        guard.retain(|_, cached| cached.detected_at + ttl > now);
+    }
+    guard.insert(key.to_owned(), view.clone());
+}
+
+/// 取同一键的 single-flight 锁。
+fn probe_flight_lock(key: &str) -> Arc<tokio::sync::Mutex<()>> {
+    let flights = PROBE_FLIGHTS.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut guard = match flights.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    Arc::clone(
+        guard
+            .entry(key.to_owned())
+            .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))),
+    )
 }
