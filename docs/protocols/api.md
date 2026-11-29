@@ -1011,7 +1011,9 @@ Cargo token 认证中间件（`crates/rsp-api/src/cargo_auth.rs`）只作用于 
 - 后缀必须匹配：`.crate`、`.zip`、`.tar` 以及 rustup 支持的 `.tar.xz`、`.tar.gz`、`.tar.zst`、`.tar`、`.xz`、`.gz`、`.zst`、`.zip`、`.exe`、`.msi`、`.pkg`、`.asc`；否则记 `skipped`「文件后缀不匹配，已跳过」。
 - 文件最后修改时间距当前小于 `stable_quiet_period_ms` 时记 `skipped`「文件仍在变化，等待下次扫描」；非 `dryRun` 时先等待该批次最新文件进入稳定期。
 - `.crate` 导入受部署模式约束，`directUploadAllowed = false` 时记 `skipped`；`.zip` 按 Cargo v2 离线包导入，`registryCode` 取 manifest 内声明。
-- rustup 单文件与 rustup 离线包在 rustup 域迁移前统一记 `skipped`「rustup 域尚未迁移，本次跳过」。
+- rustup 单文件：受部署模式约束，`directUploadAllowed = false` 时记 `skipped`「当前部署模式禁止 rustup 单文件导入，请使用 rustup 离线包」；否则落盘到 `rustup/uploads/{uuid}-{文件名}` 并登记 `artifact`（`kind = 2`、`source = 2`、`content_type = application/octet-stream`），摘要重复时删除新落盘文件并记 `imported`。
+- rustup 离线包（`.tar`）走 rustup 仓库 v2 导入，`imported`/`skipped` 取各快照导入结果之和。
+- rustup 单文件与离线包在 rustup 域未注入委托时（例如独立使用 `rsp-cargo` 的服务）仍记 `skipped`「rustup 域尚未迁移，本次跳过」，属显式降级而非静默跳过。
 - 成功导入后归档到 `{importInboxRoot}/processed/{yyyyMMdd}/{相对路径}`，失败归档到 `failed/`；原子移动失败退化为复制 + 删除，分别计入 `moved` 与 `copied`。
 
 元数据重建与存储对账语义：
@@ -1020,7 +1022,11 @@ Cargo token 认证中间件（`crates/rsp-api/src/cargo_auth.rs`）只作用于 
 - 元数据重建按 `artifact.id` 升序分页（页大小 `[local_scan] batch_update_size`，非正值回退 500），逐条校验 `storage_path` 指向的文件：缺失时按 `sha256`、再按唯一同名文件重新定位并更新路径，仍找不到则按缺失记录处理。
 - 存储对账先统计 `cargo/` 下 `.crate` 文件数；为 0 时不删除缺失记录，记 `skipped`「正式存储未发现任何可索引文件，疑似 storage.root 配置错误，本次保留缺失记录」。
 - 对账补登记：按 `(kind=1, sha256)` 查重，命中则刷新 `storage_path`/`file_name`/`size_bytes`/`sha256`，未命中则插入 `artifact`（`source` 由路径推断）并在版本缺失时补登记 `crate_version`（`source = 7`）。
-- rustup 分支在 rustup 域迁移前统一记 `skipped`「rustup 域尚未迁移，本次跳过 rustup 存储对账」。
+- rustup 分支由 `rsp-rustup` 的 `RustupLocalScanService` 通过 `RustupScanDelegate` 注入，`rsp-cargo` 与 `rsp-rustup` 因此互不依赖：
+  - 元数据重建：按 `rustup_package_file.id` 升序分页，校验 `storage_path`，缺失时按 `sha256`、再按唯一同名文件（须位于存储根内）重新定位；摘要不一致时置 `status = 4` 并保留 manifest 期望摘要，本地缺失时置 `status = 1` 并写「本地文件缺失，等待重新下载」。随后刷新快照统计（只统计 `available = true`，`status = 2` 的快照跳过），最后按 `rustup/dist-cache` 下的 `channel-rust-{stable,beta,nightly}.toml` 自动提升 channel 指针（描述「本地扫描自动恢复 channel 指针」）。
+  - 存储对账：先扫 `rustup/dist-cache` 深度 4 的 `channel-rust-*.toml` 重建缺失快照、补齐包文件与工具链矩阵；再遍历 `rustup/dist-cache` 与 `rustup/uploads`，按 `(kind = 2, sha256)` 查重补登记制品（`source = 3` 当路径含 `/proxy-cache/`，否则 `6`），并按 `upstream_url` 后缀与文件名关联包文件。`.toml` 记 `skipped`「manifest 文件不登记为普通制品」，`.sha256` 记 `skipped`「sha256 侧车文件不登记为普通 rustup 制品」。
+  - 对账的 `remove_missing_records` 判定同时计入 Cargo `.crate` 与 rustup 可索引文件（非 `.toml`、非 `.sha256`）。
+- 未注入委托时 rustup 分支记 `skipped`「rustup 域尚未迁移，本次跳过 rustup 存储对账」。
 - `dryRun` 为真时不写库、不移动文件，删除类操作记为状态 `6` 并附「预检」文案。
 
 任务与租约：
@@ -1045,7 +1051,7 @@ Cargo token 认证中间件（`crates/rsp-api/src/cargo_auth.rs`）只作用于 
 
 ### rustup 代理实现约定
 
-实现位置：`crates/rsp-rustup/src/proxy.rs`（服务）、`crates/rsp-rustup/src/path.rs`（路径规整）、`crates/rsp-rustup/src/manifest.rs`（manifest 解析与完整性索引）、`crates/rsp-rustup/src/client_manifest.rs`（客户端地址重写）、`crates/rsp-rustup/src/registry.rs`（制品登记与快照计数），路由在 `crates/rsp-api/src/routes/rustup.rs`。
+实现位置：`crates/rsp-rustup/src/proxy.rs`（服务）、`crates/rsp-rustup/src/path.rs`（路径规整）、`crates/rsp-rustup/src/manifest.rs`（manifest 解析与完整性索引）、`crates/rsp-rustup/src/client_manifest.rs`（客户端地址重写）、`crates/rsp-rustup/src/registry.rs`（制品登记与快照计数）、`crates/rsp-rustup/src/local_scan.rs`（本地扫描 rustup 分支），路由在 `crates/rsp-api/src/routes/rustup.rs`。
 
 端点：
 

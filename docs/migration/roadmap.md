@@ -183,6 +183,10 @@ Java → Rust 迁移的阶段划分、每阶段交付物与验收标准，以及
 1. 本地扫描、存储对账与分片上传：`crates/rsp-cargo/src/local_scan.rs`、
    `crates/rsp-cargo/src/chunk_upload.rs`，路由见 `crates/rsp-api/src/routes/local_scan.rs`
    与 `crates/rsp-api/src/routes/chunk_upload.rs`。
+   rustup 分支由 `crates/rsp-rustup/src/local_scan.rs` 通过
+   `crates/rsp-platform/src/local_scan.rs` 的 `RustupScanDelegate` 注入，装配点见
+   `crates/rsp-api/src/local_scan_support.rs`，集成测试 `crates/rsp-api/tests/local_scan_rustup.rs`
+   覆盖收件箱 rustup 单文件导入、manifest 快照重建与 channel 指针恢复、存储对账三条链路。
 2. 导出容量保护：`crates/rsp-infra/src/storage/capacity.rs` 的 `ExportCapacityGuard`
    限制并发导出并校验可用空间，Cargo 与 rustup 导出服务在写文件前申请租约；
    集成测试 `crates/rsp-api/tests/export_capacity.rs` 覆盖空间不足与并发占满两条错误路径。

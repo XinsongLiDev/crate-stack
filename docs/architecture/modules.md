@@ -57,6 +57,8 @@ rsp-server
 | `environment` | 部署模式、网络环境判定与直传/在线能力校验 | 已实现一个端点与三条能力校验 |
 | `job` | 任务生命周期状态迁移（创建/运行/进度/成功/失败/取消/快照）、列表与详情查询，以及 `runner.rs` 的进程内队列（有界通道 + 固定 worker + 按 `JobType` 注册处理器 + 失败重试 + 启动恢复） | 已实现生命周期服务、三个端点与队列执行器 |
 | `admin` | 管理端共享 token 认证与会话状态、登录、登出 | 已实现三个端点与认证中间件 |
+| `artifact` | 制品目录检索与下载准备 | 已实现两个端点 |
+| `local_scan` | 本地扫描跨域委托协议：`RustupScanFileType`、`RustupScanSink`、`RustupImportOutcome` 与 `RustupScanDelegate`，使 `rsp-cargo` 驱动收件箱遍历、`rsp-rustup` 注入 rustup 步骤而互不依赖 | 已实现委托协议 |
 
 Cargo 域独立在 `rsp-cargo`，内部按职责分文件：
 
@@ -91,6 +93,7 @@ Cargo 域独立在 `rsp-cargo`，内部按职责分文件：
 | `crates/rsp-api/src/cargo_auth.rs` | Cargo 发布令牌认证中间件与 `PUBLIC_PATTERNS` |
 | `crates/rsp-api/src/openapi/` | OpenAPI 3.1 文档与 Swagger UI，见 `docs/protocols/openapi.md` |
 | `crates/rsp-api/src/background.rs` | 后台定时任务：分片上传清理、导出保留清理、导入 staging 清理、本地扫描调度、rustup 多卷清理、发布目录同步 |
+| `crates/rsp-api/src/local_scan_support.rs` | 本地扫描服务装配：注入 `rsp-rustup` 的 `RustupLocalScanService` 委托，供路由、后台调度与任务队列共用 |
 | `crates/rsp-api/src/file_response.rs` | 二进制响应、ETag/304、Range/206/416 |
 
 `openapi/` 内部再分四层：`document.rs` 装配元信息与安全方案，`paths/` 逐模块声明路径，
