@@ -659,6 +659,8 @@ crate 文件下载复用通用文件响应器（`crates/rsp-api/src/file_respons
 
 版本查找规则与 Java 一致：先按 `(registry_code, crate_name, crate_version)` 精确匹配，未命中再按 `semver_key`（去掉 `+build`）匹配；均排除 `source = 4`（代理缓存）记录，因此代理缓存版本不会通过 hosted 下载入口暴露。
 
+`cargo.merge.proxy-index-enabled = false` 时，sparse index 只输出本地版本、宿主下载入口也不再回源代理（直接返回 `CRATE_VERSION_NOT_FOUND`），但 `/proxy/**` 与 `/proxy-api/**` 两条代理通道仍按原样工作。这与 Java `CargoMergeProperties#proxyIndexEnabled` 的双重约束一致：索引合并与下载回源必须同时开关，否则会出现「索引里有版本但下载 404」。
+
 yank 与 unyank 为 `DELETE` / `PUT .../api/v1/crates/{name}/{version}/{yank|unyank}`：
 
 | 项 | 值 |
