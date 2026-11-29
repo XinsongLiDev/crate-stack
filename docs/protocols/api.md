@@ -1151,3 +1151,38 @@ update 通道：按 `RustupUpdate` 命名空间缓存到 `rustup/update-cache/{p
 | `rustup/update-cache/{path}` | update 通道缓存 |
 | `tmp/` | 缓存写入暂存目录（写入后原子改名） |
 
+### 代理缓存治理与下载并发限流实现约定
+
+实现位置：`crates/rsp-platform/src/proxy/cleanup.rs`（缓存治理）、`crates/rsp-platform/src/proxy/concurrency.rs`（下载并发限流与活跃路径集合）、`crates/rsp-platform/src/proxy/cache.rs`（元数据查询扩展）、`crates/rsp-platform/src/proxy/fetch.rs`（接入点），后台任务在 `crates/rsp-api/src/background.rs` 的 `spawn_proxy_cache_cleanup`。
+
+#### 缓存治理
+
+`ProxyCacheCleanupService::cleanup` 每 `[proxy.cache] cleanup_delay_ms`（默认 1 小时）执行一次，按顺序四步，返回 `ProxyCacheCleanupReport`（`expiredEntries` / `capacityEntries` / `orphanFiles` / `temporaryFiles` / `bytesFreed`）：
+
+| 步骤 | 判定 | 行为 |
+| --- | --- | --- |
+| 过期 | `last_access_at < now - orphan_retention_ms` | 删除元数据与缓存文件 |
+| 容量 | `max_total_bytes > 0` 且总量超限 | 按 `last_access_at` 升序淘汰至 `max_total_bytes * eviction_target_percent / 100` |
+| 孤儿文件 | 扫描 `cargo/proxy-cache`、`rustup/dist-cache`、`rustup/update-cache` 下未登记元数据、未被领域表引用、且 `mtime < now - orphan_retention_ms` 的文件 | 删除文件（不回写元数据） |
+| 临时文件 | `tmp/` 深度 2 内文件名以 `upload-` 开头且超过 `tmp_retention_ms` | 删除文件 |
+
+三处固定保护，任何一步都不得删除：
+
+1. `rustup/update-cache/dist/**`：rustup 引导目录。该目录的 `rustup-init` 与 `archive/**` 内容相同，`uk_artifact_kind_sha256` 只允许同一 SHA-256 登记一条，若按孤儿回收会让内网首次安装永久失败。
+2. 任一路径段等于 `client-manifests` 的派生产物：由 manifest 重写生成，可随时重建。
+3. 正在下载中的缓存路径（见下节活跃路径集合）。
+
+删除元数据前先做安全判定：路径为空、含 `\0` 或无法在存储根内解析时，只删除元数据并告警「代理缓存元数据路径非法，删除元数据但不访问文件」；命中活跃路径、引导目录或领域引用时不删除元数据（保留记录等待下次判定）。领域引用通过 `find_domain_referenced_paths` 分 500 一批查询 `artifact.storage_path`、`crate_version.storage_path`、`rustup_package_file.storage_path`，查询异常时按「全部已引用」处理，宁可少删。
+
+#### 下载并发限流
+
+所有代理回源（`ProxyFetcher::fetch_object` 与 `fetch_text`）在每次尝试前申请名额，`ProxyDownloadPermit` 释放时同时归还代理级与全局级许可：
+
+- 代理级上限取端点 `maxConcurrentDownloads`（`<= 0` 回退 64），同一代理的并发上限可在运行期被端点配置改写。
+- 全局级上限取 `[proxy.concurrency]`：Cargo 通道用 `effective_cargo()`，rustup 通道用 `effective_rustup()`，缺省继承 `max`（默认 64）。
+- 代理键优先级：`proxyRepositoryId` → `proxyCode` → `upstreamRoot`，即 `id:{id}` / `code:{code}` / `upstream:{root}`。
+- 等待名额被取消时返回 `500` + `PROXY_FETCH_INTERRUPTED`「等待代理下载并发名额时被中断」。
+
+#### 活跃缓存路径
+
+`ProxyFetcher::fetch_object` 进入时把 `request.cacheKey()` 归一化后登记到进程级活跃集合，返回结果或报错时由守卫自动移除；`ProxyCacheCleanupService` 用同一集合判定「正在下载」，避免清理任务删掉正在写入的缓存文件。这与 Java `HttpProxyFetchService.activeCachePaths` 语义一致，仅进程内可见。
