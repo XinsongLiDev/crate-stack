@@ -232,21 +232,27 @@ Java → Rust 迁移的阶段划分、每阶段交付物与验收标准，以及
 `crates/rsp-api/tests/sqlite_backend.rs` 覆盖健康检查、仓库 CRUD、仪表盘统计、Cargo 检索与 channel 提升；
 PostgreSQL 全量回归保持通过。
 
-### 阶段 9：多平台打包（进行中）
+### 阶段 9：多平台打包（已完成）
 
 目标：release profile、构建脚本、CI 矩阵、发行包布局。
 
 现状：
 
-1. `Cargo.toml` 的 `[profile.release]` **未配置**，release 构建仍用 Cargo 默认值。
-   目标参数为 `opt-level=3`、`lto="thin"`、`codegen-units=4`、`panic="abort"`、`strip="symbols"`。
-2. 打包脚本 `scripts/package.sh`（Linux）与 `scripts/package.ps1`（Windows）**不存在**；
-   `dist/` 下的发行目录、`tar.gz` / `zip` 与 `SHA256SUMS` 目前只能手工组装。
-3. CI `.github/workflows/release.yml` **不存在**，仓库内无 `.github/` 目录。
-4. 文档 `docs/operations/packaging.md` 已写好目标布局与验证清单，并在每处标注了「尚未提供」。
+1. `Cargo.toml` 的 `[profile.release]` **已配置**：`opt-level=3`、`lto="thin"`、`codegen-units=4`、
+   `strip="symbols"`。**故意不设 `panic="abort"`**，因为 `CatchPanicLayer` 依赖 unwind 兜住请求级 panic。
+2. 打包脚本 `scripts/package.sh`（bash）与 `scripts/package.ps1`（PowerShell）**已提供**，
+   产出 `dist/` 下的发行目录、`tar.gz` / `zip` 与 `SHA256SUMS`。
+3. CI `.github/workflows/release.yml` **已提供**，四个作业：`check`（含 PostgreSQL service 与
+   `RSP_TEST_REQUIRE_DB=1`）、`build-linux`（4 个目标）、`build-windows`（2 个目标）、`publish`。
+4. 发行覆盖 6 个目标三元组：`x86_64-unknown-linux-gnu`、`aarch64-unknown-linux-gnu`、
+   `x86_64-unknown-linux-musl`、`aarch64-unknown-linux-musl`、`x86_64-pc-windows-gnu`、
+   `aarch64-pc-windows-gnullvm`。Windows ARM64 **没有** GNU 目标，只能用 `gnullvm`（LLVM 工具链）。
+5. 已验证事实：Linux 四个产物的最高 `GLIBC_*` 符号版本为 2.30；Linux 四产物均在本机实跑并通过
+   `GET /api/health` 与端到端「发布 → 下载」校验（aarch64 经 `qemu-aarch64`）；两个 Windows 产物的
+   导入表只含 Windows 自带系统 DLL（ARM64 已静态化 CRT 与 `libunwind`，不再依赖 `libunwind.dll`）。
 
-剩余工作：补 `[profile.release]`、两个打包脚本与 release 工作流；补 `--version`/`--print-config`
-参数后，验收才能按「产物自检 `--version`」执行。
+剩余工作：补 `--version`/`--print-config` 参数，使产物自检可以按 `--version` 执行；
+Windows 产物需在真实 Win10 / Win11 与 Windows ARM64 设备上补一次人工实跑（当前只有 PE 静态论证）。
 
 ## 阶段验收通则
 

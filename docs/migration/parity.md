@@ -17,7 +17,7 @@ Java 版每项能力在 Rust 版的状态，作为迁移进度唯一事实来源
 | 存储抽象 | `rp-infrastructure/.../storage/` | `rsp-infra::storage` | 已实现（本地 NIO 实现与校验、`ExportCapacityGuard` 容量保护、导出保留与导入 staging 定时清理） |
 | 数据库实体 | `rp-infrastructure/.../entity/` | `rsp-infra::entity` | 已对齐（实体与后端无关，19 表列数由测试锁定） |
 | 数据库后端 | 仅 PostgreSQL | `rsp-infra::db` | 已实现（PostgreSQL + SQLite 双后端，后端由 `database.url` scheme 决定；SQLite 静态内嵌、WAL、方言迁移见 `migrations/sqlite/`） |
-| 多平台打包 | 仅 JVM 产物 | `scripts/` + `.github/workflows/release.yml` | 进行中（目标：Linux x86_64、Windows 10/11 x64 单文件产物与发行包；打包脚本、CI 工作流与 `[profile.release]` 均尚未提供，见 roadmap 阶段 9） |
+| 多平台打包 | 仅 JVM 产物 | `scripts/` + `.github/workflows/release.yml` | 已实现（6 个目标三元组：Linux glibc / musl × x86_64 / aarch64，Windows GNU 系 × x64 / ARM64；`[profile.release]` 已配置、打包脚本与 release 工作流已提供、发行包与 `SHA256SUMS` 已实测产出） |
 | 配置与 profile | `application*.yml` | `rsp-config` | 已对齐（proxy 段与 `[proxy.presets]` 外部 TOML 预设均已落地） |
 | 任务队列（JobRunr） | `rp-platform` | `rsp-platform::job` | 已实现（`JobQueue` 进程内队列：并发上限、失败重试、启动恢复；不照搬 JobRunr 存储引擎） |
 

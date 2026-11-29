@@ -16,8 +16,12 @@ Windows 客户端环境（Win10 / Win11）缺少可执行产物。
 2. SQLite 通过 `sqlx` 的 `sqlite-bundled` 静态内嵌，`create_if_missing`、`journal_mode=WAL`、
    `synchronous=NORMAL`、`foreign_keys=ON`、`busy_timeout=acquire_timeout_ms` 在连接时固定设置。
 3. 迁移脚本按方言分目录：`migrations/`（PostgreSQL）与 `migrations/sqlite/`（SQLite），版本号必须一一对应。
-4. 发行包覆盖 `x86_64-unknown-linux-gnu` 与 `x86_64-pc-windows-msvc`；Windows 10 与 Windows 11 共用同一份
-   MSVC 产物（最低 Win10 1809），不为两个版本分别编译。
+4. 发行包覆盖 6 个目标三元组：`x86_64-unknown-linux-gnu`、`aarch64-unknown-linux-gnu`、
+   `x86_64-unknown-linux-musl`、`aarch64-unknown-linux-musl`、`x86_64-pc-windows-gnu`、
+   `aarch64-pc-windows-gnullvm`。Windows 10 与 Windows 11 共用同一份产物（最低 Win10 1809），
+   不为两个版本分别编译。Windows ARM64 没有 GNU 目标，只能用 `gnullvm` 变体，其工具链是 LLVM 而非
+   GNU `gcc`，但 ABI 与运行库边界仍是 MinGW-w64 一套。Linux 的 glibc 与 musl 两种 ABI 都出，
+   musl 产物静态链接，可跑在任意发行版上。
 
 ## 理由
 
@@ -48,5 +52,8 @@ Windows 客户端环境（Win10 / Win11）缺少可执行产物。
 - 用 ORM 自动生成两种方言：SeaORM 的 schema builder 不覆盖既有索引命名与 `IF NOT EXISTS` 语义，
   会与 Java 版的索引名产生偏差。
 - Windows 分别编译 Win10 / Win11 两份：收益为零，验证成本翻倍。
-- 用 `cargo-zigbuild` 交叉编译替代 Windows runner：产物依赖 MinGW 运行库，与 MSVC 产物不可互换，
-  且本地环境缺少 `zig`；只保留为本地冒烟手段。
+- 用 `cargo-zigbuild` 交叉编译替代 Windows runner：实测不可用，zig 的 `dlltool` 生成的 import lib 与
+  MinGW-w64 布局不符，链接期报 `unable to find dynamic system library "libpthread.a"`；Windows x64 必须用
+  真 MinGW-w64 `gcc` 与 `dlltool`。正式产物一律来自 CI。
+- 只出 `x86_64-unknown-linux-gnu`：无法覆盖 musl 发行版（Alpine）与 ARM64 主机，且 glibc 下限被构建主机的
+  glibc 版本抬到 2.30；补 musl 与 aarch64 后这两个限制同时消失。

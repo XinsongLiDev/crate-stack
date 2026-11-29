@@ -17,7 +17,7 @@
 10. [architecture/database.md](architecture/database.md) —— 数据库后端、连接与方言差异
 11. [protocols/config.md](protocols/config.md) —— 配置项与 profile 语义
 12. [operations/deployment.md](operations/deployment.md) —— 部署模式与运行约束
-13. [operations/packaging.md](operations/packaging.md) —— Linux / Windows 构建与发行包
+13. [operations/packaging.md](operations/packaging.md) —— Linux glibc / musl 与 Windows GNU 系共 6 个目标的构建与发行包
 14. [migration/roadmap.md](migration/roadmap.md) —— 迁移阶段与验收标准
 15. [migration/parity.md](migration/parity.md) —— Java → Rust 功能对照表
 

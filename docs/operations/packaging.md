@@ -7,84 +7,137 @@
 
 ## 支持平台
 
+发行覆盖 6 个目标三元组：Linux 的 glibc 与 musl 两种 ABI、Windows 的 GNU 系工具链，各自覆盖 x86_64 与 aarch64。
+
 | 平台 | 目标三元组 | 产物 | 最低系统版本 |
 | --- | --- | --- | --- |
-| Linux x86_64 | `x86_64-unknown-linux-gnu` | `rsp-server`（ELF） | glibc 2.28 及以上（Ubuntu 20.04、Debian 10、CentOS 8 起） |
-| Windows 10 x64 | `x86_64-pc-windows-msvc` | `rsp-server.exe` | Windows 10 1809 及以上 |
-| Windows 11 x64 | `x86_64-pc-windows-msvc` | `rsp-server.exe` | Windows 11 全部版本 |
+| Linux x86_64（glibc） | `x86_64-unknown-linux-gnu` | `rsp-server`（ELF） | glibc 2.30 及以上（Ubuntu 20.04、Debian 11、CentOS 9 起） |
+| Linux aarch64（glibc） | `aarch64-unknown-linux-gnu` | `rsp-server`（ELF） | glibc 2.30 及以上 |
+| Linux x86_64（musl） | `x86_64-unknown-linux-musl` | `rsp-server`（ELF，静态） | 无 glibc 依赖，任意 Linux 内核 3.2 以上 |
+| Linux aarch64（musl） | `aarch64-unknown-linux-musl` | `rsp-server`（ELF，静态） | 无 glibc 依赖 |
+| Windows 10 / 11 x64 | `x86_64-pc-windows-gnu` | `rsp-server.exe` | Windows 10 1809 及以上 |
+| Windows 11 ARM64 | `aarch64-pc-windows-gnullvm` | `rsp-server.exe` | Windows 10 1809 及以上（ARM64 设备） |
 
-Windows 10 与 Windows 11 共用同一份 `x86_64-pc-windows-msvc` 构建产物：Rust 的 MSVC 目标以
-`_WIN32_WINNT` 与 vcruntime 版本为兼容边界，Windows 10 1809 是两者都能满足的最低版本。
-不对 Windows 各版本分别编译，避免出现行为不一致的两份二进制。
+glibc 下限 `2.30` 由实测确定：对两个 GNU 产物执行 `objdump -T rsp-server | grep -o 'GLIBC_[0-9.]*' | sort -Vu | tail -1`，
+符号版本最高为 `GLIBC_2.30`（不是 2.28）。需要更低 glibc 时改用 musl 产物，或在高版本 glibc 主机上用容器构建。
 
-不支持：`aarch64`、`i686`、`musl`、macOS。需要时新增目标三元组并补充对应 CI 作业。
+Windows 说明：
+
+- Windows 10 与 Windows 11 共用同一份产物，不为两个版本分别编译；Rust 的 Windows 目标以 `_WIN32_WINNT` 与
+  CRT 版本为兼容边界，Windows 10 1809 是两者都能满足的最低版本。
+- x64 用 `x86_64-pc-windows-gnu`（MinGW-w64 工具链）。两个 Windows 产物的导入表经 `objdump -p` /
+  `llvm-objdump -p` 核实，只引用 `advapi32`、`bcrypt`、`bcryptprimitives`、`combase`、`kernel32`、`msvcrt`、
+  `ntdll`、`shell32`、`userenv`、`ws2_32` 与 `api-ms-win-core-synch-l1-2-0`，全部是 Windows 自带的系统 DLL，
+  目标机不需要安装任何运行库。
+- **不存在 `aarch64-pc-windows-gnu` 目标**：rustup 的 Windows ARM64 只有 `aarch64-pc-windows-msvc` 与
+  `aarch64-pc-windows-gnullvm` 两个变体。仓库选用 `gnullvm`（LLVM/MinGW 环境，不含 MSVC 依赖），因此它的
+  工具链是 LLVM 而不是 GNU `gcc`，但 ABI 与运行库边界仍是 MinGW-w64 一套。
+- ARM64 产物必须加 `-C target-feature=+crt-static` 把 CRT 与 `libunwind` 静态化。否则 llvm-mingw 会链接
+  动态 `libunwind.dll`，而该 DLL 并非 Windows 自带，目标机会因缺 DLL 无法启动。
+
+不支持：`i686`（32 位 x86）与 macOS。需要时新增目标三元组并补充对应 CI 作业。
 
 ## 工具链要求
 
 - `rustc >= 1.94`：SeaORM 2.0.4 与 sqlx 0.9.1 的 `rust-version` 均为 1.94，这是真实下限。
 - 仓库 `rust-toolchain.toml` 锁定 `1.99.0`；release 构建必须使用该版本或更高。
-- Windows 构建需要 MSVC 工具链（`Visual Studio Build Tools` 的 C++ 生成工具与 Windows SDK）。
-- 构建 `rsp-server` 不需要系统 SQLite、OpenSSL；TLS 走 `rustls`，SQLite 走静态内嵌。
+- Linux 交叉到 aarch64-glibc 需要 `aarch64-linux-gnu-gcc`；musl 目标用 `rust-lld` 链接、`zig cc` 或
+  `musl-gcc` 编译 C 依赖。
+- Windows x64 需要 MinGW-w64（`x86_64-w64-mingw32-gcc` 与 `dlltool`）；ARM64 需要 llvm-mingw
+  （`aarch64-w64-mingw32-clang`）。
+- 构建 `rsp-server` 不需要系统 SQLite、OpenSSL；TLS 走 `rustls`，SQLite 走 `sqlx` 的 `sqlite-bundled` 静态内嵌。
 
 ## 构建命令
 
 ~~~bash
-# Linux
+# Linux glibc x86_64（本机构建）
 cargo build --release --locked -p rsp-server --target x86_64-unknown-linux-gnu
 
-# Windows（在 Windows 主机或 CI 的 windows-2022 runner 上）
-cargo build --release --locked -p rsp-server --target x86_64-pc-windows-msvc
+# Linux aarch64 glibc（交叉）
+CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc \
+  cargo build --release --locked -p rsp-server --target aarch64-unknown-linux-gnu
+
+# Linux musl（两个架构都用 rust-lld 作 linker，避免 zig cc 注入重复的 _start）
+CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld \
+  cargo build --release --locked -p rsp-server --target x86_64-unknown-linux-musl
+CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld \
+  cargo build --release --locked -p rsp-server --target aarch64-unknown-linux-musl
+
+# Windows x64（在 Windows 主机或 CI 的 windows-2022 runner 上）
+cargo build --release --locked -p rsp-server --target x86_64-pc-windows-gnu
+
+# Windows ARM64（必须静态化 CRT 与 unwinder）
+CARGO_TARGET_AARCH64_PC_WINDOWS_GNULLVM_RUSTFLAGS="-C target-feature=+crt-static" \
+  cargo build --release --locked -p rsp-server --target aarch64-pc-windows-gnullvm
 ~~~
 
-打包脚本 `scripts/package.sh`（Linux）与 `scripts/package.ps1`（Windows）**尚未提供**，
-`ci` 的 `.github/workflows/release.yml` 同样**尚未创建**；当前只能手工执行上面的
-`cargo build` 并按下方「产物布局」自行组装发行目录。
+打包脚本 `scripts/package.sh`（Linux 与跨平台）与 `scripts/package.ps1`（Windows / PowerShell）已提供，
+CI 工作流 `.github/workflows/release.yml` 已提供。手工打包：
+
+~~~bash
+# 默认从 target/<triple>/release/ 取二进制
+scripts/package.sh x86_64-unknown-linux-gnu
+
+# 交叉构建产物在别的目录时显式传路径
+scripts/package.sh aarch64-unknown-linux-gnu target/aarch64-unknown-linux-gnu/release/rsp-server
+
+# Windows（PowerShell）
+powershell -ExecutionPolicy Bypass -File scripts/package.ps1 x86_64-pc-windows-gnu
+~~~
+
+脚本行为：从 `Cargo.toml` 读 workspace 版本；按目标三元组是否含 `windows` 决定 `.exe` 后缀与 `zip` / `tar.gz`；
+生成发行目录并做密钥自检；最后对 `dist/` 下所有压缩包重算 `SHA256SUMS`。
+可用 `DIST_DIR` 环境变量改输出目录、用第二个参数或 `BINARY` 环境变量覆盖二进制路径。
 
 ## release profile
 
-`Cargo.toml` 的 `[profile.release]` **尚未配置**（当前使用 Cargo 内置默认值）。目标参数为：
+`Cargo.toml` 的 `[profile.release]` 已配置：
 
 | 键 | 值 | 理由 |
 | --- | --- | --- |
 | `opt-level` | `3` | 吞吐优先 |
 | `lto` | `"thin"` | 编译时间与体积的折中；`fat` 会让 CI 单次构建超过 20 分钟 |
 | `codegen-units` | `4` | 配合 thin LTO 保留跨单元内联 |
-| `panic` | `"abort"` | 单二进制交付，无需捕获 panic 栈；同时去掉 unwind 表 |
 | `strip` | `"symbols"` | 产物不含调试符号；需要排障时另出 `debug` 构建 |
 
-`panic = "abort"` 的前提：`CatchPanicLayer` 只捕获请求处理 panic，进程级 panic 由监控重启，
-这与 [deployment.md](deployment.md) 的进程拓扑一致。
+**故意不设 `panic = "abort"`**：`CatchPanicLayer` 需要 unwind 才能兜住请求级 panic 并返回 500，
+`abort` 会让单次请求 panic 直接终止整个进程。进程级 panic 仍由监控重启兜底，与 [deployment.md](deployment.md)
+的进程拓扑不冲突。
+
+实测体积（strip 生效后，`[profile.release]` 全量重建）：
+
+| 目标 | 二进制 | 压缩包 |
+| --- | --- | --- |
+| `x86_64-unknown-linux-gnu` | 34,197,264 B | 约 13.3 MB（tar.gz） |
+| `aarch64-unknown-linux-gnu` | 30,944,648 B | 约 12.6 MB（tar.gz） |
+| `x86_64-unknown-linux-musl` | 34,321,320 B | 约 13.4 MB（tar.gz） |
+| `aarch64-unknown-linux-musl` | 30,050,944 B | 约 12.6 MB（tar.gz） |
+| `x86_64-pc-windows-gnu` | 34,037,760 B | 约 13.6 MB（zip） |
+| `aarch64-pc-windows-gnullvm` | 28,932,096 B | 约 12.3 MB（zip） |
 
 ## 产物布局
 
-打包脚本（尚未提供）的目标产出 `dist/`：
+`scripts/package.sh` 的产出：
 
 ~~~text
 dist/
-  rsp-manager-{version}-x86_64-unknown-linux-gnu/
-    rsp-server                     # 可执行文件
+  rsp-manager-{version}-{target}/
+    rsp-server                     # 可执行文件（Windows 为 rsp-server.exe）
     config/default.toml            # 默认配置
     config/proxy-upstream-presets.example.toml
     migrations/                    # PostgreSQL 迁移
     migrations/sqlite/             # SQLite 迁移
     docs/                          # 文档快照
     README.md
-    VERSION                        # 版本号与目标三元组
-  rsp-manager-{version}-x86_64-unknown-linux-gnu.tar.gz
-  rsp-manager-{version}-x86_64-pc-windows-msvc/
-    rsp-server.exe
-    config/...
-    migrations/...
-    docs/...
-    README.md
-    VERSION
-  rsp-manager-{version}-x86_64-pc-windows-msvc.zip
-  SHA256SUMS                       # 两个压缩包的 sha256
+    VERSION                        # 版本号、目标三元组与 git sha
+  rsp-manager-{version}-{target}.tar.gz   # Linux
+  rsp-manager-{version}-{target}.zip      # Windows
+  SHA256SUMS                       # dist 下所有压缩包的 sha256
 ~~~
 
 约束：
 
-- 产物目录**不含** `data/`、`tmp/`、`exports/`、`config/local.toml`、`.env`、任何真实 token。
+- 产物目录**不含** `data/`、`tmp/`、`exports/`、`config/local.toml`、`.env`、任何真实 token；脚本内置检查，命中即中止。
 - `VERSION` 内容为 `<workspace version> <target triple> <git sha>`，用于问题定位。
 - 压缩包内路径以 `rsp-manager-{version}-{target}/` 为根，解压即可运行，不写注册表、不装服务。
 - Windows 产物不含 `.pdb`；需要符号另跑 `cargo build --release --config profile.release.strip=none`。
@@ -106,46 +159,55 @@ dist/
 
 首启动行为：
 
-- 数据库为 PostgreSQL 时需先准备好库与账号；为 SQLite 时自动创建 `data/rsp.db` 与其父目录。
+- 数据库为 PostgreSQL 时需先准备好库与账号；为 SQLite 时自动创建库文件与其父目录。
 - 存储根 `storage.root` 默认 `./data`，相对**进程工作目录**；作为服务运行时必须改成绝对路径。
 - Windows 下建议把 `data` 放在数据盘（如 `D:\rsp\data`），避免 `Program Files` 的写权限问题。
 
 ## CI 构建矩阵
 
-目标 CI 工作流 `.github/workflows/release.yml`（尚未创建）在推送 `v*` tag 时构建三平台产物：
+`.github/workflows/release.yml` 在推送 `v*` tag（或手动 `workflow_dispatch`）时执行四个作业：
 
-| 作业 | runner | target | 说明 |
+| 作业 | runner | 覆盖目标 | 说明 |
 | --- | --- | --- | --- |
-| `build-linux` | `ubuntu-22.04` | `x86_64-unknown-linux-gnu` | glibc 2.35，产物可下探到 2.28 |
-| `build-windows` | `windows-2022` | `x86_64-pc-windows-msvc` | 同一产物覆盖 Win10 1809+ 与 Win11 |
+| `check` | `ubuntu-24.04` + `postgres:17` service | — | 格式化、clippy、全量测试 |
+| `build-linux` | `ubuntu-24.04` | 4 个 Linux 目标 | 安装 `gcc-aarch64-linux-gnu` 与 `musl-tools` |
+| `build-windows` | `windows-2022` | `x86_64-pc-windows-gnu`、`aarch64-pc-windows-gnullvm` | 使用 runner 自带的 MinGW-w64 与 LLVM |
+| `publish` | `ubuntu-24.04` | — | 汇总产物、重算 `SHA256SUMS`、发布 Release |
 
-校验作业：
+校验作业内容：
 
 1. `cargo fmt --all --check`
 2. `cargo clippy --workspace --all-targets -- -D warnings`
 3. `cargo test --workspace`（PostgreSQL service 容器；SQLite 用例不依赖外部服务）
-4. 产物自检：启动产物后 `curl -fsS http://127.0.0.1:8080/api/health` 返回 200
-   （`--version` 与 `--print-config` 尚未实现，暂不能作为自检手段）。
+   CI 中同时设置 `RSP_TEST_REQUIRE_DB=1`，数据库不可用时测试必须失败而不是跳过。
 
-## 本地替代方案
+## 本地交叉验证
 
-若目标机器无法安装 Windows 构建工具链，可选：
+仓库不提供交叉工具链的安装脚本，以下是在 Linux 主机上免 root 验证全部 6 个目标的可行路径（供参考，不属于
+受支持的构建方式）：
 
-| 方式 | 命令 | 限制 |
+| 目标 | 关键做法 | 已知限制 |
 | --- | --- | --- |
-| 交叉编译到 GNU 目标 | `cargo zigbuild --target x86_64-pc-windows-gnu` | 需安装 `zig`；产物依赖 MinGW 运行库，与 MSVC 产物不通用 |
-| 交叉编译到 MSVC 目标 | 不支持 | MSVC 链接器无法在 Linux 上运行 |
-| 使用 CI 产物 | 推送 tag 后从 Actions 下载 | 需要仓库写入权限 |
+| Linux gnu 两架构 | `zig cc` 作 C 编译器，aarch64 需跳过 `--fix-cortex-a53-843419` 链接参数 | zig 需可写缓存目录（`ZIG_GLOBAL_CACHE_DIR`） |
+| Linux musl 两架构 | `zig cc` 编译 C 依赖，**linker 必须换成 `rust-lld`** | 用 `zig cc` 链接会报 `duplicate symbol: _start` |
+| `x86_64-pc-windows-gnu` | 必须用真 MinGW-w64 `gcc` + `dlltool` | `cargo zigbuild` **不可用**：zig 的 `dlltool` 生成的 import lib 与 MinGW 布局不符，链接期报 `unable to find dynamic system library "libpthread.a"` |
+| `aarch64-pc-windows-gnullvm` | llvm-mingw 的 `aarch64-w64-mingw32-clang`，加 `-C target-feature=+crt-static`，并把静态 `libunwind.a` 放在链接搜索路径最前 | 只写 `-lunwind` 或 `-l:libunwind.a` 无效，仍会链接 `libunwind.dll` |
 
-本仓库的正式发布产物一律来自 CI 的 MSVC 构建；`zigbuild` 只用于本地冒烟。
+正式发布产物一律来自 CI；本地交叉只用于冒烟验证。GNU 与 MSVC 的 Windows 产物 ABI 相容但**不可互换**，
+同一部署不要混用。
 
 ## 验证清单
 
 发布前必须逐项确认：
 
-1. 发行包内 `rsp-server` 与 `VERSION` 中的 workspace 版本一致（`--version` 尚未实现）。
+1. 发行包内可执行文件与 `VERSION` 中的 workspace 版本一致（`--version` 尚未实现）。
 2. 空目录首启动：自动建库（SQLite）、自动建迁移表、`GET /api/health` 返回 200。
 3. `GET /api/openapi.json` 返回 96 条路径，Swagger UI 可打开。
 4. 迁移幂等：连续启动两次，第二次日志 `数据库迁移完成 applied=0`。
 5. 产物目录 `find . -name '*.pem' -o -name '*.key' -o -name 'local.toml'` 无命中。
-6. Windows 产物在 Win10 1809 与 Win11 各跑一次上述 1 到 4 项。
+6. Linux 产物 `file` 判定与声明一致：gnu 为 `dynamically linked`，musl 为 `statically linked`。
+7. Linux gnu 产物的最高 `GLIBC_*` 符号版本不超过声明的 2.30。
+8. Windows 产物导入表只含系统 DLL（见「支持平台」），不出现 `libunwind.dll` 等第三方运行库。
+9. 端到端发布链路：`PUT /api/cargo/{registry}/api/v1/crates/new` 成功后，
+   `GET /api/cargo/{registry}/api/v1/crates/{crate}/{version}/download` 返回 200 且字节一致。
+10. Windows 产物在 Win10 与 Win11 各跑一次上述 1 到 5 项。
