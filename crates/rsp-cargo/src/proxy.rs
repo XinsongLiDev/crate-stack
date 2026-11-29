@@ -236,6 +236,7 @@ impl CargoProxyCrateService {
         let fetcher = ProxyFetcher::new(self.db.clone(), self.config.clone(), self.storage.clone());
         let result = fetcher.fetch_object(&request, &endpoints).await?;
         let relative = request.cache_relative_path();
+        let mut registered = false;
         if result.domain_registration_required {
             if let Err(error) = self
                 .register_cached_crate(&registry, &name, version, &relative, &result.stored)
@@ -243,6 +244,7 @@ impl CargoProxyCrateService {
             {
                 tracing::warn!(error = %error, "代理缓存文件已下载，但登记领域表失败");
             } else {
+                registered = true;
                 fetcher
                     .metadata()
                     .mark_domain_registered(
@@ -259,6 +261,7 @@ impl CargoProxyCrateService {
             path,
             file_name: format!("{name}-{version}.crate"),
             sha256: result.stored.sha256,
+            registered,
         })
     }
 
@@ -394,6 +397,8 @@ pub struct ProxyCrateFile {
     pub file_name: String,
     /// 文件 SHA-256。
     pub sha256: String,
+    /// 本次下载是否新登记了领域记录（需调用方失效检索缓存）。
+    pub registered: bool,
 }
 
 /// 存储相对路径正斜杠化。

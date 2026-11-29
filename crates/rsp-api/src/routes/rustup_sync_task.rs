@@ -230,6 +230,7 @@ async fn delete_task(
     service
         .delete(task_id, query.force.unwrap_or(false))
         .await?;
+    crate::search_cache::invalidate_rustup(&state);
     Ok(Json(ApiResult::ok((), current_request_id().into_string())))
 }
 

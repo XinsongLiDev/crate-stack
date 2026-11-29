@@ -301,6 +301,7 @@ async fn import_cargo_repository(
         )
         .await
         .map_err(ApiError::from)?;
+    crate::search_cache::invalidate_cargo_import(state);
     Ok(RepositoryImportResponse::from_cargo(
         RepositoryKind::Cargo,
         response,
@@ -355,6 +356,7 @@ async fn import_rustup_repository(
         .await;
     cleanup_import_directory(&directory).await;
     let responses = result.map_err(ApiError::from)?;
+    crate::search_cache::invalidate_rustup(state);
     Ok(RepositoryImportResponse::from_rustup(
         RepositoryKind::Rustup,
         &responses,

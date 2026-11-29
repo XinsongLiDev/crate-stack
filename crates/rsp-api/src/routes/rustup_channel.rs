@@ -74,6 +74,7 @@ async fn promote(
     Json(request): Json<PromoteRustupChannelRequest>,
 ) -> Result<Json<ApiResult<RustupChannelPointerView>>, ApiError> {
     let data = service(&state)?.promote(snapshot_id, request).await?;
+    crate::search_cache::invalidate_rustup(&state);
     Ok(Json(ApiResult::ok(
         data,
         current_request_id().into_string(),

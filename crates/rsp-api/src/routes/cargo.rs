@@ -226,6 +226,9 @@ async fn download(
                 .await
             {
                 Ok(file) => {
+                    if file.registered {
+                        crate::search_cache::invalidate_cargo(&state);
+                    }
                     crate_file_response(
                         file.path,
                         file.file_name,
@@ -257,6 +260,9 @@ async fn proxy_download(
         .await
     {
         Ok(file) => {
+            if file.registered {
+                crate::search_cache::invalidate_cargo(&state);
+            }
             crate_file_response(
                 file.path,
                 file.file_name,
@@ -383,6 +389,7 @@ async fn publish(
             if let Some(index) = state.cargo_index() {
                 index.invalidate(&registry_code);
             }
+            crate::search_cache::invalidate_cargo(&state);
             Json(response).into_response()
         }
         Err(error) => cargo_error(error),
@@ -562,10 +569,11 @@ async fn rebuild_index(
         .rebuild(&registry_code)
         .await
         .map_err(ApiError::from)?;
-    // 物理索引已重建，内存快照必须失效，否则会继续返回旧内容。
+    // 物理索引已重建，内存快照与检索缓存必须失效，否则会继续返回旧内容。
     if let Some(index) = state.cargo_index() {
         index.invalidate(&response.registry_code);
     }
+    crate::search_cache::invalidate_cargo(&state);
     Ok(Json(ApiResult::ok(
         response,
         current_request_id().into_string(),
@@ -590,10 +598,11 @@ async fn set_yanked(
     {
         return cargo_error(error);
     }
-    // yank 状态是 sparse index 的协议字段，数据库更新后只需失效索引缓存。
+    // yank 状态同时出现在 sparse index 与检索结果中，两处都必须失效。
     if let Some(index) = state.cargo_index() {
         index.invalidate(&registry_code);
     }
+    crate::search_cache::invalidate_cargo(&state);
     Json(CargoApiOkResponse { ok: true }).into_response()
 }
 
@@ -607,7 +616,10 @@ fn registry_service(state: &AppState) -> Result<CargoRegistryService, AppError> 
 
 /// 构造 Cargo 检索服务。
 fn search_service(state: &AppState) -> Result<CargoSearchService, AppError> {
-    Ok(CargoSearchService::new(state.require_database()?.clone()))
+    Ok(CargoSearchService::new(
+        state.require_database()?.clone(),
+        std::sync::Arc::clone(state.search_cache()),
+    ))
 }
 
 /// 构造代理 crate 下载服务。

@@ -68,6 +68,7 @@ fn service(state: &AppState) -> Result<RustupSnapshotService, ApiError> {
     Ok(RustupSnapshotService::new(
         state.require_database()?.clone(),
         state.storage().clone(),
+        std::sync::Arc::clone(state.search_cache()),
     ))
 }
 
@@ -162,6 +163,7 @@ async fn delete(
     let data = service(&state)?
         .delete(snapshot_id, query.force.unwrap_or(false))
         .await?;
+    crate::search_cache::invalidate_rustup(&state);
     Ok(Json(ApiResult::ok(
         data,
         current_request_id().into_string(),

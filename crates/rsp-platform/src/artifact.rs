@@ -4,7 +4,9 @@
 //! `file_name`、`sha256` 四列做模糊匹配，按 `created_at DESC` 排序。
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
+use crate::search::{ARTIFACTS, SearchCache, cache_key, key_part};
 use chrono::{DateTime, Utc};
 use rsp_common::{AppError, ErrorCode, PageResult, normalize_page, normalize_size};
 use rsp_infra::entity::artifact;
@@ -78,12 +80,13 @@ pub struct ArtifactDownload {
 pub struct ArtifactCatalogService {
     db: DatabaseConnection,
     storage: LocalStorage,
+    cache: Arc<SearchCache>,
 }
 
 impl ArtifactCatalogService {
-    /// 由数据库连接与存储构造。
-    pub fn new(db: DatabaseConnection, storage: LocalStorage) -> Self {
-        Self { db, storage }
+    /// 由数据库连接、存储与检索缓存构造。
+    pub fn new(db: DatabaseConnection, storage: LocalStorage, cache: Arc<SearchCache>) -> Self {
+        Self { db, storage, cache }
     }
 
     /// 分页检索制品。
@@ -96,6 +99,27 @@ impl ArtifactCatalogService {
     ) -> Result<PageResult<ArtifactView>, AppError> {
         let page = normalize_page(page);
         let size = normalize_size(size);
+        let key = cache_key(&[
+            key_part(keyword),
+            Some(kind.map(|value| value.to_string()).unwrap_or_default()),
+            Some(page.to_string()),
+            Some(size.to_string()),
+        ]);
+        if let Some(cached) = self.cache.get::<PageResult<ArtifactView>>(ARTIFACTS, &key) {
+            return Ok((*cached).clone());
+        }
+        let response = self.search_from_database(keyword, kind, page, size).await?;
+        self.cache.put(ARTIFACTS, &key, Arc::new(response.clone()));
+        Ok(response)
+    }
+
+    async fn search_from_database(
+        &self,
+        keyword: Option<&str>,
+        kind: Option<i32>,
+        page: u64,
+        size: u64,
+    ) -> Result<PageResult<ArtifactView>, AppError> {
         let mut query = artifact::Entity::find();
         if let Some(kind) = kind {
             query = query.filter(artifact::Column::Kind.eq(kind));

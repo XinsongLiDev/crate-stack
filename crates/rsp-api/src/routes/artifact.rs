@@ -57,6 +57,7 @@ fn service(state: &AppState) -> Result<ArtifactCatalogService, ApiError> {
     Ok(ArtifactCatalogService::new(
         state.require_database()?.clone(),
         state.storage().clone(),
+        std::sync::Arc::clone(state.search_cache()),
     ))
 }
 

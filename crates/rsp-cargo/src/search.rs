@@ -5,11 +5,15 @@
 //! 本地检索反之排除代理缓存，避免 hosted 与代理缓存互相泄漏。
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
 use rsp_common::page::normalize_limit;
 use rsp_common::{AppError, ErrorCode, PageResult, normalize_page, normalize_size};
 use rsp_infra::entity::crate_version;
+use rsp_platform::search::{
+    CARGO_PROXY_SEARCH, CARGO_SEARCH, CRATE_VERSIONS, SearchCache, cache_key, key_part,
+};
 use sea_orm::{
     ColumnTrait, DatabaseConnection, DbBackend, EntityTrait, ExprTrait, FromQueryResult,
     PaginatorTrait, QueryFilter, QueryOrder, QuerySelect, Statement,
@@ -98,12 +102,13 @@ impl CrateVersionView {
 #[derive(Debug, Clone)]
 pub struct CargoSearchService {
     db: DatabaseConnection,
+    cache: Arc<SearchCache>,
 }
 
 impl CargoSearchService {
     /// 构造服务。
-    pub fn new(db: DatabaseConnection) -> Self {
-        Self { db }
+    pub fn new(db: DatabaseConnection, cache: Arc<SearchCache>) -> Self {
+        Self { db, cache }
     }
 
     /// `GET .../api/v1/crates?q&per_page`：只检索本地（非代理缓存）版本。
@@ -115,8 +120,20 @@ impl CargoSearchService {
     ) -> Result<CargoSearchResponse, AppError> {
         let registry = normalize_registry_code(registry_code)?;
         let limit = normalize_limit(per_page, 10, 100);
-        self.search_from_database(&registry, query, limit, false)
-            .await
+        let key = cache_key(&[
+            Some(registry.clone()),
+            key_part(query),
+            Some(limit.to_string()),
+        ]);
+        if let Some(cached) = self.cache.get::<CargoSearchResponse>(CARGO_SEARCH, &key) {
+            return Ok((*cached).clone());
+        }
+        let response = self
+            .search_from_database(&registry, query, limit, false)
+            .await?;
+        self.cache
+            .put(CARGO_SEARCH, &key, Arc::new(response.clone()));
+        Ok(response)
     }
 
     /// `GET .../proxy-api/api/v1/crates?q&per_page`：只检索代理缓存版本。
@@ -128,8 +145,23 @@ impl CargoSearchService {
     ) -> Result<CargoSearchResponse, AppError> {
         let registry = normalize_registry_code(registry_code)?;
         let limit = normalize_limit(per_page, 10, 100);
-        self.search_from_database(&registry, query, limit, true)
-            .await
+        let key = cache_key(&[
+            Some(registry.clone()),
+            key_part(query),
+            Some(limit.to_string()),
+        ]);
+        if let Some(cached) = self
+            .cache
+            .get::<CargoSearchResponse>(CARGO_PROXY_SEARCH, &key)
+        {
+            return Ok((*cached).clone());
+        }
+        let response = self
+            .search_from_database(&registry, query, limit, true)
+            .await?;
+        self.cache
+            .put(CARGO_PROXY_SEARCH, &key, Arc::new(response.clone()));
+        Ok(response)
     }
 
     /// `GET /api/cargo/{registry}/versions?keyword&page&size`：管理端版本列表。
@@ -142,6 +174,33 @@ impl CargoSearchService {
     ) -> Result<PageResult<CrateVersionView>, AppError> {
         let safe_page = normalize_page(page);
         let safe_size = normalize_size(size);
+        let key = cache_key(&[
+            key_part(registry_code),
+            key_part(keyword),
+            Some(safe_page.to_string()),
+            Some(safe_size.to_string()),
+        ]);
+        if let Some(cached) = self
+            .cache
+            .get::<PageResult<CrateVersionView>>(CRATE_VERSIONS, &key)
+        {
+            return Ok((*cached).clone());
+        }
+        let response = self
+            .search_versions_from_database(registry_code, keyword, safe_page, safe_size)
+            .await?;
+        self.cache
+            .put(CRATE_VERSIONS, &key, Arc::new(response.clone()));
+        Ok(response)
+    }
+
+    async fn search_versions_from_database(
+        &self,
+        registry_code: Option<&str>,
+        keyword: Option<&str>,
+        safe_page: u64,
+        safe_size: u64,
+    ) -> Result<PageResult<CrateVersionView>, AppError> {
         let mut query = crate_version::Entity::find()
             .order_by_desc(crate_version::Column::UpdatedAt)
             .order_by_desc(crate_version::Column::Id);

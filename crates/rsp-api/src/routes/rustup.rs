@@ -31,6 +31,9 @@ async fn dist(
 ) -> Result<Response, ApiError> {
     let service = service(&state)?;
     let response = service.dist(&path).await.map_err(ApiError::from)?;
+    if response.registered {
+        crate::search_cache::invalidate_rustup(&state);
+    }
     file_response(response, &headers).await
 }
 
@@ -42,6 +45,9 @@ async fn update(
 ) -> Result<Response, ApiError> {
     let service = service(&state)?;
     let response = service.update(&path).await.map_err(ApiError::from)?;
+    if response.registered {
+        crate::search_cache::invalidate_rustup(&state);
+    }
     file_response(response, &headers).await
 }
 

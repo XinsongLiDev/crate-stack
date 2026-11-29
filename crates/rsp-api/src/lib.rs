@@ -12,6 +12,7 @@ pub mod openapi;
 pub mod proxy_presets;
 pub mod router;
 pub mod routes;
+pub mod search_cache;
 pub mod state;
 
 pub use auth::{AdminAuthLayer, is_protected};

@@ -5,6 +5,7 @@
 
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::Arc;
 
 use chrono::Utc;
 use rsp_common::{
@@ -15,6 +16,9 @@ use rsp_infra::entity::{
     rustup_sync_task_file, rustup_target_matrix,
 };
 use rsp_infra::storage::LocalStorage;
+use rsp_platform::search::{
+    RUSTUP_MATRIX, RUSTUP_PACKAGE_FILES, RUSTUP_SNAPSHOTS, SearchCache, cache_key, key_part,
+};
 use sea_orm::{
     ColumnTrait, Condition, DatabaseConnection, DbErr, EntityTrait, PaginatorTrait, QueryFilter,
     QueryOrder, QuerySelect, TransactionTrait,
@@ -195,12 +199,13 @@ pub struct RustupSnapshotDeleteView {
 pub struct RustupSnapshotService {
     db: DatabaseConnection,
     storage: LocalStorage,
+    cache: Arc<SearchCache>,
 }
 
 impl RustupSnapshotService {
     /// 构造服务。
-    pub fn new(db: DatabaseConnection, storage: LocalStorage) -> Self {
-        Self { db, storage }
+    pub fn new(db: DatabaseConnection, storage: LocalStorage, cache: Arc<SearchCache>) -> Self {
+        Self { db, storage, cache }
     }
 
     /// 分页查询快照，按创建时间倒序。
@@ -212,6 +217,29 @@ impl RustupSnapshotService {
     ) -> Result<PageResult<RustupSnapshotView>, AppError> {
         let page = normalize_page(page);
         let size = rsp_common::normalize_size(size);
+        let key = cache_key(&[
+            key_part(keyword),
+            Some(page.to_string()),
+            Some(size.to_string()),
+        ]);
+        if let Some(cached) = self
+            .cache
+            .get::<PageResult<RustupSnapshotView>>(RUSTUP_SNAPSHOTS, &key)
+        {
+            return Ok((*cached).clone());
+        }
+        let response = self.list_from_database(keyword, page, size).await?;
+        self.cache
+            .put(RUSTUP_SNAPSHOTS, &key, Arc::new(response.clone()));
+        Ok(response)
+    }
+
+    async fn list_from_database(
+        &self,
+        keyword: Option<&str>,
+        page: u64,
+        size: u64,
+    ) -> Result<PageResult<RustupSnapshotView>, AppError> {
         let mut query =
             rustup_snapshot::Entity::find().order_by_desc(rustup_snapshot::Column::CreatedAt);
         if let Some(keyword) = normalize_keyword(keyword) {
@@ -242,9 +270,36 @@ impl RustupSnapshotService {
         page: u64,
         size: u64,
     ) -> Result<PageResult<RustupPackageFileView>, AppError> {
-        self.require_snapshot(snapshot_id).await?;
         let page = normalize_page(page);
         let size = normalize_size_with(size, RUSTUP_DETAIL_MAX_SIZE);
+        let key = cache_key(&[
+            Some(snapshot_id.to_string()),
+            key_part(keyword),
+            Some(page.to_string()),
+            Some(size.to_string()),
+        ]);
+        if let Some(cached) = self
+            .cache
+            .get::<PageResult<RustupPackageFileView>>(RUSTUP_PACKAGE_FILES, &key)
+        {
+            return Ok((*cached).clone());
+        }
+        let response = self
+            .list_package_files_from_database(snapshot_id, keyword, page, size)
+            .await?;
+        self.cache
+            .put(RUSTUP_PACKAGE_FILES, &key, Arc::new(response.clone()));
+        Ok(response)
+    }
+
+    async fn list_package_files_from_database(
+        &self,
+        snapshot_id: i64,
+        keyword: Option<&str>,
+        page: u64,
+        size: u64,
+    ) -> Result<PageResult<RustupPackageFileView>, AppError> {
+        self.require_snapshot(snapshot_id).await?;
         let mut query = rustup_package_file::Entity::find()
             .filter(rustup_package_file::Column::SnapshotId.eq(snapshot_id))
             .order_by_asc(rustup_package_file::Column::PackageName)
@@ -276,9 +331,33 @@ impl RustupSnapshotService {
         page: u64,
         size: u64,
     ) -> Result<RustupMatrixView, AppError> {
-        let snapshot = self.require_snapshot(snapshot_id).await?;
         let page = normalize_page(page);
         let size = normalize_size_with(size, RUSTUP_DETAIL_MAX_SIZE);
+        let key = cache_key(&[
+            Some(snapshot_id.to_string()),
+            key_part(keyword),
+            Some(page.to_string()),
+            Some(size.to_string()),
+        ]);
+        if let Some(cached) = self.cache.get::<RustupMatrixView>(RUSTUP_MATRIX, &key) {
+            return Ok((*cached).clone());
+        }
+        let response = self
+            .matrix_from_database(snapshot_id, keyword, page, size)
+            .await?;
+        self.cache
+            .put(RUSTUP_MATRIX, &key, Arc::new(response.clone()));
+        Ok(response)
+    }
+
+    async fn matrix_from_database(
+        &self,
+        snapshot_id: i64,
+        keyword: Option<&str>,
+        page: u64,
+        size: u64,
+    ) -> Result<RustupMatrixView, AppError> {
+        let snapshot = self.require_snapshot(snapshot_id).await?;
         let mut query = rustup_target_matrix::Entity::find()
             .filter(rustup_target_matrix::Column::SnapshotId.eq(snapshot_id))
             .filter(rustup_target_matrix::Column::Available.eq(true))

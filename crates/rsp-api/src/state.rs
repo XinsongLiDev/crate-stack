@@ -7,6 +7,7 @@ use rsp_config::Config;
 use rsp_infra::{ExportCapacityGuard, LocalStorage};
 use rsp_platform::job::JobQueue;
 use rsp_platform::proxy::ProxyPresetRegistry;
+use rsp_platform::search::SearchCache;
 use sea_orm::DatabaseConnection;
 
 /// sparse index 服务类型：本地版本优先，缺失时合并上游代理索引。
@@ -23,6 +24,7 @@ pub struct AppState {
     export_capacity: Arc<ExportCapacityGuard>,
     job_queue: Option<Arc<JobQueue>>,
     proxy_presets: Arc<ProxyPresetRegistry>,
+    search_cache: Arc<SearchCache>,
 }
 
 impl AppState {
@@ -41,6 +43,7 @@ impl AppState {
             export_capacity,
             job_queue: None,
             proxy_presets: Arc::new(ProxyPresetRegistry::builtin()),
+            search_cache: Arc::new(SearchCache::new()),
         })
     }
 
@@ -68,6 +71,7 @@ impl AppState {
             export_capacity,
             job_queue,
             proxy_presets: Arc::new(ProxyPresetRegistry::builtin()),
+            search_cache: Arc::new(SearchCache::new()),
         })
     }
 
@@ -111,6 +115,11 @@ impl AppState {
         self.job_queue.as_ref()
     }
 
+    /// 检索结果缓存。
+    pub fn search_cache(&self) -> &Arc<SearchCache> {
+        &self.search_cache
+    }
+
     /// 上游预设注册表。
     pub fn proxy_presets(&self) -> &Arc<ProxyPresetRegistry> {
         &self.proxy_presets
@@ -130,6 +139,7 @@ impl AppState {
             export_capacity: Arc::clone(&self.export_capacity),
             job_queue: self.job_queue.clone(),
             proxy_presets: presets,
+            search_cache: Arc::clone(&self.search_cache),
         })
     }
 

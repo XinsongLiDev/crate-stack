@@ -41,6 +41,8 @@ pub struct RustupProxyResponse {
     pub content_type: String,
     /// ETag。
     pub etag: Option<String>,
+    /// 本次拉取是否新登记了制品记录（需调用方失效检索缓存）。
+    pub registered: bool,
 }
 
 /// rustup 代理服务。
@@ -101,7 +103,8 @@ impl RustupProxyService {
         );
         request = request.with_upstream_path(upstream);
         let result = self.fetcher.fetch_object(&request, &endpoints).await?;
-        if result.domain_registration_required {
+        let registered = result.domain_registration_required;
+        if registered {
             self.registry
                 .register_proxy_cached(&cache_path, &result.stored)
                 .await?;
@@ -120,6 +123,7 @@ impl RustupProxyService {
             file_name: file_name_of(&cache_path),
             content_type: RUSTUP_MEDIA_TYPE.to_owned(),
             etag: Some(format!("\"{}\"", result.stored.sha256)),
+            registered,
         })
     }
 
@@ -139,7 +143,8 @@ impl RustupProxyService {
             .fetch_object(&request, &endpoints)
             .await
             .map_err(|error| enrich_intranet_miss(error, &normalized))?;
-        if result.domain_registration_required {
+        let registered = result.domain_registration_required;
+        if registered {
             self.registry
                 .register_proxy_cached(&normalized, &result.stored)
                 .await?;
@@ -158,6 +163,7 @@ impl RustupProxyService {
             file_name: file_name_of(&normalized),
             content_type: RUSTUP_MEDIA_TYPE.to_owned(),
             etag: Some(format!("\"{}\"", result.stored.sha256)),
+            registered,
         })
     }
 
@@ -201,6 +207,7 @@ impl RustupProxyService {
             file_name: manifest_file_name(identity),
             content_type: RUSTUP_MEDIA_TYPE.to_owned(),
             etag: None,
+            registered: false,
         }))
     }
 
@@ -255,6 +262,7 @@ impl RustupProxyService {
             },
             content_type: RUSTUP_MEDIA_TYPE.to_owned(),
             etag: None,
+            registered: false,
         })
     }
 

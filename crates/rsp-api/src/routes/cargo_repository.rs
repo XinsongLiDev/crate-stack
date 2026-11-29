@@ -133,6 +133,7 @@ async fn import_bundle(
         .import_bundle(payload.to_vec(), &registry_code)
         .await
         .map_err(ApiError::from)?;
+    crate::search_cache::invalidate_cargo_import(&state);
     Ok(Json(ApiResult::ok(
         response,
         current_request_id().into_string(),

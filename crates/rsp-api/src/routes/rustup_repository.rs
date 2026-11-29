@@ -296,6 +296,7 @@ async fn import_bundle(
     let result = importer(&state)?.import_bundle(path, selection).await;
     cleanup_temp_directory(&directory).await;
     let response = result.map_err(ApiError::from)?;
+    crate::search_cache::invalidate_rustup(&state);
     Ok(Json(ApiResult::ok(
         response,
         current_request_id().into_string(),
@@ -358,6 +359,7 @@ async fn import_multi_volume(
         .await;
     cleanup_temp_directory(&directory).await;
     let response = result.map_err(ApiError::from)?;
+    crate::search_cache::invalidate_rustup(&state);
     Ok(Json(ApiResult::ok(
         response,
         current_request_id().into_string(),
