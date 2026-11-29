@@ -88,10 +88,10 @@ async fn export_bundle(
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
     let registry_code = normalize_registry_code(&registry_code).map_err(ApiError::from)?;
-    let service = CargoRepositoryExportService::from_config(
+    let service = CargoRepositoryExportService::new(
         state.require_database()?.clone(),
         state.storage().clone(),
-        state.config(),
+        Arc::clone(state.export_capacity()),
     );
     let selection = CargoRepositoryExportSelection {
         registry_code: Some(registry_code),
@@ -151,10 +151,10 @@ async fn pack_bundle(
 ) -> Result<Response, ApiError> {
     let registry_code = normalize_registry_code(&registry_code).map_err(ApiError::from)?;
     let files = read_file_fields(&mut multipart).await?;
-    let service = CargoRepositoryExportService::from_config(
+    let service = CargoRepositoryExportService::new(
         state.require_database()?.clone(),
         state.storage().clone(),
-        state.config(),
+        Arc::clone(state.export_capacity()),
     );
     let bundle = service
         .pack(Some(&registry_code), files)
@@ -226,10 +226,10 @@ async fn download_export_artifact(
 
 /// 取导出任务服务。
 fn export_task_service(state: &AppState) -> Result<CargoExportTaskService, ApiError> {
-    Ok(CargoExportTaskService::from_config(
+    Ok(CargoExportTaskService::new(
         state.require_database()?.clone(),
         state.storage().clone(),
-        state.config(),
+        Arc::clone(state.export_capacity()),
     )
     .with_queue(state.job_queue().cloned()))
 }

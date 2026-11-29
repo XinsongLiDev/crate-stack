@@ -31,11 +31,12 @@ pub fn register_handlers(state: &Arc<AppState>) {
     let storage = state.storage().clone();
     let config = state.config();
     let cache = Arc::clone(state.search_cache());
+    let capacity = Arc::clone(state.export_capacity());
 
     register_chunk_upload(&queue, &database, &storage, config, &cache);
     register_local_scan(&queue, &database, &storage, config, &cache);
-    register_cargo_export(&queue, &database, &storage, config);
-    register_rustup_export(&queue, &database, &storage, config);
+    register_cargo_export(&queue, &database, &storage, &capacity);
+    register_rustup_export(&queue, &database, &storage, &capacity);
     register_rustup_sync(&queue, &database, &storage, config, &cache);
 
     tracing::info!(
@@ -114,9 +115,10 @@ fn register_cargo_export(
     queue: &Arc<JobQueue>,
     database: &sea_orm::DatabaseConnection,
     storage: &rsp_infra::LocalStorage,
-    config: &rsp_config::Config,
+    capacity: &Arc<rsp_infra::ExportCapacityGuard>,
 ) {
-    let service = CargoExportTaskService::from_config(database.clone(), storage.clone(), config);
+    let service =
+        CargoExportTaskService::new(database.clone(), storage.clone(), Arc::clone(capacity));
     queue.register(JobType::CargoExport, move |task: JobTask| {
         let service = service.clone();
         tokio::spawn(async move { service.run_export_task(task.job_id).await })
@@ -128,9 +130,10 @@ fn register_rustup_export(
     queue: &Arc<JobQueue>,
     database: &sea_orm::DatabaseConnection,
     storage: &rsp_infra::LocalStorage,
-    config: &rsp_config::Config,
+    capacity: &Arc<rsp_infra::ExportCapacityGuard>,
 ) {
-    let service = RustupExportTaskService::from_config(database.clone(), storage.clone(), config);
+    let service =
+        RustupExportTaskService::new(database.clone(), storage.clone(), Arc::clone(capacity));
     queue.register(JobType::Export, move |task: JobTask| {
         let service = service.clone();
         tokio::spawn(async move { service.run_export_task(task.job_id).await })

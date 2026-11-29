@@ -260,10 +260,10 @@ async fn export_cargo_repository(
     query: &RepositoryExportQuery,
     headers: &HeaderMap,
 ) -> Result<Response, ApiError> {
-    let service = CargoRepositoryExportService::from_config(
+    let service = CargoRepositoryExportService::new(
         state.require_database()?.clone(),
         state.storage().clone(),
-        state.config(),
+        Arc::clone(state.export_capacity()),
     );
     let selection = CargoRepositoryExportSelection {
         registry_code: query.registry_code.clone(),
@@ -365,13 +365,13 @@ async fn import_rustup_repository(
 
 /// 构造 rustup 仓库导出服务。
 fn rustup_export_service(state: &AppState) -> Result<RustupRepositoryExportService, ApiError> {
-    Ok(RustupRepositoryExportService::from_config(
+    Ok(RustupRepositoryExportService::new(
         RustupRepositoryExportPlanner::new(
             state.require_database()?.clone(),
             state.storage().clone(),
         ),
         state.storage().clone(),
-        state.config(),
+        Arc::clone(state.export_capacity()),
     ))
 }
 

@@ -92,10 +92,10 @@ async fn download_artifact(
 
 /// 取导出任务服务。
 fn service(state: &AppState) -> Result<RustupExportTaskService, ApiError> {
-    Ok(RustupExportTaskService::from_config(
+    Ok(RustupExportTaskService::new(
         state.require_database()?.clone(),
         state.storage().clone(),
-        state.config(),
+        Arc::clone(state.export_capacity()),
     )
     .with_queue(state.job_queue().cloned()))
 }

@@ -616,18 +616,30 @@ impl LocalScanService {
 
     /// 查询本地扫描任务。
     pub async fn get_task(&self, job_id: i64) -> Result<JobView, AppError> {
-        let job = JobLifecycle::new(self.db.clone())
-            .require_job(job_id)
-            .await?;
-        require_local_scan_job(&job)?;
+        let job = self.require_scan_job(job_id).await?;
         Ok(JobView::from_model(&job))
+    }
+
+    /// 读取扫描任务；不存在时按本地扫描语义返回专用错误码。
+    async fn require_scan_job(
+        &self,
+        job_id: i64,
+    ) -> Result<rsp_infra::entity::job::Model, AppError> {
+        JobLifecycle::new(self.db.clone())
+            .require_job(job_id)
+            .await
+            .map_err(|error| {
+                if error.code() == ErrorCode::JobNotFound {
+                    AppError::new(ErrorCode::LocalScanTaskNotFound)
+                } else {
+                    error
+                }
+            })
     }
 
     /// 取消本地扫描任务。
     pub async fn cancel_task(&self, job_id: i64) -> Result<JobView, AppError> {
-        let job = JobLifecycle::new(self.db.clone())
-            .require_job(job_id)
-            .await?;
+        let job = self.require_scan_job(job_id).await?;
         require_local_scan_job(&job)?;
         if JobLifecycle::is_terminal(job.status) {
             return Ok(JobView::from_model(&job));
