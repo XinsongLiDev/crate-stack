@@ -21,6 +21,7 @@ pub struct Config {
     pub local_scan: LocalScanConfig,
     pub rustup_release_sync: RustupReleaseSyncConfig,
     pub rustup_download: RustupDownloadConfig,
+    pub rustup_sync: RustupSyncConfig,
     pub export_retention: ExportRetentionConfig,
     pub export_capacity: ExportCapacityConfig,
     pub import_staging: ImportStagingConfig,
@@ -450,6 +451,33 @@ impl RustupDownloadConfig {
             4
         } else {
             self.max_concurrent_downloads as usize
+        }
+    }
+}
+
+/// rustup 同步任务运行时配置。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct RustupSyncConfig {
+    /// 文件任务落定后批量刷新任务统计的延迟，默认 2000 ms。
+    pub counter_refresh_delay_ms: u64,
+}
+
+impl Default for RustupSyncConfig {
+    fn default() -> Self {
+        Self {
+            counter_refresh_delay_ms: 2_000,
+        }
+    }
+}
+
+impl RustupSyncConfig {
+    /// 生效的统计刷新延迟：0 回退 2000 ms。
+    pub fn effective_counter_refresh_delay_ms(&self) -> u64 {
+        if self.counter_refresh_delay_ms == 0 {
+            2_000
+        } else {
+            self.counter_refresh_delay_ms
         }
     }
 }

@@ -13,6 +13,6 @@ pub use model::{
     DEFAULT_PROXY_INDEX_MAX_BYTES, DatabaseConfig, DeploymentConfig, DeploymentMode,
     ExportCapacityConfig, ExportRetentionConfig, ImportStagingConfig, JobQueueConfig,
     LocalScanConfig, ProxyCacheConfig, ProxyConcurrencyConfig, ProxyConfig, ProxyPresetConfig,
-    RustupDownloadConfig, RustupReleaseSyncConfig, RustupUpstreamConfig, ServerConfig,
-    StorageConfig,
+    RustupDownloadConfig, RustupReleaseSyncConfig, RustupSyncConfig, RustupUpstreamConfig,
+    ServerConfig, StorageConfig,
 };

@@ -208,6 +208,11 @@ fn validate(config: &Config) -> Result<(), ConfigError> {
             "local_scan.sha256_parallelism 只能为 -1 或 1..=32".to_owned(),
         ));
     }
+    if config.rustup_sync.counter_refresh_delay_ms == 0 {
+        return Err(ConfigError::Invalid(
+            "rustup_sync.counter_refresh_delay_ms 必须大于 0".to_owned(),
+        ));
+    }
     if config.rustup_release_sync.fixed_delay_ms == 0 {
         return Err(ConfigError::Invalid(
             "rustup_release_sync.fixed_delay_ms 必须大于 0".to_owned(),

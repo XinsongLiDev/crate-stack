@@ -68,6 +68,9 @@ bundled_catalog_path = "rustup/bundled-release-versions.json"
 [rustup_download]
 max_concurrent_downloads = 32
 
+[rustup_sync]
+counter_refresh_delay_ms = 2000
+
 [admin.auth]
 enabled = false
 token = ""
