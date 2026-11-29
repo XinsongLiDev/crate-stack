@@ -1065,6 +1065,10 @@ Cargo token 认证中间件（`crates/rsp-api/src/cargo_auth.rs`）只作用于 
   - 对账的 `remove_missing_records` 判定同时计入 Cargo `.crate` 与 rustup 可索引文件（非 `.toml`、非 `.sha256`）。
 - 未注入委托时 rustup 分支记 `skipped`「未注入 rustup 扫描委托，本次跳过 rustup 存储对账」。
 - `dryRun` 为真时不写库、不移动文件，删除类操作记为状态 `6` 并附「预检」文案。
+- SHA-256 计算走 `rsp-platform` 的 `Sha256MtimeCache`：命中 `sha256_mtime_cache`（`file_path` 唯一索引）中 `mtime` 与 `size_bytes` 双匹配的记录时直接复用摘要，不再读盘；未命中按 1 MiB 缓冲计算并回写。`dryRun` 一律 `write_cache = false`，不污染缓存。
+- 存储索引与对账的批量摘要走 `index_files_by_sha256`：`[local_scan] sha256_parallelism` 为 `-1` 时取 `max(1, CPU 核数 - 1)`，正数夹到 `1..=32`；并行度 ≤ 1 或文件数 < 10 时退回串行；重复摘要保留输入顺序中的第一个，避免同名副本互相覆盖。
+- `sha256_mtime_cache` 默认开启（`[local_scan] sha256_mtime_cache_enabled`），后台每 24 小时删除 `last_accessed_at` 早于 30 天前的记录并清空进程内副本；进程内副本上限 100000 条。
+- 元数据重建逐条容错：单条处理失败记 `failed`「处理制品元数据失败：…」并继续处理后续记录；同名本地文件多于一个且无法按 `sha256` 对齐时记 `failed`「存在多个同名本地文件，无法安全匹配，已保留数据库记录」。
 
 任务与租约：
 
