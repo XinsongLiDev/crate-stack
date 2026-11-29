@@ -3,8 +3,9 @@
 //! 对应 Java 版 `RustupSyncTaskServiceImpl`、`RustupSyncTaskLifecycleSupport` 与
 //! `RustupSyncFileDownloadExecutor`。所有状态迁移都使用条件更新，避免并发任务互相覆盖。
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use chrono::{DateTime, FixedOffset, Utc};
@@ -1892,7 +1893,14 @@ impl RustupSyncTaskService {
                 .fail_file(file_task_id, None, &message, &run_token)
                 .await;
         }
-        let _ = self.refresh_task_counters(task.id).await;
+        // 对应 Java `finally { markTaskCountersDirty(taskId); }`：只登记脏标记，
+        // 统计刷新交给 `spawn_rustup_sync_counter_refresh` 周期批处理。
+        mark_task_counters_dirty(task.id);
+    }
+
+    /// 供周期任务调用的统计刷新入口。
+    pub async fn flush_task_counters(&self, task_id: i64) -> Result<(), AppError> {
+        self.refresh_task_counters(task_id).await
     }
 
     async fn execute_file_download(
@@ -2709,6 +2717,57 @@ fn map_db_error(error: sea_orm::DbErr) -> AppError {
     AppError::new(ErrorCode::InternalError).with_source(error)
 }
 
+/// 进程级脏任务标记：文件任务落定后由周期任务批量刷新统计。
+static DIRTY_COUNTER_TASKS: OnceLock<Arc<Mutex<BTreeSet<i64>>>> = OnceLock::new();
+
+/// 脏任务标记的容量上限，超过后不再继续累积。
+pub const DIRTY_COUNTER_TASK_LIMIT: usize = 10_000;
+
+fn dirty_counter_tasks() -> &'static Arc<Mutex<BTreeSet<i64>>> {
+    DIRTY_COUNTER_TASKS.get_or_init(|| Arc::new(Mutex::new(BTreeSet::new())))
+}
+
+/// 标记任务统计待刷新。
+///
+/// 对应 Java `RustupSyncTaskServiceImpl.markTaskCountersDirty`：单个文件下载结束后
+/// 只登记脏标记，由后台周期任务批量刷新，避免每文件一次整表统计。
+pub fn mark_task_counters_dirty(task_id: i64) {
+    let tasks = dirty_counter_tasks();
+    let mut guard = match tasks.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    if guard.len() < DIRTY_COUNTER_TASK_LIMIT {
+        guard.insert(task_id);
+    }
+}
+
+/// 取出并清空当前全部脏任务标记。
+pub fn take_dirty_task_counters() -> Vec<i64> {
+    let tasks = dirty_counter_tasks();
+    let mut guard = match tasks.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    let ids: Vec<i64> = guard.iter().copied().collect();
+    guard.clear();
+    ids
+}
+
+/// 刷新失败时把任务重新放回脏标记集合，等待下一周期重试。
+pub fn requeue_dirty_task_counter(task_id: i64) {
+    mark_task_counters_dirty(task_id);
+}
+
+/// 当前脏任务标记数量，供测试与诊断使用。
+pub fn dirty_task_counter_count() -> usize {
+    let tasks = dirty_counter_tasks();
+    match tasks.lock() {
+        Ok(guard) => guard.len(),
+        Err(poisoned) => poisoned.into_inner().len(),
+    }
+}
+
 fn download_semaphore(limit: usize) -> Arc<tokio::sync::Semaphore> {
     DOWNLOAD_SEMAPHORE
         .get_or_init(|| Arc::new(tokio::sync::Semaphore::new(limit.max(1))))
@@ -2827,4 +2886,55 @@ async fn verify_temp_file(
         return Err(AppError::new(ErrorCode::RustupSyncFileSha256Mismatch));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod dirty_counter_tests {
+    use super::{
+        DIRTY_COUNTER_TASK_LIMIT, dirty_task_counter_count, mark_task_counters_dirty,
+        requeue_dirty_task_counter, take_dirty_task_counters,
+    };
+
+    /// 进程级集合被多个用例共享，必须串行执行。
+    static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn lock() -> std::sync::MutexGuard<'static, ()> {
+        match TEST_LOCK.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        }
+    }
+
+    #[test]
+    fn dirty_marks_are_collected_once_per_task() {
+        let _guard = lock();
+        take_dirty_task_counters();
+        mark_task_counters_dirty(11);
+        mark_task_counters_dirty(11);
+        mark_task_counters_dirty(7);
+        assert_eq!(dirty_task_counter_count(), 2);
+        assert_eq!(take_dirty_task_counters(), vec![7, 11]);
+        assert_eq!(dirty_task_counter_count(), 0);
+    }
+
+    #[test]
+    fn failed_refresh_can_requeue_task() {
+        let _guard = lock();
+        take_dirty_task_counters();
+        mark_task_counters_dirty(21);
+        assert_eq!(take_dirty_task_counters(), vec![21]);
+        requeue_dirty_task_counter(21);
+        assert_eq!(take_dirty_task_counters(), vec![21]);
+    }
+
+    #[test]
+    fn dirty_marks_stop_growing_at_limit() {
+        let _guard = lock();
+        take_dirty_task_counters();
+        for task_id in 1..=(DIRTY_COUNTER_TASK_LIMIT as i64 + 5) {
+            mark_task_counters_dirty(task_id);
+        }
+        assert_eq!(dirty_task_counter_count(), DIRTY_COUNTER_TASK_LIMIT);
+        take_dirty_task_counters();
+    }
 }
