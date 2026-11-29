@@ -48,6 +48,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     rsp_api::spawn_import_staging_cleanup(Arc::clone(&state));
     rsp_api::spawn_proxy_cache_cleanup(Arc::clone(&state));
     rsp_api::spawn_sha256_cache_cleanup(Arc::clone(&state));
+    rsp_api::spawn_rustup_sync_counter_refresh(Arc::clone(&state));
 
     let app = rsp_api::build_router(Arc::clone(&state));
 

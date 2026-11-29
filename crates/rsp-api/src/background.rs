@@ -304,3 +304,39 @@ pub fn spawn_sha256_cache_cleanup(state: Arc<AppState>) {
         }
     });
 }
+
+/// 启动 rustup 同步任务统计的脏标记批量刷新循环。
+///
+/// 对应 Java `RustupSyncTaskServiceImpl.flushDirtyTaskCounters`：单个文件下载结束后
+/// 只登记脏标记，由本循环按 `rustup_sync.counter_refresh_delay_ms` 周期批量刷新任务
+/// 统计，避免每下载一个文件就整表统计一次。刷新失败的任务会重新入队等待下个周期。
+pub fn spawn_rustup_sync_counter_refresh(state: Arc<AppState>) {
+    let Some(database) = state.database().cloned() else {
+        tracing::warn!("数据库不可用，跳过启动 rustup 同步任务统计刷新任务");
+        return;
+    };
+    let service = rsp_rustup::RustupSyncTaskService::new(
+        database,
+        state.config().clone(),
+        state.storage().clone(),
+    );
+    let delay = std::time::Duration::from_millis(
+        state
+            .config()
+            .rustup_sync
+            .effective_counter_refresh_delay_ms(),
+    );
+    tokio::spawn(async move {
+        let mut ticker = tokio::time::interval(delay);
+        ticker.tick().await;
+        loop {
+            ticker.tick().await;
+            for task_id in rsp_rustup::take_dirty_task_counters() {
+                if let Err(error) = service.flush_task_counters(task_id).await {
+                    tracing::warn!(task_id, %error, "刷新 rustup 同步任务统计失败，将在下一周期重试");
+                    rsp_rustup::requeue_dirty_task_counter(task_id);
+                }
+            }
+        }
+    });
+}

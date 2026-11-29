@@ -69,7 +69,10 @@ async fn prepare() -> Option<(Arc<AppState>, DatabaseConnection, PathBuf)> {
     config.database.url = url;
     config.deployment.mode = rsp_config::DeploymentMode::Mixed;
     config.storage.root = root.clone();
+    // 统计刷新改为脏标记周期批处理，测试里用短周期并启动同名后台循环。
+    config.rustup_sync.counter_refresh_delay_ms = 50;
     let state = AppState::with_database(config, database.clone());
+    rsp_api::spawn_rustup_sync_counter_refresh(Arc::clone(&state));
     Some((state, database, root))
 }
 
