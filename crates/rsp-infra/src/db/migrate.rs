@@ -73,10 +73,41 @@ pub async fn run_migrations_in(db: &DatabaseConnection, dir: &Path) -> Result<us
     Ok(count)
 }
 
+/// 解析迁移目录。
+///
+/// 优先使用 `RSP_MIGRATIONS_DIR`；未设置时依次尝试：
+/// 1. 当前工作目录下的 `migrations/`（`cargo run` 从仓库根启动的场景）；
+/// 2. `CARGO_MANIFEST_DIR` 向上回溯得到的仓库根下的 `migrations/`
+///    （`cargo test` 的工作目录是各 crate 根，这里保证仍能找到仓库级迁移）。
+///
+/// 曾经的实现只回落到相对路径 `migrations`，导致 `cargo test` 找不到目录、
+/// 集成测试全部静默跳过却仍计为通过。
 fn migrations_dir() -> PathBuf {
-    std::env::var("RSP_MIGRATIONS_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| PathBuf::from(DEFAULT_MIGRATIONS_DIR))
+    if let Ok(value) = std::env::var("RSP_MIGRATIONS_DIR") {
+        return PathBuf::from(value);
+    }
+    if let Some(dir) = migrations_dir_candidates()
+        .into_iter()
+        .find(|candidate| candidate.is_dir())
+    {
+        return dir;
+    }
+    PathBuf::from(DEFAULT_MIGRATIONS_DIR)
+}
+
+/// 候选迁移目录，按优先级排列。
+fn migrations_dir_candidates() -> Vec<PathBuf> {
+    let mut candidates = vec![PathBuf::from(DEFAULT_MIGRATIONS_DIR)];
+    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    // 从 crate 根逐级向上，直到找到包含 `migrations/` 的目录（通常是仓库根）。
+    for ancestor in manifest_dir.ancestors() {
+        let candidate = ancestor.join(DEFAULT_MIGRATIONS_DIR);
+        if candidate.is_dir() {
+            candidates.push(candidate);
+            break;
+        }
+    }
+    candidates
 }
 
 async fn applied_versions(db: &DatabaseConnection) -> Result<Vec<String>, InfraError> {
@@ -148,5 +179,35 @@ mod tests {
     fn missing_directory_is_reported() {
         let error = collect_migrations(Path::new("/nonexistent/migrations"));
         assert!(matches!(error, Err(InfraError::Io { .. })));
+    }
+
+    #[test]
+    fn default_candidates_include_relative_path() {
+        let candidates = migrations_dir_candidates();
+        assert!(
+            candidates
+                .iter()
+                .any(|path| path == Path::new(DEFAULT_MIGRATIONS_DIR)),
+            "候选目录必须包含相对路径兜底"
+        );
+    }
+
+    #[test]
+    fn collect_finds_repository_migrations() {
+        // 保证 `cargo test` 在任意 crate 目录下都能定位到仓库级迁移目录。
+        let dir = migrations_dir();
+        let migrations = collect_migrations(&dir)
+            .unwrap_or_else(|error| panic!("迁移目录 {} 不可读: {error}", dir.display()));
+        assert!(
+            !migrations.is_empty(),
+            "迁移目录 {} 不应为空",
+            dir.display()
+        );
+        assert!(
+            migrations
+                .iter()
+                .any(|(_, file, _)| file.contains("init_schema")),
+            "应包含 init_schema 迁移"
+        );
     }
 }

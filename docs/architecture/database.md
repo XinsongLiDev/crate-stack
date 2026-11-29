@@ -106,6 +106,26 @@ WAL 的 checkpoint 抖动。该规整在配置加载阶段完成后由 `rsp_infr
 
 ## 验证
 
+集成测试依赖两个环境变量：
+
+| 变量 | 默认值 | 作用 |
+| --- | --- | --- |
+| `RSP_TEST_DATABASE_URL` | `postgres://rust_rsp:rust_rsp@127.0.0.1:5432/postgres` | 集成测试连接的管理库，每个测试在其中创建独立 schema |
+| `RSP_MIGRATIONS_DIR` | 从当前工作目录与 `CARGO_MANIFEST_DIR` 向上回溯查找的 `migrations/` | 迁移脚本目录 |
+| `RSP_TEST_REQUIRE_DB` | 未设置 | 设为 `1` 时，任何「跳过集成测试」都变为失败 |
+
+未设置 `RSP_TEST_REQUIRE_DB` 时数据库不可用会让集成测试打印「跳过…」并计为通过；
+这是本地开发的便利，不是可接受的验收状态。CI 与交付前必须：
+
+~~~bash
+RSP_TEST_REQUIRE_DB=1 \
+RSP_TEST_DATABASE_URL=postgres://rust_rsp:rust_rsp@127.0.0.1:5432/postgres \
+RSP_MIGRATIONS_DIR=$PWD/migrations \
+cargo test --workspace
+~~~
+
+- `crates/rsp-infra/src/db/migrate.rs` 单元测试 `collect_finds_repository_migrations`：
+  断言任意 crate 目录下执行 `cargo test` 都能定位到仓库级 `migrations/`。
 - `crates/rsp-infra/tests/entity_columns.rs`：断言 19 张表的列数与本文档一致（后端无关）。
 - `crates/rsp-infra/tests/sqlite_migrations.rs`：临时 SQLite 文件上执行迁移，断言 19 张表存在、二次执行幂等。
 - `crates/rsp-api/tests/sqlite_backend.rs`：SQLite 后端启动应用，覆盖健康检查、仓库 CRUD、仪表盘统计、

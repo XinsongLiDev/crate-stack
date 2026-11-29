@@ -33,7 +33,7 @@ Java → Rust 迁移的阶段划分、每阶段交付物与验收标准，以及
 交付：
 
 - Cargo workspace：`rsp-common`、`rsp-config`、`rsp-infra`、`rsp-platform`、`rsp-cargo`、`rsp-rustup`、`rsp-api`、`rsp-server`（`apps/rsp-server`）
-- `rust-toolchain.toml` 固定 1.99.0 工具链，`Cargo.toml` 声明 `edition = 2024` / `rust-version = 1.88`
+- `rust-toolchain.toml` 固定 1.99.0 工具链，`Cargo.toml` 声明 `edition = 2024` / `rust-version = 1.94`
 - 配置加载（默认值 → `config/default.toml` → `RSP_` 环境变量）、tracing 日志初始化、SIGINT/SIGTERM 优雅关闭
 
 验收：

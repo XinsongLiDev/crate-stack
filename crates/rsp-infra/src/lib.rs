@@ -6,6 +6,7 @@ pub mod db;
 pub mod entity;
 pub mod error;
 pub mod storage;
+pub mod testing;
 
 pub use db::{connect, run_migrations};
 pub use error::InfraError;

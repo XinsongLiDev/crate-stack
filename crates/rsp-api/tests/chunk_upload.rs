@@ -23,8 +23,7 @@ static SCHEMA_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::
 const CHUNK_SIZE: u64 = 1024 * 1024;
 
 fn database_url() -> String {
-    std::env::var("RSP_TEST_DATABASE_URL")
-        .unwrap_or_else(|_| "postgres://rust_rsp:rust_rsp@127.0.0.1:5432/postgres".to_owned())
+    rsp_infra::testing::database_url()
 }
 
 async fn prepare() -> Option<(Arc<AppState>, DatabaseConnection, PathBuf)> {
@@ -32,8 +31,9 @@ async fn prepare() -> Option<(Arc<AppState>, DatabaseConnection, PathBuf)> {
     let admin = match Database::connect(url.as_str()).await {
         Ok(conn) => conn,
         Err(error) => {
-            eprintln!("跳过分片上传集成测试：无法连接数据库（{error}）");
-            return None;
+            return rsp_infra::testing::skip(format!(
+                "跳过分片上传集成测试：无法连接数据库（{error}）"
+            ));
         }
     };
     let seq = SCHEMA_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -43,8 +43,7 @@ async fn prepare() -> Option<(Arc<AppState>, DatabaseConnection, PathBuf)> {
     if admin.execute_unprepared(&drop_sql).await.is_err()
         || admin.execute_unprepared(&create_sql).await.is_err()
     {
-        eprintln!("跳过分片上传集成测试：准备 schema 失败");
-        return None;
+        return rsp_infra::testing::skip("跳过分片上传集成测试：准备 schema 失败");
     }
     let mut options = ConnectOptions::new(url.clone());
     options
@@ -55,19 +54,18 @@ async fn prepare() -> Option<(Arc<AppState>, DatabaseConnection, PathBuf)> {
     let database = match Database::connect(options).await {
         Ok(conn) => conn,
         Err(error) => {
-            eprintln!("跳过分片上传集成测试：连接 schema 失败（{error}）");
-            return None;
+            return rsp_infra::testing::skip(format!(
+                "跳过分片上传集成测试：连接 schema 失败（{error}）"
+            ));
         }
     };
     if rsp_infra::run_migrations(&database).await.is_err() {
-        eprintln!("跳过分片上传集成测试：迁移失败");
-        return None;
+        return rsp_infra::testing::skip("跳过分片上传集成测试：迁移失败");
     }
     let storage_root =
         std::env::temp_dir().join(format!("rsp-chunk-it-{}-{}", std::process::id(), seq));
     if std::fs::create_dir_all(&storage_root).is_err() {
-        eprintln!("跳过分片上传集成测试：创建存储目录失败");
-        return None;
+        return rsp_infra::testing::skip("跳过分片上传集成测试：创建存储目录失败");
     }
     let mut config = Config::default();
     config.database.url = url;

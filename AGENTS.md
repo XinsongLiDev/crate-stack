@@ -18,7 +18,7 @@ RSP Manager 是企业级 Rust 依赖仓库平台，由 Java（Spring Boot 3.5 / 
 
 | 维度 | 选型 | 约束 |
 | --- | --- | --- |
-| 语言 | Rust edition 2024 | 最低 `rustc 1.88`，由 `rust-toolchain.toml` 固定 |
+| 语言 | Rust edition 2024 | 最低 `rustc 1.94`（由 SeaORM 2 与 sqlx 0.9 决定），由 `rust-toolchain.toml` 固定 1.99.0 |
 | Web | axum 0.8 + tokio 1 | 仅 `rsp-api` / `rsp-server` 依赖 axum |
 | 数据 | SeaORM 2 + PostgreSQL | 迁移文件在 `migrations/` |
 | 错误 | thiserror 2 | 统一 `AppError`，实现 `IntoResponse` |
@@ -181,5 +181,7 @@ data/
 
 - 代码修改：`cargo build --workspace`、`cargo test --workspace`、`cargo clippy --workspace -- -D warnings`、`cargo fmt --check`。
 - 涉及数据库：空库执行全部迁移，再执行一次确认幂等。
+- 集成测试必须真实执行：设置 `RSP_TEST_REQUIRE_DB=1`、`RSP_TEST_DATABASE_URL` 与 `RSP_MIGRATIONS_DIR=$PWD/migrations`。
+  数据库不可用时测试会打印「跳过…」并计为通过，只有 `RSP_TEST_REQUIRE_DB=1` 才能让这种情况失败。
 - 涉及协议：新增端点必须有成功路径与错误路径的集成测试。
 - 文档修改：保证命令、目录、配置键与当前实现一致，且 `docs/README.md` 链接可达。

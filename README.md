@@ -27,8 +27,29 @@
 
 ~~~bash
 cargo build --workspace
-cargo test --workspace
 cargo run -p rsp-server
+~~~
+
+### 运行测试
+
+集成测试需要本地 PostgreSQL，并通过环境变量告知测试库地址与迁移目录：
+
+~~~bash
+export RSP_TEST_DATABASE_URL=postgres://rust_rsp:rust_rsp@127.0.0.1:5432/postgres
+export RSP_MIGRATIONS_DIR=$PWD/migrations
+cargo test --workspace
+~~~
+
+- `RSP_MIGRATIONS_DIR` 默认会从当前工作目录与 `CARGO_MANIFEST_DIR` 向上回溯查找
+  `migrations/`；显式设置可避免多工作副本场景下定位歧义。
+- 未配置数据库时集成测试会打印「跳过…」并计为通过。CI 与交付前必须设置
+  `RSP_TEST_REQUIRE_DB=1`，此时无法连接数据库会直接失败，避免假绿灯：
+
+~~~bash
+RSP_TEST_REQUIRE_DB=1 \
+RSP_TEST_DATABASE_URL=postgres://rust_rsp:rust_rsp@127.0.0.1:5432/postgres \
+RSP_MIGRATIONS_DIR=$PWD/migrations \
+cargo test --workspace
 ~~~
 
 ### SQLite 单机模式

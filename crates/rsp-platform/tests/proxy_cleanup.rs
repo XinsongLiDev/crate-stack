@@ -20,8 +20,7 @@ use sea_orm::{
 static SCHEMA_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 fn database_url() -> String {
-    std::env::var("RSP_TEST_DATABASE_URL")
-        .unwrap_or_else(|_| "postgres://rust_rsp:rust_rsp@127.0.0.1:5432/postgres".to_owned())
+    rsp_infra::testing::database_url()
 }
 
 async fn prepare() -> Option<(DatabaseConnection, LocalStorage)> {
@@ -29,8 +28,9 @@ async fn prepare() -> Option<(DatabaseConnection, LocalStorage)> {
     let admin = match Database::connect(url.as_str()).await {
         Ok(conn) => conn,
         Err(error) => {
-            eprintln!("跳过代理缓存清理测试：无法连接数据库（{error}）");
-            return None;
+            return rsp_infra::testing::skip(format!(
+                "跳过代理缓存清理测试：无法连接数据库（{error}）"
+            ));
         }
     };
     let seq = SCHEMA_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -40,8 +40,7 @@ async fn prepare() -> Option<(DatabaseConnection, LocalStorage)> {
     if admin.execute_unprepared(&drop_sql).await.is_err()
         || admin.execute_unprepared(&create_sql).await.is_err()
     {
-        eprintln!("跳过代理缓存清理测试：准备 schema 失败");
-        return None;
+        return rsp_infra::testing::skip("跳过代理缓存清理测试：准备 schema 失败");
     }
     let mut options = ConnectOptions::new(url);
     options
@@ -52,19 +51,18 @@ async fn prepare() -> Option<(DatabaseConnection, LocalStorage)> {
     let database = match Database::connect(options).await {
         Ok(conn) => conn,
         Err(error) => {
-            eprintln!("跳过代理缓存清理测试：连接 schema 失败（{error}）");
-            return None;
+            return rsp_infra::testing::skip(format!(
+                "跳过代理缓存清理测试：连接 schema 失败（{error}）"
+            ));
         }
     };
     if rsp_infra::run_migrations(&database).await.is_err() {
-        eprintln!("跳过代理缓存清理测试：迁移失败");
-        return None;
+        return rsp_infra::testing::skip("跳过代理缓存清理测试：迁移失败");
     }
     let root =
         std::env::temp_dir().join(format!("rsp-proxy-cleanup-it-{}-{seq}", std::process::id()));
     if std::fs::create_dir_all(&root).is_err() {
-        eprintln!("跳过代理缓存清理测试：创建存储根失败");
-        return None;
+        return rsp_infra::testing::skip("跳过代理缓存清理测试：创建存储根失败");
     }
     Some((database, LocalStorage::new(&root, false)))
 }

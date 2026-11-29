@@ -15,10 +15,8 @@ use serde_json::Value;
 /// 测试 schema 序号，保证并行测试互不干扰。
 static SCHEMA_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-/// 读取测试数据库地址。
 fn database_url() -> String {
-    std::env::var("RSP_TEST_DATABASE_URL")
-        .unwrap_or_else(|_| "postgres://rust_rsp:rust_rsp@127.0.0.1:5432/postgres".to_owned())
+    rsp_infra::testing::database_url()
 }
 
 /// 准备独立 schema 的数据库连接并执行迁移。
@@ -27,8 +25,9 @@ async fn prepare() -> Option<DatabaseConnection> {
     let admin = match Database::connect(url.as_str()).await {
         Ok(conn) => conn,
         Err(error) => {
-            eprintln!("跳过系统域集成测试：无法连接数据库（{error}）");
-            return None;
+            return rsp_infra::testing::skip(format!(
+                "跳过系统域集成测试：无法连接数据库（{error}）"
+            ));
         }
     };
     let schema = format!(
@@ -39,12 +38,14 @@ async fn prepare() -> Option<DatabaseConnection> {
     let drop_sql = format!("DROP SCHEMA IF EXISTS {schema} CASCADE");
     let create_sql = format!("CREATE SCHEMA IF NOT EXISTS {schema}");
     if let Err(error) = admin.execute_unprepared(&drop_sql).await {
-        eprintln!("跳过系统域集成测试：清理 schema 失败（{error}）");
-        return None;
+        return rsp_infra::testing::skip(format!(
+            "跳过系统域集成测试：清理 schema 失败（{error}）"
+        ));
     }
     if let Err(error) = admin.execute_unprepared(&create_sql).await {
-        eprintln!("跳过系统域集成测试：创建 schema 失败（{error}）");
-        return None;
+        return rsp_infra::testing::skip(format!(
+            "跳过系统域集成测试：创建 schema 失败（{error}）"
+        ));
     }
 
     let mut options = ConnectOptions::new(url.clone());
@@ -56,13 +57,13 @@ async fn prepare() -> Option<DatabaseConnection> {
     let database = match Database::connect(options).await {
         Ok(conn) => conn,
         Err(error) => {
-            eprintln!("跳过系统域集成测试：连接 schema 失败（{error}）");
-            return None;
+            return rsp_infra::testing::skip(format!(
+                "跳过系统域集成测试：连接 schema 失败（{error}）"
+            ));
         }
     };
     if let Err(error) = rsp_infra::run_migrations(&database).await {
-        eprintln!("跳过系统域集成测试：迁移失败（{error}）");
-        return None;
+        return rsp_infra::testing::skip(format!("跳过系统域集成测试：迁移失败（{error}）"));
     }
     Some(database)
 }
