@@ -86,6 +86,10 @@ bundled_catalog_path = "rustup/bundled-release-versions.json"
 [rustup_download]
 max_concurrent_downloads = 32
 
+[rustup_sync]
+# 文件任务落定后批量刷新任务统计的周期
+counter_refresh_delay_ms = 2000
+
 # 代理镜像预设：外部 TOML 文件存在时整体替换编译期内置预设。
 [proxy.presets]
 external_path = "config/proxy-upstream-presets.toml"
@@ -175,6 +179,7 @@ cleanup_delay_ms = 900000
 | `[local_scan]` | `LocalScanConfig` | 已实现，`fixed_delay_ms` 与 `lease_ttl_ms` 必须大于 0；`max_files_per_run` 为负表示不限、为 0 回退 200 |
 | `[rustup_release_sync]` | `RustupReleaseSyncConfig` | 已实现，`fixed_delay_ms` 必须大于 0；内置目录编译进二进制，`bundled_catalog_path` 仅用于 `source` 字段展示 |
 | `[rustup_download]` | `RustupDownloadConfig` | 已实现，`max_concurrent_downloads` 为全局并发上限，非正值回退 4 |
+| `[rustup_sync]` | `RustupSyncConfig` | 已实现，`counter_refresh_delay_ms` 为脏标记统计刷新周期，必须大于 0 |
 | `[export_retention]` | `ExportRetentionConfig` | 已实现，`cleanup_delay_ms` 必须大于 0，`max_total_bytes` 不得为负（0 表示不限） |
 | `[export_capacity]` | `ExportCapacityConfig` | 已实现，`min_free_bytes` 不得为负，`safety_factor` 必须有限且大于 0，`max_concurrent_jobs` 为 0 时回退 1 |
 | `[import_staging]` | `ImportStagingConfig` | 已实现，`cleanup_delay_ms` 必须大于 0 |
@@ -182,6 +187,7 @@ cleanup_delay_ms = 900000
 
 约束：
 
+- `rustup_sync.counter_refresh_delay_ms` 必须大于 0。单个 rustup 同步文件任务结束后只写入进程级脏标记，由后台循环按该周期批量刷新任务统计；刷新失败的任务会重新入队等待下个周期，脏标记总数上限 10000。
 - `[proxy.concurrency]` 的 `max` 非正值回退 64；`cargo`、`rustup` 缺省或为 0 时继承 `effective_max()`。
 - `deployment.probe_cache_ttl_ms` 为网络环境探测结果的进程级缓存时长（默认 300000，`0` 表示每次都重新判定）；`deployment.probe_timeout_ms` 为单次探测请求超时（默认 2000，`0` 回退 5000）；auto 模式额外把 `rustup_release_sync.official_releases_url` 作为探测目标。
 - `proxy.cache.stale_while_revalidate = true` 时，命中过期缓存由 `ProxyRevalidationQueue` 有界执行器异步刷新：并发上限取 `swr_max_concurrency`（钳制在 `1..=1024`），排队容量取 `swr_queue_capacity`；准入总量用尽后直接保留旧内容返回，不阻塞请求。

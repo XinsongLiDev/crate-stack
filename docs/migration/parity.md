@@ -66,7 +66,7 @@ Java 版每项能力在 Rust 版的状态，作为迁移进度唯一事实来源
 | 发布版本目录 | `/api/rustup/releases` | 已实现（列表/官方同步/内置目录导入，空目录自动兜底） |
 | 快照管理 | `/api/rustup/snapshots` | 已实现（列表/详情/包文件/矩阵/选择项/强制删除） |
 | 通道指针 | `/api/rustup/channels` | 已实现 |
-| 同步任务 | `/api/rustup/sync-tasks` | 已实现（创建/列表/详情/文件/暂停/继续/停止/取消/重跑失败/删除） |
+| 同步任务 | `/api/rustup/sync-tasks` | 已实现（创建/列表/详情/文件/暂停/继续/停止/取消/重跑失败/删除；任务统计走脏标记周期批处理） |
 | 实时状态流 | `GET /api/rustup/sync-tasks/{taskId}/live` | 已实现（进度百分比、可用动作、文件计数与分页文件） |
 | 快照导出 | `/api/rustup-repositories/{code}/export*` | 已实现（v2 单卷 tar 与多卷分卷 + 集合清单，`downloadedOnly` 默认 true） |
 | 快照导入 | `/api/rustup-repositories/{code}/import*` | 已实现（manifest-first 流式校验、blob 摘要与大小校验、快照/包文件/矩阵/目录/指针落库） |

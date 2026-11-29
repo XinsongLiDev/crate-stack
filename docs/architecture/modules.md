@@ -94,7 +94,7 @@ Cargo 域独立在 `rsp-cargo`，内部按职责分文件：
 | `crates/rsp-api/src/auth.rs` | 管理端认证层与 `PROTECTED_PATTERNS`（18 条 Ant 模式） |
 | `crates/rsp-api/src/cargo_auth.rs` | Cargo 发布令牌认证中间件与 `PUBLIC_PATTERNS` |
 | `crates/rsp-api/src/openapi/` | OpenAPI 3.1 文档与 Swagger UI，见 `docs/protocols/openapi.md` |
-| `crates/rsp-api/src/background.rs` | 后台定时任务：分片上传清理、导出保留清理、导入 staging 清理、本地扫描调度、rustup 多卷清理、发布目录同步 |
+| `crates/rsp-api/src/background.rs` | 后台定时任务：分片上传清理、导出保留清理、导入 staging 清理、本地扫描调度、rustup 多卷清理、发布目录同步、代理缓存治理、SHA-256 缓存清理、rustup 同步任务统计刷新 |
 | `crates/rsp-api/src/local_scan_support.rs` | 本地扫描服务装配：注入 `rsp-rustup` 的 `RustupLocalScanService` 委托，供路由、后台调度与任务队列共用 |
 | `crates/rsp-api/src/file_response.rs` | 二进制响应、ETag/304、Range/206/416 |
 
