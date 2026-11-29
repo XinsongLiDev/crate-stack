@@ -42,8 +42,8 @@ Java 版每项能力在 Rust 版的状态，作为迁移进度唯一事实来源
 | registry 配置 | `GET /api/cargo/{registry}/config.json` | 已实现 |
 | crate 发布 | `PUT /api/cargo/{registry}/api/v1/crates/new` | 已实现（二进制长度前缀协议、包内 Cargo.toml 校验、artifact 登记） |
 | crate 下载 | `GET .../api/v1/crates/{name}/{version}/download` | 已实现（本地文件流；支持 Range 与 ETag；本地缺失时回退代理下载） |
-| 版本列表 | `GET /api/cargo/{registry}/versions` | 已实现（keyword/page/size，按 updated_at 倒序） |
-| cargo 检索 | `GET .../api/v1/crates`、`GET .../proxy-api/api/v1/crates` | 已实现（两阶段查询，代理检索只看 source=4） |
+| 版本列表 | `GET /api/cargo/{registry}/versions` | 已实现（keyword/page/size，按 updated_at 倒序，走 `crate-versions` 检索缓存） |
+| cargo 检索 | `GET .../api/v1/crates`、`GET .../proxy-api/api/v1/crates` | 已实现（两阶段查询，代理检索只看 source=4，`cargo-search`/`cargo-proxy-search` 各 30 秒缓存） |
 | yank / unyank | `DELETE\|PUT .../yank` | 已实现 |
 | owner 管理 | `GET\|PUT\|DELETE .../owners` | 已实现 |
 | 当前用户 | `GET .../api/v1/me` | 已实现 |
@@ -85,7 +85,7 @@ Java 版每项能力在 Rust 版的状态，作为迁移进度唯一事实来源
 | 扫描任务查询 | `GET /api/local-scans/tasks/{jobId}` | 已实现 |
 | 扫描任务取消 | `POST /api/local-scans/tasks/{jobId}/cancel` | 已实现（已终态直接返回，否则标记 `CANCELED`） |
 | 分片上传 | `/api/chunk-uploads` | 已实现（会话清单 + 分片落盘 + `IMPORT` 任务合并导入，过期会话定时清理） |
-| 制品检索 | `GET /api/artifacts` | 已实现（keyword/kind 过滤，按 `created_at` 倒序分页） |
+| 制品检索 | `GET /api/artifacts` | 已实现（keyword/kind 过滤，按 `created_at` 倒序分页，`artifacts` 命名空间 30 秒缓存） |
 | 制品下载 | `GET /api/artifacts/{id}/download` | 已实现（ETag/Range，文件缺失报 `ARTIFACT_FILE_NOT_FOUND`） |
 | 健康检查 | `GET /api/health` | 已对齐 |
 | OpenAPI 文档 | `GET /api/openapi.json` | 已实现（手写 94 条路径、41 个组件 schema，覆盖全部对外端点） |

@@ -201,6 +201,13 @@ Java → Rust 迁移的阶段划分、每阶段交付物与验收标准，以及
    路径完整性、`$ref` 可解析、标签与服务地址、Swagger UI 首页/静态资源/未命中 404。
    协议说明见 `docs/protocols/openapi.md`。
 
+5. 检索结果缓存：`crates/rsp-platform/src/search.rs` 的 `SearchCache` 提供 7 个命名空间、
+   30 秒 TTL、单命名空间 512 条上限；制品检索、Cargo 检索与代理检索、版本列表、
+   rustup 快照列表/包文件/矩阵读服务接入，写路径与任务处理器在成功后显式失效。
+   失效接线见 `crates/rsp-api/src/search_cache.rs`，集成测试 `crates/rsp-api/tests/search_cache.rs`
+   覆盖命中、命名空间隔离与三条自动失效路径。协议说明见 `docs/protocols/api.md` 的
+   「检索结果缓存实现约定」。
+
 阶段 7 已全部交付。
 
 ## 阶段验收通则

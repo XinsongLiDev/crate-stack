@@ -906,8 +906,44 @@ Cargo token 认证中间件（`crates/rsp-api/src/cargo_auth.rs`）只作用于 
 
 下载响应支持 `If-None-Match`（`304`）、`If-Modified-Since`、`Range`（`206` / `416`），复用通用文件响应实现，见 [../architecture/storage.md](../architecture/storage.md)。
 
-制品检索结果当前不做服务端缓存；Java 侧 `SearchCacheNamespaces.ARTIFACTS` 缓存尚未迁移，属已知差异。
+制品检索结果与其他读接口共用服务端检索缓存，语义见下节 [检索结果缓存实现约定](#检索结果缓存实现约定)。
 
+### 检索结果缓存实现约定
+
+对应 Java `SearchCacheService` 与 `SearchCacheNamespaces`：进程内 TTL 缓存，用于压低高频检索的数据库压力。
+
+| 项 | 取值 |
+| --- | --- |
+| TTL | 30 秒（`rsp_platform::search::SEARCH_CACHE_TTL`） |
+| 单命名空间容量 | 512 条（`SEARCH_CACHE_MAXIMUM_SIZE`），超出后先清理过期项，再按写入时间淘汰最旧项 |
+| 缓存键 | 各命名空间自行拼接的 `\|` 分隔字符串，空值段统一写作 `<null>` |
+| 作用域 | 进程内，不跨实例共享；重启即清空 |
+
+命名空间清单：
+
+| 常量 | 取值 | 覆盖接口 |
+| --- | --- | --- |
+| `ARTIFACTS` | `artifacts` | `GET /api/artifacts` |
+| `CARGO_SEARCH` | `cargo-search` | `GET /api/cargo/{registry}/api/v1/crates` |
+| `CARGO_PROXY_SEARCH` | `cargo-proxy-search` | `GET /api/cargo/{registry}/proxy-api/api/v1/crates` |
+| `CRATE_VERSIONS` | `crate-versions` | `GET /api/cargo/{registry}/versions` |
+| `RUSTUP_SNAPSHOTS` | `rustup-snapshots` | `GET /api/rustup/snapshots` |
+| `RUSTUP_PACKAGE_FILES` | `rustup-package-files` | `GET /api/rustup/snapshots/{id}/files` |
+| `RUSTUP_MATRIX` | `rustup-matrix` | `GET /api/rustup/snapshots/{id}/matrix` |
+
+命中顺序固定为「先规整分页与关键字，再查缓存」，因此分页越界与空关键字不会产生重复键。
+
+失效触发点（写操作成功后由路由层或任务处理器显式失效，不做定时扫描）：
+
+| 触发 | 失效命名空间 |
+| --- | --- |
+| Cargo 发布、yank/unyank、索引重建、代理回退下载新登记 | `cargo-search`、`cargo-proxy-search`、`crate-versions`、`artifacts` |
+| Cargo 仓库离线包导入、分片上传导入完成 | `cargo-search`、`crate-versions`、`artifacts` |
+| rustup 快照删除、channel 提升、dist/update 新登记、rustup 仓库包导入、同步任务删除与完成 | `artifacts`、`rustup-snapshots`、`rustup-package-files`、`rustup-matrix` |
+| 本地扫描任务完成（影响 Cargo 与 rustup 两侧） | 上述两个集合的并集 |
+| 导出任务 | 不失效（只读） |
+
+因此客户端若在写入后立刻读到旧数据，最长不超过 30 秒；对一致性敏感的管理端操作应依赖写接口返回体而非随后的一次检索。
 ### 仓库级离线包实现约定
 
 基址：`/api/repositories/{kind}`，`kind` 兼容 `cargo`/`rustup` 与稳定 code `1`/`2`；未知取值返回 `400` + `VALIDATION_FAILED`「未知仓库类型: {kind}」。

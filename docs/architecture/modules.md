@@ -58,6 +58,7 @@ rsp-server
 | `job` | 任务生命周期状态迁移（创建/运行/进度/成功/失败/取消/快照）、列表与详情查询，以及 `runner.rs` 的进程内队列（有界通道 + 固定 worker + 按 `JobType` 注册处理器 + 失败重试 + 启动恢复） | 已实现生命周期服务、三个端点与队列执行器 |
 | `admin` | 管理端共享 token 认证与会话状态、登录、登出 | 已实现三个端点与认证中间件 |
 | `artifact` | 制品目录检索与下载准备 | 已实现两个端点 |
+| `search` | 检索结果缓存 `SearchCache`：7 个命名空间、30 秒 TTL、单命名空间 512 条，供制品、Cargo 检索、版本列表与 rustup 快照读服务共享 | 已实现缓存本体，失效由 `rsp-api` 写路径触发 |
 | `local_scan` | 本地扫描跨域委托协议：`RustupScanFileType`、`RustupScanSink`、`RustupImportOutcome` 与 `RustupScanDelegate`，使 `rsp-cargo` 驱动收件箱遍历、`rsp-rustup` 注入 rustup 步骤而互不依赖 | 已实现委托协议 |
 
 Cargo 域独立在 `rsp-cargo`，内部按职责分文件：
