@@ -45,6 +45,8 @@ pub struct ServerConfig {
     pub forward_headers: bool,
     /// 优雅关闭最长等待时间，默认 30000 ms。
     pub shutdown_timeout_ms: u64,
+    /// 单个请求最长处理时间，默认 30000 ms；0 表示不限制。
+    pub request_timeout_ms: u64,
 }
 
 impl Default for ServerConfig {
@@ -56,6 +58,7 @@ impl Default for ServerConfig {
             request_body_limit_bytes: 8 * 1024 * 1024 * 1024,
             forward_headers: true,
             shutdown_timeout_ms: 30_000,
+            request_timeout_ms: 30_000,
         }
     }
 }
@@ -794,6 +797,8 @@ mod tests {
         let config = Config::default();
         assert_eq!(config.server.port, 8080);
         assert_eq!(config.server.request_body_limit_bytes, 8_589_934_592);
+        assert_eq!(config.server.shutdown_timeout_ms, 30_000);
+        assert_eq!(config.server.request_timeout_ms, 30_000);
         assert_eq!(config.database.max_connections, 20);
         assert_eq!(config.database.min_connections, 8);
         assert_eq!(config.database.acquire_timeout_ms, 3_000);

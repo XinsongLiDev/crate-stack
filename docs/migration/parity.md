@@ -12,7 +12,7 @@ Java 版每项能力在 Rust 版的状态，作为迁移进度唯一事实来源
 | --- | --- | --- | --- |
 | 统一响应 `ApiResult` | `rp-common/.../common/api/ApiResult.java` | `rsp-common` | 已对齐 |
 | 分页 `PageResult` | `rp-common/.../common/api/PageResult.java` | `rsp-common` | 已对齐 |
-| 错误码 284 条 | `rp-common/.../exception/ErrorCode.java` | `rsp-common::error` | 已对齐 |
+| 错误码 285 条 | `rp-common/.../exception/ErrorCode.java` | `rsp-common::error` | 已对齐 |
 | requestId 过滤 | `rp-common/.../common/web/RequestIdFilter.java` | `rsp-api` 中间件 | 已对齐 |
 | 存储抽象 | `rp-infrastructure/.../storage/` | `rsp-infra::storage` | 已实现（本地 NIO 实现与校验、`ExportCapacityGuard` 容量保护、导出保留与导入 staging 定时清理） |
 | 数据库实体 | `rp-infrastructure/.../entity/` | `rsp-infra::entity` | 已对齐（实体与后端无关，19 表列数由测试锁定） |

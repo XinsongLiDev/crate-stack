@@ -82,5 +82,8 @@ SQLite 后端不支持跨进程共享（单写者 + 文件锁），拆分布局*
 ## 日志
 
 - 结构化 JSON 输出，字段至少包含 `timestamp`、`level`、`target`、`request_id`、`message`。
+  由 `apps/rsp-server/src/main.rs` 中 `tracing_subscriber::fmt().json()` 固定，禁止改回纯文本。
+- 每个请求输出一条访问日志（`tower_http::trace::TraceLayer`，`INFO` 级别），含 `method`、`uri`、`status`、`latency`。
+- 请求超过 `server.request_timeout_ms` 时返回 `408` + `REQUEST_TIMEOUT`，并输出 `warn` 级别日志「请求处理超时」。
 - 禁止输出 token、密码、Cookie 原文。
 - 敏感字段统一脱敏为 `***`。

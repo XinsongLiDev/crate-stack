@@ -101,6 +101,9 @@ fn apply_env(config: &mut Config) -> Result<(), ConfigError> {
     if let Some(value) = parse_env::<u64>("RSP_SERVER__REQUEST_BODY_LIMIT_BYTES")? {
         config.server.request_body_limit_bytes = value;
     }
+    if let Some(value) = parse_env::<u64>("RSP_SERVER__REQUEST_TIMEOUT_MS")? {
+        config.server.request_timeout_ms = value;
+    }
     if let Some(value) = env("RSP_DATABASE__URL") {
         config.database.url = value;
     }

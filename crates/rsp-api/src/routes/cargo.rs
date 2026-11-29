@@ -17,10 +17,11 @@ use rsp_cargo::{
     CargoIndexRebuildService, CargoOwnerMutationRequest, CargoOwnerService, CargoProxyCrateService,
     CargoProxyIndexProvider, CargoPublishService, CargoRegistryConfigView, CargoRegistryService,
     CargoSearchService, CargoUserResponse, CrateVersionView, format_http_date, is_not_modified,
-    normalize_registry_code, read_payload, resolve_public_base_url,
+    normalize_registry_code, read_payload_async, resolve_public_base_url,
 };
 use rsp_common::{ApiResult, AppError, PageResult};
 use serde::Deserialize;
+use tokio_util::io::StreamReader;
 
 use crate::cargo_auth::CargoUser;
 use crate::error::ApiError;
@@ -56,6 +57,9 @@ pub const CRATE_MEDIA_TYPE: &str = "application/gzip";
 
 /// 不可变代理缓存响应的缓存策略。
 pub const IMMUTABLE_CACHE_CONTROL: &str = "public, max-age=31536000, immutable";
+
+/// publish 临时文件目录（相对存储根）。
+pub const PUBLISH_TEMP_DIRECTORY: &str = "tmp";
 
 /// 组装 Cargo registry 路由。
 pub fn routes() -> Router<Arc<AppState>> {
@@ -362,26 +366,25 @@ async fn publish(
         Ok(database) => database.clone(),
         Err(error) => return cargo_error(error),
     };
-    let temp_dir = std::env::temp_dir();
-    let mut body = request.into_body().into_data_stream();
-    let mut buffer = Vec::new();
-    loop {
-        match body.try_next().await {
-            Ok(Some(chunk)) => buffer.extend_from_slice(&chunk),
-            Ok(None) => break,
-            Err(error) => {
-                tracing::warn!(error = %error, "读取 Cargo publish 请求体失败");
-                return cargo_error(AppError::with_message(
-                    rsp_common::ErrorCode::CratePublishBodyTruncated,
-                    "Cargo publish 请求体被截断",
-                ));
-            }
-        }
-    }
-    let mut cursor = std::io::Cursor::new(buffer);
-    let payload = match read_payload(&mut cursor, &temp_dir) {
-        Ok(payload) => payload,
+    let temp_dir = match state
+        .storage()
+        .resolve(std::path::Path::new(PUBLISH_TEMP_DIRECTORY))
+    {
+        Ok(directory) => directory,
         Err(error) => return cargo_error(error),
+    };
+    let mut body = StreamReader::new(
+        request
+            .into_body()
+            .into_data_stream()
+            .map_err(std::io::Error::other),
+    );
+    let payload = match read_payload_async(&mut body, &temp_dir).await {
+        Ok(payload) => payload,
+        Err(error) => {
+            tracing::warn!(code = error.code().as_str(), "Cargo publish 载荷解析失败");
+            return cargo_error(error);
+        }
     };
     let service = CargoPublishService::new(database, state.storage().clone());
     let login = publisher.map(|Extension(user)| user.username);

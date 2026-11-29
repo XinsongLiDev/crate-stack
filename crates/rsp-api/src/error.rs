@@ -101,6 +101,18 @@ pub async fn method_not_allowed() -> Response {
     render(&AppError::new(ErrorCode::HttpMethodNotAllowed))
 }
 
+/// 请求处理超时的统一 408 响应。
+pub fn timeout_response() -> Response {
+    let request_id = current_request_id();
+    tracing::warn!(request_id = request_id.as_str(), "请求处理超时");
+    let body: ApiResult<()> = ApiResult::fail(
+        ErrorCode::RequestTimeout.as_str(),
+        ErrorCode::RequestTimeout.default_message(),
+        request_id.as_str(),
+    );
+    (StatusCode::REQUEST_TIMEOUT, Json(body)).into_response()
+}
+
 /// panic 捕获后的统一 500 响应。
 pub fn internal_error_response() -> Response {
     let request_id = current_request_id();

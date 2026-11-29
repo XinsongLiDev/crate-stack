@@ -16,6 +16,7 @@ rsp-cargo.workspace = true
 rsp-rustup.workspace = true
 axum.workspace = true
 tokio.workspace = true
+tokio-util.workspace = true
 tower.workspace = true
 tower-http.workspace = true
 serde.workspace = true

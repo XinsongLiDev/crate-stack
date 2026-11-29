@@ -701,6 +701,8 @@ yank 与 unyank 为 `DELETE` / `PUT .../api/v1/crates/{name}/{version}/{yank|uny
 | 长度不足 | `CRATE_PUBLISH_BODY_TRUNCATED`（「Cargo publish 请求体长度不完整」） |
 | 尾部多余字节 | `CRATE_PUBLISH_BODY_TRAILING` |
 
+请求体按流式解析：crate 内容分块写入 `data/tmp` 下的临时文件，内存占用与上传体积无关；路由层请求体上限为 `269484040` 字节（元数据 1 MiB + crate 256 MiB + 8），不读取 `server.request_body_limit_bytes`。
+
 发布流程与 Java 一致：校验元数据 → 读包内 `Cargo.toml` 并比对名称与版本（不一致 `CRATE_METADATA_MISMATCH`）→ owner 权限校验 → 按 `semver_key` 查重（存在 `CRATE_VERSION_EXISTS`）→ 落盘到 `cargo/hosted/{registry}/{crate}/{version}/{uuid}-{crate}-{version}.crate` → 单事务写入 `crate_version`、`cargo_crate_owner` 与 `artifact`（按 `(kind=1, sha256)` 去重，`source=5`）→ 失效该 registry 索引缓存。事务失败会删除已落盘文件。
 
 响应为 `{"warnings":{"invalid_categories":[],"invalid_badges":[],"other":[]}}`：分类不在内置 crates.io 分类表（59 个 slug）时原样回传；徽章地址只收集含 `://` 的字符串，非 `https://` 开头即告警。
@@ -811,6 +813,14 @@ Cargo token 认证中间件（`crates/rsp-api/src/cargo_auth.rs`）只作用于 
 | `GET /api/cargo-repositories/export-tasks/{jobId}/artifacts/{fileName}/download` | 二进制 | 单个制品，ETag 为 `"<sha256>"` |
 
 导入与打包端点按 `server.request_body_limit_bytes`（默认 8 GiB）放开请求体上限，覆盖 axum 默认的 2 MiB。
+
+Cargo 发布端点 `PUT /api/cargo/{registryCode}/api/v1/crates/new` 按 Cargo 协议自身的上限放开请求体，不读取 `server.request_body_limit_bytes`：
+
+- 请求体上限 `MAX_METADATA_BYTES + MAX_CRATE_BYTES + 8` = `1048576 + 268435456 + 8` = `269484040` 字节（约 257 MiB）。
+- 元数据 JSON 上限 `MAX_METADATA_BYTES = 1048576`（1 MiB），超限 `CRATE_METADATA_TOO_LARGE`。
+- crate 内容上限 `MAX_CRATE_BYTES = 268435456`（256 MiB），超限 `CRATE_FILE_TOO_LARGE`。
+- 请求体按流式解析，crate 内容分块写入 `data/tmp` 下的临时文件，不在内存中缓冲整个上传。
+- 单请求处理时长超过 `server.request_timeout_ms`（默认 30000 ms，`0` 表示不限制）时返回 `408` + `REQUEST_TIMEOUT`「请求处理超时」，响应体与响应头均带同一个 `requestId`。
 
 #### 离线包格式 v2
 

@@ -23,6 +23,7 @@ public_base_url = "http://localhost:8080"
 request_body_limit_bytes = 8589934592   # 8 GiB
 forward_headers = true
 shutdown_timeout_ms = 30000    # 优雅关闭最长等待
+request_timeout_ms = 30000     # 单请求最长处理时间，0 表示不限制
 
 [database]
 # PostgreSQL（默认）或 SQLite；后端由 URL scheme 决定，见 docs/architecture/database.md

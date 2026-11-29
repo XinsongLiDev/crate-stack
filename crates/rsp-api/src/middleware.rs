@@ -1,6 +1,7 @@
-//! 通用中间件：请求链路 ID 注入。
+//! 通用中间件：请求链路 ID 注入与单请求超时。
 
 use std::task::{Context, Poll};
+use std::time::Duration;
 
 use axum::extract::Request;
 use axum::http::HeaderName;
@@ -72,6 +73,66 @@ where
                 response.headers_mut().insert(header, value);
             }
             Ok(response)
+        })
+    }
+}
+
+/// 单请求超时中间件层。
+///
+/// 超时后返回统一 408 响应（`REQUEST_TIMEOUT`），而不是直接断开连接。
+/// 必须套在 `RequestIdLayer` 之内，超时响应才能带上本次请求的 requestId。
+#[derive(Debug, Clone, Copy)]
+pub struct RequestTimeoutLayer {
+    timeout: Duration,
+}
+
+impl RequestTimeoutLayer {
+    /// 构造超时层。
+    pub fn new(timeout: Duration) -> Self {
+        Self { timeout }
+    }
+}
+
+impl<S> Layer<S> for RequestTimeoutLayer {
+    type Service = RequestTimeoutService<S>;
+
+    fn layer(&self, inner: S) -> Self::Service {
+        RequestTimeoutService {
+            inner,
+            timeout: self.timeout,
+        }
+    }
+}
+
+/// 超时中间件服务实现。
+#[derive(Debug, Clone)]
+pub struct RequestTimeoutService<S> {
+    inner: S,
+    timeout: Duration,
+}
+
+impl<S> Service<Request> for RequestTimeoutService<S>
+where
+    S: Service<Request, Response = Response> + Send + 'static,
+    S::Future: Send + 'static,
+{
+    type Response = Response;
+    type Error = S::Error;
+    type Future =
+        std::pin::Pin<Box<dyn std::future::Future<Output = Result<Response, S::Error>> + Send>>;
+
+    fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+        self.inner.poll_ready(cx)
+    }
+
+    fn call(&mut self, req: Request) -> Self::Future {
+        let timeout = self.timeout;
+        let future = self.inner.call(req);
+        Box::pin(async move {
+            match tokio::time::timeout(timeout, future).await {
+                Ok(result) => result,
+                Err(_) => Ok(crate::error::timeout_response()),
+            }
         })
     }
 }

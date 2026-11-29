@@ -5,35 +5,48 @@
 //! 管理端认证在其后，失败时同样携带 requestId。
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::Router;
-use axum::extract::State;
+use axum::extract::{DefaultBodyLimit, State};
 use axum::routing::get;
+use rsp_cargo::{MAX_CRATE_BYTES, MAX_METADATA_BYTES};
 use rsp_common::ApiResult;
 use rsp_platform::AdminAuth;
 use tower_http::catch_panic::CatchPanicLayer;
+use tower_http::trace::{DefaultMakeSpan, DefaultOnResponse, TraceLayer};
+use tracing::Level;
 
 use crate::auth::AdminAuthLayer;
 use crate::error;
-use crate::middleware::{RequestIdLayer, current_request_id};
+use crate::middleware::{RequestIdLayer, RequestTimeoutLayer, current_request_id};
 use crate::routes;
 use crate::state::AppState;
 
 /// 构建全部路由（已套通用中间件）。
 pub fn build_router(state: Arc<AppState>) -> Router {
     let auth = AdminAuth::new(state.config().admin.auth.clone());
+    let timeout_ms = state.config().server.request_timeout_ms;
     // 认证层必须位于请求链路 ID 层之内，否则 401 响应体拿不到本次请求的 requestId。
-    with_common_layers(with_admin_auth(build_routes(state), auth))
+    with_layers(
+        with_admin_auth(build_routes(state), auth),
+        timeout_layer(timeout_ms),
+    )
 }
 
 /// 只构建路由，不套中间件；供测试合并自定义路由后统一套层。
 pub fn build_routes(state: Arc<AppState>) -> Router {
     let state_for_health = Arc::clone(&state);
     // Cargo 原生协议路由单独套 Cargo token 认证，避免与管理端共享 token 混用。
-    let cargo_routes = routes::cargo::routes().layer(axum::middleware::from_fn_with_state(
-        Arc::clone(&state),
-        crate::cargo_auth::cargo_auth,
-    ));
+    // 发布端点按 Cargo 协议约束单独放开请求体上限：元数据 1 MiB + crate 256 MiB。
+    let cargo_routes = routes::cargo::routes()
+        .layer(DefaultBodyLimit::max(
+            usize::try_from(MAX_METADATA_BYTES + MAX_CRATE_BYTES + 8).unwrap_or(usize::MAX),
+        ))
+        .layer(axum::middleware::from_fn_with_state(
+            Arc::clone(&state),
+            crate::cargo_auth::cargo_auth,
+        ));
     // Cargo 仓库离线包导入与打包需要大请求体，按配置覆盖 axum 默认的 2 MiB 上限。
     let cargo_repository_routes = routes::cargo_repository::routes().layer(
         routes::cargo_repository::body_limit_layer(state.config().server.request_body_limit_bytes),
@@ -78,12 +91,35 @@ pub fn build_routes(state: Arc<AppState>) -> Router {
 /// 给任意路由套上通用中间件。
 ///
 /// 领域路由合并后必须再调用一次，确保中间件覆盖全部路径。
+/// 不含单请求超时层；需要超时的场景使用 with_layers。
 pub fn with_common_layers(router: Router) -> Router {
+    with_layers(router, None)
+}
+
+/// 给任意路由套上通用中间件，并按需附加单请求超时层。
+///
+/// 层序（从外到内）：请求链路 ID → 访问日志 → panic 兜底 → 单请求超时。
+/// 请求链路 ID 必须在最外层，保证超时、panic 与业务错误响应都带同一个 requestId。
+pub fn with_layers(router: Router, timeout: Option<RequestTimeoutLayer>) -> Router {
+    let router = match timeout {
+        Some(layer) => router.layer(layer),
+        None => router,
+    };
     router
         .layer(CatchPanicLayer::custom(|_| {
             error::internal_error_response()
         }))
+        .layer(
+            TraceLayer::new_for_http()
+                .make_span_with(DefaultMakeSpan::new().level(Level::INFO))
+                .on_response(DefaultOnResponse::new().level(Level::INFO)),
+        )
         .layer(RequestIdLayer)
+}
+
+/// 按配置构造单请求超时层；0 表示不限制。
+fn timeout_layer(timeout_ms: u64) -> Option<RequestTimeoutLayer> {
+    (timeout_ms > 0).then(|| RequestTimeoutLayer::new(Duration::from_millis(timeout_ms)))
 }
 
 /// 给路由套上管理端认证中间件。

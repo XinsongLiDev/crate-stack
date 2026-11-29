@@ -110,3 +110,37 @@ async fn success_envelope_is_camel_case() {
     assert!(body.get("requestId").is_some());
     assert!(body.get("request_id").is_none());
 }
+
+fn server_with_timeout(timeout_ms: u64) -> TestServer {
+    let state = AppState::new(Config::default());
+    let extra = Router::new().route(
+        "/api/slow",
+        get(|| async {
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            "late"
+        }),
+    );
+    let layer =
+        rsp_api::middleware::RequestTimeoutLayer::new(std::time::Duration::from_millis(timeout_ms));
+    let app = rsp_api::with_layers(
+        rsp_api::build_routes(Arc::clone(&state)).merge(extra),
+        Some(layer),
+    );
+    TestServer::new(app).expect("测试服务器应可创建")
+}
+
+#[tokio::test]
+async fn timeout_returns_unified_408_with_request_id() {
+    let response = server_with_timeout(50)
+        .get("/api/slow")
+        .add_header("x-request-id", "timeout-1")
+        .await;
+    response.assert_status(axum::http::StatusCode::REQUEST_TIMEOUT);
+
+    let body: serde_json::Value = response.json();
+    assert_eq!(body["code"], "REQUEST_TIMEOUT");
+    assert_eq!(body["message"], "请求处理超时");
+    assert_eq!(body["requestId"], "timeout-1");
+    assert!(body.get("data").is_none());
+    assert_eq!(response.header("x-request-id"), "timeout-1");
+}

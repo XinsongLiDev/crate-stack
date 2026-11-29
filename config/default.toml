@@ -7,6 +7,7 @@ port = 8080
 request_body_limit_bytes = 8589934592
 forward_headers = true
 shutdown_timeout_ms = 30000
+request_timeout_ms = 30000
 
 [database]
 url = "postgres://rust_rsp:rust_rsp@localhost:5432/rust_rsp"

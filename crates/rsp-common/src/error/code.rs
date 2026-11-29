@@ -1,6 +1,6 @@
 //! 稳定错误码目录。
 //!
-//! 由 docs/protocols/errors.md 机械生成，共 284 条；错误码名称与默认 HTTP 状态
+//! 由 docs/protocols/errors.md 机械生成，共 285 条；错误码名称与默认 HTTP 状态
 //! 必须与 Java 版逐条一致，发布后不可重命名或复用。新增错误码时先改文档再同步本文件。
 
 use std::fmt;
@@ -314,6 +314,8 @@ pub enum ErrorCode {
     RepositoryProxyMemberDuplicated,
     /// 代理仓库协议与本地仓库类型不一致
     RepositoryProxyProtocolMismatch,
+    /// 请求处理超时
+    RequestTimeout,
     /// 请求资源不存在
     ResourceNotFound,
     /// 内置 rustup 发布目录为空
@@ -865,6 +867,7 @@ impl ErrorCode {
         Self::UploadFileNameInvalid,
         Self::ValidationFailed,
         Self::ZipEntryPathInvalid,
+        Self::RequestTimeout,
     ];
 
     /// 协议错误码名称，对应文档第一列。
@@ -1186,6 +1189,7 @@ impl ErrorCode {
             Self::UploadFileNameInvalid => "UPLOAD_FILE_NAME_INVALID",
             Self::ValidationFailed => "VALIDATION_FAILED",
             Self::ZipEntryPathInvalid => "ZIP_ENTRY_PATH_INVALID",
+            Self::RequestTimeout => "REQUEST_TIMEOUT",
         }
     }
 
@@ -1476,6 +1480,7 @@ impl ErrorCode {
             Self::UploadFileNameInvalid => 400,
             Self::ValidationFailed => 400,
             Self::ZipEntryPathInvalid => 400,
+            Self::RequestTimeout => 408,
         }
     }
 
@@ -1800,6 +1805,7 @@ impl ErrorCode {
             Self::UploadFileNameInvalid => "上传文件名不合法",
             Self::ValidationFailed => "请求参数校验失败",
             Self::ZipEntryPathInvalid => "zip 包内路径不合法",
+            Self::RequestTimeout => "请求处理超时",
         }
     }
 
@@ -1820,8 +1826,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn catalog_has_284_entries() {
-        assert_eq!(ErrorCode::ALL.len(), 284);
+    fn catalog_has_285_entries() {
+        assert_eq!(ErrorCode::ALL.len(), 285);
     }
 
     #[test]

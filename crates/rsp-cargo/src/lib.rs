@@ -69,6 +69,7 @@ pub use owner::CargoOwnerService;
 pub use proxy::{CargoProxyCrateService, CargoProxyIndexProvider, ProxyCrateFile, to_storage_path};
 pub use publish::{
     CargoPublishPayload, CargoPublishService, MAX_CRATE_BYTES, MAX_METADATA_BYTES, read_payload,
+    read_payload_async,
 };
 pub use rebuild::{
     CargoIndexRebuildResponse, CargoIndexRebuildService, CargoIndexRebuildStats,
