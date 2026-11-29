@@ -34,7 +34,7 @@ pub const DIST_SERVER_CONFIG_KEY: &str = "rust-rsp.rustup-client.dist-server";
 /// 代理响应。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RustupProxyResponse {
-    /// 磁盘路径。
+    /// 磁盘绝对路径（已按存储根解析）。
     pub path: PathBuf,
     /// 建议文件名。
     pub file_name: String,
@@ -120,7 +120,7 @@ impl RustupProxyService {
                 .await;
         }
         Ok(RustupProxyResponse {
-            path: result.stored.relative_path,
+            path: self.storage.resolve(&result.stored.relative_path)?,
             file_name: file_name_of(&cache_path),
             content_type: RUSTUP_MEDIA_TYPE.to_owned(),
             etag: Some(format!("\"{}\"", result.stored.sha256)),
@@ -160,7 +160,7 @@ impl RustupProxyService {
                 .await;
         }
         Ok(RustupProxyResponse {
-            path: result.stored.relative_path,
+            path: self.storage.resolve(&result.stored.relative_path)?,
             file_name: file_name_of(&normalized),
             content_type: RUSTUP_MEDIA_TYPE.to_owned(),
             etag: Some(format!("\"{}\"", result.stored.sha256)),
@@ -243,7 +243,7 @@ impl RustupProxyService {
         )?
         .with_upstream_path(upstream);
         let result = self.fetcher.fetch_object(&request, &endpoints).await?;
-        let source_file = result.stored.relative_path.clone();
+        let source_file = self.storage.resolve(&result.stored.relative_path)?;
         let target_directory = source_file
             .parent()
             .map(|parent| parent.join(crate::path::CLIENT_MANIFEST_DIRECTORY))

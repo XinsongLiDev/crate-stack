@@ -829,13 +829,6 @@ fn header_text(
         .map(str::to_owned)
 }
 
-fn storage_relative_path(absolute: &Path, storage: &LocalStorage) -> String {
-    match absolute.strip_prefix(storage.root()) {
-        Ok(relative) => slash_path(relative),
-        Err(_) => slash_path(absolute),
-    }
-}
-
 fn build_client(endpoint: &EffectiveProxyEndpoint) -> Result<reqwest::Client, AppError> {
     let mut builder = reqwest::Client::builder()
         .connect_timeout(Duration::from_millis(endpoint.connect_timeout() as u64))
@@ -883,6 +876,7 @@ async fn sleep_before_retry(endpoint: &EffectiveProxyEndpoint, attempt: i32, att
 
 async fn local_cached_object(
     path: &Path,
+    relative: &Path,
     expected_size: i64,
     expected_sha256: Option<&str>,
 ) -> Result<Option<StoredObject>, AppError> {
@@ -906,11 +900,7 @@ async fn local_cached_object(
     {
         return Ok(None);
     }
-    Ok(Some(StoredObject {
-        relative_path: path.to_path_buf(),
-        size,
-        sha256,
-    }))
+    Ok(Some(StoredObject::new(relative, size, sha256)?))
 }
 
 async fn verify_temp_file(

@@ -10,7 +10,7 @@ use std::sync::Arc;
 use axum_test::TestServer;
 use rsp_api::AppState;
 use rsp_config::Config;
-use rsp_infra::entity::{cargo_crate_owner, cargo_user, crate_version};
+use rsp_infra::entity::{artifact, cargo_crate_owner, cargo_user, crate_version};
 use sea_orm::{DatabaseConnection, EntityTrait, PaginatorTrait};
 use serde_json::{Value, json};
 
@@ -202,6 +202,58 @@ async fn publish_stores_crate_and_reports_warnings() {
         .await
         .expect("统计失败");
     assert_eq!(stored, 1);
+}
+
+#[tokio::test]
+async fn published_crate_downloads_back_with_relative_storage_path() {
+    let Some((state, database)) = prepare().await else {
+        return;
+    };
+    let archive = crate_archive("demo", "0.1.0");
+    let body = publish_body(&metadata("demo", "0.1.0"), &archive);
+    let server = server(state);
+    let response = server
+        .put("/api/cargo/hosted/api/v1/crates/new")
+        .content_type("application/octet-stream")
+        .bytes(body.into())
+        .await;
+    response.assert_status_ok();
+
+    // 数据库只保存相对路径，绝对路径会让下载侧的越界校验拒绝请求。
+    let version = crate_version::Entity::find()
+        .one(&database)
+        .await
+        .expect("查询 crate 版本失败")
+        .expect("缺少 crate 版本记录");
+    assert_relative_storage_path(&version.storage_path);
+    assert_eq!(version.size_bytes, archive.len() as i64);
+    let artifact = artifact::Entity::find()
+        .one(&database)
+        .await
+        .expect("查询制品失败")
+        .expect("缺少制品记录");
+    assert_relative_storage_path(&artifact.storage_path);
+
+    // 发布后的 crate 必须能按 Cargo 协议下载回来，且字节与上传一致。
+    let response = server
+        .get("/api/cargo/hosted/api/v1/crates/demo/0.1.0/download")
+        .await;
+    response.assert_status_ok();
+    assert_eq!(response.as_bytes().to_vec(), archive);
+}
+
+/// 断言入库路径是存储根下的相对路径。
+fn assert_relative_storage_path(path: &str) {
+    assert!(!path.is_empty(), "存储路径为空");
+    assert!(!path.starts_with('/'), "存储路径是绝对路径: {path}");
+    assert!(
+        !path.contains(":\\") && !path.contains(":/"),
+        "存储路径含盘符: {path}"
+    );
+    assert!(
+        !path.split('/').any(|segment| segment == ".."),
+        "存储路径含上级目录: {path}"
+    );
 }
 
 #[tokio::test]

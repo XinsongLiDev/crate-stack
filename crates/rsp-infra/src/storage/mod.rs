@@ -30,12 +30,32 @@ const TMP_DIR: &str = "tmp";
 /// 已保存文件的元数据。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoredObject {
-    /// 存储根目录下的相对路径。
+    /// 存储根目录下的相对路径，可直接写库或再次交给 LocalStorage 解析。
     pub relative_path: PathBuf,
     /// 文件字节数。
     pub size: u64,
     /// 内容 SHA-256，小写十六进制。
     pub sha256: String,
+}
+
+impl StoredObject {
+    /// 用存储根下的相对路径构造元数据。
+    ///
+    /// 绝对路径与含 `..` 的路径一律拒绝：数据库只保存相对路径，
+    /// 下载与对账都依赖它按存储根重新解析。
+    pub fn new(
+        relative_path: impl Into<PathBuf>,
+        size: u64,
+        sha256: impl Into<String>,
+    ) -> Result<Self, AppError> {
+        let relative_path = relative_path.into();
+        reject_unsafe_components(&relative_path)?;
+        Ok(Self {
+            relative_path: normalize(&relative_path),
+            size,
+            sha256: sha256.into(),
+        })
+    }
 }
 
 /// 本地文件存储。
@@ -102,6 +122,7 @@ impl LocalStorage {
         let result = write_and_move(
             self,
             &tmp_file,
+            relative_path,
             &target,
             reader,
             expected_size,
@@ -144,6 +165,7 @@ impl LocalStorage {
 fn write_and_move(
     storage: &LocalStorage,
     tmp_file: &Path,
+    relative_path: &Path,
     target: &Path,
     reader: &mut dyn Read,
     expected_size: Option<u64>,
@@ -174,11 +196,7 @@ fn write_and_move(
     let sha256 = hex::encode(hasher.finalize());
     verify(expected_size, expected_sha256, size, &sha256)?;
     move_into_place(tmp_file, target)?;
-    Ok(StoredObject {
-        relative_path: normalize(target),
-        size,
-        sha256,
-    })
+    StoredObject::new(relative_path, size, sha256)
 }
 
 fn verify(

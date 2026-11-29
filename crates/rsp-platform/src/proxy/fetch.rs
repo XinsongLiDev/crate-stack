@@ -496,16 +496,13 @@ impl ProxyFetcher {
         let storage = self.storage.clone();
         tokio::task::spawn_blocking(move || {
             let absolute = storage.resolve(&relative)?;
+            let relative = relative.clone();
             let metadata = std::fs::metadata(&absolute).map_err(|error| {
                 AppError::with_message(ErrorCode::ProxyCacheMissingIntranet, "代理缓存文件不存在")
                     .with_source(error)
             })?;
             let sha256 = sha256_file(&absolute)?;
-            Ok(StoredObject {
-                relative_path: absolute,
-                size: metadata.len(),
-                sha256,
-            })
+            StoredObject::new(relative, metadata.len(), sha256)
         })
         .await
         .map_err(|error| {

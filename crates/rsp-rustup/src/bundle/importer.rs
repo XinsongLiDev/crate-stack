@@ -635,14 +635,6 @@ fn map_txn_error(error: sea_orm::TransactionError<AppError>) -> AppError {
     }
 }
 
-/// 把绝对存储路径转成入库用的相对路径（正斜杠）。
-fn storage_relative_path(absolute: &Path, storage: &LocalStorage) -> String {
-    match absolute.strip_prefix(storage.root()) {
-        Ok(relative) => normalize_storage_path(relative),
-        Err(_) => normalize_storage_path(absolute),
-    }
-}
-
 /// 判断是否为 `stable-2024-01-01` 形式的带日期 channel。
 fn is_dated_channel(value: &str) -> bool {
     crate::path::parse_identity(value).is_some_and(|identity| identity.is_dated())
@@ -727,7 +719,6 @@ fn package_file_active(
     existing: Option<&rustup_package_file::Model>,
     file: &RustupSnapshotBundleFile,
     stored: Option<&StoredObject>,
-    storage: &LocalStorage,
     now: chrono::DateTime<chrono::FixedOffset>,
 ) -> rustup_package_file::ActiveModel {
     let mut active = match existing {
@@ -753,7 +744,7 @@ fn package_file_active(
     active.error_message = Set(None);
     match stored {
         Some(object) => {
-            active.storage_path = Set(Some(storage_relative_path(&object.relative_path, storage)));
+            active.storage_path = Set(Some(normalize_storage_path(&object.relative_path)));
             active.size_bytes = Set(object.size as i64);
             active.sha256 = Set(Some(object.sha256.to_ascii_lowercase()));
             active.status = Set(PACKAGE_FILE_STATUS_DOWNLOADED);
@@ -876,7 +867,7 @@ async fn persist_in_transaction<C: ConnectionTrait>(
     let mut order: Vec<String> = Vec::new();
     let mut snapshot_ids: BTreeMap<String, i64> = BTreeMap::new();
     for snapshot in &plan.snapshots {
-        let id = upsert_bundle_snapshot(txn, storage, snapshot, now).await?;
+        let id = upsert_bundle_snapshot(txn, snapshot, now).await?;
         if snapshot_ids.insert(snapshot.version.clone(), id).is_none() {
             order.push(snapshot.version.clone());
         }
@@ -932,7 +923,6 @@ async fn persist_in_transaction<C: ConnectionTrait>(
 /// 新建或更新快照行，返回快照主键。
 async fn upsert_bundle_snapshot<C: ConnectionTrait>(
     txn: &C,
-    storage: &LocalStorage,
     snapshot: &SnapshotPlan,
     now: DateTime<FixedOffset>,
 ) -> Result<i64, AppError> {
@@ -976,7 +966,7 @@ async fn upsert_bundle_snapshot<C: ConnectionTrait>(
     active.promoted_channel = Set(record.promoted_channel.clone());
     active.error_message = Set(None);
     if let Some(stored) = &snapshot.manifest_stored {
-        active.manifest_path = Set(Some(storage_relative_path(&stored.relative_path, storage)));
+        active.manifest_path = Set(Some(normalize_storage_path(&stored.relative_path)));
     }
     match existing {
         Some(model) => {
@@ -1022,7 +1012,7 @@ async fn upsert_bundle_package_file<C: ConnectionTrait>(
             return Ok(());
         }
         if is_reusable_downloaded_file(model, file, storage) {
-            let mut active = package_file_active(Some(model), file, None, storage, now);
+            let mut active = package_file_active(Some(model), file, None, now);
             active.snapshot_id = Set(snapshot_id);
             active.update(txn).await.map_err(map_db_error)?;
             stats.reused_files += 1;
@@ -1032,8 +1022,7 @@ async fn upsert_bundle_package_file<C: ConnectionTrait>(
     }
     match blob {
         Some(stored) => {
-            let mut active =
-                package_file_active(existing.as_ref(), file, Some(stored), storage, now);
+            let mut active = package_file_active(existing.as_ref(), file, Some(stored), now);
             active.snapshot_id = Set(snapshot_id);
             match &existing {
                 Some(_) => {
@@ -1046,7 +1035,6 @@ async fn upsert_bundle_package_file<C: ConnectionTrait>(
             }
             register_imported_artifact(
                 txn,
-                storage,
                 Some(file.package_name.as_str()),
                 Some(snapshot_version),
                 &file.file_name,
@@ -1057,7 +1045,7 @@ async fn upsert_bundle_package_file<C: ConnectionTrait>(
             stats.imported_files += 1;
         }
         None => {
-            let mut active = package_file_active(existing.as_ref(), file, None, storage, now);
+            let mut active = package_file_active(existing.as_ref(), file, None, now);
             active.snapshot_id = Set(snapshot_id);
             match &existing {
                 Some(_) => {
@@ -1084,7 +1072,6 @@ async fn upsert_bundle_package_file<C: ConnectionTrait>(
 /// 在调用方事务内登记 rustup 制品。
 async fn register_imported_artifact<C: ConnectionTrait>(
     txn: &C,
-    storage: &LocalStorage,
     package_name: Option<&str>,
     package_version: Option<&str>,
     file_name: &str,
@@ -1110,7 +1097,7 @@ async fn register_imported_artifact<C: ConnectionTrait>(
         package_name: Set(package_name.map(str::to_owned)),
         package_version: Set(package_version.map(str::to_owned)),
         file_name: Set(file_name.to_owned()),
-        storage_path: Set(storage_relative_path(&stored.relative_path, storage)),
+        storage_path: Set(normalize_storage_path(&stored.relative_path)),
         size_bytes: Set(stored.size as i64),
         sha256: Set(sha256),
         content_type: Set(Some(RUSTUP_CONTENT_TYPE.to_owned())),

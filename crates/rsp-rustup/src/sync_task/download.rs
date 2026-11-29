@@ -2,6 +2,14 @@
 
 use super::*;
 
+/// 下载暂存文件：`absolute` 用于文件 IO，`relative` 用于落库。
+///
+/// 两者必须指向同一文件，分开携带是为了让入库路径始终是存储根下的相对路径。
+pub(super) struct TempDownload {
+    pub absolute: PathBuf,
+    pub relative: PathBuf,
+}
+
 impl RustupSyncTaskService {
     pub(super) async fn execute_file_download(
         &self,
@@ -13,6 +21,7 @@ impl RustupSyncTaskService {
         let target = self.storage.resolve(&cache_relative)?;
         if let Some(stored) = local_cached_object(
             &target,
+            &cache_relative,
             file.expected_size_bytes,
             file.expected_sha256.as_deref(),
         )
@@ -32,6 +41,10 @@ impl RustupSyncTaskService {
         if let Some(parent) = temp_path.parent() {
             tokio::fs::create_dir_all(parent).await.map_err(io_error)?;
         }
+        let temp = TempDownload {
+            absolute: temp_path,
+            relative: temp_relative.clone(),
+        };
         self.persist_running_file(file.id, &temp_relative, None, None, 0, run_token)
             .await?;
         let proxies = self.task_proxies(task.id).await?;
@@ -46,12 +59,14 @@ impl RustupSyncTaskService {
             let attempts = endpoint.retry_attempts();
             for attempt in 1..=attempts {
                 match self
-                    .download_via_proxy(&endpoint, &request_path, file, task, &temp_path, run_token)
+                    .download_via_proxy(&endpoint, &request_path, file, task, &temp, run_token)
                     .await
                 {
                     Ok(stored) => {
                         let sha = stored.sha256.clone();
-                        let stored = self.promote_temp_file(&temp_path, &target, stored).await?;
+                        let stored = self
+                            .promote_temp_file(&temp, &target, &cache_relative, stored)
+                            .await?;
                         return self
                             .mark_file_success(
                                 file,
@@ -93,9 +108,10 @@ impl RustupSyncTaskService {
         request_path: &str,
         file: &rustup_sync_task_file::Model,
         task: &rustup_sync_task::Model,
-        temp_path: &Path,
+        temp: &TempDownload,
         run_token: &str,
     ) -> Result<StoredObject, AppError> {
+        let temp_path = temp.absolute.as_path();
         let root = endpoint
             .root()
             .ok_or_else(|| AppError::new(ErrorCode::RustupSyncProxyMissing))?;
@@ -182,30 +198,23 @@ impl RustupSyncTaskService {
         }
         let sha256 = hex::encode(hasher.finalize());
         verify_temp_file(temp_path, file, written, &sha256).await?;
-        Ok(StoredObject {
-            relative_path: temp_path.to_path_buf(),
-            size: written,
-            sha256,
-        })
+        StoredObject::new(&temp.relative, written, sha256)
     }
 
     pub(super) async fn promote_temp_file(
         &self,
-        temp_path: &Path,
+        temp: &TempDownload,
         target: &Path,
+        target_relative: &Path,
         stored: StoredObject,
     ) -> Result<StoredObject, AppError> {
         if let Some(parent) = target.parent() {
             tokio::fs::create_dir_all(parent).await.map_err(io_error)?;
         }
-        tokio::fs::rename(temp_path, target)
+        tokio::fs::rename(&temp.absolute, target)
             .await
             .map_err(io_error)?;
-        Ok(StoredObject {
-            relative_path: target.to_path_buf(),
-            size: stored.size,
-            sha256: stored.sha256,
-        })
+        StoredObject::new(target_relative, stored.size, stored.sha256)
     }
 
     pub(super) async fn mark_file_success(
@@ -250,7 +259,7 @@ impl RustupSyncTaskService {
         if result.rows_affected == 0 {
             return Ok(());
         }
-        let storage_path = storage_relative_path(&stored.relative_path, &self.storage);
+        let storage_path = slash_path(&stored.relative_path);
         rustup_package_file::Entity::update_many()
             .col_expr(
                 rustup_package_file::Column::StoragePath,
