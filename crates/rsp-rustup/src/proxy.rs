@@ -10,9 +10,10 @@ use rsp_common::{AppError, ErrorCode};
 use rsp_config::Config;
 use rsp_infra::storage::LocalStorage;
 use rsp_platform::proxy::{
-    DEFAULT_RUSTUP_PROXY_CODE, EffectiveProxyEndpoint, ProxyCacheNamespace, ProxyCacheRequest,
-    ProxyEndpointKind, ProxyFetcher, ProxyService,
+    EffectiveProxyEndpoint, ProxyCacheNamespace, ProxyCacheRequest, ProxyEndpointKind,
+    ProxyFetcher, ProxyService,
 };
+use rsp_platform::repository::DEFAULT_RUSTUP_REPOSITORY_CODE;
 use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter};
 
 use crate::client_manifest::{ensure_checksum, materialize, resolve_dist_server};
@@ -331,7 +332,7 @@ impl RustupProxyService {
 const PROMOTED_STATUS: i32 = 4;
 
 fn normalize_proxy_repository_code(_config: &Config) -> String {
-    DEFAULT_RUSTUP_PROXY_CODE.to_owned()
+    DEFAULT_RUSTUP_REPOSITORY_CODE.to_owned()
 }
 
 fn file_name_of(path: &str) -> String {

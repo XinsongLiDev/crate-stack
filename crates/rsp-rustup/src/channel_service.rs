@@ -413,25 +413,20 @@ async fn validate_snapshot_ready(
                 "快照缺少 manifest，无法提升",
             )
         })?;
-    let manifest = storage.resolve(Path::new(manifest_path)).map_err(|error| {
+    let storage_for_manifest = storage.clone();
+    let manifest_relative = manifest_path.to_owned();
+    let manifest_exists = tokio::task::spawn_blocking(move || {
+        storage_for_manifest.exists(Path::new(&manifest_relative))
+    })
+    .await
+    .map_err(join_error)?
+    .map_err(|error| {
         AppError::with_message(
             ErrorCode::RustupSnapshotManifestMissing,
             "快照 manifest 路径不合法，无法提升",
         )
         .with_source(error)
     })?;
-    let storage_for_manifest = storage.clone();
-    let manifest_exists =
-        tokio::task::spawn_blocking(move || storage_for_manifest.exists(&manifest))
-            .await
-            .map_err(join_error)?
-            .map_err(|error| {
-                AppError::with_message(
-                    ErrorCode::RustupSnapshotManifestMissing,
-                    "快照 manifest 路径不合法，无法提升",
-                )
-                .with_source(error)
-            })?;
     if !manifest_exists {
         return Err(AppError::with_message(
             ErrorCode::RustupSnapshotManifestMissing,

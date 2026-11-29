@@ -19,9 +19,9 @@ use rsp_platform::environment::EnvironmentService;
 use rsp_platform::job::{JobLifecycle, JobQueue, JobStatus, JobTask, JobType};
 use rsp_platform::proxy::support::build_upstream_uri;
 use rsp_platform::proxy::{
-    DEFAULT_RUSTUP_PROXY_CODE, EffectiveProxyEndpoint, ProxyEndpointKind, ProxyProtocolType,
-    ProxyService,
+    EffectiveProxyEndpoint, ProxyEndpointKind, ProxyProtocolType, ProxyService,
 };
+use rsp_platform::repository::DEFAULT_RUSTUP_REPOSITORY_CODE;
 use sea_orm::sea_query::Expr;
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, PaginatorTrait, QueryFilter,
@@ -400,7 +400,7 @@ impl ProxySnapshot {
 
     fn to_endpoint(&self) -> EffectiveProxyEndpoint {
         EffectiveProxyEndpoint {
-            repository_code: DEFAULT_RUSTUP_PROXY_CODE.to_owned(),
+            repository_code: DEFAULT_RUSTUP_REPOSITORY_CODE.to_owned(),
             proxy_repository_id: self.proxy_repository_id,
             proxy_code: self.proxy_code.clone(),
             endpoint_kind: ProxyEndpointKind::RustupDist.code(),
@@ -496,6 +496,7 @@ impl RustupSyncTaskService {
             )
             .await?;
         let run_token = Uuid::new_v4().to_string();
+        let now = Utc::now().fixed_offset();
         let model = rustup_sync_task::ActiveModel {
             job_id: Set(Some(job.id)),
             jobrunr_job_id: Set(Some(run_token.clone())),
@@ -522,6 +523,8 @@ impl RustupSyncTaskService {
             downloaded_bytes: Set(0),
             pause_requested: Set(false),
             stop_requested: Set(false),
+            created_at: Set(now),
+            updated_at: Set(now),
             ..Default::default()
         };
         let task_id = match self.insert_task(model, proxies).await {
@@ -900,6 +903,7 @@ impl RustupSyncTaskService {
     ) -> Result<i64, AppError> {
         let txn = self.db.begin().await.map_err(map_db_error)?;
         let task = model.insert(&txn).await.map_err(map_db_error)?;
+        let created_at = Utc::now().fixed_offset();
         for proxy in proxies {
             let row = rustup_sync_task_proxy::ActiveModel {
                 task_id: Set(task.id),
@@ -919,6 +923,7 @@ impl RustupSyncTaskService {
                 http_proxy_url: Set(proxy.http_proxy_url),
                 tls_verify: Set(proxy.tls_verify),
                 user_agent: Set(proxy.user_agent),
+                created_at: Set(created_at),
                 ..Default::default()
             };
             row.insert(&txn).await.map_err(map_db_error)?;
@@ -1002,7 +1007,10 @@ impl RustupSyncTaskService {
         }
         let service = ProxyService::new(self.db.clone(), self.config.clone())?;
         let endpoints = service
-            .effective_endpoints(DEFAULT_RUSTUP_PROXY_CODE, ProxyEndpointKind::RustupDist)
+            .effective_endpoints(
+                DEFAULT_RUSTUP_REPOSITORY_CODE,
+                ProxyEndpointKind::RustupDist,
+            )
             .await?;
         let snapshots: Vec<ProxySnapshot> = endpoints
             .iter()

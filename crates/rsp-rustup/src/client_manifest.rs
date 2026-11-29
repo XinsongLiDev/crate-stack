@@ -12,7 +12,7 @@ use crate::path::{dist_cache_path, strip_dist_prefix};
 
 /// 允许重写的下载地址字段。
 const FILE_URL_FIELD_PATTERN: &str =
-    r#"(^[\t ]*(?:url|xz_url|zst_url)[\t ]*=\s*)("[^"]*"|'[^']*')"#;
+    r#"(?m)(^[\t ]*(?:url|xz_url|zst_url)[\t ]*=\s*)("[^"]*"|'[^']*')"#;
 
 /// 客户端 dist 服务根地址。
 ///
