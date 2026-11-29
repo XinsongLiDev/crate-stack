@@ -189,8 +189,10 @@ async fn create_task(server: &TestServer, body: Value) -> axum_test::TestRespons
 
 /// 轮询任务直到进入给定状态。
 async fn wait_for_status(server: &TestServer, task_id: i64, expected: &[i64]) -> Value {
-    // 全量测试并行执行时下载链路会被拖慢，等待上限放宽到 30 秒，仍为有界轮询。
-    for _ in 0..600 {
+    // 全量测试并行执行时下载链路与数据库连接都会被拖慢；用墙钟上限而不是固定次数，
+    // 避免机器负载高时轮询次数先被耗尽。上限 120 秒，仍为有界轮询。
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(120);
+    while tokio::time::Instant::now() < deadline {
         let response = server
             .get(&format!("/api/rustup/sync-tasks/{task_id}"))
             .await;

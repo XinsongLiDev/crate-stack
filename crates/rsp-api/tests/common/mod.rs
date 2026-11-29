@@ -129,8 +129,10 @@ async fn create_database(label: &str, prefix: &str) -> Option<DatabaseConnection
         return rsp_infra::testing::skip(format!("{label}：创建 schema 失败（{error}）"));
     }
     let mut options = ConnectOptions::new(url.clone());
+    // 单个测试二进制内用例并行执行，每个用例只保留 2 条连接，避免多用例叠加
+    // 超过 PostgreSQL 默认 max_connections=100 后集体等待获取连接。
     options
-        .max_connections(5)
+        .max_connections(2)
         .min_connections(1)
         .sqlx_logging(false)
         .set_schema_search_path(schema);
