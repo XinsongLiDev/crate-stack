@@ -166,7 +166,7 @@ Java → Rust 迁移的阶段划分、每阶段交付物与验收标准，以及
    含本地提升 manifest 重写、`.sha256` 生成与完整性索引校验。
 2. 发布版本目录（`crates/rsp-rustup/src/release_service.rs`）与内置目录兜底、定时同步。
 3. 快照管理（`crates/rsp-rustup/src/snapshot_service.rs`）与 channel 指针（`channel_service.rs`）。
-4. 同步任务编排与文件下载（`crates/rsp-rustup/src/sync_task.rs`、`snapshot_sync.rs`）。
+4. 同步任务编排与文件下载（`crates/rsp-rustup/src/sync_task.rs` 及其 `sync_task/` 子模块、`snapshot_sync.rs`）。
 5. v2 仓库离线包：`crates/rsp-rustup/src/bundle/` 的 `planner.rs`（选材）、`exporter.rs`（单卷与多卷 tar）、
    `importer.rs`（流式解析、blob 摘要校验、事务落库）、`upload.rs`（多卷上传会话与过期清理）。
 6. 异步导出任务（`crates/rsp-rustup/src/export_task.rs`），复用 `JobType::Export = 4`。
@@ -180,7 +180,7 @@ Java → Rust 迁移的阶段划分、每阶段交付物与验收标准，以及
 
 已完成：
 
-1. 本地扫描、存储对账与分片上传：`crates/rsp-cargo/src/local_scan.rs`、
+1. 本地扫描、存储对账与分片上传：`crates/rsp-cargo/src/local_scan.rs` 及其 `local_scan/` 子模块、
    `crates/rsp-cargo/src/chunk_upload.rs`，路由见 `crates/rsp-api/src/routes/local_scan.rs`
    与 `crates/rsp-api/src/routes/chunk_upload.rs`。
    rustup 分支由 `crates/rsp-rustup/src/local_scan.rs` 通过

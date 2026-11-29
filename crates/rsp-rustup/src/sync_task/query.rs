@@ -1,0 +1,621 @@
+//! query 子模块。
+
+use super::*;
+
+impl RustupSyncTaskService {
+    /// 创建同步任务。
+    pub async fn create_task(
+        &self,
+        request: Option<CreateRustupSyncTaskRequest>,
+    ) -> Result<RustupSyncTaskView, AppError> {
+        let request = request.unwrap_or_default();
+        let sync_mode = resolve_mode(request.mode)?;
+        let proxy_mode = resolve_proxy_selection_mode(request.proxy_selection_mode)?;
+        let raw_version = first_present(request.version.as_deref(), request.channel.as_deref());
+        let requested_version = normalize_version(raw_version.unwrap_or_default())?;
+        let host_triples = normalize_list(request.host_triples.iter().map(String::as_str));
+        let mut target_triples = normalize_list(request.target_triples.iter().map(String::as_str));
+        if target_triples.is_empty()
+            && let Some(target) = request.target.as_deref()
+        {
+            target_triples = normalize_list(std::iter::once(target));
+        }
+        let components = normalize_list(request.components.iter().map(String::as_str));
+        let proxies = self
+            .resolve_proxy_snapshots(proxy_mode, &request.proxy_repository_ids)
+            .await?;
+        let request_json = serde_json::to_string(&request)
+            .map_err(|error| AppError::new(ErrorCode::RustupSyncJsonInvalid).with_source(error))?;
+        let job = self
+            .lifecycle()
+            .create(
+                JobType::RustupSync,
+                &format!("rustup 同步 {requested_version}"),
+                Some(&request_json),
+            )
+            .await?;
+        let run_token = Uuid::new_v4().to_string();
+        let now = Utc::now().fixed_offset();
+        let model = rustup_sync_task::ActiveModel {
+            job_id: Set(Some(job.id)),
+            jobrunr_job_id: Set(Some(run_token.clone())),
+            requested_version: Set(requested_version),
+            sync_mode: Set(sync_mode),
+            include_rustup: Set(request.include_rustup.unwrap_or(false)),
+            status: Set(TASK_STATUS_PENDING),
+            phase: Set(TASK_PHASE_METADATA),
+            proxy_selection_mode: Set(proxy_mode),
+            host_triples_json: Set(Some(serde_json::to_string(&host_triples).map_err(
+                |error| AppError::new(ErrorCode::RustupSyncJsonInvalid).with_source(error),
+            )?)),
+            target_triples_json: Set(Some(serde_json::to_string(&target_triples).map_err(
+                |error| AppError::new(ErrorCode::RustupSyncJsonInvalid).with_source(error),
+            )?)),
+            components_json: Set(Some(serde_json::to_string(&components).map_err(
+                |error| AppError::new(ErrorCode::RustupSyncJsonInvalid).with_source(error),
+            )?)),
+            total_files: Set(0),
+            finished_files: Set(0),
+            failed_files: Set(0),
+            skipped_files: Set(0),
+            total_bytes: Set(0),
+            downloaded_bytes: Set(0),
+            pause_requested: Set(false),
+            stop_requested: Set(false),
+            created_at: Set(now),
+            updated_at: Set(now),
+            ..Default::default()
+        };
+        let task_id = match self.insert_task(model, proxies).await {
+            Ok(task_id) => task_id,
+            Err(error) => {
+                let message = describe_error(&error);
+                let _ = self.lifecycle().mark_pending_failed(job.id, &message).await;
+                return Err(error);
+            }
+        };
+        self.spawn_run_task(task_id, run_token);
+        let task = self.require_task(task_id).await?;
+        Ok(RustupSyncTaskView::from_model(&task))
+    }
+
+    /// 分页查询任务。
+    pub async fn list(
+        &self,
+        page: Option<u64>,
+        size: Option<u64>,
+        status: Option<i32>,
+    ) -> Result<PageResult<RustupSyncTaskView>, AppError> {
+        let page = normalize_page(page.unwrap_or(1));
+        let size = normalize_size(size.unwrap_or(TASK_DEFAULT_PAGE_SIZE));
+        let mut query = rustup_sync_task::Entity::find();
+        if let Some(status) = status {
+            query = query.filter(rustup_sync_task::Column::Status.eq(status));
+        }
+        let paginator = query
+            .order_by_desc(rustup_sync_task::Column::CreatedAt)
+            .order_by_desc(rustup_sync_task::Column::Id)
+            .paginate(&self.db, size);
+        let total = paginator.num_items().await.map_err(map_db_error)?;
+        let rows = paginator
+            .fetch_page(page.saturating_sub(1))
+            .await
+            .map_err(map_db_error)?;
+        let items = rows.iter().map(RustupSyncTaskView::from_model).collect();
+        Ok(PageResult::new(items, page, size, total))
+    }
+
+    /// 查询单个任务。
+    pub async fn get(&self, task_id: i64) -> Result<RustupSyncTaskView, AppError> {
+        let task = self.require_task(task_id).await?;
+        Ok(RustupSyncTaskView::from_model(&task))
+    }
+
+    /// 分页查询任务文件。
+    pub async fn list_files(
+        &self,
+        task_id: i64,
+        page: Option<u64>,
+        size: Option<u64>,
+        status: Option<i32>,
+    ) -> Result<PageResult<RustupSyncTaskFileView>, AppError> {
+        self.require_task(task_id).await?;
+        self.file_page(task_id, page, size, status).await
+    }
+
+    /// 实时视图。
+    pub async fn live(
+        &self,
+        task_id: i64,
+        file_page: Option<u64>,
+        file_size: Option<u64>,
+        file_status: Option<i32>,
+    ) -> Result<RustupSyncTaskLiveView, AppError> {
+        let task = self.require_task(task_id).await?;
+        if let Some(status) = file_status {
+            validate_file_status(status)?;
+        }
+        let counters = self.task_file_counters(task_id).await?;
+        let proxy_repository_ids = self.task_proxy_ids(task_id).await?;
+        let files = self
+            .file_page(task_id, file_page, file_size, file_status)
+            .await?;
+        let host_triples = read_string_list(task.host_triples_json.as_deref())?;
+        let target_triples = read_string_list(task.target_triples_json.as_deref())?;
+        let components = read_string_list(task.components_json.as_deref())?;
+        Ok(RustupSyncTaskLiveView {
+            available_actions: available_actions(task.status),
+            file_counts: counters.to_view(),
+            progress_percent: progress_percent(&task, &counters),
+            task: RustupSyncTaskView::from_model(&task),
+            host_triples,
+            target_triples,
+            components,
+            proxy_repository_ids,
+            files,
+            server_time: Utc::now().fixed_offset(),
+        })
+    }
+
+    /// 暂停任务。
+    pub async fn pause(&self, task_id: i64) -> Result<RustupSyncTaskControlView, AppError> {
+        let task = self.require_task(task_id).await?;
+        let now = Utc::now().fixed_offset();
+        let result = rustup_sync_task::Entity::update_many()
+            .col_expr(
+                rustup_sync_task::Column::Status,
+                Expr::value(TASK_STATUS_PAUSED),
+            )
+            .col_expr(rustup_sync_task::Column::PauseRequested, Expr::value(true))
+            .col_expr(rustup_sync_task::Column::UpdatedAt, Expr::value(now))
+            .filter(rustup_sync_task::Column::Id.eq(task_id))
+            .filter(rustup_sync_task::Column::Status.is_in([
+                TASK_STATUS_PENDING,
+                TASK_STATUS_RUNNING,
+                TASK_STATUS_PAUSED,
+                TASK_STATUS_STOPPING,
+            ]))
+            .exec(&self.db)
+            .await
+            .map_err(map_db_error)?;
+        if result.rows_affected == 0 {
+            return Err(AppError::with_message(
+                ErrorCode::RustupSyncTaskTerminal,
+                "已结束任务不能暂停",
+            ));
+        }
+        let run_token = task.jobrunr_job_id.clone();
+        self.mark_pending_files_paused(task_id, run_token.as_deref())
+            .await?;
+        self.sync_job(task_id, Some("任务已暂停")).await?;
+        let task = self.require_task(task_id).await?;
+        Ok(RustupSyncTaskControlView {
+            task: RustupSyncTaskView::from_model(&task),
+            message: "任务已暂停".to_owned(),
+        })
+    }
+
+    /// 继续任务。
+    pub async fn resume(&self, task_id: i64) -> Result<RustupSyncTaskControlView, AppError> {
+        let task = self.require_task(task_id).await?;
+        if task.status == TASK_STATUS_SUCCESS {
+            return Err(AppError::new(ErrorCode::RustupSyncTaskDone));
+        }
+        if !matches!(task.status, TASK_STATUS_PAUSED | TASK_STATUS_STOPPED) {
+            return Err(AppError::with_message(
+                ErrorCode::RustupSyncTaskNotResumable,
+                "只有暂停或停止的任务可以继续",
+            ));
+        }
+        let run_token = Uuid::new_v4().to_string();
+        let now = Utc::now().fixed_offset();
+        let result = rustup_sync_task::Entity::update_many()
+            .col_expr(
+                rustup_sync_task::Column::Status,
+                Expr::value(TASK_STATUS_PENDING),
+            )
+            .col_expr(rustup_sync_task::Column::PauseRequested, Expr::value(false))
+            .col_expr(rustup_sync_task::Column::StopRequested, Expr::value(false))
+            .col_expr(
+                rustup_sync_task::Column::JobrunrJobId,
+                Expr::value(Some(run_token.clone())),
+            )
+            .col_expr(rustup_sync_task::Column::UpdatedAt, Expr::value(now))
+            .filter(rustup_sync_task::Column::Id.eq(task_id))
+            .filter(
+                rustup_sync_task::Column::Status.is_in([TASK_STATUS_PAUSED, TASK_STATUS_STOPPED]),
+            )
+            .exec(&self.db)
+            .await
+            .map_err(map_db_error)?;
+        if result.rows_affected == 0 {
+            return Err(AppError::with_message(
+                ErrorCode::RustupSyncTaskStatusInvalid,
+                "任务状态已变化，请刷新后重试",
+            ));
+        }
+        self.reset_active_files(task_id, &run_token).await?;
+        self.spawn_run_task(task_id, run_token);
+        self.sync_job(task_id, Some("任务已继续")).await?;
+        let task = self.require_task(task_id).await?;
+        Ok(RustupSyncTaskControlView {
+            task: RustupSyncTaskView::from_model(&task),
+            message: "任务已继续".to_owned(),
+        })
+    }
+
+    /// 停止任务。
+    pub async fn stop(&self, task_id: i64) -> Result<RustupSyncTaskControlView, AppError> {
+        let task = self.require_task(task_id).await?;
+        let now = Utc::now().fixed_offset();
+        let result = rustup_sync_task::Entity::update_many()
+            .col_expr(
+                rustup_sync_task::Column::Status,
+                Expr::value(TASK_STATUS_STOPPING),
+            )
+            .col_expr(rustup_sync_task::Column::StopRequested, Expr::value(true))
+            .col_expr(rustup_sync_task::Column::UpdatedAt, Expr::value(now))
+            .filter(rustup_sync_task::Column::Id.eq(task_id))
+            .filter(rustup_sync_task::Column::Status.is_in([
+                TASK_STATUS_PENDING,
+                TASK_STATUS_RUNNING,
+                TASK_STATUS_PAUSED,
+                TASK_STATUS_STOPPING,
+            ]))
+            .exec(&self.db)
+            .await
+            .map_err(map_db_error)?;
+        if result.rows_affected == 0 {
+            return Err(AppError::with_message(
+                ErrorCode::RustupSyncTaskTerminal,
+                "已结束任务不能停止",
+            ));
+        }
+        let run_token = task.jobrunr_job_id.clone();
+        self.mark_pending_files_paused(task_id, run_token.as_deref())
+            .await?;
+        self.refresh_task_counters(task_id).await?;
+        let task = self.require_task(task_id).await?;
+        let message = if task.status == TASK_STATUS_STOPPED {
+            "任务已停止"
+        } else {
+            "任务正在停止"
+        };
+        self.sync_job(task_id, Some(message)).await?;
+        Ok(RustupSyncTaskControlView {
+            task: RustupSyncTaskView::from_model(&task),
+            message: message.to_owned(),
+        })
+    }
+
+    /// 取消任务。
+    pub async fn cancel(&self, task_id: i64) -> Result<RustupSyncTaskControlView, AppError> {
+        let task = self.require_task(task_id).await?;
+        let now = Utc::now().fixed_offset();
+        let result = rustup_sync_task::Entity::update_many()
+            .col_expr(
+                rustup_sync_task::Column::Status,
+                Expr::value(TASK_STATUS_CANCELING),
+            )
+            .col_expr(rustup_sync_task::Column::PauseRequested, Expr::value(false))
+            .col_expr(rustup_sync_task::Column::StopRequested, Expr::value(true))
+            .col_expr(rustup_sync_task::Column::UpdatedAt, Expr::value(now))
+            .filter(rustup_sync_task::Column::Id.eq(task_id))
+            .filter(rustup_sync_task::Column::Status.is_in([
+                TASK_STATUS_PENDING,
+                TASK_STATUS_RUNNING,
+                TASK_STATUS_PAUSED,
+                TASK_STATUS_STOPPING,
+            ]))
+            .exec(&self.db)
+            .await
+            .map_err(map_db_error)?;
+        if result.rows_affected == 0 {
+            return Err(AppError::with_message(
+                ErrorCode::RustupSyncTaskTerminal,
+                "已结束任务不能取消",
+            ));
+        }
+        let run_token = task.jobrunr_job_id.clone();
+        self.mark_pending_files_paused(task_id, run_token.as_deref())
+            .await?;
+        self.refresh_task_counters(task_id).await?;
+        let task = self.require_task(task_id).await?;
+        let message = if task.status == TASK_STATUS_CANCELED {
+            "任务已取消"
+        } else {
+            "任务正在取消"
+        };
+        self.sync_job(task_id, Some(message)).await?;
+        Ok(RustupSyncTaskControlView {
+            task: RustupSyncTaskView::from_model(&task),
+            message: message.to_owned(),
+        })
+    }
+
+    /// 重跑失败文件。
+    pub async fn retry_failed(&self, task_id: i64) -> Result<RustupSyncTaskControlView, AppError> {
+        let task = self.require_task(task_id).await?;
+        if !matches!(task.status, TASK_STATUS_PARTIAL_FAILED | TASK_STATUS_FAILED) {
+            return Err(AppError::with_message(
+                ErrorCode::RustupSyncTaskNotRetryable,
+                "只有失败终态任务可以重跑失败文件",
+            ));
+        }
+        let run_token = Uuid::new_v4().to_string();
+        let now = Utc::now().fixed_offset();
+        let result = rustup_sync_task::Entity::update_many()
+            .col_expr(
+                rustup_sync_task::Column::Status,
+                Expr::value(TASK_STATUS_PENDING),
+            )
+            .col_expr(rustup_sync_task::Column::PauseRequested, Expr::value(false))
+            .col_expr(rustup_sync_task::Column::StopRequested, Expr::value(false))
+            .col_expr(
+                rustup_sync_task::Column::JobrunrJobId,
+                Expr::value(Some(run_token.clone())),
+            )
+            .col_expr(
+                rustup_sync_task::Column::ErrorMessage,
+                Expr::value(None::<String>),
+            )
+            .col_expr(rustup_sync_task::Column::UpdatedAt, Expr::value(now))
+            .filter(rustup_sync_task::Column::Id.eq(task_id))
+            .filter(
+                rustup_sync_task::Column::Status
+                    .is_in([TASK_STATUS_PARTIAL_FAILED, TASK_STATUS_FAILED]),
+            )
+            .exec(&self.db)
+            .await
+            .map_err(map_db_error)?;
+        if result.rows_affected == 0 {
+            return Err(AppError::with_message(
+                ErrorCode::RustupSyncTaskStatusInvalid,
+                "任务状态已变化，请刷新后重试",
+            ));
+        }
+        self.reset_failed_files(task_id, &run_token).await?;
+        self.spawn_run_task(task_id, run_token);
+        self.sync_job(task_id, Some("失败文件已重新提交")).await?;
+        let task = self.require_task(task_id).await?;
+        Ok(RustupSyncTaskControlView {
+            task: RustupSyncTaskView::from_model(&task),
+            message: "失败文件已重新提交".to_owned(),
+        })
+    }
+
+    /// 删除任务。
+    pub async fn delete(&self, task_id: i64, force: bool) -> Result<(), AppError> {
+        let task = self.require_task(task_id).await?;
+        if !force
+            && !matches!(
+                task.status,
+                TASK_STATUS_STOPPED
+                    | TASK_STATUS_SUCCESS
+                    | TASK_STATUS_PARTIAL_FAILED
+                    | TASK_STATUS_FAILED
+                    | TASK_STATUS_CANCELED
+            )
+        {
+            return Err(AppError::new(ErrorCode::RustupSyncTaskNotDeletable));
+        }
+        let job_id = task.job_id;
+        let txn = self.db.begin().await.map_err(map_db_error)?;
+        rustup_sync_task_file::Entity::delete_many()
+            .filter(rustup_sync_task_file::Column::TaskId.eq(task_id))
+            .exec(&txn)
+            .await
+            .map_err(map_db_error)?;
+        rustup_sync_task_proxy::Entity::delete_many()
+            .filter(rustup_sync_task_proxy::Column::TaskId.eq(task_id))
+            .exec(&txn)
+            .await
+            .map_err(map_db_error)?;
+        rustup_sync_task::Entity::delete_many()
+            .filter(rustup_sync_task::Column::Id.eq(task_id))
+            .exec(&txn)
+            .await
+            .map_err(map_db_error)?;
+        if let Some(job_id) = job_id {
+            rsp_infra::entity::job::Entity::delete_many()
+                .filter(rsp_infra::entity::job::Column::Id.eq(job_id))
+                .exec(&txn)
+                .await
+                .map_err(map_db_error)?;
+        }
+        txn.commit().await.map_err(map_db_error)?;
+        Ok(())
+    }
+
+    pub(super) async fn require_task(
+        &self,
+        task_id: i64,
+    ) -> Result<rustup_sync_task::Model, AppError> {
+        rustup_sync_task::Entity::find_by_id(task_id)
+            .one(&self.db)
+            .await
+            .map_err(map_db_error)?
+            .ok_or_else(|| AppError::new(ErrorCode::RustupSyncTaskNotFound))
+    }
+
+    pub(super) async fn insert_task(
+        &self,
+        model: rustup_sync_task::ActiveModel,
+        proxies: Vec<ProxySnapshot>,
+    ) -> Result<i64, AppError> {
+        let txn = self.db.begin().await.map_err(map_db_error)?;
+        let task = model.insert(&txn).await.map_err(map_db_error)?;
+        let created_at = Utc::now().fixed_offset();
+        for proxy in proxies {
+            let row = rustup_sync_task_proxy::ActiveModel {
+                task_id: Set(task.id),
+                proxy_repository_id: Set(proxy.proxy_repository_id),
+                proxy_code: Set(proxy.proxy_code),
+                priority: Set(proxy.priority),
+                rustup_dist_url: Set(proxy.rustup_dist_url),
+                connect_timeout_ms: Set(proxy.connect_timeout_ms),
+                read_timeout_ms: Set(proxy.read_timeout_ms),
+                response_timeout_ms: Set(proxy.response_timeout_ms),
+                download_idle_timeout_ms: Set(proxy.download_idle_timeout_ms),
+                download_total_timeout_ms: Set(proxy.download_total_timeout_ms),
+                retry_count: Set(proxy.retry_count),
+                retry_backoff_ms: Set(proxy.retry_backoff_ms),
+                max_redirects: Set(proxy.max_redirects),
+                max_concurrent_downloads: Set(proxy.max_concurrent_downloads),
+                http_proxy_url: Set(proxy.http_proxy_url),
+                tls_verify: Set(proxy.tls_verify),
+                user_agent: Set(proxy.user_agent),
+                created_at: Set(created_at),
+                ..Default::default()
+            };
+            row.insert(&txn).await.map_err(map_db_error)?;
+        }
+        txn.commit().await.map_err(map_db_error)?;
+        Ok(task.id)
+    }
+
+    pub(super) async fn resolve_proxy_snapshots(
+        &self,
+        mode: i32,
+        proxy_repository_ids: &[i64],
+    ) -> Result<Vec<ProxySnapshot>, AppError> {
+        if mode == PROXY_SELECTION_INCLUDE {
+            let mut ids: Vec<i64> = Vec::new();
+            for id in proxy_repository_ids {
+                if !ids.contains(id) {
+                    ids.push(*id);
+                }
+            }
+            if ids.is_empty() {
+                return Err(AppError::new(ErrorCode::RustupSyncProxyRequired));
+            }
+            let mut snapshots = Vec::new();
+            let mut priority = INCLUDE_PRIORITY_START;
+            for id in ids {
+                let repository = rsp_infra::entity::proxy_repository::Entity::find_by_id(id)
+                    .one(&self.db)
+                    .await
+                    .map_err(map_db_error)?;
+                let Some(repository) = repository else {
+                    return Err(AppError::with_message(
+                        ErrorCode::RustupSyncProxyInvalid,
+                        "选择的 rustup 代理不存在或未启用",
+                    ));
+                };
+                if !repository.enabled {
+                    return Err(AppError::with_message(
+                        ErrorCode::RustupSyncProxyInvalid,
+                        "选择的 rustup 代理不存在或未启用",
+                    ));
+                }
+                if repository.protocol_type != ProxyProtocolType::Rustup.code() {
+                    return Err(AppError::with_message(
+                        ErrorCode::RustupSyncProxyInvalid,
+                        "选择的代理不是可用 rustup dist 代理",
+                    ));
+                }
+                let Some(root) = repository
+                    .rustup_dist_url
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty())
+                else {
+                    return Err(AppError::with_message(
+                        ErrorCode::RustupSyncProxyInvalid,
+                        "选择的代理不是可用 rustup dist 代理",
+                    ));
+                };
+                snapshots.push(ProxySnapshot {
+                    proxy_repository_id: Some(repository.id),
+                    proxy_code: Some(repository.code.clone()),
+                    priority,
+                    rustup_dist_url: root.to_owned(),
+                    connect_timeout_ms: repository.connect_timeout_ms,
+                    read_timeout_ms: repository.read_timeout_ms,
+                    response_timeout_ms: repository.response_timeout_ms,
+                    download_idle_timeout_ms: repository.download_idle_timeout_ms,
+                    download_total_timeout_ms: repository.download_total_timeout_ms,
+                    retry_count: repository.retry_count,
+                    retry_backoff_ms: repository.retry_backoff_ms,
+                    max_redirects: repository.max_redirects,
+                    max_concurrent_downloads: repository.max_concurrent_downloads,
+                    http_proxy_url: repository.http_proxy_url.clone(),
+                    tls_verify: repository.tls_verify,
+                    user_agent: repository.user_agent.clone(),
+                });
+                priority += INCLUDE_PRIORITY_STEP;
+            }
+            return Ok(snapshots);
+        }
+        let service = ProxyService::new(self.db.clone(), self.config.clone())?;
+        let endpoints = service
+            .effective_endpoints(
+                DEFAULT_RUSTUP_REPOSITORY_CODE,
+                ProxyEndpointKind::RustupDist,
+            )
+            .await?;
+        let snapshots: Vec<ProxySnapshot> = endpoints
+            .iter()
+            .filter_map(ProxySnapshot::from_endpoint)
+            .collect();
+        if snapshots.is_empty() {
+            return Err(AppError::new(ErrorCode::RustupSyncProxyMissing));
+        }
+        Ok(snapshots)
+    }
+
+    pub(super) async fn task_proxies(
+        &self,
+        task_id: i64,
+    ) -> Result<Vec<rustup_sync_task_proxy::Model>, AppError> {
+        rustup_sync_task_proxy::Entity::find()
+            .filter(rustup_sync_task_proxy::Column::TaskId.eq(task_id))
+            .order_by_asc(rustup_sync_task_proxy::Column::Priority)
+            .order_by_asc(rustup_sync_task_proxy::Column::Id)
+            .all(&self.db)
+            .await
+            .map_err(map_db_error)
+    }
+
+    pub(super) async fn task_proxy_ids(&self, task_id: i64) -> Result<Vec<i64>, AppError> {
+        let rows = self.task_proxies(task_id).await?;
+        let mut ids = Vec::new();
+        for row in rows {
+            if let Some(id) = row.proxy_repository_id
+                && !ids.contains(&id)
+            {
+                ids.push(id);
+            }
+        }
+        Ok(ids)
+    }
+
+    pub(super) async fn file_page(
+        &self,
+        task_id: i64,
+        page: Option<u64>,
+        size: Option<u64>,
+        status: Option<i32>,
+    ) -> Result<PageResult<RustupSyncTaskFileView>, AppError> {
+        let page = normalize_page(page.unwrap_or(1));
+        let size = normalize_size(size.unwrap_or(TASK_DEFAULT_PAGE_SIZE));
+        let mut query = rustup_sync_task_file::Entity::find()
+            .filter(rustup_sync_task_file::Column::TaskId.eq(task_id));
+        if let Some(status) = status {
+            query = query.filter(rustup_sync_task_file::Column::Status.eq(status));
+        }
+        let paginator = query
+            .order_by_asc(rustup_sync_task_file::Column::Id)
+            .paginate(&self.db, size);
+        let total = paginator.num_items().await.map_err(map_db_error)?;
+        let rows = paginator
+            .fetch_page(page.saturating_sub(1))
+            .await
+            .map_err(map_db_error)?;
+        let items = rows
+            .iter()
+            .map(RustupSyncTaskFileView::from_model)
+            .collect();
+        Ok(PageResult::new(items, page, size, total))
+    }
+}

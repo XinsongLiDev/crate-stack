@@ -1,0 +1,119 @@
+//! api 子模块。
+
+use super::*;
+
+impl LocalScanService {
+    /// 扫描配置响应。
+    pub fn config_view(&self) -> Result<LocalScanConfigResponse, AppError> {
+        let storage_root = storage_root_path(&self.storage)?;
+        let inbox = self
+            .config
+            .local_scan
+            .effective_import_inbox_root(&storage_root);
+        Ok(LocalScanConfigResponse {
+            enabled: self.config.local_scan.enabled,
+            import_inbox_root: to_slash_path(&inbox),
+            storage_root: to_slash_path(&storage_root),
+            fixed_delay: iso_duration(self.config.local_scan.fixed_delay_ms),
+            stable_quiet_period_millis: self.config.local_scan.stable_quiet_period_ms as i64,
+            max_files_per_run: normalize_max_files(self.config.local_scan.max_files_per_run),
+        })
+    }
+
+    /// 执行导入收件箱扫描。
+    pub async fn scan_import_inbox(
+        &self,
+        request: &LocalScanRequest,
+    ) -> Result<LocalScanResponse, AppError> {
+        let token = self.acquire_lease().await?;
+        let result = self.scan_import_inbox_inner(request).await;
+        self.release_lease(&token).await;
+        result
+    }
+
+    /// 执行元数据重建。
+    pub async fn rebuild_metadata(
+        &self,
+        request: &LocalScanRequest,
+    ) -> Result<LocalScanResponse, AppError> {
+        self.rebuild_metadata_inner(request).await
+    }
+
+    /// 执行正式存储对账。
+    pub async fn reconcile_storage(
+        &self,
+        request: &LocalScanRequest,
+    ) -> Result<LocalScanResponse, AppError> {
+        self.reconcile_storage_inner(request).await
+    }
+
+    /// 按类型分派扫描。
+    pub async fn execute(
+        &self,
+        scan_type: LocalScanType,
+        request: &LocalScanRequest,
+    ) -> Result<LocalScanResponse, AppError> {
+        match scan_type {
+            LocalScanType::ImportInbox => self.scan_import_inbox(request).await,
+            LocalScanType::RebuildMetadata => self.rebuild_metadata(request).await,
+            LocalScanType::StorageReconcile => self.reconcile_storage(request).await,
+        }
+    }
+
+    /// 创建本地扫描后台任务。
+    pub async fn create_task(
+        &self,
+        request: Option<CreateLocalScanTaskRequest>,
+    ) -> Result<JobView, AppError> {
+        let request = normalize_task_request(request)?;
+        let scan_type = LocalScanType::from_code(
+            request
+                .scan_type
+                .ok_or_else(|| AppError::new(ErrorCode::LocalScanTypeRequired))?,
+        )?;
+        let title = build_task_title(scan_type, request.dry_run());
+        let request_json = serde_json::to_string(&request).map_err(json_error)?;
+        let job = JobLifecycle::new(self.db.clone())
+            .create(scan_type.job_type(), &title, Some(&request_json))
+            .await?;
+        let job_id = job.id;
+        self.enqueue(job_id, scan_type.job_type()).await;
+        self.get_task(job_id).await
+    }
+
+    /// 查询本地扫描任务。
+    pub async fn get_task(&self, job_id: i64) -> Result<JobView, AppError> {
+        let job = self.require_scan_job(job_id).await?;
+        Ok(JobView::from_model(&job))
+    }
+
+    /// 读取扫描任务；不存在时按本地扫描语义返回专用错误码。
+    pub(super) async fn require_scan_job(
+        &self,
+        job_id: i64,
+    ) -> Result<rsp_infra::entity::job::Model, AppError> {
+        JobLifecycle::new(self.db.clone())
+            .require_job(job_id)
+            .await
+            .map_err(|error| {
+                if error.code() == ErrorCode::JobNotFound {
+                    AppError::new(ErrorCode::LocalScanTaskNotFound)
+                } else {
+                    error
+                }
+            })
+    }
+
+    /// 取消本地扫描任务。
+    pub async fn cancel_task(&self, job_id: i64) -> Result<JobView, AppError> {
+        let job = self.require_scan_job(job_id).await?;
+        require_local_scan_job(&job)?;
+        if JobLifecycle::is_terminal(job.status) {
+            return Ok(JobView::from_model(&job));
+        }
+        JobLifecycle::new(self.db.clone())
+            .mark_canceled(job_id)
+            .await?;
+        self.get_task(job_id).await
+    }
+}

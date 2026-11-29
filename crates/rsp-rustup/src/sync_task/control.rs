@@ -1,0 +1,494 @@
+//! control 子模块。
+
+use super::*;
+
+impl RustupSyncTaskService {
+    pub(super) async fn task_file_counters(&self, task_id: i64) -> Result<FileCounters, AppError> {
+        let rows = rustup_sync_task_file::Entity::find()
+            .filter(rustup_sync_task_file::Column::TaskId.eq(task_id))
+            .all(&self.db)
+            .await
+            .map_err(map_db_error)?;
+        let mut counters = FileCounters::default();
+        for row in &rows {
+            counters.total += 1;
+            counters.total_bytes += row.expected_size_bytes;
+            counters.downloaded_bytes += row.downloaded_bytes;
+            match row.status {
+                FILE_STATUS_PENDING => counters.pending += 1,
+                FILE_STATUS_QUEUED => counters.queued += 1,
+                FILE_STATUS_RUNNING => counters.running += 1,
+                FILE_STATUS_PAUSED => counters.paused += 1,
+                FILE_STATUS_DOWNLOADED => counters.downloaded += 1,
+                FILE_STATUS_FAILED => counters.failed += 1,
+                FILE_STATUS_SKIPPED => counters.skipped += 1,
+                _ => {}
+            }
+        }
+        Ok(counters)
+    }
+
+    pub(super) async fn mark_pending_files_paused(
+        &self,
+        task_id: i64,
+        run_token: Option<&str>,
+    ) -> Result<(), AppError> {
+        let mut update = rustup_sync_task_file::Entity::update_many()
+            .col_expr(
+                rustup_sync_task_file::Column::Status,
+                Expr::value(FILE_STATUS_PAUSED),
+            )
+            .col_expr(
+                rustup_sync_task_file::Column::UpdatedAt,
+                Expr::value(Utc::now().fixed_offset()),
+            )
+            .filter(rustup_sync_task_file::Column::TaskId.eq(task_id))
+            .filter(
+                rustup_sync_task_file::Column::Status
+                    .is_in([FILE_STATUS_PENDING, FILE_STATUS_QUEUED]),
+            );
+        update = match run_token {
+            Some(token) => update.filter(rustup_sync_task_file::Column::RunToken.eq(token)),
+            None => update.filter(rustup_sync_task_file::Column::RunToken.is_null()),
+        };
+        update.exec(&self.db).await.map_err(map_db_error)?;
+        Ok(())
+    }
+
+    pub(super) async fn reset_active_files(
+        &self,
+        task_id: i64,
+        run_token: &str,
+    ) -> Result<(), AppError> {
+        rustup_sync_task_file::Entity::update_many()
+            .col_expr(
+                rustup_sync_task_file::Column::Status,
+                Expr::value(FILE_STATUS_PENDING),
+            )
+            .col_expr(
+                rustup_sync_task_file::Column::RunToken,
+                Expr::value(Some(run_token.to_owned())),
+            )
+            .col_expr(
+                rustup_sync_task_file::Column::UpdatedAt,
+                Expr::value(Utc::now().fixed_offset()),
+            )
+            .filter(rustup_sync_task_file::Column::TaskId.eq(task_id))
+            .filter(rustup_sync_task_file::Column::Status.is_in([
+                FILE_STATUS_PENDING,
+                FILE_STATUS_QUEUED,
+                FILE_STATUS_RUNNING,
+                FILE_STATUS_PAUSED,
+            ]))
+            .exec(&self.db)
+            .await
+            .map_err(map_db_error)?;
+        Ok(())
+    }
+
+    pub(super) async fn reset_failed_files(
+        &self,
+        task_id: i64,
+        run_token: &str,
+    ) -> Result<(), AppError> {
+        rustup_sync_task_file::Entity::update_many()
+            .col_expr(
+                rustup_sync_task_file::Column::Status,
+                Expr::value(FILE_STATUS_PENDING),
+            )
+            .col_expr(
+                rustup_sync_task_file::Column::RunToken,
+                Expr::value(Some(run_token.to_owned())),
+            )
+            .col_expr(
+                rustup_sync_task_file::Column::LastError,
+                Expr::value(None::<String>),
+            )
+            .col_expr(
+                rustup_sync_task_file::Column::UpdatedAt,
+                Expr::value(Utc::now().fixed_offset()),
+            )
+            .filter(rustup_sync_task_file::Column::TaskId.eq(task_id))
+            .filter(rustup_sync_task_file::Column::Status.eq(FILE_STATUS_FAILED))
+            .exec(&self.db)
+            .await
+            .map_err(map_db_error)?;
+        Ok(())
+    }
+
+    pub(super) async fn try_claim_pending_task(
+        &self,
+        task_id: i64,
+        run_token: &str,
+    ) -> Result<bool, AppError> {
+        let result = rustup_sync_task::Entity::update_many()
+            .col_expr(
+                rustup_sync_task::Column::Status,
+                Expr::value(TASK_STATUS_RUNNING),
+            )
+            .col_expr(
+                rustup_sync_task::Column::Phase,
+                Expr::value(TASK_PHASE_METADATA),
+            )
+            .col_expr(
+                rustup_sync_task::Column::UpdatedAt,
+                Expr::value(Utc::now().fixed_offset()),
+            )
+            .filter(rustup_sync_task::Column::Id.eq(task_id))
+            .filter(rustup_sync_task::Column::JobrunrJobId.eq(run_token))
+            .filter(rustup_sync_task::Column::Status.eq(TASK_STATUS_PENDING))
+            .exec(&self.db)
+            .await
+            .map_err(map_db_error)?;
+        Ok(result.rows_affected == 1)
+    }
+
+    pub(super) async fn mark_running_phase(
+        &self,
+        task_id: i64,
+        phase: i32,
+        run_token: &str,
+    ) -> Result<(), AppError> {
+        rustup_sync_task::Entity::update_many()
+            .col_expr(rustup_sync_task::Column::Phase, Expr::value(phase))
+            .col_expr(
+                rustup_sync_task::Column::Status,
+                Expr::value(TASK_STATUS_RUNNING),
+            )
+            .col_expr(
+                rustup_sync_task::Column::UpdatedAt,
+                Expr::value(Utc::now().fixed_offset()),
+            )
+            .filter(rustup_sync_task::Column::Id.eq(task_id))
+            .filter(rustup_sync_task::Column::JobrunrJobId.eq(run_token))
+            .filter(rustup_sync_task::Column::Status.eq(TASK_STATUS_RUNNING))
+            .filter(rustup_sync_task::Column::PauseRequested.eq(false))
+            .filter(rustup_sync_task::Column::StopRequested.eq(false))
+            .exec(&self.db)
+            .await
+            .map_err(map_db_error)?;
+        Ok(())
+    }
+
+    pub(super) async fn finish_task(&self, task_id: i64, run_token: &str) -> Result<(), AppError> {
+        let result = rustup_sync_task::Entity::update_many()
+            .col_expr(
+                rustup_sync_task::Column::Status,
+                Expr::value(TASK_STATUS_SUCCESS),
+            )
+            .col_expr(
+                rustup_sync_task::Column::Phase,
+                Expr::value(TASK_PHASE_COMPLETED),
+            )
+            .col_expr(
+                rustup_sync_task::Column::UpdatedAt,
+                Expr::value(Utc::now().fixed_offset()),
+            )
+            .filter(rustup_sync_task::Column::Id.eq(task_id))
+            .filter(rustup_sync_task::Column::JobrunrJobId.eq(run_token))
+            .filter(rustup_sync_task::Column::Status.eq(TASK_STATUS_RUNNING))
+            .filter(rustup_sync_task::Column::PauseRequested.eq(false))
+            .filter(rustup_sync_task::Column::StopRequested.eq(false))
+            .exec(&self.db)
+            .await
+            .map_err(map_db_error)?;
+        if result.rows_affected == 1 {
+            self.sync_job(task_id, Some("任务已完成")).await?;
+        }
+        Ok(())
+    }
+
+    pub(super) async fn fail_task(
+        &self,
+        task_id: i64,
+        message: &str,
+        run_token: &str,
+    ) -> Result<(), AppError> {
+        let result = rustup_sync_task::Entity::update_many()
+            .col_expr(
+                rustup_sync_task::Column::Status,
+                Expr::value(TASK_STATUS_FAILED),
+            )
+            .col_expr(
+                rustup_sync_task::Column::Phase,
+                Expr::value(TASK_PHASE_COMPLETED),
+            )
+            .col_expr(
+                rustup_sync_task::Column::ErrorMessage,
+                Expr::value(Some(truncate(message, ERROR_MESSAGE_MAX_LEN))),
+            )
+            .col_expr(
+                rustup_sync_task::Column::UpdatedAt,
+                Expr::value(Utc::now().fixed_offset()),
+            )
+            .filter(rustup_sync_task::Column::Id.eq(task_id))
+            .filter(rustup_sync_task::Column::JobrunrJobId.eq(run_token))
+            .filter(
+                rustup_sync_task::Column::Status.is_in([TASK_STATUS_PENDING, TASK_STATUS_RUNNING]),
+            )
+            .filter(rustup_sync_task::Column::PauseRequested.eq(false))
+            .filter(rustup_sync_task::Column::StopRequested.eq(false))
+            .exec(&self.db)
+            .await
+            .map_err(map_db_error)?;
+        if result.rows_affected == 1 {
+            self.mark_pending_files_paused(task_id, Some(run_token))
+                .await?;
+            self.sync_job(task_id, Some(message)).await?;
+        }
+        Ok(())
+    }
+
+    pub(super) async fn mark_stopped_or_paused(
+        &self,
+        task: &rustup_sync_task::Model,
+        run_token: &str,
+    ) -> Result<(), AppError> {
+        let target = if task.status == TASK_STATUS_CANCELING {
+            TASK_STATUS_CANCELED
+        } else if task.stop_requested {
+            TASK_STATUS_STOPPED
+        } else {
+            TASK_STATUS_PAUSED
+        };
+        let mut update = rustup_sync_task::Entity::update_many()
+            .col_expr(rustup_sync_task::Column::Status, Expr::value(target))
+            .col_expr(
+                rustup_sync_task::Column::UpdatedAt,
+                Expr::value(Utc::now().fixed_offset()),
+            )
+            .filter(rustup_sync_task::Column::Id.eq(task.id))
+            .filter(rustup_sync_task::Column::JobrunrJobId.eq(run_token))
+            .filter(rustup_sync_task::Column::Status.is_in([
+                TASK_STATUS_PENDING,
+                TASK_STATUS_RUNNING,
+                TASK_STATUS_PAUSED,
+                TASK_STATUS_STOPPING,
+                TASK_STATUS_CANCELING,
+            ]));
+        update = if task.stop_requested {
+            update
+                .col_expr(rustup_sync_task::Column::StopRequested, Expr::value(true))
+                .filter(rustup_sync_task::Column::StopRequested.eq(true))
+        } else {
+            update
+                .col_expr(rustup_sync_task::Column::PauseRequested, Expr::value(true))
+                .filter(rustup_sync_task::Column::PauseRequested.eq(true))
+        };
+        update.exec(&self.db).await.map_err(map_db_error)?;
+        self.refresh_task_counters(task.id).await?;
+        Ok(())
+    }
+
+    pub(super) async fn pause_queued_file(
+        &self,
+        file_task_id: i64,
+        run_token: &str,
+    ) -> Result<(), AppError> {
+        rustup_sync_task_file::Entity::update_many()
+            .col_expr(
+                rustup_sync_task_file::Column::Status,
+                Expr::value(FILE_STATUS_PAUSED),
+            )
+            .col_expr(
+                rustup_sync_task_file::Column::UpdatedAt,
+                Expr::value(Utc::now().fixed_offset()),
+            )
+            .filter(rustup_sync_task_file::Column::Id.eq(file_task_id))
+            .filter(rustup_sync_task_file::Column::RunToken.eq(run_token))
+            .filter(rustup_sync_task_file::Column::Status.eq(FILE_STATUS_QUEUED))
+            .exec(&self.db)
+            .await
+            .map_err(map_db_error)?;
+        Ok(())
+    }
+
+    pub(super) async fn sync_job(
+        &self,
+        task_id: i64,
+        message: Option<&str>,
+    ) -> Result<(), AppError> {
+        let task = match rustup_sync_task::Entity::find_by_id(task_id)
+            .one(&self.db)
+            .await
+            .map_err(map_db_error)?
+        {
+            Some(task) => task,
+            None => return Ok(()),
+        };
+        let Some(job_id) = task.job_id else {
+            return Ok(());
+        };
+        let job = match rsp_infra::entity::job::Entity::find_by_id(job_id)
+            .one(&self.db)
+            .await
+            .map_err(map_db_error)?
+        {
+            Some(job) => job,
+            None => return Ok(()),
+        };
+        if job.job_type != JobType::RustupSync.code() {
+            return Ok(());
+        }
+        let counters = self.task_file_counters(task_id).await?;
+        let result_json = serde_json::json!({
+            "rustupSyncTaskId": task.id,
+            "snapshotId": task.snapshot_id.map(|id| id.to_string()).unwrap_or_default(),
+            "message": message.unwrap_or_default(),
+        });
+        self.lifecycle()
+            .apply_snapshot(
+                job_id,
+                JobType::RustupSync,
+                to_job_status(task.status),
+                progress_percent(&task, &counters),
+                Some(&result_json.to_string()),
+                task.error_message
+                    .as_deref()
+                    .filter(|text| !text.is_empty()),
+            )
+            .await
+    }
+
+    pub(super) async fn refresh_task_counters(&self, task_id: i64) -> Result<(), AppError> {
+        let counters = self.task_file_counters(task_id).await?;
+        let task = match rustup_sync_task::Entity::find_by_id(task_id)
+            .one(&self.db)
+            .await
+            .map_err(map_db_error)?
+        {
+            Some(task) => task,
+            None => return Ok(()),
+        };
+        rustup_sync_task::Entity::update_many()
+            .col_expr(
+                rustup_sync_task::Column::TotalFiles,
+                Expr::value(counters.total),
+            )
+            .col_expr(
+                rustup_sync_task::Column::FinishedFiles,
+                Expr::value(counters.downloaded + counters.skipped),
+            )
+            .col_expr(
+                rustup_sync_task::Column::FailedFiles,
+                Expr::value(counters.failed),
+            )
+            .col_expr(
+                rustup_sync_task::Column::SkippedFiles,
+                Expr::value(counters.skipped),
+            )
+            .col_expr(
+                rustup_sync_task::Column::TotalBytes,
+                Expr::value(counters.total_bytes),
+            )
+            .col_expr(
+                rustup_sync_task::Column::DownloadedBytes,
+                Expr::value(counters.downloaded_bytes),
+            )
+            .col_expr(
+                rustup_sync_task::Column::UpdatedAt,
+                Expr::value(Utc::now().fixed_offset()),
+            )
+            .filter(rustup_sync_task::Column::Id.eq(task_id))
+            .exec(&self.db)
+            .await
+            .map_err(map_db_error)?;
+        self.advance_terminal_status(&task, &counters).await?;
+        if let Some(snapshot_id) = task.snapshot_id {
+            let _ = self.registry().refresh_snapshot_counters(snapshot_id).await;
+        }
+        self.sync_job(task_id, None).await
+    }
+
+    pub(super) async fn advance_terminal_status(
+        &self,
+        task: &rustup_sync_task::Model,
+        counters: &FileCounters,
+    ) -> Result<(), AppError> {
+        if !is_mutable_status(task.status) {
+            return Ok(());
+        }
+        let running = counters.queued + counters.running;
+        let now = Utc::now().fixed_offset();
+        if task.stop_requested && running == 0 {
+            let target = if task.status == TASK_STATUS_CANCELING {
+                TASK_STATUS_CANCELED
+            } else {
+                TASK_STATUS_STOPPED
+            };
+            rustup_sync_task::Entity::update_many()
+                .col_expr(rustup_sync_task::Column::Status, Expr::value(target))
+                .col_expr(
+                    rustup_sync_task::Column::Phase,
+                    Expr::value(TASK_PHASE_COMPLETED),
+                )
+                .col_expr(rustup_sync_task::Column::UpdatedAt, Expr::value(now))
+                .filter(rustup_sync_task::Column::Id.eq(task.id))
+                .filter(rustup_sync_task::Column::StopRequested.eq(true))
+                .filter(rustup_sync_task::Column::Status.is_in([
+                    TASK_STATUS_RUNNING,
+                    TASK_STATUS_STOPPING,
+                    TASK_STATUS_PAUSED,
+                    TASK_STATUS_CANCELING,
+                ]))
+                .exec(&self.db)
+                .await
+                .map_err(map_db_error)?;
+            return Ok(());
+        }
+        if task.pause_requested && running == 0 {
+            rustup_sync_task::Entity::update_many()
+                .col_expr(
+                    rustup_sync_task::Column::Status,
+                    Expr::value(TASK_STATUS_PAUSED),
+                )
+                .col_expr(rustup_sync_task::Column::UpdatedAt, Expr::value(now))
+                .filter(rustup_sync_task::Column::Id.eq(task.id))
+                .filter(rustup_sync_task::Column::PauseRequested.eq(true))
+                .filter(rustup_sync_task::Column::Status.is_in([
+                    TASK_STATUS_RUNNING,
+                    TASK_STATUS_STOPPING,
+                    TASK_STATUS_PAUSED,
+                    TASK_STATUS_CANCELING,
+                ]))
+                .exec(&self.db)
+                .await
+                .map_err(map_db_error)?;
+            return Ok(());
+        }
+        if counters.total > 0
+            && counters.downloaded + counters.skipped + counters.failed == counters.total
+        {
+            let (target, error) = if counters.failed == 0 {
+                (TASK_STATUS_SUCCESS, None)
+            } else {
+                (
+                    TASK_STATUS_PARTIAL_FAILED,
+                    Some("存在下载失败文件，请查看文件任务明细"),
+                )
+            };
+            rustup_sync_task::Entity::update_many()
+                .col_expr(rustup_sync_task::Column::Status, Expr::value(target))
+                .col_expr(
+                    rustup_sync_task::Column::Phase,
+                    Expr::value(TASK_PHASE_COMPLETED),
+                )
+                .col_expr(
+                    rustup_sync_task::Column::ErrorMessage,
+                    Expr::value(error.map(str::to_owned)),
+                )
+                .col_expr(rustup_sync_task::Column::UpdatedAt, Expr::value(now))
+                .filter(rustup_sync_task::Column::Id.eq(task.id))
+                .filter(rustup_sync_task::Column::PauseRequested.eq(false))
+                .filter(rustup_sync_task::Column::StopRequested.eq(false))
+                .filter(
+                    rustup_sync_task::Column::Status
+                        .is_in([TASK_STATUS_PENDING, TASK_STATUS_RUNNING]),
+                )
+                .exec(&self.db)
+                .await
+                .map_err(map_db_error)?;
+        }
+        Ok(())
+    }
+}

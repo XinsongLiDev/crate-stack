@@ -81,6 +81,13 @@ Cargo 域独立在 `rsp-cargo`，内部按职责分文件：
 | `crates/rsp-cargo/src/search.rs` | cargo 检索（两阶段查询）与版本列表分页 |
 | `crates/rsp-cargo/src/rebuild.rs` | 磁盘清单扫描、版本校验修剪、物理索引原子重建 |
 | `crates/rsp-cargo/src/proxy.rs` | 代理索引读取（`ProxyIndexProvider` 实现）与代理 crate 下载登记 |
+| `crates/rsp-cargo/src/local_scan.rs` | 本地扫描编排（收件箱遍历、租约、对账与索引刷新 4 类入口）；实现分在 `local_scan/` 子模块：`api.rs`（对外入口与任务生命周期）、`runner.rs`（`run_task` 主循环、收件箱扫描与文件导入）、`rebuild.rs`（元数据重建、存储对账、文件索引） |
+
+rustup 域同样按职责分文件，其中同步任务是最大的单域：
+
+| 文件 | 职责 |
+| --- | --- |
+| `crates/rsp-rustup/src/sync_task.rs` | 同步任务服务装配、常量与对外视图；实现分在 `sync_task/` 子模块：`query.rs`（创建、列表、详情、分页与代理快照解析）、`control.rs`（暂停/恢复/停止/取消/重试与任务状态机条件更新）、`runner.rs`（任务主循环、文件规划与入队）、`download.rs`（单文件下载、代理回退、校验与落盘） |
 
 `rsp-api` 的 `routes/` 目录与 `rsp-platform` 子模块一一对应，路由只做参数提取与响应包装，
 业务规则一律留在平台域，禁止在 handler 中直接写 SQL 或事务。
@@ -119,9 +126,7 @@ rsp-manager/
     rsp-server/         # 二进制
   migrations/           # 迁移脚本，YYYYMMDDHHMMSS_name.sql
     sqlite/             # SQLite 方言迁移，版本号与上级一一对应
-  scripts/              # 构建与打包脚本（package.sh / package.ps1）
-  .github/workflows/    # CI 构建矩阵
-  docs/
+  docs/                 # 唯一事实来源
 ~~~
 
 ## 验证要求

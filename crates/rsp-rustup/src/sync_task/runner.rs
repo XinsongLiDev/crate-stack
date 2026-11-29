@@ -1,0 +1,367 @@
+//! runner 子模块。
+
+use super::*;
+
+impl RustupSyncTaskService {
+    /// 队列入口：payload 携带 run_token。
+    pub async fn run_queued_job(&self, task_id: i64, run_token: String) {
+        self.run_task(task_id, run_token).await;
+    }
+
+    /// 后台执行同步任务。
+    pub async fn run_task(&self, task_id: i64, run_token: String) {
+        if run_token.is_empty() {
+            return;
+        }
+        let Some(task) = self.find_task(task_id).await else {
+            return;
+        };
+        if !is_current_run(&task, &run_token) {
+            return;
+        }
+        if task.pause_requested || task.stop_requested {
+            let _ = self.mark_stopped_or_paused(&task, &run_token).await;
+            return;
+        }
+        match self.try_claim_pending_task(task_id, &run_token).await {
+            Ok(true) => {}
+            Ok(false) => return,
+            Err(error) => {
+                tracing::warn!(task_id, error = %error, "rustup 同步任务领取失败");
+                return;
+            }
+        }
+        if let Err(error) = self.run_task_inner(task_id, &run_token).await {
+            if error.code() == ErrorCode::RustupSyncTaskNotFound {
+                tracing::info!(task_id, "rustup 同步任务在运行期间被删除，后台任务幂等退出");
+                return;
+            }
+            let message = describe_error(&error);
+            let _ = self.fail_task(task_id, &message, &run_token).await;
+        }
+    }
+
+    pub(super) async fn run_task_inner(
+        &self,
+        task_id: i64,
+        run_token: &str,
+    ) -> Result<(), AppError> {
+        let task = self.require_task(task_id).await?;
+        if !is_current_run(&task, run_token) {
+            return Ok(());
+        }
+        self.ensure_metadata(&task, run_token).await?;
+        let task = self.require_task(task_id).await?;
+        if !is_current_run(&task, run_token) {
+            return Ok(());
+        }
+        if task.pause_requested || task.stop_requested {
+            self.mark_stopped_or_paused(&task, run_token).await?;
+            return Ok(());
+        }
+        if task.sync_mode == SNAPSHOT_MODE_METADATA {
+            self.finish_task(task_id, run_token).await?;
+            return Ok(());
+        }
+        self.mark_running_phase(task_id, TASK_PHASE_PLANNING, run_token)
+            .await?;
+        self.plan_files(task_id, run_token).await?;
+        self.mark_running_phase(task_id, TASK_PHASE_DOWNLOADING, run_token)
+            .await?;
+        self.enqueue_pending_files(task_id, run_token).await?;
+        self.refresh_task_counters(task_id).await?;
+        Ok(())
+    }
+
+    pub(super) async fn ensure_metadata(
+        &self,
+        task: &rustup_sync_task::Model,
+        run_token: &str,
+    ) -> Result<(), AppError> {
+        let proxies = self.task_proxies(task.id).await?;
+        let endpoints: Vec<EffectiveProxyEndpoint> = proxies
+            .iter()
+            .map(ProxySnapshot::from_model)
+            .map(|snapshot| snapshot.to_endpoint())
+            .collect();
+        let request = RustupSnapshotSyncRequest {
+            version: task.requested_version.clone(),
+            mode: Some(SNAPSHOT_MODE_METADATA),
+            include_rustup: task.include_rustup,
+            host_triples: read_string_list(task.host_triples_json.as_deref())?,
+            target_triples: read_string_list(task.target_triples_json.as_deref())?,
+            components: read_string_list(task.components_json.as_deref())?,
+        };
+        let snapshot = self
+            .snapshot_sync()
+            .sync_snapshot(&request, &endpoints)
+            .await?;
+        rustup_sync_task::Entity::update_many()
+            .col_expr(
+                rustup_sync_task::Column::SnapshotId,
+                Expr::value(Some(snapshot.id)),
+            )
+            .col_expr(
+                rustup_sync_task::Column::ResolvedVersion,
+                Expr::value(Some(snapshot.version.clone())),
+            )
+            .col_expr(
+                rustup_sync_task::Column::TotalFiles,
+                Expr::value(snapshot.total_files),
+            )
+            .col_expr(
+                rustup_sync_task::Column::TotalBytes,
+                Expr::value(snapshot.total_bytes),
+            )
+            .col_expr(
+                rustup_sync_task::Column::UpdatedAt,
+                Expr::value(Utc::now().fixed_offset()),
+            )
+            .filter(rustup_sync_task::Column::Id.eq(task.id))
+            .filter(rustup_sync_task::Column::JobrunrJobId.eq(run_token))
+            .exec(&self.db)
+            .await
+            .map_err(map_db_error)?;
+        Ok(())
+    }
+
+    pub(super) async fn plan_files(&self, task_id: i64, run_token: &str) -> Result<(), AppError> {
+        let txn = self.db.begin().await.map_err(map_db_error)?;
+        let task = with_row_lock(
+            rustup_sync_task::Entity::find_by_id(task_id),
+            self.db.get_database_backend(),
+        )
+        .one(&txn)
+        .await
+        .map_err(map_db_error)?;
+        let Some(task) = task else {
+            txn.commit().await.map_err(map_db_error)?;
+            return Err(AppError::new(ErrorCode::RustupSyncTaskNotFound));
+        };
+        if !is_current_run(&task, run_token)
+            || task.status != TASK_STATUS_RUNNING
+            || task.pause_requested
+            || task.stop_requested
+        {
+            txn.commit().await.map_err(map_db_error)?;
+            return Ok(());
+        }
+        let Some(snapshot_id) = task.snapshot_id else {
+            txn.commit().await.map_err(map_db_error)?;
+            return Ok(());
+        };
+        let hosts = read_string_list(task.host_triples_json.as_deref())?;
+        let targets = read_string_list(task.target_triples_json.as_deref())?;
+        let components = read_string_list(task.components_json.as_deref())?;
+        if task.sync_mode != crate::snapshot_sync::SNAPSHOT_MODE_FULL
+            && hosts.is_empty()
+            && targets.is_empty()
+            && components.is_empty()
+        {
+            txn.commit().await.map_err(map_db_error)?;
+            return Err(AppError::new(ErrorCode::RustupSelectedFilterRequired));
+        }
+        let files = rustup_package_file::Entity::find()
+            .filter(rustup_package_file::Column::SnapshotId.eq(snapshot_id))
+            .filter(rustup_package_file::Column::Available.eq(true))
+            .order_by_asc(rustup_package_file::Column::PackageName)
+            .order_by_asc(rustup_package_file::Column::FileName)
+            .all(&txn)
+            .await
+            .map_err(map_db_error)?;
+        let selected: Vec<&rustup_package_file::Model> = files
+            .iter()
+            .filter(|file| matches_selection(file, &hosts, &targets, &components, task.sync_mode))
+            .collect();
+        if selected.is_empty() {
+            txn.commit().await.map_err(map_db_error)?;
+            return Err(AppError::new(ErrorCode::RustupSyncFilesEmpty));
+        }
+        let existing: Vec<i64> = rustup_sync_task_file::Entity::find()
+            .filter(rustup_sync_task_file::Column::TaskId.eq(task_id))
+            .all(&txn)
+            .await
+            .map_err(map_db_error)?
+            .into_iter()
+            .map(|row| row.rustup_package_file_id)
+            .collect();
+        let now = Utc::now().fixed_offset();
+        for file in selected {
+            if existing.contains(&file.id) {
+                continue;
+            }
+            let cache_path = dist_cache_path(&dist_request_path(&file.upstream_url));
+            let row = rustup_sync_task_file::ActiveModel {
+                task_id: Set(task_id),
+                snapshot_id: Set(snapshot_id),
+                rustup_package_file_id: Set(file.id),
+                run_token: Set(Some(run_token.to_owned())),
+                status: Set(FILE_STATUS_PENDING),
+                upstream_url: Set(file.upstream_url.clone()),
+                cache_path: Set(cache_path),
+                expected_sha256: Set(normalize_hash(file.sha256.as_deref())),
+                expected_size_bytes: Set(file.size_bytes.max(0)),
+                downloaded_bytes: Set(0),
+                retry_count: Set(0),
+                created_at: Set(now),
+                updated_at: Set(now),
+                ..Default::default()
+            };
+            row.insert(&txn).await.map_err(map_db_error)?;
+        }
+        txn.commit().await.map_err(map_db_error)?;
+        self.refresh_task_counters(task_id).await
+    }
+
+    pub(super) async fn enqueue_pending_files(
+        &self,
+        task_id: i64,
+        run_token: &str,
+    ) -> Result<(), AppError> {
+        let files = rustup_sync_task_file::Entity::find()
+            .filter(rustup_sync_task_file::Column::TaskId.eq(task_id))
+            .filter(rustup_sync_task_file::Column::RunToken.eq(run_token))
+            .filter(
+                rustup_sync_task_file::Column::Status
+                    .is_in([FILE_STATUS_PENDING, FILE_STATUS_PAUSED]),
+            )
+            .order_by_asc(rustup_sync_task_file::Column::Id)
+            .all(&self.db)
+            .await
+            .map_err(map_db_error)?;
+        if files.is_empty() {
+            return Ok(());
+        }
+        let Some(task) = self.find_task(task_id).await else {
+            return Ok(());
+        };
+        if !is_current_run(&task, run_token) {
+            return Ok(());
+        }
+        if task.pause_requested || task.stop_requested {
+            self.mark_stopped_or_paused(&task, run_token).await?;
+            return Ok(());
+        }
+        rustup_sync_task_file::Entity::update_many()
+            .col_expr(
+                rustup_sync_task_file::Column::Status,
+                Expr::value(FILE_STATUS_QUEUED),
+            )
+            .col_expr(
+                rustup_sync_task_file::Column::UpdatedAt,
+                Expr::value(Utc::now().fixed_offset()),
+            )
+            .filter(rustup_sync_task_file::Column::TaskId.eq(task_id))
+            .filter(rustup_sync_task_file::Column::RunToken.eq(run_token))
+            .filter(
+                rustup_sync_task_file::Column::Status
+                    .is_in([FILE_STATUS_PENDING, FILE_STATUS_PAUSED]),
+            )
+            .exec(&self.db)
+            .await
+            .map_err(map_db_error)?;
+        for file in files {
+            self.spawn_run_file_task(file.id, run_token.to_owned());
+        }
+        Ok(())
+    }
+
+    pub(super) fn spawn_run_task(&self, task_id: i64, run_token: String) {
+        if let Some(queue) = self.queue.as_ref()
+            && queue
+                .submit(
+                    JobTask::new(task_id, JobType::RustupSync)
+                        .with_payload(Some(run_token.clone())),
+                )
+                .is_ok()
+        {
+            return;
+        }
+        let service = self.clone();
+        match tokio::runtime::Handle::try_current() {
+            Ok(handle) => {
+                handle.spawn(async move {
+                    service.run_task(task_id, run_token).await;
+                });
+            }
+            Err(_) => {
+                tracing::warn!(task_id, "缺少 tokio 运行时，rustup 同步任务未启动");
+            }
+        }
+    }
+
+    pub(super) fn spawn_run_file_task(&self, file_task_id: i64, run_token: String) {
+        let service = self.clone();
+        match tokio::runtime::Handle::try_current() {
+            Ok(handle) => {
+                handle.spawn(async move {
+                    service.run_file_task(file_task_id, run_token).await;
+                });
+            }
+            Err(_) => {
+                tracing::warn!(file_task_id, "缺少 tokio 运行时，rustup 文件下载未启动");
+            }
+        }
+    }
+
+    /// 后台执行单个文件下载。
+    pub async fn run_file_task(&self, file_task_id: i64, run_token: String) {
+        if run_token.is_empty() {
+            return;
+        }
+        let Some(file) = self.find_file_task(file_task_id).await else {
+            return;
+        };
+        if file.status != FILE_STATUS_QUEUED || !is_current_file_run(&file, &run_token) {
+            return;
+        }
+        let Some(task) = self.find_task(file.task_id).await else {
+            let _ = rustup_sync_task_file::Entity::delete_many()
+                .filter(rustup_sync_task_file::Column::Id.eq(file_task_id))
+                .exec(&self.db)
+                .await;
+            return;
+        };
+        if !is_current_run(&task, &run_token) {
+            return;
+        }
+        if is_terminal_status(task.status) {
+            let _ = self.pause_queued_file(file_task_id, &run_token).await;
+            return;
+        }
+        if task.pause_requested || task.stop_requested {
+            let _ = self.pause_queued_file(file_task_id, &run_token).await;
+            let _ = self.mark_stopped_or_paused(&task, &run_token).await;
+            return;
+        }
+        match self.try_claim_queued_file(file_task_id, &run_token).await {
+            Ok(true) => {}
+            _ => return,
+        }
+        let limit = self
+            .config
+            .rustup_download
+            .effective_max_concurrent_downloads();
+        let semaphore = download_semaphore(limit);
+        let permit = match semaphore.acquire().await {
+            Ok(permit) => permit,
+            Err(_) => return,
+        };
+        let outcome = self.execute_file_download(&file, &task, &run_token).await;
+        drop(permit);
+        if let Err(error) = outcome {
+            let message = describe_error(&error);
+            let _ = self
+                .fail_file(file_task_id, None, &message, &run_token)
+                .await;
+        }
+        // 对应 Java `finally { markTaskCountersDirty(taskId); }`：只登记脏标记，
+        // 统计刷新交给 `spawn_rustup_sync_counter_refresh` 周期批处理。
+        mark_task_counters_dirty(task.id);
+    }
+
+    /// 供周期任务调用的统计刷新入口。
+    pub async fn flush_task_counters(&self, task_id: i64) -> Result<(), AppError> {
+        self.refresh_task_counters(task_id).await
+    }
+}

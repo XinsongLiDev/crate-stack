@@ -1,0 +1,535 @@
+//! download 子模块。
+
+use super::*;
+
+impl RustupSyncTaskService {
+    pub(super) async fn execute_file_download(
+        &self,
+        file: &rustup_sync_task_file::Model,
+        task: &rustup_sync_task::Model,
+        run_token: &str,
+    ) -> Result<(), AppError> {
+        let cache_relative = PathBuf::from(DIST_CACHE_ROOT).join(&file.cache_path);
+        let target = self.storage.resolve(&cache_relative)?;
+        if let Some(stored) = local_cached_object(
+            &target,
+            file.expected_size_bytes,
+            file.expected_sha256.as_deref(),
+        )
+        .await?
+        {
+            return self
+                .mark_file_success(file, task, stored, true, None, run_token)
+                .await;
+        }
+        EnvironmentService::with_database(self.config.clone(), self.db.clone())
+            .require_online_rustup_allowed()
+            .await?;
+        let temp_relative = PathBuf::from(DOWNLOAD_TMP_ROOT)
+            .join(task.id.to_string())
+            .join(format!("{}.part", file.id));
+        let temp_path = self.storage.resolve(&temp_relative)?;
+        if let Some(parent) = temp_path.parent() {
+            tokio::fs::create_dir_all(parent).await.map_err(io_error)?;
+        }
+        self.persist_running_file(file.id, &temp_relative, None, None, 0, run_token)
+            .await?;
+        let proxies = self.task_proxies(task.id).await?;
+        if proxies.is_empty() {
+            return Err(AppError::new(ErrorCode::RustupSyncProxyMissing));
+        }
+        let request_path = dist_request_path(&file.upstream_url);
+        let mut last_error: Option<AppError> = None;
+        let mut retry_count = 0;
+        for proxy in &proxies {
+            let endpoint = ProxySnapshot::from_model(proxy).to_endpoint();
+            let attempts = endpoint.retry_attempts();
+            for attempt in 1..=attempts {
+                match self
+                    .download_via_proxy(&endpoint, &request_path, file, task, &temp_path, run_token)
+                    .await
+                {
+                    Ok(stored) => {
+                        let sha = stored.sha256.clone();
+                        let stored = self.promote_temp_file(&temp_path, &target, stored).await?;
+                        return self
+                            .mark_file_success(
+                                file,
+                                task,
+                                stored,
+                                false,
+                                Some((endpoint.proxy_repository_id, sha)),
+                                run_token,
+                            )
+                            .await;
+                    }
+                    Err(error) => {
+                        let last_proxy_id = endpoint.proxy_repository_id;
+                        let message = describe_error(&error);
+                        retry_count += 1;
+                        self.persist_running_file(
+                            file.id,
+                            &temp_relative,
+                            last_proxy_id,
+                            Some(&message),
+                            retry_count,
+                            run_token,
+                        )
+                        .await?;
+                        last_error = Some(error);
+                        if attempt < attempts {
+                            sleep_before_retry(&endpoint, attempt, attempts).await;
+                        }
+                    }
+                }
+            }
+        }
+        Err(last_error.unwrap_or_else(|| AppError::new(ErrorCode::RustupSyncDownloadFailed)))
+    }
+
+    pub(super) async fn download_via_proxy(
+        &self,
+        endpoint: &EffectiveProxyEndpoint,
+        request_path: &str,
+        file: &rustup_sync_task_file::Model,
+        task: &rustup_sync_task::Model,
+        temp_path: &Path,
+        run_token: &str,
+    ) -> Result<StoredObject, AppError> {
+        let root = endpoint
+            .root()
+            .ok_or_else(|| AppError::new(ErrorCode::RustupSyncProxyMissing))?;
+        let upstream_path = crate::path::dist_upstream_path(root, request_path);
+        let url = build_upstream_uri(root, &upstream_path)?;
+        let client = build_client(endpoint)?;
+        let existing = tokio::fs::metadata(temp_path)
+            .await
+            .map(|meta| meta.len())
+            .unwrap_or(0);
+        let resume = existing > 0 && file.accept_ranges.unwrap_or(false);
+        let mut request = client.get(&url);
+        if resume {
+            request = request.header("Range", format!("bytes={existing}-"));
+            if let Some(validator) = file.etag.as_deref().or(file.last_modified.as_deref()) {
+                request = request.header("If-Range", validator);
+            }
+        }
+        let response = request.send().await.map_err(|error| {
+            AppError::with_message(
+                ErrorCode::RustupSyncUpstreamError,
+                format!("rustup 上游请求失败: {error}"),
+            )
+        })?;
+        let status = response.status();
+        if status == reqwest::StatusCode::NOT_FOUND {
+            return Err(AppError::new(ErrorCode::RustupSyncUpstreamNotFound));
+        }
+        if !status.is_success() {
+            return Err(AppError::with_message(
+                ErrorCode::RustupSyncUpstreamError,
+                format!("rustup 上游返回状态码 {status}"),
+            ));
+        }
+        let partial = status == reqwest::StatusCode::PARTIAL_CONTENT;
+        if partial && !resume {
+            return Err(AppError::new(ErrorCode::RustupSyncInvalidContentRange));
+        }
+        let append = partial && resume;
+        self.update_range_metadata(file.id, &response, run_token)
+            .await?;
+        let mut hasher = Sha256::new();
+        let mut written = if append { existing } else { 0 };
+        if !append {
+            tokio::fs::File::create(temp_path).await.map_err(io_error)?;
+        }
+        let mut handle = tokio::fs::OpenOptions::new()
+            .append(append)
+            .write(true)
+            .open(temp_path)
+            .await
+            .map_err(io_error)?;
+        let mut stream = response.bytes_stream();
+        let mut last_progress_bytes = written;
+        let mut last_progress_at = std::time::Instant::now();
+        while let Some(chunk) = stream.next().await {
+            let chunk = chunk.map_err(|error| {
+                AppError::with_message(
+                    ErrorCode::RustupSyncUpstreamError,
+                    format!("rustup 上游响应读取失败: {error}"),
+                )
+            })?;
+            if !chunk.is_empty() {
+                hasher.update(&chunk);
+                handle.write_all(&chunk).await.map_err(io_error)?;
+                written += chunk.len() as u64;
+            }
+            if written - last_progress_bytes >= PROGRESS_UPDATE_BYTES
+                || last_progress_at.elapsed() >= PROGRESS_UPDATE_INTERVAL
+            {
+                self.ensure_task_still_running(task.id, run_token).await?;
+                self.update_file_downloaded_bytes(file.id, written, run_token)
+                    .await?;
+                last_progress_bytes = written;
+                last_progress_at = std::time::Instant::now();
+            }
+        }
+        handle.flush().await.map_err(io_error)?;
+        drop(handle);
+        if written != last_progress_bytes {
+            self.ensure_task_still_running(task.id, run_token).await?;
+            self.update_file_downloaded_bytes(file.id, written, run_token)
+                .await?;
+        }
+        let sha256 = hex::encode(hasher.finalize());
+        verify_temp_file(temp_path, file, written, &sha256).await?;
+        Ok(StoredObject {
+            relative_path: temp_path.to_path_buf(),
+            size: written,
+            sha256,
+        })
+    }
+
+    pub(super) async fn promote_temp_file(
+        &self,
+        temp_path: &Path,
+        target: &Path,
+        stored: StoredObject,
+    ) -> Result<StoredObject, AppError> {
+        if let Some(parent) = target.parent() {
+            tokio::fs::create_dir_all(parent).await.map_err(io_error)?;
+        }
+        tokio::fs::rename(temp_path, target)
+            .await
+            .map_err(io_error)?;
+        Ok(StoredObject {
+            relative_path: target.to_path_buf(),
+            size: stored.size,
+            sha256: stored.sha256,
+        })
+    }
+
+    pub(super) async fn mark_file_success(
+        &self,
+        file: &rustup_sync_task_file::Model,
+        task: &rustup_sync_task::Model,
+        stored: StoredObject,
+        skipped: bool,
+        proxy: Option<(Option<i64>, String)>,
+        run_token: &str,
+    ) -> Result<(), AppError> {
+        let status = if skipped {
+            FILE_STATUS_SKIPPED
+        } else {
+            FILE_STATUS_DOWNLOADED
+        };
+        let proxy_id = proxy.as_ref().and_then(|(id, _)| *id);
+        let result = rustup_sync_task_file::Entity::update_many()
+            .col_expr(rustup_sync_task_file::Column::Status, Expr::value(status))
+            .col_expr(
+                rustup_sync_task_file::Column::DownloadedBytes,
+                Expr::value(stored.size as i64),
+            )
+            .col_expr(
+                rustup_sync_task_file::Column::LastProxyRepositoryId,
+                Expr::value(proxy_id),
+            )
+            .col_expr(
+                rustup_sync_task_file::Column::LastError,
+                Expr::value(None::<String>),
+            )
+            .col_expr(
+                rustup_sync_task_file::Column::UpdatedAt,
+                Expr::value(Utc::now().fixed_offset()),
+            )
+            .filter(rustup_sync_task_file::Column::Id.eq(file.id))
+            .filter(rustup_sync_task_file::Column::RunToken.eq(run_token))
+            .filter(rustup_sync_task_file::Column::Status.eq(FILE_STATUS_RUNNING))
+            .exec(&self.db)
+            .await
+            .map_err(map_db_error)?;
+        if result.rows_affected == 0 {
+            return Ok(());
+        }
+        let storage_path = storage_relative_path(&stored.relative_path, &self.storage);
+        rustup_package_file::Entity::update_many()
+            .col_expr(
+                rustup_package_file::Column::StoragePath,
+                Expr::value(Some(storage_path)),
+            )
+            .col_expr(
+                rustup_package_file::Column::SizeBytes,
+                Expr::value(stored.size as i64),
+            )
+            .col_expr(
+                rustup_package_file::Column::Status,
+                Expr::value(PACKAGE_FILE_STATUS_DOWNLOADED),
+            )
+            .col_expr(
+                rustup_package_file::Column::ErrorMessage,
+                Expr::value(None::<String>),
+            )
+            .col_expr(
+                rustup_package_file::Column::UpdatedAt,
+                Expr::value(Utc::now().fixed_offset()),
+            )
+            .filter(rustup_package_file::Column::Id.eq(file.rustup_package_file_id))
+            .filter(rustup_package_file::Column::Sha256.is_null())
+            .exec(&self.db)
+            .await
+            .map_err(map_db_error)?;
+        rustup_package_file::Entity::update_many()
+            .col_expr(
+                rustup_package_file::Column::Sha256,
+                Expr::value(Some(stored.sha256.clone())),
+            )
+            .filter(rustup_package_file::Column::Id.eq(file.rustup_package_file_id))
+            .filter(rustup_package_file::Column::Sha256.is_null())
+            .exec(&self.db)
+            .await
+            .map_err(map_db_error)?;
+        let package_file = rustup_package_file::Entity::find_by_id(file.rustup_package_file_id)
+            .one(&self.db)
+            .await
+            .map_err(map_db_error)?;
+        if let (Some(package_file), Some(version)) =
+            (package_file, task.resolved_version.as_deref())
+        {
+            self.registry()
+                .register_artifact(
+                    ARTIFACT_SOURCE_SYNC,
+                    Some(package_file.package_name.as_str()),
+                    Some(version),
+                    package_file.file_name.as_str(),
+                    &stored,
+                )
+                .await?;
+        }
+        Ok(())
+    }
+
+    pub(super) async fn fail_file(
+        &self,
+        file_task_id: i64,
+        proxy_repository_id: Option<i64>,
+        message: &str,
+        run_token: &str,
+    ) -> Result<(), AppError> {
+        let message = truncate(message, ERROR_MESSAGE_MAX_LEN);
+        let result = rustup_sync_task_file::Entity::update_many()
+            .col_expr(
+                rustup_sync_task_file::Column::Status,
+                Expr::value(FILE_STATUS_FAILED),
+            )
+            .col_expr(
+                rustup_sync_task_file::Column::RetryCount,
+                Expr::expr(sea_orm::sea_query::ExprTrait::add(
+                    Expr::col(rustup_sync_task_file::Column::RetryCount),
+                    1,
+                )),
+            )
+            .col_expr(
+                rustup_sync_task_file::Column::LastProxyRepositoryId,
+                Expr::value(proxy_repository_id),
+            )
+            .col_expr(
+                rustup_sync_task_file::Column::LastError,
+                Expr::value(Some(message.clone())),
+            )
+            .col_expr(
+                rustup_sync_task_file::Column::UpdatedAt,
+                Expr::value(Utc::now().fixed_offset()),
+            )
+            .filter(rustup_sync_task_file::Column::Id.eq(file_task_id))
+            .filter(rustup_sync_task_file::Column::RunToken.eq(run_token))
+            .filter(rustup_sync_task_file::Column::Status.is_in([
+                FILE_STATUS_PENDING,
+                FILE_STATUS_QUEUED,
+                FILE_STATUS_RUNNING,
+            ]))
+            .exec(&self.db)
+            .await
+            .map_err(map_db_error)?;
+        if result.rows_affected == 0 {
+            return Ok(());
+        }
+        let Some(file) = self.find_file_task(file_task_id).await else {
+            return Ok(());
+        };
+        rustup_package_file::Entity::update_many()
+            .col_expr(
+                rustup_package_file::Column::Status,
+                Expr::value(PACKAGE_FILE_STATUS_FAILED),
+            )
+            .col_expr(
+                rustup_package_file::Column::RetryCount,
+                Expr::expr(sea_orm::sea_query::ExprTrait::add(
+                    Expr::col(rustup_package_file::Column::RetryCount),
+                    1,
+                )),
+            )
+            .col_expr(
+                rustup_package_file::Column::ErrorMessage,
+                Expr::value(Some(message)),
+            )
+            .col_expr(
+                rustup_package_file::Column::UpdatedAt,
+                Expr::value(Utc::now().fixed_offset()),
+            )
+            .filter(rustup_package_file::Column::Id.eq(file.rustup_package_file_id))
+            .exec(&self.db)
+            .await
+            .map_err(map_db_error)?;
+        Ok(())
+    }
+
+    pub(super) async fn try_claim_queued_file(
+        &self,
+        file_task_id: i64,
+        run_token: &str,
+    ) -> Result<bool, AppError> {
+        let result = rustup_sync_task_file::Entity::update_many()
+            .col_expr(
+                rustup_sync_task_file::Column::Status,
+                Expr::value(FILE_STATUS_RUNNING),
+            )
+            .col_expr(
+                rustup_sync_task_file::Column::UpdatedAt,
+                Expr::value(Utc::now().fixed_offset()),
+            )
+            .filter(rustup_sync_task_file::Column::Id.eq(file_task_id))
+            .filter(rustup_sync_task_file::Column::RunToken.eq(run_token))
+            .filter(rustup_sync_task_file::Column::Status.eq(FILE_STATUS_QUEUED))
+            .exec(&self.db)
+            .await
+            .map_err(map_db_error)?;
+        Ok(result.rows_affected == 1)
+    }
+
+    pub(super) async fn persist_running_file(
+        &self,
+        file_task_id: i64,
+        temp_relative: &Path,
+        proxy_repository_id: Option<i64>,
+        last_error: Option<&str>,
+        retry_count: i32,
+        run_token: &str,
+    ) -> Result<(), AppError> {
+        let result = rustup_sync_task_file::Entity::update_many()
+            .col_expr(
+                rustup_sync_task_file::Column::TempPath,
+                Expr::value(Some(slash_path(temp_relative))),
+            )
+            .col_expr(
+                rustup_sync_task_file::Column::LastProxyRepositoryId,
+                Expr::value(proxy_repository_id),
+            )
+            .col_expr(
+                rustup_sync_task_file::Column::LastError,
+                Expr::value(last_error.map(str::to_owned)),
+            )
+            .col_expr(
+                rustup_sync_task_file::Column::RetryCount,
+                Expr::value(retry_count),
+            )
+            .col_expr(
+                rustup_sync_task_file::Column::UpdatedAt,
+                Expr::value(Utc::now().fixed_offset()),
+            )
+            .filter(rustup_sync_task_file::Column::Id.eq(file_task_id))
+            .filter(rustup_sync_task_file::Column::RunToken.eq(run_token))
+            .filter(rustup_sync_task_file::Column::Status.eq(FILE_STATUS_RUNNING))
+            .exec(&self.db)
+            .await
+            .map_err(map_db_error)?;
+        if result.rows_affected == 0 {
+            return Err(AppError::new(ErrorCode::RustupSyncTaskRunInvalidated));
+        }
+        Ok(())
+    }
+
+    pub(super) async fn update_range_metadata(
+        &self,
+        file_task_id: i64,
+        response: &reqwest::Response,
+        run_token: &str,
+    ) -> Result<(), AppError> {
+        let headers = response.headers();
+        let accept_ranges = headers
+            .get(reqwest::header::ACCEPT_RANGES)
+            .and_then(|value| value.to_str().ok())
+            .is_some_and(|value| value.to_ascii_lowercase().contains("bytes"));
+        let etag = header_text(headers, reqwest::header::ETAG);
+        let last_modified = header_text(headers, reqwest::header::LAST_MODIFIED);
+        let result = rustup_sync_task_file::Entity::update_many()
+            .col_expr(
+                rustup_sync_task_file::Column::AcceptRanges,
+                Expr::value(Some(accept_ranges)),
+            )
+            .col_expr(rustup_sync_task_file::Column::Etag, Expr::value(etag))
+            .col_expr(
+                rustup_sync_task_file::Column::LastModified,
+                Expr::value(last_modified),
+            )
+            .col_expr(
+                rustup_sync_task_file::Column::UpdatedAt,
+                Expr::value(Utc::now().fixed_offset()),
+            )
+            .filter(rustup_sync_task_file::Column::Id.eq(file_task_id))
+            .filter(rustup_sync_task_file::Column::RunToken.eq(run_token))
+            .filter(rustup_sync_task_file::Column::Status.eq(FILE_STATUS_RUNNING))
+            .exec(&self.db)
+            .await
+            .map_err(map_db_error)?;
+        if result.rows_affected == 0 {
+            return Err(AppError::new(ErrorCode::RustupSyncTaskRunInvalidated));
+        }
+        Ok(())
+    }
+
+    pub(super) async fn update_file_downloaded_bytes(
+        &self,
+        file_task_id: i64,
+        downloaded: u64,
+        run_token: &str,
+    ) -> Result<(), AppError> {
+        let result = rustup_sync_task_file::Entity::update_many()
+            .col_expr(
+                rustup_sync_task_file::Column::DownloadedBytes,
+                Expr::value(downloaded as i64),
+            )
+            .col_expr(
+                rustup_sync_task_file::Column::UpdatedAt,
+                Expr::value(Utc::now().fixed_offset()),
+            )
+            .filter(rustup_sync_task_file::Column::Id.eq(file_task_id))
+            .filter(rustup_sync_task_file::Column::RunToken.eq(run_token))
+            .filter(rustup_sync_task_file::Column::Status.eq(FILE_STATUS_RUNNING))
+            .exec(&self.db)
+            .await
+            .map_err(map_db_error)?;
+        if result.rows_affected == 0 {
+            return Err(AppError::new(ErrorCode::RustupSyncTaskRunInvalidated));
+        }
+        Ok(())
+    }
+
+    pub(super) async fn ensure_task_still_running(
+        &self,
+        task_id: i64,
+        run_token: &str,
+    ) -> Result<(), AppError> {
+        let Some(task) = self.find_task(task_id).await else {
+            return Err(AppError::new(ErrorCode::RustupSyncTaskNotFound));
+        };
+        if !is_current_run(&task, run_token) {
+            return Err(AppError::new(ErrorCode::RustupSyncTaskRunInvalidated));
+        }
+        if task.pause_requested || task.stop_requested {
+            return Err(AppError::new(ErrorCode::RustupSyncTaskStopped));
+        }
+        if is_terminal_status(task.status) {
+            return Err(AppError::new(ErrorCode::RustupSyncTaskTerminal));
+        }
+        Ok(())
+    }
+}
