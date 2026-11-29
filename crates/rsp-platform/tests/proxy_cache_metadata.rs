@@ -1,0 +1,102 @@
+//! 代理缓存元数据写入回归测试。
+//!
+//! `ProxyCacheMetadataService::record_ready` 必须把所有 NOT NULL 列写全；此前
+//! `identity()` 依赖 `..Default::default()`，导致 PostgreSQL/SQLite 都因
+//! `domain_registered` 等列缺失而拒绝插入，代理文件虽落盘但缓存元数据始终为空。
+//! 本测试用 SQLite 覆盖首次插入与重复写入（唯一键冲突后更新）两条路径。
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use rsp_config::Config;
+use rsp_infra::storage::{LocalStorage, StoredObject};
+use rsp_platform::proxy::{
+    ProxyCacheMetadataService, ProxyCacheNamespace, ProxyCacheRequest, UpstreamMetadata,
+};
+use sea_orm::EntityTrait;
+
+static FILE_SEQ: AtomicU64 = AtomicU64::new(0);
+
+fn temp_paths() -> (PathBuf, PathBuf) {
+    let seq = FILE_SEQ.fetch_add(1, Ordering::SeqCst);
+    let dir = std::env::temp_dir().join(format!("rsp-proxy-cache-meta-{}", std::process::id()));
+    (
+        dir.join(format!("rsp-{seq}.db")),
+        dir.join(format!("storage-{seq}")),
+    )
+}
+
+async fn prepare() -> (Config, sea_orm::DatabaseConnection, PathBuf) {
+    let (database_path, storage_root) = temp_paths();
+    let mut config = Config::default();
+    config.database.url = format!("sqlite://{}", database_path.display());
+    config.database.max_connections = 4;
+    config.storage.root = storage_root.clone();
+    let database = rsp_infra::connect(&config)
+        .await
+        .expect("SQLite 连接必须成功");
+    rsp_infra::run_migrations(&database)
+        .await
+        .expect("SQLite 迁移必须成功");
+    (config, database, storage_root)
+}
+
+fn request() -> ProxyCacheRequest {
+    ProxyCacheRequest::new(
+        ProxyCacheNamespace::CargoCrate,
+        "hosted",
+        Path::new("cargo")
+            .join("proxy-cache")
+            .join("hosted")
+            .join("crates"),
+        Path::new("de/mo/demo/1.0.0/download"),
+        Some("application/gzip"),
+    )
+    .expect("构造缓存请求失败")
+}
+
+/// `record_ready` 必须写出可查询的元数据行，且 NOT NULL 列语义正确。
+#[tokio::test]
+async fn record_ready_persists_cache_metadata_on_sqlite() {
+    let (config, database, root) = prepare().await;
+    let storage = LocalStorage::new(&root, false);
+    let service = ProxyCacheMetadataService::new(
+        database.clone(),
+        storage.clone(),
+        config.proxy.cache.last_access_update_interval_ms,
+    );
+    let request = request();
+    let relative = request.cache_relative_path();
+    let full = storage.resolve(&relative).expect("解析缓存路径失败");
+    std::fs::create_dir_all(full.parent().expect("缓存父目录")).expect("创建缓存目录失败");
+    std::fs::write(&full, b"crate-bytes").expect("写入缓存文件失败");
+    let stored =
+        StoredObject::new(&relative, 11u64, "ab".repeat(32)).expect("构造 StoredObject 失败");
+
+    service
+        .record_ready(&request, &stored, None::<&UpstreamMetadata>, 1_800_000)
+        .await;
+
+    let entries = rsp_infra::entity::proxy_cache_entry::Entity::find()
+        .all(&database)
+        .await
+        .expect("查询缓存条目失败");
+    assert_eq!(entries.len(), 1, "必须写出一条缓存元数据");
+    let entry = &entries[0];
+    assert_eq!(entry.state, 1, "state 应为 ready");
+    assert!(entry.verified, "verified 应为 true");
+    assert!(!entry.domain_registered, "首次记录尚未登记领域表");
+    assert!(entry.expires_at > entry.fetched_at, "新鲜期应大于下载时间");
+
+    // 再次写入走唯一键冲突后的更新路径，不应新增行或丢失 NOT NULL 列。
+    service
+        .record_ready(&request, &stored, None::<&UpstreamMetadata>, 1_800_000)
+        .await;
+    let entries = rsp_infra::entity::proxy_cache_entry::Entity::find()
+        .all(&database)
+        .await
+        .expect("查询缓存条目失败");
+    assert_eq!(entries.len(), 1, "重复写入不应新增行");
+
+    let _ = std::fs::remove_dir_all(root.parent().expect("临时目录"));
+}

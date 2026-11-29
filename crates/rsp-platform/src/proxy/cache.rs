@@ -295,6 +295,9 @@ impl ProxyCacheMetadataService {
     ) -> proxy_cache_entry::ActiveModel {
         let relative = request.cache_relative_path();
         let file_modified_at = file_modified_millis(&self.storage, &relative).await;
+        let now = Utc::now().timestamp_millis();
+        // 所有 NOT NULL 列都必须在插入时赋值；`..Default::default()` 会把它们留给
+        // SeaORM 的默认值，而实体并未声明默认值，PostgreSQL/SQLite 均会报约束错误。
         proxy_cache_entry::ActiveModel {
             namespace: Set(request.namespace.code()),
             repository_code: Set(request.repository_code.clone()),
@@ -303,7 +306,16 @@ impl ProxyCacheMetadataService {
             size_bytes: Set(stored.size as i64),
             sha256: Set(stored.sha256.clone()),
             content_type: Set(Some(request.content_type.clone())),
+            state: Set(ProxyCacheEntryState::Stale.code()),
+            verified: Set(false),
+            domain_registered: Set(false),
             file_modified_at: Set(file_modified_at),
+            fetched_at: Set(0),
+            last_validated_at: Set(0),
+            last_access_at: Set(now),
+            expires_at: Set(0),
+            created_at: Set(now),
+            updated_at: Set(now),
             ..Default::default()
         }
     }
