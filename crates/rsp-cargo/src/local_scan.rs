@@ -1033,7 +1033,7 @@ impl LocalScanService {
                     return Ok(ImportOutcome {
                         imported: 0,
                         skipped: 1,
-                        message: "rustup 域尚未迁移，本次跳过".to_owned(),
+                        message: "未注入 rustup 扫描委托，本次跳过".to_owned(),
                         registry_code: None,
                     });
                 };
@@ -1244,7 +1244,7 @@ impl LocalScanService {
                 "rustup",
                 LocalScanFileType::MetadataRecord,
                 1,
-                "rustup 域尚未迁移，本次跳过 rustup 存储对账",
+                "未注入 rustup 扫描委托，本次跳过 rustup 存储对账",
             );
         }
         let response = accumulator.finish();
