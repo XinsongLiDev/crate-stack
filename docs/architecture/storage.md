@@ -75,6 +75,7 @@ data/
 - 上游 channel manifest 落在 `rustup/dist-cache/dist/channel-rust-{channel}.toml` 与 `rustup/dist-cache/dist/{yyyy-mm-dd}/channel-rust-{channel}.toml`。
 - 重写后的客户端 manifest 落在同目录的 `client-manifests/` 下，校验文件为 `{fileName}.sha256`，内容格式 `{sha256}  {fileName}\n`。
 - update 通道文件落在 `rustup/update-cache/{path}`，与上游相对路径一致。
+- 同步任务开启 `includeRustup` 时，预缓存 update-root 目录结构：`rustup/update-cache/release-stable.toml`、`rustup/update-cache/archive/{rustup-version}/{triple}/rustup-init[.exe]` 与其 `.sha256`、`rustup/update-cache/dist/{triple}/rustup-init[.exe]` 与其 `.sha256`。这四类文件同时登记 artifact（`kind = 2`、`source = 3`），避免被孤儿回收。
 
 ## 生命周期
 
