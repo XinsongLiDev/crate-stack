@@ -80,7 +80,7 @@ Java 版每项能力在 Rust 版的状态，作为迁移进度唯一事实来源
 | 本地扫描配置 | `GET /api/local-scans/config` | 已实现（返回收件箱根、存储根、`fixedDelay` ISO-8601 时长与稳定期阈值） |
 | 导入收件箱扫描 | `POST /api/local-scans/import-inbox` | 已实现（4 个子目录、稳定期等待、归档到 `processed/` 或 `failed/`；rustup 单文件与 v2 离线包经委托导入） |
 | 元数据重建 | `POST /api/local-scans/rebuild-metadata` | 已实现（Cargo 制品路径/大小/摘要修复与版本补登记；rustup 包文件元数据、快照统计与 channel 指针恢复） |
-| 存储对账 | `POST /api/local-scans/storage-reconcile` | 已实现（Cargo 与 rustup 存储补登记、manifest 快照重建、包文件关联与缺失记录清理） |
+| 存储对账 | `POST /api/local-scans/storage-reconcile` | 已实现（Cargo 与 rustup 存储补登记、manifest 快照重建、包文件关联与缺失记录清理；批量摘要走 `Sha256MtimeCache` 并行索引） |
 | 扫描任务创建 | `POST /api/local-scans/tasks` | 已实现（任务类型 5/6/7，标题带「（预检）」标记） |
 | 扫描任务查询 | `GET /api/local-scans/tasks/{jobId}` | 已实现 |
 | 扫描任务取消 | `POST /api/local-scans/tasks/{jobId}/cancel` | 已实现（已终态直接返回，否则标记 `CANCELED`） |
