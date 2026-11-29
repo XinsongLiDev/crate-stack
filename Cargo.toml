@@ -18,6 +18,13 @@ rust-version = "1.94"
 license = "Apache-2.0"
 publish = false
 
+[profile.release]
+# 单二进制交付：体积与吞吐优先，保留 unwind 以便 CatchPanicLayer 兜住请求级 panic。
+opt-level = 3
+lto = "thin"
+codegen-units = 4
+strip = "symbols"
+
 [workspace.dependencies]
 rsp-common = { path = "crates/rsp-common" }
 rsp-config = { path = "crates/rsp-config" }
