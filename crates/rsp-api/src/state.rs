@@ -55,7 +55,10 @@ impl AppState {
         let storage = storage_of(&config);
         let provider =
             CargoProxyIndexProvider::new(database.clone(), config.clone(), storage.clone());
-        let cargo_index = Arc::new(CargoIndexService::new(database.clone(), provider));
+        let cargo_index = Arc::new(
+            CargoIndexService::new(database.clone(), provider)
+                .with_proxy_index_enabled(config.cargo.merge.proxy_index_enabled),
+        );
         let export_capacity = ExportCapacityGuard::from_config(&config);
         let job_queue = if config.job_queue.enabled {
             Some(JobQueue::new(&config.job_queue))

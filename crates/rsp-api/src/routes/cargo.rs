@@ -215,8 +215,12 @@ async fn download(
         Ok(file) => {
             crate_file_response(file.path, file.file_name, file.sha256, &headers, None).await
         }
-        Err(error) if error.code() == rsp_common::ErrorCode::CrateVersionNotFound => {
-            // 本地缺失时回源代理缓存，与 Java 版 download 的代理回退语义一致。
+        Err(error)
+            if error.code() == rsp_common::ErrorCode::CrateVersionNotFound
+                && state.config().cargo.merge.proxy_index_enabled =>
+        {
+            // 本地缺失时回源代理缓存；与 Java 版一致，关闭合并后不再回源，
+            // 否则 Cargo 会拿到索引却无法下载对应 crate。
             let proxy = match proxy_crate_service(&state) {
                 Ok(service) => service,
                 Err(error) => return cargo_error(error),

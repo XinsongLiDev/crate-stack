@@ -68,6 +68,7 @@ impl ProxyIndexProvider for NoProxyIndex {
 pub struct CargoIndexService<P: ProxyIndexProvider> {
     db: DatabaseConnection,
     provider: P,
+    proxy_index_enabled: bool,
     cache: Mutex<IndexCache>,
 }
 
@@ -77,8 +78,24 @@ impl<P: ProxyIndexProvider> CargoIndexService<P> {
         Self {
             db,
             provider,
+            proxy_index_enabled: true,
             cache: Mutex::new(IndexCache::default()),
         }
+    }
+
+    /// 设置是否把上游代理索引合并进 sparse index。
+    ///
+    /// 对应 Java `cargo.merge.proxy-index-enabled`：关闭后索引只输出本地版本，
+    /// 下载入口也不再回源代理。
+    #[must_use]
+    pub fn with_proxy_index_enabled(mut self, enabled: bool) -> Self {
+        self.proxy_index_enabled = enabled;
+        self
+    }
+
+    /// 是否合并上游代理索引。
+    pub fn proxy_index_enabled(&self) -> bool {
+        self.proxy_index_enabled
     }
 
     /// 读取 sparse index 快照。
@@ -98,7 +115,12 @@ impl<P: ProxyIndexProvider> CargoIndexService<P> {
         }
 
         let versions = self.hosted_versions(&registry, &crate_name).await?;
-        let upstream = self.provider.read(&registry, &normalized_path).await?;
+        // 关闭合并时完全跳过上游，避免代理索引绕过 `cargo.merge.proxy-index-enabled`。
+        let upstream = if self.proxy_index_enabled {
+            self.provider.read(&registry, &normalized_path).await?
+        } else {
+            None
+        };
         let snapshot = build_snapshot(&versions, upstream.as_ref(), now)?;
         self.store(cache_key, snapshot.clone());
         Ok(snapshot)
