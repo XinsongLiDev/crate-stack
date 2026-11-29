@@ -3,69 +3,27 @@
 //! 需要本地 PostgreSQL：默认 postgres://rust_rsp:rust_rsp@127.0.0.1:5432/postgres，
 //! 可用 RSP_TEST_DATABASE_URL 覆盖。数据库不可用时测试直接跳过并打印提示。
 
-use axum_test::TestServer;
-use rsp_api::AppState;
-use rsp_config::{Config, DeploymentMode};
-use rsp_infra::entity::{artifact, repository};
-use sea_orm::{
-    ActiveModelTrait, ConnectOptions, ConnectionTrait, Database, DatabaseConnection, Set,
-};
-use serde_json::Value;
+mod common;
 
-/// 测试 schema 序号，保证并行测试互不干扰。
-static SCHEMA_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
+/// 测试数据库连接串，来自 `rsp_infra::testing`。
 fn database_url() -> String {
     rsp_infra::testing::database_url()
 }
 
+use axum_test::TestServer;
+use rsp_api::AppState;
+use rsp_config::{Config, DeploymentMode};
+use rsp_infra::entity::{artifact, repository};
+use sea_orm::{ActiveModelTrait, DatabaseConnection, Set};
+use serde_json::Value;
+
 /// 准备独立 schema 的数据库连接并执行迁移。
 async fn prepare() -> Option<DatabaseConnection> {
-    let url = database_url();
-    let admin = match Database::connect(url.as_str()).await {
-        Ok(conn) => conn,
-        Err(error) => {
-            return rsp_infra::testing::skip(format!(
-                "跳过系统域集成测试：无法连接数据库（{error}）"
-            ));
-        }
-    };
-    let schema = format!(
-        "rsp_system_it_{}_{}",
-        std::process::id(),
-        SCHEMA_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-    );
-    let drop_sql = format!("DROP SCHEMA IF EXISTS {schema} CASCADE");
-    let create_sql = format!("CREATE SCHEMA IF NOT EXISTS {schema}");
-    if let Err(error) = admin.execute_unprepared(&drop_sql).await {
-        return rsp_infra::testing::skip(format!(
-            "跳过系统域集成测试：清理 schema 失败（{error}）"
-        ));
-    }
-    if let Err(error) = admin.execute_unprepared(&create_sql).await {
-        return rsp_infra::testing::skip(format!(
-            "跳过系统域集成测试：创建 schema 失败（{error}）"
-        ));
-    }
-
-    let mut options = ConnectOptions::new(url.clone());
-    options
-        .max_connections(5)
-        .min_connections(1)
-        .sqlx_logging(false)
-        .set_schema_search_path(schema);
-    let database = match Database::connect(options).await {
-        Ok(conn) => conn,
-        Err(error) => {
-            return rsp_infra::testing::skip(format!(
-                "跳过系统域集成测试：连接 schema 失败（{error}）"
-            ));
-        }
-    };
-    if let Err(error) = rsp_infra::run_migrations(&database).await {
-        return rsp_infra::testing::skip(format!("跳过系统域集成测试：迁移失败（{error}）"));
-    }
-    Some(database)
+    common::prepare_database(common::EnvOptions::new(
+        "跳过系统域集成测试",
+        "rsp_system_it",
+    ))
+    .await
 }
 
 /// 构造指向测试库的配置。

@@ -4,87 +4,32 @@
 //! 可用 RSP_TEST_DATABASE_URL 覆盖。每个测试在独立 schema 中执行全部迁移，
 //! 数据库不可用时测试直接跳过并打印提示。
 
+mod common;
+
+/// 用完整路由构造测试服务器。
+fn server(state: Arc<AppState>) -> TestServer {
+    common::server(state)
+}
+
 use std::sync::Arc;
 
 use axum::routing::get;
 use axum::{Router, response::IntoResponse};
 use axum_test::TestServer;
 use rsp_api::AppState;
-use rsp_config::Config;
 use rsp_infra::entity::{proxy_repository, repository, repository_proxy_binding};
-use sea_orm::{
-    ActiveModelTrait, ConnectOptions, ConnectionTrait, Database, DatabaseConnection, Set,
-};
+use sea_orm::{ActiveModelTrait, DatabaseConnection, Set};
 
-/// 测试 schema 序号，保证并行测试互不干扰。
-static SCHEMA_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
-fn database_url() -> String {
-    rsp_infra::testing::database_url()
-}
-
-/// 准备独立 schema 的数据库连接并执行迁移。
+/// 准备集成测试环境。
 async fn prepare() -> Option<(Arc<AppState>, DatabaseConnection)> {
-    let url = database_url();
-    let admin = match Database::connect(url.as_str()).await {
-        Ok(conn) => conn,
-        Err(error) => {
-            return rsp_infra::testing::skip(format!(
-                "跳过 rustup 代理集成测试：无法连接数据库（{error}）"
-            ));
-        }
-    };
-    let schema = format!(
-        "rsp_rustup_proxy_it_{}_{}",
-        std::process::id(),
-        SCHEMA_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-    );
-    let drop_sql = format!("DROP SCHEMA IF EXISTS {schema} CASCADE");
-    let create_sql = format!("CREATE SCHEMA IF NOT EXISTS {schema}");
-    if let Err(error) = admin.execute_unprepared(&drop_sql).await {
-        return rsp_infra::testing::skip(format!(
-            "跳过 rustup 代理集成测试：清理 schema 失败（{error}）"
-        ));
-    }
-    if let Err(error) = admin.execute_unprepared(&create_sql).await {
-        return rsp_infra::testing::skip(format!(
-            "跳过 rustup 代理集成测试：创建 schema 失败（{error}）"
-        ));
-    }
-
-    let mut options = ConnectOptions::new(url.clone());
-    options
-        .max_connections(5)
-        .min_connections(1)
-        .sqlx_logging(false)
-        .set_schema_search_path(schema);
-    let database = match Database::connect(options).await {
-        Ok(conn) => conn,
-        Err(error) => {
-            return rsp_infra::testing::skip(format!(
-                "跳过 rustup 代理集成测试：连接 schema 失败（{error}）"
-            ));
-        }
-    };
-    if let Err(error) = rsp_infra::run_migrations(&database).await {
-        return rsp_infra::testing::skip(format!("跳过 rustup 代理集成测试：迁移失败（{error}）"));
-    }
-
-    let mut config = Config::default();
-    config.database.url = url;
-    config.deployment.mode = rsp_config::DeploymentMode::Mixed;
-    config.storage.root = std::env::temp_dir().join(format!(
-        "rsp-rustup-proxy-it-{}-{}",
-        std::process::id(),
-        SCHEMA_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-    ));
-    let state = AppState::with_database(config, database.clone());
-    Some((state, database))
-}
-
-/// 构造测试服务器。
-fn server(state: Arc<AppState>) -> TestServer {
-    TestServer::new(rsp_api::build_router(state)).expect("测试服务器构建失败")
+    let env = common::prepare_with(
+        common::EnvOptions::new("跳过 rustup 代理集成测试", "rsp_rustup_proxy_it"),
+        |config| {
+            config.deployment.mode = rsp_config::DeploymentMode::Mixed;
+        },
+    )
+    .await?;
+    Some((env.state, env.database))
 }
 
 /// 启动上游桩服务并返回根地址。

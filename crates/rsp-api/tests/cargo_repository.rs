@@ -2,6 +2,13 @@
 //!
 //! 需要本地 PostgreSQL（同 cargo.rs）。数据库不可用时跳过。
 
+mod common;
+
+/// 用完整路由构造测试服务器。
+fn server(state: Arc<AppState>) -> TestServer {
+    common::server(state)
+}
+
 use std::io::Write;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -9,72 +16,20 @@ use std::sync::Arc;
 use axum_test::TestServer;
 use axum_test::multipart::{MultipartForm, Part};
 use rsp_api::AppState;
-use rsp_config::Config;
 use rsp_infra::entity::crate_version;
-use sea_orm::{
-    ConnectOptions, ConnectionTrait, Database, DatabaseConnection, EntityTrait, PaginatorTrait,
-};
+use sea_orm::{DatabaseConnection, EntityTrait, PaginatorTrait};
 use serde_json::{Value, json};
 
-static SCHEMA_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
-fn database_url() -> String {
-    rsp_infra::testing::database_url()
-}
-
-/// 准备独立 schema 与独立存储根目录。
+/// 准备集成测试环境。
 async fn prepare() -> Option<(Arc<AppState>, DatabaseConnection, PathBuf)> {
-    let url = database_url();
-    let admin = match Database::connect(url.as_str()).await {
-        Ok(conn) => conn,
-        Err(error) => {
-            return rsp_infra::testing::skip(format!(
-                "跳过 Cargo 仓库导入导出集成测试：无法连接数据库（{error}）"
-            ));
-        }
-    };
-    let seq = SCHEMA_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let schema = format!("rsp_bundle_it_{}_{}", std::process::id(), seq);
-    let drop_sql = format!("DROP SCHEMA IF EXISTS {schema} CASCADE");
-    let create_sql = format!("CREATE SCHEMA IF NOT EXISTS {schema}");
-    if admin.execute_unprepared(&drop_sql).await.is_err()
-        || admin.execute_unprepared(&create_sql).await.is_err()
-    {
-        return rsp_infra::testing::skip("跳过 Cargo 仓库导入导出集成测试：准备 schema 失败");
-    }
-    let mut options = ConnectOptions::new(url.clone());
-    options
-        .max_connections(5)
-        .min_connections(1)
-        .sqlx_logging(false)
-        .set_schema_search_path(schema);
-    let database = match Database::connect(options).await {
-        Ok(conn) => conn,
-        Err(error) => {
-            return rsp_infra::testing::skip(format!(
-                "跳过 Cargo 仓库导入导出集成测试：连接 schema 失败（{error}）"
-            ));
-        }
-    };
-    if rsp_infra::run_migrations(&database).await.is_err() {
-        return rsp_infra::testing::skip("跳过 Cargo 仓库导入导出集成测试：迁移失败");
-    }
-    let storage_root =
-        std::env::temp_dir().join(format!("rsp-bundle-it-{}-{}", std::process::id(), seq));
-    if std::fs::create_dir_all(&storage_root).is_err() {
-        return rsp_infra::testing::skip("跳过 Cargo 仓库导入导出集成测试：创建存储目录失败");
-    }
-    let mut config = Config::default();
-    config.database.url = url;
-    config.storage.root = storage_root.clone();
-    // 集成测试运行在 tmpfs 上，默认 10 GiB 最小保留空间会直接拒绝导出。
-    config.export_capacity.min_free_bytes = 0;
-    let state = AppState::with_database(config, database.clone());
-    Some((state, database, storage_root))
-}
-
-fn server(state: Arc<AppState>) -> TestServer {
-    TestServer::new(rsp_api::build_router(state)).expect("测试服务器构建失败")
+    let env = common::prepare_with(
+        common::EnvOptions::new("跳过 Cargo 仓库导入导出集成测试", "rsp_bundle_it"),
+        |config| {
+            config.export_capacity.min_free_bytes = 0;
+        },
+    )
+    .await?;
+    Some((env.state, env.database, env.root))
 }
 
 /// 构造一个合法的 `.crate` 包（gzip + tar，内含 `{name}-{version}/Cargo.toml`）。

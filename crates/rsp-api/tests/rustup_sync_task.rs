@@ -2,6 +2,13 @@
 //!
 //! 需要本地 PostgreSQL（同 rustup_channel.rs）。数据库不可用时跳过。
 
+mod common;
+
+/// 用完整路由构造测试服务器。
+fn server(state: Arc<AppState>) -> TestServer {
+    common::server(state)
+}
+
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -10,73 +17,23 @@ use axum::Router;
 use axum::routing::get;
 use axum_test::TestServer;
 use rsp_api::AppState;
-use rsp_config::Config;
 use rsp_infra::entity::{proxy_repository, repository, repository_proxy_binding};
-use sea_orm::{
-    ActiveModelTrait, ConnectOptions, ConnectionTrait, Database, DatabaseConnection, Set,
-};
+use sea_orm::{ActiveModelTrait, DatabaseConnection, Set};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-static SCHEMA_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
-fn database_url() -> String {
-    rsp_infra::testing::database_url()
-}
-
+/// 准备集成测试环境。
 async fn prepare() -> Option<(Arc<AppState>, DatabaseConnection, PathBuf)> {
-    let url = database_url();
-    let admin = match Database::connect(url.as_str()).await {
-        Ok(conn) => conn,
-        Err(error) => {
-            return rsp_infra::testing::skip(format!(
-                "跳过 rustup 同步任务集成测试：无法连接数据库（{error}）"
-            ));
-        }
-    };
-    let seq = SCHEMA_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let schema = format!("rsp_rustup_sync_task_it_{}_{}", std::process::id(), seq);
-    let drop_sql = format!("DROP SCHEMA IF EXISTS {schema} CASCADE");
-    let create_sql = format!("CREATE SCHEMA IF NOT EXISTS {schema}");
-    if admin.execute_unprepared(&drop_sql).await.is_err()
-        || admin.execute_unprepared(&create_sql).await.is_err()
-    {
-        return rsp_infra::testing::skip("跳过 rustup 同步任务集成测试：准备 schema 失败");
-    }
-    let mut options = ConnectOptions::new(url.clone());
-    options
-        .max_connections(5)
-        .min_connections(1)
-        .sqlx_logging(false)
-        .set_schema_search_path(schema);
-    let database = match Database::connect(options).await {
-        Ok(conn) => conn,
-        Err(error) => {
-            return rsp_infra::testing::skip(format!(
-                "跳过 rustup 同步任务集成测试：连接 schema 失败（{error}）"
-            ));
-        }
-    };
-    if rsp_infra::run_migrations(&database).await.is_err() {
-        return rsp_infra::testing::skip("跳过 rustup 同步任务集成测试：迁移失败");
-    }
-    let root = std::env::temp_dir().join(format!(
-        "rsp-rustup-sync-task-it-{}-{seq}",
-        std::process::id()
-    ));
-    let mut config = Config::default();
-    config.database.url = url;
-    config.deployment.mode = rsp_config::DeploymentMode::Mixed;
-    config.storage.root = root.clone();
-    // 统计刷新改为脏标记周期批处理，测试里用短周期并启动同名后台循环。
-    config.rustup_sync.counter_refresh_delay_ms = 50;
-    let state = AppState::with_database(config, database.clone());
-    rsp_api::spawn_rustup_sync_counter_refresh(Arc::clone(&state));
-    Some((state, database, root))
-}
-
-fn server(state: Arc<AppState>) -> TestServer {
-    TestServer::new(rsp_api::build_router(state)).expect("测试服务器构建失败")
+    let env = common::prepare_with(
+        common::EnvOptions::new("跳过 rustup 同步任务集成测试", "rsp_rustup_sync_task_it"),
+        |config| {
+            config.deployment.mode = rsp_config::DeploymentMode::Mixed;
+            config.rustup_sync.counter_refresh_delay_ms = 50;
+        },
+    )
+    .await?;
+    rsp_api::spawn_rustup_sync_counter_refresh(Arc::clone(&env.state));
+    Some((env.state, env.database, env.root))
 }
 
 /// 启动上游桩服务，返回根地址。
