@@ -104,6 +104,30 @@ fn apply_env(config: &mut Config) -> Result<(), ConfigError> {
     if let Some(value) = parse_env::<u64>("RSP_SERVER__REQUEST_TIMEOUT_MS")? {
         config.server.request_timeout_ms = value;
     }
+    if let Some(value) = parse_env::<bool>("RSP_LOGGING__FILE_ENABLED")? {
+        config.logging.file_enabled = value;
+    }
+    if let Some(value) = env("RSP_LOGGING__DIRECTORY") {
+        config.logging.directory = value.into();
+    }
+    if let Some(value) = env("RSP_LOGGING__MAX_FILE_SIZE") {
+        config.logging.max_file_size = value.parse().map_err(|_| ConfigError::Env {
+            key: "RSP_LOGGING__MAX_FILE_SIZE".to_owned(),
+            value,
+        })?;
+    }
+    if let Some(value) = parse_env::<u64>("RSP_LOGGING__ARCHIVE_AFTER_DAYS")? {
+        config.logging.archive_after_days = value;
+    }
+    if let Some(value) = env("RSP_LOGGING__MAX_TOTAL_SIZE") {
+        config.logging.max_total_size = value.parse().map_err(|_| ConfigError::Env {
+            key: "RSP_LOGGING__MAX_TOTAL_SIZE".to_owned(),
+            value,
+        })?;
+    }
+    if let Some(value) = parse_env::<u64>("RSP_LOGGING__CLEANUP_INTERVAL_MS")? {
+        config.logging.cleanup_interval_ms = value;
+    }
     if let Some(value) = env("RSP_DATABASE__URL") {
         config.database.url = value;
     }
@@ -160,6 +184,11 @@ fn normalize(config: &mut Config) {
 fn validate(config: &Config) -> Result<(), ConfigError> {
     if config.server.port == 0 {
         return Err(ConfigError::Invalid("server.port 不能为 0".to_owned()));
+    }
+    if config.logging.cleanup_interval_ms == 0 {
+        return Err(ConfigError::Invalid(
+            "logging.cleanup_interval_ms 必须大于 0".to_owned(),
+        ));
     }
     if config.database.max_connections == 0 {
         return Err(ConfigError::Invalid(

@@ -9,6 +9,15 @@ forward_headers = true
 shutdown_timeout_ms = 30000
 request_timeout_ms = 30000
 
+# 文件日志：按自然日切分，单日超过上限追加序号分片；空白日不归档。
+[logging]
+file_enabled = true
+directory = "./logs"
+max_file_size = "50MiB"       # 支持 10MiB / 10MB / 1.5GiB 等自适应单位，0 表示不限
+archive_after_days = 15       # 超过天数打包为 .gz，0 表示不压缩
+max_total_size = "1GiB"       # 总量上限，0 表示不限；超出按时间升序删除最旧文件（优先压缩包）
+cleanup_interval_ms = 3600000 # 归档与清理检查周期
+
 [database]
 url = "postgres://rust_rsp:rust_rsp@localhost:5432/rust_rsp"
 max_connections = 20

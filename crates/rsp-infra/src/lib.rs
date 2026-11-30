@@ -5,6 +5,7 @@
 pub mod db;
 pub mod entity;
 pub mod error;
+pub mod logging;
 pub mod storage;
 pub mod testing;
 

@@ -3,19 +3,14 @@
 use std::sync::Arc;
 
 use rsp_api::AppState;
-use tracing_subscriber::EnvFilter;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    // 结构化 JSON 日志：字段可被采集端直接解析，禁止改回纯文本。
-    tracing_subscriber::fmt()
-        .json()
-        .with_env_filter(
-            EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
-        )
-        .init();
-
     let config = rsp_config::load_default()?;
+    // 结构化 JSON 日志：字段可被采集端直接解析，禁止改回纯文本。
+    // 文件滚动、归档与清理由 [logging] 配置驱动，见 docs/protocols/config.md。
+    rsp_infra::logging::init_logging(&config.logging)?;
+    rsp_infra::logging::spawn_log_maintenance(config.logging.clone());
     let addr = format!("{}:{}", config.server.host, config.server.port);
     let shutdown_timeout = std::time::Duration::from_millis(config.server.shutdown_timeout_ms);
 

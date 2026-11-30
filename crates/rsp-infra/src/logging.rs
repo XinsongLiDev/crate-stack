@@ -1,0 +1,399 @@
+//! 文件日志：按自然日切分、单文件大小滚动、超期 gzip 归档与总量清理。
+//!
+//! 文件名约定：rsp-YYYY-MM-DD.log，同一天内超出大小上限时滚动为
+//! rsp-YYYY-MM-DD.N.log（N 从 1 递增）；压缩后追加 .gz。
+//! 没有日志数据的日期不会产生任何文件，自然也不会产生归档。
+
+use std::fs::{self, File, FileTimes, OpenOptions};
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use chrono::{Local, NaiveDate};
+use flate2::Compression;
+use flate2::write::GzEncoder;
+use rsp_config::LoggingConfig;
+
+/// 初始化全局结构化 JSON 日志；file_enabled = false 时仅输出到 stdout。
+pub fn init_logging(config: &LoggingConfig) -> Result<(), Box<dyn std::error::Error>> {
+    let builder = tracing_subscriber::fmt().json().with_env_filter(
+        tracing_subscriber::EnvFilter::try_from_default_env()
+            .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
+    );
+    if config.file_enabled {
+        fs::create_dir_all(&config.directory)?;
+        let writer = RotatingFileWriter::new(config)?;
+        maintain(
+            &config.directory,
+            config.archive_after_days,
+            config.max_total_size.as_bytes(),
+            None,
+        )?;
+        builder
+            .with_writer(Mutex::new(writer))
+            .try_init()
+            .map_err(|error| format!("初始化文件日志失败: {error}"))?;
+    } else {
+        builder
+            .try_init()
+            .map_err(|error| format!("初始化日志失败: {error}"))?;
+    }
+    Ok(())
+}
+
+/// 启动后台归档与清理循环；无压缩需求且无总量上限时不启动。
+pub fn spawn_log_maintenance(config: LoggingConfig) {
+    if !config.file_enabled
+        || (config.archive_after_days == 0 && config.max_total_size.as_bytes() == 0)
+    {
+        return;
+    }
+    let directory = config.directory.clone();
+    let archive_after_days = config.archive_after_days;
+    let max_total_size = config.max_total_size.as_bytes();
+    let interval_ms = config.cleanup_interval_ms;
+    tokio::spawn(async move {
+        let mut ticker = tokio::time::interval(Duration::from_millis(interval_ms));
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            ticker.tick().await;
+            let directory = directory.clone();
+            match tokio::task::spawn_blocking(move || {
+                maintain(&directory, archive_after_days, max_total_size, None)
+            })
+            .await
+            {
+                Ok(Ok(count)) if count > 0 => tracing::info!(count, "日志归档与清理完成"),
+                Ok(Ok(_)) => {}
+                Ok(Err(error)) => tracing::warn!(%error, "日志归档与清理失败"),
+                Err(error) => tracing::warn!(%error, "日志归档与清理任务异常退出"),
+            }
+        }
+    });
+}
+
+#[derive(Debug)]
+struct RotatingFileWriter {
+    directory: PathBuf,
+    active_path: PathBuf,
+    file: Option<File>,
+    date: NaiveDate,
+    sequence: u32,
+    written: u64,
+    max_file_size: u64,
+    archive_after_days: u64,
+    max_total_size: u64,
+}
+
+impl RotatingFileWriter {
+    fn new(config: &LoggingConfig) -> io::Result<Self> {
+        let date = Local::now().date_naive();
+        let mut sequence = 0;
+        loop {
+            let path = log_path(&config.directory, date, sequence, false);
+            if !path.exists() {
+                let file = open_log_file(&path)?;
+                let written = fs::metadata(&path)?.len();
+                return Ok(Self {
+                    directory: config.directory.clone(),
+                    active_path: path,
+                    file: Some(file),
+                    date,
+                    sequence,
+                    written,
+                    max_file_size: config.max_file_size.as_bytes(),
+                    archive_after_days: config.archive_after_days,
+                    max_total_size: config.max_total_size.as_bytes(),
+                });
+            }
+            sequence += 1;
+        }
+    }
+
+    fn rotate_to(&mut self, date: NaiveDate, sequence: u32) -> io::Result<()> {
+        self.file.take();
+        maintain(
+            &self.directory,
+            self.archive_after_days,
+            self.max_total_size,
+            Some(&self.active_path),
+        )?;
+        let path = log_path(&self.directory, date, sequence, false);
+        self.file = Some(open_log_file(&path)?);
+        self.date = date;
+        self.sequence = sequence;
+        self.active_path = path;
+        self.written = 0;
+        Ok(())
+    }
+}
+
+impl Write for RotatingFileWriter {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let today = Local::now().date_naive();
+        if today != self.date {
+            self.rotate_to(today, 0)?;
+        } else if self.max_file_size > 0
+            && self.written > 0
+            && self.written.saturating_add(buf.len() as u64) > self.max_file_size
+        {
+            self.rotate_to(today, self.sequence + 1)?;
+        }
+        let file = self
+            .file
+            .as_mut()
+            .ok_or_else(|| io::Error::new(io::ErrorKind::BrokenPipe, "日志文件未打开"))?;
+        file.write_all(buf)?;
+        self.written = self.written.saturating_add(buf.len() as u64);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        match self.file.as_mut() {
+            Some(file) => file.flush(),
+            None => Ok(()),
+        }
+    }
+}
+
+fn open_log_file(path: &Path) -> io::Result<File> {
+    OpenOptions::new().create(true).append(true).open(path)
+}
+
+fn log_path(directory: &Path, date: NaiveDate, sequence: u32, compressed: bool) -> PathBuf {
+    let name = if sequence == 0 {
+        format!("rsp-{date}.log")
+    } else {
+        format!("rsp-{date}.{sequence}.log")
+    };
+    let name = if compressed {
+        format!("{name}.gz")
+    } else {
+        name
+    };
+    directory.join(name)
+}
+
+/// 从文件名解析日志日期，非日志文件或文件名非法时返回 None。
+pub fn parse_log_date(name: &str) -> Option<NaiveDate> {
+    let rest = name.strip_prefix("rsp-")?;
+    let date_part = rest.get(..10)?;
+    NaiveDate::parse_from_str(date_part, "%Y-%m-%d").ok()
+}
+
+fn is_compressed(name: &str) -> bool {
+    name.ends_with(".log.gz")
+}
+
+fn is_log_file(name: &str) -> bool {
+    parse_log_date(name).is_some() && (name.ends_with(".log") || is_compressed(name))
+}
+
+fn modified(path: &Path) -> SystemTime {
+    fs::metadata(path)
+        .and_then(|meta| meta.modified())
+        .unwrap_or(UNIX_EPOCH)
+}
+
+/// 把超过天数的未压缩日志打包为 .gz，返回本次压缩文件数。
+pub fn compress_expired(
+    directory: &Path,
+    archive_after_days: u64,
+    today: NaiveDate,
+) -> io::Result<usize> {
+    if archive_after_days == 0 {
+        return Ok(0);
+    }
+    let Some(cutoff) = today.checked_sub_signed(chrono::Duration::days(archive_after_days as i64))
+    else {
+        return Ok(0);
+    };
+    let mut count = 0;
+    for entry in fs::read_dir(directory)? {
+        let entry = entry?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if !is_log_file(&name) || is_compressed(&name) {
+            continue;
+        }
+        let Some(date) = parse_log_date(&name) else {
+            continue;
+        };
+        if date > cutoff {
+            continue;
+        }
+        let source = entry.path();
+        let target = directory.join(format!("{name}.gz"));
+        if target.exists() {
+            continue;
+        }
+        if fs::metadata(&source)?.len() == 0 {
+            let _ = fs::remove_file(&source);
+            continue;
+        }
+        let mut input = File::open(&source)?;
+        let output = File::create(&target)?;
+        let mut encoder = GzEncoder::new(output, Compression::default());
+        io::copy(&mut input, &mut encoder)?;
+        encoder.finish()?;
+        let modified = modified(&source)
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default();
+        let _ = File::open(&target).and_then(|file| {
+            file.set_times(
+                FileTimes::new()
+                    .set_accessed(UNIX_EPOCH + modified)
+                    .set_modified(UNIX_EPOCH + modified),
+            )
+        });
+        fs::remove_file(&source)?;
+        count += 1;
+    }
+    Ok(count)
+}
+
+/// 按修改时间升序清理日志，优先删除压缩包，返回删除文件数。
+pub fn enforce_total_limit(
+    directory: &Path,
+    max_total_size: u64,
+    active: Option<&Path>,
+) -> io::Result<usize> {
+    if max_total_size == 0 {
+        return Ok(0);
+    }
+    let mut entries = Vec::new();
+    let mut total = 0u64;
+    for entry in fs::read_dir(directory)? {
+        let entry = entry?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if !is_log_file(&name) {
+            continue;
+        }
+        let path = entry.path();
+        if active.is_some_and(|active| active == path) {
+            continue;
+        }
+        let size = fs::metadata(&path)?.len();
+        total = total.saturating_add(size);
+        entries.push((modified(&path), is_compressed(&name), path));
+    }
+    if total <= max_total_size {
+        return Ok(0);
+    }
+    // 时间升序；同一时刻优先删除压缩包。
+    entries.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| b.1.cmp(&a.1)));
+    let mut removed = 0;
+    for (_, _, path) in entries {
+        if total <= max_total_size {
+            break;
+        }
+        let size = fs::metadata(&path).map(|meta| meta.len()).unwrap_or(0);
+        if fs::remove_file(&path).is_ok() {
+            total = total.saturating_sub(size);
+            removed += 1;
+        }
+    }
+    Ok(removed)
+}
+
+/// 一次完整的归档与清理；active 为当前写入中的文件，清理时跳过。
+pub fn maintain(
+    directory: &Path,
+    archive_after_days: u64,
+    max_total_size: u64,
+    active: Option<&Path>,
+) -> io::Result<usize> {
+    if !directory.exists() {
+        return Ok(0);
+    }
+    let compressed = compress_expired(directory, archive_after_days, Local::now().date_naive())?;
+    let removed = enforce_total_limit(directory, max_total_size, active)?;
+    Ok(compressed + removed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn setup() -> tempfile::TempDir {
+        tempfile::tempdir().expect("临时目录应可创建")
+    }
+
+    #[test]
+    fn parse_log_date_recognises_plain_and_compressed() {
+        let day = NaiveDate::from_ymd_opt(2026, 11, 30).unwrap();
+        assert_eq!(parse_log_date("rsp-2026-11-30.log"), Some(day));
+        assert_eq!(parse_log_date("rsp-2026-11-30.2.log.gz"), Some(day));
+        assert_eq!(parse_log_date("other-2026-11-30.log"), None);
+        assert_eq!(parse_log_date("rsp-2026-13-01.log"), None);
+    }
+
+    #[test]
+    fn compress_expired_skips_recent_and_empty_days() {
+        let dir = setup();
+        let old = log_path(
+            dir.path(),
+            NaiveDate::from_ymd_opt(2026, 1, 1).unwrap(),
+            0,
+            false,
+        );
+        let recent = log_path(dir.path(), Local::now().date_naive(), 0, false);
+        fs::write(&old, b"old log").unwrap();
+        fs::write(&recent, b"recent log").unwrap();
+        let count = compress_expired(
+            dir.path(),
+            15,
+            NaiveDate::from_ymd_opt(2026, 11, 30).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(count, 1);
+        assert!(!old.exists());
+        assert!(dir.path().join("rsp-2026-01-01.log.gz").exists());
+        assert!(recent.exists());
+    }
+
+    #[test]
+    fn total_limit_removes_oldest_compressed_first() {
+        let dir = setup();
+        let base = NaiveDate::from_ymd_opt(2026, 1, 1).unwrap();
+        let mut paths = Vec::new();
+        for (i, compressed) in [(0, true), (1, false), (2, false)] {
+            let path = log_path(dir.path(), base, i, compressed);
+            fs::write(&path, vec![b'x'; 10]).unwrap();
+            let time = UNIX_EPOCH + Duration::from_secs(u64::from(i));
+            File::open(&path)
+                .unwrap()
+                .set_times(FileTimes::new().set_modified(time))
+                .unwrap();
+            paths.push(path);
+        }
+        // 活跃文件被排除，仅 paths[0] 与 paths[1] 计入总量（各 10 字节）。
+        let removed = enforce_total_limit(dir.path(), 15, Some(&paths[2])).unwrap();
+        assert_eq!(removed, 1);
+        assert!(!paths[0].exists(), "最旧的压缩包应优先删除");
+        assert!(paths[1].exists() && paths[2].exists());
+    }
+
+    #[test]
+    fn writer_rolls_on_size() {
+        let dir = setup();
+        let config = LoggingConfig {
+            directory: dir.path().to_path_buf(),
+            max_file_size: rsp_config::ByteSize::from_bytes(8),
+            ..LoggingConfig::default()
+        };
+        let mut writer = RotatingFileWriter::new(&config).unwrap();
+        writer.write_all(b"12345678").unwrap();
+        writer.write_all(b"abcdefgh").unwrap();
+        writer.flush().unwrap();
+        let today = Local::now().date_naive();
+        assert_eq!(
+            fs::read(log_path(dir.path(), today, 0, false)).unwrap(),
+            b"12345678"
+        );
+        assert_eq!(
+            fs::read(log_path(dir.path(), today, 1, false)).unwrap(),
+            b"abcdefgh"
+        );
+    }
+}

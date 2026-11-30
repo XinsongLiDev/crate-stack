@@ -3,7 +3,9 @@
 //! 键名、默认值与语义见 `docs/protocols/config.md`，改动必须同步该文档。
 //! 所有超时与时长统一使用毫秒，避免单位歧义。
 
+use std::fmt;
 use std::path::PathBuf;
+use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
 
@@ -12,6 +14,7 @@ use serde::{Deserialize, Serialize};
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
     pub server: ServerConfig,
+    pub logging: LoggingConfig,
     pub database: DatabaseConfig,
     pub storage: StorageConfig,
     pub deployment: DeploymentConfig,
@@ -59,6 +62,126 @@ impl Default for ServerConfig {
             forward_headers: true,
             shutdown_timeout_ms: 30_000,
             request_timeout_ms: 30_000,
+        }
+    }
+}
+
+/// 自适应单位的字节数：可写 `10485760`、`10MiB`、`10MB`、`1.5GiB`，等价于字节数。
+///
+/// 二进制单位 `KiB/MiB/GiB/TiB` 按 1024 换算，十进制单位 `KB/MB/GB/TB` 按 1000 换算；
+/// `B` 与裸数字按字节计。配置解析失败时启动即退出，禁止带病启动。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct ByteSize(u64);
+
+impl ByteSize {
+    /// 直接构造字节数。
+    pub const fn from_bytes(bytes: u64) -> Self {
+        Self(bytes)
+    }
+
+    /// 取底层字节数。
+    pub const fn as_bytes(self) -> u64 {
+        self.0
+    }
+}
+
+impl FromStr for ByteSize {
+    type Err = String;
+
+    fn from_str(input: &str) -> Result<Self, Self::Err> {
+        let trimmed = input.trim();
+        if trimmed.is_empty() {
+            return Err("字节数不能为空".to_owned());
+        }
+        let split = trimmed
+            .find(|c: char| !c.is_ascii_digit() && c != '.')
+            .unwrap_or(trimmed.len());
+        let (number, suffix) = trimmed.split_at(split);
+        if number.is_empty() {
+            return Err(format!("字节数 {input:?} 缺少数值部分"));
+        }
+        let value: f64 = number
+            .parse()
+            .map_err(|_| format!("字节数 {input:?} 数值非法"))?;
+        if !value.is_finite() || value < 0.0 {
+            return Err(format!("字节数 {input:?} 必须为有限非负数"));
+        }
+        let multiplier = match suffix.trim().to_ascii_uppercase().as_str() {
+            "" | "B" => 1u64,
+            "KIB" => 1024,
+            "MIB" => 1024 * 1024,
+            "GIB" => 1024 * 1024 * 1024,
+            "TIB" => 1024u64 * 1024 * 1024 * 1024,
+            "KB" => 1000,
+            "MB" => 1000 * 1000,
+            "GB" => 1000 * 1000 * 1000,
+            "TB" => 1000u64 * 1000 * 1000 * 1000,
+            other => {
+                return Err(format!(
+                    "字节数单位 {other:?} 不受支持，可用 B/KiB/MiB/GiB/TiB/KB/MB/GB/TB"
+                ));
+            }
+        };
+        let bytes = value * multiplier as f64;
+        if bytes >= u64::MAX as f64 {
+            return Err(format!("字节数 {input:?} 超出上限"));
+        }
+        Ok(Self(bytes as u64))
+    }
+}
+
+impl TryFrom<String> for ByteSize {
+    type Error = String;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        Self::from_str(&value)
+    }
+}
+
+impl From<ByteSize> for String {
+    fn from(value: ByteSize) -> Self {
+        value.0.to_string()
+    }
+}
+
+impl fmt::Display for ByteSize {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
+/// 日志滚动、归档、压缩与清理配置。
+///
+/// 日志文件按自然日切分（新一天写入新文件）；同一天内超过 `max_file_size` 时再滚动出序号分片。
+/// 空白日期不生成归档；超过 `archive_after_days` 天的日志打包为 `.gz`；清理时按修改时间升序删除
+/// 最旧文件，优先删除压缩包，直到总量不超过 `max_total_size`（两者为 0 表示不限制）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct LoggingConfig {
+    /// 是否启用文件日志，默认 `true`。
+    pub file_enabled: bool,
+    /// 日志目录，默认 `./logs`。
+    pub directory: PathBuf,
+    /// 单个日志文件最大字节数，默认 `50MiB`；0 表示不按大小滚动。
+    pub max_file_size: ByteSize,
+    /// 超过该天数（按本地日期）的日志打包为 `.gz`，默认 15；0 表示不压缩。
+    pub archive_after_days: u64,
+    /// 日志总量上限，默认 `1GiB`；0 表示不按总量清理。
+    pub max_total_size: ByteSize,
+    /// 归档与清理的后台检查周期，默认 3600000 ms（1 小时）。
+    pub cleanup_interval_ms: u64,
+}
+
+impl Default for LoggingConfig {
+    fn default() -> Self {
+        Self {
+            file_enabled: true,
+            directory: PathBuf::from("./logs"),
+            max_file_size: ByteSize(50 * 1024 * 1024),
+            archive_after_days: 15,
+            max_total_size: ByteSize(1024 * 1024 * 1024),
+            cleanup_interval_ms: 3_600_000,
         }
     }
 }

@@ -25,6 +25,15 @@ forward_headers = true
 shutdown_timeout_ms = 30000    # 优雅关闭最长等待
 request_timeout_ms = 30000     # 单请求最长处理时间，0 表示不限制
 
+[logging]
+# 文件日志；false 时仅 stdout。字节大小支持 B/KiB/MiB/GiB/TiB（1024）与 KB/MB/GB/TB（1000），0 表示不限制。
+file_enabled = true
+directory = "./logs"
+max_file_size = "50MiB"       # 单文件大小上限，0 不限制
+archive_after_days = 15       # 超过天数打包为 .gz；0 不压缩
+max_total_size = "1GiB"       # 目录下日志总量上限，0 不限制
+cleanup_interval_ms = 3600000 # 归档与清理周期，必须大于 0
+
 [database]
 # PostgreSQL（默认）或 SQLite；后端由 URL scheme 决定，见 docs/architecture/database.md
 url = "postgres://rust_rsp:rust_rsp@localhost:5432/rust_rsp"
@@ -166,6 +175,7 @@ cleanup_delay_ms = 900000
 | 配置段 | 结构体 | 状态 |
 | --- | --- | --- |
 | `[server]` | `ServerConfig` | 已实现 |
+| `[logging]` | `LoggingConfig` | 已实现，文件滚动 + 每日归档 + 过期压缩 + 总量清理，见下文约束 |
 | `[database]` | `DatabaseConfig` | 已实现，后端由 `url` scheme 决定：`postgres://` / `postgresql://` / `sqlite:` / `sqlite://` |
 | `[storage]` | `StorageConfig` | 已实现 |
 | `[deployment]` | `DeploymentConfig` | 已实现，含 intranet 硬边界规整 |
@@ -190,6 +200,7 @@ cleanup_delay_ms = 900000
 
 约束：
 
+- `[logging]` 的字节大小键 `max_file_size` / `max_total_size` 解析自适应单位：裸数字为字节，`KiB/MiB/GiB/TiB` 按 1024 进制，`KB/MB/GB/TB` 按 1000 进制，支持小数（如 `1.5GiB`），非法值启动即失败；`0` 表示不限制。文件命名 `rsp-YYYY-MM-DD[.N].log`，跨天归零序号；当天达到 `max_file_size` 时递增序号滚动，不会切分同一条日志。`archive_after_days = 0` 时不压缩，否则超过该天数且非空的文件压缩为 `.gz` 并保留原修改时间，空文件直接删除；已存在同名 `.gz` 时跳过。`max_total_size` 超出时按修改时间升序删除最久的日志，同一时刻优先删除 `.gz` 压缩包，当前写入文件始终跳过。`cleanup_interval_ms` 必须大于 0；压缩/清理由 `spawn_blocking` 在后台周期执行，不阻塞请求线程；`file_enabled = false` 时不创建目录、不启动后台任务。环境变量可用 `RSP_LOGGING__FILE_ENABLED` / `RSP_LOGGING__DIRECTORY` / `RSP_LOGGING__MAX_FILE_SIZE` / `RSP_LOGGING__ARCHIVE_AFTER_DAYS` / `RSP_LOGGING__MAX_TOTAL_SIZE` / `RSP_LOGGING__CLEANUP_INTERVAL_MS` 覆盖。
 - `database.url` 的 scheme 必须是 `postgres`、`postgresql`、`sqlite` 之一，否则启动即失败（`database.url 的 scheme 不受支持`）；SQLite 的 `min_connections` 在连接阶段规整为 1，`acquire_timeout_ms` 同时作为 `busy_timeout`。方言细节见 [../architecture/database.md](../architecture/database.md)。
 - `rustup_sync.counter_refresh_delay_ms` 必须大于 0。单个 rustup 同步文件任务结束后只写入进程级脏标记，由后台循环按该周期批量刷新任务统计；刷新失败的任务会重新入队等待下个周期，脏标记总数上限 10000。
 - `[proxy.concurrency]` 的 `max` 非正值回退 64；`cargo`、`rustup` 缺省或为 0 时继承 `effective_max()`。
