@@ -12,7 +12,7 @@ pub use model::{
     CargoMergeConfig, CargoUpstreamConfig, ChunkUploadConfig, Config,
     DEFAULT_PROXY_INDEX_MAX_BYTES, DatabaseConfig, DeploymentConfig, DeploymentMode,
     ExportCapacityConfig, ExportRetentionConfig, ImportStagingConfig, JobQueueConfig,
-    LocalScanConfig, LoggingConfig, ProxyCacheConfig, ProxyConcurrencyConfig, ProxyConfig,
-    ProxyPresetConfig, RustupDownloadConfig, RustupReleaseSyncConfig, RustupSyncConfig,
-    RustupUpstreamConfig, ServerConfig, StorageConfig,
+    LocalScanConfig, LogFormat, LogTimezone, LoggingConfig, ProxyCacheConfig,
+    ProxyConcurrencyConfig, ProxyConfig, ProxyPresetConfig, RustupDownloadConfig,
+    RustupReleaseSyncConfig, RustupSyncConfig, RustupUpstreamConfig, ServerConfig, StorageConfig,
 };

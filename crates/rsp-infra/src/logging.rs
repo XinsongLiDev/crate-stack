@@ -10,17 +10,112 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use chrono::{Local, NaiveDate};
+use std::str::FromStr as _;
+
+use chrono::{DateTime, FixedOffset, Local, NaiveDate};
+use chrono_tz::Tz as IanaTimeZone;
 use flate2::Compression;
 use flate2::write::GzEncoder;
-use rsp_config::LoggingConfig;
+use rsp_config::{LogFormat, LogTimezone, LoggingConfig};
 
-/// 初始化全局结构化 JSON 日志；file_enabled = false 时仅输出到 stdout。
+/// 按配置时区格式化日志时间戳。
+#[derive(Clone)]
+struct ConfiguredTimer {
+    zone: LogTimezone,
+}
+
+impl ConfiguredTimer {
+    fn now(&self) -> DateTime<FixedOffset> {
+        configured_now(&self.zone)
+    }
+}
+
+/// 取配置时区下的当前时刻（带实际 UTC 偏移）。
+fn configured_now(zone: &LogTimezone) -> DateTime<FixedOffset> {
+    let offset = match zone.as_str().to_ascii_lowercase().as_str() {
+        "utc" => Some(0),
+        "local" => None,
+        value => parse_fixed_offset_public(value),
+    };
+    if let Some(seconds) = offset {
+        let fixed =
+            FixedOffset::east_opt(seconds).unwrap_or_else(|| FixedOffset::east_opt(0).unwrap());
+        return Local::now().with_timezone(&fixed);
+    }
+    match IanaTimeZone::from_str(zone.as_str()) {
+        Ok(tz) => Local::now().with_timezone(&tz).fixed_offset(),
+        Err(_) => Local::now().fixed_offset(),
+    }
+}
+
+/// 取配置时区下的当天日期，供文件切片与归档判断使用。
+fn today_in_zone(zone: &LogTimezone) -> NaiveDate {
+    configured_now(zone).date_naive()
+}
+
+impl tracing_subscriber::fmt::time::FormatTime for ConfiguredTimer {
+    fn format_time(
+        &self,
+        writer: &mut tracing_subscriber::fmt::format::Writer<'_>,
+    ) -> std::fmt::Result {
+        // RFC 3339 带时区偏移，跨时区采集时可还原绝对时刻。
+        write!(writer, "{}", self.now().to_rfc3339())
+    }
+}
+
+/// 从公共配置值解析固定偏移；与 rsp-config 的私有解析器保持一致。
+fn parse_fixed_offset_public(value: &str) -> Option<i32> {
+    let bytes = value.as_bytes();
+    if bytes.len() < 5 || !matches!(bytes[0], b'+' | b'-') {
+        return None;
+    }
+    let sign = if bytes[0] == b'-' { -1 } else { 1 };
+    let (hour_part, minute_part) = match value.get(1..)?.split_once(':') {
+        Some(parts) => {
+            if parts.0.len() != 2 || parts.1.len() != 2 {
+                return None;
+            }
+            parts
+        }
+        None => {
+            let rest = value.get(1..)?;
+            if rest.len() != 4 {
+                return None;
+            }
+            (&rest[..2], &rest[2..])
+        }
+    };
+    if !hour_part.bytes().all(|b| b.is_ascii_digit())
+        || !minute_part.bytes().all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    let hours: i32 = hour_part.parse().ok()?;
+    let minutes: i32 = minute_part.parse().ok()?;
+    if hours > 23 || minutes > 59 {
+        return None;
+    }
+    Some(sign * (hours * 3600 + minutes * 60))
+}
+
+/// 初始化全局日志（格式与时区均可配置）；file_enabled = false 时仅输出到 stdout。
 pub fn init_logging(config: &LoggingConfig) -> Result<(), Box<dyn std::error::Error>> {
-    let builder = tracing_subscriber::fmt().json().with_env_filter(
-        tracing_subscriber::EnvFilter::try_from_default_env()
-            .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
-    );
+    let env_filter = tracing_subscriber::EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
+    let timer = ConfiguredTimer {
+        zone: config.timezone.clone(),
+    };
+    let plain = tracing_subscriber::fmt()
+        .with_env_filter(env_filter.clone())
+        .with_timer(timer.clone());
+    let json = tracing_subscriber::fmt()
+        .json()
+        .with_env_filter(env_filter)
+        .with_timer(timer);
+    let format_marker = match config.format {
+        LogFormat::Plain => "plain",
+        LogFormat::Json => "json",
+    };
     if config.file_enabled {
         fs::create_dir_all(&config.directory)?;
         let writer = RotatingFileWriter::new(config)?;
@@ -28,17 +123,32 @@ pub fn init_logging(config: &LoggingConfig) -> Result<(), Box<dyn std::error::Er
             &config.directory,
             config.archive_after_days,
             config.max_total_size.as_bytes(),
+            today_in_zone(&config.timezone),
             None,
         )?;
-        builder
-            .with_writer(Mutex::new(writer))
-            .try_init()
-            .map_err(|error| format!("初始化文件日志失败: {error}"))?;
+        let result = match config.format {
+            LogFormat::Plain => plain
+                .with_writer(Mutex::new(writer))
+                .try_init()
+                .map_err(|error| format!("初始化文件日志失败: {error}")),
+            LogFormat::Json => json
+                .with_writer(Mutex::new(writer))
+                .try_init()
+                .map_err(|error| format!("初始化文件日志失败: {error}")),
+        };
+        result?;
     } else {
-        builder
-            .try_init()
-            .map_err(|error| format!("初始化日志失败: {error}"))?;
+        let result = match config.format {
+            LogFormat::Plain => plain
+                .try_init()
+                .map_err(|error| format!("初始化日志失败: {error}")),
+            LogFormat::Json => json
+                .try_init()
+                .map_err(|error| format!("初始化日志失败: {error}")),
+        };
+        result?;
     }
+    tracing::info!(format = format_marker, timezone = %config.timezone, "日志初始化完成");
     Ok(())
 }
 
@@ -53,14 +163,22 @@ pub fn spawn_log_maintenance(config: LoggingConfig) {
     let archive_after_days = config.archive_after_days;
     let max_total_size = config.max_total_size.as_bytes();
     let interval_ms = config.cleanup_interval_ms;
+    let timezone = config.timezone.clone();
     tokio::spawn(async move {
         let mut ticker = tokio::time::interval(Duration::from_millis(interval_ms));
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             ticker.tick().await;
             let directory = directory.clone();
+            let timezone = timezone.clone();
             match tokio::task::spawn_blocking(move || {
-                maintain(&directory, archive_after_days, max_total_size, None)
+                maintain(
+                    &directory,
+                    archive_after_days,
+                    max_total_size,
+                    today_in_zone(&timezone),
+                    None,
+                )
             })
             .await
             {
@@ -84,11 +202,12 @@ struct RotatingFileWriter {
     max_file_size: u64,
     archive_after_days: u64,
     max_total_size: u64,
+    timezone: LogTimezone,
 }
 
 impl RotatingFileWriter {
     fn new(config: &LoggingConfig) -> io::Result<Self> {
-        let date = Local::now().date_naive();
+        let date = today_in_zone(&config.timezone);
         let mut sequence = 0;
         loop {
             let path = log_path(&config.directory, date, sequence, false);
@@ -105,6 +224,7 @@ impl RotatingFileWriter {
                     max_file_size: config.max_file_size.as_bytes(),
                     archive_after_days: config.archive_after_days,
                     max_total_size: config.max_total_size.as_bytes(),
+                    timezone: config.timezone.clone(),
                 });
             }
             sequence += 1;
@@ -117,6 +237,7 @@ impl RotatingFileWriter {
             &self.directory,
             self.archive_after_days,
             self.max_total_size,
+            date,
             Some(&self.active_path),
         )?;
         let path = log_path(&self.directory, date, sequence, false);
@@ -131,7 +252,7 @@ impl RotatingFileWriter {
 
 impl Write for RotatingFileWriter {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        let today = Local::now().date_naive();
+        let today = today_in_zone(&self.timezone);
         if today != self.date {
             self.rotate_to(today, 0)?;
         } else if self.max_file_size > 0
@@ -301,12 +422,13 @@ pub fn maintain(
     directory: &Path,
     archive_after_days: u64,
     max_total_size: u64,
+    today: NaiveDate,
     active: Option<&Path>,
 ) -> io::Result<usize> {
     if !directory.exists() {
         return Ok(0);
     }
-    let compressed = compress_expired(directory, archive_after_days, Local::now().date_naive())?;
+    let compressed = compress_expired(directory, archive_after_days, today)?;
     let removed = enforce_total_limit(directory, max_total_size, active)?;
     Ok(compressed + removed)
 }
@@ -375,6 +497,46 @@ mod tests {
     }
 
     #[test]
+    fn configured_timer_formats_beijing_time() {
+        use tracing_subscriber::fmt::time::FormatTime;
+
+        let timer = ConfiguredTimer {
+            zone: "Asia/Shanghai".parse().unwrap(),
+        };
+        let mut buffer = String::new();
+        timer
+            .format_time(&mut tracing_subscriber::fmt::format::Writer::new(
+                &mut buffer,
+            ))
+            .unwrap();
+        let text = buffer;
+        assert!(
+            text.trim_end().contains("+08:00"),
+            "时间戳应带北京时间偏移: {text}"
+        );
+    }
+
+    #[test]
+    fn configured_timer_formats_utc_offset() {
+        use tracing_subscriber::fmt::time::FormatTime;
+
+        let timer = ConfiguredTimer {
+            zone: "+05:30".parse().unwrap(),
+        };
+        let mut buffer = String::new();
+        timer
+            .format_time(&mut tracing_subscriber::fmt::format::Writer::new(
+                &mut buffer,
+            ))
+            .unwrap();
+        let text = buffer;
+        assert!(
+            text.trim_end().contains("+05:30"),
+            "时间戳应带固定偏移: {text}"
+        );
+    }
+
+    #[test]
     fn writer_rolls_on_size() {
         let dir = setup();
         let config = LoggingConfig {
@@ -386,7 +548,7 @@ mod tests {
         writer.write_all(b"12345678").unwrap();
         writer.write_all(b"abcdefgh").unwrap();
         writer.flush().unwrap();
-        let today = Local::now().date_naive();
+        let today = today_in_zone(&config.timezone);
         assert_eq!(
             fs::read(log_path(dir.path(), today, 0, false)).unwrap(),
             b"12345678"

@@ -23,9 +23,9 @@ RSP Manager 是企业级 Rust 依赖仓库平台，由 Java（Spring Boot 3.5 / 
 | 数据 | SeaORM 2 + PostgreSQL | 迁移文件在 `migrations/` |
 | 错误 | thiserror 2 | 统一 `AppError`，实现 `IntoResponse` |
 | 序列化 | serde 1 + serde_json | 空值省略，等价 Jackson `NON_NULL` |
-| 日志 | tracing + tracing-subscriber | 结构化 JSON，禁止 `println!` |
+| 日志 | tracing + tracing-subscriber | 默认纯文本（`plain`），可配 `json`；禁止 `println!` |
 | 接口文档 | utoipa | OpenAPI 可网页查看且可测试 |
-| 时间 | chrono | 一律 RFC 3339 UTC |
+| 时间 | chrono | 一律 RFC 3339；日志时区由 `[logging].timezone` 配置，默认北京时间 |
 
 升级主版本（axum / tokio / SeaORM）必须先写 ADR，并同步 `docs/`。
 

@@ -12,6 +12,8 @@ request_timeout_ms = 30000
 # 文件日志：按自然日切分，单日超过上限追加序号分片；空白日不归档。
 [logging]
 file_enabled = true
+format = "plain"            # plain（默认，纯文本）或 json（结构化）
+timezone = "Asia/Shanghai"   # 日志时间戳与文件日期时区；默认北京时间，支持 IANA/UTC/local/±HH:MM
 directory = "./logs"
 max_file_size = "50MiB"       # 支持 10MiB / 10MB / 1.5GiB 等自适应单位，0 表示不限
 archive_after_days = 15       # 超过天数打包为 .gz，0 表示不压缩

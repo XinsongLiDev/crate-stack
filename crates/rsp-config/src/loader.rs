@@ -6,7 +6,7 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::model::{Config, DEFAULT_PROXY_INDEX_MAX_BYTES, DeploymentMode};
+use crate::model::{Config, DEFAULT_PROXY_INDEX_MAX_BYTES, DeploymentMode, LogFormat};
 
 /// 默认配置文件相对路径。
 pub const DEFAULT_CONFIG_PATH: &str = "config/default.toml";
@@ -106,6 +106,18 @@ fn apply_env(config: &mut Config) -> Result<(), ConfigError> {
     }
     if let Some(value) = parse_env::<bool>("RSP_LOGGING__FILE_ENABLED")? {
         config.logging.file_enabled = value;
+    }
+    if let Some(value) = env("RSP_LOGGING__FORMAT") {
+        config.logging.format = LogFormat::parse(&value).ok_or_else(|| ConfigError::Env {
+            key: "RSP_LOGGING__FORMAT".to_owned(),
+            value,
+        })?;
+    }
+    if let Some(value) = env("RSP_LOGGING__TIMEZONE") {
+        config.logging.timezone = value.parse().map_err(|_| ConfigError::Env {
+            key: "RSP_LOGGING__TIMEZONE".to_owned(),
+            value,
+        })?;
     }
     if let Some(value) = env("RSP_LOGGING__DIRECTORY") {
         config.logging.directory = value.into();

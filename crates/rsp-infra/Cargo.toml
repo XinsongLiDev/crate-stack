@@ -16,6 +16,7 @@ thiserror.workspace = true
 tracing.workspace = true
 tokio.workspace = true
 chrono.workspace = true
+chrono-tz = "0.10"
 tracing-subscriber.workspace = true
 flate2 = "1"
 sha2 = "0.10"

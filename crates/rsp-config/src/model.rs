@@ -7,6 +7,7 @@ use std::fmt;
 use std::path::PathBuf;
 use std::str::FromStr;
 
+use chrono_tz::Tz as IanaTimeZone;
 use serde::{Deserialize, Serialize};
 
 /// 全部运行配置。
@@ -50,6 +51,127 @@ pub struct ServerConfig {
     pub shutdown_timeout_ms: u64,
     /// 单个请求最长处理时间，默认 30000 ms；0 表示不限制。
     pub request_timeout_ms: u64,
+}
+
+/// 日志输出格式。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LogFormat {
+    /// 纯文本（默认），便于人工阅读。
+    #[default]
+    Plain,
+    /// 结构化 JSON，便于采集端解析。
+    Json,
+}
+
+impl LogFormat {
+    /// 解析格式名，允许大小写与前后空白，未知值返回 `None`。
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "plain" | "text" | "textual" => Some(Self::Plain),
+            "json" => Some(Self::Json),
+            _ => None,
+        }
+    }
+}
+
+/// 日志时区：支持 IANA 时区名、固定 UTC 偏移、`utc` 与本地时区。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct LogTimezone(String);
+
+impl LogTimezone {
+    /// 解析时区配置；空值回退本地时区，非法 IANA 名称或偏移返回中文错误。
+    pub fn parse(value: &str) -> Result<Self, String> {
+        let trimmed = value.trim();
+        if trimmed.is_empty() {
+            return Ok(Self("local".to_owned()));
+        }
+        if trimmed.eq_ignore_ascii_case("local")
+            || trimmed.eq_ignore_ascii_case("utc")
+            || parse_fixed_offset(trimmed).is_some()
+            || IanaTimeZone::from_str(trimmed).is_ok()
+        {
+            return Ok(Self(trimmed.to_owned()));
+        }
+        Err(format!(
+            "日志时区 {value:?} 不受支持，可用 IANA 时区名（如 Asia/Shanghai）、UTC、local 或固定偏移（如 +08:00）"
+        ))
+    }
+
+    /// 原始配置值。
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl Default for LogTimezone {
+    fn default() -> Self {
+        Self("Asia/Shanghai".to_owned())
+    }
+}
+
+impl FromStr for LogTimezone {
+    type Err = String;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        Self::parse(value)
+    }
+}
+
+impl TryFrom<String> for LogTimezone {
+    type Error = String;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        Self::parse(&value)
+    }
+}
+
+impl From<LogTimezone> for String {
+    fn from(value: LogTimezone) -> Self {
+        value.0
+    }
+}
+
+impl fmt::Display for LogTimezone {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// 解析 `+HH:MM` / `-HH:MM` / `+HHMM` 形式的固定 UTC 偏移（范围 -23:59..+23:59）。
+fn parse_fixed_offset(value: &str) -> Option<i32> {
+    let bytes = value.as_bytes();
+    if bytes.len() < 5 || !matches!(bytes[0], b'+' | b'-') {
+        return None;
+    }
+    let sign = if bytes[0] == b'-' { -1 } else { 1 };
+    let (hour_part, minute_part) = match value.get(1..)?.split_once(':') {
+        Some(parts) => {
+            if parts.0.len() != 2 || parts.1.len() != 2 {
+                return None;
+            }
+            parts
+        }
+        None => {
+            let rest = value.get(1..)?;
+            if rest.len() != 4 {
+                return None;
+            }
+            (&rest[..2], &rest[2..])
+        }
+    };
+    if !hour_part.bytes().all(|b| b.is_ascii_digit())
+        || !minute_part.bytes().all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    let hours: i32 = hour_part.parse().ok()?;
+    let minutes: i32 = minute_part.parse().ok()?;
+    if hours > 23 || minutes > 59 {
+        return None;
+    }
+    Some(sign * (hours * 3600 + minutes * 60))
 }
 
 impl Default for ServerConfig {
@@ -161,6 +283,10 @@ impl fmt::Display for ByteSize {
 pub struct LoggingConfig {
     /// 是否启用文件日志，默认 `true`。
     pub file_enabled: bool,
+    /// 输出格式，默认纯文本；可选 `json`。
+    pub format: LogFormat,
+    /// 日志时间戳与文件日期使用的时区，默认 `Asia/Shanghai`（北京时间）。
+    pub timezone: LogTimezone,
     /// 日志目录，默认 `./logs`。
     pub directory: PathBuf,
     /// 单个日志文件最大字节数，默认 `50MiB`；0 表示不按大小滚动。
@@ -177,6 +303,8 @@ impl Default for LoggingConfig {
     fn default() -> Self {
         Self {
             file_enabled: true,
+            format: LogFormat::Plain,
+            timezone: LogTimezone::default(),
             directory: PathBuf::from("./logs"),
             max_file_size: ByteSize(50 * 1024 * 1024),
             archive_after_days: 15,
@@ -922,6 +1050,8 @@ mod tests {
         assert_eq!(config.server.request_body_limit_bytes, 8_589_934_592);
         assert_eq!(config.server.shutdown_timeout_ms, 30_000);
         assert_eq!(config.server.request_timeout_ms, 30_000);
+        assert_eq!(config.logging.format, LogFormat::Plain);
+        assert_eq!(config.logging.timezone.as_str(), "Asia/Shanghai");
         assert_eq!(config.database.max_connections, 20);
         assert_eq!(config.database.min_connections, 8);
         assert_eq!(config.database.acquire_timeout_ms, 3_000);
@@ -961,6 +1091,37 @@ mod tests {
         assert_eq!(config.export_capacity.effective_max_concurrent_jobs(), 1);
         assert_eq!(config.import_staging.ttl_ms, 86_400_000);
         assert_eq!(config.import_staging.cleanup_delay_ms, 3_600_000);
+    }
+
+    #[test]
+    fn log_format_parse_accepts_plain_and_json() {
+        assert_eq!(LogFormat::parse("plain"), Some(LogFormat::Plain));
+        assert_eq!(LogFormat::parse(" TEXT "), Some(LogFormat::Plain));
+        assert_eq!(LogFormat::parse("json"), Some(LogFormat::Json));
+        assert_eq!(LogFormat::parse("yaml"), None);
+    }
+
+    #[test]
+    fn log_timezone_accepts_iana_local_utc_and_fixed_offsets() {
+        assert_eq!(
+            LogTimezone::parse("Asia/Shanghai").unwrap().as_str(),
+            "Asia/Shanghai"
+        );
+        assert_eq!(LogTimezone::parse("").unwrap().as_str(), "local");
+        assert_eq!(LogTimezone::parse("UTC").unwrap().as_str(), "UTC");
+        assert_eq!(LogTimezone::parse("+08:00").unwrap().as_str(), "+08:00");
+        assert_eq!(LogTimezone::parse("-0530").unwrap().as_str(), "-0530");
+        assert!(LogTimezone::parse("+24:00").is_err());
+        assert!(LogTimezone::parse("Not/AZone").is_err());
+    }
+
+    #[test]
+    fn fixed_offset_parser_covers_colon_and_compact_forms() {
+        assert_eq!(parse_fixed_offset("+08:00"), Some(8 * 3600));
+        assert_eq!(parse_fixed_offset("-05:30"), Some(-5 * 3600 - 30 * 60));
+        assert_eq!(parse_fixed_offset("+0530"), Some(5 * 3600 + 30 * 60));
+        assert_eq!(parse_fixed_offset("0800"), None);
+        assert_eq!(parse_fixed_offset("+24:00"), None);
     }
 
     #[test]
