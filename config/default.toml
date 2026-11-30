@@ -1,110 +1,281 @@
-# 默认配置示例，键名与默认值必须与 docs/protocols/config.md 保持一致。
-# 生产环境请通过 RSP_ 环境变量覆盖敏感项，禁止把 token 写入本文件。
+# RSP Manager 默认配置示例。
+# 每个可配置项均给出：默认 / 可选 / 推荐；字节大小支持自适应单位（见 [logging] 说明）。
+# 加载顺序：内置默认值 → 本文件 → RSP_ 环境变量（__ 表示层级）→ 命令行（--config/--mode）。
+# 生产环境请通过 RSP_ 环境变量覆盖敏感项，禁止把 token、密码写入本文件。
 
 [server]
+# 监听地址。默认 "0.0.0.0"；可选 "0.0.0.0"（全网卡）、"127.0.0.1"（仅本机）或具体 IP。
+# 推荐：容器/生产用 "0.0.0.0" 并置于反向代理或防火墙之后；纯本地调试用 "127.0.0.1"。
+# 环境变量：RSP_SERVER__HOST
 host = "0.0.0.0"
+# 监听端口。默认 8080；可选 1..=65535（0 会在启动时校验失败）。
+# 推荐：保持 8080，多实例时用不同端口区分。环境变量：RSP_SERVER__PORT
 port = 8080
+# 对外基础 URL，用于生成下载链接。默认不设置（null）；可选合法 HTTP(S) URL。
+# 推荐：部署在反向代理后且下载链接需对外可达时显式设置，例如 "https://repo.example.com"。
+# 环境变量：RSP_SERVER__PUBLIC_BASE_URL
+# public_base_url = "http://localhost:8080"
+# 全局请求体上限。默认 8589934592（8 GiB）；可选字节数或自适应单位（如 "8GiB"）。
+# 推荐：保持默认；注意 Cargo publish 等路由另有更严格的上限（见 crates/rsp-cargo/src/publish.rs）。
+# 环境变量：RSP_SERVER__REQUEST_BODY_LIMIT_BYTES
 request_body_limit_bytes = 8589934592
+# 是否信任 X-Forwarded-* 头。默认 true；可选 true/false。
+# 推荐：位于可信反向代理之后保持 true；服务直接暴露在公网时改 false 以防伪造来源。
 forward_headers = true
+# 优雅关闭最长等待时间（毫秒）。默认 30000（30 秒）；可选任意正数。
+# 推荐：保持 30000，确保存量请求在 SIGTERM 后能完成。
 shutdown_timeout_ms = 30000
+# 单请求最长处理时间（毫秒）。默认 30000；可选正数，0 表示不限制。
+# 推荐：保持 30000；大文件导入/导出的管理端接口可调大或设 0。
+# 环境变量：RSP_SERVER__REQUEST_TIMEOUT_MS
 request_timeout_ms = 30000
 
 # 文件日志：按自然日切分，单日超过上限追加序号分片；空白日不归档。
+# 字节大小键（max_file_size / max_total_size）支持自适应单位：裸数字为字节，
+# KiB/MiB/GiB/TiB 按 1024 换算，KB/MB/GB/TB 按 1000 换算，支持小数（如 1.5GiB），0 表示不限制。
 [logging]
+# 是否启用文件日志。默认 true；可选 true/false（false 时仅 stdout，且不创建目录、不启动清理任务）。
+# 推荐：生产保持 true。环境变量：RSP_LOGGING__FILE_ENABLED
 file_enabled = true
-format = "plain"            # plain（默认，纯文本）或 json（结构化）
-timezone = "Asia/Shanghai"   # 日志时间戳与文件日期时区；默认北京时间，支持 IANA/UTC/local/±HH:MM
+# 输出格式。默认 "plain"（纯文本，便于人工阅读）；可选 "json"（结构化，便于采集平台解析）。
+# "text"/"textual" 等价于 plain，忽略大小写与前后空白；非法值启动即失败。
+# 推荐：本地开发用 plain，接入日志平台用 json。环境变量：RSP_LOGGING__FORMAT
+format = "plain"
+# 时间戳与文件日期的时区。默认 "Asia/Shanghai"（北京时间 UTC+08:00）；
+# 可选 IANA 时区名（如 "America/New_York"）、"UTC"、"local"（主机本地）、固定偏移 ±HH:MM/±HHMM（如 "+08:00"）。
+# 空字符串等价于 local；非法值启动即失败。推荐：保持 "Asia/Shanghai"。
+# 环境变量：RSP_LOGGING__TIMEZONE
+timezone = "Asia/Shanghai"
+# 日志目录。默认 "./logs"；可选任意可写路径（相对路径基于进程工作目录）。
+# 推荐：保持 "./logs"，或指向独立日志盘。环境变量：RSP_LOGGING__DIRECTORY
 directory = "./logs"
-max_file_size = "50MiB"       # 支持 10MiB / 10MB / 1.5GiB 等自适应单位，0 表示不限
-archive_after_days = 15       # 超过天数打包为 .gz，0 表示不压缩
-max_total_size = "1GiB"       # 总量上限，0 表示不限；超出按时间升序删除最旧文件（优先压缩包）
-cleanup_interval_ms = 3600000 # 归档与清理检查周期
+# 单个日志文件大小上限。默认 "50MiB"；可选自适应单位或字节数，0 表示不按大小滚动。
+# 推荐：保持 "50MiB"（当天达上限递增序号，不切分单条日志）。环境变量：RSP_LOGGING__MAX_FILE_SIZE
+max_file_size = "50MiB"
+# 过期归档天数。默认 15；可选非负整数，0 表示不压缩。
+# 推荐：保持 15（超过该天数且非空的文件打包为 .gz，空文件删除）。环境变量：RSP_LOGGING__ARCHIVE_AFTER_DAYS
+archive_after_days = 15
+# 日志总量上限。默认 "1GiB"；可选自适应单位或字节数，0 表示不按总量清理。
+# 推荐：保持 "1GiB"（超出按修改时间升序删最旧文件，同刻优先删 .gz，活跃文件跳过）。
+# 环境变量：RSP_LOGGING__MAX_TOTAL_SIZE
+max_total_size = "1GiB"
+# 归档与清理检查周期（毫秒）。默认 3600000（1 小时）；可选正数（0 会在启动时校验失败）。
+# 推荐：保持 3600000。环境变量：RSP_LOGGING__CLEANUP_INTERVAL_MS
+cleanup_interval_ms = 3600000
 
 [database]
+# 数据库连接 URL。默认 "postgres://rust_rsp:rust_rsp@localhost:5432/rust_rsp"；
+# 可选 scheme：postgres://、postgresql://、sqlite:、sqlite://（如 "sqlite://data/rsp.db"），其他 scheme 启动即失败。
+# 推荐：生产用 PostgreSQL；本地/单机用 SQLite（务必通过环境变量覆盖，勿把密码写入本文件）。
+# 环境变量：RSP_DATABASE__URL
 url = "postgres://rust_rsp:rust_rsp@localhost:5432/rust_rsp"
+# 连接池最大连接数。默认 20；可选正数（0 会在启动时校验失败）。
+# 推荐：保持 20；SQLite 下连接阶段强制规整为 1。环境变量：RSP_DATABASE__MAX_CONNECTIONS
 max_connections = 20
+# 连接池最小连接数。默认 8；可选非负整数且不得大于 max_connections。
+# 推荐：保持 8；SQLite 下强制规整为 1。环境变量：RSP_DATABASE__MIN_CONNECTIONS
 min_connections = 8
+# 获取连接超时（毫秒）。默认 3000；可选正数，同时作为 SQLite 的 busy_timeout。
+# 推荐：保持 3000。环境变量：RSP_DATABASE__ACQUIRE_TIMEOUT_MS
 acquire_timeout_ms = 3000
 
 [storage]
+# 存储根目录。默认 "./data"；可选任意可写路径（相对路径基于进程工作目录）。
+# 推荐：保持 "./data" 并挂载到独立磁盘；库内只保存相对路径。
 root = "./data"
+# 文件写入后是否执行 fsync。默认 false；可选 true/false。
+# 推荐：保持 false（性能优先）；对掉电数据丢失零容忍的场景改 true。
 fsync = false
 
 [deployment]
+# 部署模式。默认 "auto"；可选 auto/intranet/internet/mixed（稳定协议值 1/2/3/4）。
+# auto 启动时探测后冻结；intranet 为硬边界，会强制关闭所有出网能力。
+# 推荐：生产明确指定 "intranet" 或 "internet"，边界不清时用 "auto"。
+# 环境变量：RSP_DEPLOYMENT__MODE
 mode = "auto"
+# 离线锁。默认 false；可选 true/false（true 时禁止一切出网请求）。
+# 推荐：保持 false（"intranet" 模式会自动置 true）。环境变量：RSP_DEPLOYMENT__OFFLINE_LOCK
 offline_lock = false
+# 是否允许直接上传制品。默认 true；可选 true/false（intranet 模式强制关闭）。
+# 推荐：保持 true；仅离线分发场景关闭。
 direct_upload_enabled = true
+# 是否允许在线同步 rustup 数据。默认 true；可选 true/false（intranet 模式强制关闭）。
+# 推荐：保持 true；离线环境改 false 并用离线包导入。
 online_rustup_enabled = true
+# 是否允许回源抓取 Cargo 代理内容。默认 true；可选 true/false（intranet 模式强制关闭）。
+# 推荐：保持 true。
 cargo_proxy_fetch_enabled = true
+# 是否启用网络环境探测。默认 true；可选 true/false（intranet 模式强制关闭）。
+# 推荐：保持 true；auto 模式必须开启，否则无法判定环境。
 network_probe_enabled = true
+# 单次网络探测超时（毫秒）。默认 2000；可选正数，0 回退 5000。
+# 推荐：保持 2000。
 probe_timeout_ms = 2000
+# 探测结果缓存时长（毫秒）。默认 300000（5 分钟）；可选非负数，0 表示每次重新判定。
+# 推荐：保持 300000。
 probe_cache_ttl_ms = 300000
 
 [cargo.auth]
+# Cargo 客户端是否必须携带 token。默认 false；可选 true/false。
+# 推荐：生产改 true。环境变量：RSP_CARGO__AUTH__ENABLED
 enabled = false
+# 认证失败时返回给 Cargo 客户端的登录地址。默认 ""（空）；可选 URL。
+# 推荐：启用认证时设置为实际登录页地址（写入 WWW-Authenticate 头）。环境变量：RSP_CARGO__AUTH__LOGIN_URL
 login_url = ""
+# 认证成功是否刷新 token 最后使用时间。默认 true；可选 true/false。
+# 推荐：保持 true，便于审计活跃 token。
 update_last_used_time = true
+# 认证失败是否返回详细原因。默认 false；可选 true/false。
+# 推荐：保持 false（避免泄露内部信息）。
 verbose_error = false
 
 [cargo.import]
+# 是否允许部分成功的导入继续推进。默认 false；可选 true/false。
+# 推荐：保持 false（导入失败即中止，便于排查）。
 allow_partial = false
+# 单批写入条数。默认 100；可选正数（0 会在启动时校验失败）。
+# 推荐：保持 100；大包导入可调到 500~1000 以提升吞吐。
 batch_size = 100
 
 [cargo.merge]
+# 是否把上游代理索引合并进本地 sparse index。默认 true；可选 true/false。
+# 推荐：保持 true。环境变量：RSP_CARGO__MERGE__PROXY_INDEX_ENABLED
 proxy_index_enabled = true
+# 单个代理索引文件允许的最大字节数。默认 8388608（8 MiB）；可选正数，0 回退 8388608。
+# 推荐：保持 8388608。
 proxy_index_max_bytes = 8388608
 
 [chunk_upload]
+# 分片上传会话空闲过期时间（毫秒）。默认 86400000（24 小时）；可选正数（0 会在启动时校验失败）。
+# 推荐：保持 86400000；大文件上传频繁且网络不稳时可适当调大。
 session_ttl_ms = 86400000
+# 过期会话清理间隔（毫秒）。默认 900000（15 分钟）；可选正数（0 会在启动时校验失败）。
+# 推荐：保持 900000。
 cleanup_delay_ms = 900000
 
 [local_scan]
+# 是否启用定时导入目录扫描。默认 false；可选 true/false。
+# 推荐：仅在有落盘导入目录时改 true。
 enabled = false
+# 导入收件箱根目录。默认 ""（空，取 {storage.root}/import-inbox）；可选绝对路径。
+# 推荐：保持空，使用默认子目录。
 import_inbox_root = ""
+# 定时扫描间隔（毫秒）。默认 3600000（1 小时）；可选正数（0 会在启动时校验失败）。
+# 推荐：保持 3600000。
 fixed_delay_ms = 3600000
+# 文件稳定静默期（毫秒）。默认 3000；可选非负数。
+# 推荐：保持 3000（静默期内无变更才认定文件写入完成）。
 stable_quiet_period_ms = 3000
+# 单次扫描最多处理文件数。默认 -1（不限）；可选 -1 或非负整数（0 回退 200）。
+# 推荐：保持 -1；大批量落盘时设为具体值以平滑负载。
 max_files_per_run = -1
+# 扫描租约有效期（毫秒）。默认 86400000（24 小时）；可选正数（0 会在启动时校验失败）。
+# 推荐：保持 86400000。
 lease_ttl_ms = 86400000
+# SHA-256 并行度。默认 -1（自动）；可选 -1 或 1..=32（其他值含 0 会在启动时校验失败）。
+# 推荐：保持 -1。
 sha256_parallelism = -1
+# 是否启用 SHA-256 的 mtime 缓存。默认 true；可选 true/false。
+# 推荐：保持 true（未变更文件跳过重复计算）。
 sha256_mtime_cache_enabled = true
+# 元数据重建批处理大小。默认 500；可选正数（0 回退 500）。
+# 推荐：保持 500。
 batch_update_size = 500
 
 [rustup_release_sync]
+# 是否启用官方发布版本目录定时同步。默认 false；可选 true/false。
+# 推荐：联网镜像场景改 true；离线环境保持 false 并用离线包导入。
 enabled = false
+# 官方发布公告页 URL（auto 模式也作为探测目标）。默认 "https://blog.rust-lang.org/releases/"；
+# 可选 URL，空字符串回退默认值。
+# 推荐：保持默认，或替换为内部可达的镜像地址。
 official_releases_url = "https://blog.rust-lang.org/releases/"
+# 定时同步固定延迟（毫秒）。默认 43200000（12 小时）；可选正数（0 会在启动时校验失败）。
+# 推荐：保持 43200000。
 fixed_delay_ms = 43200000
+# 启动后首次同步延迟（毫秒）。默认 60000（1 分钟）；可选非负数。
+# 推荐：保持 60000。
 initial_delay_ms = 60000
+# 官方目录不可用或数据库为空时是否启用内置目录兜底。默认 true；可选 true/false。
+# 推荐：保持 true。
 bundled_fallback_enabled = true
+# 内置目录资源路径（用于 source 字段展示）。默认 "rustup/bundled-release-versions.json"；
+# 可选路径，空字符串回退默认值。
+# 推荐：保持默认（内容已编译进二进制）。
 bundled_catalog_path = "rustup/bundled-release-versions.json"
 
 [rustup_download]
+# 全局最大并发下载数。默认 32；可选整数，非正值回退 4。
+# 推荐：保持 32；上游带宽有限时下调到 8~16。
 max_concurrent_downloads = 32
 
 [rustup_sync]
+# 文件任务落定后批量刷新任务统计的延迟（毫秒）。默认 2000；可选正数，0 回退 2000。
+# 推荐：保持 2000；同步任务特别密集时可适当调大以降低数据库压力。
 counter_refresh_delay_ms = 2000
 
 [admin.auth]
+# 管理端是否启用共享 token 认证。默认 false；可选 true/false。
+# 推荐：生产改 true（启用时 token 不得为空，否则启动失败）。
 enabled = false
+# 管理端共享 token。默认 ""（空）；可选任意字符串，但禁止写入仓库配置文件。
+# 推荐：保持空，通过环境变量 RSP_ADMIN__AUTH__TOKEN 注入。
 token = ""
+# 会话 Cookie 名。默认 "rust_rsp_admin"；可选合法 Cookie 名。
+# 推荐：保持默认。
 cookie_name = "rust_rsp_admin"
+# 会话有效期（毫秒）。默认 43200000（12 小时）；可选正数。
+# 推荐：保持 43200000。
 session_ttl_ms = 43200000
+# Cookie 是否仅 HTTPS 传输（Secure 标志）。默认 false；可选 true/false。
+# 推荐：全站 HTTPS 时改 true。
 cookie_secure = false
+# 认证失败是否返回详细原因。默认 false；可选 true/false。
+# 推荐：保持 false。
 verbose_error = false
-# 代理并发上限，缺省 cargo / rustup 继承 max。
+
+# 代理并发上限：全局 max 默认 64（非正值回退 64）；cargo / rustup 缺省或为 0 时继承 max。
+# 推荐：只配置 max=64；仅当某类上游明显更慢时再单独下调对应端点。
 [proxy.concurrency]
 max = 64
+# cargo = 64
+# rustup = 64
 
 # 默认 Cargo 上游地址，用于首次启动的默认代理仓库。
+# upstream_index：默认 "https://rsproxy.cn/index/"（sparse index 根地址）。
+# upstream_crates：默认 "https://rsproxy.cn/api/v1/crates"（crate 下载根地址）。
+# 推荐：国内环境保持默认；有内部镜像时替换为镜像地址（需同时提供两个端点）。
 [proxy.cargo]
 upstream_index = "https://rsproxy.cn/index/"
 upstream_crates = "https://rsproxy.cn/api/v1/crates"
 
-# 默认 rustup 上游地址。
+# 默认 rustup 上游地址：dist_server 为 dist 根，update_root 为 update 根。
+# 默认分别为 "https://rsproxy.cn" 与 "https://rsproxy.cn/rustup"。
+# 推荐：国内环境保持默认；有内部镜像时成对替换。
 [proxy.rustup]
 dist_server = "https://rsproxy.cn"
 update_root = "https://rsproxy.cn/rustup"
 
-# 代理缓存 TTL 与容量，时间单位毫秒，0 表示不限制容量。
+# 代理缓存 TTL 与容量，时间单位毫秒。
+# cargo_index_ttl_ms：默认 1800000（30 分钟，Cargo 索引新鲜期）。
+# cargo_index_stale_ttl_ms：默认 3600000（1 小时，索引陈旧可用期）。
+# rustup_manifest_ttl_ms：默认 300000（5 分钟，dist manifest 新鲜期）。
+# rustup_manifest_stale_ttl_ms：默认 3600000（1 小时，manifest 陈旧可用期）。
+# rustup_update_ttl_ms：默认 1800000（30 分钟，update 渠道新鲜期）。
+# rustup_update_stale_ttl_ms：默认 86400000（24 小时，update 渠道陈旧可用期）。
+# generic_ttl_ms：默认 300000（5 分钟，通用响应新鲜期）。
+# generic_stale_ttl_ms：默认 3600000（1 小时，通用响应陈旧可用期）。
+# cleanup_delay_ms：默认 3600000（1 小时，过期缓存清理周期）。
+# orphan_retention_ms：默认 2592000000（30 天，孤儿缓存保留期）。
+# tmp_retention_ms：默认 86400000（24 小时，临时文件保留期）。
+# max_total_bytes：默认 0（不限制容量）；推荐按磁盘规划设置，例如 "50GiB" 需用字节数。
+# eviction_target_percent：默认 90；可选 1..=100（超限时淘汰到该水位，其他值启动失败）。
+# max_text_bytes：默认 16777216（16 MiB，单文本缓存上限）。
+# last_access_update_interval_ms：默认 600000（10 分钟，最后访问时间批量落库间隔）。
+# stale_while_revalidate：默认 true（过期缓存先返回旧内容再异步刷新）。
+# swr_max_concurrency：默认 64（必须大于 0，运行期钳制 1..=1024）。
+# swr_queue_capacity：默认 512（必须大于 0，排队容量用尽后直接返回旧内容）。
+# 推荐：以上均保持默认；仅 max_total_bytes 按磁盘容量显式设置。
 [proxy.cache]
 cargo_index_ttl_ms = 1800000
 cargo_index_stale_ttl_ms = 3600000
@@ -125,29 +296,49 @@ stale_while_revalidate = true
 swr_max_concurrency = 64
 swr_queue_capacity = 512
 
-# 代理镜像预设：外部 TOML 文件存在时整体替换编译期内置预设。
+# 代理镜像预设：外部 TOML 文件存在时整体替换编译期内置的 11 条预设。
+# external_path：默认 "config/proxy-upstream-presets.toml"，不得为空；相对路径基于工作目录。
+# 推荐：保持默认，需要自定义镜像时复制 config/proxy-upstream-presets.example.toml 并编辑。
 [proxy.presets]
 external_path = "config/proxy-upstream-presets.toml"
 
-# 导出文件保留策略，时间单位毫秒，max_total_bytes 为 0 表示不按容量清理。
+# 导出文件保留策略，时间单位毫秒。
+# ttl_ms：默认 604800000（7 天，导出包与多卷清单保留期）。
+# cleanup_delay_ms：默认 3600000（1 小时，清理周期，必须大于 0）。
+# max_total_bytes：默认 0（只按 TTL 清理，不限制总量）；不得为负。
+# 推荐：保持默认；导出量大时按磁盘显式设置 max_total_bytes。
 [export_retention]
 ttl_ms = 604800000
 cleanup_delay_ms = 3600000
 max_total_bytes = 0
 
 # 重型导出容量保护：预计输出大小乘以安全系数后仍需保留 min_free_bytes 可用空间。
+# min_free_bytes：默认 10737418240（10 GiB），不得为负。
+# safety_factor：默认 1.2（必须有限且大于 0；非法值启动失败，运行期非正值回退 1.0）。
+# max_concurrent_jobs：默认 1（0 回退 1，进程内并发导出许可数）。
+# 推荐：保持默认；磁盘紧张时下调 min_free_bytes 至 2~5 GiB，不建议提高并发数。
 [export_capacity]
 min_free_bytes = 10737418240
 safety_factor = 1.2
 max_concurrent_jobs = 1
 
 # 导入临时文件与 staging 文件保留策略。
+# ttl_ms：默认 86400000（24 小时，staging 文件保留期）。
+# cleanup_delay_ms：默认 3600000（1 小时，清理周期，必须大于 0）。
+# 推荐：保持默认。
 [import_staging]
 ttl_ms = 86400000
 cleanup_delay_ms = 3600000
 
-
-# 进程内任务队列执行器：worker 并发、队列容量、失败重试与启动恢复。
+# 进程内任务队列执行器。
+# enabled：默认 true（关闭后业务回退为直接 tokio::spawn，失去并发上限与启动恢复）。
+# worker_count：默认 4（必须大于 0，进程内并发执行上限）。
+# queue_capacity：默认 1024（必须大于 0，待执行队列长度）。
+# retry_count：默认 1（处理器异常退出后的重试次数）。
+# retry_backoff_ms：默认 5000（线性退避基数）。
+# recover_pending_on_startup：默认 true（启动时重新投递窗口内遗留的 Pending 任务）。
+# recover_lookback_ms：默认 86400000（24 小时，启动恢复窗口，必须大于 0）。
+# 推荐：保持默认；任务多为 CPU 密集时 worker_count 接近 CPU 核数。
 [job_queue]
 enabled = true
 worker_count = 4
