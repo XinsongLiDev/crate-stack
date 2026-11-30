@@ -342,8 +342,15 @@ fn write_header(
 }
 
 fn relative_export_path(storage: &LocalStorage, absolute: &Path) -> String {
+    // `LocalStorage::root()` 返回配置原值，可能是 `./data` 这样的相对路径；
+    // 而传入的 `absolute` 来自 `storage.resolve()`，已经绝对化并规范化。
+    // 必须通过 `resolve("")` 取绝对化后的根，否则 `strip_prefix` 必然失败，
+    // 返回的绝对路径随后会被下载路由当成路径逃逸拒绝。
+    let root = storage
+        .resolve(Path::new(""))
+        .unwrap_or_else(|_| storage.root());
     absolute
-        .strip_prefix(storage.root())
+        .strip_prefix(&root)
         .map(|path| path.to_string_lossy().replace('\\', "/"))
         .unwrap_or_else(|_| absolute.to_string_lossy().replace('\\', "/"))
 }
@@ -466,4 +473,22 @@ fn tar_header(entry_path: &str, size: i64) -> Result<tar::Header, AppError> {
     header.set_mtime(Utc::now().timestamp().max(0) as u64);
     header.set_cksum();
     Ok(header)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn relative_export_path_handles_relative_storage_root() {
+        // 复现真实缺陷：配置 root 为相对路径（如 ./data）时，root() 返回相对路径，
+        // 而传入的 absolute 来自 resolve()，必须仍得到相对导出路径而非绝对路径。
+        let dir = std::env::temp_dir().join(format!("rsp-export-path-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let storage = LocalStorage::new(dir.join("data"), false);
+        let absolute = storage.resolve(Path::new("exports/archive.tar")).unwrap();
+        let relative = relative_export_path(&storage, &absolute);
+        assert_eq!(relative, "exports/archive.tar");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
