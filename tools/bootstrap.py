@@ -72,19 +72,28 @@ def extract(archive: Path, archive_type: str, dest: Path, strip: int) -> None:
                 target.parent.mkdir(parents=True, exist_ok=True)
                 with zf.open(info) as src, target.open("wb") as out:
                     shutil.copyfileobj(src, out)
+                mode = (info.external_attr >> 16) & 0o777
+                if mode & 0o111:
+                    target.chmod(mode | 0o644)
     elif archive_type in ("tar.xz", "tar.gz", "tgz"):
         with tarfile.open(archive, "r:*") as tf:
             for member in tf.getmembers():
-                if not member.isfile():
-                    continue
                 rel = Path(member.name)
                 target = dest.joinpath(*rel.parts[strip:]) if len(rel.parts) > strip else dest / rel.name
                 target.parent.mkdir(parents=True, exist_ok=True)
-                src = tf.extractfile(member)
-                if src is None:
-                    continue
-                with src, target.open("wb") as out:
-                    shutil.copyfileobj(src, out)
+                if member.issym():
+                    # llvm-mingw 的 *-clang 入口全是符号链接，必须重建，否则工具链不可用。
+                    if target.is_symlink() or target.exists():
+                        target.unlink()
+                    target.symlink_to(member.linkname)
+                elif member.isfile():
+                    src = tf.extractfile(member)
+                    if src is None:
+                        continue
+                    with src, target.open("wb") as out:
+                        shutil.copyfileobj(src, out)
+                    if member.mode & 0o111:
+                        target.chmod(member.mode | 0o644)
     elif archive_type == "7z":
         sevenz = shutil.which("7z") or shutil.which("7za") or shutil.which("7zz")
         if not sevenz:
