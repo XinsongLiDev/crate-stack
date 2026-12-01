@@ -313,7 +313,9 @@ impl RustupExportTaskService {
             include_release_catalog: Some(request.include_release_catalog),
             include_channel_pointers: Some(request.include_channel_pointers),
         };
-        let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel::<(i64, i64)>();
+        // 进度上报改为有界通道：导出进度最多约 100 次上报，容量 128 足够；
+        // 队列满时丢弃过期采样（try_send），避免后台任务异常时无论界堆积。
+        let (sender, mut receiver) = tokio::sync::mpsc::channel::<(i64, i64)>(128);
         let lifecycle = self.lifecycle();
         let progress_task = tokio::spawn(async move {
             let last = AtomicI32::new(5);
@@ -333,7 +335,8 @@ impl RustupExportTaskService {
             }
         });
         let progress = move |completed: i64, total: i64| {
-            let _ = sender.send((completed, total));
+            // 进度采样允许丢失：消费者只在 +2 步进时写库，旧采样无意义。
+            let _ = sender.try_send((completed, total));
         };
         let outcome = match request.max_volume_size_bytes {
             Some(max_volume_size_bytes) => self

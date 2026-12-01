@@ -104,6 +104,9 @@ fn apply_env(config: &mut Config) -> Result<(), ConfigError> {
     if let Some(value) = parse_env::<u64>("RSP_SERVER__REQUEST_TIMEOUT_MS")? {
         config.server.request_timeout_ms = value;
     }
+    if let Some(value) = parse_env::<usize>("RSP_SEARCH__CACHE_MAX_ENTRIES")? {
+        config.search.cache_max_entries = value;
+    }
     if let Some(value) = parse_env::<bool>("RSP_LOGGING__FILE_ENABLED")? {
         config.logging.file_enabled = value;
     }
@@ -250,6 +253,11 @@ fn validate(config: &Config) -> Result<(), ConfigError> {
     if config.local_scan.lease_ttl_ms == 0 {
         return Err(ConfigError::Invalid(
             "local_scan.lease_ttl_ms 必须大于 0".to_owned(),
+        ));
+    }
+    if config.search.cache_max_entries == 0 {
+        return Err(ConfigError::Invalid(
+            "search.cache_max_entries 必须大于 0".to_owned(),
         ));
     }
     let parallelism = config.local_scan.sha256_parallelism;

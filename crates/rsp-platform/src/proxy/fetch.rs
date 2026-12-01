@@ -239,14 +239,21 @@ impl ProxyFetcher {
                 format!("上游文本响应超过大小上限: {max_bytes}"),
             ));
         }
-        let bytes = response.bytes().await.map_err(upstream_io)?;
-        if bytes.len() > max_bytes {
-            return Err(AppError::with_message(
-                ErrorCode::ProxyTextTooLarge,
-                format!("上游文本响应超过大小上限: {max_bytes}"),
-            ));
+        // 流式累加：无 Content-Length 或上游谎报长度时也能在超限瞬间中止，
+        // 并省去 Bytes::to_vec() 的整份复制。三个调用方都需要完整字符串（TOML/正则解析），
+        // 故峰值内存仍为最终文本本身，但不再有额外副本。
+        let mut stream = response.bytes_stream();
+        let mut bytes = Vec::new();
+        while let Some(chunk) = stream.try_next().await.map_err(upstream_io)? {
+            if bytes.len().saturating_add(chunk.len()) > max_bytes {
+                return Err(AppError::with_message(
+                    ErrorCode::ProxyTextTooLarge,
+                    format!("上游文本响应超过大小上限: {max_bytes}"),
+                ));
+            }
+            bytes.extend_from_slice(&chunk);
         }
-        String::from_utf8(bytes.to_vec()).map_err(|error| {
+        String::from_utf8(bytes).map_err(|error| {
             AppError::with_message(
                 ErrorCode::ProxyUpstreamInvalid,
                 "上游文本响应不是合法 UTF-8",

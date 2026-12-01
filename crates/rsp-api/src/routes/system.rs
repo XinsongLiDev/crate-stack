@@ -34,11 +34,12 @@ async fn dashboard(
 }
 
 /// 当前进程内存快照，供长运行诊断与 RSS 回落观察。
-async fn memory() -> Json<ApiResult<MemorySnapshot>> {
-    Json(ApiResult::ok(
-        rsp_infra::memory_snapshot(),
-        current_request_id().into_string(),
-    ))
+async fn memory(State(state): State<Arc<AppState>>) -> Json<ApiResult<MemorySnapshot>> {
+    let mut snapshot = rsp_infra::memory_snapshot();
+    let cache = state.search_cache();
+    snapshot.search_cache_entries = Some(cache.total_len());
+    snapshot.search_cache_max_entries = Some(cache.maximum_size());
+    Json(ApiResult::ok(snapshot, current_request_id().into_string()))
 }
 
 /// 当前网络环境与部署能力。

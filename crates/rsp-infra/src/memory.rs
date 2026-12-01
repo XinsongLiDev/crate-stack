@@ -23,6 +23,10 @@ pub struct MemorySnapshot {
     pub data_bytes: Option<u64>,
     /// 历史峰值常驻集（VmHWM），字节。
     pub peak_rss_bytes: Option<u64>,
+    /// 检索缓存当前条目总数（上层服务填充，平台不支持时为 None）。
+    pub search_cache_entries: Option<usize>,
+    /// 检索缓存单命名空间条目上限（上层服务填充，平台不支持时为 None）。
+    pub search_cache_max_entries: Option<usize>,
 }
 
 impl MemorySnapshot {
@@ -35,6 +39,8 @@ impl MemorySnapshot {
             virtual_bytes: None,
             data_bytes: None,
             peak_rss_bytes: None,
+            search_cache_entries: None,
+            search_cache_max_entries: None,
         }
     }
 }
@@ -51,6 +57,8 @@ pub fn snapshot() -> MemorySnapshot {
                 virtual_bytes: status.get("VmSize").copied(),
                 data_bytes: status.get("VmData").copied(),
                 peak_rss_bytes: status.get("VmHWM").copied(),
+                search_cache_entries: None,
+                search_cache_max_entries: None,
             },
             Err(error) => {
                 tracing::warn!(error = %error, "读取 /proc/self/status 失败，内存指标不可用");

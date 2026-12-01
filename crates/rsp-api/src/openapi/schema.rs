@@ -401,6 +401,8 @@ fn memory_snapshot_view() -> RefOr<Schema> {
             ("virtualBytes", int64()),
             ("dataBytes", int64()),
             ("peakRssBytes", int64()),
+            ("searchCacheEntries", integer()),
+            ("searchCacheMaxEntries", integer()),
         ],
         &["available", "platform"],
     )

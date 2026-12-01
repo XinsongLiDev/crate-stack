@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs::File;
-use std::io::{BufReader, Cursor, Read, Seek};
+use std::io::{BufReader, Read, Seek};
 use std::path::{Path, PathBuf};
 
 use chrono::Utc;
@@ -246,34 +246,6 @@ impl CargoRepositoryImportService {
             storage,
             config,
         }
-    }
-
-    /// 导入 Cargo 仓库包（v2 ZIP 字节流）。
-    pub async fn import_bundle(
-        &self,
-        bytes: Vec<u8>,
-        registry_code: &str,
-    ) -> Result<ArtifactImportResponse, AppError> {
-        let bytes = std::sync::Arc::new(bytes);
-        let parsed = {
-            let bytes = bytes.clone();
-            tokio::task::spawn_blocking(move || read_bundle(Cursor::new(bytes.as_slice())))
-                .await
-                .map_err(join_error)??
-        };
-        let registry = resolve_registry(registry_code, &parsed.manifest)?;
-        let prepared = {
-            let storage = self.storage.clone();
-            let parsed = parsed.clone();
-            let bytes = bytes.clone();
-            let registry = registry.clone();
-            tokio::task::spawn_blocking(move || {
-                extract_crates(&storage, Cursor::new(bytes.as_slice()), &parsed, &registry)
-            })
-            .await
-            .map_err(join_error)??
-        };
-        self.import_prepared(parsed, prepared, registry_code).await
     }
 
     /// 从磁盘上的 Cargo 仓库包导入，避免把整包读入内存。

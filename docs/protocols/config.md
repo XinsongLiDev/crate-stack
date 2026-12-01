@@ -89,6 +89,9 @@ sha256_parallelism = -1
 sha256_mtime_cache_enabled = true
 batch_update_size = 500
 
+[search]
+cache_max_entries = 512
+
 [rustup_release_sync]
 enabled = false
 official_releases_url = "https://blog.rust-lang.org/releases/"
@@ -192,6 +195,7 @@ cleanup_delay_ms = 900000
 | `[proxy.presets]` | `ProxyPresetConfig` | 已实现，`external_path` 指向外部 TOML 预设文件；文件不存在时回退 `crates/rsp-platform/src/proxy/preset.rs` 的 11 条内置预设 |
 | `[chunk_upload]` | `ChunkUploadConfig` | 已实现，`session_ttl_ms` 与 `cleanup_delay_ms` 必须大于 0 |
 | `[local_scan]` | `LocalScanConfig` | 已实现，`fixed_delay_ms` 与 `lease_ttl_ms` 必须大于 0；`max_files_per_run` 为负表示不限、为 0 回退 200 |
+| `[search]` | `SearchConfig` | 已实现，`cache_max_entries` 必须大于 0，默认 512，用于构造 `AppState` 内的 `SearchCache` |
 | `[rustup_release_sync]` | `RustupReleaseSyncConfig` | 已实现，`fixed_delay_ms` 必须大于 0；内置目录编译进二进制，`bundled_catalog_path` 仅用于 `source` 字段展示 |
 | `[rustup_download]` | `RustupDownloadConfig` | 已实现，`max_concurrent_downloads` 为全局并发上限，非正值回退 4 |
 | `[rustup_sync]` | `RustupSyncConfig` | 已实现，`counter_refresh_delay_ms` 为脏标记统计刷新周期，必须大于 0 |
@@ -212,6 +216,7 @@ cleanup_delay_ms = 900000
 - `proxy.cache.stale_while_revalidate = true` 时，命中过期缓存由 `ProxyRevalidationQueue` 有界执行器异步刷新：并发上限取 `swr_max_concurrency`（钳制在 `1..=1024`），排队容量取 `swr_queue_capacity`；准入总量用尽后直接保留旧内容返回，不阻塞请求。
 - `proxy.cache.eviction_target_percent` 取值必须在 `1..=100`，`swr_max_concurrency` 与 `swr_queue_capacity` 必须大于 0，否则启动即失败。
 - `cargo.merge.proxy_index_max_bytes` 为 0 时回退 `8388608`（8 MiB）；`cargo.import.batch_size` 必须大于 0。
+- `[search].cache_max_entries` 为检索缓存单命名空间条目上限，默认 512，必须大于 0；环境变量 `RSP_SEARCH__CACHE_MAX_ENTRIES` 可覆盖。该值替代原先硬编码的 `SEARCH_CACHE_MAXIMUM_SIZE`，仅影响进程内容量，不改变 TTL（30 秒）与淘汰策略；当前值及缓存总条目数可在 `GET /api/system/memory` 的 `searchCacheMaxEntries` / `searchCacheEntries` 字段观察。
 - `local_scan.max_files_per_run` 为负数时不限制单次导入文件数，为 0 时回退 200；`local_scan.sha256_parallelism` 为 0 或负数表示自动；`local_scan.batch_update_size` 不大于 0 时回退 500；`local_scan.import_inbox_root` 为空时取 `{storage.root}/import-inbox`。
 - `export_capacity.min_free_bytes` 为导出前必须保留的磁盘空间（默认 10 GiB）；`safety_factor` 用于放大预估字节数，非有限或非正值回退 1.0；`max_concurrent_jobs` 为进程内并发导出的许可数，0 回退 1。空间不足与并发占满分别返回 `EXPORT_CAPACITY_INSUFFICIENT`、`EXPORT_CAPACITY_BUSY`（HTTP 409）。
 - `export_retention` 以 `*-manifest.json` 为锚点整组清理多卷导出文件；`max_total_bytes = 0` 表示只按 TTL 清理，不限制总量。

@@ -14,5 +14,6 @@ pub use model::{
     ExportCapacityConfig, ExportRetentionConfig, ImportStagingConfig, JobQueueConfig,
     LocalScanConfig, LogFormat, LogTimezone, LoggingConfig, ProxyCacheConfig,
     ProxyConcurrencyConfig, ProxyConfig, ProxyPresetConfig, RustupDownloadConfig,
-    RustupReleaseSyncConfig, RustupSyncConfig, RustupUpstreamConfig, ServerConfig, StorageConfig,
+    RustupReleaseSyncConfig, RustupSyncConfig, RustupUpstreamConfig, SearchConfig, ServerConfig,
+    StorageConfig,
 };

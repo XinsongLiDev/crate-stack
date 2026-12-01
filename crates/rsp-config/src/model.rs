@@ -23,6 +23,7 @@ pub struct Config {
     pub cargo: CargoConfig,
     pub chunk_upload: ChunkUploadConfig,
     pub local_scan: LocalScanConfig,
+    pub search: SearchConfig,
     pub rustup_release_sync: RustupReleaseSyncConfig,
     pub rustup_download: RustupDownloadConfig,
     pub rustup_sync: RustupSyncConfig,
@@ -869,6 +870,22 @@ impl LocalScanConfig {
     }
 }
 
+/// 进程内检索缓存配置。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SearchConfig {
+    /// 单个命名空间的条目上限，默认 512，必须大于 0。
+    pub cache_max_entries: usize,
+}
+
+impl Default for SearchConfig {
+    fn default() -> Self {
+        Self {
+            cache_max_entries: 512,
+        }
+    }
+}
+
 /// 导出文件保留策略。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -1059,6 +1076,7 @@ mod tests {
         assert!(!config.storage.fsync);
         assert_eq!(config.deployment.mode, DeploymentMode::Auto);
         assert_eq!(config.deployment.probe_timeout_ms, 2_000);
+        assert_eq!(config.search.cache_max_entries, 512);
         assert!(!config.cargo.auth.enabled);
         assert!(config.cargo.auth.login_url.is_empty());
         assert!(config.cargo.auth.update_last_used_time);

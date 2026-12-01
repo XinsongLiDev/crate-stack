@@ -7,7 +7,7 @@ use rsp_config::Config;
 use rsp_infra::{ExportCapacityGuard, LocalStorage};
 use rsp_platform::job::JobQueue;
 use rsp_platform::proxy::ProxyPresetRegistry;
-use rsp_platform::search::SearchCache;
+use rsp_platform::search::{SEARCH_CACHE_TTL, SearchCache};
 use sea_orm::DatabaseConnection;
 
 /// sparse index 服务类型：本地版本优先，缺失时合并上游代理索引。
@@ -34,6 +34,7 @@ impl AppState {
     pub fn new(config: Config) -> Arc<Self> {
         let storage = storage_of(&config);
         let export_capacity = ExportCapacityGuard::from_config(&config);
+        let search_max_entries = config.search.cache_max_entries;
         Arc::new(Self {
             config: Arc::new(config),
             started_at: chrono::Utc::now(),
@@ -43,7 +44,10 @@ impl AppState {
             export_capacity,
             job_queue: None,
             proxy_presets: Arc::new(ProxyPresetRegistry::builtin()),
-            search_cache: Arc::new(SearchCache::new()),
+            search_cache: Arc::new(SearchCache::with_limits(
+                SEARCH_CACHE_TTL,
+                search_max_entries,
+            )),
         })
     }
 
@@ -60,6 +64,7 @@ impl AppState {
                 .with_proxy_index_enabled(config.cargo.merge.proxy_index_enabled),
         );
         let export_capacity = ExportCapacityGuard::from_config(&config);
+        let search_max_entries = config.search.cache_max_entries;
         let job_queue = if config.job_queue.enabled {
             Some(JobQueue::new(&config.job_queue))
         } else {
@@ -74,7 +79,10 @@ impl AppState {
             export_capacity,
             job_queue,
             proxy_presets: Arc::new(ProxyPresetRegistry::builtin()),
-            search_cache: Arc::new(SearchCache::new()),
+            search_cache: Arc::new(SearchCache::with_limits(
+                SEARCH_CACHE_TTL,
+                search_max_entries,
+            )),
         })
     }
 

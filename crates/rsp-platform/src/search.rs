@@ -217,6 +217,16 @@ impl SearchCache {
         inner.namespaces.len()
     }
 
+    /// 全部命名空间的条目总数（含尚未清理的过期条目）。
+    pub fn total_len(&self) -> usize {
+        let inner = self.lock();
+        inner
+            .namespaces
+            .values()
+            .map(|cache| cache.entries.len())
+            .sum()
+    }
+
     fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
         self.inner.lock().unwrap_or_else(PoisonError::into_inner)
     }

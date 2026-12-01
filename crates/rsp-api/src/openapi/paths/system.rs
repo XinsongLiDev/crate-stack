@@ -49,7 +49,7 @@ pub fn add(builder: PathsBuilder) -> PathsBuilder {
                 "getSystemMemory",
                 "系统",
                 "查询进程内存快照",
-                "返回当前进程的 RSS、虚拟内存、数据段和历史 RSS 峰值（字节）；非 Linux 平台仅返回 platform 与 available=false。",
+                "返回当前进程的 RSS、虚拟内存、数据段、历史 RSS 峰值（字节）及检索缓存当前条目数与单命名空间上限；非 Linux 平台内存读数为 None，检索缓存计数仍可用。",
                 vec![],
                 None,
                 with_ok(ok(Some(reference("MemorySnapshot")))),

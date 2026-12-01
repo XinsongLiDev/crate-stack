@@ -460,14 +460,17 @@
 | GET | `/swagger-ui/{*path}` | 公开 | `swagger_asset` |
 
 实现位于 `crates/rsp-api/src/openapi/`，文档手写构建（不使用 `ToSchema` 派生），
-共 96 条路径、42 个组件 schema、19 个分组标签。详细约定见 [openapi.md](openapi.md)。
+共 97 条路径、43 个组件 schema、19 个分组标签。详细约定见 [openapi.md](openapi.md)。
 ## SystemEnvironmentController
 
 基址：`/api/system`
 
 | 方法 | 路径 | 处理器 |
 | --- | --- | --- |
+| GET | `/api/system/memory` | `getSystemMemory` |
 | GET | `/api/system/network-environment` | `getNetworkEnvironment` |
+
+`/api/system/memory` 返回进程内存快照：`available`、`platform`、可选 `rssBytes` / `virtualBytes` / `dataBytes` / `peakRssBytes`（字节，Linux 从 `/proc/self/status` 读取），以及 `searchCacheEntries` / `searchCacheMaxEntries`（检索缓存当前条目数与单命名空间上限）。
 
 ### 控制台与系统环境域实现约定
 
@@ -929,7 +932,7 @@ Cargo 发布端点 `PUT /api/cargo/{registryCode}/api/v1/crates/new` 按 Cargo �
 | 项 | 取值 |
 | --- | --- |
 | TTL | 30 秒（`rsp_platform::search::SEARCH_CACHE_TTL`） |
-| 单命名空间容量 | 512 条（`SEARCH_CACHE_MAXIMUM_SIZE`），超出后先清理过期项，再按写入时间淘汰最旧项 |
+| 单命名空间容量 | 512 条（默认；由 `[search].cache_max_entries` 配置，覆盖 `SEARCH_CACHE_MAXIMUM_SIZE`），超出后先清理过期项，再按写入时间淘汰最旧项 |
 | 缓存键 | 各命名空间自行拼接的 `\|` 分隔字符串，空值段统一写作 `<null>` |
 | 作用域 | 进程内，不跨实例共享；重启即清空 |
 

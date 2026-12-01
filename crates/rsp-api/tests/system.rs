@@ -227,3 +227,23 @@ async fn network_environment_auto_mode_without_probe_reports_unknown() {
         "auto 模式未启用网络探测，按未知内网安全策略处理"
     );
 }
+
+#[tokio::test]
+async fn memory_endpoint_reports_process_and_cache_metrics() {
+    let mut config = Config::default();
+    config.search.cache_max_entries = 7;
+    let state = AppState::new(config);
+    let server = TestServer::new(rsp_api::build_router(state)).expect("测试服务器构建失败");
+    let response = server.get("/api/system/memory").await;
+    response.assert_status_ok();
+    let body: Value = response.json();
+    assert_eq!(body["code"], "OK");
+    let data = &body["data"];
+    assert_eq!(data["platform"], std::env::consts::OS);
+    assert_eq!(data["searchCacheMaxEntries"], 7);
+    assert_eq!(data["searchCacheEntries"], 0);
+    if cfg!(target_os = "linux") {
+        assert_eq!(data["available"], true);
+        assert!(data["rssBytes"].as_u64().unwrap_or(0) > 0);
+    }
+}
