@@ -89,19 +89,31 @@ powershell -ExecutionPolicy Bypass -File scripts/package.ps1 x86_64-pc-windows-g
 生成发行目录并做密钥自检；最后对 `dist/` 下所有压缩包重算 `SHA256SUMS`。
 可用 `DIST_DIR` 环境变量改输出目录、用第二个参数或 `BINARY` 环境变量覆盖二进制路径。
 
-## 内存分配器（Linux 可选）
+## 内存分配器（按平台选择）
 
-长时间运行的 Linux 生产实例可用 `jemalloc` feature 缓解默认 glibc 分配器多 arena 导致的
-RSS 高水位不回落：
+内存分配器由构建 feature 按平台选择，默认构建保持系统分配器（无需额外 C 工具链）：
+
+| 目标组 | feature | 生效条件 | 作用 |
+| --- | --- | --- | --- |
+| Linux glibc | `--features jemalloc` | `cfg(all(target_os="linux", target_env="gnu"))` | 后台线程按 decay 定时 purge，缓解多 arena 碎片与 RSS 高水位 |
+| Linux musl | 不启用任何分配器 feature | — | 保持 musl malloc，依靠应用侧流式化与有界缓存 |
+| Windows | `--features mimalloc` | `cfg(target_family="windows")` | 空闲页经 `MEM_DECOMMIT` 归还，降低 Private Bytes |
 
 ~~~bash
-cargo build --release --locked -p rsp-server --features jemalloc
+# Linux glibc（仅在 gnu 目标生效，musl 目标不会启用）
+cargo build --release --locked -p rsp-server --target x86_64-unknown-linux-gnu --features jemalloc
+# Windows（x64 GNU / ARM64 gnullvm 均可用）
+cargo build --release --locked -p rsp-server --target x86_64-pc-windows-gnu --features mimalloc
 ~~~
 
-- `jemalloc` feature 只在 `cfg(target_os = "linux")` 生效并通过 `#[global_allocator]` 全局替换分配器；
-  Windows / musl 交叉构建不会启用，也不需要额外 C 工具链。
-- 默认构建（不带 `--features jemalloc`）保持 glibc 分配器，行为与既有产物一致。
-- 该 feature 需要 C 编译器（构建 jemalloc-sys）；musl 目标若需启用，必须提供 musl-gcc 并显式验证。
+- `jemalloc` 依赖 `tikv-jemallocator` 需要 C 编译器与 `make`；`mimalloc` 依赖 `mimalloc` 的
+  `win_direct_tls` feature，需要 C 编译器（Windows 目标使用 MinGW toolchain）。
+- 两个 feature 互斥：不要同时传入；默认构建（不带 feature）行为与既有产物一致。
+- musl 目标即使误传 `--features jemalloc` 也不会启用分配器（因 `target_env="gnu"` 条件不满足），
+  但 Cargo 仍会解析依赖，构建脚本应避免在 musl 目标上传递该 feature。
+- 运行期建议：jemalloc 设 `MALLOC_CONF=background_thread:true,thp:never,dirty_decay_ms:10000`；
+  mimalloc 设 `MIMALLOC_PURGE_DELAY=0`、`MIMALLOC_PURGE_DECOMMITS=1`（默认即 1），
+  使空闲页立即 decommit 并真正降低 RSS / Private Bytes。
 
 ## release profile
 
