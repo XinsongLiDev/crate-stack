@@ -9,7 +9,8 @@ use axum::response::Response;
 use chrono::{DateTime, Timelike, Utc};
 use rsp_cargo::{format_http_date, is_not_modified as cargo_is_not_modified, parse_http_date};
 use rsp_common::{AppError, ErrorCode};
-use tokio::io::{AsyncReadExt, AsyncSeekExt};
+use tokio::io::{AsyncReadExt, AsyncSeekExt, BufReader};
+use tokio_util::io::ReaderStream;
 
 /// `Accept-Ranges` 值。
 pub const ACCEPT_RANGES_BYTES: &str = "bytes";
@@ -90,7 +91,7 @@ pub async fn build_file_response(
 
 /// 完整文件响应。
 async fn full_response(response: FileResponse) -> Result<Response, AppError> {
-    let body = read_body(&response.path, 0, response.size).await?;
+    let body = stream_body(&response.path, 0, response.size).await?;
     let mut result = Response::new(body);
     result.headers_mut().insert(
         header::CONTENT_TYPE,
@@ -116,7 +117,7 @@ async fn full_response(response: FileResponse) -> Result<Response, AppError> {
 /// 206 分段响应。
 async fn partial_response(response: FileResponse, range: ByteRange) -> Result<Response, AppError> {
     let length = range.length();
-    let body = read_body(&response.path, range.start, length).await?;
+    let body = stream_body(&response.path, range.start, length).await?;
     let mut result = Response::new(body);
     *result.status_mut() = StatusCode::PARTIAL_CONTENT;
     result.headers_mut().insert(
@@ -178,8 +179,11 @@ fn apply_validators(response: &mut Response, file: &FileResponse) {
     }
 }
 
-/// 按偏移读取文件内容。
-async fn read_body(path: &std::path::Path, offset: u64, length: u64) -> Result<Body, AppError> {
+/// 以流式 Body 打开文件，避免整文件读入内存造成高水位峰值。
+///
+/// 精确限定产出 length 字节，与 Content-Length 一致；ReaderStream 按 64 KiB
+/// 缓冲持续产出，读取错误通过 Body 的 stream 传播。
+async fn stream_body(path: &std::path::Path, offset: u64, length: u64) -> Result<Body, AppError> {
     let mut file = tokio::fs::File::open(path).await.map_err(|error| {
         tracing::warn!(path = %path.display(), error = %error, "打开文件失败");
         AppError::new(ErrorCode::CrateFileNotFound)
@@ -189,9 +193,8 @@ async fn read_body(path: &std::path::Path, offset: u64, length: u64) -> Result<B
             .await
             .map_err(io_error)?;
     }
-    let mut buffer = vec![0_u8; usize::try_from(length).unwrap_or(usize::MAX)];
-    file.read_exact(&mut buffer).await.map_err(io_error)?;
-    Ok(Body::from(buffer))
+    let reader = BufReader::with_capacity(64 * 1024, file.take(length));
+    Ok(Body::from_stream(ReaderStream::new(reader)))
 }
 
 /// 字节区间。
