@@ -11,6 +11,16 @@
 # 打包产物
 /dist/
 
+# 跨平台构建工具：只提交脚本与清单，缓存/解包产物不入库
+/tools/.cache/
+/tools/.manifest-state.json
+/tools/.zig-cache/
+/tools/zig-*/
+/tools/llvm-mingw-*/
+/tools/mingw-*/
+/tools/7zip*/
+/tools/__pycache__/
+
 # 本地配置与密钥
 /config/local.toml
 *.local.toml

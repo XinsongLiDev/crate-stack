@@ -1,0 +1,98 @@
+{
+  "version": 1,
+  "description": "RSP Manager 跨平台构建工具清单。bootstrap.py 按 host 平台下载、校验后解包到 tools/<dest>/；缓存与解包目录均不入库。sha256 为空表示暂未收录官方摘要，bootstrap 会打印警告并跳过校验。",
+  "tools": [
+    {
+      "id": "zig",
+      "version": "0.17.1",
+      "purpose": "为 musl / aarch64-gnu 目标提供 zig cc 作为 C 编译器",
+      "hosts": {
+        "linux-x86_64": {
+          "url": "https://ziglang.org/download/0.17.1/zig-x86_64-linux-0.17.1.tar.xz",
+          "sha256": "3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a",
+          "archive": "tar.xz",
+          "strip": 1,
+          "dest": "zig-linux",
+          "bin": "zig"
+        },
+        "windows-x86_64": {
+          "url": "https://ziglang.org/download/0.17.1/zig-x86_64-windows-0.17.1.zip",
+          "sha256": "b03f477a1943673e02aca0f570e8030dffd536ce1f45cbc4d3326ec31159562e",
+          "archive": "zip",
+          "strip": 1,
+          "dest": "zig-windows",
+          "bin": "zig.exe"
+        }
+      }
+    },
+    {
+      "id": "llvm-mingw",
+      "version": "20261117",
+      "purpose": "构建 aarch64-pc-windows-gnullvm（含静态 libunwind），也可作为 x64 Windows 交叉 C 编译器",
+      "hosts": {
+        "linux-x86_64": {
+          "url": "https://github.com/mstorsjo/llvm-mingw/releases/download/20261117/llvm-mingw-20261117-ucrt-ubuntu-22.04-x86_64.tar.xz",
+          "sha256": "e7a15a49a2ea95e9f3d8a9d0cfabe5052a4b10fb4777cc54de5a8c27b64bb701",
+          "archive": "tar.xz",
+          "strip": 1,
+          "dest": "llvm-mingw-linux",
+          "bin": "bin/aarch64-w64-mingw32-clang"
+        },
+        "windows-x86_64": {
+          "url": "https://github.com/mstorsjo/llvm-mingw/releases/download/20261117/llvm-mingw-20261117-ucrt-x86_64.zip",
+          "sha256": "4d002e330a0f703625aa5ccbc37e96f8f824413e163bfc7336774aabd2c3a412",
+          "archive": "zip",
+          "strip": 1,
+          "dest": "llvm-mingw-windows",
+          "bin": "bin/aarch64-w64-mingw32-clang.exe"
+        }
+      }
+    },
+    {
+      "id": "mingw-win32",
+      "version": "14.2.0-rt_v12-rev1",
+      "purpose": "Windows 主机 / Linux 主机交叉构建 x86_64-pc-windows-gnu（真 MinGW-w64，含 dlltool）",
+      "hosts": {
+        "windows-x86_64": {
+          "url": "https://github.com/niXman/mingw-builds-binaries/releases/download/14.2.0-rt_v12-rev1/x86_64-14.2.0-release-win32-seh-ucrt-rt_v12-rev1.7z",
+          "sha256": "9bb1001db11a54e69455a3470146d54c835e7116c3e611e137889f538c480f31",
+          "archive": "7z",
+          "strip": 1,
+          "dest": "mingw-win32",
+          "bin": "bin/x86_64-w64-mingw32-gcc.exe"
+        },
+        "linux-x86_64": {
+          "url": "https://github.com/niXman/mingw-builds-binaries/releases/download/14.2.0-rt_v12-rev1/x86_64-14.2.0-release-posix-seh-ucrt-rt_v12-rev1.7z",
+          "sha256": "9fa5768ba0e628203c4631d447ce533335cdd1fd9c318d84c774e729efa4edad",
+          "archive": "7z",
+          "strip": 1,
+          "dest": "mingw-posix-linux",
+          "bin": "bin/x86_64-w64-mingw32-gcc"
+        }
+      }
+    },
+    {
+      "id": "7zip",
+      "version": "26.00",
+      "purpose": "解压 .7z 格式的 MinGW-w64 工具链（仅当系统无 7z/7za 时自动下载）",
+      "hosts": {
+        "windows-x86_64": {
+          "url": "https://www.7-zip.org/a/7zr.exe",
+          "sha256": "256feca8e274e5da655e2a284fabafd9f554365eb164862089dacd4e8276d282",
+          "archive": "exe",
+          "strip": 0,
+          "dest": "7zip",
+          "bin": "7zr.exe"
+        },
+        "linux-x86_64": {
+          "url": "https://www.7-zip.org/a/7z2600-linux-x64.tar.xz",
+          "sha256": "c74dc4a48492cde43f5fec10d53fb2a66f520e4a62a69d630c44cb22c477edc6",
+          "archive": "tar.xz",
+          "strip": 1,
+          "dest": "7zip-linux",
+          "bin": "7zz"
+        }
+      }
+    }
+  ]
+}

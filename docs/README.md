@@ -20,6 +20,7 @@
 13. [operations/packaging.md](operations/packaging.md) —— Linux glibc / musl 与 Windows GNU 系共 6 个目标的构建与发行包
 14. [migration/roadmap.md](migration/roadmap.md) —— 迁移阶段与验收标准
 15. [migration/parity.md](migration/parity.md) —— Java → Rust 功能对照表
+16. [../tools/README.md](../tools/README.md) —— 仓库自带交叉工具链的下载、校验与多平台构建
 
 ## 目录约定
 

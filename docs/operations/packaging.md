@@ -89,6 +89,25 @@ powershell -ExecutionPolicy Bypass -File scripts/package.ps1 x86_64-pc-windows-g
 生成发行目录并做密钥自检；最后对 `dist/` 下所有压缩包重算 `SHA256SUMS`。
 可用 `DIST_DIR` 环境变量改输出目录、用第二个参数或 `BINARY` 环境变量覆盖二进制路径。
 
+### 仓库自带交叉工具链（tools/）
+
+不想手工安装交叉编译器时，用仓库自带的 `tools/` 脚本：
+`tools/bootstrap.py` 按 `tools/manifest.json` 的 URL 与 sha256 下载并解包 zig / llvm-mingw /
+MinGW-w64 / 7-Zip 到 `tools/<dest>/`（缓存与解包目录均不入库），
+`tools/build.py` 按三元组设置编译器 / linker / RUSTFLAGS 后调用 `cargo build` 与打包脚本；
+Windows 主机用 `tools/build.ps1` 自动先 bootstrap 再 build。
+
+~~~bash
+python3 tools/build.py --list                       # 查看 6 个目标矩阵
+python3 tools/bootstrap.py                          # 下载当前主机所需交叉工具链
+python3 tools/build.py --target x86_64-unknown-linux-musl
+python3 tools/build.py --all                        # 构建并打包全部目标
+~~~
+
+Windows（PowerShell）：`.\tools\build.ps1 -Target x86_64-pc-windows-gnu` 或 `.\tools\build.ps1 -All`。
+工具版本、sha256、主机覆盖规则与完整用法见 [../../tools/README.md](../../tools/README.md)。
+CI（`.github/workflows/release.yml`）仍用各平台 runner 原生工具链，不依赖 bootstrap 下载。
+
 ## 内存分配器策略
 
 所有平台统一使用**系统默认分配器**：Linux glibc 使用 glibc malloc、Linux musl 使用 musl malloc、

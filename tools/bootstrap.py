@@ -1,0 +1,186 @@
+#!/usr/bin/env python3
+"""RSP Manager 跨平台构建工具 Bootstrap。
+
+从 tools/manifest.json 读取工具清单，按当前主机平台下载、校验（有 sha256 时）并解包到
+tools/<dest>/。下载缓存放在 tools/.cache/，解包后的工具链不入库。重复运行是幂等的：
+已有对应可执行文件且在 tools/.manifest-state.json 中记录了相同 URL 时会跳过。
+
+用法：
+    python3 tools/bootstrap.py                 # 当前主机所需全部工具
+    python3 tools/bootstrap.py --host windows-x86_64 --all-hosts  # 任意主机下载全部工具
+    python3 tools/bootstrap.py --tool zig llvm-mingw              # 只装指定工具
+    python3 tools/bootstrap.py --verify-only                      # 仅校验已缓存压缩包
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import platform
+import shutil
+import subprocess
+import sys
+import tarfile
+import urllib.request
+import zipfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent
+MANIFEST = ROOT / "manifest.json"
+CACHE = ROOT / ".cache"
+STATE = ROOT / ".manifest-state.json"
+
+
+def host_key() -> str:
+    system = platform.system().lower()
+    machine = platform.machine().lower()
+    arch = "x86_64" if machine in ("x86_64", "amd64") else machine
+    if system == "linux" and arch == "x86_64":
+        return "linux-x86_64"
+    if system == "windows" and arch == "x86_64":
+        return "windows-x86_64"
+    return f"{system}-{arch}"
+
+
+def sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(1024 * 1024), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def extract(archive: Path, archive_type: str, dest: Path, strip: int) -> None:
+    if dest.exists():
+        shutil.rmtree(dest)
+    dest.mkdir(parents=True, exist_ok=True)
+
+    def place(src: Path, rel: Path) -> None:
+        parts = rel.parts
+        target = dest.joinpath(*parts[strip:]) if len(parts) > strip else dest
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src, target)
+
+    if archive_type == "zip":
+        with zipfile.ZipFile(archive) as zf:
+            for info in zf.infolist():
+                if info.is_dir():
+                    continue
+                rel = Path(info.filename)
+                target = dest.joinpath(*rel.parts[strip:]) if len(rel.parts) > strip else dest / rel.name
+                target.parent.mkdir(parents=True, exist_ok=True)
+                with zf.open(info) as src, target.open("wb") as out:
+                    shutil.copyfileobj(src, out)
+    elif archive_type in ("tar.xz", "tar.gz", "tgz"):
+        with tarfile.open(archive, "r:*") as tf:
+            for member in tf.getmembers():
+                if not member.isfile():
+                    continue
+                rel = Path(member.name)
+                target = dest.joinpath(*rel.parts[strip:]) if len(rel.parts) > strip else dest / rel.name
+                target.parent.mkdir(parents=True, exist_ok=True)
+                src = tf.extractfile(member)
+                if src is None:
+                    continue
+                with src, target.open("wb") as out:
+                    shutil.copyfileobj(src, out)
+    elif archive_type == "7z":
+        sevenz = shutil.which("7z") or shutil.which("7za") or shutil.which("7zz")
+        if not sevenz:
+            local = ROOT / "7zip-linux" / "7zz"
+            if local.exists():
+                sevenz = str(local)
+        if not sevenz:
+            raise RuntimeError("解压 .7z 需要 7z/7za；请先安装 p7zip 或运行 bootstrap 安装 7zip 工具")
+        subprocess.run([sevenz, "x", "-y", f"-o{dest}", str(archive)], check=True, stdout=subprocess.DEVNULL)
+        if strip:
+            # 7z 归档通常顶层是一个目录，将其中的内容上移一层。
+            entries = list(dest.iterdir())
+            if len(entries) == 1 and entries[0].is_dir():
+                top = entries[0]
+                for item in top.iterdir():
+                    shutil.move(str(item), str(dest / item.name))
+                top.rmdir()
+    elif archive_type == "exe":
+        target = dest / archive.name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(archive, target)
+    else:
+        raise ValueError(f"不支持的归档类型: {archive_type}")
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--host", default=host_key(), help="目标主机键，如 linux-x86_64 / windows-x86_64")
+    parser.add_argument("--tool", nargs="*", help="只安装指定工具 id")
+    parser.add_argument("--all-hosts", action="store_true", help="安装清单中所有主机变体（供打包机一次备齐）")
+    parser.add_argument("--verify-only", action="store_true", help="仅校验缓存")
+    args = parser.parse_args()
+
+    manifest = json.loads(MANIFEST.read_text(encoding="utf-8"))
+    CACHE.mkdir(parents=True, exist_ok=True)
+    state = json.loads(STATE.read_text(encoding="utf-8")) if STATE.exists() else {}
+    failures = []
+
+    for tool in manifest["tools"]:
+        if args.tool and tool["id"] not in args.tool:
+            continue
+        hosts = tool["hosts"] if args.all_hosts else {args.host: tool["hosts"].get(args.host)}
+        for host, spec in hosts.items():
+            if spec is None:
+                print(f"[skip] {tool['id']} 无 {host} 变体")
+                continue
+            url = spec["url"]
+            expected = spec.get("sha256") or ""
+            name = url.rsplit("/", 1)[-1]
+            cached = CACHE / name
+            state_key = f"{tool['id']}/{host}"
+
+            if not cached.exists() and not args.verify_only:
+                print(f"[download] {state_key}: {url}")
+                try:
+                    urllib.request.urlretrieve(url, cached)
+                except Exception as exc:  # noqa: BLE001 - bootstrap 需要尽可能继续安装其余工具
+                    failures.append(f"{state_key} 下载失败: {exc}")
+                    continue
+            if not cached.exists():
+                failures.append(f"{state_key} 缓存不存在: {cached}")
+                continue
+
+            digest = sha256(cached)
+            if expected:
+                if digest != expected:
+                    failures.append(f"{state_key} 校验失败: 期望 {expected} 实际 {digest}")
+                    continue
+                print(f"[verify] {state_key} sha256 OK")
+            else:
+                print(f"[verify] {state_key} sha256={digest}（清单未记录官方摘要）")
+
+            if args.verify_only:
+                continue
+            if state.get(state_key) == url and (ROOT / spec["dest"] / spec["bin"]).exists():
+                print(f"[skip] {state_key} 已安装")
+                continue
+            print(f"[extract] {state_key} -> {spec['dest']}")
+            try:
+                extract(cached, spec["archive"], ROOT / spec["dest"], int(spec.get("strip", 1)))
+                bin_path = ROOT / spec["dest"] / spec["bin"]
+                if bin_path.exists() and os.name != "nt":
+                    bin_path.chmod(0o755)
+                state[state_key] = url
+            except Exception as exc:  # noqa: BLE001
+                failures.append(f"{state_key} 解包失败: {exc}")
+
+    STATE.write_text(json.dumps(state, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    if failures:
+        print("\nBootstrap 存在问题：", file=sys.stderr)
+        for failure in failures:
+            print(" -", failure, file=sys.stderr)
+        return 1
+    print("\nBootstrap 完成。工具链位于 tools/ 下各 dest 目录，可用 tools/build.sh 或 tools/build.ps1 直接调用。")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
