@@ -325,12 +325,17 @@ impl ProxyFetcher {
                 "代理上游未配置",
             ));
         }
-        let flight = self.flight_lock(&flight_key(request));
+        let key = flight_key(request);
+        let flight = self.flight_lock(&key);
         let guard = flight.lock().await;
         let result = self
             .fetch_and_cache(request, endpoints, entry, policy)
             .await;
         drop(guard);
+        // 请求完成后注销在飞键：否则每个不同 cache key 都会在 flights 中留下一把
+        // 永不释放的 Mutex，长时间运行时构成无界累积（尤其 ProxyFetcher 改为复用时）。
+        // 必须使用进入时的 key 而非重新计算，避免请求处理期间字段变化导致误删他人的锁。
+        self.release_flight(&key, &flight);
         result
     }
 
@@ -343,6 +348,20 @@ impl ProxyFetcher {
             .entry(key.to_owned())
             .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
             .clone()
+    }
+
+    /// 注销一个在飞键；仅当仍指向同一把锁时删除，避免误删后来者。
+    fn release_flight(&self, key: &str, flight: &Arc<tokio::sync::Mutex<()>>) {
+        let mut flights = match self.flights.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if flights
+            .get(key)
+            .is_some_and(|current| Arc::ptr_eq(current, flight))
+        {
+            flights.remove(key);
+        }
     }
 
     async fn fetch_and_cache(
@@ -778,5 +797,40 @@ mod tests {
         assert!(is_retryable(&status_error(429)));
         assert!(!is_retryable(&status_error(400)));
         assert!(!is_retryable(&status_error(404)));
+    }
+
+    #[test]
+    fn flights_are_released_after_use() {
+        let flights = Arc::new(Mutex::new(HashMap::new()));
+        let shared: Arc<tokio::sync::Mutex<()>> = Arc::new(tokio::sync::Mutex::new(()));
+        {
+            let mut map = flights.lock().expect("flights lock poisoned");
+            map.insert("key-a".to_owned(), Arc::clone(&shared));
+            map.insert("key-b".to_owned(), Arc::new(tokio::sync::Mutex::new(())));
+        }
+        type FlightMap = Arc<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>;
+        fn release_flight(flights: &FlightMap, key: &str, flight: &Arc<tokio::sync::Mutex<()>>) {
+            let mut map = flights.lock().expect("flights lock poisoned");
+            if let Some(stored) = map.get(key)
+                && Arc::ptr_eq(stored, flight)
+            {
+                map.remove(key);
+            }
+        }
+        release_flight(&flights, "key-a", &shared);
+        assert!(
+            !flights
+                .lock()
+                .expect("flights lock poisoned")
+                .contains_key("key-a")
+        );
+        // 不同锁不得误删：key-b 指向的是另一把锁。
+        release_flight(&flights, "key-b", &shared);
+        assert!(
+            flights
+                .lock()
+                .expect("flights lock poisoned")
+                .contains_key("key-b")
+        );
     }
 }

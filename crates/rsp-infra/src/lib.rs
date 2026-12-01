@@ -6,11 +6,13 @@ pub mod db;
 pub mod entity;
 pub mod error;
 pub mod logging;
+pub mod memory;
 pub mod storage;
 pub mod testing;
 
 pub use db::{connect, run_migrations};
 pub use error::InfraError;
+pub use memory::{MemorySnapshot, snapshot as memory_snapshot};
 pub use storage::{
     ExportCapacityGuard, ExportCapacityLease, LocalStorage, StoredObject, cleanup_expired_exports,
     cleanup_import_staging,

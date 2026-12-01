@@ -43,6 +43,19 @@ pub fn add(builder: PathsBuilder) -> PathsBuilder {
             ),
         )
         .path(
+            "/api/system/memory",
+            op(
+                HttpMethod::Get,
+                "getSystemMemory",
+                "系统",
+                "查询进程内存快照",
+                "返回当前进程的 RSS、虚拟内存、数据段和历史 RSS 峰值（字节）；非 Linux 平台仅返回 platform 与 available=false。",
+                vec![],
+                None,
+                with_ok(ok(Some(reference("MemorySnapshot")))),
+            ),
+        )
+        .path(
             "/api/system/network-environment",
             op(
                 HttpMethod::Get,

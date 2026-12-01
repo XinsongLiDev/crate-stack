@@ -6,6 +6,7 @@ use axum::extract::State;
 use axum::routing::get;
 use axum::{Json, Router};
 use rsp_common::ApiResult;
+use rsp_infra::MemorySnapshot;
 use rsp_platform::{DashboardService, DashboardView, EnvironmentService, NetworkEnvironmentView};
 
 use crate::error::ApiError;
@@ -16,6 +17,7 @@ use crate::state::AppState;
 pub fn routes() -> Router<Arc<AppState>> {
     Router::new()
         .route("/api/dashboard", get(dashboard))
+        .route("/api/system/memory", get(memory))
         .route("/api/system/network-environment", get(network_environment))
 }
 
@@ -29,6 +31,14 @@ async fn dashboard(
         view,
         current_request_id().into_string(),
     )))
+}
+
+/// 当前进程内存快照，供长运行诊断与 RSS 回落观察。
+async fn memory() -> Json<ApiResult<MemorySnapshot>> {
+    Json(ApiResult::ok(
+        rsp_infra::memory_snapshot(),
+        current_request_id().into_string(),
+    ))
 }
 
 /// 当前网络环境与部署能力。

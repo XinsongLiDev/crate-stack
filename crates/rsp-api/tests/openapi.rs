@@ -24,7 +24,7 @@ async fn openapi_document_exposes_all_paths() {
     let paths = body["paths"].as_object().expect("paths 必须是对象");
     // 数量与 docs/protocols/api.md、docs/protocols/openapi.md 的声明一致；
     // 新增或删除端点时必须同步这两篇文档与本断言。
-    assert_eq!(paths.len(), 96, "路径数量与文档不一致：{}", paths.len());
+    assert_eq!(paths.len(), 97, "路径数量与文档不一致：{}", paths.len());
     for expected in [
         "/api/health",
         "/api/admin/session",
@@ -37,16 +37,17 @@ async fn openapi_document_exposes_all_paths() {
         "/api/rustup/sync-tasks/{task_id}/live",
         "/api/rustup-repositories/{repository_code}/export-multivolume",
         "/api/dashboard",
+        "/api/system/memory",
     ] {
         assert!(paths.contains_key(expected), "缺少路径 {expected}");
     }
     let schemas = body["components"]["schemas"]
         .as_object()
         .expect("components.schemas 必须是对象");
-    // 与 docs/protocols/openapi.md 声明的 42 个组件 schema 一致。
+    // 与 docs/protocols/openapi.md 声明的 43 个组件 schema 一致。
     assert_eq!(
         schemas.len(),
-        42,
+        43,
         "schema 数量与文档不一致：{}",
         schemas.len()
     );

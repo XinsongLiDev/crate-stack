@@ -39,6 +39,7 @@ pub fn components() -> Components {
         .schema("ArtifactView", artifact_view())
         .schema("DashboardView", dashboard_view())
         .schema("NetworkEnvironmentView", network_environment_view())
+        .schema("MemorySnapshot", memory_snapshot_view())
         .schema("CargoUserResponse", cargo_user_view())
         .schema("CrateVersionView", crate_version_view())
         .schema("CargoIndexRebuildResponse", cargo_rebuild_view())
@@ -387,6 +388,21 @@ fn network_environment_view() -> RefOr<Schema> {
             "detectedAt",
             "reasons",
         ],
+    )
+}
+
+/// 进程内存快照视图。
+fn memory_snapshot_view() -> RefOr<Schema> {
+    obj(
+        &[
+            ("available", boolean()),
+            ("platform", string()),
+            ("rssBytes", int64()),
+            ("virtualBytes", int64()),
+            ("dataBytes", int64()),
+            ("peakRssBytes", int64()),
+        ],
+        &["available", "platform"],
     )
 }
 
