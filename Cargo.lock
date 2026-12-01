@@ -2571,6 +2571,7 @@ name = "rsp-platform"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "futures-util",
  "hex",
  "reqwest",
  "rsp-common",
@@ -2582,6 +2583,7 @@ dependencies = [
  "sha2 0.10.9",
  "thiserror",
  "tokio",
+ "tokio-util",
  "toml",
  "tracing",
  "url",

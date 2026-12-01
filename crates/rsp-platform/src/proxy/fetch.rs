@@ -5,16 +5,17 @@
 //! - 后台重新验证由 `ProxyRevalidationQueue` 有界执行器承载，队列满时保留旧内容。
 
 use std::collections::HashMap;
-use std::io::Cursor;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use chrono::Utc;
+use futures_util::TryStreamExt;
 use rsp_common::{AppError, ErrorCode};
 use rsp_config::Config;
 use rsp_infra::storage::{LocalStorage, StoredObject};
 use sea_orm::DatabaseConnection;
+use tokio_util::io::{StreamReader, SyncIoBridge};
 
 use crate::environment::EnvironmentService;
 
@@ -451,25 +452,16 @@ impl ProxyFetcher {
         let response_size = response.content_length();
         let expected_size = merge_expected_size(response_size, request.expected_size)?;
         let upstream = upstream_metadata(&response, fingerprint, endpoint);
-        let bytes = response.bytes().await.map_err(upstream_io)?;
-        if let Some(expected) = expected_size
-            && expected != bytes.len() as u64
-        {
-            return Err(AppError::with_message(
-                ErrorCode::StorageSizeMismatch,
-                format!(
-                    "文件大小校验失败，期望 {expected} 字节，实际 {} 字节",
-                    bytes.len()
-                ),
-            ));
-        }
+        // 流式保存：上游响应体经 StreamReader + SyncIoBridge 直接交给存储层边读边落盘，
+        // 不把整包读进内存再复制一份。大小/SHA-256 校验由 save_verified 在落盘时完成。
+        let stream = response.bytes_stream().map_err(std::io::Error::other);
+        let reader = StreamReader::new(stream);
+        let mut bridge = SyncIoBridge::new(reader);
         let relative = request.cache_relative_path();
         let storage = self.storage.clone();
         let sha256 = request.expected_sha256.clone();
-        let data = bytes.to_vec();
         let stored = tokio::task::spawn_blocking(move || {
-            let mut cursor = Cursor::new(data);
-            storage.save_verified(&relative, &mut cursor, expected_size, sha256.as_deref())
+            storage.save_verified(&relative, &mut bridge, expected_size, sha256.as_deref())
         })
         .await
         .map_err(|error| {
