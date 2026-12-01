@@ -24,9 +24,8 @@ use serde::Deserialize;
 
 use crate::error::ApiError;
 use crate::middleware::current_request_id;
-use crate::routes::cargo_repository::{
-    body_limit_layer, bundle_response, multipart_error, read_single_field,
-};
+use crate::multipart_stream::{stream_field_to_file, stream_named_field_to_file};
+use crate::routes::cargo_repository::{body_limit_layer, bundle_response, multipart_error};
 use crate::state::AppState;
 
 /// 多卷导出单卷字节数默认值（4 GiB）。
@@ -283,19 +282,29 @@ async fn import_bundle(
     mut multipart: Multipart,
 ) -> Result<Json<ApiResult<Vec<RustupSnapshotImportResponse>>>, ApiError> {
     normalize_repository_code(&repository_code)?;
-    let payload = read_single_field(&mut multipart, "file").await?;
-    if payload.is_empty() {
-        return Err(ApiError::new(ErrorCode::UploadFileEmpty));
-    }
-    let selection = read_selection_part(&mut multipart).await?;
     let directory = prepare_temp_directory(&state).await?;
     let path = directory.join("bundle.tar");
-    tokio::fs::write(&path, &payload)
-        .await
-        .map_err(|error| io_error(&error))?;
-    let result = importer(&state)?.import_bundle(path, selection).await;
-    cleanup_temp_directory(&directory).await;
-    let response = result.map_err(ApiError::from)?;
+    let written = stream_named_field_to_file(&mut multipart, "file", &path).await;
+    let result = match written {
+        Ok(0) => {
+            cleanup_temp_directory(&directory).await;
+            Err(ApiError::new(ErrorCode::UploadFileEmpty))
+        }
+        Ok(_) => {
+            let selection = read_selection_part(&mut multipart).await;
+            let result = importer(&state)?
+                .import_bundle(path, selection.unwrap_or(None))
+                .await
+                .map_err(ApiError::from);
+            cleanup_temp_directory(&directory).await;
+            result
+        }
+        Err(error) => {
+            cleanup_temp_directory(&directory).await;
+            Err(error)
+        }
+    };
+    let response = result?;
     crate::search_cache::invalidate_rustup(&state);
     Ok(Json(ApiResult::ok(
         response,
@@ -310,55 +319,62 @@ async fn import_multi_volume(
     mut multipart: Multipart,
 ) -> Result<Json<ApiResult<Vec<RustupSnapshotImportResponse>>>, ApiError> {
     normalize_repository_code(&repository_code)?;
-    let mut manifest: Option<Bytes> = None;
-    let mut volumes: Vec<(String, Bytes)> = Vec::new();
+    let directory = prepare_temp_directory(&state).await?;
+    let manifest_path = directory.join("manifest.json");
+    let mut volume_paths: Vec<(String, PathBuf)> = Vec::new();
     let mut selection_json: Option<Bytes> = None;
+    let mut manifest_seen = false;
+    let mut failure: Option<ApiError> = None;
     while let Some(field) = multipart.next_field().await.map_err(multipart_error)? {
         match field.name() {
             Some("manifest") => {
-                manifest = Some(field.bytes().await.map_err(multipart_error)?);
+                if !manifest_seen {
+                    match stream_field_to_file(field, &manifest_path).await {
+                        Ok(0) => {
+                            failure = Some(ApiError::new(ErrorCode::RustupUploadManifestInvalid));
+                        }
+                        Ok(_) => manifest_seen = true,
+                        Err(error) => {
+                            failure = Some(error);
+                        }
+                    }
+                }
             }
             Some("volumes") => {
                 let file_name = field.file_name().unwrap_or_default().to_owned();
-                let bytes = field.bytes().await.map_err(multipart_error)?;
-                volumes.push((file_name, bytes));
+                let name = safe_volume_file_name(&file_name, volume_paths.len());
+                let path = directory.join(&name);
+                match stream_field_to_file(field, &path).await {
+                    Ok(_) => volume_paths.push((name, path)),
+                    Err(error) => {
+                        failure = Some(error);
+                    }
+                }
             }
             Some("selection") => {
-                selection_json = Some(field.bytes().await.map_err(multipart_error)?);
+                selection_json = field.bytes().await.ok();
             }
             _ => {}
         }
     }
-    let manifest = manifest.ok_or_else(|| ApiError::new(ErrorCode::RustupUploadManifestInvalid))?;
-    if manifest.is_empty() {
-        return Err(ApiError::new(ErrorCode::RustupUploadManifestInvalid));
-    }
-    if volumes.is_empty() {
-        return Err(ApiError::with_message(
+    let result = if let Some(error) = failure {
+        Err(error)
+    } else if !manifest_seen {
+        Err(ApiError::new(ErrorCode::RustupUploadManifestInvalid))
+    } else if volume_paths.is_empty() {
+        Err(ApiError::with_message(
             ErrorCode::RustupRepositoryV2VolumesEmpty,
             "rustup 仓库多卷导入缺少卷文件",
-        ));
-    }
-    let selection = parse_selection(selection_json.as_deref())?;
-    let directory = prepare_temp_directory(&state).await?;
-    let manifest_path = directory.join("manifest.json");
-    tokio::fs::write(&manifest_path, &manifest)
-        .await
-        .map_err(|error| io_error(&error))?;
-    let mut volume_paths: Vec<(String, PathBuf)> = Vec::new();
-    for (index, (file_name, bytes)) in volumes.iter().enumerate() {
-        let name = safe_volume_file_name(file_name, index);
-        let path = directory.join(&name);
-        tokio::fs::write(&path, bytes)
+        ))
+    } else {
+        let selection = parse_selection(selection_json.as_deref())?;
+        importer(&state)?
+            .import_multi_volume(manifest_path, volume_paths, selection)
             .await
-            .map_err(|error| io_error(&error))?;
-        volume_paths.push((name, path));
-    }
-    let result = importer(&state)?
-        .import_multi_volume(manifest_path, volume_paths, selection)
-        .await;
+            .map_err(ApiError::from)
+    };
     cleanup_temp_directory(&directory).await;
-    let response = result.map_err(ApiError::from)?;
+    let response = result?;
     crate::search_cache::invalidate_rustup(&state);
     Ok(Json(ApiResult::ok(
         response,

@@ -6,7 +6,6 @@
 use std::path::{Path as FsPath, PathBuf};
 use std::sync::Arc;
 
-use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, Multipart, Path, Query, State};
 use axum::http::HeaderMap;
 use axum::response::Response;
@@ -24,6 +23,9 @@ use serde::Deserialize;
 use crate::error::ApiError;
 use crate::file_response::{FileResponse, build_file_response};
 use crate::middleware::current_request_id;
+use crate::multipart_stream::{
+    cleanup_temp_directory, create_temp_directory, stream_named_field_to_file,
+};
 use crate::state::AppState;
 
 /// 导出查询参数。
@@ -120,19 +122,36 @@ async fn import_bundle(
     mut multipart: Multipart,
 ) -> Result<Json<ApiResult<ArtifactImportResponse>>, ApiError> {
     let registry_code = normalize_registry_code(&registry_code).map_err(ApiError::from)?;
-    let payload = read_single_field(&mut multipart, "file").await?;
-    if payload.is_empty() {
-        return Err(ApiError::new(ErrorCode::UploadFileEmpty));
-    }
-    let service = CargoRepositoryImportService::new(
-        state.require_database()?.clone(),
-        state.storage().clone(),
-        state.config().cargo.import.clone(),
-    );
-    let response = service
-        .import_bundle(payload.to_vec(), &registry_code)
-        .await
+    let root = state
+        .storage()
+        .resolve(FsPath::new("tmp/cargo-import"))
         .map_err(ApiError::from)?;
+    let directory = create_temp_directory(&root).await?;
+    let path = directory.join("bundle.zip");
+    let written = stream_named_field_to_file(&mut multipart, "file", &path).await;
+    let response = match written {
+        Ok(0) => {
+            cleanup_temp_directory(&directory).await;
+            Err(ApiError::new(ErrorCode::UploadFileEmpty))
+        }
+        Ok(_) => {
+            let service = CargoRepositoryImportService::new(
+                state.require_database()?.clone(),
+                state.storage().clone(),
+                state.config().cargo.import.clone(),
+            );
+            let result = service
+                .import_bundle_from_path(path.clone(), &registry_code)
+                .await
+                .map_err(ApiError::from);
+            let _ = tokio::fs::remove_dir_all(&directory).await;
+            result
+        }
+        Err(error) => {
+            let _ = tokio::fs::remove_dir_all(&directory).await;
+            Err(error)
+        }
+    }?;
     crate::search_cache::invalidate_cargo_import(&state);
     Ok(Json(ApiResult::ok(
         response,
@@ -252,21 +271,6 @@ pub(crate) async fn bundle_response(
 /// 输出导出任务文件响应，保留任务结果里的 ETag。
 async fn export_file_response(file: ExportFile, headers: &HeaderMap) -> Result<Response, ApiError> {
     bundle_response(file.path, file.file_name, file.etag, headers).await
-}
-
-/// 读取指定名称的单个 multipart 字段。
-pub(crate) async fn read_single_field(
-    multipart: &mut Multipart,
-    name: &str,
-) -> Result<Bytes, ApiError> {
-    let mut payload: Option<Bytes> = None;
-    while let Some(field) = multipart.next_field().await.map_err(multipart_error)? {
-        if field.name() != Some(name) || payload.is_some() {
-            continue;
-        }
-        payload = Some(field.bytes().await.map_err(multipart_error)?);
-    }
-    payload.ok_or_else(|| ApiError::new(ErrorCode::UploadFileEmpty))
 }
 
 /// 读取全部 `files` 字段，跳过空文件。

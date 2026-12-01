@@ -8,6 +8,7 @@ pub mod file_response;
 pub mod job_handlers;
 pub mod local_scan_support;
 pub mod middleware;
+pub mod multipart_stream;
 pub mod openapi;
 pub mod proxy_presets;
 pub mod router;

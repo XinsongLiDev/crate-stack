@@ -25,7 +25,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::ApiError;
 use crate::middleware::current_request_id;
-use crate::routes::cargo_repository::{bundle_response, read_single_field};
+use crate::multipart_stream::{
+    cleanup_temp_directory, create_temp_directory, stream_named_field_to_file,
+};
+use crate::routes::cargo_repository::bundle_response;
 use crate::state::AppState;
 
 /// 一次性导入临时目录。
@@ -237,17 +240,36 @@ async fn import_repository(
     mut multipart: Multipart,
 ) -> Result<Json<ApiResult<RepositoryImportResponse>>, ApiError> {
     let kind = RepositoryKind::parse_path(&kind).map_err(ApiError::from)?;
-    let payload = read_single_field(&mut multipart, "file").await?;
-    if payload.is_empty() {
-        return Err(ApiError::with_message(
-            ErrorCode::RepositoryImportFileEmpty,
-            "仓库导入包不能为空",
-        ));
-    }
-    let response = match kind {
-        RepositoryKind::Cargo => import_cargo_repository(&state, &query, payload).await?,
-        RepositoryKind::Rustup => import_rustup_repository(&state, payload).await?,
-    };
+    let root = state
+        .storage()
+        .resolve(FsPath::new(IMPORT_TEMP_DIRECTORY))
+        .map_err(ApiError::from)?;
+    let directory = create_temp_directory(&root).await?;
+    let path = directory.join("bundle.tar");
+    let written = stream_named_field_to_file(&mut multipart, "file", &path).await;
+    let response = match written {
+        Ok(0) => {
+            cleanup_temp_directory(&directory).await;
+            Err(ApiError::with_message(
+                ErrorCode::RepositoryImportFileEmpty,
+                "仓库导入包不能为空",
+            ))
+        }
+        Ok(_) => {
+            let result = match kind {
+                RepositoryKind::Cargo => {
+                    import_cargo_repository(&state, &query, path.clone()).await
+                }
+                RepositoryKind::Rustup => import_rustup_repository(&state, path.clone()).await,
+            };
+            cleanup_temp_directory(&directory).await;
+            result
+        }
+        Err(error) => {
+            cleanup_temp_directory(&directory).await;
+            Err(error)
+        }
+    }?;
     Ok(Json(ApiResult::ok(
         response,
         current_request_id().into_string(),
@@ -287,7 +309,7 @@ async fn export_cargo_repository(
 async fn import_cargo_repository(
     state: &AppState,
     query: &RepositoryExportQuery,
-    payload: axum::body::Bytes,
+    path: PathBuf,
 ) -> Result<RepositoryImportResponse, ApiError> {
     let service = CargoRepositoryImportService::new(
         state.require_database()?.clone(),
@@ -295,10 +317,7 @@ async fn import_cargo_repository(
         state.config().cargo.import.clone(),
     );
     let response = service
-        .import_bundle(
-            payload.to_vec(),
-            query.registry_code.as_deref().unwrap_or(""),
-        )
+        .import_bundle_from_path(path, query.registry_code.as_deref().unwrap_or(""))
         .await
         .map_err(ApiError::from)?;
     crate::search_cache::invalidate_cargo_import(state);
@@ -340,22 +359,12 @@ async fn export_rustup_repository(
 /// 导入 rustup 仓库离线包。
 async fn import_rustup_repository(
     state: &AppState,
-    payload: axum::body::Bytes,
+    path: PathBuf,
 ) -> Result<RepositoryImportResponse, ApiError> {
-    let directory = prepare_import_directory(state).await?;
-    let path = directory.join("bundle.tar");
-    let written = tokio::fs::write(&path, &payload).await;
-    if let Err(error) = written {
-        cleanup_import_directory(&directory).await;
-        return Err(ApiError::from(
-            rsp_common::AppError::new(ErrorCode::InternalError).with_source(error),
-        ));
-    }
-    let result = rustup_importer(state)?
+    let responses = rustup_importer(state)?
         .import_bundle(path, Some(RustupRepositoryImportSelection::default()))
-        .await;
-    cleanup_import_directory(&directory).await;
-    let responses = result.map_err(ApiError::from)?;
+        .await
+        .map_err(ApiError::from)?;
     crate::search_cache::invalidate_rustup(state);
     Ok(RepositoryImportResponse::from_rustup(
         RepositoryKind::Rustup,
@@ -381,38 +390,4 @@ fn rustup_importer(state: &AppState) -> Result<RustupRepositoryV2Importer, ApiEr
         state.require_database()?.clone(),
         state.storage().clone(),
     ))
-}
-
-/// 准备一次性导入目录。
-async fn prepare_import_directory(state: &AppState) -> Result<PathBuf, ApiError> {
-    let root = state
-        .storage()
-        .resolve(FsPath::new(IMPORT_TEMP_DIRECTORY))
-        .map_err(ApiError::from)?;
-    let directory = root.join(import_directory_name());
-    tokio::fs::create_dir_all(&directory)
-        .await
-        .map_err(|error| {
-            ApiError::from(rsp_common::AppError::new(ErrorCode::InternalError).with_source(error))
-        })?;
-    Ok(directory)
-}
-
-/// 生成唯一的临时目录名：毫秒时间戳 + 进程内自增序号。
-fn import_directory_name() -> String {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static SEQUENCE: AtomicU64 = AtomicU64::new(0);
-    let millis = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|value| value.as_millis())
-        .unwrap_or_default();
-    let sequence = SEQUENCE.fetch_add(1, Ordering::Relaxed);
-    format!("{millis}-{sequence}")
-}
-
-/// 清理一次性导入目录。
-async fn cleanup_import_directory(directory: &FsPath) {
-    if let Err(error) = tokio::fs::remove_dir_all(directory).await {
-        tracing::warn!(path = %directory.display(), %error, "清理仓库导入临时目录失败");
-    }
 }
