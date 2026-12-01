@@ -1,8 +1,9 @@
 //! 进程内存可观测性。
 //!
 //! 提供只读的进程内存快照，供管理端端点与长运行诊断使用。Linux 从
-//! /proc/self/status 读取（VmRSS / VmSize / VmData / VmHWM，单位 kB），
-//! 非 Linux 平台返回 available = false 且各字段为 None，保证六目标交叉编译可用。
+//! /proc/self/status 读取 VmRSS/VmSize/VmData/VmHWM（kB 换算为字节）；Windows
+//! 通过 GetProcessMemoryInfo 读取 WorkingSetSize/PagefileUsage/PeakWorkingSetSize。
+//! 其他平台返回 available = false 且各字段为 None。
 
 /// 平台标识，便于诊断时识别数据来源。
 pub const PLATFORM: &str = std::env::consts::OS;
@@ -11,17 +12,17 @@ pub const PLATFORM: &str = std::env::consts::OS;
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MemorySnapshot {
-    /// 是否能读取到内存指标（非 Linux 为 false）。
+    /// 是否能读取到内存指标（平台不支持或采集失败时为 false）。
     pub available: bool,
     /// 平台标识（如 linux、windows）。
     pub platform: &'static str,
     /// 常驻集大小（RSS），字节。
     pub rss_bytes: Option<u64>,
-    /// 虚拟内存大小（VmSize），字节。
+    /// 虚拟内存大小（Linux VmSize；Windows 当前计数器不提供，固定为 null），字节。
     pub virtual_bytes: Option<u64>,
-    /// 数据段大小（VmData），字节。
+    /// 数据段/提交电荷（Linux VmData / Windows PagefileUsage），字节。
     pub data_bytes: Option<u64>,
-    /// 历史峰值常驻集（VmHWM），字节。
+    /// 历史峰值常驻集（Linux VmHWM / Windows PeakWorkingSetSize），字节。
     pub peak_rss_bytes: Option<u64>,
     /// 检索缓存当前条目总数（上层服务填充，平台不支持时为 None）。
     pub search_cache_entries: Option<usize>,
@@ -30,8 +31,8 @@ pub struct MemorySnapshot {
 }
 
 impl MemorySnapshot {
-    /// 平台不支持时的快照：全部读数为 None。
-    fn unavailable() -> Self {
+    /// 平台不支持或采集失败时的快照：全部读数为 None。
+    pub(crate) fn unavailable() -> Self {
         Self {
             available: false,
             platform: PLATFORM,
@@ -66,10 +67,80 @@ pub fn snapshot() -> MemorySnapshot {
             }
         }
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "windows")]
+    {
+        match read_process_memory() {
+            Ok(view) => MemorySnapshot {
+                available: true,
+                platform: PLATFORM,
+                rss_bytes: Some(view.working_set_size),
+                virtual_bytes: None,
+                data_bytes: Some(view.pagefile_usage),
+                peak_rss_bytes: Some(view.peak_working_set_size),
+                search_cache_entries: None,
+                search_cache_max_entries: None,
+            },
+            Err(error) => {
+                tracing::warn!(error = %error, "GetProcessMemoryInfo 失败，内存指标不可用");
+                MemorySnapshot::unavailable()
+            }
+        }
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
     {
         MemorySnapshot::unavailable()
     }
+}
+
+/// Windows 进程内存计数器。
+#[cfg(target_os = "windows")]
+struct ProcessMemoryView {
+    working_set_size: u64,
+    pagefile_usage: u64,
+    peak_working_set_size: u64,
+}
+
+/// 通过 GetProcessMemoryInfo(ProcessMemoryCountersEx) 采集当前进程内存。
+/// WorkingSetSize 对应 RSS（含已换出页的常驻部分），PagefileUsage 为提交电荷，
+/// PeakWorkingSetSize 为历史峰值 RSS。
+/// PROCESS_MEMORY_COUNTERS_EX 不提供虚拟大小，virtual_bytes 保持 None。
+#[cfg(target_os = "windows")]
+fn read_process_memory() -> Result<ProcessMemoryView, String> {
+    use windows_sys::Win32::Foundation::HANDLE;
+    use windows_sys::Win32::System::ProcessStatus::{
+        GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX,
+    };
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+
+    let process: HANDLE = unsafe { GetCurrentProcess() };
+    let mut counters = PROCESS_MEMORY_COUNTERS_EX {
+        cb: std::mem::size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32,
+        PageFaultCount: 0,
+        PeakWorkingSetSize: 0,
+        WorkingSetSize: 0,
+        QuotaPeakPagedPoolUsage: 0,
+        QuotaPagedPoolUsage: 0,
+        QuotaPeakNonPagedPoolUsage: 0,
+        QuotaNonPagedPoolUsage: 0,
+        PagefileUsage: 0,
+        PeakPagefileUsage: 0,
+        PrivateUsage: 0,
+    };
+    let ok = unsafe {
+        GetProcessMemoryInfo(
+            process,
+            &mut counters as *mut PROCESS_MEMORY_COUNTERS_EX as *mut PROCESS_MEMORY_COUNTERS,
+            counters.cb,
+        )
+    };
+    if ok == 0 {
+        return Err("GetProcessMemoryInfo 调用失败".to_owned());
+    }
+    Ok(ProcessMemoryView {
+        working_set_size: counters.WorkingSetSize as u64,
+        pagefile_usage: counters.PagefileUsage as u64,
+        peak_working_set_size: counters.PeakWorkingSetSize as u64,
+    })
 }
 
 /// key -> 字节数（/proc/self/status 中的 kB 值换算为字节）。

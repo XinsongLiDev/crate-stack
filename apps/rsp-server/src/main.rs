@@ -1,16 +1,7 @@
 //! RSP Manager 服务端入口。
 //!
-//! 内存分配器按平台选择（默认构建保持系统分配器，避免交叉构建引入 C 工具链）：
-//! - Linux glibc：`--features jemalloc`，后台线程定时 purge，缓解多 arena 碎片；
-//! - Windows：`--features mimalloc`，空闲页 MEM_DECOMMIT 归还，降低 Private Bytes；
-//! - Linux musl：保持 musl malloc，配合应用侧流式化与有界缓存。
-#[cfg(all(feature = "jemalloc", target_os = "linux", target_env = "gnu"))]
-#[global_allocator]
-static ALLOC: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
-
-#[cfg(all(feature = "mimalloc", target_family = "windows"))]
-#[global_allocator]
-static ALLOC: mimalloc::MiMalloc = mimalloc::MiMalloc;
+//! 统一使用平台默认分配器（glibc / musl / Windows HeapAlloc）：不启用外置 jemalloc / mimalloc，
+//! 内存峰值与碎片由应用侧流式处理、有界缓存和缓存上限治理，避免交叉构建 C 工具链依赖。
 
 use std::sync::Arc;
 

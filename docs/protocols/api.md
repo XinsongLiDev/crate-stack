@@ -470,7 +470,7 @@
 | GET | `/api/system/memory` | `getSystemMemory` |
 | GET | `/api/system/network-environment` | `getNetworkEnvironment` |
 
-`/api/system/memory` 返回进程内存快照：`available`、`platform`、可选 `rssBytes` / `virtualBytes` / `dataBytes` / `peakRssBytes`（字节，Linux 从 `/proc/self/status` 读取），以及 `searchCacheEntries` / `searchCacheMaxEntries`（检索缓存当前条目数与单命名空间上限）。
+`/api/system/memory` 返回进程内存快照：`available`、`platform`、可选 `rssBytes` / `virtualBytes` / `dataBytes` / `peakRssBytes`（字节）以及 `searchCacheEntries` / `searchCacheMaxEntries`（检索缓存当前条目数与单命名空间上限）。Linux 从 `/proc/self/status` 读取 VmRSS/VmSize/VmData/VmHWM；Windows 通过 `GetProcessMemoryInfo(PROCESS_MEMORY_COUNTERS_EX)` 读取：`rssBytes` = WorkingSetSize，`dataBytes` = PagefileUsage（提交电荷），`peakRssBytes` = PeakWorkingSetSize，`virtualBytes` = null（该计数器不提供虚拟大小）。不支持或未采集到时 `available = false` 且各指标为 null。
 
 ### 控制台与系统环境域实现约定
 
