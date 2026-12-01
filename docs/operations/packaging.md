@@ -89,6 +89,20 @@ powershell -ExecutionPolicy Bypass -File scripts/package.ps1 x86_64-pc-windows-g
 生成发行目录并做密钥自检；最后对 `dist/` 下所有压缩包重算 `SHA256SUMS`。
 可用 `DIST_DIR` 环境变量改输出目录、用第二个参数或 `BINARY` 环境变量覆盖二进制路径。
 
+## 内存分配器（Linux 可选）
+
+长时间运行的 Linux 生产实例可用 `jemalloc` feature 缓解默认 glibc 分配器多 arena 导致的
+RSS 高水位不回落：
+
+~~~bash
+cargo build --release --locked -p rsp-server --features jemalloc
+~~~
+
+- `jemalloc` feature 只在 `cfg(target_os = "linux")` 生效并通过 `#[global_allocator]` 全局替换分配器；
+  Windows / musl 交叉构建不会启用，也不需要额外 C 工具链。
+- 默认构建（不带 `--features jemalloc`）保持 glibc 分配器，行为与既有产物一致。
+- 该 feature 需要 C 编译器（构建 jemalloc-sys）；musl 目标若需启用，必须提供 musl-gcc 并显式验证。
+
 ## release profile
 
 `Cargo.toml` 的 `[profile.release]` 已配置：

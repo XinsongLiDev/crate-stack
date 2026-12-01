@@ -1,4 +1,11 @@
 //! RSP Manager 服务端入口。
+//!
+//! Linux 生产构建可启用 `jemalloc` feature：后台线程与按需 madvise 能把长期运行后的
+//! RSS 高水位回落，缓解默认 glibc 分配器多 arena 导致的内存不回落。默认构建保持关闭，
+//! 避免 Windows / musl 交叉构建引入 jemalloc 的 C 工具链依赖。
+#[cfg(all(feature = "jemalloc", target_os = "linux"))]
+#[global_allocator]
+static ALLOC: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 
 use std::sync::Arc;
 
