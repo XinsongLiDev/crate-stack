@@ -178,7 +178,7 @@ def main() -> int:
         for failure in failures:
             print(" -", failure, file=sys.stderr)
         return 1
-    print("\nBootstrap 完成。工具链位于 tools/ 下各 dest 目录，可用 tools/build.sh 或 tools/build.ps1 直接调用。")
+    print("\nBootstrap 完成。工具链位于 tools/ 下各 dest 目录，可用 python3 tools/build.py 或 .\tools\build.ps1 直接调用。")
     return 0
 
 

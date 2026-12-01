@@ -65,8 +65,8 @@ Windows 主机（PowerShell）：
 | `aarch64-unknown-linux-gnu` | `zig cc` | `zig cc` + `-Wl,--no-fix-cortex-a53-843419` |
 | `x86_64-unknown-linux-musl` | `zig cc` | `rust-lld`（`zig cc` 链接会注入重复 `_start`） |
 | `aarch64-unknown-linux-musl` | `zig cc` | `rust-lld` |
-| `x86_64-pc-windows-gnu` | MinGW-w64 `gcc` | MinGW-w64 `gcc` |
-| `aarch64-pc-windows-gnullvm` | llvm-mingw `clang` | `clang` + `-lunwind` + `+crt-static` |
+| `x86_64-pc-windows-gnu` | Windows 主机：MinGW-w64 `gcc`；Linux 主机：llvm-mingw `x86_64-w64-mingw32-clang`（niXman `posix` 归档是 Windows `.exe`，不能给 Linux 主机用） | 同左，`gcc` 或 `clang` |
+| `aarch64-pc-windows-gnullvm` | llvm-mingw `aarch64-w64-mingw32-clang` | `clang` + `-lunwind` + `+crt-static` |
 
 所有平台统一使用系统默认分配器；构建命令不传任何分配器 feature，产物不带分配器变体后缀。
 运行约束见 [../docs/operations/packaging.md](../docs/operations/packaging.md)。

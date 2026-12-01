@@ -43,7 +43,8 @@ TARGETS = [
 # 交叉工具链覆盖：Windows 主机不能运行 ELF 工具链，Linux 主机交叉 Windows 时用 Linux 版工具。
 HOST_OVERRIDES = {
     ("linux-x86_64", "aarch64-pc-windows-gnullvm"): ("llvm-mingw", "linux-x86_64"),
-    ("linux-x86_64", "x86_64-pc-windows-gnu"): ("mingw-win32", "linux-x86_64"),
+    # niXman 的 posix 归档是 Windows .exe（posix 指线程模型），Linux 主机改用 llvm-mingw。
+    ("linux-x86_64", "x86_64-pc-windows-gnu"): ("llvm-mingw", "linux-x86_64"),
 }
 
 
@@ -77,9 +78,10 @@ def build_env(target: dict, host: str) -> tuple[dict, list[str]]:
         env["CC_" + triple.replace("-", "_")] = zig + " cc"
         env["ZIG_GLOBAL_CACHE_DIR"] = str(TOOLS / ".zig-cache")
         if target["linker"] is None and "linux-gnu" in triple:
-            # aarch64 glibc 需要 zig cc 作 linker，并跳过旧 ARM 勘误修复参数。
             env["CARGO_TARGET_" + target_key + "_LINKER"] = zig + " cc"
-            flags += ["-C", "link-arg=-Wl,--no-fix-cortex-a53-843419"]
+            if triple.startswith("aarch64"):
+                # 跳过旧 ARM 勘误修复参数（x86_64 不接受该 linker 参数）。
+                flags += ["-C", "link-arg=-Wl,--no-fix-cortex-a53-843419"]
         elif "musl" in triple:
             # musl 链接必须用 rust-lld，zig cc 链接会注入重复的 _start。
             env["CARGO_TARGET_" + target_key + "_LINKER"] = "rust-lld"
@@ -89,12 +91,15 @@ def build_env(target: dict, host: str) -> tuple[dict, list[str]]:
         env["CC_" + triple.replace("-", "_")] = gcc
         env["CARGO_TARGET_" + target_key + "_LINKER"] = gcc
     elif tool_id == "llvm-mingw":
-        clang = tool_path("llvm-mingw", tool_host)
-        lib_dir = str(Path(clang).parent.parent / "aarch64-w64-mingw32" / "lib").replace(chr(92), "/")
+        target_prefix = "aarch64-w64-mingw32" if "aarch64" in triple else "x86_64-w64-mingw32"
+        clang = str(TOOLS / spec_of("llvm-mingw", tool_host)["dest"] / "bin" / (target_prefix + "-clang")).replace(chr(92), "/")
+        lib_dir = str(Path(clang).parent.parent / target_prefix / "lib").replace(chr(92), "/")
         env["CC_" + triple.replace("-", "_")] = clang
         env["CARGO_TARGET_" + target_key + "_LINKER"] = clang
-        flags += ["-C", "link-arg=-L" + lib_dir, "-C", "link-arg=-lunwind"]
-        flags += ["-C", "target-feature=+crt-static"]
+        flags += ["-C", "link-arg=-L" + lib_dir]
+        if "aarch64" in triple:
+            # ARM64 目标机不自带 libunwind.dll，必须静态链接并静态化 CRT。
+            flags += ["-C", "link-arg=-lunwind", "-C", "target-feature=+crt-static"]
     return env, flags
 
 
