@@ -61,6 +61,8 @@ const RELEASE_STATUS_READY: i32 = 3;
 pub(super) struct ImportPlan {
     snapshots: Vec<SnapshotPlan>,
     package_files: Vec<PackageFilePlan>,
+    /// (snapshot_version, file.path) -> package_files 下标，避免 blob 回填时线性扫描。
+    package_file_index: std::collections::HashMap<(String, Option<String>), usize>,
     matrix: Vec<RustupRepositoryV2MatrixEntryRecord>,
     release_catalog: Vec<RustupReleaseCatalogEntryRecord>,
     channel_pointers: Vec<RustupChannelPointerEntryRecord>,

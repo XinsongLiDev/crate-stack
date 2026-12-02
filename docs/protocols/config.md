@@ -210,6 +210,7 @@ cleanup_delay_ms = 900000
 
 约束：
 
+- `server.request_timeout_ms` 是单个管理端请求的统一超时预算（默认 30000，单位毫秒；0 表示不限制），对同步导出/大包导入等长耗时端点同样生效。导出大仓库或导入 4 GiB 单卷时，应先把该值调大（例如 600000）或设为 0，并配合 `export_capacity` 的磁盘容量校核；同步过的大包建议优先改用 `POST /api/cargo-repositories/export-tasks` / `POST /api/rustup/export-tasks` 异步任务端点。
 - `server.shutdown_timeout_ms` 是进程关闭的总预算（默认 30000，单位毫秒）：收到 `SIGTERM` / `Ctrl-C` 后先用一半时间取消后台维护循环并中止任务队列 worker，再用剩下的一半等待在途请求；任一阶段超时则强制退出。后台任务在周期边界检查取消令牌，任务队列未完成的任务由启动时的 `recover_pending` 恢复。
 - `server.cors.allowed_origins` 为浏览器跨域请求的来源白名单，默认空数组表示不启用 CORS；每项必须是 `http://` 或 `https://` 开头的完整来源（如 `https://repo.example.com`），通配符 `*` 与缺少协议的写法启动即失败。生产环境必须显式列出来源，禁止把 `CorsLayer::permissive()` 带入生产。环境变量 `RSP_SERVER__CORS__ALLOWED_ORIGINS` 用英文逗号分隔覆盖。中间件顺序为 requestId → 访问日志 → CORS → 认证 → 路由，见 `docs/protocols/http.md`。
 - `[logging]` 的字节大小键 `max_file_size` / `max_total_size` 解析自适应单位：裸数字为字节，`KiB/MiB/GiB/TiB` 按 1024 进制，`KB/MB/GB/TB` 按 1000 进制，支持小数（如 `1.5GiB`），非法值启动即失败；`0` 表示不限制。文件命名 `rsp-YYYY-MM-DD[.N].log`，跨天归零序号；当天达到 `max_file_size` 时递增序号滚动，不会切分同一条日志。`archive_after_days = 0` 时不压缩，否则超过该天数且非空的文件压缩为 `.gz` 并保留原修改时间，空文件直接删除；已存在同名 `.gz` 时跳过。`max_total_size` 超出时按修改时间升序删除最久的日志，同一时刻优先删除 `.gz` 压缩包，当前写入文件始终跳过。`cleanup_interval_ms` 必须大于 0；压缩/清理由 `spawn_blocking` 在后台周期执行，不阻塞请求线程；`file_enabled = false` 时不创建目录、不启动后台任务。环境变量可用 `RSP_LOGGING__FILE_ENABLED` / `RSP_LOGGING__FORMAT` / `RSP_LOGGING__TIMEZONE` / `RSP_LOGGING__DIRECTORY` / `RSP_LOGGING__MAX_FILE_SIZE` / `RSP_LOGGING__ARCHIVE_AFTER_DAYS` / `RSP_LOGGING__MAX_TOTAL_SIZE` / `RSP_LOGGING__CLEANUP_INTERVAL_MS` 覆盖。
@@ -225,7 +226,7 @@ cleanup_delay_ms = 900000
 - `[search].cache_max_entries` 为检索缓存单命名空间条目上限，默认 512，必须大于 0；环境变量 `RSP_SEARCH__CACHE_MAX_ENTRIES` 可覆盖。该值替代原先硬编码的 `SEARCH_CACHE_MAXIMUM_SIZE`，仅影响进程内容量，不改变 TTL（30 秒）与淘汰策略；当前值及缓存总条目数可在 `GET /api/system/memory` 的 `searchCacheMaxEntries` / `searchCacheEntries` 字段观察。
 - `local_scan.max_files_per_run` 为负数时不限制单次导入文件数，为 0 时回退 200；`local_scan.sha256_parallelism` 为 0 或负数表示自动；`local_scan.batch_update_size` 不大于 0 时回退 500；`local_scan.import_inbox_root` 为空时取 `{storage.root}/import-inbox`。
 - `export_capacity.min_free_bytes` 为导出前必须保留的磁盘空间（默认 10 GiB）；`safety_factor` 用于放大预估字节数，非有限或非正值回退 1.0；`max_concurrent_jobs` 为进程内并发导出的许可数，0 回退 1。空间不足与并发占满分别返回 `EXPORT_CAPACITY_INSUFFICIENT`、`EXPORT_CAPACITY_BUSY`（HTTP 409）。
-- `export_retention` 以 `*-manifest.json` 为锚点整组清理多卷导出文件；`max_total_bytes = 0` 表示只按 TTL 清理，不限制总量。
+- `export_retention` 以 `*-manifest.json` 为锚点整组清理多卷导出文件；`max_total_bytes = 0` 表示只按 TTL 清理，不限制总量。生产环境若单卷上限为 4 GiB（`rustup_repository.max_volume_size_bytes` 默认 4294967296），且可能同时保留多个导出任务，应显式设置 `max_total_bytes`（例如 10 个 4 GiB 卷预留 `42949672960`），避免多卷导出产物无限累积占用磁盘。
 - `job_queue.enabled = false` 时后台任务回退为提交即 `tokio::spawn`，失去并发上限与启动恢复；`worker_count` 为进程内并发执行上限，`queue_capacity` 为待执行队列长度，`retry_count` 为处理器异常退出后的重试次数，`retry_backoff_ms` 为线性退避基数，`recover_pending_on_startup` 控制启动时是否重新投递窗口内遗留的 `Pending` 任务，窗口由 `recover_lookback_ms` 决定。
 - `[proxy.presets]` 的 `external_path` 不能为空；指向的 TOML 文件存在时整体替换内置预设，不存在时回退内置预设（启动日志记录 `source=builtin|external`）。预设校验失败（空列表、`id` 重复、四个端点任一为空、缺少 `hosts`）会使服务启动失败并返回 `PROXY_PRESET_FILE_INVALID`。样例见 `config/proxy-upstream-presets.example.toml`。
 - `cargo.auth.enabled = true` 时，Cargo 客户端请求必须携带 `Authorization` token，认证失败按 `docs/protocols/http.md` 的 Cargo 错误格式返回并附 `WWW-Authenticate: Cargo login_url="{login_url}"`。

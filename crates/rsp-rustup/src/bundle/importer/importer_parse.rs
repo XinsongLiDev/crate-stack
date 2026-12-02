@@ -76,12 +76,16 @@ pub(super) fn validate_manifest(manifest: &RustupRepositoryV2Manifest) -> Result
     Ok(())
 }
 
-fn read_jsonl<T: serde::de::DeserializeOwned, R: Read>(reader: R) -> Result<Vec<T>, AppError> {
+fn for_each_jsonl<T, R, F>(reader: R, mut apply: F) -> Result<(), AppError>
+where
+    T: serde::de::DeserializeOwned,
+    R: Read,
+    F: FnMut(T) -> Result<(), AppError>,
+{
     let decoder = zstd::Decoder::new(reader).map_err(|error| {
         AppError::new(ErrorCode::RustupRepositoryV2FormatInvalid).with_source(error)
     })?;
     let buffered = BufReader::new(decoder);
-    let mut records = Vec::new();
     for line in buffered.lines() {
         let line = line.map_err(io_error)?;
         let trimmed = line.trim();
@@ -91,9 +95,9 @@ fn read_jsonl<T: serde::de::DeserializeOwned, R: Read>(reader: R) -> Result<Vec<
         let record = serde_json::from_str(trimmed).map_err(|error| {
             AppError::new(ErrorCode::RustupRepositoryV2FormatInvalid).with_source(error)
         })?;
-        records.push(record);
+        apply(record)?;
     }
-    Ok(records)
+    Ok(())
 }
 
 pub(super) fn parse_archive(
@@ -198,55 +202,52 @@ fn collect_metadata<R: Read>(
 ) -> Result<(), AppError> {
     match path {
         SNAPSHOTS_METADATA_ENTRY => {
-            let records: Vec<RustupRepositoryV2SnapshotRecord> = read_jsonl(reader)?;
-            for record in records {
+            for_each_jsonl::<RustupRepositoryV2SnapshotRecord, _, _>(reader, |record| {
                 if record.version.trim().is_empty() || record.snapshot.version != record.version {
                     return Err(AppError::new(ErrorCode::RustupRepositoryV2SnapshotInvalid));
                 }
                 if chain.has_selections() && !chain.contains_version(&record.version) {
-                    continue;
+                    return Ok(());
                 }
                 if let Some(entry) = record.snapshot.manifest_entry.as_deref()
                     && !entry.trim().is_empty()
                 {
-                    {
-                        validate_v2_entry_path(entry)?;
-                        if expectations.contains_key(entry) {
-                            return Err(AppError::with_message(
-                                ErrorCode::RustupRepositoryV2BlobDuplicate,
-                                format!("rustup 仓库 v2 元数据存在重复 blob 路径: {entry}"),
-                            ));
-                        }
-                        plan.expected_blobs.insert(entry.to_owned());
-                        expectations.insert(
-                            entry.to_owned(),
-                            BlobTarget::Manifest {
-                                version: record.version.clone(),
-                            },
-                        );
-                        plan.snapshots.push(SnapshotPlan {
-                            version: record.version.clone(),
-                            record,
-                            manifest_stored: None,
-                        });
-                        continue;
+                    validate_v2_entry_path(entry)?;
+                    if expectations.contains_key(entry) {
+                        return Err(AppError::with_message(
+                            ErrorCode::RustupRepositoryV2BlobDuplicate,
+                            format!("rustup 仓库 v2 元数据存在重复 blob 路径: {entry}"),
+                        ));
                     }
+                    plan.expected_blobs.insert(entry.to_owned());
+                    expectations.insert(
+                        entry.to_owned(),
+                        BlobTarget::Manifest {
+                            version: record.version.clone(),
+                        },
+                    );
+                    plan.snapshots.push(SnapshotPlan {
+                        version: record.version.clone(),
+                        record,
+                        manifest_stored: None,
+                    });
+                    return Ok(());
                 }
                 plan.snapshots.push(SnapshotPlan {
                     version: record.version.clone(),
                     record,
                     manifest_stored: None,
                 });
-            }
+                Ok(())
+            })?;
         }
         PACKAGE_FILES_METADATA_ENTRY => {
-            let records: Vec<RustupRepositoryV2PackageFileRecord> = read_jsonl(reader)?;
-            for record in records {
+            for_each_jsonl::<RustupRepositoryV2PackageFileRecord, _, _>(reader, |record| {
                 if record.file.upstream_url.trim().is_empty() {
                     return Err(AppError::new(ErrorCode::RustupRepositoryV2FileInvalid));
                 }
                 if chain.has_selections() && !chain.contains_version(&record.snapshot_version) {
-                    continue;
+                    return Ok(());
                 }
                 if !chain.includes_package(
                     &record.snapshot_version,
@@ -254,7 +255,7 @@ fn collect_metadata<R: Read>(
                     record.file.target_triple.as_deref(),
                     &record.file.package_name,
                 ) {
-                    continue;
+                    return Ok(());
                 }
                 if let Some(sha256) = record.file.sha256.as_deref()
                     && !sha256.trim().is_empty()
@@ -284,16 +285,21 @@ fn collect_metadata<R: Read>(
                         plan.metadata_only_count += 1;
                     }
                 }
+                let index = plan.package_files.len();
+                plan.package_file_index.insert(
+                    (record.snapshot_version.clone(), record.file.path.clone()),
+                    index,
+                );
                 plan.package_files.push(PackageFilePlan {
                     snapshot_version: record.snapshot_version,
                     file: record.file,
                     blob: None,
                 });
-            }
+                Ok(())
+            })?;
         }
         MATRIX_METADATA_ENTRY => {
-            let records: Vec<RustupRepositoryV2MatrixEntryRecord> = read_jsonl(reader)?;
-            for record in records {
+            for_each_jsonl::<RustupRepositoryV2MatrixEntryRecord, _, _>(reader, |record| {
                 if record.entry.host_triple.trim().is_empty()
                     || record.entry.target_triple.trim().is_empty()
                     || record.entry.component_name.trim().is_empty()
@@ -301,7 +307,7 @@ fn collect_metadata<R: Read>(
                     return Err(AppError::new(ErrorCode::RustupRepositoryV2MatrixInvalid));
                 }
                 if chain.has_selections() && !chain.contains_version(&record.snapshot_version) {
-                    continue;
+                    return Ok(());
                 }
                 if !chain.includes_matrix(
                     &record.snapshot_version,
@@ -309,50 +315,50 @@ fn collect_metadata<R: Read>(
                     Some(record.entry.target_triple.as_str()),
                     &record.entry.component_name,
                 ) {
-                    continue;
+                    return Ok(());
                 }
                 plan.matrix.push(record);
-            }
+                Ok(())
+            })?;
         }
         RELEASE_CATALOG_METADATA_ENTRY => {
-            let records: Vec<RustupReleaseCatalogEntryRecord> = read_jsonl(reader)?;
-            for record in records {
+            for_each_jsonl::<RustupReleaseCatalogEntryRecord, _, _>(reader, |record| {
                 if record.version.trim().is_empty() {
                     return Err(AppError::new(
                         ErrorCode::RustupRepositoryReleaseCatalogInvalid,
                     ));
                 }
                 if chain.has_selections() && !chain.contains_version(&record.version) {
-                    continue;
+                    return Ok(());
                 }
                 plan.release_catalog.push(record);
-            }
+                Ok(())
+            })?;
         }
         CHANNEL_POINTERS_METADATA_ENTRY => {
-            let records: Vec<RustupChannelPointerEntryRecord> = read_jsonl(reader)?;
-            for record in records {
+            for_each_jsonl::<RustupChannelPointerEntryRecord, _, _>(reader, |record| {
                 if record.channel.trim().is_empty() || record.version.trim().is_empty() {
                     return Err(AppError::new(
                         ErrorCode::RustupRepositoryChannelPointerInvalid,
                     ));
                 }
                 if chain.has_selections() && !chain.contains_version(&record.version) {
-                    continue;
+                    return Ok(());
                 }
                 plan.channel_pointers.push(record);
-            }
+                Ok(())
+            })?;
         }
         DIST_CACHE_METADATA_ENTRY | UPDATE_CACHE_METADATA_ENTRY => {
-            let records: Vec<RustupRepositoryCacheFile> = read_jsonl(reader)?;
             let required_root = if path == DIST_CACHE_METADATA_ENTRY {
                 DIST_CACHE_ROOT
             } else {
                 "rustup/update-cache"
             };
-            for record in records {
+            for_each_jsonl::<RustupRepositoryCacheFile, _, _>(reader, |record| {
                 validate_cache_file(&record, required_root)?;
                 if !is_cache_file_selected(&record, chain) {
-                    continue;
+                    return Ok(());
                 }
                 if expectations.contains_key(&record.path) {
                     return Err(AppError::with_message(
@@ -369,7 +375,8 @@ fn collect_metadata<R: Read>(
                         sha256: record.sha256.clone(),
                     },
                 );
-            }
+                Ok(())
+            })?;
         }
         _ => {
             return Err(AppError::new(ErrorCode::RustupRepositoryV2EntryUnexpected));
@@ -629,15 +636,18 @@ fn import_blob<R: Read>(
                     format!("rustup 导入文件摘要不一致: {}", file.file_name),
                 ));
             }
-            match plan.package_files.iter_mut().find(|item| {
-                item.snapshot_version == snapshot_version && item.file.path == file.path
-            }) {
-                Some(item) => item.blob = Some(stored.clone()),
-                None => plan.package_files.push(PackageFilePlan {
+            let index = plan
+                .package_file_index
+                .entry((snapshot_version.clone(), file.path.clone()))
+                .or_insert_with(|| plan.package_files.len());
+            if let Some(item) = plan.package_files.get_mut(*index) {
+                item.blob = Some(stored.clone());
+            } else {
+                plan.package_files.push(PackageFilePlan {
                     snapshot_version,
                     file: *file,
                     blob: Some(stored.clone()),
-                }),
+                });
             }
             stored
         }
