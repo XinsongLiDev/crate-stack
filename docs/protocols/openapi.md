@@ -19,22 +19,26 @@ OpenAPI 文档从哪里来、包含哪些端点、如何访问 Swagger UI，以�
 
 ## 文档来源
 
-文档**手写**构建，不使用 `#[derive(ToSchema)]`：
+路径元数据与 axum 路由**同源声明**：各路由模块在自己的 `routes()` 里用
+`DocumentedRoutes::documented(path, methods, operations)` 一次写出「路径 + 方法 + handler +
+文档」，不存在第二份路径清单。组件 schema 仍为手写构造，不使用 `#[derive(ToSchema)]`。
 
 | 位置 | 职责 |
 | --- | --- |
-| `crates/rsp-api/src/openapi/document.rs` | 装配 `Info`、`Server`、`Tags` 与两个安全方案 |
-| `crates/rsp-api/src/openapi/paths/` | 按 `routes/` 一一对应的 19 个子模块，逐条声明路径、参数、请求体与响应 |
+| `crates/rsp-api/src/openapi/documented.rs` | `DocumentedRoutes` 构建器：累积 axum 路由与 `(路径, 操作)` 条目，并提供 `paths_from` |
+| `crates/rsp-api/src/routes/*.rs` | 18 个路由模块的 `routes()` 同时声明路由与操作描述（共 96 条路径 + `/api/health`） |
+| `crates/rsp-api/src/openapi/document.rs` | `document(paths)`：装配 `Info`、`Server`、`Tags`、两个安全方案与传入的路径 |
 | `crates/rsp-api/src/openapi/schema.rs` | 43 个组件 schema：响应外壳、视图 DTO、Cargo 错误体、内存快照 |
 | `crates/rsp-api/src/openapi/support.rs` | 统一构造函数：`op`、`ok`、`ok_page`、`path_param`、`json_body` 等 |
 | `crates/rsp-api/src/openapi/routes.rs` | `GET /api/openapi.json` 与 Swagger UI 静态资源 |
 
-选择手写而非 derive 的理由：仓库内视图 DTO 超过 200 个，其中大量是内部中间结构；
+组件 schema 手写而非 derive 的理由：仓库内视图 DTO 超过 200 个，其中大量是内部中间结构；
 逐个改造会引入大量 `ToSchema` 派生与字段属性，且与「DTO 只服务实现」的分层相冲突。
-手写文档让「对外契约」独立成层，改 DTO 不会静默改变文档，反之亦然。
+手写 schema 让「对外契约」独立成层，改 DTO 不会静默改变文档，反之亦然。
 
-文档对象用 `std::sync::LazyLock` 在首次访问时构建并常驻，后续请求直接复用，
-单次构建成本约在毫秒级。
+文档对象在 `build_routes` 装配路由时由 `paths_from(entries)` 一次性构建，并以 `Arc` 随
+`/api/openapi.json` 路由捕获持有，后续请求直接复用；由于没有进程级静态缓存，同一进程内
+多次装配路由（例如集成测试各自建 `TestServer`）也不会互相污染。
 
 ## 分组（tags）
 
@@ -44,7 +48,7 @@ OpenAPI 文档从哪里来、包含哪些端点、如何访问 Swagger UI，以�
 `Cargo 仓库包`、`分片上传`、`本地扫描`、`rustup 代理`、`rustup 通道`、`rustup 快照`、
 `rustup 同步`、`rustup 发布`、`rustup 仓库包`、`rustup 导出`、`系统`。
 
-新增 `paths/` 子模块时，`tag` 参数必须取上表之一；确实需要新分组时同步修改 `TAGS` 常量，
+新增或修改路由时，`op(...)` 的 `tag` 参数必须取上表之一；确实需要新分组时同步修改 `TAGS` 常量，
 否则 Swagger UI 会多出一个无描述的默认分组。
 
 ## 安全方案
@@ -112,9 +116,9 @@ Cargo 协议端点用 `only(...)`，因为其错误格式与统一外壳不同�
 
 ## 新增端点时必须做的事
 
-1. 在 `crates/rsp-api/src/routes/` 实现 handler 并注册路由。
-2. 在 `crates/rsp-api/src/openapi/paths/` 对应子模块补一条 `op(...)`；路径字符串必须与路由声明逐字一致，
-   包括 `{snake_case}` 参数名与 `{*path}` 通配符写法。
+1. 在 `crates/rsp-api/src/routes/` 实现 handler。
+2. 在该模块 `routes()` 里用 `.documented(path, methods, vec![op(...)])` 同时注册路由与文档，
+   路径字符串只写一次；带 `{snake_case}` 参数与 `{*path}` 通配符的路由照 axum 语法书写即可。
 3. 若响应引用了新的视图类型，先在 `openapi/schema.rs` 注册同名 schema。
 4. 运行 `cargo test -p rsp-api --offline --test openapi` 与
    `cargo clippy -p rsp-api --all-targets --offline -- -D warnings`。

@@ -6,16 +6,21 @@
 
 use std::sync::Arc;
 
+use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::routing::{get, post};
-use axum::{Json, Router};
 use rsp_common::{ApiResult, PageResult};
 use rsp_platform::job::{JobService, JobView};
 use rsp_rustup::CreateRustupSyncTaskRequest;
 use serde::Deserialize;
+use utoipa::openapi::path::HttpMethod;
 
 use crate::error::ApiError;
 use crate::middleware::current_request_id;
+use crate::openapi::documented::DocumentedRoutes;
+use crate::openapi::support::{
+    int64, integer, json_body, object, ok, ok_page, op, path_id, query_param, reference, with_ok,
+};
 use crate::state::AppState;
 
 /// 任务列表查询参数。
@@ -40,11 +45,60 @@ impl JobQuery {
 }
 
 /// 组装任务域路由。
-pub fn routes() -> Router<Arc<AppState>> {
-    Router::new()
-        .route("/api/jobs", get(list))
-        .route("/api/jobs/rustup-sync", post(create_rustup_sync))
-        .route("/api/jobs/{job_id}", get(get_job))
+pub fn routes() -> DocumentedRoutes {
+    DocumentedRoutes::new()
+        .documented(
+            "/api/jobs",
+            get(list),
+            vec![
+                op(
+                    HttpMethod::Get,
+                    "listJobs",
+                    "任务",
+                    "分页查询任务",
+                    "按创建时间倒序返回任务，`type` 为任务类型稳定 code。",
+                    vec![
+                        query_param("page", "页码，从 1 开始，默认 1", int64()),
+                        query_param("size", "每页数量，默认 20，上限 100", int64()),
+                        query_param("type", "任务类型稳定 code", integer()),
+                ],
+                None,
+                with_ok(ok_page()),
+            ),
+            ],
+        )
+        .documented(
+            "/api/jobs/rustup-sync",
+            post(create_rustup_sync),
+            vec![
+                op(
+                    HttpMethod::Post,
+                    "createRustupSync",
+                    "任务",
+                    "创建 rustup 同步任务",
+                    "先校验部署模式允许在线 rustup 同步，再创建同步任务并排队执行，最后返回通用任务记录。",
+                    Vec::new(),
+                    Some(json_body(object(), false)),
+                    with_ok(ok(Some(reference("JobView")))),
+                ),
+            ],
+        )
+        .documented(
+            "/api/jobs/{job_id}",
+            get(get_job),
+            vec![
+                op(
+                    HttpMethod::Get,
+                    "getJob",
+                    "任务",
+                    "查询任务详情",
+                    "返回任务状态、进度、请求快照与结果快照。",
+                    vec![path_id("job_id", "任务 ID")],
+                    None,
+                    with_ok(ok(Some(reference("JobView")))),
+                ),
+            ],
+        )
 }
 
 /// 取任务域服务。

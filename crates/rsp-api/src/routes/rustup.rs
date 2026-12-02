@@ -5,22 +5,50 @@
 
 use std::sync::Arc;
 
-use axum::Router;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, header};
 use axum::response::Response;
 use axum::routing::get;
 use rsp_rustup::{RUSTUP_MEDIA_TYPE, RustupProxyService};
+use utoipa::openapi::path::HttpMethod;
 
 use crate::error::ApiError;
 use crate::file_response::{FileResponse, build_file_response};
+use crate::openapi::documented::DocumentedRoutes;
+use crate::openapi::support::{file, only, op, path_param};
 use crate::state::AppState;
 
 /// 构建 rustup 代理路由。
-pub fn routes() -> Router<Arc<AppState>> {
-    Router::new()
-        .route("/api/rustup/dist/{*path}", get(dist))
-        .route("/api/rustup/update/{*path}", get(update))
+pub fn routes() -> DocumentedRoutes {
+    DocumentedRoutes::new()
+        .documented(
+            "/api/rustup/dist/{*path}",
+            get(dist),
+            vec![op(
+                HttpMethod::Get,
+                "rustupDistProxy",
+                "rustup 代理",
+                "rustup dist 通道",
+                "公开端点，无需鉴权；本地缓存未命中时按仓库绑定的代理顺序回源拉取并落缓存。",
+                vec![path_param("path", "dist 通道相对路径")],
+                None,
+                only(file("dist 通道文件二进制流")),
+            )],
+        )
+        .documented(
+            "/api/rustup/update/{*path}",
+            get(update),
+            vec![op(
+                HttpMethod::Get,
+                "rustupUpdateProxy",
+                "rustup 代理",
+                "rustup update 通道",
+                "公开端点，无需鉴权；用于 `rustup self update` 的发布清单与安装包。",
+                vec![path_param("path", "update 通道相对路径")],
+                None,
+                only(file("update 通道文件二进制流")),
+            )],
+        )
 }
 
 /// GET /api/rustup/dist/{*path}：dist 通道。

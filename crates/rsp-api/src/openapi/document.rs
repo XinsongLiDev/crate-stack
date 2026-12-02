@@ -5,7 +5,7 @@ use utoipa::openapi::path::Paths;
 use utoipa::openapi::security::{ApiKey, ApiKeyValue, Http, HttpAuthScheme, SecurityScheme};
 use utoipa::openapi::{Components, OpenApi, OpenApiBuilder, Server, Tag};
 
-use crate::openapi::{paths, schema};
+use crate::openapi::schema;
 
 /// 文档标题。
 pub const TITLE: &str = "RSP Manager API";
@@ -38,7 +38,9 @@ const TAGS: &[(&str, &str)] = &[
 ];
 
 /// 构建完整的 OpenAPI 文档。
-pub fn document() -> OpenApi {
+///
+/// `paths` 来自各路由模块 `routes()` 累积的文档条目，与 axum 路由同源。
+pub fn document(paths: Paths) -> OpenApi {
     let info = Info::builder()
         .title(TITLE)
         .version(env!("CARGO_PKG_VERSION"))
@@ -58,7 +60,7 @@ pub fn document() -> OpenApi {
     OpenApiBuilder::new()
         .info(info)
         .servers(Some(vec![Server::new("/")]))
-        .paths(paths::paths())
+        .paths(paths)
         .components(Some(components()))
         .tags(Some(tags))
         .build()
@@ -76,10 +78,4 @@ fn components() -> Components {
         SecurityScheme::ApiKey(ApiKey::Header(ApiKeyValue::new("Authorization"))),
     );
     components
-}
-
-/// 文档中的路径条目数，供测试断言。
-pub fn path_count() -> usize {
-    let paths: Paths = paths::paths();
-    paths.paths.len()
 }

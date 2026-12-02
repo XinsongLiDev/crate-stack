@@ -5,7 +5,6 @@
 use std::sync::Arc;
 
 use axum::Json;
-use axum::Router;
 use axum::extract::{Path, Query, State};
 use axum::routing::get;
 use rsp_common::{ApiResult, PageResult};
@@ -14,9 +13,14 @@ use rsp_rustup::{
     RustupSnapshotService, RustupSnapshotView,
 };
 use serde::Deserialize;
+use utoipa::openapi::path::HttpMethod;
 
 use crate::error::ApiError;
 use crate::middleware::current_request_id;
+use crate::openapi::documented::DocumentedRoutes;
+use crate::openapi::support::{
+    boolean, int64, ok, ok_page, op, path_id, query_param, reference, string, with_ok,
+};
 use crate::state::AppState;
 
 /// 快照列表查询参数。
@@ -52,16 +56,107 @@ pub struct SnapshotDeleteQuery {
 }
 
 /// 组装快照路由。
-pub fn routes() -> Router<Arc<AppState>> {
-    Router::new()
-        .route("/api/rustup/snapshots", get(list))
-        .route(
+pub fn routes() -> DocumentedRoutes {
+    DocumentedRoutes::new()
+        .documented(
+            "/api/rustup/snapshots",
+            get(list),
+            vec![op(
+                HttpMethod::Get,
+                "listRustupSnapshots",
+                "rustup 快照",
+                "分页查询快照",
+                "`keyword` 匹配请求版本、解析版本与 channel；按创建时间倒序。",
+                vec![
+                    query_param("keyword", "关键字，匹配版本与 channel", string()),
+                    query_param("page", "页码，从 1 开始，默认 1", int64()),
+                    query_param("size", "每页数量，默认 20，上限 100", int64()),
+                ],
+                None,
+                with_ok(ok_page()),
+            )],
+        )
+        .documented(
             "/api/rustup/snapshots/{snapshot_id}",
             get(get_one).delete(delete),
+            vec![
+                op(
+                    HttpMethod::Get,
+                    "getRustupSnapshot",
+                    "rustup 快照",
+                    "查询快照详情",
+                    "返回版本、channel、状态、发布状态与文件/字节计数。",
+                    vec![path_id("snapshot_id", "快照 ID")],
+                    None,
+                    with_ok(ok(Some(reference("RustupSnapshotView")))),
+                ),
+                op(
+                    HttpMethod::Delete,
+                    "deleteRustupSnapshot",
+                    "rustup 快照",
+                    "删除快照",
+                    "`force=true` 时忽略未完成任务直接删除；物理文件在事务提交后清理。",
+                    vec![
+                        path_id("snapshot_id", "快照 ID"),
+                        query_param("force", "强制删除，缺省 false", boolean()),
+                    ],
+                    None,
+                    with_ok(ok(Some(reference("RustupSnapshotDeleteView")))),
+                ),
+            ],
         )
-        .route("/api/rustup/snapshots/{snapshot_id}/files", get(files))
-        .route("/api/rustup/snapshots/{snapshot_id}/matrix", get(matrix))
-        .route("/api/rustup/snapshots/{snapshot_id}/options", get(options))
+        .documented(
+            "/api/rustup/snapshots/{snapshot_id}/files",
+            get(files),
+            vec![op(
+                HttpMethod::Get,
+                "listRustupSnapshotFiles",
+                "rustup 快照",
+                "分页查询快照包文件",
+                "按组件与目标过滤包文件，返回下载状态与校验摘要。",
+                vec![
+                    path_id("snapshot_id", "快照 ID"),
+                    query_param("keyword", "关键字，匹配包名与文件名", string()),
+                    query_param("page", "页码，从 1 开始，默认 1", int64()),
+                    query_param("size", "每页数量，默认 50，上限 200", int64()),
+                ],
+                None,
+                with_ok(ok_page()),
+            )],
+        )
+        .documented(
+            "/api/rustup/snapshots/{snapshot_id}/matrix",
+            get(matrix),
+            vec![op(
+                HttpMethod::Get,
+                "getRustupSnapshotMatrix",
+                "rustup 快照",
+                "查询目标矩阵",
+                "返回全量 host/target/component 去重列表与分页的矩阵条目。",
+                vec![
+                    path_id("snapshot_id", "快照 ID"),
+                    query_param("keyword", "关键字", string()),
+                    query_param("page", "页码，从 1 开始，默认 1", int64()),
+                    query_param("size", "每页数量，默认 20", int64()),
+                ],
+                None,
+                with_ok(ok(Some(reference("RustupMatrixView")))),
+            )],
+        )
+        .documented(
+            "/api/rustup/snapshots/{snapshot_id}/options",
+            get(options),
+            vec![op(
+                HttpMethod::Get,
+                "getRustupSnapshotOptions",
+                "rustup 快照",
+                "查询快照可选维度",
+                "返回可用于筛选同步任务的 host、target 与 component 列表。",
+                vec![path_id("snapshot_id", "快照 ID")],
+                None,
+                with_ok(ok(Some(reference("RustupSnapshotOptionsView")))),
+            )],
+        )
 }
 
 fn service(state: &AppState) -> Result<RustupSnapshotService, ApiError> {

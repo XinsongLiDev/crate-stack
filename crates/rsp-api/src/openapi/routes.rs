@@ -5,7 +5,7 @@
 
 use std::sync::{Arc, LazyLock};
 
-use axum::extract::{Path, State};
+use axum::extract::Path;
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
@@ -20,9 +20,6 @@ pub const OPENAPI_JSON_PATH: &str = "/api/openapi.json";
 /// Swagger UI 挂载前缀。
 pub const SWAGGER_UI_PREFIX: &str = "/swagger-ui";
 
-/// 文档只依赖编译期常量，进程内构建一次即可。
-static DOCUMENT: LazyLock<OpenApi> = LazyLock::new(super::document);
-
 /// Swagger UI 配置同样只构建一次。
 static SWAGGER_CONFIG: LazyLock<Arc<Config<'static>>> = LazyLock::new(|| {
     Arc::new(Config::new([Url::new(
@@ -32,20 +29,25 @@ static SWAGGER_CONFIG: LazyLock<Arc<Config<'static>>> = LazyLock::new(|| {
 });
 
 /// 组装文档路由。
-pub fn routes() -> Router<Arc<AppState>> {
+///
+/// `document` 由调用方用各路由模块累积的路径元数据构建，随路由一起装配，
+/// 因此 Swagger 描述与实际路由始终同源。
+pub fn routes(document: OpenApi) -> Router<Arc<AppState>> {
+    let document = Arc::new(document);
     Router::new()
-        .route(OPENAPI_JSON_PATH, get(openapi_json))
+        .route(
+            OPENAPI_JSON_PATH,
+            get(move || {
+                let document = Arc::clone(&document);
+                async move { Json(document) }
+            }),
+        )
         .route(SWAGGER_UI_PREFIX, get(swagger_index))
         .route(&format!("{SWAGGER_UI_PREFIX}/"), get(swagger_index))
         .route(
             &format!("{SWAGGER_UI_PREFIX}/{{*path}}"),
             get(swagger_asset),
         )
-}
-
-/// 返回 OpenAPI JSON 文档。
-async fn openapi_json(State(_state): State<Arc<AppState>>) -> Json<&'static OpenApi> {
-    Json(&DOCUMENT)
 }
 
 /// Swagger UI 首页。

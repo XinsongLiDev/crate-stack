@@ -5,15 +5,19 @@
 use std::sync::Arc;
 
 use axum::Json;
-use axum::Router;
 use axum::extract::{Path, Query, State};
 use axum::routing::{get, post};
 use rsp_common::{ApiResult, PageResult};
 use rsp_rustup::{PromoteRustupChannelRequest, RustupChannelPointerView, RustupChannelService};
 use serde::Deserialize;
+use utoipa::openapi::path::HttpMethod;
 
 use crate::error::ApiError;
 use crate::middleware::current_request_id;
+use crate::openapi::documented::DocumentedRoutes;
+use crate::openapi::support::{
+    array, int64, json_body, obj, ok, ok_page, op, path_id, query_param, reference, string, with_ok,
+};
 use crate::state::AppState;
 
 /// channel 列表分页参数。
@@ -27,11 +31,64 @@ pub struct ChannelPageQuery {
 }
 
 /// 组装 channel 指针路由。
-pub fn routes() -> Router<Arc<AppState>> {
-    Router::new()
-        .route("/api/rustup/channels", get(list))
-        .route("/api/rustup/channels/page", get(page))
-        .route("/api/rustup/channels/{snapshot_id}/promote", post(promote))
+pub fn routes() -> DocumentedRoutes {
+    let promote_body = obj(
+        &[("channel", string()), ("description", string())],
+        &["channel"],
+    );
+
+    DocumentedRoutes::new()
+        .documented(
+            "/api/rustup/channels",
+            get(list),
+            vec![
+                op(
+                    HttpMethod::Get,
+                    "listRustupChannels",
+                    "rustup 通道",
+                    "查询全部 channel 指针",
+                    "返回 stable、beta、nightly 三个通道当前指向的快照。",
+                    vec![],
+                    None,
+                    with_ok(ok(Some(array(reference("RustupChannelPointerView"))))),
+                ),
+            ],
+        )
+        .documented(
+            "/api/rustup/channels/page",
+            get(page),
+            vec![
+                op(
+                    HttpMethod::Get,
+                    "pageRustupChannels",
+                    "rustup 通道",
+                    "分页查询 channel 指针",
+                    "按通道名升序返回，`size` 默认 20、上限 100。",
+                    vec![
+                        query_param("page", "页码，从 1 开始，默认 1", int64()),
+                        query_param("size", "每页数量，默认 20，上限 100", int64()),
+                ],
+                None,
+                with_ok(ok_page()),
+            ),
+            ],
+        )
+        .documented(
+            "/api/rustup/channels/{snapshot_id}/promote",
+            post(promote),
+            vec![
+                op(
+                    HttpMethod::Post,
+                    "promoteRustupChannel",
+                    "rustup 通道",
+                    "提升快照为 channel 指针",
+                    "要求快照状态为成功、manifest 存在且全部可用包文件已下载并校验通过，否则返回 `RUSTUP_SNAPSHOT_INCOMPLETE`。",
+                    vec![path_id("snapshot_id", "快照 ID")],
+                    Some(json_body(promote_body, true)),
+                    with_ok(ok(Some(reference("RustupChannelPointerView")))),
+                ),
+            ],
+        )
 }
 
 fn service(state: &AppState) -> Result<RustupChannelService, ApiError> {

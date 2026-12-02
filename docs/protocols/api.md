@@ -462,7 +462,8 @@
 | GET | `/swagger-ui/` | 公开 | `swagger_index` |
 | GET | `/swagger-ui/{*path}` | 公开 | `swagger_asset` |
 
-实现位于 `crates/rsp-api/src/openapi/`，文档手写构建（不使用 `ToSchema` 派生），
+实现位于 `crates/rsp-api/src/openapi/`：路径与 axum 路由同源声明（各路由模块 `routes()` 里的
+`DocumentedRoutes::documented`），组件 schema 手写构造（不使用 `ToSchema` 派生），
 共 97 条路径、43 个组件 schema、19 个分组标签。详细约定见 [openapi.md](openapi.md)。
 ## SystemEnvironmentController
 

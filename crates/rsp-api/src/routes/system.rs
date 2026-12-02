@@ -2,23 +2,122 @@
 
 use std::sync::Arc;
 
+use axum::Json;
 use axum::extract::State;
 use axum::routing::get;
-use axum::{Json, Router};
 use rsp_common::ApiResult;
 use rsp_infra::MemorySnapshot;
 use rsp_platform::{DashboardService, DashboardView, EnvironmentService, NetworkEnvironmentView};
+use utoipa::openapi::path::HttpMethod;
 
 use crate::error::ApiError;
 use crate::middleware::current_request_id;
+use crate::openapi::documented::DocumentedRoutes;
+use crate::openapi::support::{date_time, obj, ok, op, reference, string, with_ok};
 use crate::state::AppState;
 
 /// 组装系统域路由。
-pub fn routes() -> Router<Arc<AppState>> {
-    Router::new()
-        .route("/api/dashboard", get(dashboard))
-        .route("/api/system/memory", get(memory))
-        .route("/api/system/network-environment", get(network_environment))
+pub fn routes() -> DocumentedRoutes {
+    let health_body = obj(
+        &[
+            ("status", string()),
+            ("service", string()),
+            ("version", string()),
+            ("startedAt", date_time()),
+        ],
+        &["status", "service", "version", "startedAt"],
+    );
+
+    DocumentedRoutes::new()
+        .documented(
+            "/api/dashboard",
+            get(dashboard),
+            vec![
+                op(
+                    HttpMethod::Get,
+                    "getDashboard",
+                    "系统",
+                    "查询仪表盘统计",
+                    "汇总 Cargo 制品、registry 版本、rustup 制品、仓库数量与存储占用。",
+                    vec![],
+                    None,
+                    with_ok(ok(Some(reference("DashboardView")))),
+                ),
+            ],
+        )
+        .documented(
+            "/api/system/memory",
+            get(memory),
+            vec![
+                op(
+                    HttpMethod::Get,
+                    "getSystemMemory",
+                    "系统",
+                    "查询进程内存快照",
+                    "返回当前进程的 RSS、虚拟内存、数据段、历史 RSS 峰值（字节）及检索缓存当前条目数与单命名空间上限；非 Linux 平台内存读数为 None，检索缓存计数仍可用。",
+                    vec![],
+                    None,
+                    with_ok(ok(Some(reference("MemorySnapshot")))),
+                ),
+            ],
+        )
+        .documented(
+            "/api/system/network-environment",
+            get(network_environment),
+            vec![
+                op(
+                    HttpMethod::Get,
+                    "getNetworkEnvironment",
+                    "系统",
+                    "查询网络环境",
+                    "返回部署模式、探测到的网络环境、离线锁状态与三项能力开关，并给出判定原因。",
+                    vec![],
+                    None,
+                    with_ok(ok(Some(reference("NetworkEnvironmentView")))),
+                ),
+            ],
+        )
+        .documented(
+            "/api/health",
+            get(health),
+            vec![
+                op(
+                    HttpMethod::Get,
+                    "health",
+                    "系统",
+                    "健康检查",
+                    "返回服务名、版本与启动时间，用于存活探针。",
+                    vec![],
+                    None,
+                    with_ok(ok(Some(health_body))),
+                ),
+            ],
+        )
+}
+
+/// 健康检查响应体。
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HealthBody {
+    /// 固定为 ok。
+    pub status: &'static str,
+    /// 服务名。
+    pub service: &'static str,
+    /// 当前版本。
+    pub version: &'static str,
+    /// 启动时间，RFC 3339 UTC。
+    pub started_at: chrono::DateTime<chrono::Utc>,
+}
+
+/// 存活探针。
+async fn health(State(state): State<Arc<AppState>>) -> Json<ApiResult<HealthBody>> {
+    let body = HealthBody {
+        status: "ok",
+        service: "rsp-server",
+        version: env!("CARGO_PKG_VERSION"),
+        started_at: state.started_at(),
+    };
+    Json(ApiResult::ok(body, current_request_id().into_string()))
 }
 
 /// 控制台概览。

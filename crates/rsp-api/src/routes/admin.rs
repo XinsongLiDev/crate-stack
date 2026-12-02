@@ -5,22 +5,62 @@
 
 use std::sync::Arc;
 
+use axum::Json;
 use axum::extract::State;
 use axum::http::header::{COOKIE, SET_COOKIE};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
-use axum::{Json, Router};
 use rsp_common::ApiResult;
 use rsp_platform::{AdminAuth, AdminSessionRequest, AdminSessionService, AdminSessionView};
+use utoipa::openapi::path::HttpMethod;
 
 use crate::error::ApiError;
 use crate::middleware::current_request_id;
+use crate::openapi::documented::DocumentedRoutes;
+use crate::openapi::support::{json_body, obj, ok, op, reference, string, with_ok};
 use crate::state::AppState;
 
 /// 组装管理端会话路由。
-pub fn routes() -> Router<Arc<AppState>> {
-    Router::new().route("/api/admin/session", get(status).post(login).delete(logout))
+pub fn routes() -> DocumentedRoutes {
+    let request = obj(&[("token", string())], &["token"]);
+
+    DocumentedRoutes::new().documented(
+        "/api/admin/session",
+        get(status).post(login).delete(logout),
+        vec![
+            op(
+                HttpMethod::Get,
+                "adminSessionStatus",
+                "管理端",
+                "查询会话状态",
+                "返回管理端鉴权是否启用，以及当前请求是否已通过校验。",
+                vec![],
+                None,
+                with_ok(ok(Some(reference("AdminSessionView")))),
+            ),
+            op(
+                HttpMethod::Post,
+                "adminSessionLogin",
+                "管理端",
+                "登录管理端",
+                "使用配置中的管理令牌换取会话；成功后响应携带 `Set-Cookie`。",
+                vec![],
+                Some(json_body(request, true)),
+                with_ok(ok(Some(reference("AdminSessionView")))),
+            ),
+            op(
+                HttpMethod::Delete,
+                "adminSessionLogout",
+                "管理端",
+                "退出管理端",
+                "清除会话 Cookie；未登录时同样返回成功。",
+                vec![],
+                None,
+                with_ok(ok(None)),
+            ),
+        ],
+    )
 }
 
 /// 构造会话服务。

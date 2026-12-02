@@ -8,10 +8,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Router;
-use axum::extract::{DefaultBodyLimit, State};
-use axum::routing::get;
+use axum::extract::DefaultBodyLimit;
 use rsp_cargo::{MAX_CRATE_BYTES, MAX_METADATA_BYTES};
-use rsp_common::ApiResult;
 use rsp_platform::AdminAuth;
 use tower_http::catch_panic::CatchPanicLayer;
 use tower_http::cors::{AllowHeaders, AllowMethods, AllowOrigin, CorsLayer};
@@ -20,7 +18,8 @@ use tracing::Level;
 
 use crate::auth::AdminAuthLayer;
 use crate::error;
-use crate::middleware::{RequestIdLayer, RequestTimeoutLayer, current_request_id};
+use crate::middleware::{RequestIdLayer, RequestTimeoutLayer};
+use crate::openapi::documented::paths_from;
 use crate::routes;
 use crate::state::AppState;
 
@@ -39,10 +38,9 @@ pub fn build_router(state: Arc<AppState>) -> Router {
 
 /// 只构建路由，不套中间件；供测试合并自定义路由后统一套层。
 pub fn build_routes(state: Arc<AppState>) -> Router {
-    let state_for_health = Arc::clone(&state);
     // Cargo 原生协议路由单独套 Cargo token 认证，避免与管理端共享 token 混用。
     // 发布端点按 Cargo 协议约束单独放开请求体上限：元数据 1 MiB + crate 256 MiB。
-    let cargo_routes = routes::cargo::routes()
+    let cargo = routes::cargo::routes()
         .layer(DefaultBodyLimit::max(
             usize::try_from(MAX_METADATA_BYTES + MAX_CRATE_BYTES + 8).unwrap_or(usize::MAX),
         ))
@@ -51,46 +49,55 @@ pub fn build_routes(state: Arc<AppState>) -> Router {
             crate::cargo_auth::cargo_auth,
         ));
     // Cargo 仓库离线包导入与打包需要大请求体，按配置覆盖 axum 默认的 2 MiB 上限。
-    let cargo_repository_routes = routes::cargo_repository::routes().layer(
+    let cargo_repository = routes::cargo_repository::routes().layer(
         routes::cargo_repository::body_limit_layer(state.config().server.request_body_limit_bytes),
     );
-    // 分片上传单请求最大 512 MiB，同样需要覆盖 axum 默认的 2 MiB 上限。
-    // rustup 离线包导入需要大请求体（单卷 tar 可达数 GiB），同样覆盖默认上限。
-    let rustup_repository_routes = routes::rustup_repository::routes().layer(
+    // 分片上传单请求最大 512 MiB；rustup 离线包导入单卷可达数 GiB，同样需要放开默认上限。
+    let rustup_repository = routes::rustup_repository::routes().layer(
         routes::rustup_repository::rustup_bundle_body_limit_layer(
             state.config().server.request_body_limit_bytes,
         ),
     );
-    let chunk_upload_routes =
+    let chunk_upload =
         routes::chunk_upload::routes().layer(routes::chunk_upload::chunk_body_limit_layer(
             state.config().server.request_body_limit_bytes,
         ));
-    Router::new()
-        .route("/api/health", get(health))
-        .merge(routes::admin::routes())
-        .merge(routes::artifact::routes())
-        .merge(routes::cargo_user::routes())
-        .merge(cargo_routes)
-        .merge(cargo_repository_routes)
-        .merge(chunk_upload_routes)
-        .merge(routes::job::routes())
-        .merge(routes::local_scan::routes())
-        .merge(routes::repository::routes())
-        .merge(routes::proxy::routes())
-        .merge(routes::rustup::routes())
-        .merge(routes::rustup_channel::routes())
-        .merge(routes::rustup_snapshot::routes())
-        .merge(routes::rustup_sync_task::routes())
-        .merge(routes::rustup_release::routes())
-        .merge(rustup_repository_routes)
-        .merge(routes::rustup_export_task::routes())
-        .merge(routes::system::routes())
-        .merge(crate::openapi::routes())
+    // 各模块自己声明路由与文档条目，这里只做合并，保证文档与路由同源。
+    let modules = [
+        routes::admin::routes(),
+        routes::artifact::routes(),
+        cargo,
+        cargo_repository,
+        routes::cargo_user::routes(),
+        chunk_upload,
+        routes::job::routes(),
+        routes::local_scan::routes(),
+        routes::proxy::routes(),
+        routes::repository::routes(),
+        routes::rustup::routes(),
+        routes::rustup_channel::routes(),
+        routes::rustup_export_task::routes(),
+        routes::rustup_release::routes(),
+        rustup_repository,
+        routes::rustup_snapshot::routes(),
+        routes::rustup_sync_task::routes(),
+        routes::system::routes(),
+    ];
+    let mut router = Router::new();
+    let mut entries = Vec::new();
+    for module in modules {
+        let (part, part_entries) = module.into_parts();
+        router = router.merge(part);
+        entries.extend(part_entries);
+    }
+    router
+        .merge(crate::openapi::routes(crate::openapi::document(
+            paths_from(entries),
+        )))
         .fallback(error::not_found)
         .method_not_allowed_fallback(error::method_not_allowed)
-        .with_state(state_for_health)
+        .with_state(state)
 }
-
 /// 给任意路由套上通用中间件。
 ///
 /// 领域路由合并后必须再调用一次，确保中间件覆盖全部路径。
@@ -185,28 +192,4 @@ fn timeout_layer(timeout_ms: u64) -> Option<RequestTimeoutLayer> {
 /// 必须在 `with_common_layers` 之前调用，保证 401 响应体与响应头使用同一个 requestId。
 pub fn with_admin_auth(router: Router, auth: AdminAuth) -> Router {
     router.layer(AdminAuthLayer::new(auth))
-}
-
-/// 健康检查响应体。
-#[derive(Debug, Clone, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct HealthBody {
-    /// 固定为 ok。
-    pub status: &'static str,
-    /// 服务名。
-    pub service: &'static str,
-    /// 当前版本。
-    pub version: &'static str,
-    /// 启动时间，RFC 3339 UTC。
-    pub started_at: chrono::DateTime<chrono::Utc>,
-}
-
-async fn health(State(state): State<Arc<AppState>>) -> axum::Json<ApiResult<HealthBody>> {
-    let body = HealthBody {
-        status: "ok",
-        service: "rsp-server",
-        version: env!("CARGO_PKG_VERSION"),
-        started_at: state.started_at(),
-    };
-    axum::Json(ApiResult::ok(body, current_request_id().into_string()))
 }

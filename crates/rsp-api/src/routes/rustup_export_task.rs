@@ -5,32 +5,101 @@
 
 use std::sync::Arc;
 
+use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::HeaderMap;
 use axum::response::Response;
 use axum::routing::{get, post};
-use axum::{Json, Router};
 use rsp_common::ApiResult;
 use rsp_platform::job::JobView;
 use rsp_rustup::export_task::{CreateRustupExportTaskRequest, RustupExportTaskService};
+use utoipa::openapi::path::HttpMethod;
 
 use crate::error::ApiError;
 use crate::middleware::current_request_id;
+use crate::openapi::documented::DocumentedRoutes;
+use crate::openapi::support::{
+    array, boolean, file, int64, integer, json_body, obj, ok, only, op, path_id, path_param,
+    reference, string, with_ok,
+};
 use crate::routes::cargo_repository::bundle_response;
 use crate::state::AppState;
 
 /// 组装 rustup 导出任务路由。
-pub fn routes() -> Router<Arc<AppState>> {
-    Router::new()
-        .route("/api/rustup/export-tasks", post(create_task))
-        .route("/api/rustup/export-tasks/{job_id}", get(get_task))
-        .route(
+pub fn routes() -> DocumentedRoutes {
+    let selection = obj(&[("version", string()), ("channel", string())], &[]);
+    let create = obj(
+        &[
+            ("mode", integer()),
+            ("versions", array(string())),
+            ("versionSelections", array(selection)),
+            ("downloadedOnly", boolean()),
+            ("includeReleaseCatalog", boolean()),
+            ("includeChannelPointers", boolean()),
+            ("maxVolumeSizeBytes", int64()),
+        ],
+        &[],
+    );
+
+    DocumentedRoutes::new()
+        .documented(
+            "/api/rustup/export-tasks",
+            post(create_task),
+            vec![op(
+                HttpMethod::Post,
+                "createRustupExportTask",
+                "rustup 导出",
+                "创建 rustup 导出任务",
+                "`mode` 取 1 全量、2 指定版本；`maxVolumeSizeBytes` 不得小于 64 MiB。",
+                vec![],
+                Some(json_body(create, false)),
+                with_ok(ok(Some(reference("JobView")))),
+            )],
+        )
+        .documented(
+            "/api/rustup/export-tasks/{job_id}",
+            get(get_task),
+            vec![op(
+                HttpMethod::Get,
+                "getRustupExportTask",
+                "rustup 导出",
+                "查询 rustup 导出任务",
+                "返回任务状态、进度与 `RustupExportTaskResult` 结果快照。",
+                vec![path_id("job_id", "任务 ID")],
+                None,
+                with_ok(ok(Some(reference("JobView")))),
+            )],
+        )
+        .documented(
             "/api/rustup/export-tasks/{job_id}/download",
             get(download_task),
+            vec![op(
+                HttpMethod::Get,
+                "downloadRustupExportTask",
+                "rustup 导出",
+                "下载 rustup 导出产物",
+                "单卷任务返回离线包，多卷任务返回集合清单。",
+                vec![path_id("job_id", "任务 ID")],
+                None,
+                only(file("任务产物二进制流")),
+            )],
         )
-        .route(
+        .documented(
             "/api/rustup/export-tasks/{job_id}/artifacts/{file_name}/download",
             get(download_artifact),
+            vec![op(
+                HttpMethod::Get,
+                "downloadRustupExportArtifact",
+                "rustup 导出",
+                "下载 rustup 导出任务指定产物",
+                "按产物文件名下载单卷离线包或集合清单。",
+                vec![
+                    path_id("job_id", "任务 ID"),
+                    path_param("file_name", "产物文件名"),
+                ],
+                None,
+                only(file("产物二进制流")),
+            )],
         )
 }
 

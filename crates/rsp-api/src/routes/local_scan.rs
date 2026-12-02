@@ -4,33 +4,150 @@
 
 use std::sync::Arc;
 
+use axum::Json;
 use axum::extract::{Path, State};
 use axum::routing::{get, post};
-use axum::{Json, Router};
 use rsp_cargo::{
     CreateLocalScanTaskRequest, LocalScanConfigResponse, LocalScanRequest, LocalScanResponse,
     LocalScanService,
 };
 use rsp_common::ApiResult;
 use rsp_platform::job::JobView;
+use utoipa::openapi::path::HttpMethod;
 
 use crate::error::ApiError;
 use crate::middleware::current_request_id;
+use crate::openapi::documented::DocumentedRoutes;
+use crate::openapi::support::{
+    boolean, integer, json_body, obj, ok, op, path_id, reference, string, with_ok,
+};
 use crate::state::AppState;
 
 /// 组装本地扫描路由。
-pub fn routes() -> Router<Arc<AppState>> {
-    Router::new()
-        .route("/api/local-scans/config", get(get_config))
-        .route("/api/local-scans/import-inbox", post(scan_import_inbox))
-        .route("/api/local-scans/rebuild-metadata", post(rebuild_metadata))
-        .route(
+pub fn routes() -> DocumentedRoutes {
+    let request = obj(&[("rootPath", string()), ("dryRun", boolean())], &[]);
+    let task = obj(
+        &[
+            ("scanType", integer()),
+            ("rootPath", string()),
+            ("dryRun", boolean()),
+        ],
+        &[],
+    );
+
+    DocumentedRoutes::new()
+        .documented(
+            "/api/local-scans/config",
+            get(get_config),
+            vec![
+                op(
+                    HttpMethod::Get,
+                    "getLocalScanConfig",
+                    "本地扫描",
+                    "查询本地扫描配置",
+                    "返回启用状态、收件箱根目录、存储根目录、固定延迟与单次最大文件数。",
+                    vec![],
+                    None,
+                    with_ok(ok(Some(reference("LocalScanConfigResponse")))),
+                ),
+            ],
+        )
+        .documented(
+            "/api/local-scans/import-inbox",
+            post(scan_import_inbox),
+            vec![
+                op(
+                    HttpMethod::Post,
+                    "scanImportInbox",
+                    "本地扫描",
+                    "扫描导入收件箱",
+                    "同步扫描 `cargo-crates`、`cargo-bundles`、`rustup-files`、`rustup-snapshots` 四个子目录。",
+                    vec![],
+                    Some(json_body(request.clone(), false)),
+                    with_ok(ok(Some(reference("LocalScanResponse")))),
+                ),
+            ],
+        )
+        .documented(
+            "/api/local-scans/rebuild-metadata",
+            post(rebuild_metadata),
+            vec![
+                op(
+                    HttpMethod::Post,
+                    "rebuildLocalMetadata",
+                    "本地扫描",
+                    "重建元数据",
+                    "扫描存储目录，按实际文件重建版本与制品记录。",
+                    vec![],
+                    Some(json_body(request.clone(), false)),
+                    with_ok(ok(Some(reference("LocalScanResponse")))),
+                ),
+            ],
+        )
+        .documented(
             "/api/local-scans/storage-reconcile",
             post(reconcile_storage),
+            vec![
+                op(
+                    HttpMethod::Post,
+                    "reconcileStorage",
+                    "本地扫描",
+                    "存储对账",
+                    "比对数据库记录与磁盘文件，报告缺失与孤儿文件。",
+                    vec![],
+                    Some(json_body(request, false)),
+                    with_ok(ok(Some(reference("LocalScanResponse")))),
+                ),
+            ],
         )
-        .route("/api/local-scans/tasks", post(create_task))
-        .route("/api/local-scans/tasks/{job_id}", get(get_task))
-        .route("/api/local-scans/tasks/{job_id}/cancel", post(cancel_task))
+        .documented(
+            "/api/local-scans/tasks",
+            post(create_task),
+            vec![
+                op(
+                    HttpMethod::Post,
+                    "createLocalScanTask",
+                    "本地扫描",
+                    "创建本地扫描任务",
+                    "`scanType` 取 1 导入收件箱、2 元数据重建、3 存储对账；后台任务执行。",
+                    vec![],
+                    Some(json_body(task, false)),
+                    with_ok(ok(Some(reference("JobView")))),
+                ),
+            ],
+        )
+        .documented(
+            "/api/local-scans/tasks/{job_id}",
+            get(get_task),
+            vec![
+                op(
+                    HttpMethod::Get,
+                    "getLocalScanTask",
+                    "本地扫描",
+                    "查询本地扫描任务",
+                    "返回任务状态与 `LocalScanResponse` 结果快照。",
+                    vec![path_id("job_id", "任务 ID")],
+                    None,
+                    with_ok(ok(Some(reference("JobView")))),
+                ),
+            ],
+        )
+        .documented(
+            "/api/local-scans/tasks/{job_id}/cancel",
+            post(cancel_task),
+            vec![
+                op(
+                    HttpMethod::Post,
+                    "cancelLocalScanTask",
+                    "本地扫描",
+                    "取消本地扫描任务",
+                    "仅对排队中或运行中的任务生效。",
+                    vec![path_id("job_id", "任务 ID")],
+                    None,
+                    with_ok(ok(Some(reference("JobView")))),
+                ),
+            ],
+        )
 }
 
 fn service(state: &AppState) -> Result<LocalScanService, ApiError> {

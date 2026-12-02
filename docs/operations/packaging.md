@@ -235,7 +235,7 @@ dist/
 
 1. 发行包内可执行文件与 `VERSION` 中的 workspace 版本一致（`--version` 尚未实现）。
 2. 空目录首启动：自动建库（SQLite）、自动建迁移表、`GET /api/health` 返回 200。
-3. `GET /api/openapi.json` 返回 96 条路径，Swagger UI 可打开。
+3. `GET /api/openapi.json` 返回 97 条路径，Swagger UI 可打开。
 4. 迁移幂等：连续启动两次，第二次日志 `数据库迁移完成 applied=0`。
 5. 产物目录 `find . -name '*.pem' -o -name '*.key' -o -name 'local.toml'` 无命中。
 6. Linux 产物 `file` 判定与声明一致：gnu 为 `dynamically linked`，musl 为 `statically linked`。

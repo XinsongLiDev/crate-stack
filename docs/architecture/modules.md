@@ -105,9 +105,11 @@ rustup 域同样按职责分文件，其中同步任务是最大的单域：
 | `crates/rsp-api/src/local_scan_support.rs` | 本地扫描服务装配：注入 `rsp-rustup` 的 `RustupLocalScanService` 委托，供路由、后台调度与任务队列共用 |
 | `crates/rsp-api/src/file_response.rs` | 二进制响应、ETag/304、Range/206/416 |
 
-`openapi/` 内部再分四层：`document.rs` 装配元信息与安全方案，`paths/` 逐模块声明路径，
-`schema.rs` 注册组件，`support.rs` 收敛重复构造；`routes.rs` 提供 `GET /api/openapi.json`
-与 `/swagger-ui*` 静态资源。该模块**不依赖任何业务 DTO 的 derive**，DTO 改动不会静默改变文档。
+`openapi/` 内部再分四层：`document.rs` 装配元信息与安全方案，`documented.rs` 提供
+`DocumentedRoutes` 让各路由模块的 `routes()` 一次声明路径与操作描述，`schema.rs` 注册组件，
+`support.rs` 收敛重复构造；`routes.rs` 提供 `GET /api/openapi.json` 与 `/swagger-ui*` 静态资源。
+该模块**不依赖任何业务 DTO 的 derive**，DTO 改动不会静默改变文档；路径清单也不再单独维护，
+与 axum 路由同源，避免两份事实来源漂移。
 
 ## 目录约定
 
