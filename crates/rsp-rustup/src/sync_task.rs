@@ -431,16 +431,21 @@ pub struct RustupSyncTaskService {
     config: Config,
     storage: LocalStorage,
     queue: Option<std::sync::Arc<JobQueue>>,
+    dirty: Arc<DirtyCounterTasks>,
 }
 
 impl RustupSyncTaskService {
     /// 构造服务。
+    ///
+    /// 脏标记集合默认随服务私有；需要与后台刷新循环共享同一集合时调用
+    /// [`RustupSyncTaskService::with_dirty_tasks`] 注入。
     pub fn new(db: DatabaseConnection, config: Config, storage: LocalStorage) -> Self {
         Self {
             db,
             config,
             storage,
             queue: None,
+            dirty: Arc::new(DirtyCounterTasks::new()),
         }
     }
 
@@ -448,6 +453,17 @@ impl RustupSyncTaskService {
     pub fn with_queue(mut self, queue: Option<std::sync::Arc<JobQueue>>) -> Self {
         self.queue = queue;
         self
+    }
+
+    /// 注入脏标记集合，使其与后台统计刷新循环共享同一实例。
+    pub fn with_dirty_tasks(mut self, dirty: Arc<DirtyCounterTasks>) -> Self {
+        self.dirty = dirty;
+        self
+    }
+
+    /// 当前服务使用的脏标记集合。
+    pub fn dirty_tasks(&self) -> &Arc<DirtyCounterTasks> {
+        &self.dirty
     }
 
     fn lifecycle(&self) -> JobLifecycle {
@@ -760,54 +776,67 @@ fn map_db_error(error: sea_orm::DbErr) -> AppError {
     AppError::new(ErrorCode::InternalError).with_source(error)
 }
 
-/// 进程级脏任务标记：文件任务落定后由周期任务批量刷新统计。
-static DIRTY_COUNTER_TASKS: OnceLock<Arc<Mutex<BTreeSet<i64>>>> = OnceLock::new();
-
 /// 脏任务标记的容量上限，超过后不再继续累积。
 pub const DIRTY_COUNTER_TASK_LIMIT: usize = 10_000;
 
-fn dirty_counter_tasks() -> &'static Arc<Mutex<BTreeSet<i64>>> {
-    DIRTY_COUNTER_TASKS.get_or_init(|| Arc::new(Mutex::new(BTreeSet::new())))
-}
-
-/// 标记任务统计待刷新。
+/// 单个应用实例的脏任务标记集合。
 ///
 /// 对应 Java `RustupSyncTaskServiceImpl.markTaskCountersDirty`：单个文件下载结束后
 /// 只登记脏标记，由后台周期任务批量刷新，避免每文件一次整表统计。
-pub fn mark_task_counters_dirty(task_id: i64) {
-    let tasks = dirty_counter_tasks();
-    let mut guard = match tasks.lock() {
-        Ok(guard) => guard,
-        Err(poisoned) => poisoned.into_inner(),
-    };
-    if guard.len() < DIRTY_COUNTER_TASK_LIMIT {
-        guard.insert(task_id);
+///
+/// 集合按应用实例隔离（由 `AppState` 持有并注入 `RustupSyncTaskService`），
+/// 而不是进程级全局变量：同一进程连接不同数据库时，任务 ID 在不同库中会重复，
+/// 进程级集合会让一个实例的刷新循环取走另一个实例的标记，被取走标记的任务统计
+/// 将永久停留在 RUNNING。
+#[derive(Debug, Default)]
+pub struct DirtyCounterTasks {
+    tasks: Mutex<BTreeSet<i64>>,
+}
+
+impl DirtyCounterTasks {
+    /// 构造空的脏标记集合。
+    pub fn new() -> Self {
+        Self::default()
     }
-}
 
-/// 取出并清空当前全部脏任务标记。
-pub fn take_dirty_task_counters() -> Vec<i64> {
-    let tasks = dirty_counter_tasks();
-    let mut guard = match tasks.lock() {
-        Ok(guard) => guard,
-        Err(poisoned) => poisoned.into_inner(),
-    };
-    let ids: Vec<i64> = guard.iter().copied().collect();
-    guard.clear();
-    ids
-}
+    /// 标记任务统计待刷新；集合达到上限后不再累积新标记。
+    pub fn mark(&self, task_id: i64) {
+        let mut guard = match self.tasks.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if guard.len() < DIRTY_COUNTER_TASK_LIMIT {
+            guard.insert(task_id);
+        }
+    }
 
-/// 刷新失败时把任务重新放回脏标记集合，等待下一周期重试。
-pub fn requeue_dirty_task_counter(task_id: i64) {
-    mark_task_counters_dirty(task_id);
-}
+    /// 取出并清空当前全部脏任务标记。
+    pub fn take(&self) -> Vec<i64> {
+        let mut guard = match self.tasks.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        let ids: Vec<i64> = guard.iter().copied().collect();
+        guard.clear();
+        ids
+    }
 
-/// 当前脏任务标记数量，供测试与诊断使用。
-pub fn dirty_task_counter_count() -> usize {
-    let tasks = dirty_counter_tasks();
-    match tasks.lock() {
-        Ok(guard) => guard.len(),
-        Err(poisoned) => poisoned.into_inner().len(),
+    /// 刷新失败时把任务重新放回集合，等待下一周期重试。
+    pub fn requeue(&self, task_id: i64) {
+        self.mark(task_id);
+    }
+
+    /// 当前脏任务标记数量，供测试与诊断使用。
+    pub fn len(&self) -> usize {
+        match self.tasks.lock() {
+            Ok(guard) => guard.len(),
+            Err(poisoned) => poisoned.into_inner().len(),
+        }
+    }
+
+    /// 集合是否为空。
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
     }
 }
 
@@ -923,51 +952,47 @@ async fn verify_temp_file(
 
 #[cfg(test)]
 mod dirty_counter_tests {
-    use super::{
-        DIRTY_COUNTER_TASK_LIMIT, dirty_task_counter_count, mark_task_counters_dirty,
-        requeue_dirty_task_counter, take_dirty_task_counters,
-    };
-
-    /// 进程级集合被多个用例共享，必须串行执行。
-    static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-    fn lock() -> std::sync::MutexGuard<'static, ()> {
-        match TEST_LOCK.lock() {
-            Ok(guard) => guard,
-            Err(poisoned) => poisoned.into_inner(),
-        }
-    }
+    use super::{DIRTY_COUNTER_TASK_LIMIT, DirtyCounterTasks};
 
     #[test]
     fn dirty_marks_are_collected_once_per_task() {
-        let _guard = lock();
-        take_dirty_task_counters();
-        mark_task_counters_dirty(11);
-        mark_task_counters_dirty(11);
-        mark_task_counters_dirty(7);
-        assert_eq!(dirty_task_counter_count(), 2);
-        assert_eq!(take_dirty_task_counters(), vec![7, 11]);
-        assert_eq!(dirty_task_counter_count(), 0);
+        let dirty = DirtyCounterTasks::new();
+        dirty.mark(11);
+        dirty.mark(11);
+        dirty.mark(7);
+        assert_eq!(dirty.len(), 2);
+        assert_eq!(dirty.take(), vec![7, 11]);
+        assert_eq!(dirty.len(), 0);
+        assert!(dirty.is_empty());
     }
 
     #[test]
     fn failed_refresh_can_requeue_task() {
-        let _guard = lock();
-        take_dirty_task_counters();
-        mark_task_counters_dirty(21);
-        assert_eq!(take_dirty_task_counters(), vec![21]);
-        requeue_dirty_task_counter(21);
-        assert_eq!(take_dirty_task_counters(), vec![21]);
+        let dirty = DirtyCounterTasks::new();
+        dirty.mark(21);
+        assert_eq!(dirty.take(), vec![21]);
+        dirty.requeue(21);
+        assert_eq!(dirty.take(), vec![21]);
     }
 
     #[test]
     fn dirty_marks_stop_growing_at_limit() {
-        let _guard = lock();
-        take_dirty_task_counters();
+        let dirty = DirtyCounterTasks::new();
         for task_id in 1..=(DIRTY_COUNTER_TASK_LIMIT as i64 + 5) {
-            mark_task_counters_dirty(task_id);
+            dirty.mark(task_id);
         }
-        assert_eq!(dirty_task_counter_count(), DIRTY_COUNTER_TASK_LIMIT);
-        take_dirty_task_counters();
+        assert_eq!(dirty.len(), DIRTY_COUNTER_TASK_LIMIT);
+        dirty.take();
+    }
+
+    /// 两个实例互不干扰：对应「同一进程连接不同数据库」的隔离要求。
+    #[test]
+    fn instances_are_isolated() {
+        let first = DirtyCounterTasks::new();
+        let second = DirtyCounterTasks::new();
+        first.mark(1);
+        assert!(second.is_empty());
+        assert_eq!(second.take(), Vec::<i64>::new());
+        assert_eq!(first.take(), vec![1]);
     }
 }

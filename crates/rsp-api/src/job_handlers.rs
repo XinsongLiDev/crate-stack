@@ -37,7 +37,14 @@ pub fn register_handlers(state: &Arc<AppState>) {
     register_local_scan(&queue, &database, &storage, config, &cache);
     register_cargo_export(&queue, &database, &storage, &capacity);
     register_rustup_export(&queue, &database, &storage, &capacity);
-    register_rustup_sync(&queue, &database, &storage, config, &cache);
+    register_rustup_sync(
+        &queue,
+        &database,
+        &storage,
+        config,
+        &cache,
+        Arc::clone(state.rustup_dirty_counters()),
+    );
 
     tracing::info!(
         handlers = queue.stats().handlers,
@@ -149,8 +156,10 @@ fn register_rustup_sync(
     storage: &rsp_infra::LocalStorage,
     config: &rsp_config::Config,
     cache: &Arc<SearchCache>,
+    dirty: Arc<rsp_rustup::DirtyCounterTasks>,
 ) {
-    let service = RustupSyncTaskService::new(database.clone(), config.clone(), storage.clone());
+    let service = RustupSyncTaskService::new(database.clone(), config.clone(), storage.clone())
+        .with_dirty_tasks(dirty);
     let cache = Arc::clone(cache);
     queue.register(JobType::RustupSync, move |task: JobTask| {
         let service = service.clone();

@@ -357,7 +357,7 @@ impl RustupSyncTaskService {
         }
         // 对应 Java `finally { markTaskCountersDirty(taskId); }`：只登记脏标记，
         // 统计刷新交给 `spawn_rustup_sync_counter_refresh` 周期批处理。
-        mark_task_counters_dirty(task.id);
+        self.dirty.mark(task.id);
     }
 
     /// 供周期任务调用的统计刷新入口。

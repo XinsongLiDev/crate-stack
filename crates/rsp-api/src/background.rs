@@ -395,11 +395,13 @@ pub fn spawn_rustup_sync_counter_refresh(
         tracing::warn!("数据库不可用，跳过启动 rustup 同步任务统计刷新任务");
         return None;
     };
+    let dirty = std::sync::Arc::clone(state.rustup_dirty_counters());
     let service = rsp_rustup::RustupSyncTaskService::new(
         database,
         state.config().clone(),
         state.storage().clone(),
-    );
+    )
+    .with_dirty_tasks(std::sync::Arc::clone(&dirty));
     let delay = std::time::Duration::from_millis(
         state
             .config()
@@ -417,10 +419,10 @@ pub fn spawn_rustup_sync_counter_refresh(
                 _ = cancel.cancelled() => return,
                 _ = ticker.tick() => {}
             }
-            for task_id in rsp_rustup::take_dirty_task_counters() {
+            for task_id in dirty.take() {
                 if let Err(error) = service.flush_task_counters(task_id).await {
                     tracing::warn!(task_id, %error, "刷新 rustup 同步任务统计失败，将在下一周期重试");
-                    rsp_rustup::requeue_dirty_task_counter(task_id);
+                    dirty.requeue(task_id);
                 }
             }
         }

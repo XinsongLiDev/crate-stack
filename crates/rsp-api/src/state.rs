@@ -25,6 +25,7 @@ pub struct AppState {
     job_queue: Option<Arc<JobQueue>>,
     proxy_presets: Arc<ProxyPresetRegistry>,
     search_cache: Arc<SearchCache>,
+    rustup_dirty_counters: Arc<rsp_rustup::DirtyCounterTasks>,
 }
 
 impl AppState {
@@ -48,6 +49,7 @@ impl AppState {
                 SEARCH_CACHE_TTL,
                 search_max_entries,
             )),
+            rustup_dirty_counters: Arc::new(rsp_rustup::DirtyCounterTasks::new()),
         })
     }
 
@@ -83,6 +85,7 @@ impl AppState {
                 SEARCH_CACHE_TTL,
                 search_max_entries,
             )),
+            rustup_dirty_counters: Arc::new(rsp_rustup::DirtyCounterTasks::new()),
         })
     }
 
@@ -111,8 +114,7 @@ impl AppState {
         })
     }
 
-    /// 本地文件存储。
-    /// 构造 rustup 同步任务服务，统一注入配置、数据库、存储与任务队列。
+    /// 构造 rustup 同步任务服务，统一注入配置、数据库、存储、任务队列与脏标记集合。
     pub fn rustup_sync_task_service(
         &self,
     ) -> Result<rsp_rustup::RustupSyncTaskService, rsp_common::AppError> {
@@ -122,9 +124,18 @@ impl AppState {
             self.config().clone(),
             self.storage().clone(),
         )
-        .with_queue(self.job_queue().cloned()))
+        .with_queue(self.job_queue().cloned())
+        .with_dirty_tasks(Arc::clone(&self.rustup_dirty_counters)))
     }
 
+    /// rustup 同步任务的脏标记集合，供文件下载与统计刷新循环共享。
+    ///
+    /// 集合按应用实例隔离，同一进程内不同数据库（集成测试各自 schema）互不干扰。
+    pub fn rustup_dirty_counters(&self) -> &Arc<rsp_rustup::DirtyCounterTasks> {
+        &self.rustup_dirty_counters
+    }
+
+    /// 本地文件存储。
     pub fn storage(&self) -> &LocalStorage {
         &self.storage
     }
@@ -164,6 +175,7 @@ impl AppState {
             job_queue: self.job_queue.clone(),
             proxy_presets: presets,
             search_cache: Arc::clone(&self.search_cache),
+            rustup_dirty_counters: Arc::clone(&self.rustup_dirty_counters),
         })
     }
 

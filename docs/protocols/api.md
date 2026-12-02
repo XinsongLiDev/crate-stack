@@ -442,7 +442,7 @@
 - **列表与文件**：`GET` 列表按 `created_at DESC, id DESC`，`page` 从 1、`size` 默认 20 上限 100，`status` 可选；`GET /{taskId}/files` 按 `id ASC`，`size` 默认 50，`status` 可选。
 - **实时视图** `GET /{taskId}/live?filePage=1&fileSize=100&fileStatus=`：返回 `{task, hostTriples, targetTriples, components, proxyRepositoryIds, availableActions, fileCounts, files, progressPercent, serverTime}`。`fileCounts.running` 为 `QUEUED + RUNNING` 数量；`progressPercent` 在 `SUCCESS` 时为 `100`，总数为 0 时 METADATA 阶段为 `10` 否则 `0`，其余按 `(downloaded + skipped + failed) / total` 取整并截断到 `99`。
 - **可用动作**：`PENDING/RUNNING → [1,3,4,6]`、`PAUSED → [2,3,4,6]`、`STOPPING → [4,6]`、`STOPPED → [2,6]`、`SUCCESS/CANCELED → [6]`、`PARTIAL_FAILED/FAILED → [5,6]`、`CANCELING → [6]`。
-- **统计刷新节奏**：单个文件任务结束（成功、跳过或失败）后只写入进程级脏标记，由后台循环按 `[rustup_sync] counter_refresh_delay_ms`（默认 2000 ms）批量调用计数刷新；刷新失败的任务重新入队等待下一周期，脏标记集合总量上限 10000。停止、取消、暂停与规划完成后仍同步刷新一次。该语义对齐 Java 版 `RustupSyncTaskServiceImpl.markTaskCountersDirty` 与 `flushDirtyTaskCounters`，避免每下载一个文件就整表统计一次。
+- **统计刷新节奏**：单个文件任务结束（成功、跳过或失败）后只写入当前应用实例的脏标记集合，由同一实例的后台循环按 `[rustup_sync] counter_refresh_delay_ms`（默认 2000 ms）批量调用计数刷新；刷新失败的任务重新入队等待下一周期，脏标记集合总量上限 10000。集合由 `AppState` 持有并注入 `RustupSyncTaskService`，不同应用实例（含同一进程连接不同数据库的集成测试）互不共享标记。停止、取消、暂停与规划完成后仍同步刷新一次。该语义对齐 Java 版 `RustupSyncTaskServiceImpl.markTaskCountersDirty` 与 `flushDirtyTaskCounters`，避免每下载一个文件就整表统计一次。
 - **任务状态联动**：每次计数刷新后，`stop_requested` 且无运行中文件时置 `STOPPED(5)`（原为 `CANCELING` 则 `CANCELED(9)`），`pause_requested` 且无运行中文件时置 `PAUSED(3)`，全部文件结束且失败数为 0 置 `SUCCESS(6)`、否则 `PARTIAL_FAILED(7)`（错误摘要「存在下载失败文件，请查看文件任务明细」）；关联 `job` 同步为 `Pending(1)/Running(2)/Success(3)/Failed(4)/Canceled(5)`。
 
 错误码：
