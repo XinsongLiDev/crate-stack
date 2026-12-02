@@ -72,6 +72,10 @@ WAL 的 checkpoint 抖动。该规整在配置加载阶段完成后由 `rsp_infr
 - SQLite 驱动一次只接受一条语句，拆分按顶层 `;` 进行；因此迁移文件禁止写入含 `;` 的字符串字面量、
   `BEGIN ... END` 触发器体或 `CREATE TRIGGER` 以外需要分号块的结构。
 - 迁移文件头部注释必须写明「由 docs/architecture/data-model.md 机械生成」，禁止手改生产库结构。
+- SQLite 的迁移固定跑在一条一次性连接上，结束后立即关闭该连接（`crates/rsp-infra/src/db/migrate.rs` 的
+  `run_sqlite_migrations_in`）。原因：sqlx-sqlite 0.9 在 prepare 时缓存列元数据，若在同一连接上执行过
+  `ALTER TABLE`，之后再执行 `SELECT *` 或 `INSERT ... RETURNING *` 会按旧列数取列并触发
+  `index out of bounds`（`sqlx-sqlite-0.9.1/src/row.rs`）。业务连接池因此不会持有跑过迁移的连接。
 
 ## 方言差异
 

@@ -35,6 +35,22 @@ pub struct CrateMetadata {
     pub links: Option<String>,
     /// package.rust-version。
     pub rust_version: Option<String>,
+    /// package.license，SPDX 表达式。
+    pub license: Option<String>,
+    /// package.license-file，相对包根的路径。
+    pub license_file: Option<String>,
+    /// package.readme，相对包根的路径；`true` 归一为 README.md。
+    pub readme: Option<String>,
+    /// package.documentation。
+    pub documentation: Option<String>,
+    /// package.homepage。
+    pub homepage: Option<String>,
+    /// package.repository。
+    pub repository: Option<String>,
+    /// package.keywords 的 JSON 数组。
+    pub keywords_json: Option<String>,
+    /// package.categories 的 JSON 数组。
+    pub categories_json: Option<String>,
 }
 
 /// 读取 crate 包内的 Cargo.toml 元数据。
@@ -145,6 +161,8 @@ pub fn parse_manifest(text: &str) -> Result<CrateMetadata, AppError> {
     let version = crate::version::validate(version)?.to_owned();
     let dependencies = read_dependencies(&document);
     let features = read_features(&document);
+    let keywords = read_string_list(package.get("keywords"));
+    let categories = read_string_list(package.get("categories"));
     Ok(CrateMetadata {
         name: name.to_owned(),
         version,
@@ -154,7 +172,48 @@ pub fn parse_manifest(text: &str) -> Result<CrateMetadata, AppError> {
         features2_json: None,
         links: normalize_optional(package.get("links").and_then(Value::as_str)),
         rust_version: normalize_optional(package.get("rust-version").and_then(Value::as_str)),
+        license: normalize_optional(package.get("license").and_then(Value::as_str)),
+        license_file: normalize_optional(package.get("license-file").and_then(Value::as_str)),
+        readme: readme_path(package.get("readme")),
+        documentation: normalize_optional(package.get("documentation").and_then(Value::as_str)),
+        homepage: normalize_optional(package.get("homepage").and_then(Value::as_str)),
+        repository: normalize_optional(package.get("repository").and_then(Value::as_str)),
+        keywords_json: read_optional_list_json(&keywords)?,
+        categories_json: read_optional_list_json(&categories)?,
     })
+}
+
+/// 读取 package.readme：字符串取原值，`true` 归一为 README.md，`false` 与缺省为 None。
+fn readme_path(value: Option<&Value>) -> Option<String> {
+    match value {
+        Some(Value::String(text)) => normalize_optional(Some(text.as_str())),
+        Some(Value::Boolean(true)) => Some("README.md".to_owned()),
+        _ => None,
+    }
+}
+
+/// 读取字符串数组字段（keywords / categories），忽略非字符串条目。
+fn read_string_list(value: Option<&Value>) -> Vec<String> {
+    value
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::trim)
+                .filter(|item| !item.is_empty())
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// 空列表返回 None，避免落库无意义的 `[]`。
+fn read_optional_list_json(items: &[String]) -> Result<Option<String>, AppError> {
+    if items.is_empty() {
+        return Ok(None);
+    }
+    write_json(&items).map(Some)
 }
 
 /// 读取全部依赖：普通、dev、build 以及 target 下的三张表。
@@ -381,6 +440,57 @@ extra = []
         let text = "[package]\nname = \"demo\"\nversion = \"1\"\n";
         let error = parse_manifest(text).expect_err("应失败");
         assert_eq!(error.code(), ErrorCode::CrateVersionInvalid);
+    }
+
+    #[test]
+    fn manifest_captures_presentation_metadata() {
+        let text = r#"
+[package]
+name = "demo"
+version = "1.0.0"
+license = "MIT OR Apache-2.0"
+license-file = "LICENSE"
+readme = true
+documentation = "https://docs.rs/demo"
+homepage = "https://example.com/demo"
+repository = "https://example.com/demo.git"
+keywords = ["demo", "sample"]
+categories = ["development-tools"]
+"#;
+        let metadata = parse_manifest(text).expect("应解析成功");
+        assert_eq!(metadata.license.as_deref(), Some("MIT OR Apache-2.0"));
+        assert_eq!(metadata.license_file.as_deref(), Some("LICENSE"));
+        assert_eq!(metadata.readme.as_deref(), Some("README.md"));
+        assert_eq!(
+            metadata.documentation.as_deref(),
+            Some("https://docs.rs/demo")
+        );
+        assert_eq!(
+            metadata.homepage.as_deref(),
+            Some("https://example.com/demo")
+        );
+        assert_eq!(
+            metadata.repository.as_deref(),
+            Some("https://example.com/demo.git")
+        );
+        assert_eq!(
+            metadata.keywords_json.as_deref(),
+            Some(r#"["demo","sample"]"#)
+        );
+        assert_eq!(
+            metadata.categories_json.as_deref(),
+            Some(r#"["development-tools"]"#)
+        );
+    }
+
+    #[test]
+    fn manifest_without_metadata_leaves_them_empty() {
+        let text = "[package]\nname = \"demo\"\nversion = \"1.0.0\"\n";
+        let metadata = parse_manifest(text).expect("应解析成功");
+        assert!(metadata.license.is_none());
+        assert!(metadata.readme.is_none());
+        assert!(metadata.keywords_json.is_none());
+        assert!(metadata.categories_json.is_none());
     }
 
     #[test]

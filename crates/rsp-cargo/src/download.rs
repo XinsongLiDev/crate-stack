@@ -10,6 +10,7 @@ use chrono::Utc;
 use rsp_common::{AppError, ErrorCode};
 use rsp_infra::LocalStorage;
 use rsp_infra::entity::crate_version::{self, Column, Entity};
+use sea_orm::sea_query::{Expr, ExprTrait};
 use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, QueryOrder, Set};
 
 use crate::index::CargoIndexPath;
@@ -109,11 +110,31 @@ impl CargoRegistryService {
         if !metadata.is_file() {
             return Err(AppError::new(ErrorCode::CrateFileNotFound));
         }
-        Ok(CrateFile {
+        let file = CrateFile {
             path,
             file_name: entity.file_name,
             sha256: entity.sha256,
-        })
+        };
+        // 下载统计不阻塞响应：失败只记日志，不影响下载本身。
+        self.spawn_download_counter(entity.id);
+        Ok(file)
+    }
+
+    /// 异步累加下载计数与最近下载时间。
+    fn spawn_download_counter(&self, version_id: i64) {
+        let db = self.db.clone();
+        tokio::spawn(async move {
+            let now = Utc::now().fixed_offset();
+            let result = Entity::update_many()
+                .col_expr(Column::Downloads, Expr::col(Column::Downloads).add(1))
+                .col_expr(Column::LastDownloadedAt, Expr::value(Some(now)))
+                .filter(Column::Id.eq(version_id))
+                .exec(&db)
+                .await;
+            if let Err(error) = result {
+                tracing::warn!(error = %error, version_id, "累加 crate 下载计数失败");
+            }
+        });
     }
 
     /// 设置 yank 状态，返回受影响 crate 名称供索引缓存失效。

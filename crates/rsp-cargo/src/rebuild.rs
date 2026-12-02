@@ -290,7 +290,7 @@ impl CargoIndexRebuildService {
                 stats.registered_version_count += 1;
             }
             Some(record) => {
-                let active = version_active_model(
+                let mut active = version_active_model(
                     registry,
                     crate_name,
                     disk,
@@ -299,6 +299,7 @@ impl CargoIndexRebuildService {
                     now,
                     Some(record.id),
                 )?;
+                preserve_usage(&mut active, &record);
                 if refresh_differs(&record, &active) {
                     active.update(&self.db).await.map_err(map_db_error)?;
                     stats.refreshed_version_count += 1;
@@ -377,7 +378,7 @@ impl CargoIndexRebuildService {
             .await?;
         let source = to_crate_version_source(row.source);
         let now = Utc::now().fixed_offset();
-        let active = version_active_model(
+        let mut active = version_active_model(
             registry,
             &crate_name,
             &disk,
@@ -386,6 +387,7 @@ impl CargoIndexRebuildService {
             now,
             Some(row.id),
         )?;
+        preserve_usage(&mut active, row);
         if refresh_differs(row, &active) {
             active.update(&self.db).await.map_err(map_db_error)?;
         }
@@ -461,6 +463,17 @@ fn version_active_model(
         links: Set(disk.metadata.links.clone()),
         rust_version: Set(disk.metadata.rust_version.clone()),
         description: Set(normalize_optional(disk.metadata.description.as_deref())),
+        license: Set(normalize_optional(disk.metadata.license.as_deref())),
+        license_file: Set(normalize_optional(disk.metadata.license_file.as_deref())),
+        readme: Set(normalize_optional(disk.metadata.readme.as_deref())),
+        documentation: Set(normalize_optional(disk.metadata.documentation.as_deref())),
+        homepage: Set(normalize_optional(disk.metadata.homepage.as_deref())),
+        repository: Set(normalize_optional(disk.metadata.repository.as_deref())),
+        keywords_json: Set(disk.metadata.keywords_json.clone()),
+        categories_json: Set(disk.metadata.categories_json.clone()),
+        publisher: Set(None),
+        downloads: Set(0),
+        last_downloaded_at: Set(None),
         yanked: Set(false),
         size_bytes: Set(disk.size_bytes),
         sha256: Set(artifact.sha256.clone()),
@@ -470,6 +483,13 @@ fn version_active_model(
         created_at: Set(now),
         updated_at: Set(now),
     })
+}
+
+/// 刷新磁盘元数据时保留使用侧字段，避免重建把下载统计与发布者清零。
+fn preserve_usage(active: &mut crate_version::ActiveModel, existing: &crate_version::Model) {
+    active.publisher = Set(existing.publisher.clone());
+    active.downloads = Set(existing.downloads);
+    active.last_downloaded_at = Set(existing.last_downloaded_at);
 }
 
 /// 判断刷新后的字段是否有变化。
@@ -493,6 +513,14 @@ fn refresh_differs(existing: &crate_version::Model, active: &crate_version::Acti
         || changed_optional(&active.links, &existing.links)
         || changed_optional(&active.rust_version, &existing.rust_version)
         || changed_optional(&active.description, &existing.description)
+        || changed_optional(&active.license, &existing.license)
+        || changed_optional(&active.license_file, &existing.license_file)
+        || changed_optional(&active.readme, &existing.readme)
+        || changed_optional(&active.documentation, &existing.documentation)
+        || changed_optional(&active.homepage, &existing.homepage)
+        || changed_optional(&active.repository, &existing.repository)
+        || changed_optional(&active.keywords_json, &existing.keywords_json)
+        || changed_optional(&active.categories_json, &existing.categories_json)
         || matches!(&active.size_bytes, Set(next) if *next != existing.size_bytes)
         || changed_text(&active.sha256, &existing.sha256)
         || changed_text(&active.file_name, &existing.file_name)

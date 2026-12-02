@@ -25,7 +25,7 @@ PostgreSQL 与 SQLite 的列类型映射见 [database.md](database.md#方言差�
 | `artifact` | 制品元数据表 | 12 |
 | `cargo_crate_owner` | Cargo crate owner 关系表 | 6 |
 | `cargo_user` | Cargo registry 用户表 | 8 |
-| `crate_version` | Cargo registry crate 版本表 | 20 |
+| `crate_version` | Cargo registry crate 版本表 | 31 |
 | `job` | 后台任务表 | 10 |
 | `local_scan_lease` | 本地扫描全局租约表 | 6 |
 | `proxy_cache_entry` | 代理缓存条目元数据表 | 24 |
@@ -130,6 +130,17 @@ Cargo registry crate 版本表
 | `links` | VARCHAR | 256 |  | Cargo links 字段 |
 | `rust_version` | VARCHAR | 64 |  | rust-version 字段 |
 | `description` | TEXT | - |  | crate 描述 |
+| `license` | VARCHAR | 256 |  | 许可证 SPDX 表达式 |
+| `license_file` | VARCHAR | 512 |  | 许可证文件相对路径 |
+| `readme` | VARCHAR | 512 |  | README 相对路径 |
+| `documentation` | VARCHAR | 1024 |  | 文档地址 |
+| `homepage` | VARCHAR | 1024 |  | 主页地址 |
+| `repository` | VARCHAR | 1024 |  | 源码仓库地址 |
+| `keywords_json` | TEXT | - |  | 关键词 JSON 数组 |
+| `categories_json` | TEXT | - |  | 分类 JSON 数组 |
+| `publisher` | VARCHAR | 256 |  | 发布者登录名 |
+| `downloads` | INT8 | - | YES | 累计下载次数，默认 0 |
+| `last_downloaded_at` | TIMESTAMPTZ | - |  | 最近一次下载时间 |
 | `yanked` | BOOL | - | YES | 是否 yanked |
 | `size_bytes` | INT8 | - | YES | 文件字节数 |
 | `sha256` | VARCHAR | 64 | YES | crate 文件 SHA-256 |
@@ -147,6 +158,7 @@ Cargo registry crate 版本表
 - `idx_crate_version_sha256`（INDEX）`sha256` —— 按 SHA-256 查询 crate 版本
 - `idx_crate_version_storage_path`（INDEX）`storage_path` —— 按存储路径检查代理缓存引用
 - `idx_crate_version_updated_at`（INDEX）`updated_at` —— 按更新时间排序版本
+- `idx_crate_version_downloads`（INDEX）`downloads` —— 按下载量排序版本
 
 ## job
 
@@ -556,8 +568,9 @@ SHA-256 mtime 缓存表
 
 ## Rust 侧落地
 
-- 初始迁移：`migrations/20260101000000_init_schema.sql`（PostgreSQL）与 `migrations/sqlite/20260101000000_init_schema.sql`（SQLite），
-  两者均为 19 张表 + 79 条索引，全部 `IF NOT EXISTS`，可重复执行；两份文件版本号必须一致。
+- 迁移共两份：`20260101000000_init_schema.sql`（19 张表 + 60 条索引）与 `20261203000000_crate_metadata.sql`
+  （crate_version 扩展 11 列 + 1 条索引），PostgreSQL 版本在 `migrations/`，SQLite 版本在 `migrations/sqlite/`，
+  两侧版本号必须一致（`verify_versions_align` 校验）；合计 19 张表 + 61 条索引，初始结构全部 `IF NOT EXISTS`，可重复执行。
 - 实体：`crates/rsp-infra/src/entity/`，每个表一个文件，由 `DeriveEntityModel` 生成 `Entity` / `Column` / `ActiveModel`。
 - 迁移执行：`rsp_infra::run_migrations(&db)` 读取迁移目录下全部 `.sql`（按 `db.get_database_backend()` 选择
   `migrations/` 或 `migrations/sqlite/`），按文件名前缀版本号排序，已应用版本记录在

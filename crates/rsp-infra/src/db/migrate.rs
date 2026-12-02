@@ -7,7 +7,11 @@
 use std::path::{Path, PathBuf};
 
 use chrono::Utc;
-use sea_orm::{ConnectionTrait, DatabaseConnection, DbBackend, Statement, TransactionTrait};
+use sea_orm::{
+    ConnectionTrait, DatabaseConnection, DbBackend, SqlxSqliteConnector, Statement,
+    TransactionTrait,
+};
+use sqlx::sqlite::SqlitePoolOptions;
 
 use crate::db::placeholder_of;
 use crate::error::InfraError;
@@ -30,6 +34,37 @@ pub async fn run_migrations(db: &DatabaseConnection) -> Result<usize, InfraError
 ///
 /// `dir` 始终是 PostgreSQL 迁移目录的语义：SQLite 后端会在其下追加 `sqlite` 子目录。
 pub async fn run_migrations_in(db: &DatabaseConnection, dir: &Path) -> Result<usize, InfraError> {
+    if db.get_database_backend() == DbBackend::Sqlite {
+        return run_sqlite_migrations_in(db, dir).await;
+    }
+    run_migrations_with(db, dir).await
+}
+
+/// SQLite 迁移固定跑在一条独立连接上，结束后关闭该连接。
+///
+/// 原因：sqlx-sqlite 0.9 在 prepare 时缓存列元数据（`VirtualStatement::columns`），
+/// 若同一连接上刚执行过 `ALTER TABLE` 改列，之后再执行 `SELECT *` / `INSERT ... RETURNING *`
+/// 会按旧列数取列并触发 `index out of bounds`（`sqlx-sqlite-0.9.1/src/row.rs`）。
+/// 用一次性连接跑迁移，业务连接池里就不会留下列元数据已过期的连接。
+async fn run_sqlite_migrations_in(
+    db: &DatabaseConnection,
+    dir: &Path,
+) -> Result<usize, InfraError> {
+    let pool = db.get_sqlite_connection_pool();
+    let options = (*pool.connect_options()).clone();
+    let dedicated = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect_with(options)
+        .await
+        .map_err(|err| InfraError::Migration(format!("建立 SQLite 迁移连接失败: {err}")))?;
+    let connection = SqlxSqliteConnector::from_sqlx_sqlite_pool(dedicated.clone());
+    let result = run_migrations_with(&connection, dir).await;
+    dedicated.close().await;
+    result
+}
+
+/// 迁移执行的公共实现，调用方已经决定在哪个连接上执行。
+async fn run_migrations_with(db: &DatabaseConnection, dir: &Path) -> Result<usize, InfraError> {
     let backend = db.get_database_backend();
     let directory = backend_dir(backend, dir);
     verify_versions_align(dir)?;

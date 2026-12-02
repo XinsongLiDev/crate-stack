@@ -42,9 +42,9 @@ Java 版每项能力在 Rust 版的状态，作为迁移进度唯一事实来源
 | sparse index 读取 | `GET /api/cargo/{registry}/{*indexPath}` | 已实现（本地索引优先，合并代理索引缓存） |
 | 通用文件响应 | 所有二进制下载 | 已实现（ETag/304、Range/206、416） |
 | registry 配置 | `GET /api/cargo/{registry}/config.json` | 已实现 |
-| crate 发布 | `PUT /api/cargo/{registry}/api/v1/crates/new` | 已实现（二进制长度前缀协议、包内 Cargo.toml 校验、artifact 登记） |
-| crate 下载 | `GET .../api/v1/crates/{name}/{version}/download` | 已实现（本地文件流；支持 Range 与 ETag；本地缺失时回退代理下载） |
-| 版本列表 | `GET /api/cargo/{registry}/versions` | 已实现（keyword/page/size，按 updated_at 倒序，走 `crate-versions` 检索缓存） |
+| crate 发布 | `PUT /api/cargo/{registry}/api/v1/crates/new` | 已实现（二进制长度前缀协议、包内 Cargo.toml 校验、artifact 登记、展示元数据入库、发布者登记） |
+| crate 下载 | `GET .../api/v1/crates/{name}/{version}/download` | 已实现（本地文件流；支持 Range 与 ETag；本地缺失时回退代理下载；成功后异步累加 `downloads` 与 `last_downloaded_at`） |
+| 版本列表 | `GET /api/cargo/{registry}/versions` | 已实现（keyword/page/size，按 updated_at 倒序，走 `crate-versions` 检索缓存；返回 `license`/`readme`/`homepage`/`repository`/`keywords`/`categories`/`publisher`/`downloads`/`lastDownloadedAt`） |
 | cargo 检索 | `GET .../api/v1/crates`、`GET .../proxy-api/api/v1/crates` | 已实现（两阶段查询，代理检索只看 source=4，`cargo-search`/`cargo-proxy-search` 各 30 秒缓存） |
 | yank / unyank | `DELETE\|PUT .../yank` | 已实现 |
 | owner 管理 | `GET\|PUT\|DELETE .../owners` | 已实现 |

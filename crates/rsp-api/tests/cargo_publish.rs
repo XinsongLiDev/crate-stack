@@ -52,8 +52,13 @@ fn publish_body(metadata: &Value, crate_bytes: &[u8]) -> Vec<u8> {
 
 /// 构造一个合法的 `.crate` 包（gzip + tar，内含 `{name}-{version}/Cargo.toml`）。
 fn crate_archive(name: &str, version: &str) -> Vec<u8> {
+    crate_archive_with(name, version, "")
+}
+
+/// 构造带额外 `package` 元数据的 `.crate` 包。
+fn crate_archive_with(name: &str, version: &str, extra: &str) -> Vec<u8> {
     let manifest = format!(
-        "[package]\nname = \"{name}\"\nversion = \"{version}\"\ndescription = \"测试 crate\"\n\n[dependencies]\nserde = \"1.0\"\n"
+        "[package]\nname = \"{name}\"\nversion = \"{version}\"\ndescription = \"测试 crate\"\n{extra}\n[dependencies]\nserde = \"1.0\"\n"
     );
     let mut tar_bytes = Vec::new();
     {
@@ -639,4 +644,80 @@ async fn proxy_config_points_at_proxy_api() {
         body["dl"],
         json!("http://localhost/api/cargo/hosted/proxy-api/v1/crates/{crate}/{version}/download")
     );
+}
+
+#[tokio::test]
+async fn publish_records_presentation_metadata_and_counts_downloads() {
+    let Some((state, database)) = prepare().await else {
+        return;
+    };
+    let extra = "license = \"MIT OR Apache-2.0\"\nlicense-file = \"LICENSE\"\nreadme = \"README.md\"\ndocumentation = \"https://docs.rs/demo\"\nhomepage = \"https://example.com/demo\"\nrepository = \"https://example.com/demo.git\"\nkeywords = [\"demo\"]\ncategories = [\"development-tools\"]\n";
+    let archive = crate_archive_with("demo", "0.1.0", extra);
+    let body = publish_body(&metadata("demo", "0.1.0"), &archive);
+    let server = server(state);
+    let response = server
+        .put("/api/cargo/hosted/api/v1/crates/new")
+        .content_type("application/octet-stream")
+        .bytes(body.into())
+        .await;
+    response.assert_status_ok();
+
+    let version = crate_version::Entity::find()
+        .one(&database)
+        .await
+        .expect("查询 crate 版本失败")
+        .expect("缺少 crate 版本记录");
+    assert_eq!(version.license.as_deref(), Some("MIT OR Apache-2.0"));
+    assert_eq!(version.license_file.as_deref(), Some("LICENSE"));
+    assert_eq!(version.readme.as_deref(), Some("README.md"));
+    assert_eq!(
+        version.documentation.as_deref(),
+        Some("https://docs.rs/demo")
+    );
+    assert_eq!(
+        version.homepage.as_deref(),
+        Some("https://example.com/demo")
+    );
+    assert_eq!(
+        version.repository.as_deref(),
+        Some("https://example.com/demo.git")
+    );
+    assert_eq!(version.keywords_json.as_deref(), Some("[\"demo\"]"));
+    assert_eq!(
+        version.categories_json.as_deref(),
+        Some("[\"development-tools\"]")
+    );
+    assert_eq!(version.downloads, 0);
+    assert!(version.last_downloaded_at.is_none());
+
+    // 下载成功后异步累加计数，轮询等待避免依赖调度时序。
+    let response = server
+        .get("/api/cargo/hosted/api/v1/crates/demo/0.1.0/download")
+        .await;
+    response.assert_status_ok();
+    let mut counted = 0;
+    for _ in 0..100 {
+        let found = crate_version::Entity::find()
+            .one(&database)
+            .await
+            .expect("查询 crate 版本失败")
+            .expect("缺少 crate 版本记录");
+        if found.downloads >= 1 {
+            assert!(found.last_downloaded_at.is_some());
+            counted = found.downloads;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert_eq!(counted, 1, "下载计数未累加");
+
+    let response = server.get("/api/cargo/hosted/versions").await;
+    response.assert_status_ok();
+    let body: Value = response.json();
+    assert_eq!(
+        body["data"]["items"][0]["license"],
+        json!("MIT OR Apache-2.0")
+    );
+    assert_eq!(body["data"]["items"][0]["downloads"], json!(1));
+    assert_eq!(body["data"]["items"][0]["keywords"][0], json!("demo"));
 }

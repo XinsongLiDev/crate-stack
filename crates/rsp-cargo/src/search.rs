@@ -79,6 +79,28 @@ pub struct CrateVersionView {
     pub created_at: DateTime<Utc>,
     /// 更新时间。
     pub updated_at: DateTime<Utc>,
+    /// 许可证 SPDX 表达式。
+    pub license: Option<String>,
+    /// 许可证文件相对路径。
+    pub license_file: Option<String>,
+    /// README 相对路径。
+    pub readme: Option<String>,
+    /// 文档地址。
+    pub documentation: Option<String>,
+    /// 主页地址。
+    pub homepage: Option<String>,
+    /// 源码仓库地址。
+    pub repository: Option<String>,
+    /// 关键词列表。
+    pub keywords: Vec<String>,
+    /// 分类列表。
+    pub categories: Vec<String>,
+    /// 发布者登录名。
+    pub publisher: Option<String>,
+    /// 累计下载次数。
+    pub downloads: i64,
+    /// 最近一次下载时间。
+    pub last_downloaded_at: Option<DateTime<Utc>>,
 }
 
 impl CrateVersionView {
@@ -95,8 +117,27 @@ impl CrateVersionView {
             source: model.source,
             created_at: model.created_at.with_timezone(&Utc),
             updated_at: model.updated_at.with_timezone(&Utc),
+            license: model.license.clone(),
+            license_file: model.license_file.clone(),
+            readme: model.readme.clone(),
+            documentation: model.documentation.clone(),
+            homepage: model.homepage.clone(),
+            repository: model.repository.clone(),
+            keywords: parse_text_list(model.keywords_json.as_deref()),
+            categories: parse_text_list(model.categories_json.as_deref()),
+            publisher: model.publisher.clone(),
+            downloads: model.downloads,
+            last_downloaded_at: model
+                .last_downloaded_at
+                .map(|value| value.with_timezone(&Utc)),
         }
     }
+}
+
+/// 解析 JSON 字符串数组列，非法内容按空列表处理，避免影响检索。
+fn parse_text_list(raw: Option<&str>) -> Vec<String> {
+    raw.and_then(|text| serde_json::from_str::<Vec<String>>(text).ok())
+        .unwrap_or_default()
 }
 
 /// Cargo 检索服务。
@@ -404,6 +445,17 @@ mod tests {
             links: None,
             rust_version: None,
             description: description.map(str::to_owned),
+            license: None,
+            license_file: None,
+            readme: None,
+            documentation: None,
+            homepage: None,
+            repository: None,
+            keywords_json: None,
+            categories_json: None,
+            publisher: None,
+            downloads: 0,
+            last_downloaded_at: None,
             yanked,
             size_bytes: 1,
             sha256: "a".repeat(64),

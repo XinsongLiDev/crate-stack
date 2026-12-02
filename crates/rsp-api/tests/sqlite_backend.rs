@@ -127,7 +127,7 @@ async fn seed_crate_version(
     }
     .insert(database)
     .await;
-    assert!(inserted.is_ok(), "插入 crate 版本失败");
+    assert!(inserted.is_ok(), "插入 crate 版本失败: {inserted:?}");
 }
 
 /// 最小 channel manifest，含一个 xz 下载地址。

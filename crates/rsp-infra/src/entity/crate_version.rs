@@ -30,6 +30,29 @@ pub struct Model {
     pub rust_version: Option<String>,
     /// crate 描述
     pub description: Option<String>,
+    /// 许可证 SPDX 表达式
+    pub license: Option<String>,
+    /// 许可证文件相对路径
+    pub license_file: Option<String>,
+    /// README 相对路径
+    pub readme: Option<String>,
+    /// 文档地址
+    pub documentation: Option<String>,
+    /// 主页地址
+    pub homepage: Option<String>,
+    /// 源码仓库地址
+    pub repository: Option<String>,
+    /// 关键词 JSON 数组
+    pub keywords_json: Option<String>,
+    /// 分类 JSON 数组
+    pub categories_json: Option<String>,
+    /// 发布者登录名
+    pub publisher: Option<String>,
+    /// 累计下载次数；未显式赋值时由列默认值 0 补齐。
+    #[sea_orm(default_value = 0)]
+    pub downloads: i64,
+    /// 最近一次下载时间
+    pub last_downloaded_at: Option<DateTimeWithTimeZone>,
     /// 是否 yanked
     pub yanked: bool,
     /// 文件字节数

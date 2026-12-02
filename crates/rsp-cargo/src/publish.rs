@@ -268,6 +268,14 @@ impl CargoPublishService {
         let description = manifest.description.clone();
         let links = manifest.links.clone();
         let rust_version = manifest.rust_version.clone();
+        let license = manifest.license.clone();
+        let license_file = manifest.license_file.clone();
+        let readme = manifest.readme.clone();
+        let documentation = manifest.documentation.clone();
+        let homepage = manifest.homepage.clone();
+        let repository = manifest.repository.clone();
+        let keywords_json = manifest.keywords_json.clone();
+        let categories_json = manifest.categories_json.clone();
         let publisher = publisher_login.map(str::to_owned);
         let file_name_owned = file_name.clone();
         let storage_path_owned = storage_path.clone();
@@ -285,6 +293,17 @@ impl CargoPublishService {
                     links: Set(links),
                     rust_version: Set(rust_version),
                     description: Set(description),
+                    license: Set(license),
+                    license_file: Set(license_file),
+                    readme: Set(readme),
+                    documentation: Set(documentation),
+                    homepage: Set(homepage),
+                    repository: Set(repository),
+                    keywords_json: Set(keywords_json),
+                    categories_json: Set(categories_json),
+                    publisher: Set(publisher.clone()),
+                    downloads: Set(0),
+                    last_downloaded_at: Set(None),
                     yanked: Set(false),
                     size_bytes: Set(size_bytes),
                     sha256: Set(sha256.clone()),

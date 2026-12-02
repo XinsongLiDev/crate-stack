@@ -84,7 +84,7 @@ fn entity_column_counts_match_documentation() {
         ("artifact", 12),
         ("cargo_crate_owner", 6),
         ("cargo_user", 8),
-        ("crate_version", 20),
+        ("crate_version", 31),
         ("job", 10),
         ("local_scan_lease", 6),
         ("proxy_cache_entry", 24),

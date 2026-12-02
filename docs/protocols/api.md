@@ -774,7 +774,8 @@ Cargo token 认证中间件（`crates/rsp-api/src/cargo_auth.rs`）只作用于 
 
 - `page` 缺省 1、`size` 缺省 20 上限 100；`keyword` 非空时对 `crate_name`、`crate_version`、`sha256` 做小写模糊匹配。
 - 排序固定 `updated_at DESC, id DESC`。
-- 返回字段：`id`、`registryCode`、`crateName`、`crateVersion`、`yanked`、`sizeBytes`、`sha256`、`source`、`createdAt`、`updatedAt`。
+- 返回字段：`id`、`registryCode`、`crateName`、`crateVersion`、`yanked`、`sizeBytes`、`sha256`、`source`、`createdAt`、`updatedAt`、`license`、`licenseFile`、`readme`、`documentation`、`homepage`、`repository`、`keywords`、`categories`、`publisher`、`downloads`、`lastDownloadedAt`。
+- 元数据来源：`license`、`licenseFile`、`readme`、`documentation`、`homepage`、`repository`、`keywords`、`categories` 均取自 crate 包内 `Cargo.toml` 的 `package` 段；`publisher` 为发布者登录名（导入、代理与本地扫描来源为空）；`downloads` 与 `lastDownloadedAt` 由下载接口累加，每次成功下载 +1，失败不影响下载响应。
 
 代理 `config.json` 规则：
 

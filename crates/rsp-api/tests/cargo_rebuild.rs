@@ -16,7 +16,7 @@ use std::sync::Arc;
 use axum_test::TestServer;
 use rsp_api::AppState;
 use rsp_infra::entity::crate_version;
-use sea_orm::{DatabaseConnection, EntityTrait, PaginatorTrait};
+use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, PaginatorTrait, QueryFilter};
 use serde_json::Value;
 
 /// 准备集成测试环境。
@@ -70,8 +70,23 @@ async fn seed_version(
     version: &str,
     storage_path: &str,
 ) {
+    seed_version_with_usage(database, crate_name, version, storage_path, None, 0).await;
+}
+
+/// 插入带下载统计与发布者的版本记录，用于验证重建不清零使用侧字段。
+async fn seed_version_with_usage(
+    database: &DatabaseConnection,
+    crate_name: &str,
+    version: &str,
+    storage_path: &str,
+    publisher: Option<&str>,
+    downloads: i64,
+) {
     let now = chrono::Utc::now().fixed_offset();
     crate_version::Entity::insert(crate_version::ActiveModel {
+        publisher: sea_orm::Set(publisher.map(str::to_owned)),
+        downloads: sea_orm::Set(downloads),
+        last_downloaded_at: sea_orm::Set((downloads > 0).then_some(now)),
         registry_code: sea_orm::Set("hosted".to_owned()),
         crate_name: sea_orm::Set(crate_name.to_owned()),
         crate_display_name: sea_orm::Set(Some(crate_name.to_owned())),
@@ -236,5 +251,56 @@ async fn rebuild_returns_empty_index_for_unknown_registry() {
     assert!(
         root.join("cargo/index/empty").is_dir(),
         "空 registry 也必须建目录"
+    );
+}
+
+#[tokio::test]
+async fn rebuild_preserves_publisher_and_download_counts() {
+    let Some((state, database, root)) = prepare().await else {
+        return;
+    };
+    write_crate(&root, "cargo/hosted/hosted/demo/0.1.0", "demo", "0.1.0");
+    let server = server(state);
+
+    let response = server.post("/api/cargo/hosted/indexes/rebuild").await;
+    response.assert_status_ok();
+
+    // 模拟真实下载与发布产生的使用侧字段。
+    let now = chrono::Utc::now().fixed_offset();
+    crate_version::Entity::update_many()
+        .col_expr(
+            crate_version::Column::Publisher,
+            sea_orm::sea_query::Expr::value(Some("alice".to_owned())),
+        )
+        .col_expr(
+            crate_version::Column::Downloads,
+            sea_orm::sea_query::Expr::value(7_i64),
+        )
+        .col_expr(
+            crate_version::Column::LastDownloadedAt,
+            sea_orm::sea_query::Expr::value(Some(now)),
+        )
+        .filter(crate_version::Column::CrateName.eq("demo"))
+        .exec(&database)
+        .await
+        .expect("更新使用侧字段失败");
+
+    let response = server.post("/api/cargo/hosted/indexes/rebuild").await;
+    response.assert_status_ok();
+
+    let record = crate_version::Entity::find()
+        .one(&database)
+        .await
+        .expect("查询版本失败")
+        .expect("版本记录丢失");
+    assert_eq!(
+        record.publisher.as_deref(),
+        Some("alice"),
+        "重建不得清空发布者"
+    );
+    assert_eq!(record.downloads, 7, "重建不得清零下载计数");
+    assert!(
+        record.last_downloaded_at.is_some(),
+        "重建不得清空最近下载时间"
     );
 }

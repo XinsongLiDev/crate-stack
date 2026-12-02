@@ -439,6 +439,17 @@ fn crate_version_view() -> RefOr<Schema> {
             ("source", integer()),
             ("createdAt", date_time()),
             ("updatedAt", date_time()),
+            ("license", string()),
+            ("licenseFile", string()),
+            ("readme", string()),
+            ("documentation", string()),
+            ("homepage", string()),
+            ("repository", string()),
+            ("keywords", array(string())),
+            ("categories", array(string())),
+            ("publisher", string()),
+            ("downloads", int64()),
+            ("lastDownloadedAt", date_time()),
         ],
         &[
             "id",
@@ -451,6 +462,9 @@ fn crate_version_view() -> RefOr<Schema> {
             "source",
             "createdAt",
             "updatedAt",
+            "keywords",
+            "categories",
+            "downloads",
         ],
     )
 }

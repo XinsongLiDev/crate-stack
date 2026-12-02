@@ -35,9 +35,14 @@ const EXPECTED_TABLES: &[&str] = &[
 static FILE_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// 生成互不冲突的临时 SQLite 文件路径。
+///
+/// 每个用例独占一个目录：用例结束时清理的是自己的目录，
+/// 不能共享父目录，否则并行执行时会删掉其它用例正在使用的数据库文件。
 fn temp_database_path() -> PathBuf {
     let seq = FILE_SEQ.fetch_add(1, Ordering::SeqCst);
-    let directory = std::env::temp_dir().join(format!("rsp-sqlite-it-{}", std::process::id()));
+    let directory =
+        std::env::temp_dir().join(format!("rsp-sqlite-it-{}-{seq}", std::process::id()));
+    std::fs::create_dir_all(&directory).expect("临时目录必须可创建");
     directory.join(format!("rsp-{seq}.db"))
 }
 
@@ -60,7 +65,10 @@ async fn migrations_create_all_tables_on_sqlite() {
     let applied = rsp_infra::run_migrations(&database)
         .await
         .expect("SQLite 迁移必须成功");
-    assert_eq!(applied, 1, "仓库当前只有一份初始迁移");
+    assert_eq!(
+        applied, 2,
+        "仓库当前有两份迁移：初始结构与 crate 元数据扩展"
+    );
 
     let tables = table_names(&database).await;
     for expected in EXPECTED_TABLES {
@@ -76,7 +84,7 @@ async fn migrations_create_all_tables_on_sqlite() {
     );
 
     let indexes = index_names(&database).await;
-    assert_eq!(indexes.len(), 60, "索引数量应为 60，实际 {indexes:?}");
+    assert_eq!(indexes.len(), 61, "索引数量应为 61，实际 {indexes:?}");
 
     let _ = std::fs::remove_dir_all(path.parent().expect("临时目录"));
 }
@@ -92,7 +100,7 @@ async fn migrations_are_idempotent_on_sqlite() {
     let second = rsp_infra::run_migrations(&database)
         .await
         .expect("二次迁移必须成功");
-    assert_eq!(first, 1);
+    assert_eq!(first, 2);
     assert_eq!(second, 0, "二次执行不应重复应用迁移");
 
     let rows = database
@@ -102,10 +110,12 @@ async fn migrations_are_idempotent_on_sqlite() {
         ))
         .await
         .expect("记录表必须可查询");
-    assert_eq!(rows.len(), 1, "只应有一条记录");
+    assert_eq!(rows.len(), 2, "应有两条迁移记录");
     let version: String = rows[0].try_get("", "version").expect("version 列");
     let applied_at: String = rows[0].try_get("", "applied_at").expect("applied_at 列");
     assert_eq!(version, "20260101000000");
+    let second: String = rows[1].try_get("", "version").expect("version 列");
+    assert_eq!(second, "20261203000000");
     assert!(
         applied_at.contains('T'),
         "applied_at 必须是 RFC3339 文本，实际 {applied_at}"
