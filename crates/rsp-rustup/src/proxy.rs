@@ -28,9 +28,6 @@ use crate::registry::RustupArtifactRegistryService;
 pub const RUSTUP_REPOSITORY_CODE: &str = "rustup";
 /// rustup 文件内容类型。
 pub const RUSTUP_MEDIA_TYPE: &str = "application/octet-stream";
-/// 客户端 dist 服务配置键说明（用于错误提示）。
-pub const DIST_SERVER_CONFIG_KEY: &str = "rust-rsp.rustup-client.dist-server";
-
 /// 代理响应。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RustupProxyResponse {

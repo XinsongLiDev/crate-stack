@@ -38,27 +38,27 @@ pub fn resolve_dist_server(
     let parsed = url::Url::parse(&candidate).map_err(|error| {
         AppError::with_message(
             ErrorCode::RustupClientDistServerInvalid,
-            "rust-rsp.rustup-client.dist-server 不是合法 URL",
+            "proxy.rustup.client_dist_server 不是合法 URL",
         )
         .with_source(error)
     })?;
     if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
         return Err(AppError::with_message(
             ErrorCode::RustupClientDistServerInvalid,
-            "rust-rsp.rustup-client.dist-server 必须是带 host 的 http/https 站点根地址",
+            "proxy.rustup.client_dist_server 必须是带 host 的 http/https 站点根地址",
         ));
     }
     if parsed.query().is_some() || parsed.fragment().is_some() {
         return Err(AppError::with_message(
             ErrorCode::RustupClientDistServerInvalid,
-            "rust-rsp.rustup-client.dist-server 必须是带 host 的 http/https 站点根地址",
+            "proxy.rustup.client_dist_server 必须是带 host 的 http/https 站点根地址",
         ));
     }
     let path = parsed.path().trim_end_matches('/');
     if path.ends_with("/dist") || path == "dist" {
         return Err(AppError::with_message(
             ErrorCode::RustupClientDistServerInvalid,
-            "rust-rsp.rustup-client.dist-server 不能指向 /dist，rustup 客户端会自动追加该路径",
+            "proxy.rustup.client_dist_server 不能指向 /dist，rustup 客户端会自动追加该路径",
         ));
     }
     Ok(candidate.trim_end_matches('/').to_owned())

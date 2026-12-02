@@ -44,8 +44,7 @@ pub use path::{
     strip_dist_prefix, upstream_ends_with_dist,
 };
 pub use proxy::{
-    DIST_SERVER_CONFIG_KEY, RUSTUP_MEDIA_TYPE, RUSTUP_REPOSITORY_CODE, RustupProxyResponse,
-    RustupProxyService,
+    RUSTUP_MEDIA_TYPE, RUSTUP_REPOSITORY_CODE, RustupProxyResponse, RustupProxyService,
 };
 pub use registry::{
     ARTIFACT_KIND_RUSTUP_FILE, ARTIFACT_SOURCE_PROXY_CACHE, ARTIFACT_SOURCE_SYNC,
