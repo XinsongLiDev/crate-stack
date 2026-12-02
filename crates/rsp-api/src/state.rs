@@ -63,7 +63,10 @@ impl AppState {
             CargoProxyIndexProvider::new(database.clone(), config.clone(), storage.clone());
         let cargo_index = Arc::new(
             CargoIndexService::new(database.clone(), provider)
-                .with_proxy_index_enabled(config.cargo.merge.proxy_index_enabled),
+                .with_proxy_index_enabled(config.cargo.merge.proxy_index_enabled)
+                .with_release_age_filter(rsp_cargo::ReleaseAgeFilter::from_config(
+                    &config.cargo.governance,
+                )),
         );
         let export_capacity = ExportCapacityGuard::from_config(&config);
         let search_max_entries = config.search.cache_max_entries;

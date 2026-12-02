@@ -53,6 +53,7 @@ Java 版每项能力在 Rust 版的状态，作为迁移进度唯一事实来源
 | Cargo token 认证 | `/api/cargo/*/**` | 已实现（403 + `WWW-Authenticate: Cargo login_url`） |
 | 索引重建 | `POST /api/cargo/{registry}/indexes/rebuild` | 已实现（扫描磁盘补登记、校验修剪、staging 原子替换物理索引） |
 | 代理索引 | `GET /api/cargo/{registry}/proxy/{*indexPath}` | 已实现（CARGO_INDEX 命名空间，超限按缺失处理） |
+| 发布年龄过滤 | sparse index 合并时按 `pubtime` 过滤上游行 | 已实现（`cargo.governance.release_age_*`，默认关闭；本地发布与代理原文不受影响） |
 | 代理 crate 下载 | `GET .../proxy-api/v1/crates/{name}/{version}/download` | 已实现（CARGO_CRATE 不可变缓存 + 领域表登记） |
 | 仓库导出 | `GET /api/cargo-repositories/{registry}/export` | 已实现（v2 包格式，manifest + checksums + STORED crate） |
 | 仓库导入 | `POST /api/cargo-repositories/{registry}/import` | 已实现（manifest-first 流式校验、批量事务、完整性报告） |

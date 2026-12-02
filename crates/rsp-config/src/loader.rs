@@ -187,6 +187,20 @@ fn apply_env(config: &mut Config) -> Result<(), ConfigError> {
     if let Some(value) = parse_env::<bool>("RSP_CARGO__MERGE__PROXY_INDEX_ENABLED")? {
         config.cargo.merge.proxy_index_enabled = value;
     }
+    if let Some(value) = parse_env::<bool>("RSP_CARGO__GOVERNANCE__RELEASE_AGE_ENABLED")? {
+        config.cargo.governance.release_age_enabled = value;
+    }
+    if let Some(value) = parse_env::<u64>("RSP_CARGO__GOVERNANCE__RELEASE_AGE_MIN_MINUTES")? {
+        config.cargo.governance.release_age_min_minutes = value;
+    }
+    if let Some(value) = env("RSP_CARGO__GOVERNANCE__RELEASE_AGE_EXEMPT_CRATES") {
+        config.cargo.governance.release_age_exempt_crates = value
+            .split(',')
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .map(str::to_owned)
+            .collect();
+    }
     if let Some(value) = env("RSP_PROXY__RUSTUP__CLIENT_DIST_SERVER") {
         let trimmed = value.trim();
         config.proxy.rustup.client_dist_server = (!trimmed.is_empty()).then(|| trimmed.to_owned());
@@ -276,6 +290,14 @@ fn validate(config: &Config) -> Result<(), ConfigError> {
     if config.cargo.import.batch_size == 0 {
         return Err(ConfigError::Invalid(
             "cargo.import.batch_size 必须大于 0".to_owned(),
+        ));
+    }
+    if config.cargo.governance.release_age_enabled
+        && config.cargo.governance.release_age_min_minutes == 0
+    {
+        return Err(ConfigError::Invalid(
+            "cargo.governance.release_age_enabled 为 true 时 cargo.governance.release_age_min_minutes 必须大于 0"
+                .to_owned(),
         ));
     }
     if config.chunk_upload.session_ttl_ms == 0 {

@@ -13,6 +13,7 @@ use rsp_common::{AppError, ErrorCode};
 use rsp_infra::entity::crate_version::{self, Column, Entity};
 use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, QueryOrder};
 
+use crate::governance::ReleaseAgeFilter;
 use crate::http_cache::CargoIndexSnapshot;
 use crate::index::CargoIndexPath;
 use crate::line::to_index_line;
@@ -69,6 +70,7 @@ pub struct CargoIndexService<P: ProxyIndexProvider> {
     db: DatabaseConnection,
     provider: P,
     proxy_index_enabled: bool,
+    release_age_filter: ReleaseAgeFilter,
     cache: Mutex<IndexCache>,
 }
 
@@ -79,6 +81,7 @@ impl<P: ProxyIndexProvider> CargoIndexService<P> {
             db,
             provider,
             proxy_index_enabled: true,
+            release_age_filter: ReleaseAgeFilter::default(),
             cache: Mutex::new(IndexCache::default()),
         }
     }
@@ -96,6 +99,18 @@ impl<P: ProxyIndexProvider> CargoIndexService<P> {
     /// 是否合并上游代理索引。
     pub fn proxy_index_enabled(&self) -> bool {
         self.proxy_index_enabled
+    }
+
+    /// 设置发布年龄过滤策略。
+    #[must_use]
+    pub fn with_release_age_filter(mut self, filter: ReleaseAgeFilter) -> Self {
+        self.release_age_filter = filter;
+        self
+    }
+
+    /// 当前发布年龄过滤策略。
+    pub fn release_age_filter(&self) -> &ReleaseAgeFilter {
+        &self.release_age_filter
     }
 
     /// 读取 sparse index 快照。
@@ -121,7 +136,12 @@ impl<P: ProxyIndexProvider> CargoIndexService<P> {
         } else {
             None
         };
-        let snapshot = build_snapshot(&versions, upstream.as_ref(), now)?;
+        let snapshot = build_snapshot_with(
+            &versions,
+            upstream.as_ref(),
+            now,
+            Some(&self.release_age_filter),
+        )?;
         self.store(cache_key, snapshot.clone());
         Ok(snapshot)
     }
@@ -225,13 +245,24 @@ struct IndexCache {
     bytes: usize,
 }
 
-/// 合并本地与上游索引，生成快照。
-///
-/// 本地版本优先：同一版本键以上游为准会被丢弃。
+/// 合并本地与上游索引，生成快照（不做治理过滤）。
 pub fn build_snapshot(
     versions: &[crate_version::Model],
     upstream: Option<&UpstreamIndex>,
     generated_at: DateTime<Utc>,
+) -> Result<CargoIndexSnapshot, AppError> {
+    build_snapshot_with(versions, upstream, generated_at, None)
+}
+
+/// 合并本地与上游索引，生成快照。
+///
+/// 本地版本优先：同一版本键以上游为准会被丢弃。传入发布年龄过滤策略时，
+/// 不满足最小发布年龄的上游行不会进入结果集。
+pub fn build_snapshot_with(
+    versions: &[crate_version::Model],
+    upstream: Option<&UpstreamIndex>,
+    generated_at: DateTime<Utc>,
+    release_age_filter: Option<&ReleaseAgeFilter>,
 ) -> Result<CargoIndexSnapshot, AppError> {
     let mut merged: BTreeMap<String, crate::model::CargoIndexLine> = BTreeMap::new();
     let mut ordered: Vec<&crate_version::Model> = versions.iter().collect();
@@ -262,6 +293,11 @@ pub fn build_snapshot(
                         "Cargo index JSON 无法解析",
                     )
                 })?;
+            if let Some(filter) = release_age_filter
+                && filter.should_filter(&line.name, line.pubtime.as_deref(), generated_at)
+            {
+                continue;
+            }
             let key = uniqueness_key(&line.vers).unwrap_or_else(|_| line.vers.clone());
             merged.entry(key).or_insert(line);
         }

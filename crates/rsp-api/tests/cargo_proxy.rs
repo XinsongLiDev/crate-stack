@@ -297,3 +297,54 @@ async fn proxy_merge_can_be_disabled_by_config() {
     direct.assert_status_ok();
     assert_eq!(direct.text(), line);
 }
+
+#[tokio::test]
+async fn release_age_filter_drops_too_new_upstream_versions() {
+    let Some((state, database)) = prepare_with(|config| {
+        config.cargo.governance.release_age_enabled = true;
+        config.cargo.governance.release_age_min_minutes = 1440;
+        config.cargo.governance.release_age_exempt_crates = vec!["pinned".to_owned()];
+    })
+    .await
+    else {
+        return;
+    };
+    let old_time = (chrono::Utc::now() - chrono::TimeDelta::try_days(3).expect("构造三天"))
+        .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    let fresh_time = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    let demo_body = [
+        format!(
+            "{{\"name\":\"demo\",\"vers\":\"1.0.0\",\"deps\":[],\"cksum\":\"aa\",\"features\":{{}},\"yanked\":false,\"pubtime\":\"{old_time}\"}}"
+        ),
+        format!(
+            "{{\"name\":\"demo\",\"vers\":\"2.0.0\",\"deps\":[],\"cksum\":\"bb\",\"features\":{{}},\"yanked\":false,\"pubtime\":\"{fresh_time}\"}}"
+        ),
+    ]
+    .join("\n")
+        + "\n";
+    let pinned_body = format!(
+        "{{\"name\":\"pinned\",\"vers\":\"3.0.0\",\"deps\":[],\"cksum\":\"cc\",\"features\":{{}},\"yanked\":false,\"pubtime\":\"{fresh_time}\"}}\n"
+    );
+    let root = upstream(move |path| match path.as_str() {
+        "de/mo/demo" => (200, demo_body.clone().into_bytes()),
+        "pi/nn/pinned" => (200, pinned_body.clone().into_bytes()),
+        _ => (404, Vec::new()),
+    })
+    .await;
+    let repository_id = seed_repository(&database, "hosted").await;
+    seed_proxy(&database, repository_id, "mirror", Some(&root), None).await;
+
+    // 三天前的版本满足最小年龄，刚发布的 2.0.0 被过滤。
+    let merged = server(state.clone())
+        .get("/api/cargo/hosted/de/mo/demo")
+        .await;
+    merged.assert_status_ok();
+    let text = merged.text();
+    assert!(text.contains("\"vers\":\"1.0.0\""));
+    assert!(!text.contains("\"vers\":\"2.0.0\""));
+
+    // 豁免 crate 即使刚发布也放行。
+    let exempt = server(state).get("/api/cargo/hosted/pi/nn/pinned").await;
+    exempt.assert_status_ok();
+    assert!(exempt.text().contains("\"vers\":\"3.0.0\""));
+}

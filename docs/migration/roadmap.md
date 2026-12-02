@@ -118,7 +118,7 @@ Java → Rust 迁移的阶段划分、每阶段交付物与验收标准，以及
 
 已完成：
 
-1. `[cargo.auth]` / `[cargo.import]` / `[cargo.merge]` 三个配置段，代码见 `crates/rsp-config/src/model.rs`。
+1. `[cargo.auth]` / `[cargo.import]` / `[cargo.merge]` / `[cargo.governance]` 四个配置段，代码见 `crates/rsp-config/src/model.rs`。
 2. Cargo 协议基础层：索引路径解析（`crates/rsp-cargo/src/index.rs`）、SemVer 校验与排序
    （`crates/rsp-cargo/src/version.rs`）、索引行构造（`crates/rsp-cargo/src/line.rs`）、
    registry 编码与对外地址解析（`crates/rsp-cargo/src/registry.rs`）、

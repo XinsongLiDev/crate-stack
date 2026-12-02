@@ -4,6 +4,7 @@ pub mod bundle;
 pub mod chunk_upload;
 pub mod download;
 pub mod export_task;
+pub mod governance;
 pub mod http_cache;
 pub mod import;
 pub mod index;
@@ -41,6 +42,7 @@ pub use export_task::{
     CreateCargoExportTaskRequest, EXPORT_SET_FORMAT, EXPORT_SET_VERSION, ExportFile,
     MAX_REGISTRY_COUNT, build_title, normalize_request,
 };
+pub use governance::ReleaseAgeFilter;
 pub use http_cache::{
     CARGO_INDEX_MEDIA_TYPE, CargoIndexSnapshot, build_etag, format_http_date, is_not_modified,
     parse_http_date,
@@ -82,7 +84,7 @@ pub use search::{
 };
 pub use service::{
     CargoIndexService, INDEX_CACHE_MAX_BYTES, INDEX_CACHE_MAX_ENTRIES, INDEX_CACHE_TTL,
-    NoProxyIndex, ProxyIndexProvider, UpstreamIndex, build_snapshot,
+    NoProxyIndex, ProxyIndexProvider, UpstreamIndex, build_snapshot, build_snapshot_with,
 };
 pub use user::{CargoUserService, hash_token, is_hashed};
 pub use version::{

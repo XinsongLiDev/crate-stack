@@ -29,6 +29,7 @@ pub fn to_index_line(entity: &crate_version::Model) -> Result<CargoIndexLine, Ap
         rust_version: entity.rust_version.clone(),
         v: features2.as_ref().map(|_| 2),
         features2,
+        pubtime: None,
     })
 }
 

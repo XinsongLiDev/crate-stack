@@ -79,6 +79,9 @@ pub struct CargoIndexLine {
     /// features2 映射。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub features2: Option<std::collections::BTreeMap<String, Vec<String>>>,
+    /// 上游发布时间（RFC 3339）。仅上游代理索引行携带，本地行不输出。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pubtime: Option<String>,
 }
 
 /// Cargo sparse index 依赖条目。
@@ -270,6 +273,7 @@ mod tests {
             rust_version: None,
             v: None,
             features2: None,
+            pubtime: None,
         };
         let value = serde_json::to_value(&line).expect("序列化应成功");
         let object = value.as_object().expect("应为对象");
@@ -277,6 +281,7 @@ mod tests {
         assert!(!object.contains_key("rust_version"));
         assert!(!object.contains_key("v"));
         assert!(!object.contains_key("features2"));
+        assert!(!object.contains_key("pubtime"));
         assert_eq!(object["yanked"], serde_json::Value::Bool(false));
     }
 

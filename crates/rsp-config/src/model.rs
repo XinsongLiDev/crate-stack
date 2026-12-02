@@ -631,6 +631,7 @@ pub struct CargoConfig {
     pub auth: CargoAuthConfig,
     pub import: CargoImportConfig,
     pub merge: CargoMergeConfig,
+    pub governance: CargoGovernanceConfig,
 }
 
 /// Cargo token 认证配置。
@@ -698,6 +699,28 @@ impl Default for CargoMergeConfig {
 
 /// 代理索引文件默认上限，配置值非正时回退。
 pub const DEFAULT_PROXY_INDEX_MAX_BYTES: u64 = 8_388_608;
+
+/// Cargo 索引与发布治理配置。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct CargoGovernanceConfig {
+    /// 是否启用上游索引发布年龄过滤。
+    pub release_age_enabled: bool,
+    /// 上游版本最小发布年龄（分钟）。
+    pub release_age_min_minutes: u64,
+    /// 不参与发布年龄过滤的 crate 名。
+    pub release_age_exempt_crates: Vec<String>,
+}
+
+impl Default for CargoGovernanceConfig {
+    fn default() -> Self {
+        Self {
+            release_age_enabled: false,
+            release_age_min_minutes: 1440,
+            release_age_exempt_crates: Vec::new(),
+        }
+    }
+}
 
 /// rustup 文件下载并发配置。
 #[derive(Debug, Clone, Serialize, Deserialize)]
