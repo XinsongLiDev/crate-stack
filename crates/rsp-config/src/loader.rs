@@ -302,6 +302,11 @@ fn validate(config: &Config) -> Result<(), ConfigError> {
             "proxy.cache.swr_queue_capacity 必须大于 0".to_owned(),
         ));
     }
+    if config.proxy.cache.cleanup_delay_ms == 0 {
+        return Err(ConfigError::Invalid(
+            "proxy.cache.cleanup_delay_ms 必须大于 0".to_owned(),
+        ));
+    }
     if config.export_retention.cleanup_delay_ms == 0 {
         return Err(ConfigError::Invalid(
             "export_retention.cleanup_delay_ms 必须大于 0".to_owned(),
@@ -372,6 +377,14 @@ mod tests {
         assert!(!config.deployment.online_rustup_enabled);
         assert!(!config.deployment.cargo_proxy_fetch_enabled);
         assert!(!config.deployment.network_probe_enabled);
+    }
+
+    #[test]
+    fn proxy_cache_cleanup_delay_must_be_positive() {
+        let mut config = load_default().expect("默认配置应可加载");
+        config.proxy.cache.cleanup_delay_ms = 0;
+        let error = validate(&config).expect_err("0 清理周期应校验失败");
+        assert!(error.to_string().contains("proxy.cache.cleanup_delay_ms"));
     }
 
     #[test]

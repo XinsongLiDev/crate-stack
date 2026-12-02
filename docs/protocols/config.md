@@ -195,7 +195,7 @@ cleanup_delay_ms = 900000
 | `[proxy.concurrency]` | `ProxyConcurrencyConfig` | 已实现，`effective_max/effective_cargo/effective_rustup` |
 | `[proxy.cargo]` | `CargoUpstreamConfig` | 已实现 |
 | `[proxy.rustup]` | `RustupUpstreamConfig` | 已实现 |
-| `[proxy.cache]` | `ProxyCacheConfig` | 已实现，18 个键全部就位 |
+| `[proxy.cache]` | `ProxyCacheConfig` | 已实现，`cleanup_delay_ms` 必须大于 0，18 个键全部就位 |
 | `[proxy.presets]` | `ProxyPresetConfig` | 已实现，`external_path` 指向外部 TOML 预设文件；文件不存在时回退 `crates/rsp-platform/src/proxy/preset.rs` 的 11 条内置预设 |
 | `[chunk_upload]` | `ChunkUploadConfig` | 已实现，`session_ttl_ms` 与 `cleanup_delay_ms` 必须大于 0 |
 | `[local_scan]` | `LocalScanConfig` | 已实现，`fixed_delay_ms` 与 `lease_ttl_ms` 必须大于 0；`max_files_per_run` 为负表示不限、为 0 回退 200 |

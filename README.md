@@ -66,5 +66,7 @@ RSP_DATABASE__URL=sqlite://data/rsp.db cargo run -p rsp-server
 cargo build --release --locked -p rsp-server
 ~~~
 
-支持 Linux x86_64 与 Windows 10/11 x64。打包脚本 `scripts/package.sh` 与 CI 工作流尚未提供，
-产物布局与目标参数见 [docs/operations/packaging.md](docs/operations/packaging.md)。
+支持 Linux（glibc / musl，x86_64 与 aarch64）与 Windows（GNU，x64 与 ARM64）共 6 个目标。
+可直接用仓库自带的 `tools/build.py` 构建，也可用 `scripts/package.sh` / `scripts/package.ps1`
+配合 CI（`.github/workflows/release.yml`）产出发行包；详见
+[docs/operations/packaging.md](docs/operations/packaging.md) 与 [tools/README.md](tools/README.md)。

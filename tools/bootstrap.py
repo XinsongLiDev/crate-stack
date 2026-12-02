@@ -56,11 +56,17 @@ def extract(archive: Path, archive_type: str, dest: Path, strip: int) -> None:
         shutil.rmtree(dest)
     dest.mkdir(parents=True, exist_ok=True)
 
-    def place(src: Path, rel: Path) -> None:
+    def safe_target(rel: Path) -> Path:
         parts = rel.parts
-        target = dest.joinpath(*parts[strip:]) if len(parts) > strip else dest
-        target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(src, target)
+        if '..' in parts or rel.is_absolute() or (len(parts) > 1 and parts[0] in (str(rel.anchor), '/')):
+            raise RuntimeError(f'归档条目包含不安全路径: {rel}')
+        selected = parts[strip:] if len(parts) > strip else (rel.name,)
+        candidate = dest.joinpath(*selected).resolve()
+        root = dest.resolve()
+        if root != candidate and root not in candidate.parents:
+            raise RuntimeError(f'归档条目逃逸目标目录: {rel}')
+        return candidate
+
 
     if archive_type == "zip":
         with zipfile.ZipFile(archive) as zf:
@@ -68,7 +74,7 @@ def extract(archive: Path, archive_type: str, dest: Path, strip: int) -> None:
                 if info.is_dir():
                     continue
                 rel = Path(info.filename)
-                target = dest.joinpath(*rel.parts[strip:]) if len(rel.parts) > strip else dest / rel.name
+                target = safe_target(rel)
                 target.parent.mkdir(parents=True, exist_ok=True)
                 with zf.open(info) as src, target.open("wb") as out:
                     shutil.copyfileobj(src, out)
@@ -79,7 +85,7 @@ def extract(archive: Path, archive_type: str, dest: Path, strip: int) -> None:
         with tarfile.open(archive, "r:*") as tf:
             for member in tf.getmembers():
                 rel = Path(member.name)
-                target = dest.joinpath(*rel.parts[strip:]) if len(rel.parts) > strip else dest / rel.name
+                target = safe_target(rel)
                 target.parent.mkdir(parents=True, exist_ok=True)
                 if member.issym():
                     # llvm-mingw 的 *-clang 入口全是符号链接，必须重建，否则工具链不可用。

@@ -2623,10 +2623,8 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "rsp-api",
- "rsp-common",
  "rsp-config",
  "rsp-infra",
- "thiserror",
  "tokio",
  "tracing",
  "tracing-subscriber",

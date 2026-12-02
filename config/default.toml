@@ -191,7 +191,7 @@ sha256_mtime_cache_enabled = true
 batch_update_size = 500
 
 [search]
-# `检索缓存单命名空间条目上限。默认 512；可选正整数（0 会在启动时校验失败）。
+# 检索缓存单命名空间条目上限。默认 512；可选正整数（0 会在启动时校验失败）。
 # 推荐：保持 512；高基数检索场景可调大以命中更多请求，但会增加常驻内存。
 # 环境变量：`RSP_SEARCH__CACHE_MAX_ENTRIES`
 cache_max_entries = 512

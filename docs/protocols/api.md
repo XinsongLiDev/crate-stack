@@ -1,5 +1,8 @@
 # API 端点清单
 
+本文档回答什么：Rust 服务对外暴露的全部 HTTP 端点清单与迁移对齐要求。
+
+
 由 Java 控制器机械提取（源：/home/xinsongli/projects/rust-rsp/server），迁移到 Rust 时必须逐条对齐路径、方法与语义。
 
 统一响应模型见 [http.md](http.md)，错误码见 [errors.md](errors.md)。

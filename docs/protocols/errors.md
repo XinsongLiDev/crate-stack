@@ -1,5 +1,8 @@
 # 错误码目录
 
+本文档回答什么：全量稳定错误码、HTTP 状态与默认消息目录。
+
+
 本文件由 Java 源 rp-common/src/main/java/com/rustrsp/server/common/exception/ErrorCode.java 机械生成，
 迁移到 Rust 时必须逐条保持错误码名称与默认 HTTP 状态不变，仅允许在 docs/decisions/ 中记录变更。
 

@@ -16,11 +16,9 @@ default = []
 
 [dependencies]
 rsp-api.workspace = true
-rsp-common.workspace = true
 rsp-config.workspace = true
 rsp-infra.workspace = true
 axum.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
-thiserror.workspace = true
