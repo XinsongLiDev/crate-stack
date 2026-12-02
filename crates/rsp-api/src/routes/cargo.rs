@@ -674,6 +674,8 @@ async fn publish(
     let service = CargoPublishService::new(database, state.storage().clone())
         .with_license_filter(LicenseFilter::from_config(&state.config().cargo.governance));
     let login = publisher.map(|Extension(user)| user.username);
+    let event_name = payload.metadata.name.clone();
+    let event_version = payload.metadata.vers.clone();
     match service
         .publish(&registry_code, payload, login.as_deref())
         .await
@@ -683,6 +685,24 @@ async fn publish(
                 index.invalidate(&registry_code);
             }
             crate::search_cache::invalidate_cargo(&state);
+            if let (Some(name), Some(version)) = (event_name, event_version) {
+                let event_key = format!("{registry_code}:{name}:{version}");
+                let payload = serde_json::json!({
+                    "registryCode": registry_code,
+                    "crate": name,
+                    "version": version,
+                    "publisher": login,
+                });
+                emit_webhook(
+                    &state,
+                    rsp_platform::WebhookEvent::new(
+                        rsp_platform::WebhookEventType::CratePublished,
+                        event_key,
+                        payload,
+                    ),
+                )
+                .await;
+            }
             Json(response).into_response()
         }
         Err(error) => cargo_error(error),
@@ -734,6 +754,7 @@ async fn add_owners(
         Err(error) => return cargo_error(error),
     };
     let login = publisher.map(|Extension(user)| user.username);
+    let users = request.users.clone();
     match service
         .add_owners(
             &registry_code,
@@ -743,9 +764,51 @@ async fn add_owners(
         )
         .await
     {
-        Ok(view) => Json(view).into_response(),
+        Ok(view) => {
+            emit_owner_event(
+                &state,
+                &registry_code,
+                &crate_name,
+                &users,
+                true,
+                login.as_deref(),
+            )
+            .await;
+            Json(view).into_response()
+        }
         Err(error) => cargo_error(error),
     }
+}
+
+/// 投递 owner 变更事件；失败只记日志。
+async fn emit_owner_event(
+    state: &AppState,
+    registry_code: &str,
+    crate_name: &str,
+    users: &[String],
+    added: bool,
+    operator: Option<&str>,
+) {
+    if users.is_empty() {
+        return;
+    }
+    let event_type = if added {
+        rsp_platform::WebhookEventType::OwnerAdded
+    } else {
+        rsp_platform::WebhookEventType::OwnerRemoved
+    };
+    let event_key = format!("{registry_code}:{crate_name}:{}", users.join(","));
+    let payload = serde_json::json!({
+        "registryCode": registry_code,
+        "crate": crate_name,
+        "users": users,
+        "operator": operator,
+    });
+    emit_webhook(
+        state,
+        rsp_platform::WebhookEvent::new(event_type, event_key, payload),
+    )
+    .await;
 }
 
 /// `DELETE /api/cargo/{registry}/api/v1/crates/{crate}/owners`。
@@ -760,6 +823,7 @@ async fn remove_owners(
         Err(error) => return cargo_error(error),
     };
     let login = publisher.map(|Extension(user)| user.username);
+    let users = request.users.clone();
     match service
         .remove_owners(
             &registry_code,
@@ -769,7 +833,18 @@ async fn remove_owners(
         )
         .await
     {
-        Ok(view) => Json(view).into_response(),
+        Ok(view) => {
+            emit_owner_event(
+                &state,
+                &registry_code,
+                &crate_name,
+                &users,
+                false,
+                login.as_deref(),
+            )
+            .await;
+            Json(view).into_response()
+        }
         Err(error) => cargo_error(error),
     }
 }
@@ -896,6 +971,23 @@ async fn set_yanked(
         index.invalidate(&registry_code);
     }
     crate::search_cache::invalidate_cargo(&state);
+    let event_type = if yanked {
+        rsp_platform::WebhookEventType::CrateYanked
+    } else {
+        rsp_platform::WebhookEventType::CrateUnyanked
+    };
+    let event_key = format!("{registry_code}:{crate_name}:{crate_version}");
+    let payload = serde_json::json!({
+        "registryCode": registry_code,
+        "crate": crate_name,
+        "version": crate_version,
+        "yanked": yanked,
+    });
+    emit_webhook(
+        &state,
+        rsp_platform::WebhookEvent::new(event_type, event_key, payload),
+    )
+    .await;
     Json(CargoApiOkResponse { ok: true }).into_response()
 }
 
@@ -1001,4 +1093,28 @@ pub fn cargo_error(error: AppError) -> Response {
 /// 读取请求头字符串。
 fn header_str(headers: &HeaderMap, name: header::HeaderName) -> Option<&str> {
     headers.get(name).and_then(|value| value.to_str().ok())
+}
+
+/// 向所有订阅者投递 Webhook 事件；投递失败只记日志，不影响 Cargo 主流程。
+async fn emit_webhook(state: &AppState, event: Result<rsp_platform::WebhookEvent, AppError>) {
+    let event = match event {
+        Ok(event) => event,
+        Err(error) => {
+            tracing::warn!(%error, "构造 Webhook 事件失败");
+            return;
+        }
+    };
+    let Some(database) = state.database().cloned() else {
+        return;
+    };
+    let config = state.config();
+    let service = rsp_platform::WebhookService::new(database).with_dispatch_policy(
+        config.webhook.timeout_ms,
+        config.webhook.max_attempts,
+        config.webhook.retry_backoff_ms,
+    );
+    let queued = service.enqueue(event).await;
+    if queued > 0 {
+        tracing::info!(queued, "Webhook 事件已入队");
+    }
 }

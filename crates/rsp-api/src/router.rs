@@ -82,6 +82,7 @@ pub fn build_routes(state: Arc<AppState>) -> Router {
         routes::rustup_snapshot::routes(),
         routes::rustup_sync_task::routes(),
         routes::system::routes(),
+        routes::webhook::routes(),
     ];
     let mut router = Router::new();
     let mut entries = Vec::new();

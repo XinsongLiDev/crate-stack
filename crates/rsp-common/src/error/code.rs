@@ -1,6 +1,6 @@
 //! 稳定错误码目录。
 //!
-//! 由 docs/protocols/errors.md 机械生成，共 285 条；错误码名称与默认 HTTP 状态
+//! 由 docs/protocols/errors.md 机械生成，共 291 条；错误码名称与默认 HTTP 状态
 //! 必须与 Java 版逐条一致，发布后不可重命名或复用。新增错误码时先改文档再同步本文件。
 //!
 //! 全部数据集中在文件末尾的单张 error_codes! 表里：变体、协议名称、默认 HTTP 状态、
@@ -351,6 +351,11 @@ error_codes! {
     ProxyPresetFileInvalid => ("PROXY_PRESET_FILE_INVALID", 500, "代理镜像预设外部文件不合法"),
     RequestTimeout => ("REQUEST_TIMEOUT", 408, "请求处理超时"),
     CrateLicenseDenied => ("CRATE_LICENSE_DENIED", 422, "crate 许可证不被允许"),
+    WebhookEventInvalid => ("WEBHOOK_EVENT_INVALID", 400, "Webhook 事件类型不合法"),
+    WebhookNotFound => ("WEBHOOK_NOT_FOUND", 404, "Webhook 订阅不存在"),
+    WebhookSecretInvalid => ("WEBHOOK_SECRET_INVALID", 400, "Webhook 签名密钥不合法"),
+    WebhookUrlExists => ("WEBHOOK_URL_EXISTS", 409, "Webhook 回调地址已存在"),
+    WebhookUrlInvalid => ("WEBHOOK_URL_INVALID", 400, "Webhook 回调地址不合法"),
 }
 
 #[cfg(test)]
@@ -392,8 +397,8 @@ mod tests {
     }
 
     #[test]
-    fn catalog_has_286_entries() {
-        assert_eq!(ErrorCode::ALL.len(), 286);
+    fn catalog_has_291_entries() {
+        assert_eq!(ErrorCode::ALL.len(), 291);
     }
 
     #[test]

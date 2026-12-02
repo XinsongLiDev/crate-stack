@@ -12,10 +12,10 @@ Java 版每项能力在 Rust 版的状态，作为迁移进度唯一事实来源
 | --- | --- | --- | --- |
 | 统一响应 `ApiResult` | `rp-common/.../common/api/ApiResult.java` | `rsp-common` | 已对齐 |
 | 分页 `PageResult` | `rp-common/.../common/api/PageResult.java` | `rsp-common` | 已对齐 |
-| 错误码 286 条 | `rp-common/.../exception/ErrorCode.java` | `rsp-common::error` | 已对齐 |
+| 错误码 291 条 | `rp-common/.../exception/ErrorCode.java` | `rsp-common::error` | 已对齐 |
 | requestId 过滤 | `rp-common/.../common/web/RequestIdFilter.java` | `rsp-api` 中间件 | 已对齐 |
 | 存储抽象 | `rp-infrastructure/.../storage/` | `rsp-infra::storage` | 已实现（本地 NIO 实现与校验、`ExportCapacityGuard` 容量保护、导出保留与导入 staging 定时清理） |
-| 数据库实体 | `rp-infrastructure/.../entity/` | `rsp-infra::entity` | 已对齐（实体与后端无关，19 表列数由测试锁定） |
+| 数据库实体 | `rp-infrastructure/.../entity/` | `rsp-infra::entity` | 已对齐（实体与后端无关，21 表列数由测试锁定） |
 | 数据库后端 | 仅 PostgreSQL | `rsp-infra::db` | 已实现（PostgreSQL + SQLite 双后端，后端由 `database.url` scheme 决定；SQLite 静态内嵌、WAL、方言迁移见 `migrations/sqlite/`） |
 | 多平台打包 | 仅 JVM 产物 | `scripts/` + `.github/workflows/release.yml` | 已实现（6 个目标三元组：Linux glibc / musl × x86_64 / aarch64，Windows GNU 系 × x64 / ARM64；`[profile.release]` 已配置、打包脚本与 release 工作流已提供、发行包与 `SHA256SUMS` 已实测产出） |
 | 配置与 profile | `application*.yml` | `rsp-config` | 已对齐（proxy 段与 `[proxy.presets]` 外部 TOML 预设均已落地） |
@@ -34,6 +34,7 @@ Java 版每项能力在 Rust 版的状态，作为迁移进度唯一事实来源
 | 仪表盘 | `/api/dashboard` | 已实现 |
 | 网络环境探测 | `/api/system/network-environment` | 已实现；探测结果按 `probe_cache_ttl_ms` 进程级缓存 + single-flight，超时取 `probe_timeout_ms`，auto 模式含 rustup 官方目录探测目标 |
 | 管理端会话 | `/api/admin/session` | 已实现（含认证中间件） |
+| 事件订阅（Webhook） | `/api/webhooks`、`/api/webhooks/{id}/deliveries` | 已实现（六端点；发布 / yank / unyank / owner 增删产生事件，HMAC-SHA256 签名投递，失败线性退避重试，`[webhook]` 段配置） |
 
 ## Cargo 域
 
@@ -91,7 +92,7 @@ Java 版每项能力在 Rust 版的状态，作为迁移进度唯一事实来源
 | 制品检索 | `GET /api/artifacts` | 已实现（keyword/kind 过滤，按 `created_at` 倒序分页，`artifacts` 命名空间 30 秒缓存） |
 | 制品下载 | `GET /api/artifacts/{id}/download` | 已实现（ETag/Range，文件缺失报 `ARTIFACT_FILE_NOT_FOUND`） |
 | 健康检查 | `GET /api/health` | 已对齐 |
-| OpenAPI 文档 | `GET /api/openapi.json` | 已实现（97 条路径、43 个组件 schema，路径与路由同源声明，覆盖全部对外端点） |
+| OpenAPI 文档 | `GET /api/openapi.json` | 已实现（100 条路径、45 个组件 schema、20 个分组标签，路径与路由同源声明，覆盖全部对外端点） |
 | Swagger UI | `GET /swagger-ui` | 已实现（内嵌静态资源，`vendored` 构建，可在线调试） |
 
 ## 不迁移

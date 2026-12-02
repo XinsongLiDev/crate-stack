@@ -19,3 +19,5 @@ pub mod rustup_sync_task_file;
 pub mod rustup_sync_task_proxy;
 pub mod rustup_target_matrix;
 pub mod sha256_mtime_cache;
+pub mod webhook_delivery;
+pub mod webhook_endpoint;

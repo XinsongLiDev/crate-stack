@@ -29,6 +29,8 @@ const EXPECTED: &[(&str, i64)] = &[
     ("rustup_sync_task_proxy", 19),
     ("rustup_target_matrix", 9),
     ("sha256_mtime_cache", 6),
+    ("webhook_delivery", 12),
+    ("webhook_endpoint", 9),
 ];
 
 #[tokio::main]

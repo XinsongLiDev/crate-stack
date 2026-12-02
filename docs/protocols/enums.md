@@ -65,6 +65,17 @@
 | `LocalScanItemStatus` | IMPORTED=1, SKIPPED=2, FAILED=3, MOVED=4, COPIED=5, DELETED=6 |
 | `ChunkUploadType` | REPOSITORY_BUNDLE=5 |
 
+### 供应链治理与事件订阅
+
+| 枚举 | code |
+| --- | --- |
+| `WebhookEventType` | CRATE_PUBLISHED=1, CRATE_YANKED=2, CRATE_UNYANKED=3, OWNER_ADDED=4, OWNER_REMOVED=5 |
+| `WebhookDeliveryStatus` | PENDING=1, DELIVERING=2, SUCCEEDED=3, FAILED=4 |
+
+`WebhookEventType` 的协议名称（`X-RSP-Event` 请求头取值）依次为 `crate.published`、`crate.yanked`、
+`crate.unyanked`、`owner.added`、`owner.removed`；数字 code 用于数据库 `webhook_delivery.event_type`
+与订阅的 `events` 数组，协议名称仅出现在 HTTP 头，两者不可互换。
+
 ## 新增枚举流程
 
 1. 在本文档登记名称与 code。

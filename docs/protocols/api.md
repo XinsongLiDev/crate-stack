@@ -464,9 +464,35 @@
 
 实现位于 `crates/rsp-api/src/openapi/`：路径与 axum 路由同源声明（各路由模块 `routes()` 里的
 `DocumentedRoutes::documented`），组件 schema 手写构造（不使用 `ToSchema` 派生），
-共 97 条路径、43 个组件 schema、19 个分组标签。详细约定见 [openapi.md](openapi.md)。
-## SystemEnvironmentController
+共 100 条路径、45 个组件 schema、20 个分组标签。详细约定见 [openapi.md](openapi.md)。
+## WebhookController
 
+基址：`/api/webhooks`
+
+| 方法 | 路径 | 处理器 |
+| --- | --- | --- |
+| GET | `/api/webhooks` | `listWebhooks` |
+| POST | `/api/webhooks` | `createWebhook` |
+| GET | `/api/webhooks/{webhook_id}` | `getWebhook` |
+| PATCH | `/api/webhooks/{webhook_id}` | `updateWebhook` |
+| DELETE | `/api/webhooks/{webhook_id}` | `deleteWebhook` |
+| GET | `/api/webhooks/{webhook_id}/deliveries` | `listWebhookDeliveries` |
+
+订阅对象字段：`id`、`name`、`url`、`secret`（响应中固定为 `********`）、`events`（int code 数组）、`enabled`、`description`、`createdAt`、`updatedAt`。
+创建时 `secret` 长度必须为 16–256，`url` 必须是 http/https 绝对地址且全局唯一（重复返回 409 `WEBHOOK_URL_EXISTS`），`events` 非空且每项必须是已登记的事件类型 code（未知返回 400 `WEBHOOK_EVENT_INVALID`）。
+
+### 事件订阅与投递实现约定
+
+实现位置：`crates/rsp-platform/src/webhook/`（`model.rs` 枚举与 DTO、`sign.rs` 签名、`service.rs` 入队与投递），管理端路由在 `crates/rsp-api/src/routes/webhook.rs`，投递循环为 `crates/rsp-api/src/background.rs` 的 `spawn_webhook_dispatch`（由 `BackgroundTasks` 统一管辖）。
+
+- 事件只在业务成功后被写入 `webhook_delivery`：`PUT /api/cargo/{registry}/api/v1/crates/new` 成功发布、`yank`/`unyank`、owner 增删各产生一条记录；发布失败、认证失败、许可证被拒等失败路径不产生事件。
+- 入队按订阅的 `events` 数组过滤，只对 `enabled = true` 的订阅写记录；单条记录 `payload_json` 上限 65536 字节，超出则该事件构造失败并记 `warn`，不影响业务请求返回。
+- 投递循环每 `[webhook] dispatch_delay_ms` 扫描一次，取 `status = PENDING` 且 `next_retry_at <= now` 的记录，单轮至多 32 条；成功置 `SUCCEEDED`，非 2xx 或请求异常按 `max_attempts` 决定回到 `PENDING` 还是置 `FAILED`。
+- 每次投递的请求头：`Content-Type: application/json`、`X-RSP-Event`（协议名，如 `crate.published`）、`X-RSP-Delivery`（记录 id）、`X-RSP-Timestamp`（Unix 秒）、`X-RSP-Signature: sha256=<hex>`，签名为 `HMAC-SHA256(secret, timestamp + "." + body)`，与 kellnr / GitHub 风格一致，接收端应按同样方式重算并做常量时间比较。
+- 订阅被删除时对应投递记录一并作废；订阅被停用时记录保留但置 `FAILED`，恢复启用后新事件才会重新入队。
+- `[webhook] enabled = false` 只关闭投递循环，管理端接口与事件入队照常工作。
+
+## SystemEnvironmentController
 基址：`/api/system`
 
 | 方法 | 路径 | 处理器 |

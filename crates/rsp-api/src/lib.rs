@@ -22,7 +22,7 @@ pub use background::{
     BackgroundTasks, spawn_chunk_upload_cleanup, spawn_export_retention_cleanup,
     spawn_import_staging_cleanup, spawn_local_scan_scheduler, spawn_proxy_cache_cleanup,
     spawn_rustup_multivolume_cleanup, spawn_rustup_release_scheduler,
-    spawn_rustup_sync_counter_refresh, spawn_sha256_cache_cleanup,
+    spawn_rustup_sync_counter_refresh, spawn_sha256_cache_cleanup, spawn_webhook_dispatch,
 };
 pub use cargo_auth::{CargoUser, cargo_auth};
 pub use error::{ApiError, render as render_error};

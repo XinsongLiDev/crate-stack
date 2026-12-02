@@ -26,9 +26,9 @@ OpenAPI 文档从哪里来、包含哪些端点、如何访问 Swagger UI，以�
 | 位置 | 职责 |
 | --- | --- |
 | `crates/rsp-api/src/openapi/documented.rs` | `DocumentedRoutes` 构建器：累积 axum 路由与 `(路径, 操作)` 条目，并提供 `paths_from` |
-| `crates/rsp-api/src/routes/*.rs` | 18 个路由模块的 `routes()` 同时声明路由与操作描述（共 96 条路径 + `/api/health`） |
+| `crates/rsp-api/src/routes/*.rs` | 19 个路由模块的 `routes()` 同时声明路由与操作描述（共 99 条路径 + `/api/health`） |
 | `crates/rsp-api/src/openapi/document.rs` | `document(paths)`：装配 `Info`、`Server`、`Tags`、两个安全方案与传入的路径 |
-| `crates/rsp-api/src/openapi/schema.rs` | 43 个组件 schema：响应外壳、视图 DTO、Cargo 错误体、内存快照 |
+| `crates/rsp-api/src/openapi/schema.rs` | 45 个组件 schema：响应外壳、视图 DTO、Cargo 错误体、内存快照 |
 | `crates/rsp-api/src/openapi/support.rs` | 统一构造函数：`op`、`ok`、`ok_page`、`path_param`、`json_body` 等 |
 | `crates/rsp-api/src/openapi/routes.rs` | `GET /api/openapi.json` 与 Swagger UI 静态资源 |
 
@@ -42,11 +42,11 @@ OpenAPI 文档从哪里来、包含哪些端点、如何访问 Swagger UI，以�
 
 ## 分组（tags）
 
-`document.rs` 中 `TAGS` 常量的顺序即 Swagger UI 的分组顺序，共 19 个：
+`document.rs` 中 `TAGS` 常量的顺序即 Swagger UI 的分组顺序，共 20 个：
 
 `管理端`、`仓库`、`代理仓库`、`制品`、`任务`、`Cargo`、`Cargo 代理`、`Cargo 用户`、
 `Cargo 仓库包`、`分片上传`、`本地扫描`、`rustup 代理`、`rustup 通道`、`rustup 快照`、
-`rustup 同步`、`rustup 发布`、`rustup 仓库包`、`rustup 导出`、`系统`。
+`rustup 同步`、`rustup 发布`、`rustup 仓库包`、`rustup 导出`、`系统`、`Webhook`。
 
 新增或修改路由时，`op(...)` 的 `tag` 参数必须取上表之一；确实需要新分组时同步修改 `TAGS` 常量，
 否则 Swagger UI 会多出一个无描述的默认分组。
@@ -78,7 +78,7 @@ Cargo 协议端点用 `only(...)`，因为其错误格式与统一外壳不同�
 
 ## 组件 schema
 
-`schema.rs` 注册 43 个 schema，命名与 Rust 视图类型一一对应（如 `RustupSyncTaskView`）。
+`schema.rs` 注册 45 个 schema，命名与 Rust 视图类型一一对应（如 `RustupSyncTaskView`）。
 字段极多的内部结构用 `object()`（自由对象）占位，仅对以下两类给出精确字段：
 
 1. 响应外壳：`PageResult`、`CargoErrorResponse`。
@@ -93,7 +93,7 @@ Cargo 协议端点用 `only(...)`，因为其错误格式与统一外壳不同�
 
 | 用例 | 断言 |
 | --- | --- |
-| `openapi_document_exposes_all_paths` | `openapi = 3.1.0`、标题正确、路径数 = 97、关键路径齐全、组件与安全方案存在 |
+| `openapi_document_exposes_all_paths` | `openapi = 3.1.0`、标题正确、路径数 = 100、关键路径齐全、组件与安全方案存在 |
 | `openapi_references_are_resolvable` | 全部 `$ref` 指向已注册 schema |
 | `openapi_document_has_tags_and_servers` | 标签数 ≥ 15、`servers[0].url = /` |
 | `swagger_ui_index_is_served` | `/swagger-ui` 返回 `text/html` 且含 `swagger-ui` |

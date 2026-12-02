@@ -130,8 +130,8 @@ cargo test --workspace
 
 - `crates/rsp-infra/src/db/migrate.rs` 单元测试 `collect_finds_repository_migrations`：
   断言任意 crate 目录下执行 `cargo test` 都能定位到仓库级 `migrations/`。
-- `crates/rsp-infra/tests/entity_columns.rs`：断言 19 张表的列数与本文档一致（后端无关）。
-- `crates/rsp-infra/tests/sqlite_migrations.rs`：临时 SQLite 文件上执行迁移，断言 19 张表存在、二次执行幂等。
+- `crates/rsp-infra/tests/entity_columns.rs`：断言 21 张表的列数与本文档一致（后端无关）。
+- `crates/rsp-infra/tests/sqlite_migrations.rs`：临时 SQLite 文件上执行迁移，断言 21 张表存在、二次执行幂等。
 - `crates/rsp-api/tests/sqlite_backend.rs`：SQLite 后端启动应用，覆盖健康检查、仓库 CRUD、仪表盘统计、
   Cargo 检索计数与 rustup channel 提升（`FOR UPDATE` 降级路径）。
 - PostgreSQL 回归：`RSP_MIGRATIONS_DIR=$PWD/migrations cargo test --workspace` 必须保持全绿。

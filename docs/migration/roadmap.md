@@ -60,7 +60,7 @@ Java → Rust 迁移的阶段划分、每阶段交付物与验收标准，以及
 
 交付：
 
-- SeaORM 实体与迁移，覆盖 19 张表与全部索引
+- SeaORM 实体与迁移，覆盖 21 张表与全部索引
 - 连接池、事务封装、健康检查
 
 验收：
@@ -196,7 +196,7 @@ Java → Rust 迁移的阶段划分、每阶段交付物与验收标准，以及
    与 `spawn_import_staging_cleanup`。
 
 4. OpenAPI 文档与在线调试：`crates/rsp-api/src/openapi/`（`document.rs`、`documented.rs`、`schema.rs`、
-   `support.rs`、`routes.rs`）声明 97 条路径与 43 个组件 schema，路径与 axum 路由同源，不再单独维护路径清单，
+   `support.rs`、`routes.rs`）声明 100 条路径与 45 个组件 schema，路径与 axum 路由同源，不再单独维护路径清单，
    暴露 `GET /api/openapi.json` 与 `/swagger-ui*`；集成测试 `crates/rsp-api/tests/openapi.rs` 覆盖
    路径完整性、`$ref` 可解析、标签与服务地址、Swagger UI 首页/静态资源/未命中 404。
    协议说明见 `docs/protocols/openapi.md`。
@@ -219,7 +219,7 @@ Java → Rust 迁移的阶段划分、每阶段交付物与验收标准，以及
 1. 后端选择：`rsp_infra::db::connect` 按 `database.url` 的 scheme 分派 PostgreSQL 与 SQLite；
    SQLite 设置 `create_if_missing`、`journal_mode=WAL`、`synchronous=NORMAL`、`foreign_keys=ON`、
    `busy_timeout=acquire_timeout_ms`，`min_connections` 规整为 1。协议见 `docs/architecture/database.md`。
-2. 方言迁移脚本：`migrations/sqlite/20260101000000_init_schema.sql`，19 张表与 60 条索引与 PostgreSQL 版一一对应；
+2. 方言迁移脚本：`migrations/sqlite/20260101000000_init_schema.sql`，19 张表与 60 条索引与 PostgreSQL 版一一对应（另加 crate 元数据扩展与 Webhook 订阅两份迁移）；
    执行器按顶层 `;` 拆分语句，`rsp_schema_migrations` 与业务表同库。
 3. 消除 PostgreSQL 专属：`rsp_infra::db::placeholder_of` 与 `supports_row_lock` 收敛方言判断；
    仪表盘 SUM 聚合显式 `CAST(... AS BIGINT)`；Cargo 检索计数改用后端占位符；

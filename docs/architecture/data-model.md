@@ -41,6 +41,8 @@ PostgreSQL 与 SQLite 的列类型映射见 [database.md](database.md#方言差�
 | `rustup_sync_task_proxy` | rustup 同步任务代理快照表 | 19 |
 | `rustup_target_matrix` | rustup host target 矩阵表 | 9 |
 | `sha256_mtime_cache` | SHA-256 mtime 缓存表 | 6 |
+| `webhook_endpoint` | Webhook 订阅端点表 | 9 |
+| `webhook_delivery` | Webhook 投递记录表 | 12 |
 
 ## artifact
 
@@ -566,18 +568,64 @@ SHA-256 mtime 缓存表
 
 - `uk_sha256_cache_path`（UNIQUE）`file_path` —— 文件路径唯一索引
 
+## webhook_endpoint
+
+Webhook 订阅端点表
+
+| 列 | 类型 | 长度 | 非空 | 说明 |
+| --- | --- | --- | --- | --- |
+| `id` | INT8 | - | YES | 主键 ID |
+| `name` | VARCHAR | 128 | YES | 订阅名称 |
+| `url` | VARCHAR | 2048 | YES | 回调地址，必须为 http/https 绝对地址 |
+| `secret` | VARCHAR | 256 | YES | HMAC-SHA256 签名密钥，长度 16–256 |
+| `events_json` | TEXT | - | YES | 订阅的事件类型 code 数组（JSON） |
+| `enabled` | BOOL | - | YES | 是否启用 |
+| `description` | VARCHAR | 1024 |  | 备注 |
+| `created_at` | TIMESTAMPTZ | - | YES | 创建时间 |
+| `updated_at` | TIMESTAMPTZ | - | YES | 更新时间 |
+
+索引：
+
+- `uk_webhook_endpoint_url`（UNIQUE）`url` —— 回调地址唯一索引
+- `idx_webhook_endpoint_enabled`（INDEX）`enabled` —— 按启用状态筛选
+
+## webhook_delivery
+
+Webhook 投递记录表
+
+| 列 | 类型 | 长度 | 非空 | 说明 |
+| --- | --- | --- | --- | --- |
+| `id` | INT8 | - | YES | 主键 ID，同时作为 `X-RSP-Delivery` 请求头取值 |
+| `endpoint_id` | INT8 | - | YES | 订阅 ID |
+| `event_type` | INT4 | - | YES | 事件类型 code |
+| `event_key` | VARCHAR | 512 | YES | 事件业务键，如 `hosted:demo:1.0.0` |
+| `payload_json` | TEXT | - | YES | 投递体（JSON），上限 65536 字节 |
+| `status` | INT4 | - | YES | 投递状态 code |
+| `attempts` | INT4 | - | YES | 已尝试次数，含首次 |
+| `last_error` | VARCHAR | 2048 |  | 最近一次失败原因 |
+| `response_status` | INT4 | - |  | 最近一次上游 HTTP 状态码 |
+| `next_retry_at` | TIMESTAMPTZ | - | YES | 下次可投递时间，`<= now` 才被循环取出 |
+| `created_at` | TIMESTAMPTZ | - | YES | 创建时间 |
+| `updated_at` | TIMESTAMPTZ | - | YES | 更新时间 |
+
+索引：
+
+- `idx_webhook_delivery_endpoint`（INDEX）`endpoint_id,id` —— 按订阅倒序查投递记录
+- `idx_webhook_delivery_pending`（INDEX）`status,next_retry_at` —— 投递循环取到期记录
+
 ## Rust 侧落地
 
-- 迁移共两份：`20260101000000_init_schema.sql`（19 张表 + 60 条索引）与 `20261203000000_crate_metadata.sql`
-  （crate_version 扩展 11 列 + 1 条索引），PostgreSQL 版本在 `migrations/`，SQLite 版本在 `migrations/sqlite/`，
-  两侧版本号必须一致（`verify_versions_align` 校验）；合计 19 张表 + 61 条索引，初始结构全部 `IF NOT EXISTS`，可重复执行。
+- 迁移共三份：`20260101000000_init_schema.sql`（19 张表 + 60 条索引）、`20261203000000_crate_metadata.sql`
+  （crate_version 扩展 11 列 + 1 条索引）与 `20261204000000_webhook.sql`（webhook_endpoint / webhook_delivery
+  两张表 + 4 条索引），PostgreSQL 版本在 `migrations/`，SQLite 版本在 `migrations/sqlite/`，
+  两侧版本号必须一致（`verify_versions_align` 校验）；合计 21 张表 + 65 条索引，初始结构全部 `IF NOT EXISTS`，可重复执行。
 - 实体：`crates/rsp-infra/src/entity/`，每个表一个文件，由 `DeriveEntityModel` 生成 `Entity` / `Column` / `ActiveModel`。
 - 迁移执行：`rsp_infra::run_migrations(&db)` 读取迁移目录下全部 `.sql`（按 `db.get_database_backend()` 选择
   `migrations/` 或 `migrations/sqlite/`），按文件名前缀版本号排序，已应用版本记录在
   `rsp_schema_migrations(version, file_name, applied_at)`，每个文件在独立事务内执行；SQLite 下按顶层 `;` 拆分逐条执行。
   详见 [database.md](database.md)。
 - 保留字列：`job.type` 在 Rust 中映射为 `job_type` 字段 + `#[sea_orm(column_name = "type")]`。
-- 一致性校验：`crates/rsp-infra/tests/entity_columns.rs` 断言 19 张表的列数与本文档一致；
+- 一致性校验：`crates/rsp-infra/tests/entity_columns.rs` 断言 21 张表的列数与本文档一致；
   `crates/rsp-infra/tests/sqlite_migrations.rs` 在临时 SQLite 文件上执行迁移并核对表与幂等性；
   `crates/rsp-infra/examples/schema_verify.rs` 在独立 PostgreSQL schema 中执行迁移并核对表与列数（仅 PG）。
 - 时间列在实体中为 `DateTimeWithTimeZone`，`sha256_mtime_cache.mtime` / `last_accessed_at` 为毫秒时间戳 `i64`，不转时间类型。

@@ -10,6 +10,7 @@ use super::{
     spawn_chunk_upload_cleanup, spawn_export_retention_cleanup, spawn_import_staging_cleanup,
     spawn_local_scan_scheduler, spawn_proxy_cache_cleanup, spawn_rustup_multivolume_cleanup,
     spawn_rustup_release_scheduler, spawn_rustup_sync_counter_refresh, spawn_sha256_cache_cleanup,
+    spawn_webhook_dispatch,
 };
 use crate::state::AppState;
 
@@ -59,6 +60,10 @@ impl BackgroundTasks {
             tasks.cancel.clone(),
         ));
         tasks.track(spawn_rustup_sync_counter_refresh(
+            Arc::clone(&state),
+            tasks.cancel.clone(),
+        ));
+        tasks.track(spawn_webhook_dispatch(
             Arc::clone(&state),
             tasks.cancel.clone(),
         ));

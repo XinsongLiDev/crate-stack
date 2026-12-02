@@ -224,6 +224,21 @@ fn apply_env(config: &mut Config) -> Result<(), ConfigError> {
     if let Some(value) = env("RSP_CARGO__GOVERNANCE__LICENSE_EXEMPT_CRATES") {
         config.cargo.governance.license_exempt_crates = split_list(&value);
     }
+    if let Some(value) = parse_env::<bool>("RSP_WEBHOOK__ENABLED")? {
+        config.webhook.enabled = value;
+    }
+    if let Some(value) = parse_env::<u64>("RSP_WEBHOOK__DISPATCH_DELAY_MS")? {
+        config.webhook.dispatch_delay_ms = value;
+    }
+    if let Some(value) = parse_env::<u64>("RSP_WEBHOOK__TIMEOUT_MS")? {
+        config.webhook.timeout_ms = value;
+    }
+    if let Some(value) = parse_env::<u32>("RSP_WEBHOOK__MAX_ATTEMPTS")? {
+        config.webhook.max_attempts = value;
+    }
+    if let Some(value) = parse_env::<u64>("RSP_WEBHOOK__RETRY_BACKOFF_MS")? {
+        config.webhook.retry_backoff_ms = value;
+    }
     if let Some(value) = env("RSP_PROXY__RUSTUP__CLIENT_DIST_SERVER") {
         let trimmed = value.trim();
         config.proxy.rustup.client_dist_server = (!trimmed.is_empty()).then(|| trimmed.to_owned());
@@ -422,6 +437,21 @@ fn validate(config: &Config) -> Result<(), ConfigError> {
     if config.job_queue.recover_lookback_ms == 0 {
         return Err(ConfigError::Invalid(
             "job_queue.recover_lookback_ms 必须大于 0".to_owned(),
+        ));
+    }
+    if config.webhook.dispatch_delay_ms == 0 {
+        return Err(ConfigError::Invalid(
+            "webhook.dispatch_delay_ms 必须大于 0".to_owned(),
+        ));
+    }
+    if config.webhook.timeout_ms == 0 {
+        return Err(ConfigError::Invalid(
+            "webhook.timeout_ms 必须大于 0".to_owned(),
+        ));
+    }
+    if config.webhook.max_attempts == 0 {
+        return Err(ConfigError::Invalid(
+            "webhook.max_attempts 必须大于 0".to_owned(),
         ));
     }
     if config.proxy.presets.external_path.trim().is_empty() {

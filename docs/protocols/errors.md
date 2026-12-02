@@ -294,6 +294,11 @@
 | 284 | `PROXY_PRESET_FILE_INVALID` | INTERNAL SERVER ERROR | 代理镜像预设外部文件不合法 |
 | 285 | `REQUEST_TIMEOUT` | REQUEST TIMEOUT | 请求处理超时 |
 | 286 | `CRATE_LICENSE_DENIED` | UNPROCESSABLE ENTITY | crate 许可证不被允许 |
+| 287 | `WEBHOOK_EVENT_INVALID` | BAD REQUEST | Webhook 事件类型不合法 |
+| 288 | `WEBHOOK_NOT_FOUND` | NOT FOUND | Webhook 订阅不存在 |
+| 289 | `WEBHOOK_SECRET_INVALID` | BAD REQUEST | Webhook 签名密钥不合法 |
+| 290 | `WEBHOOK_URL_EXISTS` | CONFLICT | Webhook 回调地址已存在 |
+| 291 | `WEBHOOK_URL_INVALID` | BAD REQUEST | Webhook 回调地址不合法 |
 
 ## 约束
 

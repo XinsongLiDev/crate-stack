@@ -35,6 +35,7 @@ const TAGS: &[(&str, &str)] = &[
     ("rustup 仓库包", "rustup 仓库离线包与导出任务"),
     ("rustup 导出", "rustup 导出任务"),
     ("系统", "仪表盘与网络环境"),
+    ("Webhook", "事件订阅与投递记录"),
 ];
 
 /// 构建完整的 OpenAPI 文档。

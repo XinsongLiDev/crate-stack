@@ -184,6 +184,13 @@ recover_lookback_ms = 86400000
 [chunk_upload]
 session_ttl_ms = 86400000
 cleanup_delay_ms = 900000
+
+[webhook]
+enabled = true
+dispatch_delay_ms = 5000
+timeout_ms = 10000
+max_attempts = 5
+retry_backoff_ms = 30000
 ~~~
 
 ## Rust 侧落地状态
@@ -209,6 +216,7 @@ cleanup_delay_ms = 900000
 | `[proxy.cache]` | `ProxyCacheConfig` | 已实现，`cleanup_delay_ms` 必须大于 0，18 个键全部就位 |
 | `[proxy.presets]` | `ProxyPresetConfig` | 已实现，`external_path` 指向外部 TOML 预设文件；文件不存在时回退 `crates/rsp-platform/src/proxy/preset.rs` 的 11 条内置预设 |
 | `[chunk_upload]` | `ChunkUploadConfig` | 已实现，`session_ttl_ms` 与 `cleanup_delay_ms` 必须大于 0 |
+| `[webhook]` | `WebhookConfig` | 已实现，`dispatch_delay_ms`、`timeout_ms`、`max_attempts` 必须大于 0；`enabled = false` 时管理端接口仍可用，但后台投递循环不启动 |
 | `[local_scan]` | `LocalScanConfig` | 已实现，`fixed_delay_ms` 与 `lease_ttl_ms` 必须大于 0；`max_files_per_run` 为负表示不限、为 0 回退 200 |
 | `[search]` | `SearchConfig` | 已实现，`cache_max_entries` 必须大于 0，默认 512，用于构造 `AppState` 内的 `SearchCache` |
 | `[rustup_release_sync]` | `RustupReleaseSyncConfig` | 已实现，`fixed_delay_ms` 必须大于 0；内置目录编译进二进制，`bundled_catalog_path` 仅用于 `source` 字段展示 |
@@ -244,6 +252,7 @@ cleanup_delay_ms = 900000
 - `job_queue.enabled = false` 时后台任务回退为提交即 `tokio::spawn`，失去并发上限与启动恢复；`worker_count` 为进程内并发执行上限，`queue_capacity` 为待执行队列长度，`retry_count` 为处理器异常退出后的重试次数，`retry_backoff_ms` 为线性退避基数，`recover_pending_on_startup` 控制启动时是否重新投递窗口内遗留的 `Pending` 任务，窗口由 `recover_lookback_ms` 决定。
 - `[proxy.presets]` 的 `external_path` 不能为空；指向的 TOML 文件存在时整体替换内置预设，不存在时回退内置预设（启动日志记录 `source=builtin|external`）。预设校验失败（空列表、`id` 重复、四个端点任一为空、缺少 `hosts`）会使服务启动失败并返回 `PROXY_PRESET_FILE_INVALID`。样例见 `config/proxy-upstream-presets.example.toml`。
 - `cargo.auth.enabled = true` 时，Cargo 客户端请求必须携带 `Authorization` token，认证失败按 `docs/protocols/http.md` 的 Cargo 错误格式返回并附 `WWW-Authenticate: Cargo login_url="{login_url}"`。
+- `[webhook]` 控制供应链事件订阅的投递循环：`enabled = false` 时管理端 `/api/webhooks` 接口仍可用、事件仍写入 `webhook_delivery`，但后台循环不启动（等价「先攒后投」）；`dispatch_delay_ms` 为扫描间隔，`timeout_ms` 为单次 HTTP 投递超时，`max_attempts` 为单条记录最大尝试次数（含首次），`retry_backoff_ms` 为失败重试的线性退避基数（第 n 次失败后等待 `retry_backoff_ms × n` 毫秒）。三个数值项必须大于 0，否则启动即失败。签名算法为 `HMAC-SHA256(secret, timestamp + "." + body)`，请求头 `X-RSP-Signature: sha256=<hex>`、`X-RSP-Event`、`X-RSP-Delivery`、`X-RSP-Timestamp`。环境变量 `RSP_WEBHOOK__ENABLED` / `RSP_WEBHOOK__DISPATCH_DELAY_MS` / `RSP_WEBHOOK__TIMEOUT_MS` / `RSP_WEBHOOK__MAX_ATTEMPTS` / `RSP_WEBHOOK__RETRY_BACKOFF_MS` 可覆盖。
 - `config/default.toml` 为每个可配置项标注了默认值、可选值与推荐值，是配置样例的权威注释版；必须与本节默认值逐项一致，修改默认值需同时改文档、配置样例与 `crates/rsp-config/src/model.rs` 的 `Default` 实现。
 
 ## profile 语义

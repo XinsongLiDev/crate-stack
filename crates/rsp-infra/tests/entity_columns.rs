@@ -78,6 +78,14 @@ fn entity_column_counts_match_documentation() {
             "sha256_mtime_cache",
             column_count::<entity::sha256_mtime_cache::Entity>(),
         ),
+        (
+            "webhook_delivery",
+            column_count::<entity::webhook_delivery::Entity>(),
+        ),
+        (
+            "webhook_endpoint",
+            column_count::<entity::webhook_endpoint::Entity>(),
+        ),
     ];
 
     let expected = [
@@ -100,6 +108,8 @@ fn entity_column_counts_match_documentation() {
         ("rustup_sync_task_proxy", 19),
         ("rustup_target_matrix", 9),
         ("sha256_mtime_cache", 6),
+        ("webhook_delivery", 12),
+        ("webhook_endpoint", 9),
     ];
 
     assert_eq!(cases, expected.to_vec());

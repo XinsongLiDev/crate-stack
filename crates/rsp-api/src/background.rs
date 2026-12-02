@@ -428,3 +428,46 @@ pub fn spawn_rustup_sync_counter_refresh(
         }
     }))
 }
+
+/// 启动 Webhook 投递循环。
+///
+/// 事件订阅产生记录后由该循环扫描 `webhook_delivery` 中到期未投递的行并 POST 到回调地址。
+/// 未配置数据库或 `webhook.enabled = false` 时不启动。
+pub fn spawn_webhook_dispatch(
+    state: Arc<AppState>,
+    cancel: CancellationToken,
+) -> Option<JoinHandle<()>> {
+    if !state.config().webhook.enabled {
+        tracing::info!("Webhook 投递已禁用，跳过启动投递循环");
+        return None;
+    }
+    let Some(database) = state.database().cloned() else {
+        tracing::warn!("数据库不可用，跳过启动 Webhook 投递循环");
+        return None;
+    };
+    let config = state.config();
+    let service = rsp_platform::WebhookService::new(database).with_dispatch_policy(
+        config.webhook.timeout_ms,
+        config.webhook.max_attempts,
+        config.webhook.retry_backoff_ms,
+    );
+    let delay = std::time::Duration::from_millis(config.webhook.effective_dispatch_delay_ms());
+    Some(tokio::spawn(async move {
+        let mut ticker = tokio::time::interval(delay);
+        tokio::select! {
+            _ = cancel.cancelled() => return,
+            _ = ticker.tick() => {}
+        }
+        loop {
+            tokio::select! {
+                _ = cancel.cancelled() => return,
+                _ = ticker.tick() => {}
+            }
+            match service.dispatch_pending().await {
+                Ok(0) => {}
+                Ok(count) => tracing::info!(count, "Webhook 投递完成"),
+                Err(error) => tracing::warn!(%error, "Webhook 投递失败，将在下一周期重试"),
+            }
+        }
+    }))
+}

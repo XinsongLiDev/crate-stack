@@ -15,5 +15,5 @@ pub use model::{
     LicenseUnknownPolicy, LocalScanConfig, LogFormat, LogTimezone, LoggingConfig, ProxyCacheConfig,
     ProxyConcurrencyConfig, ProxyConfig, ProxyPresetConfig, RustupDownloadConfig,
     RustupReleaseSyncConfig, RustupSyncConfig, RustupUpstreamConfig, SearchConfig, ServerConfig,
-    StorageConfig,
+    StorageConfig, WebhookConfig,
 };

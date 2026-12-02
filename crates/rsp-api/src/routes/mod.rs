@@ -18,3 +18,4 @@ pub mod rustup_repository;
 pub mod rustup_snapshot;
 pub mod rustup_sync_task;
 pub mod system;
+pub mod webhook;

@@ -32,6 +32,7 @@ pub struct Config {
     pub import_staging: ImportStagingConfig,
     pub job_queue: JobQueueConfig,
     pub proxy: ProxyConfig,
+    pub webhook: WebhookConfig,
 }
 
 /// HTTP 服务配置。
@@ -1092,6 +1093,45 @@ impl JobQueueConfig {
             1
         } else {
             self.queue_capacity
+        }
+    }
+}
+
+/// Webhook 投递配置。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct WebhookConfig {
+    /// 是否启用 Webhook 投递循环，默认 true；关闭后事件仍入队但不投递。
+    pub enabled: bool,
+    /// 投递循环执行间隔，默认 5000 ms。
+    pub dispatch_delay_ms: u64,
+    /// 单次投递超时，默认 10000 ms。
+    pub timeout_ms: u64,
+    /// 单条投递最大尝试次数（含首次），默认 5。
+    pub max_attempts: u32,
+    /// 失败重试退避基数，默认 30000 ms；按尝试次数线性放大。
+    pub retry_backoff_ms: u64,
+}
+
+impl Default for WebhookConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            dispatch_delay_ms: 5_000,
+            timeout_ms: 10_000,
+            max_attempts: 5,
+            retry_backoff_ms: 30_000,
+        }
+    }
+}
+
+impl WebhookConfig {
+    /// 生效的投递间隔：0 回退 5000 ms。
+    pub fn effective_dispatch_delay_ms(&self) -> u64 {
+        if self.dispatch_delay_ms == 0 {
+            5_000
+        } else {
+            self.dispatch_delay_ms
         }
     }
 }
