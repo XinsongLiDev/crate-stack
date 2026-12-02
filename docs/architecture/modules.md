@@ -99,7 +99,7 @@ rustup 域同样按职责分文件，其中同步任务是最大的单域：
 | --- | --- |
 | `crates/rsp-api/src/router.rs` | 合并全部领域路由并套通用中间件与鉴权层 |
 | `crates/rsp-api/src/routes/` | 20 个子模块，与领域一一对应，只做参数提取与响应包装 |
-| `crates/rsp-api/src/auth.rs` | 管理端认证层与 `PROTECTED_PATTERNS`（18 条 Ant 模式） |
+| `crates/rsp-api/src/auth.rs` | 管理端认证层与 `PROTECTED_PATTERNS`（19 条 Ant 模式） |
 | `crates/rsp-api/src/cargo_auth.rs` | Cargo 发布令牌认证中间件与 `PUBLIC_PATTERNS` |
 | `crates/rsp-api/src/openapi/` | OpenAPI 3.1 文档与 Swagger UI，见 `docs/protocols/openapi.md` |
 | `crates/rsp-api/src/background.rs` | 后台定时任务：分片上传清理、导出保留清理、导入 staging 清理、本地扫描调度、rustup 多卷清理、发布目录同步、代理缓存治理、SHA-256 缓存清理、rustup 同步任务统计刷新、Webhook 事件投递 |

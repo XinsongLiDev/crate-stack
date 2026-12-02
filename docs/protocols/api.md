@@ -478,6 +478,8 @@
 | DELETE | `/api/webhooks/{webhook_id}` | `deleteWebhook` |
 | GET | `/api/webhooks/{webhook_id}/deliveries` | `listWebhookDeliveries` |
 
+六个端点均为管理端接口，受 `AdminAuthLayer` 保护（`/api/webhooks/**` 在 `PROTECTED_PATTERNS` 内）。
+
 订阅对象字段：`id`、`name`、`url`、`secret`（响应中固定为 `********`）、`events`（int code 数组）、`enabled`、`description`、`createdAt`、`updatedAt`。
 创建时 `secret` 长度必须为 16–256，`url` 必须是 http/https 绝对地址且全局唯一（重复返回 409 `WEBHOOK_URL_EXISTS`），`events` 非空且每项必须是已登记的事件类型 code（未知返回 400 `WEBHOOK_EVENT_INVALID`）。
 

@@ -38,6 +38,7 @@ const PROTECTED_PATTERNS: &[&str] = &[
     "/api/rustup/sync-tasks/**",
     "/api/rustup/releases/**",
     "/api/rustup/export-tasks/**",
+    "/api/webhooks/**",
 ];
 
 /// 免认证路径，即使落在受保护前缀内也直接放行。
@@ -141,6 +142,8 @@ mod tests {
         assert!(is_protected("/api/jobs/12"));
         assert!(is_protected("/api/cargo/hosted/versions"));
         assert!(is_protected("/api/cargo/hosted/indexes/rebuild"));
+        assert!(is_protected("/api/webhooks"));
+        assert!(is_protected("/api/webhooks/1/deliveries"));
     }
 
     #[test]
