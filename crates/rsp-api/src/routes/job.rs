@@ -90,7 +90,8 @@ async fn create_rustup_sync(
     body: Option<Json<CreateRustupSyncTaskRequest>>,
 ) -> Result<Json<ApiResult<JobView>>, ApiError> {
     crate::routes::rustup_sync_task::ensure_online(&state).await?;
-    let task = crate::routes::rustup_sync_task::service(&state)?
+    let task = state
+        .rustup_sync_task_service()?
         .create_task(body.map(|Json(request)| request))
         .await
         .map_err(ApiError::from)?;

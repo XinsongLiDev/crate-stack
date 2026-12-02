@@ -112,6 +112,19 @@ impl AppState {
     }
 
     /// 本地文件存储。
+    /// 构造 rustup 同步任务服务，统一注入配置、数据库、存储与任务队列。
+    pub fn rustup_sync_task_service(
+        &self,
+    ) -> Result<rsp_rustup::RustupSyncTaskService, rsp_common::AppError> {
+        let database = self.require_database()?.clone();
+        Ok(rsp_rustup::RustupSyncTaskService::new(
+            database,
+            self.config().clone(),
+            self.storage().clone(),
+        )
+        .with_queue(self.job_queue().cloned()))
+    }
+
     pub fn storage(&self) -> &LocalStorage {
         &self.storage
     }

@@ -5,6 +5,7 @@
 
 use chrono::Utc;
 use rsp_common::{AppError, ErrorCode, PageResult, normalize_page, normalize_size};
+use rsp_config::CargoAuthConfig;
 use rsp_infra::entity::cargo_crate_owner::{Column as OwnerColumn, Entity as OwnerEntity};
 use rsp_infra::entity::cargo_user::{self, Column, Entity};
 use sea_orm::{
@@ -21,6 +22,8 @@ pub const USERNAME_MIN_LEN: usize = 3;
 pub const USERNAME_MAX_LEN: usize = 128;
 /// 用户描述最大长度。
 pub const DESCRIPTION_MAX_LEN: usize = 512;
+/// last_used_at 更新节流间隔。
+const LAST_USED_UPDATE_INTERVAL: chrono::Duration = chrono::Duration::minutes(10);
 
 /// Cargo 用户业务服务。
 #[derive(Debug, Clone)]
@@ -162,6 +165,68 @@ impl CargoUserService {
         })
         .await
         .map_err(map_txn_error)
+    }
+
+    /// 校验 Cargo token，命中启用用户时返回用户名并按需刷新 last_used_at。
+    ///
+    /// 兼容历史明文 token：命中后自动升级为摘要。
+    pub async fn authenticate(
+        &self,
+        raw_token: &str,
+        config: &CargoAuthConfig,
+    ) -> Result<Option<String>, AppError> {
+        let token = raw_token.trim();
+        if token.is_empty() {
+            return Ok(None);
+        }
+        let hashed = hash_token(token);
+        let found = Entity::find()
+            .filter(Column::Token.eq(hashed.as_str()))
+            .filter(Column::Enabled.eq(true))
+            .one(&self.db)
+            .await
+            .map_err(map_db_error)?;
+        let user = match found {
+            Some(user) => user,
+            None => {
+                let plain = Entity::find()
+                    .filter(Column::Token.eq(token))
+                    .filter(Column::Enabled.eq(true))
+                    .one(&self.db)
+                    .await
+                    .map_err(map_db_error)?;
+                let Some(user) = plain else {
+                    return Ok(None);
+                };
+                let active = cargo_user::ActiveModel {
+                    id: Set(user.id),
+                    token: Set(hashed),
+                    ..Default::default()
+                };
+                if let Err(error) = active.update(&self.db).await {
+                    tracing::warn!(error = %error, "升级明文 Cargo token 失败");
+                }
+                user
+            }
+        };
+        if config.update_last_used_time {
+            let now = Utc::now().fixed_offset();
+            let should_touch = match user.last_used_at {
+                None => true,
+                Some(value) => value.with_timezone(&Utc) + LAST_USED_UPDATE_INTERVAL < Utc::now(),
+            };
+            if should_touch {
+                let active = cargo_user::ActiveModel {
+                    id: Set(user.id),
+                    last_used_at: Set(Some(now)),
+                    ..Default::default()
+                };
+                if let Err(error) = active.update(&self.db).await {
+                    tracing::warn!(error = %error, "更新 Cargo token 最近使用时间失败");
+                }
+            }
+        }
+        Ok(Some(user.username))
     }
 
     /// 按用户名查询用户记录。

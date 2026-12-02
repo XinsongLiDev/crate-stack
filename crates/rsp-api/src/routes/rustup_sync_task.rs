@@ -6,14 +6,11 @@ use axum::extract::{Path, Query, State};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use rsp_common::{ApiResult, PageResult};
-use rsp_config::Config;
-use rsp_infra::storage::LocalStorage;
 use rsp_platform::environment::EnvironmentService;
 use rsp_rustup::{
     CreateRustupSyncTaskRequest, RustupSyncTaskControlView, RustupSyncTaskFileView,
-    RustupSyncTaskLiveView, RustupSyncTaskService, RustupSyncTaskView,
+    RustupSyncTaskLiveView, RustupSyncTaskView,
 };
-use sea_orm::DatabaseConnection;
 use serde::Deserialize;
 
 use crate::error::ApiError;
@@ -80,23 +77,12 @@ pub struct TaskDeleteQuery {
     pub force: Option<bool>,
 }
 
-/// 构造 rustup 同步任务服务，注入进程内任务队列。
-pub(crate) fn service(state: &AppState) -> Result<RustupSyncTaskService, ApiError> {
-    let database: &DatabaseConnection = state.require_database()?;
-    let storage: &LocalStorage = state.storage();
-    let config: &Config = state.config();
-    Ok(
-        RustupSyncTaskService::new(database.clone(), config.clone(), storage.clone())
-            .with_queue(state.job_queue().cloned()),
-    )
-}
-
 async fn create_task(
     State(state): State<Arc<AppState>>,
     body: Option<Json<CreateRustupSyncTaskRequest>>,
 ) -> Result<Json<ApiResult<RustupSyncTaskView>>, ApiError> {
     ensure_online(&state).await?;
-    let service = service(&state)?;
+    let service = state.rustup_sync_task_service()?;
     let request = body.map(|Json(request)| request);
     let task = service.create_task(request).await?;
     Ok(Json(ApiResult::ok(
@@ -109,7 +95,7 @@ async fn list_tasks(
     State(state): State<Arc<AppState>>,
     Query(query): Query<TaskListQuery>,
 ) -> Result<Json<ApiResult<PageResult<RustupSyncTaskView>>>, ApiError> {
-    let service = service(&state)?;
+    let service = state.rustup_sync_task_service()?;
     let page = service.list(query.page, query.size, query.status).await?;
     Ok(Json(ApiResult::ok(
         page,
@@ -121,7 +107,7 @@ async fn get_task(
     State(state): State<Arc<AppState>>,
     Path(task_id): Path<i64>,
 ) -> Result<Json<ApiResult<RustupSyncTaskView>>, ApiError> {
-    let service = service(&state)?;
+    let service = state.rustup_sync_task_service()?;
     let task = service.get(task_id).await?;
     Ok(Json(ApiResult::ok(
         task,
@@ -134,7 +120,7 @@ async fn list_files(
     Path(task_id): Path<i64>,
     Query(query): Query<TaskFileQuery>,
 ) -> Result<Json<ApiResult<PageResult<RustupSyncTaskFileView>>>, ApiError> {
-    let service = service(&state)?;
+    let service = state.rustup_sync_task_service()?;
     let page = service
         .list_files(task_id, query.page, query.size, query.status)
         .await?;
@@ -149,7 +135,7 @@ async fn live_task(
     Path(task_id): Path<i64>,
     Query(query): Query<TaskLiveQuery>,
 ) -> Result<Json<ApiResult<RustupSyncTaskLiveView>>, ApiError> {
-    let service = service(&state)?;
+    let service = state.rustup_sync_task_service()?;
     let live = service
         .live(task_id, query.file_page, query.file_size, query.file_status)
         .await?;
@@ -163,7 +149,7 @@ async fn pause_task(
     State(state): State<Arc<AppState>>,
     Path(task_id): Path<i64>,
 ) -> Result<Json<ApiResult<RustupSyncTaskControlView>>, ApiError> {
-    let service = service(&state)?;
+    let service = state.rustup_sync_task_service()?;
     let result = service.pause(task_id).await?;
     Ok(Json(ApiResult::ok(
         result,
@@ -176,7 +162,7 @@ async fn resume_task(
     Path(task_id): Path<i64>,
 ) -> Result<Json<ApiResult<RustupSyncTaskControlView>>, ApiError> {
     ensure_online(&state).await?;
-    let service = service(&state)?;
+    let service = state.rustup_sync_task_service()?;
     let result = service.resume(task_id).await?;
     Ok(Json(ApiResult::ok(
         result,
@@ -188,7 +174,7 @@ async fn stop_task(
     State(state): State<Arc<AppState>>,
     Path(task_id): Path<i64>,
 ) -> Result<Json<ApiResult<RustupSyncTaskControlView>>, ApiError> {
-    let service = service(&state)?;
+    let service = state.rustup_sync_task_service()?;
     let result = service.stop(task_id).await?;
     Ok(Json(ApiResult::ok(
         result,
@@ -200,7 +186,7 @@ async fn cancel_task(
     State(state): State<Arc<AppState>>,
     Path(task_id): Path<i64>,
 ) -> Result<Json<ApiResult<RustupSyncTaskControlView>>, ApiError> {
-    let service = service(&state)?;
+    let service = state.rustup_sync_task_service()?;
     let result = service.cancel(task_id).await?;
     Ok(Json(ApiResult::ok(
         result,
@@ -213,7 +199,7 @@ async fn retry_failed(
     Path(task_id): Path<i64>,
 ) -> Result<Json<ApiResult<RustupSyncTaskControlView>>, ApiError> {
     ensure_online(&state).await?;
-    let service = service(&state)?;
+    let service = state.rustup_sync_task_service()?;
     let result = service.retry_failed(task_id).await?;
     Ok(Json(ApiResult::ok(
         result,
@@ -226,7 +212,7 @@ async fn delete_task(
     Path(task_id): Path<i64>,
     Query(query): Query<TaskDeleteQuery>,
 ) -> Result<Json<ApiResult<()>>, ApiError> {
-    let service = service(&state)?;
+    let service = state.rustup_sync_task_service()?;
     service
         .delete(task_id, query.force.unwrap_or(false))
         .await?;

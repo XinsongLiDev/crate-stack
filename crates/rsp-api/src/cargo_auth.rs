@@ -9,12 +9,9 @@ use axum::extract::{Request, State};
 use axum::http::{HeaderName, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
-use chrono::{Duration, Utc};
-use rsp_cargo::{CargoErrorResponse, hash_token};
+use rsp_cargo::{CargoErrorResponse, CargoUserService};
 use rsp_common::ErrorCode;
 use rsp_config::Config;
-use rsp_infra::entity::cargo_user::{self, Column, Entity};
-use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, Set};
 
 use crate::state::AppState;
 
@@ -36,9 +33,6 @@ const PUBLIC_PATTERNS: &[&str] = &[
     "/api/cargo/*/versions",
     "/api/cargo/*/indexes/rebuild",
 ];
-
-/// last_used_at 更新节流间隔。
-const LAST_USED_UPDATE_INTERVAL: Duration = Duration::minutes(10);
 
 /// 判断路径是否需要 Cargo token 认证。
 pub fn is_protected(path: &str) -> bool {
@@ -109,7 +103,10 @@ pub async fn cargo_auth(
             &login_url,
         );
     };
-    match authenticate(db, raw.trim(), config).await {
+    match CargoUserService::new(db.clone())
+        .authenticate(raw.trim(), &config.cargo.auth)
+        .await
+    {
         Ok(Some(username)) => {
             let mut request = request;
             request.extensions_mut().insert(CargoUser { username });
@@ -130,62 +127,6 @@ pub async fn cargo_auth(
                 &login_url,
             )
         }
-    }
-}
-
-/// 校验 token 并返回用户名；无效返回 None。
-async fn authenticate(
-    db: &DatabaseConnection,
-    token: &str,
-    config: &Config,
-) -> Result<Option<String>, sea_orm::DbErr> {
-    let hashed = hash_token(token);
-    let found = Entity::find()
-        .filter(Column::Token.eq(hashed.as_str()))
-        .filter(Column::Enabled.eq(true))
-        .one(db)
-        .await?;
-    let user = match found {
-        Some(user) => user,
-        None => {
-            // 兼容历史明文 token：命中后自动升级为摘要。
-            let plain = Entity::find()
-                .filter(Column::Token.eq(token))
-                .filter(Column::Enabled.eq(true))
-                .one(db)
-                .await?;
-            let Some(user) = plain else {
-                return Ok(None);
-            };
-            let active = cargo_user::ActiveModel {
-                id: Set(user.id),
-                token: Set(hashed.clone()),
-                ..Default::default()
-            };
-            if let Err(error) = Entity::update(active).exec(db).await {
-                tracing::warn!(error = %error, "升级明文 Cargo token 失败");
-            }
-            user
-        }
-    };
-    if config.cargo.auth.update_last_used_time && should_touch(&user) {
-        let active = cargo_user::ActiveModel {
-            id: Set(user.id),
-            last_used_at: Set(Some(Utc::now().fixed_offset())),
-            ..Default::default()
-        };
-        if let Err(error) = Entity::update(active).exec(db).await {
-            tracing::warn!(error = %error, "更新 Cargo token 最近使用时间失败");
-        }
-    }
-    Ok(Some(user.username))
-}
-
-/// 判断是否需要刷新 last_used_at。
-fn should_touch(user: &cargo_user::Model) -> bool {
-    match user.last_used_at {
-        None => true,
-        Some(value) => value.with_timezone(&Utc) + LAST_USED_UPDATE_INTERVAL < Utc::now(),
     }
 }
 
