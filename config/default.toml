@@ -163,6 +163,17 @@ release_age_min_minutes = 1440
 # 不参与发布年龄过滤的 crate 名，逗号分隔。默认 []（空）；可选 crate 名列表。
 # 推荐：只放行经过人工审定的内部依赖。环境变量：RSP_CARGO__GOVERNANCE__RELEASE_AGE_EXEMPT_CRATES
 release_age_exempt_crates = []
+# 是否在发布时按 SPDX 许可证过滤。默认 false；可选 true/false。
+# 推荐：受控仓库改 true 并在 license_allowed 列出白名单。环境变量：RSP_CARGO__GOVERNANCE__LICENSE_FILTER_ENABLED
+license_filter_enabled = false
+# 允许的 SPDX 许可证标识符，支持 WITH 例外的写法，例如 "Apache-2.0 WITH LLVM-exception"。
+# 默认为空；启用过滤时必须非空，否则启动失败。环境变量：RSP_CARGO__GOVERNANCE__LICENSE_ALLOWED（逗号分隔）
+license_allowed = []
+# 许可证缺失或 SPDX 表达式无法解析时的处理策略。默认 "deny"；可选 "allow"/"deny"。
+# 推荐：保持 "deny"。环境变量：RSP_CARGO__GOVERNANCE__LICENSE_UNKNOWN_POLICY
+license_unknown_policy = "deny"
+# 不参与许可证过滤的 crate 名（小写比较）。默认为空。环境变量：RSP_CARGO__GOVERNANCE__LICENSE_EXEMPT_CRATES（逗号分隔）
+license_exempt_crates = []
 
 [chunk_upload]
 # 分片上传会话空闲过期时间（毫秒）。默认 86400000（24 小时）；可选正数（0 会在启动时校验失败）。

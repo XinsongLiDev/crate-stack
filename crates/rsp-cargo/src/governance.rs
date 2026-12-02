@@ -92,6 +92,7 @@ mod tests {
             release_age_enabled: enabled,
             release_age_min_minutes: minutes,
             release_age_exempt_crates: exempt.iter().map(|name| (*name).to_owned()).collect(),
+            ..CargoGovernanceConfig::default()
         }
     }
 

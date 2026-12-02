@@ -6,7 +6,9 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::model::{Config, DEFAULT_PROXY_INDEX_MAX_BYTES, DeploymentMode, LogFormat};
+use crate::model::{
+    Config, DEFAULT_PROXY_INDEX_MAX_BYTES, DeploymentMode, LicenseUnknownPolicy, LogFormat,
+};
 
 /// 默认配置文件相对路径。
 pub const DEFAULT_CONFIG_PATH: &str = "config/default.toml";
@@ -86,6 +88,16 @@ fn parse_env<T: std::str::FromStr>(key: &str) -> Result<Option<T>, ConfigError> 
                 value,
             }),
     }
+}
+
+/// 解析逗号分隔的列表，去空白并丢掉空项。
+fn split_list(value: &str) -> Vec<String> {
+    value
+        .split(',')
+        .map(str::trim)
+        .filter(|item| !item.is_empty())
+        .map(str::to_owned)
+        .collect()
 }
 
 fn apply_env(config: &mut Config) -> Result<(), ConfigError> {
@@ -194,12 +206,23 @@ fn apply_env(config: &mut Config) -> Result<(), ConfigError> {
         config.cargo.governance.release_age_min_minutes = value;
     }
     if let Some(value) = env("RSP_CARGO__GOVERNANCE__RELEASE_AGE_EXEMPT_CRATES") {
-        config.cargo.governance.release_age_exempt_crates = value
-            .split(',')
-            .map(str::trim)
-            .filter(|name| !name.is_empty())
-            .map(str::to_owned)
-            .collect();
+        config.cargo.governance.release_age_exempt_crates = split_list(&value);
+    }
+    if let Some(value) = parse_env::<bool>("RSP_CARGO__GOVERNANCE__LICENSE_FILTER_ENABLED")? {
+        config.cargo.governance.license_filter_enabled = value;
+    }
+    if let Some(value) = env("RSP_CARGO__GOVERNANCE__LICENSE_ALLOWED") {
+        config.cargo.governance.license_allowed = split_list(&value);
+    }
+    if let Some(value) = env("RSP_CARGO__GOVERNANCE__LICENSE_UNKNOWN_POLICY") {
+        config.cargo.governance.license_unknown_policy = LicenseUnknownPolicy::parse(&value)
+            .ok_or_else(|| ConfigError::Env {
+                key: "RSP_CARGO__GOVERNANCE__LICENSE_UNKNOWN_POLICY".to_owned(),
+                value,
+            })?;
+    }
+    if let Some(value) = env("RSP_CARGO__GOVERNANCE__LICENSE_EXEMPT_CRATES") {
+        config.cargo.governance.license_exempt_crates = split_list(&value);
     }
     if let Some(value) = env("RSP_PROXY__RUSTUP__CLIENT_DIST_SERVER") {
         let trimmed = value.trim();
@@ -297,6 +320,14 @@ fn validate(config: &Config) -> Result<(), ConfigError> {
     {
         return Err(ConfigError::Invalid(
             "cargo.governance.release_age_enabled 为 true 时 cargo.governance.release_age_min_minutes 必须大于 0"
+                .to_owned(),
+        ));
+    }
+    if config.cargo.governance.license_filter_enabled
+        && config.cargo.governance.license_allowed.is_empty()
+    {
+        return Err(ConfigError::Invalid(
+            "cargo.governance.license_filter_enabled 为 true 时 cargo.governance.license_allowed 不能为空"
                 .to_owned(),
         ));
     }

@@ -19,6 +19,7 @@ use sea_orm::{
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 use crate::index::CargoIndexPath;
+use crate::license::{LicenseFilter, LicenseVerdict};
 use crate::manifest::CrateMetadata;
 use crate::model::{
     CargoIndexDependency, CargoPublishMetadata, CargoPublishResponse, CargoPublishWarningsResponse,
@@ -170,12 +171,24 @@ where
 pub struct CargoPublishService {
     db: DatabaseConnection,
     storage: LocalStorage,
+    license_filter: LicenseFilter,
 }
 
 impl CargoPublishService {
-    /// 构造服务。
+    /// 构造服务；默认不启用许可证过滤。
     pub fn new(db: DatabaseConnection, storage: LocalStorage) -> Self {
-        Self { db, storage }
+        Self {
+            db,
+            storage,
+            license_filter: LicenseFilter::default(),
+        }
+    }
+
+    /// 注入 SPDX 许可证过滤策略。
+    #[must_use]
+    pub fn with_license_filter(mut self, license_filter: LicenseFilter) -> Self {
+        self.license_filter = license_filter;
+        self
     }
 
     /// 发布 crate，返回可展示的警告列表。
@@ -217,6 +230,17 @@ impl CargoPublishService {
             || manifest.version != crate_version
         {
             return Err(AppError::new(ErrorCode::CrateMetadataMismatch));
+        }
+
+        if let LicenseVerdict::Deny(reason) = self
+            .license_filter
+            .check(&crate_name, manifest.license.as_deref())
+        {
+            tracing::warn!(crate_name = %crate_name, version = %crate_version, %reason, "许可证过滤拒绝发布");
+            return Err(AppError::with_message(
+                ErrorCode::CrateLicenseDenied,
+                format!("crate 许可证不被允许：{reason}"),
+            ));
         }
 
         CargoOwnerService::new(self.db.clone())

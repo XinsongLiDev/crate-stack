@@ -85,6 +85,10 @@ proxy_index_max_bytes = 8388608
 release_age_enabled = false
 release_age_min_minutes = 1440
 release_age_exempt_crates = []
+license_filter_enabled = false
+license_allowed = []
+license_unknown_policy = "deny"
+license_exempt_crates = []
 
 [local_scan]
 enabled = false
@@ -198,7 +202,7 @@ cleanup_delay_ms = 900000
 | `[cargo.auth]` | `CargoAuthConfig` | 已实现 |
 | `[cargo.import]` | `CargoImportConfig` | 已实现 |
 | `[cargo.merge]` | `CargoMergeConfig` | 已实现，`proxy_index_max_bytes` 为 0 时回退 8388608 |
-| `[cargo.governance]` | `CargoGovernanceConfig` | 已实现，发布年龄过滤作用于上游代理索引行；启用时 `release_age_min_minutes` 必须大于 0 |
+| `[cargo.governance]` | `CargoGovernanceConfig` | 已实现，发布年龄过滤作用于上游代理索引行，许可证过滤作用于发布（`PUT /api/cargo/{registry}/api/v1/crates/new`）；启用发布年龄过滤时 `release_age_min_minutes` 必须大于 0，启用许可证过滤时 `license_allowed` 不能为空 |
 | `[proxy.concurrency]` | `ProxyConcurrencyConfig` | 已实现，`effective_max/effective_cargo/effective_rustup` |
 | `[proxy.cargo]` | `CargoUpstreamConfig` | 已实现 |
 | `[proxy.rustup]` | `RustupUpstreamConfig` | 已实现，`dist_server` 为上游回源根、`client_dist_server` 为客户端重写前缀 |
@@ -232,6 +236,7 @@ cleanup_delay_ms = 900000
 - `proxy.cache.eviction_target_percent` 取值必须在 `1..=100`，`swr_max_concurrency` 与 `swr_queue_capacity` 必须大于 0，否则启动即失败。
 - `cargo.merge.proxy_index_max_bytes` 为 0 时回退 `8388608`（8 MiB）；`cargo.import.batch_size` 必须大于 0。
 - `cargo.governance.release_age_enabled = true` 时只丢弃上游代理索引中 `pubtime` 距当前不足 `release_age_min_minutes` 的版本行，本地发布与已缓存的代理制品不受影响；上游行缺少 `pubtime` 或 `pubtime` 无法按 RFC 3339 解析时一律放行（记 `warn` 日志）。`release_age_exempt_crates` 中的名称按小写归一化后匹配，空项忽略。该开关默认关闭，关闭时索引输出与关闭前完全一致。环境变量 `RSP_CARGO__GOVERNANCE__RELEASE_AGE_ENABLED` / `RSP_CARGO__GOVERNANCE__RELEASE_AGE_MIN_MINUTES` / `RSP_CARGO__GOVERNANCE__RELEASE_AGE_EXEMPT_CRATES`（逗号分隔）可覆盖。
+- `cargo.governance.license_filter_enabled = true` 时，发布请求在写入存储前按 `Cargo.toml` 的 `package.license` 做 SPDX 表达式判定：`OR` 分支任一命中允许清单即通过，`AND` 分支每一段都必须命中，`WITH` 例外只缩小匹配范围（允许清单中不带例外的条目对任意例外放行，带例外的条目必须精确匹配），标识符按 ASCII 不区分大小写比较，`+`（or-later）后缀按基础标识符匹配。`license_allowed` 每项可写成 `Apache-2.0` 或 `Apache-2.0 WITH LLVM-exception`；`license_exempt_crates` 中的名称按小写归一化后整 crate 豁免。`package.license` 缺失或表达式无法解析时按 `license_unknown_policy` 处理（`allow` 放行、`deny` 拒绝）。被拒绝的发布返回 HTTP 422 与错误码 `CRATE_LICENSE_DENIED`，不落盘、不入库。该开关默认关闭，关闭时发布行为与关闭前完全一致。环境变量 `RSP_CARGO__GOVERNANCE__LICENSE_FILTER_ENABLED` / `RSP_CARGO__GOVERNANCE__LICENSE_ALLOWED` / `RSP_CARGO__GOVERNANCE__LICENSE_UNKNOWN_POLICY` / `RSP_CARGO__GOVERNANCE__LICENSE_EXEMPT_CRATES` 可覆盖。
 - `[search].cache_max_entries` 为检索缓存单命名空间条目上限，默认 512，必须大于 0；环境变量 `RSP_SEARCH__CACHE_MAX_ENTRIES` 可覆盖。该值替代原先硬编码的 `SEARCH_CACHE_MAXIMUM_SIZE`，仅影响进程内容量，不改变 TTL（30 秒）与淘汰策略；当前值及缓存总条目数可在 `GET /api/system/memory` 的 `searchCacheMaxEntries` / `searchCacheEntries` 字段观察。
 - `local_scan.max_files_per_run` 为负数时不限制单次导入文件数，为 0 时回退 200；`local_scan.sha256_parallelism` 为 0 或负数表示自动；`local_scan.batch_update_size` 不大于 0 时回退 500；`local_scan.import_inbox_root` 为空时取 `{storage.root}/import-inbox`。
 - `export_capacity.min_free_bytes` 为导出前必须保留的磁盘空间（默认 10 GiB）；`safety_factor` 用于放大预估字节数，非有限或非正值回退 1.0；`max_concurrent_jobs` 为进程内并发导出的许可数，0 回退 1。空间不足与并发占满分别返回 `EXPORT_CAPACITY_INSUFFICIENT`、`EXPORT_CAPACITY_BUSY`（HTTP 409）。

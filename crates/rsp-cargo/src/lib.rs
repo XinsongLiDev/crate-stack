@@ -8,6 +8,7 @@ pub mod governance;
 pub mod http_cache;
 pub mod import;
 pub mod index;
+pub mod license;
 pub mod line;
 pub mod local_scan;
 pub mod manifest;
@@ -53,6 +54,7 @@ pub use import::{
     MAX_CHECKSUMS_BYTES, RepositoryImportResult,
 };
 pub use index::{CRATE_NAME_MAX_LEN, CargoIndexPath};
+pub use license::{LicenseFilter, LicenseVerdict};
 pub use local_scan::{
     CARGO_BUNDLES_DIR, CARGO_CRATES_DIR, CreateLocalScanTaskRequest, LocalScanConfigResponse,
     LocalScanFileType, LocalScanItemResponse, LocalScanItemStatus, LocalScanRequest,

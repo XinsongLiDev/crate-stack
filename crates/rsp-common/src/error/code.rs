@@ -350,6 +350,7 @@ error_codes! {
     JobQueueUnavailable => ("JOB_QUEUE_UNAVAILABLE", 503, "任务队列不可用，请稍后重试"),
     ProxyPresetFileInvalid => ("PROXY_PRESET_FILE_INVALID", 500, "代理镜像预设外部文件不合法"),
     RequestTimeout => ("REQUEST_TIMEOUT", 408, "请求处理超时"),
+    CrateLicenseDenied => ("CRATE_LICENSE_DENIED", 422, "crate 许可证不被允许"),
 }
 
 #[cfg(test)]
@@ -391,8 +392,8 @@ mod tests {
     }
 
     #[test]
-    fn catalog_has_285_entries() {
-        assert_eq!(ErrorCode::ALL.len(), 285);
+    fn catalog_has_286_entries() {
+        assert_eq!(ErrorCode::ALL.len(), 286);
     }
 
     #[test]

@@ -710,6 +710,14 @@ pub struct CargoGovernanceConfig {
     pub release_age_min_minutes: u64,
     /// 不参与发布年龄过滤的 crate 名。
     pub release_age_exempt_crates: Vec<String>,
+    /// 是否启用发布时的 SPDX 许可证过滤。
+    pub license_filter_enabled: bool,
+    /// 允许的 SPDX 许可证标识符，支持 `WITH` 例外。
+    pub license_allowed: Vec<String>,
+    /// 许可证缺失或表达式无法解析时的处理策略。
+    pub license_unknown_policy: LicenseUnknownPolicy,
+    /// 不参与许可证过滤的 crate 名。
+    pub license_exempt_crates: Vec<String>,
 }
 
 impl Default for CargoGovernanceConfig {
@@ -718,6 +726,32 @@ impl Default for CargoGovernanceConfig {
             release_age_enabled: false,
             release_age_min_minutes: 1440,
             release_age_exempt_crates: Vec::new(),
+            license_filter_enabled: false,
+            license_allowed: Vec::new(),
+            license_unknown_policy: LicenseUnknownPolicy::Deny,
+            license_exempt_crates: Vec::new(),
+        }
+    }
+}
+
+/// 许可证未知时的处理策略。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LicenseUnknownPolicy {
+    /// 放行：许可证缺失或 SPDX 表达式无法解析仍允许发布。
+    Allow,
+    /// 拒绝（默认）：许可证缺失或表达式无法解析时拒绝发布。
+    #[default]
+    Deny,
+}
+
+impl LicenseUnknownPolicy {
+    /// 解析策略名，允许大小写与前后空白，未知值返回 `None`。
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "allow" => Some(Self::Allow),
+            "deny" => Some(Self::Deny),
+            _ => None,
         }
     }
 }

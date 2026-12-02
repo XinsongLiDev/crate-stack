@@ -16,8 +16,8 @@ use rsp_cargo::{
     CARGO_INDEX_MEDIA_TYPE, CargoApiOkResponse, CargoErrorResponse, CargoIndexRebuildResponse,
     CargoIndexRebuildService, CargoOwnerMutationRequest, CargoOwnerService, CargoProxyCrateService,
     CargoProxyIndexProvider, CargoPublishService, CargoRegistryConfigView, CargoRegistryService,
-    CargoSearchService, CargoUserResponse, CrateVersionView, format_http_date, is_not_modified,
-    normalize_registry_code, read_payload_async, resolve_public_base_url,
+    CargoSearchService, CargoUserResponse, CrateVersionView, LicenseFilter, format_http_date,
+    is_not_modified, normalize_registry_code, read_payload_async, resolve_public_base_url,
 };
 use rsp_common::{ApiResult, AppError, PageResult};
 use serde::Deserialize;
@@ -671,7 +671,8 @@ async fn publish(
             return cargo_error(error);
         }
     };
-    let service = CargoPublishService::new(database, state.storage().clone());
+    let service = CargoPublishService::new(database, state.storage().clone())
+        .with_license_filter(LicenseFilter::from_config(&state.config().cargo.governance));
     let login = publisher.map(|Extension(user)| user.username);
     match service
         .publish(&registry_code, payload, login.as_deref())

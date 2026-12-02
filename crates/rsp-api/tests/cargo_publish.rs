@@ -721,3 +721,84 @@ async fn publish_records_presentation_metadata_and_counts_downloads() {
     assert_eq!(body["data"]["items"][0]["downloads"], json!(1));
     assert_eq!(body["data"]["items"][0]["keywords"][0], json!("demo"));
 }
+
+/// 许可证过滤：表达式不满足允许清单时拒绝发布，返回 422。
+#[tokio::test]
+async fn publish_rejects_license_outside_allow_list() {
+    let Some((state, database)) = prepare_with(|config| {
+        config.cargo.governance.license_filter_enabled = true;
+        config.cargo.governance.license_allowed = vec!["MIT".to_owned()];
+    })
+    .await
+    else {
+        return;
+    };
+    let server = server(state);
+    let body = publish_body(
+        &metadata("demo", "0.1.0"),
+        &crate_archive_with("demo", "0.1.0", "license = \"GPL-3.0-only\"\n"),
+    );
+    let response = server
+        .put("/api/cargo/hosted/api/v1/crates/new")
+        .content_type("application/octet-stream")
+        .bytes(body.into())
+        .await;
+    response.assert_status_unprocessable_entity();
+    let body: Value = response.json();
+    let detail = body["errors"][0]["detail"].as_str().expect("缺少错误详情");
+    assert!(detail.contains("GPL-3.0-only"), "{detail}");
+    let stored = crate_version::Entity::find()
+        .count(&database)
+        .await
+        .expect("统计失败");
+    assert_eq!(stored, 0);
+}
+
+/// 许可证过滤：允许清单命中时可正常发布。
+#[tokio::test]
+async fn publish_accepts_license_in_allow_list() {
+    let Some((state, _database)) = prepare_with(|config| {
+        config.cargo.governance.license_filter_enabled = true;
+        config.cargo.governance.license_allowed = vec!["Apache-2.0".to_owned()];
+    })
+    .await
+    else {
+        return;
+    };
+    let server = server(state);
+    let body = publish_body(
+        &metadata("demo", "0.1.0"),
+        &crate_archive_with("demo", "0.1.0", "license = \"MIT OR Apache-2.0\"\n"),
+    );
+    let response = server
+        .put("/api/cargo/hosted/api/v1/crates/new")
+        .content_type("application/octet-stream")
+        .bytes(body.into())
+        .await;
+    response.assert_status_ok();
+}
+
+/// 许可证过滤：豁免 crate 即使许可证不被允许也放行。
+#[tokio::test]
+async fn publish_exempt_crate_skips_license_filter() {
+    let Some((state, _database)) = prepare_with(|config| {
+        config.cargo.governance.license_filter_enabled = true;
+        config.cargo.governance.license_allowed = vec!["MIT".to_owned()];
+        config.cargo.governance.license_exempt_crates = vec!["demo".to_owned()];
+    })
+    .await
+    else {
+        return;
+    };
+    let server = server(state);
+    let body = publish_body(
+        &metadata("demo", "0.1.0"),
+        &crate_archive_with("demo", "0.1.0", "license = \"GPL-3.0-only\"\n"),
+    );
+    let response = server
+        .put("/api/cargo/hosted/api/v1/crates/new")
+        .content_type("application/octet-stream")
+        .bytes(body.into())
+        .await;
+    response.assert_status_ok();
+}
