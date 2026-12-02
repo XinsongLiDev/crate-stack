@@ -24,6 +24,7 @@
 17. [decisions/0001-rust-migration.md](decisions/0001-rust-migration.md) —— 从 Java 迁移到 Rust
 18. [decisions/0002-config-and-profiles.md](decisions/0002-config-and-profiles.md) —— 配置模型与 profile 收敛
 19. [decisions/0003-database-and-packaging.md](decisions/0003-database-and-packaging.md) —— 数据库双后端与多平台打包
+20. [operations/performance-report.md](operations/performance-report.md) —— 大样本导入导出性能与 RSS 实测
 
 ## 目录约定
 
