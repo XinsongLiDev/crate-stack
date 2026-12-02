@@ -194,6 +194,7 @@ async fn wait_for_status(server: &TestServer, task_id: i64, expected: &[i64]) ->
     // 全量测试并行执行时下载链路与数据库连接都会被拖慢；用墙钟上限而不是固定次数，
     // 避免机器负载高时轮询次数先被耗尽。上限 120 秒，仍为有界轮询。
     let deadline = tokio::time::Instant::now() + Duration::from_secs(120);
+    let mut last: Option<Value> = None;
     while tokio::time::Instant::now() < deadline {
         let response = server
             .get(&format!("/api/rustup/sync-tasks/{task_id}"))
@@ -204,9 +205,10 @@ async fn wait_for_status(server: &TestServer, task_id: i64, expected: &[i64]) ->
         if expected.contains(&status) {
             return body;
         }
+        last = Some(body);
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    panic!("任务 {task_id} 未进入期望状态 {expected:?}");
+    panic!("任务 {task_id} 未进入期望状态 {expected:?}，最后一次响应：{last:?}");
 }
 
 #[tokio::test]

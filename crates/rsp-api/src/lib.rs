@@ -10,6 +10,7 @@ pub mod local_scan_support;
 pub mod middleware;
 pub mod multipart_stream;
 pub mod openapi;
+pub mod path_match;
 pub mod proxy_presets;
 pub mod router;
 pub mod routes;
@@ -30,6 +31,7 @@ pub use job_handlers::{recover_pending, register_handlers};
 pub use local_scan_support::build_service as build_local_scan_service;
 pub use middleware::current_request_id;
 pub use openapi::document as openapi_document;
+pub use path_match::matches_path;
 pub use proxy_presets::install as install_proxy_presets;
 pub use router::{
     build_router, build_routes, with_common_layers, with_configured_layers, with_layers,

@@ -13,6 +13,7 @@ use rsp_cargo::{CargoErrorResponse, CargoUserService};
 use rsp_common::ErrorCode;
 use rsp_config::Config;
 
+use crate::path_match::matches_path;
 use crate::state::AppState;
 
 /// 认证成功后写入请求扩展的 Cargo 用户。
@@ -42,28 +43,6 @@ pub fn is_protected(path: &str) -> bool {
     !PUBLIC_PATTERNS
         .iter()
         .any(|pattern| matches_path(pattern, path))
-}
-
-/// Ant 风格路径匹配：`*` 匹配单段，`**` 匹配剩余全部。
-fn matches_path(pattern: &str, path: &str) -> bool {
-    let pattern_parts: Vec<&str> = pattern.trim_matches('/').split('/').collect();
-    let path_parts: Vec<&str> = path.trim_matches('/').split('/').collect();
-    match_parts(&pattern_parts, &path_parts)
-}
-
-fn match_parts(pattern: &[&str], path: &[&str]) -> bool {
-    match pattern.first() {
-        None => path.is_empty(),
-        Some(&"**") => true,
-        Some(&"*") => match path.first() {
-            Some(_) => match_parts(&pattern[1..], &path[1..]),
-            None => false,
-        },
-        Some(segment) => match path.first() {
-            Some(candidate) if candidate == segment => match_parts(&pattern[1..], &path[1..]),
-            _ => false,
-        },
-    }
 }
 
 /// 从请求路径中提取 registry 编码。

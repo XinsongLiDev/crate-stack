@@ -358,7 +358,13 @@ impl RustupSyncTaskService {
             .map_err(map_db_error)?
         {
             Some(task) => task,
-            None => return Ok(()),
+            None => {
+                // 同一进程可能连接多个数据库（例如集成测试各自使用独立 schema）。
+                // 另一个数据库的刷新循环可能先取走脏标记，此时不能把它丢弃，
+                // 否则本数据库的任务统计将永远停在 RUNNING。
+                super::requeue_dirty_task_counter(task_id);
+                return Ok(());
+            }
         };
         rustup_sync_task::Entity::update_many()
             .col_expr(

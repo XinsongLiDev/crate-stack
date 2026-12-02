@@ -6,6 +6,7 @@
 //! `docs/protocols/http.md`，因此这里复用 `render` 渲染统一错误体。
 
 use std::sync::Arc;
+
 use std::task::{Context, Poll};
 
 use axum::extract::Request;
@@ -15,6 +16,7 @@ use rsp_platform::AdminAuth;
 use tower::{Layer, Service};
 
 use crate::error::render;
+use crate::path_match::matches_path;
 
 /// 受保护路径的匹配模式。
 const PROTECTED_PATTERNS: &[&str] = &[
@@ -52,31 +54,6 @@ pub fn is_protected(path: &str) -> bool {
     PROTECTED_PATTERNS
         .iter()
         .any(|pattern| matches_path(pattern, path))
-}
-
-/// Ant 风格路径匹配：`*` 匹配单段，`**` 匹配剩余全部（含空）。
-fn matches_path(pattern: &str, path: &str) -> bool {
-    let pattern_parts: Vec<&str> = pattern.trim_matches('/').split('/').collect();
-    let path_parts: Vec<&str> = path.trim_matches('/').split('/').collect();
-    match_parts(&pattern_parts, &path_parts)
-}
-
-fn match_parts(pattern: &[&str], path: &[&str]) -> bool {
-    match pattern.first() {
-        None => path.is_empty(),
-        Some(&"**") => {
-            // `**` 吸收剩余全部片段；`/a/**` 同样匹配 `/a`。
-            true
-        }
-        Some(&"*") => match path.first() {
-            Some(_) => match_parts(&pattern[1..], &path[1..]),
-            None => false,
-        },
-        Some(segment) => match path.first() {
-            Some(candidate) if candidate == segment => match_parts(&pattern[1..], &path[1..]),
-            _ => false,
-        },
-    }
 }
 
 /// 管理端认证中间件层。
