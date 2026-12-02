@@ -18,9 +18,10 @@ pub mod state;
 
 pub use auth::{AdminAuthLayer, is_protected};
 pub use background::{
-    spawn_chunk_upload_cleanup, spawn_export_retention_cleanup, spawn_import_staging_cleanup,
-    spawn_local_scan_scheduler, spawn_proxy_cache_cleanup, spawn_rustup_multivolume_cleanup,
-    spawn_rustup_release_scheduler, spawn_rustup_sync_counter_refresh, spawn_sha256_cache_cleanup,
+    BackgroundTasks, spawn_chunk_upload_cleanup, spawn_export_retention_cleanup,
+    spawn_import_staging_cleanup, spawn_local_scan_scheduler, spawn_proxy_cache_cleanup,
+    spawn_rustup_multivolume_cleanup, spawn_rustup_release_scheduler,
+    spawn_rustup_sync_counter_refresh, spawn_sha256_cache_cleanup,
 };
 pub use cargo_auth::{CargoUser, cargo_auth};
 pub use error::{ApiError, render as render_error};
@@ -30,5 +31,7 @@ pub use local_scan_support::build_service as build_local_scan_service;
 pub use middleware::current_request_id;
 pub use openapi::document as openapi_document;
 pub use proxy_presets::install as install_proxy_presets;
-pub use router::{build_router, build_routes, with_common_layers, with_layers};
+pub use router::{
+    build_router, build_routes, with_common_layers, with_configured_layers, with_layers,
+};
 pub use state::AppState;

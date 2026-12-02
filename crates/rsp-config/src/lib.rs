@@ -9,7 +9,7 @@ pub mod model;
 pub use loader::{ConfigError, DEFAULT_CONFIG_PATH, load, load_default};
 pub use model::{
     AdminAuthConfig, AdminConfig, ByteSize, CargoAuthConfig, CargoConfig, CargoImportConfig,
-    CargoMergeConfig, CargoUpstreamConfig, ChunkUploadConfig, Config,
+    CargoMergeConfig, CargoUpstreamConfig, ChunkUploadConfig, Config, CorsConfig,
     DEFAULT_PROXY_INDEX_MAX_BYTES, DatabaseConfig, DeploymentConfig, DeploymentMode,
     ExportCapacityConfig, ExportRetentionConfig, ImportStagingConfig, JobQueueConfig,
     LocalScanConfig, LogFormat, LogTimezone, LoggingConfig, ProxyCacheConfig,

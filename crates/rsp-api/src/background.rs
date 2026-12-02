@@ -6,17 +6,25 @@
 use std::sync::Arc;
 
 use rsp_cargo::ChunkUploadService;
+use tokio::task::JoinHandle;
+use tokio_util::sync::CancellationToken;
 
 use crate::state::AppState;
+
+mod supervisor;
+pub use supervisor::BackgroundTasks;
 
 /// 启动分片上传过期会话清理循环。
 ///
 /// 按 `chunk_upload.cleanup_delay_ms` 周期扫描 `tmp/chunk-upload`，删除超过
 /// `chunk_upload.session_ttl_ms` 未活动的会话目录。数据库不可用时直接跳过。
-pub fn spawn_chunk_upload_cleanup(state: Arc<AppState>) {
+pub fn spawn_chunk_upload_cleanup(
+    state: Arc<AppState>,
+    cancel: CancellationToken,
+) -> Option<JoinHandle<()>> {
     let Some(database) = state.database().cloned() else {
         tracing::warn!("数据库不可用，跳过启动分片上传清理任务");
-        return;
+        return None;
     };
     let delay = std::time::Duration::from_millis(state.config().chunk_upload.cleanup_delay_ms);
     let service = ChunkUploadService::new(
@@ -26,11 +34,17 @@ pub fn spawn_chunk_upload_cleanup(state: Arc<AppState>) {
         state.config().cargo.import.clone(),
     )
     .with_queue(state.job_queue().cloned());
-    tokio::spawn(async move {
+    Some(tokio::spawn(async move {
         let mut ticker = tokio::time::interval(delay);
-        ticker.tick().await;
+        tokio::select! {
+            _ = cancel.cancelled() => return,
+            _ = ticker.tick() => {}
+        }
         loop {
-            ticker.tick().await;
+            tokio::select! {
+                _ = cancel.cancelled() => return,
+                _ = ticker.tick() => {}
+            }
             match service.cleanup_expired_sessions().await {
                 Ok(removed) if removed > 0 => {
                     tracing::info!(removed, "已清理过期的分片上传会话");
@@ -39,17 +53,20 @@ pub fn spawn_chunk_upload_cleanup(state: Arc<AppState>) {
                 Err(error) => tracing::warn!(%error, "清理分片上传会话失败"),
             }
         }
-    });
+    }))
 }
 
 /// 启动 rustup 多卷上传过期会话清理循环。
 ///
 /// 复用 `chunk_upload.cleanup_delay_ms` 周期与 `chunk_upload.session_ttl_ms` 过期时间，
 /// 扫描 `tmp/rustup-multivolume-upload` 下长时间未活动的会话目录。
-pub fn spawn_rustup_multivolume_cleanup(state: Arc<AppState>) {
+pub fn spawn_rustup_multivolume_cleanup(
+    state: Arc<AppState>,
+    cancel: CancellationToken,
+) -> Option<JoinHandle<()>> {
     let Some(database) = state.database().cloned() else {
         tracing::warn!("数据库不可用，跳过启动 rustup 多卷上传清理任务");
-        return;
+        return None;
     };
     let delay = std::time::Duration::from_millis(state.config().chunk_upload.cleanup_delay_ms);
     let service = rsp_rustup::bundle::RustupMultiVolumeUploadService::new(
@@ -57,11 +74,17 @@ pub fn spawn_rustup_multivolume_cleanup(state: Arc<AppState>) {
         state.storage().clone(),
         state.config().chunk_upload.clone(),
     );
-    tokio::spawn(async move {
+    Some(tokio::spawn(async move {
         let mut ticker = tokio::time::interval(delay);
-        ticker.tick().await;
+        tokio::select! {
+            _ = cancel.cancelled() => return,
+            _ = ticker.tick() => {}
+        }
         loop {
-            ticker.tick().await;
+            tokio::select! {
+                _ = cancel.cancelled() => return,
+                _ = ticker.tick() => {}
+            }
             match service.cleanup_expired_sessions().await {
                 Ok(removed) if removed > 0 => {
                     tracing::info!(removed, "已清理过期的 rustup 多卷上传会话");
@@ -70,20 +93,23 @@ pub fn spawn_rustup_multivolume_cleanup(state: Arc<AppState>) {
                 Err(error) => tracing::warn!(%error, "清理 rustup 多卷上传会话失败"),
             }
         }
-    });
+    }))
 }
 
 /// 启动本地扫描定时循环。
 ///
 /// 按 `local_scan.fixed_delay_ms` 周期执行导入收件箱扫描；`local_scan.enabled` 为
 /// false 时服务层直接返回 None，不产生任何扫描动作。数据库不可用时直接跳过。
-pub fn spawn_local_scan_scheduler(state: Arc<AppState>) {
+pub fn spawn_local_scan_scheduler(
+    state: Arc<AppState>,
+    cancel: CancellationToken,
+) -> Option<JoinHandle<()>> {
     if !state.config().local_scan.enabled {
-        return;
+        return None;
     }
     let Some(database) = state.database().cloned() else {
         tracing::warn!("数据库不可用，跳过启动本地扫描定时任务");
-        return;
+        return None;
     };
     let delay = std::time::Duration::from_millis(state.config().local_scan.fixed_delay_ms);
     let rustup = rsp_rustup::RustupLocalScanService::new(
@@ -95,11 +121,17 @@ pub fn spawn_local_scan_scheduler(state: Arc<AppState>) {
         rsp_cargo::LocalScanService::new(database, state.storage().clone(), state.config().clone())
             .with_queue(state.job_queue().cloned())
             .with_rustup(Some(std::sync::Arc::new(rustup)));
-    tokio::spawn(async move {
+    Some(tokio::spawn(async move {
         let mut ticker = tokio::time::interval(delay);
-        ticker.tick().await;
+        tokio::select! {
+            _ = cancel.cancelled() => return,
+            _ = ticker.tick() => {}
+        }
         loop {
-            ticker.tick().await;
+            tokio::select! {
+                _ = cancel.cancelled() => return,
+                _ = ticker.tick() => {}
+            }
             match service.scheduled_scan().await {
                 Ok(Some(response)) if response.failed > 0 => {
                     tracing::warn!(
@@ -119,7 +151,7 @@ pub fn spawn_local_scan_scheduler(state: Arc<AppState>) {
                 Err(error) => tracing::warn!(%error, "本地扫描定时任务失败"),
             }
         }
-    });
+    }))
 }
 
 /// 启动 rustup 发布版本目录定时同步循环。
@@ -127,13 +159,16 @@ pub fn spawn_local_scan_scheduler(state: Arc<AppState>) {
 /// 对齐 Java 版 `RustupReleaseVersionScheduler`：先等待 `initial_delay_ms`，之后每
 /// `fixed_delay_ms` 触发一次官方目录同步。`rustup_release_sync.enabled` 为 false 时
 /// 直接返回；部署模式禁止在线 rustup 时跳过本轮；用 `AtomicBool` 防止重入。
-pub fn spawn_rustup_release_scheduler(state: Arc<AppState>) {
+pub fn spawn_rustup_release_scheduler(
+    state: Arc<AppState>,
+    cancel: CancellationToken,
+) -> Option<JoinHandle<()>> {
     if !state.config().rustup_release_sync.enabled {
-        return;
+        return None;
     }
     let Some(database) = state.database().cloned() else {
         tracing::warn!("数据库不可用，跳过启动 rustup 版本目录同步任务");
-        return;
+        return None;
     };
     let config = state.config().clone();
     let initial_delay =
@@ -145,11 +180,17 @@ pub fn spawn_rustup_release_scheduler(state: Arc<AppState>) {
         config.clone(),
     );
     let running = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    tokio::spawn(async move {
-        tokio::time::sleep(initial_delay).await;
+    Some(tokio::spawn(async move {
+        tokio::select! {
+            _ = cancel.cancelled() => return,
+            _ = tokio::time::sleep(initial_delay) => {}
+        }
         let mut ticker = tokio::time::interval(fixed_delay);
         loop {
-            ticker.tick().await;
+            tokio::select! {
+                _ = cancel.cancelled() => return,
+                _ = ticker.tick() => {}
+            }
             if running.swap(true, std::sync::atomic::Ordering::SeqCst) {
                 tracing::warn!("上一轮 rustup 版本目录同步仍在执行，跳过本轮");
                 continue;
@@ -172,7 +213,7 @@ pub fn spawn_rustup_release_scheduler(state: Arc<AppState>) {
             }
             running.store(false, std::sync::atomic::Ordering::SeqCst);
         }
-    });
+    }))
 }
 
 /// 启动导出文件保留清理循环。
@@ -180,15 +221,24 @@ pub fn spawn_rustup_release_scheduler(state: Arc<AppState>) {
 /// 按 `export_retention.cleanup_delay_ms` 周期扫描 `exports/`，整组删除超过
 /// `export_retention.ttl_ms` 的导出集合；`max_total_bytes > 0` 时再按组从旧到新删除，
 /// 直到总量不超限。磁盘扫描是阻塞 IO，统一放到 `spawn_blocking` 中执行。
-pub fn spawn_export_retention_cleanup(state: Arc<AppState>) {
+pub fn spawn_export_retention_cleanup(
+    state: Arc<AppState>,
+    cancel: CancellationToken,
+) -> Option<JoinHandle<()>> {
     let delay = std::time::Duration::from_millis(state.config().export_retention.cleanup_delay_ms);
     let storage = state.storage().clone();
     let config = state.config().export_retention.clone();
-    tokio::spawn(async move {
+    Some(tokio::spawn(async move {
         let mut ticker = tokio::time::interval(delay);
-        ticker.tick().await;
+        tokio::select! {
+            _ = cancel.cancelled() => return,
+            _ = ticker.tick() => {}
+        }
         loop {
-            ticker.tick().await;
+            tokio::select! {
+                _ = cancel.cancelled() => return,
+                _ = ticker.tick() => {}
+            }
             let storage = storage.clone();
             let config = config.clone();
             let result = tokio::task::spawn_blocking(move || {
@@ -204,22 +254,31 @@ pub fn spawn_export_retention_cleanup(state: Arc<AppState>) {
                 Err(error) => tracing::warn!(%error, "导出清理任务异常退出"),
             }
         }
-    });
+    }))
 }
 
 /// 启动导入 staging 清理循环。
 ///
 /// 按 `import_staging.cleanup_delay_ms` 周期清理 `imports/`、`rustup/imports/staging/`
 /// 与 `cargo/*/imports/staging/` 中超过 `import_staging.ttl_ms` 的普通文件。
-pub fn spawn_import_staging_cleanup(state: Arc<AppState>) {
+pub fn spawn_import_staging_cleanup(
+    state: Arc<AppState>,
+    cancel: CancellationToken,
+) -> Option<JoinHandle<()>> {
     let delay = std::time::Duration::from_millis(state.config().import_staging.cleanup_delay_ms);
     let ttl_ms = state.config().import_staging.ttl_ms;
     let storage = state.storage().clone();
-    tokio::spawn(async move {
+    Some(tokio::spawn(async move {
         let mut ticker = tokio::time::interval(delay);
-        ticker.tick().await;
+        tokio::select! {
+            _ = cancel.cancelled() => return,
+            _ = ticker.tick() => {}
+        }
         loop {
-            ticker.tick().await;
+            tokio::select! {
+                _ = cancel.cancelled() => return,
+                _ = ticker.tick() => {}
+            }
             let storage = storage.clone();
             let result = tokio::task::spawn_blocking(move || {
                 rsp_infra::cleanup_import_staging(&storage, ttl_ms)
@@ -234,7 +293,7 @@ pub fn spawn_import_staging_cleanup(state: Arc<AppState>) {
                 Err(error) => tracing::warn!(%error, "导入临时文件清理任务异常退出"),
             }
         }
-    });
+    }))
 }
 
 /// 启动代理缓存治理循环。
@@ -242,10 +301,13 @@ pub fn spawn_import_staging_cleanup(state: Arc<AppState>) {
 /// 按 `proxy.cache.cleanup_delay_ms` 周期依次执行：过期条目淘汰、容量水位淘汰、
 /// 孤儿文件回收与临时文件清理。正在下载的缓存路径由进程级活跃路径集合保护，
 /// rustup 引导目录永远跳过。
-pub fn spawn_proxy_cache_cleanup(state: Arc<AppState>) {
+pub fn spawn_proxy_cache_cleanup(
+    state: Arc<AppState>,
+    cancel: CancellationToken,
+) -> Option<JoinHandle<()>> {
     let Some(database) = state.database().cloned() else {
         tracing::warn!("数据库不可用，跳过代理缓存清理任务");
-        return;
+        return None;
     };
     let delay = std::time::Duration::from_millis(state.config().proxy.cache.cleanup_delay_ms);
     let storage = state.storage().clone();
@@ -256,11 +318,17 @@ pub fn spawn_proxy_cache_cleanup(state: Arc<AppState>) {
         config,
         rsp_platform::proxy::global_active_paths(),
     );
-    tokio::spawn(async move {
+    Some(tokio::spawn(async move {
         let mut ticker = tokio::time::interval(delay);
-        ticker.tick().await;
+        tokio::select! {
+            _ = cancel.cancelled() => return,
+            _ = ticker.tick() => {}
+        }
         loop {
-            ticker.tick().await;
+            tokio::select! {
+                _ = cancel.cancelled() => return,
+                _ = ticker.tick() => {}
+            }
             match service.cleanup().await {
                 Ok(report) if !report.is_empty() => tracing::info!(
                     expired = report.expired_entries,
@@ -274,26 +342,35 @@ pub fn spawn_proxy_cache_cleanup(state: Arc<AppState>) {
                 Err(error) => tracing::warn!(%error, "代理缓存治理失败"),
             }
         }
-    });
+    }))
 }
 /// 启动 SHA-256 mtime 缓存清理循环。
 ///
 /// 按固定周期（`CACHE_CLEANUP_DELAY_MS`，24 小时）删除 `sha256_mtime_cache` 表
 /// 中超过 30 天未访问的记录，并清空进程内副本，避免缓存表无限增长。
-pub fn spawn_sha256_cache_cleanup(state: Arc<AppState>) {
+pub fn spawn_sha256_cache_cleanup(
+    state: Arc<AppState>,
+    cancel: CancellationToken,
+) -> Option<JoinHandle<()>> {
     let Some(database) = state.database().cloned() else {
         tracing::warn!("数据库不可用，跳过启动 SHA-256 缓存清理任务");
-        return;
+        return None;
     };
     let cache =
         rsp_platform::sha256_cache::Sha256MtimeCache::new(database, &state.config().local_scan);
     let delay =
         std::time::Duration::from_millis(rsp_platform::sha256_cache::CACHE_CLEANUP_DELAY_MS as u64);
-    tokio::spawn(async move {
+    Some(tokio::spawn(async move {
         let mut ticker = tokio::time::interval(delay);
-        ticker.tick().await;
+        tokio::select! {
+            _ = cancel.cancelled() => return,
+            _ = ticker.tick() => {}
+        }
         loop {
-            ticker.tick().await;
+            tokio::select! {
+                _ = cancel.cancelled() => return,
+                _ = ticker.tick() => {}
+            }
             match cache.cleanup_expired().await {
                 Ok(removed) if removed > 0 => {
                     tracing::info!(removed, "已清理过期的 SHA-256 缓存记录");
@@ -302,7 +379,7 @@ pub fn spawn_sha256_cache_cleanup(state: Arc<AppState>) {
                 Err(error) => tracing::warn!(%error, "清理 SHA-256 缓存记录失败"),
             }
         }
-    });
+    }))
 }
 
 /// 启动 rustup 同步任务统计的脏标记批量刷新循环。
@@ -310,10 +387,13 @@ pub fn spawn_sha256_cache_cleanup(state: Arc<AppState>) {
 /// 对应 Java `RustupSyncTaskServiceImpl.flushDirtyTaskCounters`：单个文件下载结束后
 /// 只登记脏标记，由本循环按 `rustup_sync.counter_refresh_delay_ms` 周期批量刷新任务
 /// 统计，避免每下载一个文件就整表统计一次。刷新失败的任务会重新入队等待下个周期。
-pub fn spawn_rustup_sync_counter_refresh(state: Arc<AppState>) {
+pub fn spawn_rustup_sync_counter_refresh(
+    state: Arc<AppState>,
+    cancel: CancellationToken,
+) -> Option<JoinHandle<()>> {
     let Some(database) = state.database().cloned() else {
         tracing::warn!("数据库不可用，跳过启动 rustup 同步任务统计刷新任务");
-        return;
+        return None;
     };
     let service = rsp_rustup::RustupSyncTaskService::new(
         database,
@@ -326,11 +406,17 @@ pub fn spawn_rustup_sync_counter_refresh(state: Arc<AppState>) {
             .rustup_sync
             .effective_counter_refresh_delay_ms(),
     );
-    tokio::spawn(async move {
+    Some(tokio::spawn(async move {
         let mut ticker = tokio::time::interval(delay);
-        ticker.tick().await;
+        tokio::select! {
+            _ = cancel.cancelled() => return,
+            _ = ticker.tick() => {}
+        }
         loop {
-            ticker.tick().await;
+            tokio::select! {
+                _ = cancel.cancelled() => return,
+                _ = ticker.tick() => {}
+            }
             for task_id in rsp_rustup::take_dirty_task_counters() {
                 if let Err(error) = service.flush_task_counters(task_id).await {
                     tracing::warn!(task_id, %error, "刷新 rustup 同步任务统计失败，将在下一周期重试");
@@ -338,5 +424,5 @@ pub fn spawn_rustup_sync_counter_refresh(state: Arc<AppState>) {
                 }
             }
         }
-    });
+    }))
 }

@@ -104,6 +104,14 @@ fn apply_env(config: &mut Config) -> Result<(), ConfigError> {
     if let Some(value) = parse_env::<u64>("RSP_SERVER__REQUEST_TIMEOUT_MS")? {
         config.server.request_timeout_ms = value;
     }
+    if let Some(value) = env("RSP_SERVER__CORS__ALLOWED_ORIGINS") {
+        config.server.cors.allowed_origins = value
+            .split(',')
+            .map(str::trim)
+            .filter(|origin| !origin.is_empty())
+            .map(str::to_owned)
+            .collect();
+    }
     if let Some(value) = parse_env::<usize>("RSP_SEARCH__CACHE_MAX_ENTRIES")? {
         config.search.cache_max_entries = value;
     }
@@ -199,6 +207,19 @@ fn normalize(config: &mut Config) {
 fn validate(config: &Config) -> Result<(), ConfigError> {
     if config.server.port == 0 {
         return Err(ConfigError::Invalid("server.port 不能为 0".to_owned()));
+    }
+    for origin in &config.server.cors.allowed_origins {
+        let origin = origin.trim();
+        if origin == "*" {
+            return Err(ConfigError::Invalid(
+                "server.cors.allowed_origins 不支持通配符 `*`，必须显式列出来源".to_owned(),
+            ));
+        }
+        if !(origin.starts_with("http://") || origin.starts_with("https://")) {
+            return Err(ConfigError::Invalid(format!(
+                "server.cors.allowed_origins 中的来源 `{origin}` 必须是 http:// 或 https:// 开头的完整来源"
+            )));
+        }
     }
     if config.logging.cleanup_interval_ms == 0 {
         return Err(ConfigError::Invalid(
@@ -351,6 +372,17 @@ mod tests {
         assert!(!config.deployment.online_rustup_enabled);
         assert!(!config.deployment.cargo_proxy_fetch_enabled);
         assert!(!config.deployment.network_probe_enabled);
+    }
+
+    #[test]
+    fn cors_origins_are_validated() {
+        let mut config = Config::default();
+        config.server.cors.allowed_origins = vec!["*".to_owned()];
+        assert!(validate(&config).is_err());
+        config.server.cors.allowed_origins = vec!["repo.example.com".to_owned()];
+        assert!(validate(&config).is_err());
+        config.server.cors.allowed_origins = vec!["https://repo.example.com".to_owned()];
+        assert!(validate(&config).is_ok());
     }
 
     #[test]

@@ -22,8 +22,11 @@ port = 8080
 public_base_url = "http://localhost:8080"
 request_body_limit_bytes = 8589934592   # 8 GiB
 forward_headers = true
-shutdown_timeout_ms = 30000    # 优雅关闭最长等待
+shutdown_timeout_ms = 30000    # 优雅关闭总预算（前半段后台任务，后半段在途请求）
 request_timeout_ms = 30000     # 单请求最长处理时间，0 表示不限制
+
+[server.cors]
+allowed_origins = []           # 默认空（不启用 CORS）；生产必须显式列出来源
 
 [logging]
 # 文件日志；false 时仅 stdout。字节大小支持 B/KiB/MiB/GiB/TiB（1024）与 KB/MB/GB/TB（1000），0 表示不限制。
@@ -180,6 +183,7 @@ cleanup_delay_ms = 900000
 | 配置段 | 结构体 | 状态 |
 | --- | --- | --- |
 | `[server]` | `ServerConfig` | 已实现 |
+| `[server.cors]` | `CorsConfig` | 已实现；`allowed_origins` 为空时不套 CORS 层，禁止通配符 `*` |
 | `[logging]` | `LoggingConfig` | 已实现，文件滚动 + 每日归档 + 过期压缩 + 总量清理，见下文约束 |
 | `[database]` | `DatabaseConfig` | 已实现，后端由 `url` scheme 决定：`postgres://` / `postgresql://` / `sqlite:` / `sqlite://` |
 | `[storage]` | `StorageConfig` | 已实现 |
@@ -206,6 +210,8 @@ cleanup_delay_ms = 900000
 
 约束：
 
+- `server.shutdown_timeout_ms` 是进程关闭的总预算（默认 30000，单位毫秒）：收到 `SIGTERM` / `Ctrl-C` 后先用一半时间取消后台维护循环并中止任务队列 worker，再用剩下的一半等待在途请求；任一阶段超时则强制退出。后台任务在周期边界检查取消令牌，任务队列未完成的任务由启动时的 `recover_pending` 恢复。
+- `server.cors.allowed_origins` 为浏览器跨域请求的来源白名单，默认空数组表示不启用 CORS；每项必须是 `http://` 或 `https://` 开头的完整来源（如 `https://repo.example.com`），通配符 `*` 与缺少协议的写法启动即失败。生产环境必须显式列出来源，禁止把 `CorsLayer::permissive()` 带入生产。环境变量 `RSP_SERVER__CORS__ALLOWED_ORIGINS` 用英文逗号分隔覆盖。中间件顺序为 requestId → 访问日志 → CORS → 认证 → 路由，见 `docs/protocols/http.md`。
 - `[logging]` 的字节大小键 `max_file_size` / `max_total_size` 解析自适应单位：裸数字为字节，`KiB/MiB/GiB/TiB` 按 1024 进制，`KB/MB/GB/TB` 按 1000 进制，支持小数（如 `1.5GiB`），非法值启动即失败；`0` 表示不限制。文件命名 `rsp-YYYY-MM-DD[.N].log`，跨天归零序号；当天达到 `max_file_size` 时递增序号滚动，不会切分同一条日志。`archive_after_days = 0` 时不压缩，否则超过该天数且非空的文件压缩为 `.gz` 并保留原修改时间，空文件直接删除；已存在同名 `.gz` 时跳过。`max_total_size` 超出时按修改时间升序删除最久的日志，同一时刻优先删除 `.gz` 压缩包，当前写入文件始终跳过。`cleanup_interval_ms` 必须大于 0；压缩/清理由 `spawn_blocking` 在后台周期执行，不阻塞请求线程；`file_enabled = false` 时不创建目录、不启动后台任务。环境变量可用 `RSP_LOGGING__FILE_ENABLED` / `RSP_LOGGING__FORMAT` / `RSP_LOGGING__TIMEZONE` / `RSP_LOGGING__DIRECTORY` / `RSP_LOGGING__MAX_FILE_SIZE` / `RSP_LOGGING__ARCHIVE_AFTER_DAYS` / `RSP_LOGGING__MAX_TOTAL_SIZE` / `RSP_LOGGING__CLEANUP_INTERVAL_MS` 覆盖。
 - `[logging].format` 控制日志输出格式：`plain`（默认，纯文本，便于人工阅读）或 `json`（结构化 JSON，便于日志采集平台解析）。解析时忽略大小写与前后空白，`text` / `textual` 等价于 `plain`；非法值启动即失败。该设置同时作用于 stdout 与文件日志。
 - `[logging].timezone` 控制日志时间戳与文件日期：默认 `Asia/Shanghai`（北京时间，UTC+08:00），支持四类写法——① IANA 时区名（如 `Asia/Shanghai`、`America/New_York`，自动处理夏令时）；② `UTC` / `utc`；③ `local`（使用主机本地时区）；④ 固定 UTC 偏移 `+HH:MM` / `-HH:MM` / `+HHMM` / `-HHMM`（范围 `-23:59` ~ `+23:59`）。空字符串等价于 `local`。非法时区名或偏移启动即失败。时间戳统一输出带偏移的 RFC 3339（如 `2026-11-30T23:02:55+08:00`），跨时区采集可还原绝对时刻；文件切片与过期归档均以该时区下的“当天”为准，而非机器时区。

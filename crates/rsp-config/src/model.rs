@@ -52,6 +52,18 @@ pub struct ServerConfig {
     pub shutdown_timeout_ms: u64,
     /// 单个请求最长处理时间，默认 30000 ms；0 表示不限制。
     pub request_timeout_ms: u64,
+    /// 跨域资源共享白名单，默认空（不启用 CORS）。
+    pub cors: CorsConfig,
+}
+
+/// 跨域资源共享（CORS）配置。
+///
+/// 默认不启用 CORS；生产环境必须显式列出来源，禁止使用通配符 `*`。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct CorsConfig {
+    /// 允许的来源白名单，例如 [`https://repo.example.com`]；为空时不套 CORS 层。
+    pub allowed_origins: Vec<String>,
 }
 
 /// 日志输出格式。
@@ -185,6 +197,7 @@ impl Default for ServerConfig {
             forward_headers: true,
             shutdown_timeout_ms: 30_000,
             request_timeout_ms: 30_000,
+            cors: CorsConfig::default(),
         }
     }
 }

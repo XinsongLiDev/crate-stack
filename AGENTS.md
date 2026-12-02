@@ -78,7 +78,7 @@ rsp-server → rsp-config
 ## 7. Axum 0.8+ 陷阱
 
 - 路由语法：路径参数必须是 `{id}`，旧的 `:id` 语法会在 Router 构建时 panic。
-- CORS：本地开发可临时用 `CorsLayer::permissive()`，生产环境必须显式白名单 `allow_origin`，禁止将 permissive 带入生产。
+- CORS：默认关闭，通过 `[server.cors].allowed_origins` 显式白名单 `allow_origin` 开启；生产环境禁止通配符与 `CorsLayer::permissive()`。
 
 ## 8. AI 循环防范（防死循环条款）
 

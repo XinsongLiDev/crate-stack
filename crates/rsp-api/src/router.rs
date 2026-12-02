@@ -14,6 +14,7 @@ use rsp_cargo::{MAX_CRATE_BYTES, MAX_METADATA_BYTES};
 use rsp_common::ApiResult;
 use rsp_platform::AdminAuth;
 use tower_http::catch_panic::CatchPanicLayer;
+use tower_http::cors::{AllowHeaders, AllowMethods, AllowOrigin, CorsLayer};
 use tower_http::trace::{DefaultMakeSpan, DefaultOnResponse, TraceLayer};
 use tracing::Level;
 
@@ -28,9 +29,11 @@ pub fn build_router(state: Arc<AppState>) -> Router {
     let auth = AdminAuth::new(state.config().admin.auth.clone());
     let timeout_ms = state.config().server.request_timeout_ms;
     // 认证层必须位于请求链路 ID 层之内，否则 401 响应体拿不到本次请求的 requestId。
-    with_layers(
+    let cors = cors_layer(&state.config().server.cors.allowed_origins);
+    with_configured_layers(
         with_admin_auth(build_routes(state), auth),
         timeout_layer(timeout_ms),
+        cors,
     )
 }
 
@@ -101,20 +104,75 @@ pub fn with_common_layers(router: Router) -> Router {
 /// 层序（从外到内）：请求链路 ID → 访问日志 → panic 兜底 → 单请求超时。
 /// 请求链路 ID 必须在最外层，保证超时、panic 与业务错误响应都带同一个 requestId。
 pub fn with_layers(router: Router, timeout: Option<RequestTimeoutLayer>) -> Router {
+    with_configured_layers(router, timeout, None)
+}
+
+/// 给任意路由套上通用中间件，并按需附加单请求超时与 CORS 层。
+///
+/// 层序（从外到内）：请求链路 ID → 访问日志 → CORS → panic 兜底 → 单请求超时。
+pub fn with_configured_layers(
+    router: Router,
+    timeout: Option<RequestTimeoutLayer>,
+    cors: Option<CorsLayer>,
+) -> Router {
     let router = match timeout {
         Some(layer) => router.layer(layer),
         None => router,
     };
+    let router = router.layer(CatchPanicLayer::custom(|_| {
+        error::internal_error_response()
+    }));
+    let router = match cors {
+        Some(layer) => router.layer(layer),
+        None => router,
+    };
     router
-        .layer(CatchPanicLayer::custom(|_| {
-            error::internal_error_response()
-        }))
         .layer(
             TraceLayer::new_for_http()
                 .make_span_with(DefaultMakeSpan::new().level(Level::INFO))
                 .on_response(DefaultOnResponse::new().level(Level::INFO)),
         )
         .layer(RequestIdLayer)
+}
+
+/// 按配置构造 CORS 层；白名单为空时不启用。
+///
+/// 配置校验已保证每个来源以 `http://` 或 `https://` 开头；这里再用 HeaderValue 解析
+/// 做一次防御，非法值只记录告警并忽略，避免 Router 构建阶段 panic。
+fn cors_layer(origins: &[String]) -> Option<CorsLayer> {
+    if origins.is_empty() {
+        return None;
+    }
+    let mut allowed = Vec::with_capacity(origins.len());
+    for origin in origins {
+        match http::HeaderValue::from_str(origin.trim()) {
+            Ok(value) => allowed.push(value),
+            Err(error) => tracing::warn!(%error, origin, "忽略非法的 CORS 来源"),
+        }
+    }
+    if allowed.is_empty() {
+        return None;
+    }
+    Some(
+        CorsLayer::new()
+            .allow_origin(AllowOrigin::list(allowed))
+            .allow_methods(AllowMethods::list([
+                http::Method::GET,
+                http::Method::HEAD,
+                http::Method::POST,
+                http::Method::PUT,
+                http::Method::PATCH,
+                http::Method::DELETE,
+                http::Method::OPTIONS,
+            ]))
+            .allow_headers(AllowHeaders::list([
+                http::header::AUTHORIZATION,
+                http::header::CONTENT_TYPE,
+                http::header::ACCEPT,
+                http::header::HeaderName::from_static("x-request-id"),
+            ]))
+            .expose_headers([http::header::HeaderName::from_static("x-request-id")]),
+    )
 }
 
 /// 按配置构造单请求超时层；0 表示不限制。

@@ -52,6 +52,7 @@
   - 写入 `tracing` span，供日志关联
   - 在认证失败、限流、解析失败等**所有**响应中携带
 - 中间件顺序：requestId → 访问日志 → CORS → 认证 → 路由。
+- CORS 默认关闭；需要浏览器跨域时在 `[server.cors].allowed_origins` 显式配置来源白名单（见 `docs/protocols/config.md`），禁止使用通配符或 permissive 配置。
 
 ## 文件下载
 

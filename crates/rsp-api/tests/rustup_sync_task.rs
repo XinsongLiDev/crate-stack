@@ -32,7 +32,8 @@ async fn prepare() -> Option<(Arc<AppState>, DatabaseConnection, PathBuf)> {
         },
     )
     .await?;
-    rsp_api::spawn_rustup_sync_counter_refresh(Arc::clone(&env.state));
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let _refresh = rsp_api::spawn_rustup_sync_counter_refresh(Arc::clone(&env.state), cancel.clone());
     Some((env.state, env.database, env.root))
 }
 

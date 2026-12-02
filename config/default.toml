@@ -22,13 +22,21 @@ request_body_limit_bytes = 8589934592
 # 是否信任 X-Forwarded-* 头。默认 true；可选 true/false。
 # 推荐：位于可信反向代理之后保持 true；服务直接暴露在公网时改 false 以防伪造来源。
 forward_headers = true
-# 优雅关闭最长等待时间（毫秒）。默认 30000（30 秒）；可选任意正数。
+# 优雅关闭总预算（毫秒）。默认 30000（30 秒）；可选任意正数。
+# 前半段取消后台维护循环与任务队列 worker，后半段等待在途请求；超时强制退出。
 # 推荐：保持 30000，确保存量请求在 SIGTERM 后能完成。
 shutdown_timeout_ms = 30000
 # 单请求最长处理时间（毫秒）。默认 30000；可选正数，0 表示不限制。
 # 推荐：保持 30000；大文件导入/导出的管理端接口可调大或设 0。
 # 环境变量：RSP_SERVER__REQUEST_TIMEOUT_MS
 request_timeout_ms = 30000
+
+# 跨域资源共享（CORS）。默认不启用；生产必须显式白名单，禁止 `*`。
+# allowed_origins：默认 []（不套 CORS 层）；可选完整的 http(s) 来源列表。
+# 推荐：有浏览器跨域需求时列出精确来源，如 [`https://repo.example.com`]；无需求保持空。
+# 环境变量：RSP_SERVER__CORS__ALLOWED_ORIGINS（英文逗号分隔，如 `https://a.example,https://b.example`）。
+[server.cors]
+allowed_origins = []
 
 # 文件日志：按自然日切分，单日超过上限追加序号分片；空白日不归档。
 # 字节大小键（max_file_size / max_total_size）支持自适应单位：裸数字为字节，

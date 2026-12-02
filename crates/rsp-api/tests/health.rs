@@ -18,6 +18,13 @@ fn server() -> TestServer {
     TestServer::new(rsp_api::build_router(Arc::clone(&state))).expect("测试服务器应可创建")
 }
 
+fn server_with_cors(origin: &str) -> TestServer {
+    let mut config = Config::default();
+    config.server.cors.allowed_origins = vec![origin.to_owned()];
+    let state = AppState::new(config);
+    TestServer::new(rsp_api::build_router(Arc::clone(&state))).expect("测试服务器应可创建")
+}
+
 fn server_with_extra_routes() -> TestServer {
     let state = AppState::new(Config::default());
     let extra = Router::new()
@@ -109,6 +116,71 @@ async fn success_envelope_is_camel_case() {
     assert_eq!(body["code"], "OK");
     assert!(body.get("requestId").is_some());
     assert!(body.get("request_id").is_none());
+}
+
+#[tokio::test]
+async fn cors_whitelist_allows_configured_origin() {
+    let server = server_with_cors("https://repo.example.com");
+    let response = server
+        .get("/api/health")
+        .add_header("origin", "https://repo.example.com")
+        .await;
+    response.assert_status_ok();
+    assert_eq!(
+        response.header("access-control-allow-origin"),
+        "https://repo.example.com"
+    );
+}
+
+#[tokio::test]
+async fn cors_whitelist_rejects_unknown_origin() {
+    let server = server_with_cors("https://repo.example.com");
+    let response = server
+        .get("/api/health")
+        .add_header("origin", "https://evil.example.com")
+        .await;
+    response.assert_status_ok();
+    assert!(
+        response
+            .maybe_header("access-control-allow-origin")
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn cors_preflight_returns_allowed_methods() {
+    let server = server_with_cors("https://repo.example.com");
+    let response = server
+        .method(axum::http::Method::OPTIONS, "/api/health")
+        .add_header("origin", "https://repo.example.com")
+        .add_header("access-control-request-method", "GET")
+        .await;
+    response.assert_status_ok();
+    assert_eq!(
+        response.header("access-control-allow-origin"),
+        "https://repo.example.com"
+    );
+    assert!(
+        response
+            .header("access-control-allow-methods")
+            .to_str()
+            .is_ok_and(|methods| methods.contains("GET"))
+    );
+}
+
+#[tokio::test]
+async fn cors_disabled_by_default() {
+    let server = server();
+    let response = server
+        .get("/api/health")
+        .add_header("origin", "https://repo.example.com")
+        .await;
+    response.assert_status_ok();
+    assert!(
+        response
+            .maybe_header("access-control-allow-origin")
+            .is_none()
+    );
 }
 
 fn server_with_timeout(timeout_ms: u64) -> TestServer {
