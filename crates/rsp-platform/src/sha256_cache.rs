@@ -206,7 +206,7 @@ impl Sha256MtimeCache {
 
     /// 尝试从缓存读取摘要。
     async fn try_read_mtime_cache(&self, path: &Path) -> Result<Option<String>, AppError> {
-        let Some((mtime, size_bytes)) = file_signature(path)? else {
+        let Some((mtime, size_bytes)) = file_signature_async(path).await? else {
             return Ok(None);
         };
         let key = path_key(path);
@@ -239,7 +239,7 @@ impl Sha256MtimeCache {
 
     /// 写入或更新 mtime 缓存。
     async fn update_mtime_cache(&self, path: &Path, sha256: &str) -> Result<(), AppError> {
-        let Some((mtime, size_bytes)) = file_signature(path)? else {
+        let Some((mtime, size_bytes)) = file_signature_async(path).await? else {
             return Ok(());
         };
         let key = path_key(path);
@@ -309,6 +309,17 @@ pub fn parallelism_for(configured: i64, available: usize) -> usize {
 /// 缓存键：路径字符串（与 Java `path.toString()` 一致）。
 fn path_key(path: &Path) -> String {
     path.to_string_lossy().to_string()
+}
+
+/// 在阻塞线程池中读取文件签名，避免 async 热路径直接调用 std::fs。
+async fn file_signature_async(path: &Path) -> Result<Option<(i64, i64)>, AppError> {
+    let path = path.to_path_buf();
+    tokio::task::spawn_blocking(move || file_signature(&path))
+        .await
+        .map_err(|error| {
+            tracing::error!(%error, "文件签名读取任务被取消");
+            AppError::new(ErrorCode::InternalError)
+        })?
 }
 
 /// 读取文件的 mtime（毫秒）与大小；文件不可读时返回 `None`。

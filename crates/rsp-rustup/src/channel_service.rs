@@ -16,7 +16,7 @@ use sea_orm::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::client_manifest::{ensure_checksum, materialize, resolve_dist_server};
+use crate::client_manifest::{ensure_checksum_async, materialize_async, resolve_dist_server};
 use crate::digest::sha256_file;
 use crate::path::{ManifestIdentity, manifest_file_name, normalize_version, parse_identity};
 use crate::registry::{PACKAGE_FILE_STATUS_DOWNLOADED, SNAPSHOT_STATUS_SUCCESS};
@@ -229,18 +229,19 @@ impl RustupChannelService {
             .unwrap_or_else(|| source.clone());
         let identity = ManifestIdentity::Channel(channel);
         let dist_server = self.dist_server()?;
-        materialize(
-            &source,
-            &target_directory,
-            &manifest_file_name(&identity),
-            &dist_server,
+        materialize_async(
+            source,
+            target_directory,
+            manifest_file_name(&identity),
+            dist_server,
         )
+        .await
     }
 
     /// 生成 channel manifest 的 `.sha256` 校验文件。
     pub async fn promoted_manifest_checksum(&self, channel: &str) -> Result<PathBuf, AppError> {
         let manifest = self.promoted_manifest(channel).await?;
-        ensure_checksum(&manifest)
+        ensure_checksum_async(manifest).await
     }
 
     /// 生成指定 Rust 版本的客户端 manifest 文件。
@@ -269,18 +270,19 @@ impl RustupChannelService {
             .map(|parent| parent.join(crate::path::CLIENT_MANIFEST_DIRECTORY))
             .unwrap_or_else(|| source.clone());
         let dist_server = self.dist_server()?;
-        materialize(
-            &source,
-            &target_directory,
-            &manifest_file_name(&identity),
-            &dist_server,
+        materialize_async(
+            source,
+            target_directory,
+            manifest_file_name(&identity),
+            dist_server,
         )
+        .await
     }
 
     /// 生成指定 Rust 版本 manifest 的 `.sha256` 校验文件。
     pub async fn version_manifest_checksum(&self, version: &str) -> Result<PathBuf, AppError> {
         let manifest = self.version_manifest(version).await?;
-        ensure_checksum(&manifest)
+        ensure_checksum_async(manifest).await
     }
 
     fn resolve_manifest(&self, manifest_path: &str) -> Result<PathBuf, AppError> {

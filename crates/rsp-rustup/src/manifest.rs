@@ -6,7 +6,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use regex::Regex;
@@ -296,11 +296,14 @@ fn version_regex() -> &'static Regex {
     })
 }
 
+type ManifestIndex = BTreeMap<String, RustupExpectedFile>;
+type CachedManifestIndex = Option<(Instant, ManifestIndex)>;
+
 /// 本地 dist 缓存的完整性索引。
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct RustupManifestIntegrityResolver {
     dist_root: PathBuf,
-    index: Mutex<Option<(Instant, BTreeMap<String, RustupExpectedFile>)>>,
+    index: Arc<Mutex<CachedManifestIndex>>,
 }
 
 impl RustupManifestIntegrityResolver {
@@ -308,8 +311,22 @@ impl RustupManifestIntegrityResolver {
     pub fn new(dist_root: impl Into<PathBuf>) -> Self {
         Self {
             dist_root: dist_root.into(),
-            index: Mutex::new(None),
+            index: Arc::new(Mutex::new(None)),
         }
+    }
+
+    /// 在阻塞线程池中解析请求路径，避免 async 代理热路径触发明细扫描读盘。
+    pub async fn resolve_async(
+        &self,
+        request_path: String,
+    ) -> Result<Option<RustupExpectedFile>, AppError> {
+        let resolver = self.clone();
+        tokio::task::spawn_blocking(move || resolver.resolve(&request_path))
+            .await
+            .map_err(|error| {
+                tracing::error!(%error, "manifest 完整性解析任务被取消");
+                AppError::new(ErrorCode::InternalError)
+            })?
     }
 
     /// 解析请求路径对应的期望大小与摘要。

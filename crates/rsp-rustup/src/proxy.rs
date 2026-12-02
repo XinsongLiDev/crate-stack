@@ -16,7 +16,7 @@ use rsp_platform::proxy::{
 use rsp_platform::repository::DEFAULT_RUSTUP_REPOSITORY_CODE;
 use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter};
 
-use crate::client_manifest::{ensure_checksum, materialize, resolve_dist_server};
+use crate::client_manifest::{ensure_checksum_async, materialize_async, resolve_dist_server};
 use crate::manifest::RustupManifestIntegrityResolver;
 use crate::path::{
     ManifestIdentity, dist_cache_path, dist_upstream_path, identity_from_path, manifest_file_name,
@@ -85,7 +85,7 @@ impl RustupProxyService {
         }
         let cache_path = dist_cache_path(&normalized);
         let resolver = self.integrity_resolver().await?;
-        let expected = resolver.resolve(&normalized)?;
+        let expected = resolver.resolve_async(normalized.clone()).await?;
         let mut request = ProxyCacheRequest::new(
             ProxyCacheNamespace::RustupDist,
             RUSTUP_REPOSITORY_CODE,
@@ -197,12 +197,13 @@ impl RustupProxyService {
             .map(|parent| parent.join(crate::path::CLIENT_MANIFEST_DIRECTORY))
             .unwrap_or_else(|| absolute.clone());
         let dist_server = self.dist_server()?;
-        let target = materialize(
-            &absolute,
-            &target_directory,
-            &manifest_file_name(identity),
-            &dist_server,
-        )?;
+        let target = materialize_async(
+            absolute,
+            target_directory,
+            manifest_file_name(identity),
+            dist_server,
+        )
+        .await?;
         Ok(Some(RustupProxyResponse {
             path: target,
             file_name: manifest_file_name(identity),
@@ -250,9 +251,15 @@ impl RustupProxyService {
             .unwrap_or_else(|| source_file.clone());
         let dist_server = self.dist_server()?;
         let file_name = manifest_file_name(identity);
-        let mut target = materialize(&source_file, &target_directory, &file_name, &dist_server)?;
+        let mut target = materialize_async(
+            source_file,
+            target_directory,
+            file_name.clone(),
+            dist_server,
+        )
+        .await?;
         if checksum {
-            target = ensure_checksum(&target)?;
+            target = ensure_checksum_async(target).await?;
         }
         Ok(RustupProxyResponse {
             path: target,

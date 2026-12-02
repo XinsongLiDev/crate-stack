@@ -61,6 +61,38 @@ pub fn resolve_dist_server(
     Ok(candidate.trim_end_matches('/').to_owned())
 }
 
+/// 在阻塞线程池中执行 manifest 具体化，避免 async 热路径直接读盘与原子写盘。
+pub async fn materialize_async(
+    source_manifest: PathBuf,
+    target_directory: PathBuf,
+    target_file_name: String,
+    dist_server: String,
+) -> Result<PathBuf, AppError> {
+    tokio::task::spawn_blocking(move || {
+        materialize(
+            &source_manifest,
+            &target_directory,
+            &target_file_name,
+            &dist_server,
+        )
+    })
+    .await
+    .map_err(|error| {
+        tracing::error!(%error, "manifest 具体化任务被取消");
+        AppError::new(ErrorCode::InternalError)
+    })?
+}
+
+/// 在阻塞线程池中生成 manifest 校验文件。
+pub async fn ensure_checksum_async(manifest_file: PathBuf) -> Result<PathBuf, AppError> {
+    tokio::task::spawn_blocking(move || ensure_checksum(&manifest_file))
+        .await
+        .map_err(|error| {
+            tracing::error!(%error, "manifest 校验文件任务被取消");
+            AppError::new(ErrorCode::InternalError)
+        })?
+}
+
 /// 把 manifest 中的上游下载地址重写为本地 dist 代理地址，返回目标文件路径。
 pub fn materialize(
     source_manifest: &Path,

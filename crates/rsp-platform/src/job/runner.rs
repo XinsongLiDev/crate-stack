@@ -135,13 +135,9 @@ impl JobQueue {
                     let Some(task) = task else {
                         break;
                     };
-                    let Ok(permit) = Arc::clone(&semaphore).acquire_owned().await else {
-                        break;
-                    };
                     {
                         let mut guard = lock_state(&state);
                         guard.queued = guard.queued.saturating_sub(1);
-                        guard.running += 1;
                     }
                     let handler = {
                         let guard = lock_handlers(&handlers);
@@ -149,7 +145,15 @@ impl JobQueue {
                     };
                     match handler {
                         Some(handler) => {
-                            run_with_retry(handler, task, retry_count, retry_backoff).await;
+                            run_with_retry(
+                                handler,
+                                task,
+                                retry_count,
+                                retry_backoff,
+                                &semaphore,
+                                &state,
+                            )
+                            .await;
                         }
                         None => {
                             tracing::warn!(
@@ -160,11 +164,6 @@ impl JobQueue {
                             );
                         }
                     }
-                    {
-                        let mut guard = lock_state(&state);
-                        guard.running = guard.running.saturating_sub(1);
-                    }
-                    drop(permit);
                 }
             }));
         }
@@ -312,10 +311,33 @@ fn lock_workers(
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-async fn run_with_retry(handler: JobHandler, task: JobTask, retry_count: u32, backoff: Duration) {
+async fn run_with_retry(
+    handler: JobHandler,
+    task: JobTask,
+    retry_count: u32,
+    backoff: Duration,
+    semaphore: &Arc<Semaphore>,
+    state: &Mutex<QueueState>,
+) {
     let mut attempt = 0_u32;
     loop {
-        match handler(task.clone()).await {
+        // 只在真正执行处理器时占用并发许可；退避等待期间许可归还给队列，
+        // 其它任务不必因某个任务 sleep 而排队等待。
+        let Ok(permit) = Arc::clone(semaphore).acquire_owned().await else {
+            tracing::warn!(job_id = task.job_id, "任务队列信号量已关闭，放弃重试");
+            return;
+        };
+        {
+            let mut guard = lock_state(state);
+            guard.running += 1;
+        }
+        let outcome = handler(task.clone()).await;
+        {
+            let mut guard = lock_state(state);
+            guard.running = guard.running.saturating_sub(1);
+        }
+        drop(permit);
+        match outcome {
             Ok(()) => return,
             Err(error) if error.is_cancelled() => return,
             Err(error) => {
