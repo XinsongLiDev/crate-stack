@@ -19,6 +19,7 @@ use axum_test::TestServer;
 use rsp_api::AppState;
 use rsp_infra::entity::{proxy_repository, repository, repository_proxy_binding};
 use sea_orm::{ActiveModelTrait, DatabaseConnection, Set};
+use sha2::Digest;
 
 /// 准备集成测试环境。
 async fn prepare() -> Option<(Arc<AppState>, DatabaseConnection)> {
@@ -148,6 +149,51 @@ async fn dist_manifest_is_rewritten_to_local_dist_server() {
     let text = response.text();
     assert!(text.contains("http://localhost:8080/api/rustup/dist/2024-06-13/rustc-1.79.0-x86_64-unknown-linux-gnu.tar.xz"));
     assert!(!text.contains("static.rust-lang.org"));
+}
+
+/// 最小 channel manifest，缺省 `xz_size`（官方 manifest 的真实形态）。
+fn manifest_text_without_size(hash: &str) -> String {
+    let mut text = String::from("[pkg.rust]\nversion = \"1.79.0\"\ndate = \"2024-06-13\"\n");
+    text.push_str("[pkg.rust.target.x86_64-unknown-linux-gnu]\navailable = true\n");
+    text.push_str("xz_url = \"https://static.rust-lang.org/dist/2024-06-13/rustc-1.79.0-x86_64-unknown-linux-gnu.tar.xz\"\n");
+    text.push_str(&format!("xz_hash = \"{hash}\"\n"));
+    text
+}
+
+#[tokio::test]
+async fn dist_file_without_manifest_size_is_downloaded() {
+    let Some((state, database)) = prepare().await else {
+        return;
+    };
+    let payload = b"rsp-rustup-dist-payload".to_vec();
+    let expected_hash = hex::encode(sha2::Sha256::digest(&payload));
+    let manifest = manifest_text_without_size(&expected_hash);
+    let upstream_body = manifest.clone();
+    let upstream_payload = payload.clone();
+    let root = upstream(move |path| {
+        if path == "dist/channel-rust-stable.toml" {
+            (200, upstream_body.clone().into_bytes())
+        } else if path == "dist/2024-06-13/rustc-1.79.0-x86_64-unknown-linux-gnu.tar.xz" {
+            (200, upstream_payload.clone())
+        } else {
+            (404, Vec::new())
+        }
+    })
+    .await;
+    seed_rustup_proxy(&database, "rust-lang-static", Some(&root), None).await;
+
+    let server = server(state);
+    // 先回源并缓存 manifest，让完整性索引读到缺省 size 的期望值。
+    server
+        .get("/api/rustup/dist/channel-rust-stable.toml")
+        .await
+        .assert_status_ok();
+
+    let response = server
+        .get("/api/rustup/dist/2024-06-13/rustc-1.79.0-x86_64-unknown-linux-gnu.tar.xz")
+        .await;
+    response.assert_status_ok();
+    assert_eq!(response.as_bytes().as_ref(), payload.as_slice());
 }
 
 #[tokio::test]

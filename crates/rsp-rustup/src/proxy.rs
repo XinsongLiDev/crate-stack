@@ -94,8 +94,10 @@ impl RustupProxyService {
             Some(RUSTUP_MEDIA_TYPE),
         )?;
         if let Some(expected) = expected {
-            request =
-                request.with_expectations(Some(expected.size_bytes), expected.sha256.as_deref());
+            // 官方 manifest 普遍缺省 size 字段，解析结果为 0 表示「未知」，
+            // 不能当作真实期望值传给存储校验，否则一律判为大小不一致。
+            let expected_size = (expected.size_bytes > 0).then_some(expected.size_bytes);
+            request = request.with_expectations(expected_size, expected.sha256.as_deref());
         }
         let endpoints = self.endpoints(ProxyEndpointKind::RustupDist).await?;
         let upstream = dist_upstream_path(
