@@ -1,7 +1,7 @@
 //! rustup 仓库 v2 导入：事务内元数据回填。
 
 use super::importer_parse::{
-    find_snapshot_by_version_key, io_error, is_reusable_downloaded_file, map_db_error,
+    find_snapshot_by_version_key, io_error, is_reusable_downloaded_file_async, map_db_error,
     map_txn_error, open_archive, package_file_active, parse_archive, snapshot_identity,
 };
 use super::*;
@@ -177,7 +177,7 @@ async fn upsert_bundle_package_file<C: ConnectionTrait>(
             );
             return Ok(());
         }
-        if is_reusable_downloaded_file(model, file, storage) {
+        if is_reusable_downloaded_file_async(model.clone(), file.clone(), storage.clone()).await {
             let mut active = package_file_active(Some(model), file, None, now);
             active.snapshot_id = Set(snapshot_id);
             active.update(txn).await.map_err(map_db_error)?;

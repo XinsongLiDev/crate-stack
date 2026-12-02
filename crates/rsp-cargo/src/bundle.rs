@@ -354,7 +354,11 @@ impl CargoRepositoryExportService {
             ));
         }
         let strict = selection.strict.unwrap_or(true);
-        let (entries, skipped_missing_count) = self.prepare_entries(&versions, strict)?;
+        let storage = self.storage.clone();
+        let (entries, skipped_missing_count) =
+            tokio::task::spawn_blocking(move || prepare_entries_with(&storage, &versions, strict))
+                .await
+                .map_err(join_error)??;
         if entries.is_empty() {
             return Err(AppError::with_message(
                 ErrorCode::CargoRepositoryExportEmpty,
@@ -422,70 +426,71 @@ impl CargoRepositoryExportService {
         drop(lease);
         result
     }
+}
 
-    fn prepare_entries(
-        &self,
-        versions: &[crate_version::Model],
-        strict: bool,
-    ) -> Result<(Vec<BundleEntry>, i32), AppError> {
-        let mut entries = Vec::new();
-        let mut skipped_missing_count = 0_i32;
-        for version in versions {
-            let storage_path = normalize_optional(Some(version.storage_path.as_str()));
-            let file_name = normalize_optional(Some(version.file_name.as_str()));
-            let (Some(storage_path), Some(file_name)) = (storage_path, file_name) else {
-                if strict {
-                    return Err(AppError::new(ErrorCode::CargoRepositoryExportFileMissing));
-                }
-                skipped_missing_count += 1;
-                continue;
-            };
-            let resolved = self.storage.resolve(Path::new(&storage_path));
-            let source_path = match resolved {
-                Ok(path) => path,
-                Err(_) if strict => {
-                    return Err(AppError::new(ErrorCode::CargoRepositoryExportFileMissing));
-                }
-                Err(_) => {
-                    skipped_missing_count += 1;
-                    continue;
-                }
-            };
-            if !source_path.is_file() {
-                if strict {
-                    return Err(AppError::new(ErrorCode::CargoRepositoryExportFileMissing));
-                }
+/// 在阻塞线程中对候选 crate 逐个校验并计算 SHA-256。
+fn prepare_entries_with(
+    storage: &LocalStorage,
+    versions: &[crate_version::Model],
+    strict: bool,
+) -> Result<(Vec<BundleEntry>, i32), AppError> {
+    let mut entries = Vec::new();
+    let mut skipped_missing_count = 0_i32;
+    for version in versions {
+        let storage_path = normalize_optional(Some(version.storage_path.as_str()));
+        let file_name = normalize_optional(Some(version.file_name.as_str()));
+        let (Some(storage_path), Some(file_name)) = (storage_path, file_name) else {
+            if strict {
+                return Err(AppError::new(ErrorCode::CargoRepositoryExportFileMissing));
+            }
+            skipped_missing_count += 1;
+            continue;
+        };
+        let resolved = storage.resolve(Path::new(&storage_path));
+        let source_path = match resolved {
+            Ok(path) => path,
+            Err(_) if strict => {
+                return Err(AppError::new(ErrorCode::CargoRepositoryExportFileMissing));
+            }
+            Err(_) => {
                 skipped_missing_count += 1;
                 continue;
             }
-            let (size_bytes, sha256) = file_digest(&source_path)?;
-            let size_changed = size_bytes != version.size_bytes;
-            let digest_changed =
-                !version.sha256.is_empty() && !version.sha256.eq_ignore_ascii_case(&sha256);
-            if size_changed || digest_changed {
-                if strict {
-                    return Err(AppError::new(ErrorCode::CargoRepositoryExportFileCorrupted));
-                }
-                skipped_missing_count += 1;
-                continue;
+        };
+        if !source_path.is_file() {
+            if strict {
+                return Err(AppError::new(ErrorCode::CargoRepositoryExportFileMissing));
             }
-            let entry_path =
-                expected_bundle_path(&version.crate_name, &version.crate_version, &file_name);
-            entries.push(BundleEntry {
-                source_path,
-                entry_path: entry_path.clone(),
-                crate_entry: CargoRepositoryBundleCrate {
-                    path: entry_path,
-                    name: version.crate_name.clone(),
-                    version: version.crate_version.clone(),
-                    file_name,
-                    size_bytes,
-                    sha256,
-                },
-            });
+            skipped_missing_count += 1;
+            continue;
         }
-        Ok((entries, skipped_missing_count))
+        let (size_bytes, sha256) = file_digest(&source_path)?;
+        let size_changed = size_bytes != version.size_bytes;
+        let digest_changed =
+            !version.sha256.is_empty() && !version.sha256.eq_ignore_ascii_case(&sha256);
+        if size_changed || digest_changed {
+            if strict {
+                return Err(AppError::new(ErrorCode::CargoRepositoryExportFileCorrupted));
+            }
+            skipped_missing_count += 1;
+            continue;
+        }
+        let entry_path =
+            expected_bundle_path(&version.crate_name, &version.crate_version, &file_name);
+        entries.push(BundleEntry {
+            source_path,
+            entry_path: entry_path.clone(),
+            crate_entry: CargoRepositoryBundleCrate {
+                path: entry_path,
+                name: version.crate_name.clone(),
+                version: version.crate_version.clone(),
+                file_name,
+                size_bytes,
+                sha256,
+            },
+        });
     }
+    Ok((entries, skipped_missing_count))
 }
 
 /// 写出 v2 仓库包，返回字节数与 SHA-256。

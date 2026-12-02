@@ -490,6 +490,17 @@ where
         .map_err(map_db_error)
 }
 
+/// 异步版本：把阻塞的文件摘要校验交给 spawn_blocking，语义与同步版一致。
+pub(super) async fn is_reusable_downloaded_file_async(
+    existing: rustup_package_file::Model,
+    file: RustupSnapshotBundleFile,
+    storage: LocalStorage,
+) -> bool {
+    tokio::task::spawn_blocking(move || is_reusable_downloaded_file(&existing, &file, &storage))
+        .await
+        .unwrap_or(false)
+}
+
 /// 已下载且内容一致的文件可复用，避免重复写盘。
 pub(super) fn is_reusable_downloaded_file(
     existing: &rustup_package_file::Model,

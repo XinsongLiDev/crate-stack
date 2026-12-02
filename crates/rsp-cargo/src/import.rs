@@ -6,10 +6,7 @@ use std::io::{BufReader, Read, Seek};
 use std::path::{Path, PathBuf};
 
 use chrono::Utc;
-use sea_orm::{
-    ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, Set,
-    TransactionTrait,
-};
+use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, Set, TransactionTrait};
 use serde::{Deserialize, Serialize};
 use zip::{CompressionMethod, ZipArchive};
 
@@ -902,11 +899,17 @@ async fn insert_batch(db: &DatabaseConnection, batch: &[PreparedCrate]) -> Resul
     }
     db.transaction(move |txn| {
         Box::pin(async move {
-            for model in artifacts {
-                model.insert(txn).await.map_err(map_db_error)?;
+            if !artifacts.is_empty() {
+                ArtifactEntity::insert_many(artifacts)
+                    .exec_without_returning(txn)
+                    .await
+                    .map_err(map_db_error)?;
             }
-            for model in versions {
-                model.insert(txn).await.map_err(map_db_error)?;
+            if !versions.is_empty() {
+                VersionEntity::insert_many(versions)
+                    .exec_without_returning(txn)
+                    .await
+                    .map_err(map_db_error)?;
             }
             Ok(())
         })
