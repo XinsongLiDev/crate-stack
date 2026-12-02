@@ -16,10 +16,13 @@ const FILE_URL_FIELD_PATTERN: &str =
 
 /// 客户端 dist 服务根地址。
 ///
-/// 优先使用显式配置，其次由 public_base_url 推导，最后回退到本地默认地址。
+/// 优先使用显式配置（`[proxy.rustup].client_dist_server`），其次由对外基地址
+/// （`server.public_base_url` 或请求头推断结果）追加 `/api/rustup`，
+/// 最后回退到本机 `http://localhost:{port}/api/rustup`。
 pub fn resolve_dist_server(
     explicit: Option<&str>,
     public_base_url: Option<&str>,
+    port: u16,
 ) -> Result<String, AppError> {
     let candidate = explicit
         .map(str::trim)
@@ -31,7 +34,7 @@ pub fn resolve_dist_server(
                 .filter(|value| !value.is_empty())
                 .map(|value| format!("{}/api/rustup", value.trim_end_matches('/')))
         })
-        .unwrap_or_else(|| "http://localhost:8080/api/rustup".to_owned());
+        .unwrap_or_else(|| format!("http://localhost:{port}/api/rustup"));
     let parsed = url::Url::parse(&candidate).map_err(|error| {
         AppError::with_message(
             ErrorCode::RustupClientDistServerInvalid,
@@ -241,14 +244,15 @@ mod tests {
     #[test]
     fn dist_server_falls_back_to_public_base_url() {
         assert_eq!(
-            resolve_dist_server(None, Some("https://mirror.example.com/")).unwrap(),
+            resolve_dist_server(None, Some("https://mirror.example.com/"), 8080).unwrap(),
             "https://mirror.example.com/api/rustup"
         );
     }
 
     #[test]
     fn dist_server_rejects_dist_suffix() {
-        let error = resolve_dist_server(Some("https://mirror.example.com/dist"), None).unwrap_err();
+        let error =
+            resolve_dist_server(Some("https://mirror.example.com/dist"), None, 8080).unwrap_err();
         assert_eq!(error.code(), ErrorCode::RustupClientDistServerInvalid);
     }
 

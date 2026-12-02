@@ -142,12 +142,51 @@ async fn dist_manifest_is_rewritten_to_local_dist_server() {
     .await;
     seed_rustup_proxy(&database, "rust-lang-static", Some(&root), None).await;
 
-    let response = server(state)
+    let mut server = server(state);
+    server.add_header(axum::http::header::HOST, "mirror.example.com");
+    let response = server
         .get("/api/rustup/dist/channel-rust-stable.toml")
         .await;
     response.assert_status_ok();
     let text = response.text();
-    assert!(text.contains("http://localhost:8080/api/rustup/dist/2024-06-13/rustc-1.79.0-x86_64-unknown-linux-gnu.tar.xz"));
+    assert!(text.contains("http://mirror.example.com/api/rustup/dist/2024-06-13/rustc-1.79.0-x86_64-unknown-linux-gnu.tar.xz"));
+    assert!(!text.contains("static.rust-lang.org"));
+}
+
+/// 显式配置 `proxy.rustup.client_dist_server` 时优先使用它重写客户端地址。
+#[tokio::test]
+async fn client_dist_server_overrides_inferred_address() {
+    let Some(env) = common::prepare_with(
+        common::EnvOptions::new("跳过 rustup 代理集成测试", "rsp_rustup_proxy_it"),
+        |config| {
+            config.deployment.mode = rsp_config::DeploymentMode::Mixed;
+            config.proxy.rustup.client_dist_server =
+                Some("https://mirror.example.com/rustup".to_owned());
+        },
+    )
+    .await
+    else {
+        return;
+    };
+    let body = manifest_text();
+    let root = upstream(move |path| {
+        if path == "dist/channel-rust-stable.toml" {
+            (200, body.clone().into_bytes())
+        } else {
+            (404, Vec::new())
+        }
+    })
+    .await;
+    seed_rustup_proxy(&env.database, "rust-lang-static", Some(&root), None).await;
+
+    let response = server(env.state)
+        .get("/api/rustup/dist/channel-rust-stable.toml")
+        .await;
+    response.assert_status_ok();
+    let text = response.text();
+    assert!(text.contains(
+        "https://mirror.example.com/rustup/dist/2024-06-13/rustc-1.79.0-x86_64-unknown-linux-gnu.tar.xz"
+    ));
     assert!(!text.contains("static.rust-lang.org"));
 }
 

@@ -263,12 +263,17 @@ max = 64
 upstream_index = "https://rsproxy.cn/index/"
 upstream_crates = "https://rsproxy.cn/api/v1/crates"
 
-# 默认 rustup 上游地址：dist_server 为 dist 根，update_root 为 update 根。
+# 默认 rustup 上游地址：dist_server 为 dist 根，update_root 为 update 根（均为上游回源根）。
 # 默认分别为 "https://rsproxy.cn" 与 "https://rsproxy.cn/rustup"。
 # 推荐：国内环境保持默认；有内部镜像时成对替换。
+# client_dist_server：客户端 manifest 重写前缀，默认空（不显式配置）。
+# 取值：空 或 http(s):// 开头的站点根地址，不能以 /dist 结尾。
+# 推荐：内网部署显式配置为客户端可达的镜像地址，例如 "https://mirror.intra.example.com"；
+#       留空时依次回落到 server.public_base_url、请求头推断、http://localhost:{server.port}/api/rustup。
 [proxy.rustup]
 dist_server = "https://rsproxy.cn"
 update_root = "https://rsproxy.cn/rustup"
+client_dist_server = ""
 
 # 代理缓存 TTL 与容量，时间单位毫秒。
 # cargo_index_ttl_ms：默认 1800000（30 分钟，Cargo 索引新鲜期）。

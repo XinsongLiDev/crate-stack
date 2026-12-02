@@ -551,10 +551,12 @@ impl Default for CargoUpstreamConfig {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct RustupUpstreamConfig {
-    /// dist 根地址。
+    /// dist 根地址（上游回源根，不是客户端地址）。
     pub dist_server: Option<String>,
     /// update 根地址。
     pub update_root: Option<String>,
+    /// 客户端 manifest 重写前缀；缺省时由 public_base_url 或请求头推导。
+    pub client_dist_server: Option<String>,
 }
 
 impl Default for RustupUpstreamConfig {
@@ -562,6 +564,7 @@ impl Default for RustupUpstreamConfig {
         Self {
             dist_server: Some("https://rsproxy.cn".to_owned()),
             update_root: Some("https://rsproxy.cn/rustup".to_owned()),
+            client_dist_server: None,
         }
     }
 }

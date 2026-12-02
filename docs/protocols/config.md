@@ -127,6 +127,7 @@ upstream_crates = "https://rsproxy.cn/api/v1/crates"
 [proxy.rustup]
 dist_server = "https://rsproxy.cn"
 update_root = "https://rsproxy.cn/rustup"
+client_dist_server = ""
 
 [proxy.cache]
 cargo_index_ttl_ms = 1800000
@@ -194,7 +195,7 @@ cleanup_delay_ms = 900000
 | `[cargo.merge]` | `CargoMergeConfig` | 已实现，`proxy_index_max_bytes` 为 0 时回退 8388608 |
 | `[proxy.concurrency]` | `ProxyConcurrencyConfig` | 已实现，`effective_max/effective_cargo/effective_rustup` |
 | `[proxy.cargo]` | `CargoUpstreamConfig` | 已实现 |
-| `[proxy.rustup]` | `RustupUpstreamConfig` | 已实现 |
+| `[proxy.rustup]` | `RustupUpstreamConfig` | 已实现，`dist_server` 为上游回源根、`client_dist_server` 为客户端重写前缀 |
 | `[proxy.cache]` | `ProxyCacheConfig` | 已实现，`cleanup_delay_ms` 必须大于 0，18 个键全部就位 |
 | `[proxy.presets]` | `ProxyPresetConfig` | 已实现，`external_path` 指向外部 TOML 预设文件；文件不存在时回退 `crates/rsp-platform/src/proxy/preset.rs` 的 11 条内置预设 |
 | `[chunk_upload]` | `ChunkUploadConfig` | 已实现，`session_ttl_ms` 与 `cleanup_delay_ms` 必须大于 0 |
@@ -218,6 +219,7 @@ cleanup_delay_ms = 900000
 - `[logging].timezone` 控制日志时间戳与文件日期：默认 `Asia/Shanghai`（北京时间，UTC+08:00），支持四类写法——① IANA 时区名（如 `Asia/Shanghai`、`America/New_York`，自动处理夏令时）；② `UTC` / `utc`；③ `local`（使用主机本地时区）；④ 固定 UTC 偏移 `+HH:MM` / `-HH:MM` / `+HHMM` / `-HHMM`（范围 `-23:59` ~ `+23:59`）。空字符串等价于 `local`。非法时区名或偏移启动即失败。时间戳统一输出带偏移的 RFC 3339（如 `2026-11-30T23:02:55+08:00`），跨时区采集可还原绝对时刻；文件切片与过期归档均以该时区下的“当天”为准，而非机器时区。
 - `database.url` 的 scheme 必须是 `postgres`、`postgresql`、`sqlite` 之一，否则启动即失败（`database.url 的 scheme 不受支持`）；SQLite 的 `min_connections` 在连接阶段规整为 1，`acquire_timeout_ms` 同时作为 `busy_timeout`。方言细节见 [../architecture/database.md](../architecture/database.md)。
 - `rustup_sync.counter_refresh_delay_ms` 必须大于 0。单个 rustup 同步文件任务结束后只写入进程级脏标记，由后台循环按该周期批量刷新任务统计；刷新失败的任务会重新入队等待下个周期，脏标记总数上限 10000。
+- `[proxy.rustup]` 有两个语义不同的地址：`dist_server`（默认 `https://rsproxy.cn`）与 `update_root`（默认 `https://rsproxy.cn/rustup`）是上游回源根，用于向代理源拉取制品；`client_dist_server`（默认空，表示不显式配置）是写回客户端 manifest 的下载前缀。客户端地址解析优先级为 `client_dist_server` → `server.public_base_url` + `/api/rustup` → 请求头推断（`server.forward_headers = true` 时用 `X-Forwarded-Proto` + `X-Forwarded-Host`，否则 `Host`）→ `http://localhost:{server.port}/api/rustup`。内网部署必须显式配置 `client_dist_server` 或 `server.public_base_url`，否则 manifest 里的下载地址会指向客户端本机。环境变量 `RSP_PROXY__RUSTUP__CLIENT_DIST_SERVER` 可覆盖；非空值必须是 `http://` 或 `https://` 开头的完整地址，否则启动即失败。
 - `[proxy.concurrency]` 的 `max` 非正值回退 64；`cargo`、`rustup` 缺省或为 0 时继承 `effective_max()`。
 - `deployment.probe_cache_ttl_ms` 为网络环境探测结果的进程级缓存时长（默认 300000，`0` 表示每次都重新判定）；`deployment.probe_timeout_ms` 为单次探测请求超时（默认 2000，`0` 回退 5000）；auto 模式额外把 `rustup_release_sync.official_releases_url` 作为探测目标。
 - `proxy.cache.stale_while_revalidate = true` 时，命中过期缓存由 `ProxyRevalidationQueue` 有界执行器异步刷新：并发上限取 `swr_max_concurrency`（钳制在 `1..=1024`），排队容量取 `swr_queue_capacity`；准入总量用尽后直接保留旧内容返回，不阻塞请求。

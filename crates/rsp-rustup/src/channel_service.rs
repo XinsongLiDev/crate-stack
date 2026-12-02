@@ -324,8 +324,9 @@ impl RustupChannelService {
 
     fn dist_server(&self) -> Result<String, AppError> {
         resolve_dist_server(
-            self.config.proxy.rustup.dist_server.as_deref(),
+            self.config.proxy.rustup.client_dist_server.as_deref(),
             self.config.server.public_base_url.as_deref(),
+            self.config.server.port,
         )
     }
 

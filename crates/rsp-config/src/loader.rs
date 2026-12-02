@@ -187,11 +187,24 @@ fn apply_env(config: &mut Config) -> Result<(), ConfigError> {
     if let Some(value) = parse_env::<bool>("RSP_CARGO__MERGE__PROXY_INDEX_ENABLED")? {
         config.cargo.merge.proxy_index_enabled = value;
     }
+    if let Some(value) = env("RSP_PROXY__RUSTUP__CLIENT_DIST_SERVER") {
+        let trimmed = value.trim();
+        config.proxy.rustup.client_dist_server = (!trimmed.is_empty()).then(|| trimmed.to_owned());
+    }
     Ok(())
 }
 
 /// 归一化配置：内网硬边界与零值回退。
 fn normalize(config: &mut Config) {
+    if config
+        .proxy
+        .rustup
+        .client_dist_server
+        .as_deref()
+        .is_some_and(|value| value.trim().is_empty())
+    {
+        config.proxy.rustup.client_dist_server = None;
+    }
     if config.cargo.merge.proxy_index_max_bytes == 0 {
         config.cargo.merge.proxy_index_max_bytes = DEFAULT_PROXY_INDEX_MAX_BYTES;
     }
@@ -218,6 +231,15 @@ fn validate(config: &Config) -> Result<(), ConfigError> {
         if !(origin.starts_with("http://") || origin.starts_with("https://")) {
             return Err(ConfigError::Invalid(format!(
                 "server.cors.allowed_origins 中的来源 `{origin}` 必须是 http:// 或 https:// 开头的完整来源"
+            )));
+        }
+    }
+    if let Some(value) = config.proxy.rustup.client_dist_server.as_deref() {
+        let value = value.trim();
+        if !value.is_empty() && !(value.starts_with("http://") || value.starts_with("https://")) {
+            return Err(ConfigError::Invalid(format!(
+                "proxy.rustup.client_dist_server 中的 {} 必须是 http:// 或 https:// 开头的完整地址",
+                value
             )));
         }
     }
@@ -395,6 +417,22 @@ mod tests {
         config.server.cors.allowed_origins = vec!["repo.example.com".to_owned()];
         assert!(validate(&config).is_err());
         config.server.cors.allowed_origins = vec!["https://repo.example.com".to_owned()];
+        assert!(validate(&config).is_ok());
+    }
+
+    #[test]
+    fn client_dist_server_must_be_absolute_http_url() {
+        let mut config = Config::default();
+        config.proxy.rustup.client_dist_server = Some("mirror.example.com".to_owned());
+        let error = validate(&config).expect_err("缺少 scheme 应校验失败");
+        assert!(
+            error
+                .to_string()
+                .contains("proxy.rustup.client_dist_server")
+        );
+        config.proxy.rustup.client_dist_server = Some("https://mirror.example.com".to_owned());
+        assert!(validate(&config).is_ok());
+        config.proxy.rustup.client_dist_server = None;
         assert!(validate(&config).is_ok());
     }
 

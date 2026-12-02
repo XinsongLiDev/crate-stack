@@ -1151,8 +1151,10 @@ update 通道：按 `RustupUpdate` 命名空间缓存到 `rustup/update-cache/{p
 
 客户端 dist 服务地址（`resolve_dist_server`）：
 
-- 优先级：`[proxy.rustup] dist_server` 显式配置 → `server.public_base_url` + `/api/rustup` → `http://localhost:8080/api/rustup`。
+- 优先级：`[proxy.rustup] client_dist_server` 显式配置 → `server.public_base_url` + `/api/rustup` → 请求头推断地址 + `/api/rustup` → `http://localhost:{server.port}/api/rustup`。
 - 必须是带 host 的 `http` / `https` 站点根地址，且不能带 query、fragment；路径不能以 `/dist` 结尾，否则返回 `400` + `RUSTUP_CLIENT_DIST_SERVER_INVALID`。
+- 请求头推断仅在 `server.forward_headers = true`（默认）时启用：优先 `X-Forwarded-Proto` + `X-Forwarded-Host`，其次 `Host`；推断失败时回落到 `http://localhost:{server.port}/api/rustup`，内网部署必须显式配置 `client_dist_server` 或 `server.public_base_url`。
+- `[proxy.rustup] dist_server` 是上游回源根地址，不参与客户端地址重写，避免 manifest 中的下载地址指回上游而绕过本镜像。
 
 错误码：
 

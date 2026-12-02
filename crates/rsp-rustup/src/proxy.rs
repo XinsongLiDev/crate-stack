@@ -54,6 +54,7 @@ pub struct RustupProxyService {
     storage: LocalStorage,
     fetcher: ProxyFetcher,
     registry: RustupArtifactRegistryService,
+    client_base_url: Option<String>,
 }
 
 impl RustupProxyService {
@@ -67,7 +68,14 @@ impl RustupProxyService {
             storage,
             fetcher,
             registry,
+            client_base_url: None,
         }
+    }
+
+    /// 注入由请求头推断出的对外基地址，供客户端 manifest 重写使用。
+    pub fn with_client_base_url(mut self, base_url: Option<String>) -> Self {
+        self.client_base_url = base_url;
+        self
     }
 
     /// dist 通道：返回 manifest 或工具链文件。
@@ -333,7 +341,18 @@ impl RustupProxyService {
     }
 
     fn dist_server(&self) -> Result<String, AppError> {
-        resolve_dist_server(None, self.config.server.public_base_url.as_deref())
+        let public_base_url = self
+            .config
+            .server
+            .public_base_url
+            .as_deref()
+            .filter(|value| !value.trim().is_empty())
+            .or(self.client_base_url.as_deref());
+        resolve_dist_server(
+            self.config.proxy.rustup.client_dist_server.as_deref(),
+            public_base_url,
+            self.config.server.port,
+        )
     }
 }
 
