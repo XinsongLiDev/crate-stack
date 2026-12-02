@@ -318,12 +318,12 @@ impl ChunkUploadService {
         &self,
         upload_id: &str,
         chunk_index: i32,
-        bytes: Vec<u8>,
+        source: std::path::PathBuf,
     ) -> Result<ChunkUploadPartResponse, AppError> {
         validate_upload_id(upload_id)?;
         let storage = self.storage.clone();
         let upload_id = upload_id.to_owned();
-        tokio::task::spawn_blocking(move || store_chunk(&storage, &upload_id, chunk_index, &bytes))
+        tokio::task::spawn_blocking(move || store_chunk(&storage, &upload_id, chunk_index, &source))
             .await
             .map_err(join_error)?
     }
@@ -832,18 +832,21 @@ fn store_chunk(
     storage: &LocalStorage,
     upload_id: &str,
     chunk_index: i32,
-    bytes: &[u8],
+    source: &std::path::Path,
 ) -> Result<ChunkUploadPartResponse, AppError> {
     let manifest = read_manifest(storage, upload_id)?;
     ensure_not_completed(&manifest)?;
     if chunk_index < 0 || chunk_index >= manifest.total_chunks {
         return Err(AppError::new(ErrorCode::ChunkIndexInvalid));
     }
-    if bytes.is_empty() {
+    let source_len = std::fs::metadata(source)
+        .map_err(|error| io_error(source, error))?
+        .len();
+    if source_len == 0 {
         return Err(AppError::new(ErrorCode::ChunkFileEmpty));
     }
     let expected = expected_chunk_size(&manifest, chunk_index);
-    if bytes.len() as u64 != expected {
+    if source_len != expected {
         return Err(AppError::with_message(
             ErrorCode::ChunkSizeInvalid,
             "分片大小与会话不匹配",
@@ -854,9 +857,13 @@ fn store_chunk(
         fs::create_dir_all(parent).map_err(|error| io_error(parent, error))?;
     }
     let temp = path.with_extension(format!("part.tmp-{}", uuid::Uuid::new_v4()));
-    let result = fs::write(&temp, bytes)
-        .and_then(|()| fs::rename(&temp, &path))
-        .map_err(|error| io_error(&path, error));
+    let result = std::io::copy(
+        &mut std::fs::File::open(source).map_err(|error| io_error(source, error))?,
+        &mut std::fs::File::create(&temp).map_err(|error| io_error(&temp, error))?,
+    )
+    .map(|_| ())
+    .and_then(|()| fs::rename(&temp, &path))
+    .map_err(|error| io_error(&path, error));
     if result.is_err() {
         let _ = fs::remove_file(&temp);
     }

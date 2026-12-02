@@ -63,14 +63,21 @@ async fn build_bundle(state: &AppState) -> Vec<u8> {
         state.storage().clone(),
         state.export_capacity().clone(),
     );
-    let files = vec![(
-        "beta-0.1.0.crate".to_owned(),
-        crate_archive("beta", "0.1.0"),
-    )];
+    let archive = crate_archive("beta", "0.1.0");
+    let file = state
+        .storage()
+        .resolve(Path::new("tmp/local-scan-test-beta-0.1.0.crate"))
+        .expect("解析测试包路径失败");
+    if let Some(parent) = file.parent() {
+        std::fs::create_dir_all(parent).expect("创建测试包目录失败");
+    }
+    std::fs::write(&file, &archive).expect("写入测试包失败");
+    let files = vec![("beta-0.1.0.crate".to_owned(), file.clone())];
     let packed = service
         .pack(Some("hosted"), files)
         .await
         .expect("打包离线包失败");
+    let _ = std::fs::remove_file(&file);
     let path = state
         .storage()
         .resolve(Path::new(&packed.relative_path))

@@ -3,6 +3,7 @@
 //! 对齐 Java 版 `ChunkUploadController`。分片上传完成后返回 `IMPORT` 任务视图，
 //! 由后台任务合并分片、校验摘要并执行仓库离线包导入。
 
+use std::path::Path as FsPath;
 use std::sync::Arc;
 
 use axum::extract::{Multipart, Path, State};
@@ -12,12 +13,15 @@ use rsp_cargo::{
     ChunkUploadPartResponse, ChunkUploadService, ChunkUploadSessionResponse,
     CompleteChunkUploadResponse, CreateChunkUploadRequest,
 };
-use rsp_common::{ApiResult, ErrorCode};
+use rsp_common::ApiResult;
 use rsp_platform::job::JobView;
 
 use crate::error::ApiError;
 use crate::middleware::current_request_id;
-use crate::routes::cargo_repository::{body_limit_layer, multipart_error};
+use crate::multipart_stream::{
+    cleanup_temp_directory, create_temp_directory, stream_named_field_to_file,
+};
+use crate::routes::cargo_repository::body_limit_layer;
 use crate::state::AppState;
 
 /// 组装分片上传路由。
@@ -32,7 +36,7 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route("/api/chunk-uploads/{upload_id}/complete", post(complete))
 }
 
-/// 分片请求体上限层：单分片最大 512 MiB，另加 multipart 头开销余量。
+/// 分片请求体上限层：上限由 `config.server.request_body_limit_bytes` 决定，另加 multipart 头开销余量。
 pub fn chunk_body_limit_layer(limit_bytes: u64) -> axum::extract::DefaultBodyLimit {
     body_limit_layer(limit_bytes)
 }
@@ -83,11 +87,23 @@ async fn upload_chunk(
     Path((upload_id, chunk_index)): Path<(String, i32)>,
     mut multipart: Multipart,
 ) -> Result<Json<ApiResult<ChunkUploadPartResponse>>, ApiError> {
-    let payload = read_chunk_field(&mut multipart).await?;
-    let response = service(&state)?
-        .upload_chunk(&upload_id, chunk_index, payload)
-        .await
+    let root = state
+        .storage()
+        .resolve(FsPath::new("tmp/chunk-upload"))
         .map_err(ApiError::from)?;
+    let directory = create_temp_directory(&root).await?;
+    let path = directory.join("chunk.part");
+    let result = async {
+        // 空分片仍交给服务层判定，复用 ChunkFileEmpty 错误码。
+        stream_named_field_to_file(&mut multipart, "file", &path).await?;
+        service(&state)?
+            .upload_chunk(&upload_id, chunk_index, path)
+            .await
+            .map_err(ApiError::from)
+    }
+    .await;
+    cleanup_temp_directory(&directory).await;
+    let response = result?;
     Ok(Json(ApiResult::ok(
         response,
         current_request_id().into_string(),
@@ -107,18 +123,6 @@ async fn complete(
         view,
         current_request_id().into_string(),
     )))
-}
-
-/// 读取 `file` 字段的分片内容，允许空分片交给服务层判定。
-async fn read_chunk_field(multipart: &mut Multipart) -> Result<Vec<u8>, ApiError> {
-    while let Some(field) = multipart.next_field().await.map_err(multipart_error)? {
-        if field.name() != Some("file") {
-            continue;
-        }
-        let bytes = field.bytes().await.map_err(multipart_error)?;
-        return Ok(bytes.to_vec());
-    }
-    Err(ApiError::new(ErrorCode::ChunkFileEmpty))
 }
 
 /// 完成响应在后台任务结果中复用同一结构，导出以便调用方解析。

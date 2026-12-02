@@ -75,6 +75,29 @@ pub(crate) async fn stream_field_to_file(
     Ok(total)
 }
 
+/// 流式落盘所有指定名称的 multipart 字段到目录，返回每项的（原始文件名、落盘路径、字节数）。
+///
+/// 用于批量上传场景（如 Cargo 离线包打包），避免把所有上传文件一次性读入内存。
+pub(crate) async fn stream_named_fields_to_directory(
+    multipart: &mut Multipart,
+    name: &str,
+    directory: &Path,
+) -> Result<Vec<(String, std::path::PathBuf, u64)>, ApiError> {
+    let mut results = Vec::new();
+    let mut index = 0_usize;
+    while let Some(field) = multipart.next_field().await.map_err(multipart_error)? {
+        if field.name() != Some(name) {
+            continue;
+        }
+        let file_name = field.file_name().unwrap_or_default().to_owned();
+        let destination = directory.join(format!("{index}-upload.bin"));
+        let written = stream_field_to_file(field, &destination).await?;
+        results.push((file_name, destination, written));
+        index += 1;
+    }
+    Ok(results)
+}
+
 /// 找到指定名称的第一个 multipart 字段并流式落盘，返回字节数。
 pub(crate) async fn stream_named_field_to_file(
     multipart: &mut Multipart,
@@ -86,6 +109,26 @@ pub(crate) async fn stream_named_field_to_file(
             continue;
         }
         return stream_field_to_file(field, destination).await;
+    }
+    Err(ApiError::new(rsp_common::ErrorCode::UploadFileEmpty))
+}
+
+/// 找到指定名称的第一个 multipart 字段，先读取文件名再流式落盘。
+///
+/// `stream_field_to_file` 会消费 `Field`，因此文件名必须在流式写入之前从
+/// 字段元数据中取出。返回 (文件名, 写入字节数, 落盘路径)。
+pub(crate) async fn stream_named_field_to_file_with_name(
+    multipart: &mut Multipart,
+    name: &str,
+    destination: &Path,
+) -> Result<(String, u64, std::path::PathBuf), ApiError> {
+    while let Some(field) = multipart.next_field().await.map_err(multipart_error)? {
+        if field.name() != Some(name) {
+            continue;
+        }
+        let file_name = field.file_name().unwrap_or_default().to_owned();
+        let written = stream_field_to_file(field, destination).await?;
+        return Ok((file_name, written, destination.to_path_buf()));
     }
     Err(ApiError::new(rsp_common::ErrorCode::UploadFileEmpty))
 }

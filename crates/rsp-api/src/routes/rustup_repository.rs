@@ -24,7 +24,10 @@ use serde::Deserialize;
 
 use crate::error::ApiError;
 use crate::middleware::current_request_id;
-use crate::multipart_stream::{stream_field_to_file, stream_named_field_to_file};
+use crate::multipart_stream::{
+    create_temp_directory, stream_field_to_file, stream_named_field_to_file,
+    stream_named_field_to_file_with_name,
+};
 use crate::routes::cargo_repository::{body_limit_layer, bundle_response, multipart_error};
 use crate::state::AppState;
 
@@ -151,17 +154,26 @@ async fn upload_volume(
     mut multipart: Multipart,
 ) -> Result<Json<ApiResult<RustupMultiVolumeUploadSessionResponse>>, ApiError> {
     normalize_repository_code(&repository_code)?;
-    let (file_name, bytes) = read_named_file(&mut multipart, "file").await?;
-    if bytes.is_empty() {
-        return Err(ApiError::with_message(
+    let root = state
+        .storage()
+        .resolve(FsPath::new("tmp/rustup-volume-upload"))
+        .map_err(ApiError::from)?;
+    let directory = create_temp_directory(&root).await?;
+    let path = directory.join("volume.tar");
+    let streamed = stream_named_field_to_file_with_name(&mut multipart, "file", &path).await;
+    let result = match streamed {
+        Ok((_, 0, _)) => Err(ApiError::with_message(
             ErrorCode::RustupUploadVolumeInvalid,
             "卷文件名或内容不合法",
-        ));
-    }
-    let response = upload_service(&state)?
-        .upload_volume(&upload_id, volume_index, &file_name, bytes.to_vec())
-        .await
-        .map_err(ApiError::from)?;
+        )),
+        Ok((file_name, _, path)) => upload_service(&state)?
+            .upload_volume(&upload_id, volume_index, &file_name, path)
+            .await
+            .map_err(ApiError::from),
+        Err(error) => Err(error),
+    };
+    cleanup_temp_directory(&directory).await;
+    let response = result?;
     Ok(Json(ApiResult::ok(
         response,
         current_request_id().into_string(),
@@ -444,21 +456,6 @@ fn upload_service(state: &AppState) -> Result<RustupMultiVolumeUploadService, Ap
         state.storage().clone(),
         state.config().chunk_upload.clone(),
     ))
-}
-
-async fn read_named_file(
-    multipart: &mut Multipart,
-    name: &str,
-) -> Result<(String, Bytes), ApiError> {
-    while let Some(field) = multipart.next_field().await.map_err(multipart_error)? {
-        if field.name() != Some(name) {
-            continue;
-        }
-        let file_name = field.file_name().unwrap_or_default().to_owned();
-        let bytes = field.bytes().await.map_err(multipart_error)?;
-        return Ok((file_name, bytes));
-    }
-    Err(ApiError::new(ErrorCode::UploadFileEmpty))
 }
 
 async fn read_selection_part(

@@ -25,6 +25,7 @@ use crate::file_response::{FileResponse, build_file_response};
 use crate::middleware::current_request_id;
 use crate::multipart_stream::{
     cleanup_temp_directory, create_temp_directory, stream_named_field_to_file,
+    stream_named_fields_to_directory,
 };
 use crate::state::AppState;
 
@@ -169,21 +170,40 @@ async fn pack_bundle(
     mut multipart: Multipart,
 ) -> Result<Response, ApiError> {
     let registry_code = normalize_registry_code(&registry_code).map_err(ApiError::from)?;
-    let files = read_file_fields(&mut multipart).await?;
-    let service = CargoRepositoryExportService::new(
-        state.require_database()?.clone(),
-        state.storage().clone(),
-        Arc::clone(state.export_capacity()),
-    );
-    let bundle = service
-        .pack(Some(&registry_code), files)
-        .await
-        .map_err(ApiError::from)?;
-    let path = state
+    let root = state
         .storage()
-        .resolve(FsPath::new(&bundle.relative_path))
+        .resolve(FsPath::new("tmp/cargo-pack-upload"))
         .map_err(ApiError::from)?;
-    bundle_response(path, bundle.file_name, None, &headers).await
+    let directory = create_temp_directory(&root).await?;
+    let upload = stream_named_fields_to_directory(&mut multipart, "files", &directory).await;
+    let result = async {
+        let entries = upload?;
+        if entries.is_empty() {
+            return Err(ApiError::new(ErrorCode::CargoRepositoryPackEmpty));
+        }
+        let files: Vec<(String, std::path::PathBuf)> = entries
+            .into_iter()
+            .map(|(name, path, _written)| (name, path))
+            .collect();
+        let service = CargoRepositoryExportService::new(
+            state.require_database()?.clone(),
+            state.storage().clone(),
+            Arc::clone(state.export_capacity()),
+        );
+        let bundle = service
+            .pack(Some(&registry_code), files)
+            .await
+            .map_err(ApiError::from)?;
+        let path = state
+            .storage()
+            .resolve(FsPath::new(&bundle.relative_path))
+            .map_err(ApiError::from)?;
+        Ok((path, bundle.file_name))
+    }
+    .await;
+    cleanup_temp_directory(&directory).await;
+    let (path, file_name) = result?;
+    bundle_response(path, file_name, None, &headers).await
 }
 
 /// 创建导出任务：`POST /api/cargo-repositories/export-tasks`。
@@ -271,23 +291,6 @@ pub(crate) async fn bundle_response(
 /// 输出导出任务文件响应，保留任务结果里的 ETag。
 async fn export_file_response(file: ExportFile, headers: &HeaderMap) -> Result<Response, ApiError> {
     bundle_response(file.path, file.file_name, file.etag, headers).await
-}
-
-/// 读取全部 `files` 字段，跳过空文件。
-async fn read_file_fields(multipart: &mut Multipart) -> Result<Vec<(String, Vec<u8>)>, ApiError> {
-    let mut files = Vec::new();
-    while let Some(field) = multipart.next_field().await.map_err(multipart_error)? {
-        if field.name() != Some("files") {
-            continue;
-        }
-        let file_name = field.file_name().unwrap_or_default().to_owned();
-        let bytes = field.bytes().await.map_err(multipart_error)?;
-        if bytes.is_empty() {
-            continue;
-        }
-        files.push((file_name, bytes.to_vec()));
-    }
-    Ok(files)
 }
 
 /// 把 multipart 解析失败映射成统一的请求错误。

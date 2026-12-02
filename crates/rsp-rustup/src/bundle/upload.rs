@@ -10,6 +10,7 @@
 
 use std::collections::BTreeSet;
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
@@ -24,8 +25,8 @@ use super::importer::RustupRepositoryV2Importer;
 use super::{
     MULTIVOLUME_FORMAT, MULTIVOLUME_VERSION, RustupMultiVolumeUploadSessionRequest,
     RustupMultiVolumeUploadSessionResponse, RustupRepositoryImportSelection,
-    RustupRepositoryV2MultiVolumeManifest, RustupSnapshotImportResponse, file_digest,
-    is_safe_export_file_name, is_sha256_hex,
+    RustupRepositoryV2MultiVolumeManifest, RustupSnapshotImportResponse, is_safe_export_file_name,
+    is_sha256_hex,
 };
 
 /// 多卷上传会话根目录（相对存储根）。
@@ -111,14 +112,14 @@ impl RustupMultiVolumeUploadService {
         upload_id: &str,
         volume_index: i32,
         file_name: &str,
-        bytes: Vec<u8>,
+        source: std::path::PathBuf,
     ) -> Result<RustupMultiVolumeUploadSessionResponse, AppError> {
         validate_upload_id(upload_id)?;
         let storage = self.storage.clone();
         let upload_id = upload_id.to_owned();
         let file_name = file_name.to_owned();
         tokio::task::spawn_blocking(move || {
-            store_volume(&storage, &upload_id, volume_index, &file_name, &bytes)
+            store_volume(&storage, &upload_id, volume_index, &file_name, &source)
         })
         .await
         .map_err(join_error)?
@@ -246,12 +247,50 @@ fn create_session_files(
     })
 }
 
+/// 流式复制时同步计算 SHA-256 与字节数的写入器，避免落盘后再二次扫描。
+struct HashingWriter {
+    file: fs::File,
+    hasher: Sha256,
+    size: i64,
+}
+
+impl HashingWriter {
+    fn create(path: &Path) -> Result<Self, AppError> {
+        let file = fs::File::create(path).map_err(|error| io_error(path, error))?;
+        Ok(Self {
+            file,
+            hasher: Sha256::new(),
+            size: 0,
+        })
+    }
+
+    fn finish(self) -> Result<(i64, String), AppError> {
+        self.file
+            .sync_all()
+            .map_err(|error| AppError::new(ErrorCode::InternalError).with_source(error))?;
+        Ok((self.size, hex::encode(self.hasher.finalize())))
+    }
+}
+
+impl Write for HashingWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let written = self.file.write(buf)?;
+        self.hasher.update(&buf[..written]);
+        self.size += written as i64;
+        Ok(written)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.file.flush()
+    }
+}
+
 fn store_volume(
     storage: &LocalStorage,
     upload_id: &str,
     volume_index: i32,
     file_name: &str,
-    bytes: &[u8],
+    source: &Path,
 ) -> Result<RustupMultiVolumeUploadSessionResponse, AppError> {
     let manifest = read_session_manifest(storage, upload_id)?;
     let expected = manifest
@@ -261,7 +300,8 @@ fn store_volume(
         .ok_or_else(|| {
             AppError::with_message(ErrorCode::RustupUploadVolumeInvalid, "卷索引不合法")
         })?;
-    if bytes.is_empty() || file_name.trim() != expected.file_name {
+    let source_metadata = fs::metadata(source).map_err(|error| io_error(source, error))?;
+    if source_metadata.len() == 0 || file_name.trim() != expected.file_name {
         return Err(AppError::with_message(
             ErrorCode::RustupUploadVolumeInvalid,
             "卷文件名或内容不合法",
@@ -271,11 +311,25 @@ fn store_volume(
     fs::create_dir_all(&directory).map_err(|error| io_error(&directory, error))?;
     let target = directory.join(format!("{volume_index}{VOLUME_SUFFIX}"));
     let part = directory.join(format!("{volume_index}{VOLUME_SUFFIX}.part"));
-    if let Err(error) = fs::write(&part, bytes) {
+    let mut source_file = match fs::File::open(source) {
+        Ok(file) => file,
+        Err(error) => {
+            let _ = fs::remove_file(&part);
+            return Err(io_error(source, error));
+        }
+    };
+    let mut hashing_writer = match HashingWriter::create(&part) {
+        Ok(writer) => writer,
+        Err(error) => {
+            let _ = fs::remove_file(&part);
+            return Err(error);
+        }
+    };
+    if let Err(error) = std::io::copy(&mut source_file, &mut hashing_writer) {
         let _ = fs::remove_file(&part);
         return Err(io_error(&part, error));
     }
-    let (size, sha256) = match file_digest(&part) {
+    let (size, sha256) = match hashing_writer.finish() {
         Ok(value) => value,
         Err(error) => {
             let _ = fs::remove_file(&part);

@@ -395,20 +395,24 @@ impl CargoRepositoryExportService {
     }
 
     /// 把用户上传的 `.crate` 文件打包为 v2 仓库包。
+    ///
+    /// `files` 每项是（原始文件名，已落盘的临时文件路径）。文件由调用方流式写入，
+    /// 服务内部只持有路径，避免大包上传时把全部字节读入内存。
     pub async fn pack(
         &self,
         registry_code: Option<&str>,
-        files: Vec<(String, Vec<u8>)>,
+        files: Vec<(String, PathBuf)>,
     ) -> Result<PackedBundle, AppError> {
         let registry_code = normalize_registry_code(registry_code.unwrap_or(""))?;
         if files.is_empty() {
             return Err(AppError::new(ErrorCode::CargoRepositoryPackEmpty));
         }
-        let estimated_bytes = files
-            .iter()
-            .fold(EXPORT_METADATA_RESERVE_BYTES, |total, (_, content)| {
-                total.saturating_add(content.len() as i64)
-            });
+        let mut estimated_bytes = EXPORT_METADATA_RESERVE_BYTES;
+        for (_, path) in &files {
+            let len = std::fs::metadata(path).map_err(io_error)?.len();
+            estimated_bytes =
+                estimated_bytes.saturating_add(i64::try_from(len).unwrap_or(i64::MAX));
+        }
         let lease = self.acquire_capacity(estimated_bytes)?;
         let storage = self.storage.clone();
         let registry = registry_code.clone();
@@ -568,7 +572,7 @@ fn write_bytes_entry<W: Write + Seek>(
 fn pack_bundle(
     storage: &LocalStorage,
     registry_code: &str,
-    files: Vec<(String, Vec<u8>)>,
+    files: Vec<(String, PathBuf)>,
 ) -> Result<PackedBundle, AppError> {
     let work_dir = storage.resolve(Path::new(&format!(
         "tmp/cargo-pack-{}",
@@ -583,15 +587,12 @@ fn pack_bundle(
 fn pack_bundle_inner(
     storage: &LocalStorage,
     registry_code: &str,
-    files: Vec<(String, Vec<u8>)>,
+    files: Vec<(String, PathBuf)>,
     work_dir: &Path,
 ) -> Result<PackedBundle, AppError> {
     let mut entries = Vec::new();
     let mut identities = BTreeSet::new();
-    for (original_name, content) in files {
-        if content.is_empty() {
-            continue;
-        }
+    for (original_name, uploaded_path) in files {
         let original_name = safe_filename(Some(&original_name));
         if !original_name.to_ascii_lowercase().ends_with(".crate") {
             return Err(AppError::with_message(
@@ -600,7 +601,7 @@ fn pack_bundle_inner(
             ));
         }
         let source_path = work_dir.join(&original_name);
-        std::fs::write(&source_path, &content).map_err(io_error)?;
+        std::fs::rename(&uploaded_path, &source_path).map_err(io_error)?;
         let metadata = crate::manifest::read_metadata(&source_path)?;
         let expected_base = format!("{}-{}", metadata.name, metadata.version);
         let actual_base = original_name
