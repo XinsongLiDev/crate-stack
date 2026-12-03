@@ -48,12 +48,10 @@ export function exportRepositoryBundle(kind: number, params: Record<string, unkn
   return downloadFile(`/repositories/${kind}/export`, params, fileName);
 }
 
-/** 导入仓库包。 */
+/** 导入仓库包。registryCode 必须走查询参数，multipart 只认 file 字段。 */
 export function importRepositoryBundle(kind: number, file: File, registryCode?: string): Promise<RepositoryImportResponse> {
   const form = new FormData();
   form.append('file', file);
-  if (registryCode) {
-    form.append('registryCode', registryCode);
-  }
-  return upload<RepositoryImportResponse>(`/repositories/${kind}/import`, form);
+  const params = registryCode ? { registryCode } : undefined;
+  return upload<RepositoryImportResponse>(`/repositories/${kind}/import`, form, { params });
 }
