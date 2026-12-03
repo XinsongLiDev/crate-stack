@@ -61,19 +61,29 @@ export function exportRustupBundleBySelection(
   return postDownload(`/rustup-repositories/${repositoryCode}/export`, selection, fileName);
 }
 
+/** 多卷导出查询参数：单卷上限与是否仅导出已下载文件走查询串，不进请求体。 */
+export interface RustupMultiVolumeExportOptions {
+  downloadedOnly?: boolean;
+  maxVolumeSizeBytes?: number;
+}
+
 /** 生成多卷导出清单与卷文件。 */
 export function createRustupMultiVolumeExport(
   repositoryCode: string,
-  selection?: RustupRepositoryExportSelection
+  selection?: RustupRepositoryExportSelection,
+  options?: RustupMultiVolumeExportOptions
 ): Promise<RustupRepositoryMultiVolumeExportResponse> {
+  const params = options ? { ...options } : undefined;
   if (selection) {
     return post<RustupRepositoryMultiVolumeExportResponse>(
       `/rustup-repositories/${repositoryCode}/export-multivolume`,
-      selection
+      selection,
+      { params }
     );
   }
   return get<RustupRepositoryMultiVolumeExportResponse>(
-    `/rustup-repositories/${repositoryCode}/export-multivolume`
+    `/rustup-repositories/${repositoryCode}/export-multivolume`,
+    params
   );
 }
 

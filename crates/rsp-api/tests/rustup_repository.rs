@@ -381,3 +381,35 @@ async fn multi_volume_export_and_upload_session_round_trip() {
     let body: Value = missing.json();
     assert_eq!(body["code"], "RUSTUP_UPLOAD_NOT_FOUND");
 }
+/// 多卷导出的单卷上限只能走查询参数：请求体只接受选择字段。
+#[tokio::test]
+async fn multi_volume_export_takes_volume_limit_from_query() {
+    let Some((state, database, root)) = prepare().await else {
+        return;
+    };
+    seed_snapshot(&database, &root, "1.80.0").await;
+    let server = server(Arc::clone(&state));
+
+    let exported = server
+        .post(
+            "/api/rustup-repositories/rustup/export-multivolume?maxVolumeSizeBytes=134217728&downloadedOnly=true",
+        )
+        .json(&json!({ "mode": 1, "downloadedOnly": true }))
+        .await;
+    exported.assert_status_ok();
+    let body: Value = exported.json();
+    assert_eq!(body["code"], "OK");
+    assert_eq!(body["data"]["maxVolumeSizeBytes"], json!(134217728_i64));
+    assert_eq!(body["data"]["downloadedOnly"], json!(true));
+
+    let rejected = server
+        .post("/api/rustup-repositories/rustup/export-multivolume")
+        .json(&json!({ "mode": 1, "maxVolumeSizeBytes": 134217728 }))
+        .await;
+    rejected.assert_status_unprocessable_entity();
+    let text = rejected.text();
+    assert!(
+        text.contains("maxVolumeSizeBytes"),
+        "请求体出现未声明字段时必须由 serde 拒绝，实际响应：{text}"
+    );
+}

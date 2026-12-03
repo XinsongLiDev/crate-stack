@@ -610,8 +610,10 @@ export interface NetworkEnvironmentResponse {
 /** 版本链选择。 */
 export interface RustupVersionChainSelection {
   version: string;
-  scope: number;
-  versions?: string[];
+  scope?: number;
+  hostTriples?: string[];
+  targetTriples?: string[];
+  components?: string[];
 }
 
 /** Rustup 仓库导出选择。 */
@@ -622,13 +624,10 @@ export interface RustupRepositoryExportSelection {
   downloadedOnly?: boolean;
   includeReleaseCatalog?: boolean;
   includeChannelPointers?: boolean;
-  maxVolumeSizeBytes?: number;
 }
 
-/** Rustup 仓库导入选择。 */
+/** Rustup 仓库导入选择：只接受版本链选择列表。 */
 export interface RustupRepositoryImportSelection {
-  mode: number;
-  versions?: string[];
   versionSelections?: RustupVersionChainSelection[];
 }
 

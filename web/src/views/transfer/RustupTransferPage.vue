@@ -119,12 +119,12 @@
           </el-select>
         </el-form-item>
         <el-form-item label="导入模式">
-          <el-select v-model="importSelection.mode" style="width: 180px">
+          <el-select v-model="importMode" style="width: 180px">
             <el-option v-for="item in RustupExportSelectionModeOptions" :key="item.code" :label="item.label" :value="item.code" />
           </el-select>
         </el-form-item>
-        <el-form-item v-if="importSelection.mode === 2" label="导入版本">
-          <el-select v-model="importSelection.versions" multiple filterable allow-create default-first-option style="width: 260px" />
+        <el-form-item v-if="importMode !== 1" label="导入版本">
+          <el-select v-model="importVersions" multiple filterable allow-create default-first-option style="width: 260px" />
         </el-form-item>
       </el-form>
 
@@ -262,10 +262,9 @@ const exportSelection = reactive<RustupRepositoryExportSelection>({
   includeChannelPointers: true
 });
 
-const importSelection = reactive<RustupRepositoryImportSelection>({
-  mode: 1,
-  versions: []
-});
+/** 导入选择模式：1 全量、2 指定版本。后端导入选择只支持版本链白名单。 */
+const importMode = ref(1);
+const importVersions = ref<string[]>([]);
 
 /** 导出任务进度条状态。 */
 const taskProgressStatus = computed<'success' | 'exception' | undefined>(() => {
@@ -286,12 +285,20 @@ async function loadRepositories(): Promise<void> {
   repositoryCode.value = repositoryCode.value || rustupRepositories.value[0]?.code || '';
 }
 
-/** 当前导出选择（附带单卷上限）。 */
+/** 当前导出选择：请求体只放后端声明的选择字段，单卷上限是查询参数。 */
 function currentSelection(): RustupRepositoryExportSelection {
   return {
-    ...exportSelection,
-    maxVolumeSizeBytes: maxVolumeSizeMb.value * 1024 * 1024
+    mode: exportSelection.mode,
+    versions: exportSelection.versions,
+    downloadedOnly: exportSelection.downloadedOnly,
+    includeReleaseCatalog: exportSelection.includeReleaseCatalog,
+    includeChannelPointers: exportSelection.includeChannelPointers
   };
+}
+
+/** 当前单卷上限（字节）。 */
+function currentMaxVolumeSizeBytes(): number {
+  return maxVolumeSizeMb.value * 1024 * 1024;
 }
 
 /** 直接导出 tar。 */
@@ -334,7 +341,10 @@ async function exportMultiVolume(): Promise<void> {
   }
   voluming.value = true;
   try {
-    volumeResult.value = await createRustupMultiVolumeExport(repositoryCode.value, currentSelection());
+    volumeResult.value = await createRustupMultiVolumeExport(repositoryCode.value, currentSelection(), {
+      downloadedOnly: exportSelection.downloadedOnly,
+      maxVolumeSizeBytes: currentMaxVolumeSizeBytes()
+    });
     ElMessage.success(`已生成 ${volumeResult.value.totalVolumes} 个卷`);
   } finally {
     voluming.value = false;
@@ -391,7 +401,10 @@ async function createExportTask(): Promise<void> {
   }
   taskCreating.value = true;
   try {
-    const task = await createRustupExportTask(currentSelection());
+    const task = await createRustupExportTask({
+      ...currentSelection(),
+      maxVolumeSizeBytes: currentMaxVolumeSizeBytes()
+    });
     exportTaskId.value = String(task.id);
     applyTask(task);
     startTaskPolling();
@@ -468,7 +481,12 @@ function onMultiVolumeFilesChange(event: Event): void {
 
 /** 当前导入选择，全部模式时不下发选择。 */
 function currentImportSelection(): RustupRepositoryImportSelection | undefined {
-  return importSelection.mode === 1 ? undefined : { ...importSelection };
+  if (importMode.value === 1) {
+    return undefined;
+  }
+  return {
+    versionSelections: importVersions.value.map((version) => ({ version }))
+  };
 }
 
 /** 导入单文件。 */
