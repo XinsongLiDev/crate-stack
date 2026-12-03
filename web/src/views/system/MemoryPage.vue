@@ -45,7 +45,7 @@
         :status="cachePercent >= 90 ? 'warning' : undefined"
         :stroke-width="16"
       />
-      <p class="text-muted">占用 {{ snapshot.searchCacheEntries ?? 0 }} / {{ snapshot.searchCacheMaxEntries ?? 0 }} 条（{{ cachePercent }}%）；调整缓存上限需修改配置 `search.cache.max_entries` 后重启。</p>
+      <p class="text-muted">占用 {{ snapshot.searchCacheEntries ?? 0 }} / {{ snapshot.searchCacheMaxEntries ?? 0 }} 条（{{ cachePercent }}%）；调整缓存上限需修改配置 <code>[search].cache_max_entries</code>（环境变量 <code>RSP_SEARCH__CACHE_MAX_ENTRIES</code>）后重启。</p>
     </el-card>
   </div>
 </template>
