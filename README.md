@@ -5,8 +5,9 @@
 - 语言 / 工具链：Rust 2024 edition，要求 `rustc >= 1.94`（由 SeaORM 2 与 sqlx 0.9 决定）
 - 服务端框架：axum 0.8 + tokio 1
 - 数据访问：SeaORM 2，支持 PostgreSQL（默认）与 SQLite
+- 管理端：仓库内 [web/](web/) 子项目，Vue 3.5 + TypeScript + Vite + Element Plus
 - 文档入口：[docs/README.md](docs/README.md)
-- 协作规范：[AGENTS.md](AGENTS.md)
+- 协作规范：[AGENTS.md](AGENTS.md)、[web/AGENTS.md](web/AGENTS.md)
 
 ## 能力域
 
@@ -50,6 +51,24 @@ RSP_TEST_REQUIRE_DB=1 \
 RSP_TEST_DATABASE_URL=postgres://rust_rsp:rust_rsp@127.0.0.1:5432/postgres \
 RSP_MIGRATIONS_DIR=$PWD/migrations \
 cargo test --workspace
+~~~
+
+### Web 管理端
+
+管理端源码在 [web/](web/)，开发态通过 Vite 代理访问后端（后端不配置 CORS，必须走代理）：
+
+~~~bash
+cd web
+npm ci
+npm run dev     # http://localhost:8090，/dev-api 代理到 http://localhost:8080/api
+~~~
+
+生产构建与验证：
+
+~~~bash
+cd web
+npm run build       # 产物在 web/dist，由反向代理与 API 同源托管
+npx vue-tsc --noEmit
 ~~~
 
 ### SQLite 单机模式

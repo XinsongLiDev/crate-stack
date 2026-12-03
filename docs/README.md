@@ -25,6 +25,7 @@
 18. [decisions/0002-config-and-profiles.md](decisions/0002-config-and-profiles.md) —— 配置模型与 profile 收敛
 19. [decisions/0003-database-and-packaging.md](decisions/0003-database-and-packaging.md) —— 数据库双后端与多平台打包
 20. [operations/performance-report.md](operations/performance-report.md) —— 大样本导入导出性能与 RSS 实测
+21. [../web/README.md](../web/README.md) —— Web 管理端（Vue 3）的开发、构建与接口约定
 
 ## 目录约定
 
