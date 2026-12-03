@@ -65,6 +65,15 @@
 | `LocalScanItemStatus` | IMPORTED=1, SKIPPED=2, FAILED=3, MOVED=4, COPIED=5, DELETED=6 |
 | `ChunkUploadType` | REPOSITORY_BUNDLE=5 |
 
+### 部署与网络环境
+
+| 枚举 | code |
+| --- | --- |
+| `DeploymentMode` | AUTO=1, INTRANET=2, INTERNET=3, MIXED=4 |
+| `NetworkEnvironment` | UNKNOWN=0, INTRANET=1, INTERNET=2, MIXED=3, LOCKED_OFFLINE=4 |
+
+两个枚举含义不同：`DeploymentMode` 是 `[deployment] mode` 的配置值（1 为自动判定，服务端再推导出实际环境），`NetworkEnvironment` 是推导结果，`0` 表示尚未判定。二者 code 重叠但不可互换：`GET /api/system/network-environment` 同时返回 `deploymentMode` 与 `environment` 两个字段。
+
 ### 供应链治理与事件订阅
 
 | 枚举 | code |

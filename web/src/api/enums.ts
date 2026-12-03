@@ -254,11 +254,21 @@ export const ProxyCacheNamespaceOptions = toOptions({
   6: ['Rustup manifest', 'info']
 });
 
-/** 网络环境部署模式。 */
+/** 部署模式（Service 层配置口径）：1 auto / 2 intranet / 3 internet / 4 mixed。 */
 export const DeploymentModeOptions = toOptions({
+  1: ['自动判定', 'primary'],
+  2: ['内网', 'info'],
+  3: ['互联网', 'success'],
+  4: ['混合', 'warning']
+});
+
+/** 网络环境判定结果：0 unknown / 1 intranet / 2 internet / 3 mixed / 4 locked_offline。 */
+export const NetworkEnvironmentOptions = toOptions({
+  0: ['未知', 'info'],
   1: ['内网', 'info'],
-  2: ['混合', 'warning'],
-  3: ['互联网', 'success']
+  2: ['互联网', 'success'],
+  3: ['混合', 'warning'],
+  4: ['离线锁定', 'danger']
 });
 
 /** 根据 code 查找选项。 */

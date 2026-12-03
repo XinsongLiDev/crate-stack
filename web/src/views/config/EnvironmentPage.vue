@@ -8,7 +8,9 @@
         <el-descriptions-item label="部署模式">
           <el-tag :type="deploymentTagType" effect="plain">{{ deploymentLabel }}</el-tag>
         </el-descriptions-item>
-        <el-descriptions-item label="环境枚举值">{{ env?.environment ?? '-' }}</el-descriptions-item>
+        <el-descriptions-item label="网络环境">
+          <el-tag :type="environmentTagType" effect="plain">{{ environmentLabel }}</el-tag>
+        </el-descriptions-item>
         <el-descriptions-item label="离线锁定">{{ env?.offlineLock ? '是' : '否' }}</el-descriptions-item>
         <el-descriptions-item label="允许直传">{{ env?.directUploadAllowed ? '是' : '否' }}</el-descriptions-item>
         <el-descriptions-item label="允许在线 Rustup">{{ env?.onlineRustupAllowed ? '是' : '否' }}</el-descriptions-item>
@@ -41,7 +43,7 @@
 import { computed, onMounted, ref } from 'vue';
 import PanelHeading from '@/components/PanelHeading.vue';
 import { fetchNetworkEnvironment } from '@/api/dashboard';
-import { DeploymentModeOptions, findOption } from '@/api/enums';
+import { DeploymentModeOptions, NetworkEnvironmentOptions, findOption } from '@/api/enums';
 import type { NetworkEnvironmentResponse } from '@/api/types';
 import { formatDateTime } from '@/utils/format';
 
@@ -51,6 +53,7 @@ const loading = ref(false);
 const env = ref<NetworkEnvironmentResponse | null>(null);
 
 const profiles = [
+  { name: 'auto', description: '自动判定：服务端按可探测到联网能力推导为内网 / 混合 / 互联网。' },
   { name: 'intranet', description: '内网默认：关闭在线同步、上游拉取与直传，全部依赖离线导入。' },
   { name: 'mixed', description: '混合：允许受控的上游拉取与同步，直传仍受限。' },
   { name: 'internet', description: '互联网：允许在线同步、代理拉取与直传。' }
@@ -58,6 +61,8 @@ const profiles = [
 
 const deploymentLabel = computed(() => findOption(DeploymentModeOptions, env.value?.deploymentMode)?.label ?? '-');
 const deploymentTagType = computed(() => findOption(DeploymentModeOptions, env.value?.deploymentMode)?.type ?? 'info');
+const environmentLabel = computed(() => findOption(NetworkEnvironmentOptions, env.value?.environment)?.label ?? '-');
+const environmentTagType = computed(() => findOption(NetworkEnvironmentOptions, env.value?.environment)?.type ?? 'info');
 
 /** 加载环境信息。 */
 async function load(): Promise<void> {
