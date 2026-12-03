@@ -932,3 +932,81 @@ export interface MemorySnapshotResponse {
   searchCacheEntries: number | null;
   searchCacheMaxEntries: number | null;
 }
+
+/** 主机静态信息。 */
+export interface HostMetricsHost {
+  hostName: string | null;
+  osName: string | null;
+  osVersion: string | null;
+  kernelVersion: string | null;
+  cpuArch: string;
+  logicalCoreCount: number;
+  physicalCoreCount: number | null;
+  uptimeSeconds: number | null;
+}
+
+/** CPU 使用率。 */
+export interface HostCpuMetrics {
+  usagePercent: number;
+  perCoreUsagePercent: number[];
+}
+
+/** 整机内存与交换分区，单位字节。 */
+export interface HostMemoryMetrics {
+  totalBytes: number;
+  usedBytes: number;
+  availableBytes: number;
+  swapTotalBytes: number;
+  swapUsedBytes: number;
+}
+
+/** 系统负载均值；平台不支持时为 null。 */
+export interface HostLoadMetrics {
+  one: number;
+  five: number;
+  fifteen: number;
+}
+
+/** 单个磁盘容量指标，单位字节。 */
+export interface HostDiskMetrics {
+  name: string;
+  mountPoint: string;
+  fileSystem: string;
+  kind: string;
+  totalBytes: number;
+  availableBytes: number;
+  usedBytes: number;
+  usagePercent: number;
+}
+
+/** 请求侧指标（60 秒滚动窗口 + 进程累计）。 */
+export interface RequestMetricsResponse {
+  windowSeconds: number;
+  windowRequests: number;
+  qps: number;
+  windowErrors: number;
+  windowErrorRatePercent: number;
+  avgLatencyMs: number;
+  maxLatencyMs: number;
+  inFlight: number;
+  totalRequests: number;
+  totalErrors: number;
+  totalErrorRatePercent: number;
+  clientErrors: number;
+  serverErrors: number;
+}
+
+/** 运行指标快照：主机资源与请求指标。 */
+export interface SystemMetricsResponse {
+  available: boolean;
+  platform: string;
+  sampledAt: string | null;
+  startedAt: string;
+  uptimeSeconds: number;
+  host: HostMetricsHost;
+  cpu: HostCpuMetrics;
+  memory: HostMemoryMetrics;
+  load: HostLoadMetrics | null;
+  disks: HostDiskMetrics[];
+  requests: RequestMetricsResponse;
+}

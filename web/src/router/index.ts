@@ -168,6 +168,12 @@ export const constantRoutes: RouteRecordRaw[] = [
         meta: { title: 'Webhook 订阅', icon: 'Bell' }
       },
       {
+        path: 'metrics',
+        name: 'SystemMetrics',
+        component: () => import('@/views/system/MetricsPage.vue'),
+        meta: { title: '运行监控', icon: 'TrendCharts' }
+      },
+      {
         path: 'memory',
         name: 'SystemMemory',
         component: () => import('@/views/system/MemoryPage.vue'),
