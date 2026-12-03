@@ -201,6 +201,78 @@ async fn import_multi_volume_requires_volumes() {
     assert_eq!(body["code"], "RUSTUP_REPOSITORY_V2_VOLUMES_EMPTY");
 }
 
+/// 非法筛选条件必须让单卷导入失败，而不是静默退化为全量导入。
+#[tokio::test]
+async fn import_single_bundle_rejects_invalid_selection() {
+    let Some((state, database, root)) = prepare().await else {
+        return;
+    };
+    seed_snapshot(&database, &root, "1.79.0").await;
+    let server = server(Arc::clone(&state));
+    let exported = server.get("/api/rustup-repositories/rustup/export").await;
+    exported.assert_status_ok();
+    let bundle = exported.as_bytes().to_vec();
+    clear_snapshots(&database).await;
+
+    for payload in [
+        "{\"bogus\":true}".to_owned(),
+        "{ not json".to_owned(),
+        // 前端历史口径：mode + versions 都不是后端字段。
+        "{\"mode\":1,\"versions\":[]}".to_owned(),
+    ] {
+        let form = MultipartForm::new()
+            .add_part("file", Part::bytes(bundle.clone()).file_name("bundle.tar"))
+            .add_part("selection", Part::bytes(payload.into_bytes()));
+        let response = server
+            .post("/api/rustup-repositories/rustup/import")
+            .multipart(form)
+            .await;
+        response.assert_status_bad_request();
+        let body: Value = response.json();
+        assert_eq!(body["code"], "VALIDATION_FAILED");
+    }
+
+    let rows = rustup_snapshot::Entity::find()
+        .all(&database)
+        .await
+        .expect("查询快照失败");
+    assert!(rows.is_empty(), "非法筛选条件不得写入快照");
+}
+
+/// 合法筛选条件在单卷导入中必须真正生效（此处筛选不存在的版本，导入结果为空）。
+#[tokio::test]
+async fn import_single_bundle_applies_valid_selection() {
+    let Some((state, database, root)) = prepare().await else {
+        return;
+    };
+    seed_snapshot(&database, &root, "1.79.0").await;
+    let server = server(Arc::clone(&state));
+    let exported = server.get("/api/rustup-repositories/rustup/export").await;
+    exported.assert_status_ok();
+    let bundle = exported.as_bytes().to_vec();
+    clear_snapshots(&database).await;
+
+    let form = MultipartForm::new()
+        .add_part("file", Part::bytes(bundle).file_name("bundle.tar"))
+        .add_part(
+            "selection",
+            Part::bytes(b"{\"versionSelections\":[{\"version\":\"9.9.9\"}]}".to_vec()),
+        );
+    let response = server
+        .post("/api/rustup-repositories/rustup/import")
+        .multipart(form)
+        .await;
+    response.assert_status_ok();
+    let body: Value = response.json();
+    assert_eq!(body["code"], "OK");
+    assert_eq!(body["data"].as_array().map(|items| items.len()), Some(0));
+
+    let rows = rustup_snapshot::Entity::find()
+        .all(&database)
+        .await
+        .expect("查询快照失败");
+    assert!(rows.is_empty(), "筛选后不应导入任何快照");
+}
 #[tokio::test]
 async fn download_export_file_rejects_unsafe_name() {
     let Some((state, _database, _root)) = prepare().await else {

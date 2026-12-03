@@ -474,11 +474,14 @@ async fn import_bundle(
             Err(ApiError::new(ErrorCode::UploadFileEmpty))
         }
         Ok(_) => {
-            let selection = read_selection_part(&mut multipart).await;
-            let result = importer(&state)?
-                .import_bundle(path, selection.unwrap_or(None))
-                .await
-                .map_err(ApiError::from);
+            let result = match read_selection_part(&mut multipart).await {
+                Ok(selection) => importer(&state)?
+                    .import_bundle(path, selection)
+                    .await
+                    .map_err(ApiError::from),
+                // 解析失败必须向上传播：静默忽略会让非法筛选条件变成全量导入。
+                Err(error) => Err(error),
+            };
             cleanup_temp_directory(&directory).await;
             result
         }
@@ -535,7 +538,11 @@ async fn import_multi_volume(
                 }
             }
             Some("selection") => {
-                selection_json = field.bytes().await.ok();
+                // 读取失败不能退化为「无筛选条件」，否则非法请求会变成全量导入。
+                match field.bytes().await {
+                    Ok(bytes) => selection_json = Some(bytes),
+                    Err(error) => failure = Some(multipart_error(error)),
+                }
             }
             _ => {}
         }

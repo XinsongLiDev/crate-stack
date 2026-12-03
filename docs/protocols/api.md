@@ -377,6 +377,8 @@
 
 **导入** `POST /import`（multipart：`file` 必填、`selection` 可选 JSON）：流式解析 tar，校验顺序为「首条 manifest」→ 条目路径安全 → 重复条目 → 元数据条目 → blob 声明与摘要。落库在单个事务内完成：快照 upsert（`versionKey` 取 `requestedVersion` 的 dated 形式优先，否则取解析后版本）、包文件 upsert（内容冲突只计 `duplicateFiles` 并告警）、矩阵 upsert、发布目录 upsert、channel 指针 upsert、制品登记（`kind = 2`、`source = 4`）与快照计数刷新。响应为 `RustupSnapshotImportResponse[]`：`{snapshotId, version, importedFiles, skippedFiles, reusedFiles, metadataOnlyFiles, updatedMetadata, duplicateFiles}`。
 
+**导入筛选条件** `selection` 的字段与导出不同：只有 `versionSelections`（`RustupVersionChainSelection[]`，每项 `version` 必填，可选 `scope`、`hostTriples`、`targetTriples`、`components`）；带 `deny_unknown_fields`，出现其它字段即 400 `VALIDATION_FAILED`（单卷与多卷一致，不允许静默退化为全量导入）。命中筛选时元数据与 blob 都按下发白名单裁剪，未命中的 `blobs/**` 条目视为「按选择跳过」而非 `RUSTUP_REPOSITORY_V2_BLOB_UNDECLARED`。
+
 **多卷导入** `POST /import-multivolume`（multipart：`manifest`、多个 `volumes`、可选 `selection`）：先按清单顺序校验每个分卷的大小与 SHA-256，再逐卷以 `strictBlobCompleteness = false` 解析，跨卷校验 `manifest`、元数据条目集合与 blob 声明集合完全一致、无重复 blob、无缺失 blob、`blobBytes` 与实测一致。
 
 **多卷上传会话**（会话目录 `tmp/rustup-multivolume-upload/{uploadId}`，`uploadId` 为清单与筛选条件字节的 SHA-256 小写十六进制）：

@@ -174,6 +174,11 @@ pub(super) fn parse_archive(
                     "rustup 仓库 v2 分卷必须先携带完整元数据，再携带 blob",
                 ));
             }
+            // 筛选条件下，未命中的 blob 属于「按选择跳过」，不是包格式错误：
+            // 导出侧同样只写入选中的 blob，二者必须对称。
+            if chain.has_selections() {
+                continue;
+            }
             return Err(AppError::with_message(
                 ErrorCode::RustupRepositoryV2BlobUndeclared,
                 format!("rustup 仓库 v2 包存在未声明的 blob 条目: {path}"),
