@@ -471,7 +471,7 @@
 
 实现位于 `crates/rsp-api/src/openapi/`：路径与 axum 路由同源声明（各路由模块 `routes()` 里的
 `DocumentedRoutes::documented`），组件 schema 手写构造（不使用 `ToSchema` 派生），
-共 100 条路径、45 个组件 schema、20 个分组标签。详细约定见 [openapi.md](openapi.md)。
+共 100 条路径、46 个组件 schema、20 个分组标签。详细约定见 [openapi.md](openapi.md)。
 ## WebhookController
 
 基址：`/api/webhooks`

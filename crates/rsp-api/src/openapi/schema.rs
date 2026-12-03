@@ -61,6 +61,10 @@ pub fn components() -> Components {
         .schema("RustupChannelPointerView", rustup_channel_view())
         .schema("RustupSyncTaskView", rustup_sync_task_view())
         .schema("RustupSyncTaskFileView", rustup_sync_file_view())
+        .schema(
+            "RustupSyncTaskFileCountsView",
+            rustup_sync_file_counts_view(),
+        )
         .schema("RustupSyncTaskLiveView", rustup_sync_live_view())
         .schema("RustupSyncTaskControlView", rustup_sync_control_view())
         .schema("RustupExportTaskResult", rustup_export_result_view())
@@ -91,7 +95,7 @@ fn job_view() -> RefOr<Schema> {
     obj(
         &[
             ("id", int64()),
-            ("jobType", integer()),
+            ("type", integer()),
             ("status", integer()),
             ("title", string()),
             ("progress", integer()),
@@ -103,7 +107,7 @@ fn job_view() -> RefOr<Schema> {
         ],
         &[
             "id",
-            "jobType",
+            "type",
             "status",
             "title",
             "progress",
@@ -236,7 +240,7 @@ fn proxy_binding_view() -> RefOr<Schema> {
 fn proxy_endpoint_test_view() -> RefOr<Schema> {
     obj(
         &[
-            ("endpointType", integer()),
+            ("type", integer()),
             ("name", string()),
             ("upstreamRoot", string()),
             ("probePath", string()),
@@ -561,7 +565,6 @@ fn cargo_export_result_view() -> RefOr<Schema> {
             ("relativePath", string()),
             ("fileName", string()),
             ("sizeBytes", int64()),
-            ("sha256", string()),
             ("crateCount", integer()),
             ("skippedMissingCount", integer()),
             ("registryCode", string()),
@@ -982,6 +985,10 @@ fn rustup_sync_live_view() -> RefOr<Schema> {
             ("components", array(string())),
             ("proxyRepositoryIds", array(int64())),
             ("availableActions", array(integer())),
+            ("fileCounts", reference("RustupSyncTaskFileCountsView")),
+            ("files", reference("PageResult")),
+            ("progressPercent", integer()),
+            ("serverTime", date_time()),
         ],
         &[
             "task",
@@ -990,6 +997,36 @@ fn rustup_sync_live_view() -> RefOr<Schema> {
             "components",
             "proxyRepositoryIds",
             "availableActions",
+            "fileCounts",
+            "files",
+            "progressPercent",
+            "serverTime",
+        ],
+    )
+}
+
+/// rustup 同步任务文件状态计数。
+fn rustup_sync_file_counts_view() -> RefOr<Schema> {
+    obj(
+        &[
+            ("total", int64()),
+            ("pending", int64()),
+            ("queued", int64()),
+            ("running", int64()),
+            ("paused", int64()),
+            ("downloaded", int64()),
+            ("failed", int64()),
+            ("skipped", int64()),
+        ],
+        &[
+            "total",
+            "pending",
+            "queued",
+            "running",
+            "paused",
+            "downloaded",
+            "failed",
+            "skipped",
         ],
     )
 }
