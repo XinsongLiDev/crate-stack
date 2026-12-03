@@ -8,8 +8,8 @@ use utoipa::openapi::path::{
 };
 use utoipa::openapi::request_body::{RequestBody, RequestBodyBuilder};
 use utoipa::openapi::{
-    Array, Content, KnownFormat, Object, ObjectBuilder, Ref, RefOr, Required, Response,
-    ResponsesBuilder, Schema, SchemaFormat, Type,
+    Array, Content, KnownFormat, Object, ObjectBuilder, OneOfBuilder, Ref, RefOr, Required,
+    Response, ResponsesBuilder, Schema, SchemaFormat, Type,
 };
 
 /// 引用已注册的组件 schema。
@@ -58,6 +58,17 @@ pub fn object() -> RefOr<Schema> {
 /// 数组 schema。
 pub fn array(item: RefOr<Schema>) -> RefOr<Schema> {
     Array::new(item).into()
+}
+
+/// 两种负载合一的 schema：`items` 与分页视图二选一。
+///
+/// 用于同一路径同一方法在不同查询参数下返回不同结构的兼容端点。
+/// `page_result` 指向分页组件名，缺省为 `PageResult`。
+pub fn item_or_page(item: RefOr<Schema>, page_result: &str) -> RefOr<Schema> {
+    OneOfBuilder::new()
+        .item(Array::new(item))
+        .item(Ref::from_schema_name(page_result))
+        .into()
 }
 
 /// 对象 schema：`props` 为字段与类型，`required` 为必填字段名。

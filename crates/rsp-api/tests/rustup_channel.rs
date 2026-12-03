@@ -142,6 +142,13 @@ async fn promote_snapshot_creates_pointer() {
     let body: Value = list.json();
     assert_eq!(body["data"].as_array().expect("数组").len(), 1);
 
+    // 同一路径带 page/size 时返回分页结构，与 Java 版双映射一致。
+    let paged = server.get("/api/rustup/channels?page=1&size=20").await;
+    paged.assert_status_ok();
+    let body: Value = paged.json();
+    assert_eq!(body["data"]["total"], json!(1));
+    assert_eq!(body["data"]["items"][0]["channel"], json!("stable"));
+
     let page = server.get("/api/rustup/channels/page?page=1&size=20").await;
     page.assert_status_ok();
     let body: Value = page.json();

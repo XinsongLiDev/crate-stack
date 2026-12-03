@@ -251,6 +251,13 @@
 
 列表与分页均按 `channel` 升序；分页默认 `page = 1`、`size = 20`，响应为统一 `{items, page, size, total, hasNext}`。
 
+`GET /api/rustup/channels` 兼容两种口径，与既有 Java 版同一路径的双映射一致：
+
+- 不带 `page` 与 `size`：返回 `data` 为指针数组；
+- 带 `page` 或 `size` 任一参数：按分页返回 `data` 为 `{items, page, size, total, hasNext}`。
+
+管理端前端统一按分页口径调用（传 `page`/`size`），`GET /api/rustup/channels/page` 等价保留。
+
 提升流程（单事务）：
 
 1. 按 `snapshotId` 加排他锁读取 `rustup_snapshot`，不存在返回 `404` + `RUSTUP_SNAPSHOT_NOT_FOUND`。
