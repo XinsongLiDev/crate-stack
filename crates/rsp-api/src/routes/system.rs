@@ -11,6 +11,7 @@ use rsp_platform::{DashboardService, DashboardView, EnvironmentService, NetworkE
 use utoipa::openapi::path::HttpMethod;
 
 use crate::error::ApiError;
+use crate::metrics::SystemMetricsView;
 use crate::middleware::current_request_id;
 use crate::openapi::documented::DocumentedRoutes;
 use crate::openapi::support::{date_time, obj, ok, op, reference, string, with_ok};
@@ -58,6 +59,22 @@ pub fn routes() -> DocumentedRoutes {
                     vec![],
                     None,
                     with_ok(ok(Some(reference("MemorySnapshot")))),
+                ),
+            ],
+        )
+        .documented(
+            "/api/system/metrics",
+            get(metrics),
+            vec![
+                op(
+                    HttpMethod::Get,
+                    "getSystemMetrics",
+                    "系统",
+                    "查询运行指标",
+                    "返回主机资源（CPU 使用率与各核读数、整机内存与交换分区、磁盘容量、负载均值）与请求侧指标（QPS、错误率、平均与最大耗时、并发数、累计计数）。主机读数由后台按 metrics.sample_interval_ms 周期采样，接口只返回最近一次快照，不触发实时采集。",
+                    vec![],
+                    None,
+                    with_ok(ok(Some(reference("SystemMetricsView")))),
                 ),
             ],
         )
@@ -130,6 +147,12 @@ async fn dashboard(
         view,
         current_request_id().into_string(),
     )))
+}
+
+/// 运行指标快照：主机资源 + 请求侧 QPS 与错误率。
+async fn metrics(State(state): State<Arc<AppState>>) -> Json<ApiResult<SystemMetricsView>> {
+    let view = state.metrics().view(state.started_at());
+    Json(ApiResult::ok(view, current_request_id().into_string()))
 }
 
 /// 当前进程内存快照，供长运行诊断与 RSS 回落观察。

@@ -36,6 +36,15 @@ pub fn int64() -> RefOr<Schema> {
         .into()
 }
 
+/// 双精度浮点 schema。
+pub fn number() -> RefOr<Schema> {
+    ObjectBuilder::new()
+        .schema_type(Type::Number)
+        .format(Some(SchemaFormat::KnownFormat(KnownFormat::Double)))
+        .build()
+        .into()
+}
+
 /// 布尔 schema。
 pub fn boolean() -> RefOr<Schema> {
     Object::with_type(Type::Boolean).into()

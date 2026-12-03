@@ -26,9 +26,9 @@ OpenAPI 文档从哪里来、包含哪些端点、如何访问 Swagger UI，以�
 | 位置 | 职责 |
 | --- | --- |
 | `crates/rsp-api/src/openapi/documented.rs` | `DocumentedRoutes` 构建器：累积 axum 路由与 `(路径, 操作)` 条目，并提供 `paths_from` |
-| `crates/rsp-api/src/routes/*.rs` | 19 个路由模块的 `routes()` 同时声明路由与操作描述（共 101 条路径 + `/api/health`） |
+| `crates/rsp-api/src/routes/*.rs` | 19 个路由模块的 `routes()` 同时声明路由与操作描述（共 102 条路径，含 `/api/health`） |
 | `crates/rsp-api/src/openapi/document.rs` | `document(paths)`：装配 `Info`、`Server`、`Tags`、两个安全方案与传入的路径 |
-| `crates/rsp-api/src/openapi/schema.rs` | 46 个组件 schema：响应外壳、视图 DTO、Cargo 错误体、内存快照 |
+| `crates/rsp-api/src/openapi/schema.rs` | 47 个组件 schema：响应外壳、视图 DTO、Cargo 错误体、内存快照、运行指标 |
 | `crates/rsp-api/src/openapi/support.rs` | 统一构造函数：`op`、`ok`、`ok_page`、`path_param`、`json_body` 等 |
 | `crates/rsp-api/src/openapi/routes.rs` | `GET /api/openapi.json` 与 Swagger UI 静态资源 |
 
@@ -78,7 +78,7 @@ Cargo 协议端点用 `only(...)`，因为其错误格式与统一外壳不同�
 
 ## 组件 schema
 
-`schema.rs` 注册 46 个 schema，命名与 Rust 视图类型一一对应（如 `RustupSyncTaskView`）。
+`schema.rs` 注册 47 个 schema，命名与 Rust 视图类型一一对应（如 `RustupSyncTaskView`）。
 字段极多的内部结构用 `object()`（自由对象）占位，仅对以下两类给出精确字段：
 
 1. 响应外壳：`PageResult`、`CargoErrorResponse`。

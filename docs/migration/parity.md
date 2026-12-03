@@ -34,6 +34,7 @@ Java 版每项能力在 Rust 版的状态，作为迁移进度唯一事实来源
 | 仪表盘 | `/api/dashboard` | 已实现 |
 | 网络环境探测 | `/api/system/network-environment` | 已实现；探测结果按 `probe_cache_ttl_ms` 进程级缓存 + single-flight，超时取 `probe_timeout_ms`，auto 模式含 rustup 官方目录探测目标 |
 | 管理端会话 | `/api/admin/session` | 已实现（含认证中间件） |
+| 运行指标 | `/api/system/metrics` | Rust 侧新增（Java 无对应端点）；CPU / 内存 / 磁盘 / 负载由 `sysinfo` 后台按 `[metrics] sample_interval_ms` 采样，QPS / 错误率 / 耗时由中间件 60 秒滚动窗口统计，见 `docs/operations/monitoring.md` |
 | 事件订阅（Webhook） | `/api/webhooks`、`/api/webhooks/{id}/deliveries` | 已实现（六端点；发布 / yank / unyank / owner 增删产生事件，HMAC-SHA256 签名投递，失败线性退避重试，`[webhook]` 段配置） |
 
 ## Cargo 域
@@ -92,13 +93,13 @@ Java 版每项能力在 Rust 版的状态，作为迁移进度唯一事实来源
 | 制品检索 | `GET /api/artifacts` | 已实现（keyword/kind 过滤，按 `created_at` 倒序分页，`artifacts` 命名空间 30 秒缓存） |
 | 制品下载 | `GET /api/artifacts/{id}/download` | 已实现（ETag/Range，文件缺失报 `ARTIFACT_FILE_NOT_FOUND`） |
 | 健康检查 | `GET /api/health` | 已对齐 |
-| OpenAPI 文档 | `GET /api/openapi.json` | 已实现（101 条路径、46 个组件 schema、20 个分组标签，路径与路由同源声明，覆盖全部对外端点） |
+| OpenAPI 文档 | `GET /api/openapi.json` | 已实现（102 条路径、47 个组件 schema、20 个分组标签，路径与路由同源声明，覆盖全部对外端点） |
 | Swagger UI | `GET /swagger-ui` | 已实现（内嵌静态资源，`vendored` 构建，可在线调试） |
 
 ## 不迁移
 
 | 能力 | 原因 |
 | --- | --- |
-| Spring Boot Actuator | 由 `/api/health` 与 `tracing` 指标替代 |
+| Spring Boot Actuator | 由 `/api/health`、`/api/system/metrics` 与 `tracing` 日志替代，不引入 Micrometer / Prometheus 端点 |
 | JobRunr 仪表盘 | 产品明确关闭；改由 `/api/jobs` 提供 |
 | MyBatis-Flex / AutoTable | 由 SeaORM 实体与迁移替代 |

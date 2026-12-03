@@ -25,6 +25,7 @@ pub struct AppState {
     job_queue: Option<Arc<JobQueue>>,
     proxy_presets: Arc<ProxyPresetRegistry>,
     search_cache: Arc<SearchCache>,
+    metrics: Arc<crate::metrics::MetricsRegistry>,
     rustup_dirty_counters: Arc<rsp_rustup::DirtyCounterTasks>,
 }
 
@@ -49,6 +50,7 @@ impl AppState {
                 SEARCH_CACHE_TTL,
                 search_max_entries,
             )),
+            metrics: Arc::new(crate::metrics::MetricsRegistry::new()),
             rustup_dirty_counters: Arc::new(rsp_rustup::DirtyCounterTasks::new()),
         })
     }
@@ -88,6 +90,7 @@ impl AppState {
                 SEARCH_CACHE_TTL,
                 search_max_entries,
             )),
+            metrics: Arc::new(crate::metrics::MetricsRegistry::new()),
             rustup_dirty_counters: Arc::new(rsp_rustup::DirtyCounterTasks::new()),
         })
     }
@@ -158,6 +161,11 @@ impl AppState {
         &self.search_cache
     }
 
+    /// 运行指标注册表，供指标中间件、后台采样循环与指标接口共享。
+    pub fn metrics(&self) -> &Arc<crate::metrics::MetricsRegistry> {
+        &self.metrics
+    }
+
     /// 上游预设注册表。
     pub fn proxy_presets(&self) -> &Arc<ProxyPresetRegistry> {
         &self.proxy_presets
@@ -178,6 +186,7 @@ impl AppState {
             job_queue: self.job_queue.clone(),
             proxy_presets: presets,
             search_cache: Arc::clone(&self.search_cache),
+            metrics: Arc::clone(&self.metrics),
             rustup_dirty_counters: Arc::clone(&self.rustup_dirty_counters),
         })
     }

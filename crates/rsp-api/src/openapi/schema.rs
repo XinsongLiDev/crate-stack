@@ -5,7 +5,9 @@
 
 use utoipa::openapi::{Components, ComponentsBuilder, RefOr, Schema};
 
-use super::support::{array, boolean, date_time, int64, integer, obj, object, reference, string};
+use super::support::{
+    array, boolean, date_time, int64, integer, number, obj, object, reference, string,
+};
 
 /// 分页响应体。
 fn page_result() -> RefOr<Schema> {
@@ -40,6 +42,7 @@ pub fn components() -> Components {
         .schema("DashboardView", dashboard_view())
         .schema("NetworkEnvironmentView", network_environment_view())
         .schema("MemorySnapshot", memory_snapshot_view())
+        .schema("SystemMetricsView", system_metrics_view())
         .schema("CargoUserResponse", cargo_user_view())
         .schema("CrateVersionView", crate_version_view())
         .schema("CargoIndexRebuildResponse", cargo_rebuild_view())
@@ -411,6 +414,139 @@ fn memory_snapshot_view() -> RefOr<Schema> {
             ("searchCacheMaxEntries", integer()),
         ],
         &["available", "platform"],
+    )
+}
+
+/// 运行指标视图。
+fn system_metrics_view() -> RefOr<Schema> {
+    let host = obj(
+        &[
+            ("hostName", string()),
+            ("osName", string()),
+            ("osVersion", string()),
+            ("kernelVersion", string()),
+            ("cpuArch", string()),
+            ("logicalCoreCount", integer()),
+            ("physicalCoreCount", integer()),
+            ("uptimeSeconds", int64()),
+        ],
+        &[
+            "hostName",
+            "osName",
+            "osVersion",
+            "kernelVersion",
+            "cpuArch",
+            "logicalCoreCount",
+            "physicalCoreCount",
+            "uptimeSeconds",
+        ],
+    );
+    let cpu = obj(
+        &[
+            ("usagePercent", number()),
+            ("perCoreUsagePercent", array(number())),
+        ],
+        &["usagePercent", "perCoreUsagePercent"],
+    );
+    let memory = obj(
+        &[
+            ("totalBytes", int64()),
+            ("usedBytes", int64()),
+            ("availableBytes", int64()),
+            ("swapTotalBytes", int64()),
+            ("swapUsedBytes", int64()),
+        ],
+        &[
+            "totalBytes",
+            "usedBytes",
+            "availableBytes",
+            "swapTotalBytes",
+            "swapUsedBytes",
+        ],
+    );
+    let load = obj(
+        &[("one", number()), ("five", number()), ("fifteen", number())],
+        &["one", "five", "fifteen"],
+    );
+    let disk = obj(
+        &[
+            ("name", string()),
+            ("mountPoint", string()),
+            ("fileSystem", string()),
+            ("kind", string()),
+            ("totalBytes", int64()),
+            ("availableBytes", int64()),
+            ("usedBytes", int64()),
+            ("usagePercent", number()),
+        ],
+        &[
+            "name",
+            "mountPoint",
+            "fileSystem",
+            "kind",
+            "totalBytes",
+            "availableBytes",
+            "usedBytes",
+            "usagePercent",
+        ],
+    );
+    let requests = obj(
+        &[
+            ("windowSeconds", int64()),
+            ("windowRequests", int64()),
+            ("qps", number()),
+            ("windowErrors", int64()),
+            ("windowErrorRatePercent", number()),
+            ("avgLatencyMs", number()),
+            ("maxLatencyMs", number()),
+            ("inFlight", int64()),
+            ("totalRequests", int64()),
+            ("totalErrors", int64()),
+            ("totalErrorRatePercent", number()),
+            ("clientErrors", int64()),
+            ("serverErrors", int64()),
+        ],
+        &[
+            "windowSeconds",
+            "windowRequests",
+            "qps",
+            "windowErrors",
+            "windowErrorRatePercent",
+            "avgLatencyMs",
+            "maxLatencyMs",
+            "inFlight",
+            "totalRequests",
+            "totalErrors",
+            "totalErrorRatePercent",
+            "clientErrors",
+            "serverErrors",
+        ],
+    );
+    obj(
+        &[
+            ("available", boolean()),
+            ("platform", string()),
+            ("sampledAt", date_time()),
+            ("startedAt", date_time()),
+            ("uptimeSeconds", int64()),
+            ("host", host),
+            ("cpu", cpu),
+            ("memory", memory),
+            ("load", load),
+            ("disks", array(disk)),
+            ("requests", requests),
+        ],
+        &[
+            "available",
+            "platform",
+            "startedAt",
+            "uptimeSeconds",
+            "host",
+            "cpu",
+            "memory",
+            "disks",
+            "requests",
+        ],
     )
 }
 

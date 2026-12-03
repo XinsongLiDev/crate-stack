@@ -12,8 +12,9 @@ pub use model::{
     CargoImportConfig, CargoMergeConfig, CargoUpstreamConfig, ChunkUploadConfig, Config,
     CorsConfig, DEFAULT_PROXY_INDEX_MAX_BYTES, DatabaseConfig, DeploymentConfig, DeploymentMode,
     ExportCapacityConfig, ExportRetentionConfig, ImportStagingConfig, JobQueueConfig,
-    LicenseUnknownPolicy, LocalScanConfig, LogFormat, LogTimezone, LoggingConfig, ProxyCacheConfig,
-    ProxyConcurrencyConfig, ProxyConfig, ProxyPresetConfig, RustupDownloadConfig,
-    RustupReleaseSyncConfig, RustupSyncConfig, RustupUpstreamConfig, SearchConfig, ServerConfig,
-    StorageConfig, WebhookConfig,
+    LicenseUnknownPolicy, LocalScanConfig, LogFormat, LogTimezone, LoggingConfig,
+    METRICS_MIN_SAMPLE_INTERVAL_MS, MetricsConfig, ProxyCacheConfig, ProxyConcurrencyConfig,
+    ProxyConfig, ProxyPresetConfig, RustupDownloadConfig, RustupReleaseSyncConfig,
+    RustupSyncConfig, RustupUpstreamConfig, SearchConfig, ServerConfig, StorageConfig,
+    WebhookConfig,
 };

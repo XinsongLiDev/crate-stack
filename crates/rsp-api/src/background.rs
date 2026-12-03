@@ -471,3 +471,35 @@ pub fn spawn_webhook_dispatch(
         }
     }))
 }
+/// 启动主机指标采样循环。
+///
+/// 按 `metrics.sample_interval_ms` 周期刷新 CPU、内存、磁盘与负载读数。
+/// sysinfo 的采样是阻塞系统调用，必须放进 `spawn_blocking`，禁止占用 async 线程；
+/// 首次刷新已在 `MetricsRegistry::new` 中完成（用于建立 CPU 使用率基线），
+/// 因此这里先等一个完整周期再开始循环。
+pub fn spawn_metrics_sampler(
+    state: Arc<AppState>,
+    cancel: CancellationToken,
+) -> Option<JoinHandle<()>> {
+    let interval_ms = state.config().metrics.sample_interval_ms;
+    let delay = std::time::Duration::from_millis(interval_ms);
+    let registry = Arc::clone(state.metrics());
+    Some(tokio::spawn(async move {
+        let mut ticker = tokio::time::interval(delay);
+        tokio::select! {
+            _ = cancel.cancelled() => return,
+            _ = ticker.tick() => {}
+        }
+        loop {
+            tokio::select! {
+                _ = cancel.cancelled() => return,
+                _ = ticker.tick() => {}
+            }
+            let sampler = Arc::clone(&registry);
+            match tokio::task::spawn_blocking(move || sampler.refresh_host()).await {
+                Ok(_) => {}
+                Err(error) => tracing::warn!(%error, "主机指标采样任务执行失败"),
+            }
+        }
+    }))
+}

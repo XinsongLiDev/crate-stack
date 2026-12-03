@@ -24,6 +24,7 @@ pub struct Config {
     pub chunk_upload: ChunkUploadConfig,
     pub local_scan: LocalScanConfig,
     pub search: SearchConfig,
+    pub metrics: MetricsConfig,
     pub rustup_release_sync: RustupReleaseSyncConfig,
     pub rustup_download: RustupDownloadConfig,
     pub rustup_sync: RustupSyncConfig,
@@ -956,6 +957,31 @@ impl Default for SearchConfig {
     fn default() -> Self {
         Self {
             cache_max_entries: 512,
+        }
+    }
+}
+
+/// 主机指标采样间隔下限（毫秒）。
+///
+/// sysinfo 的 CPU 使用率依赖两次采样差值，间隔小于 MINIMUM_CPU_UPDATE_INTERVAL
+/// （200 ms）时读数无意义，因此配置校验要求不低于该值。
+pub const METRICS_MIN_SAMPLE_INTERVAL_MS: u64 = 200;
+
+/// 运行指标采集配置。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct MetricsConfig {
+    /// 主机指标（CPU、内存、磁盘、负载）采样间隔，单位毫秒，默认 5000，最小 200。
+    ///
+    /// 下限来自 sysinfo 的 MINIMUM_CPU_UPDATE_INTERVAL：小于 200 ms 的两次采样
+    /// 无法算出有意义的 CPU 使用率。
+    pub sample_interval_ms: u64,
+}
+
+impl Default for MetricsConfig {
+    fn default() -> Self {
+        Self {
+            sample_interval_ms: 5000,
         }
     }
 }

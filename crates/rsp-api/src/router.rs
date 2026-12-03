@@ -18,6 +18,7 @@ use tracing::Level;
 
 use crate::auth::AdminAuthLayer;
 use crate::error;
+use crate::metrics::MetricsLayer;
 use crate::middleware::{RequestIdLayer, RequestTimeoutLayer};
 use crate::openapi::documented::paths_from;
 use crate::routes;
@@ -29,11 +30,15 @@ pub fn build_router(state: Arc<AppState>) -> Router {
     let timeout_ms = state.config().server.request_timeout_ms;
     // 认证层必须位于请求链路 ID 层之内，否则 401 响应体拿不到本次请求的 requestId。
     let cors = cors_layer(&state.config().server.cors.allowed_origins);
+    let metrics = MetricsLayer::new(Arc::clone(state.metrics()));
+    // 指标层必须位于最外层：它能统计到超时、panic 兜底与认证拒绝产生的响应，
+    // 否则错误率会漏掉这几类最常见的失败。
     with_configured_layers(
         with_admin_auth(build_routes(state), auth),
         timeout_layer(timeout_ms),
         cors,
     )
+    .layer(metrics)
 }
 
 /// 只构建路由，不套中间件；供测试合并自定义路由后统一套层。

@@ -474,7 +474,7 @@
 
 实现位于 `crates/rsp-api/src/openapi/`：路径与 axum 路由同源声明（各路由模块 `routes()` 里的
 `DocumentedRoutes::documented`），组件 schema 手写构造（不使用 `ToSchema` 派生），
-共 101 条路径、46 个组件 schema、20 个分组标签。详细约定见 [openapi.md](openapi.md)。
+共 102 条路径、47 个组件 schema、20 个分组标签。详细约定见 [openapi.md](openapi.md)。
 ## WebhookController
 
 基址：`/api/webhooks`
@@ -510,7 +510,50 @@
 | 方法 | 路径 | 处理器 |
 | --- | --- | --- |
 | GET | `/api/system/memory` | `getSystemMemory` |
+| GET | `/api/system/metrics` | `getSystemMetrics` |
 | GET | `/api/system/network-environment` | `getNetworkEnvironment` |
+
+`/api/system/metrics` 返回主机资源与请求侧运行指标，字段全部为 camelCase：
+
+| 字段 | 类型 | 含义 |
+| --- | --- | --- |
+| `available` | bool | 主机指标是否采集成功；false 时各数值为 0、`disks` 为空 |
+| `platform` | string | 平台标识，取值同 `std::env::consts::OS`（`linux`、`windows`） |
+| `sampledAt` | string | 最近一次主机采样时间，RFC 3339 UTC |
+| `startedAt` | string | 进程启动时间，RFC 3339 UTC |
+| `uptimeSeconds` | int64 | 进程已运行秒数 |
+| `host` | object | `hostName`、`osName`、`osVersion`、`kernelVersion`、`cpuArch`、`logicalCoreCount`、`physicalCoreCount`、`uptimeSeconds`（主机开机时长） |
+| `cpu` | object | `usagePercent`（0..100 的双精度）与 `perCoreUsagePercent`（按逻辑核顺序） |
+| `memory` | object | `totalBytes`、`usedBytes`、`availableBytes`、`swapTotalBytes`、`swapUsedBytes`（整机，不是进程） |
+| `load` | object | `one`、`five`、`fifteen`；平台不支持时为 null |
+| `disks` | array | 每项含 `name`、`mountPoint`、`fileSystem`、`kind`（`HDD`/`SSD`/`Unknown`）、`totalBytes`、`availableBytes`、`usedBytes`、`usagePercent`，按 `mountPoint` 升序 |
+| `requests` | object | 请求侧指标，见下表 |
+
+`requests` 字段：
+
+| 字段 | 类型 | 含义 |
+| --- | --- | --- |
+| `windowSeconds` | int64 | 滚动窗口长度，固定 60 |
+| `windowRequests` | int64 | 窗口内请求数 |
+| `qps` | number | 窗口内每秒请求数；进程运行不足 60 秒时按实际运行秒数折算 |
+| `windowErrors` | int64 | 窗口内 4xx 与 5xx 响应数 |
+| `windowErrorRatePercent` | number | 窗口内错误率，0..100 |
+| `avgLatencyMs` | number | 窗口内平均响应耗时（毫秒） |
+| `maxLatencyMs` | number | 窗口内最大响应耗时（毫秒） |
+| `inFlight` | int64 | 当前并发处理中的请求数，含本次调用自身 |
+| `totalRequests` | int64 | 进程启动以来累计请求数 |
+| `totalErrors` | int64 | 进程启动以来累计失败请求数 |
+| `totalErrorRatePercent` | number | 进程启动以来累计错误率，0..100 |
+| `clientErrors` | int64 | 进程启动以来 4xx 累计数 |
+| `serverErrors` | int64 | 进程启动以来 5xx 与内部错误累计数 |
+
+口径说明：
+
+- 指标在响应发出之前记录，因此**本次调用不计入 `windowRequests` 与 `totalRequests`**，只体现在 `inFlight`。
+- 统计覆盖全部路径，包括未匹配路由的 404、认证拒绝的 401、请求超时与 panic 兜底产生的 500；访问 `/api/system/metrics` 自身也会被统计。
+- 主机读数由后台循环按 `[metrics] sample_interval_ms`（默认 5000 毫秒，最小 200）周期采样，接口只返回最近一次快照，不触发实时采集；进程启动时会先同步采样一次。
+- CPU 使用率依赖两次采样差值，服务刚启动的第一个采样周期内读数是自进程启动以来的平均值，第二个周期起才是真实瞬时值。
+- 采样在 `tokio::task::spawn_blocking` 中执行，不阻塞异步线程。
 
 `/api/system/memory` 返回进程内存快照：`available`、`platform`、可选 `rssBytes` / `virtualBytes` / `dataBytes` / `peakRssBytes`（字节）以及 `searchCacheEntries` / `searchCacheMaxEntries`（检索缓存当前条目数与单命名空间上限）。Linux 从 `/proc/self/status` 读取 VmRSS/VmSize/VmData/VmHWM；Windows 通过 `GetProcessMemoryInfo(PROCESS_MEMORY_COUNTERS_EX)` 读取：`rssBytes` = WorkingSetSize，`dataBytes` = PagefileUsage（提交电荷），`peakRssBytes` = PeakWorkingSetSize，`virtualBytes` = null（该计数器不提供虚拟大小）。不支持或未采集到时 `available = false` 且各指标为 null。
 

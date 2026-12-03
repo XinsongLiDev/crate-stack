@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 
 use crate::model::{
     Config, DEFAULT_PROXY_INDEX_MAX_BYTES, DeploymentMode, LicenseUnknownPolicy, LogFormat,
+    METRICS_MIN_SAMPLE_INTERVAL_MS,
 };
 
 /// 默认配置文件相对路径。
@@ -126,6 +127,9 @@ fn apply_env(config: &mut Config) -> Result<(), ConfigError> {
     }
     if let Some(value) = parse_env::<usize>("RSP_SEARCH__CACHE_MAX_ENTRIES")? {
         config.search.cache_max_entries = value;
+    }
+    if let Some(value) = parse_env::<u64>("RSP_METRICS__SAMPLE_INTERVAL_MS")? {
+        config.metrics.sample_interval_ms = value;
     }
     if let Some(value) = parse_env::<bool>("RSP_LOGGING__FILE_ENABLED")? {
         config.logging.file_enabled = value;
@@ -370,6 +374,11 @@ fn validate(config: &Config) -> Result<(), ConfigError> {
         return Err(ConfigError::Invalid(
             "search.cache_max_entries 必须大于 0".to_owned(),
         ));
+    }
+    if config.metrics.sample_interval_ms < METRICS_MIN_SAMPLE_INTERVAL_MS {
+        return Err(ConfigError::Invalid(format!(
+            "metrics.sample_interval_ms 必须大于等于 {METRICS_MIN_SAMPLE_INTERVAL_MS}"
+        )));
     }
     let parallelism = config.local_scan.sha256_parallelism;
     if parallelism != -1 && !(1..=32).contains(&parallelism) {
