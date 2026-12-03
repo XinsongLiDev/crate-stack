@@ -5,158 +5,165 @@
 
 由 Java 控制器机械提取（源：/home/xinsongli/projects/rust-rsp/server），迁移到 Rust 时必须逐条对齐路径、方法与语义。
 
+各节表格只登记 `方法` 与 `路径`。路径的唯一事实来源是代码里的 `DocumentedRoutes` 声明
+（`GET /api/openapi.json` 即其投影），表格是对它的**人类可读镜像**；路径参数名以代码为准
+（本站路由是 `{crate_version}`，Cargo 客户端看到的 `{version}` 只是协议侧占位名）。
+
+原「处理器」列已删除：该列登记的是 Java 侧的方法名（如 `createTask`），与 Rust 侧
+`operationId`（如 `createCargoExportTask`）本就不同名，逐行维护只会产生无意义的漂移。
+
 统一响应模型见 [http.md](http.md)，错误码见 [errors.md](errors.md)。
 
 ## AdminSessionController
 
 基址：`/api/admin/session`
 
-| 方法 | 路径 | 处理器 |
-| --- | --- | --- |
-| GET | `/api/admin/session` | `status` |
-| POST | `/api/admin/session` | `login` |
-| DELETE | `/api/admin/session` | `logout` |
+| 方法 | 路径 |
+| --- | --- |
+| GET | `/api/admin/session` |
+| POST | `/api/admin/session` |
+| DELETE | `/api/admin/session` |
 
 ## ArtifactController
 
 基址：`/api/artifacts`
 
-| 方法 | 路径 | 处理器 |
-| --- | --- | --- |
-| GET | `/api/artifacts` | `searchArtifacts` |
-| GET | `/api/artifacts/{artifactId}/download` | `downloadArtifact` |
+| 方法 | 路径 |
+| --- | --- |
+| GET | `/api/artifacts` |
+| GET | `/api/artifacts/{artifactId}/download` |
 
 ## CargoExportTaskController
 
 基址：`/api/cargo-repositories/export-tasks`
 
-| 方法 | 路径 | 处理器 |
-| --- | --- | --- |
-| POST | `/api/cargo-repositories/export-tasks` | `createTask` |
-| GET | `/api/cargo-repositories/export-tasks/{jobId}` | `getTask` |
-| GET | `/api/cargo-repositories/export-tasks/{jobId}/download` | `downloadTask` |
-| GET | `/api/cargo-repositories/export-tasks/{jobId}/artifacts/{fileName}/download` | `downloadArtifact` |
+| 方法 | 路径 |
+| --- | --- |
+| POST | `/api/cargo-repositories/export-tasks` |
+| GET | `/api/cargo-repositories/export-tasks/{jobId}` |
+| GET | `/api/cargo-repositories/export-tasks/{jobId}/download` |
+| GET | `/api/cargo-repositories/export-tasks/{jobId}/artifacts/{fileName}/download` |
 
 ## CargoRegistryController
 
 基址：`/api/cargo/{registryCode}`
 
-| 方法 | 路径 | 处理器 |
-| --- | --- | --- |
-| GET | `/api/cargo/{registryCode}/config.json` | `config` |
-| GET | `/api/cargo/{registryCode}/versions` | `searchVersions` |
-| POST | `/api/cargo/{registryCode}/indexes/rebuild` | `rebuildIndex` |
-| GET | `/api/cargo/{registryCode}/proxy/config.json` | `proxyConfig` |
-| GET | `/api/cargo/{registryCode}/login` | `loginInfo` |
-| GET | `/api/cargo/{registryCode}/proxy/{*indexPath}` | `proxyIndex` |
-| GET | `/api/cargo/{registryCode}/proxy-api/v1/crates/{crateName}/{version}/download` | `proxyDownload` |
-| GET | `/api/cargo/{registryCode}/proxy-api/api/v1/crates` | `proxySearch` |
-| GET | `/api/cargo/{registryCode}/{*indexPath}` | `index` |
-| PUT | `/api/cargo/{registryCode}/api/v1/crates/new` | `publish` |
-| GET | `/api/cargo/{registryCode}/api/v1/crates/{crateName}/{version}/download` | `download` |
-| GET | `/api/cargo/{registryCode}/api/v1/crates` | `search` |
-| DELETE | `/api/cargo/{registryCode}/api/v1/crates/{crateName}/{version}/yank` | `yank` |
-| PUT | `/api/cargo/{registryCode}/api/v1/crates/{crateName}/{version}/unyank` | `unyank` |
-| GET | `/api/cargo/{registryCode}/api/v1/me` | `me` |
-| GET | `/api/cargo/{registryCode}/api/v1/crates/{crateName}/owners` | `listOwners` |
-| PUT | `/api/cargo/{registryCode}/api/v1/crates/{crateName}/owners` | `addOwners` |
-| DELETE | `/api/cargo/{registryCode}/api/v1/crates/{crateName}/owners` | `removeOwners` |
+| 方法 | 路径 |
+| --- | --- |
+| GET | `/api/cargo/{registryCode}/config.json` |
+| GET | `/api/cargo/{registryCode}/versions` |
+| POST | `/api/cargo/{registryCode}/indexes/rebuild` |
+| GET | `/api/cargo/{registryCode}/proxy/config.json` |
+| GET | `/api/cargo/{registryCode}/login` |
+| GET | `/api/cargo/{registryCode}/proxy/{*indexPath}` |
+| GET | `/api/cargo/{registryCode}/proxy-api/v1/crates/{crateName}/{crateVersion}/download` |
+| GET | `/api/cargo/{registryCode}/proxy-api/api/v1/crates` |
+| GET | `/api/cargo/{registryCode}/{*indexPath}` |
+| PUT | `/api/cargo/{registryCode}/api/v1/crates/new` |
+| GET | `/api/cargo/{registryCode}/api/v1/crates/{crateName}/{crateVersion}/download` |
+| GET | `/api/cargo/{registryCode}/api/v1/crates` |
+| DELETE | `/api/cargo/{registryCode}/api/v1/crates/{crateName}/{crateVersion}/yank` |
+| PUT | `/api/cargo/{registryCode}/api/v1/crates/{crateName}/{crateVersion}/unyank` |
+| GET | `/api/cargo/{registryCode}/api/v1/me` |
+| GET | `/api/cargo/{registryCode}/api/v1/crates/{crateName}/owners` |
+| PUT | `/api/cargo/{registryCode}/api/v1/crates/{crateName}/owners` |
+| DELETE | `/api/cargo/{registryCode}/api/v1/crates/{crateName}/owners` |
 
 ## CargoRepositoryBundleController
 
 基址：`/api/cargo-repositories`
 
-| 方法 | 路径 | 处理器 |
-| --- | --- | --- |
-| GET | `/api/cargo-repositories/{registryCode}/export` | `exportRepository` |
-| POST | `/api/cargo-repositories/{registryCode}/import` | `importRepository` |
-| POST | `/api/cargo-repositories/{registryCode}/bundles/pack` | `packRepository` |
-| POST | `/api/cargo-repositories/bundles/pack` | `packRepository`（兼容入口，registry 取默认值 `hosted`） |
+| 方法 | 路径 |
+| --- | --- |
+| GET | `/api/cargo-repositories/{registryCode}/export` |
+| POST | `/api/cargo-repositories/{registryCode}/import` |
+| POST | `/api/cargo-repositories/{registryCode}/bundles/pack` |
+| POST | `/api/cargo-repositories/bundles/pack` |
 
 ## CargoUserController
 
 基址：`/api/admin/cargo-users`
 
-| 方法 | 路径 | 处理器 |
-| --- | --- | --- |
-| POST | `/api/admin/cargo-users` | `createUser` |
-| GET | `/api/admin/cargo-users` | `listUsers` |
-| GET | `/api/admin/cargo-users/{username}` | `getUser` |
-| POST | `/api/admin/cargo-users/{username}/regenerate-token` | `regenerateToken` |
-| PUT | `/api/admin/cargo-users/{username}/enable` | `enableUser` |
-| PUT | `/api/admin/cargo-users/{username}/disable` | `disableUser` |
-| PATCH | `/api/admin/cargo-users/{username}` | `updateUser` |
-| DELETE | `/api/admin/cargo-users/{username}` | `deleteUser` |
+| 方法 | 路径 |
+| --- | --- |
+| POST | `/api/admin/cargo-users` |
+| GET | `/api/admin/cargo-users` |
+| GET | `/api/admin/cargo-users/{username}` |
+| POST | `/api/admin/cargo-users/{username}/regenerate-token` |
+| PUT | `/api/admin/cargo-users/{username}/enable` |
+| PUT | `/api/admin/cargo-users/{username}/disable` |
+| PATCH | `/api/admin/cargo-users/{username}` |
+| DELETE | `/api/admin/cargo-users/{username}` |
 
 ## ChunkUploadController
 
 基址：`/api/chunk-uploads`
 
-| 方法 | 路径 | 处理器 |
-| --- | --- | --- |
-| POST | `/api/chunk-uploads` | `createSession` |
-| GET | `/api/chunk-uploads/{uploadId}` | `getSession` |
-| POST | `/api/chunk-uploads/{uploadId}/chunks/{chunkIndex}` | `uploadChunk` |
-| POST | `/api/chunk-uploads/{uploadId}/complete` | `complete` |
+| 方法 | 路径 |
+| --- | --- |
+| POST | `/api/chunk-uploads` |
+| GET | `/api/chunk-uploads/{uploadId}` |
+| POST | `/api/chunk-uploads/{uploadId}/chunks/{chunkIndex}` |
+| POST | `/api/chunk-uploads/{uploadId}/complete` |
 
 ## DashboardController
 
 基址：`/api/dashboard`
 
-| 方法 | 路径 | 处理器 |
-| --- | --- | --- |
-| GET | `/api/dashboard` | `getDashboard` |
+| 方法 | 路径 |
+| --- | --- |
+| GET | `/api/dashboard` |
 
 ## HealthController
 
 基址：`/`
 
-| 方法 | 路径 | 处理器 |
-| --- | --- | --- |
-| GET | `/api/health` | `health` |
+| 方法 | 路径 |
+| --- | --- |
+| GET | `/api/health` |
 
 ## JobController
 
 基址：`/api/jobs`
 
-| 方法 | 路径 | 处理器 |
-| --- | --- | --- |
-| GET | `/api/jobs` | `listJobs` |
-| GET | `/api/jobs/{jobId}` | `getJob` |
-| POST | `/api/jobs/rustup-sync` | `createRustupSync` |
+| 方法 | 路径 |
+| --- | --- |
+| GET | `/api/jobs` |
+| GET | `/api/jobs/{jobId}` |
+| POST | `/api/jobs/rustup-sync` |
 
 ## LocalScanController
 
 基址：`/api/local-scans`
 
-| 方法 | 路径 | 处理器 |
-| --- | --- | --- |
-| GET | `/api/local-scans/config` | `getConfig` |
-| POST | `/api/local-scans/import-inbox` | `scanImportInbox` |
-| POST | `/api/local-scans/rebuild-metadata` | `rebuildMetadata` |
-| POST | `/api/local-scans/storage-reconcile` | `reconcileStorage` |
-| POST | `/api/local-scans/tasks` | `createTask` |
-| GET | `/api/local-scans/tasks/{jobId}` | `getTask` |
-| POST | `/api/local-scans/tasks/{jobId}/cancel` | `cancelTask` |
+| 方法 | 路径 |
+| --- | --- |
+| GET | `/api/local-scans/config` |
+| POST | `/api/local-scans/import-inbox` |
+| POST | `/api/local-scans/rebuild-metadata` |
+| POST | `/api/local-scans/storage-reconcile` |
+| POST | `/api/local-scans/tasks` |
+| GET | `/api/local-scans/tasks/{jobId}` |
+| POST | `/api/local-scans/tasks/{jobId}/cancel` |
 
 ## ProxyRepositoryController
 
 基址：`/api/proxy-repositories`
 
-| 方法 | 路径 | 处理器 |
-| --- | --- | --- |
-| GET | `/api/proxy-repositories` | `listProxyRepositories` |
-| GET | `/api/proxy-repositories/test` | `testEffectiveEndpoints` |
-| GET | `/api/proxy-repositories/presets` | `listProxyUpstreamPresets` |
-| GET | `/api/proxy-repositories/{proxyRepositoryId}/test` | `testProxyRepository` |
-| POST | `/api/proxy-repositories/discover` | `discoverProxyUpstream` |
-| POST | `/api/proxy-repositories` | `createProxyRepository` |
-| PUT | `/api/proxy-repositories/{proxyRepositoryId}` | `updateProxyRepository` |
-| DELETE | `/api/proxy-repositories/{proxyRepositoryId}` | `deleteProxyRepository` |
-| GET | `/api/proxy-repositories/bindings` | `listBindings`（不带 page/size 返回数组，带齐返回分页对象） |
-| POST | `/api/proxy-repositories/bindings` | `createBinding` |
-| PUT | `/api/proxy-repositories/bindings/{bindingId}` | `updateBinding` |
-| DELETE | `/api/proxy-repositories/bindings/{bindingId}` | `deleteBinding` |
+| 方法 | 路径 |
+| --- | --- |
+| GET | `/api/proxy-repositories` |
+| GET | `/api/proxy-repositories/test` |
+| GET | `/api/proxy-repositories/presets` |
+| GET | `/api/proxy-repositories/{proxyRepositoryId}/test` |
+| POST | `/api/proxy-repositories/discover` |
+| POST | `/api/proxy-repositories` |
+| PUT | `/api/proxy-repositories/{proxyRepositoryId}` |
+| DELETE | `/api/proxy-repositories/{proxyRepositoryId}` |
+| GET | `/api/proxy-repositories/bindings` |
+| POST | `/api/proxy-repositories/bindings` |
+| PUT | `/api/proxy-repositories/bindings/{bindingId}` |
+| DELETE | `/api/proxy-repositories/bindings/{bindingId}` |
 
 ### 代理仓库域实现约定
 
@@ -174,17 +181,17 @@
 
 基址：`/api/repositories`
 
-| 方法 | 路径 | 处理器 |
-| --- | --- | --- |
-| GET | `/api/repositories` | `listRepositories` |
-| GET | `/api/repositories/configs` | `listRepositoryConfigs` |
-| GET | `/api/repositories/{repositoryId}/config` | `getRepositoryConfig` |
-| POST | `/api/repositories` | `createRepository` |
-| POST | `/api/repositories/configs` | `createRepositoryConfig` |
-| PUT | `/api/repositories/{repositoryId}/config` | `updateRepositoryConfig` |
-| DELETE | `/api/repositories/{repositoryId}/config` | `deleteRepositoryConfig` |
-| GET | `/api/repositories/{kind}/export` | `exportRepository` |
-| POST | `/api/repositories/{kind}/import` | `importRepository` |
+| 方法 | 路径 |
+| --- | --- |
+| GET | `/api/repositories` |
+| GET | `/api/repositories/configs` |
+| GET | `/api/repositories/{repositoryId}/config` |
+| POST | `/api/repositories` |
+| POST | `/api/repositories/configs` |
+| PUT | `/api/repositories/{repositoryId}/config` |
+| DELETE | `/api/repositories/{repositoryId}/config` |
+| GET | `/api/repositories/{kind}/export` |
+| POST | `/api/repositories/{kind}/import` |
 
 ### 仓库域请求与响应
 
@@ -229,11 +236,11 @@
 
 基址：`/api/rustup/channels`
 
-| 方法 | 路径 | 处理器 |
-| --- | --- | --- |
-| GET | `/api/rustup/channels` | `listPointers` |
-| GET | `/api/rustup/channels/page` | `listPointers` |
-| POST | `/api/rustup/channels/{snapshotId}/promote` | `promoteSnapshot` |
+| 方法 | 路径 |
+| --- | --- |
+| GET | `/api/rustup/channels` |
+| GET | `/api/rustup/channels/page` |
+| POST | `/api/rustup/channels/{snapshotId}/promote` |
 
 ### channel 指针实现约定
 
@@ -283,12 +290,12 @@
 
 基址：`/api/rustup/export-tasks`
 
-| 方法 | 路径 | 处理器 |
-| --- | --- | --- |
-| POST | `/api/rustup/export-tasks` | `createTask` |
-| GET | `/api/rustup/export-tasks/{jobId}` | `getTask` |
-| GET | `/api/rustup/export-tasks/{jobId}/download` | `downloadTask` |
-| GET | `/api/rustup/export-tasks/{jobId}/artifacts/{fileName}/download` | `downloadArtifact` |
+| 方法 | 路径 |
+| --- | --- |
+| POST | `/api/rustup/export-tasks` |
+| GET | `/api/rustup/export-tasks/{jobId}` |
+| GET | `/api/rustup/export-tasks/{jobId}/download` |
+| GET | `/api/rustup/export-tasks/{jobId}/artifacts/{fileName}/download` |
 
 ### 导出任务实现约定
 
@@ -318,20 +325,20 @@
 
 基址：`/api/rustup`
 
-| 方法 | 路径 | 处理器 |
-| --- | --- | --- |
-| GET | `/api/rustup/dist/{*path}` | `dist` |
-| GET | `/api/rustup/update/{*path}` | `updateRoot` |
+| 方法 | 路径 |
+| --- | --- |
+| GET | `/api/rustup/dist/{*path}` |
+| GET | `/api/rustup/update/{*path}` |
 
 ## RustupReleaseVersionController
 
 基址：`/api/rustup/releases`
 
-| 方法 | 路径 | 处理器 |
-| --- | --- | --- |
-| GET | `/api/rustup/releases` | `listReleaseVersions` |
-| POST | `/api/rustup/releases/sync` | `syncReleaseVersions` |
-| POST | `/api/rustup/releases/sync-bundled` | `syncBundledReleaseVersions` |
+| 方法 | 路径 |
+| --- | --- |
+| GET | `/api/rustup/releases` |
+| POST | `/api/rustup/releases/sync` |
+| POST | `/api/rustup/releases/sync-bundled` |
 
 ### 发布版本目录实现约定
 
@@ -349,19 +356,19 @@
 
 基址：`/api/rustup-repositories`
 
-| 方法 | 路径 | 处理器 |
-| --- | --- | --- |
-| POST | `/api/rustup-repositories/{repositoryCode}/import-multivolume-sessions` | `createMultiVolumeUploadSession` |
-| GET | `/api/rustup-repositories/{repositoryCode}/import-multivolume-sessions/{uploadId}` | `getMultiVolumeUploadSession` |
-| POST | `/api/rustup-repositories/{repositoryCode}/import-multivolume-sessions/{uploadId}/volumes/{volumeIndex}` | `uploadMultiVolume` |
-| POST | `/api/rustup-repositories/{repositoryCode}/import-multivolume-sessions/{uploadId}/complete` | `completeMultiVolumeUpload` |
-| GET | `/api/rustup-repositories/{repositoryCode}/export` | `exportRepository` |
-| POST | `/api/rustup-repositories/{repositoryCode}/export` | `exportRepositoryWithSelection` |
-| GET | `/api/rustup-repositories/{repositoryCode}/export-multivolume` | `exportRepositoryMultiVolume` |
-| POST | `/api/rustup-repositories/{repositoryCode}/export-multivolume` | `exportRepositoryMultiVolumeWithSelection` |
-| GET | `/api/rustup-repositories/{repositoryCode}/exports/{fileName}` | `downloadRepositoryFile` |
-| POST | `/api/rustup-repositories/{repositoryCode}/import` | `importRepository` |
-| POST | `/api/rustup-repositories/{repositoryCode}/import-multivolume` | `importRepositoryMultiVolume` |
+| 方法 | 路径 |
+| --- | --- |
+| POST | `/api/rustup-repositories/{repositoryCode}/import-multivolume-sessions` |
+| GET | `/api/rustup-repositories/{repositoryCode}/import-multivolume-sessions/{uploadId}` |
+| POST | `/api/rustup-repositories/{repositoryCode}/import-multivolume-sessions/{uploadId}/volumes/{volumeIndex}` |
+| POST | `/api/rustup-repositories/{repositoryCode}/import-multivolume-sessions/{uploadId}/complete` |
+| GET | `/api/rustup-repositories/{repositoryCode}/export` |
+| POST | `/api/rustup-repositories/{repositoryCode}/export` |
+| GET | `/api/rustup-repositories/{repositoryCode}/export-multivolume` |
+| POST | `/api/rustup-repositories/{repositoryCode}/export-multivolume` |
+| GET | `/api/rustup-repositories/{repositoryCode}/exports/{fileName}` |
+| POST | `/api/rustup-repositories/{repositoryCode}/import` |
+| POST | `/api/rustup-repositories/{repositoryCode}/import-multivolume` |
 
 ### 仓库离线包实现约定
 
@@ -396,14 +403,14 @@
 
 基址：`/api/rustup/snapshots`
 
-| 方法 | 路径 | 处理器 |
-| --- | --- | --- |
-| GET | `/api/rustup/snapshots` | `listSnapshots` |
-| GET | `/api/rustup/snapshots/{snapshotId}` | `getSnapshot` |
-| GET | `/api/rustup/snapshots/{snapshotId}/files` | `listPackageFiles` |
-| GET | `/api/rustup/snapshots/{snapshotId}/matrix` | `getMatrix` |
-| GET | `/api/rustup/snapshots/{snapshotId}/options` | `getOptions` |
-| DELETE | `/api/rustup/snapshots/{snapshotId}` | `deleteSnapshot` |
+| 方法 | 路径 |
+| --- | --- |
+| GET | `/api/rustup/snapshots` |
+| GET | `/api/rustup/snapshots/{snapshotId}` |
+| GET | `/api/rustup/snapshots/{snapshotId}/files` |
+| GET | `/api/rustup/snapshots/{snapshotId}/matrix` |
+| GET | `/api/rustup/snapshots/{snapshotId}/options` |
+| DELETE | `/api/rustup/snapshots/{snapshotId}` |
 
 ### 快照查询实现约定
 
@@ -425,19 +432,19 @@
 
 基址：`/api/rustup/sync-tasks`
 
-| 方法 | 路径 | 处理器 |
-| --- | --- | --- |
-| POST | `/api/rustup/sync-tasks` | `createTask` |
-| GET | `/api/rustup/sync-tasks` | `listTasks` |
-| GET | `/api/rustup/sync-tasks/{taskId}` | `getTask` |
-| GET | `/api/rustup/sync-tasks/{taskId}/files` | `listFiles` |
-| GET | `/api/rustup/sync-tasks/{taskId}/live` | `liveTask` |
-| POST | `/api/rustup/sync-tasks/{taskId}/pause` | `pause` |
-| POST | `/api/rustup/sync-tasks/{taskId}/resume` | `resume` |
-| POST | `/api/rustup/sync-tasks/{taskId}/stop` | `stop` |
-| POST | `/api/rustup/sync-tasks/{taskId}/cancel` | `cancel` |
-| POST | `/api/rustup/sync-tasks/{taskId}/retry-failed` | `retryFailed` |
-| DELETE | `/api/rustup/sync-tasks/{taskId}` | `deleteTask` |
+| 方法 | 路径 |
+| --- | --- |
+| POST | `/api/rustup/sync-tasks` |
+| GET | `/api/rustup/sync-tasks` |
+| GET | `/api/rustup/sync-tasks/{taskId}` |
+| GET | `/api/rustup/sync-tasks/{taskId}/files` |
+| GET | `/api/rustup/sync-tasks/{taskId}/live` |
+| POST | `/api/rustup/sync-tasks/{taskId}/pause` |
+| POST | `/api/rustup/sync-tasks/{taskId}/resume` |
+| POST | `/api/rustup/sync-tasks/{taskId}/stop` |
+| POST | `/api/rustup/sync-tasks/{taskId}/cancel` |
+| POST | `/api/rustup/sync-tasks/{taskId}/retry-failed` |
+| DELETE | `/api/rustup/sync-tasks/{taskId}` |
 
 ### 同步任务实现约定
 
@@ -465,12 +472,12 @@
 
 ## OpenAPI 文档与 Swagger UI
 
-| 方法 | 路径 | 鉴权 | 处理器 |
-| --- | --- | --- | --- |
-| GET | `/api/openapi.json` | 公开 | `openapi_json` |
-| GET | `/swagger-ui` | 公开 | `swagger_index` |
-| GET | `/swagger-ui/` | 公开 | `swagger_index` |
-| GET | `/swagger-ui/{*path}` | 公开 | `swagger_asset` |
+| 方法 | 路径 | 鉴权 |
+| --- | --- | --- |
+| GET | `/api/openapi.json` | 公开 |
+| GET | `/swagger-ui` | 公开 |
+| GET | `/swagger-ui/` | 公开 |
+| GET | `/swagger-ui/{*path}` | 公开 |
 
 实现位于 `crates/rsp-api/src/openapi/`：路径与 axum 路由同源声明（各路由模块 `routes()` 里的
 `DocumentedRoutes::documented`），组件 schema 手写构造（不使用 `ToSchema` 派生），
@@ -479,14 +486,14 @@
 
 基址：`/api/webhooks`
 
-| 方法 | 路径 | 处理器 |
-| --- | --- | --- |
-| GET | `/api/webhooks` | `listWebhooks` |
-| POST | `/api/webhooks` | `createWebhook` |
-| GET | `/api/webhooks/{webhook_id}` | `getWebhook` |
-| PATCH | `/api/webhooks/{webhook_id}` | `updateWebhook` |
-| DELETE | `/api/webhooks/{webhook_id}` | `deleteWebhook` |
-| GET | `/api/webhooks/{webhook_id}/deliveries` | `listWebhookDeliveries` |
+| 方法 | 路径 |
+| --- | --- |
+| GET | `/api/webhooks` |
+| POST | `/api/webhooks` |
+| GET | `/api/webhooks/{webhook_id}` |
+| PATCH | `/api/webhooks/{webhook_id}` |
+| DELETE | `/api/webhooks/{webhook_id}` |
+| GET | `/api/webhooks/{webhook_id}/deliveries` |
 
 六个端点均为管理端接口，受 `AdminAuthLayer` 保护（`/api/webhooks/**` 在 `PROTECTED_PATTERNS` 内）。
 
@@ -507,11 +514,11 @@
 ## SystemEnvironmentController
 基址：`/api/system`
 
-| 方法 | 路径 | 处理器 |
-| --- | --- | --- |
-| GET | `/api/system/memory` | `getSystemMemory` |
-| GET | `/api/system/metrics` | `getSystemMetrics` |
-| GET | `/api/system/network-environment` | `getNetworkEnvironment` |
+| 方法 | 路径 |
+| --- | --- |
+| GET | `/api/system/memory` |
+| GET | `/api/system/metrics` |
+| GET | `/api/system/network-environment` |
 
 `/api/system/metrics` 返回主机资源与请求侧运行指标，字段全部为 camelCase：
 
