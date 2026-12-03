@@ -213,6 +213,7 @@ pub fn routes() -> DocumentedRoutes {
 
 /// 任务列表查询参数。
 #[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct TaskListQuery {
     /// 页码，从 1 开始。
     pub page: Option<u64>,
@@ -224,6 +225,7 @@ pub struct TaskListQuery {
 
 /// 任务文件列表查询参数。
 #[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct TaskFileQuery {
     /// 页码，从 1 开始。
     pub page: Option<u64>,
@@ -235,6 +237,7 @@ pub struct TaskFileQuery {
 
 /// 实时视图查询参数。
 #[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct TaskLiveQuery {
     /// 文件页码。
     pub file_page: Option<u64>,
@@ -246,6 +249,7 @@ pub struct TaskLiveQuery {
 
 /// 删除任务查询参数。
 #[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct TaskDeleteQuery {
     /// 是否强制删除。
     pub force: Option<bool>,

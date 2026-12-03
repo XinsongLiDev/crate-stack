@@ -361,8 +361,21 @@ async fn list_and_live_views_expose_task_state() {
     let files: Value = files.json();
     assert_eq!(files["data"]["total"].as_i64(), Some(0));
 
+    // fileStatus 必须是 camelCase 才能被解析；非法值应被后端拒绝而非静默忽略。
+    let invalid = server
+        .get(&format!(
+            "/api/rustup/sync-tasks/{task_id}/live?filePage=1&fileSize=10&fileStatus=999"
+        ))
+        .await;
+    invalid.assert_status_bad_request();
+    let invalid_body: Value = invalid.json();
+    assert_eq!(invalid_body["code"], "RUSTUP_SYNC_FILE_STATUS_INVALID");
+
+    // 合法 fileStatus 走通，且分页参数按 camelCase 生效。
     let live = server
-        .get(&format!("/api/rustup/sync-tasks/{task_id}/live"))
+        .get(&format!(
+            "/api/rustup/sync-tasks/{task_id}/live?filePage=1&fileSize=10&fileStatus=1"
+        ))
         .await;
     live.assert_status_ok();
     let live: Value = live.json();
