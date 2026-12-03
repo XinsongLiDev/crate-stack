@@ -28,6 +28,12 @@
 .env.*
 /secrets/
 
+# 前端子项目（web/）：依赖与构建产物不入库，环境文件是公开的前端开关需入库
+/web/node_modules/
+/web/dist/
+!/web/.env.development
+!/web/.env.production
+
 # 日志
 *.log
 logs/

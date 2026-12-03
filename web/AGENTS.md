@@ -1,0 +1,56 @@
+# Web 项目协作说明
+
+## 定位
+
+`web/` 是 Rust RSP 的 Web 管理后台，与 `gui/` 桌面端并列，覆盖后端全部管理接口：Cargo 仓库与协议调试、Rustup 快照/同步/通道、仓库与代理配置、导入导出、任务中心与本地扫描。
+
+## 技术栈
+
+- Vue 3.5 + TypeScript + Vite 8 + Element Plus 2.14 + Pinia + Vue Router。
+- 布局、菜单和视觉基线对齐 `plus-ui`（RuoYi-Vue-Plus 前端）：左侧可折叠侧栏、顶部导航 + 页签、`app-wrapper` 内容区。
+- Node 22.12+ 或 24；包管理使用 npm 即可，无需 pnpm。
+- 不引入 UI 组件库以外的状态方案，不引入 Spring 相关依赖。
+
+## 目录约束
+
+```text
+src/api/         HTTP 客户端、DTO 类型、枚举映射、各域 API 函数
+src/components/  跨页面复用组件（如 PanelHeading）
+src/layout/      应用外壳、侧栏、导航栏、页签、内容区
+src/router/      静态路由与菜单元数据
+src/store/       Pinia 状态（会话、应用外壳）
+src/styles/      全局变量与样式基线
+src/utils/       格式化与通用工具
+src/views/       按业务域分目录的页面
+```
+
+- 页面只调用 `src/api` 暴露的函数，禁止在页面内直接写 `axios` 或拼 URL。
+- 后端 DTO 类型集中在 `src/api/types.ts`，业务枚举集中在 `src/api/enums.ts`。
+- 新增页面必须同时登记路由与菜单，并保证侧栏分组与后端域一致。
+
+## 协议约束
+
+- 后端业务枚举一律使用稳定 `int code`；前端只按 `code` 判断，禁止按枚举名称匹配。
+- 不同枚举即使 `code` 重叠，也必须使用各自独立的标签映射（`labelOf` / `tagTypeOf` + 独立 Options 常量）。
+- 普通接口返回 `ApiResult<T>`，由 `http.ts` 统一解包；分页返回 `PageResult<T>`。
+- Cargo 协议接口（`/api/cargo/{registryCode}/**`）不包 `ApiResult`，且 token 是原始 `Authorization` 值而不是 `Bearer`：这类请求必须走 `rawAuthorization` 并设置 `skipErrorMessage`，由页面自行展示错误。
+- 下载接口返回二进制流，禁止当作 `ApiResult` 解析；文件名从 `Content-Disposition` 解析。
+- 所有请求自动携带 `X-Request-Id`；管理端鉴权走 `Authorization: Bearer <token>`（`localStorage` 键 `rust-rsp-admin-token`）。
+
+## 工程约束
+
+- 后端没有 CORS 配置：开发态必须走 `vite` 代理（`VITE_APP_BASE_API=/dev-api` 改写为 `/api`），生产态必须与后端同源反代，禁止直连跨域。
+- 大文件必须走分片上传（`chunkUpload.uploadFileInChunks`，默认 16 MiB 分片），禁止一次性读入内存。
+- 轮询统一使用 `window.setInterval` + `onBeforeUnmount` 清理，禁止遗留定时器。
+- 长时间运行的操作必须给出进度或状态反馈，失败必须展示后端 `ProblemDetail` 的错误码与 `requestId`。
+
+## 已知工具链陷阱
+
+- `vue-tsc` 在模板属性值中出现字面量 `//` 时会把 `ref` 误判为已解包，导致整块模板的 `v-model` 报 `Property 'value' does not exist`。URL 等含 `//` 的字面量必须在 `<script setup>` 中定义常量再绑定。
+- 本机 npm 全局缓存可能只读，安装依赖时使用 `--cache <仓库内 tmp 目录>`。
+
+## 验证要求
+
+- 类型检查：`npx vue-tsc --noEmit` 必须 0 错误。
+- 构建：`npm run build` 必须成功。
+- 页面改动后需在真实后端联调确认数据回填，禁止只依赖类型检查。

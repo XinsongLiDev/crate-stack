@@ -1,0 +1,33 @@
+{
+  "name": "rust-rsp-web",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Rust RSP 管理后台 Web 客户端",
+  "scripts": {
+    "dev": "vite serve --mode development",
+    "build": "vite build --mode production",
+    "preview": "vite preview",
+    "typecheck": "vue-tsc --noEmit"
+  },
+  "dependencies": {
+    "@element-plus/icons-vue": "^2.3.2",
+    "@vueuse/core": "^15.1.0",
+    "axios": "^1.21.1",
+    "dayjs": "^1.11.23",
+    "element-plus": "^2.14.8",
+    "nprogress": "^0.2.0",
+    "pinia": "^4.1.0",
+    "vue": "^3.5.46",
+    "vue-router": "^5.5.3"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "@types/nprogress": "^0.2.3",
+    "@vitejs/plugin-vue": "^6.0.11",
+    "sass": "^1.108.2",
+    "typescript": "^6.0.3",
+    "vite": "^8.4.0",
+    "vue-tsc": "^3.3.14"
+  }
+}

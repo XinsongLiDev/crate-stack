@@ -1,0 +1,8 @@
+node_modules/
+dist/
+*.local
+.DS_Store
+
+# 环境文件只包含非敏感的前端开关，需要入库；根目录 .gitignore 默认忽略 .env.*，这里显式放行
+!.env.development
+!.env.production
