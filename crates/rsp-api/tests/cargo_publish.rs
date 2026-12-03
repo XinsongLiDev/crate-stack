@@ -526,6 +526,10 @@ async fn admin_cargo_user_lifecycle() {
     let body: Value = response.json();
     assert_eq!(body["data"]["total"], json!(1));
     assert!(body["data"]["items"][0].get("token").is_none());
+    // 时间字段必须是 camelCase，前端页面直接读取 createdAt/updatedAt。
+    assert!(body["data"]["items"][0]["createdAt"].is_string());
+    assert!(body["data"]["items"][0]["updatedAt"].is_string());
+    assert!(body["data"]["items"][0].get("created_at").is_none());
 
     let response = server
         .post("/api/admin/cargo-users/alice/regenerate-token")

@@ -16,8 +16,8 @@ use rsp_cargo::{
     CARGO_INDEX_MEDIA_TYPE, CargoApiOkResponse, CargoErrorResponse, CargoIndexRebuildResponse,
     CargoIndexRebuildService, CargoOwnerMutationRequest, CargoOwnerService, CargoProxyCrateService,
     CargoProxyIndexProvider, CargoPublishService, CargoRegistryConfigView, CargoRegistryService,
-    CargoSearchService, CargoUserResponse, CrateVersionView, LicenseFilter, format_http_date,
-    is_not_modified, normalize_registry_code, read_payload_async, resolve_public_base_url,
+    CargoSearchService, CrateVersionView, LicenseFilter, format_http_date, is_not_modified,
+    normalize_registry_code, read_payload_async, resolve_public_base_url,
 };
 use rsp_common::{ApiResult, AppError, PageResult};
 use serde::Deserialize;
@@ -710,21 +710,26 @@ async fn publish(
 }
 
 /// `GET /api/cargo/{registry}/api/v1/me`：返回当前认证用户。
-async fn current_user(publisher: Option<Extension<CargoUser>>) -> Response {
+///
+/// 与 Java 版一致，返回数据库中的真实用户记录（省略 token），而非占位对象。
+async fn current_user(
+    State(state): State<Arc<AppState>>,
+    publisher: Option<Extension<CargoUser>>,
+) -> Response {
     let Some(Extension(user)) = publisher else {
         return cargo_error(AppError::new(rsp_common::ErrorCode::CargoAuthRequired));
     };
-    Json(CargoUserResponse {
-        id: 0,
-        username: user.username,
-        token: None,
-        enabled: true,
-        description: None,
-        created_at: chrono::Utc::now(),
-        updated_at: chrono::Utc::now(),
-        last_used_at: None,
-    })
-    .into_response()
+    let database = match state.require_database() {
+        Ok(database) => database.clone(),
+        Err(error) => return cargo_error(error),
+    };
+    match rsp_cargo::CargoUserService::new(database)
+        .get(&user.username)
+        .await
+    {
+        Ok(view) => Json(view).into_response(),
+        Err(error) => cargo_error(error),
+    }
 }
 
 /// `GET /api/cargo/{registry}/api/v1/crates/{crate}/owners`。
