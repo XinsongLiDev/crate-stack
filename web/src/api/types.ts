@@ -194,16 +194,12 @@ export interface LocalScanConfigResponse {
   maxFilesPerRun: number;
 }
 
-/** 本地扫描条目。 */
+/** 本地扫描条目。后端只返回路径、类型、状态与说明四项。 */
 export interface LocalScanItemResponse {
-  filePath: string;
+  path: string;
   fileType: number;
   status: number;
-  message: string | null;
-  packageName: string | null;
-  packageVersion: string | null;
-  sha256: string | null;
-  sizeBytes: number | null;
+  message: string;
 }
 
 /** 本地扫描结果。 */

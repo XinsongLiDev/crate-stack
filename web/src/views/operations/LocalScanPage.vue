@@ -56,7 +56,7 @@
       </div>
 
       <el-table v-if="result?.items?.length" :data="result.items" border stripe size="small" style="margin-top: 12px">
-        <el-table-column prop="filePath" label="文件" min-width="260" show-overflow-tooltip />
+        <el-table-column prop="path" label="文件" min-width="260" show-overflow-tooltip />
         <el-table-column label="类型" width="140">
           <template #default="{ row }">{{ labelOf(LocalScanFileTypeOptions, row.fileType) }}</template>
         </el-table-column>
@@ -66,11 +66,6 @@
               {{ labelOf(LocalScanItemStatusOptions, row.status) }}
             </el-tag>
           </template>
-        </el-table-column>
-        <el-table-column prop="packageName" label="包名" min-width="140" />
-        <el-table-column prop="packageVersion" label="版本" width="120" />
-        <el-table-column label="大小" width="110">
-          <template #default="{ row }">{{ formatBytes(row.sizeBytes) }}</template>
         </el-table-column>
         <el-table-column prop="message" label="信息" min-width="180" show-overflow-tooltip />
       </el-table>
@@ -140,7 +135,6 @@ import {
   tagTypeOf
 } from '@/api/enums';
 import type { JobResponse, LocalScanConfigResponse, LocalScanResponse } from '@/api/types';
-import { formatBytes } from '@/utils/format';
 
 defineOptions({ name: 'LocalScanPage' });
 
