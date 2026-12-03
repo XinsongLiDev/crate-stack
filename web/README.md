@@ -1,0 +1,79 @@
+# Web 管理端
+
+本目录是 RSP Manager 的 Web 管理后台，覆盖后端全部管理接口：Cargo 仓库与协议调试、Rustup 快照/同步/通道、
+仓库与代理配置、导入导出、任务中心、本地扫描、Webhook 订阅与系统运行状态。
+
+## 技术栈
+
+| 维度 | 选型 |
+| --- | --- |
+| 框架 | Vue 3.5 + TypeScript 6 + Vite 8 |
+| 组件库 | Element Plus 2.14 |
+| 状态 | Pinia 4 |
+| 路由 | Vue Router 5 |
+| HTTP | axios 1.21（统一封装在 `src/api/http.ts`） |
+| 工具 | dayjs、nprogress、@vueuse/core、sass |
+
+运行要求：Node 22.12+ 或 24。
+
+## 命令
+
+~~~bash
+npm ci                  # 安装依赖
+npm run dev             # 开发服务器，默认 http://localhost:8090
+npm run typecheck       # vue-tsc --noEmit，必须 0 错误
+npm run build           # 生产构建，产物在 dist/
+npm run preview         # 预览构建产物
+~~~
+
+## 与后端的连接
+
+后端不配置 CORS（`[server.cors].allowed_origins` 默认为空），因此：
+
+| 环境 | 变量 | 值 | 说明 |
+| --- | --- | --- | --- |
+| 开发 | `VITE_APP_BASE_API` | `/dev-api` | 由 Vite 代理 rewrite 为 `/api` |
+| 开发 | `VITE_APP_PROXY_TARGET` | `http://localhost:8080` | 后端地址 |
+| 生产 | `VITE_APP_BASE_API` | `/prod-api` | 必须与后端同源反代 |
+
+禁止直连跨域；生产若需跨域请在后端显式配置 `[server.cors].allowed_origins` 白名单。
+
+## 目录结构
+
+~~~text
+src/api/         HTTP 客户端、DTO 类型（types.ts）、枚举映射（enums.ts）、各域 API 函数
+src/components/  跨页面复用组件（PanelHeading 等）
+src/layout/      应用外壳、侧栏、导航栏、页签
+src/router/      静态路由（index.ts）与菜单推导（menu.ts）
+src/store/       Pinia 状态（会话、应用外壳）
+src/styles/      全局变量与样式基线
+src/utils/       格式化与通用工具
+src/views/       按业务域分目录的页面
+~~~
+
+## 接口约定
+
+- 普通接口返回 `ApiResult<T>`（`{code, message, requestId, timestamp, data}`），由 `http.ts` 统一解包；`code !== "OK"` 即 reject。
+- 分页返回 `PageResult<T>`（`{items, page, size, total, hasNext}`），`page` 从 1 开始。
+- 业务枚举一律使用稳定 `int code`，页面只按 `code` 判断；不同枚举即使用相同 code 也必须各自维护标签映射。
+- Cargo 协议接口（`/api/cargo/{registryCode}/**`）不包 `ApiResult`，token 是原始 `Authorization` 值而不是 `Bearer`：这类请求必须走 `rawAuthorization` 并设置 `skipErrorMessage`。
+- 下载接口返回二进制流，文件名从 `Content-Disposition` 解析；错误体无法解析时只提示 HTTP 状态码。
+- 每个请求自动携带 `X-Request-Id`；管理端鉴权走 `Authorization: Bearer <token>`（`localStorage` 键 `rust-rsp-admin-token`）。
+
+## 约束
+
+- 页面只调用 `src/api` 暴露的函数，禁止在页面内直接写 `axios` 或拼 URL。
+- 大文件必须走分片上传（`chunkUpload.uploadFileInChunks`，默认 16 MiB 分片），禁止一次性读入内存。
+- 轮询统一使用 `window.setInterval` + `onBeforeUnmount` 清理，禁止遗留定时器。
+- 新增页面必须同时登记 `src/router/index.ts` 与业务域分组；菜单由 `constantRoutes` 自动推导。
+
+## 已知工具链陷阱
+
+`vue-tsc` 在模板属性值中出现字面量 `//` 时会把 `ref` 误判为已解包，导致整块模板的 `v-model` 报
+`Property 'value' does not exist`。URL 等含 `//` 的字面量必须在 `<script setup>` 中定义常量再绑定。
+
+## 验证要求
+
+1. `npx vue-tsc --noEmit` 0 错误。
+2. `npm run build` 成功。
+3. 页面改动需与真实后端联调确认数据回填，禁止只依赖类型检查。

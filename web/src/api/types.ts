@@ -1,0 +1,939 @@
+/**
+ * 后端契约类型定义。
+ *
+ * 所有枚举字段一律使用服务端稳定 int code，禁止使用枚举名称。
+ */
+
+/** 统一响应包装。 */
+export interface ApiResult<T> {
+  code: string;
+  message: string;
+  requestId: string;
+  timestamp: string;
+  data: T;
+}
+
+/** 分页响应。 */
+export interface PageResult<T> {
+  items: T[];
+  page: number;
+  size: number;
+  total: number;
+  hasNext: boolean;
+}
+
+/** 分页查询参数。 */
+export interface PageQuery {
+  page?: number;
+  size?: number;
+}
+
+/** 管理端会话状态。 */
+export interface AdminSessionResponse {
+  enabled: boolean;
+  authenticated: boolean;
+}
+
+/** 仪表盘统计。 */
+export interface DashboardResponse {
+  cargoArtifacts: number;
+  cargoRegistryVersions: number;
+  rustupArtifacts: number;
+  repositories: number;
+  storageBytes: number;
+}
+
+/** 仓库。 */
+export interface RepositoryResponse {
+  id: number;
+  code: string;
+  name: string;
+  kind: number;
+  description: string | null;
+  enabled: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** 代理仓库。 */
+export interface ProxyRepositoryResponse {
+  id: number;
+  code: string;
+  name: string;
+  protocolType: number;
+  upstreamBaseUrl: string | null;
+  cargoIndexUrl: string | null;
+  cargoCratesUrl: string | null;
+  rustupDistUrl: string | null;
+  rustupUpdateUrl: string | null;
+  enabled: boolean;
+  connectTimeoutMs: number | null;
+  readTimeoutMs: number | null;
+  responseTimeoutMs: number | null;
+  downloadIdleTimeoutMs: number | null;
+  downloadTotalTimeoutMs: number | null;
+  retryCount: number | null;
+  retryBackoffMs: number | null;
+  maxRedirects: number | null;
+  maxConcurrentDownloads: number | null;
+  httpProxyUrl: string | null;
+  tlsVerify: boolean | null;
+  userAgent: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** 仓库代理绑定。 */
+export interface RepositoryProxyBindingResponse {
+  id: number;
+  repositoryId: number;
+  proxyRepositoryId: number;
+  priority: number;
+  failoverPolicy: string | null;
+  enabled: boolean;
+  proxyRepository: ProxyRepositoryResponse | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** 仓库配置聚合。 */
+export interface RepositoryConfigResponse {
+  repository: RepositoryResponse;
+  proxyMembers: RepositoryProxyBindingResponse[];
+  availableProxyRepositories: ProxyRepositoryResponse[];
+}
+
+/** 制品。 */
+export interface ArtifactResponse {
+  id: number;
+  kind: number;
+  source: number;
+  packageName: string | null;
+  packageVersion: string | null;
+  fileName: string | null;
+  sizeBytes: number | null;
+  sha256: string | null;
+  contentType: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** 后台任务。 */
+export interface JobResponse {
+  id: number;
+  type: number;
+  status: number;
+  title: string | null;
+  progress: number | null;
+  requestJson: string | null;
+  resultJson: string | null;
+  errorMessage: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** 代理端点测试结果。 */
+export interface ProxyEndpointTestResponse {
+  type: number;
+  name: string;
+  upstreamRoot: string | null;
+  probePath: string | null;
+  probeUrl: string | null;
+  success: boolean;
+  statusCode: number | null;
+  elapsedMillis: number | null;
+  message: string | null;
+  repositoryId: number | null;
+  repositoryCode: string | null;
+  repositoryName: string | null;
+  proxyRepositoryId: number | null;
+  proxyRepositoryCode: string | null;
+  proxyRepositoryName: string | null;
+  bindingId: number | null;
+  priority: number | null;
+  bindingEnabled: boolean | null;
+  proxyRepositoryEnabled: boolean | null;
+}
+
+/** 代理测试汇总。 */
+export interface ProxyTestResponse {
+  enabled: boolean;
+  endpoints: ProxyEndpointTestResponse[];
+}
+
+/** 上游预设。 */
+export interface ProxyUpstreamPresetResponse {
+  id: string;
+  name: string;
+  baseUrl: string;
+  protocolTypes: number[];
+}
+
+/** 上游探测端点。 */
+export interface ProxyUpstreamEndpointResponse {
+  kind: number;
+  url: string;
+}
+
+/** 上游探测结果。 */
+export interface ProxyUpstreamDiscoveryResponse {
+  upstreamBaseUrl: string;
+  source: number;
+  confidence: number;
+  endpoints: ProxyUpstreamEndpointResponse[];
+  warnings: string[];
+}
+
+/** 本地扫描配置。 */
+export interface LocalScanConfigResponse {
+  enabled: boolean;
+  importInboxRoot: string;
+  storageRoot: string;
+  fixedDelay: string;
+  stableQuietPeriodMillis: number;
+  maxFilesPerRun: number;
+}
+
+/** 本地扫描条目。 */
+export interface LocalScanItemResponse {
+  filePath: string;
+  fileType: number;
+  status: number;
+  message: string | null;
+  packageName: string | null;
+  packageVersion: string | null;
+  sha256: string | null;
+  sizeBytes: number | null;
+}
+
+/** 本地扫描结果。 */
+export interface LocalScanResponse {
+  scanType: number;
+  rootPath: string | null;
+  dryRun: boolean;
+  scannedFiles: number;
+  imported: number;
+  skipped: number;
+  failed: number;
+  moved: number;
+  copied: number;
+  durationMillis: number;
+  items: LocalScanItemResponse[];
+  totalItems: number;
+  itemsTruncated: boolean;
+  deleted: number;
+}
+
+/** Cargo 版本。 */
+export interface CrateVersionResponse {
+  id: number;
+  registryCode: string;
+  crateName: string;
+  crateVersion: string;
+  yanked: boolean;
+  sizeBytes: number | null;
+  sha256: string | null;
+  source: number;
+  createdAt: string;
+  updatedAt: string;
+  /** 许可证 SPDX 表达式。 */
+  license?: string | null;
+  /** 许可证文件相对路径。 */
+  licenseFile?: string | null;
+  /** README 相对路径。 */
+  readme?: string | null;
+  /** 文档地址。 */
+  documentation?: string | null;
+  /** 主页地址。 */
+  homepage?: string | null;
+  /** 源码仓库地址。 */
+  repository?: string | null;
+  /** 关键词列表。 */
+  keywords?: string[];
+  /** 分类列表。 */
+  categories?: string[];
+  /** 发布者登录名。 */
+  publisher?: string | null;
+  /** 累计下载次数。 */
+  downloads?: number;
+  /** 最近一次下载时间。 */
+  lastDownloadedAt?: string | null;
+}
+
+/** 索引重建结果。 */
+export interface CargoIndexRebuildResponse {
+  registryCode: string;
+  crateCount: number;
+  versionCount: number;
+  indexRoot: string;
+  scannedFileCount: number;
+  registeredVersionCount: number;
+  refreshedVersionCount: number;
+  skippedFileCount: number;
+  failedFileCount: number;
+  validatedVersionCount: number;
+  invalidVersionCount: number;
+  prunedVersionCount: number;
+}
+
+/** Cargo 导入完整性：仅元数据的条目。 */
+export interface CargoImportMetadataOnlyEntry {
+  crateName: string;
+  crateVersion: string;
+  reason: string | null;
+}
+
+/** Cargo 导入完整性：缺失依赖。 */
+export interface CargoImportMissingDependency {
+  crateName: string;
+  crateVersion: string;
+  dependencyName: string;
+  dependencyRequirement: string | null;
+}
+
+/** Cargo 导入完整性：无法解析的依赖。 */
+export interface CargoImportUnresolvedDependency {
+  crateName: string;
+  crateVersion: string;
+  dependencyName: string;
+  reason: string | null;
+}
+
+/** Cargo 导入完整性报告。 */
+export interface CargoImportCompletenessReport {
+  registryCode: string;
+  checkedVersions: number;
+  metadataOnlySkipped: number;
+  missingDependencyCount: number;
+  unresolvedDependencyCount: number;
+  metadataOnlyEntries: CargoImportMetadataOnlyEntry[];
+  missingDependencies: CargoImportMissingDependency[];
+  unresolvedDependencies: CargoImportUnresolvedDependency[];
+}
+
+/** Cargo 制品导入结果。 */
+export interface ArtifactImportResponse {
+  imported: number;
+  skipped: number;
+  conflicts: number;
+  completeness: CargoImportCompletenessReport | null;
+}
+
+/** 仓库导入结果。 */
+export interface RepositoryImportResponse {
+  repositoryKind: number;
+  imported: number;
+  skipped: number;
+  conflicts: number;
+  snapshots: number;
+  completeness: CargoImportCompletenessReport | null;
+}
+
+/** Cargo 用户。 */
+export interface CargoUserResponse {
+  id: number;
+  username: string;
+  token: string | null;
+  enabled: boolean;
+  description: string | null;
+  createdAt: string;
+  updatedAt: string;
+  lastUsedAt: string | null;
+}
+
+/** Rustup 快照。 */
+export interface RustupSnapshotResponse {
+  id: number;
+  requestedVersion: string | null;
+  version: string;
+  channel: string | null;
+  releaseDate: string | null;
+  syncMode: number | null;
+  status: number;
+  releaseStatus: number | null;
+  promotedChannel: string | null;
+  totalFiles: number | null;
+  downloadedFiles: number | null;
+  failedFiles: number | null;
+  totalBytes: number | null;
+  downloadedBytes: number | null;
+  manifestPath: string | null;
+  errorMessage: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** Rustup 包文件。 */
+export interface RustupPackageFileResponse {
+  id: number;
+  snapshotId: number;
+  packageName: string | null;
+  componentKind: string | null;
+  hostTriple: string | null;
+  targetTriple: string | null;
+  fileName: string | null;
+  upstreamUrl: string | null;
+  storagePath: string | null;
+  sha256: string | null;
+  sizeBytes: number | null;
+  available: boolean | null;
+  status: number | null;
+  retryCount: number | null;
+  errorMessage: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** Rustup 矩阵条目。 */
+export interface RustupMatrixEntryResponse {
+  hostTriple: string;
+  targetTriple: string;
+  componentName: string;
+  componentKind: string;
+  available: boolean;
+}
+
+/** Rustup 矩阵分页结果。 */
+export interface RustupMatrixResponse {
+  snapshotId: number;
+  version: string;
+  hosts: string[];
+  targets: string[];
+  components: string[];
+  page: number;
+  size: number;
+  total: number;
+  hasNext: boolean;
+  entries: RustupMatrixEntryResponse[];
+}
+
+/** Rustup 快照筛选项。 */
+export interface RustupSnapshotOptionsResponse {
+  snapshotId: number;
+  version: string;
+  hosts: string[];
+  targets: string[];
+  components: string[];
+  packages: string[];
+}
+
+/** 快照删除结果。 */
+export interface RustupSnapshotDeleteResponse {
+  snapshotId: number;
+  version: string;
+  deletedFiles: number;
+  deletedBytes: number;
+  deletedTasks: number;
+  deletedTaskFiles: number;
+}
+
+/** Rustup 同步任务。 */
+export interface RustupSyncTaskResponse {
+  id: number;
+  jobId: number | null;
+  snapshotId: number | null;
+  requestedVersion: string | null;
+  resolvedVersion: string | null;
+  syncMode: number | null;
+  includeRustup: boolean | null;
+  status: number;
+  phase: number | null;
+  proxySelectionMode: number | null;
+  totalFiles: number | null;
+  finishedFiles: number | null;
+  failedFiles: number | null;
+  skippedFiles: number | null;
+  totalBytes: number | null;
+  downloadedBytes: number | null;
+  pauseRequested: boolean | null;
+  stopRequested: boolean | null;
+  errorMessage: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** Rustup 同步任务文件。 */
+export interface RustupSyncTaskFileResponse {
+  id: number;
+  taskId: number;
+  snapshotId: number | null;
+  rustupPackageFileId: number | null;
+  status: number;
+  upstreamUrl: string | null;
+  cachePath: string | null;
+  tempPath: string | null;
+  expectedSha256: string | null;
+  expectedSizeBytes: number | null;
+  downloadedBytes: number | null;
+  retryCount: number | null;
+  lastProxyRepositoryId: number | null;
+  lastError: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** 同步任务文件计数。 */
+export interface RustupSyncTaskFileCountsResponse {
+  total: number;
+  pending: number;
+  queued: number;
+  running: number;
+  paused: number;
+  downloaded: number;
+  failed: number;
+  skipped: number;
+}
+
+/** 同步任务实时视图。 */
+export interface RustupSyncTaskLiveResponse {
+  task: RustupSyncTaskResponse;
+  hostTriples: string[];
+  targetTriples: string[];
+  components: string[];
+  proxyRepositoryIds: number[];
+  availableActions: number[];
+  fileCounts: RustupSyncTaskFileCountsResponse;
+  files: PageResult<RustupSyncTaskFileResponse>;
+  progressPercent: number | null;
+  serverTime: string;
+}
+
+/** 同步任务控制结果。 */
+export interface RustupSyncTaskControlResponse {
+  task: RustupSyncTaskResponse;
+  message: string;
+}
+
+/** 通道指针。 */
+export interface RustupChannelPointerResponse {
+  id: number;
+  channel: string;
+  version: string;
+  snapshotId: number | null;
+  status: number;
+  manifestPath: string | null;
+  description: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** 版本目录。 */
+export interface RustupReleaseVersionResponse {
+  id: number;
+  version: string;
+  channel: string | null;
+  releaseDate: string | null;
+  announcementUrl: string | null;
+  manifestPath: string | null;
+  available: boolean | null;
+  source: string | null;
+}
+
+/** 版本目录同步结果。 */
+export interface RustupReleaseVersionSyncResponse {
+  imported: number;
+  updated: number;
+  total: number;
+  source: string;
+  sourceKind: number;
+  fallbackUsed: boolean;
+  message: string;
+}
+
+/** Rustup 快照导入结果。 */
+export interface RustupSnapshotImportResponse {
+  snapshotId: number;
+  version: string;
+  importedFiles: number;
+  skippedFiles: number;
+  reusedFiles: number;
+  metadataOnlyFiles: number;
+  updatedMetadata: number;
+  duplicateFiles: number;
+}
+
+/** 多卷上传会话。 */
+export interface RustupMultiVolumeUploadSessionResponse {
+  uploadId: string;
+  uploadedVolumes: number[];
+}
+
+/** 多卷导出结果。 */
+export interface RustupRepositoryMultiVolumeExportResponse {
+  manifestRelativePath: string;
+  manifestFileName: string;
+  volumeRelativePaths: string[];
+  volumeFileNames: string[];
+  totalVolumes: number;
+  totalSizeBytes: number;
+  snapshotCount: number;
+  versions: string[];
+  downloadedOnly: boolean;
+  maxVolumeSizeBytes: number;
+}
+
+/** 分片上传会话。 */
+export interface ChunkUploadSessionResponse {
+  uploadId: string;
+  uploadType: number;
+  fileName: string;
+  totalSize: number;
+  sha256: string | null;
+  chunkSize: number;
+  totalChunks: number;
+  uploadedChunks: number[];
+  uploadedBytes: number;
+  completed: boolean;
+}
+
+/** 分片上传分片结果。 */
+export interface ChunkUploadPartResponse {
+  uploadId: string;
+  chunkIndex: number;
+  chunkSize: number;
+  uploadedChunks: number;
+  totalChunks: number;
+}
+
+/** 网络环境。 */
+export interface NetworkEnvironmentResponse {
+  deploymentMode: number;
+  environment: number;
+  offlineLock: boolean;
+  directUploadAllowed: boolean;
+  onlineRustupAllowed: boolean;
+  cargoProxyFetchAllowed: boolean;
+  detectedAt: string;
+  reasons: string[];
+}
+
+/** 版本链选择。 */
+export interface RustupVersionChainSelection {
+  version: string;
+  scope: number;
+  versions?: string[];
+}
+
+/** Rustup 仓库导出选择。 */
+export interface RustupRepositoryExportSelection {
+  mode: number;
+  versions?: string[];
+  versionSelections?: RustupVersionChainSelection[];
+  downloadedOnly?: boolean;
+  includeReleaseCatalog?: boolean;
+  includeChannelPointers?: boolean;
+  maxVolumeSizeBytes?: number;
+}
+
+/** Rustup 仓库导入选择。 */
+export interface RustupRepositoryImportSelection {
+  mode: number;
+  versions?: string[];
+  versionSelections?: RustupVersionChainSelection[];
+}
+
+/** Cargo 导出任务请求。 */
+export interface CreateCargoExportTaskRequest {
+  registryCode?: string;
+  registryCodes?: string[];
+  packageName?: string;
+  packageVersion?: string;
+  source?: number;
+  strict?: boolean;
+}
+
+/** Rustup 导出任务请求。 */
+export interface CreateRustupExportTaskRequest {
+  mode?: number;
+  versions?: string[];
+  versionSelections?: RustupVersionChainSelection[];
+  downloadedOnly?: boolean;
+  includeReleaseCatalog?: boolean;
+  includeChannelPointers?: boolean;
+  maxVolumeSizeBytes?: number;
+}
+
+/** Rustup 同步任务请求。 */
+export interface CreateRustupSyncRequest {
+  channel?: string;
+  target?: string;
+  version?: string;
+  mode?: number;
+  includeRustup?: boolean;
+  hostTriples?: string[];
+  targetTriples?: string[];
+  components?: string[];
+  proxySelectionMode?: number;
+  proxyRepositoryIds?: number[];
+}
+
+/** 本地扫描任务请求。 */
+export interface CreateLocalScanTaskRequest {
+  scanType?: number;
+  rootPath?: string;
+  dryRun?: boolean;
+}
+
+/** 本地扫描请求。 */
+export interface LocalScanRequest {
+  rootPath?: string;
+  dryRun?: boolean;
+}
+
+/** 创建仓库请求。 */
+export interface CreateRepositoryRequest {
+  code: string;
+  name: string;
+  kind: number;
+  description?: string;
+  enabled: boolean;
+}
+
+/** 仓库代理成员请求。 */
+export interface RepositoryProxyMemberRequest {
+  proxyRepositoryId: number;
+  priority: number;
+  failoverPolicy?: string;
+  enabled: boolean;
+}
+
+/** 仓库配置请求。 */
+export interface RepositoryConfigRequest {
+  code: string;
+  name: string;
+  kind: number;
+  description?: string;
+  enabled: boolean;
+  proxyMembers?: RepositoryProxyMemberRequest[];
+}
+
+/** 创建代理仓库请求。 */
+export interface CreateProxyRepositoryRequest {
+  code: string;
+  name: string;
+  protocolType: number;
+  upstreamBaseUrl?: string;
+  cargoIndexUrl?: string;
+  cargoCratesUrl?: string;
+  rustupDistUrl?: string;
+  rustupUpdateUrl?: string;
+  enabled: boolean;
+  connectTimeoutMs?: number;
+  readTimeoutMs?: number;
+  responseTimeoutMs?: number;
+  downloadIdleTimeoutMs?: number;
+  downloadTotalTimeoutMs?: number;
+  retryCount?: number;
+  retryBackoffMs?: number;
+  maxRedirects?: number;
+  maxConcurrentDownloads?: number;
+  httpProxyUrl?: string;
+  tlsVerify?: boolean;
+  userAgent?: string;
+}
+
+/** 创建仓库代理绑定请求。 */
+export interface CreateRepositoryProxyBindingRequest {
+  repositoryId: number;
+  proxyRepositoryId: number;
+  priority: number;
+  failoverPolicy?: string;
+  enabled: boolean;
+}
+
+/** 创建 Cargo 用户请求。 */
+export interface CargoUserCreateRequest {
+  username: string;
+  description?: string;
+}
+
+/** 分片上传会话请求。 */
+export interface CreateChunkUploadRequest {
+  uploadType?: number;
+  fileName?: string;
+  totalSize?: number;
+  sha256?: string;
+  chunkSize?: number;
+  toolchain?: string;
+  target?: string;
+  repositoryKind?: number;
+  registryCode?: string;
+  selection?: RustupRepositoryImportSelection;
+}
+
+/** 通道指针提升请求。 */
+export interface PromoteRustupChannelRequest {
+  channel: string;
+  description?: string;
+}
+
+/** Cargo 协议检索分页元信息。 */
+export interface CargoSearchMetaResponse {
+  total: number;
+}
+
+/** Cargo 协议检索结果条目。 */
+export interface CargoSearchCrateResponse {
+  name: string;
+  max_version: string;
+  description: string | null;
+}
+
+/** Cargo 协议检索响应（直接返回，不包 ApiResult）。 */
+export interface CargoSearchResponse {
+  crates: CargoSearchCrateResponse[];
+  meta: CargoSearchMetaResponse;
+}
+
+/** Cargo 发布警告。 */
+export interface CargoPublishWarningsResponse {
+  invalid_categories: string[];
+  invalid_badges: string[];
+  other: string[];
+}
+
+/** Cargo 发布响应。 */
+export interface CargoPublishResponse {
+  warnings: CargoPublishWarningsResponse;
+}
+
+/** Cargo 通用成功响应。 */
+export interface CargoApiOkResponse {
+  ok: boolean;
+}
+
+/** Cargo owner 条目。 */
+export interface CargoOwnerUserResponse {
+  id?: number;
+  login: string;
+  name: string | null;
+}
+
+/** Cargo owner 列表响应。 */
+export interface CargoOwnerListResponse {
+  users: CargoOwnerUserResponse[];
+}
+
+/** Cargo owner 变更请求。 */
+export interface CargoOwnerMutationRequest {
+  users: string[];
+}
+
+/** Cargo owner 变更响应。 */
+export interface CargoOwnerMutationResponse {
+  ok: boolean;
+  msg: string;
+}
+
+/** Cargo 导出任务产物（kind 1 registry zip，2 集合 manifest）。 */
+export interface CargoExportArtifact {
+  kind: number;
+  relativePath: string;
+  fileName: string;
+  sizeBytes: number;
+  sha256: string;
+  registryCode: string | null;
+}
+
+/** Cargo 导出任务结果，序列化在 JobResponse.resultJson 中。 */
+export interface CargoExportTaskResult {
+  relativePath: string;
+  fileName: string;
+  sizeBytes: number;
+  crateCount: number;
+  skippedMissingCount: number;
+  registryCode: string | null;
+  packageName: string | null;
+  packageVersion: string | null;
+  source: number | null;
+  strict: boolean;
+  registryCodes: string[];
+  artifacts: CargoExportArtifact[];
+}
+
+/** Rustup 导出任务产物（kind 1 单 tar，2 多卷 manifest，3 分卷 tar）。 */
+export interface RustupExportArtifact {
+  kind: number;
+  relativePath: string;
+  fileName: string;
+  sizeBytes: number;
+  sha256: string;
+}
+
+/** Rustup 导出任务结果，序列化在 JobResponse.resultJson 中。 */
+export interface RustupExportTaskResult {
+  relativePath: string;
+  fileName: string;
+  sizeBytes: number;
+  /** 顶层产物 SHA-256，单卷模式为 tar 摘要，多卷模式为清单摘要。 */
+  sha256: string | null;
+  snapshotCount: number;
+  versions: string[];
+  downloadedOnly: boolean;
+  mode: number;
+  includeReleaseCatalog: boolean;
+  includeChannelPointers: boolean;
+  maxVolumeSizeBytes: number | null;
+  artifacts: RustupExportArtifact[];
+}
+/** Webhook 订阅视图。 */
+export interface WebhookEndpointResponse {
+  id: number;
+  name: string;
+  url: string;
+  /** 服务端掩码后的签名密钥，固定为 ********。 */
+  secret: string;
+  events: number[];
+  enabled: boolean;
+  description: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** 创建 Webhook 订阅请求。 */
+export interface WebhookCreateRequest {
+  name: string;
+  url: string;
+  secret: string;
+  events: number[];
+  description?: string;
+  enabled?: boolean;
+}
+
+/** 更新 Webhook 订阅请求；secret 省略表示保持原密钥。 */
+export interface WebhookUpdateRequest {
+  name: string;
+  url: string;
+  secret?: string;
+  events: number[];
+  description?: string;
+  enabled: boolean;
+}
+
+/** Webhook 投递记录视图。 */
+export interface WebhookDeliveryResponse {
+  id: number;
+  endpointId: number;
+  eventType: number;
+  eventKey: string;
+  payloadJson: string;
+  status: number;
+  attempts: number;
+  lastError: string | null;
+  responseStatus: number | null;
+  nextRetryAt: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** 进程内存快照。 */
+export interface MemorySnapshotResponse {
+  available: boolean;
+  platform: string;
+  rssBytes: number | null;
+  virtualBytes: number | null;
+  dataBytes: number | null;
+  peakRssBytes: number | null;
+  searchCacheEntries: number | null;
+  searchCacheMaxEntries: number | null;
+}

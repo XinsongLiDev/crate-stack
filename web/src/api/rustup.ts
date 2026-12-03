@@ -1,0 +1,184 @@
+import { del, downloadFile, get, post } from './http';
+import type {
+  CreateRustupExportTaskRequest,
+  CreateRustupSyncRequest,
+  JobResponse,
+  PageResult,
+  PromoteRustupChannelRequest,
+  RustupChannelPointerResponse,
+  RustupReleaseVersionResponse,
+  RustupReleaseVersionSyncResponse,
+  RustupSnapshotDeleteResponse,
+  RustupSnapshotOptionsResponse,
+  RustupSnapshotResponse,
+  RustupPackageFileResponse,
+  RustupMatrixResponse,
+  RustupSyncTaskControlResponse,
+  RustupSyncTaskFileResponse,
+  RustupSyncTaskLiveResponse,
+  RustupSyncTaskResponse
+} from './types';
+
+/* -------------------------------------------------------------------------- */
+/* 快照                                                                        */
+/* -------------------------------------------------------------------------- */
+
+/** 快照查询条件。 */
+export interface RustupSnapshotQuery {
+  keyword?: string;
+  page?: number;
+  size?: number;
+}
+
+/** 分页查询 Rustup 快照。 */
+export function fetchRustupSnapshots(query: RustupSnapshotQuery): Promise<PageResult<RustupSnapshotResponse>> {
+  return get<PageResult<RustupSnapshotResponse>>('/rustup/snapshots', { ...query });
+}
+
+/** 查询单个快照。 */
+export function fetchRustupSnapshot(snapshotId: number): Promise<RustupSnapshotResponse> {
+  return get<RustupSnapshotResponse>(`/rustup/snapshots/${snapshotId}`);
+}
+
+/** 分页查询快照文件。 */
+export function fetchRustupSnapshotFiles(
+  snapshotId: number,
+  query: { keyword?: string; page?: number; size?: number }
+): Promise<PageResult<RustupPackageFileResponse>> {
+  return get<PageResult<RustupPackageFileResponse>>(`/rustup/snapshots/${snapshotId}/files`, { ...query });
+}
+
+/** 查询快照的 host/target/component 矩阵。 */
+export function fetchRustupSnapshotMatrix(
+  snapshotId: number,
+  query: { keyword?: string; page?: number; size?: number }
+): Promise<RustupMatrixResponse> {
+  return get<RustupMatrixResponse>(`/rustup/snapshots/${snapshotId}/matrix`, { ...query });
+}
+
+/** 查询快照筛选项。 */
+export function fetchRustupSnapshotOptions(snapshotId: number): Promise<RustupSnapshotOptionsResponse> {
+  return get<RustupSnapshotOptionsResponse>(`/rustup/snapshots/${snapshotId}/options`);
+}
+
+/** 删除快照。 */
+export function deleteRustupSnapshot(snapshotId: number, force = false): Promise<RustupSnapshotDeleteResponse> {
+  return del<RustupSnapshotDeleteResponse>(`/rustup/snapshots/${snapshotId}`, { force });
+}
+
+/* -------------------------------------------------------------------------- */
+/* 同步任务                                                                    */
+/* -------------------------------------------------------------------------- */
+
+/** 同步任务查询条件。 */
+export interface RustupSyncTaskQuery {
+  status?: number;
+  page?: number;
+  size?: number;
+}
+
+/** 创建 Rustup 同步任务。 */
+export function createRustupSyncTask(payload: CreateRustupSyncRequest): Promise<RustupSyncTaskResponse> {
+  return post<RustupSyncTaskResponse>('/rustup/sync-tasks', payload);
+}
+
+/** 分页查询同步任务。 */
+export function fetchRustupSyncTasks(query: RustupSyncTaskQuery): Promise<PageResult<RustupSyncTaskResponse>> {
+  return get<PageResult<RustupSyncTaskResponse>>('/rustup/sync-tasks', { ...query });
+}
+
+/** 查询单个同步任务。 */
+export function fetchRustupSyncTask(taskId: number): Promise<RustupSyncTaskResponse> {
+  return get<RustupSyncTaskResponse>(`/rustup/sync-tasks/${taskId}`);
+}
+
+/** 分页查询同步任务文件。 */
+export function fetchRustupSyncTaskFiles(
+  taskId: number,
+  query: { page?: number; size?: number }
+): Promise<PageResult<RustupSyncTaskFileResponse>> {
+  return get<PageResult<RustupSyncTaskFileResponse>>(`/rustup/sync-tasks/${taskId}/files`, { ...query });
+}
+
+/** 查询同步任务实时视图。 */
+export function fetchRustupSyncTaskLive(
+  taskId: number,
+  query: { filePage?: number; fileSize?: number; fileStatus?: number }
+): Promise<RustupSyncTaskLiveResponse> {
+  return get<RustupSyncTaskLiveResponse>(`/rustup/sync-tasks/${taskId}/live`, { ...query });
+}
+
+/** 同步任务控制动作。 */
+export type RustupSyncTaskAction = 'pause' | 'resume' | 'stop' | 'cancel' | 'retry-failed';
+
+/** 执行同步任务控制动作。 */
+export function controlRustupSyncTask(taskId: number, action: RustupSyncTaskAction): Promise<RustupSyncTaskControlResponse> {
+  return post<RustupSyncTaskControlResponse>(`/rustup/sync-tasks/${taskId}/${action}`);
+}
+
+/** 删除同步任务。 */
+export function deleteRustupSyncTask(taskId: number, force = false): Promise<void> {
+  return del<void>(`/rustup/sync-tasks/${taskId}`, { force });
+}
+
+/* -------------------------------------------------------------------------- */
+/* 通道指针                                                                    */
+/* -------------------------------------------------------------------------- */
+
+/** 查询全部通道指针。 */
+export function fetchRustupChannels(): Promise<RustupChannelPointerResponse[]> {
+  return get<RustupChannelPointerResponse[]>('/rustup/channels');
+}
+
+/** 分页查询通道指针（专用分页端点，对齐 Java 版 `/api/rustup/channels/page`）。 */
+export function fetchRustupChannelsPaged(page = 1, size = 20): Promise<PageResult<RustupChannelPointerResponse>> {
+  return get<PageResult<RustupChannelPointerResponse>>('/rustup/channels/page', { page, size });
+}
+
+/** 把快照提升为通道指针。 */
+export function promoteRustupChannel(snapshotId: number, payload: PromoteRustupChannelRequest): Promise<RustupChannelPointerResponse> {
+  return post<RustupChannelPointerResponse>(`/rustup/channels/${snapshotId}/promote`, payload);
+}
+
+/* -------------------------------------------------------------------------- */
+/* 版本目录                                                                    */
+/* -------------------------------------------------------------------------- */
+
+/** 分页查询 Rustup 版本目录。 */
+export function fetchRustupReleases(page = 1, size = 50): Promise<PageResult<RustupReleaseVersionResponse>> {
+  return get<PageResult<RustupReleaseVersionResponse>>('/rustup/releases', { page, size });
+}
+
+/** 从上游同步版本目录。 */
+export function syncRustupReleases(): Promise<RustupReleaseVersionSyncResponse> {
+  return post<RustupReleaseVersionSyncResponse>('/rustup/releases/sync');
+}
+
+/** 从内置目录同步版本目录。 */
+export function syncBundledRustupReleases(): Promise<RustupReleaseVersionSyncResponse> {
+  return post<RustupReleaseVersionSyncResponse>('/rustup/releases/sync-bundled');
+}
+
+/* -------------------------------------------------------------------------- */
+/* 导出任务                                                                    */
+/* -------------------------------------------------------------------------- */
+
+/** 创建 Rustup 导出任务。 */
+export function createRustupExportTask(payload: CreateRustupExportTaskRequest): Promise<JobResponse> {
+  return post<JobResponse>('/rustup/export-tasks', payload);
+}
+
+/** 查询 Rustup 导出任务。 */
+export function fetchRustupExportTask(jobId: number): Promise<JobResponse> {
+  return get<JobResponse>(`/rustup/export-tasks/${jobId}`);
+}
+
+/** 下载 Rustup 导出任务产物。 */
+export function downloadRustupExportTask(jobId: number, fileName: string): Promise<void> {
+  return downloadFile(`/rustup/export-tasks/${jobId}/download`, undefined, fileName);
+}
+
+/** 下载 Rustup 导出任务中的单个制品。 */
+export function downloadRustupExportArtifact(jobId: number, fileName: string): Promise<void> {
+  return downloadFile(`/rustup/export-tasks/${jobId}/artifacts/${fileName}/download`, undefined, fileName);
+}

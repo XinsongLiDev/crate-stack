@@ -1,0 +1,240 @@
+import { downloadFile, get, httpClient, post, postBlob, upload } from './http';
+import type {
+  ArtifactImportResponse,
+  CargoApiOkResponse,
+  CargoIndexRebuildResponse,
+  CargoOwnerListResponse,
+  CargoOwnerMutationRequest,
+  CargoOwnerMutationResponse,
+  CargoPublishResponse,
+  CargoSearchResponse,
+  CreateCargoExportTaskRequest,
+  CrateVersionResponse,
+  JobResponse,
+  PageResult
+} from './types';
+
+/** Cargo 版本查询条件。 */
+export interface CrateVersionQuery {
+  keyword?: string;
+  page?: number;
+  size?: number;
+}
+
+/** 分页查询 Cargo 仓库版本。 */
+export function fetchCrateVersions(registryCode: string, query: CrateVersionQuery): Promise<PageResult<CrateVersionResponse>> {
+  return get<PageResult<CrateVersionResponse>>(`/cargo/${registryCode}/versions`, { ...query });
+}
+
+/** 重建 Cargo 索引。 */
+export function rebuildCargoIndex(registryCode: string): Promise<CargoIndexRebuildResponse> {
+  return post<CargoIndexRebuildResponse>(`/cargo/${registryCode}/indexes/rebuild`);
+}
+
+/** 拉取 Cargo 客户端 sparse 配置（config.json）。 */
+export function fetchCargoClientConfig(registryCode: string): Promise<string> {
+  return get<string>(`/cargo/${registryCode}/config.json`, undefined, { responseType: 'text' });
+}
+
+/** 拉取 Cargo 代理配置（proxy/config.json）。 */
+export function fetchCargoProxyConfig(registryCode: string): Promise<string> {
+  return get<string>(`/cargo/${registryCode}/proxy/config.json`, undefined, { responseType: 'text' });
+}
+
+/** 拉取 Cargo token 使用说明。 */
+export function fetchCargoLoginHint(registryCode: string): Promise<string> {
+  return get<string>(`/cargo/${registryCode}/login`, undefined, { responseType: 'text' });
+}
+
+/** 读取 sparse 索引文件原文（如 config.json、ca/rg/crate 等）。 */
+export function fetchCargoIndexFile(registryCode: string, indexPath: string): Promise<string> {
+  return get<string>(`/cargo/${registryCode}/${indexPath.replace(/^\/+/, '')}`, undefined, { responseType: 'text' });
+}
+
+/** 读取代理 sparse 索引文件原文。 */
+export function fetchCargoProxyIndexFile(registryCode: string, indexPath: string): Promise<string> {
+  return get<string>(`/cargo/${registryCode}/proxy/${indexPath.replace(/^\/+/, '')}`, undefined, { responseType: 'text' });
+}
+
+/**
+ * Cargo 协议检索（hosted 与代理合并结果）。
+ *
+ * 该接口属于 Cargo 协议链路，返回裸 JSON，不包 ApiResult。
+ */
+export function searchCargoCrates(
+  registryCode: string,
+  query: string,
+  perPage?: number,
+  cargoToken?: string
+): Promise<CargoSearchResponse> {
+  return httpClient.get(`/cargo/${registryCode}/api/v1/crates`, {
+    params: { q: query, per_page: perPage },
+    rawAuthorization: cargoToken || undefined,
+    skipErrorMessage: true
+  }) as unknown as Promise<CargoSearchResponse>;
+}
+
+/** Cargo 协议检索代理缓存（只读代理，不合并 hosted）。 */
+export function searchCargoProxyCrates(
+  registryCode: string,
+  query: string,
+  perPage?: number,
+  cargoToken?: string
+): Promise<CargoSearchResponse> {
+  return httpClient.get(`/cargo/${registryCode}/proxy-api/api/v1/crates`, {
+    params: { q: query, per_page: perPage },
+    rawAuthorization: cargoToken || undefined,
+    skipErrorMessage: true
+  }) as unknown as Promise<CargoSearchResponse>;
+}
+
+/** 下载 hosted crate 文件。 */
+export function downloadHostedCrate(
+  registryCode: string,
+  crateName: string,
+  version: string,
+  cargoToken?: string
+): Promise<void> {
+  return downloadFile(
+    `/cargo/${registryCode}/api/v1/crates/${crateName}/${version}/download`,
+    undefined,
+    `${crateName}-${version}.crate`,
+    { rawAuthorization: cargoToken || undefined }
+  );
+}
+
+/** 下载代理缓存 crate 文件。 */
+export function downloadProxyCrate(
+  registryCode: string,
+  crateName: string,
+  version: string,
+  cargoToken?: string
+): Promise<void> {
+  return downloadFile(
+    `/cargo/${registryCode}/proxy-api/v1/crates/${crateName}/${version}/download`,
+    undefined,
+    `${crateName}-${version}.crate`,
+    { rawAuthorization: cargoToken || undefined }
+  );
+}
+
+/** 撤下 Cargo 版本。 */
+export function yankCrate(registryCode: string, crateName: string, version: string, cargoToken?: string): Promise<CargoApiOkResponse> {
+  return httpClient.delete(`/cargo/${registryCode}/api/v1/crates/${crateName}/${version}/yank`, {
+    rawAuthorization: cargoToken || undefined,
+    skipErrorMessage: true
+  }) as unknown as Promise<CargoApiOkResponse>;
+}
+
+/** 恢复 Cargo 版本。 */
+export function unyankCrate(registryCode: string, crateName: string, version: string, cargoToken?: string): Promise<CargoApiOkResponse> {
+  return httpClient.put(`/cargo/${registryCode}/api/v1/crates/${crateName}/${version}/unyank`, undefined, {
+    rawAuthorization: cargoToken || undefined,
+    skipErrorMessage: true
+  }) as unknown as Promise<CargoApiOkResponse>;
+}
+
+/** 发布 Cargo crate（提交 cargo publish 原始请求体）。 */
+export async function publishCargoCrate(
+  registryCode: string,
+  payload: Blob,
+  cargoToken?: string
+): Promise<CargoPublishResponse> {
+  return httpClient.put(`/cargo/${registryCode}/api/v1/crates/new`, payload, {
+    headers: { 'Content-Type': 'application/octet-stream' },
+    rawAuthorization: cargoToken || undefined,
+    skipErrorMessage: true
+  }) as unknown as Promise<CargoPublishResponse>;
+}
+
+/** 查询当前 Cargo token 对应的用户。 */
+export function fetchCargoMe(registryCode: string, cargoToken: string): Promise<Record<string, unknown>> {
+  return httpClient.get(`/cargo/${registryCode}/api/v1/me`, {
+    rawAuthorization: cargoToken || undefined,
+    skipErrorMessage: true
+  }) as unknown as Promise<Record<string, unknown>>;
+}
+
+/** 查询 crate owner 列表。 */
+export function fetchCrateOwners(
+  registryCode: string,
+  crateName: string,
+  cargoToken?: string
+): Promise<CargoOwnerListResponse> {
+  return httpClient.get(`/cargo/${registryCode}/api/v1/crates/${crateName}/owners`, {
+    rawAuthorization: cargoToken || undefined,
+    skipErrorMessage: true
+  }) as unknown as Promise<CargoOwnerListResponse>;
+}
+
+/** 新增 crate owner。 */
+export function addCrateOwners(
+  registryCode: string,
+  crateName: string,
+  users: string[],
+  cargoToken?: string
+): Promise<CargoOwnerMutationResponse> {
+  const payload: CargoOwnerMutationRequest = { users };
+  return httpClient.put(`/cargo/${registryCode}/api/v1/crates/${crateName}/owners`, payload, {
+    rawAuthorization: cargoToken || undefined,
+    skipErrorMessage: true
+  }) as unknown as Promise<CargoOwnerMutationResponse>;
+}
+
+/** 移除 crate owner。 */
+export function removeCrateOwners(
+  registryCode: string,
+  crateName: string,
+  users: string[],
+  cargoToken?: string
+): Promise<CargoOwnerMutationResponse> {
+  const payload: CargoOwnerMutationRequest = { users };
+  return httpClient.delete(`/cargo/${registryCode}/api/v1/crates/${crateName}/owners`, {
+    data: payload,
+    rawAuthorization: cargoToken || undefined,
+    skipErrorMessage: true
+  }) as unknown as Promise<CargoOwnerMutationResponse>;
+}
+
+/** 导出 Cargo 仓库包。 */
+export function exportCargoBundle(
+  registryCode: string,
+  params: { packageName?: string; packageVersion?: string; source?: number; strict?: boolean },
+  fileName: string
+): Promise<void> {
+  return downloadFile(`/cargo-repositories/${registryCode}/export`, { ...params }, fileName);
+}
+
+/** 导入 Cargo 仓库包。 */
+export function importCargoBundle(registryCode: string, file: File): Promise<ArtifactImportResponse> {
+  const form = new FormData();
+  form.append('file', file);
+  return upload<ArtifactImportResponse>(`/cargo-repositories/${registryCode}/import`, form);
+}
+
+/** 把本地 crate 文件打包成仓库包，返回二进制内容。 */
+export function packCargoBundle(files: File[]): Promise<Blob> {
+  const form = new FormData();
+  files.forEach((file) => form.append('files', file));
+  return postBlob('/cargo-repositories/bundles/pack', form, { isToken: true });
+}
+
+/** 创建 Cargo 导出任务。 */
+export function createCargoExportTask(payload: CreateCargoExportTaskRequest): Promise<JobResponse> {
+  return post<JobResponse>('/cargo-repositories/export-tasks', payload);
+}
+
+/** 查询 Cargo 导出任务。 */
+export function fetchCargoExportTask(jobId: number): Promise<JobResponse> {
+  return get<JobResponse>(`/cargo-repositories/export-tasks/${jobId}`);
+}
+
+/** 下载 Cargo 导出任务产物。 */
+export function downloadCargoExportTask(jobId: number, fileName: string): Promise<void> {
+  return downloadFile(`/cargo-repositories/export-tasks/${jobId}/download`, undefined, fileName);
+}
+
+/** 下载 Cargo 导出任务中的单个制品。 */
+export function downloadCargoExportArtifact(jobId: number, fileName: string): Promise<void> {
+  return downloadFile(`/cargo-repositories/export-tasks/${jobId}/artifacts/${fileName}/download`, undefined, fileName);
+}
