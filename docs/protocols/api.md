@@ -1118,7 +1118,7 @@ Cargo 发布端点 `PUT /api/cargo/{registryCode}/api/v1/crates/new` 按 Cargo �
 - `rootPath` 非空时必须与 `storage.root` 指向同一绝对路径，否则 `400` + `LOCAL_SCAN_STORAGE_ROOT_FORBIDDEN`；目录不存在或既无 `cargo/` 也无 `rustup/` 子目录返回 `409` + `LOCAL_SCAN_STORAGE_ROOT_INVALID`。
 - 元数据重建按 `artifact.id` 升序分页（页大小 `[local_scan] batch_update_size`，非正值回退 500），逐条校验 `storage_path` 指向的文件：缺失时按 `sha256`、再按唯一同名文件重新定位并更新路径，仍找不到则按缺失记录处理。
 - 存储对账先统计 `cargo/` 下 `.crate` 文件数；为 0 时不删除缺失记录，记 `skipped`「正式存储未发现任何可索引文件，疑似 storage.root 配置错误，本次保留缺失记录」。
-- 对账补登记：按 `(kind=1, sha256)` 查重，命中则刷新 `storage_path`/`file_name`/`size_bytes`/`sha256`，未命中则插入 `artifact`（`source` 由路径推断）并在版本缺失时补登记 `crate_version`（`source = 7`）。
+- 对账补登记：按 `(kind=1, sha256)` 查重，命中则刷新 `storage_path`/`file_name`/`size_bytes`/`sha256`，未命中则插入 `artifact`（`source` 由路径推断）并在版本缺失时补登记 `crate_version`（`source = 6`，即 `CrateVersionSource.LOCAL_SCAN`）。
 - rustup 分支由 `rsp-rustup` 的 `RustupLocalScanService` 通过 `RustupScanDelegate` 注入，`rsp-cargo` 与 `rsp-rustup` 因此互不依赖：
   - 元数据重建：按 `rustup_package_file.id` 升序分页，校验 `storage_path`，缺失时按 `sha256`、再按唯一同名文件（须位于存储根内）重新定位；摘要不一致时置 `status = 4` 并保留 manifest 期望摘要，本地缺失时置 `status = 1` 并写「本地文件缺失，等待重新下载」。随后刷新快照统计（只统计 `available = true`，`status = 2` 的快照跳过），最后按 `rustup/dist-cache` 下的 `channel-rust-{stable,beta,nightly}.toml` 自动提升 channel 指针（描述「本地扫描自动恢复 channel 指针」）。
   - 存储对账：先扫 `rustup/dist-cache` 深度 4 的 `channel-rust-*.toml` 重建缺失快照、补齐包文件与工具链矩阵；再遍历 `rustup/dist-cache` 与 `rustup/uploads`，按 `(kind = 2, sha256)` 查重补登记制品（`source = 3` 当路径含 `/proxy-cache/`，否则 `6`），并按 `upstream_url` 后缀与文件名关联包文件。`.toml` 记 `skipped`「manifest 文件不登记为普通制品」，`.sha256` 记 `skipped`「sha256 侧车文件不登记为普通 rustup 制品」。

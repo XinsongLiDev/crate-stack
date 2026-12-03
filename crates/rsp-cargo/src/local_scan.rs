@@ -61,8 +61,8 @@ pub const ARTIFACT_SOURCE_LOCAL_SCAN: i32 = 6;
 pub const ARTIFACT_SOURCE_CLI_UPLOAD: i32 = 2;
 /// 版本来源：命令行上传。
 pub const CRATE_VERSION_SOURCE_CLI_UPLOAD: i32 = 3;
-/// 版本来源：本地扫描。
-pub const CRATE_VERSION_SOURCE_LOCAL_SCAN: i32 = 7;
+/// 版本来源：本地扫描（与 CrateVersionSource 稳定协议值一致，见 docs/protocols/enums.md）。
+pub const CRATE_VERSION_SOURCE_LOCAL_SCAN: i32 = 6;
 /// crate 文件内容类型。
 pub const CRATE_CONTENT_TYPE: &str = "application/gzip";
 /// 默认单次扫描文件数上限。
@@ -1090,6 +1090,16 @@ mod tests {
         assert_eq!(LocalScanType::ImportInbox.code(), 1);
         assert_eq!(LocalScanType::RebuildMetadata.code(), 2);
         assert_eq!(LocalScanType::StorageReconcile.code(), 3);
+    }
+
+    #[test]
+    fn local_scan_version_source_matches_protocol_value() {
+        // CrateVersionSource.LOCAL_SCAN 的稳定协议值为 6；写成 7 会让前端枚举表渲染成裸数字。
+        assert_eq!(CRATE_VERSION_SOURCE_LOCAL_SCAN, 6);
+        assert_eq!(
+            crate::rebuild::to_crate_version_source(ARTIFACT_SOURCE_LOCAL_SCAN),
+            CRATE_VERSION_SOURCE_LOCAL_SCAN
+        );
     }
 
     #[test]
