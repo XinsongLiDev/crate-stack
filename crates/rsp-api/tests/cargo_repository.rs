@@ -209,6 +209,26 @@ async fn pack_then_import_registers_crates() {
 }
 
 #[tokio::test]
+async fn pack_without_registry_falls_back_to_hosted() {
+    let Some((state, _database, _root)) = prepare().await else {
+        return;
+    };
+    let server = server(state);
+    let form = MultipartForm::new().add_part(
+        "files",
+        Part::bytes(crate_archive("alpha", "0.1.0")).file_name("alpha-0.1.0.crate"),
+    );
+    // 兼容入口：路径里不带 registry 编码，按默认 hosted 打包。
+    let packed = server
+        .post("/api/cargo-repositories/bundles/pack")
+        .multipart(form)
+        .await;
+    packed.assert_status_ok();
+    let bytes = packed.as_bytes().to_vec();
+    assert_eq!(&bytes[..2], b"PK", "打包结果必须是 zip 包");
+}
+
+#[tokio::test]
 async fn export_task_creates_and_downloads_bundle() {
     let Some((state, _database, _root)) = prepare().await else {
         return;

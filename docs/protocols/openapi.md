@@ -26,7 +26,7 @@ OpenAPI 文档从哪里来、包含哪些端点、如何访问 Swagger UI，以�
 | 位置 | 职责 |
 | --- | --- |
 | `crates/rsp-api/src/openapi/documented.rs` | `DocumentedRoutes` 构建器：累积 axum 路由与 `(路径, 操作)` 条目，并提供 `paths_from` |
-| `crates/rsp-api/src/routes/*.rs` | 19 个路由模块的 `routes()` 同时声明路由与操作描述（共 100 条路径 + `/api/health`） |
+| `crates/rsp-api/src/routes/*.rs` | 19 个路由模块的 `routes()` 同时声明路由与操作描述（共 101 条路径 + `/api/health`） |
 | `crates/rsp-api/src/openapi/document.rs` | `document(paths)`：装配 `Info`、`Server`、`Tags`、两个安全方案与传入的路径 |
 | `crates/rsp-api/src/openapi/schema.rs` | 46 个组件 schema：响应外壳、视图 DTO、Cargo 错误体、内存快照 |
 | `crates/rsp-api/src/openapi/support.rs` | 统一构造函数：`op`、`ok`、`ok_page`、`path_param`、`json_body` 等 |
@@ -93,7 +93,7 @@ Cargo 协议端点用 `only(...)`，因为其错误格式与统一外壳不同�
 
 | 用例 | 断言 |
 | --- | --- |
-| `openapi_document_exposes_all_paths` | `openapi = 3.1.0`、标题正确、路径数 = 100、关键路径齐全、组件与安全方案存在 |
+| `openapi_document_exposes_all_paths` | `openapi = 3.1.0`、标题正确、路径数 = 101、关键路径齐全、组件与安全方案存在 |
 | `openapi_references_are_resolvable` | 全部 `$ref` 指向已注册 schema |
 | `openapi_document_has_tags_and_servers` | 标签数 ≥ 15、`servers[0].url = /` |
 | `swagger_ui_index_is_served` | `/swagger-ui` 返回 `text/html` 且含 `swagger-ui` |

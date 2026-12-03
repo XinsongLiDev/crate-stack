@@ -71,6 +71,7 @@
 | GET | `/api/cargo-repositories/{registryCode}/export` | `exportRepository` |
 | POST | `/api/cargo-repositories/{registryCode}/import` | `importRepository` |
 | POST | `/api/cargo-repositories/{registryCode}/bundles/pack` | `packRepository` |
+| POST | `/api/cargo-repositories/bundles/pack` | `packRepository`（兼容入口，registry 取默认值 `hosted`） |
 
 ## CargoUserController
 
@@ -471,7 +472,7 @@
 
 实现位于 `crates/rsp-api/src/openapi/`：路径与 axum 路由同源声明（各路由模块 `routes()` 里的
 `DocumentedRoutes::documented`），组件 schema 手写构造（不使用 `ToSchema` 派生），
-共 100 条路径、46 个组件 schema、20 个分组标签。详细约定见 [openapi.md](openapi.md)。
+共 101 条路径、46 个组件 schema、20 个分组标签。详细约定见 [openapi.md](openapi.md)。
 ## WebhookController
 
 基址：`/api/webhooks`
@@ -850,6 +851,7 @@ Cargo token 认证中间件（`crates/rsp-api/src/cargo_auth.rs`）只作用于 
 | `GET /api/cargo-repositories/{registryCode}/export` | 二进制 `application/octet-stream` | 查询参数 `packageName`、`packageVersion`、`source`、`strict`（缺省 `true`）；不返回 ETag |
 | `POST /api/cargo-repositories/{registryCode}/import` | `ApiResult<ArtifactImportResponse>` | multipart 字段名固定 `file` |
 | `POST /api/cargo-repositories/{registryCode}/bundles/pack` | 二进制 `application/octet-stream` | multipart 字段名固定 `files`，可重复 |
+| `POST /api/cargo-repositories/bundles/pack` | 二进制 `application/octet-stream` | 兼容入口，路径不含 registry 编码时取默认值 `hosted` |
 | `POST /api/cargo-repositories/export-tasks` | `ApiResult<JobResponse>` | 请求体 `CreateCargoExportTaskRequest`，省略 body 等价于默认值 |
 | `GET /api/cargo-repositories/export-tasks/{jobId}` | `ApiResult<JobResponse>` | 任务详情 |
 | `GET /api/cargo-repositories/export-tasks/{jobId}/download` | 二进制 | 主制品；任务未成功返回 `CARGO_EXPORT_TASK_NOT_READY`（409） |

@@ -121,6 +121,22 @@ pub fn routes() -> DocumentedRoutes {
             ],
         )
         .documented(
+            "/api/cargo-repositories/bundles/pack",
+            post(pack_bundle_default_registry),
+            vec![
+                op(
+                    HttpMethod::Post,
+                    "packCargoRepositoryBundleDefaultRegistry",
+                    "Cargo 仓库包",
+                    "按默认 registry 打包已上传的 crate 文件",
+                    "与 `/api/cargo-repositories/{registryCode}/bundles/pack` 等价，registry 编码取默认值 `hosted`；保留该兼容入口以支持未携带 registry 编码的客户端。",
+                    vec![],
+                    Some(multipart_body("files", "一个或多个 crate 文件")),
+                    only(file("离线包 zip 二进制流")),
+                ),
+            ],
+        )
+        .documented(
             "/api/cargo-repositories/export-tasks",
             post(create_export_task),
             vec![
@@ -278,9 +294,32 @@ async fn pack_bundle(
     State(state): State<Arc<AppState>>,
     Path(registry_code): Path<String>,
     headers: HeaderMap,
+    multipart: Multipart,
+) -> Result<Response, ApiError> {
+    pack_with_registry(state, Some(&registry_code), headers, multipart).await
+}
+
+/// 打包离线包（默认 registry）：`POST /api/cargo-repositories/bundles/pack`。
+///
+/// 兼容入口，registry 编码取默认值 `hosted`。
+async fn pack_bundle_default_registry(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    multipart: Multipart,
+) -> Result<Response, ApiError> {
+    pack_with_registry(state, None, headers, multipart).await
+}
+
+/// `pack_bundle` 与 `pack_bundle_default_registry` 的共用实现。
+async fn pack_with_registry(
+    state: Arc<AppState>,
+    registry_code: Option<&str>,
+    headers: HeaderMap,
     mut multipart: Multipart,
 ) -> Result<Response, ApiError> {
-    let registry_code = normalize_registry_code(&registry_code).map_err(ApiError::from)?;
+    let registry_code =
+        normalize_registry_code(registry_code.unwrap_or("")).map_err(ApiError::from)?;
+    let registry_code = registry_code.as_str();
     let root = state
         .storage()
         .resolve(FsPath::new("tmp/cargo-pack-upload"))
@@ -302,7 +341,7 @@ async fn pack_bundle(
             Arc::clone(state.export_capacity()),
         );
         let bundle = service
-            .pack(Some(&registry_code), files)
+            .pack(Some(registry_code), files)
             .await
             .map_err(ApiError::from)?;
         let path = state
