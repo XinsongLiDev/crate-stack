@@ -355,7 +355,7 @@ impl RustupSyncTaskService {
                 .fail_file(file_task_id, None, &message, &run_token)
                 .await;
         }
-        // 对应 Java `finally { markTaskCountersDirty(taskId); }`：只登记脏标记，
+        // `finally { markTaskCountersDirty(taskId); }`：只登记脏标记，
         // 统计刷新交给 `spawn_rustup_sync_counter_refresh` 周期批处理。
         self.dirty.mark(task.id);
     }

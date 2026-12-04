@@ -1,4 +1,4 @@
-# ADR 0002：配置模型与 profile 收敛
+# ADR 0002：配置模型与部署模式
 
 本文档回答什么：配置模型与 profile 如何收敛，以及环境变量与默认值口径。
 
@@ -8,8 +8,7 @@
 
 ## 背景
 
-Java 版通过 Spring profile（`application-intranet.yml`、`application-internet.yml`、`application-mixed.yml`）
-表达部署模式，配置分散在多个 YAML 中，键名为 kebab-case 且带 `rust-rsp.` 前缀。
+配置曾以多份环境文件表达部署模式，键名风格不统一，容易出现在配置中存在但未生效的开关。
 
 ## 决策
 
@@ -28,6 +27,6 @@ Rust 版收敛为单一配置结构：
 
 ## 后果
 
-- 迁移时需要一份键名映射表，保证语义不丢失（见 [../protocols/config.md](../protocols/config.md)）。
+- 配置键与默认值以 `docs/protocols/config.md` 和 `config/default.toml` 为准。
 - 运维文档与部署脚本需要同步更新。
 - `auto` 模式探测结果在启动后冻结，运行期不热切换，避免状态不一致。

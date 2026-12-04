@@ -1,6 +1,6 @@
 //! HTTP 文件响应构造：强 ETag、Last-Modified、`Range` 与 304。
 //!
-//! 对应 Java `HttpFileResponseBuilder`。下载接口直接返回二进制流，不套统一响应包装；
+//! `HttpFileResponseBuilder`。下载接口直接返回二进制流，不套统一响应包装；
 //! 条件请求与分段下载的语义按 RFC 9110 实现。
 
 use axum::body::Body;

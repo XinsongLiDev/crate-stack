@@ -8,7 +8,7 @@
 
 ## 背景
 
-Java 版只支持 PostgreSQL，部署时必须额外准备数据库实例。内网单机场景（离线仓库、评测环境、
+单实例 PostgreSQL 部署必须额外准备数据库实例。内网单机场景（离线仓库、评测环境、
 个人开发机）不需要独立数据库服务，多一个组件就多一处运维负担。同时，原交付形态只有源码与 `cargo run`，
 Windows 客户端环境（Win10 / Win11）缺少可执行产物。
 
@@ -53,7 +53,7 @@ Windows 客户端环境（Win10 / Win11）缺少可执行产物。
 
 - 只做 SQLite：无法支撑多进程与高并发同步任务，且丢弃存量 PostgreSQL 部署。
 - 用 ORM 自动生成两种方言：SeaORM 的 schema builder 不覆盖既有索引命名与 `IF NOT EXISTS` 语义，
-  会与 Java 版的索引名产生偏差。
+  会与既有索引命名产生偏差。
 - Windows 分别编译 Win10 / Win11 两份：收益为零，验证成本翻倍。
 - 用 `cargo-zigbuild` 交叉编译替代 Windows runner：实测不可用，zig 的 `dlltool` 生成的 import lib 与
   MinGW-w64 布局不符，链接期报 `unable to find dynamic system library "libpthread.a"`；Windows x64 必须用

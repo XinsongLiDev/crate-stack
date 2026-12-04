@@ -1,6 +1,5 @@
 //! 分片上传：会话清单、分片落盘与仓库离线包导入编排。
 //!
-//! 对齐 Java 版 `ChunkUploadServiceImpl`：
 //!
 //! - 会话清单落在 `tmp/chunk-upload/{uploadId}/manifest.json`，分片落在同目录 `chunks/{index}.part`；
 //! - 分片大小必须与会话声明的切片大小一致，最后一片按剩余字节数计算；
@@ -648,7 +647,7 @@ fn build_upload_id(
             "{upload_type}|{repository_kind}|{registry_key}|{file_name}|{total_size}|{chunk_size}"
         ),
     };
-    // 用 SHA-256 派生确定性后缀，等价于 Java 侧 nameUUIDFromBytes 的用途（仅需同请求同 ID）。
+    // 用 SHA-256 派生确定性后缀，等价于 nameUUIDFromBytes 的用途（仅需同请求同 ID）。
     let generated = hex::encode(Sha256::digest(key.as_bytes()));
     let suffix = if sha256.is_some() {
         generated[..16].to_owned()

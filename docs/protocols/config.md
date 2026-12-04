@@ -2,7 +2,7 @@
 
 ## 本文档回答什么
 
-Rust 版配置结构、键名、默认值与 profile 语义；迁移时必须与 Java 版语义等价。
+Rust 版配置结构、键名、默认值与部署模式语义。
 
 ## 加载顺序
 
@@ -262,14 +262,14 @@ retry_backoff_ms = 30000
 
 ## profile 语义
 
-Java 版用 Spring profile 表达部署模式，Rust 版统一收敛到 `deployment.mode`：
+部署模式统一由 `deployment.mode` 表达：
 
-| 模式 | 等价 Java profile | 关键差异 |
-| --- | --- | --- |
-| `intranet` | `intranet` | `offline_lock`、`direct_upload_enabled`、`online_rustup_enabled`、`cargo_proxy_fetch_enabled`、`network_probe_enabled` 全部关闭 |
-| `internet` | `internet` | 全部默认开启 |
-| `mixed` | `mixed` | 逐项开关生效，不强制覆盖 |
-| `auto` | 无 | 启动时探测，落到上述之一后**冻结**，运行期不再切换 |
+| 模式 | 行为 |
+| --- | --- |
+| `intranet` | `offline_lock`、`direct_upload_enabled`、`online_rustup_enabled`、`cargo_proxy_fetch_enabled`、`network_probe_enabled` 全部关闭 |
+| `internet` | 全部默认开启 |
+| `mixed` | 逐项开关生效，不强制覆盖 |
+| `auto` | 启动时探测，落到上述之一后**冻结**，运行期不再切换 |
 
 约束：
 

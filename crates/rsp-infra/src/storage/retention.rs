@@ -1,6 +1,6 @@
 //! 导出文件保留清理与导入 staging 清理。
 //!
-//! 对齐 Java 版 `ExportRetentionCleanupScheduler` 与 `ImportStagingCleanupScheduler`：
+//! 本模块实现 ExportRetentionCleanupScheduler 与 `ImportStagingCleanupScheduler`：
 //!
 //! - 导出目录按「集合」整组清理：多卷 tar 与 Cargo 多 registry 包不能只删一部分，
 //!   因此以 `*-manifest.json` 为锚点，把清单引用到的同目录文件并入同一组；

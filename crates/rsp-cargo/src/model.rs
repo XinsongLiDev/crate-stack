@@ -199,7 +199,7 @@ pub struct CargoOwnerMutationRequest {
 
 /// Cargo 用户响应。
 ///
-/// 字段命名与既有 Java 版 `CargoUserResponse` 一致，统一 camelCase。
+/// 字段命名与既有 本仓库 `CargoUserResponse` 一致，统一 camelCase。
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct CargoUserResponse {

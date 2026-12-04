@@ -1,6 +1,6 @@
 //! rustup 仓库级离线包路由：导出、导入、多卷导出与多卷上传会话。
 //!
-//! 对齐 Java 版 `RustupRepositoryBundleController` 的 11 个端点。导出与下载直接返回
+//! 本模块实现 RustupRepositoryBundleController 的 11 个端点。导出与下载直接返回
 //! 二进制流；导入与多卷导出返回统一响应包装。
 
 use std::path::{Path as FsPath, PathBuf};

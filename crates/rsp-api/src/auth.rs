@@ -1,8 +1,7 @@
 //! 管理端认证中间件。
 //!
-//! 对齐 Java 版 `AdminSecurityFilter`：受保护路径必须先通过共享 token 校验，
+//! 受保护路径必须先通过共享 token 校验，
 //! 失败返回统一错误体（`{code,message,requestId,timestamp}`）与 401 状态码。
-//! 与 Java 版的差异：Java 用 RFC 7807 `ProblemDetail`，本仓库统一响应模型见
 //! `docs/protocols/http.md`，因此这里复用 `render` 渲染统一错误体。
 
 use std::sync::Arc;

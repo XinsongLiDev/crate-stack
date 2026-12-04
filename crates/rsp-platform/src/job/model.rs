@@ -1,6 +1,6 @@
 //! 任务域模型：任务类型、任务状态与响应 DTO。
 //!
-//! 稳定 `int code` 见 `docs/protocols/enums.md`，字段对齐 Java 版 `JobResponse`。
+//! 稳定 `int code` 见 `docs/protocols/enums.md`，字段。
 
 use rsp_common::{AppError, ErrorCode};
 use serde::{Deserialize, Serialize};
@@ -109,7 +109,7 @@ impl JobStatus {
     }
 }
 
-/// 任务视图，对齐 Java 版 `JobResponse`。
+/// 任务视图，。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct JobView {

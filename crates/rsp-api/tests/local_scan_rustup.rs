@@ -122,7 +122,7 @@ async fn storage_reconcile_creates_snapshot_and_promotes_channel() {
     write_manifest_snapshot(&root);
     let server = server(Arc::clone(&state));
 
-    // 与 Java 一致：从本地 manifest 重建快照只发生在存储对账流程，元数据重建只刷新已有记录。
+    // 从本地 manifest 重建快照只发生在存储对账流程，元数据重建只刷新已有记录。
     let response = server
         .post("/api/local-scans/storage-reconcile")
         .json(&json!({ "dryRun": false }))
@@ -185,7 +185,7 @@ async fn storage_reconcile_relinks_package_file_and_registers_artifact() {
         channel: Set("stable".to_owned()),
         release_date: Set(Some("2024-06-13".to_owned())),
         sync_mode: Set(1),
-        // 不能用 RUNNING(2)：统计刷新按 Java 语义会跳过运行中的快照。
+        // 不能用 RUNNING(2)：统计刷新按 语义会跳过运行中的快照。
         status: Set(1),
         release_status: Set(Some(3)),
         promoted_channel: Set(None),

@@ -1,6 +1,6 @@
 //! rustup 仓库异步导出任务路由。
 //!
-//! 对齐 Java 版 `RustupExportTaskController` 的 4 个端点：创建任务、查询任务、
+//! 本模块实现 RustupExportTaskController 的 4 个端点：创建任务、查询任务、
 //! 下载主产物与下载单个产物。
 
 use std::sync::Arc;

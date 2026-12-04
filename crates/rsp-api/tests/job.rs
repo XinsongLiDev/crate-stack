@@ -59,7 +59,7 @@ async fn seed_job(database: &DatabaseConnection, job_type: i32, status: i32, tit
 /// 为 rustup 仓库插入一个可用的 dist 代理绑定。
 ///
 /// rustup 同步任务要求 rustup 仓库存在启用的 RUSTUP_DIST 端点，否则返回
-/// RUSTUP_SYNC_PROXY_MISSING（Java ErrorCode.java:509，400）。
+/// RUSTUP_SYNC_PROXY_MISSING（ErrorCode:509，400）。
 async fn seed_rustup_proxy(database: &DatabaseConnection) -> i64 {
     let now = chrono::Utc::now().fixed_offset();
     let repository_id = repository::ActiveModel {

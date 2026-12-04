@@ -1,6 +1,6 @@
 //! Cargo sparse index 重建与磁盘清单对齐。
 //!
-//! 对应 Java `CargoRegistryServiceImpl.rebuildIndex`、`CargoCrateDiskCatalogService`
+//! `CargoRegistryServiceImpl.rebuildIndex`、`CargoCrateDiskCatalogService`
 //! 与 `CargoIndexService.rebuildPhysicalIndex`：先扫描 registry 相关的 `.crate` 文件
 //! 补登记版本与制品，再校验并修剪不可用版本，最后用 staging 目录原子替换物理索引。
 

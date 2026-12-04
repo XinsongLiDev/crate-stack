@@ -1,7 +1,7 @@
 //! 稳定错误码目录。
 //!
 //! 由 docs/protocols/errors.md 机械生成，共 291 条；错误码名称与默认 HTTP 状态
-//! 必须与 Java 版逐条一致，发布后不可重命名或复用。新增错误码时先改文档再同步本文件。
+//! 必须逐条，发布后不可重命名或复用。新增错误码时先改文档再同步本文件。
 //!
 //! 全部数据集中在文件末尾的单张 error_codes! 表里：变体、协议名称、默认 HTTP 状态、
 //! 默认提示语写在同一条记录上，ErrorCode 本体、ALL、as_str、status、default_message
@@ -13,7 +13,7 @@ use std::fmt;
 /// 由单张表生成错误码枚举与四个查询方法。
 ///
 /// 表内记录顺序即 ErrorCode::ALL 的顺序，与 docs/protocols/errors.md 的行序一致：
-/// 前 282 条沿用 Java 源按名称字母序，Rust 侧新增码追加在表末。
+/// 前 282 条沿用 源按名称字母序，Rust 侧新增码追加在表末。
 macro_rules! error_codes {
     ($($variant:ident => ($name:literal, $status:literal, $message:literal),)*) => {
         /// 业务错误码。

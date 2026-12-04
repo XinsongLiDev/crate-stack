@@ -1,6 +1,6 @@
 //! 代理端点解析与缓存策略。
 //!
-//! 对应 Java 版 `EffectiveProxyEndpoint`、`ProxyCacheNamespace`、`ProxyCacheEntryState`、
+//! `ProxyCacheNamespace`、`ProxyCacheEntryState`、
 //! `ProxyCachePolicy`、`ProxyCachePolicyResolver`、`ProxyCacheSourceFingerprint` 与
 //! `ProxyFetchSupport` 中的超时/重试换算。
 
@@ -27,7 +27,7 @@ const DEFAULT_RETRY_BACKOFF_MS: i32 = 500;
 
 /// 生效的代理端点。
 ///
-/// 字段顺序与 Java 版 `EffectiveProxyEndpoint` 一致；代理仓库缺失、禁用或协议不匹配时，
+/// 字段顺序`EffectiveProxyEndpoint`；代理仓库缺失、禁用或协议不匹配时，
 /// 除 `repository_code`、`endpoint_kind`、`proxy_repository_id` 外全部为空。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct EffectiveProxyEndpoint {

@@ -2,11 +2,10 @@
 
 ## 本文档回答什么
 
-表结构、列语义与索引清单，以及迁移到 SeaORM 时的对应约定。表结构与后端无关，
+表结构、列语义与索引清单，以及 SeaORM 迁移约定。表结构与后端无关，
 PostgreSQL 与 SQLite 的列类型映射见 [database.md](database.md#方言差异)。
 
-源：Java 侧 AutoTable 注解（`@AutoTable` / `@AutoColumn` / `@TableIndex`）。Rust 侧以 SeaORM 迁移文件为准，
-两者必须一致；不一致时先改迁移再改文档。
+表结构的唯一事实来源是 SeaORM 迁移文件；实体定义与本文档必须与迁移一致，不一致时先改迁移再改文档。
 
 ## 通用约定
 

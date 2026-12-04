@@ -1,6 +1,6 @@
 //! rustup 内网 channel 指针路由。
 //!
-//! 对齐 Java 版 `RustupChannelPointerController`：列表、分页与快照提升。
+//! 列表、分页与快照提升。
 
 use std::sync::Arc;
 
@@ -110,7 +110,7 @@ fn service(state: &AppState) -> Result<RustupChannelService, ApiError> {
 /// 列出指针：`GET /api/rustup/channels`。
 ///
 /// 未提供 `page` 与 `size` 时返回全量数组，保持旧客户端兼容；只要出现任一参数
-/// 就返回分页结构，与 Java 版同一路径上的双映射保持一致。
+/// 就返回分页结构，同一路径上的双映射保持。
 async fn list(
     State(state): State<Arc<AppState>>,
     Query(query): Query<ChannelPageQuery>,

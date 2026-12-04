@@ -3,8 +3,7 @@
 本文档回答什么：全量稳定错误码、HTTP 状态与默认消息目录。
 
 
-本文件由 Java 源 rp-common/src/main/java/com/rustrsp/server/common/exception/ErrorCode.java 机械生成，
-迁移到 Rust 时必须逐条保持错误码名称与默认 HTTP 状态不变，仅允许在 docs/decisions/ 中记录变更。
+错误码是 API、GUI、CLI 共用的稳定协议值；编号、名称与默认 HTTP 状态以 `crates/rsp-common/src/error/code.rs` 的 `error_codes!` 表为准，变更需同步本文档并在 docs/decisions/ 中记录。
 
 | # | 错误码 | HTTP | 默认消息 |
 | --- | --- | --- | --- |
@@ -303,7 +302,7 @@
 ## 约束
 
 - 错误码是 API、GUI、CLI 共用协议值，发布后不可重命名或复用。
-- 第 1–282 条来自 Java 源，按错误码名称字母序排列；Rust 侧新增的错误码追加在表末并顺延编号，不改动既有编号。
+- 错误码按名称字母序排列；新增错误码追加在表末并顺延编号，不改动既有编号。
 - Rust 侧由 crates/rsp-common/src/error/code.rs 末尾的单张 `error_codes!` 表生成 `ErrorCode` 枚举、`ALL`、`as_str()`、`status()`、`default_message()`；表的一行对应本表一行，新增错误码只需在此表追加一条。
 - `tests::catalog_matches_documentation` 在编译期 `include_str!` 本文件并逐行核对编号、名称、HTTP 状态与默认消息，代码与本表不一致会直接测试失败。
 - HTTP 状态默认值由本表决定，单次调用可通过 AppError::with_status 覆盖。

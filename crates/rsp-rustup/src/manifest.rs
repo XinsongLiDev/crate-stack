@@ -1,6 +1,6 @@
 //! rustup channel manifest 解析与完整性索引。
 //!
-//! 对应 Java 版 `RustupManifestParser` 与 `RustupManifestIntegrityResolver`：把上游
+//! 本模块实现 RustupManifestParser 与 `RustupManifestIntegrityResolver`：把上游
 //! `channel-rust-*.toml` 解析成文件清单，并在本地 dist 缓存里建立「上游路径 → 大小/摘要」索引，
 //! 供代理下载时做完整性校验。
 

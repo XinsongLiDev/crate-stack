@@ -1,7 +1,7 @@
 //! Cargo crate owner 管理。
 //!
-//! 对应 Java CargoOwnerServiceImpl：owner 列表、增删 owner、发布权限校验与
-//! 发布者自动登记。权限规则与 Java 完全一致：crate 尚无 owner 时任何启用的
+//! CargoOwnerServiceImpl：owner 列表、增删 owner、发布权限校验与
+//! 发布者自动登记。权限规则完全：crate 尚无 owner 时任何启用的
 //! Cargo 用户都可成为首个 owner，之后只有既有 owner 能继续管理。
 
 use chrono::Utc;

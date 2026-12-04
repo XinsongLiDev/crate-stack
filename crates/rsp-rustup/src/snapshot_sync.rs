@@ -1,6 +1,6 @@
 //! rustup 快照在线同步：拉取 manifest、落盘缓存并刷新快照元数据。
 //!
-//! 对应 Java 版 `RustupSnapshotOnlineSyncService`：
+//! 本模块实现 RustupSnapshotOnlineSyncService：
 //!
 //! - 按请求版本推导 manifest 路径，经代理拉取并解析；
 //! - manifest 与 `.sha256` sidecar 落到 `rustup/dist-cache`；

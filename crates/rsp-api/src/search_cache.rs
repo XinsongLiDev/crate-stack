@@ -1,6 +1,6 @@
 //! 检索缓存失效辅助。
 //!
-//! 对齐 Java 版各服务的 `invalidateSearchCache` 调用点：写操作成功后按影响面失效命名空间，
+//! 对齐 本仓库各服务的 `invalidateSearchCache` 调用点：写操作成功后按影响面失效命名空间，
 //! 避免把缓存实例穿透到每个业务服务构造函数中。
 
 use rsp_platform::search::{

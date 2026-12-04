@@ -130,7 +130,7 @@ export function fetchRustupChannels(): Promise<RustupChannelPointerResponse[]> {
   return get<RustupChannelPointerResponse[]>('/rustup/channels');
 }
 
-/** 分页查询通道指针（专用分页端点，对齐 Java 版 `/api/rustup/channels/page`）。 */
+/** 分页查询通道指针（专用分页端点，使用专用分页端点 `/api/rustup/channels/page`）。 */
 export function fetchRustupChannelsPaged(page = 1, size = 20): Promise<PageResult<RustupChannelPointerResponse>> {
   return get<PageResult<RustupChannelPointerResponse>>('/rustup/channels/page', { page, size });
 }

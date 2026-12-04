@@ -1,6 +1,5 @@
 //! rustup 多卷上传会话：分卷落盘、会话查询、完成导入与过期清理。
 //!
-//! 对齐 Java 版 RustupMultiVolumeUploadServiceImpl：
 //!
 //! - 会话目录 tmp/rustup-multivolume-upload/{uploadId}，清单 manifest.json、筛选条件 selection.json、分卷 volumes/{index}.tar；
 //! - uploadId = SHA-256(manifest.json 字节 + selection.json 字节) 的十六进制；
@@ -167,7 +166,7 @@ impl RustupMultiVolumeUploadService {
     }
 }
 
-/// 校验多卷清单，语义对齐 Java 版 validateManifest。
+/// 校验多卷清单，语义。
 pub fn validate_upload_manifest(
     manifest: &RustupRepositoryV2MultiVolumeManifest,
 ) -> Result<(), AppError> {

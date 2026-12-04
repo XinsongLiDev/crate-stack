@@ -211,7 +211,7 @@ async fn cleanup_expired_removes_old_rows() {
 }
 
 #[test]
-fn parallelism_resolution_matches_java() {
+fn local() {
     assert_eq!(parallelism_for(-1, 8), 7);
     assert_eq!(parallelism_for(-1, 1), 1);
     assert_eq!(parallelism_for(0, 8), 1);

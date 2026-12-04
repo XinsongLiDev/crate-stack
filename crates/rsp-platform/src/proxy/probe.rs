@@ -1,6 +1,6 @@
 //! 代理上游连通性探测。
 //!
-//! 语义对齐 Java 版 HttpProxyFetchService.probe：先发 HEAD，失败再发带
+//! 语义.probe：先发 HEAD，失败再发带
 //! Range: bytes=0-0 的 GET，2xx/3xx 视为可达。
 
 use std::time::{Duration, Instant};

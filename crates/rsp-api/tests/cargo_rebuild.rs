@@ -188,7 +188,7 @@ async fn rebuild_ignores_files_outside_registry_scan_roots() {
     };
     // 扫描根固定为 cargo/{registry}/uploads、cargo/hosted/{registry}、
     // cargo/mirror/{registry}、cargo/proxy-cache/{registry}/crates 与 imports，
-    // 与 Java CargoCrateDiskCatalogService.cargoCrateScanRoots 完全一致；
+    // CargoCrateDiskCatalogService.cargoCrateScanRoots 完全；
     // cargo/hosted/acme 不在 hosted 的扫描根内，因此既不计入 scanned 也不计入 skipped。
     write_crate(&root, "cargo/hosted/acme/demo/0.1.0", "demo", "0.1.0");
     let server = server(state);

@@ -1,6 +1,6 @@
 //! 本地文件存储：以相对路径为键，落在 `storage.root` 之下。
 //!
-//! 语义对齐 Java 版 `LocalNioStorageService`：
+//! 本模块实现 LocalNioStorageService：
 //!
 //! - 写入先落到 `tmp/` 下的临时文件，校验大小与 SHA-256 后原子重命名到目标路径；
 //! - 路径必须位于存储根目录内，且不允许通过符号链接逃逸；

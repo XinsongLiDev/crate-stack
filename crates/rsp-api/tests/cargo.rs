@@ -176,7 +176,7 @@ async fn mismatched_index_path_is_rejected() {
     };
     let server = server(state);
     let response = server.get("/api/cargo/hosted/cf/g-/cfg").await;
-    // Java CARGO_INDEX_PATH_MISMATCH 为 404。
+    // CARGO_INDEX_PATH_MISMATCH 为 404。
     response.assert_status(axum::http::StatusCode::NOT_FOUND);
     let body: Value = response.json();
     assert_eq!(

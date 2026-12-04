@@ -1,6 +1,6 @@
 //! rustup 内网 channel 指针。
 //!
-//! 对应 Java 版 `RustupChannelPointerServiceImpl`：查询指针、把快照提升为内网 channel，
+//! 查询指针、把快照提升为内网 channel，
 //! 并生成重写下载地址后的客户端 manifest 与配套 `.sha256` 校验文件。
 
 use std::path::{Path, PathBuf};
@@ -42,7 +42,7 @@ pub struct PromoteRustupChannelRequest {
     pub description: Option<String>,
 }
 
-/// channel 指针视图，对齐 Java 版 `RustupChannelPointerResponse`。
+/// channel 指针视图，。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RustupChannelPointerView {

@@ -2,7 +2,7 @@
 
 ## 本文档回答什么
 
-Rust workspace 的 crate 边界、依赖方向，以及它们与 Java 版 7 个 Maven 模块的对应关系。
+Rust workspace 的 crate 边界、依赖方向与职责划分。
 
 ## 设计原则
 
@@ -13,16 +13,16 @@ Rust workspace 的 crate 边界、依赖方向，以及它们与 Java 版 7 个 
 
 ## crate 布局
 
-| crate | 职责 | 对应 Java 模块 |
-| --- | --- | --- |
-| `rsp-common` | 统一响应、错误码、枚举协议、requestId、通用类型 | `rp-common` |
-| `rsp-config` | 配置结构体、profile 合并、默认值 | `rp-boot` 的 `application*.yml` |
-| `rsp-infra` | 数据库（SeaORM）、文件存储、HTTP 客户端、代理抓取、缓存 | `rp-infrastructure` |
-| `rsp-platform` | 仓库、代理源、绑定关系、任务、仪表盘等平台级领域 | `rp-platform` |
-| `rsp-cargo` | Cargo 域：索引、发布、下载、yank、owner、导入导出 | `rp-cargo` |
-| `rsp-rustup` | rustup 域：dist/update 镜像、快照、同步任务、导入导出 | `rp-rustup` |
-| `rsp-api` | axum 路由、中间件、提取器、错误映射、OpenAPI | `rp-application` |
-| `rsp-server` | 二进制入口：装配配置、日志、数据库、路由、后台任务 | `rp-boot` |
+| crate | 职责 |
+| --- | --- |
+| `rsp-common` | 统一响应、错误码、枚举协议、requestId、通用类型 |
+| `rsp-config` | 配置结构、加载与校验、部署模式、默认值 |
+| `rsp-infra` | 数据库（SeaORM）、文件存储、HTTP 客户端、代理抓取、缓存 |
+| `rsp-platform` | 仓库、代理源、绑定关系、任务、仪表盘等平台级领域 |
+| `rsp-cargo` | Cargo 域：索引、发布、下载、yank、owner、导入导出 |
+| `rsp-rustup` | rustup 域：dist/update 镜像、快照、同步任务、导入导出 |
+| `rsp-api` | axum 路由、中间件、提取器、错误映射、OpenAPI |
+| `rsp-server` | 二进制入口：装配配置、日志、数据库、路由、后台任务 |
 
 ## 依赖方向
 

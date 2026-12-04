@@ -1,6 +1,6 @@
 //! 代理缓存 stale-while-revalidate 后台重新验证的有界执行器。
 //!
-//! 对应 Java 版 `HttpProxyFetchService#revalidationExecutor`：并发上限取
+//! 并发上限取
 //! `proxy.cache.swr_max_concurrency`，排队上限取 `proxy.cache.swr_queue_capacity`，
 //! 队列满时拒绝提交并保留旧内容，绝不阻塞正在读取缓存的客户端。
 

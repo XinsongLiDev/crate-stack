@@ -1,6 +1,6 @@
 //! rustup 本地扫描：收件箱导入、元数据重建、存储对账、快照统计与 channel 指针恢复。
 //!
-//! 对齐 Java 版 LocalScanImportService、LocalScanStorageIndexer 的 rustup 分支。
+//! LocalScanStorageIndexer 的 rustup 分支。
 //! 收件箱遍历、静默期判断与归档由 Cargo 扫描驱动统一负责，本模块通过
 //! RustupScanDelegate 注入 rustup 域的导入、重建与对账步骤。
 

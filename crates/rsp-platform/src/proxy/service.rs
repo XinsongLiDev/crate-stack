@@ -1,6 +1,6 @@
 //! 代理仓库域服务：代理仓库 CRUD、绑定维护与端点连通性测试。
 //!
-//! 业务规则逐条对齐 Java 版 ProxyRepositoryServiceImpl，错误码见
+//! 业务规则逐条，错误码见
 //! docs/protocols/errors.md。
 
 use std::collections::HashMap;

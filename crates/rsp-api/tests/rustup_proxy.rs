@@ -297,7 +297,7 @@ async fn dist_without_endpoint_reports_upstream_missing() {
     let response = server(state)
         .get("/api/rustup/dist/channel-rust-stable.toml")
         .await;
-    // 与 Java 一致：端点未配置时返回 PROXY_UPSTREAM_MISSING（400），不是 404。
+    // 端点未配置时返回 PROXY_UPSTREAM_MISSING（400），不是 404。
     response.assert_status_bad_request();
     assert_eq!(
         response.json::<serde_json::Value>()["code"],

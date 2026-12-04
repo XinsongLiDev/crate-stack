@@ -1,6 +1,6 @@
 //! Cargo 仓库异步导出任务：任务创建、后台执行与产物下载。
 //!
-//! 对齐 Java 版 `CargoExportTaskServiceImpl`：一次任务可导出多个 registry，
+//! 一次任务可导出多个 registry，
 //! 多 registry 时额外生成集合 manifest（`rust-rsp-cargo-repository-set-v1`）。
 
 use std::path::{Path, PathBuf};
@@ -543,7 +543,7 @@ impl CargoExportTaskService {
     }
 }
 
-/// 规整导出任务请求，语义对齐 Java 版 `normalizeRequest`。
+/// 规整导出任务请求。
 pub fn normalize_request(
     request: Option<CreateCargoExportTaskRequest>,
 ) -> Result<NormalizedCargoExportRequest, AppError> {
@@ -605,7 +605,7 @@ pub fn normalize_request(
     })
 }
 
-/// 构造任务标题，语义对齐 Java 版 `buildTitle`。
+/// 构造任务标题。
 pub fn build_title(request: &NormalizedCargoExportRequest) -> String {
     let registries = request.registry_codes.join(",");
     let mut title = format!("Cargo 导出 {registries}");

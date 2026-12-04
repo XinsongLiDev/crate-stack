@@ -1,6 +1,6 @@
 //! 任务域服务：任务列表与详情查询。
 //!
-//! 业务规则对齐 Java 版 `JobServiceImpl`：按创建时间倒序、`type` 可选过滤、
+//! 业务规则：按创建时间倒序、`type` 可选过滤、
 //! 查不到返回 `JOB_NOT_FOUND`。
 
 use rsp_common::{AppError, ErrorCode, PageResult, normalize_page, normalize_size};

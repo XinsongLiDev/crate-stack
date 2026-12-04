@@ -320,7 +320,7 @@ async fn publish_rejects_truncated_body() {
 
 #[tokio::test]
 async fn owners_are_listed_and_added() {
-    // owner 变更依赖认证中间件注入的 Cargo 用户，与 Java 一致需启用 cargo.auth。
+    // owner 变更依赖认证中间件注入的 Cargo 用户，需启用 cargo.auth。
     let Some((state, database)) = prepare_with(|config| {
         config.cargo.auth.enabled = true;
     })
@@ -365,7 +365,7 @@ async fn owners_are_listed_and_added() {
 
 #[tokio::test]
 async fn owners_require_manage_permission() {
-    // owner 变更依赖认证中间件注入的 Cargo 用户，与 Java 一致需启用 cargo.auth。
+    // owner 变更依赖认证中间件注入的 Cargo 用户，需启用 cargo.auth。
     let Some((state, database)) = prepare_with(|config| {
         config.cargo.auth.enabled = true;
     })
@@ -402,7 +402,7 @@ async fn owners_require_manage_permission() {
 
 #[tokio::test]
 async fn owners_cannot_remove_last_owner() {
-    // owner 变更依赖认证中间件注入的 Cargo 用户，与 Java 一致需启用 cargo.auth。
+    // owner 变更依赖认证中间件注入的 Cargo 用户，需启用 cargo.auth。
     let Some((state, database)) = prepare_with(|config| {
         config.cargo.auth.enabled = true;
     })

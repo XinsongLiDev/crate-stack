@@ -1,6 +1,5 @@
 //! 代理下载并发限流。
 //!
-//! 对应 Java 版 `ProxyDownloadConcurrencyLimiter` 与 `ProxyDownloadConcurrencyLimit`：
 //! 每个代理（按代理仓库 ID → 代理编码 → 上游地址依次取键）有可调整的并发上限，
 //! 全进程再按 Cargo 与 rustup 两类能力各持有一个公平信号量。
 
@@ -114,7 +113,7 @@ impl ProxyDownloadConcurrencyLimiter {
     }
 }
 
-/// 进程级限流器：与 Java 单例 Bean 对齐，首次使用时按配置初始化。
+/// 进程级限流器：为进程级单例，首次使用时按配置初始化。
 pub fn global_limiter(config: &Config) -> &'static ProxyDownloadConcurrencyLimiter {
     static GLOBAL: OnceLock<ProxyDownloadConcurrencyLimiter> = OnceLock::new();
     GLOBAL.get_or_init(|| ProxyDownloadConcurrencyLimiter::from_config(config))
@@ -153,7 +152,7 @@ fn endpoint_max_concurrency(endpoint: &EffectiveProxyEndpoint) -> usize {
 
 /// 进程内正在下载的缓存路径集合。
 ///
-/// 对应 Java 版 `HttpProxyFetchService.activeCachePaths`：清理任务据此跳过正在写入的
+/// 清理任务据此跳过正在写入的
 /// 缓存文件，避免删掉即将被回源结果替换的中间文件。
 #[derive(Debug, Default)]
 pub struct ActiveCachePaths {
@@ -271,7 +270,7 @@ impl ProxyDownloadConcurrencyLimit {
         self.lock_state().active
     }
 
-    /// 申请名额：每次调用都用最新上限覆盖旧值，与 Java 版一致。
+    /// 申请名额：每次调用都用最新上限覆盖旧值，。
     ///
     /// 先在锁外注册通知再取锁检查，保证不会漏掉并发释放；临界区只在取值期间存在，
     /// 不跨 `.await`。

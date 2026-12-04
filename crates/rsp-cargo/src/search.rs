@@ -1,6 +1,6 @@
 //! Cargo registry 检索：`/api/v1/crates` 与 `/versions`。
 //!
-//! 对齐 Java `CargoSearchService`：先按条件取有界 crate 名称，再只加载这些 crate 的版本，
+//! 先按条件取有界 crate 名称，再只加载这些 crate 的版本，
 //! 版本选择复用 `crate::version` 的 SemVer 规则。代理检索只查 `source = 4` 的缓存记录，
 //! 本地检索反之排除代理缓存，避免 hosted 与代理缓存互相泄漏。
 

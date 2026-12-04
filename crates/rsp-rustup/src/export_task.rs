@@ -1,6 +1,6 @@
 //! rustup 仓库异步导出任务：任务创建、后台导出与产物下载。
 //!
-//! 对齐 Java 版 RustupExportTaskServiceImpl：任务请求写入 `job.request_json`，
+//! 任务请求写入 `job.request_json`，
 //! 后台执行导出并把产物清单写入 `job.result_json`；支持单卷 tar 与多卷 tar + manifest。
 
 use std::path::{Path, PathBuf};
@@ -425,7 +425,7 @@ enum ExportOutcome {
     Multi(RustupRepositoryMultiVolumeExportResponse),
 }
 
-/// 规整导出任务请求，语义对齐 Java 版 `normalizeRequest`。
+/// 规整导出任务请求。
 pub fn normalize_request(
     request: Option<CreateRustupExportTaskRequest>,
 ) -> Result<NormalizedRustupExportRequest, AppError> {
@@ -461,7 +461,7 @@ pub fn normalize_request(
     })
 }
 
-/// 构造任务标题，语义对齐 Java 版 `buildTitle`。
+/// 构造任务标题。
 pub fn build_title(request: &NormalizedRustupExportRequest) -> String {
     match request.mode {
         EXPORT_MODE_ALL => "rustup 导出 全部版本".to_owned(),

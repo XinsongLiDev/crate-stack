@@ -1,6 +1,6 @@
 //! SHA-256 计算与 mtime 缓存。
 //!
-//! 对应 Java `Sha256ComputeService`：本地扫描需要反复计算文件摘要，命中
+//! `Sha256ComputeService`：本地扫描需要反复计算文件摘要，命中
 //! `sha256_mtime_cache` 中「mtime + size 都未变」的记录时直接复用旧摘要，避免
 //! 重复读盘；同时提供并行索引能力，把「路径 → 摘要」的映射计算分摊到多个阻塞线程。
 //!
@@ -36,7 +36,7 @@ pub const CACHE_TTL_MS: i64 = 30 * 24 * 60 * 60 * 1000;
 /// 缓存清理默认周期：24 小时。
 pub const CACHE_CLEANUP_DELAY_MS: i64 = 24 * 60 * 60 * 1000;
 
-/// 进程级内存副本：与 Java 单例服务的 Caffeine 缓存等价，多个服务实例共享同一份。
+/// 进程级内存副本：与 单例服务的 Caffeine 缓存等价，多个服务实例共享同一份。
 static GLOBAL_MEMORY: OnceLock<Arc<Mutex<MemoryCache>>> = OnceLock::new();
 
 fn global_memory() -> Arc<Mutex<MemoryCache>> {
@@ -306,7 +306,7 @@ pub fn parallelism_for(configured: i64, available: usize) -> usize {
     configured.clamp(1, MAX_PARALLELISM)
 }
 
-/// 缓存键：路径字符串（与 Java `path.toString()` 一致）。
+/// 缓存键：路径字符串（`path.toString()` ）。
 fn path_key(path: &Path) -> String {
     path.to_string_lossy().to_string()
 }

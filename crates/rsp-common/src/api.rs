@@ -13,7 +13,7 @@ pub const MESSAGE_OK: &str = "操作成功";
 
 /// 普通接口的统一响应体。
 ///
-/// JSON 字段使用 camelCase，与既有 Java 实现逐字对齐。
+/// JSON 字段使用 camelCase，与既有 实现逐字对齐。
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ApiResult<T> {

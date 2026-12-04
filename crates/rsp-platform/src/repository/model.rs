@@ -1,6 +1,6 @@
 //! 仓库域模型：枚举、请求与响应 DTO、字段规整函数。
 //!
-//! 字段名与语义逐字对齐 Java 版 `RepositoryServiceImpl`，协议见
+//! 字段名与语义逐字，协议见
 //! `docs/protocols/api.md` 与 `docs/protocols/enums.md`。
 
 use rsp_common::{AppError, ErrorCode};
@@ -279,7 +279,6 @@ pub fn normalize_failover_policy(raw: Option<&str>) -> String {
 
 /// 对代理地址中的用户凭据脱敏。
 ///
-/// 与 Java `ProxyUrlCredentials.mask` 等价：无 `userInfo` 时原样返回，
 /// 解析失败返回 `[invalid proxy URL]`。
 pub fn mask_proxy_url(raw: Option<&str>) -> Option<String> {
     let value = raw?;

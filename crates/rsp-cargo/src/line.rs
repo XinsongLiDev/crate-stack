@@ -1,6 +1,6 @@
 //! 由数据库实体构造 sparse index 行。
 //!
-//! 对应 Java `CargoIndexLineFactory`。`dependencies_json` 与 `features_json` 已按
+//! `CargoIndexLineFactory`。`dependencies_json` 与 `features_json` 已按
 //! index 行结构存储，因此这里只做反序列化与缺省归一。
 
 use std::collections::BTreeMap;

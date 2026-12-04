@@ -1,6 +1,6 @@
 //! 管理端共享 token 认证。
 //!
-//! 语义对齐 Java 版 `AdminAuthService`：认证关闭时恒通过；启用时要求双方均非空白，
+//! 本模块实现 AdminAuthService：认证关闭时恒通过；启用时要求双方均非空白，
 //! 并做常量时间比较，避免长度与内容泄漏。
 
 use rsp_common::{AppError, ErrorCode};
@@ -50,7 +50,7 @@ impl AdminAuth {
         if !self.enabled() {
             return true;
         }
-        // 对齐 Java 版：空白判定后按原始字节比较，不做 trim，避免 `token ` 通过校验。
+        // 对齐 本仓库：空白判定后按原始字节比较，不做 trim，避免 `token ` 通过校验。
         let expected = self.config.token.as_str();
         if expected.trim().is_empty() || candidate.trim().is_empty() {
             return false;
@@ -60,7 +60,7 @@ impl AdminAuth {
 
     /// 从 `Authorization` 头解析 Bearer token。
     ///
-    /// 对齐 Java 版：去空白后长度必须大于 7，且前 7 个字符忽略大小写等于 `Bearer `。
+    /// 对齐 本仓库：去空白后长度必须大于 7，且前 7 个字符忽略大小写等于 `Bearer `。
     pub fn bearer_token(header: Option<&str>) -> Option<String> {
         let raw = header?.trim();
         if raw.len() <= 7 {

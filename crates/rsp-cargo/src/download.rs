@@ -1,6 +1,6 @@
 //! crate 下载与 yank/unyank。
 //!
-//! 对应 Java `CargoRegistryServiceImpl.download` 与 `updateYanked` 的本地托管部分：
+//! `CargoRegistryServiceImpl.download` 与 `updateYanked` 的本地托管部分：
 //! 只查非代理缓存来源（`source != 4`）的版本记录，命中后返回存储路径与校验信息；
 //! 未命中时返回 `CRATE_VERSION_NOT_FOUND`，代理回源由后续迭代接入。
 

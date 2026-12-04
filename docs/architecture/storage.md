@@ -2,7 +2,7 @@
 
 ## 本文档回答什么
 
-存储根下的目录结构、每类文件的归属与生命周期，以及迁移到 Rust 时必须保持的路径语义。
+存储根下的目录结构、每类文件的归属与生命周期，以及本仓库统一的路径语义。
 
 ## 根与解析
 
@@ -37,8 +37,8 @@ data/
   import-inbox/                                # 本地扫描收件箱（可由 local_scan.import_inbox_root 覆盖）
     cargo-crates/                              # 待导入 .crate
     cargo-bundles/                             # 待导入 Cargo v2 离线包
-    rustup-files/                              # 待导入 rustup 单文件（rustup 域迁移前跳过）
-    rustup-snapshots/                          # 待导入 rustup 离线包（rustup 域迁移前跳过）
+    rustup-files/                              # 待导入 rustup 单文件
+    rustup-snapshots/                          # 待导入 rustup 离线包
     processed/{yyyyMMdd}/                      # 导入成功归档
     failed/{yyyyMMdd}/                         # 导入失败归档
   tmp/                                         # 临时文件

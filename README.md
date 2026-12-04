@@ -1,6 +1,6 @@
 # RSP Manager
 
-企业级 Rust 依赖仓库平台，由 Java（Spring Boot 3.5 / JDK 21）实现迁移而来。
+企业级 Rust 依赖仓库平台，提供私有 Cargo registry、rustup 镜像、上游代理与运维管理能力。
 
 - 语言 / 工具链：Rust 2024 edition，要求 `rustc >= 1.94`（由 SeaORM 2 与 sqlx 0.9 决定）
 - 服务端框架：axum 0.8 + tokio 1
@@ -21,8 +21,7 @@
 
 ## 当前状态
 
-迁移进行中。阶段划分见 [docs/migration/roadmap.md](docs/migration/roadmap.md)，
-功能对照见 [docs/migration/parity.md](docs/migration/parity.md)。
+平台能力已覆盖 Cargo、rustup、代理缓存、导入导出与运维管理；架构基线见 [docs/decisions/0001-rust-architecture.md](docs/decisions/0001-rust-architecture.md)。
 
 ## 快速开始
 

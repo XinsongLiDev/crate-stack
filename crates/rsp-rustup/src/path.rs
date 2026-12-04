@@ -1,6 +1,6 @@
 //! rustup 代理路径解析。
 //!
-//! 对应 Java 版 \`ProxyPathValidator\`、\`RustupDistPathResolver\`、\`RustupManifestPathResolver\`：
+//! 对应 本仓库 \`ProxyPathValidator\`、\`RustupDistPathResolver\`、\`RustupManifestPathResolver\`：
 //! 负责把客户端请求路径规整成安全的相对路径，并在 dist 前缀、缓存路径、manifest 身份之间转换。
 
 use std::path::Path;

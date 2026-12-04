@@ -1,6 +1,6 @@
 //! Cargo 仓库管理端路由：离线包导出/导入/打包与异步导出任务。
 //!
-//! 对齐 Java 版 `CargoRepositoryBundleController` 与 `CargoExportTaskController`。
+//! 本模块实现 CargoRepositoryBundleController 与 `CargoExportTaskController`。
 //! 导出、打包与下载直接返回二进制流，导入与任务查询返回统一响应包装。
 
 use std::path::{Path as FsPath, PathBuf};

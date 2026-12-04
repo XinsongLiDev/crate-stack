@@ -1,6 +1,6 @@
 //! 分片上传路由：会话创建、状态查询、分片上传与完成提交。
 //!
-//! 对齐 Java 版 `ChunkUploadController`。分片上传完成后返回 `IMPORT` 任务视图，
+//! 分片上传完成后返回 `IMPORT` 任务视图，
 //! 由后台任务合并分片、校验摘要并执行仓库离线包导入。
 
 use std::path::Path as FsPath;

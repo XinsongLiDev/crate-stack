@@ -1,6 +1,6 @@
 //! 代理回源拉取：把上游内容落到本地缓存并维护元数据。
 //!
-//! 对应 Java 版 `HttpProxyFetchService` + `ProxyFetchSupport`。差异：
+//! + `ProxyFetchSupport`。差异：
 //! - 没有边下边回传的 tee 通道，代理下载一律先完整落盘再返回文件响应；
 //! - 后台重新验证由 `ProxyRevalidationQueue` 有界执行器承载，队列满时保留旧内容。
 

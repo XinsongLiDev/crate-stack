@@ -1,6 +1,6 @@
 //! 代理上游发现：地址归一化与端点推断。
 //!
-//! 语义对齐 Java 版 ProxyUpstreamDiscoveryService：先按内置预设匹配主机，
+//! 语义：先按内置预设匹配主机，
 //! 未命中则读取 Cargo sparse index 的 config.json 推导，最后回退到通用路径约定。
 
 use std::sync::Arc;

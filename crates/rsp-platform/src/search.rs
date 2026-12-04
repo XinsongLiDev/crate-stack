@@ -1,6 +1,6 @@
 //! 检索结果缓存。
 //!
-//! 对齐 Java SearchCacheService：只缓存数据库元数据检索结果，不缓存文件内容与下载响应。
+//! 只缓存数据库元数据检索结果，不缓存文件内容与下载响应。
 //! 每个命名空间独立隔离，TTL 30 秒、单个命名空间最多 512 条，写入后过期，超出上限时先清理
 //! 过期条目，仍超限则淘汰最早写入的条目。命名空间隔离避免通用缓存反向依赖 Cargo 或 rustup 具体类型。
 
@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-/// 缓存过期时间，与 Java SearchCacheService 一致。
+/// 缓存过期时间，SearchCacheService。
 pub const SEARCH_CACHE_TTL: Duration = Duration::from_secs(30);
 
 /// 单个命名空间的条目上限。

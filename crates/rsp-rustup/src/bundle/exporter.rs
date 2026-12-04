@@ -1,6 +1,6 @@
 //! rustup 仓库 v2 离线包 tar 写入器。
 //!
-//! 对应 Java 版 `RustupRepositoryV2Exporter` 与 `RustupVolumeWriter`：按固定顺序写入
+//! 本模块实现 RustupRepositoryV2Exporter 与 `RustupVolumeWriter`：按固定顺序写入
 //! `manifest.json`、7 个 zstd JSONL 元数据条目与原始 blob，支持单卷与按大小切卷。
 
 use std::fs::File;

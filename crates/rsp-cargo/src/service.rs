@@ -1,6 +1,6 @@
 //! sparse index 生成与进程内缓存。
 //!
-//! 对应 Java `CargoIndexService` 的本地部分：读取 registry 下非代理缓存的版本记录，
+//! `CargoIndexService` 的本地部分：读取 registry 下非代理缓存的版本记录，
 //! 构造索引行，按 registry 输出顺序排序，生成正文与 ETag，并在进程内缓存 5 秒。
 //! 上游代理索引合并通过 `ProxyIndexProvider` 注入，未接入时只返回本地索引。
 
@@ -88,7 +88,7 @@ impl<P: ProxyIndexProvider> CargoIndexService<P> {
 
     /// 设置是否把上游代理索引合并进 sparse index。
     ///
-    /// 对应 Java `cargo.merge.proxy-index-enabled`：关闭后索引只输出本地版本，
+    /// `cargo.merge.proxy-index-enabled`：关闭后索引只输出本地版本，
     /// 下载入口也不再回源代理。
     #[must_use]
     pub fn with_proxy_index_enabled(mut self, enabled: bool) -> Self {

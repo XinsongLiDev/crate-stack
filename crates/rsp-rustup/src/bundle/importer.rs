@@ -1,6 +1,6 @@
 //! rustup 仓库 v2 离线包导入器。
 //!
-//! 对应 Java 版 `RustupRepositoryV2Importer` 与 `RustupSnapshotImportWriter`：先流式解析
+//! 本模块实现 RustupRepositoryV2Importer 与 `RustupSnapshotImportWriter`：先流式解析
 //! tar 包并把 blob 落到最终存储路径（含 SHA-256 与大小校验），再在事务中回填快照、包文件、
 //! 矩阵、发布目录与 channel 指针。
 

@@ -1,6 +1,6 @@
 //! crate 包内 Cargo.toml 元数据读取。
 //!
-//! 对应 Java CrateMetadataReader：解压 gzip + tar，取第一个以 /Cargo.toml 结尾的普通文件，
+//! CrateMetadataReader：解压 gzip + tar，取第一个以 /Cargo.toml 结尾的普通文件，
 //! 解析 package 段、依赖与 features，产出可直接落库的元数据。
 
 use std::fs::File;

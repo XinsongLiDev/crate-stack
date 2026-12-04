@@ -1,6 +1,6 @@
 //! rustup 代理端点。
 //!
-//! 对应 Java 版 RustupProxyController：/api/rustup/dist/{*path} 与
+//! /api/rustup/dist/{*path} 与
 //! /api/rustup/update/{*path} 两条公开下载通道，直接返回二进制流。
 
 use std::sync::Arc;

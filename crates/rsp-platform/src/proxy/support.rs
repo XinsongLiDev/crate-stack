@@ -1,6 +1,6 @@
 //! 代理域支撑逻辑：默认值、URL 校验、端点映射与上游地址拼接。
 //!
-//! 语义对齐 Java 版 ProxyRepositorySupport 与 ProxyUrlCredentials。
+//! 语义 与 ProxyUrlCredentials。
 
 use rsp_common::{AppError, ErrorCode};
 use rsp_config::Config;

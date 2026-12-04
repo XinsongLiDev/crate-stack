@@ -1,6 +1,6 @@
 //! rustup 官方发布版本目录路由。
 //!
-//! 对齐 Java 版 `RustupReleaseVersionController`：分页查询、官方同步与内置目录导入。
+//! 分页查询、官方同步与内置目录导入。
 
 use std::sync::Arc;
 

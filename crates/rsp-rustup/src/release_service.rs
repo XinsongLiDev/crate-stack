@@ -1,6 +1,6 @@
 //! rustup 官方发布版本目录查询与同步。
 //!
-//! 对应 Java 版 `RustupReleaseVersionController`、`RustupReleaseVersionServiceImpl`、
+//! `RustupReleaseVersionServiceImpl`、
 //! `RustupReleaseCatalogParser` 与 `RustupBundledReleaseCatalogLoader`：分页查询已同步的
 //! Rust 官方版本、从官方发布公告页同步、以及从服务内置目录兜底导入。
 
@@ -36,10 +36,10 @@ pub const SOURCE_KIND_BUNDLED: i32 = 2;
 pub const RELEASE_CHANNEL_STABLE: &str = "stable";
 /// 内置目录默认资源路径。
 pub const DEFAULT_BUNDLED_CATALOG_PATH: &str = "rustup/bundled-release-versions.json";
-/// 发布版本目录默认每页数量，对齐 Java 控制器 `size` 默认值。
+/// 发布版本目录默认每页数量，控制器 `size` 默认值。
 pub const RELEASE_DEFAULT_PAGE_SIZE: u64 = 100;
 
-/// 编译期内置的 Rust 版本目录，等价于 Java 的 classpath 资源。
+/// 编译期内置的 Rust 版本目录，等价于 的 classpath 资源。
 const BUNDLED_CATALOG_RESOURCE: &str =
     include_str!("../resources/rustup/bundled-release-versions.json");
 
@@ -59,7 +59,7 @@ static VERSION_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
 static TAG_PATTERN: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?is)<[^>]*>").expect("内置标签正则必然可编译"));
 
-/// 版本目录条目，对齐 Java 版 `RustupReleaseCatalogEntry`。
+/// 版本目录条目，。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RustupReleaseCatalogEntry {
     /// Rust 精确发布版本。
@@ -70,7 +70,7 @@ pub struct RustupReleaseCatalogEntry {
     pub announcement_url: Option<String>,
 }
 
-/// 内置目录 JSON 条目，对齐 Java 版 `RustupBundledReleaseVersion`。
+/// 内置目录 JSON 条目，。
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct BundledReleaseVersion {
@@ -79,7 +79,7 @@ struct BundledReleaseVersion {
     announcement_url: Option<String>,
 }
 
-/// 发布版本视图，对齐 Java 版 `RustupReleaseVersionResponse`。
+/// 发布版本视图，。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RustupReleaseVersionView {
@@ -109,7 +109,7 @@ impl RustupReleaseVersionView {
     }
 }
 
-/// 版本目录同步结果，对齐 Java 版 `RustupReleaseVersionSyncResponse`。
+/// 版本目录同步结果，。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RustupReleaseSyncView {
@@ -234,7 +234,7 @@ impl RustupReleaseService {
         .await
     }
 
-    /// 内置目录的展示来源：与 Java 一致，带 `classpath:` 前缀。
+    /// 内置目录的展示来源：，带 `classpath:` 前缀。
     fn bundled_source(&self) -> String {
         format!(
             "classpath:{}",
@@ -432,7 +432,7 @@ pub fn parse_release_catalog(html: &str, base_url: &str) -> Vec<RustupReleaseCat
     entries
 }
 
-/// 解析内置目录 JSON，按发布日期倒序（空日期在前，对齐 Java 比较器反转行为）。
+/// 解析内置目录 JSON，按发布日期倒序（空日期在前，比较器反转行为）。
 pub fn parse_bundled_catalog(text: &str) -> Result<Vec<RustupReleaseCatalogEntry>, AppError> {
     let rows: Vec<BundledReleaseVersion> = serde_json::from_str(text).map_err(|error| {
         AppError::new(ErrorCode::RustupBundledReleaseCatalogInvalid).with_source(error)

@@ -1,6 +1,6 @@
 //! Cargo 版本约束匹配器。
 //!
-//! 对齐 Java 版 `CargoSemverRequirementMatcher` 与 `CargoSemverVersion`：不依赖完整 semver 语法，
+//! 本模块实现 CargoSemverRequirementMatcher 与 `CargoSemverVersion`：不依赖完整 semver 语法，
 //! 只支持 Cargo 仓库导入完整性分析需要的 `^`、`~`、比较符与通配写法；无法解析的约束按「无法判定」处理。
 
 use std::cmp::Ordering;

@@ -1,6 +1,5 @@
 //! rustup 快照查询与删除。
 //!
-//! 对应 Java 版 RustupSnapshotServiceImpl 的查询分支：快照列表、快照详情、包文件分页、
 //! 工具链矩阵、选择项，以及带 channel 指针保护的快照删除。
 
 use std::collections::HashMap;
@@ -36,7 +35,7 @@ pub const SNAPSHOT_DEFAULT_PAGE_SIZE: u64 = 20;
 /// 包文件与矩阵默认每页数量。
 pub const SNAPSHOT_DETAIL_DEFAULT_PAGE_SIZE: u64 = 50;
 
-/// rustup 快照视图，对齐 Java 版 RustupSnapshotResponse。
+/// rustup 快照视图，。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RustupSnapshotView {
@@ -61,7 +60,7 @@ pub struct RustupSnapshotView {
 }
 
 impl RustupSnapshotView {
-    /// 由实体模型构造视图，缺失的发布状态按 Java 规则补齐。
+    /// 由实体模型构造视图，缺失的发布状态按 规则补齐。
     pub fn from_model(model: &rustup_snapshot::Model) -> Self {
         Self {
             id: model.id,
@@ -95,7 +94,7 @@ pub fn effective_release_status(model: &rustup_snapshot::Model) -> i32 {
     }
 }
 
-/// rustup 包文件视图，对齐 Java 版 RustupPackageFileResponse。
+/// rustup 包文件视图，。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RustupPackageFileView {
@@ -154,7 +153,7 @@ pub struct RustupMatrixEntryView {
     pub available: bool,
 }
 
-/// 工具链矩阵响应，对齐 Java 版 RustupMatrixResponse。
+/// 工具链矩阵响应，。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RustupMatrixView {
@@ -170,7 +169,7 @@ pub struct RustupMatrixView {
     pub entries: Vec<RustupMatrixEntryView>,
 }
 
-/// 快照选择项响应，对齐 Java 版 RustupSnapshotOptionsResponse。
+/// 快照选择项响应，。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RustupSnapshotOptionsView {
@@ -182,7 +181,7 @@ pub struct RustupSnapshotOptionsView {
     pub packages: Vec<String>,
 }
 
-/// 快照删除响应，对齐 Java 版 RustupSnapshotDeleteResponse。
+/// 快照删除响应，。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RustupSnapshotDeleteView {

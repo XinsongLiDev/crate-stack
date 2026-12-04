@@ -1,6 +1,6 @@
 //! rustup 同步任务：创建、控制、文件规划与下载编排。
 //!
-//! 对应 Java 版 `RustupSyncTaskServiceImpl`、`RustupSyncTaskLifecycleSupport` 与
+//! `RustupSyncTaskLifecycleSupport` 与
 //! `RustupSyncFileDownloadExecutor`。所有状态迁移都使用条件更新，避免并发任务互相覆盖。
 
 use std::collections::BTreeSet;
@@ -781,7 +781,7 @@ pub const DIRTY_COUNTER_TASK_LIMIT: usize = 10_000;
 
 /// 单个应用实例的脏任务标记集合。
 ///
-/// 对应 Java `RustupSyncTaskServiceImpl.markTaskCountersDirty`：单个文件下载结束后
+/// `RustupSyncTaskServiceImpl.markTaskCountersDirty`：单个文件下载结束后
 /// 只登记脏标记，由后台周期任务批量刷新，避免每文件一次整表统计。
 ///
 /// 集合按应用实例隔离（由 `AppState` 持有并注入 `RustupSyncTaskService`），

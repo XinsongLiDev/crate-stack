@@ -122,7 +122,7 @@ Cargo 协议端点用 `only(...)`，因为其错误格式与统一外壳不同�
 3. 若响应引用了新的视图类型，先在 `openapi/schema.rs` 注册同名 schema。
 4. 运行 `cargo test -p rsp-api --offline --test openapi` 与
    `cargo clippy -p rsp-api --all-targets --offline -- -D warnings`。
-5. 在 `docs/protocols/api.md` 的对应表格补一行，并在 `docs/migration/parity.md` 更新状态列。
+5. 在 `docs/protocols/api.md` 的对应表格补一行。
 
 ## 排障
 

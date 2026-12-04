@@ -1,6 +1,6 @@
 //! 代理索引读取与代理 crate 下载。
 //!
-//! 对应 Java 版 `CargoProxyIndexReader`、`CargoRegistryServiceImpl.proxyDownload`
+//! `CargoRegistryServiceImpl.proxyDownload`
 //! 与 `CargoProxyCrateRegistrationService`：
 //! - 索引：命中代理缓存则返回上游索引文本，超过 `cargo.merge.proxy_index_max_bytes` 视为缺失；
 //! - 下载：回源落盘后返回本地文件，并异步登记 `crate_version`（source=4）与 artifact。

@@ -133,7 +133,7 @@ async fn sync_bundled_imports_without_overwriting() {
     assert_eq!(body["data"]["updated"], 0);
     let imported = body["data"]["imported"].as_i64().unwrap_or(0);
     let total = body["data"]["total"].as_i64().unwrap_or(0);
-    // 与 Java 一致：total 是内置目录条目数，imported 只统计新插入的行，
+    // total 是内置目录条目数，imported 只统计新插入的行，
     // 已存在的 1.80.0 被跳过（overwriteExisting=false），因此 imported = total - 1。
     assert_eq!(total, 58);
     assert_eq!(imported, total - 1);

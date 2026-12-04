@@ -1,6 +1,6 @@
 //! rustup update-root 预缓存。
 //!
-//! 对应 Java 版 `RustupUpdateRootSyncService`：快照同步开启 `includeRustup` 时，
+//! 快照同步开启 `includeRustup` 时，
 //! 除 dist 目录外还要预先缓存 rustup 自更新所需的 `release-stable.toml`、
 //! `archive/<version>/<triple>/rustup-init` 与 `dist/<triple>/rustup-init` 及其 sha256 侧车。
 //! 两类文件都必须写入代理缓存元数据与制品表，否则会被代理缓存清理按孤儿回收。

@@ -1,6 +1,6 @@
 //! Cargo registry 用户与 token 管理。
 //!
-//! 对应 Java CargoUserServiceImpl：用户名规则、token 摘要存储、启停、重置与删除。
+//! CargoUserServiceImpl：用户名规则、token 摘要存储、启停、重置与删除。
 //! token 一律以 SHA-256 小写十六进制存储，明文只在创建与重置时返回一次。
 
 use chrono::Utc;
@@ -360,7 +360,7 @@ mod tests {
     }
 
     #[test]
-    fn username_rules_match_java_validation() {
+    fn local_validation() {
         assert_eq!(
             normalize_username(" ab ").expect_err("应失败").message(),
             "用户名长度必须在 3-128 之间"

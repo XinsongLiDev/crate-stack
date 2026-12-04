@@ -1,6 +1,6 @@
 //! 本地扫描路由：配置查询、三类扫描、任务创建/查询/取消。
 //!
-//! 对齐 Java 版 `LocalScanController`。扫描类型与状态均使用稳定 `int code`。
+//! 扫描类型与状态均使用稳定 `int code`。
 
 use std::sync::Arc;
 

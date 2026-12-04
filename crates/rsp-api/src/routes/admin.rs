@@ -1,6 +1,6 @@
 //! 管理端会话路由：状态查询、登录与登出。
 //!
-//! 对齐 Java 版 `AdminSessionController`：认证关闭时登录不写 Cookie，
+//! 认证关闭时登录不写 Cookie，
 //! 登出总是清空 Cookie。
 
 use std::sync::Arc;

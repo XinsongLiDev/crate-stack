@@ -1,6 +1,6 @@
 //! Cargo registry 用户管理接口（管理端）。
 //!
-//! 对应 Java `CargoUserController`：`/api/admin/cargo-users` 下八个端点，
+//! `CargoUserController`：`/api/admin/cargo-users` 下八个端点，
 //! token 只在创建与重置时返回一次，其余响应一律省略。
 
 use std::sync::Arc;

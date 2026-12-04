@@ -4,7 +4,7 @@
 
 ## 1. 项目定位
 
-RSP Manager 是企业级 Rust 依赖仓库平台，由 Java（Spring Boot 3.5 / JDK 21）实现迁移而来，提供：
+RSP Manager 是企业级 Rust 依赖仓库平台，提供：
 
 - 私有 Cargo registry：crate 发布、sparse index、下载、yank、owner 管理
 - rustup 工具链镜像：dist / update 双通道、快照、多代理同步
@@ -22,7 +22,7 @@ RSP Manager 是企业级 Rust 依赖仓库平台，由 Java（Spring Boot 3.5 / 
 | Web | axum 0.8 + tokio 1 | 仅 `rsp-api` / `rsp-server` 依赖 axum |
 | 数据 | SeaORM 2 + PostgreSQL | 迁移文件在 `migrations/` |
 | 错误 | thiserror 2 | 统一 `AppError`，实现 `IntoResponse` |
-| 序列化 | serde 1 + serde_json | 空值省略，等价 Jackson `NON_NULL` |
+| 序列化 | serde 1 + serde_json | 空值省略 |
 | 日志 | tracing + tracing-subscriber | 默认纯文本（`plain`），可配 `json`；禁止 `println!` |
 | 接口文档 | utoipa | OpenAPI 可网页查看且可测试 |
 | 时间 | chrono | 一律 RFC 3339；日志时区由 `[logging].timezone` 配置，默认北京时间 |
@@ -106,8 +106,7 @@ rsp-server → rsp-config
 - 涉及路径、配置键、错误码、枚举值必须给出**精确值**，禁止「大概」「若干」。
 - 新增或修改公共协议、目录结构、导入导出格式、兼容性决策时，必须同步：
   1. 对应 `docs/protocols/` 或 `docs/architecture/` 文档
-  2. `docs/migration/parity.md` 的状态列
-  3. 影响面较大时新增 `docs/decisions/NNNN-标题.md` ADR
+  2. 影响面较大时新增 `docs/decisions/NNNN-标题.md` ADR
 - 文档中的命令必须可直接复制执行，且与仓库当前结构一致。
 - 禁止在文档中写入真实密钥、token、生产地址与个人绝对路径。
 - 文档索引维护在 `docs/README.md`，新增文档必须登记。
@@ -129,7 +128,7 @@ rsp-server → rsp-config
 feat(gui): 增加仓库导入导出向导
 fix(cargo): 修正稀疏索引路径大小写归一化
 refactor(rustup): 拆分同步任务状态机
-docs(docs): 补充错误码目录与迁移对照
+docs(docs): 补充错误码目录与枚举对照
 chore(workspace): 初始化 Cargo workspace 骨架
 ```
 
@@ -147,7 +146,7 @@ chore(workspace): 初始化 Cargo workspace 骨架
 描述不足以说明动机时，空一行后写正文：
 
 - 说明「为什么改」而非「改了什么」。
-- 关联问题编号或 ADR，例如 `Refs: docs/decisions/0001-rust-migration.md`。
+- 关联问题编号或 ADR，例如 `Refs: docs/decisions/0001-rust-architecture.md`。
 
 ## 12. 通用工程与数据约定
 

@@ -1,7 +1,6 @@
 //! 后台维护任务。
 //!
 //! 包含分片上传 / rustup 多卷上传过期会话清理、导出文件保留清理、导入 staging 清理
-//! 与本地扫描、rustup 发布目录同步定时循环，对齐 Java 版 Scheduled 任务。
 
 use std::sync::Arc;
 
@@ -156,7 +155,7 @@ pub fn spawn_local_scan_scheduler(
 
 /// 启动 rustup 发布版本目录定时同步循环。
 ///
-/// 对齐 Java 版 `RustupReleaseVersionScheduler`：先等待 `initial_delay_ms`，之后每
+/// 先等待 `initial_delay_ms`，之后每
 /// `fixed_delay_ms` 触发一次官方目录同步。`rustup_release_sync.enabled` 为 false 时
 /// 直接返回；部署模式禁止在线 rustup 时跳过本轮；用 `AtomicBool` 防止重入。
 pub fn spawn_rustup_release_scheduler(
@@ -384,7 +383,7 @@ pub fn spawn_sha256_cache_cleanup(
 
 /// 启动 rustup 同步任务统计的脏标记批量刷新循环。
 ///
-/// 对应 Java `RustupSyncTaskServiceImpl.flushDirtyTaskCounters`：单个文件下载结束后
+/// `RustupSyncTaskServiceImpl.flushDirtyTaskCounters`：单个文件下载结束后
 /// 只登记脏标记，由本循环按 `rustup_sync.counter_refresh_delay_ms` 周期批量刷新任务
 /// 统计，避免每下载一个文件就整表统计一次。刷新失败的任务会重新入队等待下个周期。
 pub fn spawn_rustup_sync_counter_refresh(

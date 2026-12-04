@@ -1,6 +1,6 @@
 //! crate 发布：解析 Cargo publish 二进制协议、校验包内元数据并落库。
 //!
-//! 对应 Java `CargoHostedPublishService`：请求体为「小端 u32 元数据长度 + JSON +
+//! `CargoHostedPublishService`：请求体为「小端 u32 元数据长度 + JSON +
 //! 小端 u32 crate 长度 + crate 字节」，落盘后校验包内 Cargo.toml 与声明元数据一致，
 //! 再在事务内写入版本、owner 与 artifact 记录。
 
@@ -764,7 +764,7 @@ fn map_db_error(error: sea_orm::DbErr) -> AppError {
     AppError::from(ErrorCode::InternalError).with_source(error)
 }
 
-/// 徽章中可能承载 URL 的字段，顺序与 Java 一致。
+/// 徽章中可能承载 URL 的字段，顺序。
 const BADGE_URL_FIELDS: &[&str] = &["badge", "url", "link", "repository", "homepage"];
 
 /// crates.io 内置分类快照。

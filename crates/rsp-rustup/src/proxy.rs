@@ -1,6 +1,6 @@
 //! rustup dist / update 代理。
 //!
-//! 对应 Java 版 RustupProxyServiceImpl：dist 通道命中本地提升的 channel manifest
+//! dist 通道命中本地提升的 channel manifest
 //! 时直接返回，否则回源并把下载地址重写为当前服务地址；update 通道按 rustup 自更新
 //! 目录回源并登记制品。
 

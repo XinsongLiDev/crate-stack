@@ -1,16 +1,15 @@
 # API 端点清单
 
-本文档回答什么：Rust 服务对外暴露的全部 HTTP 端点清单与迁移对齐要求。
+本文档回答什么：Rust 服务对外暴露的全部 HTTP 端点清单与实现约定。
 
 
-由 Java 控制器机械提取（源：/home/xinsongli/projects/rust-rsp/server），迁移到 Rust 时必须逐条对齐路径、方法与语义。
+端点清单以代码中的 `DocumentedRoutes` 声明为准（`GET /api/openapi.json` 即其投影），表格是其人类可读镜像。
 
 各节表格只登记 `方法` 与 `路径`。路径的唯一事实来源是代码里的 `DocumentedRoutes` 声明
 （`GET /api/openapi.json` 即其投影），表格是对它的**人类可读镜像**；路径参数名以代码为准
 （本站路由是 `{crate_version}`，Cargo 客户端看到的 `{version}` 只是协议侧占位名）。
 
-原「处理器」列已删除：该列登记的是 Java 侧的方法名（如 `createTask`），与 Rust 侧
-`operationId`（如 `createCargoExportTask`）本就不同名，逐行维护只会产生无意义的漂移。
+表格只登记 `方法` 与 `路径`；处理器实现见对应 crate，OpenAPI `operationId` 以代码声明为准。
 
 统一响应模型见 [http.md](http.md)，错误码见 [errors.md](errors.md)。
 
@@ -259,7 +258,7 @@
 
 列表与分页均按 `channel` 升序；分页默认 `page = 1`、`size = 20`，响应为统一 `{items, page, size, total, hasNext}`。
 
-`GET /api/rustup/channels` 兼容两种口径，与既有 Java 版同一路径的双映射一致：
+`GET /api/rustup/channels` 兼容两种口径：
 
 - 不带 `page` 与 `size`：返回 `data` 为指针数组；
 - 带 `page` 或 `size` 任一参数：按分页返回 `data` 为 `{items, page, size, total, hasNext}`。
@@ -459,7 +458,7 @@
 - **列表与文件**：`GET` 列表按 `created_at DESC, id DESC`，`page` 从 1、`size` 默认 20 上限 100，`status` 可选；`GET /{taskId}/files` 按 `id ASC`，`size` 默认 50，`status` 可选。
 - **实时视图** `GET /{taskId}/live?filePage=1&fileSize=100&fileStatus=`：返回 `{task, hostTriples, targetTriples, components, proxyRepositoryIds, availableActions, fileCounts, files, progressPercent, serverTime}`。`fileCounts.running` 为 `QUEUED + RUNNING` 数量；`progressPercent` 在 `SUCCESS` 时为 `100`，总数为 0 时 METADATA 阶段为 `10` 否则 `0`，其余按 `(downloaded + skipped + failed) / total` 取整并截断到 `99`。
 - **可用动作**：`PENDING/RUNNING → [1,3,4,6]`、`PAUSED → [2,3,4,6]`、`STOPPING → [4,6]`、`STOPPED → [2,6]`、`SUCCESS/CANCELED → [6]`、`PARTIAL_FAILED/FAILED → [5,6]`、`CANCELING → [6]`。
-- **统计刷新节奏**：单个文件任务结束（成功、跳过或失败）后只写入当前应用实例的脏标记集合，由同一实例的后台循环按 `[rustup_sync] counter_refresh_delay_ms`（默认 2000 ms）批量调用计数刷新；刷新失败的任务重新入队等待下一周期，脏标记集合总量上限 10000。集合由 `AppState` 持有并注入 `RustupSyncTaskService`，不同应用实例（含同一进程连接不同数据库的集成测试）互不共享标记。停止、取消、暂停与规划完成后仍同步刷新一次。该语义对齐 Java 版 `RustupSyncTaskServiceImpl.markTaskCountersDirty` 与 `flushDirtyTaskCounters`，避免每下载一个文件就整表统计一次。
+- **统计刷新节奏**：单个文件任务结束（成功、跳过或失败）后只写入当前应用实例的脏标记集合，由同一实例的后台循环按 `[rustup_sync] counter_refresh_delay_ms`（默认 2000 ms）批量调用计数刷新；刷新失败的任务重新入队等待下一周期，脏标记集合总量上限 10000。集合由 `AppState` 持有并注入 `RustupSyncTaskService`，不同应用实例（含同一进程连接不同数据库的集成测试）互不共享标记。停止、取消、暂停与规划完成后仍同步刷新一次。该节奏避免每下载一个文件就整表统计一次。
 - **任务状态联动**：每次计数刷新后，`stop_requested` 且无运行中文件时置 `STOPPED(5)`（原为 `CANCELING` 则 `CANCELED(9)`），`pause_requested` 且无运行中文件时置 `PAUSED(3)`，全部文件结束且失败数为 0 置 `SUCCESS(6)`、否则 `PARTIAL_FAILED(7)`（错误摘要「存在下载失败文件，请查看文件任务明细」）；关联 `job` 同步为 `Pending(1)/Running(2)/Success(3)/Failed(4)/Canceled(5)`。
 
 错误码：
@@ -611,7 +610,7 @@
 | `size` | `20` | 上限 `100`，超出按上限处理 |
 | `type` | 不传 | 任务类型过滤；传入未知值返回 `VALIDATION_FAILED` |
 
-排序固定为 `created_at DESC, id DESC`，与 Java 版 `orderBy(CREATED_AT desc)` 一致并补上 `id` 兜底，保证同毫秒创建的任务顺序稳定。
+排序固定为 `created_at DESC, id DESC`，以 `id` 兜底保证同毫秒创建的任务顺序稳定。
 
 `JobResponse` 字段：
 
@@ -630,7 +629,7 @@
 
 `GET /api/jobs/{jobId}` 查不到返回 `404` + `JOB_NOT_FOUND`。
 
-`POST /api/jobs/rustup-sync` 创建 rustup 同步任务，请求体与 `POST /api/rustup/sync-tasks` 相同，语义对齐 Java 版 `JobController#createRustupSync`：
+`POST /api/jobs/rustup-sync` 创建 rustup 同步任务，请求体与 `POST /api/rustup/sync-tasks` 相同：
 
 1. 先校验当前部署模式允许在线 rustup 同步，`offline_lock` 或内网模式返回 `DEPLOYMENT_ONLINE_RUSTUP_DISABLED`。
 2. 委托 rustup 同步任务服务创建任务并排队执行，参数校验失败的错误码与 `POST /api/rustup/sync-tasks` 完全一致（如 `RUSTUP_VERSION_INVALID`、`RUSTUP_SYNC_PROXY_REQUIRED`）。
@@ -686,7 +685,7 @@
 | `/api/rustup/releases/**` | rustup 发布版本 |
 | `/api/rustup/export-tasks/**` | rustup 导出任务 |
 
-`/api/admin/session` 与 `/api/health` 不在保护范围内。认证失败返回统一错误体（`{code, message, requestId, timestamp}`），状态码 `401`，并带 `x-request-id` 响应头；Java 版使用 RFC 7807 `ProblemDetail`，此处按本仓库统一响应模型收敛。
+`/api/admin/session` 与 `/api/health` 不在保护范围内。认证失败返回统一错误体（`{code, message, requestId, timestamp}`），状态码 `401`，并带 `x-request-id` 响应头。
 
 ### 任务生命周期实现约定
 
@@ -753,9 +752,9 @@ crate 文件下载复用通用文件响应器（`crates/rsp-api/src/file_respons
 | 版本缺失 | `CRATE_VERSION_NOT_FOUND`（404，「crate 版本不存在」） |
 | 文件缺失 | `CRATE_FILE_NOT_FOUND`（404） |
 
-版本查找规则与 Java 一致：先按 `(registry_code, crate_name, crate_version)` 精确匹配，未命中再按 `semver_key`（去掉 `+build`）匹配；均排除 `source = 4`（代理缓存）记录，因此代理缓存版本不会通过 hosted 下载入口暴露。
+版本查找规则：先按 `(registry_code, crate_name, crate_version)` 精确匹配，未命中再按 `semver_key`（去掉 `+build`）匹配；均排除 `source = 4`（代理缓存）记录，因此代理缓存版本不会通过 hosted 下载入口暴露。
 
-`cargo.merge.proxy-index-enabled = false` 时，sparse index 只输出本地版本、宿主下载入口也不再回源代理（直接返回 `CRATE_VERSION_NOT_FOUND`），但 `/proxy/**` 与 `/proxy-api/**` 两条代理通道仍按原样工作。这与 Java `CargoMergeProperties#proxyIndexEnabled` 的双重约束一致：索引合并与下载回源必须同时开关，否则会出现「索引里有版本但下载 404」。
+`cargo.merge.proxy-index-enabled = false` 时，sparse index 只输出本地版本、宿主下载入口也不再回源代理（直接返回 `CRATE_VERSION_NOT_FOUND`），但 `/proxy/**` 与 `/proxy-api/**` 两条代理通道仍按原样工作。索引合并与下载回源必须同时开关，否则会出现「索引里有版本但下载 404」。
 
 yank 与 unyank 为 `DELETE` / `PUT .../api/v1/crates/{name}/{version}/{yank|unyank}`：
 
@@ -798,7 +797,7 @@ yank 与 unyank 为 `DELETE` / `PUT .../api/v1/crates/{name}/{version}/{yank|uny
 
 请求体按流式解析：crate 内容分块写入 `data/tmp` 下的临时文件，内存占用与上传体积无关；路由层请求体上限为 `269484040` 字节（元数据 1 MiB + crate 256 MiB + 8），不读取 `server.request_body_limit_bytes`。
 
-发布流程与 Java 一致：校验元数据 → 读包内 `Cargo.toml` 并比对名称与版本（不一致 `CRATE_METADATA_MISMATCH`）→ owner 权限校验 → 按 `semver_key` 查重（存在 `CRATE_VERSION_EXISTS`）→ 落盘到 `cargo/hosted/{registry}/{crate}/{version}/{uuid}-{crate}-{version}.crate` → 单事务写入 `crate_version`、`cargo_crate_owner` 与 `artifact`（按 `(kind=1, sha256)` 去重，`source=5`）→ 失效该 registry 索引缓存。事务失败会删除已落盘文件。
+发布流程：校验元数据 → 读包内 `Cargo.toml` 并比对名称与版本（不一致 `CRATE_METADATA_MISMATCH`）→ owner 权限校验 → 按 `semver_key` 查重（存在 `CRATE_VERSION_EXISTS`）→ 落盘到 `cargo/hosted/{registry}/{crate}/{version}/{uuid}-{crate}-{version}.crate` → 单事务写入 `crate_version`、`cargo_crate_owner` 与 `artifact`（按 `(kind=1, sha256)` 去重，`source=5`）→ 失效该 registry 索引缓存。事务失败会删除已落盘文件。
 
 响应为 `{"warnings":{"invalid_categories":[],"invalid_badges":[],"other":[]}}`：分类不在内置 crates.io 分类表（59 个 slug）时原样回传；徽章地址只收集含 `://` 的字符串，非 `https://` 开头即告警。
 
@@ -872,7 +871,7 @@ Cargo token 认证中间件（`crates/rsp-api/src/cargo_auth.rs`）只作用于 
 - `auth-required` 与普通 `config.json` 一致，取 `cargo.auth.enabled`。
 ### Cargo 索引重建实现约定
 
-`POST /api/cargo/{registry}/indexes/rebuild` 返回统一 `ApiResult<CargoIndexRebuildResponse>`，字段与 Java 同名：
+`POST /api/cargo/{registry}/indexes/rebuild` 返回统一 `ApiResult<CargoIndexRebuildResponse>`，字段定义：
 
 | 字段 | 含义 |
 | --- | --- |
@@ -992,7 +991,7 @@ Cargo 发布端点 `PUT /api/cargo/{registryCode}/api/v1/crates/new` 按 Cargo �
 
 ### 制品目录实现约定
 
-对应 Java `ArtifactController` / `ArtifactCatalogServiceImpl`。
+实现见 `crates/rsp-api/src/routes/artifact.rs` 与 `crates/rsp-platform/src/artifact.rs`。
 
 | 方法 | 路径 | 响应 |
 | --- | --- | --- |
@@ -1021,7 +1020,7 @@ Cargo 发布端点 `PUT /api/cargo/{registryCode}/api/v1/crates/new` 按 Cargo �
 
 ### 检索结果缓存实现约定
 
-对应 Java `SearchCacheService` 与 `SearchCacheNamespaces`：进程内 TTL 缓存，用于压低高频检索的数据库压力。
+进程内 TTL 缓存，用于压低高频检索的数据库压力。
 
 | 项 | 取值 |
 | --- | --- |
@@ -1301,14 +1300,14 @@ update 通道：按 `RustupUpdate` 命名空间缓存到 `rustup/update-cache/{p
 
 #### 后台重新验证有界执行器
 
-实现位置：`crates/rsp-platform/src/proxy/revalidation.rs`，由 `ProxyFetcher::start_revalidation` 调用。语义对齐 Java `HttpProxyFetchService.revalidationExecutor()`：
+实现位置：`crates/rsp-platform/src/proxy/revalidation.rs`，由 `ProxyFetcher::start_revalidation` 调用：
 
 - 并发上限取 `[proxy.cache] swr_max_concurrency`（`clamp(1, 1024)`，默认 64），排队容量取 `swr_queue_capacity`（最小 1，默认 512）；准入总量上限为「并发数 + 排队容量」，超出即拒绝。
 - 同一 `flightKey`（`{namespace}|{repositoryCode}|{cacheKey}`）同时只允许一个在飞任务，重复提交返回 `Inflight` 并跳过，不做排队。
 - 队列满返回 `Rejected`：不阻塞客户端、保留旧缓存内容直接返回，并记告警「代理缓存后台重新验证队列已满，保留旧内容」。
 - 任务开始先置 `REVALIDATING`，失败置 `STALE` 并记告警「后台重新验证代理缓存失败」，成功则更新元数据；无论成功、失败还是 panic，守卫都会归还在飞键与准入名额。
-- 队列为进程级单例（`global_revalidation_queue`），与 Java 的 `@PreDestroy shutdownRevalidationExecutor` 等价语义由进程退出隐式完成。
+- 队列为进程级单例（`global_revalidation_queue`），关闭语义由进程退出隐式完成。
 
 #### 活跃缓存路径
 
-`ProxyFetcher::fetch_object` 进入时把 `request.cacheKey()` 归一化后登记到进程级活跃集合，返回结果或报错时由守卫自动移除；`ProxyCacheCleanupService` 用同一集合判定「正在下载」，避免清理任务删掉正在写入的缓存文件。这与 Java `HttpProxyFetchService.activeCachePaths` 语义一致，仅进程内可见。
+`ProxyFetcher::fetch_object` 进入时把 `request.cacheKey()` 归一化后登记到进程级活跃集合，返回结果或报错时由守卫自动移除；`ProxyCacheCleanupService` 用同一集合判定「正在下载」，避免清理任务删掉正在写入的缓存文件。该集合仅进程内可见。

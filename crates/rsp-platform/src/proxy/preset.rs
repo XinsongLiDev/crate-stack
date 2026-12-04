@@ -1,6 +1,6 @@
 //! 上游镜像预设与预设注册表。
 //!
-//! 内置 11 条预设与 Java 版 proxy-upstream-presets.yml 保持一致；外部 TOML 文件
+//! 内置 11 条预设proxy-upstream-presets.yml 保持；外部 TOML 文件
 //! 存在时整体替换内置预设，文件不存在则回退编译期常量。外部文件格式见
 //! docs/protocols/config.md 的 proxy.presets 段。
 

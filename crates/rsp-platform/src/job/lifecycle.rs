@@ -1,6 +1,6 @@
 //! 任务生命周期服务：job 表状态迁移的唯一入口。
 //!
-//! 业务规则对齐 Java 版 `JobLifecycleServiceImpl`：
+//! 业务规则：
 //!
 //! - 所有迁移都以条件更新（WHERE status = ...）为准，返回值表示本次调用是否真正改变状态；
 //! - 重复回调、并发取消不会覆盖已进入终态的任务；
@@ -263,7 +263,7 @@ mod tests {
     }
 
     #[test]
-    fn terminal_statuses_match_java_semantics() {
+    fn local_semantics() {
         assert!(JobLifecycle::is_terminal(JobStatus::Success.code()));
         assert!(JobLifecycle::is_terminal(JobStatus::Failed.code()));
         assert!(JobLifecycle::is_terminal(JobStatus::Canceled.code()));

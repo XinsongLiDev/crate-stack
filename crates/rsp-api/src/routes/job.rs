@@ -1,8 +1,8 @@
 //! 任务域路由：任务列表、详情与 rustup 同步任务创建。
 //!
-//! 对齐 Java 版 `JobController`：查询端点读 `job` 表；`POST /api/jobs/rustup-sync`
+//! 查询端点读 `job` 表；`POST /api/jobs/rustup-sync`
 //! 先校验部署模式允许在线 rustup，再委托 rustup 同步任务服务创建任务，最后返回
-//! 通用任务记录（与 Java 版一致，不返回同步任务视图）。
+//! 通用任务记录（，不返回同步任务视图）。
 
 use std::sync::Arc;
 
@@ -138,7 +138,7 @@ async fn get_job(
 ///
 /// 先校验当前部署模式允许在线 rustup 同步（离线模式返回
 /// `DEPLOYMENT_ONLINE_RUSTUP_DISABLED`），再委托 rustup 同步任务服务落库与排队，
-/// 最后按 Java 版语义返回 `job` 表记录。
+/// 最后按 本仓库语义返回 `job` 表记录。
 async fn create_rustup_sync(
     State(state): State<Arc<AppState>>,
     body: Option<Json<CreateRustupSyncTaskRequest>>,

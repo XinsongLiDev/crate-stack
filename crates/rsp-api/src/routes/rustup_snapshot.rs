@@ -1,6 +1,6 @@
 //! rustup 快照查询与删除路由。
 //!
-//! 对齐 Java 版 RustupSnapshotController：列表、详情、包文件、矩阵、选择项与删除。
+//! 列表、详情、包文件、矩阵、选择项与删除。
 
 use std::sync::Arc;
 

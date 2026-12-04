@@ -169,7 +169,7 @@ async fn create_duplicate_code_is_rejected() {
         .await
         .assert_status_ok();
     let response = server.post("/api/proxy-repositories").json(&payload).await;
-    // Java PROXY_REPOSITORY_CODE_EXISTS 为 409。
+    // PROXY_REPOSITORY_CODE_EXISTS 为 409。
     response.assert_status_conflict();
     let body: Value = response.json();
     assert_eq!(body["code"], "PROXY_REPOSITORY_CODE_EXISTS");
@@ -193,7 +193,7 @@ async fn update_protocol_conflicts_with_binding() {
             "enabled": true
         }))
         .await;
-    // Java PROXY_REPOSITORY_PROTOCOL_MISMATCH 为 409。
+    // PROXY_REPOSITORY_PROTOCOL_MISMATCH 为 409。
     response.assert_status_conflict();
     let body: Value = response.json();
     assert_eq!(body["code"], "PROXY_REPOSITORY_PROTOCOL_MISMATCH");

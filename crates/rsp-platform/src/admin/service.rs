@@ -1,6 +1,6 @@
 //! 管理端会话服务：状态查询、登录与登出。
 //!
-//! 语义对齐 Java 版 `AdminSessionServiceImpl`：认证关闭时状态为 `(enabled=false,
+//! 本模块实现 AdminSessionServiceImpl：认证关闭时状态为 `(enabled=false,
 //! authenticated=true)`；登录校验失败抛 `ADMIN_UNAUTHORIZED`。
 
 use rsp_common::{AppError, ErrorCode};
@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use super::auth::AdminAuth;
 
-/// 会话状态视图，对齐 Java 版 `AdminSessionResponse`。
+/// 会话状态视图，。
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct AdminSessionView {
@@ -18,7 +18,7 @@ pub struct AdminSessionView {
     pub authenticated: bool,
 }
 
-/// 登录请求体，对齐 Java 版 `AdminSessionRequest`。
+/// 登录请求体，。
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AdminSessionRequest {

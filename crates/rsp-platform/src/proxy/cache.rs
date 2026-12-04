@@ -1,6 +1,6 @@
 //! 代理缓存元数据：`proxy_cache_entry` 表的读写。
 //!
-//! 对应 Java 版 `ProxyCacheMetadataService`。所有元数据写入失败都只记录日志，
+//! 所有元数据写入失败都只记录日志，
 //! 不影响已经落盘的缓存文件被继续使用。
 
 use chrono::Utc;
@@ -235,7 +235,7 @@ impl ProxyCacheMetadataService {
 
     /// 过滤出仍被领域表引用的相对路径。
     ///
-    /// 对应 Java 版 `findDomainReferencedPaths`：按 500 一批查询 `artifact`、
+    /// 按 500 一批查询 `artifact`、
     /// `crate_version`、`rustup_package_file` 的存储路径；查询异常时按「全部已引用」
     /// 返回，避免误删仍在使用的缓存文件。
     pub async fn find_domain_referenced_paths(
@@ -404,7 +404,6 @@ fn map_db_error(error: sea_orm::DbErr) -> AppError {
 
 /// 存储相对路径归一化：统一正斜杠并去掉 `.` 段。
 ///
-/// 对应 Java 版 `ProxyFetchSupport.normalizedPathKey`。
 pub fn normalize_path_key(value: &str) -> String {
     let trimmed = value.trim().replace('\\', "/");
     if trimmed.is_empty() {

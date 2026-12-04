@@ -1,6 +1,6 @@
 //! 制品目录：跨域制品检索与下载。
 //!
-//! 对齐 Java `ArtifactCatalogServiceImpl`：关键词对 `package_name`、`package_version`、
+//! 关键词对 `package_name`、`package_version`、
 //! `file_name`、`sha256` 四列做模糊匹配，按 `created_at DESC` 排序。
 
 use std::path::PathBuf;

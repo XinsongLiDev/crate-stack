@@ -1,6 +1,6 @@
 //! 仓库域服务：本地仓库 CRUD 与代理聚合配置。
 //!
-//! 业务规则逐条对齐 Java 版 RepositoryServiceImpl，错误码见
+//! 业务规则逐条，错误码见
 //! docs/protocols/errors.md。
 
 use std::collections::{HashMap, HashSet};

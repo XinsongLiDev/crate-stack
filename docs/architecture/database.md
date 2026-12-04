@@ -9,7 +9,7 @@ Rust 版支持哪些数据库后端、后端如何选择、连接与迁移执行
 
 | 后端 | 驱动 | 版本要求 | 状态 |
 | --- | --- | --- | --- |
-| PostgreSQL | `sea-orm` 的 `sqlx-postgres` | 14 及以上 | 已实现（Java 版唯一后端，存量数据迁移路径） |
+| PostgreSQL | `sea-orm` 的 `sqlx-postgres` | 14 及以上 | 已实现 |
 | SQLite | `sea-orm` 的 `sqlx-sqlite` + `sqlx/sqlite-bundled` | 内嵌 SQLite 3（`libsqlite3-sys` 0.40） | 已实现（单进程部署） |
 
 SQLite 通过 `bundled` 静态编译，构建与运行都不依赖系统 `libsqlite3.so`、`sqlite3.dll` 或 pkg-config；

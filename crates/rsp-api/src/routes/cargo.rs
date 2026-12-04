@@ -508,7 +508,7 @@ async fn download(
             if error.code() == rsp_common::ErrorCode::CrateVersionNotFound
                 && state.config().cargo.merge.proxy_index_enabled =>
         {
-            // 本地缺失时回源代理缓存；与 Java 版一致，关闭合并后不再回源，
+            // 本地缺失时回源代理缓存；，关闭合并后不再回源，
             // 否则 Cargo 会拿到索引却无法下载对应 crate。
             let proxy = match proxy_crate_service(&state) {
                 Ok(service) => service,
@@ -711,7 +711,7 @@ async fn publish(
 
 /// `GET /api/cargo/{registry}/api/v1/me`：返回当前认证用户。
 ///
-/// 与 Java 版一致，返回数据库中的真实用户记录（省略 token），而非占位对象。
+/// 返回数据库中的真实用户记录（省略 token），而非占位对象。
 async fn current_user(
     State(state): State<Arc<AppState>>,
     publisher: Option<Extension<CargoUser>>,

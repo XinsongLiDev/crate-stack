@@ -1,6 +1,6 @@
 //! sparse index 条件请求与响应构造。
 //!
-//! 对应 Java `CargoIndexHttpCache`：强 ETag（正文 SHA-256）、Last-Modified 截断到秒，
+//! `CargoIndexHttpCache`：强 ETag（正文 SHA-256）、Last-Modified 截断到秒，
 //! 命中 `If-None-Match` / `If-Modified-Since` 返回 304。
 
 use chrono::{DateTime, Utc};

@@ -1,6 +1,6 @@
 //! Cargo registry token 认证中间件。
 //!
-//! 对齐 Java `CargoAuthInterceptor`：`/api/cargo/*/**` 默认需要 Cargo token，
+//! `/api/cargo/*/**` 默认需要 Cargo token，
 //! 少数公开路径（config.json、login、versions、indexes/rebuild）例外。认证失败返回
 //! Cargo 原生错误体 `{"errors":[{"detail":"..."}]}` 与 403 状态码，并附带
 //! `WWW-Authenticate: Cargo login_url="..."` 供 cargo 客户端提示登录。

@@ -140,7 +140,7 @@ pub struct ArtifactImportResponse {
     pub completeness: CargoImportCompletenessReport,
 }
 
-/// 仓库级导入结果，对齐 Java `RepositoryImportResponse`。
+/// 仓库级导入结果，。
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct RepositoryImportResult {

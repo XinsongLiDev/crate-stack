@@ -1,6 +1,6 @@
 //! 客户端 manifest 重写。
 //!
-//! 对应 Java 版 RustupClientManifestService：把上游 channel manifest 中的下载地址
+//! 把上游 channel manifest 中的下载地址
 //! 改写成当前服务的 dist 代理地址，并生成配套的 .sha256 校验文件。
 
 use std::path::{Path, PathBuf};

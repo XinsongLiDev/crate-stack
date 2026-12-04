@@ -1,6 +1,6 @@
 //! crate 版本 SemVer 校验与排序。
 //!
-//! 与 Java `CargoSemverValidator` / `CargoVersionOrdering` 语义一致：
+//! `CargoSemverValidator` / `CargoVersionOrdering` 语义：
 //! 只接受完整三段式 SemVer；版本唯一性忽略 build metadata。
 
 use std::cmp::Ordering;
@@ -77,7 +77,7 @@ fn normalize(value: &str) -> Option<&str> {
     }
 }
 
-/// ASCII 忽略大小写比较，等价 Java `String.CASE_INSENSITIVE_ORDER`。
+/// ASCII 忽略大小写比较，等价 `String.CASE_INSENSITIVE_ORDER`。
 fn compare_ignore_case(left: &str, right: &str) -> Ordering {
     left.to_ascii_lowercase().cmp(&right.to_ascii_lowercase())
 }

@@ -1,6 +1,6 @@
 //! rustup 制品登记与快照计数刷新。
 //!
-//! 对应 Java 版 RustupArtifactRegistryService：把代理缓存或同步落盘的 rustup 文件
+//! 把代理缓存或同步落盘的 rustup 文件
 //! 登记为 artifact（kind=2），回填 rustup_package_file 的存储信息，并重算快照统计。
 
 use chrono::Utc;

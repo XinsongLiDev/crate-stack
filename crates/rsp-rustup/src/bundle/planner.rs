@@ -1,6 +1,6 @@
 //! rustup 仓库 v2 离线包导出计划器。
 //!
-//! 对应 Java 版 `RustupRepositoryExportPlanner`：选定快照、写出 7 个 zstd JSONL 元数据
+//! 选定快照、写出 7 个 zstd JSONL 元数据
 //! 临时文件、收集 blob 与缓存文件清单，并冻结成一份导出计划供写入器流式打包。
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -40,7 +40,7 @@ pub const DIST_CACHE_ROOT_PATH: &str = "rustup/dist-cache";
 /// update 缓存根目录相对路径。
 pub const UPDATE_CACHE_ROOT_PATH: &str = "rustup/update-cache";
 
-/// 发布目录元数据记录，字段顺序对齐 Java 版 `RustupReleaseVersionResponse`。
+/// 发布目录元数据记录，字段顺序。
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct RustupReleaseCatalogEntryRecord {
@@ -78,7 +78,7 @@ impl RustupReleaseCatalogEntryRecord {
     }
 }
 
-/// channel 指针元数据记录，字段顺序对齐 Java 版 `RustupChannelPointerResponse`。
+/// channel 指针元数据记录，字段顺序。
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct RustupChannelPointerEntryRecord {

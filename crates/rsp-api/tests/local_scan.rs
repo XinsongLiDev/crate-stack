@@ -253,7 +253,7 @@ async fn rebuild_metadata_reports_missing_records() {
     response.assert_status_ok();
     let body: Value = response.json();
     assert_eq!(body["data"]["scannedFiles"], 1);
-    // 元数据重建不删除缺失记录（Java rebuildArtifactMetadata 传 removeMissingRecords=false），
+    // 元数据重建不删除缺失记录（rebuildArtifactMetadata 传 removeMissingRecords=false），
     // 只把缺失文件记为失败条目并保留数据库记录。
     assert_eq!(body["data"]["failed"], 1);
     assert_eq!(body["data"]["deleted"], 0);

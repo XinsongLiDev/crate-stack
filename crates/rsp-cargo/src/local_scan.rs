@@ -1,6 +1,6 @@
 //! 本地扫描：导入目录扫描、元数据重建、存储对账与后台扫描任务。
 //!
-//! 对齐 Java 版 LocalScanServiceImpl、LocalScanTaskServiceImpl 与
+//! LocalScanTaskServiceImpl 与
 //! LocalScanStorageIndexer。本模块负责收件箱遍历、静默期判断、归档与任务
 //! 生命周期，Cargo 步骤在本地实现；rustup 步骤通过 RustupScanDelegate
 //! 注入，从而保持 rsp-cargo 与 rsp-rustup 互不依赖。

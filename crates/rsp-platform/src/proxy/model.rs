@@ -1,6 +1,6 @@
 //! 代理仓库域模型：枚举、请求与响应 DTO。
 //!
-//! 字段名与语义逐字对齐 Java 版 ProxyRepositoryServiceImpl 与相关 DTO，
+//! 字段名与语义逐字 与相关 DTO，
 //! 协议见 docs/protocols/api.md 与 docs/protocols/enums.md。
 
 use rsp_common::{AppError, ErrorCode};
@@ -435,7 +435,7 @@ pub struct ProxyUpstreamPresetView {
     pub protocol_types: Vec<i32>,
 }
 
-/// 单端点连通性测试结果，字段顺序与 Java 版一致。
+/// 单端点连通性测试结果，字段顺序。
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProxyEndpointTestView {
