@@ -53,6 +53,38 @@ async fn probe_cache_key_separates_deployment_modes() {
 }
 
 #[tokio::test]
+async fn expired_cache_returns_stale_result_then_refreshes() {
+    let service = EnvironmentService::new(offline_probe_config(20));
+    let first = service.current_environment().await;
+    tokio::time::sleep(Duration::from_millis(40)).await;
+    let second = service.current_environment().await;
+    assert_eq!(
+        second.detected_at, first.detected_at,
+        "缓存过期后应先返回上一轮结果，不阻塞读路径"
+    );
+    let mut refreshed = false;
+    for _ in 0..100 {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        if service.current_environment().await.detected_at > first.detected_at {
+            refreshed = true;
+            break;
+        }
+    }
+    assert!(refreshed, "后台刷新应在有限时间内写回新的判定时间");
+}
+
+#[tokio::test]
+async fn warm_up_writes_cache_before_first_read() {
+    let service = EnvironmentService::new(offline_probe_config(300_000));
+    let warmed = service.warm_up().await;
+    let read = service.current_environment().await;
+    assert_eq!(
+        warmed.detected_at, read.detected_at,
+        "预热后首次读取应直接命中缓存"
+    );
+}
+
+#[tokio::test]
 async fn concurrent_probes_share_single_flight() {
     let service = EnvironmentService::new(offline_probe_config(300_000));
     let (a, b) = tokio::join!(service.current_environment(), service.current_environment());

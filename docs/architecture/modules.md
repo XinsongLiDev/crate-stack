@@ -54,7 +54,7 @@ rsp-server
 | `repository` | 本地仓库 CRUD、代理聚合成员校验与配置聚合视图 | 已实现七个端点 |
 | `proxy` | 代理仓库 CRUD、上游发现、预设、绑定、连通性探测；`endpoint.rs` 解析生效端点与缓存策略，`cache.rs` 维护 `proxy_cache_entry` 元数据，`fetch.rs` 负责回源、条件请求、重试与落盘；`concurrency.rs` 提供代理级与通道级下载并发限流及活跃缓存路径集合；`cleanup.rs` 实现过期、容量淘汰、孤儿文件与临时文件四步治理；`preset.rs` 提供编译期内置预设与外部 TOML 预设注册表，`revalidation.rs` 提供后台重新验证的有界执行器（`swr_max_concurrency` + `swr_queue_capacity`，队列满保留旧内容） | 已实现十三个端点、回源缓存层与缓存治理 |
 | `dashboard` | 控制台概览统计（制品、版本、仓库、去重存储字节） | 已实现一个端点 |
-| `environment` | 部署模式、网络环境判定与直传/在线能力校验；探测结果按 `[deployment] probe_cache_ttl_ms`（默认 300 秒，`0` 表示不缓存）进程级缓存并做 single-flight，探测超时取 `probe_timeout_ms`（`0` 回退 5000 毫秒），auto 模式额外把 rustup 官方发布目录作为探测目标 | 已实现一个端点与三条能力校验 |
+| `environment` | 部署模式、网络环境判定与直传/在线能力校验；多目标并发探测，探测结果按 `[deployment] probe_cache_ttl_ms`（默认 300 秒，`0` 表示不缓存）进程级缓存并做 single-flight，过期后返回旧值并后台异步刷新（stale-while-revalidate），探测超时取 `probe_timeout_ms`（`0` 回退 5000 毫秒），auto 模式额外把 rustup 官方发布目录作为探测目标 | 已实现一个端点与三条能力校验 |
 | `job` | 任务生命周期状态迁移（创建/运行/进度/成功/失败/取消/快照）、列表与详情查询，以及 `runner.rs` 的进程内队列（有界通道 + 固定 worker + 按 `JobType` 注册处理器 + 失败重试 + 启动恢复） | 已实现生命周期服务、三个端点与队列执行器 |
 | `admin` | 管理端共享 token 认证与会话状态、登录、登出 | 已实现三个端点与认证中间件 |
 | `artifact` | 制品目录检索与下载准备 | 已实现两个端点 |
@@ -102,7 +102,7 @@ rustup 域同样按职责分文件，其中同步任务是最大的单域：
 | `crates/rsp-api/src/auth.rs` | 管理端认证层与 `PROTECTED_PATTERNS`（19 条 Ant 模式） |
 | `crates/rsp-api/src/cargo_auth.rs` | Cargo 发布令牌认证中间件与 `PUBLIC_PATTERNS` |
 | `crates/rsp-api/src/openapi/` | OpenAPI 3.1 文档与 Swagger UI，见 `docs/protocols/openapi.md` |
-| `crates/rsp-api/src/background.rs` | 后台定时任务：分片上传清理、导出保留清理、导入 staging 清理、本地扫描调度、rustup 多卷清理、发布目录同步、代理缓存治理、SHA-256 缓存清理、rustup 同步任务统计刷新、Webhook 事件投递 |
+| `crates/rsp-api/src/background.rs` | 后台定时任务：分片上传清理、导出保留清理、导入 staging 清理、本地扫描调度、rustup 多卷清理、发布目录同步、代理缓存治理、SHA-256 缓存清理、rustup 同步任务统计刷新、Webhook 事件投递、网络环境探测预热 |
 | `crates/rsp-api/src/local_scan_support.rs` | 本地扫描服务装配：注入 `rsp-rustup` 的 `RustupLocalScanService` 委托，供路由、后台调度与任务队列共用 |
 | `crates/rsp-api/src/file_response.rs` | 二进制响应、ETag/304、Range/206/416 |
 

@@ -599,7 +599,10 @@
 4. `auto` 模式探测目标优先取已启用的代理仓库端点，缺失时回退到 `proxy.cargo.upstream_index`、`proxy.cargo.upstream_crates`、`proxy.rustup.dist_server`、`proxy.rustup.update_root`；全部不可达为内网、全部可达为外网、部分可达为混合；无目标时返回 `0`，理由「没有配置可探测上游，按未知内网安全策略处理」。
 5. `directUploadAllowed` 仅在 `internet` 或 `mixed` 环境且开关开启时为 `true`。
 6. `onlineRustupAllowed`、`cargoProxyFetchAllowed` 要求部署模式非 `intranet`、环境不是 `locked_offline` 或 `unknown`，且对应开关开启。
-7. 探测使用 `HEAD` 请求，超时 `5000` ms，状态码 `200..500` 视为可达；受部署模式能力约束的端点直接判定为不可达。
+7. 探测使用 `HEAD` 请求，单次超时取 `deployment.probe_timeout_ms`（默认 `2000` 毫秒，`0` 回退 `5000`），状态码 `200..500` 视为可达；受部署模式能力约束的端点直接判定为不可达。
+8. 多目标探测并发执行（`join_all`），总耗时约等于最慢的一个目标而不是逐个累加；`reasons` 仍按目标顺序输出，便于比对。
+9. 探测结果按 `deployment.probe_cache_ttl_ms` 进程级缓存（默认 `300000` 毫秒，`0` 表示不缓存）。缓存过期后接口先返回上一轮结果并在后台异步刷新（stale-while-revalidate），因此存在过期旧值时该端点不会因上游探测而阻塞；只有进程内首次判定且无任何历史值时才同步等待探测。
+10. 服务启动后由后台任务立即预热一次，并每 `probe_cache_ttl_ms / 2`（最小 `10000` 毫秒）刷新一次，正常情况下缓存始终有效或可回退。
 
 ### 任务域实现约定
 

@@ -6,11 +6,11 @@
         title="运行概览"
         description="Cargo 与 Rustup 双协议仓库的规模、存储占用和网络环境判定。"
       >
-        <el-button :icon="'Refresh'" :loading="loading" @click="loadAll">刷新</el-button>
+        <el-button :icon="'Refresh'" :loading="statsLoading || envLoading" @click="loadAll">刷新</el-button>
       </PanelHeading>
     </el-card>
 
-    <div class="metric-grid">
+    <div v-loading="statsLoading" class="metric-grid">
       <div class="metric-card">
         <div class="metric-label">Cargo 制品</div>
         <div class="metric-value">{{ stats.cargoArtifacts ?? '-' }}</div>
@@ -42,7 +42,7 @@
       <el-col :xs="24" :lg="12">
         <el-card class="page-card" shadow="never">
           <PanelHeading kicker="Environment" title="网络环境" description="决定在线同步、上游拉取和直传是否允许。" />
-          <el-descriptions v-loading="loading" :column="1" border>
+          <el-descriptions v-loading="envLoading" :column="1" border>
             <el-descriptions-item label="部署模式">
               <el-tag :type="deploymentTagType" effect="plain">{{ deploymentLabel }}</el-tag>
             </el-descriptions-item>
@@ -91,7 +91,8 @@ import { formatBytes, formatDateTime } from '@/utils/format';
 defineOptions({ name: 'DashboardPage' });
 
 const router = useRouter();
-const loading = ref(false);
+const statsLoading = ref(false);
+const envLoading = ref(false);
 const env = ref<NetworkEnvironmentResponse | null>(null);
 const stats = reactive<Partial<DashboardResponse>>({});
 
@@ -107,15 +108,32 @@ const shortcuts = [
 const deploymentLabel = computed(() => findOption(DeploymentModeOptions, env.value?.deploymentMode)?.label ?? '-');
 const deploymentTagType = computed(() => findOption(DeploymentModeOptions, env.value?.deploymentMode)?.type ?? 'info');
 
-/** 加载仪表盘与环境信息。 */
+/**
+ * 加载仪表盘与环境信息。
+ *
+ * 两个接口分开等待：环境判定可能触发上游探测，不能让指标卡跟着一起转圈。
+ */
 async function loadAll(): Promise<void> {
-  loading.value = true;
+  // 错误提示由 http 层统一弹出，这里只负责吞掉 rejection 避免未处理警告。
+  loadStats().catch(() => undefined);
+  loadEnvironment().catch(() => undefined);
+}
+
+async function loadStats(): Promise<void> {
+  statsLoading.value = true;
   try {
-    const [dashboard, environment] = await Promise.all([fetchDashboard(), fetchNetworkEnvironment()]);
-    Object.assign(stats, dashboard);
-    env.value = environment;
+    Object.assign(stats, await fetchDashboard());
   } finally {
-    loading.value = false;
+    statsLoading.value = false;
+  }
+}
+
+async function loadEnvironment(): Promise<void> {
+  envLoading.value = true;
+  try {
+    env.value = await fetchNetworkEnvironment();
+  } finally {
+    envLoading.value = false;
   }
 }
 

@@ -215,6 +215,51 @@ pub fn spawn_rustup_release_scheduler(
     }))
 }
 
+/// 启动网络环境探测预热与周期刷新循环。
+///
+/// 启动后立即探测一次网络环境并写入进程级缓存，之后每
+/// `deployment.probe_cache_ttl_ms` 的一半刷新一次（最小 10 秒），
+/// 保证 TTL 到期时缓存里始终已有可用的旧值。`probe_cache_ttl_ms = 0` 表示
+/// 每次实时判定，预热没有意义，直接返回 None。
+pub fn spawn_environment_warm_up(
+    state: Arc<AppState>,
+    cancel: CancellationToken,
+) -> Option<JoinHandle<()>> {
+    let ttl_ms = state.config().deployment.probe_cache_ttl_ms;
+    if ttl_ms == 0 {
+        return None;
+    }
+    // 刷新周期取 TTL 的一半并钳制下限，避免 TTL 极小时把探测打成风暴。
+    let interval =
+        std::time::Duration::from_millis((ttl_ms / 2).max(ENVIRONMENT_WARM_UP_MIN_INTERVAL_MS));
+    let service = match state.database() {
+        Some(database) => rsp_platform::EnvironmentService::with_database(
+            state.config().clone(),
+            database.clone(),
+        ),
+        None => rsp_platform::EnvironmentService::new(state.config().clone()),
+    };
+    Some(tokio::spawn(async move {
+        let mut ticker = tokio::time::interval(interval);
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            tokio::select! {
+                _ = cancel.cancelled() => return,
+                _ = ticker.tick() => {}
+            }
+            let view = service.warm_up().await;
+            tracing::debug!(
+                environment = view.environment,
+                deployment_mode = view.deployment_mode,
+                "网络环境探测缓存已刷新"
+            );
+        }
+    }))
+}
+
+/// 网络环境预热的最小刷新周期，单位毫秒。
+const ENVIRONMENT_WARM_UP_MIN_INTERVAL_MS: u64 = 10_000;
+
 /// 启动导出文件保留清理循环。
 ///
 /// 按 `export_retention.cleanup_delay_ms` 周期扫描 `exports/`，整组删除超过
