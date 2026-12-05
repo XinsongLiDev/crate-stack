@@ -140,11 +140,13 @@ pub fn routes() -> DocumentedRoutes {
 fn service(state: &AppState) -> Result<WebhookService, ApiError> {
     let database = state.require_database().map_err(ApiError::from)?;
     let config = state.config();
-    Ok(WebhookService::new(database.clone()).with_dispatch_policy(
-        config.webhook.timeout_ms,
-        config.webhook.max_attempts,
-        config.webhook.retry_backoff_ms,
-    ))
+    Ok(WebhookService::new(database.clone())
+        .with_dispatch_policy(
+            config.webhook.timeout_ms,
+            config.webhook.max_attempts,
+            config.webhook.retry_backoff_ms,
+        )
+        .with_subscriptions(Arc::clone(state.webhook_subscriptions())))
 }
 
 /// `GET /api/webhooks`。

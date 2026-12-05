@@ -60,7 +60,7 @@ rsp-server
 | `artifact` | 制品目录检索与下载准备 | 已实现两个端点 |
 | `search` | 检索结果缓存 `SearchCache`：7 个命名空间、30 秒 TTL、单命名空间 512 条，供制品、Cargo 检索、版本列表与 rustup 快照读服务共享 | 已实现缓存本体，失效由 `rsp-api` 写路径触发 |
 | `sha256_cache` | SHA-256 计算与 mtime 缓存 `Sha256MtimeCache`：`sha256(path, write_cache)` 按 mtime + size 双匹配复用摘要，`index_files_by_sha256` 提供并行索引（`-1` 按 CPU 推导、上限 32、文件数 < 10 走串行），`cleanup_expired` 清理 30 天未访问记录 | 已实现缓存本体，供 cargo 与 rustup 本地扫描共用 |
-| `webhook` | 供应链事件订阅：`model.rs` 定义 `WebhookEventType`（5 类事件）与 `WebhookDeliveryStatus`、订阅与投递视图；`sign.rs` 手写 HMAC-SHA256（RFC 2104，不引第三方依赖）；`service.rs` 负责订阅 CRUD、事件入队与到期记录投递（成功置 `SUCCEEDED`，失败按 `max_attempts` 线性退避重试） | 已实现六个端点与投递执行器 |
+| `webhook` | 供应链事件订阅：`model.rs` 定义 `WebhookEventType`（5 类事件）与 `WebhookDeliveryStatus`、订阅与投递视图；`sign.rs` 手写 HMAC-SHA256（RFC 2104，不引第三方依赖）；`cache.rs` 维护启用订阅列表的进程内快照（TTL 30 秒兜底、订阅增删改即时失效）；`service.rs` 负责订阅 CRUD、事件入队（命中缓存后一次 `insert_many` 批量落库）与到期记录投递（成功置 `SUCCEEDED`，失败按 `max_attempts` 线性退避重试） | 已实现六个端点与投递执行器 |
 | `local_scan` | 本地扫描跨域委托协议：`RustupScanFileType`、`RustupScanSink`、`RustupImportOutcome` 与 `RustupScanDelegate`，使 `rsp-cargo` 驱动收件箱遍历、`rsp-rustup` 注入 rustup 步骤而互不依赖 | 已实现委托协议 |
 
 Cargo 域独立在 `rsp-cargo`，内部按职责分文件：

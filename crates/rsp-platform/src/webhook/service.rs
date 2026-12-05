@@ -3,7 +3,11 @@
 //! 事件入队只写 `webhook_delivery` 行，HTTP 投递由后台循环
 //! （`crates/rsp-api/src/background.rs` 的 `spawn_webhook_dispatch`）驱动，
 //! 避免把出网请求压在业务流程里。
+//!
+//! 入队不再每次扫表：启用订阅列表缓存在 [`WebhookSubscriptionCache`]，
+//! 订阅增删改时失效，兜底 TTL 见 `WEBHOOK_SUBSCRIPTION_TTL`。
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
@@ -14,10 +18,11 @@ use sea_orm::{
     QueryFilter, QueryOrder, QuerySelect, Set,
 };
 
+use super::cache::{EndpointRule, WebhookSubscriptionCache};
 use super::model::{
     CreateWebhookRequest, UpdateWebhookRequest, WebhookDeliveryStatus, WebhookDeliveryView,
-    WebhookEndpointView, WebhookEvent, WebhookEventType, decode_events, encode_events,
-    normalize_description, normalize_events, normalize_name, normalize_secret, normalize_url,
+    WebhookEndpointView, WebhookEvent, WebhookEventType, encode_events, normalize_description,
+    normalize_events, normalize_name, normalize_secret, normalize_url,
 };
 use super::sign::{
     DELIVERY_HEADER, EVENT_HEADER, SIGNATURE_HEADER, TIMESTAMP_HEADER, signature_header,
@@ -29,6 +34,10 @@ pub const DEFAULT_TIMEOUT_MS: u64 = 10_000;
 pub const DEFAULT_BATCH_SIZE: u64 = 32;
 /// 默认重试退避基数。
 pub const DEFAULT_RETRY_BACKOFF_MS: u64 = 30_000;
+/// 单次加载订阅规则的最大条数。
+///
+/// 订阅表异常膨胀时按 ID 顺序截断并记 warn，避免把整表读进进程内存。
+pub const MAX_SUBSCRIPTION_ROWS: u64 = 500;
 
 /// Webhook 域服务。
 #[derive(Debug, Clone)]
@@ -37,6 +46,7 @@ pub struct WebhookService {
     timeout: Duration,
     max_attempts: i32,
     retry_backoff_ms: i64,
+    subscriptions: Arc<WebhookSubscriptionCache>,
 }
 
 impl WebhookService {
@@ -47,7 +57,23 @@ impl WebhookService {
             timeout: Duration::from_millis(DEFAULT_TIMEOUT_MS),
             max_attempts: 5,
             retry_backoff_ms: i64::try_from(DEFAULT_RETRY_BACKOFF_MS).unwrap_or(30_000),
+            subscriptions: WebhookSubscriptionCache::new(),
         }
+    }
+
+    /// 注入共享的订阅缓存，使同一进程内的入队方复用同一份快照。
+    ///
+    /// 不注入时每个服务实例自带一份缓存，但缓存失效只在本实例内可见，
+    /// 因此生产装配应通过 `AppState` 注入同一实例。
+    #[must_use]
+    pub fn with_subscriptions(mut self, subscriptions: Arc<WebhookSubscriptionCache>) -> Self {
+        self.subscriptions = subscriptions;
+        self
+    }
+
+    /// 订阅缓存，供管理端改动后由外部统一失效。
+    pub fn subscriptions(&self) -> &Arc<WebhookSubscriptionCache> {
+        &self.subscriptions
     }
 
     /// 覆盖投递超时、最大尝试次数与退避基数；0 或非法值回退默认。
@@ -115,6 +141,7 @@ impl WebhookService {
             ..Default::default()
         };
         let model = active.insert(&self.db).await.map_err(map_db_error)?;
+        self.subscriptions.invalidate();
         Ok(WebhookEndpointView::from_model(&model))
     }
 
@@ -152,6 +179,7 @@ impl WebhookService {
             active.secret = Set(secret);
         }
         let model = active.update(&self.db).await.map_err(map_db_error)?;
+        self.subscriptions.invalidate();
         Ok(WebhookEndpointView::from_model(&model))
     }
 
@@ -167,6 +195,7 @@ impl WebhookService {
             .exec(&self.db)
             .await
             .map_err(map_db_error)?;
+        self.subscriptions.invalidate();
         Ok(())
     }
 
@@ -192,20 +221,23 @@ impl WebhookService {
 
     /// 把事件入队到所有订阅了该事件且启用的订阅；返回入队条数。
     ///
+    /// 订阅列表来自进程内缓存（失效与兜底 TTL 见 [`WebhookSubscriptionCache`]），
+    /// 单条语句批量写入投递记录，避免每个事件一次全表查询加 N 次往返。
+    ///
     /// 入队失败只记日志不影响主流程：Webhook 属于旁路通知，
     /// 不能因为通知失败而让发布、yank 等业务操作回滚。
     pub async fn enqueue(&self, event: WebhookEvent) -> usize {
-        let endpoints = match webhook_endpoint::Entity::find()
-            .filter(webhook_endpoint::Column::Enabled.eq(true))
-            .all(&self.db)
-            .await
-        {
-            Ok(rows) => rows,
-            Err(error) => {
-                tracing::warn!(error = %error, event = event.event_type.as_str(), "读取 Webhook 订阅失败");
-                return 0;
-            }
+        let rules = match self.active_rules().await {
+            Some(rules) => rules,
+            None => return 0,
         };
+        let target: Vec<&EndpointRule> = rules
+            .iter()
+            .filter(|rule| rule.subscribes(event.event_type.code()))
+            .collect();
+        if target.is_empty() {
+            return 0;
+        }
 
         let payload_json = match serde_json::to_string(&event.payload) {
             Ok(text) => text,
@@ -216,13 +248,10 @@ impl WebhookService {
         };
 
         let now = Utc::now().fixed_offset();
-        let mut queued = 0usize;
-        for endpoint in endpoints {
-            if !decode_events(&endpoint.events_json).contains(&event.event_type.code()) {
-                continue;
-            }
-            let active = webhook_delivery::ActiveModel {
-                endpoint_id: Set(endpoint.id),
+        let rows: Vec<webhook_delivery::ActiveModel> = target
+            .iter()
+            .map(|rule| webhook_delivery::ActiveModel {
+                endpoint_id: Set(rule.id),
                 event_type: Set(event.event_type.code()),
                 event_key: Set(event.event_key.clone()),
                 payload_json: Set(payload_json.clone()),
@@ -234,15 +263,64 @@ impl WebhookService {
                 created_at: Set(now),
                 updated_at: Set(now),
                 ..Default::default()
-            };
-            match active.insert(&self.db).await {
-                Ok(_) => queued += 1,
-                Err(error) => {
-                    tracing::warn!(error = %error, endpoint = endpoint.id, "Webhook 事件入队失败");
-                }
+            })
+            .collect();
+        let queued = rows.len();
+        match webhook_delivery::Entity::insert_many(rows)
+            .exec(&self.db)
+            .await
+        {
+            Ok(_) => queued,
+            Err(error) => {
+                tracing::warn!(
+                    error = %error,
+                    event = event.event_type.as_str(),
+                    queued,
+                    "Webhook 事件批量入队失败"
+                );
+                0
             }
         }
-        queued
+    }
+
+    /// 读取启用订阅的入队规则，命中缓存时不再访问数据库。
+    ///
+    /// 加载失败返回 None（入队按 0 处理）：Webhook 是旁路通知，
+    /// 读不到订阅不应把错误带给业务请求。
+    async fn active_rules(&self) -> Option<Arc<Vec<EndpointRule>>> {
+        if let Some(rules) = self.subscriptions.snapshot() {
+            return Some(rules);
+        }
+        let generation = self.subscriptions.generation();
+        // 多取一行用于判断是否超限，超限只截断并告警，不阻断入队。
+        let rows = match webhook_endpoint::Entity::find()
+            .filter(webhook_endpoint::Column::Enabled.eq(true))
+            .order_by_asc(webhook_endpoint::Column::Id)
+            .limit(MAX_SUBSCRIPTION_ROWS + 1)
+            .all(&self.db)
+            .await
+        {
+            Ok(rows) => rows,
+            Err(error) => {
+                tracing::warn!(error = %error, "读取 Webhook 订阅失败");
+                return None;
+            }
+        };
+        if rows.len() as u64 > MAX_SUBSCRIPTION_ROWS {
+            tracing::warn!(
+                limit = MAX_SUBSCRIPTION_ROWS,
+                "启用的 Webhook 订阅数超过上限，超出部分不会收到事件"
+            );
+        }
+        let rules: Vec<EndpointRule> = rows
+            .iter()
+            .take(MAX_SUBSCRIPTION_ROWS as usize)
+            .map(EndpointRule::from_model)
+            .collect();
+        let rules = Arc::new(rules);
+        self.subscriptions
+            .store_if_current(generation, Arc::clone(&rules));
+        Some(rules)
     }
 
     /// 投递一轮到期记录，返回本轮成功条数。

@@ -10,6 +10,7 @@ use rsp_infra::{ExportCapacityGuard, LocalStorage};
 use rsp_platform::job::JobQueue;
 use rsp_platform::proxy::ProxyPresetRegistry;
 use rsp_platform::search::{SEARCH_CACHE_TTL, SearchCache};
+use rsp_platform::webhook::WebhookSubscriptionCache;
 use sea_orm::DatabaseConnection;
 
 /// sparse index 服务类型：本地版本优先，缺失时合并上游代理索引。
@@ -31,6 +32,8 @@ pub struct AppState {
     search_cache: Arc<SearchCache>,
     metrics: Arc<crate::metrics::MetricsRegistry>,
     rustup_dirty_counters: Arc<rsp_rustup::DirtyCounterTasks>,
+    /// Webhook 启用订阅列表缓存，业务入队与投递循环共享同一份快照。
+    webhook_subscriptions: Arc<WebhookSubscriptionCache>,
 }
 
 impl AppState {
@@ -58,6 +61,7 @@ impl AppState {
             )),
             metrics: Arc::new(crate::metrics::MetricsRegistry::new()),
             rustup_dirty_counters: Arc::new(rsp_rustup::DirtyCounterTasks::new()),
+            webhook_subscriptions: WebhookSubscriptionCache::new(),
         })
     }
 
@@ -100,6 +104,7 @@ impl AppState {
             )),
             metrics: Arc::new(crate::metrics::MetricsRegistry::new()),
             rustup_dirty_counters: Arc::new(rsp_rustup::DirtyCounterTasks::new()),
+            webhook_subscriptions: WebhookSubscriptionCache::new(),
         })
     }
 
@@ -174,6 +179,11 @@ impl AppState {
         &self.metrics
     }
 
+    /// Webhook 启用订阅列表缓存。
+    pub fn webhook_subscriptions(&self) -> &Arc<WebhookSubscriptionCache> {
+        &self.webhook_subscriptions
+    }
+
     /// 上游预设注册表。
     pub fn proxy_presets(&self) -> &Arc<ProxyPresetRegistry> {
         &self.proxy_presets
@@ -197,6 +207,7 @@ impl AppState {
             search_cache: Arc::clone(&self.search_cache),
             metrics: Arc::clone(&self.metrics),
             rustup_dirty_counters: Arc::clone(&self.rustup_dirty_counters),
+            webhook_subscriptions: Arc::clone(&self.webhook_subscriptions),
         })
     }
 

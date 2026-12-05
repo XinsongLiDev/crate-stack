@@ -1122,11 +1122,13 @@ async fn emit_webhook(state: &AppState, event: Result<rsp_platform::WebhookEvent
         return;
     };
     let config = state.config();
-    let service = rsp_platform::WebhookService::new(database).with_dispatch_policy(
-        config.webhook.timeout_ms,
-        config.webhook.max_attempts,
-        config.webhook.retry_backoff_ms,
-    );
+    let service = rsp_platform::WebhookService::new(database)
+        .with_dispatch_policy(
+            config.webhook.timeout_ms,
+            config.webhook.max_attempts,
+            config.webhook.retry_backoff_ms,
+        )
+        .with_subscriptions(Arc::clone(state.webhook_subscriptions()));
     let queued = service.enqueue(event).await;
     if queued > 0 {
         tracing::info!(queued, "Webhook 事件已入队");

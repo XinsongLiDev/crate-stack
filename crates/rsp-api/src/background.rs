@@ -445,11 +445,13 @@ pub fn spawn_webhook_dispatch(
         return None;
     };
     let config = state.config();
-    let service = rsp_platform::WebhookService::new(database).with_dispatch_policy(
-        config.webhook.timeout_ms,
-        config.webhook.max_attempts,
-        config.webhook.retry_backoff_ms,
-    );
+    let service = rsp_platform::WebhookService::new(database)
+        .with_dispatch_policy(
+            config.webhook.timeout_ms,
+            config.webhook.max_attempts,
+            config.webhook.retry_backoff_ms,
+        )
+        .with_subscriptions(std::sync::Arc::clone(state.webhook_subscriptions()));
     let delay = std::time::Duration::from_millis(config.webhook.effective_dispatch_delay_ms());
     Some(tokio::spawn(async move {
         let mut ticker = tokio::time::interval(delay);
