@@ -122,12 +122,14 @@
               <p>导入 cargo-repository.zip，服务端校验 checksums 后写入元数据；大包建议开启分片上传以支持断点续传。</p>
             </div>
             <div class="toolbar-actions">
+              <el-button v-if="uploading" :icon="'Close'" @click="cancelUpload">取消上传</el-button>
               <el-button type="primary" :icon="'Upload'" :loading="importing" @click="importBundle">开始导入</el-button>
             </div>
           </div>
           <el-form :inline="true" label-width="96px" class="query-form">
             <el-form-item label="分片上传">
               <el-switch v-model="useChunkUpload" />
+              <span class="field-hint">并发 3 路、单分片失败自动退避重试 3 次</span>
             </el-form-item>
             <el-form-item v-if="useChunkUpload" label="续传会话">
               <el-input v-model="resumeUploadId" placeholder="可选，已有上传会话 ID" clearable style="width: 260px" />
@@ -142,7 +144,20 @@
             @change="onImportFile"
           />
 
-          <el-progress v-if="uploading && uploadPercent > 0" :percentage="uploadPercent" :stroke-width="12" class="result-block" />
+          <el-progress
+            v-if="uploading && uploadPercent > 0"
+            :percentage="uploadPercent"
+            :stroke-width="12"
+            class="result-block"
+          />
+          <el-alert
+            v-if="uploadHint"
+            :type="uploadHintType"
+            :closable="false"
+            show-icon
+            :title="uploadHint"
+            class="result-block"
+          />
           <el-alert v-if="importJob" type="success" :closable="false" show-icon class="result-block">
             <template #title>
               分片上传已完成，后台导入任务 #{{ importJob.id }} 状态：{{ labelOf(JobStatusOptions, importJob.status) }}
@@ -241,6 +256,9 @@ const useChunkUpload = ref(false);
 const resumeUploadId = ref('');
 const uploading = ref(false);
 const uploadPercent = ref(0);
+const uploadHint = ref('');
+const uploadHintType = ref<'info' | 'warning'>('info');
+const uploadAbort = ref<AbortController | null>(null);
 const importJob = ref<JobResponse | null>(null);
 
 /** 成功任务数。 */
@@ -384,25 +402,51 @@ async function importBundle(): Promise<void> {
 async function importViaChunks(file: File): Promise<void> {
   uploading.value = true;
   uploadPercent.value = 0;
+  uploadHint.value = '';
+  const controller = new AbortController();
+  uploadAbort.value = controller;
   const sha256 = await computeFileSha256(file);
-  importJob.value = await uploadFileInChunks(
-    file,
-    {
-      uploadType: 5,
-      fileName: file.name,
-      totalSize: file.size,
-      sha256,
-      repositoryKind: 1,
-      registryCode: registryCode.value
-    },
-    {
-      existingUploadId: resumeUploadId.value || undefined,
-      onProgress: (uploadedBytes, totalBytes) => {
-        uploadPercent.value = totalBytes > 0 ? Math.round((uploadedBytes / totalBytes) * 100) : 0;
+  try {
+    importJob.value = await uploadFileInChunks(
+      file,
+      {
+        uploadType: 5,
+        fileName: file.name,
+        totalSize: file.size,
+        sha256,
+        repositoryKind: 1,
+        registryCode: registryCode.value
+      },
+      {
+        existingUploadId: resumeUploadId.value || undefined,
+        signal: controller.signal,
+        onProgress: (uploadedBytes, totalBytes) => {
+          uploadPercent.value = totalBytes > 0 ? Math.round((uploadedBytes / totalBytes) * 100) : 0;
+        },
+        onRetry: (chunkIndex, attempt) => {
+          uploadHintType.value = 'warning';
+          uploadHint.value = `第 ${chunkIndex + 1} 个分片上传失败，正在进行第 ${attempt} 次重试…`;
+        }
       }
-    }
-  );
-  ElMessage.success(`分片上传完成，导入任务 #${importJob.value.id} 已入队`);
+    );
+    uploadHint.value = '';
+    ElMessage.success(`分片上传完成，导入任务 #${importJob.value.id} 已入队`);
+  } catch (error) {
+    const message = (error as Error)?.message ?? '分片上传失败';
+    uploadHintType.value = 'warning';
+    uploadHint.value = message;
+    ElMessage.error(message);
+    throw error;
+  } finally {
+    uploadAbort.value = null;
+  }
+}
+
+/** 取消分片上传：已上传分片保留，可用同一会话续传。 */
+function cancelUpload(): void {
+  uploadAbort.value?.abort();
+  uploadHintType.value = 'info';
+  uploadHint.value = '上传已取消，已上传的分片仍保留在服务端，可用同一会话继续。';
 }
 
 /** 刷新分片导入任务状态。 */
