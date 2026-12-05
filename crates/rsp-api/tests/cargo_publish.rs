@@ -726,6 +726,119 @@ async fn publish_records_presentation_metadata_and_counts_downloads() {
     assert_eq!(body["data"]["items"][0]["keywords"][0], json!("demo"));
 }
 
+/// 将 Cargo 错误响应转换成便于断言的状态码与 detail。
+fn status_detail(response: axum_test::TestResponse) -> (u16, String) {
+    let status = response.status_code().as_u16();
+    let body: Value = response.json();
+    let detail = body["errors"][0]["detail"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    (status, detail)
+}
+
+/// 并发发布一个新 crate 的两个版本：两个请求都必须成功，owner 只登记一条。
+///
+/// 回归缺陷 1：两个事务同时读到空 owner 列表并各自插入同一发布者，
+/// 唯一键冲突曾让其中一个版本回滚成 500。
+#[tokio::test]
+async fn concurrent_publish_of_new_crate_versions_succeeds() {
+    let Some((state, database)) = prepare_with(|config| {
+        config.cargo.auth.enabled = true;
+    })
+    .await
+    else {
+        return;
+    };
+    seed_user(&database, "alice", "token-alice").await;
+    // 直接在测试运行时上 spawn，多个请求并发落库。
+    let outcomes = {
+        let mut tasks = Vec::new();
+        for version in ["0.1.0", "0.2.0"] {
+            let state = Arc::clone(&state);
+            let body = publish_body(&metadata("demo", version), &crate_archive("demo", version));
+            tasks.push(tokio::spawn(async move {
+                let server = server(state);
+                let response = server
+                    .put("/api/cargo/hosted/api/v1/crates/new")
+                    .add_header("authorization", "token-alice")
+                    .content_type("application/octet-stream")
+                    .bytes(body.into())
+                    .await;
+                status_detail(response)
+            }));
+        }
+        let mut outcomes = Vec::new();
+        for task in tasks {
+            outcomes.push(task.await.expect("发布任务失败"));
+        }
+        outcomes
+    };
+    assert!(
+        outcomes.iter().all(|(status, _)| *status == 200),
+        "并发发布出现非 200 响应：{outcomes:?}"
+    );
+    let stored = crate_version::Entity::find()
+        .count(&database)
+        .await
+        .expect("统计版本失败");
+    assert_eq!(stored, 2, "两个版本都应入库");
+    let owners = cargo_crate_owner::Entity::find()
+        .count(&database)
+        .await
+        .expect("统计 owner 失败");
+    assert_eq!(owners, 1, "owner 只能登记一条");
+}
+
+/// 并发发布同一版本：至多一个成功，其余必须返回 409 CrateVersionExists。
+///
+/// 回归缺陷 2：唯一索引兜底冲突曾因不识别 SQLite 的
+/// `UNIQUE constraint failed` 而被映射成 500。
+#[tokio::test]
+async fn concurrent_publish_of_same_version_returns_conflict() {
+    let Some((state, database)) = prepare().await else {
+        return;
+    };
+    // 直接在测试运行时上 spawn，4 个请求竞争同一版本。
+    let outcomes = {
+        let mut tasks = Vec::new();
+        for _ in 0..4 {
+            let state = Arc::clone(&state);
+            let body = publish_body(&metadata("demo", "0.1.0"), &crate_archive("demo", "0.1.0"));
+            tasks.push(tokio::spawn(async move {
+                let server = server(state);
+                let response = server
+                    .put("/api/cargo/hosted/api/v1/crates/new")
+                    .content_type("application/octet-stream")
+                    .bytes(body.into())
+                    .await;
+                status_detail(response)
+            }));
+        }
+        let mut outcomes = Vec::new();
+        for task in tasks {
+            outcomes.push(task.await.expect("发布任务失败"));
+        }
+        outcomes
+    };
+    assert_eq!(
+        outcomes.iter().filter(|(status, _)| *status == 200).count(),
+        1,
+        "并发发布同一版本应恰好成功一次：{outcomes:?}"
+    );
+    for (status, detail) in &outcomes {
+        assert!(
+            *status == 200 || (*status == 409 && detail == "crate 版本已存在"),
+            "重复版本应返回 409 CrateVersionExists：{outcomes:?}"
+        );
+    }
+    let stored = crate_version::Entity::find()
+        .count(&database)
+        .await
+        .expect("统计版本失败");
+    assert_eq!(stored, 1, "同一版本只能入库一次");
+}
+
 /// 许可证过滤：表达式不满足允许清单时拒绝发布，返回 422。
 #[tokio::test]
 async fn publish_rejects_license_outside_allow_list() {

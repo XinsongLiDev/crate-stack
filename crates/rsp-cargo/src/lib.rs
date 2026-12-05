@@ -2,6 +2,7 @@
 
 pub mod bundle;
 pub mod chunk_upload;
+pub mod db_error;
 pub mod download;
 pub mod export_task;
 pub mod governance;

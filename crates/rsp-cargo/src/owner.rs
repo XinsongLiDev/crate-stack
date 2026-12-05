@@ -10,8 +10,8 @@ use rsp_infra::entity::cargo_crate_owner::{self, Column as OwnerColumn, Entity a
 use rsp_infra::entity::cargo_user::{self, Column as UserColumn, Entity as UserEntity};
 use rsp_infra::entity::crate_version::{Column as VersionColumn, Entity as VersionEntity};
 use sea_orm::{
-    ActiveModelTrait, ColumnTrait, ConnectionTrait, DatabaseConnection, EntityTrait, QueryFilter,
-    QueryOrder, Set, TransactionError, TransactionTrait,
+    ColumnTrait, ConnectionTrait, DatabaseConnection, EntityTrait, QueryFilter, QueryOrder, Set,
+    TransactionError, TransactionTrait,
 };
 
 use crate::index::CargoIndexPath;
@@ -265,6 +265,12 @@ async fn require_manage_permission<C: ConnectionTrait>(
 }
 
 /// 插入一条 owner 记录。
+///
+/// 并发发布同一 crate 的不同版本时，多个事务可能同时读到空 owner 列表并
+/// 尝试登记同一个发布者。这里对唯一索引 `uk_cargo_owner_registry_crate_login`
+/// 使用 `ON CONFLICT DO NOTHING`：冲突时不产生数据库错误，既保证 owner 只
+/// 登记一条，也避免捕获唯一约束异常导致 Postgres 事务进入 aborted 状态、
+/// 连带后续 artifact 登记失败并被回滚成 500。
 async fn insert_owner<C: ConnectionTrait>(
     db: &C,
     registry_code: &str,
@@ -279,8 +285,16 @@ async fn insert_owner<C: ConnectionTrait>(
         created_at: Set(Utc::now().fixed_offset()),
         ..Default::default()
     };
-    active.insert(db).await.map_err(map_db_error)?;
-    Ok(())
+    OwnerEntity::insert(active)
+        .on_conflict_do_nothing_on([
+            OwnerColumn::RegistryCode,
+            OwnerColumn::CrateName,
+            OwnerColumn::OwnerLogin,
+        ])
+        .exec(db)
+        .await
+        .map(|_| ())
+        .map_err(map_db_error)
 }
 
 /// 判断用户是否已在 owner 列表内：存在用户 ID 时同时比对 ID 与登录名。

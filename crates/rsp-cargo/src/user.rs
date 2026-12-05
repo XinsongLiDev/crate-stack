@@ -14,6 +14,7 @@ use sea_orm::{
 };
 use sha2::{Digest, Sha256};
 
+use crate::db_error::is_unique_violation;
 use crate::model::{CargoUserCreateRequest, CargoUserResponse, CargoUserUpdateRequest};
 
 /// 用户名最小长度。
@@ -317,14 +318,6 @@ fn to_response(model: &cargo_user::Model, token: Option<String>) -> CargoUserRes
         created_at: model.created_at.with_timezone(&Utc),
         updated_at: model.updated_at.with_timezone(&Utc),
         last_used_at: model.last_used_at.map(|value| value.with_timezone(&Utc)),
-    }
-}
-
-fn is_unique_violation(error: &DbErr) -> bool {
-    match error {
-        DbErr::RecordNotInserted => true,
-        DbErr::Query(sea_orm::RuntimeErr::Internal(message)) => message.contains("duplicate key"),
-        _ => false,
     }
 }
 
