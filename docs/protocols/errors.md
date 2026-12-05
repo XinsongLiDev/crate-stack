@@ -298,6 +298,7 @@
 | 289 | `WEBHOOK_SECRET_INVALID` | BAD REQUEST | Webhook 签名密钥不合法 |
 | 290 | `WEBHOOK_URL_EXISTS` | CONFLICT | Webhook 回调地址已存在 |
 | 291 | `WEBHOOK_URL_INVALID` | BAD REQUEST | Webhook 回调地址不合法 |
+| 292 | `CARGO_PUBLISH_CONCURRENCY_LIMIT` | TOO MANY REQUESTS | Cargo 发布并发数已达上限，请稍后重试 |
 
 ## 约束
 

@@ -19,7 +19,7 @@ use rsp_cargo::{
     CargoSearchService, CrateVersionView, LicenseFilter, format_http_date, is_not_modified,
     normalize_registry_code, read_payload_async, resolve_public_base_url,
 };
-use rsp_common::{ApiResult, AppError, PageResult};
+use rsp_common::{ApiResult, AppError, ErrorCode, PageResult};
 use serde::Deserialize;
 use tokio_util::io::StreamReader;
 use utoipa::openapi::path::HttpMethod;
@@ -647,6 +647,10 @@ async fn publish(
     publisher: Option<Extension<CargoUser>>,
     request: axum::extract::Request,
 ) -> Response {
+    let _publish_permit = match state.try_cargo_publish_permit() {
+        Some(permit) => permit,
+        None => return cargo_error(AppError::new(ErrorCode::CargoPublishConcurrencyLimit)),
+    };
     let database = match state.require_database() {
         Ok(database) => database.clone(),
         Err(error) => return cargo_error(error),

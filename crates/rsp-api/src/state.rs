@@ -2,6 +2,8 @@
 
 use std::sync::Arc;
 
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+
 use rsp_cargo::{CargoIndexService, CargoProxyIndexProvider};
 use rsp_config::Config;
 use rsp_infra::{ExportCapacityGuard, LocalStorage};
@@ -21,6 +23,8 @@ pub struct AppState {
     database: Option<DatabaseConnection>,
     storage: LocalStorage,
     cargo_index: Option<Arc<CargoIndex>>,
+    /// Cargo publish 并发闸门，限制同时占用 DB 连接与阻塞线程池的发布请求数。
+    cargo_publish_permits: Arc<Semaphore>,
     export_capacity: Arc<ExportCapacityGuard>,
     job_queue: Option<Arc<JobQueue>>,
     proxy_presets: Arc<ProxyPresetRegistry>,
@@ -37,12 +41,14 @@ impl AppState {
         let storage = storage_of(&config);
         let export_capacity = ExportCapacityGuard::from_config(&config);
         let search_max_entries = config.search.cache_max_entries;
+        let cargo_publish_permits = Arc::new(Semaphore::new(cargo_publish_permit_count(&config)));
         Arc::new(Self {
             config: Arc::new(config),
             started_at: chrono::Utc::now(),
             database: None,
             storage,
             cargo_index: None,
+            cargo_publish_permits,
             export_capacity,
             job_queue: None,
             proxy_presets: Arc::new(ProxyPresetRegistry::builtin()),
@@ -72,6 +78,7 @@ impl AppState {
         );
         let export_capacity = ExportCapacityGuard::from_config(&config);
         let search_max_entries = config.search.cache_max_entries;
+        let cargo_publish_permits = Arc::new(Semaphore::new(cargo_publish_permit_count(&config)));
         let job_queue = if config.job_queue.enabled {
             Some(JobQueue::new(&config.job_queue))
         } else {
@@ -83,6 +90,7 @@ impl AppState {
             database: Some(database),
             storage,
             cargo_index: Some(cargo_index),
+            cargo_publish_permits,
             export_capacity,
             job_queue,
             proxy_presets: Arc::new(ProxyPresetRegistry::builtin()),
@@ -182,6 +190,7 @@ impl AppState {
             database: self.database.clone(),
             storage: self.storage.clone(),
             cargo_index: self.cargo_index.clone(),
+            cargo_publish_permits: Arc::clone(&self.cargo_publish_permits),
             export_capacity: Arc::clone(&self.export_capacity),
             job_queue: self.job_queue.clone(),
             proxy_presets: presets,
@@ -189,6 +198,16 @@ impl AppState {
             metrics: Arc::clone(&self.metrics),
             rustup_dirty_counters: Arc::clone(&self.rustup_dirty_counters),
         })
+    }
+
+    /// 尝试获取一个 Cargo publish 并发许可，已满时立即返回 None。
+    ///
+    /// 使用非阻塞获取，使超出阈值的请求直接返回 429，而不是在队列里等待
+    /// 数据库连接超时后被计为 500。
+    pub fn try_cargo_publish_permit(&self) -> Option<OwnedSemaphorePermit> {
+        Arc::clone(&self.cargo_publish_permits)
+            .try_acquire_owned()
+            .ok()
     }
 
     /// Cargo sparse index 服务，未初始化时为 None。
@@ -207,7 +226,40 @@ impl AppState {
     }
 }
 
+/// publish 并发许可数：约为数据库连接池的 60%，至少 1。
+///
+/// 留出 40% 连接给读请求与后台任务，避免批量发布打满连接池后
+/// 索引与检索请求一起排队。
+fn cargo_publish_permit_count(config: &Config) -> usize {
+    std::cmp::max(1, config.database.max_connections as usize * 3 / 5)
+}
+
 /// 依据配置构造本地存储句柄。
 fn storage_of(config: &Config) -> LocalStorage {
     LocalStorage::new(config.storage.root.clone(), config.storage.fsync)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn publish_permit_count_is_fraction_of_pool() {
+        let mut config = Config::default();
+        config.database.max_connections = 20;
+        assert_eq!(cargo_publish_permit_count(&config), 12);
+        config.database.max_connections = 1;
+        assert_eq!(cargo_publish_permit_count(&config), 1);
+    }
+
+    #[test]
+    fn publish_permits_drain_without_waiting() {
+        let mut config = Config::default();
+        config.database.max_connections = 3;
+        let state = AppState::new(config);
+        let first = state.try_cargo_publish_permit().expect("first permit");
+        assert!(state.try_cargo_publish_permit().is_none());
+        drop(first);
+        assert!(state.try_cargo_publish_permit().is_some());
+    }
 }

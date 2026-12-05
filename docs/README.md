@@ -10,7 +10,7 @@
 3. [protocols/http.md](protocols/http.md) —— 统一响应、分页、错误、requestId
 4. [protocols/api.md](protocols/api.md) —— 全量端点清单
 5. [protocols/openapi.md](protocols/openapi.md) —— OpenAPI 文档与 Swagger UI
-6. [protocols/errors.md](protocols/errors.md) —— 291 条稳定错误码
+6. [protocols/errors.md](protocols/errors.md) —— 292 条稳定错误码
 7. [protocols/enums.md](protocols/enums.md) —— 稳定 int 枚举协议
 8. [architecture/storage.md](architecture/storage.md) —— 存储目录布局与生命周期
 9. [architecture/data-model.md](architecture/data-model.md) —— 数据库表与索引
@@ -22,9 +22,10 @@
 15. [decisions/0001-rust-architecture.md](decisions/0001-rust-architecture.md) —— Rust 服务端架构基线
 16. [decisions/0002-config-and-profiles.md](decisions/0002-config-and-profiles.md) —— 配置模型与部署模式
 17. [decisions/0003-database-and-packaging.md](decisions/0003-database-and-packaging.md) —— 数据库双后端与多平台打包
-18. [operations/performance-report.md](operations/performance-report.md) —— 大样本导入导出性能与 RSS 实测
-19. [operations/monitoring.md](operations/monitoring.md) —— 运行指标接口、采集口径与外部监控接入
-20. [../web/README.md](../web/README.md) —— Web 管理端（Vue 3）的开发、构建与接口约定
+18. [decisions/0004-cargo-publish-admission.md](decisions/0004-cargo-publish-admission.md) —— Cargo 发布并发准入与索引缓存失效
+19. [operations/performance-report.md](operations/performance-report.md) —— 大样本导入导出性能与 RSS 实测
+20. [operations/monitoring.md](operations/monitoring.md) —— 运行指标接口、采集口径与外部监控接入
+21. [../web/README.md](../web/README.md) —— Web 管理端（Vue 3）的开发、构建与接口约定
 
 ## 目录约定
 

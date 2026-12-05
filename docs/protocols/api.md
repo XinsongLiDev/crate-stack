@@ -797,7 +797,9 @@ yank 与 unyank 为 `DELETE` / `PUT .../api/v1/crates/{name}/{version}/{yank|uny
 
 请求体按流式解析：crate 内容分块写入 `data/tmp` 下的临时文件，内存占用与上传体积无关；路由层请求体上限为 `269484040` 字节（元数据 1 MiB + crate 256 MiB + 8），不读取 `server.request_body_limit_bytes`。
 
-发布流程：校验元数据 → 读包内 `Cargo.toml` 并比对名称与版本（不一致 `CRATE_METADATA_MISMATCH`）→ owner 权限校验 → 按 `semver_key` 查重（存在 `CRATE_VERSION_EXISTS`）→ 落盘到 `cargo/hosted/{registry}/{crate}/{version}/{uuid}-{crate}-{version}.crate` → 单事务写入 `crate_version`、`cargo_crate_owner` 与 `artifact`（按 `(kind=1, sha256)` 去重，`source=5`）→ 失效该 registry 索引缓存。事务失败会删除已落盘文件。
+发布流程：获取并发许可 → 校验元数据 → 读包内 `Cargo.toml` 并比对名称与版本（不一致 `CRATE_METADATA_MISMATCH`）→ owner 权限校验 → 按 `semver_key` 查重（存在 `CRATE_VERSION_EXISTS`）→ 落盘到 `cargo/hosted/{registry}/{crate}/{version}/{uuid}-{crate}-{version}.crate` → 单事务写入 `crate_version`、`cargo_crate_owner` 与 `artifact`（按 `(kind=1, sha256)` 去重，`source=5`，owner 与 artifact 均用 `ON CONFLICT DO NOTHING` 保持幂等）→ 按 crate 精确失效 sparse index 缓存。事务失败会删除已落盘文件。
+
+并发准入：本端点在进程内持有并发许可，许可数为 `database.max_connections` 的 60%（向下取整，至少 1，默认 20 连接时 12）。许可耗尽时直接返回 HTTP 429 与错误码 `CARGO_PUBLISH_CONCURRENCY_LIMIT`，不排队等待数据库连接。详见 [../decisions/0004-cargo-publish-admission.md](../decisions/0004-cargo-publish-admission.md)。
 
 响应为 `{"warnings":{"invalid_categories":[],"invalid_badges":[],"other":[]}}`：分类不在内置 crates.io 分类表（59 个 slug）时原样回传；徽章地址只收集含 `://` 的字符串，非 `https://` 开头即告警。
 

@@ -232,6 +232,8 @@ retry_backoff_ms = 30000
 | `[import_staging]` | `ImportStagingConfig` | 已实现，`cleanup_delay_ms` 必须大于 0 |
 | `[job_queue]` | `JobQueueConfig` | 已实现，`worker_count`、`queue_capacity`、`recover_lookback_ms` 必须大于 0 |
 
+`PUT /api/cargo/{registry}/api/v1/crates/new`（Cargo publish）带进程内并发闸门：并发许可数为 `database.max_connections` 的 60%（向下取整，至少 1），默认 20 连接时为 12。超出许可的请求立即返回 HTTP 429 与错误码 `CARGO_PUBLISH_CONCURRENCY_LIMIT`，不排队等待数据库连接。该闸门为进程级，多实例部署时每个实例独立计数。
+
 约束：
 
 - `server.request_timeout_ms` 是单个管理端请求的统一超时预算（默认 30000，单位毫秒；0 表示不限制），对同步导出/大包导入等长耗时端点同样生效。导出大仓库或导入 4 GiB 单卷时，应先把该值调大（例如 600000）或设为 0，并配合 `export_capacity` 的磁盘容量校核；同步过的大包建议优先改用 `POST /api/cargo-repositories/export-tasks` / `POST /api/rustup/export-tasks` 异步任务端点。

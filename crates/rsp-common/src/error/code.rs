@@ -356,6 +356,7 @@ error_codes! {
     WebhookSecretInvalid => ("WEBHOOK_SECRET_INVALID", 400, "Webhook 签名密钥不合法"),
     WebhookUrlExists => ("WEBHOOK_URL_EXISTS", 409, "Webhook 回调地址已存在"),
     WebhookUrlInvalid => ("WEBHOOK_URL_INVALID", 400, "Webhook 回调地址不合法"),
+    CargoPublishConcurrencyLimit => ("CARGO_PUBLISH_CONCURRENCY_LIMIT", 429, "Cargo 发布并发数已达上限，请稍后重试"),
 }
 
 #[cfg(test)]
@@ -378,6 +379,7 @@ mod tests {
             "REQUEST TIMEOUT" => 408,
             "REQUESTED RANGE NOT SATISFIABLE" => 416,
             "SERVICE UNAVAILABLE" => 503,
+            "TOO MANY REQUESTS" => 429,
             "UNAUTHORIZED" => 401,
             "UNPROCESSABLE ENTITY" => 422,
             _ => return None,
@@ -397,8 +399,8 @@ mod tests {
     }
 
     #[test]
-    fn catalog_has_291_entries() {
-        assert_eq!(ErrorCode::ALL.len(), 291);
+    fn catalog_has_292_entries() {
+        assert_eq!(ErrorCode::ALL.len(), 292);
     }
 
     #[test]
