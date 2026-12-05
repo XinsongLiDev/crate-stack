@@ -472,6 +472,22 @@ pub struct RustupMultiVolumeUploadSessionResponse {
     pub uploaded_volumes: Vec<i32>,
 }
 
+/// 单个分卷的分片上传进度。
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct RustupVolumeChunkProgressResponse {
+    /// 已落盘的分片索引，升序去重，供断点续传跳过。
+    pub uploaded_chunks: Vec<i32>,
+    /// 已落盘分片的字节合计。
+    pub uploaded_bytes: i64,
+    /// 本卷按服务端分片大小切出的分片总数。
+    pub total_chunks: i32,
+    /// 本卷总字节数（清单记录值）。
+    pub total_bytes: i64,
+    /// 服务端使用的分片大小，客户端必须按它切片。
+    pub chunk_size: i64,
+}
+
 /// 导出结果。
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]

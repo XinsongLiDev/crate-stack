@@ -26,6 +26,8 @@ use crate::state::AppState;
 
 /// 分片上传路径前缀；该前缀由分片上传专用超时单独计时。
 const CHUNK_UPLOAD_PREFIX: &str = "/api/chunk-uploads";
+/// rustup 仓库包路径前缀；单卷可达数 GiB，弱网下一个请求远超全局 30 秒，改由上传超时层计时。
+const RUSTUP_UPLOAD_PREFIX: &str = "/api/rustup-repositories";
 
 /// 构建全部路由（已套通用中间件）。
 pub fn build_router(state: Arc<AppState>) -> Router {
@@ -38,7 +40,8 @@ pub fn build_router(state: Arc<AppState>) -> Router {
     // 否则错误率会漏掉这几类最常见的失败。
     with_configured_layers(
         with_admin_auth(build_routes(state), auth),
-        timeout_layer(timeout_ms).map(|layer| layer.without_paths([CHUNK_UPLOAD_PREFIX])),
+        timeout_layer(timeout_ms)
+            .map(|layer| layer.without_paths([CHUNK_UPLOAD_PREFIX, RUSTUP_UPLOAD_PREFIX])),
         cors,
     )
     .layer(metrics)
@@ -61,11 +64,16 @@ pub fn build_routes(state: Arc<AppState>) -> Router {
         routes::cargo_repository::body_limit_layer(state.config().server.request_body_limit_bytes),
     );
     // 分片上传单请求最大 512 MiB；rustup 离线包导入单卷可达数 GiB，同样需要放开默认上限。
-    let rustup_repository = routes::rustup_repository::routes().layer(
+    let mut rustup_repository = routes::rustup_repository::routes().layer(
         routes::rustup_repository::rustup_bundle_body_limit_layer(
             state.config().server.request_body_limit_bytes,
         ),
     );
+    // 整卷上传与卷内分片沿用分片上传的超时口径：全局 30 秒对弱网下的 GiB 级请求不够。
+    // 与 chunk_upload 同理，必须在合并进总路由之前单独叠加。
+    if let Some(upload_timeout) = upload_timeout_layer(&state) {
+        rustup_repository = rustup_repository.layer(upload_timeout);
+    }
     let mut chunk_upload =
         routes::chunk_upload::routes().layer(routes::chunk_upload::chunk_body_limit_layer(
             state.config().server.request_body_limit_bytes,

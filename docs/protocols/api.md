@@ -360,6 +360,10 @@
 | POST | `/api/rustup-repositories/{repositoryCode}/import-multivolume-sessions` |
 | GET | `/api/rustup-repositories/{repositoryCode}/import-multivolume-sessions/{uploadId}` |
 | POST | `/api/rustup-repositories/{repositoryCode}/import-multivolume-sessions/{uploadId}/volumes/{volumeIndex}` |
+| GET | `/api/rustup-repositories/{repositoryCode}/import-multivolume-sessions/{uploadId}/volumes/{volumeIndex}/chunks` |
+| DELETE | `/api/rustup-repositories/{repositoryCode}/import-multivolume-sessions/{uploadId}/volumes/{volumeIndex}/chunks` |
+| POST | `/api/rustup-repositories/{repositoryCode}/import-multivolume-sessions/{uploadId}/volumes/{volumeIndex}/chunks/{chunkIndex}` |
+| POST | `/api/rustup-repositories/{repositoryCode}/import-multivolume-sessions/{uploadId}/volumes/{volumeIndex}/complete` |
 | POST | `/api/rustup-repositories/{repositoryCode}/import-multivolume-sessions/{uploadId}/complete` |
 | GET | `/api/rustup-repositories/{repositoryCode}/export` |
 | POST | `/api/rustup-repositories/{repositoryCode}/export` |
@@ -390,9 +394,14 @@
 **多卷上传会话**（会话目录 `tmp/rustup-multivolume-upload/{uploadId}`，`uploadId` 为清单与筛选条件字节的 SHA-256 小写十六进制）：
 
 1. `POST .../import-multivolume-sessions` 提交 `{manifest, selection}`，校验 `totalVolumes` 与 `volumes` 数量一致、索引连续、文件名安全、`sizeBytes > 0`、`sha256` 为 64 位十六进制；返回 `{uploadId, uploadedVolumes}`。
-2. `POST .../{uploadId}/volumes/{volumeIndex}` 逐卷上传（multipart 字段 `file`）：文件名必须与清单一致，写入后比对大小与 SHA-256，不符删除临时文件并返回 `RUSTUP_UPLOAD_VOLUME_CHECKSUM_MISMATCH`；`uploadedVolumes` 只比对文件大小，不重算摘要。
-3. `POST .../{uploadId}/complete` 校验分卷齐全后调用多卷导入，成功后删除会话目录；再次查询该会话返回 `RUSTUP_UPLOAD_NOT_FOUND`。
-4. `GET .../{uploadId}` 返回会话状态；会话 `manifest.json` 的修改时间超过 `chunk_upload.session_ttl_ms`（默认 24 小时）后由后台任务按 `chunk_upload.cleanup_delay_ms`（默认 15 分钟）周期清理。
+2. `POST .../{uploadId}/volumes/{volumeIndex}` 整卷上传（multipart 字段 `file`）：文件名必须与清单一致，请求体直接流式写到会话目录的暂存名 `volumes/{index}.tar.part.tmp-{uuid}`，写入后比对大小与 SHA-256，不符删除暂存文件并返回 `RUSTUP_UPLOAD_VOLUME_CHECKSUM_MISMATCH`；通过则一次原子改名就位为 `volumes/{index}.tar`。`uploadedVolumes` 只比对文件大小，不重算摘要。
+3. **卷内分片**（单卷超过分片阈值或弱网需要断点续传时使用，与第 2 步二选一）：
+   - `GET .../volumes/{volumeIndex}/chunks` 返回 `{uploadedChunks, uploadedBytes, totalChunks, totalBytes, chunkSize}`；`chunkSize` 固定取 `chunk_upload.default_chunk_size`（默认 `67108864`），`totalChunks = ceil(sizeBytes / chunkSize)`，客户端据此切片并跳过 `uploadedChunks` 中已完成的索引。
+   - `POST .../volumes/{volumeIndex}/chunks/{chunkIndex}`（multipart 字段 `file`）上传单个分片，请求体直接流式写到 `volumes/{index}.tar.part.{chunkIndex}.tmp-{uuid}` 后原子改名为 `volumes/{index}.tar.part.{chunkIndex}`；同一索引重复上传覆盖旧内容。`chunkIndex` 必须落在 `0..totalChunks`，越界返回 `RUSTUP_UPLOAD_VOLUME_INVALID`（400，「分片索引超出本卷范围」）；分片全部落盘前整卷不算已上传，`uploadedVolumes` 保持不含该卷。
+   - `POST .../volumes/{volumeIndex}/complete` 按索引顺序合并分片到暂存名，校验总字节数与清单 `sizeBytes` 一致、SHA-256 与清单一致后原子改名为 `volumes/{index}.tar` 并删除分片残留；分片缺号、总数不符或摘要不符分别返回 `RUSTUP_UPLOAD_INCOMPLETE`（409）与 `RUSTUP_UPLOAD_VOLUME_CHECKSUM_MISMATCH`（400）。该端点**只落盘不触发导入**。
+   - `DELETE .../volumes/{volumeIndex}/chunks` 删除该卷全部分片，用于放弃续传重新开始。
+4. `POST .../{uploadId}/complete` 校验分卷齐全后调用多卷导入，成功后删除会话目录；再次查询该会话返回 `RUSTUP_UPLOAD_NOT_FOUND`。
+5. `GET .../{uploadId}` 返回会话状态；会话 `manifest.json` 的修改时间超过 `chunk_upload.session_ttl_ms`（默认 24 小时）后由后台任务按 `chunk_upload.cleanup_delay_ms`（默认 15 分钟）周期清理。
 
 `GET /{repositoryCode}/exports/{fileName}` 下载已导出的包文件，文件名含 `/`、`\`、`..` 时返回 `RUSTUP_EXPORT_FILE_NAME_INVALID`。
 
@@ -480,7 +489,7 @@
 
 实现位于 `crates/rsp-api/src/openapi/`：路径与 axum 路由同源声明（各路由模块 `routes()` 里的
 `DocumentedRoutes::documented`），组件 schema 手写构造（不使用 `ToSchema` 派生），
-共 102 条路径、47 个组件 schema、20 个分组标签。详细约定见 [openapi.md](openapi.md)。
+共 105 条路径、48 个组件 schema、20 个分组标签。详细约定见 [openapi.md](openapi.md)。
 ## WebhookController
 
 基址：`/api/webhooks`

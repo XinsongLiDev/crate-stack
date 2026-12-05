@@ -18,7 +18,7 @@ use rsp_rustup::bundle::{
     RustupMultiVolumeUploadSessionRequest, RustupMultiVolumeUploadSessionResponse,
     RustupRepositoryExportPlanner, RustupRepositoryExportSelection, RustupRepositoryExportService,
     RustupRepositoryImportSelection, RustupRepositoryMultiVolumeExportResponse,
-    RustupRepositoryV2Importer, RustupSnapshotImportResponse,
+    RustupRepositoryV2Importer, RustupSnapshotImportResponse, RustupVolumeChunkProgressResponse,
 };
 use serde::Deserialize;
 use utoipa::openapi::path::HttpMethod;
@@ -26,8 +26,7 @@ use utoipa::openapi::path::HttpMethod;
 use crate::error::ApiError;
 use crate::middleware::current_request_id;
 use crate::multipart_stream::{
-    create_temp_directory, stream_field_to_file, stream_named_field_to_file,
-    stream_named_field_to_file_with_name,
+    stream_field_to_file, stream_named_field_to_file, stream_named_field_to_file_with_name,
 };
 use crate::openapi::documented::DocumentedRoutes;
 use crate::openapi::support::{
@@ -132,6 +131,77 @@ pub fn routes() -> DocumentedRoutes {
                 with_ok(ok(Some(reference("RustupMultiVolumeUploadSessionResponse")))),
             ),
             ],
+        )
+        .documented(
+            "/api/rustup-repositories/{repository_code}/import-multivolume-sessions/{upload_id}/volumes/{volume_index}/chunks",
+            get(get_volume_chunk_progress).delete(discard_volume_chunks),
+            vec![
+                op(
+                    HttpMethod::Get,
+                    "getRustupVolumeChunkProgress",
+                    "rustup 仓库包",
+                    "查询分卷分片上传进度",
+                    "返回已落盘分片索引、已上传字节数与服务端分片大小，供断点续传跳过已完成分片。",
+                    vec![
+                        path_param("repository_code", "rustup 仓库编码"),
+                        path_param("upload_id", "上传会话 ID"),
+                        path_id("volume_index", "卷索引，从 0 开始"),
+                    ],
+                    None,
+                    with_ok(ok(Some(reference("RustupVolumeChunkProgressResponse")))),
+                ),
+                op(
+                    HttpMethod::Delete,
+                    "discardRustupVolumeChunks",
+                    "rustup 仓库包",
+                    "丢弃分卷分片",
+                    "删除该卷已上传的全部分片，用于重新开始一次分片上传。",
+                    vec![
+                        path_param("repository_code", "rustup 仓库编码"),
+                        path_param("upload_id", "上传会话 ID"),
+                        path_id("volume_index", "卷索引，从 0 开始"),
+                    ],
+                    None,
+                    with_ok(ok(Some(reference("RustupMultiVolumeUploadSessionResponse")))),
+                ),
+            ],
+        )
+        .documented(
+            "/api/rustup-repositories/{repository_code}/import-multivolume-sessions/{upload_id}/volumes/{volume_index}/chunks/{chunk_index}",
+            post(upload_volume_chunk),
+            vec![op(
+                HttpMethod::Post,
+                "uploadRustupVolumeChunk",
+                "rustup 仓库包",
+                "上传分卷的单个分片",
+                "分片大小由 chunk_upload.default_chunk_size 决定，索引从 0 开始；重复上传同一索引覆盖旧内容。",
+                vec![
+                    path_param("repository_code", "rustup 仓库编码"),
+                    path_param("upload_id", "上传会话 ID"),
+                    path_id("volume_index", "卷索引，从 0 开始"),
+                    path_id("chunk_index", "分片索引，从 0 开始"),
+                ],
+                Some(multipart_body("file", "分片二进制内容")),
+                with_ok(ok(Some(reference("RustupMultiVolumeUploadSessionResponse")))),
+            )],
+        )
+        .documented(
+            "/api/rustup-repositories/{repository_code}/import-multivolume-sessions/{upload_id}/volumes/{volume_index}/complete",
+            post(complete_volume_chunks),
+            vec![op(
+                HttpMethod::Post,
+                "completeRustupVolumeChunks",
+                "rustup 仓库包",
+                "合并分卷分片并就位",
+                "按索引顺序合并分片，校验大小与 SHA-256 后落为 volumes/{index}.tar；不触发导入。",
+                vec![
+                    path_param("repository_code", "rustup 仓库编码"),
+                    path_param("upload_id", "上传会话 ID"),
+                    path_id("volume_index", "卷索引，从 0 开始"),
+                ],
+                None,
+                with_ok(ok(Some(reference("RustupMultiVolumeUploadSessionResponse")))),
+            )],
         )
         .documented(
             "/api/rustup-repositories/{repository_code}/import-multivolume-sessions/{upload_id}/complete",
@@ -325,26 +395,112 @@ async fn upload_volume(
     mut multipart: Multipart,
 ) -> Result<Json<ApiResult<RustupMultiVolumeUploadSessionResponse>>, ApiError> {
     normalize_repository_code(&repository_code)?;
-    let root = state
-        .storage()
-        .resolve(FsPath::new("tmp/rustup-volume-upload"))
+    let service = upload_service(&state)?;
+    // 直接流式写进会话目录的暂存名，随后由服务层校验并原子改名；
+    // 不再先落 tmp/rustup-volume-upload 再整卷复制，省掉一遍全量写盘。
+    let path = service
+        .volume_staging_path(&upload_id, volume_index)
         .map_err(ApiError::from)?;
-    let directory = create_temp_directory(&root).await?;
-    let path = directory.join("volume.tar");
     let streamed = stream_named_field_to_file_with_name(&mut multipart, "file", &path).await;
     let result = match streamed {
         Ok((_, 0, _)) => Err(ApiError::with_message(
             ErrorCode::RustupUploadVolumeInvalid,
             "卷文件名或内容不合法",
         )),
-        Ok((file_name, _, path)) => upload_service(&state)?
+        Ok((file_name, _, path)) => service
             .upload_volume(&upload_id, volume_index, &file_name, path)
             .await
             .map_err(ApiError::from),
         Err(error) => Err(error),
     };
-    cleanup_temp_directory(&directory).await;
+    if result.is_err() {
+        // 服务层只在拿到文件后才负责删除；字段缺失、超限等早期失败要由这里兜底，
+        // 否则会话目录里会残留 {index}.tar.part.tmp-{uuid}。
+        let _ = tokio::fs::remove_file(&path).await;
+    }
     let response = result?;
+    Ok(Json(ApiResult::ok(
+        response,
+        current_request_id().into_string(),
+    )))
+}
+
+/// 查询某卷的分片上传进度，供前端断点续传。
+async fn get_volume_chunk_progress(
+    State(state): State<Arc<AppState>>,
+    Path((repository_code, upload_id, volume_index)): Path<(String, String, i32)>,
+) -> Result<Json<ApiResult<RustupVolumeChunkProgressResponse>>, ApiError> {
+    normalize_repository_code(&repository_code)?;
+    let response = upload_service(&state)?
+        .volume_chunk_progress(&upload_id, volume_index)
+        .await
+        .map_err(ApiError::from)?;
+    Ok(Json(ApiResult::ok(
+        response,
+        current_request_id().into_string(),
+    )))
+}
+
+/// 丢弃某卷的全部分片，重新开始一次分片上传。
+async fn discard_volume_chunks(
+    State(state): State<Arc<AppState>>,
+    Path((repository_code, upload_id, volume_index)): Path<(String, String, i32)>,
+) -> Result<Json<ApiResult<RustupMultiVolumeUploadSessionResponse>>, ApiError> {
+    normalize_repository_code(&repository_code)?;
+    let response = upload_service(&state)?
+        .discard_volume_chunks(&upload_id, volume_index)
+        .await
+        .map_err(ApiError::from)?;
+    Ok(Json(ApiResult::ok(
+        response,
+        current_request_id().into_string(),
+    )))
+}
+
+/// 上传某卷的单个分片，multipart 字段名固定为 `file`。
+async fn upload_volume_chunk(
+    State(state): State<Arc<AppState>>,
+    Path((repository_code, upload_id, volume_index, chunk_index)): Path<(String, String, i32, i32)>,
+    mut multipart: Multipart,
+) -> Result<Json<ApiResult<RustupMultiVolumeUploadSessionResponse>>, ApiError> {
+    normalize_repository_code(&repository_code)?;
+    let service = upload_service(&state)?;
+    // 与其他上传端点一致：请求体直接流式写入会话目录的暂存名，服务层只负责原子改名。
+    let path = service
+        .volume_chunk_staging_path(&upload_id, volume_index, chunk_index)
+        .map_err(ApiError::from)?;
+    let streamed = stream_named_field_to_file(&mut multipart, "file", &path).await;
+    let result = match streamed {
+        Ok(0) => Err(ApiError::with_message(
+            ErrorCode::RustupUploadVolumeInvalid,
+            "分片内容为空",
+        )),
+        Ok(_) => service
+            .upload_volume_chunk(&upload_id, volume_index, chunk_index, path.clone())
+            .await
+            .map_err(ApiError::from),
+        Err(error) => Err(error),
+    };
+    if result.is_err() {
+        let _ = tokio::fs::remove_file(&path).await;
+    }
+    let response = result?;
+    Ok(Json(ApiResult::ok(
+        response,
+        current_request_id().into_string(),
+    )))
+}
+
+/// 合并某卷的全部分片并校验就位；只落盘，不触发导入。
+async fn complete_volume_chunks(
+    State(state): State<Arc<AppState>>,
+    Path((repository_code, upload_id, volume_index)): Path<(String, String, i32)>,
+) -> Result<Json<ApiResult<RustupMultiVolumeUploadSessionResponse>>, ApiError> {
+    normalize_repository_code(&repository_code)?;
+    let response = upload_service(&state)?
+        .complete_volume_chunks(&upload_id, volume_index)
+        .await
+        .map_err(ApiError::from)?;
     Ok(Json(ApiResult::ok(
         response,
         current_request_id().into_string(),

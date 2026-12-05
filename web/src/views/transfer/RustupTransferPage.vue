@@ -248,13 +248,38 @@
                 @change="onVolumeFiles"
               />
             </div>
+            <el-form :inline="true" label-width="96px" class="query-form">
+              <el-form-item label="上传方式">
+                <el-radio-group v-model="volumeUploadMode">
+                  <el-radio-button value="auto">自动</el-radio-button>
+                  <el-radio-button value="chunk">分片</el-radio-button>
+                  <el-radio-button value="direct">直传</el-radio-button>
+                </el-radio-group>
+                <span class="field-hint">自动模式下超过 64 MiB 的卷走分片，单卷失败可断点续传；并发 3 路、单分片失败自动退避重试 3 次</span>
+              </el-form-item>
+            </el-form>
             <div class="session-bar">
               <span class="field-hint">已上传卷：{{ uploadedVolumes.join(', ') || '无' }}</span>
               <el-button :icon="'Upload'" :loading="uploadingVolumes" :disabled="!sessionId || !volumeFiles.length" @click="uploadVolumes">
                 上传 {{ volumeFiles.length }} 个卷
               </el-button>
+              <el-button v-if="uploadingVolumes" :icon="'Close'" @click="cancelVolumeUpload">取消上传</el-button>
               <el-button type="primary" :loading="completing" :disabled="!sessionId" @click="completeSession">完成导入</el-button>
             </div>
+            <el-progress
+              v-if="uploadingVolumes && volumeUploadPercent > 0"
+              :percentage="volumeUploadPercent"
+              :stroke-width="12"
+              class="result-block"
+            />
+            <el-alert
+              v-if="volumeUploadHint"
+              :type="volumeUploadHintType"
+              :closable="false"
+              show-icon
+              :title="volumeUploadHint"
+              class="result-block"
+            />
           </template>
 
           <el-table v-if="importResults.length" :data="importResults" border stripe size="small" class="result-block">
@@ -286,8 +311,10 @@ import {
   fetchRustupImportSession,
   importRustupBundle,
   importRustupMultiVolumeBundle,
-  uploadRustupImportVolume
+  uploadRustupImportVolume,
+  uploadRustupVolumeInChunks
 } from '@/api/rustupBundle';
+import { AUTO_CHUNK_UPLOAD_THRESHOLD } from '@/api/chunkUpload';
 import {
   createRustupExportTask,
   downloadRustupExportArtifact,
@@ -344,6 +371,14 @@ const sessionId = ref('');
 const resumeUploadId = ref('');
 const uploadedVolumes = ref<number[]>([]);
 const volumeFiles = ref<File[]>([]);
+/** 卷上传方式：auto 按卷大小自动选择，chunk 强制分片，direct 强制整卷直传。 */
+const volumeUploadMode = ref<'auto' | 'chunk' | 'direct'>('auto');
+const volumeUploadPercent = ref(0);
+const volumeUploadHint = ref('');
+const volumeUploadHintType = ref<'info' | 'warning'>('info');
+
+/** 取消分片上传用；整卷直传不支持中途取消。 */
+let volumeUploadAbort: AbortController | null = null;
 const exportTaskId = ref('');
 const exportTask = ref<JobResponse | null>(null);
 const exportArtifacts = ref<RustupExportArtifact[]>([]);
@@ -676,18 +711,76 @@ function onVolumeFiles(files: File[]): void {
   volumeFiles.value = files;
 }
 
-/** 上传卷文件。 */
+/** 该卷是否走分片上传。 */
+function shouldChunkVolume(file: File): boolean {
+  if (volumeUploadMode.value === 'direct') {
+    return false;
+  }
+  if (volumeUploadMode.value === 'chunk') {
+    return true;
+  }
+  return file.size > AUTO_CHUNK_UPLOAD_THRESHOLD;
+}
+
+/** 上传卷文件：逐卷进行，每卷按大小自选分片或直传，分片进度汇总到整轮总字节数。 */
 async function uploadVolumes(): Promise<void> {
+  if (!sessionId.value) {
+    return;
+  }
+  const files = volumeFiles.value;
+  const totalBytes = files.reduce((sum, file) => sum + file.size, 0);
+  let finishedBytes = 0;
   uploadingVolumes.value = true;
+  volumeUploadPercent.value = 0;
+  volumeUploadHint.value = '';
+  const controller = new AbortController();
+  volumeUploadAbort = controller;
   try {
-    for (let index = 0; index < volumeFiles.value.length; index += 1) {
-      const session = await uploadRustupImportVolume(repositoryCode.value, sessionId.value, index, volumeFiles.value[index]);
-      uploadedVolumes.value = session.uploadedVolumes ?? uploadedVolumes.value;
+    for (let index = 0; index < files.length; index += 1) {
+      const file = files[index];
+      const base = finishedBytes;
+      if (shouldChunkVolume(file)) {
+        const session = await uploadRustupVolumeInChunks(repositoryCode.value, sessionId.value, index, file, {
+          signal: controller.signal,
+          onProgress: (uploadedBytes) => {
+            volumeUploadPercent.value =
+              totalBytes > 0 ? Math.round(((base + uploadedBytes) / totalBytes) * 100) : 0;
+          },
+          onRetry: (chunkIndex, attempt) => {
+            volumeUploadHintType.value = 'warning';
+            volumeUploadHint.value = `卷 ${index + 1} 第 ${chunkIndex + 1} 个分片上传失败，正在进行第 ${attempt} 次重试…`;
+          }
+        });
+        uploadedVolumes.value = session.uploadedVolumes ?? uploadedVolumes.value;
+      } else {
+        if (file.size > AUTO_CHUNK_UPLOAD_THRESHOLD) {
+          ElMessage.warning(`卷 ${index + 1} 超过 64 MiB 且选择了直传，弱网下单次请求失败需要整卷重传`);
+        }
+        const session = await uploadRustupImportVolume(repositoryCode.value, sessionId.value, index, file);
+        uploadedVolumes.value = session.uploadedVolumes ?? uploadedVolumes.value;
+      }
+      finishedBytes = base + file.size;
+      volumeUploadPercent.value = totalBytes > 0 ? Math.round((finishedBytes / totalBytes) * 100) : 0;
     }
+    volumeUploadHint.value = '';
     ElMessage.success('卷上传完成');
+  } catch (error) {
+    const message = (error as Error)?.message ?? '卷上传失败';
+    volumeUploadHintType.value = 'warning';
+    volumeUploadHint.value = message;
+    ElMessage.error(message);
+    throw error;
   } finally {
     uploadingVolumes.value = false;
+    volumeUploadAbort = null;
   }
+}
+
+/** 取消分片上传：已上传的分片保留在服务端，可用同一会话续传。 */
+function cancelVolumeUpload(): void {
+  volumeUploadAbort?.abort();
+  volumeUploadHintType.value = 'info';
+  volumeUploadHint.value = '上传已取消，已上传的分片仍保留在服务端，可用同一会话继续。';
 }
 
 /** 完成多卷导入。 */
@@ -699,6 +792,8 @@ async function completeSession(): Promise<void> {
     sessionId.value = '';
     uploadedVolumes.value = [];
     volumeFiles.value = [];
+    volumeUploadPercent.value = 0;
+    volumeUploadHint.value = '';
   } finally {
     completing.value = false;
   }

@@ -77,6 +77,10 @@ pub fn components() -> Components {
             rustup_upload_session_view(),
         )
         .schema(
+            "RustupVolumeChunkProgressResponse",
+            rustup_volume_chunk_progress_view(),
+        )
+        .schema(
             "RustupRepositoryMultiVolumeExportResponse",
             rustup_multivolume_export_view(),
         )
@@ -1232,6 +1236,26 @@ fn rustup_import_view() -> RefOr<Schema> {
             "metadataOnlyFiles",
             "updatedMetadata",
             "duplicateFiles",
+        ],
+    )
+}
+
+/// 卷内分片进度视图。
+fn rustup_volume_chunk_progress_view() -> RefOr<Schema> {
+    obj(
+        &[
+            ("uploadedChunks", array(integer())),
+            ("uploadedBytes", int64()),
+            ("totalChunks", integer()),
+            ("totalBytes", int64()),
+            ("chunkSize", int64()),
+        ],
+        &[
+            "uploadedChunks",
+            "uploadedBytes",
+            "totalChunks",
+            "totalBytes",
+            "chunkSize",
         ],
     )
 }

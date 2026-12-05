@@ -46,8 +46,18 @@ async fn seed_snapshot(
     root: &std::path::Path,
     version: &str,
 ) -> i64 {
-    let now = chrono::Utc::now().fixed_offset();
     let package = format!("rust-package-{version}").into_bytes();
+    seed_snapshot_with_package(database, root, version, package).await
+}
+
+/// 与 seed_snapshot 相同，但包文件内容由调用方给定，便于构造超过分片阈值的大包。
+async fn seed_snapshot_with_package(
+    database: &DatabaseConnection,
+    root: &std::path::Path,
+    version: &str,
+    package: Vec<u8>,
+) -> i64 {
+    let now = chrono::Utc::now().fixed_offset();
     let package_relative =
         format!("rustup/dist-cache/dist/{version}/rustc-{version}-x86_64.tar.xz");
     let package_path = root.join(&package_relative);
@@ -412,4 +422,161 @@ async fn multi_volume_export_takes_volume_limit_from_query() {
         text.contains("maxVolumeSizeBytes"),
         "请求体出现未声明字段时必须由 serde 拒绝，实际响应：{text}"
     );
+}
+
+/// 分卷可以按服务端下发的分片大小逐片上传：进度查询只返回已落盘分片，
+/// 合并完成后分卷才计入 uploadedVolumes，会话 complete 仍走正常导入。
+#[tokio::test]
+async fn multi_volume_upload_accepts_chunked_volume() {
+    let env = common::prepare_with(
+        common::EnvOptions::new("跳过 rustup 仓库离线包集成测试", "rsp_rustup_repository_it"),
+        |config| {
+            config.deployment.mode = rsp_config::DeploymentMode::Mixed;
+            config.server.public_base_url = Some("https://mirror.example.com".to_owned());
+            config.export_capacity.min_free_bytes = 0;
+            // 1 MiB 分片，配合 2.5 MiB 包文件即可覆盖多分片合并。
+            config.chunk_upload.default_chunk_size = 1024 * 1024;
+        },
+    )
+    .await;
+    let Some(env) = env else {
+        return;
+    };
+    let (state, database, root) = (env.state, env.database, env.root);
+    let package: Vec<u8> = (0..2_500_000u32).map(|value| (value % 251) as u8).collect();
+    seed_snapshot_with_package(&database, &root, "1.81.0", package).await;
+    let server = server(Arc::clone(&state));
+
+    let exported = server
+        .get("/api/rustup-repositories/rustup/export-multivolume")
+        .await;
+    exported.assert_status_ok();
+    let body: Value = exported.json();
+    assert_eq!(body["data"]["totalVolumes"], json!(1));
+    let manifest_name = body["data"]["manifestFileName"]
+        .as_str()
+        .expect("清单文件名")
+        .to_owned();
+    let volume_name = body["data"]["volumeFileNames"][0]
+        .as_str()
+        .expect("分卷文件名")
+        .to_owned();
+
+    let manifest: Value = serde_json::from_slice(
+        server
+            .get(&format!(
+                "/api/rustup-repositories/rustup/exports/{manifest_name}"
+            ))
+            .await
+            .as_bytes(),
+    )
+    .expect("解析多卷清单失败");
+    let volume = server
+        .get(&format!(
+            "/api/rustup-repositories/rustup/exports/{volume_name}"
+        ))
+        .await
+        .as_bytes()
+        .to_vec();
+
+    let created = server
+        .post("/api/rustup-repositories/rustup/import-multivolume-sessions")
+        .json(&json!({ "manifest": manifest }))
+        .await;
+    created.assert_status_ok();
+    let upload_id = created.json::<Value>()["data"]["uploadId"]
+        .as_str()
+        .expect("上传会话 ID")
+        .to_owned();
+    let chunks_url = format!(
+        "/api/rustup-repositories/rustup/import-multivolume-sessions/{upload_id}/volumes/0/chunks"
+    );
+
+    let progress = server.get(&chunks_url).await;
+    progress.assert_status_ok();
+    let body: Value = progress.json();
+    assert_eq!(body["data"]["uploadedChunks"], json!([]));
+    assert_eq!(body["data"]["uploadedBytes"], json!(0));
+    assert_eq!(body["data"]["totalBytes"], json!(volume.len() as i64));
+    let chunk_size = body["data"]["chunkSize"].as_i64().expect("分片大小");
+    assert_eq!(chunk_size, 1024 * 1024);
+    let total_chunks = body["data"]["totalChunks"].as_i64().expect("分片总数");
+    assert_eq!(
+        total_chunks,
+        (volume.len() as i64 + chunk_size - 1) / chunk_size
+    );
+    assert!(total_chunks > 1, "包文件必须跨多个分片才能覆盖合并路径");
+
+    let slices: Vec<&[u8]> = volume.chunks(chunk_size as usize).collect();
+    let first =
+        MultipartForm::new().add_part("file", Part::bytes(slices[0].to_vec()).file_name("chunk-0"));
+    let uploaded = server
+        .post(&format!(
+            "/api/rustup-repositories/rustup/import-multivolume-sessions/{upload_id}/volumes/0/chunks/0"
+        ))
+        .multipart(first)
+        .await;
+    uploaded.assert_status_ok();
+    // 分片未齐时整卷不算已上传。
+    let body: Value = uploaded.json();
+    assert_eq!(body["data"]["uploadedVolumes"], json!([]));
+
+    let progress = server.get(&chunks_url).await;
+    progress.assert_status_ok();
+    let body: Value = progress.json();
+    assert_eq!(body["data"]["uploadedChunks"], json!([0]));
+    assert_eq!(body["data"]["uploadedBytes"], json!(slices[0].len() as i64));
+
+    for (index, slice) in slices.iter().enumerate().skip(1) {
+        let form = MultipartForm::new().add_part(
+            "file",
+            Part::bytes((*slice).to_vec()).file_name(format!("chunk-{index}")),
+        );
+        let uploaded = server
+            .post(&format!(
+                "/api/rustup-repositories/rustup/import-multivolume-sessions/{upload_id}/volumes/0/chunks/{index}"
+            ))
+            .multipart(form)
+            .await;
+        uploaded.assert_status_ok();
+    }
+
+    // 越界分片必须在落盘前被拒绝。
+    let out_of_range =
+        MultipartForm::new().add_part("file", Part::bytes(vec![0u8; 8]).file_name("chunk-extra"));
+    let rejected = server
+        .post(&format!(
+            "/api/rustup-repositories/rustup/import-multivolume-sessions/{upload_id}/volumes/0/chunks/{total_chunks}"
+        ))
+        .multipart(out_of_range)
+        .await;
+    rejected.assert_status_bad_request();
+    let body: Value = rejected.json();
+    assert_eq!(body["code"], "RUSTUP_UPLOAD_VOLUME_INVALID");
+
+    let merged = server
+        .post(&format!(
+            "/api/rustup-repositories/rustup/import-multivolume-sessions/{upload_id}/volumes/0/complete"
+        ))
+        .await;
+    merged.assert_status_ok();
+    let body: Value = merged.json();
+    assert_eq!(body["data"]["uploadedVolumes"], json!([0]));
+
+    clear_snapshots(&database).await;
+    let completed = server
+        .post(&format!(
+            "/api/rustup-repositories/rustup/import-multivolume-sessions/{upload_id}/complete"
+        ))
+        .await;
+    completed.assert_status_ok();
+    let body: Value = completed.json();
+    assert_eq!(body["data"][0]["version"], "1.81.0");
+
+    let rows = rustup_snapshot::Entity::find()
+        .all(&database)
+        .await
+        .expect("查询快照失败");
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].version, "1.81.0");
 }

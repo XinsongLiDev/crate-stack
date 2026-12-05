@@ -554,6 +554,15 @@ export interface RustupMultiVolumeUploadSessionResponse {
   uploadedVolumes: number[];
 }
 
+/** 单卷分片上传进度，用于断点续传。 */
+export interface RustupVolumeChunkProgressResponse {
+  uploadedChunks: number[];
+  uploadedBytes: number;
+  totalChunks: number;
+  totalBytes: number;
+  chunkSize: number;
+}
+
 /** 多卷导出结果。 */
 export interface RustupRepositoryMultiVolumeExportResponse {
   manifestRelativePath: string;

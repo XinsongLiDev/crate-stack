@@ -1,11 +1,14 @@
-import { get, post, upload } from './http';
+import { del, get, post, upload } from './http';
 import { saveDownload } from './download';
+import { DEFAULT_CHUNK_SIZE } from './chunkUpload';
+import { DEFAULT_UPLOAD_CONCURRENCY, retryChunk, runConcurrently } from './uploadRetry';
 import type {
   RustupMultiVolumeUploadSessionResponse,
   RustupRepositoryExportSelection,
   RustupRepositoryImportSelection,
   RustupRepositoryMultiVolumeExportResponse,
-  RustupSnapshotImportResponse
+  RustupSnapshotImportResponse,
+  RustupVolumeChunkProgressResponse
 } from './types';
 
 /** 创建多卷导入会话。 */
@@ -35,6 +38,130 @@ export function uploadRustupImportVolume(
   return upload<RustupMultiVolumeUploadSessionResponse>(
     `/rustup-repositories/${repositoryCode}/import-multivolume-sessions/${uploadId}/volumes/${volumeIndex}`,
     form
+  );
+}
+
+/** 卷内分片上传选项。 */
+export interface RustupVolumeChunkOptions {
+  /** 并发上传的分片数，默认 {@link DEFAULT_UPLOAD_CONCURRENCY}。 */
+  concurrency?: number;
+  /** 单个分片的重试次数，默认 3 次。 */
+  retryLimit?: number;
+  /** 取消信号，中止后已传分片保留，可用同一会话续传。 */
+  signal?: AbortSignal;
+  /** 进度回调，参数为已上传字节数与本卷总字节数。 */
+  onProgress?: (uploadedBytes: number, totalBytes: number) => void;
+  /** 单分片重试前回调，便于界面显示「第 n 次重试」。 */
+  onRetry?: (chunkIndex: number, attempt: number, error: unknown) => void;
+}
+
+/**
+ * 分片上传单个分卷：先查进度跳过已传分片，再并发上传缺失分片，最后合并就位。
+ *
+ * 分片大小与总分片数一律以服务端返回为准，与服务端合并时的切分口径保持一致；
+ * 合并只把整卷落到会话目录，导入仍由 {@link completeRustupImportSession} 触发。
+ */
+export async function uploadRustupVolumeInChunks(
+  repositoryCode: string,
+  uploadId: string,
+  volumeIndex: number,
+  file: File,
+  options: RustupVolumeChunkOptions = {}
+): Promise<RustupMultiVolumeUploadSessionResponse> {
+  const progress = await fetchRustupVolumeChunkProgress(repositoryCode, uploadId, volumeIndex);
+  if (progress.totalBytes && progress.totalBytes !== file.size) {
+    throw new Error(
+      `分卷大小与上传会话清单不一致：清单 ${progress.totalBytes} 字节，所选文件 ${file.size} 字节`
+    );
+  }
+  const chunkSize = progress.chunkSize || DEFAULT_CHUNK_SIZE;
+  const totalChunks = progress.totalChunks || Math.ceil(file.size / chunkSize) || 1;
+  const uploaded = new Set(progress.uploadedChunks ?? []);
+  let uploadedBytes = progress.uploadedBytes ?? 0;
+  options.onProgress?.(uploadedBytes, file.size);
+  const pending: number[] = [];
+  for (let index = 0; index < totalChunks; index += 1) {
+    if (!uploaded.has(index)) {
+      pending.push(index);
+    }
+  }
+  await runConcurrently(pending, options.concurrency ?? DEFAULT_UPLOAD_CONCURRENCY, async (index) => {
+    const start = index * chunkSize;
+    const blob = file.slice(start, Math.min(start + chunkSize, file.size));
+    await retryChunk(
+      index,
+      async () => {
+        await uploadRustupVolumeChunk(
+          repositoryCode,
+          uploadId,
+          volumeIndex,
+          index,
+          blob,
+          `${file.name}.part${index}`,
+          options.signal
+        );
+      },
+      options
+    );
+    uploadedBytes += blob.size;
+    options.onProgress?.(uploadedBytes, file.size);
+  });
+  return completeRustupVolumeChunks(repositoryCode, uploadId, volumeIndex, options.signal);
+}
+
+/** 查询某卷的分片上传进度。 */
+export function fetchRustupVolumeChunkProgress(
+  repositoryCode: string,
+  uploadId: string,
+  volumeIndex: number
+): Promise<RustupVolumeChunkProgressResponse> {
+  return get<RustupVolumeChunkProgressResponse>(
+    `/rustup-repositories/${repositoryCode}/import-multivolume-sessions/${uploadId}/volumes/${volumeIndex}/chunks`
+  );
+}
+
+/** 丢弃某卷的全部分片，重新开始一次分片上传。 */
+export function discardRustupVolumeChunks(
+  repositoryCode: string,
+  uploadId: string,
+  volumeIndex: number
+): Promise<RustupMultiVolumeUploadSessionResponse> {
+  return del<RustupMultiVolumeUploadSessionResponse>(
+    `/rustup-repositories/${repositoryCode}/import-multivolume-sessions/${uploadId}/volumes/${volumeIndex}/chunks`
+  );
+}
+
+/** 上传某卷的单个分片。 */
+export function uploadRustupVolumeChunk(
+  repositoryCode: string,
+  uploadId: string,
+  volumeIndex: number,
+  chunkIndex: number,
+  blob: Blob,
+  fileName: string,
+  signal?: AbortSignal
+): Promise<RustupMultiVolumeUploadSessionResponse> {
+  const form = new FormData();
+  form.append('file', blob, fileName);
+  // 分片失败由分片层自行重试与汇总，避免每次重试都弹一次全局错误提示。
+  return upload<RustupMultiVolumeUploadSessionResponse>(
+    `/rustup-repositories/${repositoryCode}/import-multivolume-sessions/${uploadId}/volumes/${volumeIndex}/chunks/${chunkIndex}`,
+    form,
+    { signal, skipErrorMessage: true }
+  );
+}
+
+/** 合并某卷的分片并校验就位；只落盘，不触发导入。 */
+export function completeRustupVolumeChunks(
+  repositoryCode: string,
+  uploadId: string,
+  volumeIndex: number,
+  signal?: AbortSignal
+): Promise<RustupMultiVolumeUploadSessionResponse> {
+  return post<RustupMultiVolumeUploadSessionResponse>(
+    `/rustup-repositories/${repositoryCode}/import-multivolume-sessions/${uploadId}/volumes/${volumeIndex}/complete`,
+    undefined,
+    { signal }
   );
 }
 

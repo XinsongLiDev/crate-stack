@@ -3,13 +3,15 @@
 //!
 //! - 会话目录 tmp/rustup-multivolume-upload/{uploadId}，清单 manifest.json、筛选条件 selection.json、分卷 volumes/{index}.tar；
 //! - uploadId = SHA-256(manifest.json 字节 + selection.json 字节) 的十六进制；
-//! - 上传分卷先写 .part 再原子改名，大小与 SHA-256 校验失败即删除并报错；
+//! - 整卷可一次性上传（路由层直接流式写入暂存名 volumes/{index}.tar.part.tmp-{uuid}），
+//!   也可按分片上传（切片落 volumes/{index}.part.{chunk}，再合并到同一个暂存名）；
+//!   两条路径最后都对暂存文件校验大小与 SHA-256，通过后原子改名为 volumes/{index}.tar，全程只写一遍；
 //! - 完成后调用多卷导入，成功后删除会话目录；
 //! - 过期会话按 manifest.json 的修改时间清理，默认 24 小时。
 
 use std::collections::BTreeSet;
 use std::fs;
-use std::io::Write;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
@@ -24,8 +26,8 @@ use super::importer::RustupRepositoryV2Importer;
 use super::{
     MULTIVOLUME_FORMAT, MULTIVOLUME_VERSION, RustupMultiVolumeUploadSessionRequest,
     RustupMultiVolumeUploadSessionResponse, RustupRepositoryImportSelection,
-    RustupRepositoryV2MultiVolumeManifest, RustupSnapshotImportResponse, is_safe_export_file_name,
-    is_sha256_hex,
+    RustupRepositoryV2MultiVolumeManifest, RustupSnapshotImportResponse,
+    RustupVolumeChunkProgressResponse, is_safe_export_file_name, is_sha256_hex,
 };
 
 /// 多卷上传会话根目录（相对存储根）。
@@ -39,6 +41,8 @@ const SESSION_SELECTION_FILE: &str = "selection.json";
 const VOLUMES_DIR: &str = "volumes";
 /// 分卷后缀。
 const VOLUME_SUFFIX: &str = ".tar";
+/// 卷内分片暂存后缀：分片落盘为 `{index}.tar.part.{chunk}`，整卷暂存名为 `{index}.tar.part.tmp-{uuid}`。
+const VOLUME_PART_SUFFIX: &str = "part";
 
 /// rustup 多卷上传服务。
 #[derive(Debug, Clone)]
@@ -46,6 +50,8 @@ pub struct RustupMultiVolumeUploadService {
     storage: LocalStorage,
     importer: RustupRepositoryV2Importer,
     session_ttl_ms: u64,
+    /// 卷内分片大小，取自 `[chunk_upload] default_chunk_size`。
+    chunk_size: i64,
 }
 
 impl RustupMultiVolumeUploadService {
@@ -55,12 +61,37 @@ impl RustupMultiVolumeUploadService {
             importer: RustupRepositoryV2Importer::new(db, storage.clone()),
             storage,
             session_ttl_ms: config.session_ttl_ms,
+            chunk_size: i64::try_from(config.default_chunk_size).unwrap_or(i64::MAX),
         }
     }
 
     /// 会话空闲过期时间。
     pub fn session_ttl(&self) -> Duration {
         Duration::from_millis(self.session_ttl_ms)
+    }
+
+    /// 卷内分片大小；客户端据此切片，路由层据此推断分片总数。
+    pub fn chunk_size(&self) -> i64 {
+        self.chunk_size.max(1)
+    }
+
+    /// 分配本卷的暂存路径，供路由层把请求体直接流式写到会话目录。
+    ///
+    /// 返回 `volumes/{index}.tar.part.tmp-{uuid}`：与最终文件名同目录，因此
+    /// `upload_volume` 校验通过后只需一次原子改名即可就位，不必先落临时目录再整卷复制。
+    pub fn volume_staging_path(
+        &self,
+        upload_id: &str,
+        volume_index: i32,
+    ) -> Result<PathBuf, AppError> {
+        validate_upload_id(upload_id)?;
+        if volume_index < 0 {
+            return Err(AppError::with_message(
+                ErrorCode::RustupUploadVolumeInvalid,
+                "卷索引不合法",
+            ));
+        }
+        volume_staging_file(&self.storage, upload_id, volume_index)
     }
 
     /// 创建或复用多卷上传会话。
@@ -80,6 +111,49 @@ impl RustupMultiVolumeUploadService {
         let selection = request.selection;
         tokio::task::spawn_blocking(move || {
             create_session_files(&storage, &manifest, selection.as_ref())
+        })
+        .await
+        .map_err(join_error)?
+    }
+
+    /// 清理某卷残留的分片文件，用于重新开始一次分片上传。
+    pub async fn discard_volume_chunks(
+        &self,
+        upload_id: &str,
+        volume_index: i32,
+    ) -> Result<RustupMultiVolumeUploadSessionResponse, AppError> {
+        validate_upload_id(upload_id)?;
+        let storage = self.storage.clone();
+        let upload_id = upload_id.to_owned();
+        tokio::task::spawn_blocking(move || {
+            discard_volume_chunks(&storage, &upload_id, volume_index)
+        })
+        .await
+        .map_err(join_error)?
+    }
+
+    /// 查询某卷已上传的分片进度，供前端断点续传跳过已完成分片。
+    pub async fn volume_chunk_progress(
+        &self,
+        upload_id: &str,
+        volume_index: i32,
+    ) -> Result<RustupVolumeChunkProgressResponse, AppError> {
+        validate_upload_id(upload_id)?;
+        let storage = self.storage.clone();
+        let upload_id = upload_id.to_owned();
+        let chunk_size = self.chunk_size();
+        tokio::task::spawn_blocking(move || {
+            let manifest = read_session_manifest(&storage, &upload_id)?;
+            let volume = expected_volume(&manifest, volume_index)?;
+            let chunks = uploaded_volume_chunks(&storage, &upload_id, volume_index)?;
+            Ok(RustupVolumeChunkProgressResponse {
+                uploaded_bytes: chunks.iter().map(|chunk| chunk.size_bytes).sum(),
+                uploaded_chunks: chunks.iter().map(|chunk| chunk.index).collect(),
+                total_chunks: i32::try_from((volume.size_bytes + chunk_size - 1) / chunk_size)
+                    .unwrap_or(i32::MAX),
+                total_bytes: volume.size_bytes,
+                chunk_size,
+            })
         })
         .await
         .map_err(join_error)?
@@ -105,7 +179,89 @@ impl RustupMultiVolumeUploadService {
         .map_err(join_error)?
     }
 
-    /// 上传单个分卷。
+    /// 分配某卷某个分片的暂存路径，供路由层把请求体直接流式写进会话目录。
+    pub fn volume_chunk_staging_path(
+        &self,
+        upload_id: &str,
+        volume_index: i32,
+        chunk_index: i32,
+    ) -> Result<PathBuf, AppError> {
+        validate_upload_id(upload_id)?;
+        if volume_index < 0 || chunk_index < 0 {
+            return Err(AppError::with_message(
+                ErrorCode::RustupUploadVolumeInvalid,
+                "分片索引不合法",
+            ));
+        }
+        let directory = session_dir(&self.storage, upload_id)?.join(VOLUMES_DIR);
+        fs::create_dir_all(&directory).map_err(|error| io_error(&directory, error))?;
+        // 暂存名后缀不是纯数字，uploaded_volume_chunks 会把它当成本卷分片之外的文件忽略。
+        Ok(directory.join(format!(
+            "{volume_index}{VOLUME_SUFFIX}.{VOLUME_PART_SUFFIX}.{chunk_index}.tmp-{}",
+            uuid::Uuid::new_v4()
+        )))
+    }
+
+    /// 上传单个分片，用于单卷超过分片阈值、需要断点续传的场景。
+    ///
+    /// 每个分片落到 `volumes/{index}.tar.part.{chunkIndex}`，重复上传同一分片直接覆盖；
+    /// 返回已落盘的分片索引（升序去重），供前端断点续传时跳过。
+    pub async fn upload_volume_chunk(
+        &self,
+        upload_id: &str,
+        volume_index: i32,
+        chunk_index: i32,
+        source: PathBuf,
+    ) -> Result<RustupMultiVolumeUploadSessionResponse, AppError> {
+        validate_upload_id(upload_id)?;
+        if volume_index < 0 || chunk_index < 0 {
+            return Err(AppError::with_message(
+                ErrorCode::RustupUploadVolumeInvalid,
+                "分片索引不合法",
+            ));
+        }
+        let storage = self.storage.clone();
+        let upload_id = upload_id.to_owned();
+        let chunk_size = self.chunk_size();
+        tokio::task::spawn_blocking(move || {
+            let manifest = read_session_manifest(&storage, &upload_id)?;
+            let volume = expected_volume(&manifest, volume_index)?;
+            // 分片号必须落在本卷范围内，否则合并阶段永远等不到末尾分片才会报不完整。
+            let total_chunks = (volume.size_bytes + chunk_size - 1) / chunk_size;
+            if i64::from(chunk_index) >= total_chunks {
+                let _ = fs::remove_file(&source);
+                return Err(AppError::with_message(
+                    ErrorCode::RustupUploadVolumeInvalid,
+                    "分片索引超出本卷范围",
+                ));
+            }
+            store_volume_chunk(&storage, &upload_id, volume_index, chunk_index, &source)
+        })
+        .await
+        .map_err(join_error)?
+    }
+
+    /// 把已上传的分片按索引顺序合并为整卷，并校验大小与 SHA-256 后就位。
+    ///
+    /// 合并先写 `volumes/{index}.tar.part.tmp-{uuid}`，与整卷直传共用同一套校验与改名逻辑；
+    /// 合并完成后删除 `volumes/{index}.tar.part.*` 分片残留。
+    pub async fn complete_volume_chunks(
+        &self,
+        upload_id: &str,
+        volume_index: i32,
+    ) -> Result<RustupMultiVolumeUploadSessionResponse, AppError> {
+        validate_upload_id(upload_id)?;
+        let storage = self.storage.clone();
+        let upload_id = upload_id.to_owned();
+        tokio::task::spawn_blocking(move || merge_volume_chunks(&storage, &upload_id, volume_index))
+            .await
+            .map_err(join_error)?
+    }
+
+    /// 落定单个分卷：校验大小与 SHA-256 后原子改名到 `volumes/{index}.tar`。
+    ///
+    /// `source` 必须是 {@link volume_staging_path} 分配的暂存文件；无论校验成败，
+    /// 该文件都会被删除或改名为最终文件。
     pub async fn upload_volume(
         &self,
         upload_id: &str,
@@ -246,44 +402,6 @@ fn create_session_files(
     })
 }
 
-/// 流式复制时同步计算 SHA-256 与字节数的写入器，避免落盘后再二次扫描。
-struct HashingWriter {
-    file: fs::File,
-    hasher: Sha256,
-    size: i64,
-}
-
-impl HashingWriter {
-    fn create(path: &Path) -> Result<Self, AppError> {
-        let file = fs::File::create(path).map_err(|error| io_error(path, error))?;
-        Ok(Self {
-            file,
-            hasher: Sha256::new(),
-            size: 0,
-        })
-    }
-
-    fn finish(self) -> Result<(i64, String), AppError> {
-        self.file
-            .sync_all()
-            .map_err(|error| AppError::new(ErrorCode::InternalError).with_source(error))?;
-        Ok((self.size, hex::encode(self.hasher.finalize())))
-    }
-}
-
-impl Write for HashingWriter {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        let written = self.file.write(buf)?;
-        self.hasher.update(&buf[..written]);
-        self.size += written as i64;
-        Ok(written)
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        self.file.flush()
-    }
-}
-
 fn store_volume(
     storage: &LocalStorage,
     upload_id: &str,
@@ -292,59 +410,101 @@ fn store_volume(
     source: &Path,
 ) -> Result<RustupMultiVolumeUploadSessionResponse, AppError> {
     let manifest = read_session_manifest(storage, upload_id)?;
-    let expected = manifest
-        .volumes
-        .iter()
-        .find(|volume| volume.volume_index == volume_index)
-        .ok_or_else(|| {
-            AppError::with_message(ErrorCode::RustupUploadVolumeInvalid, "卷索引不合法")
-        })?;
-    let source_metadata = fs::metadata(source).map_err(|error| io_error(source, error))?;
-    if source_metadata.len() == 0 || file_name.trim() != expected.file_name {
+    let expected = expected_volume(&manifest, volume_index)?;
+    if file_name.trim() != expected.file_name {
+        let _ = fs::remove_file(source);
         return Err(AppError::with_message(
             ErrorCode::RustupUploadVolumeInvalid,
             "卷文件名或内容不合法",
         ));
     }
-    let directory = session_dir(storage, upload_id)?.join(VOLUMES_DIR);
-    fs::create_dir_all(&directory).map_err(|error| io_error(&directory, error))?;
-    let target = directory.join(format!("{volume_index}{VOLUME_SUFFIX}"));
-    let part = directory.join(format!("{volume_index}{VOLUME_SUFFIX}.part"));
-    let mut source_file = match fs::File::open(source) {
-        Ok(file) => file,
-        Err(error) => {
-            let _ = fs::remove_file(&part);
-            return Err(io_error(source, error));
-        }
-    };
-    let mut hashing_writer = match HashingWriter::create(&part) {
-        Ok(writer) => writer,
-        Err(error) => {
-            let _ = fs::remove_file(&part);
-            return Err(error);
-        }
-    };
-    if let Err(error) = std::io::copy(&mut source_file, &mut hashing_writer) {
-        let _ = fs::remove_file(&part);
-        return Err(io_error(&part, error));
-    }
-    let (size, sha256) = match hashing_writer.finish() {
+    // 路由层已把请求体直接流式写进会话目录，这里只剩「校验 + 改名」，
+    // 不会再像临时目录方案那样把整卷复制第二遍。
+    commit_volume(storage, upload_id, &manifest, volume_index, source)
+}
+
+/// 校验暂存卷并原子改名就位，整卷直传与分片合并共用。
+fn commit_volume(
+    storage: &LocalStorage,
+    upload_id: &str,
+    manifest: &RustupRepositoryV2MultiVolumeManifest,
+    volume_index: i32,
+    source: &Path,
+) -> Result<RustupMultiVolumeUploadSessionResponse, AppError> {
+    let expected = expected_volume(manifest, volume_index)?;
+    let metadata = match fs::metadata(source) {
         Ok(value) => value,
-        Err(error) => {
-            let _ = fs::remove_file(&part);
-            return Err(error);
-        }
+        Err(error) => return Err(io_error(source, error)),
     };
-    if size != expected.size_bytes || !sha256.eq_ignore_ascii_case(expected.sha256.trim()) {
-        let _ = fs::remove_file(&part);
+    if metadata.len() == 0 || metadata.len() as i64 != expected.size_bytes {
+        let _ = fs::remove_file(source);
         return Err(AppError::with_message(
             ErrorCode::RustupUploadVolumeChecksumMismatch,
             "分卷大小或 SHA-256 校验失败",
         ));
     }
-    if let Err(error) = fs::rename(&part, &target) {
-        let _ = fs::remove_file(&part);
+    let sha256 = match digest_file(source) {
+        Ok(value) => value,
+        Err(error) => {
+            let _ = fs::remove_file(source);
+            return Err(error);
+        }
+    };
+    if !sha256.eq_ignore_ascii_case(expected.sha256.trim()) {
+        let _ = fs::remove_file(source);
+        return Err(AppError::with_message(
+            ErrorCode::RustupUploadVolumeChecksumMismatch,
+            "分卷大小或 SHA-256 校验失败",
+        ));
+    }
+    let target = volume_path(storage, upload_id, volume_index)?;
+    let source_file = match fs::File::open(source) {
+        Ok(file) => file,
+        Err(error) => {
+            let _ = fs::remove_file(source);
+            return Err(io_error(source, error));
+        }
+    };
+    // 落盘数据可能还在页缓存里，改名之前先 fsync，避免断电后得到一个长度对、
+    // 内容为空洞的 "已上传" 分卷。
+    if let Err(error) = source_file.sync_all() {
+        let _ = fs::remove_file(source);
+        return Err(io_error(source, error));
+    }
+    drop(source_file);
+    if let Err(error) = fs::rename(source, &target) {
+        let _ = fs::remove_file(source);
         return Err(io_error(&target, error));
+    }
+    touch_session(storage, upload_id, manifest)?;
+    let uploaded_volumes = uploaded_volumes(storage, upload_id, manifest)?;
+    Ok(RustupMultiVolumeUploadSessionResponse {
+        upload_id: upload_id.to_owned(),
+        uploaded_volumes,
+    })
+}
+
+/// 落定单个分片：`volumes/{index}.tar.part.{chunkIndex}`。
+fn store_volume_chunk(
+    storage: &LocalStorage,
+    upload_id: &str,
+    volume_index: i32,
+    chunk_index: i32,
+    source: &Path,
+) -> Result<RustupMultiVolumeUploadSessionResponse, AppError> {
+    if chunk_index < 0 {
+        let _ = fs::remove_file(source);
+        return Err(AppError::with_message(
+            ErrorCode::RustupUploadVolumeInvalid,
+            "分片索引不合法",
+        ));
+    }
+    let manifest = read_session_manifest(storage, upload_id)?;
+    expected_volume(&manifest, volume_index)?;
+    let target = volume_chunk_path(storage, upload_id, volume_index, chunk_index)?;
+    if let Err(error) = move_file_into_place(source, &target) {
+        let _ = fs::remove_file(source);
+        return Err(error);
     }
     touch_session(storage, upload_id, &manifest)?;
     let uploaded_volumes = uploaded_volumes(storage, upload_id, &manifest)?;
@@ -352,6 +512,232 @@ fn store_volume(
         upload_id: upload_id.to_owned(),
         uploaded_volumes,
     })
+}
+
+/// 合并某卷的全部分片：写入暂存名后走统一的校验与就位流程。
+fn merge_volume_chunks(
+    storage: &LocalStorage,
+    upload_id: &str,
+    volume_index: i32,
+) -> Result<RustupMultiVolumeUploadSessionResponse, AppError> {
+    let manifest = read_session_manifest(storage, upload_id)?;
+    let expected = expected_volume(&manifest, volume_index)?;
+    let chunks = uploaded_volume_chunks(storage, upload_id, volume_index)?;
+    if chunks.is_empty() {
+        return Err(AppError::with_message(
+            ErrorCode::RustupUploadIncomplete,
+            "分卷分片未上传完整",
+        ));
+    }
+    for (position, chunk) in chunks.iter().enumerate() {
+        if chunk.index != position as i32 {
+            return Err(AppError::with_message(
+                ErrorCode::RustupUploadIncomplete,
+                "分卷分片未上传完整",
+            ));
+        }
+    }
+    let total: i64 = chunks.iter().map(|chunk| chunk.size_bytes).sum();
+    if total != expected.size_bytes {
+        return Err(AppError::with_message(
+            ErrorCode::RustupUploadIncomplete,
+            "分卷分片未上传完整",
+        ));
+    }
+    let staging = volume_staging_file(storage, upload_id, volume_index)?;
+    let merged = (|| -> Result<(), AppError> {
+        let mut target = fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(true)
+            .open(&staging)
+            .map_err(|error| io_error(&staging, error))?;
+        for chunk in &chunks {
+            let mut source =
+                fs::File::open(&chunk.path).map_err(|error| io_error(&chunk.path, error))?;
+            std::io::copy(&mut source, &mut target).map_err(|error| io_error(&staging, error))?;
+        }
+        target.sync_all().map_err(|error| io_error(&staging, error))
+    })();
+    if let Err(error) = merged {
+        let _ = fs::remove_file(&staging);
+        return Err(error);
+    }
+    let response = match commit_volume(storage, upload_id, &manifest, volume_index, &staging) {
+        Ok(value) => value,
+        Err(error) => {
+            let _ = fs::remove_file(&staging);
+            return Err(error);
+        }
+    };
+    discard_volume_chunks(storage, upload_id, volume_index)?;
+    Ok(response)
+}
+
+/// 删除某卷的全部分片文件，返回会话的最新状态。
+fn discard_volume_chunks(
+    storage: &LocalStorage,
+    upload_id: &str,
+    volume_index: i32,
+) -> Result<RustupMultiVolumeUploadSessionResponse, AppError> {
+    let manifest = read_session_manifest(storage, upload_id)?;
+    expected_volume(&manifest, volume_index)?;
+    for chunk in uploaded_volume_chunks(storage, upload_id, volume_index)? {
+        let _ = fs::remove_file(&chunk.path);
+    }
+    let uploaded_volumes = uploaded_volumes(storage, upload_id, &manifest)?;
+    Ok(RustupMultiVolumeUploadSessionResponse {
+        upload_id: upload_id.to_owned(),
+        uploaded_volumes,
+    })
+}
+
+/// 已落盘分片及其字节数。
+struct VolumeChunk {
+    index: i32,
+    path: PathBuf,
+    size_bytes: i64,
+}
+
+/// 列出某卷已落盘的分片，按索引升序；暂存名 `part.tmp-*` 不算分片。
+fn uploaded_volume_chunks(
+    storage: &LocalStorage,
+    upload_id: &str,
+    volume_index: i32,
+) -> Result<Vec<VolumeChunk>, AppError> {
+    let directory = session_dir(storage, upload_id)?.join(VOLUMES_DIR);
+    if !directory.is_dir() {
+        return Ok(Vec::new());
+    }
+    let prefix = format!("{volume_index}{VOLUME_SUFFIX}.{VOLUME_PART_SUFFIX}.");
+    let mut chunks = Vec::new();
+    let entries = fs::read_dir(&directory).map_err(|error| io_error(&directory, error))?;
+    for entry in entries {
+        let entry = match entry {
+            Ok(value) => value,
+            Err(error) => {
+                tracing::warn!(%error, "读取 rustup 分卷分片目录失败");
+                continue;
+            }
+        };
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        let Some(suffix) = name.strip_prefix(&prefix) else {
+            continue;
+        };
+        let Ok(index) = suffix.parse::<i32>() else {
+            continue;
+        };
+        let path = entry.path();
+        let metadata = match fs::metadata(&path) {
+            Ok(value) => value,
+            Err(_) => continue,
+        };
+        if !metadata.is_file() {
+            continue;
+        }
+        chunks.push(VolumeChunk {
+            index,
+            path,
+            size_bytes: metadata.len() as i64,
+        });
+    }
+    chunks.sort_by_key(|chunk| chunk.index);
+    Ok(chunks)
+}
+
+/// 某卷某个分片的落盘路径。
+fn volume_chunk_path(
+    storage: &LocalStorage,
+    upload_id: &str,
+    volume_index: i32,
+    chunk_index: i32,
+) -> Result<PathBuf, AppError> {
+    let directory = session_dir(storage, upload_id)?.join(VOLUMES_DIR);
+    fs::create_dir_all(&directory).map_err(|error| io_error(&directory, error))?;
+    Ok(directory.join(format!(
+        "{volume_index}{VOLUME_SUFFIX}.{VOLUME_PART_SUFFIX}.{chunk_index}"
+    )))
+}
+
+/// 分配整卷暂存文件名，`part.tmp-` 后缀不会被分片列表误识别。
+fn volume_staging_file(
+    storage: &LocalStorage,
+    upload_id: &str,
+    volume_index: i32,
+) -> Result<PathBuf, AppError> {
+    let directory = session_dir(storage, upload_id)?.join(VOLUMES_DIR);
+    fs::create_dir_all(&directory).map_err(|error| io_error(&directory, error))?;
+    Ok(directory.join(format!(
+        "{volume_index}{VOLUME_SUFFIX}.{VOLUME_PART_SUFFIX}.tmp-{}",
+        uuid::Uuid::new_v4()
+    )))
+}
+
+/// 把上传落盘的临时文件移动到目标位置；跨文件系统时退化为复制后删除。
+fn move_file_into_place(source: &Path, target: &Path) -> Result<(), AppError> {
+    match fs::rename(source, target) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::CrossesDevices => {
+            let staging = target.with_extension(format!("tmp-{}", uuid::Uuid::new_v4()));
+            let copied = fs::copy(source, &staging)
+                .map_err(|error| io_error(&staging, error))
+                .and_then(|_| {
+                    fs::rename(&staging, target).map_err(|error| io_error(target, error))
+                });
+            let _ = fs::remove_file(source);
+            if let Err(error) = copied {
+                let _ = fs::remove_file(&staging);
+                return Err(error);
+            }
+            Ok(())
+        }
+        Err(error) => Err(io_error(target, error)),
+    }
+}
+
+/// 取清单中指定索引的卷元数据。
+fn expected_volume(
+    manifest: &RustupRepositoryV2MultiVolumeManifest,
+    volume_index: i32,
+) -> Result<&super::RustupRepositoryV2VolumeMetadata, AppError> {
+    manifest
+        .volumes
+        .iter()
+        .find(|volume| volume.volume_index == volume_index)
+        .ok_or_else(|| AppError::with_message(ErrorCode::RustupUploadVolumeInvalid, "卷索引不合法"))
+}
+
+/// 顺序读取文件计算 SHA-256。
+///
+/// 上传已经由路由层流式落盘，若在写入时顺带摘要就必须把写入器下沉到 rsp-api；
+/// 这里改为对落盘结果顺序读一遍，代价是一次顺序读，换掉的是整卷第二遍写盘。
+fn digest_file(path: &Path) -> Result<String, AppError> {
+    const BUFFER_SIZE: usize = 1024 * 1024;
+    let mut file = fs::File::open(path).map_err(|error| io_error(path, error))?;
+    let mut hasher = Sha256::new();
+    let mut buffer = vec![0_u8; BUFFER_SIZE];
+    loop {
+        let read = file
+            .read(&mut buffer)
+            .map_err(|error| io_error(path, error))?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+    }
+    Ok(hex::encode(hasher.finalize()))
+}
+
+/// 会话内某卷的最终落盘路径。
+fn volume_path(
+    storage: &LocalStorage,
+    upload_id: &str,
+    volume_index: i32,
+) -> Result<PathBuf, AppError> {
+    let directory = session_dir(storage, upload_id)?.join(VOLUMES_DIR);
+    fs::create_dir_all(&directory).map_err(|error| io_error(&directory, error))?;
+    Ok(directory.join(format!("{volume_index}{VOLUME_SUFFIX}")))
 }
 
 /// 提交阶段从会话目录整理出的导入入参。

@@ -48,6 +48,8 @@ data/
     rustup-multivolume-upload/{uploadId}/manifest.json   # rustup 多卷会话清单
     rustup-multivolume-upload/{uploadId}/selection.json  # rustup 多卷导入筛选条件（可选）
     rustup-multivolume-upload/{uploadId}/volumes/{i}.tar # rustup 多卷分卷（导入后删除）
+    rustup-multivolume-upload/{uploadId}/volumes/{i}.tar.part        # 卷内分片（合并后删除）
+    rustup-multivolume-upload/{uploadId}/volumes/{i}.tar.part.tmp-{uuid}  # 整卷或分片上传中的暂存名
 ~~~
 
 ## 路径规则
