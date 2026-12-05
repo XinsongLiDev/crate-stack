@@ -150,7 +150,7 @@ fn bind_error(addr: &str, overrides: &ConfigOverrides, error: &std::io::Error) -
             "\n可用 --port <端口> 或 RSP_SERVER__PORT=<端口> 覆盖，也可用 --host 换绑地址",
         );
         message.push_str(&format!("\n排查占用进程：ss -ltnp 'sport = :{port}'"));
-        message.push_str("\n指定外部配置文件：--config <路径> 或 RSP_CONFIG=<路径>");
+        message.push_str("\n指定外部配置文件：-c <路径> 或 RSP_CONFIG=<路径>");
         return message;
     }
     format!("监听 {addr} 失败（配置来源 {source}）: {error}")

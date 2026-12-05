@@ -1,7 +1,8 @@
 //! 配置加载与校验。
 //!
 //! 加载顺序见 `docs/protocols/config.md`：
-//! 默认值 → 外部指定的配置文件（`--config` > `RSP_CONFIG` > `config/default.toml`）
+//! 默认值 → 外部指定的配置文件（`-c` / `--conf` / `--config` > `RSP_CONFIG` > `config/default.toml`，
+//! 文件只需写要改的键，其余保持默认）
 //! → `RSP_` 环境变量（`__` 分隔层级）→ 命令行覆盖（`--host` / `--port` / `--mode`）。
 //! 加载失败必须启动即退出，禁止带病启动。
 
@@ -21,7 +22,7 @@ pub const CONFIG_PATH_ENV: &str = "RSP_CONFIG";
 /// 配置文件的来源。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConfigSource {
-    /// 命令行 `--config` 指定。
+    /// 命令行 `-c` / `--conf` / `--config` 指定。
     Cli,
     /// 环境变量 `RSP_CONFIG` 指定。
     Env,
@@ -92,6 +93,7 @@ pub enum ConfigError {
 /// 加载配置，不带命令行覆盖项。
 ///
 /// 配置文件按 `RSP_CONFIG` > `config/default.toml` 选定；两者都不存在时仅使用默认值与环境变量。
+/// 文件是部分配置：只覆盖其中出现的键，其余保持 `Config::default()`。
 pub fn load_default() -> Result<Config, ConfigError> {
     load_with_overrides(&ConfigOverrides::default())
 }
@@ -147,7 +149,7 @@ pub struct ConfigOverrides {
 }
 
 impl ConfigOverrides {
-    /// 指定配置文件路径（`--config`），不存在时加载失败。
+    /// 指定配置文件路径（`-c` / `--conf` / `--config`），不存在时加载失败。
     pub fn with_config_path(mut self, path: PathBuf) -> Self {
         self.config_path = Some(path);
         self
@@ -171,7 +173,7 @@ impl ConfigOverrides {
         self
     }
 
-    /// 命令行显式指定的配置文件路径（`--config`）。
+    /// 命令行显式指定的配置文件路径（`-c` / `--conf` / `--config`）。
     pub fn config_path(&self) -> Option<&Path> {
         self.config_path.as_deref()
     }
@@ -738,6 +740,33 @@ mod tests {
         ));
         assert!(require_explicit_exists(missing, ConfigSource::Default).is_ok());
         let _ = std::fs::remove_file(&temp);
+    }
+
+    #[test]
+    fn partial_config_file_keeps_defaults_for_absent_fields() {
+        let temp = std::env::temp_dir().join("rsp-config-partial-test.toml");
+        std::fs::write(
+            &temp,
+            "[server]\nport = 18111\n\n[database]\nmax_connections = 33\n",
+        )
+        .expect("写临时配置应成功");
+        let overrides = ConfigOverrides::default().with_config_path(temp.clone());
+        let config = load_with_overrides(&overrides).expect("部分配置应可加载");
+        let _ = std::fs::remove_file(&temp);
+        // 文件里给出的字段生效。
+        assert_eq!(config.server.port, 18111);
+        assert_eq!(config.database.max_connections, 33);
+        // 未出现的字段仍取内置默认值。
+        let defaults = Config::default();
+        assert_eq!(config.server.host, defaults.server.host);
+        assert_eq!(
+            config.server.request_body_limit_bytes,
+            defaults.server.request_body_limit_bytes
+        );
+        assert_eq!(config.database.url, defaults.database.url);
+        assert_eq!(config.storage.root, defaults.storage.root);
+        assert_eq!(config.logging.format, defaults.logging.format);
+        assert_eq!(config.deployment.mode, defaults.deployment.mode);
     }
 
     #[test]

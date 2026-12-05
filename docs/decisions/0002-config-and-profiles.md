@@ -28,7 +28,7 @@ Rust 版收敛为单一配置结构：
 ## 后果
 
 - 配置键与默认值以 `docs/protocols/config.md` 和 `config/default.toml` 为准。
-- 配置文件路径可由 `--config` 或 `RSP_CONFIG` 指定，启动期少量项可由命令行覆盖
+- 配置文件路径可由 `-c` / `--conf` / `--config` 或 `RSP_CONFIG` 指定（文件只需写要改的键），启动期少量项可由命令行覆盖
   （`--host` / `--port` / `--mode`），见 [0005-cli-overrides.md](0005-cli-overrides.md)。
 - 运维文档与部署脚本需要同步更新。
 - `auto` 模式探测结果在启动后冻结，运行期不热切换，避免状态不一致。

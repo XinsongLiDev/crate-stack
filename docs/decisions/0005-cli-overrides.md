@@ -20,10 +20,13 @@
 1. 参数解析使用 `clap` 4 的 derive 模式，定义在 `apps/rsp-server/src/cli.rs`。手写解析难以覆盖
    `--key=value`、取值校验、帮助排版与退出码等细节，且 `clap` 已通过 `sea-orm-cli` /
    `sea-orm-migration` 存在于依赖图中，不引入新的传递依赖。
-2. 支持的参数：`--config <路径>`、`--host <地址>`、`--port <端口>`、`--mode <模式>`、
-   `--print-config`、`--version` / `-V`、`--help` / `-h`。
-3. 配置文件来源优先级：`--config` > 环境变量 `RSP_CONFIG` > 默认路径 `config/default.toml`；
-   三者只取一份，不做内容合并。外部显式指定（前两者）的路径不存在时启动失败。
+2. 支持的参数：`-c` / `--conf` / `--config <路径>`、`--host <地址>`、`--port <端口>`、
+   `--mode <模式>`、`--print-config`、`--version` / `-V`、`--help` / `-h`。配置文件路径给三种
+   写法（短选项与常用简写别名）是为了兼容既有运维脚本与 `-c` 的肌肉记忆，它们指向同一字段。
+3. 配置文件来源优先级：`-c` / `--conf` / `--config` > 环境变量 `RSP_CONFIG` > 默认路径
+   `config/default.toml`；三者只取一份，不做整文件合并。外部显式指定（前两者）的路径不存在时
+   启动失败。文件本身是**部分配置**：只覆盖其中出现的键，未出现的键保持内置默认值，因此外部
+   配置文件无需复制整份默认配置。
 4. 取值覆盖优先级：命令行 > `RSP_` 环境变量 > 配置文件 > 内置默认值。实现上先由
    `rsp_config::load`（文件 + 环境变量）得到配置，再经 `ConfigOverrides::apply` 覆盖，最后统一
    执行 `normalize` 与 `validate`，因此 `--mode intranet` 同样触发 intranet 硬边界。
