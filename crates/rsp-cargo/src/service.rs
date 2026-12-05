@@ -146,6 +146,24 @@ impl<P: ProxyIndexProvider> CargoIndexService<P> {
         Ok(snapshot)
     }
 
+    /// 使指定 crate 在该 registry 的索引缓存失效。
+    ///
+    /// 只删除对应的 `{registry}:{index_path}` 条目，避免批量发布时连累
+    /// 其他 crate 的缓存。crate 名经 `CargoIndexPath` 规范化，因此大小写
+    /// 不同的发布请求也会命中同一缓存键。
+    pub fn invalidate_crate(&self, registry_code: &str, crate_name: &str) {
+        let registry = registry_code.to_ascii_lowercase();
+        let index_path = CargoIndexPath::to_index_path(crate_name);
+        let key = format!("{registry}:{index_path}");
+        let mut cache = self
+            .cache
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(entry) = cache.entries.remove(&key) {
+            cache.bytes = cache.bytes.saturating_sub(entry.size);
+        }
+    }
+
     /// 使某个 registry 的全部索引缓存失效。
     pub fn invalidate(&self, registry_code: &str) {
         let registry = registry_code.to_ascii_lowercase();

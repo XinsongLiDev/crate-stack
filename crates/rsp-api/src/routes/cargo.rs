@@ -676,13 +676,18 @@ async fn publish(
     let login = publisher.map(|Extension(user)| user.username);
     let event_name = payload.metadata.name.clone();
     let event_version = payload.metadata.vers.clone();
+    let published_crate = event_name
+        .as_deref()
+        .and_then(|name| rsp_cargo::CargoIndexPath::parse_crate_name(name).ok());
     match service
         .publish(&registry_code, payload, login.as_deref())
         .await
     {
         Ok(response) => {
-            if let Some(index) = state.cargo_index() {
-                index.invalidate(&registry_code);
+            if let (Some(index), Some(crate_name)) =
+                (state.cargo_index(), published_crate.as_deref())
+            {
+                index.invalidate_crate(&registry_code, crate_name);
             }
             crate::search_cache::invalidate_cargo(&state);
             if let (Some(name), Some(version)) = (event_name, event_version) {
@@ -973,7 +978,7 @@ async fn set_yanked(
     }
     // yank 状态同时出现在 sparse index 与检索结果中，两处都必须失效。
     if let Some(index) = state.cargo_index() {
-        index.invalidate(&registry_code);
+        index.invalidate_crate(&registry_code, &crate_name);
     }
     crate::search_cache::invalidate_cargo(&state);
     let event_type = if yanked {
