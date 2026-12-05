@@ -1,178 +1,272 @@
 <template>
   <div class="page-container">
     <el-card class="page-card" shadow="never">
-      <PanelHeading kicker="Export" title="Rustup 仓库导出" description="支持直接导出 tar 包、按选择导出、生成多卷导出包，或提交后台导出任务后轮询产物。">
-        <el-button :icon="'Download'" :loading="exporting" @click="exportDirect">导出 tar</el-button>
-        <el-button :loading="exportingSelection" @click="exportBySelection">按选择导出</el-button>
-        <el-button type="primary" :loading="voluming" @click="exportMultiVolume">生成多卷</el-button>
-        <el-button type="success" :loading="taskCreating" @click="createExportTask">创建导出任务</el-button>
+      <PanelHeading
+        kicker="Transfer"
+        title="Rustup 仓库导入导出"
+        description="导出 tar、生成多卷包或提交导出任务；导入支持单文件、多卷包与多卷上传会话。"
+      >
+        <span class="field-inline">
+          <span class="field-label">当前仓库</span>
+          <el-select v-model="repositoryCode" filterable allow-create placeholder="选择或输入仓库编码" style="width: 240px">
+            <el-option
+              v-for="item in rustupRepositories"
+              :key="item.code"
+              :label="`${item.name} (${item.code})`"
+              :value="item.code"
+            />
+          </el-select>
+        </span>
+        <el-button :icon="'Refresh'" @click="loadRepositories">刷新仓库</el-button>
       </PanelHeading>
-      <el-form :inline="true" label-width="110px">
-        <el-form-item label="仓库编码">
-          <el-select v-model="repositoryCode" filterable allow-create style="width: 220px">
-            <el-option v-for="item in rustupRepositories" :key="item.code" :label="`${item.name} (${item.code})`" :value="item.code" />
-          </el-select>
-        </el-form-item>
-        <el-form-item label="选择模式">
-          <el-select v-model="exportSelection.mode" style="width: 180px">
-            <el-option v-for="item in RustupExportSelectionModeOptions" :key="item.code" :label="item.label" :value="item.code" />
-          </el-select>
-        </el-form-item>
-        <el-form-item label="版本列表">
-          <el-select
-            v-model="exportSelection.versions"
-            multiple
-            filterable
-            allow-create
-            default-first-option
-            :disabled="exportSelection.mode !== 2"
-            style="width: 260px"
-          />
-        </el-form-item>
-        <el-form-item label="仅已下载">
-          <el-switch v-model="exportSelection.downloadedOnly" />
-        </el-form-item>
-        <el-form-item label="包含版本目录">
-          <el-switch v-model="exportSelection.includeReleaseCatalog" />
-        </el-form-item>
-        <el-form-item label="包含通道指针">
-          <el-switch v-model="exportSelection.includeChannelPointers" />
-        </el-form-item>
-        <el-form-item label="单卷上限">
-          <el-input-number v-model="maxVolumeSizeMb" :min="1" :max="102400" controls-position="right" style="width: 160px" />
-          <span class="text-muted" style="margin-left: 8px">MB</span>
-        </el-form-item>
-      </el-form>
 
-      <el-descriptions v-if="volumeResult" :column="3" border size="small">
-        <el-descriptions-item label="快照数">{{ volumeResult.snapshotCount }}</el-descriptions-item>
-        <el-descriptions-item label="卷数">{{ volumeResult.totalVolumes }}</el-descriptions-item>
-        <el-descriptions-item label="总大小">{{ formatBytes(volumeResult.totalSizeBytes) }}</el-descriptions-item>
-        <el-descriptions-item label="清单文件" :span="2">{{ volumeResult.manifestFileName }}</el-descriptions-item>
-        <el-descriptions-item label="版本">{{ volumeResult.versions?.join(', ') || '-' }}</el-descriptions-item>
-      </el-descriptions>
-      <div v-if="volumeResult" class="toolbar-actions">
-        <el-button size="small" @click="downloadExportFile(volumeResult.manifestFileName)">下载清单</el-button>
-        <el-button v-for="name in volumeResult.volumeFileNames" :key="name" size="small" @click="downloadExportFile(name)">
-          {{ name }}
-        </el-button>
-      </div>
-    </el-card>
+      <el-tabs v-model="activeTab" class="page-tabs">
+        <el-tab-pane label="导出" name="export">
+          <div class="section-bar">
+            <div class="section-text">
+              <h4>导出范围</h4>
+              <p>全量导出忽略版本列表；指定版本模式只导出列出的版本链。单卷上限仅对多卷导出与导出任务生效。</p>
+            </div>
+          </div>
+          <el-form :inline="true" label-width="110px" class="query-form">
+            <el-form-item label="选择模式">
+              <el-select v-model="exportSelection.mode" style="width: 180px">
+                <el-option v-for="item in RustupExportSelectionModeOptions" :key="item.code" :label="item.label" :value="item.code" />
+              </el-select>
+            </el-form-item>
+            <el-form-item label="版本列表">
+              <el-select
+                v-model="exportSelection.versions"
+                multiple
+                filterable
+                allow-create
+                default-first-option
+                :disabled="exportSelection.mode !== 2"
+                placeholder="指定版本模式下可填写版本号"
+                style="width: 300px"
+              />
+            </el-form-item>
+            <el-form-item label="仅已下载">
+              <el-switch v-model="exportSelection.downloadedOnly" />
+            </el-form-item>
+            <el-form-item label="包含版本目录">
+              <el-switch v-model="exportSelection.includeReleaseCatalog" />
+            </el-form-item>
+            <el-form-item label="包含通道指针">
+              <el-switch v-model="exportSelection.includeChannelPointers" />
+            </el-form-item>
+            <el-form-item label="单卷上限">
+              <el-input-number v-model="maxVolumeSizeMb" :min="1" :max="102400" controls-position="right" style="width: 160px" />
+              <span class="field-hint">MB</span>
+            </el-form-item>
+          </el-form>
 
-    <el-card class="page-card" shadow="never">
-      <PanelHeading kicker="Export Task" title="Rustup 导出任务" description="任务在后台生成导出包，完成后可下载整包或分卷制品。">
-        <el-button :icon="'Refresh'" :loading="taskLoading" @click="refreshExportTask">刷新</el-button>
-        <el-button :disabled="exportTask?.status !== 3" @click="downloadTaskBundle">下载整包</el-button>
-      </PanelHeading>
-      <el-form :inline="true" label-width="110px">
-        <el-form-item label="任务 ID">
-          <el-input v-model="exportTaskId" placeholder="导出任务 jobId" style="width: 220px" clearable />
-        </el-form-item>
-        <el-form-item label="自动刷新">
-          <el-switch v-model="taskAutoRefresh" />
-        </el-form-item>
-      </el-form>
+          <div class="form-actions">
+            <el-button :icon="'Download'" :loading="exporting" @click="exportDirect">直接下载 tar</el-button>
+            <el-button :loading="exportingSelection" @click="exportBySelection">按选择导出</el-button>
+            <el-button :loading="voluming" @click="exportMultiVolume">生成多卷</el-button>
+            <el-button type="primary" :icon="'Plus'" :loading="taskCreating" @click="createExportTask">创建导出任务</el-button>
+          </div>
 
-      <el-descriptions v-if="exportTask" :column="4" border size="small">
-        <el-descriptions-item label="任务">{{ exportTask.title }}</el-descriptions-item>
-        <el-descriptions-item label="状态">
-          <el-tag :type="tagTypeOf(JobStatusOptions, exportTask.status)" effect="plain">
-            {{ labelOf(JobStatusOptions, exportTask.status) }}
-          </el-tag>
-        </el-descriptions-item>
-        <el-descriptions-item label="进度">{{ exportTask.progress }}%</el-descriptions-item>
-        <el-descriptions-item label="更新时间">{{ formatDateTime(exportTask.updatedAt) }}</el-descriptions-item>
-        <el-descriptions-item label="错误信息" :span="4">
-          <span :class="exportTask.errorMessage ? 'danger-text' : 'text-muted'">{{ exportTask.errorMessage || '无' }}</span>
-        </el-descriptions-item>
-      </el-descriptions>
-      <el-progress v-if="exportTask" :percentage="exportTask.progress" :status="taskProgressStatus" style="margin: 12px 0" />
-
-      <el-table v-if="exportArtifacts.length" :data="exportArtifacts" border stripe size="small">
-        <el-table-column prop="fileName" label="制品" min-width="220" show-overflow-tooltip />
-        <el-table-column label="类型" width="120">
-          <template #default="{ row }">
-            <el-tag :type="tagTypeOf(RustupExportArtifactKindOptions, row.kind)" effect="plain">
-              {{ labelOf(RustupExportArtifactKindOptions, row.kind) }}
-            </el-tag>
+          <template v-if="volumeResult">
+            <div class="section-bar result-block">
+              <div class="section-text">
+                <h4>多卷导出结果</h4>
+                <p>清单文件记录每个卷的序号与校验值，导入时需同时提供清单与全部卷文件。</p>
+              </div>
+              <div class="toolbar-actions">
+                <el-button size="small" :icon="'Document'" @click="downloadExportFile(volumeResult.manifestFileName)">下载清单</el-button>
+                <el-button
+                  v-for="name in volumeResult.volumeFileNames"
+                  :key="name"
+                  size="small"
+                  @click="downloadExportFile(name)"
+                >
+                  {{ name }}
+                </el-button>
+              </div>
+            </div>
+            <el-descriptions :column="3" border size="small">
+              <el-descriptions-item label="快照数">{{ volumeResult.snapshotCount }}</el-descriptions-item>
+              <el-descriptions-item label="卷数">{{ volumeResult.totalVolumes }}</el-descriptions-item>
+              <el-descriptions-item label="总大小">{{ formatBytes(volumeResult.totalSizeBytes) }}</el-descriptions-item>
+              <el-descriptions-item label="清单文件" :span="2">{{ volumeResult.manifestFileName }}</el-descriptions-item>
+              <el-descriptions-item label="版本">{{ volumeResult.versions?.join(', ') || '-' }}</el-descriptions-item>
+            </el-descriptions>
           </template>
-        </el-table-column>
-        <el-table-column label="大小" width="120">
-          <template #default="{ row }">{{ formatBytes(row.sizeBytes) }}</template>
-        </el-table-column>
-        <el-table-column prop="sha256" label="SHA-256" min-width="200" show-overflow-tooltip />
-        <el-table-column label="操作" width="110" fixed="right">
-          <template #default="{ row }">
-            <el-button link type="primary" @click="downloadTaskArtifact(row.fileName)">下载</el-button>
+        </el-tab-pane>
+
+        <el-tab-pane label="导出任务" name="task">
+          <div class="section-bar">
+            <div class="section-text">
+              <h4>导出任务跟踪</h4>
+              <p>任务在后台生成导出包，完成后可下载整包或按制品分卷下载。</p>
+            </div>
+            <div class="toolbar-actions">
+              <el-button :icon="'Refresh'" :loading="taskLoading" @click="refreshExportTask">刷新</el-button>
+              <el-button type="primary" :icon="'Download'" :disabled="exportTask?.status !== 3" @click="downloadTaskBundle">
+                下载整包
+              </el-button>
+            </div>
+          </div>
+          <el-form :inline="true" label-width="110px" class="query-form">
+            <el-form-item label="任务 ID">
+              <el-input v-model="exportTaskId" placeholder="导出任务 jobId" style="width: 240px" clearable />
+            </el-form-item>
+            <el-form-item label="自动刷新">
+              <el-switch v-model="taskAutoRefresh" />
+            </el-form-item>
+          </el-form>
+
+          <el-descriptions v-if="exportTask" :column="4" border size="small">
+            <el-descriptions-item label="任务">{{ exportTask.title }}</el-descriptions-item>
+            <el-descriptions-item label="状态">
+              <el-tag :type="tagTypeOf(JobStatusOptions, exportTask.status)" effect="plain">
+                {{ labelOf(JobStatusOptions, exportTask.status) }}
+              </el-tag>
+            </el-descriptions-item>
+            <el-descriptions-item label="进度">{{ exportTask.progress }}%</el-descriptions-item>
+            <el-descriptions-item label="更新时间">{{ formatDateTime(exportTask.updatedAt) }}</el-descriptions-item>
+            <el-descriptions-item label="错误信息" :span="4">
+              <span :class="exportTask.errorMessage ? 'danger-text' : 'text-muted'">{{ exportTask.errorMessage || '无' }}</span>
+            </el-descriptions-item>
+          </el-descriptions>
+          <el-progress v-if="exportTask" :percentage="exportTask.progress" :status="taskProgressStatus" class="result-block" />
+
+          <el-table v-if="exportArtifacts.length" :data="exportArtifacts" border stripe size="small" class="result-block">
+            <el-table-column prop="fileName" label="制品" min-width="220" show-overflow-tooltip />
+            <el-table-column label="类型" width="120">
+              <template #default="{ row }">
+                <el-tag :type="tagTypeOf(RustupExportArtifactKindOptions, row.kind)" effect="plain">
+                  {{ labelOf(RustupExportArtifactKindOptions, row.kind) }}
+                </el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column label="大小" width="120">
+              <template #default="{ row }">{{ formatBytes(row.sizeBytes) }}</template>
+            </el-table-column>
+            <el-table-column prop="sha256" label="SHA-256" min-width="200" show-overflow-tooltip />
+            <el-table-column label="操作" width="110" fixed="right">
+              <template #default="{ row }">
+                <el-button link type="primary" @click="downloadTaskArtifact(row.fileName)">下载</el-button>
+              </template>
+            </el-table-column>
+          </el-table>
+          <el-empty v-else description="暂无产物，请先创建任务或输入任务 ID 查询" :image-size="70" />
+        </el-tab-pane>
+
+        <el-tab-pane label="导入" name="import">
+          <div class="section-bar">
+            <div class="section-text">
+              <h4>导入方式</h4>
+              <p>单文件适用于单卷 tar；多卷包一次性导入适合卷文件都在本机；上传会话适合分批上传超大包。</p>
+            </div>
+          </div>
+          <el-form :inline="true" label-width="110px" class="query-form">
+            <el-form-item label="导入模式">
+              <el-select v-model="importMode" style="width: 180px">
+                <el-option v-for="item in RustupExportSelectionModeOptions" :key="item.code" :label="item.label" :value="item.code" />
+              </el-select>
+            </el-form-item>
+            <el-form-item v-if="importMode !== 1" label="导入版本">
+              <el-select v-model="importVersions" multiple filterable allow-create default-first-option style="width: 300px" />
+            </el-form-item>
+          </el-form>
+
+          <el-radio-group v-model="importSource" class="import-source">
+            <el-radio-button value="single">单文件</el-radio-button>
+            <el-radio-button value="multi">多卷包</el-radio-button>
+            <el-radio-button value="session">上传会话</el-radio-button>
+          </el-radio-group>
+
+          <template v-if="importSource === 'single'">
+            <FilePicker
+              accept=".tar,.tar.gz,.tgz"
+              label="选择 tar 包"
+              placeholder="未选择 tar 包（支持 .tar / .tar.gz / .tgz）"
+              :summary="singleFileSummary"
+              @change="onSingleFiles"
+            />
+            <div class="form-actions">
+              <el-button type="primary" :icon="'Upload'" :loading="importing" :disabled="!singleFile" @click="importSingle">
+                导入单文件
+              </el-button>
+            </div>
           </template>
-        </el-table-column>
-      </el-table>
-      <el-empty v-else description="暂无产物，请先创建任务或输入任务 ID 查询" :image-size="70" />
-    </el-card>
 
-    <el-card class="page-card" shadow="never">
-      <PanelHeading kicker="Import" title="Rustup 仓库导入" description="单文件 tar 导入、多卷包一次性导入，或使用多卷会话逐卷上传后再提交。" />
-      <el-form :inline="true" label-width="110px">
-        <el-form-item label="仓库编码">
-          <el-select v-model="repositoryCode" filterable allow-create style="width: 220px">
-            <el-option v-for="item in rustupRepositories" :key="item.code" :label="`${item.name} (${item.code})`" :value="item.code" />
-          </el-select>
-        </el-form-item>
-        <el-form-item label="导入模式">
-          <el-select v-model="importMode" style="width: 180px">
-            <el-option v-for="item in RustupExportSelectionModeOptions" :key="item.code" :label="item.label" :value="item.code" />
-          </el-select>
-        </el-form-item>
-        <el-form-item v-if="importMode !== 1" label="导入版本">
-          <el-select v-model="importVersions" multiple filterable allow-create default-first-option style="width: 260px" />
-        </el-form-item>
-      </el-form>
+          <template v-if="importSource === 'multi'">
+            <div class="picker-stack">
+              <span class="picker-label">清单文件</span>
+              <FilePicker
+                accept=".json"
+                label="选择清单"
+                placeholder="未选择清单（manifest .json）"
+                :summary="manifestFileSummary"
+                @change="onManifestFiles"
+              />
+            </div>
+            <div class="picker-stack">
+              <span class="picker-label">卷文件</span>
+              <FilePicker
+                multiple
+                accept=".tar,.part"
+                label="选择卷文件"
+                placeholder="未选择卷文件（可多选）"
+                :summary="multiVolumeSummary"
+                @change="onMultiVolumeFiles"
+              />
+            </div>
+            <div class="form-actions">
+              <el-button
+                type="primary"
+                :icon="'Upload'"
+                :loading="multiImporting"
+                :disabled="!manifestFile || !multiVolumeFiles.length"
+                @click="importMultiVolume"
+              >
+                导入多卷包
+              </el-button>
+            </div>
+          </template>
 
-      <el-divider content-position="left">单文件导入</el-divider>
-      <input type="file" accept=".tar,.tar.gz,.tgz" @change="onSingleChange" />
-      <div class="toolbar-actions">
-        <el-button type="primary" :loading="importing" :disabled="!singleFile" @click="importSingle">导入单文件</el-button>
-      </div>
+          <template v-if="importSource === 'session'">
+            <div class="session-bar">
+              <el-button :icon="'Plus'" :loading="sessionCreating" @click="createSession">创建上传会话</el-button>
+              <el-input v-model="resumeUploadId" placeholder="已有会话 ID（可选）" style="width: 240px" clearable />
+              <el-button :loading="sessionResuming" :disabled="!resumeUploadId" @click="resumeSession">恢复会话</el-button>
+              <el-tag v-if="sessionId" type="success" effect="plain">会话 {{ sessionId }}</el-tag>
+            </div>
+            <div class="picker-stack">
+              <span class="picker-label">卷文件</span>
+              <FilePicker
+                multiple
+                accept=".tar,.part"
+                label="选择卷文件"
+                placeholder="请先创建或恢复会话，再选择要上传的卷"
+                :summary="volumeFilesSummary"
+                :disabled="!sessionId"
+                @change="onVolumeFiles"
+              />
+            </div>
+            <div class="session-bar">
+              <span class="field-hint">已上传卷：{{ uploadedVolumes.join(', ') || '无' }}</span>
+              <el-button :icon="'Upload'" :loading="uploadingVolumes" :disabled="!sessionId || !volumeFiles.length" @click="uploadVolumes">
+                上传 {{ volumeFiles.length }} 个卷
+              </el-button>
+              <el-button type="primary" :loading="completing" :disabled="!sessionId" @click="completeSession">完成导入</el-button>
+            </div>
+          </template>
 
-      <el-divider content-position="left">多卷包一次性导入</el-divider>
-      <div class="toolbar-actions">
-        <span class="text-muted">清单文件</span>
-        <input type="file" accept=".json" @change="onManifestChange" />
-        <span class="text-muted">卷文件（可多选）</span>
-        <input type="file" multiple accept=".tar,.part" @change="onMultiVolumeFilesChange" />
-      </div>
-      <div class="toolbar-actions">
-        <el-button
-          type="primary"
-          :loading="multiImporting"
-          :disabled="!manifestFile || !multiVolumeFiles.length"
-          @click="importMultiVolume"
-        >
-          导入多卷包
-        </el-button>
-      </div>
-
-      <el-divider content-position="left">多卷上传会话</el-divider>
-      <div class="toolbar-actions">
-        <el-button :loading="sessionCreating" @click="createSession">创建上传会话</el-button>
-        <el-input v-model="resumeUploadId" placeholder="已有会话 ID（可选）" style="width: 260px" clearable />
-        <el-button :loading="sessionResuming" :disabled="!resumeUploadId" @click="resumeSession">恢复会话</el-button>
-        <el-tag v-if="sessionId" type="success" effect="plain">会话 {{ sessionId }} · 已上传 {{ uploadedVolumes.join(', ') || '无' }}</el-tag>
-      </div>
-      <input type="file" multiple accept=".tar,.part" @change="onVolumesChange" :disabled="!sessionId" />
-      <div class="toolbar-actions">
-        <el-button :loading="uploadingVolumes" :disabled="!sessionId || !volumeFiles.length" @click="uploadVolumes">上传 {{ volumeFiles.length }} 个卷</el-button>
-        <el-button type="primary" :loading="completing" :disabled="!sessionId" @click="completeSession">完成导入</el-button>
-      </div>
-
-      <el-table v-if="importResults.length" :data="importResults" border stripe size="small" style="margin-top: 12px">
-        <el-table-column prop="snapshotId" label="快照 ID" width="100" />
-        <el-table-column prop="version" label="版本" min-width="130" />
-        <el-table-column prop="importedFiles" label="导入" width="90" />
-        <el-table-column prop="skippedFiles" label="跳过" width="90" />
-        <el-table-column prop="reusedFiles" label="复用" width="90" />
-        <el-table-column prop="duplicateFiles" label="重复" width="90" />
-      </el-table>
+          <el-table v-if="importResults.length" :data="importResults" border stripe size="small" class="result-block">
+            <el-table-column prop="snapshotId" label="快照 ID" width="100" />
+            <el-table-column prop="version" label="版本" min-width="130" />
+            <el-table-column prop="importedFiles" label="导入" width="90" />
+            <el-table-column prop="skippedFiles" label="跳过" width="90" />
+            <el-table-column prop="reusedFiles" label="复用" width="90" />
+            <el-table-column prop="duplicateFiles" label="重复" width="90" />
+          </el-table>
+        </el-tab-pane>
+      </el-tabs>
     </el-card>
   </div>
 </template>
@@ -181,6 +275,7 @@
 import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue';
 import { ElMessage } from 'element-plus';
 import PanelHeading from '@/components/PanelHeading.vue';
+import FilePicker from '@/components/FilePicker.vue';
 import {
   completeRustupImportSession,
   createRustupImportSession,
@@ -224,6 +319,8 @@ defineOptions({ name: 'RustupTransferPage' });
 /** 导出任务轮询间隔（毫秒）。 */
 const TASK_POLL_INTERVAL = 2000;
 
+/** 当前标签页。 */
+const activeTab = ref('export');
 const rustupRepositories = ref<RepositoryResponse[]>([]);
 const repositoryCode = ref('');
 const exporting = ref(false);
@@ -266,6 +363,21 @@ const exportSelection = reactive<RustupRepositoryExportSelection>({
 const importMode = ref(1);
 const importVersions = ref<string[]>([]);
 
+/** 导入方式：单文件、多卷包一次性导入、多卷上传会话。 */
+const importSource = ref<'single' | 'multi' | 'session'>('single');
+
+/** 单文件摘要。 */
+const singleFileSummary = computed(() => (singleFile.value ? fileSummary([singleFile.value]) : ''));
+
+/** 多卷清单摘要。 */
+const manifestFileSummary = computed(() => (manifestFile.value ? fileSummary([manifestFile.value]) : ''));
+
+/** 多卷包卷文件摘要。 */
+const multiVolumeSummary = computed(() => fileSummary(multiVolumeFiles.value));
+
+/** 上传会话待上传卷摘要。 */
+const volumeFilesSummary = computed(() => fileSummary(volumeFiles.value));
+
 /** 导出任务进度条状态。 */
 const taskProgressStatus = computed<'success' | 'exception' | undefined>(() => {
   const status = exportTask.value?.status;
@@ -277,6 +389,15 @@ const taskProgressStatus = computed<'success' | 'exception' | undefined>(() => {
   }
   return undefined;
 });
+
+/** 文件数量与总大小摘要。 */
+function fileSummary(files: File[]): string {
+  if (!files.length) {
+    return '';
+  }
+  const totalBytes = files.reduce((sum, file) => sum + file.size, 0);
+  return `${files.length} 个文件 · ${formatBytes(totalBytes)}`;
+}
 
 /** 加载 Rustup 仓库列表。 */
 async function loadRepositories(): Promise<void> {
@@ -462,21 +583,18 @@ function stopTaskPolling(): void {
 }
 
 /** 选择单文件。 */
-function onSingleChange(event: Event): void {
-  const target = event.target as HTMLInputElement;
-  singleFile.value = target.files?.[0] ?? null;
+function onSingleFiles(files: File[]): void {
+  singleFile.value = files[0] ?? null;
 }
 
 /** 选择多卷清单。 */
-function onManifestChange(event: Event): void {
-  const target = event.target as HTMLInputElement;
-  manifestFile.value = target.files?.[0] ?? null;
+function onManifestFiles(files: File[]): void {
+  manifestFile.value = files[0] ?? null;
 }
 
 /** 选择多卷包的卷文件。 */
-function onMultiVolumeFilesChange(event: Event): void {
-  const target = event.target as HTMLInputElement;
-  multiVolumeFiles.value = Array.from(target.files ?? []);
+function onMultiVolumeFiles(files: File[]): void {
+  multiVolumeFiles.value = files;
 }
 
 /** 当前导入选择，全部模式时不下发选择。 */
@@ -556,9 +674,8 @@ async function resumeSession(): Promise<void> {
 }
 
 /** 选择卷文件。 */
-function onVolumesChange(event: Event): void {
-  const target = event.target as HTMLInputElement;
-  volumeFiles.value = Array.from(target.files ?? []);
+function onVolumeFiles(files: File[]): void {
+  volumeFiles.value = files;
 }
 
 /** 上传卷文件。 */
@@ -592,3 +709,9 @@ async function completeSession(): Promise<void> {
 onMounted(loadRepositories);
 onBeforeUnmount(stopTaskPolling);
 </script>
+
+<style scoped lang="scss">
+.import-source {
+  margin-bottom: 12px;
+}
+</style>

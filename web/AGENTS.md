@@ -15,7 +15,7 @@
 
 ```text
 src/api/         HTTP 客户端、DTO 类型、枚举映射、各域 API 函数
-src/components/  跨页面复用组件（如 PanelHeading）
+src/components/  跨页面复用组件（PanelHeading、FilePicker）
 src/layout/      应用外壳、侧栏、导航栏、页签、内容区
 src/router/      静态路由与菜单元数据
 src/store/       Pinia 状态（会话、应用外壳）
@@ -27,6 +27,22 @@ src/views/       按业务域分目录的页面
 - 页面只调用 `src/api` 暴露的函数，禁止在页面内直接写 `axios` 或拼 URL。
 - 后端 DTO 类型集中在 `src/api/types.ts`，业务枚举集中在 `src/api/enums.ts`。
 - 新增页面必须同时登记路由与菜单，并保证侧栏分组与后端域一致。
+
+## 页面布局约定
+
+一个页面只有一个 `PanelHeading`，放在最外层 `el-card.page-card` 的头部，只承载全页共用的上下文（仓库选择、刷新等）；页内并列的任务用 `el-tabs.page-tabs` 分区，禁止平铺多张 `el-card`。
+
+每个标签页内部的固定顺序：
+
+1. `.section-bar`：左侧 `.section-text` 用 `<h4>` + `<p>` 说明本区块做什么、有哪些前置条件；右侧 `.toolbar-actions` 只放该区块的主操作（一个主按钮，最多加一个次按钮）。
+2. `.query-form`：条件表单，只放输入项，禁止把提交按钮塞进 `el-form-item`。
+3. `.form-actions`：条件表单之后的执行按钮行。
+4. 结果区：`el-alert` / `el-progress` / `el-descriptions` / `el-table`，统一加 `.result-block` 保持 12px 间距；无数据时给 `el-empty` 而不是空白。
+
+文件选择一律使用 `src/components/FilePicker.vue`（props：`label`、`placeholder`、`summary`、`accept`、`multiple`、`disabled`；事件 `change(files: File[])`），禁止在页面里直接写裸 `<input type="file">`。
+
+上述 `.page-tabs` / `.section-bar` / `.form-actions` / `.result-block` / `.field-inline` / `.picker-stack` / `.session-bar` 已在 `src/styles/index.scss` 全局定义，页面不要再 scoped 重复声明。
+
 
 ## 协议约束
 
