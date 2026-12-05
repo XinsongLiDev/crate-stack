@@ -14,6 +14,9 @@ export const DEFAULT_UPLOAD_CONCURRENCY = 3;
 /** 单个分片的最大重试次数（首次失败后追加的次数）。 */
 export const DEFAULT_RETRY_LIMIT = 3;
 
+/** 自动启用分片上传的文件大小阈值 64 MiB：更小的包单次上传更快，更大的必须能断点续传。 */
+export const AUTO_CHUNK_UPLOAD_THRESHOLD = 64 * 1024 * 1024;
+
 /** 重试退避基数，第 n 次重试等待 1s、2s、4s（外加最多 30% 抖动）。 */
 const RETRY_BASE_DELAY_MS = 1000;
 
@@ -181,13 +184,16 @@ export async function uploadFileInChunks(
   payload: CreateChunkUploadRequest,
   options: ChunkUploadOptions = {}
 ): Promise<JobResponse> {
+  // chunkSize 缺省时不发给服务端，由 `[chunk_upload] default_chunk_size` 决定；
+  // 只有调用方显式指定时才覆盖，最终一律以会话返回的 chunkSize 为准。
+  const explicitChunkSize = payload.chunkSize ?? options.chunkSize;
   const session = options.existingUploadId
     ? await fetchChunkUploadSession(options.existingUploadId)
     : await createChunkUploadSession({
         ...payload,
         fileName: payload.fileName ?? file.name,
         totalSize: file.size,
-        chunkSize: payload.chunkSize ?? options.chunkSize ?? DEFAULT_CHUNK_SIZE
+        chunkSize: explicitChunkSize
       });
   if (session.totalSize && session.totalSize !== file.size) {
     throw new Error('续传文件大小与上传会话不一致');

@@ -119,7 +119,7 @@
           <div class="section-bar">
             <div class="section-text">
               <h4>导入仓库包</h4>
-              <p>导入 cargo-repository.zip，服务端校验 checksums 后写入元数据；大包建议开启分片上传以支持断点续传。</p>
+              <p>导入 cargo-repository.zip，服务端校验 checksums 后写入元数据；超过 64 MiB 的包自动走分片上传，失败可断点续传。</p>
             </div>
             <div class="toolbar-actions">
               <el-button v-if="uploading" :icon="'Close'" @click="cancelUpload">取消上传</el-button>
@@ -127,11 +127,15 @@
             </div>
           </div>
           <el-form :inline="true" label-width="96px" class="query-form">
-            <el-form-item label="分片上传">
-              <el-switch v-model="useChunkUpload" />
-              <span class="field-hint">并发 3 路、单分片失败自动退避重试 3 次</span>
+            <el-form-item label="上传方式">
+              <el-radio-group v-model="importMode">
+                <el-radio-button value="auto">自动</el-radio-button>
+                <el-radio-button value="chunk">分片</el-radio-button>
+                <el-radio-button value="direct">直传</el-radio-button>
+              </el-radio-group>
+              <span class="field-hint">自动模式下超过 64 MiB 的文件走分片；分片并发 3 路、单分片失败自动退避重试 3 次</span>
             </el-form-item>
-            <el-form-item v-if="useChunkUpload" label="续传会话">
+            <el-form-item v-if="importMode !== 'direct'" label="续传会话">
               <el-input v-model="resumeUploadId" placeholder="可选，已有上传会话 ID" clearable style="width: 260px" />
             </el-form-item>
           </el-form>
@@ -212,7 +216,7 @@ import {
   importCargoBundle,
   packCargoBundle
 } from '@/api/cargo';
-import { computeFileSha256, uploadFileInChunks } from '@/api/chunkUpload';
+import { AUTO_CHUNK_UPLOAD_THRESHOLD, computeFileSha256, uploadFileInChunks } from '@/api/chunkUpload';
 import { fetchJob } from '@/api/job';
 import { fetchRepositories } from '@/api/repository';
 import {
@@ -252,7 +256,8 @@ const taskRows = ref<JobResponse[]>([]);
 const importResult = ref<ArtifactImportResponse | null>(null);
 const packFiles = ref<File[]>([]);
 const selectedFile = ref<File | null>(null);
-const useChunkUpload = ref(false);
+/** 上传方式：auto 按文件大小自动选择，chunk 强制分片，direct 强制单次直传。 */
+const importMode = ref<'auto' | 'chunk' | 'direct'>('auto');
 const resumeUploadId = ref('');
 const uploading = ref(false);
 const uploadPercent = ref(0);
@@ -270,10 +275,25 @@ const runningTaskCount = computed(() => taskRows.value.filter((row) => [1, 2].in
 /** 失败任务数。 */
 const failedTaskCount = computed(() => taskRows.value.filter((row) => [4, 5].includes(Number(row.status))).length);
 
-/** 导入文件摘要。 */
-const importFileSummary = computed(() =>
-  selectedFile.value ? `${selectedFile.value.name} · ${formatBytes(selectedFile.value.size)}` : ''
-);
+/** 当前文件是否走分片上传：auto 模式按 64 MiB 阈值判断，chunk 强制、direct 禁用。 */
+const willUseChunkUpload = computed(() => {
+  if (importMode.value === 'direct') {
+    return false;
+  }
+  if (importMode.value === 'chunk') {
+    return true;
+  }
+  return (selectedFile.value?.size ?? 0) > AUTO_CHUNK_UPLOAD_THRESHOLD;
+});
+
+/** 导入文件摘要，附带将采用的上传方式。 */
+const importFileSummary = computed(() => {
+  const file = selectedFile.value;
+  if (!file) {
+    return '';
+  }
+  return `${file.name} · ${formatBytes(file.size)} · ${willUseChunkUpload.value ? '分片上传' : '直传'}`;
+});
 
 /** 待打包文件摘要。 */
 const packFileSummary = computed(() => {
@@ -363,9 +383,13 @@ async function downloadTask(row: JobResponse): Promise<void> {
   await downloadCargoExportTask(row.id, `cargo-export-${row.id}.zip`);
 }
 
-/** 选择导入文件。 */
+/** 选择导入文件：重置上一轮的上传进度与提示。 */
 function onImportFile(files: File[]): void {
   selectedFile.value = files[0] ?? null;
+  uploadPercent.value = 0;
+  uploadHint.value = '';
+  importJob.value = null;
+  importResult.value = null;
 }
 
 /** 选择待打包文件。 */
@@ -383,9 +407,12 @@ async function importBundle(): Promise<void> {
     ElMessage.warning('请选择仓库包文件');
     return;
   }
+  if (!willUseChunkUpload.value && selectedFile.value.size > AUTO_CHUNK_UPLOAD_THRESHOLD) {
+    ElMessage.warning('文件超过 64 MiB 且选择了直传，弱网下单次请求失败无法续传');
+  }
   importing.value = true;
   try {
-    if (useChunkUpload.value) {
+    if (willUseChunkUpload.value) {
       await importViaChunks(selectedFile.value);
     } else {
       importResult.value = await importCargoBundle(registryCode.value, selectedFile.value);
