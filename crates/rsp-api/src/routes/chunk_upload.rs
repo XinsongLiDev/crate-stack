@@ -3,7 +3,6 @@
 //! 分片上传完成后返回 `IMPORT` 任务视图，
 //! 由后台任务合并分片、校验摘要并执行仓库离线包导入。
 
-use std::path::Path as FsPath;
 use std::sync::Arc;
 
 use axum::Json;
@@ -19,9 +18,7 @@ use utoipa::openapi::path::HttpMethod;
 
 use crate::error::ApiError;
 use crate::middleware::current_request_id;
-use crate::multipart_stream::{
-    cleanup_temp_directory, create_temp_directory, stream_named_field_to_file,
-};
+use crate::multipart_stream::stream_named_field_to_file;
 use crate::openapi::documented::DocumentedRoutes;
 use crate::openapi::support::{
     int64, integer, json_body, multipart_body, obj, object, ok, op, path_id, path_param, reference,
@@ -156,28 +153,28 @@ async fn get_session(
 }
 
 /// 上传单个分片，multipart 字段名固定为 `file`。
+///
+/// 分片直接流式写到会话目录下的暂存名，再由服务层 rename 成 `chunks/{index}.part`：
+/// 失败时最坏只留一个暂存文件，不会像「先写整份临时目录再拷贝」那样每片写两遍。
 async fn upload_chunk(
     State(state): State<Arc<AppState>>,
     Path((upload_id, chunk_index)): Path<(String, i32)>,
     mut multipart: Multipart,
 ) -> Result<Json<ApiResult<ChunkUploadPartResponse>>, ApiError> {
-    let root = state
-        .storage()
-        .resolve(FsPath::new("tmp/chunk-upload"))
+    let service = service(&state)?;
+    let path = service
+        .chunk_staging_path(&upload_id, chunk_index)
         .map_err(ApiError::from)?;
-    let directory = create_temp_directory(&root).await?;
-    let path = directory.join("chunk.part");
-    let result = async {
-        // 空分片仍交给服务层判定，复用 ChunkFileEmpty 错误码。
-        stream_named_field_to_file(&mut multipart, "file", &path).await?;
-        service(&state)?
-            .upload_chunk(&upload_id, chunk_index, path)
-            .await
-            .map_err(ApiError::from)
+    // 空分片仍交给服务层判定，复用 ChunkFileEmpty 错误码。
+    let written = stream_named_field_to_file(&mut multipart, "file", &path).await;
+    if let Err(error) = written {
+        let _ = tokio::fs::remove_file(&path).await;
+        return Err(error);
     }
-    .await;
-    cleanup_temp_directory(&directory).await;
-    let response = result?;
+    let response = service
+        .upload_chunk(&upload_id, chunk_index, path)
+        .await
+        .map_err(ApiError::from)?;
     Ok(Json(ApiResult::ok(
         response,
         current_request_id().into_string(),

@@ -1120,7 +1120,7 @@ Cargo 发布端点 `PUT /api/cargo/{registryCode}/api/v1/crates/new` 按 Cargo �
 完成语义：
 
 - 提交成功后创建 `IMPORT` 任务，标题为 `导入仓库离线包 {fileName}`，`requestJson` 为 `{"uploadId":"..."}`；任务进度先置 `5`，合并前推进到 `20`。
-- 后台任务顺序读取 `chunks/{index}.part` 合并为 `bundle.zip`，累加字节数并计算 SHA-256；总大小不符返回 `CHUNK_UPLOAD_SIZE_MISMATCH`，摘要不符返回 `CHUNK_UPLOAD_SHA256_MISMATCH`，任务标记失败并保留原始错误文案。
+- 后台任务按 `4` 路分区并发把 `chunks/{index}.part` 合并为 `bundle.zip`：每个工作线程以 `seek` 定位自己的偏移后调用 `std::io::copy`，同文件系统下由内核完成拷贝，全程不经过用户态缓冲区；合并完成后再顺序读一遍整体计算 SHA-256（SHA-256 无法分段并行，分两步比在拷贝循环里串行喂哈希更快）。总大小不符返回 `CHUNK_UPLOAD_SIZE_MISMATCH`，摘要不符返回 `CHUNK_UPLOAD_SHA256_MISMATCH` 并删除合并结果，任务标记失败并保留原始错误文案。
 - 合并成功后调用与 `/api/cargo-repositories/{registryCode}/import` 相同的导入流程，任务结果写入 `CompleteChunkUploadResponse`：`uploadId`、`uploadType`、`artifact`（恒为 `null`）、`importResult`（恒为 `null`）、`rustupSnapshotImportResult`（恒为 `null`）、`repositoryImportResult`。
 - 导入成功后会话标记 `completed = true` 并删除 `chunks/` 与合并包，重复查询仍可看到 `completed = true`。
 
@@ -1129,7 +1129,7 @@ Cargo 发布端点 `PUT /api/cargo/{registryCode}/api/v1/crates/new` 按 Cargo �
 | 路径 | 说明 |
 | --- | --- |
 | `tmp/chunk-upload/{uploadId}/manifest.json` | 会话清单，原子写替换；`uploadedChunks` 记录已上传分片索引 |
-| `tmp/chunk-upload/{uploadId}/chunks/{index}.part` | 分片文件 |
+| `tmp/chunk-upload/{uploadId}/chunks/{index}.part` | 分片文件；上传中的分片先写成 `{index}.part.tmp-{uuid}` 再原子重命名，避免半截分片被计入进度 |
 | `tmp/chunk-upload/{uploadId}/bundle.zip` | 合并结果，导入结束后删除 |
 
 清理：服务端按 `[chunk_upload] cleanup_delay_ms`（默认 900000 ms）周期扫描，删除 `manifest.json` 最后修改时间早于 `session_ttl_ms`（默认 86400000 ms）的会话目录。

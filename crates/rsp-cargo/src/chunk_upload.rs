@@ -10,7 +10,7 @@
 
 use std::collections::HashSet;
 use std::fs;
-use std::io::{Read, Write};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, SystemTime};
@@ -329,7 +329,31 @@ impl ChunkUploadService {
         .map_err(join_error)?
     }
 
-    /// 上传单个分片。
+    /// 为某个分片准备落盘路径：`chunks/{index}.part.tmp-{uuid}`。
+    ///
+    /// 路由层把 multipart 字段直接流式写到这里，随后 `upload_chunk` 在同一目录内
+    /// rename 成最终文件名，全程只写一遍字节；中途失败留下的临时文件随会话 TTL 一起清理。
+    pub fn chunk_staging_path(
+        &self,
+        upload_id: &str,
+        chunk_index: i32,
+    ) -> Result<PathBuf, AppError> {
+        validate_upload_id(upload_id)?;
+        if chunk_index < 0 {
+            return Err(AppError::new(ErrorCode::ChunkIndexInvalid));
+        }
+        let path = chunk_path(&self.storage, upload_id, chunk_index)?
+            .with_extension(format!("part.tmp-{}", uuid::Uuid::new_v4()));
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).map_err(|error| io_error(parent, error))?;
+        }
+        Ok(path)
+    }
+
+    /// 上传单个分片，落盘完成后源文件即被删除。
+    ///
+    /// `source` 通常是路由层刚流式写好的 multipart 临时文件：这里直接把该文件
+    /// 移动到 `chunks/{index}.part`，不再拷贝一次，避免每个分片写两倍字节。
     pub async fn upload_chunk(
         &self,
         upload_id: &str,
@@ -339,9 +363,14 @@ impl ChunkUploadService {
         validate_upload_id(upload_id)?;
         let storage = self.storage.clone();
         let upload_id = upload_id.to_owned();
-        tokio::task::spawn_blocking(move || store_chunk(&storage, &upload_id, chunk_index, &source))
-            .await
-            .map_err(join_error)?
+        tokio::task::spawn_blocking(move || {
+            let result = store_chunk(&storage, &upload_id, chunk_index, &source);
+            // 临时文件无论成功与否都不再保留。
+            let _ = fs::remove_file(&source);
+            result
+        })
+        .await
+        .map_err(join_error)?
     }
 
     /// 提交完成请求，创建后台导入任务。
@@ -908,18 +937,7 @@ fn store_chunk(
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|error| io_error(parent, error))?;
     }
-    let temp = path.with_extension(format!("part.tmp-{}", uuid::Uuid::new_v4()));
-    let result = std::io::copy(
-        &mut std::fs::File::open(source).map_err(|error| io_error(source, error))?,
-        &mut std::fs::File::create(&temp).map_err(|error| io_error(&temp, error))?,
-    )
-    .map(|_| ())
-    .and_then(|()| fs::rename(&temp, &path))
-    .map_err(|error| io_error(&path, error));
-    if result.is_err() {
-        let _ = fs::remove_file(&temp);
-    }
-    result?;
+    move_chunk_into_place(source, &path)?;
     // 并发上传时各分片会同时改同一份清单：重读 + 合并 + 原子写必须在锁内完成，
     // 否则后写的会话会用旧进度覆盖前面的分片记录。拷贝已在锁外完成，临界区只有毫秒级。
     let manifest = {
@@ -938,7 +956,38 @@ fn store_chunk(
     })
 }
 
+/// 把已写完的分片文件放到最终位置。
+///
+/// 同一文件系统内直接 rename（O(1)，不产生额外写入）；跨文件系统时 rename 返回
+/// `EXDEV`，退化为「拷到目标目录下的临时文件 + rename」，保证目标路径仍是原子出现。
+fn move_chunk_into_place(source: &Path, path: &Path) -> Result<(), AppError> {
+    match fs::rename(source, path) {
+        Ok(()) => return Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::CrossesDevices => {}
+        Err(error) => return Err(io_error(path, error)),
+    }
+    let temp = path.with_extension(format!("part.tmp-{}", uuid::Uuid::new_v4()));
+    let result = std::io::copy(
+        &mut std::fs::File::open(source).map_err(|error| io_error(source, error))?,
+        &mut std::fs::File::create(&temp).map_err(|error| io_error(&temp, error))?,
+    )
+    .map(|_| ())
+    .and_then(|()| fs::rename(&temp, path))
+    .map_err(|error| io_error(path, error));
+    if result.is_err() {
+        let _ = fs::remove_file(&temp);
+    }
+    result
+}
+
+/// 合并阶段并发读取的分片数。
+const MERGE_WORKERS: usize = 4;
+
 /// 合并分片为单个离线包并校验大小与摘要。
+///
+/// 每个分片按自身在输出文件中的偏移并发拷贝（`MERGE_WORKERS` 路），
+/// 不再用单线程 1 MiB 缓冲串行搬运。摘要只在请求声明了 `sha256` 时对合并结果再顺序读一遍：
+/// SHA-256 无法分段并行，与其在拷贝循环里串行喂哈希拖慢整条流水线，不如让拷贝先跑满磁盘带宽。
 fn merge_chunks(
     storage: &LocalStorage,
     manifest: &ChunkUploadSessionManifest,
@@ -947,44 +996,93 @@ fn merge_chunks(
     let dir = session_dir(storage, &manifest.upload_id)?;
     fs::create_dir_all(&dir).map_err(|error| io_error(&dir, error))?;
     let merged = dir.join(MERGED_FILE);
-    let mut hasher = Sha256::new();
+    // 先建空文件：并发工作者各自以独立句柄打开同一路径写入，
+    // 句柄各自持有游标，因此能用 seek 精确落到自己的区段。
+    fs::File::create(&merged)
+        .map_err(|error| io_error(&merged, error))?
+        .sync_all()
+        .map_err(|error| io_error(&merged, error))?;
     let mut total: u64 = 0;
-    {
-        let mut output = fs::File::create(&merged).map_err(|error| io_error(&merged, error))?;
-        let mut buffer = vec![0_u8; DIGEST_BUFFER_SIZE];
-        for index in 0..manifest.total_chunks {
-            let path = chunk_path(storage, &manifest.upload_id, index)?;
-            let mut chunk = fs::File::open(&path).map_err(|error| io_error(&path, error))?;
-            loop {
-                let read = chunk
-                    .read(&mut buffer)
-                    .map_err(|error| io_error(&path, error))?;
-                if read == 0 {
-                    break;
-                }
-                hasher.update(&buffer[..read]);
-                output
-                    .write_all(&buffer[..read])
-                    .map_err(|error| io_error(&merged, error))?;
-                total += read as u64;
+    let mut index = 0_i32;
+    while index < manifest.total_chunks {
+        let end = (index + MERGE_WORKERS as i32).min(manifest.total_chunks);
+        let batch = (index..end)
+            .map(|value| {
+                Ok((
+                    chunk_path(storage, &manifest.upload_id, value)?,
+                    u64::from(value as u32) * manifest.chunk_size,
+                ))
+            })
+            .collect::<Result<Vec<_>, AppError>>()?;
+        let written = std::thread::scope(|scope| -> Result<u64, AppError> {
+            let handles = batch
+                .iter()
+                .map(|(path, offset)| {
+                    let merged = merged.clone();
+                    scope.spawn(move || copy_chunk_to(path, &merged, *offset))
+                })
+                .collect::<Vec<_>>();
+            let mut written = 0_u64;
+            for handle in handles {
+                written += handle
+                    .join()
+                    .map_err(|_| AppError::new(ErrorCode::InternalError))??;
             }
-        }
-        output
-            .sync_all()
-            .map_err(|error| io_error(&merged, error))?;
+            Ok(written)
+        })?;
+        total += written;
+        index = end;
     }
     if total != manifest.total_size {
         let _ = fs::remove_file(&merged);
         return Err(AppError::new(ErrorCode::ChunkUploadSizeMismatch));
     }
     if let Some(expected) = manifest.sha256.as_deref() {
-        let actual = hex::encode(hasher.finalize());
+        let actual = digest_file(&merged)?;
         if !actual.eq_ignore_ascii_case(expected) {
             let _ = fs::remove_file(&merged);
             return Err(AppError::new(ErrorCode::ChunkUploadSha256Mismatch));
         }
     }
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&merged)
+        .and_then(|file| file.sync_all())
+        .map_err(|error| io_error(&merged, error))?;
     Ok(merged)
+}
+
+/// 把单个分片写入合并文件的指定偏移，返回写入字节数。
+///
+/// 同一文件系统内 `std::io::copy` 会走内核的 copy_file_range / sendfile，不经过用户态缓冲。
+fn copy_chunk_to(source: &Path, target: &Path, offset: u64) -> Result<u64, AppError> {
+    use std::io::{Seek, SeekFrom};
+    let mut input = fs::File::open(source).map_err(|error| io_error(source, error))?;
+    let mut output = fs::OpenOptions::new()
+        .write(true)
+        .open(target)
+        .map_err(|error| io_error(target, error))?;
+    output
+        .seek(SeekFrom::Start(offset))
+        .map_err(|error| io_error(target, error))?;
+    std::io::copy(&mut input, &mut output).map_err(|error| io_error(target, error))
+}
+
+/// 顺序计算整个文件的 SHA-256（小写十六进制）。
+fn digest_file(path: &Path) -> Result<String, AppError> {
+    let mut file = fs::File::open(path).map_err(|error| io_error(path, error))?;
+    let mut hasher = Sha256::new();
+    let mut buffer = vec![0_u8; DIGEST_BUFFER_SIZE];
+    loop {
+        let read = file
+            .read(&mut buffer)
+            .map_err(|error| io_error(path, error))?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+    }
+    Ok(hex::encode(hasher.finalize()))
 }
 
 fn cleanup_chunks(storage: &LocalStorage, upload_id: &str) -> Result<(), AppError> {
@@ -1099,6 +1197,50 @@ mod tests {
             created_at: Utc::now(),
             updated_at: Utc::now(),
         }
+    }
+
+    fn temp_storage(name: &str) -> (LocalStorage, PathBuf) {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|value| value.as_nanos())
+            .unwrap_or_default();
+        let root = std::env::temp_dir().join(format!("rsp-chunk-{name}-{nanos}"));
+        fs::create_dir_all(&root).expect("创建临时存储根失败");
+        (LocalStorage::new(&root, false), root)
+    }
+
+    #[test]
+    fn merge_joins_chunks_in_order_and_verifies_digest() {
+        let (storage, root) = temp_storage("merge");
+        let mut session = manifest(10, 4);
+        session.uploaded_chunks = Some(vec![0, 1, 2]);
+        session.sha256 = Some(hex::encode(Sha256::digest(b"0123456789")));
+        session_dir(&storage, &session.upload_id).expect("会话目录");
+        let chunks = session_dir(&storage, &session.upload_id)
+            .expect("会话目录")
+            .join(CHUNKS_DIR);
+        fs::create_dir_all(&chunks).expect("创建分片目录");
+        for (index, bytes) in [&b"0123"[..], b"4567", b"89"].iter().enumerate() {
+            fs::write(chunks.join(format!("{index}.part")), bytes).expect("写入分片");
+        }
+        let merged = merge_chunks(&storage, &session).expect("合并失败");
+        assert_eq!(fs::read(&merged).expect("读取合并结果"), b"0123456789");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn merge_reports_digest_mismatch_and_removes_output() {
+        let (storage, root) = temp_storage("merge-bad");
+        let mut session = manifest(4, 4);
+        session.uploaded_chunks = Some(vec![0]);
+        session.sha256 = Some("0".repeat(64));
+        let dir = session_dir(&storage, &session.upload_id).expect("会话目录");
+        fs::create_dir_all(dir.join(CHUNKS_DIR)).expect("创建分片目录");
+        fs::write(dir.join(CHUNKS_DIR).join("0.part"), b"abcd").expect("写入分片");
+        let error = merge_chunks(&storage, &session).expect_err("摘要应校验失败");
+        assert_eq!(error.code(), ErrorCode::ChunkUploadSha256Mismatch);
+        assert!(!dir.join(MERGED_FILE).exists());
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]

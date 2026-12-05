@@ -43,8 +43,8 @@ data/
     failed/{yyyyMMdd}/                         # 导入失败归档
   tmp/                                         # 临时文件
     chunk-upload/{uploadId}/manifest.json      # 分片上传会话清单（含 uploadedChunks 进度）
-    chunk-upload/{uploadId}/chunks/{i}.part    # 分片文件
-    chunk-upload/{uploadId}/bundle.zip         # 合并后的离线包（导入后删除）
+    chunk-upload/{uploadId}/chunks/{i}.part    # 分片文件（上传中为 {i}.part.tmp-{uuid}）
+    chunk-upload/{uploadId}/bundle.zip         # 4 路并发合并后的离线包（导入后删除）
     rustup-multivolume-upload/{uploadId}/manifest.json   # rustup 多卷会话清单
     rustup-multivolume-upload/{uploadId}/selection.json  # rustup 多卷导入筛选条件（可选）
     rustup-multivolume-upload/{uploadId}/volumes/{i}.tar # rustup 多卷分卷（导入后删除）
