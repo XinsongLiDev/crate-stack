@@ -216,3 +216,36 @@ async fn timeout_returns_unified_408_with_request_id() {
     assert!(body.get("data").is_none());
     assert_eq!(response.header("x-request-id"), "timeout-1");
 }
+
+async fn slow_handler() -> &'static str {
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    "late"
+}
+
+fn server_with_skipped_prefix(timeout_ms: u64) -> TestServer {
+    let state = AppState::new(Config::default());
+    let extra = Router::new()
+        .route("/api/slow2", get(slow_handler))
+        .route("/api/chunk-uploads/slow2", get(slow_handler));
+    let layer =
+        rsp_api::middleware::RequestTimeoutLayer::new(std::time::Duration::from_millis(timeout_ms))
+            .without_paths(["/api/chunk-uploads"]);
+    let app = rsp_api::with_layers(
+        rsp_api::build_routes(Arc::clone(&state)).merge(extra),
+        Some(layer),
+    );
+    TestServer::new(app).expect("测试服务器应可创建")
+}
+
+/// 分片上传前缀必须跳过全局超时，改由该前缀自己的超时层计时。
+#[tokio::test]
+async fn timeout_layer_skips_excluded_prefix() {
+    let server = server_with_skipped_prefix(50);
+    server
+        .get("/api/slow2")
+        .await
+        .assert_status(axum::http::StatusCode::REQUEST_TIMEOUT);
+    let response = server.get("/api/chunk-uploads/slow2").await;
+    response.assert_status_ok();
+    assert_eq!(response.text(), "late");
+}

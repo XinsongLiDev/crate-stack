@@ -24,6 +24,9 @@ use crate::openapi::documented::paths_from;
 use crate::routes;
 use crate::state::AppState;
 
+/// 分片上传路径前缀；该前缀由分片上传专用超时单独计时。
+const CHUNK_UPLOAD_PREFIX: &str = "/api/chunk-uploads";
+
 /// 构建全部路由（已套通用中间件）。
 pub fn build_router(state: Arc<AppState>) -> Router {
     let auth = AdminAuth::new(state.config().admin.auth.clone());
@@ -35,7 +38,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
     // 否则错误率会漏掉这几类最常见的失败。
     with_configured_layers(
         with_admin_auth(build_routes(state), auth),
-        timeout_layer(timeout_ms),
+        timeout_layer(timeout_ms).map(|layer| layer.without_paths([CHUNK_UPLOAD_PREFIX])),
         cors,
     )
     .layer(metrics)
@@ -63,10 +66,15 @@ pub fn build_routes(state: Arc<AppState>) -> Router {
             state.config().server.request_body_limit_bytes,
         ),
     );
-    let chunk_upload =
+    let mut chunk_upload =
         routes::chunk_upload::routes().layer(routes::chunk_upload::chunk_body_limit_layer(
             state.config().server.request_body_limit_bytes,
         ));
+    // 分片上传按单个分片的最坏传输时间单独计时；全局 30 秒对弱网下的 64 MiB 分片不够。
+    // 必须在这里叠加：合并进总路由后无法只对某个前缀加层。
+    if let Some(upload_timeout) = upload_timeout_layer(&state) {
+        chunk_upload = chunk_upload.layer(upload_timeout);
+    }
     // 各模块自己声明路由与文档条目，这里只做合并，保证文档与路由同源。
     let modules = [
         routes::admin::routes(),
@@ -186,6 +194,12 @@ fn cors_layer(origins: &[String]) -> Option<CorsLayer> {
             ]))
             .expose_headers([http::header::HeaderName::from_static("x-request-id")]),
     )
+}
+
+/// 按配置构造分片上传专用超时层；0 表示不限制，交由全局层跳过该前缀。
+fn upload_timeout_layer(state: &AppState) -> Option<RequestTimeoutLayer> {
+    let timeout_ms = state.config().chunk_upload.request_timeout_ms;
+    (timeout_ms > 0).then(|| RequestTimeoutLayer::new(Duration::from_millis(timeout_ms)))
 }
 
 /// 按配置构造单请求超时层；0 表示不限制。

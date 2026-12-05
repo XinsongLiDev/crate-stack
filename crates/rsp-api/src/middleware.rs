@@ -81,15 +81,26 @@ where
 ///
 /// 超时后返回统一 408 响应（`REQUEST_TIMEOUT`），而不是直接断开连接。
 /// 必须套在 `RequestIdLayer` 之内，超时响应才能带上本次请求的 requestId。
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct RequestTimeoutLayer {
     timeout: Duration,
+    excluded_prefixes: Vec<&'static str>,
 }
 
 impl RequestTimeoutLayer {
     /// 构造超时层。
     pub fn new(timeout: Duration) -> Self {
-        Self { timeout }
+        Self {
+            timeout,
+            excluded_prefixes: Vec::new(),
+        }
+    }
+
+    /// 跳过指定路径前缀：这些前缀下的请求由专用的内层超时层负责，
+    /// 全局超时不再抢先掐断，避免大文件分片上传被短超时中断。
+    pub fn without_paths(mut self, prefixes: impl IntoIterator<Item = &'static str>) -> Self {
+        self.excluded_prefixes.extend(prefixes);
+        self
     }
 }
 
@@ -100,6 +111,7 @@ impl<S> Layer<S> for RequestTimeoutLayer {
         RequestTimeoutService {
             inner,
             timeout: self.timeout,
+            excluded_prefixes: self.excluded_prefixes.clone(),
         }
     }
 }
@@ -109,6 +121,17 @@ impl<S> Layer<S> for RequestTimeoutLayer {
 pub struct RequestTimeoutService<S> {
     inner: S,
     timeout: Duration,
+    excluded_prefixes: Vec<&'static str>,
+}
+
+impl<S> RequestTimeoutService<S> {
+    /// 判断某个路径是否由本层负责计时；命中跳过前缀时直接放行。
+    pub fn applies_to(&self, path: &str) -> bool {
+        !self
+            .excluded_prefixes
+            .iter()
+            .any(|prefix| path.starts_with(*prefix))
+    }
 }
 
 impl<S> Service<Request> for RequestTimeoutService<S>
@@ -127,7 +150,12 @@ where
 
     fn call(&mut self, req: Request) -> Self::Future {
         let timeout = self.timeout;
+        // 跳过前缀（如分片上传）直接放行，由该前缀自己的超时层计时。
+        let skip = !self.applies_to(req.uri().path());
         let future = self.inner.call(req);
+        if skip {
+            return Box::pin(future);
+        }
         Box::pin(async move {
             match tokio::time::timeout(timeout, future).await {
                 Ok(result) => result,

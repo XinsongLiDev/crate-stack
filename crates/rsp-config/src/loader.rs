@@ -503,6 +503,11 @@ fn validate(config: &Config) -> Result<(), ConfigError> {
             "chunk_upload.cleanup_delay_ms 必须大于 0".to_owned(),
         ));
     }
+    if !(1_048_576..=536_870_912).contains(&config.chunk_upload.default_chunk_size) {
+        return Err(ConfigError::Invalid(
+            "chunk_upload.default_chunk_size 必须在 1 MiB 到 512 MiB 之间".to_owned(),
+        ));
+    }
     if config.local_scan.fixed_delay_ms == 0 {
         return Err(ConfigError::Invalid(
             "local_scan.fixed_delay_ms 必须大于 0".to_owned(),

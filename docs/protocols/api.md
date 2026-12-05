@@ -1103,7 +1103,8 @@ Cargo 发布端点 `PUT /api/cargo/{registryCode}/api/v1/crates/new` 按 Cargo �
 
 - 当前仅支持 `uploadType = 5`（仓库级离线包），其他取值返回 `400` + `CHUNK_UPLOAD_TYPE_INVALID`「分片上传类型不支持」；缺失返回 `400` + `CHUNK_UPLOAD_TYPE_MISSING`。
 - `totalSize` 必须在 `1..=274877906944`（256 GiB）之间，否则 `400` + `CHUNK_UPLOAD_SIZE_INVALID`。
-- `chunkSize` 缺省 `67108864`（64 MiB），合法区间 `1048576..=536870912`（1 MiB–512 MiB），否则 `400` + `CHUNK_SIZE_INVALID`「分片大小超出允许范围」。
+- `chunkSize` 缺省取 `[chunk_upload] default_chunk_size`（默认 `67108864`，即 64 MiB），合法区间 `1048576..=536870912`（1 MiB–512 MiB），否则 `400` + `CHUNK_SIZE_INVALID`「分片大小超出允许范围」。客户端应以 `ChunkUploadSessionResponse.chunkSize` 为准切分文件，不要在两侧各写一份常量。
+- 超时：`/api/chunk-uploads/**` 用 `[chunk_upload] request_timeout_ms`（默认 `300000`，`0` 表示不限制）单独计时，不继承 `server.request_timeout_ms` 的 30000 默认值；超时返回 `408` + `REQUEST_TIMEOUT`，客户端按分片重试即可，会话与已传分片保留。
 - `totalChunks = ceil(totalSize / chunkSize)`，超过 `2147483647` 返回 `400` + `CHUNK_COUNT_INVALID`。
 - `sha256` 缺省或空白表示不校验；非空时必须是 64 位十六进制，服务端统一转小写，否则 `400` + `CHUNK_UPLOAD_SHA256_INVALID`。
 - `repositoryKind` 必填，取值 `1`（Cargo）或 `2`（rustup）；`registryCode` 可选，小写 `[a-z0-9_-]+`、最长 64，否则 `400` + `CHUNK_UPLOAD_REGISTRY_INVALID`。

@@ -227,6 +227,11 @@ impl ChunkUploadService {
         Duration::from_millis(self.config.session_ttl_ms)
     }
 
+    /// 会话缺省分片大小；请求未显式指定时使用。
+    pub fn default_chunk_size(&self) -> u64 {
+        self.config.default_chunk_size
+    }
+
     /// 创建或复用分片上传会话。
     pub async fn create_session(
         &self,
@@ -246,7 +251,7 @@ impl ChunkUploadService {
             Some(value) if value > 0 && value <= MAX_UPLOAD_SIZE => value,
             _ => return Err(AppError::new(ErrorCode::ChunkUploadSizeInvalid)),
         };
-        let chunk_size = request.chunk_size.unwrap_or(DEFAULT_CHUNK_SIZE);
+        let chunk_size = request.chunk_size.unwrap_or(self.config.default_chunk_size);
         if !(MIN_CHUNK_SIZE..=MAX_CHUNK_SIZE).contains(&chunk_size) {
             return Err(AppError::with_message(
                 ErrorCode::ChunkSizeInvalid,

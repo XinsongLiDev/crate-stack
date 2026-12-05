@@ -873,6 +873,13 @@ pub struct ChunkUploadConfig {
     pub session_ttl_ms: u64,
     /// 过期会话清理间隔，默认 900000 ms（15 分钟）。
     pub cleanup_delay_ms: u64,
+    /// 会话缺省分片大小，默认 67108864 字节（64 MiB）。
+    pub default_chunk_size: u64,
+    /// 分片上传端点单请求超时，默认 300000 ms（5 分钟），0 表示不限制。
+    ///
+    /// 与 `server.request_timeout_ms` 分开配置：64 MiB 分片在 18 Mbps 链路上就要传 30 秒，
+    /// 沿用全局 30 秒会让弱网下的分片请求被 408 掐断。
+    pub request_timeout_ms: u64,
 }
 
 impl Default for ChunkUploadConfig {
@@ -880,6 +887,8 @@ impl Default for ChunkUploadConfig {
         Self {
             session_ttl_ms: 86_400_000,
             cleanup_delay_ms: 900_000,
+            default_chunk_size: 64 * 1024 * 1024,
+            request_timeout_ms: 300_000,
         }
     }
 }
