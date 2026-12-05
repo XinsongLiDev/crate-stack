@@ -72,7 +72,7 @@ Cargo 域独立在 `rsp-cargo`，内部按职责分文件：
 | `crates/rsp-cargo/src/line.rs` | 实体到 `CargoIndexLine` 的构造与元数据 JSON 解析 |
 | `crates/rsp-cargo/src/registry.rs` | registry 编码规整与 `public_base_url` 解析 |
 | `crates/rsp-cargo/src/http_cache.rs` | 索引快照、ETag、`If-None-Match` / `If-Modified-Since` |
-| `crates/rsp-cargo/src/service.rs` | 索引生成、5 秒进程内缓存、上游索引注入点 |
+| `crates/rsp-cargo/src/service.rs` | 索引生成、5 秒进程内缓存（512 条 / 64 MiB 上限，按最近使用 LRU 淘汰）、上游索引注入点 |
 | `crates/rsp-cargo/src/model.rs` | Cargo 原生协议 DTO（`config.json`、错误体、索引行、发布、owner、用户） |
 | `crates/rsp-cargo/src/download.rs` | crate 版本查找（精确 + `semver_key`）与本地文件定位、yank 状态切换 |
 | `crates/rsp-cargo/src/manifest.rs` | 读 crate 包内 `Cargo.toml`，产出依赖与 features 元数据 |

@@ -159,9 +159,7 @@ impl<P: ProxyIndexProvider> CargoIndexService<P> {
             .cache
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if let Some(entry) = cache.entries.remove(&key) {
-            cache.bytes = cache.bytes.saturating_sub(entry.size);
-        }
+        cache.remove(&key);
     }
 
     /// 使某个 registry 的全部索引缓存失效。
@@ -171,9 +169,17 @@ impl<P: ProxyIndexProvider> CargoIndexService<P> {
             .cache
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        cache
-            .entries
-            .retain(|key, _| !key.starts_with(&format!("{registry}:")));
+        let prefix = format!("{registry}:");
+        let mut released = 0usize;
+        cache.entries.retain(|key, entry| {
+            if key.starts_with(&prefix) {
+                released += entry.size;
+                false
+            } else {
+                true
+            }
+        });
+        cache.bytes = cache.bytes.saturating_sub(released);
     }
 
     /// 清空全部索引缓存。
@@ -206,17 +212,15 @@ impl<P: ProxyIndexProvider> CargoIndexService<P> {
             .cache
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let expired = match cache.entries.get(key) {
-            Some(entry) => entry.stored_at.elapsed() >= INDEX_CACHE_TTL,
-            None => false,
-        };
+        let expired = cache.entries.get(key)?.stored_at.elapsed() >= INDEX_CACHE_TTL;
         if expired {
-            if let Some(entry) = cache.entries.remove(key) {
-                cache.bytes = cache.bytes.saturating_sub(entry.size);
-            }
+            cache.remove(key);
             return None;
         }
-        let entry = cache.entries.get(key)?;
+        // 命中即刷新最近使用序号，使淘汰顺序反映访问热度而非写入先后。
+        let stamp = cache.tick();
+        let entry = cache.entries.get_mut(key)?;
+        entry.last_used = stamp;
         let mut snapshot = entry.snapshot.clone();
         snapshot.generated_at = now;
         Some(snapshot)
@@ -228,22 +232,18 @@ impl<P: ProxyIndexProvider> CargoIndexService<P> {
             .cache
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if cache.entries.len() >= INDEX_CACHE_MAX_ENTRIES
-            || cache.bytes + size > INDEX_CACHE_MAX_BYTES
-        {
-            cache.entries.clear();
-            cache.bytes = 0;
-        }
-        if let Some(previous) = cache.entries.insert(
+        cache.remove(&key);
+        cache.evict_for(size);
+        let last_used = cache.tick();
+        cache.entries.insert(
             key,
             IndexCacheEntry {
                 snapshot,
                 stored_at: Instant::now(),
+                last_used,
                 size,
             },
-        ) {
-            cache.bytes = cache.bytes.saturating_sub(previous.size);
-        }
+        );
         cache.bytes += size;
     }
 }
@@ -253,14 +253,65 @@ impl<P: ProxyIndexProvider> CargoIndexService<P> {
 struct IndexCacheEntry {
     snapshot: CargoIndexSnapshot,
     stored_at: Instant,
+    last_used: u64,
     size: usize,
 }
 
-/// 索引缓存。
+/// 索引缓存，按最近使用顺序淘汰。
+///
+/// 淘汰单位是单个 crate 的索引条目，不会因为一次写入就清空全部缓存：
+/// 先按 TTL 清理过期条目，仍超出条目数或字节上限时从最久未使用的条目开始淘汰。
 #[derive(Debug, Default)]
 struct IndexCache {
     entries: BTreeMap<String, IndexCacheEntry>,
     bytes: usize,
+    clock: u64,
+}
+
+impl IndexCache {
+    /// 推进使用序号，作为 LRU 排序依据。
+    fn tick(&mut self) -> u64 {
+        self.clock = self.clock.wrapping_add(1);
+        self.clock
+    }
+
+    /// 移除条目并扣减占用字节。
+    fn remove(&mut self, key: &str) -> Option<IndexCacheEntry> {
+        let entry = self.entries.remove(key)?;
+        self.bytes = self.bytes.saturating_sub(entry.size);
+        Some(entry)
+    }
+
+    /// 淘汰最久未使用的条目，直到条目数与字节数都回到上限内。
+    ///
+    /// 调用时待写入条目的字节数尚未计入，因此按预留量判断字节上限。
+    fn evict_for(&mut self, reserve: usize) {
+        let expired: Vec<String> = self
+            .entries
+            .iter()
+            .filter(|(_, entry)| entry.stored_at.elapsed() >= INDEX_CACHE_TTL)
+            .map(|(key, _)| key.clone())
+            .collect();
+        for key in expired {
+            self.remove(&key);
+        }
+        while !self.entries.is_empty()
+            && (self.entries.len() >= INDEX_CACHE_MAX_ENTRIES
+                || self.bytes + reserve > INDEX_CACHE_MAX_BYTES)
+        {
+            let oldest = self
+                .entries
+                .iter()
+                .min_by_key(|(_, entry)| entry.last_used)
+                .map(|(key, _)| key.clone());
+            match oldest {
+                Some(key) => {
+                    self.remove(&key);
+                }
+                None => break,
+            }
+        }
+    }
 }
 
 /// 合并本地与上游索引，生成快照（不做治理过滤）。
@@ -363,4 +414,143 @@ pub fn build_snapshot_with(
 fn map_db_error(error: sea_orm::DbErr) -> AppError {
     tracing::error!(error = %error, "查询 crate 版本失败");
     AppError::from(ErrorCode::InternalError).with_source(error)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn snapshot(body: &str) -> CargoIndexSnapshot {
+        CargoIndexSnapshot::new(body.to_owned(), None, Utc::now())
+    }
+
+    fn keys(cache: &IndexCache) -> Vec<String> {
+        cache.entries.keys().cloned().collect()
+    }
+
+    #[test]
+    fn store_then_hit_refreshes_generated_at() {
+        // 缓存读写不访问数据库，可用 Disconnected 连接构造服务。
+        let service = CargoIndexService::new(DatabaseConnection::default(), NoProxyIndex);
+        let written = Utc::now();
+        service.store("hosted:de/mo/demo".to_owned(), snapshot("line"));
+
+        let later = written + chrono::Duration::seconds(1);
+        let hit = service
+            .cached("hosted:de/mo/demo", later)
+            .expect("写入后应命中");
+        assert_eq!(hit.body, "line");
+        assert_eq!(hit.generated_at, later, "命中应刷新生成时间");
+        assert_eq!(service.cache.lock().map(|c| c.bytes).unwrap_or(0), 4);
+    }
+
+    #[test]
+    fn invalidate_crate_only_drops_target_entry() {
+        let service = CargoIndexService::new(DatabaseConnection::default(), NoProxyIndex);
+        service.store("hosted:al/ph/alpha".to_owned(), snapshot("alpha"));
+        service.store("hosted:be/ta/beta".to_owned(), snapshot("beta"));
+
+        service.invalidate_crate("hosted", "alpha");
+
+        let now = Utc::now();
+        assert!(service.cached("hosted:al/ph/alpha", now).is_none());
+        assert!(service.cached("hosted:be/ta/beta", now).is_some());
+    }
+
+    #[test]
+    fn evict_for_drops_least_recently_used_entry_only() {
+        let mut cache = IndexCache::default();
+        // 填满条目上限，并以写入顺序确定 last_used。
+        for index in 0..INDEX_CACHE_MAX_ENTRIES {
+            let key = format!("crate-{index}");
+            let last_used = cache.tick();
+            cache.entries.insert(
+                key,
+                IndexCacheEntry {
+                    snapshot: snapshot("line"),
+                    stored_at: Instant::now(),
+                    last_used,
+                    size: 1,
+                },
+            );
+            cache.bytes += 1;
+        }
+        // 把最旧条目刷新为最近使用，淘汰后它必须存活。
+        let stamp = cache.tick();
+        cache
+            .entries
+            .get_mut("crate-0")
+            .expect("条目必须存在")
+            .last_used = stamp;
+
+        cache.evict_for(1);
+
+        assert_eq!(cache.entries.len(), INDEX_CACHE_MAX_ENTRIES - 1);
+        assert!(cache.entries.contains_key("crate-0"));
+        assert!(
+            !cache.entries.contains_key("crate-1"),
+            "应淘汰最久未使用的 crate-1"
+        );
+        assert!(keys(&cache).len() < INDEX_CACHE_MAX_ENTRIES, "不得整表清空");
+    }
+
+    #[test]
+    fn evict_for_respects_byte_budget() {
+        let mut cache = IndexCache::default();
+        let half = INDEX_CACHE_MAX_BYTES / 2;
+        for name in ["first", "second"] {
+            let last_used = cache.tick();
+            cache.entries.insert(
+                name.to_owned(),
+                IndexCacheEntry {
+                    snapshot: snapshot(name),
+                    stored_at: Instant::now(),
+                    last_used,
+                    size: half,
+                },
+            );
+            cache.bytes += half;
+        }
+        // 再写入 half 会超出 64 MiB，必须淘汰一个最旧条目而不是清空全部。
+        cache.evict_for(half);
+        assert_eq!(cache.entries.len(), 1);
+        assert!(cache.entries.contains_key("second"));
+        assert_eq!(cache.bytes, half);
+    }
+
+    #[test]
+    fn evict_for_purges_expired_entries_first() {
+        let mut cache = IndexCache::default();
+        cache.entries.insert(
+            "stale".to_owned(),
+            IndexCacheEntry {
+                snapshot: snapshot("stale"),
+                stored_at: Instant::now() - INDEX_CACHE_TTL - Duration::from_secs(1),
+                last_used: 1,
+                size: 10,
+            },
+        );
+        cache.bytes = 10;
+        cache.evict_for(0);
+        assert!(cache.entries.is_empty());
+        assert_eq!(cache.bytes, 0);
+    }
+
+    #[test]
+    fn remove_keeps_byte_accounting_consistent() {
+        let mut cache = IndexCache::default();
+        cache.entries.insert(
+            "key".to_owned(),
+            IndexCacheEntry {
+                snapshot: snapshot("key"),
+                stored_at: Instant::now(),
+                last_used: 1,
+                size: 42,
+            },
+        );
+        cache.bytes = 42;
+        assert!(cache.remove("key").is_some());
+        assert_eq!(cache.bytes, 0);
+        assert!(cache.remove("key").is_none());
+    }
 }

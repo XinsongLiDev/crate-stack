@@ -729,7 +729,7 @@
 | 索引排序 | yanked 升序 → 版本降序（SemVer）→ 版本忽略大小写升序 |
 | 索引过滤 | 排除 `source = 4`（代理缓存）的版本记录 |
 | ETag | `"<正文 SHA-256 十六进制>"` |
-| 缓存 | 进程内 5 秒 TTL，最多 512 条、64 MiB |
+| 缓存 | 进程内 5 秒 TTL（写入起算），最多 512 条、64 MiB，超限按最近使用 LRU 逐条淘汰；缓存键为 `{registry}:{index-path}`，publish 与 yank 只失效对应 crate 的键 |
 | 缺失 crate | `CRATE_INDEX_NOT_FOUND`（404） |
 
 上游代理索引通过 `ProxyIndexProvider` 注入；生产装配使用 `CargoProxyIndexProvider`，
@@ -761,7 +761,7 @@ yank 与 unyank 为 `DELETE` / `PUT .../api/v1/crates/{name}/{version}/{yank|uny
 | 项 | 值 |
 | --- | --- |
 | 成功响应 | `{"ok":true}` |
-| 副作用 | 更新 `crate_version.yanked` 与 `updated_at`，随后失效该 registry 的索引缓存 |
+| 副作用 | 更新 `crate_version.yanked` 与 `updated_at`，随后按 crate 精确失效该 crate 的索引缓存（`invalidate_crate`，不影响同 registry 其他 crate） |
 | 版本缺失 | `CRATE_VERSION_NOT_FOUND`（404） |
 | 错误格式 | 与其余 Cargo 端点一致，`{"errors":[{"detail":"..."}]}` |
 
@@ -893,7 +893,7 @@ Cargo token 认证中间件（`crates/rsp-api/src/cargo_auth.rs`）只作用于 
 - 版本已存在且 SHA-256 不同、旧文件仍可用时跳过，避免覆盖正常记录。
 - 校验阶段取 `source <> 4` 的全部版本，存储路径为空、文件缺失、包内名称或版本不一致都判定不可用并直接删除记录。
 - 物理索引先写 `cargo/index/{registry}.staging-{uuid}`，再备份旧目录、原子替换；失败时回滚并清理 staging。空 registry 也必须创建目录。
-- 重建成功后服务端主动失效该 registry 的内存索引缓存，保证下一次读取拿到新内容。
+- 重建成功后服务端主动失效该 registry 的内存索引缓存（`invalidate`，整 registry 全清），保证下一次读取拿到新内容；单次 publish 与 yank 走 `invalidate_crate` 精确失效。
 
 ### Cargo 仓库离线包实现约定
 
