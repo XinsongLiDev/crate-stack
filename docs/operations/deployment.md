@@ -12,8 +12,10 @@ Rust 版的部署模式、进程拓扑、启动检查项与常见故障处置。
 
 当前只有一个进程形态：API 与后台任务（同步、扫描、清理、恢复）都在同一个 `rsp-server`
 进程内，入口见 `apps/rsp-server/src/main.rs`（`register_handlers`、`recover_pending` 与各
-`spawn_*` 调度器）。**`--worker-only` 拆分模式尚未实现**：`main.rs` 不解析任何命令行参数，
-传入该参数会被忽略并以完整模式启动。
+`spawn_*` 调度器）。**`--worker-only` 拆分模式尚未实现**：命令行只支持 `--host`、
+`--port`、`--mode`、`--print-config`、`--version`、`--help`，配置文件另由 `--config` 或
+`RSP_CONFIG` 指定（见 [../protocols/config.md](../protocols/config.md)），传入 `--worker-only`
+会因未知参数而启动失败。
 
 需要横向扩展时的既定方向是多实例共享同一 PostgreSQL 与同一存储根，存储必须支持跨进程原子
 重命名；SQLite 后端不支持跨进程共享（单写者 + 文件锁），任何多进程布局**必须**使用 PostgreSQL。
@@ -37,7 +39,9 @@ Rust 版的部署模式、进程拓扑、启动检查项与常见故障处置。
 
 ## 启动检查清单
 
-1. 配置可解析：`RSP_*` 环境变量与 `config/default.toml` 合并无冲突。
+1. 配置可解析：确认选中的配置文件（`--config` > `RSP_CONFIG` > `config/default.toml`）与
+   `RSP_*` 环境变量、命令行覆盖项合并无冲突；可用 `rsp-server --print-config` 打印生效配置
+   （口令脱敏）后退出，不启动服务。启动日志会打印实际选中的配置来源。
 2. 数据库连通：连接池在 `acquire_timeout` 内取到连接，迁移版本已是最新。
 3. 存储根可写：创建 `tmp/` 并做一次写-读-删探针。
 4. 目录就绪：`cargo/`、`rustup/`、`imports/`、`exports/`、`tmp/` 存在。
@@ -77,6 +81,8 @@ Rust 版的部署模式、进程拓扑、启动检查项与常见故障处置。
 | 现象 | 排查方向 |
 | --- | --- |
 | 启动即退出 | 配置解析错误、数据库不可达、存储根不可写 |
+| 启动报 `AddrInUse` | 错误信息已给出实际监听地址与配置来源；用 `--port` / `RSP_SERVER__PORT` 覆盖，用 `ss -ltnp` 定位占用进程 |
+| 配置未生效 | 用 `--print-config` 或启动日志的「配置加载完成 source=…」确认选中哪份文件；`--config` 与 `RSP_CONFIG` 同时存在时以命令行为准 |
 | `/api/health` 503 | 连接池耗尽或数据库宕机 |
 | Cargo 拉取 404 | registry 未注册、index 未生成、crate 名称大小写不一致 |
 | rustup 更新失败 | dist 缓存缺失、上游不可达、模式为 intranet 但未预置快照 |

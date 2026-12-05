@@ -7,12 +7,47 @@ Rust 版配置结构、键名、默认值与部署模式语义。
 ## 加载顺序
 
 1. 内置默认值（`Config::default()`）
-2. 配置文件 `config/default.toml`
+2. 外部配置文件，按 `--config <路径>` > `RSP_CONFIG=<路径>` > `config/default.toml` 的顺序选出一份
 3. 环境前缀 `RSP_` 覆盖（如 `RSP_SERVER__PORT=9090`，`__` 表示层级分隔）
+4. 命令行覆盖（`--host`、`--port`、`--mode`）
 
-`apps/rsp-server/src/main.rs` 当前不解析任何命令行参数，`--config`、`--mode` 等均未实现；传入会被忽略。
+后者覆盖前者，同一键在命令行与环境变量同时给出时以命令行为准。
 
-加载失败必须启动即退出并输出明确错误，禁止带病启动。
+配置文件路径的优先级：命令行 `--config` 最高，其次是环境变量 `RSP_CONFIG`，都没有时才用相对进程工作目录的默认路径 `config/default.toml`。三者只取一份，不做合并。
+
+- `--config` 或 `RSP_CONFIG` 显式指定的路径不存在时启动失败，避免「改了路径却仍在读默认配置」。
+- 默认路径 `config/default.toml` 不存在时静默回退内置默认值，保持既有部署兼容。
+- 启动日志与 `--print-config` 都会打印实际选中的来源，例如 `环境变量 RSP_CONFIG=/etc/rsp/config.toml`。
+
+命令行参数由 `apps/rsp-server/src/cli.rs` 用 clap derive 定义，`apps/rsp-server/src/main.rs` 消费解析结果。全部可用参数：
+
+| 参数 | 取值 | 作用 |
+| --- | --- | --- |
+| `--config <路径>` | 文件路径 | 指定配置文件，替代默认的 `config/default.toml`；路径必须存在 |
+| `--host <地址>` | IPv4 / IPv6 / 主机名 | 覆盖 `server.host` |
+| `--port <端口>` | 1-65535 | 覆盖 `server.port` |
+| `--mode <模式>` | `auto` / `intranet` / `internet` / `mixed` | 覆盖 `deployment.mode` |
+| `--print-config` | 无 | 打印生效配置（TOML，口令字段替换为 `***`）后退出，不启动服务 |
+| `--version`、`-V` | 无 | 打印 `rsp-server <版本>` 后退出 |
+| `--help`、`-h` | 无 | 打印用法后退出 |
+
+`--key value` 与 `--key=value` 两种写法等价。退出码约定：
+
+| 场景 | 退出码 | 输出 |
+| --- | --- | --- |
+| `--help` / `--version` | 0 | 标准输出 |
+| 未知参数、缺少取值、取值非法（如 `--port 0`、`--mode offline`） | 2 | 标准错误，附用法 |
+| 配置加载或校验失败、端口被占用 | 1 | 标准错误，附配置来源 |
+
+加载失败必须启动即退出并输出明确错误，禁止带病启动。启动失败时错误信息包含配置来源与端口覆盖建议，例如：
+
+~~~text
+监听 0.0.0.0:8080 失败：端口已被占用
+配置来源：config/default.toml（默认路径）+ RSP_ 环境变量
+可用 --port <端口> 或 RSP_SERVER__PORT=<端口> 覆盖，也可用 --host 换绑地址
+排查占用进程：ss -ltnp 'sport = :8080'
+指定外部配置文件：--config <路径> 或 RSP_CONFIG=<路径>
+~~~
 
 ## 顶层结构
 

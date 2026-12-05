@@ -2642,6 +2642,7 @@ name = "rsp-server"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "clap",
  "rsp-api",
  "rsp-config",
  "rsp-infra",

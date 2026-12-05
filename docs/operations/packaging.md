@@ -183,14 +183,38 @@ dist/
 # Linux
 ./rsp-server
 
+# 换端口与配置文件启动
+./rsp-server --port 18080 --config /etc/rsp/config.toml
+
+# 查看版本与生效配置（口令字段为 ***）
+./rsp-server --version
+./rsp-server --print-config
+
 # Windows（PowerShell）
 .\rsp-server.exe
 ~~~
 
-启动参数：`apps/rsp-server/src/main.rs` **当前不解析任何命令行参数**，配置只来自
-`config/default.toml` 与 `RSP_` 前缀环境变量（见 [../protocols/config.md](../protocols/config.md)）。
-`--config`、`--mode`、`--version`、`--print-config` 与 `--worker-only` 均**尚未实现**，
-传入会被忽略；下面的验证清单采用等价的环境变量与 HTTP 探测方式。
+启动参数：配置文件按 `--config` > `RSP_CONFIG` > `config/default.toml` 选定，再叠加 `RSP_`
+前缀环境变量，最后命令行覆盖少量启动项（`--host`、`--port`、`--mode`、`--print-config`、
+`--version`、`--help`）。完整优先级与取值见 [../protocols/config.md](../protocols/config.md)。
+`--worker-only` **尚未实现**，传入会因未知参数而启动失败（退出码 2）。
+
+容器或 systemd 部署推荐用环境变量指定外部配置，避免依赖进程工作目录：
+
+~~~bash
+RSP_CONFIG=/etc/rsp/config.toml ./rsp-server
+./rsp-server --config /etc/rsp/config.toml --port 18080
+~~~
+
+端口被占用时启动会直接失败并提示覆盖方式：
+
+~~~text
+监听 0.0.0.0:8080 失败：端口已被占用
+配置来源：config/default.toml（默认路径）+ RSP_ 环境变量
+可用 --port <端口> 或 RSP_SERVER__PORT=<端口> 覆盖，也可用 --host 换绑地址
+排查占用进程：ss -ltnp 'sport = :8080'
+指定外部配置文件：--config <路径> 或 RSP_CONFIG=<路径>
+~~~
 
 首启动行为：
 

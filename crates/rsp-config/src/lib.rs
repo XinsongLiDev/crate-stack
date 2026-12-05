@@ -1,12 +1,17 @@
 //! 配置结构、加载顺序与校验。
 //!
-//! 加载顺序：内置默认值 → `config/default.toml` → `RSP_` 前缀环境变量（`__` 分隔层级）
-//! → 命令行参数。语义见 `docs/protocols/config.md`。
+//! 加载顺序：内置默认值 → 外部指定的配置文件（`--config` > `RSP_CONFIG` > `config/default.toml`）
+//! → `RSP_` 前缀环境变量（`__` 分隔层级）→ 命令行覆盖（`--host` / `--port` / `--mode`）。
+//! 语义见 `docs/protocols/config.md`。
 
 pub mod loader;
 pub mod model;
+pub mod render;
 
-pub use loader::{ConfigError, DEFAULT_CONFIG_PATH, load, load_default};
+pub use loader::{
+    CONFIG_PATH_ENV, ConfigError, ConfigOverrides, ConfigSource, DEFAULT_CONFIG_PATH, load,
+    load_default, load_with_overrides, resolve_source,
+};
 pub use model::{
     AdminAuthConfig, AdminConfig, ByteSize, CargoAuthConfig, CargoConfig, CargoGovernanceConfig,
     CargoImportConfig, CargoMergeConfig, CargoUpstreamConfig, ChunkUploadConfig, Config,
@@ -18,3 +23,4 @@ pub use model::{
     RustupSyncConfig, RustupUpstreamConfig, SearchConfig, ServerConfig, StorageConfig,
     WebhookConfig,
 };
+pub use render::render;

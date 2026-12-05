@@ -23,9 +23,10 @@
 16. [decisions/0002-config-and-profiles.md](decisions/0002-config-and-profiles.md) —— 配置模型与部署模式
 17. [decisions/0003-database-and-packaging.md](decisions/0003-database-and-packaging.md) —— 数据库双后端与多平台打包
 18. [decisions/0004-cargo-publish-admission.md](decisions/0004-cargo-publish-admission.md) —— Cargo 发布并发准入、索引缓存失效与 LRU 淘汰
-19. [operations/performance-report.md](operations/performance-report.md) —— 大样本导入导出性能与 RSS 实测
-20. [operations/monitoring.md](operations/monitoring.md) —— 运行指标接口、采集口径与外部监控接入
-21. [../web/README.md](../web/README.md) —— Web 管理端（Vue 3）的开发、构建与接口约定
+19. [decisions/0005-cli-overrides.md](decisions/0005-cli-overrides.md) —— 启动参数与外部配置来源
+20. [operations/performance-report.md](operations/performance-report.md) —— 大样本导入导出性能与 RSS 实测
+21. [operations/monitoring.md](operations/monitoring.md) —— 运行指标接口、采集口径与外部监控接入
+22. [../web/README.md](../web/README.md) —— Web 管理端（Vue 3）的开发、构建与接口约定
 
 ## 目录约定
 

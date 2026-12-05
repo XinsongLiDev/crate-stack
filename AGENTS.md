@@ -25,6 +25,7 @@ RSP Manager 是企业级 Rust 依赖仓库平台，提供：
 | 序列化 | serde 1 + serde_json | 空值省略 |
 | 日志 | tracing + tracing-subscriber | 默认纯文本（`plain`），可配 `json`；禁止 `println!` |
 | 接口文档 | utoipa | OpenAPI 可网页查看且可测试 |
+| 命令行 | clap 4（derive） | 仅 `apps/rsp-server` 解析启动参数，定义在 `src/cli.rs` |
 | 时间 | chrono | 一律 RFC 3339；日志时区由 `[logging].timezone` 配置，默认北京时间 |
 
 升级主版本（axum / tokio / SeaORM）必须先写 ADR，并同步 `docs/`。

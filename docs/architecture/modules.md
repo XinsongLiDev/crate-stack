@@ -16,7 +16,7 @@ Rust workspace 的 crate 边界、依赖方向与职责划分。
 | crate | 职责 |
 | --- | --- |
 | `rsp-common` | 统一响应、错误码、枚举协议、requestId、通用类型 |
-| `rsp-config` | 配置结构、加载与校验、部署模式、默认值 |
+| `rsp-config` | 配置结构、加载与校验、命令行覆盖、配置快照渲染、部署模式、默认值 |
 | `rsp-infra` | 数据库（SeaORM）、文件存储、HTTP 客户端、代理抓取、缓存 |
 | `rsp-platform` | 仓库、代理源、绑定关系、任务、仪表盘等平台级领域 |
 | `rsp-cargo` | Cargo 域：索引、发布、下载、yank、owner、导入导出 |

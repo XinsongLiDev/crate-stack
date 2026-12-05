@@ -42,8 +42,9 @@ RSP Manager 是什么、边界在哪里、由哪些运行时组件构成。
               └────────────────────┘
 ~~~
 
-后台 Worker 与 API 可拆成两个进程，共用同一数据库与存储根；两者通过任务表协作，
-不依赖进程内共享状态。
+后台 Worker 与 API 运行在同一 `rsp-server` 进程内（`--worker-only` 拆分尚未实现，见
+[../operations/deployment.md](../operations/deployment.md)）。多实例部署时各实例共享同一数据库与存储根，
+通过任务表协作，不依赖进程内共享状态。
 
 ## 部署模式
 

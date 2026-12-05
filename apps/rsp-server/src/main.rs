@@ -2,25 +2,81 @@
 //!
 //! 统一使用平台默认分配器（glibc / musl / Windows HeapAlloc）：不启用外置 jemalloc / mimalloc，
 //! 内存峰值与碎片由应用侧流式处理、有界缓存和缓存上限治理，避免交叉构建 C 工具链依赖。
+//!
+//! 启动参数只覆盖监听地址与配置来源，其余配置来自配置文件与 `RSP_` 环境变量，
+//! 加载顺序见 `docs/protocols/config.md`。
 
+mod cli;
+
+use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 
 use rsp_api::AppState;
+use rsp_config::{Config, ConfigOverrides, ConfigSource, DEFAULT_CONFIG_PATH};
 
 #[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let config = rsp_config::load_default()?;
+async fn main() -> ExitCode {
+    match run().await {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            cli::report(&error);
+            ExitCode::FAILURE
+        }
+    }
+}
+
+async fn run() -> Result<(), String> {
+    let options = cli::parse_start_options();
+    let config = load_config(&options.overrides)?;
+    if options.print_config {
+        let text = rsp_config::render(&config).map_err(|error| format!("渲染配置失败: {error}"))?;
+        return cli::print(&text).map_err(|error| format!("输出配置失败: {error}"));
+    }
+
+    serve(config, &options.overrides).await
+}
+
+/// 加载配置；失败时附带配置来源，便于定位「改了文件却没生效」这类问题。
+fn load_config(overrides: &ConfigOverrides) -> Result<Config, String> {
+    let source = config_source(overrides);
+    rsp_config::load_with_overrides(overrides)
+        .map_err(|error| format!("加载配置失败（来源 {source}）: {error}"))
+}
+
+/// 描述本次配置的实际来源，供启动日志与错误提示使用。
+fn config_source(overrides: &ConfigOverrides) -> String {
+    let (path, source) = rsp_config::resolve_source(overrides);
+    let shown = path
+        .as_deref()
+        .map(|path| path.display().to_string())
+        .unwrap_or_default();
+    match source {
+        ConfigSource::Cli => format!("命令行 --config {shown}"),
+        ConfigSource::Env => format!("环境变量 RSP_CONFIG={shown}"),
+        ConfigSource::Default => format!("{DEFAULT_CONFIG_PATH}（默认路径）+ RSP_ 环境变量"),
+        ConfigSource::Builtin => {
+            format!("内置默认值（未找到 {DEFAULT_CONFIG_PATH}）+ RSP_ 环境变量")
+        }
+    }
+}
+
+async fn serve(config: Config, overrides: &ConfigOverrides) -> Result<(), String> {
     // 日志格式由 [logging].format 决定（默认 plain，可配 json）。
     // 文件滚动、归档与清理由 [logging] 配置驱动，见 docs/protocols/config.md。
-    rsp_infra::logging::init_logging(&config.logging)?;
+    rsp_infra::logging::init_logging(&config.logging)
+        .map_err(|error| format!("初始化日志失败: {error}"))?;
     rsp_infra::logging::spawn_log_maintenance(config.logging.clone());
+    // 启动即打印配置来源：端口、数据库等取值异常时先确认读的是哪份配置。
+    tracing::info!(source = %config_source(overrides), "配置加载完成");
     let addr = format!("{}:{}", config.server.host, config.server.port);
     let shutdown_timeout = std::time::Duration::from_millis(config.server.shutdown_timeout_ms);
 
     let state = match rsp_infra::connect(&config).await {
         Ok(database) => {
-            let applied = rsp_infra::run_migrations(&database).await?;
+            let applied = rsp_infra::run_migrations(&database)
+                .await
+                .map_err(|error| format!("执行数据库迁移失败: {error}"))?;
             tracing::info!(applied, "数据库迁移完成");
             AppState::with_database(config, database)
         }
@@ -34,7 +90,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Ok(state) => state,
         Err(error) => {
             tracing::error!(%error, "代理镜像预设加载失败，服务启动中止");
-            return Err(Box::new(error) as Box<dyn std::error::Error>);
+            return Err(format!("代理镜像预设加载失败: {error}"));
         }
     };
 
@@ -45,7 +101,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let app = rsp_api::build_router(Arc::clone(&state));
 
-    let listener = tokio::net::TcpListener::bind(&addr).await?;
+    let listener = tokio::net::TcpListener::bind(&addr)
+        .await
+        .map_err(|error| bind_error(&addr, overrides, &error))?;
     tracing::info!(%addr, "rsp-server 已启动");
 
     let (cleanup_done_tx, cleanup_done_rx) = tokio::sync::oneshot::channel::<()>();
@@ -60,7 +118,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let drain_budget = shutdown_timeout / 2;
     let finished = tokio::select! {
         result = serve => {
-            result?;
+            result.map_err(|error| format!("HTTP 服务异常退出: {error}"))?;
             true
         }
         _ = async move {
@@ -79,6 +137,23 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     tracing::info!("rsp-server 已退出");
     Ok(())
+}
+
+/// 把监听失败翻译成可定位的启动错误。
+fn bind_error(addr: &str, overrides: &ConfigOverrides, error: &std::io::Error) -> String {
+    let source = config_source(overrides);
+    if error.kind() == std::io::ErrorKind::AddrInUse {
+        let port = addr.rsplit_once(':').map_or(addr, |(_, port)| port);
+        let mut message = format!("监听 {addr} 失败：端口已被占用");
+        message.push_str(&format!("\n配置来源：{source}"));
+        message.push_str(
+            "\n可用 --port <端口> 或 RSP_SERVER__PORT=<端口> 覆盖，也可用 --host 换绑地址",
+        );
+        message.push_str(&format!("\n排查占用进程：ss -ltnp 'sport = :{port}'"));
+        message.push_str("\n指定外部配置文件：--config <路径> 或 RSP_CONFIG=<路径>");
+        return message;
+    }
+    format!("监听 {addr} 失败（配置来源 {source}）: {error}")
 }
 
 async fn shutdown_signal(
