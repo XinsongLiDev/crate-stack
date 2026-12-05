@@ -9,7 +9,8 @@ Rust 版配置结构、键名、默认值与部署模式语义。
 1. 内置默认值（`Config::default()`）
 2. 配置文件 `config/default.toml`
 3. 环境前缀 `RSP_` 覆盖（如 `RSP_SERVER__PORT=9090`，`__` 表示层级分隔）
-4. 命令行参数（仅 `--config` 与 `--mode`）
+
+`apps/rsp-server/src/main.rs` 当前不解析任何命令行参数，`--config`、`--mode` 等均未实现；传入会被忽略。
 
 加载失败必须启动即退出并输出明确错误，禁止带病启动。
 

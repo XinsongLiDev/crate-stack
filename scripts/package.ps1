@@ -27,6 +27,18 @@ if (-not (Test-Path $Binary)) {
   throw "找不到二进制：$Binary（先执行 cargo build --release --target $Triple -p rsp-server）"
 }
 
+# 二进制必须比源码与随包分发配置更新，否则会出现「新配置 + 旧二进制」的启动失败。
+# 可用 SKIP_BINARY_FRESHNESS_CHECK=1 显式跳过（交叉构建产物 mtime 失真时使用）。
+if ($env:SKIP_BINARY_FRESHNESS_CHECK -ne "1") {
+  $BinaryMtime = (Get-Item $Binary).LastWriteTimeUtc
+  $Tracked = git ls-files -- crates apps Cargo.toml Cargo.lock config migrations
+  $Tracked += @("README.md")
+  $Stale = $Tracked | Where-Object { (Get-Item $_).LastWriteTimeUtc -gt $BinaryMtime } | Select-Object -First 1
+  if ($Stale) {
+    throw "二进制过期：$Binary 早于 $Stale，请先执行 cargo build --release --locked --target $Triple -p rsp-server。如确认二进制内容正确（例如交叉构建 mtime 失真），可设置 SKIP_BINARY_FRESHNESS_CHECK=1 跳过此检查"
+  }
+}
+
 $PkgName = "rsp-manager-$Version-$Triple"
 $PkgDir = Join-Path $DistDir $PkgName
 if (Test-Path $PkgDir) { Remove-Item -Recurse -Force $PkgDir }

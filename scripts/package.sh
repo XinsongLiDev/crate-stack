@@ -43,6 +43,24 @@ if [ ! -f "$BINARY" ]; then
   exit 1
 fi
 
+# 二进制必须比源码与随包分发配置更新，否则会出现「新配置 + 旧二进制」的启动失败。
+# 可用 SKIP_BINARY_FRESHNESS_CHECK=1 显式跳过（交叉构建产物 mtime 失真时使用）。
+if [ "${SKIP_BINARY_FRESHNESS_CHECK:-0}" != "1" ]; then
+  BINARY_MTIME=$(stat -c %Y "$BINARY")
+  STALE_FILE=""
+  while IFS= read -r -d '' src; do
+    if [ "$(stat -c %Y "$src")" -gt "$BINARY_MTIME" ]; then
+      STALE_FILE=$src
+      break
+    fi
+  done < <(git ls-files -z -- crates apps Cargo.toml Cargo.lock config migrations README.md)
+  if [ -n "$STALE_FILE" ]; then
+    echo "二进制过期：$BINARY 早于 $STALE_FILE，请先执行 cargo build --release --locked --target $TRIPLE -p rsp-server" >&2
+    echo "如确认二进制内容正确（例如交叉构建 mtime 失真），可设置 SKIP_BINARY_FRESHNESS_CHECK=1 跳过此检查" >&2
+    exit 1
+  fi
+fi
+
 PKG_NAME="rsp-manager-$VERSION-$TRIPLE"
 PKG_DIR="$DIST_DIR/$PKG_NAME"
 rm -rf "$PKG_DIR"
@@ -61,6 +79,7 @@ cp README.md "$PKG_DIR/"
 
 GIT_SHA=$(git rev-parse --short HEAD 2>/dev/null || echo unknown)
 printf '%s %s %s\n' "$VERSION" "$TRIPLE" "$GIT_SHA" > "$PKG_DIR/VERSION"
+chmod 644 "$PKG_DIR/README.md" "$PKG_DIR/VERSION"
 
 # 发行包不得携带运行态数据、真实配置与密钥。
 if find "$PKG_DIR" \( -name '*.pem' -o -name '*.key' -o -name 'local.toml' -o -name '.env' \) | grep -q .; then
