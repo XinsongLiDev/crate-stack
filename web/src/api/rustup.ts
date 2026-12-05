@@ -1,4 +1,5 @@
-import { del, downloadFile, get, post } from './http';
+import { del, get, post } from './http';
+import { saveDownload } from './download';
 import type {
   CreateRustupExportTaskRequest,
   CreateRustupSyncRequest,
@@ -175,10 +176,10 @@ export function fetchRustupExportTask(jobId: number): Promise<JobResponse> {
 
 /** 下载 Rustup 导出任务产物。 */
 export function downloadRustupExportTask(jobId: number, fileName: string): Promise<void> {
-  return downloadFile(`/rustup/export-tasks/${jobId}/download`, undefined, fileName);
+  return saveDownload({ url: `/rustup/export-tasks/${jobId}/download`, fallbackName: fileName });
 }
 
 /** 下载 Rustup 导出任务中的单个制品。 */
 export function downloadRustupExportArtifact(jobId: number, fileName: string): Promise<void> {
-  return downloadFile(`/rustup/export-tasks/${jobId}/artifacts/${fileName}/download`, undefined, fileName);
+  return saveDownload({ url: `/rustup/export-tasks/${jobId}/artifacts/${fileName}/download`, fallbackName: fileName });
 }

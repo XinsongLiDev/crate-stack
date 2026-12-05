@@ -15,6 +15,7 @@
       </div>
       <AppMain />
     </div>
+    <DownloadProgress />
   </div>
 </template>
 
@@ -24,6 +25,7 @@ import Sidebar from './components/Sidebar.vue';
 import Navbar from './components/Navbar.vue';
 import TagsView from './components/TagsView.vue';
 import AppMain from './components/AppMain.vue';
+import DownloadProgress from '@/components/DownloadProgress.vue';
 import { useAppStore } from '@/store/app';
 import { useSessionStore } from '@/store/session';
 

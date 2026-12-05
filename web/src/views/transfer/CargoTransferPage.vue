@@ -343,7 +343,6 @@ async function exportBundle(): Promise<void> {
       },
       'cargo-repository.zip'
     );
-    ElMessage.success('导出已开始');
   } finally {
     exporting.value = false;
   }
@@ -488,15 +487,7 @@ async function refreshImportJob(): Promise<void> {
 async function pack(): Promise<void> {
   packing.value = true;
   try {
-    const blob = await packCargoBundle(packFiles.value);
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = 'cargo-repository.zip';
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    URL.revokeObjectURL(url);
+    await packCargoBundle(packFiles.value);
     ElMessage.success('打包完成，已开始下载');
   } finally {
     packing.value = false;

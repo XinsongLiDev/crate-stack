@@ -61,28 +61,6 @@ service.interceptors.request.use((config) => {
   return config;
 });
 
-/** 触发浏览器保存二进制内容，文件名优先取 Content-Disposition。 */
-function saveBlob(blob: Blob, disposition: string | undefined, fallbackName: string): void {
-  let fileName = fallbackName;
-  if (disposition) {
-    const utf8Match = /filename\*=UTF-8''([^;]+)/i.exec(disposition);
-    const plainMatch = /filename="?([^";]+)"?/i.exec(disposition);
-    if (utf8Match) {
-      fileName = decodeURIComponent(utf8Match[1]);
-    } else if (plainMatch) {
-      fileName = plainMatch[1];
-    }
-  }
-  const link = document.createElement('a');
-  const objectUrl = URL.createObjectURL(blob);
-  link.href = objectUrl;
-  link.download = fileName;
-  document.body.appendChild(link);
-  link.click();
-  document.body.removeChild(link);
-  URL.revokeObjectURL(objectUrl);
-}
-
 /** 从问题详情或普通响应中提取错误消息。 */
 function extractErrorMessage(payload: unknown, fallback: string): string {
   if (!payload) {
@@ -190,46 +168,6 @@ export function patch<T>(url: string, data?: unknown, config?: AxiosRequestConfi
 /** DELETE 请求。 */
 export function del<T>(url: string, params?: Record<string, unknown>, config?: AxiosRequestConfig): Promise<T> {
   return service.delete(url, { params, ...config }) as unknown as Promise<T>;
-}
-
-/** 下载二进制文件并触发浏览器保存。 */
-export async function downloadFile(
-  url: string,
-  params: Record<string, unknown> | undefined,
-  fallbackName: string,
-  config?: AxiosRequestConfig
-): Promise<void> {
-  const response = (await service.get(url, {
-    params,
-    responseType: 'blob',
-    ...config
-  })) as unknown as AxiosResponse<Blob>;
-  const disposition = response.headers?.['content-disposition'] as string | undefined;
-  saveBlob(new Blob([response.data]), disposition, fallbackName);
-}
-
-/** POST 请求下载二进制流并触发浏览器保存（用于 POST 形式的仓库包导出）。 */
-export async function postDownload(
-  url: string,
-  data: unknown,
-  fallbackName: string,
-  config?: AxiosRequestConfig
-): Promise<void> {
-  const response = (await service.post(url, data, {
-    responseType: 'blob',
-    ...config
-  })) as unknown as AxiosResponse<Blob>;
-  const disposition = response.headers?.['content-disposition'] as string | undefined;
-  saveBlob(new Blob([response.data]), disposition, fallbackName);
-}
-
-/** POST 请求并返回二进制内容，不触发下载（调用方自行处理）。 */
-export async function postBlob(url: string, data?: unknown, config?: AxiosRequestConfig): Promise<Blob> {
-  const response = (await service.post(url, data, {
-    responseType: 'blob',
-    ...config
-  })) as unknown as AxiosResponse<Blob>;
-  return response.data;
 }
 
 /** 上传表单（支持附带 JSON 片段）。 */

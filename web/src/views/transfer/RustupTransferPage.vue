@@ -431,7 +431,6 @@ async function exportDirect(): Promise<void> {
   exporting.value = true;
   try {
     await exportRustupBundle(repositoryCode.value, exportSelection.downloadedOnly ?? true);
-    ElMessage.success('导出已开始');
   } finally {
     exporting.value = false;
   }
@@ -446,7 +445,6 @@ async function exportBySelection(): Promise<void> {
   exportingSelection.value = true;
   try {
     await exportRustupBundleBySelection(repositoryCode.value, currentSelection(), `${repositoryCode.value}-rustup-repository.tar`);
-    ElMessage.success('按选择导出完成');
   } catch (error) {
     ElMessage.error(error instanceof Error ? error.message : '按选择导出失败');
   } finally {

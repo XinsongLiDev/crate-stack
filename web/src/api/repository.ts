@@ -1,4 +1,5 @@
-import { del, downloadFile, get, post, put, upload } from './http';
+import { del, get, post, put, upload } from './http';
+import { saveDownload } from './download';
 import type {
   CreateRepositoryRequest,
   PageResult,
@@ -45,7 +46,7 @@ export function deleteRepositoryConfig(repositoryId: number): Promise<void> {
 
 /** 导出仓库包。 */
 export function exportRepositoryBundle(kind: number, params: Record<string, unknown>, fileName: string): Promise<void> {
-  return downloadFile(`/repositories/${kind}/export`, params, fileName);
+  return saveDownload({ url: `/repositories/${kind}/export`, params, fallbackName: fileName });
 }
 
 /** 导入仓库包。registryCode 必须走查询参数，multipart 只认 file 字段。 */

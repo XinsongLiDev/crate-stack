@@ -245,7 +245,6 @@ async function download(row: CrateVersionResponse): Promise<void> {
   downloading.value = key;
   try {
     await downloadHostedCrate(registryCode.value, row.crateName, row.crateVersion, cargoToken.value.trim() || undefined);
-    ElMessage.success('已开始下载');
   } catch (error) {
     ElMessage.error(`下载失败：${describeCargoError(error)}`);
   } finally {

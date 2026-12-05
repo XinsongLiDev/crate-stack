@@ -1,4 +1,5 @@
-import { downloadFile, get, post, postDownload, upload } from './http';
+import { get, post, upload } from './http';
+import { saveDownload } from './download';
 import type {
   RustupMultiVolumeUploadSessionResponse,
   RustupRepositoryExportSelection,
@@ -49,7 +50,7 @@ export function completeRustupImportSession(
 
 /** 导出 Rustup 仓库包（GET，下载全部或仅已下载内容）。 */
 export function exportRustupBundle(repositoryCode: string, downloadedOnly = true, fileName = 'rustup-repository.tar'): Promise<void> {
-  return downloadFile(`/rustup-repositories/${repositoryCode}/export`, { downloadedOnly }, fileName);
+  return saveDownload({ url: `/rustup-repositories/${repositoryCode}/export`, params: { downloadedOnly }, fallbackName: fileName });
 }
 
 /** 按选择导出 Rustup 仓库包（POST，直接返回二进制）。 */
@@ -58,7 +59,7 @@ export function exportRustupBundleBySelection(
   selection: RustupRepositoryExportSelection,
   fileName = 'rustup-repository.tar'
 ): Promise<void> {
-  return postDownload(`/rustup-repositories/${repositoryCode}/export`, selection, fileName);
+  return saveDownload({ url: `/rustup-repositories/${repositoryCode}/export`, method: 'POST', data: selection, fallbackName: fileName });
 }
 
 /** 多卷导出查询参数：单卷上限与是否仅导出已下载文件走查询串，不进请求体。 */
@@ -89,7 +90,7 @@ export function createRustupMultiVolumeExport(
 
 /** 下载多卷导出产物文件。 */
 export function downloadRustupExportFile(repositoryCode: string, fileName: string): Promise<void> {
-  return downloadFile(`/rustup-repositories/${repositoryCode}/exports/${fileName}`, undefined, fileName);
+  return saveDownload({ url: `/rustup-repositories/${repositoryCode}/exports/${fileName}`, fallbackName: fileName });
 }
 
 /** 导入 Rustup 仓库包（单文件）。 */

@@ -1,4 +1,5 @@
-import { downloadFile, get, httpClient, post, postBlob, upload } from './http';
+import { get, httpClient, post, upload } from './http';
+import { saveDownload } from './download';
 import type {
   ArtifactImportResponse,
   CargoApiOkResponse,
@@ -95,12 +96,11 @@ export function downloadHostedCrate(
   version: string,
   cargoToken?: string
 ): Promise<void> {
-  return downloadFile(
-    `/cargo/${registryCode}/api/v1/crates/${crateName}/${version}/download`,
-    undefined,
-    `${crateName}-${version}.crate`,
-    { rawAuthorization: cargoToken || undefined }
-  );
+  return saveDownload({
+    url: `/cargo/${registryCode}/api/v1/crates/${crateName}/${version}/download`,
+    fallbackName: `${crateName}-${version}.crate`,
+    config: { rawAuthorization: cargoToken || undefined }
+  });
 }
 
 /** 下载代理缓存 crate 文件。 */
@@ -110,12 +110,11 @@ export function downloadProxyCrate(
   version: string,
   cargoToken?: string
 ): Promise<void> {
-  return downloadFile(
-    `/cargo/${registryCode}/proxy-api/v1/crates/${crateName}/${version}/download`,
-    undefined,
-    `${crateName}-${version}.crate`,
-    { rawAuthorization: cargoToken || undefined }
-  );
+  return saveDownload({
+    url: `/cargo/${registryCode}/proxy-api/v1/crates/${crateName}/${version}/download`,
+    fallbackName: `${crateName}-${version}.crate`,
+    config: { rawAuthorization: cargoToken || undefined }
+  });
 }
 
 /** 撤下 Cargo 版本。 */
@@ -202,7 +201,7 @@ export function exportCargoBundle(
   params: { packageName?: string; packageVersion?: string; source?: number; strict?: boolean },
   fileName: string
 ): Promise<void> {
-  return downloadFile(`/cargo-repositories/${registryCode}/export`, { ...params }, fileName);
+  return saveDownload({ url: `/cargo-repositories/${registryCode}/export`, params: { ...params }, fallbackName: fileName });
 }
 
 /** 导入 Cargo 仓库包。 */
@@ -212,11 +211,11 @@ export function importCargoBundle(registryCode: string, file: File): Promise<Art
   return upload<ArtifactImportResponse>(`/cargo-repositories/${registryCode}/import`, form);
 }
 
-/** 把本地 crate 文件打包成仓库包，返回二进制内容。 */
-export function packCargoBundle(files: File[]): Promise<Blob> {
+/** 把本地 crate 文件打包成仓库包并直接下载：打包可能产出 GB 级 zip，走流式落盘。 */
+export function packCargoBundle(files: File[], fileName = 'cargo-repository.zip'): Promise<void> {
   const form = new FormData();
   files.forEach((file) => form.append('files', file));
-  return postBlob('/cargo-repositories/bundles/pack', form, { isToken: true });
+  return saveDownload({ url: '/cargo-repositories/bundles/pack', method: 'POST', formData: form, fallbackName: fileName });
 }
 
 /** 创建 Cargo 导出任务。 */
@@ -231,10 +230,10 @@ export function fetchCargoExportTask(jobId: number): Promise<JobResponse> {
 
 /** 下载 Cargo 导出任务产物。 */
 export function downloadCargoExportTask(jobId: number, fileName: string): Promise<void> {
-  return downloadFile(`/cargo-repositories/export-tasks/${jobId}/download`, undefined, fileName);
+  return saveDownload({ url: `/cargo-repositories/export-tasks/${jobId}/download`, fallbackName: fileName });
 }
 
 /** 下载 Cargo 导出任务中的单个制品。 */
 export function downloadCargoExportArtifact(jobId: number, fileName: string): Promise<void> {
-  return downloadFile(`/cargo-repositories/export-tasks/${jobId}/artifacts/${fileName}/download`, undefined, fileName);
+  return saveDownload({ url: `/cargo-repositories/export-tasks/${jobId}/artifacts/${fileName}/download`, fallbackName: fileName });
 }
