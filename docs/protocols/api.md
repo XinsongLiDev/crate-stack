@@ -1115,6 +1115,7 @@ Cargo 发布端点 `PUT /api/cargo/{registryCode}/api/v1/crates/new` 按 Cargo �
 - `chunkIndex` 必须在 `0..totalChunks` 内，否则 `400` + `CHUNK_INDEX_INVALID`；请求体为空返回 `400` + `CHUNK_FILE_EMPTY`。
 - 分片字节数必须等于 `min(chunkSize, totalSize - chunkIndex * chunkSize)`，否则 `400` + `CHUNK_SIZE_INVALID`「分片大小与会话不匹配」。
 - 会话已完成时上传或再次提交返回 `409` + `CHUNK_UPLOAD_COMPLETED`；分片未全部到齐时提交返回 `409` + `CHUNK_UPLOAD_INCOMPLETE`「分片未全部上传」。
+- 进度记录：`manifest.json` 的 `uploadedChunks` 维护升序去重的已上传分片索引，上传分片、查询会话与提交完成都只读清单，不再逐分片 stat 目录。旧版本写入的清单没有该字段，首次读取时自动扫描 `chunks/` 重建一次并回写，行为与旧版一致。
 
 完成语义：
 
@@ -1127,7 +1128,7 @@ Cargo 发布端点 `PUT /api/cargo/{registryCode}/api/v1/crates/new` 按 Cargo �
 
 | 路径 | 说明 |
 | --- | --- |
-| `tmp/chunk-upload/{uploadId}/manifest.json` | 会话清单，原子写替换 |
+| `tmp/chunk-upload/{uploadId}/manifest.json` | 会话清单，原子写替换；`uploadedChunks` 记录已上传分片索引 |
 | `tmp/chunk-upload/{uploadId}/chunks/{index}.part` | 分片文件 |
 | `tmp/chunk-upload/{uploadId}/bundle.zip` | 合并结果，导入结束后删除 |
 

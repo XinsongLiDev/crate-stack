@@ -42,7 +42,7 @@ data/
     processed/{yyyyMMdd}/                      # 导入成功归档
     failed/{yyyyMMdd}/                         # 导入失败归档
   tmp/                                         # 临时文件
-    chunk-upload/{uploadId}/manifest.json      # 分片上传会话清单
+    chunk-upload/{uploadId}/manifest.json      # 分片上传会话清单（含 uploadedChunks 进度）
     chunk-upload/{uploadId}/chunks/{i}.part    # 分片文件
     chunk-upload/{uploadId}/bundle.zip         # 合并后的离线包（导入后删除）
     rustup-multivolume-upload/{uploadId}/manifest.json   # rustup 多卷会话清单

@@ -116,6 +116,15 @@ pub struct ChunkUploadSessionManifest {
     /// rustup 版本选择。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub selection: Option<serde_json::Value>,
+    /// 已上传分片索引（升序去重）。
+    ///
+    /// 分片写入走「临时文件 + rename」，rename 成功即代表该分片已完整落盘，
+    /// 因此这里记录的就是权威进度，查询与完成校验都不必再逐分片 stat，
+    /// 避免 N 个分片带来 O(N²) 次文件系统调用。
+    ///
+    /// `None` 表示清单由旧版本写入、尚未跟踪进度，读取时会一次性扫描目录重建。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uploaded_chunks: Option<Vec<i32>>,
     /// 是否已完成合并与导入。
     pub completed: bool,
     /// 创建时间。
@@ -288,6 +297,7 @@ impl ChunkUploadService {
             repository_kind: Some(repository_kind),
             registry_code,
             selection: request.selection,
+            uploaded_chunks: Some(Vec::new()),
             completed: false,
             created_at: now,
             updated_at: now,
@@ -295,7 +305,8 @@ impl ChunkUploadService {
         let storage = self.storage.clone();
         tokio::task::spawn_blocking(move || {
             let manifest = create_or_reuse_session(&storage, manifest)?;
-            to_response(&storage, &manifest)
+            let manifest = ensure_progress_tracked(&storage, manifest)?;
+            to_response(&manifest)
         })
         .await
         .map_err(join_error)?
@@ -311,7 +322,8 @@ impl ChunkUploadService {
         let upload_id = upload_id.to_owned();
         tokio::task::spawn_blocking(move || {
             let manifest = read_manifest(&storage, &upload_id)?;
-            to_response(&storage, &manifest)
+            let manifest = ensure_progress_tracked(&storage, manifest)?;
+            to_response(&manifest)
         })
         .await
         .map_err(join_error)?
@@ -340,7 +352,8 @@ impl ChunkUploadService {
         let manifest = tokio::task::spawn_blocking(move || {
             let manifest = read_manifest(&storage, &upload_id_owned)?;
             ensure_not_completed(&manifest)?;
-            ensure_all_chunks_uploaded(&storage, &manifest)?;
+            let manifest = ensure_progress_tracked(&storage, manifest)?;
+            ensure_all_chunks_uploaded(&manifest)?;
             touch_activity(&storage, manifest)
         })
         .await
@@ -544,6 +557,18 @@ impl ChunkUploadService {
             .await
             .map_err(join_error)?
     }
+}
+
+/// 清单写入锁：并发分片会同时读写同一份 manifest.json。
+///
+/// 用全局锁而非按会话加锁：临界区只是「读 JSON + 插入索引 + 原子 rename」，
+/// 微秒级，且分片拷贝与摘要计算都在锁外，不会互相拖慢。
+fn lock_manifest() -> std::sync::MutexGuard<'static, ()> {
+    static MANIFEST_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    MANIFEST_LOCK
+        .get_or_init(|| Mutex::new(()))
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
 }
 
 fn lock_completing() -> std::sync::MutexGuard<'static, HashSet<String>> {
@@ -778,7 +803,34 @@ fn ensure_not_completed(manifest: &ChunkUploadSessionManifest) -> Result<(), App
     Ok(())
 }
 
-fn uploaded_chunks(
+/// 已上传分片索引，直接取清单记录（写入时已保证 rename 成功即完整）。
+fn uploaded_chunks(manifest: &ChunkUploadSessionManifest) -> Vec<i32> {
+    manifest.uploaded_chunks.clone().unwrap_or_default()
+}
+
+/// 把分片索引并入清单的有序集合。
+fn mark_uploaded(manifest: &mut ChunkUploadSessionManifest, chunk_index: i32) {
+    let uploaded = manifest.uploaded_chunks.get_or_insert_with(Vec::new);
+    if let Err(position) = uploaded.binary_search(&chunk_index) {
+        uploaded.insert(position, chunk_index);
+    }
+}
+
+/// 旧版清单没有进度记录时，按分片目录扫描一次并回写。
+fn ensure_progress_tracked(
+    storage: &LocalStorage,
+    mut manifest: ChunkUploadSessionManifest,
+) -> Result<ChunkUploadSessionManifest, AppError> {
+    if manifest.uploaded_chunks.is_some() {
+        return Ok(manifest);
+    }
+    manifest.uploaded_chunks = Some(scan_uploaded_chunks(storage, &manifest)?);
+    write_manifest(storage, &manifest)?;
+    Ok(manifest)
+}
+
+/// 逐分片 stat 重建进度，仅用于兼容旧清单。
+fn scan_uploaded_chunks(
     storage: &LocalStorage,
     manifest: &ChunkUploadSessionManifest,
 ) -> Result<Vec<i32>, AppError> {
@@ -796,11 +848,8 @@ fn uploaded_chunks(
     Ok(uploaded)
 }
 
-fn ensure_all_chunks_uploaded(
-    storage: &LocalStorage,
-    manifest: &ChunkUploadSessionManifest,
-) -> Result<(), AppError> {
-    if uploaded_chunks(storage, manifest)?.len() != manifest.total_chunks as usize {
+fn ensure_all_chunks_uploaded(manifest: &ChunkUploadSessionManifest) -> Result<(), AppError> {
+    if uploaded_chunks(manifest).len() != manifest.total_chunks as usize {
         return Err(AppError::with_message(
             ErrorCode::ChunkUploadIncomplete,
             "分片未全部上传",
@@ -810,10 +859,9 @@ fn ensure_all_chunks_uploaded(
 }
 
 fn to_response(
-    storage: &LocalStorage,
     manifest: &ChunkUploadSessionManifest,
 ) -> Result<ChunkUploadSessionResponse, AppError> {
-    let uploaded_chunks = uploaded_chunks(storage, manifest)?;
+    let uploaded_chunks = uploaded_chunks(manifest);
     let uploaded_bytes = uploaded_chunks
         .iter()
         .map(|index| expected_chunk_size(manifest, *index))
@@ -872,8 +920,15 @@ fn store_chunk(
         let _ = fs::remove_file(&temp);
     }
     result?;
-    let manifest = touch_activity(storage, manifest)?;
-    let uploaded = uploaded_chunks(storage, &manifest)?.len();
+    // 并发上传时各分片会同时改同一份清单：重读 + 合并 + 原子写必须在锁内完成，
+    // 否则后写的会话会用旧进度覆盖前面的分片记录。拷贝已在锁外完成，临界区只有毫秒级。
+    let manifest = {
+        let _guard = lock_manifest();
+        let mut manifest = read_manifest(storage, upload_id)?;
+        mark_uploaded(&mut manifest, chunk_index);
+        touch_activity(storage, manifest)?
+    };
+    let uploaded = uploaded_chunks(&manifest).len();
     Ok(ChunkUploadPartResponse {
         upload_id: upload_id.to_owned(),
         chunk_index,
@@ -888,7 +943,7 @@ fn merge_chunks(
     storage: &LocalStorage,
     manifest: &ChunkUploadSessionManifest,
 ) -> Result<PathBuf, AppError> {
-    ensure_all_chunks_uploaded(storage, manifest)?;
+    ensure_all_chunks_uploaded(manifest)?;
     let dir = session_dir(storage, &manifest.upload_id)?;
     fs::create_dir_all(&dir).map_err(|error| io_error(&dir, error))?;
     let merged = dir.join(MERGED_FILE);
@@ -1039,6 +1094,7 @@ mod tests {
             repository_kind: Some(1),
             registry_code: Some("hosted".to_owned()),
             selection: None,
+            uploaded_chunks: Some(Vec::new()),
             completed: false,
             created_at: Utc::now(),
             updated_at: Utc::now(),
@@ -1058,6 +1114,27 @@ mod tests {
         let first = build_upload_id(5, "bundle.zip", 1024, 512, None, 1, Some("hosted"));
         let second = build_upload_id(5, "bundle.zip", 2048, 512, None, 1, Some("hosted"));
         assert_ne!(first, second);
+    }
+
+    #[test]
+    fn mark_uploaded_keeps_indexes_sorted_and_unique() {
+        let mut value = manifest(1000, 300);
+        mark_uploaded(&mut value, 2);
+        mark_uploaded(&mut value, 0);
+        mark_uploaded(&mut value, 2);
+        assert_eq!(uploaded_chunks(&value), vec![0, 2]);
+    }
+
+    #[test]
+    fn legacy_manifest_without_progress_reads_as_empty() {
+        let value: ChunkUploadSessionManifest = serde_json::from_str(
+            r#"{"uploadId":"5-1-a-abc","uploadType":5,"fileName":"bundle.zip","totalSize":1000,
+                "chunkSize":300,"totalChunks":4,"completed":false,
+                "createdAt":"2026-01-01T00:00:00Z","updatedAt":"2026-01-01T00:00:00Z"}"#,
+        )
+        .unwrap();
+        assert!(value.uploaded_chunks.is_none());
+        assert!(uploaded_chunks(&value).is_empty());
     }
 
     #[test]
