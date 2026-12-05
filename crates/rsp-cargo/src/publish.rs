@@ -18,6 +18,7 @@ use sea_orm::{
 };
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
+use crate::db_error::is_unique_violation;
 use crate::index::CargoIndexPath;
 use crate::license::{LicenseFilter, LicenseVerdict};
 use crate::manifest::CrateMetadata;
@@ -416,7 +417,11 @@ async fn register_artifact<C: ConnectionTrait>(
         updated_at: Set(now),
         ..Default::default()
     };
-    active.insert(db).await.map_err(map_db_error)?;
+    ArtifactEntity::insert(active)
+        .on_conflict_do_nothing_on([ArtifactColumn::Kind, ArtifactColumn::Sha256])
+        .exec(db)
+        .await
+        .map_err(map_db_error)?;
     Ok(())
 }
 
@@ -740,16 +745,6 @@ async fn read_manifest_blocking(crate_file: PathBuf) -> Result<CrateMetadata, Ap
             tracing::error!(error = %error, "读取 crate 元数据任务失败");
             AppError::from(ErrorCode::InternalError).with_source(error)
         })?
-}
-
-fn is_unique_violation(error: &sea_orm::DbErr) -> bool {
-    match error {
-        sea_orm::DbErr::RecordNotInserted => true,
-        sea_orm::DbErr::Query(sea_orm::RuntimeErr::Internal(message)) => {
-            message.contains("duplicate key")
-        }
-        _ => false,
-    }
 }
 
 fn map_txn_error(error: TransactionError<AppError>) -> AppError {
