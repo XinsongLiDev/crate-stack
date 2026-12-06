@@ -56,7 +56,7 @@ rsp-server
 | `dashboard` | 控制台概览统计（制品、版本、仓库、去重存储字节） | 已实现一个端点 |
 | `environment` | 部署模式、网络环境判定与直传/在线能力校验；多目标并发探测，探测结果按 `[deployment] probe_cache_ttl_ms`（默认 300 秒，`0` 表示不缓存）进程级缓存并做 single-flight，过期后返回旧值并后台异步刷新（stale-while-revalidate），探测超时取 `probe_timeout_ms`（`0` 回退 5000 毫秒），auto 模式额外把 rustup 官方发布目录作为探测目标 | 已实现一个端点与三条能力校验 |
 | `job` | 任务生命周期状态迁移（创建/运行/进度/成功/失败/取消/快照）、列表与详情查询，以及 `runner.rs` 的进程内队列（有界通道 + 固定 worker + 按 `JobType` 注册处理器 + 失败重试 + 启动恢复） | 已实现生命周期服务、三个端点与队列执行器 |
-| `admin` | 管理端超级用户与角色认证、会话状态、登录、登出；`AdminAuth` 负责凭据校验与无状态会话令牌签发，角色映射到四级访问级别 | 已实现三个端点与认证中间件 |
+| `admin` | 管理端认证与账号体系：`admin/auth.rs` 负责凭据校验与无状态会话令牌签发（令牌只带角色编码，级别与权限在重放时重新解析），`admin/role.rs` 管理角色（角色 = 访问级别 + 权限集合，`permissions_json` 存权限 int code 数组），`admin/user.rs` 管理账号（口令 Argon2id PHC 串，`spawn_blocking` 计算） | 已实现 14 个端点与认证中间件 |
 | `artifact` | 制品目录检索与下载准备 | 已实现两个端点 |
 | `search` | 检索结果缓存 `SearchCache`：7 个命名空间、30 秒 TTL、单命名空间 512 条，供制品、Cargo 检索、版本列表与 rustup 快照读服务共享 | 已实现缓存本体，失效由 `rsp-api` 写路径触发 |
 | `sha256_cache` | SHA-256 计算与 mtime 缓存 `Sha256MtimeCache`：`sha256(path, write_cache)` 按 mtime + size 双匹配复用摘要，`index_files_by_sha256` 提供并行索引（`-1` 按 CPU 推导、上限 32、文件数 < 10 走串行），`cleanup_expired` 清理 30 天未访问记录 | 已实现缓存本体，供 cargo 与 rustup 本地扫描共用 |
@@ -98,8 +98,9 @@ rustup 域同样按职责分文件，其中同步任务是最大的单域：
 | 路径 | 职责 |
 | --- | --- |
 | `crates/rsp-api/src/router.rs` | 合并全部领域路由并套通用中间件与鉴权层 |
-| `crates/rsp-api/src/routes/` | 20 个子模块，与领域一一对应，只做参数提取与响应包装 |
-| `crates/rsp-api/src/auth.rs` | 管理端认证层与路径分级：`required_level` 按「路径 + 方法」求出匿名 / 只读 / 运维 / 超级用户四级，鉴权结果写入请求扩展 |
+| `crates/rsp-api/src/routes/` | 21 个子模块，与领域一一对应，只做参数提取与响应包装 |
+| `crates/rsp-api/src/auth.rs` | 管理端认证中间件：先按 `required_level`（「路径 + 方法」求出匿名 / 只读 / 运维 / 超级用户四级）判断是否放行，再按 `required_permission` 校验角色权限集合；已登记权限的路径以权限为准，未登记的路径回退到级别判定。鉴权结果写入请求扩展 |
+| `crates/rsp-api/src/permission.rs` | 「路径 + 方法」到业务权限的映射表 `required_permission`；匿名路径与 cargo 协议路径返回 `None` |
 | `crates/rsp-api/src/cargo_auth.rs` | Cargo 发布令牌认证中间件与 `PUBLIC_PATTERNS` |
 | `crates/rsp-api/src/openapi/` | OpenAPI 3.1 文档与 Swagger UI，见 `docs/protocols/openapi.md` |
 | `crates/rsp-api/src/background.rs` | 后台定时任务：分片上传清理、导出保留清理、导入 staging 清理、本地扫描调度、rustup 多卷清理、发布目录同步、代理缓存治理、SHA-256 缓存清理、rustup 同步任务统计刷新、Webhook 事件投递、网络环境探测预热 |

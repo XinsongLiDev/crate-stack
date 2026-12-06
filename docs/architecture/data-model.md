@@ -21,6 +21,8 @@ PostgreSQL 与 SQLite 的列类型映射见 [database.md](database.md#方言差�
 
 | 表 | 说明 | 列数 |
 | --- | --- | --- |
+| `admin_role` | 管理端角色表 | 9 |
+| `admin_user` | 管理端用户表 | 10 |
 | `artifact` | 制品元数据表 | 12 |
 | `cargo_crate_owner` | Cargo crate owner 关系表 | 6 |
 | `cargo_user` | Cargo registry 用户表 | 8 |
@@ -42,6 +44,48 @@ PostgreSQL 与 SQLite 的列类型映射见 [database.md](database.md#方言差�
 | `sha256_mtime_cache` | SHA-256 mtime 缓存表 | 6 |
 | `webhook_endpoint` | Webhook 订阅端点表 | 9 |
 | `webhook_delivery` | Webhook 投递记录表 | 12 |
+
+## admin_role
+
+管理端角色表：角色 = 访问级别 + 权限集合，内置角色不可删除
+
+| 列 | 类型 | 长度 | 非空 | 说明 |
+| --- | --- | --- | --- | --- |
+| `id` | INT8 | - | YES | 主键 ID |
+| `code` | VARCHAR | 64 | YES | 稳定角色编码，如 `super_admin` / `operator` / `viewer`，用户与令牌都按它引用 |
+| `name` | VARCHAR | 64 | YES | 展示名称 |
+| `description` | VARCHAR | 512 |  | 说明 |
+| `level` | INT4 | - | YES | 入口访问级别 code，0 匿名 / 1 只读 / 2 运维 / 3 超级用户 |
+| `permissions_json` | TEXT | - | YES | 权限 int code 数组的 JSON 文本，如 `[101,401,411]` |
+| `builtin` | BOOL | - | YES | 是否内置角色；内置角色不可删除，编码与级别不可修改 |
+| `created_at` | TIMESTAMPTZ | - | YES | 创建时间 |
+| `updated_at` | TIMESTAMPTZ | - | YES | 更新时间 |
+
+索引：
+
+- `uk_admin_role_code`（UNIQUE）`code` —— 角色编码唯一索引
+
+## admin_user
+
+管理端用户表：口令以 Argon2id 摘要保存，角色按 code 引用 admin_role
+
+| 列 | 类型 | 长度 | 非空 | 说明 |
+| --- | --- | --- | --- | --- |
+| `id` | INT8 | - | YES | 主键 ID |
+| `username` | VARCHAR | 64 | YES | 登录名，入库前统一小写，长度 3–64 |
+| `password_hash` | VARCHAR | 256 | YES | Argon2id 口令摘要（PHC 字符串），响应中永不返回 |
+| `display_name` | VARCHAR | 128 |  | 显示名 |
+| `role_code` | VARCHAR | 64 | YES | 角色编码，引用 `admin_role.code` |
+| `enabled` | BOOL | - | YES | 是否启用；停用后旧会话立即失效 |
+| `description` | VARCHAR | 512 |  | 说明 |
+| `last_login_at` | TIMESTAMPTZ | - |  | 最近登录时间 |
+| `created_at` | TIMESTAMPTZ | - | YES | 创建时间 |
+| `updated_at` | TIMESTAMPTZ | - | YES | 更新时间 |
+
+索引：
+
+- `uk_admin_user_username`（UNIQUE）`username` —— 登录名唯一索引
+- `idx_admin_user_role`（INDEX）`role_code` —— 按角色筛选账号
 
 ## artifact
 
@@ -614,17 +658,18 @@ Webhook 投递记录表
 
 ## Rust 侧落地
 
-- 迁移共三份：`20260101000000_init_schema.sql`（19 张表 + 60 条索引）、`20261203000000_crate_metadata.sql`
-  （crate_version 扩展 11 列 + 1 条索引）与 `20261204000000_webhook.sql`（webhook_endpoint / webhook_delivery
-  两张表 + 4 条索引），PostgreSQL 版本在 `migrations/`，SQLite 版本在 `migrations/sqlite/`，
-  两侧版本号必须一致（`verify_versions_align` 校验）；合计 21 张表 + 65 条索引，初始结构全部 `IF NOT EXISTS`，可重复执行。
+- 迁移共四份：`20260101000000_init_schema.sql`（19 张表 + 60 条索引）、`20261203000000_crate_metadata.sql`
+  （crate_version 扩展 11 列 + 1 条索引）、`20261204000000_webhook.sql`（webhook_endpoint / webhook_delivery
+  两张表 + 4 条索引）与 `20261205000000_admin_rbac.sql`（admin_role / admin_user 两张表 + 3 条索引），
+  PostgreSQL 版本在 `migrations/`，SQLite 版本在 `migrations/sqlite/`，两侧版本号必须一致
+  （`verify_versions_align` 校验）；合计 23 张表 + 68 条索引，初始结构全部 `IF NOT EXISTS`，可重复执行。
 - 实体：`crates/rsp-infra/src/entity/`，每个表一个文件，由 `DeriveEntityModel` 生成 `Entity` / `Column` / `ActiveModel`。
 - 迁移执行：`rsp_infra::run_migrations(&db)` 读取迁移目录下全部 `.sql`（按 `db.get_database_backend()` 选择
   `migrations/` 或 `migrations/sqlite/`），按文件名前缀版本号排序，已应用版本记录在
   `rsp_schema_migrations(version, file_name, applied_at)`，每个文件在独立事务内执行；SQLite 下按顶层 `;` 拆分逐条执行。
   详见 [database.md](database.md)。
 - 保留字列：`job.type` 在 Rust 中映射为 `job_type` 字段 + `#[sea_orm(column_name = "type")]`。
-- 一致性校验：`crates/rsp-infra/tests/entity_columns.rs` 断言 21 张表的列数与本文档一致；
+- 一致性校验：`crates/rsp-infra/tests/entity_columns.rs` 断言 23 张表的列数与本文档一致；
   `crates/rsp-infra/tests/sqlite_migrations.rs` 在临时 SQLite 文件上执行迁移并核对表与幂等性；
   `crates/rsp-infra/examples/schema_verify.rs` 在独立 PostgreSQL schema 中执行迁移并核对表与列数（仅 PG）。
 - 时间列在实体中为 `DateTimeWithTimeZone`，`sha256_mtime_cache.mtime` / `last_accessed_at` 为毫秒时间戳 `i64`，不转时间类型。

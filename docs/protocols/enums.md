@@ -21,7 +21,51 @@
 | `AdminRole` | SUPER_ADMIN=1, OPERATOR=2, VIEWER=3 |
 
 - `AccessLevel` 是「请求需要多高权限」与「当前账号拥有多高权限」的统一刻度，数值越大权限越高，
-  比较用 `allows`（拥有级别 ≥ 需要级别）。
+  比较用 `allows`（拥有级别 ≥ 需要级别）。级别只决定**页面入口**与前端菜单裁剪。
+- `AdminRole` 是配置文件里 `users[].role` 的兼容取值，映射到内置角色编码
+  `super_admin` / `operator` / `viewer`；数据库中的角色以 `admin_role.code` 为准，可以是任意自定义编码。
+
+`Permission` 是业务权限（不是枚举落库，而是稳定 int code，见下表），决定**接口是否放行**。
+编号按域分段：100 仓库与代理、200 Cargo、300 Rustup、400 运维、500 配置与集成、600 用户与角色；
+新增权限只能在对应域末位追加。
+
+| code | 名称 | 说明 |
+| --- | --- | --- |
+| 101 | `REPOSITORY_READ` | 查看仓库与代理源配置 |
+| 102 | `REPOSITORY_WRITE` | 新增、修改、删除仓库与代理源 |
+| 201 | `CARGO_USER_READ` | 查看 Cargo 用户 |
+| 202 | `CARGO_USER_WRITE` | 管理 Cargo 用户与其发布令牌 |
+| 211 | `CARGO_REPOSITORY_READ` | 查看 Cargo 仓库导入导出任务 |
+| 212 | `CARGO_REPOSITORY_WRITE` | 执行 Cargo 仓库导入导出与本地打包 |
+| 301 | `RUSTUP_READ` | 查看 rustup 快照、通道与同步任务 |
+| 302 | `RUSTUP_WRITE` | 触发 rustup 同步、修改通道指针 |
+| 311 | `RUSTUP_REPOSITORY_READ` | 查看 rustup 仓库导入导出任务 |
+| 312 | `RUSTUP_REPOSITORY_WRITE` | 执行 rustup 仓库导入导出与上传会话 |
+| 401 | `JOB_READ` | 查看任务中心 |
+| 402 | `JOB_WRITE` | 取消、重试任务 |
+| 411 | `SYSTEM_READ` | 查看仪表盘、指标、内存、日志与网络探测 |
+| 412 | `SCAN_WRITE` | 触发本地扫描 |
+| 421 | `ARTIFACT_READ` | 查看制品 |
+| 422 | `ARTIFACT_WRITE` | 删除或登记制品 |
+| 501 | `WEBHOOK_READ` | 查看 Webhook 端点与投递记录 |
+| 502 | `WEBHOOK_WRITE` | 管理 Webhook 端点与重投 |
+| 511 | `CHUNK_UPLOAD` | 使用分片上传会话 |
+| 601 | `USER_READ` | 查看管理端用户 |
+| 602 | `USER_WRITE` | 新增、修改、停用、删除管理端用户 |
+| 611 | `ROLE_READ` | 查看角色 |
+| 612 | `ROLE_WRITE` | 新增、修改、删除角色 |
+
+内置角色的权限集合（`crates/rsp-common/src/permission.rs`）：
+
+| 内置角色 | 级别 | 权限数 | 权限范围 |
+| --- | --- | --- | --- |
+| `super_admin` | 3 | 23 | 权限目录全集 |
+| `operator` | 2 | 19 | 只读全集 + 全部写操作，除去 601/602/611/612（用户与角色） |
+| `viewer` | 1 | 11 | 只读类：101/201/211/301/311/401/411/421/501/601/611 |
+
+权限集合在 JSON 里是升序 int code 数组（如 `[101,401,411,421]`），落库为
+`admin_role.permissions_json` 的 JSON 文本；进程内用 `PermissionSet`（64 位位图）判定。
+权限目录与「路径 → 权限」映射见 [auth.md](auth.md)。
 
 ### 仓库与制品
 

@@ -311,6 +311,13 @@
 | 302 | `ADMIN_FORBIDDEN` | FORBIDDEN | 当前账号权限不足 |
 | 303 | `SYSTEM_LOG_FILE_NOT_FOUND` | NOT FOUND | 日志文件不存在 |
 | 304 | `SYSTEM_LOG_READ_FAILED` | INTERNAL SERVER ERROR | 读取日志文件失败 |
+| 305 | `ADMIN_USER_NOT_FOUND` | NOT FOUND | 管理端用户不存在 |
+| 306 | `ADMIN_USER_EXISTS` | CONFLICT | 管理端用户名已存在 |
+| 307 | `ADMIN_ROLE_NOT_FOUND` | NOT FOUND | 管理端角色不存在 |
+| 308 | `ADMIN_ROLE_EXISTS` | CONFLICT | 管理端角色编码已存在 |
+| 309 | `ADMIN_ROLE_BUILTIN` | BAD REQUEST | 内置角色不可删除或修改编码 |
+| 310 | `ADMIN_ROLE_IN_USE` | CONFLICT | 角色仍被管理端用户引用 |
+| 311 | `ADMIN_PERMISSION_INVALID` | BAD REQUEST | 权限编码不合法 |
 
 ## 约束
 

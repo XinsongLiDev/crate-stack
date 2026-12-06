@@ -13,6 +13,39 @@
 
 统一响应模型见 [http.md](http.md)，错误码见 [errors.md](errors.md)。
 
+## AdminRoleController
+
+基址：`/api/admin/roles`
+
+| 方法 | 路径 |
+| --- | --- |
+| GET | `/api/admin/roles` |
+| POST | `/api/admin/roles` |
+| GET | `/api/admin/roles/{code}` |
+| PATCH | `/api/admin/roles/{code}` |
+| DELETE | `/api/admin/roles/{code}` |
+| GET | `/api/admin/permissions` |
+
+角色 = 访问级别 + 权限集合，内置角色 `super_admin` / `operator` / `viewer` 由启动时同步写入，
+`builtin = true`，不可删除、编码不可改、级别不可改（超级用户角色的权限也不可裁剪）。
+权限目录与令牌格式见 [auth.md](auth.md)。
+
+## AdminUserController
+
+基址：`/api/admin/users`
+
+| 方法 | 路径 |
+| --- | --- |
+| GET | `/api/admin/users` |
+| POST | `/api/admin/users` |
+| GET | `/api/admin/users/{username}` |
+| PATCH | `/api/admin/users/{username}` |
+| DELETE | `/api/admin/users/{username}` |
+
+登录名 3–64 字符（小写字母、数字、下划线、中划线，入库前统一小写），口令 8–128 字符，
+口令以 Argon2id PHC 串存储，响应中永不出现。系统始终保留至少一个启用的超级用户账号，
+停用或删除最后一个会返回 `400 VALIDATION_FAILED`（「系统必须保留至少一个启用的超级用户」）。
+
 ## AdminSessionController
 
 基址：`/api/admin/session`
@@ -502,7 +535,7 @@
 
 实现位于 `crates/rsp-api/src/openapi/`：路径与 axum 路由同源声明（各路由模块 `routes()` 里的
 `DocumentedRoutes::documented`），组件 schema 手写构造（不使用 `ToSchema` 派生），
-共 109 条路径、51 个组件 schema、20 个分组标签。详细约定见 [openapi.md](openapi.md)。
+共 114 条路径、54 个组件 schema、22 个分组标签。详细约定见 [openapi.md](openapi.md)。
 ## WebhookController
 
 基址：`/api/webhooks`
@@ -673,49 +706,92 @@
 
 ### 管理端会话与访问级别
 
-管理端认证采用「超级用户 + 角色 + 匿名只读」四级访问模型，级别定义在
-`crates/rsp-common/src/auth.rs`（`AccessLevel`）与 `crates/rsp-config/src/model.rs`（`AdminRole`）：
+管理端认证采用「角色 = 访问级别 + 权限集合」模型：访问级别（`AccessLevel`，定义在
+`crates/rsp-common/src/auth.rs`）决定**页面入口**，权限集合（`Permission`，23 项，定义在
+`crates/rsp-common/src/permission.rs`）决定**接口是否放行**。完整权限目录、令牌格式与
+配置兼容规则见 [auth.md](auth.md)。
 
-| 级别 | int code | 角色 | 可做什么 |
+| 级别 | int code | 内置角色编码 | 说明 |
 | --- | --- | --- | --- |
-| ANONYMOUS | 0 | — | Cargo 检索与 rustup 检索（`/api/cargo/**` 的读端点、`/api/rustup/dist|update/**`、`/api/rustup/snapshots/**`）、健康检查、会话端点 |
-| VIEWER | 1 | `VIEWER`（别名 `READONLY`、`READ_ONLY`） | 运行状态（仪表盘、指标、内存、网络环境）、运行日志、任务与仓库列表等只读请求 |
-| OPERATOR | 2 | `OPERATOR` | VIEWER 全部能力 + 运维写操作（同步、扫描、任务控制、通道提升、yank 等） |
-| SUPER_ADMIN | 3 | `SUPER_ADMIN`（别名 `SUPERADMIN`、`ADMIN`） | OPERATOR 全部能力 + 配置与账号管理、导入导出、分片上传会话、Webhook |
+| ANONYMOUS | 0 | `anonymous`（非真实角色） | Cargo 检索与 rustup 检索（`/api/cargo/**`、`/api/rustup/dist|update/**`、`/api/rustup/snapshots/**`）、健康检查、会话端点 |
+| VIEWER | 1 | `viewer`（配置别名 `VIEWER`、`READONLY`、`READ_ONLY`） | 只读 11 项权限：仪表盘、指标、内存、日志、任务与仓库列表、Cargo 用户、快照、制品、Webhook 与账号只读 |
+| OPERATOR | 2 | `operator`（配置别名 `OPERATOR`） | 19 项权限：只读全集 + 全部写操作，不含用户与角色管理 |
+| SUPER_ADMIN | 3 | `super_admin`（配置别名 `SUPER_ADMIN`、`SUPERADMIN`、`ADMIN`） | 23 项权限全集，含用户与角色管理 |
 
-凭据来源（`[admin.auth]`，优先级从上到下）：
+自定义角色由 `POST /api/admin/roles` 创建，级别与权限集合可自由组合；用户通过
+`admin_user.role_code` 绑定角色，登录后权限集合即为该角色的 `permissions`。
 
-1. `users`：账号列表，每项 `username` + `password` + `role`。
-2. `username` + `password`：预置超级用户，固定为 `SUPER_ADMIN`。
-3. `token`：兼容存量部署的共享令牌，校验通过后视作 `SUPER_ADMIN`。
+凭据来源，优先级从上到下：
+
+1. 数据库 `admin_user`：登录名 + Argon2id 口令校验通过后，按其`role_code` 解析级别与权限。
+2. 配置 `[admin.auth].users`：每项 `username` + `password` + `role`，`role` 只接受
+   `super_admin` / `operator` / `viewer`（大小写不敏感），权限取内置角色预设。
+3. 配置 `[admin.auth].username` + `password`：预置超级用户，固定 `super_admin`。
+4. 配置 `[admin.auth].token`：兼容存量部署的共享令牌，校验通过后视作 `super_admin`。
+
+数据库不可用时认证层按 `fallback_permissions(role_code)` 兜底：内置角色取预设，未知编码按只读处理。
 
 `/api/admin/session` 与 `/api/health` 始终公开，否则无法登录。
 
 | 方法 | 行为 |
 | --- | --- |
-| `GET` | 返回 `{enabled, authenticated, username, role, level}`；认证关闭时为 `{false, true, null, "SUPER_ADMIN", 3}` |
+| `GET` | 返回 `{enabled, authenticated, username, role, roleCode, level, permissions}`；认证关闭时为 `{false, true, null, "SUPER_ADMIN", "super_admin", 3, [23 项]}` |
 | `POST` | 请求体 `{username, password}` 或 `{token}`；校验通过后写 `Set-Cookie` 并返回同一视图，认证关闭时不写 Cookie |
-| `DELETE` | 清空会话 Cookie，返回匿名视图 `{enabled, authenticated: false, username: null, role: "ANONYMOUS", level: 0}` |
+| `DELETE` | 清空会话 Cookie，返回匿名视图 `{enabled, authenticated: false, username: null, role: "ANONYMOUS", roleCode: "anonymous", level: 0, permissions: []}` |
+
+`role` 是级别名称（`ANONYMOUS`/`VIEWER`/`OPERATOR`/`SUPER_ADMIN`），`roleCode` 是角色编码，
+`permissions` 是升序 int code 数组；前端用它决定菜单与按钮，服务端仍以中间件判定为准。
 
 登录校验规则：
 
 1. 既无 `username` 也无 `token` → `400` + `VALIDATION_FAILED`，消息「管理端用户名不能为空」或「管理端 token 不能为空」。
 2. 有 `username` 无 `password` → `400` + `VALIDATION_FAILED`，消息「管理端口令不能为空」。
 3. 认证关闭（`admin.auth.enabled = false`）→ 直接返回超级用户视图，不写 Cookie。
-4. 认证启用时按用户名匹配 `users` 或预置超级用户，口令按原始字节常量时间比较；失败 `401` + `ADMIN_UNAUTHORIZED`。
+4. 认证启用时按「数据库 `admin_user` → 配置 `users` → 配置 `username`/`password`」顺序匹配账号；
+   数据库账号比对 Argon2id 摘要，配置账号按原始字节常量时间比较；全部失败 `401` + `ADMIN_UNAUTHORIZED`。
+5. 数据库账号 `enabled = false` 按认证失败处理（`401`），并立即作废旧会话；命中后异步回写 `last_login_at`。
 
 会话 Cookie 格式：
 
 ```text
-{cookie_name}=v1.{expires_at}.{role_code}.{hex(username)}.{hex(hmac_sha256)}; HttpOnly; SameSite=Strict; Path=/; Max-Age={session_ttl_ms / 1000}
+{cookie_name}=v1.{expires_at}.{hex(role_code)}.{hex(username)}.{hex(hmac_sha256)}; HttpOnly; SameSite=Strict; Path=/; Max-Age={session_ttl_ms / 1000}
 ```
 
-会话令牌是无状态签名串，签名密钥由 `admin.auth` 下的凭据派生（改动口令即让旧会话失效），因此不需要新增表结构；
-`admin.auth.cookie_secure = true` 时追加 `; Secure`；登出时 `Max-Age=0`。
+第二段是角色编码的 UTF-8 十六进制（不是 int code），解码后查 `admin_role` 得到级别与权限，
+因此**角色收权在下一次请求立即生效**，无需等会话过期；账号删除或停用同样即时失效。
+会话令牌是无状态签名串，签名密钥由 `admin.auth` 下的凭据（`token`/`username`/`password`/`cookie_name`/`users`）
+派生，改动任一凭据即让旧会话失效；`admin.auth.cookie_secure = true` 时追加 `; Secure`；登出时 `Max-Age=0`。
 
-路径分级（`crates/rsp-api/src/auth.rs`）：先判 `ALWAYS_PUBLIC_PATTERNS`（`/api/admin/session`），
-再判 `SUPER_ADMIN_PATTERNS`，然后是 `ANONYMOUS_PATTERNS`，剩余路径按方法区分——
-`GET`/`HEAD`/`OPTIONS` 要求 `VIEWER`，其余要求 `OPERATOR`。
+鉴权在中间件里按「权限优先、级别兜底」两段执行（`crates/rsp-api/src/auth.rs` +
+`crates/rsp-api/src/permission.rs`）：
+
+1. 未认证：先判 `ALWAYS_PUBLIC_PATTERNS`（`/api/admin/session`）与 `ANONYMOUS_PATTERNS`，放行则继续；
+   否则返回 `401` + `ADMIN_UNAUTHORIZED`。
+2. 已认证且 `required_permission(method, path)` 返回 `Some(p)`：只判 `principal.permissions.contains(p)`，
+   不含则 `403` + `ADMIN_FORBIDDEN`（消息「当前账号权限不足」）。级别不参与。
+3. 未登记权限的路径：按 `required_level(method, path)` 求需要的级别，`principal.level.allows(required)` 为假则 `403`。
+
+「路径 → 权限」映射覆盖全部业务前缀（`required_permission` 返回 `None` 的只有匿名段与
+`/api/cargo/**` 协议路径，后者由 Cargo 自身的 token 机制保护）：
+
+| 路径前缀 | 只读方法 | 写方法 |
+| --- | --- | --- |
+| `/api/admin/cargo-users` | 201 `CARGO_USER_READ` | 202 `CARGO_USER_WRITE` |
+| `/api/admin/users` | 601 `USER_READ` | 602 `USER_WRITE` |
+| `/api/admin/roles` | 611 `ROLE_READ` | 612 `ROLE_WRITE` |
+| `/api/repositories`、`/api/proxy-repositories` | 101 `REPOSITORY_READ` | 102 `REPOSITORY_WRITE` |
+| `/api/cargo-repositories`、`/api/cargo/*/versions`、`/api/cargo/*/indexes/rebuild` | 211 `CARGO_REPOSITORY_READ` | 212 `CARGO_REPOSITORY_WRITE` |
+| `/api/rustup-repositories` | 311 `RUSTUP_REPOSITORY_READ` | 312 `RUSTUP_REPOSITORY_WRITE` |
+| `/api/rustup`（其余） | 301 `RUSTUP_READ` | 302 `RUSTUP_WRITE` |
+| `/api/jobs` | 401 `JOB_READ` | 402 `JOB_WRITE` |
+| `/api/local-scans` | 411 `SYSTEM_READ` | 412 `SCAN_WRITE` |
+| `/api/artifacts` | 421 `ARTIFACT_READ` | 422 `ARTIFACT_WRITE` |
+| `/api/webhooks` | 501 `WEBHOOK_READ` | 502 `WEBHOOK_WRITE` |
+| `/api/chunk-uploads` | 511 `CHUNK_UPLOAD`（不分方法） | 511 `CHUNK_UPLOAD` |
+| `/api/dashboard`、`/api/system` | 411 `SYSTEM_READ`（不分方法） | 411 `SYSTEM_READ` |
+
+未登记权限的路径仍按级别兜底：先判 `SUPER_ADMIN_PATTERNS`，再判 `ANONYMOUS_PATTERNS`，
+剩余路径 `GET`/`HEAD`/`OPTIONS` 要求 `VIEWER`，其余要求 `OPERATOR`。
 
 | 级别 | 路径模式 |
 | --- | --- |
@@ -724,8 +800,8 @@
 | 超级用户（含匿名前缀内的管理动作） | `/api/admin/**`、`/api/repositories/**`、`/api/proxy-repositories/**`、`/api/cargo-repositories/**`、`/api/rustup-repositories/**`、`/api/chunk-uploads/**`、`/api/webhooks/**`、`/api/cargo/*/versions`、`/api/cargo/*/indexes/rebuild` |
 | 只读 / 写 | 其余路径：`GET` 等只读方法为 VIEWER，写方法为 OPERATOR（如 `/api/jobs/**`、`/api/rustup/sync-tasks/**`、`/api/local-scans/**`、`/api/system/**`、`/api/dashboard/**`） |
 
-凭据缺失返回统一错误体（`{code, message, requestId, timestamp}`）+ 状态码 `401` + `ADMIN_UNAUTHORIZED`；
-凭据有效但级别不足返回 `403` + `ADMIN_FORBIDDEN`；两者都带 `x-request-id` 响应头，
+凭据缺失或无效返回统一错误体（`{code, message, requestId, timestamp}`）+ `401` + `ADMIN_UNAUTHORIZED`；
+凭据有效但权限或级别不足返回 `403` + `ADMIN_FORBIDDEN`；两者都带 `x-request-id` 响应头，
 失败消息由 `admin.auth.verbose_error` 决定（`true` 为中文说明，`false` 为 `Unauthorized` / `Forbidden`）。
 
 ### 任务生命周期实现约定
