@@ -930,7 +930,7 @@ Cargo token 认证中间件（`crates/rsp-api/src/cargo_auth.rs`）只作用于 
 | `GET /api/cargo-repositories/{registryCode}/export` | 二进制 `application/octet-stream` | 查询参数 `packageName`、`packageVersion`、`source`、`strict`（缺省 `true`）；不返回 ETag |
 | `POST /api/cargo-repositories/{registryCode}/import` | `ApiResult<ArtifactImportResponse>` | multipart 字段名固定 `file` |
 | `POST /api/cargo-repositories/{registryCode}/import-multivolume` | `ApiResult<ArtifactImportResponse>` | multipart 字段名 `manifest`（唯一）与 `volumes`（可重复），按清单顺序使用 |
-| `POST /api/cargo-repositories/{registryCode}/bundles/pack` | 二进制 `application/octet-stream` | multipart 字段名固定 `files`，可重复 |
+| `POST /api/cargo-repositories/{registryCode}/bundles/pack` | 二进制 `application/octet-stream` | multipart 字段名固定 `files`，可重复；非 `.crate`、元数据损坏、文件名与元数据不符、重复版本的条目逐个跳过，跳过数量与明细通过响应头 `x-pack-skipped-count` / `x-pack-skipped-files` 回传 |
 | `POST /api/cargo-repositories/bundles/pack` | 二进制 `application/octet-stream` | 兼容入口，路径不含 registry 编码时取默认值 `hosted` |
 | `POST /api/cargo-repositories/export-tasks` | `ApiResult<JobResponse>` | 请求体 `CreateCargoExportTaskRequest`，省略 body 等价于默认值；带 `maxVolumeSizeBytes` 时切分为多卷 |
 | `GET /api/cargo-repositories/export-tasks/{jobId}` | `ApiResult<JobResponse>` | 任务详情 |
@@ -938,6 +938,12 @@ Cargo token 认证中间件（`crates/rsp-api/src/cargo_auth.rs`）只作用于 
 | `GET /api/cargo-repositories/export-tasks/{jobId}/artifacts/{fileName}/download` | 二进制 | 单个制品，ETag 为 `"<sha256>"` |
 
 导入与打包端点按 `server.request_body_limit_bytes`（默认 8 GiB）放开请求体上限，覆盖 axum 默认的 2 MiB。
+
+打包端点面向「整目录上传」：浏览器 `webkitdirectory` 选择目录后会递归提交全部文件，因此服务端不再对单个非法文件报错，而是跳过并继续。全部文件都被跳过时返回 `CARGO_REPOSITORY_PACK_EMPTY`（400），消息中带「已跳过 N 个文件」。跳过明细的响应头约定：
+
+- `x-pack-skipped-count`：被跳过的文件数量（十进制整数），为 0 时不出现。
+- `x-pack-skipped-files`：跳过明细，多条以 `\n` 分隔，每条形如 `文件名%3A 原因`，整体按 UTF-8 百分号编码（仅保留 `A-Za-z0-9-_.~`），前端 `decodeURIComponent` 后按 `": "` 拆分为文件名与原因。
+- 首条命中者胜出：同名文件先进入包的条目会被保留，后续同版本条目计入跳过。
 
 Cargo 发布端点 `PUT /api/cargo/{registryCode}/api/v1/crates/new` 按 Cargo 协议自身的上限放开请求体，不读取 `server.request_body_limit_bytes`：
 

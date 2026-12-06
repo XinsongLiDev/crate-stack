@@ -7,6 +7,7 @@
       :accept="accept"
       :multiple="multiple"
       :disabled="disabled"
+      :webkitdirectory="directory ? '' : undefined"
       @change="onChange"
     />
     <el-button :icon="'FolderOpened'" :disabled="disabled" @click="pick">{{ label }}</el-button>
@@ -28,8 +29,10 @@ withDefaults(
     accept?: string;
     multiple?: boolean;
     disabled?: boolean;
+    /** 选择整个目录（Chrome/Edge 的 webkitdirectory），拿到的是目录下全部文件且路径会被拍平。 */
+    directory?: boolean;
   }>(),
-  { accept: undefined, multiple: false, disabled: false }
+  { accept: undefined, multiple: false, disabled: false, directory: false }
 );
 
 const emit = defineEmits<{ (event: 'change', files: File[]): void }>();

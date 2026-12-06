@@ -26,6 +26,8 @@ export interface DownloadRequest {
   formData?: FormData;
   /** 服务端未返回 Content-Disposition 时的文件名。 */
   fallbackName: string;
+  /** 下载成功后拿到响应头的回调；用于读取打包接口的 x-pack-skipped-* 等自定义头。 */
+  onResponse?: (headers: Headers) => void;
   config?: AxiosRequestConfig;
 }
 
@@ -244,6 +246,7 @@ export async function saveDownload(request: DownloadRequest): Promise<void> {
         }
         const disposition = response.headers.get('content-disposition') ?? undefined;
         fileName = fileNameFromDisposition(disposition, fileName);
+        request.onResponse?.(response.headers);
         await streamResponseToFile(response, handle, {
           signal: controller.signal,
           resumeFrom,
@@ -294,13 +297,18 @@ async function saveDownloadAsBlob(request: DownloadRequest): Promise<void> {
     url: request.url,
     method: request.method ?? 'GET',
     params: request.params,
-    data: request.data,
+    // multipart 请求体必须原样交给 axios，让它自己补 boundary；漏传会让服务端收不到任何文件。
+    data: request.formData ?? request.data,
     responseType: 'blob',
     withCredentials: true,
     timeout: 120000,
     ...request.config
   });
   const disposition = response.headers?.['content-disposition'] as string | undefined;
-  saveBlob(response.data, fileNameFromDisposition(disposition, request.fallbackName));
-  ElMessage.success(`${request.fallbackName} 下载完成`);
+  if (request.onResponse) {
+    request.onResponse(new Headers(response.headers as unknown as Record<string, string>));
+  }
+  const fileName = fileNameFromDisposition(disposition, request.fallbackName);
+  saveBlob(response.data, fileName);
+  ElMessage.success(`${fileName} 下载完成`);
 }

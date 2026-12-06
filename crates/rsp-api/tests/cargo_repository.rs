@@ -493,7 +493,70 @@ async fn pack_skips_non_crate_files_and_fails_when_empty() {
         .await;
     response.assert_status_bad_request();
     let body: Value = response.json();
-    assert_eq!(body["code"], "CARGO_REPOSITORY_PACK_FILE_INVALID");
+    assert_eq!(body["code"], "CARGO_REPOSITORY_PACK_EMPTY");
+    assert!(
+        body["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("已跳过 1 个文件"),
+        "空包错误需要带上跳过数量: {body}"
+    );
+}
+
+/// 目录批量上传混入非 .crate 文件时：合法 crate 照常打包，跳过的文件通过响应头回传。
+#[tokio::test]
+async fn pack_reports_skipped_files_in_headers() {
+    let Some((state, _database, _root)) = prepare().await else {
+        return;
+    };
+    let server = server(state);
+    let form = MultipartForm::new()
+        .add_part(
+            "files",
+            Part::bytes(crate_archive("alpha", "0.1.0")).file_name("alpha-0.1.0.crate"),
+        )
+        .add_part(
+            "files",
+            Part::bytes(b"# readme".to_vec()).file_name("README.md"),
+        )
+        .add_part(
+            "files",
+            Part::bytes(crate_archive("alpha", "0.1.0")).file_name("alpha-0.1.0.crate"),
+        );
+    let packed = server
+        .post("/api/cargo-repositories/hosted/bundles/pack")
+        .multipart(form)
+        .await;
+    packed.assert_status_ok();
+    let bytes = packed.as_bytes().to_vec();
+    assert_eq!(&bytes[..2], b"PK", "打包结果必须是 zip 包");
+    let skipped_count = packed
+        .headers()
+        .get("x-pack-skipped-count")
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default()
+        .to_owned();
+    assert_eq!(skipped_count, "2", "README 与重复 crate 都应计入跳过");
+    let skipped_files = packed
+        .headers()
+        .get("x-pack-skipped-files")
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default()
+        .to_owned();
+    assert!(
+        skipped_files.contains("README.md"),
+        "跳过头需要列出非 .crate 文件: {skipped_files}"
+    );
+
+    // 只有 alpha 进入包内。
+    let form = MultipartForm::new().add_part("file", Part::bytes(bytes).file_name("packed.zip"));
+    let imported = server
+        .post("/api/cargo-repositories/packed/import")
+        .multipart(form)
+        .await;
+    imported.assert_status_ok();
+    let body: Value = imported.json();
+    assert_eq!(body["data"]["imported"], 1);
 }
 
 /// 多卷导出的最小单卷上限（64 MiB），与 MIN_VOLUME_SIZE_BYTES 一致。

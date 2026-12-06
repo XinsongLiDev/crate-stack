@@ -246,7 +246,7 @@
           <div class="section-bar">
             <div class="section-text">
               <h4>本地 crate 打包</h4>
-              <p>选择本地 .crate 文件，服务端打包为标准 cargo-repository.zip 结构。</p>
+              <p>选择本地 .crate 文件或整个目录，服务端打包为标准 cargo-repository.zip 结构；非 .crate、元数据损坏与重复版本的条目会被跳过并列出。</p>
             </div>
             <div class="toolbar-actions">
               <el-button type="primary" :icon="'Box'" :loading="packing" :disabled="!packFiles.length" @click="pack">
@@ -254,14 +254,38 @@
               </el-button>
             </div>
           </div>
-          <FilePicker
-            multiple
-            accept=".crate"
-            label="选择 .crate 文件"
-            placeholder="未选择 .crate 文件（可多选）"
-            :summary="packFileSummary"
-            @change="onPackFiles"
+          <div class="picker-stack">
+            <FilePicker
+              multiple
+              accept=".crate"
+              label="选择 .crate 文件"
+              placeholder="未选择 .crate 文件（可多选）"
+              :summary="packFileSummary"
+              @change="onPackFiles"
+            />
+            <FilePicker
+              directory
+              label="选择 crate 目录"
+              placeholder="未选择目录（递归收集目录下的 .crate 文件）"
+              :summary="packDirectorySummary"
+              @change="onPackDirectory"
+            />
+          </div>
+          <el-alert
+            v-if="packFilteredNote"
+            type="info"
+            :closable="false"
+            show-icon
+            :title="packFilteredNote"
+            class="result-block"
           />
+          <div v-if="packReport" class="result-block">
+            <el-alert type="warning" :closable="false" show-icon :title="`打包完成，已跳过 ${packReport.count} 个文件`" />
+            <el-table :data="packReportRows" size="small" border>
+              <el-table-column prop="name" label="文件" min-width="220" />
+              <el-table-column prop="reason" label="跳过原因" min-width="220" />
+            </el-table>
+          </div>
         </el-tab-pane>
       </el-tabs>
     </el-card>
@@ -282,6 +306,7 @@ import {
   importCargoMultiVolume,
   packCargoBundle
 } from '@/api/cargo';
+import type { PackSkippedReport } from '@/api/cargo';
 import {
   AUTO_CHUNK_UPLOAD_THRESHOLD,
   computeFileSha256,
@@ -334,6 +359,10 @@ const taskForm = reactive({ packageName: '', packageVersion: '', maxVolumeSizeMb
 const taskRows = ref<JobResponse[]>([]);
 const importResult = ref<ArtifactImportResponse | null>(null);
 const packFiles = ref<File[]>([]);
+/** 通过目录选择的顶层目录名，仅用于摘要展示。 */
+const packDirectory = ref('');
+/** 目录选择时的文件总数与其中 .crate 数量。 */
+const packDirectorySkipped = ref<{ total: number; kept: number } | null>(null);
 const selectedFile = ref<File | null>(null);
 /** 多卷导入的卷清单文件。 */
 const manifestFile = ref<File | null>(null);
@@ -409,6 +438,37 @@ const packFileSummary = computed(() => {
   const totalBytes = packFiles.value.reduce((sum, file) => sum + file.size, 0);
   return packFiles.value.length ? `已选 ${packFiles.value.length} 个文件 · ${formatBytes(totalBytes)}` : '';
 });
+
+/** 目录选择后按 .crate 过滤的提示；没有目录选择时为空。 */
+const packFilteredNote = computed(() => {
+  const skipped = packDirectorySkipped.value;
+  if (!skipped) {
+    return '';
+  }
+  return `目录中共 ${skipped.total} 个文件，其中 ${skipped.total - skipped.kept} 个不是 .crate 已被忽略`;
+});
+
+/** 目录选择摘要。 */
+const packDirectorySummary = computed(() => {
+  const directory = packDirectory.value;
+  if (!directory) {
+    return '';
+  }
+  return `${directory} · 收集到 ${packFiles.value.length} 个 .crate 文件`;
+});
+
+/** 打包结果里被服务端跳过的文件；为空表示没有任何跳过。 */
+const packReport = ref<PackSkippedReport | null>(null);
+
+/** 跳过明细表格数据，把「文件名: 原因」拆成两列。 */
+const packReportRows = computed(() =>
+  (packReport.value?.files ?? []).map((item) => {
+    const index = item.indexOf(': ');
+    return index > 0
+      ? { name: item.slice(0, index), reason: item.slice(index + 2) }
+      : { name: item, reason: '' };
+  })
+);
 
 /** 解析导出任务结果中的产物列表。 */
 function artifactsOf(row: JobResponse): CargoExportArtifact[] {
@@ -572,6 +632,30 @@ function onVolumeFiles(files: File[]): void {
 /** 选择待打包文件。 */
 function onPackFiles(files: File[]): void {
   packFiles.value = files;
+  packDirectory.value = '';
+  packDirectorySkipped.value = null;
+  packReport.value = null;
+}
+
+/**
+ * 选择 crate 目录：浏览器递归给出目录下全部文件，路径会被拍平，
+ * 因此这里按后缀过滤掉 README、索引等噪声文件，只留 .crate。
+ */
+function onPackDirectory(files: File[]): void {
+  const crates = files.filter((file) => file.name.toLowerCase().endsWith('.crate'));
+  packDirectory.value = directoryOf(crates[0]);
+  packDirectorySkipped.value = { total: files.length, kept: crates.length };
+  packFiles.value = crates;
+  packReport.value = null;
+}
+
+/** 从 webkitRelativePath 里取出顶层目录名，仅用于展示。 */
+function directoryOf(file: File | undefined): string {
+  const relative = (file as File & { webkitRelativePath?: string })?.webkitRelativePath ?? '';
+  if (!relative) {
+    return '';
+  }
+  return relative.split('/')[0] || '';
 }
 
 /** 导入仓库包。 */
@@ -705,12 +789,18 @@ async function refreshImportJob(): Promise<void> {
   importJob.value = await fetchJob(importJob.value.id);
 }
 
-/** 打包本地 crate。 */
+/** 打包本地 crate；服务端跳过的文件在结果区列出。 */
 async function pack(): Promise<void> {
   packing.value = true;
+  packReport.value = null;
   try {
-    await packCargoBundle(packFiles.value);
-    ElMessage.success('打包完成，已开始下载');
+    const report = await packCargoBundle(packFiles.value);
+    packReport.value = report;
+    if (report) {
+      ElMessage.warning(`打包完成，已跳过 ${report.count} 个文件，已开始下载`);
+    } else {
+      ElMessage.success('打包完成，已开始下载');
+    }
   } finally {
     packing.value = false;
   }

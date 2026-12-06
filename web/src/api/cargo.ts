@@ -223,11 +223,54 @@ export function importCargoMultiVolume(
   return upload<ArtifactImportResponse>(`/cargo-repositories/${registryCode}/import-multivolume`, form);
 }
 
-/** 把本地 crate 文件打包成仓库包并直接下载：打包可能产出 GB 级 zip，走流式落盘。 */
-export function packCargoBundle(files: File[], fileName = 'cargo-repository.zip'): Promise<void> {
+/** 打包结果的跳过信息：服务端通过响应头回传，因为打包响应体就是二进制流。 */
+export interface PackSkippedReport {
+  /** 被跳过的文件数量。 */
+  count: number;
+  /** 被跳过文件的明细，形如「文件名: 原因」。 */
+  files: string[];
+}
+
+/** 解析 `x-pack-skipped-*` 响应头；没有该头时返回 null。 */
+function parseSkippedReport(headers: Headers): PackSkippedReport | null {
+  const count = Number(headers.get('x-pack-skipped-count') || 0);
+  if (!count) {
+    return null;
+  }
+  const raw = headers.get('x-pack-skipped-files') || '';
+  const files = raw
+    .split('\n')
+    .map((item) => {
+      try {
+        return decodeURIComponent(item);
+      } catch {
+        return item;
+      }
+    })
+    .filter(Boolean);
+  return { count, files };
+}
+
+/**
+ * 把本地 crate 文件打包成仓库包并直接下载：打包可能产出 GB 级 zip，走流式落盘。
+ *
+ * 服务端会跳过非 .crate、元数据损坏、文件名不符与重复版本的条目，
+ * 并通过 `x-pack-skipped-count` / `x-pack-skipped-files` 响应头回传明细。
+ */
+export async function packCargoBundle(files: File[], fileName = 'cargo-repository.zip'): Promise<PackSkippedReport | null> {
   const form = new FormData();
   files.forEach((file) => form.append('files', file));
-  return saveDownload({ url: '/cargo-repositories/bundles/pack', method: 'POST', formData: form, fallbackName: fileName });
+  let report: PackSkippedReport | null = null;
+  await saveDownload({
+    url: '/cargo-repositories/bundles/pack',
+    method: 'POST',
+    formData: form,
+    fallbackName: fileName,
+    onResponse: (headers) => {
+      report = parseSkippedReport(headers);
+    }
+  });
+  return report;
 }
 
 /** 创建 Cargo 导出任务。 */

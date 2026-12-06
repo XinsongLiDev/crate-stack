@@ -204,6 +204,10 @@ pub struct PackedBundle {
     pub size_bytes: i64,
     /// crate 数量。
     pub crate_count: i32,
+    /// 被跳过的文件数量（非 .crate、元数据不可读、文件名不一致、重复版本）。
+    pub skipped_count: i32,
+    /// 被跳过文件的明细，每项形如 `文件名: 原因`。
+    pub skipped_files: Vec<String>,
 }
 
 /// 规整导出筛选条件。
@@ -976,30 +980,52 @@ fn pack_bundle_inner(
 ) -> Result<PackedBundle, AppError> {
     let mut entries = Vec::new();
     let mut identities = BTreeSet::new();
-    for (original_name, uploaded_path) in files {
+    let mut skipped_files: Vec<String> = Vec::new();
+    // 落盘用「序号-原名」，避免目录批量上传里的同名文件互相覆盖（先入包的条目还要用原文件写 zip）。
+    for (position, (original_name, uploaded_path)) in files.into_iter().enumerate() {
         let original_name = safe_filename(Some(&original_name));
         if !original_name.to_ascii_lowercase().ends_with(".crate") {
-            return Err(AppError::with_message(
-                ErrorCode::CargoRepositoryPackFileInvalid,
-                format!("只支持 .crate 文件: {original_name}"),
-            ));
+            // 目录批量上传常会带上 README、索引等文件，逐个跳过而不是让整包失败。
+            tracing::warn!(file = %original_name, "Cargo 打包跳过非 .crate 文件");
+            skipped_files.push(format!("{original_name}: 不是 .crate 文件"));
+            let _ = std::fs::remove_file(&uploaded_path);
+            continue;
         }
-        let source_path = work_dir.join(&original_name);
-        std::fs::rename(&uploaded_path, &source_path).map_err(io_error)?;
-        let metadata = crate::manifest::read_metadata(&source_path)?;
+        let source_path = work_dir.join(format!("{position}-{original_name}"));
+        if let Err(error) = std::fs::rename(&uploaded_path, &source_path) {
+            return Err(io_error(error));
+        }
+        let metadata = match crate::manifest::read_metadata(&source_path) {
+            Ok(value) => value,
+            Err(error) => {
+                tracing::warn!(file = %original_name, error = %error.message(), "Cargo 打包跳过元数据不可读的 crate");
+                let _ = std::fs::remove_file(&source_path);
+                skipped_files.push(format!("{original_name}: crate 元数据无法解析"));
+                continue;
+            }
+        };
         let expected_base = format!("{}-{}", metadata.name, metadata.version);
         let actual_base = original_name
             .strip_suffix(".crate")
             .unwrap_or(original_name.as_str());
         if actual_base != expected_base {
-            return Err(AppError::with_message(
-                ErrorCode::CargoRepositoryPackFileInvalid,
-                format!("文件名与 crate 元数据不一致，应为 {expected_base}.crate: {original_name}"),
-            ));
+            tracing::warn!(
+                file = %original_name,
+                expected = %expected_base,
+                "Cargo 打包跳过文件名与元数据不一致的 crate"
+            );
+            let _ = std::fs::remove_file(&source_path);
+            skipped_files.push(format!("{original_name}: 文件名应为 {expected_base}.crate"));
+            continue;
         }
         let identity = format!("{}\u{0}{}", metadata.name, metadata.version);
         if !identities.insert(identity) {
             tracing::warn!(name = %metadata.name, version = %metadata.version, "Cargo 打包跳过重复 crate");
+            let _ = std::fs::remove_file(&source_path);
+            skipped_files.push(format!(
+                "{original_name}: 与已有条目重复（{} {}）",
+                metadata.name, metadata.version
+            ));
             continue;
         }
         let (size_bytes, sha256) = file_digest(&source_path)?;
@@ -1018,18 +1044,36 @@ fn pack_bundle_inner(
         });
     }
     if entries.is_empty() {
-        return Err(AppError::new(ErrorCode::CargoRepositoryPackEmpty));
+        let detail = if skipped_files.is_empty() {
+            String::new()
+        } else {
+            format!("（已跳过 {} 个文件）", skipped_files.len())
+        };
+        return Err(AppError::with_message(
+            ErrorCode::CargoRepositoryPackEmpty,
+            format!("没有可打包的 .crate 文件{detail}"),
+        ));
     }
     let file_name = bundle_file_name(registry_code, Utc::now());
     let relative_path = format!("exports/{file_name}");
     let crate_count = entries.len() as i32;
     let (size_bytes, _sha256) =
         write_bundle(storage, &relative_path, &file_name, registry_code, &entries)?;
+    let skipped_count = i32::try_from(skipped_files.len()).unwrap_or(i32::MAX);
+    if !skipped_files.is_empty() {
+        tracing::warn!(
+            skipped = skipped_count,
+            packed = crate_count,
+            "Cargo 打包存在被跳过的文件"
+        );
+    }
     Ok(PackedBundle {
         relative_path,
         file_name,
         size_bytes,
         crate_count,
+        skipped_count,
+        skipped_files,
     })
 }
 

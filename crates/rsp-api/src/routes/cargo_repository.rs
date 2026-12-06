@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use axum::Json;
 use axum::extract::{DefaultBodyLimit, Multipart, Path, Query, State};
-use axum::http::HeaderMap;
+use axum::http::{HeaderMap, HeaderValue};
 use axum::response::Response;
 use axum::routing::{get, post};
 use rsp_cargo::{
@@ -435,12 +435,40 @@ async fn pack_with_registry(
             .storage()
             .resolve(FsPath::new(&bundle.relative_path))
             .map_err(ApiError::from)?;
-        Ok((path, bundle.file_name))
+        Ok((path, bundle))
     }
     .await;
     cleanup_temp_directory(&directory).await;
-    let (path, file_name) = result?;
-    bundle_response(path, file_name, None, &headers).await
+    let (path, bundle) = result?;
+    let mut response = bundle_response(path, bundle.file_name, None, &headers).await?;
+    if bundle.skipped_count > 0 {
+        // 打包接口直接返回二进制流，跳过的文件数量与明细只能走响应头；明细按 UTF-8 百分号编码。
+        let value = percent_encode(&bundle.skipped_files.join("\n"));
+        if let Ok(count) = HeaderValue::from_str(&bundle.skipped_count.to_string()) {
+            response.headers_mut().insert("x-pack-skipped-count", count);
+        }
+        if let Ok(detail) = HeaderValue::from_str(&value) {
+            response
+                .headers_mut()
+                .insert("x-pack-skipped-files", detail);
+        }
+    }
+    Ok(response)
+}
+
+/// 把任意文本编码为可放进 HTTP 头的百分号形式。
+fn percent_encode(text: &str) -> String {
+    let mut encoded = String::with_capacity(text.len());
+    for byte in text.as_bytes() {
+        let keep = byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~');
+        if keep {
+            encoded.push(char::from(*byte));
+        } else {
+            encoded.push('%');
+            encoded.push_str(&format!("{byte:02X}"));
+        }
+    }
+    encoded
 }
 
 /// 创建导出任务：`POST /api/cargo-repositories/export-tasks`。
