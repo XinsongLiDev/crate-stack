@@ -13,6 +13,7 @@ pub mod testing;
 
 pub use db::{connect, run_migrations};
 pub use error::InfraError;
+pub use logging::{LogFileEntry, list_log_files, read_log_tail};
 pub use memory::{MemorySnapshot, snapshot as memory_snapshot};
 pub use metrics::{
     CpuMetrics, DiskMetrics, HostInfo, HostMemoryMetrics, HostMetrics, HostSampler, LoadMetrics,

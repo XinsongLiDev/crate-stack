@@ -21,6 +21,14 @@ fn redact(config: &mut Config) {
     if !config.admin.auth.token.is_empty() {
         config.admin.auth.token = REDACTED.to_owned();
     }
+    if !config.admin.auth.password.is_empty() {
+        config.admin.auth.password = REDACTED.to_owned();
+    }
+    for user in &mut config.admin.auth.users {
+        if !user.password.is_empty() {
+            user.password = REDACTED.to_owned();
+        }
+    }
     config.database.url = mask_url_password(&config.database.url);
 }
 

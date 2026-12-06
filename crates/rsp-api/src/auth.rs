@@ -1,59 +1,104 @@
-//! 管理端认证中间件。
+//! 管理端认证与授权中间件。
 //!
-//! 受保护路径必须先通过共享 token 校验，
-//! 失败返回统一错误体（`{code,message,requestId,timestamp}`）与 401 状态码。
-//! `docs/protocols/http.md`，因此这里复用 `render` 渲染统一错误体。
+//! 认证关闭时一切请求按超级用户放行。启用后按「路径 + 方法」求出所需访问级别，
+//! 再校验请求凭据：
+//!
+//! - 匿名：只有 cargo 检索与 rustup 检索（含健康检查与会话状态）；
+//! - VIEWER：其余只读请求，如仪表盘、指标、日志、任务与仓库列表；
+//! - OPERATOR：其余写请求，即运维类操作（同步、扫描、任务、通道提升等）；
+//! - SUPER_ADMIN：配置与账号管理、导入导出、分片上传会话。
+//!
+//! 未携带凭据返回 401（ADMIN_UNAUTHORIZED），凭据有效但级别不足返回 403（ADMIN_FORBIDDEN），
+//! 两者都复用统一错误体渲染。
 
 use std::sync::Arc;
-
 use std::task::{Context, Poll};
 
 use axum::extract::Request;
-use axum::http::HeaderName;
+use axum::http::{HeaderName, Method};
 use axum::response::Response;
+use rsp_common::AccessLevel;
 use rsp_platform::AdminAuth;
 use tower::{Layer, Service};
 
 use crate::error::render;
 use crate::path_match::matches_path;
 
-/// 受保护路径的匹配模式。
-const PROTECTED_PATTERNS: &[&str] = &[
+/// 匿名可访问的路径：cargo 检索、rustup 检索、健康检查与会话状态。
+const ANONYMOUS_PATTERNS: &[&str] = &[
+    "/api/health",
+    "/api/admin/session",
+    "/api/cargo/**",
+    "/api/rustup/dist/**",
+    "/api/rustup/update/**",
+    "/api/rustup/snapshots/**",
+];
+
+/// 仅超级用户可访问的路径：配置、账号、导入导出与上传会话。
+const SUPER_ADMIN_PATTERNS: &[&str] = &[
     "/api/admin/**",
     "/api/repositories/**",
+    "/api/proxy-repositories/**",
     "/api/cargo-repositories/**",
     "/api/rustup-repositories/**",
     "/api/chunk-uploads/**",
-    "/api/artifacts/**",
-    "/api/jobs/**",
-    "/api/proxy-repositories/**",
-    "/api/local-scans/**",
-    "/api/dashboard/**",
-    "/api/system/**",
-    "/api/cargo/*/versions",
-    "/api/cargo/*/indexes/rebuild",
-    "/api/rustup/snapshots/**",
-    "/api/rustup/channels/**",
-    "/api/rustup/sync-tasks/**",
-    "/api/rustup/releases/**",
-    "/api/rustup/export-tasks/**",
     "/api/webhooks/**",
 ];
 
-/// 免认证路径，即使落在受保护前缀内也直接放行。
-const EXCLUDED_PATTERNS: &[&str] = &["/api/admin/session"];
+/// 位于匿名前缀内、但仍属管理动作的 cargo 路径：版本检索元数据与索引重建。
+const SUPER_ADMIN_CARGO_PATTERNS: &[&str] =
+    &["/api/cargo/*/versions", "/api/cargo/*/indexes/rebuild"];
 
-/// 判断路径是否需要管理端认证。
-pub fn is_protected(path: &str) -> bool {
-    if EXCLUDED_PATTERNS
+/// 始终公开的路径：会话端点本身用于登录，不能反过来要求登录。
+const ALWAYS_PUBLIC_PATTERNS: &[&str] = &["/api/admin/session"];
+
+/// 判断路径是否命中超级用户前缀（含匿名前缀内的管理动作）。
+fn requires_super_admin(path: &str) -> bool {
+    SUPER_ADMIN_PATTERNS
+        .iter()
+        .chain(SUPER_ADMIN_CARGO_PATTERNS.iter())
+        .any(|pattern| matches_path(pattern, path))
+}
+
+/// 判断路径是否匿名可访问（忽略方法）。
+pub fn is_public(path: &str) -> bool {
+    if ALWAYS_PUBLIC_PATTERNS
         .iter()
         .any(|pattern| matches_path(pattern, path))
     {
+        return true;
+    }
+    if requires_super_admin(path) {
         return false;
     }
-    PROTECTED_PATTERNS
+    ANONYMOUS_PATTERNS
         .iter()
         .any(|pattern| matches_path(pattern, path))
+}
+
+/// 判断路径是否需要管理端认证（至少 VIEWER）。
+pub fn is_protected(path: &str) -> bool {
+    !is_public(path)
+}
+
+/// 判断是否为只读方法。
+fn is_read_method(method: &Method) -> bool {
+    matches!(*method, Method::GET | Method::HEAD | Method::OPTIONS)
+}
+
+/// 求指定请求所需的访问级别。
+pub fn required_level(method: &Method, path: &str) -> AccessLevel {
+    if is_public(path) {
+        return AccessLevel::Anonymous;
+    }
+    if requires_super_admin(path) {
+        return AccessLevel::SuperAdmin;
+    }
+    if is_read_method(method) {
+        AccessLevel::Viewer
+    } else {
+        AccessLevel::Operator
+    }
 }
 
 /// 管理端认证中间件层。
@@ -77,54 +122,76 @@ impl<S> Layer<S> for AdminAuthLayer {
     fn layer(&self, inner: S) -> Self::Service {
         AdminAuthService {
             inner,
-            auth: Arc::clone(&self.auth),
+            auth: self.auth.clone(),
         }
     }
 }
 
-/// 管理端认证服务实现。
+/// 认证中间件服务。
 #[derive(Debug, Clone)]
 pub struct AdminAuthService<S> {
     inner: S,
     auth: Arc<AdminAuth>,
 }
 
-impl<S> Service<Request> for AdminAuthService<S>
+impl<S, B> Service<Request<B>> for AdminAuthService<S>
 where
-    S: Service<Request, Response = Response> + Send + 'static,
+    S: Service<Request<B>, Response = Response> + Clone + Send + 'static,
     S::Future: Send + 'static,
+    B: Send + 'static,
 {
     type Response = Response;
     type Error = S::Error;
-    type Future =
-        std::pin::Pin<Box<dyn std::future::Future<Output = Result<Response, S::Error>> + Send>>;
+    type Future = std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<Response, S::Error>> + Send + 'static>,
+    >;
 
     fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
         self.inner.poll_ready(cx)
     }
 
-    fn call(&mut self, req: Request) -> Self::Future {
-        if self.auth.enabled() && is_protected(req.uri().path()) {
-            let authorization = header_str(req.headers(), "authorization");
-            let cookie = header_str(req.headers(), "cookie");
-            if let Err(error) = self
-                .auth
-                .authorize(authorization.as_deref(), cookie.as_deref())
-            {
-                let response = render(&error);
-                return Box::pin(async move { Ok(response) });
+    fn call(&mut self, mut req: Request<B>) -> Self::Future {
+        if !self.auth.enabled() {
+            let clone = self.inner.clone();
+            let mut inner = std::mem::replace(&mut self.inner, clone);
+            return Box::pin(inner.call(req));
+        }
+
+        let required = required_level(req.method(), req.uri().path());
+        if required == AccessLevel::Anonymous {
+            let clone = self.inner.clone();
+            let mut inner = std::mem::replace(&mut self.inner, clone);
+            return Box::pin(inner.call(req));
+        }
+
+        let authorization = header_str(req.headers(), &HeaderName::from_static("authorization"));
+        let cookie = header_str(req.headers(), &HeaderName::from_static("cookie"));
+        match self
+            .auth
+            .authenticate(authorization.as_deref(), cookie.as_deref())
+        {
+            Some(principal) if principal.level().allows(required) => {
+                req.extensions_mut().insert(principal);
+                let clone = self.inner.clone();
+                let mut inner = std::mem::replace(&mut self.inner, clone);
+                Box::pin(inner.call(req))
+            }
+            Some(_) => {
+                let error = self.auth.forbidden(required);
+                Box::pin(async move { Ok(render(&error)) })
+            }
+            None => {
+                let error = self.auth.unauthorized();
+                Box::pin(async move { Ok(render(&error)) })
             }
         }
-        let future = self.inner.call(req);
-        Box::pin(future)
     }
 }
 
-/// 读取请求头的字符串值。
-fn header_str(headers: &axum::http::HeaderMap, name: &str) -> Option<String> {
-    let header = HeaderName::from_bytes(name.as_bytes()).ok()?;
+/// 读取请求头为字符串；非 UTF-8 时返回 None。
+fn header_str(headers: &axum::http::HeaderMap, name: &HeaderName) -> Option<String> {
     headers
-        .get(&header)
+        .get(name)
         .and_then(|value| value.to_str().ok())
         .map(str::to_owned)
 }
@@ -134,7 +201,92 @@ mod tests {
     use super::*;
 
     #[test]
-    fn protected_prefixes_are_matched() {
+    fn cargo_and_rustup_search_stay_public() {
+        assert!(is_public("/api/cargo/hosted/api/v1/crates"));
+        assert!(is_public("/api/cargo/hosted/api/v1/crates/new"));
+        assert!(is_public("/api/cargo/hosted/se/rd/serde"));
+        assert!(is_public("/api/rustup/dist/channel-rust-stable.toml"));
+        assert!(is_public(
+            "/api/rustup/update/1.84.0/x86_64-unknown-linux-gnu"
+        ));
+        assert!(is_public("/api/rustup/snapshots"));
+        assert!(is_public("/api/rustup/snapshots/12/files"));
+        assert!(is_public("/api/health"));
+        assert!(is_public("/api/admin/session"));
+        assert_eq!(
+            required_level(&Method::POST, "/api/cargo/hosted/api/v1/crates/new"),
+            AccessLevel::Anonymous
+        );
+    }
+
+    #[test]
+    fn runtime_state_requires_login() {
+        assert_eq!(
+            required_level(&Method::GET, "/api/dashboard"),
+            AccessLevel::Viewer
+        );
+        assert_eq!(
+            required_level(&Method::GET, "/api/system/metrics"),
+            AccessLevel::Viewer
+        );
+        assert_eq!(
+            required_level(&Method::GET, "/api/system/logs"),
+            AccessLevel::Viewer
+        );
+        assert_eq!(
+            required_level(&Method::GET, "/api/jobs"),
+            AccessLevel::Viewer
+        );
+    }
+
+    #[test]
+    fn configuration_requires_super_admin() {
+        for path in [
+            "/api/repositories",
+            "/api/repositories/1/config",
+            "/api/proxy-repositories",
+            "/api/cargo-repositories/export-tasks",
+            "/api/cargo-repositories/hosted/import",
+            "/api/rustup-repositories/hosted/export",
+            "/api/chunk-uploads",
+            "/api/webhooks",
+            "/api/admin/cargo-users",
+        ] {
+            assert_eq!(
+                required_level(&Method::GET, path),
+                AccessLevel::SuperAdmin,
+                "{path} 应要求超级用户"
+            );
+            assert_eq!(
+                required_level(&Method::POST, path),
+                AccessLevel::SuperAdmin,
+                "{path} 应要求超级用户"
+            );
+        }
+    }
+
+    #[test]
+    fn operation_writes_require_operator() {
+        assert_eq!(
+            required_level(&Method::POST, "/api/rustup/sync-tasks"),
+            AccessLevel::Operator
+        );
+        assert_eq!(
+            required_level(&Method::POST, "/api/rustup/channels/3/promote"),
+            AccessLevel::Operator
+        );
+        assert_eq!(
+            required_level(&Method::DELETE, "/api/local-scans/7"),
+            AccessLevel::Operator
+        );
+        assert_eq!(
+            required_level(&Method::GET, "/api/local-scans"),
+            AccessLevel::Viewer
+        );
+    }
+
+    #[test]
+    fn legacy_protected_prefixes_are_still_protected() {
         assert!(is_protected("/api/repositories"));
         assert!(is_protected("/api/repositories/1/config"));
         assert!(is_protected("/api/dashboard"));
@@ -143,13 +295,9 @@ mod tests {
         assert!(is_protected("/api/cargo/hosted/indexes/rebuild"));
         assert!(is_protected("/api/webhooks"));
         assert!(is_protected("/api/webhooks/1/deliveries"));
-    }
-
-    #[test]
-    fn public_paths_are_not_protected() {
         assert!(!is_protected("/api/health"));
         assert!(!is_protected("/api/admin/session"));
         assert!(!is_protected("/api/cargo/hosted/api/v1/crates/new"));
-        assert!(!is_protected("/api/cargo/hosted/versions/extra"));
+        assert!(!is_protected("/api/rustup/snapshots"));
     }
 }

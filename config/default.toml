@@ -272,11 +272,21 @@ max_concurrent_downloads = 32
 counter_refresh_delay_ms = 2000
 
 [admin.auth]
-# 管理端是否启用共享 token 认证。默认 false；可选 true/false。
-# 推荐：生产改 true（启用时 token 不得为空，否则启动失败）。
+# 管理端是否启用认证。默认 false；可选 true/false。
+# 推荐：生产改 true（启用时必须至少配置一种凭据：超级用户、账号列表或共享 token，否则启动失败）。
 enabled = false
-# 管理端共享 token。默认 ""（空）；可选任意字符串，但禁止写入仓库配置文件。
-# 推荐：保持空，通过环境变量 RSP_ADMIN__AUTH__TOKEN 注入。
+# 超级用户名。默认 ""（空）；可选任意非空字符串。
+# 推荐：保持空，通过环境变量 RSP_ADMIN__AUTH__USERNAME 注入。
+username = ""
+# 超级用户口令。默认 ""（空）；可选任意非空字符串，禁止写入仓库配置文件。
+# 推荐：保持空，通过环境变量 RSP_ADMIN__AUTH__PASSWORD 注入。
+password = ""
+# 额外账号列表，格式为 [{ username, password, role }]，role 取 SUPER_ADMIN / OPERATOR / VIEWER。
+# 默认 []（空）；可选任意数量，用户名（含超级用户）不得重复。
+# 推荐：日常运维分配 OPERATOR，只读查询分配 VIEWER，超级用户仅用于导入导出与配置变更。
+users = []
+# 兼容用的共享 token。默认 ""（空）；可选任意字符串，但禁止写入仓库配置文件。
+# 推荐：保持空；仅在旧客户端尚未改为用户名口令登录时临时保留。
 token = ""
 # 会话 Cookie 名。默认 "rust_rsp_admin"；可选合法 Cookie 名。
 # 推荐：保持默认。

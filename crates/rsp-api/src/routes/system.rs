@@ -3,10 +3,10 @@
 use std::sync::Arc;
 
 use axum::Json;
-use axum::extract::State;
+use axum::extract::{Path, Query, State};
 use axum::routing::get;
-use rsp_common::ApiResult;
-use rsp_infra::MemorySnapshot;
+use rsp_common::{ApiResult, AppError, ErrorCode};
+use rsp_infra::{LogFileEntry, MemorySnapshot};
 use rsp_platform::{DashboardService, DashboardView, EnvironmentService, NetworkEnvironmentView};
 use utoipa::openapi::path::HttpMethod;
 
@@ -14,7 +14,9 @@ use crate::error::ApiError;
 use crate::metrics::SystemMetricsView;
 use crate::middleware::current_request_id;
 use crate::openapi::documented::DocumentedRoutes;
-use crate::openapi::support::{date_time, obj, ok, op, reference, string, with_ok};
+use crate::openapi::support::{
+    date_time, int64, obj, ok, op, path_id, query_param, reference, string, with_ok,
+};
 use crate::state::AppState;
 
 /// 组装系统域路由。
@@ -95,6 +97,41 @@ pub fn routes() -> DocumentedRoutes {
             ],
         )
         .documented(
+            "/api/system/logs",
+            get(list_logs),
+            vec![
+                op(
+                    HttpMethod::Get,
+                    "listSystemLogs",
+                    "系统",
+                    "列出运行日志文件",
+                    "读取 logging.directory 下的日志文件清单（rsp-YYYY-MM-DD[.N].log 与压缩归档 .log.gz），按修改时间倒序。仅允许超级用户访问。",
+                    vec![],
+                    None,
+                    with_ok(ok(Some(reference("SystemLogFilesView")))),
+                ),
+            ],
+        )
+        .documented(
+            "/api/system/logs/{file_name}",
+            get(read_log),
+            vec![
+                op(
+                    HttpMethod::Get,
+                    "readSystemLog",
+                    "系统",
+                    "读取运行日志尾部",
+                    "返回指定日志文件的尾部内容；压缩归档先解压再截取。maxBytes 默认 65536，上限 1048576。文件名必须是日志目录下的 rsp-*.log 或 rsp-*.log.gz，越界名称直接拒绝。仅允许超级用户访问。",
+                    vec![
+                        path_id("file_name", "日志文件名，例如 rsp-2026-12-07.log"),
+                        query_param("maxBytes", "读取的最大字节数，默认 65536，上限 1048576", int64()),
+                    ],
+                    None,
+                    with_ok(ok(Some(reference("SystemLogTailView")))),
+                ),
+            ],
+        )
+        .documented(
             "/api/health",
             get(health),
             vec![
@@ -162,6 +199,134 @@ async fn memory(State(state): State<Arc<AppState>>) -> Json<ApiResult<MemorySnap
     snapshot.search_cache_entries = Some(cache.total_len());
     snapshot.search_cache_max_entries = Some(cache.maximum_size());
     Json(ApiResult::ok(snapshot, current_request_id().into_string()))
+}
+
+/// 日志文件清单响应体。
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SystemLogFilesView {
+    /// 日志目录路径。
+    pub directory: String,
+    /// 日志文件条目，按修改时间倒序。
+    pub items: Vec<LogFileEntry>,
+}
+
+/// 日志尾部响应体。
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SystemLogTailView {
+    /// 日志文件名。
+    pub name: String,
+    /// 是否来自压缩归档。
+    pub compressed: bool,
+    /// 文件总字节数。
+    pub size_bytes: u64,
+    /// 实际返回的字节数。
+    pub returned_bytes: u64,
+    /// 是否只返回了尾部。
+    pub truncated: bool,
+    /// 日志尾部文本。
+    pub content: String,
+}
+
+/// 尾部读取默认字节数。
+const DEFAULT_LOG_TAIL_BYTES: usize = 64 * 1024;
+/// 尾部读取上限字节数。
+const MAX_LOG_TAIL_BYTES: usize = 1024 * 1024;
+
+/// 日志尾部读取查询参数。
+#[derive(Debug, Clone, Default, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LogTailQuery {
+    /// 读取的最大字节数。
+    pub max_bytes: Option<u64>,
+}
+
+impl LogTailQuery {
+    /// 规整到 (0, MAX_LOG_TAIL_BYTES]，缺省取 DEFAULT_LOG_TAIL_BYTES。
+    fn limit(&self) -> usize {
+        let requested = self
+            .max_bytes
+            .and_then(|value| usize::try_from(value).ok())
+            .filter(|value| *value > 0)
+            .unwrap_or(DEFAULT_LOG_TAIL_BYTES);
+        requested.min(MAX_LOG_TAIL_BYTES)
+    }
+}
+
+/// 把日志读取的 IO 错误映射为稳定错误码。
+fn map_log_read_error(error: std::io::Error) -> ApiError {
+    let code = match error.kind() {
+        std::io::ErrorKind::NotFound => ErrorCode::SystemLogFileNotFound,
+        std::io::ErrorKind::InvalidInput => ErrorCode::ValidationFailed,
+        _ => ErrorCode::SystemLogReadFailed,
+    };
+    ApiError::from(AppError::with_source(AppError::new(code), error))
+}
+
+/// 列举日志文件：`GET /api/system/logs`。
+async fn list_logs(
+    State(state): State<Arc<AppState>>,
+) -> Result<Json<ApiResult<SystemLogFilesView>>, ApiError> {
+    let directory = state.config().logging.directory.clone();
+    let scanned = directory.clone();
+    let items = tokio::task::spawn_blocking(move || rsp_infra::list_log_files(&scanned))
+        .await
+        .map_err(|error| {
+            ApiError::from(AppError::with_source(
+                AppError::new(ErrorCode::SystemLogReadFailed),
+                std::io::Error::other(error.to_string()),
+            ))
+        })?
+        .map_err(map_log_read_error)?;
+    let view = SystemLogFilesView {
+        directory: directory.to_string_lossy().into_owned(),
+        items,
+    };
+    Ok(Json(ApiResult::ok(
+        view,
+        current_request_id().into_string(),
+    )))
+}
+
+/// 读取日志尾部：`GET /api/system/logs/{file_name}`。
+async fn read_log(
+    State(state): State<Arc<AppState>>,
+    Path(file_name): Path<String>,
+    Query(query): Query<LogTailQuery>,
+) -> Result<Json<ApiResult<SystemLogTailView>>, ApiError> {
+    let directory = state.config().logging.directory.clone();
+    let limit = query.limit();
+    let read_dir = directory.clone();
+    let name = file_name.clone();
+    let (content, size_bytes) = tokio::task::spawn_blocking(move || {
+        let size_bytes = std::fs::metadata(read_dir.join(&name))
+            .map(|meta| meta.len())
+            .unwrap_or_default();
+        let content = rsp_infra::read_log_tail(&read_dir, &name, limit)?;
+        Ok::<_, std::io::Error>((content, size_bytes))
+    })
+    .await
+    .map_err(|error| {
+        ApiError::from(AppError::with_source(
+            AppError::new(ErrorCode::SystemLogReadFailed),
+            std::io::Error::other(error.to_string()),
+        ))
+    })?
+    .map_err(map_log_read_error)?;
+    let returned_bytes = content.len() as u64;
+    let view = SystemLogTailView {
+        compressed: file_name.ends_with(".gz"),
+        name: file_name,
+        size_bytes,
+        returned_bytes,
+        truncated: returned_bytes < size_bytes,
+        content,
+    };
+    Ok(Json(ApiResult::ok(
+        view,
+        current_request_id().into_string(),
+    )))
 }
 
 /// 当前网络环境与部署能力。

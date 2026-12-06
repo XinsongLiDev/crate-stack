@@ -43,6 +43,8 @@ pub fn components() -> Components {
         .schema("NetworkEnvironmentView", network_environment_view())
         .schema("MemorySnapshot", memory_snapshot_view())
         .schema("SystemMetricsView", system_metrics_view())
+        .schema("SystemLogFilesView", system_log_files_view())
+        .schema("SystemLogTailView", system_log_tail_view())
         .schema("CargoUserResponse", cargo_user_view())
         .schema("CrateVersionView", crate_version_view())
         .schema("CargoIndexRebuildResponse", cargo_rebuild_view())
@@ -322,11 +324,56 @@ fn proxy_preset_view() -> RefOr<Schema> {
     )
 }
 
+/// 日志文件清单视图。
+fn system_log_files_view() -> RefOr<Schema> {
+    let entry = obj(
+        &[
+            ("name", string()),
+            ("sizeBytes", int64()),
+            ("modifiedAt", date_time()),
+            ("compressed", boolean()),
+        ],
+        &["name", "sizeBytes", "compressed"],
+    );
+    obj(
+        &[("directory", string()), ("items", array(entry))],
+        &["directory", "items"],
+    )
+}
+
+/// 日志尾部视图。
+fn system_log_tail_view() -> RefOr<Schema> {
+    obj(
+        &[
+            ("name", string()),
+            ("compressed", boolean()),
+            ("sizeBytes", int64()),
+            ("returnedBytes", int64()),
+            ("truncated", boolean()),
+            ("content", string()),
+        ],
+        &[
+            "name",
+            "compressed",
+            "sizeBytes",
+            "returnedBytes",
+            "truncated",
+            "content",
+        ],
+    )
+}
+
 /// 管理端会话视图。
 fn admin_session_view() -> RefOr<Schema> {
     obj(
-        &[("enabled", boolean()), ("authenticated", boolean())],
-        &["enabled", "authenticated"],
+        &[
+            ("enabled", boolean()),
+            ("authenticated", boolean()),
+            ("username", string()),
+            ("role", string()),
+            ("level", integer()),
+        ],
+        &["enabled", "authenticated", "role", "level"],
     )
 }
 

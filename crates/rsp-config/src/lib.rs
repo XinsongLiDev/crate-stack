@@ -13,14 +13,14 @@ pub use loader::{
     load_default, load_with_overrides, resolve_source,
 };
 pub use model::{
-    AdminAuthConfig, AdminConfig, ByteSize, CargoAuthConfig, CargoConfig, CargoGovernanceConfig,
-    CargoImportConfig, CargoMergeConfig, CargoUpstreamConfig, ChunkUploadConfig, Config,
-    CorsConfig, DEFAULT_PROXY_INDEX_MAX_BYTES, DatabaseConfig, DeploymentConfig, DeploymentMode,
-    ExportCapacityConfig, ExportRetentionConfig, ImportStagingConfig, JobQueueConfig,
-    LicenseUnknownPolicy, LocalScanConfig, LogFormat, LogTimezone, LoggingConfig,
-    METRICS_MIN_SAMPLE_INTERVAL_MS, MetricsConfig, ProxyCacheConfig, ProxyConcurrencyConfig,
-    ProxyConfig, ProxyPresetConfig, RustupDownloadConfig, RustupReleaseSyncConfig,
-    RustupSyncConfig, RustupUpstreamConfig, SearchConfig, ServerConfig, StorageConfig,
-    WebhookConfig,
+    AdminAuthConfig, AdminConfig, AdminUserConfig, ByteSize, CargoAuthConfig, CargoConfig,
+    CargoGovernanceConfig, CargoImportConfig, CargoMergeConfig, CargoUpstreamConfig,
+    ChunkUploadConfig, Config, CorsConfig, DEFAULT_PROXY_INDEX_MAX_BYTES, DatabaseConfig,
+    DeploymentConfig, DeploymentMode, ExportCapacityConfig, ExportRetentionConfig,
+    ImportStagingConfig, JobQueueConfig, LicenseUnknownPolicy, LocalScanConfig, LogFormat,
+    LogTimezone, LoggingConfig, METRICS_MIN_SAMPLE_INTERVAL_MS, MetricsConfig, ProxyCacheConfig,
+    ProxyConcurrencyConfig, ProxyConfig, ProxyPresetConfig, RustupDownloadConfig,
+    RustupReleaseSyncConfig, RustupSyncConfig, RustupUpstreamConfig, SearchConfig, ServerConfig,
+    StorageConfig, WebhookConfig,
 };
 pub use render::render;

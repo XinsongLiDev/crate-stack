@@ -7,7 +7,7 @@
 
 | # | 错误码 | HTTP | 默认消息 |
 | --- | --- | --- | --- |
-| 1 | `ADMIN_UNAUTHORIZED` | UNAUTHORIZED | 管理端共享 token 缺失或无效 |
+| 1 | `ADMIN_UNAUTHORIZED` | UNAUTHORIZED | 管理端凭据缺失或无效 |
 | 2 | `ARTIFACT_FILE_NOT_FOUND` | NOT FOUND | 制品文件不存在 |
 | 3 | `ARTIFACT_NOT_FOUND` | NOT FOUND | 制品不存在 |
 | 4 | `ARTIFACT_DUPLICATE` | CONFLICT | 制品已存在 |
@@ -308,6 +308,9 @@
 | 299 | `RUSTUP_EXPORT_PRESET_INVALID` | BAD REQUEST | rustup 导出预设名称不合法 |
 | 300 | `RUSTUP_EXPORT_ARCHIVE_FORMAT_INVALID` | BAD REQUEST | rustup 导出压缩格式不合法 |
 | 301 | `RUSTUP_EXPORT_BLOBS_FILTERED_EMPTY` | BAD REQUEST | 按所选平台与压缩格式过滤后没有可导出的文件 |
+| 302 | `ADMIN_FORBIDDEN` | FORBIDDEN | 当前账号权限不足 |
+| 303 | `SYSTEM_LOG_FILE_NOT_FOUND` | NOT FOUND | 日志文件不存在 |
+| 304 | `SYSTEM_LOG_READ_FAILED` | INTERNAL SERVER ERROR | 读取日志文件失败 |
 
 ## 约束
 

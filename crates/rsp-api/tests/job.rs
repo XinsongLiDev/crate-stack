@@ -246,8 +246,9 @@ async fn admin_session_login_sets_cookie_when_enabled() {
         .and_then(|value| value.to_str().ok())
         .unwrap_or_default()
         .to_owned();
+    // 登录成功后写入的是签发的会话令牌，不再是原始凭据。
     assert!(
-        cookie.contains("rust_rsp_admin=s3cret"),
+        cookie.contains("rust_rsp_admin=v1."),
         "实际 Cookie: {cookie}"
     );
     assert!(cookie.contains("HttpOnly"));
@@ -278,7 +279,10 @@ async fn admin_session_login_rejects_blank_token() {
     let Some(database) = prepare().await else {
         return;
     };
-    let response = server(test_config(), database)
+    let mut config = test_config();
+    config.admin.auth.enabled = true;
+    config.admin.auth.token = "s3cret".to_owned();
+    let response = server(config, database)
         .post("/api/admin/session")
         .json(&serde_json::json!({ "token": "   " }))
         .await;

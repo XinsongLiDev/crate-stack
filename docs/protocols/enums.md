@@ -13,6 +13,16 @@
 
 ## 取值表
 
+### 管理端权限
+
+| 枚举 | code |
+| --- | --- |
+| `AccessLevel` | ANONYMOUS=0, VIEWER=1, OPERATOR=2, SUPER_ADMIN=3 |
+| `AdminRole` | SUPER_ADMIN=1, OPERATOR=2, VIEWER=3 |
+
+- `AccessLevel` 是「请求需要多高权限」与「当前账号拥有多高权限」的统一刻度，数值越大权限越高，
+  比较用 `allows`（拥有级别 ≥ 需要级别）。
+
 ### 仓库与制品
 
 | 枚举 | code |

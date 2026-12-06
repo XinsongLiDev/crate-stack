@@ -1,6 +1,6 @@
 //! 稳定错误码目录。
 //!
-//! 由 docs/protocols/errors.md 机械生成，共 301 条；错误码名称与默认 HTTP 状态
+//! 由 docs/protocols/errors.md 机械生成，共 304 条；错误码名称与默认 HTTP 状态
 //! 必须逐条，发布后不可重命名或复用。新增错误码时先改文档再同步本文件。
 //!
 //! 全部数据集中在文件末尾的单张 error_codes! 表里：变体、协议名称、默认 HTTP 状态、
@@ -65,7 +65,7 @@ macro_rules! error_codes {
 }
 
 error_codes! {
-    AdminUnauthorized => ("ADMIN_UNAUTHORIZED", 401, "管理端共享 token 缺失或无效"),
+    AdminUnauthorized => ("ADMIN_UNAUTHORIZED", 401, "管理端凭据缺失或无效"),
     ArtifactFileNotFound => ("ARTIFACT_FILE_NOT_FOUND", 404, "制品文件不存在"),
     ArtifactNotFound => ("ARTIFACT_NOT_FOUND", 404, "制品不存在"),
     ArtifactDuplicate => ("ARTIFACT_DUPLICATE", 409, "制品已存在"),
@@ -366,6 +366,9 @@ error_codes! {
     RustupExportPresetInvalid => ("RUSTUP_EXPORT_PRESET_INVALID", 400, "rustup 导出预设名称不合法"),
     RustupExportArchiveFormatInvalid => ("RUSTUP_EXPORT_ARCHIVE_FORMAT_INVALID", 400, "rustup 导出压缩格式不合法"),
     RustupExportBlobsFilteredEmpty => ("RUSTUP_EXPORT_BLOBS_FILTERED_EMPTY", 400, "按所选平台与压缩格式过滤后没有可导出的文件"),
+    AdminForbidden => ("ADMIN_FORBIDDEN", 403, "当前账号权限不足"),
+    SystemLogFileNotFound => ("SYSTEM_LOG_FILE_NOT_FOUND", 404, "日志文件不存在"),
+    SystemLogReadFailed => ("SYSTEM_LOG_READ_FAILED", 500, "读取日志文件失败"),
 }
 
 #[cfg(test)]
@@ -408,8 +411,8 @@ mod tests {
     }
 
     #[test]
-    fn catalog_has_301_entries() {
-        assert_eq!(ErrorCode::ALL.len(), 301);
+    fn catalog_has_304_entries() {
+        assert_eq!(ErrorCode::ALL.len(), 304);
     }
 
     #[test]

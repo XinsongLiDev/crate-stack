@@ -1,7 +1,8 @@
 //! 管理端会话路由：状态查询、登录与登出。
 //!
-//! 认证关闭时登录不写 Cookie，
-//! 登出总是清空 Cookie。
+//! 认证关闭时登录不写 Cookie，登出总是清空 Cookie。启用后登录接受
+//! `{username,password}`（账号口令）或 `{token}`（兼容共享 token），成功后把签发的
+//! 无状态会话令牌写入 HttpOnly Cookie。
 
 use std::sync::Arc;
 
@@ -23,7 +24,14 @@ use crate::state::AppState;
 
 /// 组装管理端会话路由。
 pub fn routes() -> DocumentedRoutes {
-    let request = obj(&[("token", string())], &["token"]);
+    let request = obj(
+        &[
+            ("username", string()),
+            ("password", string()),
+            ("token", string()),
+        ],
+        &[],
+    );
 
     DocumentedRoutes::new().documented(
         "/api/admin/session",
@@ -34,7 +42,7 @@ pub fn routes() -> DocumentedRoutes {
                 "adminSessionStatus",
                 "管理端",
                 "查询会话状态",
-                "返回管理端鉴权是否启用，以及当前请求是否已通过校验。",
+                "返回管理端鉴权是否启用、当前请求是否已通过校验，以及登录用户名与访问级别。",
                 vec![],
                 None,
                 with_ok(ok(Some(reference("AdminSessionView")))),
@@ -44,7 +52,7 @@ pub fn routes() -> DocumentedRoutes {
                 "adminSessionLogin",
                 "管理端",
                 "登录管理端",
-                "使用配置中的管理令牌换取会话；成功后响应携带 `Set-Cookie`。",
+                "使用配置文件中的超级用户口令（username + password）或兼容共享 token 换取会话；成功后响应携带 `Set-Cookie`。",
                 vec![],
                 Some(json_body(request, true)),
                 with_ok(ok(Some(reference("AdminSessionView")))),
@@ -88,24 +96,24 @@ async fn status(
     Json(ApiResult::ok(view, current_request_id().into_string()))
 }
 
-/// 登录：校验 token 并在需要时写入会话 Cookie。
+/// 登录：校验凭据并在需要时写入会话 Cookie。
 async fn login(
     State(state): State<Arc<AppState>>,
     Json(request): Json<AdminSessionRequest>,
 ) -> Result<Response, ApiError> {
     let service = service(&state);
-    let view = service.login(&request).map_err(ApiError::from)?;
+    let login = service.login(&request).map_err(ApiError::from)?;
     let request_id = current_request_id().into_string();
-    let body = ApiResult::ok(view, request_id);
+    let body = ApiResult::ok(login.view.clone(), request_id);
 
-    if !view.enabled {
+    let Some(session) = login.session else {
         return Ok((StatusCode::OK, Json(body)).into_response());
-    }
+    };
     let auth = service.auth();
     let cookie = format!(
         "{}={}; HttpOnly; SameSite=Strict; Path=/; Max-Age={}{}",
         auth.cookie_name(),
-        request.token.trim(),
+        session,
         auth.session_ttl_seconds(),
         if auth.cookie_secure() { "; Secure" } else { "" }
     );

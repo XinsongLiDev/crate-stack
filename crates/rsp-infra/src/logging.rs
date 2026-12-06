@@ -5,14 +5,14 @@
 //! 没有日志数据的日期不会产生任何文件，自然也不会产生归档。
 
 use std::fs::{self, File, FileTimes, OpenOptions};
-use std::io::{self, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use std::str::FromStr as _;
 
-use chrono::{DateTime, FixedOffset, Local, NaiveDate};
+use chrono::{DateTime, FixedOffset, Local, NaiveDate, Utc};
 use chrono_tz::Tz as IanaTimeZone;
 use flate2::Compression;
 use flate2::write::GzEncoder;
@@ -462,6 +462,111 @@ pub fn maintain(
     Ok(compressed + removed)
 }
 
+/// 日志文件条目，供「运行日志」接口列出。
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LogFileEntry {
+    /// 文件名，形如 `rsp-2026-12-07.log`。
+    pub name: String,
+    /// 文件字节数。
+    pub size_bytes: u64,
+    /// 最后修改时间（UTC）；读取失败时为 None。
+    pub modified_at: Option<DateTime<Utc>>,
+    /// 是否为压缩归档（`.log.gz`）。
+    pub compressed: bool,
+}
+
+/// 列出目录下的日志文件，按修改时间从新到旧排列。
+///
+/// 只接受 `rsp-YYYY-MM-DD[.N].log[.gz]` 命名的文件；目录不存在时返回空列表。
+pub fn list_log_files(directory: &Path) -> io::Result<Vec<LogFileEntry>> {
+    if !directory.exists() {
+        return Ok(Vec::new());
+    }
+    let mut entries = Vec::new();
+    for entry in fs::read_dir(directory)? {
+        let entry = entry?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if !is_log_file(&name) {
+            continue;
+        }
+        let path = entry.path();
+        let Ok(meta) = fs::metadata(&path) else {
+            continue;
+        };
+        if !meta.is_file() {
+            continue;
+        }
+        entries.push(LogFileEntry {
+            compressed: is_compressed(&name),
+            size_bytes: meta.len(),
+            modified_at: meta.modified().ok().map(DateTime::<Utc>::from),
+            name,
+        });
+    }
+    entries.sort_by(|left, right| {
+        right
+            .modified_at
+            .cmp(&left.modified_at)
+            .then_with(|| right.name.cmp(&left.name))
+    });
+    Ok(entries)
+}
+
+/// 读取日志文件末尾至多 `max_bytes` 字节。
+///
+/// 文件名必须先通过 `is_log_file` 白名单校验，避免路径穿越；压缩归档会先解压再取尾部。
+/// 返回内容按 UTF-8 有损解码，跨多字节字符的截断不会报错。
+pub fn read_log_tail(directory: &Path, name: &str, max_bytes: usize) -> io::Result<String> {
+    if !is_log_file(name) || name.contains(['/', '\\']) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "日志文件名不合法",
+        ));
+    }
+    let path = directory.join(name);
+    if !path.is_file() {
+        return Err(io::Error::new(io::ErrorKind::NotFound, "日志文件不存在"));
+    }
+    let limit = max_bytes.max(1);
+    if is_compressed(name) {
+        let file = File::open(&path)?;
+        let mut decoder = flate2::read::GzDecoder::new(file);
+        return decode_tail(&mut decoder, limit);
+    }
+    let mut file = File::open(&path)?;
+    let size = file.metadata()?.len();
+    let start = size.saturating_sub(limit as u64);
+    if start > 0 {
+        file.seek(SeekFrom::Start(start))?;
+    }
+    let mut buffer = Vec::new();
+    file.take(limit as u64).read_to_end(&mut buffer)?;
+    Ok(String::from_utf8_lossy(&buffer).into_owned())
+}
+
+/// 边读边丢，只保留最后 `limit` 字节，避免把整份归档读进内存。
+fn decode_tail(reader: &mut impl Read, limit: usize) -> io::Result<String> {
+    let mut tail: Vec<u8> = Vec::new();
+    let mut chunk = vec![0u8; 64 * 1024];
+    loop {
+        let read = reader.read(&mut chunk)?;
+        if read == 0 {
+            break;
+        }
+        tail.extend_from_slice(&chunk[..read]);
+        if tail.len() > limit.saturating_mul(2) {
+            let keep_from = tail.len() - limit;
+            tail.drain(..keep_from);
+        }
+    }
+    if tail.len() > limit {
+        let keep_from = tail.len() - limit;
+        tail.drain(..keep_from);
+    }
+    Ok(String::from_utf8_lossy(&tail).into_owned())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -586,5 +691,59 @@ mod tests {
             fs::read(log_path(dir.path(), today, 1, false)).unwrap(),
             b"abcdefgh"
         );
+    }
+
+    #[test]
+    fn list_log_files_skips_foreign_names() {
+        let dir = setup();
+        let day = NaiveDate::from_ymd_opt(2026, 12, 7).unwrap();
+        fs::write(log_path(dir.path(), day, 0, false), b"plain").unwrap();
+        fs::write(log_path(dir.path(), day, 1, true), b"gz").unwrap();
+        fs::write(dir.path().join("notes.txt"), b"skip").unwrap();
+        fs::create_dir(dir.path().join("rsp-2026-12-08.log")).unwrap();
+
+        let entries = list_log_files(dir.path()).unwrap();
+        let names: Vec<&str> = entries.iter().map(|item| item.name.as_str()).collect();
+        assert_eq!(names.len(), 2);
+        assert!(names.contains(&"rsp-2026-12-07.log"));
+        assert!(names.contains(&"rsp-2026-12-07.1.log.gz"));
+        let compressed = entries
+            .iter()
+            .find(|item| item.compressed)
+            .expect("应识别压缩归档");
+        assert_eq!(compressed.size_bytes, 2);
+    }
+
+    #[test]
+    fn read_log_tail_returns_last_bytes() {
+        let dir = setup();
+        let day = NaiveDate::from_ymd_opt(2026, 12, 7).unwrap();
+        let path = log_path(dir.path(), day, 0, false);
+        fs::write(&path, "0123456789").unwrap();
+        let tail = read_log_tail(dir.path(), "rsp-2026-12-07.log", 4).unwrap();
+        assert_eq!(tail, "6789");
+        assert!(read_log_tail(dir.path(), "rsp-2026-12-07.log", 100).is_ok());
+    }
+
+    #[test]
+    fn read_log_tail_reads_compressed_archives() {
+        let dir = setup();
+        let day = NaiveDate::from_ymd_opt(2026, 12, 6).unwrap();
+        let plain = log_path(dir.path(), day, 0, false);
+        fs::write(&plain, "line-1\nline-2\nline-3\n").unwrap();
+        assert_eq!(
+            compress_expired(dir.path(), 1, NaiveDate::from_ymd_opt(2026, 12, 7).unwrap()).unwrap(),
+            1
+        );
+        assert!(!plain.exists());
+        let tail = read_log_tail(dir.path(), "rsp-2026-12-06.log.gz", 128).unwrap();
+        assert_eq!(tail, "line-1\nline-2\nline-3\n");
+    }
+
+    #[test]
+    fn read_log_tail_rejects_path_traversal() {
+        let dir = setup();
+        assert!(read_log_tail(dir.path(), "../etc/passwd", 10).is_err());
+        assert!(read_log_tail(dir.path(), "rsp-2026-12-07.log", 10).is_err());
     }
 }

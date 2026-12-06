@@ -13,7 +13,10 @@ pub mod search;
 pub mod sha256_cache;
 pub mod webhook;
 
-pub use admin::{AdminAuth, AdminSessionRequest, AdminSessionService, AdminSessionView};
+pub use admin::{
+    AdminAuth, AdminLogin, AdminPrincipal, AdminSessionRequest, AdminSessionService,
+    AdminSessionView,
+};
 pub use artifact::{ArtifactCatalogService, ArtifactDownload, ArtifactView};
 pub use dashboard::{DashboardService, DashboardView};
 pub use environment::{EnvironmentService, NetworkEnvironment, NetworkEnvironmentView};

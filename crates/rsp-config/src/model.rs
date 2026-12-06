@@ -1187,12 +1187,25 @@ pub struct AdminConfig {
 }
 
 /// 管理端会话认证配置。
+///
+/// 三种凭据形态可以并存，登录接口按「用户表 → 超管凭据 → 兼容 token」顺序匹配：
+///
+/// - `users`：角色化账号，可配置多个，按 `role` 区分权限；
+/// - `username` + `password`：配置文件预设的超级用户，等价于一条 `role = "super_admin"` 的用户；
+/// - `token`：迁移期兼容的共享令牌，命中后按超级用户授权，配置后即可停用。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct AdminAuthConfig {
+    /// 是否启用管理端认证。关闭时全部请求按超级用户放行，仅用于本机调试。
     pub enabled: bool,
-    /// 共享 token，禁止写入仓库配置文件。
+    /// 共享 token，禁止写入仓库配置文件。仅用于兼容旧部署，命中后等同超级用户。
     pub token: String,
+    /// 预设超级用户名，与 `password` 同时非空时生效。
+    pub username: String,
+    /// 预设超级用户口令，禁止写入仓库配置文件。
+    pub password: String,
+    /// 角色化账号列表。
+    pub users: Vec<AdminUserConfig>,
     pub cookie_name: String,
     pub session_ttl_ms: u64,
     pub cookie_secure: bool,
@@ -1204,12 +1217,33 @@ impl Default for AdminAuthConfig {
         Self {
             enabled: false,
             token: String::new(),
+            username: String::new(),
+            password: String::new(),
+            users: Vec::new(),
             cookie_name: "rust_rsp_admin".to_owned(),
             session_ttl_ms: 43_200_000,
             cookie_secure: false,
             verbose_error: false,
         }
     }
+}
+
+impl AdminAuthConfig {
+    /// 预设超级用户是否已配置（用户名与口令都非空）。
+    pub fn has_superuser(&self) -> bool {
+        !self.username.trim().is_empty() && !self.password.is_empty()
+    }
+}
+
+/// 角色化账号配置。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct AdminUserConfig {
+    pub username: String,
+    /// 口令，禁止写入仓库配置文件。
+    pub password: String,
+    /// 角色名：`super_admin` / `operator` / `viewer`，不区分大小写。
+    pub role: String,
 }
 
 #[cfg(test)]

@@ -13,9 +13,10 @@ OpenAPI 文档从哪里来、包含哪些端点、如何访问 Swagger UI，以�
 | GET | `/swagger-ui/` | 公开 | 同上（带尾斜杠） |
 | GET | `/swagger-ui/{*path}` | 公开 | Swagger UI 静态资源（JS、CSS、字体） |
 
-三个 Swagger UI 路径与文档路径都不落在 `crates/rsp-api/src/auth.rs` 的 `PROTECTED_PATTERNS`
-任何前缀内，因此无需额外白名单即为公开端点。文档本身不含敏感数据；「Try it out」时由使用者
-自行在请求头填入管理端令牌或 Cargo 发布令牌。
+三个 Swagger UI 路径与文档路径都不落在 `crates/rsp-api/src/auth.rs` 的任何受保护前缀内
+（`ALWAYS_PUBLIC_PATTERNS`、`SUPER_ADMIN_PATTERNS`、`ANONYMOUS_PATTERNS` 均不覆盖），因此无需额外
+白名单即为公开端点。文档本身不含敏感数据；「Try it out」时由使用者自行在请求头填入管理端
+凭据（会话 Cookie 或共享令牌）或 Cargo 发布令牌。
 
 ## 文档来源
 
@@ -26,9 +27,9 @@ OpenAPI 文档从哪里来、包含哪些端点、如何访问 Swagger UI，以�
 | 位置 | 职责 |
 | --- | --- |
 | `crates/rsp-api/src/openapi/documented.rs` | `DocumentedRoutes` 构建器：累积 axum 路由与 `(路径, 操作)` 条目，并提供 `paths_from` |
-| `crates/rsp-api/src/routes/*.rs` | 19 个路由模块的 `routes()` 同时声明路由与操作描述（共 107 条路径，含 `/api/health`） |
+| `crates/rsp-api/src/routes/*.rs` | 19 个路由模块的 `routes()` 同时声明路由与操作描述（共 109 条路径，含 `/api/health`） |
 | `crates/rsp-api/src/openapi/document.rs` | `document(paths)`：装配 `Info`、`Server`、`Tags`、两个安全方案与传入的路径 |
-| `crates/rsp-api/src/openapi/schema.rs` | 49 个组件 schema：响应外壳、视图 DTO、Cargo 错误体、内存快照、运行指标 |
+| `crates/rsp-api/src/openapi/schema.rs` | 51 个组件 schema：响应外壳、视图 DTO、Cargo 错误体、内存快照、运行指标 |
 | `crates/rsp-api/src/openapi/support.rs` | 统一构造函数：`op`、`ok`、`ok_page`、`path_param`、`json_body` 等 |
 | `crates/rsp-api/src/openapi/routes.rs` | `GET /api/openapi.json` 与 Swagger UI 静态资源 |
 
@@ -55,11 +56,12 @@ OpenAPI 文档从哪里来、包含哪些端点、如何访问 Swagger UI，以�
 
 | 名称 | 类型 | 说明 |
 | --- | --- | --- |
-| `adminToken` | HTTP Bearer | 管理端令牌，请求头 `Authorization: Bearer <token>` |
+| `adminToken` | HTTP Bearer | 管理端凭据：兼容共享令牌 `Authorization: Bearer <token>`，或用 `POST /api/admin/session` 换取的会话 Cookie |
 | `cargoToken` | API Key（header） | Cargo 发布令牌，请求头 `Authorization: <token>`，**不带** `Bearer` 前缀 |
 
-两个方案只登记在 `components.securitySchemes`，不设全局 `security`：各端点是否受保护由
-`crates/rsp-api/src/auth.rs` 的 `PROTECTED_PATTERNS` 与 `crates/rsp-api/src/cargo_auth.rs` 的
+两个方案只登记在 `components.securitySchemes`，不设全局 `security`：各端点所需的访问级别由
+`crates/rsp-api/src/auth.rs` 的 `required_level`（匿名 / 只读 / 运维 / 超级用户四级，见
+[api.md](api.md) 的「管理端会话与访问级别」）与 `crates/rsp-api/src/cargo_auth.rs` 的
 `PUBLIC_PATTERNS` 决定，文档不重复声明，避免与实现不一致。
 
 ## 响应描述约定
@@ -78,7 +80,7 @@ Cargo 协议端点用 `only(...)`，因为其错误格式与统一外壳不同�
 
 ## 组件 schema
 
-`schema.rs` 注册 49 个 schema，命名与 Rust 视图类型一一对应（如 `RustupSyncTaskView`）。
+`schema.rs` 注册 51 个 schema，命名与 Rust 视图类型一一对应（如 `RustupSyncTaskView`）。
 字段极多的内部结构用 `object()`（自由对象）占位，仅对以下两类给出精确字段：
 
 1. 响应外壳：`PageResult`、`CargoErrorResponse`。

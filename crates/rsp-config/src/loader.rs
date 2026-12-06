@@ -9,9 +9,11 @@
 use std::path::{Path, PathBuf};
 
 use crate::model::{
-    Config, DEFAULT_PROXY_INDEX_MAX_BYTES, DeploymentMode, LicenseUnknownPolicy, LogFormat,
-    METRICS_MIN_SAMPLE_INTERVAL_MS,
+    AdminUserConfig, Config, DEFAULT_PROXY_INDEX_MAX_BYTES, DeploymentMode, LicenseUnknownPolicy,
+    LogFormat, METRICS_MIN_SAMPLE_INTERVAL_MS,
 };
+
+use rsp_common::AdminRole;
 
 /// 默认配置文件相对路径。
 pub const DEFAULT_CONFIG_PATH: &str = "config/default.toml";
@@ -234,6 +236,35 @@ fn parse_env<T: std::str::FromStr>(key: &str) -> Result<Option<T>, ConfigError> 
     }
 }
 
+/// 解析 `用户名:口令:角色` 形式的账号列表，条目间用逗号分隔。
+///
+/// 用于 `RSP_ADMIN__AUTH__USERS`；口令里不允许出现冒号，避免歧义。
+fn parse_admin_users(value: &str) -> Result<Vec<AdminUserConfig>, ConfigError> {
+    let key = "RSP_ADMIN__AUTH__USERS";
+    let mut users = Vec::new();
+    for entry in split_list(value) {
+        let mut parts = entry.splitn(3, ':');
+        let (Some(username), Some(password)) = (parts.next(), parts.next()) else {
+            return Err(ConfigError::Env {
+                key: key.to_owned(),
+                value: value.to_owned(),
+            });
+        };
+        let Some(role) = parts.next() else {
+            return Err(ConfigError::Env {
+                key: key.to_owned(),
+                value: value.to_owned(),
+            });
+        };
+        users.push(AdminUserConfig {
+            username: username.trim().to_owned(),
+            password: password.to_owned(),
+            role: role.trim().to_owned(),
+        });
+    }
+    Ok(users)
+}
+
 /// 解析逗号分隔的列表，去空白并丢掉空项。
 fn split_list(value: &str) -> Vec<String> {
     value
@@ -339,6 +370,15 @@ fn apply_env(config: &mut Config) -> Result<(), ConfigError> {
     }
     if let Some(value) = env("RSP_ADMIN__AUTH__TOKEN") {
         config.admin.auth.token = value;
+    }
+    if let Some(value) = env("RSP_ADMIN__AUTH__USERNAME") {
+        config.admin.auth.username = value;
+    }
+    if let Some(value) = env("RSP_ADMIN__AUTH__PASSWORD") {
+        config.admin.auth.password = value;
+    }
+    if let Some(value) = env("RSP_ADMIN__AUTH__USERS") {
+        config.admin.auth.users = parse_admin_users(&value)?;
     }
     if let Some(value) = parse_env::<bool>("RSP_CARGO__AUTH__ENABLED")? {
         config.cargo.auth.enabled = value;
@@ -641,6 +681,58 @@ fn normalize(config: &mut Config) {
     }
 }
 
+/// 校验管理端认证配置：凭据齐全、角色合法、用户名不重复。
+///
+/// 启用认证时必须至少有一条可用凭据（共享 token、预设超级用户或账号列表），
+/// 否则服务会进入「要求登录但没人能登录」的死锁状态。
+fn validate_admin_auth(config: &Config) -> Result<(), ConfigError> {
+    let auth = &config.admin.auth;
+    let has_token = !auth.token.trim().is_empty();
+    let has_username = !auth.username.trim().is_empty();
+    let has_password = !auth.password.is_empty();
+    if has_username != has_password {
+        return Err(ConfigError::Invalid(
+            "admin.auth.username 与 admin.auth.password 必须同时配置".to_owned(),
+        ));
+    }
+    if auth.enabled && !has_token && !auth.has_superuser() && auth.users.is_empty() {
+        return Err(ConfigError::Invalid(
+            "admin.auth.enabled 为 true 时至少需要一条凭据：admin.auth.token、admin.auth.username/admin.auth.password 或 admin.auth.users"
+                .to_owned(),
+        ));
+    }
+    let mut names: Vec<&str> = Vec::new();
+    if auth.has_superuser() {
+        names.push(auth.username.trim());
+    }
+    for user in &auth.users {
+        let username = user.username.trim();
+        if username.is_empty() {
+            return Err(ConfigError::Invalid(
+                "admin.auth.users 中的 username 不能为空".to_owned(),
+            ));
+        }
+        if user.password.is_empty() {
+            return Err(ConfigError::Invalid(format!(
+                "admin.auth.users 中 {username} 的 password 不能为空"
+            )));
+        }
+        if AdminRole::parse(&user.role).is_none() {
+            return Err(ConfigError::Invalid(format!(
+                "admin.auth.users 中 {username} 的 role 只能是 super_admin / operator / viewer，当前为 `{}`",
+                user.role
+            )));
+        }
+        if names.contains(&username) {
+            return Err(ConfigError::Invalid(format!(
+                "admin.auth 中的用户名 {username} 重复"
+            )));
+        }
+        names.push(username);
+    }
+    Ok(())
+}
+
 fn validate(config: &Config) -> Result<(), ConfigError> {
     if config.server.port == 0 {
         return Err(ConfigError::Invalid("server.port 不能为 0".to_owned()));
@@ -682,11 +774,7 @@ fn validate(config: &Config) -> Result<(), ConfigError> {
             "database.min_connections 不能大于 database.max_connections".to_owned(),
         ));
     }
-    if config.admin.auth.enabled && config.admin.auth.token.trim().is_empty() {
-        return Err(ConfigError::Invalid(
-            "admin.auth.enabled 为 true 时 admin.auth.token 不能为空".to_owned(),
-        ));
-    }
+    validate_admin_auth(config)?;
     if !(1..=100).contains(&config.proxy.cache.eviction_target_percent) {
         return Err(ConfigError::Invalid(
             "proxy.cache.eviction_target_percent 必须在 1 到 100 之间".to_owned(),
@@ -849,7 +937,7 @@ mod tests {
     use super::*;
 
     /// 进程环境变量是全局状态：任何读取环境变量的用例都必须先持锁，
-    /// 因为 apply_env 会读取全部 114 个键，load / load_default 内部也会调它。
+    /// 因为 apply_env 会读取全部 120 个键，load / load_default 内部也会调它。
     static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     fn env_lock() -> std::sync::MutexGuard<'static, ()> {

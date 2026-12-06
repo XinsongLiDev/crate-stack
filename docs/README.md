@@ -10,7 +10,7 @@
 3. [protocols/http.md](protocols/http.md) —— 统一响应、分页、错误、requestId
 4. [protocols/api.md](protocols/api.md) —— 全量端点清单
 5. [protocols/openapi.md](protocols/openapi.md) —— OpenAPI 文档与 Swagger UI
-6. [protocols/errors.md](protocols/errors.md) —— 301 条稳定错误码
+6. [protocols/errors.md](protocols/errors.md) —— 304 条稳定错误码
 7. [protocols/enums.md](protocols/enums.md) —— 稳定 int 枚举协议
 8. [architecture/storage.md](architecture/storage.md) —— 存储目录布局与生命周期
 9. [architecture/data-model.md](architecture/data-model.md) —— 数据库表与索引

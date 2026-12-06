@@ -246,7 +246,7 @@
 
 实现位置：`crates/rsp-rustup/src/channel_service.rs`（服务与校验）、`crates/rsp-rustup/src/client_manifest.rs`（客户端 manifest 重写），路由在 `crates/rsp-api/src/routes/rustup_channel.rs`。
 
-三个端点均为管理端接口，受 `AdminAuthLayer` 保护（`/api/rustup/channels/**` 在 `PROTECTED_PATTERNS` 内）。
+三个端点均为管理端接口：提升通道指针是写操作，受 `AdminAuthLayer` 的 `OPERATOR` 级别约束（`/api/rustup/channels/**` 不在超级用户前缀内，也不是匿名路径）。
 
 `PromoteRustupChannelRequest`：
 
@@ -502,7 +502,7 @@
 
 实现位于 `crates/rsp-api/src/openapi/`：路径与 axum 路由同源声明（各路由模块 `routes()` 里的
 `DocumentedRoutes::documented`），组件 schema 手写构造（不使用 `ToSchema` 派生），
-共 107 条路径、49 个组件 schema、20 个分组标签。详细约定见 [openapi.md](openapi.md)。
+共 109 条路径、51 个组件 schema、20 个分组标签。详细约定见 [openapi.md](openapi.md)。
 ## WebhookController
 
 基址：`/api/webhooks`
@@ -516,7 +516,7 @@
 | DELETE | `/api/webhooks/{webhook_id}` |
 | GET | `/api/webhooks/{webhook_id}/deliveries` |
 
-六个端点均为管理端接口，受 `AdminAuthLayer` 保护（`/api/webhooks/**` 在 `PROTECTED_PATTERNS` 内）。
+六个端点均为管理端接口，`/api/webhooks/**` 属超级用户前缀，读写都要求 `SUPER_ADMIN`。
 
 订阅对象字段：`id`、`name`、`url`、`secret`（响应中固定为 `********`）、`events`（int code 数组）、`enabled`、`description`、`createdAt`、`updatedAt`。
 创建时 `secret` 长度必须为 16–256，`url` 必须是 http/https 绝对地址且全局唯一（重复返回 409 `WEBHOOK_URL_EXISTS`），`events` 非空且每项必须是已登记的事件类型 code（未知返回 400 `WEBHOOK_EVENT_INVALID`）。
@@ -541,6 +541,8 @@
 | GET | `/api/system/memory` |
 | GET | `/api/system/metrics` |
 | GET | `/api/system/network-environment` |
+| GET | `/api/system/logs` |
+| GET | `/api/system/logs/{file_name}` |
 
 `/api/system/metrics` 返回主机资源与请求侧运行指标，字段全部为 camelCase：
 
@@ -585,6 +587,12 @@
 - 采样在 `tokio::task::spawn_blocking` 中执行，不阻塞异步线程。
 
 `/api/system/memory` 返回进程内存快照：`available`、`platform`、可选 `rssBytes` / `virtualBytes` / `dataBytes` / `peakRssBytes`（字节）以及 `searchCacheEntries` / `searchCacheMaxEntries`（检索缓存当前条目数与单命名空间上限）。Linux 从 `/proc/self/status` 读取 VmRSS/VmSize/VmData/VmHWM；Windows 通过 `GetProcessMemoryInfo(PROCESS_MEMORY_COUNTERS_EX)` 读取：`rssBytes` = WorkingSetSize，`dataBytes` = PagefileUsage（提交电荷），`peakRssBytes` = PeakWorkingSetSize，`virtualBytes` = null（该计数器不提供虚拟大小）。不支持或未采集到时 `available = false` 且各指标为 null。
+
+### 运行日志查看
+
+`GET /api/system/logs` 列出 `[logging] directory`（默认 `./logs`）下的日志文件，返回 `{directory, items[]}`。`items` 每项为 `{name, sizeBytes, modifiedAt, compressed}`，按 `modifiedAt` 倒序；`compressed` 为 true 表示已归档为 `.log.gz`。只收 `rsp-YYYY-MM-DD[.N].log` 与 `.log.gz` 命名，其余文件、目录与符号链接一律忽略；目录不存在时返回空列表而不是报错。
+
+`GET /api/system/logs/{file_name}` 返回指定文件尾部，返回 `{name, compressed, sizeBytes, returnedBytes, truncated, content}`。`maxBytes` 查询参数默认 65536、上限 1048576，超出按上限截断；`truncated` 表示 `returnedBytes < sizeBytes`。压缩归档先经 gzip 解压再取尾部，因此 `sizeBytes` 是压缩后的字节数。文件名不在白名单或含路径分隔符时返回 `VALIDATION_FAILED`（400）；文件不存在返回 `SYSTEM_LOG_FILE_NOT_FOUND`（404）；读写失败返回 `SYSTEM_LOG_READ_FAILED`（500）。两个端点都只允许超级用户访问（`/api/system/**` 归入超级用户前缀），文件读取在 `spawn_blocking` 中执行，不阻塞异步线程。
 
 ### 控制台与系统环境域实现约定
 
@@ -663,55 +671,62 @@
 
 任务执行由进程内队列承担：`job_queue.enabled = true` 时按 `type` 注册的处理器在 `worker_count` 并发上限内执行，处理器异常退出按 `retry_count` 重试；队列不可用（容量已满或类型未注册处理器）返回 `503` + `JOB_QUEUE_UNAVAILABLE`。
 
-### 管理端会话实现约定
+### 管理端会话与访问级别
 
-`/api/admin/session` 是唯一免认证的管理端路径，其余受保护前缀见下表。
+管理端认证采用「超级用户 + 角色 + 匿名只读」四级访问模型，级别定义在
+`crates/rsp-common/src/auth.rs`（`AccessLevel`）与 `crates/rsp-config/src/model.rs`（`AdminRole`）：
+
+| 级别 | int code | 角色 | 可做什么 |
+| --- | --- | --- | --- |
+| ANONYMOUS | 0 | — | Cargo 检索与 rustup 检索（`/api/cargo/**` 的读端点、`/api/rustup/dist|update/**`、`/api/rustup/snapshots/**`）、健康检查、会话端点 |
+| VIEWER | 1 | `VIEWER`（别名 `READONLY`、`READ_ONLY`） | 运行状态（仪表盘、指标、内存、网络环境）、运行日志、任务与仓库列表等只读请求 |
+| OPERATOR | 2 | `OPERATOR` | VIEWER 全部能力 + 运维写操作（同步、扫描、任务控制、通道提升、yank 等） |
+| SUPER_ADMIN | 3 | `SUPER_ADMIN`（别名 `SUPERADMIN`、`ADMIN`） | OPERATOR 全部能力 + 配置与账号管理、导入导出、分片上传会话、Webhook |
+
+凭据来源（`[admin.auth]`，优先级从上到下）：
+
+1. `users`：账号列表，每项 `username` + `password` + `role`。
+2. `username` + `password`：预置超级用户，固定为 `SUPER_ADMIN`。
+3. `token`：兼容存量部署的共享令牌，校验通过后视作 `SUPER_ADMIN`。
+
+`/api/admin/session` 与 `/api/health` 始终公开，否则无法登录。
 
 | 方法 | 行为 |
 | --- | --- |
-| `GET` | 返回 `{enabled, authenticated}`；认证关闭时恒为 `{false, true}` |
-| `POST` | 请求体 `{token}`；校验通过后写 `Set-Cookie`，认证关闭时不写 |
-| `DELETE` | 清空会话 Cookie，返回 `{enabled, !enabled}` |
+| `GET` | 返回 `{enabled, authenticated, username, role, level}`；认证关闭时为 `{false, true, null, "SUPER_ADMIN", 3}` |
+| `POST` | 请求体 `{username, password}` 或 `{token}`；校验通过后写 `Set-Cookie` 并返回同一视图，认证关闭时不写 Cookie |
+| `DELETE` | 清空会话 Cookie，返回匿名视图 `{enabled, authenticated: false, username: null, role: "ANONYMOUS", level: 0}` |
 
 登录校验规则：
 
-1. `token` 去空白后为空 → `400` + `VALIDATION_FAILED`，消息「管理端 token 不能为空」。
-2. 认证关闭（`admin.auth.enabled = false`）→ 直接返回 `{enabled: false, authenticated: true}`，不写 Cookie。
-3. 认证启用时按原始字节常量时间比较配置中的 `admin.auth.token`；不相等 → `401` + `ADMIN_UNAUTHORIZED`。
-4. 失败消息由 `admin.auth.verbose_error` 决定：`true` 为「管理端 token 缺失或无效」，`false` 为 `Unauthorized`。
+1. 既无 `username` 也无 `token` → `400` + `VALIDATION_FAILED`，消息「管理端用户名不能为空」或「管理端 token 不能为空」。
+2. 有 `username` 无 `password` → `400` + `VALIDATION_FAILED`，消息「管理端口令不能为空」。
+3. 认证关闭（`admin.auth.enabled = false`）→ 直接返回超级用户视图，不写 Cookie。
+4. 认证启用时按用户名匹配 `users` 或预置超级用户，口令按原始字节常量时间比较；失败 `401` + `ADMIN_UNAUTHORIZED`。
 
 会话 Cookie 格式：
 
 ```text
-{cookie_name}={token}; HttpOnly; SameSite=Strict; Path=/; Max-Age={session_ttl_ms / 1000}
+{cookie_name}=v1.{expires_at}.{role_code}.{hex(username)}.{hex(hmac_sha256)}; HttpOnly; SameSite=Strict; Path=/; Max-Age={session_ttl_ms / 1000}
 ```
 
+会话令牌是无状态签名串，签名密钥由 `admin.auth` 下的凭据派生（改动口令即让旧会话失效），因此不需要新增表结构；
 `admin.auth.cookie_secure = true` 时追加 `; Secure`；登出时 `Max-Age=0`。
 
-管理端认证中间件保护的路径前缀：
+路径分级（`crates/rsp-api/src/auth.rs`）：先判 `ALWAYS_PUBLIC_PATTERNS`（`/api/admin/session`），
+再判 `SUPER_ADMIN_PATTERNS`，然后是 `ANONYMOUS_PATTERNS`，剩余路径按方法区分——
+`GET`/`HEAD`/`OPTIONS` 要求 `VIEWER`，其余要求 `OPERATOR`。
 
-| 前缀 | 说明 |
+| 级别 | 路径模式 |
 | --- | --- |
-| `/api/admin/**` | 管理端接口 |
-| `/api/repositories/**` | 本地仓库 |
-| `/api/cargo-repositories/**` | Cargo 仓库包 |
-| `/api/rustup-repositories/**` | rustup 仓库包 |
-| `/api/chunk-uploads/**` | 分片上传 |
-| `/api/artifacts/**` | 制品检索与下载 |
-| `/api/jobs/**` | 任务 |
-| `/api/proxy-repositories/**` | 代理仓库 |
-| `/api/local-scans/**` | 本地扫描 |
-| `/api/dashboard/**` | 控制台 |
-| `/api/system/**` | 系统环境 |
-| `/api/cargo/*/versions` | 版本列表 |
-| `/api/cargo/*/indexes/rebuild` | 索引重建 |
-| `/api/rustup/snapshots/**` | rustup 快照 |
-| `/api/rustup/channels/**` | 通道指针 |
-| `/api/rustup/sync-tasks/**` | rustup 同步任务 |
-| `/api/rustup/releases/**` | rustup 发布版本 |
-| `/api/rustup/export-tasks/**` | rustup 导出任务 |
+| 始终公开 | `/api/admin/session`、`/api/health` |
+| 匿名 | `/api/cargo/**`（除下两行）、`/api/rustup/dist/**`、`/api/rustup/update/**`、`/api/rustup/snapshots/**` |
+| 超级用户（含匿名前缀内的管理动作） | `/api/admin/**`、`/api/repositories/**`、`/api/proxy-repositories/**`、`/api/cargo-repositories/**`、`/api/rustup-repositories/**`、`/api/chunk-uploads/**`、`/api/webhooks/**`、`/api/cargo/*/versions`、`/api/cargo/*/indexes/rebuild` |
+| 只读 / 写 | 其余路径：`GET` 等只读方法为 VIEWER，写方法为 OPERATOR（如 `/api/jobs/**`、`/api/rustup/sync-tasks/**`、`/api/local-scans/**`、`/api/system/**`、`/api/dashboard/**`） |
 
-`/api/admin/session` 与 `/api/health` 不在保护范围内。认证失败返回统一错误体（`{code, message, requestId, timestamp}`），状态码 `401`，并带 `x-request-id` 响应头。
+凭据缺失返回统一错误体（`{code, message, requestId, timestamp}`）+ 状态码 `401` + `ADMIN_UNAUTHORIZED`；
+凭据有效但级别不足返回 `403` + `ADMIN_FORBIDDEN`；两者都带 `x-request-id` 响应头，
+失败消息由 `admin.auth.verbose_error` 决定（`true` 为中文说明，`false` 为 `Unauthorized` / `Forbidden`）。
 
 ### 任务生命周期实现约定
 
