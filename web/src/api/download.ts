@@ -2,13 +2,19 @@ import { ElMessage } from 'element-plus';
 import type { AxiosRequestConfig } from 'axios';
 import { useDownloadStore } from '@/store/download';
 import {
+  PartialWriteError,
   fileNameFromDisposition,
   isPickerCancel,
   pickSaveFile,
   streamResponseToFile,
   supportsStreamSave,
+  totalFromContentRange,
   saveBlob
 } from '@/utils/download';
+import { clearDownloadResume, loadDownloadResume, saveDownloadResume } from '@/utils/downloadResume';
+
+/** 单次下载的最大尝试次数：首传 + 3 次断点续传。 */
+const DOWNLOAD_RETRY_LIMIT = 3;
 
 /** 下载请求描述，同时供流式落盘与 Blob 兜底两条路径使用。 */
 export interface DownloadRequest {
@@ -75,6 +81,77 @@ async function resolveErrorMessage(response: Response): Promise<string> {
   }
 }
 
+/** 判断错误是否值得重试：网络中断与 5xx / 408 / 429 重试，其余 4xx 直接失败。 */
+function isRetryableDownloadError(error: unknown): boolean {
+  const status = (error as { status?: number })?.status;
+  if (!status) {
+    // 没有状态码说明是连接中断、DNS 失败或读取 body 时报错。
+    return true;
+  }
+  return status === 408 || status === 429 || status >= 500;
+}
+
+/** 用户取消与保存对话框取消都不该重试。 */
+function isCancelled(error: unknown): boolean {
+  const name = (error as { name?: string } | null)?.name;
+  return name === 'AbortError' || name === 'CanceledError';
+}
+
+/** 续传退避等待，期间响应取消。 */
+function wait(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal.aborted) {
+      reject(new DOMException('已取消下载', 'AbortError'));
+      return;
+    }
+    const onAbort = () => {
+      window.clearTimeout(timer);
+      reject(new DOMException('已取消下载', 'AbortError'));
+    };
+    const timer = window.setTimeout(() => {
+      signal.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+/** 偏移量的可读格式，用于续传提示。 */
+function formatOffset(bytes: number): string {
+  if (bytes < 1024) {
+    return `${bytes} B`;
+  }
+  const units = ['KiB', 'MiB', 'GiB', 'TiB'];
+  let value = bytes / 1024;
+  let index = 0;
+  while (value >= 1024 && index < units.length - 1) {
+    value /= 1024;
+    index += 1;
+  }
+  return `${value.toFixed(1)} ${units[index]}`;
+}
+
+/** 探测远端文件大小与 ETag：只取第一个字节，避免为了续传把整包拉一遍。 */
+async function probeRemote(
+  url: string,
+  headers: Record<string, string>
+): Promise<{ etag: string | null; totalBytes?: number }> {
+  const response = await fetch(url, {
+    method: 'GET',
+    headers: { ...headers, Range: 'bytes=0-0' },
+    credentials: 'include'
+  });
+  // 探测失败不阻塞下载：退回从头传输即可。
+  if (!response.ok && response.status !== 206) {
+    await response.body?.cancel().catch(() => undefined);
+    return { etag: null };
+  }
+  const etag = response.headers.get('etag');
+  const total = totalFromContentRange(response.headers.get('content-range'));
+  await response.body?.cancel().catch(() => undefined);
+  return { etag, totalBytes: total };
+}
+
 /**
  * 下载并保存文件，优先流式落盘。
  *
@@ -104,25 +181,98 @@ export async function saveDownload(request: DownloadRequest): Promise<void> {
   const taskId = `download-${++downloadSeq}`;
   const controller = new AbortController();
   let fileName = handle.name || request.fallbackName;
-  store.start({ id: taskId, fileName, receivedBytes: 0, cancel: () => controller.abort() });
-  try {
-    const response = await fetch(buildUrl(request.url, request.params), {
-      method: request.method ?? 'GET',
-      headers: buildHeaders(request.config, !!request.data),
-      body: request.formData ?? (request.data === undefined ? undefined : JSON.stringify(request.data)),
-      credentials: 'include',
-      signal: controller.signal
-    });
-    if (!response.ok) {
-      throw new Error(await resolveErrorMessage(response));
+  const progress = (received: number, total?: number) => store.progress(taskId, received, total);
+  store.start({ id: taskId, fileName, receivedBytes: 0, totalBytes: undefined, cancel: () => controller.abort() });
+
+  const url = buildUrl(request.url, request.params);
+  const headers = buildHeaders(request.config, !!request.data);
+  // 只有 GET 且无请求体才能安全重放：POST 导出每次都会生成新包，续传偏移不可复用。
+  const resumable = (request.method ?? 'GET') === 'GET' && request.data === undefined && !request.formData;
+
+  let remote: { etag: string | null; totalBytes?: number } = { etag: null };
+  let resumeFrom = 0;
+  if (resumable) {
+    remote = await probeRemote(url, headers);
+    const existing = await handle.getFile?.().catch(() => undefined);
+    // 优先取上次中断留下的记录：它带着当时的 ETag，能确认远端文件没变。
+    const record = remote.etag ? loadDownloadResume(url) : null;
+    if (
+      record &&
+      record.etag === remote.etag &&
+      record.totalBytes === remote.totalBytes &&
+      existing &&
+      existing.size === record.receivedBytes
+    ) {
+      resumeFrom = record.receivedBytes;
+      ElMessage.info(`检测到未完成的下载，从 ${formatOffset(resumeFrom)} 处续传`);
+      progress(resumeFrom, record.totalBytes);
+    } else if (
+      // 没有记录时只接受「本地半截文件」这一证据，且必须能确认远端总长。
+      existing &&
+      remote.etag &&
+      remote.totalBytes !== undefined &&
+      existing.size > 0 &&
+      existing.size < remote.totalBytes
+    ) {
+      resumeFrom = existing.size;
+      progress(resumeFrom, remote.totalBytes);
     }
-    const disposition = response.headers.get('content-disposition') ?? undefined;
-    fileName = fileNameFromDisposition(disposition, fileName);
-    await streamResponseToFile(response, handle, {
-      signal: controller.signal,
-      onProgress: (received, total) => store.progress(taskId, received, total)
-    });
-    ElMessage.success(`${fileName} 下载完成`);
+  }
+
+  try {
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        const rangeHeaders = resumeFrom > 0 && remote.etag ? { ...headers, 'If-Range': remote.etag } : headers;
+        const response = await fetch(url, {
+          method: request.method ?? 'GET',
+          headers: resumeFrom > 0 ? { ...rangeHeaders, Range: `bytes=${resumeFrom}-` } : rangeHeaders,
+          body: request.formData ?? (request.data === undefined ? undefined : JSON.stringify(request.data)),
+          credentials: 'include',
+          signal: controller.signal
+        });
+        if (!response.ok) {
+          const failure = new Error(await resolveErrorMessage(response)) as Error & { status?: number };
+          failure.status = response.status;
+          throw failure;
+        }
+        // 服务端忽略 Range 时返回 200，此时必须从头重写，否则文件里会有重复内容。
+        if (resumeFrom > 0 && response.status !== 206) {
+          resumeFrom = 0;
+        }
+        if (response.status === 206 && !remote.totalBytes) {
+          remote.totalBytes = totalFromContentRange(response.headers.get('content-range'));
+        }
+        const disposition = response.headers.get('content-disposition') ?? undefined;
+        fileName = fileNameFromDisposition(disposition, fileName);
+        await streamResponseToFile(response, handle, {
+          signal: controller.signal,
+          resumeFrom,
+          keepPartialOnError: resumable,
+          onProgress: progress
+        });
+        clearDownloadResume(url);
+        ElMessage.success(`${fileName} 下载完成`);
+        return;
+      } catch (error) {
+        if (controller.signal.aborted || isCancelled(error)) {
+          throw error;
+        }
+        const partial = error instanceof PartialWriteError ? error.receivedBytes : 0;
+        if (partial > resumeFrom) {
+          // 半截文件已落盘，下一次尝试从这个偏移续传。
+          resumeFrom = partial;
+        }
+        if (!resumable || attempt >= DOWNLOAD_RETRY_LIMIT || !isRetryableDownloadError(error)) {
+          if (resumable && remote.etag && remote.totalBytes !== undefined && resumeFrom > 0) {
+            // 记住断点，下次从同一入口重新下载时可以直接续传。
+            saveDownloadResume({ url, etag: remote.etag, receivedBytes: resumeFrom, totalBytes: remote.totalBytes, fileName });
+          }
+          throw error;
+        }
+        ElMessage.warning(`下载中断，正在从 ${formatOffset(resumeFrom)} 处续传（第 ${attempt + 1} 次重试）`);
+        await wait(500 * 2 ** attempt, controller.signal);
+      }
+    }
   } catch (error) {
     if (controller.signal.aborted) {
       // 用户主动取消：半截文件已由写入方回滚，不按失败提示。
