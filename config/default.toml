@@ -42,9 +42,13 @@ allowed_origins = []
 # 字节大小键（max_file_size / max_total_size）支持自适应单位：裸数字为字节，
 # KiB/MiB/GiB/TiB 按 1024 换算，KB/MB/GB/TB 按 1000 换算，支持小数（如 1.5GiB），0 表示不限制。
 [logging]
-# 是否启用文件日志。默认 true；可选 true/false（false 时仅 stdout，且不创建目录、不启动清理任务）。
+# 是否启用文件日志。默认 true；可选 true/false（false 时不创建目录、不启动清理任务）。
 # 推荐：生产保持 true。环境变量：RSP_LOGGING__FILE_ENABLED
 file_enabled = true
+# 是否输出到控制台（stdout）。默认 true；与 file_enabled 相互独立，两者可任意组合，
+# 同时为 false 时不输出任何日志。
+# 推荐：容器/前台运行时保持 true 便于 docker logs 直接查看。环境变量：RSP_LOGGING__CONSOLE_ENABLED
+console_enabled = true
 # 输出格式。默认 "plain"（纯文本，便于人工阅读）；可选 "json"（结构化，便于采集平台解析）。
 # "text"/"textual" 等价于 plain，忽略大小写与前后空白；非法值启动即失败。
 # 推荐：本地开发用 plain，接入日志平台用 json。环境变量：RSP_LOGGING__FORMAT

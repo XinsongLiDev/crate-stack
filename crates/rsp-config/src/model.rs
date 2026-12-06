@@ -299,6 +299,9 @@ impl fmt::Display for ByteSize {
 pub struct LoggingConfig {
     /// 是否启用文件日志，默认 `true`。
     pub file_enabled: bool,
+    /// 是否输出到控制台（stdout），默认 `true`。与 `file_enabled` 相互独立，两者同时为
+    /// `false` 时不输出任何日志。
+    pub console_enabled: bool,
     /// 输出格式，默认纯文本；可选 `json`。
     pub format: LogFormat,
     /// 日志时间戳与文件日期使用的时区，默认 `Asia/Shanghai`（北京时间）。
@@ -319,6 +322,7 @@ impl Default for LoggingConfig {
     fn default() -> Self {
         Self {
             file_enabled: true,
+            console_enabled: true,
             format: LogFormat::Plain,
             timezone: LogTimezone::default(),
             directory: PathBuf::from("./logs"),
@@ -1217,6 +1221,8 @@ mod tests {
         assert_eq!(config.server.request_timeout_ms, 30_000);
         assert_eq!(config.logging.format, LogFormat::Plain);
         assert_eq!(config.logging.timezone.as_str(), "Asia/Shanghai");
+        assert!(config.logging.file_enabled);
+        assert!(config.logging.console_enabled);
         assert_eq!(config.database.max_connections, 20);
         assert_eq!(config.database.min_connections, 8);
         assert_eq!(config.database.acquire_timeout_ms, 3_000);

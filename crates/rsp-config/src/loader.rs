@@ -277,6 +277,9 @@ fn apply_env(config: &mut Config) -> Result<(), ConfigError> {
     if let Some(value) = parse_env::<bool>("RSP_LOGGING__FILE_ENABLED")? {
         config.logging.file_enabled = value;
     }
+    if let Some(value) = parse_env::<bool>("RSP_LOGGING__CONSOLE_ENABLED")? {
+        config.logging.console_enabled = value;
+    }
     if let Some(value) = env("RSP_LOGGING__FORMAT") {
         config.logging.format = LogFormat::parse(&value).ok_or_else(|| ConfigError::Env {
             key: "RSP_LOGGING__FORMAT".to_owned(),

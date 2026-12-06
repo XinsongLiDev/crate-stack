@@ -17,6 +17,10 @@ use chrono_tz::Tz as IanaTimeZone;
 use flate2::Compression;
 use flate2::write::GzEncoder;
 use rsp_config::{LogFormat, LogTimezone, LoggingConfig};
+use tracing_subscriber::Layer as _;
+use tracing_subscriber::Registry;
+use tracing_subscriber::layer::SubscriberExt;
+use tracing_subscriber::util::SubscriberInitExt;
 
 /// 按配置时区格式化日志时间戳。
 #[derive(Clone)]
@@ -98,24 +102,42 @@ fn parse_fixed_offset_public(value: &str) -> Option<i32> {
     Some(sign * (hours * 3600 + minutes * 60))
 }
 
-/// 初始化全局日志（格式与时区均可配置）；file_enabled = false 时仅输出到 stdout。
+type BoxedLayer = Box<dyn tracing_subscriber::Layer<Registry> + Send + Sync>;
+
+/// 初始化全局日志（格式与时区均可配置）。
+///
+/// 控制台与文件是两条独立的输出通道：`console_enabled` 控制 stdout，`file_enabled`
+/// 控制 `directory` 下的滚动文件，两者可任意组合；都为 `false` 时不输出任何日志。
 pub fn init_logging(config: &LoggingConfig) -> Result<(), Box<dyn std::error::Error>> {
     let env_filter = tracing_subscriber::EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
     let timer = ConfiguredTimer {
         zone: config.timezone.clone(),
     };
-    let plain = tracing_subscriber::fmt()
-        .with_env_filter(env_filter.clone())
-        .with_timer(timer.clone());
-    let json = tracing_subscriber::fmt()
-        .json()
-        .with_env_filter(env_filter)
-        .with_timer(timer);
     let format_marker = match config.format {
         LogFormat::Plain => "plain",
         LogFormat::Json => "json",
     };
+    // 过滤器必须逐层挂载：把 EnvFilter 当独立层放进 Vec 时，Vec 的 enabled 取「任一层放行」，
+    // 过滤会被旁路（RUST_LOG=off 仍会输出）。
+    let mut layers: Vec<BoxedLayer> = Vec::with_capacity(2);
+    if config.console_enabled {
+        layers.push(match config.format {
+            LogFormat::Plain => Box::new(
+                tracing_subscriber::fmt::layer()
+                    .with_timer(timer.clone())
+                    .with_writer(io::stdout)
+                    .with_filter(env_filter.clone()),
+            ),
+            LogFormat::Json => Box::new(
+                tracing_subscriber::fmt::layer()
+                    .json()
+                    .with_timer(timer.clone())
+                    .with_writer(io::stdout)
+                    .with_filter(env_filter.clone()),
+            ),
+        });
+    }
     if config.file_enabled {
         fs::create_dir_all(&config.directory)?;
         let writer = RotatingFileWriter::new(config)?;
@@ -126,29 +148,36 @@ pub fn init_logging(config: &LoggingConfig) -> Result<(), Box<dyn std::error::Er
             today_in_zone(&config.timezone),
             None,
         )?;
-        let result = match config.format {
-            LogFormat::Plain => plain
-                .with_writer(Mutex::new(writer))
-                .try_init()
-                .map_err(|error| format!("初始化文件日志失败: {error}")),
-            LogFormat::Json => json
-                .with_writer(Mutex::new(writer))
-                .try_init()
-                .map_err(|error| format!("初始化文件日志失败: {error}")),
-        };
-        result?;
-    } else {
-        let result = match config.format {
-            LogFormat::Plain => plain
-                .try_init()
-                .map_err(|error| format!("初始化日志失败: {error}")),
-            LogFormat::Json => json
-                .try_init()
-                .map_err(|error| format!("初始化日志失败: {error}")),
-        };
-        result?;
+        // 文件里不写 ANSI 颜色转义，避免把控制字符带进日志文件。
+        layers.push(match config.format {
+            LogFormat::Plain => Box::new(
+                tracing_subscriber::fmt::layer()
+                    .with_ansi(false)
+                    .with_timer(timer.clone())
+                    .with_writer(Mutex::new(writer))
+                    .with_filter(env_filter),
+            ),
+            LogFormat::Json => Box::new(
+                tracing_subscriber::fmt::layer()
+                    .json()
+                    .with_ansi(false)
+                    .with_timer(timer)
+                    .with_writer(Mutex::new(writer))
+                    .with_filter(env_filter),
+            ),
+        });
     }
-    tracing::info!(format = format_marker, timezone = %config.timezone, "日志初始化完成");
+    tracing_subscriber::registry()
+        .with(layers)
+        .try_init()
+        .map_err(|error| format!("初始化日志失败: {error}"))?;
+    tracing::info!(
+        format = format_marker,
+        timezone = %config.timezone,
+        console = config.console_enabled,
+        file = config.file_enabled,
+        "日志初始化完成"
+    );
     Ok(())
 }
 
