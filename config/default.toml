@@ -142,9 +142,10 @@ update_last_used_time = true
 verbose_error = false
 
 [cargo.import]
-# 是否允许部分成功的导入继续推进。默认 false；可选 true/false。
-# 推荐：保持 false（导入失败即中止，便于排查）。
-allow_partial = false
+# 单条条目异常（缺条目、校验失败、元数据损坏、同名冲突）时是否跳过并继续。默认 true。
+# 可选 true/false；false 时任一条目异常都会中断整包导入并回滚。
+# 推荐：保持 true，跳过的条目会在导入响应的 skippedEntries 中逐条列出。
+allow_partial = true
 # 单批写入条数。默认 100；可选正数（0 会在启动时校验失败）。
 # 推荐：保持 100；大包导入可调到 500~1000 以提升吞吐。
 batch_size = 100

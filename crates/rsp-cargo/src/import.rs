@@ -43,6 +43,20 @@ const MISSING_FILE_REASON: &str = "manifest 声明但离线包中缺少 .crate �
 const EXTERNAL_REGISTRY_REASON: &str = "依赖指定外部 registry，无法在当前 registry 内自动判定";
 /// 无法解析版本约束的判定文案。
 const UNPARSED_REQUIREMENT_REASON: &str = "版本约束无法自动解析";
+/// 跳过原因：包内存在 manifest 未声明的条目。
+const SKIP_UNEXPECTED_ENTRY: &str = "包内存在 manifest 未声明的条目";
+/// 跳过原因：条目未使用 STORED 方式存放。
+const SKIP_COMPRESSION_INVALID: &str = "crate 条目未使用 STORED 存放，已跳过";
+/// 跳过原因：包内存在重复条目。
+const SKIP_DUPLICATE_ENTRY: &str = "包内存在重复的 crate 条目，已跳过";
+/// 跳过原因：checksums.sha256 与 manifest 记录不一致或缺失。
+const SKIP_CHECKSUM_MISMATCH: &str = "checksums.sha256 与 manifest 记录的 SHA-256 不一致或缺失";
+/// 跳过原因：crate 包内 Cargo.toml 无法解析。
+const SKIP_METADATA_UNREADABLE: &str = "crate 包内 Cargo.toml 无法解析，已跳过";
+/// 跳过原因：crate 包元数据与 manifest 声明不一致。
+const SKIP_METADATA_MISMATCH: &str = "crate 包元数据与 manifest 声明不一致，已跳过";
+/// 跳过原因：同版本已存在但内容不同。
+const SKIP_CONTENT_CONFLICT: &str = "同版本已存在且内容不同，保留本地版本";
 
 /// 导入时被跳过的元数据条目（manifest 声明但缺少文件）。
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -128,6 +142,23 @@ pub struct CargoImportCompletenessReport {
     pub unresolved_dependencies: Vec<CargoImportUnresolvedDependency>,
 }
 
+/// 导入时被跳过的条目及原因。
+///
+/// 默认（`cargo.import.allow_partial = true`）单条条目的结构性问题不会中断整包导入，
+/// 而是记录在此列表中随响应返回，便于前端逐条展示。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct CargoImportSkippedEntry {
+    /// 包内条目路径。
+    pub path: String,
+    /// crate 名称；条目无法解析清单声明时为空串。
+    pub crate_name: String,
+    /// crate 版本；条目无法解析清单声明时为空串。
+    pub crate_version: String,
+    /// 跳过原因。
+    pub reason: String,
+}
+
 /// 仓库包导入结果。
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -138,6 +169,8 @@ pub struct ArtifactImportResponse {
     pub skipped: i64,
     /// 冲突数（同版本不同摘要）。
     pub conflicts: i64,
+    /// 被跳过条目的明细（结构性损坏条目与内容冲突）。
+    pub skipped_entries: Vec<CargoImportSkippedEntry>,
     /// 完整性报告。
     pub completeness: CargoImportCompletenessReport,
 }
@@ -156,6 +189,8 @@ pub struct RepositoryImportResult {
     pub conflicts: i64,
     /// rustup 快照数量；Cargo 固定为 0。
     pub snapshots: i64,
+    /// Cargo 导入跳过条目明细。
+    pub skipped_entries: Vec<CargoImportSkippedEntry>,
     /// Cargo 导入完整性报告。
     pub completeness: CargoImportCompletenessReport,
 }
@@ -169,6 +204,7 @@ impl RepositoryImportResult {
             skipped: response.skipped,
             conflicts: response.conflicts,
             snapshots: 0,
+            skipped_entries: response.skipped_entries,
             completeness: response.completeness,
         }
     }
@@ -260,19 +296,30 @@ impl CargoRepositoryImportService {
                 .map_err(join_error)??
         };
         let registry = resolve_registry(registry_code, &parsed.manifest)?;
-        let prepared = {
+        let (prepared, skipped_entries) = {
             let storage = self.storage.clone();
             let parsed = parsed.clone();
             let path = path.clone();
             let registry = registry.clone();
+            let strict = !self.config.allow_partial;
             tokio::task::spawn_blocking(move || {
                 let mut reader = open_bundle_reader(&path)?;
-                extract_crates(&storage, &mut reader, &parsed, &registry)
+                let mut skipped = Vec::new();
+                let prepared = extract_crates(
+                    &storage,
+                    &mut reader,
+                    &parsed,
+                    &registry,
+                    &mut skipped,
+                    strict,
+                )?;
+                Ok::<_, AppError>((prepared, skipped))
             })
             .await
             .map_err(join_error)??
         };
-        self.import_prepared(parsed, prepared, registry_code).await
+        self.import_prepared(parsed, prepared, skipped_entries, registry_code)
+            .await
     }
 
     /// 从磁盘扫描多卷导出产物重建单卷包语义，再按单卷流程逐条导入。
@@ -318,6 +365,8 @@ impl CargoRepositoryImportService {
         let mut crates_by_path: BTreeMap<String, CargoRepositoryBundleCrate> = BTreeMap::new();
         let mut checksums: BTreeMap<String, String> = BTreeMap::new();
         let mut prepared: Vec<PreparedCrate> = Vec::new();
+        let mut skipped_entries: Vec<CargoImportSkippedEntry> = Vec::new();
+        let strict = !self.config.allow_partial;
         for (position, path) in volume_paths.into_iter().enumerate() {
             let index = i32::try_from(position)
                 .unwrap_or(i32::MAX)
@@ -329,7 +378,7 @@ impl CargoRepositoryImportService {
                 .ok_or_else(|| AppError::new(ErrorCode::CargoRepositoryMultivolumeInvalid))?;
             let storage = self.storage.clone();
             let registry_clone = registry.clone();
-            let (parsed, extracted) = tokio::task::spawn_blocking(move || {
+            let (parsed, extracted, skipped) = tokio::task::spawn_blocking(move || {
                 verify_volume_file(&path, &expected, index)?;
                 let parsed = open_bundle(&path)?;
                 if parsed.manifest.format != CARGO_REPOSITORY_V2_FORMAT {
@@ -339,8 +388,16 @@ impl CargoRepositoryImportService {
                     ));
                 }
                 let mut reader = open_bundle_reader(&path)?;
-                let extracted = extract_crates(&storage, &mut reader, &parsed, &registry_clone)?;
-                Ok::<_, AppError>((parsed, extracted))
+                let mut skipped = Vec::new();
+                let extracted = extract_crates(
+                    &storage,
+                    &mut reader,
+                    &parsed,
+                    &registry_clone,
+                    &mut skipped,
+                    strict,
+                )?;
+                Ok::<_, AppError>((parsed, extracted, skipped))
             })
             .await
             .map_err(join_error)??;
@@ -351,6 +408,7 @@ impl CargoRepositoryImportService {
                 checksums.entry(path).or_insert(sha256);
             }
             prepared.extend(extracted);
+            skipped_entries.extend(skipped);
         }
         merged.crates = crates_by_path.values().cloned().collect();
         let parsed = ParsedBundle {
@@ -359,13 +417,15 @@ impl CargoRepositoryImportService {
             checksums,
             entries: Vec::new(),
         };
-        self.import_prepared(parsed, prepared, registry_code).await
+        self.import_prepared(parsed, prepared, skipped_entries, registry_code)
+            .await
     }
 
     async fn import_prepared(
         &self,
         parsed: ParsedBundle,
         prepared: Vec<PreparedCrate>,
+        mut skipped_entries: Vec<CargoImportSkippedEntry>,
         registry_code: &str,
     ) -> Result<ArtifactImportResponse, AppError> {
         let registry = resolve_registry(registry_code, &parsed.manifest)?;
@@ -386,7 +446,14 @@ impl CargoRepositoryImportService {
                 if existing_sha.eq_ignore_ascii_case(&item.sha256) {
                     skipped += 1;
                 } else {
+                    // 默认保留本地版本，只在响应里报告冲突，不覆盖也不中断整包导入。
                     conflicts += 1;
+                    skipped_entries.push(CargoImportSkippedEntry {
+                        path: item.declared.path.clone(),
+                        crate_name: item.declared.name.clone(),
+                        crate_version: item.declared.version.clone(),
+                        reason: SKIP_CONTENT_CONFLICT.to_owned(),
+                    });
                 }
                 remove_quietly(&self.storage, &item.relative_path);
                 continue;
@@ -454,6 +521,7 @@ impl CargoRepositoryImportService {
             imported,
             skipped,
             conflicts,
+            skipped_entries,
             completeness,
         })
     }
@@ -935,56 +1003,114 @@ fn validate_manifest_crates(
     Ok(map)
 }
 
+/// 记录一条被跳过的条目；能关联到清单声明时带上 crate 名称与版本。
+fn push_skipped(
+    skipped: &mut Vec<CargoImportSkippedEntry>,
+    path: &str,
+    declared: Option<&CargoRepositoryBundleCrate>,
+    reason: &str,
+) {
+    let (crate_name, crate_version) = match declared {
+        Some(item) => (item.name.clone(), item.version.clone()),
+        None => (String::new(), String::new()),
+    };
+    skipped.push(CargoImportSkippedEntry {
+        path: path.to_owned(),
+        crate_name,
+        crate_version,
+        reason: reason.to_owned(),
+    });
+}
+
 /// 逐条校验并落盘 crate 条目。
+///
+/// `strict = true`（对应 `cargo.import.allow_partial = false`）时任一条目异常都会中断导入；
+/// 默认非严格模式下，单条条目损坏只记录到 `skipped` 并继续处理后续条目。
 fn extract_crates<R: Read + Seek>(
     storage: &LocalStorage,
     reader: R,
     parsed: &ParsedBundle,
     registry: &str,
+    skipped: &mut Vec<CargoImportSkippedEntry>,
+    strict: bool,
 ) -> Result<Vec<PreparedCrate>, AppError> {
     let mut archive = ZipArchive::new(reader).map_err(zip_error)?;
     let mut prepared = Vec::new();
     let mut seen: BTreeSet<String> = BTreeSet::new();
     for entry in &parsed.entries {
         if entry.path == MANIFEST_ENTRY || entry.path == CHECKSUMS_ENTRY {
-            return Err(AppError::with_message(
+            let error = AppError::with_message(
                 ErrorCode::CargoRepositoryZipDuplicateEntry,
                 "Cargo 仓库 zip 存在重复的清单或校验和条目",
-            ));
+            );
+            if strict {
+                return Err(error);
+            }
+            push_skipped(skipped, &entry.path, None, SKIP_DUPLICATE_ENTRY);
+            continue;
         }
         let Some(declared) = parsed.crates_by_path.get(&entry.path) else {
-            return Err(AppError::with_message(
+            let error = AppError::with_message(
                 ErrorCode::CargoRepositoryZipUnexpectedEntry,
                 format!("Cargo 仓库 zip 存在未声明的条目: {}", entry.path),
-            ));
+            );
+            if strict {
+                return Err(error);
+            }
+            push_skipped(skipped, &entry.path, None, SKIP_UNEXPECTED_ENTRY);
+            continue;
         };
         if !entry.stored {
-            return Err(AppError::new(
-                ErrorCode::CargoRepositoryZipCompressionInvalid,
-            ));
+            if strict {
+                return Err(AppError::new(
+                    ErrorCode::CargoRepositoryZipCompressionInvalid,
+                ));
+            }
+            push_skipped(
+                skipped,
+                &entry.path,
+                Some(declared),
+                SKIP_COMPRESSION_INVALID,
+            );
+            continue;
         }
         if !seen.insert(entry.path.clone()) {
-            return Err(AppError::with_message(
+            let error = AppError::with_message(
                 ErrorCode::CargoRepositoryZipDuplicateEntry,
                 format!("Cargo 仓库 zip 存在重复 crate 条目: {}", entry.path),
-            ));
+            );
+            if strict {
+                return Err(error);
+            }
+            push_skipped(skipped, &entry.path, Some(declared), SKIP_DUPLICATE_ENTRY);
+            continue;
         }
         match parsed.checksums.get(&entry.path) {
             Some(checksum) if checksum.eq_ignore_ascii_case(&declared.sha256) => {}
             Some(_) => {
-                return Err(AppError::with_message(
+                let error = AppError::with_message(
                     ErrorCode::CargoRepositoryZipChecksumsMismatch,
                     format!(
                         "checksums.sha256 与 manifest SHA-256 不一致: {}",
                         entry.path
                     ),
-                ));
+                );
+                if strict {
+                    return Err(error);
+                }
+                push_skipped(skipped, &entry.path, Some(declared), SKIP_CHECKSUM_MISMATCH);
+                continue;
             }
             None => {
-                return Err(AppError::with_message(
+                let error = AppError::with_message(
                     ErrorCode::CargoRepositoryZipChecksumsMismatch,
                     format!("checksums.sha256 缺少 manifest 条目: {}", entry.path),
-                ));
+                );
+                if strict {
+                    return Err(error);
+                }
+                push_skipped(skipped, &entry.path, Some(declared), SKIP_CHECKSUM_MISMATCH);
+                continue;
             }
         }
         let file_name = safe_filename(Some(declared.file_name.as_str()));
@@ -1000,14 +1126,32 @@ fn extract_crates<R: Read + Seek>(
             Some(&declared.sha256),
         ) {
             Ok(value) => value,
-            Err(error) => return Err(map_verify_error(error)),
+            Err(error) => {
+                let error = map_verify_error(error);
+                if strict {
+                    return Err(error);
+                }
+                tracing::warn!(path = %entry.path, error = %error.message(), "Cargo 导入跳过摘要或大小校验失败的条目");
+                push_skipped(skipped, &entry.path, Some(declared), SKIP_CHECKSUM_MISMATCH);
+                continue;
+            }
         };
         let crate_path = storage.resolve(Path::new(&relative_path))?;
         let metadata = match read_metadata(&crate_path) {
             Ok(value) => value,
             Err(error) => {
                 remove_quietly(storage, &relative_path);
-                return Err(error);
+                if strict {
+                    return Err(error);
+                }
+                tracing::warn!(path = %entry.path, error = %error.message(), "Cargo 导入跳过元数据不可读的条目");
+                push_skipped(
+                    skipped,
+                    &entry.path,
+                    Some(declared),
+                    SKIP_METADATA_UNREADABLE,
+                );
+                continue;
             }
         };
         if CargoIndexPath::normalize_crate_name(&metadata.name)
@@ -1015,7 +1159,12 @@ fn extract_crates<R: Read + Seek>(
             || metadata.version != declared.version
         {
             remove_quietly(storage, &relative_path);
-            return Err(AppError::new(ErrorCode::CargoRepositoryZipMetadataMismatch));
+            let error = AppError::new(ErrorCode::CargoRepositoryZipMetadataMismatch);
+            if strict {
+                return Err(error);
+            }
+            push_skipped(skipped, &entry.path, Some(declared), SKIP_METADATA_MISMATCH);
+            continue;
         }
         let sha256 = stored.sha256.to_ascii_lowercase();
         prepared.push(PreparedCrate {

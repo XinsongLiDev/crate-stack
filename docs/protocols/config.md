@@ -151,7 +151,7 @@ login_url = ""
 update_last_used_time = true
 
 [cargo.import]
-allow_partial = false
+allow_partial = true
 batch_size = 100
 
 [cargo.merge]

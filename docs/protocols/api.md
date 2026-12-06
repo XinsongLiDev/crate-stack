@@ -994,9 +994,11 @@ Cargo 发布端点 `PUT /api/cargo/{registryCode}/api/v1/crates/new` 按 Cargo �
 - 已存在同 `(registry, crate, semver)` 且 SHA-256 相同的版本计入 `skipped`，不同计入 `conflicts`；命中已有 artifact（`kind = 1` 且 `sha256` 相同）时复用其存储路径，不重复落盘。
 - 新落盘路径为 `cargo/{registry}/imports/{uuid}-{fileName}`；登记 `artifact.source = 2`（CLI 上传）与 `crate_version.source = 3`。
 - 写入按 `cargo.import.batch_size`（默认 100）分批，每批一个事务；批次失败时删除该批已落盘文件。
-- `cargo.import.allow_partial = false`（默认）时，manifest 声明但包内缺失的条目返回 `CARGO_REPOSITORY_ZIP_MISSING_ENTRY`；为 `true` 时仅在完整性报告中列出。
+- `cargo.import.allow_partial = true`（默认）时单条条目异常不会中断整包导入：manifest 声明但包内缺失的条目计入完整性报告，包内未声明条目、非 STORED 压缩、重复条目、`checksums.sha256` 不符、元数据不可读或与声明不符的条目一律跳过，并在 `skippedEntries` 中逐条列出原因；设为 `false` 时任一条目异常都返回对应错误码（如 `CARGO_REPOSITORY_ZIP_MISSING_ENTRY`）并回滚已落盘文件。
 
-`ArtifactImportResponse`：`{imported, skipped, conflicts, completeness}`，计数均为 `i64`。
+`ArtifactImportResponse`：`{imported, skipped, conflicts, skippedEntries, completeness}`，计数均为 `i64`。
+
+`skippedEntries`（`CargoImportSkippedEntry[]`）：`{path, crateName, crateVersion, reason}`，按包内路径给出被跳过的条目与固定中文原因，覆盖 7 类：未声明条目、非 STORED 压缩、重复条目、`checksums.sha256` 不符或缺失、`Cargo.toml` 不可解析、元数据与声明不符、同版本不同内容（保留本地版本）。
 
 `completeness`（`CargoImportCompletenessReport`）：
 

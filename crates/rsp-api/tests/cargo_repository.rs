@@ -416,8 +416,69 @@ async fn import_without_file_is_rejected() {
     assert_eq!(body["code"], "UPLOAD_FILE_EMPTY");
 }
 
+/// 包内某条 crate 内容损坏时默认跳过该条并继续导入其余条目。
 #[tokio::test]
-async fn pack_rejects_non_crate_file() {
+async fn import_skips_corrupted_entry_and_keeps_others() {
+    let Some((state, _database, _root)) = prepare().await else {
+        return;
+    };
+    let alpha = crate_archive("alpha", "0.1.0");
+    let server = server(state);
+    let form = MultipartForm::new()
+        .add_part(
+            "files",
+            Part::bytes(alpha.clone()).file_name("alpha-0.1.0.crate"),
+        )
+        .add_part(
+            "files",
+            Part::bytes(crate_archive("beta", "0.2.0")).file_name("beta-0.2.0.crate"),
+        );
+    let packed = server
+        .post("/api/cargo-repositories/packed/bundles/pack")
+        .multipart(form)
+        .await;
+    packed.assert_status_ok();
+    let mut bytes = packed.as_bytes().to_vec();
+
+    // 把 alpha 的落盘内容翻转一个字节：字节数不变，但摘要与 manifest 不符。
+    let offset = bytes
+        .windows(alpha.len())
+        .position(|window| window == alpha.as_slice())
+        .expect("打包结果中应包含 alpha 原始内容");
+    let target = offset + alpha.len() / 2;
+    bytes[target] ^= 0xff;
+
+    let form = MultipartForm::new().add_part("file", Part::bytes(bytes).file_name("broken.zip"));
+    let imported = server
+        .post("/api/cargo-repositories/lenient/import")
+        .multipart(form)
+        .await;
+    imported.assert_status_ok();
+    let body: Value = imported.json();
+    assert_eq!(body["code"], "OK");
+    assert_eq!(body["data"]["imported"], 1, "beta 仍应正常导入");
+    let entries = body["data"]["skippedEntries"]
+        .as_array()
+        .expect("需要返回跳过明细");
+    assert_eq!(entries.len(), 1, "损坏的 alpha 应被跳过: {body}");
+    assert_eq!(entries[0]["crateName"], "alpha");
+    assert_eq!(
+        entries[0]["path"], "crates/alpha/0.1.0/alpha-0.1.0.crate",
+        "跳过明细必须带包内路径"
+    );
+    assert!(
+        entries[0]["reason"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("SHA-256"),
+        "内容被篡改应按摘要不符跳过: {}",
+        entries[0]["reason"]
+    );
+}
+
+/// 全部文件都不是 .crate 时逐个跳过，结果为空包。
+#[tokio::test]
+async fn pack_skips_non_crate_files_and_fails_when_empty() {
     let Some((state, _database, _root)) = prepare().await else {
         return;
     };

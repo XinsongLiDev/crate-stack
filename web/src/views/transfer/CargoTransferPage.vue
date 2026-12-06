@@ -226,6 +226,20 @@
             <el-descriptions-item label="缺失依赖">{{ importResult.completeness?.missingDependencyCount ?? 0 }}</el-descriptions-item>
             <el-descriptions-item label="未解析依赖">{{ importResult.completeness?.unresolvedDependencyCount ?? 0 }}</el-descriptions-item>
           </el-descriptions>
+          <div v-if="importSkippedRows.length" class="result-block">
+            <el-alert
+              type="warning"
+              :closable="false"
+              show-icon
+              :title="`有 ${importSkippedRows.length} 个条目被跳过，其余条目已正常导入`"
+            />
+            <el-table :data="importSkippedRows" size="small" border>
+              <el-table-column prop="path" label="包内路径" min-width="240" />
+              <el-table-column prop="crateName" label="crate" min-width="140" />
+              <el-table-column prop="crateVersion" label="版本" width="140" />
+              <el-table-column prop="reason" label="原因" min-width="220" />
+            </el-table>
+          </div>
         </el-tab-pane>
 
         <el-tab-pane label="本地打包" name="pack">
@@ -386,6 +400,9 @@ const volumeFilesSummary = computed(() => {
   const totalBytes = volumeFiles.value.reduce((sum, file) => sum + file.size, 0);
   return `${volumeFiles.value.length} 个卷 · ${formatBytes(totalBytes)}`;
 });
+
+/** 导入结果里被跳过的条目明细。 */
+const importSkippedRows = computed(() => importResult.value?.skippedEntries ?? []);
 
 /** 待打包文件摘要。 */
 const packFileSummary = computed(() => {

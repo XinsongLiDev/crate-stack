@@ -669,7 +669,11 @@ impl Default for CargoAuthConfig {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct CargoImportConfig {
-    /// 是否允许部分成功的导入继续推进。
+    /// 是否允许部分成功的导入继续推进，默认 `true`。
+    ///
+    /// 为 `true` 时，包内条目不完整（manifest 声明但 zip 缺失、单条摘要或元数据校验失败、
+    /// 同名 crate 内容冲突）只跳过并计入响应统计与完整性报告，不中断整包导入；
+    /// 显式设为 `false` 时这些情况直接返回错误并回滚已落盘文件。
     pub allow_partial: bool,
     /// 单批写入条数。
     pub batch_size: u32,
@@ -678,7 +682,7 @@ pub struct CargoImportConfig {
 impl Default for CargoImportConfig {
     fn default() -> Self {
         Self {
-            allow_partial: false,
+            allow_partial: true,
             batch_size: 100,
         }
     }
@@ -1234,7 +1238,7 @@ mod tests {
         assert!(!config.cargo.auth.enabled);
         assert!(config.cargo.auth.login_url.is_empty());
         assert!(config.cargo.auth.update_last_used_time);
-        assert!(!config.cargo.import.allow_partial);
+        assert!(config.cargo.import.allow_partial);
         assert_eq!(config.cargo.import.batch_size, 100);
         assert!(config.cargo.merge.proxy_index_enabled);
         assert_eq!(config.cargo.merge.proxy_index_max_bytes, 8_388_608);

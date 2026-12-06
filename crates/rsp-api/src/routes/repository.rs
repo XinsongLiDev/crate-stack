@@ -9,8 +9,8 @@ use axum::http::HeaderMap;
 use axum::response::Response;
 use axum::routing::{get, post};
 use rsp_cargo::{
-    ArtifactImportResponse, CargoImportCompletenessReport, CargoRepositoryExportSelection,
-    CargoRepositoryExportService, CargoRepositoryImportService,
+    ArtifactImportResponse, CargoImportCompletenessReport, CargoImportSkippedEntry,
+    CargoRepositoryExportSelection, CargoRepositoryExportService, CargoRepositoryImportService,
 };
 use rsp_common::{ApiResult, ErrorCode, PageResult};
 use rsp_platform::repository::{
@@ -338,6 +338,8 @@ pub struct RepositoryImportResponse {
     pub conflicts: i64,
     /// rustup 快照数量；Cargo 固定为 0。
     pub snapshots: i64,
+    /// Cargo 导入跳过条目明细；rustup 恒为空。
+    pub skipped_entries: Vec<CargoImportSkippedEntry>,
     /// Cargo 导入完整性报告；rustup 为空。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub completeness: Option<CargoImportCompletenessReport>,
@@ -352,6 +354,7 @@ impl RepositoryImportResponse {
             skipped: response.skipped,
             conflicts: response.conflicts,
             snapshots: 0,
+            skipped_entries: response.skipped_entries,
             completeness: Some(response.completeness),
         }
     }
@@ -367,6 +370,7 @@ impl RepositoryImportResponse {
             skipped: responses.iter().map(|item| item.skipped_files).sum(),
             conflicts: 0,
             snapshots: responses.len() as i64,
+            skipped_entries: Vec::new(),
             completeness: None,
         }
     }

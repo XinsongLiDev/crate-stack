@@ -307,11 +307,21 @@ export interface CargoImportCompletenessReport {
   unresolvedDependencies: CargoImportUnresolvedDependency[];
 }
 
+/** 导入时被跳过的条目及原因。 */
+export interface CargoImportSkippedEntry {
+  path: string;
+  crateName: string;
+  crateVersion: string;
+  reason: string;
+}
+
 /** Cargo 制品导入结果。 */
 export interface ArtifactImportResponse {
   imported: number;
   skipped: number;
   conflicts: number;
+  /** 被跳过条目的明细（结构性损坏条目与内容冲突）。 */
+  skippedEntries: CargoImportSkippedEntry[];
   completeness: CargoImportCompletenessReport | null;
 }
 
@@ -322,6 +332,7 @@ export interface RepositoryImportResponse {
   skipped: number;
   conflicts: number;
   snapshots: number;
+  skippedEntries: CargoImportSkippedEntry[];
   completeness: CargoImportCompletenessReport | null;
 }
 
