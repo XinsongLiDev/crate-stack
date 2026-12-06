@@ -346,6 +346,96 @@ async fn import_promotes_newer_version_and_keeps_newer_pointer() {
     assert_eq!(pointer.version, "1.84.0", "更新版本不应被旧版本覆盖");
 }
 
+/// 重复导入同一个包：快照不新增、包文件复用同一存储路径、已是最新的 channel 不再提升。
+#[tokio::test]
+async fn repeated_import_is_idempotent() {
+    let Some((state, database, root)) = prepare().await else {
+        return;
+    };
+    seed_snapshot(&database, &root, "1.85.0").await;
+    let server = server(Arc::clone(&state));
+    let exported = server.get("/api/rustup-repositories/rustup/export").await;
+    exported.assert_status_ok();
+    let bundle = exported.as_bytes().to_vec();
+    clear_snapshots(&database).await;
+
+    let form = MultipartForm::new()
+        .add_part("file", Part::bytes(bundle.clone()).file_name("bundle.tar"))
+        .add_part(
+            "selection",
+            Part::bytes(br#"{"promoteChannels":["stable"]}"#.to_vec()),
+        );
+    let first = server
+        .post("/api/rustup-repositories/rustup/import")
+        .multipart(form)
+        .await;
+    first.assert_status_ok();
+    let body: Value = first.json();
+    assert_eq!(body["data"][0]["importedFiles"], json!(1));
+    assert_eq!(body["data"][0]["promotedChannels"], json!(["stable"]));
+
+    let rows = rustup_snapshot::Entity::find()
+        .all(&database)
+        .await
+        .expect("查询快照失败");
+    assert_eq!(rows.len(), 1);
+    let snapshot_id = rows[0].id;
+    let files = rustup_package_file::Entity::find()
+        .all(&database)
+        .await
+        .expect("查询包文件失败");
+    assert_eq!(files.len(), 1);
+    let first_storage_path = files[0].storage_path.clone();
+    let first_sha = files[0].sha256.clone();
+    assert_eq!(files[0].status, 3);
+
+    // 第二次导入同一个包：命中可复用分支，不重写 blob、不新增行。
+    let form = MultipartForm::new()
+        .add_part("file", Part::bytes(bundle).file_name("bundle.tar"))
+        .add_part(
+            "selection",
+            Part::bytes(br#"{"promoteChannels":["stable"]}"#.to_vec()),
+        );
+    let second = server
+        .post("/api/rustup-repositories/rustup/import")
+        .multipart(form)
+        .await;
+    second.assert_status_ok();
+    let body: Value = second.json();
+    assert_eq!(body["data"][0]["importedFiles"], json!(0));
+    assert_eq!(body["data"][0]["reusedFiles"], json!(1));
+    assert_eq!(body["data"][0]["duplicateFiles"], json!(0));
+    assert_eq!(
+        body["data"][0]["promotedChannels"],
+        json!([]),
+        "channel 已指向同版本时重复导入不应再次提升"
+    );
+
+    let rows = rustup_snapshot::Entity::find()
+        .all(&database)
+        .await
+        .expect("查询快照失败");
+    assert_eq!(rows.len(), 1, "重复导入不应新增快照");
+    assert_eq!(rows[0].id, snapshot_id, "重复导入应复用同一快照");
+    assert_eq!(rows[0].downloaded_files, 1);
+
+    let files = rustup_package_file::Entity::find()
+        .all(&database)
+        .await
+        .expect("查询包文件失败");
+    assert_eq!(files.len(), 1, "重复导入不应新增包文件行");
+    assert_eq!(files[0].storage_path, first_storage_path);
+    assert_eq!(files[0].sha256, first_sha);
+    let relative = files[0]
+        .storage_path
+        .as_deref()
+        .expect("包文件应有存储路径");
+    assert!(
+        root.join(relative).is_file(),
+        "复用分支必须保留磁盘上的包文件"
+    );
+}
+
 #[tokio::test]
 async fn export_precheck_reports_volume_without_writing_files() {
     let Some((state, database, root)) = prepare().await else {

@@ -17,7 +17,7 @@ use axum_test::TestServer;
 use axum_test::multipart::{MultipartForm, Part};
 use rsp_api::AppState;
 use rsp_infra::entity::crate_version;
-use sea_orm::{DatabaseConnection, EntityTrait, PaginatorTrait};
+use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, PaginatorTrait, QueryFilter};
 use serde_json::{Value, json};
 
 /// 准备集成测试环境。
@@ -207,6 +207,74 @@ async fn export_then_import_roundtrip() {
         .await
         .expect("统计版本失败");
     assert_eq!(count, 2);
+}
+
+/// 同版本不同内容再次导入：不报错、不覆盖已有版本，只把差异计入 conflicts。
+#[tokio::test]
+async fn repeat_import_reports_conflict_without_overwriting() {
+    let Some((state, database, _root)) = prepare().await else {
+        return;
+    };
+    seed_demo(&state, &database).await;
+    let server = server(state);
+
+    let exported = server.get("/api/cargo-repositories/hosted/export").await;
+    exported.assert_status_ok();
+    let bundle = exported.as_bytes().to_vec();
+
+    // 目标仓库里预置同名同版本、但摘要不同的行，模拟「同一版本被重新打包」。
+    seed_version(
+        &database,
+        "conflict",
+        "demo",
+        "0.1.0",
+        "cargo/conflict/hosted/demo-0.1.0.crate",
+        16,
+        "0000000000000000000000000000000000000000000000000000000000000000",
+    )
+    .await;
+
+    let form =
+        MultipartForm::new().add_part("file", Part::bytes(bundle.clone()).file_name("bundle.zip"));
+    let imported = server
+        .post("/api/cargo-repositories/conflict/import")
+        .multipart(form)
+        .await;
+    imported.assert_status_ok();
+    let body: Value = imported.json();
+    assert_eq!(body["code"], "OK");
+    assert_eq!(body["data"]["imported"], 0);
+    assert_eq!(body["data"]["skipped"], 0);
+    assert_eq!(body["data"]["conflicts"], 1);
+
+    // 已有版本行不得被覆盖：摘要与存储路径保持原值。
+    let row = crate_version::Entity::find()
+        .filter(crate_version::Column::RegistryCode.eq("conflict"))
+        .one(&database)
+        .await
+        .expect("查询版本失败")
+        .expect("版本行应仍然存在");
+    assert_eq!(
+        row.sha256,
+        "0000000000000000000000000000000000000000000000000000000000000000"
+    );
+    assert_eq!(row.storage_path, "cargo/conflict/hosted/demo-0.1.0.crate");
+
+    // 再次导入同一个包：仍然稳定返回 conflicts=1，不会累加新行。
+    let form = MultipartForm::new().add_part("file", Part::bytes(bundle).file_name("bundle.zip"));
+    let again = server
+        .post("/api/cargo-repositories/conflict/import")
+        .multipart(form)
+        .await;
+    again.assert_status_ok();
+    let body: Value = again.json();
+    assert_eq!(body["data"]["conflicts"], 1);
+    let count = crate_version::Entity::find()
+        .filter(crate_version::Column::RegistryCode.eq("conflict"))
+        .count(&database)
+        .await
+        .expect("统计版本失败");
+    assert_eq!(count, 1, "重复导入冲突版本不得新增行");
 }
 
 #[tokio::test]
