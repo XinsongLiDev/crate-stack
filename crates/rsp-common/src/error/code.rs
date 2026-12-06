@@ -1,6 +1,6 @@
 //! 稳定错误码目录。
 //!
-//! 由 docs/protocols/errors.md 机械生成，共 291 条；错误码名称与默认 HTTP 状态
+//! 由 docs/protocols/errors.md 机械生成，共 298 条；错误码名称与默认 HTTP 状态
 //! 必须逐条，发布后不可重命名或复用。新增错误码时先改文档再同步本文件。
 //!
 //! 全部数据集中在文件末尾的单张 error_codes! 表里：变体、协议名称、默认 HTTP 状态、
@@ -357,6 +357,12 @@ error_codes! {
     WebhookUrlExists => ("WEBHOOK_URL_EXISTS", 409, "Webhook 回调地址已存在"),
     WebhookUrlInvalid => ("WEBHOOK_URL_INVALID", 400, "Webhook 回调地址不合法"),
     CargoPublishConcurrencyLimit => ("CARGO_PUBLISH_CONCURRENCY_LIMIT", 429, "Cargo 发布并发数已达上限，请稍后重试"),
+    CargoRepositoryVolumeSizeInvalid => ("CARGO_REPOSITORY_VOLUME_SIZE_INVALID", 400, "Cargo 导出分卷大小必须大于 0"),
+    CargoRepositoryVolumeSizeTooSmall => ("CARGO_REPOSITORY_VOLUME_SIZE_TOO_SMALL", 400, "Cargo 导出分卷大小不能小于 64MiB"),
+    CargoRepositoryMultivolumeFormatInvalid => ("CARGO_REPOSITORY_MULTIVOLUME_FORMAT_INVALID", 400, "Cargo 仓库多卷清单格式不兼容"),
+    CargoRepositoryMultivolumeInvalid => ("CARGO_REPOSITORY_MULTIVOLUME_INVALID", 400, "Cargo 仓库多卷清单无效"),
+    CargoRepositoryMultivolumeVolumeMissing => ("CARGO_REPOSITORY_MULTIVOLUME_VOLUME_MISSING", 400, "Cargo 仓库多卷导入缺少卷文件"),
+    CargoRepositoryMultivolumeVolumeMismatch => ("CARGO_REPOSITORY_MULTIVOLUME_VOLUME_MISMATCH", 400, "Cargo 仓库多卷文件与清单不一致"),
 }
 
 #[cfg(test)]
@@ -399,8 +405,8 @@ mod tests {
     }
 
     #[test]
-    fn catalog_has_292_entries() {
-        assert_eq!(ErrorCode::ALL.len(), 292);
+    fn catalog_has_298_entries() {
+        assert_eq!(ErrorCode::ALL.len(), 298);
     }
 
     #[test]

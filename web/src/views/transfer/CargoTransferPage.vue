@@ -66,6 +66,10 @@
             <el-form-item label="版本">
               <el-input v-model="taskForm.packageVersion" placeholder="可选" style="width: 160px" />
             </el-form-item>
+            <el-form-item label="单卷上限">
+              <el-input-number v-model="taskForm.maxVolumeSizeMb" :min="0" :max="102400" :step="64" controls-position="right" style="width: 160px" />
+              <span class="field-hint">MiB，0 表示单卷导出；非 0 时按该上限切分为多卷并额外产出卷清单</span>
+            </el-form-item>
           </el-form>
 
           <el-table v-if="taskRows.length" :data="taskRows" border stripe size="small">
@@ -127,7 +131,14 @@
             </div>
           </div>
           <el-form :inline="true" label-width="96px" class="query-form">
-            <el-form-item label="上传方式">
+            <el-form-item label="包类型">
+              <el-radio-group v-model="importSource">
+                <el-radio-button value="single">单卷包</el-radio-button>
+                <el-radio-button value="multi">多卷包</el-radio-button>
+              </el-radio-group>
+              <span class="field-hint">多卷包由导出任务切分，需同时上传卷清单与全部卷，单次请求提交，不走分片</span>
+            </el-form-item>
+            <el-form-item v-if="importSource === 'single'" label="上传方式">
               <el-radio-group v-model="importMode">
                 <el-radio-button value="auto">自动</el-radio-button>
                 <el-radio-button value="chunk">分片</el-radio-button>
@@ -135,7 +146,7 @@
               </el-radio-group>
               <span class="field-hint">自动模式下超过 64 MiB 的文件走分片；分片并发 3 路、单分片失败自动退避重试 3 次</span>
             </el-form-item>
-            <el-form-item v-if="importMode !== 'direct'" label="续传会话">
+            <el-form-item v-if="importSource === 'single' && importMode !== 'direct'" label="续传会话">
               <el-input v-model="resumeUploadId" placeholder="可选，已有上传会话 ID" clearable style="width: 260px" />
             </el-form-item>
           </el-form>
@@ -163,12 +174,30 @@
           </el-alert>
 
           <FilePicker
+            v-if="importSource === 'single'"
             accept=".zip"
             label="选择仓库包"
             placeholder="未选择仓库包（仅支持 .zip）"
             :summary="importFileSummary"
             @change="onImportFile"
           />
+          <div v-else class="picker-stack">
+            <FilePicker
+              accept=".json"
+              label="卷清单"
+              placeholder="未选择卷清单（*-manifest.json）"
+              :summary="manifestSummary"
+              @change="onManifestFile"
+            />
+            <FilePicker
+              accept=".zip"
+              multiple
+              label="卷文件"
+              placeholder="按清单顺序选择全部卷（.zip，可多选）"
+              :summary="volumeFilesSummary"
+              @change="onVolumeFiles"
+            />
+          </div>
 
           <el-progress
             v-if="uploading && uploadPercent > 0"
@@ -236,6 +265,7 @@ import {
   exportCargoBundle,
   fetchCargoExportTask,
   importCargoBundle,
+  importCargoMultiVolume,
   packCargoBundle
 } from '@/api/cargo';
 import {
@@ -286,11 +316,17 @@ const exportForm = reactive({
   source: undefined as number | undefined,
   strict: true
 });
-const taskForm = reactive({ packageName: '', packageVersion: '' });
+const taskForm = reactive({ packageName: '', packageVersion: '', maxVolumeSizeMb: 0 });
 const taskRows = ref<JobResponse[]>([]);
 const importResult = ref<ArtifactImportResponse | null>(null);
 const packFiles = ref<File[]>([]);
 const selectedFile = ref<File | null>(null);
+/** 多卷导入的卷清单文件。 */
+const manifestFile = ref<File | null>(null);
+/** 多卷导入的卷文件，顺序必须与清单一致。 */
+const volumeFiles = ref<File[]>([]);
+/** 包类型：single 为单卷 zip（支持分片续传），multi 为卷清单加全部卷。 */
+const importSource = ref<'single' | 'multi'>('single');
 /** 上传方式：auto 按文件大小自动选择，chunk 强制分片，direct 强制单次直传。 */
 const importMode = ref<'auto' | 'chunk' | 'direct'>('auto');
 const resumeUploadId = ref('');
@@ -336,6 +372,21 @@ const importFileSummary = computed(() => {
   return `${file.name} · ${formatBytes(file.size)} · ${willUseChunkUpload.value ? '分片上传' : '直传'}`;
 });
 
+/** 多卷导入的卷清单摘要。 */
+const manifestSummary = computed(() => {
+  const file = manifestFile.value;
+  return file ? `${file.name} · ${formatBytes(file.size)}` : '';
+});
+
+/** 多卷导入的卷文件摘要，同时提示顺序要求。 */
+const volumeFilesSummary = computed(() => {
+  if (!volumeFiles.value.length) {
+    return '';
+  }
+  const totalBytes = volumeFiles.value.reduce((sum, file) => sum + file.size, 0);
+  return `${volumeFiles.value.length} 个卷 · ${formatBytes(totalBytes)}`;
+});
+
 /** 待打包文件摘要。 */
 const packFileSummary = computed(() => {
   const totalBytes = packFiles.value.reduce((sum, file) => sum + file.size, 0);
@@ -344,14 +395,7 @@ const packFileSummary = computed(() => {
 
 /** 解析导出任务结果中的产物列表。 */
 function artifactsOf(row: JobResponse): CargoExportArtifact[] {
-  if (!row.resultJson) {
-    return [];
-  }
-  try {
-    return (JSON.parse(row.resultJson) as CargoExportTaskResult).artifacts ?? [];
-  } catch {
-    return [];
-  }
+  return taskResultOf(row)?.artifacts ?? [];
 }
 
 /** 下载导出任务中的单个制品。 */
@@ -400,7 +444,8 @@ async function createTask(): Promise<void> {
     const job = await createCargoExportTask({
       registryCode: registryCode.value,
       packageName: taskForm.packageName || undefined,
-      packageVersion: taskForm.packageVersion || undefined
+      packageVersion: taskForm.packageVersion || undefined,
+      maxVolumeSizeBytes: taskForm.maxVolumeSizeMb > 0 ? taskForm.maxVolumeSizeMb * 1024 * 1024 : undefined
     });
     taskRows.value = [job, ...taskRows.value];
     ElMessage.success(`已创建导出任务 #${job.id}`);
@@ -418,9 +463,22 @@ async function refreshTask(row: JobResponse): Promise<void> {
   }
 }
 
-/** 下载导出任务产物。 */
+/** 解析导出任务结果：找不到结果时返回 null。 */
+function taskResultOf(row: JobResponse): CargoExportTaskResult | null {
+  if (!row.resultJson) {
+    return null;
+  }
+  try {
+    return JSON.parse(row.resultJson) as CargoExportTaskResult;
+  } catch {
+    return null;
+  }
+}
+
+/** 下载导出任务主产物：单卷为 zip，多卷为卷清单 json，文件名以任务结果为准。 */
 async function downloadTask(row: JobResponse): Promise<void> {
-  await downloadCargoExportTask(row.id, `cargo-export-${row.id}.zip`);
+  const fileName = taskResultOf(row)?.fileName || `cargo-export-${row.id}.zip`;
+  await downloadCargoExportTask(row.id, fileName);
 }
 
 /** 读取本仓库的续传记录并向服务端确认会话是否仍然有效。 */
@@ -482,6 +540,18 @@ function onImportFile(files: File[]): void {
   importResult.value = null;
 }
 
+/** 选择多卷导入的卷清单。 */
+function onManifestFile(files: File[]): void {
+  manifestFile.value = files[0] ?? null;
+  importResult.value = null;
+}
+
+/** 选择多卷导入的卷文件：按文件名里的 volume 序号排序，避免用户多选顺序错乱。 */
+function onVolumeFiles(files: File[]): void {
+  volumeFiles.value = [...files].sort((left, right) => left.name.localeCompare(right.name, undefined, { numeric: true }));
+  importResult.value = null;
+}
+
 /** 选择待打包文件。 */
 function onPackFiles(files: File[]): void {
   packFiles.value = files;
@@ -491,6 +561,10 @@ function onPackFiles(files: File[]): void {
 async function importBundle(): Promise<void> {
   if (!registryCode.value) {
     ElMessage.warning('请选择仓库');
+    return;
+  }
+  if (importSource.value === 'multi') {
+    await importMultiVolume();
     return;
   }
   if (!selectedFile.value) {
@@ -512,6 +586,29 @@ async function importBundle(): Promise<void> {
   } finally {
     importing.value = false;
     uploading.value = false;
+  }
+}
+
+/** 导入多卷离线包：卷清单与全部卷一次性提交，服务端按清单校验字节数与摘要。 */
+async function importMultiVolume(): Promise<void> {
+  if (!manifestFile.value) {
+    ElMessage.warning('请选择卷清单');
+    return;
+  }
+  if (!volumeFiles.value.length) {
+    ElMessage.warning('请选择卷文件');
+    return;
+  }
+  importing.value = true;
+  uploadPercent.value = 0;
+  uploadHint.value = '';
+  try {
+    importResult.value = await importCargoMultiVolume(registryCode.value, manifestFile.value, volumeFiles.value);
+    ElMessage.success('多卷导入完成');
+    manifestFile.value = null;
+    volumeFiles.value = [];
+  } finally {
+    importing.value = false;
   }
 }
 

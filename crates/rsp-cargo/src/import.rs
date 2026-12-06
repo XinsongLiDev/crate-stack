@@ -5,7 +5,7 @@ use std::fs::File;
 use std::io::{BufReader, Read, Seek};
 use std::path::{Path, PathBuf};
 
-use chrono::Utc;
+use chrono::{DateTime, FixedOffset, Utc};
 use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, Set, TransactionTrait};
 use serde::{Deserialize, Serialize};
 use zip::{CompressionMethod, ZipArchive};
@@ -18,8 +18,10 @@ use rsp_infra::storage::LocalStorage;
 
 use crate::bundle::{
     ARTIFACT_KIND_CARGO_CRATE, CARGO_REPOSITORY_V2_FORMAT, CHECKSUMS_ENTRY, CRATE_CONTENT_TYPE,
-    CargoRepositoryBundleCrate, CargoRepositoryBundleManifest, MANIFEST_ENTRY, MAX_MANIFEST_BYTES,
-    expected_bundle_path, safe_filename, validate_safe_zip_entry_path,
+    CargoRepositoryBundleCrate, CargoRepositoryBundleManifest, CargoRepositoryMultiVolumeManifest,
+    CargoRepositoryVolumeMetadata, MANIFEST_ENTRY, MAX_MANIFEST_BYTES, MULTIVOLUME_FORMAT,
+    MULTIVOLUME_VERSION, expected_bundle_path, file_digest, safe_filename,
+    validate_safe_zip_entry_path,
 };
 use crate::index::CargoIndexPath;
 use crate::manifest::{CrateMetadata, read_metadata};
@@ -269,6 +271,93 @@ impl CargoRepositoryImportService {
             })
             .await
             .map_err(join_error)??
+        };
+        self.import_prepared(parsed, prepared, registry_code).await
+    }
+
+    /// 从磁盘扫描多卷导出产物重建单卷包语义，再按单卷流程逐条导入。
+    ///
+    /// 卷清单（`*-manifest.json`）给出各卷文件名、字节数与 SHA-256；本方法先校验，
+    /// 再把每一卷的 manifest 与 checksums 合并为一个 `ParsedBundle`，仅用其中
+    /// `crates_by_path` 做判断，随后逐卷 `extract_crates` 并复用 `import_prepared`，
+    /// 从而避免为了多卷引入第二套入库事务逻辑。
+    pub async fn import_multi_volume_from_paths(
+        &self,
+        manifest_path: PathBuf,
+        volume_paths: Vec<PathBuf>,
+        registry_code: &str,
+    ) -> Result<ArtifactImportResponse, AppError> {
+        let manifest = {
+            let manifest_path = manifest_path.clone();
+            tokio::task::spawn_blocking(move || read_multi_volume_manifest(&manifest_path))
+                .await
+                .map_err(join_error)??
+        };
+        if volume_paths.is_empty() {
+            return Err(AppError::new(
+                ErrorCode::CargoRepositoryMultivolumeVolumeMissing,
+            ));
+        }
+        if volume_paths.len() != manifest.volumes.len() {
+            return Err(AppError::with_message(
+                ErrorCode::CargoRepositoryMultivolumeInvalid,
+                format!(
+                    "卷文件数量与清单不一致：清单 {} 卷，上传 {} 卷",
+                    manifest.volumes.len(),
+                    volume_paths.len()
+                ),
+            ));
+        }
+        let registry = resolve_registry_code(registry_code, &manifest.repository_code)?;
+        let mut merged = CargoRepositoryBundleManifest {
+            format: CARGO_REPOSITORY_V2_FORMAT.to_owned(),
+            repository_code: registry.clone(),
+            created_at: manifest.created_at,
+            crates: Vec::new(),
+        };
+        let mut crates_by_path: BTreeMap<String, CargoRepositoryBundleCrate> = BTreeMap::new();
+        let mut checksums: BTreeMap<String, String> = BTreeMap::new();
+        let mut prepared: Vec<PreparedCrate> = Vec::new();
+        for (position, path) in volume_paths.into_iter().enumerate() {
+            let index = i32::try_from(position)
+                .unwrap_or(i32::MAX)
+                .saturating_add(1);
+            let expected = manifest
+                .volumes
+                .get(position)
+                .cloned()
+                .ok_or_else(|| AppError::new(ErrorCode::CargoRepositoryMultivolumeInvalid))?;
+            let storage = self.storage.clone();
+            let registry_clone = registry.clone();
+            let (parsed, extracted) = tokio::task::spawn_blocking(move || {
+                verify_volume_file(&path, &expected, index)?;
+                let parsed = open_bundle(&path)?;
+                if parsed.manifest.format != CARGO_REPOSITORY_V2_FORMAT {
+                    return Err(AppError::with_message(
+                        ErrorCode::CargoRepositoryMultivolumeFormatInvalid,
+                        format!("第 {index} 卷的清单格式不兼容"),
+                    ));
+                }
+                let mut reader = open_bundle_reader(&path)?;
+                let extracted = extract_crates(&storage, &mut reader, &parsed, &registry_clone)?;
+                Ok::<_, AppError>((parsed, extracted))
+            })
+            .await
+            .map_err(join_error)??;
+            for entry in parsed.manifest.crates {
+                crates_by_path.entry(entry.path.clone()).or_insert(entry);
+            }
+            for (path, sha256) in parsed.checksums {
+                checksums.entry(path).or_insert(sha256);
+            }
+            prepared.extend(extracted);
+        }
+        merged.crates = crates_by_path.values().cloned().collect();
+        let parsed = ParsedBundle {
+            manifest: merged,
+            crates_by_path,
+            checksums,
+            entries: Vec::new(),
         };
         self.import_prepared(parsed, prepared, registry_code).await
     }
@@ -565,6 +654,98 @@ impl CargoRepositoryImportService {
             unresolved_dependencies,
         })
     }
+}
+
+/// 多卷导入时从卷清单中读到的最小信息集。
+#[derive(Debug, Clone)]
+struct ScannedMultiVolume {
+    /// 清单声明的仓库编码。
+    repository_code: String,
+    /// 清单生成时间。
+    created_at: DateTime<FixedOffset>,
+    /// 卷条目，按卷序排列。
+    volumes: Vec<CargoRepositoryVolumeMetadata>,
+}
+
+/// 读取并校验多卷清单（`*-manifest.json`）。
+fn read_multi_volume_manifest(path: &Path) -> Result<ScannedMultiVolume, AppError> {
+    let bytes = std::fs::read(path).map_err(io_error)?;
+    if bytes.len() > MAX_MANIFEST_BYTES {
+        return Err(AppError::new(ErrorCode::CargoRepositoryMultivolumeInvalid));
+    }
+    let value: serde_json::Value = serde_json::from_slice(&bytes).map_err(|_| {
+        AppError::with_message(
+            ErrorCode::CargoRepositoryMultivolumeInvalid,
+            "多卷清单内容无法解析",
+        )
+    })?;
+    let format = value.get("format").and_then(|item| item.as_str());
+    if format != Some(MULTIVOLUME_FORMAT) {
+        return Err(AppError::with_message(
+            ErrorCode::CargoRepositoryMultivolumeFormatInvalid,
+            format!("多卷清单格式必须为 {MULTIVOLUME_FORMAT}"),
+        ));
+    }
+    let manifest: CargoRepositoryMultiVolumeManifest =
+        serde_json::from_value(value).map_err(|_| {
+            AppError::with_message(
+                ErrorCode::CargoRepositoryMultivolumeInvalid,
+                "多卷清单字段不完整",
+            )
+        })?;
+    if manifest.version != MULTIVOLUME_VERSION {
+        return Err(AppError::with_message(
+            ErrorCode::CargoRepositoryMultivolumeFormatInvalid,
+            format!("多卷清单版本必须为 {MULTIVOLUME_VERSION}"),
+        ));
+    }
+    if manifest.volumes.is_empty() {
+        return Err(AppError::new(
+            ErrorCode::CargoRepositoryMultivolumeVolumeMissing,
+        ));
+    }
+    if manifest.total_volumes != i32::try_from(manifest.volumes.len()).unwrap_or(i32::MAX) {
+        return Err(AppError::with_message(
+            ErrorCode::CargoRepositoryMultivolumeInvalid,
+            "多卷清单 total_volumes 与 volumes 数量不一致",
+        ));
+    }
+    for (position, volume) in manifest.volumes.iter().enumerate() {
+        let expected_index = i32::try_from(position)
+            .unwrap_or(i32::MAX)
+            .saturating_add(1);
+        if volume.volume_index != expected_index
+            || volume.file_name.trim().is_empty()
+            || volume.size_bytes <= 0
+            || !is_sha256(&volume.sha256)
+        {
+            return Err(AppError::with_message(
+                ErrorCode::CargoRepositoryMultivolumeInvalid,
+                format!("第 {expected_index} 卷的清单条目不合法"),
+            ));
+        }
+    }
+    Ok(ScannedMultiVolume {
+        repository_code: manifest.repository_code,
+        created_at: manifest.created_at,
+        volumes: manifest.volumes,
+    })
+}
+
+/// 校验卷文件字节数与 SHA-256 是否与清单一致。
+fn verify_volume_file(
+    path: &Path,
+    expected: &CargoRepositoryVolumeMetadata,
+    index: i32,
+) -> Result<(), AppError> {
+    let (size_bytes, sha256) = file_digest(path)?;
+    if size_bytes != expected.size_bytes || !sha256.eq_ignore_ascii_case(&expected.sha256) {
+        return Err(AppError::with_message(
+            ErrorCode::CargoRepositoryMultivolumeVolumeMismatch,
+            format!("第 {index} 卷与清单记录的字节数或摘要不一致"),
+        ));
+    }
+    Ok(())
 }
 
 /// 打开磁盘上的仓库包并解析清单。
@@ -946,8 +1127,13 @@ fn resolve_registry(
     registry_code: &str,
     manifest: &CargoRepositoryBundleManifest,
 ) -> Result<String, AppError> {
+    resolve_registry_code(registry_code, &manifest.repository_code)
+}
+
+/// 按入参优先、清单兜底的顺序解析目标 registry。
+fn resolve_registry_code(registry_code: &str, manifest_code: &str) -> Result<String, AppError> {
     if registry_code.trim().is_empty() {
-        normalize_registry_code(&manifest.repository_code)
+        normalize_registry_code(manifest_code)
     } else {
         normalize_registry_code(registry_code)
     }

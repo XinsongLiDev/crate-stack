@@ -36,6 +36,14 @@ pub const ARTIFACT_KIND_CARGO_CRATE: i32 = 1;
 pub const CRATE_CONTENT_TYPE: &str = "application/gzip";
 /// 导出包内容类型。
 pub const BUNDLE_CONTENT_TYPE: &str = "application/octet-stream";
+/// 多卷导出清单格式标识。
+pub const MULTIVOLUME_FORMAT: &str = "rust-rsp-cargo-repository-v2-multivolume";
+/// 多卷导出清单版本。
+pub const MULTIVOLUME_VERSION: i32 = 1;
+/// 单卷大小下限（64 MiB），与 rustup 多卷导出一致。
+pub const MIN_VOLUME_SIZE_BYTES: i64 = 64 * 1024 * 1024;
+/// 单个 zip 条目的固定开销（本地文件头与中央目录），用于切卷估算。
+const ZIP_ENTRY_OVERHEAD_BYTES: i64 = 256;
 
 /// Cargo 仓库包清单。
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -103,6 +111,86 @@ pub struct CargoRepositoryExportBundleResult {
     pub skipped_missing_count: i32,
     /// 仓库编码。
     pub registry_code: String,
+}
+
+/// 多卷导出清单中的单卷条目。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct CargoRepositoryVolumeMetadata {
+    /// 卷序号，从 1 开始。
+    pub volume_index: i32,
+    /// 卷文件名，位于 `exports/` 目录。
+    pub file_name: String,
+    /// 文件字节数。
+    pub size_bytes: i64,
+    /// 文件 SHA-256。
+    pub sha256: String,
+    /// 卷内 crate 数量。
+    pub crate_count: i32,
+}
+
+/// 多卷导出清单，命名为 `{prefix}-manifest.json`，被导出保留策略整组识别。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct CargoRepositoryMultiVolumeManifest {
+    /// 格式标识，固定为 [`MULTIVOLUME_FORMAT`]。
+    pub format: String,
+    /// 清单版本，固定为 [`MULTIVOLUME_VERSION`]。
+    pub version: i32,
+    /// 仓库编码。
+    pub repository_code: String,
+    /// 生成时间。
+    pub created_at: DateTime<FixedOffset>,
+    /// 卷总数。
+    pub total_volumes: i32,
+    /// 单卷大小上限（字节）。
+    pub max_volume_size_bytes: i64,
+    /// 全部卷内 crate 数量之和。
+    pub crate_count: i32,
+    /// 卷列表，按 `volume_index` 升序。
+    pub volumes: Vec<CargoRepositoryVolumeMetadata>,
+}
+
+/// 多卷导出的单卷文件。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct CargoRepositoryVolumeFile {
+    /// 卷序号，从 1 开始。
+    pub volume_index: i32,
+    /// 相对存储路径。
+    pub relative_path: String,
+    /// 文件名。
+    pub file_name: String,
+    /// 文件字节数。
+    pub size_bytes: i64,
+    /// 文件 SHA-256。
+    pub sha256: String,
+    /// 卷内 crate 数量。
+    pub crate_count: i32,
+}
+
+/// 多卷导出结果。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct CargoRepositoryMultiVolumeExportResult {
+    /// 仓库编码。
+    pub registry_code: String,
+    /// 单卷大小上限（字节）。
+    pub max_volume_size_bytes: i64,
+    /// 导出的 crate 总数。
+    pub crate_count: i32,
+    /// 宽松模式下跳过的缺失文件数量。
+    pub skipped_missing_count: i32,
+    /// 清单相对存储路径。
+    pub manifest_relative_path: String,
+    /// 清单文件名。
+    pub manifest_file_name: String,
+    /// 清单字节数。
+    pub manifest_size_bytes: i64,
+    /// 清单 SHA-256。
+    pub manifest_sha256: String,
+    /// 卷文件列表。
+    pub volumes: Vec<CargoRepositoryVolumeFile>,
 }
 
 /// 内存中已就绪的导出包。
@@ -222,6 +310,51 @@ pub fn bundle_file_name(registry_code: &str, now: DateTime<Utc>) -> String {
     )
 }
 
+/// 构造多卷导出文件名前缀（不含扩展名）。
+pub fn bundle_prefix(registry_code: &str, now: DateTime<Utc>) -> String {
+    format!(
+        "rust-rsp-cargo-{}-{}-{}",
+        registry_code,
+        now.format("%Y%m%d%H%M%S"),
+        uuid::Uuid::new_v4()
+    )
+}
+
+/// 构造多卷卷文件名。
+pub fn volume_file_name(prefix: &str, volume_index: i32) -> String {
+    format!("{prefix}-volume-{volume_index}.zip")
+}
+
+/// 构造多卷清单文件名，后缀必须是 `-manifest.json` 才能被导出保留策略整组清理。
+pub fn multi_volume_manifest_file_name(prefix: &str) -> String {
+    format!("{prefix}-manifest.json")
+}
+
+/// 按单卷上限把条目切成若干组，返回每组的条目下标区间。
+///
+/// 单卷至少容纳一个条目：某个 crate 本身大于上限时该卷会超限，而不是产生空卷。
+pub fn plan_volume_groups(entries: &[BundleEntry], max_volume_size_bytes: i64) -> Vec<Vec<usize>> {
+    let mut groups: Vec<Vec<usize>> = Vec::new();
+    let mut current: Vec<usize> = Vec::new();
+    let mut current_bytes = EXPORT_METADATA_RESERVE_BYTES;
+    for (index, entry) in entries.iter().enumerate() {
+        let size = entry
+            .crate_entry
+            .size_bytes
+            .saturating_add(ZIP_ENTRY_OVERHEAD_BYTES);
+        if !current.is_empty() && current_bytes.saturating_add(size) > max_volume_size_bytes {
+            groups.push(std::mem::take(&mut current));
+            current_bytes = EXPORT_METADATA_RESERVE_BYTES;
+        }
+        current_bytes = current_bytes.saturating_add(size);
+        current.push(index);
+    }
+    if !current.is_empty() {
+        groups.push(current);
+    }
+    groups
+}
+
 /// 计算文件 SHA-256 与字节数。
 pub fn file_digest(path: &Path) -> Result<(i64, String), AppError> {
     let mut file = std::fs::File::open(path).map_err(io_error)?;
@@ -240,10 +373,14 @@ pub fn file_digest(path: &Path) -> Result<(i64, String), AppError> {
 }
 
 /// 在写入过程中同步计算 SHA-256 与字节数，并把 Seek 委托给底层文件。
+///
+/// zip 写入器在 finish() 前会回退到文件头回填大小与 CRC，这种重写会让增量摘要失效，
+/// 因此一旦发生回退 seek 就置位 rewound，由调用方改为读盘复核。
 struct HashingFile {
     file: std::fs::File,
     hasher: Sha256,
     size: i64,
+    rewound: bool,
 }
 
 impl HashingFile {
@@ -252,12 +389,14 @@ impl HashingFile {
             file,
             hasher: Sha256::new(),
             size: 0,
+            rewound: false,
         }
     }
 
-    fn finish(self) -> (std::fs::File, i64, String) {
+    /// 返回底层文件、增量字节数、增量摘要，以及增量结果是否可信。
+    fn finish(self) -> (std::fs::File, i64, String, bool) {
         let digest = hex::encode(self.hasher.finalize());
-        (self.file, self.size, digest)
+        (self.file, self.size, digest, !self.rewound)
     }
 }
 
@@ -276,7 +415,11 @@ impl Write for HashingFile {
 
 impl Seek for HashingFile {
     fn seek(&mut self, position: SeekFrom) -> std::io::Result<u64> {
-        self.file.seek(position)
+        let target = self.file.seek(position)?;
+        if target < u64::try_from(self.size).unwrap_or(u64::MAX) {
+            self.rewound = true;
+        }
+        Ok(target)
     }
 }
 
@@ -395,6 +538,102 @@ impl CargoRepositoryExportService {
             crate_count,
             skipped_missing_count,
             registry_code,
+        })
+    }
+
+    /// 按单卷大小上限生成多卷 v2 仓库包，并写出 `{prefix}-manifest.json`。
+    ///
+    /// 每卷自包含 `manifest.json` 与 `checksums.sha256`，可以单独校验、单独下载；
+    /// 卷内条目按 crate 逐条累加，超过 `max_volume_size_bytes` 时切卷。
+    /// 只有一卷时仍写多卷清单，便于调用方统一按清单下载。
+    pub async fn create_multi_volume(
+        &self,
+        selection: CargoRepositoryExportSelection,
+        max_volume_size_bytes: i64,
+    ) -> Result<CargoRepositoryMultiVolumeExportResult, AppError> {
+        if max_volume_size_bytes <= 0 {
+            return Err(AppError::new(ErrorCode::CargoRepositoryVolumeSizeInvalid));
+        }
+        if max_volume_size_bytes < MIN_VOLUME_SIZE_BYTES {
+            return Err(AppError::new(ErrorCode::CargoRepositoryVolumeSizeTooSmall));
+        }
+        let selection = normalize_selection(selection)?;
+        let registry_code = selection.registry_code.clone().unwrap_or_default();
+        let mut query = VersionEntity::find()
+            .filter(VersionColumn::RegistryCode.eq(registry_code.clone()))
+            .order_by_asc(VersionColumn::CrateName)
+            .order_by_asc(VersionColumn::CrateVersion);
+        if let Some(package_name) = selection.package_name.as_deref() {
+            query = query.filter(VersionColumn::CrateName.eq(package_name));
+        }
+        if let Some(package_version) = selection.package_version.as_deref() {
+            query = query.filter(VersionColumn::CrateVersion.eq(package_version));
+        }
+        if let Some(source) = selection.source {
+            query = query.filter(VersionColumn::Source.eq(source));
+        }
+        let versions = query.all(&self.db).await.map_err(map_db_error)?;
+        if versions.is_empty() {
+            return Err(AppError::with_message(
+                ErrorCode::CargoRepositoryExportEmpty,
+                "没有匹配导出条件的 Cargo crate",
+            ));
+        }
+        let strict = selection.strict.unwrap_or(true);
+        let storage = self.storage.clone();
+        let (entries, skipped_missing_count) =
+            tokio::task::spawn_blocking(move || prepare_entries_with(&storage, &versions, strict))
+                .await
+                .map_err(join_error)??;
+        if entries.is_empty() {
+            return Err(AppError::with_message(
+                ErrorCode::CargoRepositoryExportEmpty,
+                "所有匹配的 Cargo crate 文件均缺失，无法生成导出包",
+            ));
+        }
+        let crate_count = entries.len() as i32;
+        let estimated_bytes = entries
+            .iter()
+            .fold(EXPORT_METADATA_RESERVE_BYTES, |total, entry| {
+                total.saturating_add(entry.crate_entry.size_bytes)
+            });
+        let lease = self.acquire_capacity(estimated_bytes)?;
+        let prefix = bundle_prefix(&registry_code, Utc::now());
+        let storage = self.storage.clone();
+        let written = {
+            let prefix = prefix.clone();
+            let registry = registry_code.clone();
+            let entries = entries.clone();
+            let limit = max_volume_size_bytes;
+            tokio::task::spawn_blocking(move || {
+                write_multi_volume_bundle(&storage, &prefix, &registry, &entries, limit)
+            })
+            .await
+            .map_err(join_error)??
+        };
+        drop(lease);
+        let volumes: Vec<CargoRepositoryVolumeFile> = written
+            .volumes
+            .into_iter()
+            .map(|volume| CargoRepositoryVolumeFile {
+                volume_index: volume.volume_index,
+                relative_path: format!("exports/{}", volume.file_name),
+                file_name: volume.file_name,
+                size_bytes: volume.size_bytes,
+                sha256: volume.sha256,
+                crate_count: volume.crate_count,
+            })
+            .collect();
+        Ok(CargoRepositoryMultiVolumeExportResult {
+            registry_code,
+            max_volume_size_bytes,
+            crate_count,
+            skipped_missing_count,
+            manifest_relative_path: format!("exports/{}", written.manifest_file_name),
+            manifest_file_name: written.manifest_file_name,
+            manifest_size_bytes: written.manifest_size_bytes,
+            manifest_sha256: written.manifest_sha256,
+            volumes,
         })
     }
 
@@ -557,9 +796,149 @@ fn write_bundle_inner(
         std::io::copy(&mut source, &mut zip).map_err(io_error)?;
     }
     let hashing = zip.finish().map_err(zip_error)?;
-    let (file, size_bytes, sha256) = hashing.finish();
+    let (file, size_bytes, sha256, trusted) = hashing.finish();
     file.sync_all().map_err(io_error)?;
-    Ok((size_bytes, sha256))
+    drop(file);
+    if trusted {
+        return Ok((size_bytes, sha256));
+    }
+    // 写入过程中发生过回退覆盖，增量摘要不再代表落盘内容，改为读盘复核。
+    file_digest(temp_path)
+}
+
+/// 已写出的卷文件摘要（供清单与测试复用）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct WrittenVolume {
+    volume_index: i32,
+    file_name: String,
+    size_bytes: i64,
+    sha256: String,
+    crate_count: i32,
+}
+
+/// 多卷写出结果。
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct WrittenMultiVolume {
+    manifest_file_name: String,
+    manifest_size_bytes: i64,
+    manifest_sha256: String,
+    volumes: Vec<WrittenVolume>,
+}
+
+/// 写出多卷包与清单；任一步失败时回滚已发布的卷和清单。
+fn write_multi_volume_bundle(
+    storage: &LocalStorage,
+    prefix: &str,
+    registry_code: &str,
+    entries: &[BundleEntry],
+    max_volume_size_bytes: i64,
+) -> Result<WrittenMultiVolume, AppError> {
+    let groups = plan_volume_groups(entries, max_volume_size_bytes);
+    if groups.is_empty() {
+        return Err(AppError::new(ErrorCode::CargoRepositoryExportEmpty));
+    }
+    let mut volumes: Vec<WrittenVolume> = Vec::new();
+    for (offset, group) in groups.iter().enumerate() {
+        let volume_index = i32::try_from(offset + 1).unwrap_or(i32::MAX);
+        let file_name = volume_file_name(prefix, volume_index);
+        let relative_path = format!("exports/{file_name}");
+        let selected: Vec<BundleEntry> = group
+            .iter()
+            .filter_map(|index| entries.get(*index).cloned())
+            .collect();
+        let crate_count = selected.len() as i32;
+        let written = write_bundle(
+            storage,
+            &relative_path,
+            &file_name,
+            registry_code,
+            &selected,
+        );
+        let (size_bytes, sha256) = match written {
+            Ok(value) => value,
+            Err(error) => {
+                rollback_volumes(storage, &volumes);
+                return Err(error);
+            }
+        };
+        volumes.push(WrittenVolume {
+            volume_index,
+            file_name,
+            size_bytes,
+            sha256,
+            crate_count,
+        });
+    }
+    let manifest = CargoRepositoryMultiVolumeManifest {
+        format: MULTIVOLUME_FORMAT.to_owned(),
+        version: MULTIVOLUME_VERSION,
+        repository_code: registry_code.to_owned(),
+        created_at: Utc::now().fixed_offset(),
+        total_volumes: i32::try_from(volumes.len()).unwrap_or(i32::MAX),
+        max_volume_size_bytes,
+        crate_count: volumes.iter().map(|volume| volume.crate_count).sum(),
+        volumes: volumes
+            .iter()
+            .map(|volume| CargoRepositoryVolumeMetadata {
+                volume_index: volume.volume_index,
+                file_name: volume.file_name.clone(),
+                size_bytes: volume.size_bytes,
+                sha256: volume.sha256.clone(),
+                crate_count: volume.crate_count,
+            })
+            .collect(),
+    };
+    let manifest_file_name = multi_volume_manifest_file_name(prefix);
+    let body = serde_json::to_vec(&manifest).map_err(json_error)?;
+    let written = write_manifest_file(storage, &manifest_file_name, &body);
+    match written {
+        Ok((manifest_size_bytes, manifest_sha256)) => Ok(WrittenMultiVolume {
+            manifest_file_name,
+            manifest_size_bytes,
+            manifest_sha256,
+            volumes,
+        }),
+        Err(error) => {
+            rollback_volumes(storage, &volumes);
+            Err(error)
+        }
+    }
+}
+
+/// 回滚已经发布的卷文件。
+fn rollback_volumes(storage: &LocalStorage, volumes: &[WrittenVolume]) {
+    for volume in volumes {
+        if let Ok(path) = storage.resolve(Path::new(&format!("exports/{}", volume.file_name))) {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+/// 在 `exports/` 下原子写出清单文件，返回字节数与 SHA-256。
+fn write_manifest_file(
+    storage: &LocalStorage,
+    file_name: &str,
+    body: &[u8],
+) -> Result<(i64, String), AppError> {
+    let export_dir = storage.resolve(Path::new("exports"))?;
+    std::fs::create_dir_all(&export_dir).map_err(io_error)?;
+    let target = export_dir.join(file_name);
+    let temp_path = export_dir.join(format!(".{file_name}.tmp-{}", uuid::Uuid::new_v4()));
+    let write_result = (|| -> Result<(), AppError> {
+        let mut file = std::fs::File::create(&temp_path).map_err(io_error)?;
+        file.write_all(body).map_err(io_error)?;
+        file.sync_all().map_err(io_error)?;
+        Ok(())
+    })();
+    if let Err(error) = write_result {
+        let _ = std::fs::remove_file(&temp_path);
+        return Err(error);
+    }
+    if let Err(error) = std::fs::rename(&temp_path, &target) {
+        let _ = std::fs::remove_file(&temp_path);
+        return Err(io_error(error));
+    }
+    file_digest(&target)
 }
 
 fn write_bytes_entry<W: Write + Seek>(
@@ -730,5 +1109,90 @@ mod tests {
             ..Default::default()
         };
         assert!(normalize_selection(selection).is_err());
+    }
+
+    fn entry(name: &str, size_bytes: i64) -> BundleEntry {
+        let file_name = format!("{name}-1.0.0.crate");
+        BundleEntry {
+            source_path: PathBuf::from("/nonexistent").join(&file_name),
+            entry_path: expected_bundle_path(name, "1.0.0", &file_name),
+            crate_entry: CargoRepositoryBundleCrate {
+                path: expected_bundle_path(name, "1.0.0", &file_name),
+                name: name.to_owned(),
+                version: "1.0.0".to_owned(),
+                file_name,
+                size_bytes,
+                sha256: "0".repeat(64),
+            },
+        }
+    }
+
+    #[test]
+    fn volume_groups_split_on_limit() {
+        let entries = vec![
+            entry("alpha", 40 * 1024 * 1024),
+            entry("beta", 40 * 1024 * 1024),
+            entry("gamma", 10 * 1024 * 1024),
+        ];
+        let groups = plan_volume_groups(&entries, 64 * 1024 * 1024);
+        assert_eq!(groups, vec![vec![0], vec![1, 2]]);
+    }
+
+    #[test]
+    fn volume_groups_keep_oversized_entry_alone() {
+        let entries = vec![entry("huge", 128 * 1024 * 1024), entry("small", 1024)];
+        let groups = plan_volume_groups(&entries, 64 * 1024 * 1024);
+        assert_eq!(groups, vec![vec![0], vec![1]]);
+    }
+
+    #[test]
+    fn written_bundle_digest_matches_disk_file() {
+        // zip 写入器会回退到文件头回填大小与 CRC，增量摘要必须与之对齐，否则多卷清单
+        // 记录的字节数与摘要会和真实文件差一个本地文件头（36 字节）。
+        let work_dir =
+            std::env::temp_dir().join(format!("rsp-bundle-digest-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&work_dir).expect("创建临时目录失败");
+        let mut entries = Vec::new();
+        for (index, name) in ["alpha", "beta"].iter().enumerate() {
+            let file_name = format!("{name}-1.0.0.crate");
+            let source = work_dir.join(&file_name);
+            let payload = vec![u8::try_from(index + 1).expect("索引可转换"); 64 * 1024];
+            std::fs::write(&source, &payload).expect("写入源文件失败");
+            let mut hasher = Sha256::new();
+            hasher.update(&payload);
+            let sha256 = hex::encode(hasher.finalize());
+            entries.push(BundleEntry {
+                source_path: source,
+                entry_path: expected_bundle_path(name, "1.0.0", &file_name),
+                crate_entry: CargoRepositoryBundleCrate {
+                    path: expected_bundle_path(name, "1.0.0", &file_name),
+                    name: (*name).to_owned(),
+                    version: "1.0.0".to_owned(),
+                    file_name,
+                    size_bytes: i64::try_from(payload.len()).expect("长度可转换"),
+                    sha256,
+                },
+            });
+        }
+        let bundle_path = work_dir.join("bundle.zip");
+        let (size_bytes, sha256) =
+            write_bundle_inner(&bundle_path, "hosted", &entries).expect("写出离线包失败");
+        let (disk_size, disk_sha256) = file_digest(&bundle_path).expect("读盘计算摘要失败");
+        assert_eq!(size_bytes, disk_size, "返回的字节数必须等于落盘文件大小");
+        assert_eq!(sha256, disk_sha256, "返回的摘要必须等于落盘文件摘要");
+        std::fs::remove_dir_all(&work_dir).expect("清理临时目录失败");
+    }
+
+    #[test]
+    fn volume_file_names_follow_prefix() {
+        let prefix = "rust-rsp-cargo-hosted-20240101000000-11111111-1111-1111-1111-111111111111";
+        assert_eq!(
+            volume_file_name(prefix, 2),
+            format!("{prefix}-volume-2.zip")
+        );
+        assert!(
+            multi_volume_manifest_file_name(prefix).ends_with("-manifest.json"),
+            "清单文件名必须能被导出保留策略识别"
+        );
     }
 }

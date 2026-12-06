@@ -223,10 +223,10 @@ export const RustupVersionChainScopeOptions = toOptions({
   2: ['仅选中版本', 'warning']
 });
 
-/** Cargo 导出产物类型。 */
+/** Cargo 导出产物类型（1 为离线包 zip，含多卷导出的每个卷；2 为清单 json）。 */
 export const CargoExportArtifactKindOptions = toOptions({
-  1: ['registry 包', 'success'],
-  2: ['集合清单', 'info']
+  1: ['离线包 zip', 'success'],
+  2: ['清单 json', 'info']
 });
 
 /** Rustup 导出产物类型。 */

@@ -211,6 +211,18 @@ export function importCargoBundle(registryCode: string, file: File): Promise<Art
   return upload<ArtifactImportResponse>(`/cargo-repositories/${registryCode}/import`, form);
 }
 
+/** 导入 Cargo 多卷离线包：卷清单 + 按清单顺序排列的全部卷。 */
+export function importCargoMultiVolume(
+  registryCode: string,
+  manifest: File,
+  volumes: File[]
+): Promise<ArtifactImportResponse> {
+  const form = new FormData();
+  form.append('manifest', manifest);
+  volumes.forEach((volume) => form.append('volumes', volume));
+  return upload<ArtifactImportResponse>(`/cargo-repositories/${registryCode}/import-multivolume`, form);
+}
+
 /** 把本地 crate 文件打包成仓库包并直接下载：打包可能产出 GB 级 zip，走流式落盘。 */
 export function packCargoBundle(files: File[], fileName = 'cargo-repository.zip'): Promise<void> {
   const form = new FormData();

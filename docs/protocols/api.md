@@ -76,6 +76,7 @@
 | --- | --- |
 | GET | `/api/cargo-repositories/{registryCode}/export` |
 | POST | `/api/cargo-repositories/{registryCode}/import` |
+| POST | `/api/cargo-repositories/{registryCode}/import-multivolume` |
 | POST | `/api/cargo-repositories/{registryCode}/bundles/pack` |
 | POST | `/api/cargo-repositories/bundles/pack` |
 
@@ -489,7 +490,7 @@
 
 实现位于 `crates/rsp-api/src/openapi/`：路径与 axum 路由同源声明（各路由模块 `routes()` 里的
 `DocumentedRoutes::documented`），组件 schema 手写构造（不使用 `ToSchema` 派生），
-共 105 条路径、48 个组件 schema、20 个分组标签。详细约定见 [openapi.md](openapi.md)。
+共 106 条路径、48 个组件 schema、20 个分组标签。详细约定见 [openapi.md](openapi.md)。
 ## WebhookController
 
 基址：`/api/webhooks`
@@ -916,9 +917,10 @@ Cargo token 认证中间件（`crates/rsp-api/src/cargo_auth.rs`）只作用于 
 | --- | --- | --- |
 | `GET /api/cargo-repositories/{registryCode}/export` | 二进制 `application/octet-stream` | 查询参数 `packageName`、`packageVersion`、`source`、`strict`（缺省 `true`）；不返回 ETag |
 | `POST /api/cargo-repositories/{registryCode}/import` | `ApiResult<ArtifactImportResponse>` | multipart 字段名固定 `file` |
+| `POST /api/cargo-repositories/{registryCode}/import-multivolume` | `ApiResult<ArtifactImportResponse>` | multipart 字段名 `manifest`（唯一）与 `volumes`（可重复），按清单顺序使用 |
 | `POST /api/cargo-repositories/{registryCode}/bundles/pack` | 二进制 `application/octet-stream` | multipart 字段名固定 `files`，可重复 |
 | `POST /api/cargo-repositories/bundles/pack` | 二进制 `application/octet-stream` | 兼容入口，路径不含 registry 编码时取默认值 `hosted` |
-| `POST /api/cargo-repositories/export-tasks` | `ApiResult<JobResponse>` | 请求体 `CreateCargoExportTaskRequest`，省略 body 等价于默认值 |
+| `POST /api/cargo-repositories/export-tasks` | `ApiResult<JobResponse>` | 请求体 `CreateCargoExportTaskRequest`，省略 body 等价于默认值；带 `maxVolumeSizeBytes` 时切分为多卷 |
 | `GET /api/cargo-repositories/export-tasks/{jobId}` | `ApiResult<JobResponse>` | 任务详情 |
 | `GET /api/cargo-repositories/export-tasks/{jobId}/download` | 二进制 | 主制品；任务未成功返回 `CARGO_EXPORT_TASK_NOT_READY`（409） |
 | `GET /api/cargo-repositories/export-tasks/{jobId}/artifacts/{fileName}/download` | 二进制 | 单个制品，ETag 为 `"<sha256>"` |
@@ -954,6 +956,26 @@ Cargo 发布端点 `PUT /api/cargo/{registryCode}/api/v1/crates/new` 按 Cargo �
 - 包内 `Cargo.toml` 的名称（小写归一后）或版本与 manifest 不一致返回 `CARGO_REPOSITORY_ZIP_METADATA_MISMATCH`。
 - 导出时 `strict = true` 缺文件返回 `CARGO_REPOSITORY_EXPORT_FILE_MISSING`（409）、大小或摘要不符返回 `CARGO_REPOSITORY_EXPORT_FILE_CORRUPTED`（409）；`strict = false` 只计入 `skippedMissingCount`。
 
+#### 多卷导出与导入
+
+当导出任务请求体携带 `maxVolumeSizeBytes` 时，每个 registry 的产物从单卷 zip 变为「若干自包含卷 + 一份卷清单」，用于绕过反向代理的单请求体积上限。
+
+- `maxVolumeSizeBytes <= 0` 返回 `CARGO_REPOSITORY_VOLUME_SIZE_INVALID`；小于 `67108864`（64 MiB）返回 `CARGO_REPOSITORY_VOLUME_SIZE_TOO_SMALL`；缺省走单卷导出。
+- 每个卷都是完整的 v2 zip（各自携带 `manifest.json` 与 `checksums.sha256`），文件名为 `{prefix}-volume-{index}.zip`；单卷导出仍为 `{prefix}.zip`。
+- `prefix = rust-rsp-cargo-{registry}-{yyyyMMddHHmmss}-{uuid}`。
+- 切卷按导出条目顺序累加 `sizeBytes + 256`（zip 条目开销）并预留 1 MiB 元数据空间，超过上限即开新卷；单个 crate 超过上限时独占一卷，不产生空卷。
+- 卷清单 `format = rust-rsp-cargo-repository-v2-multivolume`，`version = 1`，字段 `{format, version, repositoryCode, createdAt, totalVolumes, maxVolumeSizeBytes, crateCount, volumes[]}`，`volumes[]` 每项 `{volumeIndex, fileName, sizeBytes, sha256, crateCount}`，`volumeIndex` 从 1 连续递增。
+- 多卷任务的主制品（`GET .../download`）是卷清单；`artifacts[]` 中清单为 `kind = 2`（`registryCode` 空），每个卷为 `kind = 1`。
+- 多 registry 且全部为单卷时才额外产出集合清单；含多卷时不写集合清单，避免主制品含义冲突。
+- 任一环节失败时删除本任务已写出的全部卷与清单。
+
+导入侧 `POST /api/cargo-repositories/{registryCode}/import-multivolume` 接受 `manifest` 一次与 `volumes` 多次，按上传顺序对齐清单顺序校验：
+
+- 缺少 `manifest` 返回 `CARGO_REPOSITORY_MULTIVOLUME_INVALID`（「多卷导入缺少卷清单」）；未上传任何卷返回 `CARGO_REPOSITORY_MULTIVOLUME_VOLUME_MISSING`。
+- 清单 `format` 不符或 `version != 1` 返回 `CARGO_REPOSITORY_MULTIVOLUME_FORMAT_INVALID`；字段缺失、`totalVolumes` 与 `volumes[]` 数量不符、条目字段不合法返回 `CARGO_REPOSITORY_MULTIVOLUME_INVALID`。
+- 每个卷按 `sizeBytes` 与 `sha256` 校验，不符返回 `CARGO_REPOSITORY_MULTIVOLUME_VOLUME_MISMATCH`；卷数量与清单不一致由同一码在数量阶段以 `CARGO_REPOSITORY_MULTIVOLUME_INVALID` 报告。
+- 全部卷解析后合并 `manifest.json` 与 `checksums.sha256` 再一次性入库，因此跨卷的版本快照一致，不会把上一卷刚导入的版本误判为 `conflicts`；导入计数与完整性报告口径与单卷完全一致。
+
 #### 导入语义
 
 - 目标 registry：请求路径非空白时以路径为准，否则取 manifest 的 `repositoryCode`；均归一为小写并校验 `[a-z0-9_-]{1,64}`。
@@ -978,13 +1000,14 @@ Cargo 发布端点 `PUT /api/cargo/{registryCode}/api/v1/crates/new` 按 Cargo �
 
 #### 导出任务语义
 
-`CreateCargoExportTaskRequest`：`{registryCode?, registryCodes?, packageName?, packageVersion?, source?, strict?}`。
+`CreateCargoExportTaskRequest`：`{registryCode?, registryCodes?, packageName?, packageVersion?, source?, strict?, maxVolumeSizeBytes?}`。
 
 - `registryCode` 最长 128，`registryCodes` 每项最长 128，去重保序；全部为空时取 `hosted`；超过 50 个返回 `CARGO_EXPORT_REGISTRY_LIMIT_EXCEEDED`。
 - `packageName` 最长 256、`packageVersion` 最长 128，超限返回 `VALIDATION_FAILED`。
 - `source` 取值 `1..=6`，否则 `CARGO_EXPORT_SOURCE_INVALID`；`strict` 缺省 `true`。
 - 任务类型固定 `type = 8`（Cargo 导出），标题形如 `Cargo 导出 hosted,backup`，可选追加包名与版本。
-- 单个仓库产出一个 zip 制品（`kind = 1`，带 `registryCode`）；多于一个仓库时额外产出集合清单（`kind = 2`，`registryCode` 为 `null`）并作为主制品。
+- `maxVolumeSizeBytes` 非空时按该上限切分为多卷（下限 64 MiB，见下文「多卷导出与导入」），否则单个仓库产出一个 zip 制品（`kind = 1`，带 `registryCode`）。
+- 多于一个仓库且全部为单卷时额外产出集合清单（`kind = 2`，`registryCode` 为 `null`）并作为主制品。
 - 任一仓库导出失败时删除本任务已生成的包文件，任务标记 `status = 4` 并写入错误信息。
 
 集合清单 `format = rust-rsp-cargo-repository-set-v1`，`version = 1`，字段 `{format, version, createdAt, packageName, packageVersion, source, strict, repositories[]}`，`repositories[]` 每项 `{registryCode, fileName, sizeBytes, sha256, crateCount, skippedMissingCount}`。
@@ -998,6 +1021,8 @@ Cargo 发布端点 `PUT /api/cargo/{registryCode}/api/v1/crates/new` 按 Cargo �
 | 导出包 | `exports/rust-rsp-cargo-{registry}-{yyyyMMddHHmmss}-{uuid}.zip` |
 | 打包结果 | `exports/rust-rsp-cargo-{registry}-{yyyyMMddHHmmss}-{uuid}.zip` |
 | 集合清单 | `exports/rust-rsp-cargo-repositories-{yyyyMMddHHmmss}-{uuid}-manifest.json` |
+| 多卷导出卷 | `exports/rust-rsp-cargo-{registry}-{yyyyMMddHHmmss}-{uuid}-volume-{index}.zip` |
+| 多卷卷清单 | `exports/rust-rsp-cargo-{registry}-{yyyyMMddHHmmss}-{uuid}-manifest.json` |
 | 导入落地 | `cargo/{registry}/imports/{uuid}-{fileName}` |
 | 打包暂存 | `tmp/cargo-pack-{uuid}` |
 

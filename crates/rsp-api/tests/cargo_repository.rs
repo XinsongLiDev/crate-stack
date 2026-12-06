@@ -34,9 +34,21 @@ async fn prepare() -> Option<(Arc<AppState>, DatabaseConnection, PathBuf)> {
 
 /// 构造一个合法的 `.crate` 包（gzip + tar，内含 `{name}-{version}/Cargo.toml`）。
 fn crate_archive(name: &str, version: &str) -> Vec<u8> {
+    crate_archive_with_padding(name, version, 0)
+}
+
+/// 构造带二进制填充的 `.crate` 包，用于把导出结果撑到多卷。
+fn crate_archive_with_padding(name: &str, version: &str, padding: usize) -> Vec<u8> {
     let manifest = format!(
         "[package]\nname = \"{name}\"\nversion = \"{version}\"\ndescription = \"测试 crate\"\n"
     );
+    let mut payload = Vec::with_capacity(padding);
+    let mut state = 0x9e37_79b9_u32;
+    while payload.len() < padding {
+        state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        payload.extend_from_slice(&state.to_le_bytes());
+    }
+    payload.truncate(padding);
     let mut tar_bytes = Vec::new();
     {
         let mut builder = tar::Builder::new(&mut tar_bytes);
@@ -51,6 +63,19 @@ fn crate_archive(name: &str, version: &str) -> Vec<u8> {
                 manifest.as_bytes(),
             )
             .expect("写入 tar 失败");
+        if !payload.is_empty() {
+            let mut header = tar::Header::new_gnu();
+            header.set_size(payload.len() as u64);
+            header.set_mode(0o644);
+            header.set_cksum();
+            builder
+                .append_data(
+                    &mut header,
+                    format!("{name}-{version}/payload.bin"),
+                    payload.as_slice(),
+                )
+                .expect("写入 tar 失败");
+        }
         builder.finish().expect("结束 tar 失败");
     }
     let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
@@ -65,7 +90,17 @@ async fn write_crate(
     name: &str,
     version: &str,
 ) -> (String, i64, String) {
-    let bytes = crate_archive(name, version);
+    write_crate_with_padding(state, registry, name, version, 0).await
+}
+
+async fn write_crate_with_padding(
+    state: &AppState,
+    registry: &str,
+    name: &str,
+    version: &str,
+    padding: usize,
+) -> (String, i64, String) {
+    let bytes = crate_archive_with_padding(name, version, padding);
     let relative = format!("cargo/{registry}/{name}/{version}/{name}-{version}.crate");
     let storage = state.storage().clone();
     let path = relative.clone();
@@ -330,4 +365,178 @@ async fn pack_rejects_non_crate_file() {
     response.assert_status_bad_request();
     let body: Value = response.json();
     assert_eq!(body["code"], "CARGO_REPOSITORY_PACK_FILE_INVALID");
+}
+
+/// 多卷导出的最小单卷上限（64 MiB），与 MIN_VOLUME_SIZE_BYTES 一致。
+const MIN_VOLUME_BYTES: i64 = 64 * 1024 * 1024;
+
+/// 轮询导出任务直到完成，返回任务快照。
+async fn wait_export_task(server: &TestServer, job_id: i64) -> Value {
+    let mut status = 0;
+    let mut snapshot = Value::Null;
+    for _ in 0..200 {
+        let fetched = server
+            .get(&format!("/api/cargo-repositories/export-tasks/{job_id}"))
+            .await;
+        fetched.assert_status_ok();
+        let body: Value = fetched.json();
+        status = body["data"]["status"].as_i64().unwrap_or_default();
+        if status == 3 || status == 4 {
+            snapshot = body["data"].clone();
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert_eq!(status, 3, "导出任务未成功: {snapshot}");
+    snapshot
+}
+
+#[tokio::test]
+async fn multi_volume_export_splits_and_imports() {
+    let Some((state, database, _root)) = prepare().await else {
+        return;
+    };
+    // 两个约 33 MiB 的 crate：单卷放得下，两卷合计超过 64 MiB，必然切成两卷。
+    let payload_bytes = 33 * 1024 * 1024;
+    for (name, version) in [("bulk-a", "0.1.0"), ("bulk-b", "0.2.0")] {
+        let (path, size, sha) =
+            write_crate_with_padding(&state, "hosted", name, version, payload_bytes).await;
+        seed_version(&database, "hosted", name, version, &path, size, &sha).await;
+    }
+    let server = server(state);
+
+    let created = server
+        .post("/api/cargo-repositories/export-tasks")
+        .json(&json!({ "registryCode": "hosted", "maxVolumeSizeBytes": MIN_VOLUME_BYTES }))
+        .await;
+    created.assert_status_ok();
+    let body: Value = created.json();
+    let job_id = body["data"]["id"].as_i64().expect("缺少任务 ID");
+
+    let snapshot = wait_export_task(&server, job_id).await;
+    let result_json = snapshot["resultJson"].as_str().expect("缺少任务结果");
+    let parsed: Value = serde_json::from_str(result_json).expect("任务结果不是合法 JSON");
+    let artifacts = parsed["artifacts"].as_array().expect("缺少制品列表");
+    let manifests: Vec<&Value> = artifacts
+        .iter()
+        .filter(|item| item["kind"].as_i64() == Some(2))
+        .collect();
+    let volumes: Vec<&Value> = artifacts
+        .iter()
+        .filter(|item| item["kind"].as_i64() == Some(1))
+        .collect();
+    assert_eq!(manifests.len(), 1, "多卷导出必须产出一份卷清单");
+    assert_eq!(volumes.len(), 2, "两个大 crate 应切成两卷: {parsed}");
+    let crate_count = parsed["crateCount"].as_i64().unwrap_or_default();
+    assert_eq!(crate_count, 2);
+
+    // 主产物是卷清单，直接从任务下载接口取回。
+    let primary = server
+        .get(&format!(
+            "/api/cargo-repositories/export-tasks/{job_id}/download"
+        ))
+        .await;
+    primary.assert_status_ok();
+    let manifest_bytes = primary.as_bytes().to_vec();
+    let manifest_json: Value =
+        serde_json::from_slice(&manifest_bytes).expect("卷清单不是合法 JSON");
+    assert_eq!(
+        manifest_json["format"],
+        "rust-rsp-cargo-repository-v2-multivolume"
+    );
+    assert_eq!(manifest_json["version"], 1);
+    assert_eq!(manifest_json["totalVolumes"], 2);
+
+    let mut volume_bytes: Vec<Vec<u8>> = Vec::new();
+    for volume in &volumes {
+        let file_name = volume["fileName"].as_str().expect("缺少卷文件名");
+        let downloaded = server
+            .get(&format!(
+                "/api/cargo-repositories/export-tasks/{job_id}/artifacts/{file_name}/download"
+            ))
+            .await;
+        downloaded.assert_status_ok();
+        let bytes = downloaded.as_bytes().to_vec();
+        assert_eq!(&bytes[..2], b"PK", "每卷都必须是 zip 包");
+        let digest = {
+            use sha2::Digest;
+            let mut hasher = sha2::Sha256::new();
+            hasher.update(&bytes);
+            format!("{:x}", hasher.finalize())
+        };
+        assert_eq!(
+            i64::try_from(bytes.len()).unwrap_or_default(),
+            volume["sizeBytes"].as_i64().unwrap_or_default(),
+            "卷清单记录的字节数必须与实际下载内容一致"
+        );
+        assert_eq!(
+            digest,
+            volume["sha256"].as_str().unwrap_or_default(),
+            "卷清单记录的摘要必须与实际下载内容一致"
+        );
+        volume_bytes.push(bytes);
+    }
+
+    // 卷数量与清单不符时应拒绝导入。
+    let form = MultipartForm::new().add_part(
+        "manifest",
+        Part::bytes(manifest_bytes.clone()).file_name("manifest.json"),
+    );
+    let response = server
+        .post("/api/cargo-repositories/backup/import-multivolume")
+        .multipart(form)
+        .await;
+    response.assert_status_bad_request();
+    let body: Value = response.json();
+    assert_eq!(body["code"], "CARGO_REPOSITORY_MULTIVOLUME_VOLUME_MISSING");
+
+    // 卷内容与清单摘要不一致时应拒绝导入。
+    let form = MultipartForm::new()
+        .add_part(
+            "manifest",
+            Part::bytes(manifest_bytes.clone()).file_name("manifest.json"),
+        )
+        .add_part(
+            "volumes",
+            Part::bytes(volume_bytes[1].clone()).file_name("volume-1.zip"),
+        )
+        .add_part(
+            "volumes",
+            Part::bytes(volume_bytes[0].clone()).file_name("volume-2.zip"),
+        );
+    let response = server
+        .post("/api/cargo-repositories/backup/import-multivolume")
+        .multipart(form)
+        .await;
+    response.assert_status_bad_request();
+    let body: Value = response.json();
+    assert_eq!(body["code"], "CARGO_REPOSITORY_MULTIVOLUME_VOLUME_MISMATCH");
+
+    // 按清单顺序上传全部卷，应合并导入到目标仓库。
+    let mut form = MultipartForm::new().add_part(
+        "manifest",
+        Part::bytes(manifest_bytes).file_name("manifest.json"),
+    );
+    for (index, bytes) in volume_bytes.into_iter().enumerate() {
+        form = form.add_part(
+            "volumes",
+            Part::bytes(bytes).file_name(format!("volume-{}.zip", index + 1)),
+        );
+    }
+    let imported = server
+        .post("/api/cargo-repositories/backup/import-multivolume")
+        .multipart(form)
+        .await;
+    imported.assert_status_ok();
+    let body: Value = imported.json();
+    assert_eq!(body["code"], "OK");
+    assert_eq!(body["data"]["imported"], 2, "多卷合并导入结果: {body}");
+    assert_eq!(body["data"]["skipped"], 0);
+    assert_eq!(body["data"]["conflicts"], 0);
+
+    let count = crate_version::Entity::find()
+        .count(&database)
+        .await
+        .expect("统计版本失败");
+    assert_eq!(count, 4, "原仓库 2 个版本 + 导入 2 个版本");
 }

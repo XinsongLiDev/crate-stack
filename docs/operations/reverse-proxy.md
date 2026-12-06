@@ -8,7 +8,7 @@
 
 ## 为什么必须调默认值
 
-`rsp-server` 的核心功能是搬运大文件：crate 制品最大接近 1 GiB、rustup 分卷按 `[rustup_export] max_volume_size_bytes` 切分、Cargo 导出包按 `[cargo_export] max_volume_size_bytes` 切分、分片上传的单片默认 64 MiB（`[chunk_upload] default_chunk_size`）。Nginx 的默认值是按「普通网页」设计的，与这条链路冲突的默认项有四个：
+`rsp-server` 的核心功能是搬运大文件：crate 制品最大接近 1 GiB、rustup 多卷导出按查询参数 `maxVolumeSizeBytes` 切分、Cargo 多卷导出按导出任务请求体的 `maxVolumeSizeBytes` 切分、分片上传的单片默认 64 MiB（`[chunk_upload] default_chunk_size`）。这两类多卷导出都没有配置项，每次导出显式传参，因此反代层不按固定体积调参，而是要求请求体不被截断。Nginx 的默认值是按「普通网页」设计的，与这条链路冲突的默认项有四个：
 
 | Nginx 默认值 | 后果 | 必须改成 |
 | --- | --- | --- |

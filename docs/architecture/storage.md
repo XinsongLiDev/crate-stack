@@ -33,7 +33,7 @@ data/
     uploads/                                   # 上传暂存
     imports/staging/                           # 快照导入暂存
   imports/{uuid}-{filename}                    # 通用导入暂存
-  exports/{filename}                           # 导出产物
+  exports/{filename}                           # 导出产物（多卷导出为 {prefix}-volume-{i}.zip 加 {prefix}-manifest.json）
   import-inbox/                                # 本地扫描收件箱（可由 local_scan.import_inbox_root 覆盖）
     cargo-crates/                              # 待导入 .crate
     cargo-bundles/                             # 待导入 Cargo v2 离线包
@@ -42,6 +42,10 @@ data/
     processed/{yyyyMMdd}/                      # 导入成功归档
     failed/{yyyyMMdd}/                         # 导入失败归档
   tmp/                                         # 临时文件
+    cargo-import/{uuid}/bundle.zip             # Cargo 单卷导入暂存（导入后删除）
+    cargo-import/{uuid}/manifest.json          # Cargo 多卷导入清单（导入后删除）
+    cargo-import/{uuid}/volume-{i}.zip         # Cargo 多卷导入分卷（导入后删除）
+    cargo-pack-{uuid}/                         # Cargo 打包暂存（结束即删除）
     chunk-upload/{uploadId}/manifest.json      # 分片上传会话清单（含 uploadedChunks 进度）
     chunk-upload/{uploadId}/chunks/{i}.part    # 分片文件（上传中为 {i}.part.tmp-{uuid}）
     chunk-upload/{uploadId}/bundle.zip         # 4 路并发合并后的离线包（导入后删除）
@@ -86,7 +90,7 @@ data/
 | `tmp/` | 保留 24 小时，定时清理 |
 | `tmp/chunk-upload/` | 会话清单超过 `chunk_upload.session_ttl_ms`（默认 24 小时）未活动即整体删除 |
 | `tmp/rustup-multivolume-upload/` | 同上，会话清单超过 `chunk_upload.session_ttl_ms` 未活动即整体删除；导入成功后立即删除 |
-| `exports/` | 按 `export_retention.ttl_ms`（默认 7 天）整组清理，多卷 tar 与其 `-manifest.json` 同删；`max_total_bytes > 0` 时再按组从旧到新删除直到不超限，`.` 开头的临时文件不参与容量清理；写入前受 `export_capacity` 容量保护 |
+| `exports/` | 按 `export_retention.ttl_ms`（默认 7 天）整组清理，多卷 tar/zip 与其 `-manifest.json` 同删（分组锚点为文件名后缀 `-manifest.json`，被引用的 `fileName` 一并删除）；`max_total_bytes > 0` 时再按组从旧到新删除直到不超限，`.` 开头的临时文件不参与容量清理；写入前受 `export_capacity` 容量保护 |
 | `imports/`、`rustup/imports/staging/`、`cargo/*/imports/staging/` | 按 `import_staging.ttl_ms`（默认 24 小时）清理超期普通文件 |
 | `import-inbox/processed/`、`import-inbox/failed/` | 不自动清理，按需人工归档 |
 | `cargo/*/uploads`、`rustup/uploads` | 分片会话过期后清理（默认 24 小时） |

@@ -17,7 +17,8 @@ use rsp_platform::job::{JobLifecycle, JobQueue, JobStatus, JobTask, JobType, Job
 
 use crate::bundle::{
     CargoRepositoryExportBundleResult, CargoRepositoryExportSelection,
-    CargoRepositoryExportService, file_digest, is_valid_version_source, normalize_optional,
+    CargoRepositoryExportService, CargoRepositoryMultiVolumeExportResult, MIN_VOLUME_SIZE_BYTES,
+    file_digest, is_valid_version_source, normalize_optional,
 };
 use crate::registry::{DEFAULT_REGISTRY_CODE, normalize_registry_code};
 
@@ -56,6 +57,9 @@ pub struct CreateCargoExportTaskRequest {
     /// 是否要求选中文件全部存在，缺省为 true。
     #[serde(default)]
     pub strict: Option<bool>,
+    /// 单卷大小上限（字节）。缺省表示不切卷；设置后每个 registry 产出一组卷与清单。
+    #[serde(default)]
+    pub max_volume_size_bytes: Option<i64>,
 }
 
 /// 规整后的导出任务请求，写入 `job.request_json`。
@@ -74,6 +78,9 @@ pub struct NormalizedCargoExportRequest {
     pub source: Option<i32>,
     /// 是否要求选中文件全部存在。
     pub strict: bool,
+    /// 单卷大小上限（字节），缺省表示不切卷。
+    #[serde(default)]
+    pub max_volume_size_bytes: Option<i64>,
 }
 
 /// 导出任务产物描述。
@@ -122,6 +129,75 @@ pub struct CargoExportTaskResult {
     pub registry_codes: Vec<String>,
     /// 集合 manifest 与独立 registry zip 产物。
     pub artifacts: Vec<CargoExportArtifact>,
+}
+
+/// 单个 registry 的导出产物：单卷 zip 或多卷卷集。
+#[derive(Debug, Clone)]
+enum RegistryExport {
+    /// 单卷 zip 包。
+    Bundle(CargoRepositoryExportBundleResult),
+    /// 多卷卷集，主产物是卷清单。
+    Volumes(CargoRepositoryMultiVolumeExportResult),
+}
+
+impl RegistryExport {
+    fn crate_count(&self) -> i32 {
+        match self {
+            Self::Bundle(bundle) => bundle.crate_count,
+            Self::Volumes(result) => result.crate_count,
+        }
+    }
+
+    fn skipped_missing_count(&self) -> i32 {
+        match self {
+            Self::Bundle(bundle) => bundle.skipped_missing_count,
+            Self::Volumes(result) => result.skipped_missing_count,
+        }
+    }
+
+    /// 展平为下载产物列表：多卷先列清单，再按卷序列各卷。
+    fn artifacts(&self) -> Vec<CargoExportArtifact> {
+        match self {
+            Self::Bundle(bundle) => vec![CargoExportArtifact {
+                kind: ARTIFACT_KIND_ZIP,
+                relative_path: bundle.relative_path.clone(),
+                file_name: bundle.file_name.clone(),
+                size_bytes: bundle.size_bytes,
+                sha256: Some(bundle.sha256.clone()),
+                registry_code: Some(bundle.registry_code.clone()),
+            }],
+            Self::Volumes(result) => {
+                let mut artifacts = Vec::with_capacity(result.volumes.len() + 1);
+                artifacts.push(CargoExportArtifact {
+                    kind: ARTIFACT_KIND_MANIFEST,
+                    relative_path: result.manifest_relative_path.clone(),
+                    file_name: result.manifest_file_name.clone(),
+                    size_bytes: result.manifest_size_bytes,
+                    sha256: Some(result.manifest_sha256.clone()),
+                    registry_code: Some(result.registry_code.clone()),
+                });
+                for volume in &result.volumes {
+                    artifacts.push(CargoExportArtifact {
+                        kind: ARTIFACT_KIND_ZIP,
+                        relative_path: volume.relative_path.clone(),
+                        file_name: volume.file_name.clone(),
+                        size_bytes: volume.size_bytes,
+                        sha256: Some(volume.sha256.clone()),
+                        registry_code: Some(result.registry_code.clone()),
+                    });
+                }
+                artifacts
+            }
+        }
+    }
+
+    /// 失败回滚需要删除的相对路径。
+    fn relative_paths(&self) -> Vec<String> {
+        self.artifacts()
+            .into_iter()
+            .map(|artifact| artifact.relative_path)
+            .collect()
+    }
 }
 
 /// 集合 manifest 中的单个 registry 条目。
@@ -325,14 +401,14 @@ impl CargoExportTaskService {
                 return;
             }
         }
-        let mut bundles: Vec<CargoRepositoryExportBundleResult> = Vec::new();
-        let outcome = self.export_all(&job, &mut bundles).await;
+        let mut exported: Vec<RegistryExport> = Vec::new();
+        let outcome = self.export_all(&job, &mut exported).await;
         match outcome {
             Ok(result) => {
                 let result_json = match serde_json::to_string(&result) {
                     Ok(value) => value,
                     Err(error) => {
-                        self.fail(job_id, &bundles, json_error(&error)).await;
+                        self.fail(job_id, &exported, json_error(&error)).await;
                         return;
                     }
                 };
@@ -349,41 +425,42 @@ impl CargoExportTaskService {
                     "Cargo 导出任务完成"
                 );
             }
-            Err(error) => self.fail(job_id, &bundles, error).await,
+            Err(error) => self.fail(job_id, &exported, error).await,
         }
     }
 
     async fn export_all(
         &self,
         job: &job::Model,
-        bundles: &mut Vec<CargoRepositoryExportBundleResult>,
+        exported: &mut Vec<RegistryExport>,
     ) -> Result<CargoExportTaskResult, AppError> {
         let request = read_request(job)?;
         for registry_code in &request.registry_codes {
-            let bundle = self
-                .export
-                .create_bundle(CargoRepositoryExportSelection {
-                    registry_code: Some(registry_code.clone()),
-                    package_name: request.package_name.clone(),
-                    package_version: request.package_version.clone(),
-                    source: request.source,
-                    strict: Some(request.strict),
-                })
-                .await?;
-            bundles.push(bundle);
+            let selection = CargoRepositoryExportSelection {
+                registry_code: Some(registry_code.clone()),
+                package_name: request.package_name.clone(),
+                package_version: request.package_version.clone(),
+                source: request.source,
+                strict: Some(request.strict),
+            };
+            let exported_item = match request.max_volume_size_bytes {
+                Some(limit) => RegistryExport::Volumes(
+                    self.export.create_multi_volume(selection, limit).await?,
+                ),
+                None => RegistryExport::Bundle(self.export.create_bundle(selection).await?),
+            };
+            exported.push(exported_item);
         }
-        self.build_task_result(&request, bundles).await
+        self.build_task_result(&request, exported).await
     }
 
-    async fn fail(
-        &self,
-        job_id: i64,
-        bundles: &[CargoRepositoryExportBundleResult],
-        error: AppError,
-    ) {
-        // 多 registry 任务中途失败时，先前 registry 已发布的 zip 不属于任何成功集合，必须整组回滚。
-        for bundle in bundles {
-            delete_quietly(&self.storage, &bundle.relative_path).await;
+    async fn fail(&self, job_id: i64, exported: &[RegistryExport], error: AppError) {
+        // 多 registry 任务中途失败时，先前 registry 已发布的 zip（含多卷的每一卷与清单）
+        // 不属于任何成功集合，必须整组回滚。
+        for item in exported {
+            for relative_path in item.relative_paths() {
+                delete_quietly(&self.storage, &relative_path).await;
+            }
         }
         let message = safe_message(&error);
         if let Err(failure) = self.lifecycle().mark_failed(job_id, &message, None).await {
@@ -395,34 +472,41 @@ impl CargoExportTaskService {
     async fn build_task_result(
         &self,
         request: &NormalizedCargoExportRequest,
-        bundles: &[CargoRepositoryExportBundleResult],
+        exported: &[RegistryExport],
     ) -> Result<CargoExportTaskResult, AppError> {
         let mut artifacts: Vec<CargoExportArtifact> = Vec::new();
         let mut primary_relative_path: Option<String> = None;
         let mut primary_file_name: Option<String> = None;
-        if bundles.len() > 1 {
-            let manifest = self.write_export_set_manifest(request, bundles).await?;
+        // 多 registry 且全部为单卷时，额外写一份集合清单作为主产物。
+        let needs_set_manifest = exported.len() > 1
+            && exported
+                .iter()
+                .all(|item| matches!(item, RegistryExport::Bundle(_)));
+        if needs_set_manifest {
+            let bundles: Vec<CargoRepositoryExportBundleResult> = exported
+                .iter()
+                .filter_map(|item| match item {
+                    RegistryExport::Bundle(bundle) => Some(bundle.clone()),
+                    RegistryExport::Volumes(_) => None,
+                })
+                .collect();
+            let manifest = self.write_export_set_manifest(request, &bundles).await?;
             primary_relative_path = Some(manifest.relative_path.clone());
             primary_file_name = Some(manifest.file_name.clone());
             artifacts.push(manifest);
         }
         let mut crate_count = 0_i32;
         let mut skipped_missing_count = 0_i32;
-        for bundle in bundles {
-            crate_count += bundle.crate_count;
-            skipped_missing_count += bundle.skipped_missing_count;
-            if primary_relative_path.is_none() {
-                primary_relative_path = Some(bundle.relative_path.clone());
-                primary_file_name = Some(bundle.file_name.clone());
+        for item in exported {
+            crate_count += item.crate_count();
+            skipped_missing_count += item.skipped_missing_count();
+            for artifact in item.artifacts() {
+                if primary_relative_path.is_none() {
+                    primary_relative_path = Some(artifact.relative_path.clone());
+                    primary_file_name = Some(artifact.file_name.clone());
+                }
+                artifacts.push(artifact);
             }
-            artifacts.push(CargoExportArtifact {
-                kind: ARTIFACT_KIND_ZIP,
-                relative_path: bundle.relative_path.clone(),
-                file_name: bundle.file_name.clone(),
-                size_bytes: bundle.size_bytes,
-                sha256: Some(bundle.sha256.clone()),
-                registry_code: Some(bundle.registry_code.clone()),
-            });
         }
         let size_bytes = artifacts.iter().map(|artifact| artifact.size_bytes).sum();
         Ok(CargoExportTaskResult {
@@ -591,6 +675,16 @@ pub fn normalize_request(
         return Err(AppError::new(ErrorCode::CargoExportSourceInvalid));
     }
     let strict = request.strict != Some(false);
+    let max_volume_size_bytes = match request.max_volume_size_bytes {
+        None => None,
+        Some(value) if value <= 0 => {
+            return Err(AppError::new(ErrorCode::CargoRepositoryVolumeSizeInvalid));
+        }
+        Some(value) if value < MIN_VOLUME_SIZE_BYTES => {
+            return Err(AppError::new(ErrorCode::CargoRepositoryVolumeSizeTooSmall));
+        }
+        Some(value) => Some(value),
+    };
     let registry_code = registry_codes
         .first()
         .cloned()
@@ -602,6 +696,7 @@ pub fn normalize_request(
         package_version,
         source: request.source,
         strict,
+        max_volume_size_bytes,
     })
 }
 
@@ -779,6 +874,27 @@ mod tests {
         let mut value = request(None, None);
         value.strict = Some(false);
         assert!(!normalize_request(Some(value)).expect("normalize").strict);
+    }
+
+    #[test]
+    fn volume_size_is_validated() {
+        let mut value = request(None, None);
+        value.max_volume_size_bytes = Some(0);
+        let error = normalize_request(Some(value)).expect_err("zero");
+        assert_eq!(error.code(), ErrorCode::CargoRepositoryVolumeSizeInvalid);
+
+        let mut value = request(None, None);
+        value.max_volume_size_bytes = Some(MIN_VOLUME_SIZE_BYTES - 1);
+        let error = normalize_request(Some(value)).expect_err("too small");
+        assert_eq!(error.code(), ErrorCode::CargoRepositoryVolumeSizeTooSmall);
+
+        let mut value = request(None, None);
+        value.max_volume_size_bytes = Some(MIN_VOLUME_SIZE_BYTES);
+        let normalized = normalize_request(Some(value)).expect("normalize");
+        assert_eq!(
+            normalized.max_volume_size_bytes,
+            Some(MIN_VOLUME_SIZE_BYTES)
+        );
     }
 
     #[test]

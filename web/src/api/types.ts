@@ -644,6 +644,8 @@ export interface CreateCargoExportTaskRequest {
   packageVersion?: string;
   source?: number;
   strict?: boolean;
+  /** 单卷上限（字节）；缺省为单卷导出，最小 67108864。 */
+  maxVolumeSizeBytes?: number;
 }
 
 /** Rustup 导出任务请求。 */

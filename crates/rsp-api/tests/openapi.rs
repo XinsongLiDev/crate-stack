@@ -24,7 +24,7 @@ async fn openapi_document_exposes_all_paths() {
     let paths = body["paths"].as_object().expect("paths 必须是对象");
     // 数量与 docs/protocols/api.md、docs/protocols/openapi.md 的声明一致；
     // 新增或删除端点时必须同步这两篇文档与本断言。
-    assert_eq!(paths.len(), 105, "路径数量与文档不一致：{}", paths.len());
+    assert_eq!(paths.len(), 106, "路径数量与文档不一致：{}", paths.len());
     for expected in [
         "/api/health",
         "/api/admin/session",

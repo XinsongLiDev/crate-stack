@@ -28,9 +28,13 @@ pub mod version;
 pub use bundle::{
     BUNDLE_CONTENT_TYPE, CARGO_REPOSITORY_V2_FORMAT, CHECKSUMS_ENTRY, CargoRepositoryBundleCrate,
     CargoRepositoryBundleManifest, CargoRepositoryExportBundleResult,
-    CargoRepositoryExportSelection, CargoRepositoryExportService, MANIFEST_ENTRY,
-    MAX_MANIFEST_BYTES, PackedBundle, bundle_file_name, expected_bundle_path, file_digest,
-    normalize_selection, safe_filename, safe_zip_path_segment, validate_safe_zip_entry_path,
+    CargoRepositoryExportSelection, CargoRepositoryExportService,
+    CargoRepositoryMultiVolumeExportResult, CargoRepositoryMultiVolumeManifest,
+    CargoRepositoryVolumeFile, CargoRepositoryVolumeMetadata, MANIFEST_ENTRY, MAX_MANIFEST_BYTES,
+    MIN_VOLUME_SIZE_BYTES, MULTIVOLUME_FORMAT, MULTIVOLUME_VERSION, PackedBundle, bundle_file_name,
+    bundle_prefix, expected_bundle_path, file_digest, multi_volume_manifest_file_name,
+    normalize_selection, plan_volume_groups, safe_filename, safe_zip_path_segment,
+    validate_safe_zip_entry_path, volume_file_name,
 };
 pub use chunk_upload::{
     CHUNK_UPLOAD_ROOT, ChunkUploadPartResponse, ChunkUploadService, ChunkUploadSessionManifest,

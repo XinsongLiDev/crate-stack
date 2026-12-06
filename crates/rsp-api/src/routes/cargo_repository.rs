@@ -25,8 +25,8 @@ use crate::error::ApiError;
 use crate::file_response::{FileResponse, build_file_response};
 use crate::middleware::current_request_id;
 use crate::multipart_stream::{
-    cleanup_temp_directory, create_temp_directory, stream_named_field_to_file,
-    stream_named_fields_to_directory,
+    cleanup_temp_directory, create_temp_directory, stream_field_to_file,
+    stream_named_field_to_file, stream_named_fields_to_directory,
 };
 use crate::openapi::documented::DocumentedRoutes;
 use crate::openapi::support::{
@@ -61,6 +61,7 @@ pub fn routes() -> DocumentedRoutes {
             ("packageVersion", string()),
             ("source", integer()),
             ("strict", boolean()),
+            ("maxVolumeSizeBytes", integer()),
         ],
         &[],
     );
@@ -100,6 +101,22 @@ pub fn routes() -> DocumentedRoutes {
                     "上传 `rust-rsp-cargo-repository-v2` 格式 zip；校验清单、校验和与元数据后写入存储并返回完整性报告。",
                     vec![path_param("registry_code", "registry 编码")],
                     Some(multipart_body("file", "离线包 zip")),
+                    with_ok(ok(Some(reference("ArtifactImportResponse")))),
+                ),
+            ],
+        )
+        .documented(
+            "/api/cargo-repositories/{registry_code}/import-multivolume",
+            post(import_multi_volume),
+            vec![
+                op(
+                    HttpMethod::Post,
+                    "importCargoRepositoryMultiVolume",
+                    "Cargo 仓库包",
+                    "导入 Cargo 仓库多卷离线包",
+                    "manifest 上传卷清单 *-manifest.json，volumes 可重复上传全部卷；校验每卷字节数与 SHA-256 后合并导入并返回完整性报告。",
+                    vec![path_param("registry_code", "registry 编码")],
+                    Some(multipart_body("manifest", "卷清单 json，同请求的 volumes 上传全部卷")),
                     with_ok(ok(Some(reference("ArtifactImportResponse")))),
                 ),
             ],
@@ -145,7 +162,7 @@ pub fn routes() -> DocumentedRoutes {
                     "createCargoExportTask",
                     "Cargo 仓库包",
                     "创建 Cargo 导出任务",
-                    "异步生成离线包；任务类型为 `CARGO_EXPORT = 8`，请求体省略时导出全部 registry。",
+                    "异步生成离线包；任务类型为 `CARGO_EXPORT = 8`，请求体省略时导出全部 registry。携带 maxVolumeSizeBytes 时按该上限切分为多卷，并额外产出一份卷清单。",
                     vec![],
                     Some(json_body(export_task, false)),
                     with_ok(ok(Some(reference("JobView")))),
@@ -280,6 +297,76 @@ async fn import_bundle(
             Err(error)
         }
     }?;
+    crate::search_cache::invalidate_cargo_import(&state);
+    Ok(Json(ApiResult::ok(
+        response,
+        current_request_id().into_string(),
+    )))
+}
+
+/// 导入多卷离线包：`POST /api/cargo-repositories/{registryCode}/import-multivolume`。
+///
+/// multipart 字段 `manifest` 上传卷清单，`volumes` 可重复上传全部卷。
+async fn import_multi_volume(
+    State(state): State<Arc<AppState>>,
+    Path(registry_code): Path<String>,
+    mut multipart: Multipart,
+) -> Result<Json<ApiResult<ArtifactImportResponse>>, ApiError> {
+    let registry_code = normalize_registry_code(&registry_code).map_err(ApiError::from)?;
+    let root = state
+        .storage()
+        .resolve(FsPath::new("tmp/cargo-import"))
+        .map_err(ApiError::from)?;
+    let directory = create_temp_directory(&root).await?;
+    let outcome = async {
+        let mut manifest_path: Option<PathBuf> = None;
+        let mut volume_paths: Vec<PathBuf> = Vec::new();
+        while let Some(field) = multipart.next_field().await.map_err(multipart_error)? {
+            let name = field.name().unwrap_or_default().to_owned();
+            match name.as_str() {
+                "manifest" => {
+                    let path = directory.join("manifest.json");
+                    let written = stream_field_to_file(field, &path).await?;
+                    if written == 0 {
+                        return Err(ApiError::new(ErrorCode::UploadFileEmpty));
+                    }
+                    manifest_path = Some(path);
+                }
+                "volumes" => {
+                    let path = directory.join(format!("volume-{}.zip", volume_paths.len() + 1));
+                    let written = stream_field_to_file(field, &path).await?;
+                    if written == 0 {
+                        return Err(ApiError::new(ErrorCode::UploadFileEmpty));
+                    }
+                    volume_paths.push(path);
+                }
+                _ => {}
+            }
+        }
+        let manifest_path = manifest_path.ok_or_else(|| {
+            ApiError::with_message(
+                ErrorCode::CargoRepositoryMultivolumeInvalid,
+                "多卷导入缺少卷清单",
+            )
+        })?;
+        if volume_paths.is_empty() {
+            return Err(ApiError::new(
+                ErrorCode::CargoRepositoryMultivolumeVolumeMissing,
+            ));
+        }
+        let service = CargoRepositoryImportService::new(
+            state.require_database()?.clone(),
+            state.storage().clone(),
+            state.config().cargo.import.clone(),
+        );
+        service
+            .import_multi_volume_from_paths(manifest_path, volume_paths, &registry_code)
+            .await
+            .map_err(ApiError::from)
+    }
+    .await;
+    cleanup_temp_directory(&directory).await;
+    let response = outcome?;
     crate::search_cache::invalidate_cargo_import(&state);
     Ok(Json(ApiResult::ok(
         response,
