@@ -386,6 +386,228 @@ fn apply_env(config: &mut Config) -> Result<(), ConfigError> {
     if let Some(value) = parse_env::<u64>("RSP_WEBHOOK__RETRY_BACKOFF_MS")? {
         config.webhook.retry_backoff_ms = value;
     }
+    if let Some(value) = parse_env::<bool>("RSP_SERVER__FORWARD_HEADERS")? {
+        config.server.forward_headers = value;
+    }
+    if let Some(value) = parse_env::<u64>("RSP_SERVER__SHUTDOWN_TIMEOUT_MS")? {
+        config.server.shutdown_timeout_ms = value;
+    }
+    if let Some(value) = parse_env::<bool>("RSP_DEPLOYMENT__DIRECT_UPLOAD_ENABLED")? {
+        config.deployment.direct_upload_enabled = value;
+    }
+    if let Some(value) = parse_env::<bool>("RSP_DEPLOYMENT__ONLINE_RUSTUP_ENABLED")? {
+        config.deployment.online_rustup_enabled = value;
+    }
+    if let Some(value) = parse_env::<bool>("RSP_DEPLOYMENT__CARGO_PROXY_FETCH_ENABLED")? {
+        config.deployment.cargo_proxy_fetch_enabled = value;
+    }
+    if let Some(value) = parse_env::<bool>("RSP_DEPLOYMENT__NETWORK_PROBE_ENABLED")? {
+        config.deployment.network_probe_enabled = value;
+    }
+    if let Some(value) = parse_env::<u64>("RSP_DEPLOYMENT__PROBE_TIMEOUT_MS")? {
+        config.deployment.probe_timeout_ms = value;
+    }
+    if let Some(value) = parse_env::<u64>("RSP_DEPLOYMENT__PROBE_CACHE_TTL_MS")? {
+        config.deployment.probe_cache_ttl_ms = value;
+    }
+    if let Some(value) = parse_env::<bool>("RSP_ADMIN__AUTH__ENABLED")? {
+        config.admin.auth.enabled = value;
+    }
+    if let Some(value) = env("RSP_ADMIN__AUTH__COOKIE_NAME") {
+        config.admin.auth.cookie_name = value;
+    }
+    if let Some(value) = parse_env::<u64>("RSP_ADMIN__AUTH__SESSION_TTL_MS")? {
+        config.admin.auth.session_ttl_ms = value;
+    }
+    if let Some(value) = parse_env::<bool>("RSP_ADMIN__AUTH__COOKIE_SECURE")? {
+        config.admin.auth.cookie_secure = value;
+    }
+    if let Some(value) = parse_env::<bool>("RSP_ADMIN__AUTH__VERBOSE_ERROR")? {
+        config.admin.auth.verbose_error = value;
+    }
+    if let Some(value) = parse_env::<bool>("RSP_CARGO__IMPORT__ALLOW_PARTIAL")? {
+        config.cargo.import.allow_partial = value;
+    }
+    if let Some(value) = parse_env::<u32>("RSP_CARGO__IMPORT__BATCH_SIZE")? {
+        config.cargo.import.batch_size = value;
+    }
+    if let Some(value) = parse_env::<u64>("RSP_CARGO__MERGE__PROXY_INDEX_MAX_BYTES")? {
+        config.cargo.merge.proxy_index_max_bytes = value;
+    }
+    if let Some(value) = parse_env::<u32>("RSP_PROXY__CONCURRENCY__MAX")? {
+        config.proxy.concurrency.max = value;
+    }
+    if let Some(value) = parse_env::<u32>("RSP_PROXY__CONCURRENCY__CARGO")? {
+        config.proxy.concurrency.cargo = Some(value);
+    }
+    if let Some(value) = parse_env::<u32>("RSP_PROXY__CONCURRENCY__RUSTUP")? {
+        config.proxy.concurrency.rustup = Some(value);
+    }
+    if let Some(value) = env("RSP_PROXY__CARGO__UPSTREAM_INDEX") {
+        config.proxy.cargo.upstream_index = Some(value);
+    }
+    if let Some(value) = env("RSP_PROXY__CARGO__UPSTREAM_CRATES") {
+        config.proxy.cargo.upstream_crates = Some(value);
+    }
+    if let Some(value) = env("RSP_PROXY__RUSTUP__DIST_SERVER") {
+        config.proxy.rustup.dist_server = Some(value);
+    }
+    if let Some(value) = env("RSP_PROXY__RUSTUP__UPDATE_ROOT") {
+        config.proxy.rustup.update_root = Some(value);
+    }
+    if let Some(value) = parse_env::<u64>("RSP_PROXY__CACHE__CARGO_INDEX_TTL_MS")? {
+        config.proxy.cache.cargo_index_ttl_ms = value;
+    }
+    if let Some(value) = parse_env::<u64>("RSP_PROXY__CACHE__CARGO_INDEX_STALE_TTL_MS")? {
+        config.proxy.cache.cargo_index_stale_ttl_ms = value;
+    }
+    if let Some(value) = parse_env::<u64>("RSP_PROXY__CACHE__RUSTUP_MANIFEST_TTL_MS")? {
+        config.proxy.cache.rustup_manifest_ttl_ms = value;
+    }
+    if let Some(value) = parse_env::<u64>("RSP_PROXY__CACHE__RUSTUP_MANIFEST_STALE_TTL_MS")? {
+        config.proxy.cache.rustup_manifest_stale_ttl_ms = value;
+    }
+    if let Some(value) = parse_env::<u64>("RSP_PROXY__CACHE__RUSTUP_UPDATE_TTL_MS")? {
+        config.proxy.cache.rustup_update_ttl_ms = value;
+    }
+    if let Some(value) = parse_env::<u64>("RSP_PROXY__CACHE__RUSTUP_UPDATE_STALE_TTL_MS")? {
+        config.proxy.cache.rustup_update_stale_ttl_ms = value;
+    }
+    if let Some(value) = parse_env::<u64>("RSP_PROXY__CACHE__GENERIC_TTL_MS")? {
+        config.proxy.cache.generic_ttl_ms = value;
+    }
+    if let Some(value) = parse_env::<u64>("RSP_PROXY__CACHE__GENERIC_STALE_TTL_MS")? {
+        config.proxy.cache.generic_stale_ttl_ms = value;
+    }
+    if let Some(value) = parse_env::<u64>("RSP_PROXY__CACHE__CLEANUP_DELAY_MS")? {
+        config.proxy.cache.cleanup_delay_ms = value;
+    }
+    if let Some(value) = parse_env::<u64>("RSP_PROXY__CACHE__ORPHAN_RETENTION_MS")? {
+        config.proxy.cache.orphan_retention_ms = value;
+    }
+    if let Some(value) = parse_env::<u64>("RSP_PROXY__CACHE__TMP_RETENTION_MS")? {
+        config.proxy.cache.tmp_retention_ms = value;
+    }
+    if let Some(value) = parse_env::<u64>("RSP_PROXY__CACHE__MAX_TOTAL_BYTES")? {
+        config.proxy.cache.max_total_bytes = value;
+    }
+    if let Some(value) = parse_env::<u8>("RSP_PROXY__CACHE__EVICTION_TARGET_PERCENT")? {
+        config.proxy.cache.eviction_target_percent = value;
+    }
+    if let Some(value) = parse_env::<u64>("RSP_PROXY__CACHE__MAX_TEXT_BYTES")? {
+        config.proxy.cache.max_text_bytes = value;
+    }
+    if let Some(value) = parse_env::<u64>("RSP_PROXY__CACHE__LAST_ACCESS_UPDATE_INTERVAL_MS")? {
+        config.proxy.cache.last_access_update_interval_ms = value;
+    }
+    if let Some(value) = parse_env::<bool>("RSP_PROXY__CACHE__STALE_WHILE_REVALIDATE")? {
+        config.proxy.cache.stale_while_revalidate = value;
+    }
+    if let Some(value) = parse_env::<u32>("RSP_PROXY__CACHE__SWR_MAX_CONCURRENCY")? {
+        config.proxy.cache.swr_max_concurrency = value;
+    }
+    if let Some(value) = parse_env::<u32>("RSP_PROXY__CACHE__SWR_QUEUE_CAPACITY")? {
+        config.proxy.cache.swr_queue_capacity = value;
+    }
+    if let Some(value) = parse_env::<u64>("RSP_CHUNK_UPLOAD__SESSION_TTL_MS")? {
+        config.chunk_upload.session_ttl_ms = value;
+    }
+    if let Some(value) = parse_env::<u64>("RSP_CHUNK_UPLOAD__CLEANUP_DELAY_MS")? {
+        config.chunk_upload.cleanup_delay_ms = value;
+    }
+    if let Some(value) = parse_env::<u64>("RSP_CHUNK_UPLOAD__DEFAULT_CHUNK_SIZE")? {
+        config.chunk_upload.default_chunk_size = value;
+    }
+    if let Some(value) = parse_env::<u64>("RSP_CHUNK_UPLOAD__REQUEST_TIMEOUT_MS")? {
+        config.chunk_upload.request_timeout_ms = value;
+    }
+    if let Some(value) = parse_env::<u64>("RSP_EXPORT_RETENTION__TTL_MS")? {
+        config.export_retention.ttl_ms = value;
+    }
+    if let Some(value) = parse_env::<u64>("RSP_EXPORT_RETENTION__CLEANUP_DELAY_MS")? {
+        config.export_retention.cleanup_delay_ms = value;
+    }
+    if let Some(value) = parse_env::<i64>("RSP_EXPORT_RETENTION__MAX_TOTAL_BYTES")? {
+        config.export_retention.max_total_bytes = value;
+    }
+    if let Some(value) = parse_env::<i64>("RSP_EXPORT_CAPACITY__MIN_FREE_BYTES")? {
+        config.export_capacity.min_free_bytes = value;
+    }
+    if let Some(value) = parse_env::<f64>("RSP_EXPORT_CAPACITY__SAFETY_FACTOR")? {
+        config.export_capacity.safety_factor = value;
+    }
+    if let Some(value) = parse_env::<u32>("RSP_EXPORT_CAPACITY__MAX_CONCURRENT_JOBS")? {
+        config.export_capacity.max_concurrent_jobs = value;
+    }
+    if let Some(value) = parse_env::<u64>("RSP_IMPORT_STAGING__TTL_MS")? {
+        config.import_staging.ttl_ms = value;
+    }
+    if let Some(value) = parse_env::<u64>("RSP_IMPORT_STAGING__CLEANUP_DELAY_MS")? {
+        config.import_staging.cleanup_delay_ms = value;
+    }
+    if let Some(value) = parse_env::<bool>("RSP_JOB_QUEUE__ENABLED")? {
+        config.job_queue.enabled = value;
+    }
+    if let Some(value) = parse_env::<usize>("RSP_JOB_QUEUE__WORKER_COUNT")? {
+        config.job_queue.worker_count = value;
+    }
+    if let Some(value) = parse_env::<usize>("RSP_JOB_QUEUE__QUEUE_CAPACITY")? {
+        config.job_queue.queue_capacity = value;
+    }
+    if let Some(value) = parse_env::<u32>("RSP_JOB_QUEUE__RETRY_COUNT")? {
+        config.job_queue.retry_count = value;
+    }
+    if let Some(value) = parse_env::<u64>("RSP_JOB_QUEUE__RETRY_BACKOFF_MS")? {
+        config.job_queue.retry_backoff_ms = value;
+    }
+    if let Some(value) = parse_env::<bool>("RSP_JOB_QUEUE__RECOVER_PENDING_ON_STARTUP")? {
+        config.job_queue.recover_pending_on_startup = value;
+    }
+    if let Some(value) = parse_env::<u64>("RSP_JOB_QUEUE__RECOVER_LOOKBACK_MS")? {
+        config.job_queue.recover_lookback_ms = value;
+    }
+    if let Some(value) = parse_env::<bool>("RSP_LOCAL_SCAN__ENABLED")? {
+        config.local_scan.enabled = value;
+    }
+    if let Some(value) = env("RSP_LOCAL_SCAN__IMPORT_INBOX_ROOT") {
+        config.local_scan.import_inbox_root = value;
+    }
+    if let Some(value) = parse_env::<u64>("RSP_LOCAL_SCAN__FIXED_DELAY_MS")? {
+        config.local_scan.fixed_delay_ms = value;
+    }
+    if let Some(value) = parse_env::<u64>("RSP_LOCAL_SCAN__STABLE_QUIET_PERIOD_MS")? {
+        config.local_scan.stable_quiet_period_ms = value;
+    }
+    if let Some(value) = parse_env::<i64>("RSP_LOCAL_SCAN__MAX_FILES_PER_RUN")? {
+        config.local_scan.max_files_per_run = value;
+    }
+    if let Some(value) = parse_env::<u64>("RSP_LOCAL_SCAN__LEASE_TTL_MS")? {
+        config.local_scan.lease_ttl_ms = value;
+    }
+    if let Some(value) = parse_env::<u32>("RSP_LOCAL_SCAN__BATCH_UPDATE_SIZE")? {
+        config.local_scan.batch_update_size = value;
+    }
+    if let Some(value) = parse_env::<i32>("RSP_RUSTUP_DOWNLOAD__MAX_CONCURRENT_DOWNLOADS")? {
+        config.rustup_download.max_concurrent_downloads = value;
+    }
+    if let Some(value) = parse_env::<u64>("RSP_RUSTUP_SYNC__COUNTER_REFRESH_DELAY_MS")? {
+        config.rustup_sync.counter_refresh_delay_ms = value;
+    }
+    if let Some(value) = parse_env::<bool>("RSP_RUSTUP_RELEASE_SYNC__ENABLED")? {
+        config.rustup_release_sync.enabled = value;
+    }
+    if let Some(value) = env("RSP_RUSTUP_RELEASE_SYNC__OFFICIAL_RELEASES_URL") {
+        config.rustup_release_sync.official_releases_url = value;
+    }
+    if let Some(value) = parse_env::<u64>("RSP_RUSTUP_RELEASE_SYNC__FIXED_DELAY_MS")? {
+        config.rustup_release_sync.fixed_delay_ms = value;
+    }
+    if let Some(value) = parse_env::<u64>("RSP_RUSTUP_RELEASE_SYNC__INITIAL_DELAY_MS")? {
+        config.rustup_release_sync.initial_delay_ms = value;
+    }
+    if let Some(value) = parse_env::<bool>("RSP_RUSTUP_RELEASE_SYNC__BUNDLED_FALLBACK_ENABLED")? {
+        config.rustup_release_sync.bundled_fallback_enabled = value;
+    }
     if let Some(value) = env("RSP_PROXY__RUSTUP__CLIENT_DIST_SERVER") {
         let trimmed = value.trim();
         config.proxy.rustup.client_dist_server = (!trimmed.is_empty()).then(|| trimmed.to_owned());
@@ -623,8 +845,107 @@ fn validate(config: &Config) -> Result<(), ConfigError> {
 mod tests {
     use super::*;
 
+    /// 进程环境变量是全局状态：任何读取环境变量的用例都必须先持锁，
+    /// 因为 apply_env 会读取全部 114 个键，load / load_default 内部也会调它。
+    static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn env_lock() -> std::sync::MutexGuard<'static, ()> {
+        ENV_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// 用例结束时清理写入的环境变量，避免影响同进程内的其他用例；锁由调用方持有。
+    struct EnvScope {
+        keys: Vec<&'static str>,
+    }
+
+    impl EnvScope {
+        fn new(keys: Vec<&'static str>) -> Self {
+            for key in &keys {
+                // SAFETY: 调用方持有 ENV_LOCK，本模块无其他用例并发读写环境变量。
+                unsafe { std::env::remove_var(key) };
+            }
+            Self { keys }
+        }
+
+        fn set(&self, key: &'static str, value: &str) {
+            assert!(
+                self.keys.contains(&key),
+                "未登记的环境变量 {key} 不会被清理"
+            );
+            // SAFETY: 同 new()，调用方持有 ENV_LOCK。
+            unsafe { std::env::set_var(key, value) };
+        }
+    }
+
+    impl Drop for EnvScope {
+        fn drop(&mut self) {
+            for key in &self.keys {
+                // SAFETY: 仍持有 ENV_LOCK，且随后不再被本用例使用。
+                unsafe { std::env::remove_var(key) };
+            }
+        }
+    }
+
+    #[test]
+    fn env_overrides_cover_non_whitelisted_sections() {
+        let _guard = env_lock();
+        let scope = EnvScope::new(vec![
+            "RSP_CHUNK_UPLOAD__DEFAULT_CHUNK_SIZE",
+            "RSP_CHUNK_UPLOAD__SESSION_TTL_MS",
+            "RSP_EXPORT_CAPACITY__MIN_FREE_BYTES",
+            "RSP_JOB_QUEUE__WORKER_COUNT",
+            "RSP_PROXY__CACHE__MAX_TOTAL_BYTES",
+        ]);
+        let mut config = Config::default();
+        assert_eq!(config.chunk_upload.default_chunk_size, 67_108_864);
+
+        scope.set("RSP_CHUNK_UPLOAD__DEFAULT_CHUNK_SIZE", "1048576");
+        scope.set("RSP_CHUNK_UPLOAD__SESSION_TTL_MS", "60000");
+        scope.set("RSP_EXPORT_CAPACITY__MIN_FREE_BYTES", "0");
+        scope.set("RSP_JOB_QUEUE__WORKER_COUNT", "3");
+        scope.set("RSP_PROXY__CACHE__MAX_TOTAL_BYTES", "1048576");
+        apply_env(&mut config).expect("环境变量覆盖应成功");
+
+        assert_eq!(config.chunk_upload.default_chunk_size, 1_048_576);
+        assert_eq!(config.chunk_upload.session_ttl_ms, 60_000);
+        assert_eq!(config.export_capacity.min_free_bytes, 0);
+        assert_eq!(config.job_queue.worker_count, 3);
+        assert_eq!(config.proxy.cache.max_total_bytes, 1_048_576);
+    }
+
+    #[test]
+    fn blank_env_values_are_ignored() {
+        let _guard = env_lock();
+        let scope = EnvScope::new(vec!["RSP_CHUNK_UPLOAD__REQUEST_TIMEOUT_MS"]);
+        let mut config = Config::default();
+        let default_timeout = config.chunk_upload.request_timeout_ms;
+
+        scope.set("RSP_CHUNK_UPLOAD__REQUEST_TIMEOUT_MS", "   ");
+        apply_env(&mut config).expect("空白环境变量应被忽略");
+
+        assert_eq!(config.chunk_upload.request_timeout_ms, default_timeout);
+    }
+
+    #[test]
+    fn invalid_env_value_reports_key() {
+        let _guard = env_lock();
+        let scope = EnvScope::new(vec!["RSP_CHUNK_UPLOAD__DEFAULT_CHUNK_SIZE"]);
+        let mut config = Config::default();
+
+        scope.set("RSP_CHUNK_UPLOAD__DEFAULT_CHUNK_SIZE", "64MiB");
+        let error = apply_env(&mut config).expect_err("非数字分片大小应失败");
+        assert!(
+            error
+                .to_string()
+                .contains("RSP_CHUNK_UPLOAD__DEFAULT_CHUNK_SIZE")
+        );
+    }
+
     #[test]
     fn missing_file_falls_back_to_defaults() {
+        let _guard = env_lock();
         let config = load(Some(Path::new("/nonexistent/rsp.toml"))).expect("默认配置应可用");
         assert_eq!(config.server.port, 8080);
     }
@@ -643,6 +964,7 @@ mod tests {
 
     #[test]
     fn proxy_cache_cleanup_delay_must_be_positive() {
+        let _guard = env_lock();
         let mut config = load_default().expect("默认配置应可加载");
         config.proxy.cache.cleanup_delay_ms = 0;
         let error = validate(&config).expect_err("0 清理周期应校验失败");
@@ -685,6 +1007,7 @@ mod tests {
 
     #[test]
     fn explicit_config_path_must_exist() {
+        let _guard = env_lock();
         let overrides =
             ConfigOverrides::default().with_config_path(PathBuf::from("/nonexistent/rsp.toml"));
         let error = load_with_overrides(&overrides).expect_err("显式路径不存在应加载失败");
@@ -755,6 +1078,7 @@ mod tests {
             "[server]\nport = 18111\n\n[database]\nmax_connections = 33\n",
         )
         .expect("写临时配置应成功");
+        let _guard = env_lock();
         let overrides = ConfigOverrides::default().with_config_path(temp.clone());
         let config = load_with_overrides(&overrides).expect("部分配置应可加载");
         let _ = std::fs::remove_file(&temp);
