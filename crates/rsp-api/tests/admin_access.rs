@@ -147,8 +147,17 @@ async fn operator_can_operate_but_not_configure() {
             .assert_status_ok();
     }
 
-    // 仓库与账号配置只对超级用户开放。
+    // 仓库域属运维范围：可读可改。
     for path in ["/api/repositories", "/api/proxy-repositories"] {
+        server
+            .get(path)
+            .add_header("cookie", cookie.as_str())
+            .await
+            .assert_status_ok();
+    }
+
+    // 账号与角色管理不在运维范围内，只对超级用户开放。
+    for path in ["/api/admin/users", "/api/admin/roles"] {
         let response = server.get(path).add_header("cookie", cookie.as_str()).await;
         assert_eq!(
             response.status_code().as_u16(),

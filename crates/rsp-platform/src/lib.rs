@@ -14,8 +14,11 @@ pub mod sha256_cache;
 pub mod webhook;
 
 pub use admin::{
-    AdminAuth, AdminLogin, AdminPrincipal, AdminSessionRequest, AdminSessionService,
-    AdminSessionView,
+    AdminAuth, AdminLogin, AdminPrincipal, AdminRoleCreateRequest, AdminRoleService,
+    AdminRoleUpdateRequest, AdminRoleView, AdminSessionClaims, AdminSessionRequest,
+    AdminSessionService, AdminSessionSubject, AdminSessionView, AdminUserCreateRequest,
+    AdminUserCredential, AdminUserService, AdminUserUpdateRequest, AdminUserView, hash_password,
+    verify_password,
 };
 pub use artifact::{ArtifactCatalogService, ArtifactDownload, ArtifactView};
 pub use dashboard::{DashboardService, DashboardView};

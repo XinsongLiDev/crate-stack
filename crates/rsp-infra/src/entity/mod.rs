@@ -1,5 +1,7 @@
 //! SeaORM 实体定义，与 docs/architecture/data-model.md 一一对应。
 
+pub mod admin_role;
+pub mod admin_user;
 pub mod artifact;
 pub mod cargo_crate_owner;
 pub mod cargo_user;

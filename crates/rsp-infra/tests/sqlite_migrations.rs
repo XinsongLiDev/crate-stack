@@ -1,6 +1,6 @@
 //! SQLite 后端迁移集成测试。
 //!
-//! 在临时 SQLite 文件上执行 `migrations/sqlite/*.sql`，断言 21 张业务表存在、记录表时间列可用、
+//! 在临时 SQLite 文件上执行 `migrations/sqlite/*.sql`，断言 23 张业务表存在、记录表时间列可用、
 //! 二次执行幂等。契约见 `docs/architecture/database.md`。
 
 use std::path::{Path, PathBuf};
@@ -9,8 +9,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use rsp_config::Config;
 use sea_orm::{ConnectionTrait, Statement};
 
-/// 期望的表名，与 `docs/architecture/data-model.md` 的 21 张表一一对应。
+/// 期望的表名，与 `docs/architecture/data-model.md` 的 23 张表一一对应。
 const EXPECTED_TABLES: &[&str] = &[
+    "admin_role",
+    "admin_user",
     "artifact",
     "cargo_crate_owner",
     "cargo_user",
@@ -68,8 +70,8 @@ async fn migrations_create_all_tables_on_sqlite() {
         .await
         .expect("SQLite 迁移必须成功");
     assert_eq!(
-        applied, 3,
-        "仓库当前有三份迁移：初始结构、crate 元数据扩展与 Webhook 订阅"
+        applied, 4,
+        "仓库当前有四份迁移：初始结构、crate 元数据扩展、Webhook 订阅与管理端用户角色"
     );
 
     let tables = table_names(&database).await;
@@ -81,12 +83,12 @@ async fn migrations_create_all_tables_on_sqlite() {
     }
     assert!(
         tables.len() == EXPECTED_TABLES.len() + 1,
-        "表数量应为 21 张业务表 + 迁移记录表，实际 {}: {tables:?}",
+        "表数量应为 23 张业务表 + 迁移记录表，实际 {}: {tables:?}",
         tables.len()
     );
 
     let indexes = index_names(&database).await;
-    assert_eq!(indexes.len(), 65, "索引数量应为 65，实际 {indexes:?}");
+    assert_eq!(indexes.len(), 68, "索引数量应为 68，实际 {indexes:?}");
 
     let _ = std::fs::remove_dir_all(path.parent().expect("临时目录"));
 }
@@ -102,7 +104,7 @@ async fn migrations_are_idempotent_on_sqlite() {
     let second = rsp_infra::run_migrations(&database)
         .await
         .expect("二次迁移必须成功");
-    assert_eq!(first, 3);
+    assert_eq!(first, 4);
     assert_eq!(second, 0, "二次执行不应重复应用迁移");
 
     let rows = database
@@ -112,7 +114,7 @@ async fn migrations_are_idempotent_on_sqlite() {
         ))
         .await
         .expect("记录表必须可查询");
-    assert_eq!(rows.len(), 3, "应有三条迁移记录");
+    assert_eq!(rows.len(), 4, "应有四条迁移记录");
     let version: String = rows[0].try_get("", "version").expect("version 列");
     let applied_at: String = rows[0].try_get("", "applied_at").expect("applied_at 列");
     assert_eq!(version, "20260101000000");
@@ -120,6 +122,8 @@ async fn migrations_are_idempotent_on_sqlite() {
     assert_eq!(second, "20261203000000");
     let third: String = rows[2].try_get("", "version").expect("version 列");
     assert_eq!(third, "20261204000000");
+    let fourth: String = rows[3].try_get("", "version").expect("version 列");
+    assert_eq!(fourth, "20261205000000");
     assert!(
         applied_at.contains('T'),
         "applied_at 必须是 RFC3339 文本，实际 {applied_at}"

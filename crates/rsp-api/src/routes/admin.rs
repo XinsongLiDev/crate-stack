@@ -13,7 +13,10 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use rsp_common::ApiResult;
-use rsp_platform::{AdminAuth, AdminSessionRequest, AdminSessionService, AdminSessionView};
+use rsp_platform::{
+    AdminAuth, AdminRoleService, AdminSessionRequest, AdminSessionService, AdminSessionView,
+    AdminUserService,
+};
 use utoipa::openapi::path::HttpMethod;
 
 use crate::error::ApiError;
@@ -71,9 +74,32 @@ pub fn routes() -> DocumentedRoutes {
     )
 }
 
-/// 构造会话服务。
+/// 构造会话服务；数据库可用时接入库内用户与角色，否则只认配置文件账号。
 fn service(state: &AppState) -> AdminSessionService {
-    AdminSessionService::new(AdminAuth::new(state.config().admin.auth.clone()))
+    AdminSessionService::new(admin_auth(state))
+}
+
+/// 启动时把内置角色同步进数据库，保证角色下拉与权限基线可用。
+pub async fn ensure_builtin_roles(state: &AppState) -> Result<Vec<String>, rsp_common::AppError> {
+    let Some(database) = state.database() else {
+        return Ok(Vec::new());
+    };
+    AdminRoleService::new(database.clone())
+        .ensure_builtin_roles()
+        .await
+}
+
+/// 构造管理端认证器，与路由中间件共用同一套用户/角色数据源。
+pub fn admin_auth(state: &AppState) -> AdminAuth {
+    let config = state.config().admin.auth.clone();
+    match state.database() {
+        Some(database) => {
+            let roles = Arc::new(AdminRoleService::new(database.clone()));
+            let users = Arc::new(AdminUserService::new(database.clone()));
+            AdminAuth::with_services(config, roles, users)
+        }
+        None => AdminAuth::new(config),
+    }
 }
 
 /// 读取请求头中的字符串值。
@@ -92,7 +118,9 @@ async fn status(
     let service = service(&state);
     let authorization = header_str(&headers, "authorization");
     let cookie = header_str(&headers, COOKIE.as_str());
-    let view = service.status(authorization.as_deref(), cookie.as_deref());
+    let view = service
+        .status(authorization.as_deref(), cookie.as_deref())
+        .await;
     Json(ApiResult::ok(view, current_request_id().into_string()))
 }
 
@@ -102,7 +130,7 @@ async fn login(
     Json(request): Json<AdminSessionRequest>,
 ) -> Result<Response, ApiError> {
     let service = service(&state);
-    let login = service.login(&request).map_err(ApiError::from)?;
+    let login = service.login(&request).await.map_err(ApiError::from)?;
     let request_id = current_request_id().into_string();
     let body = ApiResult::ok(login.view.clone(), request_id);
 

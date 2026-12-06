@@ -14,6 +14,8 @@ where
 #[test]
 fn entity_column_counts_match_documentation() {
     let cases: Vec<(&str, usize)> = vec![
+        ("admin_role", column_count::<entity::admin_role::Entity>()),
+        ("admin_user", column_count::<entity::admin_user::Entity>()),
         ("artifact", column_count::<entity::artifact::Entity>()),
         (
             "cargo_crate_owner",
@@ -89,6 +91,8 @@ fn entity_column_counts_match_documentation() {
     ];
 
     let expected = [
+        ("admin_role", 9),
+        ("admin_user", 10),
         ("artifact", 12),
         ("cargo_crate_owner", 6),
         ("cargo_user", 8),

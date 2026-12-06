@@ -94,6 +94,15 @@ async fn serve(config: Config, overrides: &ConfigOverrides) -> Result<(), String
         }
     };
 
+    match rsp_api::ensure_builtin_roles(&state).await {
+        Ok(ids) => {
+            if !ids.is_empty() {
+                tracing::info!(count = ids.len(), "内置角色已同步");
+            }
+        }
+        Err(error) => tracing::error!(%error, "内置角色同步失败，角色管理接口可能不可用"),
+    }
+
     rsp_api::register_handlers(&state);
     rsp_api::recover_pending(&state).await;
 

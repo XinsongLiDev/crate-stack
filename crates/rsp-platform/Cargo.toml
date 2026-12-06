@@ -25,6 +25,7 @@ hex = "0.4"
 tokio.workspace = true
 tokio-util = { workspace = true }
 futures-util = "0.3"
+argon2 = "0.6"
 
 [dev-dependencies]
 chrono.workspace = true

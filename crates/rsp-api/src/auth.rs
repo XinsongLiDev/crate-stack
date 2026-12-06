@@ -23,6 +23,7 @@ use tower::{Layer, Service};
 
 use crate::error::render;
 use crate::path_match::matches_path;
+use crate::permission::required_permission;
 
 /// 匿名可访问的路径：cargo 检索、rustup 检索、健康检查与会话状态。
 const ANONYMOUS_PATTERNS: &[&str] = &[
@@ -166,25 +167,38 @@ where
 
         let authorization = header_str(req.headers(), &HeaderName::from_static("authorization"));
         let cookie = header_str(req.headers(), &HeaderName::from_static("cookie"));
-        match self
-            .auth
-            .authenticate(authorization.as_deref(), cookie.as_deref())
-        {
-            Some(principal) if principal.level().allows(required) => {
-                req.extensions_mut().insert(principal);
-                let clone = self.inner.clone();
-                let mut inner = std::mem::replace(&mut self.inner, clone);
-                Box::pin(inner.call(req))
+        let permission = required_permission(req.method(), req.uri().path());
+        let auth = self.auth.clone();
+        let clone = self.inner.clone();
+        let mut inner = std::mem::replace(&mut self.inner, clone);
+        Box::pin(async move {
+            let principal = match auth
+                .authenticate(authorization.as_deref(), cookie.as_deref())
+                .await
+            {
+                Some(principal) => principal,
+                None => return Ok(render(&auth.unauthorized())),
+            };
+            // 需要登录的路径先确认已认证；权限模型下匿名主体权限集为空，
+            // 不先判登录会把「未登录」误报成「权限不足」。
+            if required != AccessLevel::Anonymous && principal.level() == AccessLevel::Anonymous {
+                return Ok(render(&auth.unauthorized()));
             }
-            Some(_) => {
-                let error = self.auth.forbidden(required);
-                Box::pin(async move { Ok(render(&error)) })
+            match permission {
+                // 已登记业务权限的路径以权限集合为准，访问级别只用于前端入口与菜单。
+                Some(permission) if !principal.permissions.contains(permission) => {
+                    return Ok(render(&auth.forbidden_permission(permission)));
+                }
+                Some(_) => {}
+                // 未登记权限的路径回退到四级判定，避免新增路由默认放行。
+                None if !principal.level().allows(required) => {
+                    return Ok(render(&auth.forbidden(required)));
+                }
+                None => {}
             }
-            None => {
-                let error = self.auth.unauthorized();
-                Box::pin(async move { Ok(render(&error)) })
-            }
-        }
+            req.extensions_mut().insert(principal);
+            inner.call(req).await
+        })
     }
 }
 

@@ -38,6 +38,9 @@ pub fn components() -> Components {
         .schema("ProxyUpstreamDiscoveryView", proxy_discovery_view())
         .schema("ProxyUpstreamPresetView", proxy_preset_view())
         .schema("AdminSessionView", admin_session_view())
+        .schema("AdminRoleView", admin_role_view())
+        .schema("AdminUserView", admin_user_view())
+        .schema("AdminPermissionView", admin_permission_view())
         .schema("ArtifactView", artifact_view())
         .schema("DashboardView", dashboard_view())
         .schema("NetworkEnvironmentView", network_environment_view())
@@ -371,9 +374,84 @@ fn admin_session_view() -> RefOr<Schema> {
             ("authenticated", boolean()),
             ("username", string()),
             ("role", string()),
+            ("roleCode", string()),
             ("level", integer()),
+            ("permissions", array(integer())),
         ],
-        &["enabled", "authenticated", "role", "level"],
+        &[
+            "enabled",
+            "authenticated",
+            "role",
+            "roleCode",
+            "level",
+            "permissions",
+        ],
+    )
+}
+
+/// 管理端角色视图。
+fn admin_role_view() -> RefOr<Schema> {
+    obj(
+        &[
+            ("id", int64()),
+            ("code", string()),
+            ("name", string()),
+            ("description", string()),
+            ("level", integer()),
+            ("permissions", array(integer())),
+            ("builtin", boolean()),
+            ("createdAt", date_time()),
+            ("updatedAt", date_time()),
+        ],
+        &[
+            "id",
+            "code",
+            "name",
+            "level",
+            "permissions",
+            "builtin",
+            "createdAt",
+            "updatedAt",
+        ],
+    )
+}
+
+/// 管理端用户视图。
+fn admin_user_view() -> RefOr<Schema> {
+    obj(
+        &[
+            ("id", int64()),
+            ("username", string()),
+            ("displayName", string()),
+            ("roleCode", string()),
+            ("roleName", string()),
+            ("enabled", boolean()),
+            ("description", string()),
+            ("lastLoginAt", date_time()),
+            ("createdAt", date_time()),
+            ("updatedAt", date_time()),
+        ],
+        &[
+            "id",
+            "username",
+            "roleCode",
+            "enabled",
+            "createdAt",
+            "updatedAt",
+        ],
+    )
+}
+
+/// 权限目录条目视图。
+fn admin_permission_view() -> RefOr<Schema> {
+    obj(
+        &[
+            ("code", integer()),
+            ("name", string()),
+            ("category", string()),
+            ("description", string()),
+        ],
+        &["code", "name", "category", "description"],
     )
 }
 

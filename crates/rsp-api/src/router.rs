@@ -31,7 +31,7 @@ const RUSTUP_UPLOAD_PREFIX: &str = "/api/rustup-repositories";
 
 /// 构建全部路由（已套通用中间件）。
 pub fn build_router(state: Arc<AppState>) -> Router {
-    let auth = AdminAuth::new(state.config().admin.auth.clone());
+    let auth = crate::routes::admin::admin_auth(&state);
     let timeout_ms = state.config().server.request_timeout_ms;
     // 认证层必须位于请求链路 ID 层之内，否则 401 响应体拿不到本次请求的 requestId。
     let cors = cors_layer(&state.config().server.cors.allowed_origins);
@@ -86,6 +86,8 @@ pub fn build_routes(state: Arc<AppState>) -> Router {
     // 各模块自己声明路由与文档条目，这里只做合并，保证文档与路由同源。
     let modules = [
         routes::admin::routes(),
+        routes::admin_role::routes(),
+        routes::admin_user::routes(),
         routes::artifact::routes(),
         cargo,
         cargo_repository,

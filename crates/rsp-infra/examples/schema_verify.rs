@@ -10,6 +10,8 @@ use sea_orm::{ConnectionTrait, DbBackend, Statement};
 const SCHEMA: &str = "rsp_verify";
 
 const EXPECTED: &[(&str, i64)] = &[
+    ("admin_role", 9),
+    ("admin_user", 10),
     ("artifact", 12),
     ("cargo_crate_owner", 6),
     ("cargo_user", 8),

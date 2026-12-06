@@ -12,6 +12,7 @@ pub mod middleware;
 pub mod multipart_stream;
 pub mod openapi;
 pub mod path_match;
+pub mod permission;
 pub mod proxy_presets;
 pub mod router;
 pub mod routes;
@@ -35,8 +36,10 @@ pub use metrics::{MetricsLayer, MetricsRegistry, SystemMetricsView};
 pub use middleware::current_request_id;
 pub use openapi::document as openapi_document;
 pub use path_match::matches_path;
+pub use permission::required_permission;
 pub use proxy_presets::install as install_proxy_presets;
 pub use router::{
     build_router, build_routes, with_common_layers, with_configured_layers, with_layers,
 };
+pub use routes::admin::ensure_builtin_roles;
 pub use state::AppState;

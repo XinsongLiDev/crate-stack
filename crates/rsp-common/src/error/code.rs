@@ -369,6 +369,13 @@ error_codes! {
     AdminForbidden => ("ADMIN_FORBIDDEN", 403, "当前账号权限不足"),
     SystemLogFileNotFound => ("SYSTEM_LOG_FILE_NOT_FOUND", 404, "日志文件不存在"),
     SystemLogReadFailed => ("SYSTEM_LOG_READ_FAILED", 500, "读取日志文件失败"),
+    AdminUserNotFound => ("ADMIN_USER_NOT_FOUND", 404, "管理端用户不存在"),
+    AdminUserExists => ("ADMIN_USER_EXISTS", 409, "管理端用户名已存在"),
+    AdminRoleNotFound => ("ADMIN_ROLE_NOT_FOUND", 404, "管理端角色不存在"),
+    AdminRoleExists => ("ADMIN_ROLE_EXISTS", 409, "管理端角色编码已存在"),
+    AdminRoleBuiltin => ("ADMIN_ROLE_BUILTIN", 400, "内置角色不可删除或修改编码"),
+    AdminRoleInUse => ("ADMIN_ROLE_IN_USE", 409, "角色仍被管理端用户引用"),
+    AdminPermissionInvalid => ("ADMIN_PERMISSION_INVALID", 400, "权限编码不合法"),
 }
 
 #[cfg(test)]
@@ -411,8 +418,8 @@ mod tests {
     }
 
     #[test]
-    fn catalog_has_304_entries() {
-        assert_eq!(ErrorCode::ALL.len(), 304);
+    fn catalog_has_311_entries() {
+        assert_eq!(ErrorCode::ALL.len(), 311);
     }
 
     #[test]
