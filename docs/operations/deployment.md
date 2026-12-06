@@ -19,7 +19,8 @@ Rust 版的部署模式、进程拓扑、启动检查项与常见故障处置。
 
 需要横向扩展时的既定方向是多实例共享同一 PostgreSQL 与同一存储根，存储必须支持跨进程原子
 重命名；SQLite 后端不支持跨进程共享（单写者 + 文件锁），任何多进程布局**必须**使用 PostgreSQL。
-构建与发行包见 [packaging.md](packaging.md)。
+构建与发行包见 [packaging.md](packaging.md)；在 Nginx 等反向代理后面部署时，先按
+[reverse-proxy.md](reverse-proxy.md) 改掉会截断大文件上传的默认值。
 
 ## 数据库后端
 

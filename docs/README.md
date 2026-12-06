@@ -17,16 +17,17 @@
 10. [architecture/database.md](architecture/database.md) —— 数据库后端、连接与方言差异
 11. [protocols/config.md](protocols/config.md) —— 配置项与 profile 语义
 12. [operations/deployment.md](operations/deployment.md) —— 部署模式与运行约束
-13. [operations/packaging.md](operations/packaging.md) —— Linux glibc / musl 与 Windows GNU 系共 6 个目标的构建与发行包
-14. [../tools/README.md](../tools/README.md) —— 仓库自带交叉工具链的下载、校验与多平台构建
-15. [decisions/0001-rust-architecture.md](decisions/0001-rust-architecture.md) —— Rust 服务端架构基线
-16. [decisions/0002-config-and-profiles.md](decisions/0002-config-and-profiles.md) —— 配置模型与部署模式
-17. [decisions/0003-database-and-packaging.md](decisions/0003-database-and-packaging.md) —— 数据库双后端与多平台打包
-18. [decisions/0004-cargo-publish-admission.md](decisions/0004-cargo-publish-admission.md) —— Cargo 发布并发准入、索引缓存失效与 LRU 淘汰
-19. [decisions/0005-cli-overrides.md](decisions/0005-cli-overrides.md) —— 启动参数与外部配置来源
-20. [operations/performance-report.md](operations/performance-report.md) —— 大样本导入导出性能与 RSS 实测
-21. [operations/monitoring.md](operations/monitoring.md) —— 运行指标接口、采集口径与外部监控接入
-22. [../web/README.md](../web/README.md) —— Web 管理端（Vue 3）的开发、构建与接口约定
+13. [operations/reverse-proxy.md](operations/reverse-proxy.md) —— Nginx 反代的必改默认值、完整配置与链路校验
+14. [operations/packaging.md](operations/packaging.md) —— Linux glibc / musl 与 Windows GNU 系共 6 个目标的构建与发行包
+15. [../tools/README.md](../tools/README.md) —— 仓库自带交叉工具链的下载、校验与多平台构建
+16. [decisions/0001-rust-architecture.md](decisions/0001-rust-architecture.md) —— Rust 服务端架构基线
+17. [decisions/0002-config-and-profiles.md](decisions/0002-config-and-profiles.md) —— 配置模型与部署模式
+18. [decisions/0003-database-and-packaging.md](decisions/0003-database-and-packaging.md) —— 数据库双后端与多平台打包
+19. [decisions/0004-cargo-publish-admission.md](decisions/0004-cargo-publish-admission.md) —— Cargo 发布并发准入、索引缓存失效与 LRU 淘汰
+20. [decisions/0005-cli-overrides.md](decisions/0005-cli-overrides.md) —— 启动参数与外部配置来源
+21. [operations/performance-report.md](operations/performance-report.md) —— 大样本导入导出性能与 RSS 实测
+22. [operations/monitoring.md](operations/monitoring.md) —— 运行指标接口、采集口径与外部监控接入
+23. [../web/README.md](../web/README.md) —— Web 管理端（Vue 3）的开发、构建与接口约定
 
 ## 目录约定
 
