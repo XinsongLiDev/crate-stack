@@ -370,6 +370,7 @@
 | POST | `/api/rustup-repositories/{repositoryCode}/export` |
 | GET | `/api/rustup-repositories/{repositoryCode}/export-multivolume` |
 | POST | `/api/rustup-repositories/{repositoryCode}/export-multivolume` |
+| POST | `/api/rustup-repositories/{repositoryCode}/export-precheck` |
 | GET | `/api/rustup-repositories/{repositoryCode}/exports/{fileName}` |
 | POST | `/api/rustup-repositories/{repositoryCode}/import` |
 | POST | `/api/rustup-repositories/{repositoryCode}/import-multivolume` |
@@ -384,11 +385,22 @@
 
 **多卷布局**：每个分卷都是自包含 tar（各自携带 `manifest.json` 与 7 个元数据），额外生成 `{prefix}-manifest.json`（`format = "rust-rsp-rustup-repository-v2-multivolume"`，`version = 1`，含 `totalVolumes`、`maxVolumeSizeBytes`、`volumes[{volumeIndex,fileName,sizeBytes,sha256}]`）。默认单卷上限 `4294967296` 字节（4 GiB），最小 `67108864` 字节。
 
-**导出**：`GET /export?downloadedOnly=true` 与 `POST /export` 返回单卷 tar 二进制（`POST` 的请求体为 `RustupRepositoryExportSelection`，字段只有 `mode`、`versions`、`versionSelections`、`downloadedOnly`、`includeReleaseCatalog`、`includeChannelPointers`，带 `deny_unknown_fields`）；`GET|POST /export-multivolume` 的 `downloadedOnly` 与 `maxVolumeSizeBytes` **只能通过查询参数传递，不接受写在请求体里**（请求体同样是 `RustupRepositoryExportSelection`，多写 `maxVolumeSizeBytes` 返回 422），返回 `RustupRepositoryMultiVolumeExportResponse`（`manifestRelativePath`、`manifestFileName`、`volumeRelativePaths`、`volumeFileNames`、`totalVolumes`、`totalSizeBytes`、`snapshotCount`、`versions`、`downloadedOnly`、`maxVolumeSizeBytes`）。`downloadedOnly` 默认 `true`，为 `true` 时缺失磁盘文件的条目会被跳过，且若无任何可用 blob 则返回 `RUSTUP_EXPORT_BLOBS_EMPTY`。产物写入 `exports/`，文件名前缀 `rust-rsp-rustup-repository-v2-{%Y%m%d%H%M%S}-{uuid}`。
+**导出**：`GET /export?downloadedOnly=true` 与 `POST /export` 返回单卷 tar 二进制（`POST` 的请求体为 `RustupRepositoryExportSelection`，字段为 `mode`、`versions`、`versionSelections`、`downloadedOnly`、`includeReleaseCatalog`、`includeChannelPointers`、`archiveFormats`，带 `deny_unknown_fields`）；`GET|POST /export-multivolume` 的 `downloadedOnly` 与 `maxVolumeSizeBytes` **只能通过查询参数传递，不接受写在请求体里**（请求体同样是 `RustupRepositoryExportSelection`，多写 `maxVolumeSizeBytes` 返回 422），返回 `RustupRepositoryMultiVolumeExportResponse`（`manifestRelativePath`、`manifestFileName`、`volumeRelativePaths`、`volumeFileNames`、`totalVolumes`、`totalSizeBytes`、`snapshotCount`、`versions`、`downloadedOnly`、`maxVolumeSizeBytes`）。`downloadedOnly` 默认 `true`，为 `true` 时缺失磁盘文件的条目会被跳过，且若无任何可用 blob 则返回 `RUSTUP_EXPORT_BLOBS_EMPTY`。产物写入 `exports/`，文件名前缀 `rust-rsp-rustup-repository-v2-{%Y%m%d%H%M%S}-{uuid}`。
 
-**导入** `POST /import`（multipart：`file` 必填、`selection` 可选 JSON）：流式解析 tar，校验顺序为「首条 manifest」→ 条目路径安全 → 重复条目 → 元数据条目 → blob 声明与摘要。落库在单个事务内完成：快照 upsert（`versionKey` 取 `requestedVersion` 的 dated 形式优先，否则取解析后版本）、包文件 upsert（内容冲突只计 `duplicateFiles` 并告警）、矩阵 upsert、发布目录 upsert、channel 指针 upsert、制品登记（`kind = 2`、`source = 4`）与快照计数刷新。响应为 `RustupSnapshotImportResponse[]`：`{snapshotId, version, importedFiles, skippedFiles, reusedFiles, metadataOnlyFiles, updatedMetadata, duplicateFiles}`。
+**导入** `POST /import`（multipart：`file` 必填、`selection` 可选 JSON）：流式解析 tar，校验顺序为「首条 manifest」→ 条目路径安全 → 重复条目 → 元数据条目 → blob 声明与摘要。落库在单个事务内完成：快照 upsert（`versionKey` 取 `requestedVersion` 的 dated 形式优先，否则取解析后版本）、包文件 upsert（内容冲突只计 `duplicateFiles` 并告警）、矩阵 upsert、发布目录 upsert、channel 指针 upsert、制品登记（`kind = 2`、`source = 4`）与快照计数刷新。响应为 `RustupSnapshotImportResponse[]`：`{snapshotId, version, importedFiles, skippedFiles, reusedFiles, metadataOnlyFiles, updatedMetadata, duplicateFiles, promotedChannels}`。
 
-**导入筛选条件** `selection` 的字段与导出不同：只有 `versionSelections`（`RustupVersionChainSelection[]`，每项 `version` 必填，可选 `scope`、`hostTriples`、`targetTriples`、`components`）；带 `deny_unknown_fields`，出现其它字段即 400 `VALIDATION_FAILED`（单卷与多卷一致，不允许静默退化为全量导入）。命中筛选时元数据与 blob 都按下发白名单裁剪，未命中的 `blobs/**` 条目视为「按选择跳过」而非 `RUSTUP_REPOSITORY_V2_BLOB_UNDECLARED`。
+**导入后提升 channel**：`selection.promoteChannels` 非空时，每个导入完成的快照会依次尝试提升到列出的 channel（单文件、多卷包、多卷上传会话三条路径一致）。提升是尽力而为：目标 channel 尚无已提升指针、或已有指针但版本更旧时才写入；已存在同版本或更新版本时跳过且不覆盖（记录 `tracing::info`）。单个 channel 提升失败只记 `tracing::warn`，不影响导入结果，成功的 channel 记入响应的 `promotedChannels`。内网部署（`deployment.mode = intranet`）建议在导入时勾选 `stable`，否则 rustup 客户端在内网拿不到本地 manifest。
+
+**导出选择细节**：
+- `archiveFormats`（`string[]`，可选）取值 `xz`、`gz`、`zst`，缺省为 `["xz"]`；按包文件名后缀 `.tar.xz`、`.tar.gz`、`.tar.zst` 过滤，未列出的格式整行不进入包体。非法取值返回 `RUSTUP_EXPORT_ARCHIVE_FORMAT_INVALID`（400）。
+- `versionSelections[].platformPresets` 与 `componentPresets`（`string[]`，可选）是平台组与组件组预设，仅在 `scope = 2`（指定维度）时展开：平台组展开成 host triple 白名单，组件组展开成 package 名白名单。平台组取值 `all`、`linux-x86_64`、`linux-aarch64`、`linux-other`、`windows-x86_64`、`windows-aarch64`、`windows-x86`、`macos`、`bsd-solaris`、`wasm`；组件组取值 `minimal`（rustc/cargo/rust-std）、`standard`（另含 rust-docs/rustfmt-preview/clippy-preview）、`full`（不限制组件）。未知名称返回 `RUSTUP_EXPORT_PRESET_INVALID`（400）。
+- `all` 展开为 `*`，在 host/target/组件维度上一律放行；库内 `host_triple` 或 `target_triple` 本身为 `*` 的行（如 `rust-src`）同样被放行，不再被白名单误排除。WASM 目标在库中是独立 host 行，选择 `wasm` 预设即可覆盖。
+- 同一 `storage_path` 在一个包内只写一份 blob（去重），重复行仍写入包内 `package-files` 元数据并计入 `metadataOnlyFiles`。
+- 按平台与格式过滤后若无任何包文件，返回 `RUSTUP_EXPORT_BLOBS_FILTERED_EMPTY`（400，「按所选平台与压缩格式过滤后没有可导出的文件」）。
+
+**导出预检** `POST /export-precheck`：请求体同 `RustupRepositoryExportSelection`，查询参数可带 `maxVolumeSizeBytes`；只做选材与体积统计，不写任何制品文件（也不写元数据临时文件），返回 `RustupExportPrecheck`：`{snapshotCount, versions, packageFiles, blobFiles, metadataOnlyFiles, blobBytes, estimatedBytes, maxVolumeSizeBytes?, estimatedVolumes?, selectedVersions, versionSelections}`。`estimatedVolumes` 为 `ceil(estimatedBytes / maxVolumeSizeBytes)`，未传 `maxVolumeSizeBytes` 时省略。
+
+**导入筛选条件** `selection` 的字段与导出不同：含 `versionSelections`（`RustupVersionChainSelection[]`，每项 `version` 必填，可选 `scope`、`hostTriples`、`targetTriples`、`components`）与 `promoteChannels`（`string[]`，可选，取值 `stable`、`beta`、`nightly`）；带 `deny_unknown_fields`，出现其它字段即 400 `VALIDATION_FAILED`（单卷与多卷一致，不允许静默退化为全量导入）。命中筛选时元数据与 blob 都按下发白名单裁剪，未命中的 `blobs/**` 条目视为「按选择跳过」而非 `RUSTUP_REPOSITORY_V2_BLOB_UNDECLARED`。
 
 **多卷导入** `POST /import-multivolume`（multipart：`manifest`、多个 `volumes`、可选 `selection`）：先按清单顺序校验每个分卷的大小与 SHA-256，再逐卷以 `strictBlobCompleteness = false` 解析，跨卷校验 `manifest`、元数据条目集合与 blob 声明集合完全一致、无重复 blob、无缺失 blob、`blobBytes` 与实测一致。
 
@@ -490,7 +502,7 @@
 
 实现位于 `crates/rsp-api/src/openapi/`：路径与 axum 路由同源声明（各路由模块 `routes()` 里的
 `DocumentedRoutes::documented`），组件 schema 手写构造（不使用 `ToSchema` 派生），
-共 106 条路径、48 个组件 schema、20 个分组标签。详细约定见 [openapi.md](openapi.md)。
+共 107 条路径、49 个组件 schema、20 个分组标签。详细约定见 [openapi.md](openapi.md)。
 ## WebhookController
 
 基址：`/api/webhooks`

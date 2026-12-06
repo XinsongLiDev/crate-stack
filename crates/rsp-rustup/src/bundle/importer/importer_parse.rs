@@ -598,11 +598,26 @@ pub(super) fn package_file_active(
             }
             let already_downloaded =
                 existing.is_some_and(|model| model.status == PACKAGE_FILE_STATUS_DOWNLOADED);
-            active.status = Set(if already_downloaded {
-                PACKAGE_FILE_STATUS_DOWNLOADED
-            } else {
-                PACKAGE_FILE_STATUS_PENDING
-            });
+            // 导出时按 storage_path 去重，重复行只带元数据；导入侧直接复用包内
+            // 声明的 storage_path 与摘要，让该行也保持 DOWNLOADED，
+            // 否则提升 channel 的一致性校验会因这一行失败。
+            let reusable = file
+                .storage_path
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .filter(|_| normalize_hash(file.sha256.as_deref()).is_some())
+                .map(|value| normalize_storage_path(Path::new(value)));
+            match reusable {
+                Some(storage_path) => {
+                    active.storage_path = Set(Some(storage_path));
+                    active.status = Set(PACKAGE_FILE_STATUS_DOWNLOADED);
+                }
+                None if already_downloaded => {
+                    active.status = Set(PACKAGE_FILE_STATUS_DOWNLOADED);
+                }
+                None => active.status = Set(PACKAGE_FILE_STATUS_PENDING),
+            }
         }
     }
     active

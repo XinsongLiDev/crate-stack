@@ -1,6 +1,6 @@
 //! 稳定错误码目录。
 //!
-//! 由 docs/protocols/errors.md 机械生成，共 298 条；错误码名称与默认 HTTP 状态
+//! 由 docs/protocols/errors.md 机械生成，共 301 条；错误码名称与默认 HTTP 状态
 //! 必须逐条，发布后不可重命名或复用。新增错误码时先改文档再同步本文件。
 //!
 //! 全部数据集中在文件末尾的单张 error_codes! 表里：变体、协议名称、默认 HTTP 状态、
@@ -363,6 +363,9 @@ error_codes! {
     CargoRepositoryMultivolumeInvalid => ("CARGO_REPOSITORY_MULTIVOLUME_INVALID", 400, "Cargo 仓库多卷清单无效"),
     CargoRepositoryMultivolumeVolumeMissing => ("CARGO_REPOSITORY_MULTIVOLUME_VOLUME_MISSING", 400, "Cargo 仓库多卷导入缺少卷文件"),
     CargoRepositoryMultivolumeVolumeMismatch => ("CARGO_REPOSITORY_MULTIVOLUME_VOLUME_MISMATCH", 400, "Cargo 仓库多卷文件与清单不一致"),
+    RustupExportPresetInvalid => ("RUSTUP_EXPORT_PRESET_INVALID", 400, "rustup 导出预设名称不合法"),
+    RustupExportArchiveFormatInvalid => ("RUSTUP_EXPORT_ARCHIVE_FORMAT_INVALID", 400, "rustup 导出压缩格式不合法"),
+    RustupExportBlobsFilteredEmpty => ("RUSTUP_EXPORT_BLOBS_FILTERED_EMPTY", 400, "按所选平台与压缩格式过滤后没有可导出的文件"),
 }
 
 #[cfg(test)]
@@ -405,8 +408,8 @@ mod tests {
     }
 
     #[test]
-    fn catalog_has_298_entries() {
-        assert_eq!(ErrorCode::ALL.len(), 298);
+    fn catalog_has_301_entries() {
+        assert_eq!(ErrorCode::ALL.len(), 301);
     }
 
     #[test]

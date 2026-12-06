@@ -29,10 +29,11 @@ use super::{
     RustupRepositoryV2Counts, RustupRepositoryV2Manifest, RustupRepositoryV2MatrixEntryRecord,
     RustupRepositoryV2MetadataFiles, RustupRepositoryV2PackageFileRecord,
     RustupRepositoryV2SnapshotRecord, RustupSnapshotBundleFile, RustupSnapshotBundleMatrixEntry,
-    RustupSnapshotBundleSnapshot, RustupVersionChainSelector, SNAPSHOTS_METADATA_ENTRY,
-    UPDATE_CACHE_BLOB_PREFIX, UPDATE_CACHE_METADATA_ENTRY, ZSTD_METADATA_COMPRESSION_LEVEL,
-    file_digest, normalize_storage_path, normalize_version_list, safe_filename, saturated_add,
-    validate_v2_entry_path,
+    RustupSnapshotBundleSnapshot, RustupVersionChainSelection, RustupVersionChainSelector,
+    SNAPSHOTS_METADATA_ENTRY, UPDATE_CACHE_BLOB_PREFIX, UPDATE_CACHE_METADATA_ENTRY,
+    ZSTD_METADATA_COMPRESSION_LEVEL, file_digest, file_matches_archive_formats,
+    normalize_archive_formats, normalize_storage_path, normalize_version_list, safe_filename,
+    saturated_add, validate_v2_entry_path,
 };
 
 /// dist 缓存根目录相对路径。
@@ -148,6 +149,42 @@ impl RustupRepositoryExportPlanner {
         &self,
         selection: Option<&RustupRepositoryExportSelection>,
     ) -> Result<RustupRepositoryExportPlan, AppError> {
+        self.plan_inner(selection, false).await
+    }
+
+    /// 预检：按同样的筛选条件统计产物体积，不保留元数据临时文件。
+    pub async fn precheck(
+        &self,
+        selection: Option<&RustupRepositoryExportSelection>,
+        max_volume_size_bytes: Option<i64>,
+    ) -> Result<RustupExportPrecheck, AppError> {
+        let plan = self.plan_inner(selection, true).await?;
+        let counts = &plan.manifest.counts;
+        let volumes = max_volume_size_bytes.map(|limit| {
+            let limit = limit.max(1);
+            let total = plan.estimated_bytes.max(0);
+            total.saturating_add(limit - 1) / limit
+        });
+        Ok(RustupExportPrecheck {
+            snapshot_count: counts.snapshots,
+            versions: plan.versions,
+            package_files: counts.package_files,
+            blob_files: counts.blob_files,
+            metadata_only_files: counts.metadata_only_files,
+            blob_bytes: counts.blob_bytes,
+            estimated_bytes: plan.estimated_bytes,
+            max_volume_size_bytes,
+            estimated_volumes: volumes,
+            selected_versions: plan.manifest.selected_versions,
+            version_selections: plan.manifest.version_selections,
+        })
+    }
+
+    async fn plan_inner(
+        &self,
+        selection: Option<&RustupRepositoryExportSelection>,
+        precheck: bool,
+    ) -> Result<RustupRepositoryExportPlan, AppError> {
         let fallback = RustupRepositoryExportSelection::default();
         let selection = selection.unwrap_or(&fallback);
         let mode = resolve_export_mode(selection.mode)?;
@@ -155,6 +192,7 @@ impl RustupRepositoryExportPlanner {
         let include_release_catalog = selection.include_release_catalog.unwrap_or(true);
         let include_channel_pointers = selection.include_channel_pointers.unwrap_or(true);
         let chain = RustupVersionChainSelector::of(&selection.version_selections)?;
+        let archive_formats = normalize_archive_formats(&selection.archive_formats)?;
         let snapshots = self
             .select_snapshots(mode, &selection.versions, &chain)
             .await?;
@@ -228,6 +266,8 @@ impl RustupRepositoryExportPlanner {
                 release_entries,
                 pointer_entries,
                 chain,
+                archive_formats,
+                precheck,
             )
         })
         .await
@@ -334,6 +374,34 @@ pub fn resolve_export_mode(mode: Option<i32>) -> Result<i32, AppError> {
     }
 }
 
+/// 导出预检结果：只统计体积与数量，不产生制品。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct RustupExportPrecheck {
+    /// 参与导出的快照数量。
+    pub snapshot_count: i64,
+    /// 参与导出的版本列表。
+    pub versions: Vec<String>,
+    /// 入选的包文件行数（含仅元数据行）。
+    pub package_files: i64,
+    /// 实际打包的 blob 文件数。
+    pub blob_files: i64,
+    /// 仅写元数据、不打包内容的文件数。
+    pub metadata_only_files: i64,
+    /// blob 总字节数。
+    pub blob_bytes: i64,
+    /// 含元数据与 tar 开销的预估总体积。
+    pub estimated_bytes: i64,
+    /// 传入的单卷上限，缺省为空表示单卷。
+    pub max_volume_size_bytes: Option<i64>,
+    /// 按单卷上限估算的卷数。
+    pub estimated_volumes: Option<i64>,
+    /// 规范化后的选中版本。
+    pub selected_versions: Vec<String>,
+    /// 规范化后的版本链选择。
+    pub version_selections: Vec<RustupVersionChainSelection>,
+}
+
 /// 包文件元数据流式写出统计。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct PackageFileStats {
@@ -355,6 +423,8 @@ fn build_plan_files(
     release_entries: Vec<RustupReleaseCatalogEntryRecord>,
     pointer_entries: Vec<RustupChannelPointerEntryRecord>,
     chain: RustupVersionChainSelector,
+    archive_formats: Vec<String>,
+    precheck: bool,
 ) -> Result<RustupRepositoryExportPlan, AppError> {
     let mut blobs: Vec<RustupRepositoryExportBlob> = Vec::new();
     let mut snapshot_records: Vec<RustupRepositoryV2SnapshotRecord> = Vec::new();
@@ -362,6 +432,7 @@ fn build_plan_files(
     let mut package_records: Vec<RustupRepositoryV2PackageFileRecord> = Vec::new();
     let mut stats = PackageFileStats::default();
     let mut covered_paths: HashSet<String> = HashSet::new();
+    let mut packed_blob_paths: HashSet<String> = HashSet::new();
     let mut versions: Vec<String> = Vec::new();
 
     for bundle in &bundles {
@@ -434,10 +505,21 @@ fn build_plan_files(
             ) {
                 continue;
             }
+            if !file_matches_archive_formats(&file.file_name, &archive_formats) {
+                continue;
+            }
             let prepared = prepare_bundle_file(&storage, file, &snapshot.version, downloaded_only)?;
-            let Some((bundle_file, blob)) = prepared else {
+            let Some((bundle_file, mut blob)) = prepared else {
                 continue;
             };
+            // 同一 storage_path 在一个快照内可能出现多行（不同上游镜像），
+            // blob 只能打进包一次，其余行降级为仅元数据记录。
+            if let Some(storage_path) = bundle_file.storage_path.as_deref()
+                && !storage_path.trim().is_empty()
+                && !packed_blob_paths.insert(normalize_storage_path(Path::new(storage_path.trim())))
+            {
+                blob = None;
+            }
             stats.total_count += 1;
             match blob {
                 Some((entry_path, source_path, size)) => {
@@ -522,6 +604,9 @@ fn build_plan_files(
             count_cache_bytes(&update_cache_files),
         ),
     );
+    if stats.total_count <= 0 {
+        return Err(AppError::new(ErrorCode::RustupExportBlobsFilteredEmpty));
+    }
     if downloaded_only && (blob_file_count <= 0 || blob_bytes_total <= 0) {
         return Err(AppError::new(ErrorCode::RustupExportBlobsEmpty));
     }
@@ -573,7 +658,11 @@ fn build_plan_files(
         .map_err(|error| AppError::new(ErrorCode::RustupExportJsonInvalid).with_source(error))?;
 
     let mut metadata_entries: Vec<RustupExportMetadataFile> = Vec::new();
+    // 预检只关心体积，跳过元数据临时文件，避免在磁盘上留下无用产物。
     let result = (|| -> Result<(), AppError> {
+        if precheck {
+            return Ok(());
+        }
         metadata_entries.push(write_metadata_file(
             &storage,
             "rustup-v2-snapshots-",

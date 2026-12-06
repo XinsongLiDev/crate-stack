@@ -15,7 +15,7 @@ use std::sync::Arc;
 use axum_test::TestServer;
 use axum_test::multipart::{MultipartForm, Part};
 use rsp_api::AppState;
-use rsp_infra::entity::{rustup_package_file, rustup_snapshot};
+use rsp_infra::entity::{rustup_channel_pointer, rustup_package_file, rustup_snapshot};
 use sea_orm::{ActiveModelTrait, DatabaseConnection, EntityTrait, Set};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -283,6 +283,149 @@ async fn import_single_bundle_applies_valid_selection() {
         .expect("查询快照失败");
     assert!(rows.is_empty(), "筛选后不应导入任何快照");
 }
+/// 预检只统计不落盘：返回体积信息，且不产生任何导出文件。
+#[tokio::test]
+async fn import_promotes_newer_version_and_keeps_newer_pointer() {
+    let Some((state, database, root)) = prepare().await else {
+        return;
+    };
+    seed_snapshot(&database, &root, "1.84.0").await;
+    let server = server(Arc::clone(&state));
+    let exported = server.get("/api/rustup-repositories/rustup/export").await;
+    exported.assert_status_ok();
+    let bundle = exported.as_bytes().to_vec();
+    clear_snapshots(&database).await;
+
+    let form = MultipartForm::new()
+        .add_part("file", Part::bytes(bundle.clone()).file_name("bundle.tar"))
+        .add_part(
+            "selection",
+            Part::bytes(br#"{"promoteChannels":["stable"]}"#.to_vec()),
+        );
+    let imported = server
+        .post("/api/rustup-repositories/rustup/import")
+        .multipart(form)
+        .await;
+    imported.assert_status_ok();
+    let body: Value = imported.json();
+    assert_eq!(body["data"][0]["promotedChannels"], json!(["stable"]));
+    let pointer = rustup_channel_pointer::Entity::find()
+        .one(&database)
+        .await
+        .expect("查询 channel 指针失败")
+        .expect("导入后应写入 channel 指针");
+    assert_eq!(pointer.channel, "stable");
+    assert_eq!(pointer.version, "1.84.0");
+    assert_eq!(pointer.status, 4);
+
+    // 再次导入更低版本：已有指针版本更新时必须跳过，不覆盖。
+    clear_snapshots(&database).await;
+    seed_snapshot(&database, &root, "1.70.0").await;
+    let older = server.get("/api/rustup-repositories/rustup/export").await;
+    older.assert_status_ok();
+    let older_bundle = older.as_bytes().to_vec();
+    clear_snapshots(&database).await;
+    let form = MultipartForm::new()
+        .add_part("file", Part::bytes(older_bundle).file_name("older.tar"))
+        .add_part(
+            "selection",
+            Part::bytes(br#"{"promoteChannels":["stable"]}"#.to_vec()),
+        );
+    let imported = server
+        .post("/api/rustup-repositories/rustup/import")
+        .multipart(form)
+        .await;
+    imported.assert_status_ok();
+    let body: Value = imported.json();
+    assert_eq!(body["data"][0]["promotedChannels"], json!([]));
+    let pointer = rustup_channel_pointer::Entity::find()
+        .one(&database)
+        .await
+        .expect("查询 channel 指针失败")
+        .expect("指针应仍然存在");
+    assert_eq!(pointer.version, "1.84.0", "更新版本不应被旧版本覆盖");
+}
+
+#[tokio::test]
+async fn export_precheck_reports_volume_without_writing_files() {
+    let Some((state, database, root)) = prepare().await else {
+        return;
+    };
+    seed_snapshot(&database, &root, "1.82.0").await;
+    let server = server(Arc::clone(&state));
+
+    let response = server
+        .post("/api/rustup-repositories/rustup/export-precheck?maxVolumeSizeBytes=67108864")
+        .json(&json!({ "mode": 1, "downloadedOnly": true }))
+        .await;
+    response.assert_status_ok();
+    let body: Value = response.json();
+    assert_eq!(body["code"], "OK");
+    assert_eq!(body["data"]["snapshotCount"], json!(1));
+    assert_eq!(body["data"]["packageFiles"], json!(1));
+    assert_eq!(body["data"]["blobFiles"], json!(2));
+    assert!(body["data"]["estimatedBytes"].as_i64().unwrap_or(0) > 0);
+    assert_eq!(body["data"]["estimatedVolumes"], json!(1));
+
+    let exports = root.join("exports");
+    let created = std::fs::read_dir(&exports)
+        .map(|dir| dir.count())
+        .unwrap_or(0);
+    assert_eq!(created, 0, "预检不得生成导出文件");
+}
+
+/// 同一 storage_path 的上游镜像重复行只打一份 blob，避免包体翻倍。
+#[tokio::test]
+async fn export_deduplicates_blobs_shared_by_upstream_mirrors() {
+    let Some((state, database, root)) = prepare().await else {
+        return;
+    };
+    let snapshot_id = seed_snapshot(&database, &root, "1.83.0").await;
+    let existing = rustup_package_file::Entity::find()
+        .one(&database)
+        .await
+        .expect("查询包文件失败")
+        .expect("包文件应存在");
+    let now = chrono::Utc::now().fixed_offset();
+    rustup_package_file::ActiveModel {
+        snapshot_id: Set(snapshot_id),
+        package_name: Set(existing.package_name.clone()),
+        component_kind: Set(existing.component_kind.clone()),
+        host_triple: Set(existing.host_triple.clone()),
+        target_triple: Set(existing.target_triple.clone()),
+        file_name: Set(existing.file_name.clone()),
+        upstream_url: Set("https://mirrors.example.com/dist/rustc-mirror.tar.xz".to_owned()),
+        storage_path: Set(existing.storage_path.clone()),
+        sha256: Set(existing.sha256.clone()),
+        size_bytes: Set(existing.size_bytes),
+        available: Set(true),
+        status: Set(3),
+        retry_count: Set(0),
+        error_message: Set(None),
+        created_at: Set(now),
+        updated_at: Set(now),
+        ..Default::default()
+    }
+    .insert(&database)
+    .await
+    .expect("插入镜像重复行失败");
+
+    let server = server(Arc::clone(&state));
+    let response = server
+        .post("/api/rustup-repositories/rustup/export-precheck")
+        .json(&json!({ "mode": 1, "downloadedOnly": true }))
+        .await;
+    response.assert_status_ok();
+    let body: Value = response.json();
+    assert_eq!(body["data"]["packageFiles"], json!(2));
+    assert_eq!(body["data"]["metadataOnlyFiles"], json!(1));
+    assert_eq!(
+        body["data"]["blobFiles"],
+        json!(2),
+        "重复行不得重复计入 blob"
+    );
+}
+
 #[tokio::test]
 async fn download_export_file_rejects_unsafe_name() {
     let Some((state, _database, _root)) = prepare().await else {

@@ -1,7 +1,7 @@
 //! rustup 仓库级离线包路由：导出、导入、多卷导出与多卷上传会话。
 //!
-//! 本模块实现 RustupRepositoryBundleController 的 11 个端点。导出与下载直接返回
-//! 二进制流；导入与多卷导出返回统一响应包装。
+//! 本模块实现 RustupRepositoryBundleController 的 13 个端点。导出与下载直接返回
+//! 二进制流；导入、多卷导出与导出预检返回统一响应包装。
 
 use std::path::{Path as FsPath, PathBuf};
 use std::sync::Arc;
@@ -14,7 +14,7 @@ use axum::response::Response;
 use axum::routing::{get, post};
 use rsp_common::{ApiResult, ErrorCode};
 use rsp_rustup::bundle::{
-    DEFAULT_RUSTUP_REPOSITORY_CODE, RustupMultiVolumeUploadService,
+    DEFAULT_RUSTUP_REPOSITORY_CODE, RustupExportPrecheck, RustupMultiVolumeUploadService,
     RustupMultiVolumeUploadSessionRequest, RustupMultiVolumeUploadSessionResponse,
     RustupRepositoryExportPlanner, RustupRepositoryExportSelection, RustupRepositoryExportService,
     RustupRepositoryImportSelection, RustupRepositoryMultiVolumeExportResponse,
@@ -71,6 +71,8 @@ pub fn routes() -> DocumentedRoutes {
             ("downloadedOnly", boolean()),
             ("includeReleaseCatalog", boolean()),
             ("includeChannelPointers", boolean()),
+            ("archiveFormats", array(string())),
+            ("promoteChannels", array(string())),
         ],
         &[],
     );
@@ -280,9 +282,28 @@ pub fn routes() -> DocumentedRoutes {
                         query_param("downloadedOnly", "仅导出已下载文件", boolean()),
                         query_param("maxVolumeSizeBytes", "单卷字节上限", int64()),
                 ],
-                Some(json_body(selection, false)),
+                Some(json_body(selection.clone(), false)),
                 with_ok(ok(Some(reference("RustupRepositoryMultiVolumeExportResponse")))),
             ),
+            ],
+        )
+        .documented(
+            "/api/rustup-repositories/{repository_code}/export-precheck",
+            post(export_precheck),
+            vec![
+                op(
+                    HttpMethod::Post,
+                    "exportRustupRepositoryPrecheck",
+                    "rustup 仓库包",
+                    "预检 rustup 仓库导出体积",
+                    "按导出选择统计快照数、包文件数、blob 体积与预估卷数，不产生任何制品文件。",
+                    vec![
+                        path_param("repository_code", "rustup 仓库编码"),
+                        query_param("maxVolumeSizeBytes", "单卷字节上限，缺省按单卷估算", int64()),
+                    ],
+                    Some(json_body(selection, false)),
+                    with_ok(ok(Some(reference("RustupExportPrecheck")))),
+                ),
             ],
         )
         .documented(
@@ -724,6 +745,29 @@ async fn import_multi_volume(
     crate::search_cache::invalidate_rustup(&state);
     Ok(Json(ApiResult::ok(
         response,
+        current_request_id().into_string(),
+    )))
+}
+
+/// 预检导出体积：`POST /api/rustup-repositories/{repositoryCode}/export-precheck`。
+async fn export_precheck(
+    State(state): State<Arc<AppState>>,
+    Path(repository_code): Path<String>,
+    Query(query): Query<MultiVolumeExportQuery>,
+    request: Option<Json<RustupRepositoryExportSelection>>,
+) -> Result<Json<ApiResult<RustupExportPrecheck>>, ApiError> {
+    normalize_repository_code(&repository_code)?;
+    let selection = request.map(|Json(value)| value).unwrap_or_default();
+    let planner = RustupRepositoryExportPlanner::new(
+        state.require_database()?.clone(),
+        state.storage().clone(),
+    );
+    let precheck = planner
+        .precheck(Some(&selection), query.max_volume_size_bytes)
+        .await
+        .map_err(ApiError::from)?;
+    Ok(Json(ApiResult::ok(
+        precheck,
         current_request_id().into_string(),
     )))
 }

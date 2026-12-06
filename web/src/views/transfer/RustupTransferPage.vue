@@ -25,7 +25,7 @@
           <div class="section-bar">
             <div class="section-text">
               <h4>导出范围</h4>
-              <p>全量导出忽略版本列表；指定版本模式只导出列出的版本链。单卷上限仅对多卷导出与导出任务生效。</p>
+              <p>全量导出忽略版本列表；指定版本模式只导出列出的版本链。平台组与组件组按版本链生效，需先切到「指定版本」。单卷上限仅对多卷导出与导出任务生效。</p>
             </div>
           </div>
           <el-form :inline="true" label-width="110px" class="query-form">
@@ -55,6 +55,52 @@
             <el-form-item label="包含通道指针">
               <el-switch v-model="exportSelection.includeChannelPointers" />
             </el-form-item>
+            <el-form-item label="平台组">
+              <el-select
+                v-model="platformPresets"
+                multiple
+                collapse-tags
+                collapse-tags-tooltip
+                :disabled="exportSelection.mode !== 2"
+                placeholder="不选表示全部平台"
+                style="width: 260px"
+              >
+                <el-option
+                  v-for="item in PLATFORM_PRESET_OPTIONS"
+                  :key="item.value"
+                  :label="item.label"
+                  :value="item.value"
+                />
+              </el-select>
+            </el-form-item>
+            <el-form-item label="组件组">
+              <el-select
+                v-model="componentPresets"
+                multiple
+                collapse-tags
+                collapse-tags-tooltip
+                :disabled="exportSelection.mode !== 2"
+                placeholder="不选表示全部组件"
+                style="width: 220px"
+              >
+                <el-option
+                  v-for="item in COMPONENT_PRESET_OPTIONS"
+                  :key="item.value"
+                  :label="item.label"
+                  :value="item.value"
+                />
+              </el-select>
+            </el-form-item>
+            <el-form-item label="压缩格式">
+              <el-select v-model="exportSelection.archiveFormats" multiple collapse-tags style="width: 200px">
+                <el-option
+                  v-for="item in ARCHIVE_FORMAT_OPTIONS"
+                  :key="item.value"
+                  :label="item.label"
+                  :value="item.value"
+                />
+              </el-select>
+            </el-form-item>
             <el-form-item label="单卷上限">
               <el-input-number v-model="maxVolumeSizeMb" :min="1" :max="102400" controls-position="right" style="width: 160px" />
               <span class="field-hint">MB</span>
@@ -62,11 +108,33 @@
           </el-form>
 
           <div class="form-actions">
+            <el-button :loading="prechecking" @click="runPrecheck">预检体积</el-button>
             <el-button :icon="'Download'" :loading="exporting" @click="exportDirect">直接下载 tar</el-button>
             <el-button :loading="exportingSelection" @click="exportBySelection">按选择导出</el-button>
             <el-button :loading="voluming" @click="exportMultiVolume">生成多卷</el-button>
             <el-button type="primary" :icon="'Plus'" :loading="taskCreating" @click="createExportTask">创建导出任务</el-button>
           </div>
+
+          <template v-if="precheckResult">
+            <div class="section-bar result-block">
+              <div class="section-text">
+                <h4>预检结果</h4>
+                <p>按当前选择统计的文件数与体积，未生成任何制品；预估卷数按单卷上限折算。</p>
+              </div>
+            </div>
+            <el-descriptions :column="3" border size="small">
+              <el-descriptions-item label="快照数">{{ precheckResult.snapshotCount }}</el-descriptions-item>
+              <el-descriptions-item label="包文件数">{{ precheckResult.packageFiles }}</el-descriptions-item>
+              <el-descriptions-item label="blob 数">{{ precheckResult.blobFiles }}</el-descriptions-item>
+              <el-descriptions-item label="仅元数据">{{ precheckResult.metadataOnlyFiles }}</el-descriptions-item>
+              <el-descriptions-item label="blob 体积">{{ formatBytes(precheckResult.blobBytes) }}</el-descriptions-item>
+              <el-descriptions-item label="预估值">{{ formatBytes(precheckResult.estimatedBytes) }}</el-descriptions-item>
+              <el-descriptions-item label="预估卷数">{{ precheckResult.estimatedVolumes ?? '单卷' }}</el-descriptions-item>
+              <el-descriptions-item label="版本" :span="2">
+                {{ precheckResult.versions.join(', ') || '-' }}
+              </el-descriptions-item>
+            </el-descriptions>
+          </template>
 
           <template v-if="volumeResult">
             <div class="section-bar result-block">
@@ -170,6 +238,18 @@
             </el-form-item>
             <el-form-item v-if="importMode !== 1" label="导入版本">
               <el-select v-model="importVersions" multiple filterable allow-create default-first-option style="width: 300px" />
+            </el-form-item>
+            <el-form-item label="导入后提升">
+              <el-select
+                v-model="promoteChannels"
+                multiple
+                clearable
+                placeholder="不提升"
+                style="width: 220px"
+              >
+                <el-option v-for="item in PROMOTE_CHANNEL_OPTIONS" :key="item.value" :label="item.label" :value="item.value" />
+              </el-select>
+              <span class="field-hint">目标 channel 已存在同版本或更新版本时自动跳过，不覆盖</span>
             </el-form-item>
           </el-form>
 
@@ -318,6 +398,9 @@
             <el-table-column prop="skippedFiles" label="跳过" width="90" />
             <el-table-column prop="reusedFiles" label="复用" width="90" />
             <el-table-column prop="duplicateFiles" label="重复" width="90" />
+            <el-table-column label="已提升 channel" min-width="150">
+              <template #default="{ row }">{{ row.promotedChannels?.join(', ') || '-' }}</template>
+            </el-table-column>
           </el-table>
         </el-tab-pane>
       </el-tabs>
@@ -341,6 +424,7 @@ import {
   fetchRustupImportSessionState,
   importRustupBundle,
   importRustupMultiVolumeBundle,
+  precheckRustupExport,
   uploadRustupImportVolume,
   uploadRustupVolumeInChunks
 } from '@/api/rustupBundle';
@@ -352,6 +436,7 @@ import {
   fetchRustupExportTask
 } from '@/api/rustup';
 import { fetchRepositories } from '@/api/repository';
+import { fetchNetworkEnvironment } from '@/api/dashboard';
 import {
   JobStatusOptions,
   RustupExportArtifactKindOptions,
@@ -363,10 +448,12 @@ import type {
   JobResponse,
   RepositoryResponse,
   RustupExportArtifact,
+  RustupExportPrecheck,
   RustupExportTaskResult,
   RustupRepositoryExportSelection,
   RustupRepositoryImportSelection,
   RustupMultiVolumeManifest,
+  RustupVersionChainSelection,
   RustupRepositoryMultiVolumeExportResponse,
   RustupSnapshotImportResponse
 } from '@/api/types';
@@ -383,6 +470,44 @@ defineOptions({ name: 'RustupTransferPage' });
 
 /** 导出任务轮询间隔（毫秒）。 */
 const TASK_POLL_INTERVAL = 2000;
+
+/** 平台组预设，与后端 crates/rsp-rustup/src/bundle/presets.rs 的 PLATFORM_PRESETS 保持一致。 */
+const PLATFORM_PRESET_OPTIONS = [
+  { value: 'all', label: '全部平台' },
+  { value: 'linux-x86_64', label: 'Linux x86_64' },
+  { value: 'linux-aarch64', label: 'Linux aarch64' },
+  { value: 'linux-other', label: 'Linux 其它架构' },
+  { value: 'windows-x86_64', label: 'Windows x86_64' },
+  { value: 'windows-aarch64', label: 'Windows aarch64' },
+  { value: 'windows-x86', label: 'Windows x86' },
+  { value: 'macos', label: 'macOS' },
+  { value: 'bsd-solaris', label: 'BSD / Solaris' },
+  { value: 'wasm', label: 'WASM' }
+];
+
+/** 组件组预设，与后端 COMPONENT_PRESETS 保持一致。 */
+const COMPONENT_PRESET_OPTIONS = [
+  { value: 'minimal', label: '最小（rustc/cargo/std）' },
+  { value: 'standard', label: '标准（含 docs/fmt/clippy）' },
+  { value: 'full', label: '全部组件' }
+];
+
+/** 压缩格式选项，与后端 ARCHIVE_FORMATS 保持一致。 */
+const ARCHIVE_FORMAT_OPTIONS = [
+  { value: 'xz', label: 'tar.xz' },
+  { value: 'gz', label: 'tar.gz' },
+  { value: 'zst', label: 'tar.zst' }
+];
+
+/** 导入后可选提升的 channel。 */
+const PROMOTE_CHANNEL_OPTIONS = [
+  { value: 'stable', label: 'stable' },
+  { value: 'beta', label: 'beta' },
+  { value: 'nightly', label: 'nightly' }
+];
+
+/** 内网部署模式编码，与 DeploymentMode::Intranet 一致。 */
+const DEPLOYMENT_MODE_INTRANET = 2;
 
 /** 当前标签页。 */
 const activeTab = ref('export');
@@ -440,8 +565,21 @@ const exportSelection = reactive<RustupRepositoryExportSelection>({
   versions: [],
   downloadedOnly: true,
   includeReleaseCatalog: true,
-  includeChannelPointers: true
+  includeChannelPointers: true,
+  archiveFormats: ['xz']
 });
+
+/** 导出时勾选的平台组预设，仅「指定版本」模式下生效。 */
+const platformPresets = ref<string[]>([]);
+/** 导出时勾选的组件组预设，仅「指定版本」模式下生效。 */
+const componentPresets = ref<string[]>([]);
+/** 是否正在预检体积。 */
+const prechecking = ref(false);
+/** 最近一次预检结果。 */
+const precheckResult = ref<RustupExportPrecheck | null>(null);
+
+/** 导入完成后要提升的 channel。 */
+const promoteChannels = ref<string[]>([]);
 
 /** 导入选择模式：1 全量、2 指定版本。后端导入选择只支持版本链白名单。 */
 const importMode = ref(1);
@@ -537,15 +675,52 @@ function dismissResumeRecord(): void {
   resumeStale.value = false;
 }
 
+/** 按已选版本与预设构造版本链选择；未勾选预设时返回空数组表示不限制。 */
+function currentVersionSelections(): RustupVersionChainSelection[] {
+  if (exportSelection.mode !== 2 || !exportSelection.versions?.length) {
+    return [];
+  }
+  if (!platformPresets.value.length && !componentPresets.value.length) {
+    return [];
+  }
+  return exportSelection.versions.map((version) => ({
+    version,
+    scope: 2,
+    platformPresets: [...platformPresets.value],
+    componentPresets: [...componentPresets.value]
+  }));
+}
+
 /** 当前导出选择：请求体只放后端声明的选择字段，单卷上限是查询参数。 */
 function currentSelection(): RustupRepositoryExportSelection {
   return {
     mode: exportSelection.mode,
     versions: exportSelection.versions,
+    versionSelections: currentVersionSelections(),
     downloadedOnly: exportSelection.downloadedOnly,
     includeReleaseCatalog: exportSelection.includeReleaseCatalog,
-    includeChannelPointers: exportSelection.includeChannelPointers
+    includeChannelPointers: exportSelection.includeChannelPointers,
+    archiveFormats: exportSelection.archiveFormats?.length ? [...exportSelection.archiveFormats] : ['xz']
   };
+}
+
+/** 预检导出体积：不生成制品，只统计文件数与体积。 */
+async function runPrecheck(): Promise<void> {
+  if (!repositoryCode.value) {
+    ElMessage.warning('请选择仓库');
+    return;
+  }
+  prechecking.value = true;
+  try {
+    precheckResult.value = await precheckRustupExport(repositoryCode.value, currentSelection(), {
+      downloadedOnly: exportSelection.downloadedOnly,
+      maxVolumeSizeBytes: currentMaxVolumeSizeBytes()
+    });
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : '预检失败');
+  } finally {
+    prechecking.value = false;
+  }
 }
 
 /** 当前单卷上限（字节）。 */
@@ -728,11 +903,13 @@ function onMultiVolumeFiles(files: File[]): void {
 
 /** 当前导入选择，全部模式时不下发选择。 */
 function currentImportSelection(): RustupRepositoryImportSelection | undefined {
+  const promote = promoteChannels.value.length ? [...promoteChannels.value] : undefined;
   if (importMode.value === 1) {
-    return undefined;
+    return promote ? { promoteChannels: promote } : undefined;
   }
   return {
-    versionSelections: importVersions.value.map((version) => ({ version }))
+    versionSelections: importVersions.value.map((version) => ({ version })),
+    ...(promote ? { promoteChannels: promote } : {})
   };
 }
 
@@ -960,6 +1137,18 @@ async function completeSession(): Promise<void> {
   }
 }
 
+/** 内网部署时导入即缺少上游可回源，默认勾选提升 stable，避免 rustup 客户端拿不到 manifest。 */
+async function applyEnvironmentDefaults(): Promise<void> {
+  try {
+    const environment = await fetchNetworkEnvironment();
+    if (environment.deploymentMode === DEPLOYMENT_MODE_INTRANET) {
+      promoteChannels.value = ['stable'];
+    }
+  } catch {
+    // 网络环境探测失败不影响导入导出，保持不提升。
+  }
+}
+
 watch(repositoryCode, () => {
   resumeUploadId.value = '';
   void refreshResumeRecord();
@@ -968,6 +1157,7 @@ watch(repositoryCode, () => {
 onMounted(async () => {
   await loadRepositories();
   await refreshResumeRecord();
+  await applyEnvironmentDefaults();
 });
 onBeforeUnmount(stopTaskPolling);
 </script>

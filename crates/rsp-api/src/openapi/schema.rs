@@ -84,6 +84,7 @@ pub fn components() -> Components {
             "RustupRepositoryMultiVolumeExportResponse",
             rustup_multivolume_export_view(),
         )
+        .schema("RustupExportPrecheck", rustup_export_precheck_view())
         .schema("WebhookEndpointView", webhook_endpoint_view())
         .schema("WebhookDeliveryView", webhook_delivery_view());
     builder.build()
@@ -1226,6 +1227,7 @@ fn rustup_import_view() -> RefOr<Schema> {
             ("metadataOnlyFiles", int64()),
             ("updatedMetadata", int64()),
             ("duplicateFiles", int64()),
+            ("promotedChannels", array(string())),
         ],
         &[
             "snapshotId",
@@ -1236,6 +1238,37 @@ fn rustup_import_view() -> RefOr<Schema> {
             "metadataOnlyFiles",
             "updatedMetadata",
             "duplicateFiles",
+            "promotedChannels",
+        ],
+    )
+}
+
+/// rustup 导出预检结果。
+fn rustup_export_precheck_view() -> RefOr<Schema> {
+    obj(
+        &[
+            ("snapshotCount", int64()),
+            ("versions", array(string())),
+            ("packageFiles", int64()),
+            ("blobFiles", int64()),
+            ("metadataOnlyFiles", int64()),
+            ("blobBytes", int64()),
+            ("estimatedBytes", int64()),
+            ("maxVolumeSizeBytes", int64()),
+            ("estimatedVolumes", int64()),
+            ("selectedVersions", array(string())),
+            ("versionSelections", array(object())),
+        ],
+        &[
+            "snapshotCount",
+            "versions",
+            "packageFiles",
+            "blobFiles",
+            "metadataOnlyFiles",
+            "blobBytes",
+            "estimatedBytes",
+            "selectedVersions",
+            "versionSelections",
         ],
     )
 }

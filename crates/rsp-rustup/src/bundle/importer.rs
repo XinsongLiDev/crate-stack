@@ -140,19 +140,27 @@ impl RustupRepositoryV2Importer {
     }
 
     /// 导入单卷 v2 包。
+    ///
+    /// `selection.promote_channels` 非空时，导入完成后按顺序尝试提升到这些 channel；
+    /// 提升属于尽力而为：目标 channel 已有同版本或更新版本时跳过，失败只记录日志，
+    /// 实际提升结果见响应中的 `promotedChannels`。
     pub async fn import_bundle(
         &self,
         path: PathBuf,
         selection: Option<RustupRepositoryImportSelection>,
     ) -> Result<Vec<RustupSnapshotImportResponse>, AppError> {
         let storage = self.storage.clone();
+        let parse_selection = selection.clone();
         let plan = tokio::task::spawn_blocking(move || {
             let mut archive = open_archive(&path)?;
-            parse_archive(&storage, &mut archive, selection.as_ref(), true)
+            parse_archive(&storage, &mut archive, parse_selection.as_ref(), true)
         })
         .await
         .map_err(|error| AppError::new(ErrorCode::InternalError).with_source(error))??;
-        self.persist(plan).await
+        let mut responses = self.persist(plan).await?;
+        self.apply_promotions(&mut responses, selection.as_ref())
+            .await?;
+        Ok(responses)
     }
 
     /// 导入多卷 v2 包。
@@ -172,8 +180,14 @@ impl RustupRepositoryV2Importer {
             ));
         }
         let storage = self.storage.clone();
+        let parse_selection = selection.clone();
         let plans = tokio::task::spawn_blocking(move || {
-            import_multi_volume_sync(&storage, &manifest_path, &volume_paths, selection.as_ref())
+            import_multi_volume_sync(
+                &storage,
+                &manifest_path,
+                &volume_paths,
+                parse_selection.as_ref(),
+            )
         })
         .await
         .map_err(|error| AppError::new(ErrorCode::InternalError).with_source(error))??;
@@ -190,6 +204,46 @@ impl RustupRepositoryV2Importer {
                 }
             }
         }
+        self.apply_promotions(&mut merged, selection.as_ref())
+            .await?;
         Ok(merged)
+    }
+
+    /// 按导入选择里的 promoteChannels 尽力提升，并回填实际成功的 channel。
+    async fn apply_promotions(
+        &self,
+        responses: &mut [RustupSnapshotImportResponse],
+        selection: Option<&RustupRepositoryImportSelection>,
+    ) -> Result<(), AppError> {
+        let Some(selection) = selection else {
+            return Ok(());
+        };
+        let channels = crate::channel_service::normalize_channels(&selection.promote_channels)?;
+        if channels.is_empty() {
+            return Ok(());
+        }
+        let service = crate::channel_service::RustupChannelService::for_promotion(
+            self.db.clone(),
+            self.storage.clone(),
+        );
+        for response in responses.iter_mut() {
+            for channel in &channels {
+                match service
+                    .promote_if_newer(response.snapshot_id, channel)
+                    .await
+                {
+                    Ok(Some(_)) => response.promoted_channels.push(channel.clone()),
+                    Ok(None) => {}
+                    Err(error) => tracing::warn!(
+                        snapshot_id = response.snapshot_id,
+                        version = %response.version,
+                        channel = %channel,
+                        error = %error,
+                        "导入后自动提升 channel 失败"
+                    ),
+                }
+            }
+        }
+        Ok(())
     }
 }

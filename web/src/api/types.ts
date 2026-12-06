@@ -546,6 +546,8 @@ export interface RustupSnapshotImportResponse {
   metadataOnlyFiles: number;
   updatedMetadata: number;
   duplicateFiles: number;
+  /** 本次导入后实际提升成功的 channel。 */
+  promotedChannels: string[];
 }
 
 /** 多卷清单中的单卷元数据。 */
@@ -636,6 +638,10 @@ export interface RustupVersionChainSelection {
   hostTriples?: string[];
   targetTriples?: string[];
   components?: string[];
+  /** 平台组预设名称，展开后并入 hostTriples。 */
+  platformPresets?: string[];
+  /** 组件组预设名称，展开后并入 components。 */
+  componentPresets?: string[];
 }
 
 /** Rustup 仓库导出选择。 */
@@ -646,11 +652,30 @@ export interface RustupRepositoryExportSelection {
   downloadedOnly?: boolean;
   includeReleaseCatalog?: boolean;
   includeChannelPointers?: boolean;
+  /** 导出压缩格式，取值 xz、gz、zst；缺省仅 xz。 */
+  archiveFormats?: string[];
 }
 
-/** Rustup 仓库导入选择：只接受版本链选择列表。 */
+/** Rustup 仓库导入选择。 */
 export interface RustupRepositoryImportSelection {
   versionSelections?: RustupVersionChainSelection[];
+  /** 导入完成后自动提升到的 channel，缺省不提升。 */
+  promoteChannels?: string[];
+}
+
+/** Rustup 导出预检结果。 */
+export interface RustupExportPrecheck {
+  snapshotCount: number;
+  versions: string[];
+  packageFiles: number;
+  blobFiles: number;
+  metadataOnlyFiles: number;
+  blobBytes: number;
+  estimatedBytes: number;
+  maxVolumeSizeBytes?: number;
+  estimatedVolumes?: number;
+  selectedVersions: string[];
+  versionSelections: RustupVersionChainSelection[];
 }
 
 /** Cargo 导出任务请求。 */

@@ -81,6 +81,7 @@ async fn persist_in_transaction<C: ConnectionTrait>(
             metadata_only_files: item.metadata_only_files,
             updated_metadata: item.updated_metadata,
             duplicate_files: item.duplicate_files,
+            promoted_channels: Vec::new(),
         });
     }
     Ok(responses)
@@ -535,6 +536,11 @@ pub(super) fn merge_response(
     left.metadata_only_files += right.metadata_only_files;
     left.updated_metadata += right.updated_metadata;
     left.duplicate_files += right.duplicate_files;
+    for channel in &right.promoted_channels {
+        if !left.promoted_channels.contains(channel) {
+            left.promoted_channels.push(channel.clone());
+        }
+    }
 }
 
 fn validate_multi_volume_manifest(

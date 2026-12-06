@@ -21,7 +21,8 @@ use crate::bundle::{
     EXPORT_ARTIFACT_ARCHIVE, EXPORT_ARTIFACT_MANIFEST, EXPORT_ARTIFACT_VOLUME, EXPORT_MODE_ALL,
     EXPORT_MODE_VERSIONS, MIN_VOLUME_SIZE_BYTES, RustupRepositoryExportResult,
     RustupRepositoryExportSelection, RustupRepositoryMultiVolumeExportResponse,
-    RustupVersionChainSelection, RustupVersionChainSelector, resolve_export_mode,
+    RustupVersionChainSelection, RustupVersionChainSelector, normalize_archive_formats,
+    resolve_export_mode,
 };
 
 /// 导出任务产物下载文件名最大长度。
@@ -45,6 +46,8 @@ pub struct CreateRustupExportTaskRequest {
     pub include_channel_pointers: Option<bool>,
     /// 多卷单卷字节上限，缺省表示导出单卷。
     pub max_volume_size_bytes: Option<i64>,
+    /// 制品压缩格式白名单，空表示只导 `xz`。
+    pub archive_formats: Vec<String>,
 }
 
 /// 规整后的导出任务请求，写入 `job.request_json`。
@@ -65,6 +68,8 @@ pub struct NormalizedRustupExportRequest {
     pub include_channel_pointers: bool,
     /// 多卷单卷字节上限。
     pub max_volume_size_bytes: Option<i64>,
+    /// 规整后的压缩格式白名单。
+    pub archive_formats: Vec<String>,
 }
 
 /// 导出产物描述。
@@ -312,6 +317,7 @@ impl RustupExportTaskService {
             downloaded_only: Some(request.downloaded_only),
             include_release_catalog: Some(request.include_release_catalog),
             include_channel_pointers: Some(request.include_channel_pointers),
+            archive_formats: request.archive_formats.clone(),
         };
         // 进度上报改为有界通道：导出进度最多约 100 次上报，容量 128 足够；
         // 队列满时丢弃过期采样（try_send），避免后台任务异常时无论界堆积。
@@ -458,6 +464,7 @@ pub fn normalize_request(
         include_release_catalog: request.include_release_catalog != Some(false),
         include_channel_pointers: request.include_channel_pointers != Some(false),
         max_volume_size_bytes: request.max_volume_size_bytes,
+        archive_formats: normalize_archive_formats(&request.archive_formats)?,
     })
 }
 

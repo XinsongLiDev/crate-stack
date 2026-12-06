@@ -92,6 +92,18 @@ impl RustupChannelService {
         }
     }
 
+    /// 构造仅用于提升的轻量服务。
+    ///
+    /// 提升流程不读取配置，只有生成客户端 manifest 时才需要 `[proxy.rustup]` 与 `[server]`，
+    /// 因此导入器等调用方可省去传递配置。
+    pub fn for_promotion(db: DatabaseConnection, storage: LocalStorage) -> Self {
+        Self {
+            db,
+            storage,
+            config: rsp_config::Config::default(),
+        }
+    }
+
     /// 列出全部指针，按 channel 升序。
     pub async fn list(&self) -> Result<Vec<RustupChannelPointerView>, AppError> {
         let rows = rustup_channel_pointer::Entity::find()
@@ -131,6 +143,19 @@ impl RustupChannelService {
         snapshot_id: i64,
         request: PromoteRustupChannelRequest,
     ) -> Result<RustupChannelPointerView, AppError> {
+        self.promote_inner(snapshot_id, request, false).await
+    }
+
+    /// 提升实现。
+    ///
+    /// skip_if_current 为真时，若该快照已被提升到同一 channel，直接返回现有指针，
+    /// 避免导入后自动提升重复扫描全部包文件。
+    async fn promote_inner(
+        &self,
+        snapshot_id: i64,
+        request: PromoteRustupChannelRequest,
+        skip_if_current: bool,
+    ) -> Result<RustupChannelPointerView, AppError> {
         let channel = normalize_channel(&request.channel)?;
         let description = normalize_description(request.description.as_deref())?;
         let storage = self.storage.clone();
@@ -149,13 +174,20 @@ impl RustupChannelService {
                                 "rustup 快照不存在",
                             )
                         })?;
-                validate_snapshot_ready(&storage, txn, &snapshot).await?;
-                let now = Utc::now().fixed_offset();
                 let existing = rustup_channel_pointer::Entity::find()
                     .filter(rustup_channel_pointer::Column::Channel.eq(channel.as_str()))
                     .one(txn)
                     .await
                     .map_err(map_db_error)?;
+                if skip_if_current
+                    && let Some(pointer) = existing.as_ref()
+                    && pointer.status == POINTER_STATUS_PROMOTED
+                    && pointer.snapshot_id == snapshot.id
+                {
+                    return Ok(RustupChannelPointerView::from_model(pointer));
+                }
+                validate_snapshot_ready(&storage, txn, &snapshot).await?;
+                let now = Utc::now().fixed_offset();
                 let pointer = match existing {
                     Some(model) => {
                         let mut active: rustup_channel_pointer::ActiveModel = model.into();
@@ -193,6 +225,43 @@ impl RustupChannelService {
         })
         .await
         .map_err(map_txn_error)
+    }
+
+    /// 自动提升：仅当 channel 尚未提升，或已提升版本更旧时写入。
+    ///
+    /// 返回 `None` 表示目标 channel 已有更新或同版本指针，本次未改动。
+    pub async fn promote_if_newer(
+        &self,
+        snapshot_id: i64,
+        channel: &str,
+    ) -> Result<Option<RustupChannelPointerView>, AppError> {
+        let target = normalize_channel(channel)?;
+        let snapshot = rustup_snapshot::Entity::find_by_id(snapshot_id)
+            .one(&self.db)
+            .await
+            .map_err(map_db_error)?
+            .ok_or_else(|| {
+                AppError::with_message(ErrorCode::RustupSnapshotNotFound, "rustup 快照不存在")
+            })?;
+        let current = self.find_promoted(&target).await?;
+        if let Some(pointer) = current
+            && !version_is_newer(&snapshot.version, &pointer.version)
+        {
+            tracing::info!(
+                channel = %target,
+                current_version = %pointer.version,
+                imported_version = %snapshot.version,
+                "目标 channel 已有同版本或更新版本，跳过自动提升"
+            );
+            return Ok(None);
+        }
+        let request = PromoteRustupChannelRequest {
+            channel: target.clone(),
+            description: Some("导入后自动提升".to_owned()),
+        };
+        self.promote_inner(snapshot_id, request, true)
+            .await
+            .map(Some)
     }
 
     /// 查询已提升的 channel 指针。
@@ -399,6 +468,42 @@ fn normalize_description(description: Option<&str>) -> Result<Option<String>, Ap
     Ok(Some(trimmed.to_owned()))
 }
 
+/// 校验并规范化一组 channel 名称，去重后保持输入顺序。
+pub fn normalize_channels(values: &[String]) -> Result<Vec<String>, AppError> {
+    let mut normalized = Vec::with_capacity(values.len());
+    for value in values {
+        let channel = normalize_channel(value)?;
+        if !normalized.contains(&channel) {
+            normalized.push(channel);
+        }
+    }
+    Ok(normalized)
+}
+
+/// 粗略比较两个 Rust 版本号，判断候选版本是否更新。
+///
+/// 只比较点分数字前缀（`1.99.1` < `1.100.1`）；前缀相同则比较原串，
+/// 用于稳定版与带日期的 nightly 版本号共存的情况。
+pub(crate) fn version_is_newer(candidate: &str, current: &str) -> bool {
+    fn numeric_prefix(value: &str) -> Vec<u64> {
+        value
+            .trim()
+            .split('.')
+            .map_while(|segment| {
+                let digits: String = segment.chars().take_while(char::is_ascii_digit).collect();
+                digits.parse::<u64>().ok()
+            })
+            .collect()
+    }
+    let left = numeric_prefix(candidate);
+    let right = numeric_prefix(current);
+    match left.cmp(&right) {
+        std::cmp::Ordering::Greater => true,
+        std::cmp::Ordering::Less => false,
+        std::cmp::Ordering::Equal => candidate.trim() > current.trim(),
+    }
+}
+
 async fn validate_snapshot_ready(
     storage: &LocalStorage,
     txn: &sea_orm::DatabaseTransaction,
@@ -558,4 +663,43 @@ fn verify_package_file(
         return Err(AppError::new(ErrorCode::RustupSnapshotIncomplete));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn newer_versions_are_detected() {
+        assert!(version_is_newer("1.100.1", "1.99.1"));
+        assert!(version_is_newer("1.99.2", "1.99.1"));
+        assert!(!version_is_newer("1.99.1", "1.99.1"));
+        assert!(!version_is_newer("1.98.0", "1.99.1"));
+    }
+
+    #[test]
+    fn dated_nightly_compares_lexically_after_prefix() {
+        // 前缀完全相同时退回原串比较，保证带日期的 nightly 也能辨识先后。
+        assert!(version_is_newer(
+            "1.99.0-nightly.2026-01-02",
+            "1.99.0-nightly.2026-01-01"
+        ));
+        assert!(!version_is_newer(
+            "1.99.0-nightly.2026-01-01",
+            "1.99.0-nightly.2026-01-02"
+        ));
+    }
+
+    #[test]
+    fn channels_are_normalized_and_deduplicated() {
+        let channels = normalize_channels(&[
+            " Stable ".to_owned(),
+            "beta".to_owned(),
+            "STABLE".to_owned(),
+        ])
+        .expect("channel 应可规范化");
+        assert_eq!(channels, vec!["stable".to_owned(), "beta".to_owned()]);
+        let error = normalize_channels(&["dev".to_owned()]).expect_err("非法 channel 必须报错");
+        assert_eq!(error.code(), ErrorCode::RustupChannelInvalid);
+    }
 }

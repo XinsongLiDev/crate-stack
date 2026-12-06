@@ -14,13 +14,19 @@ use crate::path::normalize_version;
 pub mod exporter;
 pub mod importer;
 pub mod planner;
+pub mod presets;
 pub mod upload;
 
 pub use exporter::{ExportProgress, RustupRepositoryExportService};
 pub use importer::RustupRepositoryV2Importer;
 pub use planner::{
-    DIST_CACHE_ROOT_PATH, RustupChannelPointerEntryRecord, RustupReleaseCatalogEntryRecord,
-    RustupRepositoryExportPlanner, SnapshotBundle, UPDATE_CACHE_ROOT_PATH, resolve_export_mode,
+    DIST_CACHE_ROOT_PATH, RustupChannelPointerEntryRecord, RustupExportPrecheck,
+    RustupReleaseCatalogEntryRecord, RustupRepositoryExportPlanner, SnapshotBundle,
+    UPDATE_CACHE_ROOT_PATH, resolve_export_mode,
+};
+pub use presets::{
+    COMPONENT_PRESETS, ComponentPreset, PLATFORM_PRESETS, PRESET_WILDCARD, PlatformPreset,
+    expand_components, expand_platforms,
 };
 pub use upload::RustupMultiVolumeUploadService;
 
@@ -115,6 +121,8 @@ pub struct RustupRepositoryExportSelection {
     pub include_release_catalog: Option<bool>,
     /// 是否包含 channel 指针，缺省为 true。
     pub include_channel_pointers: Option<bool>,
+    /// 制品压缩格式白名单（`xz`/`gz`/`zst`），空表示只导 `xz`。
+    pub archive_formats: Vec<String>,
 }
 
 /// 导入筛选条件。
@@ -123,6 +131,8 @@ pub struct RustupRepositoryExportSelection {
 pub struct RustupRepositoryImportSelection {
     /// 版本链选择。
     pub version_selections: Vec<RustupVersionChainSelection>,
+    /// 导入完成后尝试提升的 channel 列表，空表示不提升。
+    pub promote_channels: Vec<String>,
 }
 
 /// 单版本发布链选择。
@@ -139,6 +149,10 @@ pub struct RustupVersionChainSelection {
     pub target_triples: Vec<String>,
     /// component 白名单。
     pub components: Vec<String>,
+    /// 平台组预设，展开后并入 `host_triples`。
+    pub platform_presets: Vec<String>,
+    /// 组件组预设，展开后并入 `components`。
+    pub component_presets: Vec<String>,
 }
 
 /// v2 包计数信息。
@@ -424,6 +438,9 @@ pub struct RustupSnapshotImportResponse {
     pub updated_metadata: i64,
     /// 内容冲突数。
     pub duplicate_files: i64,
+    /// 本次导入后实际提升成功的 channel 列表。
+    #[serde(default)]
+    pub promoted_channels: Vec<String>,
 }
 
 /// 多卷导出结果。
@@ -680,6 +697,51 @@ pub fn trim_to_none(value: Option<&str>) -> Option<String> {
         .map(str::to_owned)
 }
 
+/// 支持的制品压缩格式。
+pub const ARCHIVE_FORMATS: [&str; 3] = ["xz", "gz", "zst"];
+/// 缺省导出的压缩格式：xz 体积约为 gz 的 56%，且每个包都有对应制品。
+pub const DEFAULT_ARCHIVE_FORMAT: &str = "xz";
+
+/// 规范化压缩格式白名单（小写去重、按 `ARCHIVE_FORMATS` 顺序输出）。
+///
+/// 空列表返回缺省值 `["xz"]`；未知格式返回
+/// `RustupExportArchiveFormatInvalid`。
+pub fn normalize_archive_formats(values: &[String]) -> Result<Vec<String>, AppError> {
+    if values.is_empty() {
+        return Ok(vec![DEFAULT_ARCHIVE_FORMAT.to_owned()]);
+    }
+    let mut seen = BTreeSet::new();
+    for value in values {
+        let normalized = value.trim().to_lowercase();
+        if normalized.is_empty() {
+            continue;
+        }
+        if !ARCHIVE_FORMATS.contains(&normalized.as_str()) {
+            return Err(AppError::with_message(
+                ErrorCode::RustupExportArchiveFormatInvalid,
+                format!("rustup 导出压缩格式只能是 xz、gz 或 zst: {value}"),
+            ));
+        }
+        seen.insert(normalized);
+    }
+    if seen.is_empty() {
+        return Ok(vec![DEFAULT_ARCHIVE_FORMAT.to_owned()]);
+    }
+    Ok(ARCHIVE_FORMATS
+        .iter()
+        .filter(|item| seen.contains(**item))
+        .map(|item| (*item).to_owned())
+        .collect())
+}
+
+/// 判断清单文件名是否属于指定压缩格式。
+pub fn file_matches_archive_formats(file_name: &str, formats: &[String]) -> bool {
+    formats.iter().any(|format| {
+        let suffix = format!(".tar.{format}");
+        file_name.to_lowercase().ends_with(&suffix)
+    })
+}
+
 /// 版本链规则。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RustupVersionChainRule {
@@ -740,9 +802,7 @@ impl RustupVersionChainRule {
             return RustupVersionChainSelection {
                 version: self.version.clone(),
                 scope: Some(CHAIN_SCOPE_FULL),
-                host_triples: Vec::new(),
-                target_triples: Vec::new(),
-                components: Vec::new(),
+                ..RustupVersionChainSelection::default()
             };
         }
         RustupVersionChainSelection {
@@ -751,12 +811,14 @@ impl RustupVersionChainRule {
             host_triples: self.host_triples.iter().cloned().collect(),
             target_triples: self.target_triples.iter().cloned().collect(),
             components: self.components.iter().cloned().collect(),
+            platform_presets: Vec::new(),
+            component_presets: Vec::new(),
         }
     }
 }
 
 fn dimension_matches(allowed: &BTreeSet<String>, value: Option<&str>, ignore_blank: bool) -> bool {
-    if allowed.is_empty() {
+    if allowed.is_empty() || allowed.contains(presets::PRESET_WILDCARD) {
         return true;
     }
     match value.map(str::trim).filter(|item| !item.is_empty()) {
@@ -766,7 +828,9 @@ fn dimension_matches(allowed: &BTreeSet<String>, value: Option<&str>, ignore_bla
 }
 
 fn contains_any(allowed: &BTreeSet<String>, file_name: &str) -> bool {
-    allowed.is_empty() || allowed.iter().any(|item| file_name.contains(item.as_str()))
+    allowed.is_empty()
+        || allowed.contains(presets::PRESET_WILDCARD)
+        || allowed.iter().any(|item| file_name.contains(item.as_str()))
 }
 
 /// 版本链选择器。
@@ -783,7 +847,7 @@ impl RustupVersionChainSelector {
         let mut selector = Self::default();
         for selection in selections {
             let version = normalize_version(&selection.version)?;
-            let rule = normalize_rule(&version, selection);
+            let rule = normalize_rule(&version, selection)?;
             if !selector.order.iter().any(|item| item == &version) {
                 selector.order.push(version.clone());
             }
@@ -863,23 +927,27 @@ impl RustupVersionChainSelector {
 fn normalize_rule(
     version: &str,
     selection: &RustupVersionChainSelection,
-) -> RustupVersionChainRule {
+) -> Result<RustupVersionChainRule, AppError> {
     let scope = selection.scope.unwrap_or(CHAIN_SCOPE_FULL);
-    let hosts = normalize_values(&selection.host_triples);
+    let mut hosts = normalize_values(&selection.host_triples);
     let targets = normalize_values(&selection.target_triples);
-    let components = normalize_values(&selection.components);
+    let mut components = normalize_values(&selection.components);
+    if scope == CHAIN_SCOPE_SELECTED {
+        hosts.extend(presets::expand_platforms(&selection.platform_presets)?);
+        components.extend(presets::expand_components(&selection.component_presets)?);
+    }
     if scope != CHAIN_SCOPE_SELECTED
         || (hosts.is_empty() && targets.is_empty() && components.is_empty())
     {
-        return RustupVersionChainRule::full(version);
+        return Ok(RustupVersionChainRule::full(version));
     }
-    RustupVersionChainRule {
+    Ok(RustupVersionChainRule {
         version: version.to_owned(),
         full: false,
         host_triples: hosts,
         target_triples: targets,
         components,
-    }
+    })
 }
 
 fn normalize_values(values: &[String]) -> BTreeSet<String> {
@@ -902,6 +970,7 @@ mod tests {
             host_triples: vec![" X86_64-unknown-linux-gnu ".to_owned()],
             target_triples: Vec::new(),
             components: vec!["Rustc".to_owned()],
+            ..Default::default()
         }])
         .expect("版本链选择应可构造");
         assert!(selector.has_selections());
@@ -937,5 +1006,139 @@ mod tests {
         assert!(!is_safe_relative_path("../etc/passwd"));
         assert!(!is_safe_relative_path("/abs/path"));
         assert!(!is_safe_relative_path("a//b"));
+    }
+
+    #[test]
+    fn platform_preset_expands_to_hosts() {
+        let selector = RustupVersionChainSelector::of(&[RustupVersionChainSelection {
+            version: "1.75.0".to_owned(),
+            scope: Some(CHAIN_SCOPE_SELECTED),
+            platform_presets: vec!["Macos".to_owned()],
+            ..Default::default()
+        }])
+        .expect("预设应可展开");
+        assert!(selector.includes_package("1.75.0", Some("aarch64-apple-darwin"), None, "rustc"));
+        assert!(!selector.includes_package(
+            "1.75.0",
+            Some("x86_64-unknown-linux-gnu"),
+            None,
+            "rustc"
+        ));
+    }
+
+    #[test]
+    fn unknown_preset_reports_invalid() {
+        let error = RustupVersionChainSelector::of(&[RustupVersionChainSelection {
+            version: "1.75.0".to_owned(),
+            scope: Some(CHAIN_SCOPE_SELECTED),
+            platform_presets: vec!["no-such-preset".to_owned()],
+            ..Default::default()
+        }])
+        .expect_err("未知预设必须报错");
+        assert_eq!(error.code(), ErrorCode::RustupExportPresetInvalid);
+    }
+
+    #[test]
+    fn component_preset_narrows_packages() {
+        let selector = RustupVersionChainSelector::of(&[RustupVersionChainSelection {
+            version: "1.75.0".to_owned(),
+            scope: Some(CHAIN_SCOPE_SELECTED),
+            component_presets: vec!["minimal".to_owned()],
+            ..Default::default()
+        }])
+        .expect("组件组应可展开");
+        assert!(selector.includes_package(
+            "1.75.0",
+            Some("x86_64-unknown-linux-gnu"),
+            None,
+            "rustc"
+        ));
+        assert!(!selector.includes_package(
+            "1.75.0",
+            Some("x86_64-unknown-linux-gnu"),
+            None,
+            "rustc-dev"
+        ));
+    }
+
+    #[test]
+    fn full_component_preset_keeps_everything() {
+        let selector = RustupVersionChainSelector::of(&[RustupVersionChainSelection {
+            version: "1.75.0".to_owned(),
+            scope: Some(CHAIN_SCOPE_SELECTED),
+            component_presets: vec!["full".to_owned()],
+            ..Default::default()
+        }])
+        .expect("full 组件组应可构造");
+        // full 展开为空集合，等同于不限制组件。
+        assert!(selector.includes_package(
+            "1.75.0",
+            Some("x86_64-unknown-linux-gnu"),
+            None,
+            "rustc-dev"
+        ));
+    }
+
+    #[test]
+    fn wildcard_allows_every_dimension() {
+        assert!(dimension_matches(
+            &normalize_values(&[PRESET_WILDCARD.to_owned()]),
+            Some("x86_64-unknown-linux-gnu"),
+            true
+        ));
+        assert!(dimension_matches(
+            &normalize_values(&[PRESET_WILDCARD.to_owned()]),
+            None,
+            false
+        ));
+        assert!(contains_any(
+            &normalize_values(&[PRESET_WILDCARD.to_owned()]),
+            "some-cache-file"
+        ));
+    }
+
+    #[test]
+    fn all_platform_preset_covers_star_rows() {
+        let selector = RustupVersionChainSelector::of(&[RustupVersionChainSelection {
+            version: "1.75.0".to_owned(),
+            scope: Some(CHAIN_SCOPE_SELECTED),
+            platform_presets: vec!["all".to_owned()],
+            components: vec!["rust-src".to_owned()],
+            ..Default::default()
+        }])
+        .expect("all 预设应可构造");
+        // rust-src 的 host/target 在库中记为 "*"，通配放行后必须命中。
+        assert!(selector.includes_package("1.75.0", Some("*"), Some("*"), "rust-src"));
+    }
+
+    #[test]
+    fn archive_formats_default_to_xz() {
+        assert_eq!(
+            normalize_archive_formats(&[]).expect("缺省应通过"),
+            vec!["xz".to_owned()]
+        );
+        assert_eq!(
+            normalize_archive_formats(&["GZ".to_owned(), "xz".to_owned()]).expect("应通过"),
+            vec!["xz".to_owned(), "gz".to_owned()]
+        );
+        let error = normalize_archive_formats(&["zip".to_owned()]).expect_err("非法格式必须报错");
+        assert_eq!(error.code(), ErrorCode::RustupExportArchiveFormatInvalid);
+    }
+
+    #[test]
+    fn archive_format_matches_file_suffix() {
+        let xz = vec!["xz".to_owned()];
+        assert!(file_matches_archive_formats(
+            "rustc-1.75.0-x86_64.tar.xz",
+            &xz
+        ));
+        assert!(!file_matches_archive_formats(
+            "rustc-1.75.0-x86_64.tar.gz",
+            &xz
+        ));
+        assert!(file_matches_archive_formats(
+            "rustc-1.75.0-x86_64.tar.gz",
+            &["gz".to_owned()]
+        ));
     }
 }

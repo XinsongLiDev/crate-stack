@@ -3,6 +3,7 @@ import { saveDownload } from './download';
 import { DEFAULT_CHUNK_SIZE } from './chunkUpload';
 import { DEFAULT_UPLOAD_CONCURRENCY, retryChunk, runConcurrently } from './uploadRetry';
 import type {
+  RustupExportPrecheck,
   RustupMultiVolumeManifest,
   RustupMultiVolumeUploadSessionResponse,
   RustupRepositoryExportSelection,
@@ -247,6 +248,20 @@ export function createRustupMultiVolumeExport(
   return get<RustupRepositoryMultiVolumeExportResponse>(
     `/rustup-repositories/${repositoryCode}/export-multivolume`,
     params
+  );
+}
+
+/** 预检导出体积：不生成制品，只统计数量与体积。 */
+export function precheckRustupExport(
+  repositoryCode: string,
+  selection?: RustupRepositoryExportSelection,
+  options?: RustupMultiVolumeExportOptions
+): Promise<RustupExportPrecheck> {
+  const params = options ? { ...options } : undefined;
+  return post<RustupExportPrecheck>(
+    `/rustup-repositories/${repositoryCode}/export-precheck`,
+    selection ?? {},
+    { params }
   );
 }
 
