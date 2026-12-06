@@ -248,6 +248,17 @@
                 <span v-if="resumeStale" class="field-hint">服务端会话已失效或已过期，无法恢复，忽略即可</span>
               </div>
             </el-alert>
+            <div class="picker-stack">
+              <span class="picker-label">卷清单</span>
+              <FilePicker
+                accept=".json"
+                label="选择清单"
+                placeholder="未选择清单（manifest .json），创建会话必须提供"
+                :summary="sessionManifestSummary"
+                :disabled="!!sessionId"
+                @change="onSessionManifestFiles"
+              />
+            </div>
             <div class="session-bar">
               <el-button :icon="'Plus'" :loading="sessionCreating" @click="createSession">创建上传会话</el-button>
               <el-input v-model="resumeUploadId" placeholder="已有会话 ID（可选）" style="width: 240px" clearable />
@@ -355,6 +366,7 @@ import type {
   RustupExportTaskResult,
   RustupRepositoryExportSelection,
   RustupRepositoryImportSelection,
+  RustupMultiVolumeManifest,
   RustupRepositoryMultiVolumeExportResponse,
   RustupSnapshotImportResponse
 } from '@/api/types';
@@ -394,6 +406,10 @@ const singleFile = ref<File | null>(null);
 const manifestFile = ref<File | null>(null);
 const multiVolumeFiles = ref<File[]>([]);
 const sessionId = ref('');
+/** 创建上传会话用的卷清单，服务端据此派生 uploadId 并校验卷。 */
+const sessionManifestFile = ref<File | null>(null);
+/** 已解析的卷清单，用于按清单顺序排列卷文件。 */
+const sessionManifest = ref<RustupMultiVolumeManifest | null>(null);
 const resumeUploadId = ref('');
 const uploadedVolumes = ref<number[]>([]);
 const volumeFiles = ref<File[]>([]);
@@ -445,6 +461,11 @@ const multiVolumeSummary = computed(() => fileSummary(multiVolumeFiles.value));
 
 /** 上传会话待上传卷摘要。 */
 const volumeFilesSummary = computed(() => fileSummary(volumeFiles.value));
+
+/** 上传会话清单摘要。 */
+const sessionManifestSummary = computed(() =>
+  sessionManifestFile.value ? fileSummary([sessionManifestFile.value]) : ''
+);
 
 /** 导出任务进度条状态。 */
 const taskProgressStatus = computed<'success' | 'exception' | undefined>(() => {
@@ -765,9 +786,21 @@ async function createSession(): Promise<void> {
     ElMessage.warning('请选择仓库');
     return;
   }
+  if (!sessionManifestFile.value) {
+    ElMessage.warning('请先选择卷清单（manifest .json），服务端据此派生会话 ID');
+    return;
+  }
+  if (!sessionManifest.value) {
+    ElMessage.error('清单尚未解析成功，请重新选择清单文件');
+    return;
+  }
   sessionCreating.value = true;
   try {
-    const session = await createRustupImportSession(repositoryCode.value);
+    const session = await createRustupImportSession(
+      repositoryCode.value,
+      sessionManifest.value,
+      currentImportSelection()
+    );
     sessionId.value = session.uploadId;
     uploadedVolumes.value = session.uploadedVolumes ?? [];
     rememberSession(session.uploadId);
@@ -794,8 +827,35 @@ async function resumeSession(): Promise<void> {
   }
 }
 
-/** 选择卷文件。 */
+/** 选择创建会话用的卷清单，并解析出卷顺序。 */
+async function onSessionManifestFiles(files: File[]): Promise<void> {
+  const file = files[0] ?? null;
+  sessionManifestFile.value = file;
+  sessionManifest.value = null;
+  if (!file) {
+    return;
+  }
+  try {
+    const parsed = JSON.parse(await file.text()) as RustupMultiVolumeManifest;
+    if (!Array.isArray(parsed?.volumes) || !parsed.volumes.length) {
+      throw new Error('清单缺少 volumes');
+    }
+    sessionManifest.value = parsed;
+  } catch (error) {
+    ElMessage.error(`清单解析失败：${(error as Error).message}`);
+  }
+}
+
+/** 选择卷文件；已解析清单时按清单顺序排列，避免手工选目录顺序不一致。 */
 function onVolumeFiles(files: File[]): void {
+  const order = sessionManifest.value?.volumes ?? [];
+  if (order.length) {
+    const rank = new Map(order.map((volume, index) => [volume.fileName, index]));
+    volumeFiles.value = [...files].sort(
+      (left, right) => (rank.get(left.name) ?? Number.MAX_SAFE_INTEGER) - (rank.get(right.name) ?? Number.MAX_SAFE_INTEGER)
+    );
+    return;
+  }
   volumeFiles.value = files;
 }
 
@@ -892,6 +952,9 @@ async function completeSession(): Promise<void> {
     volumeFiles.value = [];
     volumeUploadPercent.value = 0;
     volumeUploadHint.value = '';
+    // 会话结束后允许重新选择清单建新会话。
+    sessionManifestFile.value = null;
+    sessionManifest.value = null;
   } finally {
     completing.value = false;
   }

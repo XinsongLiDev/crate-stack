@@ -3,6 +3,7 @@ import { saveDownload } from './download';
 import { DEFAULT_CHUNK_SIZE } from './chunkUpload';
 import { DEFAULT_UPLOAD_CONCURRENCY, retryChunk, runConcurrently } from './uploadRetry';
 import type {
+  RustupMultiVolumeManifest,
   RustupMultiVolumeUploadSessionResponse,
   RustupRepositoryExportSelection,
   RustupRepositoryImportSelection,
@@ -11,9 +12,16 @@ import type {
   RustupVolumeChunkProgressResponse
 } from './types';
 
-/** 创建多卷导入会话。 */
-export function createRustupImportSession(repositoryCode: string): Promise<RustupMultiVolumeUploadSessionResponse> {
-  return post<RustupMultiVolumeUploadSessionResponse>(`/rustup-repositories/${repositoryCode}/import-multivolume-sessions`);
+/** 创建多卷导入会话；服务端要求回传清单，uploadId 由清单与选择的摘要派生。 */
+export function createRustupImportSession(
+  repositoryCode: string,
+  manifest: RustupMultiVolumeManifest,
+  selection?: RustupRepositoryImportSelection
+): Promise<RustupMultiVolumeUploadSessionResponse> {
+  return post<RustupMultiVolumeUploadSessionResponse>(
+    `/rustup-repositories/${repositoryCode}/import-multivolume-sessions`,
+    { manifest, selection }
+  );
 }
 
 /** 查询多卷导入会话。 */

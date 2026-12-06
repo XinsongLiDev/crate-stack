@@ -548,6 +548,23 @@ export interface RustupSnapshotImportResponse {
   duplicateFiles: number;
 }
 
+/** 多卷清单中的单卷元数据。 */
+export interface RustupVolumeMetadata {
+  volumeIndex: number;
+  fileName: string;
+  sizeBytes: number;
+  sha256: string;
+}
+
+/** 多卷清单（服务端建会话时要求原样回传）。 */
+export interface RustupMultiVolumeManifest {
+  format: string;
+  version: number;
+  totalVolumes: number;
+  maxVolumeSizeBytes: number;
+  volumes: RustupVolumeMetadata[];
+}
+
 /** 多卷上传会话。 */
 export interface RustupMultiVolumeUploadSessionResponse {
   uploadId: string;
