@@ -1,7 +1,7 @@
 <template>
   <div class="page-container">
     <el-card class="page-card" shadow="never">
-      <PanelHeading kicker="Security" title="管理端会话" description="超级用户模式：导入导出与配置类操作需要超级用户，运行状态与日志需要登录，匿名只能使用 Cargo 与 rustup 检索。">
+      <PanelHeading kicker="Security" title="管理端会话" description="账号绑定角色，角色持有权限集合；匿名只能使用 Cargo 与 rustup 检索，其余接口按角色权限放行。">
         <el-button :icon="'Refresh'" :loading="loading" @click="refresh">刷新状态</el-button>
       </PanelHeading>
       <el-descriptions :column="2" border>
@@ -17,6 +17,11 @@
         </el-descriptions-item>
         <el-descriptions-item label="当前账号">
           {{ session.username || (session.enabled ? '匿名' : '本机默认超级用户') }}
+          <span class="role-hint mono">{{ session.roleCode }}</span>
+        </el-descriptions-item>
+        <el-descriptions-item label="业务权限">
+          <el-tag effect="plain">{{ session.permissions.length }} 项</el-tag>
+          <span class="role-hint">接口是否放行由权限集合决定，级别只决定页面入口</span>
         </el-descriptions-item>
         <el-descriptions-item label="访问级别">
           <el-tag :type="tagTypeOf(AccessLevelOptions, session.effectiveLevel)" effect="plain">
@@ -36,7 +41,7 @@
       <PanelHeading
         kicker="Login"
         title="登录管理端"
-        description="凭据来自服务端配置文件的 [admin.auth]：username/password 为预置超级用户，users 为账号列表；共享令牌仅用于兼容存量部署。"
+        description="凭据优先使用数据库中的管理端账号；配置文件 [admin.auth] 的 username/password 与 users 作为引导账号继续有效，共享令牌仅用于兼容存量部署。"
       />
       <el-tabs v-model="loginMode" class="page-tabs" @tab-change="resetForm">
         <el-tab-pane label="用户名口令" name="password">

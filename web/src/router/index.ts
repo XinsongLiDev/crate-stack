@@ -166,6 +166,18 @@ export const constantRoutes: RouteRecordRaw[] = [
         meta: { title: '管理端会话', icon: 'Key', level: 0 }
       },
       {
+        path: 'users',
+        name: 'AdminUsers',
+        component: () => import('@/views/system/UsersPage.vue'),
+        meta: { title: '管理端用户', icon: 'Avatar', level: 3 }
+      },
+      {
+        path: 'roles',
+        name: 'AdminRoles',
+        component: () => import('@/views/system/RolesPage.vue'),
+        meta: { title: '角色与权限', icon: 'Lock', level: 3 }
+      },
+      {
         path: 'webhooks',
         name: 'Webhooks',
         component: () => import('@/views/system/WebhooksPage.vue'),
@@ -230,7 +242,7 @@ router.beforeEach(async (to) => {
   if (session.allows(required)) {
     return true;
   }
-  ElMessage.warning('当前身份无权访问该页面，请先登录');
+  ElMessage.warning(session.authenticated ? '当前角色无权访问该页面' : '该页面需要登录后访问');
   return { path: '/system/session', query: { redirect: to.fullPath } };
 });
 
