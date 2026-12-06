@@ -1,11 +1,19 @@
 import { constantRoutes } from './index';
 import type { RouteRecordRaw } from 'vue-router';
 
+/** 访问级别门槛：与后端 AccessLevel 数值一致。 */
+export const LEVEL_ANONYMOUS = 0;
+export const LEVEL_VIEWER = 1;
+export const LEVEL_OPERATOR = 2;
+export const LEVEL_SUPER_ADMIN = 3;
+
 /** 菜单项。 */
 export interface MenuItem {
   path: string;
   title: string;
   icon?: string;
+  /** 进入该菜单所需的最低访问级别，缺省为匿名可见。 */
+  level?: number;
   children?: MenuItem[];
 }
 
@@ -21,7 +29,7 @@ function joinPath(parent: string, child: string): string {
 function toMenu(routes: RouteRecordRaw[], parentPath = ''): MenuItem[] {
   const items: MenuItem[] = [];
   for (const route of routes) {
-    const meta = (route.meta ?? {}) as { title?: string; icon?: string; hidden?: boolean };
+    const meta = (route.meta ?? {}) as { title?: string; icon?: string; hidden?: boolean; level?: number };
     if (meta.hidden) {
       continue;
     }
@@ -33,12 +41,12 @@ function toMenu(routes: RouteRecordRaw[], parentPath = ''): MenuItem[] {
         continue;
       }
       if (children.length > 0) {
-        items.push({ path: fullPath, title: meta.title ?? '', icon: meta.icon, children });
+        items.push({ path: fullPath, title: meta.title ?? '', icon: meta.icon, level: meta.level, children });
       }
       continue;
     }
     if (meta.title) {
-      items.push({ path: fullPath, title: meta.title, icon: meta.icon });
+      items.push({ path: fullPath, title: meta.title, icon: meta.icon, level: meta.level });
     }
   }
   return items;
@@ -46,3 +54,23 @@ function toMenu(routes: RouteRecordRaw[], parentPath = ''): MenuItem[] {
 
 /** 侧边栏菜单数据。 */
 export const menuItems: MenuItem[] = toMenu(constantRoutes);
+
+/** 按访问级别裁剪菜单：子项全被过滤的分组也一并隐藏。 */
+export function filterMenu(items: MenuItem[], level: number): MenuItem[] {
+  const result: MenuItem[] = [];
+  for (const item of items) {
+    if ((item.level ?? LEVEL_ANONYMOUS) > level) {
+      continue;
+    }
+    if (item.children && item.children.length > 0) {
+      const children = filterMenu(item.children, level);
+      if (children.length === 0) {
+        continue;
+      }
+      result.push({ ...item, children });
+      continue;
+    }
+    result.push(item);
+  }
+  return result;
+}

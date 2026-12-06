@@ -271,6 +271,14 @@ export const NetworkEnvironmentOptions = toOptions({
   4: ['离线锁定', 'danger']
 });
 
+/** 管理端访问级别（后端 AccessLevel，0 匿名 / 1 只读 / 2 运维 / 3 超级用户）。 */
+export const AccessLevelOptions = toOptions({
+  0: ['匿名', 'info'],
+  1: ['只读', 'primary'],
+  2: ['运维', 'warning'],
+  3: ['超级用户', 'danger']
+});
+
 /** 根据 code 查找选项。 */
 export function findOption(options: EnumOption[], code: number | null | undefined): EnumOption | undefined {
   if (code === null || code === undefined) {

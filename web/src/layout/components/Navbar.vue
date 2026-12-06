@@ -8,20 +8,22 @@
     </div>
     <div class="navbar-right">
       <el-tag v-if="session.loaded && !session.enabled" type="info" effect="plain">认证已关闭</el-tag>
-      <el-tag v-else-if="session.authenticated" type="success" effect="plain">已认证</el-tag>
-      <el-tag v-else type="warning" effect="plain">未认证</el-tag>
+      <el-tag v-else-if="session.authenticated" :type="tagTypeOf(AccessLevelOptions, session.effectiveLevel)" effect="plain">
+        {{ labelOf(AccessLevelOptions, session.effectiveLevel) }}
+      </el-tag>
+      <el-tag v-else type="warning" effect="plain">未登录</el-tag>
       <el-tooltip content="刷新当前页" placement="bottom">
         <el-button text :icon="'Refresh'" @click="reload" />
       </el-tooltip>
       <el-dropdown @command="handleCommand">
         <span class="navbar-user">
           <el-icon><Avatar /></el-icon>
-          <span>管理员</span>
+          <span>{{ displayName }}</span>
         </span>
         <template #dropdown>
           <el-dropdown-menu>
-            <el-dropdown-item command="session">管理端会话</el-dropdown-item>
-            <el-dropdown-item command="logout" divided>退出登录</el-dropdown-item>
+            <el-dropdown-item command="session">{{ session.authenticated ? '管理端会话' : '登录管理端' }}</el-dropdown-item>
+            <el-dropdown-item command="logout" divided :disabled="!session.authenticated">退出登录</el-dropdown-item>
           </el-dropdown-menu>
         </template>
       </el-dropdown>
@@ -35,6 +37,7 @@ import { useRoute, useRouter } from 'vue-router';
 import { ElMessage } from 'element-plus';
 import { useAppStore } from '@/store/app';
 import { useSessionStore } from '@/store/session';
+import { AccessLevelOptions, labelOf, tagTypeOf } from '@/api/enums';
 
 defineOptions({ name: 'AppNavbar' });
 
@@ -44,6 +47,13 @@ const appStore = useAppStore();
 const session = useSessionStore();
 
 const collapsed = computed(() => appStore.sidebarCollapsed);
+
+const displayName = computed(() => {
+  if (!session.enabled) {
+    return '本机管理员';
+  }
+  return session.username || '未登录';
+});
 
 const breadcrumbs = computed(() => {
   const matched = route.matched.filter((item) => item.meta?.title);
@@ -64,6 +74,9 @@ async function handleCommand(command: string): Promise<void> {
     return;
   }
   if (command === 'logout') {
+    if (!session.authenticated) {
+      return;
+    }
     await session.logout();
     ElMessage.success('已退出管理端会话');
     router.push('/system/session');

@@ -51,7 +51,7 @@ src/views/       按业务域分目录的页面
 - 普通接口返回 `ApiResult<T>`，由 `http.ts` 统一解包；分页返回 `PageResult<T>`。
 - Cargo 协议接口（`/api/cargo/{registryCode}/**`）不包 `ApiResult`，且 token 是原始 `Authorization` 值而不是 `Bearer`：这类请求必须走 `rawAuthorization` 并设置 `skipErrorMessage`，由页面自行展示错误。
 - 下载接口返回二进制流，禁止当作 `ApiResult` 解析；文件名从 `Content-Disposition` 解析。
-- 所有请求自动携带 `X-Request-Id`；管理端鉴权走 `Authorization: Bearer <token>`（`localStorage` 键 `rust-rsp-admin-token`）。
+- 所有请求自动携带 `X-Request-Id`；管理端鉴权优先用 `POST /api/admin/session` 换取的同源 Cookie（`HttpOnly`，`withCredentials: true` 自动携带），未登录但本地存有共享令牌时才退回 `Authorization: Bearer <token>`（`localStorage` 键 `rust-rsp-admin-token`）。
 
 ## 工程约束
 
@@ -64,6 +64,14 @@ src/views/       按业务域分目录的页面
 - 版本类下拉的候选项必须来自服务端已有数据（如 rustup 导出/导入版本取自 `fetchAllRustupSnapshots()` 汇总的已同步快照版本），导出侧禁止 `allow-create` 让人手填不存在的版本；只有导入侧允许手填，因为包内版本可能尚未同步到本地。
 - 轮询统一使用 `window.setInterval` + `onBeforeUnmount` 清理，禁止遗留定时器。
 - 长时间运行的操作必须给出进度或状态反馈，失败必须展示后端 `ProblemDetail` 的错误码与 `requestId`。
+
+## 访问级别与菜单过滤
+
+- 后端按「路径 + 方法」把每个接口归到四级访问级别：`0` 匿名、`1` 只读、`2` 运维、`3` 超级用户（定义在 `crates/rsp-common/src/auth.rs`）。
+- 前端对应常量在 `src/store/session.ts`：`LEVEL_ANONYMOUS`、`LEVEL_VIEWER`、`LEVEL_OPERATOR`、`LEVEL_SUPER_ADMIN`；`session.effectiveLevel` 在认证关闭时按超级用户处理。
+- 路由必须在 `meta.level` 声明进入该页面所需级别，`router.beforeEach` 会拦下不足的访问并跳转 `/system/session?redirect=<原路径>`。
+- 侧栏菜单由 `filterMenu(menuItems, session.effectiveLevel)` 裁剪，不要在组件里手写可见性判断。
+- 新增页面时同时给出 `meta.level`：纯查询页用只读（`LEVEL_VIEWER`），写操作页用运维，配置与导入导出用超级用户。
 
 ## 已知工具链陷阱
 

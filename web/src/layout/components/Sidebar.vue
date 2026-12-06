@@ -12,8 +12,9 @@
         router
         unique-opened
       >
-        <SidebarItem v-for="item in menuItems" :key="item.path" :item="item" />
+        <SidebarItem v-for="item in visibleMenu" :key="item.path" :item="item" />
       </el-menu>
+      <div v-if="visibleMenu.length === 0" class="sidebar-empty">当前身份无可访问菜单</div>
     </el-scrollbar>
   </aside>
 </template>
@@ -22,14 +23,28 @@
 import { computed } from 'vue';
 import { useRoute } from 'vue-router';
 import SidebarItem from './SidebarItem.vue';
-import { menuItems } from '@/router/menu';
+import { filterMenu, menuItems } from '@/router/menu';
 import { useAppStore } from '@/store/app';
+import { useSessionStore } from '@/store/session';
 
 defineOptions({ name: 'AppSidebar' });
 
 const route = useRoute();
 const appStore = useAppStore();
+const session = useSessionStore();
 
 const collapsed = computed(() => appStore.sidebarCollapsed);
 const activePath = computed(() => route.path);
+
+/** 按当前访问级别裁剪菜单，避免点进去再被守卫拦回来。 */
+const visibleMenu = computed(() => filterMenu(menuItems, session.effectiveLevel));
 </script>
+
+<style scoped lang="scss">
+.sidebar-empty {
+  padding: 16px;
+  color: var(--el-text-color-secondary);
+  font-size: 12px;
+  text-align: center;
+}
+</style>

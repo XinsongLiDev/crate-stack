@@ -1,7 +1,7 @@
 <template>
   <div class="page-container">
     <el-card class="page-card" shadow="never">
-      <PanelHeading kicker="Security" title="管理端会话" description="管理端认证开启后，所有管理接口需要 Bearer 令牌或会话 Cookie。">
+      <PanelHeading kicker="Security" title="管理端会话" description="超级用户模式：导入导出与配置类操作需要超级用户，运行状态与日志需要登录，匿名只能使用 Cargo 与 rustup 检索。">
         <el-button :icon="'Refresh'" :loading="loading" @click="refresh">刷新状态</el-button>
       </PanelHeading>
       <el-descriptions :column="2" border>
@@ -12,54 +12,90 @@
         </el-descriptions-item>
         <el-descriptions-item label="当前会话">
           <el-tag :type="session.authenticated ? 'success' : 'warning'" effect="plain">
-            {{ session.authenticated ? '已认证' : '未认证' }}
+            {{ session.authenticated ? '已登录' : '未登录' }}
           </el-tag>
         </el-descriptions-item>
-        <el-descriptions-item label="本地令牌">
-          <span class="mono">{{ tokenPreview }}</span>
+        <el-descriptions-item label="当前账号">
+          {{ session.username || (session.enabled ? '匿名' : '本机默认超级用户') }}
         </el-descriptions-item>
-        <el-descriptions-item label="说明">
-          {{ session.enabled ? '关闭认证后无需令牌即可访问。' : '服务端 admin.auth.enabled=false，所有请求放行。' }}
+        <el-descriptions-item label="访问级别">
+          <el-tag :type="tagTypeOf(AccessLevelOptions, session.effectiveLevel)" effect="plain">
+            {{ labelOf(AccessLevelOptions, session.effectiveLevel) }}
+          </el-tag>
+          <span class="role-hint">{{ session.role }}</span>
+        </el-descriptions-item>
+        <el-descriptions-item label="说明" :span="2">
+          {{ session.enabled
+            ? '认证已开启：匿名只能访问 Cargo 检索与 rustup 检索，其余页面需要登录后按角色访问。'
+            : '服务端 admin.auth.enabled=false，所有请求按超级用户放行。' }}
         </el-descriptions-item>
       </el-descriptions>
     </el-card>
 
     <el-card class="page-card" shadow="never">
-      <PanelHeading kicker="Login" title="令牌登录" description="令牌由服务端 application.yml 的 rust-rsp.admin.auth.token 配置。" />
-      <el-form :inline="false" label-width="96px" @submit.prevent>
-        <el-form-item label="管理端令牌">
-          <el-input v-model="token" type="password" show-password placeholder="粘贴服务端配置的 token" style="max-width: 420px" />
-        </el-form-item>
-        <el-form-item>
-          <el-button type="primary" :loading="submitting" @click="submit">登录</el-button>
-          <el-button :disabled="!session.authenticated" @click="logout">退出登录</el-button>
-        </el-form-item>
-      </el-form>
-      <el-alert type="info" :closable="false" show-icon>
-        登录成功后令牌保存在浏览器 localStorage，并在每个请求上以 Authorization: Bearer 头发送；服务端同时会下发 HttpOnly Cookie。
-      </el-alert>
+      <PanelHeading
+        kicker="Login"
+        title="登录管理端"
+        description="凭据来自服务端配置文件的 [admin.auth]：username/password 为预置超级用户，users 为账号列表；共享令牌仅用于兼容存量部署。"
+      />
+      <el-tabs v-model="loginMode" class="page-tabs" @tab-change="resetForm">
+        <el-tab-pane label="用户名口令" name="password">
+          <el-form label-width="96px" @submit.prevent>
+            <el-form-item label="用户名">
+              <el-input v-model="username" placeholder="如 root" clearable style="max-width: 420px" @keyup.enter="submitPassword" />
+            </el-form-item>
+            <el-form-item label="口令">
+              <el-input v-model="password" type="password" show-password placeholder="配置文件中设定的口令" style="max-width: 420px" @keyup.enter="submitPassword" />
+            </el-form-item>
+            <el-form-item>
+              <el-button type="primary" :loading="submitting" @click="submitPassword">登录</el-button>
+              <el-button :disabled="!session.authenticated" @click="logout">退出登录</el-button>
+            </el-form-item>
+          </el-form>
+        </el-tab-pane>
+        <el-tab-pane label="共享令牌（兼容）" name="token">
+          <el-form label-width="96px" @submit.prevent>
+            <el-form-item label="管理端令牌">
+              <el-input v-model="token" type="password" show-password placeholder="服务端 admin.auth.token" style="max-width: 420px" @keyup.enter="submitToken" />
+            </el-form-item>
+            <el-form-item>
+              <el-button type="primary" :loading="submitting" @click="submitToken">登录</el-button>
+              <el-button :disabled="!session.authenticated" @click="logout">退出登录</el-button>
+            </el-form-item>
+          </el-form>
+          <p class="text-muted">共享令牌等价于超级用户，仅建议在迁移期临时使用；配置了超级用户或账号列表后应清空该值。</p>
+        </el-tab-pane>
+      </el-tabs>
+      <el-alert type="info" :closable="false" show-icon :title="loginHint" />
     </el-card>
   </div>
 </template>
 
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue';
+import { useRoute, useRouter } from 'vue-router';
 import { ElMessage } from 'element-plus';
 import PanelHeading from '@/components/PanelHeading.vue';
+import { AccessLevelOptions, labelOf, tagTypeOf } from '@/api/enums';
 import { useSessionStore } from '@/store/session';
-import { truncate } from '@/utils/format';
 
 defineOptions({ name: 'AdminSessionPage' });
 
 const session = useSessionStore();
+const route = useRoute();
+const router = useRouter();
 const loading = ref(false);
 const submitting = ref(false);
+const loginMode = ref<'password' | 'token'>('password');
+const username = ref('');
+const password = ref('');
 const token = ref('');
 
-const tokenPreview = computed(() => {
-  const stored = localStorage.getItem('rust-rsp-admin-token');
-  return stored ? truncate(stored, 16) : '未保存';
-});
+const loginHint = computed(() =>
+  session.authenticated
+    ? '登录成功后服务端下发 HttpOnly Cookie（SameSite=Strict），页面刷新后自动恢复会话；角色决定可访问的菜单与接口。'
+    : '未登录时只能访问 Cargo 检索与 rustup 检索；运行状态、运行日志与全部写操作需要登录。'
+);
 
 /** 刷新会话状态。 */
 async function refresh(): Promise<void> {
@@ -71,17 +107,51 @@ async function refresh(): Promise<void> {
   }
 }
 
-/** 登录。 */
-async function submit(): Promise<void> {
+/** 登录成功后回到来源页（路由守卫会带上 redirect 查询参数）。 */
+async function goBack(): Promise<void> {
+  const redirect = route.query.redirect;
+  const target = typeof redirect === 'string' && redirect.startsWith('/') ? redirect : '/dashboard';
+  if (route.path !== target) {
+    await router.push(target);
+  }
+}
+
+/** 切换登录方式时清空输入。 */
+function resetForm(): void {
+  username.value = '';
+  password.value = '';
+  token.value = '';
+}
+
+/** 用户名 + 口令登录。 */
+async function submitPassword(): Promise<void> {
+  if (!username.value.trim() || !password.value) {
+    ElMessage.warning('请输入用户名与口令');
+    return;
+  }
+  submitting.value = true;
+  try {
+    await session.login({ username: username.value.trim(), password: password.value });
+    resetForm();
+    ElMessage.success('登录成功');
+    await goBack();
+  } finally {
+    submitting.value = false;
+  }
+}
+
+/** 共享令牌登录（兼容模式）。 */
+async function submitToken(): Promise<void> {
   if (!token.value.trim()) {
     ElMessage.warning('请输入管理端令牌');
     return;
   }
   submitting.value = true;
   try {
-    await session.login(token.value.trim());
-    token.value = '';
+    await session.login({ token: token.value.trim() });
+    resetForm();
     ElMessage.success('登录成功');
+    await goBack();
   } finally {
     submitting.value = false;
   }
@@ -95,3 +165,17 @@ async function logout(): Promise<void> {
 
 onMounted(refresh);
 </script>
+
+<style scoped lang="scss">
+.role-hint {
+  margin-left: 8px;
+  color: var(--el-text-color-secondary);
+  font-size: 12px;
+}
+
+.text-muted {
+  color: var(--el-text-color-secondary);
+  font-size: 13px;
+  margin: 0 0 10px;
+}
+</style>

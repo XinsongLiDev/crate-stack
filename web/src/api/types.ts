@@ -32,6 +32,19 @@ export interface PageQuery {
 export interface AdminSessionResponse {
   enabled: boolean;
   authenticated: boolean;
+  /** 已登录用户名；匿名时为 null。 */
+  username?: string | null;
+  /** 角色名：ANONYMOUS / VIEWER / OPERATOR / SUPER_ADMIN。 */
+  role: string;
+  /** 访问级别 0–3，与前缀约定一致。 */
+  level: number;
+}
+
+/** 管理端登录请求：用户名 + 口令，或兼容的共享令牌。 */
+export interface AdminSessionRequest {
+  username?: string;
+  password?: string;
+  token?: string;
 }
 
 /** 仪表盘统计。 */
@@ -983,6 +996,30 @@ export interface WebhookDeliveryResponse {
   nextRetryAt: string;
   createdAt: string;
   updatedAt: string;
+}
+
+/** 运行日志文件条目。 */
+export interface LogFileEntryResponse {
+  name: string;
+  sizeBytes: number;
+  modifiedAt: string | null;
+  compressed: boolean;
+}
+
+/** 运行日志文件列表。 */
+export interface SystemLogFilesResponse {
+  directory: string;
+  items: LogFileEntryResponse[];
+}
+
+/** 运行日志尾部读取结果。 */
+export interface SystemLogTailResponse {
+  name: string;
+  compressed: boolean;
+  sizeBytes: number;
+  returnedBytes: number;
+  truncated: boolean;
+  content: string;
 }
 
 /** 进程内存快照。 */
