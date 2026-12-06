@@ -36,6 +36,28 @@ export function fetchRustupSnapshots(query: RustupSnapshotQuery): Promise<PageRe
   return get<PageResult<RustupSnapshotResponse>>('/rustup/snapshots', { ...query });
 }
 
+/** 快照分页单页上限，与后端 normalize_size 的默认上限一致。 */
+const SNAPSHOT_PAGE_SIZE = 100;
+/** 拉取快照选项的最大页数，防止异常数据导致无限翻页。 */
+const SNAPSHOT_MAX_PAGES = 10;
+
+/**
+ * 拉取全部快照（按页累加）。
+ *
+ * 用于导出与导入的版本下拉选项：版本号只能从已同步的快照里挑，避免手填出不存在的版本。
+ */
+export async function fetchAllRustupSnapshots(): Promise<RustupSnapshotResponse[]> {
+  const items: RustupSnapshotResponse[] = [];
+  for (let page = 1; page <= SNAPSHOT_MAX_PAGES; page += 1) {
+    const result = await fetchRustupSnapshots({ page, size: SNAPSHOT_PAGE_SIZE });
+    items.push(...(result.items ?? []));
+    if (!result.hasNext) {
+      break;
+    }
+  }
+  return items;
+}
+
 /** 查询单个快照。 */
 export function fetchRustupSnapshot(snapshotId: number): Promise<RustupSnapshotResponse> {
   return get<RustupSnapshotResponse>(`/rustup/snapshots/${snapshotId}`);

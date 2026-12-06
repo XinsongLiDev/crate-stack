@@ -17,7 +17,7 @@
             />
           </el-select>
         </span>
-        <el-button :icon="'Refresh'" @click="loadRepositories">刷新仓库</el-button>
+        <el-button :icon="'Refresh'" @click="refreshAll">刷新仓库</el-button>
       </PanelHeading>
 
       <el-tabs v-model="activeTab" class="page-tabs">
@@ -25,7 +25,7 @@
           <div class="section-bar">
             <div class="section-text">
               <h4>导出范围</h4>
-              <p>全量导出忽略版本列表；指定版本模式只导出列出的版本链。平台组与组件组按版本链生效，需先切到「指定版本」。单卷上限仅对多卷导出与导出任务生效。</p>
+              <p>全量导出忽略版本列表；指定版本模式只导出选中的版本链，版本来自已同步的快照，可多选。平台组与组件组按版本链生效，需先切到「指定版本」。单卷上限仅对多卷导出与导出任务生效。</p>
             </div>
           </div>
           <el-form :inline="true" label-width="110px" class="query-form">
@@ -39,12 +39,27 @@
                 v-model="exportSelection.versions"
                 multiple
                 filterable
-                allow-create
-                default-first-option
+                collapse-tags
+                collapse-tags-tooltip
+                :loading="versionsLoading"
                 :disabled="exportSelection.mode !== 2"
-                placeholder="指定版本模式下可填写版本号"
-                style="width: 300px"
-              />
+                :placeholder="versionsLoading ? '正在加载已同步版本…' : '从已同步快照中选择版本'"
+                style="width: 320px"
+              >
+                <el-option
+                  v-for="item in versionOptions"
+                  :key="item.version"
+                  :label="item.version"
+                  :value="item.version"
+                >
+                  <span>{{ item.version }}</span>
+                  <span class="version-hint">{{ item.hint }}</span>
+                </el-option>
+                <template #empty>
+                  <div class="version-empty">没有已同步的快照，请先在「Rustup 快照」页同步版本</div>
+                </template>
+              </el-select>
+              <span class="field-hint">共 {{ versionOptions.length }} 个已同步版本</span>
             </el-form-item>
             <el-form-item label="仅已下载">
               <el-switch v-model="exportSelection.downloadedOnly" />
@@ -237,7 +252,24 @@
               </el-select>
             </el-form-item>
             <el-form-item v-if="importMode !== 1" label="导入版本">
-              <el-select v-model="importVersions" multiple filterable allow-create default-first-option style="width: 300px" />
+              <el-select
+                v-model="importVersions"
+                multiple
+                filterable
+                allow-create
+                default-first-option
+                :loading="versionsLoading"
+                :placeholder="versionsLoading ? '正在加载已同步版本…' : '可从已同步版本中选，也可填写包内版本号'"
+                style="width: 320px"
+              >
+                <el-option
+                  v-for="item in versionOptions"
+                  :key="item.version"
+                  :label="item.version"
+                  :value="item.version"
+                />
+              </el-select>
+              <span class="field-hint">导入版本可超出当前已同步版本</span>
             </el-form-item>
             <el-form-item label="导入后提升">
               <el-select
@@ -433,6 +465,7 @@ import {
   createRustupExportTask,
   downloadRustupExportArtifact,
   downloadRustupExportTask,
+  fetchAllRustupSnapshots,
   fetchRustupExportTask
 } from '@/api/rustup';
 import { fetchRepositories } from '@/api/repository';
@@ -581,6 +614,11 @@ const precheckResult = ref<RustupExportPrecheck | null>(null);
 /** 导入完成后要提升的 channel。 */
 const promoteChannels = ref<string[]>([]);
 
+/** 已同步快照派生的版本候选，供导出与导入的版本下拉使用。 */
+const versionOptions = ref<{ version: string; hint: string }[]>([]);
+/** 版本候选是否正在加载。 */
+const versionsLoading = ref(false);
+
 /** 导入选择模式：1 全量、2 指定版本。后端导入选择只支持版本链白名单。 */
 const importMode = ref(1);
 const importVersions = ref<string[]>([]);
@@ -624,6 +662,57 @@ function fileSummary(files: File[]): string {
   }
   const totalBytes = files.reduce((sum, file) => sum + file.size, 0);
   return `${files.length} 个文件 · ${formatBytes(totalBytes)}`;
+}
+
+/**
+ * 加载已同步版本候选。
+ *
+ * 导出只能挑库里真实存在的版本链，手填的版本号会在 planner 阶段报 RustupExportVersionNotFound，
+ * 因此这里直接用快照版本作为选项。
+ */
+async function loadVersions(): Promise<void> {
+  versionsLoading.value = true;
+  try {
+    const snapshots = await fetchAllRustupSnapshots();
+    const seen = new Set<string>();
+    const options: { version: string; hint: string }[] = [];
+    snapshots.forEach((snapshot) => {
+      if (seen.has(snapshot.version)) {
+        return;
+      }
+      seen.add(snapshot.version);
+      options.push({
+        version: snapshot.version,
+        hint: [
+          snapshot.promotedChannel ? `已提升 ${snapshot.promotedChannel}` : '',
+          `${snapshot.downloadedFiles ?? 0}/${snapshot.totalFiles ?? 0} 文件`
+        ]
+          .filter(Boolean)
+          .join(' · ')
+      });
+    });
+    options.sort((left, right) => right.version.localeCompare(left.version, 'en', { numeric: true }));
+    versionOptions.value = options;
+  } catch {
+    versionOptions.value = [];
+  } finally {
+    versionsLoading.value = false;
+  }
+}
+
+/** 刷新仓库与版本候选。 */
+async function refreshAll(): Promise<void> {
+  await loadRepositories();
+  await loadVersions();
+}
+
+/** 指定版本模式下必须至少选一个版本。 */
+function ensureVersionsSelected(): boolean {
+  if (exportSelection.mode !== 2 || exportSelection.versions?.length) {
+    return true;
+  }
+  ElMessage.warning('请先在版本列表中选择要导出的版本');
+  return false;
 }
 
 /** 加载 Rustup 仓库列表。 */
@@ -710,6 +799,9 @@ async function runPrecheck(): Promise<void> {
     ElMessage.warning('请选择仓库');
     return;
   }
+  if (!ensureVersionsSelected()) {
+    return;
+  }
   prechecking.value = true;
   try {
     precheckResult.value = await precheckRustupExport(repositoryCode.value, currentSelection(), {
@@ -748,6 +840,9 @@ async function exportBySelection(): Promise<void> {
     ElMessage.warning('请选择仓库');
     return;
   }
+  if (!ensureVersionsSelected()) {
+    return;
+  }
   exportingSelection.value = true;
   try {
     await exportRustupBundleBySelection(repositoryCode.value, currentSelection(), `${repositoryCode.value}-rustup-repository.tar`);
@@ -762,6 +857,9 @@ async function exportBySelection(): Promise<void> {
 async function exportMultiVolume(): Promise<void> {
   if (!repositoryCode.value) {
     ElMessage.warning('请选择仓库');
+    return;
+  }
+  if (!ensureVersionsSelected()) {
     return;
   }
   voluming.value = true;
@@ -822,6 +920,9 @@ async function refreshExportTask(): Promise<void> {
 async function createExportTask(): Promise<void> {
   if (!repositoryCode.value) {
     ElMessage.warning('请选择仓库');
+    return;
+  }
+  if (!ensureVersionsSelected()) {
     return;
   }
   taskCreating.value = true;
@@ -1156,6 +1257,7 @@ watch(repositoryCode, () => {
 
 onMounted(async () => {
   await loadRepositories();
+  await loadVersions();
   await refreshResumeRecord();
   await applyEnvironmentDefaults();
 });
@@ -1165,5 +1267,21 @@ onBeforeUnmount(stopTaskPolling);
 <style scoped lang="scss">
 .import-source {
   margin-bottom: 12px;
+}
+
+/* 版本下拉里右对齐的补充说明：channel、提升状态与文件下载进度。 */
+.version-hint {
+  float: right;
+  margin-left: 16px;
+  font-size: 12px;
+  color: var(--el-text-color-placeholder);
+}
+
+/* 没有已同步快照时的空态提示。 */
+.version-empty {
+  padding: 12px;
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
+  text-align: center;
 }
 </style>

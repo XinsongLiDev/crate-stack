@@ -60,6 +60,7 @@ src/views/       按业务域分目录的页面
 - 分片并发与退避重试统一来自 `src/api/uploadRetry.ts`（`DEFAULT_UPLOAD_CONCURRENCY = 3`、`DEFAULT_RETRY_LIMIT = 3`、1s/2s/4s 指数退避），新增加分片能力时复用该模块，不要各写一套。
 - 上传会话的断点续传记录统一走 `src/utils/uploadResume.ts`（键前缀 `rust-rsp-upload-resume:`，作用域按仓库隔离，有效期 `UPLOAD_RESUME_TTL_MS = 24 * 60 * 60 * 1000` 对齐 `[chunk_upload] session_ttl_ms`）。页面在会话创建或恢复后调用 `saveUploadResume`，导入完成后调用 `clearUploadResume`，禁止各自读写 `localStorage`。
 - 下载断点续传统一走 `src/api/download.ts` 与 `src/utils/downloadResume.ts`（键前缀 `rust-rsp-download-resume:`，有效期 `DOWNLOAD_RESUME_TTL_MS = 24 * 60 * 60 * 1000`）：仅 GET 且无请求体的下载可续传，靠 `Range` + `If-Range` 配合 ETag 与总长校验；POST 导出每次生成新包，禁止续传。
+- 版本类下拉的候选项必须来自服务端已有数据（如 rustup 导出/导入版本取自 `fetchAllRustupSnapshots()` 汇总的已同步快照版本），导出侧禁止 `allow-create` 让人手填不存在的版本；只有导入侧允许手填，因为包内版本可能尚未同步到本地。
 - 轮询统一使用 `window.setInterval` + `onBeforeUnmount` 清理，禁止遗留定时器。
 - 长时间运行的操作必须给出进度或状态反馈，失败必须展示后端 `ProblemDetail` 的错误码与 `requestId`。
 
