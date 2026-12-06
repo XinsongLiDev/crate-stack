@@ -24,6 +24,35 @@ export function fetchChunkUploadSession(uploadId: string): Promise<ChunkUploadSe
   return get<ChunkUploadSessionResponse>(`/chunk-uploads/${uploadId}`);
 }
 
+/** 分片上传进度摘要。 */
+export interface ChunkUploadProgress {
+  /** 会话 ID。 */
+  uploadId: string;
+  /** 会话对应的原始文件名。 */
+  fileName: string;
+  /** 已上传分片索引（升序）。 */
+  uploadedChunks: number[];
+  /** 已上传字节数。 */
+  uploadedBytes: number;
+  /** 文件总字节数。 */
+  totalBytes: number;
+  /** 服务端会话是否已完成合并。 */
+  completed: boolean;
+}
+
+/** 查询分片上传进度（续传前展示已传多少）。 */
+export async function fetchChunkUploadProgress(uploadId: string): Promise<ChunkUploadProgress> {
+  const session = await fetchChunkUploadSession(uploadId);
+  return {
+    uploadId: session.uploadId,
+    fileName: session.fileName,
+    uploadedChunks: session.uploadedChunks ?? [],
+    uploadedBytes: session.uploadedBytes ?? 0,
+    totalBytes: session.totalSize ?? 0,
+    completed: Boolean(session.completed)
+  };
+}
+
 /** 上传单个分片。 */
 export function uploadChunk(
   uploadId: string,
@@ -83,6 +112,12 @@ export interface ChunkUploadOptions {
   onProgress?: (uploadedBytes: number, totalBytes: number) => void;
   /** 单分片重试前回调，便于界面显示「第 n 次重试」。 */
   onRetry?: (chunkIndex: number, attempt: number, error: unknown) => void;
+  /**
+   * 会话就绪（新建或续用成功）后回调，参数为服务端会话。
+   *
+   * 调用方用它把 `uploadId` 写进本地续传记录：上传中断后刷新页面仍能取回同一个会话。
+   */
+  onSession?: (session: ChunkUploadSessionResponse) => void;
 }
 
 
@@ -116,6 +151,7 @@ export async function uploadFileInChunks(
   if (session.totalSize && session.totalSize !== file.size) {
     throw new Error('续传文件大小与上传会话不一致');
   }
+  options.onSession?.(session);
   const chunkSize = session.chunkSize || options.chunkSize || DEFAULT_CHUNK_SIZE;
   const uploaded = new Set(session.uploadedChunks ?? []);
   const totalChunks = session.totalChunks || Math.ceil(file.size / chunkSize) || 1;

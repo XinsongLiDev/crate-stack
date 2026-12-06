@@ -58,6 +58,7 @@ src/views/       按业务域分目录的页面
 - 后端没有 CORS 配置：开发态必须走 `vite` 代理（`VITE_APP_BASE_API=/dev-api` 改写为 `/api`），生产态必须与后端同源反代，禁止直连跨域。
 - 大文件必须走分片上传，禁止一次性读入内存：Cargo 离线包用 `chunkUpload.uploadFileInChunks`，rustup 分卷用 `rustupBundle.uploadRustupVolumeInChunks`。两者分片大小都以服务端返回为准（`chunkSize`，来自 `[chunk_upload] default_chunk_size`，默认 64 MiB），前端不做硬编码假设。
 - 分片并发与退避重试统一来自 `src/api/uploadRetry.ts`（`DEFAULT_UPLOAD_CONCURRENCY = 3`、`DEFAULT_RETRY_LIMIT = 3`、1s/2s/4s 指数退避），新增加分片能力时复用该模块，不要各写一套。
+- 上传会话的断点续传记录统一走 `src/utils/uploadResume.ts`（键前缀 `rust-rsp-upload-resume:`，作用域按仓库隔离，有效期 `UPLOAD_RESUME_TTL_MS = 24 * 60 * 60 * 1000` 对齐 `[chunk_upload] session_ttl_ms`）。页面在会话创建或恢复后调用 `saveUploadResume`，导入完成后调用 `clearUploadResume`，禁止各自读写 `localStorage`。
 - 轮询统一使用 `window.setInterval` + `onBeforeUnmount` 清理，禁止遗留定时器。
 - 长时间运行的操作必须给出进度或状态反馈，失败必须展示后端 `ProblemDetail` 的错误码与 `requestId`。
 

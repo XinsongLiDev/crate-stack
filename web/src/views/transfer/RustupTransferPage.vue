@@ -230,6 +230,24 @@
           </template>
 
           <template v-if="importSource === 'session'">
+            <el-alert
+              v-if="resumeRecord"
+              :type="resumeStale ? 'warning' : 'info'"
+              :closable="false"
+              show-icon
+              class="result-block"
+            >
+              <template #title>
+                检测到本仓库未完成的多卷导入会话
+                <span class="mono">{{ resumeRecord.uploadId }}</span>
+                <template v-if="resumeUploadedVolumes.length"> · 已上传卷 {{ resumeUploadedVolumes.join(', ') }}</template>
+              </template>
+              <div class="form-actions">
+                <el-button link type="primary" :disabled="resumeStale" @click="resumeFromRecord">恢复该会话</el-button>
+                <el-button link @click="dismissResumeRecord">忽略</el-button>
+                <span v-if="resumeStale" class="field-hint">服务端会话已失效或已过期，无法恢复，忽略即可</span>
+              </div>
+            </el-alert>
             <div class="session-bar">
               <el-button :icon="'Plus'" :loading="sessionCreating" @click="createSession">创建上传会话</el-button>
               <el-input v-model="resumeUploadId" placeholder="已有会话 ID（可选）" style="width: 240px" clearable />
@@ -297,7 +315,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue';
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
 import { ElMessage } from 'element-plus';
 import PanelHeading from '@/components/PanelHeading.vue';
 import FilePicker from '@/components/FilePicker.vue';
@@ -309,6 +327,7 @@ import {
   exportRustupBundle,
   exportRustupBundleBySelection,
   fetchRustupImportSession,
+  fetchRustupImportSessionState,
   importRustupBundle,
   importRustupMultiVolumeBundle,
   uploadRustupImportVolume,
@@ -340,6 +359,13 @@ import type {
   RustupSnapshotImportResponse
 } from '@/api/types';
 import { formatBytes, formatDateTime } from '@/utils/format';
+import {
+  clearUploadResume,
+  loadUploadResume,
+  rustupUploadResumeScope,
+  saveUploadResume
+} from '@/utils/uploadResume';
+import type { UploadResumeRecord } from '@/utils/uploadResume';
 
 defineOptions({ name: 'RustupTransferPage' });
 
@@ -376,6 +402,13 @@ const volumeUploadMode = ref<'auto' | 'chunk' | 'direct'>('auto');
 const volumeUploadPercent = ref(0);
 const volumeUploadHint = ref('');
 const volumeUploadHintType = ref<'info' | 'warning'>('info');
+
+/** 本仓库遗留的未完成多卷导入会话记录（localStorage）。 */
+const resumeRecord = ref<UploadResumeRecord | null>(null);
+/** 记录对应的会话已上传卷索引。 */
+const resumeUploadedVolumes = ref<number[]>([]);
+/** 记录对应的服务端会话是否已不可用。 */
+const resumeStale = ref(false);
 
 /** 取消分片上传用；整卷直传不支持中途取消。 */
 let volumeUploadAbort: AbortController | null = null;
@@ -439,6 +472,48 @@ async function loadRepositories(): Promise<void> {
   const result = await fetchRepositories(1, 100);
   rustupRepositories.value = (result.items ?? []).filter((item) => Number(item.kind) === 2);
   repositoryCode.value = repositoryCode.value || rustupRepositories.value[0]?.code || '';
+}
+
+/** 读取本仓库的续传记录并向服务端确认会话是否仍然有效。 */
+async function refreshResumeRecord(): Promise<void> {
+  resumeRecord.value = null;
+  resumeUploadedVolumes.value = [];
+  resumeStale.value = false;
+  if (!repositoryCode.value) {
+    return;
+  }
+  const record = loadUploadResume(rustupUploadResumeScope(repositoryCode.value));
+  if (!record) {
+    return;
+  }
+  resumeRecord.value = record;
+  try {
+    const state = await fetchRustupImportSessionState(repositoryCode.value, record.uploadId);
+    resumeUploadedVolumes.value = state.uploadedVolumes;
+  } catch {
+    // 会话已导入完成、被过期清理或仓库不匹配，记录不再可用。
+    resumeStale.value = true;
+    resumeUploadedVolumes.value = [];
+  }
+}
+
+/** 用记录里的会话恢复上传状态，后续只需选择剩余卷文件。 */
+async function resumeFromRecord(): Promise<void> {
+  if (!resumeRecord.value) {
+    return;
+  }
+  resumeUploadId.value = resumeRecord.value.uploadId;
+  await resumeSession();
+}
+
+/** 忽略续传记录：只清本地记录，服务端分片等待过期清理。 */
+function dismissResumeRecord(): void {
+  if (repositoryCode.value) {
+    clearUploadResume(rustupUploadResumeScope(repositoryCode.value));
+  }
+  resumeRecord.value = null;
+  resumeUploadedVolumes.value = [];
+  resumeStale.value = false;
 }
 
 /** 当前导出选择：请求体只放后端声明的选择字段，单卷上限是查询参数。 */
@@ -673,6 +748,17 @@ async function importMultiVolume(): Promise<void> {
   }
 }
 
+/** 把当前会话写入本地续传记录，刷新页面后仍能恢复。 */
+function rememberSession(uploadId: string): void {
+  if (!repositoryCode.value || !uploadId) {
+    return;
+  }
+  saveUploadResume(rustupUploadResumeScope(repositoryCode.value), { uploadId });
+  resumeStale.value = false;
+  resumeUploadedVolumes.value = uploadedVolumes.value;
+  resumeRecord.value = loadUploadResume(rustupUploadResumeScope(repositoryCode.value));
+}
+
 /** 创建多卷上传会话。 */
 async function createSession(): Promise<void> {
   if (!repositoryCode.value) {
@@ -684,6 +770,7 @@ async function createSession(): Promise<void> {
     const session = await createRustupImportSession(repositoryCode.value);
     sessionId.value = session.uploadId;
     uploadedVolumes.value = session.uploadedVolumes ?? [];
+    rememberSession(session.uploadId);
     ElMessage.success('会话已创建');
   } finally {
     sessionCreating.value = false;
@@ -700,6 +787,7 @@ async function resumeSession(): Promise<void> {
     const session = await fetchRustupImportSession(repositoryCode.value, resumeUploadId.value);
     sessionId.value = session.uploadId;
     uploadedVolumes.value = session.uploadedVolumes ?? [];
+    rememberSession(session.uploadId);
     ElMessage.success('会话已恢复');
   } finally {
     sessionResuming.value = false;
@@ -742,6 +830,7 @@ async function uploadVolumes(): Promise<void> {
       if (shouldChunkVolume(file)) {
         const session = await uploadRustupVolumeInChunks(repositoryCode.value, sessionId.value, index, file, {
           signal: controller.signal,
+          onVolumeComplete: () => rememberSession(sessionId.value),
           onProgress: (uploadedBytes) => {
             volumeUploadPercent.value =
               totalBytes > 0 ? Math.round(((base + uploadedBytes) / totalBytes) * 100) : 0;
@@ -758,6 +847,7 @@ async function uploadVolumes(): Promise<void> {
         }
         const session = await uploadRustupImportVolume(repositoryCode.value, sessionId.value, index, file);
         uploadedVolumes.value = session.uploadedVolumes ?? uploadedVolumes.value;
+        rememberSession(sessionId.value);
       }
       finishedBytes = base + file.size;
       volumeUploadPercent.value = totalBytes > 0 ? Math.round((finishedBytes / totalBytes) * 100) : 0;
@@ -789,6 +879,14 @@ async function completeSession(): Promise<void> {
   try {
     importResults.value = await completeRustupImportSession(repositoryCode.value, sessionId.value);
     ElMessage.success('导入完成');
+    // 导入已结束，服务端会话目录随之删除，本地记录同步清理。
+    if (repositoryCode.value) {
+      clearUploadResume(rustupUploadResumeScope(repositoryCode.value));
+    }
+    resumeRecord.value = null;
+    resumeUploadedVolumes.value = [];
+    resumeStale.value = false;
+    resumeUploadId.value = '';
     sessionId.value = '';
     uploadedVolumes.value = [];
     volumeFiles.value = [];
@@ -799,7 +897,15 @@ async function completeSession(): Promise<void> {
   }
 }
 
-onMounted(loadRepositories);
+watch(repositoryCode, () => {
+  resumeUploadId.value = '';
+  void refreshResumeRecord();
+});
+
+onMounted(async () => {
+  await loadRepositories();
+  await refreshResumeRecord();
+});
 onBeforeUnmount(stopTaskPolling);
 </script>
 

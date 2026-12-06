@@ -140,6 +140,28 @@
             </el-form-item>
           </el-form>
 
+          <el-alert
+            v-if="resumeRecord"
+            :type="resumeStale ? 'warning' : 'info'"
+            :closable="false"
+            show-icon
+            class="result-block"
+          >
+            <template #title>
+              检测到本仓库未完成的分片上传会话
+              <span class="mono">{{ resumeRecord.uploadId }}</span>
+              <template v-if="resumeProgress">
+                · {{ resumeProgress.fileName }} · 已传 {{ formatBytes(resumeProgress.uploadedBytes) }} /
+                {{ formatBytes(resumeProgress.totalBytes) }}
+              </template>
+            </template>
+            <div class="form-actions">
+              <el-button link type="primary" :disabled="resumeStale" @click="useResumeRecord">填入会话并续传</el-button>
+              <el-button link @click="dismissResumeRecord">忽略</el-button>
+              <span v-if="resumeStale" class="field-hint">服务端会话已失效或已过期，填入也无法续传，忽略即可</span>
+            </div>
+          </el-alert>
+
           <FilePicker
             accept=".zip"
             label="选择仓库包"
@@ -203,7 +225,7 @@
   </div>
 </template>
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue';
+import { computed, onMounted, reactive, ref, watch } from 'vue';
 import { ElMessage } from 'element-plus';
 import PanelHeading from '@/components/PanelHeading.vue';
 import FilePicker from '@/components/FilePicker.vue';
@@ -216,7 +238,13 @@ import {
   importCargoBundle,
   packCargoBundle
 } from '@/api/cargo';
-import { AUTO_CHUNK_UPLOAD_THRESHOLD, computeFileSha256, uploadFileInChunks } from '@/api/chunkUpload';
+import {
+  AUTO_CHUNK_UPLOAD_THRESHOLD,
+  computeFileSha256,
+  fetchChunkUploadProgress,
+  uploadFileInChunks
+} from '@/api/chunkUpload';
+import type { ChunkUploadProgress } from '@/api/chunkUpload';
 import { fetchJob } from '@/api/job';
 import { fetchRepositories } from '@/api/repository';
 import {
@@ -234,6 +262,13 @@ import type {
   RepositoryResponse
 } from '@/api/types';
 import { formatBytes, formatDateTime } from '@/utils/format';
+import {
+  cargoUploadResumeScope,
+  clearUploadResume,
+  loadUploadResume,
+  saveUploadResume
+} from '@/utils/uploadResume';
+import type { UploadResumeRecord } from '@/utils/uploadResume';
 
 defineOptions({ name: 'CargoTransferPage' });
 
@@ -265,6 +300,12 @@ const uploadHint = ref('');
 const uploadHintType = ref<'info' | 'warning'>('info');
 const uploadAbort = ref<AbortController | null>(null);
 const importJob = ref<JobResponse | null>(null);
+/** 本仓库遗留的续传记录（localStorage），页面加载或切换仓库时刷新。 */
+const resumeRecord = ref<UploadResumeRecord | null>(null);
+/** 续传记录的实时进度，查询失败时置为 null 并把记录标记为失效。 */
+const resumeProgress = ref<ChunkUploadProgress | null>(null);
+/** 记录对应的服务端会话是否已不可用（过期、已清理或已完成合并）。 */
+const resumeStale = ref(false);
 
 /** 成功任务数。 */
 const successTaskCount = computed(() => taskRows.value.filter((row) => Number(row.status) === 3).length);
@@ -382,6 +423,56 @@ async function downloadTask(row: JobResponse): Promise<void> {
   await downloadCargoExportTask(row.id, `cargo-export-${row.id}.zip`);
 }
 
+/** 读取本仓库的续传记录并向服务端确认会话是否仍然有效。 */
+async function refreshResumeRecord(): Promise<void> {
+  resumeRecord.value = null;
+  resumeProgress.value = null;
+  resumeStale.value = false;
+  if (!registryCode.value) {
+    return;
+  }
+  const record = loadUploadResume(cargoUploadResumeScope(registryCode.value));
+  if (!record) {
+    return;
+  }
+  resumeRecord.value = record;
+  try {
+    const progress = await fetchChunkUploadProgress(record.uploadId);
+    resumeProgress.value = progress;
+    if (progress.completed) {
+      // 服务端已完成合并，记录没有继续价值，直接清掉避免下次再打扰。
+      clearUploadResume(cargoUploadResumeScope(registryCode.value));
+      resumeRecord.value = null;
+      resumeProgress.value = null;
+      return;
+    }
+  } catch {
+    // 会话已被服务端清理或超过 session_ttl_ms，记录不再可用。
+    resumeStale.value = true;
+    resumeProgress.value = null;
+  }
+}
+
+/** 把续传记录填进会话输入框，由用户重新选择同一个文件后继续。 */
+function useResumeRecord(): void {
+  if (!resumeRecord.value) {
+    return;
+  }
+  resumeUploadId.value = resumeRecord.value.uploadId;
+  importMode.value = 'chunk';
+  ElMessage.info('会话已填入，请选择同一个仓库包文件后开始导入');
+}
+
+/** 忽略续传记录：只清理本地记录，服务端分片等待过期清理。 */
+function dismissResumeRecord(): void {
+  if (registryCode.value) {
+    clearUploadResume(cargoUploadResumeScope(registryCode.value));
+  }
+  resumeRecord.value = null;
+  resumeProgress.value = null;
+  resumeStale.value = false;
+}
+
 /** 选择导入文件：重置上一轮的上传进度与提示。 */
 function onImportFile(files: File[]): void {
   selectedFile.value = files[0] ?? null;
@@ -446,6 +537,16 @@ async function importViaChunks(file: File): Promise<void> {
       {
         existingUploadId: resumeUploadId.value || undefined,
         signal: controller.signal,
+        onSession: (session) => {
+          if (registryCode.value) {
+            saveUploadResume(cargoUploadResumeScope(registryCode.value), {
+              uploadId: session.uploadId,
+              fileName: session.fileName,
+              totalSize: session.totalSize
+            });
+          }
+          resumeUploadId.value = session.uploadId;
+        },
         onProgress: (uploadedBytes, totalBytes) => {
           uploadPercent.value = totalBytes > 0 ? Math.round((uploadedBytes / totalBytes) * 100) : 0;
         },
@@ -456,6 +557,13 @@ async function importViaChunks(file: File): Promise<void> {
       }
     );
     uploadHint.value = '';
+    // 合并已经触发，续传记录不再有用，成功后立即清除。
+    if (registryCode.value) {
+      clearUploadResume(cargoUploadResumeScope(registryCode.value));
+    }
+    resumeRecord.value = null;
+    resumeProgress.value = null;
+    resumeStale.value = false;
     ElMessage.success(`分片上传完成，导入任务 #${importJob.value.id} 已入队`);
   } catch (error) {
     const message = (error as Error)?.message ?? '分片上传失败';
@@ -494,5 +602,13 @@ async function pack(): Promise<void> {
   }
 }
 
-onMounted(loadRepositories);
+watch(registryCode, () => {
+  resumeUploadId.value = '';
+  void refreshResumeRecord();
+});
+
+onMounted(async () => {
+  await loadRepositories();
+  await refreshResumeRecord();
+});
 </script>

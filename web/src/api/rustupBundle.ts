@@ -53,6 +53,12 @@ export interface RustupVolumeChunkOptions {
   onProgress?: (uploadedBytes: number, totalBytes: number) => void;
   /** 单分片重试前回调，便于界面显示「第 n 次重试」。 */
   onRetry?: (chunkIndex: number, attempt: number, error: unknown) => void;
+  /**
+   * 单卷合并就位后回调。
+   *
+   * 调用方据此把「这一卷已传完」写进本地续传记录，下次只需上传剩余卷。
+   */
+  onVolumeComplete?: (session: RustupMultiVolumeUploadSessionResponse, volumeIndex: number) => void;
 }
 
 /**
@@ -106,7 +112,9 @@ export async function uploadRustupVolumeInChunks(
     uploadedBytes += blob.size;
     options.onProgress?.(uploadedBytes, file.size);
   });
-  return completeRustupVolumeChunks(repositoryCode, uploadId, volumeIndex, options.signal);
+  const session = await completeRustupVolumeChunks(repositoryCode, uploadId, volumeIndex, options.signal);
+  options.onVolumeComplete?.(session, volumeIndex);
+  return session;
 }
 
 /** 查询某卷的分片上传进度。 */
@@ -163,6 +171,25 @@ export function completeRustupVolumeChunks(
     undefined,
     { signal }
   );
+}
+
+/** 多卷导入会话的本地视图：会话本身与已上传卷索引。 */
+export interface RustupImportSessionState {
+  /** 会话 ID。 */
+  uploadId: string;
+  /** 已上传并合并就位的卷索引（升序）。 */
+  uploadedVolumes: number[];
+}
+
+/** 查询多卷导入会话的当前状态（用于续传前展示已传卷）。 */
+export function fetchRustupImportSessionState(
+  repositoryCode: string,
+  uploadId: string
+): Promise<RustupImportSessionState> {
+  return fetchRustupImportSession(repositoryCode, uploadId).then((session) => ({
+    uploadId: session.uploadId,
+    uploadedVolumes: session.uploadedVolumes ?? []
+  }));
 }
 
 /** 完成多卷导入。 */
