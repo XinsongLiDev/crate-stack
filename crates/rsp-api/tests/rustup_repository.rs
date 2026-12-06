@@ -16,7 +16,7 @@ use axum_test::TestServer;
 use axum_test::multipart::{MultipartForm, Part};
 use rsp_api::AppState;
 use rsp_infra::entity::{rustup_channel_pointer, rustup_package_file, rustup_snapshot};
-use sea_orm::{ActiveModelTrait, DatabaseConnection, EntityTrait, Set};
+use sea_orm::{ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, Set};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
@@ -812,4 +812,96 @@ async fn multi_volume_upload_accepts_chunked_volume() {
         .expect("查询快照失败");
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].version, "1.81.0");
+}
+
+/// 导入携带旧 channel 指针的离线包时，本地指针不得回退，快照的提升标记也要与指针一致。
+#[tokio::test]
+async fn importing_stale_bundle_keeps_newer_channel_pointer() {
+    let Some((state, database, root)) = prepare().await else {
+        return;
+    };
+    let server = server(Arc::clone(&state));
+
+    // 1. 造 1.70.0，导入并提升为 stable，再次导出得到「内含 stable -> 1.70.0 指针」的旧包。
+    seed_snapshot(&database, &root, "1.70.0").await;
+    let first_bundle = server.get("/api/rustup-repositories/rustup/export").await;
+    first_bundle.assert_status_ok();
+    let form = MultipartForm::new()
+        .add_part(
+            "file",
+            Part::bytes(first_bundle.as_bytes().to_vec()).file_name("old.tar"),
+        )
+        .add_part(
+            "selection",
+            Part::bytes(br#"{"promoteChannels":["stable"]}"#.to_vec()),
+        );
+    let first = server
+        .post("/api/rustup-repositories/rustup/import")
+        .multipart(form)
+        .await;
+    first.assert_status_ok();
+    assert_eq!(
+        first.json::<Value>()["data"][0]["promotedChannels"],
+        json!(["stable"])
+    );
+    let stale_bundle = server.get("/api/rustup-repositories/rustup/export").await;
+    stale_bundle.assert_status_ok();
+    let stale_bundle = stale_bundle.as_bytes().to_vec();
+
+    // 2. 换成 1.84.0 并提升为 stable，指针前进到新版本。
+    clear_snapshots(&database).await;
+    seed_snapshot(&database, &root, "1.84.0").await;
+    let newer = server.get("/api/rustup-repositories/rustup/export").await;
+    newer.assert_status_ok();
+    let form = MultipartForm::new()
+        .add_part(
+            "file",
+            Part::bytes(newer.as_bytes().to_vec()).file_name("new.tar"),
+        )
+        .add_part(
+            "selection",
+            Part::bytes(br#"{"promoteChannels":["stable"]}"#.to_vec()),
+        );
+    let second = server
+        .post("/api/rustup-repositories/rustup/import")
+        .multipart(form)
+        .await;
+    second.assert_status_ok();
+    let pointer = rustup_channel_pointer::Entity::find()
+        .one(&database)
+        .await
+        .expect("查询 channel 指针失败")
+        .expect("指针应存在");
+    assert_eq!(pointer.version, "1.84.0");
+    assert_eq!(pointer.status, 4);
+
+    // 3. 再导入旧包：包内指针指向 1.70.0，但本地已提升 1.84.0，不能回退。
+    let form =
+        MultipartForm::new().add_part("file", Part::bytes(stale_bundle).file_name("old.tar"));
+    let third = server
+        .post("/api/rustup-repositories/rustup/import")
+        .multipart(form)
+        .await;
+    third.assert_status_ok();
+    let body = third.json::<Value>();
+    assert_eq!(body["data"][0]["importedFiles"], json!(1));
+    assert_eq!(body["data"][0]["promotedChannels"], json!([]));
+
+    let pointer = rustup_channel_pointer::Entity::find()
+        .one(&database)
+        .await
+        .expect("查询 channel 指针失败")
+        .expect("指针应仍然存在");
+    assert_eq!(pointer.version, "1.84.0", "导入旧包不得让 stable 指针回退");
+    assert_eq!(pointer.status, 4);
+
+    // 旧快照不得谎称自己已被提升。
+    let stale = rustup_snapshot::Entity::find()
+        .filter(rustup_snapshot::Column::Version.eq("1.70.0"))
+        .one(&database)
+        .await
+        .expect("查询快照失败")
+        .expect("旧版本快照应被导入");
+    assert_eq!(stale.promoted_channel, None, "旧快照不应记录为 stable");
+    assert_eq!(stale.release_status, Some(3), "旧快照应回到 ready 状态");
 }

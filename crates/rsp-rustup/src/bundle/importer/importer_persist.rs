@@ -65,6 +65,7 @@ async fn persist_in_transaction<C: ConnectionTrait>(
     }
     upsert_release_catalog(txn, &plan.release_catalog, now).await?;
     upsert_channel_pointers(txn, &plan.channel_pointers, now).await?;
+    reconcile_promoted_channels(txn, now).await?;
     let mut responses = Vec::new();
     for version in &order {
         let Some(&snapshot_id) = snapshot_ids.get(version) else {
@@ -412,6 +413,17 @@ async fn upsert_channel_pointers<C: ConnectionTrait>(
             .await
             .map_err(map_db_error)?;
         match existing {
+            Some(model)
+                if crate::channel_service::version_is_newer(&model.version, &snapshot.version) =>
+            {
+                // 导入旧包不得把本地 channel 指针回退到更旧版本。
+                tracing::warn!(
+                    channel = %channel,
+                    package_version = %snapshot.version,
+                    current_version = %model.version,
+                    "rustup 导入跳过更旧的 channel 指针"
+                );
+            }
             Some(model) => {
                 let mut active: rustup_channel_pointer::ActiveModel = model.into();
                 active.channel = Set(channel);
@@ -438,6 +450,67 @@ async fn upsert_channel_pointers<C: ConnectionTrait>(
                 active.insert(txn).await.map_err(map_db_error)?;
             }
         }
+    }
+    Ok(())
+}
+
+/// 按本地 channel 指针校准快照的提升标记。
+///
+/// 包里携带的 `promoted_channel` 可能来自更旧的导出，导入后必须与真实指针保持一致，
+/// 否则快照列表与再次导出都会带上错误的提升状态。
+async fn reconcile_promoted_channels<C: ConnectionTrait>(
+    txn: &C,
+    now: DateTime<FixedOffset>,
+) -> Result<(), AppError> {
+    // 只有「已提升」的指针才算数，ready 指针不代表快照被提升。
+    let pointers = rustup_channel_pointer::Entity::find()
+        .filter(
+            rustup_channel_pointer::Column::Status
+                .eq(crate::channel_service::POINTER_STATUS_PROMOTED),
+        )
+        .all(txn)
+        .await
+        .map_err(map_db_error)?;
+    let targets: BTreeMap<&str, i64> = pointers
+        .iter()
+        .map(|pointer| (pointer.channel.as_str(), pointer.snapshot_id))
+        .collect();
+    let rows = rustup_snapshot::Entity::find()
+        .filter(rustup_snapshot::Column::PromotedChannel.is_not_null())
+        .all(txn)
+        .await
+        .map_err(map_db_error)?;
+    for row in rows {
+        let current = row.promoted_channel.clone().unwrap_or_default();
+        if targets.get(current.as_str()) == Some(&row.id) {
+            continue;
+        }
+        let mut active: rustup_snapshot::ActiveModel = row.into();
+        active.promoted_channel = Set(None);
+        active.release_status = Set(Some(RELEASE_STATUS_READY));
+        active.updated_at = Set(now);
+        active.update(txn).await.map_err(map_db_error)?;
+    }
+    for (channel, snapshot_id) in targets {
+        let Some(row) = rustup_snapshot::Entity::find_by_id(snapshot_id)
+            .one(txn)
+            .await
+            .map_err(map_db_error)?
+        else {
+            continue;
+        };
+        if row.promoted_channel.as_deref() == Some(channel) {
+            continue;
+        }
+        if row.promoted_channel.is_some() {
+            // 一个快照只能记录一个 channel；已被其他 channel 占用时不覆盖。
+            continue;
+        }
+        let mut active: rustup_snapshot::ActiveModel = row.into();
+        active.promoted_channel = Set(Some(channel.to_owned()));
+        active.release_status = Set(Some(RELEASE_STATUS_READY));
+        active.updated_at = Set(now);
+        active.update(txn).await.map_err(map_db_error)?;
     }
     Ok(())
 }
