@@ -624,39 +624,44 @@
 
 ### 本地存储占用
 
-``GET /api/system/storage`` 直接遍历文件系统统计 `[storage] root` 下的真实占用，与 `/api/dashboard` 的 `storageBytes`（数据库登记值）是两个口径：
+`GET /api/system/storage` 有两个口径同时给出：存储根目录所在文件系统的整体容量，以及数据库登记的制品字节。**默认不遍历磁盘**，只有显式 `scan=true` 才递归遍历目录树取真实占用。
 
-- 遍历范围固定为 `storage.root` 下的 `cargo`、`rustup`、`exports`、`imports`、`tmp`，加上 `[local_scan] import_inbox_root` 指向的收件箱目录（为空时取 `storage.root/import-inbox`）与 `[logging] directory` 日志目录。后两者可能不在 `storage.root` 内，条目的 `external` 标记为 true。
-- 字节数取普通文件的 `metadata().len()` 累加，不含目录自身大小；符号链接、特殊文件、超过深度上限的目录与读取失败项只累加 `skippedCount`，不计入 `bytes`。
-- 单次遍历预算为 200000 个目录条目、12 层深度，超限即停止并把条目的 `truncated` 与响应的 `truncated` 置为 true，此时统计值偏小。
-- 遍历在 `tokio::task::spawn_blocking` 中同步执行，与数据库统计串行，不阻塞异步线程。
+两种模式：
+
+- `mode = "fast"`（缺省，低 IO）：一次 `statvfs` 取存储根目录所在文件系统的 `totalBytes` / `usedBytes` / `availableBytes`，再跑一条聚合 SQL 取各一级目录的登记字节与登记记录数；每个候选目录只做一次 `is_dir()` 判断。开销与 `data/` 规模无关，适合作前端轮询口径。此模式不遍历磁盘，因此 `totalBytes` / `managedBytes` 恒为 0、每个 `entries[].bytes` 恒为 0 且 `scanned = false`、`unregisteredBytes` 省略。`filesystem` 与 `databaseBytes` 两个字段仍然有效，这正是「本地磁盘实际使用情况」的主体。
+- `mode = "scan"`（`scan=true`，深度诊断）：递归遍历 `storage.root` 下的 `cargo`、`rustup`、`exports`、`imports`、`tmp`，加上 `[local_scan] import_inbox_root` 指向的收件箱目录（为空时取 `storage.root/import-inbox`）与 `[logging] directory` 日志目录；后两者可能不在 `storage.root` 内，条目的 `external` 标记为 true。字节数取普通文件的 `metadata().len()` 累加，不含目录自身大小；符号链接、特殊文件、超过深度上限的目录与读取失败项只累加 `skippedCount`，不计入 `bytes`。单次遍历预算为 200000 个目录条目、12 层深度，超限即停止并把条目的 `truncated` 与响应的 `truncated` 置为 true。遍历在 `tokio::task::spawn_blocking` 中同步执行，不阻塞异步线程。
+
+两种模式共有的约定：
+
 - 返回的 `storageRoot` 与每个 `entries[].path` 都是绝对路径：扫描前先用 `std::fs::canonicalize` 规范化配置中的 `storage.root`、收件箱与日志目录（目录不存在或被拒绝时退回 `std::path::absolute`），`external` 判断也基于规范化后的路径，因此不会因符号链接或相对路径配置而误判。
-- 扫描结果在进程内缓存，有效期由 `[storage].usage_cache_ttl_ms` 控制（默认 `60000` 毫秒，`0` 表示不缓存）。命中缓存时直接返回上一次快照，`cached` 为 `true`，`durationMs` 与 `scannedAt` 仍是生成该快照时的真实值（其余字段亦然），因此能看出「这份数据是什么时候扫的」。需要最新数据时带 `refresh=true` 强制重新遍历并刷新缓存；同一进程内的所有请求与前端定时刷新共享这一份缓存。
+- 深度扫描结果在进程内缓存，有效期由 `[storage].usage_cache_ttl_ms` 控制（默认 `60000` 毫秒，`0` 表示不缓存）。命中缓存时直接返回上一次快照，`cached` 为 `true`，`durationMs` 与 `scannedAt` 仍是生成该快照时的真实值（其余字段亦然），因此能看出「这份数据是什么时候扫的」。需要最新数据时带 `refresh=true` 强制重新遍历并刷新缓存；同一进程内的所有请求与前端定时刷新共享这一份缓存。低 IO 模式既不读也不写这份缓存。
 
 响应字段（全部 camelCase）：
 
 | 字段 | 类型 | 含义 |
 | --- | --- | --- |
 | `storageRoot` | string | 存储根目录绝对路径 |
-| `filesystem` | object | 所在文件系统容量：`totalBytes`、`usedBytes`（总容量 − 空闲区块）、`availableBytes`（当前进程可写入余量，已扣除 root 保留区块）、`usagePercent`（0–100，总容量为 0 时为 0）；非 Unix 平台三项全为 0 |
-| `entries` | array | 各目录占用，按 `bytes` 降序；每项含 `key`（cargo / rustup / exports / imports / import-inbox / tmp / logs）、`path`、`exists`、`bytes`、`fileCount`、`directoryCount`、`skippedCount`、`truncated`、`external` |
-| `totalBytes` | int64 | 存储根目录内各目录字节数之和（不含 `external` 条目） |
-| `externalBytes` | int64 | 根目录之外目录的字节数之和 |
-| `databaseBytes` | int64 | 数据库登记的制品去重字节数，与 `/api/dashboard` 的 `storageBytes` 使用同一条 SQL |
-| `managedBytes` | int64 | `cargo` 与 `rustup` 的实际字节数之和 |
-| `unregisteredBytes` | int64 | `managedBytes − databaseBytes`，正数表示磁盘上存在未被任何登记表引用的文件，负数表示登记值大于实际值（文件被外部删除） |
+| `mode` | string | `"fast"`（低 IO，缺省）或 `"scan"`（深度扫描） |
+| `filesystem` | object | 所在文件系统容量：`totalBytes`、`usedBytes`（总容量 − 空闲区块）、`availableBytes`（当前进程可写入余量，已扣除 root 保留区块）、`usagePercent`（0–100，总容量为 0 时为 0）；非 Unix 平台三项全为 0。两种模式都给出 |
+| `entries` | array | 各目录占用，按 `bytes`、再按 `databaseBytes` 降序；每项含 `key`（cargo / rustup / exports / imports / import-inbox / tmp / logs）、`path`、`exists`、`bytes`、`fileCount`、`directoryCount`、`skippedCount`、`truncated`、`external`、`databaseBytes`（该目录的登记字节）、`scanned`（`bytes` / `fileCount` / `directoryCount` 是否来自真实遍历） |
+| `totalBytes` | int64 | 存储根目录内各目录真实字节数之和（不含 `external` 条目）；低 IO 模式为 0 |
+| `externalBytes` | int64 | 根目录之外目录的真实字节数之和；低 IO 模式为 0 |
+| `databaseBytes` | int64 | 数据库登记的制品去重字节数，与 `/api/dashboard` 的 `storageBytes` 使用同一条 SQL；两种模式都给出 |
+| `managedBytes` | int64 | `cargo` 与 `rustup` 的真实字节数之和；低 IO 模式为 0 |
+| `unregisteredBytes` | int64，可缺省 | `managedBytes − databaseBytes`，正数表示磁盘上存在未被任何登记表引用的文件，负数表示登记值大于实际值（文件被外部删除）；仅 `mode = "scan"` 时出现，低 IO 模式省略该字段 |
 | `truncated` | bool | 任一目录因预算耗尽被截断 |
-| `cached` | bool | 本次响应是否直接复用缓存（`true` 表示这次没有遍历磁盘） |
-| `durationMs` | int64 | 生成这份快照的真实扫描耗时（毫秒），命中缓存时保持原值 |
+| `cached` | bool | 本次响应是否直接复用缓存（`true` 表示这次没有重新扫描） |
+| `durationMs` | int64 | 生成这份快照的耗时（毫秒，含数据库查询），命中缓存时保持原值 |
 | `scannedAt` | string | 生成这份快照的扫描完成时间，RFC 3339 |
 
 查询参数：
 
 | 参数 | 类型 | 默认 | 含义 |
 | --- | --- | --- | --- |
-| `refresh` | bool | `false` | 为 `true` 时忽略缓存强制重新扫描，并写回缓存 |
+| `scan` | bool | `false` | 为 `true` 时递归遍历目录树统计真实占用，`mode` 变为 `"scan"` |
+| `refresh` | bool | `false` | 仅深度扫描生效：忽略缓存强制重新扫描，并写回缓存 |
 
-目录不存在时不报错，对应条目 `exists = false`、`bytes = 0`。接口需要数据库（`databaseBytes`），未初始化时返回 `INTERNAL_ERROR`（500）。访问级别为只读（`SYSTEM_READ`，411）。
+目录不存在时不报错，对应条目 `exists = false`、`bytes = 0`。接口需要数据库（登记值），未初始化时返回 `INTERNAL_ERROR`（500）。访问级别为只读（`SYSTEM_READ`，411）。
 
 ### 运行日志查看
 

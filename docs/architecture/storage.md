@@ -127,7 +127,9 @@ data/
 
 ## 占用统计
 
-`rsp-infra::storage::usage` 提供按目录树的真实占用统计，`rsp-infra::storage::capacity::filesystem_space` 提供所在文件系统的容量读数；两者都是**阻塞 IO**，必须在 `spawn_blocking` 中调用。
+`GET /api/system/storage` 有两种口径：**文件系统实际使用**（`statvfs`）与**数据库登记字节**（聚合 SQL）。默认走低 IO 路径 `mode = "fast"`，只做一次 `statvfs` 加一条聚合 SQL 加七个 `is_dir()` 判断，开销与 `data/` 规模无关；只有显式 `scan=true` 才递归遍历目录树得到真实字节（`mode = "scan"`）。
+
+`rsp-infra::storage::usage` 提供按目录树的真实占用统计，`rsp-infra::storage::capacity::filesystem_space` 提供所在文件系统的容量读数；两者都是**阻塞 IO**，必须在 `spawn_blocking` 中调用。低 IO 模式只用到后者。
 
 | 函数 | 行为 |
 | --- | --- |
@@ -136,11 +138,11 @@ data/
 
 `ExportCapacityGuard::acquire` 内部复用 `filesystem_space` 的 `available_bytes` 做空间校验，导出前的容量判断与 `GET /api/system/storage` 的报告口径一致。
 
-数据库侧的 `storage_bytes`（`distinct_storage_bytes`）只是登记值，与磁盘实际占用必然存在差异：未登记的孤儿文件、索引与清单、`tmp/` 暂存、日志目录都不会被统计。对外报告两者并列，差额见 `docs/protocols/api.md` 的「本地存储占用」一节。
+数据库侧的 `storage_bytes`（`distinct_storage_bytes`）只是登记值，与磁盘实际占用必然存在差异：未登记的孤儿文件、索引与清单、`tmp/` 暂存、日志目录都不会被统计。低 IO 模式把两者并列给出（且不臆造差额），深度扫描模式才额外给出 `unregisteredBytes = managedBytes − databaseBytes`。聚合 SQL 见 `rsp_platform::storage_usage::DIRECTORY_STORAGE_SQL`：内层沿用仪表盘的去重口径（同一 `storage_path` 取最大 `size_bytes`），外层用 `CASE` 按 `cargo/`、`rustup/`、`exports/`、`imports/`、`import-inbox/`、`tmp/` 前缀归并到一级目录；未匹配的路径只计入总量，不进入目录明细。字段口径见 `docs/protocols/api.md` 的「本地存储占用」一节。
 
 ### 路径规范化与结果缓存
 
 `rsp_platform::storage_usage` 在扫描前对三个入口路径（`storage.root`、收件箱、日志目录）各做一次 `absolutize`：优先 `std::fs::canonicalize`，失败（目录未创建、权限不足）退回 `std::path::absolute`，两者都失败时原样保留。规范化后的根目录同时用于 `external` 判断与路径展示，因此响应里的 `storageRoot` 与 `entries[].path` 恒为绝对路径，符号链接配置也不会让根目录内的条目被误判为「根目录外」。
 
-`StorageUsageCache` 是进程内单条目缓存（`Mutex<Option<CachedUsage>>`，记录 `Arc<StorageUsageView>` 与写入时刻），有效期来自 `[storage].usage_cache_ttl_ms`（默认 `60000`，`0` 表示禁用）。缓存挂在 `AppState::storage_usage_cache()`，与 `SearchCache` 同样按应用实例隔离，集成测试各自 schema 互不干扰。命中时返回上一次真实扫描结果，`duration_ms` 与 `scanned_at` 保留原值（能看出这份数据是什么时候扫的），接口层命中时把 `cached` 置为 `true`、扫描入口不再遍历磁盘；`refresh=true` 触发重新扫描并覆盖缓存，`invalidate()` 供后续写入路径主动失效。
+`StorageUsageCache` 是**深度扫描**结果的进程内单条目缓存（`Mutex<Option<CachedUsage>>`，记录 `Arc<StorageUsageView>` 与写入时刻），有效期来自 `[storage].usage_cache_ttl_ms`（默认 `60000`，`0` 表示禁用）。缓存挂在 `AppState::storage_usage_cache()`，与 `SearchCache` 同样按应用实例隔离，集成测试各自 schema 互不干扰。命中时返回上一次真实扫描结果，`duration_ms` 与 `scanned_at` 保留原值（能看出这份数据是什么时候扫的），接口层命中时把 `cached` 置为 `true`、不再遍历磁盘；`scan=true&refresh=true` 触发重新扫描并覆盖缓存，`invalidate()` 供后续写入路径主动失效。低 IO 模式（缺省、无 `scan`）既不读也不写这份缓存，因此轮询不会因为缓存过期而触发磁盘遍历。
 
