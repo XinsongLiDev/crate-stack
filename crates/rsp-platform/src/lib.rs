@@ -11,6 +11,7 @@ pub mod proxy;
 pub mod repository;
 pub mod search;
 pub mod sha256_cache;
+pub mod storage_usage;
 pub mod webhook;
 
 pub use admin::{
@@ -30,6 +31,9 @@ pub use proxy::ProxyService;
 pub use repository::RepositoryService;
 pub use search::SearchCache;
 pub use sha256_cache::Sha256MtimeCache;
+pub use storage_usage::{
+    StorageFilesystemView, StorageUsageEntry, StorageUsageService, StorageUsageView,
+};
 pub use webhook::{
     CreateWebhookRequest, EndpointRule, UpdateWebhookRequest, WEBHOOK_SUBSCRIPTION_TTL,
     WebhookDeliveryView, WebhookEndpointView, WebhookEvent, WebhookEventType, WebhookService,

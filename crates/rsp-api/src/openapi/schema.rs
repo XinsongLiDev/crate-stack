@@ -48,6 +48,7 @@ pub fn components() -> Components {
         .schema("SystemMetricsView", system_metrics_view())
         .schema("SystemLogFilesView", system_log_files_view())
         .schema("SystemLogTailView", system_log_tail_view())
+        .schema("StorageUsageView", storage_usage_view())
         .schema("CargoUserResponse", cargo_user_view())
         .schema("CrateVersionView", crate_version_view())
         .schema("CargoIndexRebuildResponse", cargo_rebuild_view())
@@ -341,6 +342,71 @@ fn system_log_files_view() -> RefOr<Schema> {
     obj(
         &[("directory", string()), ("items", array(entry))],
         &["directory", "items"],
+    )
+}
+
+/// 本地存储占用视图。
+fn storage_usage_view() -> RefOr<Schema> {
+    let entry = obj(
+        &[
+            ("key", string()),
+            ("path", string()),
+            ("exists", boolean()),
+            ("bytes", int64()),
+            ("fileCount", int64()),
+            ("directoryCount", int64()),
+            ("skippedCount", int64()),
+            ("truncated", boolean()),
+            ("external", boolean()),
+        ],
+        &[
+            "key",
+            "path",
+            "exists",
+            "bytes",
+            "fileCount",
+            "directoryCount",
+            "skippedCount",
+            "truncated",
+            "external",
+        ],
+    );
+    let filesystem = obj(
+        &[
+            ("totalBytes", int64()),
+            ("usedBytes", int64()),
+            ("availableBytes", int64()),
+            ("usagePercent", number()),
+        ],
+        &["totalBytes", "usedBytes", "availableBytes", "usagePercent"],
+    );
+    obj(
+        &[
+            ("storageRoot", string()),
+            ("filesystem", filesystem),
+            ("entries", array(entry)),
+            ("totalBytes", int64()),
+            ("externalBytes", int64()),
+            ("databaseBytes", int64()),
+            ("managedBytes", int64()),
+            ("unregisteredBytes", int64()),
+            ("truncated", boolean()),
+            ("durationMs", int64()),
+            ("scannedAt", date_time()),
+        ],
+        &[
+            "storageRoot",
+            "filesystem",
+            "entries",
+            "totalBytes",
+            "externalBytes",
+            "databaseBytes",
+            "managedBytes",
+            "unregisteredBytes",
+            "truncated",
+            "durationMs",
+            "scannedAt",
+        ],
     )
 }
 

@@ -75,7 +75,7 @@ async fn artifact_count(db: &DatabaseConnection, kind: i32) -> Result<i64, AppEr
 }
 
 /// 统计存储路径去重后的文件总字节数，覆盖四张登记表。
-async fn distinct_storage_bytes(db: &DatabaseConnection) -> Result<i64, AppError> {
+pub(crate) async fn distinct_storage_bytes(db: &DatabaseConnection) -> Result<i64, AppError> {
     #[derive(Debug, FromQueryResult)]
     struct Total {
         total: Option<i64>,

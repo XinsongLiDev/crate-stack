@@ -247,3 +247,122 @@ async fn memory_endpoint_reports_process_and_cache_metrics() {
         assert!(data["rssBytes"].as_u64().unwrap_or(0) > 0);
     }
 }
+
+/// 把字节写入指定路径，自动建父目录。
+fn write_bytes(path: &std::path::Path, len: usize) {
+    if let Some(parent) = path.parent() {
+        assert!(std::fs::create_dir_all(parent).is_ok(), "创建测试目录失败");
+    }
+    let bytes = vec![b'x'; len];
+    assert!(std::fs::write(path, bytes).is_ok(), "写入测试文件失败");
+}
+
+#[tokio::test]
+async fn storage_usage_counts_real_disk_bytes() {
+    let Some(env) = common::prepare_with(
+        common::EnvOptions::new("跳过存储统计集成测试", "rsp_storage_it")
+            .subdirs(&["cargo/hosted", "exports"]),
+        |config| {
+            // 日志目录固定到测试根下，避免扫描到运行目录。
+            config.logging.directory = config.storage.root.join("logs");
+        },
+    )
+    .await
+    else {
+        return;
+    };
+    write_bytes(&env.root.join("cargo/hosted/a.crate"), 100);
+    write_bytes(&env.root.join("cargo/hosted/b.crate"), 50);
+    write_bytes(&env.root.join("exports/out.zip"), 30);
+    seed_artifact(&env.database, 1, "cargo/hosted/a.crate", 100).await;
+
+    let response = common::server(env.state.clone())
+        .get("/api/system/storage")
+        .await;
+    response.assert_status_ok();
+    let body: Value = response.json();
+    assert_eq!(body["code"], "OK");
+    let data = &body["data"];
+    assert_eq!(
+        data["storageRoot"].as_str().unwrap_or_default(),
+        env.root.to_string_lossy()
+    );
+    assert_eq!(data["databaseBytes"], 100);
+    // cargo 下两个文件共 150 字节，登记值只有 100，差额即未登记文件。
+    assert_eq!(data["managedBytes"], 150);
+    assert_eq!(data["unregisteredBytes"], 50);
+    assert_eq!(data["totalBytes"], 180);
+    assert_eq!(data["truncated"], false);
+
+    let entries = data["entries"].as_array().expect("entries 必须是数组");
+    let cargo = entries
+        .iter()
+        .find(|entry| entry["key"] == "cargo")
+        .expect("缺少 cargo 条目");
+    assert_eq!(cargo["bytes"], 150);
+    assert_eq!(cargo["fileCount"], 2);
+    assert_eq!(cargo["directoryCount"], 1);
+    assert_eq!(cargo["external"], false);
+    let exports = entries
+        .iter()
+        .find(|entry| entry["key"] == "exports")
+        .expect("缺少 exports 条目");
+    assert_eq!(exports["bytes"], 30);
+    let logs = entries
+        .iter()
+        .find(|entry| entry["key"] == "logs")
+        .expect("缺少 logs 条目");
+    assert_eq!(logs["exists"], false);
+    assert_eq!(logs["external"], false);
+    if cfg!(unix) {
+        assert!(data["filesystem"]["totalBytes"].as_u64().unwrap_or(0) > 0);
+        assert!(data["filesystem"]["availableBytes"].as_u64().unwrap_or(0) > 0);
+    }
+}
+
+#[tokio::test]
+async fn storage_usage_reports_absent_directories() {
+    let Some(env) = common::prepare(common::EnvOptions::new(
+        "跳过存储统计集成测试",
+        "rsp_storage_it",
+    ))
+    .await
+    else {
+        return;
+    };
+    let response = common::server(env.state.clone())
+        .get("/api/system/storage")
+        .await;
+    response.assert_status_ok();
+    let body: Value = response.json();
+    let data = &body["data"];
+    assert_eq!(data["totalBytes"], 0);
+    assert_eq!(data["databaseBytes"], 0);
+    for key in [
+        "cargo",
+        "rustup",
+        "exports",
+        "imports",
+        "import-inbox",
+        "tmp",
+    ] {
+        let entry = data["entries"]
+            .as_array()
+            .expect("entries 必须是数组")
+            .iter()
+            .find(|entry| entry["key"] == key)
+            .unwrap_or_else(|| panic!("缺少 {key} 条目"));
+        assert_eq!(entry["exists"], false, "{key} 不应存在");
+        assert_eq!(entry["bytes"], 0);
+    }
+}
+
+#[tokio::test]
+async fn storage_usage_requires_database() {
+    let state = AppState::new(Config::default());
+    let server = TestServer::new(rsp_api::build_router(state)).expect("测试服务器构建失败");
+    let response = server.get("/api/system/storage").await;
+    assert_eq!(response.status_code().as_u16(), 500);
+    let body: Value = response.json();
+    assert_eq!(body["code"], "INTERNAL_ERROR");
+}

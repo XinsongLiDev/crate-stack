@@ -7,7 +7,10 @@ use axum::extract::{Path, Query, State};
 use axum::routing::get;
 use rsp_common::{ApiResult, AppError, ErrorCode};
 use rsp_infra::{LogFileEntry, MemorySnapshot};
-use rsp_platform::{DashboardService, DashboardView, EnvironmentService, NetworkEnvironmentView};
+use rsp_platform::{
+    DashboardService, DashboardView, EnvironmentService, NetworkEnvironmentView,
+    StorageUsageService, StorageUsageView,
+};
 use utoipa::openapi::path::HttpMethod;
 
 use crate::error::ApiError;
@@ -77,6 +80,22 @@ pub fn routes() -> DocumentedRoutes {
                     vec![],
                     None,
                     with_ok(ok(Some(reference("SystemMetricsView")))),
+                ),
+            ],
+        )
+        .documented(
+            "/api/system/storage",
+            get(storage_usage),
+            vec![
+                op(
+                    HttpMethod::Get,
+                    "getSystemStorage",
+                    "系统",
+                    "查询本地存储占用",
+                    "遍历 storage.root 下的一级目录（cargo、rustup、exports、imports、import-inbox、tmp）与日志目录，按文件系统元数据累加真实字节数与文件数，同时返回所在文件系统的总容量、已用与可用字节，以及数据库登记的制品去重字节数；两者之差即磁盘上未被登记的文件。单个目录遍历有预算上限，超限时 truncated 为 true。",
+                    vec![],
+                    None,
+                    with_ok(ok(Some(reference("StorageUsageView")))),
                 ),
             ],
         )
@@ -190,6 +209,19 @@ async fn dashboard(
 async fn metrics(State(state): State<Arc<AppState>>) -> Json<ApiResult<SystemMetricsView>> {
     let view = state.metrics().view(state.started_at());
     Json(ApiResult::ok(view, current_request_id().into_string()))
+}
+
+/// 本地存储实际占用：目录遍历 + 文件系统容量 + 数据库登记值。
+async fn storage_usage(
+    State(state): State<Arc<AppState>>,
+) -> Result<Json<ApiResult<StorageUsageView>>, ApiError> {
+    let service =
+        StorageUsageService::new(state.config().clone(), state.require_database()?.clone());
+    let view = service.snapshot().await.map_err(ApiError::from)?;
+    Ok(Json(ApiResult::ok(
+        view,
+        current_request_id().into_string(),
+    )))
 }
 
 /// 当前进程内存快照，供长运行诊断与 RSS 回落观察。
