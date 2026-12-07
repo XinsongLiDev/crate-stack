@@ -170,8 +170,13 @@
         </el-form-item>
         <el-form-item label="目标平台">
           <el-select
-            v-model="form.target"
+            v-model="form.targetTriples"
+            multiple
             filterable
+            allow-create
+            default-first-option
+            collapse-tags
+            collapse-tags-tooltip
             clearable
             :loading="catalogLoading"
             placeholder="留空表示不按平台过滤"
@@ -182,7 +187,7 @@
               <span class="version-empty">{{ catalogLoading ? '平台目录加载中…' : '尚未同步任何快照，暂无平台候选' }}</span>
             </template>
           </el-select>
-          <span class="field-hint">来自已同步快照的目标矩阵；与下方 Target 列表等价，二者都留空表示不限平台</span>
+          <span class="field-hint">来自已同步快照的目标矩阵，可多选；留空表示不限平台</span>
         </el-form-item>
         <el-form-item label="包含 rustup">
           <el-switch v-model="form.includeRustup" />
@@ -201,22 +206,6 @@
             style="width: 100%"
           >
             <el-option v-for="item in hostOptions" :key="item" :label="item" :value="item" />
-          </el-select>
-        </el-form-item>
-        <el-form-item label="Target 列表">
-          <el-select
-            v-model="form.targetTriples"
-            multiple
-            filterable
-            allow-create
-            default-first-option
-            collapse-tags
-            collapse-tags-tooltip
-            :loading="catalogLoading"
-            placeholder="不选表示不限 target"
-            style="width: 100%"
-          >
-            <el-option v-for="item in targetOptions" :key="item" :label="item" :value="item" />
           </el-select>
         </el-form-item>
         <el-form-item label="组件列表">
@@ -311,7 +300,6 @@ const form = reactive<CreateRustupSyncRequest>({
   channel: 'stable',
   version: '',
   mode: 2,
-  target: '',
   includeRustup: true,
   hostTriples: [],
   targetTriples: [],

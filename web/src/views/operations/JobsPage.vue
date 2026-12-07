@@ -107,8 +107,13 @@
         </el-form-item>
         <el-form-item label="目标平台">
           <el-select
-            v-model="syncForm.target"
+            v-model="syncForm.targetTriples"
+            multiple
             filterable
+            allow-create
+            default-first-option
+            collapse-tags
+            collapse-tags-tooltip
             clearable
             :loading="catalogLoading"
             placeholder="留空表示不按平台过滤"
@@ -123,7 +128,7 @@
       </el-form>
       <el-alert type="info" :closable="false" show-icon>
         本入口走任务域 <code>POST /api/jobs/rustup-sync</code>，返回通用任务记录；离线部署模式会返回
-        <code>DEPLOYMENT_ONLINE_RUSTUP_DISABLED</code>。需要 host/target/组件过滤请到「Rustup 管理 · 同步任务」页创建。
+        <code>DEPLOYMENT_ONLINE_RUSTUP_DISABLED</code>。需要 host/组件过滤请到「Rustup 管理 · 同步任务」页创建。
       </el-alert>
       <template #footer>
         <el-button @click="syncVisible = false">取消</el-button>
@@ -178,7 +183,7 @@ const syncForm = reactive<CreateRustupSyncRequest>({
   channel: 'stable',
   version: '',
   mode: 2,
-  target: ''
+  targetTriples: []
 });
 
 /** 打开新建对话框，按需加载版本目录。 */
@@ -221,7 +226,7 @@ async function submitSync(): Promise<void> {
       channel: syncForm.channel || undefined,
       version: syncForm.version || undefined,
       mode: syncForm.mode,
-      target: syncForm.target || undefined
+      targetTriples: syncForm.targetTriples
     });
     syncVisible.value = false;
     ElMessage.success('已创建任务 #' + job.id);
