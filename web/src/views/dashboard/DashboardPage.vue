@@ -34,7 +34,7 @@
       <div class="metric-card">
         <div class="metric-label">存储占用</div>
         <div class="metric-value">{{ formatBytes(stats.storageBytes) }}</div>
-        <div class="metric-hint">数据库登记制品的去重字节数</div>
+        <div class="metric-hint">数据库登记制品的去重字节数，磁盘真实占用见「本地存储」</div>
       </div>
     </div>
 

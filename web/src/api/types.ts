@@ -1116,6 +1116,51 @@ export interface SystemMetricsResponse {
   requests: RequestMetricsResponse;
 }
 
+/** 存储目录实际占用，一个条目对应 `storage.root` 下的一个一级目录或日志目录。 */
+export interface StorageUsageEntryResponse {
+  /** 固定取值：cargo / rustup / exports / imports / import-inbox / tmp / logs。 */
+  key: string;
+  path: string;
+  exists: boolean;
+  bytes: number;
+  fileCount: number;
+  directoryCount: number;
+  /** 未计入的条目数（符号链接、特殊文件、超深度目录、读取失败项）。 */
+  skippedCount: number;
+  /** 是否因遍历预算耗尽而提前结束。 */
+  truncated: boolean;
+  /** 是否位于存储根目录之外。 */
+  external: boolean;
+}
+
+/** 存储根目录所在文件系统的容量。 */
+export interface StorageFilesystemResponse {
+  totalBytes: number;
+  usedBytes: number;
+  availableBytes: number;
+  usagePercent: number;
+}
+
+/** 本地存储占用：磁盘实际字节 + 文件系统容量 + 数据库登记字节。 */
+export interface StorageUsageResponse {
+  storageRoot: string;
+  filesystem: StorageFilesystemResponse;
+  entries: StorageUsageEntryResponse[];
+  /** 存储根目录下各目录字节数之和。 */
+  totalBytes: number;
+  /** 存储根目录之外的目录字节数之和（日志目录等）。 */
+  externalBytes: number;
+  /** 数据库登记的制品去重字节数。 */
+  databaseBytes: number;
+  /** cargo + rustup 的实际字节数。 */
+  managedBytes: number;
+  /** 实际字节数与登记字节数之差，正数表示存在未被登记的文件。 */
+  unregisteredBytes: number;
+  truncated: boolean;
+  durationMs: number;
+  scannedAt: string;
+}
+
 /** 管理端角色：访问级别 + 权限集合，内置角色不可删除。 */
 export interface AdminRoleView {
   id: number;

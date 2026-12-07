@@ -196,6 +196,12 @@ export const constantRoutes: RouteRecordRaw[] = [
         meta: { title: '内存与缓存', icon: 'Cpu', level: 1 }
       },
       {
+        path: 'storage',
+        name: 'SystemStorage',
+        component: () => import('@/views/system/StoragePage.vue'),
+        meta: { title: '本地存储', icon: 'Coin', level: 1 }
+      },
+      {
         path: 'logs',
         name: 'SystemLogs',
         component: () => import('@/views/system/LogsPage.vue'),
