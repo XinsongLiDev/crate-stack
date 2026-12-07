@@ -1157,7 +1157,11 @@ export interface StorageUsageResponse {
   /** 实际字节数与登记字节数之差，正数表示存在未被登记的文件。 */
   unregisteredBytes: number;
   truncated: boolean;
+  /** 本次快照是否来自服务端缓存（未重新遍历磁盘）。 */
+  cached: boolean;
+  /** 真实扫描耗时（毫秒）；命中缓存时为 0。 */
   durationMs: number;
+  /** 生成这份快照的扫描完成时间；命中缓存时是上一轮扫描时间。 */
   scannedAt: string;
 }
 

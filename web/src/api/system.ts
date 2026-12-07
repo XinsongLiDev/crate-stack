@@ -17,9 +17,14 @@ export function fetchSystemMetrics(): Promise<SystemMetricsResponse> {
   return get<SystemMetricsResponse>('/system/metrics');
 }
 
-/** 查询本地存储实际占用：目录遍历 + 文件系统容量 + 数据库登记字节。 */
-export function fetchStorageUsage(): Promise<StorageUsageResponse> {
-  return get<StorageUsageResponse>('/system/storage');
+/**
+ * 查询本地存储实际占用：目录遍历 + 文件系统容量 + 数据库登记字节。
+ *
+ * 服务端按 `[storage].usage_cache_ttl_ms` 缓存扫描结果，命中时 `durationMs` 为 0、
+ * `scannedAt` 保持上次真实扫描时间；`refresh` 为真时强制重新遍历磁盘。
+ */
+export function fetchStorageUsage(refresh = false): Promise<StorageUsageResponse> {
+  return get<StorageUsageResponse>('/system/storage', refresh ? { refresh: true } : undefined);
 }
 
 /** 列出日志目录下的日志文件，按修改时间倒序。 */

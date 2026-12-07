@@ -6,7 +6,8 @@
         title="本地存储"
         description="直接遍历存储根目录下的文件系统统计真实占用，并与数据库登记字节对比；数据库值只覆盖已登记的制品，孤儿文件、清单、索引与临时目录只能从这里看出来。"
       >
-        <el-button :icon="'Refresh'" :loading="loading" @click="load">刷新（重新扫描）</el-button>
+        <el-button :icon="'Refresh'" :loading="loading" @click="load">刷新</el-button>
+        <el-button :icon="'RefreshRight'" :loading="loading" @click="rescan">重新扫描</el-button>
         <el-switch v-model="autoRefresh" active-text="自动刷新" />
       </PanelHeading>
 
@@ -40,8 +41,14 @@
       </div>
 
       <p class="text-muted">
-        扫描耗时 {{ usage.durationMs }} ms，完成于 {{ usage.scannedAt ? formatDateTime(usage.scannedAt) : '-' }}；
+        <template v-if="usage.cached">
+          本次命中服务端缓存（生成于 {{ usage.scannedAt ? formatDateTime(usage.scannedAt) : '-' }}，耗时 {{ usage.durationMs }} ms），
+        </template>
+        <template v-else>
+          扫描耗时 {{ usage.durationMs }} ms，完成于 {{ usage.scannedAt ? formatDateTime(usage.scannedAt) : '-' }}；
+        </template>
         存储根目录 <code>{{ usage.storageRoot || '-' }}</code>。
+        结果按 <code>storage.usage_cache_ttl_ms</code> 缓存，需要最新数据点「重新扫描」。
       </p>
     </el-card>
 
@@ -124,6 +131,7 @@ const usage = reactive<StorageUsageResponse>({
   managedBytes: 0,
   unregisteredBytes: 0,
   truncated: false,
+  cached: false,
   durationMs: 0,
   scannedAt: ''
 });
@@ -149,11 +157,20 @@ function formatSignedBytes(value: number): string {
   return formatBytes(bytes);
 }
 
-/** 拉取存储占用快照。 */
+/** 拉取存储占用快照，优先走服务端缓存。 */
 async function load(): Promise<void> {
+  await fetchUsage(false);
+}
+
+/** 忽略服务端缓存，强制重新遍历磁盘。 */
+async function rescan(): Promise<void> {
+  await fetchUsage(true);
+}
+
+async function fetchUsage(refresh: boolean): Promise<void> {
   loading.value = true;
   try {
-    const data = await fetchStorageUsage();
+    const data = await fetchStorageUsage(refresh);
     Object.assign(usage, data);
   } finally {
     loading.value = false;
