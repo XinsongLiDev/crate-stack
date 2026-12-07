@@ -355,7 +355,7 @@ impl Default for DatabaseConfig {
     }
 }
 
-/// 存储占用统计扫描结果的缓存有效期默认值（毫秒）。
+/// 存储占用深度扫描结果的缓存有效期默认值（毫秒）。
 pub const STORAGE_USAGE_CACHE_DEFAULT_TTL_MS: u64 = 60_000;
 
 /// 存储配置。
@@ -366,10 +366,12 @@ pub struct StorageConfig {
     pub root: PathBuf,
     /// 写入后是否执行 fsync，默认 `false`。
     pub fsync: bool,
-    /// 存储占用统计结果的进程内缓存有效期，单位毫秒，默认 60000，0 表示每次请求都重新扫描。
+    /// 存储占用**深度扫描**结果的进程内缓存有效期，单位毫秒，默认 60000，0 表示每次都重新遍历。
     ///
-    /// 全量遍历 `data/` 在 rustup 镜像达到数十 GB 时需要数秒，缓存让轮询与多标签页
-    /// 共用同一份结果；需要实时读数时可带 `refresh=true` 绕过缓存。
+    /// 只作用于 `GET /api/system/storage?scan=true`。全量遍历 `data/` 在 rustup 镜像
+    /// 达到数十 GB 时需要数秒，缓存让轮询与多标签页共用同一份结果；需要实时读数时可带
+    /// `refresh=true` 绕过缓存。缺省的低 IO 模式只做一次 `statvfs` 加一条聚合 SQL，
+    /// 开销与 `data/` 规模无关，既不读也不写这份缓存。
     pub usage_cache_ttl_ms: u64,
 }
 
