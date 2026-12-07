@@ -1268,20 +1268,4 @@ onBeforeUnmount(stopTaskPolling);
 .import-source {
   margin-bottom: 12px;
 }
-
-/* 版本下拉里右对齐的补充说明：channel、提升状态与文件下载进度。 */
-.version-hint {
-  float: right;
-  margin-left: 16px;
-  font-size: 12px;
-  color: var(--el-text-color-placeholder);
-}
-
-/* 没有已同步快照时的空态提示。 */
-.version-empty {
-  padding: 12px;
-  font-size: 12px;
-  color: var(--el-text-color-secondary);
-  text-align: center;
-}
 </style>

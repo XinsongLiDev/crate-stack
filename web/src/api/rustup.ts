@@ -172,6 +172,57 @@ export function fetchRustupReleases(page = 1, size = 50): Promise<PageResult<Rus
   return get<PageResult<RustupReleaseVersionResponse>>('/rustup/releases', { page, size });
 }
 
+/** 滚动通道取值，与后端 `ROLLING_CHANNELS` 一致。 */
+export const RUSTUP_CHANNELS = ['stable', 'beta', 'nightly'] as const;
+
+/** 版本目录分页单页上限，与后端 CATALOG_MAX_SIZE 一致。 */
+const RELEASE_PAGE_SIZE = 100;
+/** 拉取版本目录的最大页数，防止异常数据导致无限翻页。 */
+const RELEASE_MAX_PAGES = 10;
+
+/**
+ * 拉取版本目录中的全部可同步版本（按页累加）。
+ *
+ * 服务端只返回 `available = true` 的记录，因此这里不再二次过滤。
+ */
+export async function fetchAllRustupReleaseVersions(): Promise<RustupReleaseVersionResponse[]> {
+  const items: RustupReleaseVersionResponse[] = [];
+  for (let page = 1; page <= RELEASE_MAX_PAGES; page += 1) {
+    const result = await fetchRustupReleases(page, RELEASE_PAGE_SIZE);
+    items.push(...(result.items ?? []));
+    if (!result.hasNext) {
+      break;
+    }
+  }
+  return items;
+}
+
+/** 同步任务可选版本。 */
+export interface RustupSyncVersionOption {
+  /** 版本号，直接作为同步任务的 `version` 提交。 */
+  version: string;
+  /** 右侧补充说明：通道与发布日期。 */
+  hint: string;
+}
+
+/** 拉取同步任务的版本候选，数据来自版本目录。 */
+export async function fetchRustupSyncVersionOptions(): Promise<RustupSyncVersionOption[]> {
+  const items = await fetchAllRustupReleaseVersions();
+  const seen = new Set<string>();
+  const options: RustupSyncVersionOption[] = [];
+  items.forEach((item) => {
+    if (!item.version || seen.has(item.version)) {
+      return;
+    }
+    seen.add(item.version);
+    options.push({
+      version: item.version,
+      hint: [item.channel, item.releaseDate].filter(Boolean).join(' · ')
+    });
+  });
+  return options;
+}
+
 /** 从上游同步版本目录。 */
 export function syncRustupReleases(): Promise<RustupReleaseVersionSyncResponse> {
   return post<RustupReleaseVersionSyncResponse>('/rustup/releases/sync');

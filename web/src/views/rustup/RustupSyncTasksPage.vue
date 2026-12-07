@@ -5,7 +5,7 @@
         <el-select v-model="statusFilter" clearable placeholder="全部状态" style="width: 160px" @change="search">
           <el-option v-for="item in RustupSyncTaskStatusOptions" :key="item.code" :label="item.label" :value="item.code" />
         </el-select>
-        <el-button type="primary" :icon="'Plus'" @click="createVisible = true">新建同步任务</el-button>
+        <el-button type="primary" :icon="'Plus'" @click="openCreate">新建同步任务</el-button>
         <el-button :icon="'Refresh'" :loading="loading" @click="load">刷新</el-button>
       </PanelHeading>
 
@@ -140,10 +140,28 @@
     <el-dialog v-model="createVisible" title="新建同步任务" width="640px">
       <el-form :model="form" label-width="110px">
         <el-form-item label="通道">
-          <el-input v-model="form.channel" placeholder="stable / beta / nightly" />
+          <el-select v-model="form.channel" style="width: 100%">
+            <el-option v-for="item in RUSTUP_CHANNELS" :key="item" :label="item" :value="item" />
+          </el-select>
         </el-form-item>
         <el-form-item label="指定版本">
-          <el-input v-model="form.version" placeholder="留空则按通道解析最新版本" />
+          <el-select
+            v-model="form.version"
+            filterable
+            clearable
+            :loading="versionsLoading"
+            placeholder="留空则按通道解析最新版本"
+            style="width: 100%"
+          >
+            <el-option v-for="item in versionOptions" :key="item.version" :label="item.version" :value="item.version">
+              <span>{{ item.version }}</span>
+              <span class="version-hint">{{ item.hint }}</span>
+            </el-option>
+            <template #empty>
+              <span class="version-empty">{{ versionsLoading ? '版本目录加载中…' : '版本目录暂无可用版本' }}</span>
+            </template>
+          </el-select>
+          <span class="field-hint">来自版本目录，只列出可同步的版本；留空则按通道解析</span>
         </el-form-item>
         <el-form-item label="同步模式">
           <el-select v-model="form.mode" style="width: 100%">
@@ -189,7 +207,10 @@ import {
   deleteRustupSyncTask,
   fetchRustupSyncTaskLive,
   fetchRustupSyncTasks,
-  type RustupSyncTaskAction
+  fetchRustupSyncVersionOptions,
+  RUSTUP_CHANNELS,
+  type RustupSyncTaskAction,
+  type RustupSyncVersionOption
 } from '@/api/rustup';
 import {
   RustupProxySelectionModeOptions,
@@ -221,6 +242,11 @@ let timer: number | undefined;
 
 const createVisible = ref(false);
 const creating = ref(false);
+/** 版本候选，来自版本目录。 */
+const versionOptions = ref<RustupSyncVersionOption[]>([]);
+const versionsLoading = ref(false);
+/** 版本目录是否已拉取过，避免每次开对话框都请求。 */
+let versionsLoaded = false;
 const form = reactive<CreateRustupSyncRequest>({
   channel: 'stable',
   version: '',
@@ -332,6 +358,21 @@ async function remove(row: RustupSyncTaskResponse): Promise<void> {
   await deleteRustupSyncTask(row.id, true);
   ElMessage.success('已删除');
   await load();
+}
+
+/** 打开新建对话框，按需加载版本目录。 */
+async function openCreate(): Promise<void> {
+  createVisible.value = true;
+  if (versionsLoaded || versionsLoading.value) {
+    return;
+  }
+  versionsLoading.value = true;
+  try {
+    versionOptions.value = await fetchRustupSyncVersionOptions();
+    versionsLoaded = true;
+  } finally {
+    versionsLoading.value = false;
+  }
 }
 
 /** 创建同步任务。 */

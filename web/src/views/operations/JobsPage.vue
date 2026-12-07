@@ -6,7 +6,7 @@
           <el-option v-for="item in JobTypeOptions" :key="item.code" :label="item.label" :value="item.code" />
         </el-select>
         <el-button type="primary" :icon="'Search'" :loading="loading" @click="search">查询</el-button>
-        <el-button :icon="'Plus'" @click="syncVisible = true">新建 rustup 同步</el-button>
+        <el-button :icon="'Plus'" @click="openCreateSync">新建 rustup 同步</el-button>
         <el-button :icon="'Refresh'" @click="load">刷新</el-button>
       </PanelHeading>
 
@@ -78,10 +78,27 @@
     <el-dialog v-model="syncVisible" title="新建 rustup 同步任务" width="560px">
       <el-form :model="syncForm" label-width="110px">
         <el-form-item label="通道">
-          <el-input v-model="syncForm.channel" placeholder="stable / beta / nightly" />
+          <el-select v-model="syncForm.channel" style="width: 100%">
+            <el-option v-for="item in RUSTUP_CHANNELS" :key="item" :label="item" :value="item" />
+          </el-select>
         </el-form-item>
         <el-form-item label="指定版本">
-          <el-input v-model="syncForm.version" placeholder="留空则按通道解析最新版本" />
+          <el-select
+            v-model="syncForm.version"
+            filterable
+            clearable
+            :loading="syncVersionsLoading"
+            placeholder="留空则按通道解析最新版本"
+            style="width: 100%"
+          >
+            <el-option v-for="item in syncVersionOptions" :key="item.version" :label="item.version" :value="item.version">
+              <span>{{ item.version }}</span>
+              <span class="version-hint">{{ item.hint }}</span>
+            </el-option>
+            <template #empty>
+              <span class="version-empty">{{ syncVersionsLoading ? '版本目录加载中…' : '版本目录暂无可用版本' }}</span>
+            </template>
+          </el-select>
         </el-form-item>
         <el-form-item label="同步模式">
           <el-select v-model="syncForm.mode" style="width: 100%">
@@ -109,6 +126,7 @@ import { onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import PanelHeading from '@/components/PanelHeading.vue';
 import { createRustupSyncJob, fetchJob, fetchJobs } from '@/api/job';
+import { fetchRustupSyncVersionOptions, RUSTUP_CHANNELS, type RustupSyncVersionOption } from '@/api/rustup';
 import { cancelLocalScanTask } from '@/api/localScan';
 import { JobStatusOptions, JobTypeOptions, RustupSnapshotModeOptions, labelOf, tagTypeOf } from '@/api/enums';
 import type { CreateRustupSyncRequest, JobResponse } from '@/api/types';
@@ -134,12 +152,32 @@ let detailTimer: number | null = null;
 
 const syncVisible = ref(false);
 const syncCreating = ref(false);
+/** 版本候选，来自版本目录。 */
+const syncVersionOptions = ref<RustupSyncVersionOption[]>([]);
+const syncVersionsLoading = ref(false);
+/** 版本目录是否已拉取过，避免每次开对话框都请求。 */
+let syncVersionsLoaded = false;
 const syncForm = reactive<CreateRustupSyncRequest>({
   channel: 'stable',
   version: '',
   mode: 2,
   target: ''
 });
+
+/** 打开新建对话框，按需加载版本目录。 */
+async function openCreateSync(): Promise<void> {
+  syncVisible.value = true;
+  if (syncVersionsLoaded || syncVersionsLoading.value) {
+    return;
+  }
+  syncVersionsLoading.value = true;
+  try {
+    syncVersionOptions.value = await fetchRustupSyncVersionOptions();
+    syncVersionsLoaded = true;
+  } finally {
+    syncVersionsLoading.value = false;
+  }
+}
 
 /** 通过任务域创建 rustup 同步任务，成功后直接打开任务详情。 */
 async function submitSync(): Promise<void> {
