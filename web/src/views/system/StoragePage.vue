@@ -4,10 +4,10 @@
       <PanelHeading
         kicker="Storage"
         title="本地存储"
-        description="直接遍历存储根目录下的文件系统统计真实占用，并与数据库登记字节对比；数据库值只覆盖已登记的制品，孤儿文件、清单、索引与临时目录只能从这里看出来。"
+        description="默认只读文件系统容量与数据库登记字节，一次 statvfs 加一条聚合查询就够，不遍历磁盘；需要磁盘上的真实目录占用与孤儿文件时再做深度扫描。"
       >
         <el-button :icon="'Refresh'" :loading="loading" @click="load">刷新</el-button>
-        <el-button :icon="'RefreshRight'" :loading="loading" @click="rescan">重新扫描</el-button>
+        <el-button :icon="'Aim'" :loading="loading" @click="deepScan">深度扫描</el-button>
         <el-switch v-model="autoRefresh" active-text="自动刷新" />
       </PanelHeading>
 
@@ -18,8 +18,13 @@
       <div class="metric-grid">
         <div class="metric-card">
           <div class="metric-label">存储根目录实际占用</div>
-          <div class="metric-value">{{ formatBytes(usage.totalBytes) }}</div>
-          <div class="metric-hint">{{ formatBytes(usage.managedBytes) }} 来自 cargo 与 rustup</div>
+          <div class="metric-value">
+            {{ scanned ? formatBytes(usage.totalBytes) : '未扫描' }}
+          </div>
+          <div class="metric-hint">
+            <template v-if="scanned">{{ formatBytes(usage.managedBytes) }} 来自 cargo 与 rustup</template>
+            <template v-else>深度扫描后可见真实字节数</template>
+          </div>
         </div>
         <div class="metric-card">
           <div class="metric-label">所在文件系统已用</div>
@@ -35,20 +40,27 @@
         </div>
         <div class="metric-card">
           <div class="metric-label">未登记的磁盘占用</div>
-          <div class="metric-value">{{ formatSignedBytes(usage.unregisteredBytes) }}</div>
+          <div class="metric-value">
+            {{ usage.unregisteredBytes === undefined ? '未扫描' : formatSignedBytes(usage.unregisteredBytes) }}
+          </div>
           <div class="metric-hint">cargo + rustup 实际字节减去登记字节</div>
         </div>
       </div>
 
       <p class="text-muted">
-        <template v-if="usage.cached">
-          本次命中服务端缓存（生成于 {{ usage.scannedAt ? formatDateTime(usage.scannedAt) : '-' }}，耗时 {{ usage.durationMs }} ms），
+        <template v-if="usage.mode === 'fast'">
+          低 IO 模式：只读文件系统容量与登记字节，未遍历磁盘（耗时 {{ usage.durationMs }} ms）；
+        </template>
+        <template v-else-if="usage.cached">
+          深度扫描命中服务端缓存（生成于 {{ usage.scannedAt ? formatDateTime(usage.scannedAt) : '-' }}，耗时 {{ usage.durationMs }} ms）；
         </template>
         <template v-else>
-          扫描耗时 {{ usage.durationMs }} ms，完成于 {{ usage.scannedAt ? formatDateTime(usage.scannedAt) : '-' }}；
+          深度扫描耗时 {{ usage.durationMs }} ms，完成于 {{ usage.scannedAt ? formatDateTime(usage.scannedAt) : '-' }}；
         </template>
         存储根目录 <code>{{ usage.storageRoot || '-' }}</code>。
-        结果按 <code>storage.usage_cache_ttl_ms</code> 缓存，需要最新数据点「重新扫描」。
+        <template v-if="usage.mode === 'scan'">
+          结果按 <code>storage.usage_cache_ttl_ms</code> 缓存，需要最新数据点「深度扫描」时再点一次。
+        </template>
       </p>
     </el-card>
 
@@ -56,7 +68,7 @@
       <div class="section-bar">
         <div class="section-text">
           <h4>文件系统容量</h4>
-          <p>存储根目录所在挂载点的整体使用率；与「运行监控」页的磁盘容量是同一口径。</p>
+          <p>存储根目录所在挂载点的整体使用率；与「运行监控」页的磁盘容量是同一口径，任何模式下都有值。</p>
         </div>
       </div>
       <el-progress
@@ -74,7 +86,10 @@
       <div class="section-bar">
         <div class="section-text">
           <h4>目录明细</h4>
-          <p>按实际字节数降序；日志目录与外部配置的收件箱可能位于存储根目录之外，单独标注。</p>
+          <p>
+            <template v-if="scanned">按实际字节数降序；日志目录与外部配置的收件箱可能位于存储根目录之外，单独标注。</template>
+            <template v-else>低 IO 模式下「占用」与「文件数」来自数据库登记值，真实字节需要深度扫描。</template>
+          </p>
         </div>
       </div>
       <div class="result-block">
@@ -88,15 +103,28 @@
           </el-table-column>
           <el-table-column prop="path" label="路径" min-width="260" show-overflow-tooltip />
           <el-table-column label="占用" width="120">
-            <template #default="{ row }">{{ row.exists ? formatBytes(row.bytes) : '不存在' }}</template>
+            <template #default="{ row }">
+              <template v-if="!row.exists">不存在</template>
+              <template v-else-if="row.scanned">{{ formatBytes(row.bytes) }}</template>
+              <template v-else>—</template>
+            </template>
           </el-table-column>
-          <el-table-column prop="fileCount" label="文件数" width="100" />
-          <el-table-column prop="directoryCount" label="子目录数" width="100" />
+          <el-table-column label="登记字节" width="120">
+            <template #default="{ row }">{{ formatBytes(row.databaseBytes) }}</template>
+          </el-table-column>
+          <el-table-column label="文件数" width="110">
+            <template #default="{ row }">
+              {{ row.fileCount }}<span v-if="!row.scanned" class="text-muted-inline">（登记）</span>
+            </template>
+          </el-table-column>
+          <el-table-column label="子目录数" width="100">
+            <template #default="{ row }">{{ row.scanned ? row.directoryCount : '—' }}</template>
+          </el-table-column>
           <el-table-column label="未计入" width="100">
             <template #default="{ row }">{{ row.skippedCount || '-' }}</template>
           </el-table-column>
         </el-table>
-        <el-empty v-if="!usage.entries.length" description="尚未扫描到目录，点击刷新重试。" />
+        <el-empty v-if="!usage.entries.length" description="尚未读到目录，点击刷新重试。" />
       </div>
     </el-card>
   </div>
@@ -111,13 +139,14 @@ import { formatBytes, formatDateTime } from '@/utils/format';
 
 defineOptions({ name: 'SystemStoragePage' });
 
-/** 扫描间隔：目录遍历比指标采样重，默认关闭自动刷新。 */
+/** 自动刷新间隔：低 IO 模式开销恒定，但仍默认关闭。 */
 const REFRESH_INTERVAL_MS = 60000;
 
 const loading = ref(false);
 const autoRefresh = ref(false);
 const usage = reactive<StorageUsageResponse>({
   storageRoot: '',
+  mode: 'fast',
   filesystem: {
     totalBytes: 0,
     usedBytes: 0,
@@ -129,7 +158,7 @@ const usage = reactive<StorageUsageResponse>({
   externalBytes: 0,
   databaseBytes: 0,
   managedBytes: 0,
-  unregisteredBytes: 0,
+  unregisteredBytes: undefined,
   truncated: false,
   cached: false,
   durationMs: 0,
@@ -137,6 +166,9 @@ const usage = reactive<StorageUsageResponse>({
 });
 
 let timer: number | undefined;
+
+/** 当前结果是否来自深度扫描。 */
+const scanned = computed(() => usage.mode === 'scan');
 
 /** 文件系统已用占比，取值 0–100。 */
 const filesystemPercent = computed(() => {
@@ -157,27 +189,27 @@ function formatSignedBytes(value: number): string {
   return formatBytes(bytes);
 }
 
-/** 拉取存储占用快照，优先走服务端缓存。 */
+/** 低 IO 刷新：只读文件系统容量与登记字节。 */
 async function load(): Promise<void> {
-  await fetchUsage(false);
+  await fetchUsage(false, false);
 }
 
-/** 忽略服务端缓存，强制重新遍历磁盘。 */
-async function rescan(): Promise<void> {
-  await fetchUsage(true);
+/** 深度扫描：递归遍历目录树，结果受服务端缓存约束。 */
+async function deepScan(): Promise<void> {
+  await fetchUsage(true, false);
 }
 
-async function fetchUsage(refresh: boolean): Promise<void> {
+async function fetchUsage(scan: boolean, refresh: boolean): Promise<void> {
   loading.value = true;
   try {
-    const data = await fetchStorageUsage(refresh);
+    const data = await fetchStorageUsage(scan, refresh);
     Object.assign(usage, data);
   } finally {
     loading.value = false;
   }
 }
 
-/** 同步自动刷新定时器。 */
+/** 同步自动刷新定时器：只跑低 IO 刷新，避免定时深度扫描磁盘。 */
 function syncTimer(): void {
   if (timer) {
     window.clearInterval(timer);
@@ -215,6 +247,12 @@ watch(autoRefresh, syncTimer);
   color: var(--el-text-color-secondary);
   font-size: 13px;
   margin: 10px 0 0;
+}
+
+.text-muted-inline {
+  color: var(--el-text-color-secondary);
+  font-size: 12px;
+  margin-left: 2px;
 }
 
 .mono {

@@ -18,13 +18,21 @@ export function fetchSystemMetrics(): Promise<SystemMetricsResponse> {
 }
 
 /**
- * 查询本地存储实际占用：目录遍历 + 文件系统容量 + 数据库登记字节。
+ * 查询本地存储占用。
  *
- * 服务端按 `[storage].usage_cache_ttl_ms` 缓存扫描结果，命中时 `durationMs` 为 0、
- * `scannedAt` 保持上次真实扫描时间；`refresh` 为真时强制重新遍历磁盘。
+ * 缺省走低 IO 路径：服务端只做一次 `statvfs` 加一条聚合 SQL，不遍历磁盘，
+ * 适合轮询。`scan` 为真时才递归遍历目录树（结果仍受缓存约束），
+ * `refresh` 用于深度扫描时绕过 `[storage].usage_cache_ttl_ms` 缓存。
  */
-export function fetchStorageUsage(refresh = false): Promise<StorageUsageResponse> {
-  return get<StorageUsageResponse>('/system/storage', refresh ? { refresh: true } : undefined);
+export function fetchStorageUsage(scan = false, refresh = false): Promise<StorageUsageResponse> {
+  const params: Record<string, boolean> = {};
+  if (scan) {
+    params.scan = true;
+  }
+  if (scan && refresh) {
+    params.refresh = true;
+  }
+  return get<StorageUsageResponse>('/system/storage', Object.keys(params).length ? params : undefined);
 }
 
 /** 列出日志目录下的日志文件，按修改时间倒序。 */

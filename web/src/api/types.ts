@@ -1116,13 +1116,20 @@ export interface SystemMetricsResponse {
   requests: RequestMetricsResponse;
 }
 
-/** 存储目录实际占用，一个条目对应 `storage.root` 下的一个一级目录或日志目录。 */
+/**
+ * 存储目录占用，一个条目对应 `storage.root` 下的一个一级目录或日志目录。
+ *
+ * 低 IO 模式（`mode = 'fast'`）只填 `databaseBytes` 与登记记录数，`bytes` 恒为 0；
+ * 深度扫描模式（`mode = 'scan'`）的 `bytes` / `fileCount` / `directoryCount` 才来自真实遍历。
+ */
 export interface StorageUsageEntryResponse {
   /** 固定取值：cargo / rustup / exports / imports / import-inbox / tmp / logs。 */
   key: string;
   path: string;
   exists: boolean;
+  /** 真实遍历得到的字节数；低 IO 模式下恒为 0。 */
   bytes: number;
+  /** 真实遍历得到的文件数；低 IO 模式下退化为数据库登记记录数。 */
   fileCount: number;
   directoryCount: number;
   /** 未计入的条目数（符号链接、特殊文件、超深度目录、读取失败项）。 */
@@ -1131,6 +1138,10 @@ export interface StorageUsageEntryResponse {
   truncated: boolean;
   /** 是否位于存储根目录之外。 */
   external: boolean;
+  /** 该目录在数据库中登记的字节数，两种模式都给出。 */
+  databaseBytes: number;
+  /** `bytes` / `fileCount` / `directoryCount` 是否来自真实遍历。 */
+  scanned: boolean;
 }
 
 /** 存储根目录所在文件系统的容量。 */
@@ -1141,25 +1152,32 @@ export interface StorageFilesystemResponse {
   usagePercent: number;
 }
 
-/** 本地存储占用：磁盘实际字节 + 文件系统容量 + 数据库登记字节。 */
+/**
+ * 本地存储占用：文件系统容量 + 数据库登记字节，可选深度扫描。
+ *
+ * `mode` 为 `'fast'` 时没有遍历磁盘，`totalBytes` / `managedBytes` 为 0 且
+ * `unregisteredBytes` 缺省；`'scan'` 时全部字段都有真实值。
+ */
 export interface StorageUsageResponse {
   storageRoot: string;
+  /** `'fast'`（缺省，低 IO）或 `'scan'`（深度扫描）。 */
+  mode: 'fast' | 'scan';
   filesystem: StorageFilesystemResponse;
   entries: StorageUsageEntryResponse[];
-  /** 存储根目录下各目录字节数之和。 */
+  /** 深度扫描时各目录真实字节数之和；低 IO 模式下为 0。 */
   totalBytes: number;
   /** 存储根目录之外的目录字节数之和（日志目录等）。 */
   externalBytes: number;
   /** 数据库登记的制品去重字节数。 */
   databaseBytes: number;
-  /** cargo + rustup 的实际字节数。 */
+  /** cargo + rustup 的真实字节数；低 IO 模式下为 0。 */
   managedBytes: number;
-  /** 实际字节数与登记字节数之差，正数表示存在未被登记的文件。 */
-  unregisteredBytes: number;
+  /** 实际字节数与登记字节数之差，正数表示有未登记文件；仅深度扫描给出。 */
+  unregisteredBytes?: number;
   truncated: boolean;
-  /** 本次快照是否来自服务端缓存（未重新遍历磁盘）。 */
+  /** 本次快照是否来自服务端缓存（未重新扫描）。 */
   cached: boolean;
-  /** 真实扫描耗时（毫秒）；命中缓存时为 0。 */
+  /** 生成这份快照的耗时（毫秒），含数据库查询；命中缓存时保留原扫描耗时。 */
   durationMs: number;
   /** 生成这份快照的扫描完成时间；命中缓存时是上一轮扫描时间。 */
   scannedAt: string;
