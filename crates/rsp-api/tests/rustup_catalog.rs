@@ -118,6 +118,29 @@ async fn catalog_returns_sorted_candidates_without_wildcard() {
         data["targets"],
         json!(["aarch64-unknown-linux-gnu", "x86_64-unknown-linux-gnu"])
     );
+    assert_eq!(
+        data["platforms"],
+        json!([
+            {
+                "triple": "aarch64-unknown-linux-gnu",
+                "arch": "aarch64",
+                "system": "linux",
+                "systemLabel": "Linux",
+                "environment": "gnu",
+                "environmentLabel": "GNU (glibc)",
+                "rustupInit": true,
+            },
+            {
+                "triple": "x86_64-unknown-linux-gnu",
+                "arch": "x86_64",
+                "system": "linux",
+                "systemLabel": "Linux",
+                "environment": "gnu",
+                "environmentLabel": "GNU (glibc)",
+                "rustupInit": true,
+            },
+        ])
+    );
     assert_eq!(data["components"], json!(["cargo", "rust-src", "rustc"]));
     assert_eq!(data["packages"], json!(["rust-src", "rustc"]));
     assert_eq!(data["channels"], json!(["stable", "beta", "nightly"]));
@@ -152,6 +175,7 @@ async fn catalog_returns_empty_arrays_without_snapshots() {
     let body: Value = response.json();
     assert_eq!(body["data"]["hosts"], json!([]));
     assert_eq!(body["data"]["targets"], json!([]));
+    assert_eq!(body["data"]["platforms"], json!([]));
     assert_eq!(body["data"]["components"], json!([]));
     assert_eq!(body["data"]["packages"], json!([]));
     assert!(

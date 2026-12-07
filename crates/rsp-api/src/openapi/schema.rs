@@ -65,6 +65,7 @@ pub fn components() -> Components {
         .schema("RustupMatrixView", rustup_matrix_view())
         .schema("RustupSnapshotOptionsView", rustup_snapshot_options_view())
         .schema("RustupPresetView", rustup_preset_view())
+        .schema("RustupPlatformView", rustup_platform_view())
         .schema("RustupCatalogView", rustup_catalog_view())
         .schema("RustupSnapshotDeleteView", rustup_snapshot_delete_view())
         .schema("RustupReleaseVersionView", rustup_release_view())
@@ -1101,6 +1102,7 @@ fn rustup_matrix_view() -> RefOr<Schema> {
             "snapshotId",
             "version",
             "hosts",
+            "platforms",
             "targets",
             "components",
             "page",
@@ -1146,11 +1148,36 @@ fn rustup_preset_view() -> RefOr<Schema> {
     )
 }
 
+/// rustup 目标平台的三维拆解视图。
+fn rustup_platform_view() -> RefOr<Schema> {
+    obj(
+        &[
+            ("triple", string()),
+            ("arch", string()),
+            ("system", string()),
+            ("systemLabel", string()),
+            ("environment", string()),
+            ("environmentLabel", string()),
+            ("rustupInit", boolean()),
+        ],
+        &[
+            "triple",
+            "arch",
+            "system",
+            "systemLabel",
+            "environment",
+            "environmentLabel",
+            "rustupInit",
+        ],
+    )
+}
+
 /// rustup 候选值目录视图。
 fn rustup_catalog_view() -> RefOr<Schema> {
     obj(
         &[
             ("hosts", array(string())),
+            ("platforms", array(reference("RustupPlatformView"))),
             ("targets", array(string())),
             ("components", array(string())),
             ("packages", array(string())),

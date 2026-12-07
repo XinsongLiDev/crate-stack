@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::bundle::{ARCHIVE_FORMATS, COMPONENT_PRESETS, PLATFORM_PRESETS, PRESET_WILDCARD};
 use crate::path::ROLLING_CHANNELS;
+use crate::platform::{RustupPlatformView, platform_views};
 
 /// 预设视图：稳定名称、展示名与展开后的取值。
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -33,6 +34,8 @@ pub struct RustupCatalogView {
     pub hosts: Vec<String>,
     /// 可用 target triple，已剔除通配符 `*`。
     pub targets: Vec<String>,
+    /// 目标平台按「架构 / 系统 / ABI」拆解的明细，与 `targets` 一一对应。
+    pub platforms: Vec<RustupPlatformView>,
     /// 目标矩阵中的 component 名称。
     pub components: Vec<String>,
     /// 已同步的包名，用于同步任务的组件过滤。
@@ -71,8 +74,10 @@ impl RustupCatalogService {
             .matrix_values(rustup_target_matrix::Column::ComponentName)
             .await?;
         let packages = self.package_names().await?;
+        let platforms = platform_views(&targets);
         Ok(RustupCatalogView {
             hosts,
+            platforms,
             targets,
             components,
             packages,

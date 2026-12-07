@@ -106,24 +106,12 @@
           </el-select>
         </el-form-item>
         <el-form-item label="目标平台">
-          <el-select
+          <PlatformPicker
             v-model="syncForm.targetTriples"
-            multiple
-            filterable
-            allow-create
-            default-first-option
-            collapse-tags
-            collapse-tags-tooltip
-            clearable
+            :platforms="platformOptions"
             :loading="catalogLoading"
-            placeholder="留空表示不按平台过滤"
-            style="width: 100%"
-          >
-            <el-option v-for="item in targetOptions" :key="item" :label="item" :value="item" />
-            <template #empty>
-              <span class="version-empty">{{ catalogLoading ? '平台目录加载中…' : '尚未同步任何快照，暂无平台候选' }}</span>
-            </template>
-          </el-select>
+            placeholder="未选择平台，表示不按平台过滤"
+          />
         </el-form-item>
       </el-form>
       <el-alert type="info" :closable="false" show-icon>
@@ -142,11 +130,12 @@
 import { onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import PanelHeading from '@/components/PanelHeading.vue';
+import PlatformPicker from '@/components/PlatformPicker.vue';
 import { createRustupSyncJob, fetchJob, fetchJobs } from '@/api/job';
 import { fetchRustupCatalog, fetchRustupSyncVersionOptions, RUSTUP_CHANNELS, type RustupSyncVersionOption } from '@/api/rustup';
 import { cancelLocalScanTask } from '@/api/localScan';
 import { JobStatusOptions, JobTypeOptions, RustupSnapshotModeOptions, labelOf, tagTypeOf } from '@/api/enums';
-import type { CreateRustupSyncRequest, JobResponse } from '@/api/types';
+import type { CreateRustupSyncRequest, JobResponse, RustupPlatformResponse } from '@/api/types';
 import { formatDateTime } from '@/utils/format';
 
 defineOptions({ name: 'JobsPage' });
@@ -174,8 +163,8 @@ const syncVersionOptions = ref<RustupSyncVersionOption[]>([]);
 const syncVersionsLoading = ref(false);
 /** 版本目录是否已拉取过，避免每次开对话框都请求。 */
 let syncVersionsLoaded = false;
-/** 平台候选，来自候选值目录。 */
-const targetOptions = ref<string[]>([]);
+/** 平台候选，来自候选值目录的三维拆解。 */
+const platformOptions = ref<RustupPlatformResponse[]>([]);
 const catalogLoading = ref(false);
 /** 候选值目录是否已拉取过。 */
 let catalogLoaded = false;
@@ -209,7 +198,7 @@ async function loadCatalog(): Promise<void> {
   }
   catalogLoading.value = true;
   try {
-    targetOptions.value = (await fetchRustupCatalog()).targets;
+    platformOptions.value = (await fetchRustupCatalog()).platforms;
     catalogLoaded = true;
   } catch {
     // 目录不可用时仍可留空提交，不阻塞创建。

@@ -96,8 +96,7 @@
           <el-descriptions-item label="请求版本">{{ live.task.requestedVersion || '-' }}</el-descriptions-item>
           <el-descriptions-item label="解析版本">{{ live.task.resolvedVersion || '-' }}</el-descriptions-item>
           <el-descriptions-item label="包含 rustup">{{ live.task.includeRustup ? '是' : '否' }}</el-descriptions-item>
-          <el-descriptions-item label="Host">{{ live.hostTriples?.join(', ') || '-' }}</el-descriptions-item>
-          <el-descriptions-item label="Target">{{ live.targetTriples?.join(', ') || '-' }}</el-descriptions-item>
+          <el-descriptions-item label="目标平台">{{ platformSummary(live) }}</el-descriptions-item>
           <el-descriptions-item label="组件">{{ live.components?.join(', ') || '-' }}</el-descriptions-item>
         </el-descriptions>
 
@@ -169,44 +168,20 @@
           </el-select>
         </el-form-item>
         <el-form-item label="目标平台">
-          <el-select
-            v-model="form.targetTriples"
-            multiple
-            filterable
-            allow-create
-            default-first-option
-            collapse-tags
-            collapse-tags-tooltip
-            clearable
+          <PlatformPicker
+            v-model="platformSelection"
+            :platforms="platformOptions"
             :loading="catalogLoading"
-            placeholder="留空表示不按平台过滤"
-            style="width: 100%"
-          >
-            <el-option v-for="item in targetOptions" :key="item" :label="item" :value="item" />
-            <template #empty>
-              <span class="version-empty">{{ catalogLoading ? '平台目录加载中…' : '尚未同步任何快照，暂无平台候选' }}</span>
-            </template>
-          </el-select>
-          <span class="field-hint">来自已同步快照的目标矩阵，可多选；留空表示不限平台</span>
+            placeholder="未选择平台，表示不按平台过滤"
+          />
+          <span class="field-hint">
+            按系统 / CPU 架构 / ABI 分组勾选，可逐个移除；同一份选择同时作为 Host 与 Target 过滤，并用于预缓存
+            rustup 自更新引导文件（标注「无 rustup-init」的平台只参与过滤）
+          </span>
         </el-form-item>
         <el-form-item label="包含 rustup">
           <el-switch v-model="form.includeRustup" />
-        </el-form-item>
-        <el-form-item label="Host 列表">
-          <el-select
-            v-model="form.hostTriples"
-            multiple
-            filterable
-            allow-create
-            default-first-option
-            collapse-tags
-            collapse-tags-tooltip
-            :loading="catalogLoading"
-            placeholder="不选表示不限 host"
-            style="width: 100%"
-          >
-            <el-option v-for="item in hostOptions" :key="item" :label="item" :value="item" />
-          </el-select>
+          <span class="field-hint">开启后额外预缓存 rustup 自更新所需的 release-stable.toml 与 rustup-init</span>
         </el-form-item>
         <el-form-item label="组件列表">
           <el-select
@@ -242,6 +217,7 @@
 import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import PanelHeading from '@/components/PanelHeading.vue';
+import PlatformPicker from '@/components/PlatformPicker.vue';
 import {
   controlRustupSyncTask,
   createRustupSyncTask,
@@ -263,7 +239,12 @@ import {
   labelOf,
   tagTypeOf
 } from '@/api/enums';
-import type { CreateRustupSyncRequest, RustupSyncTaskLiveResponse, RustupSyncTaskResponse } from '@/api/types';
+import type {
+  CreateRustupSyncRequest,
+  RustupPlatformResponse,
+  RustupSyncTaskLiveResponse,
+  RustupSyncTaskResponse
+} from '@/api/types';
 import { formatBytes, formatDateTime } from '@/utils/format';
 
 defineOptions({ name: 'RustupSyncTasksPage' });
@@ -289,20 +270,19 @@ const versionOptions = ref<RustupSyncVersionOption[]>([]);
 const versionsLoading = ref(false);
 /** 版本目录是否已拉取过，避免每次开对话框都请求。 */
 let versionsLoaded = false;
-/** 候选值目录（host/target/component），首次开对话框时拉取一次。 */
+/** 候选值目录（platform/component），首次开对话框时拉取一次。 */
 const catalogLoading = ref(false);
-const hostOptions = ref<string[]>([]);
-const targetOptions = ref<string[]>([]);
+const platformOptions = ref<RustupPlatformResponse[]>([]);
 const componentOptions = ref<string[]>([]);
 /** 候选值目录是否已拉取过。 */
 let catalogLoaded = false;
+/** 平台选择：Host 与 Target 共用同一份列表，提交时同时写入两个字段。 */
+const platformSelection = ref<string[]>([]);
 const form = reactive<CreateRustupSyncRequest>({
   channel: 'stable',
   version: '',
   mode: 2,
   includeRustup: true,
-  hostTriples: [],
-  targetTriples: [],
   components: [],
   proxySelectionMode: 1
 });
@@ -432,8 +412,7 @@ async function loadCatalog(): Promise<void> {
   catalogLoading.value = true;
   try {
     const catalog = await fetchRustupCatalog();
-    hostOptions.value = catalog.hosts;
-    targetOptions.value = catalog.targets;
+    platformOptions.value = catalog.platforms;
     componentOptions.value = [...new Set([...catalog.components, ...catalog.packages])].sort();
     catalogLoaded = true;
   } catch {
@@ -443,11 +422,22 @@ async function loadCatalog(): Promise<void> {
   }
 }
 
+/** 实时视图里的平台摘要：Host 与 Target 已是同一份选择，合并去重后展示。 */
+function platformSummary(view: RustupSyncTaskLiveResponse): string {
+  const merged = [...new Set([...(view.targetTriples ?? []), ...(view.hostTriples ?? [])])];
+  return merged.length ? merged.join(', ') : '-';
+}
+
 /** 创建同步任务。 */
 async function submitCreate(): Promise<void> {
   creating.value = true;
   try {
-    const task = await createRustupSyncTask({ ...form });
+    const task = await createRustupSyncTask({
+      ...form,
+      // Host 与目标平台共用一份选择：过滤按 target 生效，rustup-init 预缓存只取有产物的子集（后端再兜一层）。
+      hostTriples: platformSelection.value,
+      targetTriples: platformSelection.value
+    });
     createVisible.value = false;
     ElMessage.success(`已创建同步任务 #${task.id}`);
     await load();

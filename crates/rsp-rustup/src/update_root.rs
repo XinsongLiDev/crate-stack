@@ -88,18 +88,59 @@ impl RustupUpdateRootSyncService {
             })?;
         let rustup_version = parse_rustup_version(&release)?;
         self.cache_release_manifest(&release).await;
-        let triples = normalize_host_triples(host_triples)?;
+        let requested = normalize_host_triples(host_triples)?;
+        let triples = crate::platform::rustup_init_triples(&requested);
+        if triples.len() != requested.len() {
+            tracing::info!(
+                requested = requested.len(),
+                supported = triples.len(),
+                "部分平台没有官方 rustup-init，跳过快照的 update-root 预缓存"
+            );
+        }
+        let mut skipped = Vec::new();
         for triple in &triples {
-            let file_name = rustup_init_file_name(triple);
-            let archive_path = format!("{ARCHIVE_PREFIX}{rustup_version}/{triple}/{file_name}");
-            let bootstrap_path = format!("{BOOTSTRAP_PREFIX}{triple}/{file_name}");
-            for path in [&archive_path, &bootstrap_path] {
-                self.cache_update_file(&endpoints, path).await?;
-                self.cache_update_file(&endpoints, &format!("{path}{SHA256_SUFFIX}"))
-                    .await?;
+            if let Err(error) = self
+                .cache_rustup_init(&endpoints, &rustup_version, triple)
+                .await
+            {
+                // 只有部分 target triple 有对应的 rustup-init（裸机、wasm、iOS 等都没有），
+                // 上游 404 时跳过该平台而不是让整次同步失败。
+                if error.code() != ErrorCode::ProxyUpstreamNotFound {
+                    return Err(error);
+                }
+                tracing::warn!(
+                    triple = %triple,
+                    "上游未提供该平台的 rustup-init，跳过 update-root 预缓存"
+                );
+                skipped.push(triple.clone());
             }
         }
+        if !skipped.is_empty() {
+            tracing::warn!(
+                skipped = skipped.join(","),
+                total = triples.len(),
+                "部分平台缺少 rustup-init，已跳过"
+            );
+        }
         Ok(rustup_version)
+    }
+
+    /// 预缓存单个平台的 rustup-init 与其 sha256 侧车。
+    async fn cache_rustup_init(
+        &self,
+        endpoints: &[EffectiveProxyEndpoint],
+        rustup_version: &str,
+        triple: &str,
+    ) -> Result<(), AppError> {
+        let file_name = rustup_init_file_name(triple);
+        let archive_path = format!("{ARCHIVE_PREFIX}{rustup_version}/{triple}/{file_name}");
+        let bootstrap_path = format!("{BOOTSTRAP_PREFIX}{triple}/{file_name}");
+        for path in [&archive_path, &bootstrap_path] {
+            self.cache_update_file(endpoints, path).await?;
+            self.cache_update_file(endpoints, &format!("{path}{SHA256_SUFFIX}"))
+                .await?;
+        }
+        Ok(())
     }
 
     /// 按 dist 端点使用的代理仓库过滤 update 端点。

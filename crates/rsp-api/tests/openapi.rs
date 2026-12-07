@@ -56,10 +56,10 @@ async fn openapi_document_exposes_all_paths() {
     let schemas = body["components"]["schemas"]
         .as_object()
         .expect("components.schemas 必须是对象");
-    // 与 docs/protocols/openapi.md 声明的 57 个组件 schema 一致。
+    // 与 docs/protocols/openapi.md 声明的 58 个组件 schema 一致。
     assert_eq!(
         schemas.len(),
-        57,
+        58,
         "schema 数量与文档不一致：{}",
         schemas.len()
     );
@@ -67,6 +67,7 @@ async fn openapi_document_exposes_all_paths() {
     assert!(schemas.contains_key("RustupSyncTaskView"));
     assert!(schemas.contains_key("RustupExportPrecheck"));
     assert!(schemas.contains_key("RustupCatalogView"));
+    assert!(schemas.contains_key("RustupPlatformView"));
     assert!(schemas.contains_key("RustupSyncTaskFileCountsView"));
     assert!(schemas.contains_key("WebhookEndpointView"));
     assert!(schemas.contains_key("SystemMetricsView"));

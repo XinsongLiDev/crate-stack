@@ -448,9 +448,23 @@ export interface RustupPresetResponse {
   values: string[];
 }
 
+/** rustup 目标平台的三维拆解（架构 / 系统 / ABI）。 */
+export interface RustupPlatformResponse {
+  triple: string;
+  arch: string;
+  system: string;
+  systemLabel: string;
+  environment: string;
+  environmentLabel: string;
+  /** 该平台是否有官方 rustup-init，决定能否用于预缓存 rustup 自更新引导文件。 */
+  rustupInit: boolean;
+}
+
 /** rustup 候选值目录。 */
 export interface RustupCatalogResponse {
   hosts: string[];
+  /** 与 targets 一一对应的三维拆解明细。 */
+  platforms: RustupPlatformResponse[];
   targets: string[];
   components: string[];
   packages: string[];

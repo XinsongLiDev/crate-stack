@@ -10,6 +10,7 @@ pub mod export_task;
 pub mod local_scan;
 pub mod manifest;
 pub mod path;
+pub mod platform;
 pub mod proxy;
 pub mod registry;
 pub mod release_service;
@@ -45,6 +46,7 @@ pub use path::{
     normalize_manifest_path, normalize_proxy_path, normalize_version, parse_identity,
     strip_dist_prefix, upstream_ends_with_dist,
 };
+pub use platform::{DEFAULT_ENVIRONMENT, RustupPlatformView, parse_platform, platform_views};
 pub use proxy::{
     RUSTUP_MEDIA_TYPE, RUSTUP_REPOSITORY_CODE, RustupProxyResponse, RustupProxyService,
 };
