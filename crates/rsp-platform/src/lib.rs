@@ -32,7 +32,8 @@ pub use repository::RepositoryService;
 pub use search::SearchCache;
 pub use sha256_cache::Sha256MtimeCache;
 pub use storage_usage::{
-    StorageFilesystemView, StorageUsageEntry, StorageUsageService, StorageUsageView,
+    StorageFilesystemView, StorageUsageCache, StorageUsageEntry, StorageUsageService,
+    StorageUsageView,
 };
 pub use webhook::{
     CreateWebhookRequest, EndpointRule, UpdateWebhookRequest, WEBHOOK_SUBSCRIPTION_TTL,

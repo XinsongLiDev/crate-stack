@@ -18,7 +18,7 @@ use crate::metrics::SystemMetricsView;
 use crate::middleware::current_request_id;
 use crate::openapi::documented::DocumentedRoutes;
 use crate::openapi::support::{
-    date_time, int64, obj, ok, op, path_id, query_param, reference, string, with_ok,
+    boolean, date_time, int64, obj, ok, op, path_id, query_param, reference, string, with_ok,
 };
 use crate::state::AppState;
 
@@ -92,8 +92,12 @@ pub fn routes() -> DocumentedRoutes {
                     "getSystemStorage",
                     "系统",
                     "查询本地存储占用",
-                    "遍历 storage.root 下的一级目录（cargo、rustup、exports、imports、import-inbox、tmp）与日志目录，按文件系统元数据累加真实字节数与文件数，同时返回所在文件系统的总容量、已用与可用字节，以及数据库登记的制品去重字节数；两者之差即磁盘上未被登记的文件。单个目录遍历有预算上限，超限时 truncated 为 true。",
-                    vec![],
+                    "遍历 storage.root 下的一级目录（cargo、rustup、exports、imports、import-inbox、tmp）与日志目录，按文件系统元数据累加真实字节数与文件数，同时返回所在文件系统的总容量、已用与可用字节，以及数据库登记的制品去重字节数；两者之差即磁盘上未被登记的文件。返回的 storageRoot 与 entries[].path 均为绝对路径。单个目录遍历有预算上限，超限时 truncated 为 true。扫描结果按 [storage].usage_cache_ttl_ms 缓存，命中缓存时 cached 为 true，durationMs 与 scannedAt 仍是上次真实扫描的值；带 refresh=true 强制重新扫描。",
+                    vec![query_param(
+                        "refresh",
+                        "强制重新扫描，忽略缓存，缺省 false",
+                        boolean(),
+                    )],
                     None,
                     with_ok(ok(Some(reference("StorageUsageView")))),
                 ),
@@ -211,13 +215,40 @@ async fn metrics(State(state): State<Arc<AppState>>) -> Json<ApiResult<SystemMet
     Json(ApiResult::ok(view, current_request_id().into_string()))
 }
 
+/// 本地存储占用查询参数。
+#[derive(Debug, Clone, Default, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StorageUsageQuery {
+    /// 是否强制重新扫描，忽略缓存。
+    pub refresh: Option<bool>,
+}
+
 /// 本地存储实际占用：目录遍历 + 文件系统容量 + 数据库登记值。
+///
+/// 缓存命中时直接返回上次快照，`durationMs` 与 `scannedAt` 保持真实扫描时的值；
+/// `refresh=true` 或缓存失效时重新遍历磁盘并写回缓存。
 async fn storage_usage(
     State(state): State<Arc<AppState>>,
+    Query(query): Query<StorageUsageQuery>,
 ) -> Result<Json<ApiResult<StorageUsageView>>, ApiError> {
-    let service =
-        StorageUsageService::new(state.config().clone(), state.require_database()?.clone());
-    let view = service.snapshot().await.map_err(ApiError::from)?;
+    let cache = state.storage_usage_cache();
+    let force = query.refresh.unwrap_or(false);
+    let view = match if force { None } else { cache.get() } {
+        Some(cached) => {
+            let mut view = (*cached).clone();
+            // 命中缓存时不重新遍历磁盘：durationMs 仍是生成该快照的真实耗时，
+            // cached 标明这次响应没有发生扫描。
+            view.cached = true;
+            view
+        }
+        None => {
+            let service =
+                StorageUsageService::new(state.config().clone(), state.require_database()?.clone());
+            let view = service.snapshot().await.map_err(ApiError::from)?;
+            cache.put(&view);
+            view
+        }
+    };
     Ok(Json(ApiResult::ok(
         view,
         current_request_id().into_string(),

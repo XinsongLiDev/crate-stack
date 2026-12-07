@@ -283,9 +283,11 @@ async fn storage_usage_counts_real_disk_bytes() {
     let body: Value = response.json();
     assert_eq!(body["code"], "OK");
     let data = &body["data"];
+    // storageRoot 必须是规范化后的绝对路径，避免前端显示 ./data 这类相对路径。
+    let expected_root = std::fs::canonicalize(&env.root).expect("规范化测试根目录");
     assert_eq!(
         data["storageRoot"].as_str().unwrap_or_default(),
-        env.root.to_string_lossy()
+        expected_root.to_string_lossy()
     );
     assert_eq!(data["databaseBytes"], 100);
     // cargo 下两个文件共 150 字节，登记值只有 100，差额即未登记文件。
@@ -308,6 +310,13 @@ async fn storage_usage_counts_real_disk_bytes() {
         .find(|entry| entry["key"] == "exports")
         .expect("缺少 exports 条目");
     assert_eq!(exports["bytes"], 30);
+    for entry in entries {
+        let path = entry["path"].as_str().expect("path 必须是字符串");
+        assert!(
+            std::path::Path::new(path).is_absolute(),
+            "条目路径必须是绝对路径：{path}"
+        );
+    }
     let logs = entries
         .iter()
         .find(|entry| entry["key"] == "logs")
@@ -355,6 +364,52 @@ async fn storage_usage_reports_absent_directories() {
         assert_eq!(entry["exists"], false, "{key} 不应存在");
         assert_eq!(entry["bytes"], 0);
     }
+}
+
+#[tokio::test]
+async fn storage_usage_serves_cached_scan_until_refresh() {
+    let Some(env) = common::prepare_with(
+        common::EnvOptions::new("跳过存储统计集成测试", "rsp_storage_it")
+            .subdirs(&["cargo/hosted"]),
+        |config| {
+            config.logging.directory = config.storage.root.join("logs");
+            // 缓存一分钟，第二次请求应命中缓存而不是重新遍历磁盘。
+            config.storage.usage_cache_ttl_ms = 60000;
+        },
+    )
+    .await
+    else {
+        return;
+    };
+    write_bytes(&env.root.join("cargo/hosted/a.crate"), 100);
+
+    let server = common::server(env.state.clone());
+    let first: Value = server.get("/api/system/storage").await.json();
+    assert_eq!(first["data"]["totalBytes"], 100);
+    assert_eq!(first["data"]["cached"], false);
+    let first_scanned_at = first["data"]["scannedAt"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+
+    // 首次请求之后新增的文件在缓存有效期内不会被统计进来。
+    write_bytes(&env.root.join("cargo/hosted/b.crate"), 40);
+    let cached: Value = server.get("/api/system/storage").await.json();
+    assert_eq!(cached["data"]["totalBytes"], 100);
+    assert_eq!(cached["data"]["cached"], true);
+    assert_eq!(
+        cached["data"]["scannedAt"].as_str().unwrap_or_default(),
+        first_scanned_at
+    );
+
+    // refresh=true 强制重新扫描，新文件被计入。
+    let refreshed: Value = server.get("/api/system/storage?refresh=true").await.json();
+    assert_eq!(refreshed["data"]["totalBytes"], 140);
+    assert_eq!(refreshed["data"]["cached"], false);
+    assert_ne!(
+        refreshed["data"]["scannedAt"].as_str().unwrap_or_default(),
+        first_scanned_at
+    );
 }
 
 #[tokio::test]

@@ -20,7 +20,7 @@ pub use model::{
     ImportStagingConfig, JobQueueConfig, LicenseUnknownPolicy, LocalScanConfig, LogFormat,
     LogTimezone, LoggingConfig, METRICS_MIN_SAMPLE_INTERVAL_MS, MetricsConfig, ProxyCacheConfig,
     ProxyConcurrencyConfig, ProxyConfig, ProxyPresetConfig, RustupDownloadConfig,
-    RustupReleaseSyncConfig, RustupSyncConfig, RustupUpstreamConfig, SearchConfig, ServerConfig,
-    StorageConfig, WebhookConfig,
+    RustupReleaseSyncConfig, RustupSyncConfig, RustupUpstreamConfig,
+    STORAGE_USAGE_CACHE_DEFAULT_TTL_MS, SearchConfig, ServerConfig, StorageConfig, WebhookConfig,
 };
 pub use render::render;

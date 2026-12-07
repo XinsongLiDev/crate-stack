@@ -10,6 +10,7 @@ use rsp_infra::{ExportCapacityGuard, LocalStorage};
 use rsp_platform::job::JobQueue;
 use rsp_platform::proxy::ProxyPresetRegistry;
 use rsp_platform::search::{SEARCH_CACHE_TTL, SearchCache};
+use rsp_platform::storage_usage::StorageUsageCache;
 use rsp_platform::webhook::WebhookSubscriptionCache;
 use sea_orm::DatabaseConnection;
 
@@ -34,6 +35,8 @@ pub struct AppState {
     rustup_dirty_counters: Arc<rsp_rustup::DirtyCounterTasks>,
     /// Webhook 启用订阅列表缓存，业务入队与投递循环共享同一份快照。
     webhook_subscriptions: Arc<WebhookSubscriptionCache>,
+    /// 存储占用扫描结果缓存，避免每次轮询都全量遍历磁盘。
+    storage_usage_cache: Arc<StorageUsageCache>,
 }
 
 impl AppState {
@@ -44,6 +47,8 @@ impl AppState {
         let storage = storage_of(&config);
         let export_capacity = ExportCapacityGuard::from_config(&config);
         let search_max_entries = config.search.cache_max_entries;
+        let storage_usage_cache =
+            StorageUsageCache::with_ttl_millis(config.storage.usage_cache_ttl_ms);
         let cargo_publish_permits = Arc::new(Semaphore::new(cargo_publish_permit_count(&config)));
         Arc::new(Self {
             config: Arc::new(config),
@@ -62,6 +67,7 @@ impl AppState {
             metrics: Arc::new(crate::metrics::MetricsRegistry::new()),
             rustup_dirty_counters: Arc::new(rsp_rustup::DirtyCounterTasks::new()),
             webhook_subscriptions: WebhookSubscriptionCache::new(),
+            storage_usage_cache: Arc::new(storage_usage_cache),
         })
     }
 
@@ -82,6 +88,8 @@ impl AppState {
         );
         let export_capacity = ExportCapacityGuard::from_config(&config);
         let search_max_entries = config.search.cache_max_entries;
+        let storage_usage_cache =
+            StorageUsageCache::with_ttl_millis(config.storage.usage_cache_ttl_ms);
         let cargo_publish_permits = Arc::new(Semaphore::new(cargo_publish_permit_count(&config)));
         let job_queue = if config.job_queue.enabled {
             Some(JobQueue::new(&config.job_queue))
@@ -105,6 +113,7 @@ impl AppState {
             metrics: Arc::new(crate::metrics::MetricsRegistry::new()),
             rustup_dirty_counters: Arc::new(rsp_rustup::DirtyCounterTasks::new()),
             webhook_subscriptions: WebhookSubscriptionCache::new(),
+            storage_usage_cache: Arc::new(storage_usage_cache),
         })
     }
 
@@ -184,6 +193,11 @@ impl AppState {
         &self.webhook_subscriptions
     }
 
+    /// 存储占用扫描结果缓存。
+    pub fn storage_usage_cache(&self) -> &Arc<StorageUsageCache> {
+        &self.storage_usage_cache
+    }
+
     /// 上游预设注册表。
     pub fn proxy_presets(&self) -> &Arc<ProxyPresetRegistry> {
         &self.proxy_presets
@@ -208,6 +222,7 @@ impl AppState {
             metrics: Arc::clone(&self.metrics),
             rustup_dirty_counters: Arc::clone(&self.rustup_dirty_counters),
             webhook_subscriptions: Arc::clone(&self.webhook_subscriptions),
+            storage_usage_cache: Arc::clone(&self.storage_usage_cache),
         })
     }
 

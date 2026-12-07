@@ -359,6 +359,9 @@ fn apply_env(config: &mut Config) -> Result<(), ConfigError> {
     if let Some(value) = env("RSP_STORAGE__ROOT") {
         config.storage.root = value.into();
     }
+    if let Some(value) = parse_env::<u64>("RSP_STORAGE__USAGE_CACHE_TTL_MS")? {
+        config.storage.usage_cache_ttl_ms = value;
+    }
     if let Some(value) = env("RSP_DEPLOYMENT__MODE") {
         config.deployment.mode = DeploymentMode::parse(&value).ok_or_else(|| ConfigError::Env {
             key: "RSP_DEPLOYMENT__MODE".to_owned(),
@@ -937,7 +940,7 @@ mod tests {
     use super::*;
 
     /// 进程环境变量是全局状态：任何读取环境变量的用例都必须先持锁，
-    /// 因为 apply_env 会读取全部 120 个键，load / load_default 内部也会调它。
+    /// 因为 apply_env 会读取全部 121 个键，load / load_default 内部也会调它。
     static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     fn env_lock() -> std::sync::MutexGuard<'static, ()> {

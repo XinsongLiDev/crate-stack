@@ -355,6 +355,9 @@ impl Default for DatabaseConfig {
     }
 }
 
+/// 存储占用统计扫描结果的缓存有效期默认值（毫秒）。
+pub const STORAGE_USAGE_CACHE_DEFAULT_TTL_MS: u64 = 60_000;
+
 /// 存储配置。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -363,6 +366,11 @@ pub struct StorageConfig {
     pub root: PathBuf,
     /// 写入后是否执行 fsync，默认 `false`。
     pub fsync: bool,
+    /// 存储占用统计结果的进程内缓存有效期，单位毫秒，默认 60000，0 表示每次请求都重新扫描。
+    ///
+    /// 全量遍历 `data/` 在 rustup 镜像达到数十 GB 时需要数秒，缓存让轮询与多标签页
+    /// 共用同一份结果；需要实时读数时可带 `refresh=true` 绕过缓存。
+    pub usage_cache_ttl_ms: u64,
 }
 
 impl Default for StorageConfig {
@@ -370,6 +378,7 @@ impl Default for StorageConfig {
         Self {
             root: PathBuf::from("./data"),
             fsync: false,
+            usage_cache_ttl_ms: STORAGE_USAGE_CACHE_DEFAULT_TTL_MS,
         }
     }
 }
