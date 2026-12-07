@@ -106,7 +106,19 @@
           </el-select>
         </el-form-item>
         <el-form-item label="目标平台">
-          <el-input v-model="syncForm.target" placeholder="可选，例如 x86_64-unknown-linux-gnu" />
+          <el-select
+            v-model="syncForm.target"
+            filterable
+            clearable
+            :loading="catalogLoading"
+            placeholder="留空表示不按平台过滤"
+            style="width: 100%"
+          >
+            <el-option v-for="item in targetOptions" :key="item" :label="item" :value="item" />
+            <template #empty>
+              <span class="version-empty">{{ catalogLoading ? '平台目录加载中…' : '尚未同步任何快照，暂无平台候选' }}</span>
+            </template>
+          </el-select>
         </el-form-item>
       </el-form>
       <el-alert type="info" :closable="false" show-icon>
@@ -126,7 +138,7 @@ import { onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import PanelHeading from '@/components/PanelHeading.vue';
 import { createRustupSyncJob, fetchJob, fetchJobs } from '@/api/job';
-import { fetchRustupSyncVersionOptions, RUSTUP_CHANNELS, type RustupSyncVersionOption } from '@/api/rustup';
+import { fetchRustupCatalog, fetchRustupSyncVersionOptions, RUSTUP_CHANNELS, type RustupSyncVersionOption } from '@/api/rustup';
 import { cancelLocalScanTask } from '@/api/localScan';
 import { JobStatusOptions, JobTypeOptions, RustupSnapshotModeOptions, labelOf, tagTypeOf } from '@/api/enums';
 import type { CreateRustupSyncRequest, JobResponse } from '@/api/types';
@@ -157,6 +169,11 @@ const syncVersionOptions = ref<RustupSyncVersionOption[]>([]);
 const syncVersionsLoading = ref(false);
 /** 版本目录是否已拉取过，避免每次开对话框都请求。 */
 let syncVersionsLoaded = false;
+/** 平台候选，来自候选值目录。 */
+const targetOptions = ref<string[]>([]);
+const catalogLoading = ref(false);
+/** 候选值目录是否已拉取过。 */
+let catalogLoaded = false;
 const syncForm = reactive<CreateRustupSyncRequest>({
   channel: 'stable',
   version: '',
@@ -167,6 +184,7 @@ const syncForm = reactive<CreateRustupSyncRequest>({
 /** 打开新建对话框，按需加载版本目录。 */
 async function openCreateSync(): Promise<void> {
   syncVisible.value = true;
+  void loadCatalog();
   if (syncVersionsLoaded || syncVersionsLoading.value) {
     return;
   }
@@ -176,6 +194,22 @@ async function openCreateSync(): Promise<void> {
     syncVersionsLoaded = true;
   } finally {
     syncVersionsLoading.value = false;
+  }
+}
+
+/** 加载目标平台候选，来源是已同步快照的目标矩阵。 */
+async function loadCatalog(): Promise<void> {
+  if (catalogLoaded || catalogLoading.value) {
+    return;
+  }
+  catalogLoading.value = true;
+  try {
+    targetOptions.value = (await fetchRustupCatalog()).targets;
+    catalogLoaded = true;
+  } catch {
+    // 目录不可用时仍可留空提交，不阻塞创建。
+  } finally {
+    catalogLoading.value = false;
   }
 }
 

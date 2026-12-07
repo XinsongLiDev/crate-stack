@@ -81,7 +81,7 @@
                 style="width: 260px"
               >
                 <el-option
-                  v-for="item in PLATFORM_PRESET_OPTIONS"
+                  v-for="item in platformPresetOptions"
                   :key="item.value"
                   :label="item.label"
                   :value="item.value"
@@ -99,7 +99,7 @@
                 style="width: 220px"
               >
                 <el-option
-                  v-for="item in COMPONENT_PRESET_OPTIONS"
+                  v-for="item in componentPresetOptions"
                   :key="item.value"
                   :label="item.label"
                   :value="item.value"
@@ -109,7 +109,7 @@
             <el-form-item label="压缩格式">
               <el-select v-model="exportSelection.archiveFormats" multiple collapse-tags style="width: 200px">
                 <el-option
-                  v-for="item in ARCHIVE_FORMAT_OPTIONS"
+                  v-for="item in archiveFormatOptions"
                   :key="item.value"
                   :label="item.label"
                   :value="item.value"
@@ -279,7 +279,7 @@
                 placeholder="不提升"
                 style="width: 220px"
               >
-                <el-option v-for="item in PROMOTE_CHANNEL_OPTIONS" :key="item.value" :label="item.label" :value="item.value" />
+                <el-option v-for="item in promoteChannelOptions" :key="item.value" :label="item.label" :value="item.value" />
               </el-select>
               <span class="field-hint">目标 channel 已存在同版本或更新版本时自动跳过，不覆盖</span>
             </el-form-item>
@@ -466,6 +466,7 @@ import {
   downloadRustupExportArtifact,
   downloadRustupExportTask,
   fetchAllRustupSnapshots,
+  fetchRustupCatalog,
   fetchRustupExportTask
 } from '@/api/rustup';
 import { fetchRepositories } from '@/api/repository';
@@ -504,8 +505,11 @@ defineOptions({ name: 'RustupTransferPage' });
 /** 导出任务轮询间隔（毫秒）。 */
 const TASK_POLL_INTERVAL = 2000;
 
-/** 平台组预设，与后端 crates/rsp-rustup/src/bundle/presets.rs 的 PLATFORM_PRESETS 保持一致。 */
-const PLATFORM_PRESET_OPTIONS = [
+/**
+ * 平台组预设兜底值，仅在候选值目录不可用时使用；
+ * 正常情况下由 `GET /api/rustup/catalog` 下发（见 `loadCatalog`）。
+ */
+const FALLBACK_PLATFORM_PRESET_OPTIONS = [
   { value: 'all', label: '全部平台' },
   { value: 'linux-x86_64', label: 'Linux x86_64' },
   { value: 'linux-aarch64', label: 'Linux aarch64' },
@@ -518,26 +522,56 @@ const PLATFORM_PRESET_OPTIONS = [
   { value: 'wasm', label: 'WASM' }
 ];
 
-/** 组件组预设，与后端 COMPONENT_PRESETS 保持一致。 */
-const COMPONENT_PRESET_OPTIONS = [
+/** 组件组预设兜底值。 */
+const FALLBACK_COMPONENT_PRESET_OPTIONS = [
   { value: 'minimal', label: '最小（rustc/cargo/std）' },
   { value: 'standard', label: '标准（含 docs/fmt/clippy）' },
   { value: 'full', label: '全部组件' }
 ];
 
-/** 压缩格式选项，与后端 ARCHIVE_FORMATS 保持一致。 */
-const ARCHIVE_FORMAT_OPTIONS = [
+/** 压缩格式兜底值。 */
+const FALLBACK_ARCHIVE_FORMAT_OPTIONS = [
   { value: 'xz', label: 'tar.xz' },
   { value: 'gz', label: 'tar.gz' },
   { value: 'zst', label: 'tar.zst' }
 ];
 
-/** 导入后可选提升的 channel。 */
-const PROMOTE_CHANNEL_OPTIONS = [
+/** 导入后可选提升的 channel 兜底值。 */
+const FALLBACK_PROMOTE_CHANNEL_OPTIONS = [
   { value: 'stable', label: 'stable' },
   { value: 'beta', label: 'beta' },
   { value: 'nightly', label: 'nightly' }
 ];
+
+/** 平台组选项，优先后端下发的候选值目录。 */
+const platformPresetOptions = ref(FALLBACK_PLATFORM_PRESET_OPTIONS);
+/** 组件组选项。 */
+const componentPresetOptions = ref(FALLBACK_COMPONENT_PRESET_OPTIONS);
+/** 压缩格式选项。 */
+const archiveFormatOptions = ref(FALLBACK_ARCHIVE_FORMAT_OPTIONS);
+/** 提升 channel 选项。 */
+const promoteChannelOptions = ref(FALLBACK_PROMOTE_CHANNEL_OPTIONS);
+
+/** 拉取候选值目录并替换四个下拉的选项；失败时保留兜底常量。 */
+async function loadCatalog(): Promise<void> {
+  try {
+    const catalog = await fetchRustupCatalog();
+    if (catalog.platformPresets?.length) {
+      platformPresetOptions.value = catalog.platformPresets.map((item) => ({ value: item.name, label: item.label }));
+    }
+    if (catalog.componentPresets?.length) {
+      componentPresetOptions.value = catalog.componentPresets.map((item) => ({ value: item.name, label: item.label }));
+    }
+    if (catalog.archiveFormats?.length) {
+      archiveFormatOptions.value = catalog.archiveFormats.map((item) => ({ value: item, label: `tar.${item}` }));
+    }
+    if (catalog.channels?.length) {
+      promoteChannelOptions.value = catalog.channels.map((item) => ({ value: item, label: item }));
+    }
+  } catch {
+    // 目录不可用时继续用兜底常量，不阻塞导入导出。
+  }
+}
 
 /** 内网部署模式编码，与 DeploymentMode::Intranet 一致。 */
 const DEPLOYMENT_MODE_INTRANET = 2;
@@ -1256,6 +1290,7 @@ watch(repositoryCode, () => {
 });
 
 onMounted(async () => {
+  void loadCatalog();
   await loadRepositories();
   await loadVersions();
   await refreshResumeRecord();

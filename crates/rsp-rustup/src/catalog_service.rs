@@ -1,0 +1,155 @@
+//! rustup 全域候选值目录。
+//!
+//! 同步任务的 host / target / package 下拉候选项、导出用的平台组与组件组预设，
+//! 以及通道与压缩格式白名单，统一由服务端下发，避免前端手抄常量与后端漂移。
+
+use std::collections::BTreeSet;
+
+use rsp_common::AppError;
+use rsp_infra::entity::{rustup_package_file, rustup_target_matrix};
+use sea_orm::{ColumnTrait, DatabaseConnection, DbErr, EntityTrait, QueryFilter, QuerySelect};
+use serde::{Deserialize, Serialize};
+
+use crate::bundle::{ARCHIVE_FORMATS, COMPONENT_PRESETS, PLATFORM_PRESETS, PRESET_WILDCARD};
+use crate::path::ROLLING_CHANNELS;
+
+/// 预设视图：稳定名称、展示名与展开后的取值。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RustupPresetView {
+    /// 协议中的稳定名称。
+    pub name: String,
+    /// 展示名。
+    pub label: String,
+    /// 展开后的取值；空数组表示不限制。
+    pub values: Vec<String>,
+}
+
+/// rustup 候选值目录。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RustupCatalogView {
+    /// 可用 host triple，已剔除通配符 `*`。
+    pub hosts: Vec<String>,
+    /// 可用 target triple，已剔除通配符 `*`。
+    pub targets: Vec<String>,
+    /// 目标矩阵中的 component 名称。
+    pub components: Vec<String>,
+    /// 已同步的包名，用于同步任务的组件过滤。
+    pub packages: Vec<String>,
+    /// 平台组预设。
+    pub platform_presets: Vec<RustupPresetView>,
+    /// 组件组预设。
+    pub component_presets: Vec<RustupPresetView>,
+    /// 滚动通道。
+    pub channels: Vec<String>,
+    /// 支持的制品压缩格式。
+    pub archive_formats: Vec<String>,
+}
+
+/// rustup 候选值目录服务。
+#[derive(Debug, Clone)]
+pub struct RustupCatalogService {
+    db: DatabaseConnection,
+}
+
+impl RustupCatalogService {
+    /// 构造服务。
+    pub fn new(db: DatabaseConnection) -> Self {
+        Self { db }
+    }
+
+    /// 汇总全部候选值：矩阵维度、包名、预设、通道与压缩格式。
+    pub async fn catalog(&self) -> Result<RustupCatalogView, AppError> {
+        let hosts = self
+            .matrix_values(rustup_target_matrix::Column::HostTriple)
+            .await?;
+        let targets = self
+            .matrix_values(rustup_target_matrix::Column::TargetTriple)
+            .await?;
+        let components = self
+            .matrix_values(rustup_target_matrix::Column::ComponentName)
+            .await?;
+        let packages = self.package_names().await?;
+        Ok(RustupCatalogView {
+            hosts,
+            targets,
+            components,
+            packages,
+            platform_presets: PLATFORM_PRESETS
+                .iter()
+                .map(|preset| RustupPresetView {
+                    name: preset.name.to_owned(),
+                    label: preset.label.to_owned(),
+                    values: preset.hosts.iter().map(|host| (*host).to_owned()).collect(),
+                })
+                .collect(),
+            component_presets: COMPONENT_PRESETS
+                .iter()
+                .map(|preset| RustupPresetView {
+                    name: preset.name.to_owned(),
+                    label: preset.label.to_owned(),
+                    values: preset
+                        .components
+                        .iter()
+                        .map(|component| (*component).to_owned())
+                        .collect(),
+                })
+                .collect(),
+            channels: ROLLING_CHANNELS
+                .iter()
+                .map(|channel| (*channel).to_owned())
+                .collect(),
+            archive_formats: ARCHIVE_FORMATS
+                .iter()
+                .map(|format| (*format).to_owned())
+                .collect(),
+        })
+    }
+
+    /// 查询矩阵中某一维度的去重取值，剔除通配符与空值。
+    async fn matrix_values(
+        &self,
+        column: rustup_target_matrix::Column,
+    ) -> Result<Vec<String>, AppError> {
+        let values = rustup_target_matrix::Entity::find()
+            .select_only()
+            .column(column)
+            .filter(rustup_target_matrix::Column::Available.eq(true))
+            .distinct()
+            .into_tuple::<String>()
+            .all(&self.db)
+            .await
+            .map_err(map_db_error)?;
+        Ok(sorted_candidates(values))
+    }
+
+    /// 查询已同步的包名，用于同步任务的组件过滤。
+    async fn package_names(&self) -> Result<Vec<String>, AppError> {
+        let values = rustup_package_file::Entity::find()
+            .select_only()
+            .column(rustup_package_file::Column::PackageName)
+            .filter(rustup_package_file::Column::Available.eq(true))
+            .distinct()
+            .into_tuple::<String>()
+            .all(&self.db)
+            .await
+            .map_err(map_db_error)?;
+        Ok(sorted_candidates(values))
+    }
+}
+
+/// 去空白、剔除通配符、去重并排序。
+fn sorted_candidates(values: Vec<String>) -> Vec<String> {
+    let values: BTreeSet<String> = values
+        .into_iter()
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty() && value != PRESET_WILDCARD)
+        .collect();
+    values.into_iter().collect()
+}
+
+fn map_db_error(error: DbErr) -> AppError {
+    tracing::error!(error = %error, "rustup 候选值目录数据库操作失败");
+    AppError::new(rsp_common::ErrorCode::InternalError).with_source(error)
+}

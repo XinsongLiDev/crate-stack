@@ -169,19 +169,71 @@
           </el-select>
         </el-form-item>
         <el-form-item label="目标平台">
-          <el-input v-model="form.target" placeholder="可选，例如 x86_64-unknown-linux-gnu" />
+          <el-select
+            v-model="form.target"
+            filterable
+            clearable
+            :loading="catalogLoading"
+            placeholder="留空表示不按平台过滤"
+            style="width: 100%"
+          >
+            <el-option v-for="item in targetOptions" :key="item" :label="item" :value="item" />
+            <template #empty>
+              <span class="version-empty">{{ catalogLoading ? '平台目录加载中…' : '尚未同步任何快照，暂无平台候选' }}</span>
+            </template>
+          </el-select>
+          <span class="field-hint">来自已同步快照的目标矩阵；与下方 Target 列表等价，二者都留空表示不限平台</span>
         </el-form-item>
         <el-form-item label="包含 rustup">
           <el-switch v-model="form.includeRustup" />
         </el-form-item>
         <el-form-item label="Host 列表">
-          <el-select v-model="form.hostTriples" multiple filterable allow-create default-first-option style="width: 100%" />
+          <el-select
+            v-model="form.hostTriples"
+            multiple
+            filterable
+            allow-create
+            default-first-option
+            collapse-tags
+            collapse-tags-tooltip
+            :loading="catalogLoading"
+            placeholder="不选表示不限 host"
+            style="width: 100%"
+          >
+            <el-option v-for="item in hostOptions" :key="item" :label="item" :value="item" />
+          </el-select>
         </el-form-item>
         <el-form-item label="Target 列表">
-          <el-select v-model="form.targetTriples" multiple filterable allow-create default-first-option style="width: 100%" />
+          <el-select
+            v-model="form.targetTriples"
+            multiple
+            filterable
+            allow-create
+            default-first-option
+            collapse-tags
+            collapse-tags-tooltip
+            :loading="catalogLoading"
+            placeholder="不选表示不限 target"
+            style="width: 100%"
+          >
+            <el-option v-for="item in targetOptions" :key="item" :label="item" :value="item" />
+          </el-select>
         </el-form-item>
         <el-form-item label="组件列表">
-          <el-select v-model="form.components" multiple filterable allow-create default-first-option style="width: 100%" />
+          <el-select
+            v-model="form.components"
+            multiple
+            filterable
+            allow-create
+            default-first-option
+            collapse-tags
+            collapse-tags-tooltip
+            :loading="catalogLoading"
+            placeholder="不选表示全部组件"
+            style="width: 100%"
+          >
+            <el-option v-for="item in componentOptions" :key="item" :label="item" :value="item" />
+          </el-select>
         </el-form-item>
         <el-form-item label="代理选择">
           <el-select v-model="form.proxySelectionMode" style="width: 100%">
@@ -206,6 +258,7 @@ import {
   createRustupSyncTask,
   deleteRustupSyncTask,
   fetchRustupSyncTaskLive,
+  fetchRustupCatalog,
   fetchRustupSyncTasks,
   fetchRustupSyncVersionOptions,
   RUSTUP_CHANNELS,
@@ -247,6 +300,13 @@ const versionOptions = ref<RustupSyncVersionOption[]>([]);
 const versionsLoading = ref(false);
 /** 版本目录是否已拉取过，避免每次开对话框都请求。 */
 let versionsLoaded = false;
+/** 候选值目录（host/target/component），首次开对话框时拉取一次。 */
+const catalogLoading = ref(false);
+const hostOptions = ref<string[]>([]);
+const targetOptions = ref<string[]>([]);
+const componentOptions = ref<string[]>([]);
+/** 候选值目录是否已拉取过。 */
+let catalogLoaded = false;
 const form = reactive<CreateRustupSyncRequest>({
   channel: 'stable',
   version: '',
@@ -360,9 +420,10 @@ async function remove(row: RustupSyncTaskResponse): Promise<void> {
   await load();
 }
 
-/** 打开新建对话框，按需加载版本目录。 */
+/** 打开新建对话框，按需加载版本目录与候选值目录。 */
 async function openCreate(): Promise<void> {
   createVisible.value = true;
+  void loadCatalog();
   if (versionsLoaded || versionsLoading.value) {
     return;
   }
@@ -372,6 +433,25 @@ async function openCreate(): Promise<void> {
     versionsLoaded = true;
   } finally {
     versionsLoading.value = false;
+  }
+}
+
+/** 加载 host / target / 组件候选，来源是已同步快照的目标矩阵。 */
+async function loadCatalog(): Promise<void> {
+  if (catalogLoaded || catalogLoading.value) {
+    return;
+  }
+  catalogLoading.value = true;
+  try {
+    const catalog = await fetchRustupCatalog();
+    hostOptions.value = catalog.hosts;
+    targetOptions.value = catalog.targets;
+    componentOptions.value = [...new Set([...catalog.components, ...catalog.packages])].sort();
+    catalogLoaded = true;
+  } catch {
+    // 目录不可用时保留 allow-create 手填能力，不阻塞创建。
+  } finally {
+    catalogLoading.value = false;
   }
 }
 

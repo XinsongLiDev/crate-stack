@@ -6,6 +6,7 @@ import type {
   JobResponse,
   PageResult,
   PromoteRustupChannelRequest,
+  RustupCatalogResponse,
   RustupChannelPointerResponse,
   RustupReleaseVersionResponse,
   RustupReleaseVersionSyncResponse,
@@ -221,6 +222,29 @@ export async function fetchRustupSyncVersionOptions(): Promise<RustupSyncVersion
     });
   });
   return options;
+}
+
+/* -------------------------------------------------------------------------- */
+/* 候选值目录                                                                  */
+/* -------------------------------------------------------------------------- */
+
+/** 候选值目录缓存，避免多个页面重复请求。 */
+let catalogPromise: Promise<RustupCatalogResponse> | null = null;
+
+/**
+ * 拉取 rustup 候选值目录：host / target / component / package 去重取值，
+ * 以及平台组、组件组预设、滚动通道与压缩格式白名单。
+ *
+ * 结果在模块内缓存；传入 `force` 可强制刷新（如新增快照后需要新平台）。
+ */
+export function fetchRustupCatalog(force = false): Promise<RustupCatalogResponse> {
+  if (force || !catalogPromise) {
+    catalogPromise = get<RustupCatalogResponse>('/rustup/catalog').catch((error) => {
+      catalogPromise = null;
+      throw error;
+    });
+  }
+  return catalogPromise;
 }
 
 /** 从上游同步版本目录。 */

@@ -64,6 +64,8 @@ pub fn components() -> Components {
         .schema("RustupPackageFileView", rustup_package_file_view())
         .schema("RustupMatrixView", rustup_matrix_view())
         .schema("RustupSnapshotOptionsView", rustup_snapshot_options_view())
+        .schema("RustupPresetView", rustup_preset_view())
+        .schema("RustupCatalogView", rustup_catalog_view())
         .schema("RustupSnapshotDeleteView", rustup_snapshot_delete_view())
         .schema("RustupReleaseVersionView", rustup_release_view())
         .schema("RustupReleaseSyncView", rustup_release_sync_view())
@@ -1128,6 +1130,44 @@ fn rustup_snapshot_options_view() -> RefOr<Schema> {
             "targets",
             "components",
             "packages",
+        ],
+    )
+}
+
+/// rustup 预设视图：稳定名称、展示名与展开取值。
+fn rustup_preset_view() -> RefOr<Schema> {
+    obj(
+        &[
+            ("name", string()),
+            ("label", string()),
+            ("values", array(string())),
+        ],
+        &["name", "label", "values"],
+    )
+}
+
+/// rustup 候选值目录视图。
+fn rustup_catalog_view() -> RefOr<Schema> {
+    obj(
+        &[
+            ("hosts", array(string())),
+            ("targets", array(string())),
+            ("components", array(string())),
+            ("packages", array(string())),
+            ("platformPresets", array(reference("RustupPresetView"))),
+            ("componentPresets", array(reference("RustupPresetView"))),
+            ("channels", array(string())),
+            ("archiveFormats", array(string())),
+        ],
+        &[
+            "hosts",
+            "targets",
+            "components",
+            "packages",
+            "platformPresets",
+            "componentPresets",
+            "channels",
+            "archiveFormats",
         ],
     )
 }

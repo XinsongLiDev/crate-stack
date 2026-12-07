@@ -99,7 +99,7 @@ rustup 域同样按职责分文件，其中同步任务是最大的单域：
 | 路径 | 职责 |
 | --- | --- |
 | `crates/rsp-api/src/router.rs` | 合并全部领域路由并套通用中间件与鉴权层 |
-| `crates/rsp-api/src/routes/` | 21 个子模块，与领域一一对应，只做参数提取与响应包装 |
+| `crates/rsp-api/src/routes/` | 22 个子模块，与领域一一对应，只做参数提取与响应包装 |
 | `crates/rsp-api/src/auth.rs` | 管理端认证中间件：先按 `required_level`（「路径 + 方法」求出匿名 / 只读 / 运维 / 超级用户四级）判断是否放行，再按 `required_permission` 校验角色权限集合；已登记权限的路径以权限为准，未登记的路径回退到级别判定。鉴权结果写入请求扩展 |
 | `crates/rsp-api/src/permission.rs` | 「路径 + 方法」到业务权限的映射表 `required_permission`；匿名路径与 cargo 协议路径返回 `None` |
 | `crates/rsp-api/src/cargo_auth.rs` | Cargo 发布令牌认证中间件与 `PUBLIC_PATTERNS` |

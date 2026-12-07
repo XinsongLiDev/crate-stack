@@ -62,6 +62,7 @@ src/views/       按业务域分目录的页面
 - 下载断点续传统一走 `src/api/download.ts` 与 `src/utils/downloadResume.ts`（键前缀 `rust-rsp-download-resume:`，有效期 `DOWNLOAD_RESUME_TTL_MS = 24 * 60 * 60 * 1000`）：仅 GET 且无请求体的下载可续传，靠 `Range` + `If-Range` 配合 ETag 与总长校验；POST 导出每次生成新包，禁止续传。
 - 二进制下载用 `saveDownload({ formData })` 提交 multipart（如本地打包）：`download.ts` 的流式与 Blob 兜底两条路径都必须原样透传 `formData`，且不得手动设置 `Content-Type`（boundary 由浏览器生成，手写会导致服务端解析不到任何文件、返回 400）。
 - 版本类下拉的候选项必须来自服务端已有数据：rustup 导出/导入版本取自 `fetchAllRustupSnapshots()` 汇总的已同步快照版本，同步任务的目标版本取自版本目录 `fetchRustupSyncVersionOptions()`（`GET /api/rustup/releases`，只含 `available = true` 的记录）。导出与同步任务侧禁止 `allow-create` 让人手填不存在的版本；只有导入侧允许手填，因为包内版本可能尚未同步到本地。
+- 目标平台 / Host 列表 / Target 列表 / 组件列表的候选项统一来自 `GET /api/rustup/catalog`（`src/api/rustup.ts` 的 `fetchRustupCatalog`，模块内缓存一次 Promise），导出页的平台组、组件组、压缩格式、提升 channel 也由该端点下发；`RustupTransferPage.vue` 里的 `FALLBACK_*` 常量只作目录不可用时的兜底，禁止在页面里手抄 triple 或新增预设常量。
 - 版本目录的候选列表按需加载：页面首次打开对话框时调用一次并缓存到页面内（如 `versionsLoaded` 标志），不要在每次开对话框时重复请求上百条记录。
 - 轮询统一使用 `window.setInterval` + `onBeforeUnmount` 清理，禁止遗留定时器。
 - 长时间运行的操作必须给出进度或状态反馈，失败必须展示后端 `ProblemDetail` 的错误码与 `requestId`。

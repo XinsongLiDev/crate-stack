@@ -265,6 +265,30 @@
 5. 仓库不存在返回 `REPOSITORY_NOT_FOUND`，提示语「本地仓库不存在」。
 6. 成员替换在单个事务内完成：先按 `repository_id` 全删，再按请求顺序插入。
 
+## RustupCatalogController
+
+基址：`/api/rustup/catalog`
+
+| 方法 | 路径 |
+| --- | --- |
+| GET | `/api/rustup/catalog` |
+
+### 候选值目录
+
+同步任务的「目标平台」「Host 列表」「Target 列表」「组件列表」，以及导出页的平台组、组件组、压缩格式、提升 channel，候选项统一由该端点下发，前端不手抄 triple 与预设常量。
+
+- `hosts`、`targets`、`components`：`rustup_target_matrix` 全表（不限快照）在 `available = true` 下的去重取值，`trim` 后去空、剔除通配值 `*`，按字典序升序。
+- `packages`：`rustup_package_file.package_name` 在 `available = true` 下的去重取值，同样排序去重。
+- `platformPresets`、`componentPresets`：来自 `crates/rsp-rustup/src/bundle/presets.rs` 的 `PLATFORM_PRESETS` 与 `COMPONENT_PRESETS`，每项为 `{name, label, values}`；`full` 组件组的 `values` 为空数组，表示不限组件。
+- `channels`：`["stable", "beta", "nightly"]`（`ROLLING_CHANNELS`）。
+- `archiveFormats`：`["xz", "gz", "zst"]`（`ARCHIVE_FORMATS`）。
+
+访问级别为只读（`VIEWER`），匿名不可访问。目录为空时返回空数组而非 404，前端据此展示「尚未同步任何快照」空态。
+
+错误码：
+
+- `INTERNAL_ERROR`（500）：数据库不可用或查询失败
+
 ## RustupChannelPointerController
 
 基址：`/api/rustup/channels`
@@ -535,7 +559,7 @@
 
 实现位于 `crates/rsp-api/src/openapi/`：路径与 axum 路由同源声明（各路由模块 `routes()` 里的
 `DocumentedRoutes::documented`），组件 schema 手写构造（不使用 `ToSchema` 派生），
-共 114 条路径、54 个组件 schema、22 个分组标签。详细约定见 [openapi.md](openapi.md)。
+共 116 条路径、57 个组件 schema、22 个分组标签。详细约定见 [openapi.md](openapi.md)。
 ## WebhookController
 
 基址：`/api/webhooks`

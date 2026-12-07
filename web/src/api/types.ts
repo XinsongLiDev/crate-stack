@@ -441,6 +441,25 @@ export interface RustupSnapshotOptionsResponse {
   packages: string[];
 }
 
+/** rustup 预设（平台组 / 组件组）。 */
+export interface RustupPresetResponse {
+  name: string;
+  label: string;
+  values: string[];
+}
+
+/** rustup 候选值目录。 */
+export interface RustupCatalogResponse {
+  hosts: string[];
+  targets: string[];
+  components: string[];
+  packages: string[];
+  platformPresets: RustupPresetResponse[];
+  componentPresets: RustupPresetResponse[];
+  channels: string[];
+  archiveFormats: string[];
+}
+
 /** 快照删除结果。 */
 export interface RustupSnapshotDeleteResponse {
   snapshotId: number;

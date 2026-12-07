@@ -13,6 +13,7 @@ pub mod local_scan;
 pub mod proxy;
 pub mod repository;
 pub mod rustup;
+pub mod rustup_catalog;
 pub mod rustup_channel;
 pub mod rustup_export_task;
 pub mod rustup_release;

@@ -76,6 +76,7 @@ async fn anonymous_reaches_only_search_endpoints() {
         "/api/repositories",
         "/api/system/logs",
         "/api/system/metrics",
+        "/api/rustup/catalog",
     ] {
         let response = server.get(path).await;
         assert_eq!(response.status_code().as_u16(), 401, "{path} 应要求登录");
