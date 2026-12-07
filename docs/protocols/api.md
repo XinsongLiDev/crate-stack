@@ -573,6 +573,7 @@
 | --- | --- |
 | GET | `/api/system/memory` |
 | GET | `/api/system/metrics` |
+| GET | `/api/system/storage` |
 | GET | `/api/system/network-environment` |
 | GET | `/api/system/logs` |
 | GET | `/api/system/logs/{file_name}` |
@@ -620,6 +621,33 @@
 - 采样在 `tokio::task::spawn_blocking` 中执行，不阻塞异步线程。
 
 `/api/system/memory` 返回进程内存快照：`available`、`platform`、可选 `rssBytes` / `virtualBytes` / `dataBytes` / `peakRssBytes`（字节）以及 `searchCacheEntries` / `searchCacheMaxEntries`（检索缓存当前条目数与单命名空间上限）。Linux 从 `/proc/self/status` 读取 VmRSS/VmSize/VmData/VmHWM；Windows 通过 `GetProcessMemoryInfo(PROCESS_MEMORY_COUNTERS_EX)` 读取：`rssBytes` = WorkingSetSize，`dataBytes` = PagefileUsage（提交电荷），`peakRssBytes` = PeakWorkingSetSize，`virtualBytes` = null（该计数器不提供虚拟大小）。不支持或未采集到时 `available = false` 且各指标为 null。
+
+### 本地存储占用
+
+``GET /api/system/storage`` 直接遍历文件系统统计 `[storage] root` 下的真实占用，与 `/api/dashboard` 的 `storageBytes`（数据库登记值）是两个口径：
+
+- 遍历范围固定为 `storage.root` 下的 `cargo`、`rustup`、`exports`、`imports`、`tmp`，加上 `[local_scan] import_inbox_root` 指向的收件箱目录（为空时取 `storage.root/import-inbox`）与 `[logging] directory` 日志目录。后两者可能不在 `storage.root` 内，条目的 `external` 标记为 true。
+- 字节数取普通文件的 `metadata().len()` 累加，不含目录自身大小；符号链接、特殊文件、超过深度上限的目录与读取失败项只累加 `skippedCount`，不计入 `bytes`。
+- 单次遍历预算为 200000 个目录条目、12 层深度，超限即停止并把条目的 `truncated` 与响应的 `truncated` 置为 true，此时统计值偏小。
+- 遍历在 `tokio::task::spawn_blocking` 中同步执行，与数据库统计串行，不阻塞异步线程。
+
+响应字段（全部 camelCase）：
+
+| 字段 | 类型 | 含义 |
+| --- | --- | --- |
+| `storageRoot` | string | 存储根目录绝对路径 |
+| `filesystem` | object | 所在文件系统容量：`totalBytes`、`usedBytes`（总容量 − 空闲区块）、`availableBytes`（当前进程可写入余量，已扣除 root 保留区块）、`usagePercent`（0–100，总容量为 0 时为 0）；非 Unix 平台三项全为 0 |
+| `entries` | array | 各目录占用，按 `bytes` 降序；每项含 `key`（cargo / rustup / exports / imports / import-inbox / tmp / logs）、`path`、`exists`、`bytes`、`fileCount`、`directoryCount`、`skippedCount`、`truncated`、`external` |
+| `totalBytes` | int64 | 存储根目录内各目录字节数之和（不含 `external` 条目） |
+| `externalBytes` | int64 | 根目录之外目录的字节数之和 |
+| `databaseBytes` | int64 | 数据库登记的制品去重字节数，与 `/api/dashboard` 的 `storageBytes` 使用同一条 SQL |
+| `managedBytes` | int64 | `cargo` 与 `rustup` 的实际字节数之和 |
+| `unregisteredBytes` | int64 | `managedBytes − databaseBytes`，正数表示磁盘上存在未被任何登记表引用的文件，负数表示登记值大于实际值（文件被外部删除） |
+| `truncated` | bool | 任一目录因预算耗尽被截断 |
+| `durationMs` | int64 | 本次扫描耗时（毫秒） |
+| `scannedAt` | string | 扫描完成时间，RFC 3339 |
+
+目录不存在时不报错，对应条目 `exists = false`、`bytes = 0`。接口需要数据库（`databaseBytes`），未初始化时返回 `INTERNAL_ERROR`（500）。访问级别为只读（`SYSTEM_READ`，411）。
 
 ### 运行日志查看
 

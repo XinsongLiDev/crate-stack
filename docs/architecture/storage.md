@@ -124,3 +124,17 @@ data/
 写入失败会删除临时文件，不留半成品。`fsync = true` 时在重命名前 `sync_all`。
 
 `AppState::storage()` 暴露按配置构造的 `LocalStorage`，业务域禁止自行拼接存储路径。
+
+## 占用统计
+
+`rsp-infra::storage::usage` 提供按目录树的真实占用统计，`rsp-infra::storage::capacity::filesystem_space` 提供所在文件系统的容量读数；两者都是**阻塞 IO**，必须在 `spawn_blocking` 中调用。
+
+| 函数 | 行为 |
+| --- | --- |
+| `scan_directory(root, UsageLimits)` | 显式栈深度优先遍历，累加普通文件的 `metadata().len()`；不跟随符号链接（只计入 `skipped_count`）；预算为 `UsageLimits { max_entries: 200000, max_depth: 12 }`，超限置 `truncated` 并立即返回；目录不存在返回 `exists = false` 而不是报错 |
+| `filesystem_space(dir) -> FilesystemSpace` | `libc::statvfs` 读取 `f_blocks / f_bfree / f_bavail / f_frsize`，给出 `total_bytes`、`used_bytes`（总容量 − 空闲区块）与 `available_bytes`（当前进程可写入余量）；非 Unix 平台返回全 0 |
+
+`ExportCapacityGuard::acquire` 内部复用 `filesystem_space` 的 `available_bytes` 做空间校验，导出前的容量判断与 `GET /api/system/storage` 的报告口径一致。
+
+数据库侧的 `storage_bytes`（`distinct_storage_bytes`）只是登记值，与磁盘实际占用必然存在差异：未登记的孤儿文件、索引与清单、`tmp/` 暂存、日志目录都不会被统计。对外报告两者并列，差额见 `docs/protocols/api.md` 的「本地存储占用」一节。
+
