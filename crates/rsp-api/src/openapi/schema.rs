@@ -358,6 +358,8 @@ fn storage_usage_view() -> RefOr<Schema> {
             ("skippedCount", int64()),
             ("truncated", boolean()),
             ("external", boolean()),
+            ("databaseBytes", int64()),
+            ("scanned", boolean()),
         ],
         &[
             "key",
@@ -369,6 +371,8 @@ fn storage_usage_view() -> RefOr<Schema> {
             "skippedCount",
             "truncated",
             "external",
+            "databaseBytes",
+            "scanned",
         ],
     );
     let filesystem = obj(
@@ -383,6 +387,7 @@ fn storage_usage_view() -> RefOr<Schema> {
     obj(
         &[
             ("storageRoot", string()),
+            ("mode", string()),
             ("filesystem", filesystem),
             ("entries", array(entry)),
             ("totalBytes", int64()),
@@ -397,13 +402,13 @@ fn storage_usage_view() -> RefOr<Schema> {
         ],
         &[
             "storageRoot",
+            "mode",
             "filesystem",
             "entries",
             "totalBytes",
             "externalBytes",
             "databaseBytes",
             "managedBytes",
-            "unregisteredBytes",
             "truncated",
             "cached",
             "durationMs",

@@ -258,7 +258,7 @@ fn write_bytes(path: &std::path::Path, len: usize) {
 }
 
 #[tokio::test]
-async fn storage_usage_counts_real_disk_bytes() {
+async fn storage_usage_fast_mode_reads_database_without_scanning() {
     let Some(env) = common::prepare_with(
         common::EnvOptions::new("跳过存储统计集成测试", "rsp_storage_it")
             .subdirs(&["cargo/hosted", "exports"]),
@@ -276,6 +276,7 @@ async fn storage_usage_counts_real_disk_bytes() {
     write_bytes(&env.root.join("exports/out.zip"), 30);
     seed_artifact(&env.database, 1, "cargo/hosted/a.crate", 100).await;
 
+    // 缺省请求即低 IO 模式：不遍历磁盘，只读文件系统容量与数据库登记值。
     let response = common::server(env.state.clone())
         .get("/api/system/storage")
         .await;
@@ -283,12 +284,85 @@ async fn storage_usage_counts_real_disk_bytes() {
     let body: Value = response.json();
     assert_eq!(body["code"], "OK");
     let data = &body["data"];
+    assert_eq!(data["mode"], "fast");
+    assert_eq!(data["cached"], false);
     // storageRoot 必须是规范化后的绝对路径，避免前端显示 ./data 这类相对路径。
     let expected_root = std::fs::canonicalize(&env.root).expect("规范化测试根目录");
     assert_eq!(
         data["storageRoot"].as_str().unwrap_or_default(),
         expected_root.to_string_lossy()
     );
+    // 没有遍历磁盘，真实字节与未登记差额都无从得出。
+    assert_eq!(data["totalBytes"], 0);
+    assert_eq!(data["managedBytes"], 0);
+    assert!(
+        data["unregisteredBytes"].is_null(),
+        "低 IO 模式不给未登记差额"
+    );
+    assert_eq!(data["databaseBytes"], 100);
+    if cfg!(unix) {
+        assert!(data["filesystem"]["totalBytes"].as_u64().unwrap_or(0) > 0);
+        assert!(data["filesystem"]["availableBytes"].as_u64().unwrap_or(0) > 0);
+    }
+
+    let entries = data["entries"].as_array().expect("entries 必须是数组");
+    let cargo = entries
+        .iter()
+        .find(|entry| entry["key"] == "cargo")
+        .expect("缺少 cargo 条目");
+    assert_eq!(cargo["bytes"], 0, "低 IO 模式不做遍历");
+    assert_eq!(cargo["scanned"], false);
+    assert_eq!(cargo["fileCount"], 1, "文件数取登记记录数");
+    assert_eq!(cargo["databaseBytes"], 100);
+    assert_eq!(cargo["exists"], true);
+    assert_eq!(cargo["external"], false);
+    let exports = entries
+        .iter()
+        .find(|entry| entry["key"] == "exports")
+        .expect("缺少 exports 条目");
+    assert_eq!(exports["exists"], true);
+    assert_eq!(exports["databaseBytes"], 0);
+    for entry in entries {
+        let path = entry["path"].as_str().expect("path 必须是字符串");
+        assert!(
+            std::path::Path::new(path).is_absolute(),
+            "条目路径必须是绝对路径：{path}"
+        );
+    }
+    let logs = entries
+        .iter()
+        .find(|entry| entry["key"] == "logs")
+        .expect("缺少 logs 条目");
+    assert_eq!(logs["exists"], false);
+    assert_eq!(logs["external"], false);
+}
+
+#[tokio::test]
+async fn storage_usage_scan_mode_counts_real_disk_bytes() {
+    let Some(env) = common::prepare_with(
+        common::EnvOptions::new("跳过存储统计集成测试", "rsp_storage_it")
+            .subdirs(&["cargo/hosted", "exports"]),
+        |config| {
+            config.logging.directory = config.storage.root.join("logs");
+        },
+    )
+    .await
+    else {
+        return;
+    };
+    write_bytes(&env.root.join("cargo/hosted/a.crate"), 100);
+    write_bytes(&env.root.join("cargo/hosted/b.crate"), 50);
+    write_bytes(&env.root.join("exports/out.zip"), 30);
+    seed_artifact(&env.database, 1, "cargo/hosted/a.crate", 100).await;
+
+    let response = common::server(env.state.clone())
+        .get("/api/system/storage?scan=true")
+        .await;
+    response.assert_status_ok();
+    let body: Value = response.json();
+    assert_eq!(body["code"], "OK");
+    let data = &body["data"];
+    assert_eq!(data["mode"], "scan");
     assert_eq!(data["databaseBytes"], 100);
     // cargo 下两个文件共 150 字节，登记值只有 100，差额即未登记文件。
     assert_eq!(data["managedBytes"], 150);
@@ -302,14 +376,16 @@ async fn storage_usage_counts_real_disk_bytes() {
         .find(|entry| entry["key"] == "cargo")
         .expect("缺少 cargo 条目");
     assert_eq!(cargo["bytes"], 150);
+    assert_eq!(cargo["scanned"], true);
     assert_eq!(cargo["fileCount"], 2);
     assert_eq!(cargo["directoryCount"], 1);
-    assert_eq!(cargo["external"], false);
+    assert_eq!(cargo["databaseBytes"], 100);
     let exports = entries
         .iter()
         .find(|entry| entry["key"] == "exports")
         .expect("缺少 exports 条目");
     assert_eq!(exports["bytes"], 30);
+    assert_eq!(exports["databaseBytes"], 0);
     for entry in entries {
         let path = entry["path"].as_str().expect("path 必须是字符串");
         assert!(
@@ -384,7 +460,7 @@ async fn storage_usage_serves_cached_scan_until_refresh() {
     write_bytes(&env.root.join("cargo/hosted/a.crate"), 100);
 
     let server = common::server(env.state.clone());
-    let first: Value = server.get("/api/system/storage").await.json();
+    let first: Value = server.get("/api/system/storage?scan=true").await.json();
     assert_eq!(first["data"]["totalBytes"], 100);
     assert_eq!(first["data"]["cached"], false);
     let first_scanned_at = first["data"]["scannedAt"]
@@ -394,7 +470,7 @@ async fn storage_usage_serves_cached_scan_until_refresh() {
 
     // 首次请求之后新增的文件在缓存有效期内不会被统计进来。
     write_bytes(&env.root.join("cargo/hosted/b.crate"), 40);
-    let cached: Value = server.get("/api/system/storage").await.json();
+    let cached: Value = server.get("/api/system/storage?scan=true").await.json();
     assert_eq!(cached["data"]["totalBytes"], 100);
     assert_eq!(cached["data"]["cached"], true);
     assert_eq!(
@@ -402,8 +478,17 @@ async fn storage_usage_serves_cached_scan_until_refresh() {
         first_scanned_at
     );
 
+    // 低 IO 模式不读这份缓存，仍然只报登记值。
+    let fast: Value = server.get("/api/system/storage").await.json();
+    assert_eq!(fast["data"]["mode"], "fast");
+    assert_eq!(fast["data"]["cached"], false);
+    assert_eq!(fast["data"]["totalBytes"], 0);
+
     // refresh=true 强制重新扫描，新文件被计入。
-    let refreshed: Value = server.get("/api/system/storage?refresh=true").await.json();
+    let refreshed: Value = server
+        .get("/api/system/storage?scan=true&refresh=true")
+        .await
+        .json();
     assert_eq!(refreshed["data"]["totalBytes"], 140);
     assert_eq!(refreshed["data"]["cached"], false);
     assert_ne!(

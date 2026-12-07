@@ -92,12 +92,19 @@ pub fn routes() -> DocumentedRoutes {
                     "getSystemStorage",
                     "系统",
                     "查询本地存储占用",
-                    "遍历 storage.root 下的一级目录（cargo、rustup、exports、imports、import-inbox、tmp）与日志目录，按文件系统元数据累加真实字节数与文件数，同时返回所在文件系统的总容量、已用与可用字节，以及数据库登记的制品去重字节数；两者之差即磁盘上未被登记的文件。返回的 storageRoot 与 entries[].path 均为绝对路径。单个目录遍历有预算上限，超限时 truncated 为 true。扫描结果按 [storage].usage_cache_ttl_ms 缓存，命中缓存时 cached 为 true，durationMs 与 scannedAt 仍是上次真实扫描的值；带 refresh=true 强制重新扫描。",
-                    vec![query_param(
-                        "refresh",
-                        "强制重新扫描，忽略缓存，缺省 false",
-                        boolean(),
-                    )],
+                    "默认走低 IO 路径（mode=fast）：只做一次 statvfs 取存储根目录所在文件系统的总容量、已用与可用字节，再用一条聚合 SQL 取各一级目录的登记字节，全程不遍历磁盘，开销恒定。需要磁盘真实占用时带 scan=true 走深度扫描（mode=scan）：递归遍历 cargo、rustup、exports、imports、import-inbox、tmp 与日志目录，按文件系统元数据累加真实字节数与文件数，并给出「实际字节 − 登记字节」的未登记差额。返回的 storageRoot 与 entries[].path 均为绝对路径。单个目录遍历有预算上限，超限时 truncated 为 true。深度扫描结果按 [storage].usage_cache_ttl_ms 缓存，命中时 cached 为 true，durationMs 与 scannedAt 仍是上次真实扫描的值；带 refresh=true 可绕过缓存重新扫描。",
+                    vec![
+                        query_param(
+                            "scan",
+                            "为 true 时递归遍历目录树统计真实占用，缺省 false 只读文件系统容量与登记字节",
+                            boolean(),
+                        ),
+                        query_param(
+                            "refresh",
+                            "深度扫描时强制重新扫描，忽略缓存，缺省 false",
+                            boolean(),
+                        ),
+                    ],
                     None,
                     with_ok(ok(Some(reference("StorageUsageView")))),
                 ),
@@ -219,35 +226,42 @@ async fn metrics(State(state): State<Arc<AppState>>) -> Json<ApiResult<SystemMet
 #[derive(Debug, Clone, Default, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StorageUsageQuery {
-    /// 是否强制重新扫描，忽略缓存。
+    /// 是否递归遍历目录树统计真实占用，缺省只读文件系统容量与登记字节。
+    pub scan: Option<bool>,
+    /// 深度扫描时是否强制重新扫描，忽略缓存。
     pub refresh: Option<bool>,
 }
 
-/// 本地存储实际占用：目录遍历 + 文件系统容量 + 数据库登记值。
+/// 本地存储占用：文件系统容量 + 数据库登记值（低 IO），可选深度扫描。
 ///
-/// 缓存命中时直接返回上次快照，`durationMs` 与 `scannedAt` 保持真实扫描时的值；
-/// `refresh=true` 或缓存失效时重新遍历磁盘并写回缓存。
+/// 缺省路径不做任何目录遍历：一次 `statvfs` 加一条聚合 SQL 就是全部开销，
+/// 适合前端轮询。带 `scan=true` 时才递归遍历磁盘，此时结果按缓存 TTL 复用，
+/// `refresh=true` 绕过缓存。
 async fn storage_usage(
     State(state): State<Arc<AppState>>,
     Query(query): Query<StorageUsageQuery>,
 ) -> Result<Json<ApiResult<StorageUsageView>>, ApiError> {
-    let cache = state.storage_usage_cache();
-    let force = query.refresh.unwrap_or(false);
-    let view = match if force { None } else { cache.get() } {
-        Some(cached) => {
-            let mut view = (*cached).clone();
-            // 命中缓存时不重新遍历磁盘：durationMs 仍是生成该快照的真实耗时，
-            // cached 标明这次响应没有发生扫描。
-            view.cached = true;
-            view
+    let service =
+        StorageUsageService::new(state.config().clone(), state.require_database()?.clone());
+    let view = if query.scan.unwrap_or(false) {
+        let cache = state.storage_usage_cache();
+        let force = query.refresh.unwrap_or(false);
+        match if force { None } else { cache.get() } {
+            Some(cached) => {
+                let mut view = (*cached).clone();
+                // 命中缓存时不重新遍历磁盘：durationMs 仍是生成该快照的真实耗时，
+                // cached 标明这次响应没有发生扫描。
+                view.cached = true;
+                view
+            }
+            None => {
+                let view = service.snapshot().await.map_err(ApiError::from)?;
+                cache.put(&view);
+                view
+            }
         }
-        None => {
-            let service =
-                StorageUsageService::new(state.config().clone(), state.require_database()?.clone());
-            let view = service.snapshot().await.map_err(ApiError::from)?;
-            cache.put(&view);
-            view
-        }
+    } else {
+        service.snapshot_fast().await.map_err(ApiError::from)?
     };
     Ok(Json(ApiResult::ok(
         view,
