@@ -138,3 +138,9 @@ data/
 
 数据库侧的 `storage_bytes`（`distinct_storage_bytes`）只是登记值，与磁盘实际占用必然存在差异：未登记的孤儿文件、索引与清单、`tmp/` 暂存、日志目录都不会被统计。对外报告两者并列，差额见 `docs/protocols/api.md` 的「本地存储占用」一节。
 
+### 路径规范化与结果缓存
+
+`rsp_platform::storage_usage` 在扫描前对三个入口路径（`storage.root`、收件箱、日志目录）各做一次 `absolutize`：优先 `std::fs::canonicalize`，失败（目录未创建、权限不足）退回 `std::path::absolute`，两者都失败时原样保留。规范化后的根目录同时用于 `external` 判断与路径展示，因此响应里的 `storageRoot` 与 `entries[].path` 恒为绝对路径，符号链接配置也不会让根目录内的条目被误判为「根目录外」。
+
+`StorageUsageCache` 是进程内单条目缓存（`Mutex<Option<CachedUsage>>`，记录 `Arc<StorageUsageView>` 与写入时刻），有效期来自 `[storage].usage_cache_ttl_ms`（默认 `60000`，`0` 表示禁用）。缓存挂在 `AppState::storage_usage_cache()`，与 `SearchCache` 同样按应用实例隔离，集成测试各自 schema 互不干扰。命中时返回上一次真实扫描结果，`duration_ms` 与 `scanned_at` 保留原值（能看出这份数据是什么时候扫的），接口层命中时把 `cached` 置为 `true`、扫描入口不再遍历磁盘；`refresh=true` 触发重新扫描并覆盖缓存，`invalidate()` 供后续写入路径主动失效。
+

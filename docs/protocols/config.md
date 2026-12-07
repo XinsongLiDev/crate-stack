@@ -8,7 +8,7 @@ Rust 版配置结构、键名、默认值与部署模式语义。
 
 1. 内置默认值（`Config::default()`）
 2. 外部配置文件，按 `-c` / `--conf` / `--config <路径>` > `RSP_CONFIG=<路径>` > `config/default.toml` 的顺序选出一份
-3. 环境变量覆盖：前缀 `RSP_`，`__` 表示层级分隔（如 `RSP_SERVER__PORT=9090`）。**只覆盖下文「可用环境变量清单」中列出的 120 个键**，其余键写环境变量会被静默忽略，必须改配置文件
+3. 环境变量覆盖：前缀 `RSP_`，`__` 表示层级分隔（如 `RSP_SERVER__PORT=9090`）。**只覆盖下文「可用环境变量清单」中列出的 121 个键**，其余键写环境变量会被静默忽略，必须改配置文件
 4. 命令行覆盖（`--host`、`--port`、`--mode`）
 
 后者覆盖前者，同一键在命令行与环境变量同时给出时以命令行为准。
@@ -63,7 +63,7 @@ max_connections = 33
 
 ## 可用环境变量清单
 
-环境变量覆盖由 `crates/rsp-config/src/loader.rs` 的 `apply_env` 显式实现，**只覆盖下表中的 120 个键**；未列出的配置键（例如 `proxy.presets.external_path`、`rustup_release_sync.bundled_catalog_path`、`cargo.auth.update_last_used_time`）只能通过配置文件修改，写成环境变量会被静默忽略。值为空白字符串时按未设置处理，数字/布尔解析失败启动即退出并报出键名。
+环境变量覆盖由 `crates/rsp-config/src/loader.rs` 的 `apply_env` 显式实现，**只覆盖下表中的 121 个键**；未列出的配置键（例如 `proxy.presets.external_path`、`rustup_release_sync.bundled_catalog_path`、`cargo.auth.update_last_used_time`）只能通过配置文件修改，写成环境变量会被静默忽略。值为空白字符串时按未设置处理，数字/布尔解析失败启动即退出并报出键名。
 
 | 配置段 | 环境变量 |
 | --- | --- |
@@ -72,7 +72,7 @@ max_connections = 33
 | `metrics`（主机指标） | `RSP_METRICS__SAMPLE_INTERVAL_MS` |
 | `logging`（日志） | `RSP_LOGGING__FILE_ENABLED` · `RSP_LOGGING__CONSOLE_ENABLED` · `RSP_LOGGING__FORMAT` · `RSP_LOGGING__TIMEZONE` · `RSP_LOGGING__DIRECTORY` · `RSP_LOGGING__MAX_FILE_SIZE` · `RSP_LOGGING__ARCHIVE_AFTER_DAYS` · `RSP_LOGGING__MAX_TOTAL_SIZE` · `RSP_LOGGING__CLEANUP_INTERVAL_MS` |
 | `database`（数据库） | `RSP_DATABASE__URL` · `RSP_DATABASE__MAX_CONNECTIONS` · `RSP_DATABASE__MIN_CONNECTIONS` · `RSP_DATABASE__ACQUIRE_TIMEOUT_MS` |
-| `storage`（存储） | `RSP_STORAGE__ROOT` |
+| `storage`（存储） | `RSP_STORAGE__ROOT` · `RSP_STORAGE__USAGE_CACHE_TTL_MS` |
 | `deployment`（部署模式） | `RSP_DEPLOYMENT__MODE` · `RSP_DEPLOYMENT__OFFLINE_LOCK` · `RSP_DEPLOYMENT__DIRECT_UPLOAD_ENABLED` · `RSP_DEPLOYMENT__ONLINE_RUSTUP_ENABLED` · `RSP_DEPLOYMENT__CARGO_PROXY_FETCH_ENABLED` · `RSP_DEPLOYMENT__NETWORK_PROBE_ENABLED` · `RSP_DEPLOYMENT__PROBE_TIMEOUT_MS` · `RSP_DEPLOYMENT__PROBE_CACHE_TTL_MS` |
 | `admin`（管理端鉴权） | `RSP_ADMIN__AUTH__ENABLED` · `RSP_ADMIN__AUTH__TOKEN` · `RSP_ADMIN__AUTH__USERNAME` · `RSP_ADMIN__AUTH__PASSWORD` · `RSP_ADMIN__AUTH__USERS` · `RSP_ADMIN__AUTH__COOKIE_NAME` · `RSP_ADMIN__AUTH__SESSION_TTL_MS` · `RSP_ADMIN__AUTH__COOKIE_SECURE` · `RSP_ADMIN__AUTH__VERBOSE_ERROR` |
 | `cargo`（Cargo 域） | `RSP_CARGO__AUTH__ENABLED` · `RSP_CARGO__AUTH__LOGIN_URL` · `RSP_CARGO__MERGE__PROXY_INDEX_ENABLED` · `RSP_CARGO__GOVERNANCE__RELEASE_AGE_ENABLED` · `RSP_CARGO__GOVERNANCE__RELEASE_AGE_MIN_MINUTES` · `RSP_CARGO__GOVERNANCE__RELEASE_AGE_EXEMPT_CRATES` · `RSP_CARGO__GOVERNANCE__LICENSE_FILTER_ENABLED` · `RSP_CARGO__GOVERNANCE__LICENSE_ALLOWED` · `RSP_CARGO__GOVERNANCE__LICENSE_UNKNOWN_POLICY` · `RSP_CARGO__GOVERNANCE__LICENSE_EXEMPT_CRATES` · `RSP_CARGO__IMPORT__ALLOW_PARTIAL` · `RSP_CARGO__IMPORT__BATCH_SIZE` · `RSP_CARGO__MERGE__PROXY_INDEX_MAX_BYTES` |
@@ -127,6 +127,7 @@ acquire_timeout_ms = 3000
 [storage]
 root = "./data"
 fsync = false
+usage_cache_ttl_ms = 60000    # 存储占用统计结果缓存，0 表示每次请求都重新扫描
 
 [deployment]
 mode = "auto"                 # auto | intranet | internet | mixed
@@ -288,7 +289,7 @@ retry_backoff_ms = 30000
 | `[server.cors]` | `CorsConfig` | 已实现；`allowed_origins` 为空时不套 CORS 层，禁止通配符 `*` |
 | `[logging]` | `LoggingConfig` | 已实现，文件滚动 + 每日归档 + 过期压缩 + 总量清理，见下文约束 |
 | `[database]` | `DatabaseConfig` | 已实现，后端由 `url` scheme 决定：`postgres://` / `postgresql://` / `sqlite:` / `sqlite://` |
-| `[storage]` | `StorageConfig` | 已实现 |
+| `[storage]` | `StorageConfig` | 已实现；`usage_cache_ttl_ms` 控制 `GET /api/system/storage` 扫描结果缓存，默认 60000，0 表示不缓存 |
 | `[deployment]` | `DeploymentConfig` | 已实现，含 intranet 硬边界规整 |
 | `[admin.auth]` | `AdminAuthConfig` | 已实现 |
 | `[cargo.auth]` | `CargoAuthConfig` | 已实现 |
@@ -335,6 +336,7 @@ retry_backoff_ms = 30000
 - `cargo.governance.release_age_enabled = true` 时只丢弃上游代理索引中 `pubtime` 距当前不足 `release_age_min_minutes` 的版本行，本地发布与已缓存的代理制品不受影响；上游行缺少 `pubtime` 或 `pubtime` 无法按 RFC 3339 解析时一律放行（记 `warn` 日志）。`release_age_exempt_crates` 中的名称按小写归一化后匹配，空项忽略。该开关默认关闭，关闭时索引输出与关闭前完全一致。环境变量 `RSP_CARGO__GOVERNANCE__RELEASE_AGE_ENABLED` / `RSP_CARGO__GOVERNANCE__RELEASE_AGE_MIN_MINUTES` / `RSP_CARGO__GOVERNANCE__RELEASE_AGE_EXEMPT_CRATES`（逗号分隔）可覆盖。
 - `cargo.governance.license_filter_enabled = true` 时，发布请求在写入存储前按 `Cargo.toml` 的 `package.license` 做 SPDX 表达式判定：`OR` 分支任一命中允许清单即通过，`AND` 分支每一段都必须命中，`WITH` 例外只缩小匹配范围（允许清单中不带例外的条目对任意例外放行，带例外的条目必须精确匹配），标识符按 ASCII 不区分大小写比较，`+`（or-later）后缀按基础标识符匹配。`license_allowed` 每项可写成 `Apache-2.0` 或 `Apache-2.0 WITH LLVM-exception`；`license_exempt_crates` 中的名称按小写归一化后整 crate 豁免。`package.license` 缺失或表达式无法解析时按 `license_unknown_policy` 处理（`allow` 放行、`deny` 拒绝）。被拒绝的发布返回 HTTP 422 与错误码 `CRATE_LICENSE_DENIED`，不落盘、不入库。该开关默认关闭，关闭时发布行为与关闭前完全一致。环境变量 `RSP_CARGO__GOVERNANCE__LICENSE_FILTER_ENABLED` / `RSP_CARGO__GOVERNANCE__LICENSE_ALLOWED` / `RSP_CARGO__GOVERNANCE__LICENSE_UNKNOWN_POLICY` / `RSP_CARGO__GOVERNANCE__LICENSE_EXEMPT_CRATES` 可覆盖。
 - `[search].cache_max_entries` 为检索缓存单命名空间条目上限，默认 512，必须大于 0；环境变量 `RSP_SEARCH__CACHE_MAX_ENTRIES` 可覆盖。该值替代原先硬编码的 `SEARCH_CACHE_MAXIMUM_SIZE`，仅影响进程内容量，不改变 TTL（30 秒）与淘汰策略；当前值及缓存总条目数可在 `GET /api/system/memory` 的 `searchCacheMaxEntries` / `searchCacheEntries` 字段观察。
+- `[storage].usage_cache_ttl_ms` 为 `GET /api/system/storage` 扫描结果的进程内缓存有效期，默认 60000（毫秒），0 表示每次请求都重新遍历磁盘。全量遍历 `data/` 在 rustup 镜像达到数十 GB 时需要数秒，缓存让轮询与多标签页共用同一份结果，命中时 `cached` 为 `true`，`durationMs` 与 `scannedAt` 仍是上次真实扫描的值；带 `refresh=true` 查询参数会强制重扫并刷新缓存。环境变量 `RSP_STORAGE__USAGE_CACHE_TTL_MS` 可覆盖。
 - `[metrics].sample_interval_ms` 为 `GET /api/system/metrics` 的主机指标后台采样周期，默认 5000，单位毫秒，最小 200（低于 200 启动即失败：sysinfo 的 CPU 使用率是两次采样差值，间隔过短读数无意义）。采样在 `tokio::task::spawn_blocking` 中执行，每次会读取 `/proc/meminfo` 一类系统文件并枚举全部挂载点，因此不建议调到 1000 以下。环境变量 `RSP_METRICS__SAMPLE_INTERVAL_MS` 可覆盖。请求侧指标（QPS、错误率、耗时）由中间件实时累加，不受该配置影响。
 - `local_scan.max_files_per_run` 为负数时不限制单次导入文件数，为 0 时回退 200；`local_scan.sha256_parallelism` 为 0 或负数表示自动；`local_scan.batch_update_size` 不大于 0 时回退 500；`local_scan.import_inbox_root` 为空时取 `{storage.root}/import-inbox`。
 - `export_capacity.min_free_bytes` 为导出前必须保留的磁盘空间（默认 10 GiB）；`safety_factor` 用于放大预估字节数，非有限或非正值回退 1.0；`max_concurrent_jobs` 为进程内并发导出的许可数，0 回退 1。空间不足与并发占满分别返回 `EXPORT_CAPACITY_INSUFFICIENT`、`EXPORT_CAPACITY_BUSY`（HTTP 409）。

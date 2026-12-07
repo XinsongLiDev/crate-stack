@@ -630,6 +630,8 @@
 - 字节数取普通文件的 `metadata().len()` 累加，不含目录自身大小；符号链接、特殊文件、超过深度上限的目录与读取失败项只累加 `skippedCount`，不计入 `bytes`。
 - 单次遍历预算为 200000 个目录条目、12 层深度，超限即停止并把条目的 `truncated` 与响应的 `truncated` 置为 true，此时统计值偏小。
 - 遍历在 `tokio::task::spawn_blocking` 中同步执行，与数据库统计串行，不阻塞异步线程。
+- 返回的 `storageRoot` 与每个 `entries[].path` 都是绝对路径：扫描前先用 `std::fs::canonicalize` 规范化配置中的 `storage.root`、收件箱与日志目录（目录不存在或被拒绝时退回 `std::path::absolute`），`external` 判断也基于规范化后的路径，因此不会因符号链接或相对路径配置而误判。
+- 扫描结果在进程内缓存，有效期由 `[storage].usage_cache_ttl_ms` 控制（默认 `60000` 毫秒，`0` 表示不缓存）。命中缓存时直接返回上一次快照，`cached` 为 `true`，`durationMs` 与 `scannedAt` 仍是生成该快照时的真实值（其余字段亦然），因此能看出「这份数据是什么时候扫的」。需要最新数据时带 `refresh=true` 强制重新遍历并刷新缓存；同一进程内的所有请求与前端定时刷新共享这一份缓存。
 
 响应字段（全部 camelCase）：
 
@@ -644,8 +646,15 @@
 | `managedBytes` | int64 | `cargo` 与 `rustup` 的实际字节数之和 |
 | `unregisteredBytes` | int64 | `managedBytes − databaseBytes`，正数表示磁盘上存在未被任何登记表引用的文件，负数表示登记值大于实际值（文件被外部删除） |
 | `truncated` | bool | 任一目录因预算耗尽被截断 |
-| `durationMs` | int64 | 本次扫描耗时（毫秒） |
-| `scannedAt` | string | 扫描完成时间，RFC 3339 |
+| `cached` | bool | 本次响应是否直接复用缓存（`true` 表示这次没有遍历磁盘） |
+| `durationMs` | int64 | 生成这份快照的真实扫描耗时（毫秒），命中缓存时保持原值 |
+| `scannedAt` | string | 生成这份快照的扫描完成时间，RFC 3339 |
+
+查询参数：
+
+| 参数 | 类型 | 默认 | 含义 |
+| --- | --- | --- | --- |
+| `refresh` | bool | `false` | 为 `true` 时忽略缓存强制重新扫描，并写回缓存 |
 
 目录不存在时不报错，对应条目 `exists = false`、`bytes = 0`。接口需要数据库（`databaseBytes`），未初始化时返回 `INTERNAL_ERROR`（500）。访问级别为只读（`SYSTEM_READ`，411）。
 
@@ -653,7 +662,7 @@
 
 `GET /api/system/logs` 列出 `[logging] directory`（默认 `./logs`）下的日志文件，返回 `{directory, items[]}`。`items` 每项为 `{name, sizeBytes, modifiedAt, compressed}`，按 `modifiedAt` 倒序；`compressed` 为 true 表示已归档为 `.log.gz`。只收 `rsp-YYYY-MM-DD[.N].log` 与 `.log.gz` 命名，其余文件、目录与符号链接一律忽略；目录不存在时返回空列表而不是报错。
 
-`GET /api/system/logs/{file_name}` 返回指定文件尾部，返回 `{name, compressed, sizeBytes, returnedBytes, truncated, content}`。`maxBytes` 查询参数默认 65536、上限 1048576，超出按上限截断；`truncated` 表示 `returnedBytes < sizeBytes`。压缩归档先经 gzip 解压再取尾部，因此 `sizeBytes` 是压缩后的字节数。文件名不在白名单或含路径分隔符时返回 `VALIDATION_FAILED`（400）；文件不存在返回 `SYSTEM_LOG_FILE_NOT_FOUND`（404）；读写失败返回 `SYSTEM_LOG_READ_FAILED`（500）。两个端点都只允许超级用户访问（`/api/system/**` 归入超级用户前缀），文件读取在 `spawn_blocking` 中执行，不阻塞异步线程。
+`GET /api/system/logs/{file_name}` 返回指定文件尾部，返回 `{name, compressed, sizeBytes, returnedBytes, truncated, content}`。`maxBytes` 查询参数默认 65536、上限 1048576，超出按上限截断；`truncated` 表示 `returnedBytes < sizeBytes`。压缩归档先经 gzip 解压再取尾部，因此 `sizeBytes` 是压缩后的字节数。文件名不在白名单或含路径分隔符时返回 `VALIDATION_FAILED`（400）；文件不存在返回 `SYSTEM_LOG_FILE_NOT_FOUND`（404）；读写失败返回 `SYSTEM_LOG_READ_FAILED`（500）。两个端点与其余 `/api/system/**` 路由一致，归入 `SYSTEM_READ`（411）只读权限：只读角色可查看，未登录请求被拒绝。文件读取在 `spawn_blocking` 中执行，不阻塞异步线程。
 
 ### 控制台与系统环境域实现约定
 
