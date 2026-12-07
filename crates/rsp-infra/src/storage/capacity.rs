@@ -126,9 +126,39 @@ impl Drop for ExportCapacityLease {
     }
 }
 
-/// 读取目录所在文件系统的可用字节数。
+/// 目录所在文件系统的容量读数，单位字节。
+///
+/// `total_bytes` 为文件系统总容量，`available_bytes` 为当前进程可用的余量（f_bavail，
+/// 已扣除保留给 root 的区块），`used_bytes` 为「总容量 − 空闲区块」（f_bfree），
+/// 因此 `used_bytes + available_bytes` 可能略小于 `total_bytes`。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FilesystemSpace {
+    /// 文件系统总容量。
+    pub total_bytes: u64,
+    /// 当前可写入的余量。
+    pub available_bytes: u64,
+    /// 已占用容量。
+    pub used_bytes: u64,
+}
+
+impl FilesystemSpace {
+    /// 已用占比（0..100），分母为 0 时返回 0。
+    pub fn usage_percent(&self) -> f32 {
+        if self.total_bytes == 0 {
+            return 0.0;
+        }
+        let used = self.used_bytes as f64;
+        let total = self.total_bytes as f64;
+        ((used / total) * 100.0) as f32
+    }
+}
+
+/// 读取目录所在文件系统的总容量、可用容量与已用容量。
+///
+/// 目录必须已存在：统计存储用量前应先用 `std::fs::create_dir_all` 建好目录，
+/// 否则 statvfs 会因 ENOENT 失败。非 Unix 平台无法探测，返回全 0 表示未知。
 #[cfg(unix)]
-fn usable_space(directory: &Path) -> Result<i64, AppError> {
+pub fn filesystem_space(directory: &Path) -> Result<FilesystemSpace, AppError> {
     use std::ffi::CString;
     use std::os::unix::ffi::OsStrExt;
 
@@ -140,19 +170,36 @@ fn usable_space(directory: &Path) -> Result<i64, AppError> {
     let code = unsafe { libc::statvfs(raw.as_ptr(), stats.as_mut_ptr()) };
     if code != 0 {
         let error = std::io::Error::last_os_error();
-        tracing::error!(path = %directory.display(), %error, "读取文件系统可用空间失败");
+        tracing::error!(path = %directory.display(), %error, "读取文件系统容量失败");
         return Err(AppError::new(ErrorCode::InternalError).with_source(error));
     }
     // SAFETY: 上一行已确认 statvfs 返回 0，结构体已初始化。
     let stats = unsafe { stats.assume_init() };
-    let available = u128::from(stats.f_bavail).saturating_mul(u128::from(stats.f_frsize));
-    Ok(i64::try_from(available).unwrap_or(i64::MAX))
+    let block_size = u128::from(stats.f_frsize);
+    let total = u128::from(stats.f_blocks).saturating_mul(block_size);
+    let free = u128::from(stats.f_bfree).saturating_mul(block_size);
+    let available = u128::from(stats.f_bavail).saturating_mul(block_size);
+    Ok(FilesystemSpace {
+        total_bytes: u64::try_from(total).unwrap_or(u64::MAX),
+        available_bytes: u64::try_from(available).unwrap_or(u64::MAX),
+        used_bytes: u64::try_from(total.saturating_sub(free)).unwrap_or(u64::MAX),
+    })
 }
 
-/// 非 Unix 平台不支持可用空间探测，直接放行。
+/// 非 Unix 平台不支持文件系统探测，返回全 0 表示未知。
 #[cfg(not(unix))]
-fn usable_space(_directory: &Path) -> Result<i64, AppError> {
-    Ok(i64::MAX)
+pub fn filesystem_space(_directory: &Path) -> Result<FilesystemSpace, AppError> {
+    Ok(FilesystemSpace {
+        total_bytes: 0,
+        available_bytes: 0,
+        used_bytes: 0,
+    })
+}
+
+/// 读取目录所在文件系统的可用字节数。
+fn usable_space(directory: &Path) -> Result<i64, AppError> {
+    let space = filesystem_space(directory)?;
+    Ok(i64::try_from(space.available_bytes).unwrap_or(i64::MAX))
 }
 
 #[cfg(test)]

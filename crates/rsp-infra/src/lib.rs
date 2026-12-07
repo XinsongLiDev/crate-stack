@@ -20,6 +20,7 @@ pub use metrics::{
     PLATFORM as METRICS_PLATFORM,
 };
 pub use storage::{
-    ExportCapacityGuard, ExportCapacityLease, LocalStorage, StoredObject, cleanup_expired_exports,
-    cleanup_import_staging,
+    DirectoryUsage, ExportCapacityGuard, ExportCapacityLease, FilesystemSpace, LocalStorage,
+    StoredObject, UsageLimits, cleanup_expired_exports, cleanup_import_staging, filesystem_space,
+    scan_directory,
 };
