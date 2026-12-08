@@ -79,7 +79,7 @@
                   :disabled="exportSelection.mode !== 2"
                   placeholder="未选择平台，表示不限平台"
                 />
-                <span class="field-hint">按系统 / CPU 架构 / ABI 分组勾选，可逐个移除；选中平台写入版本链的 Host 过滤，仅在「指定版本」模式下生效</span>
+                <span class="field-hint">点开选择面板，按「系统 → 架构 → ABI」三列逐级勾选；选中平台写入版本链的 Host 过滤，仅在「指定版本」模式下生效</span>
               </div>
             </el-form-item>
             <el-form-item label="组件组">

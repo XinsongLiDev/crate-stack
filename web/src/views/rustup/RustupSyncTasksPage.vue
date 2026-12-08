@@ -175,8 +175,8 @@
             placeholder="未选择平台，表示不按平台过滤"
           />
           <span class="field-hint">
-            按系统 / CPU 架构 / ABI 分组勾选，可逐个移除；同一份选择同时作为 Host 与 Target 过滤，并用于预缓存
-            rustup 自更新引导文件（标注「无 rustup-init」的平台只参与过滤）
+            点开选择面板，按「系统 → 架构 → ABI」三列逐级勾选，支持整组全选、关键字搜索与常用平台快捷项；同一份选择同时作为
+            Host 与 Target 过滤，并用于预缓存 rustup 自更新引导文件（标注「无 rustup-init」的平台只参与过滤）
           </span>
         </el-form-item>
         <el-form-item label="包含 rustup">
