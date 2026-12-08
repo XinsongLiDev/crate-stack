@@ -1,5 +1,5 @@
 <template>
-  <div class="platform-picker">
+  <div class="platform-picker" :class="{ 'is-disabled': disabled }">
     <div class="platform-toolbar">
       <el-input
         v-model="keyword"
@@ -7,10 +7,11 @@
         clearable
         placeholder="搜索系统、架构、ABI 或 triple"
         :prefix-icon="'Search'"
+        :disabled="disabled"
         style="width: 260px"
       />
-      <el-button link type="primary" @click="toggleExpand">{{ expanded ? '收起分组' : '展开分组' }}</el-button>
-      <el-button link type="primary" :disabled="!modelValue.length" @click="clearAll">清空</el-button>
+      <el-button link type="primary" :disabled="disabled" @click="toggleExpand">{{ expanded ? '收起分组' : '展开分组' }}</el-button>
+      <el-button link type="primary" :disabled="disabled || !modelValue.length" @click="clearAll">清空</el-button>
       <span class="platform-count">已选 {{ modelValue.length }} 个平台</span>
     </div>
     <div v-loading="loading" class="platform-tree">
@@ -40,7 +41,7 @@
       <el-tag
         v-for="triple in modelValue"
         :key="triple"
-        closable
+        :closable="!disabled"
         type="info"
         :disable-transitions="true"
         @close="removeOne(triple)"
@@ -66,9 +67,11 @@ const props = withDefaults(
     /** 候选明细，来自 /api/rustup/catalog 的 platforms 字段。 */
     platforms: RustupPlatformResponse[];
     loading?: boolean;
+    /** 只读展示：禁用搜索、展开与勾选，已选项仍可见。 */
+    disabled?: boolean;
     placeholder?: string;
   }>(),
-  { loading: false, placeholder: '未选择平台，表示不按平台过滤' }
+  { loading: false, disabled: false, placeholder: '未选择平台，表示不按平台过滤' }
 );
 
 const emit = defineEmits<{ (event: 'update:modelValue', value: string[]): void }>();
@@ -238,6 +241,11 @@ function describe(triple: string): string {
 .platform-count {
   font-size: 12px;
   color: var(--el-text-color-secondary);
+}
+
+.platform-picker.is-disabled .platform-tree {
+  pointer-events: none;
+  opacity: 0.6;
 }
 
 .platform-tree {

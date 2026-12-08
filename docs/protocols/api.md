@@ -275,7 +275,7 @@
 
 ### 候选值目录
 
-同步任务的「目标平台」（多选，同一份选择同时写入 `targetTriples` 与 `hostTriples`）、「组件列表」，以及导出页的平台组、组件组、压缩格式、提升 channel，候选项统一由该端点下发，前端不手抄 triple 与预设常量。
+同步任务的「目标平台」（多选，同一份选择同时写入 `targetTriples` 与 `hostTriples`）、「组件列表」，以及导出页的平台范围（勾选结果直接写入 `versionSelections[].hostTriples`）、组件组、压缩格式、提升 channel，候选项统一由该端点下发，前端不手抄 triple 与预设常量。
 
 - `hosts`、`targets`、`components`：`rustup_target_matrix` 全表（不限快照）在 `available = true` 下的去重取值，`trim` 后去空、剔除通配值 `*`，按字典序升序。
 - `platforms`：`targets` 的三维拆解，与 `targets` 一一对应且顺序一致。每项为 `{triple, arch, system, systemLabel, environment, environmentLabel, rustupInit}`：`arch` 取 triple 第一段；`system` 取**从右向左第一个已知系统段**（例如 `aarch64-linux-android` 的 system 为 `android`，`x86_64-fortanix-unknown-sgx` 为 `sgx`），未命中回退 `unknown`；`environment` 为系统段之后的部分，为空时取 `default`。`rustupInit` 表示该平台在 `static.rust-lang.org/rustup/dist/{triple}/` 下是否存在 `rustup-init`（Windows 为 `rustup-init.exe`），仅这些平台可用于 update-root 预缓存。
@@ -451,7 +451,7 @@
 
 **导出选择细节**：
 - `archiveFormats`（`string[]`，可选）取值 `xz`、`gz`、`zst`，缺省为 `["xz"]`；按包文件名后缀 `.tar.xz`、`.tar.gz`、`.tar.zst` 过滤，未列出的格式整行不进入包体。非法取值返回 `RUSTUP_EXPORT_ARCHIVE_FORMAT_INVALID`（400）。
-- `versionSelections[].platformPresets` 与 `componentPresets`（`string[]`，可选）是平台组与组件组预设，仅在 `scope = 2`（指定维度）时展开：平台组展开成 host triple 白名单，组件组展开成 package 名白名单。平台组取值 `all`、`linux-x86_64`、`linux-aarch64`、`linux-other`、`windows-x86_64`、`windows-aarch64`、`windows-x86`、`macos`、`bsd-solaris`、`wasm`；组件组取值 `minimal`（rustc/cargo/rust-std）、`standard`（另含 rust-docs/rustfmt-preview/clippy-preview）、`full`（不限制组件）。未知名称返回 `RUSTUP_EXPORT_PRESET_INVALID`（400）。
+- `versionSelections[].platformPresets` 与 `componentPresets`（`string[]`，可选）是平台组与组件组预设，仅在 `scope = 2`（指定维度）时展开：平台组展开成 host triple 白名单，组件组展开成 package 名白名单。平台组取值 `all`、`linux-x86_64`、`linux-aarch64`、`linux-other`、`windows-x86_64`、`windows-aarch64`、`windows-x86`、`macos`、`bsd-solaris`、`wasm`，导出页已改用 `platforms[].triple` 直接勾选并写入 `hostTriples`，`platformPresets` 仅作为后端兼容字段保留；组件组取值 `minimal`（rustc/cargo/rust-std）、`standard`（另含 rust-docs/rustfmt-preview/clippy-preview）、`full`（不限制组件）。未知名称返回 `RUSTUP_EXPORT_PRESET_INVALID`（400）。
 - `all` 展开为 `*`，在 host/target/组件维度上一律放行；库内 `host_triple` 或 `target_triple` 本身为 `*` 的行（如 `rust-src`）同样被放行，不再被白名单误排除。WASM 目标在库中是独立 host 行，选择 `wasm` 预设即可覆盖。
 - 同一 `storage_path` 在一个包内只写一份 blob（去重），重复行仍写入包内 `package-files` 元数据并计入 `metadataOnlyFiles`。
 - 按平台与格式过滤后若无任何包文件，返回 `RUSTUP_EXPORT_BLOBS_FILTERED_EMPTY`（400，「按所选平台与压缩格式过滤后没有可导出的文件」）。

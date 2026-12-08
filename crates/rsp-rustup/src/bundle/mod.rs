@@ -821,10 +821,16 @@ fn dimension_matches(allowed: &BTreeSet<String>, value: Option<&str>, ignore_bla
     if allowed.is_empty() || allowed.contains(presets::PRESET_WILDCARD) {
         return true;
     }
-    match value.map(str::trim).filter(|item| !item.is_empty()) {
-        Some(item) => allowed.contains(&item.to_lowercase()),
-        None => ignore_blank,
+    // 行值 "*" 表示「该维度适用于全部取值」（rust-src、rust-mingw 在快照里
+    // host/target 都是 "*"），必须放行；否则一旦指定了具体平台，这些单行
+    // 制品会被三维 AND 判为不命中而漏导。
+    if let Some(item) = value.map(str::trim).filter(|item| !item.is_empty()) {
+        if item == presets::PRESET_WILDCARD {
+            return true;
+        }
+        return allowed.contains(&item.to_lowercase());
     }
+    ignore_blank
 }
 
 fn contains_any(allowed: &BTreeSet<String>, file_name: &str) -> bool {
@@ -1109,6 +1115,26 @@ mod tests {
         .expect("all 预设应可构造");
         // rust-src 的 host/target 在库中记为 "*"，通配放行后必须命中。
         assert!(selector.includes_package("1.75.0", Some("*"), Some("*"), "rust-src"));
+    }
+
+    #[test]
+    fn concrete_platform_keeps_star_rows() {
+        let selector = RustupVersionChainSelector::of(&[RustupVersionChainSelection {
+            version: "1.75.0".to_owned(),
+            scope: Some(CHAIN_SCOPE_SELECTED),
+            host_triples: vec!["x86_64-unknown-linux-gnu".to_owned()],
+            ..Default::default()
+        }])
+        .expect("具体平台选择应可构造");
+        // 具体平台下也要带上 host/target 记为 "*" 的单行制品（rust-src、rust-mingw）。
+        assert!(selector.includes_matrix("1.75.0", Some("*"), Some("*"), "rust-src"));
+        // 交叉行仍然是 host 维度的真实取值，不属于所选平台，保持不命中。
+        assert!(!selector.includes_matrix(
+            "1.75.0",
+            Some("aarch64-apple-darwin"),
+            Some("aarch64-apple-darwin"),
+            "rust-std"
+        ));
     }
 
     #[test]

@@ -62,8 +62,9 @@ src/views/       按业务域分目录的页面
 - 下载断点续传统一走 `src/api/download.ts` 与 `src/utils/downloadResume.ts`（键前缀 `rust-rsp-download-resume:`，有效期 `DOWNLOAD_RESUME_TTL_MS = 24 * 60 * 60 * 1000`）：仅 GET 且无请求体的下载可续传，靠 `Range` + `If-Range` 配合 ETag 与总长校验；POST 导出每次生成新包，禁止续传。
 - 二进制下载用 `saveDownload({ formData })` 提交 multipart（如本地打包）：`download.ts` 的流式与 Blob 兜底两条路径都必须原样透传 `formData`，且不得手动设置 `Content-Type`（boundary 由浏览器生成，手写会导致服务端解析不到任何文件、返回 400）。
 - 版本类下拉的候选项必须来自服务端已有数据：rustup 导出/导入版本取自 `fetchAllRustupSnapshots()` 汇总的已同步快照版本，同步任务的目标版本取自版本目录 `fetchRustupSyncVersionOptions()`（`GET /api/rustup/releases`，只含 `available = true` 的记录）。导出与同步任务侧禁止 `allow-create` 让人手填不存在的版本；只有导入侧允许手填，因为包内版本可能尚未同步到本地。
-- 目标平台 / 组件列表的候选项统一来自 `GET /api/rustup/catalog`（`src/api/rustup.ts` 的 `fetchRustupCatalog`，模块内缓存一次 Promise），导出页的平台组、组件组、压缩格式、提升 channel 也由该端点下发；`RustupTransferPage.vue` 里的 `FALLBACK_*` 常量只作目录不可用时的兜底，禁止在页面里手抄 triple 或新增预设常量。
+- 目标平台 / 组件列表的候选项统一来自 `GET /api/rustup/catalog`（`src/api/rustup.ts` 的 `fetchRustupCatalog`，模块内缓存一次 Promise），导出页的平台范围、组件组、压缩格式、提升 channel 也由该端点下发；`RustupTransferPage.vue` 里的 `FALLBACK_*` 常量只作目录不可用时的兜底，禁止在页面里手抄 triple 或新增预设常量。
 - 同步任务的「目标平台」统一用 `src/components/PlatformPicker.vue`：候选项来自 `GET /api/rustup/catalog` 的 `platforms`（每项含 `triple/arch/system/environment` 与 `rustupInit` 标记），按「系统 → CPU 架构 → ABI」三级分组勾选，已选项在下方以可关闭标签展示。**Host 与目标平台是同一份选择**：页面只维护一个 `string[]`，提交时同时写入 `targetTriples` 与 `hostTriples`，禁止再加单值 `target` 字段或独立的「Host 列表」输入项。
+- 导出页的「平台范围」同样复用 `PlatformPicker`：仅在「指定版本」模式下可用（`mode !== 2` 时传 `disabled`），勾选结果写入每个 `versionSelections[].hostTriples`，不再使用后端的 `platformPresets` 预设名。
 - `rustupInit === false` 的平台不提供 `rustup-init`，只参与文件过滤，update-root 预缓存会自动跳过；页面用标签标注即可，不要在前端自行过滤掉这些平台。
 - 版本目录的候选列表按需加载：页面首次打开对话框时调用一次并缓存到页面内（如 `versionsLoaded` 标志），不要在每次开对话框时重复请求上百条记录。
 - 轮询统一使用 `window.setInterval` + `onBeforeUnmount` 清理，禁止遗留定时器。

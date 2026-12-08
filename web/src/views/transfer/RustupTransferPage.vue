@@ -25,7 +25,7 @@
           <div class="section-bar">
             <div class="section-text">
               <h4>导出范围</h4>
-              <p>全量导出忽略版本列表；指定版本模式只导出选中的版本链，版本来自已同步的快照，可多选。平台组与组件组按版本链生效，需先切到「指定版本」。单卷上限仅对多卷导出与导出任务生效。</p>
+              <p>全量导出忽略版本列表；指定版本模式只导出选中的版本链，版本来自已同步的快照，可多选。平台范围与组件组按版本链生效，需先切到「指定版本」。单卷上限仅对多卷导出与导出任务生效。</p>
             </div>
           </div>
           <el-form :inline="true" label-width="110px" class="query-form">
@@ -70,23 +70,17 @@
             <el-form-item label="包含通道指针">
               <el-switch v-model="exportSelection.includeChannelPointers" />
             </el-form-item>
-            <el-form-item label="平台组">
-              <el-select
-                v-model="platformPresets"
-                multiple
-                collapse-tags
-                collapse-tags-tooltip
-                :disabled="exportSelection.mode !== 2"
-                placeholder="不选表示全部平台"
-                style="width: 260px"
-              >
-                <el-option
-                  v-for="item in platformPresetOptions"
-                  :key="item.value"
-                  :label="item.label"
-                  :value="item.value"
+            <el-form-item label="平台范围" class="platform-field">
+              <div class="platform-field-body">
+                <PlatformPicker
+                  v-model="exportPlatforms"
+                  :platforms="platformOptions"
+                  :loading="catalogLoading"
+                  :disabled="exportSelection.mode !== 2"
+                  placeholder="未选择平台，表示不限平台"
                 />
-              </el-select>
+                <span class="field-hint">按系统 / CPU 架构 / ABI 分组勾选，可逐个移除；选中平台写入版本链的 Host 过滤，仅在「指定版本」模式下生效</span>
+              </div>
             </el-form-item>
             <el-form-item label="组件组">
               <el-select
@@ -461,6 +455,7 @@ import {
   uploadRustupVolumeInChunks
 } from '@/api/rustupBundle';
 import { AUTO_CHUNK_UPLOAD_THRESHOLD } from '@/api/chunkUpload';
+import PlatformPicker from '@/components/PlatformPicker.vue';
 import {
   createRustupExportTask,
   downloadRustupExportArtifact,
@@ -488,6 +483,7 @@ import type {
   RustupRepositoryImportSelection,
   RustupMultiVolumeManifest,
   RustupVersionChainSelection,
+  RustupPlatformResponse,
   RustupRepositoryMultiVolumeExportResponse,
   RustupSnapshotImportResponse
 } from '@/api/types';
@@ -504,23 +500,6 @@ defineOptions({ name: 'RustupTransferPage' });
 
 /** 导出任务轮询间隔（毫秒）。 */
 const TASK_POLL_INTERVAL = 2000;
-
-/**
- * 平台组预设兜底值，仅在候选值目录不可用时使用；
- * 正常情况下由 `GET /api/rustup/catalog` 下发（见 `loadCatalog`）。
- */
-const FALLBACK_PLATFORM_PRESET_OPTIONS = [
-  { value: 'all', label: '全部平台' },
-  { value: 'linux-x86_64', label: 'Linux x86_64' },
-  { value: 'linux-aarch64', label: 'Linux aarch64' },
-  { value: 'linux-other', label: 'Linux 其它架构' },
-  { value: 'windows-x86_64', label: 'Windows x86_64' },
-  { value: 'windows-aarch64', label: 'Windows aarch64' },
-  { value: 'windows-x86', label: 'Windows x86' },
-  { value: 'macos', label: 'macOS' },
-  { value: 'bsd-solaris', label: 'BSD / Solaris' },
-  { value: 'wasm', label: 'WASM' }
-];
 
 /** 组件组预设兜底值。 */
 const FALLBACK_COMPONENT_PRESET_OPTIONS = [
@@ -543,8 +522,10 @@ const FALLBACK_PROMOTE_CHANNEL_OPTIONS = [
   { value: 'nightly', label: 'nightly' }
 ];
 
-/** 平台组选项，优先后端下发的候选值目录。 */
-const platformPresetOptions = ref(FALLBACK_PLATFORM_PRESET_OPTIONS);
+/** 平台候选明细，来自 `GET /api/rustup/catalog` 的 platforms 字段。 */
+const platformOptions = ref<RustupPlatformResponse[]>([]);
+/** 平台候选是否正在加载。 */
+const catalogLoading = ref(false);
 /** 组件组选项。 */
 const componentPresetOptions = ref(FALLBACK_COMPONENT_PRESET_OPTIONS);
 /** 压缩格式选项。 */
@@ -552,13 +533,12 @@ const archiveFormatOptions = ref(FALLBACK_ARCHIVE_FORMAT_OPTIONS);
 /** 提升 channel 选项。 */
 const promoteChannelOptions = ref(FALLBACK_PROMOTE_CHANNEL_OPTIONS);
 
-/** 拉取候选值目录并替换四个下拉的选项；失败时保留兜底常量。 */
+/** 拉取候选值目录并替换下拉与平台树的选项；失败时保留兜底常量。 */
 async function loadCatalog(): Promise<void> {
+  catalogLoading.value = true;
   try {
     const catalog = await fetchRustupCatalog();
-    if (catalog.platformPresets?.length) {
-      platformPresetOptions.value = catalog.platformPresets.map((item) => ({ value: item.name, label: item.label }));
-    }
+    platformOptions.value = catalog.platforms ?? [];
     if (catalog.componentPresets?.length) {
       componentPresetOptions.value = catalog.componentPresets.map((item) => ({ value: item.name, label: item.label }));
     }
@@ -570,6 +550,8 @@ async function loadCatalog(): Promise<void> {
     }
   } catch {
     // 目录不可用时继续用兜底常量，不阻塞导入导出。
+  } finally {
+    catalogLoading.value = false;
   }
 }
 
@@ -636,8 +618,8 @@ const exportSelection = reactive<RustupRepositoryExportSelection>({
   archiveFormats: ['xz']
 });
 
-/** 导出时勾选的平台组预设，仅「指定版本」模式下生效。 */
-const platformPresets = ref<string[]>([]);
+/** 导出时勾选的平台（triple 列表），仅「指定版本」模式下生效，写入版本链的 hostTriples。 */
+const exportPlatforms = ref<string[]>([]);
 /** 导出时勾选的组件组预设，仅「指定版本」模式下生效。 */
 const componentPresets = ref<string[]>([]);
 /** 是否正在预检体积。 */
@@ -798,18 +780,18 @@ function dismissResumeRecord(): void {
   resumeStale.value = false;
 }
 
-/** 按已选版本与预设构造版本链选择；未勾选预设时返回空数组表示不限制。 */
+/** 按已选版本与平台/组件构造版本链选择；两者都未选时返回空数组表示不限制。 */
 function currentVersionSelections(): RustupVersionChainSelection[] {
   if (exportSelection.mode !== 2 || !exportSelection.versions?.length) {
     return [];
   }
-  if (!platformPresets.value.length && !componentPresets.value.length) {
+  if (!exportPlatforms.value.length && !componentPresets.value.length) {
     return [];
   }
   return exportSelection.versions.map((version) => ({
     version,
     scope: 2,
-    platformPresets: [...platformPresets.value],
+    hostTriples: [...exportPlatforms.value],
     componentPresets: [...componentPresets.value]
   }));
 }
@@ -1302,5 +1284,18 @@ onBeforeUnmount(stopTaskPolling);
 <style scoped lang="scss">
 .import-source {
   margin-bottom: 12px;
+}
+
+/* 平台树需要整行宽度，避免和后面的条件项挤在一起。 */
+.platform-field {
+  width: 100%;
+}
+
+.platform-field-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 100%;
+  min-width: 520px;
 }
 </style>
