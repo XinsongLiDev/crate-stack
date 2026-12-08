@@ -63,7 +63,13 @@ src/views/       按业务域分目录的页面
 - 二进制下载用 `saveDownload({ formData })` 提交 multipart（如本地打包）：`download.ts` 的流式与 Blob 兜底两条路径都必须原样透传 `formData`，且不得手动设置 `Content-Type`（boundary 由浏览器生成，手写会导致服务端解析不到任何文件、返回 400）。
 - 版本类下拉的候选项必须来自服务端已有数据：rustup 导出/导入版本取自 `fetchAllRustupSnapshots()` 汇总的已同步快照版本，同步任务的目标版本取自版本目录 `fetchRustupSyncVersionOptions()`（`GET /api/rustup/releases`，只含 `available = true` 的记录）。导出与同步任务侧禁止 `allow-create` 让人手填不存在的版本；只有导入侧允许手填，因为包内版本可能尚未同步到本地。
 - 目标平台 / 组件列表的候选项统一来自 `GET /api/rustup/catalog`（`src/api/rustup.ts` 的 `fetchRustupCatalog`，模块内缓存一次 Promise），导出页的平台范围、组件组、压缩格式、提升 channel 也由该端点下发；`RustupTransferPage.vue` 里的 `FALLBACK_*` 常量只作目录不可用时的兜底，禁止在页面里手抄 triple 或新增预设常量。
-- 同步任务的「目标平台」统一用 `src/components/PlatformPicker.vue`：候选项来自 `GET /api/rustup/catalog` 的 `platforms`（每项含 `triple/arch/system/environment` 与 `rustupInit` 标记）。交互是**点击触发条弹出选择面板**，而不是把多选框平铺在表单里：面板上方是关键字搜索与「常用」快捷项，下方是「系统 → 架构 → ABI」三列联动列表（系统列与架构列显示 `已选/总数`，架构行 hover 出现「全选/取消」，ABI 行是勾选态的叶子节点）；选中结果在触发条下方以可关闭标签展示（超过 6 个折叠为「+N」，可展开与全部收起）。`rustupInit === false` 的叶子带「无 rustup-init」角标。**Host 与目标平台是同一份选择**：页面只维护一个 `string[]`，提交时同时写入 `targetTriples` 与 `hostTriples`，禁止再加单值 `target` 字段或独立的「Host 列表」输入项。弹层内容挂在 `body` 下，与之相关的样式（`.platform-picker-popper`）必须写在组件的非 scoped `<style>` 块里，页面不要另行覆盖。
+- 同步任务的「目标平台」统一用 `src/components/PlatformPicker.vue`：候选项来自 `GET /api/rustup/catalog` 的 `platforms`（每项含 `triple/arch/system/environment` 与 `rustupInit` 标记）。
+  组件本体是**一个 `el-cascader`（`multiple` + `filterable` + `checkStrictly: false` + `emitPath: false`）**，点击触发条弹出选择面板，而不是把多选框平铺在表单里；`v-model` 直接是 `string[]`（triple 列表），不要在外层再拼接路径。
+  面板结构：`#header` 放「常用」快捷项与检索提示；主体是「系统 → 架构 → ABI」三列联动（系统列、架构列行尾显示 `已选/总数`，父节点勾选等于整组级联勾选，ABI 行是叶子），未知系统归入「未知 / 通用」，裸机归入「裸机 (none)」；`#footer` 显示「已选 N 个平台 · 共 N 个候选」并提供清空与完成。
+  检索走 `filter-method`：关键字按空白切分、全部命中才保留，匹配范围是 `triple/arch/system/systemLabel/environment/environmentLabel`，因此「linux musl」「wasm」「riscv」都能直接筛出叶子建议项（`#suggestion-item` 里带完整 triple 与「已选」标记）。
+  选中结果在触发条内以可关闭标签展示（`TAG_VISIBLE_LIMIT = 3`，超出折叠为可点击的「+N」）；`rustupInit === false` 的叶子带「无 rustup-init」角标。
+  **Host 与目标平台是同一份选择**：页面只维护一个 `string[]`，提交时同时写入 `targetTriples` 与 `hostTriples`，禁止再加单值 `target` 字段或独立的「Host 列表」输入项。
+  弹层挂在 `body` 下，尺寸与列宽只能写在组件的非 scoped `<style>` 块里：`.platform-picker-popper` 宽 `960px`（`max-width: calc(100vw - 32px)`，`<1024px` 时收窄为视口宽减 32px）、`.el-cascader-panel { width: 100% }`、系统列 `262px` / 架构列 `234px` / ABI 列自适应、列表高度 `400px`。页面不要另行覆盖这些样式。
 - 导出页的「平台范围」同样复用 `PlatformPicker`：仅在「指定版本」模式下可用（`mode !== 2` 时传 `disabled`），勾选结果写入每个 `versionSelections[].hostTriples`，不再使用后端的 `platformPresets` 预设名。
 - `rustupInit === false` 的平台不提供 `rustup-init`，只参与文件过滤，update-root 预缓存会自动跳过；页面用标签标注即可，不要在前端自行过滤掉这些平台。
 - 版本目录的候选列表按需加载：页面首次打开对话框时调用一次并缓存到页面内（如 `versionsLoaded` 标志），不要在每次开对话框时重复请求上百条记录。

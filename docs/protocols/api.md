@@ -275,7 +275,7 @@
 
 ### 候选值目录
 
-同步任务的「目标平台」（多选，同一份选择同时写入 `targetTriples` 与 `hostTriples`）、「组件列表」，以及导出页的平台范围（勾选结果直接写入 `versionSelections[].hostTriples`）、组件组、压缩格式、提升 channel，候选项统一由该端点下发，前端不手抄 triple 与预设常量。前端以「系统 → 架构 → ABI」三列联动面板呈现 `platforms`，勾选结果按面板顺序写回请求字段。
+同步任务的「目标平台」（多选，同一份选择同时写入 `targetTriples` 与 `hostTriples`）、「组件列表」，以及导出页的平台范围（勾选结果直接写入 `versionSelections[].hostTriples`）、组件组、压缩格式、提升 channel，候选项统一由该端点下发，前端不手抄 triple 与预设常量。前端用 `PlatformPicker`（`el-cascader` + `filterable`）以「系统 → 架构 → ABI」三列联动面板呈现 `platforms`，支持按系统、架构、ABI 或 triple 多关键字检索，勾选结果按面板顺序写回请求字段。
 
 - `hosts`、`targets`、`components`：`rustup_target_matrix` 全表（不限快照）在 `available = true` 下的去重取值，`trim` 后去空、剔除通配值 `*`，按字典序升序。
 - `platforms`：`targets` 的三维拆解，与 `targets` 一一对应且顺序一致。每项为 `{triple, arch, system, systemLabel, environment, environmentLabel, rustupInit}`：`arch` 取 triple 第一段；`system` 取**从右向左第一个已知系统段**（例如 `aarch64-linux-android` 的 system 为 `android`，`x86_64-fortanix-unknown-sgx` 为 `sgx`），未命中回退 `unknown`；`environment` 为系统段之后的部分，为空时取 `default`。`rustupInit` 表示该平台在 `static.rust-lang.org/rustup/dist/{triple}/` 下是否存在 `rustup-init`（Windows 为 `rustup-init.exe`），仅这些平台可用于 update-root 预缓存。

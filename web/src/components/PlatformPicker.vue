@@ -1,153 +1,116 @@
 <template>
   <div class="platform-picker" :class="{ 'is-disabled': disabled }">
-    <el-popover
-      v-model:visible="panelVisible"
+    <el-cascader
+      ref="cascaderRef"
+      class="platform-cascader"
+      :model-value="modelValue"
+      :options="optionTree"
+      :props="cascaderProps"
+      :placeholder="placeholder"
       :disabled="disabled"
-      placement="bottom-start"
-      trigger="click"
-      :width="660"
-      :show-arrow="false"
+      :clearable="!disabled"
+      filterable
+      :filter-method="filterNode"
+      :debounce="200"
+      separator=" · "
+      :show-all-levels="true"
       popper-class="platform-picker-popper"
+      @update:model-value="onUpdate"
     >
-      <template #reference>
-        <div class="platform-trigger" :class="{ 'is-open': panelVisible, 'is-empty': !modelValue.length }">
-          <span class="platform-trigger-text">{{ triggerText }}</span>
-          <el-icon class="platform-trigger-arrow"><ArrowDown /></el-icon>
+      <template #default="{ data }">
+        <span class="platform-node">
+          <template v-if="platformOf(data)">
+            <span class="platform-node-label">{{ platformOf(data).environmentLabel }}</span>
+            <span class="platform-node-triple">{{ platformOf(data).triple }}</span>
+            <el-tag
+              v-if="!platformOf(data).rustupInit"
+              size="small"
+              type="warning"
+              effect="plain"
+              class="platform-node-tag"
+            >
+              无 rustup-init
+            </el-tag>
+          </template>
+          <template v-else>
+            <span class="platform-node-label">{{ data.label }}</span>
+            <span class="platform-node-count">{{ countOf(data) }}</span>
+          </template>
+        </span>
+      </template>
+
+      <template #suggestion-item="{ item }">
+        <span class="platform-suggest">
+          <span class="platform-suggest-main">{{ describe(item.data) }}</span>
+          <span class="platform-suggest-triple">{{ (platformOf(item.data) || {}).triple }}</span>
+          <el-tag v-if="platformOf(item.data) && selectedSet.has(platformOf(item.data).triple)" size="small" type="primary" effect="plain">
+            已选
+          </el-tag>
+        </span>
+      </template>
+
+      <template #tag="{ data }">
+        <el-tag
+          v-for="tag in visibleTags(data)"
+          :key="tag.key"
+          size="small"
+          :closable="!disabled"
+          :disable-transitions="true"
+          :title="tagTitle(tag)"
+          class="platform-tag"
+          @close="removeTriple(tag.node && tag.node.data)"
+        >
+          {{ tagLabel(tag) }}
+        </el-tag>
+        <el-tag
+          v-if="data.length > TAG_VISIBLE_LIMIT"
+          size="small"
+          type="info"
+          effect="plain"
+          class="platform-tag"
+          :title="hiddenTitle(data)"
+          @click.stop="openPanel"
+        >
+          +{{ data.length - TAG_VISIBLE_LIMIT }}
+        </el-tag>
+      </template>
+
+      <template #header>
+        <div class="platform-head">
+          <span class="platform-head-label">常用</span>
+          <el-check-tag
+            v-for="item in quickPicks"
+            :key="item.triple"
+            :checked="selectedSet.has(item.triple)"
+            class="platform-head-item"
+            @change="toggle(item.triple)"
+          >
+            {{ item.label }}
+          </el-check-tag>
+          <span class="platform-head-hint">支持按系统、架构、ABI 或 triple 检索，空格分隔多个关键字</span>
         </div>
       </template>
 
-      <div class="platform-panel">
-        <div class="platform-panel-head">
-          <el-input
-            v-model="keyword"
-            size="small"
-            clearable
-            placeholder="搜索系统、架构、ABI 或 triple"
-            :prefix-icon="'Search'"
-            style="width: 240px"
-          />
-          <span class="platform-panel-hint">按「系统 → 架构 → ABI」逐级选择，可多选</span>
-        </div>
-
-        <div v-if="loading && !platforms.length" class="platform-panel-empty">候选平台加载中…</div>
-        <div v-else-if="!platforms.length" class="platform-panel-empty">尚未同步任何快照，暂无平台候选</div>
-
-        <template v-else>
-          <div v-if="!keyword.trim()" class="platform-quick">
-            <span class="platform-quick-label">常用</span>
-            <el-check-tag
-              v-for="item in quickPicks"
-              :key="item.triple"
-              :checked="selectedSet.has(item.triple)"
-              class="platform-quick-item"
-              @change="toggle(item.triple)"
-            >
-              {{ item.label }}
-            </el-check-tag>
-          </div>
-
-          <div v-if="!keyword.trim()" class="platform-panel-body">
-            <ul class="platform-col platform-col-system">
-              <li
-                v-for="system in groups"
-                :key="system.key"
-                class="platform-col-item"
-                :class="{ 'is-active': currentSystem && currentSystem.key === system.key }"
-                @click="selectSystem(system.key)"
-              >
-                <span class="platform-col-label" :title="system.label">{{ system.label }}</span>
-                <span class="platform-col-count">{{ system.selected }}/{{ system.total }}</span>
-              </li>
-            </ul>
-
-            <ul class="platform-col platform-col-arch">
-              <li
-                v-for="arch in currentSystem ? currentSystem.archs : []"
-                :key="arch.key"
-                class="platform-col-item"
-                :class="{ 'is-active': currentArch && currentArch.key === arch.key }"
-                @click="selectArch(arch.key)"
-              >
-                <span class="platform-col-label" :title="arch.key">{{ arch.key }}</span>
-                <span class="platform-col-count">{{ arch.selected }}/{{ arch.total }}</span>
-                <button
-                  type="button"
-                  class="platform-col-action"
-                  :title="arch.selected === arch.total ? '取消本架构全部平台' : '选中本架构全部平台'"
-                  @click.stop="toggleArch(arch)"
-                >
-                  {{ arch.selected === arch.total && arch.total > 0 ? '取消' : '全选' }}
-                </button>
-              </li>
-              <li v-if="!currentSystem" class="platform-col-item is-empty">无可用架构</li>
-            </ul>
-
-            <ul class="platform-col platform-col-abi">
-              <li
-                v-for="item in currentArch ? currentArch.leaves : []"
-                :key="item.triple"
-                class="platform-abi"
-                :class="{ 'is-selected': selectedSet.has(item.triple) }"
-                @click="toggle(item.triple)"
-              >
-                <el-icon class="platform-abi-check"><Check /></el-icon>
-                <span class="platform-abi-text">
-                  <span class="platform-abi-label">{{ environmentLabel(item) }}</span>
-                  <span class="platform-abi-triple">{{ item.triple }}</span>
-                </span>
-                <el-tag v-if="!item.rustupInit" size="small" type="warning" effect="plain">无 rustup-init</el-tag>
-              </li>
-              <li v-if="!currentArch" class="platform-abi is-empty">无可用平台</li>
-            </ul>
-          </div>
-
-          <ul v-else class="platform-search">
-            <li
-              v-for="item in searchResults"
-              :key="item.triple"
-              class="platform-search-item"
-              :class="{ 'is-selected': selectedSet.has(item.triple) }"
-              @click="toggle(item.triple)"
-            >
-              <el-icon class="platform-abi-check"><Check /></el-icon>
-              <span class="platform-search-text">{{ describeTriple(item) }}</span>
-              <span class="platform-abi-triple">{{ item.triple }}</span>
-            </li>
-            <li v-if="!searchResults.length" class="platform-abi is-empty">没有匹配的平台</li>
-          </ul>
-        </template>
-
-        <div class="platform-panel-foot">
-          <span class="platform-panel-count">已选 {{ modelValue.length }} 个平台</span>
-          <span class="platform-panel-spacer" />
+      <template #footer>
+        <div class="platform-foot">
+          <span class="platform-foot-count">已选 {{ modelValue.length }} 个平台</span>
+          <span class="platform-foot-total">共 {{ platforms.length }} 个候选</span>
+          <span class="platform-foot-spacer" />
           <el-button link type="primary" :disabled="!modelValue.length" @click="clearAll">清空</el-button>
-          <el-button size="small" type="primary" @click="panelVisible = false">完成</el-button>
+          <el-button size="small" type="primary" @click="closePanel">完成</el-button>
         </div>
-      </div>
-    </el-popover>
+      </template>
 
-    <div v-if="modelValue.length" class="platform-tags">
-      <el-tag
-        v-for="triple in visibleTags"
-        :key="triple"
-        :closable="!disabled"
-        type="info"
-        :disable-transitions="true"
-        @close="removeOne(triple)"
-      >
-        {{ describe(triple) }}
-      </el-tag>
-      <el-tag v-if="hiddenCount > 0" type="info" effect="plain" class="platform-tags-more" @click="showAll = true">
-        +{{ hiddenCount }}
-      </el-tag>
-      <el-button v-if="showAll" link type="primary" @click="showAll = false">全部收起</el-button>
-    </div>
-    <span v-else class="platform-tags-empty">{{ placeholder }}</span>
+      <template #empty>
+        <div class="platform-empty">{{ loading ? '候选平台加载中…' : '没有匹配的平台' }}</div>
+      </template>
+    </el-cascader>
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue';
+import { computed, ref } from 'vue';
+import type { CascaderInstance, CascaderOption } from 'element-plus';
 import type { RustupPlatformResponse } from '@/api/types';
 
 defineOptions({ name: 'PlatformPicker' });
@@ -168,8 +131,8 @@ const props = withDefaults(
 
 const emit = defineEmits<{ (event: 'update:modelValue', value: string[]): void }>();
 
-/** 标签行默认展示数量，超出折叠为「+N」。 */
-const TAG_VISIBLE_LIMIT = 6;
+/** 触发条上最多平铺几个标签，超出折叠为「+N」。 */
+const TAG_VISIBLE_LIMIT = 3;
 
 /** 常用平台快捷项：离线导出最常见的几类目标。 */
 const QUICK_PICKS: { label: string; triple: string }[] = [
@@ -181,479 +144,393 @@ const QUICK_PICKS: { label: string; triple: string }[] = [
   { label: 'macOS aarch64', triple: 'aarch64-apple-darwin' }
 ];
 
-interface ArchGroup {
-  key: string;
-  total: number;
-  selected: number;
-  leaves: RustupPlatformResponse[];
-}
+type OptionKind = 'system' | 'arch' | 'leaf';
 
-interface SystemGroup {
-  key: string;
+interface PlatformOption extends CascaderOption {
+  value: string;
   label: string;
-  total: number;
-  selected: number;
-  archs: ArchGroup[];
+  kind: OptionKind;
+  /** 系统键，仅 system / arch 级用于聚合计数。 */
+  system?: string;
+  /** 架构名，仅 arch / leaf 级使用。 */
+  arch?: string;
+  /** 叶子节点对应的候选明细。 */
+  platform?: RustupPlatformResponse;
+  children?: PlatformOption[];
 }
 
-const panelVisible = ref(false);
-const keyword = ref('');
-const showAll = ref(false);
-const activeSystem = ref('');
-const activeArch = ref('');
+const cascaderRef = ref<CascaderInstance>();
 
-const selectedSet = computed(() => new Set(props.modelValue));
-const platformIndex = computed(() => {
-  const index = new Map<string, RustupPlatformResponse>();
-  for (const item of props.platforms) {
-    index.set(item.triple, item);
-  }
-  return index;
-});
+/** 三级联动：系统 → 架构 → triple；emitPath 关闭后 v-model 直接是 triple 字符串。 */
+const cascaderProps = {
+  multiple: true,
+  checkStrictly: false,
+  emitPath: false,
+  expandTrigger: 'click' as const,
+  label: 'label',
+  value: 'value',
+  children: 'children'
+};
 
-/** 按「系统 → 架构」两级聚合候选，统计总数与已选数。 */
-const groups = computed<SystemGroup[]>(() => {
-  const systems = new Map<string, SystemGroup>();
+const collator = new Intl.Collator('en');
+
+/** 系统 → 架构 → 平台 三级选项树，顺带按展示名排序。 */
+const optionTree = computed<PlatformOption[]>(() => {
+  const systems = new Map<string, { label: string; archs: Map<string, RustupPlatformResponse[]> }>();
   for (const item of props.platforms) {
     let system = systems.get(item.system);
     if (!system) {
-      system = { key: item.system, label: item.systemLabel || item.system, total: 0, selected: 0, archs: [] };
+      system = { label: item.systemLabel || item.system, archs: new Map() };
       systems.set(item.system, system);
     }
-    let arch = system.archs.find((entry) => entry.key === item.arch);
-    if (!arch) {
-      arch = { key: item.arch, total: 0, selected: 0, leaves: [] };
-      system.archs.push(arch);
-    }
-    arch.leaves.push(item);
-    arch.total += 1;
-    system.total += 1;
-    if (selectedSet.value.has(item.triple)) {
-      arch.selected += 1;
-      system.selected += 1;
+    const bucket = system.archs.get(item.arch);
+    if (bucket) {
+      bucket.push(item);
+    } else {
+      system.archs.set(item.arch, [item]);
     }
   }
-  const collator = new Intl.Collator('en');
-  const list = [...systems.values()];
-  for (const system of list) {
-    for (const arch of system.archs) {
-      arch.leaves.sort((left, right) => collator.compare(left.triple, right.triple));
-    }
-    system.archs.sort((left, right) => collator.compare(left.key, right.key));
-  }
-  return list.sort((left, right) => collator.compare(left.label, right.label));
+  return [...systems.entries()]
+    .sort((a, b) => collator.compare(a[1].label, b[1].label))
+    .map(([systemKey, system]) => ({
+      value: 'system:' + systemKey,
+      label: system.label,
+      kind: 'system' as const,
+      system: systemKey,
+      children: [...system.archs.entries()]
+        .sort((a, b) => collator.compare(a[0], b[0]))
+        .map(([arch, leaves]) => ({
+          value: 'arch:' + systemKey + ':' + arch,
+          label: arch,
+          kind: 'arch' as const,
+          system: systemKey,
+          arch,
+          children: leaves
+            .slice()
+            .sort((a, b) => collator.compare(a.environmentLabel || a.environment, b.environmentLabel || b.environment))
+            .map((item) => ({
+              value: item.triple,
+              label: item.environmentLabel || item.environment,
+              kind: 'leaf' as const,
+              platform: item
+            }))
+        }))
+    }));
 });
 
-const currentSystem = computed<SystemGroup | undefined>(
-  () => groups.value.find((entry) => entry.key === activeSystem.value) ?? groups.value[0]
-);
-const currentArch = computed<ArchGroup | undefined>(
-  () => currentSystem.value?.archs.find((entry) => entry.key === activeArch.value) ?? currentSystem.value?.archs[0]
-);
+const selectedSet = computed(() => new Set(props.modelValue));
+
+interface CountPair {
+  selected: number;
+  total: number;
+}
+
+/** 系统与架构行右侧的「已选/总数」，由已选 triple 反查聚合。 */
+const stats = computed(() => {
+  const bySystem = new Map<string, CountPair>();
+  const byArch = new Map<string, CountPair>();
+  const selectedBySystem = new Map<string, number>();
+  const selectedByArch = new Map<string, number>();
+  for (const triple of props.modelValue) {
+    const item = platformIndex.value.get(triple);
+    if (!item) continue;
+    selectedBySystem.set(item.system, (selectedBySystem.get(item.system) ?? 0) + 1);
+    const archKey = item.system + '|' + item.arch;
+    selectedByArch.set(archKey, (selectedByArch.get(archKey) ?? 0) + 1);
+  }
+  for (const item of props.platforms) {
+    const archKey = item.system + '|' + item.arch;
+    push(bySystem, item.system);
+    push(byArch, archKey);
+  }
+  for (const [key, count] of selectedBySystem) {
+    const pair = bySystem.get(key);
+    if (pair) pair.selected = count;
+  }
+  for (const [key, count] of selectedByArch) {
+    const pair = byArch.get(key);
+    if (pair) pair.selected = count;
+  }
+  return { bySystem, byArch };
+});
+
+const platformIndex = computed(() => {
+  const map = new Map<string, RustupPlatformResponse>();
+  for (const item of props.platforms) map.set(item.triple, item);
+  return map;
+});
+
+function push(map: Map<string, CountPair>, key: string): void {
+  const pair = map.get(key);
+  if (pair) {
+    pair.total += 1;
+  } else {
+    map.set(key, { selected: 0, total: 1 });
+  }
+}
+
+/** 叶子节点返回候选明细，系统与架构节点返回 undefined。 */
+function platformOf(data: CascaderOption): RustupPlatformResponse | undefined {
+  return (data as PlatformOption).platform;
+}
+
+function countOf(data: CascaderOption): string {
+  const option = data as PlatformOption;
+  const pair =
+    option.kind === 'system'
+      ? stats.value.bySystem.get(String(option.system))
+      : stats.value.byArch.get(String(option.system) + '|' + String(option.arch));
+  if (!pair) return '';
+  return pair.selected + '/' + pair.total;
+}
 
 const quickPicks = computed(() => QUICK_PICKS.filter((item) => platformIndex.value.has(item.triple)));
 
-const triggerText = computed(() => {
-  if (!props.modelValue.length) {
-    return props.placeholder;
-  }
-  const head = props.modelValue
-    .slice(0, 2)
-    .map((triple) => describe(triple))
-    .join('、');
-  return props.modelValue.length > 2 ? '已选 ' + props.modelValue.length + ' 个平台：' + head + ' 等' : head;
-});
-
-const visibleTags = computed(() => (showAll.value ? props.modelValue : props.modelValue.slice(0, TAG_VISIBLE_LIMIT)));
-const hiddenCount = computed(() => (showAll.value ? 0 : Math.max(0, props.modelValue.length - TAG_VISIBLE_LIMIT)));
-
-const searchResults = computed<RustupPlatformResponse[]>(() => {
-  const needle = keyword.value.trim().toLowerCase();
-  if (!needle) {
-    return [];
-  }
-  return props.platforms.filter((item) =>
-    (item.triple + ' ' + item.arch + ' ' + item.system + ' ' + item.systemLabel + ' ' + item.environment + ' ' + item.environmentLabel)
-      .toLowerCase()
-      .includes(needle)
-  );
-});
-
-/** 首次打开面板时的默认系统：优先已选项所在系统，其次 Linux。 */
-function preferredSystem(): string {
-  for (const triple of props.modelValue) {
-    const system = platformIndex.value.get(triple)?.system;
-    if (system && groups.value.some((entry) => entry.key === system)) {
-      return system;
-    }
-  }
-  if (groups.value.some((entry) => entry.key === 'linux')) {
-    return 'linux';
-  }
-  return groups.value[0]?.key ?? '';
-}
-
-/** 维护当前激活的「系统 / 架构」，候选变化后自动落回有效值。 */
-function ensureActive(): void {
-  if (!groups.value.some((entry) => entry.key === activeSystem.value)) {
-    activeSystem.value = preferredSystem();
-  }
-  const system = currentSystem.value;
-  if (!system) {
-    activeArch.value = '';
-    return;
-  }
-  if (!system.archs.some((entry) => entry.key === activeArch.value)) {
-    activeArch.value = system.archs[0]?.key ?? '';
-  }
-}
-
-watch(() => props.platforms, ensureActive, { immediate: true });
-watch(panelVisible, (open) => {
-  if (open) {
-    ensureActive();
-  }
-});
-watch(keyword, (value) => {
-  if (!value.trim()) {
-    ensureActive();
-  }
-});
-
-function selectSystem(key: string): void {
-  activeSystem.value = key;
-  activeArch.value = groups.value.find((entry) => entry.key === key)?.archs[0]?.key ?? '';
-}
-
-function selectArch(key: string): void {
-  activeArch.value = key;
-}
-
-/** 切换单个平台。 */
-function toggle(triple: string): void {
-  const next = props.modelValue.includes(triple)
-    ? props.modelValue.filter((item) => item !== triple)
-    : [...props.modelValue, triple];
-  emit('update:modelValue', next);
-}
-
-/** 整组切换某个架构下的全部平台。 */
-function toggleArch(arch: ArchGroup): void {
-  const triples = arch.leaves.map((item) => item.triple);
-  const allSelected = triples.every((triple) => selectedSet.value.has(triple));
-  const next = allSelected
-    ? props.modelValue.filter((triple) => !triples.includes(triple))
-    : [...props.modelValue, ...triples.filter((triple) => !selectedSet.value.has(triple))];
-  emit('update:modelValue', next);
-}
-
-/** 清空全部勾选。 */
-function clearAll(): void {
-  emit('update:modelValue', []);
-}
-
-/** 移除单个平台。 */
-function removeOne(triple: string): void {
-  emit(
-    'update:modelValue',
-    props.modelValue.filter((item) => item !== triple)
-  );
-}
-
-function environmentLabel(item: RustupPlatformResponse): string {
-  return item.environment === 'default' ? '默认 ABI' : item.environmentLabel || item.environment;
+function describe(data: CascaderOption): string {
+  const item = platformOf(data);
+  return item ? describeTriple(item) : String(data.label);
 }
 
 function describeTriple(item: RustupPlatformResponse): string {
-  return (item.systemLabel || item.system) + ' · ' + item.arch + ' · ' + environmentLabel(item);
+  const env = item.environmentLabel || item.environment;
+  return item.systemLabel + ' · ' + item.arch + ' · ' + env;
 }
 
-/** 标签文案：系统 / 架构 / ABI。 */
-function describe(triple: string): string {
-  const item = platformIndex.value.get(triple);
-  if (!item) {
-    return triple;
+function filterNode(node: { data: CascaderOption }, keyword: string): boolean {
+  const tokens = keyword.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  if (!tokens.length) return true;
+  const data = node.data as PlatformOption;
+  if (data.kind !== 'leaf' || !data.platform) return false;
+  const item = data.platform;
+  const haystack = [item.triple, item.arch, item.system, item.systemLabel, item.environment, item.environmentLabel]
+    .join(' ')
+    .toLowerCase();
+  return tokens.every((token) => haystack.includes(token));
+}
+
+function visibleTags(tags: { key: number; node?: { data: PlatformOption } }[]) {
+  return tags.slice(0, TAG_VISIBLE_LIMIT);
+}
+
+function tagLabel(tag: { node?: { data: PlatformOption } }): string {
+  const data = tag.node && tag.node.data;
+  if (!data || !data.platform) return '';
+  const item = data.platform;
+  return item.systemLabel + ' · ' + item.arch + ' · ' + (item.environmentLabel || item.environment);
+}
+
+function tagTitle(tag: { node?: { data: PlatformOption } }): string {
+  const data = tag.node && tag.node.data;
+  return data && data.platform ? data.platform.triple : '';
+}
+
+function hiddenTitle(tags: { node?: { data: PlatformOption } }[]): string {
+  return tags
+    .slice(TAG_VISIBLE_LIMIT)
+    .map((tag) => tagTitle(tag))
+    .join('\n');
+}
+
+function toggle(triple: string): void {
+  if (props.disabled) return;
+  if (selectedSet.value.has(triple)) {
+    emit('update:modelValue', props.modelValue.filter((item) => item !== triple));
+  } else {
+    emit('update:modelValue', [...props.modelValue, triple]);
   }
-  return describeTriple(item);
+}
+
+function removeTriple(data?: CascaderOption): void {
+  const item = data ? platformOf(data) : undefined;
+  if (props.disabled || !item) return;
+  emit('update:modelValue', props.modelValue.filter((triple) => triple !== item.triple));
+}
+
+function clearAll(): void {
+  if (props.disabled) return;
+  emit('update:modelValue', []);
+}
+
+function onUpdate(value: unknown): void {
+  emit('update:modelValue', Array.isArray(value) ? (value as string[]) : []);
+}
+
+function openPanel(): void {
+  cascaderRef.value?.togglePopperVisible(true);
+}
+
+function closePanel(): void {
+  cascaderRef.value?.togglePopperVisible(false);
 }
 </script>
 
-<style scoped lang="scss">
+<style scoped>
 .platform-picker {
   width: 100%;
 }
 
-.platform-trigger {
+.platform-picker :deep(.el-cascader) {
+  width: 100%;
+}
+
+.platform-picker.is-disabled {
+  cursor: not-allowed;
+}
+
+.platform-node {
   display: flex;
+  flex: 1;
   align-items: center;
   gap: 8px;
-  min-height: 32px;
-  padding: 4px 12px;
-  border: 1px solid var(--el-border-color);
-  border-radius: var(--el-border-radius-base);
-  background: var(--el-fill-color-blank);
-  cursor: pointer;
-  transition: border-color 0.2s;
-
-  &:hover {
-    border-color: var(--el-border-color-hover);
-  }
-
-  &.is-open {
-    border-color: var(--el-color-primary);
-  }
-
-  &.is-empty .platform-trigger-text {
-    color: var(--el-text-color-placeholder);
-  }
+  min-width: 0;
 }
 
-.platform-trigger-text {
-  flex: 1;
+.platform-node-label {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+
+.platform-node-triple {
+  flex: 1 1 auto;
   min-width: 0;
   overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-  font-size: 13px;
-}
-
-.platform-trigger-arrow {
-  flex: 0 0 auto;
-  color: var(--el-text-color-placeholder);
-  transition: transform 0.2s;
-
-  .is-open & {
-    transform: rotate(180deg);
-  }
-}
-
-.platform-picker.is-disabled .platform-trigger {
-  cursor: not-allowed;
-  background: var(--el-disabled-bg-color);
-  color: var(--el-disabled-text-color);
-}
-
-.platform-panel-head {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  margin-bottom: 10px;
-}
-
-.platform-panel-hint {
+  font-family: var(--el-font-family-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
   font-size: 12px;
   color: var(--el-text-color-secondary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-.platform-panel-empty {
-  padding: 28px 0;
+.platform-node-count {
+  margin-left: auto;
+  font-size: 12px;
+  color: var(--el-text-color-placeholder);
+}
+
+.platform-node-tag {
+  margin-left: auto;
+}
+
+.platform-suggest {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.platform-suggest-main {
+  flex: 0 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.platform-suggest-triple {
+  flex: 1;
+  overflow: hidden;
+  font-family: var(--el-font-family-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.platform-empty {
+  padding: 16px 0;
   font-size: 12px;
   color: var(--el-text-color-secondary);
   text-align: center;
 }
-
-.platform-quick {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin-bottom: 10px;
-}
-
-.platform-quick-label {
-  flex: 0 0 auto;
-  font-size: 12px;
-  color: var(--el-text-color-secondary);
-}
-
-.platform-quick-item {
-  cursor: pointer;
-}
-
-.platform-panel-body {
-  display: grid;
-  grid-template-columns: 158px 146px 1fr;
-  gap: 8px;
-  height: 256px;
-}
-
-.platform-col {
-  margin: 0;
-  padding: 4px;
-  list-style: none;
-  overflow: auto;
-  border: 1px solid var(--el-border-color-lighter);
-  border-radius: 4px;
-}
-
-.platform-col-item {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 5px 8px;
-  border-radius: 4px;
-  font-size: 13px;
-  cursor: pointer;
-
-  &:hover {
-    background: var(--el-fill-color-light);
-  }
-
-  &.is-active {
-    background: var(--el-color-primary-light-9);
-    color: var(--el-color-primary);
-  }
-
-  &.is-empty {
-    color: var(--el-text-color-secondary);
-    cursor: default;
-    font-size: 12px;
-  }
-}
-
-.platform-col-label {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-}
-
-.platform-col-count {
-  flex: 0 0 auto;
-  font-size: 12px;
-  color: var(--el-text-color-secondary);
-}
-
-.platform-col-action {
-  flex: 0 0 auto;
-  padding: 0 2px;
-  border: none;
-  background: transparent;
-  color: var(--el-color-primary);
-  font-size: 12px;
-  cursor: pointer;
-  opacity: 0;
-  transition: opacity 0.2s;
-
-  .platform-col-item:hover &,
-  .platform-col-item.is-active & {
-    opacity: 1;
-  }
-}
-
-.platform-abi,
-.platform-search-item {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 5px 8px;
-  border-radius: 4px;
-  cursor: pointer;
-
-  &:hover {
-    background: var(--el-fill-color-light);
-  }
-
-  &.is-selected {
-    background: var(--el-color-primary-light-9);
-  }
-
-  &.is-empty {
-    color: var(--el-text-color-secondary);
-    cursor: default;
-    font-size: 12px;
-  }
-}
-
-.platform-abi-check {
-  flex: 0 0 auto;
-  color: var(--el-color-primary);
-  opacity: 0;
-  transition: opacity 0.2s;
-
-  .is-selected & {
-    opacity: 1;
-  }
-}
-
-.platform-abi-text {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  line-height: 1.3;
-}
-
-.platform-abi-label {
-  font-size: 13px;
-}
-
-.platform-abi-triple {
-  font-family: var(--el-font-family-mono, monospace);
-  font-size: 12px;
-  color: var(--el-text-color-secondary);
-}
-
-.platform-search {
-  margin: 0;
-  padding: 0;
-  list-style: none;
-  max-height: 300px;
-  overflow: auto;
-}
-
-.platform-search-text {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-  font-size: 13px;
-}
-
-.platform-panel-foot {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-top: 10px;
-  padding-top: 10px;
-  border-top: 1px solid var(--el-border-color-lighter);
-}
-
-.platform-panel-count {
-  font-size: 12px;
-  color: var(--el-text-color-secondary);
-}
-
-.platform-panel-spacer {
-  flex: 1;
-}
-
-.platform-tags {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin-top: 8px;
-}
-
-.platform-tags-more {
-  cursor: pointer;
-}
-
-.platform-tags-empty {
-  display: inline-block;
-  margin-top: 6px;
-  font-size: 12px;
-  color: var(--el-text-color-secondary);
-}
 </style>
 
-<style lang="scss">
+<style>
 .platform-picker-popper {
+  width: 960px;
   max-width: calc(100vw - 32px);
-  padding: 12px !important;
-  border-radius: 6px;
+}
+
+@media (max-width: 1023px) {
+  .platform-picker-popper {
+    width: calc(100vw - 32px);
+  }
+}
+
+.platform-picker-popper .el-cascader-panel {
+  width: 100%;
+}
+
+.platform-picker-popper .el-cascader-panel > .el-cascader-menu {
+  flex: 0 0 262px;
+  min-width: 0;
+}
+
+.platform-picker-popper .el-cascader-panel > .el-cascader-menu:nth-child(2) {
+  flex-basis: 234px;
+}
+
+.platform-picker-popper .el-cascader-panel > .el-cascader-menu:nth-child(3) {
+  flex: 1 1 auto;
+}
+
+.platform-picker-popper .el-cascader-menu__wrap.el-scrollbar__wrap {
+  height: 400px;
+}
+
+.platform-picker-popper .el-cascader__suggestion-wrap {
+  max-height: 400px;
+}
+
+.platform-picker-popper .el-cascader__suggestion-item {
+  height: auto;
+  min-height: 34px;
+  padding: 0 15px;
+}
+
+.platform-picker-popper .el-cascader__header,
+.platform-picker-popper .el-cascader__footer {
+  padding: 8px 12px;
+}
+
+.platform-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.platform-head-label {
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
+}
+
+.platform-head-item {
+  font-size: 12px;
+}
+
+.platform-head-hint {
+  margin-left: auto;
+  font-size: 12px;
+  color: var(--el-text-color-placeholder);
+}
+
+.platform-foot {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.platform-foot-count {
+  font-size: 12px;
+  color: var(--el-text-color-regular);
+}
+
+.platform-foot-total {
+  font-size: 12px;
+  color: var(--el-text-color-placeholder);
+}
+
+.platform-foot-spacer {
+  flex: 1;
 }
 </style>
