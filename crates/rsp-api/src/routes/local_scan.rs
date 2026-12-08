@@ -45,7 +45,7 @@ pub fn routes() -> DocumentedRoutes {
                     "getLocalScanConfig",
                     "本地扫描",
                     "查询本地扫描配置",
-                    "返回启用状态、收件箱根目录、存储根目录、固定延迟与单次最大文件数。",
+                    "返回启用状态、收件箱根目录、存储根目录及其可用性（是否存在、是否含 cargo/ 与 rustup/ 子目录）、固定延迟与单次最大文件数。",
                     vec![],
                     None,
                     with_ok(ok(Some(reference("LocalScanConfigResponse")))),

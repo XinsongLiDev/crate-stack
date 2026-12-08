@@ -145,6 +145,25 @@ export function describeCargoError(error: unknown): string {
   return `HTTP ${response.status}`;
 }
 
+/**
+ * 提取错误响应里的稳定错误码与 requestId。
+ *
+ * 全局拦截器只负责弹出 message，排障时还需要错误码与服务端追踪号，
+ * 页面把它们和提示一起展示，避免用户只看到一句无信息量的模板文案。
+ */
+export function extractProblem(error: unknown): { code?: string; requestId?: string; message: string } {
+  const response = (error as { response?: { data?: unknown } })?.response;
+  const payload = response?.data as ProblemDetail | undefined;
+  if (payload && typeof payload === 'object' && !(payload instanceof Blob)) {
+    return {
+      code: payload.code,
+      requestId: payload.requestId,
+      message: extractErrorMessage(payload, '')
+    };
+  }
+  return { message: (error as Error)?.message || '' };
+}
+
 /** GET 请求。 */
 export function get<T>(url: string, params?: Record<string, unknown>, config?: AxiosRequestConfig): Promise<T> {
   return service.get(url, { params, ...config }) as unknown as Promise<T>;

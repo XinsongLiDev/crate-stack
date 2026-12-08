@@ -69,6 +69,7 @@ async fn serve(config: Config, overrides: &ConfigOverrides) -> Result<(), String
     rsp_infra::logging::spawn_log_maintenance(config.logging.clone());
     // 启动即打印配置来源：端口、数据库等取值异常时先确认读的是哪份配置。
     tracing::info!(source = %config_source(overrides), "配置加载完成");
+    warn_storage_root(&config);
     let addr = format!("{}:{}", config.server.host, config.server.port);
     let shutdown_timeout = std::time::Duration::from_millis(config.server.shutdown_timeout_ms);
 
@@ -146,6 +147,43 @@ async fn serve(config: Config, overrides: &ConfigOverrides) -> Result<(), String
 
     tracing::info!("rsp-server 已退出");
     Ok(())
+}
+
+/// 启动期检查存储根：相对路径按进程工作目录解析，配错时只在扫描等接口上炸，
+/// 因此这里直接告警，避免运维人员到页面上撞一次 409 才发现。
+fn warn_storage_root(config: &Config) {
+    let root = match std::path::absolute(&config.storage.root) {
+        Ok(path) => path,
+        Err(error) => {
+            tracing::warn!(
+                root = %config.storage.root.display(),
+                %error,
+                "存储根目录无法解析为绝对路径"
+            );
+            return;
+        }
+    };
+    let hint =
+        "storage.root 为相对路径时按进程工作目录解析，建议改成绝对路径或设置 RSP_STORAGE__ROOT";
+    if !root.is_dir() {
+        tracing::warn!(
+            root = %root.display(),
+            storage_root = %config.storage.root.display(),
+            hint,
+            "存储根目录不存在，本地扫描的元数据重建与存储对账将返回 LOCAL_SCAN_STORAGE_ROOT_INVALID"
+        );
+        return;
+    }
+    let has_cargo = root.join("cargo").is_dir();
+    let has_rustup = root.join("rustup").is_dir();
+    if !has_cargo && !has_rustup {
+        tracing::warn!(
+            root = %root.display(),
+            storage_root = %config.storage.root.display(),
+            hint,
+            "存储根目录下既没有 cargo/ 也没有 rustup/，本地扫描的元数据重建与存储对账将返回 LOCAL_SCAN_STORAGE_ROOT_INVALID"
+        );
+    }
 }
 
 /// 把监听失败翻译成可定位的启动错误。

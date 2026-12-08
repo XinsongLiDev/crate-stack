@@ -86,6 +86,10 @@ impl LocalScanService {
     }
 
     /// 解析并校验正式存储根目录。
+    ///
+    /// 失败时在错误消息里给出实际解析出的绝对路径、缺失的子目录与当前进程工作目录：
+    /// `storage.root` 是相对路径时按工作目录解析，报错只给固定文案会让用户无法判断
+    /// 是「路径配错」还是「目录为空」。
     pub(super) fn resolve_storage_root(
         &self,
         request: &LocalScanRequest,
@@ -96,16 +100,37 @@ impl LocalScanService {
         {
             let requested = std::path::absolute(Path::new(requested.trim())).map_err(io_error)?;
             if requested != configured {
-                return Err(AppError::new(ErrorCode::LocalScanStorageRootForbidden));
+                return Err(AppError::with_message(
+                    ErrorCode::LocalScanStorageRootForbidden,
+                    format!(
+                        "rootPath 必须与 storage.root 一致：服务端解析为 {}，请求传入 {}",
+                        display_path(&configured),
+                        display_path(&requested)
+                    ),
+                ));
             }
         }
         if !configured.is_dir() {
-            return Err(AppError::new(ErrorCode::LocalScanStorageRootInvalid));
+            return Err(AppError::with_message(
+                ErrorCode::LocalScanStorageRootInvalid,
+                format!(
+                    "存储根目录不存在：{}（{}）",
+                    display_path(&configured),
+                    storage_root_hint()
+                ),
+            ));
         }
         let has_cargo = configured.join("cargo").is_dir();
         let has_rustup = configured.join("rustup").is_dir();
         if !has_cargo && !has_rustup {
-            return Err(AppError::new(ErrorCode::LocalScanStorageRootInvalid));
+            return Err(AppError::with_message(
+                ErrorCode::LocalScanStorageRootInvalid,
+                format!(
+                    "存储根目录下既没有 cargo/ 也没有 rustup/：{}（{}）",
+                    display_path(&configured),
+                    storage_root_hint()
+                ),
+            ));
         }
         Ok(configured)
     }
@@ -575,4 +600,19 @@ impl LocalScanService {
         }
         Ok(())
     }
+}
+
+/// 错误消息里展示的绝对路径，统一使用正斜杠。
+fn display_path(path: &Path) -> String {
+    to_slash_path(path)
+}
+
+/// 存储根配置提示：说明相对路径的解析基准与覆盖方式。
+fn storage_root_hint() -> String {
+    let cwd = std::env::current_dir()
+        .map(|dir| to_slash_path(&dir))
+        .unwrap_or_else(|_| "未知".to_owned());
+    format!(
+        "storage.root 为相对路径时按进程工作目录解析，当前工作目录为 {cwd}，可用环境变量 RSP_STORAGE__ROOT 指定绝对路径"
+    )
 }

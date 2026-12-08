@@ -4,16 +4,50 @@
       <PanelHeading kicker="Local Scan" title="本地扫描配置" description="扫描导入收件箱、重建元数据或对账存储，用于离线迁移与数据修复。">
         <el-button :icon="'Refresh'" :loading="configLoading" @click="loadConfig">刷新配置</el-button>
       </PanelHeading>
-      <el-descriptions v-loading="configLoading" :column="3" border>
+      <el-descriptions v-loading="configLoading" :column="2" border>
         <el-descriptions-item label="启用状态">
           <el-tag :type="config?.enabled ? 'success' : 'info'" effect="plain">{{ config?.enabled ? '已启用' : '未启用' }}</el-tag>
         </el-descriptions-item>
         <el-descriptions-item label="收件箱根目录">{{ config?.importInboxRoot || '-' }}</el-descriptions-item>
         <el-descriptions-item label="存储根目录">{{ config?.storageRoot || '-' }}</el-descriptions-item>
+        <el-descriptions-item label="存储根可用性">
+          <el-tag :type="storageReady ? 'success' : 'danger'" effect="plain">{{ storageReady ? '可用' : '不可用' }}</el-tag>
+          <span v-if="config && !config.storageRootExists" class="field-hint">目录不存在</span>
+          <span v-else-if="config && !storageReady" class="field-hint">缺少 cargo/ 与 rustup/</span>
+        </el-descriptions-item>
         <el-descriptions-item label="调度间隔">{{ config?.fixedDelay || '-' }}</el-descriptions-item>
         <el-descriptions-item label="稳定静默期">{{ config?.stableQuietPeriodMillis ?? '-' }} ms</el-descriptions-item>
         <el-descriptions-item label="单次最大文件">{{ config?.maxFilesPerRun ?? '-' }}</el-descriptions-item>
       </el-descriptions>
+
+      <el-alert
+        v-if="config && !storageReady"
+        class="result-block"
+        type="warning"
+        show-icon
+        :closable="false"
+        title="存储根目录不可用，重建元数据与存储对账会被拒绝（LOCAL_SCAN_STORAGE_ROOT_INVALID）"
+      >
+        <p>服务端解析出的存储根为 <code>{{ config.storageRoot }}</code>{{ storageRootProblem }}。</p>
+        <p>
+          <code>storage.root</code> 是相对路径时按<strong>进程工作目录</strong>解析，用
+          <code>./data</code> 启动到别的目录就会指向空目录。请把配置改成绝对路径，或用环境变量
+          <code>RSP_STORAGE__ROOT</code> 覆盖后重启服务。
+        </p>
+        <p>扫描收件箱不受此限制，它会按需创建 import-inbox 子目录。</p>
+      </el-alert>
+
+      <el-alert
+        v-if="scanError"
+        class="result-block"
+        type="error"
+        show-icon
+        :closable="false"
+        :title="scanError.title"
+      >
+        <p>{{ scanError.detail }}</p>
+        <p class="field-hint">错误码 {{ scanError.code || '-' }} · requestId {{ scanError.requestId || '-' }}</p>
+      </el-alert>
     </el-card>
 
     <el-card class="page-card" shadow="never">
@@ -27,10 +61,11 @@
         </el-form-item>
         <el-form-item>
           <el-button type="primary" :loading="scanning" @click="runScan('import')">扫描收件箱</el-button>
-          <el-button :loading="scanning" @click="runScan('metadata')">重建元数据</el-button>
-          <el-button :loading="scanning" @click="runScan('storage')">存储对账</el-button>
+          <el-button :loading="scanning" :disabled="!storageReady" @click="runScan('metadata')">重建元数据</el-button>
+          <el-button :loading="scanning" :disabled="!storageReady" @click="runScan('storage')">存储对账</el-button>
         </el-form-item>
       </el-form>
+      <p class="field-hint">重建元数据与存储对账要求存储根已存在且包含 cargo/ 或 rustup/ 子目录；不满足时按钮置灰，具体原因见上方配置卡。</p>
 
       <div v-if="result" class="metric-grid">
         <div class="metric-card">
@@ -114,7 +149,7 @@
 </template>
 
 <script setup lang="ts">
-import { onMounted, reactive, ref } from 'vue';
+import { computed, onMounted, reactive, ref } from 'vue';
 import { ElMessage } from 'element-plus';
 import PanelHeading from '@/components/PanelHeading.vue';
 import {
@@ -134,6 +169,7 @@ import {
   labelOf,
   tagTypeOf
 } from '@/api/enums';
+import { extractProblem } from '@/api/http';
 import type { JobResponse, LocalScanConfigResponse, LocalScanResponse } from '@/api/types';
 
 defineOptions({ name: 'LocalScanPage' });
@@ -147,6 +183,28 @@ const rootPath = ref('');
 const dryRun = ref(false);
 const tasks = ref<JobResponse[]>([]);
 const taskForm = reactive({ scanType: 1, rootPath: '', dryRun: false });
+const scanError = ref<{ title: string; detail: string; code?: string; requestId?: string } | null>(null);
+
+/** 存储根是否可用于元数据重建与存储对账。 */
+const storageReady = computed(() => Boolean(config.value && config.value.storageRootExists && (config.value.hasCargoDir || config.value.hasRustupDir)));
+
+/** 存储根缺失的具体子目录说明。 */
+const storageRootProblem = computed(() => {
+  if (!config.value) {
+    return '';
+  }
+  if (!config.value.storageRootExists) {
+    return '，该目录当前不存在';
+  }
+  const missing: string[] = [];
+  if (!config.value.hasCargoDir) {
+    missing.push('cargo/');
+  }
+  if (!config.value.hasRustupDir) {
+    missing.push('rustup/');
+  }
+  return missing.length ? `，缺少 ${missing.join(' 与 ')} 子目录` : '';
+});
 
 /** 加载扫描配置。 */
 async function loadConfig(): Promise<void> {
@@ -161,6 +219,7 @@ async function loadConfig(): Promise<void> {
 /** 执行手动扫描。 */
 async function runScan(kind: 'import' | 'metadata' | 'storage'): Promise<void> {
   scanning.value = true;
+  scanError.value = null;
   try {
     const payload = { rootPath: rootPath.value || undefined, dryRun: dryRun.value };
     if (kind === 'import') {
@@ -171,6 +230,18 @@ async function runScan(kind: 'import' | 'metadata' | 'storage'): Promise<void> {
       result.value = await reconcileStorage(payload);
     }
     ElMessage.success('扫描完成');
+  } catch (error) {
+    // 全局拦截器只弹 message，这里额外留住错误码与 requestId，便于定位存储根配置问题。
+    const problem = extractProblem(error);
+    scanError.value = {
+      title: `${SCAN_TITLES[kind]}失败`,
+      detail: problem.message || '服务端未返回错误详情',
+      code: problem.code,
+      requestId: problem.requestId
+    };
+    if (!storageReady.value) {
+      void loadConfig();
+    }
   } finally {
     scanning.value = false;
   }
@@ -206,6 +277,12 @@ async function cancelTask(row: JobResponse): Promise<void> {
   }
   ElMessage.success('已提交取消请求');
 }
+
+const SCAN_TITLES: Record<'import' | 'metadata' | 'storage', string> = {
+  import: '扫描收件箱',
+  metadata: '重建元数据',
+  storage: '存储对账'
+};
 
 onMounted(loadConfig);
 </script>

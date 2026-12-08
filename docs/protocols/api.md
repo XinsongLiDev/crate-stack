@@ -1385,6 +1385,8 @@ Cargo 发布端点 `PUT /api/cargo/{registryCode}/api/v1/crates/new` 按 Cargo �
 元数据重建与存储对账语义：
 
 - `rootPath` 非空时必须与 `storage.root` 指向同一绝对路径，否则 `400` + `LOCAL_SCAN_STORAGE_ROOT_FORBIDDEN`；目录不存在或既无 `cargo/` 也无 `rustup/` 子目录返回 `409` + `LOCAL_SCAN_STORAGE_ROOT_INVALID`。
+- 上述两个错误的 `message` 带实际诊断信息，不是固定模板：`FORBIDDEN` 给出服务端解析出的路径与请求传入的路径；`INVALID` 给出解析出的绝对路径、缺失的子目录，以及「`storage.root` 为相对路径时按进程工作目录解析，可用 `RSP_STORAGE__ROOT` 指定绝对路径」的提示并附当前进程工作目录。相对路径配置（例如把 `./data` 的服务启动到 `target/release`）因此能直接从错误消息定位。
+- `GET /api/local-scans/config` 的响应供页面在点按钮前提示：`enabled`、`importInboxRoot`、`storageRoot`、`storageRootExists`（存储根是否为已存在的目录）、`hasCargoDir`（是否存在 `cargo/` 子目录）、`hasRustupDir`（是否存在 `rustup/` 子目录）、`fixedDelay`、`stableQuietPeriodMillis`、`maxFilesPerRun`。`hasCargoDir` 与 `hasRustupDir` 同时为假时 `rebuild-metadata` 与 `storage-reconcile` 必然返回 `409`，而 `import-inbox` 不受影响（会按需创建 `import-inbox` 子目录）。`storageRoot` 由 `std::path::absolute` 解析，不做存在性检查，目录缺失时仍正常返回。
 - 元数据重建按 `artifact.id` 升序分页（页大小 `[local_scan] batch_update_size`，非正值回退 500），逐条校验 `storage_path` 指向的文件：缺失时按 `sha256`、再按唯一同名文件重新定位并更新路径，仍找不到则按缺失记录处理。
 - 存储对账先统计 `cargo/` 下 `.crate` 文件数；为 0 时不删除缺失记录，记 `skipped`「正式存储未发现任何可索引文件，疑似 storage.root 配置错误，本次保留缺失记录」。
 - 对账补登记：按 `(kind=1, sha256)` 查重，命中则刷新 `storage_path`/`file_name`/`size_bytes`/`sha256`，未命中则插入 `artifact`（`source` 由路径推断）并在版本缺失时补登记 `crate_version`（`source = 6`，即 `CrateVersionSource.LOCAL_SCAN`）。

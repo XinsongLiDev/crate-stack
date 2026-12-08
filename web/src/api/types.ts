@@ -206,6 +206,12 @@ export interface LocalScanConfigResponse {
   enabled: boolean;
   importInboxRoot: string;
   storageRoot: string;
+  /** 存储根目录是否存在。 */
+  storageRootExists: boolean;
+  /** 存储根下是否存在 cargo/ 子目录。 */
+  hasCargoDir: boolean;
+  /** 存储根下是否存在 rustup/ 子目录。 */
+  hasRustupDir: boolean;
   fixedDelay: string;
   stableQuietPeriodMillis: number;
   maxFilesPerRun: number;

@@ -74,7 +74,8 @@ src/views/       按业务域分目录的页面
 - `rustupInit === false` 的平台不提供 `rustup-init`，只参与文件过滤，update-root 预缓存会自动跳过；页面用标签标注即可，不要在前端自行过滤掉这些平台。
 - 版本目录的候选列表按需加载：页面首次打开对话框时调用一次并缓存到页面内（如 `versionsLoaded` 标志），不要在每次开对话框时重复请求上百条记录。
 - 轮询统一使用 `window.setInterval` + `onBeforeUnmount` 清理，禁止遗留定时器。
-- 长时间运行的操作必须给出进度或状态反馈，失败必须展示后端 `ProblemDetail` 的错误码与 `requestId`。
+- 长时间运行的操作必须给出进度或状态反馈，失败必须展示后端 `ProblemDetail` 的错误码与 `requestId`：页面用 `src/api/http.ts` 的 `extractProblem(error)` 取 `{code, requestId, message}` 并渲染在结果区，全局拦截器只负责弹短提示。
+- 服务端下发的能力布尔值（如本地扫描的 `storageRootExists` / `hasCargoDir` / `hasRustupDir`）必须用于按钮的 `:disabled` 与前置说明，不要让用户先撞一次 4xx 才知道条件不满足。
 
 ## 访问级别与菜单过滤
 

@@ -114,6 +114,68 @@ async fn config_reports_storage_and_inbox_roots() {
     let storage = body["data"]["storageRoot"].as_str().expect("缺少存储路径");
     assert_eq!(storage, root.to_string_lossy().replace('\\', "/").as_str());
     assert_eq!(body["data"]["fixedDelay"], "PT3600S");
+    // prepare() 预建了 cargo/，因此存储根可用、只有 rustup/ 缺失。
+    assert_eq!(body["data"]["storageRootExists"], true);
+    assert_eq!(body["data"]["hasCargoDir"], true);
+    assert_eq!(body["data"]["hasRustupDir"], false);
+}
+
+#[tokio::test]
+async fn config_reports_missing_storage_root_and_scan_rejects_it() {
+    let Some(database) = common::prepare_database(common::EnvOptions::new(
+        "跳过本地扫描集成测试",
+        "rsp_scan_missing",
+    ))
+    .await
+    else {
+        return;
+    };
+    let mut config = rsp_config::Config::default();
+    config.database.url = rsp_infra::testing::database_url();
+    config.deployment.mode = rsp_config::DeploymentMode::Mixed;
+    config.local_scan.stable_quiet_period_ms = 0;
+    // 故意指向一个不存在的目录：模拟 storage.root 用相对路径、进程工作目录又不对的情况。
+    let missing = std::env::temp_dir().join(format!(
+        "rsp-scan-missing-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|value| value.as_nanos())
+            .unwrap_or_default()
+    ));
+    config.storage.root = missing.clone();
+    let state = Arc::new(AppState::with_database(config, database));
+    let server = server(Arc::clone(&state));
+
+    let response = server.get("/api/local-scans/config").await;
+    response.assert_status_ok();
+    let body: Value = response.json();
+    assert_eq!(body["data"]["storageRootExists"], false);
+    assert_eq!(body["data"]["hasCargoDir"], false);
+    assert_eq!(body["data"]["hasRustupDir"], false);
+
+    for path in [
+        "/api/local-scans/rebuild-metadata",
+        "/api/local-scans/storage-reconcile",
+    ] {
+        let response = server.post(path).json(&json!({ "dryRun": true })).await;
+        response.assert_status_conflict();
+        let body: Value = response.json();
+        assert_eq!(body["code"], "LOCAL_SCAN_STORAGE_ROOT_INVALID");
+        let message = body["message"].as_str().expect("缺少错误消息");
+        assert!(
+            message.contains("存储根目录不存在"),
+            "unexpected message: {message}"
+        );
+        assert!(
+            message.contains(missing.to_string_lossy().replace('\\', "/").as_str()),
+            "message should carry the resolved path: {message}"
+        );
+        assert!(
+            message.contains("RSP_STORAGE__ROOT"),
+            "message should tell how to override: {message}"
+        );
+    }
 }
 
 #[tokio::test]

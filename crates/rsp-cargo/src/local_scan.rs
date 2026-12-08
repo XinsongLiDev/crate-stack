@@ -285,6 +285,12 @@ pub struct LocalScanConfigResponse {
     pub import_inbox_root: String,
     /// 正式存储根目录。
     pub storage_root: String,
+    /// 存储根目录是否存在。
+    pub storage_root_exists: bool,
+    /// 存储根下是否存在 `cargo/` 子目录。
+    pub has_cargo_dir: bool,
+    /// 存储根下是否存在 `rustup/` 子目录。
+    pub has_rustup_dir: bool,
     /// 调度间隔，ISO-8601 时长文本。
     pub fixed_delay: String,
     /// 文件稳定静默期毫秒。
