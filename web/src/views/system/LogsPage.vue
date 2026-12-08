@@ -3,44 +3,44 @@
     <el-card class="page-card" shadow="never">
       <PanelHeading
         kicker="Diagnostics"
-        title="运行日志"
-        description="读取服务端 [logging].directory 下的日志文件；按天切分，超过单文件上限时追加序号，归档文件为 .gz。"
+        :title="t('system.logs.title')"
+        :description="t('system.logs.description')"
       >
-        <el-button :icon="'Refresh'" :loading="loading" @click="loadFiles">刷新列表</el-button>
+        <el-button :icon="'Refresh'" :loading="loading" @click="loadFiles">{{ t('system.logs.refreshList') }}</el-button>
       </PanelHeading>
 
       <el-alert v-if="errorMessage" type="warning" :closable="false" show-icon class="result-block" :title="errorMessage" />
 
       <el-table v-loading="loading" :data="files" border stripe size="small" class="result-block" @row-click="openFile">
-        <el-table-column prop="name" label="文件名" min-width="260" show-overflow-tooltip />
-        <el-table-column label="大小" width="120">
+        <el-table-column prop="name" :label="t('system.logs.colFile')" min-width="260" show-overflow-tooltip />
+        <el-table-column :label="t('common.size')" width="120">
           <template #default="{ row }">{{ formatBytes(row.sizeBytes) }}</template>
         </el-table-column>
-        <el-table-column label="最后修改" width="180">
+        <el-table-column :label="t('system.logs.colModified')" width="180">
           <template #default="{ row }">{{ row.modifiedAt ? formatDateTime(row.modifiedAt) : '-' }}</template>
         </el-table-column>
-        <el-table-column label="归档" width="90">
+        <el-table-column :label="t('system.logs.colArchive')" width="130">
           <template #default="{ row }">
-            <el-tag :type="row.compressed ? 'info' : 'success'" effect="plain">{{ row.compressed ? 'gz' : '未压缩' }}</el-tag>
+            <el-tag :type="row.compressed ? 'info' : 'success'" effect="plain">{{ row.compressed ? 'gz' : t('system.logs.uncompressed') }}</el-tag>
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="100">
+        <el-table-column :label="t('common.actions')" width="100">
           <template #default="{ row }">
-            <el-button link type="primary" @click.stop="openFile(row)">查看尾部</el-button>
+            <el-button link type="primary" @click.stop="openFile(row)">{{ t('system.logs.viewTail') }}</el-button>
           </template>
         </el-table-column>
       </el-table>
-      <el-empty v-if="!loading && files.length === 0" description="日志目录下没有可读取的日志文件" />
-      <p class="text-muted">日志目录：<code>{{ directory || '-' }}</code></p>
+      <el-empty v-if="!loading && files.length === 0" :description="t('system.logs.emptyFiles')" />
+      <p class="text-muted">{{ t('system.logs.directory') }}<code>{{ directory || '-' }}</code></p>
     </el-card>
 
     <el-card ref="tailCard" class="page-card" shadow="never">
-      <PanelHeading kicker="Tail" title="日志尾部" :description="current ? `正在查看 ${current.name}` : '在上方列表中选择一个日志文件。'">
-        <el-button v-if="current" :icon="'CopyDocument'" @click="copyContent">复制</el-button>
+      <PanelHeading kicker="Tail" :title="t('system.logs.tailTitle')" :description="tailDescription">
+        <el-button v-if="current" :icon="'CopyDocument'" @click="copyContent">{{ t('common.copy') }}</el-button>
       </PanelHeading>
       <div class="query-form" v-if="current">
         <div class="field-inline">
-          <span class="field-label">读取字节数</span>
+          <span class="field-label">{{ t('system.logs.maxBytes') }}</span>
           <el-select v-model="maxBytes" style="width: 160px" @change="reloadCurrent">
             <el-option :value="16384" label="16 KiB" />
             <el-option :value="65536" label="64 KiB" />
@@ -48,19 +48,20 @@
             <el-option :value="1048576" label="1 MiB" />
           </el-select>
           <span class="field-hint">
-            实际返回 {{ formatBytes(current.returnedBytes) }} / {{ formatBytes(current.sizeBytes) }}，
-            {{ current.truncated ? '已截断为尾部' : '已完整返回' }}
+            {{ t('system.logs.returnedHint', { returned: formatBytes(current.returnedBytes), total: formatBytes(current.sizeBytes) }) }}
+            {{ current.truncated ? t('system.logs.truncatedTail') : t('system.logs.completeContent') }}
           </span>
         </div>
       </div>
-      <pre v-if="current" v-loading="tailLoading" class="code-block log-block">{{ current.content || '（空文件）' }}</pre>
-      <el-empty v-else description="尚未选择日志文件" />
+      <pre v-if="current" v-loading="tailLoading" class="code-block log-block">{{ current.content || t('system.logs.emptyFile') }}</pre>
+      <el-empty v-else :description="t('system.logs.notSelected')" />
     </el-card>
   </div>
 </template>
 
 <script setup lang="ts">
-import { nextTick, onMounted, ref } from 'vue';
+import { computed, nextTick, onMounted, ref } from 'vue';
+import { useI18n } from 'vue-i18n';
 import { ElMessage } from 'element-plus';
 import PanelHeading from '@/components/PanelHeading.vue';
 import { fetchSystemLogs, fetchSystemLogTail } from '@/api/system';
@@ -68,6 +69,8 @@ import type { LogFileEntryResponse, SystemLogTailResponse } from '@/api/types';
 import { formatBytes, formatDateTime } from '@/utils/format';
 
 defineOptions({ name: 'SystemLogsPage' });
+
+const { t } = useI18n();
 
 const loading = ref(false);
 const tailLoading = ref(false);
@@ -77,6 +80,11 @@ const files = ref<LogFileEntryResponse[]>([]);
 const current = ref<SystemLogTailResponse | null>(null);
 const maxBytes = ref(65536);
 const tailCard = ref<{ $el?: HTMLElement } | null>(null);
+
+/** 「日志尾部」标题下的一句话说明：选中文件时显示文件名。 */
+const tailDescription = computed(() =>
+  current.value ? t('system.logs.viewing', { name: current.value.name }) : t('system.logs.selectHint')
+);
 
 /** 列表较长时把「日志尾部」卡片滚动到视野内。 */
 async function scrollToTail(): Promise<void> {
@@ -127,12 +135,12 @@ async function copyContent(): Promise<void> {
     return;
   }
   await navigator.clipboard.writeText(current.value.content);
-  ElMessage.success('已复制日志内容');
+  ElMessage.success(t('system.logs.copied'));
 }
 
 /** 提取错误描述。 */
 function describe(error: unknown): string {
-  return (error as Error)?.message || '读取日志失败';
+  return (error as Error)?.message || t('system.logs.readFailed');
 }
 
 onMounted(loadFiles);

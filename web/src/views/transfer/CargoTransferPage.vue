@@ -3,12 +3,12 @@
     <el-card class="page-card" shadow="never">
       <PanelHeading
         kicker="Transfer"
-        title="Cargo 仓库导入导出"
-        description="导出仓库包、跟踪导出任务、导入仓库包与本地 crate 打包集中在本页，按标签切换。"
+        :title="t('transfer.cargo.title')"
+        :description="t('transfer.cargo.description')"
       >
         <span class="field-inline">
-          <span class="field-label">仓库</span>
-          <el-select v-model="registryCode" filterable allow-create placeholder="选择或输入仓库编码" style="width: 240px">
+          <span class="field-label">{{ t('transfer.cargo.repository') }}</span>
+          <el-select v-model="registryCode" filterable allow-create :placeholder="t('transfer.cargo.repositoryPlaceholder')" style="width: 240px">
             <el-option
               v-for="item in cargoRepositories"
               :key="item.code"
@@ -17,72 +17,72 @@
             />
           </el-select>
         </span>
-        <el-button :icon="'Refresh'" @click="loadRepositories">刷新仓库</el-button>
+        <el-button :icon="'Refresh'" @click="loadRepositories">{{ t('transfer.cargo.refreshRepository') }}</el-button>
       </PanelHeading>
 
       <el-tabs v-model="activeTab" class="page-tabs">
-        <el-tab-pane label="导出" name="export">
+        <el-tab-pane :label="t('transfer.cargo.tab.export')" name="export">
           <div class="section-bar">
             <div class="section-text">
-              <h4>导出仓库包</h4>
-              <p>留空 crate 名称与版本时导出整仓；严格模式下依赖缺失会直接失败。</p>
+              <h4>{{ t('transfer.cargo.export.section') }}</h4>
+              <p>{{ t('transfer.cargo.export.hint') }}</p>
             </div>
             <div class="toolbar-actions">
-              <el-button type="primary" :icon="'Download'" :loading="exporting" @click="exportBundle">导出仓库包</el-button>
+              <el-button type="primary" :icon="'Download'" :loading="exporting" @click="exportBundle">{{ t('transfer.cargo.export.submit') }}</el-button>
             </div>
           </div>
-          <el-form :inline="true" label-width="96px" class="query-form">
-            <el-form-item label="crate 名称">
-              <el-input v-model="exportForm.packageName" placeholder="可选，留空导出整仓" style="width: 220px" />
+          <el-form :inline="true" label-width="auto" class="query-form">
+            <el-form-item :label="t('transfer.cargo.field.packageName')">
+              <el-input v-model="exportForm.packageName" :placeholder="t('transfer.cargo.field.packageNamePlaceholder')" style="width: 220px" />
             </el-form-item>
-            <el-form-item label="版本">
-              <el-input v-model="exportForm.packageVersion" placeholder="可选" style="width: 160px" />
+            <el-form-item :label="t('transfer.cargo.field.version')">
+              <el-input v-model="exportForm.packageVersion" :placeholder="t('transfer.cargo.field.optionalVersion')" style="width: 160px" />
             </el-form-item>
-            <el-form-item label="来源">
-              <el-select v-model="exportForm.source" clearable placeholder="全部" style="width: 160px">
-                <el-option v-for="item in CrateVersionSourceOptions" :key="item.code" :label="item.label" :value="item.code" />
+            <el-form-item :label="t('transfer.cargo.field.source')">
+              <el-select v-model="exportForm.source" clearable :placeholder="t('common.all')" style="width: 160px">
+                <el-option v-for="item in CrateVersionSourceOptions" :key="item.code" :label="textOf(item)" :value="item.code" />
               </el-select>
             </el-form-item>
-            <el-form-item label="严格模式">
+            <el-form-item :label="t('transfer.cargo.field.strict')">
               <el-switch v-model="exportForm.strict" />
             </el-form-item>
           </el-form>
         </el-tab-pane>
 
-        <el-tab-pane label="导出任务" name="task">
+        <el-tab-pane :label="t('transfer.cargo.tab.task')" name="task">
           <div class="section-bar">
             <div class="section-text">
-              <h4>后台导出任务</h4>
-              <p>大仓库改用导出任务，可在任务中心跟踪进度并按制品下载。</p>
+              <h4>{{ t('transfer.cargo.task.section') }}</h4>
+              <p>{{ t('transfer.cargo.task.hint') }}</p>
             </div>
             <div class="toolbar-actions">
-              <el-button type="primary" :icon="'Plus'" :loading="creatingTask" @click="createTask">创建导出任务</el-button>
+              <el-button type="primary" :icon="'Plus'" :loading="creatingTask" @click="createTask">{{ t('transfer.cargo.task.create') }}</el-button>
             </div>
           </div>
-          <el-form :inline="true" label-width="96px" class="query-form">
-            <el-form-item label="crate 名称">
-              <el-input v-model="taskForm.packageName" placeholder="可选，留空导出整仓" style="width: 220px" />
+          <el-form :inline="true" label-width="auto" class="query-form">
+            <el-form-item :label="t('transfer.cargo.field.packageName')">
+              <el-input v-model="taskForm.packageName" :placeholder="t('transfer.cargo.field.packageNamePlaceholder')" style="width: 220px" />
             </el-form-item>
-            <el-form-item label="版本">
-              <el-input v-model="taskForm.packageVersion" placeholder="可选" style="width: 160px" />
+            <el-form-item :label="t('transfer.cargo.field.version')">
+              <el-input v-model="taskForm.packageVersion" :placeholder="t('transfer.cargo.field.optionalVersion')" style="width: 160px" />
             </el-form-item>
-            <el-form-item label="单卷上限">
+            <el-form-item :label="t('transfer.cargo.field.maxVolume')">
               <el-input-number v-model="taskForm.maxVolumeSizeMb" :min="0" :max="102400" :step="64" controls-position="right" style="width: 160px" />
-              <span class="field-hint">MiB，0 表示单卷导出；非 0 时按该上限切分为多卷并额外产出卷清单</span>
+              <span class="field-hint">{{ t('transfer.cargo.task.maxVolumeHint') }}</span>
             </el-form-item>
           </el-form>
 
           <el-table v-if="taskRows.length" :data="taskRows" border stripe size="small">
-            <el-table-column prop="id" label="任务 ID" width="100" />
-            <el-table-column label="状态" width="110">
+            <el-table-column prop="id" :label="t('transfer.cargo.task.column.id')" width="100" />
+            <el-table-column :label="t('common.status')" width="110">
               <template #default="{ row }">
                 <el-tag :type="tagTypeOf(JobStatusOptions, row.status)" effect="plain">{{ labelOf(JobStatusOptions, row.status) }}</el-tag>
               </template>
             </el-table-column>
-            <el-table-column label="进度" min-width="160">
+            <el-table-column :label="t('transfer.cargo.task.column.progress')" min-width="160">
               <template #default="{ row }"><el-progress :percentage="Number(row.progress ?? 0)" /></template>
             </el-table-column>
-            <el-table-column label="产物" min-width="220">
+            <el-table-column :label="t('transfer.cargo.task.column.artifacts')" min-width="220">
               <template #default="{ row }">
                 <el-tag v-for="artifact in artifactsOf(row)" :key="artifact.fileName" size="small" effect="plain" style="margin: 2px 4px 2px 0">
                   {{ artifact.fileName }} · {{ formatBytes(artifact.sizeBytes) }}
@@ -90,12 +90,12 @@
                 <span v-if="!artifactsOf(row).length" class="text-muted">-</span>
               </template>
             </el-table-column>
-            <el-table-column label="创建时间" width="170">
+            <el-table-column :label="t('common.createdAt')" width="170">
               <template #default="{ row }">{{ formatDateTime(row.createdAt) }}</template>
             </el-table-column>
-            <el-table-column label="操作" width="230" fixed="right">
+            <el-table-column :label="t('common.actions')" width="230" fixed="right">
               <template #default="{ row }">
-                <el-button link type="primary" :disabled="Number(row.status) !== 3" @click="downloadTask(row)">下载整包</el-button>
+                <el-button link type="primary" :disabled="Number(row.status) !== 3" @click="downloadTask(row)">{{ t('transfer.cargo.task.downloadBundle') }}</el-button>
                 <el-button
                   v-for="artifact in artifactsOf(row)"
                   :key="artifact.fileName"
@@ -105,49 +105,49 @@
                 >
                   {{ labelOf(CargoExportArtifactKindOptions, artifact.kind) }}
                 </el-button>
-                <el-button link type="primary" @click="refreshTask(row)">刷新</el-button>
+                <el-button link type="primary" @click="refreshTask(row)">{{ t('common.refresh') }}</el-button>
               </template>
             </el-table-column>
           </el-table>
-          <el-empty v-else description="尚未创建导出任务" :image-size="70" />
+          <el-empty v-else :description="t('transfer.cargo.task.empty')" :image-size="70" />
 
           <el-descriptions v-if="taskRows.length" :column="4" border size="small" class="result-block">
-            <el-descriptions-item label="任务总数">{{ taskRows.length }}</el-descriptions-item>
-            <el-descriptions-item label="成功">{{ successTaskCount }}</el-descriptions-item>
-            <el-descriptions-item label="进行中">{{ runningTaskCount }}</el-descriptions-item>
-            <el-descriptions-item label="失败">{{ failedTaskCount }}</el-descriptions-item>
+            <el-descriptions-item :label="t('transfer.cargo.task.total')">{{ taskRows.length }}</el-descriptions-item>
+            <el-descriptions-item :label="t('transfer.cargo.task.success')">{{ successTaskCount }}</el-descriptions-item>
+            <el-descriptions-item :label="t('transfer.cargo.task.running')">{{ runningTaskCount }}</el-descriptions-item>
+            <el-descriptions-item :label="t('transfer.cargo.task.failed')">{{ failedTaskCount }}</el-descriptions-item>
           </el-descriptions>
         </el-tab-pane>
 
-        <el-tab-pane label="导入" name="import">
+        <el-tab-pane :label="t('transfer.cargo.tab.import')" name="import">
           <div class="section-bar">
             <div class="section-text">
-              <h4>导入仓库包</h4>
-              <p>导入 cargo-repository.zip，服务端校验 checksums 后写入元数据；超过 64 MiB 的包自动走分片上传，失败可断点续传。</p>
+              <h4>{{ t('transfer.cargo.import.section') }}</h4>
+              <p>{{ t('transfer.cargo.import.hint') }}</p>
             </div>
             <div class="toolbar-actions">
-              <el-button v-if="uploading" :icon="'Close'" @click="cancelUpload">取消上传</el-button>
-              <el-button type="primary" :icon="'Upload'" :loading="importing" @click="importBundle">开始导入</el-button>
+              <el-button v-if="uploading" :icon="'Close'" @click="cancelUpload">{{ t('transfer.cargo.import.cancelUpload') }}</el-button>
+              <el-button type="primary" :icon="'Upload'" :loading="importing" @click="importBundle">{{ t('transfer.cargo.import.submit') }}</el-button>
             </div>
           </div>
-          <el-form :inline="true" label-width="96px" class="query-form">
-            <el-form-item label="包类型">
+          <el-form :inline="true" label-width="auto" class="query-form">
+            <el-form-item :label="t('transfer.cargo.field.packageType')">
               <el-radio-group v-model="importSource">
-                <el-radio-button value="single">单卷包</el-radio-button>
-                <el-radio-button value="multi">多卷包</el-radio-button>
+                <el-radio-button value="single">{{ t('transfer.cargo.import.source.single') }}</el-radio-button>
+                <el-radio-button value="multi">{{ t('transfer.cargo.import.source.multi') }}</el-radio-button>
               </el-radio-group>
-              <span class="field-hint">多卷包由导出任务切分，需同时上传卷清单与全部卷，单次请求提交，不走分片</span>
+              <span class="field-hint">{{ t('transfer.cargo.import.sourceHint') }}</span>
             </el-form-item>
-            <el-form-item v-if="importSource === 'single'" label="上传方式">
+            <el-form-item v-if="importSource === 'single'" :label="t('transfer.cargo.field.uploadMode')">
               <el-radio-group v-model="importMode">
-                <el-radio-button value="auto">自动</el-radio-button>
-                <el-radio-button value="chunk">分片</el-radio-button>
-                <el-radio-button value="direct">直传</el-radio-button>
+                <el-radio-button value="auto">{{ t('transfer.cargo.uploadMode.auto') }}</el-radio-button>
+                <el-radio-button value="chunk">{{ t('transfer.cargo.uploadMode.chunk') }}</el-radio-button>
+                <el-radio-button value="direct">{{ t('transfer.cargo.uploadMode.direct') }}</el-radio-button>
               </el-radio-group>
-              <span class="field-hint">自动模式下超过 64 MiB 的文件走分片；分片并发 3 路、单分片失败自动退避重试 3 次</span>
+              <span class="field-hint">{{ t('transfer.cargo.uploadMode.hint') }}</span>
             </el-form-item>
-            <el-form-item v-if="importSource === 'single' && importMode !== 'direct'" label="续传会话">
-              <el-input v-model="resumeUploadId" placeholder="可选，已有上传会话 ID" clearable style="width: 260px" />
+            <el-form-item v-if="importSource === 'single' && importMode !== 'direct'" :label="t('transfer.cargo.field.resumeSession')">
+              <el-input v-model="resumeUploadId" :placeholder="t('transfer.cargo.resumePlaceholder')" clearable style="width: 260px" />
             </el-form-item>
           </el-form>
 
@@ -159,41 +159,41 @@
             class="result-block"
           >
             <template #title>
-              检测到本仓库未完成的分片上传会话
+              {{ t('transfer.cargo.import.resumeDetected') }}
               <span class="mono">{{ resumeRecord.uploadId }}</span>
               <template v-if="resumeProgress">
-                · {{ resumeProgress.fileName }} · 已传 {{ formatBytes(resumeProgress.uploadedBytes) }} /
-                {{ formatBytes(resumeProgress.totalBytes) }}
+                · {{ resumeProgress.fileName }} ·
+                {{ t('transfer.cargo.import.resumeProgress', { uploaded: formatBytes(resumeProgress.uploadedBytes), total: formatBytes(resumeProgress.totalBytes) }) }}
               </template>
             </template>
             <div class="form-actions">
-              <el-button link type="primary" :disabled="resumeStale" @click="useResumeRecord">填入会话并续传</el-button>
-              <el-button link @click="dismissResumeRecord">忽略</el-button>
-              <span v-if="resumeStale" class="field-hint">服务端会话已失效或已过期，填入也无法续传，忽略即可</span>
+              <el-button link type="primary" :disabled="resumeStale" @click="useResumeRecord">{{ t('transfer.cargo.import.resumeUse') }}</el-button>
+              <el-button link @click="dismissResumeRecord">{{ t('transfer.cargo.import.resumeDismiss') }}</el-button>
+              <span v-if="resumeStale" class="field-hint">{{ t('transfer.cargo.import.resumeStale') }}</span>
             </div>
           </el-alert>
 
           <FilePicker
             v-if="importSource === 'single'"
             accept=".zip"
-            label="选择仓库包"
-            placeholder="未选择仓库包（仅支持 .zip）"
+            :label="t('transfer.cargo.import.pickBundle')"
+            :placeholder="t('transfer.cargo.import.pickBundlePlaceholder')"
             :summary="importFileSummary"
             @change="onImportFile"
           />
           <div v-else class="picker-stack">
             <FilePicker
               accept=".json"
-              label="卷清单"
-              placeholder="未选择卷清单（*-manifest.json）"
+              :label="t('transfer.cargo.import.manifest')"
+              :placeholder="t('transfer.cargo.import.manifestPlaceholder')"
               :summary="manifestSummary"
               @change="onManifestFile"
             />
             <FilePicker
               accept=".zip"
               multiple
-              label="卷文件"
-              placeholder="按清单顺序选择全部卷（.zip，可多选）"
+              :label="t('transfer.cargo.import.volumeLabel')"
+              :placeholder="t('transfer.cargo.import.volumePlaceholder')"
               :summary="volumeFilesSummary"
               @change="onVolumeFiles"
             />
@@ -215,42 +215,42 @@
           />
           <el-alert v-if="importJob" type="success" :closable="false" show-icon class="result-block">
             <template #title>
-              分片上传已完成，后台导入任务 #{{ importJob.id }} 状态：{{ labelOf(JobStatusOptions, importJob.status) }}
+              {{ t('transfer.cargo.import.chunkDone', { id: importJob.id, status: labelOf(JobStatusOptions, importJob.status) }) }}
             </template>
-            <el-button link type="primary" @click="refreshImportJob">刷新任务状态</el-button>
+            <el-button link type="primary" @click="refreshImportJob">{{ t('transfer.cargo.import.refreshJob') }}</el-button>
           </el-alert>
           <el-descriptions v-if="importResult" :column="4" border class="result-block">
-            <el-descriptions-item label="导入">{{ importResult.imported }}</el-descriptions-item>
-            <el-descriptions-item label="跳过">{{ importResult.skipped }}</el-descriptions-item>
-            <el-descriptions-item label="冲突">{{ importResult.conflicts }}</el-descriptions-item>
-            <el-descriptions-item label="缺失依赖">{{ importResult.completeness?.missingDependencyCount ?? 0 }}</el-descriptions-item>
-            <el-descriptions-item label="未解析依赖">{{ importResult.completeness?.unresolvedDependencyCount ?? 0 }}</el-descriptions-item>
+            <el-descriptions-item :label="t('transfer.cargo.result.imported')">{{ importResult.imported }}</el-descriptions-item>
+            <el-descriptions-item :label="t('transfer.cargo.result.skipped')">{{ importResult.skipped }}</el-descriptions-item>
+            <el-descriptions-item :label="t('transfer.cargo.result.conflicts')">{{ importResult.conflicts }}</el-descriptions-item>
+            <el-descriptions-item :label="t('transfer.cargo.result.missingDeps')">{{ importResult.completeness?.missingDependencyCount ?? 0 }}</el-descriptions-item>
+            <el-descriptions-item :label="t('transfer.cargo.result.unresolvedDeps')">{{ importResult.completeness?.unresolvedDependencyCount ?? 0 }}</el-descriptions-item>
           </el-descriptions>
           <div v-if="importSkippedRows.length" class="result-block">
             <el-alert
               type="warning"
               :closable="false"
               show-icon
-              :title="`有 ${importSkippedRows.length} 个条目被跳过，其余条目已正常导入`"
+              :title="t('transfer.cargo.result.skippedNote', { n: importSkippedRows.length })"
             />
             <el-table :data="importSkippedRows" size="small" border>
-              <el-table-column prop="path" label="包内路径" min-width="240" />
+              <el-table-column prop="path" :label="t('transfer.cargo.result.path')" min-width="240" />
               <el-table-column prop="crateName" label="crate" min-width="140" />
-              <el-table-column prop="crateVersion" label="版本" width="140" />
-              <el-table-column prop="reason" label="原因" min-width="220" />
+              <el-table-column prop="crateVersion" :label="t('common.version')" width="140" />
+              <el-table-column prop="reason" :label="t('transfer.cargo.result.reason')" min-width="220" />
             </el-table>
           </div>
         </el-tab-pane>
 
-        <el-tab-pane label="本地打包" name="pack">
+        <el-tab-pane :label="t('transfer.cargo.tab.pack')" name="pack">
           <div class="section-bar">
             <div class="section-text">
-              <h4>本地 crate 打包</h4>
-              <p>选择本地 .crate 文件或整个目录，服务端打包为标准 cargo-repository.zip 结构；非 .crate、元数据损坏与重复版本的条目会被跳过并列出。</p>
+              <h4>{{ t('transfer.cargo.pack.section') }}</h4>
+              <p>{{ t('transfer.cargo.pack.hint') }}</p>
             </div>
             <div class="toolbar-actions">
               <el-button type="primary" :icon="'Box'" :loading="packing" :disabled="!packFiles.length" @click="pack">
-                打包 {{ packFiles.length }} 个文件
+                {{ t('transfer.cargo.pack.submit', { n: packFiles.length }) }}
               </el-button>
             </div>
           </div>
@@ -258,15 +258,15 @@
             <FilePicker
               multiple
               accept=".crate"
-              label="选择 .crate 文件"
-              placeholder="未选择 .crate 文件（可多选）"
+              :label="t('transfer.cargo.pack.files')"
+              :placeholder="t('transfer.cargo.pack.filesPlaceholder')"
               :summary="packFileSummary"
               @change="onPackFiles"
             />
             <FilePicker
               directory
-              label="选择 crate 目录"
-              placeholder="未选择目录（递归收集目录下的 .crate 文件）"
+              :label="t('transfer.cargo.pack.directory')"
+              :placeholder="t('transfer.cargo.pack.directoryPlaceholder')"
               :summary="packDirectorySummary"
               @change="onPackDirectory"
             />
@@ -280,10 +280,15 @@
             class="result-block"
           />
           <div v-if="packReport" class="result-block">
-            <el-alert type="warning" :closable="false" show-icon :title="`打包完成，已跳过 ${packReport.count} 个文件`" />
+            <el-alert
+              type="warning"
+              :closable="false"
+              show-icon
+              :title="t('transfer.cargo.pack.skippedTitle', { n: packReport.count })"
+            />
             <el-table :data="packReportRows" size="small" border>
-              <el-table-column prop="name" label="文件" min-width="220" />
-              <el-table-column prop="reason" label="跳过原因" min-width="220" />
+              <el-table-column prop="name" :label="t('transfer.cargo.pack.column.file')" min-width="220" />
+              <el-table-column prop="reason" :label="t('transfer.cargo.pack.column.reason')" min-width="220" />
             </el-table>
           </div>
         </el-tab-pane>
@@ -294,6 +299,7 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref, watch } from 'vue';
 import { ElMessage } from 'element-plus';
+import { useI18n } from 'vue-i18n';
 import PanelHeading from '@/components/PanelHeading.vue';
 import FilePicker from '@/components/FilePicker.vue';
 import {
@@ -321,7 +327,8 @@ import {
   CrateVersionSourceOptions,
   JobStatusOptions,
   labelOf,
-  tagTypeOf
+  tagTypeOf,
+  textOf
 } from '@/api/enums';
 import type {
   ArtifactImportResponse,
@@ -338,6 +345,8 @@ import {
   saveUploadResume
 } from '@/utils/uploadResume';
 import type { UploadResumeRecord } from '@/utils/uploadResume';
+
+const { t } = useI18n();
 
 defineOptions({ name: 'CargoTransferPage' });
 
@@ -412,7 +421,9 @@ const importFileSummary = computed(() => {
   if (!file) {
     return '';
   }
-  return `${file.name} · ${formatBytes(file.size)} · ${willUseChunkUpload.value ? '分片上传' : '直传'}`;
+  return `${file.name} · ${formatBytes(file.size)} · ${
+    willUseChunkUpload.value ? t('transfer.cargo.upload.chunk') : t('transfer.cargo.upload.direct')
+  }`;
 });
 
 /** 多卷导入的卷清单摘要。 */
@@ -427,7 +438,7 @@ const volumeFilesSummary = computed(() => {
     return '';
   }
   const totalBytes = volumeFiles.value.reduce((sum, file) => sum + file.size, 0);
-  return `${volumeFiles.value.length} 个卷 · ${formatBytes(totalBytes)}`;
+  return t('transfer.cargo.volume.summary', { n: volumeFiles.value.length, size: formatBytes(totalBytes) });
 });
 
 /** 导入结果里被跳过的条目明细。 */
@@ -436,7 +447,7 @@ const importSkippedRows = computed(() => importResult.value?.skippedEntries ?? [
 /** 待打包文件摘要。 */
 const packFileSummary = computed(() => {
   const totalBytes = packFiles.value.reduce((sum, file) => sum + file.size, 0);
-  return packFiles.value.length ? `已选 ${packFiles.value.length} 个文件 · ${formatBytes(totalBytes)}` : '';
+  return packFiles.value.length ? t('transfer.cargo.pack.selected', { n: packFiles.value.length, size: formatBytes(totalBytes) }) : '';
 });
 
 /** 目录选择后按 .crate 过滤的提示；没有目录选择时为空。 */
@@ -445,7 +456,7 @@ const packFilteredNote = computed(() => {
   if (!skipped) {
     return '';
   }
-  return `目录中共 ${skipped.total} 个文件，其中 ${skipped.total - skipped.kept} 个不是 .crate 已被忽略`;
+  return t('transfer.cargo.pack.filtered', { total: skipped.total, skipped: skipped.total - skipped.kept });
 });
 
 /** 目录选择摘要。 */
@@ -454,7 +465,7 @@ const packDirectorySummary = computed(() => {
   if (!directory) {
     return '';
   }
-  return `${directory} · 收集到 ${packFiles.value.length} 个 .crate 文件`;
+  return t('transfer.cargo.pack.directorySummary', { directory, n: packFiles.value.length });
 });
 
 /** 打包结果里被服务端跳过的文件；为空表示没有任何跳过。 */
@@ -490,7 +501,7 @@ async function loadRepositories(): Promise<void> {
 /** 导出仓库包。 */
 async function exportBundle(): Promise<void> {
   if (!registryCode.value) {
-    ElMessage.warning('请选择仓库');
+    ElMessage.warning(t('transfer.cargo.msg.repositoryRequired'));
     return;
   }
   exporting.value = true;
@@ -513,7 +524,7 @@ async function exportBundle(): Promise<void> {
 /** 创建导出任务。 */
 async function createTask(): Promise<void> {
   if (!registryCode.value) {
-    ElMessage.warning('请选择仓库');
+    ElMessage.warning(t('transfer.cargo.msg.repositoryRequired'));
     return;
   }
   creatingTask.value = true;
@@ -525,7 +536,7 @@ async function createTask(): Promise<void> {
       maxVolumeSizeBytes: taskForm.maxVolumeSizeMb > 0 ? taskForm.maxVolumeSizeMb * 1024 * 1024 : undefined
     });
     taskRows.value = [job, ...taskRows.value];
-    ElMessage.success(`已创建导出任务 #${job.id}`);
+    ElMessage.success(t('transfer.cargo.msg.taskCreated', { id: job.id }));
   } finally {
     creatingTask.value = false;
   }
@@ -595,7 +606,7 @@ function useResumeRecord(): void {
   }
   resumeUploadId.value = resumeRecord.value.uploadId;
   importMode.value = 'chunk';
-  ElMessage.info('会话已填入，请选择同一个仓库包文件后开始导入');
+  ElMessage.info(t('transfer.cargo.msg.filled'));
 }
 
 /** 忽略续传记录：只清理本地记录，服务端分片等待过期清理。 */
@@ -661,7 +672,7 @@ function directoryOf(file: File | undefined): string {
 /** 导入仓库包。 */
 async function importBundle(): Promise<void> {
   if (!registryCode.value) {
-    ElMessage.warning('请选择仓库');
+    ElMessage.warning(t('transfer.cargo.msg.repositoryRequired'));
     return;
   }
   if (importSource.value === 'multi') {
@@ -669,11 +680,11 @@ async function importBundle(): Promise<void> {
     return;
   }
   if (!selectedFile.value) {
-    ElMessage.warning('请选择仓库包文件');
+    ElMessage.warning(t('transfer.cargo.msg.bundleRequired'));
     return;
   }
   if (!willUseChunkUpload.value && selectedFile.value.size > AUTO_CHUNK_UPLOAD_THRESHOLD) {
-    ElMessage.warning('文件超过 64 MiB 且选择了直传，弱网下单次请求失败无法续传');
+    ElMessage.warning(t('transfer.cargo.msg.directTooLarge'));
   }
   importing.value = true;
   try {
@@ -681,7 +692,7 @@ async function importBundle(): Promise<void> {
       await importViaChunks(selectedFile.value);
     } else {
       importResult.value = await importCargoBundle(registryCode.value, selectedFile.value);
-      ElMessage.success('导入完成');
+      ElMessage.success(t('transfer.cargo.msg.imported'));
     }
     selectedFile.value = null;
   } finally {
@@ -693,11 +704,11 @@ async function importBundle(): Promise<void> {
 /** 导入多卷离线包：卷清单与全部卷一次性提交，服务端按清单校验字节数与摘要。 */
 async function importMultiVolume(): Promise<void> {
   if (!manifestFile.value) {
-    ElMessage.warning('请选择卷清单');
+    ElMessage.warning(t('transfer.cargo.msg.manifestRequired'));
     return;
   }
   if (!volumeFiles.value.length) {
-    ElMessage.warning('请选择卷文件');
+    ElMessage.warning(t('transfer.cargo.msg.volumesRequired'));
     return;
   }
   importing.value = true;
@@ -705,7 +716,7 @@ async function importMultiVolume(): Promise<void> {
   uploadHint.value = '';
   try {
     importResult.value = await importCargoMultiVolume(registryCode.value, manifestFile.value, volumeFiles.value);
-    ElMessage.success('多卷导入完成');
+    ElMessage.success(t('transfer.cargo.msg.multiImported'));
     manifestFile.value = null;
     volumeFiles.value = [];
   } finally {
@@ -750,7 +761,7 @@ async function importViaChunks(file: File): Promise<void> {
         },
         onRetry: (chunkIndex, attempt) => {
           uploadHintType.value = 'warning';
-          uploadHint.value = `第 ${chunkIndex + 1} 个分片上传失败，正在进行第 ${attempt} 次重试…`;
+          uploadHint.value = t('transfer.cargo.msg.chunkRetry', { chunk: chunkIndex + 1, attempt });
         }
       }
     );
@@ -762,9 +773,9 @@ async function importViaChunks(file: File): Promise<void> {
     resumeRecord.value = null;
     resumeProgress.value = null;
     resumeStale.value = false;
-    ElMessage.success(`分片上传完成，导入任务 #${importJob.value.id} 已入队`);
+    ElMessage.success(t('transfer.cargo.msg.chunkQueued', { id: importJob.value.id }));
   } catch (error) {
-    const message = (error as Error)?.message ?? '分片上传失败';
+    const message = (error as Error)?.message ?? t('transfer.cargo.msg.chunkFailed');
     uploadHintType.value = 'warning';
     uploadHint.value = message;
     ElMessage.error(message);
@@ -778,7 +789,7 @@ async function importViaChunks(file: File): Promise<void> {
 function cancelUpload(): void {
   uploadAbort.value?.abort();
   uploadHintType.value = 'info';
-  uploadHint.value = '上传已取消，已上传的分片仍保留在服务端，可用同一会话继续。';
+  uploadHint.value = t('transfer.cargo.msg.cancelled');
 }
 
 /** 刷新分片导入任务状态。 */
@@ -797,9 +808,9 @@ async function pack(): Promise<void> {
     const report = await packCargoBundle(packFiles.value);
     packReport.value = report;
     if (report) {
-      ElMessage.warning(`打包完成，已跳过 ${report.count} 个文件，已开始下载`);
+      ElMessage.warning(t('transfer.cargo.msg.packedWithSkipped', { n: report.count }));
     } else {
-      ElMessage.success('打包完成，已开始下载');
+      ElMessage.success(t('transfer.cargo.msg.packed'));
     }
   } finally {
     packing.value = false;

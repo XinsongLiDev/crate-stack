@@ -11,13 +11,14 @@
       @change="onChange"
     />
     <el-button :icon="'FolderOpened'" :disabled="disabled" @click="pick">{{ label }}</el-button>
-    <el-button v-if="summary" link type="primary" :disabled="disabled" @click="clear">清除</el-button>
+    <el-button v-if="summary" link type="primary" :disabled="disabled" @click="clear">{{ t('component.filePicker.clear') }}</el-button>
     <span class="file-picker-summary" :class="{ 'is-empty': !summary }">{{ summary || placeholder }}</span>
   </div>
 </template>
 
 <script setup lang="ts">
 import { ref } from 'vue';
+import { useI18n } from 'vue-i18n';
 
 defineOptions({ name: 'FilePicker' });
 
@@ -36,6 +37,8 @@ withDefaults(
 );
 
 const emit = defineEmits<{ (event: 'change', files: File[]): void }>();
+
+const { t } = useI18n();
 
 const inputRef = ref<HTMLInputElement>();
 

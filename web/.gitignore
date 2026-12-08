@@ -6,3 +6,6 @@ dist/
 # 环境文件只包含非敏感的前端开关，需要入库；根目录 .gitignore 默认忽略 .env.*，这里显式放行
 !.env.development
 !.env.production
+
+# 本地 npm 缓存（全局缓存只读时用 --cache 指到这里）
+.tmp-npm-cache/

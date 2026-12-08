@@ -12,6 +12,7 @@ import type {
   RustupSnapshotImportResponse,
   RustupVolumeChunkProgressResponse
 } from './types';
+import { translate } from '@/i18n';
 
 /** 创建多卷导入会话；服务端要求回传清单，uploadId 由清单与选择的摘要派生。 */
 export function createRustupImportSession(
@@ -86,7 +87,7 @@ export async function uploadRustupVolumeInChunks(
   const progress = await fetchRustupVolumeChunkProgress(repositoryCode, uploadId, volumeIndex);
   if (progress.totalBytes && progress.totalBytes !== file.size) {
     throw new Error(
-      `分卷大小与上传会话清单不一致：清单 ${progress.totalBytes} 字节，所选文件 ${file.size} 字节`
+      translate('common.upload.volumeMismatch', { manifest: progress.totalBytes, file: file.size })
     );
   }
   const chunkSize = progress.chunkSize || DEFAULT_CHUNK_SIZE;

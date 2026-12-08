@@ -12,6 +12,7 @@ import {
   saveBlob
 } from '@/utils/download';
 import { clearDownloadResume, loadDownloadResume, saveDownloadResume } from '@/utils/downloadResume';
+import { translate } from '@/i18n';
 
 /** 单次下载的最大尝试次数：首传 + 3 次断点续传。 */
 const DOWNLOAD_RETRY_LIMIT = 3;
@@ -103,12 +104,12 @@ function isCancelled(error: unknown): boolean {
 function wait(ms: number, signal: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
     if (signal.aborted) {
-      reject(new DOMException('已取消下载', 'AbortError'));
+      reject(new DOMException(translate('common.canceledDownload'), 'AbortError'));
       return;
     }
     const onAbort = () => {
       window.clearTimeout(timer);
-      reject(new DOMException('已取消下载', 'AbortError'));
+      reject(new DOMException(translate('common.canceledDownload'), 'AbortError'));
     };
     const timer = window.setTimeout(() => {
       signal.removeEventListener('abort', onAbort);
@@ -206,7 +207,7 @@ export async function saveDownload(request: DownloadRequest): Promise<void> {
       existing.size === record.receivedBytes
     ) {
       resumeFrom = record.receivedBytes;
-      ElMessage.info(`检测到未完成的下载，从 ${formatOffset(resumeFrom)} 处续传`);
+      ElMessage.info(translate('common.download.incomplete', { offset: formatOffset(resumeFrom) }));
       progress(resumeFrom, record.totalBytes);
     } else if (
       // 没有记录时只接受「本地半截文件」这一证据，且必须能确认远端总长。
@@ -254,7 +255,7 @@ export async function saveDownload(request: DownloadRequest): Promise<void> {
           onProgress: progress
         });
         clearDownloadResume(url);
-        ElMessage.success(`${fileName} 下载完成`);
+        ElMessage.success(translate('common.download.done', { name: fileName }));
         return;
       } catch (error) {
         if (controller.signal.aborted || isCancelled(error)) {
@@ -272,17 +273,17 @@ export async function saveDownload(request: DownloadRequest): Promise<void> {
           }
           throw error;
         }
-        ElMessage.warning(`下载中断，正在从 ${formatOffset(resumeFrom)} 处续传（第 ${attempt + 1} 次重试）`);
+        ElMessage.warning(translate('common.download.resume', { offset: formatOffset(resumeFrom), attempt: attempt + 1 }));
         await wait(500 * 2 ** attempt, controller.signal);
       }
     }
   } catch (error) {
     if (controller.signal.aborted) {
       // 用户主动取消：半截文件已由写入方回滚，不按失败提示。
-      ElMessage.info(`已取消下载 ${fileName}`);
+      ElMessage.info(translate('common.download.canceled', { name: fileName }));
       return;
     }
-    ElMessage.error(`下载失败：${(error as Error)?.message || '未知错误'}`);
+    ElMessage.error(translate('common.download.failed', { message: (error as Error)?.message || translate('common.unknownError') }));
     throw error;
   } finally {
     store.finish(taskId);
@@ -310,5 +311,5 @@ async function saveDownloadAsBlob(request: DownloadRequest): Promise<void> {
   }
   const fileName = fileNameFromDisposition(disposition, request.fallbackName);
   saveBlob(response.data, fileName);
-  ElMessage.success(`${fileName} 下载完成`);
+  ElMessage.success(translate('common.download.done', { name: fileName }));
 }

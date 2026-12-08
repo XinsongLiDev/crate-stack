@@ -10,6 +10,7 @@ export const LEVEL_SUPER_ADMIN = 3;
 /** 菜单项。 */
 export interface MenuItem {
   path: string;
+  /** 标题的 i18n 键（menu.* 域），渲染时用 t(title) 求值，切换语言即时生效。 */
   title: string;
   icon?: string;
   /** 进入该菜单所需的最低访问级别，缺省为匿名可见。 */

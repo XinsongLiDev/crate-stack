@@ -10,7 +10,7 @@
         @click.middle="handleMiddleClick(tag)"
         @contextmenu.prevent="openMenu(tag, $event)"
       >
-        <span class="tag-title">{{ tag.title }}</span>
+        <span class="tag-title">{{ t(titleOf(tag)) }}</span>
         <el-icon v-if="!tag.affix" class="tag-close" @click.stop="closeTag(tag)">
           <Close />
         </el-icon>
@@ -18,17 +18,17 @@
     </div>
 
     <el-dropdown class="tags-action" trigger="click" placement="bottom-end" @command="handleCommand">
-      <span class="tags-action-btn">
+      <span class="tags-action-btn" :title="t('layout.tab.actions')">
         <el-icon><ArrowDown /></el-icon>
       </span>
       <template #dropdown>
         <el-dropdown-menu>
-          <el-dropdown-item command="refresh" :disabled="!currentTag">刷新当前页</el-dropdown-item>
-          <el-dropdown-item command="close" :disabled="!currentTag || currentTag.affix">关闭当前</el-dropdown-item>
-          <el-dropdown-item command="closeOthers" divided>关闭其他</el-dropdown-item>
-          <el-dropdown-item command="closeLeft" :disabled="!canCloseLeft">关闭左侧</el-dropdown-item>
-          <el-dropdown-item command="closeRight" :disabled="!canCloseRight">关闭右侧</el-dropdown-item>
-          <el-dropdown-item command="closeAll" divided>全部关闭</el-dropdown-item>
+          <el-dropdown-item command="refresh" :disabled="!currentTag">{{ t('layout.tab.refresh') }}</el-dropdown-item>
+          <el-dropdown-item command="close" :disabled="!currentTag || currentTag.affix">{{ t('layout.tab.close') }}</el-dropdown-item>
+          <el-dropdown-item command="closeOthers" divided>{{ t('layout.tab.closeOthers') }}</el-dropdown-item>
+          <el-dropdown-item command="closeLeft" :disabled="!canCloseLeft">{{ t('layout.tab.closeLeft') }}</el-dropdown-item>
+          <el-dropdown-item command="closeRight" :disabled="!canCloseRight">{{ t('layout.tab.closeRight') }}</el-dropdown-item>
+          <el-dropdown-item command="closeAll" divided>{{ t('layout.tab.closeAll') }}</el-dropdown-item>
         </el-dropdown-menu>
       </template>
     </el-dropdown>
@@ -41,27 +41,27 @@
     >
       <li :class="{ 'is-disabled': !menuTarget }" @click="runMenuAction('refresh')">
         <el-icon><Refresh /></el-icon>
-        <span>刷新页面</span>
+        <span>{{ t('layout.tab.refresh') }}</span>
       </li>
       <li :class="{ 'is-disabled': !menuTarget || menuTarget.affix }" @click="runMenuAction('close')">
         <el-icon><Close /></el-icon>
-        <span>关闭当前</span>
+        <span>{{ t('layout.tab.close') }}</span>
       </li>
       <li :class="{ 'is-disabled': !menuTarget }" @click="runMenuAction('closeOthers')">
         <el-icon><CircleClose /></el-icon>
-        <span>关闭其他</span>
+        <span>{{ t('layout.tab.closeOthers') }}</span>
       </li>
       <li :class="{ 'is-disabled': !canCloseLeft }" @click="runMenuAction('closeLeft')">
         <el-icon><Back /></el-icon>
-        <span>关闭左侧</span>
+        <span>{{ t('layout.tab.closeLeft') }}</span>
       </li>
       <li :class="{ 'is-disabled': !canCloseRight }" @click="runMenuAction('closeRight')">
         <el-icon><Right /></el-icon>
-        <span>关闭右侧</span>
+        <span>{{ t('layout.tab.closeRight') }}</span>
       </li>
       <li class="is-divided" @click="runMenuAction('closeAll')">
         <el-icon><Remove /></el-icon>
-        <span>全部关闭</span>
+        <span>{{ t('layout.tab.closeAll') }}</span>
       </li>
     </ul>
   </div>
@@ -71,6 +71,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { ArrowDown, Back, CircleClose, Close, Refresh, Remove, Right } from '@element-plus/icons-vue';
+import { useI18n } from 'vue-i18n';
 import { useTagsViewStore, type VisitedView } from '@/store/tagsView';
 
 defineOptions({ name: 'TagsView' });
@@ -80,6 +81,7 @@ type MenuAction = 'refresh' | 'close' | 'closeOthers' | 'closeLeft' | 'closeRigh
 const route = useRoute();
 const router = useRouter();
 const store = useTagsViewStore();
+const { t } = useI18n();
 
 const menuVisible = ref(false);
 const menuLeft = ref(0);
@@ -87,6 +89,17 @@ const menuTop = ref(0);
 const menuTarget = ref<VisitedView | null>(null);
 
 const tags = computed(() => store.visitedViews);
+
+/**
+ * 页签标题以路由表为准，本地缓存里的 title 只在路由已不存在时兜底。
+ *
+ * 这样切换语言后已打开的页签会立刻跟着变，无需清空 sessionStorage。
+ */
+function titleOf(tag: VisitedView): string {
+  const resolved = router.resolve(tag.path);
+  const key = resolved.meta?.title as string | undefined;
+  return key || tag.title;
+}
 const currentTag = computed(() => tags.value.find((item) => item.path === route.path) ?? null);
 
 /** 目标页签左侧是否存在可关闭页签。 */
@@ -111,7 +124,7 @@ const canCloseRight = computed(() => {
 
 /** 把当前路由登记为页签。 */
 function syncCurrentTag(): void {
-  const title = route.meta?.title as string | undefined;
+  const title = route.meta?.title as string | undefined; // i18n 键
   if (!title || route.meta?.hidden) {
     return;
   }
@@ -330,7 +343,7 @@ onBeforeUnmount(() => {
   padding: 0 10px;
   border-radius: 999px;
   border: 1px solid transparent;
-  background: rgba(148, 163, 184, 0.12);
+  background: var(--el-fill-color-light);
   color: var(--el-text-color-regular);
   font-size: 12px;
   cursor: pointer;
@@ -339,12 +352,12 @@ onBeforeUnmount(() => {
   transition: all 0.15s;
 
   &:hover {
-    background: rgba(64, 158, 255, 0.1);
+    background: var(--app-menu-active-bg);
   }
 
   &.is-active {
-    background: rgba(64, 158, 255, 0.12);
-    border-color: rgba(64, 158, 255, 0.4);
+    background: var(--app-menu-active-bg);
+    border-color: var(--el-color-primary);
     color: var(--el-color-primary);
   }
 
@@ -356,7 +369,7 @@ onBeforeUnmount(() => {
     transition: background 0.15s;
 
     &:hover {
-      background: rgba(148, 163, 184, 0.4);
+      background: var(--el-border-color);
     }
   }
 }
@@ -377,7 +390,7 @@ onBeforeUnmount(() => {
   cursor: pointer;
 
   &:hover {
-    background: rgba(148, 163, 184, 0.18);
+    background: var(--el-fill-color);
   }
 }
 

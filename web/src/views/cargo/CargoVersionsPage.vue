@@ -1,108 +1,108 @@
 <template>
   <div class="page-container">
     <el-card class="page-card" shadow="never">
-      <PanelHeading kicker="Registry" title="Cargo 版本与索引" description="检索 sparse index 中登记的 crate 版本，并手动重建物理索引文件。">
-        <el-button :icon="'Refresh'" :loading="loading" @click="load">刷新</el-button>
-        <el-button type="primary" :icon="'MagicStick'" :loading="rebuilding" @click="rebuild">重建索引</el-button>
+      <PanelHeading kicker="Registry" :title="t('cargo.versions.title')" :description="t('cargo.versions.description')">
+        <el-button :icon="'Refresh'" :loading="loading" @click="load">{{ t('common.refresh') }}</el-button>
+        <el-button type="primary" :icon="'MagicStick'" :loading="rebuilding" @click="rebuild">{{ t('cargo.versions.rebuild') }}</el-button>
       </PanelHeading>
       <el-form class="query-form" :inline="true" @submit.prevent>
-        <el-form-item label="仓库">
+        <el-form-item :label="t('cargo.versions.registry')">
           <el-select v-model="registryCode" style="width: 220px" @change="search">
             <el-option v-for="item in registryOptions" :key="item.code" :label="item.name" :value="item.code" />
           </el-select>
         </el-form-item>
-        <el-form-item label="关键字">
-          <el-input v-model="keyword" placeholder="crate 名称或版本" clearable style="width: 220px" @keyup.enter="search" />
+        <el-form-item :label="t('common.keyword')">
+          <el-input v-model="keyword" :placeholder="t('cargo.versions.keywordPlaceholder')" clearable style="width: 220px" @keyup.enter="search" />
         </el-form-item>
         <el-form-item label="Cargo token">
-          <el-input v-model="cargoToken" type="password" show-password placeholder="撤下/恢复/下载需要" clearable style="width: 220px" />
+          <el-input v-model="cargoToken" type="password" show-password :placeholder="t('cargo.versions.tokenPlaceholder')" clearable style="width: 220px" />
         </el-form-item>
         <el-form-item>
-          <el-button type="primary" :icon="'Search'" @click="search">查询</el-button>
-          <el-button @click="reset">重置</el-button>
+          <el-button type="primary" :icon="'Search'" @click="search">{{ t('common.search') }}</el-button>
+          <el-button @click="reset">{{ t('common.reset') }}</el-button>
         </el-form-item>
       </el-form>
     </el-card>
 
     <el-card v-if="rebuildResult" class="page-card" shadow="never">
-      <PanelHeading kicker="Rebuild" title="索引重建结果" :description="`仓库 ${rebuildResult.registryCode}`" />
+      <PanelHeading kicker="Rebuild" :title="t('cargo.versions.rebuildResult')" :description="t('cargo.versions.rebuildResultDesc', { registry: rebuildResult.registryCode })" />
       <div class="metric-grid">
         <div class="metric-card">
-          <div class="metric-label">crate 数</div>
+          <div class="metric-label">{{ t('cargo.versions.metric.crates') }}</div>
           <div class="metric-value">{{ rebuildResult.crateCount }}</div>
         </div>
         <div class="metric-card">
-          <div class="metric-label">版本数</div>
+          <div class="metric-label">{{ t('cargo.versions.metric.versions') }}</div>
           <div class="metric-value">{{ rebuildResult.versionCount }}</div>
         </div>
         <div class="metric-card">
-          <div class="metric-label">新增登记</div>
+          <div class="metric-label">{{ t('cargo.versions.metric.registered') }}</div>
           <div class="metric-value">{{ rebuildResult.registeredVersionCount }}</div>
         </div>
         <div class="metric-card">
-          <div class="metric-label">刷新版本</div>
+          <div class="metric-label">{{ t('cargo.versions.metric.refreshed') }}</div>
           <div class="metric-value">{{ rebuildResult.refreshedVersionCount }}</div>
         </div>
         <div class="metric-card">
-          <div class="metric-label">跳过文件</div>
+          <div class="metric-label">{{ t('cargo.versions.metric.skipped') }}</div>
           <div class="metric-value">{{ rebuildResult.skippedFileCount }}</div>
         </div>
         <div class="metric-card">
-          <div class="metric-label">失败文件</div>
+          <div class="metric-label">{{ t('cargo.versions.metric.failed') }}</div>
           <div class="metric-value danger-text">{{ rebuildResult.failedFileCount }}</div>
         </div>
         <div class="metric-card">
-          <div class="metric-label">清理版本</div>
+          <div class="metric-label">{{ t('cargo.versions.metric.pruned') }}</div>
           <div class="metric-value">{{ rebuildResult.prunedVersionCount }}</div>
         </div>
         <div class="metric-card">
-          <div class="metric-label">无效版本</div>
+          <div class="metric-label">{{ t('cargo.versions.metric.invalid') }}</div>
           <div class="metric-value">{{ rebuildResult.invalidVersionCount }}</div>
         </div>
       </div>
-      <p class="mono text-muted">索引根目录：{{ rebuildResult.indexRoot }}</p>
+      <p class="mono text-muted">{{ t('cargo.versions.indexRoot', { path: rebuildResult.indexRoot }) }}</p>
     </el-card>
 
     <el-card class="page-card" shadow="never">
       <el-table v-loading="loading" :data="rows" border stripe>
         <el-table-column prop="crateName" label="crate" min-width="180" show-overflow-tooltip />
-        <el-table-column prop="crateVersion" label="版本" width="130" />
-        <el-table-column label="状态" width="110">
+        <el-table-column prop="crateVersion" :label="t('common.version')" width="130" />
+        <el-table-column :label="t('common.status')" width="110">
           <template #default="{ row }">
-            <el-tag :type="row.yanked ? 'danger' : 'success'" effect="plain">{{ row.yanked ? '已撤下' : '可用' }}</el-tag>
+            <el-tag :type="row.yanked ? 'danger' : 'success'" effect="plain">{{ row.yanked ? t('cargo.versions.yanked') : t('cargo.versions.available') }}</el-tag>
           </template>
         </el-table-column>
-        <el-table-column label="来源" width="130">
+        <el-table-column :label="t('cargo.versions.column.source')" width="130">
           <template #default="{ row }">
             <el-tag :type="tagTypeOf(CrateVersionSourceOptions, row.source)" effect="plain">
               {{ labelOf(CrateVersionSourceOptions, row.source) }}
             </el-tag>
           </template>
         </el-table-column>
-        <el-table-column label="大小" width="110">
+        <el-table-column :label="t('common.size')" width="110">
           <template #default="{ row }">{{ formatBytes(row.sizeBytes) }}</template>
         </el-table-column>
-        <el-table-column label="许可证" width="150" show-overflow-tooltip>
+        <el-table-column :label="t('cargo.versions.column.license')" width="150" show-overflow-tooltip>
           <template #default="{ row }">{{ row.license || '—' }}</template>
         </el-table-column>
-        <el-table-column label="发布者" width="130" show-overflow-tooltip>
+        <el-table-column :label="t('cargo.versions.column.publisher')" width="130" show-overflow-tooltip>
           <template #default="{ row }">{{ row.publisher || '—' }}</template>
         </el-table-column>
-        <el-table-column label="下载次数" width="110">
+        <el-table-column :label="t('cargo.versions.column.downloads')" width="110">
           <template #default="{ row }">{{ row.downloads ?? 0 }}</template>
         </el-table-column>
-        <el-table-column label="最近下载" width="170">
+        <el-table-column :label="t('cargo.versions.column.lastDownloaded')" width="170">
           <template #default="{ row }">{{ formatDateTime(row.lastDownloadedAt) }}</template>
         </el-table-column>
-        <el-table-column label="更新时间" width="170">
+        <el-table-column :label="t('common.updatedAt')" width="170">
           <template #default="{ row }">{{ formatDateTime(row.updatedAt) }}</template>
         </el-table-column>
-        <el-table-column label="操作" width="260" fixed="right">
+        <el-table-column :label="t('common.actions')" width="260" fixed="right">
           <template #default="{ row }">
-            <el-button link type="primary" @click="showDetail(row)">详情</el-button>
-            <el-button link type="primary" :loading="downloading === `${row.crateName}-${row.crateVersion}`" @click="download(row)">下载</el-button>
-            <el-button v-if="!row.yanked" link type="warning" @click="yank(row)">撤下</el-button>
-            <el-button v-else link type="success" @click="unyank(row)">恢复</el-button>
+            <el-button link type="primary" @click="showDetail(row)">{{ t('common.detail') }}</el-button>
+            <el-button link type="primary" :loading="downloading === `${row.crateName}-${row.crateVersion}`" @click="download(row)">{{ t('common.download') }}</el-button>
+            <el-button v-if="!row.yanked" link type="warning" @click="yank(row)">{{ t('cargo.versions.action.yank') }}</el-button>
+            <el-button v-else link type="success" @click="unyank(row)">{{ t('cargo.versions.action.unyank') }}</el-button>
           </template>
         </el-table-column>
       </el-table>
@@ -119,21 +119,21 @@
       </div>
     </el-card>
 
-    <el-drawer v-model="detailVisible" title="crate 元数据" size="520px">
+    <el-drawer v-model="detailVisible" :title="t('cargo.versions.detailTitle')" size="520px">
       <el-descriptions v-if="detailRow" :column="1" border size="small">
         <el-descriptions-item label="crate">{{ detailRow.crateName }}</el-descriptions-item>
-        <el-descriptions-item label="版本">{{ detailRow.crateVersion }}</el-descriptions-item>
-        <el-descriptions-item label="许可证">{{ detailRow.license || '—' }}</el-descriptions-item>
-        <el-descriptions-item label="许可证文件">{{ detailRow.licenseFile || '—' }}</el-descriptions-item>
+        <el-descriptions-item :label="t('common.version')">{{ detailRow.crateVersion }}</el-descriptions-item>
+        <el-descriptions-item :label="t('cargo.versions.column.license')">{{ detailRow.license || '—' }}</el-descriptions-item>
+        <el-descriptions-item :label="t('cargo.versions.field.licenseFile')">{{ detailRow.licenseFile || '—' }}</el-descriptions-item>
         <el-descriptions-item label="README">{{ detailRow.readme || '—' }}</el-descriptions-item>
-        <el-descriptions-item label="文档">{{ detailRow.documentation || '—' }}</el-descriptions-item>
-        <el-descriptions-item label="主页">{{ detailRow.homepage || '—' }}</el-descriptions-item>
-        <el-descriptions-item label="仓库">{{ detailRow.repository || '—' }}</el-descriptions-item>
-        <el-descriptions-item label="关键词">{{ (detailRow.keywords ?? []).join('、') || '—' }}</el-descriptions-item>
-        <el-descriptions-item label="分类">{{ (detailRow.categories ?? []).join('、') || '—' }}</el-descriptions-item>
-        <el-descriptions-item label="发布者">{{ detailRow.publisher || '—' }}</el-descriptions-item>
-        <el-descriptions-item label="下载次数">{{ detailRow.downloads ?? 0 }}</el-descriptions-item>
-        <el-descriptions-item label="最近下载">{{ formatDateTime(detailRow.lastDownloadedAt) }}</el-descriptions-item>
+        <el-descriptions-item :label="t('cargo.versions.field.docs')">{{ detailRow.documentation || '—' }}</el-descriptions-item>
+        <el-descriptions-item :label="t('cargo.versions.field.homepage')">{{ detailRow.homepage || '—' }}</el-descriptions-item>
+        <el-descriptions-item :label="t('cargo.versions.field.repository')">{{ detailRow.repository || '—' }}</el-descriptions-item>
+        <el-descriptions-item :label="t('common.keyword')">{{ (detailRow.keywords ?? []).join(t('cargo.versions.listSeparator')) || '—' }}</el-descriptions-item>
+        <el-descriptions-item :label="t('cargo.versions.field.categories')">{{ (detailRow.categories ?? []).join(t('cargo.versions.listSeparator')) || '—' }}</el-descriptions-item>
+        <el-descriptions-item :label="t('cargo.versions.column.publisher')">{{ detailRow.publisher || '—' }}</el-descriptions-item>
+        <el-descriptions-item :label="t('cargo.versions.column.downloads')">{{ detailRow.downloads ?? 0 }}</el-descriptions-item>
+        <el-descriptions-item :label="t('cargo.versions.column.lastDownloaded')">{{ formatDateTime(detailRow.lastDownloadedAt) }}</el-descriptions-item>
         <el-descriptions-item label="SHA-256"><span class="mono">{{ detailRow.sha256 || '—' }}</span></el-descriptions-item>
       </el-descriptions>
     </el-drawer>
@@ -142,6 +142,7 @@
 
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue';
+import { useI18n } from 'vue-i18n';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import PanelHeading from '@/components/PanelHeading.vue';
 import { downloadHostedCrate, fetchCrateVersions, rebuildCargoIndex, unyankCrate, yankCrate } from '@/api/cargo';
@@ -152,6 +153,8 @@ import type { CargoIndexRebuildResponse, CrateVersionResponse, RepositoryRespons
 import { formatBytes, formatDateTime } from '@/utils/format';
 
 defineOptions({ name: 'CargoVersionsPage' });
+
+const { t } = useI18n();
 
 const loading = ref(false);
 const rebuilding = ref(false);
@@ -226,13 +229,15 @@ function reset(): void {
 
 /** 重建索引。 */
 async function rebuild(): Promise<void> {
-  await ElMessageBox.confirm(`确认重建仓库 ${registryCode.value} 的物理 sparse index？`, '重建索引', {
-    type: 'warning'
-  });
+  await ElMessageBox.confirm(
+    t('cargo.versions.confirmRebuild', { registry: registryCode.value }),
+    t('cargo.versions.rebuild'),
+    { type: 'warning' }
+  );
   rebuilding.value = true;
   try {
     rebuildResult.value = await rebuildCargoIndex(registryCode.value);
-    ElMessage.success('索引重建完成');
+    ElMessage.success(t('cargo.versions.rebuildDone'));
     await load();
   } finally {
     rebuilding.value = false;
@@ -246,7 +251,7 @@ async function download(row: CrateVersionResponse): Promise<void> {
   try {
     await downloadHostedCrate(registryCode.value, row.crateName, row.crateVersion, cargoToken.value.trim() || undefined);
   } catch (error) {
-    ElMessage.error(`下载失败：${describeCargoError(error)}`);
+    ElMessage.error(t('cargo.versions.downloadFailed', { message: describeCargoError(error) }));
   } finally {
     downloading.value = '';
   }
@@ -254,13 +259,17 @@ async function download(row: CrateVersionResponse): Promise<void> {
 
 /** 撤下版本。 */
 async function yank(row: CrateVersionResponse): Promise<void> {
-  await ElMessageBox.confirm(`确认撤下 ${row.crateName} ${row.crateVersion}？`, '撤下版本', { type: 'warning' });
+  await ElMessageBox.confirm(
+    t('cargo.versions.confirmYank', { crate: row.crateName, version: row.crateVersion }),
+    t('cargo.versions.yankTitle'),
+    { type: 'warning' }
+  );
   try {
     await yankCrate(registryCode.value, row.crateName, row.crateVersion, cargoToken.value.trim() || undefined);
-    ElMessage.success('已撤下');
+    ElMessage.success(t('cargo.versions.yankedDone'));
     await load();
   } catch (error) {
-    ElMessage.error(`撤下失败：${describeCargoError(error)}`);
+    ElMessage.error(t('cargo.versions.yankFailed', { message: describeCargoError(error) }));
   }
 }
 
@@ -268,10 +277,10 @@ async function yank(row: CrateVersionResponse): Promise<void> {
 async function unyank(row: CrateVersionResponse): Promise<void> {
   try {
     await unyankCrate(registryCode.value, row.crateName, row.crateVersion, cargoToken.value.trim() || undefined);
-    ElMessage.success('已恢复');
+    ElMessage.success(t('cargo.versions.unyankedDone'));
     await load();
   } catch (error) {
-    ElMessage.error(`恢复失败：${describeCargoError(error)}`);
+    ElMessage.error(t('cargo.versions.unyankFailed', { message: describeCargoError(error) }));
   }
 }
 

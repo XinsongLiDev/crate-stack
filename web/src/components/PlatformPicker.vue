@@ -6,7 +6,7 @@
       :model-value="modelValue"
       :options="optionTree"
       :props="cascaderProps"
-      :placeholder="placeholder"
+      :placeholder="placeholderText"
       :disabled="disabled"
       :clearable="!disabled"
       filterable
@@ -29,7 +29,7 @@
               effect="plain"
               class="platform-node-tag"
             >
-              无 rustup-init
+              {{ t('platformPicker.noRustupInit') }}
             </el-tag>
           </template>
           <template v-else>
@@ -44,7 +44,7 @@
           <span class="platform-suggest-main">{{ describe(item.data) }}</span>
           <span class="platform-suggest-triple">{{ (platformOf(item.data) || {}).triple }}</span>
           <el-tag v-if="platformOf(item.data) && selectedSet.has(platformOf(item.data).triple)" size="small" type="primary" effect="plain">
-            已选
+            {{ t('platformPicker.selected') }}
           </el-tag>
         </span>
       </template>
@@ -77,7 +77,7 @@
 
       <template #header>
         <div class="platform-head">
-          <span class="platform-head-label">常用</span>
+          <span class="platform-head-label">{{ t('platformPicker.common') }}</span>
           <el-check-tag
             v-for="item in quickPicks"
             :key="item.triple"
@@ -87,22 +87,22 @@
           >
             {{ item.label }}
           </el-check-tag>
-          <span class="platform-head-hint">支持按系统、架构、ABI 或 triple 检索，空格分隔多个关键字</span>
+          <span class="platform-head-hint">{{ t('platformPicker.searchHint') }}</span>
         </div>
       </template>
 
       <template #footer>
         <div class="platform-foot">
-          <span class="platform-foot-count">已选 {{ modelValue.length }} 个平台</span>
-          <span class="platform-foot-total">共 {{ platforms.length }} 个候选</span>
+          <span class="platform-foot-count">{{ t('platformPicker.selectedCount', { count: modelValue.length }) }}</span>
+          <span class="platform-foot-total">{{ t('platformPicker.candidateCount', { count: platforms.length }) }}</span>
           <span class="platform-foot-spacer" />
-          <el-button link type="primary" :disabled="!modelValue.length" @click="clearAll">清空</el-button>
-          <el-button size="small" type="primary" @click="closePanel">完成</el-button>
+          <el-button link type="primary" :disabled="!modelValue.length" @click="clearAll">{{ t('common.clear') }}</el-button>
+          <el-button size="small" type="primary" @click="closePanel">{{ t('platformPicker.done') }}</el-button>
         </div>
       </template>
 
       <template #empty>
-        <div class="platform-empty">{{ loading ? '候选平台加载中…' : '没有匹配的平台' }}</div>
+        <div class="platform-empty">{{ loading ? t('platformPicker.loading') : t('platformPicker.noMatch') }}</div>
       </template>
     </el-cascader>
   </div>
@@ -110,10 +110,13 @@
 
 <script setup lang="ts">
 import { computed, ref } from 'vue';
+import { useI18n } from 'vue-i18n';
 import type { CascaderInstance, CascaderOption } from 'element-plus';
 import type { RustupPlatformResponse } from '@/api/types';
 
 defineOptions({ name: 'PlatformPicker' });
+
+const { t } = useI18n();
 
 const props = withDefaults(
   defineProps<{
@@ -126,8 +129,11 @@ const props = withDefaults(
     disabled?: boolean;
     placeholder?: string;
   }>(),
-  { loading: false, disabled: false, placeholder: '未选择平台，表示不按平台过滤' }
+  { loading: false, disabled: false }
 );
+
+/** 触发条占位文案：父组件可覆盖，缺省用当前语言文案。 */
+const placeholderText = computed(() => props.placeholder ?? t('platformPicker.placeholder'));
 
 const emit = defineEmits<{ (event: 'update:modelValue', value: string[]): void }>();
 

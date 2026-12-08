@@ -4,7 +4,7 @@
       <div class="download-title">
         <span class="download-name">{{ task.fileName }}</span>
         <span class="download-bytes">{{ bytesLabel(task) }}</span>
-        <el-button v-if="task.cancel" link type="primary" size="small" @click="task.cancel?.()">取消</el-button>
+        <el-button v-if="task.cancel" link type="primary" size="small" @click="task.cancel?.()">{{ t('common.cancel') }}</el-button>
       </div>
       <el-progress
         :percentage="percentOf(task) ?? 0"
@@ -17,12 +17,14 @@
 </template>
 
 <script setup lang="ts">
+import { useI18n } from 'vue-i18n';
 import { useDownloadStore } from '@/store/download';
 import { formatBytes } from '@/utils/format';
 import type { DownloadTask } from '@/store/download';
 
 defineOptions({ name: 'DownloadProgress' });
 
+const { t } = useI18n();
 const store = useDownloadStore();
 
 /** 有总长度时按比例，没有时返回 undefined 走不定态。 */

@@ -3,18 +3,18 @@
     <el-card class="page-card" shadow="never">
       <PanelHeading
         kicker="Webhook"
-        title="事件订阅"
-        description="crate 发布、yank、owner 变更通过 HMAC-SHA256 签名的 HTTP 回调推送，失败按配置退避重试。"
+        :title="t('system.webhooks.title')"
+        :description="t('system.webhooks.description')"
       >
-        <el-button :icon="'Refresh'" :loading="loading" @click="load">刷新</el-button>
-        <el-button type="primary" :icon="'Plus'" @click="openCreate">新建订阅</el-button>
+        <el-button :icon="'Refresh'" :loading="loading" @click="load">{{ t('common.refresh') }}</el-button>
+        <el-button type="primary" :icon="'Plus'" @click="openCreate">{{ t('system.webhooks.create') }}</el-button>
       </PanelHeading>
 
       <el-table v-loading="loading" :data="rows" border stripe>
-        <el-table-column prop="id" label="ID" width="70" />
-        <el-table-column prop="name" label="名称" min-width="140" show-overflow-tooltip />
-        <el-table-column prop="url" label="回调地址" min-width="220" show-overflow-tooltip />
-        <el-table-column label="订阅事件" min-width="220">
+        <el-table-column prop="id" :label="t('common.id')" width="70" />
+        <el-table-column prop="name" :label="t('common.name')" min-width="140" show-overflow-tooltip />
+        <el-table-column prop="url" :label="t('system.webhooks.column.url')" min-width="220" show-overflow-tooltip />
+        <el-table-column :label="t('system.webhooks.column.events')" min-width="220">
           <template #default="{ row }">
             <el-tag
               v-for="code in row.events"
@@ -29,19 +29,19 @@
             <span v-if="!row.events?.length">-</span>
           </template>
         </el-table-column>
-        <el-table-column label="状态" width="90">
+        <el-table-column :label="t('common.status')" width="90">
           <template #default="{ row }">
-            <el-tag :type="row.enabled ? 'success' : 'info'" effect="plain">{{ row.enabled ? '启用' : '停用' }}</el-tag>
+            <el-tag :type="row.enabled ? 'success' : 'info'" effect="plain">{{ row.enabled ? t('common.enabled') : t('common.disabled') }}</el-tag>
           </template>
         </el-table-column>
-        <el-table-column label="更新时间" width="170">
+        <el-table-column :label="t('common.updatedAt')" width="170">
           <template #default="{ row }">{{ formatDateTime(row.updatedAt) }}</template>
         </el-table-column>
-        <el-table-column label="操作" width="220" fixed="right">
+        <el-table-column :label="t('common.actions')" width="220" fixed="right">
           <template #default="{ row }">
-            <el-button link type="primary" @click="openEdit(row)">编辑</el-button>
-            <el-button link type="primary" @click="openDeliveries(row)">投递记录</el-button>
-            <el-button link type="danger" @click="remove(row)">删除</el-button>
+            <el-button link type="primary" @click="openEdit(row)">{{ t('common.edit') }}</el-button>
+            <el-button link type="primary" @click="openDeliveries(row)">{{ t('system.webhooks.deliveries') }}</el-button>
+            <el-button link type="danger" @click="remove(row)">{{ t('common.delete') }}</el-button>
           </template>
         </el-table-column>
       </el-table>
@@ -59,64 +59,64 @@
     </el-card>
 
     <el-dialog v-model="formVisible" :title="formTitle" width="600px">
-      <el-form ref="formRef" :model="form" :rules="rules" label-width="110px">
-        <el-form-item label="名称" prop="name">
-          <el-input v-model="form.name" maxlength="128" placeholder="例如 发布通知" />
+      <el-form ref="formRef" :model="form" :rules="rules" label-width="auto">
+        <el-form-item :label="t('common.name')" prop="name">
+          <el-input v-model="form.name" maxlength="128" :placeholder="t('system.webhooks.form.namePlaceholder')" />
         </el-form-item>
-        <el-form-item label="回调地址" prop="url">
+        <el-form-item :label="t('system.webhooks.column.url')" prop="url">
           <el-input v-model="form.url" maxlength="2048" :placeholder="urlPlaceholder" />
         </el-form-item>
-        <el-form-item label="签名密钥" prop="secret">
+        <el-form-item :label="t('system.webhooks.form.secret')" prop="secret">
           <el-input v-model="form.secret" type="password" show-password maxlength="256" :placeholder="secretPlaceholder" />
         </el-form-item>
-        <el-form-item label="订阅事件" prop="events">
-          <el-select v-model="form.events" multiple placeholder="选择事件" style="width: 100%">
-            <el-option v-for="item in WebhookEventTypeOptions" :key="item.code" :label="item.label" :value="item.code" />
+        <el-form-item :label="t('system.webhooks.column.events')" prop="events">
+          <el-select v-model="form.events" multiple :placeholder="t('system.webhooks.form.eventsPlaceholder')" style="width: 100%">
+            <el-option v-for="item in WebhookEventTypeOptions" :key="item.code" :label="textOf(item)" :value="item.code" />
           </el-select>
         </el-form-item>
-        <el-form-item label="启用">
+        <el-form-item :label="t('common.enabled')">
           <el-switch v-model="form.enabled" />
         </el-form-item>
-        <el-form-item label="说明">
+        <el-form-item :label="t('common.description')">
           <el-input v-model="form.description" type="textarea" :rows="3" maxlength="1024" />
         </el-form-item>
       </el-form>
       <template #footer>
-        <el-button @click="formVisible = false">取消</el-button>
-        <el-button type="primary" :loading="submitting" @click="submit">保存</el-button>
+        <el-button @click="formVisible = false">{{ t('common.cancel') }}</el-button>
+        <el-button type="primary" :loading="submitting" @click="submit">{{ t('common.save') }}</el-button>
       </template>
     </el-dialog>
 
     <el-drawer v-model="deliveryVisible" :title="deliveryTitle" size="62%">
       <div class="toolbar-actions" style="margin-bottom: 12px">
-        <el-button :icon="'Refresh'" :loading="deliveryLoading" @click="loadDeliveries">刷新</el-button>
+        <el-button :icon="'Refresh'" :loading="deliveryLoading" @click="loadDeliveries">{{ t('common.refresh') }}</el-button>
       </div>
       <el-table v-loading="deliveryLoading" :data="deliveries" border stripe>
-        <el-table-column prop="id" label="ID" width="70" />
-        <el-table-column label="事件" width="160">
+        <el-table-column prop="id" :label="t('common.id')" width="70" />
+        <el-table-column :label="t('system.webhooks.delivery.column.event')" width="160">
           <template #default="{ row }">
             <el-tag :type="tagTypeOf(WebhookEventTypeOptions, row.eventType)" effect="plain" size="small">
               {{ labelOf(WebhookEventTypeOptions, row.eventType) }}
             </el-tag>
           </template>
         </el-table-column>
-        <el-table-column prop="eventKey" label="业务键" min-width="150" show-overflow-tooltip />
-        <el-table-column label="状态" width="100">
+        <el-table-column prop="eventKey" :label="t('system.webhooks.delivery.column.eventKey')" min-width="150" show-overflow-tooltip />
+        <el-table-column :label="t('common.status')" width="100">
           <template #default="{ row }">
             <el-tag :type="tagTypeOf(WebhookDeliveryStatusOptions, row.status)" effect="plain" size="small">
               {{ labelOf(WebhookDeliveryStatusOptions, row.status) }}
             </el-tag>
           </template>
         </el-table-column>
-        <el-table-column prop="attempts" label="尝试次数" width="100" />
-        <el-table-column prop="responseStatus" label="响应码" width="90" />
-        <el-table-column prop="lastError" label="最近错误" min-width="180" show-overflow-tooltip />
-        <el-table-column label="下次重试" width="170">
+        <el-table-column prop="attempts" :label="t('system.webhooks.delivery.column.attempts')" width="100" />
+        <el-table-column prop="responseStatus" :label="t('system.webhooks.delivery.column.responseStatus')" width="90" />
+        <el-table-column prop="lastError" :label="t('system.webhooks.delivery.column.lastError')" min-width="180" show-overflow-tooltip />
+        <el-table-column :label="t('system.webhooks.delivery.column.nextRetryAt')" width="170">
           <template #default="{ row }">{{ formatDateTime(row.nextRetryAt) }}</template>
         </el-table-column>
-        <el-table-column label="操作" width="90" fixed="right">
+        <el-table-column :label="t('common.actions')" width="90" fixed="right">
           <template #default="{ row }">
-            <el-button link type="primary" @click="openPayload(row)">负载</el-button>
+            <el-button link type="primary" @click="openPayload(row)">{{ t('system.webhooks.delivery.payload') }}</el-button>
           </template>
         </el-table-column>
       </el-table>
@@ -133,7 +133,7 @@
       </div>
     </el-drawer>
 
-    <el-dialog v-model="payloadVisible" title="事件负载" width="720px">
+    <el-dialog v-model="payloadVisible" :title="t('system.webhooks.payloadTitle')" width="720px">
       <pre class="json-block">{{ prettyPayload }}</pre>
     </el-dialog>
   </div>
@@ -141,15 +141,17 @@
 
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue';
+import { useI18n } from 'vue-i18n';
 import { ElMessage, ElMessageBox, type FormInstance, type FormRules } from 'element-plus';
 import PanelHeading from '@/components/PanelHeading.vue';
 import { createWebhook, deleteWebhook, fetchWebhookDeliveries, fetchWebhooks, updateWebhook } from '@/api/webhook';
-import { WebhookDeliveryStatusOptions, WebhookEventTypeOptions, labelOf, tagTypeOf } from '@/api/enums';
+import { WebhookDeliveryStatusOptions, WebhookEventTypeOptions, labelOf, tagTypeOf, textOf } from '@/api/enums';
 import type { WebhookDeliveryResponse, WebhookEndpointResponse } from '@/api/types';
 import { formatDateTime } from '@/utils/format';
 
 defineOptions({ name: 'WebhooksPage' });
 
+const { t } = useI18n();
 const loading = ref(false);
 const submitting = ref(false);
 const rows = ref<WebhookEndpointResponse[]>([]);
@@ -170,14 +172,21 @@ const form = reactive({
 });
 
 const urlPlaceholder = 'https://example.com/hooks/rsp';
-const formTitle = computed(() => (form.id === 0 ? '新建订阅' : '编辑订阅 #' + form.id));
-const secretPlaceholder = computed(() => (form.id === 0 ? '16–256 个字符' : '留空表示保持原密钥'));
+const formTitle = computed(() =>
+  form.id === 0 ? t('system.webhooks.create') : t('system.webhooks.editNamed', { id: form.id })
+);
+const secretPlaceholder = computed(() =>
+  form.id === 0
+    ? t('system.webhooks.form.secretPlaceholderNew')
+    : t('system.webhooks.form.secretPlaceholderEdit')
+);
 
-const rules: FormRules = {
-  name: [{ required: true, message: '请输入订阅名称', trigger: 'blur' }],
-  url: [{ required: true, message: '请输入回调地址', trigger: 'blur' }],
-  events: [{ required: true, message: '至少选择一个事件', trigger: 'change' }]
-};
+/** 校验规则随语言切换重算，避免把 t() 结果固化在 setup 时段。 */
+const rules = computed<FormRules>(() => ({
+  name: [{ required: true, message: t('system.webhooks.nameRequired'), trigger: 'blur' }],
+  url: [{ required: true, message: t('system.webhooks.urlRequired'), trigger: 'blur' }],
+  events: [{ required: true, message: t('system.webhooks.eventsRequired'), trigger: 'change' }]
+}));
 
 const deliveryVisible = ref(false);
 const deliveryLoading = ref(false);
@@ -186,7 +195,9 @@ const deliveries = ref<WebhookDeliveryResponse[]>([]);
 const deliveryTotal = ref(0);
 const deliveryPage = ref(1);
 const deliverySize = ref(20);
-const deliveryTitle = computed(() => '投递记录 · ' + (deliveryEndpoint.value?.name ?? ''));
+const deliveryTitle = computed(() =>
+  t('system.webhooks.deliveriesTitle', { name: deliveryEndpoint.value?.name ?? '' })
+);
 
 const payloadVisible = ref(false);
 const payloadText = ref('');
@@ -253,7 +264,7 @@ async function submit(): Promise<void> {
     return;
   }
   if (form.id === 0 && form.secret.trim().length < 16) {
-    ElMessage.warning('签名密钥至少 16 个字符');
+    ElMessage.warning(t('system.webhooks.secretTooShort'));
     return;
   }
   submitting.value = true;
@@ -267,7 +278,7 @@ async function submit(): Promise<void> {
         description: form.description || undefined,
         enabled: form.enabled
       });
-      ElMessage.success('订阅已创建');
+      ElMessage.success(t('system.webhooks.created'));
     } else {
       await updateWebhook(form.id, {
         name: form.name.trim(),
@@ -277,7 +288,7 @@ async function submit(): Promise<void> {
         description: form.description || undefined,
         enabled: form.enabled
       });
-      ElMessage.success('订阅已更新');
+      ElMessage.success(t('system.webhooks.updated'));
     }
     formVisible.value = false;
     await load();
@@ -288,9 +299,13 @@ async function submit(): Promise<void> {
 
 /** 删除订阅。 */
 async function remove(row: WebhookEndpointResponse): Promise<void> {
-  await ElMessageBox.confirm('确认删除订阅 ' + row.name + '？其投递记录会一并删除。', '删除订阅', { type: 'warning' });
+  await ElMessageBox.confirm(
+    t('system.webhooks.deleteConfirm', { name: row.name }),
+    t('system.webhooks.deleteTitle'),
+    { type: 'warning' }
+  );
   await deleteWebhook(row.id);
-  ElMessage.success('已删除');
+  ElMessage.success(t('system.webhooks.deleted'));
   await load();
 }
 

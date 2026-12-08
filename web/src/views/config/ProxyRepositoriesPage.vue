@@ -1,61 +1,67 @@
 <template>
   <div class="page-container">
     <el-card class="page-card" shadow="never">
-      <PanelHeading kicker="Upstream" title="代理上游" description="维护 crates.io / 官方 rustup 等上游地址、超时与重试策略。">
-        <el-button :icon="'Refresh'" :loading="loading" @click="load">刷新</el-button>
-        <el-button :icon="'Aim'" :loading="testing" @click="testAll">测试全部</el-button>
-        <el-button type="primary" :icon="'Plus'" @click="openCreate">新建代理</el-button>
+      <PanelHeading kicker="Upstream" :title="t('config.proxyRepos.title')" :description="t('config.proxyRepos.description')">
+        <el-button :icon="'Refresh'" :loading="loading" @click="load">{{ t('common.refresh') }}</el-button>
+        <el-button :icon="'Aim'" :loading="testing" @click="testAll">{{ t('config.proxyRepos.testAll') }}</el-button>
+        <el-button type="primary" :icon="'Plus'" @click="openCreate">{{ t('config.proxyRepos.create') }}</el-button>
       </PanelHeading>
     </el-card>
 
     <el-card v-if="testResult" class="page-card" shadow="never">
-      <PanelHeading kicker="Probe" title="代理端点测试结果" :description="`共 ${testResult.endpoints?.length ?? 0} 个端点`" />
+      <PanelHeading
+        kicker="Probe"
+        :title="t('config.proxyRepos.probeTitle')"
+        :description="t('config.proxyRepos.probeDescription', { count: testResult.endpoints?.length ?? 0 })"
+      />
       <el-table :data="testResult.endpoints ?? []" border stripe size="small">
-        <el-table-column label="端点" width="130">
+        <el-table-column :label="t('config.proxyRepos.colEndpoint')" width="130">
           <template #default="{ row }">
             <el-tag :type="tagTypeOf(ProxyEndpointKindOptions, row.type)" effect="plain">
               {{ labelOf(ProxyEndpointKindOptions, row.type) }}
             </el-tag>
           </template>
         </el-table-column>
-        <el-table-column prop="name" label="名称" min-width="140" />
-        <el-table-column prop="probeUrl" label="探测地址" min-width="260" show-overflow-tooltip />
-        <el-table-column label="结果" width="90">
+        <el-table-column prop="name" :label="t('common.name')" min-width="140" />
+        <el-table-column prop="probeUrl" :label="t('config.proxyRepos.colProbeUrl')" min-width="260" show-overflow-tooltip />
+        <el-table-column :label="t('config.proxyRepos.colResult')" width="90">
           <template #default="{ row }">
-            <el-tag :type="row.success ? 'success' : 'danger'" effect="plain">{{ row.success ? '成功' : '失败' }}</el-tag>
+            <el-tag :type="row.success ? 'success' : 'danger'" effect="plain">
+              {{ row.success ? t('config.proxyRepos.succeeded') : t('config.proxyRepos.failed') }}
+            </el-tag>
           </template>
         </el-table-column>
-        <el-table-column prop="statusCode" label="状态码" width="90" />
-        <el-table-column prop="elapsedMillis" label="耗时(ms)" width="100" />
-        <el-table-column prop="message" label="信息" min-width="200" show-overflow-tooltip />
+        <el-table-column prop="statusCode" :label="t('config.proxyRepos.colStatusCode')" width="90" />
+        <el-table-column prop="elapsedMillis" :label="t('config.proxyRepos.colElapsed')" width="100" />
+        <el-table-column prop="message" :label="t('config.proxyRepos.colMessage')" min-width="200" show-overflow-tooltip />
       </el-table>
     </el-card>
 
     <el-card class="page-card" shadow="never">
       <el-table v-loading="loading" :data="rows" border stripe>
-        <el-table-column prop="code" label="编码" min-width="130" />
-        <el-table-column prop="name" label="名称" min-width="140" />
-        <el-table-column label="协议" width="110">
+        <el-table-column prop="code" :label="t('config.proxyRepos.code')" min-width="130" />
+        <el-table-column prop="name" :label="t('common.name')" min-width="140" />
+        <el-table-column :label="t('config.proxyRepos.colProtocol')" width="110">
           <template #default="{ row }">
             <el-tag :type="tagTypeOf(ProxyProtocolTypeOptions, row.protocolType)" effect="plain">
               {{ labelOf(ProxyProtocolTypeOptions, row.protocolType) }}
             </el-tag>
           </template>
         </el-table-column>
-        <el-table-column prop="upstreamBaseUrl" label="上游地址" min-width="220" show-overflow-tooltip />
-        <el-table-column label="状态" width="90">
+        <el-table-column prop="upstreamBaseUrl" :label="t('config.proxyRepos.colUpstream')" min-width="220" show-overflow-tooltip />
+        <el-table-column :label="t('common.status')" width="90">
           <template #default="{ row }">
-            <el-tag :type="row.enabled ? 'success' : 'info'" effect="plain">{{ row.enabled ? '启用' : '停用' }}</el-tag>
+            <el-tag :type="row.enabled ? 'success' : 'info'" effect="plain">{{ row.enabled ? t('common.enabled') : t('common.disabled') }}</el-tag>
           </template>
         </el-table-column>
-        <el-table-column label="重试 / 并发" width="120">
+        <el-table-column :label="t('config.proxyRepos.colRetryConcurrency')" width="120">
           <template #default="{ row }">{{ row.retryCount ?? '-' }} / {{ row.maxConcurrentDownloads ?? '-' }}</template>
         </el-table-column>
-        <el-table-column label="操作" width="230" fixed="right">
+        <el-table-column :label="t('common.actions')" width="230" fixed="right">
           <template #default="{ row }">
-            <el-button link type="primary" @click="testOne(row)">测试</el-button>
-            <el-button link type="primary" @click="openEdit(row)">编辑</el-button>
-            <el-button link type="danger" @click="remove(row)">删除</el-button>
+            <el-button link type="primary" @click="testOne(row)">{{ t('config.proxyRepos.test') }}</el-button>
+            <el-button link type="primary" @click="openEdit(row)">{{ t('common.edit') }}</el-button>
+            <el-button link type="danger" @click="remove(row)">{{ t('common.delete') }}</el-button>
           </template>
         </el-table-column>
       </el-table>
@@ -73,31 +79,31 @@
     </el-card>
 
     <el-card class="page-card" shadow="never">
-      <PanelHeading kicker="Bindings" title="仓库绑定关系" description="仓库通过绑定使用代理上游，priority 越小越优先。">
-        <el-select v-model="bindingRepositoryId" clearable placeholder="按仓库筛选" style="width: 200px" @change="loadBindings">
+      <PanelHeading kicker="Bindings" :title="t('config.proxyRepos.bindingsTitle')" :description="t('config.proxyRepos.bindingsDescription')">
+        <el-select v-model="bindingRepositoryId" clearable :placeholder="t('config.proxyRepos.filterByRepository')" style="width: 200px" @change="loadBindings">
           <el-option v-for="item in repositories" :key="item.id" :label="`${item.name} (${item.code})`" :value="item.id" />
         </el-select>
-        <el-button :icon="'Refresh'" :loading="bindingLoading" @click="loadBindings">刷新</el-button>
-        <el-button type="primary" :icon="'Plus'" @click="openBindingCreate">新建绑定</el-button>
+        <el-button :icon="'Refresh'" :loading="bindingLoading" @click="loadBindings">{{ t('common.refresh') }}</el-button>
+        <el-button type="primary" :icon="'Plus'" @click="openBindingCreate">{{ t('config.proxyRepos.createBinding') }}</el-button>
       </PanelHeading>
       <el-table v-loading="bindingLoading" :data="bindings" border stripe size="small">
-        <el-table-column label="仓库" min-width="180">
+        <el-table-column :label="t('config.proxyRepos.colRepository')" min-width="180">
           <template #default="{ row }">{{ repositoryLabel(row.repositoryId) }}</template>
         </el-table-column>
-        <el-table-column label="代理仓库" min-width="180">
+        <el-table-column :label="t('config.proxyRepos.colProxyRepository')" min-width="180">
           <template #default="{ row }">{{ row.proxyRepository?.name || row.proxyRepository?.code || row.proxyRepositoryId }}</template>
         </el-table-column>
-        <el-table-column prop="priority" label="优先级" width="100" />
-        <el-table-column prop="failoverPolicy" label="故障转移" width="140" />
-        <el-table-column label="状态" width="90">
+        <el-table-column prop="priority" :label="t('config.proxyRepos.colPriority')" width="100" />
+        <el-table-column prop="failoverPolicy" :label="t('config.proxyRepos.colFailover')" width="140" />
+        <el-table-column :label="t('common.status')" width="90">
           <template #default="{ row }">
-            <el-tag :type="row.enabled ? 'success' : 'info'" effect="plain">{{ row.enabled ? '启用' : '停用' }}</el-tag>
+            <el-tag :type="row.enabled ? 'success' : 'info'" effect="plain">{{ row.enabled ? t('common.enabled') : t('common.disabled') }}</el-tag>
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="160" fixed="right">
+        <el-table-column :label="t('common.actions')" width="160" fixed="right">
           <template #default="{ row }">
-            <el-button link type="primary" @click="openBindingEdit(row)">编辑</el-button>
-            <el-button link type="danger" @click="removeBinding(row)">解绑</el-button>
+            <el-button link type="primary" @click="openBindingEdit(row)">{{ t('common.edit') }}</el-button>
+            <el-button link type="danger" @click="removeBinding(row)">{{ t('config.proxyRepos.unbind') }}</el-button>
           </template>
         </el-table-column>
       </el-table>
@@ -114,72 +120,72 @@
       </div>
     </el-card>
 
-    <el-dialog v-model="bindingDialogVisible" :title="bindingEditing ? '编辑绑定' : '新建绑定'" width="560px">
-      <el-form ref="bindingFormRef" :model="bindingForm" :rules="bindingRules" label-width="120px">
-        <el-form-item label="仓库" prop="repositoryId">
+    <el-dialog v-model="bindingDialogVisible" :title="bindingEditing ? t('config.proxyRepos.editBinding') : t('config.proxyRepos.newBinding')" width="560px">
+      <el-form ref="bindingFormRef" :model="bindingForm" :rules="bindingRules" label-width="auto">
+        <el-form-item :label="t('config.proxyRepos.colRepository')" prop="repositoryId">
           <el-select v-model="bindingForm.repositoryId" filterable style="width: 100%">
             <el-option v-for="item in repositories" :key="item.id" :label="`${item.name} (${item.code})`" :value="item.id" />
           </el-select>
         </el-form-item>
-        <el-form-item label="代理仓库" prop="proxyRepositoryId">
+        <el-form-item :label="t('config.proxyRepos.colProxyRepository')" prop="proxyRepositoryId">
           <el-select v-model="bindingForm.proxyRepositoryId" filterable style="width: 100%">
             <el-option v-for="item in rows" :key="item.id" :label="`${item.name} (${item.code})`" :value="item.id" />
           </el-select>
         </el-form-item>
-        <el-form-item label="优先级" prop="priority">
+        <el-form-item :label="t('config.proxyRepos.colPriority')" prop="priority">
           <el-input-number v-model="bindingForm.priority" :min="0" :max="1000" controls-position="right" style="width: 100%" />
         </el-form-item>
-        <el-form-item label="故障转移策略">
-          <el-input v-model="bindingForm.failoverPolicy" placeholder="可选，例如 sequential" />
+        <el-form-item :label="t('config.proxyRepos.colFailover')">
+          <el-input v-model="bindingForm.failoverPolicy" :placeholder="t('config.proxyRepos.failoverPlaceholder')" />
         </el-form-item>
-        <el-form-item label="启用">
+        <el-form-item :label="t('common.enabled')">
           <el-switch v-model="bindingForm.enabled" />
         </el-form-item>
       </el-form>
       <template #footer>
-        <el-button @click="bindingDialogVisible = false">取消</el-button>
-        <el-button type="primary" :loading="bindingSubmitting" @click="submitBinding">保存</el-button>
+        <el-button @click="bindingDialogVisible = false">{{ t('common.cancel') }}</el-button>
+        <el-button type="primary" :loading="bindingSubmitting" @click="submitBinding">{{ t('common.save') }}</el-button>
       </template>
     </el-dialog>
 
-    <el-dialog v-model="dialogVisible" :title="editing ? '编辑代理仓库' : '新建代理仓库'" width="720px">
-      <el-form ref="formRef" :model="form" :rules="rules" label-width="120px">
+    <el-dialog v-model="dialogVisible" :title="editing ? t('config.proxyRepos.editProxy') : t('config.proxyRepos.newProxy')" width="720px">
+      <el-form ref="formRef" :model="form" :rules="rules" label-width="auto">
         <el-row :gutter="12">
           <el-col :span="12">
-            <el-form-item label="编码" prop="code"><el-input v-model="form.code" /></el-form-item>
+            <el-form-item :label="t('config.proxyRepos.code')" prop="code"><el-input v-model="form.code" /></el-form-item>
           </el-col>
           <el-col :span="12">
-            <el-form-item label="名称" prop="name"><el-input v-model="form.name" /></el-form-item>
+            <el-form-item :label="t('common.name')" prop="name"><el-input v-model="form.name" /></el-form-item>
           </el-col>
           <el-col :span="12">
-            <el-form-item label="协议类型" prop="protocolType">
+            <el-form-item :label="t('config.proxyRepos.colProtocolType')" prop="protocolType">
               <el-select v-model="form.protocolType" style="width: 100%">
-                <el-option v-for="item in ProxyProtocolTypeOptions" :key="item.code" :label="item.label" :value="item.code" />
+                <el-option v-for="item in ProxyProtocolTypeOptions" :key="item.code" :label="textOf(item)" :value="item.code" />
               </el-select>
             </el-form-item>
           </el-col>
           <el-col :span="12">
-            <el-form-item label="启用"><el-switch v-model="form.enabled" /></el-form-item>
+            <el-form-item :label="t('common.enabled')"><el-switch v-model="form.enabled" /></el-form-item>
           </el-col>
         </el-row>
-        <el-form-item label="上游预设">
-          <el-select v-model="presetId" clearable placeholder="选择内置上游以快速回填" style="width: 100%" @change="applyPreset">
-            <el-option v-for="item in presets" :key="item.id" :label="`${item.name}（${item.baseUrl}）`" :value="item.id" />
+        <el-form-item :label="t('config.proxyRepos.upstreamPreset')">
+          <el-select v-model="presetId" clearable :placeholder="t('config.proxyRepos.presetPlaceholder')" style="width: 100%" @change="applyPreset">
+            <el-option v-for="item in presets" :key="item.id" :label="`${item.name} (${item.baseUrl})`" :value="item.id" />
           </el-select>
         </el-form-item>
-        <el-form-item label="上游根地址">
+        <el-form-item :label="t('config.proxyRepos.upstreamBaseUrl')">
           <el-input v-model="form.upstreamBaseUrl" :placeholder="upstreamPlaceholder">
             <template #append>
-              <el-button :icon="'Aim'" :loading="discovering" @click="discover">探测</el-button>
+              <el-button :icon="'Aim'" :loading="discovering" @click="discover">{{ t('config.proxyRepos.discover') }}</el-button>
             </template>
           </el-input>
         </el-form-item>
         <el-row :gutter="12">
           <el-col :span="12">
-            <el-form-item label="Cargo 索引"><el-input v-model="form.cargoIndexUrl" /></el-form-item>
+            <el-form-item :label="t('config.proxyRepos.cargoIndex')"><el-input v-model="form.cargoIndexUrl" /></el-form-item>
           </el-col>
           <el-col :span="12">
-            <el-form-item label="Cargo 下载"><el-input v-model="form.cargoCratesUrl" /></el-form-item>
+            <el-form-item :label="t('config.proxyRepos.cargoCrates')"><el-input v-model="form.cargoCratesUrl" /></el-form-item>
           </el-col>
           <el-col :span="12">
             <el-form-item label="Rustup dist"><el-input v-model="form.rustupDistUrl" /></el-form-item>
@@ -188,49 +194,49 @@
             <el-form-item label="Rustup update"><el-input v-model="form.rustupUpdateUrl" /></el-form-item>
           </el-col>
         </el-row>
-        <el-divider content-position="left">超时与重试</el-divider>
+        <el-divider content-position="left">{{ t('config.proxyRepos.timeouts') }}</el-divider>
         <el-row :gutter="12">
           <el-col :span="8">
-            <el-form-item label="连接超时"><el-input-number v-model="form.connectTimeoutMs" :min="1" :max="3600000" controls-position="right" style="width: 100%" /></el-form-item>
+            <el-form-item :label="t('config.proxyRepos.connectTimeout')"><el-input-number v-model="form.connectTimeoutMs" :min="1" :max="3600000" controls-position="right" style="width: 100%" /></el-form-item>
           </el-col>
           <el-col :span="8">
-            <el-form-item label="读取超时"><el-input-number v-model="form.readTimeoutMs" :min="1" :max="3600000" controls-position="right" style="width: 100%" /></el-form-item>
+            <el-form-item :label="t('config.proxyRepos.readTimeout')"><el-input-number v-model="form.readTimeoutMs" :min="1" :max="3600000" controls-position="right" style="width: 100%" /></el-form-item>
           </el-col>
           <el-col :span="8">
-            <el-form-item label="响应超时"><el-input-number v-model="form.responseTimeoutMs" :min="1" :max="3600000" controls-position="right" style="width: 100%" /></el-form-item>
+            <el-form-item :label="t('config.proxyRepos.responseTimeout')"><el-input-number v-model="form.responseTimeoutMs" :min="1" :max="3600000" controls-position="right" style="width: 100%" /></el-form-item>
           </el-col>
           <el-col :span="8">
-            <el-form-item label="下载空闲超时"><el-input-number v-model="form.downloadIdleTimeoutMs" :min="1" :max="3600000" controls-position="right" style="width: 100%" /></el-form-item>
+            <el-form-item :label="t('config.proxyRepos.downloadIdleTimeout')"><el-input-number v-model="form.downloadIdleTimeoutMs" :min="1" :max="3600000" controls-position="right" style="width: 100%" /></el-form-item>
           </el-col>
           <el-col :span="8">
-            <el-form-item label="下载总超时"><el-input-number v-model="form.downloadTotalTimeoutMs" :min="1" :max="3600000" controls-position="right" style="width: 100%" /></el-form-item>
+            <el-form-item :label="t('config.proxyRepos.downloadTotalTimeout')"><el-input-number v-model="form.downloadTotalTimeoutMs" :min="1" :max="3600000" controls-position="right" style="width: 100%" /></el-form-item>
           </el-col>
           <el-col :span="8">
-            <el-form-item label="最大重定向"><el-input-number v-model="form.maxRedirects" :min="0" :max="100" controls-position="right" style="width: 100%" /></el-form-item>
+            <el-form-item :label="t('config.proxyRepos.maxRedirects')"><el-input-number v-model="form.maxRedirects" :min="0" :max="100" controls-position="right" style="width: 100%" /></el-form-item>
           </el-col>
           <el-col :span="8">
-            <el-form-item label="重试次数"><el-input-number v-model="form.retryCount" :min="0" :max="20" controls-position="right" style="width: 100%" /></el-form-item>
+            <el-form-item :label="t('config.proxyRepos.retryCount')"><el-input-number v-model="form.retryCount" :min="0" :max="20" controls-position="right" style="width: 100%" /></el-form-item>
           </el-col>
           <el-col :span="8">
-            <el-form-item label="重试退避(ms)"><el-input-number v-model="form.retryBackoffMs" :min="0" :max="60000" controls-position="right" style="width: 100%" /></el-form-item>
+            <el-form-item :label="t('config.proxyRepos.retryBackoff')"><el-input-number v-model="form.retryBackoffMs" :min="0" :max="60000" controls-position="right" style="width: 100%" /></el-form-item>
           </el-col>
           <el-col :span="8">
-            <el-form-item label="最大并发下载"><el-input-number v-model="form.maxConcurrentDownloads" :min="1" :max="128" controls-position="right" style="width: 100%" /></el-form-item>
+            <el-form-item :label="t('config.proxyRepos.maxConcurrent')"><el-input-number v-model="form.maxConcurrentDownloads" :min="1" :max="128" controls-position="right" style="width: 100%" /></el-form-item>
           </el-col>
           <el-col :span="12">
-            <el-form-item label="HTTP 代理"><el-input v-model="form.httpProxyUrl" placeholder="可选" /></el-form-item>
+            <el-form-item :label="t('config.proxyRepos.httpProxy')"><el-input v-model="form.httpProxyUrl" :placeholder="t('common.optional')" /></el-form-item>
           </el-col>
           <el-col :span="12">
-            <el-form-item label="User-Agent"><el-input v-model="form.userAgent" placeholder="可选" /></el-form-item>
+            <el-form-item label="User-Agent"><el-input v-model="form.userAgent" :placeholder="t('common.optional')" /></el-form-item>
           </el-col>
           <el-col :span="12">
-            <el-form-item label="校验 TLS"><el-switch v-model="form.tlsVerify" /></el-form-item>
+            <el-form-item :label="t('config.proxyRepos.tlsVerify')"><el-switch v-model="form.tlsVerify" /></el-form-item>
           </el-col>
         </el-row>
       </el-form>
       <template #footer>
-        <el-button @click="dialogVisible = false">取消</el-button>
-        <el-button type="primary" :loading="submitting" @click="submit">保存</el-button>
+        <el-button @click="dialogVisible = false">{{ t('common.cancel') }}</el-button>
+        <el-button type="primary" :loading="submitting" @click="submit">{{ t('common.save') }}</el-button>
       </template>
     </el-dialog>
   </div>
@@ -238,6 +244,7 @@
 
 <script setup lang="ts">
 import { onMounted, reactive, ref } from 'vue';
+import { useI18n } from 'vue-i18n';
 import { ElMessage, ElMessageBox, type FormInstance, type FormRules } from 'element-plus';
 import PanelHeading from '@/components/PanelHeading.vue';
 import {
@@ -259,7 +266,8 @@ import {
   ProxyEndpointKindOptions,
   ProxyProtocolTypeOptions,
   labelOf,
-  tagTypeOf
+  tagTypeOf,
+  textOf
 } from '@/api/enums';
 import type {
   CreateProxyRepositoryRequest,
@@ -272,6 +280,8 @@ import type {
 } from '@/api/types';
 
 defineOptions({ name: 'ProxyRepositoriesPage' });
+
+const { t } = useI18n();
 
 /** 上游根地址输入框占位提示（避免模板内直接写协议前缀导致解析异常）。 */
 const upstreamPlaceholder = 'https://index.crates.io/';
@@ -306,9 +316,9 @@ const bindingForm = reactive<CreateRepositoryProxyBindingRequest>({
   enabled: true
 });
 const bindingRules: FormRules = {
-  repositoryId: [{ required: true, message: '请选择仓库', trigger: 'change' }],
-  proxyRepositoryId: [{ required: true, message: '请选择代理仓库', trigger: 'change' }],
-  priority: [{ required: true, message: '请输入优先级', trigger: 'blur' }]
+  repositoryId: [{ required: true, message: () => t('config.proxyRepos.rule.repositoryId'), trigger: 'change' }],
+  proxyRepositoryId: [{ required: true, message: () => t('config.proxyRepos.rule.proxyRepositoryId'), trigger: 'change' }],
+  priority: [{ required: true, message: () => t('config.proxyRepos.rule.priority'), trigger: 'blur' }]
 };
 
 const presets = ref<ProxyUpstreamPresetResponse[]>([]);
@@ -343,9 +353,9 @@ const form = reactive<CreateProxyRepositoryRequest>({
 });
 
 const rules: FormRules = {
-  code: [{ required: true, message: '请输入编码', trigger: 'blur' }],
-  name: [{ required: true, message: '请输入名称', trigger: 'blur' }],
-  protocolType: [{ required: true, message: '请选择协议类型', trigger: 'change' }]
+  code: [{ required: true, message: () => t('config.proxyRepos.rule.code'), trigger: 'blur' }],
+  name: [{ required: true, message: () => t('config.proxyRepos.rule.name'), trigger: 'blur' }],
+  protocolType: [{ required: true, message: () => t('config.proxyRepos.rule.protocolType'), trigger: 'change' }]
 };
 
 /** 加载代理仓库列表。 */
@@ -438,7 +448,7 @@ async function submitBinding(): Promise<void> {
       await createBinding(payload);
     }
     bindingDialogVisible.value = false;
-    ElMessage.success('绑定已保存');
+    ElMessage.success(t('config.proxyRepos.bindingSaved'));
     await loadBindings();
   } finally {
     bindingSubmitting.value = false;
@@ -450,7 +460,7 @@ async function testAll(): Promise<void> {
   testing.value = true;
   try {
     testResult.value = await testProxyEndpoints();
-    ElMessage.success('测试完成');
+    ElMessage.success(t('config.proxyRepos.testDone'));
   } finally {
     testing.value = false;
   }
@@ -528,7 +538,7 @@ function openEdit(row: ProxyRepositoryResponse): void {
 /** 探测上游地址。 */
 async function discover(): Promise<void> {
   if (!form.upstreamBaseUrl) {
-    ElMessage.warning('请先填写上游根地址');
+    ElMessage.warning(t('config.proxyRepos.needUpstream'));
     return;
   }
   discovering.value = true;
@@ -540,7 +550,7 @@ async function discover(): Promise<void> {
       if (endpoint.kind === 3) form.rustupDistUrl = endpoint.url;
       if (endpoint.kind === 4) form.rustupUpdateUrl = endpoint.url;
     }
-    ElMessage.success(`探测完成，来源置信度 ${result.confidence}`);
+    ElMessage.success(t('config.proxyRepos.discoverDone', { confidence: result.confidence }));
   } finally {
     discovering.value = false;
   }
@@ -560,7 +570,7 @@ async function submit(): Promise<void> {
       await createProxyRepository({ ...form });
     }
     dialogVisible.value = false;
-    ElMessage.success('已保存');
+    ElMessage.success(t('config.proxyRepos.saved'));
     await load();
   } finally {
     submitting.value = false;
@@ -569,17 +579,19 @@ async function submit(): Promise<void> {
 
 /** 删除代理仓库。 */
 async function remove(row: ProxyRepositoryResponse): Promise<void> {
-  await ElMessageBox.confirm(`确认删除代理仓库 ${row.code}？`, '删除代理仓库', { type: 'warning' });
+  await ElMessageBox.confirm(t('config.proxyRepos.confirmDelete', { code: row.code }), t('config.proxyRepos.deleteTitle'), {
+    type: 'warning'
+  });
   await deleteProxyRepository(row.id);
-  ElMessage.success('已删除');
+  ElMessage.success(t('config.proxyRepos.deleted'));
   await load();
 }
 
 /** 解除绑定。 */
 async function removeBinding(row: RepositoryProxyBindingResponse): Promise<void> {
-  await ElMessageBox.confirm('确认解除该绑定？', '解除绑定', { type: 'warning' });
+  await ElMessageBox.confirm(t('config.proxyRepos.confirmUnbind'), t('config.proxyRepos.unbindTitle'), { type: 'warning' });
   await deleteBinding(row.id);
-  ElMessage.success('已解绑');
+  ElMessage.success(t('config.proxyRepos.unbound'));
   await loadBindings();
 }
 

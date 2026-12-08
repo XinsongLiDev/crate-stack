@@ -1,0 +1,21 @@
+export default {
+  'config.env.title': 'Network Environment',
+  'config.env.description': 'Deployment mode inferred by the server from its configuration; it decides online sync and direct-upload capabilities.',
+  'config.env.deploymentMode': 'Deployment mode',
+  'config.env.networkEnvironment': 'Network environment',
+  'config.env.offlineLock': 'Offline lock',
+  'config.env.directUpload': 'Direct upload allowed',
+  'config.env.onlineRustup': 'Online Rustup allowed',
+  'config.env.cargoProxyFetch': 'Cargo proxy fetch allowed',
+  'config.env.detectedAt': 'Detected at',
+  'config.env.reasonsTitle': 'Detection Reasons',
+  'config.env.reasonsDescription': 'Every derivation reason reported by the server.',
+  'config.env.noReasons': 'No additional reasons',
+  'config.env.profilesTitle': 'Deployment Profiles',
+  'config.env.colMode': 'Profile',
+  'config.env.colCapability': 'Capabilities',
+  'config.env.profile.auto': 'Auto: the server infers intranet / mixed / internet from the network reachability it can probe.',
+  'config.env.profile.intranet': 'Intranet default: online sync, upstream fetch and direct upload are disabled; everything relies on offline import.',
+  'config.env.profile.mixed': 'Mixed: controlled upstream fetch and sync are allowed; direct upload stays restricted.',
+  'config.env.profile.internet': 'Internet: online sync, proxy fetch and direct upload are all allowed.'
+};

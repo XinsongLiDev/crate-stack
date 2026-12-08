@@ -1,48 +1,48 @@
 <template>
   <div class="page-container">
     <el-card class="page-card" shadow="never">
-      <PanelHeading kicker="Sync" title="同步任务" description="按通道或版本从上游拉取工具链，可暂停、恢复、停止与重试失败文件。">
-        <el-select v-model="statusFilter" clearable placeholder="全部状态" style="width: 160px" @change="search">
-          <el-option v-for="item in RustupSyncTaskStatusOptions" :key="item.code" :label="item.label" :value="item.code" />
+      <PanelHeading kicker="Sync" :title="t('rustup.sync.title')" :description="t('rustup.sync.description')">
+        <el-select v-model="statusFilter" clearable :placeholder="t('rustup.sync.allStatuses')" style="width: 160px" @change="search">
+          <el-option v-for="item in RustupSyncTaskStatusOptions" :key="item.code" :label="textOf(item)" :value="item.code" />
         </el-select>
-        <el-button type="primary" :icon="'Plus'" @click="openCreate">新建同步任务</el-button>
-        <el-button :icon="'Refresh'" :loading="loading" @click="load">刷新</el-button>
+        <el-button type="primary" :icon="'Plus'" @click="openCreate">{{ t('rustup.sync.newTask') }}</el-button>
+        <el-button :icon="'Refresh'" :loading="loading" @click="load">{{ t('common.refresh') }}</el-button>
       </PanelHeading>
 
       <el-table v-loading="loading" :data="rows" border stripe @row-dblclick="openLive">
         <el-table-column prop="id" label="ID" width="80" />
-        <el-table-column prop="requestedVersion" label="请求版本" min-width="130" />
-        <el-table-column prop="resolvedVersion" label="解析版本" min-width="130" />
-        <el-table-column label="模式" width="100">
+        <el-table-column prop="requestedVersion" :label="t('rustup.sync.requestedVersion')" min-width="130" />
+        <el-table-column prop="resolvedVersion" :label="t('rustup.sync.resolvedVersion')" min-width="130" />
+        <el-table-column :label="t('rustup.sync.mode')" width="100">
           <template #default="{ row }">
             <el-tag :type="tagTypeOf(RustupSnapshotModeOptions, row.syncMode)" effect="plain">
               {{ labelOf(RustupSnapshotModeOptions, row.syncMode) }}
             </el-tag>
           </template>
         </el-table-column>
-        <el-table-column label="状态" width="110">
+        <el-table-column :label="t('common.status')" width="110">
           <template #default="{ row }">
             <el-tag :type="tagTypeOf(RustupSyncTaskStatusOptions, row.status)" effect="plain">
               {{ labelOf(RustupSyncTaskStatusOptions, row.status) }}
             </el-tag>
           </template>
         </el-table-column>
-        <el-table-column label="阶段" width="100">
+        <el-table-column :label="t('rustup.sync.phase')" width="100">
           <template #default="{ row }">{{ labelOf(RustupSyncTaskPhaseOptions, row.phase) }}</template>
         </el-table-column>
-        <el-table-column label="进度" min-width="180">
+        <el-table-column :label="t('rustup.sync.progress')" min-width="180">
           <template #default="{ row }">
             <el-progress :percentage="percentOf(row)" :status="row.status === 8 ? 'exception' : row.status === 6 ? 'success' : undefined" />
-            <span class="text-muted">{{ row.finishedFiles ?? 0 }} / {{ row.totalFiles ?? 0 }} · 失败 {{ row.failedFiles ?? 0 }}</span>
+            <span class="text-muted">{{ t('rustup.sync.fileProgress', { finished: row.finishedFiles ?? 0, total: row.totalFiles ?? 0, failed: row.failedFiles ?? 0 }) }}</span>
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="290" fixed="right">
+        <el-table-column :label="t('common.actions')" width="290" fixed="right">
           <template #default="{ row }">
-            <el-button link type="primary" @click="openLive(row)">实时</el-button>
-            <el-button link type="primary" :disabled="!canPause(row)" @click="control(row, 'pause')">暂停</el-button>
-            <el-button link type="primary" :disabled="!canResume(row)" @click="control(row, 'resume')">恢复</el-button>
-            <el-button link type="warning" :disabled="!isActive(row)" @click="control(row, 'stop')">停止</el-button>
-            <el-button link type="danger" @click="remove(row)">删除</el-button>
+            <el-button link type="primary" @click="openLive(row)">{{ t('rustup.sync.live') }}</el-button>
+            <el-button link type="primary" :disabled="!canPause(row)" @click="control(row, 'pause')">{{ t('rustup.sync.pause') }}</el-button>
+            <el-button link type="primary" :disabled="!canResume(row)" @click="control(row, 'resume')">{{ t('rustup.sync.resume') }}</el-button>
+            <el-button link type="warning" :disabled="!isActive(row)" @click="control(row, 'stop')">{{ t('rustup.sync.stop') }}</el-button>
+            <el-button link type="danger" @click="remove(row)">{{ t('common.delete') }}</el-button>
           </template>
         </el-table-column>
       </el-table>
@@ -63,66 +63,66 @@
       <template v-if="live">
         <div class="metric-grid">
           <div class="metric-card">
-            <div class="metric-label">状态</div>
+            <div class="metric-label">{{ t('common.status') }}</div>
             <div class="metric-value">{{ labelOf(RustupSyncTaskStatusOptions, live.task.status) }}</div>
             <div class="metric-hint">{{ labelOf(RustupSyncTaskPhaseOptions, live.task.phase) }}</div>
           </div>
           <div class="metric-card">
-            <div class="metric-label">总进度</div>
+            <div class="metric-label">{{ t('rustup.sync.totalProgress') }}</div>
             <div class="metric-value">{{ live.progressPercent ?? 0 }}%</div>
             <div class="metric-hint">{{ formatBytes(live.task.downloadedBytes) }} / {{ formatBytes(live.task.totalBytes) }}</div>
           </div>
           <div class="metric-card">
-            <div class="metric-label">文件</div>
+            <div class="metric-label">{{ t('rustup.sync.files') }}</div>
             <div class="metric-value">{{ live.fileCounts?.downloaded ?? 0 }} / {{ live.fileCounts?.total ?? 0 }}</div>
-            <div class="metric-hint">失败 {{ live.fileCounts?.failed ?? 0 }} · 跳过 {{ live.fileCounts?.skipped ?? 0 }}</div>
+            <div class="metric-hint">{{ t('rustup.sync.fileHint', { failed: live.fileCounts?.failed ?? 0, skipped: live.fileCounts?.skipped ?? 0 }) }}</div>
           </div>
           <div class="metric-card">
-            <div class="metric-label">服务器时间</div>
+            <div class="metric-label">{{ t('rustup.sync.serverTime') }}</div>
             <div class="metric-value">{{ formatDateTime(live.serverTime) }}</div>
-            <div class="metric-hint">每 2 秒自动刷新</div>
+            <div class="metric-hint">{{ t('rustup.sync.autoRefreshHint') }}</div>
           </div>
         </div>
 
         <div class="toolbar-actions">
-          <el-button :disabled="!live.availableActions?.includes(1)" @click="control(live.task, 'pause')">暂停</el-button>
-          <el-button :disabled="!live.availableActions?.includes(2)" @click="control(live.task, 'resume')">恢复</el-button>
-          <el-button :disabled="!live.availableActions?.includes(3)" @click="control(live.task, 'stop')">停止</el-button>
-          <el-button type="danger" :disabled="!live.availableActions?.includes(4)" @click="control(live.task, 'cancel')">取消</el-button>
-          <el-button type="warning" :disabled="!live.availableActions?.includes(5)" @click="control(live.task, 'retry-failed')">重试失败</el-button>
+          <el-button :disabled="!live.availableActions?.includes(1)" @click="control(live.task, 'pause')">{{ t('rustup.sync.pause') }}</el-button>
+          <el-button :disabled="!live.availableActions?.includes(2)" @click="control(live.task, 'resume')">{{ t('rustup.sync.resume') }}</el-button>
+          <el-button :disabled="!live.availableActions?.includes(3)" @click="control(live.task, 'stop')">{{ t('rustup.sync.stop') }}</el-button>
+          <el-button type="danger" :disabled="!live.availableActions?.includes(4)" @click="control(live.task, 'cancel')">{{ t('common.cancel') }}</el-button>
+          <el-button type="warning" :disabled="!live.availableActions?.includes(5)" @click="control(live.task, 'retry-failed')">{{ t('rustup.sync.retryFailed') }}</el-button>
         </div>
 
         <el-descriptions :column="3" border size="small">
-          <el-descriptions-item label="请求版本">{{ live.task.requestedVersion || '-' }}</el-descriptions-item>
-          <el-descriptions-item label="解析版本">{{ live.task.resolvedVersion || '-' }}</el-descriptions-item>
-          <el-descriptions-item label="包含 rustup">{{ live.task.includeRustup ? '是' : '否' }}</el-descriptions-item>
-          <el-descriptions-item label="目标平台">{{ platformSummary(live) }}</el-descriptions-item>
-          <el-descriptions-item label="组件">{{ live.components?.join(', ') || '-' }}</el-descriptions-item>
+          <el-descriptions-item :label="t('rustup.sync.requestedVersion')">{{ live.task.requestedVersion || '-' }}</el-descriptions-item>
+          <el-descriptions-item :label="t('rustup.sync.resolvedVersion')">{{ live.task.resolvedVersion || '-' }}</el-descriptions-item>
+          <el-descriptions-item :label="t('rustup.sync.includeRustup')">{{ live.task.includeRustup ? t('common.yes') : t('common.no') }}</el-descriptions-item>
+          <el-descriptions-item :label="t('rustup.sync.targetPlatforms')">{{ platformSummary(live) }}</el-descriptions-item>
+          <el-descriptions-item :label="t('rustup.sync.components')">{{ live.components?.join(', ') || '-' }}</el-descriptions-item>
         </el-descriptions>
 
         <div class="toolbar-actions" style="margin-top: 12px">
-          <el-select v-model="fileStatus" clearable placeholder="全部文件状态" style="width: 170px" @change="loadLive">
-            <el-option v-for="item in RustupSyncFileStatusOptions" :key="item.code" :label="item.label" :value="item.code" />
+          <el-select v-model="fileStatus" clearable :placeholder="t('rustup.sync.allFileStatuses')" style="width: 170px" @change="loadLive">
+            <el-option v-for="item in RustupSyncFileStatusOptions" :key="item.code" :label="textOf(item)" :value="item.code" />
           </el-select>
-          <el-button :icon="'Refresh'" @click="loadLive">刷新</el-button>
+          <el-button :icon="'Refresh'" @click="loadLive">{{ t('common.refresh') }}</el-button>
         </div>
 
         <el-table :data="live.files?.items ?? []" border stripe size="small">
           <el-table-column prop="id" label="ID" width="80" />
-          <el-table-column prop="upstreamUrl" label="上游地址" min-width="260" show-overflow-tooltip />
-          <el-table-column label="状态" width="100">
+          <el-table-column prop="upstreamUrl" :label="t('rustup.sync.upstreamUrl')" min-width="260" show-overflow-tooltip />
+          <el-table-column :label="t('common.status')" width="100">
             <template #default="{ row }">
               <el-tag :type="tagTypeOf(RustupSyncFileStatusOptions, row.status)" effect="plain">
                 {{ labelOf(RustupSyncFileStatusOptions, row.status) }}
               </el-tag>
             </template>
           </el-table-column>
-          <el-table-column label="大小" width="110">
+          <el-table-column :label="t('rustup.sync.size')" width="110">
             <template #default="{ row }">{{ formatBytes(row.expectedSizeBytes) }}</template>
           </el-table-column>
-          <el-table-column prop="downloadedBytes" label="已下载" width="110" />
-          <el-table-column prop="retryCount" label="重试" width="80" />
-          <el-table-column prop="lastError" label="错误" min-width="180" show-overflow-tooltip />
+          <el-table-column prop="downloadedBytes" :label="t('rustup.sync.downloadedBytes')" width="110" />
+          <el-table-column prop="retryCount" :label="t('rustup.sync.retryCount')" width="80" />
+          <el-table-column prop="lastError" :label="t('rustup.sync.error')" min-width="180" show-overflow-tooltip />
         </el-table>
         <div class="pager">
           <el-pagination
@@ -136,20 +136,20 @@
       </template>
     </el-drawer>
 
-    <el-dialog v-model="createVisible" title="新建同步任务" width="640px">
-      <el-form :model="form" label-width="110px">
-        <el-form-item label="通道">
+    <el-dialog v-model="createVisible" :title="t('rustup.sync.createTitle')" width="640px">
+      <el-form :model="form" label-width="auto">
+        <el-form-item :label="t('rustup.sync.channel')">
           <el-select v-model="form.channel" style="width: 100%">
             <el-option v-for="item in RUSTUP_CHANNELS" :key="item" :label="item" :value="item" />
           </el-select>
         </el-form-item>
-        <el-form-item label="指定版本">
+        <el-form-item :label="t('rustup.sync.version')">
           <el-select
             v-model="form.version"
             filterable
             clearable
             :loading="versionsLoading"
-            placeholder="留空则按通道解析最新版本"
+            :placeholder="t('rustup.sync.versionPlaceholder')"
             style="width: 100%"
           >
             <el-option v-for="item in versionOptions" :key="item.version" :label="item.version" :value="item.version">
@@ -157,33 +157,32 @@
               <span class="version-hint">{{ item.hint }}</span>
             </el-option>
             <template #empty>
-              <span class="version-empty">{{ versionsLoading ? '版本目录加载中…' : '版本目录暂无可用版本' }}</span>
+              <span class="version-empty">{{ versionsLoading ? t('rustup.sync.versionLoading') : t('rustup.sync.versionEmpty') }}</span>
             </template>
           </el-select>
-          <span class="field-hint">来自版本目录，只列出可同步的版本；留空则按通道解析</span>
+          <span class="field-hint">{{ t('rustup.sync.versionHint') }}</span>
         </el-form-item>
-        <el-form-item label="同步模式">
+        <el-form-item :label="t('rustup.sync.syncMode')">
           <el-select v-model="form.mode" style="width: 100%">
-            <el-option v-for="item in RustupSnapshotModeOptions" :key="item.code" :label="item.label" :value="item.code" />
+            <el-option v-for="item in RustupSnapshotModeOptions" :key="item.code" :label="textOf(item)" :value="item.code" />
           </el-select>
         </el-form-item>
-        <el-form-item label="目标平台">
+        <el-form-item :label="t('rustup.sync.targetPlatforms')">
           <PlatformPicker
             v-model="platformSelection"
             :platforms="platformOptions"
             :loading="catalogLoading"
-            placeholder="未选择平台，表示不按平台过滤"
+            :placeholder="t('platformPicker.placeholder')"
           />
           <span class="field-hint">
-            点开选择面板，按「系统 → 架构 → ABI」三列逐级勾选，支持整组全选、关键字搜索与常用平台快捷项；同一份选择同时作为
-            Host 与 Target 过滤，并用于预缓存 rustup 自更新引导文件（标注「无 rustup-init」的平台只参与过滤）
+            {{ t('rustup.sync.platformHint') }}
           </span>
         </el-form-item>
-        <el-form-item label="包含 rustup">
+        <el-form-item :label="t('rustup.sync.includeRustup')">
           <el-switch v-model="form.includeRustup" />
-          <span class="field-hint">开启后额外预缓存 rustup 自更新所需的 release-stable.toml 与 rustup-init</span>
+          <span class="field-hint">{{ t('rustup.sync.includeRustupHint') }}</span>
         </el-form-item>
-        <el-form-item label="组件列表">
+        <el-form-item :label="t('rustup.sync.componentList')">
           <el-select
             v-model="form.components"
             multiple
@@ -193,21 +192,21 @@
             collapse-tags
             collapse-tags-tooltip
             :loading="catalogLoading"
-            placeholder="不选表示全部组件"
+            :placeholder="t('rustup.sync.componentsPlaceholder')"
             style="width: 100%"
           >
             <el-option v-for="item in componentOptions" :key="item" :label="item" :value="item" />
           </el-select>
         </el-form-item>
-        <el-form-item label="代理选择">
+        <el-form-item :label="t('rustup.sync.proxySelection')">
           <el-select v-model="form.proxySelectionMode" style="width: 100%">
-            <el-option v-for="item in RustupProxySelectionModeOptions" :key="item.code" :label="item.label" :value="item.code" />
+            <el-option v-for="item in RustupProxySelectionModeOptions" :key="item.code" :label="textOf(item)" :value="item.code" />
           </el-select>
         </el-form-item>
       </el-form>
       <template #footer>
-        <el-button @click="createVisible = false">取消</el-button>
-        <el-button type="primary" :loading="creating" @click="submitCreate">创建</el-button>
+        <el-button @click="createVisible = false">{{ t('common.cancel') }}</el-button>
+        <el-button type="primary" :loading="creating" @click="submitCreate">{{ t('common.create') }}</el-button>
       </template>
     </el-dialog>
   </div>
@@ -216,6 +215,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
+import { useI18n } from 'vue-i18n';
 import PanelHeading from '@/components/PanelHeading.vue';
 import PlatformPicker from '@/components/PlatformPicker.vue';
 import {
@@ -237,7 +237,8 @@ import {
   RustupSyncTaskPhaseOptions,
   RustupSyncTaskStatusOptions,
   labelOf,
-  tagTypeOf
+  tagTypeOf,
+  textOf
 } from '@/api/enums';
 import type {
   CreateRustupSyncRequest,
@@ -248,6 +249,8 @@ import type {
 import { formatBytes, formatDateTime } from '@/utils/format';
 
 defineOptions({ name: 'RustupSyncTasksPage' });
+
+const { t } = useI18n();
 
 const loading = ref(false);
 const rows = ref<RustupSyncTaskResponse[]>([]);
@@ -287,7 +290,7 @@ const form = reactive<CreateRustupSyncRequest>({
   proxySelectionMode: 1
 });
 
-const liveTitle = computed(() => (live.value ? `同步任务 #${live.value.task.id} 实时视图` : '同步任务实时视图'));
+const liveTitle = computed(() => (live.value ? t('rustup.sync.liveTitleWithId', { id: live.value.task.id }) : t('rustup.sync.liveTitle')));
 
 /** 计算进度百分比。 */
 function percentOf(row: RustupSyncTaskResponse): number {
@@ -373,7 +376,7 @@ function stopPolling(): void {
 /** 执行控制动作。 */
 async function control(row: RustupSyncTaskResponse, action: RustupSyncTaskAction): Promise<void> {
   const result = await controlRustupSyncTask(row.id, action);
-  ElMessage.success(result.message || '操作已提交');
+  ElMessage.success(result.message || t('rustup.sync.actionSubmitted'));
   await load();
   if (liveVisible.value && live.value) {
     await loadLive();
@@ -382,9 +385,9 @@ async function control(row: RustupSyncTaskResponse, action: RustupSyncTaskAction
 
 /** 删除任务。 */
 async function remove(row: RustupSyncTaskResponse): Promise<void> {
-  await ElMessageBox.confirm(`确认删除同步任务 #${row.id}？`, '删除任务', { type: 'warning' });
+  await ElMessageBox.confirm(t('rustup.sync.deleteConfirm', { id: row.id }), t('rustup.sync.deleteTitle'), { type: 'warning' });
   await deleteRustupSyncTask(row.id, true);
-  ElMessage.success('已删除');
+  ElMessage.success(t('rustup.sync.deleted'));
   await load();
 }
 
@@ -439,7 +442,7 @@ async function submitCreate(): Promise<void> {
       targetTriples: platformSelection.value
     });
     createVisible.value = false;
-    ElMessage.success(`已创建同步任务 #${task.id}`);
+    ElMessage.success(t('rustup.sync.taskCreated', { id: task.id }));
     await load();
   } finally {
     creating.value = false;

@@ -1,30 +1,30 @@
 <template>
   <div class="page-container">
     <el-card class="page-card" shadow="never">
-      <PanelHeading kicker="Releases" title="版本目录" description="版本目录用于在无网络环境中挑选可同步的 Rustup 版本。">
-        <el-button :icon="'Refresh'" :loading="loading" @click="load">刷新</el-button>
-        <el-button type="primary" :loading="syncing" @click="syncUpstream">从上游同步</el-button>
-        <el-button :loading="syncing" @click="syncBundled">使用内置目录</el-button>
+      <PanelHeading kicker="Releases" :title="t('rustup.releases.title')" :description="t('rustup.releases.description')">
+        <el-button :icon="'Refresh'" :loading="loading" @click="load">{{ t('common.refresh') }}</el-button>
+        <el-button type="primary" :loading="syncing" @click="syncUpstream">{{ t('rustup.releases.syncUpstream') }}</el-button>
+        <el-button :loading="syncing" @click="syncBundled">{{ t('rustup.releases.syncBundled') }}</el-button>
       </PanelHeading>
 
       <el-alert v-if="lastSync" type="success" :closable="false" show-icon style="margin-bottom: 12px">
-        同步完成：新增 {{ lastSync.imported }}，更新 {{ lastSync.updated }}，总计 {{ lastSync.total }}；来源 {{ lastSync.source }}（kind={{ lastSync.sourceKind }}）{{ lastSync.fallbackUsed ? '，已回退' : '' }}
+        {{ syncSummary }}
       </el-alert>
 
       <el-table v-loading="loading" :data="rows" border stripe>
-        <el-table-column prop="version" label="版本" min-width="140" />
-        <el-table-column prop="channel" label="通道" width="120" />
-        <el-table-column prop="releaseDate" label="发布日期" width="130" />
-        <el-table-column label="可用" width="90">
+        <el-table-column prop="version" :label="t('rustup.releases.column.version')" min-width="140" />
+        <el-table-column prop="channel" :label="t('rustup.releases.column.channel')" width="120" />
+        <el-table-column prop="releaseDate" :label="t('rustup.releases.column.releaseDate')" width="130" />
+        <el-table-column :label="t('rustup.releases.column.available')" width="90">
           <template #default="{ row }">
-            <el-tag :type="row.available ? 'success' : 'info'" effect="plain">{{ row.available ? '是' : '否' }}</el-tag>
+            <el-tag :type="row.available ? 'success' : 'info'" effect="plain">{{ row.available ? t('common.yes') : t('common.no') }}</el-tag>
           </template>
         </el-table-column>
-        <el-table-column prop="source" label="来源" width="140" />
-        <el-table-column prop="manifestPath" label="清单路径" min-width="220" show-overflow-tooltip />
-        <el-table-column label="公告" width="90">
+        <el-table-column prop="source" :label="t('rustup.releases.column.source')" width="140" />
+        <el-table-column prop="manifestPath" :label="t('rustup.releases.column.manifestPath')" min-width="220" show-overflow-tooltip />
+        <el-table-column :label="t('rustup.releases.column.announcement')" width="90">
           <template #default="{ row }">
-            <el-link v-if="row.announcementUrl" :href="row.announcementUrl" target="_blank" type="primary">查看</el-link>
+            <el-link v-if="row.announcementUrl" :href="row.announcementUrl" target="_blank" type="primary">{{ t('rustup.releases.view') }}</el-link>
             <span v-else class="text-muted">-</span>
           </template>
         </el-table-column>
@@ -45,13 +45,16 @@
 </template>
 
 <script setup lang="ts">
-import { onMounted, ref } from 'vue';
+import { computed, onMounted, ref } from 'vue';
+import { useI18n } from 'vue-i18n';
 import { ElMessage } from 'element-plus';
 import PanelHeading from '@/components/PanelHeading.vue';
 import { fetchRustupReleases, syncBundledRustupReleases, syncRustupReleases } from '@/api/rustup';
 import type { RustupReleaseVersionResponse, RustupReleaseVersionSyncResponse } from '@/api/types';
 
 defineOptions({ name: 'RustupReleasesPage' });
+
+const { t } = useI18n();
 
 const loading = ref(false);
 const syncing = ref(false);
@@ -60,6 +63,22 @@ const total = ref(0);
 const page = ref(1);
 const size = ref(50);
 const lastSync = ref<RustupReleaseVersionSyncResponse | null>(null);
+
+/** 同步结果摘要。 */
+const syncSummary = computed(() => {
+  const result = lastSync.value;
+  if (!result) {
+    return '';
+  }
+  const summary = t('rustup.releases.syncSummary', {
+    imported: result.imported,
+    updated: result.updated,
+    total: result.total,
+    source: result.source,
+    kind: result.sourceKind
+  });
+  return result.fallbackUsed ? summary + t('rustup.releases.fallbackSuffix') : summary;
+});
 
 /** 加载版本目录。 */
 async function load(): Promise<void> {
@@ -78,7 +97,7 @@ async function syncUpstream(): Promise<void> {
   syncing.value = true;
   try {
     lastSync.value = await syncRustupReleases();
-    ElMessage.success(lastSync.value.message || '同步完成');
+    ElMessage.success(lastSync.value.message || t('rustup.releases.syncDone'));
     await load();
   } finally {
     syncing.value = false;
@@ -90,7 +109,7 @@ async function syncBundled(): Promise<void> {
   syncing.value = true;
   try {
     lastSync.value = await syncBundledRustupReleases();
-    ElMessage.success(lastSync.value.message || '同步完成');
+    ElMessage.success(lastSync.value.message || t('rustup.releases.syncDone'));
     await load();
   } finally {
     syncing.value = false;

@@ -1,4 +1,5 @@
 /** Content-Disposition 文件名解析：优先 RFC 5987 的 filename*，其次 filename。 */
+import { translate } from '@/i18n';
 export function fileNameFromDisposition(disposition: string | undefined, fallback: string): string {
   if (!disposition) {
     return fallback;
@@ -67,7 +68,7 @@ export function supportsStreamSave(): boolean {
 export function pickSaveFile(suggestedName: string): Promise<SaveFileHandle> {
   const picker = (window as SavePickerWindow).showSaveFilePicker;
   if (!picker) {
-    return Promise.reject(new Error('当前浏览器不支持流式落盘'));
+    return Promise.reject(new Error(translate('common.stream.unsupported')));
   }
   return picker.call(window, { suggestedName });
 }
@@ -108,7 +109,7 @@ export class PartialWriteError extends Error {
   readonly receivedBytes: number;
 
   constructor(cause: unknown, receivedBytes: number) {
-    super((cause as Error)?.message || '写入中断');
+    super((cause as Error)?.message || translate('common.stream.writeAborted'));
     this.name = 'PartialWriteError';
     this.receivedBytes = receivedBytes;
   }
@@ -134,7 +135,7 @@ export async function streamResponseToFile(
   if (resumeFrom > 0) {
     if (!sink.seek) {
       await sink.abort().catch(() => undefined);
-      throw new Error('当前浏览器不支持定位写入，无法断点续传');
+      throw new Error(translate('common.stream.seekUnsupported'));
     }
     await sink.seek(resumeFrom);
   }
@@ -154,7 +155,7 @@ export async function streamResponseToFile(
           break;
         }
         if (options.signal?.aborted) {
-          throw new DOMException('已取消下载', 'AbortError');
+          throw new DOMException(translate('common.canceledDownload'), 'AbortError');
         }
         if (value && value.byteLength > 0) {
           await sink.write(value);

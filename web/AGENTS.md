@@ -16,10 +16,11 @@
 ```text
 src/api/         HTTP 客户端、DTO 类型、枚举映射、各域 API 函数
 src/components/  跨页面复用组件（PanelHeading、FilePicker、PlatformPicker）
+src/i18n/        国际化实例、语言切换与语言包（locales/<locale>/<domain>.ts）
 src/layout/      应用外壳、侧栏、导航栏、页签、内容区
 src/router/      静态路由与菜单元数据
-src/store/       Pinia 状态（会话、应用外壳）
-src/styles/      全局变量与样式基线
+src/store/       Pinia 状态（会话、应用外壳、界面偏好）
+src/styles/      全局变量与样式基线（含明暗两套 CSS 变量）
 src/utils/       格式化与通用工具
 src/views/       按业务域分目录的页面
 ```
@@ -41,8 +42,23 @@ src/views/       按业务域分目录的页面
 
 文件选择一律使用 `src/components/FilePicker.vue`（props：`label`、`placeholder`、`summary`、`accept`、`multiple`、`disabled`；事件 `change(files: File[])`），禁止在页面里直接写裸 `<input type="file">`。
 
+页面里所有用户可见文案都必须走 `t()`（含 `el-form-item` 的 `label`、`el-table-column` 的 `label`、`placeholder`、`title`、`content`、`ElMessage` 文案），注释除外。
+
 上述 `.page-tabs` / `.section-bar` / `.form-actions` / `.result-block` / `.field-inline` / `.picker-stack` / `.session-bar` 已在 `src/styles/index.scss` 全局定义，页面不要再 scoped 重复声明。
 
+- 表单统一用 `label-width="auto"`，禁止写死像素宽度（英文标签更长，固定宽度会被截断成多行）。
+- 控件后面的补充说明用 `.field-hint`：它会独占一整行（`.el-form-item__content > .field-hint`），不要指望它跟在控件右侧。紧跟控件、需要同行的单位（MB、MiB 等）用 `.field-unit`。
+
+
+## 国际化与界面偏好
+
+- 语言包放在 `src/i18n/locales/<locale>/<domain>.ts`，每个文件 `export default` 一个**扁平点分键**映射（`'job.create.title': '新建同步任务'`），`src/i18n/index.ts` 用 `import.meta.glob('./locales/*/*.ts', { eager: true })` 自动合并，`flatJson: true` 因此键里不要出现嵌套对象。支持的语言只有 `zh-CN` 与 `en-US`，新增页面必须同时新增两份语言文件，键集合必须完全一致。
+- 组件内用 `const { t } = useI18n()` 或模板 `$t`（`globalInjection: true`）；拦截器、枚举映射、路由守卫等非组件模块用 `src/i18n/index.ts` 导出的 `translate(key, named?)`。**禁止在模块顶层求值 `t()` 并缓存成常量**（语言切换不会更新），需要动态文案时用 `computed`。
+- 业务枚举标签在 `src/api/enums.ts` 里保存的是 i18n 键（如 `1: ['enum.jobStatus.1', 'success']`）：渲染用 `labelOf(options, code)` / `tagTypeOf(options, code)`，遍历选项用 `textOf(option)`，禁止直接渲染 `option.label`。
+- 路由 `meta.title` 存的是 `menu.*` 键而不是中文：`router.beforeEach` 里翻译后写入 `document.title`，侧栏、面包屑、页签都在渲染点调 `t()`。页签标题在语言切换后用 `router.resolve(path).meta.title` 重算，不要持久化翻译结果。
+- 语言与主题偏好由 `src/store/preference.ts`（Pinia）统一持有：语言持久化键 `rust-rsp-locale`、主题键 `rust-rsp-theme`（`light` / `dark` / `auto`）。切换入口只在 `src/layout/components/Navbar.vue`，页面不要各自实现。
+- 深色模式：Element Plus 深色主题靠 `html.dark` + `element-plus/theme-chalk/dark/css-vars.css`（已在 `main.ts` 引入）。本项目的自有配色一律走 `src/styles/index.scss` 顶部的 `--app-*` CSS 变量（`--app-shell-bg`、`--app-surface-bg`、`--app-surface-border`、`--app-text-title|body|muted`、`--app-table-head-bg|text`、`--app-menu-active-bg`、`--app-drawer-bg`），`html.dark` 里成对覆盖；**页面与组件禁止再写死颜色**，需要主题色时用 `var(--el-color-primary)` 等 Element Plus 变量。
+- 主题在应用挂载前由 `main.ts` 调 `applyTheme(readThemeMode())` 落地，避免深色用户看到白屏闪烁；`auto` 模式通过 `matchMedia('(prefers-color-scheme: dark)')` 跟随系统，监听在 `preference.init()` 里注册。
 
 ## 协议约束
 

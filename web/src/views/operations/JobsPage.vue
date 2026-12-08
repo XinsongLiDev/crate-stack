@@ -1,40 +1,40 @@
 <template>
   <div class="page-container">
     <el-card class="page-card" shadow="never">
-      <PanelHeading kicker="Jobs" title="后台任务" description="导入、导出、同步、本地扫描等异步任务统一在此跟踪。">
-        <el-select v-model="typeFilter" clearable placeholder="全部类型" style="width: 180px" @change="search">
-          <el-option v-for="item in JobTypeOptions" :key="item.code" :label="item.label" :value="item.code" />
+      <PanelHeading kicker="Jobs" :title="t('ops.jobs.title')" :description="t('ops.jobs.description')">
+        <el-select v-model="typeFilter" clearable :placeholder="t('ops.jobs.allTypes')" style="width: 180px" @change="search">
+          <el-option v-for="item in JobTypeOptions" :key="item.code" :label="textOf(item)" :value="item.code" />
         </el-select>
-        <el-button type="primary" :icon="'Search'" :loading="loading" @click="search">查询</el-button>
-        <el-button :icon="'Plus'" @click="openCreateSync">新建 rustup 同步</el-button>
-        <el-button :icon="'Refresh'" @click="load">刷新</el-button>
+        <el-button type="primary" :icon="'Search'" :loading="loading" @click="search">{{ t('common.search') }}</el-button>
+        <el-button :icon="'Plus'" @click="openCreateSync">{{ t('ops.jobs.newSync') }}</el-button>
+        <el-button :icon="'Refresh'" @click="load">{{ t('common.refresh') }}</el-button>
       </PanelHeading>
 
       <el-table v-loading="loading" :data="rows" border stripe>
         <el-table-column prop="id" label="ID" width="90" />
-        <el-table-column label="类型" width="140">
+        <el-table-column :label="t('common.type')" width="140">
           <template #default="{ row }">
             <el-tag :type="tagTypeOf(JobTypeOptions, row.type)" effect="plain">{{ labelOf(JobTypeOptions, row.type) }}</el-tag>
           </template>
         </el-table-column>
-        <el-table-column label="状态" width="110">
+        <el-table-column :label="t('common.status')" width="110">
           <template #default="{ row }">
             <el-tag :type="tagTypeOf(JobStatusOptions, row.status)" effect="plain">{{ labelOf(JobStatusOptions, row.status) }}</el-tag>
           </template>
         </el-table-column>
-        <el-table-column prop="title" label="标题" min-width="180" show-overflow-tooltip />
-        <el-table-column label="进度" min-width="160">
+        <el-table-column prop="title" :label="t('ops.jobs.columnTitle')" min-width="180" show-overflow-tooltip />
+        <el-table-column :label="t('ops.jobs.progress')" min-width="160">
           <template #default="{ row }">
             <el-progress :percentage="Number(row.progress ?? 0)" :status="Number(row.status) === 4 ? 'exception' : Number(row.status) === 3 ? 'success' : undefined" />
           </template>
         </el-table-column>
-        <el-table-column label="创建时间" width="170">
+        <el-table-column :label="t('common.createdAt')" width="170">
           <template #default="{ row }">{{ formatDateTime(row.createdAt) }}</template>
         </el-table-column>
-        <el-table-column label="操作" width="150" fixed="right">
+        <el-table-column :label="t('common.actions')" width="150" fixed="right">
           <template #default="{ row }">
-            <el-button link type="primary" @click="openDetail(row)">详情</el-button>
-            <el-button v-if="canCancel(row)" link type="danger" @click="cancel(row)">取消</el-button>
+            <el-button link type="primary" @click="openDetail(row)">{{ t('common.detail') }}</el-button>
+            <el-button v-if="canCancel(row)" link type="danger" @click="cancel(row)">{{ t('common.cancel') }}</el-button>
           </template>
         </el-table-column>
       </el-table>
@@ -51,44 +51,44 @@
       </div>
     </el-card>
 
-    <el-drawer v-model="detailVisible" :title="`任务 #${current?.id ?? ''}`" size="55%">
+    <el-drawer v-model="detailVisible" :title="t('ops.jobs.drawerTitle', { id: current?.id ?? '' })" size="55%">
       <template v-if="current">
         <div class="toolbar-actions" style="margin-bottom: 12px">
-          <el-button :icon="'Refresh'" :loading="detailLoading" @click="refreshDetail">刷新详情</el-button>
-          <el-switch v-model="detailAutoRefresh" active-text="自动刷新" />
-          <el-tag v-if="current.progress !== null" effect="plain">进度 {{ current.progress }}%</el-tag>
+          <el-button :icon="'Refresh'" :loading="detailLoading" @click="refreshDetail">{{ t('ops.jobs.refreshDetail') }}</el-button>
+          <el-switch v-model="detailAutoRefresh" :active-text="t('ops.jobs.autoRefresh')" />
+          <el-tag v-if="current.progress !== null" effect="plain">{{ t('ops.jobs.progressValue', { percent: current.progress }) }}</el-tag>
         </div>
         <el-descriptions :column="2" border size="small">
-          <el-descriptions-item label="类型">{{ labelOf(JobTypeOptions, current.type) }}</el-descriptions-item>
-          <el-descriptions-item label="状态">{{ labelOf(JobStatusOptions, current.status) }}</el-descriptions-item>
-          <el-descriptions-item label="标题" :span="2">{{ current.title || '-' }}</el-descriptions-item>
-          <el-descriptions-item label="创建时间">{{ formatDateTime(current.createdAt) }}</el-descriptions-item>
-          <el-descriptions-item label="更新时间">{{ formatDateTime(current.updatedAt) }}</el-descriptions-item>
-          <el-descriptions-item label="错误信息" :span="2">
+          <el-descriptions-item :label="t('common.type')">{{ labelOf(JobTypeOptions, current.type) }}</el-descriptions-item>
+          <el-descriptions-item :label="t('common.status')">{{ labelOf(JobStatusOptions, current.status) }}</el-descriptions-item>
+          <el-descriptions-item :label="t('ops.jobs.columnTitle')" :span="2">{{ current.title || '-' }}</el-descriptions-item>
+          <el-descriptions-item :label="t('common.createdAt')">{{ formatDateTime(current.createdAt) }}</el-descriptions-item>
+          <el-descriptions-item :label="t('common.updatedAt')">{{ formatDateTime(current.updatedAt) }}</el-descriptions-item>
+          <el-descriptions-item :label="t('ops.jobs.errorMessage')" :span="2">
             <span :class="{ 'danger-text': !!current.errorMessage }">{{ current.errorMessage || '-' }}</span>
           </el-descriptions-item>
         </el-descriptions>
-        <el-divider content-position="left">请求参数</el-divider>
+        <el-divider content-position="left">{{ t('ops.jobs.requestParams') }}</el-divider>
         <pre class="json-block">{{ pretty(current.requestJson) }}</pre>
-        <el-divider content-position="left">执行结果</el-divider>
+        <el-divider content-position="left">{{ t('ops.jobs.result') }}</el-divider>
         <pre class="json-block">{{ pretty(current.resultJson) }}</pre>
       </template>
     </el-drawer>
 
-    <el-dialog v-model="syncVisible" title="新建 rustup 同步任务" width="560px">
-      <el-form :model="syncForm" label-width="110px">
-        <el-form-item label="通道">
+    <el-dialog v-model="syncVisible" :title="t('ops.jobs.syncDialogTitle')" width="560px">
+      <el-form :model="syncForm" label-width="auto">
+        <el-form-item :label="t('ops.jobs.channel')">
           <el-select v-model="syncForm.channel" style="width: 100%">
             <el-option v-for="item in RUSTUP_CHANNELS" :key="item" :label="item" :value="item" />
           </el-select>
         </el-form-item>
-        <el-form-item label="指定版本">
+        <el-form-item :label="t('ops.jobs.version')">
           <el-select
             v-model="syncForm.version"
             filterable
             clearable
             :loading="syncVersionsLoading"
-            placeholder="留空则按通道解析最新版本"
+            :placeholder="t('ops.jobs.versionPlaceholder')"
             style="width: 100%"
           >
             <el-option v-for="item in syncVersionOptions" :key="item.version" :label="item.version" :value="item.version">
@@ -96,31 +96,31 @@
               <span class="version-hint">{{ item.hint }}</span>
             </el-option>
             <template #empty>
-              <span class="version-empty">{{ syncVersionsLoading ? '版本目录加载中…' : '版本目录暂无可用版本' }}</span>
+              <span class="version-empty">{{ syncVersionsLoading ? t('ops.jobs.versionLoading') : t('ops.jobs.versionEmpty') }}</span>
             </template>
           </el-select>
         </el-form-item>
-        <el-form-item label="同步模式">
+        <el-form-item :label="t('ops.jobs.syncMode')">
           <el-select v-model="syncForm.mode" style="width: 100%">
-            <el-option v-for="item in RustupSnapshotModeOptions" :key="item.code" :label="item.label" :value="item.code" />
+            <el-option v-for="item in RustupSnapshotModeOptions" :key="item.code" :label="textOf(item)" :value="item.code" />
           </el-select>
         </el-form-item>
-        <el-form-item label="目标平台">
+        <el-form-item :label="t('ops.jobs.targetPlatforms')">
           <PlatformPicker
             v-model="syncForm.targetTriples"
             :platforms="platformOptions"
             :loading="catalogLoading"
-            placeholder="未选择平台，表示不按平台过滤"
+            :placeholder="t('platformPicker.placeholder')"
           />
         </el-form-item>
       </el-form>
       <el-alert type="info" :closable="false" show-icon>
-        本入口走任务域 <code>POST /api/jobs/rustup-sync</code>，返回通用任务记录；离线部署模式会返回
-        <code>DEPLOYMENT_ONLINE_RUSTUP_DISABLED</code>。需要 host/组件过滤请到「Rustup 管理 · 同步任务」页创建。
+        {{ t('ops.jobs.syncAlertPart1') }} <code>POST /api/jobs/rustup-sync</code>{{ t('ops.jobs.syncAlertPart2') }}
+        <code>DEPLOYMENT_ONLINE_RUSTUP_DISABLED</code>{{ t('ops.jobs.syncAlertPart3') }}
       </el-alert>
       <template #footer>
-        <el-button @click="syncVisible = false">取消</el-button>
-        <el-button type="primary" :loading="syncCreating" @click="submitSync">创建</el-button>
+        <el-button @click="syncVisible = false">{{ t('common.cancel') }}</el-button>
+        <el-button type="primary" :loading="syncCreating" @click="submitSync">{{ t('common.create') }}</el-button>
       </template>
     </el-dialog>
   </div>
@@ -129,16 +129,19 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
+import { useI18n } from 'vue-i18n';
 import PanelHeading from '@/components/PanelHeading.vue';
 import PlatformPicker from '@/components/PlatformPicker.vue';
 import { createRustupSyncJob, fetchJob, fetchJobs } from '@/api/job';
 import { fetchRustupCatalog, fetchRustupSyncVersionOptions, RUSTUP_CHANNELS, type RustupSyncVersionOption } from '@/api/rustup';
 import { cancelLocalScanTask } from '@/api/localScan';
-import { JobStatusOptions, JobTypeOptions, RustupSnapshotModeOptions, labelOf, tagTypeOf } from '@/api/enums';
+import { JobStatusOptions, JobTypeOptions, RustupSnapshotModeOptions, labelOf, tagTypeOf, textOf } from '@/api/enums';
 import type { CreateRustupSyncRequest, JobResponse, RustupPlatformResponse } from '@/api/types';
 import { formatDateTime } from '@/utils/format';
 
 defineOptions({ name: 'JobsPage' });
+
+const { t } = useI18n();
 
 /** 详情自动刷新间隔（毫秒）。 */
 const DETAIL_POLL_INTERVAL = 2000;
@@ -218,7 +221,7 @@ async function submitSync(): Promise<void> {
       targetTriples: syncForm.targetTriples
     });
     syncVisible.value = false;
-    ElMessage.success('已创建任务 #' + job.id);
+    ElMessage.success(t('ops.jobs.taskCreated', { id: job.id }));
     await load();
     current.value = job;
     detailVisible.value = true;
@@ -255,9 +258,9 @@ async function refreshDetail(): Promise<void> {
 
 /** 取消任务。 */
 async function cancel(row: JobResponse): Promise<void> {
-  await ElMessageBox.confirm(`确认取消本地扫描任务 #${row.id}？`, '取消任务', { type: 'warning' });
+  await ElMessageBox.confirm(t('ops.jobs.cancelConfirm', { id: row.id }), t('ops.jobs.cancelTitle'), { type: 'warning' });
   await cancelLocalScanTask(row.id);
-  ElMessage.success('已提交取消请求');
+  ElMessage.success(t('ops.jobs.cancelSubmitted'));
   await load();
 }
 

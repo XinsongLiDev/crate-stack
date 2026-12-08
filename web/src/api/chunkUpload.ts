@@ -1,6 +1,7 @@
 import { get, post, upload } from './http';
 import { DEFAULT_UPLOAD_CONCURRENCY, retryChunk, runConcurrently } from './uploadRetry';
 import type { ChunkUploadSessionResponse, CreateChunkUploadRequest, JobResponse } from './types';
+import { translate } from '@/i18n';
 
 /** 兜底分片大小 64 MiB，与服务端 `[chunk_upload] default_chunk_size` 默认值一致。
  * 正常流程以会话返回的 `chunkSize` 为准，这里只用于服务端未返回时的退路。 */
@@ -149,7 +150,7 @@ export async function uploadFileInChunks(
         chunkSize: explicitChunkSize
       });
   if (session.totalSize && session.totalSize !== file.size) {
-    throw new Error('续传文件大小与上传会话不一致');
+    throw new Error(translate('common.upload.resumeMismatch'));
   }
   options.onSession?.(session);
   const chunkSize = session.chunkSize || options.chunkSize || DEFAULT_CHUNK_SIZE;

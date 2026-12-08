@@ -13,6 +13,8 @@
 | 状态 | Pinia 4 |
 | 路由 | Vue Router 5 |
 | HTTP | axios 1.21（统一封装在 `src/api/http.ts`） |
+| 国际化 | vue-i18n 11（中/英，`src/i18n/`） |
+| 主题 | Element Plus 深色主题 + 自有 `--app-*` CSS 变量（浅色/深色/跟随系统） |
 | 工具 | dayjs、nprogress、@vueuse/core、sass |
 
 运行要求：Node 22.12+ 或 24。
@@ -43,14 +45,23 @@ npm run preview         # 预览构建产物
 
 ~~~text
 src/api/         HTTP 客户端、DTO 类型（types.ts）、枚举映射（enums.ts）、各域 API 函数
-src/components/  跨页面复用组件（PanelHeading 等）
+src/components/  跨页面复用组件（PanelHeading、FilePicker、PlatformPicker）
+src/i18n/        国际化实例与语言包（locales/<locale>/<domain>.ts）
 src/layout/      应用外壳、侧栏、导航栏、页签
 src/router/      静态路由（index.ts）与菜单推导（menu.ts）
-src/store/       Pinia 状态（会话、应用外壳）
-src/styles/      全局变量与样式基线
+src/store/       Pinia 状态（会话、应用外壳、界面偏好）
+src/styles/      全局变量与样式基线（含 :root / html.dark 两套 --app-* 变量）
 src/utils/       格式化与通用工具
 src/views/       按业务域分目录的页面
 ~~~
+
+## 国际化与主题
+
+- 语言包在 `src/i18n/locales/zh-CN/` 与 `src/i18n/locales/en-US/`，每个域一份文件，导出扁平的「点分键 → 文案」映射，由 `src/i18n/index.ts` 用 `import.meta.glob` 自动合并。两份语言的键集合必须一致。
+- 组件内用 `useI18n().t` 或模板 `$t`，非组件模块（拦截器、枚举映射、路由守卫）用 `translate(key, named?)`。枚举标签在 `src/api/enums.ts` 里存的是 i18n 键，渲染统一走 `labelOf` / `tagTypeOf` / `textOf`。
+- 语言偏好持久化在 `localStorage` 的 `rust-rsp-locale`（`zh-CN` / `en-US`），默认中文。
+- 主题分 `light` / `dark` / `auto`（跟随系统 `prefers-color-scheme`），持久化在 `rust-rsp-theme`；深色通过 `html.dark` 叠加 `element-plus/theme-chalk/dark/css-vars.css` 生效。
+- 语言与主题的切换入口固定在导航栏右侧，状态由 `src/store/preference.ts` 统一持有，页面不要自行实现。
 
 ## 接口约定
 

@@ -1,23 +1,23 @@
 <template>
   <div class="page-container">
     <el-card class="page-card" shadow="never">
-      <PanelHeading kicker="Local Scan" title="本地扫描配置" description="扫描导入收件箱、重建元数据或对账存储，用于离线迁移与数据修复。">
-        <el-button :icon="'Refresh'" :loading="configLoading" @click="loadConfig">刷新配置</el-button>
+      <PanelHeading kicker="Local Scan" :title="t('ops.localScan.title')" :description="t('ops.localScan.description')">
+        <el-button :icon="'Refresh'" :loading="configLoading" @click="loadConfig">{{ t('ops.localScan.refreshConfig') }}</el-button>
       </PanelHeading>
       <el-descriptions v-loading="configLoading" :column="2" border>
-        <el-descriptions-item label="启用状态">
-          <el-tag :type="config?.enabled ? 'success' : 'info'" effect="plain">{{ config?.enabled ? '已启用' : '未启用' }}</el-tag>
+        <el-descriptions-item :label="t('ops.localScan.enabledState')">
+          <el-tag :type="config?.enabled ? 'success' : 'info'" effect="plain">{{ config?.enabled ? t('ops.localScan.enabled') : t('ops.localScan.disabled') }}</el-tag>
         </el-descriptions-item>
-        <el-descriptions-item label="收件箱根目录">{{ config?.importInboxRoot || '-' }}</el-descriptions-item>
-        <el-descriptions-item label="存储根目录">{{ config?.storageRoot || '-' }}</el-descriptions-item>
-        <el-descriptions-item label="存储根可用性">
-          <el-tag :type="storageReady ? 'success' : 'danger'" effect="plain">{{ storageReady ? '可用' : '不可用' }}</el-tag>
-          <span v-if="config && !config.storageRootExists" class="field-hint">目录不存在</span>
-          <span v-else-if="config && !storageReady" class="field-hint">缺少 cargo/ 与 rustup/</span>
+        <el-descriptions-item :label="t('ops.localScan.inboxRoot')">{{ config?.importInboxRoot || '-' }}</el-descriptions-item>
+        <el-descriptions-item :label="t('ops.localScan.storageRoot')">{{ config?.storageRoot || '-' }}</el-descriptions-item>
+        <el-descriptions-item :label="t('ops.localScan.storageRootAvailability')">
+          <el-tag :type="storageReady ? 'success' : 'danger'" effect="plain">{{ storageReady ? t('ops.localScan.available') : t('ops.localScan.unavailable') }}</el-tag>
+          <span v-if="config && !config.storageRootExists" class="field-hint">{{ t('ops.localScan.dirMissing') }}</span>
+          <span v-else-if="config && !storageReady" class="field-hint">{{ t('ops.localScan.missingCargoRustup') }}</span>
         </el-descriptions-item>
-        <el-descriptions-item label="调度间隔">{{ config?.fixedDelay || '-' }}</el-descriptions-item>
-        <el-descriptions-item label="稳定静默期">{{ config?.stableQuietPeriodMillis ?? '-' }} ms</el-descriptions-item>
-        <el-descriptions-item label="单次最大文件">{{ config?.maxFilesPerRun ?? '-' }}</el-descriptions-item>
+        <el-descriptions-item :label="t('ops.localScan.scheduleInterval')">{{ config?.fixedDelay || '-' }}</el-descriptions-item>
+        <el-descriptions-item :label="t('ops.localScan.stableQuietPeriod')">{{ config?.stableQuietPeriodMillis ?? '-' }} ms</el-descriptions-item>
+        <el-descriptions-item :label="t('ops.localScan.maxFilesPerRun')">{{ config?.maxFilesPerRun ?? '-' }}</el-descriptions-item>
       </el-descriptions>
 
       <el-alert
@@ -26,15 +26,15 @@
         type="warning"
         show-icon
         :closable="false"
-        title="存储根目录不可用，重建元数据与存储对账会被拒绝（LOCAL_SCAN_STORAGE_ROOT_INVALID）"
+        :title="t('ops.localScan.storageAlertTitle')"
       >
-        <p>服务端解析出的存储根为 <code>{{ config.storageRoot }}</code>{{ storageRootProblem }}。</p>
+        <p>{{ t('ops.localScan.storageAlertRootPrefix') }} <code>{{ config.storageRoot }}</code>{{ storageRootProblem }}</p>
         <p>
-          <code>storage.root</code> 是相对路径时按<strong>进程工作目录</strong>解析，用
-          <code>./data</code> 启动到别的目录就会指向空目录。请把配置改成绝对路径，或用环境变量
-          <code>RSP_STORAGE__ROOT</code> 覆盖后重启服务。
+          <code>storage.root</code> {{ t('ops.localScan.storageAlertRelPrefix') }}<strong>{{ t('ops.localScan.storageAlertRelStrong') }}</strong>{{ t('ops.localScan.storageAlertRelMid') }}
+          <code>./data</code> {{ t('ops.localScan.storageAlertRelTail') }}
+          <code>RSP_STORAGE__ROOT</code> {{ t('ops.localScan.storageAlertRelTailEnd') }}
         </p>
-        <p>扫描收件箱不受此限制，它会按需创建 import-inbox 子目录。</p>
+        <p>{{ t('ops.localScan.storageAlertInboxNote') }}</p>
       </el-alert>
 
       <el-alert
@@ -46,104 +46,104 @@
         :title="scanError.title"
       >
         <p>{{ scanError.detail }}</p>
-        <p class="field-hint">错误码 {{ scanError.code || '-' }} · requestId {{ scanError.requestId || '-' }}</p>
+        <p class="field-hint">{{ t('ops.localScan.errorMeta', { code: scanError.code || '-', requestId: scanError.requestId || '-' }) }}</p>
       </el-alert>
     </el-card>
 
     <el-card class="page-card" shadow="never">
-      <PanelHeading kicker="Actions" title="手动扫描" description="可指定根目录并选择演练模式，演练不会写入元数据。" />
-      <el-form :inline="true" label-width="96px">
-        <el-form-item label="根目录">
-          <el-input v-model="rootPath" placeholder="留空使用服务端配置" style="width: 320px" />
+      <PanelHeading kicker="Actions" :title="t('ops.localScan.manualTitle')" :description="t('ops.localScan.manualDescription')" />
+      <el-form :inline="true" label-width="auto">
+        <el-form-item :label="t('ops.localScan.rootPath')">
+          <el-input v-model="rootPath" :placeholder="t('ops.localScan.rootPathPlaceholder')" style="width: 320px" />
         </el-form-item>
-        <el-form-item label="演练模式">
+        <el-form-item :label="t('ops.localScan.dryRun')">
           <el-switch v-model="dryRun" />
         </el-form-item>
         <el-form-item>
-          <el-button type="primary" :loading="scanning" @click="runScan('import')">扫描收件箱</el-button>
-          <el-button :loading="scanning" :disabled="!storageReady" @click="runScan('metadata')">重建元数据</el-button>
-          <el-button :loading="scanning" :disabled="!storageReady" @click="runScan('storage')">存储对账</el-button>
+          <el-button type="primary" :loading="scanning" @click="runScan('import')">{{ t('ops.localScan.scanInbox') }}</el-button>
+          <el-button :loading="scanning" :disabled="!storageReady" @click="runScan('metadata')">{{ t('ops.localScan.rebuildMetadata') }}</el-button>
+          <el-button :loading="scanning" :disabled="!storageReady" @click="runScan('storage')">{{ t('ops.localScan.reconcileStorage') }}</el-button>
         </el-form-item>
       </el-form>
-      <p class="field-hint">重建元数据与存储对账要求存储根已存在且包含 cargo/ 或 rustup/ 子目录；不满足时按钮置灰，具体原因见上方配置卡。</p>
+      <p class="field-hint">{{ t('ops.localScan.storageHint') }}</p>
 
       <div v-if="result" class="metric-grid">
         <div class="metric-card">
-          <div class="metric-label">扫描文件</div>
+          <div class="metric-label">{{ t('ops.localScan.scannedFiles') }}</div>
           <div class="metric-value">{{ result.scannedFiles }}</div>
-          <div class="metric-hint">耗时 {{ result.durationMillis }} ms</div>
+          <div class="metric-hint">{{ t('ops.localScan.elapsed', { ms: result.durationMillis }) }}</div>
         </div>
         <div class="metric-card">
-          <div class="metric-label">导入</div>
+          <div class="metric-label">{{ t('ops.localScan.imported') }}</div>
           <div class="metric-value">{{ result.imported }}</div>
-          <div class="metric-hint">跳过 {{ result.skipped }} · 失败 {{ result.failed }}</div>
+          <div class="metric-hint">{{ t('ops.localScan.skippedFailed', { skipped: result.skipped, failed: result.failed }) }}</div>
         </div>
         <div class="metric-card">
-          <div class="metric-label">移动 / 复制</div>
+          <div class="metric-label">{{ t('ops.localScan.movedCopied') }}</div>
           <div class="metric-value">{{ result.moved }} / {{ result.copied }}</div>
-          <div class="metric-hint">删除 {{ result.deleted }}</div>
+          <div class="metric-hint">{{ t('ops.localScan.deletedCount', { deleted: result.deleted }) }}</div>
         </div>
         <div class="metric-card">
-          <div class="metric-label">条目</div>
+          <div class="metric-label">{{ t('ops.localScan.items') }}</div>
           <div class="metric-value">{{ result.totalItems }}</div>
-          <div class="metric-hint">{{ result.itemsTruncated ? '结果已截断' : '结果完整' }}</div>
+          <div class="metric-hint">{{ result.itemsTruncated ? t('ops.localScan.resultTruncated') : t('ops.localScan.resultComplete') }}</div>
         </div>
       </div>
 
       <el-table v-if="result?.items?.length" :data="result.items" border stripe size="small" style="margin-top: 12px">
-        <el-table-column prop="path" label="文件" min-width="260" show-overflow-tooltip />
-        <el-table-column label="类型" width="140">
+        <el-table-column prop="path" :label="t('ops.localScan.file')" min-width="260" show-overflow-tooltip />
+        <el-table-column :label="t('common.type')" width="140">
           <template #default="{ row }">{{ labelOf(LocalScanFileTypeOptions, row.fileType) }}</template>
         </el-table-column>
-        <el-table-column label="状态" width="100">
+        <el-table-column :label="t('common.status')" width="100">
           <template #default="{ row }">
             <el-tag :type="tagTypeOf(LocalScanItemStatusOptions, row.status)" effect="plain">
               {{ labelOf(LocalScanItemStatusOptions, row.status) }}
             </el-tag>
           </template>
         </el-table-column>
-        <el-table-column prop="message" label="信息" min-width="180" show-overflow-tooltip />
+        <el-table-column prop="message" :label="t('ops.localScan.message')" min-width="180" show-overflow-tooltip />
       </el-table>
     </el-card>
 
     <el-card class="page-card" shadow="never">
-      <PanelHeading kicker="Tasks" title="扫描任务" description="以异步任务方式执行扫描，可在任务中心跟踪进度。" />
-      <el-form :inline="true" label-width="96px">
-        <el-form-item label="扫描类型">
+      <PanelHeading kicker="Tasks" :title="t('ops.localScan.tasksTitle')" :description="t('ops.localScan.tasksDescription')" />
+      <el-form :inline="true" label-width="auto">
+        <el-form-item :label="t('ops.localScan.scanType')">
           <el-select v-model="taskForm.scanType" style="width: 180px">
-            <el-option v-for="item in LocalScanTypeOptions" :key="item.code" :label="item.label" :value="item.code" />
+            <el-option v-for="item in LocalScanTypeOptions" :key="item.code" :label="textOf(item)" :value="item.code" />
           </el-select>
         </el-form-item>
-        <el-form-item label="根目录">
-          <el-input v-model="taskForm.rootPath" placeholder="可选" style="width: 280px" />
+        <el-form-item :label="t('ops.localScan.rootPath')">
+          <el-input v-model="taskForm.rootPath" :placeholder="t('common.optional')" style="width: 280px" />
         </el-form-item>
-        <el-form-item label="演练模式">
+        <el-form-item :label="t('ops.localScan.dryRun')">
           <el-switch v-model="taskForm.dryRun" />
         </el-form-item>
         <el-form-item>
-          <el-button type="primary" :loading="creating" @click="createTask">创建任务</el-button>
+          <el-button type="primary" :loading="creating" @click="createTask">{{ t('ops.localScan.createTask') }}</el-button>
         </el-form-item>
       </el-form>
 
       <el-table v-if="tasks.length" :data="tasks" border stripe size="small">
-        <el-table-column prop="id" label="任务 ID" width="100" />
-        <el-table-column label="状态" width="110">
+        <el-table-column prop="id" :label="t('ops.localScan.taskId')" width="100" />
+        <el-table-column :label="t('common.status')" width="110">
           <template #default="{ row }">
             <el-tag :type="tagTypeOf(JobStatusOptions, row.status)" effect="plain">{{ labelOf(JobStatusOptions, row.status) }}</el-tag>
           </template>
         </el-table-column>
-        <el-table-column label="进度" min-width="180">
+        <el-table-column :label="t('ops.localScan.progress')" min-width="180">
           <template #default="{ row }"><el-progress :percentage="Number(row.progress ?? 0)" /></template>
         </el-table-column>
-        <el-table-column prop="title" label="标题" min-width="160" show-overflow-tooltip />
-        <el-table-column label="操作" width="170" fixed="right">
+        <el-table-column prop="title" :label="t('ops.localScan.titleColumn')" min-width="160" show-overflow-tooltip />
+        <el-table-column :label="t('common.actions')" width="170" fixed="right">
           <template #default="{ row }">
-            <el-button link type="primary" @click="refreshTask(row)">刷新</el-button>
-            <el-button link type="danger" :disabled="[3, 4, 5].includes(Number(row.status))" @click="cancelTask(row)">取消</el-button>
+            <el-button link type="primary" @click="refreshTask(row)">{{ t('common.refresh') }}</el-button>
+            <el-button link type="danger" :disabled="[3, 4, 5].includes(Number(row.status))" @click="cancelTask(row)">{{ t('common.cancel') }}</el-button>
           </template>
         </el-table-column>
       </el-table>
-      <el-empty v-else description="尚未创建扫描任务" />
+      <el-empty v-else :description="t('ops.localScan.noTasks')" />
     </el-card>
   </div>
 </template>
@@ -151,6 +151,7 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue';
 import { ElMessage } from 'element-plus';
+import { useI18n } from 'vue-i18n';
 import PanelHeading from '@/components/PanelHeading.vue';
 import {
   cancelLocalScanTask,
@@ -167,12 +168,15 @@ import {
   LocalScanItemStatusOptions,
   LocalScanTypeOptions,
   labelOf,
-  tagTypeOf
+  tagTypeOf,
+  textOf
 } from '@/api/enums';
 import { extractProblem } from '@/api/http';
 import type { JobResponse, LocalScanConfigResponse, LocalScanResponse } from '@/api/types';
 
 defineOptions({ name: 'LocalScanPage' });
+
+const { t } = useI18n();
 
 const configLoading = ref(false);
 const scanning = ref(false);
@@ -194,7 +198,7 @@ const storageRootProblem = computed(() => {
     return '';
   }
   if (!config.value.storageRootExists) {
-    return '，该目录当前不存在';
+    return t('ops.localScan.problemMissingDir');
   }
   const missing: string[] = [];
   if (!config.value.hasCargoDir) {
@@ -203,7 +207,7 @@ const storageRootProblem = computed(() => {
   if (!config.value.hasRustupDir) {
     missing.push('rustup/');
   }
-  return missing.length ? `，缺少 ${missing.join(' 与 ')} 子目录` : '';
+  return missing.length ? t('ops.localScan.problemMissingSubdirs', { dirs: missing.join(t('ops.localScan.listSeparator')) }) : '';
 });
 
 /** 加载扫描配置。 */
@@ -229,13 +233,13 @@ async function runScan(kind: 'import' | 'metadata' | 'storage'): Promise<void> {
     } else {
       result.value = await reconcileStorage(payload);
     }
-    ElMessage.success('扫描完成');
+    ElMessage.success(t('ops.localScan.scanDone'));
   } catch (error) {
     // 全局拦截器只弹 message，这里额外留住错误码与 requestId，便于定位存储根配置问题。
     const problem = extractProblem(error);
     scanError.value = {
-      title: `${SCAN_TITLES[kind]}失败`,
-      detail: problem.message || '服务端未返回错误详情',
+      title: t('ops.localScan.actionFailed', { action: t(SCAN_TITLE_KEYS[kind]) }),
+      detail: problem.message || t('ops.localScan.noErrorDetail'),
       code: problem.code,
       requestId: problem.requestId
     };
@@ -253,7 +257,7 @@ async function createTask(): Promise<void> {
   try {
     const job = await createLocalScanTask({ ...taskForm });
     tasks.value = [job, ...tasks.value];
-    ElMessage.success(`已创建扫描任务 #${job.id}`);
+    ElMessage.success(t('ops.localScan.taskCreated', { id: job.id }));
   } finally {
     creating.value = false;
   }
@@ -275,13 +279,14 @@ async function cancelTask(row: JobResponse): Promise<void> {
   if (index >= 0) {
     tasks.value[index] = updated;
   }
-  ElMessage.success('已提交取消请求');
+  ElMessage.success(t('ops.localScan.cancelSubmitted'));
 }
 
-const SCAN_TITLES: Record<'import' | 'metadata' | 'storage', string> = {
-  import: '扫描收件箱',
-  metadata: '重建元数据',
-  storage: '存储对账'
+/** 扫描动作的标题键：在 setup 内取值，语言切换后仍随当前语言变化。 */
+const SCAN_TITLE_KEYS: Record<'import' | 'metadata' | 'storage', string> = {
+  import: 'ops.localScan.action.import',
+  metadata: 'ops.localScan.action.metadata',
+  storage: 'ops.localScan.action.storage'
 };
 
 onMounted(loadConfig);

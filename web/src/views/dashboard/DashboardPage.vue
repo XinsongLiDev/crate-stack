@@ -3,70 +3,70 @@
     <el-card class="page-card" shadow="never">
       <PanelHeading
         kicker="Dashboard"
-        title="运行概览"
-        description="Cargo 与 Rustup 双协议仓库的规模、存储占用和网络环境判定。"
+        :title="t('dashboard.title')"
+        :description="t('dashboard.description')"
       >
-        <el-button :icon="'Refresh'" :loading="statsLoading || envLoading" @click="loadAll">刷新</el-button>
+        <el-button :icon="'Refresh'" :loading="statsLoading || envLoading" @click="loadAll">{{ t('common.refresh') }}</el-button>
       </PanelHeading>
     </el-card>
 
     <div v-loading="statsLoading" class="metric-grid">
       <div class="metric-card">
-        <div class="metric-label">Cargo 制品</div>
+        <div class="metric-label">{{ t('dashboard.metric.cargoArtifacts') }}</div>
         <div class="metric-value">{{ stats.cargoArtifacts ?? '-' }}</div>
-        <div class="metric-hint">数据库登记的 crate 文件数</div>
+        <div class="metric-hint">{{ t('dashboard.metric.cargoArtifactsHint') }}</div>
       </div>
       <div class="metric-card">
-        <div class="metric-label">Cargo 版本</div>
+        <div class="metric-label">{{ t('dashboard.metric.cargoVersions') }}</div>
         <div class="metric-value">{{ stats.cargoRegistryVersions ?? '-' }}</div>
-        <div class="metric-hint">sparse index 中可解析的版本</div>
+        <div class="metric-hint">{{ t('dashboard.metric.cargoVersionsHint') }}</div>
       </div>
       <div class="metric-card">
-        <div class="metric-label">Rustup 文件</div>
+        <div class="metric-label">{{ t('dashboard.metric.rustupArtifacts') }}</div>
         <div class="metric-value">{{ stats.rustupArtifacts ?? '-' }}</div>
-        <div class="metric-hint">已镜像的 toolchain 组件文件</div>
+        <div class="metric-hint">{{ t('dashboard.metric.rustupArtifactsHint') }}</div>
       </div>
       <div class="metric-card">
-        <div class="metric-label">仓库数量</div>
+        <div class="metric-label">{{ t('dashboard.metric.repositories') }}</div>
         <div class="metric-value">{{ stats.repositories ?? '-' }}</div>
-        <div class="metric-hint">Cargo 与 Rustup 仓库合计</div>
+        <div class="metric-hint">{{ t('dashboard.metric.repositoriesHint') }}</div>
       </div>
       <div class="metric-card">
-        <div class="metric-label">存储占用</div>
+        <div class="metric-label">{{ t('dashboard.metric.storage') }}</div>
         <div class="metric-value">{{ formatBytes(stats.storageBytes) }}</div>
-        <div class="metric-hint">数据库登记制品的去重字节数，磁盘真实占用见「本地存储」</div>
+        <div class="metric-hint">{{ t('dashboard.metric.storageHint') }}</div>
       </div>
     </div>
 
     <el-row :gutter="12">
       <el-col :xs="24" :lg="12">
         <el-card class="page-card" shadow="never">
-          <PanelHeading kicker="Environment" title="网络环境" description="决定在线同步、上游拉取和直传是否允许。" />
+          <PanelHeading kicker="Environment" :title="t('dashboard.env.title')" :description="t('dashboard.env.description')" />
           <el-descriptions v-loading="envLoading" :column="1" border>
-            <el-descriptions-item label="部署模式">
+            <el-descriptions-item :label="t('dashboard.env.deploymentMode')">
               <el-tag :type="deploymentTagType" effect="plain">{{ deploymentLabel }}</el-tag>
             </el-descriptions-item>
-            <el-descriptions-item label="离线锁定">
+            <el-descriptions-item :label="t('dashboard.env.offlineLock')">
               <el-tag :type="env?.offlineLock ? 'danger' : 'success'" effect="plain">
-                {{ env?.offlineLock ? '已锁定' : '未锁定' }}
+                {{ env?.offlineLock ? t('dashboard.env.locked') : t('dashboard.env.unlocked') }}
               </el-tag>
             </el-descriptions-item>
-            <el-descriptions-item label="允许直传">{{ env?.directUploadAllowed ? '是' : '否' }}</el-descriptions-item>
-            <el-descriptions-item label="允许在线 Rustup 同步">{{ env?.onlineRustupAllowed ? '是' : '否' }}</el-descriptions-item>
-            <el-descriptions-item label="允许 Cargo 代理拉取">{{ env?.cargoProxyFetchAllowed ? '是' : '否' }}</el-descriptions-item>
-            <el-descriptions-item label="判定时间">{{ formatDateTime(env?.detectedAt) }}</el-descriptions-item>
-            <el-descriptions-item label="判定依据">
+            <el-descriptions-item :label="t('dashboard.env.directUpload')">{{ env?.directUploadAllowed ? t('common.yes') : t('common.no') }}</el-descriptions-item>
+            <el-descriptions-item :label="t('dashboard.env.onlineRustup')">{{ env?.onlineRustupAllowed ? t('common.yes') : t('common.no') }}</el-descriptions-item>
+            <el-descriptions-item :label="t('dashboard.env.cargoProxyFetch')">{{ env?.cargoProxyFetchAllowed ? t('common.yes') : t('common.no') }}</el-descriptions-item>
+            <el-descriptions-item :label="t('dashboard.env.detectedAt')">{{ formatDateTime(env?.detectedAt) }}</el-descriptions-item>
+            <el-descriptions-item :label="t('dashboard.env.reasons')">
               <div v-if="env?.reasons?.length" class="reason-list">
                 <div v-for="(reason, index) in env.reasons" :key="index" class="reason-item">{{ reason }}</div>
               </div>
-              <span v-else class="text-muted">无</span>
+              <span v-else class="text-muted">{{ t('common.none') }}</span>
             </el-descriptions-item>
           </el-descriptions>
         </el-card>
       </el-col>
       <el-col :xs="24" :lg="12">
         <el-card class="page-card" shadow="never">
-          <PanelHeading kicker="Shortcuts" title="常用入口" description="直接跳转到高频运维页面。" />
+          <PanelHeading kicker="Shortcuts" :title="t('dashboard.shortcuts.title')" :description="t('dashboard.shortcuts.description')" />
           <div class="shortcut-grid">
             <el-button v-for="item in shortcuts" :key="item.path" class="shortcut" @click="router.push(item.path)">
               <el-icon><component :is="item.icon" /></el-icon>
@@ -82,31 +82,34 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue';
 import { useRouter } from 'vue-router';
+import { useI18n } from 'vue-i18n';
 import PanelHeading from '@/components/PanelHeading.vue';
 import { fetchDashboard, fetchNetworkEnvironment } from '@/api/dashboard';
-import { DeploymentModeOptions, findOption } from '@/api/enums';
+import { DeploymentModeOptions, labelOf, tagTypeOf } from '@/api/enums';
 import type { DashboardResponse, NetworkEnvironmentResponse } from '@/api/types';
 import { formatBytes, formatDateTime } from '@/utils/format';
 
 defineOptions({ name: 'DashboardPage' });
 
+const { t } = useI18n();
 const router = useRouter();
 const statsLoading = ref(false);
 const envLoading = ref(false);
 const env = ref<NetworkEnvironmentResponse | null>(null);
 const stats = reactive<Partial<DashboardResponse>>({});
 
-const shortcuts = [
-  { title: 'Cargo 制品', path: '/cargo/artifacts', icon: 'Files' },
-  { title: 'Rustup 快照', path: '/rustup/snapshots', icon: 'FolderOpened' },
-  { title: '同步任务', path: '/rustup/sync-tasks', icon: 'Refresh' },
-  { title: '代理上游', path: '/config/proxies', icon: 'Link' },
-  { title: '任务中心', path: '/operations/jobs', icon: 'Tickets' },
-  { title: '导入导出', path: '/transfer/cargo', icon: 'Sort' }
-];
+/** 常用入口，标题按当前语言求值。 */
+const shortcuts = computed(() => [
+  { title: t('dashboard.shortcuts.cargoArtifacts'), path: '/cargo/artifacts', icon: 'Files' },
+  { title: t('dashboard.shortcuts.rustupSnapshots'), path: '/rustup/snapshots', icon: 'FolderOpened' },
+  { title: t('dashboard.shortcuts.syncTasks'), path: '/rustup/sync-tasks', icon: 'Refresh' },
+  { title: t('dashboard.shortcuts.proxies'), path: '/config/proxies', icon: 'Link' },
+  { title: t('dashboard.shortcuts.jobs'), path: '/operations/jobs', icon: 'Tickets' },
+  { title: t('dashboard.shortcuts.transfer'), path: '/transfer/cargo', icon: 'Sort' }
+]);
 
-const deploymentLabel = computed(() => findOption(DeploymentModeOptions, env.value?.deploymentMode)?.label ?? '-');
-const deploymentTagType = computed(() => findOption(DeploymentModeOptions, env.value?.deploymentMode)?.type ?? 'info');
+const deploymentLabel = computed(() => labelOf(DeploymentModeOptions, env.value?.deploymentMode));
+const deploymentTagType = computed(() => tagTypeOf(DeploymentModeOptions, env.value?.deploymentMode));
 
 /**
  * 加载仪表盘与环境信息。

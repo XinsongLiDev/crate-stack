@@ -1,0 +1,23 @@
+export default {
+  'config.repositories.title': 'Repositories and Proxy Members',
+  'config.repositories.description': 'Configure Cargo / Rustup repositories and the order of upstream proxy members they use.',
+  'config.repositories.create': 'New repository',
+  'config.repositories.code': 'Code',
+  'config.repositories.codePlaceholder': 'e.g. cargo-hosted',
+  'config.repositories.namePlaceholder': 'Display name',
+  'config.repositories.config': 'Configure',
+  'config.repositories.drawerTitle': 'Repository config · {code}',
+  'config.repositories.proxyMembers': 'Proxy members',
+  'config.repositories.selectProxy': 'Select a proxy repository',
+  'config.repositories.failoverPolicy': 'Failover policy',
+  'config.repositories.addMember': 'Add member',
+  'config.repositories.saveConfig': 'Save config',
+  'config.repositories.rule.code': 'Please enter the repository code',
+  'config.repositories.rule.name': 'Please enter the repository name',
+  'config.repositories.rule.kind': 'Please select the repository type',
+  'config.repositories.created': 'Repository created',
+  'config.repositories.saved': 'Configuration saved',
+  'config.repositories.deleted': 'Deleted',
+  'config.repositories.confirmDelete': 'Delete repository {code}?',
+  'config.repositories.deleteTitle': 'Delete repository'
+};

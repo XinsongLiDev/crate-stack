@@ -1,0 +1,21 @@
+export default {
+  'config.env.title': '网络环境判定',
+  'config.env.description': '服务端根据配置推导的部署模式，决定在线同步与直传能力。',
+  'config.env.deploymentMode': '部署模式',
+  'config.env.networkEnvironment': '网络环境',
+  'config.env.offlineLock': '离线锁定',
+  'config.env.directUpload': '允许直传',
+  'config.env.onlineRustup': '允许在线 Rustup',
+  'config.env.cargoProxyFetch': '允许 Cargo 代理拉取',
+  'config.env.detectedAt': '判定时间',
+  'config.env.reasonsTitle': '判定依据',
+  'config.env.reasonsDescription': '服务端给出的每一条推导原因。',
+  'config.env.noReasons': '没有额外判定依据',
+  'config.env.profilesTitle': '部署模式说明',
+  'config.env.colMode': '模式',
+  'config.env.colCapability': '能力',
+  'config.env.profile.auto': '自动判定：服务端按可探测到联网能力推导为内网 / 混合 / 互联网。',
+  'config.env.profile.intranet': '内网默认：关闭在线同步、上游拉取与直传，全部依赖离线导入。',
+  'config.env.profile.mixed': '混合：允许受控的上游拉取与同步，直传仍受限。',
+  'config.env.profile.internet': '互联网：允许在线同步、代理拉取与直传。'
+};

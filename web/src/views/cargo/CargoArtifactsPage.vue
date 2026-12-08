@@ -1,42 +1,42 @@
 <template>
   <div class="page-container">
     <el-card class="page-card" shadow="never">
-      <PanelHeading kicker="Artifacts" title="Cargo 制品检索" description="按名称、版本或类型检索已入库的 crate 文件与导出包。">
-        <el-button :icon="'Refresh'" :loading="loading" @click="load">刷新</el-button>
+      <PanelHeading kicker="Artifacts" :title="t('cargo.artifacts.title')" :description="t('cargo.artifacts.description')">
+        <el-button :icon="'Refresh'" :loading="loading" @click="load">{{ t('common.refresh') }}</el-button>
       </PanelHeading>
       <el-form class="query-form" :inline="true" @submit.prevent>
-        <el-form-item label="关键字">
-          <el-input v-model="query.keyword" placeholder="crate 名称 / 文件名 / sha256" clearable style="width: 280px" @keyup.enter="search" />
+        <el-form-item :label="t('common.keyword')">
+          <el-input v-model="query.keyword" :placeholder="t('cargo.artifacts.keywordPlaceholder')" clearable style="width: 280px" @keyup.enter="search" />
         </el-form-item>
-        <el-form-item label="类型">
-          <el-select v-model="query.kind" placeholder="全部" clearable style="width: 160px">
-            <el-option v-for="item in ArtifactKindOptions" :key="item.code" :label="item.label" :value="item.code" />
+        <el-form-item :label="t('common.type')">
+          <el-select v-model="query.kind" :placeholder="t('common.all')" clearable style="width: 160px">
+            <el-option v-for="item in ArtifactKindOptions" :key="item.code" :label="textOf(item)" :value="item.code" />
           </el-select>
         </el-form-item>
         <el-form-item>
-          <el-button type="primary" :icon="'Search'" @click="search">查询</el-button>
-          <el-button @click="reset">重置</el-button>
+          <el-button type="primary" :icon="'Search'" @click="search">{{ t('common.search') }}</el-button>
+          <el-button @click="reset">{{ t('common.reset') }}</el-button>
         </el-form-item>
       </el-form>
     </el-card>
 
     <el-card class="page-card" shadow="never">
       <el-table v-loading="loading" :data="rows" border stripe>
-        <el-table-column prop="id" label="ID" width="80" />
-        <el-table-column label="类型" width="120">
+        <el-table-column prop="id" :label="t('common.id')" width="80" />
+        <el-table-column :label="t('common.type')" width="120">
           <template #default="{ row }">
             <el-tag :type="tagTypeOf(ArtifactKindOptions, row.kind)" effect="plain">{{ labelOf(ArtifactKindOptions, row.kind) }}</el-tag>
           </template>
         </el-table-column>
-        <el-table-column label="来源" width="120">
+        <el-table-column :label="t('cargo.artifacts.column.source')" width="120">
           <template #default="{ row }">
             <el-tag :type="tagTypeOf(ArtifactSourceOptions, row.source)" effect="plain">{{ labelOf(ArtifactSourceOptions, row.source) }}</el-tag>
           </template>
         </el-table-column>
-        <el-table-column prop="packageName" label="包名" min-width="160" show-overflow-tooltip />
-        <el-table-column prop="packageVersion" label="版本" width="120" />
-        <el-table-column prop="fileName" label="文件名" min-width="220" show-overflow-tooltip />
-        <el-table-column label="大小" width="110">
+        <el-table-column prop="packageName" :label="t('cargo.artifacts.column.package')" min-width="160" show-overflow-tooltip />
+        <el-table-column prop="packageVersion" :label="t('common.version')" width="120" />
+        <el-table-column prop="fileName" :label="t('cargo.artifacts.column.fileName')" min-width="220" show-overflow-tooltip />
+        <el-table-column :label="t('common.size')" width="110">
           <template #default="{ row }">{{ formatBytes(row.sizeBytes) }}</template>
         </el-table-column>
         <el-table-column label="SHA256" min-width="180" show-overflow-tooltip>
@@ -44,12 +44,12 @@
             <span class="mono">{{ truncate(row.sha256, 18) }}</span>
           </template>
         </el-table-column>
-        <el-table-column label="更新时间" width="170">
+        <el-table-column :label="t('common.updatedAt')" width="170">
           <template #default="{ row }">{{ formatDateTime(row.updatedAt) }}</template>
         </el-table-column>
-        <el-table-column label="操作" width="110" fixed="right">
+        <el-table-column :label="t('common.actions')" width="110" fixed="right">
           <template #default="{ row }">
-            <el-button link type="primary" @click="download(row)">下载</el-button>
+            <el-button link type="primary" @click="download(row)">{{ t('common.download') }}</el-button>
           </template>
         </el-table-column>
       </el-table>
@@ -70,14 +70,17 @@
 
 <script setup lang="ts">
 import { onMounted, reactive, ref } from 'vue';
+import { useI18n } from 'vue-i18n';
 import { ElMessage } from 'element-plus';
 import PanelHeading from '@/components/PanelHeading.vue';
 import { downloadArtifact, fetchArtifacts } from '@/api/artifact';
-import { ArtifactKindOptions, ArtifactSourceOptions, labelOf, tagTypeOf } from '@/api/enums';
+import { ArtifactKindOptions, ArtifactSourceOptions, labelOf, tagTypeOf, textOf } from '@/api/enums';
 import type { ArtifactResponse } from '@/api/types';
 import { formatBytes, formatDateTime, truncate } from '@/utils/format';
 
 defineOptions({ name: 'CargoArtifactsPage' });
+
+const { t } = useI18n();
 
 const loading = ref(false);
 const rows = ref<ArtifactResponse[]>([]);
@@ -114,7 +117,7 @@ async function download(row: ArtifactResponse): Promise<void> {
   try {
     await downloadArtifact(row.id, row.fileName || `artifact-${row.id}`);
   } catch {
-    ElMessage.error('下载失败');
+    ElMessage.error(t('common.downloadFailed'));
   }
 }
 

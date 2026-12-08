@@ -3,12 +3,12 @@
     <el-card class="page-card" shadow="never">
       <PanelHeading
         kicker="Transfer"
-        title="Rustup 仓库导入导出"
-        description="导出 tar、生成多卷包或提交导出任务；导入支持单文件、多卷包与多卷上传会话。"
+        :title="t('transfer.rustup.title')"
+        :description="t('transfer.rustup.description')"
       >
         <span class="field-inline">
-          <span class="field-label">当前仓库</span>
-          <el-select v-model="repositoryCode" filterable allow-create placeholder="选择或输入仓库编码" style="width: 240px">
+          <span class="field-label">{{ t('transfer.rustup.currentRepository') }}</span>
+          <el-select v-model="repositoryCode" filterable allow-create :placeholder="t('transfer.rustup.repositoryPlaceholder')" style="width: 240px">
             <el-option
               v-for="item in rustupRepositories"
               :key="item.code"
@@ -17,24 +17,24 @@
             />
           </el-select>
         </span>
-        <el-button :icon="'Refresh'" @click="refreshAll">刷新仓库</el-button>
+        <el-button :icon="'Refresh'" @click="refreshAll">{{ t('transfer.rustup.refreshRepositories') }}</el-button>
       </PanelHeading>
 
       <el-tabs v-model="activeTab" class="page-tabs">
-        <el-tab-pane label="导出" name="export">
+        <el-tab-pane :label="t('transfer.rustup.tab.export')" name="export">
           <div class="section-bar">
             <div class="section-text">
-              <h4>导出范围</h4>
-              <p>全量导出忽略版本列表；指定版本模式只导出选中的版本链，版本来自已同步的快照，可多选。平台范围与组件组按版本链生效，需先切到「指定版本」。单卷上限仅对多卷导出与导出任务生效。</p>
+              <h4>{{ t('transfer.rustup.export.section') }}</h4>
+              <p>{{ t('transfer.rustup.export.hint') }}</p>
             </div>
           </div>
-          <el-form :inline="true" label-width="110px" class="query-form">
-            <el-form-item label="选择模式">
+          <el-form :inline="true" label-width="auto" class="query-form">
+            <el-form-item :label="t('transfer.rustup.export.mode')">
               <el-select v-model="exportSelection.mode" style="width: 180px">
-                <el-option v-for="item in RustupExportSelectionModeOptions" :key="item.code" :label="item.label" :value="item.code" />
+                <el-option v-for="item in RustupExportSelectionModeOptions" :key="item.code" :label="textOf(item)" :value="item.code" />
               </el-select>
             </el-form-item>
-            <el-form-item label="版本列表">
+            <el-form-item :label="t('transfer.rustup.export.versions')">
               <el-select
                 v-model="exportSelection.versions"
                 multiple
@@ -43,7 +43,7 @@
                 collapse-tags-tooltip
                 :loading="versionsLoading"
                 :disabled="exportSelection.mode !== 2"
-                :placeholder="versionsLoading ? '正在加载已同步版本…' : '从已同步快照中选择版本'"
+                :placeholder="versionsLoading ? t('transfer.rustup.export.versionsLoading') : t('transfer.rustup.export.versionsPlaceholder')"
                 style="width: 320px"
               >
                 <el-option
@@ -56,40 +56,40 @@
                   <span class="version-hint">{{ item.hint }}</span>
                 </el-option>
                 <template #empty>
-                  <div class="version-empty">没有已同步的快照，请先在「Rustup 快照」页同步版本</div>
+                  <div class="version-empty">{{ t('transfer.rustup.export.versionsEmpty') }}</div>
                 </template>
               </el-select>
-              <span class="field-hint">共 {{ versionOptions.length }} 个已同步版本</span>
+              <span class="field-hint">{{ t('transfer.rustup.export.versionCount', { n: versionOptions.length }) }}</span>
             </el-form-item>
-            <el-form-item label="仅已下载">
+            <el-form-item :label="t('transfer.rustup.export.downloadedOnly')">
               <el-switch v-model="exportSelection.downloadedOnly" />
             </el-form-item>
-            <el-form-item label="包含版本目录">
+            <el-form-item :label="t('transfer.rustup.export.includeReleaseCatalog')">
               <el-switch v-model="exportSelection.includeReleaseCatalog" />
             </el-form-item>
-            <el-form-item label="包含通道指针">
+            <el-form-item :label="t('transfer.rustup.export.includeChannelPointers')">
               <el-switch v-model="exportSelection.includeChannelPointers" />
             </el-form-item>
-            <el-form-item label="平台范围" class="platform-field">
+            <el-form-item :label="t('transfer.rustup.export.platformScope')" class="platform-field">
               <div class="platform-field-body">
                 <PlatformPicker
                   v-model="exportPlatforms"
                   :platforms="platformOptions"
                   :loading="catalogLoading"
                   :disabled="exportSelection.mode !== 2"
-                  placeholder="未选择平台，表示不限平台"
+                  :placeholder="t('transfer.rustup.export.platformPlaceholder')"
                 />
-                <span class="field-hint">点开选择面板，按「系统 → 架构 → ABI」三列逐级勾选；选中平台写入版本链的 Host 过滤，仅在「指定版本」模式下生效</span>
+                <span class="field-hint">{{ t('transfer.rustup.export.platformHint') }}</span>
               </div>
             </el-form-item>
-            <el-form-item label="组件组">
+            <el-form-item :label="t('transfer.rustup.export.componentGroup')">
               <el-select
                 v-model="componentPresets"
                 multiple
                 collapse-tags
                 collapse-tags-tooltip
                 :disabled="exportSelection.mode !== 2"
-                placeholder="不选表示全部组件"
+                :placeholder="t('transfer.rustup.export.componentPlaceholder')"
                 style="width: 220px"
               >
                 <el-option
@@ -100,7 +100,7 @@
                 />
               </el-select>
             </el-form-item>
-            <el-form-item label="压缩格式">
+            <el-form-item :label="t('transfer.rustup.export.archiveFormats')">
               <el-select v-model="exportSelection.archiveFormats" multiple collapse-tags style="width: 200px">
                 <el-option
                   v-for="item in archiveFormatOptions"
@@ -110,36 +110,36 @@
                 />
               </el-select>
             </el-form-item>
-            <el-form-item label="单卷上限">
+            <el-form-item :label="t('transfer.rustup.export.maxVolumeSize')">
               <el-input-number v-model="maxVolumeSizeMb" :min="1" :max="102400" controls-position="right" style="width: 160px" />
-              <span class="field-hint">MB</span>
+              <span class="field-unit">MB</span>
             </el-form-item>
           </el-form>
 
           <div class="form-actions">
-            <el-button :loading="prechecking" @click="runPrecheck">预检体积</el-button>
-            <el-button :icon="'Download'" :loading="exporting" @click="exportDirect">直接下载 tar</el-button>
-            <el-button :loading="exportingSelection" @click="exportBySelection">按选择导出</el-button>
-            <el-button :loading="voluming" @click="exportMultiVolume">生成多卷</el-button>
-            <el-button type="primary" :icon="'Plus'" :loading="taskCreating" @click="createExportTask">创建导出任务</el-button>
+            <el-button :loading="prechecking" @click="runPrecheck">{{ t('transfer.rustup.export.precheck') }}</el-button>
+            <el-button :icon="'Download'" :loading="exporting" @click="exportDirect">{{ t('transfer.rustup.export.downloadTar') }}</el-button>
+            <el-button :loading="exportingSelection" @click="exportBySelection">{{ t('transfer.rustup.export.exportBySelection') }}</el-button>
+            <el-button :loading="voluming" @click="exportMultiVolume">{{ t('transfer.rustup.export.multiVolume') }}</el-button>
+            <el-button type="primary" :icon="'Plus'" :loading="taskCreating" @click="createExportTask">{{ t('transfer.rustup.export.createTask') }}</el-button>
           </div>
 
           <template v-if="precheckResult">
             <div class="section-bar result-block">
               <div class="section-text">
-                <h4>预检结果</h4>
-                <p>按当前选择统计的文件数与体积，未生成任何制品；预估卷数按单卷上限折算。</p>
+                <h4>{{ t('transfer.rustup.precheck.section') }}</h4>
+                <p>{{ t('transfer.rustup.precheck.hint') }}</p>
               </div>
             </div>
             <el-descriptions :column="3" border size="small">
-              <el-descriptions-item label="快照数">{{ precheckResult.snapshotCount }}</el-descriptions-item>
-              <el-descriptions-item label="包文件数">{{ precheckResult.packageFiles }}</el-descriptions-item>
-              <el-descriptions-item label="blob 数">{{ precheckResult.blobFiles }}</el-descriptions-item>
-              <el-descriptions-item label="仅元数据">{{ precheckResult.metadataOnlyFiles }}</el-descriptions-item>
-              <el-descriptions-item label="blob 体积">{{ formatBytes(precheckResult.blobBytes) }}</el-descriptions-item>
-              <el-descriptions-item label="预估值">{{ formatBytes(precheckResult.estimatedBytes) }}</el-descriptions-item>
-              <el-descriptions-item label="预估卷数">{{ precheckResult.estimatedVolumes ?? '单卷' }}</el-descriptions-item>
-              <el-descriptions-item label="版本" :span="2">
+              <el-descriptions-item :label="t('transfer.rustup.precheck.snapshots')">{{ precheckResult.snapshotCount }}</el-descriptions-item>
+              <el-descriptions-item :label="t('transfer.rustup.precheck.packageFiles')">{{ precheckResult.packageFiles }}</el-descriptions-item>
+              <el-descriptions-item :label="t('transfer.rustup.precheck.blobFiles')">{{ precheckResult.blobFiles }}</el-descriptions-item>
+              <el-descriptions-item :label="t('transfer.rustup.precheck.metadataOnly')">{{ precheckResult.metadataOnlyFiles }}</el-descriptions-item>
+              <el-descriptions-item :label="t('transfer.rustup.precheck.blobBytes')">{{ formatBytes(precheckResult.blobBytes) }}</el-descriptions-item>
+              <el-descriptions-item :label="t('transfer.rustup.precheck.estimatedBytes')">{{ formatBytes(precheckResult.estimatedBytes) }}</el-descriptions-item>
+              <el-descriptions-item :label="t('transfer.rustup.precheck.estimatedVolumes')">{{ precheckResult.estimatedVolumes ?? t('transfer.rustup.precheck.singleVolume') }}</el-descriptions-item>
+              <el-descriptions-item :label="t('transfer.rustup.precheck.versions')" :span="2">
                 {{ precheckResult.versions.join(', ') || '-' }}
               </el-descriptions-item>
             </el-descriptions>
@@ -148,11 +148,11 @@
           <template v-if="volumeResult">
             <div class="section-bar result-block">
               <div class="section-text">
-                <h4>多卷导出结果</h4>
-                <p>清单文件记录每个卷的序号与校验值，导入时需同时提供清单与全部卷文件。</p>
+                <h4>{{ t('transfer.rustup.volumes.section') }}</h4>
+                <p>{{ t('transfer.rustup.volumes.hint') }}</p>
               </div>
               <div class="toolbar-actions">
-                <el-button size="small" :icon="'Document'" @click="downloadExportFile(volumeResult.manifestFileName)">下载清单</el-button>
+                <el-button size="small" :icon="'Document'" @click="downloadExportFile(volumeResult.manifestFileName)">{{ t('transfer.rustup.volumes.downloadManifest') }}</el-button>
                 <el-button
                   v-for="name in volumeResult.volumeFileNames"
                   :key="name"
@@ -164,88 +164,88 @@
               </div>
             </div>
             <el-descriptions :column="3" border size="small">
-              <el-descriptions-item label="快照数">{{ volumeResult.snapshotCount }}</el-descriptions-item>
-              <el-descriptions-item label="卷数">{{ volumeResult.totalVolumes }}</el-descriptions-item>
-              <el-descriptions-item label="总大小">{{ formatBytes(volumeResult.totalSizeBytes) }}</el-descriptions-item>
-              <el-descriptions-item label="清单文件" :span="2">{{ volumeResult.manifestFileName }}</el-descriptions-item>
-              <el-descriptions-item label="版本">{{ volumeResult.versions?.join(', ') || '-' }}</el-descriptions-item>
+              <el-descriptions-item :label="t('transfer.rustup.volumes.snapshots')">{{ volumeResult.snapshotCount }}</el-descriptions-item>
+              <el-descriptions-item :label="t('transfer.rustup.volumes.count')">{{ volumeResult.totalVolumes }}</el-descriptions-item>
+              <el-descriptions-item :label="t('transfer.rustup.volumes.totalSize')">{{ formatBytes(volumeResult.totalSizeBytes) }}</el-descriptions-item>
+              <el-descriptions-item :label="t('transfer.rustup.volumes.manifest')" :span="2">{{ volumeResult.manifestFileName }}</el-descriptions-item>
+              <el-descriptions-item :label="t('transfer.rustup.volumes.versions')">{{ volumeResult.versions?.join(', ') || '-' }}</el-descriptions-item>
             </el-descriptions>
           </template>
         </el-tab-pane>
 
-        <el-tab-pane label="导出任务" name="task">
+        <el-tab-pane :label="t('transfer.rustup.tab.task')" name="task">
           <div class="section-bar">
             <div class="section-text">
-              <h4>导出任务跟踪</h4>
-              <p>任务在后台生成导出包，完成后可下载整包或按制品分卷下载。</p>
+              <h4>{{ t('transfer.rustup.task.section') }}</h4>
+              <p>{{ t('transfer.rustup.task.hint') }}</p>
             </div>
             <div class="toolbar-actions">
-              <el-button :icon="'Refresh'" :loading="taskLoading" @click="refreshExportTask">刷新</el-button>
+              <el-button :icon="'Refresh'" :loading="taskLoading" @click="refreshExportTask">{{ t('common.refresh') }}</el-button>
               <el-button type="primary" :icon="'Download'" :disabled="exportTask?.status !== 3" @click="downloadTaskBundle">
-                下载整包
+                {{ t('transfer.rustup.task.downloadBundle') }}
               </el-button>
             </div>
           </div>
-          <el-form :inline="true" label-width="110px" class="query-form">
-            <el-form-item label="任务 ID">
-              <el-input v-model="exportTaskId" placeholder="导出任务 jobId" style="width: 240px" clearable />
+          <el-form :inline="true" label-width="auto" class="query-form">
+            <el-form-item :label="t('transfer.rustup.task.id')">
+              <el-input v-model="exportTaskId" :placeholder="t('transfer.rustup.task.idPlaceholder')" style="width: 240px" clearable />
             </el-form-item>
-            <el-form-item label="自动刷新">
+            <el-form-item :label="t('transfer.rustup.task.autoRefresh')">
               <el-switch v-model="taskAutoRefresh" />
             </el-form-item>
           </el-form>
 
           <el-descriptions v-if="exportTask" :column="4" border size="small">
-            <el-descriptions-item label="任务">{{ exportTask.title }}</el-descriptions-item>
-            <el-descriptions-item label="状态">
+            <el-descriptions-item :label="t('transfer.rustup.task.task')">{{ exportTask.title }}</el-descriptions-item>
+            <el-descriptions-item :label="t('common.status')">
               <el-tag :type="tagTypeOf(JobStatusOptions, exportTask.status)" effect="plain">
                 {{ labelOf(JobStatusOptions, exportTask.status) }}
               </el-tag>
             </el-descriptions-item>
-            <el-descriptions-item label="进度">{{ exportTask.progress }}%</el-descriptions-item>
-            <el-descriptions-item label="更新时间">{{ formatDateTime(exportTask.updatedAt) }}</el-descriptions-item>
-            <el-descriptions-item label="错误信息" :span="4">
-              <span :class="exportTask.errorMessage ? 'danger-text' : 'text-muted'">{{ exportTask.errorMessage || '无' }}</span>
+            <el-descriptions-item :label="t('transfer.rustup.task.progress')">{{ exportTask.progress }}%</el-descriptions-item>
+            <el-descriptions-item :label="t('common.updatedAt')">{{ formatDateTime(exportTask.updatedAt) }}</el-descriptions-item>
+            <el-descriptions-item :label="t('transfer.rustup.task.error')" :span="4">
+              <span :class="exportTask.errorMessage ? 'danger-text' : 'text-muted'">{{ exportTask.errorMessage || t('common.none') }}</span>
             </el-descriptions-item>
           </el-descriptions>
           <el-progress v-if="exportTask" :percentage="exportTask.progress" :status="taskProgressStatus" class="result-block" />
 
           <el-table v-if="exportArtifacts.length" :data="exportArtifacts" border stripe size="small" class="result-block">
-            <el-table-column prop="fileName" label="制品" min-width="220" show-overflow-tooltip />
-            <el-table-column label="类型" width="120">
+            <el-table-column prop="fileName" :label="t('transfer.rustup.task.artifact')" min-width="220" show-overflow-tooltip />
+            <el-table-column :label="t('common.type')" width="120">
               <template #default="{ row }">
                 <el-tag :type="tagTypeOf(RustupExportArtifactKindOptions, row.kind)" effect="plain">
                   {{ labelOf(RustupExportArtifactKindOptions, row.kind) }}
                 </el-tag>
               </template>
             </el-table-column>
-            <el-table-column label="大小" width="120">
+            <el-table-column :label="t('common.size')" width="120">
               <template #default="{ row }">{{ formatBytes(row.sizeBytes) }}</template>
             </el-table-column>
             <el-table-column prop="sha256" label="SHA-256" min-width="200" show-overflow-tooltip />
-            <el-table-column label="操作" width="110" fixed="right">
+            <el-table-column :label="t('common.actions')" width="110" fixed="right">
               <template #default="{ row }">
-                <el-button link type="primary" @click="downloadTaskArtifact(row.fileName)">下载</el-button>
+                <el-button link type="primary" @click="downloadTaskArtifact(row.fileName)">{{ t('transfer.rustup.task.download') }}</el-button>
               </template>
             </el-table-column>
           </el-table>
-          <el-empty v-else description="暂无产物，请先创建任务或输入任务 ID 查询" :image-size="70" />
+          <el-empty v-else :description="t('transfer.rustup.task.empty')" :image-size="70" />
         </el-tab-pane>
 
-        <el-tab-pane label="导入" name="import">
+        <el-tab-pane :label="t('transfer.rustup.tab.import')" name="import">
           <div class="section-bar">
             <div class="section-text">
-              <h4>导入方式</h4>
-              <p>单文件适用于单卷 tar；多卷包一次性导入适合卷文件都在本机；上传会话适合分批上传超大包。</p>
+              <h4>{{ t('transfer.rustup.import.section') }}</h4>
+              <p>{{ t('transfer.rustup.import.hint') }}</p>
             </div>
           </div>
-          <el-form :inline="true" label-width="110px" class="query-form">
-            <el-form-item label="导入模式">
+          <el-form :inline="true" label-width="auto" class="query-form">
+            <el-form-item :label="t('transfer.rustup.import.mode')">
               <el-select v-model="importMode" style="width: 180px">
-                <el-option v-for="item in RustupExportSelectionModeOptions" :key="item.code" :label="item.label" :value="item.code" />
+                <el-option v-for="item in RustupExportSelectionModeOptions" :key="item.code" :label="textOf(item)" :value="item.code" />
               </el-select>
             </el-form-item>
-            <el-form-item v-if="importMode !== 1" label="导入版本">
+            <el-form-item v-if="importMode !== 1" :label="t('transfer.rustup.import.versions')">
               <el-select
                 v-model="importVersions"
                 multiple
@@ -253,7 +253,7 @@
                 allow-create
                 default-first-option
                 :loading="versionsLoading"
-                :placeholder="versionsLoading ? '正在加载已同步版本…' : '可从已同步版本中选，也可填写包内版本号'"
+                :placeholder="versionsLoading ? t('transfer.rustup.export.versionsLoading') : t('transfer.rustup.import.versionsPlaceholder')"
                 style="width: 320px"
               >
                 <el-option
@@ -263,61 +263,61 @@
                   :value="item.version"
                 />
               </el-select>
-              <span class="field-hint">导入版本可超出当前已同步版本</span>
+              <span class="field-hint">{{ t('transfer.rustup.import.versionsHint') }}</span>
             </el-form-item>
-            <el-form-item label="导入后提升">
+            <el-form-item :label="t('transfer.rustup.import.promote')">
               <el-select
                 v-model="promoteChannels"
                 multiple
                 clearable
-                placeholder="不提升"
+                :placeholder="t('transfer.rustup.import.promotePlaceholder')"
                 style="width: 220px"
               >
                 <el-option v-for="item in promoteChannelOptions" :key="item.value" :label="item.label" :value="item.value" />
               </el-select>
-              <span class="field-hint">目标 channel 已存在同版本或更新版本时自动跳过，不覆盖</span>
+              <span class="field-hint">{{ t('transfer.rustup.import.promoteHint') }}</span>
             </el-form-item>
           </el-form>
 
           <el-radio-group v-model="importSource" class="import-source">
-            <el-radio-button value="single">单文件</el-radio-button>
-            <el-radio-button value="multi">多卷包</el-radio-button>
-            <el-radio-button value="session">上传会话</el-radio-button>
+            <el-radio-button value="single">{{ t('transfer.rustup.import.source.single') }}</el-radio-button>
+            <el-radio-button value="multi">{{ t('transfer.rustup.import.source.multi') }}</el-radio-button>
+            <el-radio-button value="session">{{ t('transfer.rustup.import.source.session') }}</el-radio-button>
           </el-radio-group>
 
           <template v-if="importSource === 'single'">
             <FilePicker
               accept=".tar,.tar.gz,.tgz"
-              label="选择 tar 包"
-              placeholder="未选择 tar 包（支持 .tar / .tar.gz / .tgz）"
+              :label="t('transfer.rustup.import.pickTar')"
+              :placeholder="t('transfer.rustup.import.pickTarPlaceholder')"
               :summary="singleFileSummary"
               @change="onSingleFiles"
             />
             <div class="form-actions">
               <el-button type="primary" :icon="'Upload'" :loading="importing" :disabled="!singleFile" @click="importSingle">
-                导入单文件
+                {{ t('transfer.rustup.import.submitSingle') }}
               </el-button>
             </div>
           </template>
 
           <template v-if="importSource === 'multi'">
             <div class="picker-stack">
-              <span class="picker-label">清单文件</span>
+              <span class="picker-label">{{ t('transfer.rustup.import.manifestFile') }}</span>
               <FilePicker
                 accept=".json"
-                label="选择清单"
-                placeholder="未选择清单（manifest .json）"
+                :label="t('transfer.rustup.import.pickManifest')"
+                :placeholder="t('transfer.rustup.import.manifestPlaceholder')"
                 :summary="manifestFileSummary"
                 @change="onManifestFiles"
               />
             </div>
             <div class="picker-stack">
-              <span class="picker-label">卷文件</span>
+              <span class="picker-label">{{ t('transfer.rustup.import.volumeFiles') }}</span>
               <FilePicker
                 multiple
                 accept=".tar,.part"
-                label="选择卷文件"
-                placeholder="未选择卷文件（可多选）"
+                :label="t('transfer.rustup.import.pickVolumes')"
+                :placeholder="t('transfer.rustup.import.volumesPlaceholder')"
                 :summary="multiVolumeSummary"
                 @change="onMultiVolumeFiles"
               />
@@ -330,7 +330,7 @@
                 :disabled="!manifestFile || !multiVolumeFiles.length"
                 @click="importMultiVolume"
               >
-                导入多卷包
+                {{ t('transfer.rustup.import.submitMulti') }}
               </el-button>
             </div>
           </template>
@@ -344,62 +344,62 @@
               class="result-block"
             >
               <template #title>
-                检测到本仓库未完成的多卷导入会话
+                {{ t('transfer.rustup.import.resumeDetected') }}
                 <span class="mono">{{ resumeRecord.uploadId }}</span>
-                <template v-if="resumeUploadedVolumes.length"> · 已上传卷 {{ resumeUploadedVolumes.join(', ') }}</template>
+                <template v-if="resumeUploadedVolumes.length"> · {{ t('transfer.rustup.import.uploadedVolumes', { volumes: resumeUploadedVolumes.join(', ') }) }}</template>
               </template>
               <div class="form-actions">
-                <el-button link type="primary" :disabled="resumeStale" @click="resumeFromRecord">恢复该会话</el-button>
-                <el-button link @click="dismissResumeRecord">忽略</el-button>
-                <span v-if="resumeStale" class="field-hint">服务端会话已失效或已过期，无法恢复，忽略即可</span>
+                <el-button link type="primary" :disabled="resumeStale" @click="resumeFromRecord">{{ t('transfer.rustup.import.resumeUse') }}</el-button>
+                <el-button link @click="dismissResumeRecord">{{ t('transfer.rustup.import.dismiss') }}</el-button>
+                <span v-if="resumeStale" class="field-hint">{{ t('transfer.rustup.import.resumeStale') }}</span>
               </div>
             </el-alert>
             <div class="picker-stack">
-              <span class="picker-label">卷清单</span>
+              <span class="picker-label">{{ t('transfer.rustup.import.volumeManifest') }}</span>
               <FilePicker
                 accept=".json"
-                label="选择清单"
-                placeholder="未选择清单（manifest .json），创建会话必须提供"
+                :label="t('transfer.rustup.import.pickManifest')"
+                :placeholder="t('transfer.rustup.import.sessionManifestPlaceholder')"
                 :summary="sessionManifestSummary"
                 :disabled="!!sessionId"
                 @change="onSessionManifestFiles"
               />
             </div>
             <div class="session-bar">
-              <el-button :icon="'Plus'" :loading="sessionCreating" @click="createSession">创建上传会话</el-button>
-              <el-input v-model="resumeUploadId" placeholder="已有会话 ID（可选）" style="width: 240px" clearable />
-              <el-button :loading="sessionResuming" :disabled="!resumeUploadId" @click="resumeSession">恢复会话</el-button>
-              <el-tag v-if="sessionId" type="success" effect="plain">会话 {{ sessionId }}</el-tag>
+              <el-button :icon="'Plus'" :loading="sessionCreating" @click="createSession">{{ t('transfer.rustup.import.createSession') }}</el-button>
+              <el-input v-model="resumeUploadId" :placeholder="t('transfer.rustup.import.resumeIdPlaceholder')" style="width: 240px" clearable />
+              <el-button :loading="sessionResuming" :disabled="!resumeUploadId" @click="resumeSession">{{ t('transfer.rustup.import.resumeSession') }}</el-button>
+              <el-tag v-if="sessionId" type="success" effect="plain">{{ t('transfer.rustup.import.sessionTag', { id: sessionId }) }}</el-tag>
             </div>
             <div class="picker-stack">
-              <span class="picker-label">卷文件</span>
+              <span class="picker-label">{{ t('transfer.rustup.import.volumeFiles') }}</span>
               <FilePicker
                 multiple
                 accept=".tar,.part"
-                label="选择卷文件"
-                placeholder="请先创建或恢复会话，再选择要上传的卷"
+                :label="t('transfer.rustup.import.pickVolumes')"
+                :placeholder="t('transfer.rustup.import.sessionVolumesPlaceholder')"
                 :summary="volumeFilesSummary"
                 :disabled="!sessionId"
                 @change="onVolumeFiles"
               />
             </div>
-            <el-form :inline="true" label-width="96px" class="query-form">
-              <el-form-item label="上传方式">
+            <el-form :inline="true" label-width="auto" class="query-form">
+              <el-form-item :label="t('transfer.rustup.import.uploadMode')">
                 <el-radio-group v-model="volumeUploadMode">
-                  <el-radio-button value="auto">自动</el-radio-button>
-                  <el-radio-button value="chunk">分片</el-radio-button>
-                  <el-radio-button value="direct">直传</el-radio-button>
+                  <el-radio-button value="auto">{{ t('transfer.rustup.import.uploadModeAuto') }}</el-radio-button>
+                  <el-radio-button value="chunk">{{ t('transfer.rustup.import.uploadModeChunk') }}</el-radio-button>
+                  <el-radio-button value="direct">{{ t('transfer.rustup.import.uploadModeDirect') }}</el-radio-button>
                 </el-radio-group>
-                <span class="field-hint">自动模式下超过 64 MiB 的卷走分片，单卷失败可断点续传；并发 3 路、单分片失败自动退避重试 3 次</span>
+                <span class="field-hint">{{ t('transfer.rustup.import.uploadModeHint') }}</span>
               </el-form-item>
             </el-form>
             <div class="session-bar">
-              <span class="field-hint">已上传卷：{{ uploadedVolumes.join(', ') || '无' }}</span>
+              <span class="field-hint">{{ t('transfer.rustup.import.uploadedVolumesLabel', { volumes: uploadedVolumes.join(', ') || t('common.none') }) }}</span>
               <el-button :icon="'Upload'" :loading="uploadingVolumes" :disabled="!sessionId || !volumeFiles.length" @click="uploadVolumes">
-                上传 {{ volumeFiles.length }} 个卷
+                {{ t('transfer.rustup.import.uploadVolumes', { n: volumeFiles.length }) }}
               </el-button>
-              <el-button v-if="uploadingVolumes" :icon="'Close'" @click="cancelVolumeUpload">取消上传</el-button>
-              <el-button type="primary" :loading="completing" :disabled="!sessionId" @click="completeSession">完成导入</el-button>
+              <el-button v-if="uploadingVolumes" :icon="'Close'" @click="cancelVolumeUpload">{{ t('transfer.rustup.import.cancelUpload') }}</el-button>
+              <el-button type="primary" :loading="completing" :disabled="!sessionId" @click="completeSession">{{ t('transfer.rustup.import.complete') }}</el-button>
             </div>
             <el-progress
               v-if="uploadingVolumes && volumeUploadPercent > 0"
@@ -418,13 +418,13 @@
           </template>
 
           <el-table v-if="importResults.length" :data="importResults" border stripe size="small" class="result-block">
-            <el-table-column prop="snapshotId" label="快照 ID" width="100" />
-            <el-table-column prop="version" label="版本" min-width="130" />
-            <el-table-column prop="importedFiles" label="导入" width="90" />
-            <el-table-column prop="skippedFiles" label="跳过" width="90" />
-            <el-table-column prop="reusedFiles" label="复用" width="90" />
-            <el-table-column prop="duplicateFiles" label="重复" width="90" />
-            <el-table-column label="已提升 channel" min-width="150">
+            <el-table-column prop="snapshotId" :label="t('transfer.rustup.result.snapshotId')" width="100" />
+            <el-table-column prop="version" :label="t('transfer.rustup.result.version')" min-width="130" />
+            <el-table-column prop="importedFiles" :label="t('transfer.rustup.result.imported')" width="90" />
+            <el-table-column prop="skippedFiles" :label="t('transfer.rustup.result.skipped')" width="90" />
+            <el-table-column prop="reusedFiles" :label="t('transfer.rustup.result.reused')" width="90" />
+            <el-table-column prop="duplicateFiles" :label="t('transfer.rustup.result.duplicate')" width="90" />
+            <el-table-column :label="t('transfer.rustup.result.promotedChannels')" min-width="150">
               <template #default="{ row }">{{ row.promotedChannels?.join(', ') || '-' }}</template>
             </el-table-column>
           </el-table>
@@ -437,6 +437,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
 import { ElMessage } from 'element-plus';
+import { useI18n } from 'vue-i18n';
 import PanelHeading from '@/components/PanelHeading.vue';
 import FilePicker from '@/components/FilePicker.vue';
 import {
@@ -471,7 +472,8 @@ import {
   RustupExportArtifactKindOptions,
   RustupExportSelectionModeOptions,
   labelOf,
-  tagTypeOf
+  tagTypeOf,
+  textOf
 } from '@/api/enums';
 import type {
   JobResponse,
@@ -498,15 +500,10 @@ import type { UploadResumeRecord } from '@/utils/uploadResume';
 
 defineOptions({ name: 'RustupTransferPage' });
 
+const { t } = useI18n();
+
 /** 导出任务轮询间隔（毫秒）。 */
 const TASK_POLL_INTERVAL = 2000;
-
-/** 组件组预设兜底值。 */
-const FALLBACK_COMPONENT_PRESET_OPTIONS = [
-  { value: 'minimal', label: '最小（rustc/cargo/std）' },
-  { value: 'standard', label: '标准（含 docs/fmt/clippy）' },
-  { value: 'full', label: '全部组件' }
-];
 
 /** 压缩格式兜底值。 */
 const FALLBACK_ARCHIVE_FORMAT_OPTIONS = [
@@ -526,8 +523,27 @@ const FALLBACK_PROMOTE_CHANNEL_OPTIONS = [
 const platformOptions = ref<RustupPlatformResponse[]>([]);
 /** 平台候选是否正在加载。 */
 const catalogLoading = ref(false);
-/** 组件组选项。 */
-const componentPresetOptions = ref(FALLBACK_COMPONENT_PRESET_OPTIONS);
+/** 目录下发的组件组选项；为空时回落到兜底值。 */
+const catalogComponentPresets = ref<{ value: string; label: string }[]>([]);
+/** 目录下发的组件组名称已知时按当前语言渲染，未知名称沿用服务端标签。 */
+function localizedComponentPreset(name: string, fallback: string): string {
+  if (name === 'minimal' || name === 'standard' || name === 'full') {
+    return t(`transfer.rustup.componentPreset.${name}`);
+  }
+  return fallback;
+}
+/** 组件组选项：目录优先，标签按当前语言渲染（语言切换后自动更新）。 */
+const componentPresetOptions = computed(() => {
+  const source = catalogComponentPresets.value.length
+    ? catalogComponentPresets.value
+    : [
+        { value: 'minimal', label: '' },
+        { value: 'standard', label: '' },
+        { value: 'full', label: '' }
+      ];
+  return source.map((item) => ({ value: item.value, label: localizedComponentPreset(item.value, item.label) }));
+});
+
 /** 压缩格式选项。 */
 const archiveFormatOptions = ref(FALLBACK_ARCHIVE_FORMAT_OPTIONS);
 /** 提升 channel 选项。 */
@@ -540,7 +556,7 @@ async function loadCatalog(): Promise<void> {
     const catalog = await fetchRustupCatalog();
     platformOptions.value = catalog.platforms ?? [];
     if (catalog.componentPresets?.length) {
-      componentPresetOptions.value = catalog.componentPresets.map((item) => ({ value: item.name, label: item.label }));
+      catalogComponentPresets.value = catalog.componentPresets.map((item) => ({ value: item.name, label: item.label }));
     }
     if (catalog.archiveFormats?.length) {
       archiveFormatOptions.value = catalog.archiveFormats.map((item) => ({ value: item, label: `tar.${item}` }));
@@ -677,7 +693,7 @@ function fileSummary(files: File[]): string {
     return '';
   }
   const totalBytes = files.reduce((sum, file) => sum + file.size, 0);
-  return `${files.length} 个文件 · ${formatBytes(totalBytes)}`;
+  return t('transfer.rustup.fileSummary', { n: files.length, size: formatBytes(totalBytes) });
 }
 
 /**
@@ -700,8 +716,11 @@ async function loadVersions(): Promise<void> {
       options.push({
         version: snapshot.version,
         hint: [
-          snapshot.promotedChannel ? `已提升 ${snapshot.promotedChannel}` : '',
-          `${snapshot.downloadedFiles ?? 0}/${snapshot.totalFiles ?? 0} 文件`
+          snapshot.promotedChannel ? t('transfer.rustup.hint.promoted', { channel: snapshot.promotedChannel }) : '',
+          t('transfer.rustup.hint.files', {
+            downloaded: snapshot.downloadedFiles ?? 0,
+            total: snapshot.totalFiles ?? 0
+          })
         ]
           .filter(Boolean)
           .join(' · ')
@@ -727,7 +746,7 @@ function ensureVersionsSelected(): boolean {
   if (exportSelection.mode !== 2 || exportSelection.versions?.length) {
     return true;
   }
-  ElMessage.warning('请先在版本列表中选择要导出的版本');
+  ElMessage.warning(t('transfer.rustup.msg.selectVersionFirst'));
   return false;
 }
 
@@ -812,7 +831,7 @@ function currentSelection(): RustupRepositoryExportSelection {
 /** 预检导出体积：不生成制品，只统计文件数与体积。 */
 async function runPrecheck(): Promise<void> {
   if (!repositoryCode.value) {
-    ElMessage.warning('请选择仓库');
+    ElMessage.warning(t('transfer.rustup.msg.selectRepository'));
     return;
   }
   if (!ensureVersionsSelected()) {
@@ -825,7 +844,7 @@ async function runPrecheck(): Promise<void> {
       maxVolumeSizeBytes: currentMaxVolumeSizeBytes()
     });
   } catch (error) {
-    ElMessage.error(error instanceof Error ? error.message : '预检失败');
+    ElMessage.error(error instanceof Error ? error.message : t('transfer.rustup.msg.precheckFailed'));
   } finally {
     prechecking.value = false;
   }
@@ -839,7 +858,7 @@ function currentMaxVolumeSizeBytes(): number {
 /** 直接导出 tar。 */
 async function exportDirect(): Promise<void> {
   if (!repositoryCode.value) {
-    ElMessage.warning('请选择仓库');
+    ElMessage.warning(t('transfer.rustup.msg.selectRepository'));
     return;
   }
   exporting.value = true;
@@ -853,7 +872,7 @@ async function exportDirect(): Promise<void> {
 /** 按选择导出（POST，后端按选择生成 tar 并直接返回二进制）。 */
 async function exportBySelection(): Promise<void> {
   if (!repositoryCode.value) {
-    ElMessage.warning('请选择仓库');
+    ElMessage.warning(t('transfer.rustup.msg.selectRepository'));
     return;
   }
   if (!ensureVersionsSelected()) {
@@ -863,7 +882,7 @@ async function exportBySelection(): Promise<void> {
   try {
     await exportRustupBundleBySelection(repositoryCode.value, currentSelection(), `${repositoryCode.value}-rustup-repository.tar`);
   } catch (error) {
-    ElMessage.error(error instanceof Error ? error.message : '按选择导出失败');
+    ElMessage.error(error instanceof Error ? error.message : t('transfer.rustup.msg.exportBySelectionFailed'));
   } finally {
     exportingSelection.value = false;
   }
@@ -872,7 +891,7 @@ async function exportBySelection(): Promise<void> {
 /** 生成多卷导出。 */
 async function exportMultiVolume(): Promise<void> {
   if (!repositoryCode.value) {
-    ElMessage.warning('请选择仓库');
+    ElMessage.warning(t('transfer.rustup.msg.selectRepository'));
     return;
   }
   if (!ensureVersionsSelected()) {
@@ -884,7 +903,7 @@ async function exportMultiVolume(): Promise<void> {
       downloadedOnly: exportSelection.downloadedOnly,
       maxVolumeSizeBytes: currentMaxVolumeSizeBytes()
     });
-    ElMessage.success(`已生成 ${volumeResult.value.totalVolumes} 个卷`);
+    ElMessage.success(t('transfer.rustup.msg.volumesBuilt', { n: volumeResult.value.totalVolumes }));
   } finally {
     voluming.value = false;
   }
@@ -920,7 +939,7 @@ function applyTask(task: JobResponse): void {
 /** 查询导出任务。 */
 async function refreshExportTask(): Promise<void> {
   if (!exportTaskId.value) {
-    ElMessage.warning('请先输入任务 ID');
+    ElMessage.warning(t('transfer.rustup.msg.taskIdRequired'));
     return;
   }
   taskLoading.value = true;
@@ -935,7 +954,7 @@ async function refreshExportTask(): Promise<void> {
 /** 创建导出任务。 */
 async function createExportTask(): Promise<void> {
   if (!repositoryCode.value) {
-    ElMessage.warning('请选择仓库');
+    ElMessage.warning(t('transfer.rustup.msg.selectRepository'));
     return;
   }
   if (!ensureVersionsSelected()) {
@@ -950,7 +969,7 @@ async function createExportTask(): Promise<void> {
     exportTaskId.value = String(task.id);
     applyTask(task);
     startTaskPolling();
-    ElMessage.success(`导出任务已创建：${task.id}`);
+    ElMessage.success(t('transfer.rustup.msg.taskCreated', { id: task.id }));
   } finally {
     taskCreating.value = false;
   }
@@ -1038,7 +1057,7 @@ async function importSingle(): Promise<void> {
   importing.value = true;
   try {
     importResults.value = await importRustupBundle(repositoryCode.value, singleFile.value, currentImportSelection());
-    ElMessage.success('导入完成');
+    ElMessage.success(t('transfer.rustup.msg.imported'));
   } finally {
     importing.value = false;
   }
@@ -1057,7 +1076,7 @@ async function importMultiVolume(): Promise<void> {
       multiVolumeFiles.value,
       currentImportSelection()
     );
-    ElMessage.success('多卷包导入完成');
+    ElMessage.success(t('transfer.rustup.msg.multiImported'));
   } finally {
     multiImporting.value = false;
   }
@@ -1077,15 +1096,15 @@ function rememberSession(uploadId: string): void {
 /** 创建多卷上传会话。 */
 async function createSession(): Promise<void> {
   if (!repositoryCode.value) {
-    ElMessage.warning('请选择仓库');
+    ElMessage.warning(t('transfer.rustup.msg.selectRepository'));
     return;
   }
   if (!sessionManifestFile.value) {
-    ElMessage.warning('请先选择卷清单（manifest .json），服务端据此派生会话 ID');
+    ElMessage.warning(t('transfer.rustup.msg.manifestRequired'));
     return;
   }
   if (!sessionManifest.value) {
-    ElMessage.error('清单尚未解析成功，请重新选择清单文件');
+    ElMessage.error(t('transfer.rustup.msg.manifestNotParsed'));
     return;
   }
   sessionCreating.value = true;
@@ -1098,7 +1117,7 @@ async function createSession(): Promise<void> {
     sessionId.value = session.uploadId;
     uploadedVolumes.value = session.uploadedVolumes ?? [];
     rememberSession(session.uploadId);
-    ElMessage.success('会话已创建');
+    ElMessage.success(t('transfer.rustup.msg.sessionCreated'));
   } finally {
     sessionCreating.value = false;
   }
@@ -1115,7 +1134,7 @@ async function resumeSession(): Promise<void> {
     sessionId.value = session.uploadId;
     uploadedVolumes.value = session.uploadedVolumes ?? [];
     rememberSession(session.uploadId);
-    ElMessage.success('会话已恢复');
+    ElMessage.success(t('transfer.rustup.msg.sessionResumed'));
   } finally {
     sessionResuming.value = false;
   }
@@ -1132,11 +1151,11 @@ async function onSessionManifestFiles(files: File[]): Promise<void> {
   try {
     const parsed = JSON.parse(await file.text()) as RustupMultiVolumeManifest;
     if (!Array.isArray(parsed?.volumes) || !parsed.volumes.length) {
-      throw new Error('清单缺少 volumes');
+      throw new Error(t('transfer.rustup.msg.manifestMissingVolumes'));
     }
     sessionManifest.value = parsed;
   } catch (error) {
-    ElMessage.error(`清单解析失败：${(error as Error).message}`);
+    ElMessage.error(t('transfer.rustup.msg.manifestParseFailed', { message: (error as Error).message }));
   }
 }
 
@@ -1191,13 +1210,17 @@ async function uploadVolumes(): Promise<void> {
           },
           onRetry: (chunkIndex, attempt) => {
             volumeUploadHintType.value = 'warning';
-            volumeUploadHint.value = `卷 ${index + 1} 第 ${chunkIndex + 1} 个分片上传失败，正在进行第 ${attempt} 次重试…`;
+            volumeUploadHint.value = t('transfer.rustup.msg.chunkRetry', {
+              volume: index + 1,
+              chunk: chunkIndex + 1,
+              attempt
+            });
           }
         });
         uploadedVolumes.value = session.uploadedVolumes ?? uploadedVolumes.value;
       } else {
         if (file.size > AUTO_CHUNK_UPLOAD_THRESHOLD) {
-          ElMessage.warning(`卷 ${index + 1} 超过 64 MiB 且选择了直传，弱网下单次请求失败需要整卷重传`);
+          ElMessage.warning(t('transfer.rustup.msg.directTooLarge', { volume: index + 1 }));
         }
         const session = await uploadRustupImportVolume(repositoryCode.value, sessionId.value, index, file);
         uploadedVolumes.value = session.uploadedVolumes ?? uploadedVolumes.value;
@@ -1207,9 +1230,9 @@ async function uploadVolumes(): Promise<void> {
       volumeUploadPercent.value = totalBytes > 0 ? Math.round((finishedBytes / totalBytes) * 100) : 0;
     }
     volumeUploadHint.value = '';
-    ElMessage.success('卷上传完成');
+    ElMessage.success(t('transfer.rustup.msg.volumesUploaded'));
   } catch (error) {
-    const message = (error as Error)?.message ?? '卷上传失败';
+    const message = (error as Error)?.message ?? t('transfer.rustup.msg.volumesUploadFailed');
     volumeUploadHintType.value = 'warning';
     volumeUploadHint.value = message;
     ElMessage.error(message);
@@ -1224,7 +1247,7 @@ async function uploadVolumes(): Promise<void> {
 function cancelVolumeUpload(): void {
   volumeUploadAbort?.abort();
   volumeUploadHintType.value = 'info';
-  volumeUploadHint.value = '上传已取消，已上传的分片仍保留在服务端，可用同一会话继续。';
+  volumeUploadHint.value = t('transfer.rustup.msg.uploadCancelled');
 }
 
 /** 完成多卷导入。 */
@@ -1232,7 +1255,7 @@ async function completeSession(): Promise<void> {
   completing.value = true;
   try {
     importResults.value = await completeRustupImportSession(repositoryCode.value, sessionId.value);
-    ElMessage.success('导入完成');
+    ElMessage.success(t('transfer.rustup.msg.imported'));
     // 导入已结束，服务端会话目录随之删除，本地记录同步清理。
     if (repositoryCode.value) {
       clearUploadResume(rustupUploadResumeScope(repositoryCode.value));

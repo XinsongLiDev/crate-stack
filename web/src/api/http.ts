@@ -1,5 +1,6 @@
 import axios, { AxiosHeaders, type AxiosRequestConfig, type AxiosResponse } from 'axios';
 import { ElMessage } from 'element-plus';
+import { translate } from '@/i18n';
 import type { ApiResult, PageResult } from './types';
 
 /** 后端问题详情响应（RFC 7807）。 */
@@ -89,7 +90,7 @@ service.interceptors.response.use(
     if (body && typeof body === 'object' && 'code' in body && 'data' in body) {
       const result = body as ApiResult<unknown>;
       if (result.code && result.code !== 'OK') {
-        ElMessage.error(result.message || '请求失败');
+        ElMessage.error(result.message || translate('common.requestFailed'));
         return Promise.reject(new Error(result.message || result.code));
       }
       return result.data;
@@ -104,16 +105,16 @@ service.interceptors.response.use(
     }
     if (status === 401) {
       localStorage.removeItem('rust-rsp-admin-token');
-      ElMessage.error('认证失败，请检查管理端令牌');
+      ElMessage.error(translate('common.unauthorized'));
     } else if (status === 403) {
-      ElMessage.error('没有访问权限');
+      ElMessage.error(translate('common.forbidden'));
     } else if (status === 404) {
-      ElMessage.error(extractErrorMessage(payload, '请求的资源不存在'));
+      ElMessage.error(extractErrorMessage(payload, translate('common.notFound')));
     } else if (payload instanceof Blob) {
       // 二进制下载请求失败时响应体是 Blob，无法同步解析错误码。
-      ElMessage.error(`HTTP ${status ?? '-'}`);
+      ElMessage.error(translate('common.httpError', { status: status ?? '-' }));
     } else {
-      ElMessage.error(extractErrorMessage(payload, error?.message || '网络请求失败'));
+      ElMessage.error(extractErrorMessage(payload, error?.message || translate('common.networkError')));
     }
     return Promise.reject(error);
   }
@@ -128,11 +129,11 @@ service.interceptors.response.use(
 export function describeCargoError(error: unknown): string {
   const response = (error as { response?: { status?: number; data?: unknown; headers?: Record<string, string> } })?.response;
   if (!response) {
-    return (error as Error)?.message || '网络请求失败';
+    return (error as Error)?.message || translate('common.networkError');
   }
   const payload = response.data;
   if (payload instanceof Blob) {
-    return `HTTP ${response.status}`;
+    return translate('common.httpError', { status: response.status });
   }
   const message = extractErrorMessage(payload, '');
   if (message) {
@@ -140,9 +141,9 @@ export function describeCargoError(error: unknown): string {
   }
   const challenge = response.headers?.['www-authenticate'];
   if (challenge) {
-    return `HTTP ${response.status}（需要 Cargo token 认证）`;
+    return translate('common.cargoAuthRequired', { status: response.status });
   }
-  return `HTTP ${response.status}`;
+  return translate('common.httpError', { status: response.status });
 }
 
 /**

@@ -1,13 +1,18 @@
 import { createApp } from 'vue';
 import { createPinia } from 'pinia';
 import ElementPlus from 'element-plus';
-import zhCn from 'element-plus/es/locale/lang/zh-cn';
 import * as ElementPlusIconsVue from '@element-plus/icons-vue';
 import 'element-plus/dist/index.css';
+import 'element-plus/theme-chalk/dark/css-vars.css';
 import 'nprogress/nprogress.css';
 import './styles/index.scss';
 import App from './App.vue';
 import router from './router';
+import { i18n } from './i18n';
+import { applyTheme, readThemeMode } from './utils/theme';
+
+// 挂载前先落主题，避免深色用户看到一帧白屏。
+applyTheme(readThemeMode());
 
 const app = createApp(App);
 
@@ -16,6 +21,8 @@ for (const [key, component] of Object.entries(ElementPlusIconsVue)) {
 }
 
 app.use(createPinia());
+app.use(i18n);
 app.use(router);
-app.use(ElementPlus, { locale: zhCn, size: 'default' });
+// 组件库语言由 App.vue 的 el-config-provider 按当前语言下发，这里只给默认值兜底。
+app.use(ElementPlus, { size: 'default' });
 app.mount('#app');

@@ -1,46 +1,59 @@
 <template>
   <div class="page-container">
     <el-card class="page-card" shadow="never">
-      <PanelHeading kicker="Protocol" title="Cargo 协议与客户端配置" description="查看服务端生成的 sparse 配置、代理配置、索引文件，并直接调试 Cargo 协议接口。">
-        <el-button :icon="'Refresh'" :loading="loading" @click="loadAll">刷新</el-button>
+      <PanelHeading kicker="Protocol" :title="t('cargo.protocol.title')" :description="t('cargo.protocol.description')">
+        <el-button :icon="'Refresh'" :loading="loading" @click="loadAll">{{ t('common.refresh') }}</el-button>
       </PanelHeading>
       <el-form class="query-form" :inline="true" @submit.prevent>
-        <el-form-item label="仓库">
+        <el-form-item :label="t('cargo.protocol.repository')">
           <el-select v-model="registryCode" style="width: 220px" @change="onRegistryChange">
             <el-option v-for="item in registryOptions" :key="item.code" :label="item.name" :value="item.code" />
           </el-select>
         </el-form-item>
-        <el-form-item label="Cargo token">
-          <el-input v-model="cargoToken" type="password" show-password :placeholder="tokenPlaceholder" clearable style="width: 260px" />
+        <el-form-item :label="t('cargo.protocol.cargoToken')">
+          <el-input
+            v-model="cargoToken"
+            type="password"
+            show-password
+            :placeholder="t('cargo.protocol.tokenPlaceholder')"
+            clearable
+            style="width: 260px"
+          />
         </el-form-item>
         <el-form-item>
-          <el-button :loading="meLoading" @click="loadMe">校验 token</el-button>
+          <el-button :loading="meLoading" @click="loadMe">{{ t('cargo.protocol.verifyToken') }}</el-button>
         </el-form-item>
       </el-form>
-      <el-alert v-if="meInfo" type="success" :closable="false" show-icon :title="`当前 token 对应用户：${meInfo}`" />
+      <el-alert
+        v-if="meInfo"
+        type="success"
+        :closable="false"
+        show-icon
+        :title="t('cargo.protocol.currentUser', { user: meInfo })"
+      />
       <el-alert
         v-else-if="meError"
         type="warning"
         :closable="false"
         show-icon
         :title="meError"
-        description="服务端 rust-rsp.cargo.auth.enabled=false 时会放行匿名请求，此时无需 token 即可执行发布、撤下等操作。"
+        :description="t('cargo.protocol.authHint')"
       />
     </el-card>
 
     <el-row :gutter="12">
       <el-col :xs="24" :lg="12">
         <el-card class="page-card" shadow="never">
-          <PanelHeading kicker="Sparse" title="客户端 config.json" description="registry 的 sparse index 与下载地址。">
-            <el-button link type="primary" :icon="'CopyDocument'" @click="copy(configText)">复制</el-button>
+          <PanelHeading kicker="Sparse" :title="t('cargo.protocol.sparseTitle')" :description="t('cargo.protocol.sparseDescription')">
+            <el-button link type="primary" :icon="'CopyDocument'" @click="copy(configText)">{{ t('common.copy') }}</el-button>
           </PanelHeading>
           <pre v-loading="loading" class="code-block">{{ prettyJson(configText) }}</pre>
         </el-card>
       </el-col>
       <el-col :xs="24" :lg="12">
         <el-card class="page-card" shadow="never">
-          <PanelHeading kicker="Proxy" title="代理 config.json" description="指向本服务代理缓存入口的配置。">
-            <el-button link type="primary" :icon="'CopyDocument'" @click="copy(proxyConfigText)">复制</el-button>
+          <PanelHeading kicker="Proxy" :title="t('cargo.protocol.proxyTitle')" :description="t('cargo.protocol.proxyDescription')">
+            <el-button link type="primary" :icon="'CopyDocument'" @click="copy(proxyConfigText)">{{ t('common.copy') }}</el-button>
           </PanelHeading>
           <pre v-loading="loading" class="code-block">{{ prettyJson(proxyConfigText) }}</pre>
         </el-card>
@@ -48,114 +61,133 @@
     </el-row>
 
     <el-card class="page-card" shadow="never">
-      <PanelHeading kicker="Debug" title="协议接口调试" description="直接调用 Cargo 协议端点，验证服务端行为与客户端接入配置。" />
+      <PanelHeading kicker="Debug" :title="t('cargo.protocol.debugTitle')" :description="t('cargo.protocol.debugDescription')" />
       <el-tabs v-model="activeTab">
-        <el-tab-pane label="索引文件" name="index">
+        <el-tab-pane :label="t('cargo.protocol.tabIndex')" name="index">
           <el-form class="query-form" :inline="true" @submit.prevent>
-            <el-form-item label="索引路径">
-              <el-input v-model="indexPath" placeholder="config.json 或 ca/rg/crate-name" clearable style="width: 320px" @keyup.enter="loadIndex" />
+            <el-form-item :label="t('cargo.protocol.indexPath')">
+              <el-input
+                v-model="indexPath"
+                :placeholder="t('cargo.protocol.indexPlaceholder')"
+                clearable
+                style="width: 320px"
+                @keyup.enter="loadIndex"
+              />
             </el-form-item>
             <el-form-item>
-              <el-button type="primary" :icon="'Search'" :loading="indexLoading" @click="loadIndex">读取 hosted</el-button>
-              <el-button :loading="indexLoading" @click="loadProxyIndex">读取代理</el-button>
+              <el-button type="primary" :icon="'Search'" :loading="indexLoading" @click="loadIndex">{{ t('cargo.protocol.readHosted') }}</el-button>
+              <el-button :loading="indexLoading" @click="loadProxyIndex">{{ t('cargo.protocol.readProxy') }}</el-button>
             </el-form-item>
           </el-form>
-          <pre v-loading="indexLoading" class="code-block">{{ indexText || '输入索引路径后读取' }}</pre>
+          <pre v-loading="indexLoading" class="code-block">{{ indexText || t('cargo.protocol.indexHint') }}</pre>
         </el-tab-pane>
 
-        <el-tab-pane label="检索" name="search">
+        <el-tab-pane :label="t('cargo.protocol.tabSearch')" name="search">
           <el-form class="query-form" :inline="true" @submit.prevent>
-            <el-form-item label="关键字">
-              <el-input v-model="searchQuery" placeholder="crate 名称" clearable style="width: 260px" @keyup.enter="runSearch" />
+            <el-form-item :label="t('common.keyword')">
+              <el-input
+                v-model="searchQuery"
+                :placeholder="t('cargo.protocol.cratePlaceholder')"
+                clearable
+                style="width: 260px"
+                @keyup.enter="runSearch"
+              />
             </el-form-item>
-            <el-form-item label="每页">
+            <el-form-item :label="t('cargo.protocol.perPage')">
               <el-input-number v-model="searchPerPage" :min="1" :max="100" :controls="false" style="width: 100px" />
             </el-form-item>
             <el-form-item>
-              <el-button type="primary" :icon="'Search'" :loading="searchLoading" @click="runSearch">hosted + 代理</el-button>
-              <el-button :loading="searchLoading" @click="runProxySearch">仅代理缓存</el-button>
+              <el-button type="primary" :icon="'Search'" :loading="searchLoading" @click="runSearch">{{ t('cargo.protocol.hostedAndProxy') }}</el-button>
+              <el-button :loading="searchLoading" @click="runProxySearch">{{ t('cargo.protocol.proxyOnly') }}</el-button>
             </el-form-item>
           </el-form>
           <el-table :data="searchRows" border stripe size="small" @row-click="pickCrate">
-            <el-table-column prop="name" label="crate" min-width="220" show-overflow-tooltip />
-            <el-table-column prop="max_version" label="最新版本" width="160" />
-            <el-table-column prop="description" label="说明" min-width="320" show-overflow-tooltip />
+            <el-table-column prop="name" :label="t('cargo.protocol.colCrate')" min-width="220" show-overflow-tooltip />
+            <el-table-column prop="max_version" :label="t('cargo.protocol.colMaxVersion')" width="160" />
+            <el-table-column prop="description" :label="t('common.description')" min-width="320" show-overflow-tooltip />
           </el-table>
-          <p class="text-muted">命中 {{ searchTotal }} 条；点击行可把 crate 名称与版本填入下方下载、撤下、owner 表单。</p>
+          <p class="text-muted">{{ t('cargo.protocol.searchSummary', { total: searchTotal }) }}</p>
         </el-tab-pane>
 
-        <el-tab-pane label="下载" name="download">
+        <el-tab-pane :label="t('cargo.protocol.tabDownload')" name="download">
           <el-form class="query-form" :inline="true" @submit.prevent>
             <el-form-item label="crate">
-              <el-input v-model="crateName" placeholder="crate 名称" clearable style="width: 220px" />
+              <el-input v-model="crateName" :placeholder="t('cargo.protocol.cratePlaceholder')" clearable style="width: 220px" />
             </el-form-item>
-            <el-form-item label="版本">
-              <el-input v-model="crateVersion" placeholder="如 0.1.0" clearable style="width: 160px" />
+            <el-form-item :label="t('common.version')">
+              <el-input v-model="crateVersion" :placeholder="t('cargo.protocol.versionPlaceholder')" clearable style="width: 160px" />
             </el-form-item>
             <el-form-item>
-              <el-button type="primary" :loading="downloading" @click="downloadCrate(false)">下载 hosted</el-button>
-              <el-button :loading="downloading" @click="downloadCrate(true)">下载代理缓存</el-button>
+              <el-button type="primary" :loading="downloading" @click="downloadCrate(false)">{{ t('cargo.protocol.downloadHosted') }}</el-button>
+              <el-button :loading="downloading" @click="downloadCrate(true)">{{ t('cargo.protocol.downloadProxy') }}</el-button>
             </el-form-item>
           </el-form>
         </el-tab-pane>
 
-        <el-tab-pane label="撤下 / 恢复" name="yank">
+        <el-tab-pane :label="t('cargo.protocol.tabYank')" name="yank">
           <el-form class="query-form" :inline="true" @submit.prevent>
             <el-form-item label="crate">
-              <el-input v-model="crateName" placeholder="crate 名称" clearable style="width: 220px" />
+              <el-input v-model="crateName" :placeholder="t('cargo.protocol.cratePlaceholder')" clearable style="width: 220px" />
             </el-form-item>
-            <el-form-item label="版本">
-              <el-input v-model="crateVersion" placeholder="如 0.1.0" clearable style="width: 160px" />
+            <el-form-item :label="t('common.version')">
+              <el-input v-model="crateVersion" :placeholder="t('cargo.protocol.versionPlaceholder')" clearable style="width: 160px" />
             </el-form-item>
             <el-form-item>
-              <el-button type="warning" :loading="yankLoading" @click="doYank(true)">撤下</el-button>
-              <el-button type="success" :loading="yankLoading" @click="doYank(false)">恢复</el-button>
+              <el-button type="warning" :loading="yankLoading" @click="doYank(true)">{{ t('cargo.protocol.yank') }}</el-button>
+              <el-button type="success" :loading="yankLoading" @click="doYank(false)">{{ t('cargo.protocol.unyank') }}</el-button>
             </el-form-item>
           </el-form>
           <pre v-if="yankResult" class="code-block">{{ yankResult }}</pre>
         </el-tab-pane>
 
-        <el-tab-pane label="发布" name="publish">
+        <el-tab-pane :label="t('cargo.protocol.tabPublish')" name="publish">
           <el-alert
             type="info"
             :closable="false"
             show-icon
-            title="发布接口接收 cargo publish 的原始请求体（长度前缀二进制格式），不是 JSON。"
-            description="可用 cargo package 后从 target/package 目录取出原始请求体，或直接使用 cargo publish 命令行发布。"
+            :title="t('cargo.protocol.publishAlertTitle')"
+            :description="t('cargo.protocol.publishAlertDescription')"
             class="hint"
           />
           <el-form class="query-form" :inline="true" @submit.prevent>
-            <el-form-item label="请求体文件">
+            <el-form-item :label="t('cargo.protocol.bodyFile')">
               <input ref="publishInputRef" type="file" @change="onPublishFileChange" />
             </el-form-item>
             <el-form-item>
-              <el-button type="primary" :loading="publishLoading" :disabled="!publishFile" @click="doPublish">提交发布</el-button>
+              <el-button type="primary" :loading="publishLoading" :disabled="!publishFile" @click="doPublish">
+                {{ t('cargo.protocol.submitPublish') }}
+              </el-button>
             </el-form-item>
           </el-form>
           <pre v-if="publishResult" class="code-block">{{ publishResult }}</pre>
         </el-tab-pane>
 
-        <el-tab-pane label="Owner" name="owner">
+        <el-tab-pane :label="t('cargo.protocol.tabOwner')" name="owner">
           <el-form class="query-form" :inline="true" @submit.prevent>
             <el-form-item label="crate">
-              <el-input v-model="crateName" placeholder="crate 名称" clearable style="width: 220px" />
+              <el-input v-model="crateName" :placeholder="t('cargo.protocol.cratePlaceholder')" clearable style="width: 220px" />
             </el-form-item>
             <el-form-item>
-              <el-button :loading="ownerLoading" @click="loadOwners">查询 owner</el-button>
+              <el-button :loading="ownerLoading" @click="loadOwners">{{ t('cargo.protocol.queryOwner') }}</el-button>
             </el-form-item>
           </el-form>
           <el-form class="query-form" :inline="true" @submit.prevent>
-            <el-form-item label="用户名">
-              <el-input v-model="ownerInput" placeholder="Cargo 用户名，多个用逗号分隔" clearable style="width: 320px" />
+            <el-form-item :label="t('cargo.protocol.username')">
+              <el-input
+                v-model="ownerInput"
+                :placeholder="t('cargo.protocol.usernamePlaceholder')"
+                clearable
+                style="width: 320px"
+              />
             </el-form-item>
             <el-form-item>
-              <el-button type="primary" :loading="ownerMutating" @click="mutateOwners(true)">添加</el-button>
-              <el-button type="danger" :loading="ownerMutating" @click="mutateOwners(false)">移除</el-button>
+              <el-button type="primary" :loading="ownerMutating" @click="mutateOwners(true)">{{ t('common.add') }}</el-button>
+              <el-button type="danger" :loading="ownerMutating" @click="mutateOwners(false)">{{ t('common.remove') }}</el-button>
             </el-form-item>
           </el-form>
           <el-table :data="ownerRows" border stripe size="small">
             <el-table-column prop="login" label="login" min-width="200" />
-            <el-table-column prop="name" label="名称" min-width="200">
+            <el-table-column prop="name" :label="t('common.name')" min-width="200">
               <template #default="{ row }">{{ row.name || '-' }}</template>
             </el-table-column>
             <el-table-column prop="id" label="ID" width="120">
@@ -167,25 +199,25 @@
     </el-card>
 
     <el-card class="page-card" shadow="never">
-      <PanelHeading kicker="Client" title="客户端接入步骤" description="内网环境下推荐的 .cargo/config.toml 与登录命令。" />
+      <PanelHeading kicker="Client" :title="t('cargo.protocol.clientTitle')" :description="t('cargo.protocol.clientDescription')" />
       <el-steps :active="3" simple>
-        <el-step title="配置 sparse 源" />
-        <el-step title="登录 token" />
-        <el-step title="发布或拉取" />
+        <el-step :title="t('cargo.protocol.stepSparse')" />
+        <el-step :title="t('cargo.protocol.stepLogin')" />
+        <el-step :title="t('cargo.protocol.stepPublish')" />
       </el-steps>
       <el-alert type="info" :closable="false" show-icon class="hint">
-        服务端默认 hosted 与代理合并，sparse 根为 <span class="mono">{{ sparseRoot }}</span>；代理只读不合并，根为
-        <span class="mono">{{ proxyRoot }}</span>。
+        {{ t('cargo.protocol.sparseNotePrefix') }}<span class="mono">{{ sparseRoot }}</span>{{ t('cargo.protocol.sparseNoteMiddle') }}<span class="mono">{{ proxyRoot }}</span>{{ t('cargo.protocol.sparseNoteSuffix') }}
       </el-alert>
       <pre class="code-block">{{ clientSnippet }}</pre>
-      <el-divider content-position="left">服务端登录提示</el-divider>
-      <pre v-loading="loading" class="code-block">{{ loginHint || '加载中…' }}</pre>
+      <el-divider content-position="left">{{ t('cargo.protocol.loginHintDivider') }}</el-divider>
+      <pre v-loading="loading" class="code-block">{{ loginHint || t('cargo.protocol.loading') }}</pre>
     </el-card>
   </div>
 </template>
 
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue';
+import { useI18n } from 'vue-i18n';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import PanelHeading from '@/components/PanelHeading.vue';
 import {
@@ -213,8 +245,7 @@ import { copyText } from '@/utils/format';
 
 defineOptions({ name: 'CargoProtocolPage' });
 
-/** token 输入框占位提示（避免模板内出现协议前缀导致解析异常）。 */
-const tokenPlaceholder = 'Cargo 协议 token（非管理端令牌）';
+const { t } = useI18n();
 
 const loading = ref(false);
 const registryCode = ref('cargo-hosted');
@@ -274,17 +305,17 @@ replace-with = "rust-rsp"
 [source.rust-rsp]
 registry = "sparse+${sparseRoot.value}"
 
-# 登录
+${t('cargo.protocol.snippetLoginComment')}
 cargo login --registry rust-rsp <token>
 
-# 发布
+${t('cargo.protocol.snippetPublishComment')}
 cargo publish --registry rust-rsp
 `);
 
 /** 格式化 JSON 文本。 */
 function prettyJson(text: string): string {
   if (!text) {
-    return '加载中…';
+    return t('cargo.protocol.loading');
   }
   try {
     return JSON.stringify(JSON.parse(text), null, 2);
@@ -299,7 +330,7 @@ async function copy(text: string): Promise<void> {
     return;
   }
   const ok = await copyText(text);
-  ElMessage[ok ? 'success' : 'error'](ok ? '已复制到剪贴板' : '复制失败');
+  ElMessage[ok ? 'success' : 'error'](ok ? t('common.copied') : t('common.copyFailed'));
 }
 
 /** 当前输入的 Cargo token。 */
@@ -355,9 +386,9 @@ async function loadMe(): Promise<void> {
   meLoading.value = true;
   try {
     const me = await fetchCargoMe(registryCode.value, cargoToken.value.trim());
-    meInfo.value = String(me.username ?? me.login ?? '未知用户');
+    meInfo.value = String(me.username ?? me.login ?? t('cargo.protocol.unknownUser'));
   } catch (error) {
-    meError.value = `token 校验失败：${describeCargoError(error)}`;
+    meError.value = t('cargo.protocol.tokenFailed', { detail: describeCargoError(error) });
   } finally {
     meLoading.value = false;
   }
@@ -366,14 +397,14 @@ async function loadMe(): Promise<void> {
 /** 读取 hosted 索引文件。 */
 async function loadIndex(): Promise<void> {
   if (!indexPath.value.trim()) {
-    ElMessage.warning('请输入索引路径');
+    ElMessage.warning(t('cargo.protocol.needIndexPath'));
     return;
   }
   indexLoading.value = true;
   try {
     indexText.value = (await fetchCargoIndexFile(registryCode.value, indexPath.value.trim())) as unknown as string;
   } catch (error) {
-    indexText.value = `读取失败：${describeCargoError(error)}`;
+    indexText.value = t('cargo.protocol.readFailed', { detail: describeCargoError(error) });
   } finally {
     indexLoading.value = false;
   }
@@ -382,14 +413,14 @@ async function loadIndex(): Promise<void> {
 /** 读取代理索引文件。 */
 async function loadProxyIndex(): Promise<void> {
   if (!indexPath.value.trim()) {
-    ElMessage.warning('请输入索引路径');
+    ElMessage.warning(t('cargo.protocol.needIndexPath'));
     return;
   }
   indexLoading.value = true;
   try {
     indexText.value = (await fetchCargoProxyIndexFile(registryCode.value, indexPath.value.trim())) as unknown as string;
   } catch (error) {
-    indexText.value = `读取失败：${describeCargoError(error)}`;
+    indexText.value = t('cargo.protocol.readFailed', { detail: describeCargoError(error) });
   } finally {
     indexLoading.value = false;
   }
@@ -398,7 +429,7 @@ async function loadProxyIndex(): Promise<void> {
 /** 检索 hosted 与代理合并结果。 */
 async function runSearch(): Promise<void> {
   if (!searchQuery.value.trim()) {
-    ElMessage.warning('请输入检索关键字');
+    ElMessage.warning(t('cargo.protocol.needKeyword'));
     return;
   }
   searchLoading.value = true;
@@ -409,7 +440,7 @@ async function runSearch(): Promise<void> {
   } catch (error) {
     searchRows.value = [];
     searchTotal.value = 0;
-    ElMessage.error(`检索失败：${describeCargoError(error)}`);
+    ElMessage.error(t('cargo.protocol.searchFailed', { detail: describeCargoError(error) }));
   } finally {
     searchLoading.value = false;
   }
@@ -418,7 +449,7 @@ async function runSearch(): Promise<void> {
 /** 检索代理缓存。 */
 async function runProxySearch(): Promise<void> {
   if (!searchQuery.value.trim()) {
-    ElMessage.warning('请输入检索关键字');
+    ElMessage.warning(t('cargo.protocol.needKeyword'));
     return;
   }
   searchLoading.value = true;
@@ -429,7 +460,7 @@ async function runProxySearch(): Promise<void> {
   } catch (error) {
     searchRows.value = [];
     searchTotal.value = 0;
-    ElMessage.error(`检索失败：${describeCargoError(error)}`);
+    ElMessage.error(t('cargo.protocol.searchFailed', { detail: describeCargoError(error) }));
   } finally {
     searchLoading.value = false;
   }
@@ -444,7 +475,7 @@ function pickCrate(row: CargoSearchCrateResponse): void {
 /** 下载 crate。 */
 async function downloadCrate(proxy: boolean): Promise<void> {
   if (!crateName.value.trim() || !crateVersion.value.trim()) {
-    ElMessage.warning('请填写 crate 名称与版本');
+    ElMessage.warning(t('cargo.protocol.needCrateVersion'));
     return;
   }
   downloading.value = true;
@@ -454,9 +485,9 @@ async function downloadCrate(proxy: boolean): Promise<void> {
     } else {
       await downloadHostedCrate(registryCode.value, crateName.value.trim(), crateVersion.value.trim(), currentToken());
     }
-    ElMessage.success('已开始下载');
+    ElMessage.success(t('cargo.protocol.downloadStarted'));
   } catch (error) {
-    ElMessage.error(`下载失败：${describeCargoError(error)}`);
+    ElMessage.error(t('cargo.protocol.downloadFailedDetail', { detail: describeCargoError(error) }));
   } finally {
     downloading.value = false;
   }
@@ -465,13 +496,18 @@ async function downloadCrate(proxy: boolean): Promise<void> {
 /** 撤下或恢复版本。 */
 async function doYank(yank: boolean): Promise<void> {
   if (!crateName.value.trim() || !crateVersion.value.trim()) {
-    ElMessage.warning('请填写 crate 名称与版本');
+    ElMessage.warning(t('cargo.protocol.needCrateVersion'));
     return;
   }
-  const action = yank ? '撤下' : '恢复';
-  await ElMessageBox.confirm(`确认${action} ${crateName.value.trim()} ${crateVersion.value.trim()}？`, `${action}版本`, {
-    type: 'warning'
-  });
+  const crate = crateName.value.trim();
+  const version = crateVersion.value.trim();
+  await ElMessageBox.confirm(
+    yank
+      ? t('cargo.protocol.confirmYank', { crate, version })
+      : t('cargo.protocol.confirmUnyank', { crate, version }),
+    yank ? t('cargo.protocol.yankTitle') : t('cargo.protocol.unyankTitle'),
+    { type: 'warning' }
+  );
   yankLoading.value = true;
   yankResult.value = '';
   try {
@@ -479,10 +515,12 @@ async function doYank(yank: boolean): Promise<void> {
       ? await yankCrate(registryCode.value, crateName.value.trim(), crateVersion.value.trim(), currentToken())
       : await unyankCrate(registryCode.value, crateName.value.trim(), crateVersion.value.trim(), currentToken());
     yankResult.value = JSON.stringify(result ?? {}, null, 2);
-    ElMessage.success(`已${action}`);
+    ElMessage.success(yank ? t('cargo.protocol.yankDone') : t('cargo.protocol.unyankDone'));
   } catch (error) {
-    yankResult.value = `${action}失败：${describeCargoError(error)}`;
-    ElMessage.error(`${action}失败`);
+    yankResult.value = yank
+      ? t('cargo.protocol.yankFailedDetail', { detail: describeCargoError(error) })
+      : t('cargo.protocol.unyankFailedDetail', { detail: describeCargoError(error) });
+    ElMessage.error(yank ? t('cargo.protocol.yankFailed') : t('cargo.protocol.unyankFailed'));
   } finally {
     yankLoading.value = false;
   }
@@ -497,7 +535,7 @@ function onPublishFileChange(event: Event): void {
 /** 提交发布请求体。 */
 async function doPublish(): Promise<void> {
   if (!publishFile.value) {
-    ElMessage.warning('请选择 cargo publish 原始请求体文件');
+    ElMessage.warning(t('cargo.protocol.needPublishFile'));
     return;
   }
   publishLoading.value = true;
@@ -505,10 +543,10 @@ async function doPublish(): Promise<void> {
   try {
     const result = await publishCargoCrate(registryCode.value, publishFile.value, currentToken());
     publishResult.value = JSON.stringify(result ?? {}, null, 2);
-    ElMessage.success('发布请求已提交');
+    ElMessage.success(t('cargo.protocol.publishSubmitted'));
   } catch (error) {
-    publishResult.value = `发布失败：${describeCargoError(error)}`;
-    ElMessage.error('发布失败');
+    publishResult.value = t('cargo.protocol.publishFailedDetail', { detail: describeCargoError(error) });
+    ElMessage.error(t('cargo.protocol.publishFailed'));
   } finally {
     publishLoading.value = false;
   }
@@ -517,7 +555,7 @@ async function doPublish(): Promise<void> {
 /** 查询 crate owner。 */
 async function loadOwners(): Promise<void> {
   if (!crateName.value.trim()) {
-    ElMessage.warning('请填写 crate 名称');
+    ElMessage.warning(t('cargo.protocol.needCrateName'));
     return;
   }
   ownerLoading.value = true;
@@ -526,7 +564,7 @@ async function loadOwners(): Promise<void> {
     ownerRows.value = result.users ?? [];
   } catch (error) {
     ownerRows.value = [];
-    ElMessage.error(`查询失败：${describeCargoError(error)}`);
+    ElMessage.error(t('cargo.protocol.ownerQueryFailed', { detail: describeCargoError(error) }));
   } finally {
     ownerLoading.value = false;
   }
@@ -535,7 +573,7 @@ async function loadOwners(): Promise<void> {
 /** 添加或移除 owner。 */
 async function mutateOwners(add: boolean): Promise<void> {
   if (!crateName.value.trim()) {
-    ElMessage.warning('请填写 crate 名称');
+    ElMessage.warning(t('cargo.protocol.needCrateName'));
     return;
   }
   const users = ownerInput.value
@@ -543,7 +581,7 @@ async function mutateOwners(add: boolean): Promise<void> {
     .map((item) => item.trim())
     .filter(Boolean);
   if (users.length === 0) {
-    ElMessage.warning('请输入 Cargo 用户名');
+    ElMessage.warning(t('cargo.protocol.needUsername'));
     return;
   }
   ownerMutating.value = true;
@@ -551,10 +589,10 @@ async function mutateOwners(add: boolean): Promise<void> {
     const result = add
       ? await addCrateOwners(registryCode.value, crateName.value.trim(), users, currentToken())
       : await removeCrateOwners(registryCode.value, crateName.value.trim(), users, currentToken());
-    ElMessage.success(result.msg || (add ? '已添加 owner' : '已移除 owner'));
+    ElMessage.success(result.msg || (add ? t('cargo.protocol.ownerAdded') : t('cargo.protocol.ownerRemoved')));
     await loadOwners();
   } catch (error) {
-    ElMessage.error(`操作失败：${describeCargoError(error)}`);
+    ElMessage.error(t('cargo.protocol.ownerMutateFailed', { detail: describeCargoError(error) }));
   } finally {
     ownerMutating.value = false;
   }

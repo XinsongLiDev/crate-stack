@@ -1,0 +1,23 @@
+export default {
+  'config.repositories.title': '仓库与代理成员',
+  'config.repositories.description': '配置 Cargo / Rustup 仓库以及它们使用的上游代理成员顺序。',
+  'config.repositories.create': '新建仓库',
+  'config.repositories.code': '编码',
+  'config.repositories.codePlaceholder': '例如 cargo-hosted',
+  'config.repositories.namePlaceholder': '展示名称',
+  'config.repositories.config': '配置',
+  'config.repositories.drawerTitle': '仓库配置 · {code}',
+  'config.repositories.proxyMembers': '代理成员',
+  'config.repositories.selectProxy': '选择代理仓库',
+  'config.repositories.failoverPolicy': '故障转移策略',
+  'config.repositories.addMember': '添加成员',
+  'config.repositories.saveConfig': '保存配置',
+  'config.repositories.rule.code': '请输入仓库编码',
+  'config.repositories.rule.name': '请输入仓库名称',
+  'config.repositories.rule.kind': '请选择仓库类型',
+  'config.repositories.created': '仓库已创建',
+  'config.repositories.saved': '配置已保存',
+  'config.repositories.deleted': '已删除',
+  'config.repositories.confirmDelete': '确认删除仓库 {code}？',
+  'config.repositories.deleteTitle': '删除仓库'
+};

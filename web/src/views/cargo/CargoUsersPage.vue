@@ -1,41 +1,41 @@
 <template>
   <div class="page-container">
     <el-card class="page-card" shadow="never">
-      <PanelHeading kicker="Cargo Auth" title="Cargo 用户" description="管理 cargo publish / yank 使用的 token 身份。">
-        <el-button :icon="'Refresh'" :loading="loading" @click="load">刷新</el-button>
-        <el-button type="primary" :icon="'Plus'" @click="openCreate">新建用户</el-button>
+      <PanelHeading kicker="Cargo Auth" :title="t('cargo.users.title')" :description="t('cargo.users.description')">
+        <el-button :icon="'Refresh'" :loading="loading" @click="load">{{ t('common.refresh') }}</el-button>
+        <el-button type="primary" :icon="'Plus'" @click="openCreate">{{ t('cargo.users.create') }}</el-button>
       </PanelHeading>
     </el-card>
 
     <el-card class="page-card" shadow="never">
       <el-table v-loading="loading" :data="rows" border stripe>
-        <el-table-column prop="username" label="用户名" min-width="140" />
-        <el-table-column label="状态" width="100">
+        <el-table-column prop="username" :label="t('cargo.users.column.username')" min-width="140" />
+        <el-table-column :label="t('common.status')" width="100">
           <template #default="{ row }">
-            <el-tag :type="row.enabled ? 'success' : 'info'" effect="plain">{{ row.enabled ? '启用' : '停用' }}</el-tag>
+            <el-tag :type="row.enabled ? 'success' : 'info'" effect="plain">{{ row.enabled ? t('common.enabled') : t('common.disabled') }}</el-tag>
           </template>
         </el-table-column>
-        <el-table-column prop="description" label="描述" min-width="120" show-overflow-tooltip />
-        <el-table-column label="令牌" min-width="150">
+        <el-table-column prop="description" :label="t('cargo.users.column.description')" min-width="120" show-overflow-tooltip />
+        <el-table-column :label="t('cargo.users.column.token')" min-width="150">
           <template #default="{ row }">
             <span v-if="row.token" class="mono">{{ truncate(row.token, 24) }}</span>
-            <span v-else class="text-muted">已隐藏</span>
+            <span v-else class="text-muted">{{ t('cargo.users.tokenHidden') }}</span>
           </template>
         </el-table-column>
-        <el-table-column label="最近使用" width="160">
+        <el-table-column :label="t('cargo.users.column.lastUsed')" width="160">
           <template #default="{ row }">{{ formatDateTime(row.lastUsedAt) }}</template>
         </el-table-column>
-        <el-table-column label="创建时间" width="170">
+        <el-table-column :label="t('common.createdAt')" width="170">
           <template #default="{ row }">{{ formatDateTime(row.createdAt) }}</template>
         </el-table-column>
-        <el-table-column label="操作" width="300" fixed="right">
+        <el-table-column :label="t('common.actions')" width="300" fixed="right">
           <template #default="{ row }">
-            <el-button link type="primary" @click="openDetail(row)">详情</el-button>
-            <el-button link type="primary" @click="regenerate(row)">重置令牌</el-button>
-            <el-button v-if="row.enabled" link type="warning" @click="toggle(row, false)">停用</el-button>
-            <el-button v-else link type="success" @click="toggle(row, true)">启用</el-button>
-            <el-button link type="primary" @click="openEdit(row)">描述</el-button>
-            <el-button link type="danger" @click="remove(row)">删除</el-button>
+            <el-button link type="primary" @click="openDetail(row)">{{ t('common.detail') }}</el-button>
+            <el-button link type="primary" @click="regenerate(row)">{{ t('cargo.users.resetToken') }}</el-button>
+            <el-button v-if="row.enabled" link type="warning" @click="toggle(row, false)">{{ t('common.disabled') }}</el-button>
+            <el-button v-else link type="success" @click="toggle(row, true)">{{ t('common.enabled') }}</el-button>
+            <el-button link type="primary" @click="openEdit(row)">{{ t('cargo.users.action.description') }}</el-button>
+            <el-button link type="danger" @click="remove(row)">{{ t('common.delete') }}</el-button>
           </template>
         </el-table-column>
       </el-table>
@@ -52,58 +52,59 @@
       </div>
     </el-card>
 
-    <el-drawer v-model="detailVisible" title="Cargo 用户详情" size="40%">
+    <el-drawer v-model="detailVisible" :title="t('cargo.users.detailTitle')" size="40%">
       <div v-loading="detailLoading">
         <el-descriptions v-if="detail" :column="1" border size="small">
-          <el-descriptions-item label="用户名">{{ detail.username }}</el-descriptions-item>
-          <el-descriptions-item label="状态">
-            <el-tag :type="detail.enabled ? 'success' : 'info'" effect="plain">{{ detail.enabled ? '启用' : '停用' }}</el-tag>
+          <el-descriptions-item :label="t('cargo.users.column.username')">{{ detail.username }}</el-descriptions-item>
+          <el-descriptions-item :label="t('common.status')">
+            <el-tag :type="detail.enabled ? 'success' : 'info'" effect="plain">{{ detail.enabled ? t('common.enabled') : t('common.disabled') }}</el-tag>
           </el-descriptions-item>
-          <el-descriptions-item label="描述">{{ detail.description || '-' }}</el-descriptions-item>
-          <el-descriptions-item label="令牌">
-            <span class="mono">{{ detail.token ? truncate(detail.token, 40) : '已隐藏' }}</span>
+          <el-descriptions-item :label="t('cargo.users.column.description')">{{ detail.description || '-' }}</el-descriptions-item>
+          <el-descriptions-item :label="t('cargo.users.column.token')">
+            <span class="mono">{{ detail.token ? truncate(detail.token, 40) : t('cargo.users.tokenHidden') }}</span>
           </el-descriptions-item>
-          <el-descriptions-item label="最近使用">{{ formatDateTime(detail.lastUsedAt) }}</el-descriptions-item>
-          <el-descriptions-item label="创建时间">{{ formatDateTime(detail.createdAt) }}</el-descriptions-item>
-          <el-descriptions-item label="更新时间">{{ formatDateTime(detail.updatedAt) }}</el-descriptions-item>
+          <el-descriptions-item :label="t('cargo.users.column.lastUsed')">{{ formatDateTime(detail.lastUsedAt) }}</el-descriptions-item>
+          <el-descriptions-item :label="t('common.createdAt')">{{ formatDateTime(detail.createdAt) }}</el-descriptions-item>
+          <el-descriptions-item :label="t('common.updatedAt')">{{ formatDateTime(detail.updatedAt) }}</el-descriptions-item>
         </el-descriptions>
       </div>
     </el-drawer>
 
-    <el-dialog v-model="createVisible" title="新建 Cargo 用户" width="480px">
-      <el-form ref="createFormRef" :model="createForm" :rules="createRules" label-width="90px">
-        <el-form-item label="用户名" prop="username">
-          <el-input v-model="createForm.username" placeholder="字母、数字、下划线或连字符" />
+    <el-dialog v-model="createVisible" :title="t('cargo.users.createTitle')" width="480px">
+      <el-form ref="createFormRef" :model="createForm" :rules="createRules" label-width="auto">
+        <el-form-item :label="t('cargo.users.column.username')" prop="username">
+          <el-input v-model="createForm.username" :placeholder="t('cargo.users.usernamePlaceholder')" />
         </el-form-item>
-        <el-form-item label="描述" prop="description">
-          <el-input v-model="createForm.description" type="textarea" :rows="3" placeholder="可选" />
+        <el-form-item :label="t('cargo.users.column.description')" prop="description">
+          <el-input v-model="createForm.description" type="textarea" :rows="3" :placeholder="t('common.optional')" />
         </el-form-item>
       </el-form>
       <template #footer>
-        <el-button @click="createVisible = false">取消</el-button>
-        <el-button type="primary" :loading="submitting" @click="submitCreate">创建</el-button>
+        <el-button @click="createVisible = false">{{ t('common.cancel') }}</el-button>
+        <el-button type="primary" :loading="submitting" @click="submitCreate">{{ t('cargo.users.submitCreate') }}</el-button>
       </template>
     </el-dialog>
 
-    <el-dialog v-model="editVisible" title="更新描述" width="480px">
-      <el-form label-width="90px">
-        <el-form-item label="用户名">
+    <el-dialog v-model="editVisible" :title="t('cargo.users.editTitle')" width="480px">
+      <el-form label-width="auto">
+        <el-form-item :label="t('cargo.users.column.username')">
           <el-input :model-value="editUsername" disabled />
         </el-form-item>
-        <el-form-item label="描述">
+        <el-form-item :label="t('cargo.users.column.description')">
           <el-input v-model="editDescription" type="textarea" :rows="3" />
         </el-form-item>
       </el-form>
       <template #footer>
-        <el-button @click="editVisible = false">取消</el-button>
-        <el-button type="primary" :loading="submitting" @click="submitEdit">保存</el-button>
+        <el-button @click="editVisible = false">{{ t('common.cancel') }}</el-button>
+        <el-button type="primary" :loading="submitting" @click="submitEdit">{{ t('common.save') }}</el-button>
       </template>
     </el-dialog>
   </div>
 </template>
 
 <script setup lang="ts">
-import { onMounted, reactive, ref } from 'vue';
+import { computed, onMounted, reactive, ref } from 'vue';
+import { useI18n } from 'vue-i18n';
 import { ElMessage, ElMessageBox, type FormInstance, type FormRules } from 'element-plus';
 import PanelHeading from '@/components/PanelHeading.vue';
 import {
@@ -121,6 +122,8 @@ import { formatDateTime, truncate } from '@/utils/format';
 
 defineOptions({ name: 'CargoUsersPage' });
 
+const { t } = useI18n();
+
 const loading = ref(false);
 const submitting = ref(false);
 const rows = ref<CargoUserResponse[]>([]);
@@ -131,12 +134,12 @@ const size = ref(20);
 const createVisible = ref(false);
 const createFormRef = ref<FormInstance>();
 const createForm = reactive({ username: '', description: '' });
-const createRules: FormRules = {
+const createRules = computed<FormRules>(() => ({
   username: [
-    { required: true, message: '请输入用户名', trigger: 'blur' },
-    { pattern: /^[a-zA-Z0-9_-]{3,128}$/, message: '仅允许字母、数字、下划线、连字符，长度 3-128', trigger: 'blur' }
+    { required: true, message: t('cargo.users.usernameRequired'), trigger: 'blur' },
+    { pattern: /^[a-zA-Z0-9_-]{3,128}$/, message: t('cargo.users.usernamePattern'), trigger: 'blur' }
   ]
-};
+}));
 
 const editVisible = ref(false);
 const editUsername = ref('');
@@ -187,10 +190,12 @@ async function submitCreate(): Promise<void> {
   try {
     const created = await createCargoUser({ ...createForm });
     createVisible.value = false;
-    ElMessage.success('用户已创建');
-    await ElMessageBox.alert(`令牌：${created.token ?? '-'}\n请立即保存，之后列表中不再展示。`, 'Cargo 用户令牌', {
-      confirmButtonText: '我已保存'
-    });
+    ElMessage.success(t('cargo.users.created'));
+    await ElMessageBox.alert(
+      t('cargo.users.tokenAlertBody', { token: created.token ?? '-' }),
+      t('cargo.users.tokenAlertTitle'),
+      { confirmButtonText: t('cargo.users.saved') }
+    );
     await load();
   } finally {
     submitting.value = false;
@@ -210,7 +215,7 @@ async function submitEdit(): Promise<void> {
   try {
     await updateCargoUser(editUsername.value, editDescription.value);
     editVisible.value = false;
-    ElMessage.success('描述已更新');
+    ElMessage.success(t('cargo.users.descriptionUpdated'));
     await load();
   } finally {
     submitting.value = false;
@@ -219,9 +224,13 @@ async function submitEdit(): Promise<void> {
 
 /** 重置令牌。 */
 async function regenerate(row: CargoUserResponse): Promise<void> {
-  await ElMessageBox.confirm(`确认重置 ${row.username} 的令牌？旧令牌将立即失效。`, '重置令牌', { type: 'warning' });
+  await ElMessageBox.confirm(t('cargo.users.confirmReset', { username: row.username }), t('cargo.users.resetTitle'), {
+    type: 'warning'
+  });
   const result = await regenerateCargoUserToken(row.username);
-  await ElMessageBox.alert(`新令牌：${result.token ?? '-'}`, '令牌已重置', { confirmButtonText: '我已保存' });
+  await ElMessageBox.alert(t('cargo.users.newTokenBody', { token: result.token ?? '-' }), t('cargo.users.newTokenTitle'), {
+    confirmButtonText: t('cargo.users.saved')
+  });
   await load();
 }
 
@@ -232,15 +241,17 @@ async function toggle(row: CargoUserResponse, enable: boolean): Promise<void> {
   } else {
     await disableCargoUser(row.username);
   }
-  ElMessage.success(enable ? '已启用' : '已停用');
+  ElMessage.success(enable ? t('cargo.users.enabledDone') : t('cargo.users.disabledDone'));
   await load();
 }
 
 /** 删除用户。 */
 async function remove(row: CargoUserResponse): Promise<void> {
-  await ElMessageBox.confirm(`确认删除用户 ${row.username}？`, '删除用户', { type: 'warning' });
+  await ElMessageBox.confirm(t('cargo.users.confirmDelete', { username: row.username }), t('cargo.users.deleteTitle'), {
+    type: 'warning'
+  });
   await deleteCargoUser(row.username);
-  ElMessage.success('已删除');
+  ElMessage.success(t('cargo.users.deleted'));
   await load();
 }
 

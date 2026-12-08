@@ -1,0 +1,72 @@
+export default {
+  'system.metrics.title': 'Metrics',
+  'system.metrics.description':
+    'Request metrics are accumulated in real time by the middleware (60-second sliding window); host metrics are sampled periodically by a background task at sample_interval_ms. The snapshot does not include the current request.',
+  'system.metrics.autoRefresh': 'Auto refresh',
+  'system.metrics.hostUnavailable':
+    'Host metrics unavailable (sysinfo initialization failed or the current platform is restricted); request metrics remain valid.',
+  'system.metrics.cpuUsage': 'CPU usage',
+  'system.metrics.coreHint': '{logical} logical cores / {physical} physical cores',
+  'system.metrics.memory': 'Host memory',
+  'system.metrics.memoryTotal': '{total} in total',
+  'system.metrics.loadOneMinute': 'System load (1 minute)',
+  'system.metrics.loadHint': '5 minutes {five} / 15 minutes {fifteen}',
+  'system.metrics.qps': 'QPS',
+  'system.metrics.qpsHint': '{count} requests within a {seconds} second window',
+  'system.metrics.windowErrorRate': 'Window error rate',
+  'system.metrics.windowErrorHint': '{count} 4xx/5xx responses',
+  'system.metrics.avgLatency': 'Average latency',
+  'system.metrics.maxLatencyHint': 'Peak {value} ms',
+  'system.metrics.inFlight': 'In flight',
+  'system.metrics.inFlightHint': 'Requests in flight when the snapshot was taken',
+  'system.metrics.uptime': 'Process uptime',
+  'system.metrics.startedAtHint': 'Started at {time}',
+  'system.metrics.footer': 'Last sampled {sampled}; page refreshed at {loaded}.',
+
+  'system.metrics.requestsTitle': 'Request metrics',
+  'system.metrics.requestsDescription':
+    'Window metrics expire on a 60-second sliding window; cumulative metrics count from process start and reset after a restart.',
+  'system.metrics.windowRequests': 'Window requests',
+  'system.metrics.windowErrors': 'Window failures',
+  'system.metrics.totalRequests': 'Total requests',
+  'system.metrics.totalErrors': 'Total failures',
+  'system.metrics.totalErrorRate': 'Total error rate',
+  'system.metrics.clientErrors': 'Client errors 4xx',
+  'system.metrics.serverErrors': 'Server errors 5xx',
+  'system.metrics.maxLatency': 'Max latency',
+
+  'system.metrics.perCoreTitle': 'Per-core usage',
+  'system.metrics.perCoreDescription':
+    'Readings come from the latest background sample; sysinfo reports CPU usage as the difference between two samples, and the first cycle after process start is an average.',
+  'system.metrics.noCoreData': 'No core readings available.',
+
+  'system.metrics.disksTitle': 'Disk capacity',
+  'system.metrics.disksDescription':
+    'Enumerates every mount point; inside a container this usually includes all host mount points. Capacity only, no IOPS or throughput.',
+  'system.metrics.mountPoint': 'Mount point',
+  'system.metrics.device': 'Device',
+  'system.metrics.fileSystem': 'File system',
+  'system.metrics.kind': 'Type',
+  'system.metrics.totalCapacity': 'Total capacity',
+  'system.metrics.used': 'Used',
+  'system.metrics.available': 'Available',
+  'system.metrics.usagePercent': 'Usage',
+  'system.metrics.noDisks': 'No disk information collected.',
+
+  'system.metrics.hostTitle': 'Host information',
+  'system.metrics.hostDescription': 'Static system information that does not change with runtime state.',
+  'system.metrics.hostName': 'Host name',
+  'system.metrics.osName': 'Operating system',
+  'system.metrics.osVersion': 'OS version',
+  'system.metrics.kernelVersion': 'Kernel version',
+  'system.metrics.cpuArch': 'CPU architecture',
+  'system.metrics.platform': 'Platform',
+  'system.metrics.hostUptime': 'Host uptime',
+  'system.metrics.swapTotal': 'Swap total',
+  'system.metrics.swapUsed': 'Swap used',
+
+  'system.metrics.duration.daysHours': '{days}d {hours}h',
+  'system.metrics.duration.hoursMinutes': '{hours}h {minutes}m',
+  'system.metrics.duration.minutesSeconds': '{minutes}m {seconds}s',
+  'system.metrics.duration.seconds': '{seconds}s'
+};

@@ -1,4 +1,5 @@
 /** 分片上传共用的并发与重试逻辑：Cargo 仓库包与 rustup 分卷复用同一套策略。 */
+import { translate } from '@/i18n';
 
 /** 分片并发上传数：弱网下单连接跑不满带宽，3 路足够且不会把上行塞死。 */
 export const DEFAULT_UPLOAD_CONCURRENCY = 3;
@@ -34,12 +35,12 @@ export function isRetryable(error: unknown): boolean {
 export function sleep(ms: number, signal?: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) {
-      reject(new DOMException('上传已取消', 'AbortError'));
+      reject(new DOMException(translate('common.canceledUpload'), 'AbortError'));
       return;
     }
     const onAbort = () => {
       window.clearTimeout(timer);
-      reject(new DOMException('上传已取消', 'AbortError'));
+      reject(new DOMException(translate('common.canceledUpload'), 'AbortError'));
     };
     const timer = window.setTimeout(() => {
       signal?.removeEventListener('abort', onAbort);
@@ -53,14 +54,14 @@ export function sleep(ms: number, signal?: AbortSignal): Promise<void> {
 export function describeChunkError(error: unknown, chunkIndex: number): Error {
   const response = (error as { response?: { status?: number; data?: unknown } })?.response;
   const status = response?.status;
-  const detail = (error as Error)?.message ?? '未知错误';
+  const detail = (error as Error)?.message ?? translate('common.unknownError');
   if (status === 408) {
-    return new Error(`第 ${chunkIndex + 1} 个分片上传超时，请检查网络或调大 chunk_upload.request_timeout_ms`);
+    return new Error(translate('common.upload.chunkTimeout', { index: chunkIndex + 1 }));
   }
   if (status) {
-    return new Error(`第 ${chunkIndex + 1} 个分片上传失败（HTTP ${status}）：${detail}`);
+    return new Error(translate('common.upload.chunkHttp', { index: chunkIndex + 1, status, detail }));
   }
-  return new Error(`第 ${chunkIndex + 1} 个分片上传失败：${detail}`);
+  return new Error(translate('common.upload.chunkFailed', { index: chunkIndex + 1, detail }));
 }
 
 /**
@@ -78,7 +79,7 @@ export async function retryChunk<T>(
   const retryLimit = options.retryLimit ?? DEFAULT_RETRY_LIMIT;
   for (let attempt = 0; ; attempt += 1) {
     if (options.signal?.aborted) {
-      throw new DOMException('上传已取消', 'AbortError');
+      throw new DOMException(translate('common.canceledUpload'), 'AbortError');
     }
     try {
       return await task();
