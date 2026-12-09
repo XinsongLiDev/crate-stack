@@ -23,7 +23,7 @@
         <el-table-column :label="t('system.roles.column.role')" min-width="200">
           <template #default="{ row }">
             <div class="role-cell">
-              <span class="role-name">{{ row.name }}</span>
+              <span class="role-name">{{ roleName(row) }}</span>
               <span class="mono text-muted">{{ row.code }}</span>
             </div>
           </template>
@@ -36,10 +36,12 @@
         <el-table-column :label="t('system.roles.column.level')" width="140">
           <template #default="{ row }">{{ levelLabel(row.level) }}</template>
         </el-table-column>
-        <el-table-column :label="t('system.roles.column.permissionCount')" width="100">
+        <el-table-column :label="t('system.roles.column.permissionCount')" width="120">
           <template #default="{ row }">{{ row.permissions.length }}</template>
         </el-table-column>
-        <el-table-column prop="description" :label="t('common.description')" min-width="200" show-overflow-tooltip />
+        <el-table-column :label="t('common.description')" min-width="200" show-overflow-tooltip>
+          <template #default="{ row }">{{ roleDescription(row) || '-' }}</template>
+        </el-table-column>
         <el-table-column :label="t('common.updatedAt')" width="170">
           <template #default="{ row }">{{ formatDateTime(row.updatedAt) }}</template>
         </el-table-column>
@@ -74,12 +76,12 @@
         </el-form-item>
         <el-form-item :label="t('system.roles.permission')">
           <p v-if="permissionsLocked" class="field-hint">{{ t('system.roles.permissionLocked') }}</p>
-          <div v-for="group in permissionGroups" :key="group.category" class="permission-group">
-            <div class="permission-group-title">{{ group.category }}</div>
+          <div v-for="group in permissionGroups" :key="group.categoryCode" class="permission-group">
+            <div class="permission-group-title">{{ categoryLabel(group.categoryCode) }}</div>
             <el-checkbox-group v-model="form.permissions" :disabled="permissionsLocked">
               <el-checkbox v-for="item in group.items" :key="item.code" :value="item.code">
-                <span>{{ item.name }}</span>
-                <span class="text-muted permission-desc">{{ item.description }}</span>
+                <span>{{ permissionName(item) }}</span>
+                <span class="text-muted permission-desc">{{ permissionDescription(item) }}</span>
               </el-checkbox>
             </el-checkbox-group>
           </div>
@@ -98,10 +100,10 @@
           <el-descriptions-item :label="t('system.roles.column.level')">{{ levelLabel(detail.level) }}</el-descriptions-item>
           <el-descriptions-item :label="t('system.roles.column.permissionCount')">{{ detail.permissions.length }}</el-descriptions-item>
         </el-descriptions>
-        <div v-for="group in detailGroups" :key="group.category" class="permission-group">
-          <div class="permission-group-title">{{ group.category }}</div>
+        <div v-for="group in detailGroups" :key="group.categoryCode" class="permission-group">
+          <div class="permission-group-title">{{ categoryLabel(group.categoryCode) }}</div>
           <div class="permission-list">
-            <el-tag v-for="item in group.items" :key="item.code" type="success" effect="plain">{{ item.name }}</el-tag>
+            <el-tag v-for="item in group.items" :key="item.code" type="success" effect="plain">{{ permissionName(item) }}</el-tag>
           </div>
         </div>
         <el-empty v-if="detailGroups.length === 0" :description="t('system.roles.drawerEmpty')" />
@@ -124,6 +126,7 @@ import {
 } from '@/api/adminRole';
 import type { AdminPermissionView, AdminRoleView } from '@/api/types';
 import { formatDateTime } from '@/utils/format';
+import { roleDescriptionOf, roleNameOf } from '@/utils/adminRoleLabel';
 
 defineOptions({ name: 'RolesPage' });
 
@@ -168,7 +171,7 @@ const detail = ref<AdminRoleView | null>(null);
 
 /** 权限抽屉标题。 */
 const drawerTitle = computed(() =>
-  detail.value ? t('system.roles.drawerTitleNamed', { name: detail.value.name }) : t('system.roles.drawerTitle')
+  detail.value ? t('system.roles.drawerTitleNamed', { name: roleName(detail.value) }) : t('system.roles.drawerTitle')
 );
 
 /** 详情抽屉中按分组展示该角色已持有的权限。 */
@@ -180,18 +183,49 @@ const detailGroups = computed(() => {
   return groupPermissions(permissions.value.filter((item) => owned.has(item.code)));
 });
 
-/** 按 category 聚合权限条目。 */
-function groupPermissions(items: AdminPermissionView[]): Array<{ category: string; items: AdminPermissionView[] }> {
-  const groups: Array<{ category: string; items: AdminPermissionView[] }> = [];
+/** 按后端下发的不变分组键聚合权限条目，顺序沿用后端返回顺序。 */
+function groupPermissions(items: AdminPermissionView[]): Array<{ categoryCode: string; items: AdminPermissionView[] }> {
+  const groups: Array<{ categoryCode: string; items: AdminPermissionView[] }> = [];
   for (const item of items) {
-    const existing = groups.find((group) => group.category === item.category);
+    const existing = groups.find((group) => group.categoryCode === item.categoryCode);
     if (existing) {
       existing.items.push(item);
     } else {
-      groups.push({ category: item.category, items: [item] });
+      groups.push({ categoryCode: item.categoryCode, items: [item] });
     }
   }
   return groups;
+}
+
+/** 分组标题按 categoryCode 本地化；未知分组退回原始键，便于发现后端新增分组未补文案。 */
+function categoryLabel(categoryCode: string): string {
+  const key = `system.roles.category.${categoryCode}`;
+  const label = t(key);
+  return label === key ? categoryCode : label;
+}
+
+/** 权限短名：优先用本地化文案，缺失时退回后端下发的稳定英文名。 */
+function permissionName(item: AdminPermissionView): string {
+  const key = `system.roles.permission.${item.code}.name`;
+  const label = t(key);
+  return label === key ? item.name : label;
+}
+
+/** 权限说明：只来自语言包，后端不再下发展示文案。 */
+function permissionDescription(item: AdminPermissionView): string {
+  const key = `system.roles.permission.${item.code}.desc`;
+  const label = t(key);
+  return label === key ? '' : label;
+}
+
+/** 角色名称：内置角色未被改名时按当前语言展示。 */
+function roleName(row: AdminRoleView): string {
+  return roleNameOf(row.code, row.name);
+}
+
+/** 角色说明：规则同 roleName。 */
+function roleDescription(row: AdminRoleView): string {
+  return roleDescriptionOf(row.code, row.description);
 }
 
 /** 访问级别文本。 */

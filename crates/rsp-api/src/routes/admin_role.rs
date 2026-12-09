@@ -115,7 +115,7 @@ pub fn routes() -> DocumentedRoutes {
                 "listAdminPermissions",
                 "管理端角色",
                 "列出权限目录",
-                "返回全部业务权限的 code、名称、所属分组与说明，用于角色编辑时的勾选项。",
+                "返回全部业务权限的 code、稳定名称与分组键（categoryCode），用于角色编辑时的勾选项；分组标题与权限说明由前端按 code 本地化，响应不含展示文案。",
                 vec![],
                 None,
                 with_ok(ok(Some(array(reference("AdminPermissionView"))))),
@@ -198,8 +198,7 @@ async fn permissions(State(_state): State<Arc<AppState>>) -> Json<ApiResult<Vec<
         .map(|permission| PermissionView {
             code: permission.code(),
             name: permission.name(),
-            category: permission.category(),
-            description: permission.description(),
+            category_code: permission.category_code(),
         })
         .collect();
     Json(ApiResult::ok(items, current_request_id().into_string()))
@@ -213,10 +212,8 @@ struct PermissionView {
     code: i32,
     /// 稳定名称。
     name: &'static str,
-    /// 所属分组。
-    category: &'static str,
-    /// 中文说明。
-    description: &'static str,
+    /// 所属分组的稳定键（repository / cargo / rustup / operations / integration / identity）。
+    category_code: &'static str,
 }
 
 /// 构造角色业务服务。

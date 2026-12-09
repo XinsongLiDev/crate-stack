@@ -64,6 +64,17 @@ export function translate(key: string, named?: Record<string, unknown>): string 
   return named ? i18n.global.t(key, named) : i18n.global.t(key);
 }
 
+/**
+ * 读取指定语言的文案，用于比对数据库里由后端播种的默认值。
+ *
+ * vue-i18n 在 flatJson 下同时维护扁平键与嵌套树，直接取 message 对象不可靠；
+ * 这里走 t() 的显式 locale 选项，键缺失时返回键本身，据此判定为 null。
+ */
+export function messageIn(locale: AppLocale, key: string): string | null {
+  const value = i18n.global.t(key, {}, { locale });
+  return value === key ? null : value;
+}
+
 /** 当前语言。 */
 export function currentLocale(): AppLocale {
   return i18n.global.locale.value as AppLocale;

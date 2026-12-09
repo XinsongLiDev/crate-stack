@@ -91,6 +91,8 @@ src/views/       按业务域分目录的页面
 - 版本目录的候选列表按需加载：页面首次打开对话框时调用一次并缓存到页面内（如 `versionsLoaded` 标志），不要在每次开对话框时重复请求上百条记录。
 - 轮询统一使用 `window.setInterval` + `onBeforeUnmount` 清理，禁止遗留定时器。
 - 长时间运行的操作必须给出进度或状态反馈，失败必须展示后端 `ProblemDetail` 的错误码与 `requestId`：页面用 `src/api/http.ts` 的 `extractProblem(error)` 取 `{code, requestId, message}` 并渲染在结果区，全局拦截器只负责弹短提示。
+- 后端只下发稳定键、不下发展示文案的字段（如权限目录的 `categoryCode`、权限 `name`），页面必须按 code 走语言包渲染（`system.roles.permission.<code>.name|desc`、`system.roles.category.<key>`），不要退回显示英文标识当作文案。
+- 数据库里的用户数据（如 `admin_role.name/description`）由后端用中文播种时，展示层按「值仍等于默认值才本地化」处理：默认值从 `src/i18n` 的 `messageIn('zh-CN', key)` 取，统一走 `src/utils/adminRoleLabel.ts` 的 `roleNameOf` / `roleDescriptionOf`，禁止在页面里重复实现或直接翻译用户改过的名字。
 - 服务端下发的能力布尔值（如本地扫描的 `storageRootExists` / `hasCargoDir` / `hasRustupDir`）必须用于按钮的 `:disabled` 与前置说明，不要让用户先撞一次 4xx 才知道条件不满足。
 
 ## 访问级别与菜单过滤

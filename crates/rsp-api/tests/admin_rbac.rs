@@ -209,4 +209,10 @@ async fn permission_catalog_is_exposed() {
     assert_eq!(items.len(), Permission::ALL.len());
     assert_eq!(items[0]["name"], "REPOSITORY_READ");
     assert_eq!(items[0]["code"], Permission::RepositoryRead.code());
+    // 响应只下发稳定键，展示文案由前端按 code 本地化。
+    assert_eq!(items[0]["categoryCode"], "repository");
+    assert!(items[0].get("description").is_none());
+    let last = &items[items.len() - 1];
+    assert_eq!(last["code"], Permission::RoleWrite.code());
+    assert_eq!(last["categoryCode"], "identity");
 }

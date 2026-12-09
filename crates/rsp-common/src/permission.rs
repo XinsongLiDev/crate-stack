@@ -131,44 +131,18 @@ impl Permission {
         }
     }
 
-    /// 中文说明，供角色编辑界面展示。
-    pub const fn description(self) -> &'static str {
-        match self {
-            Self::RepositoryRead => "查看仓库与代理源配置",
-            Self::RepositoryWrite => "新增、修改、删除仓库与代理源",
-            Self::CargoUserRead => "查看 Cargo 用户",
-            Self::CargoUserWrite => "管理 Cargo 用户与其发布令牌",
-            Self::CargoRepositoryRead => "查看 Cargo 仓库导入导出任务",
-            Self::CargoRepositoryWrite => "执行 Cargo 仓库导入导出与本地打包",
-            Self::RustupRead => "查看 rustup 快照、通道与同步任务",
-            Self::RustupWrite => "触发 rustup 同步、修改通道指针",
-            Self::RustupRepositoryRead => "查看 rustup 仓库导入导出任务",
-            Self::RustupRepositoryWrite => "执行 rustup 仓库导入导出与上传会话",
-            Self::JobRead => "查看任务中心",
-            Self::JobWrite => "取消、重试任务",
-            Self::SystemRead => "查看仪表盘、指标、内存、日志与网络探测",
-            Self::ScanWrite => "触发本地扫描",
-            Self::ArtifactRead => "查看制品",
-            Self::ArtifactWrite => "删除或登记制品",
-            Self::WebhookRead => "查看 Webhook 端点与投递记录",
-            Self::WebhookWrite => "管理 Webhook 端点与重投",
-            Self::ChunkUpload => "使用分片上传会话",
-            Self::UserRead => "查看管理端用户",
-            Self::UserWrite => "新增、修改、停用、删除管理端用户",
-            Self::RoleRead => "查看角色",
-            Self::RoleWrite => "新增、修改、删除角色",
-        }
-    }
-
-    /// 所属业务域，供前端分组展示。
-    pub const fn category(self) -> &'static str {
+    /// 所属业务域的稳定键，供前端按语言渲染分组标题。
+    ///
+    /// 返回值同时是前端 i18n 键 `system.roles.category.<key>` 的后缀，
+    /// 因此禁止改写已有取值；新增业务域时同时补两份语言包。
+    pub const fn category_code(self) -> &'static str {
         match self.code() / 100 {
-            1 => "仓库与代理",
-            2 => "Cargo",
-            3 => "Rustup",
-            4 => "运维",
-            5 => "配置与集成",
-            _ => "用户与角色",
+            1 => "repository",
+            2 => "cargo",
+            3 => "rustup",
+            4 => "operations",
+            5 => "integration",
+            _ => "identity",
         }
     }
 
@@ -261,6 +235,28 @@ mod tests {
         names.sort_unstable();
         names.dedup();
         assert_eq!(names.len(), Permission::ALL.len());
+    }
+
+    #[test]
+    fn category_codes_are_stable_keys() {
+        // 前端按 system.roles.category.<key> 渲染分组标题，键集合必须与这里一致。
+        let allowed = [
+            "repository",
+            "cargo",
+            "rustup",
+            "operations",
+            "integration",
+            "identity",
+        ];
+        let mut seen = Vec::new();
+        for permission in Permission::ALL {
+            let code = permission.category_code();
+            assert!(allowed.contains(&code), "未知分组键 {code}");
+            if !seen.contains(&code) {
+                seen.push(code);
+            }
+        }
+        assert_eq!(seen.len(), allowed.len(), "六个业务域都应至少有一条权限");
     }
 
     #[test]

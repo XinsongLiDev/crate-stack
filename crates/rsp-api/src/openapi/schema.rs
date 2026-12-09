@@ -524,10 +524,9 @@ fn admin_permission_view() -> RefOr<Schema> {
         &[
             ("code", integer()),
             ("name", string()),
-            ("category", string()),
-            ("description", string()),
+            ("categoryCode", string()),
         ],
-        &["code", "name", "category", "description"],
+        &["code", "name", "categoryCode"],
     )
 }
 

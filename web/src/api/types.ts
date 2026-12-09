@@ -1255,12 +1255,12 @@ export interface AdminRoleUpdateRequest {
   permissions?: number[];
 }
 
-/** 权限目录条目。 */
+/** 权限目录条目；分组标题与说明由前端按 code 本地化，后端只下发稳定键。 */
 export interface AdminPermissionView {
   code: number;
   name: string;
-  category: string;
-  description: string;
+  /** 分组键：repository / cargo / rustup / operations / integration / identity。 */
+  categoryCode: string;
 }
 
 /** 管理端用户。 */

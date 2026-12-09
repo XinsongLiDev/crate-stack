@@ -23,7 +23,7 @@
         </el-table-column>
         <el-table-column :label="t('system.users.role')" min-width="160">
           <template #default="{ row }">
-            <el-tag effect="plain">{{ row.roleName || row.roleCode }}</el-tag>
+            <el-tag effect="plain">{{ roleNameOf(row.roleCode, row.roleName) }}</el-tag>
           </template>
         </el-table-column>
         <el-table-column :label="t('common.status')" width="100">
@@ -78,7 +78,7 @@
             <el-option
               v-for="role in roles"
               :key="role.code"
-              :label="t('system.users.roleOption', { name: role.name, code: role.code })"
+              :label="t('system.users.roleOption', { name: roleNameOf(role.code, role.name), code: role.code })"
               :value="role.code"
             />
           </el-select>
@@ -109,7 +109,7 @@
             <el-option
               v-for="role in roles"
               :key="role.code"
-              :label="t('system.users.roleOption', { name: role.name, code: role.code })"
+              :label="t('system.users.roleOption', { name: roleNameOf(role.code, role.name), code: role.code })"
               :value="role.code"
             />
           </el-select>
@@ -159,6 +159,7 @@ import {
 } from '@/api/adminUser';
 import type { AdminRoleView, AdminUserView } from '@/api/types';
 import { formatDateTime } from '@/utils/format';
+import { roleNameOf } from '@/utils/adminRoleLabel';
 
 defineOptions({ name: 'UsersPage' });
 

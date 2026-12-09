@@ -32,35 +32,44 @@
 权限是稳定 int code，按域分段：100 仓库与代理、200 Cargo、300 Rustup、400 运维、
 500 配置与集成、600 用户与角色。**新增权限只能在对应域末位追加**，禁止插入中间或复用已废弃编号。
 
-| code | 名称 | 分组 | 说明 |
+| code | 名称 | 分组键 `categoryCode` | 说明（前端文案键） |
 | --- | --- | --- | --- |
-| 101 | `REPOSITORY_READ` | 仓库与代理 | 查看仓库与代理源配置 |
-| 102 | `REPOSITORY_WRITE` | 仓库与代理 | 新增、修改、删除仓库与代理源 |
-| 201 | `CARGO_USER_READ` | Cargo | 查看 Cargo 用户 |
-| 202 | `CARGO_USER_WRITE` | Cargo | 管理 Cargo 用户与其发布令牌 |
-| 211 | `CARGO_REPOSITORY_READ` | Cargo | 查看 Cargo 仓库导入导出任务与版本 |
-| 212 | `CARGO_REPOSITORY_WRITE` | Cargo | 执行 Cargo 仓库导入导出、版本发布与索引重建 |
-| 301 | `RUSTUP_READ` | Rustup | 查看 rustup 快照、通道与同步任务 |
-| 302 | `RUSTUP_WRITE` | Rustup | 触发 rustup 同步、修改通道指针 |
-| 311 | `RUSTUP_REPOSITORY_READ` | Rustup | 查看 rustup 仓库导入导出任务 |
-| 312 | `RUSTUP_REPOSITORY_WRITE` | Rustup | 执行 rustup 仓库导入导出与上传会话 |
-| 401 | `JOB_READ` | 运维 | 查看任务中心 |
-| 402 | `JOB_WRITE` | 运维 | 取消、重试任务 |
-| 411 | `SYSTEM_READ` | 运维 | 查看仪表盘、指标、内存、日志与网络探测 |
-| 412 | `SCAN_WRITE` | 运维 | 触发本地扫描 |
-| 421 | `ARTIFACT_READ` | 运维 | 查看制品 |
-| 422 | `ARTIFACT_WRITE` | 运维 | 删除或登记制品 |
-| 501 | `WEBHOOK_READ` | 配置与集成 | 查看 Webhook 端点与投递记录 |
-| 502 | `WEBHOOK_WRITE` | 配置与集成 | 管理 Webhook 端点、重投 |
-| 511 | `CHUNK_UPLOAD` | 配置与集成 | 使用分片上传会话 |
-| 601 | `USER_READ` | 用户与角色 | 查看管理端用户 |
-| 602 | `USER_WRITE` | 用户与角色 | 新增、修改、停用、删除管理端用户 |
-| 611 | `ROLE_READ` | 用户与角色 | 查看角色与权限目录 |
-| 612 | `ROLE_WRITE` | 用户与角色 | 新增、修改、删除角色 |
+| 101 | `REPOSITORY_READ` | `repository` | `system.roles.permission.101` |
+| 102 | `REPOSITORY_WRITE` | `repository` | `system.roles.permission.102` |
+| 201 | `CARGO_USER_READ` | `cargo` | `system.roles.permission.201` |
+| 202 | `CARGO_USER_WRITE` | `cargo` | `system.roles.permission.202` |
+| 211 | `CARGO_REPOSITORY_READ` | `cargo` | `system.roles.permission.211` |
+| 212 | `CARGO_REPOSITORY_WRITE` | `cargo` | `system.roles.permission.212` |
+| 301 | `RUSTUP_READ` | `rustup` | `system.roles.permission.301` |
+| 302 | `RUSTUP_WRITE` | `rustup` | `system.roles.permission.302` |
+| 311 | `RUSTUP_REPOSITORY_READ` | `rustup` | `system.roles.permission.311` |
+| 312 | `RUSTUP_REPOSITORY_WRITE` | `rustup` | `system.roles.permission.312` |
+| 401 | `JOB_READ` | `operations` | `system.roles.permission.401` |
+| 402 | `JOB_WRITE` | `operations` | `system.roles.permission.402` |
+| 411 | `SYSTEM_READ` | `operations` | `system.roles.permission.411` |
+| 412 | `SCAN_WRITE` | `operations` | `system.roles.permission.412` |
+| 421 | `ARTIFACT_READ` | `operations` | `system.roles.permission.421` |
+| 422 | `ARTIFACT_WRITE` | `operations` | `system.roles.permission.422` |
+| 501 | `WEBHOOK_READ` | `integration` | `system.roles.permission.501` |
+| 502 | `WEBHOOK_WRITE` | `integration` | `system.roles.permission.502` |
+| 511 | `CHUNK_UPLOAD` | `integration` | `system.roles.permission.511` |
+| 601 | `USER_READ` | `identity` | `system.roles.permission.601` |
+| 602 | `USER_WRITE` | `identity` | `system.roles.permission.602` |
+| 611 | `ROLE_READ` | `identity` | `system.roles.permission.611` |
+| 612 | `ROLE_WRITE` | `identity` | `system.roles.permission.612` |
+
+分组键与域前缀一一对应：`1xx` → `repository`、`2xx` → `cargo`、`3xx` → `rustup`、`4xx` → `operations`、`5xx` → `integration`、`6xx` → `identity`，
+由 `Permission::category_code()` 返回，取值一旦发布不得改写。
 
 权限在 JSON 里是升序 int code 数组（如 `[101,401,411]`），落库为 `admin_role.permissions_json`，
 进程内用 `PermissionSet`（64 位位图）判定 `contains`。未知 code 一律报
 `400` + `ADMIN_PERMISSION_INVALID`。
+
+`GET /api/admin/permissions` 返回 `{ code, name, categoryCode }` 三项，**不含任何展示文案**：
+`name` 是稳定英文标识（如 `REPOSITORY_READ`），`categoryCode` 是上表的分组键。
+分组标题、权限短名与说明都由前端按 `code` 从语言包取（`system.roles.category.<key>`、
+`system.roles.permission.<code>.name|desc`），因此新增权限必须同时补
+`web/src/i18n/locales/{zh-CN,en-US}/system-roles.ts` 的中英两份文案，否则页面会退回显示英文标识。
 
 ## 3. 内置角色与自定义角色
 
@@ -199,7 +208,8 @@ Cookie：`{cookie_name}=v1.{expires_at}.{hex(role_code)}.{hex(username)}.{hex(hm
 ## 8. 新增接口时怎么登记权限
 
 1. 在 `crates/rsp-common/src/permission.rs` 的 `Permission` 枚举对应域末位追加 code，
-   同时补 `category()`、`READ_ONLY` / `OPERATOR_SCOPE`（若属于只读或日常运维范围）。
+   同时补 `category_code()`（若跨入新域）、`READ_ONLY` / `OPERATOR_SCOPE`（若属于只读或日常运维范围），
+   并在前端两份 `system-roles.ts` 里补该 code 的名称与说明文案。
 2. 在 `crates/rsp-api/src/permission.rs` 的 `required_permission` 里登记新路径前缀与方法区分。
 3. 同步本文档第 2、7 节、[enums.md](enums.md) 的权限表与 `docs/protocols/api.md` 的端点行。
 4. 前端在 `web/src/router/index.ts` 为新页面声明 `meta.level`，写操作按钮用

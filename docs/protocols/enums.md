@@ -55,6 +55,10 @@
 | 611 | `ROLE_READ` | 查看角色 |
 | 612 | `ROLE_WRITE` | 新增、修改、删除角色 |
 
+上表的名称与说明是文档描述；接口 `GET /api/admin/permissions` 只下发 `code`、
+`name`（英文标识）与 `categoryCode`（分组键 `repository`/`cargo`/`rustup`/`operations`/`integration`/`identity`），
+分组标题与说明由前端按 code 本地化。
+
 内置角色的权限集合（`crates/rsp-common/src/permission.rs`）：
 
 | 内置角色 | 级别 | 权限数 | 权限范围 |
