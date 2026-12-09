@@ -71,6 +71,14 @@
 `system.roles.permission.<code>.name|desc`），因此新增权限必须同时补
 `web/src/i18n/locales/{zh-CN,en-US}/system-roles.ts` 的中英两份文案，否则页面会退回显示英文标识。
 
+角色编辑对话框把权限目录渲染成**两层勾选树**（对齐若依的角色权限分配交互）：根节点是
+`categoryCode` 对应的分组，叶子是权限本身。树只在前端按 `categoryCode` 聚合，后端不下发
+父子关系与排序；分组节点使用合成 key `group:<categoryCode>`，叶子节点 key 是权限 code 的字符串形式。
+勾选分组等于整组授权（父子联动打开时级联勾选/取消全部叶子），提交时**只取叶子**并还原成
+升序 int code 数组，因此 `group:*` 不会进入 `permissions`。关闭「父子联动」后分组节点退化为纯标题
+（不渲染勾选框），只能逐条勾选。`super_admin` 角色的整棵树禁用，编辑对话框顶部仍显示
+`system.roles.permissionLocked` 提示。
+
 ## 3. 内置角色与自定义角色
 
 启动时 `AdminRoleService::ensure_builtin_roles` 把三个内置角色写入 `admin_role`（已存在则不动）：

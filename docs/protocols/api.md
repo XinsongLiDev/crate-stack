@@ -32,8 +32,10 @@
 
 `GET /api/admin/permissions` 返回 `{ code, name, categoryCode }` 数组，不含展示文案：
 `name` 是稳定英文标识，`categoryCode` 取 `repository` / `cargo` / `rustup` / `operations` / `integration` / `identity`，
-分组标题与权限说明由前端语言包按 code 渲染。内置角色的 `name` / `description` 落库时是中文默认值，
-前端仅在库内值仍等于默认值时才按当前语言覆盖显示，管理员改名后照原样展示。
+分组标题与权限说明由前端语言包按 code 渲染。角色编辑对话框按 `categoryCode` 把这 23 条渲染成
+两层勾选树（分组 → 权限），勾选分组即整组授权，提交时只回传叶子权限码。内置角色的
+`name` / `description` 落库时是中文默认值，前端仅在库内值仍等于默认值时才按当前语言覆盖显示，
+管理员改名后照原样展示。
 
 ## AdminUserController
 

@@ -57,7 +57,8 @@
 
 上表的名称与说明是文档描述；接口 `GET /api/admin/permissions` 只下发 `code`、
 `name`（英文标识）与 `categoryCode`（分组键 `repository`/`cargo`/`rustup`/`operations`/`integration`/`identity`），
-分组标题与说明由前端按 code 本地化。
+分组标题与说明由前端按 code 本地化；角色编辑对话框以 `categoryCode` 为父节点、
+权限为叶子渲染两层勾选树，勾选父节点等于整组授权。
 
 内置角色的权限集合（`crates/rsp-common/src/permission.rs`）：
 

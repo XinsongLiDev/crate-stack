@@ -76,14 +76,38 @@
         </el-form-item>
         <el-form-item :label="t('system.roles.permission')">
           <p v-if="permissionsLocked" class="field-hint">{{ t('system.roles.permissionLocked') }}</p>
-          <div v-for="group in permissionGroups" :key="group.categoryCode" class="permission-group">
-            <div class="permission-group-title">{{ categoryLabel(group.categoryCode) }}</div>
-            <el-checkbox-group v-model="form.permissions" :disabled="permissionsLocked">
-              <el-checkbox v-for="item in group.items" :key="item.code" :value="item.code">
-                <span>{{ permissionName(item) }}</span>
-                <span class="text-muted permission-desc">{{ permissionDescription(item) }}</span>
-              </el-checkbox>
-            </el-checkbox-group>
+          <div class="permission-tree-toolbar">
+            <el-checkbox v-model="expandAll" @change="onToggleExpand">{{ t('system.roles.tree.expandAll') }}</el-checkbox>
+            <el-checkbox v-model="checkAll" :disabled="permissionsLocked" @change="onToggleCheckAll">
+              {{ t('system.roles.tree.checkAll') }}
+            </el-checkbox>
+            <el-checkbox v-model="linkage" :disabled="permissionsLocked" @change="onToggleLinkage">
+              {{ t('system.roles.tree.linkage') }}
+            </el-checkbox>
+            <span class="permission-tree-count">
+              {{ t('system.roles.tree.selected', { selected: form.permissions.length, total: permissions.length }) }}
+            </span>
+          </div>
+          <div class="permission-tree">
+            <el-tree
+              ref="treeRef"
+              :data="permissionTree"
+              :props="treeProps"
+              node-key="key"
+              show-checkbox
+              :indent="0"
+              :default-expand-all="expandAll"
+              empty-text=" "
+              @check="onTreeCheck"
+            >
+              <template #default="{ data }">
+                <div class="permission-node" :class="{ 'is-group': !!data.children }">
+                  <span class="permission-node-name">{{ data.label }}</span>
+                  <span v-if="data.children" class="permission-node-meta">{{ groupSelected(data) }}/{{ data.children.length }}</span>
+                  <span v-else class="permission-node-desc">{{ data.description }}</span>
+                </div>
+              </template>
+            </el-tree>
           </div>
         </el-form-item>
       </el-form>
@@ -100,22 +124,33 @@
           <el-descriptions-item :label="t('system.roles.column.level')">{{ levelLabel(detail.level) }}</el-descriptions-item>
           <el-descriptions-item :label="t('system.roles.column.permissionCount')">{{ detail.permissions.length }}</el-descriptions-item>
         </el-descriptions>
-        <div v-for="group in detailGroups" :key="group.categoryCode" class="permission-group">
-          <div class="permission-group-title">{{ categoryLabel(group.categoryCode) }}</div>
-          <div class="permission-list">
-            <el-tag v-for="item in group.items" :key="item.code" type="success" effect="plain">{{ permissionName(item) }}</el-tag>
-          </div>
+        <div v-if="!drawerEmpty" class="permission-tree permission-tree--readonly">
+          <el-tree :data="detailTree" :props="treeProps" node-key="key" default-expand-all :indent="0" :expand-on-click-node="false" empty-text=" ">
+            <template #default="{ data }">
+              <div class="permission-node" :class="{ 'is-group': !!data.children, 'is-owned': !data.children && detailOwned.has(data.code) }">
+                <template v-if="data.children">
+                  <span class="permission-node-name">{{ data.label }}</span>
+                  <span class="permission-node-meta">{{ groupSelected(data) }}/{{ data.children.length }}</span>
+                </template>
+                <template v-else>
+                  <el-icon class="permission-node-icon"><Check v-if="detailOwned.has(data.code)" /><Minus v-else /></el-icon>
+                  <span class="permission-node-name">{{ data.label }}</span>
+                  <span class="permission-node-desc">{{ data.description }}</span>
+                </template>
+              </div>
+            </template>
+          </el-tree>
         </div>
-        <el-empty v-if="detailGroups.length === 0" :description="t('system.roles.drawerEmpty')" />
+        <el-empty v-else :description="t('system.roles.drawerEmpty')" />
       </div>
     </el-drawer>
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue';
+import { computed, nextTick, onMounted, reactive, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
-import { ElMessage, ElMessageBox, type FormInstance, type FormRules } from 'element-plus';
+import { ElMessage, ElMessageBox, type FormInstance, type FormRules, type TreeInstance } from 'element-plus';
 import PanelHeading from '@/components/PanelHeading.vue';
 import {
   createAdminRole,
@@ -163,8 +198,34 @@ const builtinLevelLocked = computed(() => editing.value && rows.value.some((row)
 /** 超级用户角色的权限不可裁剪。 */
 const permissionsLocked = computed(() => form.code === 'super_admin');
 
-/** 权限目录按分组聚合，顺序沿用后端返回顺序。 */
-const permissionGroups = computed(() => groupPermissions(permissions.value));
+/** 权限树节点：分组节点带 children，叶子节点是权限本身。 */
+interface PermissionNode {
+  key: string;
+  label: string;
+  description: string;
+  code?: number;
+  children?: PermissionNode[];
+  scope: 'form' | 'detail';
+}
+
+const treeRef = ref<TreeInstance>();
+/** 展开/折叠全部节点。 */
+const expandAll = ref(true);
+/** 全选状态，随树勾选结果同步。 */
+const checkAll = ref(false);
+/** 父子联动：勾选分组等于整组授权，关闭后分组只作视觉分组。 */
+const linkage = ref(true);
+
+/** 关闭父子联动时把分组节点降级为纯标题：隐藏其勾选框，只能逐条勾选权限；超级用户角色整棵树不可编辑。 */
+const treeProps = computed(() => ({
+  label: 'label',
+  children: 'children',
+  disabled: () => permissionsLocked.value,
+  class: (data: PermissionNode) => (data.children && !linkage.value ? 'is-group-static' : '')
+}));
+
+/** 编辑表单的权限树，分组顺序沿用后端返回顺序。 */
+const permissionTree = computed(() => buildPermissionTree(permissions.value, 'form'));
 
 const permissionVisible = ref(false);
 const detail = ref<AdminRoleView | null>(null);
@@ -174,14 +235,89 @@ const drawerTitle = computed(() =>
   detail.value ? t('system.roles.drawerTitleNamed', { name: roleName(detail.value) }) : t('system.roles.drawerTitle')
 );
 
-/** 详情抽屉中按分组展示该角色已持有的权限。 */
-const detailGroups = computed(() => {
-  if (!detail.value) {
-    return [];
+/** 抽屉被勾选的权限集合。 */
+const detailOwned = computed(() => new Set(detail.value?.permissions ?? []));
+
+/** 抽屉的权限树：勾选态表示该角色持有的权限，未勾选的条目也展示以便对比。 */
+const detailTree = computed(() => buildPermissionTree(permissions.value, 'detail'));
+
+/** 抽屉空态：角色没有任何业务权限。 */
+const drawerEmpty = computed(() => !detail.value || detail.value.permissions.length === 0);
+
+/** 表单已勾选的权限集合。 */
+const formOwned = computed(() => new Set(form.permissions));
+
+/** 按分组把权限目录拼成两层树。 */
+function buildPermissionTree(items: AdminPermissionView[], scope: 'form' | 'detail'): PermissionNode[] {
+  return groupPermissions(items).map((group) => ({
+    key: `group:${group.categoryCode}`,
+    label: categoryLabel(group.categoryCode),
+    description: '',
+    scope,
+    children: group.items.map((item) => ({
+      key: String(item.code),
+      label: permissionName(item),
+      description: permissionDescription(item),
+      code: item.code,
+      scope
+    }))
+  }));
+}
+
+/** 分组节点上展示的「已选/总数」。 */
+function groupSelected(node: PermissionNode): number {
+  const owned = node.scope === 'detail' ? detailOwned.value : formOwned.value;
+  return (node.children ?? []).filter((child) => child.code !== undefined && owned.has(child.code)).length;
+}
+
+/** 把表单里的权限码写回树，分组半选状态由 el-tree 自行推导。 */
+async function syncFormTree(): Promise<void> {
+  await nextTick();
+  await nextTick();
+  const tree = treeRef.value;
+  if (!tree) {
+    return;
   }
-  const owned = new Set(detail.value.permissions);
-  return groupPermissions(permissions.value.filter((item) => owned.has(item.code)));
-});
+  tree.setCheckedKeys(form.permissions.map((code) => String(code)));
+  checkAll.value = permissions.value.length > 0 && form.permissions.length === permissions.value.length;
+}
+
+/** 树勾选变化时回写权限码：只取叶子节点，分组节点由后端按权限码校验。 */
+function onTreeCheck(): void {
+  const tree = treeRef.value;
+  if (!tree) {
+    return;
+  }
+  form.permissions = tree
+    .getCheckedKeys(true)
+    .map((key) => Number(key))
+    .filter((code) => Number.isInteger(code));
+  checkAll.value = permissions.value.length > 0 && form.permissions.length === permissions.value.length;
+}
+
+/** 展开或折叠全部节点。 */
+function onToggleExpand(value: boolean | string | number): void {
+  const expanded = Boolean(value);
+  const nodesMap = treeRef.value?.store?.nodesMap;
+  if (!nodesMap) {
+    return;
+  }
+  for (const key of Object.keys(nodesMap)) {
+    nodesMap[key].expanded = expanded;
+  }
+}
+
+/** 全选或全不选。 */
+async function onToggleCheckAll(value: boolean | string | number): Promise<void> {
+  form.permissions = value ? permissions.value.map((item) => item.code) : [];
+  await syncFormTree();
+}
+
+/** 切换父子联动后按当前权限码重建勾选态，避免残留半选。 */
+async function onToggleLinkage(): Promise<void> {
+  await nextTick();
+  await syncFormTree();
+}
 
 /** 按后端下发的不变分组键聚合权限条目，顺序沿用后端返回顺序。 */
 function groupPermissions(items: AdminPermissionView[]): Array<{ categoryCode: string; items: AdminPermissionView[] }> {
@@ -254,6 +390,7 @@ function openCreate(): void {
   form.level = 1;
   form.permissions = [];
   formVisible.value = true;
+  void syncFormTree();
 }
 
 /** 打开编辑对话框。 */
@@ -265,6 +402,7 @@ function openEdit(row: AdminRoleView): void {
   form.level = row.level;
   form.permissions = [...row.permissions];
   formVisible.value = true;
+  void syncFormTree();
 }
 
 /** 打开权限抽屉。 */
@@ -332,30 +470,81 @@ onMounted(loadAll);
   font-weight: 600;
 }
 
-.permission-group {
+.permission-tree-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 16px;
   width: 100%;
-  margin: 12px 0;
-
-  &:last-child {
-    margin-bottom: 0;
-  }
+  margin-bottom: 8px;
 }
 
-.permission-group-title {
-  margin-bottom: 6px;
+.permission-tree-count {
+  margin-left: auto;
   color: var(--el-text-color-secondary);
   font-size: 12px;
+}
+
+.permission-tree {
+  width: 100%;
+  max-height: 300px;
+  padding: 6px 8px;
+  overflow: auto;
+  border: 1px solid var(--el-border-color-lighter);
+  border-radius: 6px;
+}
+
+.permission-node {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 28px;
+  line-height: 1.5;
+}
+
+.permission-node-name {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+
+.permission-node.is-group > .permission-node-name {
   font-weight: 600;
 }
 
-.permission-desc {
-  margin-left: 6px;
+.permission-node-meta {
+  flex: 0 0 auto;
+  color: var(--el-text-color-secondary);
   font-size: 12px;
 }
 
-.permission-list {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
+.permission-node-desc {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--el-text-color-secondary);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.permission-node-icon {
+  flex: 0 0 auto;
+  color: var(--el-text-color-placeholder);
+  font-size: 14px;
+}
+
+.permission-node.is-owned > .permission-node-icon {
+  color: var(--el-color-success);
+}
+
+.permission-node.is-owned > .permission-node-name {
+  color: var(--el-text-color-primary);
+}
+
+:deep(.el-tree-node__content) {
+  height: auto;
+  min-height: 30px;
+}
+
+:deep(.el-tree-node.is-group-static > .el-tree-node__content .el-checkbox) {
+  display: none;
 }
 </style>
