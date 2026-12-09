@@ -230,15 +230,19 @@ impl LocalScanService {
         collect_regular_files(&directory, &mut files);
         files.retain(|path| !path.starts_with(&processed_root) && !path.starts_with(&failed_root));
         files.sort();
+        // 多卷离线包必须整组处理，按「扫描单元」分组后再截断，
+        // 否则分卷会被拆到下一轮扫描而永远等不到清单。
+        let mut units = group_inbox_files(files, file_type);
         if remaining >= 0 {
-            files.truncate(remaining as usize);
+            units.truncate(remaining as usize);
         }
-        let total = files.len() as i64;
+        let total = units.len() as i64;
         if !accumulator.dry_run {
-            self.wait_for_quiet_period(&files).await;
+            let batch: Vec<PathBuf> = units.iter().flatten().cloned().collect();
+            self.wait_for_quiet_period(&batch).await;
         }
-        for file in files {
-            self.process_inbox_file(inbox_root, &file, file_type, accumulator, touched)
+        for unit in units {
+            self.process_inbox_unit(inbox_root, &unit, file_type, accumulator, touched)
                 .await;
         }
         if remaining < 0 {
@@ -267,23 +271,40 @@ impl LocalScanService {
         }
     }
 
-    /// 处理单个收件箱文件。
-    pub(super) async fn process_inbox_file(
+    /// 处理一个收件箱扫描单元。
+    ///
+    /// 单元通常只含一个文件；多卷 rustup 离线包的清单与全部分卷会落在同一单元里，
+    /// 由清单触发一次整组导入，成功后整组归档，失败则整组进 failed 目录。
+    pub(super) async fn process_inbox_unit(
         &self,
         inbox_root: &Path,
-        file: &Path,
+        unit: &[PathBuf],
         file_type: LocalScanFileType,
         accumulator: &mut LocalScanAccumulator,
         touched: &mut Vec<String>,
     ) {
+        let Some(entry) = unit.first() else {
+            return;
+        };
         accumulator.increment_scanned();
-        let relative = relative_text(inbox_root, file);
-        if let Err(error) = ensure_under_root(inbox_root, file) {
-            accumulator.record_failed(relative, file_type, error.message());
+        let relative = relative_text(inbox_root, entry);
+        for file in unit {
+            if let Err(error) = ensure_under_root(inbox_root, file) {
+                let failed = relative_text(inbox_root, file);
+                accumulator.record_failed(failed, file_type, error.message());
+                return;
+            }
+        }
+        if !is_expected_inbox_file(file_type, entry) {
+            accumulator.record_skipped(relative, file_type, 1, "文件后缀不匹配，已跳过");
             return;
         }
-        if !is_expected_inbox_file(file_type, file) {
-            accumulator.record_skipped(relative, file_type, 1, "文件后缀不匹配，已跳过");
+        // 分卷不能单独导入：同目录缺少清单时整组跳过，等待清单到位后一起处理。
+        if matches!(file_type, LocalScanFileType::RustupRepositoryBundle)
+            && is_multivolume_volume(entry)
+            && !has_multivolume_manifest(unit)
+        {
+            accumulator.record_skipped(relative, file_type, 1, "多卷离线包缺少清单，等待同批清单");
             return;
         }
         if accumulator.dry_run {
@@ -291,13 +312,14 @@ impl LocalScanService {
             return;
         }
         let quiet = self.config.local_scan.stable_quiet_period_ms as i64;
-        if let Some(modified) = modified_millis(file)
+        let latest = unit.iter().filter_map(|path| modified_millis(path)).max();
+        if let Some(modified) = latest
             && Utc::now().timestamp_millis() - modified < quiet
         {
             accumulator.record_skipped(relative, file_type, 1, "文件仍在变化，等待下次扫描");
             return;
         }
-        match self.import_file(file, file_type).await {
+        match self.import_file(entry, file_type).await {
             Ok(outcome) => {
                 if outcome.imported > 0 {
                     accumulator.record_imported(
@@ -318,19 +340,27 @@ impl LocalScanService {
                 if let Some(code) = outcome.registry_code {
                     touched.push(code);
                 }
-                match archive_inbox_file(inbox_root, file, PROCESSED_DIR) {
-                    Ok(ArchiveOutcome::Moved) => accumulator.record_moved(1),
-                    Ok(ArchiveOutcome::Copied) => accumulator.record_copied(1),
-                    Err(error) => accumulator.record_failed(relative, file_type, error.message()),
+                for file in unit_archive_targets(unit, &outcome.consumed) {
+                    match archive_inbox_file(inbox_root, &file, PROCESSED_DIR) {
+                        Ok(ArchiveOutcome::Moved) => accumulator.record_moved(1),
+                        Ok(ArchiveOutcome::Copied) => accumulator.record_copied(1),
+                        Err(error) => accumulator.record_failed(
+                            relative_text(inbox_root, &file),
+                            file_type,
+                            error.message(),
+                        ),
+                    }
                 }
             }
             Err(error) => {
                 accumulator.record_failed(relative, file_type, error.message());
-                if let Err(archive_error) = archive_inbox_file(inbox_root, file, FAILED_DIR) {
-                    tracing::warn!(
-                        error = %archive_error.message(),
-                        "本地扫描失败文件归档失败"
-                    );
+                for file in unit_archive_targets(unit, &[]) {
+                    if let Err(archive_error) = archive_inbox_file(inbox_root, &file, FAILED_DIR) {
+                        tracing::warn!(
+                            error = %archive_error.message(),
+                            "本地扫描失败文件归档失败"
+                        );
+                    }
                 }
             }
         }
@@ -353,12 +383,12 @@ impl LocalScanService {
                     .require_direct_upload_allowed()
                     .await?;
                 let registry = self.import_crate_file(file, &file_name).await?;
-                Ok(ImportOutcome {
-                    imported: 1,
-                    skipped: 0,
-                    message: format!("crate 已导入: {file_name}"),
-                    registry_code: Some(registry),
-                })
+                Ok(ImportOutcome::new(
+                    1,
+                    0,
+                    format!("crate 已导入: {file_name}"),
+                    Some(registry),
+                ))
             }
             LocalScanFileType::CargoRepositoryBundle => {
                 let service = CargoRepositoryImportService::new(
@@ -370,12 +400,12 @@ impl LocalScanService {
                 let response = service
                     .import_bundle_from_path(file.to_path_buf(), "")
                     .await?;
-                Ok(ImportOutcome {
-                    imported: response.imported,
-                    skipped: response.skipped,
-                    message: "Cargo v2 仓库包已导入".to_owned(),
-                    registry_code: Some(response.completeness.registry_code),
-                })
+                Ok(ImportOutcome::new(
+                    response.imported,
+                    response.skipped,
+                    "Cargo v2 仓库包已导入".to_owned(),
+                    Some(response.completeness.registry_code),
+                ))
             }
             LocalScanFileType::RustupFile | LocalScanFileType::RustupRepositoryBundle => {
                 let scan_file_type = if matches!(file_type, LocalScanFileType::RustupFile) {
@@ -384,27 +414,25 @@ impl LocalScanService {
                     RustupScanFileType::RustupRepositoryBundle
                 };
                 let Some(delegate) = self.rustup.as_ref() else {
-                    return Ok(ImportOutcome {
-                        imported: 0,
-                        skipped: 1,
-                        message: "未注入 rustup 扫描委托，本次跳过".to_owned(),
-                        registry_code: None,
-                    });
+                    return Ok(ImportOutcome::new(
+                        0,
+                        1,
+                        "未注入 rustup 扫描委托，本次跳过".to_owned(),
+                        None,
+                    ));
                 };
                 let outcome = delegate.import_inbox_file(file, scan_file_type).await?;
-                Ok(ImportOutcome {
-                    imported: outcome.imported,
-                    skipped: outcome.skipped,
-                    message: outcome.message,
-                    registry_code: None,
-                })
+                let mut imported =
+                    ImportOutcome::new(outcome.imported, outcome.skipped, outcome.message, None);
+                imported.consumed = outcome.consumed;
+                Ok(imported)
             }
-            LocalScanFileType::MetadataRecord => Ok(ImportOutcome {
-                imported: 0,
-                skipped: 1,
-                message: "元数据记录不能作为导入文件处理".to_owned(),
-                registry_code: None,
-            }),
+            LocalScanFileType::MetadataRecord => Ok(ImportOutcome::new(
+                0,
+                1,
+                "元数据记录不能作为导入文件处理".to_owned(),
+                None,
+            )),
         }
     }
 

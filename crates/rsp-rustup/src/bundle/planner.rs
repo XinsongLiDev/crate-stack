@@ -3,7 +3,7 @@
 //! 选定快照、写出 7 个 zstd JSONL 元数据
 //! 临时文件、收集 blob 与缓存文件清单，并冻结成一份导出计划供写入器流式打包。
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -14,6 +14,7 @@ use rsp_infra::entity::{
     rustup_target_matrix,
 };
 use rsp_infra::storage::LocalStorage;
+use rsp_platform::sha256_cache::Sha256MtimeCache;
 use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, QueryOrder};
 use serde::{Deserialize, Serialize};
 
@@ -33,7 +34,7 @@ use super::{
     SNAPSHOTS_METADATA_ENTRY, UPDATE_CACHE_BLOB_PREFIX, UPDATE_CACHE_METADATA_ENTRY,
     ZSTD_METADATA_COMPRESSION_LEVEL, file_digest, file_matches_archive_formats,
     normalize_archive_formats, normalize_storage_path, normalize_version_list, safe_filename,
-    saturated_add, validate_v2_entry_path,
+    saturated_add, should_roll_volume, tar_entry_bytes, validate_v2_entry_path,
 };
 
 /// dist 缓存根目录相对路径。
@@ -136,12 +137,67 @@ pub struct SnapshotBundle {
 pub struct RustupRepositoryExportPlanner {
     db: DatabaseConnection,
     storage: LocalStorage,
+    sha256: Option<Sha256MtimeCache>,
 }
 
 impl RustupRepositoryExportPlanner {
     /// 构造计划器。
     pub fn new(db: DatabaseConnection, storage: LocalStorage) -> Self {
-        Self { db, storage }
+        Self {
+            db,
+            storage,
+            sha256: None,
+        }
+    }
+
+    /// 注入 SHA-256 摘要缓存。
+    ///
+    /// dist / update 缓存文件的摘要要写进包头（缓存文件清单元数据），因此必须在
+    /// 写包之前算出。注入缓存后，命中 mtime + size 记录的摘要不再重读磁盘，
+    /// 重复导出同一批缓存文件时省掉一遍完整读取。
+    pub fn with_sha256_cache(mut self, cache: Sha256MtimeCache) -> Self {
+        self.sha256 = Some(cache);
+        self
+    }
+
+    /// 按配置注入 SHA-256 摘要缓存。
+    pub fn with_config(self, config: &rsp_config::Config) -> Self {
+        let cache = Sha256MtimeCache::new(self.db.clone(), &config.local_scan);
+        self.with_sha256_cache(cache)
+    }
+
+    /// 预取 dist / update 缓存文件的摘要。
+    ///
+    /// 未注入缓存时返回空表，调用方回退到逐文件现算。筛选条件与
+    /// `collect_cache_files` 保持一致（后缀、版本链），只是不排除已打包的 blob，
+    /// 因此最坏情况是多算几个文件的摘要，不会漏算。
+    async fn prefetch_cache_digests(
+        &self,
+        rules_by_release_date: &BTreeMap<String, Vec<super::RustupVersionChainRule>>,
+        chain: &RustupVersionChainSelector,
+    ) -> Result<CacheDigests, AppError> {
+        let Some(cache) = self.sha256.as_ref() else {
+            return Ok(CacheDigests::new());
+        };
+        let plans = [
+            (DIST_CACHE_ROOT_PATH, Some(".sha256")),
+            (UPDATE_CACHE_ROOT_PATH, None),
+        ];
+        let mut digests = CacheDigests::new();
+        for (root, suffix) in plans {
+            let candidates = list_cache_candidates(
+                &self.storage,
+                Path::new(root),
+                suffix,
+                rules_by_release_date,
+                chain,
+            )?;
+            for (storage_path, path, size) in candidates {
+                let sha256 = cache.sha256(&path, true).await?;
+                digests.insert(storage_path, (size, sha256));
+            }
+        }
+        Ok(digests)
     }
 
     /// 构建冻结的导出计划。
@@ -161,9 +217,12 @@ impl RustupRepositoryExportPlanner {
         let plan = self.plan_inner(selection, true).await?;
         let counts = &plan.manifest.counts;
         let volumes = max_volume_size_bytes.map(|limit| {
-            let limit = limit.max(1);
-            let total = plan.estimated_bytes.max(0);
-            total.saturating_add(limit - 1) / limit
+            estimate_volume_count(
+                &plan.manifest_bytes,
+                &plan.metadata_entry_sizes,
+                &plan.blobs,
+                limit,
+            )
         });
         Ok(RustupExportPrecheck {
             snapshot_count: counts.snapshots,
@@ -254,6 +313,12 @@ impl RustupRepositoryExportPlanner {
         } else {
             Vec::new()
         };
+        // 缓存文件的摘要要进包头，而写包在阻塞线程里完成；先在 async 侧把可复用的
+        // 摘要取出来（命中 mtime + size 记录时不读盘），未命中的文件留给阻塞线程现算。
+        let rules_by_release_date = build_chain_rules_by_release_date(&bundles, &chain);
+        let cache_digests = self
+            .prefetch_cache_digests(&rules_by_release_date, &chain)
+            .await?;
         let storage = self.storage.clone();
         tokio::task::spawn_blocking(move || {
             build_plan_files(
@@ -268,6 +333,8 @@ impl RustupRepositoryExportPlanner {
                 chain,
                 archive_formats,
                 precheck,
+                cache_digests,
+                rules_by_release_date,
             )
         })
         .await
@@ -425,6 +492,8 @@ fn build_plan_files(
     chain: RustupVersionChainSelector,
     archive_formats: Vec<String>,
     precheck: bool,
+    cache_digests: CacheDigests,
+    rules_by_release_date: BTreeMap<String, Vec<super::RustupVersionChainRule>>,
 ) -> Result<RustupRepositoryExportPlan, AppError> {
     let mut blobs: Vec<RustupRepositoryExportBlob> = Vec::new();
     let mut snapshot_records: Vec<RustupRepositoryV2SnapshotRecord> = Vec::new();
@@ -554,7 +623,6 @@ fn build_plan_files(
         }
     }
 
-    let rules_by_release_date = build_chain_rules_by_release_date(&bundles, &chain);
     let dist_cache_files = collect_cache_files(
         &storage,
         Path::new(DIST_CACHE_ROOT_PATH),
@@ -563,6 +631,7 @@ fn build_plan_files(
         &covered_paths,
         &rules_by_release_date,
         &chain,
+        &cache_digests,
     )?;
     let update_cache_files = collect_cache_files(
         &storage,
@@ -572,6 +641,7 @@ fn build_plan_files(
         &covered_paths,
         &rules_by_release_date,
         &chain,
+        &cache_digests,
     )?;
     for cache_file in dist_cache_files.iter().chain(update_cache_files.iter()) {
         let source = storage.resolve(Path::new(&cache_file.storage_path))?;
@@ -658,53 +728,52 @@ fn build_plan_files(
         .map_err(|error| AppError::new(ErrorCode::RustupExportJsonInvalid).with_source(error))?;
 
     let mut metadata_entries: Vec<RustupExportMetadataFile> = Vec::new();
-    // 预检只关心体积，跳过元数据临时文件，避免在磁盘上留下无用产物。
+    let mut metadata_entry_sizes: Vec<i64> = Vec::new();
+    // 预检不落盘：只为每个元数据条目算出压缩后的字节数，避免在磁盘上留下无用产物。
+    // 导出时写出临时文件，体积与预检完全一致（同一份 zstd 参数与 JSONL 拼装）。
+    macro_rules! push_metadata {
+        ($prefix:expr, $entry:expr, $records:expr) => {{
+            if precheck {
+                metadata_entry_sizes.push(measure_metadata_file($records)?);
+            } else {
+                let entry = write_metadata_file(&storage, $prefix, $entry, $records)?;
+                metadata_entry_sizes.push(entry.size_bytes);
+                metadata_entries.push(entry);
+            }
+        }};
+    }
     let result = (|| -> Result<(), AppError> {
-        if precheck {
-            return Ok(());
-        }
-        metadata_entries.push(write_metadata_file(
-            &storage,
+        push_metadata!(
             "rustup-v2-snapshots-",
             SNAPSHOTS_METADATA_ENTRY,
-            &snapshot_records,
-        )?);
-        metadata_entries.push(write_metadata_file(
-            &storage,
+            &snapshot_records
+        );
+        push_metadata!(
             "rustup-v2-package-files-",
             PACKAGE_FILES_METADATA_ENTRY,
-            &package_records,
-        )?);
-        metadata_entries.push(write_metadata_file(
-            &storage,
-            "rustup-v2-matrix-",
-            MATRIX_METADATA_ENTRY,
-            &matrix_records,
-        )?);
-        metadata_entries.push(write_metadata_file(
-            &storage,
+            &package_records
+        );
+        push_metadata!("rustup-v2-matrix-", MATRIX_METADATA_ENTRY, &matrix_records);
+        push_metadata!(
             "rustup-v2-release-catalog-",
             RELEASE_CATALOG_METADATA_ENTRY,
-            &release_entries,
-        )?);
-        metadata_entries.push(write_metadata_file(
-            &storage,
+            &release_entries
+        );
+        push_metadata!(
             "rustup-v2-channel-pointers-",
             CHANNEL_POINTERS_METADATA_ENTRY,
-            &pointer_entries,
-        )?);
-        metadata_entries.push(write_metadata_file(
-            &storage,
+            &pointer_entries
+        );
+        push_metadata!(
             "rustup-v2-dist-cache-",
             DIST_CACHE_METADATA_ENTRY,
-            &dist_cache_files,
-        )?);
-        metadata_entries.push(write_metadata_file(
-            &storage,
+            &dist_cache_files
+        );
+        push_metadata!(
             "rustup-v2-update-cache-",
             UPDATE_CACHE_METADATA_ENTRY,
-            &update_cache_files,
-        )?);
+            &update_cache_files
+        );
         Ok(())
     })();
     if let Err(error) = result {
@@ -712,7 +781,7 @@ fn build_plan_files(
         return Err(error);
     }
 
-    let metadata_bytes: i64 = metadata_entries.iter().map(|entry| entry.size_bytes).sum();
+    let metadata_bytes: i64 = metadata_entry_sizes.iter().sum();
     let estimated_bytes = saturated_add(
         blob_bytes_total,
         saturated_add(metadata_bytes, blob_file_count.saturating_mul(1024)),
@@ -724,8 +793,38 @@ fn build_plan_files(
         blobs,
         versions,
         blob_bytes: blob_bytes_total,
+        metadata_entry_sizes,
         estimated_bytes,
     })
+}
+
+/// 按导出器的切卷规则模拟计算卷数。
+///
+/// 首卷先写入 manifest 与 7 个元数据（头部只写一次），后续卷只装 blob；
+/// 判据与 `should_roll_volume` 共用，因此预检卷数与真实产物一致。
+fn estimate_volume_count(
+    manifest_bytes: &[u8],
+    metadata_entry_sizes: &[i64],
+    blobs: &[RustupRepositoryExportBlob],
+    limit: i64,
+) -> i64 {
+    let limit = limit.max(1);
+    let mut header_size = tar_entry_bytes(manifest_bytes.len() as i64);
+    for size in metadata_entry_sizes {
+        header_size = saturated_add(header_size, tar_entry_bytes(*size));
+    }
+    let mut current = header_size;
+    let mut volumes = 1_i64;
+    for blob in blobs {
+        let entry_bytes = tar_entry_bytes(blob.size_bytes);
+        if should_roll_volume(current, header_size, entry_bytes, limit) {
+            volumes = volumes.saturating_add(1);
+            current = 0;
+            header_size = 0;
+        }
+        current = saturated_add(current, entry_bytes);
+    }
+    volumes
 }
 
 fn resolve_manifest_source(
@@ -821,21 +920,24 @@ fn build_chain_rules_by_release_date(
     rules
 }
 
-#[allow(clippy::too_many_arguments)]
-fn collect_cache_files(
+/// 缓存文件摘要表：存储相对路径 → (字节数, SHA-256)。
+type CacheDigests = HashMap<String, (i64, String)>;
+
+/// 按后缀与版本链列出缓存根下的候选文件。
+///
+/// 预取摘要与收集 blob 共用这份筛选，避免两处条件漂移导致摘要漏算。
+fn list_cache_candidates(
     storage: &LocalStorage,
     cache_root: &Path,
-    entry_prefix: &str,
     suffix: Option<&str>,
-    excluded: &HashSet<String>,
     rules_by_release_date: &BTreeMap<String, Vec<super::RustupVersionChainRule>>,
     chain: &RustupVersionChainSelector,
-) -> Result<Vec<RustupRepositoryCacheFile>, AppError> {
+) -> Result<Vec<(String, PathBuf, i64)>, AppError> {
     let root = storage.resolve(cache_root)?;
     if !root.is_dir() {
         return Ok(Vec::new());
     }
-    let mut collected: Vec<RustupRepositoryCacheFile> = Vec::new();
+    let mut collected: Vec<(String, PathBuf, i64)> = Vec::new();
     let mut stack = vec![root.clone()];
     while let Some(current) = stack.pop() {
         let entries = std::fs::read_dir(&current)
@@ -875,20 +977,60 @@ fn collect_cache_files(
                 cache_root.to_string_lossy().replace('\\', "/"),
                 relative
             );
-            if excluded.contains(&storage_path) {
-                continue;
-            }
-            let (size, sha256) = file_digest(&path)?;
-            collected.push(RustupRepositoryCacheFile {
-                path: format!("{entry_prefix}{relative}"),
-                storage_path,
-                size_bytes: Some(size),
-                sha256: Some(sha256),
-            });
+            let size = i64::try_from(metadata.len()).unwrap_or(i64::MAX);
+            collected.push((storage_path, path, size));
         }
     }
-    collected.sort_by(|left, right| left.path.cmp(&right.path));
+    collected.sort_by(|left, right| left.0.cmp(&right.0));
     Ok(collected)
+}
+
+/// 收集缓存文件清单。
+///
+/// 摘要优先取自预取表（命中 mtime + size 记录时无需重读磁盘），
+/// 未命中才现算，因此每个文件最多读一遍。
+#[allow(clippy::too_many_arguments)]
+fn collect_cache_files(
+    storage: &LocalStorage,
+    cache_root: &Path,
+    entry_prefix: &str,
+    suffix: Option<&str>,
+    excluded: &HashSet<String>,
+    rules_by_release_date: &BTreeMap<String, Vec<super::RustupVersionChainRule>>,
+    chain: &RustupVersionChainSelector,
+    cache_digests: &CacheDigests,
+) -> Result<Vec<RustupRepositoryCacheFile>, AppError> {
+    let candidates =
+        list_cache_candidates(storage, cache_root, suffix, rules_by_release_date, chain)?;
+    let mut collected: Vec<RustupRepositoryCacheFile> = Vec::new();
+    for (storage_path, path, size) in candidates {
+        if excluded.contains(&storage_path) {
+            continue;
+        }
+        let sha256 = match cache_digests.get(&storage_path) {
+            Some((_, sha256)) => sha256.clone(),
+            None => file_digest(&path)?.1,
+        };
+        collected.push(RustupRepositoryCacheFile {
+            path: format!(
+                "{entry_prefix}{}",
+                cache_entry_relative(cache_root, &storage_path)
+            ),
+            storage_path,
+            size_bytes: Some(size),
+            sha256: Some(sha256),
+        });
+    }
+    Ok(collected)
+}
+
+/// 由存储相对路径还原「相对缓存根」的部分，用于生成包内条目路径。
+fn cache_entry_relative(cache_root: &Path, storage_path: &str) -> String {
+    let prefix = format!("{}/", cache_root.to_string_lossy().replace('\\', "/"));
+    storage_path
+        .strip_prefix(&prefix)
+        .unwrap_or(storage_path)
+        .to_owned()
 }
 
 fn is_cache_path_selected(
@@ -965,6 +1107,54 @@ fn count_cache_bytes(files: &[RustupRepositoryCacheFile]) -> i64 {
         .sum()
 }
 
+/// 只累计字节数、不落盘的写入器，供预检估算元数据压缩体积。
+#[derive(Default)]
+struct CountingWriter {
+    len: i64,
+}
+
+impl Write for CountingWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.len = self.len.saturating_add(buf.len() as i64);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// 按 JSONL 逐行写入压缩流，导出与预检共用，保证两者体积一致。
+fn write_metadata_records<T: Serialize>(
+    encoder: &mut impl Write,
+    records: &[T],
+) -> Result<(), AppError> {
+    for record in records {
+        let line = serde_json::to_vec(record).map_err(|error| {
+            AppError::new(ErrorCode::RustupExportJsonInvalid).with_source(error)
+        })?;
+        encoder
+            .write_all(&line)
+            .map_err(|error| AppError::new(ErrorCode::InternalError).with_source(error))?;
+        encoder
+            .write_all(b"\n")
+            .map_err(|error| AppError::new(ErrorCode::InternalError).with_source(error))?;
+    }
+    Ok(())
+}
+
+/// 预检：只计算元数据条目的压缩字节数，不创建临时文件。
+fn measure_metadata_file<T: Serialize>(records: &[T]) -> Result<i64, AppError> {
+    let mut encoder =
+        zstd::Encoder::new(CountingWriter::default(), ZSTD_METADATA_COMPRESSION_LEVEL)
+            .map_err(|error| AppError::new(ErrorCode::InternalError).with_source(error))?;
+    write_metadata_records(&mut encoder, records)?;
+    let writer = encoder
+        .finish()
+        .map_err(|error| AppError::new(ErrorCode::InternalError).with_source(error))?;
+    Ok(writer.len)
+}
+
 fn write_metadata_file<T: Serialize>(
     storage: &LocalStorage,
     prefix: &str,
@@ -980,17 +1170,7 @@ fn write_metadata_file<T: Serialize>(
             .map_err(|error| AppError::new(ErrorCode::InternalError).with_source(error))?;
         let mut encoder = zstd::Encoder::new(file, ZSTD_METADATA_COMPRESSION_LEVEL)
             .map_err(|error| AppError::new(ErrorCode::InternalError).with_source(error))?;
-        for record in records {
-            let line = serde_json::to_vec(record).map_err(|error| {
-                AppError::new(ErrorCode::RustupExportJsonInvalid).with_source(error)
-            })?;
-            encoder
-                .write_all(&line)
-                .map_err(|error| AppError::new(ErrorCode::InternalError).with_source(error))?;
-            encoder
-                .write_all(b"\n")
-                .map_err(|error| AppError::new(ErrorCode::InternalError).with_source(error))?;
-        }
+        write_metadata_records(&mut encoder, records)?;
         encoder
             .finish()
             .map_err(|error| AppError::new(ErrorCode::InternalError).with_source(error))?;
@@ -1017,4 +1197,64 @@ fn cleanup_metadata_files(entries: &[RustupExportMetadataFile]) {
 fn map_db_error(error: sea_orm::DbErr) -> AppError {
     tracing::error!(error = %error, "rustup 导出计划查询失败");
     AppError::new(ErrorCode::InternalError).with_source(error)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn blob(size_bytes: i64) -> RustupRepositoryExportBlob {
+        RustupRepositoryExportBlob {
+            entry_path: format!("blobs/dist/x/{size_bytes}.tar.xz"),
+            source_path: PathBuf::from("/dev/null"),
+            size_bytes,
+        }
+    }
+
+    #[test]
+    fn tar_entry_bytes_counts_header_and_padding() {
+        // 空条目仍占一个头；内容按 512 向上取整后再加 512 字节头。
+        assert_eq!(tar_entry_bytes(0), 512);
+        assert_eq!(tar_entry_bytes(1), 1024);
+        assert_eq!(tar_entry_bytes(512), 1024);
+        assert_eq!(tar_entry_bytes(513), 1536);
+        assert_eq!(tar_entry_bytes(-1), 512);
+    }
+
+    #[test]
+    fn should_roll_volume_requires_a_blob_before_rolling() {
+        let limit = 4096;
+        // 还没有写入任何 blob 时不切卷，否则会产出空卷。
+        assert!(!should_roll_volume(1024, 1024, 4096, limit));
+        // 已写入 blob 且加上下一个条目与预留开销后超限才切卷。
+        assert!(should_roll_volume(2048, 1024, 2048, limit));
+        assert!(!should_roll_volume(1024, 1024, 1024, limit));
+    }
+
+    #[test]
+    fn estimate_volume_count_matches_greedy_rolling() {
+        let manifest = vec![0_u8; 1024];
+        let metadata = vec![1024_i64, 512];
+        // 头部 = 1536（1024 内容） + 1536（1024 内容） + 1024（512 内容） = 4096。
+        assert_eq!(
+            estimate_volume_count(&manifest, &metadata, &[], 4096),
+            1,
+            "只有头部时始终是一卷"
+        );
+        // 单个 2000 字节 blob 占 2560 字节：首卷头部已达 4096，写入后不切卷。
+        assert_eq!(
+            estimate_volume_count(&manifest, &metadata, &[blob(2000)], 4096),
+            1
+        );
+        // 第二个 blob 必须新开一卷：5120 + 2560 + 1024 > 4096。
+        assert_eq!(
+            estimate_volume_count(&manifest, &metadata, &[blob(2000), blob(2000)], 4096),
+            2
+        );
+    }
+
+    #[test]
+    fn estimate_volume_count_never_returns_zero() {
+        assert_eq!(estimate_volume_count(&[], &[], &[], 1), 1);
+    }
 }

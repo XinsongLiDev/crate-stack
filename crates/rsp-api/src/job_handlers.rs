@@ -36,7 +36,7 @@ pub fn register_handlers(state: &Arc<AppState>) {
     register_chunk_upload(&queue, &database, &storage, config, &cache);
     register_local_scan(&queue, &database, &storage, config, &cache);
     register_cargo_export(&queue, &database, &storage, &capacity);
-    register_rustup_export(&queue, &database, &storage, &capacity);
+    register_rustup_export(&queue, &database, &storage, config, &capacity);
     register_rustup_import(&queue, &database, &storage, config, &cache);
     register_rustup_sync(
         &queue,
@@ -138,10 +138,15 @@ fn register_rustup_export(
     queue: &Arc<JobQueue>,
     database: &sea_orm::DatabaseConnection,
     storage: &rsp_infra::LocalStorage,
+    config: &rsp_config::Config,
     capacity: &Arc<rsp_infra::ExportCapacityGuard>,
 ) {
-    let service =
-        RustupExportTaskService::new(database.clone(), storage.clone(), Arc::clone(capacity));
+    let service = RustupExportTaskService::new(
+        database.clone(),
+        storage.clone(),
+        config,
+        Arc::clone(capacity),
+    );
     queue.register(JobType::Export, move |task: JobTask| {
         let service = service.clone();
         tokio::spawn(async move { service.run_export_task(task.job_id).await })

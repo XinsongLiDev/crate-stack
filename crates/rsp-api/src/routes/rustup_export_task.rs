@@ -164,6 +164,7 @@ fn service(state: &AppState) -> Result<RustupExportTaskService, ApiError> {
     Ok(RustupExportTaskService::new(
         state.require_database()?.clone(),
         state.storage().clone(),
+        state.config(),
         Arc::clone(state.export_capacity()),
     )
     .with_queue(state.job_queue().cloned()))

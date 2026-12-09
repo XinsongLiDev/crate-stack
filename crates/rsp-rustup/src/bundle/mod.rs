@@ -548,6 +548,10 @@ pub struct RustupRepositoryExportPlan {
     pub versions: Vec<String>,
     /// blob 总字节数。
     pub blob_bytes: i64,
+    /// 元数据条目的字节数，顺序与 `metadata_entries` 的写入顺序一致。
+    ///
+    /// 预检不落盘，这里保存只计数得到的估算值；导出时为临时文件的真实大小。
+    pub metadata_entry_sizes: Vec<i64>,
     /// 估算总字节数。
     pub estimated_bytes: i64,
 }
@@ -579,6 +583,30 @@ pub fn saturated_add(left: i64, right: i64) -> i64 {
         return left;
     }
     left.saturating_add(right)
+}
+
+/// tar 每个条目的固定文件头字节数。
+const TAR_HEADER_BYTES: i64 = 512;
+
+/// 切卷判据里的预留开销：一个 tar 头再加一个 512 字节块，
+/// 保证「刚好装满」的卷还能写下一个条目的头。
+pub const TAR_ENTRY_OVERHEAD_BYTES: i64 = 1024;
+
+/// 单个 tar 条目在卷内实际占用的字节数（512 字节头 + 内容按 512 对齐）。
+pub fn tar_entry_bytes(size_bytes: i64) -> i64 {
+    let size = size_bytes.max(0);
+    let padded = size.saturating_add(TAR_HEADER_BYTES - 1) / TAR_HEADER_BYTES * TAR_HEADER_BYTES;
+    padded.saturating_add(TAR_HEADER_BYTES)
+}
+
+/// 判断写入下一个 blob 之前是否需要切卷。
+///
+/// 导出与预检必须共用这一份判据，否则预检给出的卷数会与真实产物不一致。
+/// `header_size` 是本卷头部的字节数：首卷为 manifest 与元数据的实际占用，
+/// 无头部的后续卷为 0；只有本卷至少写入一个 blob 之后才允许切卷。
+pub fn should_roll_volume(current: i64, header_size: i64, next: i64, limit: i64) -> bool {
+    current > header_size
+        && saturated_add(current, saturated_add(next, TAR_ENTRY_OVERHEAD_BYTES)) > limit
 }
 
 /// 计算文件字节数与 SHA-256。

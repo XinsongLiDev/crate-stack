@@ -205,9 +205,9 @@ impl RustupRepositoryV2Importer {
         self.ensure_capacity(declared_bytes)?;
         let storage = self.storage.clone();
         let parse_selection = selection.clone();
-        let plan = tokio::task::spawn_blocking(move || {
+        let (plan, _) = tokio::task::spawn_blocking(move || {
             let mut archive = open_archive(&path)?;
-            parse_archive(&storage, &mut archive, parse_selection.as_ref(), true)
+            parse_archive(&storage, &mut archive, parse_selection.as_ref(), true, None)
         })
         .await
         .map_err(|error| AppError::new(ErrorCode::InternalError).with_source(error))??;

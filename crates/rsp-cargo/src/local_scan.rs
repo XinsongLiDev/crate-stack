@@ -5,7 +5,7 @@
 //! 生命周期，Cargo 步骤在本地实现；rustup 步骤通过 RustupScanDelegate
 //! 注入，从而保持 rsp-cargo 与 rsp-rustup 互不依赖。
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
 use chrono::Utc;
@@ -561,6 +561,21 @@ struct ImportOutcome {
     skipped: i64,
     message: String,
     registry_code: Option<String>,
+    /// 随本次导入一并消费的附加文件（多卷离线包的其余分卷）。
+    consumed: Vec<PathBuf>,
+}
+
+impl ImportOutcome {
+    /// 构造只有主文件被消费的导入结果。
+    fn new(imported: i64, skipped: i64, message: String, registry_code: Option<String>) -> Self {
+        Self {
+            imported,
+            skipped,
+            message,
+            registry_code,
+            consumed: Vec::new(),
+        }
+    }
 }
 
 /// 归档结果。
@@ -696,6 +711,95 @@ fn file_digest(path: &Path) -> Result<String, AppError> {
     Ok(hex::encode(hasher.finalize()))
 }
 
+/// 多卷 rustup 离线包清单文件名后缀。
+const MULTIVOLUME_MANIFEST_SUFFIX: &str = "-manifest.json";
+/// 多卷 rustup 离线包分卷文件名中段标记。
+const MULTIVOLUME_VOLUME_MARKER: &str = "-volume-";
+
+/// 把收件箱文件按「扫描单元」分组。
+///
+/// 多卷 rustup 离线包的清单与分卷必须同批处理：分卷自身不是合法入口，
+/// 只有清单能触发整组导入。单卷离线包与其他类型每个文件自成一组。
+fn group_inbox_files(files: Vec<PathBuf>, file_type: LocalScanFileType) -> Vec<Vec<PathBuf>> {
+    if !matches!(file_type, LocalScanFileType::RustupRepositoryBundle) {
+        return files.into_iter().map(|file| vec![file]).collect();
+    }
+    let mut grouped: BTreeMap<(PathBuf, String), Vec<PathBuf>> = BTreeMap::new();
+    let mut singles: Vec<Vec<PathBuf>> = Vec::new();
+    for file in files {
+        match multivolume_prefix(&file) {
+            Some(key) => grouped.entry(key).or_default().push(file),
+            None => singles.push(vec![file]),
+        }
+    }
+    let mut units: Vec<Vec<PathBuf>> = Vec::new();
+    for (_, mut group) in grouped {
+        group.sort();
+        units.push(group);
+    }
+    units.extend(singles);
+    units.sort_by(|left, right| left.first().cmp(&right.first()));
+    units
+}
+
+/// 识别多卷离线包的组键：同一目录下共享同一前缀的清单与分卷。
+fn multivolume_prefix(file: &Path) -> Option<(PathBuf, String)> {
+    let name = file
+        .file_name()
+        .and_then(|value| value.to_str())
+        .map(str::to_ascii_lowercase)?;
+    let directory = file.parent().map(Path::to_path_buf).unwrap_or_default();
+    if let Some(prefix) = name.strip_suffix(MULTIVOLUME_MANIFEST_SUFFIX) {
+        return Some((directory, prefix.to_owned()));
+    }
+    if !name.ends_with(".tar") {
+        return None;
+    }
+    let index = name.find(MULTIVOLUME_VOLUME_MARKER)?;
+    if index == 0 {
+        return None;
+    }
+    Some((directory, name[..index].to_owned()))
+}
+
+/// 判断文件是否为多卷离线包的分卷。
+fn is_multivolume_volume(file: &Path) -> bool {
+    file.file_name()
+        .and_then(|value| value.to_str())
+        .map(|name| {
+            let name = name.to_ascii_lowercase();
+            name.ends_with(".tar") && name.contains(MULTIVOLUME_VOLUME_MARKER)
+        })
+        .unwrap_or(false)
+}
+
+/// 判断扫描单元是否带有可作入口的多卷清单。
+fn has_multivolume_manifest(unit: &[PathBuf]) -> bool {
+    unit.iter().any(|file| {
+        file.file_name()
+            .and_then(|value| value.to_str())
+            .map(|name| {
+                name.to_ascii_lowercase()
+                    .ends_with(MULTIVOLUME_MANIFEST_SUFFIX)
+            })
+            .unwrap_or(false)
+    })
+}
+
+/// 计算本次扫描单元需要归档的文件。
+///
+/// 主文件总在其中；委派层额外消费的分卷（`consumed`）也一并归档，
+/// 避免多卷包导入成功后留下孤儿分卷。两处都只按文件名出现一次去重。
+fn unit_archive_targets(unit: &[PathBuf], consumed: &[PathBuf]) -> Vec<PathBuf> {
+    let mut targets = Vec::new();
+    for file in unit.iter().chain(consumed.iter()) {
+        if !targets.contains(file) {
+            targets.push(file.clone());
+        }
+    }
+    targets
+}
+
 /// 判断文件是否为收件箱期望的类型。
 fn is_expected_inbox_file(file_type: LocalScanFileType, file: &Path) -> bool {
     let name = file
@@ -706,7 +810,9 @@ fn is_expected_inbox_file(file_type: LocalScanFileType, file: &Path) -> bool {
     match file_type {
         LocalScanFileType::CargoCrate => name.ends_with(".crate"),
         LocalScanFileType::CargoRepositoryBundle => name.ends_with(".zip"),
-        LocalScanFileType::RustupRepositoryBundle => name.ends_with(".tar"),
+        LocalScanFileType::RustupRepositoryBundle => {
+            name.ends_with(".tar") || name.ends_with(MULTIVOLUME_MANIFEST_SUFFIX)
+        }
         LocalScanFileType::RustupFile => RUSTUP_FILE_EXTENSIONS
             .iter()
             .any(|suffix| name.ends_with(suffix)),
@@ -1151,6 +1257,60 @@ mod tests {
             LocalScanFileType::MetadataRecord,
             Path::new("a.crate")
         ));
+        assert!(is_expected_inbox_file(
+            LocalScanFileType::RustupRepositoryBundle,
+            Path::new("pkg-volume-0.tar")
+        ));
+        assert!(is_expected_inbox_file(
+            LocalScanFileType::RustupRepositoryBundle,
+            Path::new("pkg-manifest.json")
+        ));
+        assert!(!is_expected_inbox_file(
+            LocalScanFileType::RustupRepositoryBundle,
+            Path::new("pkg-manifest.zip")
+        ));
+    }
+
+    #[test]
+    fn inbox_groups_multivolume_bundle_with_manifest() {
+        let files = vec![
+            PathBuf::from("/inbox/rustup-snapshots/a-volume-1.tar"),
+            PathBuf::from("/inbox/rustup-snapshots/b.tar"),
+            PathBuf::from("/inbox/rustup-snapshots/a-volume-0.tar"),
+            PathBuf::from("/inbox/rustup-snapshots/a-manifest.json"),
+        ];
+        let units = group_inbox_files(files, LocalScanFileType::RustupRepositoryBundle);
+        assert_eq!(units.len(), 2);
+        assert_eq!(units[0].len(), 3);
+        assert!(units[0][0].ends_with("a-manifest.json"));
+        assert_eq!(units[1].len(), 1);
+    }
+
+    #[test]
+    fn inbox_detects_orphan_volume_without_manifest() {
+        let volume = PathBuf::from("/inbox/rustup-snapshots/a-volume-0.tar");
+        let manifest = PathBuf::from("/inbox/rustup-snapshots/a-manifest.json");
+        let single = PathBuf::from("/inbox/rustup-snapshots/b.tar");
+        assert!(is_multivolume_volume(&volume));
+        assert!(!is_multivolume_volume(&manifest));
+        assert!(!is_multivolume_volume(&single));
+        assert!(has_multivolume_manifest(&[
+            volume.clone(),
+            manifest.clone()
+        ]));
+        assert!(!has_multivolume_manifest(&[volume]));
+        assert!(!has_multivolume_manifest(&[single]));
+    }
+
+    #[test]
+    fn inbox_groups_single_file_types_unchanged() {
+        let files = vec![
+            PathBuf::from("/inbox/a.crate"),
+            PathBuf::from("/inbox/b.crate"),
+        ];
+        let units = group_inbox_files(files, LocalScanFileType::CargoCrate);
+        assert_eq!(units.len(), 2);
+        assert!(units.iter().all(|unit| unit.len() == 1));
     }
 
     #[test]

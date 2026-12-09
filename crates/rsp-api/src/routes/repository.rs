@@ -543,7 +543,8 @@ fn rustup_export_service(state: &AppState) -> Result<RustupRepositoryExportServi
         RustupRepositoryExportPlanner::new(
             state.require_database()?.clone(),
             state.storage().clone(),
-        ),
+        )
+        .with_config(state.config()),
         state.storage().clone(),
         Arc::clone(state.export_capacity()),
     ))

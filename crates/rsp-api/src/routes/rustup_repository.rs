@@ -760,7 +760,8 @@ async fn export_precheck(
     let planner = RustupRepositoryExportPlanner::new(
         state.require_database()?.clone(),
         state.storage().clone(),
-    );
+    )
+    .with_config(state.config());
     let precheck = planner
         .precheck(Some(&selection), query.max_volume_size_bytes)
         .await
@@ -814,7 +815,8 @@ fn export_service(state: &AppState) -> Result<RustupRepositoryExportService, Api
         RustupRepositoryExportPlanner::new(
             state.require_database()?.clone(),
             state.storage().clone(),
-        ),
+        )
+        .with_config(state.config()),
         state.storage().clone(),
         Arc::clone(state.export_capacity()),
     ))

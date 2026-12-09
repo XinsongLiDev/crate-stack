@@ -194,6 +194,15 @@
 | GET | `/api/local-scans/tasks/{jobId}` |
 | POST | `/api/local-scans/tasks/{jobId}/cancel` |
 
+### 收件箱导入实现约定
+
+- 待处理文件由 `local_scan.import_inbox_root` 下的四个子目录驱动，按 `cargo-crates` → `cargo-bundles` → `rustup-files` → `rustup-snapshots` 顺序串行扫描；`local_scan.max_files_per_run` 按**扫描单元**计数而不是按文件计数。
+- `rustup-snapshots/` 里的多卷离线包按「清单 + 同前缀分卷」归为一个单元：`{prefix}-manifest.json` 与 `{prefix}-volume-{i}.tar` 必须位于同一目录且前缀一致，导出侧生成的命名天然满足该条件。
+- 单元内缺少清单的分卷不导入，记为跳过（明细文案「多卷离线包缺少清单，等待同批清单」）并留在原目录，等清单落盘后的下一轮扫描一起处理，因此分卷不会被单独消费。
+- 单元内任一文件仍在 `local_scan.stable_quiet_period_ms` 静默期内时整单元跳过（文案「文件仍在变化，等待下次扫描」）。
+- 导入成功后整单元归档到 `processed/{yyyyMMdd}/`（清单与全部分卷一起移动）；导入失败时整单元归档到 `failed/{yyyyMMdd}/`。归档失败记为失败项，不中断其余单元。
+- 单卷 `*.tar` 仍按单文件处理；`-manifest.json` 无论同目录是否已有分卷都会被识别为待处理文件。
+
 ## ProxyRepositoryController
 
 基址：`/api/proxy-repositories`
@@ -456,7 +465,7 @@
 
 **v2 包格式**（`format = "rust-rsp-rustup-repository-v2"`，`version = 2`）：单层 tar，第一条必须是 `manifest.json`，随后是 7 个 zstd 压缩的 JSONL 元数据（`metadata/snapshots.jsonl.zst`、`metadata/package-files.jsonl.zst`、`metadata/matrix.jsonl.zst`、`metadata/release-catalog.jsonl.zst`、`metadata/channel-pointers.jsonl.zst`、`metadata/dist-cache-files.jsonl.zst`、`metadata/update-cache-files.jsonl.zst`），最后是原始 blob（`blobs/dist/`、`blobs/manifests/`、`blobs/dist-cache/`、`blobs/update-cache/` 前缀）。`manifest.json` 记录 `counts`（各类条目数与 `blobFiles`、`metadataOnlyFiles`、`blobBytes`）、`metadata` 路径映射与 `requiredFeatures`（白名单 `single-layer-tar`、`zstd-jsonl`、`raw-blobs`）。
 
-**多卷布局**：每个分卷都是自包含 tar（各自携带 `manifest.json` 与 7 个元数据），额外生成 `{prefix}-manifest.json`（`format = "rust-rsp-rustup-repository-v2-multivolume"`，`version = 1`，含 `totalVolumes`、`maxVolumeSizeBytes`、`volumes[{volumeIndex,fileName,sizeBytes,sha256}]`）。默认单卷上限 `4294967296` 字节（4 GiB），最小 `67108864` 字节。
+**多卷布局**：**头部只写首卷**——第 0 卷以 `manifest.json` 与 7 个元数据开头，后续卷只装 blob；额外生成 `{prefix}-manifest.json`（`format = "rust-rsp-rustup-repository-v2-multivolume"`，`version = 1`，含 `totalVolumes`、`maxVolumeSizeBytes`、`volumes[{volumeIndex,fileName,sizeBytes,sha256}]`）。切卷判定在写入下一个 blob 前进行：仅当本卷已写入至少一个 blob（`current.size() > header_size`，后续卷 `header_size = 0`）且「当前大小 + 该 blob 的 tar 占用（512 字节头 + 内容按 512 向上取整）+ 预留 1024 字节」超过上限时才切卷，因此单卷可能略超上限（最多一个 blob 的增量），不会出现空卷。默认单卷上限 `4294967296` 字节（4 GiB），最小 `67108864` 字节。
 
 **导出**：`GET /export?downloadedOnly=true` 与 `POST /export` 返回单卷 tar 二进制（`POST` 的请求体为 `RustupRepositoryExportSelection`，字段为 `mode`、`versions`、`versionSelections`、`downloadedOnly`、`includeReleaseCatalog`、`includeChannelPointers`、`archiveFormats`，带 `deny_unknown_fields`）；`GET|POST /export-multivolume` 的 `downloadedOnly` 与 `maxVolumeSizeBytes` **只能通过查询参数传递，不接受写在请求体里**（请求体同样是 `RustupRepositoryExportSelection`，多写 `maxVolumeSizeBytes` 返回 422），返回 `RustupRepositoryMultiVolumeExportResponse`（`manifestRelativePath`、`manifestFileName`、`volumeRelativePaths`、`volumeFileNames`、`totalVolumes`、`totalSizeBytes`、`snapshotCount`、`versions`、`downloadedOnly`、`maxVolumeSizeBytes`）。`downloadedOnly` 默认 `true`，为 `true` 时缺失磁盘文件的条目会被跳过，且若无任何可用 blob 则返回 `RUSTUP_EXPORT_BLOBS_EMPTY`。产物写入 `exports/`，文件名前缀 `rust-rsp-rustup-repository-v2-{%Y%m%d%H%M%S}-{uuid}`。
 
@@ -471,11 +480,11 @@
 - 同一 `storage_path` 在一个包内只写一份 blob（去重），重复行仍写入包内 `package-files` 元数据并计入 `metadataOnlyFiles`。
 - 按平台与格式过滤后若无任何包文件，返回 `RUSTUP_EXPORT_BLOBS_FILTERED_EMPTY`（400，「按所选平台与压缩格式过滤后没有可导出的文件」）。
 
-**导出预检** `POST /export-precheck`：请求体同 `RustupRepositoryExportSelection`，查询参数可带 `maxVolumeSizeBytes`；只做选材与体积统计，不写任何制品文件（也不写元数据临时文件），返回 `RustupExportPrecheck`：`{snapshotCount, versions, packageFiles, blobFiles, metadataOnlyFiles, blobBytes, estimatedBytes, maxVolumeSizeBytes?, estimatedVolumes?, selectedVersions, versionSelections}`。`estimatedVolumes` 为 `ceil(estimatedBytes / maxVolumeSizeBytes)`，未传 `maxVolumeSizeBytes` 时省略。
+**导出预检** `POST /export-precheck`：请求体同 `RustupRepositoryExportSelection`，查询参数可带 `maxVolumeSizeBytes`；只做选材与体积统计，不写任何制品文件（也不写元数据临时文件），返回 `RustupExportPrecheck`：`{snapshotCount, versions, packageFiles, blobFiles, metadataOnlyFiles, blobBytes, estimatedBytes, maxVolumeSizeBytes?, estimatedVolumes?, selectedVersions, versionSelections}`。`estimatedVolumes` 按与导出器完全一致的切卷规则模拟得出（首卷计入 `manifest.json` 与 7 个元数据的 tar 占用，逐 blob 累加 tar 头与 512 字节对齐后判断是否切卷），不是简单的 `ceil(estimatedBytes / maxVolumeSizeBytes)`；未传 `maxVolumeSizeBytes` 时省略。元数据体积在预检阶段用只计数的 zstd 编码估算，不会落盘。
 
 **导入筛选条件** `selection` 的字段与导出不同：含 `versionSelections`（`RustupVersionChainSelection[]`，每项 `version` 必填，可选 `scope`、`hostTriples`、`targetTriples`、`components`）与 `promoteChannels`（`string[]`，可选，取值 `stable`、`beta`、`nightly`）；带 `deny_unknown_fields`，出现其它字段即 400 `VALIDATION_FAILED`（单卷与多卷一致，不允许静默退化为全量导入）。命中筛选时元数据与 blob 都按下发白名单裁剪，未命中的 `blobs/**` 条目视为「按选择跳过」而非 `RUSTUP_REPOSITORY_V2_BLOB_UNDECLARED`。
 
-**多卷导入** `POST /import-multivolume`（multipart：`manifest`、多个 `volumes`、可选 `selection`）：先按清单顺序校验每个分卷的大小与 SHA-256，再逐卷以 `strictBlobCompleteness = false` 解析，跨卷校验 `manifest`、元数据条目集合与 blob 声明集合完全一致、无重复 blob、无缺失 blob、`blobBytes` 与实测一致。
+**多卷导入** `POST /import-multivolume`（multipart：`manifest`、多个 `volumes`、可选 `selection`）：先按清单顺序校验每个分卷的大小与 SHA-256，再逐卷以 `strictBlobCompleteness = false` 解析。第 0 卷必须自带 `manifest.json` 与完整 7 个元数据；后续卷允许无头部（`manifest` 与元数据集合均空），此时继承首卷的 blob 声明集合，因此跨卷仍能校验「无重复 blob、无缺失 blob」；声明了头部的后续卷必须与首卷完全一致，否则返回 `RUSTUP_REPOSITORY_V2_VOLUME_METADATA_MISMATCH`。所有卷合并后校验 `blobBytes` 与实测一致。
 
 > 多卷导入按卷提交事务，**不是全局原子操作**：某一卷落库失败时，之前已成功的卷仍然生效，错误消息会显式标注进度，形如「第 2 卷导入失败（共 5 卷，已完成 1 卷导入）: {原始错误}」，错误码沿用原始错误的稳定码。重试前应先核对已导入的版本，避免重复写同一卷。
 

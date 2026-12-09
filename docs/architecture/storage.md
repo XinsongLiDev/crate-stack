@@ -33,12 +33,12 @@ data/
     uploads/                                   # 上传暂存
     imports/staging/                           # 快照导入暂存
   imports/{uuid}-{filename}                    # 通用导入暂存
-  exports/{filename}                           # 导出产物（多卷导出为 {prefix}-volume-{i}.zip 加 {prefix}-manifest.json）
+  exports/{filename}                           # 导出产物（Cargo 多卷为 {prefix}-volume-{i}.zip，rustup 多卷为 {prefix}-volume-{i}.tar，均另配 {prefix}-manifest.json）
   import-inbox/                                # 本地扫描收件箱（可由 local_scan.import_inbox_root 覆盖）
     cargo-crates/                              # 待导入 .crate
     cargo-bundles/                             # 待导入 Cargo v2 离线包
     rustup-files/                              # 待导入 rustup 单文件
-    rustup-snapshots/                          # 待导入 rustup 离线包
+    rustup-snapshots/                          # 待导入 rustup 离线包（单卷 *.tar，或多卷的 *-manifest.json 加同前缀 *-volume-{i}.tar）
     processed/{yyyyMMdd}/                      # 导入成功归档
     failed/{yyyyMMdd}/                         # 导入失败归档
   tmp/                                         # 临时文件

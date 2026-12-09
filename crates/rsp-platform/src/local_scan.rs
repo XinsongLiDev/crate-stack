@@ -5,7 +5,7 @@
 //! 从而保持 rsp-cargo 与 rsp-rustup 互不依赖。
 
 use std::future::Future;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
 
 use rsp_common::AppError;
@@ -69,6 +69,11 @@ pub struct RustupImportOutcome {
     pub skipped: i64,
     /// 说明文案。
     pub message: String,
+    /// 随本次导入一并消费的附加文件（多卷离线包的其余分卷）。
+    ///
+    /// 收件箱按单文件归档，多卷包由清单文件名触发整组导入，
+    /// 其余分卷由本字段交回扫描器统一归档，避免遗留孤儿分卷。
+    pub consumed: Vec<PathBuf>,
 }
 
 impl RustupImportOutcome {
@@ -78,6 +83,7 @@ impl RustupImportOutcome {
             imported,
             skipped: 0,
             message: message.into(),
+            consumed: Vec::new(),
         }
     }
 
@@ -87,6 +93,7 @@ impl RustupImportOutcome {
             imported: 0,
             skipped,
             message: message.into(),
+            consumed: Vec::new(),
         }
     }
 }

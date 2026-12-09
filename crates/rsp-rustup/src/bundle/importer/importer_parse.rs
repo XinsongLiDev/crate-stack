@@ -100,19 +100,27 @@ where
     Ok(())
 }
 
+/// 解析一个 tar 卷，返回本卷的导入计划与「本包全部待导入 blob」的索引。
+///
+/// 多卷导出只在首卷写入 manifest 与元数据，后续卷只有 blob，因此后续卷不能
+/// 自行推导 blob 目标路径：调用方需要把首卷得到的 expectations 通过 inherited
+/// 传入，后续卷按同一份索引落盘。
 pub(super) fn parse_archive(
     storage: &LocalStorage,
     archive: &mut tar::Archive<ReadSeek>,
     selection: Option<&RustupRepositoryImportSelection>,
     strict: bool,
-) -> Result<ImportPlan, AppError> {
+    inherited: Option<&BTreeMap<String, BlobTarget>>,
+) -> Result<(ImportPlan, BTreeMap<String, BlobTarget>), AppError> {
     let chain = match selection {
         Some(selection) => RustupVersionChainSelector::of(&selection.version_selections)?,
         None => RustupVersionChainSelector::default(),
     };
+    // 无头部的后续卷从首卷继承 blob 索引。
+    let headless = inherited.is_some();
     let mut plan = ImportPlan::default();
     let mut manifest: Option<RustupRepositoryV2Manifest> = None;
-    let mut expectations: BTreeMap<String, BlobTarget> = BTreeMap::new();
+    let mut expectations: BTreeMap<String, BlobTarget> = inherited.cloned().unwrap_or_default();
     let mut seen_entries: HashSet<String> = HashSet::new();
     let mut metadata_seen: HashSet<String> = HashSet::new();
     let mut first = true;
@@ -128,22 +136,25 @@ pub(super) fn parse_archive(
             .to_string_lossy()
             .replace('\\', "/");
         if first {
-            if path != MANIFEST_ENTRY {
+            first = false;
+            if path == MANIFEST_ENTRY {
+                let bytes = read_limited(&mut entry, MAX_MANIFEST_BYTES)?;
+                let parsed: RustupRepositoryV2Manifest =
+                    serde_json::from_slice(&bytes).map_err(|error| {
+                        AppError::new(ErrorCode::RustupRepositoryV2FormatInvalid).with_source(error)
+                    })?;
+                validate_manifest(&parsed)?;
+                plan.manifest = Some(parsed.clone());
+                manifest = Some(parsed);
+                continue;
+            }
+            if !headless {
                 return Err(AppError::with_message(
                     ErrorCode::RustupRepositoryV2ManifestMissing,
                     "rustup 仓库 v2 包缺少首个 manifest.json",
                 ));
             }
-            first = false;
-            let bytes = read_limited(&mut entry, MAX_MANIFEST_BYTES)?;
-            let parsed: RustupRepositoryV2Manifest =
-                serde_json::from_slice(&bytes).map_err(|error| {
-                    AppError::new(ErrorCode::RustupRepositoryV2FormatInvalid).with_source(error)
-                })?;
-            validate_manifest(&parsed)?;
-            plan.manifest = Some(parsed.clone());
-            manifest = Some(parsed);
-            continue;
+            // 多卷包的首卷之后各卷没有头部，首个条目就是 blob，继续按普通条目处理。
         }
         validate_v2_entry_path(&path)?;
         if !seen_entries.insert(path.clone()) {
@@ -161,14 +172,14 @@ pub(super) fn parse_archive(
             metadata_seen.insert(path);
             continue;
         }
-        if let Some(target) = expectations.remove(&path) {
+        if let Some(target) = expectations.get(&path).cloned() {
             let stored = import_blob(storage, target, &mut entry, &mut plan)?;
             plan.blob_bytes = saturated_add(plan.blob_bytes, stored.size as i64);
             plan.blob_entries.insert(path);
             continue;
         }
         if path.starts_with("blobs/") {
-            if metadata_seen.len() < 7 {
+            if !headless && metadata_seen.len() < 7 {
                 return Err(AppError::with_message(
                     ErrorCode::RustupRepositoryV2MetadataMissing,
                     "rustup 仓库 v2 分卷必须先携带完整元数据，再携带 blob",
@@ -185,17 +196,30 @@ pub(super) fn parse_archive(
             ));
         }
     }
-    if manifest.is_none() {
+    if !headless && manifest.is_none() {
         return Err(AppError::new(ErrorCode::RustupRepositoryV2ManifestMissing));
     }
-    if strict && !expectations.is_empty() {
-        let missing: Vec<String> = expectations.keys().cloned().collect();
-        return Err(AppError::with_message(
-            ErrorCode::RustupRepositoryV2BlobMissing,
-            format!("rustup 仓库 v2 包缺少 blob 条目: {}", missing.join(", ")),
-        ));
+    if strict {
+        // expectations 保留整个包的 blob 声明（用于单卷场景下的缺失判定，以及不删除
+        // 以便跨卷继承），因此缺失检查必须基于「本卷实际落盘的条目」求差集。
+        let missing: Vec<String> = expectations
+            .keys()
+            .filter(|entry| !plan.blob_entries.contains(entry.as_str()))
+            .cloned()
+            .collect();
+        if !missing.is_empty() {
+            return Err(AppError::with_message(
+                ErrorCode::RustupRepositoryV2BlobMissing,
+                format!("rustup 仓库 v2 包缺少 blob 条目: {}", missing.join(", ")),
+            ));
+        }
     }
-    Ok(plan)
+    if headless {
+        // 无头部卷自身没有元数据，用继承的索引补全「本包应含 blob」的集合，
+        // 以便多卷校验按键比对。
+        plan.expected_blobs = expectations.keys().cloned().collect();
+    }
+    Ok((plan, expectations))
 }
 
 fn collect_metadata<R: Read>(

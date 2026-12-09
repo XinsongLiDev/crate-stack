@@ -143,9 +143,11 @@ impl RustupExportTaskService {
     pub fn new(
         db: DatabaseConnection,
         storage: LocalStorage,
+        config: &rsp_config::Config,
         capacity: std::sync::Arc<rsp_infra::ExportCapacityGuard>,
     ) -> Self {
-        let planner = RustupRepositoryExportPlanner::new(db.clone(), storage.clone());
+        let planner =
+            RustupRepositoryExportPlanner::new(db.clone(), storage.clone()).with_config(config);
         Self {
             export: RustupRepositoryExportService::new(planner, storage.clone(), capacity),
             db,
@@ -169,6 +171,7 @@ impl RustupExportTaskService {
         Self::new(
             db,
             storage,
+            config,
             rsp_infra::ExportCapacityGuard::from_config(config),
         )
     }

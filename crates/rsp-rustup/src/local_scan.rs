@@ -32,6 +32,7 @@ use sea_orm::{
     QuerySelect, Set,
 };
 
+use crate::bundle::RustupRepositoryV2MultiVolumeManifest;
 use crate::bundle::importer::RustupRepositoryV2Importer;
 use crate::channel_service::POINTER_STATUS_PROMOTED;
 use crate::channel_service::{PromoteRustupChannelRequest, RustupChannelService};
@@ -55,6 +56,19 @@ pub const RUSTUP_STORAGE_ROOTS: [&str; 2] = [DIST_CACHE_ROOT, RUSTUP_UPLOADS_ROO
 const ARTIFACT_SOURCE_CLI_UPLOAD: i32 = 2;
 /// 制品来源：本地扫描。
 const ARTIFACT_SOURCE_LOCAL_SCAN: i32 = 6;
+/// 多卷 rustup 离线包清单文件名后缀，与导出侧保持一致。
+const MULTIVOLUME_MANIFEST_SUFFIX: &str = "-manifest.json";
+
+/// 判断收件箱路径是否为多卷离线包清单。
+fn is_multivolume_manifest(file: &Path) -> bool {
+    file.file_name()
+        .and_then(|value| value.to_str())
+        .map(|name| {
+            name.to_ascii_lowercase()
+                .ends_with(MULTIVOLUME_MANIFEST_SUFFIX)
+        })
+        .unwrap_or(false)
+}
 /// 包文件状态：待下载。
 const PACKAGE_FILE_STATUS_PENDING: i32 = 1;
 /// 包文件状态：已下载。
@@ -198,10 +212,16 @@ impl RustupLocalScanService {
     }
 
     /// 导入 rustup v2 仓库离线包。
+    ///
+    /// 文件名以 `-manifest.json` 结尾时按多卷包处理：清单同目录下的分卷会被
+    /// 一起读取，并在导入成功后交回扫描器整组归档。
     pub(super) async fn import_repository_bundle(
         &self,
         file: &Path,
     ) -> Result<RustupImportOutcome, AppError> {
+        if is_multivolume_manifest(file) {
+            return self.import_multivolume_bundle(file).await;
+        }
         let importer = RustupRepositoryV2Importer::new(self.db.clone(), self.storage.clone())
             .with_capacity(Some(self.config.import_capacity.clone()));
         let responses = importer.import_bundle(file.to_path_buf(), None).await?;
@@ -211,6 +231,55 @@ impl RustupLocalScanService {
             imported: imported.max(1),
             skipped,
             message: "rustup v2 仓库包已导入".to_owned(),
+            consumed: Vec::new(),
+        })
+    }
+
+    /// 导入 rustup v2 多卷仓库离线包。
+    ///
+    /// 只以清单为入口：分卷文件名取自清单，必须在同一目录下齐全，
+    /// 缺失时直接报错，避免把不完整的卷组写进数据库。
+    pub(super) async fn import_multivolume_bundle(
+        &self,
+        manifest_path: &Path,
+    ) -> Result<RustupImportOutcome, AppError> {
+        let directory = manifest_path
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_default();
+        let bytes = tokio::fs::read(manifest_path).await.map_err(|error| {
+            AppError::new(ErrorCode::RustupRepositoryV2ManifestNotFound).with_source(error)
+        })?;
+        let manifest: RustupRepositoryV2MultiVolumeManifest = serde_json::from_slice(&bytes)
+            .map_err(|error| {
+                AppError::new(ErrorCode::RustupRepositoryV2MultivolumeFormatInvalid)
+                    .with_source(error)
+            })?;
+        let mut volume_paths: Vec<(String, PathBuf)> = Vec::new();
+        for volume in &manifest.volumes {
+            let name = volume.file_name.trim().to_owned();
+            let path = directory.join(&name);
+            if !path.is_file() {
+                return Err(AppError::with_message(
+                    ErrorCode::RustupRepositoryV2VolumeMissing,
+                    format!("rustup 仓库多卷缺少分卷: {name}"),
+                ));
+            }
+            volume_paths.push((name, path));
+        }
+        let consumed: Vec<PathBuf> = volume_paths.iter().map(|(_, path)| path.clone()).collect();
+        let importer = RustupRepositoryV2Importer::new(self.db.clone(), self.storage.clone())
+            .with_capacity(Some(self.config.import_capacity.clone()));
+        let responses = importer
+            .import_multi_volume(manifest_path.to_path_buf(), volume_paths, None)
+            .await?;
+        let imported: i64 = responses.iter().map(|item| item.imported_files).sum();
+        let skipped: i64 = responses.iter().map(|item| item.skipped_files).sum();
+        Ok(RustupImportOutcome {
+            imported: imported.max(1),
+            skipped,
+            message: format!("rustup v2 多卷仓库包已导入（{} 卷）", consumed.len()),
+            consumed,
         })
     }
 }

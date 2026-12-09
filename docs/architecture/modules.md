@@ -60,7 +60,7 @@ rsp-server
 | `admin` | 管理端认证与账号体系：`admin/auth.rs` 负责凭据校验与无状态会话令牌签发（令牌只带角色编码，级别与权限在重放时重新解析），`admin/role.rs` 管理角色（角色 = 访问级别 + 权限集合，`permissions_json` 存权限 int code 数组），`admin/user.rs` 管理账号（口令 Argon2id PHC 串，`spawn_blocking` 计算） | 已实现 14 个端点与认证中间件 |
 | `artifact` | 制品目录检索与下载准备 | 已实现两个端点 |
 | `search` | 检索结果缓存 `SearchCache`：7 个命名空间、30 秒 TTL、单命名空间 512 条，供制品、Cargo 检索、版本列表与 rustup 快照读服务共享 | 已实现缓存本体，失效由 `rsp-api` 写路径触发 |
-| `sha256_cache` | SHA-256 计算与 mtime 缓存 `Sha256MtimeCache`：`sha256(path, write_cache)` 按 mtime + size 双匹配复用摘要，`index_files_by_sha256` 提供并行索引（`-1` 按 CPU 推导、上限 32、文件数 < 10 走串行），`cleanup_expired` 清理 30 天未访问记录 | 已实现缓存本体，供 cargo 与 rustup 本地扫描共用 |
+| `sha256_cache` | SHA-256 计算与 mtime 缓存 `Sha256MtimeCache`：`sha256(path, write_cache)` 按 mtime + size 双匹配复用摘要，`index_files_by_sha256` 提供并行索引（`-1` 按 CPU 推导、上限 32、文件数 < 10 走串行），`cleanup_expired` 清理 30 天未访问记录 | 已实现缓存本体，供 cargo 与 rustup 本地扫描、rustup 导出预取缓存文件摘要共用 |
 | `webhook` | 供应链事件订阅：`model.rs` 定义 `WebhookEventType`（5 类事件）与 `WebhookDeliveryStatus`、订阅与投递视图；`sign.rs` 手写 HMAC-SHA256（RFC 2104，不引第三方依赖）；`cache.rs` 维护启用订阅列表的进程内快照（TTL 30 秒兜底、订阅增删改即时失效）；`service.rs` 负责订阅 CRUD、事件入队（命中缓存后一次 `insert_many` 批量落库）与到期记录投递（成功置 `SUCCEEDED`，失败按 `max_attempts` 线性退避重试） | 已实现六个端点与投递执行器 |
 | `local_scan` | 本地扫描跨域委托协议：`RustupScanFileType`、`RustupScanSink`、`RustupImportOutcome` 与 `RustupScanDelegate`，使 `rsp-cargo` 驱动收件箱遍历、`rsp-rustup` 注入 rustup 步骤而互不依赖 | 已实现委托协议 |
 
@@ -83,7 +83,7 @@ Cargo 域独立在 `rsp-cargo`，内部按职责分文件：
 | `crates/rsp-cargo/src/search.rs` | cargo 检索（两阶段查询）与版本列表分页 |
 | `crates/rsp-cargo/src/rebuild.rs` | 磁盘清单扫描、版本校验修剪、物理索引原子重建 |
 | `crates/rsp-cargo/src/proxy.rs` | 代理索引读取（`ProxyIndexProvider` 实现）与代理 crate 下载登记 |
-| `crates/rsp-cargo/src/local_scan.rs` | 本地扫描编排（收件箱遍历、租约、对账与索引刷新 4 类入口）；实现分在 `local_scan/` 子模块：`api.rs`（对外入口与任务生命周期）、`runner.rs`（`run_task` 主循环、收件箱扫描与文件导入）、`rebuild.rs`（元数据重建、存储对账、文件索引） |
+| `crates/rsp-cargo/src/local_scan.rs` | 本地扫描编排（收件箱遍历、租约、对账与索引刷新 4 类入口）；实现分在 `local_scan/` 子模块：`api.rs`（对外入口与任务生命周期）、`runner.rs`（`run_task` 主循环、收件箱扫描与文件导入；`group_inbox_files` 把 rustup 多卷离线包按「清单 + 同前缀分卷」归为同一扫描单元，按单元截断、整组导入与归档）、`rebuild.rs`（元数据重建、存储对账、文件索引） |
 
 rustup 域同样按职责分文件，其中同步任务是最大的单域：
 

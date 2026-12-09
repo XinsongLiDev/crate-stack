@@ -2,6 +2,10 @@
 //!
 //! 本模块实现 RustupRepositoryV2Exporter 与 `RustupVolumeWriter`：按固定顺序写入
 //! `manifest.json`、7 个 zstd JSONL 元数据条目与原始 blob，支持单卷与按大小切卷。
+//!
+//! 多卷导出时头部只在首卷写一次，后续卷只包含 blob：元数据往往有数十 MB，
+//! 每卷重复写入既浪费时间又把导出体积放大数倍；导入侧按「首卷必须带头部、
+//! 后续卷可无头部」解析。
 
 use std::fs::File;
 use std::io::Write;
@@ -18,11 +22,8 @@ use super::{
     EXPORT_DIRECTORY, MANIFEST_ENTRY, MULTIVOLUME_FORMAT, MULTIVOLUME_VERSION,
     RustupRepositoryExportPlan, RustupRepositoryExportResult, RustupRepositoryExportSelection,
     RustupRepositoryMultiVolumeExportResponse, RustupRepositoryV2MultiVolumeManifest,
-    RustupRepositoryV2VolumeMetadata, saturated_add,
+    RustupRepositoryV2VolumeMetadata, saturated_add, should_roll_volume, tar_entry_bytes,
 };
-
-/// 单个 tar 条目的 512 字节对齐余量，用于切卷预估。
-const TAR_ENTRY_OVERHEAD_BYTES: i64 = 1024;
 
 /// 导出进度回调。
 pub type ExportProgress<'a> = dyn FnMut(i64, i64) + Send + 'a;
@@ -240,17 +241,17 @@ fn write_export(
             VolumeWriter::open(&exports_dir, &file_name)
         };
 
+        // 头部（manifest.json + 7 个元数据）只在首卷写入一次，后续卷只装 blob。
         let mut current = open_volume(0)?;
         write_header(&mut current, &plan)?;
         let mut header_size = current.size();
         for blob in &plan.blobs {
+            // 切卷按 tar 条目实际占用（512 字节头 + 内容按 512 对齐）判断，
+            // 与预检使用同一份判据，两者卷数才能一致。
             let size = blob.size_bytes;
+            let entry_bytes = tar_entry_bytes(size);
             if multi_volume
-                && current.size() > header_size
-                && saturated_add(
-                    current.size(),
-                    saturated_add(size, TAR_ENTRY_OVERHEAD_BYTES),
-                ) > volume_limit
+                && should_roll_volume(current.size(), header_size, entry_bytes, volume_limit)
             {
                 let index = volumes.len() as i32;
                 let finished = current.publish(index)?;
@@ -259,8 +260,9 @@ fn write_export(
                 published.push(finished.clone());
                 volumes.push(finished.metadata);
                 current = open_volume(index + 1)?;
-                write_header(&mut current, &plan)?;
-                header_size = current.size();
+                // 后续卷不再写头部，header_size 归零表示「本卷至少写入一个 blob 后
+                // 才允许切卷」，切卷判据与首卷保持一致。
+                header_size = 0;
             }
             current.append_file(&blob.entry_path, &blob.source_path)?;
             completed = saturated_add(completed, size);

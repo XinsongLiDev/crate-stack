@@ -683,10 +683,17 @@ fn validate_multi_volume_plans(plans: &[ImportPlan]) -> Result<(), AppError> {
     let mut observed: BTreeSet<String> = BTreeSet::new();
     let mut observed_bytes = 0_i64;
     for (position, plan) in plans.iter().enumerate() {
+        // 多卷导出的头部只写在首卷：后续卷不带 manifest 与元数据是正常形态，
+        // 只要它携带的 blob 都在首卷声明的集合内即可。
+        let headless = position > 0 && plan.manifest.is_none() && plan.metadata_entries.is_empty();
+        if position > 0 && !headless && plan.manifest != first.manifest {
+            return Err(AppError::new(
+                ErrorCode::RustupRepositoryV2VolumeMetadataMismatch,
+            ));
+        }
         if position > 0
-            && (plan.manifest != first.manifest
-                || plan.metadata_entries != first.metadata_entries
-                || plan.expected_blobs != expected)
+            && !headless
+            && (plan.metadata_entries != first.metadata_entries || plan.expected_blobs != expected)
         {
             return Err(AppError::new(
                 ErrorCode::RustupRepositoryV2VolumeMetadataMismatch,
@@ -782,10 +789,15 @@ pub(super) fn import_multi_volume_sync(
         }
         ordered.push(path.to_path_buf());
     }
+    // 首卷写头部，后续卷只有 blob：把首卷得到的 blob 索引继续传给后续卷。
     let mut plans = Vec::new();
+    let mut inherited: Option<BTreeMap<String, BlobTarget>> = None;
     for path in &ordered {
         let mut archive = open_archive(path)?;
-        plans.push(parse_archive(storage, &mut archive, selection, false)?);
+        let (plan, expectations) =
+            parse_archive(storage, &mut archive, selection, false, inherited.as_ref())?;
+        inherited = Some(expectations);
+        plans.push(plan);
     }
     validate_multi_volume_plans(&plans)?;
     Ok(plans)
