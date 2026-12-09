@@ -6,28 +6,32 @@
 //! - 整卷可一次性上传（路由层直接流式写入暂存名 volumes/{index}.tar.part.tmp-{uuid}），
 //!   也可按分片上传（切片落 volumes/{index}.part.{chunk}，再合并到同一个暂存名）；
 //!   两条路径最后都对暂存文件校验大小与 SHA-256，通过后原子改名为 volumes/{index}.tar，全程只写一遍；
-//! - 完成后调用多卷导入，成功后删除会话目录；
+//! - 提交会话只创建 `RustupImport` 后台任务，导入成功后删除会话目录；
 //! - 过期会话按 manifest.json 的修改时间清理，默认 24 小时。
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime};
 
 use sea_orm::DatabaseConnection;
+use serde_json::json;
 use sha2::{Digest, Sha256};
 
 use rsp_common::{AppError, ErrorCode};
-use rsp_config::ChunkUploadConfig;
+use rsp_config::{ChunkUploadConfig, ImportCapacityConfig};
 use rsp_infra::storage::LocalStorage;
+use rsp_platform::job::{JobLifecycle, JobQueue, JobStatus, JobTask, JobType, JobView};
 
 use super::importer::RustupRepositoryV2Importer;
 use super::{
     MULTIVOLUME_FORMAT, MULTIVOLUME_VERSION, RustupMultiVolumeUploadSessionRequest,
     RustupMultiVolumeUploadSessionResponse, RustupRepositoryImportSelection,
-    RustupRepositoryV2MultiVolumeManifest, RustupSnapshotImportResponse,
-    RustupVolumeChunkProgressResponse, is_safe_export_file_name, is_sha256_hex,
+    RustupRepositoryV2MultiVolumeManifest, RustupVolumeChunkProgressResponse,
+    is_safe_export_file_name, is_sha256_hex,
 };
 
 /// 多卷上传会话根目录（相对存储根）。
@@ -44,25 +48,50 @@ const VOLUME_SUFFIX: &str = ".tar";
 /// 卷内分片暂存后缀：分片落盘为 `{index}.tar.part.{chunk}`，整卷暂存名为 `{index}.tar.part.tmp-{uuid}`。
 const VOLUME_PART_SUFFIX: &str = "part";
 
+/// 完成导入的会话集合，防止同一会话并发提交两次导入。
+fn completing_sessions() -> &'static Mutex<HashSet<String>> {
+    static COMPLETING: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+    COMPLETING.get_or_init(|| Mutex::new(HashSet::new()))
+}
+
 /// rustup 多卷上传服务。
 #[derive(Debug, Clone)]
 pub struct RustupMultiVolumeUploadService {
+    db: DatabaseConnection,
     storage: LocalStorage,
     importer: RustupRepositoryV2Importer,
     session_ttl_ms: u64,
     /// 卷内分片大小，取自 `[chunk_upload] default_chunk_size`。
     chunk_size: i64,
+    capacity: Option<ImportCapacityConfig>,
+    queue: Option<Arc<JobQueue>>,
 }
 
 impl RustupMultiVolumeUploadService {
     /// 构造多卷上传服务。
     pub fn new(db: DatabaseConnection, storage: LocalStorage, config: ChunkUploadConfig) -> Self {
         Self {
-            importer: RustupRepositoryV2Importer::new(db, storage.clone()),
+            importer: RustupRepositoryV2Importer::new(db.clone(), storage.clone()),
+            db,
             storage,
             session_ttl_ms: config.session_ttl_ms,
             chunk_size: i64::try_from(config.default_chunk_size).unwrap_or(i64::MAX),
+            capacity: None,
+            queue: None,
         }
+    }
+
+    /// 注入导入磁盘预检配置。
+    pub fn with_capacity(mut self, capacity: Option<ImportCapacityConfig>) -> Self {
+        self.capacity = capacity.clone();
+        self.importer = self.importer.with_capacity(capacity);
+        self
+    }
+
+    /// 注入任务队列；未注入时回退为直接 spawn。
+    pub fn with_queue(mut self, queue: Option<Arc<JobQueue>>) -> Self {
+        self.queue = queue;
+        self
     }
 
     /// 会话空闲过期时间。
@@ -280,26 +309,120 @@ impl RustupMultiVolumeUploadService {
         .map_err(join_error)?
     }
 
-    /// 提交会话，执行多卷导入并清理会话目录。
-    pub async fn complete(
-        &self,
-        upload_id: &str,
-    ) -> Result<Vec<RustupSnapshotImportResponse>, AppError> {
+    /// 提交会话：校验分卷齐全后创建后台导入任务。
+    ///
+    /// 多卷包动辄数十 GB，同步执行会撞 HTTP 超时，因此这里只做提交，
+    /// 实际导入由 `JobType::RustupImport` 任务在后台完成，进度可查 `/api/jobs/{id}`。
+    pub async fn complete(&self, upload_id: &str) -> Result<JobView, AppError> {
         validate_upload_id(upload_id)?;
+        let storage = self.storage.clone();
+        let upload_id_owned = upload_id.to_owned();
+        tokio::task::spawn_blocking(move || prepare_complete(&storage, &upload_id_owned))
+            .await
+            .map_err(join_error)??;
+        if !completing_sessions()
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .insert(upload_id.to_owned())
+        {
+            return Err(AppError::with_message(
+                ErrorCode::RustupUploadIncomplete,
+                "多卷上传会话正在导入，请查询任务状态",
+            ));
+        }
+        let lifecycle = JobLifecycle::new(self.db.clone());
+        let title = format!("导入 rustup 仓库多卷包 {}", short_upload_id(upload_id));
+        let request_json = json!({ "uploadId": upload_id }).to_string();
+        let job = match lifecycle
+            .create(JobType::RustupImport, &title, Some(&request_json))
+            .await
+        {
+            Ok(job) => job,
+            Err(error) => {
+                remove_completing(upload_id);
+                tracing::error!(%error, upload_id, "创建 rustup 导入任务失败");
+                return Err(AppError::with_message(
+                    ErrorCode::InternalError,
+                    "提交 rustup 导入任务失败，请重试",
+                ));
+            }
+        };
+        self.dispatch(job.id, upload_id.to_owned()).await;
+        Ok(JobView::from_model(&job))
+    }
+
+    /// 后台执行会话导入任务，从任务参数里取 uploadId。
+    pub async fn run_queued_job(&self, job_id: i64) {
+        let lifecycle = JobLifecycle::new(self.db.clone());
+        let job = match lifecycle.require_job(job_id).await {
+            Ok(job) => job,
+            Err(error) => {
+                tracing::error!(%error, job_id, "查询 rustup 导入任务失败");
+                return;
+            }
+        };
+        let upload_id = job
+            .request_json
+            .as_deref()
+            .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
+            .and_then(|value| {
+                value
+                    .get("uploadId")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_owned)
+            });
+        let Some(upload_id) = upload_id else {
+            let _ = lifecycle
+                .mark_pending_failed(job_id, "rustup 导入任务缺少 uploadId")
+                .await;
+            return;
+        };
+        self.run_complete(job_id, upload_id).await;
+    }
+
+    /// 执行导入并落地任务状态。
+    pub async fn run_complete(&self, job_id: i64, upload_id: String) {
+        let result = self.run_complete_inner(job_id, &upload_id).await;
+        remove_completing(&upload_id);
+        if let Err(error) = result {
+            tracing::error!(%error, job_id, upload_id, "rustup 仓库多卷包导入失败");
+            let lifecycle = JobLifecycle::new(self.db.clone());
+            let message = error.message().to_owned();
+            if let Err(failure) = lifecycle.mark_failed(job_id, &message, None).await {
+                tracing::error!(%failure, job_id, "标记任务失败状态失败");
+            }
+        }
+    }
+
+    async fn run_complete_inner(&self, job_id: i64, upload_id: &str) -> Result<(), AppError> {
+        let lifecycle = JobLifecycle::new(self.db.clone());
+        let job = lifecycle.require_job(job_id).await?;
+        if job.status != JobStatus::Pending.code() {
+            return Ok(());
+        }
+        if !lifecycle.mark_running(job_id, 5).await? {
+            return Ok(());
+        }
         let storage = self.storage.clone();
         let upload_id_owned = upload_id.to_owned();
         let prepared =
             tokio::task::spawn_blocking(move || prepare_complete(&storage, &upload_id_owned))
                 .await
                 .map_err(join_error)??;
-        let responses = self
+        let importer = self
             .importer
-            .import_multi_volume(
+            .clone()
+            .with_progress(Some(import_progress_reporter(self.db.clone(), job_id)));
+        let responses = importer
+            .import_upload_session_volumes(
                 prepared.manifest_path,
                 prepared.volume_paths,
                 prepared.selection,
             )
             .await?;
+        let result_json = serde_json::to_string(&responses)
+            .map_err(|error| AppError::new(ErrorCode::InternalError).with_source(error))?;
+        lifecycle.mark_success(job_id, Some(&result_json)).await?;
         let storage = self.storage.clone();
         let upload_id_owned = upload_id.to_owned();
         let cleanup =
@@ -309,7 +432,32 @@ impl RustupMultiVolumeUploadService {
         if let Err(error) = cleanup {
             tracing::warn!(upload_id, error = %error, "清理 rustup 多卷上传会话失败");
         }
-        Ok(responses)
+        Ok(())
+    }
+
+    /// 投递后台任务：优先走任务队列，未启用时直接 spawn。
+    async fn dispatch(&self, job_id: i64, upload_id: String) {
+        if let Some(queue) = self.queue.as_ref()
+            && queue
+                .submit(JobTask::new(job_id, JobType::RustupImport))
+                .is_ok()
+        {
+            return;
+        }
+        match tokio::runtime::Handle::try_current() {
+            Ok(handle) => {
+                let service = self.clone();
+                handle.spawn(async move { service.run_complete(job_id, upload_id).await });
+            }
+            Err(error) => {
+                tracing::error!(%error, job_id, "后台 rustup 导入任务无法提交");
+                remove_completing(&upload_id);
+                let lifecycle = JobLifecycle::new(self.db.clone());
+                let _ = lifecycle
+                    .mark_pending_failed(job_id, "提交 rustup 导入任务失败，请重试")
+                    .await;
+            }
+        }
     }
 
     /// 清理过期会话，返回删除的会话数量。
@@ -738,6 +886,50 @@ fn volume_path(
     let directory = session_dir(storage, upload_id)?.join(VOLUMES_DIR);
     fs::create_dir_all(&directory).map_err(|error| io_error(&directory, error))?;
     Ok(directory.join(format!("{volume_index}{VOLUME_SUFFIX}")))
+}
+
+/// 从会话集合里移除完成标记。
+fn remove_completing(upload_id: &str) {
+    completing_sessions()
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .remove(upload_id);
+}
+
+/// 任务标题里展示的短会话 ID。
+fn short_upload_id(upload_id: &str) -> &str {
+    upload_id.get(..12).unwrap_or(upload_id)
+}
+
+/// 构造导入进度上报闭包：把「已完成卷数 / 总卷数」映射到任务进度 20..=95。
+///
+/// 导入主体是阻塞解析，回调只做一次 spawn，并用 `AtomicI32` 按 3% 节流。
+fn import_progress_reporter(
+    db: DatabaseConnection,
+    job_id: i64,
+) -> super::importer::ImportProgressFn {
+    let last = Arc::new(AtomicI32::new(20));
+    Arc::new(move |completed: i64, total: i64| {
+        if total <= 0 {
+            return;
+        }
+        let ratio = (completed as f64 / total as f64).clamp(0.0, 1.0);
+        let progress = 20 + (ratio * 75.0) as i32;
+        if progress < last.load(Ordering::Relaxed) + 3 {
+            return;
+        }
+        last.store(progress, Ordering::Relaxed);
+        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let db = db.clone();
+        handle.spawn(async move {
+            let lifecycle = JobLifecycle::new(db);
+            if let Err(error) = lifecycle.update_progress(job_id, progress).await {
+                tracing::warn!(%error, job_id, "更新 rustup 导入进度失败");
+            }
+        });
+    })
 }
 
 /// 提交阶段从会话目录整理出的导入入参。

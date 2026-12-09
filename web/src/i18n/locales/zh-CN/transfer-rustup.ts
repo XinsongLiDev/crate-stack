@@ -109,6 +109,9 @@ export default {
   'transfer.rustup.import.uploadVolumes': '上传 {n} 个卷',
   'transfer.rustup.import.cancelUpload': '取消上传',
   'transfer.rustup.import.complete': '完成导入',
+  'transfer.rustup.import.taskRunning': '导入任务 #{id} 正在后台执行，进度会自动刷新',
+  'transfer.rustup.import.taskFailed': '导入任务失败：{message}',
+  'transfer.rustup.import.taskCanceled': '导入任务已取消',
 
   'transfer.rustup.result.snapshotId': '快照 ID',
   'transfer.rustup.result.version': '版本',
@@ -134,6 +137,7 @@ export default {
   'transfer.rustup.msg.taskIdRequired': '请先输入任务 ID',
   'transfer.rustup.msg.taskCreated': '导出任务已创建：{id}',
   'transfer.rustup.msg.imported': '导入完成',
+  'transfer.rustup.msg.importTaskCreated': '导入任务已创建：{id}，可在下方查看进度',
   'transfer.rustup.msg.multiImported': '多卷包导入完成',
   'transfer.rustup.msg.manifestRequired': '请先选择卷清单（manifest .json），服务端据此派生会话 ID',
   'transfer.rustup.msg.manifestNotParsed': '清单尚未解析成功，请重新选择清单文件',

@@ -415,6 +415,31 @@
               :title="volumeUploadHint"
               class="result-block"
             />
+            <div v-if="importTask" class="result-block">
+              <el-progress
+                v-if="importTaskRunning"
+                :percentage="importTask.progress"
+                :stroke-width="12"
+                :text-inside="true"
+              />
+              <el-alert
+                v-if="importTask.status === 4"
+                type="error"
+                :closable="false"
+                show-icon
+                :title="t('transfer.rustup.import.taskFailed', { message: importTask.errorMessage || '-' })"
+              />
+              <el-alert
+                v-else-if="importTask.status === 5"
+                type="warning"
+                :closable="false"
+                show-icon
+                :title="t('transfer.rustup.import.taskCanceled')"
+              />
+              <p v-else-if="importTaskRunning" class="field-hint">
+                {{ t('transfer.rustup.import.taskRunning', { id: importTask.id }) }}
+              </p>
+            </div>
           </template>
 
           <el-table v-if="importResults.length" :data="importResults" border stripe size="small" class="result-block">
@@ -466,6 +491,7 @@ import {
   fetchRustupExportTask
 } from '@/api/rustup';
 import { fetchRepositories } from '@/api/repository';
+import { fetchJob } from '@/api/job';
 import { fetchNetworkEnvironment } from '@/api/dashboard';
 import {
   JobStatusOptions,
@@ -620,10 +646,13 @@ const resumeStale = ref(false);
 let volumeUploadAbort: AbortController | null = null;
 const exportTaskId = ref('');
 const exportTask = ref<JobResponse | null>(null);
+/** 多卷导入后台任务；完成后 resultJson 为导入结果数组。 */
+const importTask = ref<JobResponse | null>(null);
 const exportArtifacts = ref<RustupExportArtifact[]>([]);
 const taskAutoRefresh = ref(true);
 
 let taskTimer: number | null = null;
+let importTimer: number | null = null;
 
 const exportSelection = reactive<RustupRepositoryExportSelection>({
   mode: 1,
@@ -1250,28 +1279,97 @@ function cancelVolumeUpload(): void {
   volumeUploadHint.value = t('transfer.rustup.msg.uploadCancelled');
 }
 
-/** 完成多卷导入。 */
+/** 导入任务是否仍在执行。 */
+const importTaskRunning = computed(() => {
+  const status = importTask.value?.status;
+  return status === 1 || status === 2;
+});
+
+/** 从导入任务结果中取出每个快照的导入结果。 */
+function parseImportResult(task: JobResponse): RustupSnapshotImportResponse[] {
+  if (!task.resultJson) {
+    return [];
+  }
+  try {
+    const parsed = JSON.parse(task.resultJson) as RustupSnapshotImportResponse[];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+/** 会话导入任务到达终态后收尾：清理会话与本地续传记录。 */
+function finishSessionImport(success: boolean): void {
+  // 导入已结束，服务端会话目录随之删除，本地记录同步清理。
+  if (repositoryCode.value) {
+    clearUploadResume(rustupUploadResumeScope(repositoryCode.value));
+  }
+  resumeRecord.value = null;
+  resumeUploadedVolumes.value = [];
+  resumeStale.value = false;
+  resumeUploadId.value = '';
+  sessionId.value = '';
+  uploadedVolumes.value = [];
+  volumeFiles.value = [];
+  volumeUploadPercent.value = 0;
+  volumeUploadHint.value = '';
+  // 会话结束后允许重新选择清单建新会话。
+  sessionManifestFile.value = null;
+  sessionManifest.value = null;
+  if (success) {
+    ElMessage.success(t('transfer.rustup.msg.imported'));
+  }
+}
+
+/** 轮询导入任务，直到进入终态。 */
+async function pollImportTask(jobId: number): Promise<void> {
+  try {
+    const task = await fetchJob(jobId);
+    importTask.value = task;
+    if (task.status === 3) {
+      importResults.value = parseImportResult(task);
+      stopImportPolling();
+      finishSessionImport(true);
+    } else if (task.status === 4 || task.status === 5) {
+      stopImportPolling();
+      finishSessionImport(false);
+    }
+  } catch {
+    stopImportPolling();
+  }
+}
+
+/** 启动导入任务轮询。 */
+function startImportPolling(jobId: number): void {
+  stopImportPolling();
+  importTimer = window.setInterval(() => {
+    void pollImportTask(jobId);
+  }, TASK_POLL_INTERVAL);
+}
+
+/** 停止导入任务轮询。 */
+function stopImportPolling(): void {
+  if (importTimer !== null) {
+    window.clearInterval(importTimer);
+    importTimer = null;
+  }
+}
+
+/**
+ * 提交多卷导入会话。
+ *
+ * 服务端只创建 `RustupImport` 后台任务，这里拿到任务视图后转入轮询；
+ * 大包导入耗时可达十几分钟，不能同步等待响应。
+ */
 async function completeSession(): Promise<void> {
   completing.value = true;
   try {
-    importResults.value = await completeRustupImportSession(repositoryCode.value, sessionId.value);
-    ElMessage.success(t('transfer.rustup.msg.imported'));
-    // 导入已结束，服务端会话目录随之删除，本地记录同步清理。
-    if (repositoryCode.value) {
-      clearUploadResume(rustupUploadResumeScope(repositoryCode.value));
-    }
-    resumeRecord.value = null;
-    resumeUploadedVolumes.value = [];
-    resumeStale.value = false;
-    resumeUploadId.value = '';
-    sessionId.value = '';
-    uploadedVolumes.value = [];
-    volumeFiles.value = [];
-    volumeUploadPercent.value = 0;
-    volumeUploadHint.value = '';
-    // 会话结束后允许重新选择清单建新会话。
-    sessionManifestFile.value = null;
-    sessionManifest.value = null;
+    const task = await completeRustupImportSession(repositoryCode.value, sessionId.value);
+    importTask.value = task;
+    importResults.value = [];
+    stopImportPolling();
+    startImportPolling(task.id);
+    ElMessage.success(t('transfer.rustup.msg.importTaskCreated', { id: task.id }));
   } finally {
     completing.value = false;
   }
@@ -1301,7 +1399,10 @@ onMounted(async () => {
   await refreshResumeRecord();
   await applyEnvironmentDefaults();
 });
-onBeforeUnmount(stopTaskPolling);
+onBeforeUnmount(() => {
+  stopTaskPolling();
+  stopImportPolling();
+});
 </script>
 
 <style scoped lang="scss">

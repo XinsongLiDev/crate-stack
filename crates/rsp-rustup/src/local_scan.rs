@@ -202,7 +202,8 @@ impl RustupLocalScanService {
         &self,
         file: &Path,
     ) -> Result<RustupImportOutcome, AppError> {
-        let importer = RustupRepositoryV2Importer::new(self.db.clone(), self.storage.clone());
+        let importer = RustupRepositoryV2Importer::new(self.db.clone(), self.storage.clone())
+            .with_capacity(Some(self.config.import_capacity.clone()));
         let responses = importer.import_bundle(file.to_path_buf(), None).await?;
         let imported: i64 = responses.iter().map(|item| item.imported_files).sum();
         let skipped: i64 = responses.iter().map(|item| item.skipped_files).sum();

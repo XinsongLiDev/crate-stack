@@ -1,6 +1,6 @@
 //! 稳定错误码目录。
 //!
-//! 由 docs/protocols/errors.md 机械生成，共 304 条；错误码名称与默认 HTTP 状态
+//! 由 docs/protocols/errors.md 机械生成，共 312 条；错误码名称与默认 HTTP 状态
 //! 必须逐条，发布后不可重命名或复用。新增错误码时先改文档再同步本文件。
 //!
 //! 全部数据集中在文件末尾的单张 error_codes! 表里：变体、协议名称、默认 HTTP 状态、
@@ -376,6 +376,7 @@ error_codes! {
     AdminRoleBuiltin => ("ADMIN_ROLE_BUILTIN", 400, "内置角色不可删除或修改编码"),
     AdminRoleInUse => ("ADMIN_ROLE_IN_USE", 409, "角色仍被管理端用户引用"),
     AdminPermissionInvalid => ("ADMIN_PERMISSION_INVALID", 400, "权限编码不合法"),
+    ImportCapacityInsufficient => ("IMPORT_CAPACITY_INSUFFICIENT", 409, "导入目标磁盘可用空间不足"),
 }
 
 #[cfg(test)]
@@ -418,8 +419,8 @@ mod tests {
     }
 
     #[test]
-    fn catalog_has_311_entries() {
-        assert_eq!(ErrorCode::ALL.len(), 311);
+    fn catalog_has_312_entries() {
+        assert_eq!(ErrorCode::ALL.len(), 312);
     }
 
     #[test]

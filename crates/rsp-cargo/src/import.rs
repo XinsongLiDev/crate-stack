@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use zip::{CompressionMethod, ZipArchive};
 
 use rsp_common::{AppError, ErrorCode};
-use rsp_config::CargoImportConfig;
+use rsp_config::{CargoImportConfig, ImportCapacityConfig};
 use rsp_infra::entity::artifact::{self, Column as ArtifactColumn, Entity as ArtifactEntity};
 use rsp_infra::entity::crate_version::{self, Column as VersionColumn, Entity as VersionEntity};
 use rsp_infra::storage::LocalStorage;
@@ -266,11 +266,16 @@ struct PreparedCrate {
     new_artifact: bool,
 }
 
+/// 导入进度回调：参数为「已完成条目数」与「总条目数」。
+pub type ImportProgressFn = std::sync::Arc<dyn Fn(i64, i64) + Send + Sync>;
+
 /// Cargo 仓库包导入服务。
 pub struct CargoRepositoryImportService {
     db: DatabaseConnection,
     storage: LocalStorage,
     config: CargoImportConfig,
+    progress: Option<ImportProgressFn>,
+    capacity: Option<ImportCapacityConfig>,
 }
 
 impl CargoRepositoryImportService {
@@ -280,6 +285,40 @@ impl CargoRepositoryImportService {
             db,
             storage,
             config,
+            progress: None,
+            capacity: None,
+        }
+    }
+
+    /// 注入导入磁盘预检配置；未注入时跳过预检。
+    pub fn with_capacity(mut self, capacity: Option<ImportCapacityConfig>) -> Self {
+        self.capacity = capacity;
+        self
+    }
+
+    /// 导入前检查目标磁盘可用空间。
+    ///
+    /// 只做只读探测，不占并发许可：导入是「边解压边落盘」的过程，
+    /// 峰值占用约为包体积乘以配置里的安全系数。
+    fn ensure_capacity(&self, expected_bytes: i64) -> Result<(), AppError> {
+        let Some(config) = self.capacity.as_ref() else {
+            return Ok(());
+        };
+        rsp_infra::storage::ensure_import_capacity(&self.storage.root(), expected_bytes, config)
+    }
+
+    /// 注入导入进度回调，每完成一批入库回调一次。
+    ///
+    /// 用 builder 而不是构造参数，避免影响既有 5 处调用点。
+    pub fn with_progress(mut self, progress: Option<ImportProgressFn>) -> Self {
+        self.progress = progress;
+        self
+    }
+
+    /// 上报导入进度；未注入回调时为空操作。
+    fn report_progress(&self, completed: i64, total: i64) {
+        if let Some(callback) = self.progress.as_ref() {
+            callback(completed, total);
         }
     }
 
@@ -296,6 +335,12 @@ impl CargoRepositoryImportService {
                 .map_err(join_error)??
         };
         let registry = resolve_registry(registry_code, &parsed.manifest)?;
+        let declared_bytes = parsed
+            .manifest
+            .crates
+            .iter()
+            .fold(0_i64, |sum, item| sum.saturating_add(item.size_bytes));
+        self.ensure_capacity(declared_bytes)?;
         let (prepared, skipped_entries) = {
             let storage = self.storage.clone();
             let parsed = parsed.clone();
@@ -355,6 +400,11 @@ impl CargoRepositoryImportService {
                 ),
             ));
         }
+        let declared_bytes = manifest
+            .volumes
+            .iter()
+            .fold(0_i64, |sum, volume| sum.saturating_add(volume.size_bytes));
+        self.ensure_capacity(declared_bytes)?;
         let registry = resolve_registry_code(registry_code, &manifest.repository_code)?;
         let mut merged = CargoRepositoryBundleManifest {
             format: CARGO_REPOSITORY_V2_FORMAT.to_owned(),
@@ -433,6 +483,11 @@ impl CargoRepositoryImportService {
         let mut versions = self.preload_versions(&registry, &parsed).await?;
 
         let batch_size = self.config.batch_size.max(1) as usize;
+        let total = i64::try_from(prepared.len()).unwrap_or(i64::MAX);
+        // 里程碑每 5% 上报一次；末尾单独上报 100%，避免大包把进度堵在 20%。
+        let step = (total / 20).max(1);
+        let mut next_report = step;
+        let mut processed = 0_i64;
         let mut imported = 0_i64;
         let mut skipped = 0_i64;
         let mut conflicts = 0_i64;
@@ -441,6 +496,7 @@ impl CargoRepositoryImportService {
         let mut kept_files: Vec<String> = Vec::new();
 
         for mut item in prepared {
+            processed += 1;
             imported_paths.insert(item.declared.path.clone());
             if let Some(existing_sha) = versions.get(&item.version_key) {
                 if existing_sha.eq_ignore_ascii_case(&item.sha256) {
@@ -482,6 +538,10 @@ impl CargoRepositoryImportService {
                     cleanup_files(&self.storage, &kept_files);
                     return Err(error);
                 }
+                if processed >= next_report {
+                    self.report_progress(processed, total);
+                    next_report = processed.saturating_add(step);
+                }
             }
         }
         if !pending.is_empty() {
@@ -491,6 +551,7 @@ impl CargoRepositoryImportService {
                 return Err(error);
             }
         }
+        self.report_progress(processed, total);
 
         let missing: Vec<CargoRepositoryBundleCrate> = parsed
             .manifest

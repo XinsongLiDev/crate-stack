@@ -37,6 +37,7 @@ pub fn register_handlers(state: &Arc<AppState>) {
     register_local_scan(&queue, &database, &storage, config, &cache);
     register_cargo_export(&queue, &database, &storage, &capacity);
     register_rustup_export(&queue, &database, &storage, &capacity);
+    register_rustup_import(&queue, &database, &storage, config, &cache);
     register_rustup_sync(
         &queue,
         &database,
@@ -144,6 +145,34 @@ fn register_rustup_export(
     queue.register(JobType::Export, move |task: JobTask| {
         let service = service.clone();
         tokio::spawn(async move { service.run_export_task(task.job_id).await })
+    });
+}
+
+/// 注册 rustup 多卷导入处理器。
+///
+/// 会话提交只在 complete 里创建任务，实际解析与落库在这里执行；
+/// 完成后新增快照、包文件与矩阵，相关检索结果必须失效。
+fn register_rustup_import(
+    queue: &Arc<JobQueue>,
+    database: &sea_orm::DatabaseConnection,
+    storage: &rsp_infra::LocalStorage,
+    config: &rsp_config::Config,
+    cache: &Arc<SearchCache>,
+) {
+    let service = rsp_rustup::bundle::RustupMultiVolumeUploadService::new(
+        database.clone(),
+        storage.clone(),
+        config.chunk_upload.clone(),
+    )
+    .with_capacity(Some(config.import_capacity.clone()));
+    let cache = Arc::clone(cache);
+    queue.register(JobType::RustupImport, move |task: JobTask| {
+        let service = service.clone();
+        let cache = Arc::clone(&cache);
+        tokio::spawn(async move {
+            service.run_queued_job(task.job_id).await;
+            cache.invalidate(&[RUSTUP_SNAPSHOTS, RUSTUP_PACKAGE_FILES, RUSTUP_MATRIX]);
+        })
     });
 }
 

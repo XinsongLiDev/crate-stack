@@ -3,6 +3,7 @@ import { saveDownload } from './download';
 import { DEFAULT_CHUNK_SIZE } from './chunkUpload';
 import { DEFAULT_UPLOAD_CONCURRENCY, retryChunk, runConcurrently } from './uploadRetry';
 import type {
+  JobResponse,
   RustupExportPrecheck,
   RustupMultiVolumeManifest,
   RustupMultiVolumeUploadSessionResponse,
@@ -202,13 +203,20 @@ export function fetchRustupImportSessionState(
   }));
 }
 
-/** 完成多卷导入。 */
+/**
+ * 提交多卷导入会话。
+ *
+ * 服务端只创建 `RustupImport` 后台任务并立即返回任务视图，实际导入在后台执行；
+ * 进度与结果通过 `fetchJob` 轮询 `/api/jobs/{id}` 获取（resultJson 为导入结果数组）。
+ */
 export function completeRustupImportSession(
   repositoryCode: string,
   uploadId: string
-): Promise<RustupSnapshotImportResponse[]> {
-  return post<RustupSnapshotImportResponse[]>(
-    `/rustup-repositories/${repositoryCode}/import-multivolume-sessions/${uploadId}/complete`
+): Promise<JobResponse> {
+  return post<JobResponse>(
+    `/rustup-repositories/${repositoryCode}/import-multivolume-sessions/${uploadId}/complete`,
+    undefined,
+    { timeout: 0 }
   );
 }
 
@@ -282,7 +290,12 @@ export function importRustupBundle(
   if (selection) {
     form.append('selection', new Blob([JSON.stringify(selection)], { type: 'application/json' }));
   }
-  return upload<RustupSnapshotImportResponse[]>(`/rustup-repositories/${repositoryCode}/import`, form);
+  // 大包导入耗时可达十几分钟，禁用前端超时，避免请求被 120s 提前中断。
+  return upload<RustupSnapshotImportResponse[]>(
+    `/rustup-repositories/${repositoryCode}/import`,
+    form,
+    { timeout: 0 }
+  );
 }
 
 /** 导入 Rustup 多卷仓库包。 */
@@ -298,5 +311,9 @@ export function importRustupMultiVolumeBundle(
   if (selection) {
     form.append('selection', new Blob([JSON.stringify(selection)], { type: 'application/json' }));
   }
-  return upload<RustupSnapshotImportResponse[]>(`/rustup-repositories/${repositoryCode}/import-multivolume`, form);
+  return upload<RustupSnapshotImportResponse[]>(
+    `/rustup-repositories/${repositoryCode}/import-multivolume`,
+    form,
+    { timeout: 0 }
+  );
 }

@@ -82,6 +82,7 @@ max_connections = 33
 | `export_retention`（导出保留） | `RSP_EXPORT_RETENTION__TTL_MS` · `RSP_EXPORT_RETENTION__CLEANUP_DELAY_MS` · `RSP_EXPORT_RETENTION__MAX_TOTAL_BYTES` |
 | `export_capacity`（导出容量） | `RSP_EXPORT_CAPACITY__MIN_FREE_BYTES` · `RSP_EXPORT_CAPACITY__SAFETY_FACTOR` · `RSP_EXPORT_CAPACITY__MAX_CONCURRENT_JOBS` |
 | `import_staging`（导入暂存） | `RSP_IMPORT_STAGING__TTL_MS` · `RSP_IMPORT_STAGING__CLEANUP_DELAY_MS` |
+| `import_capacity`（导入容量） | `RSP_IMPORT_CAPACITY__ENABLED` · `RSP_IMPORT_CAPACITY__MIN_FREE_BYTES` · `RSP_IMPORT_CAPACITY__SAFETY_FACTOR` |
 | `job_queue`（任务队列） | `RSP_JOB_QUEUE__ENABLED` · `RSP_JOB_QUEUE__WORKER_COUNT` · `RSP_JOB_QUEUE__QUEUE_CAPACITY` · `RSP_JOB_QUEUE__RETRY_COUNT` · `RSP_JOB_QUEUE__RETRY_BACKOFF_MS` · `RSP_JOB_QUEUE__RECOVER_PENDING_ON_STARTUP` · `RSP_JOB_QUEUE__RECOVER_LOOKBACK_MS` |
 | `local_scan`（本地扫描） | `RSP_LOCAL_SCAN__ENABLED` · `RSP_LOCAL_SCAN__IMPORT_INBOX_ROOT` · `RSP_LOCAL_SCAN__FIXED_DELAY_MS` · `RSP_LOCAL_SCAN__STABLE_QUIET_PERIOD_MS` · `RSP_LOCAL_SCAN__MAX_FILES_PER_RUN` · `RSP_LOCAL_SCAN__LEASE_TTL_MS` · `RSP_LOCAL_SCAN__BATCH_UPDATE_SIZE` |
 | `rustup_download`（rustup 下载） | `RSP_RUSTUP_DOWNLOAD__MAX_CONCURRENT_DOWNLOADS` |
@@ -256,6 +257,11 @@ max_concurrent_jobs = 1
 ttl_ms = 86400000
 cleanup_delay_ms = 3600000
 
+[import_capacity]
+enabled = true
+min_free_bytes = 0
+safety_factor = 3.0
+
 [job_queue]
 enabled = true
 worker_count = 4
@@ -312,14 +318,15 @@ retry_backoff_ms = 30000
 | `[export_retention]` | `ExportRetentionConfig` | 已实现，`cleanup_delay_ms` 必须大于 0，`max_total_bytes` 不得为负（0 表示不限） |
 | `[export_capacity]` | `ExportCapacityConfig` | 已实现，`min_free_bytes` 不得为负，`safety_factor` 必须有限且大于 0，`max_concurrent_jobs` 为 0 时回退 1 |
 | `[import_staging]` | `ImportStagingConfig` | 已实现，`cleanup_delay_ms` 必须大于 0 |
+| `[import_capacity]` | `ImportCapacityConfig` | 已实现，导入前按 `估计字节 × safety_factor + min_free_bytes` 校验目标磁盘可用空间；`min_free_bytes` 不得为负，`safety_factor` 必须有限且大于 0（非正回退 1.0），`enabled = false` 时跳过预检 |
 | `[job_queue]` | `JobQueueConfig` | 已实现，`worker_count`、`queue_capacity`、`recover_lookback_ms` 必须大于 0 |
 
 `PUT /api/cargo/{registry}/api/v1/crates/new`（Cargo publish）带进程内并发闸门：并发许可数为 `database.max_connections` 的 60%（向下取整，至少 1），默认 20 连接时为 12。超出许可的请求立即返回 HTTP 429 与错误码 `CARGO_PUBLISH_CONCURRENCY_LIMIT`，不排队等待数据库连接。该闸门为进程级，多实例部署时每个实例独立计数。
 
 约束：
 
-- `server.request_timeout_ms` 是单个管理端请求的统一超时预算（默认 30000，单位毫秒；0 表示不限制），对同步导出/大包导入等长耗时端点同样生效。导出大仓库或导入 4 GiB 单卷时，应先把该值调大（例如 600000）或设为 0，并配合 `export_capacity` 的磁盘容量校核；同步过的大包建议优先改用 `POST /api/cargo-repositories/export-tasks` / `POST /api/rustup/export-tasks` 异步任务端点。
-- `/api/chunk-uploads/**` 与 `/api/rustup-repositories/**` 不受 `server.request_timeout_ms` 约束，改由 `chunk_upload.request_timeout_ms` 单独计时（默认 300000，0 表示不限制）。原因是 64 MiB 分片在 18 Mbps 链路上就要传满 30 秒，rustup 单卷可达数 GiB，沿用全局超时会让弱网下的每次分片/整卷请求都返回 `408` + `REQUEST_TIMEOUT`，重试同样超时。`chunk_upload.default_chunk_size`（默认 67108864，允许 1048576–536870912）是创建会话未显式传 `chunkSize` 时的缺省分片大小，前端按 `GET /api/chunk-uploads/{uploadId}` 返回的 `chunkSize` 切分文件；rustup 多卷会话的卷内分片同样以该值为准，由 `GET /api/rustup-repositories/{repositoryCode}/import-multivolume-sessions/{uploadId}/volumes/{volumeIndex}/chunks` 返回给客户端，两端只需对齐该配置。
+- `server.request_timeout_ms` 是单个管理端请求的统一超时预算（默认 30000，单位毫秒；0 表示不限制）。`/api/chunk-uploads/**`、`/api/rustup-repositories/**`、`/api/cargo-repositories/**`、`/api/local-scans/**` 四个前缀被排除在该预算之外（见下一条），其余同步导出/大包导入端点仍受其约束。导出大仓库或导入 4 GiB 单卷时，应先把该值调大（例如 600000）或设为 0，并配合 `export_capacity` 的磁盘容量校核；同步过的大包建议优先改用 `POST /api/cargo-repositories/export-tasks` / `POST /api/rustup/export-tasks` 异步任务端点。
+- `/api/chunk-uploads/**`、`/api/rustup-repositories/**`、`/api/cargo-repositories/**` 与 `/api/local-scans/**` 不受 `server.request_timeout_ms` 约束：前两者改由 `chunk_upload.request_timeout_ms` 单独计时（默认 300000，0 表示不限制），后两者完全豁免（同步 Cargo 仓库导入、收件箱扫描与存储对账在大仓库上可能超过任何固定预算）。原因是 64 MiB 分片在 18 Mbps 链路上就要传满 30 秒，rustup 单卷可达数 GiB，沿用全局超时会让弱网下的每次分片/整卷请求都返回 `408` + `REQUEST_TIMEOUT`，重试同样超时。`chunk_upload.default_chunk_size`（默认 67108864，允许 1048576–536870912）是创建会话未显式传 `chunkSize` 时的缺省分片大小，前端按 `GET /api/chunk-uploads/{uploadId}` 返回的 `chunkSize` 切分文件；rustup 多卷会话的卷内分片同样以该值为准，由 `GET /api/rustup-repositories/{repositoryCode}/import-multivolume-sessions/{uploadId}/volumes/{volumeIndex}/chunks` 返回给客户端，两端只需对齐该配置。
 - `server.shutdown_timeout_ms` 是进程关闭的总预算（默认 30000，单位毫秒）：收到 `SIGTERM` / `Ctrl-C` 后先用一半时间取消后台维护循环并中止任务队列 worker，再用剩下的一半等待在途请求；任一阶段超时则强制退出。后台任务在周期边界检查取消令牌，任务队列未完成的任务由启动时的 `recover_pending` 恢复。
 - `server.cors.allowed_origins` 为浏览器跨域请求的来源白名单，默认空数组表示不启用 CORS；每项必须是 `http://` 或 `https://` 开头的完整来源（如 `https://repo.example.com`），通配符 `*` 与缺少协议的写法启动即失败。生产环境必须显式列出来源，禁止把 `CorsLayer::permissive()` 带入生产。环境变量 `RSP_SERVER__CORS__ALLOWED_ORIGINS` 用英文逗号分隔覆盖。中间件顺序为 requestId → 访问日志 → CORS → 认证 → 路由，见 `docs/protocols/http.md`。
 - `[logging]` 的字节大小键 `max_file_size` / `max_total_size` 解析自适应单位：裸数字为字节，`KiB/MiB/GiB/TiB` 按 1024 进制，`KB/MB/GB/TB` 按 1000 进制，支持小数（如 `1.5GiB`），非法值启动即失败；`0` 表示不限制。文件命名 `rsp-YYYY-MM-DD[.N].log`，跨天归零序号；当天达到 `max_file_size` 时递增序号滚动，不会切分同一条日志。`archive_after_days = 0` 时不压缩，否则超过该天数且非空的文件压缩为 `.gz` 并保留原修改时间，空文件直接删除；已存在同名 `.gz` 时跳过。`max_total_size` 超出时按修改时间升序删除最久的日志，同一时刻优先删除 `.gz` 压缩包，当前写入文件始终跳过。`cleanup_interval_ms` 必须大于 0；压缩/清理由 `spawn_blocking` 在后台周期执行，不阻塞请求线程；`file_enabled = false` 时不创建目录、不启动后台任务。`console_enabled` 控制 stdout 通道，默认 `true`，与 `file_enabled` 相互独立：容器部署可 `file_enabled = false` + `console_enabled = true` 只输出到 stdout（由 `docker logs` 收集），两者都为 `false` 时不输出任何日志。两个通道的着色互相独立：stdout 通道按终端能力输出 ANSI 颜色（设置 `NO_COLOR` 可关闭），文件通道始终写纯文本 —— 文件通道持有独立的字段格式器，不会复用控制台通道已着色的 span 字段缓存。环境变量可用 `RSP_LOGGING__FILE_ENABLED` / `RSP_LOGGING__CONSOLE_ENABLED` / `RSP_LOGGING__FORMAT` / `RSP_LOGGING__TIMEZONE` / `RSP_LOGGING__DIRECTORY` / `RSP_LOGGING__MAX_FILE_SIZE` / `RSP_LOGGING__ARCHIVE_AFTER_DAYS` / `RSP_LOGGING__MAX_TOTAL_SIZE` / `RSP_LOGGING__CLEANUP_INTERVAL_MS` 覆盖。
@@ -340,6 +347,7 @@ retry_backoff_ms = 30000
 - `[metrics].sample_interval_ms` 为 `GET /api/system/metrics` 的主机指标后台采样周期，默认 5000，单位毫秒，最小 200（低于 200 启动即失败：sysinfo 的 CPU 使用率是两次采样差值，间隔过短读数无意义）。采样在 `tokio::task::spawn_blocking` 中执行，每次会读取 `/proc/meminfo` 一类系统文件并枚举全部挂载点，因此不建议调到 1000 以下。环境变量 `RSP_METRICS__SAMPLE_INTERVAL_MS` 可覆盖。请求侧指标（QPS、错误率、耗时）由中间件实时累加，不受该配置影响。
 - `local_scan.max_files_per_run` 为负数时不限制单次导入文件数，为 0 时回退 200；`local_scan.sha256_parallelism` 为 0 或负数表示自动；`local_scan.batch_update_size` 不大于 0 时回退 500；`local_scan.import_inbox_root` 为空时取 `{storage.root}/import-inbox`。
 - `export_capacity.min_free_bytes` 为导出前必须保留的磁盘空间（默认 10 GiB）；`safety_factor` 用于放大预估字节数，非有限或非正值回退 1.0；`max_concurrent_jobs` 为进程内并发导出的许可数，0 回退 1。空间不足与并发占满分别返回 `EXPORT_CAPACITY_INSUFFICIENT`、`EXPORT_CAPACITY_BUSY`（HTTP 409）。
+- `import_capacity` 是导入侧的磁盘预检：在解包落盘前按「估计字节 × `safety_factor` + `min_free_bytes`」与目标文件系统可用空间比较，不足直接返回 `IMPORT_CAPACITY_INSUFFICIENT`（HTTP 409），避免解析到一半写满磁盘。`enabled` 默认 `true`；`min_free_bytes` 默认 `0`（不与导出共用 10 GiB 下限），`safety_factor` 默认 `3.0`——包体内是 xz/zstd 压缩的 blob，落盘是解压后大小，实测膨胀 1.5~5 倍。估计字节的来源：Cargo 用离线包清单声明的 `crates[].sizeBytes` 之和，rustup 多卷用清单 `volumes[].sizeBytes` 之和，单卷包用包文件自身大小。该预检只读 `statvfs`，不占用导出并发许可、不做预留，与 `export_capacity` 是两套独立语义。
 - `export_retention` 以 `*-manifest.json` 为锚点整组清理多卷导出文件；`max_total_bytes = 0` 表示只按 TTL 清理，不限制总量。生产环境若单卷上限为 4 GiB（`rustup_repository.max_volume_size_bytes` 默认 4294967296），且可能同时保留多个导出任务，应显式设置 `max_total_bytes`（例如 10 个 4 GiB 卷预留 `42949672960`），避免多卷导出产物无限累积占用磁盘。
 - `job_queue.enabled = false` 时后台任务回退为提交即 `tokio::spawn`，失去并发上限与启动恢复；`worker_count` 为进程内并发执行上限，`queue_capacity` 为待执行队列长度，`retry_count` 为处理器异常退出后的重试次数，`retry_backoff_ms` 为线性退避基数，`recover_pending_on_startup` 控制启动时是否重新投递窗口内遗留的 `Pending` 任务，窗口由 `recover_lookback_ms` 决定。
 - `[proxy.presets]` 的 `external_path` 不能为空；指向的 TOML 文件存在时整体替换内置预设，不存在时回退内置预设（启动日志记录 `source=builtin|external`）。预设校验失败（空列表、`id` 重复、四个端点任一为空、缺少 `hosts`）会使服务启动失败并返回 `PROXY_PRESET_FILE_INVALID`。样例见 `config/proxy-upstream-presets.example.toml`。

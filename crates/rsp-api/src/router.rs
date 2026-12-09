@@ -28,6 +28,10 @@ use crate::state::AppState;
 const CHUNK_UPLOAD_PREFIX: &str = "/api/chunk-uploads";
 /// rustup 仓库包路径前缀；单卷可达数 GiB，弱网下一个请求远超全局 30 秒，改由上传超时层计时。
 const RUSTUP_UPLOAD_PREFIX: &str = "/api/rustup-repositories";
+/// Cargo 仓库包路径前缀；离线包与多卷包体积可达数百 GiB，单请求耗时远超全局超时。
+const CARGO_REPOSITORY_PREFIX: &str = "/api/cargo-repositories";
+/// 本地扫描路径前缀；导入收件箱、元数据重建与存储对账都可能跨小时。
+const LOCAL_SCAN_PREFIX: &str = "/api/local-scans";
 
 /// 构建全部路由（已套通用中间件）。
 pub fn build_router(state: Arc<AppState>) -> Router {
@@ -40,8 +44,14 @@ pub fn build_router(state: Arc<AppState>) -> Router {
     // 否则错误率会漏掉这几类最常见的失败。
     with_configured_layers(
         with_admin_auth(build_routes(state), auth),
-        timeout_layer(timeout_ms)
-            .map(|layer| layer.without_paths([CHUNK_UPLOAD_PREFIX, RUSTUP_UPLOAD_PREFIX])),
+        timeout_layer(timeout_ms).map(|layer| {
+            layer.without_paths([
+                CHUNK_UPLOAD_PREFIX,
+                RUSTUP_UPLOAD_PREFIX,
+                CARGO_REPOSITORY_PREFIX,
+                LOCAL_SCAN_PREFIX,
+            ])
+        }),
         cors,
     )
     .layer(metrics)

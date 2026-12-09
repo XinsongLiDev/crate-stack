@@ -11,7 +11,7 @@
 4. [protocols/api.md](protocols/api.md) —— 全量端点清单
 5. [protocols/openapi.md](protocols/openapi.md) —— OpenAPI 文档与 Swagger UI
 6. [protocols/auth.md](protocols/auth.md) —— 管理端登录、角色、权限目录与接口放行规则
-7. [protocols/errors.md](protocols/errors.md) —— 311 条稳定错误码
+7. [protocols/errors.md](protocols/errors.md) —— 312 条稳定错误码
 8. [protocols/enums.md](protocols/enums.md) —— 稳定 int 枚举协议
 9. [architecture/storage.md](architecture/storage.md) —— 存储目录布局与生命周期
 10. [architecture/data-model.md](architecture/data-model.md) —— 数据库表与索引

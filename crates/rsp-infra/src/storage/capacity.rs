@@ -7,7 +7,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use rsp_common::{AppError, ErrorCode};
-use rsp_config::{Config, ExportCapacityConfig};
+use rsp_config::{Config, ExportCapacityConfig, ImportCapacityConfig};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 /// 重型导出容量保护器。
@@ -196,6 +196,62 @@ pub fn filesystem_space(_directory: &Path) -> Result<FilesystemSpace, AppError> 
     })
 }
 
+/// 导入前磁盘容量预检。
+///
+/// 导入会先把解压后的 blob 落到最终存储路径，峰值占用可达包体的数倍，
+/// 因此在动手解包前先按「预计字节数 × 安全系数 + 最小保留空间」核对可用空间。
+///
+/// 与 `ExportCapacityGuard::acquire` 的区别：本函数不占用并发许可，也不做预留，
+/// 只做一次只读探测；目录不存在时会先创建（与存储根目录初始化行为一致）。
+pub fn ensure_import_capacity(
+    directory: &Path,
+    expected_bytes: i64,
+    config: &ImportCapacityConfig,
+) -> Result<(), AppError> {
+    if !config.enabled {
+        return Ok(());
+    }
+    if let Err(error) = std::fs::create_dir_all(directory) {
+        tracing::error!(path = %directory.display(), %error, "创建导入目录失败");
+        return Err(AppError::new(ErrorCode::InternalError).with_source(error));
+    }
+    let space = filesystem_space(directory)?;
+    if space.total_bytes == 0 {
+        // 非 Unix 平台读不到容量，视为未知，放行。
+        return Ok(());
+    }
+    let required = required_import_bytes(expected_bytes, config);
+    if space.available_bytes < required {
+        tracing::warn!(
+            path = %directory.display(),
+            available_bytes = space.available_bytes,
+            required_bytes = required,
+            "导入目标磁盘可用空间不足"
+        );
+        return Err(AppError::with_message(
+            ErrorCode::ImportCapacityInsufficient,
+            format!(
+                "导入目标磁盘可用空间不足：需要 {required} 字节，当前可用 {} 字节",
+                space.available_bytes
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// 计算导入所需的最小可用字节数。
+fn required_import_bytes(expected_bytes: i64, config: &ImportCapacityConfig) -> u64 {
+    let expected = expected_bytes.max(0);
+    let factor = config.effective_safety_factor();
+    let scaled = (expected as f64 * factor).ceil();
+    let with_safety = if scaled.is_finite() && scaled <= u64::MAX as f64 {
+        scaled as u64
+    } else {
+        u64::MAX
+    };
+    with_safety.saturating_add(u64::try_from(config.min_free_bytes.max(0)).unwrap_or(u64::MAX))
+}
+
 /// 读取目录所在文件系统的可用字节数。
 fn usable_space(directory: &Path) -> Result<i64, AppError> {
     let space = filesystem_space(directory)?;
@@ -241,6 +297,42 @@ mod tests {
         let dir = temp_dir("insufficient");
         let error = guard.acquire(&dir, 1024).expect_err("保留空间过大时应拒绝");
         assert_eq!(error.code(), ErrorCode::ExportCapacityInsufficient);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn required_import_bytes_applies_safety_factor_and_floor() {
+        let config = ImportCapacityConfig {
+            enabled: true,
+            min_free_bytes: 100,
+            safety_factor: 1.5,
+        };
+        assert_eq!(required_import_bytes(1000, &config), 1600);
+        assert_eq!(required_import_bytes(0, &config), 100);
+    }
+
+    #[test]
+    fn ensure_import_capacity_skips_when_disabled() {
+        let config = ImportCapacityConfig {
+            enabled: false,
+            min_free_bytes: i64::MAX,
+            safety_factor: 1.0,
+        };
+        let dir = temp_dir("import-disabled");
+        ensure_import_capacity(&dir, i64::MAX, &config).expect("关闭预检时应直接放行");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ensure_import_capacity_rejects_insufficient_space() {
+        let config = ImportCapacityConfig {
+            enabled: true,
+            min_free_bytes: i64::MAX / 2,
+            safety_factor: 1.0,
+        };
+        let dir = temp_dir("import-insufficient");
+        let error = ensure_import_capacity(&dir, 1024, &config).expect_err("保留空间过大时应拒绝");
+        assert_eq!(error.code(), ErrorCode::ImportCapacityInsufficient);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

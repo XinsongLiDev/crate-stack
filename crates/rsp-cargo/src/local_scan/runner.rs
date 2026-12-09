@@ -365,7 +365,8 @@ impl LocalScanService {
                     self.db.clone(),
                     self.storage.clone(),
                     self.config.cargo.import.clone(),
-                );
+                )
+                .with_capacity(Some(self.config.import_capacity.clone()));
                 let response = service
                     .import_bundle_from_path(file.to_path_buf(), "")
                     .await?;

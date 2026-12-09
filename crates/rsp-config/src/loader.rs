@@ -591,6 +591,15 @@ fn apply_env(config: &mut Config) -> Result<(), ConfigError> {
     if let Some(value) = parse_env::<u64>("RSP_IMPORT_STAGING__CLEANUP_DELAY_MS")? {
         config.import_staging.cleanup_delay_ms = value;
     }
+    if let Some(value) = parse_env::<bool>("RSP_IMPORT_CAPACITY__ENABLED")? {
+        config.import_capacity.enabled = value;
+    }
+    if let Some(value) = parse_env::<i64>("RSP_IMPORT_CAPACITY__MIN_FREE_BYTES")? {
+        config.import_capacity.min_free_bytes = value;
+    }
+    if let Some(value) = parse_env::<f64>("RSP_IMPORT_CAPACITY__SAFETY_FACTOR")? {
+        config.import_capacity.safety_factor = value;
+    }
     if let Some(value) = parse_env::<bool>("RSP_JOB_QUEUE__ENABLED")? {
         config.job_queue.enabled = value;
     }
@@ -895,6 +904,18 @@ fn validate(config: &Config) -> Result<(), ConfigError> {
     if config.import_staging.cleanup_delay_ms == 0 {
         return Err(ConfigError::Invalid(
             "import_staging.cleanup_delay_ms 必须大于 0".to_owned(),
+        ));
+    }
+    if config.import_capacity.min_free_bytes < 0 {
+        return Err(ConfigError::Invalid(
+            "import_capacity.min_free_bytes 不能为负数".to_owned(),
+        ));
+    }
+    if !config.import_capacity.safety_factor.is_finite()
+        || config.import_capacity.safety_factor <= 0.0
+    {
+        return Err(ConfigError::Invalid(
+            "import_capacity.safety_factor 必须为大于 0 的有限数".to_owned(),
         ));
     }
     if config.job_queue.worker_count == 0 {

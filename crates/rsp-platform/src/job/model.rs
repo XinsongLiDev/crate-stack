@@ -25,6 +25,8 @@ pub enum JobType {
     StorageReconcile = 7,
     /// Cargo 仓库导出。
     CargoExport = 8,
+    /// rustup 仓库导入。
+    RustupImport = 9,
 }
 
 impl JobType {
@@ -44,6 +46,7 @@ impl JobType {
             6 => Ok(Self::MetadataRebuild),
             7 => Ok(Self::StorageReconcile),
             8 => Ok(Self::CargoExport),
+            9 => Ok(Self::RustupImport),
             _ => Err(AppError::with_message(
                 ErrorCode::ValidationFailed,
                 format!("未知任务类型 code: {code}"),
@@ -62,6 +65,7 @@ impl JobType {
             Self::MetadataRebuild => "元数据重建",
             Self::StorageReconcile => "存储对账",
             Self::CargoExport => "Cargo 仓库导出",
+            Self::RustupImport => "rustup 仓库导入",
         }
     }
 }

@@ -13,6 +13,7 @@ use axum::http::HeaderMap;
 use axum::response::Response;
 use axum::routing::{get, post};
 use rsp_common::{ApiResult, ErrorCode};
+use rsp_platform::job::JobView;
 use rsp_rustup::bundle::{
     DEFAULT_RUSTUP_REPOSITORY_CODE, RustupExportPrecheck, RustupMultiVolumeUploadService,
     RustupMultiVolumeUploadSessionRequest, RustupMultiVolumeUploadSessionResponse,
@@ -208,21 +209,19 @@ pub fn routes() -> DocumentedRoutes {
         .documented(
             "/api/rustup-repositories/{repository_code}/import-multivolume-sessions/{upload_id}/complete",
             post(complete_upload_session),
-            vec![
-                op(
-                    HttpMethod::Post,
-                    "completeRustupMultivolumeSession",
-                    "rustup 仓库包",
-                    "完成多卷导入",
-                    "全部卷上传后按顺序合并导入，返回每个快照的导入结果。",
-                    vec![
-                        path_param("repository_code", "rustup 仓库编码"),
-                        path_param("upload_id", "上传会话 ID"),
+            vec![op(
+                HttpMethod::Post,
+                "completeRustupMultivolumeSession",
+                "rustup 仓库包",
+                "完成多卷导入",
+                "全部卷上传后创建后台导入任务，返回任务视图；导入进度与结果通过 /api/jobs/{id} 查询。",
+                vec![
+                    path_param("repository_code", "rustup 仓库编码"),
+                    path_param("upload_id", "上传会话 ID"),
                 ],
                 None,
-                with_ok(ok(Some(array(reference("RustupSnapshotImportResponse"))))),
-            ),
-            ],
+                with_ok(ok(Some(reference("JobView")))),
+            )],
         )
         .documented(
             "/api/rustup-repositories/{repository_code}/export",
@@ -532,14 +531,14 @@ async fn complete_volume_chunks(
 async fn complete_upload_session(
     State(state): State<Arc<AppState>>,
     Path((repository_code, upload_id)): Path<(String, String)>,
-) -> Result<Json<ApiResult<Vec<RustupSnapshotImportResponse>>>, ApiError> {
+) -> Result<Json<ApiResult<JobView>>, ApiError> {
     normalize_repository_code(&repository_code)?;
-    let response = upload_service(&state)?
+    let view = upload_service(&state)?
         .complete(&upload_id)
         .await
         .map_err(ApiError::from)?;
     Ok(Json(ApiResult::ok(
-        response,
+        view,
         current_request_id().into_string(),
     )))
 }
@@ -822,10 +821,10 @@ fn export_service(state: &AppState) -> Result<RustupRepositoryExportService, Api
 }
 
 fn importer(state: &AppState) -> Result<RustupRepositoryV2Importer, ApiError> {
-    Ok(RustupRepositoryV2Importer::new(
-        state.require_database()?.clone(),
-        state.storage().clone(),
-    ))
+    Ok(
+        RustupRepositoryV2Importer::new(state.require_database()?.clone(), state.storage().clone())
+            .with_capacity(Some(state.config().import_capacity.clone())),
+    )
 }
 
 fn upload_service(state: &AppState) -> Result<RustupMultiVolumeUploadService, ApiError> {
@@ -833,7 +832,9 @@ fn upload_service(state: &AppState) -> Result<RustupMultiVolumeUploadService, Ap
         state.require_database()?.clone(),
         state.storage().clone(),
         state.config().chunk_upload.clone(),
-    ))
+    )
+    .with_capacity(Some(state.config().import_capacity.clone()))
+    .with_queue(state.job_queue().cloned()))
 }
 
 async fn read_selection_part(

@@ -21,6 +21,6 @@ pub use metrics::{
 };
 pub use storage::{
     DirectoryUsage, ExportCapacityGuard, ExportCapacityLease, FilesystemSpace, LocalStorage,
-    StoredObject, UsageLimits, cleanup_expired_exports, cleanup_import_staging, filesystem_space,
-    scan_directory,
+    StoredObject, UsageLimits, cleanup_expired_exports, cleanup_import_staging,
+    ensure_import_capacity, filesystem_space, scan_directory,
 };

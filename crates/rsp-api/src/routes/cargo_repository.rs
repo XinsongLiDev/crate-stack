@@ -284,7 +284,8 @@ async fn import_bundle(
                 state.require_database()?.clone(),
                 state.storage().clone(),
                 state.config().cargo.import.clone(),
-            );
+            )
+            .with_capacity(Some(state.config().import_capacity.clone()));
             let result = service
                 .import_bundle_from_path(path.clone(), &registry_code)
                 .await
@@ -358,7 +359,8 @@ async fn import_multi_volume(
             state.require_database()?.clone(),
             state.storage().clone(),
             state.config().cargo.import.clone(),
-        );
+        )
+        .with_capacity(Some(state.config().import_capacity.clone()));
         service
             .import_multi_volume_from_paths(manifest_path, volume_paths, &registry_code)
             .await

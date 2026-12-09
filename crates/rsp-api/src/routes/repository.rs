@@ -479,7 +479,8 @@ async fn import_cargo_repository(
         state.require_database()?.clone(),
         state.storage().clone(),
         state.config().cargo.import.clone(),
-    );
+    )
+    .with_capacity(Some(state.config().import_capacity.clone()));
     let response = service
         .import_bundle_from_path(path, query.registry_code.as_deref().unwrap_or(""))
         .await
@@ -550,8 +551,8 @@ fn rustup_export_service(state: &AppState) -> Result<RustupRepositoryExportServi
 
 /// 构造 rustup 仓库导入服务。
 fn rustup_importer(state: &AppState) -> Result<RustupRepositoryV2Importer, ApiError> {
-    Ok(RustupRepositoryV2Importer::new(
-        state.require_database()?.clone(),
-        state.storage().clone(),
-    ))
+    Ok(
+        RustupRepositoryV2Importer::new(state.require_database()?.clone(), state.storage().clone())
+            .with_capacity(Some(state.config().import_capacity.clone())),
+    )
 }

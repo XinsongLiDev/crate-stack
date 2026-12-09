@@ -146,6 +146,14 @@
 | POST | `/api/chunk-uploads/{uploadId}/chunks/{chunkIndex}` |
 | POST | `/api/chunk-uploads/{uploadId}/complete` |
 
+### 分片上传实现约定
+
+`POST /api/chunk-uploads/{uploadId}/complete` 校验分片齐全后创建 `JobType = 3`（`IMPORT`）后台任务并返回 `JobView`；任务进度按导入批次推进，不再停在固定 20%：
+
+- `status = 2`（执行中）时 `progress` 取值区间：合并分片完成 20%，Cargo 离线包按 `cargo.import.batch_size` 分批入库期间线性推进到 95%，任务成功后置 100%。
+- `progress` 采用阈值节流（每 3% 写一次库），大包导入不会产生密集 UPDATE。
+- `resultJson` 为 `CompleteChunkUploadResponse`，其 `repositoryImportResult` 承载导入明细。
+
 ## DashboardController
 
 基址：`/api/dashboard`
@@ -469,6 +477,8 @@
 
 **多卷导入** `POST /import-multivolume`（multipart：`manifest`、多个 `volumes`、可选 `selection`）：先按清单顺序校验每个分卷的大小与 SHA-256，再逐卷以 `strictBlobCompleteness = false` 解析，跨卷校验 `manifest`、元数据条目集合与 blob 声明集合完全一致、无重复 blob、无缺失 blob、`blobBytes` 与实测一致。
 
+> 多卷导入按卷提交事务，**不是全局原子操作**：某一卷落库失败时，之前已成功的卷仍然生效，错误消息会显式标注进度，形如「第 2 卷导入失败（共 5 卷，已完成 1 卷导入）: {原始错误}」，错误码沿用原始错误的稳定码。重试前应先核对已导入的版本，避免重复写同一卷。
+
 **多卷上传会话**（会话目录 `tmp/rustup-multivolume-upload/{uploadId}`，`uploadId` 为清单与筛选条件字节的 SHA-256 小写十六进制）：
 
 1. `POST .../import-multivolume-sessions` 提交 `{manifest, selection}`，校验 `totalVolumes` 与 `volumes` 数量一致、索引连续、文件名安全、`sizeBytes > 0`、`sha256` 为 64 位十六进制；返回 `{uploadId, uploadedVolumes}`。
@@ -478,7 +488,9 @@
    - `POST .../volumes/{volumeIndex}/chunks/{chunkIndex}`（multipart 字段 `file`）上传单个分片，请求体直接流式写到 `volumes/{index}.tar.part.{chunkIndex}.tmp-{uuid}` 后原子改名为 `volumes/{index}.tar.part.{chunkIndex}`；同一索引重复上传覆盖旧内容。`chunkIndex` 必须落在 `0..totalChunks`，越界返回 `RUSTUP_UPLOAD_VOLUME_INVALID`（400，「分片索引超出本卷范围」）；分片全部落盘前整卷不算已上传，`uploadedVolumes` 保持不含该卷。
    - `POST .../volumes/{volumeIndex}/complete` 按索引顺序合并分片到暂存名，校验总字节数与清单 `sizeBytes` 一致、SHA-256 与清单一致后原子改名为 `volumes/{index}.tar` 并删除分片残留；分片缺号、总数不符或摘要不符分别返回 `RUSTUP_UPLOAD_INCOMPLETE`（409）与 `RUSTUP_UPLOAD_VOLUME_CHECKSUM_MISMATCH`（400）。该端点**只落盘不触发导入**。
    - `DELETE .../volumes/{volumeIndex}/chunks` 删除该卷全部分片，用于放弃续传重新开始。
-4. `POST .../{uploadId}/complete` 校验分卷齐全后调用多卷导入，成功后删除会话目录；再次查询该会话返回 `RUSTUP_UPLOAD_NOT_FOUND`。
+4. `POST .../{uploadId}/complete` 只校验分卷齐全，随后创建 `JobType = 9`（`RUSTUP_IMPORT`）后台任务并返回 `JobView`（`id`、`type`、`status`、`progress`、`resultJson` 等），**不再同步返回导入结果**；导入进度与结果通过 `GET /api/jobs/{id}` 查询，`resultJson` 为 `RustupSnapshotImportResponse[]`。任务成功后删除会话目录，此时查询该会话返回 `RUSTUP_UPLOAD_NOT_FOUND`；同一 `uploadId` 正在导入时重复提交返回 `RUSTUP_UPLOAD_INCOMPLETE`（409，「多卷上传会话正在导入，请查询任务状态」）。
+
+> 会话路径不再重复计算整卷 SHA-256：每一卷在落盘时（整卷上传的第 2 步或卷内分片合并的第 3 步）已校验过大小与摘要，导入侧直接复用该结论，避免 20 GB 级包在导入时再完整读一遍；`POST /import-multivolume`（外部 multipart 上传）仍会逐卷校验，因为那是刚落盘、尚未验证的文件。
 5. `GET .../{uploadId}` 返回会话状态；会话 `manifest.json` 的修改时间超过 `chunk_upload.session_ttl_ms`（默认 24 小时）后由后台任务按 `chunk_upload.cleanup_delay_ms`（默认 15 分钟）周期清理。
 
 `GET /{repositoryCode}/exports/{fileName}` 下载已导出的包文件，文件名含 `/`、`\`、`..` 时返回 `RUSTUP_EXPORT_FILE_NAME_INVALID`。

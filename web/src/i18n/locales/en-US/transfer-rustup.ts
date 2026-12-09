@@ -109,6 +109,9 @@ export default {
   'transfer.rustup.import.uploadVolumes': 'Upload {n} volumes',
   'transfer.rustup.import.cancelUpload': 'Cancel upload',
   'transfer.rustup.import.complete': 'Finish import',
+  'transfer.rustup.import.taskRunning': 'Import task #{id} is running in the background; progress refreshes automatically',
+  'transfer.rustup.import.taskFailed': 'Import task failed: {message}',
+  'transfer.rustup.import.taskCanceled': 'Import task canceled',
 
   'transfer.rustup.result.snapshotId': 'Snapshot ID',
   'transfer.rustup.result.version': 'Version',
@@ -134,6 +137,7 @@ export default {
   'transfer.rustup.msg.taskIdRequired': 'Enter a task ID first',
   'transfer.rustup.msg.taskCreated': 'Export task created: {id}',
   'transfer.rustup.msg.imported': 'Import completed',
+  'transfer.rustup.msg.importTaskCreated': 'Import task created: {id}; progress is shown below',
   'transfer.rustup.msg.multiImported': 'Multi-volume import completed',
   'transfer.rustup.msg.manifestRequired': 'Select the volume manifest (manifest .json) first; the server derives the session ID from it',
   'transfer.rustup.msg.manifestNotParsed': 'The manifest has not been parsed yet; select the manifest file again',

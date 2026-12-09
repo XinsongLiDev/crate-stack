@@ -318,6 +318,7 @@
 | 309 | `ADMIN_ROLE_BUILTIN` | BAD REQUEST | 内置角色不可删除或修改编码 |
 | 310 | `ADMIN_ROLE_IN_USE` | CONFLICT | 角色仍被管理端用户引用 |
 | 311 | `ADMIN_PERMISSION_INVALID` | BAD REQUEST | 权限编码不合法 |
+| 312 | `IMPORT_CAPACITY_INSUFFICIENT` | CONFLICT | 导入目标磁盘可用空间不足 |
 
 ## 约束
 

@@ -406,6 +406,16 @@ max_concurrent_jobs = 1
 ttl_ms = 86400000
 cleanup_delay_ms = 3600000
 
+# 导入前磁盘容量预检：预估写入量 × safety_factor + min_free_bytes 必须放得下。
+# enabled：默认 true（关闭后大包导入不再提前拦截，只在写盘失败时报错）。
+# min_free_bytes：默认 0（导入完成后仍需保留的可用空间，不得为负）。
+# safety_factor：默认 3.0（必须有限且大于 0；非法值启动失败）。包体是压缩过的，
+#                落盘的是解压后的 blob，实测膨胀 1.5~5 倍，取 3.0 作保守估计。
+[import_capacity]
+enabled = true
+min_free_bytes = 0
+safety_factor = 3.0
+
 # 进程内任务队列执行器。
 # enabled：默认 true（关闭后业务回退为直接 tokio::spawn，失去并发上限与启动恢复）。
 # worker_count：默认 4（必须大于 0，进程内并发执行上限）。

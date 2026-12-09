@@ -12,7 +12,8 @@ use std::collections::HashSet;
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime};
 
 use chrono::{DateTime, Utc};
@@ -511,8 +512,8 @@ impl ChunkUploadService {
                 "仅支持仓库级离线包上传",
             ));
         }
-        lifecycle.update_progress(job_id, 20).await?;
-        let response = self.complete_repository_bundle(manifest).await?;
+        lifecycle.update_progress(job_id, 10).await?;
+        let response = self.complete_repository_bundle(job_id, manifest).await?;
         let result_json = serde_json::to_string(&response).map_err(json_error)?;
         lifecycle.mark_success(job_id, Some(&result_json)).await?;
         Ok(())
@@ -521,6 +522,7 @@ impl ChunkUploadService {
     /// 合并分片、校验摘要并导入仓库离线包。
     async fn complete_repository_bundle(
         &self,
+        job_id: i64,
         manifest: ChunkUploadSessionManifest,
     ) -> Result<CompleteChunkUploadResponse, AppError> {
         let storage = self.storage.clone();
@@ -540,11 +542,16 @@ impl ChunkUploadService {
             }
         };
 
+        let lifecycle = JobLifecycle::new(self.db.clone());
+        if let Err(error) = lifecycle.update_progress(job_id, 20).await {
+            tracing::warn!(%error, job_id, "更新仓库导入进度失败");
+        }
         let import = CargoRepositoryImportService::new(
             self.db.clone(),
             self.storage.clone(),
             self.import.clone(),
-        );
+        )
+        .with_progress(Some(import_progress_reporter(self.db.clone(), job_id)));
         let registry_code = manifest.registry_code.clone().unwrap_or_default();
         let import_result = import
             .import_bundle_from_path(merged.clone(), &registry_code)
@@ -586,6 +593,39 @@ impl ChunkUploadService {
             .await
             .map_err(join_error)?
     }
+}
+
+/// 构造导入进度上报闭包：把「已完成条目数 / 总条目数」映射到任务进度 20..=95。
+///
+/// 导入本身是同步阻塞调用，回调里只做一次 `try_current().spawn`，
+/// 并用 `AtomicI32` 按 3% 节流，避免大包频繁写库。
+fn import_progress_reporter(
+    db: DatabaseConnection,
+    job_id: i64,
+) -> crate::import::ImportProgressFn {
+    let last = Arc::new(AtomicI32::new(20));
+    Arc::new(move |completed: i64, total: i64| {
+        if total <= 0 {
+            return;
+        }
+        let ratio = (completed as f64 / total as f64).clamp(0.0, 1.0);
+        let progress = 20 + (ratio * 75.0) as i32;
+        let previous = last.load(Ordering::Relaxed);
+        if progress < previous + 3 {
+            return;
+        }
+        last.store(progress, Ordering::Relaxed);
+        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let db = db.clone();
+        handle.spawn(async move {
+            let lifecycle = JobLifecycle::new(db);
+            if let Err(error) = lifecycle.update_progress(job_id, progress).await {
+                tracing::warn!(%error, job_id, "更新仓库导入进度失败");
+            }
+        });
+    })
 }
 
 /// 清单写入锁：并发分片会同时读写同一份 manifest.json。

@@ -34,6 +34,26 @@ async fn prepare() -> Option<(Arc<AppState>, DatabaseConnection, PathBuf)> {
     Some((env.state, env.database, env.root))
 }
 
+/// 轮询 rustup 导入任务直到终态，返回 resultJson 解析出的导入结果数组。
+async fn wait_rustup_import_job(server: &TestServer, job_id: i64) -> Value {
+    let mut status = 0;
+    let mut payload: Value = Value::Null;
+    for _ in 0..200 {
+        let fetched = server.get(&format!("/api/jobs/{job_id}")).await;
+        fetched.assert_status_ok();
+        let body: Value = fetched.json();
+        status = body["data"]["status"].as_i64().unwrap_or_default();
+        if status == 3 || status == 4 {
+            payload = body["data"].clone();
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert_eq!(status, 3, "rustup 导入任务未成功: {payload}");
+    let result = payload["resultJson"].as_str().unwrap_or("[]");
+    serde_json::from_str(result).expect("解析导入任务结果失败")
+}
+
 fn sha256_hex(bytes: &[u8]) -> String {
     let mut hasher = Sha256::new();
     hasher.update(bytes);
@@ -605,7 +625,11 @@ async fn multi_volume_export_and_upload_session_round_trip() {
     completed.assert_status_ok();
     let body: Value = completed.json();
     assert_eq!(body["code"], "OK");
-    assert_eq!(body["data"][0]["version"], "1.80.0");
+    // 会话完成后只创建后台任务，必须轮询任务结果才能拿到导入明细。
+    assert_eq!(body["data"]["type"], json!(9));
+    let job_id = body["data"]["id"].as_i64().expect("缺少导入任务 ID");
+    let results = wait_rustup_import_job(&server, job_id).await;
+    assert_eq!(results[0]["version"], "1.80.0");
 
     let rows = rustup_snapshot::Entity::find()
         .all(&database)
@@ -804,7 +828,10 @@ async fn multi_volume_upload_accepts_chunked_volume() {
         .await;
     completed.assert_status_ok();
     let body: Value = completed.json();
-    assert_eq!(body["data"][0]["version"], "1.81.0");
+    assert_eq!(body["data"]["type"], json!(9));
+    let job_id = body["data"]["id"].as_i64().expect("缺少导入任务 ID");
+    let results = wait_rustup_import_job(&server, job_id).await;
+    assert_eq!(results[0]["version"], "1.81.0");
 
     let rows = rustup_snapshot::Entity::find()
         .all(&database)

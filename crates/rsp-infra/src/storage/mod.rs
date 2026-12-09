@@ -20,7 +20,10 @@ pub mod capacity;
 pub mod retention;
 pub mod usage;
 
-pub use capacity::{ExportCapacityGuard, ExportCapacityLease, FilesystemSpace, filesystem_space};
+pub use capacity::{
+    ExportCapacityGuard, ExportCapacityLease, FilesystemSpace, ensure_import_capacity,
+    filesystem_space,
+};
 pub use retention::{cleanup_expired_exports, cleanup_import_staging};
 pub use usage::{DirectoryUsage, UsageLimits, scan_directory};
 

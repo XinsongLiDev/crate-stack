@@ -36,6 +36,7 @@ export default {
   'enum.jobType.6': '元数据重建',
   'enum.jobType.7': '存储对账',
   'enum.jobType.8': 'Cargo 导出',
+  'enum.jobType.9': 'Rustup 导入',
   'enum.jobStatus.1': '等待中',
   'enum.jobStatus.2': '执行中',
   'enum.jobStatus.3': '成功',

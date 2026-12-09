@@ -89,7 +89,8 @@ export const JobTypeOptions = toOptions({
   5: ['enum.jobType.5', 'info'],
   6: ['enum.jobType.6', 'info'],
   7: ['enum.jobType.7', 'info'],
-  8: ['enum.jobType.8', 'warning']
+  8: ['enum.jobType.8', 'warning'],
+  9: ['enum.jobType.9', 'success']
 });
 
 /** 任务状态。 */

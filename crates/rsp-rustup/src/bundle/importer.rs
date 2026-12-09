@@ -126,17 +126,67 @@ enum BlobTarget {
     },
 }
 
+/// 导入进度回调：参数为「已完成卷数」与「总卷数」。
+pub type ImportProgressFn = std::sync::Arc<dyn Fn(i64, i64) + Send + Sync>;
+
 /// rustup 仓库 v2 导入服务。
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct RustupRepositoryV2Importer {
     db: DatabaseConnection,
     storage: LocalStorage,
+    progress: Option<ImportProgressFn>,
+    capacity: Option<rsp_config::ImportCapacityConfig>,
+}
+
+impl std::fmt::Debug for RustupRepositoryV2Importer {
+    /// 进度回调不可打印，只列结构与是否注入预检配置。
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("RustupRepositoryV2Importer")
+            .field("has_progress", &self.progress.is_some())
+            .field("capacity", &self.capacity)
+            .finish()
+    }
 }
 
 impl RustupRepositoryV2Importer {
     /// 构造导入服务。
     pub fn new(db: DatabaseConnection, storage: LocalStorage) -> Self {
-        Self { db, storage }
+        Self {
+            db,
+            storage,
+            progress: None,
+            capacity: None,
+        }
+    }
+
+    /// 注入导入进度回调；多卷导入按卷上报。
+    pub fn with_progress(mut self, progress: Option<ImportProgressFn>) -> Self {
+        self.progress = progress;
+        self
+    }
+
+    /// 注入导入磁盘预检配置；未注入时跳过预检。
+    pub fn with_capacity(mut self, capacity: Option<rsp_config::ImportCapacityConfig>) -> Self {
+        self.capacity = capacity;
+        self
+    }
+
+    /// 上报导入进度；未注入回调时为空操作。
+    fn report_progress(&self, completed: i64, total: i64) {
+        if let Some(callback) = self.progress.as_ref() {
+            callback(completed, total);
+        }
+    }
+
+    /// 导入前检查目标磁盘可用空间。
+    ///
+    /// 包里是压缩过的 tar，落盘后是解压后的 blob，峰值按安全系数放大估算。
+    fn ensure_capacity(&self, expected_bytes: i64) -> Result<(), AppError> {
+        let Some(config) = self.capacity.as_ref() else {
+            return Ok(());
+        };
+        rsp_infra::storage::ensure_import_capacity(&self.storage.root(), expected_bytes, config)
     }
 
     /// 导入单卷 v2 包。
@@ -149,6 +199,10 @@ impl RustupRepositoryV2Importer {
         path: PathBuf,
         selection: Option<RustupRepositoryImportSelection>,
     ) -> Result<Vec<RustupSnapshotImportResponse>, AppError> {
+        let declared_bytes = std::fs::metadata(&path)
+            .map(|metadata| i64::try_from(metadata.len()).unwrap_or(i64::MAX))
+            .unwrap_or(0);
+        self.ensure_capacity(declared_bytes)?;
         let storage = self.storage.clone();
         let parse_selection = selection.clone();
         let plan = tokio::task::spawn_blocking(move || {
@@ -164,11 +218,38 @@ impl RustupRepositoryV2Importer {
     }
 
     /// 导入多卷 v2 包。
+    ///
+    /// 分卷来自外部上传，导入前会逐卷重算 SHA-256 校验。
     pub async fn import_multi_volume(
         &self,
         manifest_path: PathBuf,
         volume_paths: Vec<(String, PathBuf)>,
         selection: Option<RustupRepositoryImportSelection>,
+    ) -> Result<Vec<RustupSnapshotImportResponse>, AppError> {
+        self.import_multi_volume_inner(manifest_path, volume_paths, selection, true)
+            .await
+    }
+
+    /// 导入已上传会话的分卷。
+    ///
+    /// 分卷在上传阶段（整卷直传或分片合并）已经校验过大小与 SHA-256，
+    /// 这里跳过重复的整卷摘要，避免 20 GB 级包多算一遍。
+    pub async fn import_upload_session_volumes(
+        &self,
+        manifest_path: PathBuf,
+        volume_paths: Vec<(String, PathBuf)>,
+        selection: Option<RustupRepositoryImportSelection>,
+    ) -> Result<Vec<RustupSnapshotImportResponse>, AppError> {
+        self.import_multi_volume_inner(manifest_path, volume_paths, selection, false)
+            .await
+    }
+
+    async fn import_multi_volume_inner(
+        &self,
+        manifest_path: PathBuf,
+        volume_paths: Vec<(String, PathBuf)>,
+        selection: Option<RustupRepositoryImportSelection>,
+        verify_volumes: bool,
     ) -> Result<Vec<RustupSnapshotImportResponse>, AppError> {
         if !manifest_path.is_file() {
             return Err(AppError::new(ErrorCode::RustupRepositoryV2ManifestNotFound));
@@ -179,6 +260,14 @@ impl RustupRepositoryV2Importer {
                 "rustup 仓库多卷导入缺少卷文件",
             ));
         }
+        let volume_bytes = volume_paths.iter().fold(0_i64, |sum, (_, path)| {
+            sum.saturating_add(
+                std::fs::metadata(path)
+                    .map(|metadata| i64::try_from(metadata.len()).unwrap_or(i64::MAX))
+                    .unwrap_or(0),
+            )
+        });
+        self.ensure_capacity(volume_bytes)?;
         let storage = self.storage.clone();
         let parse_selection = selection.clone();
         let plans = tokio::task::spawn_blocking(move || {
@@ -187,14 +276,31 @@ impl RustupRepositoryV2Importer {
                 &manifest_path,
                 &volume_paths,
                 parse_selection.as_ref(),
+                verify_volumes,
             )
         })
         .await
         .map_err(|error| AppError::new(ErrorCode::InternalError).with_source(error))??;
+        let total = i64::try_from(plans.len()).unwrap_or(i64::MAX);
         let mut merged: Vec<RustupSnapshotImportResponse> = Vec::new();
         let mut index: BTreeMap<String, usize> = BTreeMap::new();
-        for plan in plans {
-            for response in self.persist(plan).await? {
+        let mut done = 0_i64;
+        for (position, plan) in plans.into_iter().enumerate() {
+            // 每卷一个独立事务，失败时前面的卷已经落库；把进度写进错误消息，
+            // 让调用方知道重试必须从完整包开始，而不是接着上次继续。
+            let persisted = self.persist(plan).await.map_err(|error| {
+                AppError::with_message(
+                    error.code(),
+                    format!(
+                        "第 {} 卷导入失败（共 {} 卷，已完成 {} 卷导入）: {}",
+                        position + 1,
+                        total,
+                        done,
+                        error.message()
+                    ),
+                )
+            })?;
+            for response in persisted {
                 match index.get(&response.version) {
                     Some(position) => merge_response(&mut merged[*position], &response),
                     None => {
@@ -203,6 +309,8 @@ impl RustupRepositoryV2Importer {
                     }
                 }
             }
+            done = i64::try_from(position + 1).unwrap_or(i64::MAX);
+            self.report_progress(done, total);
         }
         self.apply_promotions(&mut merged, selection.as_ref())
             .await?;

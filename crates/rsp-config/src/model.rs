@@ -31,6 +31,7 @@ pub struct Config {
     pub export_retention: ExportRetentionConfig,
     pub export_capacity: ExportCapacityConfig,
     pub import_staging: ImportStagingConfig,
+    pub import_capacity: ImportCapacityConfig,
     pub job_queue: JobQueueConfig,
     pub proxy: ProxyConfig,
     pub webhook: WebhookConfig,
@@ -1097,6 +1098,45 @@ impl Default for ImportStagingConfig {
     }
 }
 
+/// 导入前的磁盘容量预检配置。
+///
+/// 导入大包时会先按「预估写入量 × 安全系数 + 最小保留余量」检查目标文件系统剩余空间，
+/// 不足时在写盘之前就返回 `IMPORT_CAPACITY_INSUFFICIENT`，避免跑到一半把磁盘写满。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ImportCapacityConfig {
+    /// 是否启用导入前磁盘预检，默认 true。
+    pub enabled: bool,
+    /// 导入完成后必须保留的最小可用空间，默认 0 字节（只要求放得下本包）。
+    pub min_free_bytes: i64,
+    /// 预估写入量的安全系数，默认 3.0；非正数按 1.0 处理。
+    ///
+    /// 包体通常是 tar.xz / zip 压缩过的，落盘的是解压后的 blob，
+    /// 实测膨胀 1.5~5 倍，取 3.0 作为保守估计。
+    pub safety_factor: f64,
+}
+
+impl Default for ImportCapacityConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            min_free_bytes: 0,
+            safety_factor: 3.0,
+        }
+    }
+}
+
+impl ImportCapacityConfig {
+    /// 生效的安全系数：非正数或非有限值回退 1.0。
+    pub fn effective_safety_factor(&self) -> f64 {
+        if self.safety_factor.is_finite() && self.safety_factor > 0.0 {
+            self.safety_factor
+        } else {
+            1.0
+        }
+    }
+}
+
 /// 进程内任务队列执行器配置。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -1312,6 +1352,9 @@ mod tests {
         assert_eq!(config.export_capacity.effective_max_concurrent_jobs(), 1);
         assert_eq!(config.import_staging.ttl_ms, 86_400_000);
         assert_eq!(config.import_staging.cleanup_delay_ms, 3_600_000);
+        assert!(config.import_capacity.enabled);
+        assert_eq!(config.import_capacity.min_free_bytes, 0);
+        assert!((config.import_capacity.effective_safety_factor() - 3.0).abs() < f64::EPSILON);
     }
 
     #[test]

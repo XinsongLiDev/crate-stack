@@ -717,11 +717,16 @@ fn validate_multi_volume_plans(plans: &[ImportPlan]) -> Result<(), AppError> {
     Ok(())
 }
 
+/// 解析多卷包。
+///
+/// `verify_volumes` 为 true 时逐卷重算大小与 SHA-256，用于外部上传的分卷；
+/// 走上传会话时卷在落盘阶段已经校验过，传 false 省掉一遍整卷读盘。
 pub(super) fn import_multi_volume_sync(
     storage: &LocalStorage,
     manifest_path: &Path,
     volume_paths: &[(String, PathBuf)],
     selection: Option<&RustupRepositoryImportSelection>,
+    verify_volumes: bool,
 ) -> Result<Vec<ImportPlan>, AppError> {
     let bytes = std::fs::read(manifest_path).map_err(io_error)?;
     let manifest: RustupRepositoryV2MultiVolumeManifest =
@@ -762,16 +767,18 @@ pub(super) fn import_multi_volume_sync(
         let Some(path) = by_name.get(name) else {
             return Err(AppError::new(ErrorCode::RustupRepositoryV2VolumeMissing));
         };
-        let (size, sha256) = file_digest(path)?;
-        if size != volume.size_bytes {
-            return Err(AppError::new(
-                ErrorCode::RustupRepositoryV2VolumeSizeMismatch,
-            ));
-        }
-        if !sha256.eq_ignore_ascii_case(volume.sha256.trim()) {
-            return Err(AppError::new(
-                ErrorCode::RustupRepositoryV2VolumeSha256Mismatch,
-            ));
+        if verify_volumes {
+            let (size, sha256) = file_digest(path)?;
+            if size != volume.size_bytes {
+                return Err(AppError::new(
+                    ErrorCode::RustupRepositoryV2VolumeSizeMismatch,
+                ));
+            }
+            if !sha256.eq_ignore_ascii_case(volume.sha256.trim()) {
+                return Err(AppError::new(
+                    ErrorCode::RustupRepositoryV2VolumeSha256Mismatch,
+                ));
+            }
         }
         ordered.push(path.to_path_buf());
     }

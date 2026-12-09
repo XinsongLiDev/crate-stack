@@ -36,6 +36,7 @@ export default {
   'enum.jobType.6': 'Metadata rebuild',
   'enum.jobType.7': 'Storage reconcile',
   'enum.jobType.8': 'Cargo export',
+  'enum.jobType.9': 'Rustup import',
   'enum.jobStatus.1': 'Pending',
   'enum.jobStatus.2': 'Running',
   'enum.jobStatus.3': 'Succeeded',
