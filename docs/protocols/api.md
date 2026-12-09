@@ -692,7 +692,7 @@
 
 `GET /api/system/logs` 列出 `[logging] directory`（默认 `./logs`）下的日志文件，返回 `{directory, items[]}`。`items` 每项为 `{name, sizeBytes, modifiedAt, compressed}`，按 `modifiedAt` 倒序；`compressed` 为 true 表示已归档为 `.log.gz`。只收 `rsp-YYYY-MM-DD[.N].log` 与 `.log.gz` 命名，其余文件、目录与符号链接一律忽略；目录不存在时返回空列表而不是报错。
 
-`GET /api/system/logs/{file_name}` 返回指定文件尾部，返回 `{name, compressed, sizeBytes, returnedBytes, truncated, content}`。`maxBytes` 查询参数默认 65536、上限 1048576，超出按上限截断；`truncated` 表示 `returnedBytes < sizeBytes`。压缩归档先经 gzip 解压再取尾部，因此 `sizeBytes` 是压缩后的字节数。文件名不在白名单或含路径分隔符时返回 `VALIDATION_FAILED`（400）；文件不存在返回 `SYSTEM_LOG_FILE_NOT_FOUND`（404）；读写失败返回 `SYSTEM_LOG_READ_FAILED`（500）。两个端点与其余 `/api/system/**` 路由一致，归入 `SYSTEM_READ`（411）只读权限：只读角色可查看，未登录请求被拒绝。文件读取在 `spawn_blocking` 中执行，不阻塞异步线程。
+`GET /api/system/logs/{file_name}` 返回指定文件尾部，返回 `{name, compressed, sizeBytes, returnedBytes, truncated, content}`。`maxBytes` 查询参数默认 65536、上限 1048576，超出按上限截断；`truncated` 表示 `returnedBytes < sizeBytes`。压缩归档先经 gzip 解压再取尾部，因此 `sizeBytes` 是压缩后的字节数。返回的 `content` 会剥离 ANSI 转义序列（CSI 与 OSC），因此 `returnedBytes` 是清洗后内容的字节数，可能小于实际读取的字节数；历史日志文件由早期版本写入、含终端颜色转义时，前端也不会再显示控制字符。文件名不在白名单或含路径分隔符时返回 `VALIDATION_FAILED`（400）；文件不存在返回 `SYSTEM_LOG_FILE_NOT_FOUND`（404）；读写失败返回 `SYSTEM_LOG_READ_FAILED`（500）。两个端点与其余 `/api/system/**` 路由一致，归入 `SYSTEM_READ`（411）只读权限：只读角色可查看，未登录请求被拒绝。文件读取在 `spawn_blocking` 中执行，不阻塞异步线程。
 
 ### 控制台与系统环境域实现约定
 
