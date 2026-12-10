@@ -8,7 +8,7 @@
       >
         <span class="field-inline">
           <span class="field-label">{{ t('transfer.rustup.currentRepository') }}</span>
-          <el-select v-model="repositoryCode" filterable allow-create :placeholder="t('transfer.rustup.repositoryPlaceholder')" style="width: 240px">
+          <el-select v-model="repositoryCode" filterable allow-create :placeholder="t('transfer.rustup.repositoryPlaceholder')" class="w-[240px]">
             <el-option
               v-for="item in rustupRepositories"
               :key="item.code"
@@ -30,7 +30,7 @@
           </div>
           <el-form :inline="true" label-width="auto" class="query-form">
             <el-form-item :label="t('transfer.rustup.export.mode')">
-              <el-select v-model="exportSelection.mode" style="width: 180px">
+              <el-select v-model="exportSelection.mode" class="w-[180px]">
                 <el-option v-for="item in RustupExportSelectionModeOptions" :key="item.code" :label="textOf(item)" :value="item.code" />
               </el-select>
             </el-form-item>
@@ -44,7 +44,7 @@
                 :loading="versionsLoading"
                 :disabled="exportSelection.mode !== 2"
                 :placeholder="versionsLoading ? t('transfer.rustup.export.versionsLoading') : t('transfer.rustup.export.versionsPlaceholder')"
-                style="width: 320px"
+                class="w-[320px]"
               >
                 <el-option
                   v-for="item in versionOptions"
@@ -90,7 +90,7 @@
                 collapse-tags-tooltip
                 :disabled="exportSelection.mode !== 2"
                 :placeholder="t('transfer.rustup.export.componentPlaceholder')"
-                style="width: 220px"
+                class="w-[220px]"
               >
                 <el-option
                   v-for="item in componentPresetOptions"
@@ -101,7 +101,7 @@
               </el-select>
             </el-form-item>
             <el-form-item :label="t('transfer.rustup.export.archiveFormats')">
-              <el-select v-model="exportSelection.archiveFormats" multiple collapse-tags style="width: 200px">
+              <el-select v-model="exportSelection.archiveFormats" multiple collapse-tags class="w-[200px]">
                 <el-option
                   v-for="item in archiveFormatOptions"
                   :key="item.value"
@@ -111,7 +111,7 @@
               </el-select>
             </el-form-item>
             <el-form-item :label="t('transfer.rustup.export.maxVolumeSize')">
-              <el-input-number v-model="maxVolumeSizeMb" :min="1" :max="102400" controls-position="right" style="width: 160px" />
+              <el-input-number v-model="maxVolumeSizeMb" :min="1" :max="102400" controls-position="right" class="w-[160px]" />
               <span class="field-unit">MB</span>
             </el-form-item>
           </el-form>
@@ -188,7 +188,7 @@
           </div>
           <el-form :inline="true" label-width="auto" class="query-form">
             <el-form-item :label="t('transfer.rustup.task.id')">
-              <el-input v-model="exportTaskId" :placeholder="t('transfer.rustup.task.idPlaceholder')" style="width: 240px" clearable />
+              <el-input v-model="exportTaskId" :placeholder="t('transfer.rustup.task.idPlaceholder')" class="w-[240px]" clearable />
             </el-form-item>
             <el-form-item :label="t('transfer.rustup.task.autoRefresh')">
               <el-switch v-model="taskAutoRefresh" />
@@ -241,7 +241,7 @@
           </div>
           <el-form :inline="true" label-width="auto" class="query-form">
             <el-form-item :label="t('transfer.rustup.import.mode')">
-              <el-select v-model="importMode" style="width: 180px">
+              <el-select v-model="importMode" class="w-[180px]">
                 <el-option v-for="item in RustupExportSelectionModeOptions" :key="item.code" :label="textOf(item)" :value="item.code" />
               </el-select>
             </el-form-item>
@@ -254,7 +254,7 @@
                 default-first-option
                 :loading="versionsLoading"
                 :placeholder="versionsLoading ? t('transfer.rustup.export.versionsLoading') : t('transfer.rustup.import.versionsPlaceholder')"
-                style="width: 320px"
+                class="w-[320px]"
               >
                 <el-option
                   v-for="item in versionOptions"
@@ -271,7 +271,7 @@
                 multiple
                 clearable
                 :placeholder="t('transfer.rustup.import.promotePlaceholder')"
-                style="width: 220px"
+                class="w-[220px]"
               >
                 <el-option v-for="item in promoteChannelOptions" :key="item.value" :label="item.label" :value="item.value" />
               </el-select>
@@ -367,7 +367,7 @@
             </div>
             <div class="session-bar">
               <el-button :icon="'Plus'" :loading="sessionCreating" @click="createSession">{{ t('transfer.rustup.import.createSession') }}</el-button>
-              <el-input v-model="resumeUploadId" :placeholder="t('transfer.rustup.import.resumeIdPlaceholder')" style="width: 240px" clearable />
+              <el-input v-model="resumeUploadId" :placeholder="t('transfer.rustup.import.resumeIdPlaceholder')" class="w-[240px]" clearable />
               <el-button :loading="sessionResuming" :disabled="!resumeUploadId" @click="resumeSession">{{ t('transfer.rustup.import.resumeSession') }}</el-button>
               <el-tag v-if="sessionId" type="success" effect="plain">{{ t('transfer.rustup.import.sessionTag', { id: sessionId }) }}</el-tag>
             </div>

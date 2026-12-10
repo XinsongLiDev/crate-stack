@@ -80,7 +80,7 @@
 
     <el-card class="page-card" shadow="never">
       <PanelHeading :kicker="t('common.kicker.bindings')" :title="t('config.proxyRepos.bindingsTitle')" :description="t('config.proxyRepos.bindingsDescription')">
-        <el-select v-model="bindingRepositoryId" clearable :placeholder="t('config.proxyRepos.filterByRepository')" style="width: 200px" @change="loadBindings">
+        <el-select v-model="bindingRepositoryId" clearable :placeholder="t('config.proxyRepos.filterByRepository')" class="w-[200px]" @change="loadBindings">
           <el-option v-for="item in repositories" :key="item.id" :label="`${item.name} (${item.code})`" :value="item.id" />
         </el-select>
         <el-button :icon="'Refresh'" :loading="bindingLoading" @click="loadBindings">{{ t('common.refresh') }}</el-button>
@@ -123,17 +123,17 @@
     <el-dialog v-model="bindingDialogVisible" :title="bindingEditing ? t('config.proxyRepos.editBinding') : t('config.proxyRepos.newBinding')" width="560px">
       <el-form ref="bindingFormRef" :model="bindingForm" :rules="bindingRules" label-width="auto">
         <el-form-item :label="t('config.proxyRepos.colRepository')" prop="repositoryId">
-          <el-select v-model="bindingForm.repositoryId" filterable style="width: 100%">
+          <el-select v-model="bindingForm.repositoryId" filterable class="w-full">
             <el-option v-for="item in repositories" :key="item.id" :label="`${item.name} (${item.code})`" :value="item.id" />
           </el-select>
         </el-form-item>
         <el-form-item :label="t('config.proxyRepos.colProxyRepository')" prop="proxyRepositoryId">
-          <el-select v-model="bindingForm.proxyRepositoryId" filterable style="width: 100%">
+          <el-select v-model="bindingForm.proxyRepositoryId" filterable class="w-full">
             <el-option v-for="item in rows" :key="item.id" :label="`${item.name} (${item.code})`" :value="item.id" />
           </el-select>
         </el-form-item>
         <el-form-item :label="t('config.proxyRepos.colPriority')" prop="priority">
-          <el-input-number v-model="bindingForm.priority" :min="0" :max="1000" controls-position="right" style="width: 100%" />
+          <el-input-number v-model="bindingForm.priority" :min="0" :max="1000" controls-position="right" class="w-full" />
         </el-form-item>
         <el-form-item :label="t('config.proxyRepos.colFailover')">
           <el-input v-model="bindingForm.failoverPolicy" :placeholder="t('config.proxyRepos.failoverPlaceholder')" />
@@ -159,7 +159,7 @@
           </el-col>
           <el-col :span="12">
             <el-form-item :label="t('config.proxyRepos.colProtocolType')" prop="protocolType">
-              <el-select v-model="form.protocolType" style="width: 100%">
+              <el-select v-model="form.protocolType" class="w-full">
                 <el-option v-for="item in ProxyProtocolTypeOptions" :key="item.code" :label="textOf(item)" :value="item.code" />
               </el-select>
             </el-form-item>
@@ -169,7 +169,7 @@
           </el-col>
         </el-row>
         <el-form-item :label="t('config.proxyRepos.upstreamPreset')">
-          <el-select v-model="presetId" clearable :placeholder="t('config.proxyRepos.presetPlaceholder')" style="width: 100%" @change="applyPreset">
+          <el-select v-model="presetId" clearable :placeholder="t('config.proxyRepos.presetPlaceholder')" class="w-full" @change="applyPreset">
             <el-option v-for="item in presets" :key="item.id" :label="`${item.name} (${item.baseUrl})`" :value="item.id" />
           </el-select>
         </el-form-item>
@@ -197,31 +197,31 @@
         <el-divider content-position="left">{{ t('config.proxyRepos.timeouts') }}</el-divider>
         <el-row :gutter="12">
           <el-col :span="8">
-            <el-form-item :label="t('config.proxyRepos.connectTimeout')"><el-input-number v-model="form.connectTimeoutMs" :min="1" :max="3600000" controls-position="right" style="width: 100%" /></el-form-item>
+            <el-form-item :label="t('config.proxyRepos.connectTimeout')"><el-input-number v-model="form.connectTimeoutMs" :min="1" :max="3600000" controls-position="right" class="w-full" /></el-form-item>
           </el-col>
           <el-col :span="8">
-            <el-form-item :label="t('config.proxyRepos.readTimeout')"><el-input-number v-model="form.readTimeoutMs" :min="1" :max="3600000" controls-position="right" style="width: 100%" /></el-form-item>
+            <el-form-item :label="t('config.proxyRepos.readTimeout')"><el-input-number v-model="form.readTimeoutMs" :min="1" :max="3600000" controls-position="right" class="w-full" /></el-form-item>
           </el-col>
           <el-col :span="8">
-            <el-form-item :label="t('config.proxyRepos.responseTimeout')"><el-input-number v-model="form.responseTimeoutMs" :min="1" :max="3600000" controls-position="right" style="width: 100%" /></el-form-item>
+            <el-form-item :label="t('config.proxyRepos.responseTimeout')"><el-input-number v-model="form.responseTimeoutMs" :min="1" :max="3600000" controls-position="right" class="w-full" /></el-form-item>
           </el-col>
           <el-col :span="8">
-            <el-form-item :label="t('config.proxyRepos.downloadIdleTimeout')"><el-input-number v-model="form.downloadIdleTimeoutMs" :min="1" :max="3600000" controls-position="right" style="width: 100%" /></el-form-item>
+            <el-form-item :label="t('config.proxyRepos.downloadIdleTimeout')"><el-input-number v-model="form.downloadIdleTimeoutMs" :min="1" :max="3600000" controls-position="right" class="w-full" /></el-form-item>
           </el-col>
           <el-col :span="8">
-            <el-form-item :label="t('config.proxyRepos.downloadTotalTimeout')"><el-input-number v-model="form.downloadTotalTimeoutMs" :min="1" :max="3600000" controls-position="right" style="width: 100%" /></el-form-item>
+            <el-form-item :label="t('config.proxyRepos.downloadTotalTimeout')"><el-input-number v-model="form.downloadTotalTimeoutMs" :min="1" :max="3600000" controls-position="right" class="w-full" /></el-form-item>
           </el-col>
           <el-col :span="8">
-            <el-form-item :label="t('config.proxyRepos.maxRedirects')"><el-input-number v-model="form.maxRedirects" :min="0" :max="100" controls-position="right" style="width: 100%" /></el-form-item>
+            <el-form-item :label="t('config.proxyRepos.maxRedirects')"><el-input-number v-model="form.maxRedirects" :min="0" :max="100" controls-position="right" class="w-full" /></el-form-item>
           </el-col>
           <el-col :span="8">
-            <el-form-item :label="t('config.proxyRepos.retryCount')"><el-input-number v-model="form.retryCount" :min="0" :max="20" controls-position="right" style="width: 100%" /></el-form-item>
+            <el-form-item :label="t('config.proxyRepos.retryCount')"><el-input-number v-model="form.retryCount" :min="0" :max="20" controls-position="right" class="w-full" /></el-form-item>
           </el-col>
           <el-col :span="8">
-            <el-form-item :label="t('config.proxyRepos.retryBackoff')"><el-input-number v-model="form.retryBackoffMs" :min="0" :max="60000" controls-position="right" style="width: 100%" /></el-form-item>
+            <el-form-item :label="t('config.proxyRepos.retryBackoff')"><el-input-number v-model="form.retryBackoffMs" :min="0" :max="60000" controls-position="right" class="w-full" /></el-form-item>
           </el-col>
           <el-col :span="8">
-            <el-form-item :label="t('config.proxyRepos.maxConcurrent')"><el-input-number v-model="form.maxConcurrentDownloads" :min="1" :max="128" controls-position="right" style="width: 100%" /></el-form-item>
+            <el-form-item :label="t('config.proxyRepos.maxConcurrent')"><el-input-number v-model="form.maxConcurrentDownloads" :min="1" :max="128" controls-position="right" class="w-full" /></el-form-item>
           </el-col>
           <el-col :span="12">
             <el-form-item :label="t('config.proxyRepos.httpProxy')"><el-input v-model="form.httpProxyUrl" :placeholder="t('common.optional')" /></el-form-item>

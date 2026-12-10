@@ -70,7 +70,7 @@
           <el-input v-model="form.secret" type="password" show-password maxlength="256" :placeholder="secretPlaceholder" />
         </el-form-item>
         <el-form-item :label="t('system.webhooks.column.events')" prop="events">
-          <el-select v-model="form.events" multiple :placeholder="t('system.webhooks.form.eventsPlaceholder')" style="width: 100%">
+          <el-select v-model="form.events" multiple :placeholder="t('system.webhooks.form.eventsPlaceholder')" class="w-full">
             <el-option v-for="item in WebhookEventTypeOptions" :key="item.code" :label="textOf(item)" :value="item.code" />
           </el-select>
         </el-form-item>
@@ -88,7 +88,7 @@
     </el-dialog>
 
     <el-drawer v-model="deliveryVisible" :title="deliveryTitle" size="62%">
-      <div class="toolbar-actions" style="margin-bottom: 12px">
+      <div class="toolbar-actions mb-3">
         <el-button :icon="'Refresh'" :loading="deliveryLoading" @click="loadDeliveries">{{ t('common.refresh') }}</el-button>
       </div>
       <el-table v-loading="deliveryLoading" :data="deliveries" border stripe>

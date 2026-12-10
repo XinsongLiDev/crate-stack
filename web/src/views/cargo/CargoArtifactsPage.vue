@@ -6,10 +6,10 @@
       </PanelHeading>
       <el-form class="query-form" :inline="true" @submit.prevent>
         <el-form-item :label="t('common.keyword')">
-          <el-input v-model="query.keyword" :placeholder="t('cargo.artifacts.keywordPlaceholder')" clearable style="width: 280px" @keyup.enter="search" />
+          <el-input v-model="query.keyword" :placeholder="t('cargo.artifacts.keywordPlaceholder')" clearable class="w-[280px]" @keyup.enter="search" />
         </el-form-item>
         <el-form-item :label="t('common.type')">
-          <el-select v-model="query.kind" :placeholder="t('common.all')" clearable style="width: 160px">
+          <el-select v-model="query.kind" :placeholder="t('common.all')" clearable class="w-[160px]">
             <el-option v-for="item in ArtifactKindOptions" :key="item.code" :label="textOf(item)" :value="item.code" />
           </el-select>
         </el-form-item>

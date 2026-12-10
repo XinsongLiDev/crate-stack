@@ -2,7 +2,7 @@
   <div class="page-container">
     <el-card class="page-card" shadow="never">
       <PanelHeading :kicker="t('common.kicker.snapshots')" :title="t('rustup.snapshots.title')" :description="t('rustup.snapshots.description')">
-        <el-input v-model="keyword" :placeholder="t('rustup.snapshots.searchPlaceholder')" clearable style="width: 240px" @keyup.enter="search" />
+        <el-input v-model="keyword" :placeholder="t('rustup.snapshots.searchPlaceholder')" clearable class="w-[240px]" @keyup.enter="search" />
         <el-button type="primary" :icon="'Search'" :loading="loading" @click="search">{{ t('common.search') }}</el-button>
         <el-button :icon="'Refresh'" @click="load">{{ t('common.refresh') }}</el-button>
       </PanelHeading>
@@ -133,7 +133,7 @@
     <el-dialog v-model="promoteVisible" :title="t('rustup.snapshots.promoteTitle')" width="480px">
       <el-form :model="promoteForm" label-width="auto">
         <el-form-item :label="t('rustup.snapshots.column.channel')">
-          <el-select v-model="promoteForm.channel" allow-create filterable style="width: 100%">
+          <el-select v-model="promoteForm.channel" allow-create filterable class="w-full">
             <el-option v-for="item in channelNames" :key="item" :label="item" :value="item" />
           </el-select>
         </el-form-item>

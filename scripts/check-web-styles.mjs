@@ -55,6 +55,14 @@ for (const file of walk(srcDir)) {
   if (literal) {
     violations.push(`${rel}: 模板中出现字面色值 ${literal[0]}，请改用 text-app-* / bg-app-* 等语义色`);
   }
+  // 静态 style 属性等于绕过 UnoCSS：宽度用 w-*、间距用 mt/mb/p-*。
+  // 动态 :style 绑定（运行时算出的坐标等）不受限制，故只看不带冒号的写法。
+  const staticStyle = template.match(/\sstyle="([^"]*)"/);
+  if (staticStyle) {
+    violations.push(
+      `${rel}: 模板中出现静态 style="${staticStyle[1]}"，请改用 UnoCSS 类名（如 w-[220px]、mb-3）`,
+    );
+  }
 }
 
 if (violations.length > 0) {
@@ -64,4 +72,4 @@ if (violations.length > 0) {
   }
   process.exit(1);
 }
-console.log('前端样式纪律检查通过：无 <style> 块、无额外样式文件、无字面色值');
+console.log('前端样式纪律检查通过：无 <style> 块、无额外样式文件、无字面色值、无静态 style 属性');

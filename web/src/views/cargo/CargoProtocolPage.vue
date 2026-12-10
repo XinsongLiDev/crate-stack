@@ -6,7 +6,7 @@
       </PanelHeading>
       <el-form class="query-form" :inline="true" @submit.prevent>
         <el-form-item :label="t('cargo.protocol.repository')">
-          <el-select v-model="registryCode" style="width: 220px" @change="onRegistryChange">
+          <el-select v-model="registryCode" class="w-[220px]" @change="onRegistryChange">
             <el-option v-for="item in registryOptions" :key="item.code" :label="item.name" :value="item.code" />
           </el-select>
         </el-form-item>
@@ -17,7 +17,7 @@
             show-password
             :placeholder="t('cargo.protocol.tokenPlaceholder')"
             clearable
-            style="width: 260px"
+            class="w-[260px]"
           />
         </el-form-item>
         <el-form-item>
@@ -70,7 +70,7 @@
                 v-model="indexPath"
                 :placeholder="t('cargo.protocol.indexPlaceholder')"
                 clearable
-                style="width: 320px"
+                class="w-[320px]"
                 @keyup.enter="loadIndex"
               />
             </el-form-item>
@@ -89,12 +89,12 @@
                 v-model="searchQuery"
                 :placeholder="t('cargo.protocol.cratePlaceholder')"
                 clearable
-                style="width: 260px"
+                class="w-[260px]"
                 @keyup.enter="runSearch"
               />
             </el-form-item>
             <el-form-item :label="t('cargo.protocol.perPage')">
-              <el-input-number v-model="searchPerPage" :min="1" :max="100" :controls="false" style="width: 100px" />
+              <el-input-number v-model="searchPerPage" :min="1" :max="100" :controls="false" class="w-[100px]" />
             </el-form-item>
             <el-form-item>
               <el-button type="primary" :icon="'Search'" :loading="searchLoading" @click="runSearch">{{ t('cargo.protocol.hostedAndProxy') }}</el-button>
@@ -112,10 +112,10 @@
         <el-tab-pane :label="t('cargo.protocol.tabDownload')" name="download">
           <el-form class="query-form" :inline="true" @submit.prevent>
             <el-form-item :label="t('cargo.protocol.crateLabel')">
-              <el-input v-model="crateName" :placeholder="t('cargo.protocol.cratePlaceholder')" clearable style="width: 220px" />
+              <el-input v-model="crateName" :placeholder="t('cargo.protocol.cratePlaceholder')" clearable class="w-[220px]" />
             </el-form-item>
             <el-form-item :label="t('common.version')">
-              <el-input v-model="crateVersion" :placeholder="t('cargo.protocol.versionPlaceholder')" clearable style="width: 160px" />
+              <el-input v-model="crateVersion" :placeholder="t('cargo.protocol.versionPlaceholder')" clearable class="w-[160px]" />
             </el-form-item>
             <el-form-item>
               <el-button type="primary" :loading="downloading" @click="downloadCrate(false)">{{ t('cargo.protocol.downloadHosted') }}</el-button>
@@ -127,10 +127,10 @@
         <el-tab-pane :label="t('cargo.protocol.tabYank')" name="yank">
           <el-form class="query-form" :inline="true" @submit.prevent>
             <el-form-item :label="t('cargo.protocol.crateLabel')">
-              <el-input v-model="crateName" :placeholder="t('cargo.protocol.cratePlaceholder')" clearable style="width: 220px" />
+              <el-input v-model="crateName" :placeholder="t('cargo.protocol.cratePlaceholder')" clearable class="w-[220px]" />
             </el-form-item>
             <el-form-item :label="t('common.version')">
-              <el-input v-model="crateVersion" :placeholder="t('cargo.protocol.versionPlaceholder')" clearable style="width: 160px" />
+              <el-input v-model="crateVersion" :placeholder="t('cargo.protocol.versionPlaceholder')" clearable class="w-[160px]" />
             </el-form-item>
             <el-form-item>
               <el-button type="warning" :loading="yankLoading" @click="doYank(true)">{{ t('cargo.protocol.yank') }}</el-button>
@@ -171,7 +171,7 @@
         <el-tab-pane :label="t('cargo.protocol.tabOwner')" name="owner">
           <el-form class="query-form" :inline="true" @submit.prevent>
             <el-form-item :label="t('cargo.protocol.crateLabel')">
-              <el-input v-model="crateName" :placeholder="t('cargo.protocol.cratePlaceholder')" clearable style="width: 220px" />
+              <el-input v-model="crateName" :placeholder="t('cargo.protocol.cratePlaceholder')" clearable class="w-[220px]" />
             </el-form-item>
             <el-form-item>
               <el-button :loading="ownerLoading" @click="loadOwners">{{ t('cargo.protocol.queryOwner') }}</el-button>
@@ -183,7 +183,7 @@
                 v-model="ownerInput"
                 :placeholder="t('cargo.protocol.usernamePlaceholder')"
                 clearable
-                style="width: 320px"
+                class="w-[320px]"
               />
             </el-form-item>
             <el-form-item>

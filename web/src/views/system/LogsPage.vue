@@ -41,7 +41,7 @@
       <div class="query-form" v-if="current">
         <div class="field-inline">
           <span class="field-label">{{ t('system.logs.maxBytes') }}</span>
-          <el-select v-model="maxBytes" style="width: 160px" @change="reloadCurrent">
+          <el-select v-model="maxBytes" class="w-[160px]" @change="reloadCurrent">
             <el-option :value="16384" label="16 KiB" />
             <el-option :value="65536" label="64 KiB" />
             <el-option :value="262144" label="256 KiB" />

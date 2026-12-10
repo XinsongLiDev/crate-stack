@@ -2,7 +2,7 @@
   <div class="page-container">
     <el-card class="page-card" shadow="never">
       <PanelHeading :kicker="t('common.kicker.jobs')" :title="t('ops.jobs.title')" :description="t('ops.jobs.description')">
-        <el-select v-model="typeFilter" clearable :placeholder="t('ops.jobs.allTypes')" style="width: 180px" @change="search">
+        <el-select v-model="typeFilter" clearable :placeholder="t('ops.jobs.allTypes')" class="w-[180px]" @change="search">
           <el-option v-for="item in JobTypeOptions" :key="item.code" :label="textOf(item)" :value="item.code" />
         </el-select>
         <el-button type="primary" :icon="'Search'" :loading="loading" @click="search">{{ t('common.search') }}</el-button>
@@ -53,7 +53,7 @@
 
     <el-drawer v-model="detailVisible" :title="t('ops.jobs.drawerTitle', { id: current?.id ?? '' })" size="55%">
       <template v-if="current">
-        <div class="toolbar-actions" style="margin-bottom: 12px">
+        <div class="toolbar-actions mb-3">
           <el-button :icon="'Refresh'" :loading="detailLoading" @click="refreshDetail">{{ t('ops.jobs.refreshDetail') }}</el-button>
           <el-switch v-model="detailAutoRefresh" :active-text="t('ops.jobs.autoRefresh')" />
           <el-tag v-if="current.progress !== null" effect="plain">{{ t('ops.jobs.progressValue', { percent: current.progress }) }}</el-tag>
@@ -78,7 +78,7 @@
     <el-dialog v-model="syncVisible" :title="t('ops.jobs.syncDialogTitle')" width="560px">
       <el-form :model="syncForm" label-width="auto">
         <el-form-item :label="t('ops.jobs.channel')">
-          <el-select v-model="syncForm.channel" style="width: 100%">
+          <el-select v-model="syncForm.channel" class="w-full">
             <el-option v-for="item in RUSTUP_CHANNELS" :key="item" :label="item" :value="item" />
           </el-select>
         </el-form-item>
@@ -89,7 +89,7 @@
             clearable
             :loading="syncVersionsLoading"
             :placeholder="t('ops.jobs.versionPlaceholder')"
-            style="width: 100%"
+            class="w-full"
           >
             <el-option v-for="item in syncVersionOptions" :key="item.version" :label="item.version" :value="item.version">
               <span>{{ item.version }}</span>
@@ -101,7 +101,7 @@
           </el-select>
         </el-form-item>
         <el-form-item :label="t('ops.jobs.syncMode')">
-          <el-select v-model="syncForm.mode" style="width: 100%">
+          <el-select v-model="syncForm.mode" class="w-full">
             <el-option v-for="item in RustupSnapshotModeOptions" :key="item.code" :label="textOf(item)" :value="item.code" />
           </el-select>
         </el-form-item>

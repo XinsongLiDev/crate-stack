@@ -47,10 +47,10 @@
         <el-tab-pane :label="t('system.session.tabPassword')" name="password">
           <el-form label-width="auto" @submit.prevent>
             <el-form-item :label="t('system.session.username')">
-              <el-input v-model="username" :placeholder="t('system.session.usernamePlaceholder')" clearable style="max-width: 420px" @keyup.enter="submitPassword" />
+              <el-input v-model="username" :placeholder="t('system.session.usernamePlaceholder')" clearable class="max-w-[420px]" @keyup.enter="submitPassword" />
             </el-form-item>
             <el-form-item :label="t('system.session.password')">
-              <el-input v-model="password" type="password" show-password :placeholder="t('system.session.passwordPlaceholder')" style="max-width: 420px" @keyup.enter="submitPassword" />
+              <el-input v-model="password" type="password" show-password :placeholder="t('system.session.passwordPlaceholder')" class="max-w-[420px]" @keyup.enter="submitPassword" />
             </el-form-item>
             <el-form-item>
               <el-button type="primary" :loading="submitting" @click="submitPassword">{{ t('system.session.login') }}</el-button>
@@ -61,7 +61,7 @@
         <el-tab-pane :label="t('system.session.tabToken')" name="token">
           <el-form label-width="auto" @submit.prevent>
             <el-form-item :label="t('system.session.adminToken')">
-              <el-input v-model="token" type="password" show-password :placeholder="t('system.session.tokenPlaceholder')" style="max-width: 420px" @keyup.enter="submitToken" />
+              <el-input v-model="token" type="password" show-password :placeholder="t('system.session.tokenPlaceholder')" class="max-w-[420px]" @keyup.enter="submitToken" />
             </el-form-item>
             <el-form-item>
               <el-button type="primary" :loading="submitting" @click="submitToken">{{ t('system.session.login') }}</el-button>

@@ -74,7 +74,7 @@
           <el-input v-model="createForm.displayName" :placeholder="t('common.optional')" />
         </el-form-item>
         <el-form-item :label="t('system.users.role')" prop="roleCode">
-          <el-select v-model="createForm.roleCode" :placeholder="t('system.users.rolePlaceholder')" style="width: 100%">
+          <el-select v-model="createForm.roleCode" :placeholder="t('system.users.rolePlaceholder')" class="w-full">
             <el-option
               v-for="role in roles"
               :key="role.code"
@@ -105,7 +105,7 @@
           <el-input v-model="editForm.displayName" :placeholder="t('common.optional')" />
         </el-form-item>
         <el-form-item :label="t('system.users.role')">
-          <el-select v-model="editForm.roleCode" style="width: 100%">
+          <el-select v-model="editForm.roleCode" class="w-full">
             <el-option
               v-for="role in roles"
               :key="role.code"

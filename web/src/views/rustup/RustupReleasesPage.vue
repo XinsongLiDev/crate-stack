@@ -7,7 +7,7 @@
         <el-button :loading="syncing" @click="syncBundled">{{ t('rustup.releases.syncBundled') }}</el-button>
       </PanelHeading>
 
-      <el-alert v-if="lastSync" type="success" :closable="false" show-icon style="margin-bottom: 12px">
+      <el-alert v-if="lastSync" type="success" :closable="false" show-icon class="mb-3">
         {{ syncSummary }}
       </el-alert>
 

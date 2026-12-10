@@ -112,6 +112,7 @@ src/views/       按业务域分目录的页面
 - **禁止新建 `.scss` / `.css` 文件，禁止在 `.vue` 里写 `<style>` / `<style scoped>`**；`src/styles/index.css` 只保留主题令牌、基础 reset 与 Element Plus 全局覆盖，不再追加其它规则。项目已移除 `sass` 依赖，不要再用 SCSS 语法。
 - 颜色只能引用 `theme.colors` 里的语义色（`text-app-muted`、`bg-app-surface`、`border-app-border`、`text-el-primary` 等），它们全部映射到 `--app-*` / `--el-*` CSS 变量，因此深色模式自动生效；禁止写 `#fff`、`rgb(...)` 等字面色值。
 - 间距用 px 刻度：`p-3` = 12px、`gap-2.5` = 10px；圆角 `rounded-sm` = 6px、`rounded` = 8px、`rounded-md` = 10px、`rounded-lg` = 14px；阴影 `shadow-sm|md|lg` 对应 `--app-shadow-*`。
+- **禁止在模板里写静态 `style="..."`**：控件宽度用 `w-full` / `w-[220px]` / `max-w-[420px]`，间距用 `mt-3` / `mb-3` / `ml-0`，弹性布局用 `flex-1`。只有运行时才能算出的值（如右键菜单的 `left` / `top` 坐标）才允许用 `:style` 动态绑定，且必须与 UnoCSS 类名混用而不是替代它。
 - 覆盖 Element Plus 内部结构用任意变体，**双下划线必须写成四个反斜杠**：`[&_.el-card\\_\\_header]:px-4`（TS 源码里 4 个反斜杠，编译后 2 个）。写成 `__` 会被当成空格，生成无效选择器。
 - 不要用 `file-` 开头的 shortcut 名：UnoCSS 会把它解析成 `file:` 变体，生成 `::file-selector-button` 伪元素。已有 `filepicker` / `filepicker-input` / `filepicker-summary` 为正确写法。
 - `transition-[margin-left]` 不被识别，过渡属性里带连字符的属性名要写成 `transition-[margin]` 之类可匹配的形式，或直接加 `transition-all`。
@@ -122,7 +123,7 @@ src/views/       按业务域分目录的页面
 - `vue-tsc` 在模板属性值中出现字面量 `//` 时会把 `ref` 误判为已解包，导致整块模板的 `v-model` 报 `Property 'value' does not exist`。URL 等含 `//` 的字面量必须在 `<script setup>` 中定义常量再绑定。
 - 本机 npm 全局缓存可能只读，安装依赖时使用 `--cache <仓库内 tmp 目录>`。
 - 改动 `uno.config.ts` 后必须重新 `npm run build`：shortcuts 是构建期生成的，dev server 热更新对配置变更不可靠。
-- `npm run check:styles`（`scripts/check-web-styles.mjs`）会拦截 `<style>` 块、额外样式文件与模板里的字面色值，CI 已接入，本地提交前建议先跑一次。
+- `npm run check:styles`（`scripts/check-web-styles.mjs`）会拦截 `<style>` 块、额外样式文件、模板里的字面色值以及静态 `style="..."` 属性，CI 已接入，本地提交前建议先跑一次。
 
 ## 验证要求
 

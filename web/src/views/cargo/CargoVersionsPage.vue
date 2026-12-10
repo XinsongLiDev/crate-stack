@@ -7,15 +7,15 @@
       </PanelHeading>
       <el-form class="query-form" :inline="true" @submit.prevent>
         <el-form-item :label="t('cargo.versions.registry')">
-          <el-select v-model="registryCode" style="width: 220px" @change="search">
+          <el-select v-model="registryCode" class="w-[220px]" @change="search">
             <el-option v-for="item in registryOptions" :key="item.code" :label="item.name" :value="item.code" />
           </el-select>
         </el-form-item>
         <el-form-item :label="t('common.keyword')">
-          <el-input v-model="keyword" :placeholder="t('cargo.versions.keywordPlaceholder')" clearable style="width: 220px" @keyup.enter="search" />
+          <el-input v-model="keyword" :placeholder="t('cargo.versions.keywordPlaceholder')" clearable class="w-[220px]" @keyup.enter="search" />
         </el-form-item>
         <el-form-item :label="t('cargo.protocol.cargoToken')">
-          <el-input v-model="cargoToken" type="password" show-password :placeholder="t('cargo.versions.tokenPlaceholder')" clearable style="width: 220px" />
+          <el-input v-model="cargoToken" type="password" show-password :placeholder="t('cargo.versions.tokenPlaceholder')" clearable class="w-[220px]" />
         </el-form-item>
         <el-form-item>
           <el-button type="primary" :icon="'Search'" @click="search">{{ t('common.search') }}</el-button>

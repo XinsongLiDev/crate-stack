@@ -93,7 +93,7 @@
         </el-form-item>
         <el-divider content-position="left">{{ t('config.repositories.proxyMembers') }}</el-divider>
         <div v-for="(member, index) in configForm.proxyMembers" :key="index" class="member-row">
-          <el-select v-model="member.proxyRepositoryId" :placeholder="t('config.repositories.selectProxy')" style="flex: 1">
+          <el-select v-model="member.proxyRepositoryId" :placeholder="t('config.repositories.selectProxy')" class="flex-1">
             <el-option
               v-for="proxy in proxyRepositories"
               :key="proxy.id"
@@ -101,8 +101,8 @@
               :value="proxy.id"
             />
           </el-select>
-          <el-input-number v-model="member.priority" :min="0" :max="999" controls-position="right" style="width: 120px" />
-          <el-input v-model="member.failoverPolicy" :placeholder="t('config.repositories.failoverPolicy')" style="width: 140px" />
+          <el-input-number v-model="member.priority" :min="0" :max="999" controls-position="right" class="w-[120px]" />
+          <el-input v-model="member.failoverPolicy" :placeholder="t('config.repositories.failoverPolicy')" class="w-[140px]" />
           <el-switch v-model="member.enabled" />
           <el-button link type="danger" :icon="'Delete'" @click="configForm.proxyMembers.splice(index, 1)" />
         </div>

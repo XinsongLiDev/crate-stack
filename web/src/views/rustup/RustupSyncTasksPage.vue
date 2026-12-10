@@ -2,7 +2,7 @@
   <div class="page-container">
     <el-card class="page-card" shadow="never">
       <PanelHeading :kicker="t('common.kicker.sync')" :title="t('rustup.sync.title')" :description="t('rustup.sync.description')">
-        <el-select v-model="statusFilter" clearable :placeholder="t('rustup.sync.allStatuses')" style="width: 160px" @change="search">
+        <el-select v-model="statusFilter" clearable :placeholder="t('rustup.sync.allStatuses')" class="w-[160px]" @change="search">
           <el-option v-for="item in RustupSyncTaskStatusOptions" :key="item.code" :label="textOf(item)" :value="item.code" />
         </el-select>
         <el-button type="primary" :icon="'Plus'" @click="openCreate">{{ t('rustup.sync.newTask') }}</el-button>
@@ -100,8 +100,8 @@
           <el-descriptions-item :label="t('rustup.sync.components')">{{ live.components?.join(', ') || '-' }}</el-descriptions-item>
         </el-descriptions>
 
-        <div class="toolbar-actions" style="margin-top: 12px">
-          <el-select v-model="fileStatus" clearable :placeholder="t('rustup.sync.allFileStatuses')" style="width: 170px" @change="loadLive">
+        <div class="toolbar-actions mt-3">
+          <el-select v-model="fileStatus" clearable :placeholder="t('rustup.sync.allFileStatuses')" class="w-[170px]" @change="loadLive">
             <el-option v-for="item in RustupSyncFileStatusOptions" :key="item.code" :label="textOf(item)" :value="item.code" />
           </el-select>
           <el-button :icon="'Refresh'" @click="loadLive">{{ t('common.refresh') }}</el-button>
@@ -139,7 +139,7 @@
     <el-dialog v-model="createVisible" :title="t('rustup.sync.createTitle')" width="640px">
       <el-form :model="form" label-width="auto">
         <el-form-item :label="t('rustup.sync.channel')">
-          <el-select v-model="form.channel" style="width: 100%">
+          <el-select v-model="form.channel" class="w-full">
             <el-option v-for="item in RUSTUP_CHANNELS" :key="item" :label="item" :value="item" />
           </el-select>
         </el-form-item>
@@ -150,7 +150,7 @@
             clearable
             :loading="versionsLoading"
             :placeholder="t('rustup.sync.versionPlaceholder')"
-            style="width: 100%"
+            class="w-full"
           >
             <el-option v-for="item in versionOptions" :key="item.version" :label="item.version" :value="item.version">
               <span>{{ item.version }}</span>
@@ -163,7 +163,7 @@
           <span class="field-hint">{{ t('rustup.sync.versionHint') }}</span>
         </el-form-item>
         <el-form-item :label="t('rustup.sync.syncMode')">
-          <el-select v-model="form.mode" style="width: 100%">
+          <el-select v-model="form.mode" class="w-full">
             <el-option v-for="item in RustupSnapshotModeOptions" :key="item.code" :label="textOf(item)" :value="item.code" />
           </el-select>
         </el-form-item>
@@ -193,13 +193,13 @@
             collapse-tags-tooltip
             :loading="catalogLoading"
             :placeholder="t('rustup.sync.componentsPlaceholder')"
-            style="width: 100%"
+            class="w-full"
           >
             <el-option v-for="item in componentOptions" :key="item" :label="item" :value="item" />
           </el-select>
         </el-form-item>
         <el-form-item :label="t('rustup.sync.proxySelection')">
-          <el-select v-model="form.proxySelectionMode" style="width: 100%">
+          <el-select v-model="form.proxySelectionMode" class="w-full">
             <el-option v-for="item in RustupProxySelectionModeOptions" :key="item.code" :label="textOf(item)" :value="item.code" />
           </el-select>
         </el-form-item>

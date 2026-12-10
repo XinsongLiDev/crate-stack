@@ -2,7 +2,7 @@
   <div class="page-container">
     <el-card class="page-card" shadow="never">
       <PanelHeading :kicker="t('common.kicker.channels')" :title="t('rustup.channels.title')" :description="t('rustup.channels.description')">
-        <el-input v-model="keyword" :placeholder="t('rustup.channels.filterPlaceholder')" clearable style="width: 200px" @clear="load" @keyup.enter="load" />
+        <el-input v-model="keyword" :placeholder="t('rustup.channels.filterPlaceholder')" clearable class="w-[200px]" @clear="load" @keyup.enter="load" />
         <el-button :icon="'Refresh'" :loading="loading" @click="load">{{ t('common.refresh') }}</el-button>
       </PanelHeading>
       <el-table v-loading="loading" :data="filteredRows" border stripe>
@@ -39,7 +39,7 @@
       <PanelHeading :kicker="t('common.kicker.promote')" :title="t('rustup.channels.promoteTitle')" :description="t('rustup.channels.promoteDescription')" />
       <el-form :inline="true" label-width="auto">
         <el-form-item :label="t('rustup.channels.targetSnapshot')">
-          <el-select v-model="snapshotId" filterable :placeholder="t('rustup.channels.snapshotPlaceholder')" style="width: 320px">
+          <el-select v-model="snapshotId" filterable :placeholder="t('rustup.channels.snapshotPlaceholder')" class="w-[320px]">
             <el-option
               v-for="item in snapshots"
               :key="item.id"
@@ -49,12 +49,12 @@
           </el-select>
         </el-form-item>
         <el-form-item :label="t('rustup.channels.channel')">
-          <el-select v-model="channel" allow-create filterable style="width: 180px">
+          <el-select v-model="channel" allow-create filterable class="w-[180px]">
             <el-option v-for="item in channelOptions" :key="item" :label="item" :value="item" />
           </el-select>
         </el-form-item>
         <el-form-item :label="t('rustup.channels.descriptionLabel')">
-          <el-input v-model="description" style="width: 260px" />
+          <el-input v-model="description" class="w-[260px]" />
         </el-form-item>
         <el-form-item>
           <el-button type="primary" :loading="promoting" @click="promote">{{ t('rustup.channels.promote') }}</el-button>

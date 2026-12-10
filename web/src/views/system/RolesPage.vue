@@ -66,7 +66,7 @@
           <el-input v-model="form.name" :placeholder="t('system.roles.namePlaceholder')" />
         </el-form-item>
         <el-form-item :label="t('system.roles.column.level')" prop="level">
-          <el-select v-model="form.level" :disabled="editing && builtinLevelLocked" style="width: 240px">
+          <el-select v-model="form.level" :disabled="editing && builtinLevelLocked" class="w-[240px]">
             <el-option v-for="option in levelOptions" :key="option.value" :label="option.label" :value="option.value" />
           </el-select>
           <p class="field-hint">{{ t('system.roles.levelHint') }}</p>

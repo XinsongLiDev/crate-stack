@@ -54,7 +54,7 @@
       <PanelHeading :kicker="t('common.kicker.actions')" :title="t('ops.localScan.manualTitle')" :description="t('ops.localScan.manualDescription')" />
       <el-form :inline="true" label-width="auto">
         <el-form-item :label="t('ops.localScan.rootPath')">
-          <el-input v-model="rootPath" :placeholder="t('ops.localScan.rootPathPlaceholder')" style="width: 320px" />
+          <el-input v-model="rootPath" :placeholder="t('ops.localScan.rootPathPlaceholder')" class="w-[320px]" />
         </el-form-item>
         <el-form-item :label="t('ops.localScan.dryRun')">
           <el-switch v-model="dryRun" />
@@ -90,7 +90,7 @@
         </div>
       </div>
 
-      <el-table v-if="result?.items?.length" :data="result.items" border stripe size="small" style="margin-top: 12px">
+      <el-table v-if="result?.items?.length" :data="result.items" border stripe size="small" class="mt-3">
         <el-table-column prop="path" :label="t('ops.localScan.file')" min-width="260" show-overflow-tooltip />
         <el-table-column :label="t('common.type')" width="140">
           <template #default="{ row }">{{ labelOf(LocalScanFileTypeOptions, row.fileType) }}</template>
@@ -110,12 +110,12 @@
       <PanelHeading :kicker="t('common.kicker.tasks')" :title="t('ops.localScan.tasksTitle')" :description="t('ops.localScan.tasksDescription')" />
       <el-form :inline="true" label-width="auto">
         <el-form-item :label="t('ops.localScan.scanType')">
-          <el-select v-model="taskForm.scanType" style="width: 180px">
+          <el-select v-model="taskForm.scanType" class="w-[180px]">
             <el-option v-for="item in LocalScanTypeOptions" :key="item.code" :label="textOf(item)" :value="item.code" />
           </el-select>
         </el-form-item>
         <el-form-item :label="t('ops.localScan.rootPath')">
-          <el-input v-model="taskForm.rootPath" :placeholder="t('common.optional')" style="width: 280px" />
+          <el-input v-model="taskForm.rootPath" :placeholder="t('common.optional')" class="w-[280px]" />
         </el-form-item>
         <el-form-item :label="t('ops.localScan.dryRun')">
           <el-switch v-model="taskForm.dryRun" />

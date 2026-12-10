@@ -8,7 +8,7 @@
       >
         <span class="field-inline">
           <span class="field-label">{{ t('transfer.cargo.repository') }}</span>
-          <el-select v-model="registryCode" filterable allow-create :placeholder="t('transfer.cargo.repositoryPlaceholder')" style="width: 240px">
+          <el-select v-model="registryCode" filterable allow-create :placeholder="t('transfer.cargo.repositoryPlaceholder')" class="w-[240px]">
             <el-option
               v-for="item in cargoRepositories"
               :key="item.code"
@@ -33,13 +33,13 @@
           </div>
           <el-form :inline="true" label-width="auto" class="query-form">
             <el-form-item :label="t('transfer.cargo.field.packageName')">
-              <el-input v-model="exportForm.packageName" :placeholder="t('transfer.cargo.field.packageNamePlaceholder')" style="width: 220px" />
+              <el-input v-model="exportForm.packageName" :placeholder="t('transfer.cargo.field.packageNamePlaceholder')" class="w-[220px]" />
             </el-form-item>
             <el-form-item :label="t('transfer.cargo.field.version')">
-              <el-input v-model="exportForm.packageVersion" :placeholder="t('transfer.cargo.field.optionalVersion')" style="width: 160px" />
+              <el-input v-model="exportForm.packageVersion" :placeholder="t('transfer.cargo.field.optionalVersion')" class="w-[160px]" />
             </el-form-item>
             <el-form-item :label="t('transfer.cargo.field.source')">
-              <el-select v-model="exportForm.source" clearable :placeholder="t('common.all')" style="width: 160px">
+              <el-select v-model="exportForm.source" clearable :placeholder="t('common.all')" class="w-[160px]">
                 <el-option v-for="item in CrateVersionSourceOptions" :key="item.code" :label="textOf(item)" :value="item.code" />
               </el-select>
             </el-form-item>
@@ -61,13 +61,13 @@
           </div>
           <el-form :inline="true" label-width="auto" class="query-form">
             <el-form-item :label="t('transfer.cargo.field.packageName')">
-              <el-input v-model="taskForm.packageName" :placeholder="t('transfer.cargo.field.packageNamePlaceholder')" style="width: 220px" />
+              <el-input v-model="taskForm.packageName" :placeholder="t('transfer.cargo.field.packageNamePlaceholder')" class="w-[220px]" />
             </el-form-item>
             <el-form-item :label="t('transfer.cargo.field.version')">
-              <el-input v-model="taskForm.packageVersion" :placeholder="t('transfer.cargo.field.optionalVersion')" style="width: 160px" />
+              <el-input v-model="taskForm.packageVersion" :placeholder="t('transfer.cargo.field.optionalVersion')" class="w-[160px]" />
             </el-form-item>
             <el-form-item :label="t('transfer.cargo.field.maxVolume')">
-              <el-input-number v-model="taskForm.maxVolumeSizeMb" :min="0" :max="102400" :step="64" controls-position="right" style="width: 160px" />
+              <el-input-number v-model="taskForm.maxVolumeSizeMb" :min="0" :max="102400" :step="64" controls-position="right" class="w-[160px]" />
               <span class="field-hint">{{ t('transfer.cargo.task.maxVolumeHint') }}</span>
             </el-form-item>
           </el-form>
@@ -84,7 +84,7 @@
             </el-table-column>
             <el-table-column :label="t('transfer.cargo.task.column.artifacts')" min-width="220">
               <template #default="{ row }">
-                <el-tag v-for="artifact in artifactsOf(row)" :key="artifact.fileName" size="small" effect="plain" style="margin: 2px 4px 2px 0">
+                <el-tag v-for="artifact in artifactsOf(row)" :key="artifact.fileName" size="small" effect="plain" class="mt-0.5 mr-1 mb-0.5 ml-0">
                   {{ artifact.fileName }} · {{ formatBytes(artifact.sizeBytes) }}
                 </el-tag>
                 <span v-if="!artifactsOf(row).length" class="text-muted">-</span>
@@ -147,7 +147,7 @@
               <span class="field-hint">{{ t('transfer.cargo.uploadMode.hint') }}</span>
             </el-form-item>
             <el-form-item v-if="importSource === 'single' && importMode !== 'direct'" :label="t('transfer.cargo.field.resumeSession')">
-              <el-input v-model="resumeUploadId" :placeholder="t('transfer.cargo.resumePlaceholder')" clearable style="width: 260px" />
+              <el-input v-model="resumeUploadId" :placeholder="t('transfer.cargo.resumePlaceholder')" clearable class="w-[260px]" />
             </el-form-item>
           </el-form>
 
