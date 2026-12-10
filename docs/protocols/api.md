@@ -1,30 +1,19 @@
-# API 端点清单
+# API 实现约定
 
-本文档回答什么：Rust 服务对外暴露的全部 HTTP 端点清单与实现约定。
+## 本文档回答什么
 
+各业务域的接口实现约定：字段约束、状态机、默认值、错误码，以及 OpenAPI 文档与 Swagger UI 的维护方式。
 
-端点清单以代码中的 `DocumentedRoutes` 声明为准（`GET /api/openapi.json` 即其投影），表格是其人类可读镜像。
-
-各节表格只登记 `方法` 与 `路径`。路径的唯一事实来源是代码里的 `DocumentedRoutes` 声明
-（`GET /api/openapi.json` 即其投影），表格是对它的**人类可读镜像**；路径参数名以代码为准
-（本站路由是 `{crate_version}`，Cargo 客户端看到的 `{version}` 只是协议侧占位名）。
-
-表格只登记 `方法` 与 `路径`；处理器实现见对应 crate，OpenAPI `operationId` 以代码声明为准。
+**端点清单不在这里维护**。路径、方法与参数的唯一事实来源是代码里的 `DocumentedRoutes` 声明
+（各路由模块 `routes()` 内），`GET /api/openapi.json` 是它的投影，Swagger UI 与 Web 管理端
+「系统 → 接口文档」页是它的可视化。路径参数名同样以代码为准（本站路由是 `{crate_version}`，
+Cargo 客户端看到的 `{version}` 只是协议侧占位名）。
 
 统一响应模型见 [http.md](http.md)，错误码见 [errors.md](errors.md)。
 
 ## AdminRoleController
 
 基址：`/api/admin/roles`
-
-| 方法 | 路径 |
-| --- | --- |
-| GET | `/api/admin/roles` |
-| POST | `/api/admin/roles` |
-| GET | `/api/admin/roles/{code}` |
-| PATCH | `/api/admin/roles/{code}` |
-| DELETE | `/api/admin/roles/{code}` |
-| GET | `/api/admin/permissions` |
 
 角色 = 访问级别 + 权限集合，内置角色 `super_admin` / `operator` / `viewer` 由启动时同步写入，
 `builtin = true`，不可删除、编码不可改、级别不可改（超级用户角色的权限也不可裁剪）。
@@ -41,14 +30,6 @@
 
 基址：`/api/admin/users`
 
-| 方法 | 路径 |
-| --- | --- |
-| GET | `/api/admin/users` |
-| POST | `/api/admin/users` |
-| GET | `/api/admin/users/{username}` |
-| PATCH | `/api/admin/users/{username}` |
-| DELETE | `/api/admin/users/{username}` |
-
 登录名 3–64 字符（小写字母、数字、下划线、中划线，入库前统一小写），口令 8–128 字符，
 口令以 Argon2id PHC 串存储，响应中永不出现。系统始终保留至少一个启用的超级用户账号，
 停用或删除最后一个会返回 `400 VALIDATION_FAILED`（「系统必须保留至少一个启用的超级用户」）。
@@ -57,94 +38,29 @@
 
 基址：`/api/admin/session`
 
-| 方法 | 路径 |
-| --- | --- |
-| GET | `/api/admin/session` |
-| POST | `/api/admin/session` |
-| DELETE | `/api/admin/session` |
-
 ## ArtifactController
 
 基址：`/api/artifacts`
-
-| 方法 | 路径 |
-| --- | --- |
-| GET | `/api/artifacts` |
-| GET | `/api/artifacts/{artifactId}/download` |
 
 ## CargoExportTaskController
 
 基址：`/api/cargo-repositories/export-tasks`
 
-| 方法 | 路径 |
-| --- | --- |
-| POST | `/api/cargo-repositories/export-tasks` |
-| GET | `/api/cargo-repositories/export-tasks/{jobId}` |
-| GET | `/api/cargo-repositories/export-tasks/{jobId}/download` |
-| GET | `/api/cargo-repositories/export-tasks/{jobId}/artifacts/{fileName}/download` |
-
 ## CargoRegistryController
 
 基址：`/api/cargo/{registryCode}`
-
-| 方法 | 路径 |
-| --- | --- |
-| GET | `/api/cargo/{registryCode}/config.json` |
-| GET | `/api/cargo/{registryCode}/versions` |
-| POST | `/api/cargo/{registryCode}/indexes/rebuild` |
-| GET | `/api/cargo/{registryCode}/proxy/config.json` |
-| GET | `/api/cargo/{registryCode}/login` |
-| GET | `/api/cargo/{registryCode}/proxy/{*indexPath}` |
-| GET | `/api/cargo/{registryCode}/proxy-api/v1/crates/{crateName}/{crateVersion}/download` |
-| GET | `/api/cargo/{registryCode}/proxy-api/api/v1/crates` |
-| GET | `/api/cargo/{registryCode}/{*indexPath}` |
-| PUT | `/api/cargo/{registryCode}/api/v1/crates/new` |
-| GET | `/api/cargo/{registryCode}/api/v1/crates/{crateName}/{crateVersion}/download` |
-| GET | `/api/cargo/{registryCode}/api/v1/crates` |
-| DELETE | `/api/cargo/{registryCode}/api/v1/crates/{crateName}/{crateVersion}/yank` |
-| PUT | `/api/cargo/{registryCode}/api/v1/crates/{crateName}/{crateVersion}/unyank` |
-| GET | `/api/cargo/{registryCode}/api/v1/me` |
-| GET | `/api/cargo/{registryCode}/api/v1/crates/{crateName}/owners` |
-| PUT | `/api/cargo/{registryCode}/api/v1/crates/{crateName}/owners` |
-| DELETE | `/api/cargo/{registryCode}/api/v1/crates/{crateName}/owners` |
 
 ## CargoRepositoryBundleController
 
 基址：`/api/cargo-repositories`
 
-| 方法 | 路径 |
-| --- | --- |
-| GET | `/api/cargo-repositories/{registryCode}/export` |
-| POST | `/api/cargo-repositories/{registryCode}/import` |
-| POST | `/api/cargo-repositories/{registryCode}/import-multivolume` |
-| POST | `/api/cargo-repositories/{registryCode}/bundles/pack` |
-| POST | `/api/cargo-repositories/bundles/pack` |
-
 ## CargoUserController
 
 基址：`/api/admin/cargo-users`
 
-| 方法 | 路径 |
-| --- | --- |
-| POST | `/api/admin/cargo-users` |
-| GET | `/api/admin/cargo-users` |
-| GET | `/api/admin/cargo-users/{username}` |
-| POST | `/api/admin/cargo-users/{username}/regenerate-token` |
-| PUT | `/api/admin/cargo-users/{username}/enable` |
-| PUT | `/api/admin/cargo-users/{username}/disable` |
-| PATCH | `/api/admin/cargo-users/{username}` |
-| DELETE | `/api/admin/cargo-users/{username}` |
-
 ## ChunkUploadController
 
 基址：`/api/chunk-uploads`
-
-| 方法 | 路径 |
-| --- | --- |
-| POST | `/api/chunk-uploads` |
-| GET | `/api/chunk-uploads/{uploadId}` |
-| POST | `/api/chunk-uploads/{uploadId}/chunks/{chunkIndex}` |
-| POST | `/api/chunk-uploads/{uploadId}/complete` |
 
 ### 分片上传实现约定
 
@@ -158,41 +74,17 @@
 
 基址：`/api/dashboard`
 
-| 方法 | 路径 |
-| --- | --- |
-| GET | `/api/dashboard` |
-
 ## HealthController
 
 基址：`/`
-
-| 方法 | 路径 |
-| --- | --- |
-| GET | `/api/health` |
 
 ## JobController
 
 基址：`/api/jobs`
 
-| 方法 | 路径 |
-| --- | --- |
-| GET | `/api/jobs` |
-| GET | `/api/jobs/{jobId}` |
-| POST | `/api/jobs/rustup-sync` |
-
 ## LocalScanController
 
 基址：`/api/local-scans`
-
-| 方法 | 路径 |
-| --- | --- |
-| GET | `/api/local-scans/config` |
-| POST | `/api/local-scans/import-inbox` |
-| POST | `/api/local-scans/rebuild-metadata` |
-| POST | `/api/local-scans/storage-reconcile` |
-| POST | `/api/local-scans/tasks` |
-| GET | `/api/local-scans/tasks/{jobId}` |
-| POST | `/api/local-scans/tasks/{jobId}/cancel` |
 
 ### 收件箱导入实现约定
 
@@ -206,21 +98,6 @@
 ## ProxyRepositoryController
 
 基址：`/api/proxy-repositories`
-
-| 方法 | 路径 |
-| --- | --- |
-| GET | `/api/proxy-repositories` |
-| GET | `/api/proxy-repositories/test` |
-| GET | `/api/proxy-repositories/presets` |
-| GET | `/api/proxy-repositories/{proxyRepositoryId}/test` |
-| POST | `/api/proxy-repositories/discover` |
-| POST | `/api/proxy-repositories` |
-| PUT | `/api/proxy-repositories/{proxyRepositoryId}` |
-| DELETE | `/api/proxy-repositories/{proxyRepositoryId}` |
-| GET | `/api/proxy-repositories/bindings` |
-| POST | `/api/proxy-repositories/bindings` |
-| PUT | `/api/proxy-repositories/bindings/{bindingId}` |
-| DELETE | `/api/proxy-repositories/bindings/{bindingId}` |
 
 ### 代理仓库域实现约定
 
@@ -238,37 +115,13 @@
 
 基址：`/api/repositories`
 
-| 方法 | 路径 |
-| --- | --- |
-| GET | `/api/repositories` |
-| GET | `/api/repositories/configs` |
-| GET | `/api/repositories/{repositoryId}/config` |
-| POST | `/api/repositories` |
-| POST | `/api/repositories/configs` |
-| PUT | `/api/repositories/{repositoryId}/config` |
-| DELETE | `/api/repositories/{repositoryId}/config` |
-| GET | `/api/repositories/{kind}/export` |
-| POST | `/api/repositories/{kind}/import` |
-
 ### 仓库域请求与响应
 
 九个已实现端点（含仓库级离线包导出与导入）的字段与规则如下，JSON 一律 camelCase。
 
 `CreateRepositoryRequest`：
 
-| 字段 | 类型 | 约束 |
-| --- | --- | --- |
-| `code` | string | 必填，去空白转小写后匹配 `[a-z0-9_-]+`，最长 128 |
-| `name` | string | 必填，去首尾空白后非空，最长 256 |
-| `kind` | int | 必填，`1` = Cargo、`2` = rustup |
-| `description` | string? | 可选，空白视为 `null`，最长 4096 |
-| `enabled` | bool | 必填 |
-
 `RepositoryConfigRequest` 在以上字段外增加：
-
-| 字段 | 类型 | 约束 |
-| --- | --- | --- |
-| `proxyMembers` | array? | 省略等价于空数组，每项为 `{proxyRepositoryId, priority, failoverPolicy?, enabled}` |
 
 `failoverPolicy` 去空白转大写，缺省 `FIRST_SUCCESS`，最长 64。
 
@@ -293,10 +146,6 @@
 
 基址：`/api/rustup/catalog`
 
-| 方法 | 路径 |
-| --- | --- |
-| GET | `/api/rustup/catalog` |
-
 ### 候选值目录
 
 同步任务的「目标平台」（多选，同一份选择同时写入 `targetTriples` 与 `hostTriples`）、「组件列表」，以及导出页的平台范围（勾选结果直接写入 `versionSelections[].hostTriples`）、组件组、压缩格式、提升 channel，候选项统一由该端点下发，前端不手抄 triple 与预设常量。前端用 `PlatformPicker`（`el-cascader` + `filterable`）以「系统 → 架构 → ABI」三列联动面板呈现 `platforms`，支持按系统、架构、ABI 或 triple 多关键字检索，勾选结果按面板顺序写回请求字段。
@@ -318,12 +167,6 @@
 
 基址：`/api/rustup/channels`
 
-| 方法 | 路径 |
-| --- | --- |
-| GET | `/api/rustup/channels` |
-| GET | `/api/rustup/channels/page` |
-| POST | `/api/rustup/channels/{snapshotId}/promote` |
-
 ### channel 指针实现约定
 
 实现位置：`crates/rsp-rustup/src/channel_service.rs`（服务与校验）、`crates/rsp-rustup/src/client_manifest.rs`（客户端 manifest 重写），路由在 `crates/rsp-api/src/routes/rustup_channel.rs`。
@@ -331,11 +174,6 @@
 三个端点均为管理端接口：提升通道指针是写操作，受 `AdminAuthLayer` 的 `OPERATOR` 级别约束（`/api/rustup/channels/**` 不在超级用户前缀内，也不是匿名路径）。
 
 `PromoteRustupChannelRequest`：
-
-| 字段 | 类型 | 约束 |
-| --- | --- | --- |
-| `channel` | string | 必填，去首尾空白后转小写，仅支持 `stable`、`beta`、`nightly`，最长 64 |
-| `description` | string? | 可选，空白视为 `null`，最长 512 |
 
 `RustupChannelPointerResponse`：`id, channel, version, snapshotId, status, manifestPath, description, createdAt, updatedAt`，时间一律 RFC 3339 UTC。
 
@@ -372,28 +210,11 @@
 
 基址：`/api/rustup/export-tasks`
 
-| 方法 | 路径 |
-| --- | --- |
-| POST | `/api/rustup/export-tasks` |
-| GET | `/api/rustup/export-tasks/{jobId}` |
-| GET | `/api/rustup/export-tasks/{jobId}/download` |
-| GET | `/api/rustup/export-tasks/{jobId}/artifacts/{fileName}/download` |
-
 ### 导出任务实现约定
 
 实现位置：`crates/rsp-rustup/src/export_task.rs`（服务与请求规整）、`crates/rsp-api/src/routes/rustup_export_task.rs`（路由）。任务类型复用 `JobType::Export = 4`。
 
 请求体 `CreateRustupExportTaskRequest`：
-
-| 字段 | 类型 | 默认 | 说明 |
-| --- | --- | --- | --- |
-| `mode` | int | `1` | `1` = 全部版本、`2` = 指定版本、`3` = channel 指针版本；其他值返回 `RUSTUP_EXPORT_MODE_INVALID` |
-| `versions` | string[] | `[]` | 版本号，`trim` + 小写后必须匹配 `[a-z0-9._+-]+`，去重保序 |
-| `versionSelections` | object[] | `[]` | 版本链选择 `{version, scope, hostTriples, targetTriples, components}` |
-| `downloadedOnly` | bool | `true` | 仅导出已下载文件 |
-| `includeReleaseCatalog` | bool | `true` | 包含发布版本目录 |
-| `includeChannelPointers` | bool | `true` | 包含 channel 指针 |
-| `maxVolumeSizeBytes` | int | 空 | 非空时走多卷导出，必须 `>= 67108864`（64 MiB），否则 `RUSTUP_EXPORT_VOLUME_SIZE_TOO_SMALL` |
 
 - `mode = 2` 且 `versions` 为空、`versionSelections` 也无选择时返回 `RUSTUP_EXPORT_VERSIONS_EMPTY`；`maxVolumeSizeBytes <= 0` 返回 `RUSTUP_EXPORT_VOLUME_SIZE_INVALID`。
 - 任务标题：`mode = 1` 为「rustup 导出 全部版本」，`mode = 2` 为「rustup 导出 {版本逗号列表}」（`versionSelections` 优先），其余为「rustup 导出 channel 指针版本」。
@@ -407,20 +228,9 @@
 
 基址：`/api/rustup`
 
-| 方法 | 路径 |
-| --- | --- |
-| GET | `/api/rustup/dist/{*path}` |
-| GET | `/api/rustup/update/{*path}` |
-
 ## RustupReleaseVersionController
 
 基址：`/api/rustup/releases`
-
-| 方法 | 路径 |
-| --- | --- |
-| GET | `/api/rustup/releases` |
-| POST | `/api/rustup/releases/sync` |
-| POST | `/api/rustup/releases/sync-bundled` |
 
 ### 发布版本目录实现约定
 
@@ -437,25 +247,6 @@
 ## RustupRepositoryBundleController
 
 基址：`/api/rustup-repositories`
-
-| 方法 | 路径 |
-| --- | --- |
-| POST | `/api/rustup-repositories/{repositoryCode}/import-multivolume-sessions` |
-| GET | `/api/rustup-repositories/{repositoryCode}/import-multivolume-sessions/{uploadId}` |
-| POST | `/api/rustup-repositories/{repositoryCode}/import-multivolume-sessions/{uploadId}/volumes/{volumeIndex}` |
-| GET | `/api/rustup-repositories/{repositoryCode}/import-multivolume-sessions/{uploadId}/volumes/{volumeIndex}/chunks` |
-| DELETE | `/api/rustup-repositories/{repositoryCode}/import-multivolume-sessions/{uploadId}/volumes/{volumeIndex}/chunks` |
-| POST | `/api/rustup-repositories/{repositoryCode}/import-multivolume-sessions/{uploadId}/volumes/{volumeIndex}/chunks/{chunkIndex}` |
-| POST | `/api/rustup-repositories/{repositoryCode}/import-multivolume-sessions/{uploadId}/volumes/{volumeIndex}/complete` |
-| POST | `/api/rustup-repositories/{repositoryCode}/import-multivolume-sessions/{uploadId}/complete` |
-| GET | `/api/rustup-repositories/{repositoryCode}/export` |
-| POST | `/api/rustup-repositories/{repositoryCode}/export` |
-| GET | `/api/rustup-repositories/{repositoryCode}/export-multivolume` |
-| POST | `/api/rustup-repositories/{repositoryCode}/export-multivolume` |
-| POST | `/api/rustup-repositories/{repositoryCode}/export-precheck` |
-| GET | `/api/rustup-repositories/{repositoryCode}/exports/{fileName}` |
-| POST | `/api/rustup-repositories/{repositoryCode}/import` |
-| POST | `/api/rustup-repositories/{repositoryCode}/import-multivolume` |
 
 ### 仓库离线包实现约定
 
@@ -510,15 +301,6 @@
 
 基址：`/api/rustup/snapshots`
 
-| 方法 | 路径 |
-| --- | --- |
-| GET | `/api/rustup/snapshots` |
-| GET | `/api/rustup/snapshots/{snapshotId}` |
-| GET | `/api/rustup/snapshots/{snapshotId}/files` |
-| GET | `/api/rustup/snapshots/{snapshotId}/matrix` |
-| GET | `/api/rustup/snapshots/{snapshotId}/options` |
-| DELETE | `/api/rustup/snapshots/{snapshotId}` |
-
 ### 快照查询实现约定
 
 - 列表 `GET /api/rustup/snapshots?keyword=&page=1&size=20`：按 `created_at` 倒序；`keyword` 非空时对 `version` 与 `requested_version` 做 `LIKE` 匹配；`size` 上限 `100`（`DEFAULT_MAX_SIZE`）。
@@ -538,20 +320,6 @@
 ## RustupSyncTaskController
 
 基址：`/api/rustup/sync-tasks`
-
-| 方法 | 路径 |
-| --- | --- |
-| POST | `/api/rustup/sync-tasks` |
-| GET | `/api/rustup/sync-tasks` |
-| GET | `/api/rustup/sync-tasks/{taskId}` |
-| GET | `/api/rustup/sync-tasks/{taskId}/files` |
-| GET | `/api/rustup/sync-tasks/{taskId}/live` |
-| POST | `/api/rustup/sync-tasks/{taskId}/pause` |
-| POST | `/api/rustup/sync-tasks/{taskId}/resume` |
-| POST | `/api/rustup/sync-tasks/{taskId}/stop` |
-| POST | `/api/rustup/sync-tasks/{taskId}/cancel` |
-| POST | `/api/rustup/sync-tasks/{taskId}/retry-failed` |
-| DELETE | `/api/rustup/sync-tasks/{taskId}` |
 
 ### 同步任务实现约定
 
@@ -579,28 +347,166 @@
 
 ## OpenAPI 文档与 Swagger UI
 
-| 方法 | 路径 | 鉴权 |
-| --- | --- | --- |
-| GET | `/api/openapi.json` | 公开 |
-| GET | `/swagger-ui` | 公开 |
-| GET | `/swagger-ui/` | 公开 |
-| GET | `/swagger-ui/{*path}` | 公开 |
+### 端点
 
-实现位于 `crates/rsp-api/src/openapi/`：路径与 axum 路由同源声明（各路由模块 `routes()` 里的
-`DocumentedRoutes::documented`），组件 schema 手写构造（不使用 `ToSchema` 派生），
-共 116 条路径、58 个组件 schema、22 个分组标签。详细约定见 [openapi.md](openapi.md)。
+| 方法 | 路径 | 鉴权 | 说明 |
+| --- | --- | --- | --- |
+| GET | `/api/openapi.json` | 公开 | OpenAPI 3.1 文档（JSON） |
+| GET | `/swagger-ui` | 公开 | Swagger UI 首页 |
+| GET | `/swagger-ui/` | 公开 | 同上（带尾斜杠） |
+| GET | `/swagger-ui/{*path}` | 公开 | Swagger UI 静态资源（JS、CSS、字体） |
+
+四条路径都不落在 `crates/rsp-api/src/auth.rs` 的任何受保护前缀内（`ALWAYS_PUBLIC_PATTERNS`、
+`SUPER_ADMIN_PATTERNS`、`ANONYMOUS_PATTERNS` 均不覆盖），因此无需额外白名单即为公开端点。
+文档本身不含敏感数据；「Try it out」时由使用者自行在请求头填入管理端凭据（会话 Cookie 或共享令牌）
+或 Cargo 发布令牌。
+
+Swagger UI 首页用**相对路径**引用 `swagger-ui.css`、`swagger-ui-bundle.js` 等资源，必须带尾斜杠
+访问 `/swagger-ui/`；访问无斜杠的 `/swagger-ui` 时资源会解析到站点根目录并全部 404，表现为白屏。
+
+### Web 管理端入口
+
+Web 管理端的「系统 → 接口文档」（路由 `/system/api-docs`，`meta.level = 1`）提供两个标签页，
+数据全部来自本机后端，不依赖任何外网 CDN，因此在纯内网环境同样可用：
+
+| 标签页 | 数据来源 | 说明 |
+| --- | --- | --- |
+| 端点列表 | `GET /api/openapi.json` | 原生渲染 116 条路径（146 个操作）、22 个分组与 58 个组件 schema，支持按分组与关键字过滤；点击行打开抽屉查看参数、请求体与响应字段 |
+| Swagger UI | `GET /swagger-ui/` | 以同源 `iframe` 内嵌后端自带的 Swagger UI 5.32.6（资源随二进制内嵌），可直接「Try it out」 |
+
+页面顶部另提供「打开 Swagger UI」「打开 JSON」与「复制文档地址」三个入口，便于把
+`/api/openapi.json` 直接贴进 Postman、Apifox 等工具导入。
+
+访问链路要求（两端同源，禁止跨域）：
+
+- 开发态：`web/vite.config.ts` 的 `server.proxy` 除 `VITE_APP_BASE_API` 外还直通 `/swagger-ui` 与
+  `/api`，三者都转发到 `VITE_APP_PROXY_TARGET`。缺少 `/swagger-ui` 时 Vite 的 SPA 回退会把它返回成
+  `index.html`，页面表现为「Swagger UI 打不开」；缺少 `/api` 时 Swagger UI 虽然加载出来，但
+  `swagger-initializer.js` 里写死的 `/api/openapi.json` 会拿到 `index.html`，界面提示文档加载失败。
+- 生产态：反向代理必须同时转发 `/api/` 与 `/swagger-ui`，配置见
+  [反向代理配置](../operations/reverse-proxy.md)。
+
+### 文档来源
+
+路径元数据与 axum 路由**同源声明**：各路由模块在自己的 `routes()` 里用
+`DocumentedRoutes::documented(path, methods, operations)` 一次写出「路径 + 方法 + handler + 文档」，
+不存在第二份路径清单。组件 schema 仍为手写构造，不使用 `#[derive(ToSchema)]`。
+
+| 位置 | 职责 |
+| --- | --- |
+| `crates/rsp-api/src/openapi/documented.rs` | `DocumentedRoutes` 构建器：累积 axum 路由与 `(路径, 操作)` 条目，并提供 `paths_from` |
+| `crates/rsp-api/src/routes/*.rs` | 22 个路由模块的 `routes()` 同时声明路由与操作描述（共 116 条路径，含 `/api/health`） |
+| `crates/rsp-api/src/openapi/document.rs` | `document(paths)`：装配 `Info`、`Server`、`Tags`、两个安全方案与传入的路径 |
+| `crates/rsp-api/src/openapi/schema.rs` | 58 个组件 schema：响应外壳、视图 DTO、Cargo 错误体、内存快照、运行指标、存储占用 |
+| `crates/rsp-api/src/openapi/support.rs` | 统一构造函数：`op`、`ok`、`ok_page`、`path_param`、`json_body` 等 |
+| `crates/rsp-api/src/openapi/routes.rs` | `GET /api/openapi.json` 与 Swagger UI 静态资源 |
+
+组件 schema 手写而非 derive 的理由：仓库内视图 DTO 超过 200 个，其中大量是内部中间结构；
+逐个改造会引入大量 `ToSchema` 派生与字段属性，且与「DTO 只服务实现」的分层相冲突。
+手写 schema 让「对外契约」独立成层，改 DTO 不会静默改变文档，反之亦然。
+
+文档对象在 `build_routes` 装配路由时由 `paths_from(entries)` 一次性构建，并以 `Arc` 随
+`/api/openapi.json` 路由捕获持有，后续请求直接复用；由于没有进程级静态缓存，同一进程内
+多次装配路由（例如集成测试各自建 `TestServer`）也不会互相污染。
+
+### 分组（tags）
+
+`document.rs` 中 `TAGS` 常量的顺序即 Swagger UI 的分组顺序，共 22 个：
+
+`管理端`、`管理端角色`、`管理端用户`、`仓库`、`代理仓库`、`制品`、`任务`、`Cargo`、
+`Cargo 代理`、`Cargo 用户`、`Cargo 仓库包`、`分片上传`、`本地扫描`、`rustup 代理`、
+`rustup 通道`、`rustup 快照`、`rustup 同步`、`rustup 发布`、`rustup 仓库包`、`rustup 导出`、
+`系统`、`Webhook`。
+
+新增或修改路由时，`op(...)` 的 `tag` 参数必须取上表之一；确实需要新分组时同步修改 `TAGS` 常量，
+否则 Swagger UI 会多出一个无描述的默认分组。
+
+### 安全方案
+
+| 名称 | 类型 | 说明 |
+| --- | --- | --- |
+| `adminToken` | HTTP Bearer | 管理端凭据：兼容共享令牌 `Authorization: Bearer <token>`，或用 `POST /api/admin/session` 换取的会话 Cookie |
+| `cargoToken` | API Key（header） | Cargo 发布令牌，请求头 `Authorization: <token>`，**不带** `Bearer` 前缀 |
+
+两个方案只登记在 `components.securitySchemes`，不设全局 `security`：各端点所需的访问级别由
+`crates/rsp-api/src/auth.rs` 的 `required_level`（匿名 / 只读 / 运维 / 超级用户四级，见
+[auth.md](auth.md)）与 `crates/rsp-api/src/cargo_auth.rs` 的 `PUBLIC_PATTERNS` 决定，
+文档不重复声明，避免与实现不一致。
+
+### 响应描述约定
+
+| 端点类别 | 文档中的响应 |
+| --- | --- |
+| 管理端 REST | `ok(...)` / `ok_page()`，即 `{code, message, requestId, timestamp, data}` |
+| 管理端错误 | `error(...)`，同一外壳但 `data` 省略 |
+| Cargo 协议 | `cargo_json(...)`，不套外壳 |
+| Cargo 协议错误 | `cargo_error(...)`，`{errors:[{detail}]}` |
+| 文件下载 | `file(...)`，`application/octet-stream` 二进制流 |
+| 文件上传 | `multipart_body(field, desc)` |
+
+`ok` / `ok_page` 只描述 200；需要列出错误响应的端点用 `with_ok(...)` 追加 400/401/404/500。
+Cargo 协议端点用 `only(...)`，因为其错误格式与统一外壳不同，逐条列举会重复 90 次。
+
+### 组件 schema
+
+`schema.rs` 注册 58 个 schema，命名与 Rust 视图类型一一对应（如 `RustupSyncTaskView`）。
+字段极多的内部结构用 `object()`（自由对象）占位，仅对以下两类给出精确字段：
+
+1. 响应外壳：`PageResult`、`CargoErrorResponse`。
+2. 高频对外视图：任务、仓库、代理、制品、Cargo 版本、rustup 快照/同步/导出等。
+
+引用不存在的 schema 会让 Swagger UI 显示断链。集成测试 `openapi_references_are_resolvable`
+递归扫描全部 `$ref`，任何未注册的组件名都会让测试失败——新增引用前必须先注册 schema。
+
+### 测试覆盖
+
+`crates/rsp-api/tests/openapi.rs` 共 6 个用例，不依赖数据库：
+
+| 用例 | 断言 |
+| --- | --- |
+| `openapi_document_exposes_all_paths` | `openapi = 3.1.0`、标题正确、路径数 = 116、schema 数 = 58、关键路径齐全、组件与安全方案存在 |
+| `openapi_references_are_resolvable` | 全部 `$ref` 指向已注册 schema |
+| `openapi_document_has_tags_and_servers` | 标签数 = 22、`servers[0].url = /` |
+| `swagger_ui_index_is_served` | `/swagger-ui` 返回 `text/html` 且含 `swagger-ui` |
+| `swagger_ui_asset_is_served` | `/swagger-ui/swagger-initializer.js` 含 `/api/openapi.json` |
+| `swagger_ui_unknown_asset_returns_404` | 未命中资源返回 404 |
+
+### 依赖
+
+| crate | 版本 | features | 说明 |
+| --- | --- | --- | --- |
+| `utoipa` | 6 | `default-features = false`, `macros` | OpenAPI 数据模型与构造器 |
+| `utoipa-swagger-ui` | 10.0.2 | `default-features = false`, `vendored` | Swagger UI 静态资源 |
+
+`vendored` 必需：不启用时 build 脚本会在编译期联网下载 Swagger UI 发行包，离线构建会失败。
+不能启用 `cache` feature（依赖 `dirs 7`，未进入离线 registry）。
+
+`utoipa-swagger-ui` 10.0.2 **没有** `axum` feature，因此不能用 `From<SwaggerUi> for Router`，
+必须在 `openapi/routes.rs` 里自行调用 `utoipa_swagger_ui::serve(path, Arc<Config>)` 并构造响应；
+返回的 `SwaggerFile` 字段名是 `gzpipped`（三个 p），`gzpipped = true` 时必须补 `Content-Encoding: gzip`。
+
+### 新增端点时必须做的事
+
+1. 在 `crates/rsp-api/src/routes/` 实现 handler。
+2. 在该模块 `routes()` 里用 `.documented(path, methods, vec![op(...)])` 同时注册路由与文档，
+   路径字符串只写一次；带 `{snake_case}` 参数与 `{*path}` 通配符的路由照 axum 语法书写即可。
+3. 若响应引用了新的视图类型，先在 `openapi/schema.rs` 注册同名 schema。
+4. 运行 `cargo test -p rsp-api --offline --test openapi` 与
+   `cargo clippy -p rsp-api --all-targets --offline -- -D warnings`。
+5. 有非显然实现约定时，在本文档对应域的小节补一段说明（端点表格不再维护）。
+
+### 排障
+
+| 现象 | 原因 | 处理 |
+| --- | --- | --- |
+| Swagger UI 空白页 | 访问了无尾斜杠的 `/swagger-ui`，相对路径资源解析到站点根目录 | 改用 `/swagger-ui/`；生产反代同时转发 `/swagger-ui` |
+| Swagger UI 空白页 | `/api/openapi.json` 返回非 200 或 JSON 解析失败 | `curl -s /api/openapi.json | head` 查看 |
+| 页面出现 `Could not resolve reference` | 引用了未注册的 schema | 运行 `openapi_references_are_resolvable` 用例定位 |
+| 静态资源 404 | 未启用 `vendored`，资源未内嵌 | 检查 `crates/rsp-api/Cargo.toml` 的 features |
+| 中文乱码 | 响应缺少 `Content-Type` 的 charset | 由 `serve` 返回的 `content_type` 决定，不要手写死 `application/json` |
 ## WebhookController
 
 基址：`/api/webhooks`
-
-| 方法 | 路径 |
-| --- | --- |
-| GET | `/api/webhooks` |
-| POST | `/api/webhooks` |
-| GET | `/api/webhooks/{webhook_id}` |
-| PATCH | `/api/webhooks/{webhook_id}` |
-| DELETE | `/api/webhooks/{webhook_id}` |
-| GET | `/api/webhooks/{webhook_id}/deliveries` |
 
 六个端点均为管理端接口，`/api/webhooks/**` 属超级用户前缀，读写都要求 `SUPER_ADMIN`。
 
@@ -621,12 +527,3 @@
 
 ## SystemEnvironmentController
 基址：`/api/system`
-
-| 方法 | 路径 |
-| --- | --- |
-| GET | `/api/system/memory` |
-| GET | `/api/system/metrics` |
-| GET | `/api/system/storage` |
-| GET | `/api/system/network-environment` |
-| GET | `/api/system/logs` |
-| GET | `/api/system/logs/{file_name}` |

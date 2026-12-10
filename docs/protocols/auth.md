@@ -3,8 +3,9 @@
 本文档回答什么：管理端如何登录、令牌是什么格式、账号与角色怎么绑定、每个接口按什么规则放行，
 以及新增接口时如何登记权限。
 
-相关文档：[api.md](api.md) 的 AdminSessionController / AdminRoleController / AdminUserController 端点清单，
-[enums.md](enums.md) 的权限 code 全表，[config.md](config.md) 的 `[admin.auth]` 配置项。
+本文档是权限目录、内置角色与「路径 → 权限」映射的唯一事实来源；
+接口实现约定见 [api.md](api.md) 的 AdminSessionController / AdminRoleController / AdminUserController 小节，
+`[admin.auth]` 配置项见 [config.md](config.md)。
 
 ## 1. 模型：角色 = 访问级别 + 权限集合
 
@@ -17,6 +18,16 @@
 
 级别只有页面意义——即使级别够高，只要角色没有对应权限，接口依然返回 `403`；
 反之自定义角色可以「级别低但有某个写权限」，前端仍会拦下它的入口，属于配置错误而非安全漏洞。
+
+为什么不用单一的四级访问级别：
+
+- 四级全序无法表达「能看运维面板但不能触发同步」这类组合，想收紧只能整体降级。
+- 新增业务域必须回到中间件改路径表，业务与授权耦合在同一文件。
+- 账号只能写在配置文件里，改一个账号要重启进程。
+
+因此改成「权限优先、级别兜底」：登记了权限的路径只看权限集合（第 7 节），未登记的才回退四级级别。
+这个切换是渐进的——没登记的路径行为与旧版完全一致，登记一条就精确一条。
+级别保留下来专职页面入口，因为前端路由与菜单需要的是一个可比较的数量级，而不是 23 个布尔值。
 
 访问级别取值（稳定 int code，全序，数值越大权限越大，`allows` 用数值比较）：
 
@@ -32,31 +43,33 @@
 权限是稳定 int code，按域分段：100 仓库与代理、200 Cargo、300 Rustup、400 运维、
 500 配置与集成、600 用户与角色。**新增权限只能在对应域末位追加**，禁止插入中间或复用已废弃编号。
 
-| code | 名称 | 分组键 `categoryCode` | 说明（前端文案键） |
+| code | 名称 | 分组键 `categoryCode` | 说明 |
 | --- | --- | --- | --- |
-| 101 | `REPOSITORY_READ` | `repository` | `system.roles.permission.101` |
-| 102 | `REPOSITORY_WRITE` | `repository` | `system.roles.permission.102` |
-| 201 | `CARGO_USER_READ` | `cargo` | `system.roles.permission.201` |
-| 202 | `CARGO_USER_WRITE` | `cargo` | `system.roles.permission.202` |
-| 211 | `CARGO_REPOSITORY_READ` | `cargo` | `system.roles.permission.211` |
-| 212 | `CARGO_REPOSITORY_WRITE` | `cargo` | `system.roles.permission.212` |
-| 301 | `RUSTUP_READ` | `rustup` | `system.roles.permission.301` |
-| 302 | `RUSTUP_WRITE` | `rustup` | `system.roles.permission.302` |
-| 311 | `RUSTUP_REPOSITORY_READ` | `rustup` | `system.roles.permission.311` |
-| 312 | `RUSTUP_REPOSITORY_WRITE` | `rustup` | `system.roles.permission.312` |
-| 401 | `JOB_READ` | `operations` | `system.roles.permission.401` |
-| 402 | `JOB_WRITE` | `operations` | `system.roles.permission.402` |
-| 411 | `SYSTEM_READ` | `operations` | `system.roles.permission.411` |
-| 412 | `SCAN_WRITE` | `operations` | `system.roles.permission.412` |
-| 421 | `ARTIFACT_READ` | `operations` | `system.roles.permission.421` |
-| 422 | `ARTIFACT_WRITE` | `operations` | `system.roles.permission.422` |
-| 501 | `WEBHOOK_READ` | `integration` | `system.roles.permission.501` |
-| 502 | `WEBHOOK_WRITE` | `integration` | `system.roles.permission.502` |
-| 511 | `CHUNK_UPLOAD` | `integration` | `system.roles.permission.511` |
-| 601 | `USER_READ` | `identity` | `system.roles.permission.601` |
-| 602 | `USER_WRITE` | `identity` | `system.roles.permission.602` |
-| 611 | `ROLE_READ` | `identity` | `system.roles.permission.611` |
-| 612 | `ROLE_WRITE` | `identity` | `system.roles.permission.612` |
+| 101 | `REPOSITORY_READ` | `repository` | 查看仓库与代理源配置 |
+| 102 | `REPOSITORY_WRITE` | `repository` | 新增、修改、删除仓库与代理源 |
+| 201 | `CARGO_USER_READ` | `cargo` | 查看 Cargo 用户 |
+| 202 | `CARGO_USER_WRITE` | `cargo` | 管理 Cargo 用户与其发布令牌 |
+| 211 | `CARGO_REPOSITORY_READ` | `cargo` | 查看 Cargo 仓库导入导出任务 |
+| 212 | `CARGO_REPOSITORY_WRITE` | `cargo` | 执行 Cargo 仓库导入导出与本地打包 |
+| 301 | `RUSTUP_READ` | `rustup` | 查看 rustup 快照、通道与同步任务 |
+| 302 | `RUSTUP_WRITE` | `rustup` | 触发 rustup 同步、修改通道指针 |
+| 311 | `RUSTUP_REPOSITORY_READ` | `rustup` | 查看 rustup 仓库导入导出任务 |
+| 312 | `RUSTUP_REPOSITORY_WRITE` | `rustup` | 执行 rustup 仓库导入导出与上传会话 |
+| 401 | `JOB_READ` | `operations` | 查看任务中心 |
+| 402 | `JOB_WRITE` | `operations` | 取消、重试任务 |
+| 411 | `SYSTEM_READ` | `operations` | 查看仪表盘、指标、内存、日志与网络探测 |
+| 412 | `SCAN_WRITE` | `operations` | 触发本地扫描 |
+| 421 | `ARTIFACT_READ` | `operations` | 查看制品 |
+| 422 | `ARTIFACT_WRITE` | `operations` | 删除或登记制品 |
+| 501 | `WEBHOOK_READ` | `integration` | 查看 Webhook 端点与投递记录 |
+| 502 | `WEBHOOK_WRITE` | `integration` | 管理 Webhook 端点与重投 |
+| 511 | `CHUNK_UPLOAD` | `integration` | 使用分片上传会话 |
+| 601 | `USER_READ` | `identity` | 查看管理端用户 |
+| 602 | `USER_WRITE` | `identity` | 新增、修改、停用、删除管理端用户 |
+| 611 | `ROLE_READ` | `identity` | 查看角色 |
+| 612 | `ROLE_WRITE` | `identity` | 新增、修改、删除角色 |
+
+上表的说明列对应前端文案键 `system.roles.permission.<code>.name` 与 `.desc`，新增权限必须同时补中英两份文案。
 
 分组键与域前缀一一对应：`1xx` → `repository`、`2xx` → `cargo`、`3xx` → `rustup`、`4xx` → `operations`、`5xx` → `integration`、`6xx` → `identity`，
 由 `Permission::category_code()` 返回，取值一旦发布不得改写。
@@ -219,9 +232,7 @@ Cookie：`{cookie_name}=v1.{expires_at}.{hex(role_code)}.{hex(username)}.{hex(hm
    同时补 `category_code()`（若跨入新域）、`READ_ONLY` / `OPERATOR_SCOPE`（若属于只读或日常运维范围），
    并在前端两份 `system-roles.ts` 里补该 code 的名称与说明文案。
 2. 在 `crates/rsp-api/src/permission.rs` 的 `required_permission` 里登记新路径前缀与方法区分。
-3. 同步本文档第 2、7 节、[enums.md](enums.md) 的权限表与 `docs/protocols/api.md` 的端点行。
+3. 同步本文档第 2、7 节（权限目录与「路径 → 权限」映射）。
 4. 前端在 `web/src/router/index.ts` 为新页面声明 `meta.level`，写操作按钮用
    `session.can(permission)` 控制可见性（见 `web/AGENTS.md`「访问级别与菜单过滤」）。
 5. 集成测试至少覆盖：有权限放行、无权限 `403`、未认证 `401`。
-
-Refs: docs/decisions/0006-admin-rbac.md

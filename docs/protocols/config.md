@@ -4,11 +4,18 @@
 
 Rust 版配置结构、键名、默认值与部署模式语义。
 
+## 为什么是单一配置结构
+
+全部配置集中在 `rsp-config` 的 `Config` 结构体，TOML 表达、键名 snake_case，不再有多份环境 profile 文件。
+理由是「配置存在但从未生效」最难排查：单一结构体可以在启动期一次性 `normalize` + `validate`，
+任何非法值都让进程立即失败，而不是等到某条请求路径才暴露。部署模式收敛为 `deployment.mode` 一个键，
+`intranet` 的硬边界写在加载后的代码里，不依赖运维记得逐个关闭开关。
+
 ## 加载顺序
 
 1. 内置默认值（`Config::default()`）
 2. 外部配置文件，按 `-c` / `--conf` / `--config <路径>` > `RSP_CONFIG=<路径>` > `config/default.toml` 的顺序选出一份
-3. 环境变量覆盖：前缀 `RSP_`，`__` 表示层级分隔（如 `RSP_SERVER__PORT=9090`）。**只覆盖下文「可用环境变量清单」中列出的 121 个键**，其余键写环境变量会被静默忽略，必须改配置文件
+3. 环境变量覆盖：前缀 `RSP_`，`__` 表示层级分隔（如 `RSP_SERVER__PORT=9090`）。**只覆盖下文「可用环境变量清单」中列出的 122 个键**，其余键写环境变量会被静默忽略，必须改配置文件
 4. 命令行覆盖（`--host`、`--port`、`--mode`）
 
 后者覆盖前者，同一键在命令行与环境变量同时给出时以命令行为准。
@@ -63,7 +70,7 @@ max_connections = 33
 
 ## 可用环境变量清单
 
-环境变量覆盖由 `crates/rsp-config/src/loader.rs` 的 `apply_env` 显式实现，**只覆盖下表中的 121 个键**；未列出的配置键（例如 `proxy.presets.external_path`、`rustup_release_sync.bundled_catalog_path`、`cargo.auth.update_last_used_time`）只能通过配置文件修改，写成环境变量会被静默忽略。值为空白字符串时按未设置处理，数字/布尔解析失败启动即退出并报出键名。
+环境变量覆盖由 `crates/rsp-config/src/loader.rs` 的 `apply_env` 显式实现，**只覆盖下表中的 122 个键**；未列出的配置键（例如 `proxy.presets.external_path`、`rustup_release_sync.bundled_catalog_path`、`cargo.auth.update_last_used_time`）只能通过配置文件修改，写成环境变量会被静默忽略。值为空白字符串时按未设置处理，数字/布尔解析失败启动即退出并报出键名。
 
 | 配置段 | 环境变量 |
 | --- | --- |
@@ -90,6 +97,9 @@ max_connections = 33
 | `rustup_release_sync`（rustup 版本目录同步） | `RSP_RUSTUP_RELEASE_SYNC__ENABLED` · `RSP_RUSTUP_RELEASE_SYNC__OFFICIAL_RELEASES_URL` · `RSP_RUSTUP_RELEASE_SYNC__FIXED_DELAY_MS` · `RSP_RUSTUP_RELEASE_SYNC__INITIAL_DELAY_MS` · `RSP_RUSTUP_RELEASE_SYNC__BUNDLED_FALLBACK_ENABLED` |
 
 ## 顶层结构
+
+全量键的**默认值与注释**在 `config/default.toml`（权威样例），这里只保留结构骨架与容易误读的键。
+调参前先看「约束」一节的校验规则：多数非法值会导致启动即失败，而不是运行期降级。
 
 ~~~toml
 [server]
@@ -357,20 +367,15 @@ retry_backoff_ms = 30000
 
 ## profile 语义
 
-部署模式统一由 `deployment.mode` 表达：
-
-| 模式 | 行为 |
-| --- | --- |
-| `intranet` | `offline_lock`、`direct_upload_enabled`、`online_rustup_enabled`、`cargo_proxy_fetch_enabled`、`network_probe_enabled` 全部关闭 |
-| `internet` | 全部默认开启 |
-| `mixed` | 逐项开关生效，不强制覆盖 |
-| `auto` | 启动时探测，落到上述之一后**冻结**，运行期不再切换 |
-
-约束：
+`deployment.mode` 取 `intranet` / `internet` / `mixed` / `auto`，各模式的开关矩阵与硬边界见
+[../architecture/overview.md](../architecture/overview.md#部署模式)。本节只补配置层约束：
 
 - `intranet` 是硬边界：即使单项配置为 true，也必须被模式覆盖为 false。
 - 模式切换只能通过重启完成，禁止运行期热切换。
-- `deployment.mode = auto` 探测失败时落到 `intranet`（安全默认）。
+- `deployment.mode = auto` 的探测结果按 `deployment.probe_cache_ttl_ms`（默认 300000 毫秒，0 表示每次重算）
+  缓存；过期后先返回旧结果再后台重探测（stale-while-revalidate）。
+- `auto` 在未启用 `network_probe_enabled` 或没有任何可探测上游时落到 `unknown`（环境 code 0），
+  与 `intranet` 同样按内网安全策略关闭直传与外联；全部可达为 `internet`，部分可达为 `mixed`。
 
 ## 密钥处理
 
