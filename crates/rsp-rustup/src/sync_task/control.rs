@@ -1,31 +1,73 @@
 //! control 子模块。
 
+use rsp_infra::db::placeholder_of;
+use sea_orm::{FromQueryResult, Statement};
+
 use super::*;
 
+/// 文件计数聚合结果。
+///
+/// 聚合函数在空结果集上返回 `NULL`，因此全部字段都是 `Option`，读取时统一 `unwrap_or(0)`。
+#[derive(Debug, Default, FromQueryResult)]
+struct FileCounterRow {
+    total: Option<i64>,
+    pending: Option<i64>,
+    queued: Option<i64>,
+    running: Option<i64>,
+    paused: Option<i64>,
+    downloaded: Option<i64>,
+    failed: Option<i64>,
+    skipped: Option<i64>,
+    total_bytes: Option<i64>,
+    downloaded_bytes: Option<i64>,
+}
+
 impl RustupSyncTaskService {
+    /// 统计任务的文件计数。
+    ///
+    /// 用单条聚合查询代替「取出任务全部文件行再在内存累加」：大任务可达数万行，
+    /// 而 `live` 轮询会反复调用本函数。`SUM(CASE WHEN ...)` 同时兼容 PostgreSQL 与 SQLite。
     pub(super) async fn task_file_counters(&self, task_id: i64) -> Result<FileCounters, AppError> {
-        let rows = rustup_sync_task_file::Entity::find()
-            .filter(rustup_sync_task_file::Column::TaskId.eq(task_id))
-            .all(&self.db)
+        let backend = self.db.get_database_backend();
+        let sql = format!(
+            "SELECT COUNT(*) AS total, \
+             CAST(COALESCE(SUM(expected_size_bytes), 0) AS BIGINT) AS total_bytes, \
+             CAST(COALESCE(SUM(downloaded_bytes), 0) AS BIGINT) AS downloaded_bytes, \
+             COALESCE(SUM(CASE WHEN status = {pending} THEN 1 ELSE 0 END), 0) AS pending, \
+             COALESCE(SUM(CASE WHEN status = {queued} THEN 1 ELSE 0 END), 0) AS queued, \
+             COALESCE(SUM(CASE WHEN status = {running} THEN 1 ELSE 0 END), 0) AS running, \
+             COALESCE(SUM(CASE WHEN status = {paused} THEN 1 ELSE 0 END), 0) AS paused, \
+             COALESCE(SUM(CASE WHEN status = {downloaded} THEN 1 ELSE 0 END), 0) AS downloaded, \
+             COALESCE(SUM(CASE WHEN status = {failed} THEN 1 ELSE 0 END), 0) AS failed, \
+             COALESCE(SUM(CASE WHEN status = {skipped} THEN 1 ELSE 0 END), 0) AS skipped \
+             FROM rustup_sync_task_file WHERE task_id = {}",
+            placeholder_of(backend, 1),
+            pending = FILE_STATUS_PENDING,
+            queued = FILE_STATUS_QUEUED,
+            running = FILE_STATUS_RUNNING,
+            paused = FILE_STATUS_PAUSED,
+            downloaded = FILE_STATUS_DOWNLOADED,
+            failed = FILE_STATUS_FAILED,
+            skipped = FILE_STATUS_SKIPPED,
+        );
+        let statement = Statement::from_sql_and_values(backend, sql, vec![task_id.into()]);
+        let row = FileCounterRow::find_by_statement(statement)
+            .one(&self.db)
             .await
             .map_err(map_db_error)?;
-        let mut counters = FileCounters::default();
-        for row in &rows {
-            counters.total += 1;
-            counters.total_bytes += row.expected_size_bytes;
-            counters.downloaded_bytes += row.downloaded_bytes;
-            match row.status {
-                FILE_STATUS_PENDING => counters.pending += 1,
-                FILE_STATUS_QUEUED => counters.queued += 1,
-                FILE_STATUS_RUNNING => counters.running += 1,
-                FILE_STATUS_PAUSED => counters.paused += 1,
-                FILE_STATUS_DOWNLOADED => counters.downloaded += 1,
-                FILE_STATUS_FAILED => counters.failed += 1,
-                FILE_STATUS_SKIPPED => counters.skipped += 1,
-                _ => {}
-            }
-        }
-        Ok(counters)
+        let row = row.unwrap_or_default();
+        Ok(FileCounters {
+            total: row.total.unwrap_or(0),
+            pending: row.pending.unwrap_or(0),
+            queued: row.queued.unwrap_or(0),
+            running: row.running.unwrap_or(0),
+            paused: row.paused.unwrap_or(0),
+            downloaded: row.downloaded.unwrap_or(0),
+            failed: row.failed.unwrap_or(0),
+            skipped: row.skipped.unwrap_or(0),
+            total_bytes: row.total_bytes.unwrap_or(0),
+            downloaded_bytes: row.downloaded_bytes.unwrap_or(0),
+        })
     }
 
     pub(super) async fn mark_pending_files_paused(

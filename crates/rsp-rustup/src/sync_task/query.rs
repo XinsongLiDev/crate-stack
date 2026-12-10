@@ -489,14 +489,20 @@ impl RustupSyncTaskService {
             if ids.is_empty() {
                 return Err(AppError::new(ErrorCode::RustupSyncProxyRequired));
             }
+            // 一次取回全部被选中的代理，避免按 ID 逐个查询（N+1）。
+            let repositories: HashMap<i64, rsp_infra::entity::proxy_repository::Model> =
+                rsp_infra::entity::proxy_repository::Entity::find()
+                    .filter(rsp_infra::entity::proxy_repository::Column::Id.is_in(ids.clone()))
+                    .all(&self.db)
+                    .await
+                    .map_err(map_db_error)?
+                    .into_iter()
+                    .map(|model| (model.id, model))
+                    .collect();
             let mut snapshots = Vec::new();
             let mut priority = INCLUDE_PRIORITY_START;
             for id in ids {
-                let repository = rsp_infra::entity::proxy_repository::Entity::find_by_id(id)
-                    .one(&self.db)
-                    .await
-                    .map_err(map_db_error)?;
-                let Some(repository) = repository else {
+                let Some(repository) = repositories.get(&id) else {
                     return Err(AppError::with_message(
                         ErrorCode::RustupSyncProxyInvalid,
                         "选择的 rustup 代理不存在或未启用",

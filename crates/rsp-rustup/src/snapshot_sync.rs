@@ -10,14 +10,16 @@
 use chrono::Utc;
 use rsp_common::{AppError, ErrorCode};
 use rsp_config::Config;
+use rsp_infra::db::placeholder_of;
 use rsp_infra::entity::{rustup_package_file, rustup_snapshot, rustup_target_matrix};
 use rsp_infra::storage::LocalStorage;
 use rsp_platform::proxy::{
     EffectiveProxyEndpoint, ProxyCacheNamespace, ProxyCacheRequest, ProxyFetcher,
 };
+use sea_orm::sea_query::Expr;
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, ConnectionTrait, DatabaseConnection, DatabaseTransaction,
-    EntityTrait, QueryFilter, Set, TransactionTrait,
+    EntityTrait, FromQueryResult, QueryFilter, Set, Statement, TransactionTrait,
 };
 
 use crate::manifest::{
@@ -33,11 +35,23 @@ use crate::registry::{
     SNAPSHOT_STATUS_SUCCESS,
 };
 use rsp_platform::proxy::support::rustup_dist_path;
+/// 快照文件计数的聚合结果；空结果集下聚合列返回 NULL，故全部用 Option 承接。
+#[derive(Debug, Default, FromQueryResult)]
+struct SnapshotFileCounters {
+    total_files: Option<i64>,
+    total_bytes: Option<i64>,
+    downloaded_files: Option<i64>,
+    downloaded_bytes: Option<i64>,
+    failed_files: Option<i64>,
+}
 
 /// 快照渠道固定值：按精确版本同步。
 pub const SNAPSHOT_CHANNEL_VERSION: &str = "version";
 /// 快照模式：仅元数据。
 pub const SNAPSHOT_MODE_METADATA: i32 = 1;
+/// 快照包文件与目标矩阵的分块写入大小，避免单条 SQL 绑定参数超过数据库上限。
+const SNAPSHOT_ROW_CHUNK: usize = 500;
+
 /// 快照模式：按选择范围下载。
 pub const SNAPSHOT_MODE_SELECTED: i32 = 2;
 /// 快照模式：全量下载。
@@ -403,6 +417,7 @@ where
     }
     let mut current: Vec<String> = Vec::new();
     let mut changed = false;
+    let mut pending: Vec<rustup_package_file::ActiveModel> = Vec::new();
     for file in files {
         if current.iter().any(|url| url == &file.upstream_url) {
             continue;
@@ -430,7 +445,7 @@ where
                     updated_at: Set(now),
                     ..Default::default()
                 };
-                active.insert(db).await.map_err(map_db_error)?;
+                pending.push(active);
                 changed = true;
             }
             Some(index) => {
@@ -440,17 +455,27 @@ where
             }
         }
     }
-    for (url, row) in &by_url {
-        if current.iter().any(|item| item == url) || !row.available {
-            continue;
-        }
-        let active = rustup_package_file::ActiveModel {
-            id: Set(row.id),
-            available: Set(false),
-            updated_at: Set(now),
-            ..Default::default()
-        };
-        active.update(db).await.map_err(map_db_error)?;
+    // 新文件分块批量插入：一个 manifest 可含数百到数千个文件条目。
+    for chunk in pending.chunks(SNAPSHOT_ROW_CHUNK) {
+        rustup_package_file::Entity::insert_many(chunk.to_vec())
+            .exec_without_returning(db)
+            .await
+            .map_err(map_db_error)?;
+    }
+    // 已下线文件同样合并成一条 UPDATE，避免逐行往返。
+    let stale: Vec<i64> = by_url
+        .iter()
+        .filter(|(url, row)| row.available && !current.iter().any(|item| item == url))
+        .map(|(_, row)| row.id)
+        .collect();
+    for chunk in stale.chunks(SNAPSHOT_ROW_CHUNK) {
+        rustup_package_file::Entity::update_many()
+            .col_expr(rustup_package_file::Column::Available, Expr::value(false))
+            .col_expr(rustup_package_file::Column::UpdatedAt, Expr::value(now))
+            .filter(rustup_package_file::Column::Id.is_in(chunk.to_vec()))
+            .exec(db)
+            .await
+            .map_err(map_db_error)?;
         changed = true;
     }
     Ok(changed)
@@ -521,6 +546,7 @@ where
         .map_err(map_db_error)?;
     let mut changed = false;
     let mut current: Vec<String> = Vec::new();
+    let mut pending: Vec<rustup_target_matrix::ActiveModel> = Vec::new();
     for entry in entries {
         let key = matrix_key(
             &entry.host_triple,
@@ -547,7 +573,7 @@ where
                     updated_at: Set(now),
                     ..Default::default()
                 };
-                active.insert(db).await.map_err(map_db_error)?;
+                pending.push(active);
                 changed = true;
             }
             Some(row) => {
@@ -566,18 +592,32 @@ where
             }
         }
     }
-    for row in &existing {
-        let key = matrix_key(&row.host_triple, &row.target_triple, &row.component_name);
-        if current.contains(&key) || !row.available {
-            continue;
-        }
-        let active = rustup_target_matrix::ActiveModel {
-            id: Set(row.id),
-            available: Set(false),
-            updated_at: Set(now),
-            ..Default::default()
-        };
-        active.update(db).await.map_err(map_db_error)?;
+    for chunk in pending.chunks(SNAPSHOT_ROW_CHUNK) {
+        rustup_target_matrix::Entity::insert_many(chunk.to_vec())
+            .exec_without_returning(db)
+            .await
+            .map_err(map_db_error)?;
+    }
+    let stale: Vec<i64> = existing
+        .iter()
+        .filter(|row| {
+            row.available
+                && !current.contains(&matrix_key(
+                    &row.host_triple,
+                    &row.target_triple,
+                    &row.component_name,
+                ))
+        })
+        .map(|row| row.id)
+        .collect();
+    for chunk in stale.chunks(SNAPSHOT_ROW_CHUNK) {
+        rustup_target_matrix::Entity::update_many()
+            .col_expr(rustup_target_matrix::Column::Available, Expr::value(false))
+            .col_expr(rustup_target_matrix::Column::UpdatedAt, Expr::value(now))
+            .filter(rustup_target_matrix::Column::Id.is_in(chunk.to_vec()))
+            .exec(db)
+            .await
+            .map_err(map_db_error)?;
         changed = true;
     }
     Ok(changed)
@@ -591,33 +631,31 @@ async fn refresh_file_counters<C>(
 where
     C: ConnectionTrait,
 {
-    let files = rustup_package_file::Entity::find()
-        .filter(rustup_package_file::Column::SnapshotId.eq(snapshot_id))
-        .all(db)
+    let backend = db.get_database_backend();
+    let sql = format!(
+        "SELECT COUNT(*) AS total_files, \
+         CAST(COALESCE(SUM(size_bytes), 0) AS BIGINT) AS total_bytes, \
+         COALESCE(SUM(CASE WHEN status = {downloaded} THEN 1 ELSE 0 END), 0) AS downloaded_files, \
+         CAST(COALESCE(SUM(CASE WHEN status = {downloaded} THEN size_bytes ELSE 0 END), 0) AS BIGINT) AS downloaded_bytes, \
+         COALESCE(SUM(CASE WHEN status = {failed} THEN 1 ELSE 0 END), 0) AS failed_files \
+         FROM rustup_package_file WHERE snapshot_id = {}",
+        placeholder_of(backend, 1),
+        downloaded = PACKAGE_FILE_STATUS_DOWNLOADED,
+        failed = PACKAGE_FILE_STATUS_FAILED,
+    );
+    let statement = Statement::from_sql_and_values(backend, sql, vec![snapshot_id.into()]);
+    let counters = SnapshotFileCounters::find_by_statement(statement)
+        .one(db)
         .await
-        .map_err(map_db_error)?;
-    let mut total_bytes = 0i64;
-    let mut downloaded_files = 0i64;
-    let mut failed_files = 0i64;
-    let mut downloaded_bytes = 0i64;
-    for file in &files {
-        total_bytes += file.size_bytes;
-        match file.status {
-            PACKAGE_FILE_STATUS_DOWNLOADED => {
-                downloaded_files += 1;
-                downloaded_bytes += file.size_bytes;
-            }
-            PACKAGE_FILE_STATUS_FAILED => failed_files += 1,
-            _ => {}
-        }
-    }
+        .map_err(map_db_error)?
+        .unwrap_or_default();
     let active = rustup_snapshot::ActiveModel {
         id: Set(snapshot_id),
-        total_files: Set(files.len() as i64),
-        total_bytes: Set(total_bytes),
-        downloaded_files: Set(downloaded_files),
-        failed_files: Set(failed_files),
-        downloaded_bytes: Set(downloaded_bytes),
+        total_files: Set(counters.total_files.unwrap_or_default()),
+        total_bytes: Set(counters.total_bytes.unwrap_or_default()),
+        downloaded_files: Set(counters.downloaded_files.unwrap_or_default()),
+        failed_files: Set(counters.failed_files.unwrap_or_default()),
+        downloaded_bytes: Set(counters.downloaded_bytes.unwrap_or_default()),
         updated_at: Set(now),
         ..Default::default()
     };

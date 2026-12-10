@@ -3,7 +3,7 @@
 //! `RustupSyncTaskLifecycleSupport` 与
 //! `RustupSyncFileDownloadExecutor`。所有状态迁移都使用条件更新，避免并发任务互相覆盖。
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
@@ -125,6 +125,8 @@ const DOWNLOAD_TMP_ROOT: &str = "tmp/rustup-download";
 const PROGRESS_UPDATE_BYTES: u64 = 8 * 1024 * 1024;
 /// 进度落库间隔时间。
 const PROGRESS_UPDATE_INTERVAL: Duration = Duration::from_secs(1);
+/// 文件行批量插入的分块大小，避免单条 SQL 绑定参数超过数据库上限。
+const FILE_INSERT_CHUNK: usize = 500;
 
 /// 进程内下载并发信号量。
 static DOWNLOAD_SEMAPHORE: OnceLock<Arc<tokio::sync::Semaphore>> = OnceLock::new();
