@@ -213,16 +213,11 @@ impl AdminAuth {
     /// 用数据库用户的角色解析身份：级别与权限来自角色行，行缺失时按内置角色兜底。
     pub async fn principal_for_user(&self, username: &str, role_code: &str) -> AdminPrincipal {
         let (level, permissions) = match &self.roles {
-            Some(roles) => (
-                roles
-                    .level_of(role_code)
-                    .await
-                    .unwrap_or_else(|_| fallback_level(role_code)),
-                roles
-                    .permissions_of(role_code)
-                    .await
-                    .unwrap_or_else(|_| fallback_permissions(role_code)),
-            ),
+            // 级别与权限来自同一行，一次查询取回，失败按内置角色兜底。
+            Some(roles) => roles.profile_of(role_code).await.unwrap_or_else(|error| {
+                tracing::warn!(%error, role_code, "解析角色行失败，按内置角色兜底");
+                (fallback_level(role_code), fallback_permissions(role_code))
+            }),
             None => (fallback_level(role_code), fallback_permissions(role_code)),
         };
         AdminPrincipal::with_role(username, role_code, level, permissions)

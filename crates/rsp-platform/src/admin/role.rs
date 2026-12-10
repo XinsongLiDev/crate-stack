@@ -126,19 +126,13 @@ impl AdminRoleService {
             .map_err(map_db_error)
     }
 
-    /// 按编码取访问级别，行缺失时按内置角色兜底。
-    pub async fn level_of(&self, code: &str) -> Result<AccessLevel, AppError> {
+    /// 按编码一次取回访问级别与权限集合，行缺失时按内置角色兜底。
+    ///
+    /// 鉴权热路径每个请求都要解析角色，合成单次查询避免同一行被查两遍。
+    pub async fn profile_of(&self, code: &str) -> Result<(AccessLevel, PermissionSet), AppError> {
         match self.find(code).await? {
-            Some(row) => Ok(level_of_row(&row)),
-            None => Ok(fallback_level(code)),
-        }
-    }
-
-    /// 按编码取权限集合，行缺失时按内置角色兜底。
-    pub async fn permissions_of(&self, code: &str) -> Result<PermissionSet, AppError> {
-        match self.find(code).await? {
-            Some(row) => Ok(permissions_of_row(&row)),
-            None => Ok(fallback_permissions(code)),
+            Some(row) => Ok((level_of_row(&row), permissions_of_row(&row))),
+            None => Ok((fallback_level(code), fallback_permissions(code))),
         }
     }
 
