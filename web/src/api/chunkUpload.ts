@@ -7,8 +7,8 @@ import { translate } from '@/i18n';
  * 正常流程以会话返回的 `chunkSize` 为准，这里只用于服务端未返回时的退路。 */
 export const DEFAULT_CHUNK_SIZE = 64 * 1024 * 1024;
 
-/** 计算文件 SHA-256 的内存上限，超过则跳过摘要（后端允许 sha256 为空）。 */
-export const SHA256_MAX_BYTES = 512 * 1024 * 1024;
+/** 浏览器计算 SHA-256 的内存上限：超过该值不整包读取，交给服务端校验。 */
+export const SHA256_MAX_BYTES = 64 * 1024 * 1024;
 
 /** 自动启用分片上传的文件大小阈值 64 MiB：更小的包单次上传更快，更大的必须能断点续传。 */
 export const AUTO_CHUNK_UPLOAD_THRESHOLD = 64 * 1024 * 1024;
@@ -79,8 +79,9 @@ export function completeChunkUpload(uploadId: string, signal?: AbortSignal): Pro
 /**
  * 计算文件 SHA-256。
  *
- * 浏览器 Web Crypto 不支持流式摘要，超过 {@link SHA256_MAX_BYTES} 时直接返回 undefined，
- * 由服务端按「无摘要」会话处理（服务端仅在请求带摘要时校验合并结果）。
+ * 浏览器 Web Crypto 不支持流式摘要：整包读入内存的上限为 {@link SHA256_MAX_BYTES}
+ * （64 MiB，与单个分片上限一致），更大的文件直接返回 undefined，交给服务端按
+ * 「无摘要」会话处理（服务端仅在请求带摘要时校验合并结果），避免大文件整包入内存。
  */
 export async function computeFileSha256(file: File): Promise<string | undefined> {
   if (file.size > SHA256_MAX_BYTES) {

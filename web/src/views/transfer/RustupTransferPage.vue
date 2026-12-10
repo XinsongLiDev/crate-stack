@@ -462,6 +462,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
 import { ElMessage } from 'element-plus';
+import { extractProblem } from '@/api/http';
 import { useI18n } from 'vue-i18n';
 import PanelHeading from '@/components/PanelHeading.vue';
 import FilePicker from '@/components/FilePicker.vue';
@@ -873,7 +874,8 @@ async function runPrecheck(): Promise<void> {
       maxVolumeSizeBytes: currentMaxVolumeSizeBytes()
     });
   } catch (error) {
-    ElMessage.error(error instanceof Error ? error.message : t('transfer.rustup.msg.precheckFailed'));
+    const problem = extractProblem(error);
+    ElMessage.error(`${problem.message || t('transfer.rustup.msg.precheckFailed')}${problem.code ? ` (${problem.code}${problem.requestId ? ` / ${problem.requestId}` : ''})` : ''}`);
   } finally {
     prechecking.value = false;
   }
@@ -911,7 +913,8 @@ async function exportBySelection(): Promise<void> {
   try {
     await exportRustupBundleBySelection(repositoryCode.value, currentSelection(), `${repositoryCode.value}-rustup-repository.tar`);
   } catch (error) {
-    ElMessage.error(error instanceof Error ? error.message : t('transfer.rustup.msg.exportBySelectionFailed'));
+    const problem = extractProblem(error);
+    ElMessage.error(`${problem.message || t('transfer.rustup.msg.exportBySelectionFailed')}${problem.code ? ` (${problem.code}${problem.requestId ? ` / ${problem.requestId}` : ''})` : ''}`);
   } finally {
     exportingSelection.value = false;
   }

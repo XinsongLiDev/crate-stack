@@ -293,6 +293,8 @@ export async function saveDownload(request: DownloadRequest): Promise<void> {
 /** Blob 全量下载兜底（旧行为）：整包进内存后触发 a[download]。 */
 async function saveDownloadAsBlob(request: DownloadRequest): Promise<void> {
   const { default: axios } = await import('axios');
+  const config = request.config;
+  const headers = buildHeaders(config, !!request.formData || !!request.data);
   const response = await axios.request<Blob>({
     baseURL: import.meta.env.VITE_APP_BASE_API,
     url: request.url,
@@ -303,7 +305,8 @@ async function saveDownloadAsBlob(request: DownloadRequest): Promise<void> {
     responseType: 'blob',
     withCredentials: true,
     timeout: 120000,
-    ...request.config
+    ...config,
+    headers: { ...headers, ...(config?.headers as Record<string, string> | undefined) }
   });
   const disposition = response.headers?.['content-disposition'] as string | undefined;
   if (request.onResponse) {
