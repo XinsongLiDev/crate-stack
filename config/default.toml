@@ -194,9 +194,11 @@ cleanup_delay_ms = 900000
 # 创建会话时未显式指定 chunkSize 的缺省分片大小（字节）。默认 67108864（64 MiB）。
 # 允许 1048576（1 MiB）到 536870912（512 MiB）；前端按该值切分文件，两端保持一致。
 default_chunk_size = 67108864
-# 分片上传端点单请求超时（毫秒）。默认 300000（5 分钟）；0 表示不限制。
-# 该值只作用于 /api/chunk-uploads/**，其余接口仍使用 server.request_timeout_ms。
-# 弱网下 64 MiB 分片可能远超 30 秒，故与全局超时分开配置。
+# 大请求专用超时（毫秒）。默认 300000（5 分钟）；0 表示不限制。
+# 作用于 /api/chunk-uploads/**、/api/rustup-repositories/**、
+# /api/cargo-repositories/** 与 /api/local-scans/**；这些前缀被全局超时跳过，
+# 由本值单独计时，其余接口仍使用 server.request_timeout_ms。
+# 弱网下 64 MiB 分片或 GiB 级离线包导入可能远超 30 秒，故与全局超时分开配置。
 request_timeout_ms = 300000
 
 [local_scan]

@@ -158,6 +158,7 @@ const detailAutoRefresh = ref(true);
 const current = ref<JobResponse | null>(null);
 
 let detailTimer: number | null = null;
+let detailPollingInFlight = false;
 
 const syncVisible = ref(false);
 const syncCreating = ref(false);
@@ -275,7 +276,13 @@ function startDetailPolling(): void {
       stopDetailPolling();
       return;
     }
-    void refreshDetail();
+    if (detailPollingInFlight) {
+      return;
+    }
+    detailPollingInFlight = true;
+    void refreshDetail().finally(() => {
+      detailPollingInFlight = false;
+    });
   }, DETAIL_POLL_INTERVAL);
 }
 

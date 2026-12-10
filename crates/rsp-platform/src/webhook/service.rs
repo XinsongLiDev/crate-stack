@@ -39,6 +39,17 @@ pub const DEFAULT_RETRY_BACKOFF_MS: u64 = 30_000;
 /// 订阅表异常膨胀时按 ID 顺序截断并记 warn，避免把整表读进进程内存。
 pub const MAX_SUBSCRIPTION_ROWS: u64 = 500;
 
+/// 构造带统一超时的共享 HTTP 客户端。
+///
+/// reqwest 只在 TLS 后端初始化失败时返回 Err；此处回退到默认客户端，
+/// 避免投递路径因构造失败而 panic（AGENTS §6 禁止运行时 expect）。
+fn build_client(timeout: Duration) -> reqwest::Client {
+    reqwest::Client::builder()
+        .timeout(timeout)
+        .build()
+        .unwrap_or_else(|_| reqwest::Client::new())
+}
+
 /// Webhook 域服务。
 #[derive(Debug, Clone)]
 pub struct WebhookService {
@@ -47,6 +58,8 @@ pub struct WebhookService {
     max_attempts: i32,
     retry_backoff_ms: i64,
     subscriptions: Arc<WebhookSubscriptionCache>,
+    /// 复用的 HTTP 客户端：投递端点是短请求，按服务实例共享连接池与 DNS 状态。
+    client: reqwest::Client,
 }
 
 impl WebhookService {
@@ -58,6 +71,7 @@ impl WebhookService {
             max_attempts: 5,
             retry_backoff_ms: i64::try_from(DEFAULT_RETRY_BACKOFF_MS).unwrap_or(30_000),
             subscriptions: WebhookSubscriptionCache::new(),
+            client: build_client(Duration::from_millis(DEFAULT_TIMEOUT_MS)),
         }
     }
 
@@ -96,6 +110,8 @@ impl WebhookService {
             retry_backoff_ms
         };
         self.retry_backoff_ms = i64::try_from(backoff).unwrap_or(i64::MAX);
+        // 投递超时改变时必须重建客户端，否则连接层仍沿用旧超时。
+        self.client = build_client(self.timeout);
         self
     }
 
@@ -384,11 +400,8 @@ impl WebhookService {
         let timestamp = Utc::now().timestamp().to_string();
         let signature = signature_header(&endpoint.secret, &timestamp, &delivery.payload_json);
 
-        let client = reqwest::Client::builder()
-            .timeout(self.timeout)
-            .build()
-            .map_err(|error| AppError::new(ErrorCode::InternalError).with_source(error))?;
-        let response = client
+        let response = self
+            .client
             .post(&endpoint.url)
             .header(reqwest::header::CONTENT_TYPE, "application/json")
             .header(EVENT_HEADER, event_name)

@@ -46,10 +46,14 @@ export const usePreferenceStore = defineStore('preference', () => {
     { immediate: true }
   );
 
-  /** 启动系统主题监听。 */
+  /** 启动系统主题监听。Pinia store 生命周期内只需注册一次。 */
+  let stopSystemTheme: (() => void) | undefined;
   function init(): void {
+    if (stopSystemTheme) {
+      return;
+    }
     systemDark.value = systemPrefersDark();
-    watchSystemTheme((value) => {
+    stopSystemTheme = watchSystemTheme((value) => {
       systemDark.value = value;
     });
   }

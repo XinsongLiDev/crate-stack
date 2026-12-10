@@ -1,11 +1,13 @@
 import { constantRoutes } from './index';
 import type { RouteRecordRaw } from 'vue-router';
+import {
+  LEVEL_ANONYMOUS,
+  LEVEL_VIEWER,
+  LEVEL_OPERATOR,
+  LEVEL_SUPER_ADMIN
+} from '@/store/session';
 
-/** 访问级别门槛：与后端 AccessLevel 数值一致。 */
-export const LEVEL_ANONYMOUS = 0;
-export const LEVEL_VIEWER = 1;
-export const LEVEL_OPERATOR = 2;
-export const LEVEL_SUPER_ADMIN = 3;
+export { LEVEL_ANONYMOUS, LEVEL_VIEWER, LEVEL_OPERATOR, LEVEL_SUPER_ADMIN };
 
 /** 菜单项。 */
 export interface MenuItem {

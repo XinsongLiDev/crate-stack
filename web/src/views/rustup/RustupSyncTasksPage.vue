@@ -265,6 +265,7 @@ const filePage = ref(1);
 const fileSize = ref(20);
 const fileStatus = ref<number | undefined>(undefined);
 let timer: number | undefined;
+let pollingInFlight = false;
 
 const createVisible = ref(false);
 const creating = ref(false);
@@ -359,8 +360,16 @@ async function openLive(row: RustupSyncTaskResponse): Promise<void> {
 function startPolling(): void {
   stopPolling();
   timer = window.setInterval(() => {
+    if (pollingInFlight) {
+      return;
+    }
     if (liveVisible.value) {
-      loadLive().catch(() => stopPolling());
+      pollingInFlight = true;
+      loadLive()
+        .catch(() => stopPolling())
+        .finally(() => {
+          pollingInFlight = false;
+        });
     }
   }, 2000);
 }

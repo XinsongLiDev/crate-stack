@@ -19,7 +19,7 @@ Cargo / rustup 仓库涉及大量文件流、并发下载与校验，异步模�
 - Web：axum 0.8 + tokio 1；仅 `rsp-api` / `rsp-server` 依赖 axum。
 - 数据：SeaORM 2，支持 PostgreSQL 与 SQLite 双后端（后端由 `database.url` 决定，见 ADR 0003）；
   MSRV 由 SeaORM 2 与 sqlx 0.9 决定为 `rustc 1.94`，仓库 `rust-toolchain.toml` 锁定 1.99.0。
-- 错误：thiserror + 统一 `AppError`，实现 `IntoResponse`。
+- 错误：统一 `AppError`（`crates/rsp-common/src/error/mod.rs`，当前手写 `Display`/`Error` impl，`thiserror` 依赖已声明但未用于该类型），由 `rsp-api` 实现 `IntoResponse` 响应映射。
 - 文档：utoipa 生成 OpenAPI。
 - 日志：tracing，默认纯文本，可配置 JSON。
 - 枚举：JSON、数据库与跨服务传输统一使用稳定 `int code`。

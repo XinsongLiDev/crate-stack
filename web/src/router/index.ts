@@ -239,9 +239,6 @@ const router = createRouter({
 });
 
 router.beforeEach(async (to) => {
-  const titleKey = (to.meta?.title as string) || '';
-  document.title = titleKey ? translate('router.title', { title: translate(titleKey) }) : translate('router.appTitle');
-
   const session = useSessionStore();
   if (!session.loaded) {
     await session.load().catch(() => undefined);

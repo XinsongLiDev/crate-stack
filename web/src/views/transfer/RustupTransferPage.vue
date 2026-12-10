@@ -654,6 +654,8 @@ const taskAutoRefresh = ref(true);
 
 let taskTimer: number | null = null;
 let importTimer: number | null = null;
+let taskPollingInFlight = false;
+let importPollingInFlight = false;
 
 const exportSelection = reactive<RustupRepositoryExportSelection>({
   mode: 1,
@@ -1037,11 +1039,17 @@ function startTaskPolling(): void {
       stopTaskPolling();
       return;
     }
+    if (taskPollingInFlight) {
+      return;
+    }
+    taskPollingInFlight = true;
     try {
       const task = await fetchRustupExportTask(Number(exportTaskId.value));
       applyTask(task);
     } catch {
       stopTaskPolling();
+    } finally {
+      taskPollingInFlight = false;
     }
   }, TASK_POLL_INTERVAL);
 }
@@ -1346,7 +1354,13 @@ async function pollImportTask(jobId: number): Promise<void> {
 function startImportPolling(jobId: number): void {
   stopImportPolling();
   importTimer = window.setInterval(() => {
-    void pollImportTask(jobId);
+    if (importPollingInFlight) {
+      return;
+    }
+    importPollingInFlight = true;
+    void pollImportTask(jobId).finally(() => {
+      importPollingInFlight = false;
+    });
   }, TASK_POLL_INTERVAL);
 }
 

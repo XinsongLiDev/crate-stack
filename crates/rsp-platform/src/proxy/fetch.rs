@@ -204,7 +204,12 @@ impl ProxyFetcher {
                 match self.request_text(endpoint, upstream_path, max_bytes).await {
                     Ok(text) => return Ok(text),
                     Err(error) => {
+                        let retryable = is_retryable(&error);
                         last_error = Some(error);
+                        if !retryable {
+                            return Err(last_error
+                                .unwrap_or_else(|| AppError::new(ErrorCode::ProxyUpstreamError)));
+                        }
                         sleep_before_retry(endpoint, attempt, attempts).await?;
                     }
                 }

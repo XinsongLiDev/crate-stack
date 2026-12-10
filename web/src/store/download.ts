@@ -28,7 +28,7 @@ export const useDownloadStore = defineStore('download', () => {
       return;
     }
     task.receivedBytes = receivedBytes;
-    if (totalBytes) {
+    if (totalBytes !== undefined) {
       task.totalBytes = totalBytes;
     }
   }
