@@ -53,7 +53,7 @@ rsp-server → rsp-config
 ```
 
 - `rsp-cargo` 与 `rsp-rustup` 互不依赖，共享能力下沉到 `rsp-platform`。
-- 新增 crate 必须同步更新 `docs/architecture/modules.md`。
+- 新增 crate 必须同步更新 `docs/architecture/overview.md` 的 crate 布局与依赖方向。
 
 ## 4. 异步纪律（最高频出错点）
 

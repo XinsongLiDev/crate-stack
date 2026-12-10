@@ -15,6 +15,18 @@ Rust 版支持哪些数据库后端、后端如何选择、连接与迁移执行
 SQLite 通过 `bundled` 静态编译，构建与运行都不依赖系统 `libsqlite3.so`、`sqlite3.dll` 或 pkg-config；
 因此 Linux 与 Windows 产物都是自包含单文件。
 
+为什么是双后端而不是只留一个：
+
+- 单机内网场景（离线仓库、评测环境、个人开发机）不该被迫再准备一个数据库实例，SQLite 让
+  「一个可执行文件 + 一个 `.db` 文件」就能跑起来。
+- 多进程与高并发同步任务必须用 PostgreSQL：SQLite 只有单写者，且不支持 `SELECT ... FOR UPDATE`。
+- 后端由 URL 的 scheme 决定而不是新增 `backend` 配置键，是为了不制造两处可能冲突的事实来源。
+- 迁移按方言分两份而不是运行时改写 SQL：自增、时间、布尔、占位符的差异在文本层面无法可靠自动转换，
+  两份显式脚本可读、可 diff、可直接在 `sqlite3` CLI 里验证。
+
+代价是每个新增迁移必须提交两份方言脚本且版本号一致，Windows 与 Linux 多平台打包的目标三元组见
+[../operations/packaging.md](../operations/packaging.md)。
+
 ## 后端选择
 
 后端**由 `database.url` 的 scheme 决定**，不提供额外的 `backend` 配置键，避免两处事实不一致：
@@ -130,8 +142,8 @@ cargo test --workspace
 
 - `crates/rsp-infra/src/db/migrate.rs` 单元测试 `collect_finds_repository_migrations`：
   断言任意 crate 目录下执行 `cargo test` 都能定位到仓库级 `migrations/`。
-- `crates/rsp-infra/tests/entity_columns.rs`：断言 21 张表的列数与本文档一致（后端无关）。
-- `crates/rsp-infra/tests/sqlite_migrations.rs`：临时 SQLite 文件上执行迁移，断言 21 张表存在、二次执行幂等。
+- `crates/rsp-infra/tests/entity_columns.rs`：断言 23 张表的列数与 [data-model.md](data-model.md) 一致（后端无关）。
+- `crates/rsp-infra/tests/sqlite_migrations.rs`：临时 SQLite 文件上执行迁移，断言 23 张表存在、二次执行幂等。
 - `crates/rsp-api/tests/sqlite_backend.rs`：SQLite 后端启动应用，覆盖健康检查、仓库 CRUD、仪表盘统计、
   Cargo 检索计数与 rustup channel 提升（`FOR UPDATE` 降级路径）。
 - PostgreSQL 回归：`RSP_MIGRATIONS_DIR=$PWD/migrations cargo test --workspace` 必须保持全绿。

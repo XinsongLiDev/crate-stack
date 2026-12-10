@@ -2,13 +2,13 @@
 
 ## 本文档回答什么
 
-Rust 版的部署模式、进程拓扑、启动检查项与常见故障处置。
+Rust 版的进程拓扑、数据库后端、部署模式、启动检查项、优雅关闭、容量治理、运行指标口径、
+日志配置与常见故障处置。
+
+构建与发行包见 [packaging.md](packaging.md)；在 Nginx 等反向代理后面部署时，先按
+[reverse-proxy.md](reverse-proxy.md) 改掉会截断大文件上传的默认值。
 
 ## 进程拓扑
-
-| 进程 | 职责 | 是否必需 |
-| --- | --- | --- |
-| `rsp-server` | HTTP API + 内嵌 Worker（同一进程） | 是 |
 
 当前只有一个进程形态：API 与后台任务（同步、扫描、清理、恢复）都在同一个 `rsp-server`
 进程内，入口见 `apps/rsp-server/src/main.rs`（`register_handlers`、`recover_pending` 与各
@@ -19,8 +19,6 @@ Rust 版的部署模式、进程拓扑、启动检查项与常见故障处置。
 
 需要横向扩展时的既定方向是多实例共享同一 PostgreSQL 与同一存储根，存储必须支持跨进程原子
 重命名；SQLite 后端不支持跨进程共享（单写者 + 文件锁），任何多进程布局**必须**使用 PostgreSQL。
-构建与发行包见 [packaging.md](packaging.md)；在 Nginx 等反向代理后面部署时，先按
-[reverse-proxy.md](reverse-proxy.md) 改掉会截断大文件上传的默认值。
 
 ## 数据库后端
 
@@ -51,11 +49,66 @@ Rust 版的部署模式、进程拓扑、启动检查项与常见故障处置。
 
 任一项失败必须启动中止并输出可定位的错误，禁止降级启动。
 
-## 健康检查
+## 健康检查与运行指标
 
-- `GET /api/health` 返回进程存活与依赖状态。
-- 数据库不可用时返回 `503`，响应体仍使用统一错误模型。
-- 不得在该端点做重查询；只做轻量 ping。
+| 端点 | 回答什么问题 | 鉴权 |
+| --- | --- | --- |
+| `GET /api/health` | 进程活着吗（存活探针） | 匿名 |
+| `GET /api/system/metrics` | 现在忙不忙、错得多不多、机器还有多少余量 | 需 `[admin.auth]` 凭据 |
+| `GET /api/system/memory` | 进程自身内存是否异常增长（RSS、峰值、检索缓存条目数） | 需 `[admin.auth]` 凭据 |
+| `GET /api/dashboard` | 仓库里有多少制品、占了多少字节（业务统计，不是磁盘用量） | 需 `[admin.auth]` 凭据 |
+
+`/api/health` 只做轻量 ping，数据库不可用时返回 `503` 且响应体仍是统一错误模型；不得在该端点做重查询。
+
+字段级定义见 [../protocols/api.md](../protocols/api.md) 的 SystemEnvironmentController 一节，
+下面只讲口径与运维用法。
+
+### 请求侧指标（中间件实时累加）
+
+由 `crates/rsp-api/src/metrics.rs` 的 `MetricsLayer` 统计，位于中间件链最外层，因此能覆盖
+正常业务响应、未匹配路由的 404、方法不允许的 405、认证拒绝的 401、单请求超时
+（`server.request_timeout_ms`）产生的 408（错误码 `REQUEST_TIMEOUT`，不是 504）与 panic 兜底产生的 500。
+
+滚动窗口固定 60 秒（`WINDOW_SECONDS = 60`），按秒分桶，窗口滑动时淘汰过期桶，内存占用与请求量无关。
+
+- **本次调用自身不计入统计**：快照在响应发出之前生成，读接口返回的 `windowRequests` / `totalRequests`
+  是「不含本次」的值，只有 `inFlight` 包含本次。探测脚本要把这次请求算进去需打两轮。
+- `qps` 在进程运行不足 60 秒时按实际运行秒数折算（`elapsed.clamp(1, 60)`）。
+- 错误率分母是窗口内请求数；累计错误率用 `totalErrors / totalRequests`。
+
+### 主机侧指标（后台周期采样）
+
+由 `crates/rsp-infra/src/metrics.rs` 的 `HostSampler` 采集（`sysinfo` 0.40，只启用 `system` 与 `disk`
+两个 feature），由 `spawn_metrics_sampler` 后台循环驱动，周期取 `[metrics] sample_interval_ms`，默认 5000 毫秒。
+
+1. **接口不触发实时采集**。请求只读最近一次快照，`sampledAt` 就是那次采样的时间；长时间不前进说明
+   后台采样循环已停（进程正在关闭，或 `spawn_blocking` 线程池被长期占满）。
+2. **CPU 使用率需要两次采样**。`global_cpu_usage()` 是自上次刷新以来的平均值，
+   `MINIMUM_CPU_UPDATE_INTERVAL` 为 200 毫秒，因此配置校验强制 `sample_interval_ms >= 200`。
+   启动时的首次采样读到的是自进程启动以来的平均值，第二个周期起才是真实瞬时值。
+3. **采样是阻塞调用**，读取 `/proc/meminfo`、枚举挂载点都会阻塞，必须放在
+   `tokio::task::spawn_blocking` 中（AGENTS.md 第 4 节）。
+4. **`memory` 是整机内存，不是进程内存**；进程内存看 `GET /api/system/memory`。
+5. **`disks` 按挂载点全量枚举**，容器里通常能看到宿主机全部挂载点；某次采样失败时为空数组而不是 null。
+6. **`available = false`** 表示 sysinfo 初始化失败（极少数平台或受限容器），此时 `cpu` / `memory` / `host`
+   各数值为 0、`disks` 为空，请求侧指标仍然可用。
+
+### 接入外部监控
+
+本项目没有 `/metrics` Prometheus 抓取端点，也不引入 Prometheus / OpenTelemetry 依赖。
+需要长期存储或告警时，用外部采集器定时拉 `GET /api/system/metrics` 再转成自己的时序格式：
+
+```bash
+curl -s -H "Authorization: Bearer $RSP_ADMIN_TOKEN" \
+  http://rsp.example.com/api/system/metrics \
+  | jq '.data | {qps: .requests.qps, errorRate: .requests.windowErrorRatePercent, cpu: .cpu.usagePercent}'
+```
+
+采集间隔建议与 `sample_interval_ms` 同量级或更大（默认 5 秒）：主机读数本来只有 5 秒粒度。
+
+已知边界：**没有历史留存**（累计值进程重启后归零）、**累计计数是进程级**（多副本各算各的）、
+**没有按路径维度的拆分**（定位慢接口看访问日志的 `latency_ms`）、**磁盘指标只覆盖容量**（无 IOPS、
+吞吐、inode）、**没有网络指标**（`network` feature 未启用，会显著增大依赖树）。
 
 ## 优雅关闭
 
@@ -89,13 +142,13 @@ Rust 版的部署模式、进程拓扑、启动检查项与常见故障处置。
 | rustup 更新失败 | dist 缓存缺失、上游不可达、模式为 intranet 但未预置快照 |
 | 同步任务卡在 RUNNING | Worker 未启动、文件级租约未释放、上游超时 |
 | 磁盘持续增长 | 导出未清理、代理缓存未淘汰、孤儿文件未对账 |
+| `sampledAt` 长时间不前进 | 后台采样循环停止：进程正在关闭或 `spawn_blocking` 线程池被占满 |
 
 ## 日志
 
-- 输出格式由 `[logging].format` 控制：`plain`（默认，纯文本，便于人工阅读）或 `json`（结构化 JSON，便于采集平台解析，字段至少含 `timestamp`、`level`、`target`、`request_id`、`message`）。该设置同时作用于 stdout 与文件日志，可由 `RSP_LOGGING__FORMAT` 覆盖。
+- 输出格式由 `[logging].format` 控制：`plain`（默认，纯文本）或 `json`（结构化 JSON，字段至少含 `timestamp`、`level`、`target`、`request_id`、`message`）。该设置同时作用于 stdout 与文件日志，可由 `RSP_LOGGING__FORMAT` 覆盖。
 - 每个请求输出一条访问日志（`tower_http::trace::TraceLayer`，`INFO` 级别），含 `method`、`uri`、`status`、`latency`。
 - 请求超过 `server.request_timeout_ms` 时返回 `408` + `REQUEST_TIMEOUT`，并输出 `warn` 级别日志「请求处理超时」。
 - 时间戳与文件日期时区由 `[logging].timezone` 控制，默认 `Asia/Shanghai`（北京时间，UTC+08:00），可由 `RSP_LOGGING__TIMEZONE` 覆盖；支持 IANA 时区名（自动处理夏令时）、`UTC`、`local` 与固定偏移 `±HH:MM` / `±HHMM`。时间戳输出带偏移的 RFC 3339，文件按配置时区的自然日切分。
 - 文件日志与滚动由 `[logging]` 配置段控制，默认写入 `./logs/rsp-YYYY-MM-DD[.N].log`：单文件超过 `max_file_size`（默认 50MiB）时滚动序号，跨天生成新文件；超过 `archive_after_days`（默认 15 天）的非空日志打包为 `.gz` 并保留原修改时间，空文件不归档；目录总量超过 `max_total_size`（默认 1GiB）时按时间升序删除最旧文件、同刻优先删除压缩包。`file_enabled = false` 可关闭文件日志，`console_enabled`（默认 `true`）控制是否同时输出到 stdout，两者相互独立、可任意组合（容器部署关闭文件日志、只保留 `docker logs` 是常见用法），都为 `false` 时不输出任何日志。stdout 通道保留 ANSI 颜色（`NO_COLOR` 环境变量可关闭），文件通道始终为纯文本；`GET /api/system/logs/{file_name}` 读取时会再剥离一次 ANSI 转义，兼容早期版本写入的历史文件。`cleanup_interval_ms`（默认 1 小时）必须在 0 以上。字节配置支持自适应单位，详见 [../protocols/config.md](../protocols/config.md)。
-- 禁止输出 token、密码、Cookie 原文。
-- 敏感字段统一脱敏为 `***`。
+- 禁止输出 token、密码、Cookie 原文；敏感字段统一脱敏为 `***`。
