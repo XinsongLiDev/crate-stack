@@ -66,9 +66,15 @@ npm run dev     # http://localhost:8090，/dev-api 代理到 http://localhost:80
 
 ~~~bash
 cd web
-npm run build       # 产物在 web/dist，由反向代理与 API 同源托管
+npm run build       # 产物在 web/dist
 npx vue-tsc --noEmit
 ~~~
+
+`web/dist` 不随仓库提交。构建 `rsp-server` 之前必须先执行 `npm run build --prefix web`：
+`crates/rsp-api/build.rs` 会把整个 `web/dist` 转成 `include_bytes!` 资源表打进二进制，
+因此发行包只有一个可执行文件，启动后访问 `http://<host>:8080/` 即是管理界面
+（`/api` 为接口、`/swagger-ui/` 为 Swagger UI），不需要额外的 Nginx 托管静态文件。
+缺少 `web/dist` 时编译仍会成功，只是产物不含管理界面。
 
 ### SQLite 单机模式
 

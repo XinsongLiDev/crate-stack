@@ -147,6 +147,7 @@ HTTP 缓存与 ETag、索引生成与进程内 LRU 缓存、Cargo 原生协议 D
 | `crates/rsp-api/src/background.rs` | 后台定时任务：分片上传清理、导出保留清理、导入 staging 清理、本地扫描调度、rustup 多卷清理、发布目录同步、代理缓存治理、SHA-256 缓存清理、rustup 同步任务统计刷新、Webhook 事件投递、网络环境探测预热 |
 | `crates/rsp-api/src/local_scan_support.rs` | 本地扫描服务装配：注入 `rsp-rustup` 的 `RustupLocalScanService` 委托 |
 | `crates/rsp-api/src/file_response.rs` | 二进制响应、ETag/304、Range/206/416 |
+| `crates/rsp-api/src/web_assets.rs` | 内嵌 Web 管理端：静态资源、强 ETag/304、单页应用回退；资源表由 `crates/rsp-api/build.rs` 在编译期从 `web/dist` 生成 |
 
 `openapi/` 内部再分四层：`document.rs` 装配元信息与安全方案，`documented.rs` 提供
 `DocumentedRoutes` 让各路由模块的 `routes()` 一次声明路径与操作描述，`schema.rs` 注册组件，

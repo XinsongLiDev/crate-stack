@@ -351,15 +351,15 @@ Cargo 客户端看到的 `{version}` 只是协议侧占位名）。
 
 | 方法 | 路径 | 鉴权 | 说明 |
 | --- | --- | --- | --- |
-| GET | `/api/openapi.json` | 公开 | OpenAPI 3.1 文档（JSON） |
-| GET | `/swagger-ui` | 公开 | Swagger UI 首页 |
-| GET | `/swagger-ui/` | 公开 | 同上（带尾斜杠） |
-| GET | `/swagger-ui/{*path}` | 公开 | Swagger UI 静态资源（JS、CSS、字体） |
+| GET | `/api/openapi.json` | 只读（需登录） | OpenAPI 3.1 文档（JSON） |
+| GET | `/swagger-ui` | 匿名 | Swagger UI 首页 |
+| GET | `/swagger-ui/` | 匿名 | 同上（带尾斜杠） |
+| GET | `/swagger-ui/{*path}` | 匿名 | Swagger UI 静态资源（JS、CSS、字体） |
 
-四条路径都不落在 `crates/rsp-api/src/auth.rs` 的任何受保护前缀内（`ALWAYS_PUBLIC_PATTERNS`、
-`SUPER_ADMIN_PATTERNS`、`ANONYMOUS_PATTERNS` 均不覆盖），因此无需额外白名单即为公开端点。
-文档本身不含敏感数据；「Try it out」时由使用者自行在请求头填入管理端凭据（会话 Cookie 或共享令牌）
-或 Cargo 发布令牌。
+`/swagger-ui*` 属于界面资源，由 `crates/rsp-api/src/auth.rs` 的 `is_web_ui` 判定为非 `/api` 路径，
+因此与前端静态资源一样匿名可访问；`/api/openapi.json` 仍在 `/api` 前缀下，按四级访问级别校验，
+未登录时返回 `401`，登录后任意级别都可读（GET 只需 `VIEWER`）。文档本身不含敏感数据；
+「Try it out」时由使用者自行在请求头填入管理端凭据（会话 Cookie 或共享令牌）或 Cargo 发布令牌。
 
 Swagger UI 首页用**相对路径**引用 `swagger-ui.css`、`swagger-ui-bundle.js` 等资源，必须带尾斜杠
 访问 `/swagger-ui/`；访问无斜杠的 `/swagger-ui` 时资源会解析到站点根目录并全部 404，表现为白屏。
@@ -377,14 +377,42 @@ Web 管理端的「系统 → 接口文档」（路由 `/system/api-docs`，`met
 页面顶部另提供「打开 Swagger UI」「打开 JSON」与「复制文档地址」三个入口，便于把
 `/api/openapi.json` 直接贴进 Postman、Apifox 等工具导入。
 
-访问链路要求（两端同源，禁止跨域）：
+### 管理界面随二进制分发
+
+Web 管理端的构建产物在**编译期**打进 `rsp-server`（`crates/rsp-api/build.rs` 遍历 `web/dist`
+生成 `include_bytes!` 资源表，`crates/rsp-api/src/web_assets.rs` 负责路由与缓存头），
+因此一个可执行文件即可同时提供管理界面、Swagger UI 与全部接口，不需要额外的静态服务器：
+
+| 请求 | 响应 |
+| --- | --- |
+| `GET /` | `index.html`，`Content-Type: text/html; charset=utf-8`，`Cache-Control: no-cache` |
+| `GET /assets/**` | 带内容哈希的前端资源，`Cache-Control: public, max-age=31536000, immutable` |
+| `GET /{前端路由}` | 单页应用回退到 `index.html`（如 `/system/api-docs`） |
+| `GET /api/**` 未命中 | 不回退，仍返回统一 JSON 404（`40402`） |
+| `GET /swagger-ui/**` 未命中 | 不回退，返回 404 |
+
+静态资源带强 `ETag`（内容 SHA-256），`If-None-Match` 命中时返回 `304`。回退规则见
+`web_assets::fallback_allowed`：首段为 `api` 或 `swagger-ui`、或最后一段带扩展名（如失效的
+`/assets/x.js`）时不回退，避免浏览器把 HTML 当脚本解析、或把接口 404 变成 HTML。
+
+`web/dist` 不随仓库提交（`.gitignore` 已忽略）。**构建二进制前必须先构建前端**：
+`npm run build --prefix web`，否则 `build.rs` 只打一条 `cargo:warning` 并生成空资源表，
+二进制不含管理界面（接口与测试不受影响）。关闭内嵌用 `[server] embed_web = false`
+（环境变量 `RSP_SERVER__EMBED_WEB=false`），此时不注册静态路由，根路径回到统一 JSON 404。
+
+前端 `web/.env.production` 的 `VITE_APP_BASE_API` 是 `/api`，与后端同源同前缀，无需前缀改写。
+
+访问链路要求：
 
 - 开发态：`web/vite.config.ts` 的 `server.proxy` 除 `VITE_APP_BASE_API` 外还直通 `/swagger-ui` 与
   `/api`，三者都转发到 `VITE_APP_PROXY_TARGET`。缺少 `/swagger-ui` 时 Vite 的 SPA 回退会把它返回成
   `index.html`，页面表现为「Swagger UI 打不开」；缺少 `/api` 时 Swagger UI 虽然加载出来，但
   `swagger-initializer.js` 里写死的 `/api/openapi.json` 会拿到 `index.html`，界面提示文档加载失败。
-- 生产态：反向代理必须同时转发 `/api/` 与 `/swagger-ui`，配置见
+- 生产态：反向代理把全部请求转发到后端即可，配置见
   [反向代理配置](../operations/reverse-proxy.md)。
+
+前端静态资源一律**匿名可访问**（`crates/rsp-api/src/auth.rs` 的 `is_web_ui` 把非 `/api` 路径视为
+界面资源），否则认证开启后登录页本身会返回 401；`/api/**` 仍按四级访问级别校验。
 
 ### 文档来源
 

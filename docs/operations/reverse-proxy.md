@@ -47,7 +47,11 @@
 
 ## 完整配置示例
 
-下面是最小可用的 HTTPS 反代配置。把 `rsp.example.com` 换成真实域名，把 `/usr/share/nginx/html/rsp-web` 换成 `web/dist` 的部署路径。
+下面是最小可用的 HTTPS 反代配置。把 `rsp.example.com` 换成真实域名。
+
+Web 管理端产物已在编译期内嵌进 `rsp-server` 二进制（见 [打包与发布](packaging.md)），
+后端自己提供 `/`、`/assets/**` 与单页应用回退，因此反代只需把**所有**请求转发到后端，
+不再需要 `root` 指向 `web/dist`，也不需要在 Nginx 里写 `try_files`。
 
 ~~~nginx
 upstream rsp_backend {
@@ -74,16 +78,8 @@ server {
                application/xml image/svg+xml;
     gzip_min_length 1024;
 
-    # Web 管理端
-    root /usr/share/nginx/html/rsp-web;
-    index index.html;
-
+    # Web 管理端、Swagger UI、全部 API 与 Cargo 协议路径都交给后端
     location / {
-        try_files $uri $uri/ /index.html;
-    }
-
-    # 全部 API、Cargo 协议路径与 Swagger UI
-    location /api/ {
         proxy_pass http://rsp_backend;
         proxy_http_version 1.1;
         proxy_set_header Connection "";
@@ -98,14 +94,6 @@ server {
         proxy_send_timeout      600s;
         proxy_read_timeout      600s;
     }
-
-    location /swagger-ui {
-        proxy_pass http://rsp_backend;
-        proxy_http_version 1.1;
-        proxy_set_header Connection "";
-        proxy_set_header Host              $host;
-        proxy_set_header X-Forwarded-Proto $scheme;
-    }
 }
 
 server {
@@ -115,37 +103,18 @@ server {
 }
 ~~~
 
-Cargo 协议路径 `/api/cargo/{registryCode}/**` 已包含在 `location /api/` 内，无需单独配置。若要把 Cargo registry 暴露在独立域名（例如 `crates.example.com`），再加一个 `location /` 把请求转发到 `http://rsp_backend/api/cargo/` 的同款配置即可，四项关键开关必须重复写一遍，`location` 之间不继承。
+Cargo 协议路径 `/api/cargo/{registryCode}/**` 已包含在 `location /` 内，无需单独配置。若要把 Cargo registry 暴露在独立域名（例如 `crates.example.com`），再加一个 `location /` 把请求转发到 `http://rsp_backend/api/cargo/` 的同款配置即可，四项关键开关必须重复写一遍，`location` 之间不继承。
 
-### Web 管理端使用 `/prod-api` 前缀时
+### 只用后端托管静态资源（推荐）
 
-`web/.env.production` 的 `VITE_APP_BASE_API` 默认是 `/prod-api`，而后端真实前缀是 `/api`。上面的示例只转发 `/api/`，
-若原样部署，浏览器发出的 `/prod-api/...` 请求会落到 `location /` 被 SPA 回退成 `index.html`，表现为「所有接口都返回 HTML」。
+内嵌模式下前端与接口天然同源：`web/.env.production` 的 `VITE_APP_BASE_API` 是 `/api`，
+浏览器请求 `https://rsp.example.com/api/...` 由后端直接响应，不存在前缀改写，也不需要 Nginx 托管 `web/dist`。
+把 `[server] embed_web` 保持默认 `true` 即可。
 
-两种处置方式任选其一：
-
-1. 反向代理做前缀改写（保留前端的 `/prod-api` 配置）：
-
-~~~nginx
-location /prod-api/ {
-    rewrite ^/prod-api/(.*) /api/$1 break;
-    proxy_pass http://rsp_backend;
-    # 其余 proxy_* 开关与 location /api/ 完全一致，location 之间不继承
-    proxy_http_version 1.1;
-    proxy_set_header Connection "";
-    proxy_set_header Host              $host;
-    proxy_set_header X-Real-IP         $remote_addr;
-    proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
-    proxy_set_header X-Forwarded-Proto $scheme;
-    proxy_request_buffering off;
-    proxy_buffering         off;
-    proxy_connect_timeout   10s;
-    proxy_send_timeout      600s;
-    proxy_read_timeout      600s;
-}
-~~~
-
-2. 构建前把 `web/.env.production` 的 `VITE_APP_BASE_API` 改成 `/api`，与后端前缀一致，则上面的 `location /api/` 直接可用，无需改写。
+若要用已有的静态资源服务托管前端（例如统一走 CDN），把 `[server] embed_web` 设为 `false`
+（环境变量 `RSP_SERVER__EMBED_WEB=false`），此时后端只提供 `/api` 与 `/swagger-ui`，根路径回到统一的 JSON 404；
+前端改由静态服务器按 `try_files $uri $uri/ /index.html` 回退，但必须保证 `/api/` 与 `/swagger-ui` 反代到后端，
+否则接口会拿到 `index.html`，表现为「所有接口都返回 HTML」。
 
 `location /swagger-ui` 必须带尾斜杠访问（`/swagger-ui/`）：Swagger UI 首页用相对路径引用
 `swagger-ui.css`、`swagger-ui-bundle.js` 等资源，去掉尾斜杠会让这些资源解析到站点根目录而 404。
@@ -181,4 +150,5 @@ curl -sS 'https://rsp.example.com/api/openapi.json' | head -c 200
 | 下载断点续传拿不到 `206` | `gzip` 压了二进制或 `proxy_buffering on` | 用 `gzip_types` 白名单加 `proxy_buffering off` |
 | 并发分片整体很慢 | `proxy_http_version` 默认 1.0，每片新建连接 | 写 `1.1` 且 `Connection ""` |
 | 服务端日志 `request_id` 全是同一个 | 反代层覆盖了 `X-Request-Id` | 删除反代侧生成，只透传 `$http_x_request_id` |
-| 前端刷新后 404 | `try_files` 缺 `/index.html` 回退 | 补 `$uri $uri/ /index.html` |
+| 前端刷新后 404 | 关闭了 `[server] embed_web` 且静态服务器缺 `/index.html` 回退 | 保持 `embed_web = true`，或补 `$uri $uri/ /index.html` |
+| 首页正常但接口全部返回 HTML | 静态服务器把 `/api/` 也做了单页应用回退 | 把 `/api/` 与 `/swagger-ui` 反代到后端 |

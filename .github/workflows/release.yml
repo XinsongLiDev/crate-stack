@@ -84,6 +84,14 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y gcc-aarch64-linux-gnu musl-tools
+      # 前端产物在编译期由 crates/rsp-api/build.rs 打进二进制，必须在 cargo build 之前生成。
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci --prefix web
+      - run: npm run build --prefix web
       - name: 构建
         env:
           CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
@@ -117,6 +125,14 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ matrix.target }}
+      # 前端产物在编译期由 crates/rsp-api/build.rs 打进二进制，必须在 cargo build 之前生成。
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci --prefix web
+      - run: npm run build --prefix web
       - name: 构建
         run: cargo build --release --locked -p rsp-server --target ${{ matrix.target }}
       - name: 打包

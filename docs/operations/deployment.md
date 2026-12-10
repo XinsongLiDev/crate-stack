@@ -17,8 +17,14 @@ Rust 版的进程拓扑、数据库后端、部署模式、启动检查项、优
 `--config` 或 `RSP_CONFIG` 指定（见 [../protocols/config.md](../protocols/config.md)），传入
 `--worker-only` 会因未知参数而启动失败。
 
-需要横向扩展时的既定方向是多实例共享同一 PostgreSQL 与同一存储根，存储必须支持跨进程原子
-重命名；SQLite 后端不支持跨进程共享（单写者 + 文件锁），任何多进程布局**必须**使用 PostgreSQL。
+需要横向扩展时的既定方向是多实例共享同一 PostgreSQL 与同一存储根，存储必须支持跨进程
+原子重命名；SQLite 后端不支持跨进程共享（单写者 + 文件锁），任何多进程布局**必须**使用 PostgreSQL。
+
+Web 管理端的构建产物在编译期内嵌进同一个二进制（见 [packaging.md](packaging.md)），
+进程同时扮演静态资源服务器的角色：`/` 返回管理界面，`/assets/**` 返回带强缓存的资源，
+未命中的前端路由回退到 `index.html`，`/api/**` 与 `/swagger-ui/**` 不回退。因此单机部署
+只需一个可执行文件加一份配置，不需要 Nginx 托管静态文件；关闭该行为用
+`[server] embed_web = false`（环境变量 `RSP_SERVER__EMBED_WEB=false`）。
 
 ## 数据库后端
 
@@ -46,6 +52,9 @@ Rust 版的进程拓扑、数据库后端、部署模式、启动检查项、优
 4. 目录就绪：`cargo/`、`rustup/`、`imports/`、`exports/`、`tmp/` 存在。
 5. 端口可绑定：`server.host:server.port` 未被占用。
 6. 模式一致性：`intranet` 下确认在线开关全部为 false。
+7. 管理界面可达：`embed_web = true` 时 `curl -sS -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8080/`
+   应为 `200`；返回 `404` 说明该二进制编译时缺少 `web/dist`（构建顺序见
+   [packaging.md](packaging.md)），返回 `401` 说明认证白名单被改坏。
 
 任一项失败必须启动中止并输出可定位的错误，禁止降级启动。
 

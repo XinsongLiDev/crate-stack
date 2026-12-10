@@ -15,7 +15,7 @@ Rust 版配置结构、键名、默认值与部署模式语义。
 
 1. 内置默认值（`Config::default()`）
 2. 外部配置文件，按 `-c` / `--conf` / `--config <路径>` > `RSP_CONFIG=<路径>` > `config/default.toml` 的顺序选出一份
-3. 环境变量覆盖：前缀 `RSP_`，`__` 表示层级分隔（如 `RSP_SERVER__PORT=9090`）。**只覆盖下文「可用环境变量清单」中列出的 122 个键**，其余键写环境变量会被静默忽略，必须改配置文件
+3. 环境变量覆盖：前缀 `RSP_`，`__` 表示层级分隔（如 `RSP_SERVER__PORT=9090`）。**只覆盖下文「可用环境变量清单」中列出的 123 个键**，其余键写环境变量会被静默忽略，必须改配置文件
 4. 命令行覆盖（`--host`、`--port`、`--mode`）
 
 后者覆盖前者，同一键在命令行与环境变量同时给出时以命令行为准。
@@ -74,7 +74,7 @@ max_connections = 33
 
 | 配置段 | 环境变量 |
 | --- | --- |
-| `server`（HTTP 服务） | `RSP_SERVER__HOST` · `RSP_SERVER__PORT` · `RSP_SERVER__PUBLIC_BASE_URL` · `RSP_SERVER__REQUEST_BODY_LIMIT_BYTES` · `RSP_SERVER__REQUEST_TIMEOUT_MS` · `RSP_SERVER__CORS__ALLOWED_ORIGINS` · `RSP_SERVER__FORWARD_HEADERS` · `RSP_SERVER__SHUTDOWN_TIMEOUT_MS` |
+| `server`（HTTP 服务） | `RSP_SERVER__HOST` · `RSP_SERVER__PORT` · `RSP_SERVER__PUBLIC_BASE_URL` · `RSP_SERVER__REQUEST_BODY_LIMIT_BYTES` · `RSP_SERVER__REQUEST_TIMEOUT_MS` · `RSP_SERVER__CORS__ALLOWED_ORIGINS` · `RSP_SERVER__FORWARD_HEADERS` · `RSP_SERVER__SHUTDOWN_TIMEOUT_MS` · `RSP_SERVER__EMBED_WEB` |
 | `search`（检索） | `RSP_SEARCH__CACHE_MAX_ENTRIES` |
 | `metrics`（主机指标） | `RSP_METRICS__SAMPLE_INTERVAL_MS` |
 | `logging`（日志） | `RSP_LOGGING__FILE_ENABLED` · `RSP_LOGGING__CONSOLE_ENABLED` · `RSP_LOGGING__FORMAT` · `RSP_LOGGING__TIMEZONE` · `RSP_LOGGING__DIRECTORY` · `RSP_LOGGING__MAX_FILE_SIZE` · `RSP_LOGGING__ARCHIVE_AFTER_DAYS` · `RSP_LOGGING__MAX_TOTAL_SIZE` · `RSP_LOGGING__CLEANUP_INTERVAL_MS` |
@@ -110,6 +110,7 @@ request_body_limit_bytes = 8589934592   # 8 GiB
 forward_headers = true
 shutdown_timeout_ms = 30000    # 优雅关闭总预算（前半段后台任务，后半段在途请求）
 request_timeout_ms = 30000     # 单请求最长处理时间，0 表示不限制
+embed_web = true               # 是否由后端托管编译期内嵌的 Web 管理端
 
 [server.cors]
 allowed_origins = []           # 默认空（不启用 CORS）；生产必须显式列出来源
@@ -338,6 +339,7 @@ retry_backoff_ms = 30000
 - `server.request_timeout_ms` 是单个管理端请求的统一超时预算（默认 30000，单位毫秒；0 表示不限制）。`/api/chunk-uploads/**`、`/api/rustup-repositories/**`、`/api/cargo-repositories/**`、`/api/local-scans/**` 四个前缀被排除在该预算之外（见下一条），其余同步导出/大包导入端点仍受其约束。导出大仓库或导入 4 GiB 单卷时，应先把该值调大（例如 600000）或设为 0，并配合 `export_capacity` 的磁盘容量校核；同步过的大包建议优先改用 `POST /api/cargo-repositories/export-tasks` / `POST /api/rustup/export-tasks` 异步任务端点。
 - `/api/chunk-uploads/**`、`/api/rustup-repositories/**`、`/api/cargo-repositories/**` 与 `/api/local-scans/**` 不受 `server.request_timeout_ms` 约束：前三个（`chunk-uploads`、`rustup-repositories`、`cargo-repositories`）改由 `chunk_upload.request_timeout_ms` 单独计时（默认 300000，0 表示不限制），`/api/local-scans/**` 则**完全不叠加任何超时**（同步 Cargo 仓库导入、收件箱扫描与存储对账在大仓库上可能超过任何固定预算，需要可控耗时时改用 `POST /api/local-scans/tasks` 异步任务端点）。原因是 64 MiB 分片在 18 Mbps 链路上就要传满 30 秒，rustup 单卷可达数 GiB，沿用全局超时会让弱网下的每次分片/整卷请求都返回 `408` + `REQUEST_TIMEOUT`，重试同样超时。`chunk_upload.default_chunk_size`（默认 67108864，允许 1048576–536870912）是创建会话未显式传 `chunkSize` 时的缺省分片大小，前端按 `GET /api/chunk-uploads/{uploadId}` 返回的 `chunkSize` 切分文件；rustup 多卷会话的卷内分片同样以该值为准，由 `GET /api/rustup-repositories/{repositoryCode}/import-multivolume-sessions/{uploadId}/volumes/{volumeIndex}/chunks` 返回给客户端，两端只需对齐该配置。
 - `server.shutdown_timeout_ms` 是进程关闭的总预算（默认 30000，单位毫秒）：收到 `SIGTERM` / `Ctrl-C` 后先用一半时间取消后台维护循环并中止任务队列 worker，再用剩下的一半等待在途请求；任一阶段超时则强制退出。后台任务在周期边界检查取消令牌，任务队列未完成的任务由启动时的 `recover_pending` 恢复。
+- `server.embed_web`（默认 `true`）控制是否注册内嵌 Web 管理端的静态路由：为 `true` 时后端提供 `/`、`/assets/**` 与单页应用回退（`/api/**`、`/swagger-ui/**` 不回退），前端产物在编译期由 `crates/rsp-api/build.rs` 打进二进制；为 `false` 时这些路由不注册，根路径回到统一 JSON 404，前端需另找静态服务器托管。关闭前必须确认二进制里确有前端产物（构建顺序见 [../operations/packaging.md](../operations/packaging.md)），否则关闭与否没有区别。
 - `server.cors.allowed_origins` 为浏览器跨域请求的来源白名单，默认空数组表示不启用 CORS；每项必须是 `http://` 或 `https://` 开头的完整来源（如 `https://repo.example.com`），通配符 `*` 与缺少协议的写法启动即失败。生产环境必须显式列出来源，禁止把 `CorsLayer::permissive()` 带入生产。环境变量 `RSP_SERVER__CORS__ALLOWED_ORIGINS` 用英文逗号分隔覆盖。中间件顺序为 requestId → 访问日志 → CORS → 认证 → 路由，见 `docs/protocols/http.md`。
 - `[logging]` 的字节大小键 `max_file_size` / `max_total_size` 解析自适应单位：裸数字为字节，`KiB/MiB/GiB/TiB` 按 1024 进制，`KB/MB/GB/TB` 按 1000 进制，支持小数（如 `1.5GiB`），非法值启动即失败；`0` 表示不限制。文件命名 `rsp-YYYY-MM-DD[.N].log`，跨天归零序号；当天达到 `max_file_size` 时递增序号滚动，不会切分同一条日志。`archive_after_days = 0` 时不压缩，否则超过该天数且非空的文件压缩为 `.gz` 并保留原修改时间，空文件直接删除；已存在同名 `.gz` 时跳过。`max_total_size` 超出时按修改时间升序删除最久的日志，同一时刻优先删除 `.gz` 压缩包，当前写入文件始终跳过。`cleanup_interval_ms` 必须大于 0；压缩/清理由 `spawn_blocking` 在后台周期执行，不阻塞请求线程；`file_enabled = false` 时不创建目录、不启动后台任务。`console_enabled` 控制 stdout 通道，默认 `true`，与 `file_enabled` 相互独立：容器部署可 `file_enabled = false` + `console_enabled = true` 只输出到 stdout（由 `docker logs` 收集），两者都为 `false` 时不输出任何日志。两个通道的着色互相独立：stdout 通道按终端能力输出 ANSI 颜色（设置 `NO_COLOR` 可关闭），文件通道始终写纯文本 —— 文件通道持有独立的字段格式器，不会复用控制台通道已着色的 span 字段缓存。环境变量可用 `RSP_LOGGING__FILE_ENABLED` / `RSP_LOGGING__CONSOLE_ENABLED` / `RSP_LOGGING__FORMAT` / `RSP_LOGGING__TIMEZONE` / `RSP_LOGGING__DIRECTORY` / `RSP_LOGGING__MAX_FILE_SIZE` / `RSP_LOGGING__ARCHIVE_AFTER_DAYS` / `RSP_LOGGING__MAX_TOTAL_SIZE` / `RSP_LOGGING__CLEANUP_INTERVAL_MS` 覆盖。
 - `[logging].format` 控制日志输出格式：`plain`（默认，纯文本，便于人工阅读）或 `json`（结构化 JSON，便于日志采集平台解析）。解析时忽略大小写与前后空白，`text` / `textual` 等价于 `plain`；非法值启动即失败。该设置同时作用于 stdout 与文件日志。

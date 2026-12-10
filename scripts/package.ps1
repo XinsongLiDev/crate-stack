@@ -34,8 +34,18 @@ if ($env:SKIP_BINARY_FRESHNESS_CHECK -ne "1") {
   $Tracked = git ls-files -- crates apps Cargo.toml Cargo.lock config migrations
   $Tracked += @("README.md")
   $Stale = $Tracked | Where-Object { (Get-Item $_).LastWriteTimeUtc -gt $BinaryMtime } | Select-Object -First 1
+  # 前端产物在编译期被打进二进制（crates/rsp-api/build.rs），且不随仓库提交，
+  # 因此 git ls-files 覆盖不到：单独比较 web/dist 的最新 mtime。
+  if (-not $Stale -and (Test-Path "web\dist")) {
+    $Stale = Get-ChildItem -Path "web\dist" -Recurse -File |
+      Where-Object { $_.LastWriteTimeUtc -gt $BinaryMtime } |
+      Select-Object -First 1 -ExpandProperty FullName
+  }
   if ($Stale) {
     throw "二进制过期：$Binary 早于 $Stale，请先执行 cargo build --release --locked --target $Triple -p rsp-server。如确认二进制内容正确（例如交叉构建 mtime 失真），可设置 SKIP_BINARY_FRESHNESS_CHECK=1 跳过此检查"
+  }
+  if (-not (Test-Path "web\dist")) {
+    Write-Warning "未找到 web/dist，产物不含 Web 管理端（先执行 npm run build --prefix web 再重新编译）"
   }
 }
 

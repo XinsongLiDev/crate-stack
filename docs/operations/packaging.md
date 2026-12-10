@@ -175,6 +175,13 @@ dist/
 - 产物目录**不含** `data/`、`tmp/`、`exports/`、`config/local.toml`、`.env`、任何真实 token；脚本内置检查，命中即中止。
 - `VERSION` 内容为 `<workspace version> <target triple> <git sha>`，用于问题定位。
 - 压缩包内路径以 `rsp-manager-{version}-{target}/` 为根，解压即可运行，不写注册表、不装服务。
+- **Web 管理端已内嵌在可执行文件里**：前端产物由 `crates/rsp-api/build.rs` 在编译期转成
+  `include_bytes!` 资源表，产物目录不需要也不包含 `web/dist`，解压启动后直接访问
+  `http://<host>:8080/` 就是管理界面（`/api` 为接口、`/swagger-ui/` 为 Swagger UI）。
+- **构建二进制前必须先构建前端**：`npm ci --prefix web && npm run build --prefix web`。
+  缺少 `web/dist` 时 `build.rs` 只打印 `cargo:warning` 并生成空资源表，产物仍能编译与运行，
+  但不含管理界面（根路径返回统一 JSON 404）。CI 的 `build-linux` / `build-windows` 已在
+  `cargo build` 之前插入这两个步骤。
 - Windows 产物不含 `.pdb`；需要符号另跑 `cargo build --release --config profile.release.strip=none`。
 
 ## 运行
@@ -230,9 +237,9 @@ RSP_CONFIG=/etc/rsp/config.toml ./rsp-server
 
 | 作业 | runner | 覆盖目标 | 说明 |
 | --- | --- | --- | --- |
-| `check` | `ubuntu-24.04` + `postgres:17` service | — | 格式化、clippy、全量测试 |
-| `build-linux` | `ubuntu-24.04` | 4 个 Linux 目标 | 安装 `gcc-aarch64-linux-gnu` 与 `musl-tools` |
-| `build-windows` | `windows-2022` | `x86_64-pc-windows-gnu`、`aarch64-pc-windows-gnullvm` | 使用 runner 自带的 MinGW-w64 与 LLVM |
+| `check` | `ubuntu-24.04` + `postgres:17` service | — | 格式化、clippy、全量测试，并先跑 `npm run build --prefix web` |
+| `build-linux` | `ubuntu-24.04` | 4 个 Linux 目标 | 安装 `gcc-aarch64-linux-gnu` 与 `musl-tools`；`cargo build` 前先 `npm ci` + `npm run build` |
+| `build-windows` | `windows-2022` | `x86_64-pc-windows-gnu`、`aarch64-pc-windows-gnullvm` | 使用 runner 自带的 MinGW-w64 与 LLVM；`cargo build` 前先 `npm ci` + `npm run build` |
 | `publish` | `ubuntu-24.04` | — | 汇总产物、重算 `SHA256SUMS`、发布 Release |
 
 校验作业内容：

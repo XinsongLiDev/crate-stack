@@ -54,10 +54,21 @@ if [ "${SKIP_BINARY_FRESHNESS_CHECK:-0}" != "1" ]; then
       break
     fi
   done < <(git ls-files -z -- crates apps Cargo.toml Cargo.lock config migrations README.md)
+  # 前端产物在编译期被打进二进制（crates/rsp-api/build.rs），且不随仓库提交，
+  # 因此 git ls-files 覆盖不到：单独比较 web/dist 的最新 mtime。
+  if [ -d web/dist ] && [ -z "$STALE_FILE" ]; then
+    NEWEST_ASSET=$(find web/dist -type f -newer "$BINARY" -print -quit 2>/dev/null || true)
+    if [ -n "$NEWEST_ASSET" ]; then
+      STALE_FILE=$NEWEST_ASSET
+    fi
+  fi
   if [ -n "$STALE_FILE" ]; then
     echo "二进制过期：$BINARY 早于 $STALE_FILE，请先执行 cargo build --release --locked --target $TRIPLE -p rsp-server" >&2
     echo "如确认二进制内容正确（例如交叉构建 mtime 失真），可设置 SKIP_BINARY_FRESHNESS_CHECK=1 跳过此检查" >&2
     exit 1
+  fi
+  if [ ! -d web/dist ]; then
+    echo "警告：未找到 web/dist，产物不含 Web 管理端（先执行 npm run build --prefix web 再重新编译）" >&2
   fi
 fi
 

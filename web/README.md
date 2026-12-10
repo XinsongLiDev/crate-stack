@@ -39,12 +39,28 @@ npm run preview         # 预览构建产物
 | 开发 | `VITE_APP_BASE_API` | `/dev-api` | 由 Vite 代理 rewrite 为 `/api` |
 | 开发 | `VITE_APP_PROXY_TARGET` | `http://localhost:8080` | 后端地址 |
 | 开发 | `/swagger-ui`、`/api` | 转发到同一 target | 直通后端内嵌的 Swagger UI 及其写死的 `/api/openapi.json`，不做前缀改写 |
-| 生产 | `VITE_APP_BASE_API` | `/prod-api` | 必须与后端同源反代 |
-| 生产 | `/swagger-ui` | 转发到后端 | 必须与 `/api/` 一起反代，否则「接口文档」页的 Swagger UI 标签页打不开 |
+| 生产 | `VITE_APP_BASE_API` | `/api` | 与后端同源同前缀，无需前缀改写 |
+| 生产 | `/`、`/assets/**` | 由后端直接返回 | `dist/` 在编译期被打进 `rsp-server`，见下节 |
 
 禁止直连跨域；生产若需跨域请在后端显式配置 `[server.cors].allowed_origins` 白名单。
 
-`VITE_APP_BASE_API` 与后端真实前缀 `/api` 不同名时，反向代理必须做前缀改写（例如 `rewrite ^/prod-api/(.*) /api/$1 break;`），否则所有业务接口都会 404。
+## 产物内嵌进后端
+
+`npm run build` 产出的 `dist/` 不单独部署，而是由 `crates/rsp-api/build.rs` 在编译期转成
+`include_bytes!` 资源表，随 `rsp-server` 一起分发：
+
+~~~bash
+npm run build --prefix web          # 必须先构建前端
+cargo build --release -p rsp-server # 编译期内嵌
+./target/release/rsp-server         # 单文件启动，http://localhost:8080/ 即管理界面
+~~~
+
+- 后端提供 `/`（`index.html`）、`/assets/**`（强缓存 + ETag）与单页应用回退；`/api/**` 与
+  `/swagger-ui/**` 不回退，未命中仍返回统一 JSON 404。
+- 前端静态资源匿名可访问（否则登录页本身会 401），`/api/**` 仍按四级访问级别校验。
+- 构建时若 `dist/` 不存在，`build.rs` 只打印 `cargo:warning` 并生成空资源表，二进制不含管理界面。
+- 关闭内嵌用 `[server] embed_web = false`（`RSP_SERVER__EMBED_WEB=false`），此时前端需另找静态服务器托管，
+  并把 `/api/` 与 `/swagger-ui` 反代到后端。
 
 ## 目录结构
 
