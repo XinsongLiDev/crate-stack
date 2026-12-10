@@ -895,7 +895,12 @@ pub struct ChunkUploadConfig {
     pub cleanup_delay_ms: u64,
     /// 会话缺省分片大小，默认 67108864 字节（64 MiB）。
     pub default_chunk_size: u64,
-    /// 分片上传端点单请求超时，默认 300000 ms（5 分钟），0 表示不限制。
+    /// 大请求专用超时，默认 300000 ms（5 分钟），0 表示不限制。
+    ///
+    /// 覆盖 `/api/chunk-uploads/**`、`/api/rustup-repositories/**` 与
+    /// `/api/cargo-repositories/**` 三个前缀（它们同时被全局超时跳过）。
+    /// `/api/local-scans/**` 虽也被全局超时跳过，但**不**叠加本值：同步扫描与对账
+    /// 可能跨小时，需要可控耗时时应改用后台任务端点。
     ///
     /// 与 `server.request_timeout_ms` 分开配置：64 MiB 分片在 18 Mbps 链路上就要传 30 秒，
     /// 沿用全局 30 秒会让弱网下的分片请求被 408 掐断。
