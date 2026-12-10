@@ -4,7 +4,7 @@
 //! 与 `CargoIndexService.rebuildPhysicalIndex`：先扫描 registry 相关的 `.crate` 文件
 //! 补登记版本与制品，再校验并修剪不可用版本，最后用 staging 目录原子替换物理索引。
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
 
@@ -84,6 +84,25 @@ pub struct CargoIndexRebuildResponse {
     pub pruned_version_count: i64,
 }
 
+/// 重建期间复用的制品索引：sha256 小写值到制品行。
+#[derive(Debug, Default)]
+struct ArtifactIndex {
+    by_sha256: HashMap<String, artifact::Model>,
+}
+
+impl ArtifactIndex {
+    /// 按摘要取制品；摘要比较忽略大小写。
+    fn get(&self, sha256: &str) -> Option<&artifact::Model> {
+        self.by_sha256.get(&sha256.to_ascii_lowercase())
+    }
+
+    /// 写入或覆盖制品行。
+    fn put(&mut self, record: &artifact::Model) {
+        self.by_sha256
+            .insert(record.sha256.to_ascii_lowercase(), record.clone());
+    }
+}
+
 /// 磁盘上的 crate 文件信息。
 struct DiskCrate {
     metadata: CrateMetadata,
@@ -112,6 +131,8 @@ impl CargoIndexRebuildService {
     ) -> Result<CargoIndexRebuildResponse, AppError> {
         let registry = normalize_registry_code(registry_code)?;
         let mut stats = CargoIndexRebuildStats::default();
+        // 整表预取制品索引：重建逐文件/逐版本处理，命中内存索引可省掉每行一次查询。
+        let mut artifacts = self.load_artifact_index().await?;
 
         let storage = self.storage.clone();
         let scan_registry = registry.clone();
@@ -122,7 +143,10 @@ impl CargoIndexRebuildService {
 
         for relative in files {
             stats.scanned_file_count += 1;
-            if let Err(error) = self.ingest_file(&registry, &relative, &mut stats).await {
+            if let Err(error) = self
+                .ingest_file(&registry, &relative, &mut stats, &mut artifacts)
+                .await
+            {
                 tracing::warn!(
                     registry = %registry,
                     path = %relative,
@@ -133,7 +157,9 @@ impl CargoIndexRebuildService {
             }
         }
 
-        let valid = self.validate_and_prune(&registry, &mut stats).await?;
+        let valid = self
+            .validate_and_prune(&registry, &mut stats, &mut artifacts)
+            .await?;
 
         let mut groups: BTreeMap<String, Vec<crate_version::Model>> = BTreeMap::new();
         for version in valid {
@@ -175,6 +201,7 @@ impl CargoIndexRebuildService {
         registry: &str,
         relative: &str,
         stats: &mut CargoIndexRebuildStats,
+        artifacts: &mut ArtifactIndex,
     ) -> Result<(), AppError> {
         if infer_registry_code(relative, DEFAULT_REGISTRY_CODE) != registry {
             stats.skipped_file_count += 1;
@@ -187,27 +214,38 @@ impl CargoIndexRebuildService {
             .map_err(join_error)??;
         let crate_name = CargoIndexPath::parse_crate_name(&disk.metadata.name)?;
         let artifact = self
-            .upsert_artifact(registry, &crate_name, relative, &disk)
+            .upsert_artifact(&crate_name, relative, &disk, artifacts)
             .await?;
         self.upsert_version(registry, &crate_name, &disk, &artifact, stats)
             .await
     }
 
-    /// 按 (kind, sha256) 写入或更新制品记录。
+    /// 预取全部 Cargo crate 制品，按 sha256 建索引。
+    ///
+    /// 重建会对每个文件与每个版本反复按 sha256 查制品，一次整表取回后走内存即可。
+    async fn load_artifact_index(&self) -> Result<ArtifactIndex, AppError> {
+        let rows = ArtifactEntity::find()
+            .filter(ArtifactColumn::Kind.eq(ARTIFACT_KIND_CARGO_CRATE))
+            .all(&self.db)
+            .await
+            .map_err(map_db_error)?;
+        let mut index = ArtifactIndex::default();
+        for row in rows {
+            index.by_sha256.insert(row.sha256.to_ascii_lowercase(), row);
+        }
+        Ok(index)
+    }
+
+    /// 按 (kind, sha256) 写入或更新制品记录，命中内存索引时不查库。
     async fn upsert_artifact(
         &self,
-        _registry: &str,
         crate_name: &str,
         relative: &str,
         disk: &DiskCrate,
+        artifacts: &mut ArtifactIndex,
     ) -> Result<artifact::Model, AppError> {
         let source = infer_artifact_source(relative);
-        let existing = ArtifactEntity::find()
-            .filter(ArtifactColumn::Kind.eq(ARTIFACT_KIND_CARGO_CRATE))
-            .filter(ArtifactColumn::Sha256.eq(disk.sha256.as_str()))
-            .one(&self.db)
-            .await
-            .map_err(map_db_error)?;
+        let existing = artifacts.get(&disk.sha256).cloned();
         let now = Utc::now().fixed_offset();
         let storage_path = match existing.as_ref() {
             Some(record) if artifact_storage_usable(&self.storage, &record.storage_path) => {
@@ -215,7 +253,7 @@ impl CargoIndexRebuildService {
             }
             _ => relative.to_owned(),
         };
-        match existing {
+        let record = match existing {
             None => {
                 let active = artifact::ActiveModel {
                     kind: Set(ARTIFACT_KIND_CARGO_CRATE),
@@ -231,7 +269,7 @@ impl CargoIndexRebuildService {
                     updated_at: Set(now),
                     ..Default::default()
                 };
-                active.insert(&self.db).await.map_err(map_db_error)
+                active.insert(&self.db).await.map_err(map_db_error)?
             }
             Some(record) => {
                 let changed = record.package_name.as_deref() != Some(crate_name)
@@ -241,24 +279,27 @@ impl CargoIndexRebuildService {
                     || record.size_bytes != disk.size_bytes
                     || record.content_type.as_deref() != Some(CRATE_CONTENT_TYPE);
                 if !changed {
-                    return Ok(record);
+                    record
+                } else {
+                    let active = artifact::ActiveModel {
+                        id: Set(record.id),
+                        source: Set(source),
+                        package_name: Set(Some(crate_name.to_owned())),
+                        package_version: Set(Some(disk.metadata.version.clone())),
+                        file_name: Set(disk.file_name.clone()),
+                        storage_path: Set(storage_path),
+                        size_bytes: Set(disk.size_bytes),
+                        sha256: Set(disk.sha256.clone()),
+                        content_type: Set(Some(CRATE_CONTENT_TYPE.to_owned())),
+                        updated_at: Set(now),
+                        ..Default::default()
+                    };
+                    active.update(&self.db).await.map_err(map_db_error)?
                 }
-                let active = artifact::ActiveModel {
-                    id: Set(record.id),
-                    source: Set(source),
-                    package_name: Set(Some(crate_name.to_owned())),
-                    package_version: Set(Some(disk.metadata.version.clone())),
-                    file_name: Set(disk.file_name.clone()),
-                    storage_path: Set(storage_path),
-                    size_bytes: Set(disk.size_bytes),
-                    sha256: Set(disk.sha256.clone()),
-                    content_type: Set(Some(CRATE_CONTENT_TYPE.to_owned())),
-                    updated_at: Set(now),
-                    ..Default::default()
-                };
-                active.update(&self.db).await.map_err(map_db_error)
             }
-        }
+        };
+        artifacts.put(&record);
+        Ok(record)
     }
 
     /// 按磁盘文件写入或刷新版本记录。
@@ -316,6 +357,7 @@ impl CargoIndexRebuildService {
         &self,
         registry: &str,
         stats: &mut CargoIndexRebuildStats,
+        artifacts: &mut ArtifactIndex,
     ) -> Result<Vec<crate_version::Model>, AppError> {
         let rows = VersionEntity::find()
             .filter(VersionColumn::RegistryCode.eq(registry))
@@ -329,7 +371,7 @@ impl CargoIndexRebuildService {
         let mut valid = Vec::new();
         for row in rows {
             stats.validated_version_count += 1;
-            let usable = match self.validate_version(registry, &row).await {
+            let usable = match self.validate_version(registry, &row, artifacts).await {
                 Ok(value) => value,
                 Err(error) => {
                     tracing::warn!(version = %row.id, error = %error, "校验 crate 版本失败");
@@ -352,6 +394,7 @@ impl CargoIndexRebuildService {
         &self,
         registry: &str,
         row: &crate_version::Model,
+        artifacts: &mut ArtifactIndex,
     ) -> Result<bool, AppError> {
         if row.storage_path.trim().is_empty() {
             return Ok(false);
@@ -374,7 +417,7 @@ impl CargoIndexRebuildService {
             return Ok(false);
         }
         let artifact = self
-            .upsert_artifact(registry, &crate_name, &row.storage_path, &disk)
+            .upsert_artifact(&crate_name, &row.storage_path, &disk, artifacts)
             .await?;
         let source = to_crate_version_source(row.source);
         let now = Utc::now().fixed_offset();
