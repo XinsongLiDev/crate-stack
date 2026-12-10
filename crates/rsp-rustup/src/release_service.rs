@@ -5,6 +5,7 @@
 //! Rust 官方版本、从官方发布公告页同步、以及从服务内置目录兜底导入。
 
 use std::cmp::Ordering;
+use std::collections::HashMap;
 use std::sync::LazyLock;
 
 use chrono::Utc;
@@ -327,17 +328,25 @@ impl RustupReleaseService {
                 Box::pin(async move {
                     let mut imported = 0i32;
                     let mut updated = 0i32;
-                    for entry in &entries {
-                        let existing = rustup_release_version::Entity::find()
-                            .filter(
-                                rustup_release_version::Column::Version.eq(entry.version.as_str()),
-                            )
-                            .one(txn)
+                    // 一次取回本批全部已存在版本，避免逐条查询（N+1）。
+                    let versions: Vec<String> =
+                        entries.iter().map(|entry| entry.version.clone()).collect();
+                    let mut existing: HashMap<String, rustup_release_version::Model> =
+                        HashMap::with_capacity(versions.len());
+                    if !versions.is_empty() {
+                        for model in rustup_release_version::Entity::find()
+                            .filter(rustup_release_version::Column::Version.is_in(versions))
+                            .all(txn)
                             .await
-                            .map_err(map_db_error)?;
-                        match existing {
+                            .map_err(map_db_error)?
+                        {
+                            existing.insert(model.version.clone(), model);
+                        }
+                    }
+                    for entry in &entries {
+                        match existing.get(entry.version.as_str()).cloned() {
                             None => {
-                                rustup_release_version::ActiveModel {
+                                let model = rustup_release_version::ActiveModel {
                                     version: Set(entry.version.clone()),
                                     channel: Set(RELEASE_CHANNEL_STABLE.to_owned()),
                                     release_date: Set(entry.release_date.clone()),
@@ -352,6 +361,7 @@ impl RustupReleaseService {
                                 .insert(txn)
                                 .await
                                 .map_err(map_db_error)?;
+                                existing.insert(model.version.clone(), model);
                                 imported += 1;
                             }
                             Some(model) if overwrite_existing => {
@@ -363,7 +373,8 @@ impl RustupReleaseService {
                                 active.available = Set(true);
                                 active.source = Set(source.clone());
                                 active.updated_at = Set(now);
-                                active.update(txn).await.map_err(map_db_error)?;
+                                let model = active.update(txn).await.map_err(map_db_error)?;
+                                existing.insert(model.version.clone(), model);
                                 updated += 1;
                             }
                             Some(_) => {}

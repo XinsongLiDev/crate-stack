@@ -261,25 +261,49 @@ impl RustupRepositoryExportPlanner {
                 "没有可导出的 rustup 快照",
             ));
         }
-        let mut bundles = Vec::with_capacity(snapshots.len());
-        for snapshot in snapshots {
-            let files = rustup_package_file::Entity::find()
-                .filter(rustup_package_file::Column::SnapshotId.eq(snapshot.id))
+        // 整批取回包文件与矩阵条目，避免按快照逐个查询（N+1）。
+        let snapshot_ids: Vec<i64> = snapshots.iter().map(|snapshot| snapshot.id).collect();
+        let mut files_by_snapshot: HashMap<i64, Vec<rustup_package_file::Model>> = HashMap::new();
+        if !snapshot_ids.is_empty() {
+            for row in rustup_package_file::Entity::find()
+                .filter(rustup_package_file::Column::SnapshotId.is_in(snapshot_ids.clone()))
                 .filter(rustup_package_file::Column::Available.eq(true))
+                .order_by_asc(rustup_package_file::Column::SnapshotId)
                 .order_by_asc(rustup_package_file::Column::PackageName)
                 .order_by_asc(rustup_package_file::Column::FileName)
                 .all(&self.db)
                 .await
-                .map_err(map_db_error)?;
-            let matrix = rustup_target_matrix::Entity::find()
-                .filter(rustup_target_matrix::Column::SnapshotId.eq(snapshot.id))
+                .map_err(map_db_error)?
+            {
+                files_by_snapshot
+                    .entry(row.snapshot_id)
+                    .or_default()
+                    .push(row);
+            }
+        }
+        let mut matrix_by_snapshot: HashMap<i64, Vec<rustup_target_matrix::Model>> = HashMap::new();
+        if !snapshot_ids.is_empty() {
+            for row in rustup_target_matrix::Entity::find()
+                .filter(rustup_target_matrix::Column::SnapshotId.is_in(snapshot_ids))
                 .filter(rustup_target_matrix::Column::Available.eq(true))
+                .order_by_asc(rustup_target_matrix::Column::SnapshotId)
                 .order_by_asc(rustup_target_matrix::Column::HostTriple)
                 .order_by_asc(rustup_target_matrix::Column::TargetTriple)
                 .order_by_asc(rustup_target_matrix::Column::ComponentName)
                 .all(&self.db)
                 .await
-                .map_err(map_db_error)?;
+                .map_err(map_db_error)?
+            {
+                matrix_by_snapshot
+                    .entry(row.snapshot_id)
+                    .or_default()
+                    .push(row);
+            }
+        }
+        let mut bundles = Vec::with_capacity(snapshots.len());
+        for snapshot in snapshots {
+            let files = files_by_snapshot.remove(&snapshot.id).unwrap_or_default();
+            let matrix = matrix_by_snapshot.remove(&snapshot.id).unwrap_or_default();
             bundles.push(SnapshotBundle {
                 snapshot,
                 files,

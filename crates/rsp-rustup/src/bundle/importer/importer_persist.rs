@@ -1,5 +1,9 @@
 //! rustup 仓库 v2 导入：事务内元数据回填。
 
+use std::collections::{HashMap, HashSet};
+
+use sea_orm::QueryOrder;
+
 use super::importer_parse::{
     find_snapshot_by_version_key, io_error, is_reusable_downloaded_file_async, map_db_error,
     map_txn_error, open_archive, package_file_active, parse_archive, snapshot_identity,
@@ -39,29 +43,48 @@ async fn persist_in_transaction<C: ConnectionTrait>(
         }
     }
     let mut stats: BTreeMap<String, ImportStats> = BTreeMap::new();
+    // 整批预取既有包文件、矩阵行与制品摘要，避免逐条查询（N+1）。
+    let mut existing_files = preload_package_files(txn, &plan.package_files, &snapshot_ids).await?;
+    let mut known_artifacts = preload_imported_artifacts(txn, &plan.package_files).await?;
     for item in &plan.package_files {
         let Some(&snapshot_id) = snapshot_ids.get(&item.snapshot_version) else {
             continue;
         };
         let entry = stats.entry(item.snapshot_version.clone()).or_default();
-        upsert_bundle_package_file(
+        // 用 get 而非 remove：同一批内重复条目仍要命中既有行，否则会撞唯一索引。
+        let key = (snapshot_id, item.file.upstream_url.clone());
+        let existing = existing_files.get(&key).cloned();
+        let stored = upsert_bundle_package_file(
             txn,
             storage,
             snapshot_id,
             &item.snapshot_version,
             &item.file,
             item.blob.as_ref(),
+            existing,
+            &mut known_artifacts,
             entry,
             now,
         )
         .await?;
+        if let Some(model) = stored {
+            existing_files.insert(key, model);
+        }
     }
+    let mut existing_matrix = preload_matrix(txn, &plan.matrix, &snapshot_ids).await?;
     for record in &plan.matrix {
         let Some(&snapshot_id) = snapshot_ids.get(&record.snapshot_version) else {
             continue;
         };
         let entry = stats.entry(record.snapshot_version.clone()).or_default();
-        upsert_bundle_matrix_entry(txn, snapshot_id, &record.entry, entry, now).await?;
+        let key = matrix_key(snapshot_id, &record.entry);
+        let existing = existing_matrix.get(&key).cloned();
+        if let Some(model) =
+            upsert_bundle_matrix_entry(txn, snapshot_id, &record.entry, existing, entry, now)
+                .await?
+        {
+            existing_matrix.insert(key, model);
+        }
     }
     upsert_release_catalog(txn, &plan.release_catalog, now).await?;
     upsert_channel_pointers(txn, &plan.channel_pointers, now).await?;
@@ -148,6 +171,127 @@ async fn upsert_bundle_snapshot<C: ConnectionTrait>(
     }
 }
 
+/// 单条查询语句里绑定的快照数量上限，避免超出数据库参数上限。
+const SNAPSHOT_CHUNK: usize = 500;
+
+/// 单条查询语句里绑定的摘要数量上限。
+const SHA_CHUNK: usize = 500;
+
+/// 预取本次导入涉及的既有包文件，键为 (snapshot_id, upstream_url)。
+async fn preload_package_files<C: ConnectionTrait>(
+    txn: &C,
+    files: &[PackageFilePlan],
+    snapshot_ids: &BTreeMap<String, i64>,
+) -> Result<HashMap<(i64, String), rustup_package_file::Model>, AppError> {
+    let mut map = HashMap::new();
+    let snapshot_id_list: Vec<i64> = snapshot_ids
+        .values()
+        .copied()
+        .collect::<std::collections::BTreeSet<i64>>()
+        .into_iter()
+        .collect();
+    if snapshot_id_list.is_empty() || files.is_empty() {
+        return Ok(map);
+    }
+    let urls: Vec<String> = files
+        .iter()
+        .map(|item| item.file.upstream_url.clone())
+        .collect::<std::collections::BTreeSet<String>>()
+        .into_iter()
+        .collect();
+    for snapshot_chunk in snapshot_id_list.chunks(SNAPSHOT_CHUNK) {
+        for url_chunk in urls.chunks(SHA_CHUNK) {
+            for model in rustup_package_file::Entity::find()
+                .filter(rustup_package_file::Column::SnapshotId.is_in(snapshot_chunk.to_vec()))
+                .filter(rustup_package_file::Column::UpstreamUrl.is_in(url_chunk.to_vec()))
+                .all(txn)
+                .await
+                .map_err(map_db_error)?
+            {
+                map.insert((model.snapshot_id, model.upstream_url.clone()), model);
+            }
+        }
+    }
+    Ok(map)
+}
+
+/// 预取本次导入涉及的全部 rustup 制品摘要。
+async fn preload_imported_artifacts<C: ConnectionTrait>(
+    txn: &C,
+    files: &[PackageFilePlan],
+) -> Result<HashSet<String>, AppError> {
+    let shas: Vec<String> = files
+        .iter()
+        .filter_map(|item| item.blob.as_ref())
+        .map(|blob| blob.sha256.trim().to_ascii_lowercase())
+        .filter(|sha| !sha.is_empty())
+        .collect::<std::collections::BTreeSet<String>>()
+        .into_iter()
+        .collect();
+    let mut known = HashSet::new();
+    for chunk in shas.chunks(SHA_CHUNK) {
+        for model in artifact::Entity::find()
+            .filter(artifact::Column::Kind.eq(ARTIFACT_KIND_RUSTUP_FILE))
+            .filter(artifact::Column::Sha256.is_in(chunk.to_vec()))
+            .all(txn)
+            .await
+            .map_err(map_db_error)?
+        {
+            known.insert(model.sha256.trim().to_ascii_lowercase());
+        }
+    }
+    Ok(known)
+}
+
+/// 矩阵行的唯一键：(snapshot_id, host_triple, target_triple, component_name)。
+type MatrixKey = (i64, String, String, String);
+
+fn matrix_key(snapshot_id: i64, entry: &RustupSnapshotBundleMatrixEntry) -> MatrixKey {
+    (
+        snapshot_id,
+        entry.host_triple.clone(),
+        entry.target_triple.clone(),
+        entry.component_name.clone(),
+    )
+}
+
+/// 预取本次导入涉及的既有矩阵行。
+async fn preload_matrix<C: ConnectionTrait>(
+    txn: &C,
+    records: &[RustupRepositoryV2MatrixEntryRecord],
+    snapshot_ids: &BTreeMap<String, i64>,
+) -> Result<HashMap<MatrixKey, rustup_target_matrix::Model>, AppError> {
+    let mut map = HashMap::new();
+    let snapshot_id_list: Vec<i64> = snapshot_ids
+        .values()
+        .copied()
+        .collect::<std::collections::BTreeSet<i64>>()
+        .into_iter()
+        .collect();
+    if snapshot_id_list.is_empty() || records.is_empty() {
+        return Ok(map);
+    }
+    for chunk in snapshot_id_list.chunks(SNAPSHOT_CHUNK) {
+        for model in rustup_target_matrix::Entity::find()
+            .filter(rustup_target_matrix::Column::SnapshotId.is_in(chunk.to_vec()))
+            .all(txn)
+            .await
+            .map_err(map_db_error)?
+        {
+            map.insert(
+                (
+                    model.snapshot_id,
+                    model.host_triple.clone(),
+                    model.target_triple.clone(),
+                    model.component_name.clone(),
+                ),
+                model,
+            );
+        }
+    }
+    Ok(map)
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn upsert_bundle_package_file<C: ConnectionTrait>(
     txn: &C,
@@ -156,15 +300,11 @@ async fn upsert_bundle_package_file<C: ConnectionTrait>(
     snapshot_version: &str,
     file: &RustupSnapshotBundleFile,
     blob: Option<&StoredObject>,
+    existing: Option<rustup_package_file::Model>,
+    known_artifacts: &mut HashSet<String>,
     stats: &mut ImportStats,
     now: DateTime<FixedOffset>,
-) -> Result<(), AppError> {
-    let existing = rustup_package_file::Entity::find()
-        .filter(rustup_package_file::Column::SnapshotId.eq(snapshot_id))
-        .filter(rustup_package_file::Column::UpstreamUrl.eq(file.upstream_url.as_str()))
-        .one(txn)
-        .await
-        .map_err(map_db_error)?;
+) -> Result<Option<rustup_package_file::Model>, AppError> {
     if let Some(model) = &existing {
         let bundle_sha = normalize_hash(file.sha256.as_deref());
         let existing_sha = normalize_hash(model.sha256.as_deref());
@@ -177,52 +317,49 @@ async fn upsert_bundle_package_file<C: ConnectionTrait>(
                 upstream_url = %file.upstream_url,
                 "rustup 导入跳过内容冲突文件"
             );
-            return Ok(());
+            return Ok(None);
         }
         if is_reusable_downloaded_file_async(model.clone(), file.clone(), storage.clone()).await {
             let mut active = package_file_active(Some(model), file, None, now);
             active.snapshot_id = Set(snapshot_id);
-            active.update(txn).await.map_err(map_db_error)?;
+            let updated = active.update(txn).await.map_err(map_db_error)?;
             stats.reused_files += 1;
             stats.updated_metadata += 1;
-            return Ok(());
+            return Ok(Some(updated));
         }
     }
-    match blob {
+    let stored_model = match blob {
         Some(stored) => {
             let mut active = package_file_active(existing.as_ref(), file, Some(stored), now);
             active.snapshot_id = Set(snapshot_id);
-            match &existing {
+            let model = match &existing {
                 Some(_) => {
-                    active.update(txn).await.map_err(map_db_error)?;
+                    let updated = active.update(txn).await.map_err(map_db_error)?;
                     stats.updated_metadata += 1;
+                    updated
                 }
-                None => {
-                    active.insert(txn).await.map_err(map_db_error)?;
-                }
-            }
+                None => active.insert(txn).await.map_err(map_db_error)?,
+            };
             register_imported_artifact(
                 txn,
                 Some(file.package_name.as_str()),
                 Some(snapshot_version),
                 &file.file_name,
                 stored,
+                known_artifacts,
                 now,
             )
             .await?;
             stats.imported_files += 1;
+            model
         }
         None => {
             let mut active = package_file_active(existing.as_ref(), file, None, now);
             active.snapshot_id = Set(snapshot_id);
-            match &existing {
-                Some(_) => {
-                    active.update(txn).await.map_err(map_db_error)?;
-                }
-                None => {
-                    active.insert(txn).await.map_err(map_db_error)?;
-                }
-            }
+            let model = match &existing {
+                Some(_) => active.update(txn).await.map_err(map_db_error)?,
+                None => active.insert(txn).await.map_err(map_db_error)?,
+            };
             let downloaded = existing
                 .as_ref()
                 .is_some_and(|model| model.status == PACKAGE_FILE_STATUS_DOWNLOADED);
@@ -232,31 +369,26 @@ async fn upsert_bundle_package_file<C: ConnectionTrait>(
                 stats.metadata_only_files += 1;
             }
             stats.updated_metadata += 1;
+            model
         }
-    }
-    Ok(())
+    };
+    Ok(Some(stored_model))
 }
 
 /// 在调用方事务内登记 rustup 制品。
+///
+/// `known_artifacts` 是调用方预取的既有摘要集合，命中即跳过，避免逐条查询。
 async fn register_imported_artifact<C: ConnectionTrait>(
     txn: &C,
     package_name: Option<&str>,
     package_version: Option<&str>,
     file_name: &str,
     stored: &StoredObject,
+    known_artifacts: &mut HashSet<String>,
     now: DateTime<FixedOffset>,
 ) -> Result<(), AppError> {
     let sha256 = stored.sha256.trim().to_ascii_lowercase();
-    if sha256.is_empty() {
-        return Ok(());
-    }
-    let existing = artifact::Entity::find()
-        .filter(artifact::Column::Kind.eq(ARTIFACT_KIND_RUSTUP_FILE))
-        .filter(artifact::Column::Sha256.eq(sha256.as_str()))
-        .one(txn)
-        .await
-        .map_err(map_db_error)?;
-    if existing.is_some() {
+    if sha256.is_empty() || known_artifacts.contains(&sha256) {
         return Ok(());
     }
     let active = artifact::ActiveModel {
@@ -267,13 +399,14 @@ async fn register_imported_artifact<C: ConnectionTrait>(
         file_name: Set(file_name.to_owned()),
         storage_path: Set(normalize_storage_path(&stored.relative_path)),
         size_bytes: Set(stored.size as i64),
-        sha256: Set(sha256),
+        sha256: Set(sha256.clone()),
         content_type: Set(Some(RUSTUP_CONTENT_TYPE.to_owned())),
         created_at: Set(now),
         updated_at: Set(now),
         ..Default::default()
     };
     active.insert(txn).await.map_err(map_db_error)?;
+    known_artifacts.insert(sha256);
     Ok(())
 }
 
@@ -281,25 +414,19 @@ async fn upsert_bundle_matrix_entry<C: ConnectionTrait>(
     txn: &C,
     snapshot_id: i64,
     entry: &RustupSnapshotBundleMatrixEntry,
+    existing: Option<rustup_target_matrix::Model>,
     stats: &mut ImportStats,
     now: DateTime<FixedOffset>,
-) -> Result<(), AppError> {
-    let existing = rustup_target_matrix::Entity::find()
-        .filter(rustup_target_matrix::Column::SnapshotId.eq(snapshot_id))
-        .filter(rustup_target_matrix::Column::HostTriple.eq(entry.host_triple.as_str()))
-        .filter(rustup_target_matrix::Column::TargetTriple.eq(entry.target_triple.as_str()))
-        .filter(rustup_target_matrix::Column::ComponentName.eq(entry.component_name.as_str()))
-        .one(txn)
-        .await
-        .map_err(map_db_error)?;
+) -> Result<Option<rustup_target_matrix::Model>, AppError> {
     match existing {
         Some(model) => {
             let mut active: rustup_target_matrix::ActiveModel = model.into();
             active.component_kind = Set(entry.component_kind.clone());
             active.available = Set(entry.available.unwrap_or(false));
             active.updated_at = Set(now);
-            active.update(txn).await.map_err(map_db_error)?;
+            let updated = active.update(txn).await.map_err(map_db_error)?;
             stats.updated_metadata += 1;
+            Ok(Some(updated))
         }
         None => {
             let active = rustup_target_matrix::ActiveModel {
@@ -313,10 +440,10 @@ async fn upsert_bundle_matrix_entry<C: ConnectionTrait>(
                 updated_at: Set(now),
                 ..Default::default()
             };
-            active.insert(txn).await.map_err(map_db_error)?;
+            let inserted = active.insert(txn).await.map_err(map_db_error)?;
+            Ok(Some(inserted))
         }
     }
-    Ok(())
 }
 
 async fn upsert_release_catalog<C: ConnectionTrait>(
@@ -324,6 +451,32 @@ async fn upsert_release_catalog<C: ConnectionTrait>(
     entries: &[RustupReleaseCatalogEntryRecord],
     now: DateTime<FixedOffset>,
 ) -> Result<(), AppError> {
+    // 整批取回已有发布目录与快照，避免逐条查询（N+1）。
+    let versions: Vec<String> = entries
+        .iter()
+        .map(|entry| entry.version.trim().to_owned())
+        .filter(|version| !version.is_empty())
+        .collect();
+    let mut existing: HashMap<String, rustup_release_version::Model> = HashMap::new();
+    let mut manifest_by_version: HashMap<String, Option<String>> = HashMap::new();
+    if !versions.is_empty() {
+        for model in rustup_release_version::Entity::find()
+            .filter(rustup_release_version::Column::Version.is_in(versions.clone()))
+            .all(txn)
+            .await
+            .map_err(map_db_error)?
+        {
+            existing.insert(model.version.clone(), model);
+        }
+        for model in rustup_snapshot::Entity::find()
+            .filter(rustup_snapshot::Column::Version.is_in(versions))
+            .all(txn)
+            .await
+            .map_err(map_db_error)?
+        {
+            manifest_by_version.insert(model.version.clone(), model.manifest_path);
+        }
+    }
     for entry in entries {
         let version = entry.version.trim();
         if version.is_empty() {
@@ -332,17 +485,10 @@ async fn upsert_release_catalog<C: ConnectionTrait>(
                 "rustup 仓库发布目录条目不合法",
             ));
         }
-        let existing = rustup_release_version::Entity::find()
-            .filter(rustup_release_version::Column::Version.eq(version))
-            .one(txn)
-            .await
-            .map_err(map_db_error)?;
-        let imported_manifest = rustup_snapshot::Entity::find()
-            .filter(rustup_snapshot::Column::Version.eq(version))
-            .one(txn)
-            .await
-            .map_err(map_db_error)?
-            .and_then(|model| model.manifest_path)
+        let imported_manifest = manifest_by_version
+            .get(version)
+            .cloned()
+            .flatten()
             .and_then(|value| trim_to_none(Some(value.as_str())));
         let manifest_path = imported_manifest
             .or_else(|| trim_to_none(Some(entry.manifest_path.as_str())))
@@ -351,7 +497,7 @@ async fn upsert_release_catalog<C: ConnectionTrait>(
             .unwrap_or_else(|| VERSION_CHANNEL.to_owned());
         let source =
             trim_to_none(Some(entry.source.as_str())).unwrap_or_else(|| "import".to_owned());
-        match existing {
+        match existing.get(version).cloned() {
             Some(model) => {
                 let mut active: rustup_release_version::ActiveModel = model.into();
                 active.channel = Set(channel);
@@ -361,7 +507,8 @@ async fn upsert_release_catalog<C: ConnectionTrait>(
                 active.available = Set(entry.available);
                 active.source = Set(source);
                 active.updated_at = Set(now);
-                active.update(txn).await.map_err(map_db_error)?;
+                let model = active.update(txn).await.map_err(map_db_error)?;
+                existing.insert(model.version.clone(), model);
             }
             None => {
                 let active = rustup_release_version::ActiveModel {
@@ -376,7 +523,8 @@ async fn upsert_release_catalog<C: ConnectionTrait>(
                     updated_at: Set(now),
                     ..Default::default()
                 };
-                active.insert(txn).await.map_err(map_db_error)?;
+                let model = active.insert(txn).await.map_err(map_db_error)?;
+                existing.insert(model.version.clone(), model);
             }
         }
     }
@@ -388,6 +536,32 @@ async fn upsert_channel_pointers<C: ConnectionTrait>(
     entries: &[RustupChannelPointerEntryRecord],
     now: DateTime<FixedOffset>,
 ) -> Result<(), AppError> {
+    // 整批取回快照与已有指针，避免逐条查询（N+1）。
+    let versions: Vec<String> = entries
+        .iter()
+        .map(|entry| entry.version.trim().to_owned())
+        .filter(|version| !version.is_empty())
+        .collect();
+    let mut snapshots: HashMap<String, rustup_snapshot::Model> = HashMap::new();
+    if !versions.is_empty() {
+        for model in rustup_snapshot::Entity::find()
+            .filter(rustup_snapshot::Column::Version.is_in(versions))
+            .order_by_asc(rustup_snapshot::Column::Id)
+            .all(txn)
+            .await
+            .map_err(map_db_error)?
+        {
+            snapshots.entry(model.version.clone()).or_insert(model);
+        }
+    }
+    let mut existing: HashMap<String, rustup_channel_pointer::Model> = HashMap::new();
+    for model in rustup_channel_pointer::Entity::find()
+        .all(txn)
+        .await
+        .map_err(map_db_error)?
+    {
+        existing.insert(model.channel.clone(), model);
+    }
     for entry in entries {
         if entry.channel.trim().is_empty() || entry.version.trim().is_empty() {
             return Err(AppError::with_message(
@@ -395,24 +569,14 @@ async fn upsert_channel_pointers<C: ConnectionTrait>(
                 "rustup 仓库 channel 指针条目不合法",
             ));
         }
-        let snapshot = rustup_snapshot::Entity::find()
-            .filter(rustup_snapshot::Column::Version.eq(entry.version.trim()))
-            .one(txn)
-            .await
-            .map_err(map_db_error)?;
-        let Some(snapshot) = snapshot else {
+        let Some(snapshot) = snapshots.get(entry.version.trim()).cloned() else {
             return Err(AppError::with_message(
                 ErrorCode::RustupRepositoryChannelPointerSnapshotMissing,
                 "rustup 仓库 channel 指针缺少对应快照",
             ));
         };
         let channel = normalize_supported_channel(&entry.channel)?;
-        let existing = rustup_channel_pointer::Entity::find()
-            .filter(rustup_channel_pointer::Column::Channel.eq(channel.as_str()))
-            .one(txn)
-            .await
-            .map_err(map_db_error)?;
-        match existing {
+        match existing.get(channel.as_str()).cloned() {
             Some(model)
                 if crate::channel_service::version_is_newer(&model.version, &snapshot.version) =>
             {
@@ -433,11 +597,12 @@ async fn upsert_channel_pointers<C: ConnectionTrait>(
                 active.manifest_path = Set(snapshot.manifest_path.clone());
                 active.description = Set(entry.description.clone());
                 active.updated_at = Set(now);
-                active.update(txn).await.map_err(map_db_error)?;
+                let model = active.update(txn).await.map_err(map_db_error)?;
+                existing.insert(model.channel.clone(), model);
             }
             None => {
                 let active = rustup_channel_pointer::ActiveModel {
-                    channel: Set(channel),
+                    channel: Set(channel.clone()),
                     version: Set(snapshot.version.clone()),
                     snapshot_id: Set(snapshot.id),
                     status: Set(entry.status),
@@ -447,7 +612,8 @@ async fn upsert_channel_pointers<C: ConnectionTrait>(
                     updated_at: Set(now),
                     ..Default::default()
                 };
-                active.insert(txn).await.map_err(map_db_error)?;
+                let model = active.insert(txn).await.map_err(map_db_error)?;
+                existing.insert(model.channel.clone(), model);
             }
         }
     }
