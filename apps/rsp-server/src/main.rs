@@ -73,19 +73,14 @@ async fn serve(config: Config, overrides: &ConfigOverrides) -> Result<(), String
     let addr = format!("{}:{}", config.server.host, config.server.port);
     let shutdown_timeout = std::time::Duration::from_millis(config.server.shutdown_timeout_ms);
 
-    let state = match rsp_infra::connect(&config).await {
-        Ok(database) => {
-            let applied = rsp_infra::run_migrations(&database)
-                .await
-                .map_err(|error| format!("执行数据库迁移失败: {error}"))?;
-            tracing::info!(applied, "数据库迁移完成");
-            AppState::with_database(config, database)
-        }
-        Err(error) => {
-            tracing::error!(%error, "数据库连接失败，业务接口将返回内部错误");
-            AppState::new(config)
-        }
-    };
+    let database = rsp_infra::connect(&config)
+        .await
+        .map_err(|error| format!("数据库连接失败: {error}"))?;
+    let applied = rsp_infra::run_migrations(&database)
+        .await
+        .map_err(|error| format!("执行数据库迁移失败: {error}"))?;
+    tracing::info!(applied, "数据库迁移完成");
+    let state = AppState::with_database(config, database);
 
     let state = match rsp_api::install_proxy_presets(state).await {
         Ok(state) => state,

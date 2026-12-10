@@ -466,11 +466,14 @@ impl CargoRepositoryExportService {
     }
 
     /// 申请导出容量租约，租约在导出结束时释放。
-    fn acquire_capacity(&self, estimated_bytes: i64) -> Result<ExportCapacityLease, AppError> {
+    async fn acquire_capacity(
+        &self,
+        estimated_bytes: i64,
+    ) -> Result<ExportCapacityLease, AppError> {
         let export_dir = self
             .storage
             .resolve(Path::new(rsp_infra::storage::retention::EXPORT_DIRECTORY))?;
-        self.capacity.acquire(&export_dir, estimated_bytes)
+        self.capacity.acquire(&export_dir, estimated_bytes).await
     }
 
     /// 按筛选条件生成 v2 仓库包。
@@ -517,7 +520,7 @@ impl CargoRepositoryExportService {
             .fold(EXPORT_METADATA_RESERVE_BYTES, |total, entry| {
                 total.saturating_add(entry.crate_entry.size_bytes)
             });
-        let lease = self.acquire_capacity(estimated_bytes)?;
+        let lease = self.acquire_capacity(estimated_bytes).await?;
         let file_name = bundle_file_name(&registry_code, Utc::now());
         let relative_path = format!("exports/{file_name}");
         let crate_count = entries.len() as i32;
@@ -601,7 +604,7 @@ impl CargoRepositoryExportService {
             .fold(EXPORT_METADATA_RESERVE_BYTES, |total, entry| {
                 total.saturating_add(entry.crate_entry.size_bytes)
             });
-        let lease = self.acquire_capacity(estimated_bytes)?;
+        let lease = self.acquire_capacity(estimated_bytes).await?;
         let prefix = bundle_prefix(&registry_code, Utc::now());
         let storage = self.storage.clone();
         let written = {
@@ -654,13 +657,25 @@ impl CargoRepositoryExportService {
         if files.is_empty() {
             return Err(AppError::new(ErrorCode::CargoRepositoryPackEmpty));
         }
+        let file_paths: Vec<PathBuf> = files.iter().map(|(_, path)| path.clone()).collect();
+        let lengths = tokio::task::spawn_blocking(move || {
+            file_paths
+                .iter()
+                .map(|path| {
+                    std::fs::metadata(path)
+                        .map(|meta| meta.len())
+                        .map_err(io_error)
+                })
+                .collect::<Result<Vec<u64>, AppError>>()
+        })
+        .await
+        .map_err(join_error)??;
         let mut estimated_bytes = EXPORT_METADATA_RESERVE_BYTES;
-        for (_, path) in &files {
-            let len = std::fs::metadata(path).map_err(io_error)?.len();
+        for len in lengths {
             estimated_bytes =
                 estimated_bytes.saturating_add(i64::try_from(len).unwrap_or(i64::MAX));
         }
-        let lease = self.acquire_capacity(estimated_bytes)?;
+        let lease = self.acquire_capacity(estimated_bytes).await?;
         let storage = self.storage.clone();
         let registry = registry_code.clone();
         let result = tokio::task::spawn_blocking(move || pack_bundle(&storage, &registry, files))

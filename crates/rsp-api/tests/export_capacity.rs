@@ -138,6 +138,7 @@ async fn export_rejects_when_concurrency_limit_is_reached() {
     let lease = state
         .export_capacity()
         .acquire(&export_dir, 1)
+        .await
         .expect("首次申请容量租约应成功");
     let response = server(Arc::clone(&state))
         .get("/api/rustup-repositories/rustup/export")

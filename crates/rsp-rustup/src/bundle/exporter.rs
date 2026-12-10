@@ -110,12 +110,12 @@ impl RustupRepositoryExportService {
     }
 
     /// 申请导出容量租约，租约在导出结束时释放。
-    fn acquire_capacity(
+    async fn acquire_capacity(
         &self,
         estimated_bytes: i64,
     ) -> Result<rsp_infra::storage::ExportCapacityLease, AppError> {
         let export_dir = self.storage.resolve(Path::new(EXPORT_DIRECTORY))?;
-        self.capacity.acquire(&export_dir, estimated_bytes)
+        self.capacity.acquire(&export_dir, estimated_bytes).await
     }
 
     /// 导出单卷 tar 包。
@@ -136,7 +136,7 @@ impl RustupRepositoryExportService {
         F: FnMut(i64, i64) + Send + 'static,
     {
         let plan = self.planner.build_plan(selection).await?;
-        let lease = self.acquire_capacity(plan.estimated_bytes)?;
+        let lease = self.acquire_capacity(plan.estimated_bytes).await?;
         let storage = self.storage.clone();
         let result =
             tokio::task::spawn_blocking(move || write_export(&storage, plan, None, &mut progress))
@@ -170,7 +170,7 @@ impl RustupRepositoryExportService {
         let downloaded_only = selection
             .map(|value| value.downloaded_only != Some(false))
             .unwrap_or(true);
-        let lease = self.acquire_capacity(plan.estimated_bytes)?;
+        let lease = self.acquire_capacity(plan.estimated_bytes).await?;
         let storage = self.storage.clone();
         let result = tokio::task::spawn_blocking(move || {
             write_export(&storage, plan, Some(max_volume_size_bytes), &mut progress)

@@ -182,11 +182,12 @@ impl RustupRepositoryV2Importer {
     /// 导入前检查目标磁盘可用空间。
     ///
     /// 包里是压缩过的 tar，落盘后是解压后的 blob，峰值按安全系数放大估算。
-    fn ensure_capacity(&self, expected_bytes: i64) -> Result<(), AppError> {
+    async fn ensure_capacity(&self, expected_bytes: i64) -> Result<(), AppError> {
         let Some(config) = self.capacity.as_ref() else {
             return Ok(());
         };
         rsp_infra::storage::ensure_import_capacity(&self.storage.root(), expected_bytes, config)
+            .await
     }
 
     /// 导入单卷 v2 包。
@@ -199,10 +200,15 @@ impl RustupRepositoryV2Importer {
         path: PathBuf,
         selection: Option<RustupRepositoryImportSelection>,
     ) -> Result<Vec<RustupSnapshotImportResponse>, AppError> {
-        let declared_bytes = std::fs::metadata(&path)
-            .map(|metadata| i64::try_from(metadata.len()).unwrap_or(i64::MAX))
-            .unwrap_or(0);
-        self.ensure_capacity(declared_bytes)?;
+        let path_for_metadata = path.clone();
+        let declared_bytes = tokio::task::spawn_blocking(move || {
+            std::fs::metadata(&path_for_metadata)
+                .map(|metadata| i64::try_from(metadata.len()).unwrap_or(i64::MAX))
+                .map_err(|error| AppError::new(ErrorCode::InternalError).with_source(error))
+        })
+        .await
+        .map_err(|error| AppError::new(ErrorCode::InternalError).with_source(error))??;
+        self.ensure_capacity(declared_bytes).await?;
         let storage = self.storage.clone();
         let parse_selection = selection.clone();
         let (plan, _) = tokio::task::spawn_blocking(move || {
@@ -260,14 +266,24 @@ impl RustupRepositoryV2Importer {
                 "rustup 仓库多卷导入缺少卷文件",
             ));
         }
-        let volume_bytes = volume_paths.iter().fold(0_i64, |sum, (_, path)| {
-            sum.saturating_add(
-                std::fs::metadata(path)
-                    .map(|metadata| i64::try_from(metadata.len()).unwrap_or(i64::MAX))
-                    .unwrap_or(0),
-            )
-        });
-        self.ensure_capacity(volume_bytes)?;
+        let paths_for_metadata: Vec<PathBuf> =
+            volume_paths.iter().map(|(_, path)| path.clone()).collect();
+        let lengths = tokio::task::spawn_blocking(move || {
+            paths_for_metadata
+                .iter()
+                .map(|path| {
+                    std::fs::metadata(path)
+                        .map(|metadata| i64::try_from(metadata.len()).unwrap_or(i64::MAX))
+                        .map_err(|error| AppError::new(ErrorCode::InternalError).with_source(error))
+                })
+                .collect::<Result<Vec<i64>, AppError>>()
+        })
+        .await
+        .map_err(|error| AppError::new(ErrorCode::InternalError).with_source(error))??;
+        let volume_bytes = lengths
+            .into_iter()
+            .fold(0_i64, |sum, len| sum.saturating_add(len));
+        self.ensure_capacity(volume_bytes).await?;
         let storage = self.storage.clone();
         let parse_selection = selection.clone();
         let plans = tokio::task::spawn_blocking(move || {

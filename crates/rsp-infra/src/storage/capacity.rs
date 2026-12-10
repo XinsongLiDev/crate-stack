@@ -37,12 +37,14 @@ impl ExportCapacityGuard {
         Self::new(config.export_capacity.clone())
     }
 
-    /// 申请一次导出容量租约。
+    /// 异步申请一次导出容量租约。
     ///
-    /// 先尝试获取并发许可，失败返回 `EXPORT_CAPACITY_BUSY`；再创建导出目录并读取可用空间，
-    /// 不足以容纳「预计字节数 × 安全系数 + 最小保留空间 + 已预留字节数」时返回
-    /// `EXPORT_CAPACITY_INSUFFICIENT`。租约释放时归还许可与预留字节数。
-    pub fn acquire(
+    /// 先尝试获取并发许可，失败返回 `EXPORT_CAPACITY_BUSY`；再在 blocking 线程中创建导出目录
+    /// 并读取可用空间，不足以容纳「预计字节数 × 安全系数 + 最小保留空间 + 已预留字节数」时
+    /// 返回 `EXPORT_CAPACITY_INSUFFICIENT`。租约释放时归还许可与预留字节数。
+    ///
+    /// 阻塞的 `std::fs` 与 `statvfs` 必须放在 `spawn_blocking` 中，禁止在 async 任务里直接调用。
+    pub async fn acquire(
         self: &Arc<Self>,
         export_dir: &Path,
         estimated_bytes: i64,
@@ -52,12 +54,17 @@ impl ExportCapacityGuard {
             .clone()
             .try_acquire_owned()
             .map_err(|_| AppError::new(ErrorCode::ExportCapacityBusy))?;
-        let created = std::fs::create_dir_all(export_dir);
-        if let Err(error) = created {
-            tracing::error!(path = %export_dir.display(), %error, "创建导出目录失败");
-            return Err(AppError::new(ErrorCode::InternalError).with_source(error));
-        }
-        let usable_bytes = usable_space(export_dir)?;
+        let export_dir = export_dir.to_path_buf();
+        let usable_bytes = tokio::task::spawn_blocking(move || {
+            let created = std::fs::create_dir_all(&export_dir);
+            if let Err(error) = created {
+                tracing::error!(path = %export_dir.display(), %error, "创建导出目录失败");
+                return Err(AppError::new(ErrorCode::InternalError).with_source(error));
+            }
+            usable_space(&export_dir)
+        })
+        .await
+        .map_err(|error| AppError::new(ErrorCode::InternalError).with_source(error))??;
         let reserved = self.reserve(usable_bytes, estimated_bytes)?;
         Ok(ExportCapacityLease {
             guard: Arc::clone(self),
@@ -203,7 +210,7 @@ pub fn filesystem_space(_directory: &Path) -> Result<FilesystemSpace, AppError> 
 ///
 /// 与 `ExportCapacityGuard::acquire` 的区别：本函数不占用并发许可，也不做预留，
 /// 只做一次只读探测；目录不存在时会先创建（与存储根目录初始化行为一致）。
-pub fn ensure_import_capacity(
+pub async fn ensure_import_capacity(
     directory: &Path,
     expected_bytes: i64,
     config: &ImportCapacityConfig,
@@ -211,11 +218,17 @@ pub fn ensure_import_capacity(
     if !config.enabled {
         return Ok(());
     }
-    if let Err(error) = std::fs::create_dir_all(directory) {
-        tracing::error!(path = %directory.display(), %error, "创建导入目录失败");
-        return Err(AppError::new(ErrorCode::InternalError).with_source(error));
-    }
-    let space = filesystem_space(directory)?;
+    let directory = directory.to_path_buf();
+    let warn_directory = directory.clone();
+    let space = tokio::task::spawn_blocking(move || {
+        if let Err(error) = std::fs::create_dir_all(&directory) {
+            tracing::error!(path = %directory.display(), %error, "创建导入目录失败");
+            return Err(AppError::new(ErrorCode::InternalError).with_source(error));
+        }
+        filesystem_space(&directory)
+    })
+    .await
+    .map_err(|error| AppError::new(ErrorCode::InternalError).with_source(error))??;
     if space.total_bytes == 0 {
         // 非 Unix 平台读不到容量，视为未知，放行。
         return Ok(());
@@ -223,7 +236,7 @@ pub fn ensure_import_capacity(
     let required = required_import_bytes(expected_bytes, config);
     if space.available_bytes < required {
         tracing::warn!(
-            path = %directory.display(),
+            path = %warn_directory.display(),
             available_bytes = space.available_bytes,
             required_bytes = required,
             "导入目标磁盘可用空间不足"
@@ -278,24 +291,30 @@ mod tests {
         }
     }
 
-    #[test]
-    fn acquire_rejects_concurrent_jobs() {
+    #[tokio::test]
+    async fn acquire_rejects_concurrent_jobs() {
         let guard = ExportCapacityGuard::new(config(0, 1));
         let dir = temp_dir("busy");
-        let lease = guard.acquire(&dir, 1024).expect("首次申请应成功");
-        let busy = guard.acquire(&dir, 1024).expect_err("并发申请应被拒绝");
+        let lease = guard.acquire(&dir, 1024).await.expect("首次申请应成功");
+        let busy = guard
+            .acquire(&dir, 1024)
+            .await
+            .expect_err("并发申请应被拒绝");
         assert_eq!(busy.code(), ErrorCode::ExportCapacityBusy);
         drop(lease);
-        let again = guard.acquire(&dir, 1024).expect("释放后应可再次申请");
+        let again = guard.acquire(&dir, 1024).await.expect("释放后应可再次申请");
         assert_eq!(again.reserved_bytes(), 1024);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    #[test]
-    fn acquire_rejects_insufficient_space() {
+    #[tokio::test]
+    async fn acquire_rejects_insufficient_space() {
         let guard = ExportCapacityGuard::new(config(i64::MAX / 2, 1));
         let dir = temp_dir("insufficient");
-        let error = guard.acquire(&dir, 1024).expect_err("保留空间过大时应拒绝");
+        let error = guard
+            .acquire(&dir, 1024)
+            .await
+            .expect_err("保留空间过大时应拒绝");
         assert_eq!(error.code(), ErrorCode::ExportCapacityInsufficient);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -311,27 +330,31 @@ mod tests {
         assert_eq!(required_import_bytes(0, &config), 100);
     }
 
-    #[test]
-    fn ensure_import_capacity_skips_when_disabled() {
+    #[tokio::test]
+    async fn ensure_import_capacity_skips_when_disabled() {
         let config = ImportCapacityConfig {
             enabled: false,
             min_free_bytes: i64::MAX,
             safety_factor: 1.0,
         };
         let dir = temp_dir("import-disabled");
-        ensure_import_capacity(&dir, i64::MAX, &config).expect("关闭预检时应直接放行");
+        ensure_import_capacity(&dir, i64::MAX, &config)
+            .await
+            .expect("关闭预检时应直接放行");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    #[test]
-    fn ensure_import_capacity_rejects_insufficient_space() {
+    #[tokio::test]
+    async fn ensure_import_capacity_rejects_insufficient_space() {
         let config = ImportCapacityConfig {
             enabled: true,
             min_free_bytes: i64::MAX / 2,
             safety_factor: 1.0,
         };
         let dir = temp_dir("import-insufficient");
-        let error = ensure_import_capacity(&dir, 1024, &config).expect_err("保留空间过大时应拒绝");
+        let error = ensure_import_capacity(&dir, 1024, &config)
+            .await
+            .expect_err("保留空间过大时应拒绝");
         assert_eq!(error.code(), ErrorCode::ImportCapacityInsufficient);
         let _ = std::fs::remove_dir_all(&dir);
     }

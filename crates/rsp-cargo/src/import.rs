@@ -300,11 +300,12 @@ impl CargoRepositoryImportService {
     ///
     /// 只做只读探测，不占并发许可：导入是「边解压边落盘」的过程，
     /// 峰值占用约为包体积乘以配置里的安全系数。
-    fn ensure_capacity(&self, expected_bytes: i64) -> Result<(), AppError> {
+    async fn ensure_capacity(&self, expected_bytes: i64) -> Result<(), AppError> {
         let Some(config) = self.capacity.as_ref() else {
             return Ok(());
         };
         rsp_infra::storage::ensure_import_capacity(&self.storage.root(), expected_bytes, config)
+            .await
     }
 
     /// 注入导入进度回调，每完成一批入库回调一次。
@@ -340,7 +341,7 @@ impl CargoRepositoryImportService {
             .crates
             .iter()
             .fold(0_i64, |sum, item| sum.saturating_add(item.size_bytes));
-        self.ensure_capacity(declared_bytes)?;
+        self.ensure_capacity(declared_bytes).await?;
         let (prepared, skipped_entries) = {
             let storage = self.storage.clone();
             let parsed = parsed.clone();
@@ -404,7 +405,7 @@ impl CargoRepositoryImportService {
             .volumes
             .iter()
             .fold(0_i64, |sum, volume| sum.saturating_add(volume.size_bytes));
-        self.ensure_capacity(declared_bytes)?;
+        self.ensure_capacity(declared_bytes).await?;
         let registry = resolve_registry_code(registry_code, &manifest.repository_code)?;
         let mut merged = CargoRepositoryBundleManifest {
             format: CARGO_REPOSITORY_V2_FORMAT.to_owned(),
