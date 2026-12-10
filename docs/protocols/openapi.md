@@ -2,7 +2,7 @@
 
 ## 本文档回答什么
 
-OpenAPI 文档从哪里来、包含哪些端点、如何访问 Swagger UI，以及新增端点时必须同步做什么。
+OpenAPI 文档从哪里来、包含哪些端点、如何访问 Swagger UI、Web 管理端如何内网查看接口文档，以及新增端点时必须同步做什么。
 
 ## 端点
 
@@ -17,6 +17,29 @@ OpenAPI 文档从哪里来、包含哪些端点、如何访问 Swagger UI，以�
 （`ALWAYS_PUBLIC_PATTERNS`、`SUPER_ADMIN_PATTERNS`、`ANONYMOUS_PATTERNS` 均不覆盖），因此无需额外
 白名单即为公开端点。文档本身不含敏感数据；「Try it out」时由使用者自行在请求头填入管理端
 凭据（会话 Cookie 或共享令牌）或 Cargo 发布令牌。
+
+## Web 管理端入口
+
+Web 管理端的「系统 → 接口文档」（路由 `/system/api-docs`，`meta.level = 1`）提供两个标签页，
+数据全部来自本机后端，不依赖任何外网 CDN，因此在纯内网环境同样可用：
+
+| 标签页 | 数据来源 | 说明 |
+| --- | --- | --- |
+| 端点列表 | `GET /api/openapi.json` | 原生渲染 116 条路径（146 个操作）、22 个分组与 58 个组件 schema，支持按分组与关键字过滤；点击行打开抽屉查看参数、请求体与响应字段 |
+| Swagger UI | `GET /swagger-ui/` | 以同源 `iframe` 内嵌后端自带的 Swagger UI 5.32.6（资源随二进制内嵌），可直接「Try it out」 |
+
+页面顶部同时提供「打开 Swagger UI」「打开 JSON」与「复制文档地址」三个入口，便于把
+`/api/openapi.json` 直接贴进 Postman、Apifox 等工具导入。
+
+访问链路要求（两端同源，禁止跨域）：
+
+- 开发态：`web/vite.config.ts` 的 `server.proxy` 除 `VITE_APP_BASE_API` 外还直通 `/swagger-ui` 与
+  `/api`，三者都转发到 `VITE_APP_PROXY_TARGET`。缺少 `/swagger-ui` 时 Vite 的 SPA 回退会把它返回成
+  `index.html`，页面表现为「Swagger UI 打不开」；缺少 `/api` 时 Swagger UI 虽然加载出来，但
+  `swagger-initializer.js` 里写死的 `/api/openapi.json` 会拿到 `index.html`，界面提示文档加载失败。
+- 生产态：反向代理必须同时转发 `/api/` 与 `/swagger-ui`，配置见
+  [反向代理配置](../operations/reverse-proxy.md)。Swagger UI 首页用相对路径引用 `swagger-ui.css`、
+  `swagger-ui-bundle.js` 等资源，因此必须带尾斜杠访问 `/swagger-ui/`，否则静态资源会解析到站点根目录。
 
 ## 文档来源
 

@@ -117,6 +117,40 @@ server {
 
 Cargo 协议路径 `/api/cargo/{registryCode}/**` 已包含在 `location /api/` 内，无需单独配置。若要把 Cargo registry 暴露在独立域名（例如 `crates.example.com`），再加一个 `location /` 把请求转发到 `http://rsp_backend/api/cargo/` 的同款配置即可，四项关键开关必须重复写一遍，`location` 之间不继承。
 
+### Web 管理端使用 `/prod-api` 前缀时
+
+`web/.env.production` 的 `VITE_APP_BASE_API` 默认是 `/prod-api`，而后端真实前缀是 `/api`。上面的示例只转发 `/api/`，
+若原样部署，浏览器发出的 `/prod-api/...` 请求会落到 `location /` 被 SPA 回退成 `index.html`，表现为「所有接口都返回 HTML」。
+
+两种处置方式任选其一：
+
+1. 反向代理做前缀改写（保留前端的 `/prod-api` 配置）：
+
+~~~nginx
+location /prod-api/ {
+    rewrite ^/prod-api/(.*) /api/$1 break;
+    proxy_pass http://rsp_backend;
+    # 其余 proxy_* 开关与 location /api/ 完全一致，location 之间不继承
+    proxy_http_version 1.1;
+    proxy_set_header Connection "";
+    proxy_set_header Host              $host;
+    proxy_set_header X-Real-IP         $remote_addr;
+    proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_request_buffering off;
+    proxy_buffering         off;
+    proxy_connect_timeout   10s;
+    proxy_send_timeout      600s;
+    proxy_read_timeout      600s;
+}
+~~~
+
+2. 构建前把 `web/.env.production` 的 `VITE_APP_BASE_API` 改成 `/api`，与后端前缀一致，则上面的 `location /api/` 直接可用，无需改写。
+
+`location /swagger-ui` 必须带尾斜杠访问（`/swagger-ui/`）：Swagger UI 首页用相对路径引用
+`swagger-ui.css`、`swagger-ui-bundle.js` 等资源，去掉尾斜杠会让这些资源解析到站点根目录而 404。
+Web 管理端的「系统 → 接口文档」页已按带尾斜杠的地址内嵌，无需额外处理。
+
 ## 上传与下载链路校验
 
 配置完成后按顺序验证，任何一步不符就回到上表核对：

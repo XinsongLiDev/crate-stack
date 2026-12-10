@@ -15,7 +15,7 @@
 | HTTP | axios 1.21（统一封装在 `src/api/http.ts`） |
 | 国际化 | vue-i18n 11（中/英，`src/i18n/`） |
 | 主题 | Element Plus 深色主题 + 自有 `--app-*` CSS 变量（浅色/深色/跟随系统） |
-| 样式 | UnoCSS 66（`uno.config.ts`：主题令牌、语义色、117 个 shortcuts） |
+| 样式 | UnoCSS 66（`uno.config.ts`：主题令牌、语义色、121 个 shortcuts） |
 | 工具 | dayjs、nprogress、@vueuse/core |
 
 运行要求：Node 22.12+ 或 24。
@@ -38,9 +38,13 @@ npm run preview         # 预览构建产物
 | --- | --- | --- | --- |
 | 开发 | `VITE_APP_BASE_API` | `/dev-api` | 由 Vite 代理 rewrite 为 `/api` |
 | 开发 | `VITE_APP_PROXY_TARGET` | `http://localhost:8080` | 后端地址 |
+| 开发 | `/swagger-ui`、`/api` | 转发到同一 target | 直通后端内嵌的 Swagger UI 及其写死的 `/api/openapi.json`，不做前缀改写 |
 | 生产 | `VITE_APP_BASE_API` | `/prod-api` | 必须与后端同源反代 |
+| 生产 | `/swagger-ui` | 转发到后端 | 必须与 `/api/` 一起反代，否则「接口文档」页的 Swagger UI 标签页打不开 |
 
 禁止直连跨域；生产若需跨域请在后端显式配置 `[server.cors].allowed_origins` 白名单。
+
+`VITE_APP_BASE_API` 与后端真实前缀 `/api` 不同名时，反向代理必须做前缀改写（例如 `rewrite ^/prod-api/(.*) /api/$1 break;`），否则所有业务接口都会 404。
 
 ## 目录结构
 
@@ -58,7 +62,7 @@ src/views/       按业务域分目录的页面
 
 ## 样式（UnoCSS）
 
-- 所有样式来自 `uno.config.ts`：`theme` 里定义 px 间距刻度、圆角、阴影、`colors.app.*` / `colors.el.*` 语义色；`shortcuts` 里定义设计系统类（`page-card`、`section-bar`、`metric-card`、`tags-contextmenu` 等 117 个）。
+- 所有样式来自 `uno.config.ts`：`theme` 里定义 px 间距刻度、圆角、阴影、`colors.app.*` / `colors.el.*` 语义色；`shortcuts` 里定义设计系统类（`page-card`、`section-bar`、`metric-card`、`tags-contextmenu` 等 121 个）。
 - 页面模板直接用类名，**不要写 `<style>` / `<style scoped>`，也不要新建 `.scss` / `.css` 文件**。`src/styles/index.css` 只放 `:root` / `html.dark` 的 `--app-*` 令牌、基础 reset 与 Element Plus 全局覆盖。
 - 控件宽度与间距同样用类名，不要写静态 `style="..."`：宽度用 `w-full` / `w-[220px]` / `max-w-[420px]`，间距用 `mt-3` / `mb-3`，弹性布局用 `flex-1`。只有运行时算出的值（如右键菜单坐标）才用 `:style` 动态绑定。
 - 颜色一律用语义色（`text-app-muted`、`bg-app-surface`、`border-app-border`、`text-el-primary` 等），它们映射到 CSS 变量，深色模式自动生效。
@@ -81,7 +85,8 @@ src/views/       按业务域分目录的页面
 - 业务枚举一律使用稳定 `int code`，页面只按 `code` 判断；不同枚举即使用相同 code 也必须各自维护标签映射。
 - Cargo 协议接口（`/api/cargo/{registryCode}/**`）不包 `ApiResult`，token 是原始 `Authorization` 值而不是 `Bearer`：这类请求必须走 `rawAuthorization` 并设置 `skipErrorMessage`。
 - 下载接口返回二进制流，文件名从 `Content-Disposition` 解析；错误体无法解析时只提示 HTTP 状态码。
-- 每个请求自动携带 `X-Request-Id`；管理端鉴权走 `Authorization: Bearer <token>`（`localStorage` 键 `rust-rsp-admin-token`）。
+- 每个请求自动携带 `X-Request-Id`；管理端鉴权优先用 `POST /api/admin/session` 换来的同源 Cookie，未登录但本地存有共享令牌时才退回 `Authorization: Bearer <token>`（`localStorage` 键 `rust-rsp-admin-token`）。
+- 接口文档页 `/system/api-docs` 用 `src/api/docs.ts` 的 `fetchOpenApiDocument()` 拉取 `/api/openapi.json`（先走 `VITE_APP_BASE_API` 前缀，失败回退同源绝对路径），并用 `src/utils/openapi.ts` 做 schema 解析与端点分组；Swagger UI 标签页以同源 `iframe` 内嵌 `/swagger-ui/`，必须带尾斜杠。
 
 ## 约束
 
