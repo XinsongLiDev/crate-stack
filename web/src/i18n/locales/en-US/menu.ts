@@ -29,5 +29,6 @@ export default {
   'menu.memory': 'Memory & cache',
   'menu.storage': 'Local storage',
   'menu.logs': 'Runtime logs',
+  'menu.apiDocs': 'API docs',
   'menu.notFound': 'Page not found'
 };

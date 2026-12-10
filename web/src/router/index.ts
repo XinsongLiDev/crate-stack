@@ -208,6 +208,12 @@ export const constantRoutes: RouteRecordRaw[] = [
         name: 'SystemLogs',
         component: () => import('@/views/system/LogsPage.vue'),
         meta: { title: 'menu.logs', icon: 'Document', level: 1 }
+      },
+      {
+        path: 'api-docs',
+        name: 'SystemApiDocs',
+        component: () => import('@/views/system/ApiDocsPage.vue'),
+        meta: { title: 'menu.apiDocs', icon: 'Reading', level: 1 }
       }
     ]
   },

@@ -29,5 +29,6 @@ export default {
   'menu.memory': '内存与缓存',
   'menu.storage': '本地存储',
   'menu.logs': '运行日志',
+  'menu.apiDocs': '接口文档',
   'menu.notFound': '页面不存在'
 };

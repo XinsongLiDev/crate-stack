@@ -8,6 +8,7 @@ import { defineConfig, loadEnv } from 'vite';
  *
  * 开发态通过 dev server 代理转发到后端，生产态由同源反向代理托管，避免浏览器跨域。
  * 前端统一以 VITE_APP_BASE_API 作为前缀，代理负责把它改写为后端真实前缀 /api。
+ * 另外直通后端自带的 /swagger-ui（静态资源随二进制内嵌），让「接口文档」页能在开发态内嵌调试。
  */
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), '');
@@ -31,6 +32,17 @@ export default defineConfig(({ mode }) => {
           changeOrigin: true,
           ws: true,
           rewrite: (path: string) => path.replace(new RegExp('^' + baseApi), '/api')
+        },
+        // Swagger UI 由后端直接提供，路径无需改写；生产环境由反向代理转发同一前缀。
+        '/swagger-ui': {
+          target,
+          changeOrigin: true
+        },
+        // Swagger UI 的 swagger-initializer.js 用绝对路径 /api/openapi.json 拉取文档，
+        // 开发态必须把 /api 也转发到后端，否则该请求会命中 SPA 回退拿到 index.html。
+        '/api': {
+          target,
+          changeOrigin: true
         }
       }
     },

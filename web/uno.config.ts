@@ -289,6 +289,13 @@ export default defineConfig({
     'shortcut-grid': 'grid grid-cols-[repeat(auto-fit,minmax(150px,1fr))] gap-2.5',
     shortcut: 'justify-start h-11 !ml-0',
 
+    /* ===================== 接口文档 ===================== */
+    'docs-section': 'mt-3.5',
+    'docs-section-title': 'mb-1.5 text-xs font-600 text-app-title',
+    'docs-path': 'font-mono text-xs break-all',
+    'docs-frame':
+      'w-full h-[calc(100vh-340px)] min-h-[520px] border border-app-border rounded-md bg-app-surface',
+
     /* ===================== Vue 过渡类 ===================== */
     'fade-transform-enter-active': 'transition-all duration-200',
     'fade-transform-leave-active': 'transition-all duration-200',
