@@ -120,7 +120,7 @@ async fn create_requires_upstream_url() {
         .await;
     response.assert_status_bad_request();
     let body: Value = response.json();
-    assert_eq!(body["code"], "PROXY_REPOSITORY_URL_MISSING");
+    assert_eq!(body["code"], "40004");
 }
 
 #[tokio::test]
@@ -172,7 +172,7 @@ async fn create_duplicate_code_is_rejected() {
     // PROXY_REPOSITORY_CODE_EXISTS 为 409。
     response.assert_status_conflict();
     let body: Value = response.json();
-    assert_eq!(body["code"], "PROXY_REPOSITORY_CODE_EXISTS");
+    assert_eq!(body["code"], "40901");
 }
 
 #[tokio::test]
@@ -196,7 +196,7 @@ async fn update_protocol_conflicts_with_binding() {
     // PROXY_REPOSITORY_PROTOCOL_MISMATCH 为 409。
     response.assert_status_conflict();
     let body: Value = response.json();
-    assert_eq!(body["code"], "PROXY_REPOSITORY_PROTOCOL_MISMATCH");
+    assert_eq!(body["code"], "40905");
 }
 
 #[tokio::test]
@@ -335,7 +335,7 @@ rustup_update_url = "{origin}/rustup"
     let error = rsp_api::install_proxy_presets(AppState::new(config))
         .await
         .expect_err("缺少端点应加载失败");
-    assert_eq!(error.code().as_str(), "PROXY_PRESET_FILE_INVALID");
+    assert_eq!(error.code().as_code(), 50002);
     assert!(error.to_string().contains("四个端点"));
     let _ = std::fs::remove_file(path);
 }
@@ -394,7 +394,7 @@ async fn delete_default_proxy_is_denied() {
         .await;
     response.assert_status_bad_request();
     let body: Value = response.json();
-    assert_eq!(body["code"], "DEFAULT_PROXY_REPOSITORY_DELETE_DENIED");
+    assert_eq!(body["code"], "40002");
 }
 
 #[tokio::test]
@@ -410,7 +410,7 @@ async fn delete_default_binding_is_denied() {
         .await;
     response.assert_status_bad_request();
     let body: Value = response.json();
-    assert_eq!(body["code"], "DEFAULT_PROXY_BINDING_DELETE_DENIED");
+    assert_eq!(body["code"], "40002");
 }
 
 #[tokio::test]

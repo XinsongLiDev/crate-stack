@@ -168,7 +168,7 @@ async fn promote_rejects_unsupported_channel() {
         .await;
     response.assert_status_bad_request();
     let body: Value = response.json();
-    assert_eq!(body["code"], "RUSTUP_CHANNEL_INVALID");
+    assert_eq!(body["code"], "40003");
 }
 
 #[tokio::test]
@@ -182,7 +182,7 @@ async fn promote_rejects_missing_snapshot() {
         .await;
     response.assert_status_not_found();
     let body: Value = response.json();
-    assert_eq!(body["code"], "RUSTUP_SNAPSHOT_NOT_FOUND");
+    assert_eq!(body["code"], "40402");
 }
 
 #[tokio::test]
@@ -197,7 +197,7 @@ async fn promote_rejects_incomplete_snapshot() {
         .await;
     response.assert_status_conflict();
     let body: Value = response.json();
-    assert_eq!(body["code"], "RUSTUP_SNAPSHOT_INCOMPLETE");
+    assert_eq!(body["code"], "40901");
 }
 
 #[tokio::test]
@@ -212,7 +212,7 @@ async fn promote_rejects_failed_snapshot() {
         .await;
     response.assert_status_bad_request();
     let body: Value = response.json();
-    assert_eq!(body["code"], "RUSTUP_SNAPSHOT_NOT_READY");
+    assert_eq!(body["code"], "40001");
 }
 
 #[tokio::test]
@@ -269,7 +269,7 @@ async fn promote_requires_admin_token_when_enabled() {
         .await;
     response.assert_status_unauthorized();
     let body: Value = response.json();
-    assert_eq!(body["code"], "ADMIN_UNAUTHORIZED");
+    assert_eq!(body["code"], "40101");
 
     let response = server
         .post(&format!("/api/rustup/channels/{snapshot_id}/promote"))

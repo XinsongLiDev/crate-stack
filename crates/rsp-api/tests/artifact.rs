@@ -170,7 +170,7 @@ async fn download_unknown_artifact_returns_not_found() {
     let response = server.get("/api/artifacts/999/download").await;
     response.assert_status_not_found();
     let body: Value = response.json();
-    assert_eq!(body["code"], "ARTIFACT_NOT_FOUND");
+    assert_eq!(body["code"], "40402");
 }
 
 #[tokio::test]
@@ -202,5 +202,5 @@ async fn download_missing_file_returns_not_found() {
         .await;
     response.assert_status_not_found();
     let body: Value = response.json();
-    assert_eq!(body["code"], "ARTIFACT_FILE_NOT_FOUND");
+    assert_eq!(body["code"], "40402");
 }

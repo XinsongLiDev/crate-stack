@@ -184,7 +184,7 @@ async fn sync_official_is_rejected_when_offline_lock_enabled() {
     let response = server(offline).post("/api/rustup/releases/sync").await;
     response.assert_status_bad_request();
     let body: Value = response.json();
-    assert_eq!(body["code"], "DEPLOYMENT_ONLINE_RUSTUP_DISABLED");
+    assert_eq!(body["code"], "40002");
 }
 
 #[tokio::test]

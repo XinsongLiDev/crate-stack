@@ -121,7 +121,7 @@ async fn export_rejects_insufficient_disk_space() {
         .await;
     assert_eq!(response.status_code(), 409);
     let body: Value = response.json();
-    assert_eq!(body["code"], "EXPORT_CAPACITY_INSUFFICIENT");
+    assert_eq!(body["code"], "40903");
 
     let _ = std::fs::remove_dir_all(&root);
 }
@@ -145,7 +145,7 @@ async fn export_rejects_when_concurrency_limit_is_reached() {
         .await;
     assert_eq!(response.status_code(), 409);
     let body: Value = response.json();
-    assert_eq!(body["code"], "EXPORT_CAPACITY_BUSY");
+    assert_eq!(body["code"], "40902");
 
     drop(lease);
     let retried = server(Arc::clone(&state))

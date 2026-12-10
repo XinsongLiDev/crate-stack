@@ -761,7 +761,7 @@ fn truncate(message: &str, max_len: usize) -> String {
 fn describe_error(error: &AppError) -> String {
     let message = error.message();
     if message.is_empty() {
-        error.code().as_str().to_owned()
+        error.code().as_code().to_string()
     } else {
         message.to_owned()
     }

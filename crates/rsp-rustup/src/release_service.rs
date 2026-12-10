@@ -561,7 +561,7 @@ fn normalize_keyword(keyword: Option<&str>) -> Option<String> {
 fn describe_error(error: &AppError) -> String {
     let message = error.message().trim();
     if message.is_empty() {
-        error.code().as_str().to_owned()
+        error.code().as_code().to_string()
     } else {
         message.to_owned()
     }

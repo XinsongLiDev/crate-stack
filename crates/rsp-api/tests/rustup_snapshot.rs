@@ -186,7 +186,7 @@ async fn detail_rejects_missing_snapshot() {
     let response = server.get("/api/rustup/snapshots/999999").await;
     response.assert_status_not_found();
     let body: Value = response.json();
-    assert_eq!(body["code"], "RUSTUP_SNAPSHOT_NOT_FOUND");
+    assert_eq!(body["code"], "40402");
 }
 
 #[tokio::test]
@@ -297,7 +297,7 @@ async fn delete_rejects_referenced_snapshot_without_force() {
         .await;
     response.assert_status_conflict();
     let body: Value = response.json();
-    assert_eq!(body["code"], "SNAPSHOT_IN_USE");
+    assert_eq!(body["code"], "40901");
 
     let forced = server
         .delete(&format!("/api/rustup/snapshots/{snapshot_id}?force=true"))
@@ -316,5 +316,5 @@ async fn delete_rejects_missing_snapshot() {
     let response = server.delete("/api/rustup/snapshots/999999").await;
     response.assert_status_not_found();
     let body: Value = response.json();
-    assert_eq!(body["code"], "SNAPSHOT_NOT_FOUND");
+    assert_eq!(body["code"], "40402");
 }

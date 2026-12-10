@@ -112,9 +112,9 @@ pub async fn cargo_auth(
 /// 构造 403 Cargo 错误响应。
 fn forbidden(code: ErrorCode, detail: &str, verbose: bool, login_url: &str) -> Response {
     let message = if verbose {
-        format!("{}: {detail}", code.as_str())
+        format!("{}: {detail}", code.as_code())
     } else {
-        code.as_str().to_owned()
+        code.as_code().to_string()
     };
     let body = CargoErrorResponse::new(message);
     let challenge = format!("Cargo login_url=\"{}\"", login_url.replace('"', "%22"));

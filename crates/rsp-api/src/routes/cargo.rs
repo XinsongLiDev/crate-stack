@@ -671,7 +671,7 @@ async fn publish(
     let payload = match read_payload_async(&mut body, &temp_dir).await {
         Ok(payload) => payload,
         Err(error) => {
-            tracing::warn!(code = error.code().as_str(), "Cargo publish 载荷解析失败");
+            tracing::warn!(code = error.code().as_code(), "Cargo publish 载荷解析失败");
             return cargo_error(error);
         }
     };

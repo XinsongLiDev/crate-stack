@@ -81,7 +81,7 @@ async fn anonymous_reaches_only_search_endpoints() {
         let response = server.get(path).await;
         assert_eq!(response.status_code().as_u16(), 401, "{path} 应要求登录");
         let body: Value = response.json();
-        assert_eq!(body["code"], "ADMIN_UNAUTHORIZED", "{path}");
+        assert_eq!(body["code"], "40101", "{path}");
     }
 }
 
@@ -113,7 +113,7 @@ async fn viewer_can_read_but_not_write() {
         .await;
     assert_eq!(denied.status_code().as_u16(), 403);
     let body: Value = denied.json();
-    assert_eq!(body["code"], "ADMIN_FORBIDDEN");
+    assert_eq!(body["code"], "40301");
 }
 
 #[tokio::test]
@@ -166,7 +166,7 @@ async fn operator_can_operate_but_not_configure() {
             "{path} 仅超级用户可见"
         );
         let body: Value = response.json();
-        assert_eq!(body["code"], "ADMIN_FORBIDDEN");
+        assert_eq!(body["code"], "40301");
     }
 }
 
@@ -225,7 +225,7 @@ beta
         .await;
     assert_eq!(missing.status_code().as_u16(), 404);
     let body: Value = missing.json();
-    assert_eq!(body["code"], "SYSTEM_LOG_FILE_NOT_FOUND");
+    assert_eq!(body["code"], "40402");
 }
 
 #[tokio::test]

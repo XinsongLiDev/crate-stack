@@ -161,7 +161,7 @@ async fn config_reports_missing_storage_root_and_scan_rejects_it() {
         let response = server.post(path).json(&json!({ "dryRun": true })).await;
         response.assert_status_conflict();
         let body: Value = response.json();
-        assert_eq!(body["code"], "LOCAL_SCAN_STORAGE_ROOT_INVALID");
+        assert_eq!(body["code"], "40905");
         let message = body["message"].as_str().expect("缺少错误消息");
         assert!(
             message.contains("存储根目录不存在"),
@@ -280,7 +280,7 @@ async fn rebuild_metadata_rejects_foreign_storage_root() {
         .await;
     assert_eq!(response.status_code().as_u16(), 400);
     let body: Value = response.json();
-    assert_eq!(body["code"], "LOCAL_SCAN_STORAGE_ROOT_FORBIDDEN");
+    assert_eq!(body["code"], "40002");
 }
 
 #[tokio::test]
@@ -393,7 +393,7 @@ async fn scan_task_requires_type_and_rejects_unknown() {
     let missing = server.post("/api/local-scans/tasks").json(&json!({})).await;
     assert_eq!(missing.status_code().as_u16(), 400);
     let body: Value = missing.json();
-    assert_eq!(body["code"], "LOCAL_SCAN_TYPE_REQUIRED");
+    assert_eq!(body["code"], "40006");
 
     let unknown = server
         .post("/api/local-scans/tasks")
@@ -401,12 +401,12 @@ async fn scan_task_requires_type_and_rejects_unknown() {
         .await;
     assert_eq!(unknown.status_code().as_u16(), 400);
     let body: Value = unknown.json();
-    assert_eq!(body["code"], "LOCAL_SCAN_TYPE_INVALID");
+    assert_eq!(body["code"], "40003");
 
     let missing_job = server.get("/api/local-scans/tasks/999999").await;
     assert_eq!(missing_job.status_code().as_u16(), 404);
     let body: Value = missing_job.json();
-    assert_eq!(body["code"], "LOCAL_SCAN_TASK_NOT_FOUND");
+    assert_eq!(body["code"], "40402");
 }
 
 #[tokio::test]

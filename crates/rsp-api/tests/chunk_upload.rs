@@ -286,7 +286,7 @@ async fn chunk_upload_rejects_incomplete_chunks() {
         .await;
     completed.assert_status_conflict();
     let body: Value = completed.json();
-    assert_eq!(body["code"], "CHUNK_UPLOAD_INCOMPLETE");
+    assert_eq!(body["code"], "40901");
 }
 
 #[tokio::test]
@@ -298,5 +298,5 @@ async fn chunk_upload_rejects_unknown_session() {
     let fetched = server.get("/api/chunk-uploads/not-exists").await;
     fetched.assert_status_not_found();
     let body: Value = fetched.json();
-    assert_eq!(body["code"], "CHUNK_UPLOAD_NOT_FOUND");
+    assert_eq!(body["code"], "40402");
 }

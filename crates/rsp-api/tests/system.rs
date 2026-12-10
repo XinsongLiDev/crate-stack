@@ -134,7 +134,7 @@ async fn dashboard_requires_database() {
     let response = server.get("/api/dashboard").await;
     assert_eq!(response.status_code().as_u16(), 500);
     let body: Value = response.json();
-    assert_eq!(body["code"], "INTERNAL_ERROR");
+    assert_eq!(body["code"], "50001");
 }
 
 #[tokio::test]
@@ -504,5 +504,5 @@ async fn storage_usage_requires_database() {
     let response = server.get("/api/system/storage").await;
     assert_eq!(response.status_code().as_u16(), 500);
     let body: Value = response.json();
-    assert_eq!(body["code"], "INTERNAL_ERROR");
+    assert_eq!(body["code"], "50001");
 }

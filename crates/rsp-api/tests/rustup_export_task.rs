@@ -126,7 +126,7 @@ async fn create_export_task_rejects_versions_mode_without_versions() {
         .await;
     response.assert_status_bad_request();
     let body: Value = response.json();
-    assert_eq!(body["code"], "RUSTUP_EXPORT_VERSIONS_EMPTY");
+    assert_eq!(body["code"], "40006");
 }
 
 #[tokio::test]
@@ -141,7 +141,7 @@ async fn create_export_task_rejects_small_volume_size() {
         .await;
     response.assert_status_bad_request();
     let body: Value = response.json();
-    assert_eq!(body["code"], "RUSTUP_EXPORT_VOLUME_SIZE_TOO_SMALL");
+    assert_eq!(body["code"], "40006");
 }
 
 #[tokio::test]
@@ -153,7 +153,7 @@ async fn export_task_not_found_returns_error() {
     let response = server.get("/api/rustup/export-tasks/9999").await;
     response.assert_status_not_found();
     let body: Value = response.json();
-    assert_eq!(body["code"], "RUSTUP_EXPORT_TASK_NOT_FOUND");
+    assert_eq!(body["code"], "40402");
 }
 
 #[tokio::test]
@@ -222,5 +222,5 @@ async fn export_task_artifact_name_is_validated() {
         .await;
     response.assert_status_bad_request();
     let body: Value = response.json();
-    assert_eq!(body["code"], "RUSTUP_EXPORT_FILE_NAME_INVALID");
+    assert_eq!(body["code"], "40003");
 }

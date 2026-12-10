@@ -20,7 +20,7 @@
 
 | 字段 | 类型 | 说明 |
 | --- | --- | --- |
-| `code` | string | 成功固定 `OK`；失败为 [errors.md](errors.md) 中的稳定错误码 |
+| `code` | string | 成功固定 `OK`；失败为 [errors.md](errors.md) 中的 5 位数值错误码（以字符串传输） |
 | `message` | string | 成功固定「操作成功」；失败为可读说明，不保证稳定 |
 | `requestId` | string | 请求链路 ID，与响应头 `X-Request-Id` 一致 |
 | `timestamp` | RFC 3339 | 服务端生成时间，UTC |
@@ -80,7 +80,7 @@
 { "errors": [{ "detail": "..." }] }
 ~~~
 
-- 认证失败返回 `403` 并带 `WWW-Authenticate: Cargo login_url="..."`（以 `CargoAuthInvalid` / `CargoAuthRequired` 的错误码定义为准，两者均为 403）。
+- 认证失败返回 `403` 并带 `WWW-Authenticate: Cargo login_url="..."`（Cargo token 无效与缺少认证信息合并为数值码 `40302`，HTTP 状态 403）。
 
 ## 约定
 

@@ -99,7 +99,7 @@ async fn create_duplicate_code_is_rejected() {
     // REPOSITORY_CODE_EXISTS 为 409。
     response.assert_status_conflict();
     let body: Value = response.json();
-    assert_eq!(body["code"], "REPOSITORY_CODE_EXISTS");
+    assert_eq!(body["code"], "40901");
     assert!(body.get("data").is_none());
 }
 
@@ -119,7 +119,7 @@ async fn create_with_invalid_code_is_rejected() {
         .await;
     response.assert_status_bad_request();
     let body: Value = response.json();
-    assert_eq!(body["code"], "CODE_INVALID");
+    assert_eq!(body["code"], "40003");
 }
 
 #[tokio::test]
@@ -151,7 +151,7 @@ async fn update_kind_is_immutable() {
         .await;
     response.assert_status_bad_request();
     let body: Value = response.json();
-    assert_eq!(body["code"], "REPOSITORY_KIND_IMMUTABLE");
+    assert_eq!(body["code"], "40002");
 }
 
 #[tokio::test]
@@ -177,7 +177,7 @@ async fn delete_default_repository_is_denied() {
         .await;
     response.assert_status_bad_request();
     let body: Value = response.json();
-    assert_eq!(body["code"], "DEFAULT_REPOSITORY_DELETE_DENIED");
+    assert_eq!(body["code"], "40002");
 }
 
 #[tokio::test]
@@ -188,7 +188,7 @@ async fn unknown_repository_returns_not_found() {
     let response = server(state).get("/api/repositories/999999/config").await;
     response.assert_status_not_found();
     let body: Value = response.json();
-    assert_eq!(body["code"], "REPOSITORY_NOT_FOUND");
+    assert_eq!(body["code"], "40402");
     assert_eq!(body["message"], "本地仓库不存在");
 }
 
@@ -269,7 +269,7 @@ async fn proxy_member_protocol_mismatch_is_rejected() {
         .await;
     response.assert_status_bad_request();
     let body: Value = response.json();
-    assert_eq!(body["code"], "REPOSITORY_PROXY_PROTOCOL_MISMATCH");
+    assert_eq!(body["code"], "40003");
 }
 
 #[tokio::test]
@@ -292,5 +292,5 @@ async fn missing_proxy_member_is_rejected() {
     // PROXY_REPOSITORY_NOT_FOUND 为 404。
     response.assert_status_not_found();
     let body: Value = response.json();
-    assert_eq!(body["code"], "PROXY_REPOSITORY_NOT_FOUND");
+    assert_eq!(body["code"], "40402");
 }

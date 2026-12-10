@@ -29,7 +29,7 @@ async fn submit_without_handler_is_rejected() {
     let error = queue
         .submit(JobTask::new(1, JobType::RustupSync))
         .expect_err("未注册处理器时应拒绝投递");
-    assert_eq!(error.code().as_str(), "JOB_QUEUE_UNAVAILABLE");
+    assert_eq!(error.code().as_code(), 50301);
     assert_eq!(queue.stats().handlers, 0);
     queue.shutdown();
 }

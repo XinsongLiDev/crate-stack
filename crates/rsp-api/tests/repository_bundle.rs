@@ -234,7 +234,7 @@ async fn rustup_export_without_snapshots_reports_empty() {
     let exported = server.get("/api/repositories/rustup/export").await;
     exported.assert_status_bad_request();
     let body: Value = exported.json();
-    assert_eq!(body["code"], "RUSTUP_EXPORT_SNAPSHOTS_EMPTY");
+    assert_eq!(body["code"], "40006");
 }
 
 #[tokio::test]
@@ -288,7 +288,7 @@ async fn empty_import_file_is_rejected() {
         .await;
     imported.assert_status_bad_request();
     let body: Value = imported.json();
-    assert_eq!(body["code"], "REPOSITORY_IMPORT_FILE_EMPTY");
+    assert_eq!(body["code"], "40006");
     assert_eq!(body["message"], "仓库导入包不能为空");
 }
 
@@ -302,5 +302,5 @@ async fn unknown_repository_kind_is_rejected() {
     let exported = server.get("/api/repositories/unknown/export").await;
     exported.assert_status_bad_request();
     let body: Value = exported.json();
-    assert_eq!(body["code"], "VALIDATION_FAILED");
+    assert_eq!(body["code"], "40008");
 }

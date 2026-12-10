@@ -159,7 +159,7 @@ async fn export_rejects_unknown_repository_code() {
     let response = server.get("/api/rustup-repositories/cargo/export").await;
     response.assert_status_bad_request();
     let body: Value = response.json();
-    assert_eq!(body["code"], "RUSTUP_REPOSITORY_CODE_INVALID");
+    assert_eq!(body["code"], "40003");
 }
 
 #[tokio::test]
@@ -171,7 +171,7 @@ async fn export_without_snapshots_reports_empty() {
     let response = server.get("/api/rustup-repositories/rustup/export").await;
     response.assert_status_bad_request();
     let body: Value = response.json();
-    assert_eq!(body["code"], "RUSTUP_EXPORT_SNAPSHOTS_EMPTY");
+    assert_eq!(body["code"], "40006");
 }
 
 #[tokio::test]
@@ -228,7 +228,7 @@ async fn import_multi_volume_requires_volumes() {
         .await;
     response.assert_status_bad_request();
     let body: Value = response.json();
-    assert_eq!(body["code"], "RUSTUP_REPOSITORY_V2_VOLUMES_EMPTY");
+    assert_eq!(body["code"], "40006");
 }
 
 /// 非法筛选条件必须让单卷导入失败，而不是静默退化为全量导入。
@@ -259,7 +259,7 @@ async fn import_single_bundle_rejects_invalid_selection() {
             .await;
         response.assert_status_bad_request();
         let body: Value = response.json();
-        assert_eq!(body["code"], "VALIDATION_FAILED");
+        assert_eq!(body["code"], "40008");
     }
 
     let rows = rustup_snapshot::Entity::find()
@@ -547,7 +547,7 @@ async fn download_export_file_rejects_unsafe_name() {
         .await;
     response.assert_status_bad_request();
     let body: Value = response.json();
-    assert_eq!(body["code"], "RUSTUP_EXPORT_FILE_NAME_INVALID");
+    assert_eq!(body["code"], "40003");
 }
 #[tokio::test]
 async fn multi_volume_export_and_upload_session_round_trip() {
@@ -646,7 +646,7 @@ async fn multi_volume_export_and_upload_session_round_trip() {
     // ErrorCode.RUSTUP_UPLOAD_NOT_FOUND 为 404，会话在 complete 后已清理。
     missing.assert_status_not_found();
     let body: Value = missing.json();
-    assert_eq!(body["code"], "RUSTUP_UPLOAD_NOT_FOUND");
+    assert_eq!(body["code"], "40402");
 }
 /// 多卷导出的单卷上限只能走查询参数：请求体只接受选择字段。
 #[tokio::test]
@@ -809,7 +809,7 @@ async fn multi_volume_upload_accepts_chunked_volume() {
         .await;
     rejected.assert_status_bad_request();
     let body: Value = rejected.json();
-    assert_eq!(body["code"], "RUSTUP_UPLOAD_VOLUME_INVALID");
+    assert_eq!(body["code"], "40003");
 
     let merged = server
         .post(&format!(

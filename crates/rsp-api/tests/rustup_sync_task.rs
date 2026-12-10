@@ -266,7 +266,7 @@ async fn create_task_rejects_empty_version() {
     let response = create_task(&server(state), json!({})).await;
     response.assert_status_bad_request();
     let body: Value = response.json();
-    assert_eq!(body["code"].as_str(), Some("RUSTUP_VERSION_INVALID"));
+    assert_eq!(body["code"].as_str(), Some("40003"));
 }
 
 #[tokio::test]
@@ -280,10 +280,7 @@ async fn create_task_requires_online_rustup() {
     let response = create_task(&server(locked), json!({ "version": "stable" })).await;
     response.assert_status_bad_request();
     let body: Value = response.json();
-    assert_eq!(
-        body["code"].as_str(),
-        Some("DEPLOYMENT_ONLINE_RUSTUP_DISABLED")
-    );
+    assert_eq!(body["code"].as_str(), Some("40002"));
 }
 
 #[tokio::test]
@@ -298,7 +295,7 @@ async fn create_task_requires_proxy_ids_for_include_mode() {
     .await;
     response.assert_status_bad_request();
     let body: Value = response.json();
-    assert_eq!(body["code"].as_str(), Some("RUSTUP_SYNC_PROXY_REQUIRED"));
+    assert_eq!(body["code"].as_str(), Some("40006"));
 }
 
 #[tokio::test]
@@ -313,7 +310,7 @@ async fn create_task_requires_existing_proxy() {
     .await;
     response.assert_status_bad_request();
     let body: Value = response.json();
-    assert_eq!(body["code"].as_str(), Some("RUSTUP_SYNC_PROXY_INVALID"));
+    assert_eq!(body["code"].as_str(), Some("40003"));
 }
 
 #[tokio::test]
@@ -369,7 +366,7 @@ async fn list_and_live_views_expose_task_state() {
         .await;
     invalid.assert_status_bad_request();
     let invalid_body: Value = invalid.json();
-    assert_eq!(invalid_body["code"], "RUSTUP_SYNC_FILE_STATUS_INVALID");
+    assert_eq!(invalid_body["code"], "40003");
 
     // 合法 fileStatus 走通，且分页参数按 camelCase 生效。
     let live = server
@@ -428,14 +425,14 @@ async fn pause_and_resume_terminal_task_reports_errors() {
         .await;
     pause.assert_status_conflict();
     let pause: Value = pause.json();
-    assert_eq!(pause["code"].as_str(), Some("RUSTUP_SYNC_TASK_TERMINAL"));
+    assert_eq!(pause["code"].as_str(), Some("40901"));
 
     let resume = server
         .post(&format!("/api/rustup/sync-tasks/{task_id}/resume"))
         .await;
     resume.assert_status_conflict();
     let resume: Value = resume.json();
-    assert_eq!(resume["code"].as_str(), Some("RUSTUP_SYNC_TASK_DONE"));
+    assert_eq!(resume["code"].as_str(), Some("40901"));
 }
 
 #[tokio::test]
@@ -479,7 +476,7 @@ async fn delete_terminal_task_removes_it() {
         .await;
     missing.assert_status_not_found();
     let missing: Value = missing.json();
-    assert_eq!(missing["code"].as_str(), Some("RUSTUP_SYNC_TASK_NOT_FOUND"));
+    assert_eq!(missing["code"].as_str(), Some("40402"));
 }
 
 #[tokio::test]

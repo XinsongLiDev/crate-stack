@@ -71,7 +71,7 @@ pub fn render(error: &AppError) -> Response {
 
     if let Some(source) = std::error::Error::source(error) {
         tracing::error!(
-            code = error.code().as_str(),
+            code = error.code().as_code(),
             status = status.as_u16(),
             request_id = request_id.as_str(),
             error = %source,
@@ -79,7 +79,7 @@ pub fn render(error: &AppError) -> Response {
         );
     } else {
         tracing::warn!(
-            code = error.code().as_str(),
+            code = error.code().as_code(),
             status = status.as_u16(),
             request_id = request_id.as_str(),
             message = error.message(),
@@ -106,7 +106,7 @@ pub fn timeout_response() -> Response {
     let request_id = current_request_id();
     tracing::warn!(request_id = request_id.as_str(), "请求处理超时");
     let body: ApiResult<()> = ApiResult::fail(
-        ErrorCode::RequestTimeout.as_str(),
+        ErrorCode::RequestTimeout.as_code().to_string(),
         ErrorCode::RequestTimeout.default_message(),
         request_id.as_str(),
     );
@@ -118,7 +118,7 @@ pub fn internal_error_response() -> Response {
     let request_id = current_request_id();
     tracing::error!(request_id = request_id.as_str(), "请求处理发生 panic");
     let body: ApiResult<()> = ApiResult::fail(
-        ErrorCode::InternalError.as_str(),
+        ErrorCode::InternalError.as_code().to_string(),
         ErrorCode::InternalError.default_message(),
         request_id.as_str(),
     );

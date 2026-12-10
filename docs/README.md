@@ -11,7 +11,7 @@
 4. [protocols/api.md](protocols/api.md) —— 全量端点清单
 5. [protocols/openapi.md](protocols/openapi.md) —— OpenAPI 文档与 Swagger UI
 6. [protocols/auth.md](protocols/auth.md) —— 管理端登录、角色、权限目录与接口放行规则
-7. [protocols/errors.md](protocols/errors.md) —— 312 条稳定错误码
+7. [protocols/errors.md](protocols/errors.md) —— 35 个稳定数值错误码
 8. [protocols/enums.md](protocols/enums.md) —— 稳定 int 枚举协议
 9. [architecture/storage.md](architecture/storage.md) —— 存储目录布局与生命周期
 10. [architecture/data-model.md](architecture/data-model.md) —— 数据库表与索引
@@ -27,9 +27,10 @@
 20. [decisions/0004-cargo-publish-admission.md](decisions/0004-cargo-publish-admission.md) —— Cargo 发布并发准入、索引缓存失效与 LRU 淘汰
 21. [decisions/0005-cli-overrides.md](decisions/0005-cli-overrides.md) —— 启动参数与外部配置来源
 22. [decisions/0006-admin-rbac.md](decisions/0006-admin-rbac.md) —— 管理端角色、权限集合与账号落库
-23. [operations/performance-report.md](operations/performance-report.md) —— 大样本导入导出性能与 RSS 实测
-24. [operations/monitoring.md](operations/monitoring.md) —— 运行指标接口、采集口径与外部监控接入
-25. [../web/README.md](../web/README.md) —— Web 管理端（Vue 3）的开发、构建与接口约定
+23. [decisions/0007-numeric-error-codes.md](decisions/0007-numeric-error-codes.md) —— 稳定错误码数值化与语义合并
+24. [operations/performance-report.md](operations/performance-report.md) —— 大样本导入导出性能与 RSS 实测
+25. [operations/monitoring.md](operations/monitoring.md) —— 运行指标接口、采集口径与外部监控接入
+26. [../web/README.md](../web/README.md) —— Web 管理端（Vue 3）的开发、构建与接口约定
 
 ## 目录约定
 

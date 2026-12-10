@@ -114,7 +114,7 @@ impl CargoProxyIndexProvider {
                 tracing::warn!(
                     registry = %registry,
                     index_path = %normalized_path,
-                    code = error.code().as_str(),
+                    code = error.code().as_code(),
                     "代理索引不可用，降级为本地索引"
                 );
                 return Ok(None);

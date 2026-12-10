@@ -171,7 +171,7 @@ async fn job_list_rejects_unknown_type() {
         .await;
     assert_eq!(response.status_code().as_u16(), 400);
     let body: Value = response.json();
-    assert_eq!(body["code"], "VALIDATION_FAILED");
+    assert_eq!(body["code"], "40008");
 }
 
 #[tokio::test]
@@ -197,7 +197,7 @@ async fn unknown_job_returns_not_found() {
     let response = server(test_config(), database).get("/api/jobs/999").await;
     assert_eq!(response.status_code().as_u16(), 404);
     let body: Value = response.json();
-    assert_eq!(body["code"], "JOB_NOT_FOUND");
+    assert_eq!(body["code"], "40402");
 }
 
 #[tokio::test]
@@ -207,7 +207,7 @@ async fn job_list_requires_database() {
     let response = server.get("/api/jobs").await;
     assert_eq!(response.status_code().as_u16(), 500);
     let body: Value = response.json();
-    assert_eq!(body["code"], "INTERNAL_ERROR");
+    assert_eq!(body["code"], "50001");
 }
 
 #[tokio::test]
@@ -270,7 +270,7 @@ async fn admin_session_login_rejects_invalid_token() {
         .await;
     assert_eq!(response.status_code().as_u16(), 401);
     let body: Value = response.json();
-    assert_eq!(body["code"], "ADMIN_UNAUTHORIZED");
+    assert_eq!(body["code"], "40101");
     assert_eq!(body["message"], "Unauthorized");
 }
 
@@ -288,7 +288,7 @@ async fn admin_session_login_rejects_blank_token() {
         .await;
     assert_eq!(response.status_code().as_u16(), 400);
     let body: Value = response.json();
-    assert_eq!(body["code"], "VALIDATION_FAILED");
+    assert_eq!(body["code"], "40008");
     assert_eq!(body["message"], "管理端 token 不能为空");
 }
 
@@ -327,7 +327,7 @@ async fn protected_route_requires_token_when_auth_enabled() {
     let anonymous = server.get("/api/dashboard").await;
     assert_eq!(anonymous.status_code().as_u16(), 401);
     let body: Value = anonymous.json();
-    assert_eq!(body["code"], "ADMIN_UNAUTHORIZED");
+    assert_eq!(body["code"], "40101");
     assert!(body["requestId"].as_str().is_some_and(|id| !id.is_empty()));
 
     let authorized = server
@@ -365,7 +365,7 @@ async fn create_rustup_sync_rejects_empty_version() {
         .await;
     response.assert_status_bad_request();
     let body: Value = response.json();
-    assert_eq!(body["code"].as_str(), Some("RUSTUP_VERSION_INVALID"));
+    assert_eq!(body["code"].as_str(), Some("40003"));
 }
 
 #[tokio::test]
@@ -381,10 +381,7 @@ async fn create_rustup_sync_requires_online_rustup() {
         .await;
     response.assert_status_bad_request();
     let body: Value = response.json();
-    assert_eq!(
-        body["code"].as_str(),
-        Some("DEPLOYMENT_ONLINE_RUSTUP_DISABLED")
-    );
+    assert_eq!(body["code"].as_str(), Some("40002"));
 }
 
 #[tokio::test]

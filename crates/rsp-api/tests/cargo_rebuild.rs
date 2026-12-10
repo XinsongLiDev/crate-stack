@@ -232,7 +232,7 @@ async fn rebuild_rejects_invalid_registry_code() {
         .await;
     response.assert_status_bad_request();
     let body: Value = response.json();
-    assert_eq!(body["code"], "CARGO_REGISTRY_INVALID");
+    assert_eq!(body["code"], "40003");
 }
 
 #[tokio::test]

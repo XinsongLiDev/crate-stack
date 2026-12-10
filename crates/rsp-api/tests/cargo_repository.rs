@@ -413,7 +413,7 @@ async fn import_without_file_is_rejected() {
         .await;
     response.assert_status_bad_request();
     let body: Value = response.json();
-    assert_eq!(body["code"], "UPLOAD_FILE_EMPTY");
+    assert_eq!(body["code"], "40006");
 }
 
 /// 包内某条 crate 内容损坏时默认跳过该条并继续导入其余条目。
@@ -493,7 +493,7 @@ async fn pack_skips_non_crate_files_and_fails_when_empty() {
         .await;
     response.assert_status_bad_request();
     let body: Value = response.json();
-    assert_eq!(body["code"], "CARGO_REPOSITORY_PACK_EMPTY");
+    assert_eq!(body["code"], "40006");
     assert!(
         body["message"]
             .as_str()
@@ -680,7 +680,7 @@ async fn multi_volume_export_splits_and_imports() {
         .await;
     response.assert_status_bad_request();
     let body: Value = response.json();
-    assert_eq!(body["code"], "CARGO_REPOSITORY_MULTIVOLUME_VOLUME_MISSING");
+    assert_eq!(body["code"], "40004");
 
     // 卷内容与清单摘要不一致时应拒绝导入。
     let form = MultipartForm::new()
@@ -702,7 +702,7 @@ async fn multi_volume_export_splits_and_imports() {
         .await;
     response.assert_status_bad_request();
     let body: Value = response.json();
-    assert_eq!(body["code"], "CARGO_REPOSITORY_MULTIVOLUME_VOLUME_MISMATCH");
+    assert_eq!(body["code"], "40003");
 
     // 按清单顺序上传全部卷，应合并导入到目标仓库。
     let mut form = MultipartForm::new().add_part(

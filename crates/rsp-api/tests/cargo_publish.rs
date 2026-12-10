@@ -457,7 +457,7 @@ async fn cargo_write_requires_token_when_auth_enabled() {
             .is_some_and(|value| value.contains("Cargo login_url=\""))
     );
     let body: Value = response.json();
-    assert_eq!(body["errors"][0]["detail"], json!("CARGO_AUTH_REQUIRED"));
+    assert_eq!(body["errors"][0]["detail"], json!("40302"));
 }
 
 #[tokio::test]
@@ -578,7 +578,7 @@ async fn admin_cargo_user_rejects_duplicate_and_invalid_username() {
         .await;
     response.assert_status_conflict();
     let body: Value = response.json();
-    assert_eq!(body["code"], json!("CARGO_USER_EXISTS"));
+    assert_eq!(body["code"], json!("40901"));
 
     let response = server
         .post("/api/admin/cargo-users")

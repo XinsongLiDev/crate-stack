@@ -69,7 +69,7 @@ async fn unknown_route_returns_unified_404() {
     response.assert_status_not_found();
 
     let body: serde_json::Value = response.json();
-    assert_eq!(body["code"], "RESOURCE_NOT_FOUND");
+    assert_eq!(body["code"], "40402");
     assert!(body.get("data").is_none());
     assert!(
         response
@@ -85,7 +85,7 @@ async fn wrong_method_returns_unified_405() {
     response.assert_status(axum::http::StatusCode::METHOD_NOT_ALLOWED);
 
     let body: serde_json::Value = response.json();
-    assert_eq!(body["code"], "HTTP_METHOD_NOT_ALLOWED");
+    assert_eq!(body["code"], "40501");
 }
 
 #[tokio::test]
@@ -94,7 +94,7 @@ async fn app_error_maps_to_status_and_code() {
     response.assert_status(axum::http::StatusCode::NOT_FOUND);
 
     let body: serde_json::Value = response.json();
-    assert_eq!(body["code"], "ARTIFACT_NOT_FOUND");
+    assert_eq!(body["code"], "40402");
     assert_eq!(body["message"], "制品不存在");
     assert!(body.get("data").is_none());
 }
@@ -105,7 +105,7 @@ async fn panic_is_caught_and_returns_unified_500() {
     response.assert_status_internal_server_error();
 
     let body: serde_json::Value = response.json();
-    assert_eq!(body["code"], "INTERNAL_ERROR");
+    assert_eq!(body["code"], "50001");
     assert!(body.get("data").is_none());
 }
 
@@ -210,7 +210,7 @@ async fn timeout_returns_unified_408_with_request_id() {
     response.assert_status(axum::http::StatusCode::REQUEST_TIMEOUT);
 
     let body: serde_json::Value = response.json();
-    assert_eq!(body["code"], "REQUEST_TIMEOUT");
+    assert_eq!(body["code"], "40801");
     assert_eq!(body["message"], "请求处理超时");
     assert_eq!(body["requestId"], "timeout-1");
     assert!(body.get("data").is_none());
