@@ -122,6 +122,7 @@ src/views/       按业务域分目录的页面
 - `vue-tsc` 在模板属性值中出现字面量 `//` 时会把 `ref` 误判为已解包，导致整块模板的 `v-model` 报 `Property 'value' does not exist`。URL 等含 `//` 的字面量必须在 `<script setup>` 中定义常量再绑定。
 - 本机 npm 全局缓存可能只读，安装依赖时使用 `--cache <仓库内 tmp 目录>`。
 - 改动 `uno.config.ts` 后必须重新 `npm run build`：shortcuts 是构建期生成的，dev server 热更新对配置变更不可靠。
+- `npm run check:styles`（`scripts/check-web-styles.mjs`）会拦截 `<style>` 块、额外样式文件与模板里的字面色值，CI 已接入，本地提交前建议先跑一次。
 
 ## 验证要求
 

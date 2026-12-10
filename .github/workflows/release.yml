@@ -41,6 +41,9 @@ jobs:
           cache-dependency-path: web/package-lock.json
       - run: npm ci --prefix web
       - run: npm run typecheck --prefix web
+      # UnoCSS 的 shortcuts 是构建期生成的，配置写错只有 build 才会暴露，必须跑一次。
+      - run: npm run build --prefix web
+      - run: npm run check:styles --prefix web
       - run: node scripts/check-i18n-keys.mjs
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings

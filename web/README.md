@@ -63,6 +63,7 @@ src/views/       按业务域分目录的页面
 - 颜色一律用语义色（`text-app-muted`、`bg-app-surface`、`border-app-border`、`text-el-primary` 等），它们映射到 CSS 变量，深色模式自动生效。
 - 覆盖 Element Plus 内部结构时，任意变体里的双下划线要写成四个反斜杠（`[&_.el-card\\_\\_header]:px-4`），否则会被解析成空格。
 - 改动 `uno.config.ts` 后重新执行 `npm run build` 验证产物。
+- `npm run check:styles` 会校验上述约定（无 `<style>` 块、无额外样式文件、无字面色值），CI 已接入。
 
 ## 国际化与主题
 

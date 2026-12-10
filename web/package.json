@@ -9,7 +9,8 @@
     "build": "vite build --mode production",
     "preview": "vite preview",
     "typecheck": "vue-tsc --noEmit",
-    "check:i18n": "node ../scripts/check-i18n-keys.mjs"
+    "check:i18n": "node ../scripts/check-i18n-keys.mjs",
+    "check:styles": "node ../scripts/check-web-styles.mjs"
   },
   "dependencies": {
     "@element-plus/icons-vue": "^2.3.2",
