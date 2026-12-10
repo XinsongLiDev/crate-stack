@@ -2539,6 +2539,7 @@ dependencies = [
  "futures-util",
  "hex",
  "http",
+ "mime_guess",
  "rsp-cargo",
  "rsp-common",
  "rsp-config",

@@ -49,5 +49,8 @@ toml = "0.8"
 chrono = { version = "0.4", features = ["serde"] }
 uuid = { version = "1", features = ["v4", "serde"] }
 http = "1"
+# 内嵌 Web 管理端：按扩展名推断静态资源 Content-Type。
+mime_guess = "2"
+sha2 = "0.10"
 # 只启用 system 与 disk 能力：进程、网络、组件、GPU 采集用不到，关掉可显著缩小依赖树。
 sysinfo = { version = "0.40", default-features = false, features = ["system", "disk"] }

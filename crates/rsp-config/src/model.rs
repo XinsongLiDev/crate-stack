@@ -55,6 +55,11 @@ pub struct ServerConfig {
     pub shutdown_timeout_ms: u64,
     /// 单个请求最长处理时间，默认 30000 ms；0 表示不限制。
     pub request_timeout_ms: u64,
+    /// 是否提供内嵌的 Web 管理端，默认 true。
+    ///
+    /// 前端产物在编译期打进二进制，关闭后这些路由不再注册，进程只提供接口，
+    /// 适合把静态资源交给既有反向代理托管、或只需要 API 的部署形态。
+    pub embed_web: bool,
     /// 跨域资源共享白名单，默认空（不启用 CORS）。
     pub cors: CorsConfig,
 }
@@ -200,6 +205,7 @@ impl Default for ServerConfig {
             forward_headers: true,
             shutdown_timeout_ms: 30_000,
             request_timeout_ms: 30_000,
+            embed_web: true,
             cors: CorsConfig::default(),
         }
     }

@@ -18,6 +18,7 @@ pub mod router;
 pub mod routes;
 pub mod search_cache;
 pub mod state;
+pub mod web_assets;
 
 pub use auth::{AdminAuthLayer, is_protected};
 pub use background::{

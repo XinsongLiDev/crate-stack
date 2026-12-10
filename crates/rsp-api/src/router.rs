@@ -136,10 +136,15 @@ pub fn build_routes(state: Arc<AppState>) -> Router {
         router = router.merge(part);
         entries.extend(part_entries);
     }
+    router = router.merge(crate::openapi::routes(crate::openapi::document(
+        paths_from(entries),
+    )));
+    // 内嵌的 Web 管理端挂在站点根下，必须在 fallback 之前合并：它的 /{*path}
+    // 同时承担单页应用回退，但会跳过 /api 与 /swagger-ui 前缀。
+    if state.config().server.embed_web && crate::web_assets::embedded() {
+        router = router.merge(crate::web_assets::routes());
+    }
     router
-        .merge(crate::openapi::routes(crate::openapi::document(
-            paths_from(entries),
-        )))
         .fallback(error::not_found)
         .method_not_allowed_fallback(error::method_not_allowed)
         .with_state(state)

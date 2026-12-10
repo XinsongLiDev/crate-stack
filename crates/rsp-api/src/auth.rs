@@ -3,7 +3,8 @@
 //! 认证关闭时一切请求按超级用户放行。启用后按「路径 + 方法」求出所需访问级别，
 //! 再校验请求凭据：
 //!
-//! - 匿名：只有 cargo 检索与 rustup 检索（含健康检查与会话状态）；
+//! - 匿名：cargo 检索、rustup 检索（含健康检查与会话状态）以及 Web 管理端的
+//!   静态资源（登录页本身必须先能加载）；
 //! - VIEWER：其余只读请求，如仪表盘、指标、日志、任务与仓库列表；
 //! - OPERATOR：其余写请求，即运维类操作（同步、扫描、任务、通道提升等）；
 //! - SUPER_ADMIN：配置与账号管理、导入导出、分片上传会话。
@@ -61,8 +62,20 @@ fn requires_super_admin(path: &str) -> bool {
         .any(|pattern| matches_path(pattern, path))
 }
 
+/// 判断是否为 Web 管理端静态资源路径。
+///
+/// 内嵌前端（含 Swagger UI）挂在站点根下，除 `/api` 之外的全部路径都由静态资源与
+/// 单页应用回退承接。这些内容不含业务数据，且登录页本身必须先能加载，因此一律匿名
+/// 可访问；接口仍按四级规则校验。
+fn is_web_ui(path: &str) -> bool {
+    !(path == "/api" || path.starts_with("/api/"))
+}
+
 /// 判断路径是否匿名可访问（忽略方法）。
 pub fn is_public(path: &str) -> bool {
+    if is_web_ui(path) {
+        return true;
+    }
     if ALWAYS_PUBLIC_PATTERNS
         .iter()
         .any(|pattern| matches_path(pattern, path))
@@ -230,6 +243,33 @@ mod tests {
         assert_eq!(
             required_level(&Method::POST, "/api/cargo/hosted/api/v1/crates/new"),
             AccessLevel::Anonymous
+        );
+    }
+
+    #[test]
+    fn web_ui_assets_stay_public() {
+        // 登录页本身必须先能加载，否则认证开启后前端永远打不开。
+        for path in [
+            "/",
+            "/index.html",
+            "/assets/index-BK3SJeHC.js",
+            "/favicon.ico",
+            "/system/api-docs",
+            "/swagger-ui/",
+            "/swagger-ui/swagger-ui.css",
+        ] {
+            assert_eq!(
+                required_level(&Method::GET, path),
+                AccessLevel::Anonymous,
+                "{path} 应匿名可访问"
+            );
+            assert!(!is_protected(path), "{path} 不应要求认证");
+        }
+        // 接口不受影响：/api 与 /api/ 都不算静态资源。
+        assert_eq!(required_level(&Method::GET, "/api"), AccessLevel::Viewer);
+        assert_eq!(
+            required_level(&Method::GET, "/api/dashboard"),
+            AccessLevel::Viewer
         );
     }
 
