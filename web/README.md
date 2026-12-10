@@ -15,7 +15,8 @@
 | HTTP | axios 1.21（统一封装在 `src/api/http.ts`） |
 | 国际化 | vue-i18n 11（中/英，`src/i18n/`） |
 | 主题 | Element Plus 深色主题 + 自有 `--app-*` CSS 变量（浅色/深色/跟随系统） |
-| 工具 | dayjs、nprogress、@vueuse/core、sass |
+| 样式 | UnoCSS 66（`uno.config.ts`：主题令牌、语义色、117 个 shortcuts） |
+| 工具 | dayjs、nprogress、@vueuse/core |
 
 运行要求：Node 22.12+ 或 24。
 
@@ -50,10 +51,18 @@ src/i18n/        国际化实例与语言包（locales/<locale>/<domain>.ts）
 src/layout/      应用外壳、侧栏、导航栏、页签
 src/router/      静态路由（index.ts）与菜单推导（menu.ts）
 src/store/       Pinia 状态（会话、应用外壳、界面偏好）
-src/styles/      全局变量与样式基线（含 :root / html.dark 两套 --app-* 变量）
+src/styles/      仅主题令牌与 Element Plus 全局覆盖（index.css；样式主体由 UnoCSS 生成）
 src/utils/       格式化与通用工具
 src/views/       按业务域分目录的页面
 ~~~
+
+## 样式（UnoCSS）
+
+- 所有样式来自 `uno.config.ts`：`theme` 里定义 px 间距刻度、圆角、阴影、`colors.app.*` / `colors.el.*` 语义色；`shortcuts` 里定义设计系统类（`page-card`、`section-bar`、`metric-card`、`tags-contextmenu` 等 117 个）。
+- 页面模板直接用类名，**不要写 `<style>` / `<style scoped>`，也不要新建 `.scss` / `.css` 文件**。`src/styles/index.css` 只放 `:root` / `html.dark` 的 `--app-*` 令牌、基础 reset 与 Element Plus 全局覆盖。
+- 颜色一律用语义色（`text-app-muted`、`bg-app-surface`、`border-app-border`、`text-el-primary` 等），它们映射到 CSS 变量，深色模式自动生效。
+- 覆盖 Element Plus 内部结构时，任意变体里的双下划线要写成四个反斜杠（`[&_.el-card\\_\\_header]:px-4`），否则会被解析成空格。
+- 改动 `uno.config.ts` 后重新执行 `npm run build` 验证产物。
 
 ## 国际化与主题
 
