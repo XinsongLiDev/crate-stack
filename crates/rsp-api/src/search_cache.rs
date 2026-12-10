@@ -10,11 +10,19 @@ use rsp_platform::search::{
 
 use crate::state::AppState;
 
-/// Cargo 写入后失效：本地检索、代理检索、版本列表与制品目录。
+/// Cargo 写入后失效：本地检索、代理检索、版本列表、制品目录与稀疏索引缓存。
 pub(crate) fn invalidate_cargo(state: &AppState) {
     state
         .search_cache()
         .invalidate(&[CARGO_SEARCH, CARGO_PROXY_SEARCH, CRATE_VERSIONS, ARTIFACTS]);
+    invalidate_cargo_index(state);
+}
+
+/// 失效 sparse index 缓存：导入/重建后 5 秒 TTL 内仍可能返回旧版本，必须同步清除。
+pub(crate) fn invalidate_cargo_index(state: &AppState) {
+    if let Some(index) = state.cargo_index() {
+        index.invalidate_all();
+    }
 }
 
 /// Cargo 离线包导入后失效：不含代理检索。
@@ -22,6 +30,7 @@ pub(crate) fn invalidate_cargo_import(state: &AppState) {
     state
         .search_cache()
         .invalidate(&[CARGO_SEARCH, CRATE_VERSIONS, ARTIFACTS]);
+    invalidate_cargo_index(state);
 }
 
 /// rustup 写入后失效：制品目录、快照列表、包文件与工具链矩阵。

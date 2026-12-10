@@ -81,7 +81,7 @@ Cargo 协议端点用 `only(...)`，因为其错误格式与统一外壳不同�
 
 ## 组件 schema
 
-`schema.rs` 注册 55 个 schema，命名与 Rust 视图类型一一对应（如 `RustupSyncTaskView`）。
+`schema.rs` 注册 58 个 schema，命名与 Rust 视图类型一一对应（如 `RustupSyncTaskView`）。
 字段极多的内部结构用 `object()`（自由对象）占位，仅对以下两类给出精确字段：
 
 1. 响应外壳：`PageResult`、`CargoErrorResponse`。
@@ -96,7 +96,7 @@ Cargo 协议端点用 `only(...)`，因为其错误格式与统一外壳不同�
 
 | 用例 | 断言 |
 | --- | --- |
-| `openapi_document_exposes_all_paths` | `openapi = 3.1.0`、标题正确、路径数 = 115、schema 数 = 55、关键路径齐全、组件与安全方案存在 |
+| `openapi_document_exposes_all_paths` | `openapi = 3.1.0`、标题正确、路径数 = 116、schema 数 = 58、关键路径齐全、组件与安全方案存在 |
 | `openapi_references_are_resolvable` | 全部 `$ref` 指向已注册 schema |
 | `openapi_document_has_tags_and_servers` | 标签数 = 22、`servers[0].url = /` |
 | `swagger_ui_index_is_served` | `/swagger-ui` 返回 `text/html` 且含 `swagger-ui` |

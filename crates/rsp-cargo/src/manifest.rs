@@ -29,7 +29,7 @@ pub struct CrateMetadata {
     pub dependencies_json: String,
     /// features 映射 JSON。
     pub features_json: String,
-    /// features2 映射 JSON，当前恒为 None。
+    /// Cargo v2 特性映射（含 `dep:` 前缀的依赖激活项），JSON 字符串。
     pub features2_json: Option<String>,
     /// package.links。
     pub links: Option<String>,
@@ -161,6 +161,7 @@ pub fn parse_manifest(text: &str) -> Result<CrateMetadata, AppError> {
     let version = crate::version::validate(version)?.to_owned();
     let dependencies = read_dependencies(&document);
     let features = read_features(&document);
+    let features2 = read_features2(&document);
     let keywords = read_string_list(package.get("keywords"));
     let categories = read_string_list(package.get("categories"));
     Ok(CrateMetadata {
@@ -169,7 +170,11 @@ pub fn parse_manifest(text: &str) -> Result<CrateMetadata, AppError> {
         description: normalize_optional(package.get("description").and_then(Value::as_str)),
         dependencies_json: write_json(&dependencies)?,
         features_json: write_json(&features)?,
-        features2_json: None,
+        features2_json: if features2.is_empty() {
+            None
+        } else {
+            Some(write_json(&features2)?)
+        },
         links: normalize_optional(package.get("links").and_then(Value::as_str)),
         rust_version: normalize_optional(package.get("rust-version").and_then(Value::as_str)),
         license: normalize_optional(package.get("license").and_then(Value::as_str)),
@@ -319,6 +324,27 @@ fn read_features(document: &Value) -> std::collections::BTreeMap<String, Vec<Str
     features
 }
 
+/// 读取 [features] 中含 `dep:` 项的键作为 Cargo v2 特性映射。
+fn read_features2(document: &Value) -> std::collections::BTreeMap<String, Vec<String>> {
+    let mut features2 = std::collections::BTreeMap::new();
+    let Some(table) = document.get("features").and_then(Value::as_table) else {
+        return features2;
+    };
+    for (key, value) in table {
+        let Some(items) = value.as_array() else {
+            continue;
+        };
+        if items
+            .iter()
+            .filter_map(Value::as_str)
+            .any(|item| item.starts_with("dep:"))
+        {
+            features2.insert(key.clone(), string_array(Some(value)));
+        }
+    }
+    features2
+}
+
 /// 只保留数组中的字符串元素。
 fn string_array(value: Option<&Value>) -> Vec<String> {
     value
@@ -398,7 +424,10 @@ extra = []
         assert_eq!(metadata.description.as_deref(), Some("示例 crate"));
         assert_eq!(metadata.links.as_deref(), Some("demo"));
         assert_eq!(metadata.rust_version.as_deref(), Some("1.88"));
-        assert!(metadata.features2_json.is_none());
+        assert!(
+            metadata.features2_json.is_none(),
+            "无 dep: 项时 features2 应为空"
+        );
         let dependencies: Vec<CargoIndexDependency> =
             serde_json::from_str(&metadata.dependencies_json).expect("应可解析");
         assert_eq!(dependencies.len(), 5);
@@ -427,6 +456,36 @@ extra = []
         let features: std::collections::BTreeMap<String, Vec<String>> =
             serde_json::from_str(&metadata.features_json).expect("应可解析");
         assert_eq!(features.get("default"), Some(&vec!["serde".to_owned()]));
+    }
+
+    #[test]
+    fn manifest_captures_features2_with_dep_prefix() {
+        let text = r#"
+[package]
+name = "demo"
+version = "1.0.0"
+
+[features]
+default = ["std"]
+std = []
+extra = ["dep:serde", "std"]
+"#;
+        let metadata = parse_manifest(text).expect("应解析成功");
+        let features: std::collections::BTreeMap<String, Vec<String>> =
+            serde_json::from_str(metadata.features_json.as_str()).expect("应可解析");
+        assert_eq!(
+            features.get("extra"),
+            Some(&vec!["dep:serde".to_owned(), "std".to_owned()])
+        );
+        let features2: std::collections::BTreeMap<String, Vec<String>> =
+            serde_json::from_str(metadata.features2_json.as_deref().expect("应含 features2"))
+                .expect("应可解析");
+        assert_eq!(features2.len(), 1);
+        assert_eq!(
+            features2.get("extra"),
+            Some(&vec!["dep:serde".to_owned(), "std".to_owned()])
+        );
+        assert!(!features2.contains_key("default"));
     }
 
     #[test]

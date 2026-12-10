@@ -304,77 +304,81 @@ impl CargoPublishService {
         let publisher = publisher_login.map(str::to_owned);
         let file_name_owned = file_name.clone();
         let storage_path_owned = storage_path.clone();
-        db.transaction(move |txn| {
-            Box::pin(async move {
-                let active = crate_version::ActiveModel {
-                    registry_code: Set(registry_owned.clone()),
-                    crate_name: Set(crate_name_owned.clone()),
-                    crate_display_name: Set(Some(display_name)),
-                    crate_version: Set(crate_version_owned.clone()),
-                    semver_key: Set(Some(semver_key)),
-                    dependencies_json: Set(dependencies_json),
-                    features_json: Set(features_json),
-                    features2_json: Set(features2_json),
-                    links: Set(links),
-                    rust_version: Set(rust_version),
-                    description: Set(description),
-                    license: Set(license),
-                    license_file: Set(license_file),
-                    readme: Set(readme),
-                    documentation: Set(documentation),
-                    homepage: Set(homepage),
-                    repository: Set(repository),
-                    keywords_json: Set(keywords_json),
-                    categories_json: Set(categories_json),
-                    publisher: Set(publisher.clone()),
-                    downloads: Set(0),
-                    last_downloaded_at: Set(None),
-                    yanked: Set(false),
-                    size_bytes: Set(size_bytes),
-                    sha256: Set(sha256.clone()),
-                    file_name: Set(file_name_owned.clone()),
-                    storage_path: Set(storage_path_owned.clone()),
-                    source: Set(ARTIFACT_SOURCE_CARGO_PUBLISH),
-                    created_at: Set(now),
-                    updated_at: Set(now),
-                    ..Default::default()
-                };
-                active.insert(txn).await.map_err(|error| {
-                    if is_unique_violation(&error) {
-                        AppError::new(ErrorCode::CrateVersionExists)
-                    } else {
-                        map_db_error(error)
-                    }
-                })?;
-                CargoOwnerService::register_publisher_owner(
-                    txn,
-                    &registry_owned,
-                    &crate_name_owned,
-                    publisher.as_deref(),
-                )
-                .await?;
-                register_artifact(
-                    txn,
-                    &crate_name_owned,
-                    &crate_version_owned,
-                    &file_name_owned,
-                    &storage_path_owned,
-                    size_bytes,
-                    &sha256,
-                    now,
-                )
-                .await
+        let result = db
+            .transaction(move |txn| {
+                Box::pin(async move {
+                    let active = crate_version::ActiveModel {
+                        registry_code: Set(registry_owned.clone()),
+                        crate_name: Set(crate_name_owned.clone()),
+                        crate_display_name: Set(Some(display_name)),
+                        crate_version: Set(crate_version_owned.clone()),
+                        semver_key: Set(Some(semver_key)),
+                        dependencies_json: Set(dependencies_json),
+                        features_json: Set(features_json),
+                        features2_json: Set(features2_json),
+                        links: Set(links),
+                        rust_version: Set(rust_version),
+                        description: Set(description),
+                        license: Set(license),
+                        license_file: Set(license_file),
+                        readme: Set(readme),
+                        documentation: Set(documentation),
+                        homepage: Set(homepage),
+                        repository: Set(repository),
+                        keywords_json: Set(keywords_json),
+                        categories_json: Set(categories_json),
+                        publisher: Set(publisher.clone()),
+                        downloads: Set(0),
+                        last_downloaded_at: Set(None),
+                        yanked: Set(false),
+                        size_bytes: Set(size_bytes),
+                        sha256: Set(sha256.clone()),
+                        file_name: Set(file_name_owned.clone()),
+                        storage_path: Set(storage_path_owned.clone()),
+                        source: Set(ARTIFACT_SOURCE_CARGO_PUBLISH),
+                        created_at: Set(now),
+                        updated_at: Set(now),
+                        ..Default::default()
+                    };
+                    active.insert(txn).await.map_err(|error| {
+                        if is_unique_violation(&error) {
+                            AppError::new(ErrorCode::CrateVersionExists)
+                        } else {
+                            map_db_error(error)
+                        }
+                    })?;
+                    CargoOwnerService::register_publisher_owner(
+                        txn,
+                        &registry_owned,
+                        &crate_name_owned,
+                        publisher.as_deref(),
+                    )
+                    .await?;
+                    register_artifact(
+                        txn,
+                        &crate_name_owned,
+                        &crate_version_owned,
+                        &file_name_owned,
+                        &storage_path_owned,
+                        size_bytes,
+                        &sha256,
+                        now,
+                    )
+                    .await
+                })
             })
-        })
-        .await
-        .map_err(|error| {
+            .await;
+        if let Err(error) = result {
             let mapped = map_txn_error(error);
-            let cleanup = self.storage.remove(Path::new(&relative_path));
-            if let Err(error) = cleanup {
+            let storage = self.storage.clone();
+            let cleanup_path = relative_path.clone();
+            if let Err(error) =
+                tokio::task::spawn_blocking(move || storage.remove(Path::new(&cleanup_path))).await
+            {
                 tracing::warn!(error = %error, "清理失败的 publish 文件时出错");
             }
-            mapped
-        })?;
+            return Err(mapped);
+        }
 
         Ok(CargoPublishResponse {
             warnings: publish_warnings(&payload.metadata),

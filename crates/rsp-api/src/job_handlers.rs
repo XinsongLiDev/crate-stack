@@ -32,9 +32,17 @@ pub fn register_handlers(state: &Arc<AppState>) {
     let config = state.config();
     let cache = Arc::clone(state.search_cache());
     let capacity = Arc::clone(state.export_capacity());
+    let cargo_index = state.cargo_index().cloned();
 
     register_chunk_upload(&queue, &database, &storage, config, &cache);
-    register_local_scan(&queue, &database, &storage, config, &cache);
+    register_local_scan(
+        &queue,
+        &database,
+        &storage,
+        config,
+        &cache,
+        cargo_index.clone(),
+    );
     register_cargo_export(&queue, &database, &storage, &capacity);
     register_rustup_export(&queue, &database, &storage, config, &capacity);
     register_rustup_import(&queue, &database, &storage, config, &cache);
@@ -87,6 +95,7 @@ fn register_local_scan(
     storage: &rsp_infra::LocalStorage,
     config: &rsp_config::Config,
     cache: &Arc<SearchCache>,
+    cargo_index: Option<Arc<crate::state::CargoIndex>>,
 ) {
     let rustup =
         rsp_rustup::RustupLocalScanService::new(database.clone(), storage.clone(), config.clone());
@@ -99,9 +108,11 @@ fn register_local_scan(
     ] {
         let service = service.clone();
         let cache = Arc::clone(cache);
+        let cargo_index = cargo_index.clone();
         queue.register(job_type, move |task: JobTask| {
             let service = service.clone();
             let cache = Arc::clone(&cache);
+            let cargo_index = cargo_index.clone();
             tokio::spawn(async move {
                 service.run_task(task.job_id).await;
                 // 扫描可能补登记 crate、rustup 文件并刷新快照计数，四类检索结果都要失效。
@@ -113,6 +124,10 @@ fn register_local_scan(
                     RUSTUP_PACKAGE_FILES,
                     RUSTUP_MATRIX,
                 ]);
+                // 扫描可能写回 crate 版本，sparse index 快照必须同步失效。
+                if let Some(index) = cargo_index {
+                    index.invalidate_all();
+                }
             })
         });
     }

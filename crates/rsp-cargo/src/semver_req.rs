@@ -140,7 +140,26 @@ fn compare_prerelease(left: &str, right: &str) -> Ordering {
         (true, true) => Ordering::Equal,
         (true, false) => Ordering::Greater,
         (false, true) => Ordering::Less,
-        (false, false) => left.cmp(right),
+        (false, false) => {
+            let left_parts: Vec<&str> = left.split('.').collect();
+            let right_parts: Vec<&str> = right.split('.').collect();
+            for (left_part, right_part) in left_parts.iter().zip(right_parts.iter()) {
+                let left_num = parse_number(left_part);
+                let right_num = parse_number(right_part);
+                let order = match (left_num, right_num) {
+                    (Some(a), Some(b)) => a.cmp(&b),
+                    // 数字段小于非数字段，其余按 ASCII 字典序（对齐 semver crate 的 Prerelease Ord）。
+                    (Some(_), None) => Ordering::Less,
+                    (None, Some(_)) => Ordering::Greater,
+                    (None, None) => left_part.cmp(right_part),
+                };
+                if order != Ordering::Equal {
+                    return order;
+                }
+            }
+            // 前缀相同时，段数更多的预发布版本更大。
+            left_parts.len().cmp(&right_parts.len())
+        }
     }
 }
 
@@ -435,6 +454,19 @@ mod tests {
         let alpha = SemverVersion::parse("1.0.0-alpha").expect("可解析");
         let release = SemverVersion::parse("1.0.0").expect("可解析");
         assert_eq!(alpha.compare(&release), Ordering::Less);
+    }
+
+    #[test]
+    fn prerelease_numeric_segments_sort_numerically() {
+        let alpha2 = SemverVersion::parse("1.0.0-alpha.2").expect("可解析");
+        let alpha10 = SemverVersion::parse("1.0.0-alpha.10").expect("可解析");
+        assert_eq!(alpha2.compare(&alpha10), Ordering::Less);
+        let numeric = SemverVersion::parse("1.0.0-1").expect("可解析");
+        let alpha = SemverVersion::parse("1.0.0-alpha").expect("可解析");
+        assert_eq!(numeric.compare(&alpha), Ordering::Less);
+        let short = SemverVersion::parse("1.0.0-alpha").expect("可解析");
+        let long = SemverVersion::parse("1.0.0-alpha.1").expect("可解析");
+        assert_eq!(short.compare(&long), Ordering::Less);
     }
 
     #[test]

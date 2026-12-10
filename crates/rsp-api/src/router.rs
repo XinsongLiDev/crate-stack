@@ -59,6 +59,8 @@ pub fn build_router(state: Arc<AppState>) -> Router {
 
 /// 只构建路由，不套中间件；供测试合并自定义路由后统一套层。
 pub fn build_routes(state: Arc<AppState>) -> Router {
+    // 全局超时被跳过的长请求前缀（仓库包/分片/本地扫描）在此统一叠加专用超时。
+    let upload_timeout = upload_timeout_layer(&state);
     // Cargo 原生协议路由单独套 Cargo token 认证，避免与管理端共享 token 混用。
     // 发布端点按 Cargo 协议约束单独放开请求体上限：元数据 1 MiB + crate 256 MiB。
     let cargo = routes::cargo::routes()
@@ -70,9 +72,13 @@ pub fn build_routes(state: Arc<AppState>) -> Router {
             crate::cargo_auth::cargo_auth,
         ));
     // Cargo 仓库离线包导入与打包需要大请求体，按配置覆盖 axum 默认的 2 MiB 上限。
-    let cargo_repository = routes::cargo_repository::routes().layer(
+    // 与 rustup 上传同理必须叠加专用超时，否则全局跳过该前缀后长请求无任何超时。
+    let mut cargo_repository = routes::cargo_repository::routes().layer(
         routes::cargo_repository::body_limit_layer(state.config().server.request_body_limit_bytes),
     );
+    if let Some(timeout) = upload_timeout.clone() {
+        cargo_repository = cargo_repository.layer(timeout);
+    }
     // 分片上传单请求最大 512 MiB；rustup 离线包导入单卷可达数 GiB，同样需要放开默认上限。
     let mut rustup_repository = routes::rustup_repository::routes().layer(
         routes::rustup_repository::rustup_bundle_body_limit_layer(
@@ -81,8 +87,8 @@ pub fn build_routes(state: Arc<AppState>) -> Router {
     );
     // 整卷上传与卷内分片沿用分片上传的超时口径：全局 30 秒对弱网下的 GiB 级请求不够。
     // 与 chunk_upload 同理，必须在合并进总路由之前单独叠加。
-    if let Some(upload_timeout) = upload_timeout_layer(&state) {
-        rustup_repository = rustup_repository.layer(upload_timeout);
+    if let Some(timeout) = upload_timeout.clone() {
+        rustup_repository = rustup_repository.layer(timeout);
     }
     let mut chunk_upload =
         routes::chunk_upload::routes().layer(routes::chunk_upload::chunk_body_limit_layer(
@@ -90,9 +96,11 @@ pub fn build_routes(state: Arc<AppState>) -> Router {
         ));
     // 分片上传按单个分片的最坏传输时间单独计时；全局 30 秒对弱网下的 64 MiB 分片不够。
     // 必须在这里叠加：合并进总路由后无法只对某个前缀加层。
-    if let Some(upload_timeout) = upload_timeout_layer(&state) {
-        chunk_upload = chunk_upload.layer(upload_timeout);
+    if let Some(timeout) = upload_timeout {
+        chunk_upload = chunk_upload.layer(timeout);
     }
+    // 本地扫描任务可跨小时；全局层跳过该前缀后同样需要专用超时兜底。
+    let local_scans = routes::local_scan::routes();
     // 各模块自己声明路由与文档条目，这里只做合并，保证文档与路由同源。
     let modules = [
         routes::admin::routes(),
@@ -104,7 +112,7 @@ pub fn build_routes(state: Arc<AppState>) -> Router {
         routes::cargo_user::routes(),
         chunk_upload,
         routes::job::routes(),
-        routes::local_scan::routes(),
+        local_scans,
         routes::proxy::routes(),
         routes::repository::routes(),
         routes::rustup::routes(),

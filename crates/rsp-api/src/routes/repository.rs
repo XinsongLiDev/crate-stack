@@ -486,6 +486,7 @@ async fn import_cargo_repository(
         .await
         .map_err(ApiError::from)?;
     crate::search_cache::invalidate_cargo_import(state);
+    crate::search_cache::invalidate_cargo_index(state);
     Ok(RepositoryImportResponse::from_cargo(
         RepositoryKind::Cargo,
         response,

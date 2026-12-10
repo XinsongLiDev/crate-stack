@@ -299,6 +299,7 @@ async fn import_bundle(
         }
     }?;
     crate::search_cache::invalidate_cargo_import(&state);
+    crate::search_cache::invalidate_cargo_index(&state);
     Ok(Json(ApiResult::ok(
         response,
         current_request_id().into_string(),
@@ -370,6 +371,7 @@ async fn import_multi_volume(
     cleanup_temp_directory(&directory).await;
     let response = outcome?;
     crate::search_cache::invalidate_cargo_import(&state);
+    crate::search_cache::invalidate_cargo_index(&state);
     Ok(Json(ApiResult::ok(
         response,
         current_request_id().into_string(),

@@ -80,7 +80,7 @@
 { "errors": [{ "detail": "..." }] }
 ~~~
 
-- 认证失败返回 `401` 并带 `WWW-Authenticate: Cargo login_url="..."`。
+- 认证失败返回 `403` 并带 `WWW-Authenticate: Cargo login_url="..."`（以 `CargoAuthInvalid` / `CargoAuthRequired` 的错误码定义为准，两者均为 403）。
 
 ## 约定
 

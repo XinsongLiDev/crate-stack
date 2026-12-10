@@ -228,6 +228,10 @@ impl<P: ProxyIndexProvider> CargoIndexService<P> {
 
     fn store(&self, key: String, snapshot: CargoIndexSnapshot) {
         let size = snapshot.body.len();
+        // 单条索引超过总预算时不缓存，避免 LRU 预算被单条超大条目击穿。
+        if size > INDEX_CACHE_MAX_BYTES {
+            return;
+        }
         let mut cache = self
             .cache
             .lock()
@@ -355,13 +359,14 @@ pub fn build_snapshot_with(
             if trimmed.is_empty() {
                 continue;
             }
-            let line: crate::model::CargoIndexLine =
-                serde_json::from_str(trimmed).map_err(|_| {
-                    AppError::with_message(
-                        ErrorCode::CrateIndexJsonInvalid,
-                        "Cargo index JSON 无法解析",
-                    )
-                })?;
+            // 上游索引单行损坏不应令整个 crate 索引 500，跳过坏行并保留其余可用版本。
+            let line: crate::model::CargoIndexLine = match serde_json::from_str(trimmed) {
+                Ok(line) => line,
+                Err(error) => {
+                    tracing::warn!(error = %error, line = trimmed, "跳过上游索引中的损坏 JSON 行");
+                    continue;
+                }
+            };
             if let Some(filter) = release_age_filter
                 && filter.should_filter(&line.name, line.pubtime.as_deref(), generated_at)
             {
@@ -426,6 +431,21 @@ mod tests {
 
     fn keys(cache: &IndexCache) -> Vec<String> {
         cache.entries.keys().cloned().collect()
+    }
+
+    #[test]
+    fn store_skips_oversized_snapshot() {
+        let service = CargoIndexService::new(DatabaseConnection::default(), NoProxyIndex);
+        let body = "x".repeat(INDEX_CACHE_MAX_BYTES + 1);
+        service.store("oversized".to_owned(), snapshot(&body));
+        assert!(
+            service
+                .cache
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .entries
+                .is_empty()
+        );
     }
 
     #[test]
