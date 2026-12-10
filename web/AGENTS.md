@@ -58,7 +58,7 @@ src/views/       按业务域分目录的页面
 - 业务枚举标签在 `src/api/enums.ts` 里保存的是 i18n 键（如 `1: ['enum.jobStatus.1', 'success']`）：渲染用 `labelOf(options, code)` / `tagTypeOf(options, code)`，遍历选项用 `textOf(option)`，禁止直接渲染 `option.label`。
 - 路由 `meta.title` 存的是 `menu.*` 键而不是中文：`router.beforeEach` 里翻译后写入 `document.title`，侧栏、面包屑、页签都在渲染点调 `t()`。页签标题在语言切换后用 `router.resolve(path).meta.title` 重算，不要持久化翻译结果。
 - 语言与主题偏好由 `src/store/preference.ts`（Pinia）统一持有：语言持久化键 `rust-rsp-locale`、主题键 `rust-rsp-theme`（`light` / `dark` / `auto`）。切换入口只在 `src/layout/components/Navbar.vue`，页面不要各自实现。
-- 深色模式：Element Plus 深色主题靠 `html.dark` + `element-plus/theme-chalk/dark/css-vars.css`（已在 `main.ts` 引入）。本项目的自有配色一律走 `src/styles/index.scss` 顶部的 `--app-*` CSS 变量（`--app-shell-bg`、`--app-surface-bg`、`--app-surface-border`、`--app-text-title|body|muted`、`--app-table-head-bg|text`、`--app-menu-active-bg`、`--app-drawer-bg`、`--app-code-bg|text`），`html.dark` 里成对覆盖；**页面与组件禁止再写死颜色**，在模板里用 `text-app-muted` / `bg-app-surface` / `border-app-border` 这类 UnoCSS 语义色，需要 Element Plus 主题色时用 `text-el-primary` 等映射（见 `uno.config.ts` 的 `theme.colors`）。
+- 深色模式：Element Plus 深色主题靠 `html.dark` + `element-plus/theme-chalk/dark/css-vars.css`（已在 `main.ts` 引入）。本项目的自有配色一律走 `src/styles/index.css` 顶部的 `--app-*` CSS 变量（`--app-shell-bg`、`--app-surface-bg`、`--app-surface-border`、`--app-text-title|body|muted`、`--app-table-head-bg|text`、`--app-menu-active-bg`、`--app-drawer-bg`、`--app-code-bg|text`），`html.dark` 里成对覆盖；**页面与组件禁止再写死颜色**，在模板里用 `text-app-muted` / `bg-app-surface` / `border-app-border` 这类 UnoCSS 语义色，需要 Element Plus 主题色时用 `text-el-primary` 等映射（见 `uno.config.ts` 的 `theme.colors`）。
 - 主题在应用挂载前由 `main.ts` 调 `applyTheme(readThemeMode())` 落地，避免深色用户看到白屏闪烁；`auto` 模式通过 `matchMedia('(prefers-color-scheme: dark)')` 跟随系统，监听在 `preference.init()` 里注册。
 
 ## 协议约束
@@ -109,7 +109,7 @@ src/views/       按业务域分目录的页面
 ## UnoCSS 约定
 
 - 样式唯一入口是 `web/uno.config.ts`：新增外观先加 `shortcuts`，页面模板里直接用类名。
-- **禁止新建 `.scss` / `.css` 文件，禁止在 `.vue` 里写 `<style>` / `<style scoped>`**；`src/styles/index.scss` 只保留主题令牌、基础 reset 与 Element Plus 全局覆盖，不再追加其它规则。
+- **禁止新建 `.scss` / `.css` 文件，禁止在 `.vue` 里写 `<style>` / `<style scoped>`**；`src/styles/index.css` 只保留主题令牌、基础 reset 与 Element Plus 全局覆盖，不再追加其它规则。项目已移除 `sass` 依赖，不要再用 SCSS 语法。
 - 颜色只能引用 `theme.colors` 里的语义色（`text-app-muted`、`bg-app-surface`、`border-app-border`、`text-el-primary` 等），它们全部映射到 `--app-*` / `--el-*` CSS 变量，因此深色模式自动生效；禁止写 `#fff`、`rgb(...)` 等字面色值。
 - 间距用 px 刻度：`p-3` = 12px、`gap-2.5` = 10px；圆角 `rounded-sm` = 6px、`rounded` = 8px、`rounded-md` = 10px、`rounded-lg` = 14px；阴影 `shadow-sm|md|lg` 对应 `--app-shadow-*`。
 - 覆盖 Element Plus 内部结构用任意变体，**双下划线必须写成四个反斜杠**：`[&_.el-card\\_\\_header]:px-4`（TS 源码里 4 个反斜杠，编译后 2 个）。写成 `__` 会被当成空格，生成无效选择器。
