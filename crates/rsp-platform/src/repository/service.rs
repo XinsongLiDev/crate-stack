@@ -58,17 +58,20 @@ impl RepositoryService {
             .paginate(&self.db, size);
         let total = paginator.num_items().await.map_err(map_db_error)?;
         let rows = paginator.fetch_page(page - 1).await.map_err(map_db_error)?;
-        let mut items = Vec::with_capacity(rows.len());
-        for row in &rows {
-            items.push(self.build_config_view(row).await?);
-        }
+        // 整页一次性取回绑定与代理，避免每个仓库各发三条查询（N+1）。
+        let items = self.build_config_views(&rows).await?;
         Ok(PageResult::new(items, page, size, total))
     }
 
     /// 查询单个仓库的配置聚合。
     pub async fn get_config(&self, repository_id: i64) -> Result<RepositoryConfigView, AppError> {
         let model = self.require_repository(repository_id).await?;
-        self.build_config_view(&model).await
+        let mut views = self
+            .build_config_views(std::slice::from_ref(&model))
+            .await?;
+        views
+            .pop()
+            .ok_or_else(|| AppError::new(ErrorCode::InternalError))
     }
 
     /// 创建仓库，仅写入基础字段。
@@ -289,69 +292,81 @@ impl RepositoryService {
         Ok(members.to_vec())
     }
 
-    /// 组装仓库配置聚合视图。
-    async fn build_config_view(
+    /// 批量组装仓库配置聚合视图。
+    ///
+    /// 无论多少个仓库，固定只发两条查询：整批绑定、整批候选代理。
+    /// 候选代理按协议类型一次性取回，同时充当「已绑定代理」的数据来源，
+    /// 再在内存里剔除各仓库已绑定的 ID。
+    async fn build_config_views(
         &self,
-        model: &repository::Model,
-    ) -> Result<RepositoryConfigView, AppError> {
+        models: &[repository::Model],
+    ) -> Result<Vec<RepositoryConfigView>, AppError> {
+        if models.is_empty() {
+            return Ok(Vec::new());
+        }
+        let repository_ids: Vec<i64> = models.iter().map(|model| model.id).collect();
         let bindings = repository_proxy_binding::Entity::find()
-            .filter(repository_proxy_binding::Column::RepositoryId.eq(model.id))
+            .filter(repository_proxy_binding::Column::RepositoryId.is_in(repository_ids))
             .order_by_asc(repository_proxy_binding::Column::Priority)
             .order_by_asc(repository_proxy_binding::Column::Id)
             .all(&self.db)
             .await
             .map_err(map_db_error)?;
 
-        let bound_ids: Vec<i64> = bindings.iter().map(|row| row.proxy_repository_id).collect();
-        let proxies = if bound_ids.is_empty() {
-            Vec::new()
-        } else {
-            proxy_repository::Entity::find()
-                .filter(proxy_repository::Column::Id.is_in(bound_ids.clone()))
-                .all(&self.db)
-                .await
-                .map_err(map_db_error)?
-        };
-        let proxy_map: HashMap<i64, proxy_repository::Model> =
-            proxies.into_iter().map(|row| (row.id, row)).collect();
-
-        let proxy_members = bindings
-            .into_iter()
-            .map(|binding| ProxyBindingView {
-                id: binding.id,
-                repository_id: binding.repository_id,
-                proxy_repository_id: binding.proxy_repository_id,
-                priority: binding.priority,
-                failover_policy: binding.failover_policy,
-                enabled: binding.enabled,
-                proxy_repository: proxy_map
-                    .get(&binding.proxy_repository_id)
-                    .map(ProxyRepositoryView::from_model),
-                created_at: binding.created_at.with_timezone(&Utc),
-                updated_at: binding.updated_at.with_timezone(&Utc),
-            })
-            .collect();
-
-        let mut available_query = proxy_repository::Entity::find()
-            .filter(proxy_repository::Column::ProtocolType.eq(model.kind));
-        if !bound_ids.is_empty() {
-            available_query =
-                available_query.filter(proxy_repository::Column::Id.is_not_in(bound_ids));
-        }
-        let available = available_query
+        let kinds: HashSet<i32> = models.iter().map(|model| model.kind).collect();
+        let candidates = proxy_repository::Entity::find()
+            .filter(proxy_repository::Column::ProtocolType.is_in(kinds))
             .order_by_asc(proxy_repository::Column::Id)
             .all(&self.db)
             .await
-            .map_err(map_db_error)?
-            .iter()
-            .map(ProxyRepositoryView::from_model)
-            .collect();
+            .map_err(map_db_error)?;
 
-        Ok(RepositoryConfigView {
-            repository: RepositoryView::from_model(model),
-            proxy_members,
-            available_proxy_repositories: available,
-        })
+        let proxy_map: HashMap<i64, ProxyRepositoryView> = candidates
+            .iter()
+            .map(|row| (row.id, ProxyRepositoryView::from_model(row)))
+            .collect();
+        let mut bindings_by_repository: HashMap<i64, Vec<repository_proxy_binding::Model>> =
+            HashMap::with_capacity(models.len());
+        for binding in bindings {
+            bindings_by_repository
+                .entry(binding.repository_id)
+                .or_default()
+                .push(binding);
+        }
+
+        let mut views = Vec::with_capacity(models.len());
+        for model in models {
+            let bindings = bindings_by_repository.remove(&model.id).unwrap_or_default();
+            let bound_ids: HashSet<i64> = bindings
+                .iter()
+                .map(|binding| binding.proxy_repository_id)
+                .collect();
+            let proxy_members = bindings
+                .into_iter()
+                .map(|binding| ProxyBindingView {
+                    id: binding.id,
+                    repository_id: binding.repository_id,
+                    proxy_repository_id: binding.proxy_repository_id,
+                    priority: binding.priority,
+                    failover_policy: binding.failover_policy,
+                    enabled: binding.enabled,
+                    proxy_repository: proxy_map.get(&binding.proxy_repository_id).cloned(),
+                    created_at: binding.created_at.with_timezone(&Utc),
+                    updated_at: binding.updated_at.with_timezone(&Utc),
+                })
+                .collect();
+            let available = candidates
+                .iter()
+                .filter(|proxy| proxy.protocol_type == model.kind && !bound_ids.contains(&proxy.id))
+                .filter_map(|proxy| proxy_map.get(&proxy.id).cloned())
+                .collect();
+            views.push(RepositoryConfigView {
+                repository: RepositoryView::from_model(model),
+                proxy_members,
+                available_proxy_repositories: available,
+            });
+        }
+        Ok(views)
     }
 }
 
