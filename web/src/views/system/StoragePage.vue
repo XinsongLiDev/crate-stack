@@ -47,7 +47,7 @@
         </div>
       </div>
 
-      <p class="text-muted">
+      <p class="text-muted text-[13px] mt-2.5 mb-0">
         <template v-if="usage.mode === 'fast'">
           {{ t('system.storage.modeFast', { duration: usage.durationMs }) }}
         </template>
@@ -76,7 +76,7 @@
         :status="filesystemPercent >= 90 ? 'exception' : filesystemPercent >= 75 ? 'warning' : undefined"
         :stroke-width="16"
       />
-      <p class="text-muted">
+      <p class="text-muted text-[13px] mt-2.5 mb-0">
         {{ t('system.storage.fsSummary', { used: formatBytes(usage.filesystem.usedBytes), total: formatBytes(usage.filesystem.totalBytes), available: formatBytes(usage.filesystem.availableBytes) }) }}
       </p>
     </el-card>
@@ -239,29 +239,3 @@ onBeforeUnmount(() => {
 // autoRefresh 变化时重建定时器。
 watch(autoRefresh, syncTimer);
 </script>
-
-<style scoped lang="scss">
-.mb {
-  margin-bottom: 12px;
-}
-
-.text-muted {
-  color: var(--el-text-color-secondary);
-  font-size: 13px;
-  margin: 10px 0 0;
-}
-
-.text-muted-inline {
-  color: var(--el-text-color-secondary);
-  font-size: 12px;
-  margin-left: 2px;
-}
-
-.mono {
-  font-family: var(--el-font-family-mono, monospace);
-}
-
-.tag-gap {
-  margin-left: 6px;
-}
-</style>

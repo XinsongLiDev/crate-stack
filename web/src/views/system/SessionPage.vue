@@ -68,7 +68,7 @@
               <el-button :disabled="!session.authenticated" @click="logout">{{ t('system.session.logout') }}</el-button>
             </el-form-item>
           </el-form>
-          <p class="text-muted">{{ t('system.session.tokenWarning') }}</p>
+          <p class="text-muted text-[13px] mb-2.5">{{ t('system.session.tokenWarning') }}</p>
         </el-tab-pane>
       </el-tabs>
       <el-alert type="info" :closable="false" show-icon :title="loginHint" />
@@ -172,17 +172,3 @@ async function logout(): Promise<void> {
 
 onMounted(refresh);
 </script>
-
-<style scoped lang="scss">
-.role-hint {
-  margin-left: 8px;
-  color: var(--el-text-color-secondary);
-  font-size: 12px;
-}
-
-.text-muted {
-  color: var(--el-text-color-secondary);
-  font-size: 13px;
-  margin: 0 0 10px;
-}
-</style>

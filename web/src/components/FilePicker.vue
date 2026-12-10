@@ -1,8 +1,8 @@
 <template>
-  <div class="file-picker">
+  <div class="filepicker">
     <input
       ref="inputRef"
-      class="file-picker-input"
+      class="filepicker-input"
       type="file"
       :accept="accept"
       :multiple="multiple"
@@ -12,7 +12,7 @@
     />
     <el-button :icon="'FolderOpened'" :disabled="disabled" @click="pick">{{ label }}</el-button>
     <el-button v-if="summary" link type="primary" :disabled="disabled" @click="clear">{{ t('component.filePicker.clear') }}</el-button>
-    <span class="file-picker-summary" :class="{ 'is-empty': !summary }">{{ summary || placeholder }}</span>
+    <span class="filepicker-summary" :class="{ 'is-empty': !summary }">{{ summary || placeholder }}</span>
   </div>
 </template>
 
@@ -61,26 +61,3 @@ function clear(): void {
   emit('change', []);
 }
 </script>
-
-<style scoped lang="scss">
-.file-picker {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-
-.file-picker-input {
-  display: none;
-}
-
-.file-picker-summary {
-  font-size: 12px;
-  color: var(--el-text-color-primary);
-  word-break: break-all;
-
-  &.is-empty {
-    color: var(--el-text-color-secondary);
-  }
-}
-</style>

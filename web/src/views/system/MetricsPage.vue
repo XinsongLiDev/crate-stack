@@ -63,7 +63,7 @@
         </div>
       </div>
 
-      <p class="text-muted">
+      <p class="text-muted text-[13px] mt-2.5 mb-0">
         {{ t('system.metrics.footer', { sampled: metrics.sampledAt ? formatDateTime(metrics.sampledAt) : '-', loaded: lastLoadedAt || '-' }) }}
       </p>
     </el-card>
@@ -93,7 +93,7 @@
         :title="t('system.metrics.perCoreTitle')"
         :description="t('system.metrics.perCoreDescription')"
       />
-      <p v-if="!metrics.cpu.perCoreUsagePercent.length" class="text-muted">{{ t('system.metrics.noCoreData') }}</p>
+      <p v-if="!metrics.cpu.perCoreUsagePercent.length" class="text-muted text-[13px] mt-2.5 mb-0">{{ t('system.metrics.noCoreData') }}</p>
       <div v-else class="core-grid">
         <div v-for="(usage, index) in metrics.cpu.perCoreUsagePercent" :key="index" class="core-item">
           <span class="core-label">CPU {{ index }}</span>
@@ -132,7 +132,7 @@
           </template>
         </el-table-column>
       </el-table>
-      <p v-if="!metrics.disks.length" class="text-muted">{{ t('system.metrics.noDisks') }}</p>
+      <p v-if="!metrics.disks.length" class="text-muted text-[13px] mt-2.5 mb-0">{{ t('system.metrics.noDisks') }}</p>
     </el-card>
 
     <el-card class="page-card" shadow="never">
@@ -282,37 +282,3 @@ onBeforeUnmount(() => {
 
 watch(autoRefresh, syncTimer);
 </script>
-
-<style scoped lang="scss">
-.mb {
-  margin-bottom: 12px;
-}
-
-.text-muted {
-  color: var(--el-text-color-secondary);
-  font-size: 13px;
-  margin: 10px 0 0;
-}
-
-.core-grid {
-  display: grid;
-  gap: 10px 18px;
-  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
-}
-
-.core-item {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-
-.core-label {
-  min-width: 56px;
-  color: var(--el-text-color-secondary);
-  font-size: 13px;
-}
-
-.core-item :deep(.el-progress) {
-  flex: 1;
-}
-</style>

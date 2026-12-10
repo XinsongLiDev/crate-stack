@@ -1,5 +1,6 @@
 import { fileURLToPath, URL } from 'node:url';
 import vue from '@vitejs/plugin-vue';
+import UnoCSS from 'unocss/vite';
 import { defineConfig, loadEnv } from 'vite';
 
 /**
@@ -19,7 +20,8 @@ export default defineConfig(({ mode }) => {
         '@': fileURLToPath(new URL('./src', import.meta.url))
       }
     },
-    plugins: [vue()],
+    // UnoCSS 在构建期扫描模板与脚本，按需生成工具类与 shortcuts 的 CSS。
+    plugins: [vue(), UnoCSS()],
     server: {
       host: '0.0.0.0',
       port: Number(env.VITE_APP_PORT || 8090),

@@ -69,9 +69,9 @@
           </el-descriptions-item>
         </el-descriptions>
         <el-divider content-position="left">{{ t('ops.jobs.requestParams') }}</el-divider>
-        <pre class="json-block">{{ pretty(current.requestJson) }}</pre>
+        <pre class="json-block max-h-[320px]">{{ pretty(current.requestJson) }}</pre>
         <el-divider content-position="left">{{ t('ops.jobs.result') }}</el-divider>
-        <pre class="json-block">{{ pretty(current.resultJson) }}</pre>
+        <pre class="json-block max-h-[320px]">{{ pretty(current.resultJson) }}</pre>
       </template>
     </el-drawer>
 
@@ -341,25 +341,3 @@ function openDetail(row: JobResponse): void {
 onMounted(load);
 onBeforeUnmount(stopDetailPolling);
 </script>
-
-<style scoped lang="scss">
-.pager {
-  display: flex;
-  justify-content: flex-end;
-  margin-top: 12px;
-}
-
-.json-block {
-  margin: 0;
-  padding: 12px;
-  max-height: 320px;
-  overflow: auto;
-  background: var(--el-fill-color-light);
-  border-radius: 8px;
-  font-family: 'JetBrains Mono', Consolas, monospace;
-  font-size: 12px;
-  line-height: 1.6;
-  white-space: pre-wrap;
-  word-break: break-all;
-}
-</style>

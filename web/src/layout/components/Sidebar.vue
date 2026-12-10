@@ -41,12 +41,3 @@ const activePath = computed(() => route.path);
 /** 按当前访问级别裁剪菜单，避免点进去再被守卫拦回来。 */
 const visibleMenu = computed(() => filterMenu(menuItems, session.effectiveLevel));
 </script>
-
-<style scoped lang="scss">
-.sidebar-empty {
-  padding: 16px;
-  color: var(--el-text-color-secondary);
-  font-size: 12px;
-  text-align: center;
-}
-</style>

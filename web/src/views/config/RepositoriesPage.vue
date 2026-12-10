@@ -289,22 +289,3 @@ onMounted(async () => {
   await Promise.all([load(), loadProxyRepositories()]);
 });
 </script>
-
-<style scoped lang="scss">
-.pager {
-  display: flex;
-  justify-content: flex-end;
-  margin-top: 12px;
-}
-
-.member-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-bottom: 8px;
-}
-
-.add-member {
-  width: 100%;
-}
-</style>

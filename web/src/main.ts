@@ -5,6 +5,8 @@ import * as ElementPlusIconsVue from '@element-plus/icons-vue';
 import 'element-plus/dist/index.css';
 import 'element-plus/theme-chalk/dark/css-vars.css';
 import 'nprogress/nprogress.css';
+// UnoCSS 生成层放在组件库之后，工具类才能覆盖 Element Plus 的默认值。
+import 'virtual:uno.css';
 import './styles/index.scss';
 import App from './App.vue';
 import router from './router';

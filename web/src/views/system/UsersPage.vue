@@ -331,21 +331,3 @@ onMounted(async () => {
   await Promise.all([loadRoles(), load()]);
 });
 </script>
-
-<style scoped lang="scss">
-.pager {
-  display: flex;
-  justify-content: flex-end;
-  margin-top: 12px;
-}
-
-.user-cell {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.user-name {
-  font-weight: 600;
-}
-</style>

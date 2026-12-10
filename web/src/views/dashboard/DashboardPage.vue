@@ -142,28 +142,3 @@ async function loadEnvironment(): Promise<void> {
 
 onMounted(loadAll);
 </script>
-
-<style scoped lang="scss">
-.reason-list {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.reason-item {
-  font-size: 12px;
-  color: var(--el-text-color-regular);
-}
-
-.shortcut-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
-  gap: 10px;
-}
-
-.shortcut {
-  justify-content: flex-start;
-  height: 44px;
-  margin-left: 0 !important;
-}
-</style>

@@ -49,7 +49,7 @@
         :status="cachePercent >= 90 ? 'warning' : undefined"
         :stroke-width="16"
       />
-      <p class="text-muted">
+      <p class="text-muted text-[13px] mt-2.5 mb-0">
         {{ t('system.memory.cacheUsagePrefix', { used: snapshot.searchCacheEntries ?? 0, max: snapshot.searchCacheMaxEntries ?? 0, percent: cachePercent }) }}<code>[search].cache_max_entries</code>{{ t('system.memory.cacheUsageMid') }}<code>RSP_SEARCH__CACHE_MAX_ENTRIES</code>{{ t('system.memory.cacheUsageSuffix') }}
       </p>
     </el-card>
@@ -134,15 +134,3 @@ onBeforeUnmount(() => {
 // autoRefresh 变化时重建定时器。
 watch(autoRefresh, syncTimer);
 </script>
-
-<style scoped lang="scss">
-.mb {
-  margin-bottom: 12px;
-}
-
-.text-muted {
-  color: var(--el-text-color-secondary);
-  font-size: 13px;
-  margin: 10px 0 0;
-}
-</style>

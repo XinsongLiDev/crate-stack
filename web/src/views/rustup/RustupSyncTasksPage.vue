@@ -461,11 +461,3 @@ async function submitCreate(): Promise<void> {
 onMounted(load);
 onBeforeUnmount(stopPolling);
 </script>
-
-<style scoped lang="scss">
-.pager {
-  display: flex;
-  justify-content: flex-end;
-  margin-top: 12px;
-}
-</style>

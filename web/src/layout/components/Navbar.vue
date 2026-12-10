@@ -142,38 +142,3 @@ async function handleCommand(command: string): Promise<void> {
   }
 }
 </script>
-
-<style scoped lang="scss">
-.navbar-user {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  cursor: pointer;
-  color: var(--el-text-color-regular);
-  outline: none;
-}
-
-.navbar-icon-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  height: 28px;
-  min-width: 28px;
-  padding: 0 6px;
-  border-radius: 8px;
-  color: var(--el-text-color-regular);
-  cursor: pointer;
-  outline: none;
-  transition: background-color 0.2s;
-
-  &:hover {
-    background: var(--el-fill-color-light);
-  }
-}
-
-.navbar-lang {
-  font-size: 12px;
-  font-weight: 600;
-  letter-spacing: 0.5px;
-}
-</style>

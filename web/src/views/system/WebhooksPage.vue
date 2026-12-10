@@ -134,7 +134,7 @@
     </el-drawer>
 
     <el-dialog v-model="payloadVisible" :title="t('system.webhooks.payloadTitle')" width="720px">
-      <pre class="json-block">{{ prettyPayload }}</pre>
+      <pre class="json-block max-h-[420px]">{{ prettyPayload }}</pre>
     </el-dialog>
   </div>
 </template>
@@ -340,29 +340,3 @@ function openPayload(row: WebhookDeliveryResponse): void {
 
 onMounted(load);
 </script>
-
-<style scoped lang="scss">
-.pager {
-  display: flex;
-  justify-content: flex-end;
-  margin-top: 12px;
-}
-
-.event-tag {
-  margin: 0 4px 4px 0;
-}
-
-.json-block {
-  margin: 0;
-  padding: 12px;
-  max-height: 420px;
-  overflow: auto;
-  background: var(--el-fill-color-light);
-  border-radius: 8px;
-  font-family: 'JetBrains Mono', Consolas, monospace;
-  font-size: 12px;
-  line-height: 1.6;
-  white-space: pre-wrap;
-  word-break: break-all;
-}
-</style>

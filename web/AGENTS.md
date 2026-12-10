@@ -7,6 +7,7 @@
 ## 技术栈
 
 - Vue 3.5 + TypeScript + Vite 8 + Element Plus 2.14 + Pinia + Vue Router。
+- 样式：**UnoCSS**（`web/uno.config.ts`，`presetWind3` + `transformerVariantGroup` + `transformerDirectives`），不写 CSS/SCSS 文件、不写 `<style>` 块。
 - 布局、菜单和视觉基线对齐 `plus-ui`（RuoYi-Vue-Plus 前端）：左侧可折叠侧栏、顶部导航 + 页签、`app-wrapper` 内容区。
 - Node 22.12+ 或 24；包管理使用 npm 即可，无需 pnpm。
 - 不引入 UI 组件库以外的状态方案，不引入 Spring 相关依赖。
@@ -20,7 +21,7 @@ src/i18n/        国际化实例、语言切换与语言包（locales/<locale>/<
 src/layout/      应用外壳、侧栏、导航栏、页签、内容区
 src/router/      静态路由与菜单元数据
 src/store/       Pinia 状态（会话、应用外壳、界面偏好）
-src/styles/      全局变量与样式基线（含明暗两套 CSS 变量）
+src/styles/      仅主题令牌与 Element Plus 全局覆盖（样式主体由 UnoCSS 生成）
 src/utils/       格式化与通用工具
 src/views/       按业务域分目录的页面
 ```
@@ -44,7 +45,7 @@ src/views/       按业务域分目录的页面
 
 页面里所有用户可见文案都必须走 `t()`（含 `el-form-item` 的 `label`、`el-table-column` 的 `label`、`placeholder`、`title`、`content`、`ElMessage` 文案），注释除外。
 
-上述 `.page-tabs` / `.section-bar` / `.form-actions` / `.result-block` / `.field-inline` / `.picker-stack` / `.session-bar` 已在 `src/styles/index.scss` 全局定义，页面不要再 scoped 重复声明。
+上述 `.page-tabs` / `.section-bar` / `.form-actions` / `.result-block` / `.field-inline` / `.picker-stack` / `.session-bar` 以及其余设计系统语义类，统一在 `web/uno.config.ts` 的 `shortcuts` 中定义，页面直接使用类名即可，**禁止新增 `<style>` / `<style scoped>` 块**。
 
 - 表单统一用 `label-width="auto"`，禁止写死像素宽度（英文标签更长，固定宽度会被截断成多行）。
 - 控件后面的补充说明用 `.field-hint`：它会独占一整行（`.el-form-item__content > .field-hint`），不要指望它跟在控件右侧。紧跟控件、需要同行的单位（MB、MiB 等）用 `.field-unit`。
@@ -57,7 +58,7 @@ src/views/       按业务域分目录的页面
 - 业务枚举标签在 `src/api/enums.ts` 里保存的是 i18n 键（如 `1: ['enum.jobStatus.1', 'success']`）：渲染用 `labelOf(options, code)` / `tagTypeOf(options, code)`，遍历选项用 `textOf(option)`，禁止直接渲染 `option.label`。
 - 路由 `meta.title` 存的是 `menu.*` 键而不是中文：`router.beforeEach` 里翻译后写入 `document.title`，侧栏、面包屑、页签都在渲染点调 `t()`。页签标题在语言切换后用 `router.resolve(path).meta.title` 重算，不要持久化翻译结果。
 - 语言与主题偏好由 `src/store/preference.ts`（Pinia）统一持有：语言持久化键 `rust-rsp-locale`、主题键 `rust-rsp-theme`（`light` / `dark` / `auto`）。切换入口只在 `src/layout/components/Navbar.vue`，页面不要各自实现。
-- 深色模式：Element Plus 深色主题靠 `html.dark` + `element-plus/theme-chalk/dark/css-vars.css`（已在 `main.ts` 引入）。本项目的自有配色一律走 `src/styles/index.scss` 顶部的 `--app-*` CSS 变量（`--app-shell-bg`、`--app-surface-bg`、`--app-surface-border`、`--app-text-title|body|muted`、`--app-table-head-bg|text`、`--app-menu-active-bg`、`--app-drawer-bg`），`html.dark` 里成对覆盖；**页面与组件禁止再写死颜色**，需要主题色时用 `var(--el-color-primary)` 等 Element Plus 变量。
+- 深色模式：Element Plus 深色主题靠 `html.dark` + `element-plus/theme-chalk/dark/css-vars.css`（已在 `main.ts` 引入）。本项目的自有配色一律走 `src/styles/index.scss` 顶部的 `--app-*` CSS 变量（`--app-shell-bg`、`--app-surface-bg`、`--app-surface-border`、`--app-text-title|body|muted`、`--app-table-head-bg|text`、`--app-menu-active-bg`、`--app-drawer-bg`、`--app-code-bg|text`），`html.dark` 里成对覆盖；**页面与组件禁止再写死颜色**，在模板里用 `text-app-muted` / `bg-app-surface` / `border-app-border` 这类 UnoCSS 语义色，需要 Element Plus 主题色时用 `text-el-primary` 等映射（见 `uno.config.ts` 的 `theme.colors`）。
 - 主题在应用挂载前由 `main.ts` 调 `applyTheme(readThemeMode())` 落地，避免深色用户看到白屏闪烁；`auto` 模式通过 `matchMedia('(prefers-color-scheme: dark)')` 跟随系统，监听在 `preference.init()` 里注册。
 
 ## 协议约束
@@ -85,7 +86,7 @@ src/views/       按业务域分目录的页面
   检索走 `filter-method`：关键字按空白切分、全部命中才保留，匹配范围是 `triple/arch/system/systemLabel/environment/environmentLabel`，因此「linux musl」「wasm」「riscv」都能直接筛出叶子建议项（`#suggestion-item` 里带完整 triple 与「已选」标记）。
   选中结果在触发条内以可关闭标签展示（`TAG_VISIBLE_LIMIT = 3`，超出折叠为可点击的「+N」）；`rustupInit === false` 的叶子带「无 rustup-init」角标。
   **Host 与目标平台是同一份选择**：页面只维护一个 `string[]`，提交时同时写入 `targetTriples` 与 `hostTriples`，禁止再加单值 `target` 字段或独立的「Host 列表」输入项。
-  弹层挂在 `body` 下，尺寸与列宽只能写在组件的非 scoped `<style>` 块里：`.platform-picker-popper` 宽 `960px`（`max-width: calc(100vw - 32px)`，`<1024px` 时收窄为视口宽减 32px）、`.el-cascader-panel { width: 100% }`、系统列 `262px` / 架构列 `234px` / ABI 列自适应、列表高度 `400px`。页面不要另行覆盖这些样式。
+  弹层挂在 `body` 下，尺寸与列宽由 `uno.config.ts` 的 `platform-picker-popper` shortcut 统一定义（宽 `960px`、`max-width: calc(100vw - 32px)`、`<1024px` 收窄为视口宽减 32px、系统列 `262px` / 架构列 `234px` / ABI 列自适应、列表高 `400px`）。页面不要另行覆盖这些样式。
 - 导出页的「平台范围」同样复用 `PlatformPicker`：仅在「指定版本」模式下可用（`mode !== 2` 时传 `disabled`），勾选结果写入每个 `versionSelections[].hostTriples`，不再使用后端的 `platformPresets` 预设名。
 - `rustupInit === false` 的平台不提供 `rustup-init`，只参与文件过滤，update-root 预缓存会自动跳过；页面用标签标注即可，不要在前端自行过滤掉这些平台。
 - 版本目录的候选列表按需加载：页面首次打开对话框时调用一次并缓存到页面内（如 `versionsLoaded` 标志），不要在每次开对话框时重复请求上百条记录。
@@ -105,10 +106,22 @@ src/views/       按业务域分目录的页面
 - 侧栏菜单由 `filterMenu(menuItems, session.effectiveLevel)` 裁剪，不要在组件里手写可见性判断。
 - 新增页面时同时给出 `meta.level`：纯查询页用只读（`LEVEL_VIEWER`），写操作页用运维，配置与导入导出用超级用户。
 
+## UnoCSS 约定
+
+- 样式唯一入口是 `web/uno.config.ts`：新增外观先加 `shortcuts`，页面模板里直接用类名。
+- **禁止新建 `.scss` / `.css` 文件，禁止在 `.vue` 里写 `<style>` / `<style scoped>`**；`src/styles/index.scss` 只保留主题令牌、基础 reset 与 Element Plus 全局覆盖，不再追加其它规则。
+- 颜色只能引用 `theme.colors` 里的语义色（`text-app-muted`、`bg-app-surface`、`border-app-border`、`text-el-primary` 等），它们全部映射到 `--app-*` / `--el-*` CSS 变量，因此深色模式自动生效；禁止写 `#fff`、`rgb(...)` 等字面色值。
+- 间距用 px 刻度：`p-3` = 12px、`gap-2.5` = 10px；圆角 `rounded-sm` = 6px、`rounded` = 8px、`rounded-md` = 10px、`rounded-lg` = 14px；阴影 `shadow-sm|md|lg` 对应 `--app-shadow-*`。
+- 覆盖 Element Plus 内部结构用任意变体，**双下划线必须写成四个反斜杠**：`[&_.el-card\\_\\_header]:px-4`（TS 源码里 4 个反斜杠，编译后 2 个）。写成 `__` 会被当成空格，生成无效选择器。
+- 不要用 `file-` 开头的 shortcut 名：UnoCSS 会把它解析成 `file:` 变体，生成 `::file-selector-button` 伪元素。已有 `filepicker` / `filepicker-input` / `filepicker-summary` 为正确写法。
+- `transition-[margin-left]` 不被识别，过渡属性里带连字符的属性名要写成 `transition-[margin]` 之类可匹配的形式，或直接加 `transition-all`。
+- Vue 过渡类（`fade-transform-*`）由运行时拼装，必须同时写进 `safelist` 与 `shortcuts`，否则会被摇掉。
+
 ## 已知工具链陷阱
 
 - `vue-tsc` 在模板属性值中出现字面量 `//` 时会把 `ref` 误判为已解包，导致整块模板的 `v-model` 报 `Property 'value' does not exist`。URL 等含 `//` 的字面量必须在 `<script setup>` 中定义常量再绑定。
 - 本机 npm 全局缓存可能只读，安装依赖时使用 `--cache <仓库内 tmp 目录>`。
+- 改动 `uno.config.ts` 后必须重新 `npm run build`：shortcuts 是构建期生成的，dev server 热更新对配置变更不可靠。
 
 ## 验证要求
 

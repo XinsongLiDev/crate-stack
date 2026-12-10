@@ -603,11 +603,3 @@ onMounted(async () => {
   await Promise.all([load(), loadBindings(), fetchProxyPresets().then((data) => (presets.value = data ?? [])).catch(() => (presets.value = []))]);
 });
 </script>
-
-<style scoped lang="scss">
-.pager {
-  display: flex;
-  justify-content: flex-end;
-  margin-top: 12px;
-}
-</style>

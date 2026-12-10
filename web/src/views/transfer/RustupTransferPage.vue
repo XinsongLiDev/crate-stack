@@ -1421,22 +1421,3 @@ onBeforeUnmount(() => {
   stopImportPolling();
 });
 </script>
-
-<style scoped lang="scss">
-.import-source {
-  margin-bottom: 12px;
-}
-
-/* 平台树需要整行宽度，避免和后面的条件项挤在一起。 */
-.platform-field {
-  width: 100%;
-}
-
-.platform-field-body {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  width: 100%;
-  min-width: 520px;
-}
-</style>

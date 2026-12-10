@@ -1,8 +1,15 @@
-@use './variables' as *;
-
 /* =============================================================================
-   主题令牌：浅色 / 深色。
-   页面与外壳只引用这些 CSS 变量，切主题时无需重算 SCSS。
+   主题令牌 + 基础样式。
+
+   样式的主体（页面布局、组件外观、工具类）由 UnoCSS 生成，配置见 web/uno.config.ts。
+   本文件只保留三件 UnoCSS 无法静态生成的内容：
+
+   1. 主题令牌：:root / html.dark 下的 --app-* CSS 变量，深色模式靠切换 html.dark 生效。
+   2. 基础 reset 与字体：作用在 html/body 等根元素上。
+   3. Element Plus 全局覆盖：组件库内部结构（.el-card、.el-table th 等）没有类名可挂，
+      必须用全局选择器统一。
+
+   除此之外不要再往这里加样式：新增外观请写成 uno.config.ts 里的 shortcut。
    ============================================================================= */
 
 :root {
@@ -41,10 +48,6 @@ html.dark {
   --app-shadow-lg: 0 14px 36px rgba(0, 0, 0, 0.55);
 }
 
-/* =============================================================================
-   全局基础样式
-   ============================================================================= */
-
 * {
   box-sizing: border-box;
 }
@@ -71,420 +74,34 @@ a {
 }
 
 /* =============================================================================
-   应用外壳
-   ============================================================================= */
-
-.app-wrapper {
-  position: relative;
-  height: 100%;
-  width: 100%;
-  background: var(--app-shell-bg);
-}
-
-.sidebar-container {
-  position: fixed;
-  top: $shell-gap;
-  left: $shell-gap;
-  z-index: 1001;
-  width: $sidebar-width;
-  height: calc(100vh - #{$shell-gap * 2});
-  overflow: hidden;
-  border: 1px solid var(--app-surface-border);
-  border-radius: $radius-base;
-  background: var(--app-surface-bg);
-  box-shadow: var(--app-shadow-md);
-  transition: width 0.28s;
-
-  &.is-collapsed {
-    width: $sidebar-collapsed-width;
-  }
-}
-
-.main-container {
-  position: relative;
-  height: 100%;
-  margin-left: calc(#{$sidebar-width} + #{$shell-gap * 2});
-  transition: margin-left 0.28s;
-
-  &.is-collapsed {
-    margin-left: calc(#{$sidebar-collapsed-width} + #{$shell-gap * 2});
-  }
-
-  &.is-mobile {
-    margin-left: 0;
-  }
-}
-
-.layout-header {
-  position: relative;
-  z-index: 9;
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  padding: $shell-gap $shell-gap 0;
-}
-
-.app-main {
-  position: relative;
-  height: calc(100vh - 96px);
-  overflow-y: auto;
-  padding: $shell-gap;
-}
-
-.drawer-bg {
-  position: fixed;
-  inset: 0;
-  z-index: 999;
-  background: var(--app-drawer-bg);
-}
-
-/* =============================================================================
-   侧边栏菜单
-   ============================================================================= */
-
-.sidebar-logo {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  height: 56px;
-  padding: 0 16px;
-  overflow: hidden;
-  white-space: nowrap;
-  border-bottom: 1px solid var(--app-surface-border);
-
-  .logo-mark {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    width: 32px;
-    height: 32px;
-    flex: 0 0 32px;
-    border-radius: $radius-sm;
-    background: linear-gradient(135deg, #409eff, #6aa9ff);
-    color: #fff;
-    font-weight: 700;
-    font-size: 13px;
-  }
-
-  .logo-title {
-    font-size: 15px;
-    font-weight: 600;
-    color: var(--app-text-title);
-  }
-}
-
-.sidebar-menu {
-  height: calc(100% - 56px);
-  border-right: none;
-  padding: 8px;
-
-  .el-menu-item,
-  .el-sub-menu__title {
-    height: 44px;
-    line-height: 44px;
-    margin-bottom: 4px;
-    border-radius: $radius-sm;
-  }
-
-  .el-menu-item.is-active {
-    background: var(--app-menu-active-bg);
-    color: var(--el-color-primary);
-    font-weight: 600;
-  }
-}
-
-/* =============================================================================
-   顶部导航与页签
-   ============================================================================= */
-
-.navbar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  height: 52px;
-  padding: 0 14px;
-  border: 1px solid var(--app-surface-border);
-  border-radius: $radius-base;
-  background: var(--app-surface-bg);
-  box-shadow: var(--app-shadow-sm);
-
-  .navbar-left,
-  .navbar-right {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-  }
-
-  .navbar-title {
-    font-size: 15px;
-    font-weight: 600;
-    color: var(--app-text-title);
-  }
-}
-
-.tags-view {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  height: 38px;
-  padding: 0 8px;
-  border: 1px solid var(--app-surface-border);
-  border-radius: $radius-base;
-  background: var(--app-surface-bg);
-  box-shadow: var(--app-shadow-sm);
-}
-
-/* =============================================================================
-   页面通用容器
-   ============================================================================= */
-
-.page-container {
-  display: flex;
-  flex-direction: column;
-  gap: $shell-gap;
-}
-
-.page-card {
-  border: 1px solid var(--app-surface-border);
-  border-radius: $radius-base;
-  background: var(--app-surface-bg);
-  box-shadow: var(--app-shadow-sm);
-
-  .el-card__header {
-    padding: 14px 16px;
-    border-bottom: 1px solid var(--app-surface-border);
-  }
-
-  .el-card__body {
-    padding: 16px;
-  }
-}
-
-.panel-heading {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-
-  .panel-kicker {
-    display: block;
-    font-size: 11px;
-    letter-spacing: 0.08em;
-    text-transform: uppercase;
-    color: var(--app-text-muted);
-  }
-
-  h3 {
-    margin: 2px 0 0;
-    font-size: 15px;
-    font-weight: 600;
-    color: var(--app-text-title);
-  }
-
-  p {
-    margin: 4px 0 0;
-    font-size: 12px;
-    color: var(--app-text-muted);
-  }
-}
-
-.toolbar-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-
-.query-form {
-  .el-form-item {
-    margin-bottom: 12px;
-  }
-}
-
-/* 页内标签与分区标题：一个页面承载多个并列任务时使用 */
-
-.page-tabs {
-  :deep(.el-tabs__header) {
-    margin-bottom: 16px;
-  }
-}
-
-.section-bar {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 12px;
-  margin-bottom: 10px;
-
-  .section-text h4 {
-    margin: 0;
-    font-size: 14px;
-    font-weight: 600;
-    color: var(--app-text-title);
-  }
-
-  .section-text p {
-    margin: 4px 0 0;
-    font-size: 12px;
-    color: var(--app-text-muted);
-  }
-
-  .toolbar-actions {
-    flex: 0 0 auto;
-    max-width: 60%;
-    justify-content: flex-end;
-  }
-}
-
-.form-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  margin-top: 4px;
-}
-
-.result-block {
-  margin-top: 12px;
-}
-
-.field-inline {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.field-label,
-.field-hint {
-  font-size: 12px;
-  color: var(--app-text-muted);
-}
-
-.field-hint {
-  margin-left: 8px;
-}
-
-/* 表单控件后的补充说明：单独占一行，避免窄容器（对话框、双列表单）里
-   在控件右侧被挤成多段换行。紧跟在控件后面的单位（MB 等）用 .field-unit，
-   保持同行显示。 */
-.el-form-item__content > .field-hint {
-  flex: 0 0 100%;
-  display: block;
-  margin-left: 0;
-  margin-top: 2px;
-  line-height: 1.6;
-}
-
-.field-unit {
-  margin-left: 8px;
-  font-size: 12px;
-  color: var(--app-text-muted);
-  white-space: nowrap;
-}
-
-/* 版本下拉里右对齐的补充说明：通道、发布日期、提升状态等。 */
-.version-hint {
-  float: right;
-  margin-left: 16px;
-  font-size: 12px;
-  color: var(--el-text-color-placeholder);
-}
-
-/* 版本下拉没有候选时的空态提示。 */
-.version-empty {
-  display: block;
-  padding: 12px;
-  font-size: 12px;
-  color: var(--el-text-color-secondary);
-  text-align: center;
-}
-
-.picker-stack {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  margin-bottom: 10px;
-
-  .picker-label {
-    flex: 0 0 72px;
-    font-size: 12px;
-    color: var(--app-text-muted);
-  }
-}
-
-.session-bar {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
-  margin-top: 10px;
-}
-
-.metric-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
-  gap: $shell-gap;
-}
-
-.metric-card {
-  padding: 16px 18px;
-  border: 1px solid var(--app-surface-border);
-  border-radius: $radius-base;
-  background: var(--app-surface-bg);
-  box-shadow: var(--app-shadow-sm);
-
-  .metric-label {
-    font-size: 12px;
-    color: var(--app-text-muted);
-  }
-
-  .metric-value {
-    margin-top: 8px;
-    font-size: 26px;
-    font-weight: 600;
-    color: var(--app-text-title);
-    line-height: 1.2;
-  }
-
-  .metric-hint {
-    margin-top: 6px;
-    font-size: 12px;
-    color: var(--app-text-muted);
-  }
-}
-
-.text-muted {
-  color: var(--app-text-muted);
-}
-
-.mono {
-  font-family: 'JetBrains Mono', 'SFMono-Regular', Consolas, monospace;
-  font-size: 12px;
-}
-
-.danger-text {
-  color: var(--el-color-danger);
-}
-
-/* =============================================================================
-   Element Plus 覆盖
+   Element Plus 全局覆盖
    ============================================================================= */
 
 .el-card {
-  border-radius: $radius-base;
+  border-radius: 14px;
 }
 
-.el-table {
-  th.el-table__cell {
-    background: var(--app-table-head-bg);
-    color: var(--app-table-head-text);
-    font-weight: 600;
-  }
+.el-table th.el-table__cell {
+  background: var(--app-table-head-bg);
+  color: var(--app-table-head-text);
+  font-weight: 600;
 }
 
 .el-dialog {
-  border-radius: $radius-base;
+  border-radius: 14px;
 }
 
 .el-button + .el-button {
   margin-left: 0;
+}
+
+/* 表单控件后的补充说明单独占一行：窄容器（对话框、双列表单）里跟在同一行会被
+   挤成多段换行。紧贴控件的单位（MB 等）用 .field-unit，保持同行。 */
+.el-form-item__content > .field-hint {
+  display: block;
+  flex: 0 0 100%;
+  width: 100%;
+  margin-left: 0;
+  margin-top: 2px;
+  line-height: 1.6;
 }

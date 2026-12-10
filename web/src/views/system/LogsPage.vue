@@ -31,7 +31,7 @@
         </el-table-column>
       </el-table>
       <el-empty v-if="!loading && files.length === 0" :description="t('system.logs.emptyFiles')" />
-      <p class="text-muted">{{ t('system.logs.directory') }}<code>{{ directory || '-' }}</code></p>
+      <p class="text-muted text-[13px] mt-2.5 mb-0">{{ t('system.logs.directory') }}<code>{{ directory || '-' }}</code></p>
     </el-card>
 
     <el-card ref="tailCard" class="page-card" shadow="never">
@@ -145,18 +145,3 @@ function describe(error: unknown): string {
 
 onMounted(loadFiles);
 </script>
-
-<style scoped lang="scss">
-.log-block {
-  max-height: 520px;
-  overflow: auto;
-  white-space: pre-wrap;
-  word-break: break-all;
-}
-
-.text-muted {
-  color: var(--el-text-color-secondary);
-  font-size: 13px;
-  margin: 10px 0 0;
-}
-</style>

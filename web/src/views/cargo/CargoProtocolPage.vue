@@ -608,24 +608,3 @@ onMounted(async () => {
   await loadAll();
 });
 </script>
-
-<style scoped lang="scss">
-.code-block {
-  margin: 12px 0 0;
-  padding: 12px 14px;
-  max-height: 320px;
-  overflow: auto;
-  border-radius: 10px;
-  background: var(--app-code-bg);
-  color: var(--app-code-text);
-  font-family: 'JetBrains Mono', Consolas, monospace;
-  font-size: 12px;
-  line-height: 1.6;
-  white-space: pre-wrap;
-  word-break: break-all;
-}
-
-.hint {
-  margin-top: 12px;
-}
-</style>

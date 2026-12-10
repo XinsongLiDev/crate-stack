@@ -148,11 +148,3 @@ async function promote(): Promise<void> {
 
 onMounted(load);
 </script>
-
-<style scoped lang="scss">
-.pager {
-  display: flex;
-  justify-content: flex-end;
-  margin-top: 12px;
-}
-</style>
