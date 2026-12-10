@@ -2,7 +2,7 @@
   <div class="page-container">
     <el-card class="page-card" shadow="never">
       <PanelHeading
-        kicker="RBAC"
+        :kicker="t('common.kicker.rbac')"
         :title="t('system.users.title')"
         :description="t('system.users.description')"
       >

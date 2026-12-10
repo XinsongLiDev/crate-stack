@@ -1,7 +1,7 @@
 <template>
   <div class="page-container">
     <el-card class="page-card" shadow="never">
-      <PanelHeading kicker="Snapshots" :title="t('rustup.snapshots.title')" :description="t('rustup.snapshots.description')">
+      <PanelHeading :kicker="t('common.kicker.snapshots')" :title="t('rustup.snapshots.title')" :description="t('rustup.snapshots.description')">
         <el-input v-model="keyword" :placeholder="t('rustup.snapshots.searchPlaceholder')" clearable style="width: 240px" @keyup.enter="search" />
         <el-button type="primary" :icon="'Search'" :loading="loading" @click="search">{{ t('common.search') }}</el-button>
         <el-button :icon="'Refresh'" @click="load">{{ t('common.refresh') }}</el-button>
@@ -64,8 +64,8 @@
           <el-table v-loading="fileLoading" :data="files" border stripe size="small">
             <el-table-column prop="packageName" :label="t('rustup.snapshots.column.package')" min-width="140" show-overflow-tooltip />
             <el-table-column prop="componentKind" :label="t('rustup.snapshots.column.component')" width="120" />
-            <el-table-column prop="hostTriple" label="Host" min-width="150" show-overflow-tooltip />
-            <el-table-column prop="targetTriple" label="Target" min-width="150" show-overflow-tooltip />
+            <el-table-column prop="hostTriple" :label="t('common.kicker.host')" min-width="150" show-overflow-tooltip />
+            <el-table-column prop="targetTriple" :label="t('rustup.snapshots.target')" min-width="150" show-overflow-tooltip />
             <el-table-column prop="fileName" :label="t('rustup.snapshots.column.file')" min-width="180" show-overflow-tooltip />
             <el-table-column :label="t('common.status')" width="100">
               <template #default="{ row }">
@@ -98,8 +98,8 @@
             <span class="text-muted">{{ t('rustup.snapshots.matrixSummary', { hosts: matrix?.hosts?.length ?? 0, targets: matrix?.targets?.length ?? 0, components: matrix?.components?.length ?? 0 }) }}</span>
           </div>
           <el-table v-loading="matrixLoading" :data="matrix?.entries ?? []" border stripe size="small">
-            <el-table-column prop="hostTriple" label="Host" min-width="160" show-overflow-tooltip />
-            <el-table-column prop="targetTriple" label="Target" min-width="160" show-overflow-tooltip />
+            <el-table-column prop="hostTriple" :label="t('common.kicker.host')" min-width="160" show-overflow-tooltip />
+            <el-table-column prop="targetTriple" :label="t('rustup.snapshots.target')" min-width="160" show-overflow-tooltip />
             <el-table-column prop="componentName" :label="t('rustup.snapshots.column.component')" min-width="140" />
             <el-table-column prop="componentKind" :label="t('common.type')" width="120" />
             <el-table-column :label="t('rustup.snapshots.column.available')" width="80">

@@ -1,7 +1,7 @@
 <template>
   <div class="page-container">
     <el-card class="page-card" shadow="never">
-      <PanelHeading kicker="Upstream" :title="t('config.proxyRepos.title')" :description="t('config.proxyRepos.description')">
+      <PanelHeading :kicker="t('common.kicker.upstream')" :title="t('config.proxyRepos.title')" :description="t('config.proxyRepos.description')">
         <el-button :icon="'Refresh'" :loading="loading" @click="load">{{ t('common.refresh') }}</el-button>
         <el-button :icon="'Aim'" :loading="testing" @click="testAll">{{ t('config.proxyRepos.testAll') }}</el-button>
         <el-button type="primary" :icon="'Plus'" @click="openCreate">{{ t('config.proxyRepos.create') }}</el-button>
@@ -10,7 +10,7 @@
 
     <el-card v-if="testResult" class="page-card" shadow="never">
       <PanelHeading
-        kicker="Probe"
+        :kicker="t('common.kicker.probe')"
         :title="t('config.proxyRepos.probeTitle')"
         :description="t('config.proxyRepos.probeDescription', { count: testResult.endpoints?.length ?? 0 })"
       />
@@ -79,7 +79,7 @@
     </el-card>
 
     <el-card class="page-card" shadow="never">
-      <PanelHeading kicker="Bindings" :title="t('config.proxyRepos.bindingsTitle')" :description="t('config.proxyRepos.bindingsDescription')">
+      <PanelHeading :kicker="t('common.kicker.bindings')" :title="t('config.proxyRepos.bindingsTitle')" :description="t('config.proxyRepos.bindingsDescription')">
         <el-select v-model="bindingRepositoryId" clearable :placeholder="t('config.proxyRepos.filterByRepository')" style="width: 200px" @change="loadBindings">
           <el-option v-for="item in repositories" :key="item.id" :label="`${item.name} (${item.code})`" :value="item.id" />
         </el-select>
@@ -188,10 +188,10 @@
             <el-form-item :label="t('config.proxyRepos.cargoCrates')"><el-input v-model="form.cargoCratesUrl" /></el-form-item>
           </el-col>
           <el-col :span="12">
-            <el-form-item label="Rustup dist"><el-input v-model="form.rustupDistUrl" /></el-form-item>
+            <el-form-item :label="t('config.proxyRepos.rustupDist')"><el-input v-model="form.rustupDistUrl" /></el-form-item>
           </el-col>
           <el-col :span="12">
-            <el-form-item label="Rustup update"><el-input v-model="form.rustupUpdateUrl" /></el-form-item>
+            <el-form-item :label="t('config.proxyRepos.rustupUpdate')"><el-input v-model="form.rustupUpdateUrl" /></el-form-item>
           </el-col>
         </el-row>
         <el-divider content-position="left">{{ t('config.proxyRepos.timeouts') }}</el-divider>

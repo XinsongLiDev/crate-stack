@@ -1,7 +1,7 @@
 <template>
   <div class="page-container">
     <el-card class="page-card" shadow="never">
-      <PanelHeading kicker="Security" :title="t('system.session.title')" :description="t('system.session.description')">
+      <PanelHeading :kicker="t('common.kicker.security')" :title="t('system.session.title')" :description="t('system.session.description')">
         <el-button :icon="'Refresh'" :loading="loading" @click="refresh">{{ t('system.session.refresh') }}</el-button>
       </PanelHeading>
       <el-descriptions :column="2" border>
@@ -39,7 +39,7 @@
 
     <el-card class="page-card" shadow="never">
       <PanelHeading
-        kicker="Login"
+        :kicker="t('common.kicker.login')"
         :title="t('system.session.loginTitle')"
         :description="t('system.session.loginDescription')"
       />

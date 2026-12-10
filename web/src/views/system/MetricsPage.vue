@@ -2,7 +2,7 @@
   <div class="page-container">
     <el-card class="page-card" shadow="never">
       <PanelHeading
-        kicker="Runtime"
+        :kicker="t('common.kicker.runtime')"
         :title="t('system.metrics.title')"
         :description="t('system.metrics.description')"
       >
@@ -70,7 +70,7 @@
 
     <el-card class="page-card" shadow="never">
       <PanelHeading
-        kicker="Requests"
+        :kicker="t('common.kicker.requests')"
         :title="t('system.metrics.requestsTitle')"
         :description="t('system.metrics.requestsDescription')"
       />
@@ -89,7 +89,7 @@
 
     <el-card class="page-card" shadow="never">
       <PanelHeading
-        kicker="CPU"
+        :kicker="t('common.kicker.cpu')"
         :title="t('system.metrics.perCoreTitle')"
         :description="t('system.metrics.perCoreDescription')"
       />
@@ -104,7 +104,7 @@
 
     <el-card class="page-card" shadow="never">
       <PanelHeading
-        kicker="Storage"
+        :kicker="t('common.kicker.storage')"
         :title="t('system.metrics.disksTitle')"
         :description="t('system.metrics.disksDescription')"
       />
@@ -137,7 +137,7 @@
 
     <el-card class="page-card" shadow="never">
       <PanelHeading
-        kicker="Host"
+        :kicker="t('common.kicker.host')"
         :title="t('system.metrics.hostTitle')"
         :description="t('system.metrics.hostDescription')"
       />

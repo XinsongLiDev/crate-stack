@@ -1,7 +1,7 @@
 <template>
   <div class="page-container">
     <el-card class="page-card" shadow="never">
-      <PanelHeading kicker="Local Scan" :title="t('ops.localScan.title')" :description="t('ops.localScan.description')">
+      <PanelHeading :kicker="t('common.kicker.localScan')" :title="t('ops.localScan.title')" :description="t('ops.localScan.description')">
         <el-button :icon="'Refresh'" :loading="configLoading" @click="loadConfig">{{ t('ops.localScan.refreshConfig') }}</el-button>
       </PanelHeading>
       <el-descriptions v-loading="configLoading" :column="2" border>
@@ -51,7 +51,7 @@
     </el-card>
 
     <el-card class="page-card" shadow="never">
-      <PanelHeading kicker="Actions" :title="t('ops.localScan.manualTitle')" :description="t('ops.localScan.manualDescription')" />
+      <PanelHeading :kicker="t('common.kicker.actions')" :title="t('ops.localScan.manualTitle')" :description="t('ops.localScan.manualDescription')" />
       <el-form :inline="true" label-width="auto">
         <el-form-item :label="t('ops.localScan.rootPath')">
           <el-input v-model="rootPath" :placeholder="t('ops.localScan.rootPathPlaceholder')" style="width: 320px" />
@@ -107,7 +107,7 @@
     </el-card>
 
     <el-card class="page-card" shadow="never">
-      <PanelHeading kicker="Tasks" :title="t('ops.localScan.tasksTitle')" :description="t('ops.localScan.tasksDescription')" />
+      <PanelHeading :kicker="t('common.kicker.tasks')" :title="t('ops.localScan.tasksTitle')" :description="t('ops.localScan.tasksDescription')" />
       <el-form :inline="true" label-width="auto">
         <el-form-item :label="t('ops.localScan.scanType')">
           <el-select v-model="taskForm.scanType" style="width: 180px">

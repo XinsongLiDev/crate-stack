@@ -1,7 +1,7 @@
 <template>
   <div class="page-container">
     <el-card class="page-card" shadow="never">
-      <PanelHeading kicker="Protocol" :title="t('cargo.protocol.title')" :description="t('cargo.protocol.description')">
+      <PanelHeading :kicker="t('common.protocol')" :title="t('cargo.protocol.title')" :description="t('cargo.protocol.description')">
         <el-button :icon="'Refresh'" :loading="loading" @click="loadAll">{{ t('common.refresh') }}</el-button>
       </PanelHeading>
       <el-form class="query-form" :inline="true" @submit.prevent>
@@ -44,7 +44,7 @@
     <el-row :gutter="12">
       <el-col :xs="24" :lg="12">
         <el-card class="page-card" shadow="never">
-          <PanelHeading kicker="Sparse" :title="t('cargo.protocol.sparseTitle')" :description="t('cargo.protocol.sparseDescription')">
+          <PanelHeading :kicker="t('cargo.protocol.sparseKicker')" :title="t('cargo.protocol.sparseTitle')" :description="t('cargo.protocol.sparseDescription')">
             <el-button link type="primary" :icon="'CopyDocument'" @click="copy(configText)">{{ t('common.copy') }}</el-button>
           </PanelHeading>
           <pre v-loading="loading" class="code-block">{{ prettyJson(configText) }}</pre>
@@ -52,7 +52,7 @@
       </el-col>
       <el-col :xs="24" :lg="12">
         <el-card class="page-card" shadow="never">
-          <PanelHeading kicker="Proxy" :title="t('cargo.protocol.proxyTitle')" :description="t('cargo.protocol.proxyDescription')">
+          <PanelHeading :kicker="t('cargo.protocol.proxyKicker')" :title="t('cargo.protocol.proxyTitle')" :description="t('cargo.protocol.proxyDescription')">
             <el-button link type="primary" :icon="'CopyDocument'" @click="copy(proxyConfigText)">{{ t('common.copy') }}</el-button>
           </PanelHeading>
           <pre v-loading="loading" class="code-block">{{ prettyJson(proxyConfigText) }}</pre>
@@ -61,7 +61,7 @@
     </el-row>
 
     <el-card class="page-card" shadow="never">
-      <PanelHeading kicker="Debug" :title="t('cargo.protocol.debugTitle')" :description="t('cargo.protocol.debugDescription')" />
+      <PanelHeading :kicker="t('common.debug')" :title="t('cargo.protocol.debugTitle')" :description="t('cargo.protocol.debugDescription')" />
       <el-tabs v-model="activeTab">
         <el-tab-pane :label="t('cargo.protocol.tabIndex')" name="index">
           <el-form class="query-form" :inline="true" @submit.prevent>
@@ -111,7 +111,7 @@
 
         <el-tab-pane :label="t('cargo.protocol.tabDownload')" name="download">
           <el-form class="query-form" :inline="true" @submit.prevent>
-            <el-form-item label="crate">
+            <el-form-item :label="t('cargo.protocol.crateLabel')">
               <el-input v-model="crateName" :placeholder="t('cargo.protocol.cratePlaceholder')" clearable style="width: 220px" />
             </el-form-item>
             <el-form-item :label="t('common.version')">
@@ -126,7 +126,7 @@
 
         <el-tab-pane :label="t('cargo.protocol.tabYank')" name="yank">
           <el-form class="query-form" :inline="true" @submit.prevent>
-            <el-form-item label="crate">
+            <el-form-item :label="t('cargo.protocol.crateLabel')">
               <el-input v-model="crateName" :placeholder="t('cargo.protocol.cratePlaceholder')" clearable style="width: 220px" />
             </el-form-item>
             <el-form-item :label="t('common.version')">
@@ -151,7 +151,13 @@
           />
           <el-form class="query-form" :inline="true" @submit.prevent>
             <el-form-item :label="t('cargo.protocol.bodyFile')">
-              <input ref="publishInputRef" type="file" @change="onPublishFileChange" />
+              <FilePicker
+                :label="t('cargo.protocol.bodyFile')"
+                :placeholder="t('cargo.protocol.bodyFilePlaceholder')"
+                :summary="publishFile?.name || ''"
+                accept=".crate"
+                @change="onPublishFileChange"
+              />
             </el-form-item>
             <el-form-item>
               <el-button type="primary" :loading="publishLoading" :disabled="!publishFile" @click="doPublish">
@@ -164,7 +170,7 @@
 
         <el-tab-pane :label="t('cargo.protocol.tabOwner')" name="owner">
           <el-form class="query-form" :inline="true" @submit.prevent>
-            <el-form-item label="crate">
+            <el-form-item :label="t('cargo.protocol.crateLabel')">
               <el-input v-model="crateName" :placeholder="t('cargo.protocol.cratePlaceholder')" clearable style="width: 220px" />
             </el-form-item>
             <el-form-item>
@@ -186,11 +192,11 @@
             </el-form-item>
           </el-form>
           <el-table :data="ownerRows" border stripe size="small">
-            <el-table-column prop="login" label="login" min-width="200" />
+            <el-table-column prop="login" :label="t('cargo.protocol.ownerLoginLabel')" min-width="200" />
             <el-table-column prop="name" :label="t('common.name')" min-width="200">
               <template #default="{ row }">{{ row.name || '-' }}</template>
             </el-table-column>
-            <el-table-column prop="id" label="ID" width="120">
+            <el-table-column prop="id" :label="t('common.id')" width="120">
               <template #default="{ row }">{{ row.id ?? '-' }}</template>
             </el-table-column>
           </el-table>
@@ -199,7 +205,7 @@
     </el-card>
 
     <el-card class="page-card" shadow="never">
-      <PanelHeading kicker="Client" :title="t('cargo.protocol.clientTitle')" :description="t('cargo.protocol.clientDescription')" />
+      <PanelHeading :kicker="t('cargo.protocol.clientKicker')" :title="t('cargo.protocol.clientTitle')" :description="t('cargo.protocol.clientDescription')" />
       <el-steps :active="3" simple>
         <el-step :title="t('cargo.protocol.stepSparse')" />
         <el-step :title="t('cargo.protocol.stepLogin')" />
@@ -220,6 +226,7 @@ import { computed, onMounted, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import PanelHeading from '@/components/PanelHeading.vue';
+import FilePicker from '@/components/FilePicker.vue';
 import {
   addCrateOwners,
   downloadHostedCrate,
@@ -276,7 +283,6 @@ const downloading = ref(false);
 const yankLoading = ref(false);
 const yankResult = ref('');
 
-const publishInputRef = ref<HTMLInputElement | null>(null);
 const publishFile = ref<File | null>(null);
 const publishLoading = ref(false);
 const publishResult = ref('');
@@ -527,9 +533,8 @@ async function doYank(yank: boolean): Promise<void> {
 }
 
 /** 选择发布请求体文件。 */
-function onPublishFileChange(event: Event): void {
-  const input = event.target as HTMLInputElement;
-  publishFile.value = input.files && input.files.length > 0 ? input.files[0] : null;
+function onPublishFileChange(files: File[]): void {
+  publishFile.value = files[0] ?? null;
 }
 
 /** 提交发布请求体。 */
@@ -611,8 +616,8 @@ onMounted(async () => {
   max-height: 320px;
   overflow: auto;
   border-radius: 10px;
-  background: #0f172a;
-  color: #e2e8f0;
+  background: var(--app-code-bg);
+  color: var(--app-code-text);
   font-family: 'JetBrains Mono', Consolas, monospace;
   font-size: 12px;
   line-height: 1.6;

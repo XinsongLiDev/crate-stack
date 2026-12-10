@@ -1,7 +1,7 @@
 <template>
   <div class="page-container">
     <el-card class="page-card" shadow="never">
-      <PanelHeading kicker="Channels" :title="t('rustup.channels.title')" :description="t('rustup.channels.description')">
+      <PanelHeading :kicker="t('common.kicker.channels')" :title="t('rustup.channels.title')" :description="t('rustup.channels.description')">
         <el-input v-model="keyword" :placeholder="t('rustup.channels.filterPlaceholder')" clearable style="width: 200px" @clear="load" @keyup.enter="load" />
         <el-button :icon="'Refresh'" :loading="loading" @click="load">{{ t('common.refresh') }}</el-button>
       </PanelHeading>
@@ -36,7 +36,7 @@
     </el-card>
 
     <el-card class="page-card" shadow="never">
-      <PanelHeading kicker="Promote" :title="t('rustup.channels.promoteTitle')" :description="t('rustup.channels.promoteDescription')" />
+      <PanelHeading :kicker="t('common.kicker.promote')" :title="t('rustup.channels.promoteTitle')" :description="t('rustup.channels.promoteDescription')" />
       <el-form :inline="true" label-width="auto">
         <el-form-item :label="t('rustup.channels.targetSnapshot')">
           <el-select v-model="snapshotId" filterable :placeholder="t('rustup.channels.snapshotPlaceholder')" style="width: 320px">

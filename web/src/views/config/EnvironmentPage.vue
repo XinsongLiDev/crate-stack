@@ -1,7 +1,7 @@
 <template>
   <div class="page-container">
     <el-card class="page-card" shadow="never">
-      <PanelHeading kicker="Environment" :title="t('config.env.title')" :description="t('config.env.description')">
+      <PanelHeading :kicker="t('common.kicker.environment')" :title="t('config.env.title')" :description="t('config.env.description')">
         <el-button :icon="'Refresh'" :loading="loading" @click="load">{{ t('common.refresh') }}</el-button>
       </PanelHeading>
       <el-descriptions v-loading="loading" :column="2" border>
@@ -20,7 +20,7 @@
     </el-card>
 
     <el-card class="page-card" shadow="never">
-      <PanelHeading kicker="Reasons" :title="t('config.env.reasonsTitle')" :description="t('config.env.reasonsDescription')" />
+      <PanelHeading :kicker="t('common.kicker.reasons')" :title="t('config.env.reasonsTitle')" :description="t('config.env.reasonsDescription')" />
       <el-timeline v-if="env?.reasons?.length">
         <el-timeline-item v-for="(reason, index) in env.reasons" :key="index" :timestamp="`#${index + 1}`">
           {{ reason }}
@@ -30,7 +30,7 @@
     </el-card>
 
     <el-card class="page-card" shadow="never">
-      <PanelHeading kicker="Profiles" :title="t('config.env.profilesTitle')" />
+      <PanelHeading :kicker="t('common.kicker.profiles')" :title="t('config.env.profilesTitle')" />
       <el-table :data="profiles" border>
         <el-table-column prop="name" :label="t('config.env.colMode')" width="140" />
         <el-table-column :label="t('config.env.colCapability')">

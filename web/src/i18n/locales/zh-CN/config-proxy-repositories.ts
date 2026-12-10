@@ -1,4 +1,6 @@
 export default {
+  'config.proxyRepos.rustupDist': 'Rustup dist',
+  'config.proxyRepos.rustupUpdate': 'Rustup update',
   'config.proxyRepos.title': '代理上游',
   'config.proxyRepos.description': '维护 crates.io / 官方 rustup 等上游地址、超时与重试策略。',
   'config.proxyRepos.testAll': '测试全部',

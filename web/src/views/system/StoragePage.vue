@@ -2,7 +2,7 @@
   <div class="page-container">
     <el-card class="page-card" shadow="never">
       <PanelHeading
-        kicker="Storage"
+        :kicker="t('common.kicker.storage')"
         :title="t('system.storage.title')"
         :description="t('system.storage.description')"
       >

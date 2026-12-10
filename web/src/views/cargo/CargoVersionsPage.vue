@@ -1,7 +1,7 @@
 <template>
   <div class="page-container">
     <el-card class="page-card" shadow="never">
-      <PanelHeading kicker="Registry" :title="t('cargo.versions.title')" :description="t('cargo.versions.description')">
+      <PanelHeading :kicker="t('common.kicker.registry')" :title="t('cargo.versions.title')" :description="t('cargo.versions.description')">
         <el-button :icon="'Refresh'" :loading="loading" @click="load">{{ t('common.refresh') }}</el-button>
         <el-button type="primary" :icon="'MagicStick'" :loading="rebuilding" @click="rebuild">{{ t('cargo.versions.rebuild') }}</el-button>
       </PanelHeading>
@@ -14,7 +14,7 @@
         <el-form-item :label="t('common.keyword')">
           <el-input v-model="keyword" :placeholder="t('cargo.versions.keywordPlaceholder')" clearable style="width: 220px" @keyup.enter="search" />
         </el-form-item>
-        <el-form-item label="Cargo token">
+        <el-form-item :label="t('cargo.protocol.cargoToken')">
           <el-input v-model="cargoToken" type="password" show-password :placeholder="t('cargo.versions.tokenPlaceholder')" clearable style="width: 220px" />
         </el-form-item>
         <el-form-item>
@@ -25,7 +25,7 @@
     </el-card>
 
     <el-card v-if="rebuildResult" class="page-card" shadow="never">
-      <PanelHeading kicker="Rebuild" :title="t('cargo.versions.rebuildResult')" :description="t('cargo.versions.rebuildResultDesc', { registry: rebuildResult.registryCode })" />
+      <PanelHeading :kicker="t('common.kicker.rebuild')" :title="t('cargo.versions.rebuildResult')" :description="t('cargo.versions.rebuildResultDesc', { registry: rebuildResult.registryCode })" />
       <div class="metric-grid">
         <div class="metric-card">
           <div class="metric-label">{{ t('cargo.versions.metric.crates') }}</div>
@@ -65,7 +65,7 @@
 
     <el-card class="page-card" shadow="never">
       <el-table v-loading="loading" :data="rows" border stripe>
-        <el-table-column prop="crateName" label="crate" min-width="180" show-overflow-tooltip />
+        <el-table-column prop="crateName" :label="t('cargo.protocol.crateLabel')" min-width="180" show-overflow-tooltip />
         <el-table-column prop="crateVersion" :label="t('common.version')" width="130" />
         <el-table-column :label="t('common.status')" width="110">
           <template #default="{ row }">
@@ -121,11 +121,11 @@
 
     <el-drawer v-model="detailVisible" :title="t('cargo.versions.detailTitle')" size="520px">
       <el-descriptions v-if="detailRow" :column="1" border size="small">
-        <el-descriptions-item label="crate">{{ detailRow.crateName }}</el-descriptions-item>
+        <el-descriptions-item :label="t('cargo.protocol.crateLabel')">{{ detailRow.crateName }}</el-descriptions-item>
         <el-descriptions-item :label="t('common.version')">{{ detailRow.crateVersion }}</el-descriptions-item>
         <el-descriptions-item :label="t('cargo.versions.column.license')">{{ detailRow.license || '—' }}</el-descriptions-item>
         <el-descriptions-item :label="t('cargo.versions.field.licenseFile')">{{ detailRow.licenseFile || '—' }}</el-descriptions-item>
-        <el-descriptions-item label="README">{{ detailRow.readme || '—' }}</el-descriptions-item>
+        <el-descriptions-item :label="t('cargo.versions.readme')">{{ detailRow.readme || '—' }}</el-descriptions-item>
         <el-descriptions-item :label="t('cargo.versions.field.docs')">{{ detailRow.documentation || '—' }}</el-descriptions-item>
         <el-descriptions-item :label="t('cargo.versions.field.homepage')">{{ detailRow.homepage || '—' }}</el-descriptions-item>
         <el-descriptions-item :label="t('cargo.versions.field.repository')">{{ detailRow.repository || '—' }}</el-descriptions-item>

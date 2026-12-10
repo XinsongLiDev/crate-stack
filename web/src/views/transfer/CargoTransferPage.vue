@@ -2,7 +2,7 @@
   <div class="page-container">
     <el-card class="page-card" shadow="never">
       <PanelHeading
-        kicker="Transfer"
+        :kicker="t('common.kicker.transfer')"
         :title="t('transfer.cargo.title')"
         :description="t('transfer.cargo.description')"
       >
@@ -235,7 +235,7 @@
             />
             <el-table :data="importSkippedRows" size="small" border>
               <el-table-column prop="path" :label="t('transfer.cargo.result.path')" min-width="240" />
-              <el-table-column prop="crateName" label="crate" min-width="140" />
+              <el-table-column prop="crateName" :label="t('cargo.protocol.crateLabel')" min-width="140" />
               <el-table-column prop="crateVersion" :label="t('common.version')" width="140" />
               <el-table-column prop="reason" :label="t('transfer.cargo.result.reason')" min-width="220" />
             </el-table>

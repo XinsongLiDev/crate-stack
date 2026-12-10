@@ -2,7 +2,7 @@
   <div class="page-container">
     <el-card class="page-card" shadow="never">
       <PanelHeading
-        kicker="Dashboard"
+        :kicker="t('common.kicker.dashboard')"
         :title="t('dashboard.title')"
         :description="t('dashboard.description')"
       >
@@ -41,7 +41,7 @@
     <el-row :gutter="12">
       <el-col :xs="24" :lg="12">
         <el-card class="page-card" shadow="never">
-          <PanelHeading kicker="Environment" :title="t('dashboard.env.title')" :description="t('dashboard.env.description')" />
+          <PanelHeading :kicker="t('common.kicker.environment')" :title="t('dashboard.env.title')" :description="t('dashboard.env.description')" />
           <el-descriptions v-loading="envLoading" :column="1" border>
             <el-descriptions-item :label="t('dashboard.env.deploymentMode')">
               <el-tag :type="deploymentTagType" effect="plain">{{ deploymentLabel }}</el-tag>
@@ -66,7 +66,7 @@
       </el-col>
       <el-col :xs="24" :lg="12">
         <el-card class="page-card" shadow="never">
-          <PanelHeading kicker="Shortcuts" :title="t('dashboard.shortcuts.title')" :description="t('dashboard.shortcuts.description')" />
+          <PanelHeading :kicker="t('common.kicker.shortcuts')" :title="t('dashboard.shortcuts.title')" :description="t('dashboard.shortcuts.description')" />
           <div class="shortcut-grid">
             <el-button v-for="item in shortcuts" :key="item.path" class="shortcut" @click="router.push(item.path)">
               <el-icon><component :is="item.icon" /></el-icon>

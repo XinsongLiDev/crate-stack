@@ -2,7 +2,7 @@
   <div class="page-container">
     <el-card class="page-card" shadow="never">
       <PanelHeading
-        kicker="Runtime"
+        :kicker="t('common.kicker.runtime')"
         :title="t('system.memory.title')"
         :description="t('system.memory.description')"
       >
@@ -40,7 +40,7 @@
 
     <el-card class="page-card" shadow="never">
       <PanelHeading
-        kicker="Cache"
+        :kicker="t('common.kicker.cache')"
         :title="t('system.memory.cacheTitle')"
         :description="t('system.memory.cacheDescription')"
       />

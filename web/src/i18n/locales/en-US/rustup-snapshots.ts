@@ -1,4 +1,5 @@
 export default {
+  'rustup.snapshots.target': 'Target',
   'rustup.snapshots.title': 'Rustup snapshots',
   'rustup.snapshots.description': 'A snapshot records the resolution result of one toolchain manifest along with file availability.',
   'rustup.snapshots.searchPlaceholder': 'Search by version or channel',

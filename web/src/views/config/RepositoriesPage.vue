@@ -1,7 +1,7 @@
 <template>
   <div class="page-container">
     <el-card class="page-card" shadow="never">
-      <PanelHeading kicker="Repositories" :title="t('config.repositories.title')" :description="t('config.repositories.description')">
+      <PanelHeading :kicker="t('common.kicker.repositories')" :title="t('config.repositories.title')" :description="t('config.repositories.description')">
         <el-button :icon="'Refresh'" :loading="loading" @click="load">{{ t('common.refresh') }}</el-button>
         <el-button type="primary" :icon="'Plus'" @click="openCreate">{{ t('config.repositories.create') }}</el-button>
       </PanelHeading>

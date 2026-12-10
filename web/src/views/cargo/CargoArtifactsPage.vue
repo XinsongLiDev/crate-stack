@@ -1,7 +1,7 @@
 <template>
   <div class="page-container">
     <el-card class="page-card" shadow="never">
-      <PanelHeading kicker="Artifacts" :title="t('cargo.artifacts.title')" :description="t('cargo.artifacts.description')">
+      <PanelHeading :kicker="t('common.kicker.artifacts')" :title="t('cargo.artifacts.title')" :description="t('cargo.artifacts.description')">
         <el-button :icon="'Refresh'" :loading="loading" @click="load">{{ t('common.refresh') }}</el-button>
       </PanelHeading>
       <el-form class="query-form" :inline="true" @submit.prevent>

@@ -1,4 +1,5 @@
 export default {
+  'cargo.versions.readme': 'README',
   'cargo.versions.title': 'Cargo versions & index',
   'cargo.versions.description': 'Search crate versions registered in the sparse index and rebuild the physical index files manually.',
   'cargo.versions.rebuild': 'Rebuild index',

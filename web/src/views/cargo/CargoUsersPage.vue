@@ -1,7 +1,7 @@
 <template>
   <div class="page-container">
     <el-card class="page-card" shadow="never">
-      <PanelHeading kicker="Cargo Auth" :title="t('cargo.users.title')" :description="t('cargo.users.description')">
+      <PanelHeading :kicker="t('common.kicker.cargoAuth')" :title="t('cargo.users.title')" :description="t('cargo.users.description')">
         <el-button :icon="'Refresh'" :loading="loading" @click="load">{{ t('common.refresh') }}</el-button>
         <el-button type="primary" :icon="'Plus'" @click="openCreate">{{ t('cargo.users.create') }}</el-button>
       </PanelHeading>

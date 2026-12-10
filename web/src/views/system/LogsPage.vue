@@ -2,7 +2,7 @@
   <div class="page-container">
     <el-card class="page-card" shadow="never">
       <PanelHeading
-        kicker="Diagnostics"
+        :kicker="t('common.kicker.diagnostics')"
         :title="t('system.logs.title')"
         :description="t('system.logs.description')"
       >
@@ -35,7 +35,7 @@
     </el-card>
 
     <el-card ref="tailCard" class="page-card" shadow="never">
-      <PanelHeading kicker="Tail" :title="t('system.logs.tailTitle')" :description="tailDescription">
+      <PanelHeading :kicker="t('common.kicker.tail')" :title="t('system.logs.tailTitle')" :description="tailDescription">
         <el-button v-if="current" :icon="'CopyDocument'" @click="copyContent">{{ t('common.copy') }}</el-button>
       </PanelHeading>
       <div class="query-form" v-if="current">

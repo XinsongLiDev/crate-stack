@@ -1,4 +1,6 @@
 export default {
+  'config.proxyRepos.rustupDist': 'Rustup dist',
+  'config.proxyRepos.rustupUpdate': 'Rustup update',
   'config.proxyRepos.title': 'Upstream Proxies',
   'config.proxyRepos.description': 'Maintain upstream addresses (crates.io, official rustup, etc.) together with timeout and retry policies.',
   'config.proxyRepos.testAll': 'Test all',

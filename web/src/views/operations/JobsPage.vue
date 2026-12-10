@@ -1,7 +1,7 @@
 <template>
   <div class="page-container">
     <el-card class="page-card" shadow="never">
-      <PanelHeading kicker="Jobs" :title="t('ops.jobs.title')" :description="t('ops.jobs.description')">
+      <PanelHeading :kicker="t('common.kicker.jobs')" :title="t('ops.jobs.title')" :description="t('ops.jobs.description')">
         <el-select v-model="typeFilter" clearable :placeholder="t('ops.jobs.allTypes')" style="width: 180px" @change="search">
           <el-option v-for="item in JobTypeOptions" :key="item.code" :label="textOf(item)" :value="item.code" />
         </el-select>

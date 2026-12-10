@@ -1,7 +1,7 @@
 <template>
   <div class="page-container">
     <el-card class="page-card" shadow="never">
-      <PanelHeading kicker="Sync" :title="t('rustup.sync.title')" :description="t('rustup.sync.description')">
+      <PanelHeading :kicker="t('common.kicker.sync')" :title="t('rustup.sync.title')" :description="t('rustup.sync.description')">
         <el-select v-model="statusFilter" clearable :placeholder="t('rustup.sync.allStatuses')" style="width: 160px" @change="search">
           <el-option v-for="item in RustupSyncTaskStatusOptions" :key="item.code" :label="textOf(item)" :value="item.code" />
         </el-select>

@@ -1,4 +1,5 @@
 export default {
+  'cargo.versions.readme': 'README',
   'cargo.versions.title': 'Cargo 版本与索引',
   'cargo.versions.description': '检索 sparse index 中登记的 crate 版本，并手动重建物理索引文件。',
   'cargo.versions.rebuild': '重建索引',

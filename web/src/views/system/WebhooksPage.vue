@@ -2,7 +2,7 @@
   <div class="page-container">
     <el-card class="page-card" shadow="never">
       <PanelHeading
-        kicker="Webhook"
+        :kicker="t('common.kicker.webhook')"
         :title="t('system.webhooks.title')"
         :description="t('system.webhooks.description')"
       >

@@ -1,4 +1,5 @@
 export default {
+  'rustup.snapshots.target': '目标平台',
   'rustup.snapshots.title': 'Rustup 快照',
   'rustup.snapshots.description': '快照记录一次工具链清单的解析结果与文件可用状态。',
   'rustup.snapshots.searchPlaceholder': '按版本或通道搜索',

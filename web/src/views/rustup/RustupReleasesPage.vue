@@ -1,7 +1,7 @@
 <template>
   <div class="page-container">
     <el-card class="page-card" shadow="never">
-      <PanelHeading kicker="Releases" :title="t('rustup.releases.title')" :description="t('rustup.releases.description')">
+      <PanelHeading :kicker="t('common.kicker.releases')" :title="t('rustup.releases.title')" :description="t('rustup.releases.description')">
         <el-button :icon="'Refresh'" :loading="loading" @click="load">{{ t('common.refresh') }}</el-button>
         <el-button type="primary" :loading="syncing" @click="syncUpstream">{{ t('rustup.releases.syncUpstream') }}</el-button>
         <el-button :loading="syncing" @click="syncBundled">{{ t('rustup.releases.syncBundled') }}</el-button>
