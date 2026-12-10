@@ -27,7 +27,7 @@ curl -s http://127.0.0.1:8080/api/system/metrics
 - 正常业务响应；
 - 未匹配路由的 404、方法不允许的 405；
 - 认证拒绝的 401；
-- 单请求超时（`server.request_timeout_ms`）产生的 504；
+- 单请求超时（`server.request_timeout_ms`）产生的 408（错误码 `REQUEST_TIMEOUT`，不是 504）；
 - panic 兜底产生的 500。
 
 滚动窗口固定 60 秒（`WINDOW_SECONDS = 60`），按秒分桶，窗口滑动时淘汰过期桶，内存占用与请求量无关。

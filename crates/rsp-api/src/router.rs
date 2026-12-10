@@ -99,7 +99,10 @@ pub fn build_routes(state: Arc<AppState>) -> Router {
     if let Some(timeout) = upload_timeout {
         chunk_upload = chunk_upload.layer(timeout);
     }
-    // 本地扫描任务可跨小时；全局层跳过该前缀后同样需要专用超时兜底。
+    // 本地扫描任务可跨小时，全局超时在该前缀被跳过、这里**不叠加** chunk_upload 的
+    // 专用超时：收件箱扫描、元数据重建与存储对账在大仓库上可能跨小时，任何固定预算
+    // 都会把正常请求误判成超时。需要可控耗时的场景改用异步任务端点
+    // POST /api/local-scans/tasks，由任务队列与取消接口管理生命周期。
     let local_scans = routes::local_scan::routes();
     // 各模块自己声明路由与文档条目，这里只做合并，保证文档与路由同源。
     let modules = [
