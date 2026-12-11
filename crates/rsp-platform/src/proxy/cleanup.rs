@@ -12,6 +12,7 @@ use rsp_config::ProxyCacheConfig;
 use rsp_infra::entity::proxy_cache_entry;
 use rsp_infra::storage::LocalStorage;
 use sea_orm::DatabaseConnection;
+use walkdir::WalkDir;
 
 use super::cache::{ProxyCacheMetadataService, normalize_path_key};
 use super::concurrency::ActiveCachePaths;
@@ -354,9 +355,7 @@ impl ProxyCacheCleanupService {
             if !base.is_dir() {
                 return Vec::new();
             }
-            let mut collected: Vec<(String, PathBuf, i64)> = Vec::new();
-            walk(&base, &base, depth, &mut collected);
-            collected
+            collect_files(&base, depth)
         })
         .await;
         match task {
@@ -369,36 +368,33 @@ impl ProxyCacheCleanupService {
     }
 }
 
-fn walk(root: &Path, current: &Path, depth: usize, collected: &mut Vec<(String, PathBuf, i64)>) {
-    let Ok(entries) = std::fs::read_dir(current) else {
-        return;
-    };
-    for item in entries.flatten() {
-        let path = item.path();
-        let Ok(kind) = item.file_type() else {
-            continue;
-        };
-        if kind.is_dir() {
-            if depth > 1 {
-                walk(root, &path, depth - 1, collected);
-            }
-            continue;
-        }
-        if !path.is_file() {
+/// 扫描根目录下的普通文件，`depth` 是相对根目录的最大层级（1 表示只看根目录直接子文件）。
+///
+/// 用 `walkdir` 承担递归与深度限制；读目录失败的分支被静默跳过，与清理链路「尽力而为」的语义一致。
+fn collect_files(root: &Path, depth: usize) -> Vec<(String, PathBuf, i64)> {
+    let mut collected: Vec<(String, PathBuf, i64)> = Vec::new();
+    for entry in WalkDir::new(root)
+        .max_depth(depth)
+        .into_iter()
+        .filter_map(Result::ok)
+    {
+        let path = entry.path();
+        if entry.file_type().is_dir() || !path.is_file() {
             continue;
         }
-        let Some(relative) = relative_key(root, &path) else {
+        let Some(relative) = relative_key(root, path) else {
             continue;
         };
-        let modified = item
+        let modified = entry
             .metadata()
             .ok()
             .and_then(|metadata| metadata.modified().ok())
             .and_then(|value| value.duration_since(std::time::UNIX_EPOCH).ok())
             .map(|value| value.as_millis() as i64)
             .unwrap_or(0);
-        collected.push((relative, path, modified));
+        collected.push((relative, path.to_path_buf(), modified));
     }
+    collected
 }
 
 fn relative_key(root: &Path, path: &Path) -> Option<String> {
