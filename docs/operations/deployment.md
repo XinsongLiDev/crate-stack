@@ -108,8 +108,11 @@ Web 管理端的构建产物在编译期内嵌进同一个二进制（见 [packa
 需要长期存储或告警时，用外部采集器定时拉 `GET /api/system/metrics` 再转成自己的时序格式：
 
 ```bash
-curl -s -H "Authorization: Bearer $RSP_ADMIN_TOKEN" \
-  http://rsp.example.com/api/system/metrics \
+# 管理端只认同源会话 Cookie：先登录换 Cookie，再带 Cookie 拉指标。
+curl -s -c /tmp/rsp.cookie -H "Content-Type: application/json" \
+  -d '{"username":"root","password":"<口令>"}' \
+  http://rsp.example.com/api/admin/session >/dev/null
+curl -s -b /tmp/rsp.cookie http://rsp.example.com/api/system/metrics \
   | jq '.data | {qps: .requests.qps, errorRate: .requests.windowErrorRatePercent, cpu: .cpu.usagePercent}'
 ```
 
@@ -159,5 +162,5 @@ curl -s -H "Authorization: Bearer $RSP_ADMIN_TOKEN" \
 - 每个请求输出一条访问日志（`tower_http::trace::TraceLayer`，`INFO` 级别），含 `method`、`uri`、`status`、`latency`。
 - 请求超过 `server.request_timeout_ms` 时返回 `408` + `REQUEST_TIMEOUT`，并输出 `warn` 级别日志「请求处理超时」。
 - 时间戳与文件日期时区由 `[logging].timezone` 控制，默认 `Asia/Shanghai`（北京时间，UTC+08:00），可由 `RSP_LOGGING__TIMEZONE` 覆盖；支持 IANA 时区名（自动处理夏令时）、`UTC`、`local` 与固定偏移 `±HH:MM` / `±HHMM`。时间戳输出带偏移的 RFC 3339，文件按配置时区的自然日切分。
-- 文件日志与滚动由 `[logging]` 配置段控制，默认写入 `./logs/rsp-YYYY-MM-DD[.N].log`：单文件超过 `max_file_size`（默认 50MiB）时滚动序号，跨天生成新文件；超过 `archive_after_days`（默认 15 天）的非空日志打包为 `.gz` 并保留原修改时间，空文件不归档；目录总量超过 `max_total_size`（默认 1GiB）时按时间升序删除最旧文件、同刻优先删除压缩包。`file_enabled = false` 可关闭文件日志，`console_enabled`（默认 `true`）控制是否同时输出到 stdout，两者相互独立、可任意组合（容器部署关闭文件日志、只保留 `docker logs` 是常见用法），都为 `false` 时不输出任何日志。stdout 通道保留 ANSI 颜色（`NO_COLOR` 环境变量可关闭），文件通道始终为纯文本；`GET /api/system/logs/{file_name}` 读取时会再剥离一次 ANSI 转义，兼容早期版本写入的历史文件。`cleanup_interval_ms`（默认 1 小时）必须在 0 以上。字节配置支持自适应单位，详见 [../protocols/config.md](../protocols/config.md)。
+- 文件日志与滚动由 `[logging]` 配置段控制，默认写入 `./logs/rsp-YYYY-MM-DD[.N].log`：单文件超过 `max_file_size`（默认 50MiB）时滚动序号，跨天生成新文件；超过 `archive_after_days`（默认 15 天）的非空日志打包为 `.gz` 并保留原修改时间，空文件不归档；目录总量超过 `max_total_size`（默认 1GiB）时按时间升序删除最旧文件、同刻优先删除压缩包。`file_enabled = false` 可关闭文件日志，`console_enabled`（默认 `true`）控制是否同时输出到 stdout，两者相互独立、可任意组合（容器部署关闭文件日志、只保留 `docker logs` 是常见用法），都为 `false` 时不输出任何日志。stdout 通道保留 ANSI 颜色（`NO_COLOR` 环境变量可关闭），文件通道始终为纯文本（独立的字段格式器 + `with_ansi(false)`）；`GET /api/system/logs/{file_name}` 直接按 UTF-8 有损解码返回，不再做转义剥离。`cleanup_interval_ms`（默认 1 小时）必须在 0 以上。字节配置支持自适应单位，详见 [../protocols/config.md](../protocols/config.md)。
 - 禁止输出 token、密码、Cookie 原文；敏感字段统一脱敏为 `***`。

@@ -137,7 +137,7 @@
 
 ## 5. 登录与凭据优先级
 
-`POST /api/admin/session` 接受两种请求体：`{username, password}` 或 `{token}`。
+`POST /api/admin/session` 只接受一种请求体：`{username, password}`。
 认证启用时按下列顺序匹配，前一级失败才进入下一级：
 
 | 优先级 | 来源 | 凭据 | 校验 | 得到的角色 |
@@ -145,10 +145,8 @@
 | 1 | 数据库 `admin_user` | `username` + `password` | Argon2id 摘要校验；`enabled = false` 视为失败 | 账号的 `role_code` |
 | 2 | 配置 `[admin.auth].users` | `username` + `password` | 原始字节常量时间比较 | `role` 字段映射到内置编码 |
 | 3 | 配置 `[admin.auth].username` / `password` | `username` + `password` | 同上 | 固定 `super_admin` |
-| 4 | 配置 `[admin.auth].token` | `token` | 常量时间比较 | 固定 `super_admin` |
 
-- 配置里的 `users[].role` 只接受 `super_admin` / `operator` / `viewer`
-  （大小写不敏感，兼容旧名 `SUPER_ADMIN` / `SUPERADMIN` / `ADMIN` / `READONLY` / `READ_ONLY`）；
+- 配置里的 `users[].role` 只接受 `super_admin` / `operator` / `viewer`（大小写不敏感，不接受别名）；
   自定义角色只能来自数据库。
 - 数据库不可用时认证层按 `fallback_permissions(role_code)` / `fallback_level(role_code)` 兜底：
   内置编码取预设，未知编码按只读处理，避免坏数据把系统锁死。
@@ -166,11 +164,11 @@ Cookie：`{cookie_name}=v1.{expires_at}.{hex(role_code)}.{hex(username)}.{hex(hm
 
 - 第二段 `hex(role_code)` 是角色编码的 UTF-8 十六进制（不是 int code），解码后查 `admin_role`
   得到级别与权限——因此**角色收权、账号停用或删除在下一次请求立即生效**，不必等会话过期。
-- `hmac_sha256` 的密钥由 `admin.auth` 下的 `token` / `username` / `password` / `cookie_name` / `users`
+- `hmac_sha256` 的密钥由 `admin.auth` 下的 `username` / `password` / `cookie_name` / `users`
   派生，改动任一凭据即让全部旧会话失效。
 - 令牌无状态、不落库；`expires_at` 超时的令牌视为无效。
-- 共享令牌 `token` 也接受 `Authorization: Bearer <token>` 形式，供尚未改用 Cookie 的客户端使用；
-  本地`localStorage` 键为 `rust-rsp-admin-token`，Web 端优先同源 Cookie，未登录才退回 Bearer。
+- 管理端只认同源会话 Cookie，不接受 `Authorization` 头；Cargo 协议链路的 `Authorization`
+  只承载 Cargo 发布令牌，两条链路互不通用。
 
 `GET /api/admin/session` 返回：
 

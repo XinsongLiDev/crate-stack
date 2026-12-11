@@ -22,7 +22,7 @@
 
 - `AccessLevel` 是「请求需要多高权限」与「当前账号拥有多高权限」的统一刻度，数值越大权限越高，
   比较用 `allows`（拥有级别 ≥ 需要级别）。级别只决定**页面入口**与前端菜单裁剪。
-- `AdminRole` 是配置文件里 `users[].role` 的兼容取值，映射到内置角色编码
+- `AdminRole` 是配置文件里 `users[].role` 的取值，映射到内置角色编码
   `super_admin` / `operator` / `viewer`；数据库中的角色以 `admin_role.code` 为准，可以是任意自定义编码。
 
 `Permission` 不是落库枚举，而是由稳定 int code 组成的权限目录，按域分段：

@@ -57,21 +57,22 @@ Cargo 客户端看到的 `{version}` 只是协议侧占位名）。
 ### 散装 crate 批量导入与打包任务化
 
 `POST /api/cargo-repositories/{registryCode}/import-crates` 与
-`POST /api/cargo-repositories/bundles/pack-tasks` 都把 `files` 字段（可重复）直接流式落到
+`POST /api/cargo-repositories/{registryCode}/bundles/pack-tasks` 都把 `files` 字段（可重复）直接流式落到
 存储根下的 `imports/` 目录，再创建任务并立即返回 `JobView`，请求不再承担解析与入库耗时：
 
 - 导入任务类型 `CARGO_CRATE_IMPORT = 10`，标题 `Cargo 散装 crate 导入 {registryCode}`；
   `requestJson` 为 `{registryCode, files: [{name, path}]}`，其中 `path` 是相对存储根的暂存路径。
-- 打包任务类型 `CARGO_BUNDLE_PACK = 11`，标题 `Cargo 仓库包打包 {registryCode}`（未指定 registry 时回落到 `hosted`）。
+- 打包任务类型 `CARGO_BUNDLE_PACK = 11`，标题 `Cargo 仓库包打包 {registryCode}`；registry 由路径参数
+  `{registryCode}` 指定，不做默认回落。
 - 暂存文件落在 `imports/` 的直接子文件层级，因此由 `import_staging` 保留策略按 `ttl_ms` 兜底回收；
   任务启动后无论成功失败都会删除自己持有的暂存文件。
 - 导入任务的 `resultJson` 是 `ArtifactImportResponse`（与同步导入一致）；打包任务的 `resultJson` 是
   `CargoBundlePackTaskResult`，包含 `relativePath`、`fileName`、`sizeBytes`、`crateCount`、
-  `skippedCount`、`skippedFiles`，产物通过 `GET /bundles/pack-tasks/{jobId}/download` 下载。
+  `skippedCount`、`skippedFiles`，产物通过 `GET /api/cargo-repositories/bundles/pack-tasks/{jobId}/download` 下载。
 - 任务查询与下载只接受对应任务类型，类型不符返回 `400 CARGO_CRATE_IMPORT_TASK_TYPE_INVALID` /
   `400 CARGO_BUNDLE_PACK_TASK_TYPE_INVALID`；任务不存在返回 `404`；任务未成功返回 `409`。
-- 同步端点 `POST /bundles/pack` 仍然保留，返回二进制流并用 `x-pack-skipped-count` /
-  `x-pack-skipped-files` 响应头报告跳过明细。
+- 同步端点 `POST /api/cargo-repositories/{registryCode}/bundles/pack` 返回二进制流并用
+  `x-pack-skipped-count` / `x-pack-skipped-files` 响应头报告跳过明细。
 
 ## CargoUserController
 
@@ -198,12 +199,8 @@ Cargo 客户端看到的 `{version}` 只是协议侧占位名）。
 
 列表与分页均按 `channel` 升序；分页默认 `page = 1`、`size = 20`，响应为统一 `{items, page, size, total, hasNext}`。
 
-`GET /api/rustup/channels` 兼容两种口径：
-
-- 不带 `page` 与 `size`：返回 `data` 为指针数组；
-- 带 `page` 或 `size` 任一参数：按分页返回 `data` 为 `{items, page, size, total, hasNext}`。
-
-管理端前端统一按分页口径调用（传 `page`/`size`），`GET /api/rustup/channels/page` 等价保留。
+`GET /api/rustup/channels` 固定返回分页结构：`data` 为 `{items, page, size, total, hasNext}`，
+省略 `page`/`size` 时按 `page = 1`、`size = 20` 归一化。
 
 提升流程（单事务）：
 
@@ -285,7 +282,7 @@ Cargo 客户端看到的 `{version}` 只是协议侧占位名）。
 
 **导出选择细节**：
 - `archiveFormats`（`string[]`，可选）取值 `xz`、`gz`、`zst`，缺省为 `["xz"]`；按包文件名后缀 `.tar.xz`、`.tar.gz`、`.tar.zst` 过滤，未列出的格式整行不进入包体。非法取值返回 `RUSTUP_EXPORT_ARCHIVE_FORMAT_INVALID`（400）。
-- `versionSelections[].platformPresets` 与 `componentPresets`（`string[]`，可选）是平台组与组件组预设，仅在 `scope = 2`（指定维度）时展开：平台组展开成 host triple 白名单，组件组展开成 package 名白名单。平台组取值 `all`、`linux-x86_64`、`linux-aarch64`、`linux-other`、`windows-x86_64`、`windows-aarch64`、`windows-x86`、`macos`、`bsd-solaris`、`wasm`，导出页已改用 `platforms[].triple` 直接勾选并写入 `hostTriples`，`platformPresets` 仅作为后端兼容字段保留；组件组取值 `minimal`（rustc/cargo/rust-std）、`standard`（另含 rust-docs/rustfmt-preview/clippy-preview）、`full`（不限制组件）。未知名称返回 `RUSTUP_EXPORT_PRESET_INVALID`（400）。
+- `versionSelections[].platformPresets` 与 `componentPresets`（`string[]`，可选）是平台组与组件组预设，仅在 `scope = 2`（指定维度）时展开：平台组展开成 host triple 白名单，组件组展开成 package 名白名单。平台组取值 `all`、`linux-x86_64`、`linux-aarch64`、`linux-other`、`windows-x86_64`、`windows-aarch64`、`windows-x86`、`macos`、`bsd-solaris`、`wasm`，导出页的平台范围已改用 `platforms[].triple` 直接勾选并写入 `hostTriples`，`platformPresets` 仍由服务端展开，两条路径并存；组件组取值 `minimal`（rustc/cargo/rust-std）、`standard`（另含 rust-docs/rustfmt-preview/clippy-preview）、`full`（不限制组件）。未知名称返回 `RUSTUP_EXPORT_PRESET_INVALID`（400）。
 - `all` 展开为 `*`，在 host/target/组件维度上一律放行；库内 `host_triple` 或 `target_triple` 本身为 `*` 的行（如 `rust-src`）同样被放行，不再被白名单误排除。WASM 目标在库中是独立 host 行，选择 `wasm` 预设即可覆盖。
 - 同一 `storage_path` 在一个包内只写一份 blob（去重），重复行仍写入包内 `package-files` 元数据并计入 `metadataOnlyFiles`。
 - 按平台与格式过滤后若无任何包文件，返回 `RUSTUP_EXPORT_BLOBS_FILTERED_EMPTY`（400，「按所选平台与压缩格式过滤后没有可导出的文件」）。
@@ -378,7 +375,7 @@ Cargo 客户端看到的 `{version}` 只是协议侧占位名）。
 `/swagger-ui*` 属于界面资源，由 `crates/rsp-api/src/auth.rs` 的 `is_web_ui` 判定为非 `/api` 路径，
 因此与前端静态资源一样匿名可访问；`/api/openapi.json` 仍在 `/api` 前缀下，按四级访问级别校验，
 未登录时返回 `401`，登录后任意级别都可读（GET 只需 `VIEWER`）。文档本身不含敏感数据；
-「Try it out」时由使用者自行在请求头填入管理端凭据（会话 Cookie 或共享令牌）或 Cargo 发布令牌。
+「Try it out」时由使用者自行在请求头填入管理端会话 Cookie 或 Cargo 发布令牌。
 
 Swagger UI 首页用**相对路径**引用 `swagger-ui.css`、`swagger-ui-bundle.js` 等资源，必须带尾斜杠
 访问 `/swagger-ui/`；访问无斜杠的 `/swagger-ui` 时资源会解析到站点根目录并全部 404，表现为白屏。
@@ -390,7 +387,7 @@ Web 管理端的「系统 → 接口文档」（路由 `/system/api-docs`，`met
 
 | 标签页 | 数据来源 | 说明 |
 | --- | --- | --- |
-| 端点列表 | `GET /api/openapi.json` | 原生渲染 120 条路径（150 个操作）、22 个分组与 58 个组件 schema，支持按分组与关键字过滤；点击行打开抽屉查看参数、请求体与响应字段 |
+| 端点列表 | `GET /api/openapi.json` | 原生渲染 118 条路径（148 个操作）、22 个分组与 58 个组件 schema，支持按分组与关键字过滤；点击行打开抽屉查看参数、请求体与响应字段 |
 | Swagger UI | `GET /swagger-ui/` | 以同源 `iframe` 内嵌后端自带的 Swagger UI 5.32.6（资源随二进制内嵌），可直接「Try it out」 |
 
 页面顶部另提供「打开 Swagger UI」「打开 JSON」与「复制文档地址」三个入口，便于把
@@ -442,7 +439,7 @@ Web 管理端的构建产物在**编译期**打进 `rsp-server`（`crates/rsp-ap
 | 位置 | 职责 |
 | --- | --- |
 | `crates/rsp-api/src/openapi/documented.rs` | `DocumentedRoutes` 构建器：累积 axum 路由与 `(路径, 操作)` 条目，并提供 `paths_from` |
-| `crates/rsp-api/src/routes/*.rs` | 22 个路由模块的 `routes()` 同时声明路由与操作描述（共 120 条路径，含 `/api/health`） |
+| `crates/rsp-api/src/routes/*.rs` | 22 个路由模块的 `routes()` 同时声明路由与操作描述（共 118 条路径，含 `/api/health`） |
 | `crates/rsp-api/src/openapi/document.rs` | `document(paths)`：装配 `Info`、`Server`、`Tags`、两个安全方案与传入的路径 |
 | `crates/rsp-api/src/openapi/schema.rs` | 58 个组件 schema：响应外壳、视图 DTO、Cargo 错误体、内存快照、运行指标、存储占用 |
 | `crates/rsp-api/src/openapi/support.rs` | 统一构造函数：`op`、`ok`、`ok_page`、`path_param`、`json_body` 等 |
@@ -472,7 +469,7 @@ Web 管理端的构建产物在**编译期**打进 `rsp-server`（`crates/rsp-ap
 
 | 名称 | 类型 | 说明 |
 | --- | --- | --- |
-| `adminToken` | HTTP Bearer | 管理端凭据：兼容共享令牌 `Authorization: Bearer <token>`，或用 `POST /api/admin/session` 换取的会话 Cookie |
+| `adminCookie` | API Key（cookie） | 管理端凭据：`POST /api/admin/session` 下发的会话 Cookie，名称默认 `rust_rsp_admin`（配置键 `admin.auth.cookie_name`） |
 | `cargoToken` | API Key（header） | Cargo 发布令牌，请求头 `Authorization: <token>`，**不带** `Bearer` 前缀 |
 
 两个方案只登记在 `components.securitySchemes`，不设全局 `security`：各端点所需的访问级别由
@@ -511,7 +508,7 @@ Cargo 协议端点用 `only(...)`，因为其错误格式与统一外壳不同�
 
 | 用例 | 断言 |
 | --- | --- |
-| `openapi_document_exposes_all_paths` | `openapi = 3.1.0`、标题正确、路径数 = 120、schema 数 = 58、关键路径齐全、组件与安全方案存在 |
+| `openapi_document_exposes_all_paths` | `openapi = 3.1.0`、标题正确、路径数 = 118、schema 数 = 58、关键路径齐全、组件与安全方案存在 |
 | `openapi_references_are_resolvable` | 全部 `$ref` 指向已注册 schema |
 | `openapi_document_has_tags_and_servers` | 标签数 = 22、`servers[0].url = /` |
 | `swagger_ui_index_is_served` | `/swagger-ui` 返回 `text/html` 且含 `swagger-ui` |
