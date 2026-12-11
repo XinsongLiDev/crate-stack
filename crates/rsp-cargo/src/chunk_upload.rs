@@ -599,7 +599,7 @@ impl ChunkUploadService {
 ///
 /// 导入本身是同步阻塞调用，回调里只做一次 `try_current().spawn`，
 /// 并用 `AtomicI32` 按 3% 节流，避免大包频繁写库。
-fn import_progress_reporter(
+pub(crate) fn import_progress_reporter(
     db: DatabaseConnection,
     job_id: i64,
 ) -> crate::import::ImportProgressFn {

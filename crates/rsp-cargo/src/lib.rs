@@ -1,7 +1,9 @@
 //! Cargo 域：私有 registry、sparse index、发布下载与代理缓存。
 
 pub mod bundle;
+pub mod bundle_pack_task;
 pub mod chunk_upload;
+pub mod crate_import_task;
 pub mod db_error;
 pub mod download;
 pub mod export_task;
@@ -36,11 +38,13 @@ pub use bundle::{
     normalize_selection, plan_volume_groups, safe_filename, safe_zip_path_segment,
     validate_safe_zip_entry_path, volume_file_name,
 };
+pub use bundle_pack_task::{CargoBundlePackTaskResult, CargoBundlePackTaskService};
 pub use chunk_upload::{
     CHUNK_UPLOAD_ROOT, ChunkUploadPartResponse, ChunkUploadService, ChunkUploadSessionManifest,
     ChunkUploadSessionResponse, CompleteChunkUploadResponse, CreateChunkUploadRequest,
     REPOSITORY_BUNDLE_UPLOAD_TYPE,
 };
+pub use crate_import_task::CargoCrateImportTaskService;
 pub use download::{CargoRegistryService, CrateFile, SOURCE_PROXY_CACHE};
 pub use export_task::{
     ARTIFACT_KIND_MANIFEST, ARTIFACT_KIND_ZIP, CargoExportArtifact, CargoExportTaskResult,
