@@ -414,18 +414,13 @@ pub fn builtin_role(code: &str) -> Option<&'static BuiltinRole> {
         .find(|role| role.code.eq_ignore_ascii_case(code))
 }
 
-/// 兼容旧配置里的角色名（`SUPER_ADMIN` / `OPERATOR` / `VIEWER` 等）到内置角色编码。
+/// 内置角色到内置角色编码。
 pub fn role_code_of(role: AdminRole) -> &'static str {
     match role {
         AdminRole::SuperAdmin => "super_admin",
         AdminRole::Operator => "operator",
         AdminRole::Viewer => "viewer",
     }
-}
-
-/// 角色名（配置里的字符串）到内置角色；无法识别时返回 None。
-pub fn builtin_role_by_name(name: &str) -> Option<&'static BuiltinRole> {
-    AdminRole::parse(name).and_then(|role| builtin_role(role_code_of(role)))
 }
 
 /// 数据库不可用或角色行缺失时的兜底权限集合：按内置角色编码取预设，未知编码按只读处理。

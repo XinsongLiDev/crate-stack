@@ -86,11 +86,13 @@ impl AdminRole {
     }
 
     /// 由配置里的角色名解析（不区分大小写），未知名称返回 None。
+    ///
+    /// 只认 `SUPER_ADMIN` / `OPERATOR` / `VIEWER` 三个协议名，不接受别名。
     pub fn parse(name: &str) -> Option<Self> {
         match name.trim().to_ascii_uppercase().as_str() {
-            "SUPER_ADMIN" | "SUPERADMIN" | "ADMIN" => Some(Self::SuperAdmin),
+            "SUPER_ADMIN" => Some(Self::SuperAdmin),
             "OPERATOR" => Some(Self::Operator),
-            "VIEWER" | "READONLY" | "READ_ONLY" => Some(Self::Viewer),
+            "VIEWER" => Some(Self::Viewer),
             _ => None,
         }
     }

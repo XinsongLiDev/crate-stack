@@ -15,7 +15,7 @@ pub use page::{
     normalize_size_with,
 };
 pub use permission::{
-    BUILTIN_ROLES, BuiltinRole, Permission, PermissionSet, builtin_role, builtin_role_by_name,
-    fallback_level, fallback_permissions, role_code_of,
+    BUILTIN_ROLES, BuiltinRole, Permission, PermissionSet, builtin_role, fallback_level,
+    fallback_permissions, role_code_of,
 };
 pub use request_id::{REQUEST_ID_HEADER, RequestId};
