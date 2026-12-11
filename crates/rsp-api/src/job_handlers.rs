@@ -34,7 +34,14 @@ pub fn register_handlers(state: &Arc<AppState>) {
     let capacity = Arc::clone(state.export_capacity());
     let cargo_index = state.cargo_index().cloned();
 
-    register_chunk_upload(&queue, &database, &storage, config, &cache);
+    register_chunk_upload(
+        &queue,
+        &database,
+        &storage,
+        config,
+        &cache,
+        cargo_index.clone(),
+    );
     register_local_scan(
         &queue,
         &database,
@@ -69,6 +76,7 @@ fn register_chunk_upload(
     storage: &rsp_infra::LocalStorage,
     config: &rsp_config::Config,
     cache: &Arc<SearchCache>,
+    cargo_index: Option<Arc<crate::state::CargoIndex>>,
 ) {
     let service = ChunkUploadService::new(
         database.clone(),
@@ -77,13 +85,19 @@ fn register_chunk_upload(
         config.cargo.import.clone(),
     );
     let cache = Arc::clone(cache);
+    let cargo_index = cargo_index.clone();
     queue.register(JobType::Import, move |task: JobTask| {
         let service = service.clone();
         let cache = Arc::clone(&cache);
+        let cargo_index = cargo_index.clone();
         tokio::spawn(async move {
             service.run_queued_job(task.job_id).await;
             // 离线包导入会写入 crate 版本与制品记录，完成后必须失效检索缓存。
             cache.invalidate(&[CARGO_SEARCH, CRATE_VERSIONS, ARTIFACTS]);
+            // 与同步导入路径保持一致：稀疏索引快照同样依赖版本行，必须一并失效。
+            if let Some(index) = cargo_index {
+                index.invalidate_all();
+            }
         })
     });
 }
