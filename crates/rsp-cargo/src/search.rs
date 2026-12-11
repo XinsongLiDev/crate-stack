@@ -456,6 +456,7 @@ mod tests {
             publisher: None,
             downloads: 0,
             last_downloaded_at: None,
+            published_at: None,
             yanked,
             size_bytes: 1,
             sha256: "a".repeat(64),

@@ -352,6 +352,7 @@ impl CargoProxyCrateService {
             publisher: Set(None),
             downloads: Set(0),
             last_downloaded_at: Set(None),
+            published_at: Set(Some(now)),
             yanked: Set(false),
             size_bytes: Set(stored.size as i64),
             sha256: Set(stored.sha256.clone()),

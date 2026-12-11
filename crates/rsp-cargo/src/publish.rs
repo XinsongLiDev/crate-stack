@@ -330,6 +330,7 @@ impl CargoPublishService {
                         publisher: Set(publisher.clone()),
                         downloads: Set(0),
                         last_downloaded_at: Set(None),
+                        published_at: Set(Some(now)),
                         yanked: Set(false),
                         size_bytes: Set(size_bytes),
                         sha256: Set(sha256.clone()),

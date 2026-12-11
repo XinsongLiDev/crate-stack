@@ -29,8 +29,19 @@ pub fn to_index_line(entity: &crate_version::Model) -> Result<CargoIndexLine, Ap
         rust_version: entity.rust_version.clone(),
         v: features2.as_ref().map(|_| 2),
         features2,
-        pubtime: None,
+        pubtime: entity.published_at.as_ref().map(format_pubtime),
     })
+}
+
+/// 把发布时间格式化为 sparse index 的 `pubtime`。
+///
+/// cargo 用 `strptime` 按 `%Y-%m-%dT%H:%M:%SZ` 解析该字段，必须输出字面量 `Z` 结尾的 UTC
+/// 时间；RFC 3339 的 `+00:00` 偏移会让 cargo 整行解析失败并把该版本判为无效。
+fn format_pubtime(value: &chrono::DateTime<chrono::FixedOffset>) -> String {
+    value
+        .with_timezone(&chrono::Utc)
+        .format("%Y-%m-%dT%H:%M:%SZ")
+        .to_string()
 }
 
 /// 反序列化依赖数组。
@@ -97,6 +108,7 @@ mod tests {
             publisher: None,
             downloads: 0,
             last_downloaded_at: None,
+            published_at: None,
             yanked: false,
             size_bytes: 10,
             sha256: "0".repeat(64),
@@ -129,6 +141,19 @@ mod tests {
         row.crate_display_name = Some("  ".to_owned());
         let line = to_index_line(&row).expect("应成功");
         assert_eq!(line.name, "serde");
+    }
+
+    #[test]
+    fn published_at_becomes_pubtime() {
+        let mut row = entity(None);
+        row.published_at = Some(
+            chrono::DateTime::parse_from_rfc3339("2026-01-02T03:04:05Z")
+                .expect("时间常量应合法")
+                .fixed_offset(),
+        );
+        let line = to_index_line(&row).expect("应成功");
+        let value = serde_json::to_value(&line).expect("应可序列化");
+        assert_eq!(value["pubtime"], serde_json::json!("2026-01-02T03:04:05Z"));
     }
 
     #[test]

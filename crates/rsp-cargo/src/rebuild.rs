@@ -517,6 +517,7 @@ fn version_active_model(
         publisher: Set(None),
         downloads: Set(0),
         last_downloaded_at: Set(None),
+        published_at: Set(None),
         yanked: Set(false),
         size_bytes: Set(disk.size_bytes),
         sha256: Set(artifact.sha256.clone()),
@@ -533,6 +534,7 @@ fn preserve_usage(active: &mut crate_version::ActiveModel, existing: &crate_vers
     active.publisher = Set(existing.publisher.clone());
     active.downloads = Set(existing.downloads);
     active.last_downloaded_at = Set(existing.last_downloaded_at);
+    active.published_at = Set(existing.published_at);
 }
 
 /// 判断刷新后的字段是否有变化。

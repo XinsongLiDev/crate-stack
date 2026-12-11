@@ -2,8 +2,8 @@
 //!
 //! 目前实现发布年龄过滤（ReleaseAgeFilter）：上游代理索引中的行如果发布时间
 //! 距当前不足最小年龄，则不进入合并后的 sparse index，避免刚上游发布的新版本
-//! 被立即引入。本地发布（`crate_version` 表）没有发布时间列，且发布动作本身
-//! 即人工授权，因此不参与过滤。
+//! 被立即引入。本地发布（`crate_version` 表）的 `published_at` 只用于生成索引行的
+//! `pubtime`，发布动作本身即人工授权，因此不参与过滤。
 
 use std::collections::BTreeSet;
 

@@ -22,7 +22,7 @@
 | `artifact` | 制品元数据表 | 12 |
 | `cargo_crate_owner` | Cargo crate owner 关系表 | 6 |
 | `cargo_user` | Cargo registry 用户表 | 8 |
-| `crate_version` | Cargo registry crate 版本表 | 31 |
+| `crate_version` | Cargo registry crate 版本表 | 32 |
 | `job` | 后台任务表 | 10 |
 | `local_scan_lease` | 本地扫描全局租约表 | 6 |
 | `proxy_cache_entry` | 代理缓存条目元数据表 | 24 |
@@ -41,7 +41,7 @@
 | `webhook_endpoint` | Webhook 订阅端点表 | 9 |
 | `webhook_delivery` | Webhook 投递记录表 | 12 |
 
-合计 23 张表 + 68 条索引。每节只列「列名 + 非显然语义 + 索引」，列类型、长度与非空约束由迁移文件
+合计 23 张表 + 69 条索引。每节只列「列名 + 非显然语义 + 索引」，列类型、长度与非空约束由迁移文件
 与 `crates/rsp-infra/tests/entity_columns.rs` 保证。
 
 ## admin_role
@@ -119,7 +119,7 @@ Cargo registry 用户表。
 
 Cargo registry crate 版本表。
 
-列（31）：`id`、`registry_code`、`crate_name`、`crate_display_name`、`crate_version`、`semver_key`、`dependencies_json`、`features_json`、`features2_json`、`links`、`rust_version`、`description`、`license`、`license_file`、`readme`、`documentation`、`homepage`、`repository`、`keywords_json`、`categories_json`、`publisher`、`downloads`、`last_downloaded_at`、`yanked`、`size_bytes`、`sha256`、`file_name`、`storage_path`、`source`、`created_at`、`updated_at`。
+列（32）：`id`、`registry_code`、`crate_name`、`crate_display_name`、`crate_version`、`semver_key`、`dependencies_json`、`features_json`、`features2_json`、`links`、`rust_version`、`description`、`license`、`license_file`、`readme`、`documentation`、`homepage`、`repository`、`keywords_json`、`categories_json`、`publisher`、`downloads`、`last_downloaded_at`、`published_at`、`yanked`、`size_bytes`、`sha256`、`file_name`、`storage_path`、`source`、`created_at`、`updated_at`。
 
 - `registry_code`：registry 编码
 - `crate_name`：crate 名称
@@ -143,6 +143,7 @@ Cargo registry crate 版本表。
 - `publisher`：发布者登录名
 - `downloads`：累计下载次数，默认 0
 - `last_downloaded_at`：最近一次下载时间
+- `published_at`：上游发布时间，稀疏索引 `pubtime` 的来源；本地发布取发布时刻，重建/导入缺失时为 NULL
 - `yanked`：是否 yanked
 - `size_bytes`：文件字节数
 - `sha256`：crate 文件 SHA-256
@@ -150,7 +151,7 @@ Cargo registry crate 版本表。
 - `storage_path`：存储相对路径
 - `source`：来源 code
 
-索引（7）：`uk_crate_version_registry_name_semver`（UNIQUE ``registry_code,crate_name,semver_key``）、`idx_crate_version_name`（INDEX ``crate_name``）、`idx_crate_version_registry_name`（INDEX ``registry_code,crate_name``）、`idx_crate_version_sha256`（INDEX ``sha256``）、`idx_crate_version_storage_path`（INDEX ``storage_path``）、`idx_crate_version_updated_at`（INDEX ``updated_at``）、`idx_crate_version_downloads`（INDEX ``downloads``）。
+索引（8）：`uk_crate_version_registry_name_semver`（UNIQUE ``registry_code,crate_name,semver_key``）、`idx_crate_version_name`（INDEX ``crate_name``）、`idx_crate_version_registry_name`（INDEX ``registry_code,crate_name``）、`idx_crate_version_sha256`（INDEX ``sha256``）、`idx_crate_version_storage_path`（INDEX ``storage_path``）、`idx_crate_version_updated_at`（INDEX ``updated_at``）、`idx_crate_version_downloads`（INDEX ``downloads``）、`idx_crate_version_published_at`（INDEX ``published_at``）。
 
 ## job
 
@@ -492,9 +493,10 @@ Webhook 投递记录表。
 
 ## Rust 侧落地
 
-- 迁移共四份：`20260101000000_init_schema.sql`（19 张表 + 60 条索引）、`20261203000000_crate_metadata.sql`
+- 迁移共五份：`20260101000000_init_schema.sql`（19 张表 + 60 条索引）、`20261203000000_crate_metadata.sql`
   （crate_version 扩展 11 列 + 1 条索引）、`20261204000000_webhook.sql`（webhook_endpoint / webhook_delivery
-  两张表 + 4 条索引）与 `20261205000000_admin_rbac.sql`（admin_role / admin_user 两张表 + 3 条索引），
+  两张表 + 4 条索引）、`20261205000000_admin_rbac.sql`（admin_role / admin_user 两张表 + 3 条索引）与
+  `20261206000000_crate_published_at.sql`（crate_version 增加 `published_at` 列 + 1 条索引），
   PostgreSQL 版本在 `migrations/`，SQLite 版本在 `migrations/sqlite/`，两侧版本号必须一致
   （`verify_versions_align` 校验）；初始结构全部 `IF NOT EXISTS`，可重复执行。
 - 实体：`crates/rsp-infra/src/entity/`，每个表一个文件，由 `DeriveEntityModel` 生成 `Entity` / `Column` / `ActiveModel`。

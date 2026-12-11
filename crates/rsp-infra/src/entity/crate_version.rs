@@ -53,6 +53,8 @@ pub struct Model {
     pub downloads: i64,
     /// 最近一次下载时间
     pub last_downloaded_at: Option<DateTimeWithTimeZone>,
+    /// 上游发布时间；稀疏索引 pubtime 的来源，缺失表示未知。
+    pub published_at: Option<DateTimeWithTimeZone>,
     /// 是否 yanked
     pub yanked: bool,
     /// 文件字节数
