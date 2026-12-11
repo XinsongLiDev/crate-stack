@@ -61,7 +61,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
 pub fn build_routes(state: Arc<AppState>) -> Router {
     // 全局超时被跳过的长请求前缀（仓库包/分片/本地扫描）在此统一叠加专用超时。
     let upload_timeout = upload_timeout_layer(&state);
-    // Cargo 原生协议路由单独套 Cargo token 认证，避免与管理端共享 token 混用。
+    // Cargo 原生协议路由单独套 Cargo token 认证，与管理端会话 Cookie 完全分离。
     // 发布端点按 Cargo 协议约束单独放开请求体上限：元数据 1 MiB + crate 256 MiB。
     let cargo = routes::cargo::routes()
         .layer(DefaultBodyLimit::max(

@@ -1,7 +1,7 @@
 //! 管理端会话服务：状态查询、登录与登出。
 //!
 //! 认证关闭时状态固定为 (enabled=false, authenticated=true)；启用后登录按
-//! 「数据库账号 → 配置账号列表 → 预置超级用户 → 兼容共享 token」的顺序匹配。
+//! 「数据库账号 → 配置账号列表 → 预置超级用户」的顺序匹配。
 //! 登录成功签发无状态会话令牌，由 HTTP 层写入 Cookie。
 
 use rsp_common::{AccessLevel, AdminRole, AppError, ErrorCode};
@@ -59,8 +59,7 @@ impl AdminSessionView {
 
 /// 登录请求体。
 ///
-/// 三种写法等价可用：`{"username":"root","password":"..."}`、`{"token":"..."}`，
-/// 或 `{"username":"root","token":"..."}`（用户名 + 共享 token，按账号或令牌判定）。
+/// 只有一种写法：`{"username":"root","password":"..."}`。
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AdminSessionRequest {
@@ -70,26 +69,14 @@ pub struct AdminSessionRequest {
     /// 口令，与 username 成对出现。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub password: Option<String>,
-    /// 兼容共享 token。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub token: Option<String>,
 }
 
 impl AdminSessionRequest {
-    /// 仅用共享 token 构造（兼容旧调用方与测试）。
-    pub fn with_token(token: impl Into<String>) -> Self {
-        Self {
-            token: Some(token.into()),
-            ..Self::default()
-        }
-    }
-
     /// 用用户名与口令构造。
     pub fn with_password(username: impl Into<String>, password: impl Into<String>) -> Self {
         Self {
             username: Some(username.into()),
             password: Some(password.into()),
-            token: None,
         }
     }
 }
@@ -122,22 +109,18 @@ impl AdminSessionService {
     }
 
     /// 查询当前会话状态。
-    pub async fn status(
-        &self,
-        authorization: Option<&str>,
-        cookie: Option<&str>,
-    ) -> AdminSessionView {
+    pub async fn status(&self, cookie: Option<&str>) -> AdminSessionView {
         if !self.auth.enabled() {
             let principal = AdminPrincipal::new("local", AdminRole::SuperAdmin);
             return AdminSessionView::from_principal(false, &principal);
         }
-        match self.auth.authenticate(authorization, cookie).await {
+        match self.auth.authenticate(cookie).await {
             Some(principal) => AdminSessionView::from_principal(true, &principal),
             None => AdminSessionView::anonymous(true),
         }
     }
 
-    /// 登录：接受用户名 + 口令，或共享 token，失败返回 ADMIN_UNAUTHORIZED。
+    /// 登录：接受用户名 + 口令，失败返回 ADMIN_UNAUTHORIZED。
     ///
     /// 认证关闭时直接返回已认证视图且不签发会话令牌。
     pub async fn login(&self, request: &AdminSessionRequest) -> Result<AdminLogin, AppError> {
@@ -147,28 +130,14 @@ impl AdminSessionService {
             .map(str::trim)
             .filter(|value| !value.is_empty());
         let password = request.password.as_deref().unwrap_or_default();
-        let token = request
-            .token
-            .as_deref()
-            .map(str::trim)
-            .filter(|value| !value.is_empty());
 
-        if username.is_none() && token.is_none() {
-            // 兼容旧客户端的空令牌提示语。
+        let Some(username) = username else {
             return Err(AppError::with_message(
                 ErrorCode::ValidationFailed,
-                if request
-                    .password
-                    .as_deref()
-                    .is_some_and(|value| !value.is_empty())
-                {
-                    "管理端用户名不能为空"
-                } else {
-                    "管理端 token 不能为空"
-                },
+                "管理端用户名不能为空",
             ));
-        }
-        if username.is_some() && password.is_empty() {
+        };
+        if password.is_empty() {
             return Err(AppError::with_message(
                 ErrorCode::ValidationFailed,
                 "管理端口令不能为空",
@@ -183,16 +152,10 @@ impl AdminSessionService {
             });
         }
 
-        let principal = match (username, token) {
-            (Some(username), token) => self.authenticate_accounts(username, password, token).await,
-            (None, Some(token)) => {
-                self.auth
-                    .authenticate(Some(&format!("Bearer {token}")), None)
-                    .await
-            }
-            (None, None) => None,
-        };
-        let principal = principal.ok_or_else(|| self.auth.unauthorized())?;
+        let principal = self
+            .authenticate_accounts(username, password)
+            .await
+            .ok_or_else(|| self.auth.unauthorized())?;
         let session = self.auth.issue_session(&principal);
         Ok(AdminLogin {
             view: AdminSessionView::from_principal(true, &principal),
@@ -200,13 +163,11 @@ impl AdminSessionService {
         })
     }
 
-    /// 按用户名匹配身份：数据库账号优先，其次配置账号列表与预置超级用户，
-    /// 最后才是「用户名 + 共享 token」的兼容写法。
+    /// 按用户名匹配身份：数据库账号优先，其次配置账号列表与预置超级用户。
     async fn authenticate_accounts(
         &self,
         username: &str,
         password: &str,
-        token: Option<&str>,
     ) -> Option<AdminPrincipal> {
         if let Some(users) = self.auth.users()
             && let Ok(Some(credential)) = users.verify_credentials(username, password).await
@@ -220,15 +181,7 @@ impl AdminSessionService {
             }
             return Some(principal);
         }
-        if let Some(principal) = self.auth.authenticate_password(username, password) {
-            return Some(principal);
-        }
-        match token {
-            Some(token) if self.auth.is_valid(token) => {
-                Some(AdminPrincipal::new(username, AdminRole::SuperAdmin))
-            }
-            _ => None,
-        }
+        self.auth.authenticate_password(username, password)
     }
 
     /// 登出：返回匿名视图，HTTP 层负责清除 Cookie。
@@ -242,10 +195,9 @@ mod tests {
     use super::*;
     use rsp_config::{AdminAuthConfig, AdminUserConfig};
 
-    fn service(enabled: bool, token: &str) -> AdminSessionService {
+    fn service(enabled: bool) -> AdminSessionService {
         AdminSessionService::new(AdminAuth::new(AdminAuthConfig {
             enabled,
-            token: token.to_owned(),
             ..AdminAuthConfig::default()
         }))
     }
@@ -266,8 +218,8 @@ mod tests {
 
     #[tokio::test]
     async fn disabled_auth_reports_authenticated() {
-        let service = service(false, "");
-        let view = service.status(None, None).await;
+        let service = service(false);
+        let view = service.status(None).await;
         assert!(!view.enabled);
         assert!(view.authenticated);
         assert_eq!(view.level, AccessLevel::SuperAdmin.code());
@@ -277,8 +229,8 @@ mod tests {
 
     #[tokio::test]
     async fn enabled_auth_reports_unauthenticated_without_credentials() {
-        let service = service(true, "s3cret");
-        let view = service.status(None, None).await;
+        let service = service(true);
+        let view = service.status(None).await;
         assert!(view.enabled);
         assert!(!view.authenticated);
         assert_eq!(view.role, "ANONYMOUS");
@@ -287,14 +239,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn login_rejects_blank_token() {
-        let service = service(true, "s3cret");
+    async fn login_rejects_blank_username() {
+        let service = service(true);
         let error = service
-            .login(&AdminSessionRequest::with_token("  "))
+            .login(&AdminSessionRequest::with_password("  ", "s3cret"))
             .await
-            .expect_err("空白 token 应被拒绝");
+            .expect_err("空白用户名应被拒绝");
         assert_eq!(error.code(), ErrorCode::ValidationFailed);
-        assert_eq!(error.message(), "管理端 token 不能为空");
+        assert_eq!(error.message(), "管理端用户名不能为空");
     }
 
     #[tokio::test]
@@ -312,19 +264,20 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn login_accepts_valid_token() {
-        let service = service(true, "s3cret");
+    async fn login_accepts_superuser_password() {
+        let service = service_with_users();
         let login = service
-            .login(&AdminSessionRequest::with_token("s3cret"))
+            .login(&AdminSessionRequest::with_password("root", "root-pass"))
             .await
-            .expect("有效 token 应通过");
+            .expect("超管口令应通过");
         assert!(login.view.enabled);
         assert!(login.view.authenticated);
+        assert_eq!(login.view.role, "SUPER_ADMIN");
         let session = login.session.expect("应签发会话令牌");
         assert!(session.starts_with("v1."));
         // 会话令牌可反向认证回同一身份。
         let view = service
-            .status(Some(&format!("Bearer {session}")), None)
+            .status(Some(&format!("rust_rsp_admin={session}")))
             .await;
         assert_eq!(view.level, AccessLevel::SuperAdmin.code());
     }
@@ -343,7 +296,7 @@ mod tests {
         assert!(!login.view.permissions.is_empty());
         let session = login.session.expect("应签发会话令牌");
         let view = service
-            .status(None, Some(&format!("rust_rsp_admin={session}")))
+            .status(Some(&format!("rust_rsp_admin={session}")))
             .await;
         assert!(view.authenticated);
         assert_eq!(view.username.as_deref(), Some("ops"));
@@ -351,12 +304,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn login_rejects_invalid_token() {
-        let service = service(true, "s3cret");
+    async fn login_rejects_unknown_user() {
+        let service = service_with_users();
         let error = service
-            .login(&AdminSessionRequest::with_token("bad"))
+            .login(&AdminSessionRequest::with_password("ghost", "bad"))
             .await
-            .expect_err("无效 token 应被拒绝");
+            .expect_err("未知用户应被拒绝");
         assert_eq!(error.code(), ErrorCode::AdminUnauthorized);
     }
 
@@ -372,7 +325,7 @@ mod tests {
 
     #[tokio::test]
     async fn logout_clears_session() {
-        let service = service(true, "s3cret");
+        let service = service(true);
         let view = service.logout();
         assert!(view.enabled);
         assert!(!view.authenticated);

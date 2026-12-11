@@ -2,7 +2,7 @@
 
 use utoipa::openapi::info::{ContactBuilder, Info};
 use utoipa::openapi::path::Paths;
-use utoipa::openapi::security::{ApiKey, ApiKeyValue, Http, HttpAuthScheme, SecurityScheme};
+use utoipa::openapi::security::{ApiKey, ApiKeyValue, SecurityScheme};
 use utoipa::openapi::{Components, OpenApi, OpenApiBuilder, Server, Tag};
 
 use crate::openapi::schema;
@@ -73,8 +73,8 @@ pub fn document(paths: Paths) -> OpenApi {
 fn components() -> Components {
     let mut components = schema::components();
     components.add_security_scheme(
-        "adminToken",
-        SecurityScheme::Http(Http::new(HttpAuthScheme::Bearer)),
+        "adminCookie",
+        SecurityScheme::ApiKey(ApiKey::Cookie(ApiKeyValue::new("rust_rsp_admin"))),
     );
     components.add_security_scheme(
         "cargoToken",

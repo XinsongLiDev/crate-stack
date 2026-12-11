@@ -9,6 +9,25 @@ fn server(state: Arc<AppState>) -> TestServer {
     common::server(state)
 }
 
+/// 用配置里的 root 账号登录并返回会话 Cookie 的原始值（name=value）。
+async fn login_cookie(server: &TestServer) -> String {
+    let response = server
+        .post("/api/admin/session")
+        .json(&serde_json::json!({ "username": "root", "password": "root-pass" }))
+        .await;
+    response.assert_status_ok();
+    response
+        .headers()
+        .get("set-cookie")
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default()
+        .split(';')
+        .next()
+        .map(str::trim)
+        .unwrap_or_default()
+        .to_owned()
+}
+
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -188,22 +207,25 @@ async fn sync_official_is_rejected_when_offline_lock_enabled() {
 }
 
 #[tokio::test]
-async fn sync_bundled_requires_admin_token_when_enabled() {
+async fn sync_bundled_requires_admin_login_when_enabled() {
     let Some((state, _database, _root)) = prepare().await else {
         return;
     };
     let mut config = state.config().clone();
     config.admin.auth.enabled = true;
-    config.admin.auth.token = "secret-token".to_owned();
+    config.admin.auth.username = "root".to_owned();
+    config.admin.auth.password = "root-pass".to_owned();
     let database = state.require_database().expect("数据库应可用").clone();
     let guarded = AppState::with_database(config, database);
-    let response = server(guarded.clone())
+    let guarded_server = server(guarded);
+    let response = guarded_server
         .post("/api/rustup/releases/sync-bundled")
         .await;
     response.assert_status_unauthorized();
-    let allowed = server(guarded)
+    let cookie = login_cookie(&guarded_server).await;
+    let allowed = guarded_server
         .post("/api/rustup/releases/sync-bundled")
-        .add_header("authorization", "Bearer secret-token")
+        .add_header("cookie", cookie.as_str())
         .await;
     allowed.assert_status_ok();
     let body: Value = allowed.json();

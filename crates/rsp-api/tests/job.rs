@@ -35,6 +35,25 @@ fn server(config: Config, database: DatabaseConnection) -> TestServer {
     TestServer::new(rsp_api::build_router(state)).expect("测试服务器构建失败")
 }
 
+/// 用配置里的 root 账号登录并返回会话 Cookie 的原始值（name=value）。
+async fn login_cookie(server: &TestServer) -> String {
+    let response = server
+        .post("/api/admin/session")
+        .json(&serde_json::json!({ "username": "root", "password": "root-pass" }))
+        .await;
+    response.assert_status_ok();
+    response
+        .headers()
+        .get("set-cookie")
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default()
+        .split(';')
+        .next()
+        .map(str::trim)
+        .unwrap_or_default()
+        .to_owned()
+}
+
 /// 插入一个任务行。
 async fn seed_job(database: &DatabaseConnection, job_type: i32, status: i32, title: &str) -> i64 {
     let now = chrono::Utc::now().fixed_offset();
@@ -231,10 +250,11 @@ async fn admin_session_login_sets_cookie_when_enabled() {
     };
     let mut config = test_config();
     config.admin.auth.enabled = true;
-    config.admin.auth.token = "s3cret".to_owned();
+    config.admin.auth.username = "root".to_owned();
+    config.admin.auth.password = "root-pass".to_owned();
     let response = server(config, database)
         .post("/api/admin/session")
-        .json(&serde_json::json!({ "token": "s3cret" }))
+        .json(&serde_json::json!({ "username": "root", "password": "root-pass" }))
         .await;
     response.assert_status_ok();
     let body: Value = response.json();
@@ -257,16 +277,17 @@ async fn admin_session_login_sets_cookie_when_enabled() {
 }
 
 #[tokio::test]
-async fn admin_session_login_rejects_invalid_token() {
+async fn admin_session_login_rejects_invalid_password() {
     let Some(database) = prepare().await else {
         return;
     };
     let mut config = test_config();
     config.admin.auth.enabled = true;
-    config.admin.auth.token = "s3cret".to_owned();
+    config.admin.auth.username = "root".to_owned();
+    config.admin.auth.password = "root-pass".to_owned();
     let response = server(config, database)
         .post("/api/admin/session")
-        .json(&serde_json::json!({ "token": "bad" }))
+        .json(&serde_json::json!({ "username": "root", "password": "bad" }))
         .await;
     assert_eq!(response.status_code().as_u16(), 401);
     let body: Value = response.json();
@@ -275,21 +296,22 @@ async fn admin_session_login_rejects_invalid_token() {
 }
 
 #[tokio::test]
-async fn admin_session_login_rejects_blank_token() {
+async fn admin_session_login_rejects_blank_username() {
     let Some(database) = prepare().await else {
         return;
     };
     let mut config = test_config();
     config.admin.auth.enabled = true;
-    config.admin.auth.token = "s3cret".to_owned();
+    config.admin.auth.username = "root".to_owned();
+    config.admin.auth.password = "root-pass".to_owned();
     let response = server(config, database)
         .post("/api/admin/session")
-        .json(&serde_json::json!({ "token": "   " }))
+        .json(&serde_json::json!({ "username": "   ", "password": "root-pass" }))
         .await;
     assert_eq!(response.status_code().as_u16(), 400);
     let body: Value = response.json();
     assert_eq!(body["code"], "40008");
-    assert_eq!(body["message"], "管理端 token 不能为空");
+    assert_eq!(body["message"], "管理端用户名不能为空");
 }
 
 #[tokio::test]
@@ -299,7 +321,8 @@ async fn admin_session_logout_clears_cookie() {
     };
     let mut config = test_config();
     config.admin.auth.enabled = true;
-    config.admin.auth.token = "s3cret".to_owned();
+    config.admin.auth.username = "root".to_owned();
+    config.admin.auth.password = "root-pass".to_owned();
     let response = server(config, database).delete("/api/admin/session").await;
     response.assert_status_ok();
     let body: Value = response.json();
@@ -315,13 +338,14 @@ async fn admin_session_logout_clears_cookie() {
 }
 
 #[tokio::test]
-async fn protected_route_requires_token_when_auth_enabled() {
+async fn protected_route_requires_login_when_auth_enabled() {
     let Some(database) = prepare().await else {
         return;
     };
     let mut config = test_config();
     config.admin.auth.enabled = true;
-    config.admin.auth.token = "s3cret".to_owned();
+    config.admin.auth.username = "root".to_owned();
+    config.admin.auth.password = "root-pass".to_owned();
     let server = server(config, database);
 
     let anonymous = server.get("/api/dashboard").await;
@@ -330,9 +354,10 @@ async fn protected_route_requires_token_when_auth_enabled() {
     assert_eq!(body["code"], "40101");
     assert!(body["requestId"].as_str().is_some_and(|id| !id.is_empty()));
 
+    let cookie = login_cookie(&server).await;
     let authorized = server
         .get("/api/dashboard")
-        .add_header("authorization", "Bearer s3cret")
+        .add_header("cookie", cookie.as_str())
         .await;
     authorized.assert_status_ok();
 }
@@ -344,7 +369,8 @@ async fn session_endpoint_stays_public_when_auth_enabled() {
     };
     let mut config = test_config();
     config.admin.auth.enabled = true;
-    config.admin.auth.token = "s3cret".to_owned();
+    config.admin.auth.username = "root".to_owned();
+    config.admin.auth.password = "root-pass".to_owned();
     let response = server(config, database).get("/api/admin/session").await;
     response.assert_status_ok();
     let body: Value = response.json();

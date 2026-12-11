@@ -1,11 +1,10 @@
-//! 管理端认证：账号口令、兼容共享令牌与无状态会话 Cookie。
+//! 管理端认证：账号口令与无状态会话 Cookie。
 //!
-//! 认证关闭时一切请求按超级用户放行；启用后凭据分为三类，按「账号列表 → 预置超级用户 →
-//! 兼容共享 token」的优先级匹配：
+//! 认证关闭时一切请求按超级用户放行；启用后凭据分为两类，按「账号列表 → 预置超级用户」
+//! 的优先级匹配：
 //!
 //! - 账号列表 admin.auth.users：username + password + role，角色决定访问级别；
-//! - 预置超级用户 admin.auth.username / admin.auth.password；
-//! - 兼容共享 token admin.auth.token：只有 token、没有用户名，命中后按超级用户授权。
+//! - 预置超级用户 admin.auth.username / admin.auth.password。
 //!
 //! 登录成功后签发无状态会话令牌（v1.<过期时间>.<角色>.<用户名十六进制>.<签名>），
 //! 签名密钥由当前全部凭据派生：改口令即让旧会话全部失效，无需额外的会话表。
@@ -46,7 +45,7 @@ const SECRET_PREFIX: &str = "rust-rsp-admin-session";
 /// 访问级别与权限集合在认证时从角色解析出来，随身份一起下发给请求扩展。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AdminPrincipal {
-    /// 用户名；共享 token 登录时为 token，认证关闭时为 local。
+    /// 用户名；认证关闭时为 local。
     pub username: String,
     /// 角色编码，如 super_admin / operator / viewer 或自定义编码。
     pub role_code: String,
@@ -57,7 +56,7 @@ pub struct AdminPrincipal {
 }
 
 impl AdminPrincipal {
-    /// 按内置角色构造（配置里的账号列表与共享 token 走这条路）。
+    /// 按内置角色构造（配置里的账号列表走这条路）。
     pub fn new(username: impl Into<String>, role: AdminRole) -> Self {
         let role_code = role_code_of(role).to_owned();
         Self {
@@ -98,7 +97,7 @@ pub struct AdminAuth {
 }
 
 impl AdminAuth {
-    /// 由配置构造，不含角色服务：数据库账号不可用，只支持配置里的账号与共享 token。
+    /// 由配置构造，不含角色服务：数据库账号不可用，只支持配置里的账号。
     pub fn new(config: AdminAuthConfig) -> Self {
         Self {
             config,
@@ -169,21 +168,6 @@ impl AdminAuth {
         self.config.verbose_error
     }
 
-    /// 校验候选共享 token（兼容旧部署）。
-    ///
-    /// 认证关闭时恒为真；启用时要求预期值与候选值均非空白，再做常量时间比较。
-    pub fn is_valid(&self, candidate: &str) -> bool {
-        if !self.enabled() {
-            return true;
-        }
-        // 空白判定后按原始字节比较，不做 trim，避免末尾带空格的候选值通过校验。
-        let expected = self.config.token.as_str();
-        if expected.trim().is_empty() || candidate.trim().is_empty() {
-            return false;
-        }
-        constant_time_eq(expected.as_bytes(), candidate.as_bytes())
-    }
-
     /// 用用户名与口令认证，命中账号列表或预置超级用户时返回身份。
     pub fn authenticate_password(&self, username: &str, password: &str) -> Option<AdminPrincipal> {
         let username = username.trim();
@@ -230,26 +214,6 @@ impl AdminAuth {
         self.principal_for_user(username, role_code).await
     }
 
-    /// 从 Authorization 头解析 Bearer token。
-    ///
-    /// 去空白后长度必须大于 7，且前 7 个字符忽略大小写等于 Bearer 加固一个空格。
-    pub fn bearer_token(header: Option<&str>) -> Option<String> {
-        let raw = header?.trim();
-        if raw.len() <= 7 {
-            return None;
-        }
-        let (scheme, token) = raw.split_at(7);
-        if !scheme.eq_ignore_ascii_case("Bearer ") {
-            return None;
-        }
-        let token = token.trim();
-        if token.is_empty() {
-            None
-        } else {
-            Some(token.to_owned())
-        }
-    }
-
     /// 从 Cookie 头解析指定名称的 Cookie 值。
     ///
     /// 用 cookie crate 的 split_parse 解析（不做百分号解码），空段与首尾空白由它处理。
@@ -261,53 +225,32 @@ impl AdminAuth {
             .map(|cookie| cookie.value().to_owned())
     }
 
-    /// 解析请求携带的凭据得到身份；没有任何可用凭据时返回 None。
+    /// 解析请求携带的会话 Cookie 得到身份；没有可用凭据时返回 None。
     ///
-    /// 认证关闭时直接返回超级用户；启用时先看 Authorization: Bearer，再看会话 Cookie，
-    /// 两者都接受「无状态会话令牌」与「兼容共享 token」两种形态。
-    pub async fn authenticate(
-        &self,
-        authorization: Option<&str>,
-        cookie: Option<&str>,
-    ) -> Option<AdminPrincipal> {
+    /// 认证关闭时直接返回超级用户；启用时只认同源会话 Cookie，
+    /// 不接受 `Authorization` 头（该头在 Cargo 协议链路承载发布令牌）。
+    pub async fn authenticate(&self, cookie: Option<&str>) -> Option<AdminPrincipal> {
         if !self.enabled() {
             return Some(AdminPrincipal::new("local", AdminRole::SuperAdmin));
         }
-        if let Some(token) = Self::bearer_token(authorization)
-            && let Some(principal) = self.resolve_token(&token).await
-        {
-            return Some(principal);
-        }
-        if let Some(value) = Self::cookie_value(cookie, self.cookie_name())
-            && let Some(principal) = self.resolve_token(&value).await
-        {
-            return Some(principal);
-        }
-        None
+        let value = Self::cookie_value(cookie, self.cookie_name())?;
+        self.resolve_token(&value).await
     }
 
     /// 校验请求是否携带有效凭据，失败返回 401。
-    pub async fn authorize(
-        &self,
-        authorization: Option<&str>,
-        cookie: Option<&str>,
-    ) -> Result<AdminPrincipal, AppError> {
-        self.authenticate(authorization, cookie)
+    pub async fn authorize(&self, cookie: Option<&str>) -> Result<AdminPrincipal, AppError> {
+        self.authenticate(cookie)
             .await
             .ok_or_else(|| self.unauthorized())
     }
 
-    /// 把一个字符串当作凭据解析：会话令牌优先，其次兼容共享 token。
+    /// 把一个字符串当作会话令牌解析。
     async fn resolve_token(&self, raw: &str) -> Option<AdminPrincipal> {
-        if raw.starts_with(SESSION_VERSION)
-            && let Some(claims) = self.verify_session(raw)
-        {
-            return self.principal_of_claims(claims).await;
+        if !raw.starts_with(SESSION_VERSION) {
+            return None;
         }
-        if self.is_valid(raw) {
-            return Some(AdminPrincipal::new("token", AdminRole::SuperAdmin));
-        }
-        None
+        let claims = self.verify_session(raw)?;
+        self.principal_of_claims(claims).await
     }
 
     /// 把令牌声明还原成身份：数据库账号以当前行为准，配置账号按令牌里的角色兜底。
@@ -386,7 +329,6 @@ impl AdminAuth {
         let mut hasher = Sha256::new();
         hasher.update(SECRET_PREFIX.as_bytes());
         for value in [
-            self.config.token.as_str(),
             self.config.username.as_str(),
             self.config.password.as_str(),
             self.config.cookie_name.as_str(),
@@ -474,10 +416,9 @@ mod tests {
     use rsp_common::Permission;
     use rsp_config::AdminUserConfig;
 
-    fn config(enabled: bool, token: &str) -> AdminAuthConfig {
+    fn config(enabled: bool) -> AdminAuthConfig {
         AdminAuthConfig {
             enabled,
-            token: token.to_owned(),
             ..AdminAuthConfig::default()
         }
     }
@@ -505,37 +446,31 @@ mod tests {
 
     #[tokio::test]
     async fn disabled_auth_accepts_everything() {
-        let auth = AdminAuth::new(config(false, ""));
-        assert!(auth.is_valid("anything"));
-        let principal = auth
-            .authenticate(None, None)
-            .await
-            .expect("认证关闭时应放行");
+        let auth = AdminAuth::new(config(false));
+        let principal = auth.authenticate(None).await.expect("认证关闭时应放行");
         assert_eq!(principal.role_code, "super_admin");
         assert_eq!(principal.level(), AccessLevel::SuperAdmin);
     }
 
     #[tokio::test]
-    async fn enabled_auth_requires_matching_token() {
-        let auth = AdminAuth::new(config(true, "s3cret"));
-        assert!(auth.is_valid("s3cret"));
-        assert!(!auth.is_valid("s3cre"));
-        assert!(!auth.is_valid(""));
-        assert!(!auth.is_valid("s3cret "));
+    async fn enabled_auth_requires_session_token() {
+        let auth = AdminAuth::new(with_users());
+        let principal = auth
+            .authenticate_password("root", "root-pass")
+            .expect("预置超级用户应可登录");
+        let session = auth.issue_session(&principal);
         assert_eq!(
-            auth.authenticate(Some("Bearer s3cret"), None)
+            auth.authenticate(Some(&format!("rust_rsp_admin={session}")))
                 .await
                 .map(|principal| principal.role_code),
             Some("super_admin".to_owned())
         );
-        assert!(auth.authenticate(Some("Bearer bad"), None).await.is_none());
-        assert!(auth.authenticate(None, None).await.is_none());
-    }
-
-    #[test]
-    fn blank_configured_token_never_validates() {
-        let auth = AdminAuth::new(config(true, "   "));
-        assert!(!auth.is_valid("anything"));
+        assert!(
+            auth.authenticate(Some("rust_rsp_admin=bad"))
+                .await
+                .is_none()
+        );
+        assert!(auth.authenticate(None).await.is_none());
     }
 
     #[test]
@@ -586,12 +521,7 @@ mod tests {
         assert_eq!(claims.username, "ops");
         assert_eq!(claims.role_code, "operator");
         assert_eq!(
-            auth.authenticate(Some(&format!("Bearer {token}")), None)
-                .await,
-            Some(principal.clone())
-        );
-        assert_eq!(
-            auth.authenticate(None, Some(&format!("rust_rsp_admin={token}")))
+            auth.authenticate(Some(&format!("rust_rsp_admin={token}")))
                 .await,
             Some(principal)
         );
@@ -629,20 +559,6 @@ mod tests {
     }
 
     #[test]
-    fn bearer_token_is_case_insensitive() {
-        assert_eq!(
-            AdminAuth::bearer_token(Some("bearer abc")),
-            Some("abc".to_owned())
-        );
-        assert_eq!(
-            AdminAuth::bearer_token(Some("Bearer abc")),
-            Some("abc".to_owned())
-        );
-        assert_eq!(AdminAuth::bearer_token(Some("Bearer")), None);
-        assert_eq!(AdminAuth::bearer_token(Some("Token abc")), None);
-    }
-
-    #[test]
     fn cookie_value_matches_by_name() {
         let header = Some("a=1; rust_rsp_admin=tok; b=2");
         assert_eq!(
@@ -653,26 +569,30 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn authorize_falls_back_to_cookie() {
-        let auth = AdminAuth::new(config(true, "s3cret"));
-        assert!(auth.authorize(Some("Bearer s3cret"), None).await.is_ok());
+    async fn authorize_accepts_session_cookie() {
+        let auth = AdminAuth::new(with_users());
+        let principal = auth
+            .authenticate_password("root", "root-pass")
+            .expect("预置超级用户应可登录");
+        let session = auth.issue_session(&principal);
         assert!(
-            auth.authorize(None, Some("rust_rsp_admin=s3cret"))
+            auth.authorize(Some(&format!("rust_rsp_admin={session}")))
                 .await
                 .is_ok()
         );
-        assert!(auth.authorize(Some("Bearer bad"), None).await.is_err());
+        assert!(auth.authorize(Some("rust_rsp_admin=bad")).await.is_err());
+        assert!(auth.authorize(None).await.is_err());
     }
 
     #[test]
     fn forbidden_message_depends_on_verbosity() {
-        let auth = AdminAuth::new(config(true, "s3cret"));
+        let auth = AdminAuth::new(config(true));
         assert_eq!(auth.forbidden(AccessLevel::Operator).status(), 403);
         assert_eq!(
             auth.forbidden(AccessLevel::Operator).message(),
             ErrorCode::AdminForbidden.default_message()
         );
-        let mut verbose = config(true, "s3cret");
+        let mut verbose = config(true);
         verbose.verbose_error = true;
         let auth = AdminAuth::new(verbose);
         assert!(

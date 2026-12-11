@@ -35,6 +35,25 @@ fn server(config: Config, database: DatabaseConnection) -> TestServer {
     TestServer::new(rsp_api::build_router(state)).expect("测试服务器构建失败")
 }
 
+/// 用配置里的 root 账号登录并返回会话 Cookie 的原始值（name=value）。
+async fn login_cookie(server: &TestServer) -> String {
+    let response = server
+        .post("/api/admin/session")
+        .json(&serde_json::json!({ "username": "root", "password": "root-pass" }))
+        .await;
+    response.assert_status_ok();
+    response
+        .headers()
+        .get("set-cookie")
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default()
+        .split(';')
+        .next()
+        .map(str::trim)
+        .unwrap_or_default()
+        .to_owned()
+}
+
 #[tokio::test]
 async fn metrics_reports_requests_and_host_fields() {
     let Some(database) = prepare().await else {
@@ -118,15 +137,17 @@ async fn metrics_route_is_protected_like_other_system_routes() {
     };
     let mut config = test_config();
     config.admin.auth.enabled = true;
-    config.admin.auth.token = "metrics-secret".to_owned();
+    config.admin.auth.username = "root".to_owned();
+    config.admin.auth.password = "root-pass".to_owned();
     let server = server(config, database);
 
     let anonymous = server.get("/api/system/metrics").await;
     anonymous.assert_status_unauthorized();
 
+    let cookie = login_cookie(&server).await;
     let authorized = server
         .get("/api/system/metrics")
-        .add_header("authorization", "Bearer metrics-secret")
+        .add_header("cookie", cookie.as_str())
         .await;
     authorized.assert_status_ok();
 }

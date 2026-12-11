@@ -1,8 +1,7 @@
 //! 管理端会话路由：状态查询、登录与登出。
 //!
-//! 认证关闭时登录不写 Cookie，登出总是清空 Cookie。启用后登录接受
-//! `{username,password}`（账号口令）或 `{token}`（兼容共享 token），成功后把签发的
-//! 无状态会话令牌写入 HttpOnly Cookie。
+//! 认证关闭时登录不写 Cookie，登出总是清空 Cookie。启用后登录只接受
+//! `{username,password}`（账号口令），成功后把签发的无状态会话令牌写入 HttpOnly Cookie。
 
 use std::sync::Arc;
 
@@ -27,14 +26,7 @@ use crate::state::AppState;
 
 /// 组装管理端会话路由。
 pub fn routes() -> DocumentedRoutes {
-    let request = obj(
-        &[
-            ("username", string()),
-            ("password", string()),
-            ("token", string()),
-        ],
-        &[],
-    );
+    let request = obj(&[("username", string()), ("password", string())], &[]);
 
     DocumentedRoutes::new().documented(
         "/api/admin/session",
@@ -55,7 +47,7 @@ pub fn routes() -> DocumentedRoutes {
                 "adminSessionLogin",
                 "管理端",
                 "登录管理端",
-                "使用配置文件中的超级用户口令（username + password）或兼容共享 token 换取会话；成功后响应携带 `Set-Cookie`。",
+                "使用配置或数据库中的账号口令（username + password）换取会话；成功后响应携带 `Set-Cookie`。",
                 vec![],
                 Some(json_body(request, true)),
                 with_ok(ok(Some(reference("AdminSessionView")))),
@@ -116,11 +108,8 @@ async fn status(
     headers: HeaderMap,
 ) -> Json<ApiResult<AdminSessionView>> {
     let service = service(&state);
-    let authorization = header_str(&headers, "authorization");
     let cookie = header_str(&headers, COOKIE.as_str());
-    let view = service
-        .status(authorization.as_deref(), cookie.as_deref())
-        .await;
+    let view = service.status(cookie.as_deref()).await;
     Json(ApiResult::ok(view, current_request_id().into_string()))
 }
 

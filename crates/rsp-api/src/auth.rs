@@ -178,17 +178,13 @@ where
             return Box::pin(inner.call(req));
         }
 
-        let authorization = header_str(req.headers(), &HeaderName::from_static("authorization"));
         let cookie = header_str(req.headers(), &HeaderName::from_static("cookie"));
         let permission = required_permission(req.method(), req.uri().path());
         let auth = self.auth.clone();
         let clone = self.inner.clone();
         let mut inner = std::mem::replace(&mut self.inner, clone);
         Box::pin(async move {
-            let principal = match auth
-                .authenticate(authorization.as_deref(), cookie.as_deref())
-                .await
-            {
+            let principal = match auth.authenticate(cookie.as_deref()).await {
                 Some(principal) => principal,
                 None => return Ok(render(&auth.unauthorized())),
             };
@@ -340,7 +336,7 @@ mod tests {
     }
 
     #[test]
-    fn legacy_protected_prefixes_are_still_protected() {
+    fn protected_prefixes_cover_admin_routes() {
         assert!(is_protected("/api/repositories"));
         assert!(is_protected("/api/repositories/1/config"));
         assert!(is_protected("/api/dashboard"));

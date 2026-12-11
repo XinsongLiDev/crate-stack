@@ -1,7 +1,7 @@
 //! 超级用户管理模式集成测试。
 //!
-//! 覆盖匿名 / 只读 / 操作员 / 超级用户四级授权、用户名口令登录、兼容共享 token
-//! 以及运行日志查看接口。数据库不可用时整体跳过。
+//! 覆盖匿名 / 只读 / 操作员 / 超级用户四级授权、用户名口令登录以及运行日志查看接口。
+//! 数据库不可用时整体跳过。
 
 mod common;
 
@@ -226,37 +226,4 @@ beta
     assert_eq!(missing.status_code().as_u16(), 404);
     let body: Value = missing.json();
     assert_eq!(body["code"], "40402");
-}
-
-#[tokio::test]
-async fn legacy_shared_token_still_authenticates() {
-    let Some(env) = common::prepare_with(
-        common::EnvOptions::new("跳过共享 token 测试", "rsp_admin_legacy_it"),
-        |config| {
-            config.admin.auth.enabled = true;
-            config.admin.auth.token = "legacy-secret".to_owned();
-        },
-    )
-    .await
-    else {
-        return;
-    };
-    let server = common::server(env.state);
-
-    let response = server
-        .post("/api/admin/session")
-        .json(&serde_json::json!({ "token": "legacy-secret" }))
-        .await;
-    response.assert_status_ok();
-    let body: Value = response.json();
-    assert_eq!(body["data"]["authenticated"], true);
-    assert_eq!(body["data"]["role"], "SUPER_ADMIN");
-    let cookie = extract_cookie(&response);
-    assert!(cookie.starts_with("rust_rsp_admin=v1."), "{cookie}");
-
-    server
-        .get("/api/dashboard")
-        .add_header("authorization", "Bearer legacy-secret")
-        .await
-        .assert_status_ok();
 }

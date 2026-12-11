@@ -119,7 +119,7 @@ pub enum AdminSessionSubject {
     Active(AdminUserCredential),
     /// 用户存在但已停用，旧会话必须立刻失效。
     Inactive,
-    /// 用户不在数据库里，交由令牌自带的角色兜底（配置账号、共享 token）。
+    /// 用户不在数据库里，交由会话令牌自带的角色兜底（配置账号）。
     Absent,
 }
 
