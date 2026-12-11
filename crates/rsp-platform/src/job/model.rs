@@ -27,6 +27,10 @@ pub enum JobType {
     CargoExport = 8,
     /// rustup 仓库导入。
     RustupImport = 9,
+    /// Cargo 散装 crate 批量导入。
+    CargoCrateImport = 10,
+    /// Cargo 仓库包打包。
+    CargoBundlePack = 11,
 }
 
 impl JobType {
@@ -47,6 +51,8 @@ impl JobType {
             7 => Ok(Self::StorageReconcile),
             8 => Ok(Self::CargoExport),
             9 => Ok(Self::RustupImport),
+            10 => Ok(Self::CargoCrateImport),
+            11 => Ok(Self::CargoBundlePack),
             _ => Err(AppError::with_message(
                 ErrorCode::ValidationFailed,
                 format!("未知任务类型 code: {code}"),
@@ -66,6 +72,8 @@ impl JobType {
             Self::StorageReconcile => "存储对账",
             Self::CargoExport => "Cargo 仓库导出",
             Self::RustupImport => "rustup 仓库导入",
+            Self::CargoCrateImport => "Cargo 散装 crate 导入",
+            Self::CargoBundlePack => "Cargo 仓库包打包",
         }
     }
 }

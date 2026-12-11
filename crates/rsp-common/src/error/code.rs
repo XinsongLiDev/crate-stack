@@ -372,6 +372,12 @@ error_codes! {
     AdminRoleInUse => (40901, 409, "角色仍被管理端用户引用"),
     AdminPermissionInvalid => (40003, 400, "权限编码不合法"),
     ImportCapacityInsufficient => (40904, 409, "导入目标磁盘可用空间不足"),
+    CargoCrateImportTaskNotFound => (40402, 404, "Cargo 散装 crate 导入任务不存在"),
+    CargoCrateImportTaskNotReady => (40901, 409, "Cargo 散装 crate 导入任务尚未完成"),
+    CargoCrateImportTaskTypeInvalid => (40003, 400, "任务不是 Cargo 散装 crate 导入任务"),
+    CargoBundlePackTaskNotFound => (40402, 404, "Cargo 仓库包打包任务不存在"),
+    CargoBundlePackTaskNotReady => (40901, 409, "Cargo 仓库包打包任务尚未完成"),
+    CargoBundlePackTaskTypeInvalid => (40003, 400, "任务不是 Cargo 仓库包打包任务"),
 }
 
 #[cfg(test)]
