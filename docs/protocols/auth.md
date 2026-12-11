@@ -160,8 +160,9 @@
 ## 6. 会话令牌
 
 Cookie：`{cookie_name}=v1.{expires_at}.{hex(role_code)}.{hex(username)}.{hex(hmac_sha256)}`，
-属性 `HttpOnly; SameSite=Strict; Path=/; Max-Age={session_ttl_ms / 1000}`，
-`cookie_secure = true` 时追加 `; Secure`；登出写 `Max-Age=0`。
+属性 `HttpOnly; SameSite=Strict; Path=/; Max-Age={session_ttl_ms / 1000}`；
+`cookie_secure = true` 时追加 `Secure`（由 `cookie` crate 渲染，位置在 `Path` 之前）；登出写 `Max-Age=0`。
+请求侧按 `cookie` crate 的 `Cookie::split_parse` 解析 `Cookie` 头（不做百分号解码）。
 
 - 第二段 `hex(role_code)` 是角色编码的 UTF-8 十六进制（不是 int code），解码后查 `admin_role`
   得到级别与权限——因此**角色收权、账号停用或删除在下一次请求立即生效**，不必等会话过期。
