@@ -138,13 +138,16 @@ async fn login(
         return Ok((StatusCode::OK, Json(body)).into_response());
     };
     let auth = service.auth();
-    let cookie = format!(
-        "{}={}; HttpOnly; SameSite=Strict; Path=/; Max-Age={}{}",
-        auth.cookie_name(),
-        session,
-        auth.session_ttl_seconds(),
-        if auth.cookie_secure() { "; Secure" } else { "" }
-    );
+    let cookie = cookie::Cookie::build((auth.cookie_name().to_owned(), session))
+        .http_only(true)
+        .same_site(cookie::SameSite::Strict)
+        .path("/")
+        .max_age(cookie::time::Duration::seconds(
+            auth.session_ttl_seconds() as i64
+        ))
+        .secure(auth.cookie_secure())
+        .build()
+        .to_string();
     let mut response = (StatusCode::OK, Json(body)).into_response();
     if let Ok(value) = HeaderValue::from_str(&cookie) {
         response.headers_mut().insert(SET_COOKIE, value);
@@ -157,10 +160,13 @@ async fn logout(State(state): State<Arc<AppState>>) -> Response {
     let service = service(&state);
     let view = service.logout();
     let body = ApiResult::ok(view, current_request_id().into_string());
-    let cookie = format!(
-        "{}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0",
-        service.auth().cookie_name()
-    );
+    let cookie = cookie::Cookie::build((service.auth().cookie_name().to_owned(), ""))
+        .http_only(true)
+        .same_site(cookie::SameSite::Strict)
+        .path("/")
+        .max_age(cookie::time::Duration::seconds(0))
+        .build()
+        .to_string();
     let mut response = (StatusCode::OK, Json(body)).into_response();
     if let Ok(value) = HeaderValue::from_str(&cookie) {
         response.headers_mut().insert(SET_COOKIE, value);
