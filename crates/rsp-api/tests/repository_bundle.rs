@@ -204,7 +204,7 @@ async fn export_and_import_through_repository_kind() {
     // 导入到新仓库，仓库编码由查询参数指定。
     let form = MultipartForm::new().add_part("file", Part::bytes(bytes).file_name("bundle.zip"));
     let imported = server
-        .post("/api/repositories/1/import?registryCode=backup")
+        .post("/api/repositories/cargo/import?registryCode=backup")
         .multipart(form)
         .await;
     imported.assert_status_ok();
@@ -254,7 +254,7 @@ async fn rustup_export_and_import_through_repository_kind() {
 
     let form = MultipartForm::new().add_part("file", Part::bytes(bytes).file_name("bundle.tar"));
     let imported = server
-        .post("/api/repositories/2/import")
+        .post("/api/repositories/rustup/import")
         .multipart(form)
         .await;
     imported.assert_status_ok();

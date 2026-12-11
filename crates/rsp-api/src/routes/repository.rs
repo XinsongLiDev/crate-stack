@@ -197,7 +197,7 @@ pub fn routes() -> DocumentedRoutes {
                     "exportRepositoryBundle",
                     "仓库",
                     "按仓库类型导出离线包",
-                    "`kind` 接受 `cargo`、`rustup` 或稳定 code。Cargo 仓库按 `registryCode` 导出 crate 包；rustup 仓库按 `downloadedOnly` 导出快照离线包。",
+                    "`kind` 只接受 `cargo` 或 `rustup`。Cargo 仓库按 `registryCode` 导出 crate 包；rustup 仓库按 `downloadedOnly` 导出快照离线包。",
                     vec![
                         path_param("kind", "仓库类型：`cargo` 或 `rustup`"),
                         query_param("downloadedOnly", "仅导出已下载文件", boolean()),
@@ -378,7 +378,7 @@ impl RepositoryImportResponse {
 
 /// 按仓库类型导出离线包：`GET /api/repositories/{kind}/export`。
 ///
-/// `kind` 兼容 `cargo`/`rustup` 与 `1`/`2`。Cargo 仓库导出 `registryCode` 指定注册表
+/// `kind` 只接受 `cargo` 与 `rustup`。Cargo 仓库导出 `registryCode` 指定注册表
 /// （缺省 `hosted`）的 crate 包；rustup 仓库按 `downloadedOnly` 导出快照离线包。
 async fn export_repository(
     State(state): State<Arc<AppState>>,

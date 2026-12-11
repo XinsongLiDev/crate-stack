@@ -9,6 +9,25 @@ fn server(state: Arc<AppState>) -> TestServer {
     common::server(state)
 }
 
+/// 用配置里的 root 账号登录并返回会话 Cookie 的原始值（name=value）。
+async fn login_cookie(server: &TestServer) -> String {
+    let response = server
+        .post("/api/admin/session")
+        .json(&serde_json::json!({ "username": "root", "password": "root-pass" }))
+        .await;
+    response.assert_status_ok();
+    response
+        .headers()
+        .get("set-cookie")
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default()
+        .split(';')
+        .next()
+        .map(str::trim)
+        .unwrap_or_default()
+        .to_owned()
+}
+
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -137,22 +156,11 @@ async fn promote_snapshot_creates_pointer() {
     assert_eq!(body["data"]["status"], json!(4));
     assert_eq!(body["data"]["description"], "首次提升");
 
-    let list = server.get("/api/rustup/channels").await;
+    let list = server.get("/api/rustup/channels?page=1&size=20").await;
     list.assert_status_ok();
     let body: Value = list.json();
-    assert_eq!(body["data"].as_array().expect("数组").len(), 1);
-
-    // 同一路径带 page/size 时返回分页结构，双映射。
-    let paged = server.get("/api/rustup/channels?page=1&size=20").await;
-    paged.assert_status_ok();
-    let body: Value = paged.json();
     assert_eq!(body["data"]["total"], json!(1));
     assert_eq!(body["data"]["items"][0]["channel"], json!("stable"));
-
-    let page = server.get("/api/rustup/channels/page?page=1&size=20").await;
-    page.assert_status_ok();
-    let body: Value = page.json();
-    assert_eq!(body["data"]["total"], json!(1));
     assert_eq!(body["data"]["hasNext"], json!(false));
 }
 
@@ -253,14 +261,15 @@ async fn promoting_second_snapshot_replaces_pointer() {
 }
 
 #[tokio::test]
-async fn promote_requires_admin_token_when_enabled() {
+async fn promote_requires_admin_login_when_enabled() {
     let Some((state, database, root)) = prepare().await else {
         return;
     };
     let snapshot_id = seed_snapshot(&database, &root, 3, 3, "1.79.0").await;
     let mut config = (*state.config()).clone();
     config.admin.auth.enabled = true;
-    config.admin.auth.token = "s3cret".to_owned();
+    config.admin.auth.username = "root".to_owned();
+    config.admin.auth.password = "root-pass".to_owned();
     let state = AppState::with_database(config, database);
     let server = server(state);
     let response = server
@@ -271,9 +280,10 @@ async fn promote_requires_admin_token_when_enabled() {
     let body: Value = response.json();
     assert_eq!(body["code"], "40101");
 
+    let cookie = login_cookie(&server).await;
     let response = server
         .post(&format!("/api/rustup/channels/{snapshot_id}/promote"))
-        .add_header("authorization", "Bearer s3cret")
+        .add_header("cookie", cookie.as_str())
         .json(&json!({ "channel": "stable" }))
         .await;
     response.assert_status_ok();

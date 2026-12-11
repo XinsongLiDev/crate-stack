@@ -315,5 +315,6 @@ async fn rustup_channel_promote_works_without_row_lock() {
     assert_eq!(body["data"]["status"], json!(4));
 
     let list: Value = server.get("/api/rustup/channels").await.json();
-    assert_eq!(list["data"].as_array().expect("数组").len(), 1);
+    assert_eq!(list["data"]["total"], json!(1));
+    assert_eq!(list["data"]["items"][0]["channel"], json!("stable"));
 }

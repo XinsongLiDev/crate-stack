@@ -53,11 +53,11 @@ impl RepositoryKind {
         }
     }
 
-    /// 由路径段解析，兼容 `cargo`/`rustup` 与 `1`/`2`。
+    /// 由路径段解析，只接受 `cargo` 与 `rustup` 两个协议名。
     pub fn parse_path(raw: &str) -> Result<Self, AppError> {
         match raw.trim().to_ascii_lowercase().as_str() {
-            "cargo" | "1" => Ok(Self::Cargo),
-            "rustup" | "2" => Ok(Self::Rustup),
+            "cargo" => Ok(Self::Cargo),
+            "rustup" => Ok(Self::Rustup),
             other => Err(AppError::with_message(
                 ErrorCode::ValidationFailed,
                 format!("未知仓库类型: {other}"),

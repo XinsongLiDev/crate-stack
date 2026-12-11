@@ -140,22 +140,6 @@ pub fn routes() -> DocumentedRoutes {
             ],
         )
         .documented(
-            "/api/cargo-repositories/bundles/pack",
-            post(pack_bundle_default_registry),
-            vec![
-                op(
-                    HttpMethod::Post,
-                    "packCargoRepositoryBundleDefaultRegistry",
-                    "Cargo 仓库包",
-                    "按默认 registry 打包已上传的 crate 文件",
-                    "与 `/api/cargo-repositories/{registryCode}/bundles/pack` 等价，registry 编码取默认值 `hosted`；保留该兼容入口以支持未携带 registry 编码的客户端。",
-                    vec![],
-                    Some(multipart_body("files", "一个或多个 crate 文件")),
-                    only(file("离线包 zip 二进制流")),
-                ),
-            ],
-        )
-        .documented(
             "/api/cargo-repositories/export-tasks",
             post(create_export_task),
             vec![
@@ -239,7 +223,7 @@ pub fn routes() -> DocumentedRoutes {
             ],
         )
         .documented(
-            "/api/cargo-repositories/bundles/pack-tasks",
+            "/api/cargo-repositories/{registry_code}/bundles/pack-tasks",
             post(create_pack_task),
             vec![
                 op(
@@ -248,7 +232,7 @@ pub fn routes() -> DocumentedRoutes {
                     "Cargo 仓库包",
                     "创建 Cargo 仓库包打包任务",
                     "files 字段可重复出现，一次提交多个 .crate 文件。请求只暂存文件并创建任务，打包与摘要计算在后台执行，任务类型为 CARGO_BUNDLE_PACK = 11。",
-                    vec![],
+                    vec![path_param("registry_code", "registry 编码")],
                     Some(multipart_body("files", "一个或多个 .crate 文件")),
                     with_ok(ok(Some(reference("JobView")))),
                 ),
@@ -451,31 +435,9 @@ async fn pack_bundle(
     State(state): State<Arc<AppState>>,
     Path(registry_code): Path<String>,
     headers: HeaderMap,
-    multipart: Multipart,
-) -> Result<Response, ApiError> {
-    pack_with_registry(state, Some(&registry_code), headers, multipart).await
-}
-
-/// 打包离线包（默认 registry）：`POST /api/cargo-repositories/bundles/pack`。
-///
-/// 兼容入口，registry 编码取默认值 `hosted`。
-async fn pack_bundle_default_registry(
-    State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
-    multipart: Multipart,
-) -> Result<Response, ApiError> {
-    pack_with_registry(state, None, headers, multipart).await
-}
-
-/// `pack_bundle` 与 `pack_bundle_default_registry` 的共用实现。
-async fn pack_with_registry(
-    state: Arc<AppState>,
-    registry_code: Option<&str>,
-    headers: HeaderMap,
     mut multipart: Multipart,
 ) -> Result<Response, ApiError> {
-    let registry_code =
-        normalize_registry_code(registry_code.unwrap_or("")).map_err(ApiError::from)?;
+    let registry_code = normalize_registry_code(&registry_code).map_err(ApiError::from)?;
     let registry_code = registry_code.as_str();
     let root = state
         .storage()
@@ -650,11 +612,13 @@ async fn import_crates(
 
 /// 暂存 .crate 上传文件并创建打包任务。
 ///
-/// `POST /api/cargo-repositories/bundles/pack-tasks`
+/// `POST /api/cargo-repositories/{registryCode}/bundles/pack-tasks`
 async fn create_pack_task(
     State(state): State<Arc<AppState>>,
+    Path(registry_code): Path<String>,
     mut multipart: Multipart,
 ) -> Result<Json<ApiResult<JobView>>, ApiError> {
+    let registry_code = normalize_registry_code(&registry_code).map_err(ApiError::from)?;
     let storage = state.storage().clone();
     let upload = stream_named_fields_to_staging(&mut multipart, "files", &storage, "imports").await;
     let outcome = async {
@@ -671,7 +635,7 @@ async fn create_pack_task(
             .map(|(name, path, _written)| (name, path))
             .collect();
         let created = bundle_pack_task_service(&state)?
-            .create_task("", files)
+            .create_task(&registry_code, files)
             .await;
         match created {
             Ok(view) => Ok(view),
