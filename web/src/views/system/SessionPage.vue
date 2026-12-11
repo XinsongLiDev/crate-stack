@@ -43,34 +43,18 @@
         :title="t('system.session.loginTitle')"
         :description="t('system.session.loginDescription')"
       />
-      <el-tabs v-model="loginMode" class="page-tabs" @tab-change="resetForm">
-        <el-tab-pane :label="t('system.session.tabPassword')" name="password">
-          <el-form label-width="auto" @submit.prevent>
-            <el-form-item :label="t('system.session.username')">
-              <el-input v-model="username" :placeholder="t('system.session.usernamePlaceholder')" clearable class="max-w-[420px]" @keyup.enter="submitPassword" />
-            </el-form-item>
-            <el-form-item :label="t('system.session.password')">
-              <el-input v-model="password" type="password" show-password :placeholder="t('system.session.passwordPlaceholder')" class="max-w-[420px]" @keyup.enter="submitPassword" />
-            </el-form-item>
-            <el-form-item>
-              <el-button type="primary" :loading="submitting" @click="submitPassword">{{ t('system.session.login') }}</el-button>
-              <el-button :disabled="!session.authenticated" @click="logout">{{ t('system.session.logout') }}</el-button>
-            </el-form-item>
-          </el-form>
-        </el-tab-pane>
-        <el-tab-pane :label="t('system.session.tabToken')" name="token">
-          <el-form label-width="auto" @submit.prevent>
-            <el-form-item :label="t('system.session.adminToken')">
-              <el-input v-model="token" type="password" show-password :placeholder="t('system.session.tokenPlaceholder')" class="max-w-[420px]" @keyup.enter="submitToken" />
-            </el-form-item>
-            <el-form-item>
-              <el-button type="primary" :loading="submitting" @click="submitToken">{{ t('system.session.login') }}</el-button>
-              <el-button :disabled="!session.authenticated" @click="logout">{{ t('system.session.logout') }}</el-button>
-            </el-form-item>
-          </el-form>
-          <p class="text-muted text-[13px] mb-2.5">{{ t('system.session.tokenWarning') }}</p>
-        </el-tab-pane>
-      </el-tabs>
+      <el-form label-width="auto" @submit.prevent>
+        <el-form-item :label="t('system.session.username')">
+          <el-input v-model="username" :placeholder="t('system.session.usernamePlaceholder')" clearable class="max-w-[420px]" @keyup.enter="submitPassword" />
+        </el-form-item>
+        <el-form-item :label="t('system.session.password')">
+          <el-input v-model="password" type="password" show-password :placeholder="t('system.session.passwordPlaceholder')" class="max-w-[420px]" @keyup.enter="submitPassword" />
+        </el-form-item>
+        <el-form-item>
+          <el-button type="primary" :loading="submitting" @click="submitPassword">{{ t('system.session.login') }}</el-button>
+          <el-button :disabled="!session.authenticated" @click="logout">{{ t('system.session.logout') }}</el-button>
+        </el-form-item>
+      </el-form>
       <el-alert type="info" :closable="false" show-icon :title="loginHint" />
     </el-card>
   </div>
@@ -93,10 +77,8 @@ const route = useRoute();
 const router = useRouter();
 const loading = ref(false);
 const submitting = ref(false);
-const loginMode = ref<'password' | 'token'>('password');
 const username = ref('');
 const password = ref('');
-const token = ref('');
 
 const loginHint = computed(() =>
   session.authenticated
@@ -123,11 +105,10 @@ async function goBack(): Promise<void> {
   }
 }
 
-/** 切换登录方式时清空输入。 */
+/** 登录结束后清空输入。 */
 function resetForm(): void {
   username.value = '';
   password.value = '';
-  token.value = '';
 }
 
 /** 用户名 + 口令登录。 */
@@ -139,23 +120,6 @@ async function submitPassword(): Promise<void> {
   submitting.value = true;
   try {
     await session.login({ username: username.value.trim(), password: password.value });
-    resetForm();
-    ElMessage.success(t('system.session.loginSuccess'));
-    await goBack();
-  } finally {
-    submitting.value = false;
-  }
-}
-
-/** 共享令牌登录（兼容模式）。 */
-async function submitToken(): Promise<void> {
-  if (!token.value.trim()) {
-    ElMessage.warning(t('system.session.tokenRequired'));
-    return;
-  }
-  submitting.value = true;
-  try {
-    await session.login({ token: token.value.trim() });
     resetForm();
     ElMessage.success(t('system.session.loginSuccess'));
     await goBack();

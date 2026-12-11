@@ -257,12 +257,16 @@ function parseSkippedReport(headers: Headers): PackSkippedReport | null {
  * 服务端会跳过非 .crate、元数据损坏、文件名不符与重复版本的条目，
  * 并通过 `x-pack-skipped-count` / `x-pack-skipped-files` 响应头回传明细。
  */
-export async function packCargoBundle(files: File[], fileName = 'cargo-repository.zip'): Promise<PackSkippedReport | null> {
+export async function packCargoBundle(
+  registryCode: string,
+  files: File[],
+  fileName = 'cargo-repository.zip'
+): Promise<PackSkippedReport | null> {
   const form = new FormData();
   files.forEach((file) => form.append('files', file));
   let report: PackSkippedReport | null = null;
   await saveDownload({
-    url: '/cargo-repositories/bundles/pack',
+    url: `/cargo-repositories/${registryCode}/bundles/pack`,
     method: 'POST',
     formData: form,
     fallbackName: fileName,
@@ -281,10 +285,10 @@ export function importCargoCrates(registryCode: string, files: File[]): Promise<
 }
 
 /** 创建 Cargo 仓库包打包任务，返回任务句柄；产物通过任务下载端点获取。 */
-export function createCargoBundlePackTask(files: File[]): Promise<JobResponse> {
+export function createCargoBundlePackTask(registryCode: string, files: File[]): Promise<JobResponse> {
   const form = new FormData();
   files.forEach((file) => form.append('files', file));
-  return upload<JobResponse>('/cargo-repositories/bundles/pack-tasks', form);
+  return upload<JobResponse>(`/cargo-repositories/${registryCode}/bundles/pack-tasks`, form);
 }
 
 /** 查询 Cargo 仓库包打包任务。 */

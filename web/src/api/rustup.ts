@@ -149,14 +149,9 @@ export function deleteRustupSyncTask(taskId: number, force = false): Promise<voi
 /* 通道指针                                                                    */
 /* -------------------------------------------------------------------------- */
 
-/** 查询全部通道指针。 */
-export function fetchRustupChannels(): Promise<RustupChannelPointerResponse[]> {
-  return get<RustupChannelPointerResponse[]>('/rustup/channels');
-}
-
-/** 分页查询通道指针（专用分页端点，使用专用分页端点 `/api/rustup/channels/page`）。 */
+/** 分页查询通道指针（`GET /api/rustup/channels` 固定返回分页结构）。 */
 export function fetchRustupChannelsPaged(page = 1, size = 20): Promise<PageResult<RustupChannelPointerResponse>> {
-  return get<PageResult<RustupChannelPointerResponse>>('/rustup/channels/page', { page, size });
+  return get<PageResult<RustupChannelPointerResponse>>('/rustup/channels', { page, size });
 }
 
 /** 把快照提升为通道指针。 */

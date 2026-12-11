@@ -9,8 +9,8 @@ export function fetchAdminSession(): Promise<AdminSessionResponse> {
 /**
  * 登录管理端。
  *
- * 优先使用用户名 + 口令（配置文件 admin.auth.username/password 或 admin.auth.users）；
- * 只有存量部署仍在使用共享令牌时才传 token。
+ * 用户名 + 口令（配置文件 admin.auth.username/password、admin.auth.users 或数据库账号），
+ * 成功后由后端下发 HttpOnly 会话 Cookie。
  */
 export function loginAdminSession(request: AdminSessionRequest): Promise<AdminSessionResponse> {
   return post<AdminSessionResponse>('/admin/session', request);

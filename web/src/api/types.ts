@@ -44,11 +44,10 @@ export interface AdminSessionResponse {
   permissions: number[];
 }
 
-/** 管理端登录请求：用户名 + 口令，或兼容的共享令牌。 */
+/** 管理端登录请求：用户名 + 口令。 */
 export interface AdminSessionRequest {
   username?: string;
   password?: string;
-  token?: string;
 }
 
 /** 仪表盘统计。 */

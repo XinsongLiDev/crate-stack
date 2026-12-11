@@ -967,7 +967,7 @@ async function refreshImportJob(): Promise<void> {
 async function packInBackground(): Promise<void> {
   packingTask.value = true;
   try {
-    packTask.value = await createCargoBundlePackTask(packFiles.value);
+    packTask.value = await createCargoBundlePackTask(registryCode.value, packFiles.value);
     ElMessage.success(t('transfer.cargo.pack.taskCreated', { id: packTask.value.id }));
   } finally {
     packingTask.value = false;
@@ -997,7 +997,7 @@ async function pack(): Promise<void> {
   packing.value = true;
   packReport.value = null;
   try {
-    const report = await packCargoBundle(packFiles.value);
+    const report = await packCargoBundle(registryCode.value, packFiles.value);
     packReport.value = report;
     if (report) {
       ElMessage.warning(t('transfer.cargo.msg.packedWithSkipped', { n: report.count }));

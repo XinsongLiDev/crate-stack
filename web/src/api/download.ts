@@ -50,18 +50,13 @@ function buildUrl(url: string, params?: Record<string, unknown>): string {
   return query ? `${base}?${query}` : base;
 }
 
-/** 请求头：管理与 Cargo 协议两种鉴权口径，与 axios 拦截器保持一致。 */
+/** 请求头：管理端靠同源 Cookie，Cargo 协议链路原样透传 rawAuthorization。 */
 function buildHeaders(config: AxiosRequestConfig | undefined, hasBody: boolean): Record<string, string> {
   const headers: Record<string, string> = {};
   const rawAuthorization = config?.rawAuthorization;
   if (rawAuthorization) {
     // Cargo 协议链路只接受原始 token，不能加 Bearer 前缀。
     headers.Authorization = rawAuthorization;
-  } else if (config?.isToken !== false) {
-    const token = localStorage.getItem('rust-rsp-admin-token');
-    if (token) {
-      headers.Authorization = `Bearer ${token}`;
-    }
   }
   headers['X-Request-Id'] = `web-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
   if (hasBody && !(config?.headers as Record<string, string>)?.['Content-Type']) {

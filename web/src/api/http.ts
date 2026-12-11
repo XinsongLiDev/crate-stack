@@ -19,13 +19,11 @@ export interface ProblemDetail {
  * 扩展 axios 请求配置，补充本项目的鉴权与错误提示开关。
  *
  * rawAuthorization 用于 Cargo 协议链路：后端 CargoAuthInterceptor 只接受原始
- * token（不加 Bearer 前缀），因此这类请求必须绕过管理端 Bearer 注入。
+ * token（不加 Bearer 前缀），管理端会话走同源 Cookie，不发 Authorization。
  */
 declare module 'axios' {
   export interface AxiosRequestConfig {
-    /** 是否注入管理端 Bearer 令牌，默认 true。 */
-    isToken?: boolean;
-    /** 原始 Authorization 头值，设置后覆盖管理端 Bearer 令牌。 */
+    /** 原始 Authorization 头值，设置后原样发送。 */
     rawAuthorization?: string;
     /** 是否跳过全局错误提示，由调用方自行处理，默认 false。 */
     skipErrorMessage?: boolean;
@@ -53,11 +51,6 @@ service.interceptors.request.use((config) => {
   if (rawAuthorization) {
     // Cargo 协议链路：Authorization 直接放原始 token，不能带 Bearer 前缀。
     config.headers.Authorization = rawAuthorization;
-  } else {
-    const token = localStorage.getItem('rust-rsp-admin-token');
-    if (token && config.isToken !== false) {
-      config.headers.Authorization = `Bearer ${token}`;
-    }
   }
   return config;
 });
@@ -104,7 +97,6 @@ service.interceptors.response.use(
       return Promise.reject(error);
     }
     if (status === 401) {
-      localStorage.removeItem('rust-rsp-admin-token');
       ElMessage.error(translate('common.unauthorized'));
     } else if (status === 403) {
       ElMessage.error(translate('common.forbidden'));

@@ -3,8 +3,6 @@ import { computed, ref } from 'vue';
 import { fetchAdminSession, loginAdminSession, logoutAdminSession } from '@/api/session';
 import type { AdminSessionRequest, AdminSessionResponse } from '@/api/types';
 
-const TOKEN_KEY = 'rust-rsp-admin-token';
-
 /** 访问级别：0 匿名、1 只读、2 运维、3 超级用户，与后端 AccessLevel 一致。 */
 export const LEVEL_ANONYMOUS = 0;
 export const LEVEL_VIEWER = 1;
@@ -74,16 +72,9 @@ export const useSessionStore = defineStore('session', () => {
     }
   }
 
-  /** 登录：用户名 + 口令，或兼容的共享令牌。 */
+  /** 登录：用户名 + 口令，成功后由后端下发 HttpOnly 会话 Cookie。 */
   async function login(request: AdminSessionRequest): Promise<void> {
-    const result = await loginAdminSession(request);
-    // 共享令牌模式下后端只认 Cookie，本地仍保留一份供 Bearer 头使用。
-    if (request.token) {
-      localStorage.setItem(TOKEN_KEY, request.token);
-    } else {
-      localStorage.removeItem(TOKEN_KEY);
-    }
-    apply(result);
+    apply(await loginAdminSession(request));
   }
 
   /** 退出登录。 */
@@ -91,7 +82,6 @@ export const useSessionStore = defineStore('session', () => {
     try {
       await logoutAdminSession();
     } finally {
-      localStorage.removeItem(TOKEN_KEY);
       authenticated.value = false;
       username.value = null;
       role.value = 'ANONYMOUS';
