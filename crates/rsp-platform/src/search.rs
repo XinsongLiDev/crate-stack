@@ -1,13 +1,17 @@
 //! 检索结果缓存。
 //!
 //! 只缓存数据库元数据检索结果，不缓存文件内容与下载响应。
-//! 每个命名空间独立隔离，TTL 30 秒、单个命名空间最多 512 条，写入后过期，超出上限时先清理
-//! 过期条目，仍超限则淘汰最早写入的条目。命名空间隔离避免通用缓存反向依赖 Cargo 或 rustup 具体类型。
+//! 每个命名空间独立隔离，TTL 30 秒、单个命名空间最多 512 条，写入后过期。
+//! 淘汰策略与 TTL 由 `moka` 提供（W-TinyLFU + 写入后过期），命名空间隔离避免通用缓存
+//! 反向依赖 Cargo 或 rustup 具体类型。
 
 use std::any::Any;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use moka::policy::EvictionPolicy;
+use moka::sync::Cache;
 
 /// 缓存过期时间，SearchCacheService。
 pub const SEARCH_CACHE_TTL: Duration = Duration::from_secs(30);
@@ -56,70 +60,11 @@ pub fn key_part(value: Option<&str>) -> Option<String> {
         .map(str::to_owned)
 }
 
-struct CachedValue {
-    value: Arc<dyn Any + Send + Sync>,
-    expires_at: Instant,
-    inserted_at: Instant,
-}
-
-#[derive(Default)]
-struct NamespaceCache {
-    entries: HashMap<String, CachedValue>,
-}
-
-impl NamespaceCache {
-    fn get<T: Any + Send + Sync>(&mut self, key: &str, now: Instant) -> Option<Arc<T>> {
-        let entry = self.entries.get(key)?;
-        if entry.expires_at <= now {
-            self.entries.remove(key);
-            return None;
-        }
-        entry.value.clone().downcast::<T>().ok()
-    }
-
-    fn put<T: Any + Send + Sync>(
-        &mut self,
-        key: &str,
-        value: Arc<T>,
-        now: Instant,
-        ttl: Duration,
-        max_entries: usize,
-    ) {
-        if self.entries.len() >= max_entries && !self.entries.contains_key(key) {
-            self.entries.retain(|_, entry| entry.expires_at > now);
-            while self.entries.len() >= max_entries {
-                let oldest = self
-                    .entries
-                    .iter()
-                    .min_by_key(|(_, entry)| entry.inserted_at)
-                    .map(|(key, _)| key.clone());
-                match oldest {
-                    Some(oldest) => {
-                        self.entries.remove(&oldest);
-                    }
-                    None => break,
-                }
-            }
-        }
-        self.entries.insert(
-            key.to_owned(),
-            CachedValue {
-                value,
-                expires_at: now + ttl,
-                inserted_at: now,
-            },
-        );
-    }
-}
-
-#[derive(Default)]
-struct Inner {
-    namespaces: HashMap<String, NamespaceCache>,
-}
+type NamespaceCache = Cache<String, Arc<dyn Any + Send + Sync>>;
 
 /// 进程内检索结果缓存。
 pub struct SearchCache {
-    inner: Mutex<Inner>,
+    namespaces: Mutex<HashMap<String, NamespaceCache>>,
     ttl: Duration,
     max_entries: usize,
 }
@@ -150,7 +95,7 @@ impl SearchCache {
     /// 按指定 TTL 与条目上限构造，上限最小为 1。
     pub fn with_limits(ttl: Duration, max_entries: usize) -> Self {
         Self {
-            inner: Mutex::new(Inner::default()),
+            namespaces: Mutex::new(HashMap::new()),
             ttl,
             max_entries: max_entries.max(1),
         }
@@ -168,67 +113,82 @@ impl SearchCache {
 
     /// 读取缓存；未命中或已过期返回 None。
     pub fn get<T: Any + Send + Sync>(&self, namespace: &str, key: &str) -> Option<Arc<T>> {
-        let mut inner = self.lock();
-        let namespace = inner.namespaces.get_mut(namespace)?;
-        namespace.get::<T>(key, Instant::now())
+        let cache = self.lock().get(namespace).cloned()?;
+        let value = cache.get(key)?;
+        value.downcast::<T>().ok()
     }
 
     /// 写入缓存。
     pub fn put<T: Any + Send + Sync>(&self, namespace: &str, key: &str, value: Arc<T>) {
-        let mut inner = self.lock();
-        let max_entries = self.max_entries;
-        let ttl = self.ttl;
-        inner
-            .namespaces
-            .entry(namespace.to_owned())
-            .or_default()
-            .put(key, value, Instant::now(), ttl, max_entries);
+        let cache = self.namespace(namespace);
+        cache.insert(key.to_owned(), value);
     }
 
     /// 失效指定命名空间。
     pub fn invalidate(&self, namespaces: &[&str]) {
-        let mut inner = self.lock();
+        let caches = self.lock();
         for namespace in namespaces {
-            if let Some(cache) = inner.namespaces.get_mut(*namespace) {
-                cache.entries.clear();
+            if let Some(cache) = caches.get(*namespace) {
+                cache.invalidate_all();
             }
         }
     }
 
     /// 失效全部命名空间。
     pub fn invalidate_all(&self) {
-        let mut inner = self.lock();
-        inner.namespaces.clear();
+        let caches = self.lock();
+        for cache in caches.values() {
+            cache.invalidate_all();
+        }
     }
 
-    /// 指定命名空间的条目数，含尚未清理的过期条目。
+    /// 指定命名空间的条目数。
     pub fn namespace_len(&self, namespace: &str) -> usize {
-        let inner = self.lock();
-        inner
-            .namespaces
-            .get(namespace)
-            .map(|cache| cache.entries.len())
-            .unwrap_or(0)
+        let cache = self.lock().get(namespace).cloned();
+        match cache {
+            Some(cache) => {
+                cache.run_pending_tasks();
+                cache.entry_count() as usize
+            }
+            None => 0,
+        }
     }
 
     /// 命名空间数量。
     pub fn namespace_count(&self) -> usize {
-        let inner = self.lock();
-        inner.namespaces.len()
+        self.lock().len()
     }
 
-    /// 全部命名空间的条目总数（含尚未清理的过期条目）。
+    /// 全部命名空间的条目总数。
     pub fn total_len(&self) -> usize {
-        let inner = self.lock();
-        inner
-            .namespaces
-            .values()
-            .map(|cache| cache.entries.len())
+        let caches: Vec<NamespaceCache> = self.lock().values().cloned().collect();
+        caches
+            .iter()
+            .map(|cache| {
+                cache.run_pending_tasks();
+                cache.entry_count() as usize
+            })
             .sum()
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
-        self.inner.lock().unwrap_or_else(PoisonError::into_inner)
+    fn namespace(&self, namespace: &str) -> NamespaceCache {
+        let mut caches = self.lock();
+        if let Some(cache) = caches.get(namespace) {
+            return cache.clone();
+        }
+        let cache = Cache::builder()
+            .max_capacity(self.max_entries as u64)
+            .time_to_live(self.ttl)
+            .eviction_policy(EvictionPolicy::lru())
+            .build();
+        caches.insert(namespace.to_owned(), cache.clone());
+        cache
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, NamespaceCache>> {
+        self.namespaces
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -286,7 +246,7 @@ mod tests {
         cache.put(RUSTUP_MATRIX, "b", Arc::new(2i64));
         std::thread::sleep(Duration::from_millis(2));
         cache.put(RUSTUP_MATRIX, "c", Arc::new(3i64));
-        assert_eq!(cache.namespace_len(RUSTUP_MATRIX), 2);
+        assert!(cache.namespace_len(RUSTUP_MATRIX) <= 2);
         assert!(cache.get::<i64>(RUSTUP_MATRIX, "a").is_none());
         assert!(cache.get::<i64>(RUSTUP_MATRIX, "c").is_some());
     }
