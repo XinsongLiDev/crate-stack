@@ -23,6 +23,10 @@ use crate::bundle::{
     MULTIVOLUME_VERSION, expected_bundle_path, file_digest, safe_filename,
     validate_safe_zip_entry_path,
 };
+use crate::export_task::{
+    CargoRepositoryExportSetEntry, CargoRepositoryExportSetManifest, EXPORT_SET_FORMAT,
+    EXPORT_SET_VERSION, MAX_REGISTRY_COUNT,
+};
 use crate::index::CargoIndexPath;
 use crate::manifest::{CrateMetadata, read_metadata};
 use crate::model::CargoIndexDependency;
@@ -177,6 +181,38 @@ pub struct ArtifactImportResponse {
     pub skipped_entries: Vec<CargoImportSkippedEntry>,
     /// 完整性报告。
     pub completeness: CargoImportCompletenessReport,
+}
+
+/// 集合包中单个 registry 的导入结果。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct CargoRepositoryImportSetEntryResult {
+    /// registry 编码。
+    pub registry_code: String,
+    /// 该 registry 对应的 zip 文件名。
+    pub file_name: String,
+    /// 新增 crate 版本数。
+    pub imported: i64,
+    /// 跳过数（同版本同摘要）。
+    pub skipped: i64,
+    /// 冲突数（同版本不同摘要）。
+    pub conflicts: i64,
+    /// 跳过条目明细。
+    pub skipped_entries: Vec<CargoImportSkippedEntry>,
+}
+
+/// 多 registry 集合包导入结果。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct CargoRepositoryImportSetResponse {
+    /// 逐 registry 的导入结果，顺序与集合清单一致。
+    pub repositories: Vec<CargoRepositoryImportSetEntryResult>,
+    /// 全部 registry 合计新增版本数。
+    pub imported: i64,
+    /// 全部 registry 合计跳过数。
+    pub skipped: i64,
+    /// 全部 registry 合计冲突数。
+    pub conflicts: i64,
 }
 
 /// 仓库级导入结果，。
@@ -545,6 +581,56 @@ impl CargoRepositoryImportService {
             .await
     }
 
+    /// 从磁盘上的一组产物导入多 registry 集合包。
+    ///
+    /// 集合清单由多 registry 异步导出任务生成，每个条目声明 registry 编码、zip 文件名、
+    /// 字节数与 SHA-256。本方法先校验清单结构，再把上传的 zip 与条目逐一配对，校验字节数
+    /// 与摘要后复用单包导入流程，最后汇总各 registry 的导入结果。
+    ///
+    /// bundles 的元素是「上传时的原始文件名」与「已落盘的临时路径」。
+    pub async fn import_set_from_paths(
+        &self,
+        manifest_path: PathBuf,
+        bundles: Vec<(String, PathBuf)>,
+    ) -> Result<CargoRepositoryImportSetResponse, AppError> {
+        let manifest = {
+            let path = manifest_path.clone();
+            tokio::task::spawn_blocking(move || read_export_set_manifest(&path))
+                .await
+                .map_err(join_error)??
+        };
+        if bundles.is_empty() {
+            return Err(AppError::with_message(
+                ErrorCode::CargoRepositoryMultivolumeVolumeMissing,
+                "集合包导入缺少仓库 zip 文件",
+            ));
+        }
+        let pairs = pair_set_bundles(&manifest, bundles)?;
+        let mut repositories = Vec::with_capacity(pairs.len());
+        for (entry, path) in pairs {
+            let response = self
+                .import_bundle_from_path(path, &entry.registry_code)
+                .await?;
+            repositories.push(CargoRepositoryImportSetEntryResult {
+                registry_code: entry.registry_code,
+                file_name: entry.file_name,
+                imported: response.imported,
+                skipped: response.skipped,
+                conflicts: response.conflicts,
+                skipped_entries: response.skipped_entries,
+            });
+        }
+        let imported = repositories.iter().map(|item| item.imported).sum();
+        let skipped = repositories.iter().map(|item| item.skipped).sum();
+        let conflicts = repositories.iter().map(|item| item.conflicts).sum();
+        Ok(CargoRepositoryImportSetResponse {
+            repositories,
+            imported,
+            skipped,
+            conflicts,
+        })
+    }
+
     async fn import_prepared(
         &self,
         parsed: ParsedBundle,
@@ -870,6 +956,119 @@ struct ScannedMultiVolume {
     volumes: Vec<CargoRepositoryVolumeMetadata>,
 }
 
+/// 读取并校验多 registry 集合清单。
+fn read_export_set_manifest(path: &Path) -> Result<CargoRepositoryExportSetManifest, AppError> {
+    let bytes = std::fs::read(path).map_err(io_error)?;
+    if bytes.len() > MAX_MANIFEST_BYTES {
+        return Err(AppError::with_message(
+            ErrorCode::CargoRepositoryV2FormatInvalid,
+            "集合清单超过允许的大小",
+        ));
+    }
+    let value: serde_json::Value = serde_json::from_slice(&bytes).map_err(|_| {
+        AppError::with_message(
+            ErrorCode::CargoRepositoryV2FormatInvalid,
+            "集合清单内容无法解析",
+        )
+    })?;
+    if value.get("format").and_then(|item| item.as_str()) != Some(EXPORT_SET_FORMAT) {
+        return Err(AppError::with_message(
+            ErrorCode::CargoRepositoryV2FormatInvalid,
+            format!("集合清单格式必须为 {EXPORT_SET_FORMAT}"),
+        ));
+    }
+    let manifest: CargoRepositoryExportSetManifest =
+        serde_json::from_value(value).map_err(|_| {
+            AppError::with_message(
+                ErrorCode::CargoRepositoryV2FormatInvalid,
+                "集合清单字段不完整",
+            )
+        })?;
+    if manifest.version != EXPORT_SET_VERSION {
+        return Err(AppError::with_message(
+            ErrorCode::CargoRepositoryV2FormatInvalid,
+            format!("集合清单版本必须为 {EXPORT_SET_VERSION}"),
+        ));
+    }
+    if manifest.repositories.is_empty() {
+        return Err(AppError::with_message(
+            ErrorCode::CargoRepositoryV2FormatInvalid,
+            "集合清单至少需要一个仓库条目",
+        ));
+    }
+    if manifest.repositories.len() > MAX_REGISTRY_COUNT {
+        return Err(AppError::with_message(
+            ErrorCode::CargoExportRegistryLimitExceeded,
+            format!("集合清单仓库条目数超过上限 {MAX_REGISTRY_COUNT}"),
+        ));
+    }
+    for (position, entry) in manifest.repositories.iter().enumerate() {
+        let index = position.saturating_add(1);
+        if normalize_registry_code(&entry.registry_code).is_err()
+            || entry.file_name.trim().is_empty()
+            || entry.size_bytes <= 0
+            || !is_sha256(&entry.sha256)
+        {
+            return Err(AppError::with_message(
+                ErrorCode::CargoRepositoryV2FormatInvalid,
+                format!("集合清单第 {index} 个仓库条目不合法"),
+            ));
+        }
+    }
+    Ok(manifest)
+}
+
+/// 把上传的 zip 与集合清单条目配对：优先按原始文件名匹配，匹配不到时按清单顺序取，
+/// 逐个校验字节数与 SHA-256。
+fn pair_set_bundles(
+    manifest: &CargoRepositoryExportSetManifest,
+    bundles: Vec<(String, PathBuf)>,
+) -> Result<Vec<(CargoRepositoryExportSetEntry, PathBuf)>, AppError> {
+    if manifest.repositories.len() != bundles.len() {
+        return Err(AppError::with_message(
+            ErrorCode::CargoRepositoryMultivolumeInvalid,
+            format!(
+                "zip 数量与集合清单不一致：清单 {} 个，上传 {} 个",
+                manifest.repositories.len(),
+                bundles.len()
+            ),
+        ));
+    }
+    let mut remaining: Vec<Option<(String, PathBuf)>> = bundles.into_iter().map(Some).collect();
+    let mut pairs = Vec::with_capacity(manifest.repositories.len());
+    for entry in &manifest.repositories {
+        // 优先按上传时的原始文件名配对：浏览器多选上传不保证顺序，
+        // 名字对不上时才退回按清单顺序取下一个未占用的 zip。
+        let position = remaining
+            .iter()
+            .position(|item| {
+                matches!(item, Some((name, _)) if name.eq_ignore_ascii_case(&entry.file_name))
+            })
+            .or_else(|| remaining.iter().position(Option::is_some))
+            .ok_or_else(|| {
+                AppError::with_message(
+                    ErrorCode::CargoRepositoryMultivolumeVolumeMissing,
+                    format!("集合包缺少 {} 的 zip 文件", entry.registry_code),
+                )
+            })?;
+        let path = remaining[position]
+            .take()
+            .ok_or_else(|| AppError::new(ErrorCode::CargoRepositoryMultivolumeVolumeMissing))?
+            .1;
+        let (size_bytes, sha256) = file_digest(&path)?;
+        if size_bytes != entry.size_bytes || !sha256.eq_ignore_ascii_case(&entry.sha256) {
+            return Err(AppError::with_message(
+                ErrorCode::CargoRepositoryZipSha256Mismatch,
+                format!(
+                    "{} 的 zip 与集合清单记录的字节数或摘要不一致",
+                    entry.registry_code
+                ),
+            ));
+        }
+        pairs.push((entry.clone(), path));
+    }
+    Ok(pairs)
+}
 /// 读取并校验多卷清单（`*-manifest.json`）。
 fn read_multi_volume_manifest(path: &Path) -> Result<ScannedMultiVolume, AppError> {
     let bytes = std::fs::read(path).map_err(io_error)?;

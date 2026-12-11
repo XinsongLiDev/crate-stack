@@ -15,8 +15,8 @@ use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use rsp_cargo::{
     ArtifactImportResponse, BUNDLE_CONTENT_TYPE, CargoBundlePackTaskService,
     CargoCrateImportTaskService, CargoExportTaskService, CargoRepositoryExportSelection,
-    CargoRepositoryExportService, CargoRepositoryImportService, CreateCargoExportTaskRequest,
-    ExportFile, normalize_registry_code,
+    CargoRepositoryExportService, CargoRepositoryImportService, CargoRepositoryImportSetResponse,
+    CreateCargoExportTaskRequest, ExportFile, normalize_registry_code,
 };
 use rsp_common::{ApiResult, ErrorCode};
 use rsp_platform::job::JobView;
@@ -120,6 +120,22 @@ pub fn routes() -> DocumentedRoutes {
                     vec![path_param("registry_code", "registry 编码")],
                     Some(multipart_body("manifest", "卷清单 json，同请求的 volumes 上传全部卷")),
                     with_ok(ok(Some(reference("ArtifactImportResponse")))),
+                ),
+            ],
+        )
+        .documented(
+            "/api/cargo-repositories/import-set",
+            post(import_set),
+            vec![
+                op(
+                    HttpMethod::Post,
+                    "importCargoRepositorySet",
+                    "Cargo 仓库包",
+                    "导入多 registry 集合包",
+                    "manifest 上传集合清单（rust-rsp-cargo-repository-set-v1），bundles 可重复上传各 registry 的离线包；逐个校验字节数与 SHA-256 后分别导入并汇总结果。",
+                    Vec::new(),
+                    Some(multipart_body("manifest", "集合清单 json，同请求的 bundles 上传全部仓库包")),
+                    with_ok(ok(Some(reference("CargoRepositoryImportSetResponse")))),
                 ),
             ],
         )
@@ -414,6 +430,72 @@ async fn import_multi_volume(
         .with_capacity(Some(state.config().import_capacity.clone()));
         service
             .import_multi_volume_from_paths(manifest_path, volume_paths, &registry_code)
+            .await
+            .map_err(ApiError::from)
+    }
+    .await;
+    cleanup_temp_directory(&directory).await;
+    let response = outcome?;
+    crate::search_cache::invalidate_cargo_import(&state);
+    crate::search_cache::invalidate_cargo_index(&state);
+    Ok(Json(ApiResult::ok(
+        response,
+        current_request_id().into_string(),
+    )))
+}
+
+/// 导入多 registry 集合包：`POST /api/cargo-repositories/import-set`。
+///
+/// multipart 字段 `manifest` 上传集合清单，`bundles` 可重复上传各 registry 的离线包。
+async fn import_set(
+    State(state): State<Arc<AppState>>,
+    mut multipart: Multipart,
+) -> Result<Json<ApiResult<CargoRepositoryImportSetResponse>>, ApiError> {
+    let root = state
+        .storage()
+        .resolve(FsPath::new("tmp/cargo-import"))
+        .map_err(ApiError::from)?;
+    let directory = create_temp_directory(&root).await?;
+    let outcome = async {
+        let mut manifest_path: Option<PathBuf> = None;
+        let mut bundles: Vec<(String, PathBuf)> = Vec::new();
+        while let Some(field) = multipart.next_field().await.map_err(multipart_error)? {
+            let name = field.name().unwrap_or_default().to_owned();
+            let original = field.file_name().unwrap_or_default().to_owned();
+            match name.as_str() {
+                "manifest" => {
+                    let path = directory.join("manifest.json");
+                    let written = stream_field_to_file(field, &path).await?;
+                    if written == 0 {
+                        return Err(ApiError::new(ErrorCode::UploadFileEmpty));
+                    }
+                    manifest_path = Some(path);
+                }
+                "bundles" => {
+                    let path = directory.join(format!("bundle-{}.zip", bundles.len() + 1));
+                    let written = stream_field_to_file(field, &path).await?;
+                    if written == 0 {
+                        return Err(ApiError::new(ErrorCode::UploadFileEmpty));
+                    }
+                    bundles.push((original, path));
+                }
+                _ => {}
+            }
+        }
+        let manifest_path = manifest_path.ok_or_else(|| {
+            ApiError::with_message(
+                ErrorCode::CargoRepositoryV2FormatInvalid,
+                "集合包导入缺少集合清单",
+            )
+        })?;
+        let service = CargoRepositoryImportService::new(
+            state.require_database()?.clone(),
+            state.storage().clone(),
+            state.config().cargo.import.clone(),
+        )
+        .with_capacity(Some(state.config().import_capacity.clone()));
+        service
+            .import_set_from_paths(manifest_path, bundles)
             .await
             .map_err(ApiError::from)
     }

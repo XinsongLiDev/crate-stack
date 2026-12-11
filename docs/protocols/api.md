@@ -109,6 +109,26 @@ Cargo 客户端看到的 `{version}` 只是协议侧占位名）。
 - 同步端点 `POST /api/cargo-repositories/{registryCode}/bundles/pack` 返回二进制流并用
   `x-pack-skipped-count` / `x-pack-skipped-files` 响应头报告跳过明细。
 
+### 多 registry 集合包导入
+
+多 registry 异步导出任务在导出两个以上仓库时，会在产物首位额外生成一份集合清单
+（`format = rust-rsp-cargo-repository-set-v1`、`version = 1`，文件名为
+`rust-rsp-cargo-repositories-{timestamp}-{uuid}-manifest.json`）。
+`POST /api/cargo-repositories/import-set` 是该清单的消费入口：
+
+- multipart 字段 `manifest` 上传集合清单，`bundles` 可重复上传各 registry 的离线包 zip。
+- 清单校验：`format` 必须等于 `rust-rsp-cargo-repository-set-v1`、`version` 必须等于 `1`、
+  `repositories` 数量在 `1..=50`、每个条目的 `registryCode` 合法、`fileName` 非空、
+  `sizeBytes > 0`、`sha256` 为 64 位十六进制。
+- 配对：优先用上传时的原始文件名匹配清单条目的 `fileName`（大小写不敏感），匹配不到时按清单顺序
+  取下一个未占用的 zip；上传数量与清单条数不一致返回 `400`，
+  单个 zip 的字节数或 SHA-256 与清单不符返回 `400 CARGO_REPOSITORY_ZIP_SHA256_MISMATCH`。
+- 导入：每个 zip 复用单包导入流程（同样的清单/校验和/元数据校验与完整性报告），
+  目标 registry 取集合清单条目的 `registryCode`。
+- 响应 `data` 为 `CargoRepositoryImportSetResponse`：`repositories` 逐 registry 给出
+  `{registryCode, fileName, imported, skipped, conflicts, skippedEntries}`，并附全量合计的
+  `imported`、`skipped`、`conflicts`。
+
 ## CargoUserController
 
 基址：`/api/admin/cargo-users`
@@ -422,7 +442,7 @@ Web 管理端的「系统 → 接口文档」（路由 `/system/api-docs`，`met
 
 | 标签页 | 数据来源 | 说明 |
 | --- | --- | --- |
-| 端点列表 | `GET /api/openapi.json` | 原生渲染 118 条路径（148 个操作）、22 个分组与 58 个组件 schema，支持按分组与关键字过滤；点击行打开抽屉查看参数、请求体与响应字段 |
+| 端点列表 | `GET /api/openapi.json` | 原生渲染 119 条路径（149 个操作）、22 个分组与 59 个组件 schema，支持按分组与关键字过滤；点击行打开抽屉查看参数、请求体与响应字段 |
 | Swagger UI | `GET /swagger-ui/` | 以同源 `iframe` 内嵌后端自带的 Swagger UI 5.32.6（资源随二进制内嵌），可直接「Try it out」 |
 
 页面顶部另提供「打开 Swagger UI」「打开 JSON」与「复制文档地址」三个入口，便于把
@@ -474,9 +494,9 @@ Web 管理端的构建产物在**编译期**打进 `rsp-server`（`crates/rsp-ap
 | 位置 | 职责 |
 | --- | --- |
 | `crates/rsp-api/src/openapi/documented.rs` | `DocumentedRoutes` 构建器：累积 axum 路由与 `(路径, 操作)` 条目，并提供 `paths_from` |
-| `crates/rsp-api/src/routes/*.rs` | 22 个路由模块的 `routes()` 同时声明路由与操作描述（共 118 条路径，含 `/api/health`） |
+| `crates/rsp-api/src/routes/*.rs` | 22 个路由模块的 `routes()` 同时声明路由与操作描述（共 119 条路径，含 `/api/health`） |
 | `crates/rsp-api/src/openapi/document.rs` | `document(paths)`：装配 `Info`、`Server`、`Tags`、两个安全方案与传入的路径 |
-| `crates/rsp-api/src/openapi/schema.rs` | 58 个组件 schema：响应外壳、视图 DTO、Cargo 错误体、内存快照、运行指标、存储占用 |
+| `crates/rsp-api/src/openapi/schema.rs` | 59 个组件 schema：响应外壳、视图 DTO、Cargo 错误体、内存快照、运行指标、存储占用 |
 | `crates/rsp-api/src/openapi/support.rs` | 统一构造函数：`op`、`ok`、`ok_page`、`path_param`、`json_body` 等 |
 | `crates/rsp-api/src/openapi/routes.rs` | `GET /api/openapi.json` 与 Swagger UI 静态资源 |
 
@@ -528,7 +548,7 @@ Cargo 协议端点用 `only(...)`，因为其错误格式与统一外壳不同�
 
 ### 组件 schema
 
-`schema.rs` 注册 58 个 schema，命名与 Rust 视图类型一一对应（如 `RustupSyncTaskView`）。
+`schema.rs` 注册 59 个 schema，命名与 Rust 视图类型一一对应（如 `RustupSyncTaskView`）。
 字段极多的内部结构用 `object()`（自由对象）占位，仅对以下两类给出精确字段：
 
 1. 响应外壳：`PageResult`、`CargoErrorResponse`。
@@ -543,7 +563,7 @@ Cargo 协议端点用 `only(...)`，因为其错误格式与统一外壳不同�
 
 | 用例 | 断言 |
 | --- | --- |
-| `openapi_document_exposes_all_paths` | `openapi = 3.1.0`、标题正确、路径数 = 118、schema 数 = 58、关键路径齐全、组件与安全方案存在 |
+| `openapi_document_exposes_all_paths` | `openapi = 3.1.0`、标题正确、路径数 = 119、schema 数 = 59、关键路径齐全、组件与安全方案存在 |
 | `openapi_references_are_resolvable` | 全部 `$ref` 指向已注册 schema |
 | `openapi_document_has_tags_and_servers` | 标签数 = 22、`servers[0].url = /` |
 | `swagger_ui_index_is_served` | `/swagger-ui` 返回 `text/html` 且含 `swagger-ui` |

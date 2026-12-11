@@ -60,7 +60,8 @@ pub use http_cache::{
 pub use import::{
     ArtifactImportResponse, CargoImportCompletenessReport, CargoImportMetadataOnlyEntry,
     CargoImportMissingDependency, CargoImportSkippedEntry, CargoImportUnresolvedDependency,
-    CargoRepositoryImportService, MAX_CHECKSUMS_BYTES, RepositoryImportResult,
+    CargoRepositoryImportService, CargoRepositoryImportSetEntryResult,
+    CargoRepositoryImportSetResponse, MAX_CHECKSUMS_BYTES, RepositoryImportResult,
 };
 pub use index::{CRATE_NAME_MAX_LEN, CargoIndexPath};
 pub use license::{LicenseFilter, LicenseVerdict};

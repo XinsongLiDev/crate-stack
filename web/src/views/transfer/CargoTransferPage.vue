@@ -128,7 +128,7 @@
             <div class="toolbar-actions">
               <el-button v-if="uploading" :icon="'Close'" @click="cancelUpload">{{ t('transfer.cargo.import.cancelUpload') }}</el-button>
               <el-button type="primary" :icon="'Upload'" :loading="importing" @click="importBundle">{{
-                importSource === 'crates' ? t('transfer.cargo.import.cratesSubmit', { n: crateFiles.length }) : t('transfer.cargo.import.submit')
+                importSubmitLabel
               }}</el-button>
             </div>
           </div>
@@ -138,6 +138,7 @@
                 <el-radio-button value="single">{{ t('transfer.cargo.import.source.single') }}</el-radio-button>
                 <el-radio-button value="multi">{{ t('transfer.cargo.import.source.multi') }}</el-radio-button>
                 <el-radio-button value="crates">{{ t('transfer.cargo.import.source.crates') }}</el-radio-button>
+                <el-radio-button value="set">{{ t('transfer.cargo.import.source.set') }}</el-radio-button>
               </el-radio-group>
               <span class="field-hint">{{ t('transfer.cargo.import.sourceHint') }}</span>
             </el-form-item>
@@ -185,6 +186,23 @@
             :summary="crateFilesSummary"
             @change="onCrateFiles"
           />
+          <div v-else-if="importSource === 'set'" class="picker-stack">
+            <FilePicker
+              accept=".json"
+              :label="t('transfer.cargo.import.setManifest')"
+              :placeholder="t('transfer.cargo.import.setManifestPlaceholder')"
+              :summary="setManifestSummary"
+              @change="onSetManifestFile"
+            />
+            <FilePicker
+              accept=".zip"
+              multiple
+              :label="t('transfer.cargo.import.setBundleLabel')"
+              :placeholder="t('transfer.cargo.import.setBundlePlaceholder')"
+              :summary="setBundleFilesSummary"
+              @change="onSetBundleFiles"
+            />
+          </div>
           <FilePicker
             v-else-if="importSource === 'single'"
             accept=".zip"
@@ -252,6 +270,35 @@
               :title="t('transfer.cargo.result.skippedNote', { n: importSkippedRows.length })"
             />
             <el-table :data="importSkippedRows" size="small" border>
+              <el-table-column prop="path" :label="t('transfer.cargo.result.path')" min-width="240" />
+              <el-table-column prop="crateName" :label="t('cargo.protocol.crateLabel')" min-width="140" />
+              <el-table-column prop="crateVersion" :label="t('common.version')" width="140" />
+              <el-table-column prop="reason" :label="t('transfer.cargo.result.reason')" min-width="220" />
+            </el-table>
+          </div>
+          <div v-if="setImportResult" class="result-block">
+            <el-descriptions :column="3" border size="small">
+              <el-descriptions-item :label="t('transfer.cargo.result.imported')">{{ setImportResult.imported }}</el-descriptions-item>
+              <el-descriptions-item :label="t('transfer.cargo.result.skipped')">{{ setImportResult.skipped }}</el-descriptions-item>
+              <el-descriptions-item :label="t('transfer.cargo.result.conflicts')">{{ setImportResult.conflicts }}</el-descriptions-item>
+            </el-descriptions>
+            <el-table :data="setImportResult.repositories" size="small" border>
+              <el-table-column prop="registryCode" :label="t('transfer.cargo.result.registry')" min-width="160" />
+              <el-table-column prop="fileName" :label="t('transfer.cargo.result.fileName')" min-width="220" />
+              <el-table-column prop="imported" :label="t('transfer.cargo.result.imported')" width="100" />
+              <el-table-column prop="skipped" :label="t('transfer.cargo.result.skipped')" width="100" />
+              <el-table-column prop="conflicts" :label="t('transfer.cargo.result.conflicts')" width="100" />
+            </el-table>
+          </div>
+          <div v-if="setSkippedRows.length" class="result-block">
+            <el-alert
+              type="warning"
+              :closable="false"
+              show-icon
+              :title="t('transfer.cargo.result.skippedNote', { n: setSkippedRows.length })"
+            />
+            <el-table :data="setSkippedRows" size="small" border>
+              <el-table-column prop="registryCode" :label="t('transfer.cargo.result.registry')" min-width="140" />
               <el-table-column prop="path" :label="t('transfer.cargo.result.path')" min-width="240" />
               <el-table-column prop="crateName" :label="t('cargo.protocol.crateLabel')" min-width="140" />
               <el-table-column prop="crateVersion" :label="t('common.version')" width="140" />
@@ -358,6 +405,7 @@ import {
   fetchCargoBundlePackTask,
   fetchCargoExportTask,
   importCargoBundle,
+  importCargoBundleSet,
   importCargoCrates,
   importCargoMultiVolume,
   packCargoBundle
@@ -384,6 +432,7 @@ import type {
   ArtifactImportResponse,
   CargoExportArtifact,
   CargoExportTaskResult,
+  CargoRepositoryImportSetResponse,
   JobResponse,
   RepositoryResponse
 } from '@/api/types';
@@ -435,8 +484,14 @@ const crateImportJob = ref<JobResponse | null>(null);
 const manifestFile = ref<File | null>(null);
 /** 多卷导入的卷文件，顺序必须与清单一致。 */
 const volumeFiles = ref<File[]>([]);
+/** 集合包导入的集合清单（rust-rsp-cargo-repositories-*-manifest.json）。 */
+const setManifestFile = ref<File | null>(null);
+/** 集合包导入的各仓库 zip，顺序必须与清单里的 repositories 一致。 */
+const setBundleFiles = ref<File[]>([]);
+/** 集合包导入结果，按 registry 分行展示。 */
+const setImportResult = ref<CargoRepositoryImportSetResponse | null>(null);
 /** 包类型：single 为单卷 zip（支持分片续传），multi 为卷清单加全部卷。 */
-const importSource = ref<'single' | 'multi' | 'crates'>('single');
+const importSource = ref<'single' | 'multi' | 'crates' | 'set'>('single');
 /** 上传方式：auto 按文件大小自动选择，chunk 强制分片，direct 强制单次直传。 */
 const importMode = ref<'auto' | 'chunk' | 'direct'>('auto');
 const resumeUploadId = ref('');
@@ -497,6 +552,39 @@ const volumeFilesSummary = computed(() => {
   }
   const totalBytes = volumeFiles.value.reduce((sum, file) => sum + file.size, 0);
   return t('transfer.cargo.volume.summary', { n: volumeFiles.value.length, size: formatBytes(totalBytes) });
+});
+
+/** 集合包清单摘要。 */
+const setManifestSummary = computed(() => {
+  const file = setManifestFile.value;
+  return file ? `${file.name} · ${formatBytes(file.size)}` : '';
+});
+
+/** 集合包 zip 摘要，同时提示顺序要求。 */
+const setBundleFilesSummary = computed(() => {
+  if (!setBundleFiles.value.length) {
+    return '';
+  }
+  const totalBytes = setBundleFiles.value.reduce((sum, file) => sum + file.size, 0);
+  return t('transfer.cargo.volume.summary', { n: setBundleFiles.value.length, size: formatBytes(totalBytes) });
+});
+
+/** 集合包导入结果里被跳过的条目明细，附上所属 registry。 */
+const setSkippedRows = computed(() =>
+  (setImportResult.value?.repositories ?? []).flatMap((entry) =>
+    entry.skippedEntries.map((item) => ({ ...item, registryCode: entry.registryCode }))
+  )
+);
+
+/** 导入按钮文案：集合包不需要选仓库，其余按来源区分。 */
+const importSubmitLabel = computed(() => {
+  if (importSource.value === 'set') {
+    return t('transfer.cargo.import.setSubmit', { n: setBundleFiles.value.length });
+  }
+  if (importSource.value === 'crates') {
+    return t('transfer.cargo.import.cratesSubmit', { n: crateFiles.value.length });
+  }
+  return t('transfer.cargo.import.submit');
 });
 
 /** 导入结果里被跳过的条目明细。 */
@@ -756,6 +844,18 @@ function onVolumeFiles(files: File[]): void {
   importResult.value = null;
 }
 
+/** 选择集合包导入的集合清单。 */
+function onSetManifestFile(files: File[]): void {
+  setManifestFile.value = files[0] ?? null;
+  setImportResult.value = null;
+}
+
+/** 选择集合包导入的仓库 zip：按文件名排序，避免多选顺序错乱。 */
+function onSetBundleFiles(files: File[]): void {
+  setBundleFiles.value = [...files].sort((left, right) => left.name.localeCompare(right.name, undefined, { numeric: true }));
+  setImportResult.value = null;
+}
+
 /** 选择待打包文件。 */
 function onPackFiles(files: File[]): void {
   packFiles.value = files;
@@ -820,6 +920,29 @@ async function importCrates(): Promise<void> {
   }
 }
 
+/** 导入多 registry 集合包：集合清单里已经写明每个 zip 对应的 registry，因此不需要先选仓库。 */
+async function importRepositorySet(): Promise<void> {
+  if (!setManifestFile.value) {
+    ElMessage.warning(t('transfer.cargo.msg.setManifestRequired'));
+    return;
+  }
+  if (!setBundleFiles.value.length) {
+    ElMessage.warning(t('transfer.cargo.msg.setBundlesRequired'));
+    return;
+  }
+  importing.value = true;
+  uploadPercent.value = 0;
+  uploadHint.value = '';
+  try {
+    setImportResult.value = await importCargoBundleSet(setManifestFile.value, setBundleFiles.value);
+    ElMessage.success(t('transfer.cargo.msg.setImported', { n: setImportResult.value.repositories.length }));
+    setManifestFile.value = null;
+    setBundleFiles.value = [];
+  } finally {
+    importing.value = false;
+  }
+}
+
 /** 刷新散装导入任务状态。 */
 async function refreshCrateImportJob(): Promise<void> {
   if (!crateImportJob.value) {
@@ -830,6 +953,10 @@ async function refreshCrateImportJob(): Promise<void> {
 
 /** 导入仓库包。 */
 async function importBundle(): Promise<void> {
+  if (importSource.value === 'set') {
+    await importRepositorySet();
+    return;
+  }
   if (!registryCode.value) {
     ElMessage.warning(t('transfer.cargo.msg.repositoryRequired'));
     return;

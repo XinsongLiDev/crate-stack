@@ -954,3 +954,209 @@ async fn pack_task_rejects_missing_and_wrong_type() {
     let body: Value = wrong.json();
     assert_eq!(body["code"], "40003");
 }
+
+/// 多 registry 集合包导入：清单 + 多个 zip 一次性导入到各自 registry。
+#[tokio::test]
+async fn import_set_imports_each_registry() {
+    let Some((state, database, _root)) = prepare().await else {
+        return;
+    };
+    seed_demo(&state, &database).await;
+    let server = server(state);
+
+    let exported = server.get("/api/cargo-repositories/hosted/export").await;
+    exported.assert_status_ok();
+    let bundle = exported.as_bytes().to_vec();
+    let (size_bytes, sha256) = digest_of(&bundle);
+    let manifest = set_manifest(&[("backup", "bundle-1.zip", size_bytes, &sha256)]);
+
+    let form = MultipartForm::new()
+        .add_part(
+            "manifest",
+            Part::bytes(serde_json::to_vec(&manifest).expect("清单序列化失败"))
+                .file_name("manifest.json"),
+        )
+        .add_part("bundles", Part::bytes(bundle).file_name("bundle-1.zip"));
+    let response = server
+        .post("/api/cargo-repositories/import-set")
+        .multipart(form)
+        .await;
+    response.assert_status_ok();
+    let body: Value = response.json();
+    assert_eq!(body["code"], "OK");
+    assert_eq!(body["data"]["imported"], 1);
+    assert_eq!(body["data"]["skipped"], 0);
+    assert_eq!(body["data"]["conflicts"], 0);
+    let repositories = body["data"]["repositories"]
+        .as_array()
+        .expect("缺少仓库结果");
+    assert_eq!(repositories.len(), 1);
+    assert_eq!(repositories[0]["registryCode"], "backup");
+    assert_eq!(repositories[0]["fileName"], "bundle-1.zip");
+    assert_eq!(repositories[0]["imported"], 1);
+
+    let count = crate_version::Entity::find()
+        .count(&database)
+        .await
+        .expect("统计版本失败");
+    assert_eq!(count, 2, "hosted 与 backup 各一条");
+}
+
+/// 集合包内 zip 的摘要与清单不一致时必须拒绝整次导入。
+#[tokio::test]
+async fn import_set_rejects_digest_mismatch() {
+    let Some((state, database, _root)) = prepare().await else {
+        return;
+    };
+    seed_demo(&state, &database).await;
+    let server = server(state);
+
+    let exported = server.get("/api/cargo-repositories/hosted/export").await;
+    exported.assert_status_ok();
+    let bundle = exported.as_bytes().to_vec();
+    let (size_bytes, _sha256) = digest_of(&bundle);
+    let wrong = "0".repeat(64);
+    let manifest = set_manifest(&[("backup", "bundle-1.zip", size_bytes, &wrong)]);
+
+    let form = MultipartForm::new()
+        .add_part(
+            "manifest",
+            Part::bytes(serde_json::to_vec(&manifest).expect("清单序列化失败"))
+                .file_name("manifest.json"),
+        )
+        .add_part("bundles", Part::bytes(bundle).file_name("bundle-1.zip"));
+    let response = server
+        .post("/api/cargo-repositories/import-set")
+        .multipart(form)
+        .await;
+    response.assert_status_bad_request();
+    let body: Value = response.json();
+    assert_eq!(body["code"], "40003");
+
+    let count = crate_version::Entity::find()
+        .count(&database)
+        .await
+        .expect("统计版本失败");
+    assert_eq!(count, 1, "拒绝导入时不得写入任何版本");
+}
+
+/// 集合包内 zip 按原始文件名配对：上传顺序与清单顺序不一致时仍导入到正确的 registry。
+#[tokio::test]
+async fn import_set_pairs_bundles_by_file_name() {
+    let Some((state, database, _root)) = prepare().await else {
+        return;
+    };
+    // 两个仓库各一条不同名称的 crate，导出结果的内容与摘要都不同。
+    let (alpha_path, alpha_size, alpha_sha) =
+        write_crate(&state, "alpha", "alpha-crate", "0.1.0").await;
+    seed_version(
+        &database,
+        "alpha",
+        "alpha-crate",
+        "0.1.0",
+        &alpha_path,
+        alpha_size,
+        &alpha_sha,
+    )
+    .await;
+    let (beta_path, beta_size, beta_sha) = write_crate(&state, "beta", "beta-crate", "0.1.0").await;
+    seed_version(
+        &database,
+        "beta",
+        "beta-crate",
+        "0.1.0",
+        &beta_path,
+        beta_size,
+        &beta_sha,
+    )
+    .await;
+
+    let server = server(state);
+    let alpha = server.get("/api/cargo-repositories/alpha/export").await;
+    alpha.assert_status_ok();
+    let alpha_bundle = alpha.as_bytes().to_vec();
+    let beta = server.get("/api/cargo-repositories/beta/export").await;
+    beta.assert_status_ok();
+    let beta_bundle = beta.as_bytes().to_vec();
+
+    let (alpha_bytes, alpha_digest) = digest_of(&alpha_bundle);
+    let (beta_bytes, beta_digest) = digest_of(&beta_bundle);
+    let manifest = set_manifest(&[
+        ("alpha-restore", "alpha.zip", alpha_bytes, &alpha_digest),
+        ("beta-restore", "beta.zip", beta_bytes, &beta_digest),
+    ]);
+
+    // 故意把 beta 排在前面上传，配对必须依据文件名而不是上传顺序。
+    let form = MultipartForm::new()
+        .add_part(
+            "manifest",
+            Part::bytes(serde_json::to_vec(&manifest).expect("清单序列化失败"))
+                .file_name("manifest.json"),
+        )
+        .add_part("bundles", Part::bytes(beta_bundle).file_name("beta.zip"))
+        .add_part("bundles", Part::bytes(alpha_bundle).file_name("alpha.zip"));
+    let response = server
+        .post("/api/cargo-repositories/import-set")
+        .multipart(form)
+        .await;
+    response.assert_status_ok();
+    let body: Value = response.json();
+    assert_eq!(body["data"]["imported"], 2);
+    let repositories = body["data"]["repositories"]
+        .as_array()
+        .expect("缺少仓库结果");
+    assert_eq!(repositories[0]["registryCode"], "alpha-restore");
+    assert_eq!(repositories[0]["fileName"], "alpha.zip");
+    assert_eq!(repositories[1]["registryCode"], "beta-restore");
+
+    // 每个目标 registry 只应拿到自己的包。
+    let alpha_row = crate_version::Entity::find()
+        .filter(crate_version::Column::RegistryCode.eq("alpha-restore"))
+        .one(&database)
+        .await
+        .expect("查询 alpha-restore 失败")
+        .expect("alpha-restore 应有一条版本");
+    assert_eq!(alpha_row.crate_name, "alpha-crate");
+    let beta_row = crate_version::Entity::find()
+        .filter(crate_version::Column::RegistryCode.eq("beta-restore"))
+        .one(&database)
+        .await
+        .expect("查询 beta-restore 失败")
+        .expect("beta-restore 应有一条版本");
+    assert_eq!(beta_row.crate_name, "beta-crate");
+}
+
+/// 计算字节数组的（长度, SHA-256 十六进制）。
+fn digest_of(bytes: &[u8]) -> (i64, String) {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    hasher.update(bytes);
+    (bytes.len() as i64, hex::encode(hasher.finalize()))
+}
+
+/// 构造一份只含指定仓库条目的集合清单。
+fn set_manifest(entries: &[(&str, &str, i64, &str)]) -> Value {
+    let repositories: Vec<Value> = entries
+        .iter()
+        .map(|(registry_code, file_name, size_bytes, sha256)| {
+            json!({
+                "registryCode": registry_code,
+                "fileName": file_name,
+                "sizeBytes": size_bytes,
+                "sha256": sha256,
+                "crateCount": 1,
+                "skippedMissingCount": 0,
+            })
+        })
+        .collect();
+    json!({
+        "format": "rust-rsp-cargo-repository-set-v1",
+        "version": 1,
+        "createdAt": chrono::Utc::now().to_rfc3339(),
+        "packageName": Value::Null,
+        "packageVersion": Value::Null,
+        "source": Value::Null,
+        "strict": false,
+        "repositories": repositories,
+    })
+}

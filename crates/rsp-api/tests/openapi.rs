@@ -24,7 +24,7 @@ async fn openapi_document_exposes_all_paths() {
     let paths = body["paths"].as_object().expect("paths 必须是对象");
     // 数量与 docs/protocols/api.md「OpenAPI 文档与 Swagger UI」节的声明一致；
     // 新增或删除端点时必须同步该文档与本断言。
-    assert_eq!(paths.len(), 118, "路径数量与文档不一致：{}", paths.len());
+    assert_eq!(paths.len(), 119, "路径数量与文档不一致：{}", paths.len());
     for expected in [
         "/api/health",
         "/api/admin/session",
@@ -59,10 +59,10 @@ async fn openapi_document_exposes_all_paths() {
     let schemas = body["components"]["schemas"]
         .as_object()
         .expect("components.schemas 必须是对象");
-    // 与 docs/protocols/api.md 声明的 58 个组件 schema 一致。
+    // 与 docs/protocols/api.md 声明的 59 个组件 schema 一致。
     assert_eq!(
         schemas.len(),
-        58,
+        59,
         "schema 数量与文档不一致：{}",
         schemas.len()
     );

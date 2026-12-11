@@ -347,6 +347,24 @@ export interface ArtifactImportResponse {
   completeness: CargoImportCompletenessReport | null;
 }
 
+/** 集合包导入中单个 registry 的导入结果。 */
+export interface CargoRepositoryImportSetEntryResponse {
+  registryCode: string;
+  fileName: string;
+  imported: number;
+  skipped: number;
+  conflicts: number;
+  skippedEntries: CargoImportSkippedEntry[];
+}
+
+/** 多 registry 集合包导入结果。 */
+export interface CargoRepositoryImportSetResponse {
+  repositories: CargoRepositoryImportSetEntryResponse[];
+  imported: number;
+  skipped: number;
+  conflicts: number;
+}
+
 /** 仓库导入结果。 */
 export interface RepositoryImportResponse {
   repositoryKind: number;

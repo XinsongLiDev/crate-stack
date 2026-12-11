@@ -8,6 +8,7 @@ import type {
   CargoOwnerMutationRequest,
   CargoOwnerMutationResponse,
   CargoPublishResponse,
+  CargoRepositoryImportSetResponse,
   CargoSearchResponse,
   CreateCargoExportTaskRequest,
   CrateVersionResponse,
@@ -221,6 +222,17 @@ export function importCargoMultiVolume(
   form.append('manifest', manifest);
   volumes.forEach((volume) => form.append('volumes', volume));
   return upload<ArtifactImportResponse>(`/cargo-repositories/${registryCode}/import-multivolume`, form);
+}
+
+/** 导入多 registry 集合包：集合清单 + 按清单顺序排列的各仓库 zip。 */
+export function importCargoBundleSet(
+  manifest: File,
+  bundles: File[]
+): Promise<CargoRepositoryImportSetResponse> {
+  const form = new FormData();
+  form.append('manifest', manifest);
+  bundles.forEach((bundle) => form.append('bundles', bundle));
+  return upload<CargoRepositoryImportSetResponse>('/cargo-repositories/import-set', form);
 }
 
 /** 打包结果的跳过信息：服务端通过响应头回传，因为打包响应体就是二进制流。 */

@@ -55,6 +55,7 @@ pub fn components() -> Components {
         .schema("ChunkUploadSessionResponse", chunk_session_view())
         .schema("ChunkUploadPartResponse", chunk_part_view())
         .schema("ArtifactImportResponse", artifact_import_view())
+        .schema("CargoRepositoryImportSetResponse", cargo_import_set_view())
         .schema("RepositoryImportResponse", repository_import_view())
         .schema("CargoExportTaskResult", cargo_export_result_view())
         .schema("CargoRepositoryExportBundleResult", cargo_bundle_view())
@@ -896,6 +897,19 @@ fn artifact_import_view() -> RefOr<Schema> {
             ("completeness", object()),
         ],
         &["imported", "skipped", "conflicts"],
+    )
+}
+
+/// 多 registry 集合包导入结果。
+fn cargo_import_set_view() -> RefOr<Schema> {
+    obj(
+        &[
+            ("repositories", array(object())),
+            ("imported", int64()),
+            ("skipped", int64()),
+            ("conflicts", int64()),
+        ],
+        &["repositories", "imported", "skipped", "conflicts"],
     )
 }
 
