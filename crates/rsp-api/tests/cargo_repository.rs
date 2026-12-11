@@ -732,3 +732,245 @@ async fn multi_volume_export_splits_and_imports() {
         .expect("统计版本失败");
     assert_eq!(count, 4, "原仓库 2 个版本 + 导入 2 个版本");
 }
+
+/// 轮询任意任务端点直到终态，返回任务快照。
+async fn wait_job(server: &TestServer, path: &str, job_id: i64) -> Value {
+    let mut status = 0;
+    let mut snapshot = Value::Null;
+    for _ in 0..200 {
+        let fetched = server.get(&format!("{path}/{job_id}")).await;
+        fetched.assert_status_ok();
+        let body: Value = fetched.json();
+        status = body["data"]["status"].as_i64().unwrap_or_default();
+        if status == 3 || status == 4 {
+            snapshot = body["data"].clone();
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert_eq!(status, 3, "任务未成功: {snapshot}");
+    snapshot
+}
+
+/// 散装 .crate 批量导入：请求只建任务，导入在后台完成。
+#[tokio::test]
+async fn crate_import_task_imports_loose_files() {
+    let Some((state, database, _root)) = prepare().await else {
+        return;
+    };
+    let server = server(state);
+    let form = MultipartForm::new()
+        .add_part(
+            "files",
+            Part::bytes(crate_archive("alpha", "0.1.0")).file_name("alpha-0.1.0.crate"),
+        )
+        .add_part(
+            "files",
+            Part::bytes(crate_archive("beta", "0.2.0")).file_name("beta-0.2.0.crate"),
+        );
+    let created = server
+        .post("/api/cargo-repositories/hosted/import-crates")
+        .multipart(form)
+        .await;
+    created.assert_status_ok();
+    let body: Value = created.json();
+    assert_eq!(
+        body["data"]["type"], 10,
+        "必须是散装 crate 导入任务: {body}"
+    );
+    let job_id = body["data"]["id"].as_i64().expect("缺少任务 ID");
+
+    let snapshot = wait_job(&server, "/api/jobs", job_id).await;
+    let result: Value =
+        serde_json::from_str(snapshot["resultJson"].as_str().expect("缺少任务结果"))
+            .expect("任务结果不是合法 JSON");
+    assert_eq!(result["imported"], 2, "两个 crate 都应导入: {result}");
+    assert_eq!(result["skipped"], 0);
+    assert_eq!(result["conflicts"], 0);
+
+    let count = crate_version::Entity::find()
+        .count(&database)
+        .await
+        .expect("统计版本失败");
+    assert_eq!(count, 2);
+}
+
+/// 散装导入混入非 .crate 文件时跳过该文件，其余照常导入。
+#[tokio::test]
+async fn crate_import_task_skips_non_crate_files() {
+    let Some((state, _database, _root)) = prepare().await else {
+        return;
+    };
+    let server = server(state);
+    let form = MultipartForm::new()
+        .add_part(
+            "files",
+            Part::bytes(crate_archive("alpha", "0.1.0")).file_name("alpha-0.1.0.crate"),
+        )
+        .add_part(
+            "files",
+            Part::bytes(b"# readme".to_vec()).file_name("README.md"),
+        );
+    let created = server
+        .post("/api/cargo-repositories/hosted/import-crates")
+        .multipart(form)
+        .await;
+    created.assert_status_ok();
+    let body: Value = created.json();
+    let job_id = body["data"]["id"].as_i64().expect("缺少任务 ID");
+
+    let snapshot = wait_job(&server, "/api/jobs", job_id).await;
+    let result: Value =
+        serde_json::from_str(snapshot["resultJson"].as_str().expect("缺少任务结果"))
+            .expect("任务结果不是合法 JSON");
+    assert_eq!(result["imported"], 1);
+    let entries = result["skippedEntries"]
+        .as_array()
+        .expect("需要返回跳过明细");
+    assert_eq!(entries.len(), 1, "README 应被跳过: {result}");
+    assert!(
+        entries[0]["reason"]
+            .as_str()
+            .unwrap_or_default()
+            .contains(".crate"),
+        "跳过原因应说明不是 .crate 文件: {}",
+        entries[0]["reason"]
+    );
+}
+
+/// 没有任何 files 字段时直接拒绝，不创建任务。
+#[tokio::test]
+async fn crate_import_task_without_files_is_rejected() {
+    let Some((state, _database, _root)) = prepare().await else {
+        return;
+    };
+    let server = server(state);
+    let form = MultipartForm::new().add_text("note", "empty");
+    let response = server
+        .post("/api/cargo-repositories/hosted/import-crates")
+        .multipart(form)
+        .await;
+    response.assert_status_bad_request();
+    let body: Value = response.json();
+    assert_eq!(body["code"], "40006");
+}
+
+/// 后台打包：请求只建任务，产物通过任务下载端点取回。
+#[tokio::test]
+async fn bundle_pack_task_creates_and_downloads_bundle() {
+    let Some((state, _database, _root)) = prepare().await else {
+        return;
+    };
+    let server = server(state);
+    let form = MultipartForm::new()
+        .add_part(
+            "files",
+            Part::bytes(crate_archive("alpha", "0.1.0")).file_name("alpha-0.1.0.crate"),
+        )
+        .add_part(
+            "files",
+            Part::bytes(crate_archive("beta", "0.2.0")).file_name("beta-0.2.0.crate"),
+        );
+    let created = server
+        .post("/api/cargo-repositories/bundles/pack-tasks")
+        .multipart(form)
+        .await;
+    created.assert_status_ok();
+    let body: Value = created.json();
+    assert_eq!(body["data"]["type"], 11, "必须是打包任务: {body}");
+    let job_id = body["data"]["id"].as_i64().expect("缺少任务 ID");
+
+    let snapshot = wait_job(
+        &server,
+        "/api/cargo-repositories/bundles/pack-tasks",
+        job_id,
+    )
+    .await;
+    let result: Value =
+        serde_json::from_str(snapshot["resultJson"].as_str().expect("缺少任务结果"))
+            .expect("任务结果不是合法 JSON");
+    assert_eq!(result["crateCount"], 2, "两个 crate 都应打包: {result}");
+    assert_eq!(result["skippedCount"], 0);
+    let file_name = result["fileName"]
+        .as_str()
+        .expect("缺少产物文件名")
+        .to_owned();
+    assert!(file_name.ends_with(".zip"), "产物必须是 zip: {file_name}");
+
+    let downloaded = server
+        .get(&format!(
+            "/api/cargo-repositories/bundles/pack-tasks/{job_id}/download"
+        ))
+        .await;
+    downloaded.assert_status_ok();
+    let bytes = downloaded.as_bytes().to_vec();
+    assert_eq!(&bytes[..2], b"PK", "下载内容必须是 zip 包");
+    assert_eq!(
+        i64::try_from(bytes.len()).unwrap_or_default(),
+        result["sizeBytes"].as_i64().unwrap_or_default(),
+        "任务记录的字节数必须与实际下载内容一致"
+    );
+
+    // 产物可以再被同步导入端点消费。
+    let form = MultipartForm::new().add_part("file", Part::bytes(bytes).file_name(file_name));
+    let imported = server
+        .post("/api/cargo-repositories/packed/import")
+        .multipart(form)
+        .await;
+    imported.assert_status_ok();
+    let body: Value = imported.json();
+    assert_eq!(body["data"]["imported"], 2);
+}
+
+/// 打包任务没有任何文件时直接拒绝。
+#[tokio::test]
+async fn bundle_pack_task_without_files_is_rejected() {
+    let Some((state, _database, _root)) = prepare().await else {
+        return;
+    };
+    let server = server(state);
+    let form = MultipartForm::new().add_text("note", "empty");
+    let response = server
+        .post("/api/cargo-repositories/bundles/pack-tasks")
+        .multipart(form)
+        .await;
+    response.assert_status_bad_request();
+    let body: Value = response.json();
+    assert_eq!(body["code"], "40006");
+}
+
+/// 任务不存在与任务类型不符都要给出稳定错误码。
+#[tokio::test]
+async fn pack_task_rejects_missing_and_wrong_type() {
+    let Some((state, _database, _root)) = prepare().await else {
+        return;
+    };
+    let server = server(state);
+    let missing = server
+        .get("/api/cargo-repositories/bundles/pack-tasks/999999")
+        .await;
+    missing.assert_status_not_found();
+    let body: Value = missing.json();
+    assert_eq!(body["code"], "40402");
+
+    // 先建一个散装导入任务，再用打包任务端点访问它。
+    let form = MultipartForm::new().add_part(
+        "files",
+        Part::bytes(crate_archive("alpha", "0.1.0")).file_name("alpha-0.1.0.crate"),
+    );
+    let created = server
+        .post("/api/cargo-repositories/hosted/import-crates")
+        .multipart(form)
+        .await;
+    created.assert_status_ok();
+    let body: Value = created.json();
+    let job_id = body["data"]["id"].as_i64().expect("缺少任务 ID");
+    let wrong = server
+        .get(&format!(
+            "/api/cargo-repositories/bundles/pack-tasks/{job_id}"
+        ))
+        .await;
+    wrong.assert_status_bad_request();
+    let body: Value = wrong.json();
+    assert_eq!(body["code"], "40003");
+}
