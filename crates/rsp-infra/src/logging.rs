@@ -504,8 +504,8 @@ pub fn list_log_files(directory: &Path) -> io::Result<Vec<LogFileEntry>> {
 /// 读取日志文件末尾至多 `max_bytes` 字节。
 ///
 /// 文件名必须先通过 `is_log_file` 白名单校验，避免路径穿越；压缩归档会先解压再取尾部。
-/// 返回内容按 UTF-8 有损解码，跨多字节字符的截断不会报错，并剥离 ANSI 转义序列
-/// （历史文件可能由早期版本写入，那时文件通道还没有独立的字段格式器）。
+/// 返回内容按 UTF-8 有损解码，跨多字节字符的截断不会报错。文件通道始终以纯文本写入
+/// （`with_ansi(false)` + 独立的字段格式器），因此读取侧不再做转义序列剥离。
 pub fn read_log_tail(directory: &Path, name: &str, max_bytes: usize) -> io::Result<String> {
     if !is_log_file(name) || name.contains(['/', '\\']) {
         return Err(io::Error::new(
@@ -531,7 +531,7 @@ pub fn read_log_tail(directory: &Path, name: &str, max_bytes: usize) -> io::Resu
     }
     let mut buffer = Vec::new();
     file.take(limit as u64).read_to_end(&mut buffer)?;
-    Ok(strip_ansi(&buffer))
+    Ok(String::from_utf8_lossy(&buffer).into_owned())
 }
 
 /// 边读边丢，只保留最后 `limit` 字节，避免把整份归档读进内存。
@@ -553,76 +553,7 @@ fn decode_tail(reader: &mut impl Read, limit: usize) -> io::Result<String> {
         let keep_from = tail.len() - limit;
         tail.drain(..keep_from);
     }
-    Ok(strip_ansi(&tail))
-}
-
-/// 剥离 ANSI 转义序列，并把剩余的字节按 UTF-8 有损解码。
-///
-/// 只处理 CSI（`ESC [ … final`）与 OSC（`ESC ] … BEL|ESC \\`）两类，足以覆盖
-/// tracing 的 SGR 着色与常见的终端控制序列；读到文件尾部被截断的不完整序列直接丢弃。
-/// 由于调用方只读末尾若干字节，开头可能落在某个序列中间（剩余 `0m` 这类残片），
-/// 这里一并去掉。
-fn strip_ansi(raw: &[u8]) -> String {
-    const ESC: u8 = 0x1b;
-    let mut output: Vec<u8> = Vec::with_capacity(raw.len());
-    let mut index = 0usize;
-    // 尾部截断可能正好切在某个 CSI 序列中间，留下形如 `[3m`、`0m` 的残片。
-    // 只有确认整段里确实存在转义序列时才做这项猜测，避免把正常的 `0ms` 开头吃掉。
-    if raw.contains(&ESC) && raw.first() != Some(&ESC) {
-        let mut cursor = usize::from(raw.first() == Some(&b'['));
-        let digits_start = cursor;
-        while cursor < raw.len() && (raw[cursor].is_ascii_digit() || raw[cursor] == b';') {
-            cursor += 1;
-        }
-        if cursor > digits_start && raw.get(cursor) == Some(&b'm') {
-            index = cursor + 1;
-        }
-    }
-    while index < raw.len() {
-        if raw[index] != ESC {
-            output.push(raw[index]);
-            index += 1;
-            continue;
-        }
-        let Some(&kind) = raw.get(index + 1) else {
-            break;
-        };
-        match kind {
-            b'[' => {
-                let mut cursor = index + 2;
-                while cursor < raw.len() && !(0x40..=0x7e).contains(&raw[cursor]) {
-                    cursor += 1;
-                }
-                if cursor >= raw.len() {
-                    break;
-                }
-                index = cursor + 1;
-            }
-            b']' => {
-                let mut cursor = index + 2;
-                loop {
-                    if cursor >= raw.len() {
-                        break;
-                    }
-                    if raw[cursor] == 0x07 {
-                        cursor += 1;
-                        break;
-                    }
-                    if raw[cursor] == ESC && raw.get(cursor + 1) == Some(&b'\\') {
-                        cursor += 2;
-                        break;
-                    }
-                    cursor += 1;
-                }
-                if cursor >= raw.len() {
-                    break;
-                }
-                index = cursor;
-            }
-            _ => index += 2,
-        }
-    }
-    String::from_utf8_lossy(&output).into_owned()
+    Ok(String::from_utf8_lossy(&tail).into_owned())
 }
 
 #[cfg(test)]
@@ -784,19 +715,6 @@ mod tests {
     }
 
     #[test]
-    fn strip_ansi_removes_sgr_and_osc_sequences() {
-        let raw = "request{\x1b[3mmethod\x1b[0m\x1b[2m=\x1b[0mGET} done";
-        assert_eq!(strip_ansi(raw.as_bytes()), "request{method=GET} done");
-        let title = "before\x1b]0;title\x07after";
-        assert_eq!(strip_ansi(title.as_bytes()), "beforeafter");
-        assert_eq!(strip_ansi(b"plain text"), "plain text");
-        // 从序列中间截断时残留的 `[3m` 片段要被丢掉。
-        assert_eq!(strip_ansi(b"[3mmethod\x1b[0m"), "method");
-        // 不完整的序列（被 read_log_tail 的字节上限切断）直接丢弃。
-        assert_eq!(strip_ansi(b"abc\x1b[3"), "abc");
-    }
-
-    #[test]
     fn file_layer_does_not_reuse_console_span_fields() {
         use std::io::Write as _;
         use std::sync::Arc;
@@ -870,20 +788,6 @@ mod tests {
             file_text.contains("request{method=\"GET\"}"),
             "文件应保留 span 字段: {file_text:?}"
         );
-    }
-
-    #[test]
-    fn read_log_tail_strips_ansi_from_legacy_files() {
-        let dir = setup();
-        let day = NaiveDate::from_ymd_opt(2026, 12, 8).unwrap();
-        let path = log_path(dir.path(), day, 0, false);
-        fs::write(
-            &path,
-            "INFO request{\x1b[3mmethod\x1b[0m\x1b[2m=\x1b[0mGET} finished\n",
-        )
-        .unwrap();
-        let tail = read_log_tail(dir.path(), "rsp-2026-12-08.log", 4096).unwrap();
-        assert_eq!(tail, "INFO request{method=GET} finished\n");
     }
 
     #[test]
