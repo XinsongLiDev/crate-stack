@@ -37,6 +37,8 @@ export default {
   'enum.jobType.7': 'Storage reconcile',
   'enum.jobType.8': 'Cargo export',
   'enum.jobType.9': 'Rustup import',
+  'enum.jobType.10': 'Cargo crate import',
+  'enum.jobType.11': 'Cargo bundle pack',
   'enum.jobStatus.1': 'Pending',
   'enum.jobStatus.2': 'Running',
   'enum.jobStatus.3': 'Succeeded',

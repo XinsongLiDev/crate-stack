@@ -273,6 +273,30 @@ export async function packCargoBundle(files: File[], fileName = 'cargo-repositor
   return report;
 }
 
+/** 创建散装 .crate 批量导入任务：文件先暂存，解析与入库在后台执行。 */
+export function importCargoCrates(registryCode: string, files: File[]): Promise<JobResponse> {
+  const form = new FormData();
+  files.forEach((file) => form.append('files', file));
+  return upload<JobResponse>(`/cargo-repositories/${registryCode}/import-crates`, form);
+}
+
+/** 创建 Cargo 仓库包打包任务，返回任务句柄；产物通过任务下载端点获取。 */
+export function createCargoBundlePackTask(files: File[]): Promise<JobResponse> {
+  const form = new FormData();
+  files.forEach((file) => form.append('files', file));
+  return upload<JobResponse>('/cargo-repositories/bundles/pack-tasks', form);
+}
+
+/** 查询 Cargo 仓库包打包任务。 */
+export function fetchCargoBundlePackTask(jobId: number): Promise<JobResponse> {
+  return get<JobResponse>(`/cargo-repositories/bundles/pack-tasks/${jobId}`);
+}
+
+/** 下载 Cargo 仓库包打包产物。 */
+export function downloadCargoBundlePackTask(jobId: number, fileName: string): Promise<void> {
+  return saveDownload({ url: `/cargo-repositories/bundles/pack-tasks/${jobId}/download`, fallbackName: fileName });
+}
+
 /** 创建 Cargo 导出任务。 */
 export function createCargoExportTask(payload: CreateCargoExportTaskRequest): Promise<JobResponse> {
   return post<JobResponse>('/cargo-repositories/export-tasks', payload);

@@ -127,7 +127,9 @@
             </div>
             <div class="toolbar-actions">
               <el-button v-if="uploading" :icon="'Close'" @click="cancelUpload">{{ t('transfer.cargo.import.cancelUpload') }}</el-button>
-              <el-button type="primary" :icon="'Upload'" :loading="importing" @click="importBundle">{{ t('transfer.cargo.import.submit') }}</el-button>
+              <el-button type="primary" :icon="'Upload'" :loading="importing" @click="importBundle">{{
+                importSource === 'crates' ? t('transfer.cargo.import.cratesSubmit', { n: crateFiles.length }) : t('transfer.cargo.import.submit')
+              }}</el-button>
             </div>
           </div>
           <el-form :inline="true" label-width="auto" class="query-form">
@@ -135,6 +137,7 @@
               <el-radio-group v-model="importSource">
                 <el-radio-button value="single">{{ t('transfer.cargo.import.source.single') }}</el-radio-button>
                 <el-radio-button value="multi">{{ t('transfer.cargo.import.source.multi') }}</el-radio-button>
+                <el-radio-button value="crates">{{ t('transfer.cargo.import.source.crates') }}</el-radio-button>
               </el-radio-group>
               <span class="field-hint">{{ t('transfer.cargo.import.sourceHint') }}</span>
             </el-form-item>
@@ -174,7 +177,16 @@
           </el-alert>
 
           <FilePicker
-            v-if="importSource === 'single'"
+            v-if="importSource === 'crates'"
+            accept=".crate"
+            multiple
+            :label="t('transfer.cargo.import.cratesLabel')"
+            :placeholder="t('transfer.cargo.import.cratesPlaceholder')"
+            :summary="crateFilesSummary"
+            @change="onCrateFiles"
+          />
+          <FilePicker
+            v-else-if="importSource === 'single'"
             accept=".zip"
             :label="t('transfer.cargo.import.pickBundle')"
             :placeholder="t('transfer.cargo.import.pickBundlePlaceholder')"
@@ -213,6 +225,12 @@
             :title="uploadHint"
             class="result-block"
           />
+          <el-alert v-if="crateImportJob" type="success" :closable="false" show-icon class="result-block">
+            <template #title>
+              {{ t('transfer.cargo.import.cratesQueued', { id: crateImportJob.id, status: labelOf(JobStatusOptions, crateImportJob.status) }) }}
+            </template>
+            <el-button link type="primary" @click="refreshCrateImportJob">{{ t('transfer.cargo.import.refreshJob') }}</el-button>
+          </el-alert>
           <el-alert v-if="importJob" type="success" :closable="false" show-icon class="result-block">
             <template #title>
               {{ t('transfer.cargo.import.chunkDone', { id: importJob.id, status: labelOf(JobStatusOptions, importJob.status) }) }}
@@ -249,6 +267,9 @@
               <p>{{ t('transfer.cargo.pack.hint') }}</p>
             </div>
             <div class="toolbar-actions">
+              <el-button :icon="'Files'" :loading="packingTask" :disabled="!packFiles.length" @click="packInBackground">
+                {{ t('transfer.cargo.pack.taskSubmit', { n: packFiles.length }) }}
+              </el-button>
               <el-button type="primary" :icon="'Box'" :loading="packing" :disabled="!packFiles.length" @click="pack">
                 {{ t('transfer.cargo.pack.submit', { n: packFiles.length }) }}
               </el-button>
@@ -291,6 +312,31 @@
               <el-table-column prop="reason" :label="t('transfer.cargo.pack.column.reason')" min-width="220" />
             </el-table>
           </div>
+          <div v-if="packTask" class="result-block">
+            <el-alert
+              :type="packTaskType"
+              :closable="false"
+              show-icon
+              :title="packTaskTitle"
+            />
+            <div class="form-actions">
+              <el-button link type="primary" :disabled="packTask.status === 3 || packTask.status === 4" @click="refreshPackTask">
+                {{ t('transfer.cargo.pack.taskRefresh') }}
+              </el-button>
+              <el-button
+                v-if="packTask.status === 3"
+                link
+                type="primary"
+                @click="downloadPackTask"
+              >
+                {{ t('transfer.cargo.pack.taskDownload') }}
+              </el-button>
+            </div>
+            <el-table v-if="packTaskSkippedRows.length" :data="packTaskSkippedRows" size="small" border>
+              <el-table-column prop="name" :label="t('transfer.cargo.pack.taskColumn.file')" min-width="220" />
+              <el-table-column prop="reason" :label="t('transfer.cargo.pack.taskColumn.reason')" min-width="220" />
+            </el-table>
+          </div>
         </el-tab-pane>
       </el-tabs>
     </el-card>
@@ -303,12 +349,16 @@ import { useI18n } from 'vue-i18n';
 import PanelHeading from '@/components/PanelHeading.vue';
 import FilePicker from '@/components/FilePicker.vue';
 import {
+  createCargoBundlePackTask,
   createCargoExportTask,
+  downloadCargoBundlePackTask,
   downloadCargoExportArtifact,
   downloadCargoExportTask,
   exportCargoBundle,
+  fetchCargoBundlePackTask,
   fetchCargoExportTask,
   importCargoBundle,
+  importCargoCrates,
   importCargoMultiVolume,
   packCargoBundle
 } from '@/api/cargo';
@@ -357,6 +407,10 @@ const registryCode = ref('');
 const exporting = ref(false);
 const importing = ref(false);
 const packing = ref(false);
+/** 后台打包任务的加载态。 */
+const packingTask = ref(false);
+/** 后台打包任务视图；任务成功后可下载产物。 */
+const packTask = ref<JobResponse | null>(null);
 const creatingTask = ref(false);
 const exportForm = reactive({
   packageName: '',
@@ -373,12 +427,16 @@ const packDirectory = ref('');
 /** 目录选择时的文件总数与其中 .crate 数量。 */
 const packDirectorySkipped = ref<{ total: number; kept: number } | null>(null);
 const selectedFile = ref<File | null>(null);
+/** 散装 .crate 批量导入的待导入文件。 */
+const crateFiles = ref<File[]>([]);
+/** 散装导入任务句柄。 */
+const crateImportJob = ref<JobResponse | null>(null);
 /** 多卷导入的卷清单文件。 */
 const manifestFile = ref<File | null>(null);
 /** 多卷导入的卷文件，顺序必须与清单一致。 */
 const volumeFiles = ref<File[]>([]);
 /** 包类型：single 为单卷 zip（支持分片续传），multi 为卷清单加全部卷。 */
-const importSource = ref<'single' | 'multi'>('single');
+const importSource = ref<'single' | 'multi' | 'crates'>('single');
 /** 上传方式：auto 按文件大小自动选择，chunk 强制分片，direct 强制单次直传。 */
 const importMode = ref<'auto' | 'chunk' | 'direct'>('auto');
 const resumeUploadId = ref('');
@@ -480,6 +538,64 @@ const packReportRows = computed(() =>
       : { name: item, reason: '' };
   })
 );
+
+/** 后台打包任务结果：只解析产物名、体积与跳过明细。 */
+function packTaskResultOf(row: JobResponse): { fileName: string; sizeBytes: number; skippedFiles: string[] } | null {
+  if (!row.resultJson) {
+    return null;
+  }
+  try {
+    const parsed = JSON.parse(row.resultJson) as { fileName?: string; sizeBytes?: number; skippedFiles?: string[] };
+    return {
+      fileName: parsed.fileName ?? '',
+      sizeBytes: Number(parsed.sizeBytes ?? 0),
+      skippedFiles: parsed.skippedFiles ?? []
+    };
+  } catch {
+    return null;
+  }
+}
+
+/** 后台打包任务提示条的类型。 */
+const packTaskType = computed<'success' | 'warning' | 'error' | 'info'>(() => {
+  const status = Number(packTask.value?.status ?? 0);
+  if (status === 3) {
+    return 'success';
+  }
+  if (status === 4 || status === 5) {
+    return 'error';
+  }
+  return 'info';
+});
+
+/** 后台打包任务提示条文案。 */
+const packTaskTitle = computed(() => {
+  const row = packTask.value;
+  if (!row) {
+    return '';
+  }
+  const status = Number(row.status);
+  if (status === 4 || status === 5) {
+    return t('transfer.cargo.pack.taskFailed', { id: row.id });
+  }
+  if (status !== 3) {
+    return t('transfer.cargo.pack.taskCreated', { id: row.id });
+  }
+  const result = packTaskResultOf(row);
+  return t('transfer.cargo.pack.taskDone', {
+    fileName: result?.fileName || `cargo-export-${row.id}.zip`,
+    size: formatBytes(result?.sizeBytes ?? 0)
+  });
+});
+
+/** 后台打包任务的跳过明细，按「文件名: 原因」拆成两列。 */
+const packTaskSkippedRows = computed(() => {
+  const files = packTask.value ? packTaskResultOf(packTask.value)?.skippedFiles ?? [] : [];
+  return files.map((item) => {
+    const index = item.indexOf(': ');
+    return index > 0 ? { name: item.slice(0, index), reason: item.slice(index + 2) } : { name: item, reason: '' };
+  });
+});
 
 /** 解析导出任务结果中的产物列表。 */
 function artifactsOf(row: JobResponse): CargoExportArtifact[] {
@@ -669,10 +785,57 @@ function directoryOf(file: File | undefined): string {
   return relative.split('/')[0] || '';
 }
 
+/** 散装 crate 文件摘要。 */
+const crateFilesSummary = computed(() => {
+  if (!crateFiles.value.length) {
+    return '';
+  }
+  const totalBytes = crateFiles.value.reduce((sum, file) => sum + file.size, 0);
+  return t('transfer.cargo.pack.selected', { n: crateFiles.value.length, size: formatBytes(totalBytes) });
+});
+
+/** 选择散装 crate 文件。 */
+function onCrateFiles(files: File[]): void {
+  crateFiles.value = files;
+  crateImportJob.value = null;
+  importResult.value = null;
+}
+
+/** 提交散装 crate 批量导入任务，返回任务号后由任务中心执行。 */
+async function importCrates(): Promise<void> {
+  if (!registryCode.value) {
+    ElMessage.warning(t('transfer.cargo.msg.repositoryRequired'));
+    return;
+  }
+  if (!crateFiles.value.length) {
+    ElMessage.warning(t('transfer.cargo.msg.cratesRequired'));
+    return;
+  }
+  importing.value = true;
+  try {
+    crateImportJob.value = await importCargoCrates(registryCode.value, crateFiles.value);
+    ElMessage.success(t('transfer.cargo.msg.cratesQueued', { id: crateImportJob.value.id }));
+  } finally {
+    importing.value = false;
+  }
+}
+
+/** 刷新散装导入任务状态。 */
+async function refreshCrateImportJob(): Promise<void> {
+  if (!crateImportJob.value) {
+    return;
+  }
+  crateImportJob.value = await fetchJob(crateImportJob.value.id);
+}
+
 /** 导入仓库包。 */
 async function importBundle(): Promise<void> {
   if (!registryCode.value) {
     ElMessage.warning(t('transfer.cargo.msg.repositoryRequired'));
+    return;
+  }
+  if (importSource.value === 'crates') {
+    await importCrates();
     return;
   }
   if (importSource.value === 'multi') {
@@ -798,6 +961,35 @@ async function refreshImportJob(): Promise<void> {
     return;
   }
   importJob.value = await fetchJob(importJob.value.id);
+}
+
+/** 后台打包：文件暂存后立即返回任务号，产物从任务行下载。 */
+async function packInBackground(): Promise<void> {
+  packingTask.value = true;
+  try {
+    packTask.value = await createCargoBundlePackTask(packFiles.value);
+    ElMessage.success(t('transfer.cargo.pack.taskCreated', { id: packTask.value.id }));
+  } finally {
+    packingTask.value = false;
+  }
+}
+
+/** 刷新后台打包任务状态。 */
+async function refreshPackTask(): Promise<void> {
+  if (!packTask.value) {
+    return;
+  }
+  packTask.value = await fetchCargoBundlePackTask(packTask.value.id);
+}
+
+/** 下载后台打包产物，文件名取任务结果。 */
+async function downloadPackTask(): Promise<void> {
+  const row = packTask.value;
+  if (!row) {
+    return;
+  }
+  const fileName = packTaskResultOf(row)?.fileName || `cargo-export-${row.id}.zip`;
+  await downloadCargoBundlePackTask(row.id, fileName);
 }
 
 /** 打包本地 crate；服务端跳过的文件在结果区列出。 */
