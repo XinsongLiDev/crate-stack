@@ -16,6 +16,7 @@ use chrono::{DateTime, FixedOffset, Local, NaiveDate, Utc};
 use chrono_tz::Tz as IanaTimeZone;
 use flate2::Compression;
 use flate2::write::GzEncoder;
+use rsp_config::model::parse_fixed_offset;
 use rsp_config::{LogFormat, LogTimezone, LoggingConfig};
 use tracing_subscriber::Layer as _;
 use tracing_subscriber::Registry;
@@ -41,7 +42,7 @@ fn configured_now(zone: &LogTimezone) -> DateTime<FixedOffset> {
     let offset = match zone.as_str().to_ascii_lowercase().as_str() {
         "utc" => Some(0),
         "local" => None,
-        value => parse_fixed_offset_public(value),
+        value => parse_fixed_offset(value),
     };
     if let Some(seconds) = offset {
         let fixed =
@@ -67,41 +68,6 @@ impl tracing_subscriber::fmt::time::FormatTime for ConfiguredTimer {
         // RFC 3339 带时区偏移，跨时区采集时可还原绝对时刻。
         write!(writer, "{}", self.now().to_rfc3339())
     }
-}
-
-/// 从公共配置值解析固定偏移；与 rsp-config 的私有解析器保持一致。
-fn parse_fixed_offset_public(value: &str) -> Option<i32> {
-    let bytes = value.as_bytes();
-    if bytes.len() < 5 || !matches!(bytes[0], b'+' | b'-') {
-        return None;
-    }
-    let sign = if bytes[0] == b'-' { -1 } else { 1 };
-    let (hour_part, minute_part) = match value.get(1..)?.split_once(':') {
-        Some(parts) => {
-            if parts.0.len() != 2 || parts.1.len() != 2 {
-                return None;
-            }
-            parts
-        }
-        None => {
-            let rest = value.get(1..)?;
-            if rest.len() != 4 {
-                return None;
-            }
-            (&rest[..2], &rest[2..])
-        }
-    };
-    if !hour_part.bytes().all(|b| b.is_ascii_digit())
-        || !minute_part.bytes().all(|b| b.is_ascii_digit())
-    {
-        return None;
-    }
-    let hours: i32 = hour_part.parse().ok()?;
-    let minutes: i32 = minute_part.parse().ok()?;
-    if hours > 23 || minutes > 59 {
-        return None;
-    }
-    Some(sign * (hours * 3600 + minutes * 60))
 }
 
 type BoxedLayer = Box<dyn tracing_subscriber::Layer<Registry> + Send + Sync>;

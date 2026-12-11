@@ -161,7 +161,9 @@ impl fmt::Display for LogTimezone {
 }
 
 /// 解析 `+HH:MM` / `-HH:MM` / `+HHMM` 形式的固定 UTC 偏移（范围 -23:59..+23:59）。
-fn parse_fixed_offset(value: &str) -> Option<i32> {
+///
+/// 供 `rsp-infra` 的日志时区复用，避免同一份解析规则存在两份实现。
+pub fn parse_fixed_offset(value: &str) -> Option<i32> {
     let bytes = value.as_bytes();
     if bytes.len() < 5 || !matches!(bytes[0], b'+' | b'-') {
         return None;
