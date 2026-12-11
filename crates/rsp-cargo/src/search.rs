@@ -1,8 +1,9 @@
 //! Cargo registry 检索：`/api/v1/crates` 与 `/versions`。
 //!
 //! 先按条件取有界 crate 名称，再只加载这些 crate 的版本，
-//! 版本选择复用 `crate::version` 的 SemVer 规则。代理检索只查 `source = 4` 的缓存记录，
-//! 本地检索反之排除代理缓存，避免 hosted 与代理缓存互相泄漏。
+//! 版本选择复用 `crate::version` 的 SemVer 规则。代理检索只查 `source = 4` 的缓存记录；
+//! 本地检索在开启索引合并时按「本地 + 代理缓存」的合并口径检索，与稀疏索引保持一致，
+//! 关闭合并时才排除代理缓存行，避免 hosted 与代理缓存互相泄漏。
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -15,6 +16,7 @@ use rsp_infra::entity::crate_version;
 use rsp_platform::search::{
     CARGO_PROXY_SEARCH, CARGO_SEARCH, CRATE_VERSIONS, SearchCache, cache_key, key_part,
 };
+use sea_orm::sea_query::{Expr, Func, LikeExpr, Value};
 use sea_orm::{
     ColumnTrait, DatabaseConnection, EntityTrait, ExprTrait, FromQueryResult, PaginatorTrait,
     QueryFilter, QueryOrder, QuerySelect, Statement,
@@ -26,6 +28,73 @@ use crate::version::compare_ascending;
 
 /// 代理缓存版本来源编码。
 const SOURCE_PROXY_CACHE: i32 = 4;
+
+/// `LIKE` 转义字符。取 `!` 而不是反斜杠：PostgreSQL 的字符串字面量里反斜杠需要
+/// `E'\'` 前缀，SQLite 不支持该前缀，`!` 在两种后端都是普通字符。
+const LIKE_ESCAPE_CHAR: char = '!';
+
+/// 把关键字转成含转义字符的 `LIKE` 模式，`%` 与 `_` 按字面量匹配。
+///
+/// 未转义时 `?q=%` 会命中全部记录、`?q=_` 会命中任意单字符，与 crates.io 的检索语义不一致。
+fn like_pattern(keyword: &str) -> String {
+    let mut escaped = String::with_capacity(keyword.len() + 2);
+    escaped.push('%');
+    for character in keyword.chars() {
+        if character == LIKE_ESCAPE_CHAR || character == '%' || character == '_' {
+            escaped.push(LIKE_ESCAPE_CHAR);
+        }
+        escaped.push(character);
+    }
+    escaped.push('%');
+    escaped
+}
+
+/// 构造大小写不敏感的 `LIKE` 条件。
+///
+/// 两侧都走 `LOWER`：PostgreSQL 的 `LIKE` 区分大小写、SQLite 的 `LIKE` 只对 ASCII
+/// 不区分，统一 `LOWER` 后两种后端语义一致。
+fn text_like(column: crate_version::Column, pattern: &str) -> Expr {
+    Expr::expr(Func::lower(Expr::col(column)))
+        .like(LikeExpr::new(pattern.to_owned()).escape(LIKE_ESCAPE_CHAR))
+}
+
+/// 检索关键字在名称、描述、关键词三列上取并集。
+fn keyword_condition(pattern: &str) -> Expr {
+    text_like(crate_version::Column::CrateName, pattern)
+        .or(text_like(crate_version::Column::Description, pattern))
+        .or(text_like(crate_version::Column::KeywordsJson, pattern))
+}
+
+/// 检索范围：决定 `source` 列的过滤口径。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SearchScope {
+    /// 只检索本地发布的版本，排除代理缓存行。
+    Local,
+    /// 只检索代理缓存行。
+    ProxyCache,
+    /// 本地发布与代理缓存合并，与稀疏索引的合并口径一致。
+    Merged,
+}
+
+impl SearchScope {
+    /// 缓存键里区分口径的标记。
+    fn cache_tag(self) -> &'static str {
+        match self {
+            Self::Local => "local",
+            Self::ProxyCache => "proxy",
+            Self::Merged => "merged",
+        }
+    }
+
+    /// 原生 SQL 的 `source` 过滤片段；`Merged` 不加过滤。
+    fn source_filter(self, placeholder: &str) -> Option<String> {
+        match self {
+            Self::Local => Some(format!("source <> {placeholder}")),
+            Self::ProxyCache => Some(format!("source = {placeholder}")),
+            Self::Merged => None,
+        }
+    }
+}
 
 /// `cargo search` 单条结果。
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -145,15 +214,28 @@ fn parse_text_list(raw: Option<&str>) -> Vec<String> {
 pub struct CargoSearchService {
     db: DatabaseConnection,
     cache: Arc<SearchCache>,
+    /// 与 [cargo.merge].proxy_index_enabled 对齐：开启时本地检索合并代理缓存行。
+    proxy_index_enabled: bool,
 }
 
 impl CargoSearchService {
-    /// 构造服务。
+    /// 构造服务；默认与稀疏索引一致，合并代理缓存行。
     pub fn new(db: DatabaseConnection, cache: Arc<SearchCache>) -> Self {
-        Self { db, cache }
+        Self {
+            db,
+            cache,
+            proxy_index_enabled: true,
+        }
     }
 
-    /// `GET .../api/v1/crates?q&per_page`：只检索本地（非代理缓存）版本。
+    /// 设置是否合并代理缓存行，取值必须与稀疏索引的合并开关一致。
+    pub fn with_proxy_index_enabled(mut self, enabled: bool) -> Self {
+        self.proxy_index_enabled = enabled;
+        self
+    }
+
+    /// `GET .../api/v1/crates?q&per_page`：检索范围随索引合并开关变化，
+    /// 开启时按「本地 + 代理缓存」合并口径，关闭时只检索本地版本。
     pub async fn search(
         &self,
         registry_code: &str,
@@ -162,16 +244,22 @@ impl CargoSearchService {
     ) -> Result<CargoSearchResponse, AppError> {
         let registry = normalize_registry_code(registry_code)?;
         let limit = normalize_limit(per_page, 10, 100);
+        let scope = if self.proxy_index_enabled {
+            SearchScope::Merged
+        } else {
+            SearchScope::Local
+        };
         let key = cache_key(&[
             Some(registry.clone()),
             key_part(query),
             Some(limit.to_string()),
+            Some(scope.cache_tag().to_owned()),
         ]);
         if let Some(cached) = self.cache.get::<CargoSearchResponse>(CARGO_SEARCH, &key) {
             return Ok((*cached).clone());
         }
         let response = self
-            .search_from_database(&registry, query, limit, false)
+            .search_from_database(&registry, query, limit, scope)
             .await?;
         self.cache
             .put(CARGO_SEARCH, &key, Arc::new(response.clone()));
@@ -199,7 +287,7 @@ impl CargoSearchService {
             return Ok((*cached).clone());
         }
         let response = self
-            .search_from_database(&registry, query, limit, true)
+            .search_from_database(&registry, query, limit, SearchScope::ProxyCache)
             .await?;
         self.cache
             .put(CARGO_PROXY_SEARCH, &key, Arc::new(response.clone()));
@@ -250,13 +338,12 @@ impl CargoSearchService {
             let registry = normalize_registry_code(code)?;
             query = query.filter(crate_version::Column::RegistryCode.eq(registry));
         }
-        if let Some(keyword) = keyword.map(str::trim).filter(|value| !value.is_empty()) {
-            let pattern = format!("%{}%", keyword.to_lowercase());
+        if let Some(keyword) = normalize_keyword(keyword) {
+            let pattern = like_pattern(&keyword);
             query = query.filter(
-                crate_version::Column::CrateName
-                    .like(&pattern)
-                    .or(crate_version::Column::CrateVersion.like(&pattern))
-                    .or(crate_version::Column::Sha256.like(&pattern)),
+                text_like(crate_version::Column::CrateName, &pattern)
+                    .or(text_like(crate_version::Column::CrateVersion, &pattern))
+                    .or(text_like(crate_version::Column::Sha256, &pattern)),
             );
         }
         let paginator = query.paginate(&self.db, safe_size);
@@ -274,7 +361,7 @@ impl CargoSearchService {
         registry: &str,
         query: Option<&str>,
         limit: i64,
-        proxy_only: bool,
+        scope: SearchScope,
     ) -> Result<CargoSearchResponse, AppError> {
         // 第一阶段只在数据库中取有界 crate 名称，避免把 registry 全部版本加载到内存后再分组。
         let mut name_query = crate_version::Entity::find()
@@ -284,15 +371,17 @@ impl CargoSearchService {
             .filter(crate_version::Column::RegistryCode.eq(registry))
             .order_by_asc(crate_version::Column::CrateName)
             .limit(limit as u64);
-        name_query = if proxy_only {
-            name_query.filter(crate_version::Column::Source.eq(SOURCE_PROXY_CACHE))
-        } else {
-            name_query.filter(crate_version::Column::Source.ne(SOURCE_PROXY_CACHE))
+        name_query = match scope {
+            SearchScope::ProxyCache => {
+                name_query.filter(crate_version::Column::Source.eq(SOURCE_PROXY_CACHE))
+            }
+            SearchScope::Local => {
+                name_query.filter(crate_version::Column::Source.ne(SOURCE_PROXY_CACHE))
+            }
+            SearchScope::Merged => name_query,
         };
-        if let Some(keyword) = query.map(str::trim).filter(|value| !value.is_empty()) {
-            name_query = name_query.filter(
-                crate_version::Column::CrateName.like(format!("%{}%", keyword.to_lowercase())),
-            );
+        if let Some(keyword) = normalize_keyword(query) {
+            name_query = name_query.filter(keyword_condition(&like_pattern(&keyword)));
         }
         let names: Vec<String> = name_query
             .into_tuple::<String>()
@@ -310,10 +399,14 @@ impl CargoSearchService {
         let mut version_query = crate_version::Entity::find()
             .filter(crate_version::Column::RegistryCode.eq(registry))
             .filter(crate_version::Column::CrateName.is_in(names.clone()));
-        version_query = if proxy_only {
-            version_query.filter(crate_version::Column::Source.eq(SOURCE_PROXY_CACHE))
-        } else {
-            version_query.filter(crate_version::Column::Source.ne(SOURCE_PROXY_CACHE))
+        version_query = match scope {
+            SearchScope::ProxyCache => {
+                version_query.filter(crate_version::Column::Source.eq(SOURCE_PROXY_CACHE))
+            }
+            SearchScope::Local => {
+                version_query.filter(crate_version::Column::Source.ne(SOURCE_PROXY_CACHE))
+            }
+            SearchScope::Merged => version_query,
         };
         let rows = version_query.all(&self.db).await.map_err(map_db_error)?;
         let mut grouped: BTreeMap<String, Vec<crate_version::Model>> = BTreeMap::new();
@@ -336,7 +429,7 @@ impl CargoSearchService {
             })
             .collect();
         let total = self
-            .count_distinct_crate_names(registry, query, proxy_only)
+            .count_distinct_crate_names(registry, query, scope)
             .await?;
         Ok(CargoSearchResponse {
             crates,
@@ -348,27 +441,37 @@ impl CargoSearchService {
         &self,
         registry: &str,
         query: Option<&str>,
-        proxy_only: bool,
+        scope: SearchScope,
     ) -> Result<i64, AppError> {
         // 原生 SQL 必须按方言生成占位符：PostgreSQL 用 $1，SQLite 用 ?。
+        // 每个占位符单独编号并单独绑定，避免 SQLite 下重复的 ? 需要重复绑定。
         let backend = self.db.get_database_backend();
-        let first = placeholder_of(backend, 1);
-        let second = placeholder_of(backend, 2);
-        let source_filter = if proxy_only {
-            format!("source = {second}")
-        } else {
-            format!("source <> {second}")
-        };
+        let mut index = 1;
+        let mut values: Vec<Value> = vec![registry.into()];
         let mut sql = format!(
-            "SELECT COUNT(DISTINCT crate_name) AS total FROM crate_version WHERE registry_code = {first} AND {source_filter}"
+            "SELECT COUNT(DISTINCT crate_name) AS total FROM crate_version WHERE registry_code = {}",
+            placeholder_of(backend, index)
         );
-        let mut values = vec![registry.into(), SOURCE_PROXY_CACHE.into()];
-        if let Some(keyword) = query.map(str::trim).filter(|value| !value.is_empty()) {
-            sql.push_str(&format!(
-                " AND crate_name LIKE {}",
-                placeholder_of(backend, 3)
-            ));
-            values.push(format!("%{}%", keyword.to_lowercase()).into());
+        index += 1;
+        if let Some(filter) = scope.source_filter(&placeholder_of(backend, index)) {
+            sql.push_str(" AND ");
+            sql.push_str(&filter);
+            values.push(SOURCE_PROXY_CACHE.into());
+            index += 1;
+        }
+        if let Some(keyword) = normalize_keyword(query) {
+            let pattern = like_pattern(&keyword);
+            let mut clauses = Vec::with_capacity(3);
+            for column in ["crate_name", "description", "keywords_json"] {
+                clauses.push(format!(
+                    "LOWER({column}) LIKE {} ESCAPE '{}'",
+                    placeholder_of(backend, index),
+                    LIKE_ESCAPE_CHAR
+                ));
+                values.push(pattern.clone().into());
+                index += 1;
+            }
+            sql.push_str(&format!(" AND ({})", clauses.join(" OR ")));
         }
         let statement = Statement::from_sql_and_values(backend, sql, values);
         let row = Total::find_by_statement(statement)
@@ -487,6 +590,17 @@ mod tests {
         ];
         let selected = select_search_entry(&rows).expect("应选中一条");
         assert_eq!(selected.crate_version, "0.2.0");
+    }
+
+    #[test]
+    fn like_pattern_escapes_wildcards() {
+        assert_eq!(like_pattern("serde"), "%serde%");
+        assert_eq!(like_pattern("100%"), "%100!%%");
+        assert_eq!(like_pattern("a_b"), "%a!_b%");
+        assert_eq!(like_pattern("a!b"), "%a!!b%");
+        // 转义后仍保留两侧通配，仅关键字内部按字面量匹配。
+        assert!(like_pattern("!").starts_with('%'));
+        assert!(like_pattern("!").ends_with('%'));
     }
 
     #[test]

@@ -144,6 +144,46 @@ async fn seed_version(database: &DatabaseConnection, crate_name: &str, version: 
     .id
 }
 
+/// 插入一条带 description 与 keywords 的本地版本记录。
+async fn seed_version_with_metadata(
+    database: &DatabaseConnection,
+    crate_name: &str,
+    version: &str,
+    description: Option<&str>,
+    keywords: Option<&str>,
+) {
+    let now = chrono::Utc::now().fixed_offset();
+    let keywords_json = keywords.map(|value| {
+        let items: Vec<&str> = value.split(',').map(str::trim).collect();
+        serde_json::to_string(&items).expect("keywords 序列化失败")
+    });
+    crate_version::Entity::insert(crate_version::ActiveModel {
+        registry_code: sea_orm::Set("hosted".to_owned()),
+        crate_name: sea_orm::Set(crate_name.to_owned()),
+        crate_display_name: sea_orm::Set(Some(crate_name.to_owned())),
+        crate_version: sea_orm::Set(version.to_owned()),
+        semver_key: sea_orm::Set(Some(version.to_owned())),
+        dependencies_json: sea_orm::Set("[]".to_owned()),
+        features_json: sea_orm::Set("{}".to_owned()),
+        description: sea_orm::Set(description.map(str::to_owned)),
+        keywords_json: sea_orm::Set(keywords_json),
+        yanked: sea_orm::Set(false),
+        size_bytes: sea_orm::Set(16),
+        sha256: sea_orm::Set("d".repeat(64)),
+        file_name: sea_orm::Set(format!("{crate_name}-{version}.crate")),
+        storage_path: sea_orm::Set(format!(
+            "cargo/hosted/hosted/{crate_name}/{version}/{crate_name}-{version}.crate"
+        )),
+        source: sea_orm::Set(1),
+        created_at: sea_orm::Set(now),
+        updated_at: sea_orm::Set(now),
+        ..Default::default()
+    })
+    .exec_without_returning(database)
+    .await
+    .expect("插入 crate 版本失败");
+}
+
 /// 插入一条代理缓存版本记录（source = 4）。
 async fn seed_proxy_version(database: &DatabaseConnection, crate_name: &str, version: &str) -> i64 {
     let now = chrono::Utc::now().fixed_offset();
@@ -590,8 +630,39 @@ async fn admin_cargo_user_rejects_duplicate_and_invalid_username() {
 }
 
 #[tokio::test]
-async fn search_lists_local_crates_and_excludes_proxy_cache() {
+async fn search_merges_proxy_cache_when_index_merge_enabled() {
     let Some((state, database)) = prepare().await else {
+        return;
+    };
+    seed_version(&database, "serde", "1.0.0").await;
+    seed_version(&database, "serde", "1.0.1").await;
+    seed_proxy_version(&database, "serde", "9.9.9").await;
+    let server = server(state);
+
+    // 索引合并开启（默认）：本地检索与稀疏索引同口径，代理缓存行参与检索。
+    let response = server.get("/api/cargo/hosted/api/v1/crates?q=ser").await;
+    response.assert_status_ok();
+    let body: Value = response.json();
+    assert_eq!(body["meta"]["total"], json!(1));
+    assert_eq!(body["crates"][0]["name"], json!("serde"));
+    assert_eq!(body["crates"][0]["max_version"], json!("9.9.9"));
+
+    let response = server
+        .get("/api/cargo/hosted/proxy-api/api/v1/crates?q=ser")
+        .await;
+    response.assert_status_ok();
+    let body: Value = response.json();
+    assert_eq!(body["crates"][0]["max_version"], json!("9.9.9"));
+}
+
+/// 关闭索引合并时，本地检索恢复为只查本地行，代理缓存行不参与。
+#[tokio::test]
+async fn search_excludes_proxy_cache_when_index_merge_disabled() {
+    let Some((state, database)) = prepare_with(|config| {
+        config.cargo.merge.proxy_index_enabled = false;
+    })
+    .await
+    else {
         return;
     };
     seed_version(&database, "serde", "1.0.0").await;
@@ -603,15 +674,99 @@ async fn search_lists_local_crates_and_excludes_proxy_cache() {
     response.assert_status_ok();
     let body: Value = response.json();
     assert_eq!(body["meta"]["total"], json!(1));
-    assert_eq!(body["crates"][0]["name"], json!("serde"));
     assert_eq!(body["crates"][0]["max_version"], json!("1.0.1"));
 
+    // 代理检索不受索引合并开关影响。
     let response = server
         .get("/api/cargo/hosted/proxy-api/api/v1/crates?q=ser")
         .await;
     response.assert_status_ok();
     let body: Value = response.json();
     assert_eq!(body["crates"][0]["max_version"], json!("9.9.9"));
+}
+
+/// 检索关键字里的 `%` 与 `_` 按字面量匹配，不再被当成 LIKE 通配符。
+#[tokio::test]
+async fn search_escapes_like_wildcards() {
+    let Some((state, database)) = prepare().await else {
+        return;
+    };
+    seed_version(&database, "serde", "1.0.0").await;
+    let server = server(state);
+
+    for keyword in ["%25", "_"] {
+        let response = server
+            .get(&format!("/api/cargo/hosted/api/v1/crates?q={keyword}"))
+            .await;
+        response.assert_status_ok();
+        let body: Value = response.json();
+        assert_eq!(
+            body["meta"]["total"],
+            json!(0),
+            "关键字 {keyword} 不应匹配任何 crate"
+        );
+        assert_eq!(body["crates"].as_array().map(Vec::len), Some(0));
+    }
+
+    // 版本列表接口同样转义。
+    let response = server.get("/api/cargo/hosted/versions?keyword=%25").await;
+    response.assert_status_ok();
+    let body: Value = response.json();
+    assert_eq!(body["data"]["total"], json!(0));
+}
+
+/// 检索同时命中 description 与 keywords。
+#[tokio::test]
+async fn search_matches_description_and_keywords() {
+    let Some((state, database)) = prepare().await else {
+        return;
+    };
+    seed_version_with_metadata(
+        &database,
+        "probe",
+        "0.1.0",
+        Some("retrieving random data"),
+        Some("rng, entropy"),
+    )
+    .await;
+    seed_version(&database, "serde", "1.0.0").await;
+    let server = server(state);
+
+    for keyword in ["random", "entropy"] {
+        let response = server
+            .get(&format!("/api/cargo/hosted/api/v1/crates?q={keyword}"))
+            .await;
+        response.assert_status_ok();
+        let body: Value = response.json();
+        assert_eq!(body["meta"]["total"], json!(1), "关键字 {keyword}");
+        assert_eq!(body["crates"][0]["name"], json!("probe"));
+    }
+}
+
+/// 查询串无法反序列化时返回 Cargo 原生错误体而不是纯文本 400。
+#[tokio::test]
+async fn search_rejects_malformed_query_with_cargo_error_body() {
+    let Some((state, _database)) = prepare().await else {
+        return;
+    };
+    let server = server(state);
+
+    let response = server
+        .get("/api/cargo/hosted/api/v1/crates?per_page=abc")
+        .await;
+    response.assert_status_bad_request();
+    let body: Value = response.json();
+    let detail = body["errors"][0]["detail"]
+        .as_str()
+        .expect("错误体必须含 errors[0].detail");
+    assert!(detail.contains("per_page"), "错误详情应指出字段: {detail}");
+
+    let response = server
+        .get("/api/cargo/hosted/proxy-api/api/v1/crates?per_page=abc")
+        .await;
+    response.assert_status_bad_request();
+    let body: Value = response.json();
+    assert!(body["errors"][0]["detail"].is_string());
 }
 
 #[tokio::test]

@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use axum::body::Body;
 use axum::extract::{Path, Query, State};
-use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use axum::{Extension, Json};
@@ -502,7 +502,16 @@ async fn download(
         .await
     {
         Ok(file) => {
-            crate_file_response(file.path, file.file_name, file.sha256, &headers, None).await
+            // 本地制品与代理缓存制品都是不可变内容（同一版本同一 SHA-256），
+            // 必须给出一致的强缓存语义，否则 Cargo 每次构建都要回源校验。
+            crate_file_response(
+                file.path,
+                file.file_name,
+                file.sha256,
+                &headers,
+                Some(IMMUTABLE_CACHE_CONTROL),
+            )
+            .await
         }
         Err(error)
             if error.code() == rsp_common::ErrorCode::CrateVersionNotFound
@@ -867,8 +876,12 @@ async fn remove_owners(
 async fn search(
     State(state): State<Arc<AppState>>,
     Path(registry_code): Path<String>,
-    Query(query): Query<SearchQuery>,
+    uri: Uri,
 ) -> Response {
+    let query = match parse_search_query(&uri) {
+        Ok(query) => query,
+        Err(error) => return cargo_error(error),
+    };
     let service = match search_service(&state) {
         Ok(service) => service,
         Err(error) => return cargo_error(error),
@@ -886,8 +899,13 @@ async fn search(
 async fn versions(
     State(state): State<Arc<AppState>>,
     Path(registry_code): Path<String>,
-    Query(query): Query<VersionQuery>,
+    uri: Uri,
 ) -> Result<Json<ApiResult<PageResult<CrateVersionView>>>, ApiError> {
+    let query = Query::<VersionQuery>::try_from_uri(&uri)
+        .map(|Query(query)| query)
+        .map_err(|error| {
+            ApiError::with_message(ErrorCode::ValidationFailed, query_error_message(&error))
+        })?;
     let service = search_service(&state).map_err(ApiError::from)?;
     let page = query.page.unwrap_or(1);
     let size = query.size.unwrap_or(20);
@@ -925,8 +943,12 @@ async fn proxy_config(
 async fn proxy_search(
     State(state): State<Arc<AppState>>,
     Path(registry_code): Path<String>,
-    Query(query): Query<SearchQuery>,
+    uri: Uri,
 ) -> Response {
+    let query = match parse_search_query(&uri) {
+        Ok(query) => query,
+        Err(error) => return cargo_error(error),
+    };
     let service = match search_service(&state) {
         Ok(service) => service,
         Err(error) => return cargo_error(error),
@@ -1018,7 +1040,22 @@ fn search_service(state: &AppState) -> Result<CargoSearchService, AppError> {
     Ok(CargoSearchService::new(
         state.require_database()?.clone(),
         std::sync::Arc::clone(state.search_cache()),
-    ))
+    )
+    .with_proxy_index_enabled(state.config().cargo.merge.proxy_index_enabled))
+}
+
+/// 解析 cargo search 查询串；失败时返回 Cargo 原生错误体而不是 axum 的纯文本。
+fn parse_search_query(uri: &Uri) -> Result<SearchQuery, AppError> {
+    Query::<SearchQuery>::try_from_uri(uri)
+        .map(|Query(query)| query)
+        .map_err(|error| {
+            AppError::with_message(ErrorCode::ValidationFailed, query_error_message(&error))
+        })
+}
+
+/// 把 axum 的查询串拒绝信息转成稳定的中文提示。
+fn query_error_message(error: &axum::extract::rejection::QueryRejection) -> String {
+    format!("查询参数无法解析：{}", error.body_text())
 }
 
 /// 构造代理 crate 下载服务。

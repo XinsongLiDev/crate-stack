@@ -50,6 +50,28 @@ Cargo 客户端看到的 `{version}` 只是协议侧占位名）。
 
 基址：`/api/cargo/{registryCode}`
 
+### crate 检索与索引实现约定
+
+实现位置：`crates/rsp-cargo/src/search.rs`（检索）、`crates/rsp-cargo/src/service.rs`（稀疏索引快照与缓存）、
+`crates/rsp-cargo/src/line.rs`（索引行生成）、`crates/rsp-api/src/routes/cargo.rs`（协议路由）。
+
+- **检索口径**：`GET /api/cargo/{registryCode}/api/v1/crates?q=` 在 `[cargo.merge].proxy_index_enabled = true`（默认）时
+  按「本地 + 代理缓存」合并口径检索，与 sparse index 输出保持一致；该开关为 `false` 时只查本地行（`source != 4`）。
+  代理检索 `GET /api/cargo/{registryCode}/proxy-api/api/v1/crates?q=` 始终只查代理缓存行（`source = 4`），不受开关影响。
+- **匹配范围**：`crate_name`、`description`、`keywords_json` 三列，均为大小写不敏感的包含匹配（SQL 侧统一 `LOWER()`）。
+  管理端版本列表 `GET /api/cargo/{registryCode}/versions?keyword=` 匹配 `crate_name`、`crate_version`、`sha256` 三列。
+- **通配符转义**：关键字里的 `%`、`_` 与转义字符 `!` 一律按字面量匹配（`LIKE ... ESCAPE '!'`），
+  因此 `?q=%` 只匹配名称里真的含百分号的 crate，不再返回全量。列表与 `meta.total` 使用同一套转义规则。
+- **分页**：`per_page` 缺省 10、上下限归一化到 `1..=100`；`page`/`size` 仅管理端版本列表使用。
+- **错误体**：查询串无法反序列化（如 `?per_page=abc`）返回 `400` + Cargo 原生错误体
+  `{"errors":[{"detail":"查询参数无法解析：…"}]}`，不再由框架渲染 `text/plain`；管理端版本列表返回统一响应体 + `VALIDATION_FAILED`。
+- **索引行 `pubtime`**：来自 `crate_version.published_at`。本地发布写入发布时刻，代理缓存写入落库时刻，
+  重建索引与离线包导入缺失该值时为 `NULL` 且不输出 `pubtime` 字段。
+  输出格式固定为 UTC 的 `%Y-%m-%dT%H:%M:%SZ`（例如 `2026-01-02T03:04:05Z`）：cargo 用 `strptime` 解析该字段，
+  RFC 3339 的 `+00:00` 偏移会让它整行解析失败并把该版本判为无效（表现为 `cargo info` 找不到 crate）。
+- **下载缓存语义**：本地制品与代理缓存制品都返回 `Cache-Control: public, max-age=31536000, immutable`，
+  同一版本同一 SHA-256 属不可变内容，两类来源不再有差异。
+
 ## CargoRepositoryBundleController
 
 基址：`/api/cargo-repositories`

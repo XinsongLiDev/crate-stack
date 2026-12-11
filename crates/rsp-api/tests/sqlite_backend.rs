@@ -287,7 +287,8 @@ async fn cargo_search_counts_on_sqlite() {
     let body: Value = response.json();
     assert_eq!(body["meta"]["total"], json!(1));
     assert_eq!(body["crates"][0]["name"], json!("serde"));
-    assert_eq!(body["crates"][0]["max_version"], json!("1.0.1"));
+    // 索引合并开启时与稀疏索引同口径，代理缓存行参与检索。
+    assert_eq!(body["crates"][0]["max_version"], json!("9.9.9"));
 
     let proxied = server
         .get("/api/cargo/hosted/proxy-api/api/v1/crates?q=ser")
