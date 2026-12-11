@@ -1,11 +1,12 @@
-//! Webhook 请求签名：基于 `sha2` 手写 HMAC-SHA256（RFC 2104）。
+//! Webhook 请求签名：标准 HMAC-SHA256（RFC 2104，hmac crate）。
 //!
-//! 仓库离线环境无法新增 `hmac` 依赖，签名只用已有的 `sha2` 与 `hex` 实现，
-//! 算法与标准 HMAC-SHA256 完全一致：`HMAC(K, m) = H((K' ^ opad) || H((K' ^ ipad) || m))`。
+//! 签名串为 HMAC(K, "{timestamp}.{body}")，结果以 sha256=<hex> 放进 X-RSP-Signature
+//! 请求头，接收方用同一密钥重算后做常量时间比较即可校验。
 
-use sha2::{Digest, Sha256};
+use hmac::{Hmac, Mac};
+use sha2::Sha256;
 
-/// 签名算法前缀，与 `X-RSP-Signature` 请求头一起使用。
+/// 签名算法前缀，与 X-RSP-Signature 请求头一起使用。
 pub const SIGNATURE_PREFIX: &str = "sha256=";
 /// 签名请求头名称。
 pub const SIGNATURE_HEADER: &str = "X-RSP-Signature";
@@ -16,38 +17,15 @@ pub const DELIVERY_HEADER: &str = "X-RSP-Delivery";
 /// 事件时间戳请求头名称。
 pub const TIMESTAMP_HEADER: &str = "X-RSP-Timestamp";
 
-/// SHA-256 分组长度。
-const BLOCK_SIZE: usize = 64;
-
 /// 计算 HMAC-SHA256，返回小写十六进制串（不带前缀）。
 pub fn hmac_sha256_hex(secret: &[u8], message: &[u8]) -> String {
-    let mut key = [0u8; BLOCK_SIZE];
-    if secret.len() > BLOCK_SIZE {
-        let digest = Sha256::digest(secret);
-        key[..digest.len()].copy_from_slice(&digest);
-    } else {
-        key[..secret.len()].copy_from_slice(secret);
-    }
-
-    let mut inner_pad = [0x36u8; BLOCK_SIZE];
-    let mut outer_pad = [0x5cu8; BLOCK_SIZE];
-    for index in 0..BLOCK_SIZE {
-        inner_pad[index] ^= key[index];
-        outer_pad[index] ^= key[index];
-    }
-
-    let mut inner = Sha256::new();
-    inner.update(inner_pad);
-    inner.update(message);
-    let inner_digest = inner.finalize();
-
-    let mut outer = Sha256::new();
-    outer.update(outer_pad);
-    outer.update(inner_digest);
-    hex::encode(outer.finalize())
+    // Hmac<Sha256> 的密钥长度无上限，new_from_slice 不会返回 InvalidLength。
+    let mut mac = Hmac::<Sha256>::new_from_slice(secret).expect("Hmac<Sha256> 接受任意长度密钥");
+    mac.update(message);
+    hex::encode(mac.finalize().into_bytes())
 }
 
-/// 生成 `X-RSP-Signature` 取值：`sha256=<hex>`。
+/// 生成 X-RSP-Signature 取值：sha256=<hex>。
 pub fn signature_header(secret: &str, timestamp: &str, body: &str) -> String {
     let payload = format!("{timestamp}.{body}");
     format!(
@@ -59,8 +37,9 @@ pub fn signature_header(secret: &str, timestamp: &str, body: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sha2::Digest;
 
-    /// RFC 4231 测试向量 1 与 2，用来确认手写实现与标准 HMAC-SHA256 一致。
+    /// RFC 4231 测试向量 1、2、3，用来确认签名结果与标准 HMAC-SHA256 一致。
     #[test]
     fn matches_rfc4231_vectors() {
         let key = [0x0bu8; 20];
@@ -100,7 +79,7 @@ mod tests {
         );
     }
 
-    /// 签名头带 `sha256=` 前缀，且对时间戳敏感。
+    /// 签名头带 sha256= 前缀，且对时间戳敏感。
     #[test]
     fn signature_header_binds_timestamp() {
         let first = signature_header("secret-secret-1234", "1700000000", "{\"a\":1}");
