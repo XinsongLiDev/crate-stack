@@ -57,6 +57,10 @@ const SKIP_METADATA_UNREADABLE: &str = "crate 包内 Cargo.toml 无法解析，�
 const SKIP_METADATA_MISMATCH: &str = "crate 包元数据与 manifest 声明不一致，已跳过";
 /// 跳过原因：同版本已存在但内容不同。
 const SKIP_CONTENT_CONFLICT: &str = "同版本已存在且内容不同，保留本地版本";
+/// 跳过原因：散装导入的文件不是 .crate。
+const SKIP_NOT_CRATE_FILE: &str = "不是 .crate 文件，已跳过";
+/// 跳过原因：散装导入的文件名与 crate 元数据不一致。
+const SKIP_FILE_NAME_MISMATCH: &str = "文件名与 crate 包元数据不一致，已跳过";
 
 /// 导入时被跳过的元数据条目（manifest 声明但缺少文件）。
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -466,6 +470,75 @@ impl CargoRepositoryImportService {
             manifest: merged,
             crates_by_path,
             checksums,
+            entries: Vec::new(),
+        };
+        self.import_prepared(parsed, prepared, skipped_entries, registry_code)
+            .await
+    }
+
+    /// 从磁盘上的一组散装 .crate 文件批量导入，省去「先打包 zip 再上传导入」的往返。
+    ///
+    /// 与 `import_bundle_from_path` 的差别只在「文件怎么来」：这里没有 zip 与
+    /// manifest/checksums 三元组，因此先对每个文件算 SHA-256 与字节数、读包内
+    /// `Cargo.toml` 校验名称与版本，再据此合成一份与离线包等价的清单，最后复用
+    /// `import_prepared` 完成去重、入库与完整性分析。
+    ///
+    /// `files` 的元素是「上传时的原始文件名」与「已落盘的临时路径」。非 `.crate`、
+    /// 元数据不可读、文件名与元数据不一致、同批重复版本的文件会被跳过并记入
+    /// `skipped_entries`；`allow_partial = false` 时前三种情况直接报错。
+    pub async fn import_crates_from_paths(
+        &self,
+        registry_code: &str,
+        files: Vec<(String, PathBuf)>,
+    ) -> Result<ArtifactImportResponse, AppError> {
+        if files.is_empty() {
+            return Err(AppError::new(ErrorCode::UploadFileEmpty));
+        }
+        let registry = resolve_registry_code(registry_code, "")?;
+        let declared_bytes = {
+            let files = files.clone();
+            tokio::task::spawn_blocking(move || {
+                files.iter().fold(0_i64, |sum, (_, path)| {
+                    let size = std::fs::metadata(path)
+                        .map(|metadata| metadata.len())
+                        .unwrap_or(0);
+                    sum.saturating_add(i64::try_from(size).unwrap_or(i64::MAX))
+                })
+            })
+            .await
+            .map_err(join_error)?
+        };
+        self.ensure_capacity(declared_bytes).await?;
+        let (prepared, skipped_entries) = {
+            let storage = self.storage.clone();
+            let registry = registry.clone();
+            let strict = !self.config.allow_partial;
+            tokio::task::spawn_blocking(move || {
+                let mut skipped = Vec::new();
+                let prepared =
+                    prepare_crates_from_paths(&storage, &registry, files, &mut skipped, strict)?;
+                Ok::<_, AppError>((prepared, skipped))
+            })
+            .await
+            .map_err(join_error)??
+        };
+        let mut manifest = CargoRepositoryBundleManifest {
+            format: CARGO_REPOSITORY_V2_FORMAT.to_owned(),
+            repository_code: registry,
+            created_at: Utc::now().fixed_offset(),
+            crates: Vec::new(),
+        };
+        let mut crates_by_path: BTreeMap<String, CargoRepositoryBundleCrate> = BTreeMap::new();
+        for item in &prepared {
+            crates_by_path
+                .entry(item.declared.path.clone())
+                .or_insert_with(|| item.declared.clone());
+        }
+        manifest.crates = crates_by_path.values().cloned().collect();
+        let parsed = ParsedBundle {
+            manifest,
+            crates_by_path,
+            checksums: BTreeMap::new(),
             entries: Vec::new(),
         };
         self.import_prepared(parsed, prepared, skipped_entries, registry_code)
@@ -1242,6 +1315,115 @@ fn extract_crates<R: Read + Seek>(
         });
     }
     Ok(prepared)
+}
+
+/// 校验散装 .crate 文件并落盘，产出与 zip 导入等价的 `PreparedCrate` 列表。
+///
+/// 校验规则与 `bundle::pack_bundle_inner` 保持一致：必须是 `.crate`、包内元数据可解析、
+/// 文件名等于 `{name}-{version}.crate`、同批不允许重复版本。异常条目在非严格模式下
+/// 记入 `skipped` 并继续，严格模式下直接返回错误。
+fn prepare_crates_from_paths(
+    storage: &LocalStorage,
+    registry: &str,
+    files: Vec<(String, PathBuf)>,
+    skipped: &mut Vec<CargoImportSkippedEntry>,
+    strict: bool,
+) -> Result<Vec<PreparedCrate>, AppError> {
+    let mut prepared = Vec::new();
+    let mut identities: BTreeSet<String> = BTreeSet::new();
+    for (original_name, uploaded_path) in files {
+        let file_name = safe_filename(Some(original_name.as_str()));
+        if !file_name.to_ascii_lowercase().ends_with(".crate") {
+            let error = AppError::new(ErrorCode::CrateFileSuffixInvalid);
+            if strict {
+                return Err(error);
+            }
+            push_skipped(skipped, &original_name, None, SKIP_NOT_CRATE_FILE);
+            remove_uploaded_file(&uploaded_path);
+            continue;
+        }
+        let (size_bytes, sha256) = file_digest(&uploaded_path)?;
+        let metadata = match read_metadata(&uploaded_path) {
+            Ok(value) => value,
+            Err(error) => {
+                if strict {
+                    return Err(error);
+                }
+                tracing::warn!(file = %original_name, error = %error.message(), "Cargo 散装导入跳过元数据不可读的文件");
+                push_skipped(skipped, &original_name, None, SKIP_METADATA_UNREADABLE);
+                remove_uploaded_file(&uploaded_path);
+                continue;
+            }
+        };
+        let expected_base = format!("{}-{}", metadata.name, metadata.version);
+        let actual_base = file_name
+            .strip_suffix(".crate")
+            .or_else(|| file_name.strip_suffix(".CRATE"))
+            .unwrap_or(file_name.as_str());
+        if !actual_base.eq_ignore_ascii_case(&expected_base) {
+            let error = AppError::with_message(
+                ErrorCode::CargoRepositoryPackFileInvalid,
+                format!("{original_name}: 文件名应为 {expected_base}.crate"),
+            );
+            if strict {
+                return Err(error);
+            }
+            push_skipped(skipped, &original_name, None, SKIP_FILE_NAME_MISMATCH);
+            remove_uploaded_file(&uploaded_path);
+            continue;
+        }
+        let identity = format!("{}\u{0}{}", metadata.name, metadata.version);
+        if !identities.insert(identity) {
+            let error = AppError::with_message(
+                ErrorCode::CargoRepositoryZipDuplicateEntry,
+                format!(
+                    "{original_name}: 与已有条目重复（{} {}）",
+                    metadata.name, metadata.version
+                ),
+            );
+            if strict {
+                return Err(error);
+            }
+            push_skipped(skipped, &original_name, None, SKIP_DUPLICATE_ENTRY);
+            remove_uploaded_file(&uploaded_path);
+            continue;
+        }
+        let declared = CargoRepositoryBundleCrate {
+            path: expected_bundle_path(&metadata.name, &metadata.version, &file_name),
+            name: metadata.name.clone(),
+            version: metadata.version.clone(),
+            file_name: file_name.clone(),
+            size_bytes,
+            sha256: sha256.to_ascii_lowercase(),
+        };
+        let relative_path = format!(
+            "cargo/{registry}/imports/{}-{file_name}",
+            uuid::Uuid::new_v4()
+        );
+        let stored = storage.save_file(Path::new(&relative_path), &uploaded_path)?;
+        remove_uploaded_file(&uploaded_path);
+        prepared.push(PreparedCrate {
+            version_key: version_key(registry, &declared.name, &declared.version),
+            declared,
+            metadata,
+            relative_path: relative_path.clone(),
+            storage_path: relative_path,
+            file_name,
+            sha256: stored.sha256.to_ascii_lowercase(),
+            size_bytes: stored.size as i64,
+            new_artifact: true,
+        });
+    }
+    Ok(prepared)
+}
+
+/// 删除 multipart 暂存的散装上传文件；失败只记日志，不影响导入结果。
+fn remove_uploaded_file(path: &Path) {
+    if let Err(error) = std::fs::remove_file(path)
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
+        tracing::warn!(path = %path.display(), error = %error, "清理散装导入临时文件失败");
+    }
 }
 
 /// 单事务写入一批 artifact 与 crate_version。
