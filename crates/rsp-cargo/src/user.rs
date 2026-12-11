@@ -170,7 +170,7 @@ impl CargoUserService {
 
     /// 校验 Cargo token，命中启用用户时返回用户名并按需刷新 last_used_at。
     ///
-    /// 兼容历史明文 token：命中后自动升级为摘要。
+    /// 库内只保存 SHA-256 摘要，比对按摘要进行。
     pub async fn authenticate(
         &self,
         raw_token: &str,
@@ -187,28 +187,8 @@ impl CargoUserService {
             .one(&self.db)
             .await
             .map_err(map_db_error)?;
-        let user = match found {
-            Some(user) => user,
-            None => {
-                let plain = Entity::find()
-                    .filter(Column::Token.eq(token))
-                    .filter(Column::Enabled.eq(true))
-                    .one(&self.db)
-                    .await
-                    .map_err(map_db_error)?;
-                let Some(user) = plain else {
-                    return Ok(None);
-                };
-                let active = cargo_user::ActiveModel {
-                    id: Set(user.id),
-                    token: Set(hashed),
-                    ..Default::default()
-                };
-                if let Err(error) = active.update(&self.db).await {
-                    tracing::warn!(error = %error, "升级明文 Cargo token 失败");
-                }
-                user
-            }
+        let Some(user) = found else {
+            return Ok(None);
         };
         if config.update_last_used_time {
             let now = Utc::now().fixed_offset();
