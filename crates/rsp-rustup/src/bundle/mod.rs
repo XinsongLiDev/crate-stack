@@ -12,21 +12,20 @@ use rsp_common::{AppError, ErrorCode};
 use crate::path::normalize_version;
 
 pub mod exporter;
+pub mod groups;
 pub mod importer;
 pub mod planner;
-pub mod presets;
 pub mod upload;
 
 pub use exporter::{ExportProgress, RustupRepositoryExportService};
+pub use groups::{
+    COMPONENT_GROUPS, ComponentGroup, MATRIX_WILDCARD, PLATFORM_GROUPS, PlatformGroup,
+};
 pub use importer::RustupRepositoryV2Importer;
 pub use planner::{
     DIST_CACHE_ROOT_PATH, RustupChannelPointerEntryRecord, RustupExportPrecheck,
     RustupReleaseCatalogEntryRecord, RustupRepositoryExportPlanner, SnapshotBundle,
     UPDATE_CACHE_ROOT_PATH, resolve_export_mode,
-};
-pub use presets::{
-    COMPONENT_PRESETS, ComponentPreset, PLATFORM_PRESETS, PRESET_WILDCARD, PlatformPreset,
-    expand_components, expand_platforms,
 };
 pub use upload::RustupMultiVolumeUploadService;
 
@@ -149,10 +148,6 @@ pub struct RustupVersionChainSelection {
     pub target_triples: Vec<String>,
     /// component 白名单。
     pub components: Vec<String>,
-    /// 平台组预设，展开后并入 `host_triples`。
-    pub platform_presets: Vec<String>,
-    /// 组件组预设，展开后并入 `components`。
-    pub component_presets: Vec<String>,
 }
 
 /// v2 包计数信息。
@@ -839,21 +834,19 @@ impl RustupVersionChainRule {
             host_triples: self.host_triples.iter().cloned().collect(),
             target_triples: self.target_triples.iter().cloned().collect(),
             components: self.components.iter().cloned().collect(),
-            platform_presets: Vec::new(),
-            component_presets: Vec::new(),
         }
     }
 }
 
 fn dimension_matches(allowed: &BTreeSet<String>, value: Option<&str>, ignore_blank: bool) -> bool {
-    if allowed.is_empty() || allowed.contains(presets::PRESET_WILDCARD) {
+    if allowed.is_empty() || allowed.contains(groups::MATRIX_WILDCARD) {
         return true;
     }
     // 行值 "*" 表示「该维度适用于全部取值」（rust-src、rust-mingw 在快照里
     // host/target 都是 "*"），必须放行；否则一旦指定了具体平台，这些单行
     // 制品会被三维 AND 判为不命中而漏导。
     if let Some(item) = value.map(str::trim).filter(|item| !item.is_empty()) {
-        if item == presets::PRESET_WILDCARD {
+        if item == groups::MATRIX_WILDCARD {
             return true;
         }
         return allowed.contains(&item.to_lowercase());
@@ -863,7 +856,7 @@ fn dimension_matches(allowed: &BTreeSet<String>, value: Option<&str>, ignore_bla
 
 fn contains_any(allowed: &BTreeSet<String>, file_name: &str) -> bool {
     allowed.is_empty()
-        || allowed.contains(presets::PRESET_WILDCARD)
+        || allowed.contains(groups::MATRIX_WILDCARD)
         || allowed.iter().any(|item| file_name.contains(item.as_str()))
 }
 
@@ -963,13 +956,9 @@ fn normalize_rule(
     selection: &RustupVersionChainSelection,
 ) -> Result<RustupVersionChainRule, AppError> {
     let scope = selection.scope.unwrap_or(CHAIN_SCOPE_FULL);
-    let mut hosts = normalize_values(&selection.host_triples);
+    let hosts = normalize_values(&selection.host_triples);
     let targets = normalize_values(&selection.target_triples);
-    let mut components = normalize_values(&selection.components);
-    if scope == CHAIN_SCOPE_SELECTED {
-        hosts.extend(presets::expand_platforms(&selection.platform_presets)?);
-        components.extend(presets::expand_components(&selection.component_presets)?);
-    }
+    let components = normalize_values(&selection.components);
     if scope != CHAIN_SCOPE_SELECTED
         || (hosts.is_empty() && targets.is_empty() && components.is_empty())
     {
@@ -1004,7 +993,6 @@ mod tests {
             host_triples: vec![" X86_64-unknown-linux-gnu ".to_owned()],
             target_triples: Vec::new(),
             components: vec!["Rustc".to_owned()],
-            ..Default::default()
         }])
         .expect("版本链选择应可构造");
         assert!(selector.has_selections());
@@ -1043,14 +1031,14 @@ mod tests {
     }
 
     #[test]
-    fn platform_preset_expands_to_hosts() {
+    fn explicit_host_triples_filter_packages() {
         let selector = RustupVersionChainSelector::of(&[RustupVersionChainSelection {
             version: "1.75.0".to_owned(),
             scope: Some(CHAIN_SCOPE_SELECTED),
-            platform_presets: vec!["Macos".to_owned()],
+            host_triples: vec!["aarch64-apple-darwin".to_owned()],
             ..Default::default()
         }])
-        .expect("预设应可展开");
+        .expect("版本链选择应可构造");
         assert!(selector.includes_package("1.75.0", Some("aarch64-apple-darwin"), None, "rustc"));
         assert!(!selector.includes_package(
             "1.75.0",
@@ -1061,26 +1049,14 @@ mod tests {
     }
 
     #[test]
-    fn unknown_preset_reports_invalid() {
-        let error = RustupVersionChainSelector::of(&[RustupVersionChainSelection {
-            version: "1.75.0".to_owned(),
-            scope: Some(CHAIN_SCOPE_SELECTED),
-            platform_presets: vec!["no-such-preset".to_owned()],
-            ..Default::default()
-        }])
-        .expect_err("未知预设必须报错");
-        assert_eq!(error.code(), ErrorCode::RustupExportPresetInvalid);
-    }
-
-    #[test]
-    fn component_preset_narrows_packages() {
+    fn explicit_components_narrow_packages() {
         let selector = RustupVersionChainSelector::of(&[RustupVersionChainSelection {
             version: "1.75.0".to_owned(),
             scope: Some(CHAIN_SCOPE_SELECTED),
-            component_presets: vec!["minimal".to_owned()],
+            components: vec!["rustc".to_owned()],
             ..Default::default()
         }])
-        .expect("组件组应可展开");
+        .expect("版本链选择应可构造");
         assert!(selector.includes_package(
             "1.75.0",
             Some("x86_64-unknown-linux-gnu"),
@@ -1096,53 +1072,35 @@ mod tests {
     }
 
     #[test]
-    fn full_component_preset_keeps_everything() {
+    fn wildcard_selection_covers_star_rows() {
         let selector = RustupVersionChainSelector::of(&[RustupVersionChainSelection {
             version: "1.75.0".to_owned(),
             scope: Some(CHAIN_SCOPE_SELECTED),
-            component_presets: vec!["full".to_owned()],
+            host_triples: vec![MATRIX_WILDCARD.to_owned()],
+            components: vec!["rust-src".to_owned()],
             ..Default::default()
         }])
-        .expect("full 组件组应可构造");
-        // full 展开为空集合，等同于不限制组件。
-        assert!(selector.includes_package(
-            "1.75.0",
-            Some("x86_64-unknown-linux-gnu"),
-            None,
-            "rustc-dev"
-        ));
+        .expect("通配选择应可构造");
+        // rust-src 的 host/target 在库中记为 "*"，通配放行后必须命中。
+        assert!(selector.includes_package("1.75.0", Some("*"), Some("*"), "rust-src"));
     }
 
     #[test]
     fn wildcard_allows_every_dimension() {
         assert!(dimension_matches(
-            &normalize_values(&[PRESET_WILDCARD.to_owned()]),
+            &normalize_values(&[MATRIX_WILDCARD.to_owned()]),
             Some("x86_64-unknown-linux-gnu"),
             true
         ));
         assert!(dimension_matches(
-            &normalize_values(&[PRESET_WILDCARD.to_owned()]),
+            &normalize_values(&[MATRIX_WILDCARD.to_owned()]),
             None,
             false
         ));
         assert!(contains_any(
-            &normalize_values(&[PRESET_WILDCARD.to_owned()]),
+            &normalize_values(&[MATRIX_WILDCARD.to_owned()]),
             "some-cache-file"
         ));
-    }
-
-    #[test]
-    fn all_platform_preset_covers_star_rows() {
-        let selector = RustupVersionChainSelector::of(&[RustupVersionChainSelection {
-            version: "1.75.0".to_owned(),
-            scope: Some(CHAIN_SCOPE_SELECTED),
-            platform_presets: vec!["all".to_owned()],
-            components: vec!["rust-src".to_owned()],
-            ..Default::default()
-        }])
-        .expect("all 预设应可构造");
-        // rust-src 的 host/target 在库中记为 "*"，通配放行后必须命中。
-        assert!(selector.includes_package("1.75.0", Some("*"), Some("*"), "rust-src"));
     }
 
     #[test]

@@ -446,8 +446,8 @@ export interface RustupSnapshotOptionsResponse {
   packages: string[];
 }
 
-/** rustup 预设（平台组 / 组件组）。 */
-export interface RustupPresetResponse {
+/** rustup 分组（平台组 / 组件组）。 */
+export interface RustupGroupResponse {
   name: string;
   label: string;
   values: string[];
@@ -473,8 +473,8 @@ export interface RustupCatalogResponse {
   targets: string[];
   components: string[];
   packages: string[];
-  platformPresets: RustupPresetResponse[];
-  componentPresets: RustupPresetResponse[];
+  platformGroups: RustupGroupResponse[];
+  componentGroups: RustupGroupResponse[];
   channels: string[];
   archiveFormats: string[];
 }
@@ -704,10 +704,6 @@ export interface RustupVersionChainSelection {
   hostTriples?: string[];
   targetTriples?: string[];
   components?: string[];
-  /** 平台组预设名称，展开后并入 hostTriples。 */
-  platformPresets?: string[];
-  /** 组件组预设名称，展开后并入 components。 */
-  componentPresets?: string[];
 }
 
 /** Rustup 仓库导出选择。 */

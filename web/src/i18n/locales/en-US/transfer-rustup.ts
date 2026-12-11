@@ -121,9 +121,9 @@ export default {
   'transfer.rustup.result.duplicate': 'Duplicate',
   'transfer.rustup.result.promotedChannels': 'Promoted channels',
 
-  'transfer.rustup.componentPreset.minimal': 'Minimal toolchain',
-  'transfer.rustup.componentPreset.standard': 'Standard toolchain',
-  'transfer.rustup.componentPreset.full': 'All components',
+  'transfer.rustup.componentGroup.minimal': 'Minimal toolchain',
+  'transfer.rustup.componentGroup.standard': 'Standard toolchain',
+  'transfer.rustup.componentGroup.full': 'All components',
 
   'transfer.rustup.hint.promoted': 'Promoted to {channel}',
   'transfer.rustup.hint.files': '{downloaded}/{total} files',

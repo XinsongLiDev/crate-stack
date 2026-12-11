@@ -146,18 +146,18 @@ async fn catalog_returns_sorted_candidates_without_wildcard() {
     assert_eq!(data["channels"], json!(["stable", "beta", "nightly"]));
     assert_eq!(data["archiveFormats"], json!(["xz", "gz", "zst"]));
 
-    let platform_presets = data["platformPresets"]
+    let platform_groups = data["platformGroups"]
         .as_array()
-        .expect("platformPresets 数组");
-    assert!(!platform_presets.is_empty());
-    assert_eq!(platform_presets[0]["name"], "all");
-    assert_eq!(platform_presets[0]["values"], json!(["*"]));
+        .expect("platformGroups 数组");
+    assert!(!platform_groups.is_empty());
+    assert_eq!(platform_groups[0]["name"], "all");
+    assert_eq!(platform_groups[0]["values"], json!(["*"]));
 
-    let component_presets = data["componentPresets"]
+    let component_groups = data["componentGroups"]
         .as_array()
-        .expect("componentPresets 数组");
-    assert_eq!(component_presets[0]["name"], "minimal");
-    let full = component_presets
+        .expect("componentGroups 数组");
+    assert_eq!(component_groups[0]["name"], "minimal");
+    let full = component_groups
         .iter()
         .find(|item| item["name"] == "full")
         .expect("full 组件组");
@@ -179,9 +179,9 @@ async fn catalog_returns_empty_arrays_without_snapshots() {
     assert_eq!(body["data"]["components"], json!([]));
     assert_eq!(body["data"]["packages"], json!([]));
     assert!(
-        !body["data"]["platformPresets"]
+        !body["data"]["platformGroups"]
             .as_array()
-            .expect("platformPresets 数组")
+            .expect("platformGroups 数组")
             .is_empty()
     );
 }

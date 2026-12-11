@@ -84,7 +84,7 @@
             </el-form-item>
             <el-form-item :label="t('transfer.rustup.export.componentGroup')">
               <el-select
-                v-model="componentPresets"
+                v-model="componentGroups"
                 multiple
                 collapse-tags
                 collapse-tags-tooltip
@@ -93,7 +93,7 @@
                 class="w-[220px]"
               >
                 <el-option
-                  v-for="item in componentPresetOptions"
+                  v-for="item in componentGroupOptions"
                   :key="item.value"
                   :label="item.label"
                   :value="item.value"
@@ -551,26 +551,37 @@ const FALLBACK_PROMOTE_CHANNEL_OPTIONS = [
 const platformOptions = ref<RustupPlatformResponse[]>([]);
 /** 平台候选是否正在加载。 */
 const catalogLoading = ref(false);
-/** 目录下发的组件组选项；为空时回落到兜底值。 */
-const catalogComponentPresets = ref<{ value: string; label: string }[]>([]);
+/** 目录下发的组件组选项，包含组内成员；目录不可用时为空。 */
+const catalogComponentGroups = ref<{ value: string; label: string; members: string[] }[]>([]);
 /** 目录下发的组件组名称已知时按当前语言渲染，未知名称沿用服务端标签。 */
-function localizedComponentPreset(name: string, fallback: string): string {
+function localizedComponentGroup(name: string, fallback: string): string {
   if (name === 'minimal' || name === 'standard' || name === 'full') {
-    return t(`transfer.rustup.componentPreset.${name}`);
+    return t(`transfer.rustup.componentGroup.${name}`);
   }
   return fallback;
 }
-/** 组件组选项：目录优先，标签按当前语言渲染（语言切换后自动更新）。 */
-const componentPresetOptions = computed(() => {
-  const source = catalogComponentPresets.value.length
-    ? catalogComponentPresets.value
-    : [
-        { value: 'minimal', label: '' },
-        { value: 'standard', label: '' },
-        { value: 'full', label: '' }
-      ];
-  return source.map((item) => ({ value: item.value, label: localizedComponentPreset(item.value, item.label) }));
-});
+/** 组件组选项：只来自目录，标签按当前语言渲染（语言切换后自动更新）。 */
+const componentGroupOptions = computed(() =>
+  catalogComponentGroups.value.map((item) => ({
+    value: item.value,
+    label: localizedComponentGroup(item.value, item.label)
+  }))
+);
+/**
+ * 把选中的组件组展开成具体组件名。
+ * 组成员由服务端下发，`full` 组为空表示不限组件，此时返回空数组即「不限制」。
+ */
+function resolveComponentGroups(groups: string[]): string[] {
+  const names = new Set<string>();
+  for (const group of groups) {
+    const item = catalogComponentGroups.value.find((entry) => entry.value === group);
+    if (!item) {
+      continue;
+    }
+    item.members.forEach((member) => names.add(member));
+  }
+  return [...names];
+}
 
 /** 压缩格式选项。 */
 const archiveFormatOptions = ref(FALLBACK_ARCHIVE_FORMAT_OPTIONS);
@@ -583,8 +594,12 @@ async function loadCatalog(): Promise<void> {
   try {
     const catalog = await fetchRustupCatalog();
     platformOptions.value = catalog.platforms ?? [];
-    if (catalog.componentPresets?.length) {
-      catalogComponentPresets.value = catalog.componentPresets.map((item) => ({ value: item.name, label: item.label }));
+    if (catalog.componentGroups?.length) {
+      catalogComponentGroups.value = catalog.componentGroups.map((item) => ({
+        value: item.name,
+        label: item.label,
+        members: item.values
+      }));
     }
     if (catalog.archiveFormats?.length) {
       archiveFormatOptions.value = catalog.archiveFormats.map((item) => ({ value: item, label: `tar.${item}` }));
@@ -669,8 +684,8 @@ const exportSelection = reactive<RustupRepositoryExportSelection>({
 
 /** 导出时勾选的平台（triple 列表），仅「指定版本」模式下生效，写入版本链的 hostTriples。 */
 const exportPlatforms = ref<string[]>([]);
-/** 导出时勾选的组件组预设，仅「指定版本」模式下生效。 */
-const componentPresets = ref<string[]>([]);
+/** 导出时勾选的组件组，仅「指定版本」模式下生效，提交前展开成具体组件名。 */
+const componentGroups = ref<string[]>([]);
 /** 是否正在预检体积。 */
 const prechecking = ref(false);
 /** 最近一次预检结果。 */
@@ -837,14 +852,14 @@ function currentVersionSelections(): RustupVersionChainSelection[] {
   if (exportSelection.mode !== 2 || !exportSelection.versions?.length) {
     return [];
   }
-  if (!exportPlatforms.value.length && !componentPresets.value.length) {
+  if (!exportPlatforms.value.length && !componentGroups.value.length) {
     return [];
   }
   return exportSelection.versions.map((version) => ({
     version,
     scope: 2,
     hostTriples: [...exportPlatforms.value],
-    componentPresets: [...componentPresets.value]
+    components: resolveComponentGroups(componentGroups.value)
   }));
 }
 

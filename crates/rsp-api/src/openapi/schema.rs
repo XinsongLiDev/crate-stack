@@ -64,7 +64,7 @@ pub fn components() -> Components {
         .schema("RustupPackageFileView", rustup_package_file_view())
         .schema("RustupMatrixView", rustup_matrix_view())
         .schema("RustupSnapshotOptionsView", rustup_snapshot_options_view())
-        .schema("RustupPresetView", rustup_preset_view())
+        .schema("RustupGroupView", rustup_group_view())
         .schema("RustupPlatformView", rustup_platform_view())
         .schema("RustupCatalogView", rustup_catalog_view())
         .schema("RustupSnapshotDeleteView", rustup_snapshot_delete_view())
@@ -1141,8 +1141,8 @@ fn rustup_snapshot_options_view() -> RefOr<Schema> {
     )
 }
 
-/// rustup 预设视图：稳定名称、展示名与展开取值。
-fn rustup_preset_view() -> RefOr<Schema> {
+/// rustup 分组视图：稳定名称、展示名与组内取值。
+fn rustup_group_view() -> RefOr<Schema> {
     obj(
         &[
             ("name", string()),
@@ -1186,8 +1186,8 @@ fn rustup_catalog_view() -> RefOr<Schema> {
             ("targets", array(string())),
             ("components", array(string())),
             ("packages", array(string())),
-            ("platformPresets", array(reference("RustupPresetView"))),
-            ("componentPresets", array(reference("RustupPresetView"))),
+            ("platformGroups", array(reference("RustupGroupView"))),
+            ("componentGroups", array(reference("RustupGroupView"))),
             ("channels", array(string())),
             ("archiveFormats", array(string())),
         ],
@@ -1196,8 +1196,8 @@ fn rustup_catalog_view() -> RefOr<Schema> {
             "targets",
             "components",
             "packages",
-            "platformPresets",
-            "componentPresets",
+            "platformGroups",
+            "componentGroups",
             "channels",
             "archiveFormats",
         ],

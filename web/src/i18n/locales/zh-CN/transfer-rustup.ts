@@ -121,9 +121,9 @@ export default {
   'transfer.rustup.result.duplicate': '重复',
   'transfer.rustup.result.promotedChannels': '已提升 channel',
 
-  'transfer.rustup.componentPreset.minimal': '最小工具链',
-  'transfer.rustup.componentPreset.standard': '标准工具链',
-  'transfer.rustup.componentPreset.full': '全部组件',
+  'transfer.rustup.componentGroup.minimal': '最小工具链',
+  'transfer.rustup.componentGroup.standard': '标准工具链',
+  'transfer.rustup.componentGroup.full': '全部组件',
 
   'transfer.rustup.hint.promoted': '已提升 {channel}',
   'transfer.rustup.hint.files': '{downloaded}/{total} 文件',

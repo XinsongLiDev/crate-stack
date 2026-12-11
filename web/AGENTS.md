@@ -87,7 +87,7 @@ src/views/       按业务域分目录的页面
   选中结果在触发条内以可关闭标签展示（`TAG_VISIBLE_LIMIT = 3`，超出折叠为可点击的「+N」）；`rustupInit === false` 的叶子带「无 rustup-init」角标。
   **Host 与目标平台是同一份选择**：页面只维护一个 `string[]`，提交时同时写入 `targetTriples` 与 `hostTriples`，禁止再加单值 `target` 字段或独立的「Host 列表」输入项。
   弹层挂在 `body` 下，尺寸与列宽由 `uno.config.ts` 的 `platform-picker-popper` shortcut 统一定义（宽 `960px`、`max-width: calc(100vw - 32px)`、`<1024px` 收窄为视口宽减 32px、系统列 `262px` / 架构列 `234px` / ABI 列自适应、列表高 `400px`）。页面不要另行覆盖这些样式。
-- 导出页的「平台范围」同样复用 `PlatformPicker`：仅在「指定版本」模式下可用（`mode !== 2` 时传 `disabled`），勾选结果写入每个 `versionSelections[].hostTriples`，不再使用后端的 `platformPresets` 预设名。
+- 导出页的「平台范围」同样复用 `PlatformPicker`：仅在「指定版本」模式下可用（`mode !== 2` 时传 `disabled`），勾选结果写入每个 `versionSelections[].hostTriples`；服务端只接受具体 triple，`catalog.platformGroups` 只是前端快捷勾选用的分组视图。
 - `rustupInit === false` 的平台不提供 `rustup-init`，只参与文件过滤，update-root 预缓存会自动跳过；页面用标签标注即可，不要在前端自行过滤掉这些平台。
 - 版本目录的候选列表按需加载：页面首次打开对话框时调用一次并缓存到页面内（如 `versionsLoaded` 标志），不要在每次开对话框时重复请求上百条记录。
 - 轮询统一使用 `window.setInterval` + `onBeforeUnmount` 清理，禁止遗留定时器。

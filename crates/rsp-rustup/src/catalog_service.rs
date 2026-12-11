@@ -1,6 +1,6 @@
 //! rustup 全域候选值目录。
 //!
-//! 同步任务的 host / target / package 下拉候选项、导出用的平台组与组件组预设，
+//! 同步任务的 host / target / package 下拉候选项、平台组与组件组分组，
 //! 以及通道与压缩格式白名单，统一由服务端下发，避免前端手抄常量与后端漂移。
 
 use std::collections::BTreeSet;
@@ -10,19 +10,19 @@ use rsp_infra::entity::{rustup_package_file, rustup_target_matrix};
 use sea_orm::{ColumnTrait, DatabaseConnection, DbErr, EntityTrait, QueryFilter, QuerySelect};
 use serde::{Deserialize, Serialize};
 
-use crate::bundle::{ARCHIVE_FORMATS, COMPONENT_PRESETS, PLATFORM_PRESETS, PRESET_WILDCARD};
+use crate::bundle::{ARCHIVE_FORMATS, COMPONENT_GROUPS, MATRIX_WILDCARD, PLATFORM_GROUPS};
 use crate::path::ROLLING_CHANNELS;
 use crate::platform::{RustupPlatformView, platform_views};
 
-/// 预设视图：稳定名称、展示名与展开后的取值。
+/// 分组视图：稳定名称、展示名与组内取值。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct RustupPresetView {
+pub struct RustupGroupView {
     /// 协议中的稳定名称。
     pub name: String,
     /// 展示名。
     pub label: String,
-    /// 展开后的取值；空数组表示不限制。
+    /// 组内取值；空数组表示不限制。
     pub values: Vec<String>,
 }
 
@@ -40,10 +40,10 @@ pub struct RustupCatalogView {
     pub components: Vec<String>,
     /// 已同步的包名，用于同步任务的组件过滤。
     pub packages: Vec<String>,
-    /// 平台组预设。
-    pub platform_presets: Vec<RustupPresetView>,
-    /// 组件组预设。
-    pub component_presets: Vec<RustupPresetView>,
+    /// 平台组。
+    pub platform_groups: Vec<RustupGroupView>,
+    /// 组件组。
+    pub component_groups: Vec<RustupGroupView>,
     /// 滚动通道。
     pub channels: Vec<String>,
     /// 支持的制品压缩格式。
@@ -62,7 +62,7 @@ impl RustupCatalogService {
         Self { db }
     }
 
-    /// 汇总全部候选值：矩阵维度、包名、预设、通道与压缩格式。
+    /// 汇总全部候选值：矩阵维度、包名、分组、通道与压缩格式。
     pub async fn catalog(&self) -> Result<RustupCatalogView, AppError> {
         let hosts = self
             .matrix_values(rustup_target_matrix::Column::HostTriple)
@@ -81,20 +81,20 @@ impl RustupCatalogService {
             targets,
             components,
             packages,
-            platform_presets: PLATFORM_PRESETS
+            platform_groups: PLATFORM_GROUPS
                 .iter()
-                .map(|preset| RustupPresetView {
-                    name: preset.name.to_owned(),
-                    label: preset.label.to_owned(),
-                    values: preset.hosts.iter().map(|host| (*host).to_owned()).collect(),
+                .map(|group| RustupGroupView {
+                    name: group.name.to_owned(),
+                    label: group.label.to_owned(),
+                    values: group.hosts.iter().map(|host| (*host).to_owned()).collect(),
                 })
                 .collect(),
-            component_presets: COMPONENT_PRESETS
+            component_groups: COMPONENT_GROUPS
                 .iter()
-                .map(|preset| RustupPresetView {
-                    name: preset.name.to_owned(),
-                    label: preset.label.to_owned(),
-                    values: preset
+                .map(|group| RustupGroupView {
+                    name: group.name.to_owned(),
+                    label: group.label.to_owned(),
+                    values: group
                         .components
                         .iter()
                         .map(|component| (*component).to_owned())
@@ -149,7 +149,7 @@ fn sorted_candidates(values: Vec<String>) -> Vec<String> {
     let values: BTreeSet<String> = values
         .into_iter()
         .map(|value| value.trim().to_owned())
-        .filter(|value| !value.is_empty() && value != PRESET_WILDCARD)
+        .filter(|value| !value.is_empty() && value != MATRIX_WILDCARD)
         .collect();
     values.into_iter().collect()
 }

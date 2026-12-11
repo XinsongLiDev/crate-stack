@@ -1,58 +1,53 @@
-//! rustup 导出预设：平台组与组件组的稳定名称及展开规则。
+//! rustup 平台组与组件组的分组常量。
 //!
-//! 预设是协议层的稳定字符串，前端只按名称选择，服务端展开为具体的
-//! host triple 与 component 名称，因此新增平台组不需要改动客户端。
-//! 平台组展开为 **host triple**：快照表中的 `host_triple` 恒等于
-//! `target_triple`，交叉 std 也以目标平台自身作为 host 落行，
-//! 所以只要 host 白名单命中即可覆盖该平台的全部组件与 std。
-
-use std::collections::BTreeSet;
-
-use rsp_common::{AppError, ErrorCode};
+//! 这里只提供「分组」这一份静态事实：`GET /api/rustup/catalog` 把它下发给前端，
+//! 供平台选择面板按组快速勾选，最终仍由前端把具体的 host triple 与 component
+//! 名称写进 `hostTriples` / `components`。服务端不再接受预设名称作为过滤条件，
+//! 因此不存在「名称 → 取值」的展开逻辑。
 
 /// 通配符：命中该维度的全部取值。
-pub const PRESET_WILDCARD: &str = "*";
+pub const MATRIX_WILDCARD: &str = "*";
 
-/// 平台组预设。
+/// 平台组。
 #[derive(Debug, Clone, Copy)]
-pub struct PlatformPreset {
-    /// 协议中的稳定名称。
+pub struct PlatformGroup {
+    /// 稳定名称，作为前端分组的标识。
     pub name: &'static str,
     /// 展示名。
     pub label: &'static str,
-    /// 展开后的 host triple 列表。
+    /// 分组包含的 host triple 列表。
     pub hosts: &'static [&'static str],
 }
 
-/// 组件组预设，`components` 为空表示不限制组件。
+/// 组件组，`components` 为空表示不限制组件。
 #[derive(Debug, Clone, Copy)]
-pub struct ComponentPreset {
-    /// 协议中的稳定名称。
+pub struct ComponentGroup {
+    /// 稳定名称，作为前端分组的标识。
     pub name: &'static str,
     /// 展示名。
     pub label: &'static str,
-    /// 展开后的 component 名称列表。
+    /// 分组包含的 component 名称列表。
     pub components: &'static [&'static str],
 }
 
 /// 全部平台组。
-pub const PLATFORM_PRESETS: &[PlatformPreset] = &[
-    PlatformPreset {
+pub const PLATFORM_GROUPS: &[PlatformGroup] = &[
+    PlatformGroup {
         name: "all",
         label: "全部平台",
-        hosts: &[PRESET_WILDCARD],
+        hosts: &[MATRIX_WILDCARD],
     },
-    PlatformPreset {
+    PlatformGroup {
         name: "linux-x86_64",
         label: "Linux x86_64",
         hosts: &["x86_64-unknown-linux-gnu", "x86_64-unknown-linux-musl"],
     },
-    PlatformPreset {
+    PlatformGroup {
         name: "linux-aarch64",
         label: "Linux aarch64",
         hosts: &["aarch64-unknown-linux-gnu", "aarch64-unknown-linux-musl"],
     },
-    PlatformPreset {
+    PlatformGroup {
         name: "linux-other",
         label: "Linux 其他架构",
         hosts: &[
@@ -73,7 +68,7 @@ pub const PLATFORM_PRESETS: &[PlatformPreset] = &[
             "aarch64-unknown-linux-ohos",
         ],
     },
-    PlatformPreset {
+    PlatformGroup {
         name: "windows-x86_64",
         label: "Windows x86_64",
         hosts: &[
@@ -82,22 +77,22 @@ pub const PLATFORM_PRESETS: &[PlatformPreset] = &[
             "x86_64-pc-windows-gnullvm",
         ],
     },
-    PlatformPreset {
+    PlatformGroup {
         name: "windows-aarch64",
         label: "Windows aarch64",
         hosts: &["aarch64-pc-windows-msvc", "aarch64-pc-windows-gnullvm"],
     },
-    PlatformPreset {
+    PlatformGroup {
         name: "windows-x86",
         label: "Windows i686",
         hosts: &["i686-pc-windows-msvc", "i686-pc-windows-gnu"],
     },
-    PlatformPreset {
+    PlatformGroup {
         name: "macos",
         label: "macOS",
         hosts: &["x86_64-apple-darwin", "aarch64-apple-darwin"],
     },
-    PlatformPreset {
+    PlatformGroup {
         name: "bsd-solaris",
         label: "BSD / Solaris",
         hosts: &[
@@ -109,7 +104,7 @@ pub const PLATFORM_PRESETS: &[PlatformPreset] = &[
             "x86_64-unknown-illumos",
         ],
     },
-    PlatformPreset {
+    PlatformGroup {
         name: "wasm",
         label: "WASM",
         hosts: &[
@@ -124,13 +119,13 @@ pub const PLATFORM_PRESETS: &[PlatformPreset] = &[
 ];
 
 /// 全部组件组。
-pub const COMPONENT_PRESETS: &[ComponentPreset] = &[
-    ComponentPreset {
+pub const COMPONENT_GROUPS: &[ComponentGroup] = &[
+    ComponentGroup {
         name: "minimal",
         label: "最小工具链",
         components: &["rustc", "cargo", "rust-std"],
     },
-    ComponentPreset {
+    ComponentGroup {
         name: "standard",
         label: "标准工具链",
         components: &[
@@ -142,56 +137,9 @@ pub const COMPONENT_PRESETS: &[ComponentPreset] = &[
             "clippy-preview",
         ],
     },
-    ComponentPreset {
+    ComponentGroup {
         name: "full",
         label: "全部组件",
         components: &[],
     },
 ];
-
-/// 展开平台组名称。
-///
-/// 未知名称为空字符串时忽略，遇到未知名称返回 `RustupExportPresetInvalid`。
-pub fn expand_platforms(names: &[String]) -> Result<BTreeSet<String>, AppError> {
-    let mut hosts: BTreeSet<String> = BTreeSet::new();
-    for name in names {
-        let key = name.trim().to_lowercase();
-        if key.is_empty() {
-            continue;
-        }
-        let preset = PLATFORM_PRESETS
-            .iter()
-            .find(|preset| preset.name == key)
-            .ok_or_else(|| unknown_preset("平台组", &key))?;
-        for host in preset.hosts {
-            hosts.insert((*host).to_owned());
-        }
-    }
-    Ok(hosts)
-}
-
-/// 展开组件组名称；`full` 展开为空集合，表示不限制组件。
-pub fn expand_components(names: &[String]) -> Result<BTreeSet<String>, AppError> {
-    let mut components: BTreeSet<String> = BTreeSet::new();
-    for name in names {
-        let key = name.trim().to_lowercase();
-        if key.is_empty() {
-            continue;
-        }
-        let preset = COMPONENT_PRESETS
-            .iter()
-            .find(|preset| preset.name == key)
-            .ok_or_else(|| unknown_preset("组件组", &key))?;
-        for component in preset.components {
-            components.insert((*component).to_owned());
-        }
-    }
-    Ok(components)
-}
-
-fn unknown_preset(kind: &str, name: &str) -> AppError {
-    AppError::with_message(
-        ErrorCode::RustupExportPresetInvalid,
-        format!("未知的{kind}预设: {name}"),
-    )
-}

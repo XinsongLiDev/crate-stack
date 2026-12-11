@@ -168,12 +168,12 @@ Cargo 客户端看到的 `{version}` 只是协议侧占位名）。
 
 ### 候选值目录
 
-同步任务的「目标平台」（多选，同一份选择同时写入 `targetTriples` 与 `hostTriples`）、「组件列表」，以及导出页的平台范围（勾选结果直接写入 `versionSelections[].hostTriples`）、组件组、压缩格式、提升 channel，候选项统一由该端点下发，前端不手抄 triple 与预设常量。前端用 `PlatformPicker`（`el-cascader` + `filterable`）以「系统 → 架构 → ABI」三列联动面板呈现 `platforms`，支持按系统、架构、ABI 或 triple 多关键字检索，勾选结果按面板顺序写回请求字段。
+同步任务的「目标平台」（多选，同一份选择同时写入 `targetTriples` 与 `hostTriples`）、「组件列表」，以及导出页的平台范围（勾选结果直接写入 `versionSelections[].hostTriples`）、组件组、压缩格式、提升 channel，候选项统一由该端点下发，前端不手抄 triple 与分组常量。前端用 `PlatformPicker`（`el-cascader` + `filterable`）以「系统 → 架构 → ABI」三列联动面板呈现 `platforms`，支持按系统、架构、ABI 或 triple 多关键字检索，勾选结果按面板顺序写回请求字段。
 
 - `hosts`、`targets`、`components`：`rustup_target_matrix` 全表（不限快照）在 `available = true` 下的去重取值，`trim` 后去空、剔除通配值 `*`，按字典序升序。
 - `platforms`：`targets` 的三维拆解，与 `targets` 一一对应且顺序一致。每项为 `{triple, arch, system, systemLabel, environment, environmentLabel, rustupInit}`：`arch` 取 triple 第一段；`system` 取**从右向左第一个已知系统段**（例如 `aarch64-linux-android` 的 system 为 `android`，`x86_64-fortanix-unknown-sgx` 为 `sgx`），未命中回退 `unknown`；`environment` 为系统段之后的部分，为空时取 `default`。`rustupInit` 表示该平台在 `static.rust-lang.org/rustup/dist/{triple}/` 下是否存在 `rustup-init`（Windows 为 `rustup-init.exe`），仅这些平台可用于 update-root 预缓存。
 - `packages`：`rustup_package_file.package_name` 在 `available = true` 下的去重取值，同样排序去重。
-- `platformPresets`、`componentPresets`：来自 `crates/rsp-rustup/src/bundle/presets.rs` 的 `PLATFORM_PRESETS` 与 `COMPONENT_PRESETS`，每项为 `{name, label, values}`；`full` 组件组的 `values` 为空数组，表示不限组件。
+- `platformGroups`、`componentGroups`：来自 `crates/rsp-rustup/src/bundle/groups.rs` 的 `PLATFORM_GROUPS` 与 `COMPONENT_GROUPS`，每项为 `{name, label, values}`。它们是**前端快捷勾选分组**，仅用于把一组取值一次性填进 `hostTriples` 或 `components`；服务端不接受分组名作为过滤条件。`full` 组件组的 `values` 为空数组，表示不限组件。
 - `channels`：`["stable", "beta", "nightly"]`（`ROLLING_CHANNELS`）。
 - `archiveFormats`：`["xz", "gz", "zst"]`（`ARCHIVE_FORMATS`）。
 
@@ -282,8 +282,8 @@ Cargo 客户端看到的 `{version}` 只是协议侧占位名）。
 
 **导出选择细节**：
 - `archiveFormats`（`string[]`，可选）取值 `xz`、`gz`、`zst`，缺省为 `["xz"]`；按包文件名后缀 `.tar.xz`、`.tar.gz`、`.tar.zst` 过滤，未列出的格式整行不进入包体。非法取值返回 `RUSTUP_EXPORT_ARCHIVE_FORMAT_INVALID`（400）。
-- `versionSelections[].platformPresets` 与 `componentPresets`（`string[]`，可选）是平台组与组件组预设，仅在 `scope = 2`（指定维度）时展开：平台组展开成 host triple 白名单，组件组展开成 package 名白名单。平台组取值 `all`、`linux-x86_64`、`linux-aarch64`、`linux-other`、`windows-x86_64`、`windows-aarch64`、`windows-x86`、`macos`、`bsd-solaris`、`wasm`，导出页的平台范围已改用 `platforms[].triple` 直接勾选并写入 `hostTriples`，`platformPresets` 仍由服务端展开，两条路径并存；组件组取值 `minimal`（rustc/cargo/rust-std）、`standard`（另含 rust-docs/rustfmt-preview/clippy-preview）、`full`（不限制组件）。未知名称返回 `RUSTUP_EXPORT_PRESET_INVALID`（400）。
-- `all` 展开为 `*`，在 host/target/组件维度上一律放行；库内 `host_triple` 或 `target_triple` 本身为 `*` 的行（如 `rust-src`）同样被放行，不再被白名单误排除。WASM 目标在库中是独立 host 行，选择 `wasm` 预设即可覆盖。
+- `versionSelections[].hostTriples`、`targetTriples`、`components`（`string[]`，可选）是唯一的选择通道，仅在 `scope = 2`（指定维度）时生效，**必须写具体的 triple 与组件名**；不接受任何分组名或预设名。导出页的「组件组」下拉只是把所选组的成员一次性写进 `components`（例如 `minimal` → `rustc`/`cargo`/`rust-std`，`standard` 另含 `rust-docs`/`rustfmt-preview`/`clippy-preview`，`full` 表示不限组件），平台范围同理写具体 triple 到 `hostTriples`。
+- 通配值 `*` 在 host/target/组件维度上一律放行；库内 `host_triple` 或 `target_triple` 本身为 `*` 的行（如 `rust-src`）同样被放行，不再被白名单误排除。WASM 目标在库中是独立 host 行，勾选对应 triple 即可覆盖。
 - 同一 `storage_path` 在一个包内只写一份 blob（去重），重复行仍写入包内 `package-files` 元数据并计入 `metadataOnlyFiles`。
 - 按平台与格式过滤后若无任何包文件，返回 `RUSTUP_EXPORT_BLOBS_FILTERED_EMPTY`（400，「按所选平台与压缩格式过滤后没有可导出的文件」）。
 
