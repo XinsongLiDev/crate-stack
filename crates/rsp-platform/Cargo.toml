@@ -21,11 +21,16 @@ reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"
 url = "2"
 toml.workspace = true
 sha2 = "0.10"
+hmac = "0.12"
+subtle = "2"
 hex = "0.4"
 tokio.workspace = true
 tokio-util = { workspace = true }
 futures-util = "0.3"
 argon2 = "0.6"
+cookie = "0.18"
+moka = { version = "0.12", features = ["sync"] }
+walkdir = "2"
 
 [dev-dependencies]
 chrono.workspace = true

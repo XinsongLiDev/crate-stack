@@ -26,6 +26,8 @@ tracing.workspace = true
 chrono.workspace = true
 http.workspace = true
 mime_guess.workspace = true
+cookie = "0.18"
+percent-encoding = "2"
 sea-orm = { version = "2", features = ["sqlx-postgres", "runtime-tokio-rustls", "macros"] }
 futures-util = "0.3"
 utoipa = { version = "6", default-features = false, features = ["macros"] }
