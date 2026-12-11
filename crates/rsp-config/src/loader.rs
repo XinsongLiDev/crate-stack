@@ -374,9 +374,6 @@ fn apply_env(config: &mut Config) -> Result<(), ConfigError> {
     if let Some(value) = parse_env::<bool>("RSP_DEPLOYMENT__OFFLINE_LOCK")? {
         config.deployment.offline_lock = value;
     }
-    if let Some(value) = env("RSP_ADMIN__AUTH__TOKEN") {
-        config.admin.auth.token = value;
-    }
     if let Some(value) = env("RSP_ADMIN__AUTH__USERNAME") {
         config.admin.auth.username = value;
     }
@@ -698,11 +695,10 @@ fn normalize(config: &mut Config) {
 
 /// 校验管理端认证配置：凭据齐全、角色合法、用户名不重复。
 ///
-/// 启用认证时必须至少有一条可用凭据（共享 token、预设超级用户或账号列表），
+/// 启用认证时必须至少有一条可用凭据（预设超级用户或账号列表），
 /// 否则服务会进入「要求登录但没人能登录」的死锁状态。
 fn validate_admin_auth(config: &Config) -> Result<(), ConfigError> {
     let auth = &config.admin.auth;
-    let has_token = !auth.token.trim().is_empty();
     let has_username = !auth.username.trim().is_empty();
     let has_password = !auth.password.is_empty();
     if has_username != has_password {
@@ -710,9 +706,9 @@ fn validate_admin_auth(config: &Config) -> Result<(), ConfigError> {
             "admin.auth.username 与 admin.auth.password 必须同时配置".to_owned(),
         ));
     }
-    if auth.enabled && !has_token && !auth.has_superuser() && auth.users.is_empty() {
+    if auth.enabled && !auth.has_superuser() && auth.users.is_empty() {
         return Err(ConfigError::Invalid(
-            "admin.auth.enabled 为 true 时至少需要一条凭据：admin.auth.token、admin.auth.username/admin.auth.password 或 admin.auth.users"
+            "admin.auth.enabled 为 true 时至少需要一条凭据：admin.auth.username/admin.auth.password 或 admin.auth.users"
                 .to_owned(),
         ));
     }

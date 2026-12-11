@@ -18,9 +18,6 @@ pub fn render(config: &Config) -> Result<String, ConfigError> {
 
 /// 就地把口令字段替换为占位符。
 fn redact(config: &mut Config) {
-    if !config.admin.auth.token.is_empty() {
-        config.admin.auth.token = REDACTED.to_owned();
-    }
     if !config.admin.auth.password.is_empty() {
         config.admin.auth.password = REDACTED.to_owned();
     }
@@ -57,15 +54,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn masks_database_password_and_admin_token() {
+    fn masks_database_password_and_admin_password() {
         let mut config = Config::default();
         config.database.url = "postgres://rust_rsp:s3cret@db.internal:5432/rust_rsp".to_owned();
-        config.admin.auth.token = "super-token".to_owned();
+        config.admin.auth.password = "super-secret".to_owned();
 
         let text = render(&config).expect("配置应可渲染");
 
         assert!(!text.contains("s3cret"));
-        assert!(!text.contains("super-token"));
+        assert!(!text.contains("super-secret"));
         assert!(text.contains("postgres://rust_rsp:***@db.internal:5432/rust_rsp"));
         assert!(text.contains("***"));
     }
