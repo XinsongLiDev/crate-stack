@@ -76,6 +76,19 @@ Cargo 客户端看到的 `{version}` 只是协议侧占位名）。
 
 基址：`/api/cargo-repositories`
 
+### Cargo 离线包 v2 格式
+
+`format = "rust-rsp-cargo-repository-v2"`，zip 内 `manifest.json` + `checksums.sha256` + `{crate}/{version}/{file}.crate`。
+`manifest.json` 为 `{format, repositoryCode, createdAt, crates[]}`，每个条目是
+`{path, name, version, fileName, sizeBytes, sha256, yanked, publishedAt}`：
+
+- `yanked`（`bool`，可选，缺省 `false`）：导出时取 `crate_version.yanked`，导入时写回同名列；
+  从散装 `.crate` 文件打包（`/bundles/pack`、`/bundles/pack-tasks`）时输入不含该状态，固定写 `false`。
+- `publishedAt`（RFC 3339，可选）：导出时取 `crate_version.published_at`，导入时写回，作为索引行 `pubtime` 的来源；
+  缺失表示未知，导入后该版本不输出 `pubtime`。
+
+多 registry 集合包导出时额外产出的 `rust-rsp-cargo-repository-set-v1` 清单由 `POST /import-set` 消费（见下）。
+
 ### 散装 crate 批量导入与打包任务化
 
 `POST /api/cargo-repositories/{registryCode}/import-crates` 与

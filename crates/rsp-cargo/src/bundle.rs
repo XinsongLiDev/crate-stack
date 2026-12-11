@@ -75,6 +75,12 @@ pub struct CargoRepositoryBundleCrate {
     pub size_bytes: i64,
     /// 文件 SHA-256。
     pub sha256: String,
+    /// 是否已 yank；缺失表示未 yank。
+    #[serde(default)]
+    pub yanked: bool,
+    /// 上游发布时间；缺失表示未知，导入后索引行不带 pubtime。
+    #[serde(default)]
+    pub published_at: Option<DateTime<FixedOffset>>,
 }
 
 /// 导出筛选条件。
@@ -745,6 +751,8 @@ fn prepare_entries_with(
                 file_name,
                 size_bytes,
                 sha256,
+                yanked: version.yanked,
+                published_at: version.published_at,
             },
         });
     }
@@ -1055,6 +1063,9 @@ fn pack_bundle_inner(
                 file_name: original_name,
                 size_bytes,
                 sha256,
+                // 打包输入是散装 .crate 文件，文件本身不携带 yank 状态与发布时间。
+                yanked: false,
+                published_at: None,
             },
         });
     }
@@ -1182,6 +1193,8 @@ mod tests {
                 file_name,
                 size_bytes,
                 sha256: "0".repeat(64),
+                yanked: false,
+                published_at: None,
             },
         }
     }
@@ -1230,6 +1243,8 @@ mod tests {
                     file_name,
                     size_bytes: i64::try_from(payload.len()).expect("长度可转换"),
                     sha256,
+                    yanked: false,
+                    published_at: None,
                 },
             });
         }

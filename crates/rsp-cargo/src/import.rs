@@ -1395,6 +1395,9 @@ fn prepare_crates_from_paths(
             file_name: file_name.clone(),
             size_bytes,
             sha256: sha256.to_ascii_lowercase(),
+            // 散装 .crate 文件不携带 yank 状态与发布时间。
+            yanked: false,
+            published_at: None,
         };
         let relative_path = format!(
             "cargo/{registry}/imports/{}-{file_name}",
@@ -1471,7 +1474,8 @@ async fn insert_batch(db: &DatabaseConnection, batch: &[PreparedCrate]) -> Resul
             publisher: Set(None),
             downloads: Set(0),
             last_downloaded_at: Set(None),
-            yanked: Set(false),
+            yanked: Set(item.declared.yanked),
+            published_at: Set(item.declared.published_at),
             size_bytes: Set(item.size_bytes),
             sha256: Set(item.sha256.clone()),
             file_name: Set(item.file_name.clone()),
@@ -1637,6 +1641,8 @@ mod tests {
                 file_name: "demo-1.0.0.crate".to_owned(),
                 size_bytes: 10,
                 sha256: "a".repeat(64),
+                yanked: false,
+                published_at: None,
             }],
         };
         let error = validate_manifest_crates(&manifest).expect_err("应失败");
@@ -1656,6 +1662,8 @@ mod tests {
                 file_name: "demo-1.0.0.crate".to_owned(),
                 size_bytes: 10,
                 sha256: "zz".to_owned(),
+                yanked: false,
+                published_at: None,
             }],
         };
         let error = validate_manifest_crates(&manifest).expect_err("应失败");
