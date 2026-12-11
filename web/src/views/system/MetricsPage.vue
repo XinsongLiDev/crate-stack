@@ -157,7 +157,8 @@
 </template>
 
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
+import { onMounted, reactive, ref, watch } from 'vue';
+import { useIntervalFn } from '@vueuse/core';
 import { useI18n } from 'vue-i18n';
 import PanelHeading from '@/components/PanelHeading.vue';
 import { fetchSystemMetrics } from '@/api/system';
@@ -220,8 +221,6 @@ function emptyMetrics(): SystemMetricsResponse {
 
 const metrics = reactive<SystemMetricsResponse>(emptyMetrics());
 
-let timer: number | undefined;
-
 /** 把秒数格式化为「3 天 4 小时 5 分」这类可读文本。 */
 function formatDuration(totalSeconds: number): string {
   if (!Number.isFinite(totalSeconds) || totalSeconds <= 0) {
@@ -255,30 +254,24 @@ async function load(): Promise<void> {
   }
 }
 
-/** 同步自动刷新定时器。 */
-function syncTimer(): void {
-  if (timer) {
-    window.clearInterval(timer);
-    timer = undefined;
-  }
-  if (autoRefresh.value) {
-    timer = window.setInterval(() => {
-      load().catch(() => undefined);
-    }, 5000);
-  }
-}
+/** 自动刷新定时器：作用域销毁时由 useIntervalFn 自动清理。 */
+const refreshTimer = useIntervalFn(() => {
+  load().catch(() => undefined);
+}, 5000, { immediate: false });
 
 onMounted(() => {
   load();
-  syncTimer();
-});
-
-onBeforeUnmount(() => {
-  if (timer) {
-    window.clearInterval(timer);
-    timer = undefined;
+  if (autoRefresh.value) {
+    refreshTimer.resume();
   }
 });
 
-watch(autoRefresh, syncTimer);
+// autoRefresh 变化时启停定时器。
+watch(autoRefresh, (enabled) => {
+  if (enabled) {
+    refreshTimer.resume();
+  } else {
+    refreshTimer.pause();
+  }
+});
 </script>

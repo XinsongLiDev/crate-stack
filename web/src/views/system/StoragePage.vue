@@ -130,7 +130,8 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
+import { computed, onMounted, reactive, ref, watch } from 'vue';
+import { useIntervalFn } from '@vueuse/core';
 import { useI18n } from 'vue-i18n';
 import PanelHeading from '@/components/PanelHeading.vue';
 import { fetchStorageUsage } from '@/api/system';
@@ -166,8 +167,6 @@ const usage = reactive<StorageUsageResponse>({
   durationMs: 0,
   scannedAt: ''
 });
-
-let timer: number | undefined;
 
 /** 当前结果是否来自深度扫描。 */
 const scanned = computed(() => usage.mode === 'scan');
@@ -211,31 +210,24 @@ async function fetchUsage(scan: boolean, refresh: boolean): Promise<void> {
   }
 }
 
-/** 同步自动刷新定时器：只跑低 IO 刷新，避免定时深度扫描磁盘。 */
-function syncTimer(): void {
-  if (timer) {
-    window.clearInterval(timer);
-    timer = undefined;
-  }
-  if (autoRefresh.value) {
-    timer = window.setInterval(() => {
-      load().catch(() => undefined);
-    }, REFRESH_INTERVAL_MS);
-  }
-}
+/** 自动刷新定时器：只跑低 IO 刷新，避免定时深度扫描磁盘；作用域销毁时自动清理。 */
+const refreshTimer = useIntervalFn(() => {
+  load().catch(() => undefined);
+}, REFRESH_INTERVAL_MS, { immediate: false });
 
 onMounted(() => {
   load();
-  syncTimer();
-});
-
-onBeforeUnmount(() => {
-  if (timer) {
-    window.clearInterval(timer);
-    timer = undefined;
+  if (autoRefresh.value) {
+    refreshTimer.resume();
   }
 });
 
-// autoRefresh 变化时重建定时器。
-watch(autoRefresh, syncTimer);
+// autoRefresh 变化时启停定时器。
+watch(autoRefresh, (enabled) => {
+  if (enabled) {
+    refreshTimer.resume();
+  } else {
+    refreshTimer.pause();
+  }
+});
 </script>

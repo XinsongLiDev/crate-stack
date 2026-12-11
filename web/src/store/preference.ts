@@ -1,23 +1,27 @@
-import { computed, ref, watch } from 'vue';
+import { computed, watch } from 'vue';
 import { defineStore } from 'pinia';
+import { useStorage } from '@vueuse/core';
 import { applyLocale, readLocale, type AppLocale } from '@/i18n';
 import {
   THEME_STORAGE_KEY,
   applyTheme,
-  readThemeMode,
-  systemPrefersDark,
-  watchSystemTheme,
+  resolveDark,
+  systemPrefersDarkRef,
   type ThemeMode
 } from '@/utils/theme';
 
 /** 界面偏好：语言与主题。 */
 export const usePreferenceStore = defineStore('preference', () => {
-  const locale = ref<AppLocale>(readLocale());
-  const themeMode = ref<ThemeMode>(readThemeMode());
-  const systemDark = ref(systemPrefersDark());
+  const locale = useStorage<AppLocale>('rust-rsp-locale', readLocale());
+  const themeMode = useStorage<ThemeMode>(THEME_STORAGE_KEY, 'auto');
+  // 本地存量值可能来自旧版本或被手工改写，非法值一律回落到跟随系统。
+  if (themeMode.value !== 'light' && themeMode.value !== 'dark' && themeMode.value !== 'auto') {
+    themeMode.value = 'auto';
+  }
+  const systemDark = systemPrefersDarkRef();
 
   /** 当前是否深色。 */
-  const dark = computed(() => (themeMode.value === 'auto' ? systemDark.value : themeMode.value === 'dark'));
+  const dark = computed(() => resolveDark(themeMode.value, systemDark.value));
 
   /** 切换语言：立即落地到 i18n 实例，同一 tick 内读取翻译就能拿到新语言。 */
   function setLocale(value: AppLocale): void {
@@ -38,25 +42,9 @@ export const usePreferenceStore = defineStore('preference', () => {
   watch(locale, (value) => applyLocale(value), { immediate: true });
   watch(
     [themeMode, systemDark],
-    () => {
-      // applyTheme 自己会解析 auto，这里不用先求值，避免 systemDark 尚未初始化时闪一下。
-      applyTheme(themeMode.value);
-      localStorage.setItem(THEME_STORAGE_KEY, themeMode.value);
-    },
+    () => applyTheme(themeMode.value, systemDark.value),
     { immediate: true }
   );
 
-  /** 启动系统主题监听。Pinia store 生命周期内只需注册一次。 */
-  let stopSystemTheme: (() => void) | undefined;
-  function init(): void {
-    if (stopSystemTheme) {
-      return;
-    }
-    systemDark.value = systemPrefersDark();
-    stopSystemTheme = watchSystemTheme((value) => {
-      systemDark.value = value;
-    });
-  }
-
-  return { locale, themeMode, dark, setLocale, setThemeMode, toggleDark, init };
+  return { locale, themeMode, dark, setLocale, setThemeMode, toggleDark };
 });

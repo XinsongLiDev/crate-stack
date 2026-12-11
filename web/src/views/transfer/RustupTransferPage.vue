@@ -460,7 +460,8 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
+import { computed, onMounted, reactive, ref, watch } from 'vue';
+import { useIntervalFn } from '@vueuse/core';
 import { ElMessage } from 'element-plus';
 import { extractProblem } from '@/api/http';
 import { useI18n } from 'vue-i18n';
@@ -652,10 +653,10 @@ const importTask = ref<JobResponse | null>(null);
 const exportArtifacts = ref<RustupExportArtifact[]>([]);
 const taskAutoRefresh = ref(true);
 
-let taskTimer: number | null = null;
-let importTimer: number | null = null;
 let taskPollingInFlight = false;
 let importPollingInFlight = false;
+/** 当前正在轮询的导入任务 id，0 表示没有。 */
+let importPollingJobId = 0;
 
 const exportSelection = reactive<RustupRepositoryExportSelection>({
   mode: 1,
@@ -1028,38 +1029,37 @@ async function downloadTaskArtifact(fileName: string): Promise<void> {
   await downloadRustupExportArtifact(task.id, fileName);
 }
 
+/** 任务轮询定时器：作用域销毁时由 useIntervalFn 自动清理。 */
+const taskTimer = useIntervalFn(async () => {
+  if (!exportTaskId.value) {
+    stopTaskPolling();
+    return;
+  }
+  if (taskPollingInFlight) {
+    return;
+  }
+  taskPollingInFlight = true;
+  try {
+    const task = await fetchRustupExportTask(Number(exportTaskId.value));
+    applyTask(task);
+  } catch {
+    stopTaskPolling();
+  } finally {
+    taskPollingInFlight = false;
+  }
+}, TASK_POLL_INTERVAL, { immediate: false });
+
 /** 启动任务轮询。 */
 function startTaskPolling(): void {
-  stopTaskPolling();
   if (!taskAutoRefresh.value) {
     return;
   }
-  taskTimer = window.setInterval(async () => {
-    if (!exportTaskId.value) {
-      stopTaskPolling();
-      return;
-    }
-    if (taskPollingInFlight) {
-      return;
-    }
-    taskPollingInFlight = true;
-    try {
-      const task = await fetchRustupExportTask(Number(exportTaskId.value));
-      applyTask(task);
-    } catch {
-      stopTaskPolling();
-    } finally {
-      taskPollingInFlight = false;
-    }
-  }, TASK_POLL_INTERVAL);
+  taskTimer.resume();
 }
 
 /** 停止任务轮询。 */
 function stopTaskPolling(): void {
-  if (taskTimer !== null) {
-    window.clearInterval(taskTimer);
-    taskTimer = null;
-  }
+  taskTimer.pause();
 }
 
 /** 选择单文件。 */
@@ -1350,26 +1350,29 @@ async function pollImportTask(jobId: number): Promise<void> {
   }
 }
 
+/** 导入任务轮询定时器：作用域销毁时由 useIntervalFn 自动清理。 */
+const importTimer = useIntervalFn(() => {
+  if (!importPollingJobId) {
+    return;
+  }
+  if (importPollingInFlight) {
+    return;
+  }
+  importPollingInFlight = true;
+  void pollImportTask(importPollingJobId).finally(() => {
+    importPollingInFlight = false;
+  });
+}, TASK_POLL_INTERVAL, { immediate: false });
+
 /** 启动导入任务轮询。 */
 function startImportPolling(jobId: number): void {
-  stopImportPolling();
-  importTimer = window.setInterval(() => {
-    if (importPollingInFlight) {
-      return;
-    }
-    importPollingInFlight = true;
-    void pollImportTask(jobId).finally(() => {
-      importPollingInFlight = false;
-    });
-  }, TASK_POLL_INTERVAL);
+  importPollingJobId = jobId;
+  importTimer.resume();
 }
 
 /** 停止导入任务轮询。 */
 function stopImportPolling(): void {
-  if (importTimer !== null) {
-    window.clearInterval(importTimer);
-    importTimer = null;
-  }
+  importTimer.pause();
 }
 
 /**
@@ -1415,9 +1418,5 @@ onMounted(async () => {
   await loadVersions();
   await refreshResumeRecord();
   await applyEnvironmentDefaults();
-});
-onBeforeUnmount(() => {
-  stopTaskPolling();
-  stopImportPolling();
 });
 </script>

@@ -57,7 +57,8 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
+import { computed, onMounted, reactive, ref, watch } from 'vue';
+import { useIntervalFn } from '@vueuse/core';
 import { useI18n } from 'vue-i18n';
 import PanelHeading from '@/components/PanelHeading.vue';
 import { fetchMemorySnapshot } from '@/api/system';
@@ -82,8 +83,6 @@ const snapshot = reactive<MemorySnapshotResponse>({
   searchCacheMaxEntries: null
 });
 
-let timer: number | undefined;
-
 /** 缓存占用百分比。 */
 const cachePercent = computed(() => {
   const used = Number(snapshot.searchCacheEntries ?? 0);
@@ -106,31 +105,24 @@ async function load(): Promise<void> {
   }
 }
 
-/** 同步自动刷新定时器。 */
-function syncTimer(): void {
-  if (timer) {
-    window.clearInterval(timer);
-    timer = undefined;
-  }
-  if (autoRefresh.value) {
-    timer = window.setInterval(() => {
-      load().catch(() => undefined);
-    }, 5000);
-  }
-}
+/** 自动刷新定时器：作用域销毁时由 useIntervalFn 自动清理。 */
+const refreshTimer = useIntervalFn(() => {
+  load().catch(() => undefined);
+}, 5000, { immediate: false });
 
 onMounted(() => {
   load();
-  syncTimer();
-});
-
-onBeforeUnmount(() => {
-  if (timer) {
-    window.clearInterval(timer);
-    timer = undefined;
+  if (autoRefresh.value) {
+    refreshTimer.resume();
   }
 });
 
-// autoRefresh 变化时重建定时器。
-watch(autoRefresh, syncTimer);
+// autoRefresh 变化时启停定时器。
+watch(autoRefresh, (enabled) => {
+  if (enabled) {
+    refreshTimer.resume();
+  } else {
+    refreshTimer.pause();
+  }
+});
 </script>

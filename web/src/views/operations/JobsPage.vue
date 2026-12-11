@@ -127,7 +127,8 @@
 </template>
 
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
+import { onMounted, reactive, ref, watch } from 'vue';
+import { useIntervalFn } from '@vueuse/core';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { useI18n } from 'vue-i18n';
 import PanelHeading from '@/components/PanelHeading.vue';
@@ -157,7 +158,6 @@ const detailVisible = ref(false);
 const detailAutoRefresh = ref(true);
 const current = ref<JobResponse | null>(null);
 
-let detailTimer: number | null = null;
 let detailPollingInFlight = false;
 
 const syncVisible = ref(false);
@@ -265,33 +265,32 @@ async function cancel(row: JobResponse): Promise<void> {
   await load();
 }
 
+/** 详情轮询定时器：作用域销毁时由 useIntervalFn 自动清理。 */
+const detailTimer = useIntervalFn(() => {
+  if (!detailVisible.value || !current.value || !canCancel(current.value)) {
+    stopDetailPolling();
+    return;
+  }
+  if (detailPollingInFlight) {
+    return;
+  }
+  detailPollingInFlight = true;
+  void refreshDetail().finally(() => {
+    detailPollingInFlight = false;
+  });
+}, DETAIL_POLL_INTERVAL, { immediate: false });
+
 /** 启动详情轮询。 */
 function startDetailPolling(): void {
-  stopDetailPolling();
   if (!detailAutoRefresh.value) {
     return;
   }
-  detailTimer = window.setInterval(() => {
-    if (!detailVisible.value || !current.value || !canCancel(current.value)) {
-      stopDetailPolling();
-      return;
-    }
-    if (detailPollingInFlight) {
-      return;
-    }
-    detailPollingInFlight = true;
-    void refreshDetail().finally(() => {
-      detailPollingInFlight = false;
-    });
-  }, DETAIL_POLL_INTERVAL);
+  detailTimer.resume();
 }
 
 /** 停止详情轮询。 */
 function stopDetailPolling(): void {
-  if (detailTimer !== null) {
-    window.clearInterval(detailTimer);
-    detailTimer = null;
-  }
+  detailTimer.pause();
 }
 
 watch(detailVisible, (visible) => {
@@ -339,5 +338,4 @@ function openDetail(row: JobResponse): void {
 }
 
 onMounted(load);
-onBeforeUnmount(stopDetailPolling);
 </script>

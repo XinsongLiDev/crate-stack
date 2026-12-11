@@ -68,7 +68,8 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { computed, ref, watch } from 'vue';
+import { useEventListener } from '@vueuse/core';
 import { useRoute, useRouter } from 'vue-router';
 import { ArrowDown, Back, CircleClose, Close, Refresh, Remove, Right } from '@element-plus/icons-vue';
 import { useI18n } from 'vue-i18n';
@@ -307,15 +308,8 @@ function handleKeydown(event: KeyboardEvent): void {
   }
 }
 
-onMounted(() => {
-  window.addEventListener('click', handleGlobalClick);
-  window.addEventListener('keydown', handleKeydown);
-  window.addEventListener('resize', closeMenu);
-});
-
-onBeforeUnmount(() => {
-  window.removeEventListener('click', handleGlobalClick);
-  window.removeEventListener('keydown', handleKeydown);
-  window.removeEventListener('resize', closeMenu);
-});
+// 全局监听交给 useEventListener，组件卸载时随作用域自动解绑。
+useEventListener(window, 'click', handleGlobalClick);
+useEventListener(window, 'keydown', handleKeydown);
+useEventListener(window, 'resize', closeMenu);
 </script>

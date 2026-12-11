@@ -213,7 +213,8 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue';
+import { computed, onMounted, reactive, ref } from 'vue';
+import { useIntervalFn } from '@vueuse/core';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { useI18n } from 'vue-i18n';
 import PanelHeading from '@/components/PanelHeading.vue';
@@ -264,7 +265,6 @@ const live = ref<RustupSyncTaskLiveResponse | null>(null);
 const filePage = ref(1);
 const fileSize = ref(20);
 const fileStatus = ref<number | undefined>(undefined);
-let timer: number | undefined;
 let pollingInFlight = false;
 
 const createVisible = ref(false);
@@ -356,30 +356,29 @@ async function openLive(row: RustupSyncTaskResponse): Promise<void> {
   startPolling();
 }
 
+/** 轮询定时器：作用域销毁时由 useIntervalFn 自动清理。 */
+const pollingTimer = useIntervalFn(() => {
+  if (pollingInFlight) {
+    return;
+  }
+  if (liveVisible.value) {
+    pollingInFlight = true;
+    loadLive()
+      .catch(() => stopPolling())
+      .finally(() => {
+        pollingInFlight = false;
+      });
+  }
+}, 2000, { immediate: false });
+
 /** 启动轮询。 */
 function startPolling(): void {
-  stopPolling();
-  timer = window.setInterval(() => {
-    if (pollingInFlight) {
-      return;
-    }
-    if (liveVisible.value) {
-      pollingInFlight = true;
-      loadLive()
-        .catch(() => stopPolling())
-        .finally(() => {
-          pollingInFlight = false;
-        });
-    }
-  }, 2000);
+  pollingTimer.resume();
 }
 
 /** 停止轮询。 */
 function stopPolling(): void {
-  if (timer) {
-    window.clearInterval(timer);
-    timer = undefined;
-  }
+  pollingTimer.pause();
 }
 
 /** 执行控制动作。 */
@@ -459,5 +458,4 @@ async function submitCreate(): Promise<void> {
 }
 
 onMounted(load);
-onBeforeUnmount(stopPolling);
 </script>
