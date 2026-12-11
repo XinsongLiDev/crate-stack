@@ -98,6 +98,74 @@ pub(crate) async fn stream_named_fields_to_directory(
     Ok(results)
 }
 
+/// 把指定名称的 multipart 字段直接流式落到存储根下的暂存目录。
+///
+/// 返回每项的（原始文件名、相对存储根路径、字节数）。暂存文件名由时间戳 + 进程内序号
+/// 前缀保证唯一，并保留原始文件名的最后一段，便于任务侧按 `{name}-{version}.crate`
+/// 校验。暂存目录必须是保留策略会清理的位置（如 `imports/` 的直接子文件），
+/// 否则任务长期未执行时文件不会被回收。
+pub(crate) async fn stream_named_fields_to_staging(
+    multipart: &mut Multipart,
+    name: &str,
+    storage: &rsp_infra::storage::LocalStorage,
+    relative_directory: &str,
+) -> Result<Vec<(String, String, u64)>, ApiError> {
+    let directory = storage
+        .resolve(Path::new(relative_directory))
+        .map_err(ApiError::from)?;
+    tokio::fs::create_dir_all(&directory)
+        .await
+        .map_err(|error| {
+            ApiError::from(
+                rsp_common::AppError::new(rsp_common::ErrorCode::InternalError).with_source(error),
+            )
+        })?;
+    let mut results = Vec::new();
+    let mut index = 0_usize;
+    while let Some(field) = multipart.next_field().await.map_err(multipart_error)? {
+        if field.name() != Some(name) {
+            continue;
+        }
+        let original_name = field.file_name().unwrap_or_default().to_owned();
+        let file_name = rsp_cargo::safe_filename(Some(original_name.as_str()));
+        let relative_path = format!(
+            "{relative_directory}/{}-{index}-{file_name}",
+            unique_token()
+        );
+        let destination = storage
+            .resolve(Path::new(&relative_path))
+            .map_err(ApiError::from)?;
+        let written = stream_field_to_file(field, &destination).await?;
+        results.push((original_name, relative_path, written));
+        index += 1;
+    }
+    Ok(results)
+}
+
+/// 删除暂存文件，失败仅告警。用于任务创建失败时回收已落盘的上传。
+pub(crate) async fn cleanup_staged_files(
+    storage: &rsp_infra::storage::LocalStorage,
+    relative_paths: &[String],
+) {
+    for relative_path in relative_paths {
+        if let Err(error) = storage.remove(Path::new(relative_path)) {
+            tracing::warn!(path = %relative_path, %error, "清理暂存上传文件失败");
+        }
+    }
+}
+
+/// 生成进程内唯一的暂存文件前缀（毫秒时间戳 + 自增序号）。
+fn unique_token() -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+    let millis = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|value| value.as_millis())
+        .unwrap_or_default();
+    let sequence = SEQUENCE.fetch_add(1, Ordering::Relaxed);
+    format!("{millis}-{sequence}")
+}
+
 /// 找到指定名称的第一个 multipart 字段并流式落盘，返回字节数。
 pub(crate) async fn stream_named_field_to_file(
     multipart: &mut Multipart,

@@ -13,9 +13,10 @@ use axum::response::Response;
 use axum::routing::{get, post};
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use rsp_cargo::{
-    ArtifactImportResponse, BUNDLE_CONTENT_TYPE, CargoExportTaskService,
-    CargoRepositoryExportSelection, CargoRepositoryExportService, CargoRepositoryImportService,
-    CreateCargoExportTaskRequest, ExportFile, normalize_registry_code,
+    ArtifactImportResponse, BUNDLE_CONTENT_TYPE, CargoBundlePackTaskService,
+    CargoCrateImportTaskService, CargoExportTaskService, CargoRepositoryExportSelection,
+    CargoRepositoryExportService, CargoRepositoryImportService, CreateCargoExportTaskRequest,
+    ExportFile, normalize_registry_code,
 };
 use rsp_common::{ApiResult, ErrorCode};
 use rsp_platform::job::JobView;
@@ -26,8 +27,8 @@ use crate::error::ApiError;
 use crate::file_response::{FileResponse, build_file_response};
 use crate::middleware::current_request_id;
 use crate::multipart_stream::{
-    cleanup_temp_directory, create_temp_directory, stream_field_to_file,
-    stream_named_field_to_file, stream_named_fields_to_directory,
+    cleanup_staged_files, cleanup_temp_directory, create_temp_directory, stream_field_to_file,
+    stream_named_field_to_file, stream_named_fields_to_directory, stream_named_fields_to_staging,
 };
 use crate::openapi::documented::DocumentedRoutes;
 use crate::openapi::support::{
@@ -219,6 +220,70 @@ pub fn routes() -> DocumentedRoutes {
                 None,
                 only(file("产物二进制流")),
             ),
+            ],
+        )
+        .documented(
+            "/api/cargo-repositories/{registry_code}/import-crates",
+            post(import_crates),
+            vec![
+                op(
+                    HttpMethod::Post,
+                    "importCargoCrates",
+                    "Cargo 仓库包",
+                    "异步导入散装 crate 文件",
+                    "files 字段可重复出现，一次提交多个 .crate 文件。请求只把文件暂存到 imports/ 并创建任务，元数据解析、去重与入库由后台任务完成，任务类型为 CARGO_CRATE_IMPORT = 10。",
+                    vec![path_param("registry_code", "registry 编码")],
+                    Some(multipart_body("files", "一个或多个 .crate 文件")),
+                    with_ok(ok(Some(reference("JobView")))),
+                ),
+            ],
+        )
+        .documented(
+            "/api/cargo-repositories/bundles/pack-tasks",
+            post(create_pack_task),
+            vec![
+                op(
+                    HttpMethod::Post,
+                    "createCargoBundlePackTask",
+                    "Cargo 仓库包",
+                    "创建 Cargo 仓库包打包任务",
+                    "files 字段可重复出现，一次提交多个 .crate 文件。请求只暂存文件并创建任务，打包与摘要计算在后台执行，任务类型为 CARGO_BUNDLE_PACK = 11。",
+                    vec![],
+                    Some(multipart_body("files", "一个或多个 .crate 文件")),
+                    with_ok(ok(Some(reference("JobView")))),
+                ),
+            ],
+        )
+        .documented(
+            "/api/cargo-repositories/bundles/pack-tasks/{job_id}",
+            get(get_pack_task),
+            vec![
+                op(
+                    HttpMethod::Get,
+                    "getCargoBundlePackTask",
+                    "Cargo 仓库包",
+                    "查询 Cargo 仓库包打包任务",
+                    "返回任务状态、进度与 CargoBundlePackTaskResult 结果快照。",
+                    vec![path_id("job_id", "任务 ID")],
+                    None,
+                    with_ok(ok(Some(reference("JobView")))),
+                ),
+            ],
+        )
+        .documented(
+            "/api/cargo-repositories/bundles/pack-tasks/{job_id}/download",
+            get(download_pack_task),
+            vec![
+                op(
+                    HttpMethod::Get,
+                    "downloadCargoBundlePackTask",
+                    "Cargo 仓库包",
+                    "下载 Cargo 仓库包打包产物",
+                    "任务成功后返回离线包 zip 二进制流。",
+                    vec![path_id("job_id", "任务 ID")],
+                    None,
+                    only(file("离线包 zip 二进制流")),
+                ),
             ],
         )
 }
@@ -533,6 +598,144 @@ async fn download_export_artifact(
 /// 取导出任务服务。
 fn export_task_service(state: &AppState) -> Result<CargoExportTaskService, ApiError> {
     Ok(CargoExportTaskService::new(
+        state.require_database()?.clone(),
+        state.storage().clone(),
+        Arc::clone(state.export_capacity()),
+    )
+    .with_queue(state.job_queue().cloned()))
+}
+
+/// 暂存散装 crate 上传文件并创建导入任务。
+///
+/// `POST /api/cargo-repositories/{registryCode}/import-crates`
+async fn import_crates(
+    State(state): State<Arc<AppState>>,
+    Path(registry_code): Path<String>,
+    mut multipart: Multipart,
+) -> Result<Json<ApiResult<JobView>>, ApiError> {
+    let registry_code = normalize_registry_code(&registry_code).map_err(ApiError::from)?;
+    let storage = state.storage().clone();
+    let upload = stream_named_fields_to_staging(&mut multipart, "files", &storage, "imports").await;
+    let outcome = async {
+        let entries = upload?;
+        if entries.is_empty() {
+            return Err(ApiError::new(ErrorCode::UploadFileEmpty));
+        }
+        let staged: Vec<String> = entries
+            .iter()
+            .map(|(_name, path, _written)| path.clone())
+            .collect();
+        let files: Vec<(String, String)> = entries
+            .into_iter()
+            .map(|(name, path, _written)| (name, path))
+            .collect();
+        let created = crate_import_task_service(&state)?
+            .create_task(&registry_code, files)
+            .await;
+        match created {
+            Ok(view) => Ok(view),
+            Err(error) => {
+                cleanup_staged_files(&storage, &staged).await;
+                Err(ApiError::from(error))
+            }
+        }
+    }
+    .await;
+    let view = outcome?;
+    Ok(Json(ApiResult::ok(
+        view,
+        current_request_id().into_string(),
+    )))
+}
+
+/// 暂存 .crate 上传文件并创建打包任务。
+///
+/// `POST /api/cargo-repositories/bundles/pack-tasks`
+async fn create_pack_task(
+    State(state): State<Arc<AppState>>,
+    mut multipart: Multipart,
+) -> Result<Json<ApiResult<JobView>>, ApiError> {
+    let storage = state.storage().clone();
+    let upload = stream_named_fields_to_staging(&mut multipart, "files", &storage, "imports").await;
+    let outcome = async {
+        let entries = upload?;
+        if entries.is_empty() {
+            return Err(ApiError::new(ErrorCode::CargoRepositoryPackEmpty));
+        }
+        let staged: Vec<String> = entries
+            .iter()
+            .map(|(_name, path, _written)| path.clone())
+            .collect();
+        let files: Vec<(String, String)> = entries
+            .into_iter()
+            .map(|(name, path, _written)| (name, path))
+            .collect();
+        let created = bundle_pack_task_service(&state)?
+            .create_task("", files)
+            .await;
+        match created {
+            Ok(view) => Ok(view),
+            Err(error) => {
+                cleanup_staged_files(&storage, &staged).await;
+                Err(ApiError::from(error))
+            }
+        }
+    }
+    .await;
+    let view = outcome?;
+    Ok(Json(ApiResult::ok(
+        view,
+        current_request_id().into_string(),
+    )))
+}
+
+/// 查询打包任务。
+///
+/// `GET /api/cargo-repositories/bundles/pack-tasks/{jobId}`
+async fn get_pack_task(
+    State(state): State<Arc<AppState>>,
+    Path(job_id): Path<i64>,
+) -> Result<Json<ApiResult<JobView>>, ApiError> {
+    let view = bundle_pack_task_service(&state)?
+        .get_task(job_id)
+        .await
+        .map_err(ApiError::from)?;
+    Ok(Json(ApiResult::ok(
+        view,
+        current_request_id().into_string(),
+    )))
+}
+
+/// 下载打包产物。
+///
+/// `GET /api/cargo-repositories/bundles/pack-tasks/{jobId}/download`
+async fn download_pack_task(
+    State(state): State<Arc<AppState>>,
+    Path(job_id): Path<i64>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    let file = bundle_pack_task_service(&state)?
+        .download_task(job_id)
+        .await
+        .map_err(ApiError::from)?;
+    export_file_response(file, &headers).await
+}
+
+/// 构造散装 crate 导入任务服务。
+fn crate_import_task_service(state: &AppState) -> Result<CargoCrateImportTaskService, ApiError> {
+    let config = state.config();
+    Ok(CargoCrateImportTaskService::new(
+        state.require_database()?.clone(),
+        state.storage().clone(),
+        config.cargo.import.clone(),
+        Some(config.import_capacity.clone()),
+    )
+    .with_queue(state.job_queue().cloned()))
+}
+
+/// 构造打包任务服务。
+fn bundle_pack_task_service(state: &AppState) -> Result<CargoBundlePackTaskService, ApiError> {
+    Ok(CargoBundlePackTaskService::new(
         state.require_database()?.clone(),
         state.storage().clone(),
         Arc::clone(state.export_capacity()),

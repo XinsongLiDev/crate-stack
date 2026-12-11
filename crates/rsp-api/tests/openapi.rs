@@ -24,7 +24,7 @@ async fn openapi_document_exposes_all_paths() {
     let paths = body["paths"].as_object().expect("paths 必须是对象");
     // 数量与 docs/protocols/api.md「OpenAPI 文档与 Swagger UI」节的声明一致；
     // 新增或删除端点时必须同步该文档与本断言。
-    assert_eq!(paths.len(), 116, "路径数量与文档不一致：{}", paths.len());
+    assert_eq!(paths.len(), 120, "路径数量与文档不一致：{}", paths.len());
     for expected in [
         "/api/health",
         "/api/admin/session",
@@ -40,6 +40,10 @@ async fn openapi_document_exposes_all_paths() {
         "/api/cargo/{registry_code}/proxy/{*index_path}",
         "/api/cargo-repositories/{registry_code}/export",
         "/api/cargo-repositories/bundles/pack",
+        "/api/cargo-repositories/{registry_code}/import-crates",
+        "/api/cargo-repositories/bundles/pack-tasks",
+        "/api/cargo-repositories/bundles/pack-tasks/{job_id}",
+        "/api/cargo-repositories/bundles/pack-tasks/{job_id}/download",
         "/api/rustup/sync-tasks/{task_id}/live",
         "/api/rustup-repositories/{repository_code}/export-multivolume",
         "/api/rustup-repositories/{repository_code}/export-precheck",

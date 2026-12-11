@@ -54,6 +54,25 @@ Cargo 客户端看到的 `{version}` 只是协议侧占位名）。
 
 基址：`/api/cargo-repositories`
 
+### 散装 crate 批量导入与打包任务化
+
+`POST /api/cargo-repositories/{registryCode}/import-crates` 与
+`POST /api/cargo-repositories/bundles/pack-tasks` 都把 `files` 字段（可重复）直接流式落到
+存储根下的 `imports/` 目录，再创建任务并立即返回 `JobView`，请求不再承担解析与入库耗时：
+
+- 导入任务类型 `CARGO_CRATE_IMPORT = 10`，标题 `Cargo 散装 crate 导入 {registryCode}`；
+  `requestJson` 为 `{registryCode, files: [{name, path}]}`，其中 `path` 是相对存储根的暂存路径。
+- 打包任务类型 `CARGO_BUNDLE_PACK = 11`，标题 `Cargo 仓库包打包 {registryCode}`（未指定 registry 时回落到 `hosted`）。
+- 暂存文件落在 `imports/` 的直接子文件层级，因此由 `import_staging` 保留策略按 `ttl_ms` 兜底回收；
+  任务启动后无论成功失败都会删除自己持有的暂存文件。
+- 导入任务的 `resultJson` 是 `ArtifactImportResponse`（与同步导入一致）；打包任务的 `resultJson` 是
+  `CargoBundlePackTaskResult`，包含 `relativePath`、`fileName`、`sizeBytes`、`crateCount`、
+  `skippedCount`、`skippedFiles`，产物通过 `GET /bundles/pack-tasks/{jobId}/download` 下载。
+- 任务查询与下载只接受对应任务类型，类型不符返回 `400 CARGO_CRATE_IMPORT_TASK_TYPE_INVALID` /
+  `400 CARGO_BUNDLE_PACK_TASK_TYPE_INVALID`；任务不存在返回 `404`；任务未成功返回 `409`。
+- 同步端点 `POST /bundles/pack` 仍然保留，返回二进制流并用 `x-pack-skipped-count` /
+  `x-pack-skipped-files` 响应头报告跳过明细。
+
 ## CargoUserController
 
 基址：`/api/admin/cargo-users`
@@ -371,7 +390,7 @@ Web 管理端的「系统 → 接口文档」（路由 `/system/api-docs`，`met
 
 | 标签页 | 数据来源 | 说明 |
 | --- | --- | --- |
-| 端点列表 | `GET /api/openapi.json` | 原生渲染 116 条路径（146 个操作）、22 个分组与 58 个组件 schema，支持按分组与关键字过滤；点击行打开抽屉查看参数、请求体与响应字段 |
+| 端点列表 | `GET /api/openapi.json` | 原生渲染 120 条路径（150 个操作）、22 个分组与 58 个组件 schema，支持按分组与关键字过滤；点击行打开抽屉查看参数、请求体与响应字段 |
 | Swagger UI | `GET /swagger-ui/` | 以同源 `iframe` 内嵌后端自带的 Swagger UI 5.32.6（资源随二进制内嵌），可直接「Try it out」 |
 
 页面顶部另提供「打开 Swagger UI」「打开 JSON」与「复制文档地址」三个入口，便于把
@@ -423,7 +442,7 @@ Web 管理端的构建产物在**编译期**打进 `rsp-server`（`crates/rsp-ap
 | 位置 | 职责 |
 | --- | --- |
 | `crates/rsp-api/src/openapi/documented.rs` | `DocumentedRoutes` 构建器：累积 axum 路由与 `(路径, 操作)` 条目，并提供 `paths_from` |
-| `crates/rsp-api/src/routes/*.rs` | 22 个路由模块的 `routes()` 同时声明路由与操作描述（共 116 条路径，含 `/api/health`） |
+| `crates/rsp-api/src/routes/*.rs` | 22 个路由模块的 `routes()` 同时声明路由与操作描述（共 120 条路径，含 `/api/health`） |
 | `crates/rsp-api/src/openapi/document.rs` | `document(paths)`：装配 `Info`、`Server`、`Tags`、两个安全方案与传入的路径 |
 | `crates/rsp-api/src/openapi/schema.rs` | 58 个组件 schema：响应外壳、视图 DTO、Cargo 错误体、内存快照、运行指标、存储占用 |
 | `crates/rsp-api/src/openapi/support.rs` | 统一构造函数：`op`、`ok`、`ok_page`、`path_param`、`json_body` 等 |
@@ -492,7 +511,7 @@ Cargo 协议端点用 `only(...)`，因为其错误格式与统一外壳不同�
 
 | 用例 | 断言 |
 | --- | --- |
-| `openapi_document_exposes_all_paths` | `openapi = 3.1.0`、标题正确、路径数 = 116、schema 数 = 58、关键路径齐全、组件与安全方案存在 |
+| `openapi_document_exposes_all_paths` | `openapi = 3.1.0`、标题正确、路径数 = 120、schema 数 = 58、关键路径齐全、组件与安全方案存在 |
 | `openapi_references_are_resolvable` | 全部 `$ref` 指向已注册 schema |
 | `openapi_document_has_tags_and_servers` | 标签数 = 22、`servers[0].url = /` |
 | `swagger_ui_index_is_served` | `/swagger-ui` 返回 `text/html` 且含 `swagger-ui` |

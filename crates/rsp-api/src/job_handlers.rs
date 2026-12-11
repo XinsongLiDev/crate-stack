@@ -5,7 +5,10 @@
 
 use std::sync::Arc;
 
-use rsp_cargo::{CargoExportTaskService, ChunkUploadService, LocalScanService};
+use rsp_cargo::{
+    CargoBundlePackTaskService, CargoCrateImportTaskService, CargoExportTaskService,
+    ChunkUploadService, LocalScanService,
+};
 use rsp_platform::job::{JobQueue, JobTask, JobType};
 use rsp_platform::search::{
     ARTIFACTS, CARGO_SEARCH, CRATE_VERSIONS, RUSTUP_MATRIX, RUSTUP_PACKAGE_FILES, RUSTUP_SNAPSHOTS,
@@ -51,6 +54,15 @@ pub fn register_handlers(state: &Arc<AppState>) {
         cargo_index.clone(),
     );
     register_cargo_export(&queue, &database, &storage, &capacity);
+    register_crate_import(
+        &queue,
+        &database,
+        &storage,
+        config,
+        &cache,
+        cargo_index.clone(),
+    );
+    register_bundle_pack(&queue, &database, &storage, &capacity);
     register_rustup_export(&queue, &database, &storage, config, &capacity);
     register_rustup_import(&queue, &database, &storage, config, &cache);
     register_rustup_sync(
@@ -159,6 +171,53 @@ fn register_cargo_export(
     queue.register(JobType::CargoExport, move |task: JobTask| {
         let service = service.clone();
         tokio::spawn(async move { service.run_export_task(task.job_id).await })
+    });
+}
+
+/// 注册 Cargo 散装 crate 批量导入处理器。
+fn register_crate_import(
+    queue: &Arc<JobQueue>,
+    database: &sea_orm::DatabaseConnection,
+    storage: &rsp_infra::LocalStorage,
+    config: &rsp_config::Config,
+    cache: &Arc<SearchCache>,
+    cargo_index: Option<Arc<crate::state::CargoIndex>>,
+) {
+    let service = CargoCrateImportTaskService::new(
+        database.clone(),
+        storage.clone(),
+        config.cargo.import.clone(),
+        Some(config.import_capacity.clone()),
+    );
+    let cache = Arc::clone(cache);
+    let cargo_index = cargo_index.clone();
+    queue.register(JobType::CargoCrateImport, move |task: JobTask| {
+        let service = service.clone();
+        let cache = Arc::clone(&cache);
+        let cargo_index = cargo_index.clone();
+        tokio::spawn(async move {
+            service.run_task(task.job_id).await;
+            // 批量导入会写入 crate 版本与制品记录，完成后必须失效检索缓存与索引快照。
+            cache.invalidate(&[CARGO_SEARCH, CRATE_VERSIONS, ARTIFACTS]);
+            if let Some(index) = cargo_index {
+                index.invalidate_all();
+            }
+        })
+    });
+}
+
+/// 注册 Cargo 仓库包打包处理器。
+fn register_bundle_pack(
+    queue: &Arc<JobQueue>,
+    database: &sea_orm::DatabaseConnection,
+    storage: &rsp_infra::LocalStorage,
+    capacity: &Arc<rsp_infra::ExportCapacityGuard>,
+) {
+    let service =
+        CargoBundlePackTaskService::new(database.clone(), storage.clone(), Arc::clone(capacity));
+    queue.register(JobType::CargoBundlePack, move |task: JobTask| {
+        let service = service.clone();
+        tokio::spawn(async move { service.run_task(task.job_id).await })
     });
 }
 
