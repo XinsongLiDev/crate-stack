@@ -544,11 +544,13 @@ fn to_index_dependency(value: &serde_json::Value) -> Result<CargoIndexDependency
             ));
         }
     };
+    // 官方索引协议里 default_features 缺省为 true；缺省写成 false 会让
+    // default-features = false 的语义反转，下游会多启用一批默认特性。
     let default_features = value
         .get("default_features")
         .or_else(|| value.get("default-features"))
         .and_then(serde_json::Value::as_bool)
-        .unwrap_or(false);
+        .unwrap_or(true);
     let original_name = required_text(value, "name")?;
     let explicit_name = optional_text(value, "explicit_name_in_toml");
     let (name, package) = match explicit_name {
@@ -908,6 +910,21 @@ mod tests {
             serde_json::from_str(&json).expect("应可解析");
         assert_eq!(dependencies[0].name, "serde_alias");
         assert_eq!(dependencies[0].package.as_deref(), Some("serde"));
+    }
+
+    #[test]
+    fn dependency_default_features_defaults_to_true() {
+        let metadata = CargoPublishMetadata {
+            deps: Some(vec![serde_json::json!({
+                "name": "serde",
+                "version_req": "^1"
+            })]),
+            ..Default::default()
+        };
+        let json = dependencies_json(&metadata).expect("应成功");
+        let dependencies: Vec<CargoIndexDependency> =
+            serde_json::from_str(&json).expect("应可解析");
+        assert!(dependencies[0].default_features);
     }
 
     #[test]
