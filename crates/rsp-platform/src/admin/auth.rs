@@ -16,12 +16,14 @@ use std::sync::Arc;
 
 use super::role::AdminRoleService;
 use super::user::{AdminSessionSubject, AdminUserService};
+use hmac::{Hmac, Mac};
 use rsp_common::{
     AccessLevel, AdminRole, AppError, ErrorCode, PermissionSet, fallback_level,
     fallback_permissions, role_code_of,
 };
 use rsp_config::AdminAuthConfig;
 use sha2::{Digest, Sha256};
+use subtle::{Choice, ConstantTimeEq};
 
 /// 会话令牌版本前缀。
 const SESSION_VERSION: &str = "v1";
@@ -249,18 +251,14 @@ impl AdminAuth {
     }
 
     /// 从 Cookie 头解析指定名称的 Cookie 值。
+    ///
+    /// 用 cookie crate 的 split_parse 解析（不做百分号解码），空段与首尾空白由它处理。
     pub fn cookie_value(header: Option<&str>, name: &str) -> Option<String> {
         let raw = header?;
-        for part in raw.split(';') {
-            let part = part.trim();
-            let Some((key, value)) = part.split_once('=') else {
-                continue;
-            };
-            if key.trim() == name {
-                return Some(value.trim().to_owned());
-            }
-        }
-        None
+        cookie::Cookie::split_parse(raw)
+            .filter_map(Result::ok)
+            .find(|cookie| cookie.name() == name)
+            .map(|cookie| cookie.value().to_owned())
     }
 
     /// 解析请求携带的凭据得到身份；没有任何可用凭据时返回 None。
@@ -453,37 +451,21 @@ fn decode_role_code(encoded: &str) -> Option<String> {
 }
 
 /// 常量时间字节比较：长度差异只影响结果，不提前返回。
+///
+/// 字节比较交给 `subtle::ConstantTimeEq`，长度差异单独并入结果。
 fn constant_time_eq(expected: &[u8], candidate: &[u8]) -> bool {
-    let mut diff = (expected.len() ^ candidate.len()) as u8;
-    let len = expected.len().max(candidate.len());
-    for index in 0..len {
-        let left = expected.get(index).copied().unwrap_or(0);
-        let right = candidate.get(index).copied().unwrap_or(0);
-        diff |= left ^ right;
-    }
-    diff == 0
+    let shorter = expected.len().min(candidate.len());
+    let bytes_match = expected[..shorter].ct_eq(&candidate[..shorter]);
+    let length_match = Choice::from(u8::from(expected.len() == candidate.len()));
+    bool::from(bytes_match & length_match)
 }
 
-/// 手写 HMAC-SHA256（RFC 2104），避免为一次签名引入额外依赖。
+/// 计算 HMAC-SHA256 原始字节（RFC 2104），签名与校验统一走 `hmac` crate。
 fn hmac_sha256(key: &[u8], message: &[u8]) -> [u8; 32] {
-    const BLOCK: usize = 64;
-    let mut block = [0u8; BLOCK];
-    if key.len() > BLOCK {
-        let digest = Sha256::digest(key);
-        block[..digest.len()].copy_from_slice(&digest);
-    } else {
-        block[..key.len()].copy_from_slice(key);
-    }
-    let inner_pad = block.map(|byte| byte ^ 0x36);
-    let outer_pad = block.map(|byte| byte ^ 0x5c);
-    let mut inner = Sha256::new();
-    inner.update(inner_pad);
-    inner.update(message);
-    let inner_digest = inner.finalize();
-    let mut outer = Sha256::new();
-    outer.update(outer_pad);
-    outer.update(inner_digest);
-    outer.finalize().into()
+    // `Hmac<Sha256>` 的密钥长度无上限，`new_from_slice` 不会返回 `InvalidLength`。
+    let mut mac = Hmac::<Sha256>::new_from_slice(key).expect("Hmac<Sha256> 接受任意长度密钥");
+    mac.update(message);
+    mac.finalize().into_bytes().into()
 }
 
 #[cfg(test)]
