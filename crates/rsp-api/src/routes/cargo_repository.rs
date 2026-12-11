@@ -11,6 +11,7 @@ use axum::extract::{DefaultBodyLimit, Multipart, Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue};
 use axum::response::Response;
 use axum::routing::{get, post};
+use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use rsp_cargo::{
     ArtifactImportResponse, BUNDLE_CONTENT_TYPE, CargoExportTaskService,
     CargoRepositoryExportSelection, CargoRepositoryExportService, CargoRepositoryImportService,
@@ -461,18 +462,15 @@ async fn pack_with_registry(
 }
 
 /// 把任意文本编码为可放进 HTTP 头的百分号形式。
+///
+/// 保留 RFC 3986 的 unreserved 集合（`A-Za-z0-9-._~`），其余按 UTF-8 字节编码为 `%XX`。
 fn percent_encode(text: &str) -> String {
-    let mut encoded = String::with_capacity(text.len());
-    for byte in text.as_bytes() {
-        let keep = byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~');
-        if keep {
-            encoded.push(char::from(*byte));
-        } else {
-            encoded.push('%');
-            encoded.push_str(&format!("{byte:02X}"));
-        }
-    }
-    encoded
+    const HEADER_SAFE: &AsciiSet = &NON_ALPHANUMERIC
+        .remove(b'-')
+        .remove(b'_')
+        .remove(b'.')
+        .remove(b'~');
+    utf8_percent_encode(text, HEADER_SAFE).to_string()
 }
 
 /// 创建导出任务：`POST /api/cargo-repositories/export-tasks`。
