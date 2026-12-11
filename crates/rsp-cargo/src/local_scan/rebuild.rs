@@ -394,7 +394,7 @@ impl LocalScanService {
             storage_root.join("rustup").join("uploads"),
         ] {
             if root.is_dir() {
-                collect_regular_files(&root, &mut files);
+                collect_files(&root, &mut files);
             }
         }
         files.retain(|path| is_indexable_file(path));
@@ -414,7 +414,7 @@ impl LocalScanService {
             return Ok(());
         }
         let mut files = Vec::new();
-        collect_crate_files_recursive(&cargo_root, &mut files);
+        collect_crate_files(&cargo_root, &mut files);
         files.sort();
         for file in files {
             accumulator.increment_scanned();

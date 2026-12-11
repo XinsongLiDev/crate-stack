@@ -18,8 +18,8 @@
 ## 决策
 
 1. 参数解析使用 `clap` 4 的 derive 模式，定义在 `apps/rsp-server/src/cli.rs`。手写解析难以覆盖
-   `--key=value`、取值校验、帮助排版与退出码等细节，且 `clap` 已通过 `sea-orm-cli` /
-   `sea-orm-migration` 存在于依赖图中，不引入新的传递依赖。
+   `--key=value`、取值校验、帮助排版与退出码等细节，且 `clap` 已在 workspace 依赖表中统一声明，
+   不引入额外的自研解析代码。
 2. 支持的参数：`-c` / `--conf` / `--config <路径>`、`--host <地址>`、`--port <端口>`、
    `--mode <模式>`、`--print-config`、`--version` / `-V`、`--help` / `-h`。配置文件路径给三种
    写法（短选项与常用简写别名）是为了兼容既有运维脚本与 `-c` 的肌肉记忆，它们指向同一字段。
@@ -31,8 +31,8 @@
    `rsp_config::load`（文件 + 环境变量）得到配置，再经 `ConfigOverrides::apply` 覆盖，最后统一
    执行 `normalize` 与 `validate`，因此 `--mode intranet` 同样触发 intranet 硬边界。
    配置文件路径先于环境变量解析，`RSP_CONFIG` 只决定「读哪份文件」，不参与字段覆盖。
-5. `--print-config` 渲染 TOML 快照后退出：`database.url` 的口令与 `admin.auth.token` 替换为
-   `***`，因此输出可以直接贴进工单。
+5. `--print-config` 渲染 TOML 快照后退出：`database.url` 的口令与 `admin.auth.password`
+   替换为 `***`，因此输出可以直接贴进工单。
 6. 退出码遵循 clap 约定：`--help` / `--version` 输出到标准输出并以 0 退出；未知参数、缺少取值、
    取值非法以 2 退出；配置加载失败与端口占用以 1 退出，文本包含配置来源与端口覆盖建议。
    输出一律走 `std::io::stdout/stderr`，不使用 `println!`。

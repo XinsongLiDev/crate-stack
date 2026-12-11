@@ -22,6 +22,7 @@ use rsp_infra::entity::rustup_snapshot::{
 use rsp_infra::entity::rustup_target_matrix::{
     self, Column as MatrixColumn, Entity as MatrixEntity,
 };
+use rsp_infra::{collect_files, collect_files_with_depth};
 use rsp_platform::environment::EnvironmentService;
 use rsp_platform::local_scan::{
     RustupImportOutcome, RustupScanDelegate, RustupScanFileType, RustupScanSink,
@@ -46,7 +47,7 @@ use crate::registry::{
 mod rebuild;
 mod reconcile;
 
-use reconcile::{collect_regular_files, is_payload_file, join_error, map_db_error};
+use reconcile::{is_payload_file, join_error, map_db_error};
 
 /// rustup 单文件上传落盘目录。
 pub const RUSTUP_UPLOADS_ROOT: &str = "rustup/uploads";
@@ -353,7 +354,7 @@ impl RustupScanDelegate for RustupLocalScanService {
             if !directory.is_dir() {
             } else {
                 let mut files = Vec::new();
-                collect_regular_files(&directory, &mut files);
+                collect_files(&directory, &mut files);
                 total += files.iter().filter(|path| is_payload_file(path)).count() as i64;
             }
         }
@@ -398,7 +399,7 @@ pub(super) fn collect_payload_files(storage_root: &Path, out: &mut Vec<PathBuf>)
             continue;
         }
         let mut files = Vec::new();
-        collect_regular_files(&directory, &mut files);
+        collect_files(&directory, &mut files);
         files.sort();
         out.extend(files.into_iter().filter(|file| is_payload_file(file)));
     }

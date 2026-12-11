@@ -12,6 +12,7 @@ use chrono::Utc;
 use rsp_common::{AppError, ErrorCode};
 use rsp_config::Config;
 use rsp_infra::LocalStorage;
+use rsp_infra::collect_files;
 use rsp_infra::entity::artifact::{self, Column as ArtifactColumn, Entity as ArtifactEntity};
 use rsp_infra::entity::crate_version::{self, Column as VersionColumn, Entity as VersionEntity};
 use rsp_infra::entity::local_scan_lease::{self, Column as LeaseColumn, Entity as LeaseEntity};
@@ -617,43 +618,22 @@ fn create_inbox_directories(root: &Path) -> Result<(), AppError> {
     Ok(())
 }
 
-/// 递归收集普通文件。
-fn collect_regular_files(root: &Path, out: &mut Vec<PathBuf>) {
-    let Ok(entries) = std::fs::read_dir(root) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            collect_regular_files(&path, out);
-        } else if path.is_file() {
-            out.push(path);
-        }
-    }
-}
-
 /// 统计目录下 .crate 文件数量。
 fn count_crate_files(root: &Path) -> i64 {
     let mut files = Vec::new();
-    collect_crate_files_recursive(root, &mut files);
+    collect_crate_files(root, &mut files);
     files.len() as i64
 }
 
 /// 递归收集 .crate 文件。
-fn collect_crate_files_recursive(root: &Path, out: &mut Vec<PathBuf>) {
-    let Ok(entries) = std::fs::read_dir(root) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            collect_crate_files_recursive(&path, out);
-        } else if path.is_file()
-            && path.extension().and_then(|value| value.to_str()) == Some("crate")
-        {
-            out.push(path);
-        }
-    }
+fn collect_crate_files(root: &Path, out: &mut Vec<PathBuf>) {
+    let mut files = Vec::new();
+    collect_files(root, &mut files);
+    out.extend(
+        files
+            .into_iter()
+            .filter(|path| path.extension().and_then(|value| value.to_str()) == Some("crate")),
+    );
 }
 
 /// 校验路径位于根目录内。
@@ -1064,7 +1044,7 @@ fn find_local_artifact_file(
             .map(|value| value.to_string_lossy().replace('\\', "/"));
     }
     let mut files = Vec::new();
-    collect_regular_files(storage_root, &mut files);
+    collect_files(storage_root, &mut files);
     let mut name_match: Option<String> = None;
     let mut name_matches = 0_usize;
     for file in files {

@@ -12,7 +12,6 @@ use rsp_config::ProxyCacheConfig;
 use rsp_infra::entity::proxy_cache_entry;
 use rsp_infra::storage::LocalStorage;
 use sea_orm::DatabaseConnection;
-use walkdir::WalkDir;
 
 use super::cache::{ProxyCacheMetadataService, normalize_path_key};
 use super::concurrency::ActiveCachePaths;
@@ -370,29 +369,23 @@ impl ProxyCacheCleanupService {
 
 /// 扫描根目录下的普通文件，`depth` 是相对根目录的最大层级（1 表示只看根目录直接子文件）。
 ///
-/// 用 `walkdir` 承担递归与深度限制；读目录失败的分支被静默跳过，与清理链路「尽力而为」的语义一致。
+/// 递归与深度限制交给 `rsp_infra::collect_files_with_depth`；读目录失败的分支被静默跳过，
+/// 与清理链路「尽力而为」的语义一致。修改时间在此处补一次 `metadata` 调用，只对真实文件生效。
 fn collect_files(root: &Path, depth: usize) -> Vec<(String, PathBuf, i64)> {
-    let mut collected: Vec<(String, PathBuf, i64)> = Vec::new();
-    for entry in WalkDir::new(root)
-        .max_depth(depth)
-        .into_iter()
-        .filter_map(Result::ok)
-    {
-        let path = entry.path();
-        if entry.file_type().is_dir() || !path.is_file() {
-            continue;
-        }
-        let Some(relative) = relative_key(root, path) else {
+    let mut paths: Vec<PathBuf> = Vec::new();
+    rsp_infra::collect_files_with_depth(root, depth, &mut paths);
+    let mut collected: Vec<(String, PathBuf, i64)> = Vec::with_capacity(paths.len());
+    for path in paths {
+        let Some(relative) = relative_key(root, &path) else {
             continue;
         };
-        let modified = entry
-            .metadata()
+        let modified = std::fs::metadata(&path)
             .ok()
             .and_then(|metadata| metadata.modified().ok())
             .and_then(|value| value.duration_since(std::time::UNIX_EPOCH).ok())
             .map(|value| value.as_millis() as i64)
             .unwrap_or(0);
-        collected.push((relative, path.to_path_buf(), modified));
+        collected.push((relative, path, modified));
     }
     collected
 }

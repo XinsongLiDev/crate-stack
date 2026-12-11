@@ -19,6 +19,7 @@ use sha2::{Digest, Sha256};
 pub mod capacity;
 pub mod retention;
 pub mod usage;
+pub mod walk;
 
 pub use capacity::{
     ExportCapacityGuard, ExportCapacityLease, FilesystemSpace, ensure_import_capacity,
@@ -26,6 +27,7 @@ pub use capacity::{
 };
 pub use retention::{cleanup_expired_exports, cleanup_import_staging};
 pub use usage::{DirectoryUsage, UsageLimits, scan_directory};
+pub use walk::{collect_files, collect_files_with_depth};
 
 /// 读写缓冲区大小，64 KiB。
 const IO_BUFFER_SIZE: usize = 64 * 1024;

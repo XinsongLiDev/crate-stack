@@ -14,7 +14,6 @@ rsp-infra.workspace = true
 rsp-platform.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-thiserror.workspace = true
 tracing.workspace = true
 chrono.workspace = true
 url = "2"

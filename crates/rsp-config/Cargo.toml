@@ -13,4 +13,3 @@ rsp-common.workspace = true
 serde.workspace = true
 toml.workspace = true
 thiserror.workspace = true
-tracing.workspace = true

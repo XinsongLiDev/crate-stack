@@ -234,7 +234,7 @@ impl RustupLocalScanService {
         for root in RUSTUP_STORAGE_ROOTS {
             let directory = storage_root.join(root);
             if directory.is_dir() {
-                collect_regular_files(&directory, &mut files);
+                collect_files(&directory, &mut files);
             }
         }
         files.sort();
@@ -511,43 +511,20 @@ async fn load_package_file_index(
     Ok(grouped)
 }
 
-/// 递归收集普通文件。
-pub(super) fn collect_regular_files(directory: &Path, files: &mut Vec<PathBuf>) {
-    let Ok(entries) = std::fs::read_dir(directory) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            collect_regular_files(&path, files);
-        } else if path.is_file() {
-            files.push(path);
-        }
-    }
-}
-
 /// 递归收集 manifest 文件，限制遍历深度。
 pub(super) fn collect_manifest_files(directory: &Path, depth: usize, files: &mut Vec<PathBuf>) {
     if depth == 0 {
         return;
     }
-    let Ok(entries) = std::fs::read_dir(directory) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            collect_manifest_files(&path, depth - 1, files);
-        } else if path.is_file() {
-            let name = path
-                .file_name()
-                .and_then(|value| value.to_str())
-                .unwrap_or_default();
-            if name.starts_with("channel-rust-") && name.ends_with(".toml") {
-                files.push(path);
-            }
-        }
-    }
+    let mut candidates = Vec::new();
+    collect_files_with_depth(directory, depth, &mut candidates);
+    files.extend(candidates.into_iter().filter(|path| {
+        let name = path
+            .file_name()
+            .and_then(|value| value.to_str())
+            .unwrap_or_default();
+        name.starts_with("channel-rust-") && name.ends_with(".toml")
+    }));
 }
 
 /// 判断是否为 rustup 正式存储中应登记为制品的文件。

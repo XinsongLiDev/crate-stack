@@ -227,7 +227,7 @@ impl LocalScanService {
         let processed_root = inbox_root.join(PROCESSED_DIR);
         let failed_root = inbox_root.join(FAILED_DIR);
         let mut files = Vec::new();
-        collect_regular_files(&directory, &mut files);
+        collect_files(&directory, &mut files);
         files.retain(|path| !path.starts_with(&processed_root) && !path.starts_with(&failed_root));
         files.sort();
         // 多卷离线包必须整组处理，按「扫描单元」分组后再截断，
