@@ -85,7 +85,7 @@ cleanup_interval_ms = 3600000
 # 可选 scheme：postgres://、postgresql://、sqlite:、sqlite://（如 "sqlite://data/rsp.db"），其他 scheme 启动即失败。
 # 推荐：生产用 PostgreSQL；本地/单机用 SQLite（务必通过环境变量覆盖，勿把密码写入本文件）。
 # 环境变量：RSP_DATABASE__URL
-url = "postgres://rust_rsp:rust_rsp@localhost:5432/rust_rsp"
+url = "postgres://rust_rsp:rust_rsp@localhost:5432/rust_rsp_20261212"
 # 连接池最大连接数。默认 20；可选正数（0 会在启动时校验失败）。
 # 推荐：保持 20；SQLite 下连接阶段强制规整为 1。环境变量：RSP_DATABASE__MAX_CONNECTIONS
 max_connections = 20
