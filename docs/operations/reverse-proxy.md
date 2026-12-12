@@ -120,6 +120,20 @@ Cargo 协议路径 `/api/cargo/{registryCode}/**` 已包含在 `location /` 内�
 `swagger-ui.css`、`swagger-ui-bundle.js` 等资源，去掉尾斜杠会让这些资源解析到站点根目录而 404。
 Web 管理端的「系统 → 接口文档」页已按带尾斜杠的地址内嵌，无需额外处理。
 
+### rustup 客户端
+
+`/api/rustup/dist/**` 与 `/api/rustup/update/**` 已包含在 `location /` 内，反代层不需要额外 `location`。
+客户端侧只需把两个环境变量指向本站，取值与拼装规则见 [rustup-client.md](rustup-client.md)：
+
+~~~bash
+export RUSTUP_DIST_SERVER='https://rsp.example.com/api/rustup'
+export RUSTUP_UPDATE_ROOT='https://rsp.example.com/api/rustup/update'
+~~~
+
+这两个前缀必须与 `[proxy.rustup] client_dist_server` 或 `server.public_base_url` 推导出的下载前缀一致；
+若反代改写了 `/api` 前缀（例如挂到子路径），清单里改写出的包地址会与客户端实际可达的地址不符，
+此时用 `client_dist_server` 显式指定对外前缀。
+
 ## 上传与下载链路校验
 
 配置完成后按顺序验证，任何一步不符就回到上表核对：

@@ -3,7 +3,7 @@
 本目录是 RSP Manager 的唯一事实来源。代码、配置、接口契约与运维约束必须与这里保持一致；
 发现不一致时，先修文档或同步修改，不允许只改代码。
 
-`docs/` 下共 18 篇文档（本索引除外）。**每篇只写一处事实**：同类内容只在一个文件里维护，其它文件用链接指向它，避免改一处漏三处。
+`docs/` 下共 19 篇文档（本索引除外）。**每篇只写一处事实**：同类内容只在一个文件里维护，其它文件用链接指向它，避免改一处漏三处。
 
 ## 阅读顺序
 
@@ -22,13 +22,14 @@
 11. [operations/deployment.md](operations/deployment.md) —— 部署模式、启动检查、运行指标与故障排查
 12. [operations/reverse-proxy.md](operations/reverse-proxy.md) —— Nginx 反代的必改默认值、完整配置与链路校验
 13. [operations/packaging.md](operations/packaging.md) —— 6 个目标三元组的构建与发行包
+14. [operations/rustup-client.md](operations/rustup-client.md) —— 客户端 `RUSTUP_DIST_SERVER` / `RUSTUP_UPDATE_ROOT` 接入、引导与工具链安装两条通道、接入校验
 架构决策记录（ADR）只在「为什么这么选、放弃了什么」无法被上面文档自然承载时新增：
 
-14. [decisions/0001-rust-architecture.md](decisions/0001-rust-architecture.md) —— Rust 服务端架构基线
-15. [decisions/0004-cargo-publish-admission.md](decisions/0004-cargo-publish-admission.md) —— Cargo 发布并发准入、索引缓存失效与 LRU 淘汰
-16. [decisions/0005-cli-overrides.md](decisions/0005-cli-overrides.md) —— 启动参数与外部配置来源
-17. [decisions/0007-numeric-error-codes.md](decisions/0007-numeric-error-codes.md) —— 稳定错误码数值化与语义合并
-18. [decisions/0008-task-openapi-and-test-scope.md](decisions/0008-task-openapi-and-test-scope.md) —— 任务编排骨架、OpenAPI 组件与测试基建的取舍边界
+15. [decisions/0001-rust-architecture.md](decisions/0001-rust-architecture.md) —— Rust 服务端架构基线
+16. [decisions/0004-cargo-publish-admission.md](decisions/0004-cargo-publish-admission.md) —— Cargo 发布并发准入、索引缓存失效与 LRU 淘汰
+17. [decisions/0005-cli-overrides.md](decisions/0005-cli-overrides.md) —— 启动参数与外部配置来源
+18. [decisions/0007-numeric-error-codes.md](decisions/0007-numeric-error-codes.md) —— 稳定错误码数值化与语义合并
+19. [decisions/0008-task-openapi-and-test-scope.md](decisions/0008-task-openapi-and-test-scope.md) —— 任务编排骨架、OpenAPI 组件与测试基建的取舍边界
 
 不在本目录、但同属事实来源的两篇：
 
@@ -52,6 +53,7 @@
 | `operations/deployment.md` | 部署步骤、启动检查、运行指标、故障排查 | 配置键默认值 |
 | `operations/reverse-proxy.md` | 反代配置与链路校验 | 应用侧路由 |
 | `operations/packaging.md` | 构建目标、工具链、产物布局、CI 矩阵 | 运行时配置 |
+| `operations/rustup-client.md` | 客户端环境变量、两条通道的对应关系、接入校验与故障对照 | 服务端回源地址与缓存策略 |
 
 ## 目录约定
 
