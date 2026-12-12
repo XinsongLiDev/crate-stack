@@ -223,7 +223,7 @@ pub struct CargoRepositoryImportSetResponse {
     pub conflicts: i64,
 }
 
-/// 仓库级导入结果，。
+/// 仓库级导入结果。
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct RepositoryImportResult {

@@ -43,7 +43,7 @@ pub struct PromoteRustupChannelRequest {
     pub description: Option<String>,
 }
 
-/// channel 指针视图，。
+/// channel 指针视图。
 #[derive(ToSchema, Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RustupChannelPointerView {

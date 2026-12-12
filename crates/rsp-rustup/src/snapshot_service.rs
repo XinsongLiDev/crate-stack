@@ -36,7 +36,7 @@ pub const SNAPSHOT_DEFAULT_PAGE_SIZE: u64 = 20;
 /// 包文件与矩阵默认每页数量。
 pub const SNAPSHOT_DETAIL_DEFAULT_PAGE_SIZE: u64 = 50;
 
-/// rustup 快照视图，。
+/// rustup 快照视图。
 #[derive(ToSchema, Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RustupSnapshotView {
@@ -95,7 +95,7 @@ pub fn effective_release_status(model: &rustup_snapshot::Model) -> i32 {
     }
 }
 
-/// rustup 包文件视图，。
+/// rustup 包文件视图。
 #[derive(ToSchema, Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RustupPackageFileView {
@@ -154,7 +154,7 @@ pub struct RustupMatrixEntryView {
     pub available: bool,
 }
 
-/// 工具链矩阵响应，。
+/// 工具链矩阵响应。
 #[derive(ToSchema, Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RustupMatrixView {
@@ -170,7 +170,7 @@ pub struct RustupMatrixView {
     pub entries: Vec<RustupMatrixEntryView>,
 }
 
-/// 快照选择项响应，。
+/// 快照选择项响应。
 #[derive(ToSchema, Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RustupSnapshotOptionsView {
@@ -182,7 +182,7 @@ pub struct RustupSnapshotOptionsView {
     pub packages: Vec<String>,
 }
 
-/// 快照删除响应，。
+/// 快照删除响应。
 #[derive(ToSchema, Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RustupSnapshotDeleteView {

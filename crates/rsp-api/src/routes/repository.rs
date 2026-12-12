@@ -325,7 +325,7 @@ pub struct RepositoryExportQuery {
     pub registry_code: Option<String>,
 }
 
-/// 仓库级导入结果，。
+/// 仓库级导入结果。
 #[derive(ToSchema, Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RepositoryImportResponse {

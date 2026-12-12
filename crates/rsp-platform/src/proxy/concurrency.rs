@@ -250,7 +250,7 @@ impl ProxyDownloadConcurrencyLimit {
         self.lock_state().active
     }
 
-    /// 申请名额：每次调用都用最新上限覆盖旧值，。
+    /// 申请名额：每次调用都用最新上限覆盖旧值。
     ///
     /// 先在锁外注册通知再取锁检查，保证不会漏掉并发释放；临界区只在取值期间存在，
     /// 不跨 `.await`。

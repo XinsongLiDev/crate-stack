@@ -61,7 +61,7 @@ static VERSION_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
 static TAG_PATTERN: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?is)<[^>]*>").expect("内置标签正则必然可编译"));
 
-/// 版本目录条目，。
+/// 版本目录条目。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RustupReleaseCatalogEntry {
     /// Rust 精确发布版本。
@@ -72,7 +72,7 @@ pub struct RustupReleaseCatalogEntry {
     pub announcement_url: Option<String>,
 }
 
-/// 内置目录 JSON 条目，。
+/// 内置目录 JSON 条目。
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct BundledReleaseVersion {
@@ -81,7 +81,7 @@ struct BundledReleaseVersion {
     announcement_url: Option<String>,
 }
 
-/// 发布版本视图，。
+/// 发布版本视图。
 #[derive(ToSchema, Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RustupReleaseVersionView {
@@ -111,7 +111,7 @@ impl RustupReleaseVersionView {
     }
 }
 
-/// 版本目录同步结果，。
+/// 版本目录同步结果。
 #[derive(ToSchema, Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RustupReleaseSyncView {

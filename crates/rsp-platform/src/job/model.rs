@@ -122,7 +122,7 @@ impl JobStatus {
     }
 }
 
-/// 任务视图，。
+/// 任务视图。
 #[derive(ToSchema, Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct JobView {
