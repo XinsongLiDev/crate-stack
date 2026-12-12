@@ -1,0 +1,397 @@
+/**
+ * 后端契约类型：rustup 域：快照、矩阵、通道、同步与离线包。
+ */
+
+import type { PageResult } from './common';
+
+/** Rustup 快照。 */
+export interface RustupSnapshotResponse {
+  id: number;
+  requestedVersion: string | null;
+  version: string;
+  channel: string | null;
+  releaseDate: string | null;
+  syncMode: number | null;
+  status: number;
+  releaseStatus: number | null;
+  promotedChannel: string | null;
+  totalFiles: number | null;
+  downloadedFiles: number | null;
+  failedFiles: number | null;
+  totalBytes: number | null;
+  downloadedBytes: number | null;
+  manifestPath: string | null;
+  errorMessage: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** Rustup 包文件。 */
+export interface RustupPackageFileResponse {
+  id: number;
+  snapshotId: number;
+  packageName: string | null;
+  componentKind: string | null;
+  hostTriple: string | null;
+  targetTriple: string | null;
+  fileName: string | null;
+  upstreamUrl: string | null;
+  storagePath: string | null;
+  sha256: string | null;
+  sizeBytes: number | null;
+  available: boolean | null;
+  status: number | null;
+  retryCount: number | null;
+  errorMessage: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** Rustup 矩阵条目。 */
+export interface RustupMatrixEntryResponse {
+  hostTriple: string;
+  targetTriple: string;
+  componentName: string;
+  componentKind: string;
+  available: boolean;
+}
+
+/** Rustup 矩阵分页结果。 */
+export interface RustupMatrixResponse {
+  snapshotId: number;
+  version: string;
+  hosts: string[];
+  targets: string[];
+  components: string[];
+  page: number;
+  size: number;
+  total: number;
+  hasNext: boolean;
+  entries: RustupMatrixEntryResponse[];
+}
+
+/** Rustup 快照筛选项。 */
+export interface RustupSnapshotOptionsResponse {
+  snapshotId: number;
+  version: string;
+  hosts: string[];
+  targets: string[];
+  components: string[];
+  packages: string[];
+}
+
+/** rustup 分组（平台组 / 组件组）。 */
+export interface RustupGroupResponse {
+  name: string;
+  label: string;
+  values: string[];
+}
+
+/** rustup 目标平台的三维拆解（架构 / 系统 / ABI）。 */
+export interface RustupPlatformResponse {
+  triple: string;
+  arch: string;
+  system: string;
+  systemLabel: string;
+  environment: string;
+  environmentLabel: string;
+  /** 该平台是否有官方 rustup-init，决定能否用于预缓存 rustup 自更新引导文件。 */
+  rustupInit: boolean;
+}
+
+/** rustup 候选值目录。 */
+export interface RustupCatalogResponse {
+  hosts: string[];
+  /** 与 targets 一一对应的三维拆解明细。 */
+  platforms: RustupPlatformResponse[];
+  targets: string[];
+  components: string[];
+  packages: string[];
+  platformGroups: RustupGroupResponse[];
+  componentGroups: RustupGroupResponse[];
+  channels: string[];
+  archiveFormats: string[];
+}
+
+/** 快照删除结果。 */
+export interface RustupSnapshotDeleteResponse {
+  snapshotId: number;
+  version: string;
+  deletedFiles: number;
+  deletedBytes: number;
+  deletedTasks: number;
+  deletedTaskFiles: number;
+}
+
+/** Rustup 同步任务。 */
+export interface RustupSyncTaskResponse {
+  id: number;
+  jobId: number | null;
+  snapshotId: number | null;
+  requestedVersion: string | null;
+  resolvedVersion: string | null;
+  syncMode: number | null;
+  includeRustup: boolean | null;
+  status: number;
+  phase: number | null;
+  proxySelectionMode: number | null;
+  totalFiles: number | null;
+  finishedFiles: number | null;
+  failedFiles: number | null;
+  skippedFiles: number | null;
+  totalBytes: number | null;
+  downloadedBytes: number | null;
+  pauseRequested: boolean | null;
+  stopRequested: boolean | null;
+  errorMessage: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** Rustup 同步任务文件。 */
+export interface RustupSyncTaskFileResponse {
+  id: number;
+  taskId: number;
+  snapshotId: number | null;
+  rustupPackageFileId: number | null;
+  status: number;
+  upstreamUrl: string | null;
+  cachePath: string | null;
+  tempPath: string | null;
+  expectedSha256: string | null;
+  expectedSizeBytes: number | null;
+  downloadedBytes: number | null;
+  retryCount: number | null;
+  lastProxyRepositoryId: number | null;
+  lastError: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** 同步任务文件计数。 */
+export interface RustupSyncTaskFileCountsResponse {
+  total: number;
+  pending: number;
+  queued: number;
+  running: number;
+  paused: number;
+  downloaded: number;
+  failed: number;
+  skipped: number;
+}
+
+/** 同步任务实时视图。 */
+export interface RustupSyncTaskLiveResponse {
+  task: RustupSyncTaskResponse;
+  hostTriples: string[];
+  targetTriples: string[];
+  components: string[];
+  proxyRepositoryIds: number[];
+  availableActions: number[];
+  fileCounts: RustupSyncTaskFileCountsResponse;
+  files: PageResult<RustupSyncTaskFileResponse>;
+  progressPercent: number | null;
+  serverTime: string;
+}
+
+/** 同步任务控制结果。 */
+export interface RustupSyncTaskControlResponse {
+  task: RustupSyncTaskResponse;
+  message: string;
+}
+
+/** 通道指针。 */
+export interface RustupChannelPointerResponse {
+  id: number;
+  channel: string;
+  version: string;
+  snapshotId: number | null;
+  status: number;
+  manifestPath: string | null;
+  description: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** 版本目录。 */
+export interface RustupReleaseVersionResponse {
+  id: number;
+  version: string;
+  channel: string | null;
+  releaseDate: string | null;
+  announcementUrl: string | null;
+  manifestPath: string | null;
+  available: boolean | null;
+  source: string | null;
+}
+
+/** 版本目录同步结果。 */
+export interface RustupReleaseVersionSyncResponse {
+  imported: number;
+  updated: number;
+  total: number;
+  source: string;
+  sourceKind: number;
+  fallbackUsed: boolean;
+  message: string;
+}
+
+/** Rustup 快照导入结果。 */
+export interface RustupSnapshotImportResponse {
+  snapshotId: number;
+  version: string;
+  importedFiles: number;
+  skippedFiles: number;
+  reusedFiles: number;
+  metadataOnlyFiles: number;
+  updatedMetadata: number;
+  duplicateFiles: number;
+  /** 本次导入后实际提升成功的 channel。 */
+  promotedChannels: string[];
+}
+
+/** 多卷清单中的单卷元数据。 */
+export interface RustupVolumeMetadata {
+  volumeIndex: number;
+  fileName: string;
+  sizeBytes: number;
+  sha256: string;
+}
+
+/** 多卷清单（服务端建会话时要求原样回传）。 */
+export interface RustupMultiVolumeManifest {
+  format: string;
+  version: number;
+  totalVolumes: number;
+  maxVolumeSizeBytes: number;
+  volumes: RustupVolumeMetadata[];
+}
+
+/** 多卷上传会话。 */
+export interface RustupMultiVolumeUploadSessionResponse {
+  uploadId: string;
+  uploadedVolumes: number[];
+}
+
+/** 单卷分片上传进度，用于断点续传。 */
+export interface RustupVolumeChunkProgressResponse {
+  uploadedChunks: number[];
+  uploadedBytes: number;
+  totalChunks: number;
+  totalBytes: number;
+  chunkSize: number;
+}
+
+/** 多卷导出结果。 */
+export interface RustupRepositoryMultiVolumeExportResponse {
+  manifestRelativePath: string;
+  manifestFileName: string;
+  volumeRelativePaths: string[];
+  volumeFileNames: string[];
+  totalVolumes: number;
+  totalSizeBytes: number;
+  snapshotCount: number;
+  versions: string[];
+  downloadedOnly: boolean;
+  maxVolumeSizeBytes: number;
+}
+
+/** 版本链选择。 */
+export interface RustupVersionChainSelection {
+  version: string;
+  scope?: number;
+  hostTriples?: string[];
+  targetTriples?: string[];
+  components?: string[];
+}
+
+/** Rustup 仓库导出选择。 */
+export interface RustupRepositoryExportSelection {
+  mode: number;
+  versions?: string[];
+  versionSelections?: RustupVersionChainSelection[];
+  downloadedOnly?: boolean;
+  includeReleaseCatalog?: boolean;
+  includeChannelPointers?: boolean;
+  /** 导出压缩格式，取值 xz、gz、zst；缺省仅 xz。 */
+  archiveFormats?: string[];
+}
+
+/** Rustup 仓库导入选择。 */
+export interface RustupRepositoryImportSelection {
+  versionSelections?: RustupVersionChainSelection[];
+  /** 导入完成后自动提升到的 channel，缺省不提升。 */
+  promoteChannels?: string[];
+}
+
+/** Rustup 导出预检结果。 */
+export interface RustupExportPrecheck {
+  snapshotCount: number;
+  versions: string[];
+  packageFiles: number;
+  blobFiles: number;
+  metadataOnlyFiles: number;
+  blobBytes: number;
+  estimatedBytes: number;
+  maxVolumeSizeBytes?: number;
+  estimatedVolumes?: number;
+  selectedVersions: string[];
+  versionSelections: RustupVersionChainSelection[];
+}
+
+/** Rustup 导出任务请求。 */
+export interface CreateRustupExportTaskRequest {
+  mode?: number;
+  versions?: string[];
+  versionSelections?: RustupVersionChainSelection[];
+  downloadedOnly?: boolean;
+  includeReleaseCatalog?: boolean;
+  includeChannelPointers?: boolean;
+  maxVolumeSizeBytes?: number;
+}
+
+/** Rustup 同步任务请求。 */
+export interface CreateRustupSyncRequest {
+  channel?: string;
+  target?: string;
+  version?: string;
+  mode?: number;
+  includeRustup?: boolean;
+  hostTriples?: string[];
+  targetTriples?: string[];
+  components?: string[];
+  proxySelectionMode?: number;
+  proxyRepositoryIds?: number[];
+}
+
+/** 通道指针提升请求。 */
+export interface PromoteRustupChannelRequest {
+  channel: string;
+  description?: string;
+}
+
+/** Rustup 导出任务产物（kind 1 单 tar，2 多卷 manifest，3 分卷 tar）。 */
+export interface RustupExportArtifact {
+  kind: number;
+  relativePath: string;
+  fileName: string;
+  sizeBytes: number;
+  sha256: string;
+}
+
+/** Rustup 导出任务结果，序列化在 JobResponse.resultJson 中。 */
+export interface RustupExportTaskResult {
+  relativePath: string;
+  fileName: string;
+  sizeBytes: number;
+  /** 顶层产物 SHA-256，单卷模式为 tar 摘要，多卷模式为清单摘要。 */
+  sha256: string | null;
+  snapshotCount: number;
+  versions: string[];
+  downloadedOnly: boolean;
+  mode: number;
+  includeReleaseCatalog: boolean;
+  includeChannelPointers: boolean;
+  maxVolumeSizeBytes: number | null;
+  artifacts: RustupExportArtifact[];
+}
