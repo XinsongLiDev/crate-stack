@@ -3,7 +3,7 @@
 //! 签名串为 HMAC(K, "{timestamp}.{body}")，结果以 sha256=<hex> 放进 X-RSP-Signature
 //! 请求头，接收方用同一密钥重算后做常量时间比较即可校验。
 
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use sha2::Sha256;
 
 /// 签名算法前缀，与 X-RSP-Signature 请求头一起使用。

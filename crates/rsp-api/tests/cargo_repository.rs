@@ -634,7 +634,7 @@ async fn multi_volume_export_splits_and_imports() {
             use sha2::Digest;
             let mut hasher = sha2::Sha256::new();
             hasher.update(&bytes);
-            format!("{:x}", hasher.finalize())
+            hex::encode(hasher.finalize())
         };
         assert_eq!(
             i64::try_from(bytes.len()).unwrap_or_default(),

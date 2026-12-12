@@ -33,12 +33,12 @@ utoipa = { version = "6", default-features = false, features = ["macros"] }
 utoipa-swagger-ui = { version = "10.0.2", default-features = false, features = ["vendored"] }
 
 [build-dependencies]
-sha2 = "0.10"
+sha2 = "0.11"
 
 [dev-dependencies]
 axum-test = "18"
 tokio.workspace = true
 tar = "0.4"
 flate2 = "1"
-sha2 = "0.10"
+sha2 = "0.11"
 hex = "0.4"

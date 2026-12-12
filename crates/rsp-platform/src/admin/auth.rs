@@ -15,7 +15,7 @@ use std::sync::Arc;
 
 use super::role::AdminRoleService;
 use super::user::{AdminSessionSubject, AdminUserService};
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use rsp_common::{
     AccessLevel, AdminRole, AppError, ErrorCode, PermissionSet, fallback_level,
     fallback_permissions, role_code_of,
