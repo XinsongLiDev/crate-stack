@@ -432,29 +432,6 @@ impl PresetEntry {
     }
 }
 
-/// 进程级默认注册表，未显式注入时使用内置预设。
-static DEFAULT_REGISTRY: std::sync::OnceLock<ProxyPresetRegistry> = std::sync::OnceLock::new();
-
-/// 安装进程级默认注册表，重复安装只保留首次结果。
-pub fn install_default(registry: ProxyPresetRegistry) -> &'static ProxyPresetRegistry {
-    DEFAULT_REGISTRY.get_or_init(|| registry)
-}
-
-/// 当前进程级默认注册表。
-pub fn default_registry() -> &'static ProxyPresetRegistry {
-    DEFAULT_REGISTRY.get_or_init(ProxyPresetRegistry::builtin)
-}
-
-/// 按主机名查找预设，使用进程级默认注册表。
-pub fn find(host: &str) -> Option<&'static ProxyUpstreamPreset> {
-    default_registry().find(host)
-}
-
-/// 列出全部预设视图，使用进程级默认注册表。
-pub fn list_views() -> Vec<ProxyUpstreamPresetView> {
-    default_registry().list_views()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

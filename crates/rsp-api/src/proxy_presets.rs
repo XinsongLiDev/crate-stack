@@ -2,12 +2,13 @@
 //!
 //! 读取 `[proxy.presets] external_path` 指向的 TOML 文件：文件存在时整体替换内置
 //! 预设，不存在时回退 `crates/rsp-platform/src/proxy/preset.rs` 的 11 条编译期常量。
-//! 加载结果同时注入 `AppState` 与进程级默认注册表，保证发现、服务与路由读到同一份数据。
+//! 加载结果以 `Arc` 形式注入 `AppState`，发现、服务与路由都从 `AppState::proxy_presets()`
+//! 取同一份数据，不再维护第二份进程级副本。
 
 use std::sync::Arc;
 
 use rsp_common::AppError;
-use rsp_platform::proxy::{ProxyPresetRegistry, install_default};
+use rsp_platform::proxy::ProxyPresetRegistry;
 
 use crate::state::AppState;
 
@@ -27,10 +28,12 @@ pub async fn install(state: Arc<AppState>) -> Result<Arc<AppState>, AppError> {
             .with_source(error)
         })??;
     let registry = Arc::new(registry);
-    let installed = install_default((*registry).clone());
+    if !rsp_platform::proxy::install_presets(Arc::clone(&registry)) {
+        tracing::warn!("代理镜像预设已存在，本次加载结果不覆盖进程级注册表");
+    }
     tracing::info!(
-        source = installed.source().as_str(),
-        count = installed.len(),
+        source = registry.source().as_str(),
+        count = registry.len(),
         "代理镜像预设已注入"
     );
     Ok(state.with_proxy_presets(registry))

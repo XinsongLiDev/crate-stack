@@ -50,10 +50,12 @@ pub struct ProxyService {
 }
 
 impl ProxyService {
-    /// 由数据库连接与运行配置构造，使用进程级默认预设注册表。
+    /// 由数据库连接与运行配置构造，使用进程级预设注册表。
+    ///
+    /// 预设由启动期从 `[proxy.presets] external_path` 加载，领域层无需感知配置来源；
+    /// 未安装时 `super::runtime::presets` 回退内置预设。
     pub fn new(db: DatabaseConnection, config: Config) -> Result<Self, AppError> {
-        let presets = Arc::new(ProxyPresetRegistry::builtin());
-        Self::with_presets(db, config, presets)
+        Self::with_presets(db, config, super::runtime::presets())
     }
 
     /// 由数据库连接、运行配置与预设注册表构造。

@@ -7,7 +7,7 @@
 //! - discovery：上游地址归一化与端点推断
 //! - probe：上游连通性探测
 //! - endpoint：生效端点、缓存命名空间与缓存策略
-//! - runtime：进程级共享状态（限流器、活跃路径、重新验证队列）
+//! - runtime：进程级共享状态（限流器、活跃路径、重新验证队列、上游预设）
 //! - service：领域服务
 
 pub mod cache;
@@ -49,9 +49,7 @@ pub use model::{
     ProxyUpstreamEndpointView, ProxyUpstreamPresetView, UpdateBindingRequest,
     UpdateProxyRepositoryRequest,
 };
-pub use preset::{
-    PRESETS, ProxyPresetRegistry, ProxyPresetSource, default_registry, install_default,
-};
+pub use preset::{PRESETS, ProxyPresetRegistry, ProxyPresetSource};
 pub use revalidation::{ProxyRevalidationQueue, RevalidationAdmission};
-pub use runtime::{active_paths, limiter, revalidation_queue};
+pub use runtime::{active_paths, install_presets, limiter, presets, revalidation_queue};
 pub use service::{DEFAULT_CARGO_PROXY_CODE, DEFAULT_RUSTUP_PROXY_CODE, ProxyService};

@@ -14,6 +14,7 @@ use std::sync::{Arc, OnceLock};
 use rsp_config::Config;
 
 use super::concurrency::{ActiveCachePaths, ProxyDownloadConcurrencyLimiter};
+use super::preset::ProxyPresetRegistry;
 use super::revalidation::ProxyRevalidationQueue;
 
 /// 进程级下载限流器。
@@ -39,4 +40,24 @@ pub fn active_paths() -> Arc<ActiveCachePaths> {
 pub fn revalidation_queue(config: &Config) -> Arc<ProxyRevalidationQueue> {
     static GLOBAL: OnceLock<Arc<ProxyRevalidationQueue>> = OnceLock::new();
     Arc::clone(GLOBAL.get_or_init(|| Arc::new(ProxyRevalidationQueue::from_config(config))))
+}
+
+/// 进程级上游预设注册表。
+///
+/// 预设由 `rsp-api` 在启动期按 `[proxy.presets] external_path` 加载一次，之后整个
+/// 进程（路由层、领域服务、后台任务）都必须读到同一份数据：领域层拿不到
+/// `AppState`，只能通过这里取启动期选定的注册表。未安装时回退内置 11 条预设，
+/// 保证单独构造领域服务的单元测试仍可运行。
+pub fn presets() -> Arc<ProxyPresetRegistry> {
+    static GLOBAL: OnceLock<Arc<ProxyPresetRegistry>> = OnceLock::new();
+    Arc::clone(GLOBAL.get_or_init(|| Arc::new(ProxyPresetRegistry::builtin())))
+}
+
+/// 安装进程级上游预设注册表，重复安装只保留首次结果。
+///
+/// 返回是否由本次调用完成安装；第二次及以后的调用返回 `false` 且不改变已生效的
+/// 注册表，调用方可据此发现「进程内出现了两份不同的预设」。
+pub fn install_presets(registry: Arc<ProxyPresetRegistry>) -> bool {
+    static GLOBAL: OnceLock<Arc<ProxyPresetRegistry>> = OnceLock::new();
+    GLOBAL.set(registry).is_ok()
 }
