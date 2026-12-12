@@ -162,7 +162,13 @@ impl RustupSnapshotOnlineSyncService {
                 self.config.clone(),
                 self.storage.clone(),
             );
-            let rustup_version = service.sync(&request.host_triples, endpoints).await?;
+            let rustup_version = service
+                .sync(
+                    &request.host_triples,
+                    &manifest_triples(&manifest),
+                    endpoints,
+                )
+                .await?;
             tracing::debug!(
                 snapshot_id = snapshot.id,
                 rustup_version,
@@ -663,6 +669,20 @@ where
     Ok(())
 }
 
+/// manifest 中出现的全部平台，用于 update-root 预缓存覆盖上游新增平台。
+fn manifest_triples(manifest: &crate::manifest::RustupManifest) -> Vec<String> {
+    let mut triples: Vec<String> = Vec::new();
+    for file in &manifest.files {
+        for triple in [&file.host_triple, &file.target_triple] {
+            let value = triple.trim();
+            if !value.is_empty() && !triples.iter().any(|item| item == value) {
+                triples.push(value.to_owned());
+            }
+        }
+    }
+    triples
+}
+
 fn matrix_key(host: &str, target: &str, component: &str) -> String {
     format!("{host}\n{target}\n{component}")
 }
@@ -710,6 +730,32 @@ fn map_db_error(error: sea_orm::DbErr) -> AppError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn manifest_triples_collects_unique_platforms() {
+        let text = concat!(
+            "[pkg.rust]\nversion = \"1.79.0\"\ndate = \"2024-06-13\"\n",
+            "[pkg.rust.target.x86_64-unknown-linux-gnu]\navailable = true\n",
+            "xz_url = \"https://static.rust-lang.org/dist/2024-06-13/rustc-1.79.0-x86_64-unknown-linux-gnu.tar.xz\"\n",
+            "xz_hash = \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"\n",
+            "xz_size = 1234\n"
+        );
+        let manifest =
+            crate::manifest::parse_manifest(text, Some("stable")).expect("解析 manifest 失败");
+        let triples = manifest_triples(&manifest);
+        assert!(
+            triples
+                .iter()
+                .any(|triple| triple == "x86_64-unknown-linux-gnu")
+        );
+        assert_eq!(
+            triples
+                .iter()
+                .filter(|triple| *triple == "x86_64-unknown-linux-gnu")
+                .count(),
+            1
+        );
+    }
 
     #[test]
     fn resolve_mode_defaults_to_metadata() {

@@ -115,13 +115,32 @@ pub fn all_rustup_init_triples() -> Vec<String> {
         .collect()
 }
 
-/// 从 triple 列表中筛出具备 `rustup-init` 的子集，保持原顺序并去重。
-pub fn rustup_init_triples(triples: &[String]) -> Vec<String> {
-    let mut result: Vec<String> = Vec::new();
-    for triple in triples {
-        let normalized = triple.trim().to_ascii_lowercase();
-        if supports_rustup_init(&normalized) && !result.contains(&normalized) {
-            result.push(normalized);
+/// 计算 update-root 预缓存要覆盖的平台集合。
+///
+/// `requested` 非空表示调用方显式指定了平台：原样采用（只做去空白、小写与去重），
+/// 不再用内置白名单静默过滤，否则上游新增平台后同步任务永远拿不到它的引导文件；
+/// 上游没有该平台的 `rustup-init` 时由同步流程按 404 跳过并告警。
+///
+/// `requested` 为空表示不限平台：以内置白名单为种子，并入 `discovered`
+/// （本次 dist manifest 里出现的平台），这样白名单滞后于官网时也能自动补上新平台。
+pub fn merge_rustup_init_triples(requested: &[String], discovered: &[String]) -> Vec<String> {
+    let normalized = |triples: &[String]| -> Vec<String> {
+        let mut result: Vec<String> = Vec::new();
+        for triple in triples {
+            let value = triple.trim().to_ascii_lowercase();
+            if !value.is_empty() && !result.contains(&value) {
+                result.push(value);
+            }
+        }
+        result
+    };
+    if !requested.is_empty() {
+        return normalized(requested);
+    }
+    let mut result = all_rustup_init_triples();
+    for triple in normalized(discovered) {
+        if !result.contains(&triple) {
+            result.push(triple);
         }
     }
     result
@@ -319,6 +338,30 @@ mod tests {
         );
         assert!(all.iter().any(|triple| triple == "aarch64-apple-darwin"));
         assert!(all.iter().all(|triple| supports_rustup_init(triple)));
+    }
+
+    #[test]
+    fn merge_prefers_requested_triples() {
+        let merged = merge_rustup_init_triples(
+            &[" X86_64-Unknown-Linux-Gnu ".to_owned(), String::new()],
+            &["aarch64-apple-darwin".to_owned()],
+        );
+        assert_eq!(merged, vec!["x86_64-unknown-linux-gnu".to_owned()]);
+    }
+
+    #[test]
+    fn merge_extends_whitelist_with_discovered_triples() {
+        let merged = merge_rustup_init_triples(
+            &[],
+            &[
+                "x86_64-unknown-linux-gnu".to_owned(),
+                "brand-new-target".to_owned(),
+                "brand-new-target".to_owned(),
+            ],
+        );
+        assert_eq!(merged.len(), RUSTUP_INIT_TRIPLES.len() + 1);
+        assert!(merged.iter().any(|triple| triple == "brand-new-target"));
+        assert!(merged.iter().any(|triple| triple == "aarch64-apple-darwin"));
     }
 
     #[test]

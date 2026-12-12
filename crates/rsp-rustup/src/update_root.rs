@@ -65,9 +65,12 @@ impl RustupUpdateRootSyncService {
     ///
     /// `dist_endpoints` 是本次快照同步使用的 dist 端点；update 端点会按其中出现的
     /// 代理仓库过滤，保证与 dist 通道使用同一批上游。为空表示不过滤。
+    /// `discovered` 是本次 dist manifest 中出现的平台，用作白名单之外的新平台来源；
+    /// `host_triples` 为空时与内置白名单合并，非空时以显式指定为准。
     pub async fn sync(
         &self,
         host_triples: &[String],
+        discovered_triples: &[String],
         dist_endpoints: &[EffectiveProxyEndpoint],
     ) -> Result<String, AppError> {
         let endpoints = self.resolve_update_endpoints(dist_endpoints).await?;
@@ -91,17 +94,14 @@ impl RustupUpdateRootSyncService {
         let requested = normalize_host_triples(host_triples)?;
         // 未指定平台表示「不限平台」：dist 过滤在这种情况保留全部文件，
         // update-root 也必须覆盖全部具备 rustup-init 的平台，否则预缓存空转。
-        let triples = if requested.is_empty() {
-            tracing::info!("同步任务未指定平台，预缓存全部平台的 rustup-init");
-            crate::platform::all_rustup_init_triples()
-        } else {
-            crate::platform::rustup_init_triples(&requested)
-        };
-        if !requested.is_empty() && triples.len() != requested.len() {
+        // 平台集合以内置白名单为种子，并并入本次 manifest 里出现的新平台，
+        // 这样官网新增平台时无需改代码也能被预缓存覆盖。
+        let triples = crate::platform::merge_rustup_init_triples(&requested, discovered_triples);
+        if requested.is_empty() {
             tracing::info!(
-                requested = requested.len(),
-                supported = triples.len(),
-                "部分平台没有官方 rustup-init，跳过快照的 update-root 预缓存"
+                discovered = discovered_triples.len(),
+                planned = triples.len(),
+                "同步任务未指定平台，按内置白名单与本次 manifest 平台预缓存 rustup-init"
             );
         }
         let mut skipped = Vec::new();

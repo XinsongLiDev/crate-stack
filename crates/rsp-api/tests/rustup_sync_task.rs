@@ -167,6 +167,18 @@ fn manifest_text() -> String {
     text
 }
 
+/// 在 manifest 里追加一个官网新增、白名单尚未收录的平台。
+fn manifest_with_extra_target(triple: &str) -> String {
+    let mut text = manifest_text();
+    text.push_str(&format!("[pkg.rust.target.{triple}]\navailable = true\n"));
+    text.push_str(&format!(
+        "xz_url = \"https://static.rust-lang.org/dist/2024-06-13/rustc-1.79.0-{triple}.tar.xz\"\n"
+    ));
+    text.push_str(&format!("xz_hash = \"{}\"\n", "b".repeat(64)));
+    text.push_str("xz_size = 4321\n");
+    text
+}
+
 fn sha256_hex(bytes: &[u8]) -> String {
     let mut hasher = Sha256::new();
     hasher.update(bytes);
@@ -721,4 +733,74 @@ async fn include_rustup_rejects_unsafe_host_triple() {
         Some(8),
         "非法 host triple 应让任务失败：{task}"
     );
+}
+
+/// 官网新增平台（白名单未收录）在 hostTriples 为空时也要被预缓存覆盖。
+#[tokio::test]
+async fn include_rustup_covers_platforms_discovered_from_manifest() {
+    let Some((state, database, root)) = prepare().await else {
+        return;
+    };
+    let new_triple = "x86_64-unknown-newlib";
+    assert!(
+        !rsp_rustup::platform::supports_rustup_init(new_triple),
+        "该平台不应出现在内置白名单里"
+    );
+    let manifest = manifest_with_extra_target(new_triple);
+    let init_bytes = b"fake-rustup-init".to_vec();
+    let init_sha = sha256_hex(&init_bytes);
+    let release = "schema-version = \"1\"\nversion = \"1.28.1\"\n";
+    let stub = upstream(move |path| {
+        let is_init = (path.starts_with("archive/1.28.1/") || path.starts_with("dist/"))
+            && (path.ends_with("/rustup-init") || path.ends_with("/rustup-init.exe"));
+        let is_init_sha = (path.starts_with("archive/1.28.1/") || path.starts_with("dist/"))
+            && (path.ends_with("/rustup-init.sha256") || path.ends_with("/rustup-init.exe.sha256"));
+        let body: Option<Vec<u8>> = if path == "dist/channel-rust-stable.toml" {
+            Some(manifest.clone().into_bytes())
+        } else if path == "release-stable.toml" {
+            Some(release.as_bytes().to_vec())
+        } else if is_init {
+            Some(init_bytes.clone())
+        } else if is_init_sha {
+            Some(init_sha.clone().into_bytes())
+        } else {
+            None
+        };
+        match body {
+            Some(bytes) => (200, bytes),
+            None => (404, Vec::new()),
+        }
+    })
+    .await;
+    let proxy_id = seed_rustup_proxy_with_update(&database, &stub, Some(&stub)).await;
+    let server = server(Arc::clone(&state));
+    let response = create_task(
+        &server,
+        json!({
+            "version": "stable",
+            "mode": 1,
+            "includeRustup": true,
+            "proxySelectionMode": 2,
+            "proxyRepositoryIds": [proxy_id]
+        }),
+    )
+    .await;
+    response.assert_status_ok();
+    let task_id = response.json::<Value>()["data"]["id"]
+        .as_i64()
+        .expect("任务 ID");
+    let task = wait_for_status(&server, task_id, &[6, 7, 8]).await;
+    assert_eq!(
+        task["data"]["status"].as_i64(),
+        Some(6),
+        "任务应成功：{task}"
+    );
+
+    let update_root = root.join("rustup/update-cache");
+    for relative in [
+        format!("archive/1.28.1/{new_triple}/rustup-init"),
+        format!("dist/{new_triple}/rustup-init"),
+    ] {
+        assert!(update_root.join(&relative).is_file(), "应预缓存 {relative}");
+    }
 }
