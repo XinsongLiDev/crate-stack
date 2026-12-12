@@ -10,7 +10,7 @@ use rsp_infra::{ExportCapacityGuard, LocalStorage};
 use rsp_platform::job::JobQueue;
 use rsp_platform::proxy::ProxyPresetRegistry;
 use rsp_platform::search::{SEARCH_CACHE_TTL, SearchCache};
-use rsp_platform::storage_usage::StorageUsageCache;
+use rsp_platform::storage_usage::{SnapshotCache, StorageUsageCache};
 use rsp_platform::webhook::WebhookSubscriptionCache;
 use sea_orm::DatabaseConnection;
 
@@ -46,6 +46,8 @@ struct Inner {
     webhook_subscriptions: Arc<WebhookSubscriptionCache>,
     /// 存储占用扫描结果缓存，避免每次轮询都全量遍历磁盘。
     storage_usage_cache: Arc<StorageUsageCache>,
+    /// 仪表盘去重存储字节缓存，与深度扫描各持一份快照。
+    dashboard_storage_bytes_cache: Arc<SnapshotCache<i64>>,
 }
 
 impl AppState {
@@ -80,8 +82,9 @@ impl AppState {
         });
         let export_capacity = ExportCapacityGuard::from_config(&config);
         let search_max_entries = config.search.cache_max_entries;
-        let storage_usage_cache =
-            StorageUsageCache::with_ttl_millis(config.storage.usage_cache_ttl_ms);
+        let usage_cache_ttl_ms = config.storage.usage_cache_ttl_ms;
+        let storage_usage_cache = StorageUsageCache::with_ttl_millis(usage_cache_ttl_ms);
+        let dashboard_storage_bytes_cache = SnapshotCache::with_ttl_millis(usage_cache_ttl_ms);
         let cargo_publish_permits = Arc::new(Semaphore::new(cargo_publish_permit_count(&config)));
         // 任务队列依赖数据库处理器注册，没有数据库时即使配置开启也不创建。
         let job_queue = if database.is_some() && config.job_queue.enabled {
@@ -107,6 +110,7 @@ impl AppState {
                 rustup_dirty_counters: Arc::new(rsp_rustup::DirtyCounterTasks::new()),
                 webhook_subscriptions: WebhookSubscriptionCache::new(),
                 storage_usage_cache: Arc::new(storage_usage_cache),
+                dashboard_storage_bytes_cache: Arc::new(dashboard_storage_bytes_cache),
             }),
             proxy_presets: Arc::new(ProxyPresetRegistry::builtin()),
         })
@@ -191,6 +195,11 @@ impl AppState {
     /// 存储占用扫描结果缓存。
     pub fn storage_usage_cache(&self) -> &Arc<StorageUsageCache> {
         &self.inner.storage_usage_cache
+    }
+
+    /// 仪表盘去重存储字节缓存，有效期同 `[storage].usage_cache_ttl_ms`。
+    pub fn dashboard_storage_bytes_cache(&self) -> &Arc<SnapshotCache<i64>> {
+        &self.inner.dashboard_storage_bytes_cache
     }
 
     /// 上游预设注册表。

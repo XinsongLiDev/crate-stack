@@ -44,7 +44,7 @@ pub fn routes() -> DocumentedRoutes {
                     "getDashboard",
                     "系统",
                     "查询仪表盘统计",
-                    "汇总 Cargo 制品、registry 版本、rustup 制品、仓库数量与存储占用。",
+                    "汇总 Cargo 制品、registry 版本、rustup 制品、仓库数量与存储占用。前四项是 COUNT(*) 计数；storageBytes 要对 artifact、crate_version、rustup_package_file、proxy_cache_entry 四张登记表做 UNION ALL 再按 storage_path 去重求和，是全表扫描，因此按 [storage].usage_cache_ttl_ms 缓存，0 表示每次都重新聚合。",
                     vec![],
                     None,
                     with_ok(ok(Some(reference("DashboardView")))),
@@ -208,7 +208,8 @@ async fn health(State(state): State<Arc<AppState>>) -> Json<ApiResult<HealthBody
 async fn dashboard(
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<ApiResult<DashboardView>>, ApiError> {
-    let service = DashboardService::new(state.require_database()?.clone());
+    let service = DashboardService::new(state.require_database()?.clone())
+        .with_storage_bytes_cache(Arc::clone(state.dashboard_storage_bytes_cache()));
     let view = service.snapshot().await.map_err(ApiError::from)?;
     Ok(Json(ApiResult::ok(
         view,

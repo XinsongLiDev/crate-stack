@@ -149,6 +149,11 @@ Cargo 客户端看到的 `{version}` 只是协议侧占位名）。
 
 基址：`/api/dashboard`
 
+### 统计口径
+
+- `cargoArtifacts` / `cargoRegistryVersions` / `rustupArtifacts` / `repositories` 是 `COUNT(*)` 计数，每次请求实时统计。
+- `storageBytes` 是**登记字节**去重后的总和，不是磁盘实际占用：对 `artifact`、`crate_version`、`rustup_package_file`、`proxy_cache_entry` 四张表做 `UNION ALL`，按 `storage_path` 取 `MAX(size_bytes)` 后求和。这条 SQL 是全表扫描，因此按 `[storage].usage_cache_ttl_ms`（默认 `60000`，`0` 表示禁用）缓存；缓存命中时响应里没有额外标志，只保证数值在有效期内不变。磁盘真实占用见 `GET /api/system/storage`。
+
 ## HealthController
 
 基址：`/`

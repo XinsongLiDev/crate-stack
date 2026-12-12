@@ -1,5 +1,7 @@
 //! 控制台概览统计。
 
+use std::sync::Arc;
+
 use rsp_common::AppError;
 use rsp_infra::entity::{artifact, crate_version, repository};
 use sea_orm::{
@@ -7,6 +9,8 @@ use sea_orm::{
     Statement,
 };
 use serde::Serialize;
+
+use crate::storage_usage::SnapshotCache;
 
 /// Cargo crate 制品类型 code。
 const ARTIFACT_KIND_CARGO_CRATE: i32 = 1;
@@ -33,15 +37,31 @@ pub struct DashboardView {
 #[derive(Debug, Clone)]
 pub struct DashboardService {
     db: DatabaseConnection,
+    storage_bytes_cache: Arc<SnapshotCache<i64>>,
 }
 
 impl DashboardService {
-    /// 由数据库连接构造。
+    /// 由数据库连接构造；存储字节不缓存。
     pub fn new(db: DatabaseConnection) -> Self {
-        Self { db }
+        Self {
+            db,
+            storage_bytes_cache: Arc::new(SnapshotCache::with_ttl_millis(0)),
+        }
+    }
+
+    /// 注入存储字节缓存。
+    ///
+    /// 有效期来自 `[storage].usage_cache_ttl_ms`；仪表盘与深度扫描各持一个实例，
+    /// 因此两份快照互不覆盖。
+    pub fn with_storage_bytes_cache(mut self, cache: Arc<SnapshotCache<i64>>) -> Self {
+        self.storage_bytes_cache = cache;
+        self
     }
 
     /// 统计概览指标。
+    ///
+    /// 前四项是 `COUNT(*)`，代价与表规模线性相关但只读索引；存储字节那条 SQL 要对四张
+    /// 登记表做 UNION ALL 再按路径去重求和，是全表扫描，因此按缓存有效期复用。
     pub async fn snapshot(&self) -> Result<DashboardView, AppError> {
         let cargo_artifacts = artifact_count(&self.db, ARTIFACT_KIND_CARGO_CRATE).await?;
         let rustup_artifacts = artifact_count(&self.db, ARTIFACT_KIND_RUSTUP_FILE).await?;
@@ -53,7 +73,7 @@ impl DashboardService {
             .count(&self.db)
             .await
             .map_err(map_db_error)? as i64;
-        let storage_bytes = distinct_storage_bytes(&self.db).await?;
+        let storage_bytes = self.storage_bytes().await?;
         Ok(DashboardView {
             cargo_artifacts,
             cargo_registry_versions,
@@ -61,6 +81,16 @@ impl DashboardService {
             repositories,
             storage_bytes,
         })
+    }
+
+    /// 去重后的登记字节，按缓存有效期复用；缓存禁用时每次都重新聚合。
+    async fn storage_bytes(&self) -> Result<i64, AppError> {
+        if let Some(total) = self.storage_bytes_cache.get() {
+            return Ok(*total);
+        }
+        let total = distinct_storage_bytes(&self.db).await?;
+        self.storage_bytes_cache.put(total);
+        Ok(total)
     }
 }
 

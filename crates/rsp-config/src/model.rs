@@ -364,7 +364,9 @@ impl Default for DatabaseConfig {
     }
 }
 
-/// 存储占用深度扫描结果的缓存有效期默认值（毫秒）。
+/// 存储占用相关快照的缓存有效期默认值（毫秒）。
+///
+/// 同时作用于深度扫描结果与仪表盘的去重存储字节聚合，两者共用同一个有效期。
 pub const STORAGE_USAGE_CACHE_DEFAULT_TTL_MS: u64 = 60_000;
 
 /// 存储配置。
@@ -375,12 +377,17 @@ pub struct StorageConfig {
     pub root: PathBuf,
     /// 写入后是否执行 fsync，默认 `false`。
     pub fsync: bool,
-    /// 存储占用**深度扫描**结果的进程内缓存有效期，单位毫秒，默认 60000，0 表示每次都重新遍历。
+    /// 存储占用相关快照的进程内缓存有效期，单位毫秒，默认 60000，0 表示每次都重新计算。
     ///
-    /// 只作用于 `GET /api/system/storage?scan=true`。全量遍历 `data/` 在 rustup 镜像
-    /// 达到数十 GB 时需要数秒，缓存让轮询与多标签页共用同一份结果；需要实时读数时可带
-    /// `refresh=true` 绕过缓存。缺省的低 IO 模式只做一次 `statvfs` 加一条聚合 SQL，
-    /// 开销与 `data/` 规模无关，既不读也不写这份缓存。
+    /// 作用于两处：
+    /// - `GET /api/system/storage?scan=true` 的深度扫描结果。全量遍历 `data/` 在 rustup
+    ///   镜像达到数十 GB 时需要数秒，缓存让轮询与多标签页共用同一份结果；需要实时读数时
+    ///   可带 `refresh=true` 绕过缓存。缺省的低 IO 模式只做一次 `statvfs` 加一条聚合 SQL，
+    ///   开销与 `data/` 规模无关，既不读也不写这份缓存。
+    /// - `GET /api/dashboard` 的 `storageBytes`：对四张登记表 UNION ALL 后按 `storage_path`
+    ///   去重求和，属全表扫描，因此按同一有效期缓存。
+    ///
+    /// 两处各自持有一个缓存实例，互不覆盖。
     pub usage_cache_ttl_ms: u64,
 }
 

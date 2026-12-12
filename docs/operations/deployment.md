@@ -65,7 +65,7 @@ Web 管理端的构建产物在编译期内嵌进同一个二进制（见 [packa
 | `GET /api/health` | 进程活着吗（存活探针） | 匿名 |
 | `GET /api/system/metrics` | 现在忙不忙、错得多不多、机器还有多少余量 | 需 `[admin.auth]` 凭据 |
 | `GET /api/system/memory` | 进程自身内存是否异常增长（RSS、峰值、检索缓存条目数） | 需 `[admin.auth]` 凭据 |
-| `GET /api/dashboard` | 仓库里有多少制品、占了多少字节（业务统计，不是磁盘用量） | 需 `[admin.auth]` 凭据 |
+| `GET /api/dashboard` | 仓库里有多少制品、占了多少字节（业务统计，不是磁盘用量；存储字节按 `[storage].usage_cache_ttl_ms` 缓存） | 需 `[admin.auth]` 凭据 |
 
 `/api/health` 只做轻量 ping，数据库不可用时返回 `503` 且响应体仍是统一错误模型；不得在该端点做重查询。
 

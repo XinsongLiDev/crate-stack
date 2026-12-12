@@ -115,7 +115,7 @@ rsp-server
 | --- | --- |
 | `repository` | 本地仓库 CRUD、代理聚合成员校验与配置聚合视图 |
 | `proxy` | 代理仓库 CRUD、上游发现、预设、绑定、连通性探测、回源缓存、缓存治理与后台重验证 |
-| `dashboard` | 控制台概览统计（制品、版本、仓库、去重存储字节） |
+| `dashboard` | 控制台概览统计（制品、版本、仓库、去重存储字节；存储字节按 `[storage].usage_cache_ttl_ms` 缓存） |
 | `storage_usage` | 本地存储占用统计：低 IO 模式只做 `statvfs` + 一条聚合 SQL，深度扫描模式遍历目录给出 `unregisteredBytes` |
 | `environment` | 部署模式、网络环境判定与直传/在线能力校验；探测结果进程级缓存并做 single-flight 与 stale-while-revalidate |
 | `job` | 任务生命周期状态迁移、列表与详情查询，以及进程内队列（有界通道 + 固定 worker + 按 `JobType` 注册处理器 + 失败重试 + 启动恢复） |

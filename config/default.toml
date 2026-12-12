@@ -103,7 +103,9 @@ root = "./data"
 # 文件写入后是否执行 fsync。默认 false；可选 true/false。
 # 推荐：保持 false（性能优先）；对掉电数据丢失零容忍的场景改 true。
 fsync = false
-# 存储占用统计结果的进程内缓存有效期（毫秒）。默认 60000；可选非负整数，0 表示每次请求都重新扫描。
+# 存储占用相关快照的进程内缓存有效期（毫秒）。默认 60000；可选非负整数，0 表示每次请求都重新计算。
+# 作用于深度扫描结果（GET /api/system/storage?scan=true）与仪表盘的去重存储字节聚合
+# （GET /api/dashboard 的 storageBytes，四表 UNION ALL 全表扫描），两处各持一份快照。
 # 推荐：保持 60000；data/ 达到数十 GB 时全量遍历需要数秒，缓存让轮询共用同一份结果。
 # 环境变量：RSP_STORAGE__USAGE_CACHE_TTL_MS
 usage_cache_ttl_ms = 60000
