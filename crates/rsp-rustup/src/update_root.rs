@@ -89,8 +89,15 @@ impl RustupUpdateRootSyncService {
         let rustup_version = parse_rustup_version(&release)?;
         self.cache_release_manifest(&release).await;
         let requested = normalize_host_triples(host_triples)?;
-        let triples = crate::platform::rustup_init_triples(&requested);
-        if triples.len() != requested.len() {
+        // 未指定平台表示「不限平台」：dist 过滤在这种情况保留全部文件，
+        // update-root 也必须覆盖全部具备 rustup-init 的平台，否则预缓存空转。
+        let triples = if requested.is_empty() {
+            tracing::info!("同步任务未指定平台，预缓存全部平台的 rustup-init");
+            crate::platform::all_rustup_init_triples()
+        } else {
+            crate::platform::rustup_init_triples(&requested)
+        };
+        if !requested.is_empty() && triples.len() != requested.len() {
             tracing::info!(
                 requested = requested.len(),
                 supported = triples.len(),

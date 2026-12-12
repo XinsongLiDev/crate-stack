@@ -604,6 +604,87 @@ async fn include_rustup_caches_update_root_files() {
 }
 
 #[tokio::test]
+async fn include_rustup_without_host_triples_caches_all_platforms() {
+    let Some((state, database, root)) = prepare().await else {
+        return;
+    };
+    let manifest = manifest_text();
+    let init_bytes = b"fake-rustup-init".to_vec();
+    let init_sha = sha256_hex(&init_bytes);
+    let release = "schema-version = \"1\"\nversion = \"1.28.1\"\n";
+    // 未指定平台时预缓存全部 41 个平台；桩服务对任意 triple 都返回同一份
+    // rustup-init，从而验证「空 hostTriples 不再空转」。
+    let stub = upstream(move |path| {
+        // 桩服务对任意 triple 都返回同一份 rustup-init，路径前缀只需区分
+        // archive/dist 两种引导位置与本体/校验文件两类请求。
+        let is_init = (path.starts_with("archive/1.28.1/") || path.starts_with("dist/"))
+            && (path.ends_with("/rustup-init") || path.ends_with("/rustup-init.exe"));
+        let is_init_sha = (path.starts_with("archive/1.28.1/") || path.starts_with("dist/"))
+            && (path.ends_with("/rustup-init.sha256") || path.ends_with("/rustup-init.exe.sha256"));
+        let body: Option<Vec<u8>> = if path == "dist/channel-rust-stable.toml" {
+            Some(manifest.clone().into_bytes())
+        } else if path == "release-stable.toml" {
+            Some(release.as_bytes().to_vec())
+        } else if is_init {
+            Some(init_bytes.clone())
+        } else if is_init_sha {
+            Some(init_sha.clone().into_bytes())
+        } else {
+            None
+        };
+        match body {
+            Some(bytes) => (200, bytes),
+            None => (404, Vec::new()),
+        }
+    })
+    .await;
+    let proxy_id = seed_rustup_proxy_with_update(&database, &stub, Some(&stub)).await;
+    let server = server(Arc::clone(&state));
+    let response = create_task(
+        &server,
+        json!({
+            "version": "stable",
+            "mode": 1,
+            "includeRustup": true,
+            "proxySelectionMode": 2,
+            "proxyRepositoryIds": [proxy_id]
+        }),
+    )
+    .await;
+    response.assert_status_ok();
+    let task_id = response.json::<Value>()["data"]["id"]
+        .as_i64()
+        .expect("任务 ID");
+    let task = wait_for_status(&server, task_id, &[6, 7, 8]).await;
+    assert_eq!(
+        task["data"]["status"].as_i64(),
+        Some(6),
+        "任务应成功：{task}"
+    );
+
+    let update_root = root.join("rustup/update-cache");
+    // Windows triple 的引导文件是 rustup-init.exe，其余平台是 rustup-init。
+    for (triple, file_name) in [
+        ("x86_64-unknown-linux-gnu", "rustup-init"),
+        ("aarch64-apple-darwin", "rustup-init"),
+        ("x86_64-pc-windows-msvc", "rustup-init.exe"),
+    ] {
+        for relative in [
+            format!("archive/1.28.1/{triple}/{file_name}"),
+            format!("dist/{triple}/{file_name}"),
+        ] {
+            let cached = update_root.join(&relative);
+            assert!(
+                cached.is_file(),
+                "未指定平台时应预缓存全部平台，缺少：{}",
+                cached.display()
+            );
+        }
+    }
+    assert!(update_root.join("release-stable.toml").is_file());
+}
+
+#[tokio::test]
 async fn include_rustup_rejects_unsafe_host_triple() {
     let Some((state, database, _root)) = prepare().await else {
         return;

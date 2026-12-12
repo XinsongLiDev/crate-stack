@@ -39,7 +39,7 @@ export default {
   'rustup.sync.versionHint': 'Taken from the version catalog, only syncable versions are listed; leave empty to resolve from the channel',
   'rustup.sync.syncMode': 'Sync mode',
   'rustup.sync.platformHint': 'Open the picker and tick down the three columns "system → architecture → ABI"; whole-group selection, keyword search and common-platform shortcuts are supported. The same selection is used as both Host and Target filter and for pre-caching the rustup self-update bootstrap files (platforms marked "no rustup-init" are only used for filtering).',
-  'rustup.sync.includeRustupHint': 'Also pre-cache release-stable.toml and rustup-init required by the rustup self-update',
+  'rustup.sync.includeRustupHint': 'Also pre-cache release-stable.toml and rustup-init required by the rustup self-update; when no target platform is selected, every platform is pre-cached so clients never miss their own bootstrap file',
   'rustup.sync.componentList': 'Components',
   'rustup.sync.componentsPlaceholder': 'Leave empty for all components',
   'rustup.sync.proxySelection': 'Proxy selection',

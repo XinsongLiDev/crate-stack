@@ -39,7 +39,7 @@ export default {
   'rustup.sync.versionHint': '来自版本目录，只列出可同步的版本；留空则按通道解析',
   'rustup.sync.syncMode': '同步模式',
   'rustup.sync.platformHint': '点开选择面板，按「系统 → 架构 → ABI」三列逐级勾选，支持整组全选、关键字搜索与常用平台快捷项；同一份选择同时作为 Host 与 Target 过滤，并用于预缓存 rustup 自更新引导文件（标注「无 rustup-init」的平台只参与过滤）',
-  'rustup.sync.includeRustupHint': '开启后额外预缓存 rustup 自更新所需的 release-stable.toml 与 rustup-init',
+  'rustup.sync.includeRustupHint': '开启后额外预缓存 rustup 自更新所需的 release-stable.toml 与 rustup-init；未选择目标平台时预缓存全部平台，避免客户端首次安装缺自己平台的引导文件',
   'rustup.sync.componentList': '组件列表',
   'rustup.sync.componentsPlaceholder': '不选表示全部组件',
   'rustup.sync.proxySelection': '代理选择',

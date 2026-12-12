@@ -104,6 +104,17 @@ pub fn supports_rustup_init(triple: &str) -> bool {
     RUSTUP_INIT_TRIPLES.contains(&normalized.as_str())
 }
 
+/// 全部具备官方 `rustup-init` 的平台，保持白名单顺序。
+///
+/// 同步任务未指定平台时表示「不限平台」，update-root 预缓存需要覆盖全部平台，
+/// 否则内网客户端首次安装 rustup 时会缺自己平台的引导文件。
+pub fn all_rustup_init_triples() -> Vec<String> {
+    RUSTUP_INIT_TRIPLES
+        .iter()
+        .map(|triple| (*triple).to_owned())
+        .collect()
+}
+
 /// 从 triple 列表中筛出具备 `rustup-init` 的子集，保持原顺序并去重。
 pub fn rustup_init_triples(triples: &[String]) -> Vec<String> {
     let mut result: Vec<String> = Vec::new();
@@ -297,6 +308,18 @@ fn environment_label(environment: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn all_rustup_init_triples_covers_whitelist() {
+        let all = all_rustup_init_triples();
+        assert_eq!(all.len(), RUSTUP_INIT_TRIPLES.len());
+        assert!(
+            all.iter()
+                .any(|triple| triple == "x86_64-unknown-linux-gnu")
+        );
+        assert!(all.iter().any(|triple| triple == "aarch64-apple-darwin"));
+        assert!(all.iter().all(|triple| supports_rustup_init(triple)));
+    }
 
     #[test]
     fn splits_common_triples() {
