@@ -45,9 +45,12 @@ fn configured_now(zone: &LogTimezone) -> DateTime<FixedOffset> {
         value => parse_fixed_offset(value),
     };
     if let Some(seconds) = offset {
-        let fixed =
-            FixedOffset::east_opt(seconds).unwrap_or_else(|| FixedOffset::east_opt(0).unwrap());
-        return Local::now().with_timezone(&fixed);
+        // east_opt 只在 |秒| ≥ 86400 时返回 None；parse_fixed_offset 已把小时限制在 23 以内，
+        // 这里仍然兜底到 UTC，避免运行时路径上的 unwrap 在配置异常时 panic。
+        return match FixedOffset::east_opt(seconds) {
+            Some(fixed) => Local::now().with_timezone(&fixed),
+            None => Local::now().with_timezone(&Utc).fixed_offset(),
+        };
     }
     match IanaTimeZone::from_str(zone.as_str()) {
         Ok(tz) => Local::now().with_timezone(&tz).fixed_offset(),
