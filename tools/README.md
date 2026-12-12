@@ -15,7 +15,8 @@
 | `tools/build.ps1` | Windows 主机入口：先 bootstrap 再 build.py |
 
 被 `.gitignore` 排除、不入库：`tools/.cache/`、`tools/.manifest-state.json`、`tools/.zig-cache/`、
-`tools/zig-*/`、`tools/llvm-mingw-*/`、`tools/mingw-*/`、`tools/7zip*/`、`tools/__pycache__/`。
+`tools/.wrappers/`（构建时生成的 zig 适配器与 libgcc 替身）、`tools/zig-*/`、`tools/llvm-mingw-*/`、
+`tools/mingw-*/`、`tools/7zip*/`、`tools/__pycache__/`。
 
 ## 主机准备
 
@@ -61,12 +62,26 @@ Windows 主机（PowerShell）：
 
 | 目标 | C 编译器 | linker / RUSTFLAGS |
 | --- | --- | --- |
-| `x86_64-unknown-linux-gnu` | `zig cc` | 系统默认 |
-| `aarch64-unknown-linux-gnu` | `zig cc` | `zig cc` + `-Wl,--no-fix-cortex-a53-843419` |
-| `x86_64-unknown-linux-musl` | `zig cc` | `rust-lld`（`zig cc` 链接会注入重复 `_start`） |
-| `aarch64-unknown-linux-musl` | `zig cc` | `rust-lld` |
+| `x86_64-unknown-linux-gnu` | `zig cc`（经适配器） | 同左 |
+| `aarch64-unknown-linux-gnu` | `zig cc`（经适配器） | 同左 |
+| `x86_64-unknown-linux-musl` | `zig cc`（经适配器） | `rust-lld`（`zig cc` 链接会注入重复 `_start`） |
+| `aarch64-unknown-linux-musl` | `zig cc`（经适配器） | `rust-lld` |
 | `x86_64-pc-windows-gnu` | Windows 主机：MinGW-w64 `gcc`；Linux 主机：llvm-mingw `x86_64-w64-mingw32-clang`（niXman `posix` 归档是 Windows `.exe`，不能给 Linux 主机用） | 同左，`gcc` 或 `clang` |
 | `aarch64-pc-windows-gnullvm` | llvm-mingw `aarch64-w64-mingw32-clang` | `clang` + `-lunwind` + `+crt-static` |
+
+`zig cc` 不能直接写进 `CC_*` / `CARGO_TARGET_*_LINKER`：这两个环境变量不接受带空格的命令，
+rustc 会报 `linker ... zig cc not found`。`tools/build.py` 因此在 `tools/.wrappers/` 下生成
+无空格的适配器脚本（不入库），它做两件改写：
+
+1. 丢弃 cc-rs / rustc 传进来的 `--target=<Rust 三元组>` 与 `-target <Rust 三元组>`，改用自己的
+   `--target=<arch>-linux-<abi>`（zig 不认识 Rust 三元组，直接传会报 `UnknownOperatingSystem`）。
+2. 剔除 `--fix-cortex-a53-843419` 与 `--no-fix-cortex-a53-843419`：aarch64-gnu 的 rustc 默认会追加前者，
+   而 zig 的链接器对两者都报 `unsupported linker arg`。
+
+Linux 主机交叉 `x86_64-pc-windows-gnu` 时，llvm-mingw 没有 `libgcc.a` / `libgcc_eh.a`，而该目标的
+rustc 链接行硬编码了 `-lgcc` 与 `-lgcc_eh`；`tools/build.py` 用 clang 的 `libclang_rt.builtins` 与
+`libunwind.a` 在 `tools/.wrappers/gcclibs/` 下生成同名替身，并把 llvm-mingw 的 `bin` 加入 `PATH`
+供 cc-rs 调用 `x86_64-w64-mingw32-dlltool`。
 
 所有平台统一使用系统默认分配器；构建命令不传任何分配器 feature，产物不带分配器变体后缀。
 运行约束见 [../docs/operations/packaging.md](../docs/operations/packaging.md)。

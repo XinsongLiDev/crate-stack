@@ -15,6 +15,7 @@
 /tools/.cache/
 /tools/.manifest-state.json
 /tools/.zig-cache/
+/tools/.wrappers/
 /tools/zig-*/
 /tools/llvm-mingw-*/
 /tools/mingw-*/

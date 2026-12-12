@@ -263,10 +263,13 @@ RSP_CONFIG=/etc/rsp/config.toml ./rsp-server
 
 | 目标 | 关键做法 | 已知限制 |
 | --- | --- | --- |
-| Linux gnu 两架构 | `zig cc` 作 C 编译器，aarch64 需跳过 `--fix-cortex-a53-843419` 链接参数 | zig 需可写缓存目录（`ZIG_GLOBAL_CACHE_DIR`） |
+| Linux gnu 两架构 | `zig cc` 作 C 编译器与链接器，经 `tools/.wrappers/` 适配器改写目标与链接参数 | zig 需可写缓存目录（`ZIG_GLOBAL_CACHE_DIR`）；适配器会丢弃 `--fix-cortex-a53-843419` 与 `--no-fix-cortex-a53-843419`（zig 的链接器两者都不认） |
 | Linux musl 两架构 | `zig cc` 编译 C 依赖，**linker 必须换成 `rust-lld`** | 用 `zig cc` 链接会报 `duplicate symbol: _start` |
-| `x86_64-pc-windows-gnu` | 必须用真 MinGW-w64 `gcc` + `dlltool` | `cargo zigbuild` **不可用**：zig 的 `dlltool` 生成的 import lib 与 MinGW 布局不符，链接期报 `unable to find dynamic system library "libpthread.a"` |
+| `x86_64-pc-windows-gnu` | 必须用真 MinGW-w64 `gcc` + `dlltool`；Linux 主机交叉时用 llvm-mingw，并补 `libgcc.a` / `libgcc_eh.a` 替身 | `cargo zigbuild` **不可用**：zig 的 `dlltool` 生成的 import lib 与 MinGW 布局不符，链接期报 `unable to find dynamic system library "libpthread.a"`；直接拿 llvm-mingw 链接会报 `unable to find library -lgcc_eh` / `undefined symbol: _Unwind_Resume` |
 | `aarch64-pc-windows-gnullvm` | llvm-mingw 的 `aarch64-w64-mingw32-clang`，加 `-C target-feature=+crt-static`，并把静态 `libunwind.a` 放在链接搜索路径最前 | 只写 `-lunwind` 或 `-l:libunwind.a` 无效，仍会链接 `libunwind.dll` |
+
+`tools/build.py` 已把上表的做法固化成代码：`--target <triple>` 即可完成对应目标的构建与打包，
+不需要手工拼 `CC_*` / `CARGO_TARGET_*_LINKER` / `RUSTFLAGS`。
 
 正式发布产物一律来自 CI；本地交叉只用于冒烟验证。GNU 与 MSVC 的 Windows 产物 ABI 相容但**不可互换**，
 同一部署不要混用。

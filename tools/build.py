@@ -28,6 +28,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 TOOLS = ROOT / "tools"
+WRAPPERS = TOOLS / ".wrappers"
 MANIFEST = json.loads((TOOLS / "manifest.json").read_text(encoding="utf-8"))
 
 # 目标 -> 平台策略。只维护 C 工具链选择，避免命令行粘贴易错的环境变量。
@@ -47,6 +48,78 @@ HOST_OVERRIDES = {
     ("linux-x86_64", "x86_64-pc-windows-gnu"): ("llvm-mingw", "linux-x86_64"),
 }
 
+# zig 不认识 Rust 三元组（--target=aarch64-unknown-linux-gnu 报 UnknownOperatingSystem），
+# 它要的是自己的目标查询形式，把 -unknown- 段去掉即可。
+ZIG_TARGET_QUERY = {
+    "x86_64-unknown-linux-gnu": "x86_64-linux-gnu",
+    "aarch64-unknown-linux-gnu": "aarch64-linux-gnu",
+    "x86_64-unknown-linux-musl": "x86_64-linux-musl",
+    "aarch64-unknown-linux-musl": "aarch64-linux-musl",
+}
+
+# zig 的链接器不接受这两个 ld 参数：aarch64-gnu 目标 rustc 默认会追加 --fix-cortex-a53-843419，
+# 而 --no-fix 变体同样不被识别，因此包装脚本把两者一并剔除。
+ZIG_DROPPED_LINK_ARGS = (
+    "-Wl,--fix-cortex-a53-843419",
+    "-Wl,--no-fix-cortex-a53-843419",
+    "--fix-cortex-a53-843419",
+    "--no-fix-cortex-a53-843419",
+)
+
+ZIG_WRAPPER_TEMPLATE = '''#!/usr/bin/env python3
+"""由 tools/build.py 生成，勿手工编辑。
+
+zig cc 适配器：cc-rs 与 rustc 传进来的参数里有 zig 不接受的写法，这里统一改写。
+
+1. --target=<Rust 三元组> 与 -target <Rust 三元组>：zig 只认自己的目标查询形式，
+   丢弃后改用固定的 --target={zig_target}。
+2. --fix-cortex-a53-843419 系列：zig 的链接器不识别，全部剔除。
+"""
+import os
+import sys
+
+ZIG = {zig_bin!r}
+ZIG_TARGET = {zig_target!r}
+DROPPED = {dropped!r}
+
+
+def rewrite(argv):
+    kept = []
+    skip_next = False
+    for arg in argv:
+        if skip_next:
+            skip_next = False
+            continue
+        if arg == "-target":
+            skip_next = True
+            continue
+        if arg.startswith("--target="):
+            continue
+        if arg in DROPPED:
+            continue
+        kept.append(arg)
+    return kept
+
+
+def main():
+    args = rewrite(sys.argv[1:])
+    os.execv(ZIG, [ZIG, "cc", "--target=" + ZIG_TARGET, *args])
+
+
+if __name__ == "__main__":
+    main()
+'''
+
+POSIX_SHIM_TEMPLATE = """#!/bin/sh
+# 由 tools/build.py 生成：把 zig cc 适配器包成无空格路径，供 CC_* / *_LINKER 使用。
+exec {python} {script} "$@"
+"""
+
+WINDOWS_SHIM_TEMPLATE = """@echo off
+rem 由 tools/build.py 生成：把 zig cc 适配器包成无空格路径，供 CC_* / *_LINKER 使用。
+"{python}" "{script}" %*
+"""
+
 
 def host_key() -> str:
     system = platform.system().lower()
@@ -65,6 +138,63 @@ def tool_path(tool_id: str, host: str) -> str:
     return str(TOOLS / spec_of(tool_id, host)["dest"] / spec_of(tool_id, host)["bin"]).replace(chr(92), "/")
 
 
+def posix(path: str) -> str:
+    return path.replace(chr(92), "/")
+
+
+def zig_wrapper(triple: str, host: str, tool_host: str) -> str:
+    """生成（或复用）zig cc 适配器，返回可直接写进 CC_* / *_LINKER 的脚本路径。"""
+    zig_bin = tool_path("zig", tool_host)
+    zig_target = ZIG_TARGET_QUERY[triple]
+    WRAPPERS.mkdir(parents=True, exist_ok=True)
+    script = WRAPPERS / f"zig-{zig_target}.py"
+    script.write_text(
+        ZIG_WRAPPER_TEMPLATE.format(
+            zig_bin=zig_bin, zig_target=zig_target, dropped=ZIG_DROPPED_LINK_ARGS
+        ),
+        encoding="utf-8",
+    )
+    if host.startswith("windows"):
+        shim = WRAPPERS / f"zig-{zig_target}.cmd"
+        shim.write_text(
+            WINDOWS_SHIM_TEMPLATE.format(python=sys.executable, script=script),
+            encoding="utf-8",
+        )
+        return str(shim)
+    shim = WRAPPERS / f"zig-{zig_target}.sh"
+    shim.write_text(
+        POSIX_SHIM_TEMPLATE.format(python=posix(sys.executable or "python3"), script=posix(str(script))),
+        encoding="utf-8",
+    )
+    shim.chmod(0o755)
+    return str(shim)
+
+
+def gnu_runtime_shims(root: Path, target_prefix: str) -> str:
+    """为 llvm-mingw 生成 GNU ABI 需要的 libgcc / libgcc_eh 替身，返回其目录。
+
+    x86_64-pc-windows-gnu 的 rustc 链接行里硬编码了 -lgcc 与 -lgcc_eh，llvm-mingw 不提供
+    这两个归档：前者用 clang 的 compiler-rt builtins 顶替，后者用 libunwind 顶替
+    （它导出 _Unwind_* 与 _GCC_specific_handler）。
+    """
+    shims = WRAPPERS / "gcclibs"
+    shims.mkdir(parents=True, exist_ok=True)
+    builtins = sorted((root / "lib" / "clang").glob("*/lib/windows/libclang_rt.builtins-x86_64.a"))
+    if not builtins:
+        raise SystemExit("llvm-mingw 缺少 compiler-rt builtins，无法为 GNU ABI 目标提供 libgcc")
+    pairs = [
+        (shims / "libgcc.a", builtins[-1]),
+        (shims / "libgcc_eh.a", root / target_prefix / "lib" / "libunwind.a"),
+    ]
+    for link, source in pairs:
+        if not source.is_file():
+            raise SystemExit(f"缺少 {source}，无法为 GNU ABI 目标生成 {link.name}")
+        if link.exists() or link.is_symlink():
+            link.unlink()
+        link.symlink_to(source)
+    return posix(str(shims))
+
+
 def build_env(target: dict, host: str) -> tuple[dict, list[str]]:
     """返回 (env 增量, rustflags 列表)。"""
     triple = target["triple"]
@@ -74,14 +204,12 @@ def build_env(target: dict, host: str) -> tuple[dict, list[str]]:
     target_key = triple.replace("-", "_").upper()
 
     if tool_id == "zig":
-        zig = tool_path("zig", tool_host)
-        env["CC_" + triple.replace("-", "_")] = zig + " cc"
         env["ZIG_GLOBAL_CACHE_DIR"] = str(TOOLS / ".zig-cache")
+        wrapper = zig_wrapper(triple, host, tool_host)
+        env["CC_" + triple.replace("-", "_")] = wrapper
         if target["linker"] is None and "linux-gnu" in triple:
-            env["CARGO_TARGET_" + target_key + "_LINKER"] = zig + " cc"
-            if triple.startswith("aarch64"):
-                # 跳过旧 ARM 勘误修复参数（x86_64 不接受该 linker 参数）。
-                flags += ["-C", "link-arg=-Wl,--no-fix-cortex-a53-843419"]
+            # zig cc 既作 C 编译器也作链接器，保证 GLIBC 符号版本可控。
+            env["CARGO_TARGET_" + target_key + "_LINKER"] = wrapper
         elif "musl" in triple:
             # musl 链接必须用 rust-lld，zig cc 链接会注入重复的 _start。
             env["CARGO_TARGET_" + target_key + "_LINKER"] = "rust-lld"
@@ -92,11 +220,18 @@ def build_env(target: dict, host: str) -> tuple[dict, list[str]]:
         env["CARGO_TARGET_" + target_key + "_LINKER"] = gcc
     elif tool_id == "llvm-mingw":
         target_prefix = "aarch64-w64-mingw32" if "aarch64" in triple else "x86_64-w64-mingw32"
-        clang = str(TOOLS / spec_of("llvm-mingw", tool_host)["dest"] / "bin" / (target_prefix + "-clang")).replace(chr(92), "/")
+        bin_dir = TOOLS / spec_of("llvm-mingw", tool_host)["dest"] / "bin"
+        clang = str(bin_dir / (target_prefix + "-clang")).replace(chr(92), "/")
         lib_dir = str(Path(clang).parent.parent / target_prefix / "lib").replace(chr(92), "/")
         env["CC_" + triple.replace("-", "_")] = clang
         env["CARGO_TARGET_" + target_key + "_LINKER"] = clang
         flags += ["-C", "link-arg=-L" + lib_dir]
+        if triple == "x86_64-pc-windows-gnu":
+            # GNU ABI 目标由 rustc 硬编码 -lgcc / -lgcc_eh，而 llvm-mingw 没有这两个归档；
+            # 用 clang 的 builtins 顶替 libgcc，用 libunwind 顶替 libgcc_eh。同时把
+            # llvm-mingw 的 bin 放进 PATH，供 cc-rs 调用 x86_64-w64-mingw32-dlltool。
+            flags += ["-C", "link-arg=-L" + gnu_runtime_shims(bin_dir.parent, target_prefix)]
+            env["PATH"] = str(bin_dir).replace(chr(92), "/") + os.pathsep + os.environ.get("PATH", "")
         if "aarch64" in triple:
             # ARM64 目标机不自带 libunwind.dll，必须静态链接并静态化 CRT。
             flags += ["-C", "link-arg=-lunwind", "-C", "target-feature=+crt-static"]
