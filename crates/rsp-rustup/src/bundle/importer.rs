@@ -136,6 +136,8 @@ pub struct RustupRepositoryV2Importer {
     storage: LocalStorage,
     progress: Option<ImportProgressFn>,
     capacity: Option<rsp_config::ImportCapacityConfig>,
+    /// 复用判定用的 SHA-256 摘要缓存；未注入时逐文件现算。
+    sha256: Option<rsp_platform::sha256_cache::Sha256MtimeCache>,
 }
 
 impl std::fmt::Debug for RustupRepositoryV2Importer {
@@ -145,6 +147,7 @@ impl std::fmt::Debug for RustupRepositoryV2Importer {
             .debug_struct("RustupRepositoryV2Importer")
             .field("has_progress", &self.progress.is_some())
             .field("capacity", &self.capacity)
+            .field("has_sha256_cache", &self.sha256.is_some())
             .finish()
     }
 }
@@ -157,6 +160,7 @@ impl RustupRepositoryV2Importer {
             storage,
             progress: None,
             capacity: None,
+            sha256: None,
         }
     }
 
@@ -169,6 +173,18 @@ impl RustupRepositoryV2Importer {
     /// 注入导入磁盘预检配置；未注入时跳过预检。
     pub fn with_capacity(mut self, capacity: Option<rsp_config::ImportCapacityConfig>) -> Self {
         self.capacity = capacity;
+        self
+    }
+
+    /// 按配置注入 SHA-256 摘要缓存。
+    ///
+    /// 导入复用判定要确认既有包文件内容仍与包内摘要一致。缓存按 mtime + size
+    /// 记录，重复导入同一批文件时不再整读磁盘；未注入时逐文件现算。
+    pub fn with_config(mut self, config: &rsp_config::Config) -> Self {
+        self.sha256 = Some(rsp_platform::sha256_cache::Sha256MtimeCache::new(
+            self.db.clone(),
+            &config.local_scan,
+        ));
         self
     }
 

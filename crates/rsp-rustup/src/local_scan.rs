@@ -225,7 +225,8 @@ impl RustupLocalScanService {
             return self.import_multivolume_bundle(file).await;
         }
         let importer = RustupRepositoryV2Importer::new(self.db.clone(), self.storage.clone())
-            .with_capacity(Some(self.config.import_capacity.clone()));
+            .with_capacity(Some(self.config.import_capacity.clone()))
+            .with_config(&self.config);
         let responses = importer.import_bundle(file.to_path_buf(), None).await?;
         let imported: i64 = responses.iter().map(|item| item.imported_files).sum();
         let skipped: i64 = responses.iter().map(|item| item.skipped_files).sum();
@@ -271,7 +272,8 @@ impl RustupLocalScanService {
         }
         let consumed: Vec<PathBuf> = volume_paths.iter().map(|(_, path)| path.clone()).collect();
         let importer = RustupRepositoryV2Importer::new(self.db.clone(), self.storage.clone())
-            .with_capacity(Some(self.config.import_capacity.clone()));
+            .with_capacity(Some(self.config.import_capacity.clone()))
+            .with_config(&self.config);
         let responses = importer
             .import_multi_volume(manifest_path.to_path_buf(), volume_paths, None)
             .await?;

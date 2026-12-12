@@ -4,6 +4,8 @@ use std::collections::{HashMap, HashSet};
 
 use sea_orm::QueryOrder;
 
+use rsp_platform::sha256_cache::Sha256MtimeCache;
+
 use super::importer_parse::{
     find_snapshot_by_version_key, io_error, is_reusable_downloaded_file_async, map_db_error,
     map_txn_error, open_archive, package_file_active, parse_archive, snapshot_identity,
@@ -18,10 +20,14 @@ impl RustupRepositoryV2Importer {
         plan: ImportPlan,
     ) -> Result<Vec<RustupSnapshotImportResponse>, AppError> {
         let storage = self.storage.clone();
+        let sha256 = self.sha256.clone();
         self.db
             .transaction::<_, Vec<RustupSnapshotImportResponse>, AppError>(move |txn| {
                 let storage = storage.clone();
-                Box::pin(async move { persist_in_transaction(txn, &storage, plan).await })
+                let sha256 = sha256.clone();
+                Box::pin(async move {
+                    persist_in_transaction(txn, &storage, sha256.as_ref(), plan).await
+                })
             })
             .await
             .map_err(map_txn_error)
@@ -31,6 +37,7 @@ impl RustupRepositoryV2Importer {
 async fn persist_in_transaction<C: ConnectionTrait>(
     txn: &C,
     storage: &LocalStorage,
+    sha256: Option<&Sha256MtimeCache>,
     plan: ImportPlan,
 ) -> Result<Vec<RustupSnapshotImportResponse>, AppError> {
     let now = Utc::now().fixed_offset();
@@ -57,6 +64,7 @@ async fn persist_in_transaction<C: ConnectionTrait>(
         let stored = upsert_bundle_package_file(
             txn,
             storage,
+            sha256,
             snapshot_id,
             &item.snapshot_version,
             &item.file,
@@ -296,6 +304,7 @@ async fn preload_matrix<C: ConnectionTrait>(
 async fn upsert_bundle_package_file<C: ConnectionTrait>(
     txn: &C,
     storage: &LocalStorage,
+    sha256: Option<&Sha256MtimeCache>,
     snapshot_id: i64,
     snapshot_version: &str,
     file: &RustupSnapshotBundleFile,
@@ -319,7 +328,9 @@ async fn upsert_bundle_package_file<C: ConnectionTrait>(
             );
             return Ok(None);
         }
-        if is_reusable_downloaded_file_async(model.clone(), file.clone(), storage.clone()).await {
+        if is_reusable_downloaded_file_async(model.clone(), file.clone(), storage.clone(), sha256)
+            .await
+        {
             let mut active = package_file_active(Some(model), file, None, now);
             active.snapshot_id = Set(snapshot_id);
             let updated = active.update(txn).await.map_err(map_db_error)?;

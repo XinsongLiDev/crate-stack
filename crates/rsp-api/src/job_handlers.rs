@@ -257,7 +257,8 @@ fn register_rustup_import(
         storage.clone(),
         config.chunk_upload.clone(),
     )
-    .with_capacity(Some(config.import_capacity.clone()));
+    .with_capacity(Some(config.import_capacity.clone()))
+    .with_config(config);
     let cache = Arc::clone(cache);
     queue.register(JobType::RustupImport, move |task: JobTask| {
         let service = service.clone();

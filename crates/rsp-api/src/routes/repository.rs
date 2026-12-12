@@ -556,6 +556,7 @@ fn rustup_export_service(state: &AppState) -> Result<RustupRepositoryExportServi
 fn rustup_importer(state: &AppState) -> Result<RustupRepositoryV2Importer, ApiError> {
     Ok(
         RustupRepositoryV2Importer::new(state.require_database()?.clone(), state.storage().clone())
-            .with_capacity(Some(state.config().import_capacity.clone())),
+            .with_capacity(Some(state.config().import_capacity.clone()))
+            .with_config(state.config()),
     )
 }

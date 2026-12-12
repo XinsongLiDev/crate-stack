@@ -88,6 +88,12 @@ impl RustupMultiVolumeUploadService {
         self
     }
 
+    /// 按配置注入 SHA-256 摘要缓存，供导入复用判定使用。
+    pub fn with_config(mut self, config: &rsp_config::Config) -> Self {
+        self.importer = self.importer.with_config(config);
+        self
+    }
+
     /// 注入任务队列；未注入时回退为直接 spawn。
     pub fn with_queue(mut self, queue: Option<Arc<JobQueue>>) -> Self {
         self.queue = queue;

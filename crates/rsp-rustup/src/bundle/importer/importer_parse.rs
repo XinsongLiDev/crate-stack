@@ -1,5 +1,7 @@
 //! rustup 仓库 v2 导入：tar 归档解析与缓存文件校验。
 
+use rsp_platform::sha256_cache::Sha256MtimeCache;
+
 use super::*;
 use crate::bundle::{RustupVersionChainSelector, saturated_add};
 
@@ -536,56 +538,66 @@ where
         .map_err(map_db_error)
 }
 
-/// 异步版本：把阻塞的文件摘要校验交给 spawn_blocking，语义与同步版一致。
+/// 已下载且内容一致的文件可复用，避免重复写盘。
+///
+/// 注入摘要缓存后按 mtime + size 复用已登记的摘要，重复导入同一批包文件时
+/// 不再整读磁盘；未注入时逐文件现算。
 pub(super) async fn is_reusable_downloaded_file_async(
     existing: rustup_package_file::Model,
     file: RustupSnapshotBundleFile,
     storage: LocalStorage,
+    sha256: Option<&Sha256MtimeCache>,
 ) -> bool {
-    tokio::task::spawn_blocking(move || is_reusable_downloaded_file(&existing, &file, &storage))
-        .await
-        .unwrap_or(false)
+    let target = match reusable_target(&existing, &file, &storage) {
+        Some(path) => path,
+        None => return false,
+    };
+    let expected = normalize_hash(file.sha256.as_deref()).unwrap_or_default();
+    let actual = match sha256 {
+        Some(cache) => match cache.sha256(&target, true).await {
+            Ok(value) => value,
+            Err(_) => return false,
+        },
+        None => {
+            match tokio::task::spawn_blocking(move || crate::digest::sha256_file(&target)).await {
+                Ok(Ok(value)) => value,
+                _ => return false,
+            }
+        }
+    };
+    actual == expected
 }
 
-/// 已下载且内容一致的文件可复用，避免重复写盘。
-pub(super) fn is_reusable_downloaded_file(
+/// 复用判定的前半段：状态、路径、登记摘要与文件大小全部对上时返回绝对路径。
+///
+/// 只做元数据比对，不读文件内容；内容摘要由调用方按是否注入缓存决定怎么算。
+fn reusable_target(
     existing: &rustup_package_file::Model,
     file: &RustupSnapshotBundleFile,
     storage: &LocalStorage,
-) -> bool {
+) -> Option<PathBuf> {
     if existing.status != PACKAGE_FILE_STATUS_DOWNLOADED {
-        return false;
+        return None;
     }
-    let Some(storage_path) = existing.storage_path.as_deref().map(str::trim) else {
-        return false;
-    };
+    let storage_path = existing.storage_path.as_deref().map(str::trim)?;
     if storage_path.is_empty() {
-        return false;
+        return None;
     }
-    let bundle_sha = match normalize_hash(file.sha256.as_deref()) {
-        Some(value) => value,
-        None => return false,
-    };
+    let bundle_sha = normalize_hash(file.sha256.as_deref())?;
     if normalize_hash(existing.sha256.as_deref()).as_deref() != Some(bundle_sha.as_str()) {
-        return false;
+        return None;
     }
-    let absolute = match storage.resolve(Path::new(storage_path)) {
-        Ok(path) => path,
-        Err(_) => return false,
-    };
+    let absolute = storage.resolve(Path::new(storage_path)).ok()?;
     if !absolute.is_file() {
-        return false;
+        return None;
     }
     if let Some(expected) = file.size_bytes.filter(|size| *size > 0) {
         match std::fs::metadata(&absolute) {
             Ok(metadata) if metadata.len() as i64 == expected => {}
-            _ => return false,
+            _ => return None,
         }
     }
-    match crate::digest::sha256_file(&absolute) {
-        Ok(actual) => actual == bundle_sha,
-        Err(_) => false,
-    }
+    Some(absolute)
 }
 
 /// 生成包文件写入用的 ActiveModel。

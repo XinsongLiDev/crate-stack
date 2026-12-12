@@ -827,7 +827,8 @@ fn export_service(state: &AppState) -> Result<RustupRepositoryExportService, Api
 fn importer(state: &AppState) -> Result<RustupRepositoryV2Importer, ApiError> {
     Ok(
         RustupRepositoryV2Importer::new(state.require_database()?.clone(), state.storage().clone())
-            .with_capacity(Some(state.config().import_capacity.clone())),
+            .with_capacity(Some(state.config().import_capacity.clone()))
+            .with_config(state.config()),
     )
 }
 
@@ -838,6 +839,7 @@ fn upload_service(state: &AppState) -> Result<RustupMultiVolumeUploadService, Ap
         state.config().chunk_upload.clone(),
     )
     .with_capacity(Some(state.config().import_capacity.clone()))
+    .with_config(state.config())
     .with_queue(state.job_queue().cloned()))
 }
 
