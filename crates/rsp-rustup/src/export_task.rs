@@ -6,14 +6,14 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicI32, Ordering};
 
-use sea_orm::{DatabaseConnection, DbErr, EntityTrait};
+use sea_orm::DatabaseConnection;
 use serde::{Deserialize, Serialize};
-use uuid::Uuid;
 
 use rsp_common::{AppError, ErrorCode};
-use rsp_infra::entity::job::{self, Entity as JobEntity};
+use rsp_infra::entity::job;
 use rsp_infra::storage::LocalStorage;
-use rsp_platform::job::{JobLifecycle, JobQueue, JobStatus, JobTask, JobType, JobView};
+use rsp_platform::job::task::{self, JobTaskHandler, TaskFuture};
+use rsp_platform::job::{JobLifecycle, JobQueue, JobType, JobView};
 
 use crate::bundle::exporter::RustupRepositoryExportService;
 use crate::bundle::planner::RustupRepositoryExportPlanner;
@@ -129,6 +129,9 @@ pub struct RustupExportFile {
     pub etag: Option<String>,
 }
 
+/// 日志与提示语里的任务名称。
+const TASK_LABEL: &str = "rustup 导出";
+
 /// rustup 仓库异步导出任务服务。
 #[derive(Debug, Clone)]
 pub struct RustupExportTaskService {
@@ -185,24 +188,18 @@ impl RustupExportTaskService {
         let title = build_title(&normalized);
         let request_json =
             serde_json::to_string(&normalized).map_err(|error| json_error(&error))?;
-        let job = self
-            .lifecycle()
-            .create(JobType::Export, &title, Some(&request_json))
-            .await?;
-        self.enqueue(job.id).await;
-        Ok(JobView::from_model(&job))
+        task::create_task(self, &title, &request_json).await
     }
 
     /// 查询导出任务，任务不存在或类型不符时报错。
     pub async fn get_task(&self, job_id: i64) -> Result<JobView, AppError> {
-        let job = self.require_export_job(job_id).await?;
-        Ok(JobView::from_model(&job))
+        task::task_view(self, job_id).await
     }
 
     /// 下载已完成任务的主产物。
     pub async fn download_task(&self, job_id: i64) -> Result<RustupExportFile, AppError> {
-        let job = self.require_export_job(job_id).await?;
-        ensure_success(&job)?;
+        let job = task::require_job(self, job_id).await?;
+        task::ensure_success(&job, ErrorCode::RustupExportTaskNotReady)?;
         let result = read_result(&job)?;
         let relative_path = result.relative_path.trim();
         if relative_path.is_empty() {
@@ -232,8 +229,8 @@ impl RustupExportTaskService {
         job_id: i64,
         file_name: &str,
     ) -> Result<RustupExportFile, AppError> {
-        let job = self.require_export_job(job_id).await?;
-        ensure_success(&job)?;
+        let job = task::require_job(self, job_id).await?;
+        task::ensure_success(&job, ErrorCode::RustupExportTaskNotReady)?;
         let name = file_name.trim();
         if name.is_empty()
             || name.chars().count() > MAX_FILE_NAME_LENGTH
@@ -265,46 +262,7 @@ impl RustupExportTaskService {
 
     /// 执行导出任务，由后台任务调用。
     pub async fn run_export_task(&self, job_id: i64) {
-        let job = match self.require_export_job(job_id).await {
-            Ok(job) => job,
-            Err(error) => {
-                tracing::warn!(job_id, error = %error, "rustup 导出任务无法启动");
-                return;
-            }
-        };
-        match self.lifecycle().mark_running(job_id, 5).await {
-            Ok(true) => {}
-            Ok(false) => return,
-            Err(error) => {
-                tracing::warn!(job_id, error = %error, "rustup 导出任务状态更新失败");
-                return;
-            }
-        }
-        let outcome = self.export_task(&job, job_id).await;
-        match outcome {
-            Ok(result) => {
-                let result_json = match serde_json::to_string(&result) {
-                    Ok(value) => value,
-                    Err(error) => {
-                        self.fail(job_id, &json_error(&error)).await;
-                        return;
-                    }
-                };
-                if let Err(error) = self
-                    .lifecycle()
-                    .mark_success(job_id, Some(&result_json))
-                    .await
-                {
-                    tracing::warn!(job_id, error = %error, "rustup 导出任务结果写入失败");
-                }
-                tracing::info!(
-                    job_id,
-                    artifacts = result.artifacts.len(),
-                    "rustup 导出任务完成"
-                );
-            }
-            Err(error) => self.fail(job_id, &error).await,
-        }
+        task::run_task(self, job_id).await;
     }
 
     async fn export_task(
@@ -325,7 +283,7 @@ impl RustupExportTaskService {
         // 进度上报改为有界通道：导出进度最多约 100 次上报，容量 128 足够；
         // 队列满时丢弃过期采样（try_send），避免后台任务异常时无论界堆积。
         let (sender, mut receiver) = tokio::sync::mpsc::channel::<(i64, i64)>(128);
-        let lifecycle = self.lifecycle();
+        let lifecycle = JobLifecycle::new(self.db.clone());
         let progress_task = tokio::spawn(async move {
             let last = AtomicI32::new(5);
             while let Some((completed, total)) = receiver.recv().await {
@@ -368,48 +326,6 @@ impl RustupExportTaskService {
         Ok(build_task_result(&request, outcome))
     }
 
-    async fn fail(&self, job_id: i64, error: &AppError) {
-        let message = safe_message(error);
-        if let Err(error) = self.lifecycle().mark_failed(job_id, &message, None).await {
-            tracing::warn!(job_id, error = %error, "rustup 导出任务失败状态写入失败");
-        }
-    }
-
-    async fn require_export_job(&self, job_id: i64) -> Result<job::Model, AppError> {
-        let job = JobEntity::find_by_id(job_id)
-            .one(&self.db)
-            .await
-            .map_err(map_db_error)?
-            .ok_or_else(|| AppError::new(ErrorCode::RustupExportTaskNotFound))?;
-        if job.job_type != JobType::Export.code() {
-            return Err(AppError::new(ErrorCode::RustupExportTaskTypeInvalid));
-        }
-        Ok(job)
-    }
-
-    async fn enqueue(&self, job_id: i64) {
-        if let Some(queue) = self.queue.as_ref()
-            && queue.submit(JobTask::new(job_id, JobType::Export)).is_ok()
-        {
-            return;
-        }
-        let service = self.clone();
-        match tokio::runtime::Handle::try_current() {
-            Ok(handle) => {
-                handle.spawn(async move {
-                    service.run_export_task(job_id).await;
-                });
-            }
-            Err(_) => {
-                tracing::error!(job_id, "提交 rustup 导出后台任务失败");
-                let message = "提交 rustup 导出后台任务失败，请重试";
-                if let Err(error) = self.lifecycle().mark_pending_failed(job_id, message).await {
-                    tracing::warn!(job_id, error = %error, "rustup 导出任务失败状态写入失败");
-                }
-            }
-        }
-    }
-
     fn resolve_export(&self, relative_path: &str) -> Result<PathBuf, AppError> {
         let path = self
             .storage
@@ -420,9 +336,56 @@ impl RustupExportTaskService {
         }
         Ok(path)
     }
+}
 
-    fn lifecycle(&self) -> JobLifecycle {
-        JobLifecycle::new(self.db.clone())
+impl JobTaskHandler for RustupExportTaskService {
+    fn db(&self) -> &DatabaseConnection {
+        &self.db
+    }
+
+    fn storage(&self) -> &LocalStorage {
+        &self.storage
+    }
+
+    fn queue(&self) -> Option<&std::sync::Arc<JobQueue>> {
+        self.queue.as_ref()
+    }
+
+    fn job_type(&self) -> JobType {
+        JobType::Export
+    }
+
+    fn task_label(&self) -> &'static str {
+        TASK_LABEL
+    }
+
+    fn fallback_message(&self) -> &'static str {
+        "rustup 导出任务失败"
+    }
+
+    fn not_found_error(&self) -> ErrorCode {
+        ErrorCode::RustupExportTaskNotFound
+    }
+
+    fn type_invalid_error(&self) -> ErrorCode {
+        ErrorCode::RustupExportTaskTypeInvalid
+    }
+
+    /// 导出任务不接收上传文件，失败时无需清理暂存。
+    fn staged_paths(&self, _job: &job::Model) -> Vec<String> {
+        Vec::new()
+    }
+
+    fn execute<'a>(&'a self, job: &'a job::Model) -> TaskFuture<'a> {
+        Box::pin(async move {
+            let result = self.export_task(job, job.id).await?;
+            tracing::info!(
+                job_id = job.id,
+                artifacts = result.artifacts.len(),
+                "rustup 导出任务完成"
+            );
+            task::serialize_result(&result, TASK_LABEL)
+        })
     }
 }
 
@@ -611,16 +574,6 @@ fn file_name_of(path: &str) -> String {
         .unwrap_or_default()
 }
 
-fn ensure_success(job: &job::Model) -> Result<(), AppError> {
-    if job.status != JobStatus::Success.code() {
-        return Err(AppError::with_message(
-            ErrorCode::RustupExportTaskNotReady,
-            "rustup 导出任务尚未完成",
-        ));
-    }
-    Ok(())
-}
-
 fn read_request(job: &job::Model) -> Result<NormalizedRustupExportRequest, AppError> {
     let raw = job
         .request_json
@@ -644,23 +597,9 @@ fn read_result(job: &job::Model) -> Result<RustupExportTaskResult, AppError> {
     })
 }
 
-fn safe_message(error: &AppError) -> String {
-    let message = error.message();
-    if message.trim().is_empty() {
-        format!("rustup 导出任务失败，错误 ID {}", Uuid::new_v4())
-    } else {
-        message.to_owned()
-    }
-}
-
 fn json_error(error: &serde_json::Error) -> AppError {
     tracing::error!(%error, "rustup 导出任务 JSON 序列化失败");
     AppError::new(ErrorCode::RustupExportJsonInvalid)
-}
-
-fn map_db_error(error: DbErr) -> AppError {
-    tracing::error!(%error, "rustup 导出任务数据库操作失败");
-    AppError::new(ErrorCode::InternalError).with_source(error)
 }
 
 #[cfg(test)]
