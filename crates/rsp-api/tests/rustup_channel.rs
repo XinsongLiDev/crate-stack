@@ -34,7 +34,7 @@ use std::sync::Arc;
 use axum_test::TestServer;
 use rsp_api::AppState;
 use rsp_infra::entity::{rustup_channel_pointer, rustup_package_file, rustup_snapshot};
-use sea_orm::{ActiveModelTrait, DatabaseConnection, EntityTrait, Set};
+use sea_orm::{ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, Set};
 use serde_json::{Value, json};
 
 /// 准备集成测试环境。
@@ -287,4 +287,68 @@ async fn promote_requires_admin_login_when_enabled() {
         .json(&json!({ "channel": "stable" }))
         .await;
     response.assert_status_ok();
+}
+
+#[tokio::test]
+async fn promoted_channel_manifest_checksum_matches_manifest() {
+    let Some((state, database, root)) = prepare().await else {
+        return;
+    };
+    let snapshot_id = seed_snapshot(&database, &root, 3, 3, "1.79.0").await;
+    let server = server(state);
+    let promote = server
+        .post(&format!("/api/rustup/channels/{snapshot_id}/promote"))
+        .json(&json!({ "channel": "stable" }))
+        .await;
+    promote.assert_status_ok();
+
+    let manifest = server
+        .get("/api/rustup/dist/channel-rust-stable.toml")
+        .await;
+    manifest.assert_status_ok();
+    let manifest_bytes = manifest.as_bytes().to_vec();
+    let manifest_text = String::from_utf8(manifest_bytes.clone()).expect("manifest 是 UTF-8");
+    assert!(!manifest_text.contains("static.rust-lang.org/dist/2024-06-13"));
+
+    let checksum = server
+        .get("/api/rustup/dist/channel-rust-stable.toml.sha256")
+        .await;
+    checksum.assert_status_ok();
+    let checksum_text = checksum.text();
+    let expected_hash = hex::encode(<sha2::Sha256 as sha2::Digest>::digest(&manifest_bytes));
+    assert_eq!(
+        checksum_text,
+        format!("{expected_hash}  channel-rust-stable.toml\n")
+    );
+}
+
+#[tokio::test]
+async fn promoted_channel_without_manifest_path_falls_back_upstream() {
+    let Some((state, database, root)) = prepare().await else {
+        return;
+    };
+    let snapshot_id = seed_snapshot(&database, &root, 3, 3, "1.79.0").await;
+    let server = server(state);
+    let promote = server
+        .post(&format!("/api/rustup/channels/{snapshot_id}/promote"))
+        .json(&json!({ "channel": "stable" }))
+        .await;
+    promote.assert_status_ok();
+    rustup_channel_pointer::Entity::update_many()
+        .col_expr(
+            rustup_channel_pointer::Column::ManifestPath,
+            sea_orm::sea_query::Expr::value(Option::<String>::None),
+        )
+        .filter(rustup_channel_pointer::Column::Channel.eq("stable"))
+        .exec(&database)
+        .await
+        .expect("清空 manifest_path 失败");
+
+    let checksum = server
+        .get("/api/rustup/dist/channel-rust-stable.toml.sha256")
+        .await;
+    // 指针缺 manifest_path 时退回上游，上游未配置 ⇒ 400 且错误码可解释。
+    checksum.assert_status_bad_request();
+    let body: Value = checksum.json();
+    assert_eq!(body["code"], "40004");
 }

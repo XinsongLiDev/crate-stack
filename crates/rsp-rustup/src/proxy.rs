@@ -80,7 +80,10 @@ impl RustupProxyService {
         let normalized = normalize_proxy_path(path)?;
         let identity = identity_from_path(&normalized);
         if let Some(identity) = identity.as_ref() {
-            if let Some(response) = self.local_manifest_response(identity).await? {
+            // 官方客户端下载 channel manifest 时先取 `.sha256` 再校验正文，
+            // 因此校验请求必须返回校验文件本身，不能回吐 manifest 正文。
+            let checksum = normalized.to_ascii_lowercase().ends_with(".sha256");
+            if let Some(response) = self.local_manifest_response(identity, checksum).await? {
                 return Ok(response);
             }
             return self
@@ -179,6 +182,7 @@ impl RustupProxyService {
     async fn local_manifest_response(
         &self,
         identity: &ManifestIdentity,
+        checksum: bool,
     ) -> Result<Option<RustupProxyResponse>, AppError> {
         let Some(pointer) = self.find_promoted_pointer(identity).await? else {
             return Ok(None);
@@ -204,16 +208,19 @@ impl RustupProxyService {
             .map(|parent| parent.join(crate::path::CLIENT_MANIFEST_DIRECTORY))
             .unwrap_or_else(|| absolute.clone());
         let dist_server = self.dist_server()?;
-        let target = materialize_async(
-            absolute,
-            target_directory,
-            manifest_file_name(identity),
-            dist_server,
-        )
-        .await?;
+        let file_name = manifest_file_name(identity);
+        let mut target =
+            materialize_async(absolute, target_directory, file_name.clone(), dist_server).await?;
+        if checksum {
+            target = ensure_checksum_async(target).await?;
+        }
         Ok(Some(RustupProxyResponse {
             path: target,
-            file_name: manifest_file_name(identity),
+            file_name: if checksum {
+                format!("{file_name}.sha256")
+            } else {
+                file_name
+            },
             content_type: RUSTUP_MEDIA_TYPE.to_owned(),
             etag: None,
             registered: false,
