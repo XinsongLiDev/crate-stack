@@ -4,22 +4,28 @@
 //! 上千个 crate 时容易被 `[chunk_upload].request_timeout_ms` 截断。这里改成两步：
 //! 请求只把文件暂存到 `imports/` 并创建任务，打包与摘要计算交给任务队列，
 //! 完成后由 `/pack-tasks/{job_id}/download` 流式下载产物。
+//!
+//! 状态迁移、队列投递与失败清理由 [`rsp_platform::job::task`] 的通用骨架完成，
+//! 本模块只描述任务身份与打包业务体。
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use sea_orm::{DatabaseConnection, DbErr, EntityTrait};
+use sea_orm::DatabaseConnection;
 use serde::{Deserialize, Serialize};
-use uuid::Uuid;
 
 use rsp_common::{AppError, ErrorCode};
-use rsp_infra::entity::job::{self, Entity as JobEntity};
+use rsp_infra::entity::job;
 use rsp_infra::storage::LocalStorage;
-use rsp_platform::job::{JobLifecycle, JobQueue, JobTask, JobType, JobView};
+use rsp_platform::job::task::{self, JobTaskHandler, TaskFuture};
+use rsp_platform::job::{JobQueue, JobType, JobView};
 
 use crate::bundle::{CargoRepositoryExportService, PackedBundle};
 use crate::export_task::ExportFile;
 use crate::registry::normalize_registry_code;
+
+/// 日志与提示语里的任务名称。
+const TASK_LABEL: &str = "Cargo 仓库包打包";
 
 /// 暂存文件描述：上传时的原始文件名 + 存储根下的相对路径。
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -129,26 +135,20 @@ impl CargoBundlePackTaskService {
                 .map(|(name, path)| StagedPackFile { name, path })
                 .collect(),
         };
-        let request_json = serde_json::to_string(&request).map_err(|error| json_error(&error))?;
-        let title = format!("Cargo 仓库包打包 {registry_code}");
-        let job = self
-            .lifecycle()
-            .create(JobType::CargoBundlePack, &title, Some(&request_json))
-            .await?;
-        self.enqueue(job.id).await;
-        Ok(JobView::from_model(&job))
+        let request_json = task::serialize_request(&request, TASK_LABEL)?;
+        let title = format!("{TASK_LABEL} {registry_code}");
+        task::create_task(self, &title, &request_json).await
     }
 
     /// 查询打包任务，任务不存在或类型不符时报错。
     pub async fn get_task(&self, job_id: i64) -> Result<JobView, AppError> {
-        let job = self.require_job(job_id).await?;
-        Ok(JobView::from_model(&job))
+        task::task_view(self, job_id).await
     }
 
     /// 下载已完成任务的产物。
     pub async fn download_task(&self, job_id: i64) -> Result<ExportFile, AppError> {
-        let job = self.require_job(job_id).await?;
-        ensure_success(&job)?;
+        let job = task::require_job(self, job_id).await?;
+        task::ensure_success(&job, ErrorCode::CargoBundlePackTaskNotReady)?;
         let result = read_result(&job)?;
         let path = self.resolve(&result.relative_path)?;
         let file_name = if result.file_name.trim().is_empty() {
@@ -173,59 +173,15 @@ impl CargoBundlePackTaskService {
 
     /// 执行一次打包任务：任务不是待执行状态时直接返回。
     pub async fn run_task(&self, job_id: i64) {
-        let job = match self.require_job(job_id).await {
-            Ok(job) => job,
-            Err(error) => {
-                tracing::warn!(job_id, error = %error, "Cargo 仓库包打包任务无法启动");
-                return;
-            }
-        };
-        match self.lifecycle().mark_running(job_id, 5).await {
-            Ok(true) => {}
-            Ok(false) => return,
-            Err(error) => {
-                tracing::warn!(job_id, error = %error, "Cargo 仓库包打包任务状态更新失败");
-                return;
-            }
-        }
-        match self.pack_all(&job).await {
-            Ok(result) => {
-                let result_json = match serde_json::to_string(&result) {
-                    Ok(value) => value,
-                    Err(error) => {
-                        self.fail(
-                            job_id,
-                            &job,
-                            AppError::new(ErrorCode::InternalError).with_source(error),
-                        )
-                        .await;
-                        return;
-                    }
-                };
-                if let Err(error) = self
-                    .lifecycle()
-                    .mark_success(job_id, Some(&result_json))
-                    .await
-                {
-                    tracing::warn!(job_id, error = %error, "Cargo 仓库包打包任务结果写入失败");
-                }
-                tracing::info!(
-                    job_id,
-                    crates = result.crate_count,
-                    skipped = result.skipped_count,
-                    "Cargo 仓库包打包任务完成"
-                );
-            }
-            Err(error) => self.fail(job_id, &job, error).await,
-        }
+        task::run_task(self, job_id).await;
     }
 
     /// 读取请求、还原暂存路径并执行打包。
     async fn pack_all(&self, job: &job::Model) -> Result<CargoBundlePackTaskResult, AppError> {
-        let request = read_request(job)?;
+        let request: BundlePackTaskRequest = task::parse_request(job, TASK_LABEL)?;
         let files = self.resolve_files(&request)?;
         let outcome = self.export.pack(Some(&request.registry_code), files).await;
-        self.remove_staged(&request.staged_paths()).await;
+        remove_staged(&self.storage, &request.staged_paths()).await;
         outcome.map(CargoBundlePackTaskResult::from_packed)
     }
 
@@ -255,88 +211,59 @@ impl CargoBundlePackTaskService {
         }
         Ok(path)
     }
-
-    /// 标记任务失败，并清理尚未消费的暂存文件。
-    async fn fail(&self, job_id: i64, job: &job::Model, error: AppError) {
-        if let Ok(request) = read_request(job) {
-            self.remove_staged(&request.staged_paths()).await;
-        }
-        let message = safe_message(&error);
-        if let Err(failure) = self.lifecycle().mark_failed(job_id, &message, None).await {
-            tracing::warn!(job_id, error = %failure, "Cargo 仓库包打包任务失败状态写入失败");
-        }
-        tracing::warn!(job_id, error = %message, "Cargo 仓库包打包任务失败");
-    }
-
-    /// 删除暂存文件；失败只记日志。
-    async fn remove_staged(&self, paths: &[String]) {
-        if paths.is_empty() {
-            return;
-        }
-        let storage = self.storage.clone();
-        let paths = paths.to_vec();
-        let _ = tokio::task::spawn_blocking(move || {
-            for path in paths {
-                if let Err(error) = storage.remove(Path::new(&path)) {
-                    tracing::warn!(path, error = %error, "清理打包暂存文件失败");
-                }
-            }
-        })
-        .await;
-    }
-
-    /// 读取任务并校验类型。
-    async fn require_job(&self, job_id: i64) -> Result<job::Model, AppError> {
-        let job = JobEntity::find_by_id(job_id)
-            .one(&self.db)
-            .await
-            .map_err(map_db_error)?
-            .ok_or_else(|| AppError::new(ErrorCode::CargoBundlePackTaskNotFound))?;
-        if job.job_type != JobType::CargoBundlePack.code() {
-            return Err(AppError::new(ErrorCode::CargoBundlePackTaskTypeInvalid));
-        }
-        Ok(job)
-    }
-
-    /// 提交到任务队列；队列不可用时退化为进程内后台任务。
-    async fn enqueue(&self, job_id: i64) {
-        if let Some(queue) = self.queue.as_ref()
-            && queue
-                .submit(JobTask::new(job_id, JobType::CargoBundlePack))
-                .is_ok()
-        {
-            return;
-        }
-        let service = self.clone();
-        match tokio::runtime::Handle::try_current() {
-            Ok(handle) => {
-                handle.spawn(async move { service.run_task(job_id).await });
-            }
-            Err(error) => {
-                tracing::error!(%error, job_id, "提交 Cargo 仓库包打包后台任务失败");
-                let message = "提交 Cargo 仓库包打包后台任务失败，请重试";
-                if let Err(failure) = self.lifecycle().mark_pending_failed(job_id, message).await {
-                    tracing::warn!(job_id, error = %failure, "Cargo 仓库包打包任务失败状态写入失败");
-                }
-            }
-        }
-    }
-
-    /// 任务生命周期操作入口。
-    fn lifecycle(&self) -> JobLifecycle {
-        JobLifecycle::new(self.db.clone())
-    }
 }
 
-/// 解析任务请求体。
-fn read_request(job: &job::Model) -> Result<BundlePackTaskRequest, AppError> {
-    let raw = job.request_json.as_deref().ok_or_else(|| {
-        AppError::with_message(ErrorCode::InternalError, "Cargo 仓库包打包任务缺少请求参数")
-    })?;
-    serde_json::from_str(raw).map_err(|error| {
-        AppError::with_message(ErrorCode::InternalError, "Cargo 仓库包打包任务请求无法解析")
-            .with_source(error)
-    })
+impl JobTaskHandler for CargoBundlePackTaskService {
+    fn db(&self) -> &DatabaseConnection {
+        &self.db
+    }
+
+    fn storage(&self) -> &LocalStorage {
+        &self.storage
+    }
+
+    fn queue(&self) -> Option<&Arc<JobQueue>> {
+        self.queue.as_ref()
+    }
+
+    fn job_type(&self) -> JobType {
+        JobType::CargoBundlePack
+    }
+
+    fn task_label(&self) -> &'static str {
+        TASK_LABEL
+    }
+
+    fn fallback_message(&self) -> &'static str {
+        "Cargo 仓库包打包任务失败"
+    }
+
+    fn not_found_error(&self) -> ErrorCode {
+        ErrorCode::CargoBundlePackTaskNotFound
+    }
+
+    fn type_invalid_error(&self) -> ErrorCode {
+        ErrorCode::CargoBundlePackTaskTypeInvalid
+    }
+
+    fn staged_paths(&self, job: &job::Model) -> Vec<String> {
+        task::parse_request::<BundlePackTaskRequest>(job, TASK_LABEL)
+            .map(|request| request.staged_paths())
+            .unwrap_or_default()
+    }
+
+    fn execute<'a>(&'a self, job: &'a job::Model) -> TaskFuture<'a> {
+        Box::pin(async move {
+            let result = self.pack_all(job).await?;
+            tracing::info!(
+                job_id = job.id,
+                crates = result.crate_count,
+                skipped = result.skipped_count,
+                "Cargo 仓库包打包任务完成"
+            );
+            task::serialize_result(&result, TASK_LABEL)
+        })
+    }
 }
 
 /// 解析任务结果体。
@@ -353,31 +280,19 @@ fn read_result(job: &job::Model) -> Result<CargoBundlePackTaskResult, AppError> 
     })
 }
 
-/// 任务必须处于成功状态才允许下载产物。
-fn ensure_success(job: &job::Model) -> Result<(), AppError> {
-    if job.status != rsp_platform::job::JobStatus::Success.code() {
-        return Err(AppError::new(ErrorCode::CargoBundlePackTaskNotReady));
+/// 删除暂存文件；失败只记日志。
+async fn remove_staged(storage: &LocalStorage, paths: &[String]) {
+    if paths.is_empty() {
+        return;
     }
-    Ok(())
-}
-
-/// 失败原因兜底：错误消息为空时生成可追溯的错误 ID。
-fn safe_message(error: &AppError) -> String {
-    let message = error.message();
-    if message.trim().is_empty() {
-        format!("Cargo 仓库包打包任务失败，错误 ID {}", Uuid::new_v4())
-    } else {
-        message.to_owned()
-    }
-}
-
-fn json_error(error: &serde_json::Error) -> AppError {
-    AppError::with_message(
-        ErrorCode::InternalError,
-        format!("Cargo 仓库包打包任务请求无法序列化：{error}"),
-    )
-}
-
-fn map_db_error(error: DbErr) -> AppError {
-    AppError::with_message(ErrorCode::InternalError, "数据库操作失败").with_source(error)
+    let storage = storage.clone();
+    let paths = paths.to_vec();
+    let _ = tokio::task::spawn_blocking(move || {
+        for path in paths {
+            if let Err(error) = storage.remove(Path::new(&path)) {
+                tracing::warn!(path, error = %error, "清理打包暂存文件失败");
+            }
+        }
+    })
+    .await;
 }

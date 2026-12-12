@@ -8,23 +8,29 @@
 //! 暂存位置必须是 `imports/` 的**直接子文件**：`cleanup_import_staging` 只清理
 //! `imports/`、`rustup/imports/staging` 与 `cargo/{registry}/imports/staging` 的
 //! 直接子文件，子目录不会被回收。
+//!
+//! 状态迁移、队列投递与失败清理由 [`rsp_platform::job::task`] 的通用骨架完成，
+//! 本模块只描述任务身份与导入业务体。
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use sea_orm::{DatabaseConnection, DbErr, EntityTrait};
+use sea_orm::DatabaseConnection;
 use serde::{Deserialize, Serialize};
-use uuid::Uuid;
 
 use rsp_common::{AppError, ErrorCode};
 use rsp_config::{CargoImportConfig, ImportCapacityConfig};
-use rsp_infra::entity::job::{self, Entity as JobEntity};
+use rsp_infra::entity::job;
 use rsp_infra::storage::LocalStorage;
-use rsp_platform::job::{JobLifecycle, JobQueue, JobTask, JobType, JobView};
+use rsp_platform::job::task::{self, JobTaskHandler, TaskFuture};
+use rsp_platform::job::{JobQueue, JobType, JobView};
 
 use crate::chunk_upload::import_progress_reporter;
 use crate::import::{ArtifactImportResponse, CargoRepositoryImportService};
 use crate::registry::normalize_registry_code;
+
+/// 日志与提示语里的任务名称。
+const TASK_LABEL: &str = "Cargo 散装 crate 导入";
 
 /// 暂存文件描述：上传时的原始文件名 + 存储根下的相对路径。
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -106,70 +112,19 @@ impl CargoCrateImportTaskService {
                 .map(|(name, path)| StagedCrateFile { name, path })
                 .collect(),
         };
-        let request_json = serde_json::to_string(&request).map_err(|error| json_error(&error))?;
-        let title = format!("Cargo 散装 crate 导入 {registry_code}");
-        let job = self
-            .lifecycle()
-            .create(JobType::CargoCrateImport, &title, Some(&request_json))
-            .await?;
-        self.enqueue(job.id).await;
-        Ok(JobView::from_model(&job))
+        let request_json = task::serialize_request(&request, TASK_LABEL)?;
+        let title = format!("{TASK_LABEL} {registry_code}");
+        task::create_task(self, &title, &request_json).await
     }
 
     /// 查询导入任务，任务不存在或类型不符时报错。
     pub async fn get_task(&self, job_id: i64) -> Result<JobView, AppError> {
-        let job = self.require_job(job_id).await?;
-        Ok(JobView::from_model(&job))
+        task::task_view(self, job_id).await
     }
 
     /// 执行一次导入任务：任务不是待执行状态时直接返回。
     pub async fn run_task(&self, job_id: i64) {
-        let job = match self.require_job(job_id).await {
-            Ok(job) => job,
-            Err(error) => {
-                tracing::warn!(job_id, error = %error, "Cargo 散装 crate 导入任务无法启动");
-                return;
-            }
-        };
-        match self.lifecycle().mark_running(job_id, 5).await {
-            Ok(true) => {}
-            Ok(false) => return,
-            Err(error) => {
-                tracing::warn!(job_id, error = %error, "Cargo 散装 crate 导入任务状态更新失败");
-                return;
-            }
-        }
-        match self.import_all(&job, job_id).await {
-            Ok(response) => {
-                let result_json = match serde_json::to_string(&response) {
-                    Ok(value) => value,
-                    Err(error) => {
-                        self.fail(
-                            job_id,
-                            &job,
-                            AppError::new(ErrorCode::InternalError).with_source(error),
-                        )
-                        .await;
-                        return;
-                    }
-                };
-                if let Err(error) = self
-                    .lifecycle()
-                    .mark_success(job_id, Some(&result_json))
-                    .await
-                {
-                    tracing::warn!(job_id, error = %error, "Cargo 散装 crate 导入任务结果写入失败");
-                }
-                tracing::info!(
-                    job_id,
-                    imported = response.imported,
-                    skipped = response.skipped,
-                    conflicts = response.conflicts,
-                    "Cargo 散装 crate 导入任务完成"
-                );
-            }
-            Err(error) => self.fail(job_id, &job, error).await,
-        }
+        task::run_task(self, job_id).await;
     }
 
     /// 读取请求、解析暂存路径并调用导入服务。
@@ -178,7 +133,7 @@ impl CargoCrateImportTaskService {
         job: &job::Model,
         job_id: i64,
     ) -> Result<ArtifactImportResponse, AppError> {
-        let request = read_request(job)?;
+        let request: CrateImportTaskRequest = task::parse_request(job, TASK_LABEL)?;
         let files = self.resolve_files(&request)?;
         let service = CargoRepositoryImportService::new(
             self.db.clone(),
@@ -206,113 +161,58 @@ impl CargoCrateImportTaskService {
             })
             .collect()
     }
+}
 
-    /// 标记任务失败，并尽力清理尚未消费的暂存文件。
-    async fn fail(&self, job_id: i64, job: &job::Model, error: AppError) {
-        if let Ok(request) = read_request(job) {
-            self.remove_staged(&request.staged_paths()).await;
-        }
-        let message = safe_message(&error);
-        if let Err(failure) = self.lifecycle().mark_failed(job_id, &message, None).await {
-            tracing::warn!(job_id, error = %failure, "Cargo 散装 crate 导入任务失败状态写入失败");
-        }
-        tracing::warn!(job_id, error = %message, "Cargo 散装 crate 导入任务失败");
+impl JobTaskHandler for CargoCrateImportTaskService {
+    fn db(&self) -> &DatabaseConnection {
+        &self.db
     }
 
-    /// 删除暂存文件；失败只记日志。
-    async fn remove_staged(&self, paths: &[String]) {
-        if paths.is_empty() {
-            return;
-        }
-        let storage = self.storage.clone();
-        let paths = paths.to_vec();
-        let _ = tokio::task::spawn_blocking(move || {
-            for path in paths {
-                if let Err(error) = storage.remove(Path::new(&path)) {
-                    tracing::warn!(path, error = %error, "清理散装导入暂存文件失败");
-                }
-            }
+    fn storage(&self) -> &LocalStorage {
+        &self.storage
+    }
+
+    fn queue(&self) -> Option<&Arc<JobQueue>> {
+        self.queue.as_ref()
+    }
+
+    fn job_type(&self) -> JobType {
+        JobType::CargoCrateImport
+    }
+
+    fn task_label(&self) -> &'static str {
+        TASK_LABEL
+    }
+
+    fn fallback_message(&self) -> &'static str {
+        "Cargo 散装 crate 导入任务失败"
+    }
+
+    fn not_found_error(&self) -> ErrorCode {
+        ErrorCode::CargoCrateImportTaskNotFound
+    }
+
+    fn type_invalid_error(&self) -> ErrorCode {
+        ErrorCode::CargoCrateImportTaskTypeInvalid
+    }
+
+    fn staged_paths(&self, job: &job::Model) -> Vec<String> {
+        task::parse_request::<CrateImportTaskRequest>(job, TASK_LABEL)
+            .map(|request| request.staged_paths())
+            .unwrap_or_default()
+    }
+
+    fn execute<'a>(&'a self, job: &'a job::Model) -> TaskFuture<'a> {
+        Box::pin(async move {
+            let response = self.import_all(job, job.id).await?;
+            tracing::info!(
+                job_id = job.id,
+                imported = response.imported,
+                skipped = response.skipped,
+                conflicts = response.conflicts,
+                "Cargo 散装 crate 导入任务完成"
+            );
+            task::serialize_result(&response, TASK_LABEL)
         })
-        .await;
     }
-
-    /// 读取任务并校验类型。
-    async fn require_job(&self, job_id: i64) -> Result<job::Model, AppError> {
-        let job = JobEntity::find_by_id(job_id)
-            .one(&self.db)
-            .await
-            .map_err(map_db_error)?
-            .ok_or_else(|| AppError::new(ErrorCode::CargoCrateImportTaskNotFound))?;
-        if job.job_type != JobType::CargoCrateImport.code() {
-            return Err(AppError::new(ErrorCode::CargoCrateImportTaskTypeInvalid));
-        }
-        Ok(job)
-    }
-
-    /// 提交到任务队列；队列不可用时退化为进程内后台任务。
-    async fn enqueue(&self, job_id: i64) {
-        if let Some(queue) = self.queue.as_ref()
-            && queue
-                .submit(JobTask::new(job_id, JobType::CargoCrateImport))
-                .is_ok()
-        {
-            return;
-        }
-        let service = self.clone();
-        match tokio::runtime::Handle::try_current() {
-            Ok(handle) => {
-                handle.spawn(async move { service.run_task(job_id).await });
-            }
-            Err(error) => {
-                tracing::error!(%error, job_id, "提交 Cargo 散装 crate 导入后台任务失败");
-                let message = "提交 Cargo 散装 crate 导入后台任务失败，请重试";
-                if let Err(failure) = self.lifecycle().mark_pending_failed(job_id, message).await {
-                    tracing::warn!(job_id, error = %failure, "Cargo 散装 crate 导入任务失败状态写入失败");
-                }
-            }
-        }
-    }
-
-    /// 任务生命周期操作入口。
-    fn lifecycle(&self) -> JobLifecycle {
-        JobLifecycle::new(self.db.clone())
-    }
-}
-
-/// 解析任务请求体。
-fn read_request(job: &job::Model) -> Result<CrateImportTaskRequest, AppError> {
-    let raw = job.request_json.as_deref().ok_or_else(|| {
-        AppError::with_message(
-            ErrorCode::InternalError,
-            "Cargo 散装 crate 导入任务缺少请求参数",
-        )
-    })?;
-    serde_json::from_str(raw).map_err(|error| {
-        AppError::with_message(
-            ErrorCode::InternalError,
-            "Cargo 散装 crate 导入任务请求无法解析",
-        )
-        .with_source(error)
-    })
-}
-
-/// 失败原因兜底：错误消息为空时生成可追溯的错误 ID。
-fn safe_message(error: &AppError) -> String {
-    let message = error.message();
-    if message.trim().is_empty() {
-        format!("Cargo 散装 crate 导入任务失败，错误 ID {}", Uuid::new_v4())
-    } else {
-        message.to_owned()
-    }
-}
-
-fn json_error(error: &serde_json::Error) -> AppError {
-    AppError::with_message(
-        ErrorCode::InternalError,
-        format!("Cargo 散装 crate 导入任务请求无法序列化：{error}"),
-    )
-}
-
-fn map_db_error(error: DbErr) -> AppError {
-    AppError::with_message(ErrorCode::InternalError, "数据库操作失败").with_source(error)
 }

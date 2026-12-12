@@ -6,14 +6,15 @@
 use std::path::{Path, PathBuf};
 
 use chrono::Utc;
-use sea_orm::{DatabaseConnection, DbErr, EntityTrait};
+use sea_orm::DatabaseConnection;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use rsp_common::{AppError, ErrorCode};
-use rsp_infra::entity::job::{self, Entity as JobEntity};
+use rsp_infra::entity::job;
 use rsp_infra::storage::LocalStorage;
-use rsp_platform::job::{JobLifecycle, JobQueue, JobStatus, JobTask, JobType, JobView};
+use rsp_platform::job::task::{self, JobTaskHandler, TaskFuture};
+use rsp_platform::job::{JobQueue, JobType, JobView};
 
 use crate::bundle::{
     CargoRepositoryExportBundleResult, CargoRepositoryExportSelection,
@@ -251,6 +252,9 @@ pub struct ExportFile {
     pub etag: Option<String>,
 }
 
+/// 日志与提示语里的任务名称。
+const TASK_LABEL: &str = "Cargo 导出";
+
 /// Cargo 仓库异步导出任务服务。
 #[derive(Debug, Clone)]
 pub struct CargoExportTaskService {
@@ -303,24 +307,18 @@ impl CargoExportTaskService {
         let title = build_title(&normalized);
         let request_json =
             serde_json::to_string(&normalized).map_err(|error| json_error(&error))?;
-        let job = self
-            .lifecycle()
-            .create(JobType::CargoExport, &title, Some(&request_json))
-            .await?;
-        self.enqueue(job.id).await;
-        Ok(JobView::from_model(&job))
+        task::create_task(self, &title, &request_json).await
     }
 
     /// 查询导出任务，任务不存在或类型不符时报错。
     pub async fn get_task(&self, job_id: i64) -> Result<JobView, AppError> {
-        let job = self.require_export_job(job_id).await?;
-        Ok(JobView::from_model(&job))
+        task::task_view(self, job_id).await
     }
 
     /// 下载已完成任务的主产物。
     pub async fn download_task(&self, job_id: i64) -> Result<ExportFile, AppError> {
-        let job = self.require_export_job(job_id).await?;
-        ensure_success(&job)?;
+        let job = task::require_job(self, job_id).await?;
+        task::ensure_success(&job, ErrorCode::CargoExportTaskNotReady)?;
         let result = read_result(&job)?;
         let relative_path = result
             .relative_path
@@ -358,8 +356,8 @@ impl CargoExportTaskService {
         job_id: i64,
         file_name: &str,
     ) -> Result<ExportFile, AppError> {
-        let job = self.require_export_job(job_id).await?;
-        ensure_success(&job)?;
+        let job = task::require_job(self, job_id).await?;
+        task::ensure_success(&job, ErrorCode::CargoExportTaskNotReady)?;
         let name = file_name.trim();
         if name.is_empty() || name.contains('/') || name.contains('\\') || name.contains("..") {
             return Err(AppError::new(ErrorCode::CargoExportFileNameInvalid));
@@ -386,47 +384,7 @@ impl CargoExportTaskService {
 
     /// 执行导出任务，由后台线程调用。
     pub async fn run_export_task(&self, job_id: i64) {
-        let job = match self.require_export_job(job_id).await {
-            Ok(job) => job,
-            Err(error) => {
-                tracing::warn!(job_id, error = %error, "Cargo 导出任务无法启动");
-                return;
-            }
-        };
-        match self.lifecycle().mark_running(job_id, 5).await {
-            Ok(true) => {}
-            Ok(false) => return,
-            Err(error) => {
-                tracing::warn!(job_id, error = %error, "Cargo 导出任务状态更新失败");
-                return;
-            }
-        }
-        let mut exported: Vec<RegistryExport> = Vec::new();
-        let outcome = self.export_all(&job, &mut exported).await;
-        match outcome {
-            Ok(result) => {
-                let result_json = match serde_json::to_string(&result) {
-                    Ok(value) => value,
-                    Err(error) => {
-                        self.fail(job_id, &exported, json_error(&error)).await;
-                        return;
-                    }
-                };
-                if let Err(error) = self
-                    .lifecycle()
-                    .mark_success(job_id, Some(&result_json))
-                    .await
-                {
-                    tracing::warn!(job_id, error = %error, "Cargo 导出任务结果写入失败");
-                }
-                tracing::info!(
-                    job_id,
-                    artifacts = result.artifacts.len(),
-                    "Cargo 导出任务完成"
-                );
-            }
-            Err(error) => self.fail(job_id, &exported, error).await,
-        }
+        task::run_task(self, job_id).await;
     }
 
     async fn export_all(
@@ -452,21 +410,6 @@ impl CargoExportTaskService {
             exported.push(exported_item);
         }
         self.build_task_result(&request, exported).await
-    }
-
-    async fn fail(&self, job_id: i64, exported: &[RegistryExport], error: AppError) {
-        // 多 registry 任务中途失败时，先前 registry 已发布的 zip（含多卷的每一卷与清单）
-        // 不属于任何成功集合，必须整组回滚。
-        for item in exported {
-            for relative_path in item.relative_paths() {
-                delete_quietly(&self.storage, &relative_path).await;
-            }
-        }
-        let message = safe_message(&error);
-        if let Err(failure) = self.lifecycle().mark_failed(job_id, &message, None).await {
-            tracing::warn!(job_id, error = %failure, "Cargo 导出任务失败状态写入失败");
-        }
-        tracing::warn!(job_id, error = %message, "Cargo 导出任务失败");
     }
 
     async fn build_task_result(
@@ -574,43 +517,6 @@ impl CargoExportTaskService {
         })
     }
 
-    async fn require_export_job(&self, job_id: i64) -> Result<job::Model, AppError> {
-        let job = JobEntity::find_by_id(job_id)
-            .one(&self.db)
-            .await
-            .map_err(map_db_error)?
-            .ok_or_else(|| AppError::new(ErrorCode::CargoExportTaskNotFound))?;
-        if job.job_type != JobType::CargoExport.code() {
-            return Err(AppError::new(ErrorCode::CargoExportTaskTypeInvalid));
-        }
-        Ok(job)
-    }
-
-    async fn enqueue(&self, job_id: i64) {
-        if let Some(queue) = self.queue.as_ref()
-            && queue
-                .submit(JobTask::new(job_id, JobType::CargoExport))
-                .is_ok()
-        {
-            return;
-        }
-        let service = self.clone();
-        match tokio::runtime::Handle::try_current() {
-            Ok(handle) => {
-                handle.spawn(async move {
-                    service.run_export_task(job_id).await;
-                });
-            }
-            Err(_) => {
-                tracing::error!(job_id, "提交 Cargo 导出后台任务失败");
-                let message = "提交 Cargo 导出后台任务失败，请重试";
-                if let Err(error) = self.lifecycle().mark_pending_failed(job_id, message).await {
-                    tracing::warn!(job_id, error = %error, "Cargo 导出任务失败状态写入失败");
-                }
-            }
-        }
-    }
-
     fn resolve_export(&self, relative_path: &str) -> Result<PathBuf, AppError> {
         let path = self
             .storage
@@ -621,9 +527,70 @@ impl CargoExportTaskService {
         }
         Ok(path)
     }
+}
 
-    fn lifecycle(&self) -> JobLifecycle {
-        JobLifecycle::new(self.db.clone())
+impl JobTaskHandler for CargoExportTaskService {
+    fn db(&self) -> &DatabaseConnection {
+        &self.db
+    }
+
+    fn storage(&self) -> &LocalStorage {
+        &self.storage
+    }
+
+    fn queue(&self) -> Option<&std::sync::Arc<JobQueue>> {
+        self.queue.as_ref()
+    }
+
+    fn job_type(&self) -> JobType {
+        JobType::CargoExport
+    }
+
+    fn task_label(&self) -> &'static str {
+        TASK_LABEL
+    }
+
+    fn fallback_message(&self) -> &'static str {
+        "Cargo 导出任务失败"
+    }
+
+    fn not_found_error(&self) -> ErrorCode {
+        ErrorCode::CargoExportTaskNotFound
+    }
+
+    fn type_invalid_error(&self) -> ErrorCode {
+        ErrorCode::CargoExportTaskTypeInvalid
+    }
+
+    /// 导出任务不接收上传文件，失败时无需清理暂存。
+    fn staged_paths(&self, _job: &job::Model) -> Vec<String> {
+        Vec::new()
+    }
+
+    fn execute<'a>(&'a self, job: &'a job::Model) -> TaskFuture<'a> {
+        Box::pin(async move {
+            let mut exported: Vec<RegistryExport> = Vec::new();
+            match self.export_all(job, &mut exported).await {
+                Ok(result) => {
+                    tracing::info!(
+                        job_id = job.id,
+                        artifacts = result.artifacts.len(),
+                        "Cargo 导出任务完成"
+                    );
+                    task::serialize_result(&result, TASK_LABEL)
+                }
+                Err(error) => {
+                    // 多 registry 任务中途失败时，先前 registry 已发布的 zip（含多卷的每一卷与清单）
+                    // 不属于任何成功集合，必须整组回滚。
+                    for item in &exported {
+                        for relative_path in item.relative_paths() {
+                            delete_quietly(&self.storage, &relative_path).await;
+                        }
+                    }
+                    Err(error)
+                }
+            }
+        })
     }
 }
 
@@ -715,16 +682,6 @@ pub fn build_title(request: &NormalizedCargoExportRequest) -> String {
     title
 }
 
-fn ensure_success(job: &job::Model) -> Result<(), AppError> {
-    if job.status != JobStatus::Success.code() {
-        return Err(AppError::with_message(
-            ErrorCode::CargoExportTaskNotReady,
-            "Cargo 导出任务尚未完成",
-        ));
-    }
-    Ok(())
-}
-
 fn read_request(job: &job::Model) -> Result<NormalizedCargoExportRequest, AppError> {
     let raw = job
         .request_json
@@ -776,15 +733,6 @@ async fn delete_quietly(storage: &LocalStorage, relative_path: &str) {
     }
 }
 
-fn safe_message(error: &AppError) -> String {
-    let message = error.message();
-    if message.trim().is_empty() {
-        format!("Cargo 导出任务失败，错误 ID {}", Uuid::new_v4())
-    } else {
-        message.to_owned()
-    }
-}
-
 fn ensure_length(field: &str, value: &str, max: usize) -> Result<(), AppError> {
     if value.trim().chars().count() > max {
         return Err(AppError::with_message(
@@ -808,11 +756,6 @@ fn io_error(message: &str) -> AppError {
 fn join_error(error: tokio::task::JoinError) -> AppError {
     tracing::error!(error = %error, "Cargo 导出任务阻塞任务失败");
     AppError::new(ErrorCode::InternalError)
-}
-
-fn map_db_error(error: DbErr) -> AppError {
-    tracing::error!(error = %error, "数据库操作失败");
-    AppError::new(ErrorCode::InternalError).with_source(error)
 }
 
 #[cfg(test)]

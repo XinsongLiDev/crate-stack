@@ -118,7 +118,7 @@ rsp-server
 | `dashboard` | 控制台概览统计（制品、版本、仓库、去重存储字节；存储字节按 `[storage].usage_cache_ttl_ms` 缓存） |
 | `storage_usage` | 本地存储占用统计：低 IO 模式只做 `statvfs` + 一条聚合 SQL，深度扫描模式遍历目录给出 `unregisteredBytes` |
 | `environment` | 部署模式、网络环境判定与直传/在线能力校验；探测结果进程级缓存并做 single-flight 与 stale-while-revalidate |
-| `job` | 任务生命周期状态迁移、列表与详情查询，以及进程内队列（有界通道 + 固定 worker + 按 `JobType` 注册处理器 + 失败重试 + 启动恢复） |
+| `job` | 任务生命周期状态迁移、列表与详情查询，以及进程内队列（有界通道 + 固定 worker + 按 `JobType` 注册处理器 + 失败重试 + 启动恢复）；`task` 子模块提供 `JobTaskHandler` 契约与通用骨架，各域任务服务只描述任务身份、业务体与暂存清理 |
 | `admin` | 管理端认证、无状态会话令牌签发、角色与账号管理（协议见 [../protocols/auth.md](../protocols/auth.md)） |
 | `artifact` | 制品目录检索与下载准备 |
 | `search` | 检索结果缓存 `SearchCache`：7 个命名空间、30 秒 TTL、单命名空间 512 条，TTL 与 LRU 容量淘汰由 `moka` 承担，失效由 `rsp-api` 写路径触发 |
