@@ -8,7 +8,7 @@
 //! 后续卷可无头部」解析。
 
 use std::fs::File;
-use std::io::Write;
+use std::io::{BufReader, BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -28,9 +28,18 @@ use super::{
 /// 导出进度回调。
 pub type ExportProgress<'a> = dyn FnMut(i64, i64) + Send + 'a;
 
+/// 导出写盘缓冲大小。
+///
+/// tar 每次写 512 字节块头加若干数据块，裸文件写入等于每块一次系统调用；
+/// 1 MiB 缓冲把整卷顺序写的调用次数压到千分之一量级。
+const WRITE_BUFFER_SIZE: usize = 1024 * 1024;
+
+/// 读源文件时的缓冲大小，与写缓冲对齐。
+const READ_BUFFER_SIZE: usize = 1024 * 1024;
+
 /// 带计数与摘要的写入器。
 struct HashingWriter {
-    file: File,
+    file: BufWriter<File>,
     hasher: Sha256,
     size: i64,
 }
@@ -40,7 +49,7 @@ impl HashingWriter {
         let file = File::create(path)
             .map_err(|error| AppError::new(ErrorCode::InternalError).with_source(error))?;
         Ok(Self {
-            file,
+            file: BufWriter::with_capacity(WRITE_BUFFER_SIZE, file),
             hasher: Sha256::new(),
             size: 0,
         })
@@ -51,8 +60,10 @@ impl HashingWriter {
     }
 
     fn finish(self) -> Result<(i64, String), AppError> {
-        self.file
-            .sync_all()
+        let file = self.file.into_inner().map_err(|error| {
+            AppError::new(ErrorCode::InternalError).with_source(error.into_error())
+        })?;
+        file.sync_all()
             .map_err(|error| AppError::new(ErrorCode::InternalError).with_source(error))?;
         Ok((self.size, hex::encode(self.hasher.finalize())))
     }
@@ -429,7 +440,7 @@ impl VolumeWriter {
             .map_err(|error| AppError::new(ErrorCode::InternalError).with_source(error))?;
         let builder = self.builder()?;
         builder
-            .append(&header, file)
+            .append(&header, BufReader::with_capacity(READ_BUFFER_SIZE, file))
             .map_err(|error| AppError::new(ErrorCode::InternalError).with_source(error))?;
         self.size = builder.get_ref().size();
         Ok(())
