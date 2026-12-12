@@ -508,6 +508,7 @@ Web 管理端的构建产物在**编译期**打进 `rsp-server`（`crates/rsp-ap
 组件 schema 手写而非 derive 的理由：仓库内视图 DTO 超过 200 个，其中大量是内部中间结构；
 逐个改造会引入大量 `ToSchema` 派生与字段属性，且与「DTO 只服务实现」的分层相冲突。
 手写 schema 让「对外契约」独立成层，改 DTO 不会静默改变文档，反之亦然。
+取舍与替代方案见 [ADR 0008](../decisions/0008-task-openapi-and-test-scope.md)。
 
 文档对象在 `build_routes` 装配路由时由 `paths_from(entries)` 一次性构建，并以 `Arc` 随
 `/api/openapi.json` 路由捕获持有，后续请求直接复用；由于没有进程级静态缓存，同一进程内
