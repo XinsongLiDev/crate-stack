@@ -2,10 +2,16 @@
 //!
 //! 用例只使用无需联网的部署模式，避免测试依赖外网可达性。
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use rsp_config::{Config, DeploymentMode};
-use rsp_platform::environment::EnvironmentService;
+use rsp_platform::environment::{EnvironmentService, ProbeCache};
+
+/// 构造使用独立探测缓存的服务，避免用例之间通过进程级缓存互相干扰。
+fn service(config: Config) -> EnvironmentService {
+    EnvironmentService::new(config).with_probe_cache(Arc::new(ProbeCache::new()))
+}
 
 /// 关闭探测的 auto 模式配置：结果确定为 unknown，便于观察缓存行为。
 fn offline_probe_config(ttl_ms: u64) -> Config {
@@ -18,7 +24,7 @@ fn offline_probe_config(ttl_ms: u64) -> Config {
 
 #[tokio::test]
 async fn probe_result_is_cached_within_ttl() {
-    let service = EnvironmentService::new(offline_probe_config(300_000));
+    let service = service(offline_probe_config(300_000));
     let first = service.current_environment().await;
     tokio::time::sleep(Duration::from_millis(5)).await;
     let second = service.current_environment().await;
@@ -32,7 +38,7 @@ async fn probe_result_is_cached_within_ttl() {
 
 #[tokio::test]
 async fn probe_cache_is_bypassed_when_ttl_is_zero() {
-    let service = EnvironmentService::new(offline_probe_config(0));
+    let service = service(offline_probe_config(0));
     let first = service.current_environment().await;
     tokio::time::sleep(Duration::from_millis(5)).await;
     let second = service.current_environment().await;
@@ -46,7 +52,7 @@ async fn probe_cache_is_bypassed_when_ttl_is_zero() {
 async fn probe_cache_key_separates_deployment_modes() {
     let mut intranet = offline_probe_config(300_000);
     intranet.deployment.mode = DeploymentMode::Intranet;
-    let service = EnvironmentService::new(intranet);
+    let service = service(intranet);
     let view = service.current_environment().await;
     assert_eq!(view.environment, 1, "intranet 模式应直接返回内网环境");
     assert!(!view.online_rustup_allowed, "内网模式禁止在线能力");
@@ -54,7 +60,7 @@ async fn probe_cache_key_separates_deployment_modes() {
 
 #[tokio::test]
 async fn expired_cache_returns_stale_result_then_refreshes() {
-    let service = EnvironmentService::new(offline_probe_config(20));
+    let service = service(offline_probe_config(20));
     let first = service.current_environment().await;
     tokio::time::sleep(Duration::from_millis(40)).await;
     let second = service.current_environment().await;
@@ -75,7 +81,7 @@ async fn expired_cache_returns_stale_result_then_refreshes() {
 
 #[tokio::test]
 async fn warm_up_writes_cache_before_first_read() {
-    let service = EnvironmentService::new(offline_probe_config(300_000));
+    let service = service(offline_probe_config(300_000));
     let warmed = service.warm_up().await;
     let read = service.current_environment().await;
     assert_eq!(
@@ -86,7 +92,7 @@ async fn warm_up_writes_cache_before_first_read() {
 
 #[tokio::test]
 async fn concurrent_probes_share_single_flight() {
-    let service = EnvironmentService::new(offline_probe_config(300_000));
+    let service = service(offline_probe_config(300_000));
     let (a, b) = tokio::join!(service.current_environment(), service.current_environment());
     assert_eq!(a.detected_at, b.detected_at, "并发调用应共享同一份探测结果");
 }

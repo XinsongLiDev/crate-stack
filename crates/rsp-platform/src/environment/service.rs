@@ -1,7 +1,7 @@
 //! 网络环境探测与部署能力判定服务。
 
-use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::collections::HashSet;
+use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
 use rsp_common::{AppError, ErrorCode};
@@ -15,11 +15,10 @@ use crate::proxy::support::{
 };
 use crate::proxy::{ProxyEndpointKind, ProxyProtocolType};
 
+use super::cache::{ProbeCache, shared};
+
 /// 探测单个上游的兜底超时，配置未给出正数时使用，单位毫秒。
 const DEFAULT_PROBE_TIMEOUT_MS: u64 = 5_000;
-
-/// 进程级探测结果缓存的键上限，超过后清理过期条目。
-const PROBE_CACHE_MAX_KEYS: usize = 64;
 
 /// 网络环境稳定 code。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -76,23 +75,33 @@ pub struct NetworkEnvironmentView {
 pub struct EnvironmentService {
     config: Config,
     database: Option<DatabaseConnection>,
+    probe_cache: Arc<ProbeCache>,
 }
 
 impl EnvironmentService {
     /// 仅依赖配置构造，不参与上游探测。
     pub fn new(config: Config) -> Self {
-        Self {
-            config,
-            database: None,
-        }
+        Self::assemble(config, None)
     }
 
     /// 携带数据库连接构造，auto 模式会探测已配置的上游。
     pub fn with_database(config: Config, database: DatabaseConnection) -> Self {
+        Self::assemble(config, Some(database))
+    }
+
+    /// 唯一构造入口：默认挂到进程级探测缓存。
+    fn assemble(config: Config, database: Option<DatabaseConnection>) -> Self {
         Self {
             config,
-            database: Some(database),
+            database,
+            probe_cache: shared(),
         }
+    }
+
+    /// 换用指定的探测缓存，供测试隔离进程级状态。
+    pub fn with_probe_cache(mut self, probe_cache: Arc<ProbeCache>) -> Self {
+        self.probe_cache = probe_cache;
+        self
     }
 
     /// 计算当前网络环境与能力开关。
@@ -110,10 +119,10 @@ impl EnvironmentService {
         }
         let key = self.probe_cache_key();
         let now = Utc::now();
-        if let Some(view) = probe_cache_get(&key, ttl_ms, now) {
+        if let Some(view) = self.probe_cache.get(&key, ttl_ms, now) {
             return view;
         }
-        match probe_cache_any(&key) {
+        match self.probe_cache.any(&key) {
             // 过期但仍有历史值：先返回旧值，把探测交给后台，避免读路径等待上游。
             Some(view) => {
                 self.spawn_revalidate(key.clone(), ttl_ms);
@@ -142,14 +151,14 @@ impl EnvironmentService {
     /// 拿到锁后二次读缓存，避免并发调用重复探测；被调用方已经返回过期结果时，
     /// 这里的探测只服务「进程启动后首个读取方」。
     async fn detect_and_store(&self, key: &str, ttl_ms: u64) -> NetworkEnvironmentView {
-        let flight = probe_flight_lock(key);
+        let flight = self.probe_cache.flight(key);
         let guard = flight.lock().await;
         let now = Utc::now();
-        if let Some(view) = probe_cache_get(key, ttl_ms, now) {
+        if let Some(view) = self.probe_cache.get(key, ttl_ms, now) {
             return view;
         }
         let view = self.detect().await;
-        probe_cache_store(key, &view, ttl_ms);
+        self.probe_cache.store(key, &view, ttl_ms);
         drop(guard);
         view
     }
@@ -157,22 +166,23 @@ impl EnvironmentService {
     /// 在后台刷新过期缓存；同一键已有刷新在途时直接跳过。
     fn spawn_revalidate(&self, key: String, ttl_ms: u64) {
         let now = Utc::now();
-        if probe_cache_get(&key, ttl_ms, now).is_some() {
+        if self.probe_cache.get(&key, ttl_ms, now).is_some() {
             return;
         }
-        if !probe_refresh_mark(&key) {
+        if !self.probe_cache.mark_refresh(&key) {
             return;
         }
         let service = self.clone();
+        let cache = Arc::clone(&self.probe_cache);
         tokio::spawn(async move {
-            let flight = probe_flight_lock(&key);
+            let flight = cache.flight(&key);
             let guard = flight.lock().await;
-            if probe_cache_get(&key, ttl_ms, Utc::now()).is_none() {
+            if cache.get(&key, ttl_ms, Utc::now()).is_none() {
                 let view = service.detect().await;
-                probe_cache_store(&key, &view, ttl_ms);
+                cache.store(&key, &view, ttl_ms);
             }
             drop(guard);
-            probe_refresh_unmark(&key);
+            cache.unmark_refresh(&key);
         });
     }
 
@@ -504,85 +514,4 @@ fn probe_timeout_ms(config: &Config) -> u64 {
         0 => DEFAULT_PROBE_TIMEOUT_MS,
         value => value,
     }
-}
-
-/// 进程级探测结果缓存。
-static PROBE_CACHE: OnceLock<Mutex<HashMap<String, NetworkEnvironmentView>>> = OnceLock::new();
-
-/// 探测 single-flight 锁表。
-static PROBE_FLIGHTS: OnceLock<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>> =
-    OnceLock::new();
-
-/// 读取仍在有效期内的缓存结果。
-fn probe_cache_get(key: &str, ttl_ms: u64, now: DateTime<Utc>) -> Option<NetworkEnvironmentView> {
-    let cache = PROBE_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-    let guard = match cache.lock() {
-        Ok(guard) => guard,
-        Err(poisoned) => poisoned.into_inner(),
-    };
-    let view = guard.get(key)?;
-    let ttl = chrono::Duration::milliseconds(ttl_ms as i64);
-    (view.detected_at + ttl > now).then(|| view.clone())
-}
-
-/// 读取任意历史结果，忽略有效期：用于过期后先返回旧值再后台刷新。
-fn probe_cache_any(key: &str) -> Option<NetworkEnvironmentView> {
-    let cache = PROBE_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-    let guard = match cache.lock() {
-        Ok(guard) => guard,
-        Err(poisoned) => poisoned.into_inner(),
-    };
-    guard.get(key).cloned()
-}
-
-/// 写入缓存结果，必要时清理过期条目避免无界增长。
-fn probe_cache_store(key: &str, view: &NetworkEnvironmentView, ttl_ms: u64) {
-    let ttl = chrono::Duration::milliseconds(ttl_ms as i64);
-    let cache = PROBE_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-    let mut guard = match cache.lock() {
-        Ok(guard) => guard,
-        Err(poisoned) => poisoned.into_inner(),
-    };
-    let now = Utc::now();
-    if guard.len() >= PROBE_CACHE_MAX_KEYS {
-        guard.retain(|_, cached| cached.detected_at + ttl > now);
-    }
-    guard.insert(key.to_owned(), view.clone());
-}
-
-/// 在途后台刷新的键集合。
-static PROBE_REFRESHING: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
-
-/// 登记后台刷新：同一键已有刷新在途时返回 false。
-fn probe_refresh_mark(key: &str) -> bool {
-    let marks = PROBE_REFRESHING.get_or_init(|| Mutex::new(HashSet::new()));
-    let mut guard = match marks.lock() {
-        Ok(guard) => guard,
-        Err(poisoned) => poisoned.into_inner(),
-    };
-    guard.insert(key.to_owned())
-}
-
-/// 注销后台刷新登记。
-fn probe_refresh_unmark(key: &str) {
-    let marks = PROBE_REFRESHING.get_or_init(|| Mutex::new(HashSet::new()));
-    let mut guard = match marks.lock() {
-        Ok(guard) => guard,
-        Err(poisoned) => poisoned.into_inner(),
-    };
-    guard.remove(key);
-}
-
-/// 取同一键的 single-flight 锁。
-fn probe_flight_lock(key: &str) -> Arc<tokio::sync::Mutex<()>> {
-    let flights = PROBE_FLIGHTS.get_or_init(|| Mutex::new(HashMap::new()));
-    let mut guard = match flights.lock() {
-        Ok(guard) => guard,
-        Err(poisoned) => poisoned.into_inner(),
-    };
-    Arc::clone(
-        guard
-            .entry(key.to_owned())
-            .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))),
-    )
 }
