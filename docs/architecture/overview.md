@@ -180,4 +180,4 @@ rsp-manager/
 - 修改 `rsp-common` 后必须运行 `cargo test --workspace`。
 - 新增 crate 必须在本文档与本 crate 的 `README.md` 中登记职责。
 - 性质测试统一放在各 crate 的 `tests/properties.rs`，**不引入 proptest / quickcheck**：离线环境无法新增依赖，改为穷举小定义域（分页参数、crate 名、版本号、归档格式、路径规整的候选集）逐个断言不变量，确定性执行且比随机采样覆盖更全。当前用例分布：`crates/rsp-common/tests/properties.rs` 6 个、`crates/rsp-cargo/tests/properties.rs` 14 个、`crates/rsp-rustup/tests/properties.rs` 12 个，用 `cargo test -p rsp-common -p rsp-cargo -p rsp-rustup --test properties` 运行。
-- 不设 benchmark 目标：仓库未依赖 criterion，且性能基线由发布流水线的实测压测承担；需要时用 `std::time::Instant` 临时测量，不进入 CI 断言。
+- 暂不设 benchmark 目标：仓库未依赖 criterion，CI 也没有性能基线比对，写出的基准无法断言回归。需要衡量时用 `std::time::Instant` 在本地临时测量，结果只作为排查依据，不进入 CI 断言。
