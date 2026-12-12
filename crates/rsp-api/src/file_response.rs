@@ -9,7 +9,7 @@ use axum::response::Response;
 use chrono::{DateTime, Timelike, Utc};
 use rsp_cargo::{format_http_date, is_not_modified as cargo_is_not_modified, parse_http_date};
 use rsp_common::{AppError, ErrorCode};
-use tokio::io::{AsyncReadExt, AsyncSeekExt, BufReader};
+use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use tokio_util::io::ReaderStream;
 
 /// `Accept-Ranges` 值。
@@ -179,10 +179,16 @@ fn apply_validators(response: &mut Response, file: &FileResponse) {
     }
 }
 
+/// 下载流每次从文件读取的字节数。
+///
+/// 与网络分片大小同量级：64 KiB 时单个大文件要走数千次 read 系统调用，
+/// 1 MiB 把调用次数降到百分之一量级，同时仍是可接受的单块内存占用。
+const STREAM_BUFFER_SIZE: usize = 1024 * 1024;
+
 /// 以流式 Body 打开文件，避免整文件读入内存造成高水位峰值。
 ///
-/// 精确限定产出 length 字节，与 Content-Length 一致；ReaderStream 按 64 KiB
-/// 缓冲持续产出，读取错误通过 Body 的 stream 传播。
+/// 精确限定产出 length 字节，与 Content-Length 一致；ReaderStream 按
+/// STREAM_BUFFER_SIZE 持续产出，读取错误通过 Body 的 stream 传播。
 async fn stream_body(path: &std::path::Path, offset: u64, length: u64) -> Result<Body, AppError> {
     let mut file = tokio::fs::File::open(path).await.map_err(|error| {
         tracing::warn!(path = %path.display(), error = %error, "打开文件失败");
@@ -193,8 +199,11 @@ async fn stream_body(path: &std::path::Path, offset: u64, length: u64) -> Result
             .await
             .map_err(io_error)?;
     }
-    let reader = BufReader::with_capacity(64 * 1024, file.take(length));
-    Ok(Body::from_stream(ReaderStream::new(reader)))
+    let reader = file.take(length);
+    Ok(Body::from_stream(ReaderStream::with_capacity(
+        reader,
+        STREAM_BUFFER_SIZE,
+    )))
 }
 
 /// 字节区间。
