@@ -54,7 +54,7 @@ impl LocalScanService {
             }
             Err(error) => {
                 let _ = lifecycle
-                    .mark_failed(job_id, &safe_message(&error), None)
+                    .mark_failed(job_id, &safe_message(&error, "本地扫描失败"), None)
                     .await;
             }
         }

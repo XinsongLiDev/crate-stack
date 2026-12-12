@@ -212,7 +212,10 @@ impl RustupLocalScanService {
                     &item_path,
                     RustupScanFileType::MetadataRecord,
                     1,
-                    &format!("快照不满足提升条件，保留未提升: {}", safe_message(&error)),
+                    &format!(
+                        "快照不满足提升条件，保留未提升: {}",
+                        task::safe_message(&error, "快照提升失败")
+                    ),
                 );
                 Ok(())
             }
@@ -254,7 +257,10 @@ impl RustupLocalScanService {
                 sink.record_failed(
                     &relative,
                     RustupScanFileType::RustupFile,
-                    &format!("处理 rustup 文件失败：{}", safe_message(&error)),
+                    &format!(
+                        "处理 rustup 文件失败：{}",
+                        task::safe_message(&error, "处理 rustup 文件失败")
+                    ),
                 );
             }
         }
@@ -605,7 +611,7 @@ pub(super) async fn resolve_rolling_channel_versions(
             Err(error) => {
                 tracing::warn!(
                     file = %file.display(),
-                    error = %safe_message(&error),
+                    error = %task::safe_message(&error, "解析 rustup 滚动 manifest 失败"),
                     "扫描解析 rustup 滚动 manifest 失败"
                 );
                 continue;
@@ -615,7 +621,7 @@ pub(super) async fn resolve_rolling_channel_versions(
             Ok(manifest) => resolved.push((channel, manifest.version)),
             Err(error) => tracing::warn!(
                 file = %file.display(),
-                error = %safe_message(&error),
+                error = %task::safe_message(&error, "解析 rustup 滚动 manifest 失败"),
                 "扫描解析 rustup 滚动 manifest 失败"
             ),
         }
@@ -700,11 +706,6 @@ pub(super) async fn read_text_file(path: &Path) -> Result<String, AppError> {
 pub(super) fn file_size(path: &Path) -> Result<i64, AppError> {
     let metadata = std::fs::metadata(path).map_err(io_error)?;
     Ok(metadata.len() as i64)
-}
-
-/// 取错误信息文本。
-pub(super) fn safe_message(error: &AppError) -> String {
-    error.message().to_owned()
 }
 
 /// IO 错误统一转换为内部错误。

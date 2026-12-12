@@ -397,16 +397,6 @@ pub(super) fn normalize_optional(value: Option<&str>) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// 安全错误文案。
-pub(super) fn safe_message(error: &AppError) -> String {
-    let message = error.message();
-    if message.trim().is_empty() {
-        "本地扫描失败".to_owned()
-    } else {
-        message.to_owned()
-    }
-}
-
 /// JSON 序列化错误。
 pub(super) fn json_error(error: serde_json::Error) -> AppError {
     AppError::new(ErrorCode::LocalScanJobJsonInvalid).with_source(error)

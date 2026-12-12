@@ -24,6 +24,7 @@ use rsp_infra::entity::rustup_target_matrix::{
 };
 use rsp_infra::{collect_files, collect_files_with_depth};
 use rsp_platform::environment::EnvironmentService;
+use rsp_platform::job::task;
 use rsp_platform::local_scan::{
     RustupImportOutcome, RustupScanDelegate, RustupScanFileType, RustupScanSink,
 };

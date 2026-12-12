@@ -539,9 +539,10 @@ pub(super) fn cleanup_expired(storage: &LocalStorage, ttl: Duration) -> Result<u
     Ok(removed)
 }
 
+/// 安全错误文案：内部错误统一加「仓库导入失败」前缀，避免把驱动细节直接暴露给用户。
 pub(super) fn safe_message(error: &AppError) -> String {
-    let message = error.message().to_owned();
-    if error.code() == ErrorCode::InternalError {
+    let message = task::safe_message(error, "仓库导入失败");
+    if error.code() == ErrorCode::InternalError && !error.message().trim().is_empty() {
         format!("仓库导入失败：{message}")
     } else {
         message

@@ -25,6 +25,7 @@ use sha2::{Digest, Sha256};
 use rsp_common::{AppError, ErrorCode};
 use rsp_config::{CargoImportConfig, ChunkUploadConfig};
 use rsp_infra::storage::LocalStorage;
+use rsp_platform::job::task;
 use rsp_platform::job::{JobLifecycle, JobQueue, JobStatus, JobTask, JobType, JobView};
 
 use crate::import::{CargoRepositoryImportService, RepositoryImportResult};

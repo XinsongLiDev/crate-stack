@@ -30,7 +30,10 @@ impl RustupLocalScanService {
                 sink.record_failed(
                     &relative,
                     RustupScanFileType::MetadataRecord,
-                    &format!("处理 manifest 失败：{}", safe_message(&error)),
+                    &format!(
+                        "处理 manifest 失败：{}",
+                        task::safe_message(&error, "处理 manifest 失败")
+                    ),
                 );
             }
         }
@@ -307,7 +310,10 @@ impl RustupLocalScanService {
                     sink.record_failed(
                         &item_path,
                         RustupScanFileType::MetadataRecord,
-                        &format!("处理 rustup 包文件元数据失败：{}", safe_message(&error)),
+                        &format!(
+                            "处理 rustup 包文件元数据失败：{}",
+                            task::safe_message(&error, "处理 rustup 包文件元数据失败")
+                        ),
                     );
                 }
             }

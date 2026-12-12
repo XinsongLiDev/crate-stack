@@ -17,6 +17,7 @@ use rsp_infra::entity::artifact::{self, Column as ArtifactColumn, Entity as Arti
 use rsp_infra::entity::crate_version::{self, Column as VersionColumn, Entity as VersionEntity};
 use rsp_infra::entity::local_scan_lease::{self, Column as LeaseColumn, Entity as LeaseEntity};
 use rsp_platform::environment::EnvironmentService;
+use rsp_platform::job::task::safe_message;
 use rsp_platform::job::{JobLifecycle, JobQueue, JobStatus, JobTask, JobType, JobView};
 use rsp_platform::local_scan::{RustupScanDelegate, RustupScanFileType, RustupScanSink};
 use rsp_platform::sha256_cache::Sha256MtimeCache;
