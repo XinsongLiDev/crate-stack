@@ -390,7 +390,7 @@ pub(super) fn rustup_sync_live_view() -> RefOr<Schema> {
             ("proxyRepositoryIds", array(int64())),
             ("availableActions", array(integer())),
             ("fileCounts", reference("RustupSyncTaskFileCountsView")),
-            ("files", reference("PageResult")),
+            ("files", page_of(reference("RustupSyncTaskFileView"))),
             ("progressPercent", integer()),
             ("serverTime", date_time()),
         ],

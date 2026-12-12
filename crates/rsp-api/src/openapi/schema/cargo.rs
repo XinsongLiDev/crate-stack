@@ -186,25 +186,24 @@ pub(super) fn cargo_export_result_view() -> RefOr<Schema> {
     )
 }
 
-/// Cargo 仓库包导出结果。
-pub(super) fn cargo_bundle_view() -> RefOr<Schema> {
+/// Cargo 仓库包打包任务结果。
+pub(super) fn cargo_bundle_pack_view() -> RefOr<Schema> {
     obj(
         &[
             ("relativePath", string()),
             ("fileName", string()),
             ("sizeBytes", int64()),
-            ("sha256", string()),
             ("crateCount", integer()),
-            ("skippedMissingCount", integer()),
-            ("registryCode", string()),
+            ("skippedCount", integer()),
+            ("skippedFiles", array(string())),
         ],
         &[
             "relativePath",
             "fileName",
             "sizeBytes",
-            "sha256",
             "crateCount",
-            "registryCode",
+            "skippedCount",
+            "skippedFiles",
         ],
     )
 }

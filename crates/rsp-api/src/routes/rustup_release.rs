@@ -19,7 +19,7 @@ use utoipa::openapi::path::HttpMethod;
 use crate::error::ApiError;
 use crate::middleware::current_request_id;
 use crate::openapi::documented::DocumentedRoutes;
-use crate::openapi::support::{int64, ok, ok_page, op, query_param, reference, string, with_ok};
+use crate::openapi::support::{int64, ok, ok_page_of, op, query_param, reference, string, with_ok};
 use crate::state::AppState;
 
 /// 版本目录列表查询参数。
@@ -52,7 +52,7 @@ pub fn routes() -> DocumentedRoutes {
                     query_param("size", "每页数量，默认 100，上限 500", int64()),
                 ],
                 None,
-                with_ok(ok_page()),
+                with_ok(ok_page_of(reference("RustupReleaseVersionView"))),
             )],
         )
         .documented(

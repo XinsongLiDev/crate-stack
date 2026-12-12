@@ -6,27 +6,12 @@
 use utoipa::openapi::{Components, ComponentsBuilder, RefOr, Schema};
 
 use super::support::{
-    array, boolean, date_time, int64, integer, number, obj, object, reference, string,
+    array, boolean, date_time, int64, integer, number, obj, object, page_of, reference, string,
 };
-
-/// 分页响应体。
-fn page_result() -> RefOr<Schema> {
-    obj(
-        &[
-            ("items", array(object())),
-            ("page", int64()),
-            ("size", int64()),
-            ("total", int64()),
-            ("hasNext", boolean()),
-        ],
-        &["items", "page", "size", "total", "hasNext"],
-    )
-}
 
 /// 构造全部组件。
 pub fn components() -> Components {
     let builder = ComponentsBuilder::new()
-        .schema("PageResult", page_result())
         .schema("CargoErrorResponse", cargo_error_response())
         .schema("JobView", job_view())
         .schema("RepositoryView", repository_view())
@@ -58,7 +43,7 @@ pub fn components() -> Components {
         .schema("CargoRepositoryImportSetResponse", cargo_import_set_view())
         .schema("RepositoryImportResponse", repository_import_view())
         .schema("CargoExportTaskResult", cargo_export_result_view())
-        .schema("CargoRepositoryExportBundleResult", cargo_bundle_view())
+        .schema("CargoBundlePackTaskResult", cargo_bundle_pack_view())
         .schema("LocalScanConfigResponse", local_scan_config_view())
         .schema("LocalScanResponse", local_scan_response_view())
         .schema("RustupSnapshotView", rustup_snapshot_view())

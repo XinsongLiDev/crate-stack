@@ -59,14 +59,15 @@ async fn openapi_document_exposes_all_paths() {
     let schemas = body["components"]["schemas"]
         .as_object()
         .expect("components.schemas 必须是对象");
-    // 与 docs/protocols/api.md 声明的 59 个组件 schema 一致。
+    // 与 docs/protocols/api.md 声明的 58 个组件 schema 一致。
     assert_eq!(
         schemas.len(),
-        59,
+        58,
         "schema 数量与文档不一致：{}",
         schemas.len()
     );
-    assert!(schemas.contains_key("PageResult"));
+    assert!(schemas.contains_key("CargoErrorResponse"));
+    assert!(schemas.contains_key("CargoBundlePackTaskResult"));
     assert!(schemas.contains_key("RustupSyncTaskView"));
     assert!(schemas.contains_key("RustupExportPrecheck"));
     assert!(schemas.contains_key("RustupCatalogView"));
@@ -120,6 +121,43 @@ fn collect_schema_refs(value: &Value, visit: &mut impl FnMut(&str)) {
         }
         _ => {}
     }
+}
+
+/// 断言每个组件 schema 都能从 paths 出发沿 `$ref` 到达。
+///
+/// 手写 schema 容易出现「定义在 components 里但没有任何操作引用」的孤儿条目，
+/// 这类条目会出现在 Swagger UI 的 Schemas 分组中却无人使用，属于文档噪声。
+#[tokio::test]
+async fn openapi_schemas_are_reachable_from_paths() {
+    let server = server();
+    let body: Value = server.get("/api/openapi.json").await.json();
+    let schemas = body["components"]["schemas"]
+        .as_object()
+        .expect("components.schemas 必须是对象");
+    let mut reachable: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    collect_schema_refs(&body["paths"], &mut |name| {
+        reachable.insert(name.to_owned());
+    });
+    let mut pending: Vec<String> = reachable.iter().cloned().collect();
+    while let Some(name) = pending.pop() {
+        let Some(schema) = schemas.get(&name) else {
+            continue;
+        };
+        collect_schema_refs(schema, &mut |child| {
+            if reachable.insert(child.to_owned()) {
+                pending.push(child.to_owned());
+            }
+        });
+    }
+    let orphans: Vec<&str> = schemas
+        .keys()
+        .map(String::as_str)
+        .filter(|name| !reachable.contains(*name))
+        .collect();
+    assert!(
+        orphans.is_empty(),
+        "存在没有被任何操作引用的 schema：{orphans:?}"
+    );
 }
 
 #[tokio::test]

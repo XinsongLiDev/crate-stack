@@ -16,7 +16,7 @@ use crate::error::ApiError;
 use crate::middleware::current_request_id;
 use crate::openapi::documented::DocumentedRoutes;
 use crate::openapi::support::{
-    int64, json_body, obj, ok, ok_page, op, path_id, query_param, reference, string, with_ok,
+    int64, json_body, obj, ok, ok_page_of, op, path_id, query_param, reference, string, with_ok,
 };
 use crate::state::AppState;
 
@@ -52,7 +52,7 @@ pub fn routes() -> DocumentedRoutes {
                     query_param("size", "每页数量，默认 20，上限 100", int64()),
                 ],
                 None,
-                with_ok(ok_page()),
+                with_ok(ok_page_of(reference("RustupChannelPointerView"))),
             )],
         )
         .documented(

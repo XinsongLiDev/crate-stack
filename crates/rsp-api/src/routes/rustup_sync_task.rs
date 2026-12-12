@@ -18,7 +18,7 @@ use crate::error::ApiError;
 use crate::middleware::current_request_id;
 use crate::openapi::documented::DocumentedRoutes;
 use crate::openapi::support::{
-    array, boolean, int64, integer, json_body, obj, ok, ok_page, op, path_id, query_param,
+    array, boolean, int64, integer, json_body, obj, ok, ok_page_of, op, path_id, query_param,
     reference, string, with_ok,
 };
 use crate::state::AppState;
@@ -68,7 +68,7 @@ pub fn routes() -> DocumentedRoutes {
                         query_param("status", "任务状态稳定 code", integer()),
                     ],
                     None,
-                    with_ok(ok_page()),
+                    with_ok(ok_page_of(reference("RustupSyncTaskView"))),
                 ),
             ],
         )
@@ -117,7 +117,7 @@ pub fn routes() -> DocumentedRoutes {
                     query_param("status", "文件状态稳定 code", integer()),
                 ],
                 None,
-                with_ok(ok_page()),
+                with_ok(ok_page_of(reference("RustupSyncTaskFileView"))),
             )],
         )
         .documented(

@@ -7,6 +7,7 @@ use utoipa::openapi::path::{
     HttpMethod, Operation, OperationBuilder, Parameter, ParameterBuilder, ParameterIn, PathItem,
 };
 use utoipa::openapi::request_body::{RequestBody, RequestBodyBuilder};
+use utoipa::openapi::schema::AnyOf;
 use utoipa::openapi::{
     Array, Content, KnownFormat, Object, ObjectBuilder, Ref, RefOr, Required, Response,
     ResponsesBuilder, Schema, SchemaFormat, Type,
@@ -69,6 +70,23 @@ pub fn array(item: RefOr<Schema>) -> RefOr<Schema> {
     Array::new(item).into()
 }
 
+/// 多选一 schema：任一分支成立即可，用于联合类型响应。
+pub fn any_of(items: Vec<RefOr<Schema>>) -> RefOr<Schema> {
+    let mut schema = AnyOf::new();
+    schema.items = items;
+    Schema::AnyOf(schema).into()
+}
+
+/// 内嵌 JSON 的字符串 schema：值本身是字符串，解析后符合 `content`。
+pub fn json_string(content: RefOr<Schema>) -> RefOr<Schema> {
+    ObjectBuilder::new()
+        .schema_type(Type::String)
+        .content_media_type("application/json")
+        .content_schema(Some(content))
+        .build()
+        .into()
+}
+
 /// 对象 schema：`props` 为字段与类型，`required` 为必填字段名。
 pub fn obj(props: &[(&str, RefOr<Schema>)], required: &[&str]) -> RefOr<Schema> {
     let mut builder = ObjectBuilder::new();
@@ -106,9 +124,57 @@ pub fn ok(data: Option<RefOr<Schema>>) -> Response {
         .build()
 }
 
-/// 200 分页响应，`data` 为 `PageResult`。
-pub fn ok_page() -> Response {
-    ok(Some(reference("PageResult")))
+/// 分页结果 schema：`item` 为 `items` 数组的元素类型。
+pub fn page_of(item: RefOr<Schema>) -> RefOr<Schema> {
+    obj(
+        &[
+            ("items", array(item)),
+            ("page", int64()),
+            ("size", int64()),
+            ("total", int64()),
+            ("hasNext", boolean()),
+        ],
+        &["items", "page", "size", "total", "hasNext"],
+    )
+}
+
+/// 200 分页响应；`item` 为分页元素类型，元素视图因此可达。
+pub fn ok_page_of(item: RefOr<Schema>) -> Response {
+    ok(Some(page_of(item)))
+}
+
+/// 任务视图 schema：`result` 非空时把 `resultJson` 声明为内嵌 JSON 字符串。
+///
+/// `resultJson` 在传输层是字符串，内容由各域任务结果结构决定；
+/// 这里用 `contentSchema` 表达内层结构，让任务结果 schema 从路径可达。
+pub fn job_view_with_result(result: Option<&str>) -> RefOr<Schema> {
+    let result_json = match result {
+        Some(name) => json_string(reference(name)),
+        None => string(),
+    };
+    obj(
+        &[
+            ("id", int64()),
+            ("type", integer()),
+            ("status", integer()),
+            ("title", string()),
+            ("progress", integer()),
+            ("requestJson", string()),
+            ("resultJson", result_json),
+            ("errorMessage", string()),
+            ("createdAt", date_time()),
+            ("updatedAt", date_time()),
+        ],
+        &[
+            "id",
+            "type",
+            "status",
+            "title",
+            "progress",
+            "createdAt",
+            "updatedAt",
+        ],
+    )
 }
 
 /// 200 二进制流响应。
@@ -259,6 +325,17 @@ pub fn op(
     }
     let operation: Operation = builder.responses(collected.build()).build();
     PathItem::new(method, operation)
+}
+
+/// Cargo 协议端点响应集合：200 为成功体，`default` 为 Cargo 原生错误格式。
+pub fn cargo_only(response: Response) -> Vec<(&'static str, Response)> {
+    vec![
+        ("200", response),
+        (
+            "default",
+            cargo_error("Cargo 协议错误，响应体为 `{\"errors\":[{\"detail\":\"…\"}]}`"),
+        ),
+    ]
 }
 
 /// Cargo 协议 JSON 响应（不套统一包装）。

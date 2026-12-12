@@ -19,7 +19,7 @@ use crate::error::ApiError;
 use crate::middleware::current_request_id;
 use crate::openapi::documented::DocumentedRoutes;
 use crate::openapi::support::{
-    array, boolean, int64, integer, json_body, obj, ok, ok_page, op, path_id, query_param,
+    array, boolean, int64, integer, json_body, obj, ok, ok_page_of, op, path_id, query_param,
     reference, string, with_ok,
 };
 use crate::routes::repository::PageQuery;
@@ -66,7 +66,7 @@ pub fn routes() -> DocumentedRoutes {
                         query_param("size", "每页数量，默认 20，上限 100", int64()),
                     ],
                     None,
-                    with_ok(ok_page()),
+                    with_ok(ok_page_of(reference("WebhookEndpointView"))),
                 ),
                 op(
                     HttpMethod::Post,
@@ -131,7 +131,7 @@ pub fn routes() -> DocumentedRoutes {
                     query_param("size", "每页数量，默认 20，上限 100", int64()),
                 ],
                 None,
-                with_ok(ok_page()),
+                with_ok(ok_page_of(reference("WebhookDeliveryView"))),
             )],
         )
 }

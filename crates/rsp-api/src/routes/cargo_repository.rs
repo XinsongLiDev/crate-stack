@@ -32,8 +32,8 @@ use crate::multipart_stream::{
 };
 use crate::openapi::documented::DocumentedRoutes;
 use crate::openapi::support::{
-    array, boolean, file, integer, json_body, multipart_body, obj, ok, only, op, path_id,
-    path_param, query_param, reference, string, with_ok,
+    array, boolean, file, integer, job_view_with_result, json_body, multipart_body, obj, ok, only,
+    op, path_id, path_param, query_param, reference, string, with_ok,
 };
 use crate::state::AppState;
 
@@ -180,10 +180,10 @@ pub fn routes() -> DocumentedRoutes {
                     "getCargoExportTask",
                     "Cargo 仓库包",
                     "查询 Cargo 导出任务",
-                    "返回任务状态、进度与 `CargoExportTaskResult` 结果快照。",
+                    "返回任务状态、进度与 `CargoExportTaskResult` 结果快照；`resultJson` 为 JSON 字符串，解析后结构见该 schema。",
                     vec![path_id("job_id", "任务 ID")],
                     None,
-                    with_ok(ok(Some(reference("JobView")))),
+                    with_ok(ok(Some(job_view_with_result(Some("CargoExportTaskResult"))))),
                 ),
             ],
         )
@@ -263,10 +263,10 @@ pub fn routes() -> DocumentedRoutes {
                     "getCargoBundlePackTask",
                     "Cargo 仓库包",
                     "查询 Cargo 仓库包打包任务",
-                    "返回任务状态、进度与 CargoBundlePackTaskResult 结果快照。",
+                    "返回任务状态、进度与 CargoBundlePackTaskResult 结果快照；`resultJson` 为 JSON 字符串，解析后结构见该 schema。",
                     vec![path_id("job_id", "任务 ID")],
                     None,
-                    with_ok(ok(Some(reference("JobView")))),
+                    with_ok(ok(Some(job_view_with_result(Some("CargoBundlePackTaskResult"))))),
                 ),
             ],
         )

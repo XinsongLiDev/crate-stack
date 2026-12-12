@@ -150,7 +150,7 @@ HTTP 缓存与 ETag、索引生成与进程内 LRU 缓存、Cargo 原生协议 D
 | `crates/rsp-api/src/web_assets.rs` | 内嵌 Web 管理端：静态资源、强 ETag/304、单页应用回退；资源表由 `crates/rsp-api/build.rs` 在编译期从 `web/dist` 生成 |
 
 `openapi/` 内部再分四层：`document.rs` 装配元信息与安全方案，`documented.rs` 提供
-`DocumentedRoutes` 让各路由模块的 `routes()` 一次声明路径与操作描述，`schema.rs` 注册组件，
+`DocumentedRoutes` 让各路由模块的 `routes()` 一次声明路径与操作描述，`schema/` 目录注册组件，
 `support.rs` 收敛重复构造；`routes.rs` 提供 `GET /api/openapi.json` 与 `/swagger-ui*` 静态资源。
 该模块**不依赖任何业务 DTO 的 derive**，DTO 改动不会静默改变文档；路径清单与 axum 路由同源，
 避免两份事实来源漂移。

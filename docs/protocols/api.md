@@ -295,7 +295,7 @@ Cargo 客户端看到的 `{version}` 只是协议侧占位名）。
 - `mode = 2` 且 `versions` 为空、`versionSelections` 也无选择时返回 `RUSTUP_EXPORT_VERSIONS_EMPTY`；`maxVolumeSizeBytes <= 0` 返回 `RUSTUP_EXPORT_VOLUME_SIZE_INVALID`。
 - 任务标题：`mode = 1` 为「rustup 导出 全部版本」，`mode = 2` 为「rustup 导出 {版本逗号列表}」（`versionSelections` 优先），其余为「rustup 导出 channel 指针版本」。
 - 创建后立即返回 `JobView`（`type = 4`），导出在后台执行：起始进度 5，按已完成字节数线性推进到最多 95，进度变化 `>= 2` 才写库。
-- `resultJson` 为 `RustupExportTaskResult`：`relativePath`、`fileName`、`sizeBytes`、`sha256`、`snapshotCount`、`versions`、`downloadedOnly`、`mode`、`includeReleaseCatalog`、`includeChannelPointers`、`maxVolumeSizeBytes`、`artifacts[]`。单卷时 `artifacts[0].kind = 1`（`ARCHIVE`）；多卷时为 `kind = 2`（`MANIFEST`）加每个分卷的 `kind = 3`（`VOLUME`）。
+- `resultJson` 为 `RustupExportTaskResult`（OpenAPI 里通过 `JobView.resultJson` 的 `contentSchema` 关联到该组件）：`relativePath`、`fileName`、`sizeBytes`、`sha256`、`snapshotCount`、`versions`、`downloadedOnly`、`mode`、`includeReleaseCatalog`、`includeChannelPointers`、`maxVolumeSizeBytes`、`artifacts[]`。单卷时 `artifacts[0].kind = 1`（`ARCHIVE`）；多卷时为 `kind = 2`（`MANIFEST`）加每个分卷的 `kind = 3`（`VOLUME`）。
 - `GET /{jobId}/download` 只对 `status = 3`（成功）开放，返回主产物二进制流（单卷为 `.tar`，多卷为清单 `.json`）。
 - `GET /{jobId}/artifacts/{fileName}/download` 先校验文件名（空、超过 255 字符、含 `/`、`\`、`..` 均返回 `RUSTUP_EXPORT_FILE_NAME_INVALID`），再在 `artifacts` 中精确匹配，未命中返回 `RUSTUP_EXPORT_ARTIFACT_NOT_FOUND`；响应带 `ETag: "{sha256}"`。
 - 错误码：`RUSTUP_EXPORT_TASK_NOT_FOUND`（404）、`RUSTUP_EXPORT_TASK_TYPE_INVALID`（400）、`RUSTUP_EXPORT_TASK_NOT_READY`（400）、`RUSTUP_EXPORT_RESULT_INVALID`（500）、`RUSTUP_EXPORT_FILE_NOT_FOUND`（404）、`RUSTUP_EXPORT_FILE_NAME_INVALID`（400）、`RUSTUP_EXPORT_ARTIFACT_NOT_FOUND`（404）。
@@ -447,7 +447,7 @@ Web 管理端的「系统 → 接口文档」（路由 `/system/api-docs`，`met
 
 | 标签页 | 数据来源 | 说明 |
 | --- | --- | --- |
-| 端点列表 | `GET /api/openapi.json` | 原生渲染 119 条路径（149 个操作）、22 个分组与 59 个组件 schema，支持按分组与关键字过滤；点击行打开抽屉查看参数、请求体与响应字段 |
+| 端点列表 | `GET /api/openapi.json` | 原生渲染 119 条路径（149 个操作）、22 个分组与 58 个组件 schema，支持按分组与关键字过滤；点击行打开抽屉查看参数、请求体与响应字段 |
 | Swagger UI | `GET /swagger-ui/` | 以同源 `iframe` 内嵌后端自带的 Swagger UI 5.32.6（资源随二进制内嵌），可直接「Try it out」 |
 
 页面顶部另提供「打开 Swagger UI」「打开 JSON」与「复制文档地址」三个入口，便于把
@@ -501,8 +501,8 @@ Web 管理端的构建产物在**编译期**打进 `rsp-server`（`crates/rsp-ap
 | `crates/rsp-api/src/openapi/documented.rs` | `DocumentedRoutes` 构建器：累积 axum 路由与 `(路径, 操作)` 条目，并提供 `paths_from` |
 | `crates/rsp-api/src/routes/*.rs` | 22 个路由模块的 `routes()` 同时声明路由与操作描述（共 119 条路径，含 `/api/health`） |
 | `crates/rsp-api/src/openapi/document.rs` | `document(paths)`：装配 `Info`、`Server`、`Tags`、两个安全方案与传入的路径 |
-| `crates/rsp-api/src/openapi/schema.rs` | 59 个组件 schema：响应外壳、视图 DTO、Cargo 错误体、内存快照、运行指标、存储占用 |
-| `crates/rsp-api/src/openapi/support.rs` | 统一构造函数：`op`、`ok`、`ok_page`、`path_param`、`json_body` 等 |
+| `crates/rsp-api/src/openapi/schema/` | 58 个组件 schema，按域拆成 `common`、`proxy`、`system`、`admin`、`cargo`、`rustup`、`webhook` 七个子模块，`mod.rs` 只做注册与 `components()` 装配 |
+| `crates/rsp-api/src/openapi/support.rs` | 统一构造函数：`op`、`ok`、`ok_page_of`、`page_of`、`job_view_with_result`、`cargo_only`、`path_param`、`json_body` 等 |
 | `crates/rsp-api/src/openapi/routes.rs` | `GET /api/openapi.json` 与 Swagger UI 静态资源 |
 
 组件 schema 手写而非 derive 的理由：仓库内视图 DTO 超过 200 个，其中大量是内部中间结构；
@@ -541,35 +541,43 @@ Web 管理端的构建产物在**编译期**打进 `rsp-server`（`crates/rsp-ap
 
 | 端点类别 | 文档中的响应 |
 | --- | --- |
-| 管理端 REST | `ok(...)` / `ok_page()`，即 `{code, message, requestId, timestamp, data}` |
+| 管理端 REST | `ok(...)` / `ok_page_of(item)`，即 `{code, message, requestId, timestamp, data}`；分页响应的 `items` 元素类型由 `item` 显式声明，元素视图因此可达 |
 | 管理端错误 | `error(...)`，同一外壳但 `data` 省略 |
 | Cargo 协议 | `cargo_json(...)`，不套外壳 |
-| Cargo 协议错误 | `cargo_error(...)`，`{errors:[{detail}]}` |
+| Cargo 协议错误 | `cargo_only(...)`，在 200 之外追加 `default` 响应，内容为 `{errors:[{detail}]}` |
 | 文件下载 | `file(...)`，`application/octet-stream` 二进制流 |
 | 文件上传 | `multipart_body(field, desc)` |
 
-`ok` / `ok_page` 只描述 200；需要列出错误响应的端点用 `with_ok(...)` 追加 400/401/404/500。
-Cargo 协议端点用 `only(...)`，因为其错误格式与统一外壳不同，逐条列举会重复 90 次。
+`ok` / `ok_page_of` 只描述 200；需要列出错误响应的端点用 `with_ok(...)` 追加 400/401/404/500。
+Cargo 协议 JSON 端点用 `cargo_only(...)`（200 + `default` 两条），错误体只声明一次而不逐条重复；
+Cargo 协议的二进制下载端点仍用 `only(file(...))`，它们不返回 JSON 错误体。
 
 ### 组件 schema
 
-`schema.rs` 注册 59 个 schema，命名与 Rust 视图类型一一对应（如 `RustupSyncTaskView`）。
+`schema/` 注册 58 个 schema，命名与 Rust 视图类型一一对应（如 `RustupSyncTaskView`）。
 字段极多的内部结构用 `object()`（自由对象）占位，仅对以下两类给出精确字段：
 
-1. 响应外壳：`PageResult`、`CargoErrorResponse`。
+1. 错误与任务结果外壳：`CargoErrorResponse`、`CargoExportTaskResult`、`CargoBundlePackTaskResult`、`RustupExportTaskResult`。
 2. 高频对外视图：任务、仓库、代理、制品、Cargo 版本、rustup 快照/同步/导出等。
+
+分页外壳不再单独注册组件：每个分页端点用 `ok_page_of(item)` 内联声明 `items` 的元素类型，
+既保留统一的 `{items, page, size, total, hasNext}` 形状，又让元素视图从路径可达。
+内部中间结构（如 `CargoRepositoryExportBundleResult`）不注册为组件，避免出现无人引用的孤儿 schema。
 
 引用不存在的 schema 会让 Swagger UI 显示断链。集成测试 `openapi_references_are_resolvable`
 递归扫描全部 `$ref`，任何未注册的组件名都会让测试失败——新增引用前必须先注册 schema。
+反向的约束由 `openapi_schemas_are_reachable_from_paths` 保证：从 `paths` 出发沿 `$ref`
+做传递闭包，未被任何操作触达的组件同样会让测试失败。
 
 ### 测试覆盖
 
-`crates/rsp-api/tests/openapi.rs` 共 6 个用例，不依赖数据库：
+`crates/rsp-api/tests/openapi.rs` 共 7 个用例，不依赖数据库：
 
 | 用例 | 断言 |
 | --- | --- |
-| `openapi_document_exposes_all_paths` | `openapi = 3.1.0`、标题正确、路径数 = 119、schema 数 = 59、关键路径齐全、组件与安全方案存在 |
+| `openapi_document_exposes_all_paths` | `openapi = 3.1.0`、标题正确、路径数 = 119、schema 数 = 58、关键路径齐全、组件与安全方案存在 |
 | `openapi_references_are_resolvable` | 全部 `$ref` 指向已注册 schema |
+| `openapi_schemas_are_reachable_from_paths` | 全部已注册 schema 都能从 `paths` 沿 `$ref` 到达，不存在孤儿组件 |
 | `openapi_document_has_tags_and_servers` | 标签数 = 22、`servers[0].url = /` |
 | `swagger_ui_index_is_served` | `/swagger-ui` 返回 `text/html` 且含 `swagger-ui` |
 | `swagger_ui_asset_is_served` | `/swagger-ui/swagger-initializer.js` 含 `/api/openapi.json` |
@@ -594,7 +602,7 @@ Cargo 协议端点用 `only(...)`，因为其错误格式与统一外壳不同�
 1. 在 `crates/rsp-api/src/routes/` 实现 handler。
 2. 在该模块 `routes()` 里用 `.documented(path, methods, vec![op(...)])` 同时注册路由与文档，
    路径字符串只写一次；带 `{snake_case}` 参数与 `{*path}` 通配符的路由照 axum 语法书写即可。
-3. 若响应引用了新的视图类型，先在 `openapi/schema.rs` 注册同名 schema。
+3. 若响应引用了新的视图类型，先在 `openapi/schema/` 对应域模块里加构造器，并在 `mod.rs` 注册同名 schema；分页响应用 `ok_page_of(item)` 声明元素类型，任务查询用 `job_view_with_result(Some("<结果 schema>"))`。
 4. 运行 `cargo test -p rsp-api --offline --test openapi` 与
    `cargo clippy -p rsp-api --all-targets --offline -- -D warnings`。
 5. 有非显然实现约定时，在本文档对应域的小节补一段说明（端点表格不再维护）。

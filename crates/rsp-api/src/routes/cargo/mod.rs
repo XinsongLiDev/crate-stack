@@ -30,8 +30,8 @@ use crate::file_response::{FileResponse, build_file_response};
 use crate::middleware::current_request_id;
 use crate::openapi::documented::DocumentedRoutes;
 use crate::openapi::support::{
-    array, binary_body, cargo_json, file, int64, json_body, obj, ok, ok_page, only, op, path_param,
-    query_param, reference, string, with_ok,
+    array, binary_body, cargo_json, cargo_only, file, int64, json_body, obj, ok, ok_page_of, only,
+    op, path_param, query_param, reference, string, with_ok,
 };
 use crate::state::AppState;
 
@@ -84,7 +84,7 @@ pub fn routes() -> DocumentedRoutes {
                     "返回 sparse index 的 `dl` 与 `api` 地址；需要认证时附带 `auth-required`。",
                     vec![path_param("registry_code", "registry 编码")],
                     None,
-                    only(cargo_json("Cargo registry 配置对象")),
+                    cargo_only(cargo_json("Cargo registry 配置对象")),
                 ),
             ],
         )
@@ -116,7 +116,7 @@ pub fn routes() -> DocumentedRoutes {
                     "返回 `Authorization` 头对应账号的登录名与 owner 列表。",
                     vec![path_param("registry_code", "registry 编码")],
                     None,
-                    only(cargo_json("当前用户对象")),
+                    cargo_only(cargo_json("当前用户对象")),
                 ),
             ],
         )
@@ -132,7 +132,7 @@ pub fn routes() -> DocumentedRoutes {
                     "请求体为 Cargo 原生二进制协议：小端 `u32` 元数据长度 + JSON 元数据 + 小端 `u32` crate 长度 + `.crate` 内容。",
                     vec![path_param("registry_code", "registry 编码")],
                     Some(binary_body("Cargo 发布负载")),
-                    only(cargo_json("发布结果，含 `warnings`")),
+                    cargo_only(cargo_json("发布结果，含 `warnings`")),
                 ),
             ],
         )
@@ -151,7 +151,7 @@ pub fn routes() -> DocumentedRoutes {
                         path_param("crate_name", "crate 名称"),
                 ],
                 None,
-                only(cargo_json("owner 列表")),
+                cargo_only(cargo_json("owner 列表")),
             ),
             op(
                 HttpMethod::Put,
@@ -164,7 +164,7 @@ pub fn routes() -> DocumentedRoutes {
                         path_param("crate_name", "crate 名称"),
                 ],
                 Some(json_body(owner_request.clone(), true)),
-                only(cargo_json("owner 变更结果")),
+                cargo_only(cargo_json("owner 变更结果")),
             ),
             op(
                 HttpMethod::Delete,
@@ -177,7 +177,7 @@ pub fn routes() -> DocumentedRoutes {
                         path_param("crate_name", "crate 名称"),
                 ],
                 Some(json_body(owner_request, true)),
-                only(cargo_json("owner 变更结果")),
+                cargo_only(cargo_json("owner 变更结果")),
             ),
             ],
         )
@@ -217,7 +217,7 @@ pub fn routes() -> DocumentedRoutes {
                         path_param("crate_version", "crate 版本"),
                 ],
                 None,
-                only(cargo_json("yank 结果")),
+                cargo_only(cargo_json("yank 结果")),
             ),
             ],
         )
@@ -237,7 +237,7 @@ pub fn routes() -> DocumentedRoutes {
                         path_param("crate_version", "crate 版本"),
                 ],
                 None,
-                only(cargo_json("unyank 结果")),
+                cargo_only(cargo_json("unyank 结果")),
             ),
             ],
         )
@@ -257,7 +257,7 @@ pub fn routes() -> DocumentedRoutes {
                         query_param("per_page", "每页数量，默认 10，上限 100", int64()),
                 ],
                 None,
-                only(cargo_json("检索结果")),
+                cargo_only(cargo_json("检索结果")),
             ),
             ],
         )
@@ -278,7 +278,7 @@ pub fn routes() -> DocumentedRoutes {
                         query_param("size", "每页数量，默认 20，上限 100", int64()),
                 ],
                 None,
-                with_ok(ok_page()),
+                with_ok(ok_page_of(reference("CrateVersionView"))),
             ),
             ],
         )
@@ -310,7 +310,7 @@ pub fn routes() -> DocumentedRoutes {
                     "返回代理 sparse index 的 `dl` 与 `api` 地址。",
                     vec![path_param("registry_code", "registry 编码")],
                     None,
-                    only(cargo_json("代理 registry 配置对象")),
+                    cargo_only(cargo_json("代理 registry 配置对象")),
                 ),
             ],
         )
@@ -330,7 +330,7 @@ pub fn routes() -> DocumentedRoutes {
                         query_param("per_page", "每页数量，默认 10，上限 100", int64()),
                 ],
                 None,
-                only(cargo_json("检索结果")),
+                cargo_only(cargo_json("检索结果")),
             ),
             ],
         )
@@ -369,7 +369,7 @@ pub fn routes() -> DocumentedRoutes {
                         path_param("index_path", "sparse index 相对路径"),
                 ],
                 None,
-                only(cargo_json("索引文件内容")),
+                cargo_only(cargo_json("索引文件内容")),
             ),
             ],
         )
@@ -388,7 +388,7 @@ pub fn routes() -> DocumentedRoutes {
                         path_param("index_path", "sparse index 相对路径"),
                 ],
                 None,
-                only(cargo_json("索引文件内容")),
+                cargo_only(cargo_json("索引文件内容")),
             ),
             ],
         )

@@ -19,8 +19,8 @@ use crate::error::ApiError;
 use crate::middleware::current_request_id;
 use crate::openapi::documented::DocumentedRoutes;
 use crate::openapi::support::{
-    array, boolean, file, int64, integer, json_body, obj, ok, only, op, path_id, path_param,
-    reference, string, with_ok,
+    array, boolean, file, int64, integer, job_view_with_result, json_body, obj, ok, only, op,
+    path_id, path_param, reference, string, with_ok,
 };
 use crate::routes::cargo_repository::bundle_response;
 use crate::state::AppState;
@@ -64,10 +64,10 @@ pub fn routes() -> DocumentedRoutes {
                 "getRustupExportTask",
                 "rustup 导出",
                 "查询 rustup 导出任务",
-                "返回任务状态、进度与 `RustupExportTaskResult` 结果快照。",
+                "返回任务状态、进度与 `RustupExportTaskResult` 结果快照；`resultJson` 为 JSON 字符串，解析后结构见该 schema。",
                 vec![path_id("job_id", "任务 ID")],
                 None,
-                with_ok(ok(Some(reference("JobView")))),
+                with_ok(ok(Some(job_view_with_result(Some("RustupExportTaskResult"))))),
             )],
         )
         .documented(

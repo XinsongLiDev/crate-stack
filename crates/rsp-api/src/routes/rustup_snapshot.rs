@@ -19,7 +19,7 @@ use crate::error::ApiError;
 use crate::middleware::current_request_id;
 use crate::openapi::documented::DocumentedRoutes;
 use crate::openapi::support::{
-    boolean, int64, ok, ok_page, op, path_id, query_param, reference, string, with_ok,
+    boolean, int64, ok, ok_page_of, op, path_id, query_param, reference, string, with_ok,
 };
 use crate::state::AppState;
 
@@ -73,7 +73,7 @@ pub fn routes() -> DocumentedRoutes {
                     query_param("size", "每页数量，默认 20，上限 100", int64()),
                 ],
                 None,
-                with_ok(ok_page()),
+                with_ok(ok_page_of(reference("RustupSnapshotView"))),
             )],
         )
         .documented(
@@ -121,7 +121,7 @@ pub fn routes() -> DocumentedRoutes {
                     query_param("size", "每页数量，默认 50，上限 200", int64()),
                 ],
                 None,
-                with_ok(ok_page()),
+                with_ok(ok_page_of(reference("RustupPackageFileView"))),
             )],
         )
         .documented(

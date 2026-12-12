@@ -31,7 +31,7 @@ use crate::multipart_stream::{
 };
 use crate::openapi::documented::DocumentedRoutes;
 use crate::openapi::support::{
-    array, boolean, file, int64, integer, json_body, multipart_body, obj, ok, ok_page, only, op,
+    array, boolean, file, int64, integer, json_body, multipart_body, obj, ok, ok_page_of, only, op,
     path_id, path_param, query_param, reference, string, with_ok,
 };
 use crate::routes::cargo_repository::bundle_response;
@@ -109,7 +109,7 @@ pub fn routes() -> DocumentedRoutes {
                         query_param("size", "每页数量，默认 20，上限 100", int64()),
                 ],
                 None,
-                with_ok(ok_page()),
+                with_ok(ok_page_of(reference("RepositoryView"))),
             ),
             op(
                 HttpMethod::Post,
@@ -138,7 +138,7 @@ pub fn routes() -> DocumentedRoutes {
                         query_param("size", "每页数量，默认 20，上限 100", int64()),
                 ],
                 None,
-                with_ok(ok_page()),
+                with_ok(ok_page_of(reference("RepositoryConfigView"))),
             ),
             op(
                 HttpMethod::Post,

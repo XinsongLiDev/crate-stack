@@ -19,7 +19,7 @@ use crate::error::ApiError;
 use crate::middleware::current_request_id;
 use crate::openapi::documented::DocumentedRoutes;
 use crate::openapi::support::{
-    int64, integer, json_body, object, ok, ok_page, op, path_id, query_param, reference, with_ok,
+    int64, integer, json_body, object, ok, ok_page_of, op, path_id, query_param, reference, with_ok,
 };
 use crate::state::AppState;
 
@@ -63,7 +63,7 @@ pub fn routes() -> DocumentedRoutes {
                         query_param("type", "任务类型稳定 code", integer()),
                 ],
                 None,
-                with_ok(ok_page()),
+                with_ok(ok_page_of(reference("JobView"))),
             ),
             ],
         )
