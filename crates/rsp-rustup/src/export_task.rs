@@ -24,6 +24,7 @@ use crate::bundle::{
     RustupVersionChainSelection, RustupVersionChainSelector, normalize_archive_formats,
     resolve_export_mode,
 };
+use utoipa::ToSchema;
 
 /// 导出任务产物下载文件名最大长度。
 const MAX_FILE_NAME_LENGTH: usize = 255;
@@ -73,7 +74,7 @@ pub struct NormalizedRustupExportRequest {
 }
 
 /// 导出产物描述。
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(ToSchema, Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct RustupExportArtifact {
     /// 产物类型 code：1 单卷、2 多卷清单、3 分卷。
@@ -89,7 +90,7 @@ pub struct RustupExportArtifact {
 }
 
 /// 导出任务结果，写入 `job.result_json`。
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(ToSchema, Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct RustupExportTaskResult {
     /// 主产物存储相对路径。

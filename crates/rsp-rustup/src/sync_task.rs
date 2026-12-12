@@ -43,6 +43,7 @@ use crate::snapshot_sync::{
     RustupSnapshotOnlineSyncService, RustupSnapshotSyncRequest, SNAPSHOT_MODE_METADATA,
     normalize_hash, resolve_mode,
 };
+use utoipa::ToSchema;
 
 /// 任务状态：待运行。
 pub const TASK_STATUS_PENDING: i32 = 1;
@@ -162,7 +163,7 @@ pub struct CreateRustupSyncTaskRequest {
 }
 
 /// 同步任务视图。
-#[derive(Debug, Clone, Serialize)]
+#[derive(ToSchema, Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RustupSyncTaskView {
     /// 任务 ID。
@@ -239,7 +240,7 @@ impl RustupSyncTaskView {
 }
 
 /// 同步任务文件视图。
-#[derive(Debug, Clone, Serialize)]
+#[derive(ToSchema, Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RustupSyncTaskFileView {
     /// 文件任务 ID。
@@ -301,7 +302,7 @@ impl RustupSyncTaskFileView {
 }
 
 /// 文件状态计数。
-#[derive(Debug, Clone, Default, Serialize)]
+#[derive(ToSchema, Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RustupSyncTaskFileCountsView {
     /// 总数。
@@ -323,7 +324,7 @@ pub struct RustupSyncTaskFileCountsView {
 }
 
 /// 同步任务实时视图。
-#[derive(Debug, Clone, Serialize)]
+#[derive(ToSchema, Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RustupSyncTaskLiveView {
     /// 任务视图。
@@ -341,6 +342,10 @@ pub struct RustupSyncTaskLiveView {
     /// 文件状态计数。
     pub file_counts: RustupSyncTaskFileCountsView,
     /// 文件分页。
+    ///
+    /// 内联展开：`PageResult<T>` 是泛型外壳，不内联会生成带类型参数的组件名
+    /// （`PageResult_RustupSyncTaskFileView`），与其余分页响应的结构不一致。
+    #[schema(inline)]
     pub files: PageResult<RustupSyncTaskFileView>,
     /// 进度百分比。
     pub progress_percent: i32,
@@ -349,7 +354,7 @@ pub struct RustupSyncTaskLiveView {
 }
 
 /// 同步任务控制结果。
-#[derive(Debug, Clone, Serialize)]
+#[derive(ToSchema, Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RustupSyncTaskControlView {
     /// 任务视图。

@@ -230,7 +230,7 @@ impl CreateLocalScanTaskRequest {
 }
 
 /// 单条扫描结果。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(ToSchema, Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LocalScanItemResponse {
     /// 文件路径或逻辑标识。
@@ -244,7 +244,7 @@ pub struct LocalScanItemResponse {
 }
 
 /// 扫描响应。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(ToSchema, Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LocalScanResponse {
     /// 扫描类型 code。
@@ -278,7 +278,7 @@ pub struct LocalScanResponse {
 }
 
 /// 扫描配置响应。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(ToSchema, Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LocalScanConfigResponse {
     /// 是否启用定时扫描。
@@ -599,6 +599,7 @@ enum ArchiveOutcome {
 mod helpers;
 
 use helpers::*;
+use utoipa::ToSchema;
 
 #[cfg(test)]
 mod tests {

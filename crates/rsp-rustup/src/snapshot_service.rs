@@ -25,6 +25,7 @@ use sea_orm::{
 use serde::{Deserialize, Serialize};
 
 use crate::registry::{ARTIFACT_KIND_RUSTUP_FILE, SNAPSHOT_STATUS_SUCCESS};
+use utoipa::ToSchema;
 
 /// 指针状态：已发现，尚未就绪。
 const POINTER_STATUS_DISCOVERED: i32 = 1;
@@ -36,7 +37,7 @@ pub const SNAPSHOT_DEFAULT_PAGE_SIZE: u64 = 20;
 pub const SNAPSHOT_DETAIL_DEFAULT_PAGE_SIZE: u64 = 50;
 
 /// rustup 快照视图，。
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(ToSchema, Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RustupSnapshotView {
     pub id: i64,
@@ -95,7 +96,7 @@ pub fn effective_release_status(model: &rustup_snapshot::Model) -> i32 {
 }
 
 /// rustup 包文件视图，。
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(ToSchema, Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RustupPackageFileView {
     pub id: i64,
@@ -143,7 +144,7 @@ impl RustupPackageFileView {
 }
 
 /// 工具链矩阵条目。
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(ToSchema, Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RustupMatrixEntryView {
     pub host_triple: String,
@@ -154,7 +155,7 @@ pub struct RustupMatrixEntryView {
 }
 
 /// 工具链矩阵响应，。
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(ToSchema, Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RustupMatrixView {
     pub snapshot_id: i64,
@@ -170,7 +171,7 @@ pub struct RustupMatrixView {
 }
 
 /// 快照选择项响应，。
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(ToSchema, Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RustupSnapshotOptionsView {
     pub snapshot_id: i64,
@@ -182,7 +183,7 @@ pub struct RustupSnapshotOptionsView {
 }
 
 /// 快照删除响应，。
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(ToSchema, Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RustupSnapshotDeleteView {
     pub snapshot_id: i64,

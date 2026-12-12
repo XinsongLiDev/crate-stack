@@ -5,6 +5,7 @@
 
 use rsp_common::{AppError, ErrorCode};
 use serde::{Deserialize, Serialize};
+use utoipa::ToSchema;
 
 /// 默认失败切换策略。
 pub const DEFAULT_FAILOVER_POLICY: &str = "FIRST_SUCCESS";
@@ -119,7 +120,7 @@ pub struct RepositoryConfigRequest {
 }
 
 /// 仓库响应。
-#[derive(Debug, Clone, Serialize)]
+#[derive(ToSchema, Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RepositoryView {
     pub id: i64,
@@ -133,7 +134,7 @@ pub struct RepositoryView {
 }
 
 /// 代理仓库响应。
-#[derive(Debug, Clone, Serialize)]
+#[derive(ToSchema, Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProxyRepositoryView {
     pub id: i64,
@@ -163,7 +164,7 @@ pub struct ProxyRepositoryView {
 }
 
 /// 仓库代理绑定响应。
-#[derive(Debug, Clone, Serialize)]
+#[derive(ToSchema, Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProxyBindingView {
     pub id: i64,
@@ -178,7 +179,7 @@ pub struct ProxyBindingView {
 }
 
 /// 仓库配置响应。
-#[derive(Debug, Clone, Serialize)]
+#[derive(ToSchema, Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RepositoryConfigView {
     pub repository: RepositoryView,

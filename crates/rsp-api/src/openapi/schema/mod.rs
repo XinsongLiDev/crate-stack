@@ -1,102 +1,124 @@
 //! OpenAPI 组件 schema。
 //!
-//! 只为响应外壳与高频视图定义精确 schema；字段极多的内部结构用自由对象表示，
-//! 避免把 200 余个 DTO 全部改造成 `ToSchema`。
+//! 组件全部由各域 DTO 上的 `#[derive(ToSchema)]` 派生：字段、可选性与 `serde` 重命名
+//! 都直接来自结构体定义，代码是文档的唯一事实来源，不再维护一份手抄的字段清单。
+//! 本模块只负责把派生结果注册进 [`Components`]，并递归收集视图引用到的嵌套类型，
+//! 保证文档里不出现无法解析的 `$ref`。
 
+use utoipa::ToSchema;
 use utoipa::openapi::{Components, ComponentsBuilder, RefOr, Schema};
 
-use super::support::{
-    array, boolean, date_time, int64, integer, number, obj, object, page_of, reference, string,
+use crate::metrics::SystemMetricsView;
+use crate::routes::admin_role::PermissionView;
+use crate::routes::repository::RepositoryImportResponse;
+use crate::routes::system::{SystemLogFilesView, SystemLogTailView};
+use rsp_cargo::{
+    ArtifactImportResponse, CargoBundlePackTaskResult, CargoErrorResponse, CargoExportTaskResult,
+    CargoIndexRebuildResponse, CargoRepositoryImportSetResponse, CargoUserResponse,
+    ChunkUploadPartResponse, ChunkUploadSessionResponse, CrateVersionView, LocalScanConfigResponse,
+    LocalScanResponse,
+};
+use rsp_infra::MemorySnapshot;
+use rsp_platform::admin::{AdminRoleView, AdminSessionView, AdminUserView};
+use rsp_platform::artifact::ArtifactView;
+use rsp_platform::dashboard::DashboardView;
+use rsp_platform::environment::NetworkEnvironmentView;
+use rsp_platform::job::JobView;
+use rsp_platform::proxy::{
+    ProxyEndpointTestView, ProxyTestView, ProxyUpstreamDiscoveryView, ProxyUpstreamPresetView,
+};
+use rsp_platform::repository::{
+    ProxyBindingView, ProxyRepositoryView, RepositoryConfigView, RepositoryView,
+};
+use rsp_platform::storage_usage::StorageUsageView;
+use rsp_platform::webhook::{WebhookDeliveryView, WebhookEndpointView};
+use rsp_rustup::bundle::{
+    RustupExportPrecheck, RustupMultiVolumeUploadSessionResponse,
+    RustupRepositoryMultiVolumeExportResponse, RustupSnapshotImportResponse,
+    RustupVolumeChunkProgressResponse,
+};
+use rsp_rustup::{
+    RustupCatalogView, RustupChannelPointerView, RustupExportTaskResult, RustupGroupView,
+    RustupMatrixView, RustupPackageFileView, RustupPlatformView, RustupReleaseSyncView,
+    RustupReleaseVersionView, RustupSnapshotDeleteView, RustupSnapshotOptionsView,
+    RustupSnapshotView, RustupSyncTaskControlView, RustupSyncTaskFileCountsView,
+    RustupSyncTaskFileView, RustupSyncTaskLiveView, RustupSyncTaskView,
 };
 
 /// 构造全部组件。
+///
+/// 每个视图先把自己的嵌套类型收集进 `nested`，再注册自身；嵌套类型按名称去重，
+/// 因此同一类型被多个视图引用时只会出现一次。
 pub fn components() -> Components {
-    let builder = ComponentsBuilder::new()
-        .schema("CargoErrorResponse", cargo_error_response())
-        .schema("JobView", job_view())
-        .schema("RepositoryView", repository_view())
-        .schema("RepositoryConfigView", repository_config_view())
-        .schema("ProxyRepositoryView", proxy_repository_view())
-        .schema("ProxyBindingView", proxy_binding_view())
-        .schema("ProxyEndpointTestView", proxy_endpoint_test_view())
-        .schema("ProxyTestView", proxy_test_view())
-        .schema("ProxyUpstreamDiscoveryView", proxy_discovery_view())
-        .schema("ProxyUpstreamPresetView", proxy_preset_view())
-        .schema("AdminSessionView", admin_session_view())
-        .schema("AdminRoleView", admin_role_view())
-        .schema("AdminUserView", admin_user_view())
-        .schema("AdminPermissionView", admin_permission_view())
-        .schema("ArtifactView", artifact_view())
-        .schema("DashboardView", dashboard_view())
-        .schema("NetworkEnvironmentView", network_environment_view())
-        .schema("MemorySnapshot", memory_snapshot_view())
-        .schema("SystemMetricsView", system_metrics_view())
-        .schema("SystemLogFilesView", system_log_files_view())
-        .schema("SystemLogTailView", system_log_tail_view())
-        .schema("StorageUsageView", storage_usage_view())
-        .schema("CargoUserResponse", cargo_user_view())
-        .schema("CrateVersionView", crate_version_view())
-        .schema("CargoIndexRebuildResponse", cargo_rebuild_view())
-        .schema("ChunkUploadSessionResponse", chunk_session_view())
-        .schema("ChunkUploadPartResponse", chunk_part_view())
-        .schema("ArtifactImportResponse", artifact_import_view())
-        .schema("CargoRepositoryImportSetResponse", cargo_import_set_view())
-        .schema("RepositoryImportResponse", repository_import_view())
-        .schema("CargoExportTaskResult", cargo_export_result_view())
-        .schema("CargoBundlePackTaskResult", cargo_bundle_pack_view())
-        .schema("LocalScanConfigResponse", local_scan_config_view())
-        .schema("LocalScanResponse", local_scan_response_view())
-        .schema("RustupSnapshotView", rustup_snapshot_view())
-        .schema("RustupPackageFileView", rustup_package_file_view())
-        .schema("RustupMatrixView", rustup_matrix_view())
-        .schema("RustupSnapshotOptionsView", rustup_snapshot_options_view())
-        .schema("RustupGroupView", rustup_group_view())
-        .schema("RustupPlatformView", rustup_platform_view())
-        .schema("RustupCatalogView", rustup_catalog_view())
-        .schema("RustupSnapshotDeleteView", rustup_snapshot_delete_view())
-        .schema("RustupReleaseVersionView", rustup_release_view())
-        .schema("RustupReleaseSyncView", rustup_release_sync_view())
-        .schema("RustupChannelPointerView", rustup_channel_view())
-        .schema("RustupSyncTaskView", rustup_sync_task_view())
-        .schema("RustupSyncTaskFileView", rustup_sync_file_view())
-        .schema(
-            "RustupSyncTaskFileCountsView",
-            rustup_sync_file_counts_view(),
-        )
-        .schema("RustupSyncTaskLiveView", rustup_sync_live_view())
-        .schema("RustupSyncTaskControlView", rustup_sync_control_view())
-        .schema("RustupExportTaskResult", rustup_export_result_view())
-        .schema("RustupSnapshotImportResponse", rustup_import_view())
-        .schema(
-            "RustupMultiVolumeUploadSessionResponse",
-            rustup_upload_session_view(),
-        )
-        .schema(
-            "RustupVolumeChunkProgressResponse",
-            rustup_volume_chunk_progress_view(),
-        )
-        .schema(
-            "RustupRepositoryMultiVolumeExportResponse",
-            rustup_multivolume_export_view(),
-        )
-        .schema("RustupExportPrecheck", rustup_export_precheck_view())
-        .schema("WebhookEndpointView", webhook_endpoint_view())
-        .schema("WebhookDeliveryView", webhook_delivery_view());
-    builder.build()
+    let mut nested: Vec<(String, RefOr<Schema>)> = Vec::new();
+    let builder = ComponentsBuilder::new();
+    let builder = register::<CargoErrorResponse>(builder, &mut nested);
+    let builder = register::<JobView>(builder, &mut nested);
+    let builder = register::<RepositoryView>(builder, &mut nested);
+    let builder = register::<RepositoryConfigView>(builder, &mut nested);
+    let builder = register::<ProxyRepositoryView>(builder, &mut nested);
+    let builder = register::<ProxyBindingView>(builder, &mut nested);
+    let builder = register::<ProxyEndpointTestView>(builder, &mut nested);
+    let builder = register::<ProxyTestView>(builder, &mut nested);
+    let builder = register::<ProxyUpstreamDiscoveryView>(builder, &mut nested);
+    let builder = register::<ProxyUpstreamPresetView>(builder, &mut nested);
+    let builder = register::<AdminSessionView>(builder, &mut nested);
+    let builder = register::<AdminRoleView>(builder, &mut nested);
+    let builder = register::<AdminUserView>(builder, &mut nested);
+    // 权限目录条目只有内部结构体，靠 `#[schema(as = ...)]` 对外暴露稳定组件名。
+    let builder = register::<PermissionView>(builder, &mut nested);
+    let builder = register::<ArtifactView>(builder, &mut nested);
+    let builder = register::<DashboardView>(builder, &mut nested);
+    let builder = register::<NetworkEnvironmentView>(builder, &mut nested);
+    let builder = register::<MemorySnapshot>(builder, &mut nested);
+    let builder = register::<SystemMetricsView>(builder, &mut nested);
+    let builder = register::<SystemLogFilesView>(builder, &mut nested);
+    let builder = register::<SystemLogTailView>(builder, &mut nested);
+    let builder = register::<StorageUsageView>(builder, &mut nested);
+    let builder = register::<CargoUserResponse>(builder, &mut nested);
+    let builder = register::<CrateVersionView>(builder, &mut nested);
+    let builder = register::<CargoIndexRebuildResponse>(builder, &mut nested);
+    let builder = register::<ChunkUploadSessionResponse>(builder, &mut nested);
+    let builder = register::<ChunkUploadPartResponse>(builder, &mut nested);
+    let builder = register::<ArtifactImportResponse>(builder, &mut nested);
+    let builder = register::<CargoRepositoryImportSetResponse>(builder, &mut nested);
+    let builder = register::<RepositoryImportResponse>(builder, &mut nested);
+    let builder = register::<CargoExportTaskResult>(builder, &mut nested);
+    let builder = register::<CargoBundlePackTaskResult>(builder, &mut nested);
+    let builder = register::<LocalScanConfigResponse>(builder, &mut nested);
+    let builder = register::<LocalScanResponse>(builder, &mut nested);
+    let builder = register::<RustupSnapshotView>(builder, &mut nested);
+    let builder = register::<RustupPackageFileView>(builder, &mut nested);
+    let builder = register::<RustupMatrixView>(builder, &mut nested);
+    let builder = register::<RustupSnapshotOptionsView>(builder, &mut nested);
+    let builder = register::<RustupGroupView>(builder, &mut nested);
+    let builder = register::<RustupPlatformView>(builder, &mut nested);
+    let builder = register::<RustupCatalogView>(builder, &mut nested);
+    let builder = register::<RustupSnapshotDeleteView>(builder, &mut nested);
+    let builder = register::<RustupReleaseVersionView>(builder, &mut nested);
+    let builder = register::<RustupReleaseSyncView>(builder, &mut nested);
+    let builder = register::<RustupChannelPointerView>(builder, &mut nested);
+    let builder = register::<RustupSyncTaskView>(builder, &mut nested);
+    let builder = register::<RustupSyncTaskFileView>(builder, &mut nested);
+    let builder = register::<RustupSyncTaskFileCountsView>(builder, &mut nested);
+    let builder = register::<RustupSyncTaskLiveView>(builder, &mut nested);
+    let builder = register::<RustupSyncTaskControlView>(builder, &mut nested);
+    let builder = register::<RustupExportTaskResult>(builder, &mut nested);
+    let builder = register::<RustupSnapshotImportResponse>(builder, &mut nested);
+    let builder = register::<RustupMultiVolumeUploadSessionResponse>(builder, &mut nested);
+    let builder = register::<RustupVolumeChunkProgressResponse>(builder, &mut nested);
+    let builder = register::<RustupRepositoryMultiVolumeExportResponse>(builder, &mut nested);
+    let builder = register::<RustupExportPrecheck>(builder, &mut nested);
+    let builder = register::<WebhookEndpointView>(builder, &mut nested);
+    let builder = register::<WebhookDeliveryView>(builder, &mut nested);
+    builder.schemas_from_iter(nested).build()
 }
 
-mod admin;
-mod cargo;
-mod common;
-mod proxy;
-mod rustup;
-mod system;
-mod webhook;
-
-use admin::*;
-use cargo::*;
-use common::*;
-use proxy::*;
-use rustup::*;
-use system::*;
-use webhook::*;
+/// 注册一个视图，同时收集它引用到的嵌套类型。
+fn register<T: ToSchema>(
+    builder: ComponentsBuilder,
+    nested: &mut Vec<(String, RefOr<Schema>)>,
+) -> ComponentsBuilder {
+    T::schemas(nested);
+    builder.schema_from::<T>()
+}

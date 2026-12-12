@@ -15,6 +15,7 @@ use sea_orm::{
     QueryOrder, Set,
 };
 use serde::{Deserialize, Serialize};
+use utoipa::ToSchema;
 
 /// 角色编码最小长度。
 const CODE_MIN_LEN: usize = 2;
@@ -26,7 +27,7 @@ const NAME_MAX_LEN: usize = 64;
 const DESCRIPTION_MAX_LEN: usize = 512;
 
 /// 角色视图。
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(ToSchema, Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AdminRoleView {
     /// 主键。

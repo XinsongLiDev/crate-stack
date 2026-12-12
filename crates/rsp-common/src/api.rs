@@ -4,6 +4,7 @@
 //! 失败时 `code` 取稳定错误码，`data` 省略。
 
 use serde::Serialize;
+use utoipa::ToSchema;
 
 /// 成功响应的固定错误码。
 pub const CODE_OK: &str = "OK";
@@ -59,7 +60,7 @@ impl<T> ApiResult<T> {
 }
 
 /// 分页响应体，`page` 从 1 开始。
-#[derive(Debug, Clone, Serialize)]
+#[derive(ToSchema, Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PageResult<T> {
     pub items: Vec<T>,

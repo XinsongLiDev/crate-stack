@@ -10,6 +10,7 @@
 
 use serde::Serialize;
 use sysinfo::{CpuRefreshKind, Disks, MemoryRefreshKind, RefreshKind, System};
+use utoipa::ToSchema;
 
 /// 平台标识，便于诊断时识别数据来源。
 pub const PLATFORM: &str = std::env::consts::OS;
@@ -37,7 +38,7 @@ pub struct HostMetrics {
 }
 
 /// 主机静态信息，采集一次后随采样复用。
-#[derive(Debug, Clone, Default, Serialize)]
+#[derive(ToSchema, Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HostInfo {
     /// 主机名。
@@ -59,7 +60,7 @@ pub struct HostInfo {
 }
 
 /// CPU 使用率，按 sysinfo 口径为 0..100 的百分比。
-#[derive(Debug, Clone, Default, Serialize)]
+#[derive(ToSchema, Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CpuMetrics {
     /// 全部核心的平均使用率。
@@ -69,7 +70,7 @@ pub struct CpuMetrics {
 }
 
 /// 整机内存指标，单位字节。
-#[derive(Debug, Clone, Default, Serialize)]
+#[derive(ToSchema, Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HostMemoryMetrics {
     /// 物理内存总量。
@@ -85,7 +86,7 @@ pub struct HostMemoryMetrics {
 }
 
 /// 系统负载均值，1 / 5 / 15 分钟。
-#[derive(Debug, Clone, Copy, Default, Serialize)]
+#[derive(ToSchema, Debug, Clone, Copy, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LoadMetrics {
     /// 1 分钟平均负载。
@@ -97,7 +98,7 @@ pub struct LoadMetrics {
 }
 
 /// 单个磁盘的容量指标，单位字节。
-#[derive(Debug, Clone, Default, Serialize)]
+#[derive(ToSchema, Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DiskMetrics {
     /// 设备名。

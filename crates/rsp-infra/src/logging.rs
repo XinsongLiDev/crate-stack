@@ -24,6 +24,7 @@ use tracing_subscriber::field::MakeVisitor;
 use tracing_subscriber::fmt::format::{DefaultFields, DefaultVisitor, Writer};
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
+use utoipa::ToSchema;
 
 /// 按配置时区格式化日志时间戳。
 #[derive(Clone)]
@@ -454,7 +455,7 @@ pub fn maintain(
 }
 
 /// 日志文件条目，供「运行日志」接口列出。
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[derive(ToSchema, Debug, Clone, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LogFileEntry {
     /// 文件名，形如 `rsp-2026-12-07.log`。

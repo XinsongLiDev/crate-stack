@@ -21,6 +21,7 @@ use crate::openapi::support::{
     boolean, date_time, int64, obj, ok, op, path_id, query_param, reference, string, with_ok,
 };
 use crate::state::AppState;
+use utoipa::ToSchema;
 
 /// 组装系统域路由。
 pub fn routes() -> DocumentedRoutes {
@@ -280,7 +281,7 @@ async fn memory(State(state): State<Arc<AppState>>) -> Json<ApiResult<MemorySnap
 }
 
 /// 日志文件清单响应体。
-#[derive(Debug, Clone, serde::Serialize)]
+#[derive(ToSchema, Debug, Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SystemLogFilesView {
     /// 日志目录路径。
@@ -290,7 +291,7 @@ pub struct SystemLogFilesView {
 }
 
 /// 日志尾部响应体。
-#[derive(Debug, Clone, serde::Serialize)]
+#[derive(ToSchema, Debug, Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SystemLogTailView {
     /// 日志文件名。

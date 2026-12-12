@@ -20,6 +20,7 @@ use crate::client_manifest::{ensure_checksum_async, materialize_async, resolve_d
 use crate::digest::sha256_file;
 use crate::path::{ManifestIdentity, manifest_file_name, normalize_version, parse_identity};
 use crate::registry::{PACKAGE_FILE_STATUS_DOWNLOADED, SNAPSHOT_STATUS_SUCCESS};
+use utoipa::ToSchema;
 
 /// 支持的滚动 channel。
 pub const SUPPORTED_CHANNELS: [&str; 3] = ["stable", "beta", "nightly"];
@@ -43,7 +44,7 @@ pub struct PromoteRustupChannelRequest {
 }
 
 /// channel 指针视图，。
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(ToSchema, Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RustupChannelPointerView {
     pub id: i64,

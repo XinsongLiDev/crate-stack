@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
 use super::role::AdminRoleService;
+use utoipa::ToSchema;
 
 /// 用户名最小长度。
 const USERNAME_MIN_LEN: usize = 3;
@@ -34,7 +35,7 @@ const DESCRIPTION_MAX_LEN: usize = 512;
 const MIN_SUPER_ADMINS: u64 = 1;
 
 /// 用户视图。
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(ToSchema, Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AdminUserView {
     /// 主键。

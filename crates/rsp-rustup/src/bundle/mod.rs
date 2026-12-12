@@ -10,6 +10,7 @@ use sha2::{Digest, Sha256};
 use rsp_common::{AppError, ErrorCode};
 
 use crate::path::normalize_version;
+use utoipa::ToSchema;
 
 pub mod exporter;
 pub mod groups;
@@ -135,7 +136,7 @@ pub struct RustupRepositoryImportSelection {
 }
 
 /// 单版本发布链选择。
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(ToSchema, Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", default, deny_unknown_fields)]
 pub struct RustupVersionChainSelection {
     /// 精确 Rust 版本。
@@ -414,7 +415,7 @@ pub struct RustupRepositoryCacheFile {
 }
 
 /// 快照导入结果。
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(ToSchema, Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct RustupSnapshotImportResponse {
     /// 快照 ID。
@@ -439,7 +440,7 @@ pub struct RustupSnapshotImportResponse {
 }
 
 /// 多卷导出结果。
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(ToSchema, Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct RustupRepositoryMultiVolumeExportResponse {
     /// 清单相对路径。
@@ -475,7 +476,7 @@ pub struct RustupMultiVolumeUploadSessionRequest {
 }
 
 /// 多卷上传会话响应。
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(ToSchema, Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct RustupMultiVolumeUploadSessionResponse {
     /// 上传会话 ID。
@@ -485,7 +486,7 @@ pub struct RustupMultiVolumeUploadSessionResponse {
 }
 
 /// 单个分卷的分片上传进度。
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(ToSchema, Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct RustupVolumeChunkProgressResponse {
     /// 已落盘的分片索引，升序去重，供断点续传跳过。

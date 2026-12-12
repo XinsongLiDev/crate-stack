@@ -59,10 +59,11 @@ async fn openapi_document_exposes_all_paths() {
     let schemas = body["components"]["schemas"]
         .as_object()
         .expect("components.schemas 必须是对象");
-    // 与 docs/protocols/api.md 声明的 58 个组件 schema 一致。
+    // 与 docs/protocols/api.md 声明的 80 个组件 schema 一致：
+    // 58 个对外视图 + 22 个被视图引用的嵌套结构。
     assert_eq!(
         schemas.len(),
-        58,
+        80,
         "schema 数量与文档不一致：{}",
         schemas.len()
     );

@@ -1,6 +1,6 @@
 # ADR 0008：任务编排、OpenAPI 组件与测试基建的取舍
 
-本文档回答什么：为什么本地扫描与分片上传**不**迁到 `JobTaskHandler` 骨架、为什么**不**引入 `#[derive(ToSchema)]`、为什么**不**设 benchmark、为什么保留若干进程级单例，以及为什么依赖里仍有重复版本。
+本文档回答什么：为什么本地扫描与分片上传**不**迁到 `JobTaskHandler` 骨架、为什么 OpenAPI 组件改为 `#[derive(ToSchema)]` 派生（以及此前为何手写）、为什么**不**设 benchmark、为什么保留若干进程级单例，以及为什么依赖里仍有重复版本。
 
 - 状态：已接受
 - 日期：2026-12-12
@@ -14,7 +14,7 @@
 - 抽出任务骨架 `crates/rsp-platform/src/job/task.rs`（`JobTaskHandler` + 自由函数），Cargo 散装 crate 导入、仓库包打包、Cargo 仓库导出、rustup 导出四个任务服务改为实现该契约。
 - 拆分 11 个超过 1200 行的文件（含 `rsp-config` 的 `model`/`loader`、`rsp-cargo` 的 `import`/`bundle`/`chunk_upload`/`local_scan`、`rsp-rustup` 的 `bundle` 三个子模块、`rsp-api` 的 `routes/cargo` 与 `openapi/schema`）。
 - 前端按域拆分 `web/src/api/types.ts`，两个导入导出页抽 composable（1437 → 565 行、1148 → 484 行）。
-- 修正 OpenAPI 组件引用，使 58 个组件全部可从 `paths` 沿 `$ref` 到达，并新增可达性测试。
+- 修正 OpenAPI 组件引用，使全部组件都能从 `paths` 沿 `$ref` 到达，并新增可达性测试。
 - 新增性质测试（`crates/*/tests/properties.rs` 共 32 个用例）。
 
 整改过程中出现若干「看起来该做、实际不该做」的项，反复评估会浪费后续迭代时间，因此记录结论。
@@ -30,9 +30,24 @@
 
 强行统一需要给骨架加「是否允许启动」「成功判定」「额外副作用」三类钩子，骨架会变成参数化的分支集合，可读性反而下降。**结论**：这两个任务保持手写生命周期，骨架只承载纯 `job` 驱动的任务。
 
-### 2. 不引入 `#[derive(ToSchema)]`
+### 2. OpenAPI 组件改为 `#[derive(ToSchema)]` 派生（2026-12-12 修订）
 
-见 [../protocols/api.md](../protocols/api.md) 的「OpenAPI 文档」一节：视图 DTO 超过 200 个，大量是内部中间结构；手写 schema 让对外契约独立成层，DTO 重构不会静默改变文档。**替代方案**是可达性测试 `crates/rsp-api/tests/openapi.rs` 的 `openapi_schemas_are_reachable_from_paths`，它保证「注册了就一定被引用」，同时不把契约绑到 DTO 派生上。
+**原决策**：手写 schema，理由是「视图 DTO 超过 200 个、大量是内部中间结构，手写让对外契约独立成层，
+DTO 重构不会静默改变文档」。
+
+**修订理由**：手写清单在实践中是纯负担——每加一个字段要在两处改，漏改只能等
+`openapi_references_are_resolvable` 或人工比对文档才发现；58 个 schema 的字段名、可选性、
+必填列表全靠人工与 `serde` 属性保持一致，已经出现过漂移。DTO 的 `#[serde(rename_all = "camelCase")]`
+本身就是对外契约声明，再抄一份不产生额外约束，只产生额外维护成本。
+
+**现决策**：被文档引用的 DTO 一律 `#[derive(ToSchema)]`，`crates/rsp-api/src/openapi/schema/mod.rs`
+只用 `schema_from::<T>()` 注册，嵌套类型由 `T::schemas()` 递归收集。当前组件数 80
+（58 个对外视图 + 22 个被引用的嵌套结构）。「独立成层」的诉求改由测试承担：
+`openapi_schemas_are_reachable_from_paths` 保证注册的组件都被引用，
+`openapi_document_exposes_all_paths` 固定路径数与组件数，任何契约变更都会显式失败。
+
+**代价**：DTO 加字段即等于改文档，需要靠 code review 判断该字段是否该对外暴露；
+不需要对外暴露的中间结构**不加**派生即可，这一点与原决策的效果一致。
 
 ### 3. 不设 benchmark 目标
 
@@ -69,6 +84,7 @@
 ## 后果
 
 - 正：后续迭代不必重新论证上述五项，避免反复试错；骨架保持单一职责，不为个别任务开分支。
+- 正：OpenAPI 组件由 DTO 派生，新增字段只改一处，契约变更会由集成测试显式暴露。
 - 正：进程级单例的保留理由有据可查，新人不会误把它们当作待清理的技术债。
 - 负：本地扫描与分片上传的生命周期仍与骨架并行存在两套写法，改动进度语义时需同时看两处。
 

@@ -11,6 +11,7 @@ use sea_orm::{
 use serde::Serialize;
 
 use crate::storage_usage::SnapshotCache;
+use utoipa::ToSchema;
 
 /// Cargo crate 制品类型 code。
 const ARTIFACT_KIND_CARGO_CRATE: i32 = 1;
@@ -18,7 +19,7 @@ const ARTIFACT_KIND_CARGO_CRATE: i32 = 1;
 const ARTIFACT_KIND_RUSTUP_FILE: i32 = 2;
 
 /// 控制台概览响应。
-#[derive(Debug, Clone, Serialize)]
+#[derive(ToSchema, Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DashboardView {
     /// Cargo crate 制品数量。

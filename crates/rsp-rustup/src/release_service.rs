@@ -24,6 +24,7 @@ use sea_orm::{
     PaginatorTrait, QueryFilter, QueryOrder, Set, TransactionTrait,
 };
 use serde::{Deserialize, Serialize};
+use utoipa::ToSchema;
 
 /// 官方发布公告页同步来源标记。
 pub const SOURCE_OFFICIAL_RELEASES: &str = "rust-blog-releases";
@@ -81,7 +82,7 @@ struct BundledReleaseVersion {
 }
 
 /// 发布版本视图，。
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(ToSchema, Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RustupReleaseVersionView {
     pub id: i64,
@@ -111,7 +112,7 @@ impl RustupReleaseVersionView {
 }
 
 /// 版本目录同步结果，。
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(ToSchema, Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RustupReleaseSyncView {
     pub imported: i32,

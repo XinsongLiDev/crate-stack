@@ -134,7 +134,7 @@ pub struct ChunkUploadSessionManifest {
 }
 
 /// 分片上传会话视图。
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(ToSchema, Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct ChunkUploadSessionResponse {
     /// 会话 ID。
@@ -161,7 +161,7 @@ pub struct ChunkUploadSessionResponse {
 }
 
 /// 分片上传结果。
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(ToSchema, Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct ChunkUploadPartResponse {
     /// 会话 ID。
@@ -627,6 +627,7 @@ pub(crate) fn import_progress_reporter(
 mod storage;
 
 use storage::*;
+use utoipa::ToSchema;
 
 #[cfg(test)]
 mod tests {

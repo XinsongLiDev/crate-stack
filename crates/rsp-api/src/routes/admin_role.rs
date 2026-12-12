@@ -205,9 +205,13 @@ async fn permissions(State(_state): State<Arc<AppState>>) -> Json<ApiResult<Vec<
 }
 
 /// 权限目录条目。
-#[derive(Debug, Clone, serde::Serialize)]
+///
+/// 结构体名称是内部实现细节，对外组件名由 `#[schema(as = AdminPermissionView)]` 固定，
+/// 避免重命名内部类型时悄悄改掉 OpenAPI 组件名。
+#[derive(utoipa::ToSchema, Debug, Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
-struct PermissionView {
+#[schema(as = AdminPermissionView)]
+pub(crate) struct PermissionView {
     /// 权限 int code。
     code: i32,
     /// 稳定名称。

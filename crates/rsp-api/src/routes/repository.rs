@@ -36,6 +36,7 @@ use crate::openapi::support::{
 };
 use crate::routes::cargo_repository::bundle_response;
 use crate::state::AppState;
+use utoipa::ToSchema;
 
 /// 一次性导入临时目录。
 const IMPORT_TEMP_DIRECTORY: &str = "tmp/repository-import";
@@ -325,7 +326,7 @@ pub struct RepositoryExportQuery {
 }
 
 /// 仓库级导入结果，。
-#[derive(Debug, Clone, Serialize)]
+#[derive(ToSchema, Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RepositoryImportResponse {
     /// 仓库类型稳定 code。

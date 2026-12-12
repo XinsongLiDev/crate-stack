@@ -2579,6 +2579,7 @@ dependencies = [
  "toml",
  "tracing",
  "url",
+ "utoipa",
  "uuid",
  "zip 2.6.1",
 ]
@@ -2590,6 +2591,7 @@ dependencies = [
  "chrono",
  "serde",
  "serde_json",
+ "utoipa",
 ]
 
 [[package]]
@@ -2626,6 +2628,7 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "utoipa",
  "walkdir",
  "windows-sys 0.61.2",
 ]
@@ -2656,6 +2659,7 @@ dependencies = [
  "toml",
  "tracing",
  "url",
+ "utoipa",
 ]
 
 [[package]]
@@ -2680,6 +2684,7 @@ dependencies = [
  "toml",
  "tracing",
  "url",
+ "utoipa",
  "uuid",
  "zstd",
 ]

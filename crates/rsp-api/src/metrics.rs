@@ -19,6 +19,7 @@ use rsp_infra::metrics::{
 };
 use serde::Serialize;
 use tower::{Layer, Service};
+use utoipa::ToSchema;
 
 /// 请求指标滚动窗口长度（秒）。
 pub const WINDOW_SECONDS: u64 = 60;
@@ -71,7 +72,7 @@ impl Window {
 }
 
 /// 请求指标快照。
-#[derive(Debug, Clone, Serialize)]
+#[derive(ToSchema, Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RequestMetrics {
     /// 滚动窗口长度（秒）。
@@ -103,7 +104,7 @@ pub struct RequestMetrics {
 }
 
 /// 系统指标响应体：主机资源 + 请求指标。
-#[derive(Debug, Clone, Serialize)]
+#[derive(ToSchema, Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SystemMetricsView {
     /// 主机指标是否可用（sysinfo 初始化或采集失败时为 false）。

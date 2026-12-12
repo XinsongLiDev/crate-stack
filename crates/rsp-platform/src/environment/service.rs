@@ -16,6 +16,7 @@ use crate::proxy::support::{
 use crate::proxy::{ProxyEndpointKind, ProxyProtocolType};
 
 use super::cache::{ProbeCache, shared};
+use utoipa::ToSchema;
 
 /// 探测单个上游的兜底超时，配置未给出正数时使用，单位毫秒。
 const DEFAULT_PROBE_TIMEOUT_MS: u64 = 5_000;
@@ -49,7 +50,7 @@ impl NetworkEnvironment {
 }
 
 /// 网络环境与部署能力响应。
-#[derive(Debug, Clone, Serialize)]
+#[derive(ToSchema, Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NetworkEnvironmentView {
     /// 部署模式稳定 code。

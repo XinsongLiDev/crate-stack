@@ -12,6 +12,7 @@ rsp-common.workspace = true
 rsp-config.workspace = true
 rsp-infra.workspace = true
 serde.workspace = true
+utoipa.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 tracing.workspace = true

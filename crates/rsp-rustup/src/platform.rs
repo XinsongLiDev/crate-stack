@@ -6,6 +6,7 @@
 //! 未知形态一律兜底而不报错，保证新增平台不会让目录端点失败。
 
 use serde::{Deserialize, Serialize};
+use utoipa::ToSchema;
 
 /// 无 ABI 后缀时使用的环境名。
 pub const DEFAULT_ENVIRONMENT: &str = "default";
@@ -147,7 +148,7 @@ pub fn merge_rustup_init_triples(requested: &[String], discovered: &[String]) ->
 }
 
 /// 单个目标平台的三维拆解。
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(ToSchema, Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct RustupPlatformView {
     /// 完整 triple。

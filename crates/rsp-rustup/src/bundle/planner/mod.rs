@@ -467,7 +467,7 @@ pub fn resolve_export_mode(mode: Option<i32>) -> Result<i32, AppError> {
 }
 
 /// 导出预检结果：只统计体积与数量，不产生制品。
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(ToSchema, Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct RustupExportPrecheck {
     /// 参与导出的快照数量。
@@ -507,6 +507,7 @@ struct PackageFileStats {
 mod helpers;
 
 use helpers::*;
+use utoipa::ToSchema;
 #[cfg(test)]
 mod tests {
     use super::*;

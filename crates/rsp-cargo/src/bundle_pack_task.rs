@@ -23,6 +23,7 @@ use rsp_platform::job::{JobQueue, JobType, JobView};
 use crate::bundle::{CargoRepositoryExportService, PackedBundle};
 use crate::export_task::ExportFile;
 use crate::registry::normalize_registry_code;
+use utoipa::ToSchema;
 
 /// 日志与提示语里的任务名称。
 const TASK_LABEL: &str = "Cargo 仓库包打包";
@@ -55,7 +56,7 @@ impl BundlePackTaskRequest {
 }
 
 /// 任务结果体，写入 `job.result_json`。
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(ToSchema, Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CargoBundlePackTaskResult {
     /// 产物相对存储根的路径。

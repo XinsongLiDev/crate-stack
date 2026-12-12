@@ -4,6 +4,7 @@
 //! 禁止套用统一响应包装。空值字段不序列化，等价 Jackson `NON_NULL`。
 
 use serde::{Deserialize, Serialize};
+use utoipa::ToSchema;
 
 /// `GET /api/cargo/{registry}/config.json` 响应。
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -18,13 +19,13 @@ pub struct CargoRegistryConfigView {
 }
 
 /// Cargo 错误响应：`{"errors":[{"detail":"..."}]}`。
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(ToSchema, Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct CargoErrorResponse {
     pub errors: Vec<CargoErrorDetail>,
 }
 
 /// 单条 Cargo 错误明细。
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(ToSchema, Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct CargoErrorDetail {
     pub detail: String,
 }
@@ -200,7 +201,7 @@ pub struct CargoOwnerMutationRequest {
 /// Cargo 用户响应。
 ///
 /// 字段命名与既有 本仓库 `CargoUserResponse` 一致，统一 camelCase。
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(ToSchema, Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct CargoUserResponse {
     /// 用户 ID。

@@ -5,11 +5,12 @@
 //! 通过 GetProcessMemoryInfo 读取 WorkingSetSize/PagefileUsage/PeakWorkingSetSize。
 //! 其他平台返回 available = false 且各字段为 None。
 
+use utoipa::ToSchema;
 /// 平台标识，便于诊断时识别数据来源。
 pub const PLATFORM: &str = std::env::consts::OS;
 
 /// 进程内存快照。
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[derive(ToSchema, Debug, Clone, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MemorySnapshot {
     /// 是否能读取到内存指标（平台不支持或采集失败时为 false）。

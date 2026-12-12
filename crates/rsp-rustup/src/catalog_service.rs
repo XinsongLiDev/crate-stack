@@ -13,9 +13,10 @@ use serde::{Deserialize, Serialize};
 use crate::bundle::{ARCHIVE_FORMATS, COMPONENT_GROUPS, MATRIX_WILDCARD, PLATFORM_GROUPS};
 use crate::path::ROLLING_CHANNELS;
 use crate::platform::{RustupPlatformView, platform_views};
+use utoipa::ToSchema;
 
 /// 分组视图：稳定名称、展示名与组内取值。
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(ToSchema, Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RustupGroupView {
     /// 协议中的稳定名称。
@@ -27,7 +28,7 @@ pub struct RustupGroupView {
 }
 
 /// rustup 候选值目录。
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(ToSchema, Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RustupCatalogView {
     /// 可用 host triple，已剔除通配符 `*`。

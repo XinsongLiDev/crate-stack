@@ -22,6 +22,7 @@ use crate::bundle::{
     file_digest, is_valid_version_source, normalize_optional,
 };
 use crate::registry::{DEFAULT_REGISTRY_CODE, normalize_registry_code};
+use utoipa::ToSchema;
 
 /// 单个任务允许的 registry 数量上限。
 pub const MAX_REGISTRY_COUNT: usize = 50;
@@ -85,7 +86,7 @@ pub struct NormalizedCargoExportRequest {
 }
 
 /// 导出任务产物描述。
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(ToSchema, Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct CargoExportArtifact {
     /// 产物类型 code，1 registry zip，2 集合 manifest。
@@ -103,7 +104,7 @@ pub struct CargoExportArtifact {
 }
 
 /// 导出任务结果，写入 `job.result_json`。
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(ToSchema, Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct CargoExportTaskResult {
     /// 主产物相对路径。
