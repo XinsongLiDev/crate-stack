@@ -10,16 +10,26 @@ pub(super) fn io_error(error: std::io::Error) -> AppError {
     AppError::new(ErrorCode::InternalError).with_source(error)
 }
 
+/// tar 解包时给卷文件套的读缓冲大小。
+///
+/// tar 以 512 字节为单位读块头，直接读裸文件等于每块一次系统调用；
+/// 1 MiB 缓冲把整卷顺序读的调用次数压到千分之一量级。
+const ARCHIVE_BUFFER_SIZE: usize = 1024 * 1024;
+
 pub(super) fn open_archive(path: &Path) -> Result<tar::Archive<ReadSeek>, AppError> {
     let file = std::fs::File::open(path).map_err(|error| {
         AppError::new(ErrorCode::RustupRepositoryV2VolumeNotFound).with_source(error)
     })?;
-    Ok(tar::Archive::new(ReadSeek { inner: file }))
+    Ok(tar::Archive::new(ReadSeek {
+        inner: std::io::BufReader::with_capacity(ARCHIVE_BUFFER_SIZE, file),
+    }))
 }
 
 /// 同时实现 `Read` 与 `Seek` 的文件包装，满足 tar 解包要求。
+///
+/// `BufReader` 的 `Seek` 实现会丢弃缓冲后定位，语义与裸文件一致。
 pub struct ReadSeek {
-    inner: std::fs::File,
+    inner: std::io::BufReader<std::fs::File>,
 }
 
 impl Read for ReadSeek {
