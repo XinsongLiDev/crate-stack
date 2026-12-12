@@ -113,18 +113,21 @@ impl ProxyDownloadConcurrencyLimiter {
     }
 }
 
-/// 进程级限流器：为进程级单例，首次使用时按配置初始化。
-pub fn global_limiter(config: &Config) -> &'static ProxyDownloadConcurrencyLimiter {
-    static GLOBAL: OnceLock<ProxyDownloadConcurrencyLimiter> = OnceLock::new();
-    GLOBAL.get_or_init(|| ProxyDownloadConcurrencyLimiter::from_config(config))
+/// 进程级限流器的共享句柄。
+///
+/// 进程内只允许存在一个实例：并发名额是全局资源，两套限流器会让实际并发上限
+/// 翻倍。此前 `global_limiter` 与 `global_limiter_arc` 各持一个 `OnceLock`，
+/// 恰好构成了这种重复，现已合并为同一个单元格。
+pub fn global_limiter_arc(config: &Config) -> Arc<ProxyDownloadConcurrencyLimiter> {
+    static GLOBAL: OnceLock<Arc<ProxyDownloadConcurrencyLimiter>> = OnceLock::new();
+    Arc::clone(
+        GLOBAL.get_or_init(|| Arc::new(ProxyDownloadConcurrencyLimiter::from_config(config))),
+    )
 }
 
-/// 进程级限流器的共享句柄。
-pub fn global_limiter_arc(config: &Config) -> Arc<ProxyDownloadConcurrencyLimiter> {
-    static GLOBAL_ARC: OnceLock<Arc<ProxyDownloadConcurrencyLimiter>> = OnceLock::new();
-    Arc::clone(
-        GLOBAL_ARC.get_or_init(|| Arc::new(ProxyDownloadConcurrencyLimiter::from_config(config))),
-    )
+/// 进程级限流器的借用形式，供无需持有所有权的调用方使用。
+pub fn global_limiter(config: &Config) -> Arc<ProxyDownloadConcurrencyLimiter> {
+    global_limiter_arc(config)
 }
 
 /// 端点键：优先代理仓库 ID，其次代理编码，最后上游地址。
