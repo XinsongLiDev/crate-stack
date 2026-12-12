@@ -42,9 +42,9 @@ pub use manifest::{
 pub use path::{
     CLIENT_MANIFEST_DIRECTORY, DIST_CACHE_ROOT, ManifestIdentity, ROLLING_CHANNELS,
     UPDATE_CACHE_ROOT, dist_cache_path, dist_request_path, dist_upstream_path, identity_from_path,
-    is_rolling_channel, manifest_file_name, manifest_path_for, normalize_identity,
-    normalize_manifest_path, normalize_proxy_path, normalize_version, parse_identity,
-    strip_dist_prefix, upstream_ends_with_dist,
+    is_rolling_channel, is_v1_manifest_path, manifest_file_name, manifest_path_for,
+    normalize_identity, normalize_manifest_path, normalize_proxy_path, normalize_version,
+    parse_identity, strip_dist_prefix, upstream_ends_with_dist,
 };
 pub use platform::{DEFAULT_ENVIRONMENT, RustupPlatformView, parse_platform, platform_views};
 pub use proxy::{

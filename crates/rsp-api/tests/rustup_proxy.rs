@@ -17,8 +17,10 @@ use axum::routing::get;
 use axum::{Router, response::IntoResponse};
 use axum_test::TestServer;
 use rsp_api::AppState;
-use rsp_infra::entity::{proxy_repository, repository, repository_proxy_binding};
-use sea_orm::{ActiveModelTrait, DatabaseConnection, Set};
+use rsp_infra::entity::{
+    proxy_cache_entry, proxy_repository, repository, repository_proxy_binding,
+};
+use sea_orm::{ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, Set};
 use sha2::Digest;
 
 /// 准备集成测试环境。
@@ -372,4 +374,66 @@ async fn cold_start_dist_file_rejects_sidecar_mismatch() {
         .await;
     response.assert_status(axum::http::StatusCode::BAD_GATEWAY);
     assert_eq!(response.json::<serde_json::Value>()["code"], "50201");
+}
+
+/// v1 清单（无 `.toml` 后缀）必须按 manifest 命名空间缓存，而不是不可变制品缓存。
+#[tokio::test]
+async fn v1_manifest_is_cached_as_manifest_namespace() {
+    let Some((state, database)) = prepare().await else {
+        return;
+    };
+    let body = b"rust-1.16.0-x86_64-unknown-linux-gnu.tar.gz\n".to_vec();
+    let upstream_body = body.clone();
+    let root = upstream(move |path| {
+        if path == "dist/channel-rust-stable" {
+            (200, upstream_body.clone())
+        } else {
+            (404, Vec::new())
+        }
+    })
+    .await;
+    seed_rustup_proxy(&database, "rust-lang-static", Some(&root), None).await;
+
+    let response = server(state)
+        .get("/api/rustup/dist/channel-rust-stable")
+        .await;
+    response.assert_status_ok();
+    assert_eq!(response.as_bytes().as_ref(), body.as_slice());
+
+    // namespace 6 是 RustupManifest（带 TTL），4 是 RustupDist（永久缓存）。
+    let entry = proxy_cache_entry::Entity::find()
+        .filter(proxy_cache_entry::Column::CacheKey.contains("channel-rust-stable"))
+        .one(&database)
+        .await
+        .expect("查询缓存条目失败")
+        .expect("v1 清单未写入代理缓存");
+    assert_eq!(entry.namespace, 6);
+}
+
+/// v1 清单的 `.sha256` 侧车同样按 manifest 命名空间缓存并返回单行校验文本。
+#[tokio::test]
+async fn v1_manifest_checksum_is_materialized() {
+    let Some((state, database)) = prepare().await else {
+        return;
+    };
+    let body = b"rust-1.16.0-x86_64-unknown-linux-gnu.tar.gz\n".to_vec();
+    let expected_hash = hex::encode(sha2::Sha256::digest(&body));
+    let root = upstream(move |path| {
+        if path == "dist/channel-rust-stable" {
+            (200, body.clone())
+        } else {
+            (404, Vec::new())
+        }
+    })
+    .await;
+    seed_rustup_proxy(&database, "rust-lang-static", Some(&root), None).await;
+
+    let response = server(state)
+        .get("/api/rustup/dist/channel-rust-stable.sha256")
+        .await;
+    response.assert_status_ok();
+    assert_eq!(
+        response.text(),
+        format!("{expected_hash}  channel-rust-stable\n")
+    );
 }
