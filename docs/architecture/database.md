@@ -147,3 +147,20 @@ cargo test --workspace
 - `crates/rsp-api/tests/sqlite_backend.rs`：SQLite 后端启动应用，覆盖健康检查、仓库 CRUD、仪表盘统计、
   Cargo 检索计数与 rustup channel 提升（`FOR UPDATE` 降级路径）。
 - PostgreSQL 回归：`RSP_MIGRATIONS_DIR=$PWD/migrations cargo test --workspace` 必须保持全绿。
+
+### 测试 schema 的创建与清理
+
+每个集成测试用例独占一个 schema，名形如 `rsp_<域>_it_<pid>_<序号>`，统一由
+`rsp_infra::testing::create_schema` 创建：
+
+- 建 schema 前先 `DROP SCHEMA IF EXISTS ... CASCADE`，保证用例从空库开始；
+- 建完即登记到进程级待清理清单，并由 `libc::atexit` 注册的退出钩子在测试进程结束时
+  统一 `DROP SCHEMA ... CASCADE`——用例 panic、断言失败、提前 return 都不会把 schema 留在库里；
+- 进程首次建 schema 时还会扫描 `pg_namespace` 中形如 `rsp_*_it_<pid>_<序号>` 的历史残留，
+  只删除「创建者进程已不存在」的那些（`kill(pid, 0)` 返回 `ESRCH`），避免上次被
+  `kill -9` 打断的运行永久堆积；仍存活的进程（含其他并发测试进程）一律跳过；
+- 需要提前释放时调用 `rsp_infra::testing::drop_schema`；
+- 服务端不建 schema：`rsp_infra::connect` 对 PostgreSQL 固定 `search_path=public`。
+
+`crates/rsp-infra/examples/schema_verify.rs` 走同一套生命周期：schema 名 `rsp_verify_<pid>_0`，
+校验成功与失败都会删除。

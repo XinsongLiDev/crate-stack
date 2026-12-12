@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use axum_test::TestServer;
 use rsp_api::AppState;
 use rsp_config::Config;
-use sea_orm::{ConnectOptions, ConnectionTrait, Database, DatabaseConnection};
+use sea_orm::{ConnectOptions, Database, DatabaseConnection};
 
 /// schema 与临时目录序号，保证并行测试互不干扰。
 static SEQ: AtomicU64 = AtomicU64::new(0);
@@ -118,16 +118,20 @@ async fn create_database(label: &str, prefix: &str) -> Option<DatabaseConnection
             return rsp_infra::testing::skip(format!("{label}：无法连接数据库（{error}）"));
         }
     };
-    // 每个用例独占 schema，避免并行执行时互相清理表。
-    let schema = rsp_infra::testing::unique_schema(prefix, SEQ.fetch_add(1, Ordering::Relaxed));
-    let drop_sql = format!("DROP SCHEMA IF EXISTS {schema} CASCADE");
-    let create_sql = format!("CREATE SCHEMA IF NOT EXISTS {schema}");
-    if let Err(error) = admin.execute_unprepared(&drop_sql).await {
-        return rsp_infra::testing::skip(format!("{label}：清理 schema 失败（{error}）"));
-    }
-    if let Err(error) = admin.execute_unprepared(&create_sql).await {
-        return rsp_infra::testing::skip(format!("{label}：创建 schema 失败（{error}）"));
-    }
+    // 每个用例独占 schema，避免并行执行时互相清理表；schema 由 testing 模块登记，
+    // 测试进程退出时统一删除，用例 panic 也不会残留。
+    let schema = match rsp_infra::testing::create_schema(
+        &admin,
+        prefix,
+        SEQ.fetch_add(1, Ordering::Relaxed),
+    )
+    .await
+    {
+        Ok(schema) => schema,
+        Err(error) => {
+            return rsp_infra::testing::skip(format!("{label}：准备 schema 失败（{error}）"));
+        }
+    };
     let mut options = ConnectOptions::new(url.clone());
     // 单个测试二进制内用例并行执行，每个用例只保留 2 条连接，避免多用例叠加
     // 超过 PostgreSQL 默认 max_connections=100 后集体等待获取连接。

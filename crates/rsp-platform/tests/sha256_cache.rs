@@ -9,8 +9,7 @@ use rsp_config::LocalScanConfig;
 use rsp_infra::entity::sha256_mtime_cache::{self, Entity as Sha256CacheEntity};
 use rsp_platform::sha256_cache::{CACHE_TTL_MS, Sha256MtimeCache, parallelism_for};
 use sea_orm::{
-    ActiveModelTrait, ConnectOptions, ConnectionTrait, Database, DatabaseConnection, EntityTrait,
-    QueryOrder, Set,
+    ActiveModelTrait, ConnectOptions, Database, DatabaseConnection, EntityTrait, QueryOrder, Set,
 };
 
 static SCHEMA_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -30,14 +29,12 @@ async fn prepare() -> Option<(DatabaseConnection, PathBuf)> {
         }
     };
     let seq = SCHEMA_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let schema = format!("rsp_sha256_it_{}_{}", std::process::id(), seq);
-    let drop_sql = format!("DROP SCHEMA IF EXISTS {schema} CASCADE");
-    let create_sql = format!("CREATE SCHEMA IF NOT EXISTS {schema}");
-    if admin.execute_unprepared(&drop_sql).await.is_err()
-        || admin.execute_unprepared(&create_sql).await.is_err()
-    {
-        return rsp_infra::testing::skip("跳过 SHA-256 缓存测试：准备 schema 失败");
-    }
+    let schema = match rsp_infra::testing::create_schema(&admin, "rsp_sha256_it", seq).await {
+        Ok(schema) => schema,
+        Err(_) => {
+            return rsp_infra::testing::skip("跳过 SHA-256 缓存测试：准备 schema 失败");
+        }
+    };
     let mut options = ConnectOptions::new(url);
     options
         .max_connections(5)

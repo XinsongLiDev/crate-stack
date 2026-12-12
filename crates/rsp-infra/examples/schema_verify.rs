@@ -1,13 +1,23 @@
-//! 在独立 schema 中执行初始迁移，核对表与列数量是否与 docs/architecture/data-model.md 一致。
+//! 在独立 schema 中执行全部迁移，核对表与列数量是否与 docs/architecture/data-model.md 一致。
 //!
 //! 仅支持 PostgreSQL：校验依赖 information_schema 与 pg_indexes，SQLite 的表结构由
 //! `cargo test -p rsp-infra --test sqlite_migrations` 覆盖。
+//!
+//! schema 名形如 `rsp_verify_<pid>_0`：带 pid 避免并行执行的两个进程互相删表，并由
+//! [`rsp_infra::testing::create_schema`] 登记退出清理——无论校验成功、中途报错还是
+//! 进程 panic，都不会把 schema 留在库里。
 
 use rsp_config::load_default;
 use rsp_infra::connect;
-use sea_orm::{ConnectionTrait, DbBackend, Statement};
+use rsp_infra::db::migrate::MIGRATION_TABLE;
+use sea_orm::{
+    ConnectOptions, ConnectionTrait, Database, DatabaseConnection, DbBackend, Statement,
+};
 
-const SCHEMA: &str = "rsp_verify";
+const SCHEMA_PREFIX: &str = "rsp_verify";
+
+/// docs/architecture/data-model.md 声明的二级索引总数（不含主键索引）。
+const EXPECTED_INDEXES: usize = 69;
 
 const EXPECTED: &[(&str, i64)] = &[
     ("admin_role", 9),
@@ -15,7 +25,7 @@ const EXPECTED: &[(&str, i64)] = &[
     ("artifact", 12),
     ("cargo_crate_owner", 6),
     ("cargo_user", 8),
-    ("crate_version", 20),
+    ("crate_version", 32),
     ("job", 10),
     ("local_scan_lease", 6),
     ("proxy_cache_entry", 24),
@@ -38,41 +48,86 @@ const EXPECTED: &[(&str, i64)] = &[
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let config = load_default()?;
-    let db = connect(&config).await?;
-    let backend = db.get_database_backend();
-    if backend != DbBackend::Postgres {
+    let admin = connect(&config).await?;
+    if admin.get_database_backend() != DbBackend::Postgres {
         return Err("schema_verify 仅支持 PostgreSQL；SQLite 表结构请运行 cargo test -p rsp-infra --test sqlite_migrations".into());
     }
-    let sql = std::fs::read_to_string("migrations/20260101000000_init_schema.sql")?;
+    let schema = rsp_infra::testing::create_schema(&admin, SCHEMA_PREFIX, 0).await?;
+    let outcome = verify(&config.database.url, &schema).await;
+    // 先删 schema 再汇报结果：校验失败时同样不能留下库对象。
+    rsp_infra::testing::drop_schema(&admin, &schema).await?;
+    let report = outcome?;
+    println!(
+        "migrations={} tables={} indexes={}",
+        report.applied, report.tables, report.indexes
+    );
+    if report.failures.is_empty() {
+        println!("SCHEMA_OK");
+        Ok(())
+    } else {
+        for failure in &report.failures {
+            println!("FAIL {failure}");
+        }
+        Err("schema 校验失败".into())
+    }
+}
 
-    db.execute_unprepared(&format!(
-        "DROP SCHEMA IF EXISTS {SCHEMA} CASCADE; CREATE SCHEMA {SCHEMA}; SET search_path TO {SCHEMA}; {sql}"
-    ))
-    .await?;
+/// 一次校验的统计结果。
+struct Report {
+    applied: usize,
+    tables: usize,
+    indexes: usize,
+    failures: Vec<String>,
+}
+
+/// 连到 `schema`、执行全部迁移并比对表列数。
+///
+/// 迁移必须跑在 `search_path` 已指向目标 schema 的独立连接池上：`SET search_path`
+/// 只影响当前连接，普通连接池里的其他连接仍会落到 `public`。
+async fn verify(url: &str, schema: &str) -> Result<Report, Box<dyn std::error::Error>> {
+    let mut options = ConnectOptions::new(url.to_owned());
+    options
+        .max_connections(2)
+        .min_connections(1)
+        .sqlx_logging(false)
+        .set_schema_search_path(schema);
+    let scoped = Database::connect(options).await?;
+    let result = verify_on(&scoped, schema).await;
+    scoped.close().await?;
+    result
+}
+
+async fn verify_on(
+    db: &DatabaseConnection,
+    schema: &str,
+) -> Result<Report, Box<dyn std::error::Error>> {
+    let applied = rsp_infra::run_migrations(db).await?;
+    let backend = db.get_database_backend();
 
     let rows = db
         .query_all_raw(Statement::from_string(
             backend,
             format!(
                 "SELECT table_name, COUNT(*) AS columns FROM information_schema.columns \
-                 WHERE table_schema = '{SCHEMA}' GROUP BY table_name ORDER BY table_name"
+                 WHERE table_schema = '{schema}' AND table_name <> '{MIGRATION_TABLE}' \
+                 GROUP BY table_name ORDER BY table_name"
             ),
         ))
         .await?;
 
-    let mut failures = Vec::new();
     let mut actual = Vec::new();
     for row in &rows {
         let name: String = row.try_get("", "table_name")?;
         let columns: i64 = row.try_get("", "columns")?;
-        actual.push((name.clone(), columns));
+        actual.push((name, columns));
     }
 
+    let mut failures = Vec::new();
     for (table, expected) in EXPECTED {
         match actual.iter().find(|(name, _)| name == table) {
             Some((_, columns)) if columns == expected => {}
             Some((_, columns)) => {
-                failures.push(format!("{table}: 期望 {expected} 列，实际 {columns} 列"))
+                failures.push(format!("{table}: 期望 {expected} 列，实际 {columns} 列"));
             }
             None => failures.push(format!("{table}: 迁移未创建该表")),
         }
@@ -81,23 +136,32 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let indexes = db
         .query_all_raw(Statement::from_string(
             backend,
+            // 主键索引以 _pkey 结尾，文档的索引统计只算业务二级索引。
             format!(
-                "SELECT indexname FROM pg_indexes WHERE schemaname = '{SCHEMA}' ORDER BY indexname"
+                "SELECT indexname FROM pg_indexes WHERE schemaname = '{schema}' \
+                 AND indexname NOT LIKE '%_pkey' ORDER BY indexname"
             ),
         ))
         .await?;
 
-    db.execute_unprepared(&format!("DROP SCHEMA {SCHEMA} CASCADE"))
-        .await?;
-
-    println!("tables={} indexes={}", actual.len(), indexes.len());
-    if failures.is_empty() {
-        println!("SCHEMA_OK");
-        Ok(())
-    } else {
-        for failure in &failures {
-            println!("FAIL {failure}");
-        }
-        Err("schema 校验失败".into())
+    if actual.len() != EXPECTED.len() {
+        failures.push(format!(
+            "表数量: 期望 {} 张，实际 {} 张",
+            EXPECTED.len(),
+            actual.len()
+        ));
     }
+    if indexes.len() != EXPECTED_INDEXES {
+        failures.push(format!(
+            "索引数量: 期望 {EXPECTED_INDEXES} 条，实际 {} 条",
+            indexes.len()
+        ));
+    }
+
+    Ok(Report {
+        applied,
+        tables: actual.len(),
+        indexes: indexes.len(),
+        failures,
+    })
 }

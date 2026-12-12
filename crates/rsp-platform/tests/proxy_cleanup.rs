@@ -12,10 +12,7 @@ use rsp_platform::proxy::{
     ActiveCachePaths, CARGO_PROXY_CACHE_ROOT, ProxyCacheCleanupService, RUSTUP_DIST_CACHE_ROOT,
     RUSTUP_UPDATE_BOOTSTRAP_ROOT, RUSTUP_UPDATE_CACHE_ROOT, TMP_ROOT,
 };
-use sea_orm::{
-    ActiveModelTrait, ConnectOptions, ConnectionTrait, Database, DatabaseConnection, EntityTrait,
-    Set,
-};
+use sea_orm::{ActiveModelTrait, ConnectOptions, Database, DatabaseConnection, EntityTrait, Set};
 
 static SCHEMA_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
@@ -34,14 +31,13 @@ async fn prepare() -> Option<(DatabaseConnection, LocalStorage)> {
         }
     };
     let seq = SCHEMA_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let schema = format!("rsp_proxy_cleanup_it_{}_{}", std::process::id(), seq);
-    let drop_sql = format!("DROP SCHEMA IF EXISTS {schema} CASCADE");
-    let create_sql = format!("CREATE SCHEMA IF NOT EXISTS {schema}");
-    if admin.execute_unprepared(&drop_sql).await.is_err()
-        || admin.execute_unprepared(&create_sql).await.is_err()
+    let schema = match rsp_infra::testing::create_schema(&admin, "rsp_proxy_cleanup_it", seq).await
     {
-        return rsp_infra::testing::skip("跳过代理缓存清理测试：准备 schema 失败");
-    }
+        Ok(schema) => schema,
+        Err(_) => {
+            return rsp_infra::testing::skip("跳过代理缓存清理测试：准备 schema 失败");
+        }
+    };
     let mut options = ConnectOptions::new(url);
     options
         .max_connections(5)
