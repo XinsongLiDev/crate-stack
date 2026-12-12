@@ -236,7 +236,7 @@ pub(super) fn read_bundle<R: Read + Seek>(reader: R) -> Result<ParsedBundle, App
         if file.is_dir() {
             continue;
         }
-        let path = file.name().to_owned();
+        let path = file.name().map_err(zip_error)?.into_owned();
         validate_safe_zip_entry_path(&path)?;
         entries.push(BundleZipEntry {
             index,
@@ -257,7 +257,7 @@ pub(super) fn read_manifest<R: Read + Seek>(
     archive: &mut ZipArchive<R>,
 ) -> Result<CargoRepositoryBundleManifest, AppError> {
     let file = archive.by_index(0).map_err(zip_error)?;
-    let path = file.name().to_owned();
+    let path = file.name().map_err(zip_error)?.into_owned();
     if file.is_dir() || path != MANIFEST_ENTRY {
         return Err(AppError::with_message(
             ErrorCode::CargoRepositoryZipManifestFirstRequired,
@@ -302,7 +302,8 @@ pub(super) fn read_checksums<R: Read + Seek>(
         ));
     }
     let file = archive.by_index(1).map_err(zip_error)?;
-    if file.is_dir() || file.name() != CHECKSUMS_ENTRY {
+    let path = file.name().map_err(zip_error)?.into_owned();
+    if file.is_dir() || path != CHECKSUMS_ENTRY {
         return Err(AppError::new(
             ErrorCode::CargoRepositoryZipChecksumsRequired,
         ));

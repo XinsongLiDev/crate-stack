@@ -69,11 +69,12 @@ DTO 重构不会静默改变文档」。
 
 ### 5. 依赖重复的处置边界
 
-`sha2` 与 `hmac` 已统一到 0.11 / 0.13 世代。其余重复无法通过改本项目依赖消除：
+`sha2` 与 `hmac` 已统一到 0.11 / 0.13 世代；`zip` 已从 2.6.1 升到 9.8.1，与 `utoipa-swagger-ui` 的 build-dependency 同世代，且 `crates/rsp-cargo/Cargo.toml` 只启用 `deflate-flate2`（复用工作区已有的 `flate2` 与 `miniz_oxide` 后端），不再把 `zopfli` 拉进运行时依赖树。
+
+其余重复无法通过改本项目依赖消除：
 
 | crate | 版本 | 来源 |
 | --- | --- | --- |
-| `zip` | 2.6.1 / 9.8.1 | 后者是 `utoipa-swagger-ui` 的 build-dependency |
 | `base64` | 0.22.1 / 0.23.1 | `reqwest`/`sqlx-core` 与 `hyper-util`/`utoipa-swagger-ui` 各自锁定 |
 | `syn` | 2.0 / 3.0 | 派生宏生态过渡期 |
 | `rand`/`rand_core`/`getrandom` | 0.9/0.10、0.2/0.3/0.4 | 上游传递依赖 |
