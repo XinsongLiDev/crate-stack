@@ -887,11 +887,7 @@ fn build_client(endpoint: &EffectiveProxyEndpoint) -> Result<reqwest::Client, Ap
         builder = builder.proxy(proxy);
     }
     builder.build().map_err(|error| {
-        AppError::with_message(
-            ErrorCode::InternalError,
-            format!("构建 HTTP 客户端失败: {error}"),
-        )
-        .with_source(error)
+        AppError::with_message(ErrorCode::InternalError, "构建 HTTP 客户端失败").with_source(error)
     })
 }
 

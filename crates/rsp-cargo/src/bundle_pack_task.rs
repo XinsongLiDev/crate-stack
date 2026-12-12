@@ -196,10 +196,7 @@ impl CargoBundlePackTaskService {
                         self.fail(
                             job_id,
                             &job,
-                            AppError::with_message(
-                                ErrorCode::InternalError,
-                                format!("Cargo 仓库包打包结果无法序列化：{error}"),
-                            ),
+                            AppError::new(ErrorCode::InternalError).with_source(error),
                         )
                         .await;
                         return;
@@ -337,10 +334,8 @@ fn read_request(job: &job::Model) -> Result<BundlePackTaskRequest, AppError> {
         AppError::with_message(ErrorCode::InternalError, "Cargo 仓库包打包任务缺少请求参数")
     })?;
     serde_json::from_str(raw).map_err(|error| {
-        AppError::with_message(
-            ErrorCode::InternalError,
-            format!("Cargo 仓库包打包任务请求无法解析：{error}"),
-        )
+        AppError::with_message(ErrorCode::InternalError, "Cargo 仓库包打包任务请求无法解析")
+            .with_source(error)
     })
 }
 
@@ -353,10 +348,8 @@ fn read_result(job: &job::Model) -> Result<CargoBundlePackTaskResult, AppError> 
         )
     })?;
     serde_json::from_str(raw).map_err(|error| {
-        AppError::with_message(
-            ErrorCode::InternalError,
-            format!("Cargo 仓库包打包任务结果无法解析：{error}"),
-        )
+        AppError::with_message(ErrorCode::InternalError, "Cargo 仓库包打包任务结果无法解析")
+            .with_source(error)
     })
 }
 
@@ -386,6 +379,5 @@ fn json_error(error: &serde_json::Error) -> AppError {
 }
 
 fn map_db_error(error: DbErr) -> AppError {
-    AppError::with_message(ErrorCode::InternalError, format!("数据库操作失败：{error}"))
-        .with_source(error)
+    AppError::with_message(ErrorCode::InternalError, "数据库操作失败").with_source(error)
 }

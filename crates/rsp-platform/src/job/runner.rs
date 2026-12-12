@@ -213,9 +213,10 @@ impl JobQueue {
                     guard.queued = guard.queued.saturating_sub(1);
                     guard.rejected += 1;
                 }
+                tracing::warn!(error = %error, "任务队列投递失败");
                 Err(AppError::with_message(
                     ErrorCode::JobQueueUnavailable,
-                    format!("任务队列不可用，请稍后重试：{error}"),
+                    "任务队列不可用，请稍后重试",
                 ))
             }
         }

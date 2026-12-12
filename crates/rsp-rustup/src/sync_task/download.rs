@@ -131,10 +131,8 @@ impl RustupSyncTaskService {
             }
         }
         let response = request.send().await.map_err(|error| {
-            AppError::with_message(
-                ErrorCode::RustupSyncUpstreamError,
-                format!("rustup 上游请求失败: {error}"),
-            )
+            AppError::with_message(ErrorCode::RustupSyncUpstreamError, "rustup 上游请求失败")
+                .with_source(error)
         })?;
         let status = response.status();
         if status == reqwest::StatusCode::NOT_FOUND {
@@ -171,8 +169,9 @@ impl RustupSyncTaskService {
             let chunk = chunk.map_err(|error| {
                 AppError::with_message(
                     ErrorCode::RustupSyncUpstreamError,
-                    format!("rustup 上游响应读取失败: {error}"),
+                    "rustup 上游响应读取失败",
                 )
+                .with_source(error)
             })?;
             if !chunk.is_empty() {
                 hasher.update(&chunk);

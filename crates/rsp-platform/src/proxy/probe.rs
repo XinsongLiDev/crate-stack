@@ -115,13 +115,16 @@ impl UpstreamProber {
                     message: status_message(success),
                 }
             }
-            Err(error) => ProbeOutcome {
-                probe_url: Some(probe_url),
-                success: false,
-                status_code: None,
-                elapsed_millis: elapsed_millis(started),
-                message: format!("代理上游请求失败: {error}"),
-            },
+            Err(error) => {
+                tracing::debug!(%error, "代理上游探测请求失败");
+                ProbeOutcome {
+                    probe_url: Some(probe_url),
+                    success: false,
+                    status_code: None,
+                    elapsed_millis: elapsed_millis(started),
+                    message: "代理上游请求失败".to_owned(),
+                }
+            }
         }
     }
 }

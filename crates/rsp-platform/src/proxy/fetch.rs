@@ -477,7 +477,8 @@ impl ProxyFetcher {
         })
         .await
         .map_err(|error| {
-            AppError::with_message(ErrorCode::InternalError, format!("存储任务失败: {error}"))
+            tracing::error!(error = %error, "代理缓存存储任务失败");
+            AppError::new(ErrorCode::InternalError).with_source(error)
         })??;
         self.metadata
             .record_ready(request, &stored, Some(&upstream), policy.ttl_ms)
@@ -529,10 +530,8 @@ impl ProxyFetcher {
         })
         .await
         .map_err(|error| {
-            AppError::with_message(
-                ErrorCode::InternalError,
-                format!("读取缓存任务失败: {error}"),
-            )
+            tracing::error!(error = %error, "代理缓存读取任务失败");
+            AppError::new(ErrorCode::InternalError).with_source(error)
         })?
     }
 
@@ -575,10 +574,8 @@ impl ProxyFetcher {
             builder = builder.proxy(proxy);
         }
         builder.build().map_err(|error| {
-            AppError::with_message(
-                ErrorCode::InternalError,
-                format!("构建 HTTP 客户端失败: {error}"),
-            )
+            tracing::error!(error = %error, "构建代理上游 HTTP 客户端失败");
+            AppError::new(ErrorCode::InternalError).with_source(error)
         })
     }
 }
@@ -761,13 +758,15 @@ fn sha256_file(path: &Path) -> Result<String, AppError> {
     use std::io::Read;
 
     let mut file = std::fs::File::open(path).map_err(|error| {
-        AppError::with_message(ErrorCode::InternalError, format!("打开文件失败: {error}"))
+        tracing::error!(path = %path.display(), error = %error, "打开待校验文件失败");
+        AppError::new(ErrorCode::InternalError).with_source(error)
     })?;
     let mut hasher = Sha256::new();
     let mut buffer = vec![0_u8; 64 * 1024];
     loop {
         let read = file.read(&mut buffer).map_err(|error| {
-            AppError::with_message(ErrorCode::InternalError, format!("读取文件失败: {error}"))
+            tracing::error!(path = %path.display(), error = %error, "读取待校验文件失败");
+            AppError::new(ErrorCode::InternalError).with_source(error)
         })?;
         if read == 0 {
             break;

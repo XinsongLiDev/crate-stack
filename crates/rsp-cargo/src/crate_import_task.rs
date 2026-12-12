@@ -147,10 +147,7 @@ impl CargoCrateImportTaskService {
                         self.fail(
                             job_id,
                             &job,
-                            AppError::with_message(
-                                ErrorCode::InternalError,
-                                format!("Cargo 散装 crate 导入结果无法序列化：{error}"),
-                            ),
+                            AppError::new(ErrorCode::InternalError).with_source(error),
                         )
                         .await;
                         return;
@@ -293,8 +290,9 @@ fn read_request(job: &job::Model) -> Result<CrateImportTaskRequest, AppError> {
     serde_json::from_str(raw).map_err(|error| {
         AppError::with_message(
             ErrorCode::InternalError,
-            format!("Cargo 散装 crate 导入任务请求无法解析：{error}"),
+            "Cargo 散装 crate 导入任务请求无法解析",
         )
+        .with_source(error)
     })
 }
 
@@ -316,6 +314,5 @@ fn json_error(error: &serde_json::Error) -> AppError {
 }
 
 fn map_db_error(error: DbErr) -> AppError {
-    AppError::with_message(ErrorCode::InternalError, format!("数据库操作失败：{error}"))
-        .with_source(error)
+    AppError::with_message(ErrorCode::InternalError, "数据库操作失败").with_source(error)
 }

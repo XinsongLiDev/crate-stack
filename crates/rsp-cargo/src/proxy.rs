@@ -320,10 +320,8 @@ impl CargoProxyCrateService {
         let metadata = tokio::task::spawn_blocking(move || manifest::read_metadata(&crate_path))
             .await
             .map_err(|error| {
-                AppError::with_message(
-                    ErrorCode::InternalError,
-                    format!("读取 crate 元数据任务失败: {error}"),
-                )
+                tracing::error!(error = %error, "读取 crate 元数据任务失败");
+                AppError::new(ErrorCode::InternalError).with_source(error)
             })??;
         let now = Utc::now().fixed_offset();
         let file_name = format!("{crate_name}-{crate_version}.crate");
