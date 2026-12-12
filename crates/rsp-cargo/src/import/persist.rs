@@ -27,7 +27,10 @@ pub(super) fn prepare_crates_from_paths(
             remove_uploaded_file(&uploaded_path);
             continue;
         }
-        let (size_bytes, sha256) = file_digest(&uploaded_path)?;
+        // 摘要只算一次：这里既用于清单比对，也直接交给存储层，避免落盘时再整读一遍。
+        let digest = rsp_infra::storage::digest_file(&uploaded_path)?;
+        let size_bytes = digest.size;
+        let sha256 = digest.sha256.clone();
         let metadata = match read_metadata(&uploaded_path) {
             Ok(value) => value,
             Err(error) => {
@@ -88,7 +91,12 @@ pub(super) fn prepare_crates_from_paths(
             "cargo/{registry}/imports/{}-{file_name}",
             uuid::Uuid::new_v4()
         );
-        let stored = storage.save_file(Path::new(&relative_path), &uploaded_path)?;
+        let stored = storage.save_file_verified(
+            Path::new(&relative_path),
+            &uploaded_path,
+            Some(&digest),
+            None,
+        )?;
         remove_uploaded_file(&uploaded_path);
         prepared.push(PreparedCrate {
             version_key: version_key(registry, &declared.name, &declared.version),

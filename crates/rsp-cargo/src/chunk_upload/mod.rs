@@ -10,7 +10,6 @@
 
 use std::collections::HashSet;
 use std::fs;
-use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -49,8 +48,6 @@ const MANIFEST_FILE: &str = "manifest.json";
 const CHUNKS_DIR: &str = "chunks";
 /// 合并后的离线包文件名。
 const MERGED_FILE: &str = "bundle.zip";
-/// 摘要计算缓冲区，1 MiB。
-const DIGEST_BUFFER_SIZE: usize = 1024 * 1024;
 
 /// 进程内正在完成的会话集合，防止同一会话并发提交。
 fn completing_uploads() -> &'static Mutex<HashSet<String>> {

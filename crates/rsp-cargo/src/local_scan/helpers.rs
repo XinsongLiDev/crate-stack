@@ -93,18 +93,7 @@ pub(super) fn file_size(path: &Path) -> i64 {
 
 /// 计算文件 SHA-256。
 pub(super) fn file_digest(path: &Path) -> Result<String, AppError> {
-    use std::io::Read;
-    let mut file = std::fs::File::open(path).map_err(io_error)?;
-    let mut hasher = Sha256::new();
-    let mut buffer = vec![0_u8; DIGEST_BUFFER_SIZE];
-    loop {
-        let read = file.read(&mut buffer).map_err(io_error)?;
-        if read == 0 {
-            break;
-        }
-        hasher.update(&buffer[..read]);
-    }
-    Ok(hex::encode(hasher.finalize()))
+    rsp_infra::storage::sha256_file(path)
 }
 
 /// 规整单次扫描文件数上限。

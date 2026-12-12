@@ -16,7 +16,6 @@ use rsp_infra::entity::crate_version::{self, Column as VersionColumn, Entity as 
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, QueryOrder, Set,
 };
-use sha2::{Digest, Sha256};
 
 use crate::index::CargoIndexPath;
 use crate::line::to_index_line;
@@ -649,18 +648,7 @@ fn read_disk_crate(storage: &LocalStorage, relative: &str) -> Result<DiskCrate, 
 
 /// 计算文件 SHA-256。
 fn sha256_file(path: &Path) -> Result<String, AppError> {
-    use std::io::Read;
-    let mut file = std::fs::File::open(path).map_err(io_error)?;
-    let mut hasher = Sha256::new();
-    let mut buffer = vec![0u8; 64 * 1024];
-    loop {
-        let read = file.read(&mut buffer).map_err(io_error)?;
-        if read == 0 {
-            break;
-        }
-        hasher.update(&buffer[..read]);
-    }
-    Ok(hex::encode(hasher.finalize()))
+    rsp_infra::storage::sha256_file(path)
 }
 
 /// 写入物理索引并原子替换正式目录。

@@ -117,11 +117,28 @@ data/
 | `resolve(&Path)` | 解析相对路径；绝对路径、`..` 段、符号链接逃逸返回 `STORAGE_PATH_ESCAPE` |
 | `save(&Path, &mut dyn Read)` | 写入 `<root>/tmp` 临时文件后原子重命名，返回 `StoredObject` |
 | `save_verified(rel, reader, size, sha256)` | 同上并校验期望大小与 SHA-256 |
-| `save_file(rel, source)` | 复制本地普通文件；源不是普通文件返回 `STORAGE_SOURCE_FILE_INVALID` |
+| `save_file(rel, source)` | 复制本地普通文件，边拷贝边算摘要；源不是普通文件返回 `STORAGE_SOURCE_FILE_INVALID` |
+| `save_file_verified(rel, source, known, sha256)` | 同上并校验期望摘要；`known` 给出已算好的 `FileDigest` 时复用，不再重复读源文件 |
 | `exists(&Path)` / `remove(&Path)` | 判断存在、删除；删除不存在视为成功 |
 
 `StoredObject { relative_path, size, sha256 }` 中 `sha256` 为小写十六进制，`relative_path` 为规范化后的绝对路径。
 写入失败会删除临时文件，不留半成品。`fsync = true` 时在重命名前 `sync_all`。
+
+### 摘要与缓冲
+
+`rsp-infra::storage::digest` 是仓库内唯一的「读文件算摘要」实现，其余 crate 的
+`file_digest` / `sha256_file` 一律委托到这里，不再各写一份循环：
+
+| 接口 | 行为 |
+| --- | --- |
+| `digest_file(&Path) -> FileDigest` | 顺序读一遍，同时得到 `size` 与 `sha256` |
+| `sha256_file(&Path) -> String` | 只取 `sha256` |
+| `HashingWriter<W: Write>` | 包装写入器，边写边统计 `size` 与 `sha256`；`finish()` 交还内层写入器与统计结果，刷盘与 fsync 由调用方决定 |
+| `copy_with_digest(reader, writer)` | 按 `DIGEST_BUFFER_SIZE`（1 MiB）搬运并算摘要，返回 `(writer, size, sha256)` |
+| `copy_stream(reader, writer)` | 同上但不算摘要，用于「摘要已由调用方算好」的纯搬运 |
+
+缓冲统一 `DIGEST_BUFFER_SIZE = 1 MiB`，`storage/mod.rs` 的写缓冲 `WRITE_BUFFER_SIZE` 取同一量级。
+不用 `std::io::copy` 的默认 8 KiB 缓冲：大文件下系统调用次数会放大两个数量级。
 
 `AppState::storage()` 暴露按配置构造的 `LocalStorage`，业务域禁止自行拼接存储路径。
 

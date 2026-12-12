@@ -1,14 +1,13 @@
 //! Cargo 仓库包（v2 ZIP）导出与打包。
 
 use std::collections::BTreeSet;
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::io::{Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use chrono::{DateTime, FixedOffset, Utc};
 use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, QueryOrder};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
@@ -366,67 +365,53 @@ pub fn plan_volume_groups(entries: &[BundleEntry], max_volume_size_bytes: i64) -
 }
 
 /// 计算文件 SHA-256 与字节数。
+///
+/// 实现统一在 [rsp_infra::storage::digest_file]，这里只保留 Cargo 侧
+/// 惯用的元组返回形式，避免各调用点跟着改签名。
 pub fn file_digest(path: &Path) -> Result<(i64, String), AppError> {
-    let mut file = std::fs::File::open(path).map_err(io_error)?;
-    let mut hasher = Sha256::new();
-    let mut buffer = vec![0_u8; 1024 * 1024];
-    let mut size = 0_i64;
-    loop {
-        let read = file.read(&mut buffer).map_err(io_error)?;
-        if read == 0 {
-            break;
-        }
-        hasher.update(&buffer[..read]);
-        size += read as i64;
-    }
-    Ok((size, hex::encode(hasher.finalize())))
+    let digest = rsp_infra::storage::digest_file(path)?;
+    Ok((digest.size, digest.sha256))
 }
 
 /// 在写入过程中同步计算 SHA-256 与字节数，并把 Seek 委托给底层文件。
 ///
+/// 摘要本身来自 [rsp_infra::storage::HashingWriter]，这里只补 Seek 与回退检测：
 /// zip 写入器在 finish() 前会回退到文件头回填大小与 CRC，这种重写会让增量摘要失效，
 /// 因此一旦发生回退 seek 就置位 rewound，由调用方改为读盘复核。
 struct HashingFile {
-    file: std::fs::File,
-    hasher: Sha256,
-    size: i64,
+    writer: rsp_infra::storage::HashingWriter<std::fs::File>,
     rewound: bool,
 }
 
 impl HashingFile {
     fn new(file: std::fs::File) -> Self {
         Self {
-            file,
-            hasher: Sha256::new(),
-            size: 0,
+            writer: rsp_infra::storage::HashingWriter::new(file),
             rewound: false,
         }
     }
 
     /// 返回底层文件、增量字节数、增量摘要，以及增量结果是否可信。
     fn finish(self) -> (std::fs::File, i64, String, bool) {
-        let digest = hex::encode(self.hasher.finalize());
-        (self.file, self.size, digest, !self.rewound)
+        let (file, size, digest) = self.writer.finish();
+        (file, size, digest, !self.rewound)
     }
 }
 
 impl Write for HashingFile {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        let written = self.file.write(buf)?;
-        self.hasher.update(&buf[..written]);
-        self.size += written as i64;
-        Ok(written)
+        self.writer.write(buf)
     }
 
     fn flush(&mut self) -> std::io::Result<()> {
-        self.file.flush()
+        self.writer.flush()
     }
 }
 
 impl Seek for HashingFile {
     fn seek(&mut self, position: SeekFrom) -> std::io::Result<u64> {
-        let target = self.file.seek(position)?;
-        if target < u64::try_from(self.size).unwrap_or(u64::MAX) {
+        let target = self.writer.inner_mut().seek(position)?;
+        if target < u64::try_from(self.writer.size()).unwrap_or(u64::MAX) {
             self.rewound = true;
         }
         Ok(target)
@@ -798,9 +783,7 @@ mod tests {
             let source = work_dir.join(&file_name);
             let payload = vec![u8::try_from(index + 1).expect("索引可转换"); 64 * 1024];
             std::fs::write(&source, &payload).expect("写入源文件失败");
-            let mut hasher = Sha256::new();
-            hasher.update(&payload);
-            let sha256 = hex::encode(hasher.finalize());
+            let sha256 = hex::encode(<sha2::Sha256 as sha2::Digest>::digest(&payload));
             entries.push(BundleEntry {
                 source_path: source,
                 entry_path: expected_bundle_path(name, "1.0.0", &file_name),

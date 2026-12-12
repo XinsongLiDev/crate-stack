@@ -27,7 +27,6 @@ use sea_orm::{
     QueryOrder, QuerySelect, Set, TransactionTrait,
 };
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
 use crate::import::CargoRepositoryImportService;
 use crate::index::CargoIndexPath;
@@ -71,8 +70,6 @@ pub const CRATE_CONTENT_TYPE: &str = "application/gzip";
 pub const DEFAULT_MAX_FILES_PER_RUN: i64 = 200;
 /// 归档目标重试上限。
 const ARCHIVE_TARGET_RETRY: usize = 1000;
-/// 摘要计算缓冲区大小。
-const DIGEST_BUFFER_SIZE: usize = 64 * 1024;
 /// rustup 单文件后缀。
 const RUSTUP_FILE_EXTENSIONS: &[&str] = &[
     ".tar.xz", ".tar.gz", ".tar.zst", ".tar", ".xz", ".gz", ".zst", ".zip", ".exe", ".msi", ".pkg",

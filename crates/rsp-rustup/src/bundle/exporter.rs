@@ -15,7 +15,6 @@ use std::sync::Arc;
 use chrono::Utc;
 use rsp_common::{AppError, ErrorCode};
 use rsp_infra::storage::{ExportCapacityGuard, LocalStorage};
-use sha2::{Digest, Sha256};
 
 use super::planner::RustupRepositoryExportPlanner;
 use super::{
@@ -38,48 +37,29 @@ const WRITE_BUFFER_SIZE: usize = 1024 * 1024;
 const READ_BUFFER_SIZE: usize = 1024 * 1024;
 
 /// 带计数与摘要的写入器。
-struct HashingWriter {
-    file: BufWriter<File>,
-    hasher: Sha256,
-    size: i64,
+///
+/// 摘要与计数由 [rsp_infra::storage::HashingWriter] 负责，这里只补缓冲与
+/// finish 时的刷盘：导出产物要能直接登记进清单，必须落盘后再改名。
+type HashingWriter = rsp_infra::storage::HashingWriter<BufWriter<File>>;
+
+/// 创建写入指定路径的带摘要写入器。
+fn create_hashing_writer(path: &Path) -> Result<HashingWriter, AppError> {
+    let file = File::create(path)
+        .map_err(|error| AppError::new(ErrorCode::InternalError).with_source(error))?;
+    Ok(rsp_infra::storage::HashingWriter::new(
+        BufWriter::with_capacity(WRITE_BUFFER_SIZE, file),
+    ))
 }
 
-impl HashingWriter {
-    fn create(path: &Path) -> Result<Self, AppError> {
-        let file = File::create(path)
-            .map_err(|error| AppError::new(ErrorCode::InternalError).with_source(error))?;
-        Ok(Self {
-            file: BufWriter::with_capacity(WRITE_BUFFER_SIZE, file),
-            hasher: Sha256::new(),
-            size: 0,
-        })
-    }
-
-    fn size(&self) -> i64 {
-        self.size
-    }
-
-    fn finish(self) -> Result<(i64, String), AppError> {
-        let file = self.file.into_inner().map_err(|error| {
-            AppError::new(ErrorCode::InternalError).with_source(error.into_error())
-        })?;
-        file.sync_all()
-            .map_err(|error| AppError::new(ErrorCode::InternalError).with_source(error))?;
-        Ok((self.size, hex::encode(self.hasher.finalize())))
-    }
-}
-
-impl Write for HashingWriter {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        let written = self.file.write(buf)?;
-        self.hasher.update(&buf[..written]);
-        self.size += written as i64;
-        Ok(written)
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        self.file.flush()
-    }
+/// 结束写入，返回字节数与摘要。
+fn finish_hashing_writer(writer: HashingWriter) -> Result<(i64, String), AppError> {
+    let (file, size, sha256) = writer.finish();
+    let file = file
+        .into_inner()
+        .map_err(|error| AppError::new(ErrorCode::InternalError).with_source(error.into_error()))?;
+    file.sync_all()
+        .map_err(|error| AppError::new(ErrorCode::InternalError).with_source(error))?;
+    Ok((size, sha256))
 }
 
 /// 已发布分卷信息。
@@ -400,7 +380,7 @@ impl VolumeWriter {
     fn open(directory: &Path, file_name: &str) -> Result<Self, AppError> {
         let target_path = directory.join(file_name);
         let temp_path = directory.join(format!(".{file_name}.tmp-{}", uuid::Uuid::new_v4()));
-        let writer = HashingWriter::create(&temp_path)?;
+        let writer = create_hashing_writer(&temp_path)?;
         Ok(Self {
             temp_path,
             target_path,
@@ -454,7 +434,7 @@ impl VolumeWriter {
             writer
                 .flush()
                 .map_err(|error| AppError::new(ErrorCode::InternalError).with_source(error))?;
-            let (size, sha256) = writer.finish()?;
+            let (size, sha256) = finish_hashing_writer(writer)?;
             std::fs::rename(&self.temp_path, &self.target_path)
                 .map_err(|error| AppError::new(ErrorCode::InternalError).with_source(error))?;
             let file_name = self

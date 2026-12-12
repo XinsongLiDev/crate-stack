@@ -10,16 +10,18 @@
 //! 禁止在 async 任务中直接调用。
 
 use std::fs::{self, File};
-use std::io::{Read, Write};
+use std::io::{BufWriter, Read, Write};
 use std::path::{Component, Path, PathBuf};
 
 use rsp_common::{AppError, ErrorCode};
-use sha2::{Digest, Sha256};
 
 pub mod capacity;
+pub mod digest;
 pub mod retention;
 pub mod usage;
 pub mod walk;
+
+pub use digest::{DIGEST_BUFFER_SIZE, FileDigest, HashingWriter, digest_file, sha256_file};
 
 pub use capacity::{
     ExportCapacityGuard, ExportCapacityLease, FilesystemSpace, ensure_import_capacity,
@@ -29,8 +31,11 @@ pub use retention::{cleanup_expired_exports, cleanup_import_staging};
 pub use usage::{DirectoryUsage, UsageLimits, scan_directory};
 pub use walk::{collect_files, collect_files_with_depth};
 
-/// 读写缓冲区大小，64 KiB。
-const IO_BUFFER_SIZE: usize = 64 * 1024;
+/// 写入缓冲区大小，1 MiB。
+///
+/// 上传与导入的数据流本身已经是 64 KiB 量级的网络分片，落盘侧再按 64 KiB
+/// 写一次等于把系统调用数放大一倍；1 MiB 缓冲后单次 write 覆盖十几个分片。
+const WRITE_BUFFER_SIZE: usize = 1024 * 1024;
 /// 临时文件目录名，位于存储根目录下。
 const TMP_DIR: &str = "tmp";
 
@@ -143,14 +148,40 @@ impl LocalStorage {
 
     /// 保存本地已存在的普通文件到相对路径。
     pub fn save_file(&self, relative_path: &Path, source: &Path) -> Result<StoredObject, AppError> {
-        if !source.is_file() {
-            return Err(AppError::with_message(
-                ErrorCode::StorageSourceFileInvalid,
-                "源文件不存在或不是普通文件",
-            ));
+        self.save_file_verified(relative_path, source, None, None)
+    }
+
+    /// 保存本地已存在的普通文件并校验期望大小与 SHA-256。
+    ///
+    /// 源文件只读一遍：调用方已知摘要时传 [FileDigest] 复用，否则边拷贝边计算。
+    pub fn save_file_verified(
+        &self,
+        relative_path: &Path,
+        source: &Path,
+        known: Option<&digest::FileDigest>,
+        expected_sha256: Option<&str>,
+    ) -> Result<StoredObject, AppError> {
+        let mut file = open_source_file(source)?;
+        let Some(known) = known else {
+            // 摘要未知时交给写入路径边写边算，避免先整读一遍源文件。
+            return self.save_verified(relative_path, &mut file, None, expected_sha256);
+        };
+        let size = known.size;
+        let sha256 = known.sha256.clone();
+        verify(Some(size as u64), expected_sha256, size as u64, &sha256)?;
+        let target = self.resolve(relative_path)?;
+        if let Some(parent) = target.parent() {
+            fs::create_dir_all(parent).map_err(|error| io_error(parent, error))?;
         }
-        let mut file = File::open(source).map_err(|error| io_error(source, error))?;
-        self.save(relative_path, &mut file)
+        let tmp_dir = self.resolve(Path::new(TMP_DIR))?;
+        fs::create_dir_all(&tmp_dir).map_err(|error| io_error(&tmp_dir, error))?;
+        let tmp_file = create_temp_file(&tmp_dir)?;
+        let result = copy_and_move(&tmp_file, &target, &mut file, size as u64);
+        if result.is_err() {
+            let _ = fs::remove_file(&tmp_file);
+        }
+        result?;
+        StoredObject::new(relative_path, size as u64, sha256)
     }
 
     /// 判断相对路径对应的文件是否存在。
@@ -178,32 +209,46 @@ fn write_and_move(
     expected_size: Option<u64>,
     expected_sha256: Option<&str>,
 ) -> Result<StoredObject, AppError> {
-    let mut hasher = Sha256::new();
-    let mut size: u64 = 0;
-    {
-        let mut file = File::create(tmp_file).map_err(|error| io_error(tmp_file, error))?;
-        let mut buffer = vec![0_u8; IO_BUFFER_SIZE];
-        loop {
-            let read = reader
-                .read(&mut buffer)
-                .map_err(|error| io_error(tmp_file, error))?;
-            if read == 0 {
-                break;
-            }
-            hasher.update(&buffer[..read]);
-            file.write_all(&buffer[..read])
-                .map_err(|error| io_error(tmp_file, error))?;
-            size += read as u64;
-        }
-        file.flush().map_err(|error| io_error(tmp_file, error))?;
-        if storage.fsync {
-            file.sync_all().map_err(|error| io_error(tmp_file, error))?;
-        }
+    let file = File::create(tmp_file).map_err(|error| io_error(tmp_file, error))?;
+    let (mut file, size, sha256) =
+        digest::copy_with_digest(reader, BufWriter::with_capacity(WRITE_BUFFER_SIZE, file))
+            .map_err(|error| io_error(tmp_file, error))?;
+    file.flush().map_err(|error| io_error(tmp_file, error))?;
+    if storage.fsync {
+        let file = file
+            .into_inner()
+            .map_err(|error| io_error(tmp_file, error.into_error()))?;
+        file.sync_all().map_err(|error| io_error(tmp_file, error))?;
     }
-    let sha256 = hex::encode(hasher.finalize());
+    let size = size as u64;
     verify(expected_size, expected_sha256, size, &sha256)?;
     move_into_place(tmp_file, target)?;
     StoredObject::new(relative_path, size, sha256)
+}
+
+/// 把已存在的源文件按 size 字节复制到临时文件，再原子移动到目标位置。
+///
+/// 摘要已由调用方算好（见 [LocalStorage::save_file_verified]），这里只做搬运，
+/// 因此不再重复读取源文件。
+fn copy_and_move(
+    tmp_file: &Path,
+    target: &Path,
+    reader: &mut File,
+    size: u64,
+) -> Result<(), AppError> {
+    let file = File::create(tmp_file).map_err(|error| io_error(tmp_file, error))?;
+    let mut writer = BufWriter::with_capacity(WRITE_BUFFER_SIZE, file);
+    let copied =
+        digest::copy_stream(reader, &mut writer).map_err(|error| io_error(tmp_file, error))?;
+    if copied != size {
+        return Err(AppError::with_message(
+            ErrorCode::StorageSizeMismatch,
+            format!("文件大小校验失败，期望 {size} 字节，实际 {copied} 字节"),
+        ));
+    }
+    writer.flush().map_err(|error| io_error(tmp_file, error))?;
+    drop(writer);
+    move_into_place(tmp_file, target)
 }
 
 fn verify(
@@ -333,6 +378,19 @@ fn verify_no_symlink_escape(root: &Path, target: &Path) -> Result<(), AppError> 
     Ok(())
 }
 
+/// 打开源文件，非普通文件按存储源文件非法处理。
+fn open_source_file(source: &Path) -> Result<File, AppError> {
+    let file = File::open(source).map_err(|error| io_error(source, error))?;
+    let metadata = file.metadata().map_err(|error| io_error(source, error))?;
+    if !metadata.is_file() {
+        return Err(AppError::with_message(
+            ErrorCode::StorageSourceFileInvalid,
+            "源文件不存在或不是普通文件",
+        ));
+    }
+    Ok(file)
+}
+
 fn io_error(path: &Path, error: std::io::Error) -> AppError {
     tracing::error!(path = %path.display(), error = %error, "文件存储操作失败");
     AppError::new(ErrorCode::InternalError).with_source(error)
@@ -398,6 +456,58 @@ mod tests {
             .save_verified(Path::new("a.txt"), &mut cursor, None, Some(&wrong))
             .expect_err("应校验失败");
         assert_eq!(error.code(), ErrorCode::StorageSha256Mismatch);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn save_file_without_known_digest_reads_source_once() {
+        let root = temp_root("save-file");
+        let storage = LocalStorage::new(&root, false);
+        let source = root.join("source.bin");
+        fs::write(&source, b"hello").expect("写入源文件失败");
+        let stored = storage
+            .save_file(Path::new("cargo/hosted/copied.txt"), &source)
+            .expect("保存失败");
+        assert_eq!(stored.size, 5);
+        assert_eq!(
+            stored.sha256,
+            "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
+        );
+        let content = fs::read(root.join("cargo/hosted/copied.txt")).expect("读取失败");
+        assert_eq!(content, b"hello");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn save_file_rejects_directory_source() {
+        let root = temp_root("save-file-dir");
+        let storage = LocalStorage::new(&root, false);
+        let source = root.join("a-directory");
+        fs::create_dir_all(&source).expect("创建目录失败");
+        let error = storage
+            .save_file(Path::new("copied.txt"), &source)
+            .expect_err("应拒绝目录");
+        assert_eq!(error.code(), ErrorCode::StorageSourceFileInvalid);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn save_file_reuses_known_digest_and_rejects_mismatch() {
+        let root = temp_root("save-file-known");
+        let storage = LocalStorage::new(&root, false);
+        let source = root.join("source.bin");
+        fs::write(&source, b"hello").expect("写入源文件失败");
+        let digest = digest::digest_file(&source).expect("计算摘要失败");
+        let stored = storage
+            .save_file_verified(Path::new("copied.txt"), &source, Some(&digest), None)
+            .expect("保存失败");
+        assert_eq!(stored.sha256, digest.sha256);
+        let wrong = "0".repeat(64);
+        let error = storage
+            .save_file_verified(Path::new("other.txt"), &source, Some(&digest), Some(&wrong))
+            .expect_err("应校验失败");
+        assert_eq!(error.code(), ErrorCode::StorageSha256Mismatch);
+        assert!(!root.join("other.txt").exists());
         let _ = fs::remove_dir_all(&root);
     }
 

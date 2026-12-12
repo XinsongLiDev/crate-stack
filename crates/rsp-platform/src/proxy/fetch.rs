@@ -961,26 +961,7 @@ fn modified_millis(metadata: &std::fs::Metadata) -> i64 {
 }
 
 fn sha256_file(path: &Path) -> Result<String, AppError> {
-    use sha2::{Digest, Sha256};
-    use std::io::Read;
-
-    let mut file = std::fs::File::open(path).map_err(|error| {
-        tracing::error!(path = %path.display(), error = %error, "打开待校验文件失败");
-        AppError::new(ErrorCode::InternalError).with_source(error)
-    })?;
-    let mut hasher = Sha256::new();
-    let mut buffer = vec![0_u8; 64 * 1024];
-    loop {
-        let read = file.read(&mut buffer).map_err(|error| {
-            tracing::error!(path = %path.display(), error = %error, "读取待校验文件失败");
-            AppError::new(ErrorCode::InternalError).with_source(error)
-        })?;
-        if read == 0 {
-            break;
-        }
-        hasher.update(&buffer[..read]);
-    }
-    Ok(hex::encode(hasher.finalize()))
+    rsp_infra::storage::sha256_file(path)
 }
 
 #[cfg(test)]

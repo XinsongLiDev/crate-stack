@@ -1,33 +1,16 @@
 //! 文件摘要工具：SHA-256 十六进制与小写规整。
 
-use std::io::Read;
 use std::path::Path;
 
-use rsp_common::{AppError, ErrorCode};
+use rsp_common::AppError;
 use sha2::{Digest, Sha256};
 
-/// 读取缓冲大小。
-const BUFFER_SIZE: usize = 64 * 1024;
-
 /// 计算文件 SHA-256（小写十六进制）。
+///
+/// 顺序读实现统一在 [rsp_infra::storage::sha256_file]，rustup 侧只保留这层
+/// 领域内可调用的入口，避免各域各写一份缓冲循环。
 pub fn sha256_file(path: &Path) -> Result<String, AppError> {
-    let mut file = std::fs::File::open(path).map_err(|error| {
-        tracing::error!(path = %path.display(), error = %error, "读取文件失败");
-        AppError::new(ErrorCode::InternalError).with_source(error)
-    })?;
-    let mut hasher = Sha256::new();
-    let mut buffer = vec![0u8; BUFFER_SIZE];
-    loop {
-        let read = file.read(&mut buffer).map_err(|error| {
-            tracing::error!(path = %path.display(), error = %error, "读取文件失败");
-            AppError::new(ErrorCode::InternalError).with_source(error)
-        })?;
-        if read == 0 {
-            break;
-        }
-        hasher.update(&buffer[..read]);
-    }
-    Ok(hex::encode(hasher.finalize()))
+    rsp_infra::storage::sha256_file(path)
 }
 
 /// 计算字节摘要（小写十六进制）。

@@ -464,20 +464,7 @@ pub(super) fn expected_volume(
 /// 上传已经由路由层流式落盘，若在写入时顺带摘要就必须把写入器下沉到 rsp-api；
 /// 这里改为对落盘结果顺序读一遍，代价是一次顺序读，换掉的是整卷第二遍写盘。
 pub(super) fn digest_file(path: &Path) -> Result<String, AppError> {
-    const BUFFER_SIZE: usize = 1024 * 1024;
-    let mut file = fs::File::open(path).map_err(|error| io_error(path, error))?;
-    let mut hasher = Sha256::new();
-    let mut buffer = vec![0_u8; BUFFER_SIZE];
-    loop {
-        let read = file
-            .read(&mut buffer)
-            .map_err(|error| io_error(path, error))?;
-        if read == 0 {
-            break;
-        }
-        hasher.update(&buffer[..read]);
-    }
-    Ok(hex::encode(hasher.finalize()))
+    rsp_infra::storage::sha256_file(path)
 }
 
 /// 会话内某卷的最终落盘路径。

@@ -459,19 +459,7 @@ pub(super) fn copy_chunk_to(source: &Path, target: &Path, offset: u64) -> Result
 
 /// 顺序计算整个文件的 SHA-256（小写十六进制）。
 pub(super) fn digest_file(path: &Path) -> Result<String, AppError> {
-    let mut file = fs::File::open(path).map_err(|error| io_error(path, error))?;
-    let mut hasher = Sha256::new();
-    let mut buffer = vec![0_u8; DIGEST_BUFFER_SIZE];
-    loop {
-        let read = file
-            .read(&mut buffer)
-            .map_err(|error| io_error(path, error))?;
-        if read == 0 {
-            break;
-        }
-        hasher.update(&buffer[..read]);
-    }
-    Ok(hex::encode(hasher.finalize()))
+    rsp_infra::storage::sha256_file(path)
 }
 
 pub(super) fn cleanup_chunks(storage: &LocalStorage, upload_id: &str) -> Result<(), AppError> {

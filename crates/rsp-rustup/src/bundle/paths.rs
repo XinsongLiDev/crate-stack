@@ -36,21 +36,8 @@ pub fn should_roll_volume(current: i64, header_size: i64, next: i64, limit: i64)
 
 /// 计算文件字节数与 SHA-256。
 pub fn file_digest(path: &Path) -> Result<(i64, String), AppError> {
-    let mut file = std::fs::File::open(path)
-        .map_err(|error| AppError::new(ErrorCode::InternalError).with_source(error))?;
-    let mut hasher = Sha256::new();
-    let mut buffer = vec![0_u8; 64 * 1024];
-    let mut total = 0_i64;
-    loop {
-        let read = std::io::Read::read(&mut file, &mut buffer)
-            .map_err(|error| AppError::new(ErrorCode::InternalError).with_source(error))?;
-        if read == 0 {
-            break;
-        }
-        hasher.update(&buffer[..read]);
-        total = total.saturating_add(read as i64);
-    }
-    Ok((total, hex::encode(hasher.finalize())))
+    let digest = rsp_infra::storage::digest_file(path)?;
+    Ok((digest.size, digest.sha256))
 }
 
 /// 计算字节切片 SHA-256。
