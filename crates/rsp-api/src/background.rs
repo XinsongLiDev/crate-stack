@@ -360,7 +360,7 @@ pub fn spawn_proxy_cache_cleanup(
         database,
         storage,
         config,
-        rsp_platform::proxy::global_active_paths(),
+        rsp_platform::proxy::active_paths(),
     );
     Some(tokio::spawn(async move {
         let mut ticker = tokio::time::interval(delay);

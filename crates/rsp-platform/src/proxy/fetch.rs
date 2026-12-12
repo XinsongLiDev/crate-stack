@@ -20,18 +20,14 @@ use tokio_util::io::{StreamReader, SyncIoBridge};
 use crate::environment::EnvironmentService;
 
 use super::cache::{ProxyCacheMetadataService, UpstreamMetadata};
-use super::concurrency::{
-    ActiveCachePathGuard, ActiveCachePaths, ProxyDownloadConcurrencyLimiter, global_active_paths,
-    global_limiter_arc,
-};
+use super::concurrency::{ActiveCachePathGuard, ActiveCachePaths, ProxyDownloadConcurrencyLimiter};
 use super::endpoint::{
     EffectiveProxyEndpoint, ProxyCacheEntryState, ProxyCacheNamespace, ProxyCachePolicy,
     ProxyCacheRequest, source_fingerprint, usable_endpoints,
 };
 use super::model::ProxyEndpointKind;
-use super::revalidation::{
-    ProxyRevalidationQueue, RevalidationAdmission, global_revalidation_queue,
-};
+use super::revalidation::{ProxyRevalidationQueue, RevalidationAdmission};
+use super::runtime;
 use super::support;
 
 /// 代理拉取结果。
@@ -74,8 +70,8 @@ impl ProxyFetcher {
             storage.clone(),
             config.proxy.cache.last_access_update_interval_ms,
         );
-        let concurrency = global_limiter_arc(&config);
-        let revalidation = global_revalidation_queue(&config);
+        let concurrency = runtime::limiter(&config);
+        let revalidation = runtime::revalidation_queue(&config);
         Self {
             db,
             config,
@@ -83,7 +79,7 @@ impl ProxyFetcher {
             metadata,
             flights: Arc::new(Mutex::new(HashMap::new())),
             concurrency,
-            active_paths: global_active_paths(),
+            active_paths: runtime::active_paths(),
             revalidation,
         }
     }

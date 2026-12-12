@@ -6,7 +6,7 @@
 
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 
 use rsp_config::{Config, ProxyCacheConfig};
 use tokio::sync::Semaphore;
@@ -171,10 +171,4 @@ impl Drop for RevalidationGuard {
 /// 并发上限钳制：至少 1，最多 [`MAX_CONCURRENCY_LIMIT`]。
 fn clamp_concurrency(value: usize) -> usize {
     value.clamp(1, MAX_CONCURRENCY_LIMIT)
-}
-
-/// 进程级执行器句柄。
-pub fn global_revalidation_queue(config: &Config) -> Arc<ProxyRevalidationQueue> {
-    static GLOBAL: OnceLock<Arc<ProxyRevalidationQueue>> = OnceLock::new();
-    Arc::clone(GLOBAL.get_or_init(|| Arc::new(ProxyRevalidationQueue::from_config(config))))
 }
