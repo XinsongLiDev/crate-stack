@@ -312,3 +312,64 @@ async fn invalid_proxy_path_is_rejected() {
         .await;
     assert!(response.status_code().is_client_error() || response.status_code().is_server_error());
 }
+
+/// 冷启动时本地没有任何 manifest，代理必须回源读官方 `.sha256` 侧车完成摘要校验。
+#[tokio::test]
+async fn cold_start_dist_file_uses_upstream_checksum_sidecar() {
+    let Some((state, database)) = prepare().await else {
+        return;
+    };
+    let payload = b"rsp-rustup-cold-start-payload".to_vec();
+    let expected_hash = hex::encode(sha2::Sha256::digest(&payload));
+    let sidecar = format!("{expected_hash}  rustc-1.79.0-x86_64-unknown-linux-gnu.tar.xz\n");
+    let upstream_payload = payload.clone();
+    let root = upstream(move |path| {
+        if path == "dist/2024-06-13/rustc-1.79.0-x86_64-unknown-linux-gnu.tar.xz.sha256" {
+            (200, sidecar.clone().into_bytes())
+        } else if path == "dist/2024-06-13/rustc-1.79.0-x86_64-unknown-linux-gnu.tar.xz" {
+            (200, upstream_payload.clone())
+        } else {
+            (404, Vec::new())
+        }
+    })
+    .await;
+    seed_rustup_proxy(&database, "rust-lang-static", Some(&root), None).await;
+
+    // 不先取 manifest：索引为空，只能靠侧车拿到期望摘要。
+    let response = server(state)
+        .get("/api/rustup/dist/2024-06-13/rustc-1.79.0-x86_64-unknown-linux-gnu.tar.xz")
+        .await;
+    response.assert_status_ok();
+    assert_eq!(response.as_bytes().as_ref(), payload.as_slice());
+}
+
+/// 上游侧车摘要与实际内容不符时必须拒绝落盘。
+#[tokio::test]
+async fn cold_start_dist_file_rejects_sidecar_mismatch() {
+    let Some((state, database)) = prepare().await else {
+        return;
+    };
+    let payload = b"rsp-rustup-cold-start-payload".to_vec();
+    let sidecar = format!(
+        "{}  rustc-1.79.0-x86_64-unknown-linux-gnu.tar.xz\n",
+        "b".repeat(64)
+    );
+    let upstream_payload = payload.clone();
+    let root = upstream(move |path| {
+        if path == "dist/2024-06-13/rustc-1.79.0-x86_64-unknown-linux-gnu.tar.xz.sha256" {
+            (200, sidecar.clone().into_bytes())
+        } else if path == "dist/2024-06-13/rustc-1.79.0-x86_64-unknown-linux-gnu.tar.xz" {
+            (200, upstream_payload.clone())
+        } else {
+            (404, Vec::new())
+        }
+    })
+    .await;
+    seed_rustup_proxy(&database, "rust-lang-static", Some(&root), None).await;
+
+    let response = server(state)
+        .get("/api/rustup/dist/2024-06-13/rustc-1.79.0-x86_64-unknown-linux-gnu.tar.xz")
+        .await;
+    response.assert_status(axum::http::StatusCode::BAD_GATEWAY);
+    assert_eq!(response.json::<serde_json::Value>()["code"], "50201");
+}

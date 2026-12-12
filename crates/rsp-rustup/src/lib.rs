@@ -29,7 +29,7 @@ pub use client_manifest::{
     cache_path_of, ensure_checksum, is_local_dist_url, materialize, resolve_dist_server,
     rewrite_urls,
 };
-pub use digest::{normalize_sha256, sha256_bytes, sha256_file};
+pub use digest::{normalize_sha256, parse_checksum_text, sha256_bytes, sha256_file};
 pub use export_task::{
     CreateRustupExportTaskRequest, NormalizedRustupExportRequest, RustupExportArtifact,
     RustupExportFile, RustupExportTaskResult, RustupExportTaskService,

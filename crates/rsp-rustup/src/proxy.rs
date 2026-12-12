@@ -5,6 +5,7 @@
 //! 目录回源并登记制品。
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use rsp_common::{AppError, ErrorCode};
 use rsp_config::Config;
@@ -17,7 +18,7 @@ use rsp_platform::repository::DEFAULT_RUSTUP_REPOSITORY_CODE;
 use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter};
 
 use crate::client_manifest::{ensure_checksum_async, materialize_async, resolve_dist_server};
-use crate::manifest::RustupManifestIntegrityResolver;
+use crate::manifest::{RustupExpectedFile, RustupManifestIntegrityResolver};
 use crate::path::{
     ManifestIdentity, dist_cache_path, dist_upstream_path, identity_from_path, manifest_file_name,
     manifest_path_for, normalize_proxy_path, normalize_version,
@@ -52,6 +53,7 @@ pub struct RustupProxyService {
     fetcher: ProxyFetcher,
     registry: RustupArtifactRegistryService,
     client_base_url: Option<String>,
+    integrity_resolver: Option<Arc<RustupManifestIntegrityResolver>>,
 }
 
 impl RustupProxyService {
@@ -66,6 +68,7 @@ impl RustupProxyService {
             fetcher,
             registry,
             client_base_url: None,
+            integrity_resolver: None,
         }
     }
 
@@ -92,8 +95,18 @@ impl RustupProxyService {
                 .map_err(|error| describe_manifest_miss(error, identity, &normalized));
         }
         let cache_path = dist_cache_path(&normalized);
-        let resolver = self.integrity_resolver().await?;
-        let expected = resolver.resolve_async(normalized.clone()).await?;
+        let resolver = self.integrity_resolver();
+        let endpoints = self.endpoints(ProxyEndpointKind::RustupDist).await?;
+        let mut expected = resolver.resolve_async(normalized.clone()).await?;
+        if expected.as_ref().is_none_or(|value| value.sha256.is_none()) {
+            // 冷启动时本地还没有任何 manifest，完整性索引为空。官方 dist 目录为每个
+            // 文件同时提供 `{file}.sha256` 侧车，直接读它即可在首次下载时就校验摘要，
+            // 不必等某个 manifest 先被缓存下来。
+            if let Some(sidecar) = self.sidecar_expectation(&endpoints, &normalized).await {
+                resolver.remember(&normalized, sidecar.clone());
+                expected = Some(sidecar);
+            }
+        }
         let mut request = ProxyCacheRequest::new(
             ProxyCacheNamespace::RustupDist,
             RUSTUP_REPOSITORY_CODE,
@@ -107,7 +120,6 @@ impl RustupProxyService {
             let expected_size = (expected.size_bytes > 0).then_some(expected.size_bytes);
             request = request.with_expectations(expected_size, expected.sha256.as_deref());
         }
-        let endpoints = self.endpoints(ProxyEndpointKind::RustupDist).await?;
         let upstream = dist_upstream_path(
             self.upstream_root(ProxyEndpointKind::RustupDist),
             &normalized,
@@ -309,11 +321,68 @@ impl RustupProxyService {
         Ok(row)
     }
 
-    async fn integrity_resolver(&self) -> Result<RustupManifestIntegrityResolver, AppError> {
-        let root = self
-            .storage
-            .resolve(Path::new(crate::path::DIST_CACHE_ROOT))?;
-        Ok(RustupManifestIntegrityResolver::new(root.join("dist")))
+    /// 回源读取官方 `{file}.sha256` 侧车，得到该文件应有的摘要。
+    ///
+    /// 侧车缺失（404）或内容不是 64 位十六进制时返回 `None`：官方并非对每个路径都
+    /// 提供侧车，取不到只意味着「无法校验」，不能因此让下载失败。
+    async fn sidecar_expectation(
+        &self,
+        endpoints: &[EffectiveProxyEndpoint],
+        normalized: &str,
+    ) -> Option<RustupExpectedFile> {
+        let upstream = format!(
+            "{}.sha256",
+            dist_upstream_path(
+                self.upstream_root(ProxyEndpointKind::RustupDist),
+                normalized
+            )
+        );
+        // 侧车只有一行摘要，文本上限取配置值但至少要能装下 64 位十六进制。
+        let max_bytes = usize::try_from(self.config.proxy.cache.max_text_bytes)
+            .unwrap_or(usize::MAX)
+            .max(1024);
+        match self
+            .fetcher
+            .fetch_text(endpoints, &upstream, max_bytes)
+            .await
+        {
+            Ok(text) => {
+                crate::digest::parse_checksum_text(&text).map(|sha256| RustupExpectedFile {
+                    size_bytes: 0,
+                    sha256: Some(sha256),
+                })
+            }
+            Err(error) if error.code() == ErrorCode::ProxyUpstreamNotFound => None,
+            Err(error) => {
+                tracing::debug!(
+                    path = %normalized,
+                    error = %error,
+                    "读取上游 .sha256 侧车失败，跳过完整性校验"
+                );
+                None
+            }
+        }
+    }
+
+    /// 注入进程内共享的完整性索引；未注入时按存储根自建一份。
+    pub fn with_integrity_resolver(
+        mut self,
+        resolver: Arc<RustupManifestIntegrityResolver>,
+    ) -> Self {
+        self.integrity_resolver = Some(resolver);
+        self
+    }
+
+    fn integrity_resolver(&self) -> Arc<RustupManifestIntegrityResolver> {
+        match self.integrity_resolver.as_ref() {
+            Some(resolver) => Arc::clone(resolver),
+            None => Arc::new(RustupManifestIntegrityResolver::new(
+                self.storage
+                    .root()
+                    .join(crate::path::DIST_CACHE_ROOT)
+                    .join("dist"),
+            )),
+        }
     }
 
     async fn endpoints(

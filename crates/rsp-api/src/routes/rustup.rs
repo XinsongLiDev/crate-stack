@@ -83,7 +83,8 @@ fn service(state: &AppState, headers: &HeaderMap) -> Result<RustupProxyService, 
     let db = state.require_database().map_err(ApiError::from)?;
     Ok(
         RustupProxyService::new(db.clone(), state.config().clone(), state.storage().clone())
-            .with_client_base_url(inferred_base_url(state, headers)),
+            .with_client_base_url(inferred_base_url(state, headers))
+            .with_integrity_resolver(Arc::clone(state.rustup_integrity_resolver())),
     )
 }
 

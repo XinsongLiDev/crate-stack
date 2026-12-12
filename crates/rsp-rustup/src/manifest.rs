@@ -346,6 +346,26 @@ impl RustupManifestIntegrityResolver {
             .map(|(_, value)| value.clone()))
     }
 
+    /// 记录一条从上游侧车文件得到的期望值。
+    ///
+    /// 只在索引已建立且未过期时写入：没有索引说明本地还没有任何 manifest，
+    /// 此时写进去的条目会掩盖后续 `scan()` 的真实结果。
+    pub fn remember(&self, request_path: &str, expected: RustupExpectedFile) {
+        let normalized = normalize_manifest_path(request_path);
+        if normalized.is_empty() {
+            return;
+        }
+        let mut guard = match self.index.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if let Some((built_at, index)) = guard.as_mut()
+            && built_at.elapsed() < INDEX_TTL
+        {
+            index.insert(normalized, expected);
+        }
+    }
+
     /// 强制重建索引。
     pub fn rebuild(&self) -> Result<BTreeMap<String, RustupExpectedFile>, AppError> {
         let index = self.scan()?;
@@ -489,6 +509,32 @@ zst_size = 2048
     fn parse_rejects_invalid_toml() {
         let error = parse_manifest("not toml =", None).unwrap_err();
         assert_eq!(error.code(), ErrorCode::RustupManifestInvalid);
+    }
+
+    #[test]
+    fn remember_adds_expectation_to_live_index() {
+        let dir =
+            std::env::temp_dir().join(format!("rsp-rustup-remember-{}", uuid::Uuid::new_v4()));
+        let dist = dir.join("dist").join("2024-01-01");
+        std::fs::create_dir_all(&dist).unwrap();
+        std::fs::write(dist.join("channel-rust-stable.toml"), SAMPLE).unwrap();
+        let resolver = RustupManifestIntegrityResolver::new(dir.join("dist"));
+        // 先建立索引，否则 remember 不应写入（没有 manifest 时索引本就为空）。
+        resolver.rebuild().unwrap();
+        resolver.remember(
+            "dist/2024-01-01/rust-std-1.75.0-x86_64-unknown-linux-gnu.tar.zst",
+            RustupExpectedFile {
+                size_bytes: 0,
+                sha256: Some("2".repeat(64)),
+            },
+        );
+        let found = resolver
+            .resolve("2024-01-01/rust-std-1.75.0-x86_64-unknown-linux-gnu.tar.zst")
+            .unwrap()
+            .expect("remembered");
+        assert_eq!(found.size_bytes, 0);
+        assert_eq!(found.sha256, Some("2".repeat(64)));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
