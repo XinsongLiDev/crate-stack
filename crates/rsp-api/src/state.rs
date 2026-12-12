@@ -18,8 +18,18 @@ use sea_orm::DatabaseConnection;
 pub type CargoIndex = CargoIndexService<CargoProxyIndexProvider>;
 
 /// 全局共享状态，通过 axum::extract::State<Arc<AppState>> 注入。
+///
+/// 除上游预设注册表外的字段都放在 `Inner` 里共享：`with_proxy_presets` 只替换
+/// 注册表一个字段，不必复制整份状态，也就不会出现「新增字段忘记同步」的漏改。
 #[derive(Debug)]
 pub struct AppState {
+    inner: Arc<Inner>,
+    proxy_presets: Arc<ProxyPresetRegistry>,
+}
+
+/// 状态中除上游预设注册表之外的全部字段。
+#[derive(Debug)]
+struct Inner {
     config: Arc<Config>,
     started_at: chrono::DateTime<chrono::Utc>,
     database: Option<DatabaseConnection>,
@@ -29,7 +39,6 @@ pub struct AppState {
     cargo_publish_permits: Arc<Semaphore>,
     export_capacity: Arc<ExportCapacityGuard>,
     job_queue: Option<Arc<JobQueue>>,
-    proxy_presets: Arc<ProxyPresetRegistry>,
     search_cache: Arc<SearchCache>,
     metrics: Arc<crate::metrics::MetricsRegistry>,
     rustup_dirty_counters: Arc<rsp_rustup::DirtyCounterTasks>,
@@ -44,31 +53,7 @@ impl AppState {
     ///
     /// 用于健康检查与单元测试；需要业务域的进程必须调用 AppState::with_database。
     pub fn new(config: Config) -> Arc<Self> {
-        let storage = storage_of(&config);
-        let export_capacity = ExportCapacityGuard::from_config(&config);
-        let search_max_entries = config.search.cache_max_entries;
-        let storage_usage_cache =
-            StorageUsageCache::with_ttl_millis(config.storage.usage_cache_ttl_ms);
-        let cargo_publish_permits = Arc::new(Semaphore::new(cargo_publish_permit_count(&config)));
-        Arc::new(Self {
-            config: Arc::new(config),
-            started_at: chrono::Utc::now(),
-            database: None,
-            storage,
-            cargo_index: None,
-            cargo_publish_permits,
-            export_capacity,
-            job_queue: None,
-            proxy_presets: Arc::new(ProxyPresetRegistry::builtin()),
-            search_cache: Arc::new(SearchCache::with_limits(
-                SEARCH_CACHE_TTL,
-                search_max_entries,
-            )),
-            metrics: Arc::new(crate::metrics::MetricsRegistry::new()),
-            rustup_dirty_counters: Arc::new(rsp_rustup::DirtyCounterTasks::new()),
-            webhook_subscriptions: WebhookSubscriptionCache::new(),
-            storage_usage_cache: Arc::new(storage_usage_cache),
-        })
+        Self::assemble(config, None)
     }
 
     /// 由配置与数据库连接构造共享状态。
@@ -76,65 +61,75 @@ impl AppState {
     /// `job_queue.enabled` 为真时同时创建进程内任务队列；处理器由调用方通过
     /// [`AppState::job_queue`] 注册，未注册处理器的任务类型仍走直接 spawn。
     pub fn with_database(config: Config, database: DatabaseConnection) -> Arc<Self> {
+        Self::assemble(config, Some(database))
+    }
+
+    /// 唯一的构造入口：`database` 为 None 时不建索引服务与任务队列。
+    fn assemble(config: Config, database: Option<DatabaseConnection>) -> Arc<Self> {
         let storage = storage_of(&config);
-        let provider =
-            CargoProxyIndexProvider::new(database.clone(), config.clone(), storage.clone());
-        let cargo_index = Arc::new(
-            CargoIndexService::new(database.clone(), provider)
-                .with_proxy_index_enabled(config.cargo.merge.proxy_index_enabled)
-                .with_release_age_filter(rsp_cargo::ReleaseAgeFilter::from_config(
-                    &config.cargo.governance,
-                )),
-        );
+        let cargo_index = database.as_ref().map(|database| {
+            let provider =
+                CargoProxyIndexProvider::new(database.clone(), config.clone(), storage.clone());
+            Arc::new(
+                CargoIndexService::new(database.clone(), provider)
+                    .with_proxy_index_enabled(config.cargo.merge.proxy_index_enabled)
+                    .with_release_age_filter(rsp_cargo::ReleaseAgeFilter::from_config(
+                        &config.cargo.governance,
+                    )),
+            )
+        });
         let export_capacity = ExportCapacityGuard::from_config(&config);
         let search_max_entries = config.search.cache_max_entries;
         let storage_usage_cache =
             StorageUsageCache::with_ttl_millis(config.storage.usage_cache_ttl_ms);
         let cargo_publish_permits = Arc::new(Semaphore::new(cargo_publish_permit_count(&config)));
-        let job_queue = if config.job_queue.enabled {
+        // 任务队列依赖数据库处理器注册，没有数据库时即使配置开启也不创建。
+        let job_queue = if database.is_some() && config.job_queue.enabled {
             Some(JobQueue::new(&config.job_queue))
         } else {
             None
         };
         Arc::new(Self {
-            config: Arc::new(config),
-            started_at: chrono::Utc::now(),
-            database: Some(database),
-            storage,
-            cargo_index: Some(cargo_index),
-            cargo_publish_permits,
-            export_capacity,
-            job_queue,
+            inner: Arc::new(Inner {
+                config: Arc::new(config),
+                started_at: chrono::Utc::now(),
+                database,
+                storage,
+                cargo_index,
+                cargo_publish_permits,
+                export_capacity,
+                job_queue,
+                search_cache: Arc::new(SearchCache::with_limits(
+                    SEARCH_CACHE_TTL,
+                    search_max_entries,
+                )),
+                metrics: Arc::new(crate::metrics::MetricsRegistry::new()),
+                rustup_dirty_counters: Arc::new(rsp_rustup::DirtyCounterTasks::new()),
+                webhook_subscriptions: WebhookSubscriptionCache::new(),
+                storage_usage_cache: Arc::new(storage_usage_cache),
+            }),
             proxy_presets: Arc::new(ProxyPresetRegistry::builtin()),
-            search_cache: Arc::new(SearchCache::with_limits(
-                SEARCH_CACHE_TTL,
-                search_max_entries,
-            )),
-            metrics: Arc::new(crate::metrics::MetricsRegistry::new()),
-            rustup_dirty_counters: Arc::new(rsp_rustup::DirtyCounterTasks::new()),
-            webhook_subscriptions: WebhookSubscriptionCache::new(),
-            storage_usage_cache: Arc::new(storage_usage_cache),
         })
     }
 
     /// 只读配置。
     pub fn config(&self) -> &Config {
-        &self.config
+        &self.inner.config
     }
 
     /// 进程启动时间。
     pub fn started_at(&self) -> chrono::DateTime<chrono::Utc> {
-        self.started_at
+        self.inner.started_at
     }
 
     /// 数据库连接池，未初始化时为 None。
     pub fn database(&self) -> Option<&DatabaseConnection> {
-        self.database.as_ref()
+        self.inner.database.as_ref()
     }
 
     /// 取数据库连接池，未初始化时返回统一内部错误。
     pub fn require_database(&self) -> Result<&DatabaseConnection, rsp_common::AppError> {
-        self.database.as_ref().ok_or_else(|| {
+        self.inner.database.as_ref().ok_or_else(|| {
             rsp_common::AppError::with_message(
                 rsp_common::ErrorCode::InternalError,
                 "数据库连接未初始化",
@@ -153,49 +148,49 @@ impl AppState {
             self.storage().clone(),
         )
         .with_queue(self.job_queue().cloned())
-        .with_dirty_tasks(Arc::clone(&self.rustup_dirty_counters)))
+        .with_dirty_tasks(Arc::clone(&self.inner.rustup_dirty_counters)))
     }
 
     /// rustup 同步任务的脏标记集合，供文件下载与统计刷新循环共享。
     ///
     /// 集合按应用实例隔离，同一进程内不同数据库（集成测试各自 schema）互不干扰。
     pub fn rustup_dirty_counters(&self) -> &Arc<rsp_rustup::DirtyCounterTasks> {
-        &self.rustup_dirty_counters
+        &self.inner.rustup_dirty_counters
     }
 
     /// 本地文件存储。
     pub fn storage(&self) -> &LocalStorage {
-        &self.storage
+        &self.inner.storage
     }
 
     /// 重型导出容量保护器。
     pub fn export_capacity(&self) -> &Arc<ExportCapacityGuard> {
-        &self.export_capacity
+        &self.inner.export_capacity
     }
 
     /// 进程内任务队列，未启用时为 None。
     pub fn job_queue(&self) -> Option<&Arc<JobQueue>> {
-        self.job_queue.as_ref()
+        self.inner.job_queue.as_ref()
     }
 
     /// 检索结果缓存。
     pub fn search_cache(&self) -> &Arc<SearchCache> {
-        &self.search_cache
+        &self.inner.search_cache
     }
 
     /// 运行指标注册表，供指标中间件、后台采样循环与指标接口共享。
     pub fn metrics(&self) -> &Arc<crate::metrics::MetricsRegistry> {
-        &self.metrics
+        &self.inner.metrics
     }
 
     /// Webhook 启用订阅列表缓存。
     pub fn webhook_subscriptions(&self) -> &Arc<WebhookSubscriptionCache> {
-        &self.webhook_subscriptions
+        &self.inner.webhook_subscriptions
     }
 
     /// 存储占用扫描结果缓存。
     pub fn storage_usage_cache(&self) -> &Arc<StorageUsageCache> {
-        &self.storage_usage_cache
+        &self.inner.storage_usage_cache
     }
 
     /// 上游预设注册表。
@@ -209,20 +204,8 @@ impl AppState {
     /// 注入到状态与进程级默认注册表。
     pub fn with_proxy_presets(self: Arc<Self>, presets: Arc<ProxyPresetRegistry>) -> Arc<Self> {
         Arc::new(Self {
-            config: Arc::clone(&self.config),
-            started_at: self.started_at,
-            database: self.database.clone(),
-            storage: self.storage.clone(),
-            cargo_index: self.cargo_index.clone(),
-            cargo_publish_permits: Arc::clone(&self.cargo_publish_permits),
-            export_capacity: Arc::clone(&self.export_capacity),
-            job_queue: self.job_queue.clone(),
+            inner: Arc::clone(&self.inner),
             proxy_presets: presets,
-            search_cache: Arc::clone(&self.search_cache),
-            metrics: Arc::clone(&self.metrics),
-            rustup_dirty_counters: Arc::clone(&self.rustup_dirty_counters),
-            webhook_subscriptions: Arc::clone(&self.webhook_subscriptions),
-            storage_usage_cache: Arc::clone(&self.storage_usage_cache),
         })
     }
 
@@ -231,19 +214,19 @@ impl AppState {
     /// 使用非阻塞获取，使超出阈值的请求直接返回 429，而不是在队列里等待
     /// 数据库连接超时后被计为 500。
     pub fn try_cargo_publish_permit(&self) -> Option<OwnedSemaphorePermit> {
-        Arc::clone(&self.cargo_publish_permits)
+        Arc::clone(&self.inner.cargo_publish_permits)
             .try_acquire_owned()
             .ok()
     }
 
     /// Cargo sparse index 服务，未初始化时为 None。
     pub fn cargo_index(&self) -> Option<&Arc<CargoIndex>> {
-        self.cargo_index.as_ref()
+        self.inner.cargo_index.as_ref()
     }
 
     /// 取 sparse index 服务，未初始化时返回统一内部错误。
     pub fn require_cargo_index(&self) -> Result<&Arc<CargoIndex>, rsp_common::AppError> {
-        self.cargo_index.as_ref().ok_or_else(|| {
+        self.inner.cargo_index.as_ref().ok_or_else(|| {
             rsp_common::AppError::with_message(
                 rsp_common::ErrorCode::InternalError,
                 "Cargo 索引服务未初始化",
