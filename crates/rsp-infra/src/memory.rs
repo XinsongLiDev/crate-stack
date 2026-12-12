@@ -112,6 +112,8 @@ fn read_process_memory() -> Result<ProcessMemoryView, String> {
     };
     use windows_sys::Win32::System::Threading::GetCurrentProcess;
 
+    // SAFETY: GetCurrentProcess 只返回当前进程的伪句柄，无参数、不失败、不转移所有权，
+    // 也无需 CloseHandle。
     let process: HANDLE = unsafe { GetCurrentProcess() };
     let mut counters = PROCESS_MEMORY_COUNTERS_EX {
         cb: std::mem::size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32,
@@ -126,6 +128,8 @@ fn read_process_memory() -> Result<ProcessMemoryView, String> {
         PeakPagefileUsage: 0,
         PrivateUsage: 0,
     };
+    // SAFETY: counters 已完整初始化且 cb 写入自身大小；PROCESS_MEMORY_COUNTERS_EX 以
+    // PROCESS_MEMORY_COUNTERS 开头，指针转换合法，缓冲区大小足够被写入。
     let ok = unsafe {
         GetProcessMemoryInfo(
             process,
