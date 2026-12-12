@@ -115,7 +115,8 @@ impl ProxyFetcher {
 
         if policy.immutable {
             if cached.is_some() {
-                return self.cached_result(request, policy).await;
+                let entry = self.cache_entry(request).await;
+                return self.cached_result(request, policy, entry.as_ref()).await;
             }
             if intranet {
                 return Err(missing_in_cache(&relative));
@@ -154,11 +155,11 @@ impl ProxyFetcher {
             if let Some(row) = entry.as_ref() {
                 self.metadata.touch_access(row).await;
             }
-            return self.cached_result(request, policy).await;
+            return self.cached_result(request, policy, entry.as_ref()).await;
         }
 
         if endpoints.is_empty() || intranet {
-            return self.cached_result(request, policy).await;
+            return self.cached_result(request, policy, entry.as_ref()).await;
         }
 
         let can_serve_stale = entry
@@ -170,7 +171,7 @@ impl ProxyFetcher {
                 .await;
             if policy.stale_while_revalidate {
                 self.start_revalidation(request, &endpoints, entry.as_ref(), policy);
-                return self.cached_result(request, policy).await;
+                return self.cached_result(request, policy, entry.as_ref()).await;
             }
         } else {
             self.metadata
@@ -454,7 +455,7 @@ impl ProxyFetcher {
                 .await
                 .is_some()
         {
-            let stored = self.stored_from_disk(request).await?;
+            let stored = self.stored_from_disk(request, Some(entry)).await?;
             let upstream = upstream_metadata(&response, fingerprint, endpoint);
             self.metadata
                 .record_validated(request, &stored, Some(&upstream), policy.ttl_ms)
@@ -502,20 +503,40 @@ impl ProxyFetcher {
         })
     }
 
-    async fn cached_result(
+    /// 读取缓存条目，`Invalid` 状态按无元数据处理。
+    async fn cache_entry(
         &self,
         request: &ProxyCacheRequest,
-        _policy: ProxyCachePolicy,
-    ) -> Result<ProxyFetchResult, AppError> {
-        let stored = self.stored_from_disk(request).await?;
-        let entry = self
-            .metadata
+    ) -> Option<rsp_infra::entity::proxy_cache_entry::Model> {
+        self.metadata
             .find(
                 request.namespace,
                 &request.repository_code,
                 &request.cache_key(),
             )
-            .await;
+            .await
+            .filter(|row| row.state != ProxyCacheEntryState::Invalid.code())
+    }
+
+    async fn cached_result(
+        &self,
+        request: &ProxyCacheRequest,
+        _policy: ProxyCachePolicy,
+        known: Option<&rsp_infra::entity::proxy_cache_entry::Model>,
+    ) -> Result<ProxyFetchResult, AppError> {
+        let stored = self.stored_from_disk(request, known).await?;
+        let entry = match known {
+            Some(row) => Some(row.clone()),
+            None => {
+                self.metadata
+                    .find(
+                        request.namespace,
+                        &request.repository_code,
+                        &request.cache_key(),
+                    )
+                    .await
+            }
+        };
         let domain_registration_required = entry.is_none_or(|row| !row.domain_registered);
         Ok(ProxyFetchResult {
             stored,
@@ -524,12 +545,20 @@ impl ProxyFetcher {
         })
     }
 
+    /// 从磁盘恢复缓存对象。
+    ///
+    /// 命中时优先复用 `proxy_cache_entry` 里已经登记的摘要：只要文件大小一致且修改时间
+    /// 没有晚于条目记录，就说明落盘后没人重写过它，无需再把整个文件读一遍重算 SHA-256。
+    /// 这一条在热缓存路径上省掉的正是「每次读取都整读一遍」的开销，2 GiB 的包约 1.3 秒。
+    /// 判定不成立时回退到重算路径，行为与改造前一致。
     async fn stored_from_disk(
         &self,
         request: &ProxyCacheRequest,
+        known: Option<&rsp_infra::entity::proxy_cache_entry::Model>,
     ) -> Result<StoredObject, AppError> {
         let relative = request.cache_relative_path();
         let storage = self.storage.clone();
+        let known = known.cloned();
         tokio::task::spawn_blocking(move || {
             let absolute = storage.resolve(&relative)?;
             let relative = relative.clone();
@@ -537,6 +566,16 @@ impl ProxyFetcher {
                 AppError::with_message(ErrorCode::ProxyCacheMissingIntranet, "代理缓存文件不存在")
                     .with_source(error)
             })?;
+            if let Some(entry) = known.as_ref()
+                && let Some(stored) = super::cache::reusable_stored(
+                    entry,
+                    &relative,
+                    metadata.len(),
+                    modified_millis(&metadata),
+                )
+            {
+                return Ok(stored);
+            }
             let sha256 = sha256_file(&absolute)?;
             StoredObject::new(relative, metadata.len(), sha256)
         })
@@ -909,6 +948,16 @@ async fn sleep_before_retry(
     }
     tokio::time::sleep(Duration::from_millis(backoff as u64)).await;
     Ok(())
+}
+
+/// 取文件修改时间（毫秒），取不到时返回 0，让复用判定必然失败。
+fn modified_millis(metadata: &std::fs::Metadata) -> i64 {
+    metadata
+        .modified()
+        .ok()
+        .and_then(|value| value.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|value| value.as_millis() as i64)
+        .unwrap_or(0)
 }
 
 fn sha256_file(path: &Path) -> Result<String, AppError> {

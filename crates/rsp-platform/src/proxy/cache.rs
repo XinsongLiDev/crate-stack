@@ -3,6 +3,8 @@
 //! 所有元数据写入失败都只记录日志，
 //! 不影响已经落盘的缓存文件被继续使用。
 
+use std::path::Path;
+
 use chrono::Utc;
 use rsp_common::AppError;
 use rsp_infra::entity::proxy_cache_entry;
@@ -362,6 +364,33 @@ impl ProxyCacheMetadataService {
     }
 }
 
+/// 尝试复用缓存条目里已登记的摘要。
+///
+/// 条目落库时记录的是「当时磁盘上那份文件」的大小与摘要，只要此后文件没有被重写过，
+/// 就不必再整读一遍重算 SHA-256。判定依据是大小相等且修改时间不晚于条目记录的
+/// `file_modified_at`；文件系统时间戳精度可能低于毫秒，故留 1 秒容差。
+/// 返回 `None` 表示需要回退到真正的重算路径。
+pub fn reusable_stored(
+    entry: &proxy_cache_entry::Model,
+    relative: &Path,
+    size: u64,
+    modified_ms: i64,
+) -> Option<StoredObject> {
+    if entry.sha256.trim().is_empty() {
+        return None;
+    }
+    if entry.size_bytes < 0 || entry.size_bytes as u64 != size {
+        return None;
+    }
+    if modified_ms > entry.file_modified_at.saturating_add(MTIME_TOLERANCE_MS) {
+        return None;
+    }
+    StoredObject::new(relative.to_path_buf(), size, entry.sha256.clone()).ok()
+}
+
+/// 文件系统时间戳与落库时刻之间允许的偏差。
+const MTIME_TOLERANCE_MS: i64 = 1000;
+
 /// 读取文件最后修改时间，失败回退当前时间。
 async fn file_modified_millis(storage: &LocalStorage, relative: &std::path::Path) -> i64 {
     let Ok(path) = storage.resolve(relative) else {
@@ -474,5 +503,88 @@ mod tests {
             "duplicate key value violates unique constraint uk_proxy_cache".to_owned(),
         ));
         assert!(is_unique_violation(&error));
+    }
+
+    fn entry(size: i64, sha256: &str, modified_at: i64) -> proxy_cache_entry::Model {
+        proxy_cache_entry::ActiveModel {
+            id: Set(1),
+            namespace: Set(0),
+            repository_code: Set("crates-io".to_owned()),
+            cache_key: Set("demo".to_owned()),
+            storage_path: Set("proxy/demo".to_owned()),
+            size_bytes: Set(size),
+            sha256: Set(sha256.to_owned()),
+            content_type: Set(None),
+            state: Set(ProxyCacheEntryState::Ready.code()),
+            verified: Set(true),
+            domain_registered: Set(true),
+            file_modified_at: Set(modified_at),
+            fetched_at: Set(0),
+            last_validated_at: Set(0),
+            last_access_at: Set(0),
+            expires_at: Set(0),
+            created_at: Set(0),
+            updated_at: Set(0),
+            upstream_etag: Set(None),
+            upstream_last_modified: Set(None),
+            source_fingerprint: Set(None),
+            source_proxy_repository_id: Set(None),
+            source_proxy_code: Set(None),
+            source_upstream_root: Set(None),
+        }
+        .try_into()
+        .expect("active model must convert")
+    }
+
+    #[test]
+    fn reusable_when_size_and_mtime_match() {
+        let row = entry(64, "abc", 1_000);
+        let stored = reusable_stored(&row, Path::new("proxy/demo"), 64, 1_000)
+            .expect("digest must be reused");
+        assert_eq!(stored.size, 64);
+        assert_eq!(stored.sha256, "abc");
+    }
+
+    #[test]
+    fn mtime_tolerance_absorbs_filesystem_rounding() {
+        let row = entry(64, "abc", 1_000);
+        assert!(
+            reusable_stored(
+                &row,
+                Path::new("proxy/demo"),
+                64,
+                1_000 + MTIME_TOLERANCE_MS
+            )
+            .is_some()
+        );
+        assert!(
+            reusable_stored(
+                &row,
+                Path::new("proxy/demo"),
+                64,
+                1_000 + MTIME_TOLERANCE_MS + 1
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn size_change_invalidates_cached_digest() {
+        let row = entry(64, "abc", 1_000);
+        assert!(reusable_stored(&row, Path::new("proxy/demo"), 65, 900).is_none());
+    }
+
+    #[test]
+    fn rewritten_file_invalidates_cached_digest() {
+        let row = entry(64, "abc", 1_000);
+        assert!(reusable_stored(&row, Path::new("proxy/demo"), 64, 5_000).is_none());
+    }
+
+    #[test]
+    fn empty_or_negative_entry_is_not_reusable() {
+        let blank = entry(64, "  ", 1_000);
+        assert!(reusable_stored(&blank, Path::new("proxy/demo"), 64, 1_000).is_none());
+        let negative = entry(-1, "abc", 1_000);
+        assert!(reusable_stored(&negative, Path::new("proxy/demo"), 64, 1_000).is_none());
     }
 }
