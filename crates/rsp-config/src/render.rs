@@ -27,6 +27,14 @@ fn redact(config: &mut Config) {
         }
     }
     config.database.url = mask_url_password(&config.database.url);
+    if config
+        .database
+        .password
+        .as_deref()
+        .is_some_and(|value| !value.is_empty())
+    {
+        config.database.password = Some(REDACTED.to_owned());
+    }
 }
 
 /// 把 `scheme://user:password@host` 中的口令替换为占位符；无口令时原样返回。
@@ -85,5 +93,18 @@ mod tests {
         let text = render(&Config::default()).expect("默认配置应可渲染");
         assert!(text.contains("[server]"));
         assert!(text.contains("port = 8080"));
+    }
+
+    #[test]
+    fn masks_external_database_password() {
+        let mut config = Config::default();
+        config.database.url = "postgres://db.internal:5432/rust_rsp".to_owned();
+        config.database.username = Some("rust_rsp".to_owned());
+        config.database.password = Some("p@ss:word/with#chars".to_owned());
+
+        let text = render(&config).expect("配置应可渲染");
+
+        assert!(!text.contains("p@ss:word/with#chars"));
+        assert!(text.contains("password = \"***\""));
     }
 }

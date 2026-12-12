@@ -70,7 +70,7 @@ max_connections = 33
 
 ## 可用环境变量清单
 
-环境变量覆盖由 `crates/rsp-config/src/loader.rs` 的 `apply_env` 显式实现，**只覆盖下表中的 122 个键**；未列出的配置键（例如 `proxy.presets.external_path`、`rustup_release_sync.bundled_catalog_path`、`cargo.auth.update_last_used_time`）只能通过配置文件修改，写成环境变量会被静默忽略。值为空白字符串时按未设置处理，数字/布尔解析失败启动即退出并报出键名。
+环境变量覆盖由 `crates/rsp-config/src/loader.rs` 的 `apply_env` 显式实现，**只覆盖下表中的 124 个键**；未列出的配置键（例如 `proxy.presets.external_path`、`rustup_release_sync.bundled_catalog_path`、`cargo.auth.update_last_used_time`）只能通过配置文件修改，写成环境变量会被静默忽略。值为空白字符串时按未设置处理，数字/布尔解析失败启动即退出并报出键名。
 
 | 配置段 | 环境变量 |
 | --- | --- |
@@ -78,7 +78,7 @@ max_connections = 33
 | `search`（检索） | `RSP_SEARCH__CACHE_MAX_ENTRIES` |
 | `metrics`（主机指标） | `RSP_METRICS__SAMPLE_INTERVAL_MS` |
 | `logging`（日志） | `RSP_LOGGING__FILE_ENABLED` · `RSP_LOGGING__CONSOLE_ENABLED` · `RSP_LOGGING__FORMAT` · `RSP_LOGGING__TIMEZONE` · `RSP_LOGGING__DIRECTORY` · `RSP_LOGGING__MAX_FILE_SIZE` · `RSP_LOGGING__ARCHIVE_AFTER_DAYS` · `RSP_LOGGING__MAX_TOTAL_SIZE` · `RSP_LOGGING__CLEANUP_INTERVAL_MS` |
-| `database`（数据库） | `RSP_DATABASE__URL` · `RSP_DATABASE__MAX_CONNECTIONS` · `RSP_DATABASE__MIN_CONNECTIONS` · `RSP_DATABASE__ACQUIRE_TIMEOUT_MS` |
+| `database`（数据库） | `RSP_DATABASE__URL` · `RSP_DATABASE__USERNAME` · `RSP_DATABASE__PASSWORD` · `RSP_DATABASE__MAX_CONNECTIONS` · `RSP_DATABASE__MIN_CONNECTIONS` · `RSP_DATABASE__ACQUIRE_TIMEOUT_MS` |
 | `storage`（存储） | `RSP_STORAGE__ROOT` · `RSP_STORAGE__USAGE_CACHE_TTL_MS` |
 | `deployment`（部署模式） | `RSP_DEPLOYMENT__MODE` · `RSP_DEPLOYMENT__OFFLINE_LOCK` · `RSP_DEPLOYMENT__DIRECT_UPLOAD_ENABLED` · `RSP_DEPLOYMENT__ONLINE_RUSTUP_ENABLED` · `RSP_DEPLOYMENT__CARGO_PROXY_FETCH_ENABLED` · `RSP_DEPLOYMENT__NETWORK_PROBE_ENABLED` · `RSP_DEPLOYMENT__PROBE_TIMEOUT_MS` · `RSP_DEPLOYMENT__PROBE_CACHE_TTL_MS` |
 | `admin`（管理端鉴权） | `RSP_ADMIN__AUTH__ENABLED` · `RSP_ADMIN__AUTH__USERNAME` · `RSP_ADMIN__AUTH__PASSWORD` · `RSP_ADMIN__AUTH__USERS` · `RSP_ADMIN__AUTH__COOKIE_NAME` · `RSP_ADMIN__AUTH__SESSION_TTL_MS` · `RSP_ADMIN__AUTH__COOKIE_SECURE` · `RSP_ADMIN__AUTH__VERBOSE_ERROR` |
@@ -130,8 +130,12 @@ cleanup_interval_ms = 3600000 # 归档与清理周期，必须大于 0
 
 [database]
 # PostgreSQL（默认）或 SQLite；后端由 URL scheme 决定，见 docs/architecture/database.md
-url = "postgres://rust_rsp:rust_rsp@localhost:5432/rust_rsp"
+url = "postgres://localhost:5432/rust_rsp"
 # url = "sqlite://data/rsp.db"
+# 账号也可外置：留空表示沿用 url 里的 userinfo；外置值按 RFC 3986 userinfo 规则自动百分号编码，
+# 口令含 @ : / # ? 空格等字符无需手工转义。只支持 postgres / postgresql scheme。
+# username = "rust_rsp"
+# password = "s3cret"
 max_connections = 20
 min_connections = 8      # SQLite 下强制规整为 1
 acquire_timeout_ms = 3000
@@ -304,7 +308,7 @@ retry_backoff_ms = 30000
 | `[server]` | `ServerConfig` | 已实现 |
 | `[server.cors]` | `CorsConfig` | 已实现；`allowed_origins` 为空时不套 CORS 层，禁止通配符 `*` |
 | `[logging]` | `LoggingConfig` | 已实现，文件滚动 + 每日归档 + 过期压缩 + 总量清理，见下文约束 |
-| `[database]` | `DatabaseConfig` | 已实现，后端由 `url` scheme 决定：`postgres://` / `postgresql://` / `sqlite:` / `sqlite://` |
+| `[database]` | `DatabaseConfig` | 已实现，后端由 `url` scheme 决定：`postgres://` / `postgresql://` / `sqlite:` / `sqlite://`；账号可写进 `url`，也可用 `username` / `password` 外置 |
 | `[storage]` | `StorageConfig` | 已实现；`usage_cache_ttl_ms` 控制 `GET /api/system/storage?scan=true` 深度扫描结果缓存与 `GET /api/dashboard` 的 `storageBytes` 聚合缓存，默认 60000，0 表示不缓存；缺省低 IO 模式不读也不写缓存 |
 | `[deployment]` | `DeploymentConfig` | 已实现，含 intranet 硬边界规整 |
 | `[admin.auth]` | `AdminAuthConfig` | 已实现 |
@@ -344,6 +348,7 @@ retry_backoff_ms = 30000
 - `[logging].format` 控制日志输出格式：`plain`（默认，纯文本，便于人工阅读）或 `json`（结构化 JSON，便于日志采集平台解析）。解析时忽略大小写与前后空白，`text` / `textual` 等价于 `plain`；非法值启动即失败。该设置同时作用于 stdout 与文件日志。
 - `[logging].timezone` 控制日志时间戳与文件日期：默认 `Asia/Shanghai`（北京时间，UTC+08:00），支持四类写法——① IANA 时区名（如 `Asia/Shanghai`、`America/New_York`，自动处理夏令时）；② `UTC` / `utc`；③ `local`（使用主机本地时区）；④ 固定 UTC 偏移 `+HH:MM` / `-HH:MM` / `+HHMM` / `-HHMM`（范围 `-23:59` ~ `+23:59`）。空字符串等价于 `local`。非法时区名或偏移启动即失败。时间戳统一输出带偏移的 RFC 3339（如 `2026-11-30T23:02:55+08:00`），跨时区采集可还原绝对时刻；文件切片与过期归档均以该时区下的“当天”为准，而非机器时区。
 - `database.url` 的 scheme 必须是 `postgres`、`postgresql`、`sqlite` 之一，否则启动即失败（`database.url 的 scheme 不受支持`）；SQLite 的 `min_connections` 在连接阶段规整为 1，`acquire_timeout_ms` 同时作为 `busy_timeout`。方言细节见 [../architecture/database.md](../architecture/database.md)。
+- `database.username` / `database.password` 是可选的**外置账号**，用于把口令从 `url` 里挪出来（便于用 `RSP_DATABASE__PASSWORD` 等环境变量或密钥注入，避免口令出现在配置文件与 `--print-config` 输出里）。两者按 RFC 3986 的 userinfo 规则做百分号编码后合并进 `url`，`@`、`:`、`/`、`#`、`?`、空格、字面量 `%` 都无需手工转义；非空时覆盖 `url` 里内联的账号，空白字符串按未设置处理。该能力只对 `postgres` / `postgresql` 生效，写在 `sqlite:` 上启动即失败（`database.url 的 scheme \`sqlite\` 不支持 database.username / database.password，账号只能写在 url 里`）；`url` 无法解析为连接串时启动即失败（`database.url 无法解析为连接串`）。`--print-config` 渲染时 `database.password` 一律替换为 `***`。
 - `rustup_sync.counter_refresh_delay_ms` 必须大于 0。单个 rustup 同步文件任务结束后只写入当前应用实例的脏标记集合，由该实例的后台循环按此周期批量刷新任务统计；刷新失败的任务会重新入队等待下个周期，脏标记总数上限 10000。
 - `[proxy.rustup]` 有两个语义不同的地址：`dist_server`（默认 `https://rsproxy.cn`）与 `update_root`（默认 `https://rsproxy.cn/rustup`）是上游回源根，用于向代理源拉取制品；`client_dist_server`（默认空，表示不显式配置）是写回客户端 manifest 的下载前缀。客户端地址解析优先级为 `client_dist_server` → `server.public_base_url` + `/api/rustup` → 请求头推断（`server.forward_headers = true` 时用 `X-Forwarded-Proto` + `X-Forwarded-Host`，否则 `Host`）→ `http://localhost:{server.port}/api/rustup`。内网部署必须显式配置 `client_dist_server` 或 `server.public_base_url`，否则 manifest 里的下载地址会指向客户端本机。**`client_dist_server` 只影响服务端改写 manifest 内 `url` / `xz_url` / `zst_url` 三类包地址，不影响 `rustup-init` 引导路径**：引导阶段由客户端的环境变量 `RUSTUP_UPDATE_ROOT`（官方默认 `https://static.rust-lang.org/rustup`）决定，指向本服务的 `/api/rustup/update`；`RUSTUP_DIST_SERVER` 只影响工具链清单与包，不参与引导。两者都不读 `client_dist_server`，客户端接入方式见 [../operations/rustup-client.md](../operations/rustup-client.md)。环境变量 `RSP_PROXY__RUSTUP__CLIENT_DIST_SERVER` 可覆盖；非空值必须是 `http://` 或 `https://` 开头的完整地址，否则启动即失败。
 - `[proxy.concurrency]` 的 `max` 非正值回退 64；`cargo`、`rustup` 缺省或为 0 时继承 `effective_max()`。

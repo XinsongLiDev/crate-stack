@@ -9,6 +9,7 @@ use std::str::FromStr;
 
 use chrono_tz::Tz as IanaTimeZone;
 use serde::{Deserialize, Serialize};
+use url::Url;
 
 /// 全部运行配置。
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -344,10 +345,19 @@ impl Default for LoggingConfig {
 }
 
 /// 数据库配置。
+///
+/// 账号有两种写法：直接写进 `url`，或留空后用 `username` / `password` 单独提供。
+/// 后者的值按 RFC 3986 的 userinfo 规则做百分号编码，口令里出现 `@`、`:`、`/`、
+/// `#`、`?`、空格等字符都不需要手工转义；两者同时存在时以 `username` / `password` 为准。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct DatabaseConfig {
+    /// 连接 URL，例如 `postgres://localhost:5432/rust_rsp`。
     pub url: String,
+    /// 外置用户名；为空时沿用 `url` 里的用户名。
+    pub username: Option<String>,
+    /// 外置口令；为空时沿用 `url` 里的口令。
+    pub password: Option<String>,
     pub max_connections: u32,
     pub min_connections: u32,
     pub acquire_timeout_ms: u64,
@@ -357,10 +367,189 @@ impl Default for DatabaseConfig {
     fn default() -> Self {
         Self {
             url: "postgres://rust_rsp:rust_rsp@localhost:5432/rust_rsp".to_owned(),
+            username: None,
+            password: None,
             max_connections: 20,
             min_connections: 8,
             acquire_timeout_ms: 3_000,
         }
+    }
+}
+
+impl DatabaseConfig {
+    /// 把外置的 `username` / `password` 合并进 `url`，返回可直接交给驱动的连接串。
+    ///
+    /// 两者都未提供时原样返回 `url`（不解析、不改写），因此 `sqlite:` 这类没有
+    /// userinfo 的连接串不会被改动。
+    pub fn resolved_url(&self) -> Result<String, DatabaseUrlError> {
+        let url = self.url.trim();
+        let username = self
+            .username
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty());
+        let password = self.password.as_deref().filter(|value| !value.is_empty());
+        if username.is_none() && password.is_none() {
+            return Ok(url.to_owned());
+        }
+        let mut parsed =
+            Url::parse(url).map_err(|error| DatabaseUrlError::Parse(error.to_string()))?;
+        let scheme = parsed.scheme().to_owned();
+        if !matches!(scheme.as_str(), "postgres" | "postgresql") {
+            return Err(DatabaseUrlError::UnsupportedScheme(scheme));
+        }
+        if let Some(username) = username {
+            parsed
+                .set_username(&escape_percent(username))
+                .map_err(|()| DatabaseUrlError::Credentials)?;
+        }
+        if let Some(password) = password {
+            parsed
+                .set_password(Some(&escape_percent(password)))
+                .map_err(|()| DatabaseUrlError::Credentials)?;
+        }
+        Ok(parsed.into())
+    }
+}
+
+/// 把字面量 `%` 转义成 `%25`。
+///
+/// `url` crate 的 userinfo 编码集合不含 `%`（它假定调用方传入的已是合法百分号编码），
+/// 因此字面量 `%` 必须先自行转义，否则驱动侧 `percent_decode` 会把 `%XX` 当成转义序列。
+fn escape_percent(value: &str) -> String {
+    if value.contains('%') {
+        value.replace('%', "%25")
+    } else {
+        value.to_owned()
+    }
+}
+
+/// `database.url` 与 `database.username` / `database.password` 合并失败的原因。
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum DatabaseUrlError {
+    /// `url` 不是合法的 URL。
+    #[error("database.url 无法解析为连接串: {0}")]
+    Parse(String),
+    /// 连接串的 scheme 不接受 userinfo。
+    #[error(
+        "database.url 的 scheme `{0}` 不支持 database.username / database.password，账号只能写在 url 里"
+    )]
+    UnsupportedScheme(String),
+    /// 用户名或口令写入失败（连接串缺少主机名等）。
+    #[error(
+        "database.url 无法写入 database.username / database.password，请检查连接串是否包含主机名"
+    )]
+    Credentials,
+}
+
+#[cfg(test)]
+mod database_url_tests {
+    use super::*;
+
+    #[test]
+    fn keeps_url_when_no_external_credentials() {
+        let config = DatabaseConfig {
+            url: "postgres://rust_rsp:inline@localhost:5432/rust_rsp".to_owned(),
+            ..DatabaseConfig::default()
+        };
+
+        assert_eq!(
+            config.resolved_url().expect("连接串应可解析"),
+            "postgres://rust_rsp:inline@localhost:5432/rust_rsp"
+        );
+    }
+
+    #[test]
+    fn keeps_sqlite_url_untouched() {
+        let config = DatabaseConfig {
+            url: "sqlite://data/rsp.db".to_owned(),
+            ..DatabaseConfig::default()
+        };
+
+        assert_eq!(
+            config.resolved_url().expect("连接串应可解析"),
+            "sqlite://data/rsp.db"
+        );
+    }
+
+    #[test]
+    fn encodes_special_characters_in_external_credentials() {
+        let config = DatabaseConfig {
+            url: "postgres://db.internal:5432/rust_rsp".to_owned(),
+            username: Some("rsp user@corp".to_owned()),
+            password: Some("p@ss:word/with#chars?&%".to_owned()),
+            ..DatabaseConfig::default()
+        };
+
+        let url = config.resolved_url().expect("连接串应可解析");
+
+        // `&` 属于 RFC 3986 的 sub-delims，userinfo 里合法，因此不编码；
+        // 字面量 `%` 必须先转义成 `%25`，否则会被驱动当成转义序列前缀。
+        assert_eq!(
+            url,
+            "postgres://rsp%20user%40corp:p%40ss%3Aword%2Fwith%23chars%3F&%25@db.internal:5432/rust_rsp"
+        );
+    }
+
+    #[test]
+    fn external_credentials_override_inline_ones() {
+        let config = DatabaseConfig {
+            url: "postgres://inline:inline@db.internal:5432/rust_rsp".to_owned(),
+            username: Some("outer".to_owned()),
+            password: Some("secret".to_owned()),
+            ..DatabaseConfig::default()
+        };
+
+        assert_eq!(
+            config.resolved_url().expect("连接串应可解析"),
+            "postgres://outer:secret@db.internal:5432/rust_rsp"
+        );
+    }
+
+    #[test]
+    fn blank_credentials_are_treated_as_absent() {
+        let config = DatabaseConfig {
+            url: "postgres://inline:inline@db.internal:5432/rust_rsp".to_owned(),
+            username: Some("   ".to_owned()),
+            password: Some(String::new()),
+            ..DatabaseConfig::default()
+        };
+
+        assert_eq!(
+            config.resolved_url().expect("连接串应可解析"),
+            "postgres://inline:inline@db.internal:5432/rust_rsp"
+        );
+    }
+
+    #[test]
+    fn rejects_external_credentials_on_sqlite() {
+        let config = DatabaseConfig {
+            url: "sqlite://data/rsp.db".to_owned(),
+            username: Some("outer".to_owned()),
+            ..DatabaseConfig::default()
+        };
+
+        let error = config.resolved_url().expect_err("SQLite 不接受外置账号");
+
+        assert_eq!(
+            error,
+            DatabaseUrlError::UnsupportedScheme("sqlite".to_owned())
+        );
+        assert!(error.to_string().contains("database.url 的 scheme"));
+    }
+
+    #[test]
+    fn rejects_unparsable_url() {
+        let config = DatabaseConfig {
+            url: "not a url".to_owned(),
+            password: Some("secret".to_owned()),
+            ..DatabaseConfig::default()
+        };
+
+        let error = config.resolved_url().expect_err("非法连接串应报错");
+
+        assert!(matches!(error, DatabaseUrlError::Parse(_)));
+        assert!(error.to_string().contains("database.url 无法解析为连接串"));
     }
 }
 

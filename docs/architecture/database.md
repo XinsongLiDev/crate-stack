@@ -44,11 +44,33 @@ SQLite 通过 `bundled` 静态编译，构建与运行都不依赖系统 `libsql
 - 默认值仍为 PostgreSQL（`DatabaseConfig::default()`），SQLite 需显式改 `database.url`，
   或用 `RSP_DATABASE__URL=sqlite://data/rsp.db` 覆盖。
 
+### 账号外置
+
+账号有两种写法，二选一即可：
+
+1. **内联**：`url = "postgres://user:pass@host:5432/db"`。
+2. **外置**：`url = "postgres://host:5432/db"` + `username` / `password` 两个独立键。
+
+外置写法用于把口令从配置文件挪到环境变量或密钥注入（`RSP_DATABASE__USERNAME` /
+`RSP_DATABASE__PASSWORD`），避免口令出现在 `config/default.toml` 与 `--print-config` 输出里。
+`DatabaseConfig::resolved_url()` 负责合并：把外置值按 RFC 3986 的 userinfo 规则做百分号编码后写入
+`url`，再交给驱动。因此口令里出现 `@`、`:`、`/`、`#`、`?`、空格、字面量 `%` 都不需要手工转义——
+驱动侧 `sqlx` 的 `parse_from_url` 会对 userinfo 做对应的百分号解码。
+
+- 非空的外置值**覆盖** `url` 里内联的账号；空白字符串按未设置处理。
+- 两者都未设置时 `resolved_url()` 原样返回 `url`，不解析也不改写，因此 `sqlite:` 不受影响。
+- 外置账号只支持 `postgres` / `postgresql`：写在 `sqlite:` 上启动即失败，
+  错误信息 `database.url 的 scheme \`sqlite\` 不支持 database.username / database.password，账号只能写在 url 里`。
+- `url` 无法解析为合法 URL 时启动即失败，错误信息 `database.url 无法解析为连接串: <原因>`。
+- `--print-config` 渲染时 `database.password` 一律替换为 `***`，与 `url` 内联口令的脱敏规则一致。
+
 ## 连接参数
 
 | 参数 | PostgreSQL | SQLite |
 | --- | --- | --- |
-| `database.url` | `postgres://` 连接串 | `sqlite://<路径>` |
+| `database.url` | `postgres://` 连接串（可省略 userinfo） | `sqlite://<路径>` |
+| `database.username` | 可选，外置用户名，覆盖 `url` 内联值 | 不支持，设置后启动即失败 |
+| `database.password` | 可选，外置口令，覆盖 `url` 内联值 | 不支持，设置后启动即失败 |
 | `database.max_connections` | 连接池上限，默认 20 | 连接池上限，默认 20；建议 4 到 8 |
 | `database.min_connections` | 默认 8 | 强制规整为 1 |
 | `database.acquire_timeout_ms` | 取连接超时，默认 3000 | 取连接超时，默认 3000，同时作为 `busy_timeout` |

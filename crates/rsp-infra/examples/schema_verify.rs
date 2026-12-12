@@ -53,7 +53,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Err("schema_verify 仅支持 PostgreSQL；SQLite 表结构请运行 cargo test -p rsp-infra --test sqlite_migrations".into());
     }
     let schema = rsp_infra::testing::create_schema(&admin, SCHEMA_PREFIX, 0).await?;
-    let outcome = verify(&config.database.url, &schema).await;
+    // 独立连接池复用同一份连接串，外置账号同样要合并进去。
+    let url = config.database.resolved_url()?;
+    let outcome = verify(&url, &schema).await;
     // 先删 schema 再汇报结果：校验失败时同样不能留下库对象。
     rsp_infra::testing::drop_schema(&admin, &schema).await?;
     let report = outcome?;

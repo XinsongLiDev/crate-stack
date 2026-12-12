@@ -94,15 +94,23 @@ where
 }
 
 /// 建立数据库连接池。
+///
+/// 连接串由 [`DatabaseConfig::resolved_url`] 生成：外置的 `database.username` /
+/// `database.password` 会按 userinfo 规则编码后合并进 `database.url`，因此口令里
+/// 含 `@`、`:`、`/` 等特殊字符也无需手工转义。
 pub async fn connect(config: &Config) -> Result<DatabaseConnection, DbErr> {
-    let backend = Backend::from_url(&config.database.url)?;
+    let url = config
+        .database
+        .resolved_url()
+        .map_err(|error| DbErr::Custom(error.to_string()))?;
+    let backend = Backend::from_url(&url)?;
     let acquire_timeout = Duration::from_millis(config.database.acquire_timeout_ms);
     let min_connections = match backend {
         Backend::Postgres => config.database.min_connections,
         Backend::Sqlite => SQLITE_MIN_CONNECTIONS,
     };
 
-    let mut options = ConnectOptions::new(config.database.url.clone());
+    let mut options = ConnectOptions::new(url.clone());
     options
         .max_connections(config.database.max_connections)
         .min_connections(min_connections)
@@ -115,7 +123,7 @@ pub async fn connect(config: &Config) -> Result<DatabaseConnection, DbErr> {
         }
         Backend::Sqlite => {
             // SQLite 无 schema 概念，不设置 search_path；建库参数一次性固定，避免运行期 drift。
-            let file = sqlite_file(&config.database.url);
+            let file = sqlite_file(&url);
             if let Some(parent) = file.parent()
                 && !parent.as_os_str().is_empty()
             {

@@ -77,6 +77,12 @@ pub(super) fn apply_env(config: &mut Config) -> Result<(), ConfigError> {
     if let Some(value) = env("RSP_DATABASE__URL") {
         config.database.url = value;
     }
+    if let Some(value) = env("RSP_DATABASE__USERNAME") {
+        config.database.username = Some(value);
+    }
+    if let Some(value) = env("RSP_DATABASE__PASSWORD") {
+        config.database.password = Some(value);
+    }
     if let Some(value) = parse_env::<u32>("RSP_DATABASE__MAX_CONNECTIONS")? {
         config.database.max_connections = value;
     }
@@ -512,6 +518,10 @@ pub(super) fn validate(config: &Config) -> Result<(), ConfigError> {
             "database.min_connections 不能大于 database.max_connections".to_owned(),
         ));
     }
+    config
+        .database
+        .resolved_url()
+        .map_err(|error| ConfigError::Invalid(error.to_string()))?;
     validate_admin_auth(config)?;
     if !(1..=100).contains(&config.proxy.cache.eviction_target_percent) {
         return Err(ConfigError::Invalid(
