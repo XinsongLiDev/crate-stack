@@ -6,6 +6,7 @@
 use std::path::Path;
 
 use axum::extract::multipart::{Field, Multipart};
+use sha2::{Digest, Sha256};
 use tokio::io::{AsyncWriteExt, BufWriter};
 
 use crate::error::ApiError;
@@ -43,6 +44,20 @@ pub(crate) async fn stream_field_to_file(
     field: Field<'_>,
     destination: &Path,
 ) -> Result<u64, ApiError> {
+    stream_field_to_file_with_digest(field, destination)
+        .await
+        .map(|(written, _)| written)
+}
+
+/// 流式复制单个 multipart 字段到磁盘文件，同时算出内容的 SHA-256。
+///
+/// 落盘与摘要共用同一遍数据：调用方拿到的摘要与文件内容必然一致，不必再整读一次。
+/// 大体积分卷上传正是靠这一点省掉「落盘后再算摘要」的第二遍全量读。
+pub(crate) async fn stream_field_to_file_with_digest(
+    field: Field<'_>,
+    destination: &Path,
+) -> Result<(u64, String), ApiError> {
+    let mut hasher = Sha256::new();
     let mut reader = field;
     let mut file = BufWriter::with_capacity(
         64 * 1024,
@@ -65,6 +80,7 @@ pub(crate) async fn stream_field_to_file(
                 rsp_common::AppError::new(rsp_common::ErrorCode::InternalError).with_source(error),
             )
         })?;
+        hasher.update(&chunk);
         total = total.saturating_add(chunk.len() as u64);
     }
     file.flush().await.map_err(|error| {
@@ -72,7 +88,7 @@ pub(crate) async fn stream_field_to_file(
             rsp_common::AppError::new(rsp_common::ErrorCode::InternalError).with_source(error),
         )
     })?;
-    Ok(total)
+    Ok((total, hex::encode(hasher.finalize())))
 }
 
 /// 流式落盘所有指定名称的 multipart 字段到目录，返回每项的（原始文件名、落盘路径、字节数）。
@@ -181,22 +197,23 @@ pub(crate) async fn stream_named_field_to_file(
     Err(ApiError::new(rsp_common::ErrorCode::UploadFileEmpty))
 }
 
-/// 找到指定名称的第一个 multipart 字段，先读取文件名再流式落盘。
+/// 找到指定名称的第一个 multipart 字段，先读取文件名，再流式落盘并算出 SHA-256。
 ///
-/// `stream_field_to_file` 会消费 `Field`，因此文件名必须在流式写入之前从
-/// 字段元数据中取出。返回 (文件名, 写入字节数, 落盘路径)。
-pub(crate) async fn stream_named_field_to_file_with_name(
+/// `stream_field_to_file` 会消费 `Field`，因此文件名必须在流式写入之前从字段
+/// 元数据中取出。返回 (文件名, 写入字节数, 落盘路径, 内容 SHA-256)。用于大体积
+/// 分卷直传：落盘这一遍就把摘要算好，服务层不必再整读一次。
+pub(crate) async fn stream_named_field_to_file_with_digest(
     multipart: &mut Multipart,
     name: &str,
     destination: &Path,
-) -> Result<(String, u64, std::path::PathBuf), ApiError> {
+) -> Result<(String, u64, std::path::PathBuf, String), ApiError> {
     while let Some(field) = multipart.next_field().await.map_err(multipart_error)? {
         if field.name() != Some(name) {
             continue;
         }
         let file_name = field.file_name().unwrap_or_default().to_owned();
-        let written = stream_field_to_file(field, destination).await?;
-        return Ok((file_name, written, destination.to_path_buf()));
+        let (written, sha256) = stream_field_to_file_with_digest(field, destination).await?;
+        return Ok((file_name, written, destination.to_path_buf(), sha256));
     }
     Err(ApiError::new(rsp_common::ErrorCode::UploadFileEmpty))
 }

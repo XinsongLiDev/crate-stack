@@ -290,20 +290,29 @@ impl RustupMultiVolumeUploadService {
     /// 落定单个分卷：校验大小与 SHA-256 后原子改名到 `volumes/{index}.tar`。
     ///
     /// `source` 必须是 {@link volume_staging_path} 分配的暂存文件；无论校验成败，
-    /// 该文件都会被删除或改名为最终文件。
+    /// 该文件都会被删除或改名为最终文件。`known_sha256` 是落盘时顺带算出的摘要，
+    /// 传 `Some` 时直接比对，省掉对整卷的第二遍全量读。
     pub async fn upload_volume(
         &self,
         upload_id: &str,
         volume_index: i32,
         file_name: &str,
         source: std::path::PathBuf,
+        known_sha256: Option<String>,
     ) -> Result<RustupMultiVolumeUploadSessionResponse, AppError> {
         validate_upload_id(upload_id)?;
         let storage = self.storage.clone();
         let upload_id = upload_id.to_owned();
         let file_name = file_name.to_owned();
         tokio::task::spawn_blocking(move || {
-            store_volume(&storage, &upload_id, volume_index, &file_name, &source)
+            store_volume(
+                &storage,
+                &upload_id,
+                volume_index,
+                &file_name,
+                &source,
+                known_sha256.as_deref(),
+            )
         })
         .await
         .map_err(join_error)?

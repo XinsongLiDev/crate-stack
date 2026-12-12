@@ -88,6 +88,7 @@ pub(super) fn store_volume(
     volume_index: i32,
     file_name: &str,
     source: &Path,
+    known_sha256: Option<&str>,
 ) -> Result<RustupMultiVolumeUploadSessionResponse, AppError> {
     let manifest = read_session_manifest(storage, upload_id)?;
     let expected = expected_volume(&manifest, volume_index)?;
@@ -100,16 +101,27 @@ pub(super) fn store_volume(
     }
     // 路由层已把请求体直接流式写进会话目录，这里只剩「校验 + 改名」，
     // 不会再像临时目录方案那样把整卷复制第二遍。
-    commit_volume(storage, upload_id, &manifest, volume_index, source)
+    commit_volume(
+        storage,
+        upload_id,
+        &manifest,
+        volume_index,
+        source,
+        known_sha256,
+    )
 }
 
 /// 校验暂存卷并原子改名就位，整卷直传与分片合并共用。
+///
+/// `known_sha256` 是写入该暂存文件时顺带算出的摘要：整卷直传路径传 `Some`，
+/// 省掉落盘后再整读一遍；分片合并路径传 `None`，由这里现算。
 pub(super) fn commit_volume(
     storage: &LocalStorage,
     upload_id: &str,
     manifest: &RustupRepositoryV2MultiVolumeManifest,
     volume_index: i32,
     source: &Path,
+    known_sha256: Option<&str>,
 ) -> Result<RustupMultiVolumeUploadSessionResponse, AppError> {
     let expected = expected_volume(manifest, volume_index)?;
     let metadata = match fs::metadata(source) {
@@ -123,12 +135,15 @@ pub(super) fn commit_volume(
             "分卷大小或 SHA-256 校验失败",
         ));
     }
-    let sha256 = match digest_file(source) {
-        Ok(value) => value,
-        Err(error) => {
-            let _ = fs::remove_file(source);
-            return Err(error);
-        }
+    let sha256 = match known_sha256.map(str::to_owned) {
+        Some(value) => value,
+        None => match digest_file(source) {
+            Ok(value) => value,
+            Err(error) => {
+                let _ = fs::remove_file(source);
+                return Err(error);
+            }
+        },
     };
     if !sha256.eq_ignore_ascii_case(expected.sha256.trim()) {
         let _ = fs::remove_file(source);
@@ -230,7 +245,8 @@ pub(super) fn merge_volume_chunks(
         let _ = fs::remove_file(&staging);
         return Err(error);
     }
-    let response = match commit_volume(storage, upload_id, &manifest, volume_index, &staging) {
+    let response = match commit_volume(storage, upload_id, &manifest, volume_index, &staging, None)
+    {
         Ok(value) => value,
         Err(error) => {
             let _ = fs::remove_file(&staging);
@@ -778,6 +794,20 @@ mod tests {
         let merged = fs::read(&staging).expect("read merged");
         let expected = payloads.concat();
         assert_eq!(merged, expected);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn digest_file_matches_streamed_digest() {
+        // 整卷直传路径用落盘时算出的摘要替代 digest_file，两者必须一致，
+        // 否则会把校验正确的分卷判成校验失败。
+        let dir = temp_dir("digest");
+        let path = dir.join("volume.tar");
+        fs::write(&path, b"rsp-rustup-volume").expect("write volume");
+        let expected = digest_file(&path).expect("digest file");
+        let mut hasher = sha2::Sha256::new();
+        hasher.update(b"rsp-rustup-volume");
+        assert_eq!(expected, hex::encode(hasher.finalize()));
         let _ = fs::remove_dir_all(&dir);
     }
 

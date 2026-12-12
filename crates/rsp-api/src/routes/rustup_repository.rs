@@ -27,7 +27,7 @@ use utoipa::openapi::path::HttpMethod;
 use crate::error::ApiError;
 use crate::middleware::current_request_id;
 use crate::multipart_stream::{
-    stream_field_to_file, stream_named_field_to_file, stream_named_field_to_file_with_name,
+    stream_field_to_file, stream_named_field_to_file, stream_named_field_to_file_with_digest,
 };
 use crate::openapi::documented::DocumentedRoutes;
 use crate::openapi::support::{
@@ -421,14 +421,16 @@ async fn upload_volume(
     let path = service
         .volume_staging_path(&upload_id, volume_index)
         .map_err(ApiError::from)?;
-    let streamed = stream_named_field_to_file_with_name(&mut multipart, "file", &path).await;
+    // 落盘与摘要共用同一遍数据：服务层直接拿这里算出的 SHA-256 比对，
+    // 不再对整卷做第二次全量读。
+    let streamed = stream_named_field_to_file_with_digest(&mut multipart, "file", &path).await;
     let result = match streamed {
-        Ok((_, 0, _)) => Err(ApiError::with_message(
+        Ok((_, 0, _, _)) => Err(ApiError::with_message(
             ErrorCode::RustupUploadVolumeInvalid,
             "卷文件名或内容不合法",
         )),
-        Ok((file_name, _, path)) => service
-            .upload_volume(&upload_id, volume_index, &file_name, path)
+        Ok((file_name, _, path, sha256)) => service
+            .upload_volume(&upload_id, volume_index, &file_name, path, Some(sha256))
             .await
             .map_err(ApiError::from),
         Err(error) => Err(error),

@@ -29,6 +29,9 @@ cookie = "0.18"
 percent-encoding = "2"
 sea-orm = { version = "2", features = ["sqlx-postgres", "runtime-tokio-rustls", "macros"] }
 futures-util = "0.3"
+# 整卷直传时边写边算摘要，避免落盘后再整读一遍。
+sha2 = "0.11"
+hex = "0.4"
 utoipa.workspace = true
 utoipa-swagger-ui = { version = "10.0.2", default-features = false, features = ["vendored"] }
 
