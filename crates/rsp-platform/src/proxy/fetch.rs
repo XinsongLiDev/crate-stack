@@ -15,6 +15,9 @@ use rsp_common::{AppError, ErrorCode};
 use rsp_config::Config;
 use rsp_infra::storage::{LocalStorage, StoredObject};
 use sea_orm::DatabaseConnection;
+use std::pin::Pin;
+use std::task::{Context, Poll};
+use tokio::io::AsyncRead;
 use tokio_util::io::{StreamReader, SyncIoBridge};
 
 use crate::environment::EnvironmentService;
@@ -49,6 +52,13 @@ pub struct ProxyFetcher {
     storage: LocalStorage,
     metadata: ProxyCacheMetadataService,
     flights: Arc<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
+    /// 按上游连接参数缓存的 HTTP 客户端。
+    ///
+    /// 每次回源新建客户端会重新握手 TLS，实测到 index.crates.io 单次约 0.35–0.42 秒；
+    /// 复用客户端后同连接池内的后续请求不再付这份握手成本。键是影响连接行为的那部分
+    /// 端点字段（见 EndpointIdentity），URL 与方法不参与，因此同一上游下的不同路径
+    /// 共享一个连接池。实例数被「生效端点组合数」自然限制，不会无界增长。
+    clients: Arc<Mutex<HashMap<EndpointIdentity, reqwest::Client>>>,
     concurrency: Arc<ProxyDownloadConcurrencyLimiter>,
     active_paths: Arc<ActiveCachePaths>,
     revalidation: Arc<ProxyRevalidationQueue>,
@@ -78,6 +88,7 @@ impl ProxyFetcher {
             storage,
             metadata,
             flights: Arc::new(Mutex::new(HashMap::new())),
+            clients: Arc::new(Mutex::new(HashMap::new())),
             concurrency,
             active_paths: runtime::active_paths(),
             revalidation,
@@ -462,9 +473,13 @@ impl ProxyFetcher {
         let upstream = upstream_metadata(&response, fingerprint, endpoint);
         // 流式保存：上游响应体经 StreamReader + SyncIoBridge 直接交给存储层边读边落盘，
         // 不把整包读进内存再复制一份。大小/SHA-256 校验由 save_verified 在落盘时完成。
+        //
+        // 超时分成两层：连接空闲由客户端 `read_timeout` 兜住，整体时长由
+        // `DeadlineReader` 在每次读操作时检查，超过上限即中断并让上层重试。
+        let total_timeout = endpoint.download_total_timeout();
         let stream = response.bytes_stream().map_err(std::io::Error::other);
         let reader = StreamReader::new(stream);
-        let mut bridge = SyncIoBridge::new(reader);
+        let mut bridge = SyncIoBridge::new(DeadlineReader::new(reader, total_timeout));
         let relative = request.cache_relative_path();
         let storage = self.storage.clone();
         let sha256 = request.expected_sha256.clone();
@@ -475,7 +490,8 @@ impl ProxyFetcher {
         .map_err(|error| {
             tracing::error!(error = %error, "代理缓存存储任务失败");
             AppError::new(ErrorCode::InternalError).with_source(error)
-        })??;
+        })?
+        .map_err(|error| download_error(error, total_timeout))?;
         self.metadata
             .record_ready(request, &stored, Some(&upstream), policy.ttl_ms)
             .await;
@@ -547,10 +563,41 @@ impl ProxyFetcher {
         view.offline_lock || view.environment == 1
     }
 
+    /// 取端点对应的 HTTP 客户端，相同连接参数复用同一实例。
+    ///
+    /// 超时语义在这里拆成两段：`read_timeout` 由 reqwest 按「单次读操作」计时，负责
+    /// 掐断长时间没有字节到达的连接；总时长上限由 [`DeadlineReader`] 在响应体落盘循环
+    /// 里检查。不能沿用 `ClientBuilder::timeout`——它计时覆盖整个请求（含响应体），
+    /// 用它当「响应超时」会让大文件下载在传输中途被直接掐断。
     fn client(&self, endpoint: &EffectiveProxyEndpoint) -> Result<reqwest::Client, AppError> {
+        let identity = EndpointIdentity::of(endpoint);
+        if let Some(client) = self.cached_client(&identity) {
+            return Ok(client);
+        }
+        let built = self.build_client(endpoint)?;
+        let mut clients = self.lock_clients();
+        Ok(clients.entry(identity).or_insert(built).clone())
+    }
+
+    fn cached_client(&self, identity: &EndpointIdentity) -> Option<reqwest::Client> {
+        self.lock_clients().get(identity).cloned()
+    }
+
+    fn lock_clients(
+        &self,
+    ) -> std::sync::MutexGuard<'_, HashMap<EndpointIdentity, reqwest::Client>> {
+        match self.clients.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        }
+    }
+
+    fn build_client(&self, endpoint: &EffectiveProxyEndpoint) -> Result<reqwest::Client, AppError> {
         let mut builder = reqwest::Client::builder()
             .connect_timeout(Duration::from_millis(endpoint.connect_timeout() as u64))
-            .timeout(Duration::from_millis(endpoint.response_timeout() as u64))
+            .read_timeout(Duration::from_millis(
+                endpoint.download_idle_timeout() as u64
+            ))
             .redirect(reqwest::redirect::Policy::limited(
                 endpoint.max_redirects() as usize
             ))
@@ -607,6 +654,121 @@ fn upstream_path_of(request: &ProxyCacheRequest, root: &str) -> String {
         .map(|component| component.as_os_str().to_string_lossy().into_owned())
         .collect::<Vec<_>>()
         .join("/")
+}
+
+/// 上游连接标识：决定 reqwest 客户端能否复用。
+///
+/// 只包含影响连接行为的字段。上游根地址与路径不参与——同一客户端可以访问任意 URL，
+/// 而把根地址算进来会让「同一代理下换上游地址」白白多建一个连接池。
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct EndpointIdentity {
+    endpoint_kind: i32,
+    connect_timeout_ms: i32,
+    read_timeout_ms: i32,
+    max_redirects: i32,
+    tls_verify: bool,
+    user_agent: Option<String>,
+    http_proxy_url: Option<String>,
+}
+
+impl EndpointIdentity {
+    fn of(endpoint: &EffectiveProxyEndpoint) -> Self {
+        let text = |value: Option<&str>| {
+            value
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(str::to_owned)
+        };
+        Self {
+            endpoint_kind: endpoint.endpoint_kind,
+            connect_timeout_ms: endpoint.connect_timeout(),
+            read_timeout_ms: endpoint.download_idle_timeout(),
+            max_redirects: endpoint.max_redirects(),
+            tls_verify: endpoint.tls_verify.unwrap_or(true),
+            user_agent: text(endpoint.user_agent.as_deref()),
+            http_proxy_url: text(endpoint.http_proxy_url.as_deref()),
+        }
+    }
+}
+
+/// 带整体时限的读取器：每次读之前检查是否已超过下载总时长上限。
+///
+/// 运行在存储层的阻塞线程里（经 SyncIoBridge），因此用 `Instant` 而非 tokio 定时器；
+/// 超时通过 `TimedOut` 错误上抛，由调用方翻译成可重试的上游错误。
+struct DeadlineReader<R> {
+    inner: R,
+    started: std::time::Instant,
+    limit: Option<Duration>,
+}
+
+impl<R> DeadlineReader<R> {
+    fn new(inner: R, total_timeout_ms: Option<i32>) -> Self {
+        Self {
+            inner,
+            started: std::time::Instant::now(),
+            limit: total_timeout_ms
+                .filter(|value| *value > 0)
+                .map(|value| Duration::from_millis(value as u64)),
+        }
+    }
+
+    fn expired(&self) -> Option<std::io::Error> {
+        let limit = self.limit?;
+        let elapsed = self.started.elapsed();
+        (elapsed >= limit).then(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                format!("下载超过总时长上限: {} 毫秒", limit.as_millis()),
+            )
+        })
+    }
+}
+
+impl<R: AsyncRead + Unpin> AsyncRead for DeadlineReader<R> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buffer: &mut tokio::io::ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        if let Some(error) = self.expired() {
+            return Poll::Ready(Err(error));
+        }
+        Pin::new(&mut self.inner).poll_read(cx, buffer)
+    }
+}
+
+/// 把落盘阶段的读取错误翻译成对外错误码。
+///
+/// 超时是上游慢而不是本地故障，必须可重试；其余读取错误保持原来的内部错误语义。
+fn download_error(error: AppError, total_timeout: Option<i32>) -> AppError {
+    if is_timeout(&error) {
+        return AppError::with_message(
+            ErrorCode::ProxyUpstreamError,
+            format!(
+                "下载上游文件超时: {}",
+                total_timeout
+                    .filter(|value| *value > 0)
+                    .map(|value| format!("{value} 毫秒"))
+                    .unwrap_or_else(|| "未知上限".to_owned())
+            ),
+        )
+        .with_source(error);
+    }
+    error
+}
+
+/// 错误链上是否出现了超时类 IO 错误。
+fn is_timeout(error: &AppError) -> bool {
+    let mut current: Option<&(dyn std::error::Error + 'static)> = std::error::Error::source(error);
+    while let Some(source) = current {
+        if let Some(io) = source.downcast_ref::<std::io::Error>()
+            && io.kind() == std::io::ErrorKind::TimedOut
+        {
+            return true;
+        }
+        current = source.source();
+    }
+    false
 }
 
 fn flight_key(request: &ProxyCacheRequest) -> String {
