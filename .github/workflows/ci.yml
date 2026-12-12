@@ -1,0 +1,60 @@
+# 主干与合并请求的质量门。
+#
+# 触发：拉取请求、推送到 main、或手动运行。
+# 与 release.yml 的 check 作业保持同一套命令，避免「发版才暴露」的回归。
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+# 同一分支的新提交取消上一次未完成的运行，避免排队浪费。
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # 质量门：格式化、clippy、全量测试（PostgreSQL service 容器）。
+  check:
+    runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: rust_rsp
+          POSTGRES_PASSWORD: rust_rsp
+          POSTGRES_DB: postgres
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd pg_isready --health-interval 10s
+          --health-timeout 5s --health-retries 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.99.0
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci --prefix web
+      - run: npm run typecheck --prefix web
+      # UnoCSS 的 shortcuts 是构建期生成的，配置写错只有 build 才会暴露，必须跑一次。
+      - run: npm run build --prefix web
+      - run: npm run check:styles --prefix web
+      - run: node scripts/check-i18n-keys.mjs
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo test --workspace
+        env:
+          RSP_TEST_DATABASE_URL: postgres://rust_rsp:rust_rsp@127.0.0.1:5432/postgres
+          RSP_MIGRATIONS_DIR: ${{ github.workspace }}/migrations
+          RSP_TEST_REQUIRE_DB: "1"

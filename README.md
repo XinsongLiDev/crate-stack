@@ -42,7 +42,8 @@ cargo test --workspace
 
 - `RSP_MIGRATIONS_DIR` 默认会从当前工作目录与 `CARGO_MANIFEST_DIR` 向上回溯查找
   `migrations/`；显式设置可避免多工作副本场景下定位歧义。
-- 未配置数据库时集成测试会打印「跳过…」并计为通过。CI 与交付前必须设置
+- 未配置数据库时集成测试会打印「跳过…」并计为通过。CI（`.github/workflows/ci.yml` 与
+  `.github/workflows/release.yml`）与交付前必须设置
   `RSP_TEST_REQUIRE_DB=1`，此时无法连接数据库会直接失败，避免假绿灯：
 
 ~~~bash

@@ -233,7 +233,14 @@ RSP_CONFIG=/etc/rsp/config.toml ./rsp-server
 
 ## CI 构建矩阵
 
-`.github/workflows/release.yml` 在推送 `v*` tag（或手动 `workflow_dispatch`）时执行四个作业：
+仓库有两套工作流，质量门命令完全一致：
+
+| 工作流 | 触发 | 作业 | 作用 |
+| --- | --- | --- | --- |
+| `.github/workflows/ci.yml` | `pull_request`、推送到 `main`、手动 `workflow_dispatch` | `check` | 主干与合并请求的质量门，防止回归只在发版时才暴露 |
+| `.github/workflows/release.yml` | 推送 `v*` tag、手动 `workflow_dispatch` | `check`、`build-linux`、`build-windows`、`publish` | 质量门 + 六目标发行包 |
+
+`ci.yml` 在 `main` 上使用 `concurrency` 取消同一分支的过期运行。`release.yml` 在推送 `v*` tag（或手动 `workflow_dispatch`）时执行四个作业：
 
 | 作业 | runner | 覆盖目标 | 说明 |
 | --- | --- | --- | --- |
