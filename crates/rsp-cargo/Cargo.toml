@@ -34,3 +34,9 @@ zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 
 [dev-dependencies]
 tokio.workspace = true
+
+# 基准只在本机手动运行（cargo bench -p rsp-cargo），不进入 CI；
+# 因此不依赖 criterion，直接用 std::time::Instant 计时，避免多引一层依赖树。
+[[bench]]
+name = "hot_paths"
+harness = false

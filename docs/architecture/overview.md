@@ -180,4 +180,7 @@ rsp-manager/
 - 修改 `rsp-common` 后必须运行 `cargo test --workspace`。
 - 新增 crate 必须在本文档与本 crate 的 `README.md` 中登记职责。
 - 性质测试统一放在各 crate 的 `tests/properties.rs`，**不引入 proptest / quickcheck**：离线环境无法新增依赖，改为穷举小定义域（分页参数、crate 名、版本号、归档格式、路径规整的候选集）逐个断言不变量，确定性执行且比随机采样覆盖更全。当前用例分布：`crates/rsp-common/tests/properties.rs` 6 个、`crates/rsp-cargo/tests/properties.rs` 14 个、`crates/rsp-rustup/tests/properties.rs` 12 个，用 `cargo test -p rsp-common -p rsp-cargo -p rsp-rustup --test properties` 运行。
-- 暂不设 benchmark 目标：仓库未依赖 criterion，CI 也没有性能基线比对，写出的基准无法断言回归。需要衡量时用 `std::time::Instant` 在本地临时测量，结果只作为排查依据，不进入 CI 断言。
+- 基准（benchmark）只在本地跑，**不进入 CI**：`crates/rsp-cargo/benches/hot_paths.rs` 与 `crates/rsp-rustup/benches/hot_paths.rs` 覆盖索引路径推导、版本约束匹配、`Cargo.toml` 解析、多卷规划、rustup 路径规整与 manifest 身份解析等逐请求热路径，用 `cargo bench -p rsp-cargo` / `cargo bench -p rsp-rustup` 运行。
+  - **不引入 criterion**：它默认拉 plotters 与 rayon，而仓库要的只是「同机前后对比」；基准主体直接用 `std::time::Instant` 计时、`std::hint::black_box` 防优化，零新增依赖。
+  - 每个基准先跑迭代数 1/10 的预热再正式计时，输出 `ns/op` 与 `ops/s`。**绝对值不可跨机器比较**，只能对比同一台机器改动前后的数值。
+  - CI 不跑基准：没有历史基线时基准无法断言回归，跑只会拖慢质量门；它回答的是「这次改动让这条路径慢了多少」，不是「能不能合并」。

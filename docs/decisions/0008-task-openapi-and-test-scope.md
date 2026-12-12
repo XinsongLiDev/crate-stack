@@ -1,6 +1,6 @@
 # ADR 0008：任务编排、OpenAPI 组件与测试基建的取舍
 
-本文档回答什么：为什么本地扫描与分片上传**不**迁到 `JobTaskHandler` 骨架、为什么 OpenAPI 组件改为 `#[derive(ToSchema)]` 派生（以及此前为何手写）、为什么**不**设 benchmark、为什么保留若干进程级单例，以及为什么依赖里仍有重复版本。
+本文档回答什么：为什么本地扫描与分片上传**不**迁到 `JobTaskHandler` 骨架、为什么 OpenAPI 组件改为 `#[derive(ToSchema)]` 派生（以及此前为何手写）、为什么基准只在本地跑而不进 CI、为什么保留若干进程级单例，以及为什么依赖里仍有重复版本。
 
 - 状态：已接受
 - 日期：2026-12-12
@@ -49,9 +49,15 @@ DTO 重构不会静默改变文档」。
 **代价**：DTO 加字段即等于改文档，需要靠 code review 判断该字段是否该对外暴露；
 不需要对外暴露的中间结构**不加**派生即可，这一点与原决策的效果一致。
 
-### 3. 不设 benchmark 目标
+### 3. 基准只在本地跑，不设 CI 门禁
 
-仓库未依赖 `criterion`，CI 也没有性能基线比对，写出的基准无法断言回归，只会变成没人看的代码。需要衡量时用 `std::time::Instant` 在本地临时测量，结果作为排查依据而非门禁。性质测试改用**穷举小定义域**实现（离线环境无法新增 `proptest` 依赖），确定性执行且覆盖更全。
+**原决策（保留）**：不引入 `criterion`，不把基准放进 CI。没有历史基线时基准无法断言回归，写出的基准只会变成没人看的代码、并且拖慢质量门。
+
+**2026-12-12 补充**：基准本身要有，只是不进门禁。`crates/rsp-cargo/benches/hot_paths.rs` 与 `crates/rsp-rustup/benches/hot_paths.rs` 用 `std::time::Instant` 计时、`std::hint::black_box` 防优化，零新增依赖（`criterion` 默认拉 plotters + rayon，对「同机前后对比」这个唯一用途是纯负担）。两个 crate 的 `Cargo.toml` 各声明一个 `[[bench]]` 目标（`name = "hot_paths"`、`harness = false`），因为基准自己实现 `main`。
+
+覆盖范围是逐请求热路径：sparse index 路径推导与反解、`semver` 约束匹配、`Cargo.toml` 解析、多卷规划、rustup 代理路径规整与 manifest 身份解析。输出 `ns/op` 与 `ops/s`，**绝对值不可跨机器比较**。
+
+性质测试仍用**穷举小定义域**实现（不引入 `proptest`），确定性执行且覆盖更全。
 
 ### 4. 保留的进程级单例
 
