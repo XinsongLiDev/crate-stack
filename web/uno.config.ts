@@ -278,6 +278,14 @@ export default defineConfig({
     'member-row': 'flex items-center gap-2 mb-2',
     'add-member': 'w-full',
 
+    /* ===================== 拖动排序列表 ===================== */
+    'drag-list': 'flex flex-col gap-2',
+    'drag-item':
+      'flex items-center gap-2.5 px-2.5 py-2 rounded border border-app-border bg-app-surface transition-colors duration-150 [&.is-drop-target]:border-el-primary [&.is-dragging]:opacity-60',
+    'drag-handle': 'flex-none cursor-grab text-el-secondary select-none',
+    'drag-index': 'flex-none w-5 text-center text-xs text-app-muted',
+    'drag-body': 'flex flex-1 items-center gap-2 min-w-0',
+
     /* ===================== 其他 ===================== */
     'role-hint': 'ml-2 text-el-secondary text-xs',
     'core-grid': 'grid gap-y-2.5 gap-x-4.5 grid-cols-[repeat(auto-fill,minmax(240px,1fr))]',

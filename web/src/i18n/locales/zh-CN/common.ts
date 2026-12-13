@@ -77,6 +77,7 @@ export default {
   'common.canceledDownload': '已取消下载',
   'common.canceledUpload': '上传已取消',
   'common.unknownError': '未知错误',
+  'common.dragHandle': '按住拖动可调整顺序',
   'common.download.incomplete': '检测到未完成的下载，从 {offset} 处续传',
   'common.download.done': '{name} 下载完成',
   'common.download.resume': '下载中断，正在从 {offset} 处续传（第 {attempt} 次重试）',

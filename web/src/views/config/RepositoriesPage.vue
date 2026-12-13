@@ -110,21 +110,27 @@
           <el-input v-model="configForm.description" type="textarea" :rows="2" />
         </el-form-item>
         <el-divider content-position="left">{{ t('config.repositories.proxyMembers') }}</el-divider>
-        <div v-for="(member, index) in configForm.proxyMembers" :key="index" class="member-row">
-          <el-select v-model="member.proxyRepositoryId" :placeholder="t('config.repositories.selectProxy')" class="flex-1">
-            <el-option
-              v-for="proxy in memberOptions"
-              :key="proxy.id"
-              :label="`${proxy.name} (${proxy.code})`"
-              :value="proxy.id"
-            />
-          </el-select>
-          <el-input-number v-model="member.priority" :min="0" :max="999" controls-position="right" class="w-[120px]" />
-          <el-input v-model="member.failoverPolicy" :placeholder="t('config.repositories.failoverPolicy')" class="w-[140px]" />
-          <el-switch v-model="member.enabled" />
-          <el-button link type="danger" :icon="'Delete'" @click="configForm.proxyMembers.splice(index, 1)" />
-        </div>
-        <el-button class="add-member" :icon="'Plus'" @click="addMember">{{ t('config.repositories.addMember') }}</el-button>
+        <DragSortList v-model="configMembers" :item-key="memberKey" class="w-full">
+          <template #default="{ item: member }">
+            <el-select v-model="member.proxyRepositoryId" :placeholder="t('config.repositories.selectProxy')" class="flex-1">
+              <el-option
+                v-for="proxy in memberOptions"
+                :key="proxy.id"
+                :label="`${proxy.name} (${proxy.code})`"
+                :value="proxy.id"
+              />
+            </el-select>
+            <el-input v-model="member.failoverPolicy" :placeholder="t('config.repositories.failoverPolicy')" class="w-[140px]" />
+            <el-switch v-model="member.enabled" />
+          </template>
+          <template #actions="{ index }">
+            <el-button link type="danger" :icon="'Delete'" @click="configMembers.splice(index, 1)" />
+          </template>
+          <template #footer>
+            <el-button class="add-member" :icon="'Plus'" @click="addMember">{{ t('config.repositories.addMember') }}</el-button>
+          </template>
+        </DragSortList>
+        <div class="field-hint">{{ t('config.repositories.orderHint') }}</div>
       </el-form>
       <template #footer>
         <el-button @click="configVisible = false">{{ t('common.cancel') }}</el-button>
@@ -138,6 +144,7 @@
 import { computed, onMounted, reactive, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { ElMessage, ElMessageBox, type FormInstance, type FormRules } from 'element-plus';
+import DragSortList from '@/components/DragSortList.vue';
 import PanelHeading from '@/components/PanelHeading.vue';
 import {
   createRepositoryConfig,
@@ -213,16 +220,39 @@ const rules: FormRules = {
   kind: [{ required: true, message: () => t('config.repositories.rule.kind'), trigger: 'change' }]
 };
 
+/** 抽屉里的代理成员草稿，数组顺序即优先级。 */
+interface MemberDraft {
+  proxyRepositoryId: number;
+  failoverPolicy: string;
+  enabled: boolean;
+  /** 行标识，只用于拖动排序的稳定 key，不提交给后端。 */
+  draftId: number;
+}
+
+/** 行标识自增源。 */
+let memberSeq = 0;
+
+/** 分配一个行标识。 */
+function nextMemberId(): number {
+  memberSeq += 1;
+  return memberSeq;
+}
+
 const configVisible = ref(false);
-const configForm = reactive<RepositoryConfigRequest & { repositoryId: number }>({
+const configForm = reactive<Omit<RepositoryConfigRequest, 'proxyMembers'> & { repositoryId: number }>({
   repositoryId: 0,
   code: '',
   name: '',
   kind: 1,
   enabled: true,
-  description: '',
-  proxyMembers: []
+  description: ''
 });
+const configMembers = ref<MemberDraft[]>([]);
+
+/** 拖动排序的稳定 key：行标识跟随元素移动，拖动时不会重建组件。 */
+function memberKey(member: MemberDraft): number {
+  return member.draftId;
+}
 
 /** 加载仓库列表。 */
 async function load(): Promise<void> {
@@ -284,9 +314,8 @@ async function submitCreate(): Promise<void> {
       kind: createForm.kind,
       enabled: createForm.enabled,
       description: createForm.description || undefined,
-      proxyMembers: createProxyIds.value.map((proxyRepositoryId, index) => ({
+      proxyMembers: createProxyIds.value.map((proxyRepositoryId) => ({
         proxyRepositoryId,
-        priority: index,
         enabled: true
       }))
     });
@@ -308,19 +337,24 @@ async function openConfig(row: RepositoryResponse): Promise<void> {
   configForm.enabled = detail.repository.enabled;
   configForm.description = detail.repository.description ?? '';
   availableProxyRepositories.value = detail.availableProxyRepositories ?? [];
-  configForm.proxyMembers = (detail.proxyMembers ?? []).map((member) => ({
+  // 后端已按 priority 升序返回，这里保持原顺序即为拖动排序的初始顺序。
+  configMembers.value = (detail.proxyMembers ?? []).map((member) => ({
     proxyRepositoryId: member.proxyRepositoryId,
-    priority: member.priority,
     failoverPolicy: member.failoverPolicy ?? '',
-    enabled: member.enabled
+    enabled: member.enabled,
+    draftId: nextMemberId()
   }));
   configVisible.value = true;
 }
 
-/** 添加代理成员。 */
+/** 在末尾追加一个代理成员。 */
 function addMember(): void {
-  configForm.proxyMembers = configForm.proxyMembers ?? [];
-  configForm.proxyMembers.push({ proxyRepositoryId: 0, priority: configForm.proxyMembers.length, failoverPolicy: '', enabled: true });
+  configMembers.value.push({
+    proxyRepositoryId: 0,
+    failoverPolicy: '',
+    enabled: true,
+    draftId: nextMemberId()
+  });
 }
 
 /** 保存仓库配置。 */
@@ -328,11 +362,11 @@ async function submitConfig(): Promise<void> {
   if (!configForm.repositoryId) {
     return;
   }
-  const members: RepositoryProxyMemberRequest[] = (configForm.proxyMembers ?? [])
+  // 数组顺序即优先级，服务端按下标重排，不再提交 priority。
+  const members: RepositoryProxyMemberRequest[] = configMembers.value
     .filter((member) => member.proxyRepositoryId > 0)
     .map((member) => ({
       proxyRepositoryId: member.proxyRepositoryId,
-      priority: member.priority,
       failoverPolicy: member.failoverPolicy || undefined,
       enabled: member.enabled
     }));
