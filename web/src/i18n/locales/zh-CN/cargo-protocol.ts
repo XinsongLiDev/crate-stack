@@ -57,6 +57,9 @@ export default {
   'cargo.protocol.sparseNotePrefix': '服务端默认 hosted 与代理合并，sparse 根为 ',
   'cargo.protocol.sparseNoteMiddle': '；代理只读不合并，根为 ',
   'cargo.protocol.sparseNoteSuffix': '。',
+  'cargo.protocol.patchNoteTitle': '遇到 patch 解析报错时',
+  'cargo.protocol.patchNoteDescription':
+    '如果 cargo metadata 报 "patch location ... does not contain packages matching"，说明本地 [patch.crates-io] 指向的目录里没有对应包（RustRover 复制的 rust-src 常常缺少 library/windows-sys），与服务端配置无关；换回官方源、补齐该目录后再试。',
   'cargo.protocol.snippetLoginComment': '# 登录',
   'cargo.protocol.snippetPublishComment': '# 发布',
   'cargo.protocol.loginHintDivider': '服务端登录提示',

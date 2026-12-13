@@ -5,14 +5,17 @@
       :key="keyOf(item, index)"
       class="drag-item"
       :class="{ 'is-dragging': dragIndex === index, 'is-drop-target': overIndex === index && dragIndex !== index }"
-      draggable="true"
-      @dragstart="onDragStart(index, $event)"
       @dragover.prevent="onDragOver(index)"
       @dragleave="onDragLeave(index)"
       @drop.prevent="onDrop(index)"
-      @dragend="reset"
     >
-      <span class="drag-handle" :title="t('common.dragHandle')">
+      <span
+        class="drag-handle"
+        :title="t('common.dragHandle')"
+        draggable="true"
+        @dragstart="onDragStart(index, $event)"
+        @dragend="reset"
+      >
         <el-icon><Rank /></el-icon>
       </span>
       <span class="drag-index">{{ index + 1 }}</span>
@@ -36,6 +39,9 @@ import { Rank } from '@element-plus/icons-vue';
  * 不引入 sortablejs：原生 HTML5 拖放足够表达「拖动重排一维数组」，
  * 而且不会新增运行时依赖。数组顺序就是最终提交顺序，父组件不需要再维护
  * 一份 priority 字段。
+ *
+ * `draggable` 只放在行首手柄上，行本身只是投放目标：否则行内的输入框与
+ * 下拉在按下后轻微移动就会被浏览器当成拖动，导致下拉点不开、文字选不中。
  */
 const props = withDefaults(
   defineProps<{

@@ -215,6 +215,11 @@
         {{ t('cargo.protocol.sparseNotePrefix') }}<span class="mono">{{ sparseRoot }}</span>{{ t('cargo.protocol.sparseNoteMiddle') }}<span class="mono">{{ proxyRoot }}</span>{{ t('cargo.protocol.sparseNoteSuffix') }}
       </el-alert>
       <pre class="code-block">{{ clientSnippet }}</pre>
+      <el-alert type="warning" :closable="false" show-icon class="result-block">
+        <template #title>{{ t('cargo.protocol.patchNoteTitle') }}</template>
+        <p>{{ t('cargo.protocol.patchNoteDescription') }}</p>
+        <pre class="code-block">{{ patchErrorSample }}</pre>
+      </el-alert>
       <el-divider content-position="left">{{ t('cargo.protocol.loginHintDivider') }}</el-divider>
       <pre v-loading="loading" class="code-block">{{ loginHint || t('cargo.protocol.loading') }}</pre>
     </el-card>
@@ -317,6 +322,10 @@ cargo login --registry rust-rsp <token>
 ${t('cargo.protocol.snippetPublishComment')}
 cargo publish --registry rust-rsp
 `);
+
+/** 典型的 patch 解析报错样例，帮助用户把服务端配置问题与本地补丁问题区分开。 */
+const patchErrorSample = `error: patch location \`.../windows-sys\` does not contain packages matching \`windows-sys\`
+help: check \`windows-sys\` patch definition for \`https://github.com/rust-lang/crates.io-index\` in \`.../library/Cargo.toml\``;
 
 /** 格式化 JSON 文本。 */
 function prettyJson(text: string): string {

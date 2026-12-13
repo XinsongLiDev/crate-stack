@@ -57,6 +57,9 @@ export default {
   'cargo.protocol.sparseNotePrefix': 'By default the server merges hosted and proxy; the sparse root is ',
   'cargo.protocol.sparseNoteMiddle': '. The proxy is read-only and is not merged; its root is ',
   'cargo.protocol.sparseNoteSuffix': '.',
+  'cargo.protocol.patchNoteTitle': 'When cargo reports a patch resolution error',
+  'cargo.protocol.patchNoteDescription':
+    'If cargo metadata reports "patch location ... does not contain packages matching", the local [patch.crates-io] entry points at a directory without the package (a rust-src copy made by RustRover often lacks library/windows-sys). It has nothing to do with the server configuration; restore that directory or drop the patch and retry.',
   'cargo.protocol.snippetLoginComment': '# Login',
   'cargo.protocol.snippetPublishComment': '# Publish',
   'cargo.protocol.loginHintDivider': 'Server login hint',
