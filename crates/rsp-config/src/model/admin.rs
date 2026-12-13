@@ -119,6 +119,7 @@ mod tests {
         assert_eq!(config.logging.timezone.as_str(), "Asia/Shanghai");
         assert!(config.logging.file_enabled);
         assert!(config.logging.console_enabled);
+        assert_eq!(config.database.url, "sqlite://data/rsp.db");
         assert_eq!(config.database.max_connections, 20);
         assert_eq!(config.database.min_connections, 8);
         assert_eq!(config.database.acquire_timeout_ms, 3_000);

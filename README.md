@@ -4,7 +4,7 @@
 
 - 语言 / 工具链：Rust 2024 edition，要求 `rustc >= 1.94`（由 SeaORM 2 与 sqlx 0.9 决定）
 - 服务端框架：axum 0.8 + tokio 1
-- 数据访问：SeaORM 2，支持 PostgreSQL（默认）与 SQLite
+- 数据访问：SeaORM 2，支持 SQLite（默认，本地单文件）与 PostgreSQL
 - 管理端：仓库内 [web/](web/) 子项目，Vue 3.5 + TypeScript + Vite + Element Plus
 - 文档入口：[docs/README.md](docs/README.md)
 - 协作规范：[AGENTS.md](AGENTS.md)、[web/AGENTS.md](web/AGENTS.md)
@@ -77,13 +77,22 @@ npx vue-tsc --noEmit
 （`/api` 为接口、`/swagger-ui/` 为 Swagger UI），不需要额外的 Nginx 托管静态文件。
 缺少 `web/dist` 时编译仍会成功，只是产物不含管理界面。
 
-### SQLite 单机模式
+### 数据库
+
+默认使用本地 SQLite（`config/default.toml` 与内置默认值都是 `sqlite://data/rsp.db`），
+首次启动自动创建数据库文件并执行 `migrations/sqlite/` 下的迁移，不需要预装 PostgreSQL：
 
 ~~~bash
-RSP_DATABASE__URL=sqlite://data/rsp.db cargo run -p rsp-server
+cargo run -p rsp-server
 ~~~
 
-首次启动自动创建数据库文件并执行 `migrations/sqlite/` 下的迁移。
+改用 PostgreSQL 时只需覆盖连接串（后端由 scheme 决定）：
+
+~~~bash
+RSP_DATABASE__URL=postgres://rust_rsp:rust_rsp@127.0.0.1:5432/rust_rsp cargo run -p rsp-server
+~~~
+
+SQLite 是单进程后端；多实例、高并发发布与同步场景请用 PostgreSQL。
 
 ### 发行包
 

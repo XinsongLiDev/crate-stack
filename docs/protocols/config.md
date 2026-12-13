@@ -129,9 +129,9 @@ max_total_size = "1GiB"       # 目录下日志总量上限，0 不限制
 cleanup_interval_ms = 3600000 # 归档与清理周期，必须大于 0
 
 [database]
-# PostgreSQL（默认）或 SQLite；后端由 URL scheme 决定，见 docs/architecture/database.md
-url = "postgres://localhost:5432/rust_rsp"
-# url = "sqlite://data/rsp.db"
+# 默认 SQLite（本地单文件，开箱即可启动）或 PostgreSQL；后端由 URL scheme 决定，见 docs/architecture/database.md
+url = "sqlite://data/rsp.db"
+# url = "postgres://rust_rsp:rust_rsp@localhost:5432/rust_rsp"
 # 账号也可外置：留空表示沿用 url 里的 userinfo；外置值按 RFC 3986 userinfo 规则自动百分号编码，
 # 口令含 @ : / # ? 空格等字符无需手工转义。只支持 postgres / postgresql scheme。
 # username = "rust_rsp"

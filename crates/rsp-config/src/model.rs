@@ -346,13 +346,17 @@ impl Default for LoggingConfig {
 
 /// 数据库配置。
 ///
+/// 默认值是本地 SQLite 文件（`sqlite://data/rsp.db`），单机内网开箱即可启动，不依赖任何
+/// 外部数据库组件。需要 PostgreSQL 时把 `url` 改成 `postgres://` 连接串即可，后端由 scheme
+/// 决定（见 `docs/architecture/database.md`）。
+///
 /// 账号有两种写法：直接写进 `url`，或留空后用 `username` / `password` 单独提供。
 /// 后者的值按 RFC 3986 的 userinfo 规则做百分号编码，口令里出现 `@`、`:`、`/`、
 /// `#`、`?`、空格等字符都不需要手工转义；两者同时存在时以 `username` / `password` 为准。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct DatabaseConfig {
-    /// 连接 URL，例如 `postgres://localhost:5432/rust_rsp`。
+    /// 连接 URL，例如 `sqlite://data/rsp.db` 或 `postgres://localhost:5432/rust_rsp`。
     pub url: String,
     /// 外置用户名；为空时沿用 `url` 里的用户名。
     pub username: Option<String>,
@@ -366,7 +370,7 @@ pub struct DatabaseConfig {
 impl Default for DatabaseConfig {
     fn default() -> Self {
         Self {
-            url: "postgres://rust_rsp:rust_rsp@localhost:5432/rust_rsp".to_owned(),
+            url: "sqlite://data/rsp.db".to_owned(),
             username: None,
             password: None,
             max_connections: 20,

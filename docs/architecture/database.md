@@ -41,8 +41,10 @@ SQLite 通过 `bundled` 静态编译，构建与运行都不依赖系统 `libsql
 - 其它 scheme 启动即失败，错误信息 `database.url 的 scheme 不受支持`。
 - SQLite 相对路径相对于**进程工作目录**解析；父目录不存在时自动创建。
 - SQLite 单文件即整库，业务表与 `rsp_schema_migrations` 位于同一文件。
-- 默认值仍为 PostgreSQL（`DatabaseConfig::default()`），SQLite 需显式改 `database.url`，
-  或用 `RSP_DATABASE__URL=sqlite://data/rsp.db` 覆盖。
+- 默认值是 SQLite（`DatabaseConfig::default()` 与 `config/default.toml` 均为
+  `sqlite://data/rsp.db`），单机内网开箱即可启动，不需要任何外部数据库组件。改用 PostgreSQL 时把
+  `database.url` 换成 `postgres://` 连接串，或用 `RSP_DATABASE__URL` 覆盖。
+- SQLite 是单进程后端：多实例或高并发发布/同步部署必须换成 PostgreSQL。
 
 ### 账号外置
 
