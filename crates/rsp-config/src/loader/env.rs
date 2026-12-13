@@ -417,8 +417,10 @@ pub(super) fn normalize(config: &mut Config) {
     if config.cargo.merge.proxy_index_max_bytes == 0 {
         config.cargo.merge.proxy_index_max_bytes = DEFAULT_PROXY_INDEX_MAX_BYTES;
     }
+    // 内网模式的硬边界是「不做出网动作」，但 offline_lock 表达的是「连探测都不做」，
+    // 二者语义不同：内网仍需探测以确认没有意外出网能力。这里只关四个能力开关，
+    // 由 resolve_environment 直接判定为 Intranet（code 1），环境页也才显示「内网」而非「离线锁定」。
     if config.deployment.mode.is_intranet() {
-        config.deployment.offline_lock = true;
         config.deployment.direct_upload_enabled = false;
         config.deployment.online_rustup_enabled = false;
         config.deployment.cargo_proxy_fetch_enabled = false;
@@ -806,7 +808,9 @@ mod tests {
         let mut config = Config::default();
         config.deployment.mode = DeploymentMode::Intranet;
         normalize(&mut config);
-        assert!(config.deployment.offline_lock);
+        // 内网只关能力开关，不再把 offline_lock 打开：后者会让环境判定退化成 LockedOffline(4)，
+        // 与环境页的「内网」语义不符。
+        assert!(!config.deployment.offline_lock);
         assert!(!config.deployment.direct_upload_enabled);
         assert!(!config.deployment.online_rustup_enabled);
         assert!(!config.deployment.cargo_proxy_fetch_enabled);

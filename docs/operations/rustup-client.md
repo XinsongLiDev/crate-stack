@@ -70,7 +70,7 @@ curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
 | 部署模式 | 客户端行为 | 前置条件 |
 | --- | --- | --- |
 | `online` / `mixed` | 缓存未命中时服务端回源拉取，客户端无感 | 服务端能访问上游 |
-| `intranet`（`offline_lock = true`） | 只命中本地缓存，未命中直接返回错误 | 已同步对应快照并提升 channel 指针，或已导入离线包 |
+| `intranet`（或 `offline_lock = true`） | 只命中本地缓存，未命中直接返回错误 | 已同步对应快照并提升 channel 指针，或已导入离线包 |
 
 内网模式下 `dist/channel-rust-{stable,beta,nightly}.toml` 与同名 `.sha256` 必须存在已提升的 channel 指针（`POST /api/rustup/channels/{snapshotId}/promote`），否则返回 `RUSTUP_CHANNEL_POINTER_MISSING`（404）。未提升且无缓存时错误消息会提示先同步快照并提升指针。
 

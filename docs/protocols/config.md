@@ -147,7 +147,7 @@ usage_cache_ttl_ms = 60000    # 深度扫描结果与仪表盘存储字节聚合
 
 [deployment]
 mode = "auto"                 # auto | intranet | internet | mixed
-offline_lock = false
+offline_lock = false             # true 时不做任何探测、三项能力全关；与 mode = "intranet" 相互独立
 direct_upload_enabled = true
 online_rustup_enabled = true
 cargo_proxy_fetch_enabled = true
@@ -379,7 +379,8 @@ retry_backoff_ms = 30000
 `deployment.mode` 取 `intranet` / `internet` / `mixed` / `auto`，各模式的开关矩阵与硬边界见
 [../architecture/overview.md](../architecture/overview.md#部署模式)。本节只补配置层约束：
 
-- `intranet` 是硬边界：即使单项配置为 true，也必须被模式覆盖为 false。
+- `intranet` 是硬边界：即使单项配置为 true，也必须被模式覆盖为 false；被覆盖的是 `direct_upload_enabled`、
+  `online_rustup_enabled`、`cargo_proxy_fetch_enabled`、`network_probe_enabled` 四项，`offline_lock` 不受影响。
 - 模式切换只能通过重启完成，禁止运行期热切换。
 - `deployment.mode = auto` 的探测结果按 `deployment.probe_cache_ttl_ms`（默认 300000 毫秒，0 表示每次重算）
   缓存；过期后先返回旧结果再后台重探测（stale-while-revalidate）。

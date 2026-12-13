@@ -54,7 +54,7 @@ RSP Manager 是什么、边界在哪里、由哪些运行时组件构成，以�
 
 | 模式 | 语义 | 开关处理 |
 | --- | --- | --- |
-| `intranet` | 硬边界：禁直传、禁在线 rustup、禁代理抓取、禁网络探测；本地扫描导入不受影响 | `offline_lock`、`direct_upload_enabled`、`online_rustup_enabled`、`cargo_proxy_fetch_enabled`、`network_probe_enabled` 一律强制为 false，即使单项配置为 true |
+| `intranet` | 硬边界：禁直传、禁在线 rustup、禁代理抓取、禁网络探测；本地扫描导入不受影响 | `direct_upload_enabled`、`online_rustup_enabled`、`cargo_proxy_fetch_enabled`、`network_probe_enabled` 强制为 false，即使单项配置为 true；`offline_lock` 不被改写（它表达的是「连探测都不做」，需要时单独显式开启） |
 | `internet` | 允许访问上游，代理缓存与在线同步可用 | 全部默认开启 |
 | `mixed` | 内外网混合，按开关逐项启用 | 不强制覆盖，逐项配置生效 |
 | `auto` | 运行时探测上游可达性后落到上述三种之一 | 探测结果按 `deployment.probe_cache_ttl_ms`（默认 300000 毫秒）缓存，过期后 stale-while-revalidate 重探测；全部可达 → `internet`，全部不可达 → `intranet`，部分可达 → `mixed`；未启用 `network_probe_enabled` 或没有可探测上游时落到 `unknown`（按内网安全策略处理） |
