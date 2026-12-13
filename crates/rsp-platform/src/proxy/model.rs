@@ -347,7 +347,7 @@ pub struct UpdateProxyRepositoryRequest {
 }
 
 /// 规整后的代理仓库字段，创建与更新共用。
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct ProxyFields {
     /// 编码，仅创建时有值。
     pub code: Option<String>,

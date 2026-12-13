@@ -395,7 +395,7 @@ async fn delete_default_proxy_is_denied() {
     let Some((state, database)) = prepare().await else {
         return;
     };
-    let proxy_id = seed_proxy(&database, "crates-io", 1).await;
+    let proxy_id = seed_proxy(&database, "rsproxy", 1).await;
     let response = server(state)
         .delete(&format!("/api/proxy-repositories/{proxy_id}"))
         .await;
@@ -410,7 +410,7 @@ async fn delete_default_binding_is_denied() {
         return;
     };
     let repository_id = seed_repository(&database, "hosted", 1).await;
-    let proxy_id = seed_proxy(&database, "crates-io", 1).await;
+    let proxy_id = seed_proxy(&database, "rsproxy", 1).await;
     let binding_id = seed_binding(&database, repository_id, proxy_id).await;
     let response = server(state)
         .delete(&format!("/api/proxy-repositories/bindings/{binding_id}"))

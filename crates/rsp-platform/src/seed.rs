@@ -119,6 +119,7 @@ pub async fn ensure_builtin(
             &existing,
             &created_codes,
             definition.primary_proxy,
+            presets.presets(),
         )
         .await?;
     }
@@ -237,6 +238,7 @@ async fn bind_missing(
     proxies: &HashMap<String, i64>,
     created_codes: &[String],
     primary_proxy: &str,
+    presets: &[ProxyUpstreamPreset],
 ) -> Result<usize, AppError> {
     let bound: Vec<i64> = repository_proxy_binding::Entity::find()
         .filter(repository_proxy_binding::Column::RepositoryId.eq(repository_id))
@@ -261,9 +263,11 @@ async fn bind_missing(
         .filter(|row| bound.is_empty() || created_codes.contains(&row.code))
         .map(|row| (row.id, row.code))
         .collect();
+    let order: Vec<&str> = presets.iter().map(|preset| preset.id.as_str()).collect();
     candidates.sort_by(|left, right| {
         rank(&left.1, primary_proxy)
             .cmp(&rank(&right.1, primary_proxy))
+            .then_with(|| preset_rank(&order, &left.1).cmp(&preset_rank(&order, &right.1)))
             .then_with(|| left.0.cmp(&right.0))
     });
     if candidates.is_empty() {
@@ -289,9 +293,17 @@ async fn bind_missing(
     Ok(created)
 }
 
-/// 默认代理排在最前，其余保持插入顺序。
+/// 默认代理排在最前，其余按预设顺序。
 fn rank(code: &str, primary: &str) -> u8 {
     u8::from(code != primary)
+}
+
+/// 预设顺序即默认优先级；非内置代理排在所有内置预设之后。
+fn preset_rank(order: &[&str], code: &str) -> usize {
+    order
+        .iter()
+        .position(|candidate| *candidate == code)
+        .unwrap_or(usize::MAX)
 }
 
 /// 数据库错误统一映射为内部错误。

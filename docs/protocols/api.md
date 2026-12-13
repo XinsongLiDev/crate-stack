@@ -184,7 +184,7 @@ Cargo 客户端看到的 `{version}` 只是协议侧占位名）。
 - 列表端点统一为 `GET /api/proxy-repositories`，分页参数 `page`（默认 1）、`size`（默认 20，上限 100）。
 - 排序：代理仓库按 `id ASC`；绑定按 `priority ASC, id ASC`。
 - 协议字段为 `protocolTypes`（整数数组，1 Cargo、2 rustup）：同一条代理可以同时服务两种协议，落库为逗号分隔字符串，至少一项且不允许重复，非法值返回 `PROXY_REPOSITORY_PROTOCOL_INVALID`。
-- 预设来源：`proxy.presets.external_path`（默认 `config/proxy-upstream-presets.toml`）指向的外部 TOML 文件存在时，**整体替换**内置预设；文件不存在时回退 `crates/rsp-platform/src/proxy/preset.rs` 的 13 条内置预设（`rsproxy`、`crates-io`、`rustup-official`、`tuna`、`ustc`、`sjtu`、`aliyun`、`huawei`、`nju`、`bfsu`、`tencent`、`cernet`、`zju`）。
+- 预设来源：`proxy.presets.external_path`（默认 `config/proxy-upstream-presets.toml`）指向的外部 TOML 文件存在时，**整体替换**内置预设；文件不存在时回退 `crates/rsp-platform/src/proxy/preset.rs` 的 13 条内置预设，数组顺序即默认优先级：`rsproxy`、`ustc`、`tuna`、`aliyun`、`sjtu`、`nju`、`cernet`、`bfsu`、`tencent`、`huawei`、`zju`、`rustup-official`、`crates-io`（国内低延迟镜像在前，官方源兜底）。
 - 内置预设的可用性按本文「探测路径」逐条实测（sparse index 取 4 个 crate、crate 下载取同 4 个 crate 并与官方 `cksum` 比对 SHA-256、dist 与 update 取清单文件）：13 条中 `huawei` 的 crate 制品覆盖不全（部分版本返回 404）、`zju` 响应较慢且大文件偶发断流、`cernet` 的 crate 下载会重定向到成员镜像，这三条的限制都写在各自的 `warnings` 里。`cqu`（`mirrors.cqu.edu.cn`）实测不可达，因此未收录。
 - 预设列表 `GET /api/proxy-repositories/presets` 返回 `id`、`name`、`baseUrl`、`protocolTypes` 与 `warnings`；`warnings` 为该预设的已知限制（与发现接口返回的 `warnings` 同源），管理端在选择预设时直接展示，避免用户把受限镜像当作完全可用。
 - 外部预设文件在启动期一次性加载并校验：`[[presets]]` 数组，每条必须提供 `id`、`name`、`hosts` 与四个端点（`cargo_index_url`、`cargo_crates_url`、`rustup_dist_url`、`rustup_update_url`）；`id` 重复、四个端点任一为空、列表为空都会导致启动失败并返回 `PROXY_PRESET_FILE_INVALID`。文件格式为 TOML（不使用 YAML）。
@@ -192,8 +192,8 @@ Cargo 客户端看到的 `{version}` 只是协议侧占位名）。
 - 上游发现：`POST /api/proxy-repositories/discover` 命中预设时返回 `source = 1`（PRESET）、`confidence = 1`（HIGH）；否则读取上游 `config.json`，成功返回 `source = 2`（CARGO_CONFIG）/`confidence = 2`（MEDIUM），失败回退通用路径返回 `source = 3`（CONVENTION）/`confidence = 3`（LOW）。
 - 网络默认值：`connectTimeoutMs = 10000`、`readTimeoutMs = 30000`、`responseTimeoutMs = 30000`、`downloadIdleTimeoutMs = 60000`、`downloadTotalTimeoutMs = 300000`、`retryCount = 0`、`retryBackoffMs = 500`、`maxRedirects = 10`、`maxConcurrentDownloads = 64`、`tlsVerify = true`。
 - 探测路径：Cargo sparse index 用 `config.json`，Cargo crates 用 `cfg-if/cfg-if-1.0.0.crate`（或 `{crate}/{version}/download` 形式），rustup dist 用 `dist/channel-rust-stable.toml`，rustup update 用 `release-stable.toml`。
-- 默认代理仓库编码 `crates-io`、`rustup-official` 与默认绑定（`hosted` + `crates-io`、`rustup` + `rustup-official`）禁止删除，需改为禁用。
-- 启动自举：服务启动时（`rsp_api::ensure_builtin_repositories`）先注入 13 条内置预设代理，再补齐 `hosted`（Cargo）与 `rustup`（rustup）两个默认仓库，最后按协议把全部同协议代理绑成成员：默认代理排 `priority = 0`，其余按 `id` 升序从 1 递增。全新库首次启动即得到 13 个代理、2 个仓库与 26 条绑定，无需手工配置。
+- 默认代理仓库编码 `rsproxy`（内置预设的第一条，同时服务 Cargo 与 rustup）与默认绑定（`hosted` + `rsproxy`、`rustup` + `rsproxy`）禁止删除，需改为禁用。
+- 启动自举：服务启动时（`rsp_api::ensure_builtin_repositories`）先注入 13 条内置预设代理，再补齐 `hosted`（Cargo）与 `rustup`（rustup）两个默认仓库，最后按协议把全部同协议代理绑成成员：默认代理（`rsproxy`）排 `priority = 0`，其余按内置预设顺序从 1 递增（`ustc`、`tuna`、`aliyun`……`crates-io` 兜底）。全新库首次启动即得到 13 个代理、2 个仓库与 26 条绑定，无需手工配置。
 
 ## RepositoryController
 

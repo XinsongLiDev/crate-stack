@@ -31,9 +31,13 @@ use crate::repository::model::{
 };
 
 /// 默认 Cargo 代理仓库编码。
-pub const DEFAULT_CARGO_PROXY_CODE: &str = "crates-io";
+///
+/// 取内置预设顺序的第一条（国内低延迟镜像优先），见
+/// `crate::proxy::preset::PRESETS`；它只作为播种时的首选，之后由用户在
+/// 仓库成员顺序里调整。
+pub const DEFAULT_CARGO_PROXY_CODE: &str = "rsproxy";
 /// 默认 rustup 代理仓库编码。
-pub const DEFAULT_RUSTUP_PROXY_CODE: &str = "rustup-official";
+pub const DEFAULT_RUSTUP_PROXY_CODE: &str = "rsproxy";
 /// Cargo crates 端点探测用的 crate 名。
 const PROBE_CRATE_NAME: &str = "cfg-if";
 /// Cargo crates 端点探测用的 crate 版本。

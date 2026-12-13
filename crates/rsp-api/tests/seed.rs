@@ -74,8 +74,12 @@ async fn seeded_repositories_bind_all_matching_proxies() {
             .as_array()
             .expect("proxyMembers 应为数组");
         assert_eq!(members.len(), expected, "默认仓库应绑定全部代理");
-        // 默认代理排在第一位，优先级从 0 递增。
+        // 默认代理排在第一位（国内低延迟镜像优先），优先级从 0 递增。
         assert_eq!(members[0]["priority"], 0);
+        assert_eq!(
+            members[0]["proxyRepository"]["code"], "rsproxy",
+            "默认代理应为首选国内镜像"
+        );
         for (index, member) in members.iter().enumerate() {
             assert_eq!(member["priority"], index as i64);
             let protocols = member["proxyRepository"]["protocolTypes"]
