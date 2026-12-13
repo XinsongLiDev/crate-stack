@@ -226,9 +226,9 @@ RSP_CONFIG=/etc/rsp/config.toml ./rsp-server
 
 首启动行为：
 
-- 数据库为 PostgreSQL 时需先准备好库与账号；为 SQLite 时自动创建库文件与其父目录。
-- 存储根 `storage.root` 默认 `./data`，相对**进程工作目录**；作为服务运行时必须改成绝对路径。
-- 启动时会解析 `storage.root` 为绝对路径并校验：目录不存在或既无 `cargo/` 也无 `rustup/` 时打印 `WARN`（文案为「存储根目录不存在…」或「存储根目录下既没有 cargo/ 也没有 rustup/…」，并带上解析后的绝对路径与 `hint` 字段），服务仍继续启动，但本地扫描的「重建元数据」与「存储对账」会返回 `409` + `LOCAL_SCAN_STORAGE_ROOT_INVALID`，「扫描收件箱」不受限。用 `RSP_STORAGE__ROOT=/abs/path` 可按部署覆盖。
+- 数据库默认 SQLite（`database.url = "sqlite://data/rsp.db"`），自动创建库文件与其父目录；用 PostgreSQL 时需先准备好库与账号，并以 `RSP_DATABASE__URL` 覆盖。
+- 存储根 `storage.root` 默认 `./data`，相对**进程工作目录**；作为服务运行时建议改成绝对路径。
+- 启动时会解析 `storage.root` 为绝对路径，并**自动创建** `cargo/`、`rustup/`、`imports/`、`exports/`、`tmp/` 五个子目录，随后打印「存储根目录就绪」。创建失败（如指向只读挂载点）时打印 `WARN` 并带上 `failed` 与 `hint` 字段，服务仍继续启动，但本地扫描的「重建元数据」与「存储对账」会返回 `409` + `LOCAL_SCAN_STORAGE_ROOT_INVALID`，「扫描收件箱」不受限。用 `RSP_STORAGE__ROOT=/abs/path` 可按部署覆盖。
 - Windows 下建议把 `data` 放在数据盘（如 `D:\rsp\data`），避免 `Program Files` 的写权限问题。
 
 ## CI 构建矩阵

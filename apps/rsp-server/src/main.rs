@@ -144,8 +144,11 @@ async fn serve(config: Config, overrides: &ConfigOverrides) -> Result<(), String
     Ok(())
 }
 
-/// 启动期检查存储根：相对路径按进程工作目录解析，配错时只在扫描等接口上炸，
-/// 因此这里直接告警，避免运维人员到页面上撞一次 409 才发现。
+/// 启动期准备存储根：建好标准目录骨架，并把配错的路径直接告警。
+///
+/// 相对路径按进程工作目录解析，配错时只在扫描等接口上炸，因此这里提前告警，
+/// 避免运维人员到页面上撞一次 409 才发现。首次启动（目录还不存在）时自动创建
+/// `cargo/`、`rustup/`、`imports/`、`exports/`、`tmp/`，内网离线场景装好即可直接投料。
 fn warn_storage_root(config: &Config) {
     let root = match std::path::absolute(&config.storage.root) {
         Ok(path) => path,
@@ -158,27 +161,41 @@ fn warn_storage_root(config: &Config) {
             return;
         }
     };
-    let hint =
-        "storage.root 为相对路径时按进程工作目录解析，建议改成绝对路径或设置 RSP_STORAGE__ROOT";
+    // 目录骨架按需创建：已存在时 create_dir_all 是空操作，不会覆盖任何内容。
+    let mut failed = Vec::new();
+    for subdir in ["", "cargo", "rustup", "imports", "exports", "tmp"] {
+        let path = if subdir.is_empty() {
+            root.clone()
+        } else {
+            root.join(subdir)
+        };
+        if let Err(error) = std::fs::create_dir_all(&path) {
+            failed.push(format!("{}（{error}）", path.display()));
+        }
+    }
+    if !failed.is_empty() {
+        tracing::warn!(
+            root = %root.display(),
+            storage_root = %config.storage.root.display(),
+            failed = %failed.join("，"),
+            "存储根目录不可用，本地扫描的元数据重建与存储对账将返回 LOCAL_SCAN_STORAGE_ROOT_INVALID"
+        );
+        return;
+    }
+    // 目录骨架刚建好，这里只校验它真的可用（例如配置指向了只读挂载点）。
     if !root.is_dir() {
         tracing::warn!(
             root = %root.display(),
             storage_root = %config.storage.root.display(),
-            hint,
-            "存储根目录不存在，本地扫描的元数据重建与存储对账将返回 LOCAL_SCAN_STORAGE_ROOT_INVALID"
+            hint = "storage.root 需指向可写目录，也可设置 RSP_STORAGE__ROOT 指定",
+            "存储根目录不可用，本地扫描的元数据重建与存储对账将返回 LOCAL_SCAN_STORAGE_ROOT_INVALID"
         );
         return;
     }
-    let has_cargo = root.join("cargo").is_dir();
-    let has_rustup = root.join("rustup").is_dir();
-    if !has_cargo && !has_rustup {
-        tracing::warn!(
-            root = %root.display(),
-            storage_root = %config.storage.root.display(),
-            hint,
-            "存储根目录下既没有 cargo/ 也没有 rustup/，本地扫描的元数据重建与存储对账将返回 LOCAL_SCAN_STORAGE_ROOT_INVALID"
-        );
-    }
+    tracing::info!(
+        root = %root.display(),
+        "存储根目录就绪（cargo/、rustup/、imports/、exports/、tmp/）"
+    );
 }
 
 /// 把监听失败翻译成可定位的启动错误。
