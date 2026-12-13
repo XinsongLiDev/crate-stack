@@ -7,7 +7,8 @@ export interface ProxyRepositoryResponse {
   id: number;
   code: string;
   name: string;
-  protocolType: number;
+  /** 代理支持的协议 code 列表：1 Cargo、2 rustup，非空。 */
+  protocolTypes: number[];
   upstreamBaseUrl: string | null;
   cargoIndexUrl: string | null;
   cargoCratesUrl: string | null;
@@ -101,7 +102,8 @@ export interface ProxyUpstreamDiscoveryResponse {
 export interface CreateProxyRepositoryRequest {
   code: string;
   name: string;
-  protocolType: number;
+  /** 代理支持的协议 code 列表：1 Cargo、2 rustup，至少选一项。 */
+  protocolTypes: number[];
   upstreamBaseUrl?: string;
   cargoIndexUrl?: string;
   cargoCratesUrl?: string;

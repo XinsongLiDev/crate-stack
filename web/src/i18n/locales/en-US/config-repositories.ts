@@ -11,6 +11,8 @@ export default {
   'config.repositories.selectProxy': 'Select a proxy repository',
   'config.repositories.failoverPolicy': 'Failover policy',
   'config.repositories.addMember': 'Add member',
+  'config.repositories.memberHint': 'Only proxy repositories matching the repository protocol are listed; the order is the priority order.',
+  'config.repositories.noMatchingProxy': 'No proxy repository matches this protocol yet',
   'config.repositories.saveConfig': 'Save config',
   'config.repositories.rule.code': 'Please enter the repository code',
   'config.repositories.rule.name': 'Please enter the repository name',

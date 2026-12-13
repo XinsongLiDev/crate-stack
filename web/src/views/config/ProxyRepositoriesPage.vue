@@ -41,10 +41,16 @@
       <el-table v-loading="loading" :data="rows" border stripe>
         <el-table-column prop="code" :label="t('config.proxyRepos.code')" min-width="130" />
         <el-table-column prop="name" :label="t('common.name')" min-width="140" />
-        <el-table-column :label="t('config.proxyRepos.colProtocol')" width="110">
+        <el-table-column :label="t('config.proxyRepos.colProtocol')" width="150">
           <template #default="{ row }">
-            <el-tag :type="tagTypeOf(ProxyProtocolTypeOptions, row.protocolType)" effect="plain">
-              {{ labelOf(ProxyProtocolTypeOptions, row.protocolType) }}
+            <el-tag
+              v-for="code in row.protocolTypes"
+              :key="code"
+              :type="tagTypeOf(ProxyProtocolTypeOptions, code)"
+              effect="plain"
+              class="mr-1"
+            >
+              {{ labelOf(ProxyProtocolTypeOptions, code) }}
             </el-tag>
           </template>
         </el-table-column>
@@ -158,8 +164,8 @@
             <el-form-item :label="t('common.name')" prop="name"><el-input v-model="form.name" /></el-form-item>
           </el-col>
           <el-col :span="12">
-            <el-form-item :label="t('config.proxyRepos.colProtocolType')" prop="protocolType">
-              <el-select v-model="form.protocolType" class="w-full">
+            <el-form-item :label="t('config.proxyRepos.colProtocolType')" prop="protocolTypes">
+              <el-select v-model="form.protocolTypes" multiple class="w-full">
                 <el-option v-for="item in ProxyProtocolTypeOptions" :key="item.code" :label="textOf(item)" :value="item.code" />
               </el-select>
             </el-form-item>
@@ -339,7 +345,7 @@ const formRef = ref<FormInstance>();
 const form = reactive<CreateProxyRepositoryRequest>({
   code: '',
   name: '',
-  protocolType: 1,
+  protocolTypes: [1],
   upstreamBaseUrl: '',
   cargoIndexUrl: '',
   cargoCratesUrl: '',
@@ -363,7 +369,9 @@ const form = reactive<CreateProxyRepositoryRequest>({
 const rules: FormRules = {
   code: [{ required: true, message: () => t('config.proxyRepos.rule.code'), trigger: 'blur' }],
   name: [{ required: true, message: () => t('config.proxyRepos.rule.name'), trigger: 'blur' }],
-  protocolType: [{ required: true, message: () => t('config.proxyRepos.rule.protocolType'), trigger: 'change' }]
+  protocolTypes: [
+    { required: true, type: 'array', min: 1, message: () => t('config.proxyRepos.rule.protocolType'), trigger: 'change' }
+  ]
 };
 
 /** 加载代理仓库列表。 */
@@ -488,8 +496,8 @@ function applyPreset(id: string | undefined): void {
   form.upstreamBaseUrl = preset.baseUrl;
   form.name = form.name || preset.name;
   form.code = form.code || preset.id;
-  if (preset.protocolTypes?.length === 1) {
-    form.protocolType = preset.protocolTypes[0];
+  if (preset.protocolTypes?.length) {
+    form.protocolTypes = [...preset.protocolTypes];
   }
 }
 
@@ -501,7 +509,7 @@ function openCreate(): void {
   Object.assign(form, {
     code: '',
     name: '',
-    protocolType: 1,
+    protocolTypes: [1],
     upstreamBaseUrl: '',
     cargoIndexUrl: '',
     cargoCratesUrl: '',
@@ -520,7 +528,7 @@ function openEdit(row: ProxyRepositoryResponse): void {
   Object.assign(form, {
     code: row.code,
     name: row.name,
-    protocolType: row.protocolType,
+    protocolTypes: [...row.protocolTypes],
     upstreamBaseUrl: row.upstreamBaseUrl ?? '',
     cargoIndexUrl: row.cargoIndexUrl ?? '',
     cargoCratesUrl: row.cargoCratesUrl ?? '',

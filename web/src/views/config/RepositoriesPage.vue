@@ -65,6 +65,24 @@
         <el-form-item :label="t('common.description')">
           <el-input v-model="createForm.description" type="textarea" :rows="3" />
         </el-form-item>
+        <el-form-item :label="t('config.repositories.proxyMembers')">
+          <el-select
+            v-model="createProxyIds"
+            multiple
+            filterable
+            :disabled="!createKindProxies.length"
+            :placeholder="createKindProxies.length ? t('config.repositories.selectProxy') : t('config.repositories.noMatchingProxy')"
+            class="w-full"
+          >
+            <el-option
+              v-for="proxy in createKindProxies"
+              :key="proxy.id"
+              :label="`${proxy.name} (${proxy.code})`"
+              :value="proxy.id"
+            />
+          </el-select>
+          <div class="field-hint">{{ t('config.repositories.memberHint') }}</div>
+        </el-form-item>
       </el-form>
       <template #footer>
         <el-button @click="createVisible = false">{{ t('common.cancel') }}</el-button>
@@ -75,13 +93,13 @@
     <el-drawer v-model="configVisible" :title="t('config.repositories.drawerTitle', { code: configForm.code })" size="620px">
       <el-form label-width="auto">
         <el-form-item :label="t('config.repositories.code')">
-          <el-input v-model="configForm.code" />
+          <el-input v-model="configForm.code" disabled />
         </el-form-item>
         <el-form-item :label="t('common.name')">
           <el-input v-model="configForm.name" />
         </el-form-item>
         <el-form-item :label="t('common.type')">
-          <el-radio-group v-model="configForm.kind">
+          <el-radio-group v-model="configForm.kind" disabled>
             <el-radio v-for="item in RepositoryKindOptions" :key="item.code" :value="item.code">{{ textOf(item) }}</el-radio>
           </el-radio-group>
         </el-form-item>
@@ -95,7 +113,7 @@
         <div v-for="(member, index) in configForm.proxyMembers" :key="index" class="member-row">
           <el-select v-model="member.proxyRepositoryId" :placeholder="t('config.repositories.selectProxy')" class="flex-1">
             <el-option
-              v-for="proxy in proxyRepositories"
+              v-for="proxy in memberOptions"
               :key="proxy.id"
               :label="`${proxy.name} (${proxy.code})`"
               :value="proxy.id"
@@ -117,12 +135,11 @@
 </template>
 
 <script setup lang="ts">
-import { onMounted, reactive, ref } from 'vue';
+import { computed, onMounted, reactive, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { ElMessage, ElMessageBox, type FormInstance, type FormRules } from 'element-plus';
 import PanelHeading from '@/components/PanelHeading.vue';
 import {
-  createRepository,
   createRepositoryConfig,
   deleteRepositoryConfig,
   fetchRepositoryConfig,
@@ -143,6 +160,11 @@ defineOptions({ name: 'RepositoryConfigPage' });
 
 const { t } = useI18n();
 
+/** 代理仓库分页拉取的单页大小，等于后端 `DEFAULT_MAX_SIZE`。 */
+const PROXY_PAGE_SIZE = 100;
+/** 代理仓库翻页上限，防御后端 `total` 异常导致死循环。 */
+const MAX_PROXY_PAGES = 50;
+
 const loading = ref(false);
 const submitting = ref(false);
 const rows = ref<RepositoryResponse[]>([]);
@@ -150,10 +172,41 @@ const total = ref(0);
 const page = ref(1);
 const size = ref(20);
 const proxyRepositories = ref<ProxyRepositoryResponse[]>([]);
+/** 当前仓库可选的代理：后端返回的「同协议且未绑定」列表，加上已绑定的成员。 */
+const availableProxyRepositories = ref<ProxyRepositoryResponse[]>([]);
 
 const createVisible = ref(false);
 const createFormRef = ref<FormInstance>();
 const createForm = reactive({ code: '', name: '', kind: 1, enabled: true, description: '' });
+/** 新建时勾选的代理成员 ID，按勾选顺序写入优先级。 */
+const createProxyIds = ref<number[]>([]);
+
+/** 按仓库类型过滤出的可选代理，协议 code 与仓库类型 code 一致（1 Cargo、2 rustup）。 */
+const createKindProxies = computed(() =>
+  proxyRepositories.value.filter((proxy) => proxy.protocolTypes?.includes(createForm.kind))
+);
+
+/** 抽屉里的成员下拉候选：可用代理与已绑定代理的并集。 */
+const memberOptions = computed(() => {
+  const merged = new Map<number, ProxyRepositoryResponse>();
+  for (const proxy of availableProxyRepositories.value) {
+    merged.set(proxy.id, proxy);
+  }
+  for (const proxy of proxyRepositories.value) {
+    if (proxy.protocolTypes?.includes(configForm.kind)) {
+      merged.set(proxy.id, proxy);
+    }
+  }
+  return [...merged.values()];
+});
+
+// 切换仓库类型后，之前勾选的代理可能已不匹配，直接清空避免提交被后端拒绝。
+watch(
+  () => createForm.kind,
+  () => {
+    createProxyIds.value = createProxyIds.value.filter((id) => createKindProxies.value.some((proxy) => proxy.id === id));
+  }
+);
 const rules: FormRules = {
   code: [{ required: true, message: () => t('config.repositories.rule.code'), trigger: 'blur' }],
   name: [{ required: true, message: () => t('config.repositories.rule.name'), trigger: 'blur' }],
@@ -183,13 +236,26 @@ async function load(): Promise<void> {
   }
 }
 
-/** 加载代理仓库选项。 */
+/**
+ * 加载代理仓库选项。
+ *
+ * 后端分页上限为 100（`DEFAULT_MAX_SIZE`），内置预设加上用户自建的代理可能超过一页，
+ * 因此按 `total` 翻页拉全量，避免下拉里缺项。
+ */
 async function loadProxyRepositories(): Promise<void> {
+  const collected: ProxyRepositoryResponse[] = [];
   try {
-    const result = await fetchProxyRepositories(1, 200);
-    proxyRepositories.value = result.items ?? [];
+    for (let page = 1; page <= MAX_PROXY_PAGES; page += 1) {
+      const result = await fetchProxyRepositories(page, PROXY_PAGE_SIZE);
+      const items = result.items ?? [];
+      collected.push(...items);
+      if (items.length < PROXY_PAGE_SIZE || collected.length >= Number(result.total ?? 0)) {
+        break;
+      }
+    }
+    proxyRepositories.value = collected;
   } catch {
-    proxyRepositories.value = [];
+    proxyRepositories.value = collected;
   }
 }
 
@@ -200,6 +266,7 @@ function openCreate(): void {
   createForm.kind = 1;
   createForm.enabled = true;
   createForm.description = '';
+  createProxyIds.value = [];
   createVisible.value = true;
 }
 
@@ -211,7 +278,18 @@ async function submitCreate(): Promise<void> {
   }
   submitting.value = true;
   try {
-    await createRepository({ ...createForm, description: createForm.description || undefined });
+    await createRepositoryConfig({
+      code: createForm.code,
+      name: createForm.name,
+      kind: createForm.kind,
+      enabled: createForm.enabled,
+      description: createForm.description || undefined,
+      proxyMembers: createProxyIds.value.map((proxyRepositoryId, index) => ({
+        proxyRepositoryId,
+        priority: index,
+        enabled: true
+      }))
+    });
     createVisible.value = false;
     ElMessage.success(t('config.repositories.created'));
     await load();
@@ -229,6 +307,7 @@ async function openConfig(row: RepositoryResponse): Promise<void> {
   configForm.kind = detail.repository.kind;
   configForm.enabled = detail.repository.enabled;
   configForm.description = detail.repository.description ?? '';
+  availableProxyRepositories.value = detail.availableProxyRepositories ?? [];
   configForm.proxyMembers = (detail.proxyMembers ?? []).map((member) => ({
     proxyRepositoryId: member.proxyRepositoryId,
     priority: member.priority,

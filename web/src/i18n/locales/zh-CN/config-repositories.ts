@@ -11,6 +11,8 @@ export default {
   'config.repositories.selectProxy': '选择代理仓库',
   'config.repositories.failoverPolicy': '故障转移策略',
   'config.repositories.addMember': '添加成员',
+  'config.repositories.memberHint': '只列出与仓库类型协议一致的代理仓库，顺序即优先级，保存后生效',
+  'config.repositories.noMatchingProxy': '暂无可用的同类型代理仓库',
   'config.repositories.saveConfig': '保存配置',
   'config.repositories.rule.code': '请输入仓库编码',
   'config.repositories.rule.name': '请输入仓库名称',
