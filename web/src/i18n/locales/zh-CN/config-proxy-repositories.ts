@@ -37,6 +37,7 @@ export default {
   'config.proxyRepos.colProtocolType': '协议类型',
   'config.proxyRepos.upstreamPreset': '上游预设',
   'config.proxyRepos.presetPlaceholder': '选择内置上游以快速回填',
+  'config.proxyRepos.presetWarnings': '该镜像的已知限制',
   'config.proxyRepos.upstreamBaseUrl': '上游根地址',
   'config.proxyRepos.discover': '探测',
   'config.proxyRepos.cargoIndex': 'Cargo 索引',

@@ -37,6 +37,7 @@ export default {
   'config.proxyRepos.colProtocolType': 'Protocol type',
   'config.proxyRepos.upstreamPreset': 'Upstream preset',
   'config.proxyRepos.presetPlaceholder': 'Pick a built-in upstream to prefill',
+  'config.proxyRepos.presetWarnings': 'Known limitations of this mirror',
   'config.proxyRepos.upstreamBaseUrl': 'Upstream base URL',
   'config.proxyRepos.discover': 'Discover',
   'config.proxyRepos.cargoIndex': 'Cargo index',

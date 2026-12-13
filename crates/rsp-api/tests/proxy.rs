@@ -212,6 +212,12 @@ async fn presets_are_listed() {
     assert_eq!(presets[0]["id"], "rsproxy");
     assert_eq!(presets[0]["baseUrl"], "https://rsproxy.cn");
     assert_eq!(presets[0]["protocolTypes"], json!([1, 2]));
+    let huawei = presets
+        .iter()
+        .find(|item| item["id"] == "huawei")
+        .expect("内置预设应包含 huawei");
+    let warnings = huawei["warnings"].as_array().expect("预设应回吐限制说明");
+    assert!(!warnings.is_empty(), "huawei 的制品覆盖不全必须给出警告");
 }
 
 #[tokio::test]

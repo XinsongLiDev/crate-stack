@@ -78,6 +78,8 @@ export interface ProxyUpstreamPresetResponse {
   name: string;
   baseUrl: string;
   protocolTypes: number[];
+  /** 该预设的已知限制，例如制品覆盖不全或响应较慢。 */
+  warnings: string[];
 }
 
 /** 上游探测端点。 */

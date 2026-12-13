@@ -185,6 +185,7 @@ Cargo 客户端看到的 `{version}` 只是协议侧占位名）。
 - 排序：代理仓库按 `protocol_type ASC, id ASC`；绑定按 `priority ASC, id ASC`。
 - 预设来源：`proxy.presets.external_path`（默认 `config/proxy-upstream-presets.toml`）指向的外部 TOML 文件存在时，**整体替换**内置预设；文件不存在时回退 `crates/rsp-platform/src/proxy/preset.rs` 的 13 条内置预设（`rsproxy`、`crates-io`、`rustup-official`、`tuna`、`ustc`、`sjtu`、`aliyun`、`huawei`、`nju`、`bfsu`、`tencent`、`cernet`、`zju`）。
 - 内置预设的可用性按本文「探测路径」逐条实测（sparse index 取 4 个 crate、crate 下载取同 4 个 crate 并与官方 `cksum` 比对 SHA-256、dist 与 update 取清单文件）：13 条中 `huawei` 的 crate 制品覆盖不全（部分版本返回 404）、`zju` 响应较慢且大文件偶发断流、`cernet` 的 crate 下载会重定向到成员镜像，这三条的限制都写在各自的 `warnings` 里。`cqu`（`mirrors.cqu.edu.cn`）实测不可达，因此未收录。
+- 预设列表 `GET /api/proxy-repositories/presets` 返回 `id`、`name`、`baseUrl`、`protocolTypes` 与 `warnings`；`warnings` 为该预设的已知限制（与发现接口返回的 `warnings` 同源），管理端在选择预设时直接展示，避免用户把受限镜像当作完全可用。
 - 外部预设文件在启动期一次性加载并校验：`[[presets]]` 数组，每条必须提供 `id`、`name`、`hosts` 与四个端点（`cargo_index_url`、`cargo_crates_url`、`rustup_dist_url`、`rustup_update_url`）；`id` 重复、四个端点任一为空、列表为空都会导致启动失败并返回 `PROXY_PRESET_FILE_INVALID`。文件格式为 TOML（不使用 YAML）。
 - 预设列表与上游发现均只依赖预设注册表与 HTTP 客户端，不需要数据库连接。
 - 上游发现：`POST /api/proxy-repositories/discover` 命中预设时返回 `source = 1`（PRESET）、`confidence = 1`（HIGH）；否则读取上游 `config.json`，成功返回 `source = 2`（CARGO_CONFIG）/`confidence = 2`（MEDIUM），失败回退通用路径返回 `source = 3`（CONVENTION）/`confidence = 3`（LOW）。

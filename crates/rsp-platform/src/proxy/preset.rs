@@ -70,6 +70,7 @@ impl ProxyUpstreamPreset {
             name: self.name.to_owned(),
             base_url: self.base_url(),
             protocol_types: self.protocol_types(),
+            warnings: self.warnings.clone(),
         }
     }
 }

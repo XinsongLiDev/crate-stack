@@ -434,6 +434,8 @@ pub struct ProxyUpstreamPresetView {
     pub base_url: String,
     /// 支持的协议类型 code 列表。
     pub protocol_types: Vec<i32>,
+    /// 该预设的已知限制，例如制品覆盖不全或响应较慢。
+    pub warnings: Vec<String>,
 }
 
 /// 单端点连通性测试结果，字段顺序。

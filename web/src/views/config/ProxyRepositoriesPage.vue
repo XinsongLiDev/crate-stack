@@ -173,6 +173,12 @@
             <el-option v-for="item in presets" :key="item.id" :label="`${item.name} (${item.baseUrl})`" :value="item.id" />
           </el-select>
         </el-form-item>
+        <el-alert v-if="presetWarnings.length" type="warning" :closable="false" show-icon class="mb-3">
+          <template #title>{{ t('config.proxyRepos.presetWarnings') }}</template>
+          <ul class="m-0 p-0 list-none">
+            <li v-for="item in presetWarnings" :key="item">{{ item }}</li>
+          </ul>
+        </el-alert>
         <el-form-item :label="t('config.proxyRepos.upstreamBaseUrl')">
           <el-input v-model="form.upstreamBaseUrl" :placeholder="upstreamPlaceholder">
             <template #append>
@@ -243,7 +249,7 @@
 </template>
 
 <script setup lang="ts">
-import { onMounted, reactive, ref } from 'vue';
+import { computed, onMounted, reactive, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { ElMessage, ElMessageBox, type FormInstance, type FormRules } from 'element-plus';
 import PanelHeading from '@/components/PanelHeading.vue';
@@ -323,6 +329,8 @@ const bindingRules: FormRules = {
 
 const presets = ref<ProxyUpstreamPresetResponse[]>([]);
 const presetId = ref<string | undefined>(undefined);
+/** 当前所选预设的已知限制，直接展示后端下发的说明。 */
+const presetWarnings = computed(() => presets.value.find((item) => item.id === presetId.value)?.warnings ?? []);
 
 const dialogVisible = ref(false);
 const editing = ref(false);
