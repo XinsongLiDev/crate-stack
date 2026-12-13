@@ -11,6 +11,7 @@ use utoipa::openapi::{Components, ComponentsBuilder, RefOr, Schema};
 use crate::metrics::SystemMetricsView;
 use crate::routes::admin_role::PermissionView;
 use crate::routes::repository::RepositoryImportResponse;
+use crate::routes::rustup_catalog::RustupClientConfigView;
 use crate::routes::system::{SystemLogFilesView, SystemLogTailView};
 use rsp_cargo::{
     ArtifactImportResponse, CargoBundlePackTaskResult, CargoErrorResponse, CargoExportTaskResult,
@@ -94,6 +95,7 @@ pub fn components() -> Components {
     let builder = register::<RustupGroupView>(builder, &mut nested);
     let builder = register::<RustupPlatformView>(builder, &mut nested);
     let builder = register::<RustupCatalogView>(builder, &mut nested);
+    let builder = register::<RustupClientConfigView>(builder, &mut nested);
     let builder = register::<RustupSnapshotDeleteView>(builder, &mut nested);
     let builder = register::<RustupReleaseVersionView>(builder, &mut nested);
     let builder = register::<RustupReleaseSyncView>(builder, &mut nested);

@@ -166,6 +166,57 @@ async fn catalog_returns_sorted_candidates_without_wildcard() {
 }
 
 #[tokio::test]
+async fn client_config_infers_addresses_from_request() {
+    let Some((state, _database)) = prepare().await else {
+        return;
+    };
+    let server = server(state);
+    let response = server.get("/api/rustup/catalog/client-config").await;
+    response.assert_status_ok();
+    let body: Value = response.json();
+    let data = &body["data"];
+    assert_eq!(data["configured"], json!(false));
+    let dist_server = data["distServer"].as_str().expect("distServer");
+    assert!(dist_server.starts_with("http://"), "{dist_server}");
+    assert!(dist_server.ends_with("/api/rustup"), "{dist_server}");
+    assert_eq!(
+        data["updateRoot"].as_str(),
+        Some(format!("{dist_server}/update").as_str())
+    );
+    assert_eq!(data["manifestDistServer"].as_str(), Some(dist_server));
+}
+
+#[tokio::test]
+async fn client_config_prefers_public_base_url() {
+    let Some(env) = common::prepare_with(
+        common::EnvOptions::new(
+            "跳过 rustup 客户端配置集成测试",
+            "rsp_rustup_client_config_it",
+        ),
+        |config| {
+            config.server.public_base_url = Some("https://rsp.example.com".to_owned());
+        },
+    )
+    .await
+    else {
+        return;
+    };
+    let server = server(env.state);
+    let response = server.get("/api/rustup/catalog/client-config").await;
+    response.assert_status_ok();
+    let body: Value = response.json();
+    assert_eq!(
+        body["data"]["distServer"],
+        json!("https://rsp.example.com/api/rustup")
+    );
+    assert_eq!(
+        body["data"]["updateRoot"],
+        json!("https://rsp.example.com/api/rustup/update")
+    );
+    assert_eq!(body["data"]["configured"], json!(true));
+}
+
+#[tokio::test]
 async fn catalog_falls_back_to_builtin_platforms_without_snapshots() {
     let Some((state, _database)) = prepare().await else {
         return;

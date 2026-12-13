@@ -248,6 +248,23 @@ Cargo 客户端看到的 `{version}` 只是协议侧占位名）。
 
 - `INTERNAL_ERROR`（500）：数据库不可用或查询失败
 
+### 客户端接入配置
+
+`GET /api/rustup/catalog/client-config` 返回当前请求下客户端应使用的两个环境变量值，供管理端页面直接展示并复制，避免用户手工拼接地址。
+
+`RustupClientConfigView`：`distServer, updateRoot, manifestDistServer, configured`。
+
+- `distServer`：对应 `RUSTUP_DIST_SERVER`，即 `{基地址}/api/rustup`，工具链清单与包都走它。
+- `updateRoot`：对应 `RUSTUP_UPDATE_ROOT`，即 `{distServer}/update`，`rustup-init` 引导阶段只读它。
+- `manifestDistServer`：服务端写回 channel manifest 的下载前缀（`[proxy.rustup] client_dist_server`），正常情况下与 `distServer` 相同。
+- `configured`：`distServer` 是否来自显式配置（`[proxy.rustup] client_dist_server` 或 `[server] public_base_url`）。为 `false` 时地址由请求头（`Host`、`X-Forwarded-Proto`、`X-Forwarded-Host`）推断，仅在 `forward_headers = true` 时信任转发头；都取不到时回落到 `http://127.0.0.1:{port}`。
+
+推断顺序与 manifest 重写完全一致：`proxy.rustup.client_dist_server` → `server.public_base_url` → 请求头 → 本机地址，因此页面上看到的地址就是客户端实际需要配置的地址。
+
+访问级别为只读（`VIEWER`），匿名不可访问。错误码：
+
+- `INTERNAL_ERROR`（500）：配置中的地址无法解析为合法 URL
+
 ## RustupChannelPointerController
 
 基址：`/api/rustup/channels`
@@ -461,7 +478,7 @@ Web 管理端的「系统 → 接口文档」（路由 `/system/api-docs`，`met
 
 | 标签页 | 数据来源 | 说明 |
 | --- | --- | --- |
-| 端点列表 | `GET /api/openapi.json` | 原生渲染 119 条路径（149 个操作）、22 个分组与 80 个组件 schema，支持按分组与关键字过滤；点击行打开抽屉查看参数、请求体与响应字段 |
+| 端点列表 | `GET /api/openapi.json` | 原生渲染 120 条路径（150 个操作）、22 个分组与 81 个组件 schema，支持按分组与关键字过滤；点击行打开抽屉查看参数、请求体与响应字段 |
 | Swagger UI | `GET /swagger-ui/` | 以同源 `iframe` 内嵌后端自带的 Swagger UI 5.32.6（资源随二进制内嵌），可直接「Try it out」 |
 
 页面顶部另提供「打开 Swagger UI」「打开 JSON」与「复制文档地址」三个入口，便于把
@@ -513,7 +530,7 @@ Web 管理端的构建产物在**编译期**打进 `rsp-server`（`crates/rsp-ap
 | 位置 | 职责 |
 | --- | --- |
 | `crates/rsp-api/src/openapi/documented.rs` | `DocumentedRoutes` 构建器：累积 axum 路由与 `(路径, 操作)` 条目，并提供 `paths_from` |
-| `crates/rsp-api/src/routes/*.rs` | 22 个路由模块的 `routes()` 同时声明路由与操作描述（共 119 条路径，含 `/api/health`） |
+| `crates/rsp-api/src/routes/*.rs` | 22 个路由模块的 `routes()` 同时声明路由与操作描述（共 120 条路径，含 `/api/health`） |
 | `crates/rsp-api/src/openapi/document.rs` | `document(paths)`：装配 `Info`、`Server`、`Tags`、两个安全方案与传入的路径 |
 | `crates/rsp-api/src/openapi/schema/mod.rs` | 组件注册：`components()` 对 58 个对外视图调用 `schema_from::<T>()`，并用 `T::schemas()` 递归收集它们引用的嵌套类型 |
 | `crates/rsp-api/src/openapi/support.rs` | 统一构造函数：`op`、`ok`、`ok_page_of`、`page_of`、`job_view_with_result`、`cargo_only`、`path_param`、`json_body` 等 |
@@ -572,9 +589,9 @@ Cargo 协议的二进制下载端点仍用 `only(file(...))`，它们不返回 J
 
 ### 组件 schema
 
-组件共 **80 个**，全部来自 DTO 派生，命名即 Rust 类型名（如 `RustupSyncTaskView`）：
+组件共 **81 个**，全部来自 DTO 派生，命名即 Rust 类型名（如 `RustupSyncTaskView`）：
 
-- **58 个对外视图**：在 `schema/mod.rs` 的 `components()` 里显式注册，覆盖错误体、任务结果外壳、
+- **59 个对外视图**：在 `schema/mod.rs` 的 `components()` 里显式注册，覆盖错误体、任务结果外壳、
   仓库与代理、制品、Cargo 版本、rustup 快照/同步/导出、系统指标与 Webhook。
 - **22 个嵌套结构**：被上述视图以字段形式引用（如 `CargoErrorDetail`、`CargoImportCompletenessReport`、
   `RustupMatrixEntryView`、`HostInfo`、`StorageUsageEntry`、`LogFileEntry`），由 `T::schemas()`
@@ -599,7 +616,7 @@ Cargo 协议的二进制下载端点仍用 `only(file(...))`，它们不返回 J
 
 | 用例 | 断言 |
 | --- | --- |
-| `openapi_document_exposes_all_paths` | `openapi = 3.1.0`、标题正确、路径数 = 119、schema 数 = 80、关键路径齐全、组件与安全方案存在 |
+| `openapi_document_exposes_all_paths` | `openapi = 3.1.0`、标题正确、路径数 = 120、schema 数 = 81、关键路径齐全、组件与安全方案存在 |
 | `openapi_references_are_resolvable` | 全部 `$ref` 指向已注册 schema |
 | `openapi_schemas_are_reachable_from_paths` | 全部已注册 schema 都能从 `paths` 沿 `$ref` 到达，不存在孤儿组件 |
 | `openapi_document_has_tags_and_servers` | 标签数 = 22、`servers[0].url = /` |
