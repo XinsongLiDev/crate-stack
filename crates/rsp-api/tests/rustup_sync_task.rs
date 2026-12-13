@@ -18,7 +18,8 @@ use axum::routing::get;
 use axum_test::TestServer;
 use rsp_api::AppState;
 use rsp_infra::entity::{proxy_repository, repository, repository_proxy_binding};
-use sea_orm::{ActiveModelTrait, DatabaseConnection, Set};
+use sea_orm::sea_query::Expr;
+use sea_orm::{ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, Set};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
@@ -100,6 +101,126 @@ where
     base
 }
 
+/// 带响应头的上游桩：处理器拿到请求头并返回完整响应，可模拟 206、断流与自定义头。
+async fn upstream_raw<B, H>(build: B) -> String
+where
+    B: FnOnce(String) -> H,
+    H: Fn(String, axum::http::HeaderMap) -> axum::response::Response + Send + Sync + 'static,
+{
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("绑定上游桩端口失败");
+    let address = listener.local_addr().expect("读取桩地址失败");
+    let base = format!("http://{address}");
+    let handler = Arc::new(build(base.clone()));
+    let app = Router::new().route(
+        "/{*path}",
+        get(
+            move |axum::extract::Path(path): axum::extract::Path<String>,
+                  headers: axum::http::HeaderMap| {
+                let handler = Arc::clone(&handler);
+                async move { handler(path, headers) }
+            },
+        ),
+    );
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    base
+}
+
+/// 构造 206 响应，`Content-Range` 指向 `start..total`。
+fn partial_response(
+    payload: &[u8],
+    start: u64,
+    total: u64,
+    etag: &str,
+) -> axum::response::Response {
+    let end = start + payload.len() as u64 - 1;
+    axum::response::Response::builder()
+        .status(axum::http::StatusCode::PARTIAL_CONTENT)
+        .header(
+            axum::http::header::CONTENT_RANGE,
+            format!("bytes {start}-{end}/{total}"),
+        )
+        .header(axum::http::header::ACCEPT_RANGES, "bytes")
+        .header(axum::http::header::ETAG, etag)
+        .body(axum::body::Body::from(payload.to_vec()))
+        .expect("构造 206 响应失败")
+}
+
+/// 构造整份 200 响应。
+fn full_response(payload: &[u8], etag: &str) -> axum::response::Response {
+    axum::response::Response::builder()
+        .status(axum::http::StatusCode::OK)
+        .header(axum::http::header::ACCEPT_RANGES, "bytes")
+        .header(axum::http::header::ETAG, etag)
+        .body(axum::body::Body::from(payload.to_vec()))
+        .expect("构造 200 响应失败")
+}
+
+/// 从 `Range: bytes=<start>-` 里取出起始偏移。
+fn range_start(headers: &axum::http::HeaderMap) -> Option<u64> {
+    let value = headers.get(axum::http::header::RANGE)?.to_str().ok()?;
+    let rest = value.trim().strip_prefix("bytes=")?;
+    let (start, _) = rest.split_once('-')?;
+    start.trim().parse::<u64>().ok()
+}
+
+/// 半途中断的响应体：先发出 `prefix` 字节，随后以传输错误结束。
+fn interrupted_response(payload: Vec<u8>, prefix: usize) -> axum::response::Response {
+    let head = payload[..prefix].to_vec();
+    let stream = futures_util::stream::unfold(0u8, move |step| {
+        let head = head.clone();
+        async move {
+            match step {
+                0 => Some((Ok::<_, std::io::Error>(axum::body::Bytes::from(head)), 1)),
+                _ => Some((Err(std::io::Error::other("上游连接被重置")), 2)),
+            }
+        }
+    });
+    axum::response::Response::builder()
+        .status(axum::http::StatusCode::OK)
+        .header(axum::http::header::ACCEPT_RANGES, "bytes")
+        .header(axum::http::header::ETAG, "\"interrupted\"")
+        .body(axum::body::Body::from_stream(stream))
+        .expect("构造断流响应失败")
+}
+
+/// 构造 404 响应。
+fn not_found() -> axum::response::Response {
+    axum::response::Response::builder()
+        .status(axum::http::StatusCode::NOT_FOUND)
+        .body(axum::body::Body::empty())
+        .expect("构造 404 响应失败")
+}
+
+/// 以「指定代理 + 全量下载」创建任务并返回任务 ID。
+async fn start_full_task(server: &TestServer, proxy_id: i64) -> i64 {
+    let response = create_task(
+        server,
+        json!({
+            "version": "stable",
+            "mode": 3,
+            "proxySelectionMode": 2,
+            "proxyRepositoryIds": [proxy_id]
+        }),
+    )
+    .await;
+    response.assert_status_ok();
+    let body: Value = response.json();
+    body["data"]["id"].as_i64().expect("任务 ID")
+}
+
+/// 读取已落盘的测试包。
+async fn read_cached_package(root: &std::path::Path) -> Vec<u8> {
+    tokio::fs::read(
+        root.join("rustup/dist-cache/dist/2024-06-13/rustc-1.79.0-x86_64-unknown-linux-gnu.tar.xz"),
+    )
+    .await
+    .expect("读取缓存文件失败")
+}
+
 /// 插入 rustup 仓库与代理绑定，返回代理 ID。
 async fn seed_rustup_proxy(database: &DatabaseConnection, dist_url: &str) -> i64 {
     seed_rustup_proxy_with_update(database, dist_url, None).await
@@ -154,6 +275,19 @@ async fn seed_rustup_proxy_with_update(
     .await
     .expect("插入代理绑定失败");
     proxy_id
+}
+
+/// 调整代理的失败重试次数（默认 0 表示每个代理只尝试一次）。
+async fn set_retry_count(database: &DatabaseConnection, proxy_id: i64, retry_count: i32) {
+    proxy_repository::Entity::update_many()
+        .col_expr(
+            proxy_repository::Column::RetryCount,
+            Expr::value(retry_count),
+        )
+        .filter(proxy_repository::Column::Id.eq(proxy_id))
+        .exec(database)
+        .await
+        .expect("更新代理重试次数失败");
 }
 
 /// 最小 channel manifest（不含包下载地址）。
@@ -803,4 +937,207 @@ async fn include_rustup_covers_platforms_discovered_from_manifest() {
     ] {
         assert!(update_root.join(&relative).is_file(), "应预缓存 {relative}");
     }
+}
+
+/// 大文件下载不再被响应超时掐断，且能完整落盘。
+#[tokio::test]
+async fn large_download_is_not_cut_by_response_timeout() {
+    let Some((state, database, root)) = prepare().await else {
+        return;
+    };
+    let payload: Vec<u8> = (0..(3 * 1024 * 1024))
+        .map(|index| (index % 251) as u8)
+        .collect();
+    let package = payload.clone();
+    let stub = upstream_raw(move |base| {
+        let manifest = manifest_with_package(&base, &package);
+        let package = package.clone();
+        move |path, _headers| {
+            if path == "dist/channel-rust-stable.toml" {
+                full_response(manifest.as_bytes(), "\"manifest\"")
+            } else if path == "dist/2024-06-13/rustc-1.79.0-x86_64-unknown-linux-gnu.tar.xz" {
+                full_response(&package, "\"package\"")
+            } else {
+                not_found()
+            }
+        }
+    })
+    .await;
+    let proxy_id = seed_rustup_proxy(&database, &stub).await;
+    let server = server(Arc::clone(&state));
+    let task_id = start_full_task(&server, proxy_id).await;
+    let task = wait_for_status(&server, task_id, &[6, 7, 8]).await;
+    assert_eq!(
+        task["data"]["status"].as_i64(),
+        Some(6),
+        "任务应成功：{task}"
+    );
+    let cached = read_cached_package(&root).await;
+    assert_eq!(cached, payload);
+}
+
+/// 中断后重试应基于已有临时文件续传，而不是整份重下。
+#[tokio::test]
+async fn interrupted_download_resumes_from_existing_bytes() {
+    let Some((state, database, root)) = prepare().await else {
+        return;
+    };
+    let payload: Vec<u8> = (0..(2 * 1024 * 1024))
+        .map(|index| (index % 251) as u8)
+        .collect();
+    let total = payload.len() as u64;
+    let half = (payload.len() / 2) as u64;
+    let package = payload.clone();
+    let attempts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counter = Arc::clone(&attempts);
+    let stub = upstream_raw(move |base| {
+        let manifest = manifest_with_package(&base, &package);
+        let package = package.clone();
+        let counter = Arc::clone(&counter);
+        move |path, headers| {
+            if path == "dist/channel-rust-stable.toml" {
+                return full_response(manifest.as_bytes(), "\"manifest\"");
+            }
+            if path != "dist/2024-06-13/rustc-1.79.0-x86_64-unknown-linux-gnu.tar.xz" {
+                return not_found();
+            }
+            let round = counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if round == 0 {
+                return interrupted_response(package.clone(), half as usize);
+            }
+            match range_start(&headers) {
+                Some(start) => {
+                    partial_response(&package[start as usize..], start, total, "\"package\"")
+                }
+                None => full_response(&package, "\"package\""),
+            }
+        }
+    })
+    .await;
+    let proxy_id = seed_rustup_proxy(&database, &stub).await;
+    set_retry_count(&database, proxy_id, 1).await;
+    let server = server(Arc::clone(&state));
+    let task_id = start_full_task(&server, proxy_id).await;
+    let task = wait_for_status(&server, task_id, &[6, 7, 8]).await;
+    assert_eq!(
+        task["data"]["status"].as_i64(),
+        Some(6),
+        "续传后任务应成功：{task}"
+    );
+    assert_eq!(
+        attempts.load(std::sync::atomic::Ordering::SeqCst),
+        2,
+        "上游应被请求两次"
+    );
+    let cached = read_cached_package(&root).await;
+    assert_eq!(cached, payload, "续传拼出的文件必须与上游一致");
+}
+
+/// Content-Range 起点与本地长度不一致时必须拒绝追加写。
+#[tokio::test]
+async fn mismatched_content_range_is_rejected() {
+    let Some((state, database, root)) = prepare().await else {
+        return;
+    };
+    let payload: Vec<u8> = (0..(1024 * 1024))
+        .map(|index| (index % 251) as u8)
+        .collect();
+    let total = payload.len() as u64;
+    let half = (payload.len() / 2) as u64;
+    let package = payload.clone();
+    let attempts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let stub = upstream_raw(move |base| {
+        let manifest = manifest_with_package(&base, &package);
+        let package = package.clone();
+        let attempts = Arc::clone(&attempts);
+        move |path, _headers| {
+            if path == "dist/channel-rust-stable.toml" {
+                return full_response(manifest.as_bytes(), "\"manifest\"");
+            }
+            if path != "dist/2024-06-13/rustc-1.79.0-x86_64-unknown-linux-gnu.tar.xz" {
+                return not_found();
+            }
+            let round = attempts.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if round == 0 {
+                return interrupted_response(package.clone(), half as usize);
+            }
+            // 故意返回错误的起点：0 而不是本地已有长度。
+            partial_response(&package[..half as usize], 0, total, "\"package\"")
+        }
+    })
+    .await;
+    let proxy_id = seed_rustup_proxy(&database, &stub).await;
+    set_retry_count(&database, proxy_id, 1).await;
+    let server = server(Arc::clone(&state));
+    let task_id = start_full_task(&server, proxy_id).await;
+    let task = wait_for_status(&server, task_id, &[6, 7, 8]).await;
+    assert_eq!(
+        task["data"]["status"].as_i64(),
+        Some(7),
+        "任务应部分失败：{task}"
+    );
+    assert!(
+        !root
+            .join("rustup/dist-cache/dist/2024-06-13/rustc-1.79.0-x86_64-unknown-linux-gnu.tar.xz")
+            .exists(),
+        "错位拼接的响应不得落盘"
+    );
+    let files = server
+        .get(&format!("/api/rustup/sync-tasks/{task_id}/files"))
+        .await;
+    files.assert_status_ok();
+    let body: Value = files.json();
+    let message = body["data"]["items"][0]["lastError"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    assert!(
+        message.contains("50201") && message.contains("Content-Range"),
+        "错误信息应带稳定错误码并指出 Content-Range 无效：{message}"
+    );
+}
+
+/// 上游读取中途断开时错误信息应可读，并保留临时文件供下次续传。
+#[tokio::test]
+async fn interrupted_response_keeps_partial_file() {
+    let Some((state, database, root)) = prepare().await else {
+        return;
+    };
+    let payload: Vec<u8> = (0..(1024 * 1024))
+        .map(|index| (index % 251) as u8)
+        .collect();
+    let half = payload.len() / 2;
+    let package = payload.clone();
+    let stub = upstream_raw(move |base| {
+        let manifest = manifest_with_package(&base, &package);
+        let package = package.clone();
+        move |path, _headers| {
+            if path == "dist/channel-rust-stable.toml" {
+                return full_response(manifest.as_bytes(), "\"manifest\"");
+            }
+            if path != "dist/2024-06-13/rustc-1.79.0-x86_64-unknown-linux-gnu.tar.xz" {
+                return not_found();
+            }
+            interrupted_response(package.clone(), half)
+        }
+    })
+    .await;
+    let proxy_id = seed_rustup_proxy(&database, &stub).await;
+    let server = server(Arc::clone(&state));
+    let task_id = start_full_task(&server, proxy_id).await;
+    let task = wait_for_status(&server, task_id, &[6, 7, 8]).await;
+    assert_eq!(
+        task["data"]["status"].as_i64(),
+        Some(7),
+        "任务应部分失败：{task}"
+    );
+    let temp = root.join("tmp/rustup-download").join(task_id.to_string());
+    let mut entries = tokio::fs::read_dir(&temp).await.expect("暂存目录应存在");
+    let mut found = false;
+    while let Some(entry) = entries.next_entry().await.expect("读取暂存目录失败") {
+        if entry.file_name().to_string_lossy().ends_with(".part") {
+            found = true;
+        }
+    }
+    assert!(found, "校验失败时应保留临时文件以便续传");
 }
