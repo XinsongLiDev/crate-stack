@@ -99,6 +99,10 @@ async fn serve(config: Config, overrides: &ConfigOverrides) -> Result<(), String
         Err(error) => tracing::error!(%error, "内置角色同步失败，角色管理接口可能不可用"),
     }
 
+    if let Err(error) = rsp_api::ensure_builtin_repositories(&state).await {
+        tracing::error!(%error, "内置代理与默认仓库补齐失败，可稍后在管理端手工创建");
+    }
+
     rsp_api::register_handlers(&state);
     rsp_api::recover_pending(&state).await;
 

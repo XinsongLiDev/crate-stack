@@ -17,6 +17,7 @@ pub mod proxy_presets;
 pub mod router;
 pub mod routes;
 pub mod search_cache;
+pub mod seed;
 pub mod state;
 pub mod web_assets;
 
@@ -43,4 +44,5 @@ pub use router::{
     build_router, build_routes, with_common_layers, with_configured_layers, with_layers,
 };
 pub use routes::admin::ensure_builtin_roles;
+pub use seed::ensure_builtin_repositories;
 pub use state::AppState;

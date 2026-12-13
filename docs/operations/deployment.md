@@ -71,9 +71,12 @@ Web 管理端的构建产物在编译期内嵌进同一个二进制（见 [packa
 2. 数据库连通：连接池在 `acquire_timeout` 内取到连接，迁移版本已是最新。
 3. 存储根可写：创建 `tmp/` 并做一次写-读-删探针。
 4. 目录就绪：`cargo/`、`rustup/`、`imports/`、`exports/`、`tmp/` 存在。
-5. 端口可绑定：`server.host:server.port` 未被占用。
-6. 模式一致性：`intranet` 下确认在线开关全部为 false。
-7. 管理界面可达：`embed_web = true` 时 `curl -sS -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8080/`
+5. 内置代理与默认仓库就绪：启动日志出现 `内置代理与默认仓库已补齐`（全新库首次启动为
+   `proxies=13 repositories=2 bindings=26`，已配置过的库只补缺失项）。这一步失败不会中止启动，
+   日志为 `内置代理与默认仓库补齐失败，可稍后在管理端手工创建`，此时需手工建代理与绑定。
+6. 端口可绑定：`server.host:server.port` 未被占用。
+7. 模式一致性：`intranet` 下确认在线开关全部为 false。
+8. 管理界面可达：`embed_web = true` 时 `curl -sS -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8080/`
    应为 `200`；返回 `404` 说明该二进制编译时缺少 `web/dist`（构建顺序见
    [packaging.md](packaging.md)），返回 `401` 说明认证白名单被改坏。
 

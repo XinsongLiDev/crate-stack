@@ -10,6 +10,7 @@ pub mod local_scan;
 pub mod proxy;
 pub mod repository;
 pub mod search;
+pub mod seed;
 pub mod sha256_cache;
 pub mod storage_usage;
 pub mod webhook;
@@ -30,6 +31,7 @@ pub use local_scan::{RustupImportOutcome, RustupScanDelegate, RustupScanFileType
 pub use proxy::ProxyService;
 pub use repository::RepositoryService;
 pub use search::SearchCache;
+pub use seed::{SeedReport, ensure_builtin};
 pub use sha256_cache::Sha256MtimeCache;
 pub use storage_usage::{
     StorageFilesystemView, StorageUsageCache, StorageUsageEntry, StorageUsageService,

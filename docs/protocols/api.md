@@ -193,6 +193,7 @@ Cargo 客户端看到的 `{version}` 只是协议侧占位名）。
 - 网络默认值：`connectTimeoutMs = 10000`、`readTimeoutMs = 30000`、`responseTimeoutMs = 30000`、`downloadIdleTimeoutMs = 60000`、`downloadTotalTimeoutMs = 300000`、`retryCount = 0`、`retryBackoffMs = 500`、`maxRedirects = 10`、`maxConcurrentDownloads = 64`、`tlsVerify = true`。
 - 探测路径：Cargo sparse index 用 `config.json`，Cargo crates 用 `cfg-if/cfg-if-1.0.0.crate`（或 `{crate}/{version}/download` 形式），rustup dist 用 `dist/channel-rust-stable.toml`，rustup update 用 `release-stable.toml`。
 - 默认代理仓库编码 `crates-io`、`rustup-official` 与默认绑定（`hosted` + `crates-io`、`rustup` + `rustup-official`）禁止删除，需改为禁用。
+- 启动自举：服务启动时（`rsp_api::ensure_builtin_repositories`）先注入 13 条内置预设代理，再补齐 `hosted`（Cargo）与 `rustup`（rustup）两个默认仓库，最后按协议把全部同协议代理绑成成员：默认代理排 `priority = 0`，其余按 `id` 升序从 1 递增。全新库首次启动即得到 13 个代理、2 个仓库与 26 条绑定，无需手工配置。
 
 ## RepositoryController
 
@@ -202,9 +203,9 @@ Cargo 客户端看到的 `{version}` 只是协议侧占位名）。
 
 九个已实现端点（含仓库级离线包导出与导入）的字段与规则如下，JSON 一律 camelCase。
 
-`CreateRepositoryRequest`：
+`CreateRepositoryRequest`：`code, name, kind, description?, enabled`。只创建仓库本体，不写代理成员。
 
-`RepositoryConfigRequest` 在以上字段外增加：
+`RepositoryConfigRequest` 在以上字段外增加 `proxyMembers`（数组，每项 `proxyRepositoryId, priority?, failoverPolicy?, enabled?`）。`POST /api/repositories/configs` 在同一事务内建仓库并写入成员，是管理端「新建仓库」实际使用的端点；`POST /api/repositories` 仅用于不需要成员的场景。
 
 `failoverPolicy` 去空白转大写，缺省 `FIRST_SUCCESS`，最长 64。
 
