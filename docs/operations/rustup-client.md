@@ -63,6 +63,14 @@ curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
 
 两者都指向同一个站点时最省事。若 `client_dist_server` 与客户端实际使用的地址不一致，客户端会去清单里写的地址下载包，而不是 `RUSTUP_DIST_SERVER`。
 
+## 在管理端查看现成配置
+
+Web 管理端的「Rustup → 客户端接入」页（路由 `/rustup/client`，访问级别只读）把上面两个环境变量算好后直接展示，不需要手工拼接地址：
+
+- 页面调 `GET /api/rustup/catalog/client-config` 取 `distServer`、`updateRoot` 与 `manifestDistServer`。
+- 地址推断顺序与服务端改写 manifest 时一致：`[proxy.rustup] client_dist_server` → `[server] public_base_url` → 当前请求头（`X-Forwarded-Proto` / `X-Forwarded-Host` / `Host`）→ `http://127.0.0.1:{port}`。返回体里的 `configured` 表示前两项是否显式配置：为 `false` 时页面按推断值展示并提示「由当前访问地址推断，反代变更后需重新确认」。
+- 页面同时给出 POSIX shell、PowerShell 与「安装 + 切换工具链」三段示例，每段带复制按钮，可直接贴进客户端终端。
+
 ## 与内网部署模式的配合
 
 `[deployment] mode` 决定服务端是否允许回源，客户端侧的环境变量不变：

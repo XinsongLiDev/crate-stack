@@ -6,6 +6,7 @@ export default {
   'menu.cargoUsers': 'Cargo users',
   'menu.cargoProtocol': 'Protocol & client',
   'menu.rustup': 'Rustup',
+  'menu.rustupClient': 'Client access',
   'menu.rustupSnapshots': 'Snapshots',
   'menu.rustupSync': 'Sync tasks',
   'menu.rustupChannels': 'Channel pointers',

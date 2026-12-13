@@ -177,6 +177,7 @@
           <span class="field-hint">
             {{ t('rustup.sync.platformHint') }}
           </span>
+          <el-alert v-if="platformFallback" type="info" :closable="false" show-icon class="mt-2" :title="t('rustup.sync.platformFallback')" />
         </el-form-item>
         <el-form-item :label="t('rustup.sync.includeRustup')">
           <el-switch v-model="form.includeRustup" />
@@ -202,6 +203,21 @@
           <el-select v-model="form.proxySelectionMode" class="w-full">
             <el-option v-for="item in RustupProxySelectionModeOptions" :key="item.code" :label="textOf(item)" :value="item.code" />
           </el-select>
+          <span class="field-hint">{{ t('rustup.sync.proxySelectionHint') }}</span>
+        </el-form-item>
+        <el-form-item v-if="form.proxySelectionMode === 2" :label="t('rustup.sync.proxyRepositories')">
+          <el-select
+            v-model="form.proxyRepositoryIds"
+            multiple
+            filterable
+            collapse-tags
+            collapse-tags-tooltip
+            :loading="proxyLoading"
+            :placeholder="proxyOptions.length ? t('rustup.sync.proxyRepositoriesPlaceholder') : t('rustup.sync.proxyRepositoriesEmpty')"
+            class="w-full"
+          >
+            <el-option v-for="item in proxyOptions" :key="item.id" :label="proxyLabel(item)" :value="item.id" />
+          </el-select>
         </el-form-item>
       </el-form>
       <template #footer>
@@ -213,7 +229,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue';
+import { computed, onMounted, reactive, ref, watch } from 'vue';
 import { useIntervalFn } from '@vueuse/core';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { useI18n } from 'vue-i18n';
@@ -231,6 +247,7 @@ import {
   type RustupSyncTaskAction,
   type RustupSyncVersionOption
 } from '@/api/rustup';
+import { fetchProxyRepositories } from '@/api/proxyRepository';
 import {
   RustupProxySelectionModeOptions,
   RustupSnapshotModeOptions,
@@ -243,6 +260,7 @@ import {
 } from '@/api/enums';
 import type {
   CreateRustupSyncRequest,
+  ProxyRepositoryResponse,
   RustupPlatformResponse,
   RustupSyncTaskLiveResponse,
   RustupSyncTaskResponse
@@ -250,6 +268,13 @@ import type {
 import { formatBytes, formatDateTime } from '@/utils/format';
 
 defineOptions({ name: 'RustupSyncTasksPage' });
+
+/** rustup 协议 code，用于筛掉只支持 Cargo 的代理仓库。 */
+const RUSTUP_PROTOCOL_CODE = 2;
+/** 代理仓库分页拉取的单页大小，等于后端 `DEFAULT_MAX_SIZE`。 */
+const PROXY_PAGE_SIZE = 100;
+/** 代理仓库翻页上限，防御后端 `total` 异常导致死循环。 */
+const MAX_PROXY_PAGES = 50;
 
 const { t } = useI18n();
 
@@ -280,6 +305,13 @@ const platformOptions = ref<RustupPlatformResponse[]>([]);
 const componentOptions = ref<string[]>([]);
 /** 候选值目录是否已拉取过。 */
 let catalogLoaded = false;
+/** 平台候选是否来自内置白名单（尚未同步任何快照）。 */
+const platformFallback = ref(false);
+/** 可作为 rustup 代理的仓库，只保留启用且声明了 rustup 协议的项。 */
+const proxyOptions = ref<ProxyRepositoryResponse[]>([]);
+const proxyLoading = ref(false);
+/** 代理候选是否已拉取过。 */
+let proxyLoaded = false;
 /** 平台选择：Host 与 Target 共用同一份列表，提交时同时写入两个字段。 */
 const platformSelection = ref<string[]>([]);
 const form = reactive<CreateRustupSyncRequest>({
@@ -288,7 +320,8 @@ const form = reactive<CreateRustupSyncRequest>({
   mode: 2,
   includeRustup: true,
   components: [],
-  proxySelectionMode: 1
+  proxySelectionMode: 1,
+  proxyRepositoryIds: []
 });
 
 const liveTitle = computed(() => (live.value ? t('rustup.sync.liveTitleWithId', { id: live.value.task.id }) : t('rustup.sync.liveTitle')));
@@ -399,10 +432,11 @@ async function remove(row: RustupSyncTaskResponse): Promise<void> {
   await load();
 }
 
-/** 打开新建对话框，按需加载版本目录与候选值目录。 */
+/** 打开新建对话框，按需加载版本目录、候选值目录与代理候选。 */
 async function openCreate(): Promise<void> {
   createVisible.value = true;
   void loadCatalog();
+  void loadProxyOptions();
   if (versionsLoaded || versionsLoading.value) {
     return;
   }
@@ -415,7 +449,7 @@ async function openCreate(): Promise<void> {
   }
 }
 
-/** 加载 host / target / 组件候选，来源是已同步快照的目标矩阵。 */
+/** 加载 host / target / 组件候选；目标矩阵为空时后端回落内置白名单。 */
 async function loadCatalog(): Promise<void> {
   if (catalogLoaded || catalogLoading.value) {
     return;
@@ -424,6 +458,7 @@ async function loadCatalog(): Promise<void> {
   try {
     const catalog = await fetchRustupCatalog();
     platformOptions.value = catalog.platforms;
+    platformFallback.value = catalog.platformsSource === 'builtin';
     componentOptions.value = [...new Set([...catalog.components, ...catalog.packages])].sort();
     catalogLoaded = true;
   } catch {
@@ -433,6 +468,48 @@ async function loadCatalog(): Promise<void> {
   }
 }
 
+/**
+ * 加载可作为 rustup 代理的仓库。
+ *
+ * 只保留启用且协议包含 rustup 的项：Cargo 专用代理出现在这里会让用户选到必然失败的目标。
+ */
+async function loadProxyOptions(): Promise<void> {
+  if (proxyLoaded || proxyLoading.value) {
+    return;
+  }
+  proxyLoading.value = true;
+  const collected: ProxyRepositoryResponse[] = [];
+  try {
+    for (let current = 1; current <= MAX_PROXY_PAGES; current += 1) {
+      const result = await fetchProxyRepositories(current, PROXY_PAGE_SIZE);
+      const items = result.items ?? [];
+      collected.push(...items);
+      if (items.length < PROXY_PAGE_SIZE || collected.length >= Number(result.total ?? 0)) {
+        break;
+      }
+    }
+    proxyLoaded = true;
+  } finally {
+    proxyOptions.value = collected.filter((item) => item.enabled && item.protocolTypes.includes(RUSTUP_PROTOCOL_CODE));
+    proxyLoading.value = false;
+  }
+}
+
+/** 代理仓库下拉的展示文案：名称 + 编码。 */
+function proxyLabel(item: ProxyRepositoryResponse): string {
+  return `${item.name} · ${item.code}`;
+}
+
+/** 切回自动模式时清空已指定的代理，避免提交无意义的 id 列表。 */
+watch(
+  () => form.proxySelectionMode,
+  (mode) => {
+    if (mode !== 2) {
+      form.proxyRepositoryIds = [];
+    }
+  }
+);
+
 /** 实时视图里的平台摘要：Host 与 Target 已是同一份选择，合并去重后展示。 */
 function platformSummary(view: RustupSyncTaskLiveResponse): string {
   const merged = [...new Set([...(view.targetTriples ?? []), ...(view.hostTriples ?? [])])];
@@ -441,13 +518,19 @@ function platformSummary(view: RustupSyncTaskLiveResponse): string {
 
 /** 创建同步任务。 */
 async function submitCreate(): Promise<void> {
+  const proxyIds = form.proxyRepositoryIds ?? [];
+  if (form.proxySelectionMode === 2 && proxyIds.length === 0) {
+    ElMessage.warning(t('rustup.sync.proxyRepositoriesRequired'));
+    return;
+  }
   creating.value = true;
   try {
     const task = await createRustupSyncTask({
       ...form,
       // Host 与目标平台共用一份选择：过滤按 target 生效，rustup-init 预缓存只取有产物的子集（后端再兜一层）。
       hostTriples: platformSelection.value,
-      targetTriples: platformSelection.value
+      targetTriples: platformSelection.value,
+      proxyRepositoryIds: form.proxySelectionMode === 2 ? proxyIds : []
     });
     createVisible.value = false;
     ElMessage.success(t('rustup.sync.taskCreated', { id: task.id }));

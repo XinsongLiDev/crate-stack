@@ -64,6 +64,12 @@ export const constantRoutes: RouteRecordRaw[] = [
     meta: { title: 'menu.rustup', icon: 'SetUp' },
     children: [
       {
+        path: 'client',
+        name: 'RustupClient',
+        component: () => import('@/views/rustup/RustupClientPage.vue'),
+        meta: { title: 'menu.rustupClient', icon: 'Link', level: 1 }
+      },
+      {
         path: 'snapshots',
         name: 'RustupSnapshots',
         component: () => import('@/views/rustup/RustupSnapshotsPage.vue'),

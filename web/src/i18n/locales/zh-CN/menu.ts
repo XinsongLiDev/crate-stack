@@ -6,6 +6,7 @@ export default {
   'menu.cargoUsers': 'Cargo 用户',
   'menu.cargoProtocol': '协议与客户端',
   'menu.rustup': 'Rustup 管理',
+  'menu.rustupClient': '客户端接入',
   'menu.rustupSnapshots': '快照目录',
   'menu.rustupSync': '同步任务',
   'menu.rustupChannels': '通道指针',

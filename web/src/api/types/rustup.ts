@@ -118,6 +118,18 @@ export interface RustupCatalogResponse {
   archiveFormats: string[];
 }
 
+/** rustup 客户端接入配置。 */
+export interface RustupClientConfigResponse {
+  /** 客户端导出给 RUSTUP_DIST_SERVER 的地址，工具链清单与包都走它。 */
+  distServer: string;
+  /** 客户端导出给 RUSTUP_UPDATE_ROOT 的地址，rustup-init 引导走它。 */
+  updateRoot: string;
+  /** 服务端写回 channel manifest 的下载前缀，正常情况下与 distServer 相同。 */
+  manifestDistServer: string;
+  /** 地址是否来自显式配置；false 表示由请求头推断，重启换端口后可能变化。 */
+  configured: boolean;
+}
+
 /** 快照删除结果。 */
 export interface RustupSnapshotDeleteResponse {
   snapshotId: number;

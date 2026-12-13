@@ -8,6 +8,7 @@ import type {
   PromoteRustupChannelRequest,
   RustupCatalogResponse,
   RustupChannelPointerResponse,
+  RustupClientConfigResponse,
   RustupReleaseVersionResponse,
   RustupReleaseVersionSyncResponse,
   RustupSnapshotDeleteResponse,
@@ -240,6 +241,15 @@ export function fetchRustupCatalog(force = false): Promise<RustupCatalogResponse
     });
   }
   return catalogPromise;
+}
+
+/**
+ * 拉取 rustup 客户端接入配置：RUSTUP_DIST_SERVER 与 RUSTUP_UPDATE_ROOT。
+ *
+ * 地址由服务端按当前请求推断（配置优先，其次请求头），页面直接展示给用户复制。
+ */
+export function fetchRustupClientConfig(): Promise<RustupClientConfigResponse> {
+  return get<RustupClientConfigResponse>('/rustup/catalog/client-config');
 }
 
 /** 从上游同步版本目录。 */
