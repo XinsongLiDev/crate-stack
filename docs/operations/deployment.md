@@ -177,7 +177,7 @@ curl -s -b /tmp/rsp.cookie http://rsp.example.com/api/system/metrics \
 | Cargo 拉取 404 | registry 未注册、index 未生成、crate 名称大小写不一致 |
 | rustup 更新失败 | dist 缓存缺失、上游不可达、模式为 intranet 但未预置快照 |
 | 同步任务卡在 RUNNING | Worker 未启动、文件级租约未释放、上游超时 |
-| rustup 大文件下载失败（已下载 0 B、SHA-256 校验失败、504 Gateway Timeout） | 上游链路在大包传输中途被掐断。端点用 readTimeoutMs / downloadIdleTimeoutMs（空闲计时，默认 60000）判定超时，不用 responseTimeoutMs；downloadTotalTimeoutMs（默认 300000）限制单文件总时长。传输中断时保留 tmp/rustup-download/{taskId}/{fileTaskId}.part 供下次续传，只有长度已对但摘要不符才丢弃重下。持续失败时调大这两个超时、把 retryCount（默认 0，即每个代理只尝试一次）提高到 2~3，或换用带宽更好的代理仓库 |
+| rustup 大文件下载失败（已下载 0 B、SHA-256 校验失败、504 Gateway Timeout） | 上游链路在大包传输中途被掐断。端点用 readTimeoutMs / downloadIdleTimeoutMs（空闲计时，默认 60000）判定超时，不用 responseTimeoutMs；downloadTotalTimeoutMs（默认 300000）限制单文件总时长。传输中断时保留 tmp/rustup-download/{taskId}/{fileTaskId}.part 供下次续传，只有长度已对但摘要不符才丢弃重下。持续失败时调大这两个超时、保持或提高 retryCount（默认 3，即每个代理最多尝试 4 次，失败后自动切换到下一个代理），或换用带宽更好的代理仓库 |
 | 磁盘持续增长 | 导出未清理、代理缓存未淘汰、孤儿文件未对账 |
 | `sampledAt` 长时间不前进 | 后台采样循环停止：进程正在关闭或 `spawn_blocking` 线程池被占满 |
 

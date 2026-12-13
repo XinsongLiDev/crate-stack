@@ -19,6 +19,11 @@ pub const DEFAULT_READ_TIMEOUT_MS: i32 = 30_000;
 pub const DEFAULT_DOWNLOAD_IDLE_TIMEOUT_MS: i32 = 60_000;
 /// 默认下载总超时毫秒。
 pub const DEFAULT_DOWNLOAD_TOTAL_TIMEOUT_MS: i32 = 300_000;
+/// 默认失败重试次数。
+///
+/// 语义是「同一个代理失败后再试几次」，配合 `retry_attempts()` 得到每个代理最多
+/// `DEFAULT_RETRY_COUNT + 1 = 4` 次尝试；跨代理的轮询由调用方遍历端点负责。
+pub const DEFAULT_RETRY_COUNT: i32 = 3;
 /// 默认重试退避毫秒。
 pub const DEFAULT_RETRY_BACKOFF_MS: i32 = 500;
 /// 默认最大重定向次数。
@@ -79,7 +84,7 @@ pub fn apply_network_defaults(fields: &mut ProxyFields) {
             .download_total_timeout_ms
             .unwrap_or(DEFAULT_DOWNLOAD_TOTAL_TIMEOUT_MS),
     );
-    fields.retry_count = Some(fields.retry_count.unwrap_or(0));
+    fields.retry_count = Some(fields.retry_count.unwrap_or(DEFAULT_RETRY_COUNT));
     fields.retry_backoff_ms = Some(fields.retry_backoff_ms.unwrap_or(DEFAULT_RETRY_BACKOFF_MS));
     fields.max_redirects = Some(fields.max_redirects.unwrap_or(DEFAULT_MAX_REDIRECTS));
     fields.max_concurrent_downloads = Some(
@@ -533,6 +538,22 @@ mod tests {
             Some("http://user:pass@proxy.local:3128")
         );
         assert!(preserve_masked_credentials(Some("http://********:********@p:1"), None).is_err());
+    }
+
+    #[test]
+    fn network_defaults_enable_retry() {
+        assert_eq!(DEFAULT_RETRY_COUNT, 3);
+
+        let mut defaults = ProxyFields::default();
+        apply_network_defaults(&mut defaults);
+        assert_eq!(defaults.retry_count, Some(DEFAULT_RETRY_COUNT));
+
+        let mut explicit = ProxyFields {
+            retry_count: Some(0),
+            ..ProxyFields::default()
+        };
+        apply_network_defaults(&mut explicit);
+        assert_eq!(explicit.retry_count, Some(0));
     }
 
     #[test]
