@@ -28,7 +28,9 @@ pub fn routes() -> DocumentedRoutes {
             "rustup 快照",
             "查询 rustup 候选值目录",
             "汇总目标矩阵与包文件表中的 host、target、component 与 package 去重取值，\
-             同时下发平台组/组件组预设、滚动通道与压缩格式白名单。",
+             同时下发平台组/组件组预设、滚动通道与压缩格式白名单。\
+             目标矩阵为空时（尚未同步任何快照）平台候选回落到内置白名单，\
+             此时响应中的 platformsSource 为 builtin。",
             vec![],
             None,
             with_ok(ok(Some(reference("RustupCatalogView")))),

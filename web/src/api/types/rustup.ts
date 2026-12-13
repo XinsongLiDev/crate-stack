@@ -104,6 +104,11 @@ export interface RustupCatalogResponse {
   hosts: string[];
   /** 与 targets 一一对应的三维拆解明细。 */
   platforms: RustupPlatformResponse[];
+  /**
+   * platforms 的来源：matrix 取自已同步的目标矩阵，
+   * builtin 表示矩阵为空时回落到内置平台白名单。
+   */
+  platformsSource: string;
   targets: string[];
   components: string[];
   packages: string[];

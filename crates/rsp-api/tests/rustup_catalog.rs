@@ -141,6 +141,7 @@ async fn catalog_returns_sorted_candidates_without_wildcard() {
             },
         ])
     );
+    assert_eq!(data["platformsSource"], json!("matrix"));
     assert_eq!(data["components"], json!(["cargo", "rust-src", "rustc"]));
     assert_eq!(data["packages"], json!(["rust-src", "rustc"]));
     assert_eq!(data["channels"], json!(["stable", "beta", "nightly"]));
@@ -165,7 +166,7 @@ async fn catalog_returns_sorted_candidates_without_wildcard() {
 }
 
 #[tokio::test]
-async fn catalog_returns_empty_arrays_without_snapshots() {
+async fn catalog_falls_back_to_builtin_platforms_without_snapshots() {
     let Some((state, _database)) = prepare().await else {
         return;
     };
@@ -173,11 +174,23 @@ async fn catalog_returns_empty_arrays_without_snapshots() {
     let response = server.get("/api/rustup/catalog").await;
     response.assert_status_ok();
     let body: Value = response.json();
-    assert_eq!(body["data"]["hosts"], json!([]));
-    assert_eq!(body["data"]["targets"], json!([]));
-    assert_eq!(body["data"]["platforms"], json!([]));
-    assert_eq!(body["data"]["components"], json!([]));
-    assert_eq!(body["data"]["packages"], json!([]));
+    let data = &body["data"];
+
+    // 矩阵为空时平台候选回落到内置白名单，保证新建同步任务时选择器有候选项。
+    assert_eq!(data["platformsSource"], json!("builtin"));
+    let targets = data["targets"].as_array().expect("targets 数组");
+    assert!(!targets.is_empty());
+    assert!(
+        targets
+            .iter()
+            .any(|triple| triple == "x86_64-unknown-linux-gnu")
+    );
+    assert!(!targets.iter().any(|triple| triple == "*"));
+    assert_eq!(data["hosts"], data["targets"]);
+    let platforms = data["platforms"].as_array().expect("platforms 数组");
+    assert_eq!(platforms.len(), targets.len());
+    assert_eq!(data["components"], json!([]));
+    assert_eq!(data["packages"], json!([]));
     assert!(
         !body["data"]["platformGroups"]
             .as_array()

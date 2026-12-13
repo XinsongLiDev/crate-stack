@@ -19,7 +19,10 @@ pub mod snapshot_sync;
 pub mod sync_task;
 pub mod update_root;
 
-pub use catalog_service::{RustupCatalogService, RustupCatalogView, RustupGroupView};
+pub use catalog_service::{
+    PLATFORMS_SOURCE_BUILTIN, PLATFORMS_SOURCE_MATRIX, RustupCatalogService, RustupCatalogView,
+    RustupGroupView,
+};
 pub use channel::Channel;
 pub use channel_service::{
     POINTER_STATUS_PROMOTED, POINTER_STATUS_READY, PromoteRustupChannelRequest,

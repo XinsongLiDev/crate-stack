@@ -235,13 +235,14 @@ Cargo 客户端看到的 `{version}` 只是协议侧占位名）。
 同步任务的「目标平台」（多选，同一份选择同时写入 `targetTriples` 与 `hostTriples`）、「组件列表」，以及导出页的平台范围（勾选结果直接写入 `versionSelections[].hostTriples`）、组件组、压缩格式、提升 channel，候选项统一由该端点下发，前端不手抄 triple 与分组常量。前端用 `PlatformPicker`（`el-cascader` + `filterable`）以「系统 → 架构 → ABI」三列联动面板呈现 `platforms`，支持按系统、架构、ABI 或 triple 多关键字检索，勾选结果按面板顺序写回请求字段。
 
 - `hosts`、`targets`、`components`：`rustup_target_matrix` 全表（不限快照）在 `available = true` 下的去重取值，`trim` 后去空、剔除通配值 `*`，按字典序升序。
+- `platformsSource`：`platforms` 的来源标记。`matrix` 表示取自已同步的目标矩阵；`builtin` 表示矩阵为空（全新部署尚未同步任何快照）时回落到内置平台白名单，此时 `targets` 与 `hosts` 为同一份白名单取值（官方 rustup-init 平台 `RUSTUP_INIT_TRIPLES` 与 `PLATFORM_GROUPS` 中具体 triple 的并集，跳过通配符 `*`），保证新建同步任务时平台选择器不为空。前端据此提示「候选来自内置白名单」。
 - `platforms`：`targets` 的三维拆解，与 `targets` 一一对应且顺序一致。每项为 `{triple, arch, system, systemLabel, environment, environmentLabel, rustupInit}`：`arch` 取 triple 第一段；`system` 取**从右向左第一个已知系统段**（例如 `aarch64-linux-android` 的 system 为 `android`，`x86_64-fortanix-unknown-sgx` 为 `sgx`），未命中回退 `unknown`；`environment` 为系统段之后的部分，为空时取 `default`。`rustupInit` 表示该平台在 `static.rust-lang.org/rustup/dist/{triple}/` 下是否存在 `rustup-init`（Windows 为 `rustup-init.exe`），是 update-root 预缓存未显式指定平台时的默认集合（见下文「update-root 预缓存」）；显式指定 `hostTriples` 时不受该标记限制。
 - `packages`：`rustup_package_file.package_name` 在 `available = true` 下的去重取值，同样排序去重。
 - `platformGroups`、`componentGroups`：来自 `crates/rsp-rustup/src/bundle/groups.rs` 的 `PLATFORM_GROUPS` 与 `COMPONENT_GROUPS`，每项为 `{name, label, values}`。它们是**前端快捷勾选分组**，仅用于把一组取值一次性填进 `hostTriples` 或 `components`；服务端不接受分组名作为过滤条件。`full` 组件组的 `values` 为空数组，表示不限组件。
 - `channels`：`["stable", "beta", "nightly"]`（`ROLLING_CHANNELS`）。
 - `archiveFormats`：`["xz", "gz", "zst"]`（`ARCHIVE_FORMATS`）。
 
-访问级别为只读（`VIEWER`），匿名不可访问。目录为空时返回空数组而非 404，前端据此展示「尚未同步任何快照」空态。
+访问级别为只读（`VIEWER`），匿名不可访问。`components` 与 `packages` 在目录为空时返回空数组而非 404；`platforms` 仅在矩阵为空时回落到内置白名单（`platformsSource = builtin`），已有快照但矩阵无可用行时同样回落。
 
 错误码：
 
