@@ -15,7 +15,7 @@ pub struct ProxyConfig {
 /// 代理上游预设来源。
 ///
 /// 外部 TOML 文件存在时整体替换编译期内置预设；文件不存在时回退
-/// `crates/rsp-platform/src/proxy/preset.rs` 的 11 条内置预设。
+/// `crates/rsp-platform/src/proxy/preset.rs` 的内置预设。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ProxyPresetConfig {

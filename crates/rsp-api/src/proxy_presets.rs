@@ -1,7 +1,7 @@
 //! 代理镜像预设的启动期初始化。
 //!
 //! 读取 `[proxy.presets] external_path` 指向的 TOML 文件：文件存在时整体替换内置
-//! 预设，不存在时回退 `crates/rsp-platform/src/proxy/preset.rs` 的 11 条编译期常量。
+//! 预设，不存在时回退 `crates/rsp-platform/src/proxy/preset.rs` 的编译期常量。
 //! 加载结果以 `Arc` 形式注入 `AppState`，发现、服务与路由都从 `AppState::proxy_presets()`
 //! 取同一份数据，不再维护第二份进程级副本。
 

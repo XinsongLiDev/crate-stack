@@ -208,7 +208,7 @@ async fn presets_are_listed() {
     response.assert_status_ok();
     let body: Value = response.json();
     let presets = body["data"].as_array().expect("预设应为数组");
-    assert_eq!(presets.len(), 11);
+    assert_eq!(presets.len(), 13);
     assert_eq!(presets[0]["id"], "rsproxy");
     assert_eq!(presets[0]["baseUrl"], "https://rsproxy.cn");
     assert_eq!(presets[0]["protocolTypes"], json!([1, 2]));
@@ -312,7 +312,7 @@ async fn missing_external_preset_file_falls_back_to_builtin() {
     let response = server(state).get("/api/proxy-repositories/presets").await;
     response.assert_status_ok();
     let body: Value = response.json();
-    assert_eq!(body["data"].as_array().map(Vec::len), Some(11));
+    assert_eq!(body["data"].as_array().map(Vec::len), Some(13));
 }
 
 #[tokio::test]

@@ -46,7 +46,7 @@ pub fn revalidation_queue(config: &Config) -> Arc<ProxyRevalidationQueue> {
 ///
 /// 预设由 `rsp-api` 在启动期按 `[proxy.presets] external_path` 加载一次，之后整个
 /// 进程（路由层、领域服务、后台任务）都必须读到同一份数据：领域层拿不到
-/// `AppState`，只能通过这里取启动期选定的注册表。未安装时回退内置 11 条预设，
+/// `AppState`，只能通过这里取启动期选定的注册表。未安装时回退内置预设，
 /// 保证单独构造领域服务的单元测试仍可运行。
 pub fn presets() -> Arc<ProxyPresetRegistry> {
     static GLOBAL: OnceLock<Arc<ProxyPresetRegistry>> = OnceLock::new();

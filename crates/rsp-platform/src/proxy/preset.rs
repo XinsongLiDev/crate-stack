@@ -1,7 +1,7 @@
 //! 上游镜像预设与预设注册表。
 //!
-//! 内置 11 条预设proxy-upstream-presets.yml 保持；外部 TOML 文件
-//! 存在时整体替换内置预设，文件不存在则回退编译期常量。外部文件格式见
+//! 内置预设覆盖 crates.io 官方源、Rust 官方 rustup 源与国内主流高校/云厂商镜像；
+//! 外部 TOML 文件存在时整体替换内置预设，文件不存在则回退编译期常量。外部文件格式见
 //! docs/protocols/config.md 的 proxy.presets 段。
 
 use std::sync::Arc;
@@ -141,7 +141,10 @@ pub static PRESETS: std::sync::LazyLock<Vec<ProxyUpstreamPreset>> = std::sync::L
     ProxyUpstreamPreset {
         id: "sjtu".to_owned(),
         name: "上海交大 SJTU".to_owned(),
-        hosts: vec!["mirrors.sjtug.sjtu.edu.cn".to_owned()],
+        hosts: vec![
+            "mirrors.sjtug.sjtu.edu.cn".to_owned(),
+            "mirror.sjtu.edu.cn".to_owned(),
+        ],
         cargo_index_url: "{origin}/crates.io-index/".to_owned(),
         cargo_crates_url: "{origin}/crates.io/crates/{crate}/{crate}-{version}.crate".to_owned(),
         rustup_dist_url: "{origin}/rust-static".to_owned(),
@@ -163,11 +166,11 @@ pub static PRESETS: std::sync::LazyLock<Vec<ProxyUpstreamPreset>> = std::sync::L
         name: "华为云".to_owned(),
         hosts: vec!["mirrors.huaweicloud.com".to_owned()],
         cargo_index_url: "{origin}/repository/rust/crates.io-index/".to_owned(),
-        cargo_crates_url: "{origin}/rust/crates".to_owned(),
+        cargo_crates_url: "https://static.crates.io/crates".to_owned(),
         rustup_dist_url: "{origin}/rustup".to_owned(),
         rustup_update_url: "{origin}/rustup/rustup".to_owned(),
         warnings: vec![
-            "华为云镜像目录可能调整，保存前请测试 Cargo crates 端点".to_owned(),
+            "华为云镜像的 crate 制品覆盖不全（serde、tokio 等常见版本返回 404），crate 下载已回退 static.crates.io 官方源，请确认内网可访问".to_owned(),
         ],
     },
     ProxyUpstreamPreset {
@@ -205,6 +208,30 @@ pub static PRESETS: std::sync::LazyLock<Vec<ProxyUpstreamPreset>> = std::sync::L
         rustup_update_url: "{origin}/rustup/rustup".to_owned(),
         warnings: vec![
             "腾讯云不提供 Cargo 镜像，Cargo 将使用 crates.io 官方源，请确认内网可访问".to_owned(),
+        ],
+    },
+    ProxyUpstreamPreset {
+        id: "cernet".to_owned(),
+        name: "CERNET 教育网".to_owned(),
+        hosts: vec!["mirrors.cernet.edu.cn".to_owned()],
+        cargo_index_url: "{origin}/crates.io-index/".to_owned(),
+        cargo_crates_url: "{origin}/crates.io/crates/{crate}/{crate}-{version}.crate".to_owned(),
+        rustup_dist_url: "{origin}/rust-static".to_owned(),
+        rustup_update_url: "{origin}/rust-static/rustup".to_owned(),
+        warnings: vec![
+            "CERNET 的 crate 下载会重定向到成员镜像（如南京大学），个别 crate 可能返回 404".to_owned(),
+        ],
+    },
+    ProxyUpstreamPreset {
+        id: "zju".to_owned(),
+        name: "浙江大学 ZJU".to_owned(),
+        hosts: vec!["mirrors.zju.edu.cn".to_owned()],
+        cargo_index_url: "{origin}/crates.io-index/".to_owned(),
+        cargo_crates_url: "{origin}/crates.io/{crate}/{crate}-{version}.crate".to_owned(),
+        rustup_dist_url: "{origin}/rustup".to_owned(),
+        rustup_update_url: "{origin}/rustup/rustup".to_owned(),
+        warnings: vec![
+            "ZJU 镜像响应较慢，大 crate 偶发断流，失败时请重试或改用其他镜像".to_owned(),
         ],
     },
 ]
@@ -483,6 +510,53 @@ mod tests {
         assert_eq!(registry.source(), ProxyPresetSource::External);
         assert!(registry.find("rsproxy.cn").is_none());
         assert!(registry.find("mirror.internal").is_some());
+    }
+
+    #[test]
+    fn builtin_presets_cover_verified_mirrors() {
+        let registry = ProxyPresetRegistry::builtin();
+        let ids: Vec<&str> = registry
+            .presets()
+            .iter()
+            .map(|preset| preset.id.as_str())
+            .collect();
+        for expected in [
+            "rsproxy",
+            "crates-io",
+            "rustup-official",
+            "tuna",
+            "ustc",
+            "sjtu",
+            "aliyun",
+            "huawei",
+            "nju",
+            "bfsu",
+            "tencent",
+            "cernet",
+            "zju",
+        ] {
+            assert!(ids.contains(&expected), "缺少内置预设 {expected}");
+        }
+        assert_eq!(ids.len(), 13, "内置预设数量变化需同步文档与测试");
+    }
+
+    #[test]
+    fn builtin_preset_templates_are_normalizable() {
+        for preset in ProxyPresetRegistry::builtin().presets() {
+            let origin = preset.base_url();
+            let index = preset.cargo_index_url.replace("{origin}", &origin);
+            assert!(
+                super::super::discovery::normalize_base_url(&index).is_ok(),
+                "预设 {} 的 Cargo index 模板不可归一化: {index}",
+                preset.id
+            );
+            let crates = preset.cargo_crates_url.replace("{origin}", &origin);
+            assert!(
+                super::super::discovery::normalize_cargo_crates_url(&crates).is_some(),
+                "预设 {} 的 Cargo crate 下载模板不受支持: {crates}",
+                preset.id
+            );
+        }
     }
 
     #[test]

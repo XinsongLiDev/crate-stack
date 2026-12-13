@@ -388,7 +388,7 @@ stale_while_revalidate = true
 swr_max_concurrency = 64
 swr_queue_capacity = 512
 
-# 代理镜像预设：外部 TOML 文件存在时整体替换编译期内置的 11 条预设。
+# 代理镜像预设：外部 TOML 文件存在时整体替换编译期内置的 13 条预设。
 # external_path：默认 "config/proxy-upstream-presets.toml"，不得为空；相对路径基于工作目录。
 # 推荐：保持默认，需要自定义镜像时复制 config/proxy-upstream-presets.example.toml 并编辑。
 [proxy.presets]

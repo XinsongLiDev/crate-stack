@@ -171,7 +171,7 @@ pub fn routes() -> DocumentedRoutes {
                     "listProxyPresets",
                     "代理仓库",
                     "查询上游预设",
-                    "返回当前生效的上游预设基地址与协议类型。预设来自 proxy.presets.external_path 指向的外部 TOML 文件；文件不存在时回退内置的 rsproxy、crates-io、rustup-official、tuna、ustc 等 11 条预设。",
+                    "返回当前生效的上游预设基地址与协议类型。预设来自 proxy.presets.external_path 指向的外部 TOML 文件；文件不存在时回退内置的 rsproxy、crates-io、rustup-official、tuna、ustc 等 13 条预设。",
                     vec![],
                     None,
                     with_ok(ok(Some(array(reference("ProxyUpstreamPresetView"))))),
