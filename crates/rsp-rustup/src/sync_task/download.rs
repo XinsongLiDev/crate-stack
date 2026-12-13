@@ -237,7 +237,7 @@ impl RustupSyncTaskService {
                 .await?;
         }
         let sha256 = hex::encode(hasher.finalize());
-        verify_temp_file(file, written, &sha256).await?;
+        verify_temp_file(temp_path, file, written, &sha256).await?;
         StoredObject::new(&temp.relative, written, sha256)
     }
 

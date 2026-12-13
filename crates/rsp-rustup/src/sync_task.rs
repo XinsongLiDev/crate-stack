@@ -949,18 +949,21 @@ async fn local_cached_object(
 }
 
 async fn verify_temp_file(
+    path: &Path,
     file: &rustup_sync_task_file::Model,
     size: u64,
     sha256: &str,
 ) -> Result<(), AppError> {
-    // 校验失败时保留临时文件：它是下一次尝试断点续传的起点。
-    // 内容确实损坏时，续传后的整体摘要仍会失败，不会把坏数据当成好文件。
     if file.expected_size_bytes > 0 && size != file.expected_size_bytes as u64 {
+        // 长度不足说明响应流提前结束，临时文件是下一次续传的起点，必须保留。
         return Err(AppError::new(ErrorCode::RustupSyncFileSizeMismatch));
     }
     if let Some(expected) = file.expected_sha256.as_deref()
         && crate::digest::normalize_sha256(Some(expected)) != Some(sha256.to_owned())
     {
+        // 长度已对但摘要不符，说明落盘的字节本身是坏的（续传时也可能是前缀坏了），
+        // 保留它只会让后续每次续传都拼上同一段坏数据，必须丢弃重下。
+        let _ = tokio::fs::remove_file(path).await;
         return Err(AppError::new(ErrorCode::RustupSyncFileSha256Mismatch));
     }
     Ok(())
