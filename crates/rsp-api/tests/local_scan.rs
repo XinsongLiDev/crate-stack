@@ -192,6 +192,45 @@ async fn config_reports_missing_storage_root_and_scan_rejects_it() {
     }
 }
 
+/// 空收件箱不应逐个目录空等静默期（4 个子目录 × 静默期）。
+#[tokio::test]
+async fn empty_inbox_scan_does_not_wait_for_quiet_period() {
+    let Some((state, _database, _root)) = common::prepare_with(
+        common::EnvOptions::new("跳过空收件箱扫描集成测试", "rsp_scan_empty_it")
+            .subdirs(&["cargo"]),
+        |config| {
+            config.deployment.mode = rsp_config::DeploymentMode::Mixed;
+            // 刻意保留默认量级的静默期：空目录必须立即返回。
+            config.local_scan.stable_quiet_period_ms = 3_000;
+        },
+    )
+    .await
+    .map(|env| (env.state, env.database, env.root)) else {
+        return;
+    };
+    let server = server(Arc::clone(&state));
+    // 先让收件箱的四个子目录都建好，确保扫描真的遍历到它们。
+    server
+        .post("/api/local-scans/import-inbox")
+        .json(&json!({ "dryRun": false }))
+        .await
+        .assert_status_ok();
+
+    let started = std::time::Instant::now();
+    let response = server
+        .post("/api/local-scans/import-inbox")
+        .json(&json!({ "dryRun": false }))
+        .await;
+    response.assert_status_ok();
+    let body: Value = response.json();
+    assert_eq!(body["data"]["scannedFiles"], 0);
+    assert!(
+        started.elapsed() < std::time::Duration::from_millis(3_000),
+        "空收件箱扫描不应等待静默期，实际耗时 {:?}",
+        started.elapsed()
+    );
+}
+
 #[tokio::test]
 async fn import_inbox_dry_run_reports_candidates() {
     let Some((state, _database, _root)) = prepare().await else {

@@ -253,9 +253,12 @@ impl LocalScanService {
     }
 
     /// 等待本批文件进入稳定静默期。
+    ///
+    /// 空批次不等待：收件箱的四个子目录每次扫描都会被遍历，空目录不该各自空等一个
+    /// 静默期（默认 3 秒 × 4 个目录 = 12 秒纯空转）。
     pub(super) async fn wait_for_quiet_period(&self, files: &[PathBuf]) {
         let quiet = self.config.local_scan.stable_quiet_period_ms as i64;
-        if quiet <= 0 {
+        if quiet <= 0 || files.is_empty() {
             return;
         }
         let now = Utc::now().timestamp_millis();
