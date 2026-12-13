@@ -207,6 +207,8 @@ Cargo 客户端看到的 `{version}` 只是协议侧占位名）。
 
 `RepositoryConfigRequest` 在以上字段外增加 `proxyMembers`（数组，每项 `proxyRepositoryId, priority?, failoverPolicy?, enabled?`）。`POST /api/repositories/configs` 在同一事务内建仓库并写入成员，是管理端「新建仓库」实际使用的端点；`POST /api/repositories` 仅用于不需要成员的场景。
 
+`proxyMembers` 的**数组顺序即优先级**：第 1 个成员落库 `priority = 0`，依次递增。`priority` 字段已废弃，服务端忽略其取值并按顺序重新编号，客户端可以完全不传；管理端用拖动排序决定顺序。
+
 `failoverPolicy` 去空白转大写，缺省 `FIRST_SUCCESS`，最长 64。
 
 `RepositoryResponse`：`id, code, name, kind, description, enabled, createdAt, updatedAt`。
@@ -223,6 +225,7 @@ Cargo 客户端看到的 `{version}` 只是协议侧占位名）。
 2. 更新时 `kind` 变化返回 `REPOSITORY_KIND_IMMUTABLE`，`code` 变化返回 `REPOSITORY_CODE_IMMUTABLE`。
 3. 删除 `hosted` 与 `rustup` 两个默认仓库返回 `DEFAULT_REPOSITORY_DELETE_DENIED`。
 4. 代理成员 `proxyRepositoryId` 重复返回 `REPOSITORY_PROXY_MEMBER_DUPLICATED`，不存在返回 `PROXY_REPOSITORY_NOT_FOUND`，协议与仓库 `kind` 不一致返回 `REPOSITORY_PROXY_PROTOCOL_MISMATCH`。
+5. 代理成员顺序完全由请求数组决定：`POST /api/repositories/configs` 与 `PUT /api/repositories/{id}/config` 都会先按数组下标重排 `priority`，再整体覆盖该仓库的绑定，因此不存在「优先级重复」这种非法状态。
 5. 仓库不存在返回 `REPOSITORY_NOT_FOUND`，提示语「本地仓库不存在」。
 6. 成员替换在单个事务内完成：先按 `repository_id` 全删，再按请求顺序插入。
 

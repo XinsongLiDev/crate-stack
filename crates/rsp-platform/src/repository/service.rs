@@ -389,11 +389,15 @@ struct NormalizedMember {
     enabled: bool,
 }
 
-/// 规整代理成员列表，校验失败策略长度。
+/// 规整代理成员列表：按数组顺序重排优先级，并校验失败策略长度。
+///
+/// 优先级不再由客户端填写，数组下标即优先级（从 0 递增），这样前端拖动排序
+/// 就等价于提交顺序，不会出现手填数字重复或与展示顺序不一致。
 fn normalize_members(members: &[ProxyMemberRequest]) -> Result<Vec<NormalizedMember>, AppError> {
     members
         .iter()
-        .map(|member| {
+        .enumerate()
+        .map(|(index, member)| {
             let policy = normalize_failover_policy(member.failover_policy.as_deref());
             if policy.len() > FAILOVER_POLICY_MAX_LEN {
                 return Err(AppError::with_message(
@@ -403,7 +407,7 @@ fn normalize_members(members: &[ProxyMemberRequest]) -> Result<Vec<NormalizedMem
             }
             Ok(NormalizedMember {
                 proxy_repository_id: member.proxy_repository_id,
-                priority: member.priority,
+                priority: i32::try_from(index).unwrap_or(i32::MAX),
                 failover_policy: policy,
                 enabled: member.enabled,
             })

@@ -221,6 +221,8 @@ async fn config_lists_members_and_available_proxies() {
     assert_eq!(members.len(), 1);
     assert_eq!(members[0]["failoverPolicy"], "FIRST_SUCCESS");
     assert_eq!(members[0]["proxyRepository"]["code"], "crates-io");
+    // 优先级由数组顺序决定，客户端填的 10 会被忽略。
+    assert_eq!(members[0]["priority"], 0);
 
     let available = created["data"]["availableProxyRepositories"]
         .as_array()
@@ -293,4 +295,79 @@ async fn missing_proxy_member_is_rejected() {
     response.assert_status_not_found();
     let body: Value = response.json();
     assert_eq!(body["code"], "40402");
+}
+
+#[tokio::test]
+async fn member_priority_follows_submitted_order() {
+    let Some((state, database)) = prepare().await else {
+        return;
+    };
+    let first = seed_proxy(&database, "crates-io", 1).await;
+    let second = seed_proxy(&database, "rsproxy", 1).await;
+    let third = seed_proxy(&database, "tuna", 1).await;
+    let server = server(state);
+
+    // 不传 priority 时按数组顺序编号，并显式验证顺序就是拖动后的顺序。
+    let created: Value = server
+        .post("/api/repositories/configs")
+        .json(&json!({
+            "code": "ordered",
+            "name": "顺序仓库",
+            "kind": 1,
+            "enabled": true,
+            "proxyMembers": [
+                { "proxyRepositoryId": third, "enabled": true },
+                { "proxyRepositoryId": first, "enabled": true },
+                { "proxyRepositoryId": second, "enabled": true }
+            ]
+        }))
+        .await
+        .json();
+    assert_eq!(created["code"], "OK");
+    let members = created["data"]["proxyMembers"]
+        .as_array()
+        .expect("缺少 proxyMembers");
+    let order: Vec<i64> = members
+        .iter()
+        .map(|member| member["proxyRepositoryId"].as_i64().expect("缺少代理 ID"))
+        .collect();
+    assert_eq!(order, vec![third, first, second]);
+    let priorities: Vec<i64> = members
+        .iter()
+        .map(|member| member["priority"].as_i64().expect("缺少优先级"))
+        .collect();
+    assert_eq!(priorities, vec![0, 1, 2]);
+
+    // 更新时重新提交顺序，优先级随之重排。
+    let id = created["data"]["repository"]["id"]
+        .as_i64()
+        .expect("缺少 id");
+    let updated: Value = server
+        .put(&format!("/api/repositories/{id}/config"))
+        .json(&json!({
+            "code": "ordered",
+            "name": "顺序仓库",
+            "kind": 1,
+            "enabled": true,
+            "proxyMembers": [
+                { "proxyRepositoryId": second, "priority": 99, "enabled": true },
+                { "proxyRepositoryId": third, "priority": 0, "enabled": true }
+            ]
+        }))
+        .await
+        .json();
+    assert_eq!(updated["code"], "OK");
+    let members = updated["data"]["proxyMembers"]
+        .as_array()
+        .expect("缺少 proxyMembers");
+    let order: Vec<i64> = members
+        .iter()
+        .map(|member| member["proxyRepositoryId"].as_i64().expect("缺少代理 ID"))
+        .collect();
+    assert_eq!(order, vec![second, third]);
+    let priorities: Vec<i64> = members
+        .iter()
+        .map(|member| member["priority"].as_i64().expect("缺少优先级"))
+        .collect();
+    assert_eq!(priorities, vec![0, 1]);
 }
