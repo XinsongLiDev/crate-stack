@@ -137,9 +137,9 @@ mod tests {
         assert_eq!(config.cargo.merge.proxy_index_max_bytes, 8_388_608);
         assert_eq!(config.admin.auth.cookie_name, "rust_rsp_admin");
         assert_eq!(config.admin.auth.session_ttl_ms, 43_200_000);
-        assert_eq!(config.proxy.concurrency.effective_max(), 64);
-        assert_eq!(config.proxy.concurrency.effective_cargo(), 64);
-        assert_eq!(config.proxy.concurrency.effective_rustup(), 64);
+        assert_eq!(config.proxy.concurrency.effective_max(), 128);
+        assert_eq!(config.proxy.concurrency.effective_cargo(), 128);
+        assert_eq!(config.proxy.concurrency.effective_rustup(), 128);
         assert_eq!(
             config.proxy.cargo.upstream_index.as_deref(),
             Some("https://rsproxy.cn/index/")
@@ -211,8 +211,8 @@ mod tests {
             cargo: Some(0),
             rustup: Some(0),
         };
-        assert_eq!(zero.effective_cargo(), 64);
-        assert_eq!(zero.effective_rustup(), 64);
+        assert_eq!(zero.effective_cargo(), 128);
+        assert_eq!(zero.effective_rustup(), 128);
     }
 
     #[test]

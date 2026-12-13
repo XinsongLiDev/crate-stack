@@ -164,7 +164,7 @@ curl -s -b /tmp/rsp.cookie http://rsp.example.com/api/system/metrics \
 
 磁盘剩余空间低于 `export_capacity.min_free_bytes` 时，导出任务必须拒绝创建并返回明确错误码。
 
-代理下载并发由 `proxy.concurrency` 控制：`cargo` / `rustup` 两个通道各自限额，缺省继承 `max`（默认 64）；单个代理仓库还受端点 `maxConcurrentDownloads` 约束。等待名额被取消时返回 `PROXY_FETCH_INTERRUPTED`。
+代理下载并发由 `proxy.concurrency` 控制：`cargo` / `rustup` 两个通道各自限额，缺省继承 `max`（默认 128）；单个代理仓库还受端点 `maxConcurrentDownloads` 约束。等待名额被取消时返回 `PROXY_FETCH_INTERRUPTED`。
 
 ## 常见故障
 

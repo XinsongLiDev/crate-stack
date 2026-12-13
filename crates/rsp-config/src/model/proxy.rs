@@ -47,7 +47,7 @@ impl ProxyPresetConfig {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ProxyConcurrencyConfig {
-    /// 全局并发上限，默认 64。
+    /// 全局并发上限，默认 128。
     pub max: u32,
     /// Cargo 端点并发上限，缺省继承 `max`。
     pub cargo: Option<u32>,
@@ -58,7 +58,7 @@ pub struct ProxyConcurrencyConfig {
 impl Default for ProxyConcurrencyConfig {
     fn default() -> Self {
         Self {
-            max: 64,
+            max: 128,
             cargo: None,
             rustup: None,
         }
@@ -66,9 +66,9 @@ impl Default for ProxyConcurrencyConfig {
 }
 
 impl ProxyConcurrencyConfig {
-    /// 全局并发上限，非正值回退 64。
+    /// 全局并发上限，非正值回退 128。
     pub fn effective_max(&self) -> u32 {
-        if self.max == 0 { 64 } else { self.max }
+        if self.max == 0 { 128 } else { self.max }
     }
 
     /// Cargo 并发上限，未配置时继承全局上限。

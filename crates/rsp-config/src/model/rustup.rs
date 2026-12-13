@@ -6,14 +6,14 @@ use super::*;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct RustupDownloadConfig {
-    /// 全局最大并发下载数，默认 32；非正值回退 4。
+    /// 全局最大并发下载数，默认 48；非正值回退 4。
     pub max_concurrent_downloads: i32,
 }
 
 impl Default for RustupDownloadConfig {
     fn default() -> Self {
         Self {
-            max_concurrent_downloads: 32,
+            max_concurrent_downloads: 48,
         }
     }
 }
