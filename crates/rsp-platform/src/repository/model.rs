@@ -7,6 +7,8 @@ use rsp_common::{AppError, ErrorCode};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
+use crate::proxy::model::{ProxyProtocolSet, ProxyProtocolType};
+
 /// 默认失败切换策略。
 pub const DEFAULT_FAILOVER_POLICY: &str = "FIRST_SUCCESS";
 /// Cargo 默认仓库编码。
@@ -51,6 +53,14 @@ impl RepositoryKind {
                 ErrorCode::ValidationFailed,
                 format!("未知仓库类型 code: {other}"),
             )),
+        }
+    }
+
+    /// 该仓库类型对应的代理协议。
+    pub const fn protocol(self) -> ProxyProtocolType {
+        match self {
+            Self::Cargo => ProxyProtocolType::Cargo,
+            Self::Rustup => ProxyProtocolType::Rustup,
         }
     }
 
@@ -140,7 +150,8 @@ pub struct ProxyRepositoryView {
     pub id: i64,
     pub code: String,
     pub name: String,
-    pub protocol_type: i32,
+    /// 代理支持的协议类型 code 列表。
+    pub protocol_types: Vec<i32>,
     pub upstream_base_url: Option<String>,
     pub cargo_index_url: Option<String>,
     pub cargo_crates_url: Option<String>,
@@ -210,7 +221,7 @@ impl ProxyRepositoryView {
             id: model.id,
             code: model.code.clone(),
             name: model.name.clone(),
-            protocol_type: model.protocol_type,
+            protocol_types: ProxyProtocolSet::parse(&model.protocol_types).codes(),
             upstream_base_url: model.upstream_base_url.clone(),
             cargo_index_url: model.cargo_index_url.clone(),
             cargo_crates_url: model.cargo_crates_url.clone(),

@@ -12,8 +12,8 @@ pub struct Model {
     pub code: String,
     /// 代理仓库名称
     pub name: String,
-    /// 代理协议类型 code
-    pub protocol_type: i32,
+    /// 代理支持的协议类型 code 列表，逗号分隔（如 "1,2"）
+    pub protocol_types: String,
     /// 镜像基础地址
     pub upstream_base_url: Option<String>,
     /// Cargo sparse index 上游根地址

@@ -6,7 +6,8 @@ use rsp_common::{AppError, ErrorCode};
 use rsp_config::Config;
 use url::Url;
 
-use super::model::{ProxyEndpointKind, ProxyFields, ProxyProtocolType};
+use super::discovery;
+use super::model::{ProxyEndpointKind, ProxyFields, ProxyProtocolSet, ProxyProtocolType};
 
 /// 默认连接超时毫秒。
 pub const DEFAULT_CONNECT_TIMEOUT_MS: i32 = 10_000;
@@ -51,7 +52,8 @@ const DIST_PREFIX: &str = "dist/";
 pub fn apply_network_defaults(fields: &mut ProxyFields) {
     fields.upstream_base_url = normalize(fields.upstream_base_url.as_deref());
     fields.cargo_index_url = normalize(fields.cargo_index_url.as_deref());
-    fields.cargo_crates_url = normalize(fields.cargo_crates_url.as_deref());
+    fields.cargo_crates_url = normalize(fields.cargo_crates_url.as_deref())
+        .map(|value| canonical_cargo_crates_url(&value));
     fields.rustup_dist_url = normalize(fields.rustup_dist_url.as_deref());
     fields.rustup_update_url = normalize(fields.rustup_update_url.as_deref());
     fields.http_proxy_url = normalize(fields.http_proxy_url.as_deref());
@@ -152,9 +154,17 @@ pub fn validate_fields(fields: &ProxyFields) -> Result<(), AppError> {
     Ok(())
 }
 
-/// 校验协议端点：不允许模板占位符，且至少配置一个上游地址。
+/// 把受支持的 crate 下载模板收敛为下载根地址，无法识别时原样返回。
+///
+/// 两种模板后缀（`/{crate}/{version}/download` 与 `/{crate}/{crate}-{version}.crate`）
+/// 与下载根地址拼接规则等价，统一存根地址可以让缓存键与上游探测共用一套拼接逻辑。
+pub fn canonical_cargo_crates_url(value: &str) -> String {
+    discovery::normalize_cargo_crates_url(value).unwrap_or_else(|| value.to_owned())
+}
+
+/// 校验协议端点：不允许模板占位符，且每个声明的协议至少配置一个上游地址。
 pub fn validate_protocol_urls(
-    protocol: ProxyProtocolType,
+    protocols: ProxyProtocolSet,
     cargo_index_url: Option<&str>,
     cargo_crates_url: Option<&str>,
     rustup_dist_url: Option<&str>,
@@ -168,23 +178,23 @@ pub fn validate_protocol_urls(
             ));
         }
     }
-    match protocol {
-        ProxyProtocolType::Cargo => {
-            if is_blank(cargo_index_url) && is_blank(cargo_crates_url) {
-                return Err(AppError::with_message(
-                    ErrorCode::ProxyRepositoryUrlMissing,
-                    "Cargo 代理仓库至少需要一个上游地址",
-                ));
-            }
-        }
-        ProxyProtocolType::Rustup => {
-            if is_blank(rustup_dist_url) && is_blank(rustup_update_url) {
-                return Err(AppError::with_message(
-                    ErrorCode::ProxyRepositoryUrlMissing,
-                    "rustup 代理仓库至少需要一个上游地址",
-                ));
-            }
-        }
+    if protocols.contains(ProxyProtocolType::Cargo)
+        && is_blank(cargo_index_url)
+        && is_blank(cargo_crates_url)
+    {
+        return Err(AppError::with_message(
+            ErrorCode::ProxyRepositoryUrlMissing,
+            "Cargo 代理仓库至少需要一个上游地址",
+        ));
+    }
+    if protocols.contains(ProxyProtocolType::Rustup)
+        && is_blank(rustup_dist_url)
+        && is_blank(rustup_update_url)
+    {
+        return Err(AppError::with_message(
+            ErrorCode::ProxyRepositoryUrlMissing,
+            "rustup 代理仓库至少需要一个上游地址",
+        ));
     }
     Ok(())
 }

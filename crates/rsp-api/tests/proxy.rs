@@ -50,11 +50,12 @@ async fn seed_repository(database: &DatabaseConnection, code: &str, kind: i32) -
 
 /// 插入代理仓库并返回 ID。
 async fn seed_proxy(database: &DatabaseConnection, code: &str, protocol_type: i32) -> i64 {
+    // 测试夹具直接写库，这里的 `protocol_type` 是「唯一协议 code」的简写。
     let now = chrono::Utc::now().fixed_offset();
     proxy_repository::ActiveModel {
         code: Set(code.to_owned()),
         name: Set(format!("代理 {code}")),
-        protocol_type: Set(protocol_type),
+        protocol_types: Set(protocol_type.to_string()),
         enabled: Set(true),
         created_at: Set(now),
         updated_at: Set(now),
@@ -114,7 +115,7 @@ async fn create_requires_upstream_url() {
         .json(&json!({
             "code": "mirror",
             "name": "镜像",
-            "protocolType": 1,
+            "protocolTypes": [1],
             "enabled": true
         }))
         .await;
@@ -133,7 +134,7 @@ async fn create_with_urls_returns_view() {
         .json(&json!({
             "code": " Mirror ",
             "name": " 镜像 ",
-            "protocolType": 1,
+            "protocolTypes": [1],
             "cargoIndexUrl": "https://mirror.local/index/",
             "cargoCratesUrl": "https://mirror.local/api/v1/crates",
             "enabled": true
@@ -143,7 +144,7 @@ async fn create_with_urls_returns_view() {
     let body: Value = response.json();
     assert_eq!(body["data"]["code"], "mirror");
     assert_eq!(body["data"]["name"], "镜像");
-    assert_eq!(body["data"]["protocolType"], 1);
+    assert_eq!(body["data"]["protocolTypes"], json!([1]));
     assert_eq!(body["data"]["connectTimeoutMs"], 10000);
     assert_eq!(body["data"]["retryCount"], 0);
     assert_eq!(body["data"]["maxConcurrentDownloads"], 64);
@@ -159,7 +160,7 @@ async fn create_duplicate_code_is_rejected() {
     let payload = json!({
         "code": "mirror",
         "name": "镜像",
-        "protocolType": 1,
+        "protocolTypes": [1],
         "cargoIndexUrl": "https://mirror.local/index/",
         "enabled": true
     });
@@ -188,7 +189,7 @@ async fn update_protocol_conflicts_with_binding() {
         .put(&format!("/api/proxy-repositories/{proxy_id}"))
         .json(&json!({
             "name": "crates.io",
-            "protocolType": 2,
+            "protocolTypes": [2],
             "rustupDistUrl": "https://static.rust-lang.org",
             "enabled": true
         }))

@@ -95,9 +95,9 @@ async fn seed_rustup_proxy(database: &DatabaseConnection) -> i64 {
     .expect("插入仓库失败")
     .id;
     let proxy_id = proxy_repository::ActiveModel {
-        code: Set("rust-lang-static".to_owned()),
+        code: Set("rustup-official".to_owned()),
         name: Set("rustup 官方".to_owned()),
-        protocol_type: Set(2),
+        protocol_types: Set("2".to_owned()),
         rustup_dist_url: Set(Some("https://static.rust-lang.org".to_owned())),
         rustup_update_url: Set(Some("https://static.rust-lang.org/rustup".to_owned())),
         enabled: Set(true),

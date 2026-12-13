@@ -101,7 +101,7 @@ async fn seed_proxy(
     let proxy_id = proxy_repository::ActiveModel {
         code: Set(code.to_owned()),
         name: Set(format!("代理 {code}")),
-        protocol_type: Set(1),
+        protocol_types: Set("1".to_owned()),
         cargo_index_url: Set(index_url.map(str::to_owned)),
         cargo_crates_url: Set(crates_url.map(str::to_owned)),
         enabled: Set(true),

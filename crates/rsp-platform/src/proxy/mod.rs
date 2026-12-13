@@ -45,9 +45,9 @@ pub use fetch::{ProxyFetchResult, ProxyFetcher};
 pub use model::{
     CreateBindingRequest, CreateProxyRepositoryRequest, DiscoverProxyUpstreamRequest,
     ProxyDiscoveryConfidence, ProxyDiscoverySource, ProxyEndpointKind, ProxyEndpointTestView,
-    ProxyProtocolType, ProxyRepositoryPageView, ProxyTestView, ProxyUpstreamDiscoveryView,
-    ProxyUpstreamEndpointView, ProxyUpstreamPresetView, UpdateBindingRequest,
-    UpdateProxyRepositoryRequest,
+    ProxyProtocolSet, ProxyProtocolType, ProxyRepositoryPageView, ProxyTestView,
+    ProxyUpstreamDiscoveryView, ProxyUpstreamEndpointView, ProxyUpstreamPresetView,
+    UpdateBindingRequest, UpdateProxyRepositoryRequest,
 };
 pub use preset::{PRESETS, ProxyPresetRegistry, ProxyPresetSource};
 pub use revalidation::{ProxyRevalidationQueue, RevalidationAdmission};

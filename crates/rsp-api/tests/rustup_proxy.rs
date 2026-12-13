@@ -89,7 +89,7 @@ async fn seed_rustup_proxy(
     let proxy_id = proxy_repository::ActiveModel {
         code: Set(code.to_owned()),
         name: Set(format!("代理 {code}")),
-        protocol_type: Set(2),
+        protocol_types: Set("2".to_owned()),
         rustup_dist_url: Set(dist_url.map(str::to_owned)),
         rustup_update_url: Set(update_url.map(str::to_owned)),
         enabled: Set(true),
@@ -142,7 +142,7 @@ async fn dist_manifest_is_rewritten_to_local_dist_server() {
         }
     })
     .await;
-    seed_rustup_proxy(&database, "rust-lang-static", Some(&root), None).await;
+    seed_rustup_proxy(&database, "rustup-official", Some(&root), None).await;
 
     let mut server = server(state);
     server.add_header(axum::http::header::HOST, "mirror.example.com");
@@ -179,7 +179,7 @@ async fn client_dist_server_overrides_inferred_address() {
         }
     })
     .await;
-    seed_rustup_proxy(&env.database, "rust-lang-static", Some(&root), None).await;
+    seed_rustup_proxy(&env.database, "rustup-official", Some(&root), None).await;
 
     let response = server(env.state)
         .get("/api/rustup/dist/channel-rust-stable.toml")
@@ -221,7 +221,7 @@ async fn dist_file_without_manifest_size_is_downloaded() {
         }
     })
     .await;
-    seed_rustup_proxy(&database, "rust-lang-static", Some(&root), None).await;
+    seed_rustup_proxy(&database, "rustup-official", Some(&root), None).await;
 
     let server = server(state);
     // 先回源并缓存 manifest，让完整性索引读到缺省 size 的期望值。
@@ -251,7 +251,7 @@ async fn dist_checksum_is_materialized_next_to_manifest() {
         }
     })
     .await;
-    seed_rustup_proxy(&database, "rust-lang-static", Some(&root), None).await;
+    seed_rustup_proxy(&database, "rustup-official", Some(&root), None).await;
 
     let response = server(state)
         .get("/api/rustup/dist/channel-rust-stable.toml.sha256")
@@ -275,7 +275,7 @@ async fn update_file_is_cached_and_registered() {
         }
     })
     .await;
-    seed_rustup_proxy(&database, "rust-lang-static", None, Some(&root)).await;
+    seed_rustup_proxy(&database, "rustup-official", None, Some(&root)).await;
 
     let response = server(state.clone())
         .get("/api/rustup/update/release-stable.toml")
@@ -335,7 +335,7 @@ async fn cold_start_dist_file_uses_upstream_checksum_sidecar() {
         }
     })
     .await;
-    seed_rustup_proxy(&database, "rust-lang-static", Some(&root), None).await;
+    seed_rustup_proxy(&database, "rustup-official", Some(&root), None).await;
 
     // 不先取 manifest：索引为空，只能靠侧车拿到期望摘要。
     let response = server(state)
@@ -367,7 +367,7 @@ async fn cold_start_dist_file_rejects_sidecar_mismatch() {
         }
     })
     .await;
-    seed_rustup_proxy(&database, "rust-lang-static", Some(&root), None).await;
+    seed_rustup_proxy(&database, "rustup-official", Some(&root), None).await;
 
     let response = server(state)
         .get("/api/rustup/dist/2024-06-13/rustc-1.79.0-x86_64-unknown-linux-gnu.tar.xz")
@@ -392,7 +392,7 @@ async fn v1_manifest_is_cached_as_manifest_namespace() {
         }
     })
     .await;
-    seed_rustup_proxy(&database, "rust-lang-static", Some(&root), None).await;
+    seed_rustup_proxy(&database, "rustup-official", Some(&root), None).await;
 
     let response = server(state)
         .get("/api/rustup/dist/channel-rust-stable")
@@ -426,7 +426,7 @@ async fn v1_manifest_checksum_is_materialized() {
         }
     })
     .await;
-    seed_rustup_proxy(&database, "rust-lang-static", Some(&root), None).await;
+    seed_rustup_proxy(&database, "rustup-official", Some(&root), None).await;
 
     let response = server(state)
         .get("/api/rustup/dist/channel-rust-stable.sha256")

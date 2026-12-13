@@ -11,7 +11,7 @@ use rsp_config::ProxyCacheConfig;
 use rsp_infra::entity::{proxy_repository, repository_proxy_binding};
 use sha2::{Digest, Sha256};
 
-use super::model::{ProxyEndpointKind, ProxyProtocolType};
+use super::model::{ProxyEndpointKind, ProxyProtocolSet, ProxyProtocolType};
 use super::support;
 
 /// 不可变缓存的 TTL：36500 天，单位毫秒。
@@ -162,8 +162,7 @@ pub fn endpoint_of(
     let Some(proxy) = proxy else {
         return endpoint;
     };
-    let protocol = ProxyProtocolType::from_code(proxy.protocol_type).ok();
-    if !proxy.enabled || protocol != Some(kind.protocol()) {
+    if !proxy.enabled || !ProxyProtocolSet::parse(&proxy.protocol_types).contains(kind.protocol()) {
         return endpoint;
     }
     let Some(root) = support::endpoint_upstream_root(proxy, kind) else {

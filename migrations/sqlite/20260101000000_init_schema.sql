@@ -150,7 +150,7 @@ CREATE TABLE IF NOT EXISTS proxy_repository (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     code TEXT NOT NULL,
     name TEXT NOT NULL,
-    protocol_type INTEGER NOT NULL,
+    protocol_types TEXT NOT NULL,
     upstream_base_url TEXT,
     cargo_index_url TEXT,
     cargo_crates_url TEXT,
@@ -173,7 +173,7 @@ CREATE TABLE IF NOT EXISTS proxy_repository (
     updated_at TEXT NOT NULL
 );
 CREATE UNIQUE INDEX IF NOT EXISTS uk_proxy_repository_code ON proxy_repository (code);
-CREATE INDEX IF NOT EXISTS idx_proxy_repository_protocol_enabled ON proxy_repository (protocol_type, enabled);
+CREATE INDEX IF NOT EXISTS idx_proxy_repository_enabled ON proxy_repository (enabled);
 
 -- 仓库配置表
 CREATE TABLE IF NOT EXISTS repository (

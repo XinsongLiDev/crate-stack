@@ -1,7 +1,6 @@
 //! 代理仓库域模型：枚举、请求与响应 DTO。
 //!
-//! 字段名与语义逐字 与相关 DTO，
-//! 协议见 docs/protocols/api.md 与 docs/protocols/enums.md。
+//! 字段名与语义逐字对齐 docs/protocols/api.md 与 docs/protocols/enums.md。
 
 use rsp_common::{AppError, ErrorCode};
 use serde::{Deserialize, Serialize};
@@ -35,6 +34,100 @@ impl ProxyProtocolType {
                 format!("未知代理协议类型 code: {other}"),
             )),
         }
+    }
+}
+
+/// 代理仓库支持的协议集合。
+///
+/// 一个镜像常同时提供 Cargo 与 rustup 协议，数据库以逗号分隔的 code 文本保存，
+/// 这里负责解析、校验与编码。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ProxyProtocolSet {
+    cargo: bool,
+    rustup: bool,
+}
+
+impl ProxyProtocolSet {
+    /// 由逗号分隔的协议 code 解析，未知 code 忽略。
+    pub fn parse(raw: &str) -> Self {
+        let mut set = Self::default();
+        for part in raw.split(',') {
+            match part.trim() {
+                "1" => set.cargo = true,
+                "2" => set.rustup = true,
+                _ => {}
+            }
+        }
+        set
+    }
+
+    /// 由协议 code 列表构造，空列表或未知 code 报错。
+    pub fn from_codes(codes: &[i32]) -> Result<Self, AppError> {
+        if codes.is_empty() {
+            return Err(AppError::with_message(
+                ErrorCode::ValidationFailed,
+                "代理协议类型不能为空",
+            ));
+        }
+        let mut set = Self::default();
+        for code in codes {
+            match ProxyProtocolType::from_code(*code)? {
+                ProxyProtocolType::Cargo => set.cargo = true,
+                ProxyProtocolType::Rustup => set.rustup = true,
+            }
+        }
+        Ok(set)
+    }
+
+    /// 是否包含指定协议。
+    pub const fn contains(self, protocol: ProxyProtocolType) -> bool {
+        match protocol {
+            ProxyProtocolType::Cargo => self.cargo,
+            ProxyProtocolType::Rustup => self.rustup,
+        }
+    }
+
+    /// 是否为空集合。
+    pub const fn is_empty(self) -> bool {
+        !self.cargo && !self.rustup
+    }
+
+    /// 协议 code 列表，升序。
+    pub fn codes(self) -> Vec<i32> {
+        let mut codes = Vec::with_capacity(2);
+        if self.cargo {
+            codes.push(ProxyProtocolType::Cargo.code());
+        }
+        if self.rustup {
+            codes.push(ProxyProtocolType::Rustup.code());
+        }
+        codes
+    }
+
+    /// 协议列表，升序。
+    pub fn protocols(self) -> Vec<ProxyProtocolType> {
+        let mut protocols = Vec::with_capacity(2);
+        if self.cargo {
+            protocols.push(ProxyProtocolType::Cargo);
+        }
+        if self.rustup {
+            protocols.push(ProxyProtocolType::Rustup);
+        }
+        protocols
+    }
+
+    /// 主协议 code，取最小值，空集合返回 None。
+    pub fn primary(self) -> Option<i32> {
+        self.codes().into_iter().next()
+    }
+
+    /// 编码为逗号分隔文本。
+    pub fn encoded(self) -> String {
+        self.codes()
+            .into_iter()
+            .map(|code| code.to_string())
+            .collect::<Vec<_>>()
+            .join(",")
     }
 }
 
@@ -133,8 +226,8 @@ pub struct CreateProxyRepositoryRequest {
     pub code: String,
     /// 代理仓库名称。
     pub name: String,
-    /// 代理协议类型 code。
-    pub protocol_type: i32,
+    /// 代理支持的协议类型 code 列表，至少一项。
+    pub protocol_types: Vec<i32>,
     /// 镜像基础地址。
     #[serde(default)]
     pub upstream_base_url: Option<String>,
@@ -196,8 +289,8 @@ pub struct CreateProxyRepositoryRequest {
 pub struct UpdateProxyRepositoryRequest {
     /// 代理仓库名称。
     pub name: String,
-    /// 代理协议类型 code。
-    pub protocol_type: i32,
+    /// 代理支持的协议类型 code 列表，至少一项。
+    pub protocol_types: Vec<i32>,
     /// 镜像基础地址。
     #[serde(default)]
     pub upstream_base_url: Option<String>,
@@ -260,8 +353,8 @@ pub struct ProxyFields {
     pub code: Option<String>,
     /// 名称。
     pub name: String,
-    /// 代理协议类型 code。
-    pub protocol_type: i32,
+    /// 代理支持的协议集合。
+    pub protocols: ProxyProtocolSet,
     /// 镜像基础地址。
     pub upstream_base_url: Option<String>,
     /// Cargo sparse index 上游根地址。
@@ -301,12 +394,13 @@ pub struct ProxyFields {
 }
 
 impl CreateProxyRepositoryRequest {
-    /// 转为共用字段结构。
-    pub fn into_fields(self) -> ProxyFields {
-        ProxyFields {
+    /// 转为共用字段结构，协议列表缺失或非法时报错。
+    pub fn into_fields(self) -> Result<ProxyFields, AppError> {
+        let protocols = ProxyProtocolSet::from_codes(&self.protocol_types)?;
+        Ok(ProxyFields {
             code: Some(self.code),
             name: self.name,
-            protocol_type: self.protocol_type,
+            protocols,
             upstream_base_url: self.upstream_base_url,
             cargo_index_url: self.cargo_index_url,
             cargo_crates_url: self.cargo_crates_url,
@@ -325,17 +419,18 @@ impl CreateProxyRepositoryRequest {
             http_proxy_url: self.http_proxy_url,
             tls_verify: self.tls_verify,
             user_agent: self.user_agent,
-        }
+        })
     }
 }
 
 impl UpdateProxyRepositoryRequest {
-    /// 转为共用字段结构。
-    pub fn into_fields(self) -> ProxyFields {
-        ProxyFields {
+    /// 转为共用字段结构，协议列表缺失或非法时报错。
+    pub fn into_fields(self) -> Result<ProxyFields, AppError> {
+        let protocols = ProxyProtocolSet::from_codes(&self.protocol_types)?;
+        Ok(ProxyFields {
             code: None,
             name: self.name,
-            protocol_type: self.protocol_type,
+            protocols,
             upstream_base_url: self.upstream_base_url,
             cargo_index_url: self.cargo_index_url,
             cargo_crates_url: self.cargo_crates_url,
@@ -354,7 +449,7 @@ impl UpdateProxyRepositoryRequest {
             http_proxy_url: self.http_proxy_url,
             tls_verify: self.tls_verify,
             user_agent: self.user_agent,
-        }
+        })
     }
 }
 
@@ -526,4 +621,33 @@ pub type ProxyRepositoryPageView = ProxyRepositoryView;
 /// 规整可选字符串，供服务层复用。
 pub fn optional(raw: Option<&str>) -> Option<String> {
     normalize_optional(raw)
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn protocol_set_round_trips_codes() {
+        let both = ProxyProtocolSet::from_codes(&[2, 1]).expect("合法协议");
+        assert_eq!(both.encoded(), "1,2");
+        assert_eq!(both.codes(), vec![1, 2]);
+        assert_eq!(ProxyProtocolSet::parse("1,2").encoded(), "1,2");
+        assert_eq!(ProxyProtocolSet::parse(" 2 ").codes(), vec![2]);
+    }
+
+    #[test]
+    fn protocol_set_rejects_empty_and_unknown_codes() {
+        let empty = ProxyProtocolSet::from_codes(&[]).expect_err("空列表应失败");
+        assert_eq!(empty.code(), ErrorCode::ValidationFailed);
+        let unknown = ProxyProtocolSet::from_codes(&[9]).expect_err("未知协议应失败");
+        assert_eq!(unknown.code(), ErrorCode::ValidationFailed);
+    }
+
+    #[test]
+    fn protocol_set_ignores_unknown_text_on_parse() {
+        // 历史脏数据不应让读取路径报错，未知片段直接忽略。
+        assert!(ProxyProtocolSet::parse("").is_empty());
+        assert!(ProxyProtocolSet::parse("7,9").is_empty());
+        assert_eq!(ProxyProtocolSet::parse("7,1").codes(), vec![1]);
+    }
 }

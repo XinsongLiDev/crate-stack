@@ -215,11 +215,11 @@ Cargo registry crate 版本表。
 
 代理仓库表。
 
-列（24）：`id`、`code`、`name`、`protocol_type`、`upstream_base_url`、`cargo_index_url`、`cargo_crates_url`、`rustup_dist_url`、`rustup_update_url`、`enabled`、`connect_timeout_ms`、`read_timeout_ms`、`response_timeout_ms`、`download_idle_timeout_ms`、`download_total_timeout_ms`、`retry_count`、`retry_backoff_ms`、`max_redirects`、`max_concurrent_downloads`、`http_proxy_url`、`tls_verify`、`user_agent`、`created_at`、`updated_at`。
+列（24）：`id`、`code`、`name`、`protocol_types`、`upstream_base_url`、`cargo_index_url`、`cargo_crates_url`、`rustup_dist_url`、`rustup_update_url`、`enabled`、`connect_timeout_ms`、`read_timeout_ms`、`response_timeout_ms`、`download_idle_timeout_ms`、`download_total_timeout_ms`、`retry_count`、`retry_backoff_ms`、`max_redirects`、`max_concurrent_downloads`、`http_proxy_url`、`tls_verify`、`user_agent`、`created_at`、`updated_at`。
 
 - `code`：代理仓库编码
 - `name`：代理仓库名称
-- `protocol_type`：代理协议类型 code
+- `protocol_types`：代理支持的协议类型 code 列表，逗号分隔（如 `1,2`），至少一项
 - `upstream_base_url`：镜像基础地址
 - `cargo_index_url`：Cargo sparse index 上游根地址
 - `cargo_crates_url`：Cargo crate 文件上游根地址
@@ -238,7 +238,7 @@ Cargo registry crate 版本表。
 - `tls_verify`：是否校验证书
 - `user_agent`：自定义 User-Agent
 
-索引（2）：`uk_proxy_repository_code`（UNIQUE ``code``）、`idx_proxy_repository_protocol_enabled`（INDEX ``protocol_type,enabled``）。
+索引（2）：`uk_proxy_repository_code`（UNIQUE ``code``）、`idx_proxy_repository_enabled`（INDEX ``enabled``）。
 
 ## repository
 

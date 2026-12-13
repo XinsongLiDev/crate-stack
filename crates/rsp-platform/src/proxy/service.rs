@@ -19,7 +19,7 @@ use super::discovery::{self, UpstreamDiscovery};
 use super::endpoint::{EffectiveProxyEndpoint, endpoint_of, usable_endpoints};
 use super::model::{
     CreateBindingRequest, CreateProxyRepositoryRequest, ProxyEndpointKind, ProxyEndpointTestView,
-    ProxyFields, ProxyProtocolType, ProxyRepositoryPageView, ProxyTestView,
+    ProxyFields, ProxyProtocolSet, ProxyProtocolType, ProxyRepositoryPageView, ProxyTestView,
     ProxyUpstreamDiscoveryView, ProxyUpstreamPresetView, UpdateBindingRequest,
     UpdateProxyRepositoryRequest,
 };
@@ -33,7 +33,7 @@ use crate::repository::model::{
 /// 默认 Cargo 代理仓库编码。
 pub const DEFAULT_CARGO_PROXY_CODE: &str = "crates-io";
 /// 默认 rustup 代理仓库编码。
-pub const DEFAULT_RUSTUP_PROXY_CODE: &str = "rust-lang-static";
+pub const DEFAULT_RUSTUP_PROXY_CODE: &str = "rustup-official";
 /// Cargo crates 端点探测用的 crate 名。
 const PROBE_CRATE_NAME: &str = "cfg-if";
 /// Cargo crates 端点探测用的 crate 版本。
@@ -73,7 +73,7 @@ impl ProxyService {
         })
     }
 
-    /// 分页列出代理仓库，按协议类型与 ID 升序。
+    /// 分页列出代理仓库，按 ID 升序。
     pub async fn list(
         &self,
         page: u64,
@@ -82,7 +82,6 @@ impl ProxyService {
         let page = normalize_page(page);
         let size = normalize_size(size);
         let paginator = proxy_repository::Entity::find()
-            .order_by_asc(proxy_repository::Column::ProtocolType)
             .order_by_asc(proxy_repository::Column::Id)
             .paginate(&self.db, size);
         let total = paginator.num_items().await.map_err(map_db_error)?;
@@ -96,20 +95,20 @@ impl ProxyService {
         &self,
         request: CreateProxyRepositoryRequest,
     ) -> Result<ProxyRepositoryView, AppError> {
-        let mut fields = request.into_fields();
+        let mut fields = request.into_fields()?;
         let raw_code = fields.code.clone().unwrap_or_default();
         let code = normalize_code(&raw_code)?;
-        let protocol = ProxyProtocolType::from_code(fields.protocol_type)?;
+        let protocols = fields.protocols;
         fields.name = normalize_name(&fields.name)?;
         self.ensure_code_unique(&code).await?;
 
         support::apply_network_defaults(&mut fields);
         support::validate_fields(&fields)?;
         support::validate_http_proxy_url(fields.http_proxy_url.as_deref())?;
-        self.apply_discovered_endpoints(&mut fields, protocol)
+        self.apply_discovered_endpoints(&mut fields, protocols)
             .await?;
         support::validate_protocol_urls(
-            protocol,
+            protocols,
             fields.cargo_index_url.as_deref(),
             fields.cargo_crates_url.as_deref(),
             fields.rustup_dist_url.as_deref(),
@@ -120,7 +119,7 @@ impl ProxyService {
         let active = proxy_repository::ActiveModel {
             code: Set(code),
             name: Set(fields.name.clone()),
-            protocol_type: Set(protocol.code()),
+            protocol_types: Set(protocols.encoded()),
             upstream_base_url: Set(fields.upstream_base_url.clone()),
             cargo_index_url: Set(fields.cargo_index_url.clone()),
             cargo_crates_url: Set(fields.cargo_crates_url.clone()),
@@ -154,10 +153,10 @@ impl ProxyService {
         request: UpdateProxyRepositoryRequest,
     ) -> Result<ProxyRepositoryView, AppError> {
         let existing = self.require_proxy(proxy_repository_id).await?;
-        let mut fields = request.into_fields();
-        let protocol = ProxyProtocolType::from_code(fields.protocol_type)?;
-        if protocol.code() != existing.protocol_type {
-            self.validate_protocol_against_bindings(proxy_repository_id, protocol)
+        let mut fields = request.into_fields()?;
+        let protocols = fields.protocols;
+        if ProxyProtocolSet::parse(&existing.protocol_types) != protocols {
+            self.validate_protocol_against_bindings(proxy_repository_id, protocols)
                 .await?;
         }
         fields.name = normalize_name(&fields.name)?;
@@ -169,10 +168,10 @@ impl ProxyService {
         support::apply_network_defaults(&mut fields);
         support::validate_fields(&fields)?;
         support::validate_http_proxy_url(fields.http_proxy_url.as_deref())?;
-        self.apply_discovered_endpoints(&mut fields, protocol)
+        self.apply_discovered_endpoints(&mut fields, protocols)
             .await?;
         support::validate_protocol_urls(
-            protocol,
+            protocols,
             fields.cargo_index_url.as_deref(),
             fields.cargo_crates_url.as_deref(),
             fields.rustup_dist_url.as_deref(),
@@ -182,7 +181,7 @@ impl ProxyService {
         let now = Utc::now().fixed_offset();
         let mut active: proxy_repository::ActiveModel = existing.into();
         active.name = Set(fields.name.clone());
-        active.protocol_type = Set(protocol.code());
+        active.protocol_types = Set(protocols.encoded());
         active.upstream_base_url = Set(fields.upstream_base_url.clone());
         active.cargo_index_url = Set(fields.cargo_index_url.clone());
         active.cargo_crates_url = Set(fields.cargo_crates_url.clone());
@@ -287,7 +286,7 @@ impl ProxyService {
     ) -> Result<ProxyBindingView, AppError> {
         let repository = self.require_repository(request.repository_id).await?;
         let proxy = self.require_proxy(request.proxy_repository_id).await?;
-        if repository.kind != proxy.protocol_type {
+        if !supports_repository(&proxy, repository.kind) {
             return Err(AppError::with_message(
                 ErrorCode::ProxyRepositoryProtocolMismatch,
                 "本地仓库与代理仓库的协议类型不匹配",
@@ -440,7 +439,6 @@ impl ProxyService {
         }
 
         let proxies = proxy_repository::Entity::find()
-            .order_by_asc(proxy_repository::Column::ProtocolType)
             .order_by_asc(proxy_repository::Column::Id)
             .all(&self.db)
             .await
@@ -520,8 +518,7 @@ impl ProxyService {
             row.message = "绑定的代理仓库不存在".to_owned();
             return Ok(row);
         };
-        let protocol = ProxyProtocolType::from_code(proxy.protocol_type)?;
-        if !support::supports_endpoint_kind(protocol, kind) {
+        if !supports_endpoint(&proxy, kind) {
             let mut row = context_row(kind, Some(&proxy), Some(repository), Some(binding));
             row.name = format!("{} / {}", kind.label(), proxy.code);
             row.message = "代理仓库协议与本地仓库端点不匹配".to_owned();
@@ -537,10 +534,12 @@ impl ProxyService {
         &self,
         proxy: &proxy_repository::Model,
     ) -> Result<Vec<ProxyEndpointTestView>, AppError> {
-        let protocol = ProxyProtocolType::from_code(proxy.protocol_type)?;
-        let mut rows = Vec::with_capacity(2);
-        for kind in support::endpoint_kinds(protocol) {
-            rows.push(self.test_proxy_endpoint(proxy, kind, None, None).await);
+        let protocols = ProxyProtocolSet::parse(&proxy.protocol_types);
+        let mut rows = Vec::with_capacity(4);
+        for protocol in protocols.protocols() {
+            for kind in support::endpoint_kinds(protocol) {
+                rows.push(self.test_proxy_endpoint(proxy, kind, None, None).await);
+            }
         }
         Ok(rows)
     }
@@ -582,7 +581,7 @@ impl ProxyService {
     async fn apply_discovered_endpoints(
         &self,
         fields: &mut ProxyFields,
-        protocol: ProxyProtocolType,
+        protocols: ProxyProtocolSet,
     ) -> Result<(), AppError> {
         let Some(base) = fields.upstream_base_url.clone() else {
             return Ok(());
@@ -590,16 +589,19 @@ impl ProxyService {
         let normalized = discovery::normalize_base_url(&base)?;
         fields.upstream_base_url = Some(normalized.clone());
 
-        let missing = match protocol {
-            ProxyProtocolType::Cargo => {
-                is_blank(fields.cargo_index_url.as_deref())
-                    || is_blank(fields.cargo_crates_url.as_deref())
-            }
-            ProxyProtocolType::Rustup => {
-                is_blank(fields.rustup_dist_url.as_deref())
-                    || is_blank(fields.rustup_update_url.as_deref())
-            }
-        };
+        let missing = protocols
+            .protocols()
+            .into_iter()
+            .any(|protocol| match protocol {
+                ProxyProtocolType::Cargo => {
+                    is_blank(fields.cargo_index_url.as_deref())
+                        || is_blank(fields.cargo_crates_url.as_deref())
+                }
+                ProxyProtocolType::Rustup => {
+                    is_blank(fields.rustup_dist_url.as_deref())
+                        || is_blank(fields.rustup_update_url.as_deref())
+                }
+            });
         if !missing {
             return Ok(());
         }
@@ -624,7 +626,7 @@ impl ProxyService {
     async fn validate_protocol_against_bindings(
         &self,
         proxy_repository_id: i64,
-        protocol: ProxyProtocolType,
+        protocols: ProxyProtocolSet,
     ) -> Result<(), AppError> {
         let bindings = repository_proxy_binding::Entity::find()
             .filter(repository_proxy_binding::Column::ProxyRepositoryId.eq(proxy_repository_id))
@@ -640,7 +642,12 @@ impl ProxyService {
             .all(&self.db)
             .await
             .map_err(map_db_error)?;
-        if repositories.iter().any(|row| row.kind != protocol.code()) {
+        let lost = repositories.iter().any(|row| {
+            ProxyProtocolType::from_code(row.kind)
+                .map(|protocol| !protocols.contains(protocol))
+                .unwrap_or(true)
+        });
+        if lost {
             return Err(AppError::with_message(
                 ErrorCode::ProxyRepositoryProtocolMismatch,
                 "代理协议变更会使现有本地仓库绑定失效",
@@ -827,6 +834,18 @@ fn probe_timeout_ms(proxy: &proxy_repository::Model) -> i32 {
         .filter(|value| *value > 0)
         .unwrap_or(response);
     response.min(read)
+}
+
+/// 代理仓库是否支持指定仓库类型对应的协议。
+fn supports_repository(proxy: &proxy_repository::Model, kind: i32) -> bool {
+    ProxyProtocolType::from_code(kind)
+        .map(|protocol| ProxyProtocolSet::parse(&proxy.protocol_types).contains(protocol))
+        .unwrap_or(false)
+}
+
+/// 代理仓库是否支持指定端点类型对应的协议。
+fn supports_endpoint(proxy: &proxy_repository::Model, kind: ProxyEndpointKind) -> bool {
+    ProxyProtocolSet::parse(&proxy.protocol_types).contains(kind.protocol())
 }
 
 /// 判断是否为受保护的默认代理仓库。

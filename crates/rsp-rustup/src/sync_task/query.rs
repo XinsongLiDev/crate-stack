@@ -1,5 +1,7 @@
 //! query 子模块。
 
+use rsp_platform::proxy::{ProxyProtocolSet, ProxyProtocolType};
+
 use super::*;
 
 impl RustupSyncTaskService {
@@ -514,7 +516,9 @@ impl RustupSyncTaskService {
                         "选择的 rustup 代理不存在或未启用",
                     ));
                 }
-                if repository.protocol_type != ProxyProtocolType::Rustup.code() {
+                if !ProxyProtocolSet::parse(&repository.protocol_types)
+                    .contains(ProxyProtocolType::Rustup)
+                {
                     return Err(AppError::with_message(
                         ErrorCode::RustupSyncProxyInvalid,
                         "选择的代理不是可用 rustup dist 代理",

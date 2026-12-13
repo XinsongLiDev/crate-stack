@@ -31,7 +31,7 @@ async fn seed_proxy(database: &DatabaseConnection, code: &str, protocol_type: i3
     let active = proxy_repository::ActiveModel {
         code: Set(code.to_owned()),
         name: Set(format!("代理 {code}")),
-        protocol_type: Set(protocol_type),
+        protocol_types: Set(protocol_type.to_string()),
         enabled: Set(true),
         created_at: Set(now),
         updated_at: Set(now),

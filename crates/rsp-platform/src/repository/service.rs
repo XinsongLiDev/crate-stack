@@ -13,6 +13,8 @@ use sea_orm::{
     PaginatorTrait, QueryFilter, QueryOrder, Set, TransactionError, TransactionTrait,
 };
 
+use crate::proxy::model::ProxyProtocolSet;
+
 use super::model::{
     CreateRepositoryRequest, DEFAULT_CARGO_REPOSITORY_CODE, DEFAULT_RUSTUP_REPOSITORY_CODE,
     DESCRIPTION_MAX_LEN, FAILOVER_POLICY_MAX_LEN, NAME_MAX_LEN, ProxyBindingView,
@@ -266,25 +268,26 @@ impl RepositoryService {
             .all(&self.db)
             .await
             .map_err(map_db_error)?;
-        let found: HashMap<i64, i32> = rows
+        let found: HashMap<i64, String> = rows
             .into_iter()
-            .map(|row| (row.id, row.protocol_type))
+            .map(|row| (row.id, row.protocol_types))
             .collect();
         for member in members {
-            let Some(protocol_type) = found.get(&member.proxy_repository_id) else {
+            let Some(protocol_types) = found.get(&member.proxy_repository_id) else {
                 return Err(AppError::with_message(
                     ErrorCode::ProxyRepositoryNotFound,
                     "代理仓库不存在",
                 ));
             };
-            if *protocol_type != kind.code() {
+            let protocols = ProxyProtocolSet::parse(protocol_types);
+            if !protocols.contains(kind.protocol()) {
                 return Err(AppError::with_message(
                     ErrorCode::RepositoryProxyProtocolMismatch,
                     format!(
                         "代理仓库协议不匹配: {} 期望 {} 实际 {}",
                         member.proxy_repository_id,
                         kind.code(),
-                        protocol_type
+                        protocols.encoded()
                     ),
                 ));
             }
@@ -313,9 +316,9 @@ impl RepositoryService {
             .await
             .map_err(map_db_error)?;
 
-        let kinds: HashSet<i32> = models.iter().map(|model| model.kind).collect();
+        // 一个代理可同时支持多种协议，无法用单值列过滤，
+        // 因此这里取全部代理再在内存里按协议集合筛选。
         let candidates = proxy_repository::Entity::find()
-            .filter(proxy_repository::Column::ProtocolType.is_in(kinds))
             .order_by_asc(proxy_repository::Column::Id)
             .all(&self.db)
             .await
@@ -355,9 +358,16 @@ impl RepositoryService {
                     updated_at: binding.updated_at.with_timezone(&Utc),
                 })
                 .collect();
+            let kind = RepositoryKind::from_code(model.kind).ok();
             let available = candidates
                 .iter()
-                .filter(|proxy| proxy.protocol_type == model.kind && !bound_ids.contains(&proxy.id))
+                .filter(|proxy| {
+                    kind.map(|kind| {
+                        ProxyProtocolSet::parse(&proxy.protocol_types).contains(kind.protocol())
+                    })
+                    .unwrap_or(false)
+                        && !bound_ids.contains(&proxy.id)
+                })
                 .filter_map(|proxy| proxy_map.get(&proxy.id).cloned())
                 .collect();
             views.push(RepositoryConfigView {

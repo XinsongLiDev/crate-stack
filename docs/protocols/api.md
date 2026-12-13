@@ -182,7 +182,8 @@ Cargo 客户端看到的 `{version}` 只是协议侧占位名）。
 ### 代理仓库域实现约定
 
 - 列表端点统一为 `GET /api/proxy-repositories`，分页参数 `page`（默认 1）、`size`（默认 20，上限 100）。
-- 排序：代理仓库按 `protocol_type ASC, id ASC`；绑定按 `priority ASC, id ASC`。
+- 排序：代理仓库按 `id ASC`；绑定按 `priority ASC, id ASC`。
+- 协议字段为 `protocolTypes`（整数数组，1 Cargo、2 rustup）：同一条代理可以同时服务两种协议，落库为逗号分隔字符串，至少一项且不允许重复，非法值返回 `PROXY_REPOSITORY_PROTOCOL_INVALID`。
 - 预设来源：`proxy.presets.external_path`（默认 `config/proxy-upstream-presets.toml`）指向的外部 TOML 文件存在时，**整体替换**内置预设；文件不存在时回退 `crates/rsp-platform/src/proxy/preset.rs` 的 13 条内置预设（`rsproxy`、`crates-io`、`rustup-official`、`tuna`、`ustc`、`sjtu`、`aliyun`、`huawei`、`nju`、`bfsu`、`tencent`、`cernet`、`zju`）。
 - 内置预设的可用性按本文「探测路径」逐条实测（sparse index 取 4 个 crate、crate 下载取同 4 个 crate 并与官方 `cksum` 比对 SHA-256、dist 与 update 取清单文件）：13 条中 `huawei` 的 crate 制品覆盖不全（部分版本返回 404）、`zju` 响应较慢且大文件偶发断流、`cernet` 的 crate 下载会重定向到成员镜像，这三条的限制都写在各自的 `warnings` 里。`cqu`（`mirrors.cqu.edu.cn`）实测不可达，因此未收录。
 - 预设列表 `GET /api/proxy-repositories/presets` 返回 `id`、`name`、`baseUrl`、`protocolTypes` 与 `warnings`；`warnings` 为该预设的已知限制（与发现接口返回的 `warnings` 同源），管理端在选择预设时直接展示，避免用户把受限镜像当作完全可用。
@@ -191,7 +192,7 @@ Cargo 客户端看到的 `{version}` 只是协议侧占位名）。
 - 上游发现：`POST /api/proxy-repositories/discover` 命中预设时返回 `source = 1`（PRESET）、`confidence = 1`（HIGH）；否则读取上游 `config.json`，成功返回 `source = 2`（CARGO_CONFIG）/`confidence = 2`（MEDIUM），失败回退通用路径返回 `source = 3`（CONVENTION）/`confidence = 3`（LOW）。
 - 网络默认值：`connectTimeoutMs = 10000`、`readTimeoutMs = 30000`、`responseTimeoutMs = 30000`、`downloadIdleTimeoutMs = 60000`、`downloadTotalTimeoutMs = 300000`、`retryCount = 0`、`retryBackoffMs = 500`、`maxRedirects = 10`、`maxConcurrentDownloads = 64`、`tlsVerify = true`。
 - 探测路径：Cargo sparse index 用 `config.json`，Cargo crates 用 `cfg-if/cfg-if-1.0.0.crate`（或 `{crate}/{version}/download` 形式），rustup dist 用 `dist/channel-rust-stable.toml`，rustup update 用 `release-stable.toml`。
-- 默认代理仓库编码 `crates-io`、`rust-lang-static` 与默认绑定（`hosted` + `crates-io`、`rustup` + `rust-lang-static`）禁止删除，需改为禁用。
+- 默认代理仓库编码 `crates-io`、`rustup-official` 与默认绑定（`hosted` + `crates-io`、`rustup` + `rustup-official`）禁止删除，需改为禁用。
 
 ## RepositoryController
 
@@ -211,7 +212,7 @@ Cargo 客户端看到的 `{version}` 只是协议侧占位名）。
 
 `RepositoryConfigResponse`：`repository, proxyMembers[], availableProxyRepositories[]`；
 `proxyMembers` 按 `priority` 升序、`id` 升序，内嵌 `proxyRepository`；
-`availableProxyRepositories` 为同 `protocolType` 且未被绑定的代理仓库，按 `id` 升序。
+`availableProxyRepositories` 为 `protocolTypes` 含该仓库 `kind` 对应协议且尚未绑定的代理仓库，按 `id` 升序。
 
 代理仓库响应中 `httpProxyUrl` 必须脱敏：`http://user:pass@host:port` 渲染为 `http://********:********@host:port`。
 

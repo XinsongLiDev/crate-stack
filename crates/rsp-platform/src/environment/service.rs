@@ -13,7 +13,7 @@ use serde::Serialize;
 use crate::proxy::support::{
     build_upstream_uri, cargo_crate_download_path, ensure_capability_allowed, rustup_dist_path,
 };
-use crate::proxy::{ProxyEndpointKind, ProxyProtocolType};
+use crate::proxy::{ProxyEndpointKind, ProxyProtocolSet};
 
 use super::cache::{ProbeCache, shared};
 use utoipa::ToSchema;
@@ -409,10 +409,12 @@ impl EnvironmentService {
                 .await
                 .unwrap_or_default();
             for proxy in proxies {
-                let Ok(protocol) = ProxyProtocolType::from_code(proxy.protocol_type) else {
-                    continue;
-                };
-                for kind in crate::proxy::support::endpoint_kinds(protocol) {
+                let protocols = ProxyProtocolSet::parse(&proxy.protocol_types);
+                let kinds = protocols
+                    .protocols()
+                    .into_iter()
+                    .flat_map(crate::proxy::support::endpoint_kinds);
+                for kind in kinds {
                     let Some(root) = crate::proxy::support::endpoint_upstream_root(&proxy, kind)
                     else {
                         continue;

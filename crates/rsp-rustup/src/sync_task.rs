@@ -20,9 +20,7 @@ use rsp_infra::storage::{LocalStorage, StoredObject};
 use rsp_platform::environment::EnvironmentService;
 use rsp_platform::job::{JobLifecycle, JobQueue, JobStatus, JobTask, JobType};
 use rsp_platform::proxy::support::build_upstream_uri;
-use rsp_platform::proxy::{
-    EffectiveProxyEndpoint, ProxyEndpointKind, ProxyProtocolType, ProxyService,
-};
+use rsp_platform::proxy::{EffectiveProxyEndpoint, ProxyEndpointKind, ProxyService};
 use rsp_platform::repository::DEFAULT_RUSTUP_REPOSITORY_CODE;
 use sea_orm::sea_query::Expr;
 use sea_orm::{

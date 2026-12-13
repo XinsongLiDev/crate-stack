@@ -49,7 +49,7 @@ pub fn routes() -> DocumentedRoutes {
         &[
             ("code", string()),
             ("name", string()),
-            ("protocolType", integer()),
+            ("protocolTypes", array(integer())),
             ("upstreamBaseUrl", string()),
             ("cargoIndexUrl", string()),
             ("cargoCratesUrl", string()),
@@ -69,12 +69,12 @@ pub fn routes() -> DocumentedRoutes {
             ("tlsVerify", boolean()),
             ("userAgent", string()),
         ],
-        &["code", "name", "protocolType"],
+        &["code", "name", "protocolTypes"],
     );
     let update_body = obj(
         &[
             ("name", string()),
-            ("protocolType", integer()),
+            ("protocolTypes", array(integer())),
             ("upstreamBaseUrl", string()),
             ("cargoIndexUrl", string()),
             ("cargoCratesUrl", string()),
@@ -94,7 +94,7 @@ pub fn routes() -> DocumentedRoutes {
             ("tlsVerify", boolean()),
             ("userAgent", string()),
         ],
-        &["name", "protocolType"],
+        &["name", "protocolTypes"],
     );
     let discover_body = obj(&[("url", string())], &["url"]);
     let create_binding_body = obj(
@@ -126,7 +126,7 @@ pub fn routes() -> DocumentedRoutes {
                     "listProxyRepositories",
                     "代理仓库",
                     "分页查询代理仓库",
-                    "按创建时间倒序返回；`protocolType` 取 1 Cargo、2 rustup。",
+                    "按 ID 升序返回；`protocolTypes` 为代理支持的协议 code 列表，取 1 Cargo、2 rustup，非空且不允许重复。",
                     vec![
                         query_param("page", "页码，从 1 开始，默认 1", int64()),
                         query_param("size", "每页数量，默认 20，上限 100", int64()),
