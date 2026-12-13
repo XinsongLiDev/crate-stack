@@ -114,6 +114,55 @@ async fn import_inbox_imports_rustup_file() {
     assert!(artifacts[0].storage_path.starts_with("rustup/uploads/"));
 }
 
+/// 内网离线场景：`intranet` 模式关闭出网能力，但 rustup 单文件的本地扫描导入必须照常可用。
+#[tokio::test]
+async fn intranet_mode_still_imports_local_rustup_file() {
+    let env = common::prepare_with(
+        common::EnvOptions::new(
+            "跳过内网 rustup 本地扫描集成测试",
+            "rsp_scan_rustup_intranet_it",
+        )
+        .subdirs(&["cargo"]),
+        |config| {
+            config.deployment.mode = rsp_config::DeploymentMode::Intranet;
+            config.local_scan.stable_quiet_period_ms = 0;
+            config.export_capacity.min_free_bytes = 0;
+        },
+    )
+    .await;
+    let Some(env) = env else {
+        return;
+    };
+    let state = env.state;
+    let database = env.database;
+    let server = server(Arc::clone(&state));
+    let files_dir = inbox_root(&state).join("rustup-files");
+    std::fs::create_dir_all(&files_dir).expect("创建收件箱目录失败");
+    let file = files_dir.join(PACKAGE_NAME);
+    std::fs::write(&file, b"rustup-payload").expect("写入 rustup 文件失败");
+
+    let response = server
+        .post("/api/local-scans/import-inbox")
+        .json(&json!({ "dryRun": false }))
+        .await;
+    response.assert_status_ok();
+    let body: Value = response.json();
+    assert_eq!(
+        body["data"]["imported"], 1,
+        "内网模式下必须能导入 rustup 文件：{body}"
+    );
+    assert_eq!(body["data"]["skipped"], 0);
+    assert!(!file.exists(), "已导入文件应被归档");
+
+    let artifacts = ArtifactEntity::find()
+        .filter(ArtifactColumn::Kind.eq(2))
+        .all(&database)
+        .await
+        .expect("查询制品失败");
+    assert_eq!(artifacts.len(), 1);
+    assert!(artifacts[0].storage_path.starts_with("rustup/uploads/"));
+}
+
 #[tokio::test]
 async fn storage_reconcile_creates_snapshot_and_promotes_channel() {
     let Some((state, database, root)) = prepare().await else {

@@ -23,7 +23,6 @@ use rsp_infra::entity::rustup_target_matrix::{
     self, Column as MatrixColumn, Entity as MatrixEntity,
 };
 use rsp_infra::{collect_files, collect_files_with_depth};
-use rsp_platform::environment::EnvironmentService;
 use rsp_platform::job::task;
 use rsp_platform::local_scan::{
     RustupImportOutcome, RustupScanDelegate, RustupScanFileType, RustupScanSink,
@@ -154,15 +153,9 @@ impl RustupLocalScanService {
         file: &Path,
         file_name: &str,
     ) -> Result<RustupImportOutcome, AppError> {
-        let environment = EnvironmentService::new(self.config.clone())
-            .current_environment()
-            .await;
-        if !environment.direct_upload_allowed {
-            return Ok(RustupImportOutcome::skipped(
-                1,
-                "当前部署模式禁止 rustup 单文件导入，请使用 rustup 离线包",
-            ));
-        }
+        // 本地扫描读的是本机落盘文件，不经过任何网络传输，因此不受
+        // `deployment.direct_upload_enabled`（HTTP 直传能力）约束：内网离线部署下
+        // 收件箱导入正是把 rustup 文件放进仓库的唯一途径。
         if !file.is_file() {
             return Err(AppError::new(ErrorCode::UploadFileEmpty));
         }

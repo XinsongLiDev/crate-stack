@@ -42,6 +42,27 @@ Web 管理端的构建产物在编译期内嵌进同一个二进制（见 [packa
 见 [../protocols/config.md](../protocols/config.md)。生产默认 `deployment.mode = intranet` 或显式 `mixed`，
 禁止在无外网的生产环境使用 `internet`。
 
+### 内网离线导入与索引验证
+
+`intranet` 只关闭**出网**能力（在线 rustup 同步、上游代理抓取、网络探测、HTTP 直传开关），
+**不影响本地扫描导入**——本地扫描读的是本机落盘文件，不经过网络。完整离线链路：
+
+1. 启动：`cargo run -p rsp-server`（默认 `database.url = sqlite://data/rsp.db`，首次启动自动建库并跑
+   `migrations/sqlite/` 下 5 份迁移，不需要预置任何数据库组件）。
+2. 投料：把 `.crate` 放进 `{storage.root}/import-inbox/cargo-crates/`，rustup 文件放进
+   `rustup-files/`，离线包放进 `cargo-bundles/` 或 `rustup-snapshots/`。
+3. 导入：`POST /api/local-scans/import-inbox`，body `{"dryRun": false}`（缺省是预检，不会真的导入）；
+   或把 `local_scan.enabled` 置 true 交给定时扫描（默认周期 `fixed_delay_ms = 3600000`）。
+4. 索引：导入成功即写入 `crate_version` 与 sparse 索引文件
+   `{storage.root}/cargo/index/{registry}/{xx}/{yy}/{name}`，同时 `GET /api/cargo/{registry}/{prefix}/{name}`
+   即时可读（索引是数据库现算 + 磁盘文件双份，请求路径不依赖重建）。
+5. 消费：客户端把 `[source.crates-io]` 指向 `sparse+http://<host>:<port>/api/cargo/{registry}/` 即可解析下载。
+6. 维护：`POST /api/local-scans/rebuild-metadata` 重建元数据、`POST /api/local-scans/storage-reconcile`
+   对账磁盘与登记表，二者都支持 `dryRun`。
+
+`GET /api/local-scans/config` 会回吐 `storageRootExists` / `hasCargoDir` / `hasRustupDir`，
+为 false 时先按 `storage.root` 建好目录再扫描，否则重建与对账会返回 `LOCAL_SCAN_STORAGE_ROOT_INVALID`。
+
 ## 启动检查清单
 
 1. 配置可解析：确认选中的配置文件（`-c` / `--conf` / `--config` > `RSP_CONFIG` > `config/default.toml`）与

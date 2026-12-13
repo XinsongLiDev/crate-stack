@@ -379,9 +379,9 @@ impl LocalScanService {
             .to_owned();
         match file_type {
             LocalScanFileType::CargoCrate => {
-                EnvironmentService::new(self.config.clone())
-                    .require_direct_upload_allowed()
-                    .await?;
+                // 本地扫描读的是本机落盘文件，不经过任何网络传输，因此不受
+                // `deployment.direct_upload_enabled`（HTTP 直传能力）约束：内网离线部署下
+                // 这正是唯一的制品入库途径。见 docs/operations/deployment.md「内网离线导入」。
                 let registry = self.import_crate_file(file, &file_name).await?;
                 Ok(ImportOutcome::new(
                     1,

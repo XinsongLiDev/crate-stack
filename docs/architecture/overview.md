@@ -54,10 +54,20 @@ RSP Manager 是什么、边界在哪里、由哪些运行时组件构成，以�
 
 | 模式 | 语义 | 开关处理 |
 | --- | --- | --- |
-| `intranet` | 硬边界：禁直传、禁在线 rustup、禁代理抓取、禁网络探测 | `offline_lock`、`direct_upload_enabled`、`online_rustup_enabled`、`cargo_proxy_fetch_enabled`、`network_probe_enabled` 一律强制为 false，即使单项配置为 true |
+| `intranet` | 硬边界：禁直传、禁在线 rustup、禁代理抓取、禁网络探测；本地扫描导入不受影响 | `offline_lock`、`direct_upload_enabled`、`online_rustup_enabled`、`cargo_proxy_fetch_enabled`、`network_probe_enabled` 一律强制为 false，即使单项配置为 true |
 | `internet` | 允许访问上游，代理缓存与在线同步可用 | 全部默认开启 |
 | `mixed` | 内外网混合，按开关逐项启用 | 不强制覆盖，逐项配置生效 |
 | `auto` | 运行时探测上游可达性后落到上述三种之一 | 探测结果按 `deployment.probe_cache_ttl_ms`（默认 300000 毫秒）缓存，过期后 stale-while-revalidate 重探测；全部可达 → `internet`，全部不可达 → `intranet`，部分可达 → `mixed`；未启用 `network_probe_enabled` 或没有可探测上游时落到 `unknown`（按内网安全策略处理） |
+
+### 内网离线导入
+
+`intranet` 模式关掉的是**出网**能力，不是**本地文件入库**能力。本地扫描
+（`/api/local-scans/**`）读的是本机落盘文件，全程不经过网络，因此不受
+`deployment.direct_upload_enabled` 约束：把 `.crate` 放进
+`{storage.root}/import-inbox/cargo-crates/`、把 rustup 文件放进 `rustup-files/`，
+调用 `POST /api/local-scans/import-inbox`（或开启 `local_scan.enabled` 定时扫描）即可入库，
+随后 Cargo 客户端可直接从 `/api/cargo/{registry}/` 稀疏索引解析与下载。
+实测链路见 [../operations/deployment.md](../operations/deployment.md#内网离线导入与索引验证)。
 
 ## 非目标
 

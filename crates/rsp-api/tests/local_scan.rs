@@ -31,6 +31,20 @@ async fn prepare() -> Option<(Arc<AppState>, DatabaseConnection, PathBuf)> {
     Some((env.state, env.database, env.root))
 }
 
+/// 准备内网模式（`intranet`）的集成测试环境。
+async fn prepare_with_intranet() -> Option<(Arc<AppState>, DatabaseConnection, PathBuf)> {
+    let env = common::prepare_with(
+        common::EnvOptions::new("跳过内网本地扫描集成测试", "rsp_scan_intranet_it")
+            .subdirs(&["cargo"]),
+        |config| {
+            config.deployment.mode = rsp_config::DeploymentMode::Intranet;
+            config.local_scan.stable_quiet_period_ms = 0;
+        },
+    )
+    .await?;
+    Some((env.state, env.database, env.root))
+}
+
 /// 构造合法 `.crate` 包（gzip + tar，内含 `{name}-{version}/Cargo.toml`）。
 fn crate_archive(name: &str, version: &str) -> Vec<u8> {
     let manifest = format!(
@@ -227,6 +241,50 @@ async fn import_inbox_imports_crate_and_archives_it() {
     let body: Value = response.json();
     assert_eq!(body["data"]["imported"], 1);
     assert_eq!(body["data"]["moved"], 1);
+    assert!(!file.exists(), "已导入文件应被归档");
+
+    let versions = rsp_infra::entity::crate_version::Entity::find()
+        .count(&database)
+        .await
+        .expect("统计版本失败");
+    assert_eq!(versions, 1);
+    let artifacts = rsp_infra::entity::artifact::Entity::find()
+        .count(&database)
+        .await
+        .expect("统计制品失败");
+    assert_eq!(artifacts, 1);
+}
+
+/// 内网离线场景：`intranet` 模式关闭出网能力，但本地扫描导入必须照常可用。
+#[tokio::test]
+async fn intranet_mode_still_imports_local_crates() {
+    let Some((state, database, _root)) = prepare_with_intranet().await else {
+        return;
+    };
+    let server = server(Arc::clone(&state));
+    let crate_dir = inbox_root(&state).join("cargo-crates");
+    std::fs::create_dir_all(&crate_dir).expect("创建收件箱目录失败");
+    let file = crate_dir.join("offline-0.1.0.crate");
+    std::fs::write(&file, crate_archive("offline", "0.1.0")).expect("写入 crate 失败");
+
+    // 先确认环境判定确实是内网：出网能力全部关闭。
+    let environment: Value = server.get("/api/system/network-environment").await.json();
+    assert_eq!(environment["data"]["environment"], 1);
+    assert_eq!(environment["data"]["directUploadAllowed"], false);
+    assert_eq!(environment["data"]["onlineRustupAllowed"], false);
+    assert_eq!(environment["data"]["cargoProxyFetchAllowed"], false);
+
+    let response = server
+        .post("/api/local-scans/import-inbox")
+        .json(&json!({ "dryRun": false }))
+        .await;
+    response.assert_status_ok();
+    let body: Value = response.json();
+    assert_eq!(
+        body["data"]["imported"], 1,
+        "内网模式下本地扫描必须能导入：{body}"
+    );
+    assert_eq!(body["data"]["failed"], 0);
     assert!(!file.exists(), "已导入文件应被归档");
 
     let versions = rsp_infra::entity::crate_version::Entity::find()
