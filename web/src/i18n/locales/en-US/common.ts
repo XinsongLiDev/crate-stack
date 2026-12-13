@@ -78,6 +78,8 @@ export default {
   'common.canceledUpload': 'Upload cancelled',
   'common.unknownError': 'Unknown error',
   'common.dragHandle': 'Drag to reorder',
+  'common.moveUp': 'Move up',
+  'common.moveDown': 'Move down',
   'common.download.incomplete': 'Found an unfinished download, resuming from {offset}',
   'common.download.done': '{name} downloaded',
   'common.download.resume': 'Download interrupted, resuming from {offset} (retry {attempt})',

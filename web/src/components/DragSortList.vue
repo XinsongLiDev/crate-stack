@@ -22,7 +22,23 @@
       <div class="drag-body">
         <slot :item="item" :index="index" />
       </div>
-      <slot name="actions" :item="item" :index="index" />
+      <div class="drag-actions">
+        <el-button
+          link
+          :icon="'ArrowUp'"
+          :disabled="index === 0"
+          :title="t('common.moveUp')"
+          @click="move(index, index - 1)"
+        />
+        <el-button
+          link
+          :icon="'ArrowDown'"
+          :disabled="index === modelValue.length - 1"
+          :title="t('common.moveDown')"
+          @click="move(index, index + 1)"
+        />
+        <slot name="actions" :item="item" :index="index" />
+      </div>
     </div>
     <slot name="footer" />
   </div>
@@ -74,8 +90,14 @@ function onDragStart(index: number, event: DragEvent): void {
   overIndex.value = index;
   // 部分浏览器只有设置了数据才会触发后续 drag 事件。
   event.dataTransfer?.setData('text/plain', String(index));
-  if (event.dataTransfer) {
-    event.dataTransfer.effectAllowed = 'move';
+  if (!event.dataTransfer) {
+    return;
+  }
+  event.dataTransfer.effectAllowed = 'move';
+  // 手柄本身很小，拖动时用整行作为拖影更直观。
+  const row = (event.currentTarget as HTMLElement | null)?.closest('.drag-item');
+  if (row) {
+    event.dataTransfer.setDragImage(row, 16, row.clientHeight / 2);
   }
 }
 
@@ -101,11 +123,19 @@ function onDrop(index: number): void {
     reset();
     return;
   }
+  move(from, index);
+  reset();
+}
+
+/** 把 `from` 位置的元素移动到 `to`，越界时忽略。 */
+function move(from: number, to: number): void {
+  if (from === to || to < 0 || to >= props.modelValue.length) {
+    return;
+  }
   const next = [...props.modelValue];
   const [moved] = next.splice(from, 1);
-  next.splice(index, 0, moved);
+  next.splice(to, 0, moved);
   emit('update:modelValue', next);
-  reset();
 }
 
 /** 清理拖动状态。 */

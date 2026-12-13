@@ -285,6 +285,7 @@ export default defineConfig({
     'drag-handle': 'flex-none cursor-grab text-el-secondary select-none',
     'drag-index': 'flex-none w-5 text-center text-xs text-app-muted',
     'drag-body': 'flex flex-1 items-center gap-2 min-w-0',
+    'drag-actions': 'flex flex-none items-center gap-1',
 
     /* ===================== 其他 ===================== */
     'role-hint': 'ml-2 text-el-secondary text-xs',
