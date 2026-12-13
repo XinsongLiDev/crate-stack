@@ -15,7 +15,7 @@
 | HTTP | axios 1.21（统一封装在 `src/api/http.ts`） |
 | 国际化 | vue-i18n 11（中/英，`src/i18n/`） |
 | 主题 | Element Plus 深色主题 + 自有 `--app-*` CSS 变量（浅色/深色/跟随系统） |
-| 样式 | UnoCSS 66（`uno.config.ts`：主题令牌、语义色、127 个 shortcuts） |
+| 样式 | UnoCSS 66（`uno.config.ts`：主题令牌、语义色、126 个 shortcuts） |
 | 工具 | dayjs、nprogress、@vueuse/core |
 
 运行要求：Node 22.12+ 或 24。
@@ -78,7 +78,7 @@ src/views/       按业务域分目录的页面
 
 ## 样式（UnoCSS）
 
-- 所有样式来自 `uno.config.ts`：`theme` 里定义 px 间距刻度、圆角、阴影、`colors.app.*` / `colors.el.*` 语义色；`shortcuts` 里定义设计系统类（`page-card`、`section-bar`、`metric-card`、`tags-contextmenu` 等 127 个）。
+- 所有样式来自 `uno.config.ts`：`theme` 里定义 px 间距刻度、圆角、阴影、`colors.app.*` / `colors.el.*` 语义色；`shortcuts` 里定义设计系统类（`page-card`、`section-bar`、`metric-card`、`tags-contextmenu` 等 126 个）。
 - 页面模板直接用类名，**不要写 `<style>` / `<style scoped>`，也不要新建 `.scss` / `.css` 文件**。`src/styles/index.css` 只放 `:root` / `html.dark` 的 `--app-*` 令牌、基础 reset 与 Element Plus 全局覆盖。
 - 控件宽度与间距同样用类名，不要写静态 `style="..."`：宽度用 `w-full` / `w-[220px]` / `max-w-[420px]`，间距用 `mt-3` / `mb-3`，弹性布局用 `flex-1`。只有运行时算出的值（如右键菜单坐标）才用 `:style` 动态绑定。
 - 颜色一律用语义色（`text-app-muted`、`bg-app-surface`、`border-app-border`、`text-el-primary` 等），它们映射到 CSS 变量，深色模式自动生效。

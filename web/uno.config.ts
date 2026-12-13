@@ -275,7 +275,6 @@ export default defineConfig({
     'platform-field-body': 'flex flex-col gap-1.5 w-full min-w-[520px]',
 
     /* ===================== 仓库成员 ===================== */
-    'member-row': 'flex items-center gap-2 mb-2',
     'add-member': 'w-full',
 
     /* ===================== 拖动排序列表 ===================== */
