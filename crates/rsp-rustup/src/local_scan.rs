@@ -39,7 +39,10 @@ use crate::channel_service::POINTER_STATUS_PROMOTED;
 use crate::channel_service::{PromoteRustupChannelRequest, RustupChannelService};
 use crate::digest::normalize_sha256;
 use crate::manifest::parse_manifest;
-use crate::path::{DIST_CACHE_ROOT, ROLLING_CHANNELS, dist_cache_path, parse_identity};
+use crate::path::{
+    CLIENT_MANIFEST_DIRECTORY, DIST_CACHE_ROOT, DIST_DIRECTORY, ROLLING_CHANNELS, dist_cache_path,
+    parse_identity,
+};
 use crate::registry::{
     ARTIFACT_KIND_RUSTUP_FILE, ARTIFACT_SOURCE_PROXY_CACHE, RUSTUP_CONTENT_TYPE,
 };

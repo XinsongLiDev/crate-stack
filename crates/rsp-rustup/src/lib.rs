@@ -40,7 +40,7 @@ pub use manifest::{
     RustupManifestFile, RustupManifestIntegrityResolver, RustupManifestMatrixEntry, parse_manifest,
 };
 pub use path::{
-    CLIENT_MANIFEST_DIRECTORY, DIST_CACHE_ROOT, ManifestIdentity, ROLLING_CHANNELS,
+    CLIENT_MANIFEST_DIRECTORY, DIST_CACHE_ROOT, DIST_DIRECTORY, ManifestIdentity, ROLLING_CHANNELS,
     UPDATE_CACHE_ROOT, dist_cache_path, dist_request_path, dist_upstream_path, identity_from_path,
     is_rolling_channel, is_v1_manifest_path, manifest_file_name, manifest_path_for,
     normalize_identity, normalize_manifest_path, normalize_proxy_path, normalize_version,

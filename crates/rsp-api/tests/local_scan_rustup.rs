@@ -69,16 +69,24 @@ fn manifest_text(package_sha256: &str, package_size: usize) -> String {
     text
 }
 
+/// 规范布局下的 manifest 相对路径。
+const MANIFEST_RELATIVE: &str = "rustup/dist-cache/dist/2024-06-13/channel-rust-stable.toml";
+/// 规范布局下的包文件相对路径。
+const PACKAGE_RELATIVE: &str =
+    "rustup/dist-cache/dist/2024-06-13/rustc-1.79.0-x86_64-unknown-linux-gnu.tar.xz";
+
 /// 在 dist-cache 写入 manifest 与包文件，返回包文件字节与 sha256。
+///
+/// 必须写在 `dist-cache/dist/` 下：代理的缓存键恒为 `dist/{rel}`。
 fn write_manifest_snapshot(root: &std::path::Path) -> (Vec<u8>, String) {
     let package = b"fake-rust-package-bytes".to_vec();
     let sha = sha256_hex(&package);
     let body = manifest_text(&sha, package.len());
-    let manifest_path = root.join("rustup/dist-cache/2024-06-13/channel-rust-stable.toml");
+    let manifest_path = root.join(MANIFEST_RELATIVE);
     std::fs::create_dir_all(manifest_path.parent().expect("manifest 目录"))
         .expect("创建 manifest 目录失败");
     std::fs::write(&manifest_path, body).expect("写入 manifest 失败");
-    let package_path = root.join("rustup/dist-cache/2024-06-13").join(PACKAGE_NAME);
+    let package_path = root.join(PACKAGE_RELATIVE);
     std::fs::write(&package_path, &package).expect("写入包文件失败");
     (package, sha)
 }
@@ -221,6 +229,44 @@ async fn storage_reconcile_creates_snapshot_and_promotes_channel() {
 }
 
 #[tokio::test]
+async fn storage_reconcile_reports_manifest_outside_dist_directory() {
+    let Some((state, _database, root)) = prepare().await else {
+        return;
+    };
+    // 少一层 dist/：即使能解析出快照，代理也读不到，必须显式报失败。
+    let package = b"fake-rust-package-bytes";
+    let sha = sha256_hex(package);
+    let misplaced = root.join("rustup/dist-cache/2024-06-13/channel-rust-stable.toml");
+    std::fs::create_dir_all(misplaced.parent().expect("manifest 目录"))
+        .expect("创建 manifest 目录失败");
+    std::fs::write(&misplaced, manifest_text(&sha, package.len())).expect("写入 manifest 失败");
+    let server = server(Arc::clone(&state));
+
+    let response = server
+        .post("/api/local-scans/storage-reconcile")
+        .json(&json!({ "dryRun": false }))
+        .await;
+    response.assert_status_ok();
+    let body: Value = response.json();
+    let items = body["data"]["items"].as_array().expect("扫描条目");
+    let item = items
+        .iter()
+        .find(|item| {
+            item["path"]
+                .as_str()
+                .is_some_and(|path| path.ends_with("channel-rust-stable.toml"))
+        })
+        .expect("应报告放错层级的 manifest");
+    assert_eq!(item["status"], 3, "{body}");
+    assert!(
+        item["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("rustup/dist-cache/dist/")),
+        "{body}"
+    );
+}
+
+#[tokio::test]
 async fn storage_reconcile_relinks_package_file_and_registers_artifact() {
     let Some((state, database, root)) = prepare().await else {
         return;
@@ -243,9 +289,7 @@ async fn storage_reconcile_relinks_package_file_and_registers_artifact() {
         failed_files: Set(0),
         total_bytes: Set(0),
         downloaded_bytes: Set(0),
-        manifest_path: Set(Some(
-            "rustup/dist-cache/2024-06-13/channel-rust-stable.toml".to_owned(),
-        )),
+        manifest_path: Set(Some(MANIFEST_RELATIVE.to_owned())),
         error_message: Set(None),
         created_at: Set(now),
         updated_at: Set(now),
@@ -295,10 +339,7 @@ async fn storage_reconcile_relinks_package_file_and_registers_artifact() {
         .expect("查询包文件失败");
     assert_eq!(files.len(), 1);
     assert_eq!(files[0].status, 3, "包文件应被关联为已下载");
-    assert_eq!(
-        files[0].storage_path.as_deref(),
-        Some("rustup/dist-cache/2024-06-13/rustc-1.79.0-x86_64-unknown-linux-gnu.tar.xz")
-    );
+    assert_eq!(files[0].storage_path.as_deref(), Some(PACKAGE_RELATIVE));
 
     let artifacts = ArtifactEntity::find()
         .filter(ArtifactColumn::Kind.eq(2))

@@ -18,8 +18,24 @@ impl RustupLocalScanService {
         if !dist_root.is_dir() {
             return Ok(());
         }
+        // 放错层级的 manifest 建不出可读取的快照，先显式报告再处理规范布局。
+        let mut misplaced = Vec::new();
+        collect_misplaced_manifest_files(&dist_root, MANIFEST_SCAN_DEPTH, &mut misplaced);
+        misplaced.sort();
+        for file in misplaced {
+            let relative = storage_relative_path(&file, storage_root);
+            sink.record_failed(
+                &relative,
+                RustupScanFileType::MetadataRecord,
+                &format!(
+                    "manifest 必须位于 {DIST_CACHE_ROOT}/{DIST_DIRECTORY}/ 下（例如 \
+                     {DIST_CACHE_ROOT}/{DIST_DIRECTORY}/2024-06-13/channel-rust-stable.toml），\
+                     当前位置不会被 rustup 代理读取"
+                ),
+            );
+        }
         let mut files = Vec::new();
-        collect_manifest_files(&dist_root, 4, &mut files);
+        collect_manifest_files(&dist_root, MANIFEST_SCAN_DEPTH, &mut files);
         files.sort();
         for file in files {
             let relative = storage_relative_path(&file, storage_root);

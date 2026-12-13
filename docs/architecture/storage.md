@@ -79,6 +79,7 @@ data/
 缓存目录前缀为 `rustup/dist-cache`；update 通道前缀为 `rustup/update-cache`。
 
 - 上游 channel manifest 落在 `rustup/dist-cache/dist/channel-rust-{channel}.toml` 与 `rustup/dist-cache/dist/{yyyy-mm-dd}/channel-rust-{channel}.toml`。
+- 代理的 dist 缓存键恒为 `dist/{rel}`，因此**只有 `rustup/dist-cache/dist/` 下的 manifest 才能被读取**。存储对账（`POST /api/local-scans/storage-reconcile`）只从该目录重建快照；放在 `rustup/dist-cache/` 其他层级（例如漏掉 `dist/` 的 `rustup/dist-cache/{yyyy-mm-dd}/channel-rust-{channel}.toml`）会被记为失败并提示规范路径，不会静默建出无法下载的快照。
 - 重写后的客户端 manifest 落在同目录的 `client-manifests/` 下，校验文件为 `{fileName}.sha256`，内容格式 `{sha256}  {fileName}\n`。
 - update 通道文件落在 `rustup/update-cache/{path}`，与上游相对路径一致。
 - 同步任务开启 `includeRustup` 时，预缓存 update-root 目录结构：`rustup/update-cache/release-stable.toml`、`rustup/update-cache/archive/{rustup-version}/{triple}/rustup-init[.exe]` 与其 `.sha256`、`rustup/update-cache/dist/{triple}/rustup-init[.exe]` 与其 `.sha256`。这四类文件同时登记 artifact（`kind = 2`、`source = 3`），避免被孤儿回收。

@@ -10,6 +10,11 @@ use rsp_common::{AppError, ErrorCode};
 
 /// dist 缓存根目录（相对存储根）。
 pub const DIST_CACHE_ROOT: &str = "rustup/dist-cache";
+/// dist 文件在缓存根下的目录名。
+///
+/// 上游 dist 请求路径都带 `dist/` 前缀，因此缓存键恒为 `dist/{rel}`；
+/// 落盘文件必须放在 `rustup/dist-cache/dist/` 下才能被代理命中。
+pub const DIST_DIRECTORY: &str = "dist";
 /// update 缓存根目录（相对存储根）。
 pub const UPDATE_CACHE_ROOT: &str = "rustup/update-cache";
 /// 客户端重写 manifest 的目录名。

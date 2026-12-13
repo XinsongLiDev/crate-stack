@@ -517,19 +517,69 @@ async fn load_package_file_index(
     Ok(grouped)
 }
 
-/// 递归收集 manifest 文件，限制遍历深度。
+/// manifest 扫描深度：`dist/channel-rust-{channel}.toml` 为 1 层，
+/// `dist/{yyyy-mm-dd}/channel-rust-{channel}.toml` 为 2 层，留 1 层余量。
+pub(super) const MANIFEST_SCAN_DEPTH: usize = 3;
+
+/// 判断是否为 channel manifest 文件（`channel-rust-*.toml`）。
+///
+/// `client-manifests/` 下是代理重写后的派生副本，不参与元数据重建。
+pub(super) fn is_channel_manifest_file(path: &Path) -> bool {
+    if path
+        .components()
+        .any(|component| component.as_os_str() == CLIENT_MANIFEST_DIRECTORY)
+    {
+        return false;
+    }
+    let name = path
+        .file_name()
+        .and_then(|value| value.to_str())
+        .unwrap_or_default();
+    name.starts_with("channel-rust-") && name.ends_with(".toml")
+}
+
+/// 收集规范布局（`rustup/dist-cache/dist/`）下的 manifest 文件。
+///
+/// 代理的缓存键恒为 `dist/{rel}`，因此只有位于 `dist/` 下的 manifest 才能被读取；
+/// 其他层级的 manifest 交由 [`collect_misplaced_manifest_files`] 单独报告。
 pub(super) fn collect_manifest_files(directory: &Path, depth: usize, files: &mut Vec<PathBuf>) {
     if depth == 0 {
         return;
     }
+    let dist_directory = directory.join(DIST_DIRECTORY);
+    if !dist_directory.is_dir() {
+        return;
+    }
     let mut candidates = Vec::new();
-    collect_files_with_depth(directory, depth, &mut candidates);
+    collect_files_with_depth(&dist_directory, depth, &mut candidates);
+    files.extend(
+        candidates
+            .into_iter()
+            .filter(|path| is_channel_manifest_file(path)),
+    );
+}
+
+/// 收集放错层级的 manifest 文件（不在 `dist/` 子目录下）。
+///
+/// 这类文件即使能建出快照，代理也读不到，必须显式报告而不是静默忽略。
+pub(super) fn collect_misplaced_manifest_files(
+    dist_root: &Path,
+    depth: usize,
+    files: &mut Vec<PathBuf>,
+) {
+    if depth == 0 {
+        return;
+    }
+    let mut candidates = Vec::new();
+    collect_files_with_depth(dist_root, depth, &mut candidates);
     files.extend(candidates.into_iter().filter(|path| {
-        let name = path
-            .file_name()
-            .and_then(|value| value.to_str())
-            .unwrap_or_default();
-        name.starts_with("channel-rust-") && name.ends_with(".toml")
+        if !is_channel_manifest_file(path) {
+            return false;
+        }
+        match path.strip_prefix(dist_root) {
+            Ok(relative) => !relative.starts_with(DIST_DIRECTORY),
+            Err(_) => true,
+        }
     }));
 }
 
@@ -592,7 +642,7 @@ pub(super) async fn resolve_rolling_channel_versions(
         return Ok(Vec::new());
     }
     let mut files = Vec::new();
-    collect_manifest_files(&dist_root, 4, &mut files);
+    collect_manifest_files(&dist_root, MANIFEST_SCAN_DEPTH, &mut files);
     files.sort();
     let mut resolved: Vec<(String, String)> = Vec::new();
     for file in files {
