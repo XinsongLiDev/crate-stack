@@ -58,8 +58,13 @@ impl RustupSyncTaskService {
             let endpoint = ProxySnapshot::from_model(proxy).to_endpoint();
             let attempts = endpoint.retry_attempts();
             for attempt in 1..=attempts {
+                // 每轮都重新读取文件行：上一轮写入的 accept_ranges / etag / last_modified
+                // 是断点续传的前提，沿用内存里的旧快照会让重试永远从头下载。
+                let Some(current) = self.find_file_task(file.id).await else {
+                    return Err(AppError::new(ErrorCode::RustupSyncTaskRunInvalidated));
+                };
                 match self
-                    .download_via_proxy(&endpoint, &request_path, file, task, &temp, run_token)
+                    .download_via_proxy(&endpoint, &request_path, &current, task, &temp, run_token)
                     .await
                 {
                     Ok(stored) => {
@@ -69,7 +74,7 @@ impl RustupSyncTaskService {
                             .await?;
                         return self
                             .mark_file_success(
-                                file,
+                                &current,
                                 task,
                                 stored,
                                 false,
@@ -122,7 +127,11 @@ impl RustupSyncTaskService {
             .await
             .map(|meta| meta.len())
             .unwrap_or(0);
-        let resume = existing > 0 && file.accept_ranges.unwrap_or(false);
+        // 已有字节达到或超过期望长度时不能再发 Range：要么文件已完整（只需重新校验），
+        // 要么上一轮写坏了，上游会回 416 让这个文件永久卡住。这两种情况都从头重下。
+        let expected = file.expected_size_bytes.max(0) as u64;
+        let resumable = existing > 0 && (expected == 0 || existing < expected);
+        let resume = resumable && file.accept_ranges.unwrap_or(false);
         let mut request = client.get(&url);
         if resume {
             request = request.header("Range", format!("bytes={existing}-"));
@@ -148,11 +157,31 @@ impl RustupSyncTaskService {
         if partial && !resume {
             return Err(AppError::new(ErrorCode::RustupSyncInvalidContentRange));
         }
-        let append = partial && resume;
+        // 只有上游确实从本地已有长度处继续时才能追加写，否则必须整份重下。
+        let append = if partial && resume {
+            if content_range_start(&response)? != existing {
+                return Err(AppError::new(ErrorCode::RustupSyncInvalidContentRange));
+            }
+            true
+        } else {
+            false
+        };
         self.update_range_metadata(file.id, &response, run_token)
             .await?;
-        let mut hasher = Sha256::new();
-        let mut written = if append { existing } else { 0 };
+        // 续传时前缀字节不在本次响应里，必须重新读一遍临时文件才能算出整体摘要，
+        // 否则校验必然失败并把已经下载好的部分删掉，大文件会永远重来。
+        let (mut hasher, prefix_len) = if append {
+            let prefix_path = temp_path.to_path_buf();
+            tokio::task::spawn_blocking(move || prefix_hasher(&prefix_path))
+                .await
+                .map_err(|error| AppError::new(ErrorCode::InternalError).with_source(error))??
+        } else {
+            (Sha256::new(), 0)
+        };
+        if prefix_len != if append { existing } else { 0 } {
+            return Err(AppError::new(ErrorCode::RustupSyncInvalidContentRange));
+        }
+        let mut written = prefix_len;
         if !append {
             tokio::fs::File::create(temp_path).await.map_err(io_error)?;
         }
@@ -165,6 +194,10 @@ impl RustupSyncTaskService {
         let mut stream = response.bytes_stream();
         let mut last_progress_bytes = written;
         let mut last_progress_at = std::time::Instant::now();
+        let started = std::time::Instant::now();
+        let total_timeout = endpoint
+            .download_total_timeout()
+            .map(|millis| Duration::from_millis(millis as u64));
         while let Some(chunk) = stream.next().await {
             let chunk = chunk.map_err(|error| {
                 AppError::with_message(
@@ -173,6 +206,14 @@ impl RustupSyncTaskService {
                 )
                 .with_source(error)
             })?;
+            if let Some(limit) = total_timeout
+                && started.elapsed() >= limit
+            {
+                return Err(AppError::with_message(
+                    ErrorCode::RustupSyncUpstreamError,
+                    format!("下载超过总时长上限: {} 毫秒", limit.as_millis()),
+                ));
+            }
             if !chunk.is_empty() {
                 hasher.update(&chunk);
                 handle.write_all(&chunk).await.map_err(io_error)?;
@@ -196,7 +237,7 @@ impl RustupSyncTaskService {
                 .await?;
         }
         let sha256 = hex::encode(hasher.finalize());
-        verify_temp_file(temp_path, file, written, &sha256).await?;
+        verify_temp_file(file, written, &sha256).await?;
         StoredObject::new(&temp.relative, written, sha256)
     }
 

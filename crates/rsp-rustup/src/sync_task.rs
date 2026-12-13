@@ -127,6 +127,9 @@ const PROGRESS_UPDATE_INTERVAL: Duration = Duration::from_secs(1);
 /// 文件行批量插入的分块大小，避免单条 SQL 绑定参数超过数据库上限。
 const FILE_INSERT_CHUNK: usize = 500;
 
+/// 续传前重算前缀摘要时的读取缓冲，1 MiB 与 `rsp-infra` 的摘要实现保持一致。
+const PREFIX_HASH_BUFFER_SIZE: usize = 1024 * 1024;
+
 /// 进程内下载并发信号量。
 static DOWNLOAD_SEMAPHORE: OnceLock<Arc<tokio::sync::Semaphore>> = OnceLock::new();
 
@@ -763,12 +766,17 @@ fn truncate(message: &str, max_len: usize) -> String {
     message.chars().take(max_len).collect()
 }
 
+/// 把错误压成一行可落库的说明。
+///
+/// 文件任务行没有 requestId 可追溯，所以稳定错误码必须写进文本，
+/// 否则前端只看到一句中文，排查时无法区分是校验失败还是上游异常。
 fn describe_error(error: &AppError) -> String {
-    let message = error.message();
+    let code = error.code().as_code();
+    let message = error.message().trim();
     if message.is_empty() {
-        error.code().as_code().to_string()
+        code.to_string()
     } else {
-        message.to_owned()
+        format!("{code}: {message}")
     }
 }
 
@@ -864,9 +872,14 @@ fn header_text(
 }
 
 fn build_client(endpoint: &EffectiveProxyEndpoint) -> Result<reqwest::Client, AppError> {
+    // 不能用 ClientBuilder::timeout：它覆盖整个请求（含响应体），
+    // 拿它当「响应超时」会让上百 MB 的工具链包在传输中途被直接掐断。
+    // 这里改用读取空闲超时，整体时长由下载循环自行控制。
     let mut builder = reqwest::Client::builder()
         .connect_timeout(Duration::from_millis(endpoint.connect_timeout() as u64))
-        .timeout(Duration::from_millis(endpoint.response_timeout() as u64))
+        .read_timeout(Duration::from_millis(
+            endpoint.download_idle_timeout() as u64
+        ))
         .redirect(reqwest::redirect::Policy::limited(
             endpoint.max_redirects() as usize
         ))
@@ -874,14 +887,16 @@ fn build_client(endpoint: &EffectiveProxyEndpoint) -> Result<reqwest::Client, Ap
     if let Some(agent) = endpoint
         .user_agent
         .as_deref()
-        .filter(|value| !value.trim().is_empty())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
     {
         builder = builder.user_agent(agent);
     }
     if let Some(proxy) = endpoint
         .http_proxy_url
         .as_deref()
-        .filter(|value| !value.trim().is_empty())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
     {
         let proxy = reqwest::Proxy::all(proxy).map_err(|error| {
             AppError::with_message(ErrorCode::ProxyHttpUrlInvalid, "HTTP 代理地址不合法")
@@ -934,21 +949,81 @@ async fn local_cached_object(
 }
 
 async fn verify_temp_file(
-    path: &Path,
     file: &rustup_sync_task_file::Model,
     size: u64,
     sha256: &str,
 ) -> Result<(), AppError> {
+    // 校验失败时保留临时文件：它是下一次尝试断点续传的起点。
+    // 内容确实损坏时，续传后的整体摘要仍会失败，不会把坏数据当成好文件。
     if file.expected_size_bytes > 0 && size != file.expected_size_bytes as u64 {
         return Err(AppError::new(ErrorCode::RustupSyncFileSizeMismatch));
     }
     if let Some(expected) = file.expected_sha256.as_deref()
         && crate::digest::normalize_sha256(Some(expected)) != Some(sha256.to_owned())
     {
-        let _ = tokio::fs::remove_file(path).await;
         return Err(AppError::new(ErrorCode::RustupSyncFileSha256Mismatch));
     }
     Ok(())
+}
+
+/// 解析 `Content-Range: bytes <start>-<end>/<total>`，返回起始偏移与总长度。
+fn parse_content_range(value: &str) -> Option<(u64, Option<u64>)> {
+    let rest = value.trim().strip_prefix("bytes")?.trim_start();
+    let (range, total) = rest.split_once('/')?;
+    let (start, _) = range.split_once('-')?;
+    let start = start.trim().parse::<u64>().ok()?;
+    let total = match total.trim() {
+        "*" => None,
+        other => Some(other.parse::<u64>().ok()?),
+    };
+    Some((start, total))
+}
+
+/// 取出 206 响应的起始偏移；缺失或格式非法时返回 `RustupSyncInvalidContentRange`。
+fn content_range_start(response: &reqwest::Response) -> Result<u64, AppError> {
+    let value = response
+        .headers()
+        .get(reqwest::header::CONTENT_RANGE)
+        .and_then(|value| value.to_str().ok())
+        .ok_or_else(|| AppError::new(ErrorCode::RustupSyncInvalidContentRange))?;
+    let (start, _) = parse_content_range(value)
+        .ok_or_else(|| AppError::new(ErrorCode::RustupSyncInvalidContentRange))?;
+    Ok(start)
+}
+
+/// 对临时文件已有内容重算摘要，返回摘要与读取到的字节数。
+fn prefix_hasher(path: &Path) -> Result<(Sha256, u64), AppError> {
+    use std::io::Read;
+    let mut file = std::fs::File::open(path).map_err(io_error)?;
+    let mut hasher = Sha256::new();
+    let mut buffer = vec![0u8; PREFIX_HASH_BUFFER_SIZE];
+    let mut total = 0u64;
+    loop {
+        let read = file.read(&mut buffer).map_err(io_error)?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+        total += read as u64;
+    }
+    Ok((hasher, total))
+}
+
+#[cfg(test)]
+mod content_range_tests {
+    use super::parse_content_range;
+
+    #[test]
+    fn content_range_is_parsed() {
+        assert_eq!(
+            parse_content_range("bytes 1024-2047/4096"),
+            Some((1024, Some(4096)))
+        );
+        assert_eq!(parse_content_range("bytes 0-0/*"), Some((0, None)));
+        assert_eq!(parse_content_range("bytes=0-99/100"), None);
+        assert_eq!(parse_content_range("items 0-99/100"), None);
+        assert_eq!(parse_content_range(""), None);
+    }
 }
 
 #[cfg(test)]
