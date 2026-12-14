@@ -53,6 +53,10 @@ pub struct ProxyCacheCleanupReport {
     pub orphan_files: usize,
     /// 清理的临时文件数。
     pub temporary_files: usize,
+    /// 因人工裁剪删除的条目数。
+    pub manual_entries: usize,
+    /// 人工裁剪时因仍被引用而保留的条目数。
+    pub retained_entries: usize,
     /// 释放的字节数。
     pub bytes_freed: u64,
 }
@@ -60,7 +64,7 @@ pub struct ProxyCacheCleanupReport {
 impl ProxyCacheCleanupReport {
     /// 累计删除的条目数。
     pub fn deleted_entries(&self) -> usize {
-        self.expired_entries + self.capacity_entries
+        self.expired_entries + self.capacity_entries + self.manual_entries
     }
 
     /// 是否发生了任何清理动作。
@@ -119,6 +123,38 @@ impl ProxyCacheCleanupService {
                 temporary = report.temporary_files,
                 bytes = report.bytes_freed,
                 "代理缓存清理完成"
+            );
+        }
+        Ok(report)
+    }
+
+    /// 按显式选中的缓存条目裁剪文件与元数据。
+    ///
+    /// 与自动清理共用同一条安全判据：正在下载的路径、rustup 引导目录、
+    /// 以及仍被领域表引用的文件都会被保留并计入 retained_entries，
+    /// 调用方据此提示用户「先解除引用再裁剪」。
+    pub async fn trim_entries(
+        &self,
+        entries: &[proxy_cache_entry::Model],
+    ) -> Result<ProxyCacheCleanupReport, AppError> {
+        let referenced = self.referenced_paths(entries).await;
+        let mut report = ProxyCacheCleanupReport::default();
+        for entry in entries {
+            if self
+                .delete_entry_if_safe(entry, &referenced, "manual", &mut report)
+                .await
+            {
+                report.manual_entries += 1;
+            } else {
+                report.retained_entries += 1;
+            }
+        }
+        if report.manual_entries > 0 || report.retained_entries > 0 {
+            tracing::info!(
+                deleted = report.manual_entries,
+                retained = report.retained_entries,
+                bytes = report.bytes_freed,
+                "rustup 缓存裁剪完成"
             );
         }
         Ok(report)
@@ -481,9 +517,11 @@ mod tests {
             capacity_entries: 3,
             orphan_files: 1,
             temporary_files: 0,
+            manual_entries: 4,
+            retained_entries: 0,
             bytes_freed: 42,
         };
-        assert_eq!(report.deleted_entries(), 5);
+        assert_eq!(report.deleted_entries(), 9);
         assert!(!report.is_empty());
         assert!(ProxyCacheCleanupReport::default().is_empty());
     }

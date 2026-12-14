@@ -119,6 +119,7 @@ pub fn build_routes(state: Arc<AppState>) -> Router {
         routes::proxy::routes(),
         routes::repository::routes(),
         routes::rustup::routes(),
+        routes::rustup_cache::routes(),
         routes::rustup_catalog::routes(),
         routes::rustup_channel::routes(),
         routes::rustup_export_task::routes(),

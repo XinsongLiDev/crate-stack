@@ -1,6 +1,7 @@
 //! rustup 域：dist / update 镜像、快照与同步任务。
 
 pub mod bundle;
+pub mod cache_service;
 pub mod catalog_service;
 pub mod channel;
 pub mod channel_service;
@@ -9,6 +10,7 @@ pub mod digest;
 pub mod export_task;
 pub mod local_scan;
 pub mod manifest;
+pub mod metadata_check;
 pub mod path;
 pub mod platform;
 pub mod proxy;
@@ -19,6 +21,11 @@ pub mod snapshot_sync;
 pub mod sync_task;
 pub mod update_root;
 
+pub use cache_service::{
+    CACHE_DEFAULT_PAGE_SIZE, CACHE_MAX_PAGE_SIZE, CACHE_TRIM_MAX_ENTRIES, RustupCacheEntryView,
+    RustupCachePageView, RustupCacheQuery, RustupCacheService, RustupCacheSummaryView,
+    TrimRustupCacheRequest, TrimRustupCacheView,
+};
 pub use catalog_service::{
     PLATFORMS_SOURCE_BUILTIN, PLATFORMS_SOURCE_MATRIX, RustupCatalogService, RustupCatalogView,
     RustupGroupView,
@@ -41,6 +48,10 @@ pub use local_scan::RustupLocalScanService;
 pub use manifest::{
     KIND_COMPONENT, KIND_EXTENSION, KIND_PACKAGE, RustupExpectedFile, RustupManifest,
     RustupManifestFile, RustupManifestIntegrityResolver, RustupManifestMatrixEntry, parse_manifest,
+};
+pub use metadata_check::{
+    RustupMetadataCheckItemView, RustupMetadataCheckRequest, RustupMetadataCheckService,
+    RustupMetadataCheckView,
 };
 pub use path::{
     CLIENT_MANIFEST_DIRECTORY, DIST_CACHE_ROOT, DIST_DIRECTORY, ManifestIdentity, ROLLING_CHANNELS,

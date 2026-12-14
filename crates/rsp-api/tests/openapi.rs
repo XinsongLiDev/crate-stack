@@ -24,7 +24,20 @@ async fn openapi_document_exposes_all_paths() {
     let paths = body["paths"].as_object().expect("paths 必须是对象");
     // 数量与 docs/protocols/api.md「OpenAPI 文档与 Swagger UI」节的声明一致；
     // 新增或删除端点时必须同步该文档与本断言。
-    assert_eq!(paths.len(), 120, "路径数量与文档不一致：{}", paths.len());
+    assert_eq!(paths.len(), 123, "路径数量与文档不一致：{}", paths.len());
+    let operations: usize = paths
+        .values()
+        .map(|item| {
+            item.as_object()
+                .map(|map| {
+                    map.keys()
+                        .filter(|key| key.as_str() != "parameters")
+                        .count()
+                })
+                .unwrap_or(0)
+        })
+        .sum();
+    assert_eq!(operations, 153, "操作数量与文档不一致：{operations}");
     for expected in [
         "/api/health",
         "/api/admin/session",
@@ -52,6 +65,9 @@ async fn openapi_document_exposes_all_paths() {
         "/api/system/storage",
         "/api/rustup/catalog",
         "/api/rustup/catalog/client-config",
+        "/api/rustup/metadata-check",
+        "/api/rustup/cache",
+        "/api/rustup/cache/trim",
         "/api/system/logs",
         "/api/system/logs/{file_name}",
     ] {
@@ -60,11 +76,11 @@ async fn openapi_document_exposes_all_paths() {
     let schemas = body["components"]["schemas"]
         .as_object()
         .expect("components.schemas 必须是对象");
-    // 与 docs/protocols/api.md 声明的 81 个组件 schema 一致：
-    // 59 个对外视图 + 22 个被视图引用的嵌套结构。
+    // 与 docs/protocols/api.md 声明的 87 个组件 schema 一致：
+    // 64 个对外视图 + 23 个被视图引用的嵌套结构。
     assert_eq!(
         schemas.len(),
-        81,
+        87,
         "schema 数量与文档不一致：{}",
         schemas.len()
     );
@@ -73,6 +89,9 @@ async fn openapi_document_exposes_all_paths() {
     assert!(schemas.contains_key("RustupSyncTaskView"));
     assert!(schemas.contains_key("RustupExportPrecheck"));
     assert!(schemas.contains_key("RustupCatalogView"));
+    assert!(schemas.contains_key("RustupMetadataCheckView"));
+    assert!(schemas.contains_key("RustupCachePageView"));
+    assert!(schemas.contains_key("TrimRustupCacheView"));
     assert!(schemas.contains_key("RustupPlatformView"));
     assert!(schemas.contains_key("RustupSyncTaskFileCountsView"));
     assert!(schemas.contains_key("WebhookEndpointView"));

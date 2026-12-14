@@ -41,8 +41,8 @@ DTO 重构不会静默改变文档」。
 本身就是对外契约声明，再抄一份不产生额外约束，只产生额外维护成本。
 
 **现决策**：被文档引用的 DTO 一律 `#[derive(ToSchema)]`，`crates/rsp-api/src/openapi/schema/mod.rs`
-只用 `schema_from::<T>()` 注册，嵌套类型由 `T::schemas()` 递归收集。当前组件数 80
-（58 个对外视图 + 22 个被引用的嵌套结构）。「独立成层」的诉求改由测试承担：
+只用 `register::<T>()`（内部 `schema_from::<T>()`）注册，嵌套类型由 `T::schemas()` 递归收集。当前组件数 87
+（64 个对外视图 + 23 个被引用的嵌套结构）。「独立成层」的诉求改由测试承担：
 `openapi_schemas_are_reachable_from_paths` 保证注册的组件都被引用，
 `openapi_document_exposes_all_paths` 固定路径数与组件数，任何契约变更都会显式失败。
 

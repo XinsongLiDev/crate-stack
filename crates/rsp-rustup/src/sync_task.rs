@@ -366,27 +366,27 @@ pub struct RustupSyncTaskControlView {
 
 /// 代理快照行。
 #[derive(Debug, Clone)]
-struct ProxySnapshot {
-    proxy_repository_id: Option<i64>,
-    proxy_code: Option<String>,
-    priority: i32,
-    rustup_dist_url: String,
-    connect_timeout_ms: Option<i32>,
-    read_timeout_ms: Option<i32>,
-    response_timeout_ms: Option<i32>,
-    download_idle_timeout_ms: Option<i32>,
-    download_total_timeout_ms: Option<i32>,
-    retry_count: Option<i32>,
-    retry_backoff_ms: Option<i32>,
-    max_redirects: Option<i32>,
-    max_concurrent_downloads: Option<i32>,
-    http_proxy_url: Option<String>,
-    tls_verify: Option<bool>,
-    user_agent: Option<String>,
+pub(crate) struct ProxySnapshot {
+    pub(crate) proxy_repository_id: Option<i64>,
+    pub(crate) proxy_code: Option<String>,
+    pub(crate) priority: i32,
+    pub(crate) rustup_dist_url: String,
+    pub(crate) connect_timeout_ms: Option<i32>,
+    pub(crate) read_timeout_ms: Option<i32>,
+    pub(crate) response_timeout_ms: Option<i32>,
+    pub(crate) download_idle_timeout_ms: Option<i32>,
+    pub(crate) download_total_timeout_ms: Option<i32>,
+    pub(crate) retry_count: Option<i32>,
+    pub(crate) retry_backoff_ms: Option<i32>,
+    pub(crate) max_redirects: Option<i32>,
+    pub(crate) max_concurrent_downloads: Option<i32>,
+    pub(crate) http_proxy_url: Option<String>,
+    pub(crate) tls_verify: Option<bool>,
+    pub(crate) user_agent: Option<String>,
 }
 
 impl ProxySnapshot {
-    fn from_endpoint(endpoint: &EffectiveProxyEndpoint) -> Option<Self> {
+    pub(crate) fn from_endpoint(endpoint: &EffectiveProxyEndpoint) -> Option<Self> {
         let root = endpoint.root()?.to_owned();
         Some(Self {
             proxy_repository_id: endpoint.proxy_repository_id,
@@ -408,7 +408,7 @@ impl ProxySnapshot {
         })
     }
 
-    fn to_endpoint(&self) -> EffectiveProxyEndpoint {
+    pub(crate) fn to_endpoint(&self) -> EffectiveProxyEndpoint {
         EffectiveProxyEndpoint {
             repository_code: DEFAULT_RUSTUP_REPOSITORY_CODE.to_owned(),
             proxy_repository_id: self.proxy_repository_id,
@@ -580,7 +580,7 @@ impl FileCounters {
     }
 }
 
-fn resolve_proxy_selection_mode(code: Option<i32>) -> Result<i32, AppError> {
+pub(crate) fn resolve_proxy_selection_mode(code: Option<i32>) -> Result<i32, AppError> {
     match code {
         None => Ok(PROXY_SELECTION_AUTO),
         Some(PROXY_SELECTION_AUTO) => Ok(PROXY_SELECTION_AUTO),
@@ -770,7 +770,7 @@ fn truncate(message: &str, max_len: usize) -> String {
 ///
 /// 文件任务行没有 requestId 可追溯，所以稳定错误码必须写进文本，
 /// 否则前端只看到一句中文，排查时无法区分是校验失败还是上游异常。
-fn describe_error(error: &AppError) -> String {
+pub(crate) fn describe_error(error: &AppError) -> String {
     let code = error.code().as_code();
     let message = error.message().trim();
     if message.is_empty() {

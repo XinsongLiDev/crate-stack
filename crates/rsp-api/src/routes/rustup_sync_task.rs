@@ -8,7 +8,8 @@ use axum::routing::{get, post};
 use rsp_common::{ApiResult, PageResult};
 use rsp_platform::environment::EnvironmentService;
 use rsp_rustup::{
-    CreateRustupSyncTaskRequest, RustupSyncTaskControlView, RustupSyncTaskFileView,
+    CreateRustupSyncTaskRequest, RustupMetadataCheckRequest, RustupMetadataCheckService,
+    RustupMetadataCheckView, RustupSyncTaskControlView, RustupSyncTaskFileView,
     RustupSyncTaskLiveView, RustupSyncTaskView,
 };
 use serde::Deserialize;
@@ -41,7 +42,32 @@ pub fn routes() -> DocumentedRoutes {
         &[],
     );
 
+    let metadata_check = obj(
+        &[
+            ("channel", string()),
+            ("version", string()),
+            ("proxySelectionMode", integer()),
+            ("proxyRepositoryIds", array(int64())),
+        ],
+        &[],
+    );
+
     DocumentedRoutes::new()
+        .documented(
+            "/api/rustup/metadata-check",
+            post(check_metadata),
+            vec![op(
+                HttpMethod::Post,
+                "checkRustupMetadata",
+                "rustup 同步",
+                "预检代理元数据",
+                "在创建任务前逐个代理拉取 manifest，返回每个代理的可用性、耗时与解析结果；\
+                 只读上游，不写缓存、不改快照。",
+                vec![],
+                Some(json_body(metadata_check, false)),
+                with_ok(ok(Some(reference("RustupMetadataCheckView")))),
+            )],
+        )
         .documented(
             "/api/rustup/sync-tasks",
             post(create_task).get(list_tasks),
@@ -253,6 +279,24 @@ pub struct TaskLiveQuery {
 pub struct TaskDeleteQuery {
     /// 是否强制删除。
     pub force: Option<bool>,
+}
+
+async fn check_metadata(
+    State(state): State<Arc<AppState>>,
+    body: Option<Json<RustupMetadataCheckRequest>>,
+) -> Result<Json<ApiResult<RustupMetadataCheckView>>, ApiError> {
+    ensure_online(&state).await?;
+    let service = RustupMetadataCheckService::new(
+        state.require_database()?.clone(),
+        state.config().clone(),
+        state.storage().clone(),
+    );
+    let request = body.map(|Json(request)| request).unwrap_or_default();
+    let view = service.check(&request).await?;
+    Ok(Json(ApiResult::ok(
+        view,
+        current_request_id().into_string(),
+    )))
 }
 
 async fn create_task(
