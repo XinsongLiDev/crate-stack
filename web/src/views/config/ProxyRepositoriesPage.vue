@@ -227,7 +227,7 @@
             <el-form-item :label="t('config.proxyRepos.maxRedirects')"><el-input-number v-model="form.maxRedirects" :min="0" :max="100" controls-position="right" class="w-full" /></el-form-item>
           </el-col>
           <el-col :span="8">
-            <el-form-item :label="t('config.proxyRepos.retryCount')"><el-input-number v-model="form.retryCount" :min="0" :max="20" controls-position="right" class="w-full" /></el-form-item>
+            <el-form-item :label="t('config.proxyRepos.retryCount')"><el-input-number v-model="form.retryCount" :min="0" :max="10" controls-position="right" class="w-full" /></el-form-item>
           </el-col>
           <el-col :span="8">
             <el-form-item :label="t('config.proxyRepos.retryBackoff')"><el-input-number v-model="form.retryBackoffMs" :min="0" :max="60000" controls-position="right" class="w-full" /></el-form-item>
@@ -357,7 +357,7 @@ const form = reactive<CreateProxyRepositoryRequest>({
   responseTimeoutMs: 30000,
   downloadIdleTimeoutMs: 60000,
   downloadTotalTimeoutMs: 1800000,
-  retryCount: 2,
+  retryCount: 3,
   retryBackoffMs: 500,
   maxRedirects: 5,
   maxConcurrentDownloads: 4,
