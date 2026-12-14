@@ -367,6 +367,40 @@ export interface CreateRustupExportTaskRequest {
   maxVolumeSizeBytes?: number;
 }
 
+/** rustup 元数据预检请求。 */
+export interface RustupMetadataCheckRequest {
+  channel?: string;
+  version?: string;
+  proxySelectionMode?: number;
+  proxyRepositoryIds?: number[];
+}
+
+/** 单个代理的元数据预检结果。 */
+export interface RustupMetadataCheckItem {
+  proxyRepositoryId: number | null;
+  proxyCode: string | null;
+  upstreamRoot: string | null;
+  manifestUrl: string | null;
+  success: boolean;
+  statusCode: number | null;
+  elapsedMillis: number;
+  version: string | null;
+  releaseDate: string | null;
+  fileCount: number;
+  matrixEntryCount: number;
+  message: string | null;
+}
+
+/** rustup 元数据预检结果。 */
+export interface RustupMetadataCheckResponse {
+  requestedVersion: string;
+  manifestPath: string;
+  proxySelectionMode: number;
+  anySuccess: boolean;
+  items: RustupMetadataCheckItem[];
+  serverTime: string;
+}
+
 /** Rustup 同步任务请求。 */
 export interface CreateRustupSyncRequest {
   channel?: string;

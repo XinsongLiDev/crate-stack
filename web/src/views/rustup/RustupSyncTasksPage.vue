@@ -220,6 +220,51 @@
           </el-select>
         </el-form-item>
       </el-form>
+
+      <div class="section-bar mt-3">
+        <div class="section-text">
+          <h4>{{ t('rustup.sync.precheckTitle') }}</h4>
+          <p>{{ t('rustup.sync.precheckHint') }}</p>
+        </div>
+        <div class="toolbar-actions">
+          <el-button :loading="prechecking" :icon="'Connection'" @click="runPrecheck">{{ t('rustup.sync.precheckAction') }}</el-button>
+        </div>
+      </div>
+      <el-alert
+        v-if="precheck"
+        class="result-block"
+        :type="precheck.anySuccess ? 'success' : 'error'"
+        :closable="false"
+        show-icon
+        :title="precheck.anySuccess ? t('rustup.sync.precheckPassed') : t('rustup.sync.precheckFailed')"
+        :description="t('rustup.sync.precheckSummary', { version: precheck.requestedVersion, path: precheck.manifestPath, count: precheck.items.length })"
+      />
+      <el-table v-if="precheck" class="result-block" :data="precheck.items" border stripe size="small">
+        <el-table-column :label="t('rustup.sync.precheckProxy')" min-width="160" show-overflow-tooltip>
+          <template #default="{ row }">{{ row.proxyCode || row.proxyRepositoryId || '-' }}</template>
+        </el-table-column>
+        <el-table-column :label="t('common.status')" width="90">
+          <template #default="{ row }">
+            <el-tag :type="row.success ? 'success' : 'danger'" effect="plain">{{ row.success ? t('common.yes') : t('common.no') }}</el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column :label="t('rustup.sync.precheckStatusCode')" width="90">
+          <template #default="{ row }">{{ row.statusCode ?? '-' }}</template>
+        </el-table-column>
+        <el-table-column :label="t('rustup.sync.precheckElapsed')" width="100">
+          <template #default="{ row }">{{ row.elapsedMillis }} ms</template>
+        </el-table-column>
+        <el-table-column :label="t('rustup.sync.precheckVersion')" width="120">
+          <template #default="{ row }">{{ row.version ?? '-' }}</template>
+        </el-table-column>
+        <el-table-column :label="t('rustup.sync.precheckFiles')" width="110">
+          <template #default="{ row }">{{ row.fileCount }} / {{ row.matrixEntryCount }}</template>
+        </el-table-column>
+        <el-table-column :label="t('rustup.sync.precheckMessage')" min-width="200" show-overflow-tooltip>
+          <template #default="{ row }">{{ row.message || '-' }}</template>
+        </el-table-column>
+      </el-table>
+
       <template #footer>
         <el-button @click="createVisible = false">{{ t('common.cancel') }}</el-button>
         <el-button type="primary" :loading="creating" @click="submitCreate">{{ t('common.create') }}</el-button>
@@ -236,6 +281,7 @@ import { useI18n } from 'vue-i18n';
 import PanelHeading from '@/components/PanelHeading.vue';
 import PlatformPicker from '@/components/PlatformPicker.vue';
 import {
+  checkRustupMetadata,
   controlRustupSyncTask,
   createRustupSyncTask,
   deleteRustupSyncTask,
@@ -261,6 +307,7 @@ import {
 import type {
   CreateRustupSyncRequest,
   ProxyRepositoryResponse,
+  RustupMetadataCheckResponse,
   RustupPlatformResponse,
   RustupSyncTaskLiveResponse,
   RustupSyncTaskResponse
@@ -314,6 +361,9 @@ const proxyLoading = ref(false);
 let proxyLoaded = false;
 /** 平台选择：Host 与 Target 共用同一份列表，提交时同时写入两个字段。 */
 const platformSelection = ref<string[]>([]);
+/** 元数据预检结果。 */
+const precheck = ref<RustupMetadataCheckResponse | null>(null);
+const prechecking = ref(false);
 const form = reactive<CreateRustupSyncRequest>({
   channel: 'stable',
   version: '',
@@ -435,6 +485,7 @@ async function remove(row: RustupSyncTaskResponse): Promise<void> {
 /** 打开新建对话框，按需加载版本目录、候选值目录与代理候选。 */
 async function openCreate(): Promise<void> {
   createVisible.value = true;
+  precheck.value = null;
   void loadCatalog();
   void loadProxyOptions();
   if (versionsLoaded || versionsLoading.value) {
@@ -507,6 +558,15 @@ watch(
     if (mode !== 2) {
       form.proxyRepositoryIds = [];
     }
+    precheck.value = null;
+  }
+);
+
+/** 预检结果对应一组固定的通道 / 版本 / 代理，任一项变化即视为过期。 */
+watch(
+  () => [form.channel, form.version, form.proxyRepositoryIds.join(',')],
+  () => {
+    precheck.value = null;
   }
 );
 
@@ -514,6 +574,29 @@ watch(
 function platformSummary(view: RustupSyncTaskLiveResponse): string {
   const merged = [...new Set([...(view.targetTriples ?? []), ...(view.hostTriples ?? [])])];
   return merged.length ? merged.join(', ') : '-';
+}
+
+/**
+ * 按当前表单的通道 / 版本与代理选择预检元数据。
+ *
+ * 只发探测请求，不写库；代理顺序与真实拉取一致，用来在正式建任务前确认平台可用。
+ */
+async function runPrecheck(): Promise<void> {
+  if (form.proxySelectionMode === 2 && (form.proxyRepositoryIds ?? []).length === 0) {
+    ElMessage.warning(t('rustup.sync.proxyRepositoriesRequired'));
+    return;
+  }
+  prechecking.value = true;
+  try {
+    precheck.value = await checkRustupMetadata({
+      channel: form.channel,
+      version: form.version || undefined,
+      proxySelectionMode: form.proxySelectionMode,
+      proxyRepositoryIds: form.proxySelectionMode === 2 ? form.proxyRepositoryIds : []
+    });
+  } finally {
+    prechecking.value = false;
+  }
 }
 
 /** 创建同步任务。 */

@@ -9,6 +9,8 @@ import type {
   RustupCatalogResponse,
   RustupChannelPointerResponse,
   RustupClientConfigResponse,
+  RustupMetadataCheckRequest,
+  RustupMetadataCheckResponse,
   RustupReleaseVersionResponse,
   RustupReleaseVersionSyncResponse,
   RustupSnapshotDeleteResponse,
@@ -144,6 +146,15 @@ export function controlRustupSyncTask(taskId: number, action: RustupSyncTaskActi
 /** 删除同步任务。 */
 export function deleteRustupSyncTask(taskId: number, force = false): Promise<void> {
   return del<void>(`/rustup/sync-tasks/${taskId}`, { force });
+}
+
+/**
+ * 拉取前预检元数据。
+ *
+ * 服务端按当前代理顺序逐个拉取 manifest 与 .sha256 并解析，单个代理失败不影响其余探测。
+ */
+export function checkRustupMetadata(payload: RustupMetadataCheckRequest): Promise<RustupMetadataCheckResponse> {
+  return post<RustupMetadataCheckResponse>('/rustup/metadata-check', payload);
 }
 
 /* -------------------------------------------------------------------------- */

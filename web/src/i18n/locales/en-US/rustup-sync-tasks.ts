@@ -53,5 +53,17 @@ export default {
   'rustup.sync.deleteTitle': 'Delete task',
   'rustup.sync.deleteConfirm': 'Delete sync task #{id}?',
   'rustup.sync.deleted': 'Deleted',
-  'rustup.sync.taskCreated': 'Sync task #{id} created'
+  'rustup.sync.taskCreated': 'Sync task #{id} created',
+  'rustup.sync.precheckTitle': 'Pre-check metadata before syncing',
+  'rustup.sync.precheckHint': 'Requests the manifest and .sha256 from every proxy in the current priority order and parses them, so you can confirm the platform and proxies work. It only probes and writes nothing; one failing proxy does not stop the rest.',
+  'rustup.sync.precheckAction': 'Pre-check metadata',
+  'rustup.sync.precheckPassed': 'At least one proxy works',
+  'rustup.sync.precheckFailed': 'No proxy works',
+  'rustup.sync.precheckSummary': 'Target {version} · {path} · {count} proxies probed',
+  'rustup.sync.precheckProxy': 'Proxy',
+  'rustup.sync.precheckStatusCode': 'Status',
+  'rustup.sync.precheckElapsed': 'Elapsed',
+  'rustup.sync.precheckVersion': 'Resolved version',
+  'rustup.sync.precheckFiles': 'Files / matrix',
+  'rustup.sync.precheckMessage': 'Message'
 };

@@ -53,5 +53,17 @@ export default {
   'rustup.sync.deleteTitle': '删除任务',
   'rustup.sync.deleteConfirm': '确认删除同步任务 #{id}？',
   'rustup.sync.deleted': '已删除',
-  'rustup.sync.taskCreated': '已创建同步任务 #{id}'
+  'rustup.sync.taskCreated': '已创建同步任务 #{id}',
+  'rustup.sync.precheckTitle': '拉取前预检元数据',
+  'rustup.sync.precheckHint': '按当前代理顺序逐个请求 manifest 与 .sha256 并解析，确认所选平台与代理可用；只探测不写库，失败不影响其余代理。',
+  'rustup.sync.precheckAction': '预检元数据',
+  'rustup.sync.precheckPassed': '至少一个代理可用',
+  'rustup.sync.precheckFailed': '所有代理均不可用',
+  'rustup.sync.precheckSummary': '目标 {version} · {path} · 探测 {count} 个代理',
+  'rustup.sync.precheckProxy': '代理',
+  'rustup.sync.precheckStatusCode': '状态码',
+  'rustup.sync.precheckElapsed': '耗时',
+  'rustup.sync.precheckVersion': '解析版本',
+  'rustup.sync.precheckFiles': '文件/矩阵',
+  'rustup.sync.precheckMessage': '说明'
 };
