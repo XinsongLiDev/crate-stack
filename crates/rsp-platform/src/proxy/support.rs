@@ -30,6 +30,12 @@ pub const DEFAULT_RETRY_BACKOFF_MS: i32 = 500;
 pub const DEFAULT_MAX_REDIRECTS: i32 = 10;
 /// 默认最大并发下载数。
 pub const DEFAULT_MAX_CONCURRENT_DOWNLOADS: i32 = 64;
+/// 默认 User-Agent。
+///
+/// 部分国内镜像（如 aliyun、cernet）对没有 User-Agent 的请求直接返回 403，
+/// 因此所有访问上游的客户端都必须显式带上它，而不是依赖 reqwest 的默认行为
+/// （reqwest 默认不发送 User-Agent）。
+pub const DEFAULT_USER_AGENT: &str = concat!("rsp-manager/", env!("CARGO_PKG_VERSION"));
 
 /// 超时字段上界。
 const TIMEOUT_MAX_MS: i32 = 3_600_000;
@@ -62,7 +68,9 @@ pub fn apply_network_defaults(fields: &mut ProxyFields) {
     fields.rustup_dist_url = normalize(fields.rustup_dist_url.as_deref());
     fields.rustup_update_url = normalize(fields.rustup_update_url.as_deref());
     fields.http_proxy_url = normalize(fields.http_proxy_url.as_deref());
-    fields.user_agent = normalize(fields.user_agent.as_deref());
+    fields.user_agent = Some(
+        normalize(fields.user_agent.as_deref()).unwrap_or_else(|| DEFAULT_USER_AGENT.to_owned()),
+    );
     fields.connect_timeout_ms = Some(
         fields
             .connect_timeout_ms
@@ -554,6 +562,30 @@ mod tests {
         };
         apply_network_defaults(&mut explicit);
         assert_eq!(explicit.retry_count, Some(0));
+    }
+
+    #[test]
+    fn network_defaults_fill_user_agent() {
+        // aliyun / cernet 等镜像对缺少 User-Agent 的请求返回 403，默认值必须非空。
+        assert!(DEFAULT_USER_AGENT.starts_with("rsp-manager/"));
+
+        let mut defaults = ProxyFields::default();
+        apply_network_defaults(&mut defaults);
+        assert_eq!(defaults.user_agent.as_deref(), Some(DEFAULT_USER_AGENT));
+
+        let mut blank = ProxyFields {
+            user_agent: Some("   ".to_owned()),
+            ..ProxyFields::default()
+        };
+        apply_network_defaults(&mut blank);
+        assert_eq!(blank.user_agent.as_deref(), Some(DEFAULT_USER_AGENT));
+
+        let mut explicit = ProxyFields {
+            user_agent: Some("custom-agent".to_owned()),
+            ..ProxyFields::default()
+        };
+        apply_network_defaults(&mut explicit);
+        assert_eq!(explicit.user_agent.as_deref(), Some("custom-agent"));
     }
 
     #[test]

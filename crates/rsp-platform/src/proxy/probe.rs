@@ -48,6 +48,7 @@ impl UpstreamProber {
     pub fn new() -> Result<Self, AppError> {
         let client = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::limited(10))
+            .user_agent(super::support::DEFAULT_USER_AGENT)
             .build()
             .map_err(|error| {
                 AppError::with_message(ErrorCode::InternalError, "构造探测客户端失败")

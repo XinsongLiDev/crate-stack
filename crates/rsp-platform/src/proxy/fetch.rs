@@ -641,11 +641,13 @@ impl ProxyFetcher {
                 endpoint.max_redirects() as usize
             ))
             .danger_accept_invalid_certs(!endpoint.tls_verify.unwrap_or(true));
-        if let Some(agent) = endpoint.user_agent.as_deref()
-            && !agent.trim().is_empty()
-        {
-            builder = builder.user_agent(agent.trim());
-        }
+        let agent = endpoint
+            .user_agent
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .unwrap_or(super::support::DEFAULT_USER_AGENT);
+        builder = builder.user_agent(agent);
         if let Some(proxy_url) = endpoint.http_proxy_url.as_deref()
             && !proxy_url.trim().is_empty()
         {

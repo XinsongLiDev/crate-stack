@@ -884,14 +884,14 @@ fn build_client(endpoint: &EffectiveProxyEndpoint) -> Result<reqwest::Client, Ap
             endpoint.max_redirects() as usize
         ))
         .danger_accept_invalid_certs(!endpoint.tls_verify.unwrap_or(true));
-    if let Some(agent) = endpoint
+    // 部分国内镜像对缺少 User-Agent 的请求直接返回 403，端点未配置时用默认值兜底。
+    let agent = endpoint
         .user_agent
         .as_deref()
         .map(str::trim)
         .filter(|value| !value.is_empty())
-    {
-        builder = builder.user_agent(agent);
-    }
+        .unwrap_or(rsp_platform::proxy::support::DEFAULT_USER_AGENT);
+    builder = builder.user_agent(agent);
     if let Some(proxy) = endpoint
         .http_proxy_url
         .as_deref()
