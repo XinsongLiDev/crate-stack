@@ -76,7 +76,6 @@ pub fn routes() -> DocumentedRoutes {
     let member = obj(
         &[
             ("proxyRepositoryId", int64()),
-            ("priority", integer()),
             ("failoverPolicy", string()),
             ("enabled", boolean()),
         ],
