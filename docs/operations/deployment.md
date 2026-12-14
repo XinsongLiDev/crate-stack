@@ -166,6 +166,14 @@ curl -s -b /tmp/rsp.cookie http://rsp.example.com/api/system/metrics \
 
 代理下载并发由 `proxy.concurrency` 控制：`cargo` / `rustup` 两个通道各自限额，缺省继承 `max`（默认 128）；单个代理仓库还受端点 `maxConcurrentDownloads` 约束。等待名额被取消时返回 `PROXY_FETCH_INTERRUPTED`。
 
+## rustup 拉取预检与缓存裁剪
+
+- 拉取前预检：`POST /api/rustup/metadata-check`，请求体 `{"channel": "stable", "proxySelectionMode": 1}` 或 `{"version": "1.79.0", "proxySelectionMode": 2, "proxyRepositoryIds": [3, 7]}`。服务端对每个候选代理拉取一次 `channel-rust-<channel>.toml`（或指定版本 manifest）并解析，逐条返回 `success`、`statusCode`、`elapsedMillis`、`version`、`fileCount`、`matrixEntryCount`、`message`；任一代理成功即 `anySuccess = true`，单个代理失败不中断其余探测。预检只读上游、不落快照，可反复执行。
+- 代理顺序即时生效：`ProxyService::effective_endpoints` 每次按 `priority ASC, id ASC` 查库且无进程级缓存，前端在「仓库与成员」调整成员顺序后，下一个新建任务与下一次预检立即按新顺序拉取；已建任务在创建时把顺序快照进 `rustup_sync_task_proxy`，改序不回溯历史任务。
+- 重试语义：每个代理内部按端点 `retryCount`（默认 3）重试，即单代理最多 `retryCount + 1 = 4` 次尝试；跨代理由文件下载循环按快照顺序依次切换，全部失败才判定该文件失败并保留 `.part` 供下次续传。
+- 缓存查看与裁剪：`GET /api/rustup/cache` 分页列出 `proxy_cache_entry` 中 rustup 三个命名空间（`4` dist、`5` update、`6` manifest）的条目，返回 `summary.totalEntries` / `summary.totalBytes`；`POST /api/rustup/cache/trim` 支持 `entryIds` 精确删除（单次上限 500 条）或按 `proxyRepositoryId` / `namespace` / `before` 批量裁剪，`dryRun = true` 只统计不删除。仍被快照引用、正在下载（`active_paths`）或位于 `rustup/update-cache/dist/**` 引导目录的文件一律保留，结果体现在 `retainedEntries`。
+- 冷请求回源：客户端请求本地从未拉取过的 dist / update 文件时，`RustupProxyService` 直接走上游 `fetch_object` 拉取并写入代理缓存，随后再请求即命中本地缓存；不需要预先建同步任务。
+
 ## 常见故障
 
 | 现象 | 排查方向 |
