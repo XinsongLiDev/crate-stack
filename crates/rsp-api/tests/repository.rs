@@ -306,8 +306,8 @@ async fn member_priority_field_is_rejected() {
     let response = server(state)
         .post("/api/repositories/configs")
         .json(&json!({
-            "code": "legacy",
-            "name": "旧客户端仓库",
+            "code": "with-priority",
+            "name": "带 priority 的仓库",
             "kind": 1,
             "enabled": true,
             "proxyMembers": [
