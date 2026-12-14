@@ -9,6 +9,7 @@ export default {
   'menu.rustupClient': '客户端接入',
   'menu.rustupSnapshots': '快照目录',
   'menu.rustupSync': '同步任务',
+  'menu.rustupCache': '拉取缓存',
   'menu.rustupChannels': '通道指针',
   'menu.rustupReleases': '版本目录',
   'menu.config': '仓库配置',

@@ -401,6 +401,56 @@ export interface RustupMetadataCheckResponse {
   serverTime: string;
 }
 
+/** rustup 缓存条目。 */
+export interface RustupCacheEntry {
+  id: number;
+  namespace: number;
+  namespaceLabel: string;
+  cacheKey: string;
+  storagePath: string;
+  sizeBytes: number;
+  sha256: string;
+  contentType: string | null;
+  state: number;
+  stateLabel: string | null;
+  sourceProxyRepositoryId: number | null;
+  sourceProxyCode: string | null;
+  sourceUpstreamRoot: string | null;
+  lastAccessAt: string;
+  expiresAt: string;
+  fetchedAt: string;
+}
+
+/** rustup 缓存汇总。 */
+export interface RustupCacheSummary {
+  totalEntries: number;
+  totalBytes: number;
+}
+
+/** rustup 缓存分页结果。 */
+export interface RustupCachePage {
+  page: PageResult<RustupCacheEntry>;
+  summary: RustupCacheSummary;
+}
+
+/** rustup 缓存裁剪请求。 */
+export interface TrimRustupCacheRequest {
+  entryIds?: number[];
+  proxyRepositoryId?: number;
+  namespace?: number;
+  before?: string;
+  dryRun?: boolean;
+}
+
+/** rustup 缓存裁剪结果。 */
+export interface TrimRustupCacheResponse {
+  matchedEntries: number;
+  deletedEntries: number;
+  retainedEntries: number;
+  bytesFreed: number;
+  dryRun: boolean;
+}
+
 /** Rustup 同步任务请求。 */
 export interface CreateRustupSyncRequest {
   channel?: string;

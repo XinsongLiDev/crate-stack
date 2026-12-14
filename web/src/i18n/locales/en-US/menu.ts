@@ -9,6 +9,7 @@ export default {
   'menu.rustupClient': 'Client access',
   'menu.rustupSnapshots': 'Snapshots',
   'menu.rustupSync': 'Sync tasks',
+  'menu.rustupCache': 'Pulled cache',
   'menu.rustupChannels': 'Channel pointers',
   'menu.rustupReleases': 'Release catalog',
   'menu.config': 'Configuration',

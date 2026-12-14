@@ -6,6 +6,7 @@ import type {
   JobResponse,
   PageResult,
   PromoteRustupChannelRequest,
+  RustupCachePage,
   RustupCatalogResponse,
   RustupChannelPointerResponse,
   RustupClientConfigResponse,
@@ -21,7 +22,9 @@ import type {
   RustupSyncTaskControlResponse,
   RustupSyncTaskFileResponse,
   RustupSyncTaskLiveResponse,
-  RustupSyncTaskResponse
+  RustupSyncTaskResponse,
+  TrimRustupCacheRequest,
+  TrimRustupCacheResponse
 } from './types';
 
 /* -------------------------------------------------------------------------- */
@@ -155,6 +158,29 @@ export function deleteRustupSyncTask(taskId: number, force = false): Promise<voi
  */
 export function checkRustupMetadata(payload: RustupMetadataCheckRequest): Promise<RustupMetadataCheckResponse> {
   return post<RustupMetadataCheckResponse>('/rustup/metadata-check', payload);
+}
+
+/* -------------------------------------------------------------------------- */
+/* 代理缓存                                                                    */
+/* -------------------------------------------------------------------------- */
+
+/** 缓存列表查询条件。 */
+export interface RustupCacheQuery {
+  keyword?: string;
+  namespace?: number;
+  proxyRepositoryId?: number;
+  page?: number;
+  size?: number;
+}
+
+/** 分页查询已拉取的 rustup 缓存。 */
+export function fetchRustupCache(query: RustupCacheQuery): Promise<RustupCachePage> {
+  return get<RustupCachePage>('/rustup/cache', { ...query });
+}
+
+/** 裁剪已拉取的 rustup 缓存；dryRun 为 true 时只统计命中条目。 */
+export function trimRustupCache(payload: TrimRustupCacheRequest): Promise<TrimRustupCacheResponse> {
+  return post<TrimRustupCacheResponse>('/rustup/cache/trim', payload);
 }
 
 /* -------------------------------------------------------------------------- */

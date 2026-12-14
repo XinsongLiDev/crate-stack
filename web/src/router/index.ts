@@ -82,6 +82,12 @@ export const constantRoutes: RouteRecordRaw[] = [
         meta: { title: 'menu.rustupSync', icon: 'Refresh', level: 2 }
       },
       {
+        path: 'cache',
+        name: 'RustupCache',
+        component: () => import('@/views/rustup/RustupCachePage.vue'),
+        meta: { title: 'menu.rustupCache', icon: 'Coin', level: 2 }
+      },
+      {
         path: 'channels',
         name: 'RustupChannels',
         component: () => import('@/views/rustup/RustupChannelsPage.vue'),
