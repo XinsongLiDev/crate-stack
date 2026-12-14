@@ -209,7 +209,7 @@ async fn config_lists_members_and_available_proxies() {
             "kind": 1,
             "enabled": true,
             "proxyMembers": [
-                { "proxyRepositoryId": proxy_id, "priority": 10, "enabled": true }
+                { "proxyRepositoryId": proxy_id, "enabled": true }
             ]
         }))
         .await
@@ -221,7 +221,7 @@ async fn config_lists_members_and_available_proxies() {
     assert_eq!(members.len(), 1);
     assert_eq!(members[0]["failoverPolicy"], "FIRST_SUCCESS");
     assert_eq!(members[0]["proxyRepository"]["code"], "crates-io");
-    // 优先级由数组顺序决定，客户端填的 10 会被忽略。
+    // 优先级由数组顺序决定，请求体不接受 priority。
     assert_eq!(members[0]["priority"], 0);
 
     let available = created["data"]["availableProxyRepositories"]
@@ -265,7 +265,7 @@ async fn proxy_member_protocol_mismatch_is_rejected() {
             "kind": 1,
             "enabled": true,
             "proxyMembers": [
-                { "proxyRepositoryId": rustup_proxy, "priority": 1, "enabled": true }
+                { "proxyRepositoryId": rustup_proxy, "enabled": true }
             ]
         }))
         .await;
@@ -287,7 +287,7 @@ async fn missing_proxy_member_is_rejected() {
             "kind": 1,
             "enabled": true,
             "proxyMembers": [
-                { "proxyRepositoryId": 424242, "priority": 1, "enabled": true }
+                { "proxyRepositoryId": 424242, "enabled": true }
             ]
         }))
         .await;
@@ -295,6 +295,28 @@ async fn missing_proxy_member_is_rejected() {
     response.assert_status_not_found();
     let body: Value = response.json();
     assert_eq!(body["code"], "40402");
+}
+
+#[tokio::test]
+async fn member_priority_field_is_rejected() {
+    let Some((state, database)) = prepare().await else {
+        return;
+    };
+    let proxy_id = seed_proxy(&database, "crates-io", 1).await;
+    let response = server(state)
+        .post("/api/repositories/configs")
+        .json(&json!({
+            "code": "legacy",
+            "name": "旧客户端仓库",
+            "kind": 1,
+            "enabled": true,
+            "proxyMembers": [
+                { "proxyRepositoryId": proxy_id, "priority": 3, "enabled": true }
+            ]
+        }))
+        .await;
+    // 优先级只由数组顺序决定，请求体携带 priority 会被当作未知字段拒绝。
+    response.assert_status_unprocessable_entity();
 }
 
 #[tokio::test]
@@ -307,7 +329,7 @@ async fn member_priority_follows_submitted_order() {
     let third = seed_proxy(&database, "tuna", 1).await;
     let server = server(state);
 
-    // 不传 priority 时按数组顺序编号，并显式验证顺序就是拖动后的顺序。
+    // 优先级只由数组顺序决定，并显式验证顺序就是拖动后的顺序。
     let created: Value = server
         .post("/api/repositories/configs")
         .json(&json!({
@@ -350,8 +372,8 @@ async fn member_priority_follows_submitted_order() {
             "kind": 1,
             "enabled": true,
             "proxyMembers": [
-                { "proxyRepositoryId": second, "priority": 99, "enabled": true },
-                { "proxyRepositoryId": third, "priority": 0, "enabled": true }
+                { "proxyRepositoryId": second, "enabled": true },
+                { "proxyRepositoryId": third, "enabled": true }
             ]
         }))
         .await

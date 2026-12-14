@@ -181,12 +181,14 @@ pub fn endpoint_of(
     endpoint.max_concurrent_downloads = proxy.max_concurrent_downloads;
     endpoint.http_proxy_url = proxy.http_proxy_url.clone();
     endpoint.tls_verify = proxy.tls_verify;
-    // 部分国内镜像对没有 User-Agent 的请求直接返回 403；历史数据里该列可能为空，
-    // 因此这里统一回落到默认值，保证所有上游客户端都带上标识。
-    endpoint.user_agent = proxy
-        .user_agent
-        .clone()
-        .or_else(|| Some(support::DEFAULT_USER_AGENT.to_owned()));
+    // 部分国内镜像对没有 User-Agent 的请求直接返回 403，因此这里统一回落到
+    // 默认值，保证所有上游客户端都带上标识。
+    endpoint.user_agent = Some(
+        proxy
+            .user_agent
+            .clone()
+            .unwrap_or_else(|| support::DEFAULT_USER_AGENT.to_owned()),
+    );
     endpoint
 }
 

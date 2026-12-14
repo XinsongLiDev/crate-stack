@@ -48,7 +48,10 @@ pub struct ProxyProtocolSet {
 }
 
 impl ProxyProtocolSet {
-    /// 由逗号分隔的协议 code 解析，未知 code 忽略。
+    /// 由逗号分隔的协议 code 解析，未知片段忽略。
+    ///
+    /// 该函数只用于读取数据库列：写入侧一律走 [`ProxyProtocolSet::from_codes`]，
+    /// 因此非法片段只可能来自手工改库，读路径忽略它而不是让整页列表报错。
     pub fn parse(raw: &str) -> Self {
         let mut set = Self::default();
         for part in raw.split(',') {
@@ -645,7 +648,7 @@ mod tests {
 
     #[test]
     fn protocol_set_ignores_unknown_text_on_parse() {
-        // 历史脏数据不应让读取路径报错，未知片段直接忽略。
+        // 手工改库写坏的列不应让读取路径报错，未知片段直接忽略。
         assert!(ProxyProtocolSet::parse("").is_empty());
         assert!(ProxyProtocolSet::parse("7,9").is_empty());
         assert_eq!(ProxyProtocolSet::parse("7,1").codes(), vec![1]);

@@ -247,7 +247,7 @@ async fn import_single_bundle_rejects_invalid_selection() {
     for payload in [
         "{\"bogus\":true}".to_owned(),
         "{ not json".to_owned(),
-        // 前端历史口径：mode + versions 都不是后端字段。
+        // mode 与 versions 都不是后端字段，未知字段必须拒绝。
         "{\"mode\":1,\"versions\":[]}".to_owned(),
     ] {
         let form = MultipartForm::new()

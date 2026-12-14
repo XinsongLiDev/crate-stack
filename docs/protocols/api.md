@@ -205,9 +205,9 @@ Cargo 客户端看到的 `{version}` 只是协议侧占位名）。
 
 `CreateRepositoryRequest`：`code, name, kind, description?, enabled`。只创建仓库本体，不写代理成员。
 
-`RepositoryConfigRequest` 在以上字段外增加 `proxyMembers`（数组，每项 `proxyRepositoryId, priority?, failoverPolicy?, enabled?`）。`POST /api/repositories/configs` 在同一事务内建仓库并写入成员，是管理端「新建仓库」实际使用的端点；`POST /api/repositories` 仅用于不需要成员的场景。
+`RepositoryConfigRequest` 在以上字段外增加 `proxyMembers`（数组，每项 `proxyRepositoryId, failoverPolicy?, enabled?`，**不接受 `priority`**）。`POST /api/repositories/configs` 在同一事务内建仓库并写入成员，是管理端「新建仓库」实际使用的端点；`POST /api/repositories` 仅用于不需要成员的场景。
 
-`proxyMembers` 的**数组顺序即优先级**：第 1 个成员落库 `priority = 0`，依次递增。`priority` 字段已废弃，服务端忽略其取值并按顺序重新编号，客户端可以完全不传；管理端用拖动排序决定顺序。
+`proxyMembers` 的**数组顺序即优先级**：第 1 个成员落库 `priority = 0`，依次递增。请求体带 `priority` 会按未知字段返回 422（`deny_unknown_fields`），客户端只提交数组顺序；管理端用拖动排序决定顺序。
 
 `failoverPolicy` 去空白转大写，缺省 `FIRST_SUCCESS`，最长 64。
 

@@ -96,16 +96,13 @@ pub struct CreateRepositoryRequest {
 
 /// 代理聚合成员请求。
 ///
-/// 顺序由数组下标决定：第 1 个成员的优先级为 0，依次递增。`priority` 仅为兼容
-/// 旧客户端保留，服务端始终按数组顺序重新编号，忽略该字段的取值。
+/// 顺序由数组下标决定：第 1 个成员的优先级为 0，依次递增。请求体不接受
+/// `priority`，传了会因 `deny_unknown_fields` 被 JSON 提取器拒绝（422）。
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ProxyMemberRequest {
     /// 代理仓库 ID。
     pub proxy_repository_id: i64,
-    /// 优先级，已废弃：服务端按数组顺序重排，该字段可省略。
-    #[serde(default)]
-    pub priority: Option<i32>,
     /// 失败切换策略，缺省为 `FIRST_SUCCESS`。
     #[serde(default)]
     pub failover_policy: Option<String>,
@@ -130,7 +127,7 @@ pub struct RepositoryConfigRequest {
     pub enabled: bool,
     /// 代理聚合成员，缺省视为空列表。
     #[serde(default)]
-    pub proxy_members: Option<Vec<ProxyMemberRequest>>,
+    pub proxy_members: Vec<ProxyMemberRequest>,
 }
 
 /// 仓库响应。

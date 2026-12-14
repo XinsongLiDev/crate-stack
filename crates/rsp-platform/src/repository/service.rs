@@ -113,7 +113,7 @@ impl RepositoryService {
         let description = normalize_description(request.description.as_deref())?;
         self.ensure_code_unique(&code).await?;
 
-        let members = request.proxy_members.unwrap_or_default();
+        let members = request.proxy_members;
         let normalized = normalize_members(&members)?;
         let validated = self.validate_members(kind, &normalized).await?;
 
@@ -162,7 +162,7 @@ impl RepositoryService {
         let name = normalize_name(&request.name)?;
         let description = normalize_description(request.description.as_deref())?;
 
-        let members = request.proxy_members.unwrap_or_default();
+        let members = request.proxy_members;
         let normalized = normalize_members(&members)?;
         let validated = self.validate_members(kind, &normalized).await?;
 

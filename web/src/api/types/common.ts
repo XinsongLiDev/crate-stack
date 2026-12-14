@@ -131,12 +131,11 @@ export interface CreateRepositoryRequest {
 /**
  * 仓库代理成员请求。
  *
- * 数组顺序即优先级（第 1 项为 0），服务端按顺序重排；`priority` 已废弃，
- * 不要在前端填写。
+ * 数组顺序即优先级（第 1 项为 0），服务端按下标重排；请求体不接受
+ * `priority`，传了会被 `deny_unknown_fields` 判为 422。
  */
 export interface RepositoryProxyMemberRequest {
   proxyRepositoryId: number;
-  priority?: number;
   failoverPolicy?: string;
   enabled: boolean;
 }
