@@ -119,7 +119,9 @@ pub static PRESETS: std::sync::LazyLock<Vec<ProxyUpstreamPreset>> = std::sync::L
             cargo_crates_url: "{origin}/crates/api/v1/crates".to_owned(),
             rustup_dist_url: "{origin}/rustup".to_owned(),
             rustup_update_url: "{origin}/rustup/rustup".to_owned(),
-            warnings: Vec::new(),
+            warnings: vec![
+                "阿里云 rustup dist 镜像更新滞后（实测清单日期比官方源落后数月），需要最新工具链时请改用其他镜像".to_owned(),
+            ],
         },
         ProxyUpstreamPreset {
             id: "sjtu".to_owned(),
