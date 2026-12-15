@@ -73,7 +73,14 @@ impl ProxyProtocolSet {
         }
         let mut set = Self::default();
         for code in codes {
-            match ProxyProtocolType::from_code(*code)? {
+            let protocol = ProxyProtocolType::from_code(*code)?;
+            if set.contains(protocol) {
+                return Err(AppError::with_message(
+                    ErrorCode::ValidationFailed,
+                    "代理协议类型不能重复",
+                ));
+            }
+            match protocol {
                 ProxyProtocolType::Cargo => set.cargo = true,
                 ProxyProtocolType::Rustup => set.rustup = true,
             }
@@ -643,6 +650,8 @@ mod tests {
         assert_eq!(empty.code(), ErrorCode::ValidationFailed);
         let unknown = ProxyProtocolSet::from_codes(&[9]).expect_err("未知协议应失败");
         assert_eq!(unknown.code(), ErrorCode::ValidationFailed);
+        let duplicate = ProxyProtocolSet::from_codes(&[1, 1]).expect_err("重复协议应失败");
+        assert_eq!(duplicate.code(), ErrorCode::ValidationFailed);
     }
 
     #[test]

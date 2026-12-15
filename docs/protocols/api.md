@@ -173,6 +173,7 @@ Cargo 客户端看到的 `{version}` 只是协议侧占位名）。
 - 单元内缺少清单的分卷不导入，记为跳过（明细文案「多卷离线包缺少清单，等待同批清单」）并留在原目录，等清单落盘后的下一轮扫描一起处理，因此分卷不会被单独消费。
 - 单元内任一文件仍在 `local_scan.stable_quiet_period_ms` 静默期内时整单元跳过（文案「文件仍在变化，等待下次扫描」）。
 - 导入成功后整单元归档到 `processed/{yyyyMMdd}/`（清单与全部分卷一起移动）；导入失败时整单元归档到 `failed/{yyyyMMdd}/`。归档失败记为失败项，不中断其余单元。
+- 一个扫描单元的 `imported > 0` 且 `skipped > 0` 时（例如离线包部分文件新增、部分文件已存在被复用），`items` 会为该单元各记一条导入项与跳过项，因此 `items` 条数可能大于 `scannedFiles`；`scannedFiles` 始终按扫描单元计数。
 - 单卷 `*.tar` 仍按单文件处理；`-manifest.json` 无论同目录是否已有分卷都会被识别为待处理文件。
 
 ## ProxyRepositoryController
@@ -183,7 +184,7 @@ Cargo 客户端看到的 `{version}` 只是协议侧占位名）。
 
 - 列表端点统一为 `GET /api/proxy-repositories`，分页参数 `page`（默认 1）、`size`（默认 20，上限 100）。
 - 排序：代理仓库按 `id ASC`；绑定按 `priority ASC, id ASC`。
-- 协议字段为 `protocolTypes`（整数数组，1 Cargo、2 rustup）：同一条代理可以同时服务两种协议，落库为逗号分隔字符串，至少一项且不允许重复，非法值返回 `PROXY_REPOSITORY_PROTOCOL_INVALID`。
+- 协议字段为 `protocolTypes`（整数数组，1 Cargo、2 rustup）：同一条代理可以同时服务两种协议，落库为逗号分隔字符串，至少一项且不允许重复，空列表、未知 code 或重复项返回 `40008`。
 - 预设来源：`proxy.presets.external_path`（默认 `config/proxy-upstream-presets.toml`）指向的外部 TOML 文件存在时，**整体替换**内置预设；文件不存在时回退 `crates/rsp-platform/src/proxy/preset.rs` 的 13 条内置预设，数组顺序即默认优先级：`rsproxy`、`ustc`、`tuna`、`aliyun`、`sjtu`、`nju`、`cernet`、`bfsu`、`tencent`、`huawei`、`zju`、`rustup-official`、`crates-io`（国内低延迟镜像在前，官方源兜底）。
 - 内置预设的可用性按本文「探测路径」逐条实测（sparse index 取 4 个 crate、crate 下载取同 4 个 crate 并与官方 `cksum` 比对 SHA-256、dist 与 update 取清单文件）：13 条中 `huawei` 的 crate 制品覆盖不全（部分版本返回 404）、`zju` 响应较慢且大文件偶发断流、`cernet` 的 crate 下载会重定向到成员镜像、`aliyun` 的 rustup dist 镜像更新滞后，这几条的限制都写在各自的 `warnings` 里。`cqu`（`mirrors.cqu.edu.cn`）实测不可达，因此未收录。
 - 预设列表 `GET /api/proxy-repositories/presets` 返回 `id`、`name`、`baseUrl`、`protocolTypes` 与 `warnings`；`warnings` 为该预设的已知限制（与发现接口返回的 `warnings` 同源），管理端在选择预设时直接展示，避免用户把受限镜像当作完全可用。
@@ -410,7 +411,7 @@ Cargo 客户端看到的 `{version}` 只是协议侧占位名）。
 
 `GET /{repositoryCode}/exports/{fileName}` 下载已导出的包文件，文件名含 `/`、`\`、`..` 时返回 `40003`。
 
-错误码（除上述）：`40004`（400）、`40004`（404）、`40003`（400）、`40001`（400）、`40003`（400）、`40003`（400）、`40004`（400）、`40004`（400）、`40001`（400）、`40003`（400）、`40003`（400）、`40003`（400）、`40003`（400）、`40006`（400）、`40003`（400）、`40004`（404）、`40003`（400）、`40003`（400）、`40003`（400）、`40003`（400）、`40003`（400）、`40402`（404）、`40003`（400）、`40003`（400）、`40901`（400）。
+错误码（除上述）：`40004`（400，缺少 manifest / 缺少元数据 / 缺少 blob）、`40004`（404，多卷 manifest 不存在）、`40003`（400，格式不兼容 / 条目未声明或路径无效 / blob 未声明或大小与 SHA-256 校验失败 / 条目计数不一致 / 卷数量不一致 / 卷元数据不一致）、`40001`（400，条目重复 / blob 重复）、`40006`（400，多卷包未包含分卷）、`40004`（404，多卷文件不存在）、`40003`（400，分卷大小或 SHA-256 校验失败）、`40003`（400，上传 manifest 无效 / 上传 ID 不合法 / 上传分卷无效或校验失败）、`40402`（404，多卷上传会话不存在）、`40901`（409，上传尚未完整）。
 
 ## RustupSnapshotController
 
