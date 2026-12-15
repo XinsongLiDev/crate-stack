@@ -199,6 +199,59 @@ async fn export_task_download_requires_success() {
 }
 
 #[tokio::test]
+async fn export_task_multivolume_artifacts_have_size_and_sha256() {
+    let Some((state, database, root)) = prepare().await else {
+        return;
+    };
+    seed_snapshot(&database, &root, "1.79.0").await;
+    let server = server(Arc::clone(&state));
+    let created = server
+        .post("/api/rustup/export-tasks")
+        .json(&json!({ "mode": 1, "maxVolumeSizeBytes": 67_108_864 }))
+        .await;
+    created.assert_status_ok();
+    let body: Value = created.json();
+    let job_id = body["data"]["id"].as_i64().expect("任务 ID");
+    let finished = wait_task(&server, job_id).await;
+    assert_eq!(finished["data"]["status"], json!(3), "多卷导出任务应成功");
+    let result: Value =
+        serde_json::from_str(finished["data"]["resultJson"].as_str().expect("结果 JSON"))
+            .expect("解析结果 JSON 失败");
+    let artifacts = result["artifacts"].as_array().expect("产物列表");
+    assert!(artifacts.len() >= 2, "多卷导出应包含清单与至少一个分卷");
+    let manifest = &artifacts[0];
+    assert_eq!(manifest["kind"], json!(2));
+    assert!(manifest["sizeBytes"].as_i64().unwrap_or_default() > 0);
+    let manifest_sha = manifest["sha256"].as_str().expect("清单摘要");
+    assert_eq!(result["sha256"], json!(manifest_sha));
+    for artifact in artifacts {
+        let size = artifact["sizeBytes"].as_i64().expect("产物字节数");
+        let sha = artifact["sha256"].as_str().expect("产物摘要");
+        assert!(size > 0, "产物字节数必须真实");
+        assert!(!sha.is_empty(), "产物摘要必须真实");
+        let file_name = artifact["fileName"].as_str().expect("产物文件名");
+        let downloaded = server
+            .get(&format!(
+                "/api/rustup/export-tasks/{job_id}/artifacts/{file_name}/download"
+            ))
+            .await;
+        downloaded.assert_status_ok();
+        let etag = downloaded
+            .headers()
+            .get("etag")
+            .and_then(|value| value.to_str().ok());
+        assert_eq!(
+            etag,
+            Some(format!("\"{sha}\"").as_str()),
+            "ETag 应来自产物摘要"
+        );
+        let bytes = downloaded.as_bytes().to_vec();
+        assert_eq!(bytes.len() as i64, size, "产物字节数应与下载内容一致");
+        assert_eq!(sha256_hex(&bytes), sha, "产物摘要应与下载内容一致");
+    }
+}
+
+#[tokio::test]
 async fn export_task_artifact_name_is_validated() {
     let Some((state, database, root)) = prepare().await else {
         return;

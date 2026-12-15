@@ -387,7 +387,7 @@ pub struct RustupRepositoryV2MultiVolumeManifest {
 }
 
 /// 分卷元数据。
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(ToSchema, Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", default, deny_unknown_fields)]
 pub struct RustupRepositoryV2VolumeMetadata {
     /// 卷序号，从 0 开始。
@@ -447,6 +447,12 @@ pub struct RustupRepositoryMultiVolumeExportResponse {
     pub manifest_relative_path: String,
     /// 清单文件名。
     pub manifest_file_name: String,
+    /// 清单字节数。
+    pub manifest_size_bytes: i64,
+    /// 清单 SHA-256。
+    pub manifest_sha256: String,
+    /// 分卷元数据（含序号、文件名、字节数与 SHA-256）。
+    pub volumes: Vec<RustupRepositoryV2VolumeMetadata>,
     /// 分卷相对路径列表。
     pub volume_relative_paths: Vec<String>,
     /// 分卷文件名列表。

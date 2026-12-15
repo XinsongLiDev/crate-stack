@@ -185,6 +185,9 @@ impl RustupRepositoryExportService {
                 .and_then(|path| Path::new(path).file_name())
                 .map(|name| name.to_string_lossy().into_owned())
                 .unwrap_or_default(),
+            manifest_size_bytes: result.manifest_size_bytes,
+            manifest_sha256: result.manifest_sha256.clone().unwrap_or_default(),
+            volumes: result.volume_metadata.clone(),
             volume_relative_paths,
             volume_file_names,
             total_volumes: result.volume_metadata.len() as i32,

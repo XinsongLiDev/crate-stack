@@ -543,22 +543,24 @@ fn build_multi_artifacts(
             kind: EXPORT_ARTIFACT_MANIFEST,
             relative_path: export_relative_path(&response.manifest_relative_path),
             file_name: response.manifest_file_name.clone(),
-            size_bytes: 0,
-            sha256: None,
+            size_bytes: response.manifest_size_bytes,
+            sha256: Some(response.manifest_sha256.clone()),
         });
     }
     for (index, path) in response.volume_relative_paths.iter().enumerate() {
+        let metadata = response.volumes.get(index);
         let file_name = response
             .volume_file_names
             .get(index)
             .cloned()
+            .or_else(|| metadata.map(|item| item.file_name.clone()))
             .unwrap_or_else(|| file_name_of(path));
         artifacts.push(RustupExportArtifact {
             kind: EXPORT_ARTIFACT_VOLUME,
             relative_path: export_relative_path(path),
             file_name,
-            size_bytes: 0,
-            sha256: None,
+            size_bytes: metadata.map(|item| item.size_bytes).unwrap_or_default(),
+            sha256: metadata.map(|item| item.sha256.clone()),
         });
     }
     artifacts

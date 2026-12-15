@@ -299,10 +299,21 @@ export interface RustupVolumeChunkProgressResponse {
   chunkSize: number;
 }
 
+/** 多卷分卷元数据。 */
+export interface RustupRepositoryV2VolumeMetadata {
+  volumeIndex: number;
+  fileName: string;
+  sizeBytes: number;
+  sha256: string;
+}
+
 /** 多卷导出结果。 */
 export interface RustupRepositoryMultiVolumeExportResponse {
   manifestRelativePath: string;
   manifestFileName: string;
+  manifestSizeBytes: number;
+  manifestSha256: string;
+  volumes: RustupRepositoryV2VolumeMetadata[];
   volumeRelativePaths: string[];
   volumeFileNames: string[];
   totalVolumes: number;
