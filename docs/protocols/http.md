@@ -65,7 +65,7 @@
 ## 文件上传
 
 - 单文件上传使用 `multipart/form-data`。
-- 大文件使用分片会话：`POST /api/chunk-uploads` 建会话 → 逐片 `PUT` → `POST .../complete` 合并。
+- 大文件使用分片会话：`POST /api/chunk-uploads` 建会话 → 逐片 `POST /api/chunk-uploads/{uploadId}/chunks/{chunkIndex}` → `POST .../complete` 合并。
 - 分片按 `chunkIndex` 幂等，重复上传同一片覆盖而非报错。
 - 上传过程中不得把整文件读入内存，必须流式落盘。
 
