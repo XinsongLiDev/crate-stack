@@ -138,6 +138,9 @@ def main() -> int:
     state = json.loads(STATE.read_text(encoding="utf-8")) if STATE.exists() else {}
     failures = []
 
+    # .7z 归档需要 7z 可执行文件，而提供 7z 的 7zip 工具在清单里排在 mingw-win32 之后。
+    # 先收集全部任务，把依赖 7z 的归档排到最后，使解包顺序与清单顺序无关。
+    tasks: list[tuple[dict, str, dict]] = []
     for tool in manifest["tools"]:
         if args.tool and tool["id"] not in args.tool:
             continue
@@ -146,46 +149,50 @@ def main() -> int:
             if spec is None:
                 print(f"[skip] {tool['id']} 无 {host} 变体")
                 continue
-            url = spec["url"]
-            expected = spec.get("sha256") or ""
-            name = url.rsplit("/", 1)[-1]
-            cached = CACHE / name
-            state_key = f"{tool['id']}/{host}"
+            tasks.append((tool, host, spec))
+    tasks.sort(key=lambda task: task[2].get("archive") == "7z")
 
-            if not cached.exists() and not args.verify_only:
-                print(f"[download] {state_key}: {url}")
-                try:
-                    urllib.request.urlretrieve(url, cached)
-                except Exception as exc:  # noqa: BLE001 - bootstrap 需要尽可能继续安装其余工具
-                    failures.append(f"{state_key} 下载失败: {exc}")
-                    continue
-            if not cached.exists():
-                failures.append(f"{state_key} 缓存不存在: {cached}")
-                continue
+    for tool, host, spec in tasks:
+        url = spec["url"]
+        expected = spec.get("sha256") or ""
+        name = url.rsplit("/", 1)[-1]
+        cached = CACHE / name
+        state_key = f"{tool['id']}/{host}"
 
-            digest = sha256(cached)
-            if expected:
-                if digest != expected:
-                    failures.append(f"{state_key} 校验失败: 期望 {expected} 实际 {digest}")
-                    continue
-                print(f"[verify] {state_key} sha256 OK")
-            else:
-                print(f"[verify] {state_key} sha256={digest}（清单未记录官方摘要）")
-
-            if args.verify_only:
-                continue
-            if state.get(state_key) == url and (ROOT / spec["dest"] / spec["bin"]).exists():
-                print(f"[skip] {state_key} 已安装")
-                continue
-            print(f"[extract] {state_key} -> {spec['dest']}")
+        if not cached.exists() and not args.verify_only:
+            print(f"[download] {state_key}: {url}")
             try:
-                extract(cached, spec["archive"], ROOT / spec["dest"], int(spec.get("strip", 1)))
-                bin_path = ROOT / spec["dest"] / spec["bin"]
-                if bin_path.exists() and os.name != "nt":
-                    bin_path.chmod(0o755)
-                state[state_key] = url
-            except Exception as exc:  # noqa: BLE001
-                failures.append(f"{state_key} 解包失败: {exc}")
+                urllib.request.urlretrieve(url, cached)
+            except Exception as exc:  # noqa: BLE001 - bootstrap 需要尽可能继续安装其余工具
+                failures.append(f"{state_key} 下载失败: {exc}")
+                continue
+        if not cached.exists():
+            failures.append(f"{state_key} 缓存不存在: {cached}")
+            continue
+
+        digest = sha256(cached)
+        if expected:
+            if digest != expected:
+                failures.append(f"{state_key} 校验失败: 期望 {expected} 实际 {digest}")
+                continue
+            print(f"[verify] {state_key} sha256 OK")
+        else:
+            print(f"[verify] {state_key} sha256={digest}（清单未记录官方摘要）")
+
+        if args.verify_only:
+            continue
+        if state.get(state_key) == url and (ROOT / spec["dest"] / spec["bin"]).exists():
+            print(f"[skip] {state_key} 已安装")
+            continue
+        print(f"[extract] {state_key} -> {spec['dest']}")
+        try:
+            extract(cached, spec["archive"], ROOT / spec["dest"], int(spec.get("strip", 1)))
+            bin_path = ROOT / spec["dest"] / spec["bin"]
+            if bin_path.exists() and os.name != "nt":
+                bin_path.chmod(0o755)
+            state[state_key] = url
+        except Exception as exc:  # noqa: BLE001
+            failures.append(f"{state_key} 解包失败: {exc}")
 
     STATE.write_text(json.dumps(state, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     if failures:

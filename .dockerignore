@@ -1,0 +1,22 @@
+# 构建上下文裁剪：只保留源码、配置、迁移、前端与交叉工具链归档。
+target/
+data/
+tmp/
+logs/
+dist/
+.git/
+.idea/
+.github/
+.vim/
+web/node_modules/
+tools/.wrappers/
+tools/.manifest-state.json
+tools/__pycache__/
+tools/zig-linux/
+tools/llvm-mingw-linux/
+tools/mingw-posix-linux/
+tools/7zip-linux/
+CODE_ANALYSIS.md
+*.crate
+*.log
+tools/.zig-cache/
