@@ -35,6 +35,7 @@ use crate::openapi::support::{
     op, path_param, query_param, reference, string, with_ok,
 };
 use crate::state::AppState;
+use rsp_platform::environment::EnvironmentService;
 
 /// `cargo search` 查询参数。
 #[derive(Debug, Clone, Default, Deserialize)]

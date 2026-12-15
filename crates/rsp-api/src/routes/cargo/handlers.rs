@@ -290,6 +290,9 @@ pub(super) async fn publish(
     publisher: Option<Extension<CargoUser>>,
     request: axum::extract::Request,
 ) -> Response {
+    if let Err(error) = ensure_direct_upload_allowed(&state).await {
+        return cargo_error(error);
+    }
     let _publish_permit = match state.try_cargo_publish_permit() {
         Some(permit) => permit,
         None => return cargo_error(AppError::new(ErrorCode::CargoPublishConcurrencyLimit)),
@@ -735,6 +738,17 @@ pub(super) fn proxy_config_view(
 }
 
 /// 渲染 Cargo 原生错误响应。
+/// 校验当前部署模式是否允许单制品直传（仅约束 Cargo publish；离线包导入与本地扫描不受限）。
+async fn ensure_direct_upload_allowed(state: &AppState) -> Result<(), AppError> {
+    let environment = match state.database() {
+        Some(database) => {
+            EnvironmentService::with_database(state.config().clone(), database.clone())
+        }
+        None => EnvironmentService::new(state.config().clone()),
+    };
+    environment.require_direct_upload_allowed().await
+}
+
 pub fn cargo_error(error: AppError) -> Response {
     let status = StatusCode::from_u16(error.status()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
     let body = CargoErrorResponse::new(error.message());

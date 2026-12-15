@@ -44,8 +44,11 @@ Web 管理端的构建产物在编译期内嵌进同一个二进制（见 [packa
 
 ### 内网离线导入与索引验证
 
-`intranet` 只关闭**出网**能力（在线 rustup 同步、上游代理抓取、网络探测、HTTP 直传开关），
-**不影响本地扫描导入**——本地扫描读的是本机落盘文件，不经过网络。完整离线链路：
+`intranet` 只关闭**出网**能力（在线 rustup 同步、上游代理抓取、网络探测、Cargo publish 单制品 HTTP 直传），
+**不影响离线包导入与本地扫描导入**——离线包导入走管理端上传接口，本地扫描读的是本机落盘文件。
+`/api/repositories/**`、`/api/cargo-repositories/**`、`/api/rustup-repositories/**`、`/api/chunk-uploads/**`
+与 `/api/local-scans/**` 在各部署模式下均可用；被 `intranet` 拒绝的只有 Cargo publish（返回 `40002`）与在线同步/代理抓取。
+完整离线链路：
 
 1. 启动：`cargo run -p rsp-server`（默认 `database.url = sqlite://data/rsp.db`，首次启动自动建库并跑
    `migrations/sqlite/` 下 7 份迁移，不需要预置任何数据库组件）。

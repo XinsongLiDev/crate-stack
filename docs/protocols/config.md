@@ -385,6 +385,9 @@ retry_backoff_ms = 30000
 
 - `intranet` 是硬边界：即使单项配置为 true，也必须被模式覆盖为 false；被覆盖的是 `direct_upload_enabled`、
   `online_rustup_enabled`、`cargo_proxy_fetch_enabled`、`network_probe_enabled` 四项，`offline_lock` 不受影响。
+- `direct_upload_enabled` 只约束 `PUT /api/cargo/{registry}/api/v1/crates/new`（Cargo publish 单制品直传，
+  关闭时返回 400 `40002`）；离线包导入（`/api/repositories/**`、`/api/cargo-repositories/**`、
+  `/api/rustup-repositories/**`、`/api/chunk-uploads/**`）与本地扫描（`/api/local-scans/**`）不受该开关约束。
 - 模式切换只能通过重启完成，禁止运行期热切换。
 - `deployment.mode = auto` 的探测结果按 `deployment.probe_cache_ttl_ms`（默认 300000 毫秒，0 表示每次重算）
   缓存；过期后先返回旧结果再后台重探测（stale-while-revalidate）。

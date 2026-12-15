@@ -127,8 +127,8 @@ mode = "auto"
 # 离线锁。默认 false；可选 true/false（true 时禁止一切出网请求）。
 # 推荐：保持 false（"intranet" 模式会自动置 true）。环境变量：RSP_DEPLOYMENT__OFFLINE_LOCK
 offline_lock = false
-# 是否允许直接上传制品。默认 true；可选 true/false（intranet 模式强制关闭）。
-# 推荐：保持 true；仅离线分发场景关闭。
+# 是否允许 Cargo publish 单制品 HTTP 直传（PUT /api/cargo/{registry}/api/v1/crates/new）。
+# 默认 true；可选 true/false（intranet 模式强制关闭）。离线包导入与本地扫描不受该开关约束。
 direct_upload_enabled = true
 # 是否允许在线同步 rustup 数据。默认 true；可选 true/false（intranet 模式强制关闭）。
 # 推荐：保持 true；离线环境改 false 并用离线包导入。

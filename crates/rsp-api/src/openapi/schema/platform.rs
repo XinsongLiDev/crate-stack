@@ -224,7 +224,9 @@ pub fn network_environment_view() -> RefOr<Schema> {
         .property("detectedAt", date_time(Some("探测或计算时间。")))
         .property(
             "directUploadAllowed",
-            boolean(Some("是否允许直传单个制品文件。")),
+            boolean(Some(
+                "是否允许 Cargo publish 单制品 HTTP 直传；离线包导入与本地扫描不受该开关约束。",
+            )),
         )
         .property("environment", i32(Some("当前网络环境稳定 code。")))
         .property("offlineLock", boolean(Some("是否启用离线锁定。")))

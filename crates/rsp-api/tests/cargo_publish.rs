@@ -26,7 +26,11 @@ where
 {
     let env = common::prepare_with(
         common::EnvOptions::new("跳过 Cargo 发布集成测试", "rsp_publish_it"),
-        adjust,
+        |config| {
+            // 发布受部署模式直传开关约束，固定为 mixed 避免 auto 探测带来的不确定性。
+            config.deployment.mode = rsp_config::DeploymentMode::Mixed;
+            adjust(config);
+        },
     )
     .await?;
     Some((env.state, env.database))
@@ -299,6 +303,27 @@ fn assert_relative_storage_path(path: &str) {
         !path.split('/').any(|segment| segment == ".."),
         "存储路径含上级目录: {path}"
     );
+}
+
+#[tokio::test]
+async fn publish_is_rejected_in_intranet_mode() {
+    let Some((state, _database)) = prepare_with(|config| {
+        config.deployment.mode = rsp_config::DeploymentMode::Intranet;
+    })
+    .await
+    else {
+        return;
+    };
+    let server = server(state);
+    let body = publish_body(&metadata("demo", "0.1.0"), &crate_archive("demo", "0.1.0"));
+    let response = server
+        .put("/api/cargo/hosted/api/v1/crates/new")
+        .content_type("application/octet-stream")
+        .bytes(body.into())
+        .await;
+    let (status, detail) = status_detail(response);
+    assert_eq!(status, 400);
+    assert!(detail.contains("禁止直传"), "unexpected detail: {detail}");
 }
 
 #[tokio::test]

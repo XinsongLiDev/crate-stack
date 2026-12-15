@@ -63,7 +63,7 @@ RSP Manager 是什么、边界在哪里、由哪些运行时组件构成，以�
 
 | 模式 | 语义 | 开关处理 |
 | --- | --- | --- |
-| `intranet` | 硬边界：禁直传、禁在线 rustup、禁代理抓取、禁网络探测；本地扫描导入不受影响 | `direct_upload_enabled`、`online_rustup_enabled`、`cargo_proxy_fetch_enabled`、`network_probe_enabled` 强制为 false，即使单项配置为 true；`offline_lock` 不被改写（它表达的是「连探测都不做」，需要时单独显式开启） |
+| `intranet` | 硬边界：禁直传（Cargo publish 单制品 HTTP 直传）、禁在线 rustup、禁代理抓取、禁网络探测；离线包导入与本地扫描导入不受影响 | `direct_upload_enabled`、`online_rustup_enabled`、`cargo_proxy_fetch_enabled`、`network_probe_enabled` 强制为 false，即使单项配置为 true；`offline_lock` 不被改写（它表达的是「连探测都不做」，需要时单独显式开启） |
 | `internet` | 允许访问上游，代理缓存与在线同步可用 | 全部默认开启 |
 | `mixed` | 内外网混合，按开关逐项启用 | 不强制覆盖，逐项配置生效 |
 | `auto` | 运行时探测上游可达性后落到上述三种之一 | 探测结果按 `deployment.probe_cache_ttl_ms`（默认 300000 毫秒）缓存，过期后 stale-while-revalidate 重探测；全部可达 → `internet`，全部不可达 → `intranet`，部分可达 → `mixed`；未启用 `network_probe_enabled` 或没有可探测上游时落到 `unknown`（按内网安全策略处理） |
@@ -72,7 +72,11 @@ RSP Manager 是什么、边界在哪里、由哪些运行时组件构成，以�
 
 `intranet` 模式关掉的是**出网**能力，不是**本地文件入库**能力。本地扫描
 （`/api/local-scans/**`）读的是本机落盘文件，全程不经过网络，因此不受
-`deployment.direct_upload_enabled` 约束：把 `.crate` 放进
+`deployment.direct_upload_enabled` 只约束 Cargo publish（`PUT /api/cargo/{registry}/api/v1/crates/new`）
+这一条单制品 HTTP 直传路径，失败返回 400 错误码 `40002`；离线包导入（`/api/repositories/**`、
+`/api/cargo-repositories/**`、`/api/rustup-repositories/**`、`/api/chunk-uploads/**`）与本地扫描
+（`/api/local-scans/**`）都不受该开关约束，因此 `intranet` 下仍可完整导入导出。
+离线导入：把 `.crate` 放进
 `{storage.root}/import-inbox/cargo-crates/`、把 rustup 文件放进 `rustup-files/`，
 调用 `POST /api/local-scans/import-inbox`（或开启 `local_scan.enabled` 定时扫描）即可入库，
 随后 Cargo 客户端可直接从 `/api/cargo/{registry}/` 稀疏索引解析与下载。
