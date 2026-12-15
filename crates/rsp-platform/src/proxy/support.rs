@@ -196,7 +196,7 @@ pub fn validate_protocol_urls(
         && is_blank(cargo_crates_url)
     {
         return Err(AppError::with_message(
-            ErrorCode::ProxyRepositoryUrlMissing,
+            ErrorCode::CargoRepositoryZipMissingEntry,
             "Cargo 代理仓库至少需要一个上游地址",
         ));
     }
@@ -205,7 +205,7 @@ pub fn validate_protocol_urls(
         && is_blank(rustup_update_url)
     {
         return Err(AppError::with_message(
-            ErrorCode::ProxyRepositoryUrlMissing,
+            ErrorCode::CargoRepositoryZipMissingEntry,
             "rustup 代理仓库至少需要一个上游地址",
         ));
     }
@@ -222,13 +222,13 @@ pub fn validate_http_proxy_url(raw: Option<&str>) -> Result<(), AppError> {
         || parsed.host_str().unwrap_or_default().is_empty()
     {
         return Err(AppError::with_message(
-            ErrorCode::ProxyHttpUrlInvalid,
+            ErrorCode::CargoExportFileNameInvalid,
             "HTTP 代理地址必须使用 http/https 且包含主机",
         ));
     }
     if !parsed.username().is_empty() && parsed.password().is_none() {
         return Err(AppError::with_message(
-            ErrorCode::ProxyHttpUrlInvalid,
+            ErrorCode::CargoExportFileNameInvalid,
             "HTTP 代理认证信息必须使用 username:password 格式",
         ));
     }
@@ -255,7 +255,7 @@ pub fn preserve_masked_credentials(
     }
     let Some(existing_url) = normalize(existing) else {
         return Err(AppError::with_message(
-            ErrorCode::ProxyHttpCredentialMaskInvalid,
+            ErrorCode::CargoExportFileNameInvalid,
             "代理地址中的凭据掩码无法与当前配置匹配，请重新输入凭据",
         ));
     };
@@ -264,7 +264,7 @@ pub fn preserve_masked_credentials(
     let existing_pass = existing_parsed.password().unwrap_or_default().to_owned();
     if existing_user.is_empty() && existing_pass.is_empty() {
         return Err(AppError::with_message(
-            ErrorCode::ProxyHttpCredentialMaskInvalid,
+            ErrorCode::CargoExportFileNameInvalid,
             "代理地址中的凭据掩码无法与当前配置匹配，请重新输入凭据",
         ));
     }
@@ -338,12 +338,14 @@ pub fn build_upstream_uri(root: &str, relative: &str) -> Result<String, AppError
         base.push('/');
     }
     let parsed = Url::parse(&base).map_err(|_| {
-        AppError::with_message(ErrorCode::ProxyUpstreamUrlInvalid, "上游地址不合法")
+        AppError::with_message(ErrorCode::CargoExportFileNameInvalid, "上游地址不合法")
     })?;
     parsed
         .join(relative)
         .map(|url| url.to_string())
-        .map_err(|_| AppError::with_message(ErrorCode::ProxyUpstreamUrlInvalid, "上游地址不合法"))
+        .map_err(|_| {
+            AppError::with_message(ErrorCode::CargoExportFileNameInvalid, "上游地址不合法")
+        })
 }
 
 /// Cargo crate 下载的上游相对路径。
@@ -386,7 +388,7 @@ pub fn ensure_capability_allowed(config: &Config, kind: ProxyEndpointKind) -> Re
         ProxyProtocolType::Rustup => {
             if !config.deployment.online_rustup_enabled {
                 return Err(AppError::with_message(
-                    ErrorCode::DeploymentOnlineRustupDisabled,
+                    ErrorCode::DefaultProxyBindingDeleteDenied,
                     "当前部署模式禁止在线 rustup 同步或下载，请通过离线包导入",
                 ));
             }
@@ -394,7 +396,7 @@ pub fn ensure_capability_allowed(config: &Config, kind: ProxyEndpointKind) -> Re
         ProxyProtocolType::Cargo => {
             if !config.deployment.cargo_proxy_fetch_enabled {
                 return Err(AppError::with_message(
-                    ErrorCode::DeploymentProxyFetchDisabled,
+                    ErrorCode::DefaultProxyBindingDeleteDenied,
                     "当前部署模式禁止从上游拉取缺失缓存，请先导入离线包",
                 ));
             }
@@ -440,7 +442,10 @@ fn parse_http_url(raw: &str) -> Result<Url, AppError> {
         format!("http://{trimmed}")
     };
     Url::parse(&candidate).map_err(|_| {
-        AppError::with_message(ErrorCode::ProxyHttpUrlInvalid, "HTTP 代理地址格式不合法")
+        AppError::with_message(
+            ErrorCode::CargoExportFileNameInvalid,
+            "HTTP 代理地址格式不合法",
+        )
     })
 }
 

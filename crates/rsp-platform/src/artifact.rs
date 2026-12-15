@@ -16,10 +16,9 @@ use sea_orm::{
     QueryOrder,
 };
 use serde::{Deserialize, Serialize};
-use utoipa::ToSchema;
 
 /// 制品响应视图。
-#[derive(ToSchema, Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct ArtifactView {
     /// 制品主键。
@@ -149,7 +148,7 @@ impl ArtifactCatalogService {
             .one(&self.db)
             .await
             .map_err(map_db_error)?
-            .ok_or_else(|| AppError::new(ErrorCode::ArtifactNotFound))?;
+            .ok_or_else(|| AppError::new(ErrorCode::ArtifactFileNotFound))?;
         let path = self
             .storage
             .resolve(std::path::Path::new(&model.storage_path))?;

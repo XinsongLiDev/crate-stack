@@ -23,6 +23,10 @@ pub struct Model {
     pub result_json: Option<String>,
     /// 失败原因
     pub error_message: Option<String>,
+    /// 已执行次数：每次成功领取（Pending → Running）加一，用于判断重试是否用尽。
+    pub attempts: i32,
+    /// 运行租约到期时间：为空或已过期且状态为运行中，说明原进程已崩溃。
+    pub lease_expires_at: Option<DateTimeWithTimeZone>,
     /// 创建时间
     pub created_at: DateTimeWithTimeZone,
     /// 更新时间

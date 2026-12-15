@@ -8,6 +8,7 @@ use rsp_common::{
     AccessLevel, AppError, ErrorCode, Permission, PermissionSet, builtin_role, fallback_level,
     fallback_permissions,
 };
+use rsp_infra::db::error::is_unique_violation;
 use rsp_infra::entity::admin_role::{ActiveModel, Column, Entity};
 use rsp_infra::entity::admin_user;
 use sea_orm::{
@@ -15,7 +16,6 @@ use sea_orm::{
     QueryOrder, Set,
 };
 use serde::{Deserialize, Serialize};
-use utoipa::ToSchema;
 
 /// 角色编码最小长度。
 const CODE_MIN_LEN: usize = 2;
@@ -27,7 +27,7 @@ const NAME_MAX_LEN: usize = 64;
 const DESCRIPTION_MAX_LEN: usize = 512;
 
 /// 角色视图。
-#[derive(ToSchema, Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AdminRoleView {
     /// 主键。
@@ -114,7 +114,7 @@ impl AdminRoleService {
         self.find(code)
             .await?
             .map(view_of)
-            .ok_or_else(|| AppError::new(ErrorCode::AdminRoleNotFound))
+            .ok_or_else(|| AppError::new(ErrorCode::ArtifactFileNotFound))
     }
 
     /// 按编码查找角色行，不存在返回 None。
@@ -177,7 +177,7 @@ impl AdminRoleService {
         let level = normalize_level(request.level)?;
         let permissions = parse_permissions(&request.permissions)?;
         if self.find(&code).await?.is_some() {
-            return Err(AppError::new(ErrorCode::AdminRoleExists));
+            return Err(AppError::new(ErrorCode::ArtifactDuplicate));
         }
         let now = Utc::now().fixed_offset();
         let active = ActiveModel {
@@ -193,7 +193,7 @@ impl AdminRoleService {
         };
         let row = active.insert(&self.db).await.map_err(|error| {
             if is_unique_violation(&error) {
-                AppError::new(ErrorCode::AdminRoleExists)
+                AppError::new(ErrorCode::ArtifactDuplicate)
             } else {
                 map_db_error(error)
             }
@@ -210,7 +210,7 @@ impl AdminRoleService {
         let row = self
             .find(code)
             .await?
-            .ok_or_else(|| AppError::new(ErrorCode::AdminRoleNotFound))?;
+            .ok_or_else(|| AppError::new(ErrorCode::ArtifactFileNotFound))?;
         let mut active: ActiveModel = row.clone().into();
         if let Some(name) = request.name.as_deref() {
             active.name = Set(normalize_name(name)?);
@@ -221,7 +221,7 @@ impl AdminRoleService {
         if let Some(level) = request.level {
             if row.builtin && level != row.level {
                 return Err(AppError::with_message(
-                    ErrorCode::AdminRoleBuiltin,
+                    ErrorCode::DefaultProxyBindingDeleteDenied,
                     "内置角色的访问级别不可修改",
                 ));
             }
@@ -230,7 +230,7 @@ impl AdminRoleService {
         if let Some(codes) = request.permissions.as_deref() {
             if row.code == "super_admin" {
                 return Err(AppError::with_message(
-                    ErrorCode::AdminRoleBuiltin,
+                    ErrorCode::DefaultProxyBindingDeleteDenied,
                     "超级用户角色的权限不可裁剪",
                 ));
             }
@@ -246,10 +246,10 @@ impl AdminRoleService {
         let row = self
             .find(code)
             .await?
-            .ok_or_else(|| AppError::new(ErrorCode::AdminRoleNotFound))?;
+            .ok_or_else(|| AppError::new(ErrorCode::ArtifactFileNotFound))?;
         if row.builtin {
             return Err(AppError::with_message(
-                ErrorCode::AdminRoleBuiltin,
+                ErrorCode::DefaultProxyBindingDeleteDenied,
                 "内置角色不可删除",
             ));
         }
@@ -260,7 +260,7 @@ impl AdminRoleService {
             .map_err(map_db_error)?;
         if used > 0 {
             return Err(AppError::with_message(
-                ErrorCode::AdminRoleInUse,
+                ErrorCode::ArtifactDuplicate,
                 format!("角色仍被 {used} 个管理端用户引用"),
             ));
         }
@@ -322,7 +322,7 @@ pub fn parse_permissions(codes: &[i32]) -> Result<PermissionSet, AppError> {
     let mut set = PermissionSet::empty();
     for code in codes {
         let permission = Permission::from_code(*code)
-            .ok_or_else(|| AppError::new(ErrorCode::AdminPermissionInvalid))?;
+            .ok_or_else(|| AppError::new(ErrorCode::CargoExportFileNameInvalid))?;
         set.insert(permission);
     }
     Ok(set)
@@ -393,21 +393,6 @@ fn normalize_level(raw: i32) -> Result<AccessLevel, AppError> {
             "访问级别只能是 0（匿名）、1（只读）、2（运维）、3（超级用户）",
         )
     })
-}
-
-/// 是否唯一约束冲突。
-fn is_unique_violation(error: &sea_orm::DbErr) -> bool {
-    if matches!(error, sea_orm::DbErr::RecordNotInserted) {
-        return true;
-    }
-    if matches!(
-        error.sql_err(),
-        Some(sea_orm::SqlErr::UniqueConstraintViolation(_))
-    ) {
-        return true;
-    }
-    let text = error.to_string();
-    text.contains("duplicate key") || text.contains("unique constraint")
 }
 
 /// 数据库错误转统一错误。

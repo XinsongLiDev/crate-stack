@@ -308,14 +308,14 @@ impl ProxyPresetRegistry {
     pub fn from_file(path: &std::path::Path) -> Result<Self, AppError> {
         let text = std::fs::read_to_string(path).map_err(|error| {
             AppError::with_message(
-                ErrorCode::ProxyPresetFileInvalid,
+                ErrorCode::CargoExportJsonInvalid,
                 format!("读取代理镜像预设外部文件失败: {}", path.display()),
             )
             .with_source(error)
         })?;
         let parsed: PresetFile = toml::from_str(&text).map_err(|error| {
             AppError::with_message(
-                ErrorCode::ProxyPresetFileInvalid,
+                ErrorCode::CargoExportJsonInvalid,
                 format!("解析代理镜像预设外部文件失败: {}", path.display()),
             )
             .with_source(error)
@@ -357,7 +357,7 @@ impl ProxyPresetRegistry {
     ) -> Result<Self, AppError> {
         if presets.is_empty() {
             return Err(AppError::with_message(
-                ErrorCode::ProxyPresetFileInvalid,
+                ErrorCode::CargoExportJsonInvalid,
                 "代理镜像预设不能为空",
             ));
         }
@@ -365,7 +365,7 @@ impl ProxyPresetRegistry {
         for preset in &presets {
             if !seen.insert(preset.id.as_str()) {
                 return Err(AppError::with_message(
-                    ErrorCode::ProxyPresetFileInvalid,
+                    ErrorCode::CargoExportJsonInvalid,
                     format!("代理镜像预设 id 重复: {}", preset.id),
                 ));
             }
@@ -375,7 +375,7 @@ impl ProxyPresetRegistry {
                 || preset.rustup_update_url.is_empty()
             {
                 return Err(AppError::with_message(
-                    ErrorCode::ProxyPresetFileInvalid,
+                    ErrorCode::CargoExportJsonInvalid,
                     format!(
                         "代理镜像预设必须同时提供 Cargo 和 rustup 四个端点: {}",
                         preset.id
@@ -384,7 +384,7 @@ impl ProxyPresetRegistry {
             }
             if preset.hosts.is_empty() {
                 return Err(AppError::with_message(
-                    ErrorCode::ProxyPresetFileInvalid,
+                    ErrorCode::CargoExportJsonInvalid,
                     format!("代理镜像预设缺少主机名: {}", preset.id),
                 ));
             }

@@ -56,7 +56,7 @@ impl JobService {
             .one(&self.db)
             .await
             .map_err(map_db_error)?
-            .ok_or_else(|| AppError::new(ErrorCode::JobNotFound))?;
+            .ok_or_else(|| AppError::new(ErrorCode::ArtifactFileNotFound))?;
         Ok(JobView::from_model(&model))
     }
 }

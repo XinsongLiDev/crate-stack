@@ -153,11 +153,11 @@ impl RepositoryService {
         let existing = self.require_repository(repository_id).await?;
         let kind = RepositoryKind::from_code(request.kind)?;
         if existing.kind != kind.code() {
-            return Err(AppError::new(ErrorCode::RepositoryKindImmutable));
+            return Err(AppError::new(ErrorCode::DefaultProxyBindingDeleteDenied));
         }
         let code = normalize_code(&request.code)?;
         if code != existing.code {
-            return Err(AppError::new(ErrorCode::RepositoryCodeImmutable));
+            return Err(AppError::new(ErrorCode::DefaultProxyBindingDeleteDenied));
         }
         let name = normalize_name(&request.name)?;
         let description = normalize_description(request.description.as_deref())?;
@@ -197,7 +197,7 @@ impl RepositoryService {
     pub async fn delete_config(&self, repository_id: i64) -> Result<(), AppError> {
         let existing = self.require_repository(repository_id).await?;
         if is_default_repository(&existing.code) {
-            return Err(AppError::new(ErrorCode::DefaultRepositoryDeleteDenied));
+            return Err(AppError::new(ErrorCode::DefaultProxyBindingDeleteDenied));
         }
 
         let db = self.db.clone();
@@ -225,7 +225,9 @@ impl RepositoryService {
             .one(&self.db)
             .await
             .map_err(map_db_error)?
-            .ok_or_else(|| AppError::with_message(ErrorCode::RepositoryNotFound, "本地仓库不存在"))
+            .ok_or_else(|| {
+                AppError::with_message(ErrorCode::ArtifactFileNotFound, "本地仓库不存在")
+            })
     }
 
     /// 编码唯一性校验。
@@ -237,7 +239,7 @@ impl RepositoryService {
             .map_err(map_db_error)?;
         if found.is_some() {
             return Err(AppError::with_message(
-                ErrorCode::RepositoryCodeExists,
+                ErrorCode::ArtifactDuplicate,
                 format!("仓库编码已存在: {code}"),
             ));
         }
@@ -254,7 +256,7 @@ impl RepositoryService {
         for member in members {
             if !seen.insert(member.proxy_repository_id) {
                 return Err(AppError::with_message(
-                    ErrorCode::RepositoryProxyMemberDuplicated,
+                    ErrorCode::CargoOwnerLast,
                     format!("代理成员重复: {}", member.proxy_repository_id),
                 ));
             }
@@ -275,14 +277,14 @@ impl RepositoryService {
         for member in members {
             let Some(protocol_types) = found.get(&member.proxy_repository_id) else {
                 return Err(AppError::with_message(
-                    ErrorCode::ProxyRepositoryNotFound,
+                    ErrorCode::ArtifactFileNotFound,
                     "代理仓库不存在",
                 ));
             };
             let protocols = ProxyProtocolSet::parse(protocol_types);
             if !protocols.contains(kind.protocol()) {
                 return Err(AppError::with_message(
-                    ErrorCode::RepositoryProxyProtocolMismatch,
+                    ErrorCode::CargoExportFileNameInvalid,
                     format!(
                         "代理仓库协议不匹配: {} 期望 {} 实际 {}",
                         member.proxy_repository_id,

@@ -16,7 +16,6 @@ use crate::proxy::support::{
 use crate::proxy::{ProxyEndpointKind, ProxyProtocolSet};
 
 use super::cache::{ProbeCache, shared};
-use utoipa::ToSchema;
 
 /// 探测单个上游的兜底超时，配置未给出正数时使用，单位毫秒。
 const DEFAULT_PROBE_TIMEOUT_MS: u64 = 5_000;
@@ -50,7 +49,7 @@ impl NetworkEnvironment {
 }
 
 /// 网络环境与部署能力响应。
-#[derive(ToSchema, Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NetworkEnvironmentView {
     /// 部署模式稳定 code。
@@ -69,6 +68,31 @@ pub struct NetworkEnvironmentView {
     pub detected_at: DateTime<Utc>,
     /// 判断依据。
     pub reasons: Vec<String>,
+}
+
+/// 后台刷新登记的 RAII 守卫。
+///
+/// `Drop` 时注销 `ProbeCache` 中的刷新标记，保证刷新任务无论正常结束、
+/// 提前返回、被取消还是 panic 都不会让该键永久停在「刷新在途」状态。
+struct RefreshGuard {
+    cache: Arc<ProbeCache>,
+    key: String,
+}
+
+impl RefreshGuard {
+    /// 尝试登记刷新；同一键已有刷新在途时返回 `None`。
+    fn acquire(cache: Arc<ProbeCache>, key: String) -> Option<Self> {
+        if !cache.mark_refresh(&key) {
+            return None;
+        }
+        Some(Self { cache, key })
+    }
+}
+
+impl Drop for RefreshGuard {
+    fn drop(&mut self) {
+        self.cache.unmark_refresh(&self.key);
+    }
 }
 
 /// 网络环境与部署能力服务。
@@ -170,12 +194,15 @@ impl EnvironmentService {
         if self.probe_cache.get(&key, ttl_ms, now).is_some() {
             return;
         }
-        if !self.probe_cache.mark_refresh(&key) {
+        let Some(refresh_guard) = RefreshGuard::acquire(Arc::clone(&self.probe_cache), key.clone())
+        else {
             return;
-        }
+        };
         let service = self.clone();
         let cache = Arc::clone(&self.probe_cache);
         tokio::spawn(async move {
+            // 守卫移入任务：正常结束、提前返回、任务被取消或 panic 时都会注销刷新标记。
+            let _refresh_guard = refresh_guard;
             let flight = cache.flight(&key);
             let guard = flight.lock().await;
             if cache.get(&key, ttl_ms, Utc::now()).is_none() {
@@ -183,7 +210,6 @@ impl EnvironmentService {
                 cache.store(&key, &view, ttl_ms);
             }
             drop(guard);
-            cache.unmark_refresh(&key);
         });
     }
 
@@ -269,7 +295,7 @@ impl EnvironmentService {
     pub async fn require_direct_upload_allowed(&self) -> Result<(), AppError> {
         if !self.current_environment().await.direct_upload_allowed {
             return Err(AppError::with_message(
-                ErrorCode::DeploymentDirectUploadDisabled,
+                ErrorCode::DefaultProxyBindingDeleteDenied,
                 "当前部署模式禁止直传单个制品文件，请使用离线包导入",
             ));
         }
@@ -280,7 +306,7 @@ impl EnvironmentService {
     pub async fn require_online_rustup_allowed(&self) -> Result<(), AppError> {
         if !self.current_environment().await.online_rustup_allowed {
             return Err(AppError::with_message(
-                ErrorCode::DeploymentOnlineRustupDisabled,
+                ErrorCode::DefaultProxyBindingDeleteDenied,
                 "当前部署模式禁止在线 rustup 同步或下载，请通过离线包导入",
             ));
         }
@@ -291,7 +317,7 @@ impl EnvironmentService {
     pub async fn require_cargo_proxy_fetch_allowed(&self) -> Result<(), AppError> {
         if !self.current_environment().await.cargo_proxy_fetch_allowed {
             return Err(AppError::with_message(
-                ErrorCode::DeploymentProxyFetchDisabled,
+                ErrorCode::DefaultProxyBindingDeleteDenied,
                 "当前部署模式禁止从上游拉取缺失缓存，请先导入离线包",
             ));
         }
@@ -516,5 +542,61 @@ fn probe_timeout_ms(config: &Config) -> u64 {
     match config.deployment.probe_timeout_ms {
         0 => DEFAULT_PROBE_TIMEOUT_MS,
         value => value,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 守卫持有期间重复登记应被拒绝，守卫 Drop 后应可重新登记。
+    #[test]
+    fn refresh_guard_unmarks_on_drop() {
+        let cache = Arc::new(ProbeCache::new());
+        let guard = RefreshGuard::acquire(Arc::clone(&cache), "k".to_owned());
+        assert!(guard.is_some(), "首次登记应成功");
+        assert!(
+            !cache.mark_refresh("k"),
+            "守卫持有期间同一键的第二次登记应返回 false"
+        );
+        // mark_refresh 返回 false 没有插入新标记，refreshing 中只有守卫持有的那一条。
+        drop(guard);
+        assert!(cache.mark_refresh("k"), "守卫 Drop 后应允许重新登记");
+        cache.unmark_refresh("k");
+    }
+
+    /// 同一键已有刷新在途时 acquire 返回 None 且不破坏既有标记。
+    #[test]
+    fn refresh_guard_acquire_returns_none_when_already_refreshing() {
+        let cache = Arc::new(ProbeCache::new());
+        assert!(cache.mark_refresh("k"));
+        let guard = RefreshGuard::acquire(Arc::clone(&cache), "k".to_owned());
+        assert!(guard.is_none(), "已登记刷新时 acquire 应返回 None");
+        assert!(!cache.mark_refresh("k"), "既有标记应保持");
+        cache.unmark_refresh("k");
+        assert!(cache.mark_refresh("k"), "注销后应可重新登记");
+        cache.unmark_refresh("k");
+    }
+
+    /// 守卫随异步任务被取消（future 被 drop）时也应清理刷新标记。
+    #[tokio::test]
+    async fn refresh_guard_unmarks_when_task_is_cancelled() {
+        let cache = Arc::new(ProbeCache::new());
+        let guard = RefreshGuard::acquire(Arc::clone(&cache), "k".to_owned());
+        assert!(guard.is_some());
+        let cache_clone = Arc::clone(&cache);
+        let handle = tokio::spawn(async move {
+            let _guard = guard;
+            // 模拟长时间探测，让任务被取消而不是正常跑完。
+            tokio::time::sleep(std::time::Duration::from_secs(3600)).await;
+        });
+        tokio::task::yield_now().await;
+        handle.abort();
+        let _ = handle.await;
+        assert!(
+            cache_clone.mark_refresh("k"),
+            "任务被取消后守卫应已注销刷新标记"
+        );
+        cache.unmark_refresh("k");
     }
 }

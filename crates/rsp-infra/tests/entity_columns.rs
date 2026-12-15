@@ -97,7 +97,7 @@ fn entity_column_counts_match_documentation() {
         ("cargo_crate_owner", 6),
         ("cargo_user", 8),
         ("crate_version", 32),
-        ("job", 10),
+        ("job", 12),
         ("local_scan_lease", 6),
         ("proxy_cache_entry", 24),
         ("proxy_repository", 24),
@@ -112,7 +112,7 @@ fn entity_column_counts_match_documentation() {
         ("rustup_sync_task_proxy", 19),
         ("rustup_target_matrix", 9),
         ("sha256_mtime_cache", 6),
-        ("webhook_delivery", 12),
+        ("webhook_delivery", 13),
         ("webhook_endpoint", 9),
     ];
 

@@ -8,10 +8,9 @@ use rsp_common::{AccessLevel, AdminRole, AppError, ErrorCode};
 use serde::{Deserialize, Serialize};
 
 use super::auth::{AdminAuth, AdminPrincipal};
-use utoipa::ToSchema;
 
 /// 会话状态视图。
-#[derive(ToSchema, Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct AdminSessionView {
     /// 认证是否启用。

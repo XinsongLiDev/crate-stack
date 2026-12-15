@@ -4,7 +4,6 @@ pub mod admin;
 pub mod artifact;
 pub mod dashboard;
 pub mod environment;
-pub mod error;
 pub mod job;
 pub mod local_scan;
 pub mod proxy;
@@ -25,7 +24,6 @@ pub use admin::{
 pub use artifact::{ArtifactCatalogService, ArtifactDownload, ArtifactView};
 pub use dashboard::{DashboardService, DashboardView};
 pub use environment::{EnvironmentService, NetworkEnvironment, NetworkEnvironmentView};
-pub use error::PlatformError;
 pub use job::{JobQueue, JobQueueStats, JobService, JobStatus, JobTask, JobType, JobView};
 pub use local_scan::{RustupImportOutcome, RustupScanDelegate, RustupScanFileType, RustupScanSink};
 pub use proxy::ProxyService;

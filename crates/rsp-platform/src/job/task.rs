@@ -61,6 +61,8 @@ pub trait JobTaskHandler: Clone + Send + Sync + 'static {
 }
 
 /// 创建任务记录并提交后台执行。
+///
+/// 提交失败时任务被标记为失败并返回错误，调用方可据此提示稍后重试。
 pub async fn create_task<S: JobTaskHandler>(
     service: &S,
     title: &str,
@@ -69,7 +71,7 @@ pub async fn create_task<S: JobTaskHandler>(
     let job = lifecycle(service)
         .create(service.job_type(), title, Some(request_json))
         .await?;
-    enqueue(service, job.id).await;
+    enqueue(service, job.id).await?;
     Ok(JobView::from_model(&job))
 }
 
@@ -95,73 +97,116 @@ pub async fn require_job<S: JobTaskHandler>(
     Ok(job)
 }
 
-/// 执行一次任务：任务不是待执行状态时直接返回。
+/// 执行一次任务，返回值决定队列是否重投。
 ///
-/// 状态迁移全部走条件更新，因此同一任务被重复投递时只有第一次真正执行。
-pub async fn run_task<S: JobTaskHandler>(service: &S, job_id: i64) {
+/// - 任务已被领取或已进入终态时返回 Ok(())，重复投递因此幂等；
+/// - 业务失败且仍有重试预算时把任务退回待执行并返回 Err，由队列退避后重投；
+/// - 重试预算用尽时写入 Failed 终态并返回 Ok(())，队列不再重投。
+pub async fn run_task<S: JobTaskHandler>(service: &S, job_id: i64) -> Result<(), AppError> {
     let label = service.task_label();
     let job = match require_job(service, job_id).await {
         Ok(job) => job,
         Err(error) => {
             tracing::warn!(job_id, task = label, error = %error, "任务无法启动");
-            return;
+            return Err(error);
         }
     };
     let lifecycle = lifecycle(service);
-    match lifecycle.mark_running(job_id, RUNNING_PROGRESS).await {
-        Ok(true) => {}
-        Ok(false) => return,
-        Err(error) => {
-            tracing::warn!(job_id, task = label, error = %error, "任务状态更新失败");
-            return;
-        }
+    let (lease, max_attempts) = match service.queue() {
+        Some(queue) => (Some(queue.lease_ttl()), queue.max_attempts()),
+        None => (None, 1),
+    };
+    let attempts = match lifecycle.claim(job_id, RUNNING_PROGRESS, lease).await? {
+        Some(attempts) => attempts,
+        None => return Ok(()),
+    };
+    if attempts > max_attempts {
+        let message = format!("{label}任务重试次数已用尽");
+        fail(service, job_id, &job, &message).await;
+        return Ok(());
     }
     match service.execute(&job).await {
         Ok(result_json) => {
             if let Err(error) = lifecycle.mark_success(job_id, Some(&result_json)).await {
                 tracing::warn!(job_id, task = label, error = %error, "任务结果写入失败");
             }
-            tracing::info!(job_id, task = label, "任务完成");
-        }
-        Err(error) => fail(service, job_id, &job, error).await,
-    }
-}
-
-/// 提交到任务队列；队列不可用时退化为进程内后台任务。
-pub async fn enqueue<S: JobTaskHandler>(service: &S, job_id: i64) {
-    if let Some(queue) = service.queue()
-        && queue
-            .submit(JobTask::new(job_id, service.job_type()))
-            .is_ok()
-    {
-        return;
-    }
-    let label = service.task_label();
-    let owned = service.clone();
-    match tokio::runtime::Handle::try_current() {
-        Ok(handle) => {
-            handle.spawn(async move { run_task(&owned, job_id).await });
+            tracing::info!(job_id, task = label, attempts, "任务完成");
+            Ok(())
         }
         Err(error) => {
-            tracing::error!(%error, job_id, task = label, "提交后台任务失败");
-            let message = format!("提交{label}后台任务失败，请重试");
-            if let Err(failure) = lifecycle(service)
-                .mark_pending_failed(job_id, &message)
-                .await
-            {
-                tracing::warn!(job_id, task = label, error = %failure, "任务失败状态写入失败");
+            let message = safe_message(&error, service.fallback_message());
+            if attempts >= max_attempts {
+                fail(service, job_id, &job, &message).await;
+                return Ok(());
             }
+            tracing::warn!(
+                job_id,
+                task = label,
+                attempts,
+                max_attempts,
+                error = %message,
+                "任务失败，等待重试"
+            );
+            if let Err(failure) = lifecycle.mark_pending_retry(job_id, &message).await {
+                tracing::warn!(job_id, task = label, error = %failure, "任务重试状态写入失败");
+                fail(service, job_id, &job, &message).await;
+            }
+            Err(error)
         }
     }
 }
 
-/// 标记任务失败，并清理尚未消费的暂存文件。
-async fn fail<S: JobTaskHandler>(service: &S, job_id: i64, job: &job::Model, error: AppError) {
+/// 提交到任务队列。
+///
+/// 队列未启用、队列已满或处理器缺失时把任务标记为失败并返回错误：
+/// 不允许绕过队列的并发上限直接 spawn，否则配置的 worker 数与重试全部失效。
+pub async fn enqueue<S: JobTaskHandler>(service: &S, job_id: i64) -> Result<(), AppError> {
+    let label = service.task_label();
+    let Some(queue) = service.queue() else {
+        let message = format!("提交{label}后台任务失败：任务队列未启用，请重试");
+        mark_submit_failed(service, job_id, &message).await;
+        return Err(AppError::with_message(
+            ErrorCode::JobQueueUnavailable,
+            message,
+        ));
+    };
+    match queue.submit(JobTask::new(job_id, service.job_type())) {
+        Ok(()) => Ok(()),
+        Err(error) => {
+            let message = format!("提交{label}后台任务失败，请重试");
+            mark_submit_failed(service, job_id, &message).await;
+            Err(AppError::with_message(ErrorCode::JobQueueUnavailable, message).with_source(error))
+        }
+    }
+}
+
+/// 提交失败时把任务写成失败终态，失败只记日志。
+async fn mark_submit_failed<S: JobTaskHandler>(service: &S, job_id: i64, message: &str) {
+    tracing::error!(
+        job_id,
+        task = service.task_label(),
+        message,
+        "提交后台任务失败"
+    );
+    if let Err(error) = lifecycle(service)
+        .mark_pending_failed(job_id, message)
+        .await
+    {
+        tracing::warn!(
+            job_id,
+            task = service.task_label(),
+            error = %error,
+            "任务失败状态写入失败"
+        );
+    }
+}
+
+/// 标记任务失败，清理尚未消费的暂存文件并写入终态。
+async fn fail<S: JobTaskHandler>(service: &S, job_id: i64, job: &job::Model, message: &str) {
     let label = service.task_label();
     let staged = service.staged_paths(job);
     remove_staged(service.storage(), &staged).await;
-    let message = safe_message(&error, service.fallback_message());
-    if let Err(failure) = lifecycle(service).mark_failed(job_id, &message, None).await {
+    if let Err(failure) = lifecycle(service).mark_failed(job_id, message, None).await {
         tracing::warn!(job_id, task = label, error = %failure, "任务失败状态写入失败");
     }
     tracing::warn!(job_id, task = label, error = %message, "任务失败");

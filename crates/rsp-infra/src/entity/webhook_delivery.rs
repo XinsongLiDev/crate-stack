@@ -30,6 +30,8 @@ pub struct Model {
     pub created_at: DateTimeWithTimeZone,
     /// 更新时间
     pub updated_at: DateTimeWithTimeZone,
+    /// 投递租约到期时间；仅 `status = Delivering` 时非空，过期后可被其他 worker 重新抢占
+    pub lease_expires_at: Option<DateTimeWithTimeZone>,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

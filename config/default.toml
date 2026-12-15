@@ -16,7 +16,7 @@ port = 8080
 # 环境变量：RSP_SERVER__PUBLIC_BASE_URL
 # public_base_url = "http://localhost:8080"
 # 全局请求体上限。默认 8589934592（8 GiB）；可选字节数或自适应单位（如 "8GiB"）。
-# 推荐：保持默认；注意 Cargo publish 等路由另有更严格的上限（见 crates/rsp-cargo/src/publish.rs）。
+# 推荐：保持默认；注意 Cargo publish 等路由另有更严格的上限（见 crates/rsp-cargo/src/publish/mod.rs）。
 # 环境变量：RSP_SERVER__REQUEST_BODY_LIMIT_BYTES
 request_body_limit_bytes = 8589934592
 # 是否信任 X-Forwarded-* 头。默认 true；可选 true/false。
@@ -437,9 +437,10 @@ safety_factor = 3.0
 # enabled：默认 true（关闭后业务回退为直接 tokio::spawn，失去并发上限与启动恢复）。
 # worker_count：默认 4（必须大于 0，进程内并发执行上限）。
 # queue_capacity：默认 1024（必须大于 0，待执行队列长度）。
-# retry_count：默认 1（处理器异常退出后的重试次数）。
-# retry_backoff_ms：默认 5000（线性退避基数）。
-# recover_pending_on_startup：默认 true（启动时重新投递窗口内遗留的 Pending 任务）。
+# retry_count：默认 1（业务失败后的重试次数，首次执行不计入）。
+# retry_backoff_ms：默认 5000（指数退避基数，第 n 次重试等待基数×2^(n-1)，上限 64 倍）。
+# lease_ttl_ms：默认 300000（任务租约，租约过期的运行中任务在启动恢复时退回待执行）。
+# recover_pending_on_startup：默认 true（启动时回收过期租约并重新投递窗口内遗留的 Pending 任务）。
 # recover_lookback_ms：默认 86400000（24 小时，启动恢复窗口，必须大于 0）。
 # 推荐：保持默认；任务多为 CPU 密集时 worker_count 接近 CPU 核数。
 [job_queue]
@@ -448,6 +449,7 @@ worker_count = 4
 queue_capacity = 1024
 retry_count = 1
 retry_backoff_ms = 5000
+lease_ttl_ms = 300000
 recover_pending_on_startup = true
 recover_lookback_ms = 86400000
 
@@ -460,7 +462,7 @@ recover_lookback_ms = 86400000
 # 推荐：保持 10000。环境变量：RSP_WEBHOOK__TIMEOUT_MS
 # max_attempts：默认 5（单条投递最大尝试次数，含首次，必须大于 0）。
 # 推荐：5；对端不可靠时可提高到 8。环境变量：RSP_WEBHOOK__MAX_ATTEMPTS
-# retry_backoff_ms：默认 30000（失败重试退避基数，毫秒，按尝试次数线性放大）。
+# retry_backoff_ms：默认 30000（失败重试退避基数，毫秒；第 attempt 次失败后等待 retry_backoff_ms × 2^(attempt-1)，单次上限 86400000 毫秒）。
 # 推荐：保持 30000。环境变量：RSP_WEBHOOK__RETRY_BACKOFF_MS
 [webhook]
 enabled = true

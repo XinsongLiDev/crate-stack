@@ -237,7 +237,7 @@ impl ProxyCacheNamespace {
             5 => Ok(Self::RustupUpdate),
             6 => Ok(Self::RustupManifest),
             _ => Err(AppError::with_message(
-                ErrorCode::ProxyPathInvalid,
+                ErrorCode::CargoExportFileNameInvalid,
                 format!("未知代理缓存命名空间 code: {code}"),
             )),
         }
@@ -410,7 +410,7 @@ impl ProxyCacheRequest {
         let cache_path = cache_path.into();
         if cache_path.as_os_str().is_empty() {
             return Err(AppError::with_message(
-                ErrorCode::ProxyPathEmpty,
+                ErrorCode::CargoExportRegistryLimitExceeded,
                 "代理缓存路径不能为空",
             ));
         }
@@ -507,7 +507,7 @@ fn normalize_relative(path: &Path) -> Result<PathBuf, AppError> {
             Component::CurDir => {}
             _ => {
                 return Err(AppError::with_message(
-                    ErrorCode::ProxyPathInvalid,
+                    ErrorCode::CargoExportFileNameInvalid,
                     "代理缓存路径不能逃逸缓存根目录",
                 ));
             }
@@ -515,7 +515,7 @@ fn normalize_relative(path: &Path) -> Result<PathBuf, AppError> {
     }
     if normalized.as_os_str().is_empty() {
         return Err(AppError::with_message(
-            ErrorCode::ProxyPathEmpty,
+            ErrorCode::CargoExportRegistryLimitExceeded,
             "代理缓存路径不能为空",
         ));
     }
@@ -617,6 +617,6 @@ mod tests {
             None,
         )
         .expect_err("must reject");
-        assert_eq!(error.code(), ErrorCode::ProxyPathInvalid);
+        assert_eq!(error.code(), ErrorCode::CargoExportFileNameInvalid);
     }
 }

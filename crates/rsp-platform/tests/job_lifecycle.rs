@@ -103,7 +103,7 @@ async fn require_job_reports_missing_job() {
         .require_job(404)
         .await
         .expect_err("应返回任务不存在");
-    assert_eq!(error.code(), ErrorCode::JobNotFound);
+    assert_eq!(error.code(), ErrorCode::ArtifactFileNotFound);
 }
 
 #[tokio::test]

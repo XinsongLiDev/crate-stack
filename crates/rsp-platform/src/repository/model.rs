@@ -5,7 +5,6 @@
 
 use rsp_common::{AppError, ErrorCode};
 use serde::{Deserialize, Serialize};
-use utoipa::ToSchema;
 
 use crate::proxy::model::{ProxyProtocolSet, ProxyProtocolType};
 
@@ -131,7 +130,7 @@ pub struct RepositoryConfigRequest {
 }
 
 /// 仓库响应。
-#[derive(ToSchema, Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RepositoryView {
     pub id: i64,
@@ -145,7 +144,7 @@ pub struct RepositoryView {
 }
 
 /// 代理仓库响应。
-#[derive(ToSchema, Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProxyRepositoryView {
     pub id: i64,
@@ -176,7 +175,7 @@ pub struct ProxyRepositoryView {
 }
 
 /// 仓库代理绑定响应。
-#[derive(ToSchema, Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProxyBindingView {
     pub id: i64,
@@ -191,7 +190,7 @@ pub struct ProxyBindingView {
 }
 
 /// 仓库配置响应。
-#[derive(ToSchema, Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RepositoryConfigView {
     pub repository: RepositoryView,
@@ -252,14 +251,14 @@ pub fn normalize_code(raw: &str) -> Result<String, AppError> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return Err(AppError::with_message(
-            ErrorCode::CodeInvalid,
+            ErrorCode::CargoExportFileNameInvalid,
             "编码不能为空",
         ));
     }
     let lowered = trimmed.to_lowercase();
     if lowered.len() > CODE_MAX_LEN {
         return Err(AppError::with_message(
-            ErrorCode::CodeInvalid,
+            ErrorCode::CargoExportFileNameInvalid,
             format!("编码长度不能超过 {CODE_MAX_LEN}"),
         ));
     }
@@ -268,7 +267,7 @@ pub fn normalize_code(raw: &str) -> Result<String, AppError> {
         .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-');
     if !valid {
         return Err(AppError::with_message(
-            ErrorCode::CodeInvalid,
+            ErrorCode::CargoExportFileNameInvalid,
             "编码只能包含字母、数字、下划线和连字符",
         ));
     }

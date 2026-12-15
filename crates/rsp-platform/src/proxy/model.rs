@@ -6,7 +6,6 @@ use rsp_common::{AppError, ErrorCode};
 use serde::{Deserialize, Serialize};
 
 use crate::repository::model::{ProxyRepositoryView, normalize_optional};
-use utoipa::ToSchema;
 
 /// 代理协议类型，稳定 int code。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -495,7 +494,7 @@ pub struct UpdateBindingRequest {
 }
 
 /// 代理上游端点。
-#[derive(ToSchema, Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProxyUpstreamEndpointView {
     /// 端点类型 code。
@@ -505,7 +504,7 @@ pub struct ProxyUpstreamEndpointView {
 }
 
 /// 上游发现结果。
-#[derive(ToSchema, Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProxyUpstreamDiscoveryView {
     /// 归一化后的镜像基础地址。
@@ -521,7 +520,7 @@ pub struct ProxyUpstreamDiscoveryView {
 }
 
 /// 内置上游预设。
-#[derive(ToSchema, Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProxyUpstreamPresetView {
     /// 预设标识。
@@ -537,7 +536,7 @@ pub struct ProxyUpstreamPresetView {
 }
 
 /// 单端点连通性测试结果，字段顺序。
-#[derive(ToSchema, Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProxyEndpointTestView {
     /// 端点类型 code。
@@ -609,7 +608,7 @@ impl ProxyEndpointTestView {
 }
 
 /// 全量端点测试结果。
-#[derive(ToSchema, Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProxyTestView {
     /// 是否存在测试结果。

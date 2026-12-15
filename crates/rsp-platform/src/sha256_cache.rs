@@ -6,7 +6,7 @@
 //!
 //! 语义约定：
 //! - 预检（dryRun）路径必须传 `write_cache = false`，不得污染缓存；
-//! - 进程内副本上限 100000 条，超出后按插入顺序淘汰最旧记录；
+//! - 进程内副本上限 100000 条，按最近最少使用（LRU）淘汰，命中会刷新访问顺序；
 //! - 缓存过期清理保留 30 天未访问的记录，由后台任务周期性触发。
 
 use std::collections::{HashMap, VecDeque};
@@ -51,7 +51,7 @@ struct CachedDigest {
     sha256: String,
 }
 
-/// 进程内缓存：哈希表 + 插入顺序队列。
+/// 进程内缓存：哈希表 + 访问顺序队列（队尾最新，队首最久未使用）。
 #[derive(Debug, Default)]
 struct MemoryCache {
     entries: HashMap<String, CachedDigest>,
@@ -59,13 +59,18 @@ struct MemoryCache {
 }
 
 impl MemoryCache {
-    fn get(&self, key: &str) -> Option<&CachedDigest> {
-        self.entries.get(key)
+    /// 读取命中时把条目移到队尾，使其不再成为最早被淘汰的候选。
+    fn get(&mut self, key: &str) -> Option<CachedDigest> {
+        let value = self.entries.get(key)?.clone();
+        self.touch(key);
+        Some(value)
     }
 
     fn put(&mut self, key: String, value: CachedDigest) {
         if self.entries.insert(key.clone(), value).is_none() {
             self.order.push_back(key);
+        } else {
+            self.touch(&key);
         }
         while self.order.len() > MEMORY_CACHE_CAPACITY {
             if let Some(oldest) = self.order.pop_front() {
@@ -74,6 +79,14 @@ impl MemoryCache {
                 break;
             }
         }
+    }
+
+    /// 把已存在的键移到访问队列尾部。
+    fn touch(&mut self, key: &str) {
+        if let Some(position) = self.order.iter().position(|item| item == key) {
+            self.order.remove(position);
+        }
+        self.order.push_back(key.to_owned());
     }
 
     fn clear(&mut self) {
@@ -214,7 +227,7 @@ impl Sha256MtimeCache {
             && cached.mtime == mtime
             && cached.size_bytes == size_bytes
         {
-            return Ok(Some(cached.sha256.clone()));
+            return Ok(Some(cached.sha256));
         }
         let row = Sha256CacheEntity::find()
             .filter(Column::FilePath.eq(key.as_str()))
@@ -227,14 +240,12 @@ impl Sha256MtimeCache {
         let cached = CachedDigest {
             mtime: row.mtime,
             size_bytes: row.size_bytes,
-            sha256: row.sha256.clone(),
+            sha256: row.sha256,
         };
-        self.memory_put(key, cached.clone());
-        if cached.mtime == mtime && cached.size_bytes == size_bytes {
-            Ok(Some(cached.sha256))
-        } else {
-            Ok(None)
-        }
+        let matched = cached.mtime == mtime && cached.size_bytes == size_bytes;
+        let sha256 = cached.sha256.clone();
+        self.memory_put(key, cached);
+        if matched { Ok(Some(sha256)) } else { Ok(None) }
     }
 
     /// 写入或更新 mtime 缓存。
@@ -382,6 +393,7 @@ fn join_error(error: tokio::task::JoinError) -> AppError {
 }
 
 fn map_db_error(error: DbErr) -> AppError {
+    tracing::error!(error = %error, "SHA-256 缓存数据库操作失败");
     AppError::new(ErrorCode::InternalError).with_source(error)
 }
 
@@ -418,5 +430,36 @@ mod tests {
         assert_eq!(cache.len(), MEMORY_CACHE_CAPACITY);
         assert!(cache.get("key-0").is_none());
         assert!(cache.get(&format!("key-{MEMORY_CACHE_CAPACITY}")).is_some());
+    }
+
+    #[test]
+    fn memory_cache_keeps_recently_accessed_entry() {
+        let mut cache = MemoryCache::default();
+        for index in 0..MEMORY_CACHE_CAPACITY {
+            cache.put(
+                format!("key-{index}"),
+                CachedDigest {
+                    mtime: index as i64,
+                    size_bytes: 1,
+                    sha256: format!("{index:064x}"),
+                },
+            );
+        }
+        // 访问最老的条目，使其变为最近使用；此时最久未使用的是 key-1。
+        assert!(cache.get("key-0").is_some());
+        cache.put(
+            format!("key-{MEMORY_CACHE_CAPACITY}"),
+            CachedDigest {
+                mtime: MEMORY_CACHE_CAPACITY as i64,
+                size_bytes: 1,
+                sha256: format!("{:064x}", MEMORY_CACHE_CAPACITY),
+            },
+        );
+        assert_eq!(cache.len(), MEMORY_CACHE_CAPACITY);
+        assert!(cache.get("key-1").is_none(), "最久未使用的 key-1 应被淘汰");
+        assert!(
+            cache.get("key-0").is_some(),
+            "访问过的 key-0 不应先于 key-1 被淘汰"
+        );
     }
 }

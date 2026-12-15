@@ -4,7 +4,6 @@
 
 use rsp_common::{AppError, ErrorCode};
 use serde::{Deserialize, Serialize};
-use utoipa::ToSchema;
 
 /// 任务类型。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -123,7 +122,7 @@ impl JobStatus {
 }
 
 /// 任务视图。
-#[derive(ToSchema, Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct JobView {
     pub id: i64,

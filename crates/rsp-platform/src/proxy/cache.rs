@@ -6,7 +6,8 @@
 use std::path::Path;
 
 use chrono::Utc;
-use rsp_common::AppError;
+use rsp_common::{AppError, ErrorCode};
+use rsp_infra::db::error::is_unique_violation;
 use rsp_infra::entity::proxy_cache_entry;
 use rsp_infra::storage::{LocalStorage, StoredObject};
 use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, QueryOrder, Set};
@@ -65,7 +66,12 @@ impl ProxyCacheMetadataService {
         match self.lookup(namespace, repository_code, cache_key).await {
             Ok(entry) => entry,
             Err(error) => {
-                tracing::warn!(error = %error, cache_key, "代理缓存元数据查询失败，按无元数据处理");
+                tracing::error!(
+                    error = %error,
+                    operation = "查询",
+                    cache_key,
+                    "代理缓存元数据查询失败，按无元数据处理"
+                );
                 None
             }
         }
@@ -232,7 +238,7 @@ impl ProxyCacheMetadataService {
             .order_by_asc(proxy_cache_entry::Column::Id)
             .all(&self.db)
             .await
-            .map_err(map_db_error)
+            .map_err(|error| map_db_error("列出", error))
     }
 
     /// 过滤出仍被领域表引用的相对路径。
@@ -287,7 +293,7 @@ impl ProxyCacheMetadataService {
             .filter(proxy_cache_entry::Column::CacheKey.eq(cache_key))
             .one(&self.db)
             .await
-            .map_err(map_db_error)
+            .map_err(|error| map_db_error("读取", error))
     }
 
     async fn identity(
@@ -421,14 +427,14 @@ fn apply_upstream(active: &mut proxy_cache_entry::ActiveModel, upstream: &Upstre
     active.source_upstream_root = Set(upstream.upstream_root.clone());
 }
 
-fn is_unique_violation(error: &sea_orm::DbErr) -> bool {
-    let text = error.to_string().to_ascii_lowercase();
-    text.contains("duplicate key") || text.contains("unique constraint")
-}
-
-fn map_db_error(error: sea_orm::DbErr) -> AppError {
-    tracing::error!(error = %error, "代理缓存元数据数据库操作失败");
-    AppError::new(rsp_common::ErrorCode::InternalError).with_source(error)
+/// 数据库错误转统一错误：日志保留底层错误，对外只暴露操作名称。
+fn map_db_error(operation: &'static str, error: sea_orm::DbErr) -> AppError {
+    tracing::error!(error = %error, operation, "代理缓存元数据数据库操作失败");
+    AppError::with_message(
+        ErrorCode::InternalError,
+        format!("代理缓存元数据{operation}失败"),
+    )
+    .with_source(error)
 }
 
 /// 存储相对路径归一化：统一正斜杠并去掉 `.` 段。
@@ -463,21 +469,21 @@ async fn domain_paths(
         .filter(artifact::Column::StoragePath.is_in(candidates.iter().cloned()))
         .all(db)
         .await
-        .map_err(map_db_error)?;
+        .map_err(|error| map_db_error("查询领域引用", error))?;
     referenced.extend(artifacts.into_iter().map(|row| row.storage_path));
 
     let versions = crate_version::Entity::find()
         .filter(crate_version::Column::StoragePath.is_in(candidates.iter().cloned()))
         .all(db)
         .await
-        .map_err(map_db_error)?;
+        .map_err(|error| map_db_error("查询领域引用", error))?;
     referenced.extend(versions.into_iter().map(|row| row.storage_path));
 
     let files = rustup_package_file::Entity::find()
         .filter(rustup_package_file::Column::StoragePath.is_in(candidates.iter().cloned()))
         .all(db)
         .await
-        .map_err(map_db_error)?;
+        .map_err(|error| map_db_error("查询领域引用", error))?;
     referenced.extend(files.into_iter().filter_map(|row| row.storage_path));
     Ok(referenced)
 }
@@ -498,11 +504,16 @@ mod tests {
     }
 
     #[test]
-    fn unique_violation_is_detected_from_message() {
+    fn unique_violation_ignores_english_error_text() {
         let error = sea_orm::DbErr::Query(sea_orm::RuntimeErr::Internal(
             "duplicate key value violates unique constraint uk_proxy_cache".to_owned(),
         ));
-        assert!(is_unique_violation(&error));
+        assert!(!is_unique_violation(&error));
+    }
+
+    #[test]
+    fn unique_violation_recognizes_record_not_inserted() {
+        assert!(is_unique_violation(&sea_orm::DbErr::RecordNotInserted));
     }
 
     fn entry(size: i64, sha256: &str, modified_at: i64) -> proxy_cache_entry::Model {

@@ -5,7 +5,6 @@
 use chrono::{DateTime, Utc};
 use rsp_common::{AppError, ErrorCode};
 use serde::{Deserialize, Serialize};
-use utoipa::ToSchema;
 
 /// 订阅名称最大长度。
 pub const NAME_MAX_LEN: usize = 128;
@@ -87,7 +86,7 @@ impl WebhookEventType {
             .find(|item| item.code() == code)
             .ok_or_else(|| {
                 AppError::with_message(
-                    ErrorCode::WebhookEventInvalid,
+                    ErrorCode::CargoExportFileNameInvalid,
                     format!("未知 Webhook 事件类型 code: {code}"),
                 )
             })
@@ -175,7 +174,7 @@ fn default_enabled() -> bool {
 }
 
 /// 订阅视图；响应中密钥一律掩码。
-#[derive(ToSchema, Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WebhookEndpointView {
     /// 主键 ID。
@@ -216,7 +215,7 @@ impl WebhookEndpointView {
 }
 
 /// 投递记录视图。
-#[derive(ToSchema, Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WebhookDeliveryView {
     /// 主键 ID。
@@ -330,25 +329,25 @@ pub fn normalize_url(raw: &str) -> Result<String, AppError> {
     let url = raw.trim();
     if url.is_empty() || url.len() > URL_MAX_LEN {
         return Err(AppError::with_message(
-            ErrorCode::WebhookUrlInvalid,
+            ErrorCode::CargoExportFileNameInvalid,
             format!("回调地址必须为 1-{URL_MAX_LEN} 个字符的绝对 http(s) URL"),
         ));
     }
     let parsed = url::Url::parse(url).map_err(|error| {
         AppError::with_message(
-            ErrorCode::WebhookUrlInvalid,
+            ErrorCode::CargoExportFileNameInvalid,
             format!("回调地址不合法: {error}"),
         )
     })?;
     if !matches!(parsed.scheme(), "http" | "https") {
         return Err(AppError::with_message(
-            ErrorCode::WebhookUrlInvalid,
+            ErrorCode::CargoExportFileNameInvalid,
             "回调地址必须以 http:// 或 https:// 开头",
         ));
     }
     if parsed.host_str().is_none() {
         return Err(AppError::with_message(
-            ErrorCode::WebhookUrlInvalid,
+            ErrorCode::CargoExportFileNameInvalid,
             "回调地址缺少主机名",
         ));
     }
@@ -360,7 +359,7 @@ pub fn normalize_secret(raw: &str) -> Result<String, AppError> {
     let secret = raw.trim();
     if secret.len() < SECRET_MIN_LEN || secret.len() > SECRET_MAX_LEN {
         return Err(AppError::with_message(
-            ErrorCode::WebhookSecretInvalid,
+            ErrorCode::CargoExportFileNameInvalid,
             format!("签名密钥必须为 {SECRET_MIN_LEN}-{SECRET_MAX_LEN} 个字符"),
         ));
     }
@@ -385,13 +384,13 @@ pub fn normalize_description(raw: Option<&str>) -> Result<Option<String>, AppErr
 pub fn normalize_events(events: &[i32]) -> Result<Vec<i32>, AppError> {
     if events.is_empty() {
         return Err(AppError::with_message(
-            ErrorCode::WebhookEventInvalid,
+            ErrorCode::CargoExportFileNameInvalid,
             "至少需要订阅一个事件类型",
         ));
     }
     if events.len() > EVENTS_MAX {
         return Err(AppError::with_message(
-            ErrorCode::WebhookEventInvalid,
+            ErrorCode::CargoExportFileNameInvalid,
             format!("单个订阅最多可订阅 {EVENTS_MAX} 个事件类型"),
         ));
     }

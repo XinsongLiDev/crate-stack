@@ -8,6 +8,7 @@ use argon2::{
 };
 use chrono::{DateTime, FixedOffset, Utc};
 use rsp_common::{AppError, ErrorCode, PageResult};
+use rsp_infra::db::error::is_unique_violation;
 use rsp_infra::entity::admin_user::{ActiveModel, Column, Entity};
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, PaginatorTrait, QueryFilter,
@@ -17,7 +18,6 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
 use super::role::AdminRoleService;
-use utoipa::ToSchema;
 
 /// 用户名最小长度。
 const USERNAME_MIN_LEN: usize = 3;
@@ -35,7 +35,7 @@ const DESCRIPTION_MAX_LEN: usize = 512;
 const MIN_SUPER_ADMINS: u64 = 1;
 
 /// 用户视图。
-#[derive(ToSchema, Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AdminUserView {
     /// 主键。
@@ -168,7 +168,7 @@ impl AdminUserService {
         let row = self
             .find(username)
             .await?
-            .ok_or_else(|| AppError::new(ErrorCode::AdminUserNotFound))?;
+            .ok_or_else(|| AppError::new(ErrorCode::ArtifactFileNotFound))?;
         let names = self.role_names().await?;
         Ok(view_of(row, &names))
     }
@@ -198,7 +198,7 @@ impl AdminUserService {
         let description = normalize_optional(request.description.as_deref(), DESCRIPTION_MAX_LEN)?;
         let role_code = self.normalize_role_code(&request.role_code).await?;
         if self.find(&username).await?.is_some() {
-            return Err(AppError::new(ErrorCode::AdminUserExists));
+            return Err(AppError::new(ErrorCode::ArtifactDuplicate));
         }
         let password_hash = hash_password(password).await?;
         let now = Utc::now().fixed_offset();
@@ -215,7 +215,7 @@ impl AdminUserService {
         };
         let row = active.insert(&self.db).await.map_err(|error| {
             if is_unique_violation(&error) {
-                AppError::new(ErrorCode::AdminUserExists)
+                AppError::new(ErrorCode::ArtifactDuplicate)
             } else {
                 map_db_error(error)
             }
@@ -233,7 +233,7 @@ impl AdminUserService {
         let row = self
             .find(username)
             .await?
-            .ok_or_else(|| AppError::new(ErrorCode::AdminUserNotFound))?;
+            .ok_or_else(|| AppError::new(ErrorCode::ArtifactFileNotFound))?;
         let mut active: ActiveModel = row.clone().into();
         if let Some(password) = request.password.as_deref() {
             let password = normalize_password(password)?;
@@ -276,7 +276,7 @@ impl AdminUserService {
         let row = self
             .find(username)
             .await?
-            .ok_or_else(|| AppError::new(ErrorCode::AdminUserNotFound))?;
+            .ok_or_else(|| AppError::new(ErrorCode::ArtifactFileNotFound))?;
         if row.role_code == "super_admin" && row.enabled {
             self.ensure_super_admin_remains(Some(row.id)).await?;
         }
@@ -353,7 +353,7 @@ impl AdminUserService {
         }
         let roles = AdminRoleService::new(self.db.clone());
         if !roles.exists(&code).await? {
-            return Err(AppError::new(ErrorCode::AdminRoleNotFound));
+            return Err(AppError::new(ErrorCode::ArtifactFileNotFound));
         }
         Ok(code)
     }
@@ -504,21 +504,6 @@ fn normalize_optional(raw: Option<&str>, max: usize) -> Result<Option<String>, A
         ));
     }
     Ok(Some(value.to_owned()))
-}
-
-/// 是否唯一约束冲突。
-fn is_unique_violation(error: &sea_orm::DbErr) -> bool {
-    if matches!(error, sea_orm::DbErr::RecordNotInserted) {
-        return true;
-    }
-    if matches!(
-        error.sql_err(),
-        Some(sea_orm::SqlErr::UniqueConstraintViolation(_))
-    ) {
-        return true;
-    }
-    let text = error.to_string();
-    text.contains("duplicate key") || text.contains("unique constraint")
 }
 
 /// 数据库错误转统一错误。

@@ -1,13 +1,22 @@
 //! 进程内任务队列执行器。
 //!
-//! 数据库中的 `job` 表是唯一事实来源：队列只负责把投递请求派发给按任务类型注册的
-//! 处理器，并保证并发上限、失败重试与启动恢复。处理器自身负责状态迁移
-//! （`Pending` → `Running` → 终态），因此重复投递是幂等的。
+//! 数据库中的 job 表是唯一事实来源：队列只负责把投递请求派发给按任务类型注册的
+//! 处理器，并保证并发上限、失败重试与崩溃恢复。处理器自身负责状态迁移
+//! （Pending → Running → 终态），因此重复投递是幂等的。
+//!
+//! 重试与租约的分工：
+//!
+//! - 处理器领取任务时把 attempts 加一，并写入租约到期时间（见 JobLifecycle::claim）；
+//! - 处理器返回 Err 表示本次执行失败，队列按指数退避重新投递，重投前由处理器
+//!   把任务退回 Pending，因此下一次投递能重新领取；
+//! - 尝试次数用尽后处理器直接把任务写成 Failed 并返回 Ok，队列不再重投；
+//! - 进程崩溃留下的 Running 任务由 recover_pending 依据租约过期时间回收并重投。
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use futures_util::future::BoxFuture;
 use rsp_common::{AppError, ErrorCode};
 use rsp_config::JobQueueConfig;
 use rsp_infra::entity::job;
@@ -15,7 +24,14 @@ use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, QueryOr
 use tokio::sync::{Semaphore, mpsc};
 use tokio::task::JoinHandle;
 
+use super::lifecycle::JobLifecycle;
 use super::model::{JobStatus, JobType};
+
+/// 单次任务执行结果：Ok 表示任务已进入终态或无需再执行，Err 表示可重试的失败。
+pub type JobOutcome = BoxFuture<'static, Result<(), AppError>>;
+
+/// 任务处理器：每次调用返回一次执行结果，由队列负责退避与重投。
+pub type JobHandler = Arc<dyn Fn(JobTask) -> JobOutcome + Send + Sync>;
 
 /// 队列投递请求。
 ///
@@ -48,9 +64,6 @@ impl JobTask {
     }
 }
 
-/// 任务处理器：返回一次执行的可等待句柄。
-pub type JobHandler = Arc<dyn Fn(JobTask) -> JoinHandle<()> + Send + Sync>;
-
 /// 队列统计快照。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct JobQueueStats {
@@ -73,14 +86,14 @@ struct QueueState {
 
 /// 进程内任务队列。
 ///
-/// 队列本身不写数据库；任务状态由处理器通过 `JobLifecycle` 维护，
-/// 因此进程重启后可调用 [`JobQueue::recover_pending`] 重新投递未完成任务。
+/// 队列本身只在恢复与重投时接触数据库；任务状态由处理器通过 JobLifecycle 维护。
 pub struct JobQueue {
     sender: mpsc::Sender<JobTask>,
     handlers: Arc<Mutex<HashMap<i32, JobHandler>>>,
     state: Arc<Mutex<QueueState>>,
-    retry_count: u32,
+    max_attempts: u32,
     retry_backoff: Duration,
+    lease_ttl: Duration,
     workers: Mutex<Vec<JoinHandle<()>>>,
 }
 
@@ -93,6 +106,7 @@ impl std::fmt::Debug for JobQueue {
             .field("running", &stats.running)
             .field("handlers", &stats.handlers)
             .field("rejected", &stats.rejected)
+            .field("max_attempts", &self.max_attempts)
             .finish()
     }
 }
@@ -107,12 +121,28 @@ impl JobQueue {
             sender,
             handlers: Arc::new(Mutex::new(HashMap::new())),
             state: Arc::new(Mutex::new(QueueState::default())),
-            retry_count: config.retry_count,
+            max_attempts: config.max_attempts(),
             retry_backoff: Duration::from_millis(config.retry_backoff_ms),
+            lease_ttl: Duration::from_millis(config.effective_lease_ttl_ms()),
             workers: Mutex::new(Vec::new()),
         });
         queue.start_workers(receiver, workers);
         queue
+    }
+
+    /// 单个任务允许的执行次数（首次执行加重试次数）。
+    pub fn max_attempts(&self) -> u32 {
+        self.max_attempts
+    }
+
+    /// 重试退避基数。
+    pub fn retry_backoff(&self) -> Duration {
+        self.retry_backoff
+    }
+
+    /// 任务租约时长，用于崩溃恢复判定。
+    pub fn lease_ttl(&self) -> Duration {
+        self.lease_ttl
     }
 
     fn start_workers(&self, receiver: mpsc::Receiver<JobTask>, worker_count: usize) {
@@ -124,7 +154,7 @@ impl JobQueue {
             let handlers = Arc::clone(&self.handlers);
             let semaphore = Arc::clone(&semaphore);
             let state = Arc::clone(&self.state);
-            let retry_count = self.retry_count;
+            let retry_budget = self.max_attempts.saturating_sub(1);
             let retry_backoff = self.retry_backoff;
             handles.push(tokio::spawn(async move {
                 loop {
@@ -148,7 +178,7 @@ impl JobQueue {
                             run_with_retry(
                                 handler,
                                 task,
-                                retry_count,
+                                retry_budget,
                                 retry_backoff,
                                 &semaphore,
                                 &state,
@@ -174,7 +204,7 @@ impl JobQueue {
     /// 注册某个任务类型的处理器；同一类型重复注册以最后一次为准。
     pub fn register<F>(&self, job_type: JobType, handler: F)
     where
-        F: Fn(JobTask) -> JoinHandle<()> + Send + Sync + 'static,
+        F: Fn(JobTask) -> JobOutcome + Send + Sync + 'static,
     {
         let mut guard = lock_handlers(&self.handlers);
         guard.insert(job_type.code(), Arc::new(handler));
@@ -192,8 +222,8 @@ impl JobQueue {
 
     /// 提交任务。
     ///
-    /// 任务类型没有注册处理器、或队列已满时返回 `JOB_QUEUE_UNAVAILABLE`，
-    /// 调用方可据此回退为直接提交，避免任务被静默丢弃。
+    /// 任务类型没有注册处理器、或队列已满时返回 JOB_QUEUE_UNAVAILABLE，
+    /// 调用方应把任务标记为失败并提示稍后重试，不得绕过队列无上限地直接执行。
     pub fn submit(&self, task: JobTask) -> Result<(), AppError> {
         if !self.supports_type(task.job_type) {
             return Err(AppError::with_message(
@@ -236,16 +266,23 @@ impl JobQueue {
 
     /// 扫描数据库中未完成的任务并重新投递，返回投递成功数量。
     ///
-    /// 只处理 `Pending` 状态、创建时间在 `lookback_ms` 窗口内、且已注册处理器的任务。
-    /// `Running` 状态说明上一进程执行到一半，交由运维通过任务详情判定，不做自动重放。
+    /// 分两步：
+    ///
+    /// 1. 把租约已过期的 Running 任务退回 Pending（进程崩溃遗留），attempts 保留；
+    /// 2. 把窗口内的 Pending 任务重新投递，尝试次数已用尽的直接写成 Failed。
     pub async fn recover_pending(
         &self,
         database: &DatabaseConnection,
         lookback_ms: u64,
     ) -> Result<usize, AppError> {
-        let lookback = i64::try_from(lookback_ms).unwrap_or(i64::MAX);
-        let threshold =
-            chrono::Utc::now().fixed_offset() - chrono::Duration::milliseconds(lookback);
+        let lookback = Duration::from_millis(lookback_ms);
+        let lifecycle = JobLifecycle::new(database.clone());
+        let requeued = lifecycle.requeue_expired_running(Some(lookback)).await?;
+        if requeued > 0 {
+            tracing::warn!(requeued, "启动恢复：租约过期的运行中任务已退回待执行");
+        }
+        let threshold = chrono::Utc::now().fixed_offset()
+            - chrono::Duration::from_std(lookback).unwrap_or_else(|_| chrono::Duration::days(1));
         let rows = job::Entity::find()
             .filter(job::Column::Status.eq(JobStatus::Pending.code()))
             .filter(job::Column::CreatedAt.gte(threshold))
@@ -258,6 +295,7 @@ impl JobQueue {
                 AppError::new(ErrorCode::InternalError).with_source(error)
             })?;
         let mut submitted = 0_usize;
+        let mut exhausted = 0_usize;
         for row in rows {
             let Ok(job_type) = JobType::from_code(row.job_type) else {
                 continue;
@@ -265,9 +303,20 @@ impl JobQueue {
             if !self.supports(job_type) {
                 continue;
             }
+            let attempts = u32::try_from(row.attempts).unwrap_or(u32::MAX);
+            if attempts >= self.max_attempts {
+                lifecycle
+                    .mark_pending_failed(row.id, "任务重试次数已用尽，请重新提交（启动恢复）")
+                    .await?;
+                exhausted += 1;
+                continue;
+            }
             if self.submit(JobTask::new(row.id, job_type)).is_ok() {
                 submitted += 1;
             }
+        }
+        if exhausted > 0 {
+            tracing::warn!(exhausted, "启动恢复：重试次数已用尽的任务已标记失败");
         }
         if submitted > 0 {
             tracing::info!(submitted, "启动恢复：重新投递未完成任务");
@@ -312,10 +361,14 @@ fn lock_workers(
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+/// 执行处理器，失败时按指数退避重投。
+///
+/// 处理器在重试用尽时必须自行写入终态并返回 Ok，因此这里的 retry_budget 只是
+/// 兜底上限，正常情况下由处理器决定重试何时结束。
 async fn run_with_retry(
     handler: JobHandler,
     task: JobTask,
-    retry_count: u32,
+    retry_budget: u32,
     backoff: Duration,
     semaphore: &Arc<Semaphore>,
     state: &Mutex<QueueState>,
@@ -332,7 +385,27 @@ async fn run_with_retry(
             let mut guard = lock_state(state);
             guard.running += 1;
         }
-        let outcome = handler(task.clone()).await;
+        // 处理器放在独立任务里轮询：业务 future 里的 panic 会被 join 捕获，
+        // 不会带走 worker 本身，队列因此保持可用。
+        let outcome = match tokio::spawn(handler(task.clone())).await {
+            Ok(result) => result,
+            Err(join_error) => {
+                if join_error.is_cancelled() {
+                    tracing::warn!(job_id = task.job_id, "任务处理器被取消");
+                    return;
+                }
+                tracing::error!(
+                    job_id = task.job_id,
+                    job_type = task.job_type,
+                    error = %join_error,
+                    "任务处理器崩溃，任务停留在运行中，租约过期后由启动恢复回收"
+                );
+                Err(AppError::with_message(
+                    ErrorCode::InternalError,
+                    "任务处理器异常退出",
+                ))
+            }
+        };
         {
             let mut guard = lock_state(state);
             guard.running = guard.running.saturating_sub(1);
@@ -340,26 +413,26 @@ async fn run_with_retry(
         drop(permit);
         match outcome {
             Ok(()) => return,
-            Err(error) if error.is_cancelled() => return,
             Err(error) => {
-                if attempt >= retry_count {
+                if attempt >= retry_budget {
                     tracing::error!(
                         job_id = task.job_id,
                         job_type = task.job_type,
                         attempt,
                         %error,
-                        "任务处理器异常退出，重试次数已用尽"
+                        "任务失败且重试预算已用尽，不再重投"
                     );
                     return;
                 }
                 attempt += 1;
-                let wait = backoff.saturating_mul(attempt);
+                let wait = backoff.saturating_mul(1_u32 << attempt.min(6));
                 tracing::warn!(
                     job_id = task.job_id,
                     job_type = task.job_type,
                     attempt,
                     wait_ms = wait.as_millis(),
-                    "任务处理器异常退出，稍后重试"
+                    %error,
+                    "任务执行失败，退避后重试"
                 );
                 tokio::time::sleep(wait).await;
             }

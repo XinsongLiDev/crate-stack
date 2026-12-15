@@ -5,18 +5,24 @@
 //! 只有显式请求深度扫描（`GET /api/system/storage?scan=true`）时才递归遍历目录树，
 //! 得到真实文件数与未被登记的文件（`mode = "scan"`）。
 
-use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
-use rsp_common::{AppError, ErrorCode};
+use rsp_common::AppError;
 use rsp_config::Config;
-use rsp_infra::{DirectoryUsage, FilesystemSpace, UsageLimits, filesystem_space, scan_directory};
-use sea_orm::{DatabaseConnection, FromQueryResult, Statement};
+use rsp_infra::UsageLimits;
+use sea_orm::DatabaseConnection;
 use serde::Serialize;
-use utoipa::ToSchema;
+
+mod layout;
+mod scan;
+mod totals;
+
+use layout::{display_path, inspect_layout};
+use scan::{scan_paths, sum_where, to_entry};
+use totals::{directory_totals, elapsed_millis, join_error};
 
 /// Cargo 数据目录名。
 const CARGO_DIRECTORY: &str = "cargo";
@@ -61,7 +67,7 @@ const DIRECTORY_STORAGE_SQL: &str = "SELECT CASE WHEN storage_path LIKE 'cargo/%
      GROUP BY directory_key";
 
 /// 单个目录的实际占用。
-#[derive(ToSchema, Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StorageUsageEntry {
     /// 目录键名，固定取值：`cargo` / `rustup` / `exports` / `imports` / `import-inbox` / `tmp` / `logs`。
@@ -89,7 +95,7 @@ pub struct StorageUsageEntry {
 }
 
 /// 文件系统容量。
-#[derive(ToSchema, Debug, Clone, Copy, Serialize)]
+#[derive(Debug, Clone, Copy, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StorageFilesystemView {
     /// 总容量字节数，0 表示平台不支持探测。
@@ -103,7 +109,7 @@ pub struct StorageFilesystemView {
 }
 
 /// 存储占用统计响应。
-#[derive(ToSchema, Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StorageUsageView {
     /// 存储根目录绝对路径。
@@ -364,221 +370,14 @@ impl StorageUsageCache {
     }
 }
 
-/// 一个待统计目录的静态信息，全部来自 `stat`，不读取目录内容。
-struct LayoutDir {
-    key: String,
-    path: PathBuf,
-    exists: bool,
-    external: bool,
-}
-
-/// 存储根目录、文件系统容量与各候选目录的位置。
-struct DirectoryLayout {
-    root: PathBuf,
-    filesystem: FilesystemSpace,
-    dirs: Vec<LayoutDir>,
-}
-
-/// 规范化路径、探测目录是否存在并读取文件系统容量（每个目录一次 `stat`，开销可忽略）。
-fn inspect_layout(root: &Path, inbox: &Path, logs: &Path) -> DirectoryLayout {
-    let root = absolutize(root);
-    let inbox = absolutize(inbox);
-    let logs = absolutize(logs);
-    let filesystem = if root.is_dir() {
-        match filesystem_space(&root) {
-            Ok(space) => space,
-            Err(error) => {
-                tracing::warn!(error = %error, "读取文件系统容量失败，按未知处理");
-                zero_space()
-            }
-        }
-    } else {
-        zero_space()
-    };
-
-    let candidates: [(&str, PathBuf); 7] = [
-        (CARGO_DIRECTORY, root.join(CARGO_DIRECTORY)),
-        (RUSTUP_DIRECTORY, root.join(RUSTUP_DIRECTORY)),
-        (EXPORT_DIRECTORY, root.join(EXPORT_DIRECTORY)),
-        (IMPORT_DIRECTORY, root.join(IMPORT_DIRECTORY)),
-        (INBOX_DIRECTORY, inbox.clone()),
-        (TMP_DIRECTORY, root.join(TMP_DIRECTORY)),
-        (LOGS_KEY, logs),
-    ];
-    let mut dirs = Vec::with_capacity(candidates.len());
-    let mut seen: Vec<PathBuf> = Vec::with_capacity(candidates.len());
-    for (key, path) in candidates {
-        if seen.iter().any(|existing| existing == &path) {
-            continue;
-        }
-        let external = !path.starts_with(&root);
-        let exists = path.is_dir();
-        seen.push(path.clone());
-        dirs.push(LayoutDir {
-            key: key.to_owned(),
-            path,
-            exists,
-            external,
-        });
-    }
-
-    DirectoryLayout {
-        root,
-        filesystem,
-        dirs,
-    }
-}
-
-/// 逐个目录递归统计；顺序与 `layout.dirs` 一致。
-fn scan_paths(paths: &[PathBuf], limits: UsageLimits) -> Result<Vec<DirectoryUsage>, AppError> {
-    let mut usages = Vec::with_capacity(paths.len());
-    for path in paths {
-        usages.push(scan_directory(path, limits).map_err(map_scan_error)?);
-    }
-    Ok(usages)
-}
-
-/// 把目录信息与扫描结果映射为响应条目。
-fn to_entry(
-    dir: &LayoutDir,
-    usage: Option<&DirectoryUsage>,
-    database: Option<(u64, u64)>,
-) -> StorageUsageEntry {
-    let (database_bytes, database_files) = database.unwrap_or((0, 0));
-    let database_bytes = i64::try_from(database_bytes).unwrap_or(i64::MAX);
-    match usage {
-        Some(usage) => StorageUsageEntry {
-            key: dir.key.clone(),
-            path: display_path(&dir.path),
-            exists: dir.exists,
-            bytes: usage.bytes,
-            file_count: usage.file_count,
-            directory_count: usage.directory_count,
-            skipped_count: usage.skipped_count,
-            truncated: usage.truncated,
-            external: dir.external,
-            database_bytes,
-            scanned: true,
-        },
-        None => StorageUsageEntry {
-            key: dir.key.clone(),
-            path: display_path(&dir.path),
-            exists: dir.exists,
-            bytes: 0,
-            file_count: database_files,
-            directory_count: 0,
-            skipped_count: 0,
-            truncated: false,
-            external: dir.external,
-            database_bytes,
-            scanned: false,
-        },
-    }
-}
-
-/// 按条件累加字节数。
-fn sum_where<F: Fn(&StorageUsageEntry) -> bool>(entries: &[StorageUsageEntry], filter: F) -> u64 {
-    entries
-        .iter()
-        .filter(|entry| filter(entry))
-        .fold(0u64, |sum, entry| sum.saturating_add(entry.bytes))
-}
-
-/// 零容量占位，平台不支持或目录不存在时使用。
-fn zero_space() -> FilesystemSpace {
-    FilesystemSpace {
-        total_bytes: 0,
-        available_bytes: 0,
-        used_bytes: 0,
-    }
-}
-
-/// 聚合 SQL 的一行。
-#[derive(Debug, FromQueryResult)]
-struct DirectoryTotal {
-    directory_key: Option<String>,
-    bytes: Option<i64>,
-    files: Option<i64>,
-}
-
-/// 零磁盘 IO 地拿到「全部登记字节」与「各一级目录的登记字节 + 记录数」。
-async fn directory_totals(
-    db: &DatabaseConnection,
-) -> Result<(i64, HashMap<String, (u64, u64)>), AppError> {
-    let statement =
-        Statement::from_string(db.get_database_backend(), DIRECTORY_STORAGE_SQL.to_owned());
-    let rows = DirectoryTotal::find_by_statement(statement)
-        .all(db)
-        .await
-        .map_err(map_db_error)?;
-    let mut total = 0i64;
-    let mut per_directory = HashMap::new();
-    for row in rows {
-        let bytes = row.bytes.unwrap_or(0).max(0);
-        total = total.saturating_add(bytes);
-        if let Some(key) = row.directory_key {
-            let files = row.files.unwrap_or(0).max(0);
-            per_directory.insert(
-                key,
-                (
-                    u64::try_from(bytes).unwrap_or(0),
-                    u64::try_from(files).unwrap_or(0),
-                ),
-            );
-        }
-    }
-    Ok((total, per_directory))
-}
-
-/// 数据库查询失败统一转换为内部错误。
-fn map_db_error(error: sea_orm::DbErr) -> AppError {
-    tracing::error!(error = %error, "存储占用登记字节查询失败");
-    AppError::from(ErrorCode::InternalError).with_source(error)
-}
-
-/// 阻塞任务被取消或 panic 时转换为内部错误。
-fn join_error(error: tokio::task::JoinError) -> AppError {
-    AppError::with_source(
-        AppError::new(ErrorCode::InternalError),
-        std::io::Error::other(error.to_string()),
-    )
-}
-
-/// 目录遍历失败统一转换为内部错误，附带路径便于排查。
-fn map_scan_error(error: std::io::Error) -> AppError {
-    tracing::error!(error = %error, "统计存储目录占用失败");
-    AppError::from(ErrorCode::InternalError).with_source(error)
-}
-
-/// 路径转展示字符串，非 UTF-8 时退回 `display`。
-///
-/// 调用方保证传入的已经是绝对路径（`inspect_layout` 会先 `absolutize`），
-/// 因此响应里不会再出现 `./data` 这种随工作目录变化的相对路径。
-fn display_path(path: &Path) -> String {
-    path.to_string_lossy().into_owned()
-}
-
-/// 把配置里的路径规范化为绝对路径。
-///
-/// 优先 `canonicalize`（同时消解 `..` 与符号链接，让 `starts_with` 判断可靠）；
-/// 目录尚未创建或被权限拒绝时退回 `std::path::absolute`（只做拼接与 `..` 归一），
-/// 两者都失败时原样返回，保证统计流程不因路径规范化中断。
-fn absolutize(path: &Path) -> PathBuf {
-    match std::fs::canonicalize(path) {
-        Ok(resolved) => resolved,
-        Err(_) => std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf()),
-    }
-}
-
-/// 毫秒耗时，超出 u64 时饱和。
-fn elapsed_millis(started: Instant) -> u64 {
-    u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)
-}
-
 #[cfg(test)]
 mod tests {
+    use super::layout::{LayoutDir, inspect_layout};
+    use super::scan::{scan_paths, to_entry};
     use super::*;
+    use rsp_infra::DirectoryUsage;
     use std::fs;
+    use std::path::Path;
 
     /// 临时目录：平台层没有 tempfile 依赖，用进程号 + 序号手工隔离。
     fn temp_root(tag: &str) -> PathBuf {

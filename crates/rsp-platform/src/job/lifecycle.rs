@@ -10,8 +10,11 @@
 use chrono::Utc;
 use rsp_common::{AppError, ErrorCode};
 use rsp_infra::entity::job;
+use sea_orm::ExprTrait;
+use sea_orm::sea_query::Expr;
 use sea_orm::{
-    ActiveModelTrait, ColumnTrait, DatabaseConnection, DbErr, EntityTrait, QueryFilter, Set,
+    ActiveModelTrait, ColumnTrait, Condition, DatabaseConnection, DbErr, EntityTrait, QueryFilter,
+    Set,
 };
 
 use super::model::{JobStatus, JobType};
@@ -51,6 +54,8 @@ impl JobLifecycle {
             request_json: Set(request_json.map(str::to_owned)),
             result_json: Set(None),
             error_message: Set(None),
+            attempts: Set(0),
+            lease_expires_at: Set(None),
             created_at: Set(now),
             updated_at: Set(now),
             ..Default::default()
@@ -64,10 +69,106 @@ impl JobLifecycle {
             .one(&self.db)
             .await
             .map_err(map_db_error)?
-            .ok_or_else(|| AppError::new(ErrorCode::JobNotFound))
+            .ok_or_else(|| AppError::new(ErrorCode::ArtifactFileNotFound))
+    }
+
+    /// 领取任务：把等待中任务原子地切换到运行中，累加一次尝试并写入租约到期时间。
+    ///
+    /// 返回 Some(attempts) 表示本次调用抢到了任务，attempts 是累计领取次数（含本次），
+    /// 由调用方与 job_queue.retry_count 比较决定是否继续执行；
+    /// 返回 None 表示任务已被其他执行者领取，或已经进入终态。
+    ///
+    /// 租约为 None 时不写入到期时间，适用于不依赖崩溃恢复的同步调用。
+    pub async fn claim(
+        &self,
+        job_id: i64,
+        progress: i32,
+        lease: Option<std::time::Duration>,
+    ) -> Result<Option<u32>, AppError> {
+        let now = Utc::now().fixed_offset();
+        let lease_expires_at = lease.map(|lease| now + to_chrono_duration(lease));
+        let active = job::ActiveModel {
+            status: Set(JobStatus::Running.code()),
+            progress: Set(normalize_running_progress(progress)),
+            error_message: Set(None),
+            lease_expires_at: Set(lease_expires_at),
+            updated_at: Set(now),
+            ..Default::default()
+        };
+        let result = job::Entity::update_many()
+            .set(active)
+            .col_expr(
+                job::Column::Attempts,
+                Expr::col(job::Column::Attempts).add(1),
+            )
+            .filter(job::Column::Id.eq(job_id))
+            .filter(job::Column::Status.eq(JobStatus::Pending.code()))
+            .exec(&self.db)
+            .await
+            .map_err(map_db_error)?;
+        if result.rows_affected != 1 {
+            return Ok(None);
+        }
+        let job = self.require_job(job_id).await?;
+        Ok(Some(u32::try_from(job.attempts).unwrap_or(u32::MAX)))
+    }
+
+    /// 续租：延长运行中任务的租约到期时间，任务已不在运行中时返回 false。
+    pub async fn renew_lease(
+        &self,
+        job_id: i64,
+        lease: std::time::Duration,
+    ) -> Result<bool, AppError> {
+        let now = Utc::now().fixed_offset();
+        let active = job::ActiveModel {
+            lease_expires_at: Set(Some(now + to_chrono_duration(lease))),
+            updated_at: Set(now),
+            ..Default::default()
+        };
+        let result = job::Entity::update_many()
+            .set(active)
+            .filter(job::Column::Id.eq(job_id))
+            .filter(job::Column::Status.eq(JobStatus::Running.code()))
+            .exec(&self.db)
+            .await
+            .map_err(map_db_error)?;
+        Ok(result.rows_affected == 1)
+    }
+
+    /// 回收租约失效的运行中任务：退回等待中并清空租约，attempts 保留。
+    ///
+    /// 租约为空说明执行者没有写入租约，按已失联处理；lookback 限制回收窗口，
+    /// 早于窗口的任务不再自动重投，交由运维判定。返回被退回的任务数。
+    pub async fn requeue_expired_running(
+        &self,
+        lookback: Option<std::time::Duration>,
+    ) -> Result<u64, AppError> {
+        let now = Utc::now().fixed_offset();
+        let active = job::ActiveModel {
+            status: Set(JobStatus::Pending.code()),
+            progress: Set(0),
+            lease_expires_at: Set(None),
+            updated_at: Set(now),
+            ..Default::default()
+        };
+        let mut query = job::Entity::update_many()
+            .set(active)
+            .filter(job::Column::Status.eq(JobStatus::Running.code()))
+            .filter(
+                Condition::any()
+                    .add(job::Column::LeaseExpiresAt.is_null())
+                    .add(job::Column::LeaseExpiresAt.lt(now)),
+            );
+        if let Some(lookback) = lookback {
+            query = query.filter(job::Column::CreatedAt.gte(now - to_chrono_duration(lookback)));
+        }
+        let result = query.exec(&self.db).await.map_err(map_db_error)?;
+        Ok(result.rows_affected)
     }
 
     /// 将等待中任务标记为运行中，进度限制在 1..=99。
+    ///
+    /// 这是不写租约、不累加尝试次数的兼容入口，新代码应使用 claim。
     pub async fn mark_running(&self, job_id: i64, progress: i32) -> Result<bool, AppError> {
         let active = job::ActiveModel {
             status: Set(JobStatus::Running.code()),
@@ -136,6 +237,32 @@ impl JobLifecycle {
             ..Default::default()
         };
         self.transition_from_running(job_id, active).await
+    }
+
+    /// 把运行中任务退回等待中以便重试：进度归零、保留 attempts、清空租约。
+    ///
+    /// error_message 记录本次失败原因，便于任务详情展示；任务已是终态时返回 false。
+    pub async fn mark_pending_retry(
+        &self,
+        job_id: i64,
+        error_message: &str,
+    ) -> Result<bool, AppError> {
+        let active = job::ActiveModel {
+            status: Set(JobStatus::Pending.code()),
+            progress: Set(0),
+            error_message: Set(Some(error_message.to_owned())),
+            lease_expires_at: Set(None),
+            updated_at: Set(Utc::now().fixed_offset()),
+            ..Default::default()
+        };
+        let result = job::Entity::update_many()
+            .set(active)
+            .filter(job::Column::Id.eq(job_id))
+            .filter(job::Column::Status.eq(JobStatus::Running.code()))
+            .exec(&self.db)
+            .await
+            .map_err(map_db_error)?;
+        Ok(result.rows_affected == 1)
     }
 
     /// 将等待中任务直接标记为失败，用于后台调度提交失败的兜底。
@@ -227,6 +354,11 @@ impl JobLifecycle {
             .map_err(map_db_error)?;
         Ok(result.rows_affected == 1)
     }
+}
+
+/// 把标准库时长转换为 chrono 时长；超出可表示范围时按 1 天处理，避免溢出。
+fn to_chrono_duration(duration: std::time::Duration) -> chrono::Duration {
+    chrono::Duration::from_std(duration).unwrap_or_else(|_| chrono::Duration::days(1))
 }
 
 /// 运行中进度限制在 1..=99。

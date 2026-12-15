@@ -70,8 +70,8 @@ async fn migrations_create_all_tables_on_sqlite() {
         .await
         .expect("SQLite 迁移必须成功");
     assert_eq!(
-        applied, 5,
-        "仓库当前有五份迁移：初始结构、crate 元数据扩展、Webhook 订阅、管理端用户角色与 crate 发布时间"
+        applied, 7,
+        "仓库当前有七份迁移：初始结构、crate 元数据扩展、Webhook 订阅、管理端用户角色、crate 发布时间、任务租约与 Webhook 投递租约"
     );
 
     let tables = table_names(&database).await;
@@ -88,7 +88,7 @@ async fn migrations_create_all_tables_on_sqlite() {
     );
 
     let indexes = index_names(&database).await;
-    assert_eq!(indexes.len(), 69, "索引数量应为 69，实际 {indexes:?}");
+    assert_eq!(indexes.len(), 71, "索引数量应为 71，实际 {indexes:?}");
 
     let _ = std::fs::remove_dir_all(path.parent().expect("临时目录"));
 }
@@ -104,7 +104,7 @@ async fn migrations_are_idempotent_on_sqlite() {
     let second = rsp_infra::run_migrations(&database)
         .await
         .expect("二次迁移必须成功");
-    assert_eq!(first, 5);
+    assert_eq!(first, 7);
     assert_eq!(second, 0, "二次执行不应重复应用迁移");
 
     let rows = database
@@ -114,7 +114,7 @@ async fn migrations_are_idempotent_on_sqlite() {
         ))
         .await
         .expect("记录表必须可查询");
-    assert_eq!(rows.len(), 5, "应有五条迁移记录");
+    assert_eq!(rows.len(), 7, "应有七条迁移记录");
     let version: String = rows[0].try_get("", "version").expect("version 列");
     let applied_at: String = rows[0].try_get("", "applied_at").expect("applied_at 列");
     assert_eq!(version, "20260101000000");
@@ -126,6 +126,10 @@ async fn migrations_are_idempotent_on_sqlite() {
     assert_eq!(fourth, "20261205000000");
     let fifth: String = rows[4].try_get("", "version").expect("version 列");
     assert_eq!(fifth, "20261206000000");
+    let sixth: String = rows[5].try_get("", "version").expect("version 列");
+    assert_eq!(sixth, "20261207000000");
+    let seventh: String = rows[6].try_get("", "version").expect("version 列");
+    assert_eq!(seventh, "20261209000000");
     assert!(
         applied_at.contains('T'),
         "applied_at 必须是 RFC3339 文本，实际 {applied_at}"

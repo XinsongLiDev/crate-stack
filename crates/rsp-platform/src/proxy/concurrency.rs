@@ -53,28 +53,29 @@ impl ProxyDownloadConcurrencyLimiter {
     }
 
     /// 申请一次下载名额，成功返回 Drop 时自动释放的许可。
+    ///
+    /// 先申请全局能力信号量，再申请单个代理的并发名额：全局名额紧张时不会预占
+    /// 单代理名额，避免「握着单代理名额等全局」把其它代理的可用名额占住。
+    /// 任一阶段被取消时，已申请的全局许可随 future 释放。
     pub async fn acquire(
         &self,
         endpoint: &EffectiveProxyEndpoint,
     ) -> Result<ProxyDownloadPermit, AppError> {
+        let semaphore = self.semaphore(endpoint.protocol());
+        let global = semaphore.acquire_owned().await.map_err(|error| {
+            AppError::with_message(
+                ErrorCode::CargoExportDownloadFailed,
+                "等待代理下载并发名额时被中断",
+            )
+            .with_source(error)
+        })?;
         let key = endpoint_key(endpoint);
         let limit = self.limit(&key);
         limit.acquire(endpoint_max_concurrency(endpoint)).await;
-        let semaphore = self.semaphore(endpoint.protocol());
-        match semaphore.acquire_owned().await {
-            Ok(permit) => Ok(ProxyDownloadPermit {
-                limit,
-                _global: permit,
-            }),
-            Err(error) => {
-                limit.release();
-                Err(AppError::with_message(
-                    ErrorCode::ProxyFetchInterrupted,
-                    "等待代理下载并发名额时被中断",
-                )
-                .with_source(error))
-            }
-        }
+        Ok(ProxyDownloadPermit {
+            limit,
+            _global: global,
+        })
     }
 
     /// 指定代理键当前占用的名额数。
@@ -335,6 +336,31 @@ mod tests {
         let second = tokio::time::timeout(Duration::from_millis(500), limiter.acquire(&endpoint))
             .await
             .expect("释放后应立刻拿到名额")
+            .expect("acquire");
+        assert_eq!(limiter.active_requests(&key), 1);
+        drop(second);
+        assert_eq!(limiter.active_requests(&key), 0);
+    }
+
+    #[tokio::test]
+    async fn global_limit_does_not_hold_per_proxy_permit_while_waiting() {
+        let limiter = ProxyDownloadConcurrencyLimiter::new(1, 4);
+        let endpoint = endpoint(Some(4));
+        let key = endpoint_key(&endpoint);
+        let first = limiter.acquire(&endpoint).await.expect("first permit");
+        assert_eq!(limiter.active_requests(&key), 1);
+        let waiting =
+            tokio::time::timeout(Duration::from_millis(80), limiter.acquire(&endpoint)).await;
+        assert!(waiting.is_err(), "全局名额耗尽时必须等待");
+        assert_eq!(
+            limiter.active_requests(&key),
+            1,
+            "等待全局名额时不得预占单代理名额"
+        );
+        drop(first);
+        let second = tokio::time::timeout(Duration::from_millis(500), limiter.acquire(&endpoint))
+            .await
+            .expect("释放全局名额后应立刻拿到名额")
             .expect("acquire");
         assert_eq!(limiter.active_requests(&key), 1);
         drop(second);
