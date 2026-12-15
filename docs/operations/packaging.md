@@ -201,7 +201,7 @@ dist/
 .\rsp-server.exe
 ~~~
 
-启动参数：配置文件按 `-c` / `--conf` / `--config` > `RSP_CONFIG` > `config/default.toml` 选定，
+启动参数：配置文件按 `-c` / `--config` > `RSP_CONFIG` > `config/default.toml` 选定，
 再叠加 `RSP_` 前缀环境变量，最后命令行覆盖少量启动项（`--host`、`--port`、`--mode`、
 `--print-config`、`--version`、`--help`）。外部配置文件只需写要改的键，未写的键取内置默认值；
 完整优先级与取值见 [../protocols/config.md](../protocols/config.md)。

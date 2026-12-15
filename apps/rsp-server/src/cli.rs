@@ -1,7 +1,7 @@
 //! 启动参数解析（clap derive）。
 //!
 //! 只实现启动所需的少量参数，优先级高于配置文件与 `RSP_` 环境变量。
-//! 配置文件可用 `-c` / `--conf` / `--config` 指定，只需写要改的字段，
+//! 配置文件可用 `-c` / `--config` 指定，只需写要改的字段，
 //! 其余取默认值。语义见 `docs/protocols/config.md` 与 `docs/decisions/0005-cli-overrides.md`。
 
 use std::io::Write;
@@ -30,12 +30,7 @@ pub struct Cli {
     /// 指定配置文件路径；优先于 RSP_CONFIG 与默认的 config/default.toml，路径必须存在
     ///
     /// 文件只需写要改的字段，其余取内置默认值，再叠加 `RSP_` 环境变量。
-    #[arg(
-        short = 'c',
-        long = "config",
-        visible_alias = "conf",
-        value_name = "路径"
-    )]
+    #[arg(short = 'c', long = "config", value_name = "路径")]
     config: Option<PathBuf>,
 
     /// 覆盖 server.host，例如 127.0.0.1
@@ -201,15 +196,10 @@ mod tests {
     }
 
     #[test]
-    fn config_flag_accepts_short_and_alias_forms() {
+    fn config_flag_accepts_short_and_long_forms() {
         let short = run(&["-c", "/etc/rsp/config.toml"]);
         assert_eq!(
             short.overrides.config_path(),
-            Some(PathBuf::from("/etc/rsp/config.toml").as_path())
-        );
-        let alias = run(&["--conf=/etc/rsp/config.toml"]);
-        assert_eq!(
-            alias.overrides.config_path(),
             Some(PathBuf::from("/etc/rsp/config.toml").as_path())
         );
         let full = run(&["--config", "/etc/rsp/config.toml"]);

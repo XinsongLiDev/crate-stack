@@ -13,7 +13,7 @@ Rust 版的进程拓扑、数据库后端、部署模式、启动检查项、优
 当前只有一个进程形态：API 与后台任务（同步、扫描、清理、恢复）都在同一个 `rsp-server`
 进程内，入口见 `apps/rsp-server/src/main.rs`（`register_handlers`、`recover_pending` 与各
 `spawn_*` 调度器）。**`--worker-only` 拆分模式尚未实现**：命令行只支持 `--host`、
-`--port`、`--mode`、`--print-config`、`--version`、`--help`，配置文件另由 `-c` / `--conf` /
+`--port`、`--mode`、`--print-config`、`--version`、`--help`，配置文件另由 `-c` /
 `--config` 或 `RSP_CONFIG` 指定（见 [../protocols/config.md](../protocols/config.md)），传入
 `--worker-only` 会因未知参数而启动失败。
 
@@ -68,7 +68,7 @@ Web 管理端的构建产物在编译期内嵌进同一个二进制（见 [packa
 
 ## 启动检查清单
 
-1. 配置可解析：确认选中的配置文件（`-c` / `--conf` / `--config` > `RSP_CONFIG` > `config/default.toml`）与
+1. 配置可解析：确认选中的配置文件（`-c` / `--config` > `RSP_CONFIG` > `config/default.toml`）与
    `RSP_*` 环境变量、命令行覆盖项合并无冲突；可用 `rsp-server --print-config` 打印生效配置
    （口令脱敏）后退出，不启动服务。启动日志会打印实际选中的配置来源。
 2. 数据库连通：连接池在 `acquire_timeout` 内取到连接，迁移版本已是最新。

@@ -14,13 +14,13 @@ Rust 版配置结构、键名、默认值与部署模式语义。
 ## 加载顺序
 
 1. 内置默认值（`Config::default()`）
-2. 外部配置文件，按 `-c` / `--conf` / `--config <路径>` > `RSP_CONFIG=<路径>` > `config/default.toml` 的顺序选出一份
+2. 外部配置文件，按 `-c` / `--config <路径>` > `RSP_CONFIG=<路径>` > `config/default.toml` 的顺序选出一份
 3. 环境变量覆盖：前缀 `RSP_`，`__` 表示层级分隔（如 `RSP_SERVER__PORT=9090`）。**只覆盖下文「可用环境变量清单」中列出的 125 个键**，其余键写环境变量会被静默忽略，必须改配置文件
 4. 命令行覆盖（`--host`、`--port`、`--mode`）
 
 后者覆盖前者，同一键在命令行与环境变量同时给出时以命令行为准。
 
-配置文件路径的优先级：命令行 `-c` / `--conf` / `--config` 最高，其次是环境变量 `RSP_CONFIG`，都没有时才用相对进程工作目录的默认路径 `config/default.toml`。三者只取一份，不做整文件合并。
+配置文件路径的优先级：命令行 `-c` / `--config` 最高，其次是环境变量 `RSP_CONFIG`，都没有时才用相对进程工作目录的默认路径 `config/default.toml`。三者只取一份，不做整文件合并。
 
 **外部配置文件是部分配置**：文件里只写要改的键即可，未出现的键一律取内置默认值，不要求填满所有字段。例如下面这份文件只改端口与连接数，其余配置项（`server.host`、`storage.root`、`logging.*`、`deployment.mode` 等）全部保持默认：
 
@@ -34,7 +34,7 @@ max_connections = 33
 
 合并按层级递归进行，等价于「内置默认值 → 用文件覆盖其中出现的键」：`[server]` 只写 `port` 时 `host`、`shutdown_timeout_ms` 等仍为默认值；`[server.cors]` 只写 `allowed_origins` 时该段其余键也保持默认。已知键写错类型或字段名拼错仍会启动失败（结构体带 `deny_unknown_fields`），避免拼写错误被静默忽略。
 
-- `-c` / `--conf` / `--config` 或 `RSP_CONFIG` 显式指定的路径不存在时启动失败，避免「改了路径却仍在读默认配置」。
+- `-c` / `--config` 或 `RSP_CONFIG` 显式指定的路径不存在时启动失败，避免「改了路径却仍在读默认配置」。
 - 默认路径 `config/default.toml` 不存在时静默回退内置默认值，保持既有部署兼容。
 - 启动日志与 `--print-config` 都会打印实际选中的来源，例如 `环境变量 RSP_CONFIG=/etc/rsp/config.toml`。
 
@@ -42,7 +42,7 @@ max_connections = 33
 
 | 参数 | 取值 | 作用 |
 | --- | --- | --- |
-| `-c`、`--conf`、`--config <路径>` | 文件路径 | 指定外部配置文件，替代默认的 `config/default.toml`；路径必须存在，文件可只写部分键 |
+| `-c`、`--config <路径>` | 文件路径 | 指定外部配置文件，替代默认的 `config/default.toml`；路径必须存在，文件可只写部分键 |
 | `--host <地址>` | IPv4 / IPv6 / 主机名 | 覆盖 `server.host` |
 | `--port <端口>` | 1-65535 | 覆盖 `server.port` |
 | `--mode <模式>` | `auto` / `intranet` / `internet` / `mixed` | 覆盖 `deployment.mode` |

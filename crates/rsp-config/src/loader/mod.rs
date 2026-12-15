@@ -1,7 +1,7 @@
 //! 配置加载与校验。
 //!
 //! 加载顺序见 `docs/protocols/config.md`：
-//! 默认值 → 外部指定的配置文件（`-c` / `--conf` / `--config` > `RSP_CONFIG` > `config/default.toml`，
+//! 默认值 → 外部指定的配置文件（`-c` / `--config` > `RSP_CONFIG` > `config/default.toml`，
 //! 文件只需写要改的键，其余保持默认）
 //! → `RSP_` 环境变量（`__` 分隔层级）→ 命令行覆盖（`--host` / `--port` / `--mode`）。
 //! 加载失败必须启动即退出，禁止带病启动。
@@ -24,7 +24,7 @@ pub const CONFIG_PATH_ENV: &str = "RSP_CONFIG";
 /// 配置文件的来源。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConfigSource {
-    /// 命令行 `-c` / `--conf` / `--config` 指定。
+    /// 命令行 `-c` / `--config` 指定。
     Cli,
     /// 环境变量 `RSP_CONFIG` 指定。
     Env,
@@ -151,7 +151,7 @@ pub struct ConfigOverrides {
 }
 
 impl ConfigOverrides {
-    /// 指定配置文件路径（`-c` / `--conf` / `--config`），不存在时加载失败。
+    /// 指定配置文件路径（`-c` / `--config`），不存在时加载失败。
     pub fn with_config_path(mut self, path: PathBuf) -> Self {
         self.config_path = Some(path);
         self
@@ -175,7 +175,7 @@ impl ConfigOverrides {
         self
     }
 
-    /// 命令行显式指定的配置文件路径（`-c` / `--conf` / `--config`）。
+    /// 命令行显式指定的配置文件路径（`-c` / `--config`）。
     pub fn config_path(&self) -> Option<&Path> {
         self.config_path.as_deref()
     }
