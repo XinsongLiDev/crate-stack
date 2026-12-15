@@ -96,28 +96,11 @@ impl From<ErrorCode> for AppError {
 mod tests {
     use super::*;
 
-    /// 旧英文码到新数值码的映射（仅测试使用，来源见 docs/protocols/errors.md）。
-    fn map_code(old: &str) -> u16 {
-        let rows = include_str!("../../../../docs/protocols/errors.md");
-        for line in rows.lines() {
-            let cells: Vec<&str> = line.split('|').map(str::trim).collect();
-            if cells.len() >= 5
-                && cells[4].split('、').any(|part| {
-                    part.split_whitespace()
-                        .any(|name| name.trim_matches('`') == old)
-                })
-            {
-                return cells[1].parse().unwrap_or(0);
-            }
-        }
-        0
-    }
-
     #[test]
     fn status_follows_error_code() {
-        let err = AppError::new(ErrorCode::ArtifactNotFound);
+        let err = AppError::new(ErrorCode::ArtifactFileNotFound);
         assert_eq!(err.status(), 404);
-        assert_eq!(err.code().as_code(), map_code("ARTIFACT_NOT_FOUND"));
+        assert_eq!(err.code().as_code(), 40402);
     }
 
     #[test]
@@ -131,7 +114,7 @@ mod tests {
         let err = AppError::new(ErrorCode::AdminUnauthorized);
         let body = err.to_body(&RequestId::new("req-9"));
         let json = serde_json::to_value(&body).unwrap_or(serde_json::Value::Null);
-        assert_eq!(json["code"], map_code("ADMIN_UNAUTHORIZED").to_string());
+        assert_eq!(json["code"], "40101");
         assert_eq!(json["requestId"], "req-9");
         assert!(json.get("data").is_none());
     }

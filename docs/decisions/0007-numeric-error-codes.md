@@ -19,9 +19,9 @@
 
 1. **数值编码**：失败响应 `code` 为 5 位十进制数值（前 3 位 = 默认 HTTP 状态码，后 2 位 = 同一状态内的语义序号），以字符串形式在 JSON 中传输，成功响应仍固定 `OK`。例如 `40101` 表示 401 未授权，`40402` 表示 404 资源不存在。
 2. **语义合并**：312 个旧码按「HTTP 状态 + 语义类别」（NOT_FOUND / CONFLICT / INVALID_OR_FORMAT / REQUIRED_OR_LIMIT / FORBIDDEN / UNAUTHORIZED / UPSTREAM_ERROR / SERIALIZATION 等）合并为 35 个数值码。每个数值码的默认消息取组内语义最通用的一条，具体细节由调用点的 `with_message` 保留。
-3. **源码兼容**：保留全部 312 个 Rust enum 变体（858 处 `ErrorCode::X` 引用无需改动），多个变体映射到同一数值码；删除仅用于测试自引用的 `from_name`；`as_str()` 改为 `as_code() -> u16`，调用点相应调整。
-4. **协议文档**：`docs/protocols/errors.md` 重写为 35 行数值表，每行列出合并的旧英文码便于历史日志追溯；`docs/protocols/http.md` 同步说明 code 字段类型与 Cargo 认证码。
-5. **兼容性**：这是一次破坏性协议变更，旧客户端需按 `docs/protocols/errors.md` 的映射更新；旧英文码不再出现在响应中，但保留在文档的「合并的旧错误码」列供对照。Web 管理端 `code` 字段仍为字符串，仅展示，无需改型。
+3. **源码收敛**：项目处于初期，不做兼容保留。`ErrorCode` 只保留 35 个规范变体（一个数值码对应一个变体），原 312 个英文码在 Rust 侧与文档中一并删除，调用点经 `scripts/migrate-error-codes.py` 一次性迁移为同码规范变体；`as_code() -> u16` 取代旧 `as_str()`。
+4. **协议文档**：`docs/protocols/errors.md` 重写为 35 行数值表（数值码 | HTTP | 默认消息）；`docs/protocols/http.md` 同步说明 code 字段类型与 Cargo 认证码。
+5. **兼容性**：这是一次破坏性协议变更，旧客户端需按 `docs/protocols/errors.md` 更新；旧英文码不保留在响应、文档或 Rust 源码中。Web 管理端 `code` 字段仍为字符串，仅展示，无需改型。
 
 ## 后果
 

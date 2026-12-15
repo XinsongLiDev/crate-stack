@@ -146,7 +146,42 @@ impl Permission {
         }
     }
 
-    /// 全部权限，顺序即协议值升序。
+    /// 权限在位图中的稳定位下标（0 起，u64 位图共 64 位）。
+    ///
+    /// 约束：位下标必须与 `Permission::ALL` 的下标一一对应，且新增权限只能
+    /// 追加到 `ALL` 末尾并使用下一个空闲位。禁止在中间插入、删除或重排既有权限，
+    /// 否则会静默改变已持久化权限集合的位含义。`bit_indexes_are_stable_and_append_only`
+    /// 测试固定了每个权限的位下标；`Permission` 新增变体时本 match 的穷举检查也会
+    /// 强制要求补上显式位下标。
+    pub const fn bit_index(self) -> u32 {
+        match self {
+            Self::RepositoryRead => 0,
+            Self::RepositoryWrite => 1,
+            Self::CargoUserRead => 2,
+            Self::CargoUserWrite => 3,
+            Self::CargoRepositoryRead => 4,
+            Self::CargoRepositoryWrite => 5,
+            Self::RustupRead => 6,
+            Self::RustupWrite => 7,
+            Self::RustupRepositoryRead => 8,
+            Self::RustupRepositoryWrite => 9,
+            Self::JobRead => 10,
+            Self::JobWrite => 11,
+            Self::SystemRead => 12,
+            Self::ScanWrite => 13,
+            Self::ArtifactRead => 14,
+            Self::ArtifactWrite => 15,
+            Self::WebhookRead => 16,
+            Self::WebhookWrite => 17,
+            Self::ChunkUpload => 18,
+            Self::UserRead => 19,
+            Self::UserWrite => 20,
+            Self::RoleRead => 21,
+            Self::RoleWrite => 22,
+        }
+    }
+
+    /// 全部权限，顺序即协议值升序，也是位图下标顺序（只允许末位追加）。
     pub const ALL: &'static [Self] = &[
         Self::RepositoryRead,
         Self::RepositoryWrite,
@@ -271,11 +306,36 @@ mod tests {
         assert!(!Permission::READ_ONLY.contains(&Permission::UserWrite));
         assert!(!Permission::OPERATOR_SCOPE.contains(&Permission::RoleWrite));
     }
+
+    /// 位图按显式 bit 下标压缩，`ALL` 顺序与位下标必须固定：
+    /// 新增权限只允许在 `ALL` 末位追加，禁止插入中间，否则既有权限集合位含义会静默改变。
+    #[test]
+    fn bit_indexes_are_stable_and_append_only() {
+        let expected: [u32; 23] = [
+            0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22,
+        ];
+        assert_eq!(Permission::ALL.len(), expected.len());
+        for (position, permission) in Permission::ALL.iter().enumerate() {
+            assert_eq!(
+                permission.bit_index() as usize,
+                position,
+                "{permission:?} 的位下标必须等于它在 ALL 中的位置"
+            );
+            assert_eq!(
+                permission.bit_index(),
+                expected[position],
+                "{permission:?} 的位下标固定为 {}",
+                expected[position]
+            );
+        }
+    }
 }
 
-/// 权限集合：按 `Permission::ALL` 的下标压成 64 位位图。
+/// 权限集合：按 [`Permission::bit_index`] 显式位下标压成 64 位位图。
 ///
 /// 位图只用于进程内判断，对外传输仍使用 int code 数组（见 [`PermissionSet::codes`]）。
+/// 位下标由 `Permission::bit_index` 的显式 match 固定，禁止中间插入新权限；
+/// 超出 64 个权限时会触发编译期断言失败。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct PermissionSet(u64);
 
@@ -307,14 +367,12 @@ impl PermissionSet {
 
     /// 加入一个权限。
     pub fn insert(&mut self, permission: Permission) {
-        if let Some(index) = Self::index(permission) {
-            self.0 |= 1u64 << index;
-        }
+        self.0 |= 1u64 << permission.bit_index();
     }
 
     /// 是否包含某个权限。
     pub fn contains(&self, permission: Permission) -> bool {
-        Self::index(permission).is_some_and(|index| self.0 & (1u64 << index) != 0)
+        self.0 & (1u64 << permission.bit_index()) != 0
     }
 
     /// 是否包含全部给定权限。
@@ -354,14 +412,10 @@ impl PermissionSet {
             .filter(|item| self.contains(*item))
             .collect()
     }
-
-    fn index(permission: Permission) -> Option<u32> {
-        Permission::ALL
-            .iter()
-            .position(|item| *item == permission)
-            .map(|index| index as u32)
-    }
 }
+
+/// 位图宽度为 64 位：超过 64 个权限必须在编译期失败，而不是运行时溢出。
+const _: () = assert!(Permission::ALL.len() <= u64::BITS as usize);
 
 /// 内置角色定义：角色 = 访问级别 + 权限集合。
 ///
