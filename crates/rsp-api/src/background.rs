@@ -13,6 +13,24 @@ use crate::state::AppState;
 mod supervisor;
 pub use supervisor::BackgroundTasks;
 
+/// 创建后台循环定时器。
+///
+/// 统一使用 `MissedTickBehavior::Delay`：某一轮维护任务耗时超过周期时，错过
+/// 的 tick 不再连续补跑，而是在本轮结束后重新计时一个完整周期，避免任务堆积。
+fn new_ticker(period: std::time::Duration) -> tokio::time::Interval {
+    let mut ticker = tokio::time::interval(period);
+    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    ticker
+}
+
+/// 等待首个 tick；收到取消信号时返回 `false`，调用方直接结束任务。
+async fn wait_first_tick(ticker: &mut tokio::time::Interval, cancel: &CancellationToken) -> bool {
+    tokio::select! {
+        _ = cancel.cancelled() => false,
+        _ = ticker.tick() => true,
+    }
+}
+
 /// 启动分片上传过期会话清理循环。
 ///
 /// 按 `chunk_upload.cleanup_delay_ms` 周期扫描 `tmp/chunk-upload`，删除超过
@@ -34,10 +52,9 @@ pub fn spawn_chunk_upload_cleanup(
     )
     .with_queue(state.job_queue().cloned());
     Some(tokio::spawn(async move {
-        let mut ticker = tokio::time::interval(delay);
-        tokio::select! {
-            _ = cancel.cancelled() => return,
-            _ = ticker.tick() => {}
+        let mut ticker = new_ticker(delay);
+        if !wait_first_tick(&mut ticker, &cancel).await {
+            return;
         }
         loop {
             tokio::select! {
@@ -74,10 +91,9 @@ pub fn spawn_rustup_multivolume_cleanup(
         state.config().chunk_upload.clone(),
     );
     Some(tokio::spawn(async move {
-        let mut ticker = tokio::time::interval(delay);
-        tokio::select! {
-            _ = cancel.cancelled() => return,
-            _ = ticker.tick() => {}
+        let mut ticker = new_ticker(delay);
+        if !wait_first_tick(&mut ticker, &cancel).await {
+            return;
         }
         loop {
             tokio::select! {
@@ -121,10 +137,9 @@ pub fn spawn_local_scan_scheduler(
             .with_queue(state.job_queue().cloned())
             .with_rustup(Some(std::sync::Arc::new(rustup)));
     Some(tokio::spawn(async move {
-        let mut ticker = tokio::time::interval(delay);
-        tokio::select! {
-            _ = cancel.cancelled() => return,
-            _ = ticker.tick() => {}
+        let mut ticker = new_ticker(delay);
+        if !wait_first_tick(&mut ticker, &cancel).await {
+            return;
         }
         loop {
             tokio::select! {
@@ -184,7 +199,7 @@ pub fn spawn_rustup_release_scheduler(
             _ = cancel.cancelled() => return,
             _ = tokio::time::sleep(initial_delay) => {}
         }
-        let mut ticker = tokio::time::interval(fixed_delay);
+        let mut ticker = new_ticker(fixed_delay);
         loop {
             tokio::select! {
                 _ = cancel.cancelled() => return,
@@ -240,8 +255,7 @@ pub fn spawn_environment_warm_up(
         None => rsp_platform::EnvironmentService::new(state.config().clone()),
     };
     Some(tokio::spawn(async move {
-        let mut ticker = tokio::time::interval(interval);
-        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut ticker = new_ticker(interval);
         loop {
             tokio::select! {
                 _ = cancel.cancelled() => return,
@@ -273,10 +287,9 @@ pub fn spawn_export_retention_cleanup(
     let storage = state.storage().clone();
     let config = state.config().export_retention.clone();
     Some(tokio::spawn(async move {
-        let mut ticker = tokio::time::interval(delay);
-        tokio::select! {
-            _ = cancel.cancelled() => return,
-            _ = ticker.tick() => {}
+        let mut ticker = new_ticker(delay);
+        if !wait_first_tick(&mut ticker, &cancel).await {
+            return;
         }
         loop {
             tokio::select! {
@@ -313,10 +326,9 @@ pub fn spawn_import_staging_cleanup(
     let ttl_ms = state.config().import_staging.ttl_ms;
     let storage = state.storage().clone();
     Some(tokio::spawn(async move {
-        let mut ticker = tokio::time::interval(delay);
-        tokio::select! {
-            _ = cancel.cancelled() => return,
-            _ = ticker.tick() => {}
+        let mut ticker = new_ticker(delay);
+        if !wait_first_tick(&mut ticker, &cancel).await {
+            return;
         }
         loop {
             tokio::select! {
@@ -363,10 +375,9 @@ pub fn spawn_proxy_cache_cleanup(
         rsp_platform::proxy::active_paths(),
     );
     Some(tokio::spawn(async move {
-        let mut ticker = tokio::time::interval(delay);
-        tokio::select! {
-            _ = cancel.cancelled() => return,
-            _ = ticker.tick() => {}
+        let mut ticker = new_ticker(delay);
+        if !wait_first_tick(&mut ticker, &cancel).await {
+            return;
         }
         loop {
             tokio::select! {
@@ -405,10 +416,9 @@ pub fn spawn_sha256_cache_cleanup(
     let delay =
         std::time::Duration::from_millis(rsp_platform::sha256_cache::CACHE_CLEANUP_DELAY_MS as u64);
     Some(tokio::spawn(async move {
-        let mut ticker = tokio::time::interval(delay);
-        tokio::select! {
-            _ = cancel.cancelled() => return,
-            _ = ticker.tick() => {}
+        let mut ticker = new_ticker(delay);
+        if !wait_first_tick(&mut ticker, &cancel).await {
+            return;
         }
         loop {
             tokio::select! {
@@ -453,10 +463,9 @@ pub fn spawn_rustup_sync_counter_refresh(
             .effective_counter_refresh_delay_ms(),
     );
     Some(tokio::spawn(async move {
-        let mut ticker = tokio::time::interval(delay);
-        tokio::select! {
-            _ = cancel.cancelled() => return,
-            _ = ticker.tick() => {}
+        let mut ticker = new_ticker(delay);
+        if !wait_first_tick(&mut ticker, &cancel).await {
+            return;
         }
         loop {
             tokio::select! {
@@ -499,10 +508,9 @@ pub fn spawn_webhook_dispatch(
         .with_subscriptions(std::sync::Arc::clone(state.webhook_subscriptions()));
     let delay = std::time::Duration::from_millis(config.webhook.effective_dispatch_delay_ms());
     Some(tokio::spawn(async move {
-        let mut ticker = tokio::time::interval(delay);
-        tokio::select! {
-            _ = cancel.cancelled() => return,
-            _ = ticker.tick() => {}
+        let mut ticker = new_ticker(delay);
+        if !wait_first_tick(&mut ticker, &cancel).await {
+            return;
         }
         loop {
             tokio::select! {
@@ -531,10 +539,9 @@ pub fn spawn_metrics_sampler(
     let delay = std::time::Duration::from_millis(interval_ms);
     let registry = Arc::clone(state.metrics());
     Some(tokio::spawn(async move {
-        let mut ticker = tokio::time::interval(delay);
-        tokio::select! {
-            _ = cancel.cancelled() => return,
-            _ = ticker.tick() => {}
+        let mut ticker = new_ticker(delay);
+        if !wait_first_tick(&mut ticker, &cancel).await {
+            return;
         }
         loop {
             tokio::select! {
@@ -548,4 +555,34 @@ pub fn spawn_metrics_sampler(
             }
         }
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn wait_first_tick_returns_false_when_cancelled() {
+        let mut ticker = new_ticker(std::time::Duration::from_secs(3600));
+        let cancel = CancellationToken::new();
+        cancel.cancel();
+        assert!(!wait_first_tick(&mut ticker, &cancel).await);
+    }
+
+    #[tokio::test]
+    async fn wait_first_tick_returns_true_on_first_tick() {
+        let mut ticker = new_ticker(std::time::Duration::from_secs(3600));
+        let cancel = CancellationToken::new();
+        assert!(wait_first_tick(&mut ticker, &cancel).await);
+    }
+
+    #[tokio::test]
+    async fn new_ticker_uses_delay_missed_tick_behavior() {
+        let ticker = new_ticker(std::time::Duration::from_millis(10));
+        assert_eq!(
+            ticker.missed_tick_behavior(),
+            tokio::time::MissedTickBehavior::Delay,
+            "后台循环统一使用 Delay，错过周期后重新计时而不是连续补跑"
+        );
+    }
 }

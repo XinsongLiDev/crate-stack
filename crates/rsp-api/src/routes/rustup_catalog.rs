@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use axum::Json;
 use axum::extract::State;
-use axum::http::{HeaderMap, header};
+use axum::http::HeaderMap;
 use axum::routing::get;
 use rsp_common::ApiResult;
 use rsp_rustup::{RustupCatalogService, RustupCatalogView, resolve_dist_server};
@@ -15,6 +15,7 @@ use utoipa::ToSchema;
 use utoipa::openapi::path::HttpMethod;
 
 use crate::error::ApiError;
+use crate::http_util::inferred_base_url;
 use crate::middleware::current_request_id;
 use crate::openapi::documented::DocumentedRoutes;
 use crate::openapi::support::{ok, op, reference, with_ok};
@@ -112,31 +113,6 @@ async fn client_config(
         },
         current_request_id().into_string(),
     )))
-}
-
-/// 由请求头推断对外基地址，与 rustup 代理路由保持一致。
-fn inferred_base_url(state: &AppState, headers: &HeaderMap) -> Option<String> {
-    let config = state.config();
-    rsp_cargo::resolve_public_base_url(
-        config
-            .server
-            .public_base_url
-            .as_deref()
-            .filter(|value| !value.trim().is_empty()),
-        config.server.forward_headers,
-        header_str(headers, header::HOST),
-        header_str(
-            headers,
-            header::HeaderName::from_static("x-forwarded-proto"),
-        ),
-        header_str(headers, header::HeaderName::from_static("x-forwarded-host")),
-    )
-    .ok()
-}
-
-/// 读取请求头字符串。
-fn header_str(headers: &HeaderMap, name: header::HeaderName) -> Option<&str> {
-    headers.get(name).and_then(|value| value.to_str().ok())
 }
 
 fn service(state: &AppState) -> Result<RustupCatalogService, ApiError> {

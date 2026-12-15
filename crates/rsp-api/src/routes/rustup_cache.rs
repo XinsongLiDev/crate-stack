@@ -83,7 +83,7 @@ pub fn routes() -> DocumentedRoutes {
                 "trimRustupCache",
                 "rustup 缓存",
                 "裁剪已拉取的 rustup 缓存",
-                "传 entryIds 精确删除，或按代理 / 命名空间 / 时间批量裁剪；dryRun=true 只返回命中数量。仍被快照引用、正在下载或位于引导目录的文件会被保留。",
+                "传 entryIds 精确删除，或按代理 / 命名空间 / 时间批量裁剪；dryRun=true 不删文件，按与真实执行相同的判据返回 matchedEntries、deletedEntries（计划删除）、retainedEntries 与 bytesFreed（按登记体积估算）。仍被快照引用、正在下载或位于引导目录的文件一律保留。",
                 vec![],
                 Some(json_body(trim, false)),
                 with_ok(ok(Some(reference("TrimRustupCacheView")))),

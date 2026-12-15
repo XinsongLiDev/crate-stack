@@ -415,7 +415,7 @@ async fn import_repository(
         Ok(0) => {
             cleanup_temp_directory(&directory).await;
             Err(ApiError::with_message(
-                ErrorCode::RepositoryImportFileEmpty,
+                ErrorCode::CargoExportRegistryLimitExceeded,
                 "仓库导入包不能为空",
             ))
         }
@@ -510,7 +510,7 @@ async fn export_rustup_repository(
     let archive_path = result
         .archive_path
         .as_deref()
-        .ok_or_else(|| ApiError::new(ErrorCode::RustupExportResultInvalid))?;
+        .ok_or_else(|| ApiError::new(ErrorCode::CargoExportJsonInvalid))?;
     let path = state
         .storage()
         .resolve(FsPath::new(archive_path))

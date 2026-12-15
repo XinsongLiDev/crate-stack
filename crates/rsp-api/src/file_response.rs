@@ -1,7 +1,9 @@
 //! HTTP 文件响应构造：强 ETag、Last-Modified、`Range` 与 304。
 //!
-//! `HttpFileResponseBuilder`。下载接口直接返回二进制流，不套统一响应包装；
-//! 条件请求与分段下载的语义按 RFC 9110 实现。
+//! 全部下载类端点（制品、Cargo crate、仓库包、rustup 缓存）都经由
+//! [`file_response_with_cache`] 生成响应：它先由 [`FileResponse::from_path`] 读取元数据，
+//! 再交给 [`build_file_response`] 处理条件请求与分段。下载接口直接返回二进制流，
+//! 不套统一响应包装；条件请求与分段下载的语义按 RFC 9110 实现。
 
 use axum::body::Body;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
@@ -11,6 +13,8 @@ use rsp_cargo::{format_http_date, is_not_modified as cargo_is_not_modified, pars
 use rsp_common::{AppError, ErrorCode};
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use tokio_util::io::ReaderStream;
+
+use crate::http_util::header_str;
 
 /// `Accept-Ranges` 值。
 pub const ACCEPT_RANGES_BYTES: &str = "bytes";
@@ -46,10 +50,10 @@ impl FileResponse {
         let path = path.into();
         let metadata = tokio::fs::metadata(&path).await.map_err(|error| {
             tracing::warn!(path = %path.display(), error = %error, "读取文件元数据失败");
-            AppError::new(ErrorCode::CrateFileNotFound)
+            AppError::new(ErrorCode::ArtifactFileNotFound)
         })?;
         if !metadata.is_file() {
-            return Err(AppError::new(ErrorCode::CrateFileNotFound));
+            return Err(AppError::new(ErrorCode::ArtifactFileNotFound));
         }
         let last_modified = metadata
             .modified()
@@ -87,6 +91,29 @@ pub async fn build_file_response(
             Err(_) => Ok(range_not_satisfiable(&response)),
         },
     }
+}
+
+/// 由文件路径直接构造下载响应，可按需附加 `Cache-Control`。
+///
+/// 这是全部下载端点的唯一入口：读取元数据、处理条件请求与分段、附加缓存策略都在这里，
+/// 端点自己只负责给出路径、文件名、媒体类型与 ETag，避免各处各写一遍
+/// 「先 `from_path` 再 `build_file_response` 再插 `Cache-Control`」。
+pub async fn file_response_with_cache(
+    path: impl Into<std::path::PathBuf>,
+    file_name: impl Into<String>,
+    content_type: impl Into<String>,
+    etag: Option<String>,
+    cache_control: Option<&'static str>,
+    headers: &HeaderMap,
+) -> Result<Response, AppError> {
+    let file = FileResponse::from_path(path, file_name, content_type, false, etag).await?;
+    let mut response = build_file_response(file, headers).await?;
+    if let Some(value) = cache_control {
+        response
+            .headers_mut()
+            .insert(header::CACHE_CONTROL, HeaderValue::from_static(value));
+    }
+    Ok(response)
 }
 
 /// 完整文件响应。
@@ -192,7 +219,7 @@ const STREAM_BUFFER_SIZE: usize = 1024 * 1024;
 async fn stream_body(path: &std::path::Path, offset: u64, length: u64) -> Result<Body, AppError> {
     let mut file = tokio::fs::File::open(path).await.map_err(|error| {
         tracing::warn!(path = %path.display(), error = %error, "打开文件失败");
-        AppError::new(ErrorCode::CrateFileNotFound)
+        AppError::new(ErrorCode::ArtifactFileNotFound)
     })?;
     if offset > 0 {
         file.seek(std::io::SeekFrom::Start(offset))
@@ -267,8 +294,8 @@ pub fn parse_range(header_value: &str, size: u64) -> Result<ByteRange, AppError>
 /// 条件请求是否命中。
 fn is_not_modified(headers: &HeaderMap, etag: Option<&str>, last_modified: DateTime<Utc>) -> bool {
     cargo_is_not_modified(
-        header_str(headers, header::IF_NONE_MATCH),
-        header_str(headers, header::IF_MODIFIED_SINCE),
+        header_str(headers, header::IF_NONE_MATCH.as_str()),
+        header_str(headers, header::IF_MODIFIED_SINCE.as_str()),
         etag.unwrap_or_default(),
         last_modified,
     )
@@ -276,7 +303,7 @@ fn is_not_modified(headers: &HeaderMap, etag: Option<&str>, last_modified: DateT
 
 /// `If-Range` 校验：不匹配时忽略 `Range`，返回完整内容。
 fn if_range_matches(headers: &HeaderMap, file: &FileResponse) -> bool {
-    let Some(value) = header_str(headers, header::IF_RANGE).map(str::trim) else {
+    let Some(value) = header_str(headers, header::IF_RANGE.as_str()).map(str::trim) else {
         return true;
     };
     if value.starts_with('"') || value.to_ascii_lowercase().starts_with("w/") {
@@ -297,14 +324,9 @@ fn if_range_matches(headers: &HeaderMap, file: &FileResponse) -> bool {
     }
 }
 
-/// 读取请求头字符串。
-fn header_str(headers: &HeaderMap, name: header::HeaderName) -> Option<&str> {
-    headers.get(name).and_then(|value| value.to_str().ok())
-}
-
 /// 读取 `Range` 头。
 fn range_header(headers: &HeaderMap) -> Option<String> {
-    header_str(headers, header::RANGE)
+    header_str(headers, header::RANGE.as_str())
         .filter(|value| !value.trim().is_empty())
         .map(str::to_owned)
 }
@@ -320,10 +342,63 @@ fn normalize_etag(value: &str) -> String {
 }
 
 /// 构造 `Content-Disposition`。
+///
+/// 文件名来自请求与用户输入，直接拼接会允许响应头注入（CR/LF）与引号逃逸，
+/// 因此这里的规则是：
+///
+/// - 去掉控制字符与引号，保留可打印 ASCII 与全部非 ASCII 字符；
+/// - 非法字符替换为 `_`，空结果回退为 `download`；
+/// - 仅含可打印 ASCII 时输出 `filename="..."`，
+///   否则额外输出 RFC 6266 的 `filename*=UTF-8''...`（百分号编码）作为兼容分支。
 fn content_disposition(file_name: &str, inline: bool) -> String {
     let kind = if inline { "inline" } else { "attachment" };
-    let safe = file_name.replace('"', "");
-    format!("{kind}; filename=\"{safe}\"")
+    let safe = sanitize_file_name(file_name);
+    if safe.is_ascii() {
+        return format!("{kind}; filename=\"{safe}\"");
+    }
+    // HeaderValue 只接受可见 ASCII：非 ASCII 文件名放进 RFC 5987 的 filename*，
+    // 同时给出 ASCII 兜底名，老客户端也能拿到可用的文件名。
+    let fallback: String = safe
+        .chars()
+        .map(|ch| if ch.is_ascii() { ch } else { '_' })
+        .collect();
+    let fallback = sanitize_file_name(&fallback);
+    format!(
+        "{kind}; filename=\"{fallback}\"; filename*=UTF-8''{}",
+        percent_encode(&safe)
+    )
+}
+
+/// 清洗下载文件名，剔除控制字符、引号与路径分隔符。
+fn sanitize_file_name(file_name: &str) -> String {
+    let cleaned: String = file_name
+        .chars()
+        .map(|ch| match ch {
+            '"' | '\\' | '/' | ':' | '*' | '?' | '<' | '>' | '|' => '_',
+            ch if ch.is_control() => '_',
+            ch => ch,
+        })
+        .collect();
+    let trimmed = cleaned.trim_matches(|ch: char| ch == '.' || ch.is_whitespace());
+    if trimmed.is_empty() {
+        "download".to_owned()
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+/// RFC 3986 百分号编码，仅保留 unreserved 字符。
+fn percent_encode(value: &str) -> String {
+    let mut encoded = String::with_capacity(value.len());
+    for byte in value.as_bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                encoded.push(char::from(*byte));
+            }
+            other => encoded.push_str(&format!("%{other:02X}")),
+        }
+    }
+    encoded
 }
 
 fn truncate_to_seconds(value: DateTime<Utc>) -> DateTime<Utc> {
@@ -336,7 +411,7 @@ fn invalid_header(error: axum::http::header::InvalidHeaderValue) -> AppError {
 
 fn io_error(error: std::io::Error) -> AppError {
     tracing::warn!(error = %error, "读取文件失败");
-    AppError::new(ErrorCode::CrateFileNotFound)
+    AppError::new(ErrorCode::ArtifactFileNotFound)
 }
 
 fn range_invalid() -> AppError {
@@ -378,8 +453,140 @@ mod tests {
     fn content_disposition_strips_quotes() {
         assert_eq!(
             content_disposition("a\"b.crate", false),
-            "attachment; filename=\"ab.crate\""
+            "attachment; filename=\"a_b.crate\""
         );
+    }
+
+    #[test]
+    fn content_disposition_rejects_header_injection() {
+        let value = content_disposition("evil\r\nSet-Cookie: x=1\r\n\r\n.crate", false);
+        assert!(
+            !value.contains('\r') && !value.contains('\n'),
+            "不得残留换行：{value}"
+        );
+        assert!(value.starts_with("attachment; filename=\""));
+    }
+
+    #[test]
+    fn content_disposition_falls_back_for_empty_name() {
+        assert_eq!(
+            content_disposition("", true),
+            "inline; filename=\"download\""
+        );
+        assert_eq!(
+            content_disposition("..", false),
+            "attachment; filename=\"download\""
+        );
+        assert_eq!(
+            content_disposition("..\\..\\etc\\passwd", false),
+            "attachment; filename=\"_.._etc_passwd\""
+        );
+    }
+
+    #[test]
+    fn content_disposition_encodes_non_ascii() {
+        let value = content_disposition("依赖包-1.0.crate", false);
+        assert_eq!(
+            value,
+            "attachment; filename=\"___-1.0.crate\"; filename*=UTF-8''%E4%BE%9D%E8%B5%96%E5%8C%85-1.0.crate"
+        );
+    }
+
+    #[tokio::test]
+    async fn file_response_with_cache_serves_file_and_cache_control() {
+        let dir = std::env::temp_dir().join(format!("rsp-file-{}", uuid_like()));
+        std::fs::create_dir_all(&dir).expect("创建临时目录");
+        let path = dir.join("demo.crate");
+        std::fs::write(&path, b"payload").expect("写入临时文件");
+
+        let mut headers = HeaderMap::new();
+        headers.insert(header::HOST, HeaderValue::from_static("localhost"));
+        let response = file_response_with_cache(
+            path.clone(),
+            "demo.crate",
+            "application/gzip",
+            Some("\"abc\"".to_owned()),
+            Some("public, max-age=31536000, immutable"),
+            &headers,
+        )
+        .await
+        .expect("应构造成功");
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response
+                .headers()
+                .get(header::CONTENT_LENGTH)
+                .and_then(|v| v.to_str().ok()),
+            Some("7")
+        );
+        assert_eq!(
+            response
+                .headers()
+                .get(header::CACHE_CONTROL)
+                .and_then(|v| v.to_str().ok()),
+            Some("public, max-age=31536000, immutable")
+        );
+        assert_eq!(
+            response
+                .headers()
+                .get(header::ETAG)
+                .and_then(|v| v.to_str().ok()),
+            Some("\"abc\"")
+        );
+
+        std::fs::remove_dir_all(&dir).expect("清理临时目录");
+    }
+
+    #[tokio::test]
+    async fn file_response_with_cache_honours_matching_etag() {
+        let dir = std::env::temp_dir().join(format!("rsp-file-etag-{}", uuid_like()));
+        std::fs::create_dir_all(&dir).expect("创建临时目录");
+        let path = dir.join("demo.crate");
+        std::fs::write(&path, b"payload").expect("写入临时文件");
+
+        let mut headers = HeaderMap::new();
+        headers.insert(header::IF_NONE_MATCH, HeaderValue::from_static("\"abc\""));
+        let response = file_response_with_cache(
+            path,
+            "demo.crate",
+            "application/gzip",
+            Some("\"abc\"".to_owned()),
+            None,
+            &headers,
+        )
+        .await
+        .expect("应构造成功");
+        assert_eq!(response.status(), StatusCode::NOT_MODIFIED);
+        assert!(
+            response.headers().get(header::CACHE_CONTROL).is_none(),
+            "未指定缓存策略时不得写入 Cache-Control"
+        );
+
+        std::fs::remove_dir_all(&dir).expect("清理临时目录");
+    }
+
+    #[tokio::test]
+    async fn file_response_with_cache_reports_missing_file() {
+        let headers = HeaderMap::new();
+        let error = file_response_with_cache(
+            std::env::temp_dir().join("rsp-missing-file-does-not-exist.crate"),
+            "missing.crate",
+            "application/gzip",
+            None,
+            None,
+            &headers,
+        )
+        .await
+        .expect_err("文件不存在必须报错");
+        assert_eq!(error.code(), rsp_common::ErrorCode::ArtifactFileNotFound);
+    }
+
+    /// 生成不依赖 `uuid` 依赖的唯一后缀。
+    fn uuid_like() -> String {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|elapsed| elapsed.as_nanos().to_string())
+            .unwrap_or_else(|_| "0".to_owned())
     }
 
     #[test]

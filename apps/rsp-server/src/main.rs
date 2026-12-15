@@ -69,7 +69,13 @@ async fn serve(config: Config, overrides: &ConfigOverrides) -> Result<(), String
     rsp_infra::logging::spawn_log_maintenance(config.logging.clone());
     // 启动即打印配置来源：端口、数据库等取值异常时先确认读的是哪份配置。
     tracing::info!(source = %config_source(overrides), "配置加载完成");
-    warn_storage_root(&config);
+    // 目录创建与校验是同步文件 IO：放到阻塞线程池，避免在 async 运行时线程上直接阻塞。
+    let storage_root_config = config.clone();
+    if let Err(error) =
+        tokio::task::spawn_blocking(move || warn_storage_root(&storage_root_config)).await
+    {
+        tracing::warn!(%error, "存储根目录检查任务异常终止");
+    }
     let addr = format!("{}:{}", config.server.host, config.server.port);
     let shutdown_timeout = std::time::Duration::from_millis(config.server.shutdown_timeout_ms);
 

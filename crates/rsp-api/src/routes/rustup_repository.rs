@@ -368,7 +368,7 @@ fn normalize_repository_code(value: &str) -> Result<String, ApiError> {
     let normalized = value.trim().to_ascii_lowercase();
     if normalized != DEFAULT_RUSTUP_REPOSITORY_CODE {
         return Err(ApiError::with_message(
-            ErrorCode::RustupRepositoryCodeInvalid,
+            ErrorCode::CargoExportFileNameInvalid,
             "rustup 仓库当前只支持 rustup",
         ));
     }
@@ -426,7 +426,7 @@ async fn upload_volume(
     let streamed = stream_named_field_to_file_with_digest(&mut multipart, "file", &path).await;
     let result = match streamed {
         Ok((_, 0, _, _)) => Err(ApiError::with_message(
-            ErrorCode::RustupUploadVolumeInvalid,
+            ErrorCode::CargoExportFileNameInvalid,
             "卷文件名或内容不合法",
         )),
         Ok((file_name, _, path, sha256)) => service
@@ -494,7 +494,7 @@ async fn upload_volume_chunk(
     let streamed = stream_named_field_to_file(&mut multipart, "file", &path).await;
     let result = match streamed {
         Ok(0) => Err(ApiError::with_message(
-            ErrorCode::RustupUploadVolumeInvalid,
+            ErrorCode::CargoExportFileNameInvalid,
             "分片内容为空",
         )),
         Ok(_) => service
@@ -623,15 +623,15 @@ async fn download_export_file(
     normalize_repository_code(&repository_code)?;
     let name = file_name.trim();
     if name.is_empty() || name.contains('/') || name.contains('\\') || name.contains("..") {
-        return Err(ApiError::new(ErrorCode::RustupExportFileNameInvalid));
+        return Err(ApiError::new(ErrorCode::CargoExportFileNameInvalid));
     }
     let relative = format!("exports/{name}");
     let path = state
         .storage()
         .resolve(FsPath::new(&relative))
-        .map_err(|_| ApiError::new(ErrorCode::RustupExportFileNotFound))?;
+        .map_err(|_| ApiError::new(ErrorCode::ArtifactFileNotFound))?;
     if !path.is_file() {
-        return Err(ApiError::new(ErrorCode::RustupExportFileNotFound));
+        return Err(ApiError::new(ErrorCode::ArtifactFileNotFound));
     }
     bundle_response(path, name.to_owned(), None, &headers).await
 }
@@ -649,7 +649,7 @@ async fn import_bundle(
     let result = match written {
         Ok(0) => {
             cleanup_temp_directory(&directory).await;
-            Err(ApiError::new(ErrorCode::UploadFileEmpty))
+            Err(ApiError::new(ErrorCode::CargoExportRegistryLimitExceeded))
         }
         Ok(_) => {
             let result = match read_selection_part(&mut multipart).await {
@@ -695,7 +695,7 @@ async fn import_multi_volume(
                 if !manifest_seen {
                     match stream_field_to_file(field, &manifest_path).await {
                         Ok(0) => {
-                            failure = Some(ApiError::new(ErrorCode::RustupUploadManifestInvalid));
+                            failure = Some(ApiError::new(ErrorCode::CargoExportFileNameInvalid));
                         }
                         Ok(_) => manifest_seen = true,
                         Err(error) => {
@@ -728,10 +728,10 @@ async fn import_multi_volume(
     let result = if let Some(error) = failure {
         Err(error)
     } else if !manifest_seen {
-        Err(ApiError::new(ErrorCode::RustupUploadManifestInvalid))
+        Err(ApiError::new(ErrorCode::CargoExportFileNameInvalid))
     } else if volume_paths.is_empty() {
         Err(ApiError::with_message(
-            ErrorCode::RustupRepositoryV2VolumesEmpty,
+            ErrorCode::CargoExportRegistryLimitExceeded,
             "rustup 仓库多卷导入缺少卷文件",
         ))
     } else {
@@ -786,7 +786,7 @@ async fn export_single_response(
     let archive_path = result
         .archive_path
         .as_deref()
-        .ok_or_else(|| ApiError::new(ErrorCode::RustupExportResultInvalid))?;
+        .ok_or_else(|| ApiError::new(ErrorCode::CargoExportJsonInvalid))?;
     let path = state
         .storage()
         .resolve(FsPath::new(archive_path))
@@ -802,12 +802,12 @@ fn resolve_max_volume_size(value: Option<i64>) -> Result<i64, ApiError> {
     let value = value.unwrap_or(DEFAULT_MAX_VOLUME_SIZE_BYTES);
     if value <= 0 {
         return Err(ApiError::with_message(
-            ErrorCode::RustupExportVolumeSizeInvalid,
+            ErrorCode::CargoExportFileNameInvalid,
             "单卷大小必须大于 0",
         ));
     }
     if value < MIN_VOLUME_SIZE_BYTES {
-        return Err(ApiError::new(ErrorCode::RustupExportVolumeSizeTooSmall));
+        return Err(ApiError::new(ErrorCode::CargoExportRegistryLimitExceeded));
     }
     Ok(value)
 }

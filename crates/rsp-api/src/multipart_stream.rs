@@ -194,7 +194,9 @@ pub(crate) async fn stream_named_field_to_file(
         }
         return stream_field_to_file(field, destination).await;
     }
-    Err(ApiError::new(rsp_common::ErrorCode::UploadFileEmpty))
+    Err(ApiError::new(
+        rsp_common::ErrorCode::CargoExportRegistryLimitExceeded,
+    ))
 }
 
 /// 找到指定名称的第一个 multipart 字段，先读取文件名，再流式落盘并算出 SHA-256。
@@ -215,5 +217,7 @@ pub(crate) async fn stream_named_field_to_file_with_digest(
         let (written, sha256) = stream_field_to_file_with_digest(field, destination).await?;
         return Ok((file_name, written, destination.to_path_buf(), sha256));
     }
-    Err(ApiError::new(rsp_common::ErrorCode::UploadFileEmpty))
+    Err(ApiError::new(
+        rsp_common::ErrorCode::CargoExportRegistryLimitExceeded,
+    ))
 }

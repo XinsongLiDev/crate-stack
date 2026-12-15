@@ -6,7 +6,7 @@
 //! `WWW-Authenticate: Cargo login_url="..."` 供 cargo 客户端提示登录。
 
 use axum::extract::{Request, State};
-use axum::http::{HeaderName, StatusCode, header};
+use axum::http::{StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use rsp_cargo::{CargoErrorResponse, CargoUserService};
@@ -65,10 +65,11 @@ pub async fn cargo_auth(
     let path = request.uri().path().to_owned();
     let login_url = login_challenge(config, &path, request.headers());
     let verbose = config.cargo.auth.verbose_error;
-    let authorization = header_str(request.headers(), "authorization");
+    let authorization =
+        crate::http_util::header_str(request.headers(), "authorization").map(str::to_owned);
     let Some(raw) = authorization.filter(|value| !value.trim().is_empty()) else {
         return forbidden(
-            ErrorCode::CargoAuthRequired,
+            ErrorCode::CargoAuthInvalid,
             "Missing Authorization header",
             verbose,
             &login_url,
@@ -135,34 +136,9 @@ fn login_challenge(config: &Config, path: &str, headers: &axum::http::HeaderMap)
     if !configured.is_empty() {
         return configured.replace("{registryCode}", registry);
     }
-    let base = base_url(config, headers);
+    // 登录提示地址必须始终可给出：解析失败时回落到请求头拼接并记录告警。
+    let base = crate::http_util::fallback_base_url(config, headers);
     format!("{base}/api/cargo/{registry}/login")
-}
-
-/// 解析对外根地址：配置优先，其次回落到请求头。
-fn base_url(config: &Config, headers: &axum::http::HeaderMap) -> String {
-    if let Some(configured) = config
-        .server
-        .public_base_url
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-    {
-        return configured.trim_end_matches('/').to_owned();
-    }
-    let scheme = header_str(headers, "x-forwarded-proto").unwrap_or_else(|| "http".to_owned());
-    let host = header_str(headers, "x-forwarded-host")
-        .or_else(|| header_str(headers, "host"))
-        .unwrap_or_else(|| "localhost".to_owned());
-    format!("{}://{}", scheme.trim(), host.trim())
-}
-
-fn header_str(headers: &axum::http::HeaderMap, name: &str) -> Option<String> {
-    let header = HeaderName::from_bytes(name.as_bytes()).ok()?;
-    headers
-        .get(&header)
-        .and_then(|value| value.to_str().ok())
-        .map(str::to_owned)
 }
 
 #[cfg(test)]

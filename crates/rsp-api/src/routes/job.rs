@@ -150,7 +150,7 @@ async fn create_rustup_sync(
         .await
         .map_err(ApiError::from)?;
     let Some(job_id) = task.job_id else {
-        return Err(ApiError::new(rsp_common::ErrorCode::JobNotFound));
+        return Err(ApiError::new(rsp_common::ErrorCode::ArtifactFileNotFound));
     };
     let view = service(&state)?.get(job_id).await.map_err(ApiError::from)?;
     Ok(Json(ApiResult::ok(

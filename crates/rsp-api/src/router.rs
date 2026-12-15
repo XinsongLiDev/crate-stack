@@ -33,8 +33,20 @@ const CARGO_REPOSITORY_PREFIX: &str = "/api/cargo-repositories";
 /// 本地扫描路径前缀；导入收件箱、元数据重建与存储对账都可能跨小时。
 const LOCAL_SCAN_PREFIX: &str = "/api/local-scans";
 
+/// 保证该状态的后台任务处理器已注册。
+///
+/// 处理器按状态挂接：每个队列实例都要注册一次，重复注册只是覆盖同键的映射值。
+/// 队列缺少处理器时提交入口会直接把任务标记失败，而不是退回不受并发约束的执行路径，
+/// 因此路由构建与 `rsp-server` 启动都必须保证这一步发生。
+fn ensure_job_handlers(state: &Arc<AppState>) {
+    crate::job_handlers::register_handlers(state);
+}
+
 /// 构建全部路由（已套通用中间件）。
+///
+/// 后台任务处理器在这里注册，使 `rsp-server` 启动与集成测试走同一入口。
 pub fn build_router(state: Arc<AppState>) -> Router {
+    ensure_job_handlers(&state);
     let auth = crate::routes::admin::admin_auth(&state);
     let timeout_ms = state.config().server.request_timeout_ms;
     // 认证层必须位于请求链路 ID 层之内，否则 401 响应体拿不到本次请求的 requestId。
@@ -58,7 +70,10 @@ pub fn build_router(state: Arc<AppState>) -> Router {
 }
 
 /// 只构建路由，不套中间件；供测试合并自定义路由后统一套层。
+///
+/// 处理器注册与 `build_router` 一致：并行组装路由时也必须保证后台任务入口可用。
 pub fn build_routes(state: Arc<AppState>) -> Router {
+    ensure_job_handlers(&state);
     // 全局超时被跳过的长请求前缀（仓库包/分片/本地扫描）在此统一叠加专用超时。
     let upload_timeout = upload_timeout_layer(&state);
     // Cargo 原生协议路由单独套 Cargo token 认证，与管理端会话 Cookie 完全分离。

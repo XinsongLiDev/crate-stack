@@ -95,6 +95,10 @@ where
     let mut config = Config::default();
     config.database.url = rsp_infra::testing::database_url();
     config.storage.root = root.clone();
+    // 容量闸门默认按生产磁盘余量校验（导出 10 GiB），而集成测试跑在临时目录所在磁盘上，
+    // 余量常常不足。这里统一关掉容量闸门，容量策略本身由容量专项测试覆盖。
+    config.import_capacity.min_free_bytes = 0;
+    config.export_capacity.min_free_bytes = 0;
     tune(&mut config);
     let state = AppState::with_database(config, database.clone());
     Some(TestEnv {

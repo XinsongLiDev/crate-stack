@@ -24,7 +24,7 @@ use serde::Deserialize;
 use utoipa::openapi::path::HttpMethod;
 
 use crate::error::ApiError;
-use crate::file_response::{FileResponse, build_file_response};
+use crate::file_response::file_response_with_cache;
 use crate::middleware::current_request_id;
 use crate::multipart_stream::{
     cleanup_staged_files, cleanup_temp_directory, create_temp_directory, stream_field_to_file,
@@ -343,7 +343,7 @@ async fn import_bundle(
     let response = match written {
         Ok(0) => {
             cleanup_temp_directory(&directory).await;
-            Err(ApiError::new(ErrorCode::UploadFileEmpty))
+            Err(ApiError::new(ErrorCode::CargoExportRegistryLimitExceeded))
         }
         Ok(_) => {
             let service = CargoRepositoryImportService::new(
@@ -396,7 +396,7 @@ async fn import_multi_volume(
                     let path = directory.join("manifest.json");
                     let written = stream_field_to_file(field, &path).await?;
                     if written == 0 {
-                        return Err(ApiError::new(ErrorCode::UploadFileEmpty));
+                        return Err(ApiError::new(ErrorCode::CargoExportRegistryLimitExceeded));
                     }
                     manifest_path = Some(path);
                 }
@@ -404,7 +404,7 @@ async fn import_multi_volume(
                     let path = directory.join(format!("volume-{}.zip", volume_paths.len() + 1));
                     let written = stream_field_to_file(field, &path).await?;
                     if written == 0 {
-                        return Err(ApiError::new(ErrorCode::UploadFileEmpty));
+                        return Err(ApiError::new(ErrorCode::CargoExportRegistryLimitExceeded));
                     }
                     volume_paths.push(path);
                 }
@@ -412,15 +412,10 @@ async fn import_multi_volume(
             }
         }
         let manifest_path = manifest_path.ok_or_else(|| {
-            ApiError::with_message(
-                ErrorCode::CargoRepositoryMultivolumeInvalid,
-                "多卷导入缺少卷清单",
-            )
+            ApiError::with_message(ErrorCode::CargoExportFileNameInvalid, "多卷导入缺少卷清单")
         })?;
         if volume_paths.is_empty() {
-            return Err(ApiError::new(
-                ErrorCode::CargoRepositoryMultivolumeVolumeMissing,
-            ));
+            return Err(ApiError::new(ErrorCode::CargoRepositoryZipMissingEntry));
         }
         let service = CargoRepositoryImportService::new(
             state.require_database()?.clone(),
@@ -467,7 +462,7 @@ async fn import_set(
                     let path = directory.join("manifest.json");
                     let written = stream_field_to_file(field, &path).await?;
                     if written == 0 {
-                        return Err(ApiError::new(ErrorCode::UploadFileEmpty));
+                        return Err(ApiError::new(ErrorCode::CargoExportRegistryLimitExceeded));
                     }
                     manifest_path = Some(path);
                 }
@@ -475,7 +470,7 @@ async fn import_set(
                     let path = directory.join(format!("bundle-{}.zip", bundles.len() + 1));
                     let written = stream_field_to_file(field, &path).await?;
                     if written == 0 {
-                        return Err(ApiError::new(ErrorCode::UploadFileEmpty));
+                        return Err(ApiError::new(ErrorCode::CargoExportRegistryLimitExceeded));
                     }
                     bundles.push((original, path));
                 }
@@ -484,7 +479,7 @@ async fn import_set(
         }
         let manifest_path = manifest_path.ok_or_else(|| {
             ApiError::with_message(
-                ErrorCode::CargoRepositoryV2FormatInvalid,
+                ErrorCode::CargoExportFileNameInvalid,
                 "集合包导入缺少集合清单",
             )
         })?;
@@ -530,7 +525,7 @@ async fn pack_bundle(
     let result = async {
         let entries = upload?;
         if entries.is_empty() {
-            return Err(ApiError::new(ErrorCode::CargoRepositoryPackEmpty));
+            return Err(ApiError::new(ErrorCode::CargoExportRegistryLimitExceeded));
         }
         let files: Vec<(String, std::path::PathBuf)> = entries
             .into_iter()
@@ -663,7 +658,7 @@ async fn import_crates(
     let outcome = async {
         let entries = upload?;
         if entries.is_empty() {
-            return Err(ApiError::new(ErrorCode::UploadFileEmpty));
+            return Err(ApiError::new(ErrorCode::CargoExportRegistryLimitExceeded));
         }
         let staged: Vec<String> = entries
             .iter()
@@ -706,7 +701,7 @@ async fn create_pack_task(
     let outcome = async {
         let entries = upload?;
         if entries.is_empty() {
-            return Err(ApiError::new(ErrorCode::CargoRepositoryPackEmpty));
+            return Err(ApiError::new(ErrorCode::CargoExportRegistryLimitExceeded));
         }
         let staged: Vec<String> = entries
             .iter()
@@ -796,10 +791,7 @@ pub(crate) async fn bundle_response(
     etag: Option<String>,
     headers: &HeaderMap,
 ) -> Result<Response, ApiError> {
-    let response = FileResponse::from_path(path, file_name, BUNDLE_CONTENT_TYPE, false, etag)
-        .await
-        .map_err(ApiError::from)?;
-    build_file_response(response, headers)
+    file_response_with_cache(path, file_name, BUNDLE_CONTENT_TYPE, etag, None, headers)
         .await
         .map_err(ApiError::from)
 }
@@ -812,5 +804,5 @@ async fn export_file_response(file: ExportFile, headers: &HeaderMap) -> Result<R
 /// 把 multipart 解析失败映射成统一的请求错误。
 pub(crate) fn multipart_error(error: axum::extract::multipart::MultipartError) -> ApiError {
     tracing::warn!(error = %error, "解析 multipart 请求失败");
-    ApiError::with_message(ErrorCode::CargoRequestInvalid, error.body_text())
+    ApiError::with_message(ErrorCode::CargoExportFileNameInvalid, error.body_text())
 }

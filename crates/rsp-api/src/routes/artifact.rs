@@ -15,7 +15,7 @@ use serde::Deserialize;
 use utoipa::openapi::path::HttpMethod;
 
 use crate::error::ApiError;
-use crate::file_response::{FileResponse, build_file_response};
+use crate::file_response::file_response_with_cache;
 use crate::middleware::current_request_id;
 use crate::openapi::documented::DocumentedRoutes;
 use crate::openapi::support::{
@@ -123,13 +123,14 @@ async fn download(
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
     let download = service(&state)?.prepare_download(artifact_id).await?;
-    let response = FileResponse::from_path(
+    let response = file_response_with_cache(
         download.path,
         download.file_name,
         ARTIFACT_MEDIA_TYPE,
-        false,
         Some(download.etag),
+        None,
+        &headers,
     )
     .await?;
-    Ok(build_file_response(response, &headers).await?)
+    Ok(response)
 }

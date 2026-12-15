@@ -93,7 +93,7 @@ pub fn render(error: &AppError) -> Response {
 
 /// 未匹配路由的统一 404 响应。
 pub async fn not_found() -> Response {
-    render(&AppError::new(ErrorCode::ResourceNotFound))
+    render(&AppError::new(ErrorCode::ArtifactFileNotFound))
 }
 
 /// 方法不允许的统一 405 响应。

@@ -5,6 +5,7 @@ pub mod background;
 pub mod cargo_auth;
 pub mod error;
 pub mod file_response;
+pub mod http_util;
 pub mod job_handlers;
 pub mod local_scan_support;
 pub mod metrics;

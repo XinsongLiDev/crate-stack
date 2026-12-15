@@ -1,7 +1,13 @@
 //! OpenAPI 文档与 Swagger UI 路由。
 //!
-//! 两个端点均不落在管理端受保护前缀内，因此天然公开：文档本身不含敏感数据，
-//! 而 Swagger UI 的「Try it out」需要用户自行提供令牌。
+//! 两个端点都受管理端登录保护，但保护方式不同，因为鉴权中间件按前缀区分：
+//!
+//! - `GET /api/openapi.json` 落在 `/api` 前缀内且不在匿名名单
+//!   （`crate::auth::ANONYMOUS_PATTERNS`）里，未登录返回 401（ADMIN_UNAUTHORIZED），
+//!   登录后 GET 只需 VIEWER；
+//! - `/swagger-ui` 与 `/swagger-ui/*` 不在 `/api` 前缀内，
+//!   `crate::auth::is_web_ui` 判其属于 Web 管理端静态资源，因此可匿名打开登录页并渲染文档，
+//!   「Try it out」由浏览器携带同一份会话 Cookie。
 
 use std::sync::{Arc, LazyLock};
 

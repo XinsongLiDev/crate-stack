@@ -9,15 +9,7 @@ pub(super) async fn config(
     headers: HeaderMap,
 ) -> Response {
     match config_view(&state, &registry_code, &headers) {
-        Ok(view) => {
-            let body = serde_json::to_string(&view).unwrap_or_else(|_| "{}".to_string());
-            let mut response = Response::new(Body::from(body));
-            response.headers_mut().insert(
-                header::CONTENT_TYPE,
-                HeaderValue::from_static(CARGO_REGISTRY_MEDIA_TYPE),
-            );
-            response
-        }
+        Ok(view) => config_json_response(&view),
         Err(error) => cargo_error(error),
     }
 }
@@ -70,8 +62,8 @@ pub(super) fn index_response(
     snapshot: rsp_cargo::CargoIndexSnapshot,
     headers: &HeaderMap,
 ) -> Response {
-    let if_none_match = header_str(headers, header::IF_NONE_MATCH);
-    let if_modified_since = header_str(headers, header::IF_MODIFIED_SINCE);
+    let if_none_match = header_str(headers, header::IF_NONE_MATCH.as_str());
+    let if_modified_since = header_str(headers, header::IF_MODIFIED_SINCE.as_str());
     let mut response = if is_not_modified(
         if_none_match,
         if_modified_since,
@@ -124,11 +116,11 @@ pub(super) async fn download(
             )
             .await
         }
-        Err(error)
-            if error.code() == rsp_common::ErrorCode::CrateVersionNotFound
+        Err(local_error)
+            if local_error.code() == rsp_common::ErrorCode::ArtifactFileNotFound
                 && state.config().cargo.merge.proxy_index_enabled =>
         {
-            // 本地缺失时回源代理缓存；，关闭合并后不再回源，
+            // 本地缺失时回源代理缓存；关闭合并后不再回源，
             // 否则 Cargo 会拿到索引却无法下载对应 crate。
             let proxy = match proxy_crate_service(&state) {
                 Ok(service) => service,
@@ -150,6 +142,11 @@ pub(super) async fn download(
                         Some(IMMUTABLE_CACHE_CONTROL),
                     )
                     .await
+                }
+                // 本地与代理都判为缺失时保留本地错误的细节（例如「crate 文件不存在」），
+                // 否则代理的「crate 版本不存在」会掩盖本地已存在版本但文件丢失的情况。
+                Err(error) if error.code() == rsp_common::ErrorCode::ArtifactFileNotFound => {
+                    cargo_error(local_error)
                 }
                 Err(error) => cargo_error(error),
             }
@@ -207,7 +204,7 @@ pub(super) async fn proxy_index(
         CargoProxyIndexProvider::new(database, state.config().clone(), state.storage().clone());
     let upstream = match provider.fetch_index(&registry, &index_path).await {
         Ok(Some(upstream)) => upstream,
-        Ok(None) => return cargo_error(AppError::new(rsp_common::ErrorCode::CrateIndexNotFound)),
+        Ok(None) => return cargo_error(AppError::new(rsp_common::ErrorCode::ArtifactFileNotFound)),
         Err(error) => return cargo_error(error),
     };
     let snapshot = rsp_cargo::CargoIndexSnapshot::new(
@@ -219,6 +216,9 @@ pub(super) async fn proxy_index(
 }
 
 /// 以 crate 文件流返回响应，可按需附加 `Cache-Control`。
+///
+/// ETag 由版本内容的 SHA-256 生成强校验值；同一版本内容不可变，
+/// 因此调用点统一传 `IMMUTABLE_CACHE_CONTROL`。
 pub(super) async fn crate_file_response(
     path: std::path::PathBuf,
     file_name: String,
@@ -227,21 +227,44 @@ pub(super) async fn crate_file_response(
     cache_control: Option<&'static str>,
 ) -> Response {
     let etag = format!("\"{sha256}\"");
-    let response =
-        match FileResponse::from_path(path, file_name, CRATE_MEDIA_TYPE, false, Some(etag)).await {
-            Ok(response) => response,
-            Err(error) => return cargo_error(error),
-        };
-    let mut response = match build_file_response(response, headers).await {
+    match file_response_with_cache(
+        path,
+        file_name,
+        CRATE_MEDIA_TYPE,
+        Some(etag),
+        cache_control,
+        headers,
+    )
+    .await
+    {
         Ok(response) => response,
-        Err(error) => return cargo_error(error),
-    };
-    if let Some(value) = cache_control {
-        response
-            .headers_mut()
-            .insert(header::CACHE_CONTROL, HeaderValue::from_static(value));
+        Err(error) => cargo_error(error),
     }
-    response
+}
+
+/// 序列化 `config.json` 视图；失败时记录告警并返回 Cargo 原生错误体。
+///
+/// `CargoRegistryConfigView` 全为字符串与布尔，理论上不会失败；但一旦失败，
+/// 静默返回 `{}` 会让 cargo 把 registry 当成无 `dl` 的非法配置，
+/// 错误信息远不如直接返回 500 明确。
+fn config_json_response(view: &CargoRegistryConfigView) -> Response {
+    match serde_json::to_string(view) {
+        Ok(body) => {
+            let mut response = Response::new(Body::from(body));
+            response.headers_mut().insert(
+                header::CONTENT_TYPE,
+                HeaderValue::from_static(CARGO_REGISTRY_MEDIA_TYPE),
+            );
+            response
+        }
+        Err(error) => {
+            tracing::warn!(%error, "序列化 Cargo registry 配置失败");
+            cargo_error(
+                AppError::with_message(ErrorCode::InternalError, "Cargo registry 配置序列化失败")
+                    .with_source(error),
+            )
+        }
+    }
 }
 
 /// `DELETE /api/cargo/{registry}/api/v1/crates/{crate}/{version}/yank`。
@@ -346,7 +369,7 @@ pub(super) async fn current_user(
     publisher: Option<Extension<CargoUser>>,
 ) -> Response {
     let Some(Extension(user)) = publisher else {
-        return cargo_error(AppError::new(rsp_common::ErrorCode::CargoAuthRequired));
+        return cargo_error(AppError::new(rsp_common::ErrorCode::CargoAuthInvalid));
     };
     let database = match state.require_database() {
         Ok(database) => database.clone(),
@@ -537,15 +560,7 @@ pub(super) async fn proxy_config(
     headers: HeaderMap,
 ) -> Response {
     match proxy_config_view(&state, &registry_code, &headers) {
-        Ok(view) => {
-            let body = serde_json::to_string(&view).unwrap_or_else(|_| "{}".to_string());
-            let mut response = Response::new(Body::from(body));
-            response.headers_mut().insert(
-                header::CONTENT_TYPE,
-                HeaderValue::from_static(CARGO_REGISTRY_MEDIA_TYPE),
-            );
-            response
-        }
+        Ok(view) => config_json_response(&view),
         Err(error) => cargo_error(error),
     }
 }
@@ -691,20 +706,7 @@ pub(super) fn config_view(
 ) -> Result<CargoRegistryConfigView, AppError> {
     let registry = normalize_registry_code(registry_code)?;
     let config = state.config();
-    let base_url = resolve_public_base_url(
-        config
-            .server
-            .public_base_url
-            .as_deref()
-            .filter(|value| !value.trim().is_empty()),
-        config.server.forward_headers,
-        header_str(headers, header::HOST),
-        header_str(
-            headers,
-            header::HeaderName::from_static("x-forwarded-proto"),
-        ),
-        header_str(headers, header::HeaderName::from_static("x-forwarded-host")),
-    )?;
+    let base_url = public_base_url(state, headers)?;
     let api = format!("{base_url}/api/cargo/{registry}");
     let dl = format!("{api}/api/v1/crates/{{crate}}/{{version}}/download");
     Ok(CargoRegistryConfigView {
@@ -722,20 +724,7 @@ pub(super) fn proxy_config_view(
 ) -> Result<CargoRegistryConfigView, AppError> {
     let registry = normalize_registry_code(registry_code)?;
     let config = state.config();
-    let base_url = resolve_public_base_url(
-        config
-            .server
-            .public_base_url
-            .as_deref()
-            .filter(|value| !value.trim().is_empty()),
-        config.server.forward_headers,
-        header_str(headers, header::HOST),
-        header_str(
-            headers,
-            header::HeaderName::from_static("x-forwarded-proto"),
-        ),
-        header_str(headers, header::HeaderName::from_static("x-forwarded-host")),
-    )?;
+    let base_url = public_base_url(state, headers)?;
     let api = format!("{base_url}/api/cargo/{registry}/proxy-api");
     let dl = format!("{api}/v1/crates/{{crate}}/{{version}}/download");
     Ok(CargoRegistryConfigView {
@@ -750,11 +739,6 @@ pub fn cargo_error(error: AppError) -> Response {
     let status = StatusCode::from_u16(error.status()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
     let body = CargoErrorResponse::new(error.message());
     (status, Json(body)).into_response()
-}
-
-/// 读取请求头字符串。
-pub(super) fn header_str(headers: &HeaderMap, name: header::HeaderName) -> Option<&str> {
-    headers.get(name).and_then(|value| value.to_str().ok())
 }
 
 /// 向所有订阅者投递 Webhook 事件；投递失败只记日志，不影响 Cargo 主流程。

@@ -6,14 +6,15 @@
 use std::sync::Arc;
 
 use axum::extract::{Path, State};
-use axum::http::{HeaderMap, header};
+use axum::http::HeaderMap;
 use axum::response::Response;
 use axum::routing::get;
 use rsp_rustup::{RUSTUP_MEDIA_TYPE, RustupProxyService};
 use utoipa::openapi::path::HttpMethod;
 
 use crate::error::ApiError;
-use crate::file_response::{FileResponse, build_file_response};
+use crate::file_response::file_response_with_cache;
+use crate::http_util::inferred_base_url;
 use crate::openapi::documented::DocumentedRoutes;
 use crate::openapi::support::{file, only, op, path_param};
 use crate::state::AppState;
@@ -88,35 +89,6 @@ fn service(state: &AppState, headers: &HeaderMap) -> Result<RustupProxyService, 
     )
 }
 
-/// 由请求头推断对外基地址，供客户端 manifest 重写使用。
-///
-/// 仅在既未配置 `server.public_base_url` 也未配置
-/// `proxy.rustup.client_dist_server` 时才会被采用；推断失败时返回 `None`，
-/// 由 `resolve_dist_server` 回落到本机地址。
-fn inferred_base_url(state: &AppState, headers: &HeaderMap) -> Option<String> {
-    let config = state.config();
-    rsp_cargo::resolve_public_base_url(
-        config
-            .server
-            .public_base_url
-            .as_deref()
-            .filter(|value| !value.trim().is_empty()),
-        config.server.forward_headers,
-        header_str(headers, header::HOST),
-        header_str(
-            headers,
-            header::HeaderName::from_static("x-forwarded-proto"),
-        ),
-        header_str(headers, header::HeaderName::from_static("x-forwarded-host")),
-    )
-    .ok()
-}
-
-/// 读取请求头字符串。
-fn header_str(headers: &HeaderMap, name: header::HeaderName) -> Option<&str> {
-    headers.get(name).and_then(|value| value.to_str().ok())
-}
-
 async fn file_response(
     response: rsp_rustup::RustupProxyResponse,
     headers: &HeaderMap,
@@ -126,16 +98,14 @@ async fn file_response(
     } else {
         response.content_type.as_str()
     };
-    let file = FileResponse::from_path(
+    file_response_with_cache(
         response.path,
         response.file_name,
         media_type,
-        false,
         response.etag,
+        None,
+        headers,
     )
     .await
-    .map_err(ApiError::from)?;
-    build_file_response(file, headers)
-        .await
-        .map_err(ApiError::from)
+    .map_err(ApiError::from)
 }

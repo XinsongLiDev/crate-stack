@@ -336,9 +336,9 @@ impl LogTailQuery {
 /// 把日志读取的 IO 错误映射为稳定错误码。
 fn map_log_read_error(error: std::io::Error) -> ApiError {
     let code = match error.kind() {
-        std::io::ErrorKind::NotFound => ErrorCode::SystemLogFileNotFound,
+        std::io::ErrorKind::NotFound => ErrorCode::ArtifactFileNotFound,
         std::io::ErrorKind::InvalidInput => ErrorCode::ValidationFailed,
-        _ => ErrorCode::SystemLogReadFailed,
+        _ => ErrorCode::CargoExportDownloadFailed,
     };
     ApiError::from(AppError::with_source(AppError::new(code), error))
 }
@@ -353,7 +353,7 @@ async fn list_logs(
         .await
         .map_err(|error| {
             ApiError::from(AppError::with_source(
-                AppError::new(ErrorCode::SystemLogReadFailed),
+                AppError::new(ErrorCode::CargoExportDownloadFailed),
                 std::io::Error::other(error.to_string()),
             ))
         })?
@@ -388,7 +388,7 @@ async fn read_log(
     .await
     .map_err(|error| {
         ApiError::from(AppError::with_source(
-            AppError::new(ErrorCode::SystemLogReadFailed),
+            AppError::new(ErrorCode::CargoExportDownloadFailed),
             std::io::Error::other(error.to_string()),
         ))
     })?

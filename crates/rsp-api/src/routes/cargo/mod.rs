@@ -17,7 +17,7 @@ use rsp_cargo::{
     CargoIndexRebuildService, CargoOwnerMutationRequest, CargoOwnerService, CargoProxyCrateService,
     CargoProxyIndexProvider, CargoPublishService, CargoRegistryConfigView, CargoRegistryService,
     CargoSearchService, CrateVersionView, LicenseFilter, format_http_date, is_not_modified,
-    normalize_registry_code, read_payload_async, resolve_public_base_url,
+    normalize_registry_code, read_payload_async,
 };
 use rsp_common::{ApiResult, AppError, ErrorCode, PageResult};
 use serde::Deserialize;
@@ -26,7 +26,8 @@ use utoipa::openapi::path::HttpMethod;
 
 use crate::cargo_auth::CargoUser;
 use crate::error::ApiError;
-use crate::file_response::{FileResponse, build_file_response};
+use crate::file_response::file_response_with_cache;
+use crate::http_util::{header_str, public_base_url};
 use crate::middleware::current_request_id;
 use crate::openapi::documented::DocumentedRoutes;
 use crate::openapi::support::{

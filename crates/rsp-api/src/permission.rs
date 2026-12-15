@@ -37,7 +37,10 @@ pub fn required_permission(method: &Method, path: &str) -> Option<Permission> {
             Permission::UserWrite,
         ));
     }
-    if matches_path("/api/admin/roles/**", path) || path == "/api/admin/roles" {
+    if matches_path("/api/admin/roles/**", path)
+        || path == "/api/admin/roles"
+        || path == "/api/admin/permissions"
+    {
         return Some(read_or_write(
             method,
             Permission::RoleRead,

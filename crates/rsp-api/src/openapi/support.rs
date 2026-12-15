@@ -3,7 +3,6 @@
 //! 文档声明需要大量重复的包装结构，本模块把它们收敛为少量构造函数，
 //! 保证全部操作使用完全一致的响应外壳与参数描述。
 
-use utoipa::PartialSchema;
 use utoipa::openapi::path::{
     HttpMethod, Operation, OperationBuilder, Parameter, ParameterBuilder, ParameterIn, PathItem,
 };
@@ -13,8 +12,6 @@ use utoipa::openapi::{
     Array, Content, KnownFormat, Object, ObjectBuilder, Ref, RefOr, Required, Response,
     ResponsesBuilder, Schema, SchemaFormat, Type,
 };
-
-use rsp_platform::job::JobView;
 
 /// 引用已注册的组件 schema。
 pub fn reference(name: &str) -> RefOr<Schema> {
@@ -148,11 +145,11 @@ pub fn ok_page_of(item: RefOr<Schema>) -> Response {
 
 /// 任务视图 schema：`result` 非空时把 `resultJson` 声明为内嵌 JSON 字符串。
 ///
-/// `resultJson` 在传输层是字符串，内容由各域任务结果结构决定；这里基于派生的
-/// [`JobView`] 组件替换该属性，用 `contentSchema` 表达内层结构，
-/// 让任务结果 schema 从路径可达。
+/// `resultJson` 在传输层是字符串，内容由各域任务结果结构决定；这里以
+/// [`crate::openapi::schema::platform::job_view`] 手写的 `JobView` 组件为底稿替换该属性，
+/// 用 `contentSchema` 表达内层结构，让任务结果 schema 从路径可达。
 pub fn job_view_with_result(result: Option<&str>) -> RefOr<Schema> {
-    let schema = JobView::schema();
+    let schema = crate::openapi::schema::platform::job_view();
     let RefOr::T(Schema::Object(mut object)) = schema else {
         return schema;
     };

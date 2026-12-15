@@ -1,7 +1,8 @@
 //! 任务队列处理器注册。
 //!
 //! 把各业务服务的后台执行入口注册到进程内队列，使任务具备并发上限、失败重试与
-//! 启动恢复能力。处理器自身负责把任务从 `Pending` 迁移到终态，因此重复投递幂等。
+//! 启动恢复能力。处理器自身负责把任务从 `Pending` 迁移到终态，因此重复投递幂等；
+//! 处理器返回 Err 表示业务失败且仍有重试预算，队列会按退避重投。
 
 use std::sync::Arc;
 
@@ -20,12 +21,33 @@ use crate::state::AppState;
 
 /// 把全部可排队任务类型的处理器注册到进程内队列。
 ///
-/// 队列未启用或数据库不可用时直接返回，业务服务会退回直接 spawn 的行为。
+/// 队列未启用或数据库不可用时直接返回，业务提交入口会把任务标记为失败，不再回退到不受并发约束的 tokio::spawn。
 pub fn register_handlers(state: &Arc<AppState>) {
     let Some(queue) = state.job_queue().cloned() else {
         tracing::info!("任务队列未启用，后台任务沿用直接提交方式");
         return;
     };
+    // 注册入口可能被启动流程与路由构建重复调用（例如 `build_router` 内部同时调用
+    // `build_routes`），处理器闭包同键覆盖虽然无害，但会重建业务服务并重复打印日志。
+    // 同一队列实例已注册全部类型时直接跳过。
+    const REGISTERED_TYPES: [JobType; 10] = [
+        JobType::RustupSync,
+        JobType::Import,
+        JobType::Export,
+        JobType::LocalImportScan,
+        JobType::MetadataRebuild,
+        JobType::StorageReconcile,
+        JobType::CargoExport,
+        JobType::RustupImport,
+        JobType::CargoCrateImport,
+        JobType::CargoBundlePack,
+    ];
+    if REGISTERED_TYPES
+        .iter()
+        .all(|job_type| queue.supports(*job_type))
+    {
+        return;
+    }
     let Ok(database) = state.require_database() else {
         tracing::warn!("数据库不可用，跳过任务队列处理器注册");
         return;
@@ -102,14 +124,16 @@ fn register_chunk_upload(
         let service = service.clone();
         let cache = Arc::clone(&cache);
         let cargo_index = cargo_index.clone();
-        tokio::spawn(async move {
-            service.run_queued_job(task.job_id).await;
-            // 离线包导入会写入 crate 版本与制品记录，完成后必须失效检索缓存。
+        Box::pin(async move {
+            let outcome = service.run_queued_job(task.job_id).await;
+            // 离线包导入会写入 crate 版本与制品记录，失败重投前也可能已部分落库，
+            // 因此成功与失败都失效检索缓存。
             cache.invalidate(&[CARGO_SEARCH, CRATE_VERSIONS, ARTIFACTS]);
             // 与同步导入路径保持一致：稀疏索引快照同样依赖版本行，必须一并失效。
             if let Some(index) = cargo_index {
                 index.invalidate_all();
             }
+            outcome
         })
     });
 }
@@ -139,8 +163,8 @@ fn register_local_scan(
             let service = service.clone();
             let cache = Arc::clone(&cache);
             let cargo_index = cargo_index.clone();
-            tokio::spawn(async move {
-                service.run_task(task.job_id).await;
+            Box::pin(async move {
+                let outcome = service.run_task(task.job_id).await;
                 // 扫描可能补登记 crate、rustup 文件并刷新快照计数，四类检索结果都要失效。
                 cache.invalidate(&[
                     ARTIFACTS,
@@ -154,6 +178,7 @@ fn register_local_scan(
                 if let Some(index) = cargo_index {
                     index.invalidate_all();
                 }
+                outcome
             })
         });
     }
@@ -170,7 +195,7 @@ fn register_cargo_export(
         CargoExportTaskService::new(database.clone(), storage.clone(), Arc::clone(capacity));
     queue.register(JobType::CargoExport, move |task: JobTask| {
         let service = service.clone();
-        tokio::spawn(async move { service.run_export_task(task.job_id).await })
+        Box::pin(async move { service.run_export_task(task.job_id).await })
     });
 }
 
@@ -195,13 +220,15 @@ fn register_crate_import(
         let service = service.clone();
         let cache = Arc::clone(&cache);
         let cargo_index = cargo_index.clone();
-        tokio::spawn(async move {
-            service.run_task(task.job_id).await;
-            // 批量导入会写入 crate 版本与制品记录，完成后必须失效检索缓存与索引快照。
+        Box::pin(async move {
+            let outcome = service.run_task(task.job_id).await;
+            // 批量导入会写入 crate 版本与制品记录，失败重投前也可能已部分落库，
+            // 因此成功与失败都失效检索缓存与索引快照。
             cache.invalidate(&[CARGO_SEARCH, CRATE_VERSIONS, ARTIFACTS]);
             if let Some(index) = cargo_index {
                 index.invalidate_all();
             }
+            outcome
         })
     });
 }
@@ -217,7 +244,7 @@ fn register_bundle_pack(
         CargoBundlePackTaskService::new(database.clone(), storage.clone(), Arc::clone(capacity));
     queue.register(JobType::CargoBundlePack, move |task: JobTask| {
         let service = service.clone();
-        tokio::spawn(async move { service.run_task(task.job_id).await })
+        Box::pin(async move { service.run_task(task.job_id).await })
     });
 }
 
@@ -237,7 +264,7 @@ fn register_rustup_export(
     );
     queue.register(JobType::Export, move |task: JobTask| {
         let service = service.clone();
-        tokio::spawn(async move { service.run_export_task(task.job_id).await })
+        Box::pin(async move { service.run_export_task(task.job_id).await })
     });
 }
 
@@ -263,9 +290,10 @@ fn register_rustup_import(
     queue.register(JobType::RustupImport, move |task: JobTask| {
         let service = service.clone();
         let cache = Arc::clone(&cache);
-        tokio::spawn(async move {
-            service.run_queued_job(task.job_id).await;
+        Box::pin(async move {
+            let outcome = service.run_queued_job(task.job_id).await;
             cache.invalidate(&[RUSTUP_SNAPSHOTS, RUSTUP_PACKAGE_FILES, RUSTUP_MATRIX]);
+            outcome
         })
     });
 }
@@ -287,9 +315,9 @@ fn register_rustup_sync(
     queue.register(JobType::RustupSync, move |task: JobTask| {
         let service = service.clone();
         let cache = Arc::clone(&cache);
-        tokio::spawn(async move {
+        Box::pin(async move {
             let run_token = task.payload.clone().unwrap_or_default();
-            service.run_queued_job(task.job_id, run_token).await;
+            let outcome = service.run_queued_job(task.job_id, run_token).await;
             // 同步完成后新增快照、包文件与制品，相关检索结果必须失效。
             cache.invalidate(&[
                 ARTIFACTS,
@@ -297,6 +325,7 @@ fn register_rustup_sync(
                 RUSTUP_PACKAGE_FILES,
                 RUSTUP_MATRIX,
             ]);
+            outcome
         })
     });
 }

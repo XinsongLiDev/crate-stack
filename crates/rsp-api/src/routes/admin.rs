@@ -19,6 +19,7 @@ use rsp_platform::{
 use utoipa::openapi::path::HttpMethod;
 
 use crate::error::ApiError;
+use crate::http_util::header_str;
 use crate::middleware::current_request_id;
 use crate::openapi::documented::DocumentedRoutes;
 use crate::openapi::support::{json_body, obj, ok, op, reference, string, with_ok};
@@ -94,21 +95,13 @@ pub fn admin_auth(state: &AppState) -> AdminAuth {
     }
 }
 
-/// 读取请求头中的字符串值。
-fn header_str(headers: &HeaderMap, name: &str) -> Option<String> {
-    headers
-        .get(name)
-        .and_then(|value| value.to_str().ok())
-        .map(str::to_owned)
-}
-
 /// 查询当前会话状态。
 async fn status(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
 ) -> Json<ApiResult<AdminSessionView>> {
     let service = service(&state);
-    let cookie = header_str(&headers, COOKIE.as_str());
+    let cookie = header_str(&headers, COOKIE.as_str()).map(str::to_owned);
     let view = service.status(cookie.as_deref()).await;
     Json(ApiResult::ok(view, current_request_id().into_string()))
 }

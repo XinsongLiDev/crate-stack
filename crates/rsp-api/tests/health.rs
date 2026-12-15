@@ -30,7 +30,7 @@ fn server_with_extra_routes() -> TestServer {
     let extra = Router::new()
         .route(
             "/api/boom",
-            get(|| async { rsp_api::ApiError::new(ErrorCode::ArtifactNotFound) }),
+            get(|| async { rsp_api::ApiError::new(ErrorCode::ArtifactFileNotFound) }),
         )
         .route("/api/panic", get(panic_handler));
     let app = rsp_api::with_common_layers(rsp_api::build_routes(Arc::clone(&state)).merge(extra));
@@ -95,7 +95,7 @@ async fn app_error_maps_to_status_and_code() {
 
     let body: serde_json::Value = response.json();
     assert_eq!(body["code"], "40402");
-    assert_eq!(body["message"], "制品不存在");
+    assert_eq!(body["message"], "制品文件不存在");
     assert!(body.get("data").is_none());
 }
 

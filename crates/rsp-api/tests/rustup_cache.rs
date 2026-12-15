@@ -409,7 +409,9 @@ async fn cache_trim_dry_run_and_delete() {
     dry.assert_status_ok();
     let dry: Value = dry.json();
     assert_eq!(dry["data"]["matchedEntries"].as_i64(), Some(2));
-    assert_eq!(dry["data"]["deletedEntries"].as_i64(), Some(0));
+    // 演练按与真实执行相同的判据返回计划删除数；两个文件都不被引用，故计划删除 2 条。
+    assert_eq!(dry["data"]["deletedEntries"].as_i64(), Some(2));
+    assert_eq!(dry["data"]["retainedEntries"].as_i64(), Some(0));
     assert_eq!(dry["data"]["dryRun"].as_bool(), Some(true));
     assert!(
         root.join("rustup/dist-cache/dist/2024-06-13/rustc-1.79.0-x86_64-unknown-linux-gnu.tar.xz")

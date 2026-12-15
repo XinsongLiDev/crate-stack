@@ -5,9 +5,11 @@
 //!
 //! - 匿名：cargo 检索、rustup 检索（含健康检查与会话状态）以及 Web 管理端的
 //!   静态资源（登录页本身必须先能加载）；
-//! - VIEWER：其余只读请求，如仪表盘、指标、日志、任务与仓库列表；
-//! - OPERATOR：其余写请求，即运维类操作（同步、扫描、任务、通道提升等）；
-//! - SUPER_ADMIN：配置与账号管理、导入导出、分片上传会话。
+//! - 业务权限：已登记「路径 → 权限」的请求只认权限集合（见 permission.rs），
+//!   级别除「至少已登录」外不再单独设闸门，否则自定义角色与内置 operator 即使
+//!   持有 `REPOSITORY_WRITE` 等写权限也会被路径级级别拦死；
+//! - SUPER_ADMIN：账号、角色与权限目录管理（`USER_*` / `ROLE_*` 不在运维范围内），
+//!   以及匿名前缀内的 cargo 版本检索元数据与索引重建。
 //!
 //! 未携带凭据返回 401（ADMIN_UNAUTHORIZED），凭据有效但级别不足返回 403（ADMIN_FORBIDDEN），
 //! 两者都复用统一错误体渲染。
@@ -16,7 +18,7 @@ use std::sync::Arc;
 use std::task::{Context, Poll};
 
 use axum::extract::Request;
-use axum::http::{HeaderName, Method};
+use axum::http::Method;
 use axum::response::Response;
 use rsp_common::AccessLevel;
 use rsp_platform::AdminAuth;
@@ -36,16 +38,12 @@ const ANONYMOUS_PATTERNS: &[&str] = &[
     "/api/rustup/snapshots/**",
 ];
 
-/// 仅超级用户可访问的路径：配置、账号、导入导出与上传会话。
-const SUPER_ADMIN_PATTERNS: &[&str] = &[
-    "/api/admin/**",
-    "/api/repositories/**",
-    "/api/proxy-repositories/**",
-    "/api/cargo-repositories/**",
-    "/api/rustup-repositories/**",
-    "/api/chunk-uploads/**",
-    "/api/webhooks/**",
-];
+/// 仅超级用户可访问的路径：账号、角色与权限目录管理。
+///
+/// 这里只保留 `USER_*` / `ROLE_*` 覆盖的路径（两者都不在 `OPERATOR_SCOPE` 内）。
+/// 仓库、代理源、导入导出、分片上传与 Webhook 的写权限属于运维范围，由
+/// `permission.rs` 的「路径 → 权限」映射按权限集合判定，不再做路径级级别闸门。
+const SUPER_ADMIN_PATTERNS: &[&str] = &["/api/admin/users/**", "/api/admin/roles/**"];
 
 /// 位于匿名前缀内、但仍属管理动作的 cargo 路径：版本检索元数据与索引重建。
 const SUPER_ADMIN_CARGO_PATTERNS: &[&str] =
@@ -178,7 +176,7 @@ where
             return Box::pin(inner.call(req));
         }
 
-        let cookie = header_str(req.headers(), &HeaderName::from_static("cookie"));
+        let cookie = crate::http_util::header_str(req.headers(), "cookie").map(str::to_owned);
         let permission = required_permission(req.method(), req.uri().path());
         let auth = self.auth.clone();
         let clone = self.inner.clone();
@@ -194,11 +192,18 @@ where
                 return Ok(render(&auth.unauthorized()));
             }
             match permission {
-                // 已登记业务权限的路径以权限集合为准，访问级别只用于前端入口与菜单。
-                Some(permission) if !principal.permissions.contains(permission) => {
-                    return Ok(render(&auth.forbidden_permission(permission)));
+                // 已登记业务权限的路径仍受「级别 + 权限」双闸门约束：
+                // 访问级别是路径级硬闸门（例如仅 SUPER_ADMIN 可用的配置与账号管理），
+                // 权限集合是角色内的细粒度动作；只查权限会让持有业务权限的普通账号
+                // 绕过超级用户限制。
+                Some(permission) => {
+                    if !principal.level().allows(required) {
+                        return Ok(render(&auth.forbidden(required)));
+                    }
+                    if !principal.permissions.contains(permission) {
+                        return Ok(render(&auth.forbidden_permission(permission)));
+                    }
                 }
-                Some(_) => {}
                 // 未登记权限的路径回退到四级判定，避免新增路由默认放行。
                 None if !principal.level().allows(required) => {
                     return Ok(render(&auth.forbidden(required)));
@@ -209,14 +214,6 @@ where
             inner.call(req).await
         })
     }
-}
-
-/// 读取请求头为字符串；非 UTF-8 时返回 None。
-fn header_str(headers: &axum::http::HeaderMap, name: &HeaderName) -> Option<String> {
-    headers
-        .get(name)
-        .and_then(|value| value.to_str().ok())
-        .map(str::to_owned)
 }
 
 #[cfg(test)]
@@ -290,13 +287,43 @@ mod tests {
     }
 
     #[test]
-    fn configuration_requires_super_admin() {
+    fn account_management_requires_super_admin() {
+        for path in [
+            "/api/admin/users",
+            "/api/admin/users/ops",
+            "/api/admin/roles",
+            "/api/admin/roles/builder",
+        ] {
+            for method in [Method::GET, Method::POST, Method::DELETE] {
+                assert_eq!(
+                    required_level(&method, path),
+                    AccessLevel::SuperAdmin,
+                    "{method} {path} 应要求超级用户"
+                );
+            }
+        }
+        // 匿名前缀内的管理动作不受匿名放行影响。
+        for path in [
+            "/api/cargo/hosted/versions",
+            "/api/cargo/hosted/indexes/rebuild",
+        ] {
+            assert_eq!(
+                required_level(&Method::POST, path),
+                AccessLevel::SuperAdmin,
+                "{path} 应要求超级用户"
+            );
+        }
+    }
+
+    #[test]
+    fn operation_paths_rely_on_permissions_instead_of_level() {
+        // 仓库、代理源、导入导出、分片上传与 Webhook 属于运维范围：只按权限集合判定，
+        // 级别只要求「至少已登录」，否则持有写权限的 operator 与自定义角色会被拦死。
         for path in [
             "/api/repositories",
             "/api/repositories/1/config",
             "/api/proxy-repositories",
             "/api/cargo-repositories/export-tasks",
-            "/api/cargo-repositories/hosted/import",
             "/api/rustup-repositories/hosted/export",
             "/api/chunk-uploads",
             "/api/webhooks",
@@ -304,13 +331,13 @@ mod tests {
         ] {
             assert_eq!(
                 required_level(&Method::GET, path),
-                AccessLevel::SuperAdmin,
-                "{path} 应要求超级用户"
+                AccessLevel::Viewer,
+                "GET {path} 只需只读级别"
             );
             assert_eq!(
                 required_level(&Method::POST, path),
-                AccessLevel::SuperAdmin,
-                "{path} 应要求超级用户"
+                AccessLevel::Operator,
+                "POST {path} 只需运维级别"
             );
         }
     }
