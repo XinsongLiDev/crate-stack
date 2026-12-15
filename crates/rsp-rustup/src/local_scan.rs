@@ -185,9 +185,9 @@ impl RustupLocalScanService {
             let storage = self.storage.clone();
             let cleanup = relative.clone();
             let _ = tokio::task::spawn_blocking(move || storage.remove(Path::new(&cleanup))).await;
-            return Ok(RustupImportOutcome::imported(
+            return Ok(RustupImportOutcome::skipped(
                 1,
-                format!("rustup 文件已导入: {file_name}"),
+                format!("rustup 文件已存在，已跳过: {file_name}"),
             ));
         }
         let registry = crate::registry::RustupArtifactRegistryService::new(
@@ -227,7 +227,7 @@ impl RustupLocalScanService {
         let imported: i64 = responses.iter().map(|item| item.imported_files).sum();
         let skipped: i64 = responses.iter().map(|item| item.skipped_files).sum();
         Ok(RustupImportOutcome {
-            imported: imported.max(1),
+            imported,
             skipped,
             message: "rustup v2 仓库包已导入".to_owned(),
             consumed: Vec::new(),
@@ -275,7 +275,7 @@ impl RustupLocalScanService {
         let imported: i64 = responses.iter().map(|item| item.imported_files).sum();
         let skipped: i64 = responses.iter().map(|item| item.skipped_files).sum();
         Ok(RustupImportOutcome {
-            imported: imported.max(1),
+            imported,
             skipped,
             message: format!("rustup v2 多卷仓库包已导入（{} 卷）", consumed.len()),
             consumed,

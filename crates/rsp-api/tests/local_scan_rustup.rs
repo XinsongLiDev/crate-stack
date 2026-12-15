@@ -172,6 +172,38 @@ async fn intranet_mode_still_imports_local_rustup_file() {
 }
 
 #[tokio::test]
+async fn import_inbox_reports_duplicate_rustup_file_as_skipped() {
+    let Some((state, _database, _root)) = prepare().await else {
+        return;
+    };
+    let server = server(Arc::clone(&state));
+    let files_dir = inbox_root(&state).join("rustup-files");
+    std::fs::create_dir_all(&files_dir).expect("创建收件箱目录失败");
+    let file = files_dir.join(PACKAGE_NAME);
+    std::fs::write(&file, b"rustup-duplicate-payload").expect("写入 rustup 文件失败");
+
+    let first: Value = server
+        .post("/api/local-scans/import-inbox")
+        .json(&json!({ "dryRun": false }))
+        .await
+        .json();
+    assert_eq!(first["data"]["imported"], 1, "{first}");
+    assert_eq!(first["data"]["items"].as_array().map(Vec::len), Some(1));
+
+    std::fs::write(&file, b"rustup-duplicate-payload").expect("再次写入 rustup 文件失败");
+    let second: Value = server
+        .post("/api/local-scans/import-inbox")
+        .json(&json!({ "dryRun": false }))
+        .await
+        .json();
+    assert_eq!(second["data"]["imported"], 0, "{second}");
+    assert_eq!(second["data"]["skipped"], 1, "{second}");
+    assert_eq!(second["data"]["items"].as_array().map(Vec::len), Some(1));
+    assert_eq!(second["data"]["items"][0]["status"], 2);
+    assert!(!file.exists(), "重复文件也应归档");
+}
+
+#[tokio::test]
 async fn storage_reconcile_creates_snapshot_and_promotes_channel() {
     let Some((state, database, root)) = prepare().await else {
         return;
