@@ -4,6 +4,7 @@
 //! `postgres://`、`postgresql://` 走 PostgreSQL，`sqlite:`、`sqlite://` 走 SQLite。
 //! 连接参数与方言差异见 `docs/architecture/database.md`。
 
+pub mod error;
 pub mod migrate;
 
 use std::path::{Path, PathBuf};

@@ -7,7 +7,8 @@
 use std::fs::{self, File, FileTimes, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::mpsc::{self, SyncSender};
+use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use std::str::FromStr as _;
@@ -138,6 +139,7 @@ pub fn init_logging(config: &LoggingConfig) -> Result<(), Box<dyn std::error::Er
             today_in_zone(&config.timezone),
             None,
         )?;
+        let writer = AsyncFileWriter::new(writer)?;
         // 文件通道必须自己持有 FormatFields 类型（PlainFileFields），否则 span 字段会复用
         // 控制台通道已经格式化好的、带 ANSI 转义的缓存，with_ansi(false) 形同无效。
         layers.push(match config.format {
@@ -146,7 +148,7 @@ pub fn init_logging(config: &LoggingConfig) -> Result<(), Box<dyn std::error::Er
                     .with_ansi(false)
                     .fmt_fields(PlainFileFields::default())
                     .with_timer(timer.clone())
-                    .with_writer(Mutex::new(writer))
+                    .with_writer(writer)
                     .with_filter(env_filter),
             ),
             LogFormat::Json => Box::new(
@@ -154,7 +156,7 @@ pub fn init_logging(config: &LoggingConfig) -> Result<(), Box<dyn std::error::Er
                     .json()
                     .with_ansi(false)
                     .with_timer(timer)
-                    .with_writer(Mutex::new(writer))
+                    .with_writer(writer)
                     .with_filter(env_filter),
             ),
         });
@@ -210,6 +212,160 @@ pub fn spawn_log_maintenance(config: LoggingConfig) {
             }
         }
     });
+}
+
+/// 文件日志的异步写入前端。
+///
+/// tracing 事件在调用线程上只做格式化与入队，实际写盘、按日/按大小滚动与
+/// flush 全部由专用后台线程完成，避免日志量突增时把 async 线程阻塞在同步
+/// 磁盘 IO 或滚动维护上。队列有界且写入端只做 try_send：队列写满时丢弃当前
+/// 日志并计数，绝不阻塞业务流程，也不会无界占用内存。
+struct AsyncFileWriter {
+    sender: SyncSender<Vec<u8>>,
+    dropped: std::sync::atomic::AtomicU64,
+}
+
+impl std::fmt::Debug for AsyncFileWriter {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AsyncFileWriter")
+            .field("queue_capacity", &AsyncFileWriter::QUEUE_CAPACITY)
+            .finish()
+    }
+}
+
+impl AsyncFileWriter {
+    /// 后台队列容量，按日志行数计。
+    const QUEUE_CAPACITY: usize = 16 * 1024;
+
+    /// 启动专用写盘线程；线程启动失败时返回错误，调用方据此关闭文件日志。
+    fn new(writer: RotatingFileWriter) -> io::Result<Self> {
+        let (sender, receiver) = mpsc::sync_channel::<Vec<u8>>(Self::QUEUE_CAPACITY);
+        thread::Builder::new()
+            .name("rsp-log-writer".to_string())
+            .spawn(move || writer_loop(writer, receiver))
+            .map_err(io::Error::other)?;
+        Ok(Self {
+            sender,
+            dropped: std::sync::atomic::AtomicU64::new(0),
+        })
+    }
+
+    /// 非阻塞入队；队列满时丢弃并计数，绝不让调用方等待磁盘。
+    fn enqueue(&self, line: Vec<u8>) -> io::Result<()> {
+        match self.sender.try_send(line) {
+            Ok(()) => {
+                if self.dropped.swap(0, std::sync::atomic::Ordering::Relaxed) > 0 {
+                    tracing::warn!("日志队列曾满，部分日志已丢弃");
+                }
+                Ok(())
+            }
+            Err(mpsc::TrySendError::Full(_)) => {
+                self.dropped
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                Err(io::Error::new(io::ErrorKind::WouldBlock, "日志队列已满"))
+            }
+            Err(mpsc::TrySendError::Disconnected(_)) => Err(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "日志写盘线程已退出",
+            )),
+        }
+    }
+}
+
+/// 后台写线程：阻塞等待队列中的完整日志行，按批写入并每批 flush 一次。
+fn writer_loop(mut writer: RotatingFileWriter, receiver: mpsc::Receiver<Vec<u8>>) {
+    const MAX_BATCH_BYTES: usize = 256 * 1024;
+    let mut batch: Vec<Vec<u8>> = Vec::new();
+    let mut reported_failure = false;
+    while let Ok(first) = receiver.recv() {
+        let mut batched_bytes = first.len();
+        batch.push(first);
+        while batched_bytes < MAX_BATCH_BYTES {
+            match receiver.try_recv() {
+                Ok(line) => {
+                    batched_bytes += line.len();
+                    batch.push(line);
+                }
+                Err(mpsc::TryRecvError::Empty | mpsc::TryRecvError::Disconnected) => break,
+            }
+        }
+        let mut failed = false;
+        for line in &batch {
+            if let Err(error) = writer.write_all(line) {
+                // 写失败时不要把失败日志再写回同一个失败的文件，否则会自激循环；
+                // 只在失败状态首次出现时报告，成功写入后恢复报告能力。
+                if !reported_failure {
+                    tracing::warn!(%error, "写入日志文件失败");
+                    reported_failure = true;
+                }
+                failed = true;
+                break;
+            }
+            reported_failure = false;
+        }
+        if !failed
+            && let Err(error) = writer.flush()
+            && !reported_failure
+        {
+            tracing::warn!(%error, "刷新日志文件失败");
+            reported_failure = true;
+        }
+        batch.clear();
+    }
+    // 所有前端句柄释放后把剩余缓冲落盘，避免进程退出前最后一批日志丢失。
+    if let Err(error) = writer.flush()
+        && !reported_failure
+    {
+        tracing::warn!(%error, "刷新日志文件失败");
+    }
+}
+
+/// tracing-subscriber 的逐事件写入端：按行切分后交给后台队列。
+///
+/// 单个事件的格式化结果总以换行结尾，这里仍然按行切分，避免多条日志拼接时
+/// 顺序错乱；未以换行结尾的残余字节留在本 guard 内，随事件结束丢弃。
+struct AsyncFileWriterGuard<'a> {
+    writer: &'a AsyncFileWriter,
+    buffer: Vec<u8>,
+}
+
+impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for AsyncFileWriter {
+    type Writer = AsyncFileWriterGuard<'a>;
+
+    fn make_writer(&'a self) -> Self::Writer {
+        AsyncFileWriterGuard {
+            writer: self,
+            buffer: Vec::new(),
+        }
+    }
+}
+
+impl io::Write for AsyncFileWriterGuard<'_> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.buffer.extend_from_slice(buf);
+        self.flush_lines()?;
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.flush_lines()
+    }
+}
+
+impl AsyncFileWriterGuard<'_> {
+    fn flush_lines(&mut self) -> io::Result<()> {
+        let mut start = 0;
+        while let Some(offset) = self.buffer[start..].iter().position(|byte| *byte == b'\n') {
+            let end = start + offset + 1;
+            let line = self.buffer[start..end].to_vec();
+            start = end;
+            self.writer.enqueue(line)?;
+        }
+        if start > 0 {
+            self.buffer.drain(..start);
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug)]
@@ -814,5 +970,49 @@ mod tests {
         let dir = setup();
         assert!(read_log_tail(dir.path(), "../etc/passwd", 10).is_err());
         assert!(read_log_tail(dir.path(), "rsp-2026-12-07.log", 10).is_err());
+    }
+
+    #[test]
+    fn async_writer_flushes_lines_on_drop() {
+        let dir = setup();
+        let config = LoggingConfig {
+            directory: dir.path().to_path_buf(),
+            ..LoggingConfig::default()
+        };
+        let writer = RotatingFileWriter::new(&config).unwrap();
+        let async_writer = AsyncFileWriter::new(writer).unwrap();
+        let mut guard = tracing_subscriber::fmt::MakeWriter::make_writer(&async_writer);
+        guard.write_all(b"line-1\nline-2\n").unwrap();
+        drop(guard);
+        drop(async_writer);
+        let today = today_in_zone(&config.timezone);
+        let path = log_path(dir.path(), today, 0, false);
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let content = loop {
+            let text = fs::read_to_string(&path).unwrap_or_default();
+            if text.contains("line-2") || std::time::Instant::now() >= deadline {
+                break text;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        assert!(content.contains("line-1\n"));
+        assert!(content.contains("line-2\n"));
+    }
+
+    #[test]
+    fn async_writer_drops_when_queue_is_full() {
+        let (sender, _receiver) = mpsc::sync_channel::<Vec<u8>>(1);
+        let writer = AsyncFileWriter {
+            sender,
+            dropped: std::sync::atomic::AtomicU64::new(0),
+        };
+        writer
+            .enqueue(b"first\n".to_vec())
+            .expect("首个日志行应入队");
+        let error = writer
+            .enqueue(b"second\n".to_vec())
+            .expect_err("队列已满应拒绝");
+        assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+        assert_eq!(writer.dropped.load(std::sync::atomic::Ordering::Relaxed), 1);
     }
 }

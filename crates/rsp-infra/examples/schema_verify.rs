@@ -17,7 +17,7 @@ use sea_orm::{
 const SCHEMA_PREFIX: &str = "rsp_verify";
 
 /// docs/architecture/data-model.md 声明的二级索引总数（不含主键索引）。
-const EXPECTED_INDEXES: usize = 69;
+const EXPECTED_INDEXES: usize = 71;
 
 const EXPECTED: &[(&str, i64)] = &[
     ("admin_role", 9),
@@ -26,7 +26,7 @@ const EXPECTED: &[(&str, i64)] = &[
     ("cargo_crate_owner", 6),
     ("cargo_user", 8),
     ("crate_version", 32),
-    ("job", 10),
+    ("job", 12),
     ("local_scan_lease", 6),
     ("proxy_cache_entry", 24),
     ("proxy_repository", 24),
@@ -41,7 +41,7 @@ const EXPECTED: &[(&str, i64)] = &[
     ("rustup_sync_task_proxy", 19),
     ("rustup_target_matrix", 9),
     ("sha256_mtime_cache", 6),
-    ("webhook_delivery", 12),
+    ("webhook_delivery", 13),
     ("webhook_endpoint", 9),
 ];
 
