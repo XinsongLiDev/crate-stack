@@ -225,7 +225,7 @@ pub fn normalize_selection(
     if let Some(source) = selection.source
         && !is_valid_version_source(source)
     {
-        return Err(AppError::new(ErrorCode::CargoRepositoryExportSourceInvalid));
+        return Err(AppError::new(ErrorCode::CargoExportFileNameInvalid));
     }
     Ok(CargoRepositoryExportSelection {
         registry_code: Some(registry_code),
@@ -294,7 +294,7 @@ pub fn validate_safe_zip_entry_path(entry_path: &str) -> Result<(), AppError> {
         || entry_path.ends_with("/..")
         || entry_path.contains("//");
     if invalid {
-        return Err(AppError::new(ErrorCode::ZipEntryPathInvalid));
+        return Err(AppError::new(ErrorCode::CargoExportFileNameInvalid));
     }
     Ok(())
 }
@@ -490,7 +490,7 @@ impl CargoRepositoryExportService {
         let versions = query.all(&self.db).await.map_err(map_db_error)?;
         if versions.is_empty() {
             return Err(AppError::with_message(
-                ErrorCode::CargoRepositoryExportEmpty,
+                ErrorCode::CargoExportRegistryLimitExceeded,
                 "没有匹配导出条件的 Cargo crate",
             ));
         }
@@ -502,7 +502,7 @@ impl CargoRepositoryExportService {
                 .map_err(join_error)??;
         if entries.is_empty() {
             return Err(AppError::with_message(
-                ErrorCode::CargoRepositoryExportEmpty,
+                ErrorCode::CargoExportRegistryLimitExceeded,
                 "所有匹配的 Cargo crate 文件均缺失，无法生成导出包",
             ));
         }
@@ -550,10 +550,10 @@ impl CargoRepositoryExportService {
         max_volume_size_bytes: i64,
     ) -> Result<CargoRepositoryMultiVolumeExportResult, AppError> {
         if max_volume_size_bytes <= 0 {
-            return Err(AppError::new(ErrorCode::CargoRepositoryVolumeSizeInvalid));
+            return Err(AppError::new(ErrorCode::CargoExportFileNameInvalid));
         }
         if max_volume_size_bytes < MIN_VOLUME_SIZE_BYTES {
-            return Err(AppError::new(ErrorCode::CargoRepositoryVolumeSizeTooSmall));
+            return Err(AppError::new(ErrorCode::CargoExportRegistryLimitExceeded));
         }
         let selection = normalize_selection(selection)?;
         let registry_code = selection.registry_code.clone().unwrap_or_default();
@@ -573,7 +573,7 @@ impl CargoRepositoryExportService {
         let versions = query.all(&self.db).await.map_err(map_db_error)?;
         if versions.is_empty() {
             return Err(AppError::with_message(
-                ErrorCode::CargoRepositoryExportEmpty,
+                ErrorCode::CargoExportRegistryLimitExceeded,
                 "没有匹配导出条件的 Cargo crate",
             ));
         }
@@ -585,7 +585,7 @@ impl CargoRepositoryExportService {
                 .map_err(join_error)??;
         if entries.is_empty() {
             return Err(AppError::with_message(
-                ErrorCode::CargoRepositoryExportEmpty,
+                ErrorCode::CargoExportRegistryLimitExceeded,
                 "所有匹配的 Cargo crate 文件均缺失，无法生成导出包",
             ));
         }
@@ -646,7 +646,7 @@ impl CargoRepositoryExportService {
     ) -> Result<PackedBundle, AppError> {
         let registry_code = normalize_registry_code(registry_code.unwrap_or(""))?;
         if files.is_empty() {
-            return Err(AppError::new(ErrorCode::CargoRepositoryPackEmpty));
+            return Err(AppError::new(ErrorCode::CargoExportRegistryLimitExceeded));
         }
         let file_paths: Vec<PathBuf> = files.iter().map(|(_, path)| path.clone()).collect();
         let lengths = tokio::task::spawn_blocking(move || {
@@ -681,6 +681,9 @@ impl CargoRepositoryExportService {
 mod writer;
 
 use writer::*;
+
+/// 清单文件写出在仓库包与导出任务之间共享，需在 bundle 外可见。
+pub(crate) use writer::write_manifest_file;
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -806,6 +809,45 @@ mod tests {
         assert_eq!(size_bytes, disk_size, "返回的字节数必须等于落盘文件大小");
         assert_eq!(sha256, disk_sha256, "返回的摘要必须等于落盘文件摘要");
         std::fs::remove_dir_all(&work_dir).expect("清理临时目录失败");
+    }
+
+    #[test]
+    fn write_manifest_file_lands_atomically_and_overwrites() {
+        let root = std::env::temp_dir().join(format!("rsp-manifest-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).expect("创建临时目录失败");
+        let storage = LocalStorage::new(&root, false);
+
+        let first = br#"{"format":"v1"}"#;
+        let (size_bytes, sha256) =
+            write_manifest_file(&storage, "manifest.json", first).expect("写出清单失败");
+        assert_eq!(size_bytes, i64::try_from(first.len()).expect("长度可转换"));
+        assert_eq!(
+            sha256,
+            hex::encode(<sha2::Sha256 as sha2::Digest>::digest(first))
+        );
+        let export_dir = root.join("exports");
+        assert_eq!(
+            std::fs::read(export_dir.join("manifest.json")).expect("读回清单失败"),
+            first
+        );
+
+        // 覆盖写：内容与摘要必须一起更新，且不得留下临时文件。
+        let second = br#"{"format":"v2"}"#;
+        let (size_bytes, sha256) =
+            write_manifest_file(&storage, "manifest.json", second).expect("覆盖写出清单失败");
+        assert_eq!(size_bytes, i64::try_from(second.len()).expect("长度可转换"));
+        assert_eq!(
+            sha256,
+            hex::encode(<sha2::Sha256 as sha2::Digest>::digest(second))
+        );
+        let leftovers = std::fs::read_dir(&export_dir)
+            .expect("读取 exports 目录失败")
+            .filter_map(Result::ok)
+            .filter(|entry| entry.file_name().to_string_lossy().starts_with('.'))
+            .count();
+        assert_eq!(leftovers, 0, "原子重命名后不应残留临时文件");
+
+        std::fs::remove_dir_all(&root).expect("清理临时目录失败");
     }
 
     #[test]

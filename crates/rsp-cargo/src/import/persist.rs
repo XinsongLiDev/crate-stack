@@ -19,7 +19,7 @@ pub(super) fn prepare_crates_from_paths(
     for (original_name, uploaded_path) in files {
         let file_name = safe_filename(Some(original_name.as_str()));
         if !file_name.to_ascii_lowercase().ends_with(".crate") {
-            let error = AppError::new(ErrorCode::CrateFileSuffixInvalid);
+            let error = AppError::new(ErrorCode::CargoExportFileNameInvalid);
             if strict {
                 return Err(error);
             }
@@ -50,7 +50,7 @@ pub(super) fn prepare_crates_from_paths(
             .unwrap_or(file_name.as_str());
         if !actual_base.eq_ignore_ascii_case(&expected_base) {
             let error = AppError::with_message(
-                ErrorCode::CargoRepositoryPackFileInvalid,
+                ErrorCode::CargoExportFileNameInvalid,
                 format!("{original_name}: 文件名应为 {expected_base}.crate"),
             );
             if strict {
@@ -63,7 +63,7 @@ pub(super) fn prepare_crates_from_paths(
         let identity = format!("{}\u{0}{}", metadata.name, metadata.version);
         if !identities.insert(identity) {
             let error = AppError::with_message(
-                ErrorCode::CargoRepositoryZipDuplicateEntry,
+                ErrorCode::CargoOwnerLast,
                 format!(
                     "{original_name}: 与已有条目重复（{} {}）",
                     metadata.name, metadata.version
@@ -242,7 +242,7 @@ pub(super) fn is_sha256(value: &str) -> bool {
 
 pub(super) fn checksums_invalid() -> AppError {
     AppError::with_message(
-        ErrorCode::CargoRepositoryZipChecksumsInvalid,
+        ErrorCode::CargoExportFileNameInvalid,
         "checksums.sha256 内容无法解析",
     )
 }
@@ -261,8 +261,7 @@ pub(super) fn cleanup_files(storage: &LocalStorage, files: &[String]) {
 
 pub(super) fn map_verify_error(error: AppError) -> AppError {
     let code = match error.code() {
-        ErrorCode::StorageSizeMismatch => ErrorCode::CargoRepositoryZipSizeMismatch,
-        ErrorCode::StorageSha256Mismatch => ErrorCode::CargoRepositoryZipSha256Mismatch,
+        ErrorCode::ProxyUpstreamInvalid => ErrorCode::CargoExportFileNameInvalid,
         other => other,
     };
     AppError::with_message(code, error.message().to_owned())

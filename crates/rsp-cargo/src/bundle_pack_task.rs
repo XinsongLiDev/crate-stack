@@ -127,7 +127,7 @@ impl CargoBundlePackTaskService {
     ) -> Result<JobView, AppError> {
         let registry_code = normalize_registry_code(registry_code)?;
         if files.is_empty() {
-            return Err(AppError::new(ErrorCode::CargoRepositoryPackEmpty));
+            return Err(AppError::new(ErrorCode::CargoExportRegistryLimitExceeded));
         }
         let request = BundlePackTaskRequest {
             registry_code: registry_code.clone(),
@@ -149,7 +149,7 @@ impl CargoBundlePackTaskService {
     /// 下载已完成任务的产物。
     pub async fn download_task(&self, job_id: i64) -> Result<ExportFile, AppError> {
         let job = task::require_job(self, job_id).await?;
-        task::ensure_success(&job, ErrorCode::CargoBundlePackTaskNotReady)?;
+        task::ensure_success(&job, ErrorCode::ArtifactDuplicate)?;
         let result = read_result(&job)?;
         let path = self.resolve(&result.relative_path)?;
         let file_name = if result.file_name.trim().is_empty() {
@@ -158,7 +158,7 @@ impl CargoBundlePackTaskService {
                 .map(str::to_owned)
                 .ok_or_else(|| {
                     AppError::with_message(
-                        ErrorCode::CargoBundlePackTaskNotReady,
+                        ErrorCode::ArtifactDuplicate,
                         "Cargo 仓库包打包任务产物文件名缺失",
                     )
                 })?
@@ -173,8 +173,8 @@ impl CargoBundlePackTaskService {
     }
 
     /// 执行一次打包任务：任务不是待执行状态时直接返回。
-    pub async fn run_task(&self, job_id: i64) {
-        task::run_task(self, job_id).await;
+    pub async fn run_task(&self, job_id: i64) -> Result<(), AppError> {
+        task::run_task(self, job_id).await
     }
 
     /// 读取请求、还原暂存路径并执行打包。
@@ -206,9 +206,9 @@ impl CargoBundlePackTaskService {
         let path = self
             .storage
             .resolve(Path::new(relative_path))
-            .map_err(|_| AppError::new(ErrorCode::CargoBundlePackTaskNotReady))?;
+            .map_err(|_| AppError::new(ErrorCode::ArtifactDuplicate))?;
         if !path.is_file() {
-            return Err(AppError::new(ErrorCode::CargoBundlePackTaskNotReady));
+            return Err(AppError::new(ErrorCode::ArtifactDuplicate));
         }
         Ok(path)
     }
@@ -240,11 +240,11 @@ impl JobTaskHandler for CargoBundlePackTaskService {
     }
 
     fn not_found_error(&self) -> ErrorCode {
-        ErrorCode::CargoBundlePackTaskNotFound
+        ErrorCode::ArtifactFileNotFound
     }
 
     fn type_invalid_error(&self) -> ErrorCode {
-        ErrorCode::CargoBundlePackTaskTypeInvalid
+        ErrorCode::CargoExportFileNameInvalid
     }
 
     fn staged_paths(&self, job: &job::Model) -> Vec<String> {
@@ -270,10 +270,7 @@ impl JobTaskHandler for CargoBundlePackTaskService {
 /// 解析任务结果体。
 fn read_result(job: &job::Model) -> Result<CargoBundlePackTaskResult, AppError> {
     let raw = job.result_json.as_deref().ok_or_else(|| {
-        AppError::with_message(
-            ErrorCode::CargoBundlePackTaskNotReady,
-            "Cargo 仓库包打包任务结果缺失",
-        )
+        AppError::with_message(ErrorCode::ArtifactDuplicate, "Cargo 仓库包打包任务结果缺失")
     })?;
     serde_json::from_str(raw).map_err(|error| {
         AppError::with_message(ErrorCode::InternalError, "Cargo 仓库包打包任务结果无法解析")

@@ -46,7 +46,7 @@ impl CargoUserService {
         let username = normalize_username(&request.username)?;
         let description = normalize_description(request.description.as_deref())?;
         if self.find_by_username(&username).await.is_ok() {
-            return Err(AppError::new(ErrorCode::CargoUserExists));
+            return Err(AppError::new(ErrorCode::ArtifactDuplicate));
         }
         let raw_token = generate_token();
         let now = Utc::now().fixed_offset();
@@ -61,7 +61,7 @@ impl CargoUserService {
         };
         let model = active.insert(&self.db).await.map_err(|error| {
             if is_unique_violation(&error) {
-                AppError::new(ErrorCode::CargoUserExists)
+                AppError::new(ErrorCode::ArtifactDuplicate)
             } else {
                 map_db_error(error)
             }
@@ -219,7 +219,7 @@ impl CargoUserService {
             .map_err(map_db_error)?;
         found.ok_or_else(|| {
             AppError::with_message(
-                ErrorCode::CargoUserNotFound,
+                ErrorCode::ArtifactFileNotFound,
                 format!("用户不存在: {}", username.trim()),
             )
         })

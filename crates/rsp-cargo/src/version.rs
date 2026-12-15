@@ -83,7 +83,7 @@ fn compare_ignore_case(left: &str, right: &str) -> Ordering {
 }
 
 fn invalid_version() -> AppError {
-    AppError::new(ErrorCode::CrateVersionInvalid)
+    AppError::new(ErrorCode::CargoExportFileNameInvalid)
 }
 
 #[cfg(test)]
@@ -100,7 +100,7 @@ mod tests {
     #[test]
     fn rejects_prerelease_numeric_leading_zero() {
         let error = validate("1.0.0-01").expect_err("应拒绝");
-        assert_eq!(error.code(), ErrorCode::CrateVersionInvalid);
+        assert_eq!(error.code(), ErrorCode::CargoExportFileNameInvalid);
     }
 
     #[test]

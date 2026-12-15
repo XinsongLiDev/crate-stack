@@ -19,7 +19,7 @@ use rsp_platform::job::{JobQueue, JobType, JobView};
 use crate::bundle::{
     CargoRepositoryExportBundleResult, CargoRepositoryExportSelection,
     CargoRepositoryExportService, CargoRepositoryMultiVolumeExportResult, MIN_VOLUME_SIZE_BYTES,
-    file_digest, is_valid_version_source, normalize_optional,
+    is_valid_version_source, normalize_optional,
 };
 use crate::registry::{DEFAULT_REGISTRY_CODE, normalize_registry_code};
 use utoipa::ToSchema;
@@ -319,7 +319,7 @@ impl CargoExportTaskService {
     /// 下载已完成任务的主产物。
     pub async fn download_task(&self, job_id: i64) -> Result<ExportFile, AppError> {
         let job = task::require_job(self, job_id).await?;
-        task::ensure_success(&job, ErrorCode::CargoExportTaskNotReady)?;
+        task::ensure_success(&job, ErrorCode::ArtifactDuplicate)?;
         let result = read_result(&job)?;
         let relative_path = result
             .relative_path
@@ -328,7 +328,7 @@ impl CargoExportTaskService {
             .filter(|value| !value.is_empty())
             .ok_or_else(|| {
                 AppError::with_message(
-                    ErrorCode::CargoExportResultInvalid,
+                    ErrorCode::CargoExportJsonInvalid,
                     "Cargo 导出任务结果缺少文件路径",
                 )
             })?;
@@ -358,7 +358,7 @@ impl CargoExportTaskService {
         file_name: &str,
     ) -> Result<ExportFile, AppError> {
         let job = task::require_job(self, job_id).await?;
-        task::ensure_success(&job, ErrorCode::CargoExportTaskNotReady)?;
+        task::ensure_success(&job, ErrorCode::ArtifactDuplicate)?;
         let name = file_name.trim();
         if name.is_empty() || name.contains('/') || name.contains('\\') || name.contains("..") {
             return Err(AppError::new(ErrorCode::CargoExportFileNameInvalid));
@@ -368,7 +368,7 @@ impl CargoExportTaskService {
             .artifacts
             .iter()
             .find(|artifact| artifact.file_name == name)
-            .ok_or_else(|| AppError::new(ErrorCode::CargoExportArtifactNotFound))?;
+            .ok_or_else(|| AppError::new(ErrorCode::ArtifactFileNotFound))?;
         let path = self.resolve_export(&artifact.relative_path)?;
         let etag = artifact
             .sha256
@@ -384,8 +384,8 @@ impl CargoExportTaskService {
     }
 
     /// 执行导出任务，由后台线程调用。
-    pub async fn run_export_task(&self, job_id: i64) {
-        task::run_task(self, job_id).await;
+    pub async fn run_export_task(&self, job_id: i64) -> Result<(), AppError> {
+        task::run_task(self, job_id).await
     }
 
     async fn export_all(
@@ -504,7 +504,7 @@ impl CargoExportTaskService {
         let storage = self.storage.clone();
         let written_name = file_name.clone();
         let (size_bytes, sha256) = tokio::task::spawn_blocking(move || {
-            write_manifest_file(&storage, &written_name, &body)
+            crate::bundle::write_manifest_file(&storage, &written_name, &body)
         })
         .await
         .map_err(join_error)??;
@@ -522,9 +522,9 @@ impl CargoExportTaskService {
         let path = self
             .storage
             .resolve(Path::new(relative_path))
-            .map_err(|_| AppError::new(ErrorCode::CargoExportFileNotFound))?;
+            .map_err(|_| AppError::new(ErrorCode::ArtifactFileNotFound))?;
         if !path.is_file() {
-            return Err(AppError::new(ErrorCode::CargoExportFileNotFound));
+            return Err(AppError::new(ErrorCode::ArtifactFileNotFound));
         }
         Ok(path)
     }
@@ -556,11 +556,11 @@ impl JobTaskHandler for CargoExportTaskService {
     }
 
     fn not_found_error(&self) -> ErrorCode {
-        ErrorCode::CargoExportTaskNotFound
+        ErrorCode::ArtifactFileNotFound
     }
 
     fn type_invalid_error(&self) -> ErrorCode {
-        ErrorCode::CargoExportTaskTypeInvalid
+        ErrorCode::CargoExportFileNameInvalid
     }
 
     /// 导出任务不接收上传文件，失败时无需清理暂存。
@@ -640,16 +640,16 @@ pub fn normalize_request(
     if let Some(source) = request.source
         && !is_valid_version_source(source)
     {
-        return Err(AppError::new(ErrorCode::CargoExportSourceInvalid));
+        return Err(AppError::new(ErrorCode::CargoExportFileNameInvalid));
     }
     let strict = request.strict != Some(false);
     let max_volume_size_bytes = match request.max_volume_size_bytes {
         None => None,
         Some(value) if value <= 0 => {
-            return Err(AppError::new(ErrorCode::CargoRepositoryVolumeSizeInvalid));
+            return Err(AppError::new(ErrorCode::CargoExportFileNameInvalid));
         }
         Some(value) if value < MIN_VOLUME_SIZE_BYTES => {
-            return Err(AppError::new(ErrorCode::CargoRepositoryVolumeSizeTooSmall));
+            return Err(AppError::new(ErrorCode::CargoExportRegistryLimitExceeded));
         }
         Some(value) => Some(value),
     };
@@ -687,45 +687,23 @@ fn read_request(job: &job::Model) -> Result<NormalizedCargoExportRequest, AppErr
     let raw = job
         .request_json
         .as_deref()
-        .ok_or_else(|| AppError::new(ErrorCode::CargoExportRequestInvalid))?;
-    serde_json::from_str(raw).map_err(|_| AppError::new(ErrorCode::CargoExportRequestInvalid))
+        .ok_or_else(|| AppError::new(ErrorCode::CargoExportJsonInvalid))?;
+    serde_json::from_str(raw).map_err(|_| AppError::new(ErrorCode::CargoExportJsonInvalid))
 }
 
 fn read_result(job: &job::Model) -> Result<CargoExportTaskResult, AppError> {
     let raw = job.result_json.as_deref().ok_or_else(|| {
         AppError::with_message(
-            ErrorCode::CargoExportResultInvalid,
+            ErrorCode::CargoExportJsonInvalid,
             "Cargo 导出任务结果无法解析",
         )
     })?;
     serde_json::from_str(raw).map_err(|_| {
         AppError::with_message(
-            ErrorCode::CargoExportResultInvalid,
+            ErrorCode::CargoExportJsonInvalid,
             "Cargo 导出任务结果无法解析",
         )
     })
-}
-
-fn write_manifest_file(
-    storage: &LocalStorage,
-    file_name: &str,
-    body: &[u8],
-) -> Result<(i64, String), AppError> {
-    let export_dir = storage
-        .resolve(Path::new("exports"))
-        .map_err(|error| io_error(&error.to_string()))?;
-    std::fs::create_dir_all(&export_dir).map_err(|error| io_error(&error.to_string()))?;
-    let target = export_dir.join(file_name);
-    let temp = export_dir.join(format!(".{file_name}.tmp-{}", Uuid::new_v4()));
-    if let Err(error) = std::fs::write(&temp, body) {
-        let _ = std::fs::remove_file(&temp);
-        return Err(io_error(&error.to_string()));
-    }
-    if let Err(error) = std::fs::rename(&temp, &target) {
-        let _ = std::fs::remove_file(&temp);
-        return Err(io_error(&error.to_string()));
-    }
-    file_digest(&target)
 }
 
 async fn delete_quietly(storage: &LocalStorage, relative_path: &str) {
@@ -747,11 +725,6 @@ fn ensure_length(field: &str, value: &str, max: usize) -> Result<(), AppError> {
 fn json_error(error: &serde_json::Error) -> AppError {
     tracing::error!(error = %error, "Cargo 导出任务 JSON 序列化失败");
     AppError::new(ErrorCode::CargoExportJsonInvalid)
-}
-
-fn io_error(message: &str) -> AppError {
-    tracing::error!(message, "Cargo 导出任务文件操作失败");
-    AppError::new(ErrorCode::CargoExportDownloadFailed)
 }
 
 fn join_error(error: tokio::task::JoinError) -> AppError {
@@ -810,7 +783,7 @@ mod tests {
         let mut value = request(None, None);
         value.source = Some(9);
         let error = normalize_request(Some(value)).expect_err("source");
-        assert_eq!(error.code(), ErrorCode::CargoExportSourceInvalid);
+        assert_eq!(error.code(), ErrorCode::CargoExportFileNameInvalid);
     }
 
     #[test]
@@ -825,12 +798,12 @@ mod tests {
         let mut value = request(None, None);
         value.max_volume_size_bytes = Some(0);
         let error = normalize_request(Some(value)).expect_err("zero");
-        assert_eq!(error.code(), ErrorCode::CargoRepositoryVolumeSizeInvalid);
+        assert_eq!(error.code(), ErrorCode::CargoExportFileNameInvalid);
 
         let mut value = request(None, None);
         value.max_volume_size_bytes = Some(MIN_VOLUME_SIZE_BYTES - 1);
         let error = normalize_request(Some(value)).expect_err("too small");
-        assert_eq!(error.code(), ErrorCode::CargoRepositoryVolumeSizeTooSmall);
+        assert_eq!(error.code(), ErrorCode::CargoExportRegistryLimitExceeded);
 
         let mut value = request(None, None);
         value.max_volume_size_bytes = Some(MIN_VOLUME_SIZE_BYTES);

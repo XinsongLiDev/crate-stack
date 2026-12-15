@@ -2,7 +2,9 @@
 //!
 //! `CargoRegistryServiceImpl.download` 与 `updateYanked` 的本地托管部分：
 //! 只查非代理缓存来源（`source != 4`）的版本记录，命中后返回存储路径与校验信息；
-//! 未命中时返回 `CRATE_VERSION_NOT_FOUND`，代理回源由后续迭代接入。
+//! 未命中时返回 `CRATE_VERSION_NOT_FOUND`。代理回源不在这里：
+//! 路由层 `crates/rsp-api/src/routes/cargo/handlers.rs` 在 `cargo.merge.proxy_index_enabled`
+//! 打开时改走 [`crate::proxy`] 的 `CargoProxyCrateService`，由它拉取上游并落代理缓存。
 
 use std::path::PathBuf;
 
@@ -92,7 +94,7 @@ impl CargoRegistryService {
             .await?
         else {
             return Err(AppError::with_message(
-                ErrorCode::CrateVersionNotFound,
+                ErrorCode::ArtifactFileNotFound,
                 "crate 版本不存在",
             ));
         };
@@ -105,25 +107,28 @@ impl CargoRegistryService {
                 error = %error,
                 "crate 文件不可读"
             );
-            AppError::new(ErrorCode::CrateFileNotFound)
+            AppError::with_message(ErrorCode::ArtifactFileNotFound, "crate 文件不存在")
         })?;
         if !metadata.is_file() {
-            return Err(AppError::new(ErrorCode::CrateFileNotFound));
+            return Err(AppError::with_message(
+                ErrorCode::ArtifactFileNotFound,
+                "crate 文件不存在",
+            ));
         }
         let file = CrateFile {
             path,
             file_name: entity.file_name,
             sha256: entity.sha256,
         };
-        // 下载统计不阻塞响应：失败只记日志，不影响下载本身。
+        // 下载统计不阻塞响应：数据库错误与任务 panic 都只记日志，不影响下载本身。
         self.spawn_download_counter(entity.id);
         Ok(file)
     }
 
-    /// 异步累加下载计数与最近下载时间。
+    /// 异步累加下载计数与最近下载时间；数据库错误与任务自身异常都会被记录。
     fn spawn_download_counter(&self, version_id: i64) {
         let db = self.db.clone();
-        tokio::spawn(async move {
+        let task = tokio::spawn(async move {
             let now = Utc::now().fixed_offset();
             let result = Entity::update_many()
                 .col_expr(Column::Downloads, Expr::col(Column::Downloads).add(1))
@@ -135,6 +140,8 @@ impl CargoRegistryService {
                 tracing::warn!(error = %error, version_id, "累加 crate 下载计数失败");
             }
         });
+        // 外层只等待 JoinHandle 并把 panic/取消等任务异常写入日志，避免错误静默丢失。
+        let _watcher = tokio::spawn(supervise_counter(task, version_id));
     }
 
     /// 设置 yank 状态，返回受影响 crate 名称供索引缓存失效。
@@ -150,7 +157,7 @@ impl CargoRegistryService {
             .await?
         else {
             return Err(AppError::with_message(
-                ErrorCode::CrateVersionNotFound,
+                ErrorCode::ArtifactFileNotFound,
                 "crate 版本不存在",
             ));
         };
@@ -171,4 +178,31 @@ impl CargoRegistryService {
 fn map_db_error(error: sea_orm::DbErr) -> AppError {
     tracing::error!(error = %error, "crate 版本查询失败");
     AppError::from(ErrorCode::InternalError).with_source(error)
+}
+
+/// 等待下载计数任务结束，任务 panic 或被取消时记录日志而不是静默丢弃。
+async fn supervise_counter(task: tokio::task::JoinHandle<()>, version_id: i64) {
+    if let Err(error) = task.await {
+        tracing::warn!(error = %error, version_id, "下载计数任务异常退出");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn supervise_counter_logs_panicking_task_without_propagating() {
+        let task = tokio::spawn(async {
+            panic!("模拟计数任务 panic");
+        });
+        // 任务已 panic 时 supervise_counter 必须吞掉 JoinError 并正常返回。
+        supervise_counter(task, 42).await;
+    }
+
+    #[tokio::test]
+    async fn supervise_counter_finishes_on_success() {
+        let task = tokio::spawn(async {});
+        supervise_counter(task, 7).await;
+    }
 }

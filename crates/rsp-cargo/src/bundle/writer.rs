@@ -171,7 +171,7 @@ pub(super) fn write_multi_volume_bundle(
 ) -> Result<WrittenMultiVolume, AppError> {
     let groups = plan_volume_groups(entries, max_volume_size_bytes);
     if groups.is_empty() {
-        return Err(AppError::new(ErrorCode::CargoRepositoryExportEmpty));
+        return Err(AppError::new(ErrorCode::CargoExportRegistryLimitExceeded));
     }
     let mut volumes: Vec<WrittenVolume> = Vec::new();
     for (offset, group) in groups.iter().enumerate() {
@@ -250,8 +250,11 @@ pub(super) fn rollback_volumes(storage: &LocalStorage, volumes: &[WrittenVolume]
     }
 }
 
-/// 在 `exports/` 下原子写出清单文件，返回字节数与 SHA-256。
-pub(super) fn write_manifest_file(
+/// 在 `exports/` 下原子写出小清单文件，返回字节数与 SHA-256。
+///
+/// 写临时文件 → flush + fsync → 原子重命名；提交前掉电时最多留下一个残留临时文件，
+/// 不会出现半截清单。Cargo 仓库包与多卷包、导出任务清单都走这里。
+pub(crate) fn write_manifest_file(
     storage: &LocalStorage,
     file_name: &str,
     body: &[u8],
@@ -385,7 +388,7 @@ pub(super) fn pack_bundle_inner(
             format!("（已跳过 {} 个文件）", skipped_files.len())
         };
         return Err(AppError::with_message(
-            ErrorCode::CargoRepositoryPackEmpty,
+            ErrorCode::CargoExportRegistryLimitExceeded,
             format!("没有可打包的 .crate 文件{detail}"),
         ));
     }

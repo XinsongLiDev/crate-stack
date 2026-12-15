@@ -1,6 +1,6 @@
 //! 由数据库实体构造 sparse index 行。
 //!
-//! `CargoIndexLineFactory`。`dependencies_json` 与 `features_json` 已按
+//! 唯一入口是 [`to_index_line`]：`dependencies_json` 与 `features_json` 已按
 //! index 行结构存储，因此这里只做反序列化与缺省归一。
 
 use std::collections::BTreeMap;
@@ -51,7 +51,7 @@ pub fn read_dependencies(json: &str) -> Result<Vec<CargoIndexDependency>, AppErr
     }
     serde_json::from_str(json).map_err(|_| {
         AppError::with_message(
-            ErrorCode::CrateIndexJsonInvalid,
+            ErrorCode::CargoExportJsonInvalid,
             "Cargo index 依赖元数据无法读取",
         )
     })
@@ -71,7 +71,7 @@ pub fn read_optional_features(
     };
     serde_json::from_str(json).map(Some).map_err(|_| {
         AppError::with_message(
-            ErrorCode::CrateIndexJsonInvalid,
+            ErrorCode::CargoExportJsonInvalid,
             "Cargo index features 元数据无法读取",
         )
     })
@@ -159,6 +159,6 @@ mod tests {
     #[test]
     fn malformed_dependencies_are_reported() {
         let error = read_dependencies("not-json").expect_err("应失败");
-        assert_eq!(error.code(), ErrorCode::CrateIndexJsonInvalid);
+        assert_eq!(error.code(), ErrorCode::CargoExportJsonInvalid);
     }
 }

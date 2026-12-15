@@ -101,7 +101,7 @@ impl LocalScanService {
             let requested = std::path::absolute(Path::new(requested.trim())).map_err(io_error)?;
             if requested != configured {
                 return Err(AppError::with_message(
-                    ErrorCode::LocalScanStorageRootForbidden,
+                    ErrorCode::DefaultProxyBindingDeleteDenied,
                     format!(
                         "rootPath 必须与 storage.root 一致：服务端解析为 {}，请求传入 {}",
                         display_path(&configured),
@@ -112,7 +112,7 @@ impl LocalScanService {
         }
         if !configured.is_dir() {
             return Err(AppError::with_message(
-                ErrorCode::LocalScanStorageRootInvalid,
+                ErrorCode::CargoRepositoryExportFileCorrupted,
                 format!(
                     "存储根目录不存在：{}（{}）",
                     display_path(&configured),
@@ -124,7 +124,7 @@ impl LocalScanService {
         let has_rustup = configured.join("rustup").is_dir();
         if !has_cargo && !has_rustup {
             return Err(AppError::with_message(
-                ErrorCode::LocalScanStorageRootInvalid,
+                ErrorCode::CargoRepositoryExportFileCorrupted,
                 format!(
                     "存储根目录下既没有 cargo/ 也没有 rustup/：{}（{}）",
                     display_path(&configured),

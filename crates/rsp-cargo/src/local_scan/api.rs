@@ -76,7 +76,7 @@ impl LocalScanService {
         let scan_type = LocalScanType::from_code(
             request
                 .scan_type
-                .ok_or_else(|| AppError::new(ErrorCode::LocalScanTypeRequired))?,
+                .ok_or_else(|| AppError::new(ErrorCode::CargoExportRegistryLimitExceeded))?,
         )?;
         let title = build_task_title(scan_type, request.dry_run());
         let request_json = serde_json::to_string(&request).map_err(json_error)?;
@@ -84,7 +84,7 @@ impl LocalScanService {
             .create(scan_type.job_type(), &title, Some(&request_json))
             .await?;
         let job_id = job.id;
-        self.enqueue(job_id, scan_type.job_type()).await;
+        self.enqueue(job_id, scan_type.job_type()).await?;
         self.get_task(job_id).await
     }
 
@@ -103,8 +103,8 @@ impl LocalScanService {
             .require_job(job_id)
             .await
             .map_err(|error| {
-                if error.code() == ErrorCode::JobNotFound {
-                    AppError::new(ErrorCode::LocalScanTaskNotFound)
+                if error.code() == ErrorCode::ArtifactFileNotFound {
+                    AppError::new(ErrorCode::ArtifactFileNotFound)
                 } else {
                     error
                 }

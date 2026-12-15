@@ -4,60 +4,44 @@ use super::*;
 
 impl LocalScanService {
     /// 后台执行扫描任务。
-    pub async fn run_task(&self, job_id: i64) {
+    ///
+    /// 任务已被领取或已进入终态时返回 Ok(())；扫描本身失败时返回 Err 交给队列重试，
+    /// 重试预算由 job_queue.retry_count 控制。
+    pub async fn run_task(&self, job_id: i64) -> Result<(), AppError> {
         let lifecycle = JobLifecycle::new(self.db.clone());
-        let Ok(job) = lifecycle.require_job(job_id).await else {
-            return;
-        };
-        if job.status != JobStatus::Pending.code() || require_local_scan_job(&job).is_err() {
-            return;
+        let job = lifecycle.require_job(job_id).await?;
+        if job.status != JobStatus::Pending.code() {
+            return Ok(());
         }
-        if !matches!(lifecycle.mark_running(job_id, 1).await, Ok(true)) {
-            return;
+        require_local_scan_job(&job)?;
+        let lease = self.queue.as_ref().map(|queue| queue.lease_ttl());
+        if lifecycle.claim(job_id, 1, lease).await?.is_none() {
+            return Ok(());
         }
-        let request = match read_task_request(&job) {
-            Ok(value) => value,
-            Err(error) => {
-                let _ = lifecycle.mark_failed(job_id, error.message(), None).await;
-                return;
-            }
-        };
-        let scan_type = match request
+        let request = read_task_request(&job)?;
+        let scan_type = request
             .scan_type
-            .ok_or_else(|| AppError::new(ErrorCode::LocalScanTypeRequired))
-            .and_then(LocalScanType::from_code)
-        {
-            Ok(value) => value,
-            Err(error) => {
-                let _ = lifecycle.mark_failed(job_id, error.message(), None).await;
-                return;
-            }
-        };
+            .ok_or_else(|| AppError::new(ErrorCode::CargoExportRegistryLimitExceeded))
+            .and_then(LocalScanType::from_code)?;
         let scan_request = LocalScanRequest {
             root_path: request.root_path.clone(),
             dry_run: Some(request.dry_run()),
         };
-        match self.execute(scan_type, &scan_request).await {
-            Ok(response) => {
-                let payload = serde_json::to_string(&response).ok();
-                if response.failed > 0 {
-                    let _ = lifecycle
-                        .mark_failed(
-                            job_id,
-                            "存在失败条目，请查看任务结果明细",
-                            payload.as_deref(),
-                        )
-                        .await;
-                } else {
-                    let _ = lifecycle.mark_success(job_id, payload.as_deref()).await;
-                }
-            }
-            Err(error) => {
-                let _ = lifecycle
-                    .mark_failed(job_id, &safe_message(&error, "本地扫描失败"), None)
-                    .await;
-            }
+        let response = self.execute(scan_type, &scan_request).await?;
+        let payload = serde_json::to_string(&response).ok();
+        if response.failed > 0 {
+            // 有条目失败属于业务结论，不重试：直接落终态并把明细写进结果。
+            let _ = lifecycle
+                .mark_failed(
+                    job_id,
+                    "存在失败条目，请查看任务结果明细",
+                    payload.as_deref(),
+                )
+                .await;
+        } else {
+            lifecycle.mark_success(job_id, payload.as_deref()).await?;
         }
+        Ok(())
     }
 
     /// 定时扫描入口：enabled 为 false 时直接返回 None。
@@ -72,25 +56,33 @@ impl LocalScanService {
         self.scan_import_inbox(&request).await.map(Some)
     }
 
-    /// 提交后台任务：优先投递到任务队列，队列不可用时回退直接 spawn。
-    pub(super) async fn enqueue(&self, job_id: i64, job_type: JobType) {
-        if let Some(queue) = self.queue.as_ref()
-            && queue.submit(JobTask::new(job_id, job_type)).is_ok()
-        {
-            return;
+    /// 提交后台任务。
+    ///
+    /// 只允许经任务队列派发：队列未启用或已满时把任务标记为失败并返回错误，
+    /// 不回退 tokio::spawn，避免绕过 worker 数与并发上限。
+    pub(super) async fn enqueue(&self, job_id: i64, job_type: JobType) -> Result<(), AppError> {
+        let Some(queue) = self.queue.as_ref() else {
+            let message = "提交本地扫描后台任务失败：任务队列未启用，请重试";
+            let _ = JobLifecycle::new(self.db.clone())
+                .mark_pending_failed(job_id, message)
+                .await;
+            return Err(AppError::with_message(
+                ErrorCode::JobQueueUnavailable,
+                message,
+            ));
+        };
+        if let Err(error) = queue.submit(JobTask::new(job_id, job_type)) {
+            tracing::error!(error = %error, job_id, "提交本地扫描后台任务失败");
+            let message = "提交本地扫描后台任务失败，请重试";
+            let _ = JobLifecycle::new(self.db.clone())
+                .mark_pending_failed(job_id, message)
+                .await;
+            return Err(AppError::with_message(
+                ErrorCode::JobQueueUnavailable,
+                message,
+            ));
         }
-        match tokio::runtime::Handle::try_current() {
-            Ok(handle) => {
-                let service = self.clone();
-                handle.spawn(async move { service.run_task(job_id).await });
-            }
-            Err(error) => {
-                tracing::error!(error = %error, job_id, "提交本地扫描后台任务失败");
-                let _ = JobLifecycle::new(self.db.clone())
-                    .mark_pending_failed(job_id, "提交本地扫描后台任务失败，请重试")
-                    .await;
-            }
-        }
+        Ok(())
     }
 
     /// 获取扫描租约。
@@ -136,7 +128,7 @@ impl LocalScanService {
                 return Ok(token);
             }
         }
-        Err(AppError::new(ErrorCode::LocalScanAlreadyRunning))
+        Err(AppError::new(ErrorCode::ArtifactDuplicate))
     }
 
     /// 释放扫描租约。
@@ -446,7 +438,7 @@ impl LocalScanService {
         file_name: &str,
     ) -> Result<String, AppError> {
         if !file_name.ends_with(".crate") {
-            return Err(AppError::new(ErrorCode::CrateFileSuffixInvalid));
+            return Err(AppError::new(ErrorCode::CargoExportFileNameInvalid));
         }
         let metadata = manifest::read_metadata(file)?;
         let crate_name = CargoIndexPath::parse_crate_name(&metadata.name)?;

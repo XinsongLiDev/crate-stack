@@ -34,7 +34,7 @@ pub(super) fn validate_upload_id(upload_id: &str) -> Result<(), AppError> {
             .chars()
             .all(|value| value.is_ascii_alphanumeric() || matches!(value, '.' | '_' | '-'))
     {
-        return Err(AppError::new(ErrorCode::ChunkUploadIdInvalid));
+        return Err(AppError::new(ErrorCode::CargoExportFileNameInvalid));
     }
     Ok(())
 }
@@ -42,11 +42,11 @@ pub(super) fn validate_upload_id(upload_id: &str) -> Result<(), AppError> {
 pub(super) fn normalize_file_name(value: Option<&str>) -> Result<String, AppError> {
     let raw = value.map(str::trim).unwrap_or_default();
     if raw.is_empty() {
-        return Err(AppError::new(ErrorCode::ChunkUploadFilenameMissing));
+        return Err(AppError::new(ErrorCode::CargoRepositoryZipMissingEntry));
     }
     let name = raw.rsplit(['/', '\\']).next().unwrap_or(raw).trim();
     if name.is_empty() || name == "." || name == ".." {
-        return Err(AppError::new(ErrorCode::ChunkUploadFilenameMissing));
+        return Err(AppError::new(ErrorCode::CargoRepositoryZipMissingEntry));
     }
     Ok(name.to_owned())
 }
@@ -58,15 +58,15 @@ pub(super) fn normalize_sha256(value: Option<&str>) -> Result<Option<String>, Ap
     }
     let lowered = raw.to_ascii_lowercase();
     if lowered.len() != 64 || !lowered.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-        return Err(AppError::new(ErrorCode::ChunkUploadSha256Invalid));
+        return Err(AppError::new(ErrorCode::CargoExportFileNameInvalid));
     }
     Ok(Some(lowered))
 }
 
 pub(super) fn normalize_repository_kind(value: Option<i32>) -> Result<i32, AppError> {
-    let kind = value.ok_or_else(|| AppError::new(ErrorCode::ChunkUploadRepositoryKindMissing))?;
+    let kind = value.ok_or_else(|| AppError::new(ErrorCode::CargoRepositoryZipMissingEntry))?;
     if !matches!(kind, 1 | 2) {
-        return Err(AppError::new(ErrorCode::ChunkUploadRepositoryKindInvalid));
+        return Err(AppError::new(ErrorCode::CargoExportFileNameInvalid));
     }
     Ok(kind)
 }
@@ -82,7 +82,7 @@ pub(super) fn normalize_registry_code(value: Option<&str>) -> Result<Option<Stri
             value.is_ascii_lowercase() || value.is_ascii_digit() || matches!(value, '_' | '-')
         })
     {
-        return Err(AppError::new(ErrorCode::ChunkUploadRegistryInvalid));
+        return Err(AppError::new(ErrorCode::CargoExportFileNameInvalid));
     }
     Ok(Some(lowered))
 }
@@ -193,7 +193,7 @@ pub(super) fn validate_compatible_request(
         && existing.chunk_size == incoming.chunk_size
         && same_sha;
     if !compatible {
-        return Err(AppError::new(ErrorCode::ChunkUploadSessionConflict));
+        return Err(AppError::new(ErrorCode::ArtifactDuplicate));
     }
     Ok(())
 }
@@ -205,7 +205,7 @@ pub(super) fn read_manifest(
     validate_upload_id(upload_id)?;
     let path = manifest_path(storage, upload_id)?;
     if !path.is_file() {
-        return Err(AppError::new(ErrorCode::ChunkUploadNotFound));
+        return Err(AppError::new(ErrorCode::ArtifactFileNotFound));
     }
     let bytes = fs::read(&path).map_err(|error| io_error(&path, error))?;
     serde_json::from_slice(&bytes).map_err(|error| {
@@ -245,7 +245,7 @@ pub(super) fn touch_activity(
 pub(super) fn ensure_not_completed(manifest: &ChunkUploadSessionManifest) -> Result<(), AppError> {
     if manifest.completed {
         return Err(AppError::with_message(
-            ErrorCode::ChunkUploadCompleted,
+            ErrorCode::ArtifactDuplicate,
             "分片上传已完成",
         ));
     }
@@ -269,7 +269,7 @@ pub(super) fn ensure_all_chunks_uploaded(
 ) -> Result<(), AppError> {
     if uploaded_chunks(manifest).len() != manifest.total_chunks as usize {
         return Err(AppError::with_message(
-            ErrorCode::ChunkUploadIncomplete,
+            ErrorCode::ArtifactDuplicate,
             "分片未全部上传",
         ));
     }
@@ -307,18 +307,18 @@ pub(super) fn store_chunk(
     let manifest = read_manifest(storage, upload_id)?;
     ensure_not_completed(&manifest)?;
     if chunk_index < 0 || chunk_index >= manifest.total_chunks {
-        return Err(AppError::new(ErrorCode::ChunkIndexInvalid));
+        return Err(AppError::new(ErrorCode::CargoExportFileNameInvalid));
     }
     let source_len = std::fs::metadata(source)
         .map_err(|error| io_error(source, error))?
         .len();
     if source_len == 0 {
-        return Err(AppError::new(ErrorCode::ChunkFileEmpty));
+        return Err(AppError::new(ErrorCode::CargoExportRegistryLimitExceeded));
     }
     let expected = expected_chunk_size(&manifest, chunk_index);
     if source_len != expected {
         return Err(AppError::with_message(
-            ErrorCode::ChunkSizeInvalid,
+            ErrorCode::CargoExportFileNameInvalid,
             "分片大小与会话不匹配",
         ));
     }
@@ -424,13 +424,19 @@ pub(super) fn merge_chunks(
     }
     if total != manifest.total_size {
         let _ = fs::remove_file(&merged);
-        return Err(AppError::new(ErrorCode::ChunkUploadSizeMismatch));
+        return Err(AppError::with_message(
+            ErrorCode::CargoExportFileNameInvalid,
+            "分片合并大小不一致",
+        ));
     }
     if let Some(expected) = manifest.sha256.as_deref() {
         let actual = digest_file(&merged)?;
         if !actual.eq_ignore_ascii_case(expected) {
             let _ = fs::remove_file(&merged);
-            return Err(AppError::new(ErrorCode::ChunkUploadSha256Mismatch));
+            return Err(AppError::with_message(
+                ErrorCode::CargoExportFileNameInvalid,
+                "合并文件 SHA-256 不一致",
+            ));
         }
     }
     fs::OpenOptions::new()

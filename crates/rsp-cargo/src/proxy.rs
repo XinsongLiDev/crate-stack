@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use chrono::{DateTime, Utc};
 use rsp_common::{AppError, ErrorCode};
 use rsp_config::Config;
+use rsp_infra::db::error::is_unique_violation;
 use rsp_infra::entity::{artifact, crate_version};
 use rsp_infra::storage::{LocalStorage, StoredObject};
 use rsp_platform::proxy::{
@@ -38,10 +39,9 @@ pub const CRATE_VERSION_SOURCE_PROXY_CACHE: i32 = 4;
 fn is_degradable(error: &AppError) -> bool {
     matches!(
         error.code(),
-        ErrorCode::ProxyUpstreamNotFound
-            | ErrorCode::ProxyUpstreamMissing
-            | ErrorCode::ProxyCacheMissingIntranet
-            | ErrorCode::DeploymentProxyFetchDisabled
+        ErrorCode::ArtifactFileNotFound
+            | ErrorCode::CargoRepositoryZipMissingEntry
+            | ErrorCode::DefaultProxyBindingDeleteDenied
     )
 }
 
@@ -216,7 +216,7 @@ impl CargoProxyCrateService {
             .await?;
         if endpoints.is_empty() {
             return Err(AppError::with_message(
-                ErrorCode::CrateVersionNotFound,
+                ErrorCode::ArtifactFileNotFound,
                 "crate 版本不存在",
             ));
         }
@@ -417,11 +417,6 @@ pub fn to_storage_path(path: &Path) -> String {
         .map(|component| component.as_os_str().to_string_lossy().into_owned())
         .collect::<Vec<_>>()
         .join("/")
-}
-
-fn is_unique_violation(error: &sea_orm::DbErr) -> bool {
-    let text = error.to_string().to_ascii_lowercase();
-    text.contains("duplicate key") || text.contains("unique constraint")
 }
 
 fn map_db_error(error: sea_orm::DbErr) -> AppError {

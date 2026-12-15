@@ -435,13 +435,11 @@ impl CargoRepositoryImportService {
                 .map_err(join_error)??
         };
         if volume_paths.is_empty() {
-            return Err(AppError::new(
-                ErrorCode::CargoRepositoryMultivolumeVolumeMissing,
-            ));
+            return Err(AppError::new(ErrorCode::CargoRepositoryZipMissingEntry));
         }
         if volume_paths.len() != manifest.volumes.len() {
             return Err(AppError::with_message(
-                ErrorCode::CargoRepositoryMultivolumeInvalid,
+                ErrorCode::CargoExportFileNameInvalid,
                 format!(
                     "卷文件数量与清单不一致：清单 {} 卷，上传 {} 卷",
                     manifest.volumes.len(),
@@ -474,7 +472,7 @@ impl CargoRepositoryImportService {
                 .volumes
                 .get(position)
                 .cloned()
-                .ok_or_else(|| AppError::new(ErrorCode::CargoRepositoryMultivolumeInvalid))?;
+                .ok_or_else(|| AppError::new(ErrorCode::CargoExportFileNameInvalid))?;
             let storage = self.storage.clone();
             let registry_clone = registry.clone();
             let (parsed, extracted, skipped) = tokio::task::spawn_blocking(move || {
@@ -482,7 +480,7 @@ impl CargoRepositoryImportService {
                 let parsed = open_bundle(&path)?;
                 if parsed.manifest.format != CARGO_REPOSITORY_V2_FORMAT {
                     return Err(AppError::with_message(
-                        ErrorCode::CargoRepositoryMultivolumeFormatInvalid,
+                        ErrorCode::CargoExportFileNameInvalid,
                         format!("第 {index} 卷的清单格式不兼容"),
                     ));
                 }
@@ -536,7 +534,7 @@ impl CargoRepositoryImportService {
         files: Vec<(String, PathBuf)>,
     ) -> Result<ArtifactImportResponse, AppError> {
         if files.is_empty() {
-            return Err(AppError::new(ErrorCode::UploadFileEmpty));
+            return Err(AppError::new(ErrorCode::CargoExportRegistryLimitExceeded));
         }
         let registry = resolve_registry_code(registry_code, "")?;
         let declared_bytes = {
@@ -609,7 +607,7 @@ impl CargoRepositoryImportService {
         };
         if bundles.is_empty() {
             return Err(AppError::with_message(
-                ErrorCode::CargoRepositoryMultivolumeVolumeMissing,
+                ErrorCode::CargoRepositoryZipMissingEntry,
                 "集合包导入缺少仓库 zip 文件",
             ));
         }
@@ -1003,7 +1001,7 @@ mod tests {
             }],
         };
         let error = validate_manifest_crates(&manifest).expect_err("应失败");
-        assert_eq!(error.code(), ErrorCode::CargoRepositoryZipManifestInvalid);
+        assert_eq!(error.code(), ErrorCode::CargoExportFileNameInvalid);
     }
 
     #[test]
@@ -1024,7 +1022,7 @@ mod tests {
             }],
         };
         let error = validate_manifest_crates(&manifest).expect_err("应失败");
-        assert_eq!(error.code(), ErrorCode::CargoRepositoryZipManifestInvalid);
+        assert_eq!(error.code(), ErrorCode::CargoExportFileNameInvalid);
     }
 
     #[test]

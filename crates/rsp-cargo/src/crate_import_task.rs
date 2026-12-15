@@ -103,7 +103,7 @@ impl CargoCrateImportTaskService {
     ) -> Result<JobView, AppError> {
         let registry_code = normalize_registry_code(registry_code)?;
         if files.is_empty() {
-            return Err(AppError::new(ErrorCode::UploadFileEmpty));
+            return Err(AppError::new(ErrorCode::CargoExportRegistryLimitExceeded));
         }
         let request = CrateImportTaskRequest {
             registry_code: registry_code.clone(),
@@ -123,8 +123,8 @@ impl CargoCrateImportTaskService {
     }
 
     /// 执行一次导入任务：任务不是待执行状态时直接返回。
-    pub async fn run_task(&self, job_id: i64) {
-        task::run_task(self, job_id).await;
+    pub async fn run_task(&self, job_id: i64) -> Result<(), AppError> {
+        task::run_task(self, job_id).await
     }
 
     /// 读取请求、解析暂存路径并调用导入服务。
@@ -189,11 +189,11 @@ impl JobTaskHandler for CargoCrateImportTaskService {
     }
 
     fn not_found_error(&self) -> ErrorCode {
-        ErrorCode::CargoCrateImportTaskNotFound
+        ErrorCode::ArtifactFileNotFound
     }
 
     fn type_invalid_error(&self) -> ErrorCode {
-        ErrorCode::CargoCrateImportTaskTypeInvalid
+        ErrorCode::CargoExportFileNameInvalid
     }
 
     fn staged_paths(&self, job: &job::Model) -> Vec<String> {

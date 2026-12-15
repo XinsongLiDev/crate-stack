@@ -33,7 +33,7 @@ impl CargoIndexPath {
     pub fn normalize_crate_display_name(name: &str) -> Result<String, AppError> {
         if name.trim().is_empty() {
             return Err(AppError::with_message(
-                ErrorCode::CrateNameInvalid,
+                ErrorCode::CargoExportFileNameInvalid,
                 "crate 名称不能为空",
             ));
         }
@@ -44,7 +44,7 @@ impl CargoIndexPath {
                 .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
         {
             return Err(AppError::with_message(
-                ErrorCode::CrateNameInvalid,
+                ErrorCode::CargoExportFileNameInvalid,
                 "crate 名称最长 64 个字符，且只能包含 ASCII 字母、数字、下划线和连字符",
             ));
         }
@@ -60,7 +60,7 @@ impl CargoIndexPath {
     pub fn crate_name_from_path(path: &str) -> Result<String, AppError> {
         if path.trim().is_empty() {
             return Err(AppError::with_message(
-                ErrorCode::CargoIndexPathInvalid,
+                ErrorCode::CargoExportFileNameInvalid,
                 "Cargo index 路径不能为空",
             ));
         }
@@ -68,7 +68,7 @@ impl CargoIndexPath {
         if normalized.starts_with("..") || normalized.contains("/../") || normalized.contains("//")
         {
             return Err(AppError::with_message(
-                ErrorCode::CargoIndexPathInvalid,
+                ErrorCode::CargoExportFileNameInvalid,
                 "Cargo index 路径不合法",
             ));
         }
@@ -78,7 +78,7 @@ impl CargoIndexPath {
         };
         if name.trim().is_empty() {
             return Err(AppError::with_message(
-                ErrorCode::CargoIndexPathInvalid,
+                ErrorCode::CargoExportFileNameInvalid,
                 "Cargo index 路径缺少 crate 名称",
             ));
         }
@@ -102,7 +102,7 @@ fn normalize_index_path(path: &str) -> Result<String, AppError> {
     }
     if segments.is_empty() {
         return Err(AppError::with_message(
-            ErrorCode::CargoIndexPathInvalid,
+            ErrorCode::CargoExportFileNameInvalid,
             "Cargo index 路径不能为空",
         ));
     }
@@ -159,19 +159,19 @@ mod tests {
     #[test]
     fn parent_directory_reference_is_rejected() {
         let error = CargoIndexPath::crate_name_from_path("../se/rd/serde").expect_err("应拒绝");
-        assert_eq!(error.code(), ErrorCode::CargoIndexPathInvalid);
+        assert_eq!(error.code(), ErrorCode::CargoExportFileNameInvalid);
     }
 
     #[test]
     fn invalid_crate_name_is_rejected() {
         let error = CargoIndexPath::parse_crate_name("serde!").expect_err("应拒绝");
-        assert_eq!(error.code(), ErrorCode::CrateNameInvalid);
+        assert_eq!(error.code(), ErrorCode::CargoExportFileNameInvalid);
     }
 
     #[test]
     fn overlong_crate_name_is_rejected() {
         let name = "a".repeat(65);
         let error = CargoIndexPath::parse_crate_name(&name).expect_err("应拒绝");
-        assert_eq!(error.code(), ErrorCode::CrateNameInvalid);
+        assert_eq!(error.code(), ErrorCode::CargoExportFileNameInvalid);
     }
 }

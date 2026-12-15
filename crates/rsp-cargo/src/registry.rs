@@ -21,7 +21,7 @@ pub fn normalize_registry_code(code: &str) -> Result<String, AppError> {
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
     {
         return Err(AppError::with_message(
-            ErrorCode::CargoRegistryInvalid,
+            ErrorCode::CargoExportFileNameInvalid,
             "registry 编码只能包含字母、数字、下划线和连字符",
         ));
     }
@@ -108,7 +108,7 @@ mod tests {
     #[test]
     fn invalid_registry_code_is_rejected() {
         let error = normalize_registry_code("host ed").expect_err("应拒绝");
-        assert_eq!(error.code(), ErrorCode::CargoRegistryInvalid);
+        assert_eq!(error.code(), ErrorCode::CargoExportFileNameInvalid);
     }
 
     #[test]

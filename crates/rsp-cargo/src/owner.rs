@@ -209,7 +209,7 @@ async fn ensure_crate_exists<C: ConnectionTrait>(
         .await
         .map_err(map_db_error)?;
     if found.is_none() {
-        return Err(AppError::new(ErrorCode::CrateIndexNotFound));
+        return Err(AppError::new(ErrorCode::ArtifactFileNotFound));
     }
     Ok(())
 }
@@ -242,7 +242,7 @@ async fn find_enabled_user<C: ConnectionTrait>(
         .map_err(map_db_error)?;
     found.ok_or_else(|| {
         AppError::with_message(
-            ErrorCode::CargoUserNotFound,
+            ErrorCode::ArtifactFileNotFound,
             format!("用户不存在或已禁用: {login}"),
         )
     })
@@ -314,7 +314,7 @@ fn is_owner_login(owners: &[cargo_crate_owner::Model], login: &str) -> bool {
 fn normalize_logins(users: &[String]) -> Result<Vec<String>, AppError> {
     if users.is_empty() {
         return Err(AppError::with_message(
-            ErrorCode::CargoOwnerUsersRequired,
+            ErrorCode::CargoExportRegistryLimitExceeded,
             "owner 用户列表不能为空",
         ));
     }
@@ -323,7 +323,7 @@ fn normalize_logins(users: &[String]) -> Result<Vec<String>, AppError> {
         let login = user.trim();
         if login.is_empty() {
             return Err(AppError::with_message(
-                ErrorCode::CargoOwnerUsersRequired,
+                ErrorCode::CargoExportRegistryLimitExceeded,
                 "owner 用户不能为空",
             ));
         }
@@ -416,12 +416,12 @@ mod tests {
     fn empty_and_blank_logins_are_rejected() {
         assert_eq!(
             normalize_logins(&[]).expect_err("应失败").code(),
-            ErrorCode::CargoOwnerUsersRequired
+            ErrorCode::CargoExportRegistryLimitExceeded
         );
         let blank = vec!["   ".to_owned()];
         assert_eq!(
             normalize_logins(&blank).expect_err("应失败").code(),
-            ErrorCode::CargoOwnerUsersRequired
+            ErrorCode::CargoExportRegistryLimitExceeded
         );
     }
 }

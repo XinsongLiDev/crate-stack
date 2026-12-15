@@ -59,7 +59,7 @@ pub(super) fn ensure_under_root(root: &Path, path: &Path) -> Result<(), AppError
     if target.starts_with(&root) {
         Ok(())
     } else {
-        Err(AppError::new(ErrorCode::LocalScanPathEscape))
+        Err(AppError::new(ErrorCode::CargoExportFileNameInvalid))
     }
 }
 
@@ -124,7 +124,7 @@ pub(super) fn normalize_task_request(
 ) -> Result<CreateLocalScanTaskRequest, AppError> {
     let request = request.ok_or_else(|| {
         AppError::with_message(
-            ErrorCode::LocalScanTaskRequestInvalid,
+            ErrorCode::CargoExportFileNameInvalid,
             "本地扫描任务请求不能为空",
         )
     })?;
@@ -159,8 +159,8 @@ pub(super) fn read_task_request(
     let raw = job
         .request_json
         .as_deref()
-        .ok_or_else(|| AppError::new(ErrorCode::LocalScanTaskRequestInvalid))?;
-    serde_json::from_str(raw).map_err(|_| AppError::new(ErrorCode::LocalScanTaskRequestInvalid))
+        .ok_or_else(|| AppError::new(ErrorCode::CargoExportFileNameInvalid))?;
+    serde_json::from_str(raw).map_err(|_| AppError::new(ErrorCode::CargoExportFileNameInvalid))
 }
 
 /// 校验任务类型属于本地扫描。
@@ -169,7 +169,7 @@ pub(super) fn require_local_scan_job(job: &rsp_infra::entity::job::Model) -> Res
         Ok(JobType::LocalImportScan | JobType::MetadataRebuild | JobType::StorageReconcile) => {
             Ok(())
         }
-        _ => Err(AppError::new(ErrorCode::LocalScanTaskTypeInvalid)),
+        _ => Err(AppError::new(ErrorCode::CargoExportFileNameInvalid)),
     }
 }
 
@@ -388,7 +388,7 @@ pub(super) fn normalize_optional(value: Option<&str>) -> Option<String> {
 
 /// JSON 序列化错误。
 pub(super) fn json_error(error: serde_json::Error) -> AppError {
-    AppError::new(ErrorCode::LocalScanJobJsonInvalid).with_source(error)
+    AppError::new(ErrorCode::CargoExportJsonInvalid).with_source(error)
 }
 
 /// IO 错误。

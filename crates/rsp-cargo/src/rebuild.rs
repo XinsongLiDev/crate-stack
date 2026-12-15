@@ -681,7 +681,7 @@ fn write_physical_index(
                 let line = to_index_line(row)?;
                 let encoded = serde_json::to_string(&line).map_err(|error| {
                     AppError::with_message(
-                        ErrorCode::CrateIndexJsonInvalid,
+                        ErrorCode::CargoExportJsonInvalid,
                         "Cargo index 无法序列化",
                     )
                     .with_source(error)

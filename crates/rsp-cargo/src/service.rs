@@ -64,6 +64,20 @@ impl ProxyIndexProvider for NoProxyIndex {
     }
 }
 
+/// 计算发布年龄治理策略的稳定短摘要（SHA-256 前 16 个十六进制字符）。
+///
+/// `ReleaseAgeFilter` 的字段私有，这里使用其 `Debug` 输出作为规范化输入：
+/// 字段顺序固定、豁免集合是 `BTreeSet`，同一策略的摘要在进程重启后保持一致。
+fn governance_fingerprint(filter: &ReleaseAgeFilter) -> String {
+    use sha2::{Digest, Sha256};
+
+    let mut hasher = Sha256::new();
+    hasher.update(b"cargo-index-governance-v1:");
+    hasher.update(format!("{filter:?}").as_bytes());
+    let digest = hex::encode(hasher.finalize());
+    digest[..16].to_owned()
+}
+
 /// sparse index 服务。
 #[derive(Debug)]
 pub struct CargoIndexService<P: ProxyIndexProvider> {
@@ -71,17 +85,22 @@ pub struct CargoIndexService<P: ProxyIndexProvider> {
     provider: P,
     proxy_index_enabled: bool,
     release_age_filter: ReleaseAgeFilter,
+    /// 发布年龄治理策略的稳定短摘要，参与索引缓存键。
+    governance_fingerprint: String,
     cache: Mutex<IndexCache>,
 }
 
 impl<P: ProxyIndexProvider> CargoIndexService<P> {
     /// 构造服务。
     pub fn new(db: DatabaseConnection, provider: P) -> Self {
+        let release_age_filter = ReleaseAgeFilter::default();
+        let governance_fingerprint = governance_fingerprint(&release_age_filter);
         Self {
             db,
             provider,
             proxy_index_enabled: true,
-            release_age_filter: ReleaseAgeFilter::default(),
+            release_age_filter,
+            governance_fingerprint,
             cache: Mutex::new(IndexCache::default()),
         }
     }
@@ -102,8 +121,11 @@ impl<P: ProxyIndexProvider> CargoIndexService<P> {
     }
 
     /// 设置发布年龄过滤策略。
+    ///
+    /// 同时重算治理指纹：指纹参与索引缓存键，策略变更后旧缓存自然不再命中。
     #[must_use]
     pub fn with_release_age_filter(mut self, filter: ReleaseAgeFilter) -> Self {
+        self.governance_fingerprint = governance_fingerprint(&filter);
         self.release_age_filter = filter;
         self
     }
@@ -122,7 +144,7 @@ impl<P: ProxyIndexProvider> CargoIndexService<P> {
         let registry = crate::registry::normalize_registry_code(registry_code)?;
         let crate_name = CargoIndexPath::crate_name_from_path(index_path)?;
         let normalized_path = CargoIndexPath::to_index_path(&crate_name);
-        let cache_key = format!("{registry}:{normalized_path}");
+        let cache_key = self.cache_key(&registry, &normalized_path);
         let now = Utc::now();
 
         if let Some(snapshot) = self.cached(&cache_key, now) {
@@ -146,15 +168,24 @@ impl<P: ProxyIndexProvider> CargoIndexService<P> {
         Ok(snapshot)
     }
 
+    /// 索引缓存键：`{registry}:{治理指纹}:{index_path}`。
+    ///
+    /// 治理指纹覆盖影响索引输出的发布年龄策略（启用开关、最小年龄、豁免
+    /// crate 列表）；策略变更后旧键自然不再命中。许可证过滤只在发布入口生效，
+    /// 不参与索引输出，因此不进入指纹。
+    fn cache_key(&self, registry: &str, index_path: &str) -> String {
+        format!("{registry}:{}:{index_path}", self.governance_fingerprint)
+    }
+
     /// 使指定 crate 在该 registry 的索引缓存失效。
     ///
-    /// 只删除对应的 `{registry}:{index_path}` 条目，避免批量发布时连累
-    /// 其他 crate 的缓存。crate 名经 `CargoIndexPath` 规范化，因此大小写
+    /// 只删除对应的 `{registry}:{治理指纹}:{index_path}` 条目，避免批量发布时
+    /// 连累其他 crate 的缓存。crate 名经 `CargoIndexPath` 规范化，因此大小写
     /// 不同的发布请求也会命中同一缓存键。
     pub fn invalidate_crate(&self, registry_code: &str, crate_name: &str) {
         let registry = registry_code.to_ascii_lowercase();
         let index_path = CargoIndexPath::to_index_path(crate_name);
-        let key = format!("{registry}:{index_path}");
+        let key = self.cache_key(&registry, &index_path);
         let mut cache = self
             .cache
             .lock()
@@ -379,7 +410,7 @@ pub fn build_snapshot_with(
 
     if merged.is_empty() {
         return Err(AppError::with_message(
-            ErrorCode::CrateIndexNotFound,
+            ErrorCode::ArtifactFileNotFound,
             "crate index 不存在",
         ));
     }
@@ -392,7 +423,7 @@ pub fn build_snapshot_with(
     for line in &lines {
         let json = serde_json::to_string(line).map_err(|_| {
             AppError::with_message(
-                ErrorCode::CrateIndexJsonInvalid,
+                ErrorCode::CargoExportJsonInvalid,
                 "Cargo index JSON 无法序列化",
             )
         })?;
@@ -453,28 +484,78 @@ mod tests {
         // 缓存读写不访问数据库，可用 Disconnected 连接构造服务。
         let service = CargoIndexService::new(DatabaseConnection::default(), NoProxyIndex);
         let written = Utc::now();
-        service.store("hosted:de/mo/demo".to_owned(), snapshot("line"));
+        let key = service.cache_key("hosted", "de/mo/demo");
+        service.store(key.clone(), snapshot("line"));
 
         let later = written + chrono::Duration::seconds(1);
-        let hit = service
-            .cached("hosted:de/mo/demo", later)
-            .expect("写入后应命中");
+        let hit = service.cached(&key, later).expect("写入后应命中");
         assert_eq!(hit.body, "line");
         assert_eq!(hit.generated_at, later, "命中应刷新生成时间");
         assert_eq!(service.cache.lock().map(|c| c.bytes).unwrap_or(0), 4);
     }
 
     #[test]
+    fn cache_key_tracks_release_age_governance_fingerprint() {
+        let config =
+            |enabled: bool, minutes: u64, exempt: &[&str]| rsp_config::CargoGovernanceConfig {
+                release_age_enabled: enabled,
+                release_age_min_minutes: minutes,
+                release_age_exempt_crates: exempt.iter().map(|name| (*name).to_owned()).collect(),
+                ..Default::default()
+            };
+        let disabled = CargoIndexService::new(DatabaseConnection::default(), NoProxyIndex)
+            .with_release_age_filter(ReleaseAgeFilter::from_config(&config(false, 1440, &[])));
+        let default_key = disabled.cache_key("hosted", "de/mo/demo");
+        assert_eq!(
+            default_key,
+            CargoIndexService::new(DatabaseConnection::default(), NoProxyIndex)
+                .with_release_age_filter(ReleaseAgeFilter::from_config(&config(false, 1440, &[])))
+                .cache_key("hosted", "de/mo/demo"),
+            "同一策略必须得到稳定摘要"
+        );
+        assert!(default_key.starts_with("hosted:"));
+        assert!(default_key.ends_with(":de/mo/demo"));
+
+        let enabled = CargoIndexService::new(DatabaseConnection::default(), NoProxyIndex)
+            .with_release_age_filter(ReleaseAgeFilter::from_config(&config(true, 1440, &[])));
+        let exempt = CargoIndexService::new(DatabaseConnection::default(), NoProxyIndex)
+            .with_release_age_filter(ReleaseAgeFilter::from_config(&config(
+                true,
+                1440,
+                &["demo"],
+            )));
+        let minutes = CargoIndexService::new(DatabaseConnection::default(), NoProxyIndex)
+            .with_release_age_filter(ReleaseAgeFilter::from_config(&config(true, 60, &[])));
+        assert_ne!(
+            default_key,
+            enabled.cache_key("hosted", "de/mo/demo"),
+            "启用开关变化必须更换缓存键"
+        );
+        assert_ne!(
+            enabled.cache_key("hosted", "de/mo/demo"),
+            exempt.cache_key("hosted", "de/mo/demo"),
+            "豁免列表变化必须更换缓存键"
+        );
+        assert_ne!(
+            enabled.cache_key("hosted", "de/mo/demo"),
+            minutes.cache_key("hosted", "de/mo/demo"),
+            "最小年龄变化必须更换缓存键"
+        );
+    }
+
+    #[test]
     fn invalidate_crate_only_drops_target_entry() {
         let service = CargoIndexService::new(DatabaseConnection::default(), NoProxyIndex);
-        service.store("hosted:al/ph/alpha".to_owned(), snapshot("alpha"));
-        service.store("hosted:be/ta/beta".to_owned(), snapshot("beta"));
+        let alpha = service.cache_key("hosted", "al/ph/alpha");
+        let beta = service.cache_key("hosted", "be/ta/beta");
+        service.store(alpha.clone(), snapshot("alpha"));
+        service.store(beta.clone(), snapshot("beta"));
 
         service.invalidate_crate("hosted", "alpha");
 
         let now = Utc::now();
-        assert!(service.cached("hosted:al/ph/alpha", now).is_none());
-        assert!(service.cached("hosted:be/ta/beta", now).is_some());
+        assert!(service.cached(&alpha, now).is_none());
+        assert!(service.cached(&beta, now).is_some());
     }
 
     #[test]

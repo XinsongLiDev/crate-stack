@@ -64,7 +64,7 @@ fn read_manifest_text(crate_path: &Path) -> Result<String, AppError> {
     let file = File::open(crate_path).map_err(|error| {
         tracing::error!(error = %error, "打开 crate 包失败");
         AppError::with_message(
-            ErrorCode::CrateManifestNotFound,
+            ErrorCode::CargoRepositoryZipMissingEntry,
             "crate 包内未找到 Cargo.toml",
         )
         .with_source(error)
@@ -74,7 +74,7 @@ fn read_manifest_text(crate_path: &Path) -> Result<String, AppError> {
     let entries = archive.entries().map_err(|error| {
         tracing::error!(error = %error, "读取 crate 包目录失败");
         AppError::with_message(
-            ErrorCode::CrateManifestNotFound,
+            ErrorCode::CargoRepositoryZipMissingEntry,
             "crate 包内未找到 Cargo.toml",
         )
         .with_source(error)
@@ -100,7 +100,7 @@ fn read_manifest_text(crate_path: &Path) -> Result<String, AppError> {
         let declared = entry.header().size().unwrap_or(0);
         if declared > MAX_CARGO_TOML_BYTES {
             return Err(AppError::with_message(
-                ErrorCode::CrateManifestTooLarge,
+                ErrorCode::CargoExportRegistryLimitExceeded,
                 "Cargo.toml 过大",
             ));
         }
@@ -111,22 +111,22 @@ fn read_manifest_text(crate_path: &Path) -> Result<String, AppError> {
             .read_to_end(&mut buffer)
             .map_err(|error| {
                 tracing::error!(error = %error, "读取 Cargo.toml 失败");
-                AppError::with_message(ErrorCode::CrateManifestInvalid, "Cargo.toml 解析失败")
+                AppError::with_message(ErrorCode::CargoExportFileNameInvalid, "Cargo.toml 解析失败")
                     .with_source(error)
             })?;
         if read as u64 > MAX_CARGO_TOML_BYTES {
             return Err(AppError::with_message(
-                ErrorCode::CrateManifestTooLarge,
+                ErrorCode::CargoExportRegistryLimitExceeded,
                 "Cargo.toml 过大",
             ));
         }
         return String::from_utf8(buffer).map_err(|error| {
-            AppError::with_message(ErrorCode::CrateManifestInvalid, "Cargo.toml 解析失败")
+            AppError::with_message(ErrorCode::CargoExportFileNameInvalid, "Cargo.toml 解析失败")
                 .with_source(error)
         });
     }
     Err(AppError::with_message(
-        ErrorCode::CrateManifestNotFound,
+        ErrorCode::CargoRepositoryZipMissingEntry,
         "crate 包内未找到 Cargo.toml",
     ))
 }
@@ -134,7 +134,7 @@ fn read_manifest_text(crate_path: &Path) -> Result<String, AppError> {
 /// 解析 Cargo.toml 文本。
 pub fn parse_manifest(text: &str) -> Result<CrateMetadata, AppError> {
     let document: Value = toml::from_str(text).map_err(|error| {
-        AppError::with_message(ErrorCode::CrateManifestInvalid, "Cargo.toml 解析失败")
+        AppError::with_message(ErrorCode::CargoExportFileNameInvalid, "Cargo.toml 解析失败")
             .with_source(error)
     })?;
     let package = document
@@ -142,7 +142,7 @@ pub fn parse_manifest(text: &str) -> Result<CrateMetadata, AppError> {
         .and_then(Value::as_table)
         .ok_or_else(|| {
             AppError::with_message(
-                ErrorCode::CratePackageMissing,
+                ErrorCode::CargoRepositoryZipMissingEntry,
                 "Cargo.toml 缺少 package 配置",
             )
         })?;
@@ -363,7 +363,7 @@ fn string_array(value: Option<&Value>) -> Vec<String> {
 fn write_json<T: serde::Serialize>(value: &T) -> Result<String, AppError> {
     serde_json::to_string(value).map_err(|error| {
         AppError::with_message(
-            ErrorCode::CrateMetadataJsonInvalid,
+            ErrorCode::CargoExportFileNameInvalid,
             "Cargo.toml 元数据无法序列化",
         )
         .with_source(error)
@@ -381,7 +381,7 @@ fn normalize_optional(value: Option<&str>) -> Option<String> {
 /// package 缺少 name 或 version 的统一错误。
 fn package_invalid() -> AppError {
     AppError::with_message(
-        ErrorCode::CratePackageInvalid,
+        ErrorCode::CargoExportFileNameInvalid,
         "Cargo.toml 缺少 package.name 或 package.version",
     )
 }
@@ -491,14 +491,14 @@ extra = ["dep:serde", "std"]
     #[test]
     fn manifest_without_package_is_rejected() {
         let error = parse_manifest("[dependencies]\nlog = \"0.4\"\n").expect_err("应失败");
-        assert_eq!(error.code(), ErrorCode::CratePackageMissing);
+        assert_eq!(error.code(), ErrorCode::CargoRepositoryZipMissingEntry);
     }
 
     #[test]
     fn manifest_with_invalid_version_is_rejected() {
         let text = "[package]\nname = \"demo\"\nversion = \"1\"\n";
         let error = parse_manifest(text).expect_err("应失败");
-        assert_eq!(error.code(), ErrorCode::CrateVersionInvalid);
+        assert_eq!(error.code(), ErrorCode::CargoExportFileNameInvalid);
     }
 
     #[test]

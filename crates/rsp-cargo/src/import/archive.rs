@@ -20,38 +20,35 @@ pub(super) fn read_export_set_manifest(
     let bytes = std::fs::read(path).map_err(io_error)?;
     if bytes.len() > MAX_MANIFEST_BYTES {
         return Err(AppError::with_message(
-            ErrorCode::CargoRepositoryV2FormatInvalid,
+            ErrorCode::CargoExportFileNameInvalid,
             "集合清单超过允许的大小",
         ));
     }
     let value: serde_json::Value = serde_json::from_slice(&bytes).map_err(|_| {
         AppError::with_message(
-            ErrorCode::CargoRepositoryV2FormatInvalid,
+            ErrorCode::CargoExportFileNameInvalid,
             "集合清单内容无法解析",
         )
     })?;
     if value.get("format").and_then(|item| item.as_str()) != Some(EXPORT_SET_FORMAT) {
         return Err(AppError::with_message(
-            ErrorCode::CargoRepositoryV2FormatInvalid,
+            ErrorCode::CargoExportFileNameInvalid,
             format!("集合清单格式必须为 {EXPORT_SET_FORMAT}"),
         ));
     }
     let manifest: CargoRepositoryExportSetManifest =
         serde_json::from_value(value).map_err(|_| {
-            AppError::with_message(
-                ErrorCode::CargoRepositoryV2FormatInvalid,
-                "集合清单字段不完整",
-            )
+            AppError::with_message(ErrorCode::CargoExportFileNameInvalid, "集合清单字段不完整")
         })?;
     if manifest.version != EXPORT_SET_VERSION {
         return Err(AppError::with_message(
-            ErrorCode::CargoRepositoryV2FormatInvalid,
+            ErrorCode::CargoExportFileNameInvalid,
             format!("集合清单版本必须为 {EXPORT_SET_VERSION}"),
         ));
     }
     if manifest.repositories.is_empty() {
         return Err(AppError::with_message(
-            ErrorCode::CargoRepositoryV2FormatInvalid,
+            ErrorCode::CargoExportFileNameInvalid,
             "集合清单至少需要一个仓库条目",
         ));
     }
@@ -69,7 +66,7 @@ pub(super) fn read_export_set_manifest(
             || !is_sha256(&entry.sha256)
         {
             return Err(AppError::with_message(
-                ErrorCode::CargoRepositoryV2FormatInvalid,
+                ErrorCode::CargoExportFileNameInvalid,
                 format!("集合清单第 {index} 个仓库条目不合法"),
             ));
         }
@@ -85,7 +82,7 @@ pub(super) fn pair_set_bundles(
 ) -> Result<Vec<(CargoRepositoryExportSetEntry, PathBuf)>, AppError> {
     if manifest.repositories.len() != bundles.len() {
         return Err(AppError::with_message(
-            ErrorCode::CargoRepositoryMultivolumeInvalid,
+            ErrorCode::CargoExportFileNameInvalid,
             format!(
                 "zip 数量与集合清单不一致：清单 {} 个，上传 {} 个",
                 manifest.repositories.len(),
@@ -106,18 +103,18 @@ pub(super) fn pair_set_bundles(
             .or_else(|| remaining.iter().position(Option::is_some))
             .ok_or_else(|| {
                 AppError::with_message(
-                    ErrorCode::CargoRepositoryMultivolumeVolumeMissing,
+                    ErrorCode::CargoRepositoryZipMissingEntry,
                     format!("集合包缺少 {} 的 zip 文件", entry.registry_code),
                 )
             })?;
         let path = remaining[position]
             .take()
-            .ok_or_else(|| AppError::new(ErrorCode::CargoRepositoryMultivolumeVolumeMissing))?
+            .ok_or_else(|| AppError::new(ErrorCode::CargoRepositoryZipMissingEntry))?
             .1;
         let (size_bytes, sha256) = file_digest(&path)?;
         if size_bytes != entry.size_bytes || !sha256.eq_ignore_ascii_case(&entry.sha256) {
             return Err(AppError::with_message(
-                ErrorCode::CargoRepositoryZipSha256Mismatch,
+                ErrorCode::CargoExportFileNameInvalid,
                 format!(
                     "{} 的 zip 与集合清单记录的字节数或摘要不一致",
                     entry.registry_code
@@ -132,42 +129,37 @@ pub(super) fn pair_set_bundles(
 pub(super) fn read_multi_volume_manifest(path: &Path) -> Result<ScannedMultiVolume, AppError> {
     let bytes = std::fs::read(path).map_err(io_error)?;
     if bytes.len() > MAX_MANIFEST_BYTES {
-        return Err(AppError::new(ErrorCode::CargoRepositoryMultivolumeInvalid));
+        return Err(AppError::new(ErrorCode::CargoExportFileNameInvalid));
     }
     let value: serde_json::Value = serde_json::from_slice(&bytes).map_err(|_| {
         AppError::with_message(
-            ErrorCode::CargoRepositoryMultivolumeInvalid,
+            ErrorCode::CargoExportFileNameInvalid,
             "多卷清单内容无法解析",
         )
     })?;
     let format = value.get("format").and_then(|item| item.as_str());
     if format != Some(MULTIVOLUME_FORMAT) {
         return Err(AppError::with_message(
-            ErrorCode::CargoRepositoryMultivolumeFormatInvalid,
+            ErrorCode::CargoExportFileNameInvalid,
             format!("多卷清单格式必须为 {MULTIVOLUME_FORMAT}"),
         ));
     }
     let manifest: CargoRepositoryMultiVolumeManifest =
         serde_json::from_value(value).map_err(|_| {
-            AppError::with_message(
-                ErrorCode::CargoRepositoryMultivolumeInvalid,
-                "多卷清单字段不完整",
-            )
+            AppError::with_message(ErrorCode::CargoExportFileNameInvalid, "多卷清单字段不完整")
         })?;
     if manifest.version != MULTIVOLUME_VERSION {
         return Err(AppError::with_message(
-            ErrorCode::CargoRepositoryMultivolumeFormatInvalid,
+            ErrorCode::CargoExportFileNameInvalid,
             format!("多卷清单版本必须为 {MULTIVOLUME_VERSION}"),
         ));
     }
     if manifest.volumes.is_empty() {
-        return Err(AppError::new(
-            ErrorCode::CargoRepositoryMultivolumeVolumeMissing,
-        ));
+        return Err(AppError::new(ErrorCode::CargoRepositoryZipMissingEntry));
     }
     if manifest.total_volumes != i32::try_from(manifest.volumes.len()).unwrap_or(i32::MAX) {
         return Err(AppError::with_message(
-            ErrorCode::CargoRepositoryMultivolumeInvalid,
+            ErrorCode::CargoExportFileNameInvalid,
             "多卷清单 total_volumes 与 volumes 数量不一致",
         ));
     }
@@ -181,7 +173,7 @@ pub(super) fn read_multi_volume_manifest(path: &Path) -> Result<ScannedMultiVolu
             || !is_sha256(&volume.sha256)
         {
             return Err(AppError::with_message(
-                ErrorCode::CargoRepositoryMultivolumeInvalid,
+                ErrorCode::CargoExportFileNameInvalid,
                 format!("第 {expected_index} 卷的清单条目不合法"),
             ));
         }
@@ -202,7 +194,7 @@ pub(super) fn verify_volume_file(
     let (size_bytes, sha256) = file_digest(path)?;
     if size_bytes != expected.size_bytes || !sha256.eq_ignore_ascii_case(&expected.sha256) {
         return Err(AppError::with_message(
-            ErrorCode::CargoRepositoryMultivolumeVolumeMismatch,
+            ErrorCode::CargoExportFileNameInvalid,
             format!("第 {index} 卷与清单记录的字节数或摘要不一致"),
         ));
     }
@@ -225,7 +217,7 @@ pub(super) fn open_bundle_reader(path: &Path) -> Result<BufReader<File>, AppErro
 pub(super) fn read_bundle<R: Read + Seek>(reader: R) -> Result<ParsedBundle, AppError> {
     let mut archive = ZipArchive::new(reader).map_err(zip_error)?;
     if archive.is_empty() {
-        return Err(AppError::new(ErrorCode::CargoRepositoryZipEmpty));
+        return Err(AppError::new(ErrorCode::CargoExportRegistryLimitExceeded));
     }
     let manifest = read_manifest(&mut archive)?;
     let checksums = read_checksums(&mut archive)?;
@@ -260,7 +252,7 @@ pub(super) fn read_manifest<R: Read + Seek>(
     let path = file.name().map_err(zip_error)?.into_owned();
     if file.is_dir() || path != MANIFEST_ENTRY {
         return Err(AppError::with_message(
-            ErrorCode::CargoRepositoryZipManifestFirstRequired,
+            ErrorCode::CargoExportRegistryLimitExceeded,
             "Cargo v2 仓库 zip 必须把 manifest.json 放在第一个条目",
         ));
     }
@@ -270,24 +262,24 @@ pub(super) fn read_manifest<R: Read + Seek>(
         .read_to_end(&mut buffer)
         .map_err(io_error)?;
     if buffer.len() > MAX_MANIFEST_BYTES {
-        return Err(AppError::new(ErrorCode::CargoRepositoryZipManifestTooLarge));
+        return Err(AppError::new(ErrorCode::CargoExportRegistryLimitExceeded));
     }
     if buffer.is_empty() {
         return Err(AppError::with_message(
-            ErrorCode::CargoRepositoryZipManifestInvalid,
+            ErrorCode::CargoExportFileNameInvalid,
             "Cargo 仓库 zip manifest 内容为空",
         ));
     }
     let manifest: CargoRepositoryBundleManifest =
         serde_json::from_slice(&buffer).map_err(|error| {
             AppError::with_message(
-                ErrorCode::CargoRepositoryZipManifestInvalid,
+                ErrorCode::CargoExportFileNameInvalid,
                 "Cargo 仓库 zip manifest 内容无法解析",
             )
             .with_source(error)
         })?;
     if manifest.format != CARGO_REPOSITORY_V2_FORMAT {
-        return Err(AppError::new(ErrorCode::CargoRepositoryV2FormatInvalid));
+        return Err(AppError::new(ErrorCode::CargoExportFileNameInvalid));
     }
     Ok(manifest)
 }
@@ -297,27 +289,22 @@ pub(super) fn read_checksums<R: Read + Seek>(
     archive: &mut ZipArchive<R>,
 ) -> Result<BTreeMap<String, String>, AppError> {
     if archive.len() < 2 {
-        return Err(AppError::new(
-            ErrorCode::CargoRepositoryZipChecksumsRequired,
-        ));
+        return Err(AppError::new(ErrorCode::CargoExportRegistryLimitExceeded));
     }
     let file = archive.by_index(1).map_err(zip_error)?;
     let path = file.name().map_err(zip_error)?.into_owned();
     if file.is_dir() || path != CHECKSUMS_ENTRY {
-        return Err(AppError::new(
-            ErrorCode::CargoRepositoryZipChecksumsRequired,
-        ));
+        return Err(AppError::new(ErrorCode::CargoExportRegistryLimitExceeded));
     }
     let mut buffer = Vec::new();
     file.take(MAX_CHECKSUMS_BYTES as u64 + 1)
         .read_to_end(&mut buffer)
         .map_err(io_error)?;
     if buffer.len() > MAX_CHECKSUMS_BYTES {
-        return Err(AppError::new(ErrorCode::CargoRepositoryZipChecksumsInvalid));
+        return Err(AppError::new(ErrorCode::CargoExportFileNameInvalid));
     }
-    let text = String::from_utf8(buffer).map_err(|error| {
-        AppError::new(ErrorCode::CargoRepositoryZipChecksumsInvalid).with_source(error)
-    })?;
+    let text = String::from_utf8(buffer)
+        .map_err(|error| AppError::new(ErrorCode::CargoExportFileNameInvalid).with_source(error))?;
     parse_checksums(&text)
 }
 
@@ -371,25 +358,25 @@ pub(super) fn validate_manifest_crates(
             && is_sha256(&item.sha256);
         if !complete {
             return Err(AppError::with_message(
-                ErrorCode::CargoRepositoryZipManifestInvalid,
+                ErrorCode::CargoExportFileNameInvalid,
                 "Cargo 仓库 zip manifest crate 条目不完整",
             ));
         }
         validate_safe_zip_entry_path(&item.path)?;
         let file_name = safe_filename(Some(item.file_name.as_str()));
         if !file_name.ends_with(".crate") {
-            return Err(AppError::new(ErrorCode::CrateFileSuffixInvalid));
+            return Err(AppError::new(ErrorCode::CargoExportFileNameInvalid));
         }
         let expected = expected_bundle_path(&item.name, &item.version, &file_name);
         if expected != item.path {
             return Err(AppError::with_message(
-                ErrorCode::CargoRepositoryZipManifestInvalid,
+                ErrorCode::CargoExportFileNameInvalid,
                 "Cargo 仓库 zip manifest crate 路径与名称、版本或文件名不一致",
             ));
         }
         if map.insert(item.path.clone(), item.clone()).is_some() {
             return Err(AppError::with_message(
-                ErrorCode::CargoRepositoryZipDuplicateEntry,
+                ErrorCode::CargoOwnerLast,
                 "Cargo 仓库 zip manifest 存在重复 crate 路径",
             ));
         }
@@ -434,7 +421,7 @@ pub(super) fn extract_crates<R: Read + Seek>(
     for entry in &parsed.entries {
         if entry.path == MANIFEST_ENTRY || entry.path == CHECKSUMS_ENTRY {
             let error = AppError::with_message(
-                ErrorCode::CargoRepositoryZipDuplicateEntry,
+                ErrorCode::CargoOwnerLast,
                 "Cargo 仓库 zip 存在重复的清单或校验和条目",
             );
             if strict {
@@ -445,7 +432,7 @@ pub(super) fn extract_crates<R: Read + Seek>(
         }
         let Some(declared) = parsed.crates_by_path.get(&entry.path) else {
             let error = AppError::with_message(
-                ErrorCode::CargoRepositoryZipUnexpectedEntry,
+                ErrorCode::CargoExportFileNameInvalid,
                 format!("Cargo 仓库 zip 存在未声明的条目: {}", entry.path),
             );
             if strict {
@@ -456,9 +443,7 @@ pub(super) fn extract_crates<R: Read + Seek>(
         };
         if !entry.stored {
             if strict {
-                return Err(AppError::new(
-                    ErrorCode::CargoRepositoryZipCompressionInvalid,
-                ));
+                return Err(AppError::new(ErrorCode::CargoExportFileNameInvalid));
             }
             push_skipped(
                 skipped,
@@ -470,7 +455,7 @@ pub(super) fn extract_crates<R: Read + Seek>(
         }
         if !seen.insert(entry.path.clone()) {
             let error = AppError::with_message(
-                ErrorCode::CargoRepositoryZipDuplicateEntry,
+                ErrorCode::CargoOwnerLast,
                 format!("Cargo 仓库 zip 存在重复 crate 条目: {}", entry.path),
             );
             if strict {
@@ -483,7 +468,7 @@ pub(super) fn extract_crates<R: Read + Seek>(
             Some(checksum) if checksum.eq_ignore_ascii_case(&declared.sha256) => {}
             Some(_) => {
                 let error = AppError::with_message(
-                    ErrorCode::CargoRepositoryZipChecksumsMismatch,
+                    ErrorCode::CargoExportFileNameInvalid,
                     format!(
                         "checksums.sha256 与 manifest SHA-256 不一致: {}",
                         entry.path
@@ -497,7 +482,7 @@ pub(super) fn extract_crates<R: Read + Seek>(
             }
             None => {
                 let error = AppError::with_message(
-                    ErrorCode::CargoRepositoryZipChecksumsMismatch,
+                    ErrorCode::CargoExportFileNameInvalid,
                     format!("checksums.sha256 缺少 manifest 条目: {}", entry.path),
                 );
                 if strict {
@@ -553,7 +538,7 @@ pub(super) fn extract_crates<R: Read + Seek>(
             || metadata.version != declared.version
         {
             remove_quietly(storage, &relative_path);
-            let error = AppError::new(ErrorCode::CargoRepositoryZipMetadataMismatch);
+            let error = AppError::new(ErrorCode::CargoExportFileNameInvalid);
             if strict {
                 return Err(error);
             }

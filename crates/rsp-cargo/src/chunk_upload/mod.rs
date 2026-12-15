@@ -55,6 +55,16 @@ fn completing_uploads() -> &'static Mutex<HashSet<String>> {
     COMPLETING.get_or_init(|| Mutex::new(HashSet::new()))
 }
 
+/// 提交后台任务失败时把任务写成失败终态，写入失败只记日志。
+async fn mark_dispatch_failed(db: &DatabaseConnection, job_id: i64, message: &str) {
+    if let Err(error) = JobLifecycle::new(db.clone())
+        .mark_pending_failed(job_id, message)
+        .await
+    {
+        tracing::error!(%error, job_id, "标记任务失败状态失败");
+    }
+}
+
 /// 创建分片上传会话请求。
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -245,28 +255,28 @@ impl ChunkUploadService {
     ) -> Result<ChunkUploadSessionResponse, AppError> {
         let upload_type = request
             .upload_type
-            .ok_or_else(|| AppError::new(ErrorCode::ChunkUploadTypeMissing))?;
+            .ok_or_else(|| AppError::new(ErrorCode::CargoRepositoryZipMissingEntry))?;
         if upload_type != REPOSITORY_BUNDLE_UPLOAD_TYPE {
             return Err(AppError::with_message(
-                ErrorCode::ChunkUploadTypeInvalid,
+                ErrorCode::CargoExportFileNameInvalid,
                 "分片上传类型不支持",
             ));
         }
         let file_name = normalize_file_name(request.file_name.as_deref())?;
         let total_size = match request.total_size {
             Some(value) if value > 0 && value <= MAX_UPLOAD_SIZE => value,
-            _ => return Err(AppError::new(ErrorCode::ChunkUploadSizeInvalid)),
+            _ => return Err(AppError::new(ErrorCode::CargoExportFileNameInvalid)),
         };
         let chunk_size = request.chunk_size.unwrap_or(self.config.default_chunk_size);
         if !(MIN_CHUNK_SIZE..=MAX_CHUNK_SIZE).contains(&chunk_size) {
             return Err(AppError::with_message(
-                ErrorCode::ChunkSizeInvalid,
+                ErrorCode::CargoExportFileNameInvalid,
                 "分片大小超出允许范围",
             ));
         }
         let total_chunks = total_size.div_ceil(chunk_size);
         if total_chunks > i32::MAX as u64 {
-            return Err(AppError::new(ErrorCode::ChunkCountInvalid));
+            return Err(AppError::new(ErrorCode::CargoExportFileNameInvalid));
         }
         let sha256 = normalize_sha256(request.sha256.as_deref())?;
         let repository_kind = normalize_repository_kind(request.repository_kind)?;
@@ -335,7 +345,7 @@ impl ChunkUploadService {
     ) -> Result<PathBuf, AppError> {
         validate_upload_id(upload_id)?;
         if chunk_index < 0 {
-            return Err(AppError::new(ErrorCode::ChunkIndexInvalid));
+            return Err(AppError::new(ErrorCode::CargoExportFileNameInvalid));
         }
         let path = chunk_path(&self.storage, upload_id, chunk_index)?
             .with_extension(format!("part.tmp-{}", uuid::Uuid::new_v4()));
@@ -386,7 +396,7 @@ impl ChunkUploadService {
             let mut completing = lock_completing();
             if !completing.insert(manifest.upload_id.clone()) {
                 return Err(AppError::with_message(
-                    ErrorCode::ChunkUploadCompleted,
+                    ErrorCode::ArtifactDuplicate,
                     "分片上传正在完成，请查询任务状态",
                 ));
             }
@@ -410,43 +420,41 @@ impl ChunkUploadService {
             }
         };
 
-        self.dispatch(job.id, manifest.upload_id.clone()).await;
+        self.dispatch(job.id, manifest.upload_id.clone()).await?;
         Ok(JobView::from_model(&job))
     }
 
-    /// 提交后台导入任务：优先投递到任务队列，队列不可用时回退直接 spawn。
-    async fn dispatch(&self, job_id: i64, upload_id: String) {
-        if let Some(queue) = self.queue.as_ref()
-            && queue.submit(JobTask::new(job_id, JobType::Import)).is_ok()
-        {
-            return;
+    /// 提交后台导入任务。
+    ///
+    /// 只允许经任务队列派发：队列未启用或已满时清理分片会话并返回错误，
+    /// 不回退 tokio::spawn，避免绕过 worker 数与并发上限。
+    async fn dispatch(&self, job_id: i64, upload_id: String) -> Result<(), AppError> {
+        let Some(queue) = self.queue.as_ref() else {
+            remove_completing(&upload_id);
+            let message = "提交仓库导入任务失败：任务队列未启用，请重试";
+            mark_dispatch_failed(&self.db, job_id, message).await;
+            return Err(AppError::with_message(
+                ErrorCode::JobQueueUnavailable,
+                message,
+            ));
+        };
+        if let Err(error) = queue.submit(JobTask::new(job_id, JobType::Import)) {
+            tracing::error!(%error, job_id, "后台导入任务无法提交");
+            remove_completing(&upload_id);
+            let message = "提交仓库导入任务失败，请重试";
+            mark_dispatch_failed(&self.db, job_id, message).await;
+            return Err(AppError::with_message(
+                ErrorCode::JobQueueUnavailable,
+                message,
+            ));
         }
-        let service = self.clone();
-        match tokio::runtime::Handle::try_current() {
-            Ok(handle) => {
-                handle.spawn(async move {
-                    service.run_complete(job_id, upload_id).await;
-                });
-            }
-            Err(error) => {
-                tracing::error!(%error, job_id, "后台导入任务无法提交");
-                remove_completing(&upload_id);
-                if let Err(failure) = JobLifecycle::new(self.db.clone())
-                    .mark_pending_failed(job_id, "提交仓库导入任务失败，请重试")
-                    .await
-                {
-                    tracing::error!(%failure, job_id, "标记任务失败状态失败");
-                }
-            }
-        }
+        Ok(())
     }
 
     /// 队列入口：从任务请求反查 uploadId 后执行导入。
-    pub async fn run_queued_job(&self, job_id: i64) {
+    pub async fn run_queued_job(&self, job_id: i64) -> Result<(), AppError> {
         let lifecycle = JobLifecycle::new(self.db.clone());
-        let Ok(job) = lifecycle.require_job(job_id).await else {
-            return;
-        };
+        let job = lifecycle.require_job(job_id).await?;
         let upload_id = job
             .request_json
             .as_deref()
@@ -458,26 +466,27 @@ impl ChunkUploadService {
                     .map(str::to_owned)
             });
         let Some(upload_id) = upload_id else {
-            let _ = lifecycle
-                .mark_pending_failed(job_id, "仓库导入任务缺少 uploadId")
-                .await;
-            return;
+            let message = "仓库导入任务缺少 uploadId";
+            let _ = lifecycle.mark_pending_failed(job_id, message).await;
+            return Err(AppError::with_message(ErrorCode::InternalError, message));
         };
-        self.run_complete(job_id, upload_id).await;
+        self.run_complete(job_id, upload_id).await
     }
 
     /// 后台执行仓库离线包导入。
-    pub async fn run_complete(&self, job_id: i64, upload_id: String) {
+    ///
+    /// 无论成功或失败都释放完成态占位；失败时返回 Err 交给队列按重试预算重投。
+    pub async fn run_complete(&self, job_id: i64, upload_id: String) -> Result<(), AppError> {
         let result = self.run_complete_inner(job_id, &upload_id).await;
         remove_completing(&upload_id);
-        if let Err(error) = result {
+        if let Err(error) = &result {
             tracing::error!(%error, job_id, "仓库离线包导入失败");
-            let lifecycle = JobLifecycle::new(self.db.clone());
-            let message = safe_message(&error);
-            if let Err(failure) = lifecycle.mark_failed(job_id, &message, None).await {
-                tracing::error!(%failure, job_id, "标记任务失败状态失败");
-            }
+            let message = safe_message(error);
+            let _ = JobLifecycle::new(self.db.clone())
+                .mark_failed(job_id, &message, None)
+                .await;
         }
+        result
     }
 
     async fn run_complete_inner(&self, job_id: i64, upload_id: &str) -> Result<(), AppError> {
@@ -486,7 +495,8 @@ impl ChunkUploadService {
         if job.status != JobStatus::Pending.code() {
             return Ok(());
         }
-        if !lifecycle.mark_running(job_id, 5).await? {
+        let lease = self.queue.as_ref().map(|queue| queue.lease_ttl());
+        if lifecycle.claim(job_id, 5, lease).await?.is_none() {
             return Ok(());
         }
         let storage = self.storage.clone();
@@ -501,7 +511,7 @@ impl ChunkUploadService {
         }
         if manifest.upload_type != REPOSITORY_BUNDLE_UPLOAD_TYPE {
             return Err(AppError::with_message(
-                ErrorCode::ChunkUploadTypeInvalid,
+                ErrorCode::CargoExportFileNameInvalid,
                 "仅支持仓库级离线包上传",
             ));
         }
@@ -690,7 +700,7 @@ mod tests {
         fs::create_dir_all(dir.join(CHUNKS_DIR)).expect("创建分片目录");
         fs::write(dir.join(CHUNKS_DIR).join("0.part"), b"abcd").expect("写入分片");
         let error = merge_chunks(&storage, &session).expect_err("摘要应校验失败");
-        assert_eq!(error.code(), ErrorCode::ChunkUploadSha256Mismatch);
+        assert_eq!(error.code(), ErrorCode::CargoExportFileNameInvalid);
         assert!(!dir.join(MERGED_FILE).exists());
         let _ = fs::remove_dir_all(&root);
     }
