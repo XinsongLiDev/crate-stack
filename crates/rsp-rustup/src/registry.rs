@@ -8,9 +8,10 @@ use rsp_common::{AppError, ErrorCode};
 use rsp_infra::db::with_row_lock;
 use rsp_infra::entity::{artifact, rustup_package_file, rustup_snapshot};
 use rsp_infra::storage::{LocalStorage, StoredObject};
+use rsp_infra::transaction_write;
 use sea_orm::{
-    ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, Set,
-    TransactionError, TransactionTrait,
+    ActiveModelTrait, ColumnTrait, ConnectionTrait, DatabaseConnection, EntityTrait, QueryFilter,
+    Set, TransactionError,
 };
 
 /// artifact 类型：rustup 文件。
@@ -66,17 +67,29 @@ impl RustupArtifactRegistryService {
         file_name: &str,
         stored: &StoredObject,
     ) -> Result<(), AppError> {
+        self.register_artifact_on(
+            &self.db,
+            source,
+            package_name,
+            package_version,
+            file_name,
+            stored,
+        )
+        .await
+    }
+
+    /// 在指定连接或事务上登记 rustup 制品，按 (kind, sha256) 幂等写入。
+    pub async fn register_artifact_on<C: ConnectionTrait>(
+        &self,
+        db: &C,
+        source: i32,
+        package_name: Option<&str>,
+        package_version: Option<&str>,
+        file_name: &str,
+        stored: &StoredObject,
+    ) -> Result<(), AppError> {
         let sha256 = stored.sha256.trim().to_ascii_lowercase();
         if sha256.is_empty() {
-            return Ok(());
-        }
-        let existing = artifact::Entity::find()
-            .filter(artifact::Column::Kind.eq(ARTIFACT_KIND_RUSTUP_FILE))
-            .filter(artifact::Column::Sha256.eq(sha256.as_str()))
-            .one(&self.db)
-            .await
-            .map_err(map_db_error)?;
-        if existing.is_some() {
             return Ok(());
         }
         let now = Utc::now().fixed_offset();
@@ -94,7 +107,11 @@ impl RustupArtifactRegistryService {
             updated_at: Set(now),
             ..Default::default()
         };
-        model.insert(&self.db).await.map_err(map_db_error)?;
+        artifact::Entity::insert(model)
+            .on_conflict_do_nothing_on([artifact::Column::Kind, artifact::Column::Sha256])
+            .exec(db)
+            .await
+            .map_err(map_db_error)?;
         Ok(())
     }
 
@@ -200,8 +217,7 @@ impl RustupArtifactRegistryService {
     /// 重算快照统计，并按失败数决定快照状态。
     pub async fn refresh_snapshot_counters(&self, snapshot_id: i64) -> Result<(), AppError> {
         let backend = self.db.get_database_backend();
-        let db = self.db.clone();
-        db.transaction(move |txn| {
+        transaction_write(&self.db, move |txn| {
             Box::pin(async move {
                 let snapshot =
                     with_row_lock(rustup_snapshot::Entity::find_by_id(snapshot_id), backend)

@@ -278,88 +278,91 @@ impl RustupSyncTaskService {
             FILE_STATUS_DOWNLOADED
         };
         let proxy_id = proxy.as_ref().and_then(|(id, _)| *id);
-        let result = rustup_sync_task_file::Entity::update_many()
-            .col_expr(rustup_sync_task_file::Column::Status, Expr::value(status))
-            .col_expr(
-                rustup_sync_task_file::Column::DownloadedBytes,
-                Expr::value(stored.size as i64),
-            )
-            .col_expr(
-                rustup_sync_task_file::Column::LastProxyRepositoryId,
-                Expr::value(proxy_id),
-            )
-            .col_expr(
-                rustup_sync_task_file::Column::LastError,
-                Expr::value(None::<String>),
-            )
-            .col_expr(
-                rustup_sync_task_file::Column::UpdatedAt,
-                Expr::value(Utc::now().fixed_offset()),
-            )
-            .filter(rustup_sync_task_file::Column::Id.eq(file.id))
-            .filter(rustup_sync_task_file::Column::RunToken.eq(run_token))
-            .filter(rustup_sync_task_file::Column::Status.eq(FILE_STATUS_RUNNING))
-            .exec(&self.db)
-            .await
-            .map_err(map_db_error)?;
-        if result.rows_affected == 0 {
-            return Ok(());
-        }
+        let db = self.db.clone();
+        let registry = self.registry();
+        let file_id = file.id;
+        let package_file_id = file.rustup_package_file_id;
+        let run_token = run_token.to_owned();
+        let resolved_version = task.resolved_version.clone();
         let storage_path = slash_path(&stored.relative_path);
-        rustup_package_file::Entity::update_many()
-            .col_expr(
-                rustup_package_file::Column::StoragePath,
-                Expr::value(Some(storage_path)),
-            )
-            .col_expr(
-                rustup_package_file::Column::SizeBytes,
-                Expr::value(stored.size as i64),
-            )
-            .col_expr(
-                rustup_package_file::Column::Status,
-                Expr::value(PACKAGE_FILE_STATUS_DOWNLOADED),
-            )
-            .col_expr(
-                rustup_package_file::Column::ErrorMessage,
-                Expr::value(None::<String>),
-            )
-            .col_expr(
-                rustup_package_file::Column::UpdatedAt,
-                Expr::value(Utc::now().fixed_offset()),
-            )
-            .filter(rustup_package_file::Column::Id.eq(file.rustup_package_file_id))
-            .filter(rustup_package_file::Column::Sha256.is_null())
-            .exec(&self.db)
-            .await
-            .map_err(map_db_error)?;
-        rustup_package_file::Entity::update_many()
-            .col_expr(
-                rustup_package_file::Column::Sha256,
-                Expr::value(Some(stored.sha256.clone())),
-            )
-            .filter(rustup_package_file::Column::Id.eq(file.rustup_package_file_id))
-            .filter(rustup_package_file::Column::Sha256.is_null())
-            .exec(&self.db)
-            .await
-            .map_err(map_db_error)?;
-        let package_file = rustup_package_file::Entity::find_by_id(file.rustup_package_file_id)
-            .one(&self.db)
-            .await
-            .map_err(map_db_error)?;
-        if let (Some(package_file), Some(version)) =
-            (package_file, task.resolved_version.as_deref())
-        {
-            self.registry()
-                .register_artifact(
-                    ARTIFACT_SOURCE_SYNC,
-                    Some(package_file.package_name.as_str()),
-                    Some(version),
-                    package_file.file_name.as_str(),
-                    &stored,
-                )
-                .await?;
-        }
-        Ok(())
+        let size_bytes = stored.size as i64;
+        let sha256 = stored.sha256.clone();
+        let now = Utc::now().fixed_offset();
+        transaction_write(&db, move |txn| {
+            Box::pin(async move {
+                let result = rustup_sync_task_file::Entity::update_many()
+                    .col_expr(rustup_sync_task_file::Column::Status, Expr::value(status))
+                    .col_expr(
+                        rustup_sync_task_file::Column::DownloadedBytes,
+                        Expr::value(size_bytes),
+                    )
+                    .col_expr(
+                        rustup_sync_task_file::Column::LastProxyRepositoryId,
+                        Expr::value(proxy_id),
+                    )
+                    .col_expr(
+                        rustup_sync_task_file::Column::LastError,
+                        Expr::value(None::<String>),
+                    )
+                    .col_expr(rustup_sync_task_file::Column::UpdatedAt, Expr::value(now))
+                    .filter(rustup_sync_task_file::Column::Id.eq(file_id))
+                    .filter(rustup_sync_task_file::Column::RunToken.eq(run_token.as_str()))
+                    .filter(rustup_sync_task_file::Column::Status.eq(FILE_STATUS_RUNNING))
+                    .exec(txn)
+                    .await
+                    .map_err(map_db_error)?;
+                if result.rows_affected == 0 {
+                    return Ok(());
+                }
+                rustup_package_file::Entity::update_many()
+                    .col_expr(
+                        rustup_package_file::Column::StoragePath,
+                        Expr::value(Some(storage_path.clone())),
+                    )
+                    .col_expr(
+                        rustup_package_file::Column::SizeBytes,
+                        Expr::value(size_bytes),
+                    )
+                    .col_expr(
+                        rustup_package_file::Column::Status,
+                        Expr::value(PACKAGE_FILE_STATUS_DOWNLOADED),
+                    )
+                    .col_expr(
+                        rustup_package_file::Column::Sha256,
+                        Expr::value(Some(sha256.clone())),
+                    )
+                    .col_expr(
+                        rustup_package_file::Column::ErrorMessage,
+                        Expr::value(None::<String>),
+                    )
+                    .col_expr(rustup_package_file::Column::UpdatedAt, Expr::value(now))
+                    .filter(rustup_package_file::Column::Id.eq(package_file_id))
+                    .exec(txn)
+                    .await
+                    .map_err(map_db_error)?;
+                let package_file = rustup_package_file::Entity::find_by_id(package_file_id)
+                    .one(txn)
+                    .await
+                    .map_err(map_db_error)?;
+                if let (Some(package_file), Some(version)) =
+                    (package_file, resolved_version.as_deref())
+                {
+                    registry
+                        .register_artifact_on(
+                            txn,
+                            ARTIFACT_SOURCE_SYNC,
+                            Some(package_file.package_name.as_str()),
+                            Some(version),
+                            package_file.file_name.as_str(),
+                            &stored,
+                        )
+                        .await?;
+                }
+                Ok(())
+            })
+        })
+        .await
+        .map_err(map_txn_error)
     }
 
     pub(super) async fn fail_file(
