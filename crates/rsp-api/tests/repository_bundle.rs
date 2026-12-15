@@ -292,6 +292,107 @@ async fn empty_import_file_is_rejected() {
     assert_eq!(body["message"], "仓库导入包不能为空");
 }
 
+/// 通用仓库导入/导出前缀使用大请求体上限与专用超时，不能被 axum 默认 2 MiB 截断。
+#[tokio::test]
+async fn generic_repository_bundle_allows_large_payload() {
+    let Some(env) = common::prepare_with(
+        common::EnvOptions::new("跳过仓库级离线包集成测试", "rsp_repo_bundle_it"),
+        |config| {
+            config.server.request_body_limit_bytes = 4 * 1024 * 1024;
+        },
+    )
+    .await
+    else {
+        return;
+    };
+    let server = server(Arc::clone(&env.state));
+    let manifest = "[package]\nname = \"big\"\nversion = \"0.1.0\"\ndescription = \"x\"\n";
+    // 3 MiB 伪随机内容（xorshift），gzip 几乎压不动，保证归档大于 2 MiB。
+    let mut blob = vec![0u8; 3 * 1024 * 1024];
+    let mut state = 0x9e37_79b9_7f4a_7c15u64;
+    for byte in &mut blob {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        *byte = state as u8;
+    }
+    let mut tar_bytes = Vec::new();
+    {
+        let mut builder = tar::Builder::new(&mut tar_bytes);
+        for (path, data) in [
+            ("big-0.1.0/Cargo.toml", manifest.as_bytes()),
+            ("big-0.1.0/src/blob.bin", blob.as_slice()),
+        ] {
+            let mut header = tar::Header::new_gnu();
+            header.set_size(data.len() as u64);
+            header.set_mode(0o644);
+            header.set_cksum();
+            builder
+                .append_data(&mut header, path, data)
+                .expect("写入 tar 失败");
+        }
+        builder.finish().expect("结束 tar 失败");
+    }
+    let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::none());
+    encoder.write_all(&tar_bytes).expect("写入 gzip 失败");
+    let bytes = encoder.finish().expect("结束 gzip 失败");
+    assert!(
+        bytes.len() > 2 * 1024 * 1024,
+        "测试包必须大于 axum 默认 2 MiB 上限"
+    );
+    let relative = "cargo/hosted/big/0.1.0/big-0.1.0.crate".to_owned();
+    let storage = env.state.storage().clone();
+    let path = relative.clone();
+    let stored = tokio::task::spawn_blocking(move || {
+        let mut reader = std::io::Cursor::new(bytes);
+        storage.save(std::path::Path::new(&path), &mut reader)
+    })
+    .await
+    .expect("存储任务失败")
+    .expect("写入 crate 失败");
+    let now = chrono::Utc::now().fixed_offset();
+    crate_version::Entity::insert(crate_version::ActiveModel {
+        registry_code: sea_orm::Set("hosted".to_owned()),
+        crate_name: sea_orm::Set("big".to_owned()),
+        crate_display_name: sea_orm::Set(Some("big".to_owned())),
+        crate_version: sea_orm::Set("0.1.0".to_owned()),
+        semver_key: sea_orm::Set(Some("0.1.0".to_owned())),
+        dependencies_json: sea_orm::Set("[]".to_owned()),
+        features_json: sea_orm::Set("{}".to_owned()),
+        features2_json: sea_orm::Set(None),
+        links: sea_orm::Set(None),
+        rust_version: sea_orm::Set(None),
+        description: sea_orm::Set(None),
+        yanked: sea_orm::Set(false),
+        size_bytes: sea_orm::Set(stored.size as i64),
+        sha256: sea_orm::Set(stored.sha256.clone()),
+        file_name: sea_orm::Set("big-0.1.0.crate".to_owned()),
+        storage_path: sea_orm::Set(relative),
+        source: sea_orm::Set(1),
+        created_at: sea_orm::Set(now),
+        updated_at: sea_orm::Set(now),
+        ..Default::default()
+    })
+    .exec_without_returning(&env.database)
+    .await
+    .expect("插入版本失败");
+    let exported = server.get("/api/repositories/cargo/export").await;
+    exported.assert_status_ok();
+    let bytes = exported.as_bytes().to_vec();
+    assert!(bytes.len() > 2 * 1024 * 1024, "导出包应超过 2 MiB");
+    let form = MultipartForm::new().add_part("file", Part::bytes(bytes).file_name("bundle.zip"));
+    let imported = server
+        .post("/api/repositories/cargo/import?registryCode=largebackup")
+        .multipart(form)
+        .await;
+    imported.assert_status_ok();
+    let body: Value = imported.json();
+    assert_eq!(
+        body["data"]["imported"], 1,
+        "大仓库包应能通过通用导入端点: {body}"
+    );
+}
+
 #[tokio::test]
 async fn unknown_repository_kind_is_rejected() {
     let Some((state, _database, _root)) = prepare().await else {

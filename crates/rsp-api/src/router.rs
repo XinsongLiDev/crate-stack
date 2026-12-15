@@ -30,6 +30,8 @@ const CHUNK_UPLOAD_PREFIX: &str = "/api/chunk-uploads";
 const RUSTUP_UPLOAD_PREFIX: &str = "/api/rustup-repositories";
 /// Cargo 仓库包路径前缀；离线包与多卷包体积可达数百 GiB，单请求耗时远超全局超时。
 const CARGO_REPOSITORY_PREFIX: &str = "/api/cargo-repositories";
+/// 通用仓库包路径前缀；与专用仓库包前缀一样可传 GiB 级离线包。
+const REPOSITORY_PREFIX: &str = "/api/repositories";
 /// 本地扫描路径前缀；导入收件箱、元数据重建与存储对账都可能跨小时。
 const LOCAL_SCAN_PREFIX: &str = "/api/local-scans";
 
@@ -61,6 +63,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
                 CHUNK_UPLOAD_PREFIX,
                 RUSTUP_UPLOAD_PREFIX,
                 CARGO_REPOSITORY_PREFIX,
+                REPOSITORY_PREFIX,
                 LOCAL_SCAN_PREFIX,
             ])
         }),
@@ -105,6 +108,13 @@ pub fn build_routes(state: Arc<AppState>) -> Router {
     if let Some(timeout) = upload_timeout.clone() {
         rustup_repository = rustup_repository.layer(timeout);
     }
+    // 通用仓库接口接受整包上传/导出，与 cargo/rustup 专用前缀同口径放开请求体上限与超时。
+    let mut generic_repository = routes::repository::routes().layer(
+        routes::cargo_repository::body_limit_layer(state.config().server.request_body_limit_bytes),
+    );
+    if let Some(timeout) = upload_timeout.clone() {
+        generic_repository = generic_repository.layer(timeout);
+    }
     let mut chunk_upload =
         routes::chunk_upload::routes().layer(routes::chunk_upload::chunk_body_limit_layer(
             state.config().server.request_body_limit_bytes,
@@ -132,7 +142,7 @@ pub fn build_routes(state: Arc<AppState>) -> Router {
         routes::job::routes(),
         local_scans,
         routes::proxy::routes(),
-        routes::repository::routes(),
+        generic_repository,
         routes::rustup::routes(),
         routes::rustup_cache::routes(),
         routes::rustup_catalog::routes(),
