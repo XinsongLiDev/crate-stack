@@ -222,47 +222,26 @@ fn env(key: &str) -> Option<String> {
         .filter(|value| !value.trim().is_empty())
 }
 
-fn parse_env<T: std::str::FromStr>(key: &str) -> Result<Option<T>, ConfigError> {
-    match env(key) {
-        None => Ok(None),
-        Some(value) => value
-            .trim()
-            .parse::<T>()
-            .map(Some)
-            .map_err(|_| ConfigError::Env {
-                key: key.to_owned(),
-                value,
-            }),
-    }
-}
-
 /// 解析 `用户名:口令:角色` 形式的账号列表，条目间用逗号分隔。
 ///
-/// 用于 `RSP_ADMIN__AUTH__USERS`；口令里不允许出现冒号，避免歧义。
-fn parse_admin_users(value: &str) -> Result<Vec<AdminUserConfig>, ConfigError> {
-    let key = "RSP_ADMIN__AUTH__USERS";
+/// 用于 `RSP_ADMIN__AUTH__USERS`；条目格式非法时返回 `None`，由环境变量
+/// 覆盖逻辑统一报告带键名与原始取值的 `ConfigError::Env`。口令里不允许出现
+/// 冒号，避免歧义。
+fn parse_admin_users(value: &str) -> Option<Vec<AdminUserConfig>> {
     let mut users = Vec::new();
     for entry in split_list(value) {
         let mut parts = entry.splitn(3, ':');
         let (Some(username), Some(password)) = (parts.next(), parts.next()) else {
-            return Err(ConfigError::Env {
-                key: key.to_owned(),
-                value: value.to_owned(),
-            });
+            return None;
         };
-        let Some(role) = parts.next() else {
-            return Err(ConfigError::Env {
-                key: key.to_owned(),
-                value: value.to_owned(),
-            });
-        };
+        let role = parts.next()?;
         users.push(AdminUserConfig {
             username: username.trim().to_owned(),
             password: password.to_owned(),
             role: role.trim().to_owned(),
         });
     }
-    Ok(users)
+    Some(users)
 }
 
 /// 解析逗号分隔的列表，去空白并丢掉空项。

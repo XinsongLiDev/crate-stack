@@ -1,404 +1,239 @@
 //! 环境变量覆盖、归一化与配置校验。
 
 use super::*;
+use crate::{ByteSize, LogTimezone};
 
+/// 环境变量覆盖描述宏：按 (环境变量名, 目标字段路径, 解析函数, 赋值目标字段)
+/// 逐条登记，取值、空白判空、解析与赋值统一由 apply_env_value 完成。
+macro_rules! env_overrides {
+    ($config:ident : $( $key:literal => $path:literal, $parse:expr, $($field:ident).+ ; )* ) => {
+        $(
+            apply_env_value(
+                $config,
+                $key,
+                $path,
+                $parse,
+                |target, value| {
+                    target.$($field).+ = value;
+                },
+            )?;
+        )*
+    };
+}
+
+/// 统一处理单条环境变量覆盖：取环境变量 → 空白判空 → 解析 → 赋值。
+///
+/// 未设置的变量与仅空白值的变量都按未设置处理；解析失败返回 ConfigError::Env，
+/// 错误中带有完整环境变量名与原始取值。field_path 是描述表中的目标字段路径元信息。
+fn apply_env_value<T>(
+    config: &mut Config,
+    key: &'static str,
+    _field_path: &'static str,
+    parse: fn(&str) -> Option<T>,
+    assign: impl FnOnce(&mut Config, T),
+) -> Result<(), ConfigError> {
+    let Ok(raw) = std::env::var(key) else {
+        return Ok(());
+    };
+    if raw.trim().is_empty() {
+        return Ok(());
+    }
+    let Some(value) = parse(&raw) else {
+        return Err(ConfigError::Env {
+            key: key.to_owned(),
+            value: raw,
+        });
+    };
+    assign(config, value);
+    Ok(())
+}
+
+/// 按 FromStr 解析去空白后的文本，供数字、布尔、字节数与日志时区复用。
+fn parse_from_str<T>(value: &str) -> Option<T>
+where
+    T: std::str::FromStr,
+{
+    value.trim().parse::<T>().ok()
+}
+
+/// 按 FromStr 解析后包装为 Some，用于可选数值字段。
+fn parse_some_from_str<T>(value: &str) -> Option<Option<T>>
+where
+    T: std::str::FromStr,
+{
+    value.trim().parse::<T>().ok().map(Some)
+}
+
+/// 原样保留字符串取值（仅用于已判空的环境变量文本）。
+fn parse_raw(value: &str) -> Option<String> {
+    Some(value.to_owned())
+}
+
+/// 把非空文本包装为 Some，用于可选字符串字段。
+fn parse_some_raw(value: &str) -> Option<Option<String>> {
+    Some(Some(value.to_owned()))
+}
+
+/// 解析路径字段。
+fn parse_path(value: &str) -> Option<std::path::PathBuf> {
+    Some(value.into())
+}
+
+/// 解析逗号分隔列表，去空白并丢弃空项。
+fn parse_csv_list(value: &str) -> Option<Vec<String>> {
+    Some(split_list(value))
+}
+
+/// 解析日志格式枚举。
+fn parse_log_format(value: &str) -> Option<LogFormat> {
+    LogFormat::parse(value)
+}
+
+/// 解析部署模式枚举。
+fn parse_deployment_mode(value: &str) -> Option<DeploymentMode> {
+    DeploymentMode::parse(value)
+}
+
+/// 解析许可证未知策略枚举。
+fn parse_license_unknown_policy(value: &str) -> Option<LicenseUnknownPolicy> {
+    LicenseUnknownPolicy::parse(value)
+}
+
+/// 解析可选的客户端分发前缀：去空白后为空返回 None，否则保留去空白后的文本。
+fn parse_trimmed_optional(value: &str) -> Option<Option<String>> {
+    let trimmed = value.trim();
+    Some((!trimmed.is_empty()).then(|| trimmed.to_owned()))
+}
+
+/// 环境变量覆盖描述表：环境变量名 → 目标字段路径 → 解析函数 → 赋值目标字段。
 pub(super) fn apply_env(config: &mut Config) -> Result<(), ConfigError> {
-    if let Some(value) = env("RSP_SERVER__HOST") {
-        config.server.host = value;
-    }
-    if let Some(value) = parse_env::<u16>("RSP_SERVER__PORT")? {
-        config.server.port = value;
-    }
-    if let Some(value) = env("RSP_SERVER__PUBLIC_BASE_URL") {
-        config.server.public_base_url = Some(value);
-    }
-    if let Some(value) = parse_env::<u64>("RSP_SERVER__REQUEST_BODY_LIMIT_BYTES")? {
-        config.server.request_body_limit_bytes = value;
-    }
-    if let Some(value) = parse_env::<u64>("RSP_SERVER__REQUEST_TIMEOUT_MS")? {
-        config.server.request_timeout_ms = value;
-    }
-    if let Some(value) = parse_env::<bool>("RSP_SERVER__EMBED_WEB")? {
-        config.server.embed_web = value;
-    }
-    if let Some(value) = env("RSP_SERVER__CORS__ALLOWED_ORIGINS") {
-        config.server.cors.allowed_origins = value
-            .split(',')
-            .map(str::trim)
-            .filter(|origin| !origin.is_empty())
-            .map(str::to_owned)
-            .collect();
-    }
-    if let Some(value) = parse_env::<usize>("RSP_SEARCH__CACHE_MAX_ENTRIES")? {
-        config.search.cache_max_entries = value;
-    }
-    if let Some(value) = parse_env::<u64>("RSP_METRICS__SAMPLE_INTERVAL_MS")? {
-        config.metrics.sample_interval_ms = value;
-    }
-    if let Some(value) = parse_env::<bool>("RSP_LOGGING__FILE_ENABLED")? {
-        config.logging.file_enabled = value;
-    }
-    if let Some(value) = parse_env::<bool>("RSP_LOGGING__CONSOLE_ENABLED")? {
-        config.logging.console_enabled = value;
-    }
-    if let Some(value) = env("RSP_LOGGING__FORMAT") {
-        config.logging.format = LogFormat::parse(&value).ok_or_else(|| ConfigError::Env {
-            key: "RSP_LOGGING__FORMAT".to_owned(),
-            value,
-        })?;
-    }
-    if let Some(value) = env("RSP_LOGGING__TIMEZONE") {
-        config.logging.timezone = value.parse().map_err(|_| ConfigError::Env {
-            key: "RSP_LOGGING__TIMEZONE".to_owned(),
-            value,
-        })?;
-    }
-    if let Some(value) = env("RSP_LOGGING__DIRECTORY") {
-        config.logging.directory = value.into();
-    }
-    if let Some(value) = env("RSP_LOGGING__MAX_FILE_SIZE") {
-        config.logging.max_file_size = value.parse().map_err(|_| ConfigError::Env {
-            key: "RSP_LOGGING__MAX_FILE_SIZE".to_owned(),
-            value,
-        })?;
-    }
-    if let Some(value) = parse_env::<u64>("RSP_LOGGING__ARCHIVE_AFTER_DAYS")? {
-        config.logging.archive_after_days = value;
-    }
-    if let Some(value) = env("RSP_LOGGING__MAX_TOTAL_SIZE") {
-        config.logging.max_total_size = value.parse().map_err(|_| ConfigError::Env {
-            key: "RSP_LOGGING__MAX_TOTAL_SIZE".to_owned(),
-            value,
-        })?;
-    }
-    if let Some(value) = parse_env::<u64>("RSP_LOGGING__CLEANUP_INTERVAL_MS")? {
-        config.logging.cleanup_interval_ms = value;
-    }
-    if let Some(value) = env("RSP_DATABASE__URL") {
-        config.database.url = value;
-    }
-    if let Some(value) = env("RSP_DATABASE__USERNAME") {
-        config.database.username = Some(value);
-    }
-    if let Some(value) = env("RSP_DATABASE__PASSWORD") {
-        config.database.password = Some(value);
-    }
-    if let Some(value) = parse_env::<u32>("RSP_DATABASE__MAX_CONNECTIONS")? {
-        config.database.max_connections = value;
-    }
-    if let Some(value) = parse_env::<u32>("RSP_DATABASE__MIN_CONNECTIONS")? {
-        config.database.min_connections = value;
-    }
-    if let Some(value) = parse_env::<u64>("RSP_DATABASE__ACQUIRE_TIMEOUT_MS")? {
-        config.database.acquire_timeout_ms = value;
-    }
-    if let Some(value) = env("RSP_STORAGE__ROOT") {
-        config.storage.root = value.into();
-    }
-    if let Some(value) = parse_env::<u64>("RSP_STORAGE__USAGE_CACHE_TTL_MS")? {
-        config.storage.usage_cache_ttl_ms = value;
-    }
-    if let Some(value) = env("RSP_DEPLOYMENT__MODE") {
-        config.deployment.mode = DeploymentMode::parse(&value).ok_or_else(|| ConfigError::Env {
-            key: "RSP_DEPLOYMENT__MODE".to_owned(),
-            value,
-        })?;
-    }
-    if let Some(value) = parse_env::<bool>("RSP_DEPLOYMENT__OFFLINE_LOCK")? {
-        config.deployment.offline_lock = value;
-    }
-    if let Some(value) = env("RSP_ADMIN__AUTH__USERNAME") {
-        config.admin.auth.username = value;
-    }
-    if let Some(value) = env("RSP_ADMIN__AUTH__PASSWORD") {
-        config.admin.auth.password = value;
-    }
-    if let Some(value) = env("RSP_ADMIN__AUTH__USERS") {
-        config.admin.auth.users = parse_admin_users(&value)?;
-    }
-    if let Some(value) = parse_env::<bool>("RSP_CARGO__AUTH__ENABLED")? {
-        config.cargo.auth.enabled = value;
-    }
-    if let Some(value) = env("RSP_CARGO__AUTH__LOGIN_URL") {
-        config.cargo.auth.login_url = value;
-    }
-    if let Some(value) = parse_env::<bool>("RSP_CARGO__MERGE__PROXY_INDEX_ENABLED")? {
-        config.cargo.merge.proxy_index_enabled = value;
-    }
-    if let Some(value) = parse_env::<bool>("RSP_CARGO__GOVERNANCE__RELEASE_AGE_ENABLED")? {
-        config.cargo.governance.release_age_enabled = value;
-    }
-    if let Some(value) = parse_env::<u64>("RSP_CARGO__GOVERNANCE__RELEASE_AGE_MIN_MINUTES")? {
-        config.cargo.governance.release_age_min_minutes = value;
-    }
-    if let Some(value) = env("RSP_CARGO__GOVERNANCE__RELEASE_AGE_EXEMPT_CRATES") {
-        config.cargo.governance.release_age_exempt_crates = split_list(&value);
-    }
-    if let Some(value) = parse_env::<bool>("RSP_CARGO__GOVERNANCE__LICENSE_FILTER_ENABLED")? {
-        config.cargo.governance.license_filter_enabled = value;
-    }
-    if let Some(value) = env("RSP_CARGO__GOVERNANCE__LICENSE_ALLOWED") {
-        config.cargo.governance.license_allowed = split_list(&value);
-    }
-    if let Some(value) = env("RSP_CARGO__GOVERNANCE__LICENSE_UNKNOWN_POLICY") {
-        config.cargo.governance.license_unknown_policy = LicenseUnknownPolicy::parse(&value)
-            .ok_or_else(|| ConfigError::Env {
-                key: "RSP_CARGO__GOVERNANCE__LICENSE_UNKNOWN_POLICY".to_owned(),
-                value,
-            })?;
-    }
-    if let Some(value) = env("RSP_CARGO__GOVERNANCE__LICENSE_EXEMPT_CRATES") {
-        config.cargo.governance.license_exempt_crates = split_list(&value);
-    }
-    if let Some(value) = parse_env::<bool>("RSP_WEBHOOK__ENABLED")? {
-        config.webhook.enabled = value;
-    }
-    if let Some(value) = parse_env::<u64>("RSP_WEBHOOK__DISPATCH_DELAY_MS")? {
-        config.webhook.dispatch_delay_ms = value;
-    }
-    if let Some(value) = parse_env::<u64>("RSP_WEBHOOK__TIMEOUT_MS")? {
-        config.webhook.timeout_ms = value;
-    }
-    if let Some(value) = parse_env::<u32>("RSP_WEBHOOK__MAX_ATTEMPTS")? {
-        config.webhook.max_attempts = value;
-    }
-    if let Some(value) = parse_env::<u64>("RSP_WEBHOOK__RETRY_BACKOFF_MS")? {
-        config.webhook.retry_backoff_ms = value;
-    }
-    if let Some(value) = parse_env::<bool>("RSP_SERVER__FORWARD_HEADERS")? {
-        config.server.forward_headers = value;
-    }
-    if let Some(value) = parse_env::<u64>("RSP_SERVER__SHUTDOWN_TIMEOUT_MS")? {
-        config.server.shutdown_timeout_ms = value;
-    }
-    if let Some(value) = parse_env::<bool>("RSP_DEPLOYMENT__DIRECT_UPLOAD_ENABLED")? {
-        config.deployment.direct_upload_enabled = value;
-    }
-    if let Some(value) = parse_env::<bool>("RSP_DEPLOYMENT__ONLINE_RUSTUP_ENABLED")? {
-        config.deployment.online_rustup_enabled = value;
-    }
-    if let Some(value) = parse_env::<bool>("RSP_DEPLOYMENT__CARGO_PROXY_FETCH_ENABLED")? {
-        config.deployment.cargo_proxy_fetch_enabled = value;
-    }
-    if let Some(value) = parse_env::<bool>("RSP_DEPLOYMENT__NETWORK_PROBE_ENABLED")? {
-        config.deployment.network_probe_enabled = value;
-    }
-    if let Some(value) = parse_env::<u64>("RSP_DEPLOYMENT__PROBE_TIMEOUT_MS")? {
-        config.deployment.probe_timeout_ms = value;
-    }
-    if let Some(value) = parse_env::<u64>("RSP_DEPLOYMENT__PROBE_CACHE_TTL_MS")? {
-        config.deployment.probe_cache_ttl_ms = value;
-    }
-    if let Some(value) = parse_env::<bool>("RSP_ADMIN__AUTH__ENABLED")? {
-        config.admin.auth.enabled = value;
-    }
-    if let Some(value) = env("RSP_ADMIN__AUTH__COOKIE_NAME") {
-        config.admin.auth.cookie_name = value;
-    }
-    if let Some(value) = parse_env::<u64>("RSP_ADMIN__AUTH__SESSION_TTL_MS")? {
-        config.admin.auth.session_ttl_ms = value;
-    }
-    if let Some(value) = parse_env::<bool>("RSP_ADMIN__AUTH__COOKIE_SECURE")? {
-        config.admin.auth.cookie_secure = value;
-    }
-    if let Some(value) = parse_env::<bool>("RSP_ADMIN__AUTH__VERBOSE_ERROR")? {
-        config.admin.auth.verbose_error = value;
-    }
-    if let Some(value) = parse_env::<bool>("RSP_CARGO__IMPORT__ALLOW_PARTIAL")? {
-        config.cargo.import.allow_partial = value;
-    }
-    if let Some(value) = parse_env::<u32>("RSP_CARGO__IMPORT__BATCH_SIZE")? {
-        config.cargo.import.batch_size = value;
-    }
-    if let Some(value) = parse_env::<u64>("RSP_CARGO__MERGE__PROXY_INDEX_MAX_BYTES")? {
-        config.cargo.merge.proxy_index_max_bytes = value;
-    }
-    if let Some(value) = parse_env::<u32>("RSP_PROXY__CONCURRENCY__MAX")? {
-        config.proxy.concurrency.max = value;
-    }
-    if let Some(value) = parse_env::<u32>("RSP_PROXY__CONCURRENCY__CARGO")? {
-        config.proxy.concurrency.cargo = Some(value);
-    }
-    if let Some(value) = parse_env::<u32>("RSP_PROXY__CONCURRENCY__RUSTUP")? {
-        config.proxy.concurrency.rustup = Some(value);
-    }
-    if let Some(value) = env("RSP_PROXY__CARGO__UPSTREAM_INDEX") {
-        config.proxy.cargo.upstream_index = Some(value);
-    }
-    if let Some(value) = env("RSP_PROXY__CARGO__UPSTREAM_CRATES") {
-        config.proxy.cargo.upstream_crates = Some(value);
-    }
-    if let Some(value) = env("RSP_PROXY__RUSTUP__DIST_SERVER") {
-        config.proxy.rustup.dist_server = Some(value);
-    }
-    if let Some(value) = env("RSP_PROXY__RUSTUP__UPDATE_ROOT") {
-        config.proxy.rustup.update_root = Some(value);
-    }
-    if let Some(value) = parse_env::<u64>("RSP_PROXY__CACHE__CARGO_INDEX_TTL_MS")? {
-        config.proxy.cache.cargo_index_ttl_ms = value;
-    }
-    if let Some(value) = parse_env::<u64>("RSP_PROXY__CACHE__CARGO_INDEX_STALE_TTL_MS")? {
-        config.proxy.cache.cargo_index_stale_ttl_ms = value;
-    }
-    if let Some(value) = parse_env::<u64>("RSP_PROXY__CACHE__RUSTUP_MANIFEST_TTL_MS")? {
-        config.proxy.cache.rustup_manifest_ttl_ms = value;
-    }
-    if let Some(value) = parse_env::<u64>("RSP_PROXY__CACHE__RUSTUP_MANIFEST_STALE_TTL_MS")? {
-        config.proxy.cache.rustup_manifest_stale_ttl_ms = value;
-    }
-    if let Some(value) = parse_env::<u64>("RSP_PROXY__CACHE__RUSTUP_UPDATE_TTL_MS")? {
-        config.proxy.cache.rustup_update_ttl_ms = value;
-    }
-    if let Some(value) = parse_env::<u64>("RSP_PROXY__CACHE__RUSTUP_UPDATE_STALE_TTL_MS")? {
-        config.proxy.cache.rustup_update_stale_ttl_ms = value;
-    }
-    if let Some(value) = parse_env::<u64>("RSP_PROXY__CACHE__GENERIC_TTL_MS")? {
-        config.proxy.cache.generic_ttl_ms = value;
-    }
-    if let Some(value) = parse_env::<u64>("RSP_PROXY__CACHE__GENERIC_STALE_TTL_MS")? {
-        config.proxy.cache.generic_stale_ttl_ms = value;
-    }
-    if let Some(value) = parse_env::<u64>("RSP_PROXY__CACHE__CLEANUP_DELAY_MS")? {
-        config.proxy.cache.cleanup_delay_ms = value;
-    }
-    if let Some(value) = parse_env::<u64>("RSP_PROXY__CACHE__ORPHAN_RETENTION_MS")? {
-        config.proxy.cache.orphan_retention_ms = value;
-    }
-    if let Some(value) = parse_env::<u64>("RSP_PROXY__CACHE__TMP_RETENTION_MS")? {
-        config.proxy.cache.tmp_retention_ms = value;
-    }
-    if let Some(value) = parse_env::<u64>("RSP_PROXY__CACHE__MAX_TOTAL_BYTES")? {
-        config.proxy.cache.max_total_bytes = value;
-    }
-    if let Some(value) = parse_env::<u8>("RSP_PROXY__CACHE__EVICTION_TARGET_PERCENT")? {
-        config.proxy.cache.eviction_target_percent = value;
-    }
-    if let Some(value) = parse_env::<u64>("RSP_PROXY__CACHE__MAX_TEXT_BYTES")? {
-        config.proxy.cache.max_text_bytes = value;
-    }
-    if let Some(value) = parse_env::<u64>("RSP_PROXY__CACHE__LAST_ACCESS_UPDATE_INTERVAL_MS")? {
-        config.proxy.cache.last_access_update_interval_ms = value;
-    }
-    if let Some(value) = parse_env::<bool>("RSP_PROXY__CACHE__STALE_WHILE_REVALIDATE")? {
-        config.proxy.cache.stale_while_revalidate = value;
-    }
-    if let Some(value) = parse_env::<u32>("RSP_PROXY__CACHE__SWR_MAX_CONCURRENCY")? {
-        config.proxy.cache.swr_max_concurrency = value;
-    }
-    if let Some(value) = parse_env::<u32>("RSP_PROXY__CACHE__SWR_QUEUE_CAPACITY")? {
-        config.proxy.cache.swr_queue_capacity = value;
-    }
-    if let Some(value) = parse_env::<u64>("RSP_CHUNK_UPLOAD__SESSION_TTL_MS")? {
-        config.chunk_upload.session_ttl_ms = value;
-    }
-    if let Some(value) = parse_env::<u64>("RSP_CHUNK_UPLOAD__CLEANUP_DELAY_MS")? {
-        config.chunk_upload.cleanup_delay_ms = value;
-    }
-    if let Some(value) = parse_env::<u64>("RSP_CHUNK_UPLOAD__DEFAULT_CHUNK_SIZE")? {
-        config.chunk_upload.default_chunk_size = value;
-    }
-    if let Some(value) = parse_env::<u64>("RSP_CHUNK_UPLOAD__REQUEST_TIMEOUT_MS")? {
-        config.chunk_upload.request_timeout_ms = value;
-    }
-    if let Some(value) = parse_env::<u64>("RSP_EXPORT_RETENTION__TTL_MS")? {
-        config.export_retention.ttl_ms = value;
-    }
-    if let Some(value) = parse_env::<u64>("RSP_EXPORT_RETENTION__CLEANUP_DELAY_MS")? {
-        config.export_retention.cleanup_delay_ms = value;
-    }
-    if let Some(value) = parse_env::<i64>("RSP_EXPORT_RETENTION__MAX_TOTAL_BYTES")? {
-        config.export_retention.max_total_bytes = value;
-    }
-    if let Some(value) = parse_env::<i64>("RSP_EXPORT_CAPACITY__MIN_FREE_BYTES")? {
-        config.export_capacity.min_free_bytes = value;
-    }
-    if let Some(value) = parse_env::<f64>("RSP_EXPORT_CAPACITY__SAFETY_FACTOR")? {
-        config.export_capacity.safety_factor = value;
-    }
-    if let Some(value) = parse_env::<u32>("RSP_EXPORT_CAPACITY__MAX_CONCURRENT_JOBS")? {
-        config.export_capacity.max_concurrent_jobs = value;
-    }
-    if let Some(value) = parse_env::<u64>("RSP_IMPORT_STAGING__TTL_MS")? {
-        config.import_staging.ttl_ms = value;
-    }
-    if let Some(value) = parse_env::<u64>("RSP_IMPORT_STAGING__CLEANUP_DELAY_MS")? {
-        config.import_staging.cleanup_delay_ms = value;
-    }
-    if let Some(value) = parse_env::<bool>("RSP_IMPORT_CAPACITY__ENABLED")? {
-        config.import_capacity.enabled = value;
-    }
-    if let Some(value) = parse_env::<i64>("RSP_IMPORT_CAPACITY__MIN_FREE_BYTES")? {
-        config.import_capacity.min_free_bytes = value;
-    }
-    if let Some(value) = parse_env::<f64>("RSP_IMPORT_CAPACITY__SAFETY_FACTOR")? {
-        config.import_capacity.safety_factor = value;
-    }
-    if let Some(value) = parse_env::<bool>("RSP_JOB_QUEUE__ENABLED")? {
-        config.job_queue.enabled = value;
-    }
-    if let Some(value) = parse_env::<usize>("RSP_JOB_QUEUE__WORKER_COUNT")? {
-        config.job_queue.worker_count = value;
-    }
-    if let Some(value) = parse_env::<usize>("RSP_JOB_QUEUE__QUEUE_CAPACITY")? {
-        config.job_queue.queue_capacity = value;
-    }
-    if let Some(value) = parse_env::<u32>("RSP_JOB_QUEUE__RETRY_COUNT")? {
-        config.job_queue.retry_count = value;
-    }
-    if let Some(value) = parse_env::<u64>("RSP_JOB_QUEUE__RETRY_BACKOFF_MS")? {
-        config.job_queue.retry_backoff_ms = value;
-    }
-    if let Some(value) = parse_env::<bool>("RSP_JOB_QUEUE__RECOVER_PENDING_ON_STARTUP")? {
-        config.job_queue.recover_pending_on_startup = value;
-    }
-    if let Some(value) = parse_env::<u64>("RSP_JOB_QUEUE__RECOVER_LOOKBACK_MS")? {
-        config.job_queue.recover_lookback_ms = value;
-    }
-    if let Some(value) = parse_env::<bool>("RSP_LOCAL_SCAN__ENABLED")? {
-        config.local_scan.enabled = value;
-    }
-    if let Some(value) = env("RSP_LOCAL_SCAN__IMPORT_INBOX_ROOT") {
-        config.local_scan.import_inbox_root = value;
-    }
-    if let Some(value) = parse_env::<u64>("RSP_LOCAL_SCAN__FIXED_DELAY_MS")? {
-        config.local_scan.fixed_delay_ms = value;
-    }
-    if let Some(value) = parse_env::<u64>("RSP_LOCAL_SCAN__STABLE_QUIET_PERIOD_MS")? {
-        config.local_scan.stable_quiet_period_ms = value;
-    }
-    if let Some(value) = parse_env::<i64>("RSP_LOCAL_SCAN__MAX_FILES_PER_RUN")? {
-        config.local_scan.max_files_per_run = value;
-    }
-    if let Some(value) = parse_env::<u64>("RSP_LOCAL_SCAN__LEASE_TTL_MS")? {
-        config.local_scan.lease_ttl_ms = value;
-    }
-    if let Some(value) = parse_env::<u32>("RSP_LOCAL_SCAN__BATCH_UPDATE_SIZE")? {
-        config.local_scan.batch_update_size = value;
-    }
-    if let Some(value) = parse_env::<i32>("RSP_RUSTUP_DOWNLOAD__MAX_CONCURRENT_DOWNLOADS")? {
-        config.rustup_download.max_concurrent_downloads = value;
-    }
-    if let Some(value) = parse_env::<u64>("RSP_RUSTUP_SYNC__COUNTER_REFRESH_DELAY_MS")? {
-        config.rustup_sync.counter_refresh_delay_ms = value;
-    }
-    if let Some(value) = parse_env::<bool>("RSP_RUSTUP_RELEASE_SYNC__ENABLED")? {
-        config.rustup_release_sync.enabled = value;
-    }
-    if let Some(value) = env("RSP_RUSTUP_RELEASE_SYNC__OFFICIAL_RELEASES_URL") {
-        config.rustup_release_sync.official_releases_url = value;
-    }
-    if let Some(value) = parse_env::<u64>("RSP_RUSTUP_RELEASE_SYNC__FIXED_DELAY_MS")? {
-        config.rustup_release_sync.fixed_delay_ms = value;
-    }
-    if let Some(value) = parse_env::<u64>("RSP_RUSTUP_RELEASE_SYNC__INITIAL_DELAY_MS")? {
-        config.rustup_release_sync.initial_delay_ms = value;
-    }
-    if let Some(value) = parse_env::<bool>("RSP_RUSTUP_RELEASE_SYNC__BUNDLED_FALLBACK_ENABLED")? {
-        config.rustup_release_sync.bundled_fallback_enabled = value;
-    }
-    if let Some(value) = env("RSP_PROXY__RUSTUP__CLIENT_DIST_SERVER") {
-        let trimmed = value.trim();
-        config.proxy.rustup.client_dist_server = (!trimmed.is_empty()).then(|| trimmed.to_owned());
+    env_overrides! {
+        config:
+        "RSP_SERVER__HOST" => "server.host", parse_raw, server.host;
+        "RSP_SERVER__PORT" => "server.port", parse_from_str::<u16>, server.port;
+        "RSP_SERVER__PUBLIC_BASE_URL" => "server.public_base_url", parse_some_raw, server.public_base_url;
+        "RSP_SERVER__REQUEST_BODY_LIMIT_BYTES" => "server.request_body_limit_bytes", parse_from_str::<u64>, server.request_body_limit_bytes;
+        "RSP_SERVER__REQUEST_TIMEOUT_MS" => "server.request_timeout_ms", parse_from_str::<u64>, server.request_timeout_ms;
+        "RSP_SERVER__EMBED_WEB" => "server.embed_web", parse_from_str::<bool>, server.embed_web;
+        "RSP_SERVER__CORS__ALLOWED_ORIGINS" => "server.cors.allowed_origins", parse_csv_list, server.cors.allowed_origins;
+        "RSP_SEARCH__CACHE_MAX_ENTRIES" => "search.cache_max_entries", parse_from_str::<usize>, search.cache_max_entries;
+        "RSP_METRICS__SAMPLE_INTERVAL_MS" => "metrics.sample_interval_ms", parse_from_str::<u64>, metrics.sample_interval_ms;
+        "RSP_LOGGING__FILE_ENABLED" => "logging.file_enabled", parse_from_str::<bool>, logging.file_enabled;
+        "RSP_LOGGING__CONSOLE_ENABLED" => "logging.console_enabled", parse_from_str::<bool>, logging.console_enabled;
+        "RSP_LOGGING__FORMAT" => "logging.format", parse_log_format, logging.format;
+        "RSP_LOGGING__TIMEZONE" => "logging.timezone", parse_from_str::<LogTimezone>, logging.timezone;
+        "RSP_LOGGING__DIRECTORY" => "logging.directory", parse_path, logging.directory;
+        "RSP_LOGGING__MAX_FILE_SIZE" => "logging.max_file_size", parse_from_str::<ByteSize>, logging.max_file_size;
+        "RSP_LOGGING__ARCHIVE_AFTER_DAYS" => "logging.archive_after_days", parse_from_str::<u64>, logging.archive_after_days;
+        "RSP_LOGGING__MAX_TOTAL_SIZE" => "logging.max_total_size", parse_from_str::<ByteSize>, logging.max_total_size;
+        "RSP_LOGGING__CLEANUP_INTERVAL_MS" => "logging.cleanup_interval_ms", parse_from_str::<u64>, logging.cleanup_interval_ms;
+        "RSP_DATABASE__URL" => "database.url", parse_raw, database.url;
+        "RSP_DATABASE__USERNAME" => "database.username", parse_some_raw, database.username;
+        "RSP_DATABASE__PASSWORD" => "database.password", parse_some_raw, database.password;
+        "RSP_DATABASE__MAX_CONNECTIONS" => "database.max_connections", parse_from_str::<u32>, database.max_connections;
+        "RSP_DATABASE__MIN_CONNECTIONS" => "database.min_connections", parse_from_str::<u32>, database.min_connections;
+        "RSP_DATABASE__ACQUIRE_TIMEOUT_MS" => "database.acquire_timeout_ms", parse_from_str::<u64>, database.acquire_timeout_ms;
+        "RSP_STORAGE__ROOT" => "storage.root", parse_path, storage.root;
+        "RSP_STORAGE__USAGE_CACHE_TTL_MS" => "storage.usage_cache_ttl_ms", parse_from_str::<u64>, storage.usage_cache_ttl_ms;
+        "RSP_DEPLOYMENT__MODE" => "deployment.mode", parse_deployment_mode, deployment.mode;
+        "RSP_DEPLOYMENT__OFFLINE_LOCK" => "deployment.offline_lock", parse_from_str::<bool>, deployment.offline_lock;
+        "RSP_ADMIN__AUTH__USERNAME" => "admin.auth.username", parse_raw, admin.auth.username;
+        "RSP_ADMIN__AUTH__PASSWORD" => "admin.auth.password", parse_raw, admin.auth.password;
+        "RSP_ADMIN__AUTH__USERS" => "admin.auth.users", parse_admin_users, admin.auth.users;
+        "RSP_CARGO__AUTH__ENABLED" => "cargo.auth.enabled", parse_from_str::<bool>, cargo.auth.enabled;
+        "RSP_CARGO__AUTH__LOGIN_URL" => "cargo.auth.login_url", parse_raw, cargo.auth.login_url;
+        "RSP_CARGO__MERGE__PROXY_INDEX_ENABLED" => "cargo.merge.proxy_index_enabled", parse_from_str::<bool>, cargo.merge.proxy_index_enabled;
+        "RSP_CARGO__GOVERNANCE__RELEASE_AGE_ENABLED" => "cargo.governance.release_age_enabled", parse_from_str::<bool>, cargo.governance.release_age_enabled;
+        "RSP_CARGO__GOVERNANCE__RELEASE_AGE_MIN_MINUTES" => "cargo.governance.release_age_min_minutes", parse_from_str::<u64>, cargo.governance.release_age_min_minutes;
+        "RSP_CARGO__GOVERNANCE__RELEASE_AGE_EXEMPT_CRATES" => "cargo.governance.release_age_exempt_crates", parse_csv_list, cargo.governance.release_age_exempt_crates;
+        "RSP_CARGO__GOVERNANCE__LICENSE_FILTER_ENABLED" => "cargo.governance.license_filter_enabled", parse_from_str::<bool>, cargo.governance.license_filter_enabled;
+        "RSP_CARGO__GOVERNANCE__LICENSE_ALLOWED" => "cargo.governance.license_allowed", parse_csv_list, cargo.governance.license_allowed;
+        "RSP_CARGO__GOVERNANCE__LICENSE_UNKNOWN_POLICY" => "cargo.governance.license_unknown_policy", parse_license_unknown_policy, cargo.governance.license_unknown_policy;
+        "RSP_CARGO__GOVERNANCE__LICENSE_EXEMPT_CRATES" => "cargo.governance.license_exempt_crates", parse_csv_list, cargo.governance.license_exempt_crates;
+        "RSP_WEBHOOK__ENABLED" => "webhook.enabled", parse_from_str::<bool>, webhook.enabled;
+        "RSP_WEBHOOK__DISPATCH_DELAY_MS" => "webhook.dispatch_delay_ms", parse_from_str::<u64>, webhook.dispatch_delay_ms;
+        "RSP_WEBHOOK__TIMEOUT_MS" => "webhook.timeout_ms", parse_from_str::<u64>, webhook.timeout_ms;
+        "RSP_WEBHOOK__MAX_ATTEMPTS" => "webhook.max_attempts", parse_from_str::<u32>, webhook.max_attempts;
+        "RSP_WEBHOOK__RETRY_BACKOFF_MS" => "webhook.retry_backoff_ms", parse_from_str::<u64>, webhook.retry_backoff_ms;
+        "RSP_SERVER__FORWARD_HEADERS" => "server.forward_headers", parse_from_str::<bool>, server.forward_headers;
+        "RSP_SERVER__SHUTDOWN_TIMEOUT_MS" => "server.shutdown_timeout_ms", parse_from_str::<u64>, server.shutdown_timeout_ms;
+        "RSP_DEPLOYMENT__DIRECT_UPLOAD_ENABLED" => "deployment.direct_upload_enabled", parse_from_str::<bool>, deployment.direct_upload_enabled;
+        "RSP_DEPLOYMENT__ONLINE_RUSTUP_ENABLED" => "deployment.online_rustup_enabled", parse_from_str::<bool>, deployment.online_rustup_enabled;
+        "RSP_DEPLOYMENT__CARGO_PROXY_FETCH_ENABLED" => "deployment.cargo_proxy_fetch_enabled", parse_from_str::<bool>, deployment.cargo_proxy_fetch_enabled;
+        "RSP_DEPLOYMENT__NETWORK_PROBE_ENABLED" => "deployment.network_probe_enabled", parse_from_str::<bool>, deployment.network_probe_enabled;
+        "RSP_DEPLOYMENT__PROBE_TIMEOUT_MS" => "deployment.probe_timeout_ms", parse_from_str::<u64>, deployment.probe_timeout_ms;
+        "RSP_DEPLOYMENT__PROBE_CACHE_TTL_MS" => "deployment.probe_cache_ttl_ms", parse_from_str::<u64>, deployment.probe_cache_ttl_ms;
+        "RSP_ADMIN__AUTH__ENABLED" => "admin.auth.enabled", parse_from_str::<bool>, admin.auth.enabled;
+        "RSP_ADMIN__AUTH__COOKIE_NAME" => "admin.auth.cookie_name", parse_raw, admin.auth.cookie_name;
+        "RSP_ADMIN__AUTH__SESSION_TTL_MS" => "admin.auth.session_ttl_ms", parse_from_str::<u64>, admin.auth.session_ttl_ms;
+        "RSP_ADMIN__AUTH__COOKIE_SECURE" => "admin.auth.cookie_secure", parse_from_str::<bool>, admin.auth.cookie_secure;
+        "RSP_ADMIN__AUTH__VERBOSE_ERROR" => "admin.auth.verbose_error", parse_from_str::<bool>, admin.auth.verbose_error;
+        "RSP_CARGO__IMPORT__ALLOW_PARTIAL" => "cargo.import.allow_partial", parse_from_str::<bool>, cargo.import.allow_partial;
+        "RSP_CARGO__IMPORT__BATCH_SIZE" => "cargo.import.batch_size", parse_from_str::<u32>, cargo.import.batch_size;
+        "RSP_CARGO__MERGE__PROXY_INDEX_MAX_BYTES" => "cargo.merge.proxy_index_max_bytes", parse_from_str::<u64>, cargo.merge.proxy_index_max_bytes;
+        "RSP_PROXY__CONCURRENCY__MAX" => "proxy.concurrency.max", parse_from_str::<u32>, proxy.concurrency.max;
+        "RSP_PROXY__CONCURRENCY__CARGO" => "proxy.concurrency.cargo", parse_some_from_str::<u32>, proxy.concurrency.cargo;
+        "RSP_PROXY__CONCURRENCY__RUSTUP" => "proxy.concurrency.rustup", parse_some_from_str::<u32>, proxy.concurrency.rustup;
+        "RSP_PROXY__CARGO__UPSTREAM_INDEX" => "proxy.cargo.upstream_index", parse_some_raw, proxy.cargo.upstream_index;
+        "RSP_PROXY__CARGO__UPSTREAM_CRATES" => "proxy.cargo.upstream_crates", parse_some_raw, proxy.cargo.upstream_crates;
+        "RSP_PROXY__RUSTUP__DIST_SERVER" => "proxy.rustup.dist_server", parse_some_raw, proxy.rustup.dist_server;
+        "RSP_PROXY__RUSTUP__UPDATE_ROOT" => "proxy.rustup.update_root", parse_some_raw, proxy.rustup.update_root;
+        "RSP_PROXY__CACHE__CARGO_INDEX_TTL_MS" => "proxy.cache.cargo_index_ttl_ms", parse_from_str::<u64>, proxy.cache.cargo_index_ttl_ms;
+        "RSP_PROXY__CACHE__CARGO_INDEX_STALE_TTL_MS" => "proxy.cache.cargo_index_stale_ttl_ms", parse_from_str::<u64>, proxy.cache.cargo_index_stale_ttl_ms;
+        "RSP_PROXY__CACHE__RUSTUP_MANIFEST_TTL_MS" => "proxy.cache.rustup_manifest_ttl_ms", parse_from_str::<u64>, proxy.cache.rustup_manifest_ttl_ms;
+        "RSP_PROXY__CACHE__RUSTUP_MANIFEST_STALE_TTL_MS" => "proxy.cache.rustup_manifest_stale_ttl_ms", parse_from_str::<u64>, proxy.cache.rustup_manifest_stale_ttl_ms;
+        "RSP_PROXY__CACHE__RUSTUP_UPDATE_TTL_MS" => "proxy.cache.rustup_update_ttl_ms", parse_from_str::<u64>, proxy.cache.rustup_update_ttl_ms;
+        "RSP_PROXY__CACHE__RUSTUP_UPDATE_STALE_TTL_MS" => "proxy.cache.rustup_update_stale_ttl_ms", parse_from_str::<u64>, proxy.cache.rustup_update_stale_ttl_ms;
+        "RSP_PROXY__CACHE__GENERIC_TTL_MS" => "proxy.cache.generic_ttl_ms", parse_from_str::<u64>, proxy.cache.generic_ttl_ms;
+        "RSP_PROXY__CACHE__GENERIC_STALE_TTL_MS" => "proxy.cache.generic_stale_ttl_ms", parse_from_str::<u64>, proxy.cache.generic_stale_ttl_ms;
+        "RSP_PROXY__CACHE__CLEANUP_DELAY_MS" => "proxy.cache.cleanup_delay_ms", parse_from_str::<u64>, proxy.cache.cleanup_delay_ms;
+        "RSP_PROXY__CACHE__ORPHAN_RETENTION_MS" => "proxy.cache.orphan_retention_ms", parse_from_str::<u64>, proxy.cache.orphan_retention_ms;
+        "RSP_PROXY__CACHE__TMP_RETENTION_MS" => "proxy.cache.tmp_retention_ms", parse_from_str::<u64>, proxy.cache.tmp_retention_ms;
+        "RSP_PROXY__CACHE__MAX_TOTAL_BYTES" => "proxy.cache.max_total_bytes", parse_from_str::<u64>, proxy.cache.max_total_bytes;
+        "RSP_PROXY__CACHE__EVICTION_TARGET_PERCENT" => "proxy.cache.eviction_target_percent", parse_from_str::<u8>, proxy.cache.eviction_target_percent;
+        "RSP_PROXY__CACHE__MAX_TEXT_BYTES" => "proxy.cache.max_text_bytes", parse_from_str::<u64>, proxy.cache.max_text_bytes;
+        "RSP_PROXY__CACHE__LAST_ACCESS_UPDATE_INTERVAL_MS" => "proxy.cache.last_access_update_interval_ms", parse_from_str::<u64>, proxy.cache.last_access_update_interval_ms;
+        "RSP_PROXY__CACHE__STALE_WHILE_REVALIDATE" => "proxy.cache.stale_while_revalidate", parse_from_str::<bool>, proxy.cache.stale_while_revalidate;
+        "RSP_PROXY__CACHE__SWR_MAX_CONCURRENCY" => "proxy.cache.swr_max_concurrency", parse_from_str::<u32>, proxy.cache.swr_max_concurrency;
+        "RSP_PROXY__CACHE__SWR_QUEUE_CAPACITY" => "proxy.cache.swr_queue_capacity", parse_from_str::<u32>, proxy.cache.swr_queue_capacity;
+        "RSP_CHUNK_UPLOAD__SESSION_TTL_MS" => "chunk_upload.session_ttl_ms", parse_from_str::<u64>, chunk_upload.session_ttl_ms;
+        "RSP_CHUNK_UPLOAD__CLEANUP_DELAY_MS" => "chunk_upload.cleanup_delay_ms", parse_from_str::<u64>, chunk_upload.cleanup_delay_ms;
+        "RSP_CHUNK_UPLOAD__DEFAULT_CHUNK_SIZE" => "chunk_upload.default_chunk_size", parse_from_str::<u64>, chunk_upload.default_chunk_size;
+        "RSP_CHUNK_UPLOAD__REQUEST_TIMEOUT_MS" => "chunk_upload.request_timeout_ms", parse_from_str::<u64>, chunk_upload.request_timeout_ms;
+        "RSP_EXPORT_RETENTION__TTL_MS" => "export_retention.ttl_ms", parse_from_str::<u64>, export_retention.ttl_ms;
+        "RSP_EXPORT_RETENTION__CLEANUP_DELAY_MS" => "export_retention.cleanup_delay_ms", parse_from_str::<u64>, export_retention.cleanup_delay_ms;
+        "RSP_EXPORT_RETENTION__MAX_TOTAL_BYTES" => "export_retention.max_total_bytes", parse_from_str::<i64>, export_retention.max_total_bytes;
+        "RSP_EXPORT_CAPACITY__MIN_FREE_BYTES" => "export_capacity.min_free_bytes", parse_from_str::<i64>, export_capacity.min_free_bytes;
+        "RSP_EXPORT_CAPACITY__SAFETY_FACTOR" => "export_capacity.safety_factor", parse_from_str::<f64>, export_capacity.safety_factor;
+        "RSP_EXPORT_CAPACITY__MAX_CONCURRENT_JOBS" => "export_capacity.max_concurrent_jobs", parse_from_str::<u32>, export_capacity.max_concurrent_jobs;
+        "RSP_IMPORT_STAGING__TTL_MS" => "import_staging.ttl_ms", parse_from_str::<u64>, import_staging.ttl_ms;
+        "RSP_IMPORT_STAGING__CLEANUP_DELAY_MS" => "import_staging.cleanup_delay_ms", parse_from_str::<u64>, import_staging.cleanup_delay_ms;
+        "RSP_IMPORT_CAPACITY__ENABLED" => "import_capacity.enabled", parse_from_str::<bool>, import_capacity.enabled;
+        "RSP_IMPORT_CAPACITY__MIN_FREE_BYTES" => "import_capacity.min_free_bytes", parse_from_str::<i64>, import_capacity.min_free_bytes;
+        "RSP_IMPORT_CAPACITY__SAFETY_FACTOR" => "import_capacity.safety_factor", parse_from_str::<f64>, import_capacity.safety_factor;
+        "RSP_JOB_QUEUE__ENABLED" => "job_queue.enabled", parse_from_str::<bool>, job_queue.enabled;
+        "RSP_JOB_QUEUE__WORKER_COUNT" => "job_queue.worker_count", parse_from_str::<usize>, job_queue.worker_count;
+        "RSP_JOB_QUEUE__QUEUE_CAPACITY" => "job_queue.queue_capacity", parse_from_str::<usize>, job_queue.queue_capacity;
+        "RSP_JOB_QUEUE__RETRY_COUNT" => "job_queue.retry_count", parse_from_str::<u32>, job_queue.retry_count;
+        "RSP_JOB_QUEUE__RETRY_BACKOFF_MS" => "job_queue.retry_backoff_ms", parse_from_str::<u64>, job_queue.retry_backoff_ms;
+        "RSP_JOB_QUEUE__LEASE_TTL_MS" => "job_queue.lease_ttl_ms", parse_from_str::<u64>, job_queue.lease_ttl_ms;
+        "RSP_JOB_QUEUE__RECOVER_PENDING_ON_STARTUP" => "job_queue.recover_pending_on_startup", parse_from_str::<bool>, job_queue.recover_pending_on_startup;
+        "RSP_JOB_QUEUE__RECOVER_LOOKBACK_MS" => "job_queue.recover_lookback_ms", parse_from_str::<u64>, job_queue.recover_lookback_ms;
+        "RSP_LOCAL_SCAN__ENABLED" => "local_scan.enabled", parse_from_str::<bool>, local_scan.enabled;
+        "RSP_LOCAL_SCAN__IMPORT_INBOX_ROOT" => "local_scan.import_inbox_root", parse_raw, local_scan.import_inbox_root;
+        "RSP_LOCAL_SCAN__FIXED_DELAY_MS" => "local_scan.fixed_delay_ms", parse_from_str::<u64>, local_scan.fixed_delay_ms;
+        "RSP_LOCAL_SCAN__STABLE_QUIET_PERIOD_MS" => "local_scan.stable_quiet_period_ms", parse_from_str::<u64>, local_scan.stable_quiet_period_ms;
+        "RSP_LOCAL_SCAN__MAX_FILES_PER_RUN" => "local_scan.max_files_per_run", parse_from_str::<i64>, local_scan.max_files_per_run;
+        "RSP_LOCAL_SCAN__LEASE_TTL_MS" => "local_scan.lease_ttl_ms", parse_from_str::<u64>, local_scan.lease_ttl_ms;
+        "RSP_LOCAL_SCAN__BATCH_UPDATE_SIZE" => "local_scan.batch_update_size", parse_from_str::<u32>, local_scan.batch_update_size;
+        "RSP_RUSTUP_DOWNLOAD__MAX_CONCURRENT_DOWNLOADS" => "rustup_download.max_concurrent_downloads", parse_from_str::<i32>, rustup_download.max_concurrent_downloads;
+        "RSP_RUSTUP_SYNC__COUNTER_REFRESH_DELAY_MS" => "rustup_sync.counter_refresh_delay_ms", parse_from_str::<u64>, rustup_sync.counter_refresh_delay_ms;
+        "RSP_RUSTUP_RELEASE_SYNC__ENABLED" => "rustup_release_sync.enabled", parse_from_str::<bool>, rustup_release_sync.enabled;
+        "RSP_RUSTUP_RELEASE_SYNC__OFFICIAL_RELEASES_URL" => "rustup_release_sync.official_releases_url", parse_raw, rustup_release_sync.official_releases_url;
+        "RSP_RUSTUP_RELEASE_SYNC__FIXED_DELAY_MS" => "rustup_release_sync.fixed_delay_ms", parse_from_str::<u64>, rustup_release_sync.fixed_delay_ms;
+        "RSP_RUSTUP_RELEASE_SYNC__INITIAL_DELAY_MS" => "rustup_release_sync.initial_delay_ms", parse_from_str::<u64>, rustup_release_sync.initial_delay_ms;
+        "RSP_RUSTUP_RELEASE_SYNC__BUNDLED_FALLBACK_ENABLED" => "rustup_release_sync.bundled_fallback_enabled", parse_from_str::<bool>, rustup_release_sync.bundled_fallback_enabled;
+        "RSP_PROXY__RUSTUP__CLIENT_DIST_SERVER" => "proxy.rustup.client_dist_server", parse_trimmed_optional, proxy.rustup.client_dist_server;
     }
     Ok(())
 }
@@ -479,10 +314,16 @@ pub(super) fn validate_admin_auth(config: &Config) -> Result<(), ConfigError> {
     Ok(())
 }
 
-pub(super) fn validate(config: &Config) -> Result<(), ConfigError> {
+/// 校验 server.port 不能为 0。
+fn validate_server_port(config: &Config) -> Result<(), ConfigError> {
     if config.server.port == 0 {
         return Err(ConfigError::Invalid("server.port 不能为 0".to_owned()));
     }
+    Ok(())
+}
+
+/// 校验 server.cors.allowed_origins 的每一项都是显式 http(s) 来源。
+fn validate_cors_origins(config: &Config) -> Result<(), ConfigError> {
     for origin in &config.server.cors.allowed_origins {
         let origin = origin.trim();
         if origin == "*" {
@@ -496,6 +337,11 @@ pub(super) fn validate(config: &Config) -> Result<(), ConfigError> {
             )));
         }
     }
+    Ok(())
+}
+
+/// 校验 proxy.rustup.client_dist_server 非空时必须是完整 http(s) 地址。
+fn validate_client_dist_server(config: &Config) -> Result<(), ConfigError> {
     if let Some(value) = config.proxy.rustup.client_dist_server.as_deref() {
         let value = value.trim();
         if !value.is_empty() && !(value.starts_with("http://") || value.starts_with("https://")) {
@@ -505,41 +351,80 @@ pub(super) fn validate(config: &Config) -> Result<(), ConfigError> {
             )));
         }
     }
+    Ok(())
+}
+
+/// 校验 logging.cleanup_interval_ms 必须大于 0。
+fn validate_logging_cleanup_interval(config: &Config) -> Result<(), ConfigError> {
     if config.logging.cleanup_interval_ms == 0 {
         return Err(ConfigError::Invalid(
             "logging.cleanup_interval_ms 必须大于 0".to_owned(),
         ));
     }
+    Ok(())
+}
+
+/// 校验 database.max_connections 必须大于 0。
+fn validate_database_max_connections(config: &Config) -> Result<(), ConfigError> {
     if config.database.max_connections == 0 {
         return Err(ConfigError::Invalid(
             "database.max_connections 必须大于 0".to_owned(),
         ));
     }
+    Ok(())
+}
+
+/// 校验 database.min_connections 不大于 database.max_connections。
+fn validate_database_connection_bounds(config: &Config) -> Result<(), ConfigError> {
     if config.database.min_connections > config.database.max_connections {
         return Err(ConfigError::Invalid(
             "database.min_connections 不能大于 database.max_connections".to_owned(),
         ));
     }
+    Ok(())
+}
+
+/// 校验 database.url 与外置账号可以合并为合法连接串。
+fn validate_database_url(config: &Config) -> Result<(), ConfigError> {
     config
         .database
         .resolved_url()
         .map_err(|error| ConfigError::Invalid(error.to_string()))?;
-    validate_admin_auth(config)?;
+    Ok(())
+}
+
+/// 校验 proxy.cache.eviction_target_percent 取值在 1 到 100 之间。
+fn validate_proxy_cache_eviction_target(config: &Config) -> Result<(), ConfigError> {
     if !(1..=100).contains(&config.proxy.cache.eviction_target_percent) {
         return Err(ConfigError::Invalid(
             "proxy.cache.eviction_target_percent 必须在 1 到 100 之间".to_owned(),
         ));
     }
+    Ok(())
+}
+
+/// 校验 proxy.cache.swr_max_concurrency 必须大于 0。
+fn validate_proxy_cache_swr_max_concurrency(config: &Config) -> Result<(), ConfigError> {
     if config.proxy.cache.swr_max_concurrency == 0 {
         return Err(ConfigError::Invalid(
             "proxy.cache.swr_max_concurrency 必须大于 0".to_owned(),
         ));
     }
+    Ok(())
+}
+
+/// 校验 cargo.import.batch_size 必须大于 0。
+fn validate_cargo_import_batch_size(config: &Config) -> Result<(), ConfigError> {
     if config.cargo.import.batch_size == 0 {
         return Err(ConfigError::Invalid(
             "cargo.import.batch_size 必须大于 0".to_owned(),
         ));
     }
+    Ok(())
+}
+
+/// 校验启用发布年龄过滤时最小发布年龄必须大于 0。
+fn validate_cargo_release_age(config: &Config) -> Result<(), ConfigError> {
     if config.cargo.governance.release_age_enabled
         && config.cargo.governance.release_age_min_minutes == 0
     {
@@ -548,6 +433,11 @@ pub(super) fn validate(config: &Config) -> Result<(), ConfigError> {
                 .to_owned(),
         ));
     }
+    Ok(())
+}
+
+/// 校验启用许可证过滤时允许清单不能为空。
+fn validate_cargo_license_filter(config: &Config) -> Result<(), ConfigError> {
     if config.cargo.governance.license_filter_enabled
         && config.cargo.governance.license_allowed.is_empty()
     {
@@ -556,82 +446,162 @@ pub(super) fn validate(config: &Config) -> Result<(), ConfigError> {
                 .to_owned(),
         ));
     }
+    Ok(())
+}
+
+/// 校验 chunk_upload.session_ttl_ms 必须大于 0。
+fn validate_chunk_upload_session_ttl(config: &Config) -> Result<(), ConfigError> {
     if config.chunk_upload.session_ttl_ms == 0 {
         return Err(ConfigError::Invalid(
             "chunk_upload.session_ttl_ms 必须大于 0".to_owned(),
         ));
     }
+    Ok(())
+}
+
+/// 校验 chunk_upload.cleanup_delay_ms 必须大于 0。
+fn validate_chunk_upload_cleanup_delay(config: &Config) -> Result<(), ConfigError> {
     if config.chunk_upload.cleanup_delay_ms == 0 {
         return Err(ConfigError::Invalid(
             "chunk_upload.cleanup_delay_ms 必须大于 0".to_owned(),
         ));
     }
+    Ok(())
+}
+
+/// 校验 chunk_upload.default_chunk_size 在 1 MiB 到 512 MiB 之间。
+fn validate_chunk_upload_default_chunk_size(config: &Config) -> Result<(), ConfigError> {
     if !(1_048_576..=536_870_912).contains(&config.chunk_upload.default_chunk_size) {
         return Err(ConfigError::Invalid(
             "chunk_upload.default_chunk_size 必须在 1 MiB 到 512 MiB 之间".to_owned(),
         ));
     }
+    Ok(())
+}
+
+/// 校验 local_scan.fixed_delay_ms 必须大于 0。
+fn validate_local_scan_fixed_delay(config: &Config) -> Result<(), ConfigError> {
     if config.local_scan.fixed_delay_ms == 0 {
         return Err(ConfigError::Invalid(
             "local_scan.fixed_delay_ms 必须大于 0".to_owned(),
         ));
     }
+    Ok(())
+}
+
+/// 校验 local_scan.lease_ttl_ms 必须大于 0。
+fn validate_local_scan_lease_ttl(config: &Config) -> Result<(), ConfigError> {
     if config.local_scan.lease_ttl_ms == 0 {
         return Err(ConfigError::Invalid(
             "local_scan.lease_ttl_ms 必须大于 0".to_owned(),
         ));
     }
+    Ok(())
+}
+
+/// 校验 search.cache_max_entries 必须大于 0。
+fn validate_search_cache_max_entries(config: &Config) -> Result<(), ConfigError> {
     if config.search.cache_max_entries == 0 {
         return Err(ConfigError::Invalid(
             "search.cache_max_entries 必须大于 0".to_owned(),
         ));
     }
+    Ok(())
+}
+
+/// 校验 metrics.sample_interval_ms 不低于采样下限。
+fn validate_metrics_sample_interval(config: &Config) -> Result<(), ConfigError> {
     if config.metrics.sample_interval_ms < METRICS_MIN_SAMPLE_INTERVAL_MS {
         return Err(ConfigError::Invalid(format!(
             "metrics.sample_interval_ms 必须大于等于 {METRICS_MIN_SAMPLE_INTERVAL_MS}"
         )));
     }
+    Ok(())
+}
+
+/// 校验 local_scan.sha256_parallelism 只能为 -1 或 1..=32。
+fn validate_local_scan_sha256_parallelism(config: &Config) -> Result<(), ConfigError> {
     let parallelism = config.local_scan.sha256_parallelism;
     if parallelism != -1 && !(1..=32).contains(&parallelism) {
         return Err(ConfigError::Invalid(
             "local_scan.sha256_parallelism 只能为 -1 或 1..=32".to_owned(),
         ));
     }
+    Ok(())
+}
+
+/// 校验 rustup_sync.counter_refresh_delay_ms 必须大于 0。
+fn validate_rustup_sync_counter_refresh_delay(config: &Config) -> Result<(), ConfigError> {
     if config.rustup_sync.counter_refresh_delay_ms == 0 {
         return Err(ConfigError::Invalid(
             "rustup_sync.counter_refresh_delay_ms 必须大于 0".to_owned(),
         ));
     }
+    Ok(())
+}
+
+/// 校验 rustup_release_sync.fixed_delay_ms 必须大于 0。
+fn validate_rustup_release_sync_fixed_delay(config: &Config) -> Result<(), ConfigError> {
     if config.rustup_release_sync.fixed_delay_ms == 0 {
         return Err(ConfigError::Invalid(
             "rustup_release_sync.fixed_delay_ms 必须大于 0".to_owned(),
         ));
     }
+    Ok(())
+}
+
+/// 校验 proxy.cache.swr_queue_capacity 必须大于 0。
+fn validate_proxy_cache_swr_queue_capacity(config: &Config) -> Result<(), ConfigError> {
     if config.proxy.cache.swr_queue_capacity == 0 {
         return Err(ConfigError::Invalid(
             "proxy.cache.swr_queue_capacity 必须大于 0".to_owned(),
         ));
     }
+    Ok(())
+}
+
+/// 校验 proxy.cache.cleanup_delay_ms 必须大于 0。
+fn validate_proxy_cache_cleanup_delay(config: &Config) -> Result<(), ConfigError> {
     if config.proxy.cache.cleanup_delay_ms == 0 {
         return Err(ConfigError::Invalid(
             "proxy.cache.cleanup_delay_ms 必须大于 0".to_owned(),
         ));
     }
+    Ok(())
+}
+
+/// 校验 export_retention.cleanup_delay_ms 必须大于 0。
+fn validate_export_retention_cleanup_delay(config: &Config) -> Result<(), ConfigError> {
     if config.export_retention.cleanup_delay_ms == 0 {
         return Err(ConfigError::Invalid(
             "export_retention.cleanup_delay_ms 必须大于 0".to_owned(),
         ));
     }
+    Ok(())
+}
+
+/// 校验 export_retention.max_total_bytes 不能为负数。
+fn validate_export_retention_max_total_bytes(config: &Config) -> Result<(), ConfigError> {
     if config.export_retention.max_total_bytes < 0 {
         return Err(ConfigError::Invalid(
             "export_retention.max_total_bytes 不能为负数".to_owned(),
         ));
     }
+    Ok(())
+}
+
+/// 校验 export_capacity.min_free_bytes 不能为负数。
+fn validate_export_capacity_min_free_bytes(config: &Config) -> Result<(), ConfigError> {
     if config.export_capacity.min_free_bytes < 0 {
         return Err(ConfigError::Invalid(
             "export_capacity.min_free_bytes 不能为负数".to_owned(),
         ));
     }
+    Ok(())
+}
+
+/// 校验 export_capacity.safety_factor 为大于 0 的有限数。
+fn validate_export_capacity_safety_factor(config: &Config) -> Result<(), ConfigError> {
     if !config.export_capacity.safety_factor.is_finite()
         || config.export_capacity.safety_factor <= 0.0
     {
@@ -639,16 +609,31 @@ pub(super) fn validate(config: &Config) -> Result<(), ConfigError> {
             "export_capacity.safety_factor 必须为大于 0 的有限数".to_owned(),
         ));
     }
+    Ok(())
+}
+
+/// 校验 import_staging.cleanup_delay_ms 必须大于 0。
+fn validate_import_staging_cleanup_delay(config: &Config) -> Result<(), ConfigError> {
     if config.import_staging.cleanup_delay_ms == 0 {
         return Err(ConfigError::Invalid(
             "import_staging.cleanup_delay_ms 必须大于 0".to_owned(),
         ));
     }
+    Ok(())
+}
+
+/// 校验 import_capacity.min_free_bytes 不能为负数。
+fn validate_import_capacity_min_free_bytes(config: &Config) -> Result<(), ConfigError> {
     if config.import_capacity.min_free_bytes < 0 {
         return Err(ConfigError::Invalid(
             "import_capacity.min_free_bytes 不能为负数".to_owned(),
         ));
     }
+    Ok(())
+}
+
+/// 校验 import_capacity.safety_factor 为大于 0 的有限数。
+fn validate_import_capacity_safety_factor(config: &Config) -> Result<(), ConfigError> {
     if !config.import_capacity.safety_factor.is_finite()
         || config.import_capacity.safety_factor <= 0.0
     {
@@ -656,36 +641,71 @@ pub(super) fn validate(config: &Config) -> Result<(), ConfigError> {
             "import_capacity.safety_factor 必须为大于 0 的有限数".to_owned(),
         ));
     }
+    Ok(())
+}
+
+/// 校验 job_queue.worker_count 必须大于 0。
+fn validate_job_queue_worker_count(config: &Config) -> Result<(), ConfigError> {
     if config.job_queue.worker_count == 0 {
         return Err(ConfigError::Invalid(
             "job_queue.worker_count 必须大于 0".to_owned(),
         ));
     }
+    Ok(())
+}
+
+/// 校验 job_queue.queue_capacity 必须大于 0。
+fn validate_job_queue_queue_capacity(config: &Config) -> Result<(), ConfigError> {
     if config.job_queue.queue_capacity == 0 {
         return Err(ConfigError::Invalid(
             "job_queue.queue_capacity 必须大于 0".to_owned(),
         ));
     }
+    Ok(())
+}
+
+/// 校验 job_queue.recover_lookback_ms 必须大于 0。
+fn validate_job_queue_recover_lookback(config: &Config) -> Result<(), ConfigError> {
     if config.job_queue.recover_lookback_ms == 0 {
         return Err(ConfigError::Invalid(
             "job_queue.recover_lookback_ms 必须大于 0".to_owned(),
         ));
     }
+    Ok(())
+}
+
+/// 校验 webhook.dispatch_delay_ms 必须大于 0。
+fn validate_webhook_dispatch_delay(config: &Config) -> Result<(), ConfigError> {
     if config.webhook.dispatch_delay_ms == 0 {
         return Err(ConfigError::Invalid(
             "webhook.dispatch_delay_ms 必须大于 0".to_owned(),
         ));
     }
+    Ok(())
+}
+
+/// 校验 webhook.timeout_ms 必须大于 0。
+fn validate_webhook_timeout(config: &Config) -> Result<(), ConfigError> {
     if config.webhook.timeout_ms == 0 {
         return Err(ConfigError::Invalid(
             "webhook.timeout_ms 必须大于 0".to_owned(),
         ));
     }
+    Ok(())
+}
+
+/// 校验 webhook.max_attempts 必须大于 0。
+fn validate_webhook_max_attempts(config: &Config) -> Result<(), ConfigError> {
     if config.webhook.max_attempts == 0 {
         return Err(ConfigError::Invalid(
             "webhook.max_attempts 必须大于 0".to_owned(),
         ));
     }
+    Ok(())
+}
+
+/// 校验 proxy.presets.external_path 不能为空。
+fn validate_proxy_presets_external_path(config: &Config) -> Result<(), ConfigError> {
     if config.proxy.presets.external_path.trim().is_empty() {
         return Err(ConfigError::Invalid(
             "proxy.presets.external_path 不能为空，如需禁用外部预设请删除该配置段".to_owned(),
@@ -694,12 +714,56 @@ pub(super) fn validate(config: &Config) -> Result<(), ConfigError> {
     Ok(())
 }
 
+/// 校验入口：按既定顺序调用各具名校验函数，任一失败立即返回。
+pub(super) fn validate(config: &Config) -> Result<(), ConfigError> {
+    validate_server_port(config)?;
+    validate_cors_origins(config)?;
+    validate_client_dist_server(config)?;
+    validate_logging_cleanup_interval(config)?;
+    validate_database_max_connections(config)?;
+    validate_database_connection_bounds(config)?;
+    validate_database_url(config)?;
+    validate_admin_auth(config)?;
+    validate_proxy_cache_eviction_target(config)?;
+    validate_proxy_cache_swr_max_concurrency(config)?;
+    validate_cargo_import_batch_size(config)?;
+    validate_cargo_release_age(config)?;
+    validate_cargo_license_filter(config)?;
+    validate_chunk_upload_session_ttl(config)?;
+    validate_chunk_upload_cleanup_delay(config)?;
+    validate_chunk_upload_default_chunk_size(config)?;
+    validate_local_scan_fixed_delay(config)?;
+    validate_local_scan_lease_ttl(config)?;
+    validate_search_cache_max_entries(config)?;
+    validate_metrics_sample_interval(config)?;
+    validate_local_scan_sha256_parallelism(config)?;
+    validate_rustup_sync_counter_refresh_delay(config)?;
+    validate_rustup_release_sync_fixed_delay(config)?;
+    validate_proxy_cache_swr_queue_capacity(config)?;
+    validate_proxy_cache_cleanup_delay(config)?;
+    validate_export_retention_cleanup_delay(config)?;
+    validate_export_retention_max_total_bytes(config)?;
+    validate_export_capacity_min_free_bytes(config)?;
+    validate_export_capacity_safety_factor(config)?;
+    validate_import_staging_cleanup_delay(config)?;
+    validate_import_capacity_min_free_bytes(config)?;
+    validate_import_capacity_safety_factor(config)?;
+    validate_job_queue_worker_count(config)?;
+    validate_job_queue_queue_capacity(config)?;
+    validate_job_queue_recover_lookback(config)?;
+    validate_webhook_dispatch_delay(config)?;
+    validate_webhook_timeout(config)?;
+    validate_webhook_max_attempts(config)?;
+    validate_proxy_presets_external_path(config)?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     /// 进程环境变量是全局状态：任何读取环境变量的用例都必须先持锁，
-    /// 因为 apply_env 会读取全部 121 个键，load / load_default 内部也会调它。
+    /// 因为 apply_env 会读取描述表中的全部 125 个键，load / load_default 内部也会调它。
     static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     fn env_lock() -> std::sync::MutexGuard<'static, ()> {
@@ -789,11 +853,25 @@ mod tests {
 
         scope.set("RSP_CHUNK_UPLOAD__DEFAULT_CHUNK_SIZE", "64MiB");
         let error = apply_env(&mut config).expect_err("非数字分片大小应失败");
+        let message = error.to_string();
         assert!(
-            error
-                .to_string()
-                .contains("RSP_CHUNK_UPLOAD__DEFAULT_CHUNK_SIZE")
+            message.contains("RSP_CHUNK_UPLOAD__DEFAULT_CHUNK_SIZE"),
+            "错误信息必须包含完整环境变量名：{message}"
         );
+        assert!(
+            message.contains("64MiB"),
+            "错误信息必须包含实际取值：{message}"
+        );
+    }
+
+    #[test]
+    fn unknown_env_keys_are_ignored() {
+        let _guard = env_lock();
+        let scope = EnvScope::new(vec!["RSP_DOES__NOT__EXIST"]);
+        scope.set("RSP_DOES__NOT__EXIST", "1");
+        let mut config = Config::default();
+        apply_env(&mut config).expect("未登记的环境变量不应影响加载");
+        assert_eq!(config.server.port, 8080);
     }
 
     #[test]

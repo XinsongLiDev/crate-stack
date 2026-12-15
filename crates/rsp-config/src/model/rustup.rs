@@ -376,10 +376,12 @@ pub struct JobQueueConfig {
     pub worker_count: usize,
     /// 队列容量，默认 1024。
     pub queue_capacity: usize,
-    /// 单任务失败重试次数，默认 1。
+    /// 单任务失败重试次数，默认 1；首次执行不计入重试。
     pub retry_count: u32,
-    /// 重试退避基数，默认 5000 ms。
+    /// 重试退避基数，默认 5000 ms；实际等待为基数乘以 2^(n-1)，单次不超过 6 倍。
     pub retry_backoff_ms: u64,
+    /// 任务租约时长，默认 300000 ms；租约过期的运行中任务会被启动恢复回收。
+    pub lease_ttl_ms: u64,
     /// 启动时是否恢复未完成（Pending）任务，默认 true。
     pub recover_pending_on_startup: bool,
     /// 启动恢复的时间窗口，默认 86400000 ms（24 小时）。
@@ -394,6 +396,7 @@ impl Default for JobQueueConfig {
             queue_capacity: 1024,
             retry_count: 1,
             retry_backoff_ms: 5_000,
+            lease_ttl_ms: 300_000,
             recover_pending_on_startup: true,
             recover_lookback_ms: 86_400_000,
         }
@@ -416,6 +419,20 @@ impl JobQueueConfig {
             1
         } else {
             self.queue_capacity
+        }
+    }
+
+    /// 单个任务允许的执行次数：首次执行加重试次数，至少 1 次。
+    pub fn max_attempts(&self) -> u32 {
+        self.retry_count.saturating_add(1)
+    }
+
+    /// 生效的租约时长：0 回退 300000 ms，避免配置为 0 导致任务被立即回收。
+    pub fn effective_lease_ttl_ms(&self) -> u64 {
+        if self.lease_ttl_ms == 0 {
+            300_000
+        } else {
+            self.lease_ttl_ms
         }
     }
 }

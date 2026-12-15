@@ -14,7 +14,7 @@ pub struct WebhookConfig {
     pub timeout_ms: u64,
     /// 单条投递最大尝试次数（含首次），默认 5。
     pub max_attempts: u32,
-    /// 失败重试退避基数，默认 30000 ms；按尝试次数线性放大。
+    /// 失败重试指数退避基数，默认 30000 ms；第 attempt 次失败后等待基数 × 2^(attempt-1) 毫秒，单次上限 86400000 ms。
     pub retry_backoff_ms: u64,
 }
 
