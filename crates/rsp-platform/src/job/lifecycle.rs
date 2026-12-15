@@ -166,27 +166,6 @@ impl JobLifecycle {
         Ok(result.rows_affected)
     }
 
-    /// 将等待中任务标记为运行中，进度限制在 1..=99。
-    ///
-    /// 这是不写租约、不累加尝试次数的兼容入口，新代码应使用 claim。
-    pub async fn mark_running(&self, job_id: i64, progress: i32) -> Result<bool, AppError> {
-        let active = job::ActiveModel {
-            status: Set(JobStatus::Running.code()),
-            progress: Set(normalize_running_progress(progress)),
-            error_message: Set(None),
-            updated_at: Set(Utc::now().fixed_offset()),
-            ..Default::default()
-        };
-        let result = job::Entity::update_many()
-            .set(active)
-            .filter(job::Column::Id.eq(job_id))
-            .filter(job::Column::Status.eq(JobStatus::Pending.code()))
-            .exec(&self.db)
-            .await
-            .map_err(map_db_error)?;
-        Ok(result.rows_affected == 1)
-    }
-
     /// 更新运行中任务进度，非运行中任务忽略。
     pub async fn update_progress(&self, job_id: i64, progress: i32) -> Result<(), AppError> {
         let active = job::ActiveModel {

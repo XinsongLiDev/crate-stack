@@ -83,9 +83,10 @@ async fn running_progress_is_clamped_and_terminal_transitions_stop() {
 
     assert!(
         lifecycle
-            .mark_running(model.id, 0)
+            .claim(model.id, 0, None)
             .await
             .expect("标记运行失败")
+            .is_some()
     );
     assert_eq!(
         status_of(&database, model.id).await,
@@ -113,10 +114,11 @@ async fn running_progress_is_clamped_and_terminal_transitions_stop() {
     );
 
     assert!(
-        !lifecycle
-            .mark_running(model.id, 10)
+        lifecycle
+            .claim(model.id, 10, None)
             .await
             .expect("重复标记运行失败")
+            .is_none()
     );
     assert!(
         !lifecycle
