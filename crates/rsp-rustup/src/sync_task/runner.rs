@@ -137,98 +137,99 @@ impl RustupSyncTaskService {
     }
 
     pub(super) async fn plan_files(&self, task_id: i64, run_token: &str) -> Result<(), AppError> {
-        let txn = self.db.begin().await.map_err(map_db_error)?;
-        let task = with_row_lock(
-            rustup_sync_task::Entity::find_by_id(task_id),
-            self.db.get_database_backend(),
-        )
-        .one(&txn)
-        .await
-        .map_err(map_db_error)?;
-        let Some(task) = task else {
-            txn.commit().await.map_err(map_db_error)?;
-            return Err(AppError::new(ErrorCode::ArtifactFileNotFound));
-        };
-        if !is_current_run(&task, run_token)
-            || task.status != TASK_STATUS_RUNNING
-            || task.pause_requested
-            || task.stop_requested
-        {
-            txn.commit().await.map_err(map_db_error)?;
-            return Ok(());
-        }
-        let Some(snapshot_id) = task.snapshot_id else {
-            txn.commit().await.map_err(map_db_error)?;
-            return Ok(());
-        };
-        let hosts = read_string_list(task.host_triples_json.as_deref())?;
-        let targets = read_string_list(task.target_triples_json.as_deref())?;
-        let components = read_string_list(task.components_json.as_deref())?;
-        if task.sync_mode != crate::snapshot_sync::SNAPSHOT_MODE_FULL
-            && hosts.is_empty()
-            && targets.is_empty()
-            && components.is_empty()
-        {
-            txn.commit().await.map_err(map_db_error)?;
-            return Err(AppError::new(ErrorCode::CargoExportRegistryLimitExceeded));
-        }
-        let files = rustup_package_file::Entity::find()
-            .filter(rustup_package_file::Column::SnapshotId.eq(snapshot_id))
-            .filter(rustup_package_file::Column::Available.eq(true))
-            .order_by_asc(rustup_package_file::Column::PackageName)
-            .order_by_asc(rustup_package_file::Column::FileName)
-            .all(&txn)
-            .await
-            .map_err(map_db_error)?;
-        let selected: Vec<&rustup_package_file::Model> = files
-            .iter()
-            .filter(|file| matches_selection(file, &hosts, &targets, &components, task.sync_mode))
-            .collect();
-        if selected.is_empty() {
-            txn.commit().await.map_err(map_db_error)?;
-            return Err(AppError::new(ErrorCode::CargoExportRegistryLimitExceeded));
-        }
-        let existing: Vec<i64> = rustup_sync_task_file::Entity::find()
-            .filter(rustup_sync_task_file::Column::TaskId.eq(task_id))
-            .all(&txn)
-            .await
-            .map_err(map_db_error)?
-            .into_iter()
-            .map(|row| row.rustup_package_file_id)
-            .collect();
-        let now = Utc::now().fixed_offset();
-        // 先收集再分块批量插入：全量同步一次可能规划上万条文件，
-        // 逐条 INSERT 会让事务内产生同样数量的往返。
-        let rows: Vec<rustup_sync_task_file::ActiveModel> = selected
-            .into_iter()
-            .filter(|file| !existing.contains(&file.id))
-            .map(|file| {
-                let cache_path = dist_cache_path(&dist_request_path(&file.upstream_url));
-                rustup_sync_task_file::ActiveModel {
-                    task_id: Set(task_id),
-                    snapshot_id: Set(snapshot_id),
-                    rustup_package_file_id: Set(file.id),
-                    run_token: Set(Some(run_token.to_owned())),
-                    status: Set(FILE_STATUS_PENDING),
-                    upstream_url: Set(file.upstream_url.clone()),
-                    cache_path: Set(cache_path),
-                    expected_sha256: Set(normalize_hash(file.sha256.as_deref())),
-                    expected_size_bytes: Set(file.size_bytes.max(0)),
-                    downloaded_bytes: Set(0),
-                    retry_count: Set(0),
-                    created_at: Set(now),
-                    updated_at: Set(now),
-                    ..Default::default()
+        let backend = self.db.get_database_backend();
+        let run_token = run_token.to_owned();
+        transaction_write(&self.db, move |txn| {
+            Box::pin(async move {
+                let task = with_row_lock(rustup_sync_task::Entity::find_by_id(task_id), backend)
+                    .one(txn)
+                    .await
+                    .map_err(map_db_error)?;
+                let Some(task) = task else {
+                    return Err(AppError::new(ErrorCode::ArtifactFileNotFound));
+                };
+                if !is_current_run(&task, &run_token)
+                    || task.status != TASK_STATUS_RUNNING
+                    || task.pause_requested
+                    || task.stop_requested
+                {
+                    return Ok(());
                 }
+                let Some(snapshot_id) = task.snapshot_id else {
+                    return Ok(());
+                };
+                let hosts = read_string_list(task.host_triples_json.as_deref())?;
+                let targets = read_string_list(task.target_triples_json.as_deref())?;
+                let components = read_string_list(task.components_json.as_deref())?;
+                if task.sync_mode != crate::snapshot_sync::SNAPSHOT_MODE_FULL
+                    && hosts.is_empty()
+                    && targets.is_empty()
+                    && components.is_empty()
+                {
+                    return Err(AppError::new(ErrorCode::CargoExportRegistryLimitExceeded));
+                }
+                let files = rustup_package_file::Entity::find()
+                    .filter(rustup_package_file::Column::SnapshotId.eq(snapshot_id))
+                    .filter(rustup_package_file::Column::Available.eq(true))
+                    .order_by_asc(rustup_package_file::Column::PackageName)
+                    .order_by_asc(rustup_package_file::Column::FileName)
+                    .all(txn)
+                    .await
+                    .map_err(map_db_error)?;
+                let selected: Vec<&rustup_package_file::Model> = files
+                    .iter()
+                    .filter(|file| {
+                        matches_selection(file, &hosts, &targets, &components, task.sync_mode)
+                    })
+                    .collect();
+                if selected.is_empty() {
+                    return Err(AppError::new(ErrorCode::CargoExportRegistryLimitExceeded));
+                }
+                let existing: Vec<i64> = rustup_sync_task_file::Entity::find()
+                    .filter(rustup_sync_task_file::Column::TaskId.eq(task_id))
+                    .all(txn)
+                    .await
+                    .map_err(map_db_error)?
+                    .into_iter()
+                    .map(|row| row.rustup_package_file_id)
+                    .collect();
+                let now = Utc::now().fixed_offset();
+                // 先收集再分块批量插入：全量同步一次可能规划上万条文件，
+                // 逐条 INSERT 会让事务内产生同样数量的往返。
+                let rows: Vec<rustup_sync_task_file::ActiveModel> = selected
+                    .into_iter()
+                    .filter(|file| !existing.contains(&file.id))
+                    .map(|file| {
+                        let cache_path = dist_cache_path(&dist_request_path(&file.upstream_url));
+                        rustup_sync_task_file::ActiveModel {
+                            task_id: Set(task_id),
+                            snapshot_id: Set(snapshot_id),
+                            rustup_package_file_id: Set(file.id),
+                            run_token: Set(Some(run_token.to_owned())),
+                            status: Set(FILE_STATUS_PENDING),
+                            upstream_url: Set(file.upstream_url.clone()),
+                            cache_path: Set(cache_path),
+                            expected_sha256: Set(normalize_hash(file.sha256.as_deref())),
+                            expected_size_bytes: Set(file.size_bytes.max(0)),
+                            downloaded_bytes: Set(0),
+                            retry_count: Set(0),
+                            created_at: Set(now),
+                            updated_at: Set(now),
+                            ..Default::default()
+                        }
+                    })
+                    .collect();
+                for chunk in rows.chunks(FILE_INSERT_CHUNK) {
+                    rustup_sync_task_file::Entity::insert_many(chunk.to_vec())
+                        .exec_without_returning(txn)
+                        .await
+                        .map_err(map_db_error)?;
+                }
+                Ok(())
             })
-            .collect();
-        for chunk in rows.chunks(FILE_INSERT_CHUNK) {
-            rustup_sync_task_file::Entity::insert_many(chunk.to_vec())
-                .exec_without_returning(&txn)
-                .await
-                .map_err(map_db_error)?;
-        }
-        txn.commit().await.map_err(map_db_error)?;
+        })
+        .await
+        .map_err(map_txn_error)?;
         self.refresh_task_counters(task_id).await
     }
 

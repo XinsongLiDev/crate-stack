@@ -171,6 +171,72 @@ async fn sqlite_rows_round_trip_time_and_boolean_columns() {
     let _ = std::fs::remove_dir_all(path.parent().expect("临时目录"));
 }
 
+#[tokio::test]
+async fn write_transactions_are_immediate_and_serialized_on_sqlite() {
+    let path = temp_database_path();
+    let (_config, database) = connect(&path).await;
+    rsp_infra::run_migrations(&database)
+        .await
+        .expect("SQLite 迁移必须成功");
+
+    database
+        .execute_unprepared(
+            "CREATE TABLE it_txn_probe (id INTEGER PRIMARY KEY, value INTEGER NOT NULL)",
+        )
+        .await
+        .expect("探针表必须可创建");
+    database
+        .execute_unprepared("INSERT INTO it_txn_probe (id, value) VALUES (1, 0)")
+        .await
+        .expect("探针行必须可插入");
+
+    let mut handles = Vec::new();
+    for _ in 0..8 {
+        let database = database.clone();
+        handles.push(tokio::spawn(async move {
+            let result = rsp_infra::transaction_write(&database, move |txn| {
+                Box::pin(async move {
+                    let backend = txn.get_database_backend();
+                    let row = txn
+                        .query_one_raw(Statement::from_string(
+                            backend,
+                            "SELECT value FROM it_txn_probe WHERE id = 1".to_owned(),
+                        ))
+                        .await?
+                        .expect("探针行必须存在");
+                    let value: i64 = row.try_get("", "value")?;
+                    txn.execute_unprepared(&format!(
+                        "UPDATE it_txn_probe SET value = {} WHERE id = 1",
+                        value + 1
+                    ))
+                    .await?;
+                    Ok::<(), sea_orm::DbErr>(())
+                })
+            })
+            .await;
+            result.map_err(|error| error.to_string())
+        }));
+    }
+    for handle in handles {
+        handle
+            .await
+            .expect("任务不得 panic")
+            .expect("并发写事务必须成功");
+    }
+
+    let rows = database
+        .query_all_raw(Statement::from_string(
+            database.get_database_backend(),
+            "SELECT value FROM it_txn_probe WHERE id = 1".to_owned(),
+        ))
+        .await
+        .expect("查询探针行");
+    let value: i64 = rows[0].try_get("", "value").expect("value 列");
+    assert_eq!(value, 8, "8 次并发读后写必须全部串行成功");
+
+    let _ = std::fs::remove_dir_all(path.parent().expect("临时目录"));
+}
+
 /// 读取 `sqlite_master` 中的表名（排除 SQLite 内部表）。
 async fn table_names(database: &sea_orm::DatabaseConnection) -> Vec<String> {
     let rows = database

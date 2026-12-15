@@ -21,16 +21,15 @@ impl RustupRepositoryV2Importer {
     ) -> Result<Vec<RustupSnapshotImportResponse>, AppError> {
         let storage = self.storage.clone();
         let sha256 = self.sha256.clone();
-        self.db
-            .transaction::<_, Vec<RustupSnapshotImportResponse>, AppError>(move |txn| {
-                let storage = storage.clone();
-                let sha256 = sha256.clone();
-                Box::pin(async move {
-                    persist_in_transaction(txn, &storage, sha256.as_ref(), plan).await
-                })
-            })
-            .await
-            .map_err(map_txn_error)
+        transaction_write(&self.db, move |txn| {
+            let storage = storage.clone();
+            let sha256 = sha256.clone();
+            Box::pin(
+                async move { persist_in_transaction(txn, &storage, sha256.as_ref(), plan).await },
+            )
+        })
+        .await
+        .map_err(map_txn_error)
     }
 }
 

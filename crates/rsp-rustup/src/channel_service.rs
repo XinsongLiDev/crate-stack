@@ -10,9 +10,10 @@ use rsp_common::{AppError, ErrorCode, PageResult, normalize_page, normalize_size
 use rsp_infra::db::with_row_lock;
 use rsp_infra::entity::{rustup_channel_pointer, rustup_package_file, rustup_snapshot};
 use rsp_infra::storage::LocalStorage;
+use rsp_infra::transaction_write;
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, DatabaseConnection, DbErr, EntityTrait, PaginatorTrait,
-    QueryFilter, QueryOrder, Set, TransactionTrait,
+    QueryFilter, QueryOrder, Set,
 };
 use serde::{Deserialize, Serialize};
 
@@ -161,8 +162,7 @@ impl RustupChannelService {
         let description = normalize_description(request.description.as_deref())?;
         let storage = self.storage.clone();
         let backend = self.db.get_database_backend();
-        let db = self.db.clone();
-        db.transaction(move |txn| {
+        transaction_write(&self.db, move |txn| {
             Box::pin(async move {
                 let snapshot =
                     with_row_lock(rustup_snapshot::Entity::find_by_id(snapshot_id), backend)

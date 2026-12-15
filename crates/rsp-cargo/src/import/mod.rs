@@ -7,7 +7,7 @@ use std::io::{BufReader, Read, Seek};
 use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, FixedOffset, Utc};
-use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, Set, TransactionTrait};
+use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, Set};
 use serde::{Deserialize, Serialize};
 use zip::{CompressionMethod, ZipArchive};
 
@@ -16,6 +16,7 @@ use rsp_config::{CargoImportConfig, ImportCapacityConfig};
 use rsp_infra::entity::artifact::{self, Column as ArtifactColumn, Entity as ArtifactEntity};
 use rsp_infra::entity::crate_version::{self, Column as VersionColumn, Entity as VersionEntity};
 use rsp_infra::storage::LocalStorage;
+use rsp_infra::transaction_write;
 
 use crate::bundle::{
     ARTIFACT_KIND_CARGO_CRATE, CARGO_REPOSITORY_V2_FORMAT, CHECKSUMS_ENTRY, CRATE_CONTENT_TYPE,

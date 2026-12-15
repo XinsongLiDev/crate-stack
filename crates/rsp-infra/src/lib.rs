@@ -11,7 +11,7 @@ pub mod metrics;
 pub mod storage;
 pub mod testing;
 
-pub use db::{connect, run_migrations};
+pub use db::{connect, run_migrations, transaction_write};
 pub use error::InfraError;
 pub use logging::{LogFileEntry, list_log_files, read_log_tail};
 pub use memory::{MemorySnapshot, snapshot as memory_snapshot};

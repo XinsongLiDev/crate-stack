@@ -36,9 +36,10 @@ use rsp_infra::entity::{
     rustup_target_matrix,
 };
 use rsp_infra::storage::{LocalStorage, StoredObject};
+use rsp_infra::transaction_write;
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, ConnectionTrait, DatabaseConnection, EntityTrait, QueryFilter,
-    Set, TransactionTrait,
+    Set,
 };
 
 mod importer_parse;

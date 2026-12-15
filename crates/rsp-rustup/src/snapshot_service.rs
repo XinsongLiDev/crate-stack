@@ -15,12 +15,13 @@ use rsp_infra::entity::{
     rustup_sync_task_file, rustup_target_matrix,
 };
 use rsp_infra::storage::LocalStorage;
+use rsp_infra::transaction_write;
 use rsp_platform::search::{
     RUSTUP_MATRIX, RUSTUP_PACKAGE_FILES, RUSTUP_SNAPSHOTS, SearchCache, cache_key, key_part,
 };
 use sea_orm::{
     ColumnTrait, Condition, DatabaseConnection, DbErr, EntityTrait, PaginatorTrait, QueryFilter,
-    QueryOrder, QuerySelect, TransactionTrait,
+    QueryOrder, QuerySelect,
 };
 use serde::{Deserialize, Serialize};
 
@@ -442,83 +443,82 @@ impl RustupSnapshotService {
         force: bool,
     ) -> Result<RustupSnapshotDeleteView, AppError> {
         let db = self.db.clone();
-        let plan = db
-            .transaction(move |txn| {
-                Box::pin(async move {
-                    let snapshot = rustup_snapshot::Entity::find_by_id(snapshot_id)
-                        .one(txn)
-                        .await
-                        .map_err(map_db_error)?
-                        .ok_or_else(|| AppError::new(ErrorCode::ArtifactFileNotFound))?;
-                    let pointers = rustup_channel_pointer::Entity::find()
-                        .filter(rustup_channel_pointer::Column::SnapshotId.eq(snapshot_id))
-                        .all(txn)
-                        .await
-                        .map_err(map_db_error)?;
-                    if !pointers.is_empty() && !force {
-                        return Err(AppError::new(ErrorCode::ArtifactDuplicate));
-                    }
-                    let task_ids: Vec<i64> = rustup_sync_task::Entity::find()
-                        .select_only()
-                        .column(rustup_sync_task::Column::Id)
-                        .filter(rustup_sync_task::Column::SnapshotId.eq(snapshot_id))
-                        .into_tuple::<i64>()
-                        .all(txn)
-                        .await
-                        .map_err(map_db_error)?;
-                    let mut deleted_task_files = 0i32;
-                    if !task_ids.is_empty() {
-                        deleted_task_files = rustup_sync_task_file::Entity::delete_many()
-                            .filter(rustup_sync_task_file::Column::TaskId.is_in(task_ids))
-                            .exec(txn)
-                            .await
-                            .map_err(map_db_error)?
-                            .rows_affected as i32;
-                    }
-                    let deleted_tasks = rustup_sync_task::Entity::delete_many()
-                        .filter(rustup_sync_task::Column::SnapshotId.eq(snapshot_id))
+        let plan = transaction_write(&db, move |txn| {
+            Box::pin(async move {
+                let snapshot = rustup_snapshot::Entity::find_by_id(snapshot_id)
+                    .one(txn)
+                    .await
+                    .map_err(map_db_error)?
+                    .ok_or_else(|| AppError::new(ErrorCode::ArtifactFileNotFound))?;
+                let pointers = rustup_channel_pointer::Entity::find()
+                    .filter(rustup_channel_pointer::Column::SnapshotId.eq(snapshot_id))
+                    .all(txn)
+                    .await
+                    .map_err(map_db_error)?;
+                if !pointers.is_empty() && !force {
+                    return Err(AppError::new(ErrorCode::ArtifactDuplicate));
+                }
+                let task_ids: Vec<i64> = rustup_sync_task::Entity::find()
+                    .select_only()
+                    .column(rustup_sync_task::Column::Id)
+                    .filter(rustup_sync_task::Column::SnapshotId.eq(snapshot_id))
+                    .into_tuple::<i64>()
+                    .all(txn)
+                    .await
+                    .map_err(map_db_error)?;
+                let mut deleted_task_files = 0i32;
+                if !task_ids.is_empty() {
+                    deleted_task_files = rustup_sync_task_file::Entity::delete_many()
+                        .filter(rustup_sync_task_file::Column::TaskId.is_in(task_ids))
                         .exec(txn)
                         .await
                         .map_err(map_db_error)?
                         .rows_affected as i32;
-                    let files = rustup_package_file::Entity::find()
-                        .filter(rustup_package_file::Column::SnapshotId.eq(snapshot_id))
-                        .all(txn)
-                        .await
-                        .map_err(map_db_error)?;
-                    let storage_paths: Vec<String> = files
-                        .iter()
-                        .filter_map(|file| file.storage_path.clone())
-                        .map(|path| path.trim().to_owned())
-                        .filter(|path| !path.is_empty())
-                        .collect();
-                    rustup_package_file::Entity::delete_many()
-                        .filter(rustup_package_file::Column::SnapshotId.eq(snapshot_id))
-                        .exec(txn)
-                        .await
-                        .map_err(map_db_error)?;
-                    rustup_snapshot::Entity::delete_by_id(snapshot_id)
-                        .exec(txn)
-                        .await
-                        .map_err(map_db_error)?;
-                    if force {
-                        for pointer in pointers {
-                            rustup_channel_pointer::Entity::delete_by_id(pointer.id)
-                                .exec(txn)
-                                .await
-                                .map_err(map_db_error)?;
-                        }
+                }
+                let deleted_tasks = rustup_sync_task::Entity::delete_many()
+                    .filter(rustup_sync_task::Column::SnapshotId.eq(snapshot_id))
+                    .exec(txn)
+                    .await
+                    .map_err(map_db_error)?
+                    .rows_affected as i32;
+                let files = rustup_package_file::Entity::find()
+                    .filter(rustup_package_file::Column::SnapshotId.eq(snapshot_id))
+                    .all(txn)
+                    .await
+                    .map_err(map_db_error)?;
+                let storage_paths: Vec<String> = files
+                    .iter()
+                    .filter_map(|file| file.storage_path.clone())
+                    .map(|path| path.trim().to_owned())
+                    .filter(|path| !path.is_empty())
+                    .collect();
+                rustup_package_file::Entity::delete_many()
+                    .filter(rustup_package_file::Column::SnapshotId.eq(snapshot_id))
+                    .exec(txn)
+                    .await
+                    .map_err(map_db_error)?;
+                rustup_snapshot::Entity::delete_by_id(snapshot_id)
+                    .exec(txn)
+                    .await
+                    .map_err(map_db_error)?;
+                if force {
+                    for pointer in pointers {
+                        rustup_channel_pointer::Entity::delete_by_id(pointer.id)
+                            .exec(txn)
+                            .await
+                            .map_err(map_db_error)?;
                     }
-                    Ok(DeletePlan {
-                        version: snapshot.version,
-                        storage_paths,
-                        deleted_tasks,
-                        deleted_task_files,
-                    })
+                }
+                Ok(DeletePlan {
+                    version: snapshot.version,
+                    storage_paths,
+                    deleted_tasks,
+                    deleted_task_files,
                 })
             })
-            .await
-            .map_err(map_txn_error)?;
+        })
+        .await
+        .map_err(map_txn_error)?;
         let storage = self.storage.clone();
         let (deleted_files, deleted_bytes) = tokio::task::spawn_blocking(move || {
             remove_snapshot_files(&storage, &plan.storage_paths)

@@ -8,9 +8,10 @@ use std::collections::{HashMap, HashSet};
 use chrono::Utc;
 use rsp_common::{AppError, ErrorCode, PageResult, normalize_page, normalize_size};
 use rsp_infra::entity::{proxy_repository, repository, repository_proxy_binding};
+use rsp_infra::transaction_write;
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, ConnectionTrait, DatabaseConnection, DbErr, EntityTrait,
-    PaginatorTrait, QueryFilter, QueryOrder, Set, TransactionError, TransactionTrait,
+    PaginatorTrait, QueryFilter, QueryOrder, Set, TransactionError,
 };
 
 use crate::proxy::model::ProxyProtocolSet;
@@ -129,17 +130,15 @@ impl RepositoryService {
             ..Default::default()
         };
 
-        let db = self.db.clone();
-        let repository_id = db
-            .transaction(move |txn| {
-                Box::pin(async move {
-                    let model = active.insert(txn).await.map_err(map_db_error)?;
-                    insert_members(txn, model.id, &validated, now).await?;
-                    Ok::<i64, AppError>(model.id)
-                })
+        let repository_id = transaction_write(&self.db, move |txn| {
+            Box::pin(async move {
+                let model = active.insert(txn).await.map_err(map_db_error)?;
+                insert_members(txn, model.id, &validated, now).await?;
+                Ok::<i64, AppError>(model.id)
             })
-            .await
-            .map_err(map_txn_error)?;
+        })
+        .await
+        .map_err(map_txn_error)?;
 
         self.get_config(repository_id).await
     }
@@ -167,8 +166,7 @@ impl RepositoryService {
         let validated = self.validate_members(kind, &normalized).await?;
 
         let now = Utc::now().fixed_offset();
-        let db = self.db.clone();
-        db.transaction(move |txn| {
+        transaction_write(&self.db, move |txn| {
             Box::pin(async move {
                 let mut active: repository::ActiveModel = existing.into();
                 active.name = Set(name);
@@ -200,8 +198,7 @@ impl RepositoryService {
             return Err(AppError::new(ErrorCode::DefaultProxyBindingDeleteDenied));
         }
 
-        let db = self.db.clone();
-        db.transaction(move |txn| {
+        transaction_write(&self.db, move |txn| {
             Box::pin(async move {
                 repository_proxy_binding::Entity::delete_many()
                     .filter(repository_proxy_binding::Column::RepositoryId.eq(repository_id))

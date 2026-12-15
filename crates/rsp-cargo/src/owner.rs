@@ -9,9 +9,10 @@ use rsp_common::{AppError, ErrorCode};
 use rsp_infra::entity::cargo_crate_owner::{self, Column as OwnerColumn, Entity as OwnerEntity};
 use rsp_infra::entity::cargo_user::{self, Column as UserColumn, Entity as UserEntity};
 use rsp_infra::entity::crate_version::{Column as VersionColumn, Entity as VersionEntity};
+use rsp_infra::transaction_write;
 use sea_orm::{
     ColumnTrait, ConnectionTrait, DatabaseConnection, EntityTrait, QueryFilter, QueryOrder, Set,
-    TransactionError, TransactionTrait,
+    TransactionError,
 };
 
 use crate::index::CargoIndexPath;
@@ -66,39 +67,37 @@ impl CargoOwnerService {
         let logins = normalize_logins(users)?;
         let caller = normalize_login(caller_login);
 
-        let db = self.db.clone();
         let crate_for_msg = name.clone();
-        let added = db
-            .transaction(move |txn| {
-                Box::pin(async move {
-                    let current = load_owners(txn, &registry, &name).await?;
-                    let caller_user =
-                        require_manage_permission(txn, &current, caller.as_deref()).await?;
-                    let mut caller_inserted = false;
-                    if current.is_empty() {
-                        let user = caller_user.as_ref().ok_or_else(owner_forbidden)?;
-                        insert_owner(txn, &registry, &name, user).await?;
-                        caller_inserted = true;
+        let added = transaction_write(&self.db, move |txn| {
+            Box::pin(async move {
+                let current = load_owners(txn, &registry, &name).await?;
+                let caller_user =
+                    require_manage_permission(txn, &current, caller.as_deref()).await?;
+                let mut caller_inserted = false;
+                if current.is_empty() {
+                    let user = caller_user.as_ref().ok_or_else(owner_forbidden)?;
+                    insert_owner(txn, &registry, &name, user).await?;
+                    caller_inserted = true;
+                }
+                let mut added = 0_i64;
+                for login in &logins {
+                    let user = find_enabled_user(txn, login).await?;
+                    let already = is_owner(&current, &user)
+                        || (caller_inserted
+                            && caller_user
+                                .as_ref()
+                                .is_some_and(|caller| caller.username == user.username));
+                    if already {
+                        continue;
                     }
-                    let mut added = 0_i64;
-                    for login in &logins {
-                        let user = find_enabled_user(txn, login).await?;
-                        let already = is_owner(&current, &user)
-                            || (caller_inserted
-                                && caller_user
-                                    .as_ref()
-                                    .is_some_and(|caller| caller.username == user.username));
-                        if already {
-                            continue;
-                        }
-                        insert_owner(txn, &registry, &name, &user).await?;
-                        added += 1;
-                    }
-                    Ok::<i64, AppError>(added)
-                })
+                    insert_owner(txn, &registry, &name, &user).await?;
+                    added += 1;
+                }
+                Ok::<i64, AppError>(added)
             })
-            .await
-            .map_err(map_txn_error)?;
+        })
+        .await
+        .map_err(map_txn_error)?;
 
         let msg = if added == 0 {
             "owner 已存在，无需重复添加".to_owned()
@@ -122,8 +121,7 @@ impl CargoOwnerService {
         let logins = normalize_logins(users)?;
         let caller = normalize_login(caller_login);
 
-        let db = self.db.clone();
-        db.transaction(move |txn| {
+        transaction_write(&self.db, move |txn| {
             Box::pin(async move {
                 let current = load_owners(txn, &registry, &name).await?;
                 require_manage_permission(txn, &current, caller.as_deref()).await?;

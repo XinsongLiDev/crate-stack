@@ -8,9 +8,10 @@ use rsp_common::{AppError, ErrorCode, PageResult, normalize_page, normalize_size
 use rsp_config::CargoAuthConfig;
 use rsp_infra::entity::cargo_crate_owner::{Column as OwnerColumn, Entity as OwnerEntity};
 use rsp_infra::entity::cargo_user::{self, Column, Entity};
+use rsp_infra::transaction_write;
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, DatabaseConnection, DbErr, EntityTrait, PaginatorTrait,
-    QueryFilter, QueryOrder, Set, TransactionError, TransactionTrait,
+    QueryFilter, QueryOrder, Set, TransactionError,
 };
 use sha2::{Digest, Sha256};
 
@@ -144,8 +145,7 @@ impl CargoUserService {
     /// 删除用户，同时清理其 crate owner 关系。
     pub async fn delete(&self, username: &str) -> Result<(), AppError> {
         let existing = self.find_by_username(username).await?;
-        let db = self.db.clone();
-        db.transaction(move |txn| {
+        transaction_write(&self.db, move |txn| {
             Box::pin(async move {
                 OwnerEntity::delete_many()
                     .filter(OwnerColumn::CargoUserId.eq(existing.id))

@@ -7,13 +7,16 @@
 pub mod error;
 pub mod migrate;
 
+use std::future::Future;
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::time::Duration;
 
 use rsp_config::Config;
 use sea_orm::{
-    ConnectOptions, Database, DatabaseConnection, DbBackend, DbErr, EntityTrait, QuerySelect,
-    Select,
+    ConnectOptions, Database, DatabaseConnection, DatabaseTransaction, DbBackend, DbErr,
+    EntityTrait, QuerySelect, Select, SqliteTransactionMode, TransactionError, TransactionOptions,
+    TransactionTrait,
 };
 use sqlx::sqlite::{SqliteJournalMode, SqliteSynchronous};
 
@@ -154,6 +157,59 @@ pub async fn connect(config: &Config) -> Result<DatabaseConnection, DbErr> {
     );
 
     Database::connect(options).await
+}
+
+/// SQLite 写事务的开始模式：立即升级为写锁，避免「先读后写」事务在并发写者
+/// 存在时触发 `SQLITE_BUSY_SNAPSHOT`（`database is locked`）。PostgreSQL 忽略该字段。
+///
+/// 代价是事务开始时就需要写锁；SQLite 单文件后端本身只有一个写者，写事务
+/// 通过 `busy_timeout` 排队即可。
+fn sqlite_immediate_options() -> TransactionOptions {
+    TransactionOptions {
+        sqlite_transaction_mode: Some(SqliteTransactionMode::Immediate),
+        ..Default::default()
+    }
+}
+
+/// 执行一个写事务：SQLite 使用 `BEGIN IMMEDIATE`，其它后端使用普通事务。
+///
+/// 等价于 `TransactionTrait::transaction`，但事务开始前就申请 SQLite 写锁，
+/// 把并发写者从「运行中报 `database is locked`」提前为「事务开始处排队等待
+/// `busy_timeout`」，避免业务把半途失败误当作成功。
+///
+/// 代码中任何会产生写入的事务（插入、更新、删除）都应走这里而不是
+/// `DatabaseConnection::transaction`。
+pub async fn transaction_write<F, T, E>(
+    db: &DatabaseConnection,
+    callback: F,
+) -> Result<T, TransactionError<E>>
+where
+    F: for<'c> FnOnce(
+            &'c DatabaseTransaction,
+        ) -> Pin<Box<dyn Future<Output = Result<T, E>> + Send + 'c>>
+        + Send,
+    T: Send,
+    E: std::fmt::Display + std::fmt::Debug + Send,
+{
+    let transaction = db
+        .begin_with_options(sqlite_immediate_options())
+        .await
+        .map_err(TransactionError::Connection)?;
+    let res = callback(&transaction)
+        .await
+        .map_err(TransactionError::Transaction);
+    if res.is_ok() {
+        transaction
+            .commit()
+            .await
+            .map_err(TransactionError::Connection)?;
+    } else {
+        transaction
+            .rollback()
+            .await
+            .map_err(TransactionError::Connection)?;
+    }
+    res
 }
 
 /// 从 `database.url` 解析 SQLite 数据库文件路径。

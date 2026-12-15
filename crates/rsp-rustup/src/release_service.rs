@@ -16,12 +16,13 @@ use rsp_common::{
 use rsp_config::{Config, RustupReleaseSyncConfig};
 use rsp_infra::entity::rustup_release_version;
 use rsp_infra::storage::LocalStorage;
+use rsp_infra::transaction_write;
 use rsp_platform::proxy::{
     DEFAULT_RUSTUP_PROXY_CODE, EffectiveProxyEndpoint, ProxyEndpointKind, ProxyFetcher,
 };
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, Condition, DatabaseConnection, DbErr, EntityTrait,
-    PaginatorTrait, QueryFilter, QueryOrder, Set, TransactionTrait,
+    PaginatorTrait, QueryFilter, QueryOrder, Set,
 };
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
@@ -323,69 +324,67 @@ impl RustupReleaseService {
         let total = entries.len() as i32;
         let entries = entries.to_vec();
         let source = source.to_owned();
-        let (imported, updated) = self
-            .db
-            .transaction(|txn| {
-                Box::pin(async move {
-                    let mut imported = 0i32;
-                    let mut updated = 0i32;
-                    // 一次取回本批全部已存在版本，避免逐条查询（N+1）。
-                    let versions: Vec<String> =
-                        entries.iter().map(|entry| entry.version.clone()).collect();
-                    let mut existing: HashMap<String, rustup_release_version::Model> =
-                        HashMap::with_capacity(versions.len());
-                    if !versions.is_empty() {
-                        for model in rustup_release_version::Entity::find()
-                            .filter(rustup_release_version::Column::Version.is_in(versions))
-                            .all(txn)
+        let (imported, updated) = transaction_write(&self.db, |txn| {
+            Box::pin(async move {
+                let mut imported = 0i32;
+                let mut updated = 0i32;
+                // 一次取回本批全部已存在版本，避免逐条查询（N+1）。
+                let versions: Vec<String> =
+                    entries.iter().map(|entry| entry.version.clone()).collect();
+                let mut existing: HashMap<String, rustup_release_version::Model> =
+                    HashMap::with_capacity(versions.len());
+                if !versions.is_empty() {
+                    for model in rustup_release_version::Entity::find()
+                        .filter(rustup_release_version::Column::Version.is_in(versions))
+                        .all(txn)
+                        .await
+                        .map_err(map_db_error)?
+                    {
+                        existing.insert(model.version.clone(), model);
+                    }
+                }
+                for entry in &entries {
+                    match existing.get(entry.version.as_str()).cloned() {
+                        None => {
+                            let model = rustup_release_version::ActiveModel {
+                                version: Set(entry.version.clone()),
+                                channel: Set(RELEASE_CHANNEL_STABLE.to_owned()),
+                                release_date: Set(entry.release_date.clone()),
+                                announcement_url: Set(entry.announcement_url.clone()),
+                                manifest_path: Set(manifest_path_of(&entry.version)),
+                                available: Set(true),
+                                source: Set(source.clone()),
+                                created_at: Set(now),
+                                updated_at: Set(now),
+                                ..Default::default()
+                            }
+                            .insert(txn)
                             .await
-                            .map_err(map_db_error)?
-                        {
+                            .map_err(map_db_error)?;
                             existing.insert(model.version.clone(), model);
+                            imported += 1;
                         }
-                    }
-                    for entry in &entries {
-                        match existing.get(entry.version.as_str()).cloned() {
-                            None => {
-                                let model = rustup_release_version::ActiveModel {
-                                    version: Set(entry.version.clone()),
-                                    channel: Set(RELEASE_CHANNEL_STABLE.to_owned()),
-                                    release_date: Set(entry.release_date.clone()),
-                                    announcement_url: Set(entry.announcement_url.clone()),
-                                    manifest_path: Set(manifest_path_of(&entry.version)),
-                                    available: Set(true),
-                                    source: Set(source.clone()),
-                                    created_at: Set(now),
-                                    updated_at: Set(now),
-                                    ..Default::default()
-                                }
-                                .insert(txn)
-                                .await
-                                .map_err(map_db_error)?;
-                                existing.insert(model.version.clone(), model);
-                                imported += 1;
-                            }
-                            Some(model) if overwrite_existing => {
-                                let mut active: rustup_release_version::ActiveModel = model.into();
-                                active.channel = Set(RELEASE_CHANNEL_STABLE.to_owned());
-                                active.release_date = Set(entry.release_date.clone());
-                                active.announcement_url = Set(entry.announcement_url.clone());
-                                active.manifest_path = Set(manifest_path_of(&entry.version));
-                                active.available = Set(true);
-                                active.source = Set(source.clone());
-                                active.updated_at = Set(now);
-                                let model = active.update(txn).await.map_err(map_db_error)?;
-                                existing.insert(model.version.clone(), model);
-                                updated += 1;
-                            }
-                            Some(_) => {}
+                        Some(model) if overwrite_existing => {
+                            let mut active: rustup_release_version::ActiveModel = model.into();
+                            active.channel = Set(RELEASE_CHANNEL_STABLE.to_owned());
+                            active.release_date = Set(entry.release_date.clone());
+                            active.announcement_url = Set(entry.announcement_url.clone());
+                            active.manifest_path = Set(manifest_path_of(&entry.version));
+                            active.available = Set(true);
+                            active.source = Set(source.clone());
+                            active.updated_at = Set(now);
+                            let model = active.update(txn).await.map_err(map_db_error)?;
+                            existing.insert(model.version.clone(), model);
+                            updated += 1;
                         }
+                        Some(_) => {}
                     }
-                    Ok((imported, updated))
-                })
+                }
+                Ok((imported, updated))
             })
-            .await
-            .map_err(map_txn_error)?;
+        })
+        .await
+        .map_err(map_txn_error)?;
         Ok(RustupReleaseSyncView {
             imported,
             updated,

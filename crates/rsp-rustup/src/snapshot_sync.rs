@@ -15,13 +15,14 @@ use rsp_config::Config;
 use rsp_infra::db::{error::is_unique_violation, placeholder_of};
 use rsp_infra::entity::{rustup_package_file, rustup_snapshot, rustup_target_matrix};
 use rsp_infra::storage::LocalStorage;
+use rsp_infra::transaction_write;
 use rsp_platform::proxy::{
     EffectiveProxyEndpoint, ProxyCacheNamespace, ProxyCacheRequest, ProxyFetcher,
 };
 use sea_orm::sea_query::Expr;
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, ConnectionTrait, DatabaseConnection, DatabaseTransaction,
-    EntityTrait, FromQueryResult, QueryFilter, Set, Statement, TransactionTrait,
+    EntityTrait, FromQueryResult, QueryFilter, Set, Statement,
 };
 
 use crate::manifest::{
@@ -256,7 +257,7 @@ impl RustupSnapshotOnlineSyncService {
         let version_key = version_key.to_owned();
         let manifest = manifest.clone();
         let manifest_relative = manifest_relative.to_owned();
-        db.transaction(move |txn| {
+        transaction_write(&db, move |txn| {
             Box::pin(async move {
                 persist_in_transaction(
                     txn,

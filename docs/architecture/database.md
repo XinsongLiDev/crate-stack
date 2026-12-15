@@ -86,6 +86,7 @@ SQLite 建连时固定设置：
 - `synchronous = NORMAL`：WAL 下的推荐档位，崩溃不丢已提交事务。
 - `foreign_keys = ON`：当前迁移文件不声明外键，开启后行为与 PostgreSQL 一致。
 - `busy_timeout = database.acquire_timeout_ms`：写锁等待上限，超时返回数据库忙错误而不是立即失败。
+- 写事务统一通过 `rsp_infra::db::transaction_write` 发起：SQLite 下以 `BEGIN IMMEDIATE` 开始（`TransactionOptions.sqlite_transaction_mode = Immediate`），先取写锁再读，避免默认 `DEFERRED` 事务「读后升级写」时并发写者导致 `BUSY_SNAPSHOT`（SQLite 517 `database is locked`，此时 `busy_timeout` 不生效）。PostgreSQL 忽略该选项，语义不变。
 
 `min_connections` 在 SQLite 下被规整为 1 的理由：单文件后端不需要常驻连接；保留多条空闲连接只会放大
 WAL 的 checkpoint 抖动。该规整在配置加载阶段完成后由 `rsp_infra::db::connect` 执行，日志会记录实际生效值。
@@ -130,6 +131,9 @@ WAL 的 checkpoint 抖动。该规整在配置加载阶段完成后由 `rsp_infr
 - 原生 SQL 必须用 `db.get_database_backend()` 取方言，禁止硬编码 `DbBackend::Postgres`。
 - `lock_exclusive()` 只在 `supports_row_lock(backend)` 为真时调用；SQLite 依赖单写者事务与 WAL 的写互斥，
   语义等价于 `FOR UPDATE` 的串行化效果。
+- 业务代码中禁止直接用 `DatabaseConnection::transaction` / `begin()`（迁移执行除外），必须使用
+  `rsp_infra::db::transaction_write`；需要幂等插入时优先 `ON CONFLICT DO NOTHING`（如 `uk_artifact_kind_sha256`），
+  不要在事务内「先查后插」依赖唯一索引报错。
 - 聚合查询必须显式 `CAST(COALESCE(SUM(...), 0) AS BIGINT)`：PostgreSQL 的 `SUM(bigint)` 返回 `NUMERIC`，
   不 `CAST` 会在 `i64` 解码处失败（历史缺陷，已修）。
 - 布尔与时间列由实体层统一表达，业务代码不感知后端差异，禁止按后端分支写业务逻辑。

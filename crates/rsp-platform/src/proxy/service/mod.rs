@@ -17,9 +17,10 @@ use chrono::Utc;
 use rsp_common::{AppError, ErrorCode, PageResult, normalize_page, normalize_size};
 use rsp_config::Config;
 use rsp_infra::entity::{proxy_repository, repository, repository_proxy_binding};
+use rsp_infra::transaction_write;
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, PaginatorTrait, QueryFilter,
-    QueryOrder, Set, TransactionTrait,
+    QueryOrder, Set,
 };
 
 use super::discovery::{self, UpstreamDiscovery};
@@ -216,8 +217,7 @@ impl ProxyService {
         if shared::is_default_proxy(&existing.code) {
             return Err(AppError::new(ErrorCode::DefaultProxyBindingDeleteDenied));
         }
-        let db = self.db.clone();
-        db.transaction(move |txn| {
+        transaction_write(&self.db, move |txn| {
             Box::pin(async move {
                 repository_proxy_binding::Entity::delete_many()
                     .filter(

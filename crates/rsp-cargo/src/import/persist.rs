@@ -182,7 +182,7 @@ pub(super) async fn insert_batch(
             ..Default::default()
         });
     }
-    db.transaction(move |txn| {
+    transaction_write(db, move |txn| {
         Box::pin(async move {
             if !artifacts.is_empty() {
                 ArtifactEntity::insert_many(artifacts)

@@ -465,85 +465,82 @@ impl LocalScanService {
         let version = metadata.version.clone();
         let file_name_owned = file_name.to_owned();
         let relative_owned = relative.clone();
-        let result = db
-            .transaction::<_, (), AppError>(move |txn| {
-                Box::pin(async move {
-                    let existing = ArtifactEntity::find()
-                        .filter(ArtifactColumn::Kind.eq(ARTIFACT_KIND_CARGO_CRATE))
-                        .filter(ArtifactColumn::Sha256.eq(sha256.as_str()))
-                        .one(txn)
-                        .await
-                        .map_err(map_db_error)?;
-                    if existing.is_none() {
-                        artifact::ActiveModel {
-                            kind: Set(ARTIFACT_KIND_CARGO_CRATE),
-                            source: Set(ARTIFACT_SOURCE_CLI_UPLOAD),
-                            package_name: Set(Some(crate_name_owned.clone())),
-                            package_version: Set(Some(version.clone())),
-                            file_name: Set(file_name_owned.clone()),
-                            storage_path: Set(relative_owned.clone()),
-                            size_bytes: Set(size_bytes),
-                            sha256: Set(sha256.clone()),
-                            content_type: Set(Some(CRATE_CONTENT_TYPE.to_owned())),
-                            created_at: Set(now),
-                            updated_at: Set(now),
-                            ..Default::default()
-                        }
-                        .insert(txn)
-                        .await
-                        .map_err(map_db_error)?;
+        let result = transaction_write(&db, move |txn| {
+            Box::pin(async move {
+                let existing = ArtifactEntity::find()
+                    .filter(ArtifactColumn::Kind.eq(ARTIFACT_KIND_CARGO_CRATE))
+                    .filter(ArtifactColumn::Sha256.eq(sha256.as_str()))
+                    .one(txn)
+                    .await
+                    .map_err(map_db_error)?;
+                if existing.is_none() {
+                    artifact::ActiveModel {
+                        kind: Set(ARTIFACT_KIND_CARGO_CRATE),
+                        source: Set(ARTIFACT_SOURCE_CLI_UPLOAD),
+                        package_name: Set(Some(crate_name_owned.clone())),
+                        package_version: Set(Some(version.clone())),
+                        file_name: Set(file_name_owned.clone()),
+                        storage_path: Set(relative_owned.clone()),
+                        size_bytes: Set(size_bytes),
+                        sha256: Set(sha256.clone()),
+                        content_type: Set(Some(CRATE_CONTENT_TYPE.to_owned())),
+                        created_at: Set(now),
+                        updated_at: Set(now),
+                        ..Default::default()
                     }
-                    let found = VersionEntity::find()
-                        .filter(VersionColumn::RegistryCode.eq(DEFAULT_REGISTRY))
-                        .filter(VersionColumn::CrateName.eq(crate_name_owned.as_str()))
-                        .filter(VersionColumn::SemverKey.eq(semver_key.as_str()))
-                        .one(txn)
-                        .await
-                        .map_err(map_db_error)?;
-                    if found.is_none() {
-                        crate_version::ActiveModel {
-                            registry_code: Set(DEFAULT_REGISTRY.to_owned()),
-                            crate_name: Set(crate_name_owned),
-                            crate_display_name: Set(Some(display_name)),
-                            crate_version: Set(version),
-                            semver_key: Set(Some(semver_key)),
-                            dependencies_json: Set(default_text(&metadata.dependencies_json, "[]")),
-                            features_json: Set(default_text(&metadata.features_json, "{}")),
-                            features2_json: Set(metadata.features2_json.clone()),
-                            links: Set(metadata.links.clone()),
-                            rust_version: Set(metadata.rust_version.clone()),
-                            description: Set(normalize_optional(metadata.description.as_deref())),
-                            license: Set(normalize_optional(metadata.license.as_deref())),
-                            license_file: Set(normalize_optional(metadata.license_file.as_deref())),
-                            readme: Set(normalize_optional(metadata.readme.as_deref())),
-                            documentation: Set(normalize_optional(
-                                metadata.documentation.as_deref(),
-                            )),
-                            homepage: Set(normalize_optional(metadata.homepage.as_deref())),
-                            repository: Set(normalize_optional(metadata.repository.as_deref())),
-                            keywords_json: Set(metadata.keywords_json.clone()),
-                            categories_json: Set(metadata.categories_json.clone()),
-                            publisher: Set(None),
-                            downloads: Set(0),
-                            last_downloaded_at: Set(None),
-                            yanked: Set(false),
-                            size_bytes: Set(size_bytes),
-                            sha256: Set(sha256),
-                            file_name: Set(file_name_owned),
-                            storage_path: Set(relative_owned),
-                            source: Set(CRATE_VERSION_SOURCE_CLI_UPLOAD),
-                            created_at: Set(now),
-                            updated_at: Set(now),
-                            ..Default::default()
-                        }
-                        .insert(txn)
-                        .await
-                        .map_err(map_db_error)?;
+                    .insert(txn)
+                    .await
+                    .map_err(map_db_error)?;
+                }
+                let found = VersionEntity::find()
+                    .filter(VersionColumn::RegistryCode.eq(DEFAULT_REGISTRY))
+                    .filter(VersionColumn::CrateName.eq(crate_name_owned.as_str()))
+                    .filter(VersionColumn::SemverKey.eq(semver_key.as_str()))
+                    .one(txn)
+                    .await
+                    .map_err(map_db_error)?;
+                if found.is_none() {
+                    crate_version::ActiveModel {
+                        registry_code: Set(DEFAULT_REGISTRY.to_owned()),
+                        crate_name: Set(crate_name_owned),
+                        crate_display_name: Set(Some(display_name)),
+                        crate_version: Set(version),
+                        semver_key: Set(Some(semver_key)),
+                        dependencies_json: Set(default_text(&metadata.dependencies_json, "[]")),
+                        features_json: Set(default_text(&metadata.features_json, "{}")),
+                        features2_json: Set(metadata.features2_json.clone()),
+                        links: Set(metadata.links.clone()),
+                        rust_version: Set(metadata.rust_version.clone()),
+                        description: Set(normalize_optional(metadata.description.as_deref())),
+                        license: Set(normalize_optional(metadata.license.as_deref())),
+                        license_file: Set(normalize_optional(metadata.license_file.as_deref())),
+                        readme: Set(normalize_optional(metadata.readme.as_deref())),
+                        documentation: Set(normalize_optional(metadata.documentation.as_deref())),
+                        homepage: Set(normalize_optional(metadata.homepage.as_deref())),
+                        repository: Set(normalize_optional(metadata.repository.as_deref())),
+                        keywords_json: Set(metadata.keywords_json.clone()),
+                        categories_json: Set(metadata.categories_json.clone()),
+                        publisher: Set(None),
+                        downloads: Set(0),
+                        last_downloaded_at: Set(None),
+                        yanked: Set(false),
+                        size_bytes: Set(size_bytes),
+                        sha256: Set(sha256),
+                        file_name: Set(file_name_owned),
+                        storage_path: Set(relative_owned),
+                        source: Set(CRATE_VERSION_SOURCE_CLI_UPLOAD),
+                        created_at: Set(now),
+                        updated_at: Set(now),
+                        ..Default::default()
                     }
-                    Ok(())
-                })
+                    .insert(txn)
+                    .await
+                    .map_err(map_db_error)?;
+                }
+                Ok(())
             })
-            .await;
+        })
+        .await;
         if let Err(error) = result {
             let storage = self.storage.clone();
             let cleanup = relative.clone();

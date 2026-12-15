@@ -17,6 +17,7 @@ use rsp_infra::entity::{
     rustup_package_file, rustup_sync_task, rustup_sync_task_file, rustup_sync_task_proxy,
 };
 use rsp_infra::storage::{LocalStorage, StoredObject};
+use rsp_infra::transaction_write;
 use rsp_platform::environment::EnvironmentService;
 use rsp_platform::job::{JobLifecycle, JobQueue, JobStatus, JobTask, JobType};
 use rsp_platform::proxy::support::build_upstream_uri;
@@ -25,7 +26,7 @@ use rsp_platform::repository::DEFAULT_RUSTUP_REPOSITORY_CODE;
 use sea_orm::sea_query::Expr;
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, PaginatorTrait, QueryFilter,
-    QueryOrder, Set, TransactionTrait,
+    QueryOrder, Set,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -792,6 +793,13 @@ fn io_error(error: std::io::Error) -> AppError {
 fn map_db_error(error: sea_orm::DbErr) -> AppError {
     tracing::error!(error = %error, "rustup 同步任务数据库操作失败");
     AppError::new(ErrorCode::InternalError).with_source(error)
+}
+
+fn map_txn_error(error: sea_orm::TransactionError<AppError>) -> AppError {
+    match error {
+        sea_orm::TransactionError::Connection(error) => map_db_error(error),
+        sea_orm::TransactionError::Transaction(error) => error,
+    }
 }
 
 /// 脏任务标记的容量上限，超过后不再继续累积。

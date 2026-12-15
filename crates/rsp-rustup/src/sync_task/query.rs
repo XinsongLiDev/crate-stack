@@ -402,31 +402,35 @@ impl RustupSyncTaskService {
             return Err(AppError::new(ErrorCode::ArtifactDuplicate));
         }
         let job_id = task.job_id;
-        let txn = self.db.begin().await.map_err(map_db_error)?;
-        rustup_sync_task_file::Entity::delete_many()
-            .filter(rustup_sync_task_file::Column::TaskId.eq(task_id))
-            .exec(&txn)
-            .await
-            .map_err(map_db_error)?;
-        rustup_sync_task_proxy::Entity::delete_many()
-            .filter(rustup_sync_task_proxy::Column::TaskId.eq(task_id))
-            .exec(&txn)
-            .await
-            .map_err(map_db_error)?;
-        rustup_sync_task::Entity::delete_many()
-            .filter(rustup_sync_task::Column::Id.eq(task_id))
-            .exec(&txn)
-            .await
-            .map_err(map_db_error)?;
-        if let Some(job_id) = job_id {
-            rsp_infra::entity::job::Entity::delete_many()
-                .filter(rsp_infra::entity::job::Column::Id.eq(job_id))
-                .exec(&txn)
-                .await
-                .map_err(map_db_error)?;
-        }
-        txn.commit().await.map_err(map_db_error)?;
-        Ok(())
+        transaction_write(&self.db, move |txn| {
+            Box::pin(async move {
+                rustup_sync_task_file::Entity::delete_many()
+                    .filter(rustup_sync_task_file::Column::TaskId.eq(task_id))
+                    .exec(txn)
+                    .await
+                    .map_err(map_db_error)?;
+                rustup_sync_task_proxy::Entity::delete_many()
+                    .filter(rustup_sync_task_proxy::Column::TaskId.eq(task_id))
+                    .exec(txn)
+                    .await
+                    .map_err(map_db_error)?;
+                rustup_sync_task::Entity::delete_many()
+                    .filter(rustup_sync_task::Column::Id.eq(task_id))
+                    .exec(txn)
+                    .await
+                    .map_err(map_db_error)?;
+                if let Some(job_id) = job_id {
+                    rsp_infra::entity::job::Entity::delete_many()
+                        .filter(rsp_infra::entity::job::Column::Id.eq(job_id))
+                        .exec(txn)
+                        .await
+                        .map_err(map_db_error)?;
+                }
+                Ok(())
+            })
+        })
+        .await
+        .map_err(map_txn_error)
     }
 
     pub(super) async fn require_task(
@@ -445,35 +449,39 @@ impl RustupSyncTaskService {
         model: rustup_sync_task::ActiveModel,
         proxies: Vec<ProxySnapshot>,
     ) -> Result<i64, AppError> {
-        let txn = self.db.begin().await.map_err(map_db_error)?;
-        let task = model.insert(&txn).await.map_err(map_db_error)?;
-        let created_at = Utc::now().fixed_offset();
-        for proxy in proxies {
-            let row = rustup_sync_task_proxy::ActiveModel {
-                task_id: Set(task.id),
-                proxy_repository_id: Set(proxy.proxy_repository_id),
-                proxy_code: Set(proxy.proxy_code),
-                priority: Set(proxy.priority),
-                rustup_dist_url: Set(proxy.rustup_dist_url),
-                connect_timeout_ms: Set(proxy.connect_timeout_ms),
-                read_timeout_ms: Set(proxy.read_timeout_ms),
-                response_timeout_ms: Set(proxy.response_timeout_ms),
-                download_idle_timeout_ms: Set(proxy.download_idle_timeout_ms),
-                download_total_timeout_ms: Set(proxy.download_total_timeout_ms),
-                retry_count: Set(proxy.retry_count),
-                retry_backoff_ms: Set(proxy.retry_backoff_ms),
-                max_redirects: Set(proxy.max_redirects),
-                max_concurrent_downloads: Set(proxy.max_concurrent_downloads),
-                http_proxy_url: Set(proxy.http_proxy_url),
-                tls_verify: Set(proxy.tls_verify),
-                user_agent: Set(proxy.user_agent),
-                created_at: Set(created_at),
-                ..Default::default()
-            };
-            row.insert(&txn).await.map_err(map_db_error)?;
-        }
-        txn.commit().await.map_err(map_db_error)?;
-        Ok(task.id)
+        transaction_write(&self.db, move |txn| {
+            Box::pin(async move {
+                let task = model.insert(txn).await.map_err(map_db_error)?;
+                let created_at = Utc::now().fixed_offset();
+                for proxy in proxies {
+                    let row = rustup_sync_task_proxy::ActiveModel {
+                        task_id: Set(task.id),
+                        proxy_repository_id: Set(proxy.proxy_repository_id),
+                        proxy_code: Set(proxy.proxy_code),
+                        priority: Set(proxy.priority),
+                        rustup_dist_url: Set(proxy.rustup_dist_url),
+                        connect_timeout_ms: Set(proxy.connect_timeout_ms),
+                        read_timeout_ms: Set(proxy.read_timeout_ms),
+                        response_timeout_ms: Set(proxy.response_timeout_ms),
+                        download_idle_timeout_ms: Set(proxy.download_idle_timeout_ms),
+                        download_total_timeout_ms: Set(proxy.download_total_timeout_ms),
+                        retry_count: Set(proxy.retry_count),
+                        retry_backoff_ms: Set(proxy.retry_backoff_ms),
+                        max_redirects: Set(proxy.max_redirects),
+                        max_concurrent_downloads: Set(proxy.max_concurrent_downloads),
+                        http_proxy_url: Set(proxy.http_proxy_url),
+                        tls_verify: Set(proxy.tls_verify),
+                        user_agent: Set(proxy.user_agent),
+                        created_at: Set(created_at),
+                        ..Default::default()
+                    };
+                    row.insert(txn).await.map_err(map_db_error)?;
+                }
+                Ok(task.id)
+            })
+        })
+        .await
+        .map_err(map_txn_error)
     }
 
     pub(super) async fn resolve_proxy_snapshots(
