@@ -15,6 +15,7 @@ use chrono::{DateTime, FixedOffset, Utc};
 use futures_util::stream::{self, StreamExt};
 use rsp_common::{AppError, ErrorCode, PageResult, normalize_page, normalize_size};
 use rsp_infra::entity::{webhook_delivery, webhook_endpoint};
+use rsp_infra::transaction_write;
 use sea_orm::DatabaseBackend;
 use sea_orm::sea_query::{Expr, Value};
 use sea_orm::{
@@ -400,10 +401,28 @@ impl WebhookService {
             lease_expires_at.fixed_offset(),
             DEFAULT_BATCH_SIZE,
         );
-        let claimed = ClaimedDelivery::find_by_statement(statement)
-            .all(&self.db)
+        // SQLite 下抢占是一条 UPDATE：用写事务（BEGIN IMMEDIATE）排队等待写锁，
+        // 避免导入等长事务持锁期间直接返回 SQLITE_BUSY；PostgreSQL 保持 FOR UPDATE SKIP LOCKED。
+        let claimed = if backend == DatabaseBackend::Sqlite {
+            transaction_write(&self.db, move |txn| {
+                Box::pin(async move {
+                    ClaimedDelivery::find_by_statement(statement)
+                        .all(txn)
+                        .await
+                        .map_err(|error| map_db_error("抢占投递记录", error))
+                })
+            })
             .await
-            .map_err(|error| map_db_error("抢占投递记录", error))?;
+            .map_err(|error| match error {
+                sea_orm::TransactionError::Connection(error) => map_db_error("抢占投递记录", error),
+                sea_orm::TransactionError::Transaction(error) => error,
+            })?
+        } else {
+            ClaimedDelivery::find_by_statement(statement)
+                .all(&self.db)
+                .await
+                .map_err(|error| map_db_error("抢占投递记录", error))?
+        };
         if claimed.is_empty() {
             return Ok(0);
         }

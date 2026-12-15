@@ -14,9 +14,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use sea_orm::{
-    ActiveModelTrait, ColumnTrait, DatabaseConnection, DbErr, EntityTrait, QueryFilter, Set,
-};
+use sea_orm::sea_query::OnConflict;
+use sea_orm::{ColumnTrait, DatabaseConnection, DbErr, EntityTrait, QueryFilter, Set};
 
 use rsp_common::AppError;
 use rsp_common::error::ErrorCode;
@@ -229,11 +228,18 @@ impl Sha256MtimeCache {
         {
             return Ok(Some(cached.sha256));
         }
-        let row = Sha256CacheEntity::find()
+        // 缓存读取属于尽力而为：数据库锁冲突或不可用时放弃缓存命中，不影响摘要计算。
+        let row = match Sha256CacheEntity::find()
             .filter(Column::FilePath.eq(key.as_str()))
             .one(&self.db)
             .await
-            .map_err(map_db_error)?;
+        {
+            Ok(row) => row,
+            Err(error) => {
+                tracing::warn!(error = %error, "SHA-256 缓存读取失败，跳过缓存命中");
+                return Ok(None);
+            }
+        };
         let Some(row) = row else {
             return Ok(None);
         };
@@ -255,38 +261,32 @@ impl Sha256MtimeCache {
         };
         let key = path_key(path);
         let now = now_millis();
-        let existing = Sha256CacheEntity::find()
-            .filter(Column::FilePath.eq(key.as_str()))
-            .one(&self.db)
-            .await
-            .map_err(map_db_error)?;
-        match existing {
-            Some(row) => {
-                sha256_mtime_cache::ActiveModel {
-                    id: sea_orm::ActiveValue::Unchanged(row.id),
-                    mtime: Set(mtime),
-                    size_bytes: Set(size_bytes),
-                    sha256: Set(sha256.to_owned()),
-                    last_accessed_at: Set(now),
-                    ..Default::default()
-                }
-                .update(&self.db)
-                .await
-                .map_err(map_db_error)?;
-            }
-            None => {
-                sha256_mtime_cache::ActiveModel {
-                    file_path: Set(key.clone()),
-                    mtime: Set(mtime),
-                    size_bytes: Set(size_bytes),
-                    sha256: Set(sha256.to_owned()),
-                    last_accessed_at: Set(now),
-                    ..Default::default()
-                }
-                .insert(&self.db)
-                .await
-                .map_err(map_db_error)?;
-            }
+        // 单条 upsert 避免先查后插在并发（以及 SQLite 单写者）下的唯一键冲突与锁等待。
+        let active = sha256_mtime_cache::ActiveModel {
+            file_path: Set(key.clone()),
+            mtime: Set(mtime),
+            size_bytes: Set(size_bytes),
+            sha256: Set(sha256.to_owned()),
+            last_accessed_at: Set(now),
+            ..Default::default()
+        };
+        let written = Sha256CacheEntity::insert(active)
+            .on_conflict(
+                OnConflict::column(Column::FilePath)
+                    .update_columns([
+                        Column::Mtime,
+                        Column::SizeBytes,
+                        Column::Sha256,
+                        Column::LastAccessedAt,
+                    ])
+                    .to_owned(),
+            )
+            .exec(&self.db)
+            .await;
+        if let Err(error) = written {
+            // 缓存写入是尽力而为：锁冲突/数据库不可用时只告警，不影响调用方拿到摘要。
+            tracing::warn!(error = %error, "SHA-256 缓存写入失败，已跳过");
+            return Ok(());
         }
         self.memory_put(
             key,

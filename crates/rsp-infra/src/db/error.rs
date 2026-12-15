@@ -15,6 +15,32 @@ const SQLITE_UNIQUE_VIOLATION: &str = "2067";
 /// SQLite 主键约束冲突的扩展码（`SQLITE_CONSTRAINT_PRIMARYKEY`）。
 const SQLITE_PRIMARY_KEY_VIOLATION: &str = "1555";
 
+/// 判断数据库错误是否为锁等待 / 写冲突导致的繁忙错误。
+///
+/// SQLite：主错误码 `5`（`SQLITE_BUSY`）与 `6`（`SQLITE_LOCKED`），扩展码低 8 位为主码
+/// （例如 `517` = `SQLITE_BUSY_SNAPSHOT`）；PostgreSQL：`55P03`（`lock_not_available`）。
+/// 只读结构化错误码，不依赖错误文本。
+pub fn is_database_busy(error: &DbErr) -> bool {
+    let source = match error {
+        DbErr::Conn(RuntimeErr::SqlxError(source))
+        | DbErr::Exec(RuntimeErr::SqlxError(source))
+        | DbErr::Query(RuntimeErr::SqlxError(source)) => source,
+        _ => return false,
+    };
+    let sea_orm::sqlx::Error::Database(database_error) = source.deref() else {
+        return false;
+    };
+    let Some(code) = database_error.code() else {
+        return false;
+    };
+    if code.as_ref() == "55P03" {
+        return true;
+    }
+    code.parse::<i64>()
+        .map(|value| matches!(value & 0xFF, 5 | 6))
+        .unwrap_or(false)
+}
+
 /// 判断数据库错误是否为唯一键 / 主键冲突。
 ///
 /// 优先使用 SQLx 驱动的结构化分类 `is_unique_violation()`，驱动未识别时回退到
@@ -149,5 +175,18 @@ mod tests {
             "missing".to_owned()
         )));
         assert!(!is_unique_violation(&DbErr::Custom("conflict".to_owned())));
+    }
+
+    #[test]
+    fn recognizes_database_busy_codes() {
+        assert!(is_database_busy(&sqlx_error(Some("5"), false)));
+        assert!(is_database_busy(&sqlx_error(Some("6"), false)));
+        assert!(is_database_busy(&sqlx_error(Some("517"), false)));
+        assert!(is_database_busy(&sqlx_error(Some("55P03"), false)));
+        assert!(!is_database_busy(&sqlx_error(Some("23505"), false)));
+        assert!(!is_database_busy(&sqlx_error(None, false)));
+        assert!(!is_database_busy(&DbErr::RecordNotFound(
+            "missing".to_owned()
+        )));
     }
 }

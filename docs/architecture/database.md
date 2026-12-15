@@ -134,6 +134,11 @@ WAL 的 checkpoint 抖动。该规整在配置加载阶段完成后由 `rsp_infr
 - 业务代码中禁止直接用 `DatabaseConnection::transaction` / `begin()`（迁移执行除外），必须使用
   `rsp_infra::db::transaction_write`；需要幂等插入时优先 `ON CONFLICT DO NOTHING`（如 `uk_artifact_kind_sha256`），
   不要在事务内「先查后插」依赖唯一索引报错。
+- 写事务内禁止调用任何会经其它连接写库的辅助服务（如 `Sha256MtimeCache::sha256(write_cache=true)`、Webhook 投递）：
+  SQLite 单写者下，外层 `BEGIN IMMEDIATE` 持有写锁时，内层连接会等到 `busy_timeout` 后退回 `database is locked`
+  （SQLite 5/517），属于同进程自锁。需要读盘算摘要的复用判定在事务外预计算（如 rustup 导入的 `precompute_reusable_digests`）。
+- `Sha256MtimeCache` 采用单条 upsert 写缓存，读/写数据库失败时降级为 `warn`（读取按未命中、写入跳过），不影响摘要计算结果；
+  Webhook 抢占在 SQLite 下通过 `transaction_write` 等待写锁，PostgreSQL 保持 `FOR UPDATE SKIP LOCKED`。
 - 聚合查询必须显式 `CAST(COALESCE(SUM(...), 0) AS BIGINT)`：PostgreSQL 的 `SUM(bigint)` 返回 `NUMERIC`，
   不 `CAST` 会在 `i64` 解码处失败（历史缺陷，已修）。
 - 布尔与时间列由实体层统一表达，业务代码不感知后端差异，禁止按后端分支写业务逻辑。
@@ -172,6 +177,7 @@ cargo test --workspace
   断言任意 crate 目录下执行 `cargo test` 都能定位到仓库级 `migrations/`。
 - `crates/rsp-infra/tests/entity_columns.rs`：断言 23 张表的列数与 [data-model.md](data-model.md) 一致（后端无关）。
 - `crates/rsp-infra/tests/sqlite_migrations.rs`：临时 SQLite 文件上执行迁移，断言 23 张表存在、二次执行幂等。
+- `crates/rsp-platform/tests/sqlite_write_contention.rs`：验证 SHA-256 缓存并发写不冲突、写锁竞争时降级、Webhook 抢占排队等待。
 - `crates/rsp-api/tests/sqlite_backend.rs`：SQLite 后端启动应用，覆盖健康检查、仓库 CRUD、仪表盘统计、
   Cargo 检索计数与 rustup channel 提升（`FOR UPDATE` 降级路径）。
 - PostgreSQL 回归：`RSP_MIGRATIONS_DIR=$PWD/migrations cargo test --workspace` 必须保持全绿。
