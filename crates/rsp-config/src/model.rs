@@ -90,7 +90,7 @@ impl LogFormat {
     /// 解析格式名，允许大小写与前后空白，未知值返回 `None`。
     pub fn parse(value: &str) -> Option<Self> {
         match value.trim().to_ascii_lowercase().as_str() {
-            "plain" | "text" | "textual" => Some(Self::Plain),
+            "plain" => Some(Self::Plain),
             "json" => Some(Self::Json),
             _ => None,
         }

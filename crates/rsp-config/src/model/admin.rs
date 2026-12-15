@@ -168,8 +168,9 @@ mod tests {
     #[test]
     fn log_format_parse_accepts_plain_and_json() {
         assert_eq!(LogFormat::parse("plain"), Some(LogFormat::Plain));
-        assert_eq!(LogFormat::parse(" TEXT "), Some(LogFormat::Plain));
+        assert_eq!(LogFormat::parse(" PLAIN "), Some(LogFormat::Plain));
         assert_eq!(LogFormat::parse("json"), Some(LogFormat::Json));
+        assert_eq!(LogFormat::parse("text"), None);
         assert_eq!(LogFormat::parse("yaml"), None);
     }
 

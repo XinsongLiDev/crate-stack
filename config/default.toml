@@ -55,7 +55,7 @@ file_enabled = true
 # 推荐：容器/前台运行时保持 true 便于 docker logs 直接查看。环境变量：RSP_LOGGING__CONSOLE_ENABLED
 console_enabled = true
 # 输出格式。默认 "plain"（纯文本，便于人工阅读）；可选 "json"（结构化，便于采集平台解析）。
-# "text"/"textual" 等价于 plain，忽略大小写与前后空白；非法值启动即失败。
+# 仅接受 "plain" / "json"，忽略大小写与前后空白；非法值启动即失败。
 # 推荐：本地开发用 plain，接入日志平台用 json。环境变量：RSP_LOGGING__FORMAT
 format = "plain"
 # 时间戳与文件日期的时区。默认 "Asia/Shanghai"（北京时间 UTC+08:00）；
