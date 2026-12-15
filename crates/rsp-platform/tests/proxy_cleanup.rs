@@ -12,49 +12,21 @@ use rsp_platform::proxy::{
     ActiveCachePaths, CARGO_PROXY_CACHE_ROOT, ProxyCacheCleanupService, RUSTUP_DIST_CACHE_ROOT,
     RUSTUP_UPDATE_BOOTSTRAP_ROOT, RUSTUP_UPDATE_CACHE_ROOT, TMP_ROOT,
 };
-use sea_orm::{ActiveModelTrait, ConnectOptions, Database, DatabaseConnection, EntityTrait, Set};
+use sea_orm::{ActiveModelTrait, DatabaseConnection, EntityTrait, Set};
 
 static SCHEMA_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-fn database_url() -> String {
-    rsp_infra::testing::database_url()
-}
-
 async fn prepare() -> Option<(DatabaseConnection, LocalStorage)> {
-    let url = database_url();
-    let admin = match Database::connect(url.as_str()).await {
-        Ok(conn) => conn,
-        Err(error) => {
-            return rsp_infra::testing::skip(format!(
-                "跳过代理缓存清理测试：无法连接数据库（{error}）"
-            ));
-        }
-    };
     let seq = SCHEMA_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let schema = match rsp_infra::testing::create_schema(&admin, "rsp_proxy_cleanup_it", seq).await
-    {
-        Ok(schema) => schema,
-        Err(_) => {
-            return rsp_infra::testing::skip("跳过代理缓存清理测试：准备 schema 失败");
-        }
-    };
-    let mut options = ConnectOptions::new(url);
-    options
-        .max_connections(5)
-        .min_connections(1)
-        .sqlx_logging(false)
-        .set_schema_search_path(schema);
-    let database = match Database::connect(options).await {
-        Ok(conn) => conn,
-        Err(error) => {
-            return rsp_infra::testing::skip(format!(
-                "跳过代理缓存清理测试：连接 schema 失败（{error}）"
-            ));
-        }
-    };
-    if rsp_infra::run_migrations(&database).await.is_err() {
-        return rsp_infra::testing::skip("跳过代理缓存清理测试：迁移失败");
-    }
+    let database =
+        match rsp_infra::testing::connect_test_database("rsp_proxy_cleanup_it", seq, 5).await {
+            Ok(database) => database,
+            Err(error) => {
+                return rsp_infra::testing::skip(format!(
+                    "跳过代理缓存清理测试：数据库准备失败（{error}）"
+                ));
+            }
+        };
     let root =
         std::env::temp_dir().join(format!("rsp-proxy-cleanup-it-{}-{seq}", std::process::id()));
     if std::fs::create_dir_all(&root).is_err() {

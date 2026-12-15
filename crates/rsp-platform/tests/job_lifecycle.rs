@@ -6,56 +6,20 @@
 use rsp_common::ErrorCode;
 use rsp_infra::entity::job;
 use rsp_platform::job::{JobLifecycle, JobStatus, JobType};
-use sea_orm::{ConnectOptions, Database, DatabaseConnection, EntityTrait};
+use sea_orm::{DatabaseConnection, EntityTrait};
 
-/// 测试 schema 序号，保证并行测试互不干扰。
+/// 测试库序号，保证并行测试互不干扰。
 static SCHEMA_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-fn database_url() -> String {
-    rsp_infra::testing::database_url()
-}
-
-/// 准备独立 schema 的数据库连接并执行迁移。
+/// 准备独立数据库连接（PostgreSQL 独立 schema / SQLite 独立临时库）并执行迁移。
 async fn prepare() -> Option<DatabaseConnection> {
-    let url = database_url();
-    let admin = match Database::connect(url.as_str()).await {
-        Ok(conn) => conn,
+    let seq = SCHEMA_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    match rsp_infra::testing::connect_test_database("rsp_job_lifecycle_it", seq, 5).await {
+        Ok(database) => Some(database),
         Err(error) => {
-            return rsp_infra::testing::skip(format!(
-                "跳过任务生命周期测试：无法连接数据库（{error}）"
-            ));
+            rsp_infra::testing::skip(format!("跳过任务生命周期测试：数据库准备失败（{error}）"))
         }
-    };
-    let schema = match rsp_infra::testing::create_schema(
-        &admin,
-        "rsp_job_lifecycle_it",
-        SCHEMA_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
-    )
-    .await
-    {
-        Ok(schema) => schema,
-        Err(_) => {
-            return rsp_infra::testing::skip("跳过任务生命周期测试：准备 schema 失败");
-        }
-    };
-    let mut options = ConnectOptions::new(url);
-    options
-        .max_connections(5)
-        .min_connections(1)
-        .sqlx_logging(false)
-        .set_schema_search_path(schema);
-    let database = match Database::connect(options).await {
-        Ok(conn) => conn,
-        Err(error) => {
-            return rsp_infra::testing::skip(format!(
-                "跳过任务生命周期测试：连接 schema 失败（{error}）"
-            ));
-        }
-    };
-    if rsp_infra::run_migrations(&database).await.is_err() {
-        return rsp_infra::testing::skip("跳过任务生命周期测试：迁移失败");
     }
-    Some(database)
 }
 
 /// 读取任务当前状态与进度。

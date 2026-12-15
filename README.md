@@ -32,12 +32,16 @@ cargo run -p rsp-server
 
 ### 运行测试
 
-集成测试需要本地 PostgreSQL，并通过环境变量告知测试库地址与迁移目录：
+集成测试默认使用 PostgreSQL（每个用例独立 schema）；设置 `RSP_TEST_BACKEND=sqlite`（或把 `RSP_TEST_DATABASE_URL` 写成 `sqlite:` 前缀）时改为每个用例独立 SQLite 临时库文件：
 
 ~~~bash
+# PostgreSQL
 export RSP_TEST_DATABASE_URL=postgres://rust_rsp:rust_rsp@127.0.0.1:5432/postgres
 export RSP_MIGRATIONS_DIR=$PWD/migrations
 cargo test --workspace
+
+# SQLite（每用例临时库，进程退出自动删除）
+RSP_TEST_BACKEND=sqlite RSP_MIGRATIONS_DIR=$PWD/migrations cargo test --workspace
 ~~~
 
 - `RSP_MIGRATIONS_DIR` 默认会从当前工作目录与 `CARGO_MANIFEST_DIR` 向上回溯查找

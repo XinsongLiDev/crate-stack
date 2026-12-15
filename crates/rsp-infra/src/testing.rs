@@ -17,11 +17,131 @@
 //!   只删除「进程已不存在」的那些，避免上次被 `kill -9` 打断的运行永久堆积；
 //! - 服务端（`apps/rsp-server`）不建 schema，连接固定 `search_path=public`。
 
-use sea_orm::{ConnectionTrait, Database, DatabaseConnection, DbBackend, DbErr, Statement};
+use sea_orm::{
+    ConnectOptions, ConnectionTrait, Database, DatabaseConnection, DbBackend, DbErr, Statement,
+};
+use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
 
 /// 默认测试数据库地址。
 pub const DEFAULT_TEST_DATABASE_URL: &str = "postgres://rust_rsp:rust_rsp@127.0.0.1:5432/postgres";
+
+/// 集成测试使用的数据库后端。
+///
+/// 默认 PostgreSQL（每个用例独立 schema）；设置 `RSP_TEST_BACKEND=sqlite`，或
+/// `RSP_TEST_DATABASE_URL` 以 `sqlite:` 开头时切换为 SQLite（每个用例独立临时库文件）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TestBackend {
+    Postgres,
+    Sqlite,
+}
+
+impl TestBackend {
+    pub fn from_env() -> Self {
+        match std::env::var("RSP_TEST_BACKEND") {
+            Ok(value) if value.trim().eq_ignore_ascii_case("sqlite") => TestBackend::Sqlite,
+            Ok(value) if !value.trim().is_empty() => {
+                if database_url().starts_with("sqlite:") {
+                    TestBackend::Sqlite
+                } else {
+                    TestBackend::Postgres
+                }
+            }
+            _ => {
+                if std::env::var("RSP_TEST_DATABASE_URL")
+                    .is_ok_and(|value| value.starts_with("sqlite:"))
+                {
+                    TestBackend::Sqlite
+                } else {
+                    TestBackend::Postgres
+                }
+            }
+        }
+    }
+
+    pub fn is_sqlite(self) -> bool {
+        self == TestBackend::Sqlite
+    }
+}
+
+/// 进程退出时删除的 SQLite 测试库所在目录。
+static PENDING_SQLITE_DIRS: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+static SQLITE_CLEANUP_REGISTERED: OnceLock<()> = OnceLock::new();
+
+/// 按当前测试后端准备一个全新的数据库连接并执行全部迁移。
+///
+/// - PostgreSQL：在 `RSP_TEST_DATABASE_URL` 指向的管理库里建独立 schema，连接固定到该 schema；
+/// - SQLite：在系统临时目录建独立库目录 `rsp-<prefix>-it-<pid>-<seq>/rsp.db`，进程退出时删除。
+///
+/// `max_connections` 为该用例连接池上限，PostgreSQL 建议 2，SQLite 建议 4。
+pub async fn connect_test_database(
+    prefix: &str,
+    seq: u64,
+    max_connections: u32,
+) -> Result<DatabaseConnection, DbErr> {
+    match TestBackend::from_env() {
+        TestBackend::Postgres => {
+            let url = database_url();
+            let admin = Database::connect(url.as_str()).await?;
+            let schema = create_schema(&admin, prefix, seq).await?;
+            let mut options = ConnectOptions::new(url);
+            options
+                .max_connections(max_connections)
+                .min_connections(1)
+                .sqlx_logging(false)
+                .set_schema_search_path(schema);
+            let database = Database::connect(options).await?;
+            crate::run_migrations(&database)
+                .await
+                .map_err(|error| DbErr::Custom(format!("PostgreSQL 测试库迁移失败: {error}")))?;
+            Ok(database)
+        }
+        TestBackend::Sqlite => {
+            let dir =
+                std::env::temp_dir().join(format!("rsp-{prefix}-it-{}-{seq}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).map_err(|error| {
+                DbErr::Custom(format!(
+                    "创建 SQLite 测试目录 {} 失败: {error}",
+                    dir.display()
+                ))
+            })?;
+            let db_path = dir.join("rsp.db");
+            let mut config = rsp_config::Config::default();
+            config.database.url = format!("sqlite://{}", db_path.display());
+            config.database.max_connections = max_connections;
+            config.database.min_connections = 1;
+            let database = crate::connect(&config).await?;
+            crate::run_migrations(&database)
+                .await
+                .map_err(|error| DbErr::Custom(format!("SQLite 测试库迁移失败: {error}")))?;
+            register_sqlite_dir(dir);
+            Ok(database)
+        }
+    }
+}
+
+fn register_sqlite_dir(dir: PathBuf) {
+    if let Ok(mut pending) = PENDING_SQLITE_DIRS.lock() {
+        pending.push(dir);
+    }
+    if SQLITE_CLEANUP_REGISTERED.set(()).is_ok() {
+        // SAFETY: 与 flush_pending_schemas 相同的约束：extern "C" 不展开 panic，进程退出调用一次。
+        unsafe {
+            libc::atexit(flush_pending_sqlite_dirs);
+        }
+    }
+}
+
+extern "C" fn flush_pending_sqlite_dirs() {
+    let dirs = match PENDING_SQLITE_DIRS.lock() {
+        Ok(mut pending) => std::mem::take(&mut *pending),
+        Err(poisoned) => std::mem::take(&mut *poisoned.into_inner()),
+    };
+    for dir in dirs {
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
 
 /// 测试 schema 名的正则（PostgreSQL `~` 运算符使用），与 [`unique_schema`] 保持一致。
 const STALE_SCHEMA_PATTERN: &str = "^rsp_[a-z0-9_]+_it_[0-9]+_[0-9]+$";

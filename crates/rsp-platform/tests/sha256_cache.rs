@@ -8,50 +8,20 @@ use std::path::{Path, PathBuf};
 use rsp_config::LocalScanConfig;
 use rsp_infra::entity::sha256_mtime_cache::{self, Entity as Sha256CacheEntity};
 use rsp_platform::sha256_cache::{CACHE_TTL_MS, Sha256MtimeCache, parallelism_for};
-use sea_orm::{
-    ActiveModelTrait, ConnectOptions, Database, DatabaseConnection, EntityTrait, QueryOrder, Set,
-};
+use sea_orm::{ActiveModelTrait, DatabaseConnection, EntityTrait, QueryOrder, Set};
 
 static SCHEMA_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-fn database_url() -> String {
-    rsp_infra::testing::database_url()
-}
-
 async fn prepare() -> Option<(DatabaseConnection, PathBuf)> {
-    let url = database_url();
-    let admin = match Database::connect(url.as_str()).await {
-        Ok(conn) => conn,
-        Err(error) => {
-            return rsp_infra::testing::skip(format!(
-                "跳过 SHA-256 缓存测试：无法连接数据库（{error}）"
-            ));
-        }
-    };
     let seq = SCHEMA_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let schema = match rsp_infra::testing::create_schema(&admin, "rsp_sha256_it", seq).await {
-        Ok(schema) => schema,
-        Err(_) => {
-            return rsp_infra::testing::skip("跳过 SHA-256 缓存测试：准备 schema 失败");
-        }
-    };
-    let mut options = ConnectOptions::new(url);
-    options
-        .max_connections(5)
-        .min_connections(1)
-        .sqlx_logging(false)
-        .set_schema_search_path(schema);
-    let database = match Database::connect(options).await {
-        Ok(conn) => conn,
+    let database = match rsp_infra::testing::connect_test_database("rsp_sha256_it", seq, 5).await {
+        Ok(database) => database,
         Err(error) => {
             return rsp_infra::testing::skip(format!(
-                "跳过 SHA-256 缓存测试：连接 schema 失败（{error}）"
+                "跳过 SHA-256 缓存测试：数据库准备失败（{error}）"
             ));
         }
     };
-    if rsp_infra::run_migrations(&database).await.is_err() {
-        return rsp_infra::testing::skip("跳过 SHA-256 缓存测试：迁移失败");
-    }
     let root = std::env::temp_dir().join(format!("rsp-sha256-it-{}-{seq}", std::process::id()));
     if std::fs::create_dir_all(&root).is_err() {
         return rsp_infra::testing::skip("跳过 SHA-256 缓存测试：创建临时目录失败");

@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use axum_test::TestServer;
 use rsp_api::AppState;
 use rsp_config::Config;
-use sea_orm::{ConnectOptions, Database, DatabaseConnection};
+use sea_orm::DatabaseConnection;
 
 /// schema 与临时目录序号，保证并行测试互不干扰。
 static SEQ: AtomicU64 = AtomicU64::new(0);
@@ -59,7 +59,8 @@ impl<'a> EnvOptions<'a> {
 
 /// 准备独立 schema 的数据库连接，不建存储目录、不装配应用状态。
 pub async fn prepare_database(options: EnvOptions<'_>) -> Option<DatabaseConnection> {
-    create_database(options.label, options.prefix).await
+    let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+    create_database(options.label, options.prefix, seq).await
 }
 
 /// 准备集成测试环境，不调整配置。
@@ -72,8 +73,8 @@ pub async fn prepare_with<F>(options: EnvOptions<'_>, tune: F) -> Option<TestEnv
 where
     F: FnOnce(&mut Config),
 {
-    let database = create_database(options.label, options.prefix).await?;
     let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+    let database = create_database(options.label, options.prefix, seq).await?;
     let root = std::env::temp_dir().join(format!(
         "{}-it-{}-{}",
         options.prefix.replace('_', "-"),
@@ -114,44 +115,16 @@ pub fn server(state: Arc<AppState>) -> TestServer {
 }
 
 /// 建独立 schema、连到该 schema 并执行全部迁移。
-async fn create_database(label: &str, prefix: &str) -> Option<DatabaseConnection> {
-    let url = rsp_infra::testing::database_url();
-    let admin = match Database::connect(url.as_str()).await {
-        Ok(connection) => connection,
-        Err(error) => {
-            return rsp_infra::testing::skip(format!("{label}：无法连接数据库（{error}）"));
-        }
+async fn create_database(label: &str, prefix: &str, seq: u64) -> Option<DatabaseConnection> {
+    // PostgreSQL 每个用例独占 schema；SQLite 由 testing 模块在临时目录建独立库文件。
+    // 连接池上限：单个测试二进制内用例并行执行，需要避免连接数叠加耗尽 PostgreSQL
+    // 默认 max_connections=100；SQLite 建议 4 条以内。
+    let max_connections = match rsp_infra::testing::TestBackend::from_env() {
+        rsp_infra::testing::TestBackend::Postgres => 2,
+        rsp_infra::testing::TestBackend::Sqlite => 4,
     };
-    // 每个用例独占 schema，避免并行执行时互相清理表；schema 由 testing 模块登记，
-    // 测试进程退出时统一删除，用例 panic 也不会残留。
-    let schema = match rsp_infra::testing::create_schema(
-        &admin,
-        prefix,
-        SEQ.fetch_add(1, Ordering::Relaxed),
-    )
-    .await
-    {
-        Ok(schema) => schema,
-        Err(error) => {
-            return rsp_infra::testing::skip(format!("{label}：准备 schema 失败（{error}）"));
-        }
-    };
-    let mut options = ConnectOptions::new(url.clone());
-    // 单个测试二进制内用例并行执行，每个用例只保留 2 条连接，避免多用例叠加
-    // 超过 PostgreSQL 默认 max_connections=100 后集体等待获取连接。
-    options
-        .max_connections(2)
-        .min_connections(1)
-        .sqlx_logging(false)
-        .set_schema_search_path(schema);
-    let database = match Database::connect(options).await {
-        Ok(connection) => connection,
-        Err(error) => {
-            return rsp_infra::testing::skip(format!("{label}：连接 schema 失败（{error}）"));
-        }
-    };
-    if let Err(error) = rsp_infra::run_migrations(&database).await {
-        return rsp_infra::testing::skip(format!("{label}：迁移失败（{error}）"));
+    match rsp_infra::testing::connect_test_database(prefix, seq, max_connections).await {
+        Ok(database) => Some(database),
+        Err(error) => rsp_infra::testing::skip(format!("{label}：数据库准备失败（{error}）")),
     }
-    Some(database)
 }

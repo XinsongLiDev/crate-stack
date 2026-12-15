@@ -155,11 +155,12 @@ WAL 的 checkpoint 抖动。该规整在配置加载阶段完成后由 `rsp_infr
 
 ## 验证
 
-集成测试依赖两个环境变量：
+集成测试依赖以下环境变量：
 
 | 变量 | 默认值 | 作用 |
 | --- | --- | --- |
-| `RSP_TEST_DATABASE_URL` | `postgres://rust_rsp:rust_rsp@127.0.0.1:5432/postgres` | 集成测试连接的管理库，每个测试在其中创建独立 schema |
+| `RSP_TEST_BACKEND` | 未设置（PostgreSQL） | 设为 `sqlite` 时集成测试夹具改用每用例独立 SQLite 临时库；`RSP_TEST_DATABASE_URL` 以 `sqlite:` 开头时同样切到 SQLite |
+| `RSP_TEST_DATABASE_URL` | `postgres://rust_rsp:rust_rsp@127.0.0.1:5432/postgres` | 集成测试连接的管理库，每个测试在其中创建独立 schema（SQLite 后端下不使用） |
 | `RSP_MIGRATIONS_DIR` | 从当前工作目录与 `CARGO_MANIFEST_DIR` 向上回溯查找的 `migrations/` | 迁移脚本目录 |
 | `RSP_TEST_REQUIRE_DB` | 未设置 | 设为 `1` 时，任何「跳过集成测试」都变为失败 |
 
@@ -195,6 +196,10 @@ cargo test --workspace
   `kill -9` 打断的运行永久堆积；仍存活的进程（含其他并发测试进程）一律跳过；
 - 需要提前释放时调用 `rsp_infra::testing::drop_schema`；
 - 服务端不建 schema：`rsp_infra::connect` 对 PostgreSQL 固定 `search_path=public`。
+
+SQLite 测试后端（`RSP_TEST_BACKEND=sqlite`）由 `rsp_infra::testing::connect_test_database` 在系统临时目录
+创建独立库目录 `rsp-<prefix>-it-<pid>-<seq>/rsp.db` 并执行全部 `migrations/sqlite` 脚本，
+同样通过 `libc::atexit` 在测试进程退出时删除整个目录。
 
 `crates/rsp-infra/examples/schema_verify.rs` 走同一套生命周期：schema 名 `rsp_verify_<pid>_0`，
 校验成功与失败都会删除。
