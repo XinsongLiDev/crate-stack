@@ -732,7 +732,7 @@ mod tests {
             vec!["xz".to_owned(), "gz".to_owned()]
         );
         let error = normalize_archive_formats(&["zip".to_owned()]).expect_err("非法格式必须报错");
-        assert_eq!(error.code(), ErrorCode::RustupExportArchiveFormatInvalid);
+        assert_eq!(error.code(), ErrorCode::CargoExportFileNameInvalid);
     }
 
     #[test]

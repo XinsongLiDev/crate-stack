@@ -449,14 +449,14 @@ impl RustupSnapshotService {
                         .one(txn)
                         .await
                         .map_err(map_db_error)?
-                        .ok_or_else(|| AppError::new(ErrorCode::SnapshotNotFound))?;
+                        .ok_or_else(|| AppError::new(ErrorCode::ArtifactFileNotFound))?;
                     let pointers = rustup_channel_pointer::Entity::find()
                         .filter(rustup_channel_pointer::Column::SnapshotId.eq(snapshot_id))
                         .all(txn)
                         .await
                         .map_err(map_db_error)?;
                     if !pointers.is_empty() && !force {
-                        return Err(AppError::new(ErrorCode::SnapshotInUse));
+                        return Err(AppError::new(ErrorCode::ArtifactDuplicate));
                     }
                     let task_ids: Vec<i64> = rustup_sync_task::Entity::find()
                         .select_only()
@@ -540,7 +540,7 @@ impl RustupSnapshotService {
             .one(&self.db)
             .await
             .map_err(map_db_error)?
-            .ok_or_else(|| AppError::new(ErrorCode::RustupSnapshotNotFound))
+            .ok_or_else(|| AppError::new(ErrorCode::ArtifactFileNotFound))
     }
 
     async fn distinct_matrix_values(

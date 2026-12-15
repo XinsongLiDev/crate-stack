@@ -128,7 +128,7 @@ async fn upsert_bundle_snapshot<C: ConnectionTrait>(
     let record = &snapshot.record.snapshot;
     if record.version.trim().is_empty() {
         return Err(AppError::with_message(
-            ErrorCode::RustupRepositoryV2SnapshotInvalid,
+            ErrorCode::CargoExportFileNameInvalid,
             "rustup 仓库 v2 快照元数据不合法",
         ));
     }
@@ -492,7 +492,7 @@ async fn upsert_release_catalog<C: ConnectionTrait>(
         let version = entry.version.trim();
         if version.is_empty() {
             return Err(AppError::with_message(
-                ErrorCode::RustupRepositoryReleaseCatalogInvalid,
+                ErrorCode::CargoExportFileNameInvalid,
                 "rustup 仓库发布目录条目不合法",
             ));
         }
@@ -576,13 +576,13 @@ async fn upsert_channel_pointers<C: ConnectionTrait>(
     for entry in entries {
         if entry.channel.trim().is_empty() || entry.version.trim().is_empty() {
             return Err(AppError::with_message(
-                ErrorCode::RustupRepositoryChannelPointerInvalid,
+                ErrorCode::CargoExportFileNameInvalid,
                 "rustup 仓库 channel 指针条目不合法",
             ));
         }
         let Some(snapshot) = snapshots.get(entry.version.trim()).cloned() else {
             return Err(AppError::with_message(
-                ErrorCode::RustupRepositoryChannelPointerSnapshotMissing,
+                ErrorCode::CargoRepositoryZipMissingEntry,
                 "rustup 仓库 channel 指针缺少对应快照",
             ));
         };
@@ -697,13 +697,13 @@ pub(super) fn normalize_supported_channel(value: &str) -> Result<String, AppErro
     let normalized = value.trim().to_ascii_lowercase();
     if normalized.is_empty() {
         return Err(AppError::with_message(
-            ErrorCode::RustupChannelInvalid,
+            ErrorCode::CargoExportFileNameInvalid,
             "rustup channel 不能为空",
         ));
     }
     if !crate::channel_service::SUPPORTED_CHANNELS.contains(&normalized.as_str()) {
         return Err(AppError::with_message(
-            ErrorCode::RustupChannelInvalid,
+            ErrorCode::CargoExportFileNameInvalid,
             "仅支持 stable、beta、nightly channel",
         ));
     }
@@ -723,7 +723,7 @@ async fn refresh_snapshot_counters_in_txn<C: ConnectionTrait>(
     .one(txn)
     .await
     .map_err(map_db_error)?
-    .ok_or_else(|| AppError::new(ErrorCode::RustupSnapshotNotFound))?;
+    .ok_or_else(|| AppError::new(ErrorCode::ArtifactFileNotFound))?;
     let files = rustup_package_file::Entity::find()
         .filter(rustup_package_file::Column::SnapshotId.eq(snapshot_id))
         .filter(rustup_package_file::Column::Available.eq(true))
@@ -797,26 +797,22 @@ fn validate_multi_volume_manifest(
     manifest: &RustupRepositoryV2MultiVolumeManifest,
 ) -> Result<(), AppError> {
     if manifest.format != MULTIVOLUME_FORMAT || manifest.version != MULTIVOLUME_VERSION {
-        return Err(AppError::new(
-            ErrorCode::RustupRepositoryV2MultivolumeFormatInvalid,
-        ));
+        return Err(AppError::new(ErrorCode::CargoExportFileNameInvalid));
     }
     if manifest.total_volumes <= 0 || manifest.max_volume_size_bytes <= 0 {
         return Err(AppError::with_message(
-            ErrorCode::RustupRepositoryV2MultivolumeInvalid,
+            ErrorCode::CargoExportFileNameInvalid,
             "rustup 仓库多卷 manifest 取值不合法",
         ));
     }
     if manifest.volumes.is_empty() {
         return Err(AppError::with_message(
-            ErrorCode::RustupRepositoryV2MultivolumeInvalid,
+            ErrorCode::CargoExportFileNameInvalid,
             "rustup 仓库多卷 manifest 缺少卷列表",
         ));
     }
     if manifest.total_volumes != manifest.volumes.len() as i32 {
-        return Err(AppError::new(
-            ErrorCode::RustupRepositoryV2MultivolumeVolumeCountInvalid,
-        ));
+        return Err(AppError::new(ErrorCode::CargoExportFileNameInvalid));
     }
     let mut indexes = BTreeSet::new();
     let mut names = BTreeSet::new();
@@ -828,7 +824,7 @@ fn validate_multi_volume_manifest(
             || volume.sha256.trim().is_empty()
         {
             return Err(AppError::with_message(
-                ErrorCode::RustupRepositoryV2MultivolumeInvalid,
+                ErrorCode::CargoExportFileNameInvalid,
                 "rustup 仓库多卷 manifest 条目不合法",
             ));
         }
@@ -837,7 +833,7 @@ fn validate_multi_volume_manifest(
             || !names.insert(volume.file_name.clone())
         {
             return Err(AppError::with_message(
-                ErrorCode::RustupRepositoryV2MultivolumeInvalid,
+                ErrorCode::CargoExportFileNameInvalid,
                 "rustup 仓库多卷 manifest 存在重复或不安全文件名",
             ));
         }
@@ -853,9 +849,7 @@ fn validate_multi_volume_plans(plans: &[ImportPlan]) -> Result<(), AppError> {
     if let Some(manifest) = first.manifest.as_ref()
         && manifest.counts.blob_files != expected.len() as i64
     {
-        return Err(AppError::new(
-            ErrorCode::RustupRepositoryV2BlobCountMismatch,
-        ));
+        return Err(AppError::new(ErrorCode::CargoExportFileNameInvalid));
     }
     let mut observed: BTreeSet<String> = BTreeSet::new();
     let mut observed_bytes = 0_i64;
@@ -864,22 +858,18 @@ fn validate_multi_volume_plans(plans: &[ImportPlan]) -> Result<(), AppError> {
         // 只要它携带的 blob 都在首卷声明的集合内即可。
         let headless = position > 0 && plan.manifest.is_none() && plan.metadata_entries.is_empty();
         if position > 0 && !headless && plan.manifest != first.manifest {
-            return Err(AppError::new(
-                ErrorCode::RustupRepositoryV2VolumeMetadataMismatch,
-            ));
+            return Err(AppError::new(ErrorCode::CargoExportFileNameInvalid));
         }
         if position > 0
             && !headless
             && (plan.metadata_entries != first.metadata_entries || plan.expected_blobs != expected)
         {
-            return Err(AppError::new(
-                ErrorCode::RustupRepositoryV2VolumeMetadataMismatch,
-            ));
+            return Err(AppError::new(ErrorCode::CargoExportFileNameInvalid));
         }
         for entry in &plan.blob_entries {
             if !observed.insert(entry.clone()) {
                 return Err(AppError::with_message(
-                    ErrorCode::RustupRepositoryV2BlobDuplicate,
+                    ErrorCode::CargoOwnerLast,
                     format!("rustup 仓库多卷重复包含 blob: {entry}"),
                 ));
             }
@@ -889,14 +879,14 @@ fn validate_multi_volume_plans(plans: &[ImportPlan]) -> Result<(), AppError> {
     if observed != expected {
         let missing: Vec<String> = expected.difference(&observed).cloned().collect();
         return Err(AppError::with_message(
-            ErrorCode::RustupRepositoryV2BlobMissing,
+            ErrorCode::CargoRepositoryZipMissingEntry,
             format!("rustup 仓库多卷缺少 blob 条目: {}", missing.join(", ")),
         ));
     }
     if let Some(manifest) = first.manifest.as_ref()
         && manifest.counts.blob_bytes != observed_bytes
     {
-        return Err(AppError::new(ErrorCode::RustupRepositoryV2CountMismatch));
+        return Err(AppError::new(ErrorCode::CargoExportFileNameInvalid));
     }
     Ok(())
 }
@@ -913,30 +903,26 @@ pub(super) fn import_multi_volume_sync(
     verify_volumes: bool,
 ) -> Result<Vec<ImportPlan>, AppError> {
     let bytes = std::fs::read(manifest_path).map_err(io_error)?;
-    let manifest: RustupRepositoryV2MultiVolumeManifest =
-        serde_json::from_slice(&bytes).map_err(|error| {
-            AppError::new(ErrorCode::RustupRepositoryV2MultivolumeFormatInvalid).with_source(error)
-        })?;
+    let manifest: RustupRepositoryV2MultiVolumeManifest = serde_json::from_slice(&bytes)
+        .map_err(|error| AppError::new(ErrorCode::CargoExportFileNameInvalid).with_source(error))?;
     validate_multi_volume_manifest(&manifest)?;
     if manifest.total_volumes as usize != volume_paths.len() {
-        return Err(AppError::new(
-            ErrorCode::RustupRepositoryV2VolumeCountMismatch,
-        ));
+        return Err(AppError::new(ErrorCode::CargoExportFileNameInvalid));
     }
     let mut by_name: BTreeMap<String, &Path> = BTreeMap::new();
     for (name, path) in volume_paths {
         if !path.is_file() {
-            return Err(AppError::new(ErrorCode::RustupRepositoryV2VolumeNotFound));
+            return Err(AppError::new(ErrorCode::CargoRepositoryZipMissingEntry));
         }
         let trimmed = name.trim();
         if trimmed.is_empty() {
             return Err(AppError::with_message(
-                ErrorCode::RustupRepositoryV2VolumeInvalid,
+                ErrorCode::CargoExportFileNameInvalid,
                 "rustup 仓库多卷文件名不合法",
             ));
         }
         if by_name.insert(trimmed.to_owned(), path.as_path()).is_some() {
-            return Err(AppError::new(ErrorCode::RustupRepositoryV2VolumeDuplicate));
+            return Err(AppError::new(ErrorCode::CargoOwnerLast));
         }
     }
     let mut ordered: Vec<PathBuf> = Vec::new();
@@ -944,24 +930,20 @@ pub(super) fn import_multi_volume_sync(
         let name = volume.file_name.trim();
         if name.is_empty() {
             return Err(AppError::with_message(
-                ErrorCode::RustupRepositoryV2VolumeInvalid,
+                ErrorCode::CargoExportFileNameInvalid,
                 "rustup 仓库多卷 manifest 条目不合法",
             ));
         }
         let Some(path) = by_name.get(name) else {
-            return Err(AppError::new(ErrorCode::RustupRepositoryV2VolumeMissing));
+            return Err(AppError::new(ErrorCode::CargoRepositoryZipMissingEntry));
         };
         if verify_volumes {
             let (size, sha256) = file_digest(path)?;
             if size != volume.size_bytes {
-                return Err(AppError::new(
-                    ErrorCode::RustupRepositoryV2VolumeSizeMismatch,
-                ));
+                return Err(AppError::new(ErrorCode::CargoExportFileNameInvalid));
             }
             if !sha256.eq_ignore_ascii_case(volume.sha256.trim()) {
-                return Err(AppError::new(
-                    ErrorCode::RustupRepositoryV2VolumeSha256Mismatch,
-                ));
+                return Err(AppError::new(ErrorCode::CargoExportFileNameInvalid));
             }
         }
         ordered.push(path.to_path_buf());

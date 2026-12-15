@@ -4,14 +4,18 @@
 //! `ProxyCacheCleanupService::trim_entries` 的安全判据：正在下载的路径、
 //! 引导目录与仍被快照引用的文件都不会被删除，只计入 `retained`。
 
+use std::collections::HashSet;
+use std::path::Path;
+
 use chrono::{DateTime, Utc};
 use rsp_common::{AppError, ErrorCode, PageResult};
 use rsp_config::Config;
 use rsp_infra::entity::proxy_cache_entry;
 use rsp_infra::storage::LocalStorage;
 use rsp_platform::proxy::{
-    ProxyCacheCleanupReport, ProxyCacheCleanupService, ProxyCacheEntryState, ProxyCacheNamespace,
-    active_paths,
+    ProxyCacheCleanupReport, ProxyCacheCleanupService, ProxyCacheEntryState,
+    ProxyCacheMetadataService, ProxyCacheNamespace, active_paths, is_rustup_bootstrap_file,
+    normalize_path_key,
 };
 use sea_orm::{
     ColumnTrait, Condition, DatabaseConnection, EntityTrait, PaginatorTrait, QueryFilter,
@@ -156,6 +160,68 @@ impl TrimRustupCacheView {
             dry_run,
         }
     }
+
+    /// 由演练计划构造视图。
+    ///
+    /// `bytes_freed` 取条目登记的 `size_bytes` 之和（计划值）；真实执行时以磁盘上实际
+    /// 释放的字节为准，两者可能因为文件缺失或大小漂移而不相等。
+    pub fn from_plan(plan: &TrimRustupCachePlan) -> Self {
+        Self {
+            matched_entries: plan.matched_entries,
+            deleted_entries: plan.deletable_entries,
+            retained_entries: plan.retained_entries,
+            bytes_freed: plan.bytes_freed,
+            dry_run: true,
+        }
+    }
+}
+
+/// 裁剪计划：演练与真实执行共用同一套安全判据。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TrimRustupCachePlan {
+    /// 命中的条目数。
+    pub matched_entries: u64,
+    /// 计划删除的条目数（真实执行时即 `deleted_entries`）。
+    pub deletable_entries: u64,
+    /// 因仍被引用或路径非法而保留的条目数。
+    pub retained_entries: u64,
+    /// 计划释放的字节数（按条目登记的 `size_bytes` 累计）。
+    pub bytes_freed: i64,
+}
+
+/// 按与 `ProxyCacheCleanupService::delete_entry_if_safe` 一致的安全判据分类条目。
+///
+/// 判定顺序与真实删除链路完全相同：路径非法（空/含 NUL/越出存储根）→ 保留，
+/// 正在下载、rustup 引导文件、仍被领域表引用 → 保留，其余计入可删除。
+/// 只有「可删除」的条目才累加 `size_bytes`，因此演练结果的字节数是保守估计。
+pub fn classify_trim_entries(
+    entries: &[proxy_cache_entry::Model],
+    referenced: &HashSet<String>,
+    active: &rsp_platform::proxy::ActiveCachePaths,
+    is_resolvable: impl Fn(&str) -> bool,
+) -> TrimRustupCachePlan {
+    let mut plan = TrimRustupCachePlan {
+        matched_entries: u64::try_from(entries.len()).unwrap_or(u64::MAX),
+        ..Default::default()
+    };
+    for entry in entries {
+        let raw = entry.storage_path.trim();
+        let normalized = normalize_path_key(raw);
+        let deletable = !raw.is_empty()
+            && !raw.contains('\0')
+            && !normalized.is_empty()
+            && is_resolvable(&normalized)
+            && !active.contains(&normalized)
+            && !is_rustup_bootstrap_file(&normalized)
+            && !referenced.contains(&normalized);
+        if deletable {
+            plan.deletable_entries = plan.deletable_entries.saturating_add(1);
+            plan.bytes_freed = plan.bytes_freed.saturating_add(entry.size_bytes.max(0));
+        } else {
+            plan.retained_entries = plan.retained_entries.saturating_add(1);
+        }
+    }
+    plan
 }
 
 /// 缓存列表查询条件。
@@ -201,7 +267,7 @@ impl RustupCacheService {
             let namespace = ProxyCacheNamespace::from_code(namespace)?;
             if !is_rustup_namespace(namespace) {
                 return Err(AppError::with_message(
-                    ErrorCode::ProxyPathInvalid,
+                    ErrorCode::CargoExportFileNameInvalid,
                     format!("只支持 rustup 缓存命名空间，收到: {}", namespace.code()),
                 ));
             }
@@ -260,16 +326,12 @@ impl RustupCacheService {
         request: &TrimRustupCacheRequest,
     ) -> Result<TrimRustupCacheView, AppError> {
         let entries = self.select_for_trim(request).await?;
-        let matched = u64::try_from(entries.len()).unwrap_or(u64::MAX);
         if request.dry_run {
-            return Ok(TrimRustupCacheView {
-                matched_entries: matched,
-                deleted_entries: 0,
-                retained_entries: 0,
-                bytes_freed: 0,
-                dry_run: true,
-            });
+            // 演练必须走与真实执行完全相同的判据，否则「演练说能删、执行却保留」会误导操作者。
+            let plan = self.plan_trim(&entries).await;
+            return Ok(TrimRustupCacheView::from_plan(&plan));
         }
+        let matched = u64::try_from(entries.len()).unwrap_or(u64::MAX);
         let service = ProxyCacheCleanupService::new(
             self.db.clone(),
             self.storage.clone(),
@@ -278,6 +340,25 @@ impl RustupCacheService {
         );
         let report = service.trim_entries(&entries).await?;
         Ok(TrimRustupCacheView::from_report(matched, &report, false))
+    }
+
+    /// 只计算、不落盘：判定每一条命中缓存是否会被真实裁剪删除。
+    async fn plan_trim(&self, entries: &[proxy_cache_entry::Model]) -> TrimRustupCachePlan {
+        let candidates: Vec<String> = entries
+            .iter()
+            .map(|entry| entry.storage_path.trim().to_owned())
+            .filter(|value| !value.is_empty())
+            .collect();
+        let metadata = ProxyCacheMetadataService::new(
+            self.db.clone(),
+            self.storage.clone(),
+            self.config.proxy.cache.last_access_update_interval_ms,
+        );
+        let referenced = metadata.find_domain_referenced_paths(&candidates).await;
+        let storage = &self.storage;
+        classify_trim_entries(entries, &referenced, &active_paths(), |normalized| {
+            storage.resolve(Path::new(normalized)).is_ok()
+        })
     }
 
     async fn select_for_trim(
@@ -311,7 +392,7 @@ impl RustupCacheService {
             let namespace = ProxyCacheNamespace::from_code(namespace)?;
             if !is_rustup_namespace(namespace) {
                 return Err(AppError::with_message(
-                    ErrorCode::ProxyPathInvalid,
+                    ErrorCode::CargoExportFileNameInvalid,
                     format!("只支持 rustup 缓存命名空间，收到: {}", namespace.code()),
                 ));
             }
@@ -394,4 +475,105 @@ pub fn state_label(code: i32) -> Option<&'static str> {
         ProxyCacheEntryState::Revalidating => "revalidating",
         ProxyCacheEntryState::Invalid => "invalid",
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_entry(id: i64, path: &str, size: i64) -> proxy_cache_entry::Model {
+        proxy_cache_entry::Model {
+            id,
+            namespace: ProxyCacheNamespace::RustupDist.code(),
+            repository_code: "rustup-rsproxy".to_owned(),
+            cache_key: format!("dist/{id}"),
+            storage_path: path.to_owned(),
+            size_bytes: size,
+            sha256: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_owned(),
+            content_type: None,
+            upstream_etag: None,
+            upstream_last_modified: None,
+            source_fingerprint: None,
+            source_proxy_repository_id: None,
+            source_proxy_code: None,
+            source_upstream_root: None,
+            state: ProxyCacheEntryState::Ready.code(),
+            verified: true,
+            domain_registered: false,
+            file_modified_at: 0,
+            fetched_at: 0,
+            last_validated_at: 0,
+            last_access_at: 0,
+            expires_at: 0,
+            created_at: 0,
+            updated_at: 0,
+        }
+    }
+
+    #[test]
+    fn dry_run_plan_counts_deletable_and_retained() {
+        let entries = vec![
+            sample_entry(1, "rustup/dist-cache/a.tar.gz", 100),
+            sample_entry(2, "rustup/dist-cache/b.tar.gz", 200),
+            sample_entry(3, "", 300),
+            sample_entry(4, "rustup/update-cache/dist/channel-rust-nightly.toml", 400),
+            sample_entry(5, "rustup/dist-cache\0bad", 500),
+        ];
+        let mut referenced = HashSet::new();
+        referenced.insert("rustup/dist-cache/b.tar.gz".to_owned());
+        let active = rsp_platform::proxy::ActiveCachePaths::new();
+        let plan = classify_trim_entries(&entries, &referenced, &active, |_| true);
+        assert_eq!(plan.matched_entries, 5);
+        // 只有 a.tar.gz 可以删除：b 被领域引用、空路径与 NUL 路径非法、引导文件受保护。
+        assert_eq!(plan.deletable_entries, 1);
+        assert_eq!(plan.retained_entries, 4);
+        assert_eq!(plan.bytes_freed, 100);
+    }
+
+    #[test]
+    fn dry_run_plan_keeps_active_downloads() {
+        let entries = vec![
+            sample_entry(1, "rustup/dist-cache/a.tar.gz", 100),
+            sample_entry(2, "rustup/dist-cache/b.tar.gz", 200),
+        ];
+        // 活跃路径登记挂在进程级 Arc 上，测试里用独立 Arc 观察隔离行为。
+        let active = std::sync::Arc::new(rsp_platform::proxy::ActiveCachePaths::new());
+        let guard = active.insert("rustup/dist-cache/a.tar.gz");
+        let plan = classify_trim_entries(&entries, &HashSet::new(), &active, |_| true);
+        assert_eq!(plan.deletable_entries, 1);
+        assert_eq!(plan.retained_entries, 1);
+        assert_eq!(plan.bytes_freed, 200);
+        drop(guard);
+    }
+
+    #[test]
+    fn dry_run_plan_respects_storage_resolution() {
+        let entries = vec![sample_entry(1, "../outside", 100)];
+        let plan = classify_trim_entries(
+            &entries,
+            &HashSet::new(),
+            &rsp_platform::proxy::ActiveCachePaths::new(),
+            |_| false,
+        );
+        // 解析失败（越出存储根）的条目只删元数据，不计入释放字节。
+        assert_eq!(plan.deletable_entries, 0);
+        assert_eq!(plan.retained_entries, 1);
+        assert_eq!(plan.bytes_freed, 0);
+    }
+
+    #[test]
+    fn view_from_plan_reports_real_counts() {
+        let plan = TrimRustupCachePlan {
+            matched_entries: 5,
+            deletable_entries: 3,
+            retained_entries: 2,
+            bytes_freed: 4096,
+        };
+        let view = TrimRustupCacheView::from_plan(&plan);
+        assert_eq!(view.matched_entries, 5);
+        assert_eq!(view.deleted_entries, 3);
+        assert_eq!(view.retained_entries, 2);
+        assert_eq!(view.bytes_freed, 4096);
+        assert!(view.dry_run);
+    }
 }

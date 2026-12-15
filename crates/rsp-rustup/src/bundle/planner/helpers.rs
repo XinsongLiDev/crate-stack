@@ -198,10 +198,10 @@ pub(super) fn build_plan_files(
         ),
     );
     if stats.total_count <= 0 {
-        return Err(AppError::new(ErrorCode::RustupExportBlobsFilteredEmpty));
+        return Err(AppError::new(ErrorCode::CargoExportRegistryLimitExceeded));
     }
     if downloaded_only && (blob_file_count <= 0 || blob_bytes_total <= 0) {
-        return Err(AppError::new(ErrorCode::RustupExportBlobsEmpty));
+        return Err(AppError::new(ErrorCode::CargoExportRegistryLimitExceeded));
     }
 
     let manifest = RustupRepositoryV2Manifest {
@@ -248,7 +248,7 @@ pub(super) fn build_plan_files(
         },
     };
     let manifest_bytes = serde_json::to_vec(&manifest)
-        .map_err(|error| AppError::new(ErrorCode::RustupExportJsonInvalid).with_source(error))?;
+        .map_err(|error| AppError::new(ErrorCode::CargoExportJsonInvalid).with_source(error))?;
 
     let mut metadata_entries: Vec<RustupExportMetadataFile> = Vec::new();
     let mut metadata_entry_sizes: Vec<i64> = Vec::new();
@@ -653,9 +653,8 @@ pub(super) fn write_metadata_records<T: Serialize>(
     records: &[T],
 ) -> Result<(), AppError> {
     for record in records {
-        let line = serde_json::to_vec(record).map_err(|error| {
-            AppError::new(ErrorCode::RustupExportJsonInvalid).with_source(error)
-        })?;
+        let line = serde_json::to_vec(record)
+            .map_err(|error| AppError::new(ErrorCode::CargoExportJsonInvalid).with_source(error))?;
         encoder
             .write_all(&line)
             .map_err(|error| AppError::new(ErrorCode::InternalError).with_source(error))?;

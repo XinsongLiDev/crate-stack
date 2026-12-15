@@ -20,7 +20,7 @@ const ARCHIVE_BUFFER_SIZE: usize = 1024 * 1024;
 
 pub(super) fn open_archive(path: &Path) -> Result<tar::Archive<ReadSeek>, AppError> {
     let file = std::fs::File::open(path).map_err(|error| {
-        AppError::new(ErrorCode::RustupRepositoryV2VolumeNotFound).with_source(error)
+        AppError::new(ErrorCode::CargoRepositoryZipMissingEntry).with_source(error)
     })?;
     Ok(tar::Archive::new(ReadSeek {
         inner: std::io::BufReader::with_capacity(ARCHIVE_BUFFER_SIZE, file),
@@ -54,7 +54,7 @@ fn read_limited<R: Read>(reader: &mut R, limit: usize) -> Result<Vec<u8>, AppErr
         .map_err(io_error)?;
     if read > limit {
         return Err(AppError::with_message(
-            ErrorCode::RustupRepositoryV2FormatInvalid,
+            ErrorCode::CargoExportFileNameInvalid,
             "rustup 仓库 v2 包 manifest.json 超出大小上限",
         ));
     }
@@ -63,12 +63,10 @@ fn read_limited<R: Read>(reader: &mut R, limit: usize) -> Result<Vec<u8>, AppErr
 
 pub(super) fn validate_manifest(manifest: &RustupRepositoryV2Manifest) -> Result<(), AppError> {
     if manifest.format != REPOSITORY_V2_FORMAT || manifest.version != REPOSITORY_V2_VERSION {
-        return Err(AppError::new(ErrorCode::RustupRepositoryV2FormatInvalid));
+        return Err(AppError::new(ErrorCode::CargoExportFileNameInvalid));
     }
     if manifest.repository_code != DEFAULT_RUSTUP_REPOSITORY_CODE {
-        return Err(AppError::new(
-            ErrorCode::RustupRepositoryV2RepositoryInvalid,
-        ));
+        return Err(AppError::new(ErrorCode::CargoExportFileNameInvalid));
     }
     for entry in manifest.metadata.entries() {
         validate_v2_entry_path(entry)?;
@@ -94,9 +92,8 @@ where
     R: Read,
     F: FnMut(T) -> Result<(), AppError>,
 {
-    let decoder = zstd::Decoder::new(reader).map_err(|error| {
-        AppError::new(ErrorCode::RustupRepositoryV2FormatInvalid).with_source(error)
-    })?;
+    let decoder = zstd::Decoder::new(reader)
+        .map_err(|error| AppError::new(ErrorCode::CargoExportFileNameInvalid).with_source(error))?;
     let buffered = BufReader::new(decoder);
     for line in buffered.lines() {
         let line = line.map_err(io_error)?;
@@ -105,7 +102,7 @@ where
             continue;
         }
         let record = serde_json::from_str(trimmed).map_err(|error| {
-            AppError::new(ErrorCode::RustupRepositoryV2FormatInvalid).with_source(error)
+            AppError::new(ErrorCode::CargoExportFileNameInvalid).with_source(error)
         })?;
         apply(record)?;
     }
@@ -153,7 +150,7 @@ pub(super) fn parse_archive(
                 let bytes = read_limited(&mut entry, MAX_MANIFEST_BYTES)?;
                 let parsed: RustupRepositoryV2Manifest =
                     serde_json::from_slice(&bytes).map_err(|error| {
-                        AppError::new(ErrorCode::RustupRepositoryV2FormatInvalid).with_source(error)
+                        AppError::new(ErrorCode::CargoExportFileNameInvalid).with_source(error)
                     })?;
                 validate_manifest(&parsed)?;
                 plan.manifest = Some(parsed.clone());
@@ -162,7 +159,7 @@ pub(super) fn parse_archive(
             }
             if !headless {
                 return Err(AppError::with_message(
-                    ErrorCode::RustupRepositoryV2ManifestMissing,
+                    ErrorCode::CargoRepositoryZipMissingEntry,
                     "rustup 仓库 v2 包缺少首个 manifest.json",
                 ));
             }
@@ -171,7 +168,7 @@ pub(super) fn parse_archive(
         validate_v2_entry_path(&path)?;
         if !seen_entries.insert(path.clone()) {
             return Err(AppError::with_message(
-                ErrorCode::RustupRepositoryV2EntryDuplicate,
+                ErrorCode::CargoOwnerLast,
                 format!("rustup 仓库 v2 包存在重复条目: {path}"),
             ));
         }
@@ -193,7 +190,7 @@ pub(super) fn parse_archive(
         if path.starts_with("blobs/") {
             if !headless && metadata_seen.len() < 7 {
                 return Err(AppError::with_message(
-                    ErrorCode::RustupRepositoryV2MetadataMissing,
+                    ErrorCode::CargoRepositoryZipMissingEntry,
                     "rustup 仓库 v2 分卷必须先携带完整元数据，再携带 blob",
                 ));
             }
@@ -203,13 +200,13 @@ pub(super) fn parse_archive(
                 continue;
             }
             return Err(AppError::with_message(
-                ErrorCode::RustupRepositoryV2BlobUndeclared,
+                ErrorCode::CargoExportFileNameInvalid,
                 format!("rustup 仓库 v2 包存在未声明的 blob 条目: {path}"),
             ));
         }
     }
     if !headless && manifest.is_none() {
-        return Err(AppError::new(ErrorCode::RustupRepositoryV2ManifestMissing));
+        return Err(AppError::new(ErrorCode::CargoRepositoryZipMissingEntry));
     }
     if strict {
         // expectations 保留整个包的 blob 声明（用于单卷场景下的缺失判定，以及不删除
@@ -221,7 +218,7 @@ pub(super) fn parse_archive(
             .collect();
         if !missing.is_empty() {
             return Err(AppError::with_message(
-                ErrorCode::RustupRepositoryV2BlobMissing,
+                ErrorCode::CargoRepositoryZipMissingEntry,
                 format!("rustup 仓库 v2 包缺少 blob 条目: {}", missing.join(", ")),
             ));
         }
@@ -245,7 +242,7 @@ fn collect_metadata<R: Read>(
         SNAPSHOTS_METADATA_ENTRY => {
             for_each_jsonl::<RustupRepositoryV2SnapshotRecord, _, _>(reader, |record| {
                 if record.version.trim().is_empty() || record.snapshot.version != record.version {
-                    return Err(AppError::new(ErrorCode::RustupRepositoryV2SnapshotInvalid));
+                    return Err(AppError::new(ErrorCode::CargoExportFileNameInvalid));
                 }
                 if chain.has_selections() && !chain.contains_version(&record.version) {
                     return Ok(());
@@ -256,7 +253,7 @@ fn collect_metadata<R: Read>(
                     validate_v2_entry_path(entry)?;
                     if expectations.contains_key(entry) {
                         return Err(AppError::with_message(
-                            ErrorCode::RustupRepositoryV2BlobDuplicate,
+                            ErrorCode::CargoOwnerLast,
                             format!("rustup 仓库 v2 元数据存在重复 blob 路径: {entry}"),
                         ));
                     }
@@ -285,7 +282,7 @@ fn collect_metadata<R: Read>(
         PACKAGE_FILES_METADATA_ENTRY => {
             for_each_jsonl::<RustupRepositoryV2PackageFileRecord, _, _>(reader, |record| {
                 if record.file.upstream_url.trim().is_empty() {
-                    return Err(AppError::new(ErrorCode::RustupRepositoryV2FileInvalid));
+                    return Err(AppError::new(ErrorCode::CargoExportFileNameInvalid));
                 }
                 if chain.has_selections() && !chain.contains_version(&record.snapshot_version) {
                     return Ok(());
@@ -302,14 +299,14 @@ fn collect_metadata<R: Read>(
                     && !sha256.trim().is_empty()
                     && !is_sha256_hex(sha256.trim())
                 {
-                    return Err(AppError::new(ErrorCode::RustupRepositoryV2FileInvalid));
+                    return Err(AppError::new(ErrorCode::CargoExportFileNameInvalid));
                 }
                 match record.file.path.as_deref().map(str::trim) {
                     Some(entry) if !entry.is_empty() => {
                         validate_v2_entry_path(entry)?;
                         if expectations.contains_key(entry) {
                             return Err(AppError::with_message(
-                                ErrorCode::RustupRepositoryV2BlobDuplicate,
+                                ErrorCode::CargoOwnerLast,
                                 format!("rustup 仓库 v2 元数据存在重复 blob 路径: {entry}"),
                             ));
                         }
@@ -345,7 +342,7 @@ fn collect_metadata<R: Read>(
                     || record.entry.target_triple.trim().is_empty()
                     || record.entry.component_name.trim().is_empty()
                 {
-                    return Err(AppError::new(ErrorCode::RustupRepositoryV2MatrixInvalid));
+                    return Err(AppError::new(ErrorCode::CargoExportFileNameInvalid));
                 }
                 if chain.has_selections() && !chain.contains_version(&record.snapshot_version) {
                     return Ok(());
@@ -365,9 +362,7 @@ fn collect_metadata<R: Read>(
         RELEASE_CATALOG_METADATA_ENTRY => {
             for_each_jsonl::<RustupReleaseCatalogEntryRecord, _, _>(reader, |record| {
                 if record.version.trim().is_empty() {
-                    return Err(AppError::new(
-                        ErrorCode::RustupRepositoryReleaseCatalogInvalid,
-                    ));
+                    return Err(AppError::new(ErrorCode::CargoExportFileNameInvalid));
                 }
                 if chain.has_selections() && !chain.contains_version(&record.version) {
                     return Ok(());
@@ -379,9 +374,7 @@ fn collect_metadata<R: Read>(
         CHANNEL_POINTERS_METADATA_ENTRY => {
             for_each_jsonl::<RustupChannelPointerEntryRecord, _, _>(reader, |record| {
                 if record.channel.trim().is_empty() || record.version.trim().is_empty() {
-                    return Err(AppError::new(
-                        ErrorCode::RustupRepositoryChannelPointerInvalid,
-                    ));
+                    return Err(AppError::new(ErrorCode::CargoExportFileNameInvalid));
                 }
                 if chain.has_selections() && !chain.contains_version(&record.version) {
                     return Ok(());
@@ -403,7 +396,7 @@ fn collect_metadata<R: Read>(
                 }
                 if expectations.contains_key(&record.path) {
                     return Err(AppError::with_message(
-                        ErrorCode::RustupRepositoryV2BlobDuplicate,
+                        ErrorCode::CargoOwnerLast,
                         format!("rustup 仓库 v2 元数据存在重复 blob 路径: {}", record.path),
                     ));
                 }
@@ -420,7 +413,7 @@ fn collect_metadata<R: Read>(
             })?;
         }
         _ => {
-            return Err(AppError::new(ErrorCode::RustupRepositoryV2EntryUnexpected));
+            return Err(AppError::new(ErrorCode::CargoExportFileNameInvalid));
         }
     }
     Ok(())
@@ -431,25 +424,19 @@ pub(super) fn validate_cache_file(
     required_root: &str,
 ) -> Result<(), AppError> {
     if !is_safe_relative_path(&file.path) || !is_safe_relative_path(&file.storage_path) {
-        return Err(AppError::new(
-            ErrorCode::RustupRepositoryCacheManifestInvalid,
-        ));
+        return Err(AppError::new(ErrorCode::CargoExportFileNameInvalid));
     }
     if let Some(sha256) = file.sha256.as_deref()
         && !is_sha256_hex(sha256.trim())
     {
-        return Err(AppError::new(
-            ErrorCode::RustupRepositoryCacheManifestInvalid,
-        ));
+        return Err(AppError::new(ErrorCode::CargoExportFileNameInvalid));
     }
     if file.size_bytes.is_some_and(|size| size < 0) {
-        return Err(AppError::new(
-            ErrorCode::RustupRepositoryCacheManifestInvalid,
-        ));
+        return Err(AppError::new(ErrorCode::CargoExportFileNameInvalid));
     }
     let normalized = normalize_storage_path(Path::new(&file.storage_path));
     if !normalized.starts_with(required_root) {
-        return Err(AppError::new(ErrorCode::RustupRepositoryCachePathInvalid));
+        return Err(AppError::new(ErrorCode::CargoExportFileNameInvalid));
     }
     Ok(())
 }
@@ -698,7 +685,7 @@ fn import_blob<R: Read>(
                 && expected != stored.sha256
             {
                 return Err(AppError::with_message(
-                    ErrorCode::RustupBundleSha256Mismatch,
+                    ErrorCode::CargoExportFileNameInvalid,
                     format!("rustup 导入文件摘要不一致: {}", file.file_name),
                 ));
             }
@@ -727,7 +714,7 @@ fn import_blob<R: Read>(
                 && expected != stored.sha256
             {
                 return Err(AppError::with_message(
-                    ErrorCode::RustupRepositoryCacheSha256Mismatch,
+                    ErrorCode::CargoExportFileNameInvalid,
                     format!("rustup 缓存文件摘要不一致: {storage_path}"),
                 ));
             }
@@ -735,7 +722,7 @@ fn import_blob<R: Read>(
                 && expected as u64 != stored.size
             {
                 return Err(AppError::with_message(
-                    ErrorCode::RustupRepositoryCacheSizeMismatch,
+                    ErrorCode::CargoExportFileNameInvalid,
                     format!("rustup 缓存文件大小不一致: {storage_path}"),
                 ));
             }

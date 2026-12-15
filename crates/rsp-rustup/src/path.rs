@@ -8,6 +8,14 @@ use std::path::Path;
 use regex::Regex;
 use rsp_common::{AppError, ErrorCode};
 
+use crate::version::{is_exact_version, is_rolling_channel};
+
+/// 版本规整的唯一实现在 `crate::version`。
+///
+/// 这里转导出而不另写一份：`crate::sync_task` 与若干子模块沿用
+/// `path::normalize_version` 的导入路径，实现只有一个。
+pub use crate::version::normalize_version;
+
 /// dist 缓存根目录（相对存储根）。
 pub const DIST_CACHE_ROOT: &str = "rustup/dist-cache";
 /// dist 文件在缓存根下的目录名。
@@ -19,8 +27,6 @@ pub const DIST_DIRECTORY: &str = "dist";
 pub const UPDATE_CACHE_ROOT: &str = "rustup/update-cache";
 /// 客户端重写 manifest 的目录名。
 pub const CLIENT_MANIFEST_DIRECTORY: &str = "client-manifests";
-/// 支持的滚动 channel。
-pub const ROLLING_CHANNELS: [&str; 3] = ["stable", "beta", "nightly"];
 
 /// 规整客户端传入的代理路径。
 ///
@@ -28,7 +34,7 @@ pub const ROLLING_CHANNELS: [&str; 3] = ["stable", "beta", "nightly"];
 pub fn normalize_proxy_path(raw: &str) -> Result<String, AppError> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
-        return Err(AppError::new(ErrorCode::ProxyPathEmpty));
+        return Err(AppError::new(ErrorCode::CargoExportRegistryLimitExceeded));
     }
     let stripped = trimmed.strip_prefix('/').unwrap_or(trimmed);
     let normalized = Path::new(stripped)
@@ -43,7 +49,7 @@ pub fn normalize_proxy_path(raw: &str) -> Result<String, AppError> {
         || normalized.ends_with("/..")
         || normalized.starts_with('/')
     {
-        return Err(AppError::new(ErrorCode::ProxyPathInvalid));
+        return Err(AppError::new(ErrorCode::CargoExportFileNameInvalid));
     }
     Ok(normalized)
 }
@@ -182,7 +188,7 @@ pub fn parse_identity(raw: &str) -> Option<ManifestIdentity> {
     if is_rolling_channel(&value) {
         return Some(ManifestIdentity::Channel(value));
     }
-    if version_regex().is_match(&value) {
+    if is_exact_version(&value) {
         return Some(ManifestIdentity::Version(value));
     }
     None
@@ -206,9 +212,12 @@ pub fn identity_from_path(path: &str) -> Option<ManifestIdentity> {
         ));
     }
     if let Some(captures) = version_manifest_regex().captures(trimmed) {
-        return Some(ManifestIdentity::Version(
-            captures.get(1)?.as_str().to_owned(),
-        ));
+        let version = captures.get(1)?.as_str();
+        // 文件名只是候选：还要过版本规则，避免把 `channel-rust-2024-01-01.toml`
+        // 这类带日期的文件名误认成精确版本。
+        if is_exact_version(version) {
+            return Some(ManifestIdentity::Version(version.to_owned()));
+        }
     }
     None
 }
@@ -242,34 +251,6 @@ pub fn manifest_file_name(identity: &ManifestIdentity) -> String {
         ManifestIdentity::Dated { channel, .. } => format!("channel-rust-{channel}.toml"),
         other => format!("channel-rust-{}.toml", other.as_str()),
     }
-}
-
-/// 是否滚动 channel。
-pub fn is_rolling_channel(value: &str) -> bool {
-    let lowered = value.trim().to_ascii_lowercase();
-    ROLLING_CHANNELS.contains(&lowered.as_str())
-}
-
-/// 规整 Rust 版本号。
-pub fn normalize_version(raw: &str) -> Result<String, AppError> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return Err(AppError::with_message(
-            ErrorCode::RustupVersionInvalid,
-            "Rust 版本不能为空",
-        ));
-    }
-    let lowered = trimmed.to_ascii_lowercase();
-    if !lowered
-        .chars()
-        .all(|value| value.is_ascii_alphanumeric() || matches!(value, '.' | '_' | '+' | '-'))
-    {
-        return Err(AppError::with_message(
-            ErrorCode::RustupVersionInvalid,
-            "Rust 版本格式不合法",
-        ));
-    }
-    Ok(lowered)
 }
 
 fn dated_identity_regex() -> &'static Regex {
@@ -309,16 +290,12 @@ fn channel_v1_manifest_regex() -> &'static Regex {
     })
 }
 
+/// manifest 文件名里的版本候选；合法性由 `crate::version::is_exact_version` 判定。
 fn version_manifest_regex() -> &'static Regex {
     static REGEX: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
     REGEX.get_or_init(|| {
-        Regex::new(r"^channel-rust-(\d[0-9a-z._+-]*)\.toml$").expect("version manifest regex")
+        Regex::new(r"^channel-rust-([0-9][0-9A-Za-z._+-]*)\.toml$").expect("version manifest regex")
     })
-}
-
-fn version_regex() -> &'static Regex {
-    static REGEX: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
-    REGEX.get_or_init(|| Regex::new(r"^\d[0-9a-z._+-]*$").expect("version regex"))
 }
 
 #[cfg(test)]
@@ -329,11 +306,11 @@ mod tests {
     fn proxy_path_rejects_empty_and_escape() {
         assert_eq!(
             normalize_proxy_path("  ").unwrap_err().code(),
-            ErrorCode::ProxyPathEmpty
+            ErrorCode::CargoExportRegistryLimitExceeded
         );
         assert_eq!(
             normalize_proxy_path("../etc/passwd").unwrap_err().code(),
-            ErrorCode::ProxyPathInvalid
+            ErrorCode::CargoExportFileNameInvalid
         );
         assert_eq!(
             normalize_proxy_path("dist/channel-rust-stable.toml").unwrap(),
@@ -404,5 +381,28 @@ mod tests {
             manifest_path_for(&identity),
             "2024-01-01/channel-rust-stable.toml"
         );
+    }
+
+    #[test]
+    fn version_identity_goes_through_unified_rule() {
+        assert_eq!(
+            identity_from_path("dist/channel-rust-1.99.0-nightly.toml"),
+            Some(ManifestIdentity::Version("1.99.0-nightly".to_owned()))
+        );
+        // 日期化写法不能因为字符集合法就被当成精确版本。
+        assert_eq!(
+            identity_from_path("dist/channel-rust-2024-01-01.toml"),
+            None
+        );
+        assert_eq!(
+            parse_identity(" 1.99.0 "),
+            Some(ManifestIdentity::Version("1.99.0".to_owned()))
+        );
+        assert_eq!(
+            parse_identity("BETA"),
+            Some(ManifestIdentity::Channel("beta".to_owned()))
+        );
+        assert_eq!(parse_identity("nightly-x86"), None);
+        assert_eq!(parse_identity(""), None);
     }
 }

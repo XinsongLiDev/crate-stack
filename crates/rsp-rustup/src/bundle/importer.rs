@@ -274,11 +274,11 @@ impl RustupRepositoryV2Importer {
         verify_volumes: bool,
     ) -> Result<Vec<RustupSnapshotImportResponse>, AppError> {
         if !manifest_path.is_file() {
-            return Err(AppError::new(ErrorCode::RustupRepositoryV2ManifestNotFound));
+            return Err(AppError::new(ErrorCode::CargoRepositoryZipMissingEntry));
         }
         if volume_paths.is_empty() {
             return Err(AppError::with_message(
-                ErrorCode::RustupRepositoryV2VolumesEmpty,
+                ErrorCode::CargoExportRegistryLimitExceeded,
                 "rustup 仓库多卷导入缺少卷文件",
             ));
         }

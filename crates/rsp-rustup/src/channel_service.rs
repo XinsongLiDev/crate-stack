@@ -171,7 +171,7 @@ impl RustupChannelService {
                         .map_err(map_db_error)?
                         .ok_or_else(|| {
                             AppError::with_message(
-                                ErrorCode::RustupSnapshotNotFound,
+                                ErrorCode::ArtifactFileNotFound,
                                 "rustup 快照不存在",
                             )
                         })?;
@@ -242,7 +242,7 @@ impl RustupChannelService {
             .await
             .map_err(map_db_error)?
             .ok_or_else(|| {
-                AppError::with_message(ErrorCode::RustupSnapshotNotFound, "rustup 快照不存在")
+                AppError::with_message(ErrorCode::ArtifactFileNotFound, "rustup 快照不存在")
             })?;
         let current = self.find_promoted(&target).await?;
         if let Some(pointer) = current
@@ -285,13 +285,13 @@ impl RustupChannelService {
         let pointer = self
             .find_promoted(&channel)
             .await?
-            .ok_or_else(|| AppError::new(ErrorCode::RustupChannelPointerMissing))?;
+            .ok_or_else(|| AppError::new(ErrorCode::ArtifactFileNotFound))?;
         let manifest_path = pointer
             .manifest_path
             .as_deref()
             .map(str::trim)
             .filter(|value| !value.is_empty())
-            .ok_or_else(|| AppError::new(ErrorCode::RustupChannelPointerMissing))?;
+            .ok_or_else(|| AppError::new(ErrorCode::ArtifactFileNotFound))?;
         let source = self.resolve_manifest(manifest_path)?;
         let target_directory = source
             .parent()
@@ -319,7 +319,7 @@ impl RustupChannelService {
         let identity = version_identity(version)?;
         let snapshot = self.find_by_identity(&identity).await?.ok_or_else(|| {
             AppError::with_message(
-                ErrorCode::RustupVersionManifestMissing,
+                ErrorCode::ArtifactFileNotFound,
                 "本地不存在该 Rust 版本的快照",
             )
         })?;
@@ -330,7 +330,7 @@ impl RustupChannelService {
             .filter(|value| !value.is_empty())
             .ok_or_else(|| {
                 AppError::with_message(
-                    ErrorCode::RustupVersionManifestMissing,
+                    ErrorCode::ArtifactFileNotFound,
                     "该 Rust 版本快照缺少 manifest",
                 )
             })?;
@@ -361,13 +361,13 @@ impl RustupChannelService {
             .resolve(Path::new(manifest_path))
             .map_err(|error| {
                 AppError::with_message(
-                    ErrorCode::RustupChannelManifestInvalid,
+                    ErrorCode::CargoExportJsonInvalid,
                     "无法生成本地 rustup channel manifest",
                 )
                 .with_source(error)
             })?;
         if !source.is_file() {
-            return Err(AppError::new(ErrorCode::RustupChannelManifestMissing));
+            return Err(AppError::new(ErrorCode::ArtifactFileNotFound));
         }
         Ok(source)
     }
@@ -378,14 +378,14 @@ impl RustupChannelService {
             .resolve(Path::new(manifest_path))
             .map_err(|error| {
                 AppError::with_message(
-                    ErrorCode::RustupVersionManifestMissing,
+                    ErrorCode::ArtifactFileNotFound,
                     "该 Rust 版本 manifest 路径不合法",
                 )
                 .with_source(error)
             })?;
         if !source.is_file() {
             return Err(AppError::with_message(
-                ErrorCode::RustupVersionManifestMissing,
+                ErrorCode::ArtifactFileNotFound,
                 "该 Rust 版本 manifest 文件不存在",
             ));
         }
@@ -424,7 +424,7 @@ impl RustupChannelService {
 fn version_identity(version: &str) -> Result<ManifestIdentity, AppError> {
     let normalized = normalize_version(version)?;
     parse_identity(&normalized).ok_or_else(|| {
-        AppError::with_message(ErrorCode::RustupVersionInvalid, "Rust 版本格式不合法")
+        AppError::with_message(ErrorCode::CargoExportFileNameInvalid, "Rust 版本格式不合法")
     })
 }
 
@@ -432,7 +432,7 @@ fn normalize_channel(channel: &str) -> Result<String, AppError> {
     let trimmed = channel.trim();
     if trimmed.is_empty() {
         return Err(AppError::with_message(
-            ErrorCode::RustupChannelInvalid,
+            ErrorCode::CargoExportFileNameInvalid,
             "rustup channel 不能为空",
         ));
     }
@@ -445,7 +445,7 @@ fn normalize_channel(channel: &str) -> Result<String, AppError> {
     let lowered = trimmed.to_ascii_lowercase();
     if !SUPPORTED_CHANNELS.contains(&lowered.as_str()) {
         return Err(AppError::with_message(
-            ErrorCode::RustupChannelInvalid,
+            ErrorCode::CargoExportFileNameInvalid,
             "仅支持 stable、beta、nightly channel",
         ));
     }
@@ -511,7 +511,7 @@ async fn validate_snapshot_ready(
     snapshot: &rustup_snapshot::Model,
 ) -> Result<(), AppError> {
     if snapshot.status != SNAPSHOT_STATUS_SUCCESS {
-        return Err(AppError::new(ErrorCode::RustupSnapshotNotReady));
+        return Err(AppError::new(ErrorCode::CargoOwnerLast));
     }
     let manifest_path = snapshot
         .manifest_path
@@ -520,7 +520,7 @@ async fn validate_snapshot_ready(
         .filter(|value| !value.is_empty())
         .ok_or_else(|| {
             AppError::with_message(
-                ErrorCode::RustupSnapshotManifestMissing,
+                ErrorCode::CargoRepositoryZipMissingEntry,
                 "快照缺少 manifest，无法提升",
             )
         })?;
@@ -533,14 +533,14 @@ async fn validate_snapshot_ready(
     .map_err(join_error)?
     .map_err(|error| {
         AppError::with_message(
-            ErrorCode::RustupSnapshotManifestMissing,
+            ErrorCode::CargoRepositoryZipMissingEntry,
             "快照 manifest 路径不合法，无法提升",
         )
         .with_source(error)
     })?;
     if !manifest_exists {
         return Err(AppError::with_message(
-            ErrorCode::RustupSnapshotManifestMissing,
+            ErrorCode::CargoRepositoryZipMissingEntry,
             "快照 manifest 文件不存在，无法提升",
         ));
     }
@@ -551,7 +551,7 @@ async fn validate_snapshot_ready(
         .await
         .map_err(map_db_error)?;
     if files.is_empty() {
-        return Err(AppError::new(ErrorCode::RustupSnapshotIncomplete));
+        return Err(AppError::new(ErrorCode::ArtifactDuplicate));
     }
     let expectations: Vec<PackageFileExpectation> = files
         .into_iter()
@@ -632,36 +632,35 @@ fn verify_package_file(
     file: &PackageFileExpectation,
 ) -> Result<(), AppError> {
     if file.status != PACKAGE_FILE_STATUS_DOWNLOADED {
-        return Err(AppError::new(ErrorCode::RustupSnapshotIncomplete));
+        return Err(AppError::new(ErrorCode::ArtifactDuplicate));
     }
     let storage_path = file
         .storage_path
         .as_deref()
         .map(str::trim)
         .filter(|value| !value.is_empty())
-        .ok_or_else(|| AppError::new(ErrorCode::RustupSnapshotIncomplete))?;
+        .ok_or_else(|| AppError::new(ErrorCode::ArtifactDuplicate))?;
     let expected = file
         .sha256
         .as_deref()
         .map(str::trim)
         .filter(|value| !value.is_empty())
-        .ok_or_else(|| AppError::new(ErrorCode::RustupSnapshotIncomplete))?;
+        .ok_or_else(|| AppError::new(ErrorCode::ArtifactDuplicate))?;
     let path = storage
         .resolve(Path::new(storage_path))
-        .map_err(|_| AppError::new(ErrorCode::RustupSnapshotIncomplete))?;
+        .map_err(|_| AppError::new(ErrorCode::ArtifactDuplicate))?;
     if !path.is_file() {
-        return Err(AppError::new(ErrorCode::RustupSnapshotIncomplete));
+        return Err(AppError::new(ErrorCode::ArtifactDuplicate));
     }
     let size = std::fs::metadata(&path)
-        .map_err(|_| AppError::new(ErrorCode::RustupSnapshotIncomplete))?
+        .map_err(|_| AppError::new(ErrorCode::ArtifactDuplicate))?
         .len();
     if size != file.size_bytes as u64 {
-        return Err(AppError::new(ErrorCode::RustupSnapshotIncomplete));
+        return Err(AppError::new(ErrorCode::ArtifactDuplicate));
     }
-    let actual =
-        sha256_file(&path).map_err(|_| AppError::new(ErrorCode::RustupSnapshotIncomplete))?;
+    let actual = sha256_file(&path).map_err(|_| AppError::new(ErrorCode::ArtifactDuplicate))?;
     if !actual.eq_ignore_ascii_case(expected) {
-        return Err(AppError::new(ErrorCode::RustupSnapshotIncomplete));
+        return Err(AppError::new(ErrorCode::ArtifactDuplicate));
     }
     Ok(())
 }
@@ -701,6 +700,6 @@ mod tests {
         .expect("channel 应可规范化");
         assert_eq!(channels, vec!["stable".to_owned(), "beta".to_owned()]);
         let error = normalize_channels(&["dev".to_owned()]).expect_err("非法 channel 必须报错");
-        assert_eq!(error.code(), ErrorCode::RustupChannelInvalid);
+        assert_eq!(error.code(), ErrorCode::CargoExportFileNameInvalid);
     }
 }

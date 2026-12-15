@@ -277,7 +277,7 @@ fn write_export(
                 volumes: volumes.clone(),
             };
             let manifest_bytes = serde_json::to_vec(&manifest).map_err(|error| {
-                AppError::new(ErrorCode::RustupExportJsonInvalid).with_source(error)
+                AppError::new(ErrorCode::CargoExportJsonInvalid).with_source(error)
             })?;
             let manifest_name = format!("{prefix}-manifest.json");
             let manifest_path = write_atomic(&exports_dir, &manifest_name, &manifest_bytes)?;

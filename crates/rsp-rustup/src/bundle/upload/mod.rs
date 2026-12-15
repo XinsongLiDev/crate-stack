@@ -121,7 +121,7 @@ impl RustupMultiVolumeUploadService {
         validate_upload_id(upload_id)?;
         if volume_index < 0 {
             return Err(AppError::with_message(
-                ErrorCode::RustupUploadVolumeInvalid,
+                ErrorCode::CargoExportFileNameInvalid,
                 "卷索引不合法",
             ));
         }
@@ -136,7 +136,7 @@ impl RustupMultiVolumeUploadService {
         let request = request.unwrap_or_default();
         let manifest = request.manifest.ok_or_else(|| {
             AppError::with_message(
-                ErrorCode::RustupUploadManifestInvalid,
+                ErrorCode::CargoExportFileNameInvalid,
                 "多卷 manifest 不合法",
             )
         })?;
@@ -223,7 +223,7 @@ impl RustupMultiVolumeUploadService {
         validate_upload_id(upload_id)?;
         if volume_index < 0 || chunk_index < 0 {
             return Err(AppError::with_message(
-                ErrorCode::RustupUploadVolumeInvalid,
+                ErrorCode::CargoExportFileNameInvalid,
                 "分片索引不合法",
             ));
         }
@@ -250,7 +250,7 @@ impl RustupMultiVolumeUploadService {
         validate_upload_id(upload_id)?;
         if volume_index < 0 || chunk_index < 0 {
             return Err(AppError::with_message(
-                ErrorCode::RustupUploadVolumeInvalid,
+                ErrorCode::CargoExportFileNameInvalid,
                 "分片索引不合法",
             ));
         }
@@ -265,7 +265,7 @@ impl RustupMultiVolumeUploadService {
             if i64::from(chunk_index) >= total_chunks {
                 let _ = fs::remove_file(&source);
                 return Err(AppError::with_message(
-                    ErrorCode::RustupUploadVolumeInvalid,
+                    ErrorCode::CargoExportFileNameInvalid,
                     "分片索引超出本卷范围",
                 ));
             }
@@ -340,7 +340,7 @@ impl RustupMultiVolumeUploadService {
             .insert(upload_id.to_owned())
         {
             return Err(AppError::with_message(
-                ErrorCode::RustupUploadIncomplete,
+                ErrorCode::ArtifactDuplicate,
                 "多卷上传会话正在导入，请查询任务状态",
             ));
         }
@@ -361,18 +361,18 @@ impl RustupMultiVolumeUploadService {
                 ));
             }
         };
-        self.dispatch(job.id, upload_id.to_owned()).await;
+        self.dispatch(job.id, upload_id.to_owned()).await?;
         Ok(JobView::from_model(&job))
     }
 
     /// 后台执行会话导入任务，从任务参数里取 uploadId。
-    pub async fn run_queued_job(&self, job_id: i64) {
+    pub async fn run_queued_job(&self, job_id: i64) -> Result<(), AppError> {
         let lifecycle = JobLifecycle::new(self.db.clone());
         let job = match lifecycle.require_job(job_id).await {
             Ok(job) => job,
             Err(error) => {
                 tracing::error!(%error, job_id, "查询 rustup 导入任务失败");
-                return;
+                return Err(error);
             }
         };
         let upload_id = job
@@ -386,26 +386,27 @@ impl RustupMultiVolumeUploadService {
                     .map(str::to_owned)
             });
         let Some(upload_id) = upload_id else {
-            let _ = lifecycle
-                .mark_pending_failed(job_id, "rustup 导入任务缺少 uploadId")
-                .await;
-            return;
+            let message = "rustup 导入任务缺少 uploadId";
+            let _ = lifecycle.mark_pending_failed(job_id, message).await;
+            return Err(AppError::with_message(ErrorCode::InternalError, message));
         };
-        self.run_complete(job_id, upload_id).await;
+        self.run_complete(job_id, upload_id).await
     }
 
     /// 执行导入并落地任务状态。
-    pub async fn run_complete(&self, job_id: i64, upload_id: String) {
+    ///
+    /// 无论成功或失败都释放完成态占位；失败时返回 Err 交给队列按重试预算重投。
+    pub async fn run_complete(&self, job_id: i64, upload_id: String) -> Result<(), AppError> {
         let result = self.run_complete_inner(job_id, &upload_id).await;
         remove_completing(&upload_id);
-        if let Err(error) = result {
+        if let Err(error) = &result {
             tracing::error!(%error, job_id, upload_id, "rustup 仓库多卷包导入失败");
-            let lifecycle = JobLifecycle::new(self.db.clone());
             let message = error.message().to_owned();
-            if let Err(failure) = lifecycle.mark_failed(job_id, &message, None).await {
-                tracing::error!(%failure, job_id, "标记任务失败状态失败");
-            }
+            let _ = JobLifecycle::new(self.db.clone())
+                .mark_failed(job_id, &message, None)
+                .await;
         }
+        result
     }
 
     async fn run_complete_inner(&self, job_id: i64, upload_id: &str) -> Result<(), AppError> {
@@ -414,7 +415,8 @@ impl RustupMultiVolumeUploadService {
         if job.status != JobStatus::Pending.code() {
             return Ok(());
         }
-        if !lifecycle.mark_running(job_id, 5).await? {
+        let lease = self.queue.as_ref().map(|queue| queue.lease_ttl());
+        if lifecycle.claim(job_id, 5, lease).await?.is_none() {
             return Ok(());
         }
         let storage = self.storage.clone();
@@ -449,29 +451,31 @@ impl RustupMultiVolumeUploadService {
         Ok(())
     }
 
-    /// 投递后台任务：优先走任务队列，未启用时直接 spawn。
-    async fn dispatch(&self, job_id: i64, upload_id: String) {
-        if let Some(queue) = self.queue.as_ref()
-            && queue
-                .submit(JobTask::new(job_id, JobType::RustupImport))
-                .is_ok()
-        {
-            return;
+    /// 投递后台任务。
+    ///
+    /// 只允许经任务队列派发：队列未启用或已满时释放完成态占位、把任务标记为失败并返回错误，
+    /// 不回退 tokio::spawn，避免绕过 worker 数与并发上限。
+    async fn dispatch(&self, job_id: i64, upload_id: String) -> Result<(), AppError> {
+        let Some(queue) = self.queue.as_ref() else {
+            remove_completing(&upload_id);
+            let message = "提交 rustup 导入任务失败：任务队列未启用，请重试";
+            mark_dispatch_failed(&self.db, job_id, message).await;
+            return Err(AppError::with_message(
+                ErrorCode::JobQueueUnavailable,
+                message,
+            ));
+        };
+        if let Err(error) = queue.submit(JobTask::new(job_id, JobType::RustupImport)) {
+            tracing::error!(%error, job_id, "后台 rustup 导入任务无法提交");
+            remove_completing(&upload_id);
+            let message = "提交 rustup 导入任务失败，请重试";
+            mark_dispatch_failed(&self.db, job_id, message).await;
+            return Err(AppError::with_message(
+                ErrorCode::JobQueueUnavailable,
+                message,
+            ));
         }
-        match tokio::runtime::Handle::try_current() {
-            Ok(handle) => {
-                let service = self.clone();
-                handle.spawn(async move { service.run_complete(job_id, upload_id).await });
-            }
-            Err(error) => {
-                tracing::error!(%error, job_id, "后台 rustup 导入任务无法提交");
-                remove_completing(&upload_id);
-                let lifecycle = JobLifecycle::new(self.db.clone());
-                let _ = lifecycle
-                    .mark_pending_failed(job_id, "提交 rustup 导入任务失败，请重试")
-                    .await;
-            }
-        }
+        Ok(())
     }
 
     /// 清理过期会话，返回删除的会话数量。
@@ -483,6 +487,16 @@ impl RustupMultiVolumeUploadService {
             .map_err(join_error)?
     }
 }
+/// 提交后台任务失败时把任务写成失败终态，写入失败只记日志。
+async fn mark_dispatch_failed(db: &DatabaseConnection, job_id: i64, message: &str) {
+    if let Err(error) = JobLifecycle::new(db.clone())
+        .mark_pending_failed(job_id, message)
+        .await
+    {
+        tracing::error!(%error, job_id, "标记任务失败状态失败");
+    }
+}
+
 mod session;
 
 use session::*;

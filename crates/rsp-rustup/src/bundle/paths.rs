@@ -101,7 +101,7 @@ pub fn validate_v2_entry_path(path: &str) -> Result<(), AppError> {
         return Ok(());
     }
     Err(AppError::with_message(
-        ErrorCode::RustupRepositoryV2EntryPathInvalid,
+        ErrorCode::CargoExportFileNameInvalid,
         format!("rustup 仓库 v2 包条目路径不合法: {path}"),
     ))
 }
@@ -158,7 +158,7 @@ pub fn normalize_archive_formats(values: &[String]) -> Result<Vec<String>, AppEr
         }
         if !ARCHIVE_FORMATS.contains(&normalized.as_str()) {
             return Err(AppError::with_message(
-                ErrorCode::RustupExportArchiveFormatInvalid,
+                ErrorCode::CargoExportFileNameInvalid,
                 format!("rustup 导出压缩格式只能是 xz、gz 或 zst: {value}"),
             ));
         }

@@ -11,8 +11,8 @@ use sea_orm::{ColumnTrait, DatabaseConnection, DbErr, EntityTrait, QueryFilter, 
 use serde::{Deserialize, Serialize};
 
 use crate::bundle::{ARCHIVE_FORMATS, COMPONENT_GROUPS, MATRIX_WILDCARD, PLATFORM_GROUPS};
-use crate::path::ROLLING_CHANNELS;
 use crate::platform::{RustupPlatformView, all_rustup_init_triples, platform_views};
+use crate::version::ROLLING_CHANNELS;
 use utoipa::ToSchema;
 
 /// 分组视图：稳定名称、展示名与组内取值。

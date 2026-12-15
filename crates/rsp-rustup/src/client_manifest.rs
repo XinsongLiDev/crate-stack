@@ -5,14 +5,12 @@
 
 use std::path::{Path, PathBuf};
 
-use regex::Regex;
 use rsp_common::{AppError, ErrorCode};
 
 use crate::path::{dist_cache_path, strip_dist_prefix};
 
-/// 允许重写的下载地址字段。
-const FILE_URL_FIELD_PATTERN: &str =
-    r#"(?m)(^[\t ]*(?:url|xz_url|zst_url)[\t ]*=\s*)("[^"]*"|'[^']*')"#;
+/// 允许重写的下载地址字段名：manifest 中每个组件用这三个键给出下载地址。
+const FILE_URL_FIELDS: [&str; 3] = ["url", "xz_url", "zst_url"];
 
 /// 客户端 dist 服务根地址。
 ///
@@ -37,27 +35,27 @@ pub fn resolve_dist_server(
         .unwrap_or_else(|| format!("http://localhost:{port}/api/rustup"));
     let parsed = url::Url::parse(&candidate).map_err(|error| {
         AppError::with_message(
-            ErrorCode::RustupClientDistServerInvalid,
+            ErrorCode::CargoExportFileNameInvalid,
             "proxy.rustup.client_dist_server 不是合法 URL",
         )
         .with_source(error)
     })?;
     if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
         return Err(AppError::with_message(
-            ErrorCode::RustupClientDistServerInvalid,
+            ErrorCode::CargoExportFileNameInvalid,
             "proxy.rustup.client_dist_server 必须是带 host 的 http/https 站点根地址",
         ));
     }
     if parsed.query().is_some() || parsed.fragment().is_some() {
         return Err(AppError::with_message(
-            ErrorCode::RustupClientDistServerInvalid,
+            ErrorCode::CargoExportFileNameInvalid,
             "proxy.rustup.client_dist_server 必须是带 host 的 http/https 站点根地址",
         ));
     }
     let path = parsed.path().trim_end_matches('/');
     if path.ends_with("/dist") || path == "dist" {
         return Err(AppError::with_message(
-            ErrorCode::RustupClientDistServerInvalid,
+            ErrorCode::CargoExportFileNameInvalid,
             "proxy.rustup.client_dist_server 不能指向 /dist，rustup 客户端会自动追加该路径",
         ));
     }
@@ -105,7 +103,7 @@ pub fn materialize(
 ) -> Result<PathBuf, AppError> {
     let text = std::fs::read_to_string(source_manifest).map_err(|error| {
         tracing::error!(path = %source_manifest.display(), error = %error, "读取上游 manifest 失败");
-        AppError::with_message(ErrorCode::RustupManifestInvalid, "无法读取上游 rustup manifest")
+        AppError::with_message(ErrorCode::CargoExportFileNameInvalid, "无法读取上游 rustup manifest")
             .with_source(error)
     })?;
     let rewritten = rewrite_urls(&text, dist_server)?;
@@ -131,47 +129,118 @@ pub fn ensure_checksum(manifest_file: &Path) -> Result<PathBuf, AppError> {
 }
 
 /// 重写 manifest 文本中的下载地址。
+///
+/// 逐行解析而不是用正则跨行匹配：TOML 里该键可以带缩进、可以被单引号或双引号包裹、
+/// 也可以在行尾带注释，正则很难同时覆盖这几种组合。逐行处理的规则是
+/// 「缩进 + 字段名 + `=` + 引号值 + 行尾任意内容」，只替换引号内的地址，其余字节原样保留，
+/// 因此注释、缩进与换行风格都不会被改写。
 pub fn rewrite_urls(text: &str, dist_server: &str) -> Result<String, AppError> {
-    let pattern = file_url_regex();
     let prefix = dist_server.trim_end_matches('/');
     let mut result = String::with_capacity(text.len());
-    let mut last = 0;
-    for captures in pattern.captures_iter(text) {
-        let Some(whole) = captures.get(0) else {
-            continue;
-        };
-        let Some(field) = captures.get(1) else {
-            continue;
-        };
-        let Some(quoted) = captures.get(2) else {
-            continue;
-        };
-        let raw = quoted.as_str();
-        let quote = raw.chars().next().unwrap_or('"');
-        let inner = raw.trim_matches(|value| value == '"' || value == '\'');
-        let Some(rewritten) = rewrite_url(inner, prefix) else {
-            continue;
-        };
-        result.push_str(&text[last..field.end()]);
-        result.push(quote);
-        result.push_str(&rewritten);
-        result.push(quote);
-        last = whole.end();
+    for line in text.split_inclusive('\n') {
+        match rewrite_line(line, prefix) {
+            Some(rewritten) => result.push_str(&rewritten),
+            None => result.push_str(line),
+        }
     }
-    result.push_str(&text[last..]);
     Ok(result)
 }
 
+/// 一行 manifest 文本的字段解析结果。
+struct UrlFieldLine<'a> {
+    /// 行首缩进。
+    indent: &'a str,
+    /// 字段名原文（未被替换，逐字节保真）。
+    key: &'a str,
+    /// `=` 及其两侧空白。
+    separator: &'a str,
+    /// 值使用的引号字符。
+    quote: char,
+    /// 引号内的地址。
+    value: &'a str,
+    /// 收尾引号之后的内容，可能包含行尾注释。
+    trailer: &'a str,
+    /// 行尾换行符，`\n`、`\r\n` 或空串。
+    ending: &'a str,
+}
+
+/// 解析一行 `key = "value"`；不是地址字段或格式不符时返回 `None`。
+fn parse_url_field_line(line: &str) -> Option<UrlFieldLine<'_>> {
+    let (body, ending) = if let Some(body) = line.strip_suffix("\r\n") {
+        (body, "\r\n")
+    } else if let Some(body) = line.strip_suffix('\n') {
+        (body, "\n")
+    } else {
+        (line, "")
+    };
+    let indent_len = body.len() - body.trim_start_matches([' ', '\t']).len();
+    let content = &body[indent_len..];
+    let (key, rest) = content.split_once('=')?;
+    if !FILE_URL_FIELDS.contains(&key.trim()) {
+        return None;
+    }
+    let value_start = rest.len() - rest.trim_start_matches([' ', '\t']).len();
+    let quoted = &rest[value_start..];
+    let quote = quoted.chars().next()?;
+    if !matches!(quote, '"' | '\'') {
+        return None;
+    }
+    let inner_start = quote.len_utf8();
+    let inner_end = inner_start + quoted[inner_start..].find(quote)?;
+    Some(UrlFieldLine {
+        indent: &body[..indent_len],
+        key,
+        // `=` 与值之间的空白原样保留，重写后缩进风格不变。
+        separator: &content[key.len()..key.len() + 1 + value_start],
+        quote,
+        value: &quoted[inner_start..inner_end],
+        // 收尾引号属于原样保留的部分，必须带上，否则重写后引号会失衡。
+        trailer: &quoted[inner_end..],
+        ending,
+    })
+}
+
+/// 重写一行；不需要重写时返回 `None`，调用方原样输出该行。
+fn rewrite_line(line: &str, prefix: &str) -> Option<String> {
+    let field = parse_url_field_line(line)?;
+    let rewritten = rewrite_url(field.value, prefix)?;
+    Some(format!(
+        "{}{}{}{}{}{}{}",
+        field.indent,
+        field.key,
+        field.separator,
+        field.quote,
+        rewritten,
+        field.trailer,
+        field.ending
+    ))
+}
+
+/// 把上游 dist 下载地址重写为本地代理地址。
+///
+/// 规则：只重写 `path` 里带 `dist` 路径段的地址——要么以 `/dist/` 开头（官方源
+/// `https://static.rust-lang.org/dist/...`），要么中间含 `/dist/` 段（`<镜像前缀>/dist/...`）；
+/// 其余地址（例如 update 通道的 `release-*.toml`、站点根下的其它文件）一律原样保留。
 fn rewrite_url(value: &str, prefix: &str) -> Option<String> {
     let parsed = url::Url::parse(value.trim()).ok()?;
     if !matches!(parsed.scheme(), "http" | "https") {
         return None;
     }
     let path = parsed.path();
-    if !path.contains("/dist/") {
+    if !has_dist_segment(path) {
         return None;
     }
     Some(format!("{prefix}/{}", dist_cache_path(path)))
+}
+
+/// `path` 是否含有 `dist` 路径段（前后都是分隔符）。
+fn has_dist_segment(path: &str) -> bool {
+    let mut normalized = String::with_capacity(path.len() + 1);
+    if !path.starts_with('/') {
+        normalized.push('/');
+    }
+    normalized.push_str(path);
+    normalized.contains("/dist/")
 }
 
 fn write_atomically(target: &Path, content: &[u8]) -> Result<(), AppError> {
@@ -232,11 +301,6 @@ pub fn cache_path_of(value: &str) -> Option<String> {
     Some(dist_cache_path(&path))
 }
 
-fn file_url_regex() -> &'static Regex {
-    static REGEX: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
-    REGEX.get_or_init(|| Regex::new(FILE_URL_FIELD_PATTERN).expect("file url field pattern"))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -253,7 +317,7 @@ mod tests {
     fn dist_server_rejects_dist_suffix() {
         let error =
             resolve_dist_server(Some("https://mirror.example.com/dist"), None, 8080).unwrap_err();
-        assert_eq!(error.code(), ErrorCode::RustupClientDistServerInvalid);
+        assert_eq!(error.code(), ErrorCode::CargoExportFileNameInvalid);
     }
 
     #[test]
@@ -263,6 +327,76 @@ mod tests {
         assert_eq!(
             rewritten,
             "url = \"https://mirror.example.com/api/rustup/dist/2024-01-01/rustc.tar.gz\"\n"
+        );
+    }
+
+    #[test]
+    fn rewrite_keeps_indent_quotes_and_trailing_comment() {
+        // 缩进 + 单引号 + 行尾注释：三样都要逐字节保留，只替换引号内的地址。
+        let text = concat!(
+            "[pkg.rust.target.x86_64-unknown-linux-gnu]\n",
+            "  xz_url = 'https://static.rust-lang.org/dist/2024-01-01/rustc.tar.xz'  # xz 包\n",
+            "\tzst_url=\"https://static.rust-lang.org/dist/2024-01-01/rustc.tar.zst\"#zst\n",
+            "  url = \"https://mirror.example.com/mirror/dist/2024-01-01/rustc.tar.gz\"\n"
+        );
+        let rewritten = rewrite_urls(text, "https://mirror.example.com/api/rustup").unwrap();
+        assert_eq!(
+            rewritten,
+            concat!(
+                "[pkg.rust.target.x86_64-unknown-linux-gnu]\n",
+                "  xz_url = 'https://mirror.example.com/api/rustup/dist/2024-01-01/rustc.tar.xz'  # xz 包\n",
+                "\tzst_url=\"https://mirror.example.com/api/rustup/dist/2024-01-01/rustc.tar.zst\"#zst\n",
+                "  url = \"https://mirror.example.com/api/rustup/dist/2024-01-01/rustc.tar.gz\"\n"
+            )
+        );
+    }
+
+    #[test]
+    fn rewrite_skips_non_dist_paths() {
+        let text = concat!(
+            "url = \"https://static.rust-lang.org/distribution/rustc.tar.gz\"\n",
+            "xz_url = \"https://static.rust-lang.org/release-stable.toml\"\n",
+            "zst_url = \"https://static.rust-lang.org/distfile.tar.zst\"\n",
+            "url = \"https://static.rust-lang.org/dist\"\n"
+        );
+        assert_eq!(
+            rewrite_urls(text, "https://mirror.example.com/api/rustup").unwrap(),
+            text,
+            "不含 /dist/ 段的地址一律不重写"
+        );
+    }
+
+    #[test]
+    fn dist_segment_rule_is_explicit() {
+        // `/dist/` 开头与中间含 `/dist/` 段都算命中；只是以 `dist` 开头的前缀不算。
+        assert!(has_dist_segment("/dist/2024-01-01/rustc.tar.gz"));
+        assert!(has_dist_segment("/mirror/dist/2024-01-01/rustc.tar.gz"));
+        assert!(has_dist_segment("dist/2024-01-01/rustc.tar.gz"));
+        assert!(!has_dist_segment("/distribution/rustc.tar.gz"));
+        assert!(!has_dist_segment("/distfile.tar.zst"));
+        assert!(!has_dist_segment("/dist"));
+    }
+
+    #[test]
+    fn rewrite_ignores_unrelated_keys_and_unquoted_values() {
+        let text = concat!(
+            "hash = \"https://static.rust-lang.org/dist/a.tar.xz\"\n",
+            "url = https://static.rust-lang.org/dist/a.tar.xz\n",
+            "# url = \"https://static.rust-lang.org/dist/commented.tar.xz\"\n"
+        );
+        assert_eq!(
+            rewrite_urls(text, "https://mirror.example.com/api/rustup").unwrap(),
+            text,
+            "只处理 url/xz_url/zst_url 且值必须带引号；注释行以 # 开头，键名不匹配也不改写"
+        );
+    }
+
+    #[test]
+    fn rewrite_handles_missing_trailing_newline() {
+        let text = "url = \"https://static.rust-lang.org/dist/a.tar.xz\"";
+        assert_eq!(
+            rewrite_urls(text, "https://mirror.example.com/api/rustup").unwrap(),
+            "url = \"https://mirror.example.com/api/rustup/dist/a.tar.xz\""
         );
     }
 

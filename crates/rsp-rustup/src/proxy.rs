@@ -213,7 +213,7 @@ impl RustupProxyService {
             .resolve(Path::new(manifest_path))
             .map_err(|error| {
                 AppError::with_message(
-                    ErrorCode::RustupChannelManifestInvalid,
+                    ErrorCode::CargoExportJsonInvalid,
                     "无法生成本地 rustup channel manifest",
                 )
                 .with_source(error)
@@ -407,7 +407,7 @@ impl RustupProxyService {
                     sha256: Some(sha256),
                 })
             }
-            Err(error) if error.code() == ErrorCode::ProxyUpstreamNotFound => None,
+            Err(error) if error.code() == ErrorCode::ArtifactFileNotFound => None,
             Err(error) => {
                 tracing::debug!(
                     path = %normalized,
@@ -500,19 +500,19 @@ fn file_name_of(path: &str) -> String {
 }
 
 fn describe_manifest_miss(error: AppError, identity: &ManifestIdentity, path: &str) -> AppError {
-    if error.code() != ErrorCode::ProxyCacheMissingIntranet {
+    if error.code() != ErrorCode::ArtifactFileNotFound {
         return error;
     }
     if let Some(channel) = identity.rolling_channel() {
         return AppError::with_message(
-            ErrorCode::RustupChannelPointerMissing,
+            ErrorCode::ArtifactFileNotFound,
             format!(
                 "内网 rustup channel {channel} 未提升且没有缓存: {path}，请先同步对应快照并提升 channel 指针，或导入包含该 manifest 的离线包"
             ),
         );
     }
     AppError::with_message(
-        ErrorCode::ProxyCacheMissingIntranet,
+        ErrorCode::ArtifactFileNotFound,
         format!(
             "rustup manifest 未在本地提升且没有缓存: {path}，请先同步并提升对应快照，或导入包含该 manifest 的离线包"
         ),
@@ -520,11 +520,11 @@ fn describe_manifest_miss(error: AppError, identity: &ManifestIdentity, path: &s
 }
 
 fn enrich_intranet_miss(error: AppError, path: &str) -> AppError {
-    if error.code() != ErrorCode::ProxyCacheMissingIntranet {
+    if error.code() != ErrorCode::ArtifactFileNotFound {
         return error;
     }
     AppError::with_message(
-        ErrorCode::ProxyCacheMissingIntranet,
+        ErrorCode::ArtifactFileNotFound,
         format!(
             "rustup 自更新文件未预缓存: {path}，请先执行 update-root 同步预缓存，或导入包含该文件的离线包"
         ),

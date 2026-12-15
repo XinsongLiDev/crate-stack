@@ -7,10 +7,12 @@
 //! - 在单事务内写入快照、包文件与目标矩阵，并按变化情况重置为待下载；
 //! - 最后重算快照文件计数。
 
+use std::collections::{HashMap, HashSet};
+
 use chrono::Utc;
 use rsp_common::{AppError, ErrorCode};
 use rsp_config::Config;
-use rsp_infra::db::placeholder_of;
+use rsp_infra::db::{error::is_unique_violation, placeholder_of};
 use rsp_infra::entity::{rustup_package_file, rustup_snapshot, rustup_target_matrix};
 use rsp_infra::storage::LocalStorage;
 use rsp_platform::proxy::{
@@ -119,7 +121,7 @@ impl RustupSnapshotOnlineSyncService {
             .await
             .map_err(|error| {
                 AppError::with_message(
-                    ErrorCode::RustupManifestFetchFailed,
+                    ErrorCode::CargoExportDownloadFailed,
                     "rustup manifest 拉取失败",
                 )
                 .with_source(error)
@@ -232,7 +234,7 @@ impl RustupSnapshotOnlineSyncService {
         match self.fetcher.fetch_object(&request, endpoints).await {
             Ok(_) => Ok(()),
             // 部分私有上游不提供 sidecar，缺失时按无校验信息处理。
-            Err(error) if error.code() == ErrorCode::ProxyUpstreamNotFound => Ok(()),
+            Err(error) if error.code() == ErrorCode::ArtifactFileNotFound => Ok(()),
             Err(error) => Err(error),
         }
     }
@@ -374,7 +376,7 @@ async fn persist_in_transaction(
         .one(txn)
         .await
         .map_err(map_db_error)?
-        .ok_or_else(|| AppError::new(ErrorCode::RustupSnapshotNotFound))
+        .ok_or_else(|| AppError::new(ErrorCode::ArtifactFileNotFound))
 }
 
 async fn find_by_version_key<C>(
@@ -415,50 +417,36 @@ where
         .all(db)
         .await
         .map_err(map_db_error)?;
-    let mut by_url: Vec<(String, rustup_package_file::Model)> = Vec::new();
-    for row in existing {
-        if by_url.iter().all(|(url, _)| url != &row.upstream_url) {
-            by_url.push((row.upstream_url.clone(), row));
-        }
-    }
-    let mut current: Vec<String> = Vec::new();
+    let plan = plan_package_files(&existing, files);
     let mut changed = false;
-    let mut pending: Vec<rustup_package_file::ActiveModel> = Vec::new();
-    for file in files {
-        if current.iter().any(|url| url == &file.upstream_url) {
-            continue;
-        }
-        current.push(file.upstream_url.clone());
-        let matched = by_url.iter().position(|(url, _)| url == &file.upstream_url);
-        match matched {
-            None => {
-                let active = rustup_package_file::ActiveModel {
-                    snapshot_id: Set(snapshot_id),
-                    package_name: Set(file.package_name.clone()),
-                    component_kind: Set(file.component_kind.clone()),
-                    host_triple: Set(Some(file.host_triple.clone())),
-                    target_triple: Set(Some(file.target_triple.clone())),
-                    file_name: Set(file.file_name.clone()),
-                    upstream_url: Set(file.upstream_url.clone()),
-                    storage_path: Set(None),
-                    sha256: Set(normalize_hash(file.sha256.as_deref())),
-                    size_bytes: Set(file.size_bytes),
-                    available: Set(file.available),
-                    status: Set(PACKAGE_FILE_STATUS_PENDING),
-                    retry_count: Set(0),
-                    error_message: Set(None),
-                    created_at: Set(now),
-                    updated_at: Set(now),
-                    ..Default::default()
-                };
-                pending.push(active);
-                changed = true;
-            }
-            Some(index) => {
-                if merge_package_file(db, &by_url[index].1, file, now).await? {
-                    changed = true;
-                }
-            }
+    let mut pending: Vec<rustup_package_file::ActiveModel> = Vec::with_capacity(plan.inserts.len());
+    for file in &plan.inserts {
+        pending.push(rustup_package_file::ActiveModel {
+            snapshot_id: Set(snapshot_id),
+            package_name: Set(file.package_name.clone()),
+            component_kind: Set(file.component_kind.clone()),
+            host_triple: Set(Some(file.host_triple.clone())),
+            target_triple: Set(Some(file.target_triple.clone())),
+            file_name: Set(file.file_name.clone()),
+            upstream_url: Set(file.upstream_url.clone()),
+            storage_path: Set(None),
+            sha256: Set(normalize_hash(file.sha256.as_deref())),
+            size_bytes: Set(file.size_bytes),
+            available: Set(file.available),
+            status: Set(PACKAGE_FILE_STATUS_PENDING),
+            retry_count: Set(0),
+            error_message: Set(None),
+            created_at: Set(now),
+            updated_at: Set(now),
+            ..Default::default()
+        });
+    }
+    if !plan.inserts.is_empty() {
+        changed = true;
+    }
+    for (row, file) in &plan.updates {
+        if merge_package_file(db, row, file, now).await? {
+            changed = true;
         }
     }
     // 新文件分块批量插入：一个 manifest 可含数百到数千个文件条目。
@@ -469,12 +457,7 @@ where
             .map_err(map_db_error)?;
     }
     // 已下线文件同样合并成一条 UPDATE，避免逐行往返。
-    let stale: Vec<i64> = by_url
-        .iter()
-        .filter(|(url, row)| row.available && !current.iter().any(|item| item == url))
-        .map(|(_, row)| row.id)
-        .collect();
-    for chunk in stale.chunks(SNAPSHOT_ROW_CHUNK) {
+    for chunk in plan.stale.chunks(SNAPSHOT_ROW_CHUNK) {
         rustup_package_file::Entity::update_many()
             .col_expr(rustup_package_file::Column::Available, Expr::value(false))
             .col_expr(rustup_package_file::Column::UpdatedAt, Expr::value(now))
@@ -485,6 +468,56 @@ where
         changed = true;
     }
     Ok(changed)
+}
+
+/// 一次 manifest 合并相对既有快照的差异计划。
+///
+/// 规划阶段只做纯内存计算（`by_url`/`seen` 各一次遍历），写入阶段再逐条落库：
+/// 去重与匹配都是 O(1) 哈希查找，整体复杂度 O(n + m)，不再是 O(n²)。
+struct PackageFilePlan<'a> {
+    /// 需要新增的文件，顺序与 manifest 中出现顺序一致。
+    inserts: Vec<&'a RustupManifestFile>,
+    /// 需要合并到既有行的文件。
+    updates: Vec<(&'a rustup_package_file::Model, &'a RustupManifestFile)>,
+    /// 需要标记为下线的既有行 id。
+    stale: Vec<i64>,
+}
+
+fn plan_package_files<'a>(
+    existing: &'a [rustup_package_file::Model],
+    files: &'a [RustupManifestFile],
+) -> PackageFilePlan<'a> {
+    // 唯一索引 `uk_rustup_package_file_snapshot_url` 保证同一快照内 upstream_url 唯一，
+    // 按 URL 一次建哈希索引即可。
+    let mut by_url: HashMap<&str, &rustup_package_file::Model> =
+        HashMap::with_capacity(existing.len());
+    for row in existing {
+        by_url.entry(row.upstream_url.as_str()).or_insert(row);
+    }
+    // 保序去重：`seen` 判重，`inserts`/`updates` 保持 manifest 中的原始顺序。
+    let mut seen: HashSet<&str> = HashSet::with_capacity(files.len());
+    let mut inserts: Vec<&RustupManifestFile> = Vec::new();
+    let mut updates: Vec<(&rustup_package_file::Model, &RustupManifestFile)> =
+        Vec::with_capacity(files.len());
+    for file in files {
+        if !seen.insert(file.upstream_url.as_str()) {
+            continue;
+        }
+        match by_url.get(file.upstream_url.as_str()) {
+            None => inserts.push(file),
+            Some(row) => updates.push((row, file)),
+        }
+    }
+    let stale: Vec<i64> = by_url
+        .values()
+        .filter(|row| row.available && !seen.contains(row.upstream_url.as_str()))
+        .map(|row| row.id)
+        .collect();
+    PackageFilePlan {
+        inserts,
+        updates,
+        stale,
+    }
 }
 
 async fn merge_package_file<C>(
@@ -550,53 +583,33 @@ where
         .all(db)
         .await
         .map_err(map_db_error)?;
-    let mut changed = false;
-    let mut current: Vec<String> = Vec::new();
-    let mut pending: Vec<rustup_target_matrix::ActiveModel> = Vec::new();
-    for entry in entries {
-        let key = matrix_key(
-            &entry.host_triple,
-            &entry.target_triple,
-            &entry.component_name,
-        );
-        if current.contains(&key) {
-            continue;
-        }
-        current.push(key.clone());
-        let matched = existing.iter().find(|row| {
-            matrix_key(&row.host_triple, &row.target_triple, &row.component_name) == key
+    let plan = plan_matrix_entries(&existing, entries);
+    let mut changed = !plan.inserts.is_empty();
+    let mut pending: Vec<rustup_target_matrix::ActiveModel> =
+        Vec::with_capacity(plan.inserts.len());
+    for entry in &plan.inserts {
+        pending.push(rustup_target_matrix::ActiveModel {
+            snapshot_id: Set(snapshot_id),
+            host_triple: Set(entry.host_triple.clone()),
+            target_triple: Set(entry.target_triple.clone()),
+            component_name: Set(entry.component_name.clone()),
+            component_kind: Set(entry.component_kind.clone()),
+            available: Set(entry.available),
+            created_at: Set(now),
+            updated_at: Set(now),
+            ..Default::default()
         });
-        match matched {
-            None => {
-                let active = rustup_target_matrix::ActiveModel {
-                    snapshot_id: Set(snapshot_id),
-                    host_triple: Set(entry.host_triple.clone()),
-                    target_triple: Set(entry.target_triple.clone()),
-                    component_name: Set(entry.component_name.clone()),
-                    component_kind: Set(entry.component_kind.clone()),
-                    available: Set(entry.available),
-                    created_at: Set(now),
-                    updated_at: Set(now),
-                    ..Default::default()
-                };
-                pending.push(active);
-                changed = true;
-            }
-            Some(row) => {
-                if row.available == entry.available && row.component_kind == entry.component_kind {
-                    continue;
-                }
-                let active = rustup_target_matrix::ActiveModel {
-                    id: Set(row.id),
-                    component_kind: Set(entry.component_kind.clone()),
-                    available: Set(entry.available),
-                    updated_at: Set(now),
-                    ..Default::default()
-                };
-                active.update(db).await.map_err(map_db_error)?;
-                changed = true;
-            }
-        }
+    }
+    for (row, entry) in &plan.updates {
+        let active = rustup_target_matrix::ActiveModel {
+            id: Set(row.id),
+            component_kind: Set(entry.component_kind.clone()),
+            available: Set(entry.available),
+            updated_at: Set(now),
+            ..Default::default()
+        };
+        active.update(db).await.map_err(map_db_error)?;
+        changed = true;
     }
     for chunk in pending.chunks(SNAPSHOT_ROW_CHUNK) {
         rustup_target_matrix::Entity::insert_many(chunk.to_vec())
@@ -604,19 +617,7 @@ where
             .await
             .map_err(map_db_error)?;
     }
-    let stale: Vec<i64> = existing
-        .iter()
-        .filter(|row| {
-            row.available
-                && !current.contains(&matrix_key(
-                    &row.host_triple,
-                    &row.target_triple,
-                    &row.component_name,
-                ))
-        })
-        .map(|row| row.id)
-        .collect();
-    for chunk in stale.chunks(SNAPSHOT_ROW_CHUNK) {
+    for chunk in plan.stale.chunks(SNAPSHOT_ROW_CHUNK) {
         rustup_target_matrix::Entity::update_many()
             .col_expr(rustup_target_matrix::Column::Available, Expr::value(false))
             .col_expr(rustup_target_matrix::Column::UpdatedAt, Expr::value(now))
@@ -627,6 +628,79 @@ where
         changed = true;
     }
     Ok(changed)
+}
+
+/// 一次 manifest 合并相对既有目标矩阵的差异计划，判定与 `PackageFilePlan` 同构。
+struct MatrixPlan<'a> {
+    /// 需要新增的条目，顺序与 manifest 中出现顺序一致。
+    inserts: Vec<&'a RustupManifestMatrixEntry>,
+    /// 内容有变化、需要原地更新的条目。
+    updates: Vec<(
+        &'a rustup_target_matrix::Model,
+        &'a RustupManifestMatrixEntry,
+    )>,
+    /// 需要标记为下线的既有行 id。
+    stale: Vec<i64>,
+}
+
+fn plan_matrix_entries<'a>(
+    existing: &'a [rustup_target_matrix::Model],
+    entries: &'a [RustupManifestMatrixEntry],
+) -> MatrixPlan<'a> {
+    // 唯一索引 `uk_rustup_target_matrix_snapshot_host_target_component` 保证
+    // 同一 (snapshot, host, target, component) 唯一，按字符串键一次建哈希索引避免 O(n²)。
+    let mut by_key: HashMap<String, &rustup_target_matrix::Model> =
+        HashMap::with_capacity(existing.len());
+    for row in existing {
+        by_key
+            .entry(matrix_key(
+                &row.host_triple,
+                &row.target_triple,
+                &row.component_name,
+            ))
+            .or_insert(row);
+    }
+    // 保序去重：`seen` 判重，`inserts`/`updates` 保持 manifest 中的原始顺序。
+    let mut seen: HashSet<String> = HashSet::with_capacity(entries.len());
+    let mut inserts: Vec<&RustupManifestMatrixEntry> = Vec::new();
+    let mut updates: Vec<(&rustup_target_matrix::Model, &RustupManifestMatrixEntry)> = Vec::new();
+    for entry in entries {
+        let key = matrix_key(
+            &entry.host_triple,
+            &entry.target_triple,
+            &entry.component_name,
+        );
+        if seen.contains(&key) {
+            continue;
+        }
+        match by_key.get(&key) {
+            None => inserts.push(entry),
+            Some(row) => {
+                // 内容未变化时不进入更新队列，避免无意义的 UPDATE 往返。
+                if row.available != entry.available || row.component_kind != entry.component_kind {
+                    updates.push((row, entry));
+                }
+            }
+        }
+        seen.insert(key);
+    }
+    let stale: Vec<i64> = existing
+        .iter()
+        .filter(|row| {
+            row.available
+                && !seen.contains(&matrix_key(
+                    &row.host_triple,
+                    &row.target_triple,
+                    &row.component_name,
+                ))
+        })
+        .map(|row| row.id)
+        .collect();
+    MatrixPlan {
+        inserts,
+        updates,
+        stale,
+    }
 }
 
 async fn refresh_file_counters<C>(
@@ -671,11 +745,13 @@ where
 
 /// manifest 中出现的全部平台，用于 update-root 预缓存覆盖上游新增平台。
 fn manifest_triples(manifest: &crate::manifest::RustupManifest) -> Vec<String> {
+    // 保序去重：`seen` 判重，返回顺序仍是 manifest 中首次出现的顺序。
+    let mut seen: HashSet<&str> = HashSet::new();
     let mut triples: Vec<String> = Vec::new();
     for file in &manifest.files {
         for triple in [&file.host_triple, &file.target_triple] {
             let value = triple.trim();
-            if !value.is_empty() && !triples.iter().any(|item| item == value) {
+            if !value.is_empty() && seen.insert(value) {
                 triples.push(value.to_owned());
             }
         }
@@ -706,10 +782,6 @@ pub fn normalize_hash(raw: Option<&str>) -> Option<String> {
         .map(|value| value.to_ascii_lowercase())
 }
 
-fn is_unique_violation(error: &sea_orm::DbErr) -> bool {
-    error.to_string().contains("duplicate key")
-}
-
 fn join_error(error: tokio::task::JoinError) -> AppError {
     tracing::error!(error = %error, "rustup 快照同步阻塞任务失败");
     AppError::new(ErrorCode::InternalError).with_source(error)
@@ -730,6 +802,7 @@ fn map_db_error(error: sea_orm::DbErr) -> AppError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::manifest::{KIND_COMPONENT, KIND_PACKAGE};
 
     #[test]
     fn manifest_triples_collects_unique_platforms() {
@@ -755,6 +828,148 @@ mod tests {
                 .count(),
             1
         );
+    }
+
+    fn sample_file(url: &str, available: bool) -> RustupManifestFile {
+        RustupManifestFile {
+            package_name: "rust".to_owned(),
+            component_kind: KIND_PACKAGE.to_owned(),
+            host_triple: "x86_64-unknown-linux-gnu".to_owned(),
+            target_triple: "x86_64-unknown-linux-gnu".to_owned(),
+            file_name: url.rsplit('/').next().unwrap_or_default().to_owned(),
+            upstream_url: url.to_owned(),
+            sha256: Some(
+                "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_owned(),
+            ),
+            size_bytes: 1024,
+            available,
+        }
+    }
+
+    fn sample_row(id: i64, url: &str, available: bool) -> rustup_package_file::Model {
+        rustup_package_file::Model {
+            id,
+            snapshot_id: 7,
+            package_name: "rust".to_owned(),
+            component_kind: KIND_PACKAGE.to_owned(),
+            host_triple: Some("x86_64-unknown-linux-gnu".to_owned()),
+            target_triple: Some("x86_64-unknown-linux-gnu".to_owned()),
+            file_name: "rustc.tar.gz".to_owned(),
+            upstream_url: url.to_owned(),
+            storage_path: None,
+            sha256: None,
+            size_bytes: 0,
+            available,
+            status: PACKAGE_FILE_STATUS_PENDING,
+            retry_count: 0,
+            error_message: None,
+            created_at: chrono::Utc::now().fixed_offset(),
+            updated_at: chrono::Utc::now().fixed_offset(),
+        }
+    }
+
+    #[test]
+    fn plan_package_files_keeps_first_occurrence_order() {
+        let existing = vec![sample_row(
+            1,
+            "https://static.rust-lang.org/dist/b.tar.gz",
+            true,
+        )];
+        let files = vec![
+            sample_file("https://static.rust-lang.org/dist/a.tar.gz", true),
+            sample_file("https://static.rust-lang.org/dist/b.tar.gz", true),
+            sample_file("https://static.rust-lang.org/dist/a.tar.gz", false),
+        ];
+        let plan = plan_package_files(&existing, &files);
+        // 保序去重：同 URL 只保留首次出现；重复项不会覆盖首次出现的 available 值。
+        assert_eq!(
+            plan.inserts
+                .iter()
+                .map(|file| file.upstream_url.as_str())
+                .collect::<Vec<_>>(),
+            vec!["https://static.rust-lang.org/dist/a.tar.gz"]
+        );
+        assert!(plan.inserts[0].available);
+        assert_eq!(plan.updates.len(), 1);
+        assert_eq!(plan.updates[0].0.id, 1);
+        // 下游没有任何已下线文件：b.tar.gz 仍在新 manifest 中。
+        assert!(plan.stale.is_empty());
+    }
+
+    #[test]
+    fn plan_package_files_marks_missing_rows_stale() {
+        let existing = vec![
+            sample_row(1, "https://static.rust-lang.org/dist/a.tar.gz", true),
+            sample_row(2, "https://static.rust-lang.org/dist/gone.tar.gz", true),
+            sample_row(3, "https://static.rust-lang.org/dist/old.tar.gz", false),
+        ];
+        let files = vec![sample_file(
+            "https://static.rust-lang.org/dist/a.tar.gz",
+            true,
+        )];
+        let plan = plan_package_files(&existing, &files);
+        assert!(plan.inserts.is_empty());
+        assert_eq!(plan.updates.len(), 1);
+        // 已下线的行不重复下线；丢失的可用行才需要更新。
+        assert_eq!(plan.stale, vec![2]);
+    }
+
+    fn sample_entry(component: &str, available: bool) -> RustupManifestMatrixEntry {
+        RustupManifestMatrixEntry {
+            host_triple: "x86_64-unknown-linux-gnu".to_owned(),
+            target_triple: "aarch64-unknown-linux-gnu".to_owned(),
+            component_name: component.to_owned(),
+            component_kind: KIND_COMPONENT.to_owned(),
+            available,
+        }
+    }
+
+    fn sample_matrix_row(id: i64, component: &str, available: bool) -> rustup_target_matrix::Model {
+        rustup_target_matrix::Model {
+            id,
+            snapshot_id: 7,
+            host_triple: "x86_64-unknown-linux-gnu".to_owned(),
+            target_triple: "aarch64-unknown-linux-gnu".to_owned(),
+            component_name: component.to_owned(),
+            component_kind: KIND_COMPONENT.to_owned(),
+            available,
+            created_at: chrono::Utc::now().fixed_offset(),
+            updated_at: chrono::Utc::now().fixed_offset(),
+        }
+    }
+
+    #[test]
+    fn plan_matrix_entries_dedups_and_skips_unchanged_rows() {
+        let existing = vec![
+            sample_matrix_row(1, "rustc", true),
+            sample_matrix_row(2, "gone", true),
+        ];
+        let entries = vec![
+            sample_entry("rustc", true),
+            sample_entry("cargo", true),
+            sample_entry("cargo", false),
+        ];
+        let plan = plan_matrix_entries(&existing, &entries);
+        assert_eq!(
+            plan.inserts
+                .iter()
+                .map(|entry| entry.component_name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["cargo"]
+        );
+        // rustc 内容未变，不产生 UPDATE。
+        assert!(plan.updates.is_empty());
+        assert_eq!(plan.stale, vec![2]);
+    }
+
+    #[test]
+    fn plan_matrix_entries_updates_changed_rows() {
+        let existing = vec![sample_matrix_row(1, "rustc", true)];
+        let entries = vec![sample_entry("rustc", false)];
+        let plan = plan_matrix_entries(&existing, &entries);
+        assert!(plan.inserts.is_empty());
+        assert_eq!(plan.updates.len(), 1);
+        assert_eq!(plan.updates[0].0.id, 1);
     }
 
     #[test]

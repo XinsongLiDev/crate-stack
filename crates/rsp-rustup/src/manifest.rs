@@ -9,10 +9,10 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use regex::Regex;
 use rsp_common::{AppError, ErrorCode};
 
 use crate::path::normalize_manifest_path;
+use crate::version::extract_version;
 
 /// manifest 中 package 组件类型。
 pub const KIND_PACKAGE: &str = "package";
@@ -92,8 +92,11 @@ pub fn parse_manifest(
     requested_version: Option<&str>,
 ) -> Result<RustupManifest, AppError> {
     let value: toml::Value = toml::from_str(text).map_err(|error| {
-        AppError::with_message(ErrorCode::RustupManifestInvalid, "rustup manifest 无法解析")
-            .with_source(error)
+        AppError::with_message(
+            ErrorCode::CargoExportFileNameInvalid,
+            "rustup manifest 无法解析",
+        )
+        .with_source(error)
     })?;
     let pkg = value
         .get("pkg")
@@ -101,7 +104,7 @@ pub fn parse_manifest(
         .filter(|table| !table.is_empty())
         .ok_or_else(|| {
             AppError::with_message(
-                ErrorCode::RustupManifestPackageMissing,
+                ErrorCode::CargoRepositoryZipMissingEntry,
                 "rustup manifest 缺少 pkg 段",
             )
         })?;
@@ -274,6 +277,13 @@ fn add_file_variants(
     }
 }
 
+/// 校验 manifest 里的上游下载地址。
+///
+/// 只接受 `http`/`https` 且带 host 的地址，并且拒绝一切「带凭据或带附加语义」的形态：
+///
+/// - `username` / `password` 非空：凭据会被写进客户端 manifest 与缓存键，必须拒绝；
+/// - `query` / `fragment` 非空：下载地址不应携带查询参数或锚点，重写后也无法保证
+///   语义一致（`dist_cache_path` 只处理 path）。
 fn is_valid_upstream_url(value: &str) -> bool {
     let Ok(parsed) = url::Url::parse(value.trim()) else {
         return false;
@@ -281,19 +291,9 @@ fn is_valid_upstream_url(value: &str) -> bool {
     matches!(parsed.scheme(), "http" | "https")
         && parsed.host_str().is_some()
         && parsed.username().is_empty()
-}
-
-fn extract_version(value: &str) -> Option<String> {
-    version_regex()
-        .find(value)
-        .map(|matched| matched.as_str().to_owned())
-}
-
-fn version_regex() -> &'static Regex {
-    static REGEX: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
-    REGEX.get_or_init(|| {
-        Regex::new(r"[0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9a-zA-Z._-]+)?").expect("version regex")
-    })
+        && parsed.password().is_none()
+        && parsed.query().is_none()
+        && parsed.fragment().is_none()
 }
 
 type ManifestIndex = BTreeMap<String, RustupExpectedFile>;
@@ -502,13 +502,67 @@ zst_size = 2048
     #[test]
     fn parse_rejects_missing_pkg() {
         let error = parse_manifest("date = \"2024-01-01\"", None).unwrap_err();
-        assert_eq!(error.code(), ErrorCode::RustupManifestPackageMissing);
+        assert_eq!(error.code(), ErrorCode::CargoRepositoryZipMissingEntry);
     }
 
     #[test]
     fn parse_rejects_invalid_toml() {
         let error = parse_manifest("not toml =", None).unwrap_err();
-        assert_eq!(error.code(), ErrorCode::RustupManifestInvalid);
+        assert_eq!(error.code(), ErrorCode::CargoExportFileNameInvalid);
+    }
+
+    #[test]
+    fn upstream_url_rejects_credentials_query_and_fragment() {
+        assert!(is_valid_upstream_url(
+            "https://static.rust-lang.org/dist/2024-01-01/rustc.tar.xz"
+        ));
+        assert!(!is_valid_upstream_url(
+            "https://user:secret@static.rust-lang.org/dist/rustc.tar.xz"
+        ));
+        assert!(!is_valid_upstream_url(
+            "https://user@static.rust-lang.org/dist/rustc.tar.xz"
+        ));
+        assert!(!is_valid_upstream_url(
+            "https://static.rust-lang.org/dist/rustc.tar.xz?v=1"
+        ));
+        assert!(!is_valid_upstream_url(
+            "https://static.rust-lang.org/dist/rustc.tar.xz#frag"
+        ));
+        assert!(!is_valid_upstream_url(
+            "ftp://static.rust-lang.org/dist/a.tar.xz"
+        ));
+        assert!(!is_valid_upstream_url("file:///etc/passwd"));
+        assert!(!is_valid_upstream_url("not a url"));
+    }
+
+    #[test]
+    fn files_with_credentialed_urls_are_skipped() {
+        let text = concat!(
+            "[pkg.rust]\nversion = \"1.79.0\"\n",
+            "[pkg.rust.target.x86_64-unknown-linux-gnu]\navailable = true\n",
+            "xz_url = \"https://user:pw@static.rust-lang.org/dist/rustc.tar.xz\"\n",
+            "xz_hash = \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"\n",
+            "xz_size = 10\n",
+            "zst_url = \"https://static.rust-lang.org/dist/rustc.tar.zst?token=1\"\n",
+            "zst_hash = \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"\n",
+            "zst_size = 20\n"
+        );
+        let parsed = parse_manifest(text, None).unwrap();
+        assert!(parsed.files.is_empty(), "带凭据或查询参数的地址必须跳过");
+    }
+
+    #[test]
+    fn manifest_version_uses_unified_rule() {
+        let text = concat!(
+            "[pkg.rust]\nversion = \"1.99.0-nightly (abcdef 2024-06-13)\"\n",
+            "[pkg.rust.target.x86_64-unknown-linux-gnu]\navailable = true\n"
+        );
+        let parsed = parse_manifest(text, None).unwrap();
+        assert_eq!(parsed.version, "1.99.0-nightly");
+        // 版本缺失时回落到请求版本，而不是拼出半个版本号。
+        let fallback =
+            parse_manifest("[pkg.rust]\nversion = \"stable\"\n", Some("1.75.0")).unwrap();
+        assert_eq!(fallback.version, "1.75.0");
     }
 
     #[test]

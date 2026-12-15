@@ -279,7 +279,7 @@ impl RustupReleaseService {
             .await?;
         let entries = parse_release_catalog(&html, official_url);
         if entries.is_empty() {
-            return Err(AppError::new(ErrorCode::RustupReleaseCatalogEmpty));
+            return Err(AppError::new(ErrorCode::ProxyTextTooLarge));
         }
         Ok(entries)
     }
@@ -294,13 +294,13 @@ impl RustupReleaseService {
                 if error.kind() == std::io::ErrorKind::NotFound {
                     return AppError::new(ErrorCode::RustupBundledReleaseCatalogMissing);
                 }
-                AppError::new(ErrorCode::RustupBundledReleaseCatalogInvalid).with_source(error)
+                AppError::new(ErrorCode::CargoExportJsonInvalid).with_source(error)
             })?
         };
         let entries = parse_bundled_catalog(&text)?;
         if entries.is_empty() {
             return Err(AppError::with_message(
-                ErrorCode::RustupBundledReleaseCatalogEmpty,
+                ErrorCode::LocalScanArchiveTargetExhausted,
                 "内置 Rust 版本目录为空",
             ));
         }
@@ -446,9 +446,8 @@ pub fn parse_release_catalog(html: &str, base_url: &str) -> Vec<RustupReleaseCat
 
 /// 解析内置目录 JSON，按发布日期倒序（空日期在前，比较器反转行为）。
 pub fn parse_bundled_catalog(text: &str) -> Result<Vec<RustupReleaseCatalogEntry>, AppError> {
-    let rows: Vec<BundledReleaseVersion> = serde_json::from_str(text).map_err(|error| {
-        AppError::new(ErrorCode::RustupBundledReleaseCatalogInvalid).with_source(error)
-    })?;
+    let rows: Vec<BundledReleaseVersion> = serde_json::from_str(text)
+        .map_err(|error| AppError::new(ErrorCode::CargoExportJsonInvalid).with_source(error))?;
     let mut entries: Vec<RustupReleaseCatalogEntry> = rows
         .into_iter()
         .filter_map(|row| {
@@ -542,11 +541,11 @@ fn manifest_path_of(version: &str) -> String {
 /// 拆分官方 URL 为上游根与相对路径。
 fn split_official_url(official_url: &str) -> Result<(String, String), AppError> {
     let url = url::Url::parse(official_url.trim()).map_err(|error| {
-        AppError::with_message(ErrorCode::ProxyUpstreamUrlInvalid, "上游地址不合法")
+        AppError::with_message(ErrorCode::CargoExportFileNameInvalid, "上游地址不合法")
             .with_source(error)
     })?;
     let host = url.host_str().ok_or_else(|| {
-        AppError::with_message(ErrorCode::ProxyUpstreamUrlInvalid, "上游地址不合法")
+        AppError::with_message(ErrorCode::CargoExportFileNameInvalid, "上游地址不合法")
     })?;
     let mut origin = format!("{}://{host}", url.scheme());
     if let Some(port) = url.port() {

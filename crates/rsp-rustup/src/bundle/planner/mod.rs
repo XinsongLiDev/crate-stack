@@ -258,7 +258,7 @@ impl RustupRepositoryExportPlanner {
             .await?;
         if snapshots.is_empty() {
             return Err(AppError::with_message(
-                ErrorCode::RustupExportSnapshotsEmpty,
+                ErrorCode::CargoExportRegistryLimitExceeded,
                 "没有可导出的 rustup 快照",
             ));
         }
@@ -386,7 +386,7 @@ impl RustupRepositoryExportPlanner {
                 };
                 if requested.is_empty() {
                     return Err(AppError::with_message(
-                        ErrorCode::RustupExportVersionsEmpty,
+                        ErrorCode::CargoExportRegistryLimitExceeded,
                         "指定版本导出必须选择至少一个版本",
                     ));
                 }
@@ -404,7 +404,7 @@ impl RustupRepositoryExportPlanner {
                     .filter(|version| !by_version.contains_key(*version))
                     .collect();
                 if !missing.is_empty() {
-                    return Err(AppError::new(ErrorCode::RustupExportVersionNotFound));
+                    return Err(AppError::new(ErrorCode::CargoRepositoryZipMissingEntry));
                 }
                 Ok(requested
                     .iter()
@@ -419,7 +419,7 @@ impl RustupRepositoryExportPlanner {
                     .map_err(map_db_error)?;
                 if pointers.is_empty() {
                     return Err(AppError::with_message(
-                        ErrorCode::RustupExportChannelPointersEmpty,
+                        ErrorCode::CargoExportRegistryLimitExceeded,
                         "当前没有可导出的 rustup channel 指针",
                     ));
                 }
@@ -431,7 +431,7 @@ impl RustupRepositoryExportPlanner {
                 }
                 if ids.is_empty() {
                     return Err(AppError::with_message(
-                        ErrorCode::RustupExportChannelPointersEmpty,
+                        ErrorCode::CargoExportRegistryLimitExceeded,
                         "当前 channel 指针未绑定快照",
                     ));
                 }
@@ -445,9 +445,7 @@ impl RustupRepositoryExportPlanner {
                 let snapshots: Vec<rustup_snapshot::Model> =
                     ids.iter().filter_map(|id| by_id.get(id).cloned()).collect();
                 if snapshots.is_empty() {
-                    return Err(AppError::new(
-                        ErrorCode::RustupExportChannelSnapshotNotFound,
-                    ));
+                    return Err(AppError::new(ErrorCode::CargoRepositoryZipMissingEntry));
                 }
                 Ok(snapshots)
             }
@@ -462,7 +460,7 @@ pub fn resolve_export_mode(mode: Option<i32>) -> Result<i32, AppError> {
         Some(value) if (EXPORT_MODE_ALL..=EXPORT_MODE_CHANNEL_POINTERS).contains(&value) => {
             Ok(value)
         }
-        Some(_) => Err(AppError::new(ErrorCode::RustupExportModeInvalid)),
+        Some(_) => Err(AppError::new(ErrorCode::CargoExportFileNameInvalid)),
     }
 }
 

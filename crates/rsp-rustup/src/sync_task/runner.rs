@@ -4,40 +4,51 @@ use super::*;
 
 impl RustupSyncTaskService {
     /// 队列入口：payload 携带 run_token。
-    pub async fn run_queued_job(&self, task_id: i64, run_token: String) {
-        self.run_task(task_id, run_token).await;
+    pub async fn run_queued_job(&self, task_id: i64, run_token: String) -> Result<(), AppError> {
+        self.run_task(task_id, run_token).await
     }
 
     /// 后台执行同步任务。
-    pub async fn run_task(&self, task_id: i64, run_token: String) {
+    ///
+    /// 同步任务以自己的 rustup_sync_task 表为准（run_token 保证幂等，job 表只是镜像），
+    /// 因此这里不使用 job 表租约：失败时把同步任务写成失败终态并返回 Err，
+    /// 由队列按重试预算重投；重投时 try_claim_pending_task 会挡住已进入失败态的任务。
+    pub async fn run_task(&self, task_id: i64, run_token: String) -> Result<(), AppError> {
         if run_token.is_empty() {
-            return;
+            return Ok(());
         }
         let Some(task) = self.find_task(task_id).await else {
-            return;
+            return Ok(());
         };
         if !is_current_run(&task, &run_token) {
-            return;
+            return Ok(());
         }
         if task.pause_requested || task.stop_requested {
             let _ = self.mark_stopped_or_paused(&task, &run_token).await;
-            return;
+            return Ok(());
         }
         match self.try_claim_pending_task(task_id, &run_token).await {
             Ok(true) => {}
-            Ok(false) => return,
+            Ok(false) => return Ok(()),
             Err(error) => {
                 tracing::warn!(task_id, error = %error, "rustup 同步任务领取失败");
-                return;
+                return Err(error);
             }
         }
-        if let Err(error) = self.run_task_inner(task_id, &run_token).await {
-            if error.code() == ErrorCode::RustupSyncTaskNotFound {
+        match self.run_task_inner(task_id, &run_token).await {
+            Ok(()) => Ok(()),
+            Err(error) if error.code() == ErrorCode::ArtifactFileNotFound => {
                 tracing::info!(task_id, "rustup 同步任务在运行期间被删除，后台任务幂等退出");
-                return;
+                Ok(())
             }
-            let message = describe_error(&error);
-            let _ = self.fail_task(task_id, &message, &run_token).await;
+            Err(error) => {
+                let message = describe_error(&error);
+                if let Err(failure) = self.fail_task(task_id, &message, &run_token).await {
+                    tracing::warn!(task_id, error = %failure, "rustup 同步任务失败态写入失败");
+                    return Err(failure);
+                }
+                Err(error)
+            }
         }
     }
 
@@ -136,7 +147,7 @@ impl RustupSyncTaskService {
         .map_err(map_db_error)?;
         let Some(task) = task else {
             txn.commit().await.map_err(map_db_error)?;
-            return Err(AppError::new(ErrorCode::RustupSyncTaskNotFound));
+            return Err(AppError::new(ErrorCode::ArtifactFileNotFound));
         };
         if !is_current_run(&task, run_token)
             || task.status != TASK_STATUS_RUNNING
@@ -159,7 +170,7 @@ impl RustupSyncTaskService {
             && components.is_empty()
         {
             txn.commit().await.map_err(map_db_error)?;
-            return Err(AppError::new(ErrorCode::RustupSelectedFilterRequired));
+            return Err(AppError::new(ErrorCode::CargoExportRegistryLimitExceeded));
         }
         let files = rustup_package_file::Entity::find()
             .filter(rustup_package_file::Column::SnapshotId.eq(snapshot_id))
@@ -175,7 +186,7 @@ impl RustupSyncTaskService {
             .collect();
         if selected.is_empty() {
             txn.commit().await.map_err(map_db_error)?;
-            return Err(AppError::new(ErrorCode::RustupSyncFilesEmpty));
+            return Err(AppError::new(ErrorCode::CargoExportRegistryLimitExceeded));
         }
         let existing: Vec<i64> = rustup_sync_task_file::Entity::find()
             .filter(rustup_sync_task_file::Column::TaskId.eq(task_id))
@@ -274,27 +285,30 @@ impl RustupSyncTaskService {
         Ok(())
     }
 
+    /// 投递后台同步任务。
+    ///
+    /// 只允许经任务队列派发：队列未启用或投递失败时把同步任务写成失败终态，
+    /// 不回退 tokio::spawn，避免绕过 worker 数与并发上限。
     pub(super) fn spawn_run_task(&self, task_id: i64, run_token: String) {
-        if let Some(queue) = self.queue.as_ref()
-            && queue
-                .submit(
-                    JobTask::new(task_id, JobType::RustupSync)
-                        .with_payload(Some(run_token.clone())),
-                )
-                .is_ok()
-        {
+        let Some(queue) = self.queue.as_ref() else {
+            let service = self.clone();
+            let message = "提交 rustup 同步任务失败：任务队列未启用";
+            tokio::spawn(async move {
+                let _ = service.fail_task(task_id, message, &run_token).await;
+            });
             return;
-        }
-        let service = self.clone();
-        match tokio::runtime::Handle::try_current() {
-            Ok(handle) => {
-                handle.spawn(async move {
-                    service.run_task(task_id, run_token).await;
-                });
-            }
-            Err(_) => {
-                tracing::warn!(task_id, "缺少 tokio 运行时，rustup 同步任务未启动");
-            }
+        };
+        let submitted = queue.submit(
+            JobTask::new(task_id, JobType::RustupSync).with_payload(Some(run_token.clone())),
+        );
+        if let Err(error) = submitted {
+            tracing::error!(task_id, %error, "rustup 同步任务投递失败");
+            let service = self.clone();
+            tokio::spawn(async move {
+                let _ = service
+                    .fail_task(task_id, "提交 rustup 同步任务失败，请重试", &run_token)
+                    .await;
+            });
         }
     }
 

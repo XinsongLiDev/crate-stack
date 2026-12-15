@@ -130,8 +130,13 @@ const FILE_INSERT_CHUNK: usize = 500;
 /// 续传前重算前缀摘要时的读取缓冲，1 MiB 与 `rsp-infra` 的摘要实现保持一致。
 const PREFIX_HASH_BUFFER_SIZE: usize = 1024 * 1024;
 
-/// 进程内下载并发信号量。
-static DOWNLOAD_SEMAPHORE: OnceLock<Arc<tokio::sync::Semaphore>> = OnceLock::new();
+/// 进程内按并发上限缓存的下载信号量。
+///
+/// 旧实现用 `OnceLock` 在首次配置后永久固定上限，运行期改配置不生效；这里改为
+/// 以配置值为键缓存多实例：同一上限的任务共享同一个信号量，配置值变化后新上限
+/// 立即对新任务生效，正在进行的旧任务继续持有旧信号量直至释放。
+static DOWNLOAD_SEMAPHORES: OnceLock<Mutex<HashMap<usize, Arc<tokio::sync::Semaphore>>>> =
+    OnceLock::new();
 
 /// 创建 rustup 同步任务请求。
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
@@ -585,7 +590,7 @@ pub(crate) fn resolve_proxy_selection_mode(code: Option<i32>) -> Result<i32, App
         None => Ok(PROXY_SELECTION_AUTO),
         Some(PROXY_SELECTION_AUTO) => Ok(PROXY_SELECTION_AUTO),
         Some(PROXY_SELECTION_INCLUDE) => Ok(PROXY_SELECTION_INCLUDE),
-        Some(_) => Err(AppError::new(ErrorCode::RustupProxySelectionModeInvalid)),
+        Some(_) => Err(AppError::new(ErrorCode::CargoExportFileNameInvalid)),
     }
 }
 
@@ -617,7 +622,7 @@ fn read_string_list(raw: Option<&str>) -> Result<Vec<String>, AppError> {
     };
     serde_json::from_str(raw).map_err(|error| {
         AppError::with_message(
-            ErrorCode::RustupSyncJsonInvalid,
+            ErrorCode::CargoExportJsonInvalid,
             "rustup 同步任务 JSON 解析失败",
         )
         .with_source(error)
@@ -755,7 +760,7 @@ fn validate_file_status(status: i32) -> Result<(), AppError> {
         | FILE_STATUS_DOWNLOADED
         | FILE_STATUS_FAILED
         | FILE_STATUS_SKIPPED => Ok(()),
-        _ => Err(AppError::new(ErrorCode::RustupSyncFileStatusInvalid)),
+        _ => Err(AppError::new(ErrorCode::CargoExportFileNameInvalid)),
     }
 }
 
@@ -853,9 +858,19 @@ impl DirtyCounterTasks {
     }
 }
 
+/// 取得当前配置并发上限对应的进程内下载信号量。
+///
+/// 以 `limit` 为键缓存：同一上限复用同一实例，上限变化时返回对应新实例，
+/// 从而跟随 `rustup_download.max_concurrent_downloads` 的配置变更。
 fn download_semaphore(limit: usize) -> Arc<tokio::sync::Semaphore> {
-    DOWNLOAD_SEMAPHORE
-        .get_or_init(|| Arc::new(tokio::sync::Semaphore::new(limit.max(1))))
+    let limit = limit.max(1);
+    let mut semaphores = DOWNLOAD_SEMAPHORES
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    semaphores
+        .entry(limit)
+        .or_insert_with(|| Arc::new(tokio::sync::Semaphore::new(limit)))
         .clone()
 }
 
@@ -899,7 +914,7 @@ fn build_client(endpoint: &EffectiveProxyEndpoint) -> Result<reqwest::Client, Ap
         .filter(|value| !value.is_empty())
     {
         let proxy = reqwest::Proxy::all(proxy).map_err(|error| {
-            AppError::with_message(ErrorCode::ProxyHttpUrlInvalid, "HTTP 代理地址不合法")
+            AppError::with_message(ErrorCode::CargoExportFileNameInvalid, "HTTP 代理地址不合法")
                 .with_source(error)
         })?;
         builder = builder.proxy(proxy);
@@ -956,7 +971,7 @@ async fn verify_temp_file(
 ) -> Result<(), AppError> {
     if file.expected_size_bytes > 0 && size != file.expected_size_bytes as u64 {
         // 长度不足说明响应流提前结束，临时文件是下一次续传的起点，必须保留。
-        return Err(AppError::new(ErrorCode::RustupSyncFileSizeMismatch));
+        return Err(AppError::new(ErrorCode::ProxyUpstreamInvalid));
     }
     if let Some(expected) = file.expected_sha256.as_deref()
         && crate::digest::normalize_sha256(Some(expected)) != Some(sha256.to_owned())
@@ -964,7 +979,7 @@ async fn verify_temp_file(
         // 长度已对但摘要不符，说明落盘的字节本身是坏的（续传时也可能是前缀坏了），
         // 保留它只会让后续每次续传都拼上同一段坏数据，必须丢弃重下。
         let _ = tokio::fs::remove_file(path).await;
-        return Err(AppError::new(ErrorCode::RustupSyncFileSha256Mismatch));
+        return Err(AppError::new(ErrorCode::ProxyUpstreamInvalid));
     }
     Ok(())
 }
@@ -988,10 +1003,17 @@ fn content_range_start(response: &reqwest::Response) -> Result<u64, AppError> {
         .headers()
         .get(reqwest::header::CONTENT_RANGE)
         .and_then(|value| value.to_str().ok())
-        .ok_or_else(|| AppError::new(ErrorCode::RustupSyncInvalidContentRange))?;
-    let (start, _) = parse_content_range(value)
-        .ok_or_else(|| AppError::new(ErrorCode::RustupSyncInvalidContentRange))?;
+        .ok_or_else(invalid_content_range)?;
+    let (start, _) = parse_content_range(value).ok_or_else(invalid_content_range)?;
     Ok(start)
+}
+
+/// 续传响应缺少合法的 Content-Range。
+fn invalid_content_range() -> AppError {
+    AppError::with_message(
+        ErrorCode::ProxyUpstreamInvalid,
+        "rustup 续传响应 Content-Range 无效",
+    )
 }
 
 /// 对临时文件已有内容重算摘要，返回摘要与读取到的字节数。
@@ -1010,6 +1032,45 @@ fn prefix_hasher(path: &Path) -> Result<(Sha256, u64), AppError> {
         total += read as u64;
     }
     Ok((hasher, total))
+}
+
+#[cfg(test)]
+mod download_semaphore_tests {
+    use std::sync::Arc;
+
+    use super::download_semaphore;
+
+    #[test]
+    fn same_limit_shares_one_semaphore() {
+        let first = download_semaphore(101);
+        let second = download_semaphore(101);
+        assert!(
+            Arc::ptr_eq(&first, &second),
+            "同一并发上限必须复用同一个进程内信号量"
+        );
+        assert_eq!(first.available_permits(), 101);
+    }
+
+    #[test]
+    fn changed_limit_gets_a_new_semaphore() {
+        let fixed = download_semaphore(102);
+        let changed = download_semaphore(103);
+        assert!(
+            !Arc::ptr_eq(&fixed, &changed),
+            "配置上限变化后必须换用新的信号量"
+        );
+        assert_eq!(changed.available_permits(), 103);
+        assert_eq!(
+            download_semaphore(102).available_permits(),
+            102,
+            "旧上限的信号量仍可独立使用"
+        );
+    }
+
+    #[test]
+    fn zero_limit_falls_back_to_one_permit() {
+        assert_eq!(download_semaphore(0).available_permits(), 1);
+    }
 }
 
 #[cfg(test)]

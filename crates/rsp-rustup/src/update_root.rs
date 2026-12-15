@@ -84,7 +84,7 @@ impl RustupUpdateRootSyncService {
             .await
             .map_err(|error| {
                 AppError::with_message(
-                    ErrorCode::RustupUpdateSyncFailed,
+                    ErrorCode::CargoExportDownloadFailed,
                     "rustup update-root 同步失败",
                 )
                 .with_source(error)
@@ -112,7 +112,7 @@ impl RustupUpdateRootSyncService {
             {
                 // 只有部分 target triple 有对应的 rustup-init（裸机、wasm、iOS 等都没有），
                 // 上游 404 时跳过该平台而不是让整次同步失败。
-                if error.code() != ErrorCode::ProxyUpstreamNotFound {
+                if error.code() != ErrorCode::ArtifactFileNotFound {
                     return Err(error);
                 }
                 tracing::warn!(
@@ -182,7 +182,7 @@ impl RustupUpdateRootSyncService {
             })
             .collect::<Vec<_>>();
         if filtered.is_empty() {
-            return Err(AppError::new(ErrorCode::RustupUpdateProxyMissing));
+            return Err(AppError::new(ErrorCode::CargoRepositoryZipMissingEntry));
         }
         Ok(filtered)
     }
@@ -282,7 +282,7 @@ fn build_request(path: &str) -> Result<ProxyCacheRequest, AppError> {
 pub fn parse_rustup_version(text: &str) -> Result<String, AppError> {
     let value = toml::from_str::<toml::Value>(text).map_err(|error| {
         AppError::with_message(
-            ErrorCode::RustupUpdateReleaseInvalid,
+            ErrorCode::ProxyUpstreamInvalid,
             "rustup release-stable.toml 解析失败",
         )
         .with_source(error)
@@ -295,7 +295,7 @@ pub fn parse_rustup_version(text: &str) -> Result<String, AppError> {
     match version {
         Some(version) => Ok(version.to_owned()),
         None => Err(AppError::with_message(
-            ErrorCode::RustupUpdateReleaseInvalid,
+            ErrorCode::ProxyUpstreamInvalid,
             "rustup release-stable.toml 缺少合法 version",
         )),
     }
@@ -313,7 +313,7 @@ pub fn normalize_host_triples(host_triples: &[String]) -> Result<Vec<String>, Ap
         let normalized = trimmed.to_ascii_lowercase();
         if !is_safe_path_segment(&normalized) {
             return Err(AppError::with_message(
-                ErrorCode::RustupHostTripleInvalid,
+                ErrorCode::CargoExportFileNameInvalid,
                 format!("rustup host triple 不合法: {trimmed}"),
             ));
         }
@@ -356,11 +356,11 @@ mod tests {
         let text = "version = \"../evil\"\n";
         assert_eq!(
             parse_rustup_version(text).unwrap_err().code(),
-            ErrorCode::RustupUpdateReleaseInvalid
+            ErrorCode::ProxyUpstreamInvalid
         );
         assert_eq!(
             parse_rustup_version("not toml").unwrap_err().code(),
-            ErrorCode::RustupUpdateReleaseInvalid
+            ErrorCode::ProxyUpstreamInvalid
         );
     }
 
@@ -385,7 +385,7 @@ mod tests {
     #[test]
     fn rejects_unsafe_triple() {
         let error = normalize_host_triples(&["../etc/passwd".to_owned()]).unwrap_err();
-        assert_eq!(error.code(), ErrorCode::RustupHostTripleInvalid);
+        assert_eq!(error.code(), ErrorCode::CargoExportFileNameInvalid);
     }
 
     #[test]

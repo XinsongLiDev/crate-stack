@@ -200,12 +200,12 @@ impl RustupExportTaskService {
     /// 下载已完成任务的主产物。
     pub async fn download_task(&self, job_id: i64) -> Result<RustupExportFile, AppError> {
         let job = task::require_job(self, job_id).await?;
-        task::ensure_success(&job, ErrorCode::RustupExportTaskNotReady)?;
+        task::ensure_success(&job, ErrorCode::ArtifactDuplicate)?;
         let result = read_result(&job)?;
         let relative_path = result.relative_path.trim();
         if relative_path.is_empty() {
             return Err(AppError::with_message(
-                ErrorCode::RustupExportResultInvalid,
+                ErrorCode::CargoExportJsonInvalid,
                 "rustup 导出任务结果缺少文件路径",
             ));
         }
@@ -231,7 +231,7 @@ impl RustupExportTaskService {
         file_name: &str,
     ) -> Result<RustupExportFile, AppError> {
         let job = task::require_job(self, job_id).await?;
-        task::ensure_success(&job, ErrorCode::RustupExportTaskNotReady)?;
+        task::ensure_success(&job, ErrorCode::ArtifactDuplicate)?;
         let name = file_name.trim();
         if name.is_empty()
             || name.chars().count() > MAX_FILE_NAME_LENGTH
@@ -239,14 +239,14 @@ impl RustupExportTaskService {
             || name.contains('\\')
             || name.contains("..")
         {
-            return Err(AppError::new(ErrorCode::RustupExportFileNameInvalid));
+            return Err(AppError::new(ErrorCode::CargoExportFileNameInvalid));
         }
         let result = read_result(&job)?;
         let artifact = result
             .artifacts
             .iter()
             .find(|artifact| artifact.file_name == name)
-            .ok_or_else(|| AppError::new(ErrorCode::RustupExportArtifactNotFound))?;
+            .ok_or_else(|| AppError::new(ErrorCode::ArtifactFileNotFound))?;
         let path = self.resolve_export(&artifact.relative_path)?;
         let etag = artifact
             .sha256
@@ -262,8 +262,8 @@ impl RustupExportTaskService {
     }
 
     /// 执行导出任务，由后台任务调用。
-    pub async fn run_export_task(&self, job_id: i64) {
-        task::run_task(self, job_id).await;
+    pub async fn run_export_task(&self, job_id: i64) -> Result<(), AppError> {
+        task::run_task(self, job_id).await
     }
 
     async fn export_task(
@@ -331,9 +331,9 @@ impl RustupExportTaskService {
         let path = self
             .storage
             .resolve(Path::new(relative_path))
-            .map_err(|_| AppError::new(ErrorCode::RustupExportFileNotFound))?;
+            .map_err(|_| AppError::new(ErrorCode::ArtifactFileNotFound))?;
         if !path.is_file() {
-            return Err(AppError::new(ErrorCode::RustupExportFileNotFound));
+            return Err(AppError::new(ErrorCode::ArtifactFileNotFound));
         }
         Ok(path)
     }
@@ -365,11 +365,11 @@ impl JobTaskHandler for RustupExportTaskService {
     }
 
     fn not_found_error(&self) -> ErrorCode {
-        ErrorCode::RustupExportTaskNotFound
+        ErrorCode::ArtifactFileNotFound
     }
 
     fn type_invalid_error(&self) -> ErrorCode {
-        ErrorCode::RustupExportTaskTypeInvalid
+        ErrorCode::CargoExportFileNameInvalid
     }
 
     /// 导出任务不接收上传文件，失败时无需清理暂存。
@@ -408,19 +408,19 @@ pub fn normalize_request(
     let versions = normalize_versions(&request.versions)?;
     if mode == EXPORT_MODE_VERSIONS && versions.is_empty() && !selector.has_selections() {
         return Err(AppError::with_message(
-            ErrorCode::RustupExportVersionsEmpty,
+            ErrorCode::CargoExportRegistryLimitExceeded,
             "指定版本导出必须选择至少一个版本",
         ));
     }
     if let Some(max_volume_size_bytes) = request.max_volume_size_bytes {
         if max_volume_size_bytes <= 0 {
             return Err(AppError::with_message(
-                ErrorCode::RustupExportVolumeSizeInvalid,
+                ErrorCode::CargoExportFileNameInvalid,
                 "单卷大小必须大于 0",
             ));
         }
         if max_volume_size_bytes < MIN_VOLUME_SIZE_BYTES {
-            return Err(AppError::new(ErrorCode::RustupExportVolumeSizeTooSmall));
+            return Err(AppError::new(ErrorCode::CargoExportRegistryLimitExceeded));
         }
     }
     Ok(NormalizedRustupExportRequest {
@@ -466,7 +466,7 @@ fn normalize_versions(values: &[String]) -> Result<Vec<String>, AppError> {
             .all(|item| item.is_ascii_alphanumeric() || matches!(item, '.' | '_' | '+' | '-'));
         if !valid {
             return Err(AppError::with_message(
-                ErrorCode::RustupExportVersionInvalid,
+                ErrorCode::CargoExportFileNameInvalid,
                 format!("rustup 版本号不合法: {value}"),
             ));
         }
@@ -579,20 +579,20 @@ fn read_request(job: &job::Model) -> Result<NormalizedRustupExportRequest, AppEr
     let raw = job
         .request_json
         .as_deref()
-        .ok_or_else(|| AppError::new(ErrorCode::RustupExportRequestInvalid))?;
-    serde_json::from_str(raw).map_err(|_| AppError::new(ErrorCode::RustupExportRequestInvalid))
+        .ok_or_else(|| AppError::new(ErrorCode::CargoExportJsonInvalid))?;
+    serde_json::from_str(raw).map_err(|_| AppError::new(ErrorCode::CargoExportJsonInvalid))
 }
 
 fn read_result(job: &job::Model) -> Result<RustupExportTaskResult, AppError> {
     let raw = job.result_json.as_deref().ok_or_else(|| {
         AppError::with_message(
-            ErrorCode::RustupExportResultInvalid,
+            ErrorCode::CargoExportJsonInvalid,
             "rustup 导出任务结果无法解析",
         )
     })?;
     serde_json::from_str(raw).map_err(|_| {
         AppError::with_message(
-            ErrorCode::RustupExportResultInvalid,
+            ErrorCode::CargoExportJsonInvalid,
             "rustup 导出任务结果无法解析",
         )
     })
@@ -600,7 +600,7 @@ fn read_result(job: &job::Model) -> Result<RustupExportTaskResult, AppError> {
 
 fn json_error(error: &serde_json::Error) -> AppError {
     tracing::error!(%error, "rustup 导出任务 JSON 序列化失败");
-    AppError::new(ErrorCode::RustupExportJsonInvalid)
+    AppError::new(ErrorCode::CargoExportJsonInvalid)
 }
 
 #[cfg(test)]
@@ -614,7 +614,7 @@ mod tests {
             ..Default::default()
         }))
         .expect_err("缺少版本应报错");
-        assert_eq!(error.code(), ErrorCode::RustupExportVersionsEmpty);
+        assert_eq!(error.code(), ErrorCode::CargoExportRegistryLimitExceeded);
     }
 
     #[test]
@@ -634,7 +634,7 @@ mod tests {
             ..Default::default()
         }))
         .expect_err("过小的单卷上限应报错");
-        assert_eq!(error.code(), ErrorCode::RustupExportVolumeSizeTooSmall);
+        assert_eq!(error.code(), ErrorCode::CargoExportRegistryLimitExceeded);
     }
 
     #[test]

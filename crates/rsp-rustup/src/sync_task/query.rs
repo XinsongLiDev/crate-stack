@@ -27,7 +27,7 @@ impl RustupSyncTaskService {
             .resolve_proxy_snapshots(proxy_mode, &request.proxy_repository_ids)
             .await?;
         let request_json = serde_json::to_string(&request)
-            .map_err(|error| AppError::new(ErrorCode::RustupSyncJsonInvalid).with_source(error))?;
+            .map_err(|error| AppError::new(ErrorCode::CargoExportJsonInvalid).with_source(error))?;
         let job = self
             .lifecycle()
             .create(
@@ -48,13 +48,13 @@ impl RustupSyncTaskService {
             phase: Set(TASK_PHASE_METADATA),
             proxy_selection_mode: Set(proxy_mode),
             host_triples_json: Set(Some(serde_json::to_string(&host_triples).map_err(
-                |error| AppError::new(ErrorCode::RustupSyncJsonInvalid).with_source(error),
+                |error| AppError::new(ErrorCode::CargoExportJsonInvalid).with_source(error),
             )?)),
             target_triples_json: Set(Some(serde_json::to_string(&target_triples).map_err(
-                |error| AppError::new(ErrorCode::RustupSyncJsonInvalid).with_source(error),
+                |error| AppError::new(ErrorCode::CargoExportJsonInvalid).with_source(error),
             )?)),
             components_json: Set(Some(serde_json::to_string(&components).map_err(
-                |error| AppError::new(ErrorCode::RustupSyncJsonInvalid).with_source(error),
+                |error| AppError::new(ErrorCode::CargoExportJsonInvalid).with_source(error),
             )?)),
             total_files: Set(0),
             finished_files: Set(0),
@@ -182,7 +182,7 @@ impl RustupSyncTaskService {
             .map_err(map_db_error)?;
         if result.rows_affected == 0 {
             return Err(AppError::with_message(
-                ErrorCode::RustupSyncTaskTerminal,
+                ErrorCode::ArtifactDuplicate,
                 "已结束任务不能暂停",
             ));
         }
@@ -201,11 +201,11 @@ impl RustupSyncTaskService {
     pub async fn resume(&self, task_id: i64) -> Result<RustupSyncTaskControlView, AppError> {
         let task = self.require_task(task_id).await?;
         if task.status == TASK_STATUS_SUCCESS {
-            return Err(AppError::new(ErrorCode::RustupSyncTaskDone));
+            return Err(AppError::new(ErrorCode::ArtifactDuplicate));
         }
         if !matches!(task.status, TASK_STATUS_PAUSED | TASK_STATUS_STOPPED) {
             return Err(AppError::with_message(
-                ErrorCode::RustupSyncTaskNotResumable,
+                ErrorCode::ArtifactDuplicate,
                 "只有暂停或停止的任务可以继续",
             ));
         }
@@ -232,7 +232,7 @@ impl RustupSyncTaskService {
             .map_err(map_db_error)?;
         if result.rows_affected == 0 {
             return Err(AppError::with_message(
-                ErrorCode::RustupSyncTaskStatusInvalid,
+                ErrorCode::CargoExportFileNameInvalid,
                 "任务状态已变化，请刷新后重试",
             ));
         }
@@ -269,7 +269,7 @@ impl RustupSyncTaskService {
             .map_err(map_db_error)?;
         if result.rows_affected == 0 {
             return Err(AppError::with_message(
-                ErrorCode::RustupSyncTaskTerminal,
+                ErrorCode::ArtifactDuplicate,
                 "已结束任务不能停止",
             ));
         }
@@ -314,7 +314,7 @@ impl RustupSyncTaskService {
             .map_err(map_db_error)?;
         if result.rows_affected == 0 {
             return Err(AppError::with_message(
-                ErrorCode::RustupSyncTaskTerminal,
+                ErrorCode::ArtifactDuplicate,
                 "已结束任务不能取消",
             ));
         }
@@ -340,7 +340,7 @@ impl RustupSyncTaskService {
         let task = self.require_task(task_id).await?;
         if !matches!(task.status, TASK_STATUS_PARTIAL_FAILED | TASK_STATUS_FAILED) {
             return Err(AppError::with_message(
-                ErrorCode::RustupSyncTaskNotRetryable,
+                ErrorCode::ArtifactDuplicate,
                 "只有失败终态任务可以重跑失败文件",
             ));
         }
@@ -372,7 +372,7 @@ impl RustupSyncTaskService {
             .map_err(map_db_error)?;
         if result.rows_affected == 0 {
             return Err(AppError::with_message(
-                ErrorCode::RustupSyncTaskStatusInvalid,
+                ErrorCode::CargoExportFileNameInvalid,
                 "任务状态已变化，请刷新后重试",
             ));
         }
@@ -399,7 +399,7 @@ impl RustupSyncTaskService {
                     | TASK_STATUS_CANCELED
             )
         {
-            return Err(AppError::new(ErrorCode::RustupSyncTaskNotDeletable));
+            return Err(AppError::new(ErrorCode::ArtifactDuplicate));
         }
         let job_id = task.job_id;
         let txn = self.db.begin().await.map_err(map_db_error)?;
@@ -437,7 +437,7 @@ impl RustupSyncTaskService {
             .one(&self.db)
             .await
             .map_err(map_db_error)?
-            .ok_or_else(|| AppError::new(ErrorCode::RustupSyncTaskNotFound))
+            .ok_or_else(|| AppError::new(ErrorCode::ArtifactFileNotFound))
     }
 
     pub(super) async fn insert_task(
@@ -489,7 +489,7 @@ impl RustupSyncTaskService {
                 }
             }
             if ids.is_empty() {
-                return Err(AppError::new(ErrorCode::RustupSyncProxyRequired));
+                return Err(AppError::new(ErrorCode::CargoExportRegistryLimitExceeded));
             }
             // 一次取回全部被选中的代理，避免按 ID 逐个查询（N+1）。
             let repositories: HashMap<i64, rsp_infra::entity::proxy_repository::Model> =
@@ -506,13 +506,13 @@ impl RustupSyncTaskService {
             for id in ids {
                 let Some(repository) = repositories.get(&id) else {
                     return Err(AppError::with_message(
-                        ErrorCode::RustupSyncProxyInvalid,
+                        ErrorCode::CargoExportFileNameInvalid,
                         "选择的 rustup 代理不存在或未启用",
                     ));
                 };
                 if !repository.enabled {
                     return Err(AppError::with_message(
-                        ErrorCode::RustupSyncProxyInvalid,
+                        ErrorCode::CargoExportFileNameInvalid,
                         "选择的 rustup 代理不存在或未启用",
                     ));
                 }
@@ -520,7 +520,7 @@ impl RustupSyncTaskService {
                     .contains(ProxyProtocolType::Rustup)
                 {
                     return Err(AppError::with_message(
-                        ErrorCode::RustupSyncProxyInvalid,
+                        ErrorCode::CargoExportFileNameInvalid,
                         "选择的代理不是可用 rustup dist 代理",
                     ));
                 }
@@ -531,7 +531,7 @@ impl RustupSyncTaskService {
                     .filter(|value| !value.is_empty())
                 else {
                     return Err(AppError::with_message(
-                        ErrorCode::RustupSyncProxyInvalid,
+                        ErrorCode::CargoExportFileNameInvalid,
                         "选择的代理不是可用 rustup dist 代理",
                     ));
                 };
@@ -569,7 +569,7 @@ impl RustupSyncTaskService {
             .filter_map(ProxySnapshot::from_endpoint)
             .collect();
         if snapshots.is_empty() {
-            return Err(AppError::new(ErrorCode::RustupSyncProxyMissing));
+            return Err(AppError::new(ErrorCode::CargoRepositoryZipMissingEntry));
         }
         Ok(snapshots)
     }

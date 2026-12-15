@@ -40,12 +40,12 @@ use crate::channel_service::{PromoteRustupChannelRequest, RustupChannelService};
 use crate::digest::normalize_sha256;
 use crate::manifest::parse_manifest;
 use crate::path::{
-    CLIENT_MANIFEST_DIRECTORY, DIST_CACHE_ROOT, DIST_DIRECTORY, ROLLING_CHANNELS, dist_cache_path,
-    parse_identity,
+    CLIENT_MANIFEST_DIRECTORY, DIST_CACHE_ROOT, DIST_DIRECTORY, dist_cache_path, parse_identity,
 };
 use crate::registry::{
     ARTIFACT_KIND_RUSTUP_FILE, ARTIFACT_SOURCE_PROXY_CACHE, RUSTUP_CONTENT_TYPE,
 };
+use crate::version::ROLLING_CHANNELS;
 
 mod rebuild;
 mod reconcile;
@@ -160,7 +160,7 @@ impl RustupLocalScanService {
         // `deployment.direct_upload_enabled`（HTTP 直传能力）约束：内网离线部署下
         // 收件箱导入正是把 rustup 文件放进仓库的唯一途径。
         if !file.is_file() {
-            return Err(AppError::new(ErrorCode::UploadFileEmpty));
+            return Err(AppError::new(ErrorCode::CargoExportRegistryLimitExceeded));
         }
         let relative = format!(
             "{RUSTUP_UPLOADS_ROOT}/{}-{}",
@@ -247,12 +247,11 @@ impl RustupLocalScanService {
             .map(Path::to_path_buf)
             .unwrap_or_default();
         let bytes = tokio::fs::read(manifest_path).await.map_err(|error| {
-            AppError::new(ErrorCode::RustupRepositoryV2ManifestNotFound).with_source(error)
+            AppError::new(ErrorCode::CargoRepositoryZipMissingEntry).with_source(error)
         })?;
         let manifest: RustupRepositoryV2MultiVolumeManifest = serde_json::from_slice(&bytes)
             .map_err(|error| {
-                AppError::new(ErrorCode::RustupRepositoryV2MultivolumeFormatInvalid)
-                    .with_source(error)
+                AppError::new(ErrorCode::CargoExportFileNameInvalid).with_source(error)
             })?;
         let mut volume_paths: Vec<(String, PathBuf)> = Vec::new();
         for volume in &manifest.volumes {
@@ -260,7 +259,7 @@ impl RustupLocalScanService {
             let path = directory.join(&name);
             if !path.is_file() {
                 return Err(AppError::with_message(
-                    ErrorCode::RustupRepositoryV2VolumeMissing,
+                    ErrorCode::CargoRepositoryZipMissingEntry,
                     format!("rustup 仓库多卷缺少分卷: {name}"),
                 ));
             }

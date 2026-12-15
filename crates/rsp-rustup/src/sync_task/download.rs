@@ -49,7 +49,7 @@ impl RustupSyncTaskService {
             .await?;
         let proxies = self.task_proxies(task.id).await?;
         if proxies.is_empty() {
-            return Err(AppError::new(ErrorCode::RustupSyncProxyMissing));
+            return Err(AppError::new(ErrorCode::CargoRepositoryZipMissingEntry));
         }
         let request_path = dist_request_path(&file.upstream_url);
         let mut last_error: Option<AppError> = None;
@@ -61,7 +61,7 @@ impl RustupSyncTaskService {
                 // 每轮都重新读取文件行：上一轮写入的 accept_ranges / etag / last_modified
                 // 是断点续传的前提，沿用内存里的旧快照会让重试永远从头下载。
                 let Some(current) = self.find_file_task(file.id).await else {
-                    return Err(AppError::new(ErrorCode::RustupSyncTaskRunInvalidated));
+                    return Err(AppError::new(ErrorCode::CargoRepositoryExportFileCorrupted));
                 };
                 match self
                     .download_via_proxy(&endpoint, &request_path, &current, task, &temp, run_token)
@@ -104,7 +104,7 @@ impl RustupSyncTaskService {
                 }
             }
         }
-        Err(last_error.unwrap_or_else(|| AppError::new(ErrorCode::RustupSyncDownloadFailed)))
+        Err(last_error.unwrap_or_else(|| AppError::new(ErrorCode::ProxyUpstreamError)))
     }
 
     pub(super) async fn download_via_proxy(
@@ -119,7 +119,7 @@ impl RustupSyncTaskService {
         let temp_path = temp.absolute.as_path();
         let root = endpoint
             .root()
-            .ok_or_else(|| AppError::new(ErrorCode::RustupSyncProxyMissing))?;
+            .ok_or_else(|| AppError::new(ErrorCode::CargoRepositoryZipMissingEntry))?;
         let upstream_path = crate::path::dist_upstream_path(root, request_path);
         let url = build_upstream_uri(root, &upstream_path)?;
         let client = build_client(endpoint)?;
@@ -140,27 +140,33 @@ impl RustupSyncTaskService {
             }
         }
         let response = request.send().await.map_err(|error| {
-            AppError::with_message(ErrorCode::RustupSyncUpstreamError, "rustup 上游请求失败")
+            AppError::with_message(ErrorCode::ProxyUpstreamError, "rustup 上游请求失败")
                 .with_source(error)
         })?;
         let status = response.status();
         if status == reqwest::StatusCode::NOT_FOUND {
-            return Err(AppError::new(ErrorCode::RustupSyncUpstreamNotFound));
+            return Err(AppError::new(ErrorCode::ArtifactFileNotFound));
         }
         if !status.is_success() {
             return Err(AppError::with_message(
-                ErrorCode::RustupSyncUpstreamError,
+                ErrorCode::ProxyUpstreamError,
                 format!("rustup 上游返回状态码 {status}"),
             ));
         }
         let partial = status == reqwest::StatusCode::PARTIAL_CONTENT;
         if partial && !resume {
-            return Err(AppError::new(ErrorCode::RustupSyncInvalidContentRange));
+            return Err(AppError::with_message(
+                ErrorCode::ProxyUpstreamInvalid,
+                "rustup 续传响应 Content-Range 无效",
+            ));
         }
         // 只有上游确实从本地已有长度处继续时才能追加写，否则必须整份重下。
         let append = if partial && resume {
             if content_range_start(&response)? != existing {
-                return Err(AppError::new(ErrorCode::RustupSyncInvalidContentRange));
+                return Err(AppError::with_message(
+                    ErrorCode::ProxyUpstreamInvalid,
+                    "rustup 续传响应 Content-Range 无效",
+                ));
             }
             true
         } else {
@@ -179,7 +185,10 @@ impl RustupSyncTaskService {
             (Sha256::new(), 0)
         };
         if prefix_len != if append { existing } else { 0 } {
-            return Err(AppError::new(ErrorCode::RustupSyncInvalidContentRange));
+            return Err(AppError::with_message(
+                ErrorCode::ProxyUpstreamInvalid,
+                "rustup 续传响应 Content-Range 无效",
+            ));
         }
         let mut written = prefix_len;
         if !append {
@@ -200,17 +209,14 @@ impl RustupSyncTaskService {
             .map(|millis| Duration::from_millis(millis as u64));
         while let Some(chunk) = stream.next().await {
             let chunk = chunk.map_err(|error| {
-                AppError::with_message(
-                    ErrorCode::RustupSyncUpstreamError,
-                    "rustup 上游响应读取失败",
-                )
-                .with_source(error)
+                AppError::with_message(ErrorCode::ProxyUpstreamError, "rustup 上游响应读取失败")
+                    .with_source(error)
             })?;
             if let Some(limit) = total_timeout
                 && started.elapsed() >= limit
             {
                 return Err(AppError::with_message(
-                    ErrorCode::RustupSyncUpstreamError,
+                    ErrorCode::ProxyUpstreamError,
                     format!("下载超过总时长上限: {} 毫秒", limit.as_millis()),
                 ));
             }
@@ -491,7 +497,7 @@ impl RustupSyncTaskService {
             .await
             .map_err(map_db_error)?;
         if result.rows_affected == 0 {
-            return Err(AppError::new(ErrorCode::RustupSyncTaskRunInvalidated));
+            return Err(AppError::new(ErrorCode::CargoRepositoryExportFileCorrupted));
         }
         Ok(())
     }
@@ -530,7 +536,7 @@ impl RustupSyncTaskService {
             .await
             .map_err(map_db_error)?;
         if result.rows_affected == 0 {
-            return Err(AppError::new(ErrorCode::RustupSyncTaskRunInvalidated));
+            return Err(AppError::new(ErrorCode::CargoRepositoryExportFileCorrupted));
         }
         Ok(())
     }
@@ -557,7 +563,7 @@ impl RustupSyncTaskService {
             .await
             .map_err(map_db_error)?;
         if result.rows_affected == 0 {
-            return Err(AppError::new(ErrorCode::RustupSyncTaskRunInvalidated));
+            return Err(AppError::new(ErrorCode::CargoRepositoryExportFileCorrupted));
         }
         Ok(())
     }
@@ -568,16 +574,16 @@ impl RustupSyncTaskService {
         run_token: &str,
     ) -> Result<(), AppError> {
         let Some(task) = self.find_task(task_id).await else {
-            return Err(AppError::new(ErrorCode::RustupSyncTaskNotFound));
+            return Err(AppError::new(ErrorCode::ArtifactFileNotFound));
         };
         if !is_current_run(&task, run_token) {
-            return Err(AppError::new(ErrorCode::RustupSyncTaskRunInvalidated));
+            return Err(AppError::new(ErrorCode::CargoRepositoryExportFileCorrupted));
         }
         if task.pause_requested || task.stop_requested {
-            return Err(AppError::new(ErrorCode::RustupSyncTaskStopped));
+            return Err(AppError::new(ErrorCode::ArtifactDuplicate));
         }
         if is_terminal_status(task.status) {
-            return Err(AppError::new(ErrorCode::RustupSyncTaskTerminal));
+            return Err(AppError::new(ErrorCode::ArtifactDuplicate));
         }
         Ok(())
     }

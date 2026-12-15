@@ -8,7 +8,7 @@ pub fn validate_upload_manifest(
 ) -> Result<(), AppError> {
     if manifest.format != MULTIVOLUME_FORMAT || manifest.version != MULTIVOLUME_VERSION {
         return Err(AppError::with_message(
-            ErrorCode::RustupUploadManifestInvalid,
+            ErrorCode::CargoExportFileNameInvalid,
             "多卷 manifest 不合法",
         ));
     }
@@ -18,7 +18,7 @@ pub fn validate_upload_manifest(
         || manifest.total_volumes as usize != manifest.volumes.len()
     {
         return Err(AppError::with_message(
-            ErrorCode::RustupUploadManifestInvalid,
+            ErrorCode::CargoExportFileNameInvalid,
             "多卷 manifest 不合法",
         ));
     }
@@ -32,20 +32,20 @@ pub fn validate_upload_manifest(
             && is_sha256_hex(&volume.sha256);
         if !valid {
             return Err(AppError::with_message(
-                ErrorCode::RustupUploadManifestInvalid,
+                ErrorCode::CargoExportFileNameInvalid,
                 "多卷 manifest 条目不合法",
             ));
         }
         if !indexes.insert(volume.volume_index) || !names.insert(volume.file_name.as_str()) {
             return Err(AppError::with_message(
-                ErrorCode::RustupUploadManifestInvalid,
+                ErrorCode::CargoExportFileNameInvalid,
                 "多卷 manifest 条目不合法",
             ));
         }
     }
     if indexes.len() != manifest.total_volumes as usize {
         return Err(AppError::with_message(
-            ErrorCode::RustupUploadManifestInvalid,
+            ErrorCode::CargoExportFileNameInvalid,
             "多卷 manifest 卷索引不连续",
         ));
     }
@@ -95,7 +95,7 @@ pub(super) fn store_volume(
     if file_name.trim() != expected.file_name {
         let _ = fs::remove_file(source);
         return Err(AppError::with_message(
-            ErrorCode::RustupUploadVolumeInvalid,
+            ErrorCode::CargoExportFileNameInvalid,
             "卷文件名或内容不合法",
         ));
     }
@@ -131,7 +131,7 @@ pub(super) fn commit_volume(
     if metadata.len() == 0 || metadata.len() as i64 != expected.size_bytes {
         let _ = fs::remove_file(source);
         return Err(AppError::with_message(
-            ErrorCode::RustupUploadVolumeChecksumMismatch,
+            ErrorCode::CargoExportFileNameInvalid,
             "分卷大小或 SHA-256 校验失败",
         ));
     }
@@ -148,7 +148,7 @@ pub(super) fn commit_volume(
     if !sha256.eq_ignore_ascii_case(expected.sha256.trim()) {
         let _ = fs::remove_file(source);
         return Err(AppError::with_message(
-            ErrorCode::RustupUploadVolumeChecksumMismatch,
+            ErrorCode::CargoExportFileNameInvalid,
             "分卷大小或 SHA-256 校验失败",
         ));
     }
@@ -190,7 +190,7 @@ pub(super) fn store_volume_chunk(
     if chunk_index < 0 {
         let _ = fs::remove_file(source);
         return Err(AppError::with_message(
-            ErrorCode::RustupUploadVolumeInvalid,
+            ErrorCode::CargoExportFileNameInvalid,
             "分片索引不合法",
         ));
     }
@@ -220,14 +220,14 @@ pub(super) fn merge_volume_chunks(
     let chunks = uploaded_volume_chunks(storage, upload_id, volume_index)?;
     if chunks.is_empty() {
         return Err(AppError::with_message(
-            ErrorCode::RustupUploadIncomplete,
+            ErrorCode::ArtifactDuplicate,
             "分卷分片未上传完整",
         ));
     }
     for (position, chunk) in chunks.iter().enumerate() {
         if chunk.index != position as i32 {
             return Err(AppError::with_message(
-                ErrorCode::RustupUploadIncomplete,
+                ErrorCode::ArtifactDuplicate,
                 "分卷分片未上传完整",
             ));
         }
@@ -235,7 +235,7 @@ pub(super) fn merge_volume_chunks(
     let total: i64 = chunks.iter().map(|chunk| chunk.size_bytes).sum();
     if total != expected.size_bytes {
         return Err(AppError::with_message(
-            ErrorCode::RustupUploadIncomplete,
+            ErrorCode::ArtifactDuplicate,
             "分卷分片未上传完整",
         ));
     }
@@ -456,7 +456,9 @@ pub(super) fn expected_volume(
         .volumes
         .iter()
         .find(|volume| volume.volume_index == volume_index)
-        .ok_or_else(|| AppError::with_message(ErrorCode::RustupUploadVolumeInvalid, "卷索引不合法"))
+        .ok_or_else(|| {
+            AppError::with_message(ErrorCode::CargoExportFileNameInvalid, "卷索引不合法")
+        })
 }
 
 /// 顺序读取文件计算 SHA-256。
@@ -545,7 +547,7 @@ pub(super) fn prepare_complete(
             .join(format!("{}{VOLUME_SUFFIX}", volume.volume_index));
         if !path.is_file() {
             return Err(AppError::with_message(
-                ErrorCode::RustupUploadIncomplete,
+                ErrorCode::ArtifactDuplicate,
                 "分卷未全部上传",
             ));
         }
@@ -570,7 +572,7 @@ pub(super) fn read_session_manifest(
     let path = session_manifest_path(storage, upload_id)?;
     if !path.is_file() {
         return Err(AppError::with_message(
-            ErrorCode::RustupUploadNotFound,
+            ErrorCode::ArtifactFileNotFound,
             "多卷上传会话不存在",
         ));
     }
@@ -578,7 +580,7 @@ pub(super) fn read_session_manifest(
     serde_json::from_slice(&bytes).map_err(|error| {
         tracing::error!(%error, upload_id, "多卷上传会话清单无法解析");
         AppError::with_message(
-            ErrorCode::RustupUploadManifestInvalid,
+            ErrorCode::CargoExportFileNameInvalid,
             "多卷 manifest 不合法",
         )
         .with_source(error)
@@ -600,7 +602,7 @@ pub(super) fn read_session_selection(
     serde_json::from_slice(&bytes).map(Some).map_err(|error| {
         tracing::error!(%error, upload_id, "多卷上传会话筛选条件无法解析");
         AppError::with_message(
-            ErrorCode::RustupUploadManifestInvalid,
+            ErrorCode::CargoExportFileNameInvalid,
             "多卷 manifest 不合法",
         )
         .with_source(error)
@@ -700,7 +702,7 @@ pub(super) fn session_manifest_path(
 pub(super) fn validate_upload_id(upload_id: &str) -> Result<(), AppError> {
     if !is_sha256_hex(upload_id) || upload_id.chars().any(|value| value.is_ascii_uppercase()) {
         return Err(AppError::with_message(
-            ErrorCode::RustupUploadIdInvalid,
+            ErrorCode::CargoExportFileNameInvalid,
             "多卷上传会话 ID 不合法",
         ));
     }
@@ -735,7 +737,7 @@ pub(super) fn io_error(path: &Path, error: std::io::Error) -> AppError {
 pub(super) fn json_error(error: serde_json::Error) -> AppError {
     tracing::error!(%error, "rustup 多卷上传 JSON 序列化失败");
     AppError::with_message(
-        ErrorCode::RustupUploadManifestInvalid,
+        ErrorCode::CargoExportFileNameInvalid,
         "多卷 manifest 不合法",
     )
     .with_source(error)
