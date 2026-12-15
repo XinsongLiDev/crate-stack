@@ -525,40 +525,33 @@ where
         .map_err(map_db_error)
 }
 
-/// 已下载且内容一致的文件可复用，避免重复写盘。
+/// 计算既有下载文件的摘要，供导入写事务外的复用判定预取使用。
 ///
 /// 注入摘要缓存后按 mtime + size 复用已登记的摘要，重复导入同一批包文件时
-/// 不再整读磁盘；未注入时逐文件现算。
-pub(super) async fn is_reusable_downloaded_file_async(
+/// 不再整读磁盘；未注入时逐文件现算。数据库写入（缓存回填）必须在调用方的
+/// 写事务之外完成，避免 SQLite 嵌套写锁。
+pub(super) async fn compute_reusable_digest(
     existing: rustup_package_file::Model,
     file: RustupSnapshotBundleFile,
     storage: LocalStorage,
     sha256: Option<&Sha256MtimeCache>,
-) -> bool {
-    let target = match reusable_target(&existing, &file, &storage) {
-        Some(path) => path,
-        None => return false,
-    };
-    let expected = normalize_hash(file.sha256.as_deref()).unwrap_or_default();
-    let actual = match sha256 {
-        Some(cache) => match cache.sha256(&target, true).await {
-            Ok(value) => value,
-            Err(_) => return false,
-        },
+) -> Option<String> {
+    let target = reusable_target(&existing, &file, &storage)?;
+    match sha256 {
+        Some(cache) => cache.sha256(&target, true).await.ok(),
         None => {
             match tokio::task::spawn_blocking(move || crate::digest::sha256_file(&target)).await {
-                Ok(Ok(value)) => value,
-                _ => return false,
+                Ok(Ok(value)) => Some(value),
+                _ => None,
             }
         }
-    };
-    actual == expected
+    }
 }
 
 /// 复用判定的前半段：状态、路径、登记摘要与文件大小全部对上时返回绝对路径。
 ///
 /// 只做元数据比对，不读文件内容；内容摘要由调用方按是否注入缓存决定怎么算。
-fn reusable_target(
+pub(super) fn reusable_target(
     existing: &rustup_package_file::Model,
     file: &RustupSnapshotBundleFile,
     storage: &LocalStorage,

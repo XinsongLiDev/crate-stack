@@ -8,12 +8,13 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use axum_test::TestServer;
+use axum_test::multipart::{MultipartForm, Part};
 use rsp_api::AppState;
 use rsp_config::{Config, DeploymentMode};
 use rsp_infra::entity::{
     artifact, crate_version, repository, rustup_package_file, rustup_snapshot,
 };
-use sea_orm::{ActiveModelTrait, DatabaseConnection, EntityTrait, Set};
+use sea_orm::{ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, Set};
 use serde_json::{Value, json};
 
 /// 测试文件序号，保证并行测试各用独立 SQLite 文件。
@@ -40,6 +41,7 @@ async fn prepare() -> Option<(Arc<AppState>, DatabaseConnection, PathBuf)> {
     config.deployment.mode = DeploymentMode::Mixed;
     config.server.public_base_url = Some("https://mirror.example.com".to_owned());
     config.storage.root = storage_root.clone();
+    config.export_capacity.min_free_bytes = 0;
 
     let database = match rsp_infra::connect(&config).await {
         Ok(connection) => connection,
@@ -318,4 +320,48 @@ async fn rustup_channel_promote_works_without_row_lock() {
     let list: Value = server.get("/api/rustup/channels").await.json();
     assert_eq!(list["data"]["total"], json!(1));
     assert_eq!(list["data"]["items"][0]["channel"], json!("stable"));
+}
+/// rustup 仓库包重复导入在 SQLite 上必须走复用分支且不触发嵌套写锁。
+#[tokio::test]
+async fn rustup_bundle_repeated_import_reuses_files_on_sqlite() {
+    let Some((state, database, _root)) = prepare().await else {
+        return;
+    };
+    seed_snapshot(&database, &_root).await;
+    let server = server(Arc::clone(&state));
+    let exported = server.get("/api/rustup-repositories/rustup/export").await;
+    exported.assert_status_ok();
+    let bundle = exported.as_bytes().to_vec();
+
+    rustup_package_file::Entity::delete_many()
+        .exec(&database)
+        .await
+        .expect("清理包文件失败");
+    rustup_snapshot::Entity::delete_many()
+        .exec(&database)
+        .await
+        .expect("清理快照失败");
+
+    for expected_imported in [1, 0] {
+        let form = MultipartForm::new()
+            .add_part("file", Part::bytes(bundle.clone()).file_name("bundle.tar"));
+        let response = server
+            .post("/api/rustup-repositories/rustup/import")
+            .multipart(form)
+            .await;
+        response.assert_status_ok();
+        let body: Value = response.json();
+        assert_eq!(body["data"][0]["importedFiles"], json!(expected_imported));
+        if expected_imported == 0 {
+            assert_eq!(body["data"][0]["reusedFiles"], json!(1));
+            assert_eq!(body["data"][0]["duplicateFiles"], json!(0));
+        }
+    }
+
+    let files = rustup_package_file::Entity::find()
+        .filter(rustup_package_file::Column::Status.eq(3))
+        .all(&database)
+        .await
+        .expect("查询包文件失败");
+    assert_eq!(files.len(), 1, "重复导入不应新增包文件");
 }

@@ -4,11 +4,9 @@ use std::collections::{HashMap, HashSet};
 
 use sea_orm::QueryOrder;
 
-use rsp_platform::sha256_cache::Sha256MtimeCache;
-
 use super::importer_parse::{
-    find_snapshot_by_version_key, io_error, is_reusable_downloaded_file_async, map_db_error,
-    map_txn_error, open_archive, package_file_active, parse_archive, snapshot_identity,
+    compute_reusable_digest, find_snapshot_by_version_key, io_error, map_db_error, map_txn_error,
+    open_archive, package_file_active, parse_archive, reusable_target, snapshot_identity,
 };
 use super::*;
 use crate::bundle::saturated_add;
@@ -19,24 +17,64 @@ impl RustupRepositoryV2Importer {
         &self,
         plan: ImportPlan,
     ) -> Result<Vec<RustupSnapshotImportResponse>, AppError> {
-        let storage = self.storage.clone();
-        let sha256 = self.sha256.clone();
+        // 复用判定需要读取文件摘要（含 SHA-256 缓存回填），必须在写事务之外完成：
+        // SQLite 的写事务持有唯一写锁，事务内再向缓存表写入会自锁（BUSY）。
+        let reusable_digests = self.precompute_reusable_digests(&plan).await?;
         transaction_write(&self.db, move |txn| {
-            let storage = storage.clone();
-            let sha256 = sha256.clone();
-            Box::pin(
-                async move { persist_in_transaction(txn, &storage, sha256.as_ref(), plan).await },
-            )
+            Box::pin(async move { persist_in_transaction(txn, reusable_digests, plan).await })
         })
         .await
         .map_err(map_txn_error)
+    }
+
+    /// 预先解析既有快照与包文件，并计算可复用文件的摘要。
+    async fn precompute_reusable_digests(
+        &self,
+        plan: &ImportPlan,
+    ) -> Result<HashMap<(i64, String), String>, AppError> {
+        let mut snapshot_ids: BTreeMap<String, i64> = BTreeMap::new();
+        for snapshot in &plan.snapshots {
+            let record = &snapshot.record.snapshot;
+            let version_key =
+                snapshot_identity(record.requested_version.as_deref(), &record.version);
+            if let Some(existing) =
+                find_snapshot_by_version_key(&self.db, &version_key, &record.version).await?
+            {
+                snapshot_ids.insert(snapshot.version.clone(), existing.id);
+            }
+        }
+        let existing_files =
+            preload_package_files(&self.db, &plan.package_files, &snapshot_ids).await?;
+        let mut digests = HashMap::new();
+        for item in &plan.package_files {
+            let Some(&snapshot_id) = snapshot_ids.get(&item.snapshot_version) else {
+                continue;
+            };
+            let key = (snapshot_id, item.file.upstream_url.clone());
+            let Some(existing) = existing_files.get(&key) else {
+                continue;
+            };
+            if reusable_target(existing, &item.file, &self.storage).is_none() {
+                continue;
+            }
+            if let Some(digest) = compute_reusable_digest(
+                existing.clone(),
+                item.file.clone(),
+                self.storage.clone(),
+                self.sha256.as_ref(),
+            )
+            .await
+            {
+                digests.insert(key, digest);
+            }
+        }
+        Ok(digests)
     }
 }
 
 async fn persist_in_transaction<C: ConnectionTrait>(
     txn: &C,
-    storage: &LocalStorage,
-    sha256: Option<&Sha256MtimeCache>,
+    mut reusable_digests: HashMap<(i64, String), String>,
     plan: ImportPlan,
 ) -> Result<Vec<RustupSnapshotImportResponse>, AppError> {
     let now = Utc::now().fixed_offset();
@@ -62,8 +100,7 @@ async fn persist_in_transaction<C: ConnectionTrait>(
         let existing = existing_files.get(&key).cloned();
         let stored = upsert_bundle_package_file(
             txn,
-            storage,
-            sha256,
+            &mut reusable_digests,
             snapshot_id,
             &item.snapshot_version,
             &item.file,
@@ -302,8 +339,7 @@ async fn preload_matrix<C: ConnectionTrait>(
 #[allow(clippy::too_many_arguments)]
 async fn upsert_bundle_package_file<C: ConnectionTrait>(
     txn: &C,
-    storage: &LocalStorage,
-    sha256: Option<&Sha256MtimeCache>,
+    reusable_digests: &mut HashMap<(i64, String), String>,
     snapshot_id: i64,
     snapshot_version: &str,
     file: &RustupSnapshotBundleFile,
@@ -327,9 +363,13 @@ async fn upsert_bundle_package_file<C: ConnectionTrait>(
             );
             return Ok(None);
         }
-        if is_reusable_downloaded_file_async(model.clone(), file.clone(), storage.clone(), sha256)
-            .await
-        {
+        let expected = normalize_hash(file.sha256.as_deref());
+        let digest_key = (snapshot_id, file.upstream_url.clone());
+        let reusable = expected.is_some()
+            && reusable_digests
+                .get(&digest_key)
+                .is_some_and(|digest| Some(digest.as_str()) == expected.as_deref());
+        if reusable {
             let mut active = package_file_active(Some(model), file, None, now);
             active.snapshot_id = Set(snapshot_id);
             let updated = active.update(txn).await.map_err(map_db_error)?;
@@ -360,6 +400,10 @@ async fn upsert_bundle_package_file<C: ConnectionTrait>(
                 now,
             )
             .await?;
+            reusable_digests.insert(
+                (snapshot_id, file.upstream_url.clone()),
+                stored.sha256.trim().to_ascii_lowercase(),
+            );
             stats.imported_files += 1;
             model
         }

@@ -741,6 +741,6 @@ mod tests {
         .expect("channel 应可规范化");
         assert_eq!(channels, vec!["stable".to_owned(), "beta".to_owned()]);
         let error = normalize_channels(&["dev".to_owned()]).expect_err("非法 channel 必须报错");
-        assert_eq!(error.code(), ErrorCode::CargoExportFileNameInvalid);
+        assert_eq!(error.code(), ErrorCode::ValidationFailed);
     }
 }
