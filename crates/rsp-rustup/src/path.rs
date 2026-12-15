@@ -10,12 +10,6 @@ use rsp_common::{AppError, ErrorCode};
 
 use crate::version::{is_exact_version, is_rolling_channel};
 
-/// 版本规整的唯一实现在 `crate::version`。
-///
-/// 这里转导出而不另写一份：`crate::sync_task` 与若干子模块沿用
-/// `path::normalize_version` 的导入路径，实现只有一个。
-pub use crate::version::normalize_version;
-
 /// dist 缓存根目录（相对存储根）。
 pub const DIST_CACHE_ROOT: &str = "rustup/dist-cache";
 /// dist 文件在缓存根下的目录名。
@@ -222,19 +216,6 @@ pub fn identity_from_path(path: &str) -> Option<ManifestIdentity> {
     None
 }
 
-/// 是否为 rustup v1 清单路径（无 `.toml` 后缀的历史清单）。
-///
-/// 旧版客户端与部分镜像仍会请求 `dist/channel-rust-stable` 这类路径，
-/// 它同样是「会随上游换代的清单」而不是不可变制品，必须按 manifest 的
-/// TTL 缓存，否则会被永久缓存后再也不刷新。
-pub fn is_v1_manifest_path(path: &str) -> bool {
-    let normalized = normalize_manifest_path(path);
-    let trimmed = normalized
-        .strip_suffix(".sha256")
-        .unwrap_or(normalized.as_str());
-    dated_v1_manifest_regex().is_match(trimmed) || channel_v1_manifest_regex().is_match(trimmed)
-}
-
 /// 身份对应的 manifest 相对路径。
 pub fn manifest_path_for(identity: &ManifestIdentity) -> String {
     match identity {
@@ -272,21 +253,6 @@ fn channel_manifest_regex() -> &'static Regex {
     static REGEX: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
     REGEX.get_or_init(|| {
         Regex::new(r"^channel-rust-(stable|beta|nightly)\.toml$").expect("channel manifest regex")
-    })
-}
-
-fn dated_v1_manifest_regex() -> &'static Regex {
-    static REGEX: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
-    REGEX.get_or_init(|| {
-        Regex::new(r"^(\d{4}-\d{2}-\d{2})/channel-rust-(stable|beta|nightly)$")
-            .expect("dated v1 manifest regex")
-    })
-}
-
-fn channel_v1_manifest_regex() -> &'static Regex {
-    static REGEX: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
-    REGEX.get_or_init(|| {
-        Regex::new(r"^channel-rust-(stable|beta|nightly)$").expect("channel v1 manifest regex")
     })
 }
 
@@ -332,22 +298,6 @@ mod tests {
             dist_upstream_path("https://example.com/dist", "dist/channel-rust-stable.toml"),
             "channel-rust-stable.toml"
         );
-    }
-
-    #[test]
-    fn v1_manifest_paths_are_recognized() {
-        assert!(is_v1_manifest_path("dist/channel-rust-stable"));
-        assert!(is_v1_manifest_path(
-            "/api/rustup/dist/channel-rust-nightly.sha256"
-        ));
-        assert!(is_v1_manifest_path("dist/2016-04-14/channel-rust-beta"));
-        // v2 清单有 `.toml` 后缀，由 identity_from_path 处理。
-        assert!(!is_v1_manifest_path("dist/channel-rust-stable.toml"));
-        // 普通制品不能被当成清单。
-        assert!(!is_v1_manifest_path(
-            "dist/2024-06-13/rustc-1.79.0-x86_64-unknown-linux-gnu.tar.xz"
-        ));
-        assert!(!is_v1_manifest_path("dist/rustup-init.exe"));
     }
 
     #[test]

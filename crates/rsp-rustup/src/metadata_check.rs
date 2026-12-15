@@ -20,10 +20,11 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
 use crate::manifest::parse_manifest;
-use crate::path::{ManifestIdentity, manifest_path_for, normalize_version, parse_identity};
+use crate::path::{ManifestIdentity, manifest_path_for, parse_identity};
 use crate::sync_task::{
     PROXY_SELECTION_AUTO, ProxySnapshot, describe_error, resolve_proxy_selection_mode,
 };
+use crate::version::normalize_version;
 
 /// 预检请求。
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]

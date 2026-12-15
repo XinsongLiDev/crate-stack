@@ -9,7 +9,7 @@ use sha2::{Digest, Sha256};
 
 use rsp_common::{AppError, ErrorCode};
 
-use crate::path::normalize_version;
+use crate::version::normalize_version;
 use utoipa::ToSchema;
 
 pub mod exporter;

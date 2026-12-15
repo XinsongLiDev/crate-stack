@@ -30,13 +30,14 @@ use crate::manifest::{
 };
 use crate::path::{
     DIST_CACHE_ROOT, ManifestIdentity, dist_cache_path, manifest_path_for, normalize_identity,
-    normalize_version, parse_identity,
+    parse_identity,
 };
 use crate::proxy::RUSTUP_REPOSITORY_CODE;
 use crate::registry::{
     PACKAGE_FILE_STATUS_DOWNLOADED, PACKAGE_FILE_STATUS_FAILED, RUSTUP_CONTENT_TYPE,
     SNAPSHOT_STATUS_SUCCESS,
 };
+use crate::version::normalize_version;
 use rsp_platform::proxy::support::rustup_dist_path;
 /// 快照文件计数的聚合结果；空结果集下聚合列返回 NULL，故全部用 Option 承接。
 #[derive(Debug, Default, FromQueryResult)]

@@ -33,7 +33,7 @@ use sha2::{Digest, Sha256};
 use tokio::io::AsyncWriteExt;
 use uuid::Uuid;
 
-use crate::path::{DIST_CACHE_ROOT, dist_cache_path, dist_request_path, normalize_version};
+use crate::path::{DIST_CACHE_ROOT, dist_cache_path, dist_request_path};
 use crate::registry::{
     ARTIFACT_SOURCE_SYNC, PACKAGE_FILE_STATUS_DOWNLOADED, PACKAGE_FILE_STATUS_FAILED,
     RustupArtifactRegistryService, slash_path,
@@ -42,6 +42,7 @@ use crate::snapshot_sync::{
     RustupSnapshotOnlineSyncService, RustupSnapshotSyncRequest, SNAPSHOT_MODE_METADATA,
     normalize_hash, resolve_mode,
 };
+use crate::version::normalize_version;
 use utoipa::ToSchema;
 
 /// 任务状态：待运行。

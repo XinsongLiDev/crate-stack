@@ -19,8 +19,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::client_manifest::{ensure_checksum_async, materialize_async, resolve_dist_server};
 use crate::digest::sha256_file;
-use crate::path::{ManifestIdentity, manifest_file_name, normalize_version, parse_identity};
+use crate::path::{ManifestIdentity, manifest_file_name, parse_identity};
 use crate::registry::{PACKAGE_FILE_STATUS_DOWNLOADED, SNAPSHOT_STATUS_SUCCESS};
+use crate::version::normalize_version;
 use utoipa::ToSchema;
 
 /// 支持的滚动 channel。

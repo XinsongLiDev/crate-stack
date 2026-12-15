@@ -8,9 +8,10 @@
 use std::hint::black_box;
 use std::time::{Duration, Instant};
 
+use rsp_rustup::normalize_version;
 use rsp_rustup::path::{
     dist_cache_path, dist_request_path, dist_upstream_path, identity_from_path,
-    is_v1_manifest_path, normalize_proxy_path, normalize_version, parse_identity,
+    normalize_proxy_path, parse_identity,
 };
 
 /// 计时并打印单次操作耗时。
@@ -75,9 +76,6 @@ fn main() {
     });
     measure("path::identity_from_path(日期化清单)", 200_000, || {
         identity_from_path(black_box("2024-01-01/channel-rust-stable.toml"))
-    });
-    measure("path::is_v1_manifest_path", 200_000, || {
-        is_v1_manifest_path(black_box("dist/channel-rust-stable"))
     });
     measure("path::normalize_version", 200_000, || {
         normalize_version(black_box(" 1.88.0-NIGHTLY "))

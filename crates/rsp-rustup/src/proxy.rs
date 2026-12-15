@@ -21,9 +21,10 @@ use crate::client_manifest::{ensure_checksum_async, materialize_async, resolve_d
 use crate::manifest::{RustupExpectedFile, RustupManifestIntegrityResolver};
 use crate::path::{
     ManifestIdentity, dist_cache_path, dist_upstream_path, identity_from_path, manifest_file_name,
-    manifest_path_for, normalize_proxy_path, normalize_version,
+    manifest_path_for, normalize_proxy_path,
 };
 use crate::registry::RustupArtifactRegistryService;
+use crate::version::normalize_version;
 
 /// rustup 仓库编码。
 pub const RUSTUP_REPOSITORY_CODE: &str = "rustup";
@@ -93,9 +94,6 @@ impl RustupProxyService {
                 .rewritten_manifest_response(&normalized, identity)
                 .await
                 .map_err(|error| describe_manifest_miss(error, identity, &normalized));
-        }
-        if crate::path::is_v1_manifest_path(&normalized) {
-            return self.v1_manifest_response(&normalized).await;
         }
         let cache_path = dist_cache_path(&normalized);
         let resolver = self.integrity_resolver();
@@ -303,58 +301,6 @@ impl RustupProxyService {
         })
     }
 
-    /// v1 清单（`channel-rust-stable` 这类无 `.toml` 后缀的历史清单）。
-    ///
-    /// v1 正文是每行一个包文件名的纯文本、不含下载地址，因此不做地址重写；
-    /// 但它同样是会随上游换代的清单，必须走 manifest 命名空间按 TTL 缓存，
-    /// 否则会被当成不可变制品永久缓存。
-    async fn v1_manifest_response(
-        &self,
-        request_path: &str,
-    ) -> Result<RustupProxyResponse, AppError> {
-        let checksum = request_path.to_ascii_lowercase().ends_with(".sha256");
-        let manifest_path = if checksum {
-            request_path
-                .strip_suffix(".sha256")
-                .or_else(|| request_path.strip_suffix(".SHA256"))
-                .unwrap_or(request_path)
-                .to_owned()
-        } else {
-            request_path.to_owned()
-        };
-        let cache_path = dist_cache_path(&manifest_path);
-        let endpoints = self.endpoints(ProxyEndpointKind::RustupDist).await?;
-        let upstream = dist_upstream_path(
-            self.upstream_root(ProxyEndpointKind::RustupDist),
-            &manifest_path,
-        );
-        let request = ProxyCacheRequest::new(
-            ProxyCacheNamespace::RustupManifest,
-            RUSTUP_REPOSITORY_CODE,
-            crate::path::DIST_CACHE_ROOT,
-            cache_path.as_str(),
-            Some(RUSTUP_MEDIA_TYPE),
-        )?
-        .with_upstream_path(upstream);
-        let result = self.fetcher.fetch_object(&request, &endpoints).await?;
-        let mut target = self.storage.resolve(&result.stored.relative_path)?;
-        let file_name = file_name_of(&cache_path);
-        if checksum {
-            target = ensure_checksum_async(target).await?;
-        }
-        Ok(RustupProxyResponse {
-            path: target,
-            file_name: if checksum {
-                format!("{file_name}.sha256")
-            } else {
-                file_name
-            },
-            content_type: RUSTUP_MEDIA_TYPE.to_owned(),
-            etag: None,
-            registered: false,
-        })
-    }
-
     async fn find_promoted_pointer(
         &self,
         identity: &ManifestIdentity,
@@ -545,14 +491,6 @@ pub fn version_manifest_path(version: &str) -> Result<String, AppError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn v1_manifest_path_is_not_treated_as_immutable_dist_file() {
-        // v1 清单没有 `.toml` 后缀，identity_from_path 不命中，
-        // 必须靠 is_v1_manifest_path 单独识别，否则会落到不可变缓存。
-        assert!(identity_from_path("dist/channel-rust-stable").is_none());
-        assert!(crate::path::is_v1_manifest_path("dist/channel-rust-stable"));
-    }
 
     #[test]
     fn file_name_uses_last_segment() {
