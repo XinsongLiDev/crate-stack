@@ -79,6 +79,11 @@ fi
 ./target/debug/rsp-server --config config/default.toml > "$DATA_DIR/server.log" 2>&1 &
 SERVER_PID=$!
 cleanup_server() {
+  CLEANUP_STATUS=$?
+  if [ "$CLEANUP_STATUS" != 0 ] && [ -f "$DATA_DIR/server.log" ]; then
+    echo '--- server.log ---' >&2
+    cat "$DATA_DIR/server.log" >&2
+  fi
   kill "$SERVER_PID" 2>/dev/null || true
   wait "$SERVER_PID" 2>/dev/null || true
   rm -rf "$DATA_DIR"
