@@ -27,8 +27,8 @@ use super::discovery::{self, UpstreamDiscovery};
 use super::endpoint::{EffectiveProxyEndpoint, endpoint_of, usable_endpoints};
 use super::model::{
     CreateProxyRepositoryRequest, ProxyEndpointKind, ProxyFields, ProxyProtocolSet,
-    ProxyProtocolType, ProxyRepositoryPageView, ProxyUpstreamDiscoveryView,
-    ProxyUpstreamPresetView, UpdateProxyRepositoryRequest,
+    ProxyProtocolType, ProxyUpstreamDiscoveryView, ProxyUpstreamPresetView,
+    UpdateProxyRepositoryRequest,
 };
 use super::preset::ProxyPresetRegistry;
 use super::probe::UpstreamProber;
@@ -84,7 +84,7 @@ impl ProxyService {
         &self,
         page: u64,
         size: u64,
-    ) -> Result<PageResult<ProxyRepositoryPageView>, AppError> {
+    ) -> Result<PageResult<ProxyRepositoryView>, AppError> {
         let page = normalize_page(page);
         let size = normalize_size(size);
         let paginator = proxy_repository::Entity::find()

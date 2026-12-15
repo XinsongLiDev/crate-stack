@@ -5,7 +5,7 @@
 use rsp_common::{AppError, ErrorCode};
 use serde::{Deserialize, Serialize};
 
-use crate::repository::model::{ProxyRepositoryView, normalize_optional};
+use crate::repository::model::normalize_optional;
 
 /// 代理协议类型，稳定 int code。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -623,9 +623,6 @@ pub struct ProxyTestView {
     /// 结果列表。
     pub endpoints: Vec<ProxyEndpointTestView>,
 }
-
-/// 代理仓库分页视图别名。
-pub type ProxyRepositoryPageView = ProxyRepositoryView;
 
 /// 规整可选字符串，供服务层复用。
 pub fn optional(raw: Option<&str>) -> Option<String> {
