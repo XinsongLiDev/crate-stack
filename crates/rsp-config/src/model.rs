@@ -399,7 +399,7 @@ impl DatabaseConfig {
         let mut parsed =
             Url::parse(url).map_err(|error| DatabaseUrlError::Parse(error.to_string()))?;
         let scheme = parsed.scheme().to_owned();
-        if !matches!(scheme.as_str(), "postgres" | "postgresql") {
+        if scheme != "postgres" {
             return Err(DatabaseUrlError::UnsupportedScheme(scheme));
         }
         if let Some(username) = username {

@@ -131,7 +131,7 @@ if [ "$BACKEND" = postgres ]; then
     echo "postgres 轮需要 VERIFY_PG_ADMIN_URL（建库/删库）与 VERIFY_PG_URL_BASE（应用连接串，不含数据库名）" >&2
     exit 2
   fi
-  case "$PG_URL_BASE" in postgres://*|postgresql://*) ;; *) echo "VERIFY_PG_URL_BASE 必须是 postgres:// 地址" >&2; exit 2 ;; esac
+  case "$PG_URL_BASE" in postgres://*) ;; *) echo "VERIFY_PG_URL_BASE 必须是 postgres:// 地址" >&2; exit 2 ;; esac
   PG_ROLE="$(python3 -c "import sys, urllib.parse as u; print(u.urlsplit(sys.argv[1]).username or '')" "$PG_URL_BASE")"
   if [ -n "$PG_ROLE" ] && ! [[ "$PG_ROLE" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]]; then
     echo "VERIFY_PG_URL_BASE 中的用户名不合法: $PG_ROLE" >&2; exit 2

@@ -1,7 +1,7 @@
 //! 数据库连接池与迁移执行。
 //!
 //! 支持 PostgreSQL 与 SQLite 两个后端，后端由 `database.url` 的 scheme 决定：
-//! `postgres://`、`postgresql://` 走 PostgreSQL，`sqlite:`、`sqlite://` 走 SQLite。
+//! `postgres://` 走 PostgreSQL，`sqlite:` 走 SQLite。
 //! 连接参数与方言差异见 `docs/architecture/database.md`。
 
 pub mod error;
@@ -40,7 +40,7 @@ impl Backend {
     /// 错误信息固定为 `database.url 的 scheme 不受支持`，见 `docs/architecture/database.md`。
     pub fn from_url(url: &str) -> Result<Self, DbErr> {
         let lowered = url.trim().to_ascii_lowercase();
-        if lowered.starts_with("postgres://") || lowered.starts_with("postgresql://") {
+        if lowered.starts_with("postgres://") {
             Ok(Self::Postgres)
         } else if lowered.starts_with("sqlite:") {
             Ok(Self::Sqlite)
@@ -239,10 +239,7 @@ mod tests {
             Backend::from_url("postgres://user:pw@127.0.0.1:5432/rsp").ok(),
             Some(Backend::Postgres)
         );
-        assert_eq!(
-            Backend::from_url("postgresql://user:pw@127.0.0.1:5432/rsp").ok(),
-            Some(Backend::Postgres)
-        );
+        assert!(Backend::from_url("postgresql://user:pw@127.0.0.1:5432/rsp").is_err());
         assert_eq!(
             Backend::from_url("sqlite://data/rsp.db").ok(),
             Some(Backend::Sqlite)

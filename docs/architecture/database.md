@@ -33,7 +33,7 @@ SQLite 通过 `bundled` 静态编译，构建与运行都不依赖系统 `libsql
 
 | URL 前缀 | 后端 | 示例 |
 | --- | --- | --- |
-| `postgres://`、`postgresql://` | PostgreSQL | `postgres://rust_rsp:rust_rsp@127.0.0.1:5432/rust_rsp` |
+| `postgres://` | PostgreSQL | `postgres://rust_rsp:rust_rsp@127.0.0.1:5432/rust_rsp` |
 | `sqlite:`、`sqlite://` | SQLite | `sqlite://data/rsp.db` |
 
 约束：
@@ -61,7 +61,7 @@ SQLite 通过 `bundled` 静态编译，构建与运行都不依赖系统 `libsql
 
 - 非空的外置值**覆盖** `url` 里内联的账号；空白字符串按未设置处理。
 - 两者都未设置时 `resolved_url()` 原样返回 `url`，不解析也不改写，因此 `sqlite:` 不受影响。
-- 外置账号只支持 `postgres` / `postgresql`：写在 `sqlite:` 上启动即失败，
+- 外置账号只支持 `postgres`：写在 `sqlite:` 上启动即失败，
   错误信息 `database.url 的 scheme \`sqlite\` 不支持 database.username / database.password，账号只能写在 url 里`。
 - `url` 无法解析为合法 URL 时启动即失败，错误信息 `database.url 无法解析为连接串: <原因>`。
 - `--print-config` 渲染时 `database.password` 一律替换为 `***`，与 `url` 内联口令的脱敏规则一致。
