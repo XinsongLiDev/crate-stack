@@ -16,8 +16,9 @@
 | 访问级别 `AccessLevel` | 角色行的 `level` 列 | 决定**页面入口**：前端路由 `meta.level` 与侧栏菜单裁剪 | `crates/rsp-common/src/auth.rs` |
 | 权限集合 `PermissionSet` | 角色行的 `permissions_json` 列 | 决定**接口是否放行**：后端中间件逐请求判定 | `crates/rsp-common/src/permission.rs` |
 
-级别只有页面意义——即使级别够高，只要角色没有对应权限，接口依然返回 `403`；
-反之自定义角色可以「级别低但有某个写权限」，前端仍会拦下它的入口，属于配置错误而非安全漏洞。
+级别有两个用处：前端页面入口，以及后端兜底闸门。即使级别够高，只要角色没有对应权限，
+接口依然返回 `403`；反过来，有权限但级别不足同样被拒——两个条件必须同时满足（第 7 节），
+因此「级别低但有某个写权限」的自定义角色既进不了页面、也调不动接口。
 
 为什么不用单一的四级访问级别：
 
@@ -25,9 +26,9 @@
 - 新增业务域必须回到中间件改路径表，业务与授权耦合在同一文件。
 - 账号只能写在配置文件里，改一个账号要重启进程。
 
-因此改成「权限优先、级别兜底」：登记了权限的路径只看权限集合（第 7 节），未登记的才回退四级级别。
-这个切换是渐进的——没登记的路径行为与旧版完全一致，登记一条就精确一条。
-级别保留下来专职页面入口，因为前端路由与菜单需要的是一个可比较的数量级，而不是 23 个布尔值。
+因此改成「级别闸门 + 权限集合」双条件：登记了权限的路径先要求级别至少达到该方法的基线
+（只读方法 `VIEWER`、写方法 `OPERATOR`），再要求权限集合包含对应权限；未登记的路径只看级别。
+级别同时保留页面入口职责，因为前端路由与菜单需要的是一个可比较的数量级，而不是 23 个布尔值。
 
 访问级别取值（稳定 int code，全序，数值越大权限越大，`allows` 用数值比较）：
 
@@ -187,14 +188,17 @@ Cookie：`{cookie_name}=v1.{expires_at}.{hex(role_code)}.{hex(username)}.{hex(hm
 `role` 是级别名称，`roleCode` 是角色编码，`permissions` 升序。匿名视图为
 `{authenticated: false, username: null, role: "ANONYMOUS", roleCode: "anonymous", level: 0, permissions: []}`。
 
-## 7. 放行规则：权限优先，级别兜底
+## 7. 放行规则：级别闸门 + 权限集合
 
 中间件在 `crates/rsp-api/src/auth.rs`，映射表在 `crates/rsp-api/src/permission.rs`：
 
 1. 未认证：`ALWAYS_PUBLIC_PATTERNS`（`/api/admin/session`）与 `ANONYMOUS_PATTERNS` 放行，其余 `401`。
-2. 已认证且 `required_permission(method, path)` 返回 `Some(p)`：
-   只看 `principal.permissions.contains(p)`，不含即 `403` + `ADMIN_FORBIDDEN`（消息「当前账号权限不足」），级别不参与。
-3. 未登记权限的路径：`required_level(method, path)` 求出最低级别，`principal.level.allows(required)` 为假则 `403`。
+2. 已认证：先按 `required_level(method, path)` 求最低级别（只读方法 `VIEWER`、写方法 `OPERATOR`，
+   命中 `SUPER_ADMIN_PATTERNS` 则是 `SUPER_ADMIN`），`principal.level().allows(required)` 为假即 `403` + `ADMIN_FORBIDDEN`。
+3. 级别通过后，若 `required_permission(method, path)` 返回 `Some(p)`，而权限集合不含 `p`，同样 `403` +
+   `ADMIN_FORBIDDEN`（消息「当前账号权限不足」）。两个条件都满足才放行，因此超级用户级别的账号
+   也必须真正持有该权限，级别不能绕过权限判定。
+4. 未登记权限的路径只看第 2 步的级别。
 
 匿名前缀之外，「路径 → 权限」映射覆盖全部业务前缀；返回 `None` 的只有匿名段与
 `/api/cargo/**` 协议路径（后者由 Cargo 自身的发布 token 机制保护）：
@@ -215,14 +219,17 @@ Cookie：`{cookie_name}=v1.{expires_at}.{hex(role_code)}.{hex(username)}.{hex(hm
 | `/api/chunk-uploads` | 511 | 511 |
 | `/api/dashboard`、`/api/system` | 411 | 411 |
 
-「只读方法」是 `GET` / `HEAD` / `OPTIONS`。级别兜底时先判 `SUPER_ADMIN_PATTERNS`，
-再判 `ANONYMOUS_PATTERNS`，剩余路径 `GET` 等要求 `VIEWER`、其余要求 `OPERATOR`。
+「只读方法」是 `GET` / `HEAD` / `OPTIONS`。求级别时先判 `SUPER_ADMIN_PATTERNS` 与 `SUPER_ADMIN_CARGO_PATTERNS`，
+再判 `ANONYMOUS_PATTERNS` 与 Web 静态资源，剩余路径 `GET` 等要求 `VIEWER`、其余要求 `OPERATOR`。
+`SUPER_ADMIN_PATTERNS` 只保留 `USER_*` / `ROLE_*` 覆盖的账号与角色管理路径（两者都不在 `OPERATOR_SCOPE` 内）；
+仓库、代理源、导入导出、分片上传与 Webhook 属运维范围，由权限集合判定，`operator` 与持有对应写权限的
+自定义角色都能操作。
 
 | 模式集合 | 路径 |
 | --- | --- |
 | `ALWAYS_PUBLIC_PATTERNS` | `/api/admin/session` |
 | `ANONYMOUS_PATTERNS` | `/api/health`、`/api/cargo/**`、`/api/rustup/dist/**`、`/api/rustup/update/**`、`/api/rustup/snapshots/**` |
-| `SUPER_ADMIN_PATTERNS` | `/api/admin/**`、`/api/repositories/**`、`/api/proxy-repositories/**`、`/api/cargo-repositories/**`、`/api/rustup-repositories/**`、`/api/chunk-uploads/**`、`/api/webhooks/**` |
+| `SUPER_ADMIN_PATTERNS` | `/api/admin/users/**`、`/api/admin/roles/**` |
 | `SUPER_ADMIN_CARGO_PATTERNS` | `/api/cargo/*/versions`、`/api/cargo/*/indexes/rebuild` |
 
 ## 8. 新增接口时怎么登记权限

@@ -297,7 +297,11 @@ Cargo 客户端看到的 `{version}` 只是协议侧占位名）。
 
 包文件校验（`verify_package_file`）在 `spawn_blocking` 中执行，逐项比对磁盘文件大小与 SHA-256（摘要比较忽略大小写）。
 
-客户端 manifest 生成：提升后的指针可被 dist 通道直接使用——`crates/rsp-rustup/src/proxy.rs` 在 `channel-rust-{channel}.toml` 与 `.sha256` 请求上命中 `status = 4` 的指针时，把快照 manifest 的 `url` / `xz_url` / `zst_url` 重写为 `{distServer}/dist/{cachePath}`，落到同目录 `client-manifests/channel-rust-{channel}.toml`；精确版本走 `version_manifest`，按 `version_key` 优先、再按 `version` 匹配快照。
+客户端 manifest 生成：提升后的指针可被 dist 通道直接使用——`crates/rsp-rustup/src/proxy.rs` 在 `channel-rust-{channel}.toml` 与 `.sha256` 请求上命中 `status = 4` 的指针时，把快照 manifest 的 `url` / `xz_url` / `zst_url` 重写为 `{distServer}/dist/{cachePath}`，落到同目录 `client-manifests/channel-rust-{channel}.toml`；精确版本走 `version_manifest`，按 `version_key` 优先、再按 `version` 匹配快照。重写实现在 `crates/rsp-rustup/src/client_manifest.rs`，规则为：
+
+  - 逐行解析 `key = "value"`，`key` 取 `url` / `xz_url` / `zst_url` 三者之一（键前可带缩进、值可用单引号或双引号、行尾可带注释），只替换引号内的地址，缩进、分隔符、引号与行尾注释逐字节保留；非这三个键（例如 `hash`）与未加引号的值不改写。
+  - 地址（`http`/`https`）的 `path` 必须含 `dist` 路径段才重写——以 `/dist/` 开头（`https://static.rust-lang.org/dist/...`）或中间含 `/dist/` 段（`<镜像前缀>/dist/...`）；`/distribution/`、`/dist`、`/distfile.tar.zst`、`/release-stable.toml` 等一律原样保留。
+  - 命中后改写为 `{distServer}/dist/{cachePath}`，`cachePath` 为去掉该 `dist` 段之后的相对路径。
 
 错误码：
 
@@ -433,11 +437,12 @@ Cargo 客户端看到的 `{version}` 只是协议侧占位名）。
 
 ### 同步任务实现约定
 
-- **创建** `POST /api/rustup/sync-tasks`：先经 `EnvironmentService::require_online_rustup_allowed` 校验（失败 `DEPLOYMENT_ONLINE_RUSTUP_DISABLED`，400）。请求体 `{channel, target, version, mode, includeRustup, hostTriples, targetTriples, components, proxySelectionMode, proxyRepositoryIds}`；版本取 `version` 与 `channel` 中第一个非空值（都空则 `RUSTUP_VERSION_INVALID`，400）。平台过滤以 `targetTriples`（可多值）为准，仅当它为空时才回退使用单值 `target`；两者都空表示不限平台。`POST /api/jobs/rustup-sync` 复用同一请求体与同一套归一逻辑。`mode` 缺省 `1`（METADATA），`proxySelectionMode` 缺省 `1`（AUTO）。创建时写入 `job`（`type = 1` RUSTUP_SYNC，标题 `rustup 同步 {version}`）、任务行（`status = 1`、`phase = 1`、计数全 0）与代理快照，随后在后台启动编排。
+- **创建** `POST /api/rustup/sync-tasks`：先经 `EnvironmentService::require_online_rustup_allowed` 校验（失败 `DEPLOYMENT_ONLINE_RUSTUP_DISABLED`，400）。请求体 `{channel, target, version, mode, includeRustup, hostTriples, targetTriples, components, proxySelectionMode, proxyRepositoryIds}`；版本取 `version` 与 `channel` 中第一个非空值（都空则 `RUSTUP_VERSION_INVALID`，400）。版本口径唯一实现在 `crates/rsp-rustup/src/version.rs`：只接受滚动 channel（`stable`、`beta`、`nightly`）、日期化 channel（`stable-2024-01-01`）与精确版本（`1.99.0`、`1.99.0-nightly`，必须落在 `MAJOR.MINOR.PATCH` 形态）三类，允许字符集为 `[0-9A-Za-z._+-]`，大小写不敏感并统一小写化；manifest 正文里的 `pkg.rust.version`（形如 `1.99.0-nightly (abcdef 2024-06-13)`）也由同一模块的 `extract_version` 提取，不再各自维护正则。平台过滤以 `targetTriples`（可多值）为准，仅当它为空时才回退使用单值 `target`；两者都空表示不限平台。`POST /api/jobs/rustup-sync` 复用同一请求体与同一套归一逻辑。`mode` 缺省 `1`（METADATA），`proxySelectionMode` 缺省 `1`（AUTO）。创建时写入 `job`（`type = 1` RUSTUP_SYNC，标题 `rustup 同步 {version}`）、任务行（`status = 1`、`phase = 1`、计数全 0）与代理快照，随后在后台启动编排。
 - **代理快照**：AUTO 取 `rustup` 仓库的 `RUSTUP_DIST` 有效端点（`priority = binding_priority`）；INCLUDE 按 `proxyRepositoryIds` 顺序去重，优先级从 `10` 起每项 `+10`，代理不存在或未启用返回 `RUSTUP_SYNC_PROXY_INVALID`（400），列表为空返回 `RUSTUP_SYNC_PROXY_REQUIRED`（400），最终无可用代理返回 `RUSTUP_SYNC_PROXY_MISSING`（400）。
 - **代理顺序即时生效**：`ProxyService::effective_endpoints` 每次调用都直接查 `repository_proxy_binding`（`enabled = true`，按 `priority ASC, id ASC`），**没有进程级缓存**，因此在「仓库配置」里拖动调整成员顺序后，下一个新建任务（以及 `metadata-check` 预检）立即按新顺序拉取。已创建的任务把顺序快照进 `rustup_sync_task_proxy`，改序不会回溯修改运行中或历史任务。
 - **重试语义**：每个代理内部按 `retryCount`（默认 `3`）重试，即单个代理最多尝试 `retryCount + 1 = 4` 次；跨代理轮询由文件下载循环顺序遍历 `rustup_sync_task_proxy` 完成，前一个代理全部尝试失败后才切换到下一个。
 - **编排阶段**：`METADATA(1) → PLANNING(2) → DOWNLOADING(3) → COMPLETED(5)`。METADATA 阶段按任务代理快照拉取 `channel-rust-*.toml`，写入快照、包文件与目标矩阵；`mode = 1` 时该阶段结束即置 `SUCCESS(6)`。
+- **快照合并语义**（`crates/rsp-rustup/src/snapshot_sync.rs`）：包文件按 `upstream_url`、目标矩阵按 `(host_triple, target_triple, component_name)` 各建一次哈希索引做 O(n + m) 合并——manifest 内重复条目按**首次出现**保留（`Vec` + `HashSet` 保序去重，写入顺序与 manifest 顺序一致），未出现在本次 manifest 中且原本 `available = true` 的既有行标记为下线（`available = false`），已下线行不重复下线；矩阵条目内容（`available` 与 `component_kind`）未变时不产生 UPDATE。新增行按 `SNAPSHOT_ROW_CHUNK`（`500`）分块 `insert_many`，下线行同样合并成一条 `UPDATE`。快照行本身并发插入撞唯一索引时，冲突判定走 `rsp_infra::db::error::is_unique_violation`（判 SQLSTATE `23505`），命中后按 `version_key` 回查既有快照行并改写，不再比对错误文案里的 `duplicate key`。
 - **update-root 预缓存**（`includeRustup = true` 时执行，位于 METADATA 阶段写库之后）：先解析 `update` 端点（取 `rustup` 仓库的 `RUSTUP_UPDATE` 有效端点，若任务已选定 dist 代理快照则按 `proxyRepositoryId` 交集过滤并保持端点原序，交集为空返回 `RUSTUP_UPDATE_PROXY_MISSING`，400），再拉取 `release-stable.toml` 并解析 `version`（缺失或非法字符集返回 `RUSTUP_UPDATE_RELEASE_INVALID`，502）。随后落盘 `rustup/update-cache/release-stable.toml`，并按平台集合预缓存四个文件。平台集合由 `crates/rsp-rustup/src/platform.rs` 的 `merge_rustup_init_triples` 计算：`hostTriples` 非空时**原样采用**（只做去空白、小写与去重保序，不再用白名单过滤，非法返回 `RUSTUP_HOST_TRIPLE_INVALID`，400），上游没有该平台时按 404 跳过并告警；`hostTriples` 为空表示不限平台，此时取内置白名单 `RUSTUP_INIT_TRIPLES`（41 个平台，与 `platforms[].rustupInit` 同源）与**本次 dist manifest 中出现的全部平台**的并集，官网新增平台无需改代码即可被覆盖。预缓存的文件为：`archive/{version}/{triple}/rustup-init`（Windows triple 为 `rustup-init.exe`）与其 `.sha256`、`dist/{triple}/rustup-init` 与其 `.sha256`。这些文件同时写代理缓存元数据并登记 artifact（`kind = 2`、`source = 3`），否则会被孤儿回收；上游拉取失败包成 `RUSTUP_UPDATE_SYNC_FAILED`（500），单文件登记失败只记告警、不中断同步。单个平台返回 `PROXY_UPSTREAM_NOT_FOUND`（上游未提供该平台的 `rustup-init`）时**跳过该平台并记告警**，不中断整个同步；其余上游错误仍然失败。
 - **文件筛选**：`mode = 3`（FULL）选取快照内全部 `available = true` 的包文件；`mode = 2`（SELECTED）按 `hostTriples`、`targetTriples`、`components` 过滤（`hostTriples` 与 `targetTriples` 取并集，命中任一即保留；`components` 同时匹配 `-preview` 后缀），三者全空返回 `RUSTUP_SELECTED_FILTER_REQUIRED`（400），过滤后为空返回 `RUSTUP_SYNC_FILES_EMPTY`（400）。Web 端的「目标平台」选择器只有一份选择，提交时同时写入 `hostTriples` 与 `targetTriples`，因此两个字段内容一致。
 - **下载**：每个文件任务按代理优先级遍历上游，落盘 `rustup/dist-cache/{cachePath}`，临时文件 `tmp/rustup-download/{taskId}/{fileTaskId}.part`；支持 `Range` 续传（校验 `Content-Range`，无效返回 `RUSTUP_SYNC_INVALID_CONTENT_RANGE`，502）、按 `expectedSizeBytes` 与 `expectedSha256` 校验（`RUSTUP_SYNC_FILE_SIZE_MISMATCH`、`RUSTUP_SYNC_FILE_SHA256_MISMATCH`，502），校验通过后原子重命名并回写包文件状态。本地缓存已存在且大小与摘要一致时直接置 `SKIPPED(7)`。并发上限取 `[rustup_download] max_concurrent_downloads`（默认 48，非正值回退 4）。
@@ -451,7 +456,7 @@ Cargo 客户端看到的 `{version}` 只是协议侧占位名）。
 
 错误码：
 
-- `RUSTUP_VERSION_INVALID`（400）：版本为空或含非法字符
+- `RUSTUP_VERSION_INVALID`（400）：版本为空、字符集不在 `[0-9A-Za-z._+-]` 内，或形态不属于滚动 channel / 日期化 channel / 精确版本（规则唯一实现在 `crates/rsp-rustup/src/version.rs`）
 - `RUSTUP_SYNC_TASK_NOT_FOUND`（404）：任务不存在
 - `RUSTUP_SYNC_TASK_TERMINAL`（409）/ `RUSTUP_SYNC_TASK_DONE`（409）/ `RUSTUP_SYNC_TASK_NOT_RESUMABLE`（409）/ `RUSTUP_SYNC_TASK_NOT_RETRYABLE`（409）/ `RUSTUP_SYNC_TASK_NOT_DELETABLE`（409）
 - `RUSTUP_SYNC_PROXY_REQUIRED`（400）/ `RUSTUP_SYNC_PROXY_INVALID`（400）/ `RUSTUP_SYNC_PROXY_MISSING`（400）/ `RUSTUP_SELECTED_FILTER_REQUIRED`（400）/ `RUSTUP_SYNC_FILES_EMPTY`（400）
@@ -465,13 +470,13 @@ Cargo 客户端看到的 `{version}` 只是协议侧占位名）。
 
 响应 `RustupMetadataCheckView`：`requestedVersion, manifestPath, proxySelectionMode, anySuccess, items, serverTime`。`items` 每项为 `RustupMetadataCheckItemView`：`proxyRepositoryId, proxyCode, upstreamRoot, manifestUrl, success, statusCode, elapsedMillis, version, releaseDate, fileCount, matrixEntryCount, message`。
 
-- 单个代理失败不影响其余代理，`success = false` 并填 `statusCode`（HTTP 状态码，`404` 单独还原）与 `message`（`{稳定错误码}: {文案}`）。
+- 单个代理失败不影响其余代理，`success = false` 并填 `statusCode`（上游 HTTP 状态码，类型为无符号整数，直接取自 `reqwest::StatusCode::as_u16()`，未拿到响应时为 `null`）与 `message`（`{稳定错误码}: {文案}`）。预检不复用 `ProxyFetcher`（它把非 2xx 统一折成文案），而是自己构造 `reqwest::Client` 读取结构化状态码：`404` 映射 `PROXY_UPSTREAM_NOT_FOUND`，其余非 2xx 映射 `PROXY_UPSTREAM_ERROR`；连接失败、超时等拿不到响应的情况 `statusCode = null`，错误码与文案仍按同样格式返回。
 - `anySuccess` 表示是否至少有一个代理可用；全部失败时仍返回 200，由调用方决定是否继续。
 - 需要在线 rustup 能力（`DEPLOYMENT_ONLINE_RUSTUP_DISABLED`，400），与创建任务一致。
 
 错误码：
 
-- `RUSTUP_VERSION_INVALID`（400）：版本为空或含非法字符
+- `RUSTUP_VERSION_INVALID`（400）：版本为空、字符集不在 `[0-9A-Za-z._+-]` 内，或形态不属于滚动 channel / 日期化 channel / 精确版本（规则唯一实现在 `crates/rsp-rustup/src/version.rs`）
 - `RUSTUP_SYNC_PROXY_REQUIRED`（400）/ `RUSTUP_SYNC_PROXY_INVALID`（400）/ `RUSTUP_SYNC_PROXY_MISSING`（400）
 - `DEPLOYMENT_ONLINE_RUSTUP_DISABLED`（400）：部署模式禁止在线 rustup
 
@@ -499,7 +504,7 @@ Cargo 客户端看到的 `{version}` 只是协议侧占位名）。
 
 - 传 `entryIds` 时按 ID 精确删除（同样限定 rustup 三个命名空间），单次上限 500 条。
 - 不传 `entryIds` 时要求 `proxyRepositoryId`、`namespace`、`before` 至少一个，否则 `VALIDATION_FAILED`（400）；`before` 按 `fetched_at` 过滤；命中超过 500 条返回 `VALIDATION_FAILED`（400）并提示缩小范围。
-- `dryRun = true` 只返回命中数，不删除任何文件。
+- `dryRun = true` 不删除任何文件，但返回**真实计划统计**：按扫描结果逐条套用下面的安全判据，`matchedEntries` 为命中总数、`deletedEntries` 为将删除条数、`retainedEntries` 为将保留条数、`bytesFreed` 为将释放的字节数；`deletedEntries` 在 `dryRun` 下不代表已删除。判定逻辑由 `crates/rsp-rustup/src/cache_service.rs` 的 `classify_trim_entries` 统一提供，`dryRun` 与真删走同一份判据，因此计划值与实际执行值一致。
 - 删除复用 `ProxyCacheCleanupService::trim_entries` 的安全判据：正在下载的路径（`active_paths`）、rustup 引导目录 `rustup/update-cache/dist`、仍被快照引用的文件都不删，只计入 `retainedEntries`。
 
 响应 `TrimRustupCacheView`：`{matchedEntries, deletedEntries, retainedEntries, bytesFreed, dryRun}`。
@@ -583,23 +588,27 @@ Web 管理端的构建产物在**编译期**打进 `rsp-server`（`crates/rsp-ap
 
 路径元数据与 axum 路由**同源声明**：各路由模块在自己的 `routes()` 里用
 `DocumentedRoutes::documented(path, methods, operations)` 一次写出「路径 + 方法 + handler + 文档」，
-不存在第二份路径清单。组件 schema 由各域 DTO 上的 `#[derive(ToSchema)]` 派生，代码是文档的唯一事实来源。
+不存在第二份路径清单。组件 schema 分两类来源（见下文「组件 schema」），代码是文档的唯一事实来源。
 
 | 位置 | 职责 |
 | --- | --- |
 | `crates/rsp-api/src/openapi/documented.rs` | `DocumentedRoutes` 构建器：累积 axum 路由与 `(路径, 操作)` 条目，并提供 `paths_from` |
 | `crates/rsp-api/src/routes/*.rs` | 23 个路由模块的 `routes()` 同时声明路由与操作描述（共 123 条路径、153 个操作，含 `/api/health`） |
 | `crates/rsp-api/src/openapi/document.rs` | `document(paths)`：装配 `Info`、`Server`、`Tags`、两个安全方案与传入的路径 |
-| `crates/rsp-api/src/openapi/schema/mod.rs` | 组件注册：`components()` 对 64 个对外视图调用 `register::<T>()`（内部 `schema_from::<T>()` + `T::schemas()` 递归收集嵌套类型） |
+| `crates/rsp-api/src/openapi/schema/mod.rs` | 组件注册：`components()` 对手写视图调用 `builder.schema(名称, 构造器)`，对派生视图调用 `register::<T>()`（内部 `schema_from::<T>()` + `T::schemas()` 递归收集嵌套类型） |
+| `crates/rsp-api/src/openapi/schema/platform.rs` | `rsp-platform` 的 21 个领域视图的手写构造器：字段名、类型、必填项与描述在此维护 |
 | `crates/rsp-api/src/openapi/support.rs` | 统一构造函数：`op`、`ok`、`ok_page_of`、`page_of`、`job_view_with_result`、`cargo_only`、`path_param`、`json_body` 等 |
 | `crates/rsp-api/src/openapi/routes.rs` | `GET /api/openapi.json` 与 Swagger UI 静态资源 |
 
-组件 schema 一律 derive，不再手抄字段清单：`crates/rsp-api`、`rsp-common`、`rsp-infra`、
-`rsp-platform`、`rsp-cargo`、`rsp-rustup` 均依赖 `utoipa`（启用 `macros` 与 `chrono` feature），
-被文档引用的 DTO 在结构体上标 `#[derive(ToSchema)]`。
+依赖 `utoipa`（启用 `macros` 与 `chrono` feature）的是 `rsp-common`、`rsp-infra`、`rsp-cargo`、
+`rsp-rustup` 与 `crates/rsp-api`：这些 crate 的对外视图在结构体上标 `#[derive(ToSchema)]`，改字段即改文档。
+`rsp-platform` **不依赖 `utoipa`**：领域层不承载接口协议，它的 21 个视图
+（`JobView`、`RepositoryView`、`ProxyRepositoryView`、`AdminRoleView`、`ArtifactView`、
+`StorageUsageView`、`WebhookDeliveryView` 等）由 `openapi/schema/platform.rs` 手写构造器维护，
+字段必须与该 crate 中同名结构体的 `serde` 输出逐一对应。
 
-因此改动 DTO 字段即改动文档，二者不会再漂移；对应的代价是新增对外视图必须补派生，
-否则集成测试的 `$ref` 可解析性断言会失败。取舍与替代方案见
+因此新增视图要么派生（api / cargo / rustup / infra 侧），要么在 `platform.rs` 补构造器并注册；
+两条路径都必须让集成测试的 `$ref` 可解析性与可达性断言通过。取舍与替代方案见
 [ADR 0008](../decisions/0008-task-openapi-and-test-scope.md)。
 
 文档对象在 `build_routes` 装配路由时由 `paths_from(entries)` 一次性构建，并以 `Arc` 随
@@ -647,13 +656,21 @@ Cargo 协议的二进制下载端点仍用 `only(file(...))`，它们不返回 J
 
 ### 组件 schema
 
-组件共 **87 个**，全部来自 DTO 派生，命名即 Rust 类型名（如 `RustupSyncTaskView`）：
+组件共 **87 个**，命名即 Rust 类型名（如 `RustupSyncTaskView`）。来源分两类：
 
-- **64 个对外视图**：在 `schema/mod.rs` 的 `components()` 里显式注册，覆盖错误体、任务结果外壳、
-  仓库与代理、制品、Cargo 版本、rustup 快照/同步/导出/缓存、系统指标与 Webhook。
-- **23 个嵌套结构**：被上述视图以字段形式引用（如 `CargoErrorDetail`、`CargoImportCompletenessReport`、
-  `RustupMatrixEntryView`、`HostInfo`、`StorageUsageEntry`、`LogFileEntry`），由 `T::schemas()`
-  递归收集后按名称去重注册，不需要单独登记。
+- **派生视图**（`rsp-common`、`rsp-infra`、`rsp-cargo`、`rsp-rustup`、`crates/rsp-api`）：结构体标 `#[derive(ToSchema)]`，
+  按名称去重后注册；嵌套结构（如 `CargoErrorDetail`、`CargoImportCompletenessReport`、
+  `RustupMatrixEntryView`、`HostInfo`、`LogFileEntry`）由 `T::schemas()` 递归收集，不需要单独登记。
+- **手写视图**（`rsp-platform` 的 21 个领域组件）：由 `openapi/schema/platform.rs` 的构造器描述，
+  覆盖任务（`JobView`）、仓库与代理（`RepositoryView`、`ProxyRepositoryView`、`ProxyBindingView`…）、
+  Admin（`AdminSessionView`、`AdminRoleView`、`AdminUserView`）、制品（`ArtifactView`）、
+  仪表盘与网络环境（`DashboardView`、`NetworkEnvironmentView`）、存储用量（`StorageUsageView` 及其
+  `StorageFilesystemView`、`StorageUsageEntry`）、Webhook（`WebhookEndpointView`、`WebhookDeliveryView`）。
+  这 21 个组件（含 `StorageFilesystemView`、`StorageUsageEntry`、`ProxyUpstreamEndpointView` 三个嵌套结构）
+  无法被 `T::schemas()` 收集，必须在 `components()` 里用 `builder.schema(名称, 构造器)` **显式注册**。
+
+两类来源合计覆盖错误体、任务结果外壳、仓库与代理、制品、Admin、Cargo 版本、
+rustup 快照/同步/导出/缓存、系统指标、存储用量与 Webhook。
 
 需要内联展开的字段用 `#[schema(inline)]` 标记：泛型外壳 `PageResult<T>` 只能内联
 （否则会生成 `PageResult_RustupSyncTaskFileView` 这类带类型参数的组件名），
@@ -661,7 +678,7 @@ Cargo 协议的二进制下载端点仍用 `only(file(...))`，它们不返回 J
 `items` 的元素类型，保留统一的 `{items, page, size, total, hasNext}` 形状。
 
 内部中间结构（如 `CargoRepositoryExportBundleResult`）不派生 `ToSchema`，也不注册为组件，
-避免出现无人引用的孤儿 schema。
+避免出现无人引用的孤儿 schema；`rsp-platform` 的领域结构体更不派生（该 crate 不依赖 `utoipa`）。
 
 引用不存在的 schema 会让 Swagger UI 显示断链。集成测试 `openapi_references_are_resolvable`
 递归扫描全部 `$ref`，任何未注册的组件名都会让测试失败——新增引用前必须先注册 schema。
@@ -701,10 +718,16 @@ Cargo 协议的二进制下载端点仍用 `only(file(...))`，它们不返回 J
 1. 在 `crates/rsp-api/src/routes/` 实现 handler。
 2. 在该模块 `routes()` 里用 `.documented(path, methods, vec![op(...)])` 同时注册路由与文档，
    路径字符串只写一次；带 `{snake_case}` 参数与 `{*path}` 通配符的路由照 axum 语法书写即可。
-3. 若响应引用了新的视图类型，先在该 DTO 上加 `#[derive(ToSchema)]`（嵌套类型同样派生即可，
-   会被 `T::schemas()` 递归收集），再在 `openapi/schema/mod.rs` 的 `components()` 里用
-   `register::<T>(builder, &mut nested)` 注册；分页响应用 `ok_page_of(item)` 声明元素类型，
-   任务查询用 `job_view_with_result(Some("<结果 schema>"))`。
+3. 若响应引用了新的视图类型，按来源二选一：
+   - `rsp-common` / `rsp-infra` / `rsp-cargo` / `rsp-rustup` / `rsp-api` 的结构体：加 `#[derive(ToSchema)]`（嵌套类型同样派生，
+     会被 `T::schemas()` 递归收集），再在 `openapi/schema/mod.rs` 的 `components()` 里用
+     `register::<T>(builder, &mut nested)` 注册。
+   - `rsp-platform` 的结构体：**不要**引入 `utoipa`（领域层不承载接口协议），在
+     `openapi/schema/platform.rs` 补一个构造器，并在 `components()` 里用
+     `builder.schema("名称", platform::xxx_view())` 注册；手写 schema 的字段名、可选性、`required`
+     必须与该结构体的 `serde` 输出逐一对齐。
+
+   分页响应用 `ok_page_of(item)` 声明元素类型，任务查询用 `job_view_with_result(Some("<结果 schema>"))`。
 4. 运行 `cargo test -p rsp-api --offline --test openapi` 与
    `cargo clippy -p rsp-api --all-targets --offline -- -D warnings`。
 5. 有非显然实现约定时，在本文档对应域的小节补一段说明（端点表格不再维护）。
@@ -734,7 +757,7 @@ Cargo 协议的二进制下载端点仍用 `only(file(...))`，它们不返回 J
 - 事件只在业务成功后被写入 `webhook_delivery`：`PUT /api/cargo/{registry}/api/v1/crates/new` 成功发布、`yank`/`unyank`、owner 增删各产生一条记录；发布失败、认证失败、许可证被拒等失败路径不产生事件。
 - 入队按订阅的 `events` 数组过滤，只对 `enabled = true` 的订阅写记录；启用订阅列表在进程内缓存（`WebhookSubscriptionCache`），订阅新增、修改、删除时立即失效，另设 30 秒兜底 TTL 覆盖多实例下其他实例的变更，命中缓存后不再全表查询。单条记录 `payload_json` 上限 65536 字节，超出则该事件构造失败并记 `warn`，不影响业务请求返回。
 - 命中缓存的多个订阅一次性 `insert_many` 批量写入 `webhook_delivery`，不再逐条往返；批量写入失败只记 `warn` 并放弃该次入队，业务响应不受影响。启用订阅超过 500 条时按 `id` 升序截断，超出部分不接收事件并记 `warn`。
-- 投递循环每 `[webhook] dispatch_delay_ms` 扫描一次，取 `status = PENDING` 且 `next_retry_at <= now` 的记录，单轮至多 32 条；成功置 `SUCCEEDED`，非 2xx 或请求异常按 `max_attempts` 决定回到 `PENDING` 还是置 `FAILED`。
+- 投递循环每 `[webhook] dispatch_delay_ms` 扫描一次，单轮至多抢占 32 条：以一条原子 `UPDATE ... RETURNING` 把 `status = PENDING` 且 `next_retry_at <= now`，或 `status = DELIVERING` 且租约为空或 `lease_expires_at < now` 的记录置为 `DELIVERING` 并写入租约 `lease_expires_at = now + timeout_ms + 30000ms`（PostgreSQL 子查询带 `FOR UPDATE SKIP LOCKED`，SQLite 用 `UPDATE ... WHERE id IN (SELECT ... LIMIT n)`）；同一轮内并发投递，并发上限 8，订阅端点一次 `is_in` 批量预取，不再逐条查表。单个请求结束用 `WHERE id = ? AND status = DELIVERING` 的条件更新落地，租约已失效的更新不生效并记 `warn`：成功置 `SUCCEEDED`；非 2xx 或请求异常时 `attempts + 1 >= max_attempts` 置 `FAILED`，否则回到 `PENDING` 且 `next_retry_at = now + min(retry_backoff_ms × 2^(attempts-1), 86400000)` 毫秒（指数退避，上限 24 小时）。
 - 每次投递的请求头：`Content-Type: application/json`、`X-RSP-Event`（协议名，如 `crate.published`）、`X-RSP-Delivery`（记录 id）、`X-RSP-Timestamp`（Unix 秒）、`X-RSP-Signature: sha256=<hex>`，签名为 `HMAC-SHA256(secret, timestamp + "." + body)`，与 kellnr / GitHub 风格一致，接收端应按同样方式重算并做常量时间比较。
 - 订阅被删除时对应投递记录一并作废；订阅被停用时记录保留但置 `FAILED`，恢复启用后新事件才会重新入队。
 - `[webhook] enabled = false` 只关闭投递循环，管理端接口与事件入队照常工作。

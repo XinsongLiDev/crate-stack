@@ -48,7 +48,7 @@ Web 管理端的构建产物在编译期内嵌进同一个二进制（见 [packa
 **不影响本地扫描导入**——本地扫描读的是本机落盘文件，不经过网络。完整离线链路：
 
 1. 启动：`cargo run -p rsp-server`（默认 `database.url = sqlite://data/rsp.db`，首次启动自动建库并跑
-   `migrations/sqlite/` 下 5 份迁移，不需要预置任何数据库组件）。
+   `migrations/sqlite/` 下 7 份迁移，不需要预置任何数据库组件）。
 2. 投料：把 `.crate` 放进 `{storage.root}/import-inbox/cargo-crates/`，rustup 文件放进
    `rustup-files/`，离线包放进 `cargo-bundles/` 或 `rustup-snapshots/`。
 3. 导入：`POST /api/local-scans/import-inbox`，body `{"dryRun": false}`（缺省是预检，不会真的导入）；
@@ -164,15 +164,16 @@ curl -s -b /tmp/rsp.cookie http://rsp.example.com/api/system/metrics \
 
 磁盘剩余空间低于 `export_capacity.min_free_bytes` 时，导出任务必须拒绝创建并返回明确错误码。
 
-代理下载并发由 `proxy.concurrency` 控制：`cargo` / `rustup` 两个通道各自限额，缺省继承 `max`（默认 128）；单个代理仓库还受端点 `maxConcurrentDownloads` 约束。等待名额被取消时返回 `PROXY_FETCH_INTERRUPTED`。
+代理下载并发由 `proxy.concurrency` 控制：`cargo` / `rustup` 两个通道各自限额，缺省继承 `max`（默认 128）；单个代理仓库还受端点 `maxConcurrentDownloads` 约束。取名额的顺序固定为**先全局能力信号量、后单代理名额**，等待全局名额时不会占用任何单代理配额；等待名额被取消时已取得的许可随 future 释放，并返回 `PROXY_FETCH_INTERRUPTED`。限流器是进程级单例，多实例部署时每个实例各有一份配额。
 
 ## rustup 拉取预检与缓存裁剪
 
-- 拉取前预检：`POST /api/rustup/metadata-check`，请求体 `{"channel": "stable", "proxySelectionMode": 1}` 或 `{"version": "1.79.0", "proxySelectionMode": 2, "proxyRepositoryIds": [3, 7]}`。服务端对每个候选代理拉取一次 `channel-rust-<channel>.toml`（或指定版本 manifest）并解析，逐条返回 `success`、`statusCode`、`elapsedMillis`、`version`、`fileCount`、`matrixEntryCount`、`message`；任一代理成功即 `anySuccess = true`，单个代理失败不中断其余探测。预检只读上游、不落快照，可反复执行。
+- 拉取前预检：`POST /api/rustup/metadata-check`，请求体 `{"channel": "stable", "proxySelectionMode": 1}` 或 `{"version": "1.79.0", "proxySelectionMode": 2, "proxyRepositoryIds": [3, 7]}`。服务端对每个候选代理拉取一次 `channel-rust-<channel>.toml`（或指定版本 manifest）并解析，逐条返回 `success`、`statusCode`、`elapsedMillis`、`version`、`fileCount`、`matrixEntryCount`、`message`；`statusCode` 是上游 HTTP 状态码（无符号整数，直接来自 `reqwest::StatusCode::as_u16()`，拿不到响应时为 `null`），排障时按它区分 404（上游无该版本）、403（凭据/限流）与 5xx（上游故障）。任一代理成功即 `anySuccess = true`，单个代理失败不中断其余探测。预检只读上游、不落快照，可反复执行。
 - 代理顺序即时生效：`ProxyService::effective_endpoints` 每次按 `priority ASC, id ASC` 查库且无进程级缓存，前端在「仓库与成员」调整成员顺序后，下一个新建任务与下一次预检立即按新顺序拉取；已建任务在创建时把顺序快照进 `rustup_sync_task_proxy`，改序不回溯历史任务。
 - 重试语义：每个代理内部按端点 `retryCount`（默认 3）重试，即单代理最多 `retryCount + 1 = 4` 次尝试；跨代理由文件下载循环按快照顺序依次切换，全部失败才判定该文件失败并保留 `.part` 供下次续传。
-- 缓存查看与裁剪：`GET /api/rustup/cache` 分页列出 `proxy_cache_entry` 中 rustup 三个命名空间（`4` dist、`5` update、`6` manifest）的条目，返回 `summary.totalEntries` / `summary.totalBytes`；`POST /api/rustup/cache/trim` 支持 `entryIds` 精确删除（单次上限 500 条）或按 `proxyRepositoryId` / `namespace` / `before` 批量裁剪，`dryRun = true` 只统计不删除。仍被快照引用、正在下载（`active_paths`）或位于 `rustup/update-cache/dist/**` 引导目录的文件一律保留，结果体现在 `retainedEntries`。
-- 冷请求回源：客户端请求本地从未拉取过的 dist / update 文件时，`RustupProxyService` 直接走上游 `fetch_object` 拉取并写入代理缓存，随后再请求即命中本地缓存；不需要预先建同步任务。
+- 缓存查看与裁剪：`GET /api/rustup/cache` 分页列出 `proxy_cache_entry` 中 rustup 三个命名空间（`4` dist、`5` update、`6` manifest）的条目，返回 `summary.totalEntries` / `summary.totalBytes`；`POST /api/rustup/cache/trim` 支持 `entryIds` 精确删除（单次上限 500 条）或按 `proxyRepositoryId` / `namespace` / `before` 批量裁剪，`dryRun = true` 不删除任何文件但返回真实计划统计（`deletedEntries` 为将删除条数、`bytesFreed` 为将释放字节数），计划与实际执行共用 `classify_trim_entries` 的同一份判据。仍被快照引用、正在下载（`active_paths`）或位于 `rustup/update-cache/dist/**` 引导目录的文件一律保留，结果体现在 `retainedEntries`。
+- 冷请求回源：客户端请求本地从未拉取过的 dist / update 文件时，`RustupProxyService` 直接走上游 `fetch_object` 拉取并写入代理缓存，随后再请求即命中本地缓存；不需要预先建同步任务。同一缓存键的并发回源由 single-flight 去重：只有一个发起者执行上游抓取，其余请求只等待「结果可用」而不阻塞在抓取锁上；登记表只在登记与清理时短暂加锁，抓取与落盘全程在锁外进行，发起者失败或取消时登记会被清理并唤醒等待者。
+- rustup 同步下载的并发上限取 `rustup_download.max_concurrent_downloads`（非正值回退 4），按配置值缓存信号量实例：运行期修改配置后，新值对新开始的文件任务立即生效，旧上限的在途任务释放后自然收尾。
 
 ## 常见故障
 
@@ -195,5 +196,5 @@ curl -s -b /tmp/rsp.cookie http://rsp.example.com/api/system/metrics \
 - 每个请求输出一条访问日志（`tower_http::trace::TraceLayer`，`INFO` 级别），含 `method`、`uri`、`status`、`latency`。
 - 请求超过 `server.request_timeout_ms` 时返回 `408` + `REQUEST_TIMEOUT`，并输出 `warn` 级别日志「请求处理超时」。
 - 时间戳与文件日期时区由 `[logging].timezone` 控制，默认 `Asia/Shanghai`（北京时间，UTC+08:00），可由 `RSP_LOGGING__TIMEZONE` 覆盖；支持 IANA 时区名（自动处理夏令时）、`UTC`、`local` 与固定偏移 `±HH:MM` / `±HHMM`。时间戳输出带偏移的 RFC 3339，文件按配置时区的自然日切分。
-- 文件日志与滚动由 `[logging]` 配置段控制，默认写入 `./logs/rsp-YYYY-MM-DD[.N].log`：单文件超过 `max_file_size`（默认 50MiB）时滚动序号，跨天生成新文件；超过 `archive_after_days`（默认 15 天）的非空日志打包为 `.gz` 并保留原修改时间，空文件不归档；目录总量超过 `max_total_size`（默认 1GiB）时按时间升序删除最旧文件、同刻优先删除压缩包。`file_enabled = false` 可关闭文件日志，`console_enabled`（默认 `true`）控制是否同时输出到 stdout，两者相互独立、可任意组合（容器部署关闭文件日志、只保留 `docker logs` 是常见用法），都为 `false` 时不输出任何日志。stdout 通道保留 ANSI 颜色（`NO_COLOR` 环境变量可关闭），文件通道始终为纯文本（独立的字段格式器 + `with_ansi(false)`）；`GET /api/system/logs/{file_name}` 直接按 UTF-8 有损解码返回，不再做转义剥离。`cleanup_interval_ms`（默认 1 小时）必须在 0 以上。字节配置支持自适应单位，详见 [../protocols/config.md](../protocols/config.md)。
+- 文件日志与滚动由 `[logging]` 配置段控制，默认写入 `./logs/rsp-YYYY-MM-DD[.N].log`：单文件超过 `max_file_size`（默认 50MiB）时滚动序号，跨天生成新文件；超过 `archive_after_days`（默认 15 天）的非空日志打包为 `.gz` 并保留原修改时间，空文件不归档；目录总量超过 `max_total_size`（默认 1GiB）时按时间升序删除最旧文件、同刻优先删除压缩包。`file_enabled = false` 可关闭文件日志，`console_enabled`（默认 `true`）控制是否同时输出到 stdout，两者相互独立、可任意组合（容器部署关闭文件日志、只保留 `docker logs` 是常见用法），都为 `false` 时不输出任何日志。stdout 通道保留 ANSI 颜色（`NO_COLOR` 环境变量可关闭），文件通道始终为纯文本（独立的字段格式器 + `with_ansi(false)`）；`GET /api/system/logs/{file_name}` 直接按 UTF-8 有损解码返回，不再做转义剥离。`cleanup_interval_ms`（默认 1 小时）必须在 0 以上。文件日志采用独立后台线程异步写盘：tracing 事件在调用线程上只做格式化并按行入队（有界队列 16384 行，写满时丢弃并计数并记一条 `warn`），写盘、滚动与每批 flush 由 `rsp-log-writer` 线程完成，不阻塞 async 线程；进程退出前释放全部前端句柄后写线程会把余下缓冲 flush 落盘。字节配置支持自适应单位，详见 [../protocols/config.md](../protocols/config.md)。
 - 禁止输出 token、密码、Cookie 原文；敏感字段统一脱敏为 `***`。

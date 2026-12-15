@@ -11,7 +11,7 @@
 
 1. [architecture/overview.md](architecture/overview.md) —— 系统定位、能力边界、运行拓扑、部署模式、crate 划分与依赖方向
 2. [architecture/database.md](architecture/database.md) —— 数据库双后端、连接参数、迁移执行与方言差异
-3. [architecture/data-model.md](architecture/data-model.md) —— 23 张表的列语义与 69 条索引
+3. [architecture/data-model.md](architecture/data-model.md) —— 23 张表的列语义与 71 条索引
 4. [architecture/storage.md](architecture/storage.md) —— 存储目录布局与文件生命周期
 5. [protocols/http.md](protocols/http.md) —— 统一响应、分页、requestId、上传下载与 Cargo 兼容格式
 6. [protocols/api.md](protocols/api.md) —— 各业务域的接口实现约定，以及 OpenAPI / Swagger UI 的维护方式

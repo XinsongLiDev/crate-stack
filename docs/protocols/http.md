@@ -50,7 +50,7 @@
 - 该 ID 必须：
   - 注入到响应体 `requestId` 与响应头 `X-Request-Id`
   - 写入 `tracing` span，供日志关联
-  - 在认证失败、限流、解析失败等**所有**响应中携带
+  - 在认证失败、限流、解析失败等**所有**统一 JSON 响应中携带
 - 中间件顺序：requestId → 访问日志 → CORS → 认证 → 路由。
 - CORS 默认关闭；需要浏览器跨域时在 `[server.cors].allowed_origins` 显式配置来源白名单（见 `docs/protocols/config.md`），禁止使用通配符或 permissive 配置。
 
@@ -81,6 +81,15 @@
 ~~~
 
 - 认证失败返回 `403` 并带 `WWW-Authenticate: Cargo login_url="..."`（Cargo token 无效与缺少认证信息合并为数值码 `40302`，HTTP 状态 403）。
+
+## 统一 JSON 的豁免范围
+
+以下两类响应**不套**统一响应结构，它们由协议或 HTTP 标准本身规定正文格式，`requestId` 只出现在响应头 `X-Request-Id` 与访问日志中：
+
+- **Cargo 协议错误**（`/api/cargo/{registry}/...`）：正文固定为 `{"errors":[{"detail":"..."}]}`，`detail` 内带稳定数值码（如 `40302`），不再附加 `code` / `requestId` / `timestamp` 字段——Cargo 客户端不解析这些字段，多塞字段只会破坏兼容性。定位请求请用响应头 `X-Request-Id`。
+- **文件下载的 `416` 响应**：正文为空，语义由 `Content-Range: bytes */<size>` 与 `Accept-Ranges: bytes` 表达，并同样带 `ETag` / `Last-Modified`。这是 RFC 9110 规定的 Range 不可满足响应，返回 JSON 错误体会让客户端误判为服务端故障。
+
+其余所有失败响应（含下载失败、鉴权失败、限流、参数校验）仍是统一 JSON 错误体。
 
 ## 约定
 

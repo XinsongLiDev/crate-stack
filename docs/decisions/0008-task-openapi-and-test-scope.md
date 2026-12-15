@@ -1,6 +1,6 @@
 # ADR 0008：任务编排、OpenAPI 组件与测试基建的取舍
 
-本文档回答什么：为什么本地扫描与分片上传**不**迁到 `JobTaskHandler` 骨架、为什么 OpenAPI 组件改为 `#[derive(ToSchema)]` 派生（以及此前为何手写）、为什么基准只在本地跑而不进 CI、为什么保留若干进程级单例，以及为什么依赖里仍有重复版本。
+本文档回答什么：为什么本地扫描与分片上传**不**迁到 `JobTaskHandler` 骨架、为什么 OpenAPI 组件改为 `#[derive(ToSchema)]` 派生（以及此前为何手写、为何领域层又改回手写）、为什么基准只在本地跑而不进 CI、为什么保留若干进程级单例，以及为什么依赖里仍有重复版本。
 
 - 状态：已接受
 - 日期：2026-12-12
@@ -40,7 +40,7 @@ DTO 重构不会静默改变文档」。
 必填列表全靠人工与 `serde` 属性保持一致，已经出现过漂移。DTO 的 `#[serde(rename_all = "camelCase")]`
 本身就是对外契约声明，再抄一份不产生额外约束，只产生额外维护成本。
 
-**现决策**：被文档引用的 DTO 一律 `#[derive(ToSchema)]`，`crates/rsp-api/src/openapi/schema/mod.rs`
+**上一版决策（下方 2026-12-15 修订已收窄其适用范围）**：被文档引用的 DTO 一律 `#[derive(ToSchema)]`，`crates/rsp-api/src/openapi/schema/mod.rs`
 只用 `register::<T>()`（内部 `schema_from::<T>()`）注册，嵌套类型由 `T::schemas()` 递归收集。当前组件数 87
 （64 个对外视图 + 23 个被引用的嵌套结构）。「独立成层」的诉求改由测试承担：
 `openapi_schemas_are_reachable_from_paths` 保证注册的组件都被引用，
@@ -48,6 +48,23 @@ DTO 重构不会静默改变文档」。
 
 **代价**：DTO 加字段即等于改文档，需要靠 code review 判断该字段是否该对外暴露；
 不需要对外暴露的中间结构**不加**派生即可，这一点与原决策的效果一致。
+
+**2026-12-15 修订（领域层不再派生）**：上一版把派生用到了 `rsp-platform`，使领域 crate 反向依赖
+Web 框架生态的 `utoipa`，违反依赖方向（`rsp-api → rsp-platform`，领域层不应知道 HTTP 契约）。
+现决策：
+
+- `crates/rsp-platform` **不依赖 `utoipa`**，其 21 个领域视图（`JobView`、`RepositoryView`、
+  `ProxyRepositoryView`、`ProxyBindingView`、`AdminSessionView`、`ArtifactView`、`DashboardView`、
+  `NetworkEnvironmentView`、`StorageUsageView`、`WebhookEndpointView` 等）的 schema 由
+  `crates/rsp-api/src/openapi/schema/platform.rs` 手写构造器描述，在 `components()` 里用
+  `builder.schema(名称, 构造器)` 注册。
+- `rsp-common`、`rsp-infra`、`rsp-cargo`、`rsp-rustup`、`crates/rsp-api` 的视图继续 `#[derive(ToSchema)]`，
+  仍用 `register::<T>()` 注册。这些 crate 都在 `rsp-api` 之下（或是它自身），
+  `utoipa` 依赖不构成反向依赖。
+- 组件总数与名称不变（87 个），改造前后对 `/api-docs/openapi.json` 做过逐字段比对：
+  21 个手写组件与派生结果完全一致。漂移风险由同一组集成测试兜底
+  （`openapi_references_are_resolvable`、`openapi_schemas_are_reachable_from_paths`）以及
+  「手写 schema 必须与同名结构体的 `serde` 输出对齐」的代码评审约定承担。
 
 ### 3. 基准只在本地跑，不设 CI 门禁
 
@@ -69,7 +86,8 @@ DTO 重构不会静默改变文档」。
 | `crates/rsp-platform/src/admin/user.rs` 的 `DUMMY` | 时序攻击防护用的固定 dummy 哈希，必须全进程一致 |
 | `crates/rsp-cargo/src/chunk_upload/mod.rs` 的 `COMPLETING` | 防同一上传会话并发提交，跨实例共享才有意义 |
 | `crates/rsp-rustup/src/bundle/upload/mod.rs` 的 `COMPLETING` | 同上 |
-| `crates/rsp-rustup/src/sync_task.rs` 的 `DOWNLOAD_SEMAPHORE` | 全局限流，进程内只应有一份配额 |
+| `crates/rsp-rustup/src/sync_task.rs` 的 `DOWNLOAD_SEMAPHORES` | 全局限流，按 `rustup_download.max_concurrent_downloads` 的值缓存：同一并发上限在进程内共享一份配额，配置改值后新上限立即对新任务生效（旧上限的在途任务做完为止） |
+| `crates/rsp-platform/src/proxy/runtime.rs` 的 `limiter` / `active_paths` / `revalidation_queue` / `presets` | 领域层拿不到 `AppState`，只能读进程级副本；多实例时各实例独立计数与登记，跨实例一致性不在本层保证（约束见 `docs/architecture/overview.md`） |
 | `crates/rsp-cargo/src/chunk_upload/storage.rs` 的 `MANIFEST_LOCK` | 保护同一份 `manifest.json` 的读改写，临界区是微秒级 |
 | 各文件的 `REGEX` | 编译期常量正则的惰性缓存，无状态 |
 
@@ -91,9 +109,10 @@ DTO 重构不会静默改变文档」。
 ## 后果
 
 - 正：后续迭代不必重新论证上述五项，避免反复试错；骨架保持单一职责，不为个别任务开分支。
-- 正：OpenAPI 组件由 DTO 派生，新增字段只改一处，契约变更会由集成测试显式暴露。
+- 正：OpenAPI 组件在 api / cargo / rustup / infra 侧由 DTO 派生，新增字段只改一处，契约变更会由集成测试显式暴露。
 - 正：进程级单例的保留理由有据可查，新人不会误把它们当作待清理的技术债。
 - 负：本地扫描与分片上传的生命周期仍与骨架并行存在两套写法，改动进度语义时需同时看两处。
+- 负：`rsp-platform` 的 21 个视图需要在 `openapi/schema/platform.rs` 手工同步，改字段时要同时改两处（换来领域层不依赖 `utoipa`）。
 
 ## 参考
 

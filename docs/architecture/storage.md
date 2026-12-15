@@ -9,7 +9,7 @@
 - 根目录由配置 `storage.root` 指定，默认 `./data`。
 - 所有相对路径均相对于存储根解析：`root.join(rel).normalize()`。
 - 解析结果必须落在根目录内；出现绝对路径、`..` 段或符号链接逃逸时返回 `STORAGE_PATH_ESCAPE`（400）。
-- 临时目录固定为 `<root>/tmp`，跨设备移动时先写 tmp 再原子重命名。
+- 临时目录固定为 `<root>/tmp`，跨设备移动时先写 tmp 再原子重命名：rename 返回 `CrossesDevices` 时改为在目标目录内建唯一暂存名（`upload-staging-<pid>-<nanos>[-<序号>].tmp`）复制内容并 `sync_all`，再 rename 到目标并删除源临时文件，目标路径不会出现半成品。临时文件一律用 `create_new(true)` 创建（重名时追加序号重试，最多 32 次），绝不截断已有文件。
 - 大小不一致返回 `STORAGE_SIZE_MISMATCH`（502），SHA-256 不一致返回 `STORAGE_SHA256_MISMATCH`（502），
   源文件不是普通文件返回 `STORAGE_SOURCE_FILE_INVALID`（400）。
 
@@ -80,7 +80,7 @@ data/
 
 - 上游 channel manifest 落在 `rustup/dist-cache/dist/channel-rust-{channel}.toml` 与 `rustup/dist-cache/dist/{yyyy-mm-dd}/channel-rust-{channel}.toml`。
 - 代理的 dist 缓存键恒为 `dist/{rel}`，因此**只有 `rustup/dist-cache/dist/` 下的 manifest 才能被读取**。存储对账（`POST /api/local-scans/storage-reconcile`）只从该目录重建快照；放在 `rustup/dist-cache/` 其他层级（例如漏掉 `dist/` 的 `rustup/dist-cache/{yyyy-mm-dd}/channel-rust-{channel}.toml`）会被记为失败并提示规范路径，不会静默建出无法下载的快照。
-- 重写后的客户端 manifest 落在同目录的 `client-manifests/` 下，校验文件为 `{fileName}.sha256`，内容格式 `{sha256}  {fileName}\n`。
+- 重写后的客户端 manifest 落在同目录的 `client-manifests/` 下，校验文件为 `{fileName}.sha256`，内容格式 `{sha256}  {fileName}\n`。重写只改 `url` / `xz_url` / `zst_url` 三个键引号内的地址，且仅当该地址的 `path` 含 `dist` 路径段（以 `/dist/` 开头或中间含 `/dist/` 段）时才替换为 `{distServer}/dist/{cachePath}`；缩进、引号风格与行尾注释逐字节保留，其余地址与非地址字段（例如 `hash`）原样输出。实现见 `crates/rsp-rustup/src/client_manifest.rs`。
 - update 通道文件落在 `rustup/update-cache/{path}`，与上游相对路径一致。
 - 同步任务开启 `includeRustup` 时，预缓存 update-root 目录结构：`rustup/update-cache/release-stable.toml`、`rustup/update-cache/archive/{rustup-version}/{triple}/rustup-init[.exe]` 与其 `.sha256`、`rustup/update-cache/dist/{triple}/rustup-init[.exe]` 与其 `.sha256`。这四类文件同时登记 artifact（`kind = 2`、`source = 3`），避免被孤儿回收。
 
@@ -123,7 +123,7 @@ data/
 | `exists(&Path)` / `remove(&Path)` | 判断存在、删除；删除不存在视为成功 |
 
 `StoredObject { relative_path, size, sha256 }` 中 `sha256` 为小写十六进制，`relative_path` 为规范化后的绝对路径。
-写入失败会删除临时文件，不留半成品。`fsync = true` 时在重命名前 `sync_all`。
+写入失败会删除临时文件，不留半成品。`fsync = true` 时在重命名前 `sync_all`；跨设备回退路径的暂存文件总在 rename 前 `sync_all`。`collect_files` / `collect_files_with_depth` 遍历失败时不静默丢弃：每个失败条目输出一条 `warn` 日志并跳过，最后再输出一条带 `skipped` 计数的 `warn` 汇总。
 
 ### 摘要与缓冲
 
@@ -156,7 +156,7 @@ data/
 
 `ExportCapacityGuard::acquire` 内部复用 `filesystem_space` 的 `available_bytes` 做空间校验，导出前的容量判断与 `GET /api/system/storage` 的报告口径一致。
 
-数据库侧的 `storage_bytes`（`distinct_storage_bytes`）只是登记值，与磁盘实际占用必然存在差异：未登记的孤儿文件、索引与清单、`tmp/` 暂存、日志目录都不会被统计。低 IO 模式把两者并列给出（且不臆造差额），深度扫描模式才额外给出 `unregisteredBytes = managedBytes − databaseBytes`。聚合 SQL 见 `rsp_platform::storage_usage::DIRECTORY_STORAGE_SQL`：内层沿用仪表盘的去重口径（同一 `storage_path` 取最大 `size_bytes`），外层用 `CASE` 按 `cargo/`、`rustup/`、`exports/`、`imports/`、`import-inbox/`、`tmp/` 前缀归并到一级目录；未匹配的路径只计入总量，不进入目录明细。字段口径见 `docs/protocols/api.md` 的「本地存储占用」一节。
+数据库侧的 `storage_bytes`（`distinct_storage_bytes`）只是登记值，与磁盘实际占用必然存在差异：未登记的孤儿文件、索引与清单、`tmp/` 暂存、日志目录都不会被统计。低 IO 模式把两者并列给出（且不臆造差额），深度扫描模式才额外给出 `unregisteredBytes = managedBytes − databaseBytes`。聚合 SQL 是 `rsp-platform` 内的私有常量 `DIRECTORY_STORAGE_SQL`（`crates/rsp-platform/src/storage_usage/mod.rs`，由同目录 `totals.rs` 使用，不对外导出）：内层沿用仪表盘的去重口径（同一 `storage_path` 取最大 `size_bytes`），外层用 `CASE` 按 `cargo/`、`rustup/`、`exports/`、`imports/`、`import-inbox/`、`tmp/` 前缀归并到一级目录；未匹配的路径只计入总量，不进入目录明细。字段口径见 `docs/protocols/api.md` 的「本地存储占用」一节。
 
 ### 路径规范化与结果缓存
 

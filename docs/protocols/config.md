@@ -15,7 +15,7 @@ Rust 版配置结构、键名、默认值与部署模式语义。
 
 1. 内置默认值（`Config::default()`）
 2. 外部配置文件，按 `-c` / `--conf` / `--config <路径>` > `RSP_CONFIG=<路径>` > `config/default.toml` 的顺序选出一份
-3. 环境变量覆盖：前缀 `RSP_`，`__` 表示层级分隔（如 `RSP_SERVER__PORT=9090`）。**只覆盖下文「可用环境变量清单」中列出的 123 个键**，其余键写环境变量会被静默忽略，必须改配置文件
+3. 环境变量覆盖：前缀 `RSP_`，`__` 表示层级分隔（如 `RSP_SERVER__PORT=9090`）。**只覆盖下文「可用环境变量清单」中列出的 125 个键**，其余键写环境变量会被静默忽略，必须改配置文件
 4. 命令行覆盖（`--host`、`--port`、`--mode`）
 
 后者覆盖前者，同一键在命令行与环境变量同时给出时以命令行为准。
@@ -70,7 +70,7 @@ max_connections = 33
 
 ## 可用环境变量清单
 
-环境变量覆盖由 `crates/rsp-config/src/loader.rs` 的 `apply_env` 显式实现，**只覆盖下表中的 124 个键**；未列出的配置键（例如 `proxy.presets.external_path`、`rustup_release_sync.bundled_catalog_path`、`cargo.auth.update_last_used_time`）只能通过配置文件修改，写成环境变量会被静默忽略。值为空白字符串时按未设置处理，数字/布尔解析失败启动即退出并报出键名。
+环境变量覆盖由 `crates/rsp-config/src/loader/env.rs` 的 `apply_env` 显式实现：描述表（环境变量名、目标字段、解析函数）逐条登记要覆盖的键，统一由泛型 `apply_env_value` 完成「取环境变量 → 去除首尾空白并判空 → 解析 → 赋值」。**只覆盖下表中的 125 个键**（统计口径：`apply_env` 描述表 `env_overrides!` 中登记的环境变量名去重计数，与下表键名一一对应）；未列出的配置键（例如 `proxy.presets.external_path`、`rustup_release_sync.bundled_catalog_path`、`cargo.auth.update_last_used_time`）只能通过配置文件修改，写成环境变量会被静默忽略。值为空白字符串时按未设置处理，数字/布尔解析失败启动即退出，错误信息包含完整环境变量名与实际取值。
 
 | 配置段 | 环境变量 |
 | --- | --- |
@@ -90,7 +90,7 @@ max_connections = 33
 | `export_capacity`（导出容量） | `RSP_EXPORT_CAPACITY__MIN_FREE_BYTES` · `RSP_EXPORT_CAPACITY__SAFETY_FACTOR` · `RSP_EXPORT_CAPACITY__MAX_CONCURRENT_JOBS` |
 | `import_staging`（导入暂存） | `RSP_IMPORT_STAGING__TTL_MS` · `RSP_IMPORT_STAGING__CLEANUP_DELAY_MS` |
 | `import_capacity`（导入容量） | `RSP_IMPORT_CAPACITY__ENABLED` · `RSP_IMPORT_CAPACITY__MIN_FREE_BYTES` · `RSP_IMPORT_CAPACITY__SAFETY_FACTOR` |
-| `job_queue`（任务队列） | `RSP_JOB_QUEUE__ENABLED` · `RSP_JOB_QUEUE__WORKER_COUNT` · `RSP_JOB_QUEUE__QUEUE_CAPACITY` · `RSP_JOB_QUEUE__RETRY_COUNT` · `RSP_JOB_QUEUE__RETRY_BACKOFF_MS` · `RSP_JOB_QUEUE__RECOVER_PENDING_ON_STARTUP` · `RSP_JOB_QUEUE__RECOVER_LOOKBACK_MS` |
+| `job_queue`（任务队列） | `RSP_JOB_QUEUE__ENABLED` · `RSP_JOB_QUEUE__WORKER_COUNT` · `RSP_JOB_QUEUE__QUEUE_CAPACITY` · `RSP_JOB_QUEUE__RETRY_COUNT` · `RSP_JOB_QUEUE__RETRY_BACKOFF_MS` · `RSP_JOB_QUEUE__LEASE_TTL_MS` · `RSP_JOB_QUEUE__RECOVER_PENDING_ON_STARTUP` · `RSP_JOB_QUEUE__RECOVER_LOOKBACK_MS` |
 | `local_scan`（本地扫描） | `RSP_LOCAL_SCAN__ENABLED` · `RSP_LOCAL_SCAN__IMPORT_INBOX_ROOT` · `RSP_LOCAL_SCAN__FIXED_DELAY_MS` · `RSP_LOCAL_SCAN__STABLE_QUIET_PERIOD_MS` · `RSP_LOCAL_SCAN__MAX_FILES_PER_RUN` · `RSP_LOCAL_SCAN__LEASE_TTL_MS` · `RSP_LOCAL_SCAN__BATCH_UPDATE_SIZE` |
 | `rustup_download`（rustup 下载） | `RSP_RUSTUP_DOWNLOAD__MAX_CONCURRENT_DOWNLOADS` |
 | `rustup_sync`（rustup 同步统计） | `RSP_RUSTUP_SYNC__COUNTER_REFRESH_DELAY_MS` |
@@ -282,6 +282,7 @@ worker_count = 4
 queue_capacity = 1024
 retry_count = 1
 retry_backoff_ms = 5000
+lease_ttl_ms = 300000
 recover_pending_on_startup = true
 recover_lookback_ms = 86400000
 
@@ -315,11 +316,11 @@ retry_backoff_ms = 30000
 | `[cargo.auth]` | `CargoAuthConfig` | 已实现 |
 | `[cargo.import]` | `CargoImportConfig` | 已实现 |
 | `[cargo.merge]` | `CargoMergeConfig` | 已实现，`proxy_index_max_bytes` 为 0 时回退 8388608 |
-| `[cargo.governance]` | `CargoGovernanceConfig` | 已实现，发布年龄过滤作用于上游代理索引行，许可证过滤作用于发布（`PUT /api/cargo/{registry}/api/v1/crates/new`）；启用发布年龄过滤时 `release_age_min_minutes` 必须大于 0，启用许可证过滤时 `license_allowed` 不能为空 |
-| `[proxy.concurrency]` | `ProxyConcurrencyConfig` | 已实现，`effective_max/effective_cargo/effective_rustup` |
+| `[cargo.governance]` | `CargoGovernanceConfig` | 已实现，发布年龄过滤作用于上游代理索引行，许可证过滤作用于发布（`PUT /api/cargo/{registry}/api/v1/crates/new`）；启用发布年龄过滤时 `release_age_min_minutes` 必须大于 0，启用许可证过滤时 `license_allowed` 不能为空；发布年龄策略的指纹参与索引缓存键 |
+| `[proxy.concurrency]` | `ProxyConcurrencyConfig` | 已实现，`effective_max/effective_cargo/effective_rustup`；下载时先取全局能力信号量再取单代理名额，任一失败释放已取得许可 |
 | `[proxy.cargo]` | `CargoUpstreamConfig` | 已实现 |
 | `[proxy.rustup]` | `RustupUpstreamConfig` | 已实现，`dist_server` 为上游回源根、`client_dist_server` 为客户端重写前缀 |
-| `[proxy.cache]` | `ProxyCacheConfig` | 已实现，`cleanup_delay_ms` 必须大于 0，18 个键全部就位 |
+| `[proxy.cache]` | `ProxyCacheConfig` | 已实现，`cleanup_delay_ms` 必须大于 0，18 个键全部就位；该段与 `[proxy.concurrency]` 的进程级运行期对象首次初始化后不随配置变化 |
 | `[proxy.presets]` | `ProxyPresetConfig` | 已实现，`external_path` 指向外部 TOML 预设文件；文件不存在时回退 `crates/rsp-platform/src/proxy/preset.rs` 的 13 条内置预设 |
 | `[chunk_upload]` | `ChunkUploadConfig` | 已实现，`session_ttl_ms` 与 `cleanup_delay_ms` 必须大于 0；`default_chunk_size` 必须在 1048576–536870912 之间（cargo 分片会话与 rustup 卷内分片共用）；`request_timeout_ms` 为 0 表示不限制，同时覆盖 `/api/chunk-uploads/**`、`/api/rustup-repositories/**` 与 `/api/cargo-repositories/**`（`/api/local-scans/**` 不加该超时） |
 | `[webhook]` | `WebhookConfig` | 已实现，`dispatch_delay_ms`、`timeout_ms`、`max_attempts` 必须大于 0；`enabled = false` 时管理端接口仍可用，但后台投递循环不启动 |
@@ -327,13 +328,13 @@ retry_backoff_ms = 30000
 | `[search]` | `SearchConfig` | 已实现，`cache_max_entries` 必须大于 0，默认 512，用于构造 `AppState` 内的 `SearchCache` |
 | `[metrics]` | `MetricsConfig` | 已实现，`sample_interval_ms` 必须大于等于 200，默认 5000，控制主机指标后台采样周期 |
 | `[rustup_release_sync]` | `RustupReleaseSyncConfig` | 已实现，`fixed_delay_ms` 必须大于 0；内置目录编译进二进制，`bundled_catalog_path` 仅用于 `source` 字段展示 |
-| `[rustup_download]` | `RustupDownloadConfig` | 已实现，`max_concurrent_downloads` 为全局并发上限，非正值回退 4 |
+| `[rustup_download]` | `RustupDownloadConfig` | 已实现，`max_concurrent_downloads` 为全局并发上限，非正值回退 4；并发上限跟随配置值，运行期改值对新文件任务立即生效（按配置值缓存信号量，同一上限进程内共享一份） |
 | `[rustup_sync]` | `RustupSyncConfig` | 已实现，`counter_refresh_delay_ms` 为脏标记统计刷新周期，必须大于 0 |
 | `[export_retention]` | `ExportRetentionConfig` | 已实现，`cleanup_delay_ms` 必须大于 0，`max_total_bytes` 不得为负（0 表示不限） |
 | `[export_capacity]` | `ExportCapacityConfig` | 已实现，`min_free_bytes` 不得为负，`safety_factor` 必须有限且大于 0，`max_concurrent_jobs` 为 0 时回退 1 |
 | `[import_staging]` | `ImportStagingConfig` | 已实现，`cleanup_delay_ms` 必须大于 0 |
 | `[import_capacity]` | `ImportCapacityConfig` | 已实现，导入前按 `估计字节 × safety_factor + min_free_bytes` 校验目标磁盘可用空间；`min_free_bytes` 不得为负，`safety_factor` 必须有限且大于 0（非正回退 1.0），`enabled = false` 时跳过预检 |
-| `[job_queue]` | `JobQueueConfig` | 已实现，`worker_count`、`queue_capacity`、`recover_lookback_ms` 必须大于 0 |
+| `[job_queue]` | `JobQueueConfig` | 已实现，`worker_count`、`queue_capacity`、`recover_lookback_ms` 必须大于 0；`lease_ttl_ms` 为 `0` 时回退 300000 |
 
 `PUT /api/cargo/{registry}/api/v1/crates/new`（Cargo publish）带进程内并发闸门：并发许可数为 `database.max_connections` 的 60%（向下取整，至少 1），默认 20 连接时为 12。超出许可的请求立即返回 HTTP 429 与错误码 `CARGO_PUBLISH_CONCURRENCY_LIMIT`，不排队等待数据库连接。该闸门为进程级，多实例部署时每个实例独立计数。
 
@@ -344,19 +345,19 @@ retry_backoff_ms = 30000
 - `server.shutdown_timeout_ms` 是进程关闭的总预算（默认 30000，单位毫秒）：收到 `SIGTERM` / `Ctrl-C` 后先用一半时间取消后台维护循环并中止任务队列 worker，再用剩下的一半等待在途请求；任一阶段超时则强制退出。后台任务在周期边界检查取消令牌，任务队列未完成的任务由启动时的 `recover_pending` 恢复。
 - `server.embed_web`（默认 `true`）控制是否注册内嵌 Web 管理端的静态路由：为 `true` 时后端提供 `/`、`/assets/**` 与单页应用回退（`/api/**`、`/swagger-ui/**` 不回退），前端产物在编译期由 `crates/rsp-api/build.rs` 打进二进制；为 `false` 时这些路由不注册，根路径回到统一 JSON 404，前端需另找静态服务器托管。关闭前必须确认二进制里确有前端产物（构建顺序见 [../operations/packaging.md](../operations/packaging.md)），否则关闭与否没有区别。
 - `server.cors.allowed_origins` 为浏览器跨域请求的来源白名单，默认空数组表示不启用 CORS；每项必须是 `http://` 或 `https://` 开头的完整来源（如 `https://repo.example.com`），通配符 `*` 与缺少协议的写法启动即失败。生产环境必须显式列出来源，禁止把 `CorsLayer::permissive()` 带入生产。环境变量 `RSP_SERVER__CORS__ALLOWED_ORIGINS` 用英文逗号分隔覆盖。中间件顺序为 requestId → 访问日志 → CORS → 认证 → 路由，见 `docs/protocols/http.md`。
-- `[logging]` 的字节大小键 `max_file_size` / `max_total_size` 解析自适应单位：裸数字为字节，`KiB/MiB/GiB/TiB` 按 1024 进制，`KB/MB/GB/TB` 按 1000 进制，支持小数（如 `1.5GiB`），非法值启动即失败；`0` 表示不限制。文件命名 `rsp-YYYY-MM-DD[.N].log`，跨天归零序号；当天达到 `max_file_size` 时递增序号滚动，不会切分同一条日志。`archive_after_days = 0` 时不压缩，否则超过该天数且非空的文件压缩为 `.gz` 并保留原修改时间，空文件直接删除；已存在同名 `.gz` 时跳过。`max_total_size` 超出时按修改时间升序删除最久的日志，同一时刻优先删除 `.gz` 压缩包，当前写入文件始终跳过。`cleanup_interval_ms` 必须大于 0；压缩/清理由 `spawn_blocking` 在后台周期执行，不阻塞请求线程；`file_enabled = false` 时不创建目录、不启动后台任务。`console_enabled` 控制 stdout 通道，默认 `true`，与 `file_enabled` 相互独立：容器部署可 `file_enabled = false` + `console_enabled = true` 只输出到 stdout（由 `docker logs` 收集），两者都为 `false` 时不输出任何日志。两个通道的着色互相独立：stdout 通道按终端能力输出 ANSI 颜色（设置 `NO_COLOR` 可关闭），文件通道始终写纯文本 —— 文件通道持有独立的字段格式器，不会复用控制台通道已着色的 span 字段缓存。环境变量可用 `RSP_LOGGING__FILE_ENABLED` / `RSP_LOGGING__CONSOLE_ENABLED` / `RSP_LOGGING__FORMAT` / `RSP_LOGGING__TIMEZONE` / `RSP_LOGGING__DIRECTORY` / `RSP_LOGGING__MAX_FILE_SIZE` / `RSP_LOGGING__ARCHIVE_AFTER_DAYS` / `RSP_LOGGING__MAX_TOTAL_SIZE` / `RSP_LOGGING__CLEANUP_INTERVAL_MS` 覆盖。
+- `[logging]` 的字节大小键 `max_file_size` / `max_total_size` 解析自适应单位：裸数字为字节，`KiB/MiB/GiB/TiB` 按 1024 进制，`KB/MB/GB/TB` 按 1000 进制，支持小数（如 `1.5GiB`），非法值启动即失败；`0` 表示不限制。文件命名 `rsp-YYYY-MM-DD[.N].log`，跨天归零序号；当天达到 `max_file_size` 时递增序号滚动，不会切分同一条日志。`archive_after_days = 0` 时不压缩，否则超过该天数且非空的文件压缩为 `.gz` 并保留原修改时间，空文件直接删除；已存在同名 `.gz` 时跳过。`max_total_size` 超出时按修改时间升序删除最久的日志，同一时刻优先删除 `.gz` 压缩包，当前写入文件始终跳过。`cleanup_interval_ms` 必须大于 0；压缩/清理由 `spawn_blocking` 在后台周期执行，不阻塞请求线程；`file_enabled = false` 时不创建目录、不启动后台任务。文件通道由独立后台线程异步写盘：tracing 事件在调用线程完成格式化后按行入队（有界队列 16384 行，队列满时丢弃该条日志并计数，不阻塞调用线程），写盘、按日/按大小滚动与每批 flush 由 `rsp-log-writer` 线程完成。`console_enabled` 控制 stdout 通道，默认 `true`，与 `file_enabled` 相互独立：容器部署可 `file_enabled = false` + `console_enabled = true` 只输出到 stdout（由 `docker logs` 收集），两者都为 `false` 时不输出任何日志。两个通道的着色互相独立：stdout 通道按终端能力输出 ANSI 颜色（设置 `NO_COLOR` 可关闭），文件通道始终写纯文本 —— 文件通道持有独立的字段格式器，不会复用控制台通道已着色的 span 字段缓存。环境变量可用 `RSP_LOGGING__FILE_ENABLED` / `RSP_LOGGING__CONSOLE_ENABLED` / `RSP_LOGGING__FORMAT` / `RSP_LOGGING__TIMEZONE` / `RSP_LOGGING__DIRECTORY` / `RSP_LOGGING__MAX_FILE_SIZE` / `RSP_LOGGING__ARCHIVE_AFTER_DAYS` / `RSP_LOGGING__MAX_TOTAL_SIZE` / `RSP_LOGGING__CLEANUP_INTERVAL_MS` 覆盖。
 - `[logging].format` 控制日志输出格式：`plain`（默认，纯文本，便于人工阅读）或 `json`（结构化 JSON，便于日志采集平台解析）。解析时忽略大小写与前后空白，`text` / `textual` 等价于 `plain`；非法值启动即失败。该设置同时作用于 stdout 与文件日志。
 - `[logging].timezone` 控制日志时间戳与文件日期：默认 `Asia/Shanghai`（北京时间，UTC+08:00），支持四类写法——① IANA 时区名（如 `Asia/Shanghai`、`America/New_York`，自动处理夏令时）；② `UTC` / `utc`；③ `local`（使用主机本地时区）；④ 固定 UTC 偏移 `+HH:MM` / `-HH:MM` / `+HHMM` / `-HHMM`（范围 `-23:59` ~ `+23:59`）。空字符串等价于 `local`。非法时区名或偏移启动即失败。时间戳统一输出带偏移的 RFC 3339（如 `2026-11-30T23:02:55+08:00`），跨时区采集可还原绝对时刻；文件切片与过期归档均以该时区下的“当天”为准，而非机器时区。
 - `database.url` 的 scheme 必须是 `postgres`、`postgresql`、`sqlite` 之一，否则启动即失败（`database.url 的 scheme 不受支持`）；SQLite 的 `min_connections` 在连接阶段规整为 1，`acquire_timeout_ms` 同时作为 `busy_timeout`。方言细节见 [../architecture/database.md](../architecture/database.md)。
 - `database.username` / `database.password` 是可选的**外置账号**，用于把口令从 `url` 里挪出来（便于用 `RSP_DATABASE__PASSWORD` 等环境变量或密钥注入，避免口令出现在配置文件与 `--print-config` 输出里）。两者按 RFC 3986 的 userinfo 规则做百分号编码后合并进 `url`，`@`、`:`、`/`、`#`、`?`、空格、字面量 `%` 都无需手工转义；非空时覆盖 `url` 里内联的账号，空白字符串按未设置处理。该能力只对 `postgres` / `postgresql` 生效，写在 `sqlite:` 上启动即失败（`database.url 的 scheme \`sqlite\` 不支持 database.username / database.password，账号只能写在 url 里`）；`url` 无法解析为连接串时启动即失败（`database.url 无法解析为连接串`）。`--print-config` 渲染时 `database.password` 一律替换为 `***`。
 - `rustup_sync.counter_refresh_delay_ms` 必须大于 0。单个 rustup 同步文件任务结束后只写入当前应用实例的脏标记集合，由该实例的后台循环按此周期批量刷新任务统计；刷新失败的任务会重新入队等待下个周期，脏标记总数上限 10000。
 - `[proxy.rustup]` 有两个语义不同的地址：`dist_server`（默认 `https://rsproxy.cn`）与 `update_root`（默认 `https://rsproxy.cn/rustup`）是上游回源根，用于向代理源拉取制品；`client_dist_server`（默认空，表示不显式配置）是写回客户端 manifest 的下载前缀。客户端地址解析优先级为 `client_dist_server` → `server.public_base_url` + `/api/rustup` → 请求头推断（`server.forward_headers = true` 时用 `X-Forwarded-Proto` + `X-Forwarded-Host`，否则 `Host`）→ `http://localhost:{server.port}/api/rustup`。内网部署必须显式配置 `client_dist_server` 或 `server.public_base_url`，否则 manifest 里的下载地址会指向客户端本机。**`client_dist_server` 只影响服务端改写 manifest 内 `url` / `xz_url` / `zst_url` 三类包地址，不影响 `rustup-init` 引导路径**：引导阶段由客户端的环境变量 `RUSTUP_UPDATE_ROOT`（官方默认 `https://static.rust-lang.org/rustup`）决定，指向本服务的 `/api/rustup/update`；`RUSTUP_DIST_SERVER` 只影响工具链清单与包，不参与引导。两者都不读 `client_dist_server`，客户端接入方式见 [../operations/rustup-client.md](../operations/rustup-client.md)。环境变量 `RSP_PROXY__RUSTUP__CLIENT_DIST_SERVER` 可覆盖；非空值必须是 `http://` 或 `https://` 开头的完整地址，否则启动即失败。
-- `[proxy.concurrency]` 的 `max` 非正值回退 128；`cargo`、`rustup` 缺省或为 0 时继承 `effective_max()`。
-- `deployment.probe_cache_ttl_ms` 为网络环境探测结果的进程级缓存时长（默认 300000，`0` 表示每次都重新判定）；过期后接口先返回上一轮结果、后台异步刷新（stale-while-revalidate），服务启动时立即预热一次并每 `probe_cache_ttl_ms / 2`（最小 10000 毫秒）刷新一次。`deployment.probe_timeout_ms` 为单次探测请求超时（默认 2000，`0` 回退 5000），多目标并发探测，总耗时取决于最慢的目标。auto 模式额外把 `rustup_release_sync.official_releases_url` 作为探测目标。
+- `[proxy.concurrency]` 的 `max` 非正值回退 128；`cargo`、`rustup` 缺省或为 0 时继承 `effective_max()`。下载并发按固定顺序获取：先取对应能力（cargo / rustup）的全局信号量，成功后再取端点 `maxConcurrentDownloads` 的单代理名额；任一失败立即释放已取得许可，等待被取消时返回 `PROXY_FETCH_INTERRUPTED`。限流器是进程级单例，多实例部署时每个实例各有一份配额；运行期修改该段配置需重启才生效。同一缓存键的并发回源走 single-flight：登记只在登记与清理时加锁，抓取与落盘在锁外进行，等待者只等结果可用，发起者失败或取消会清理登记并唤醒等待者。
+- `deployment.probe_cache_ttl_ms` 为网络环境探测结果的进程级缓存时长（默认 300000，`0` 表示每次都重新判定）；过期后接口先返回上一轮结果、后台异步刷新（stale-while-revalidate），刷新登记由 RAII 守卫在任务结束/取消/panic 时注销，不会让键永久卡在刷新中；服务启动时立即预热一次并每 `probe_cache_ttl_ms / 2`（最小 10000 毫秒）刷新一次。`deployment.probe_timeout_ms` 为单次探测请求超时（默认 2000，`0` 回退 5000），多目标并发探测，总耗时取决于最慢的目标。auto 模式额外把 `rustup_release_sync.official_releases_url` 作为探测目标。
 - `proxy.cache.stale_while_revalidate = true` 时，命中过期缓存由 `ProxyRevalidationQueue` 有界执行器异步刷新：并发上限取 `swr_max_concurrency`（钳制在 `1..=1024`），排队容量取 `swr_queue_capacity`；准入总量用尽后直接保留旧内容返回，不阻塞请求。
 - `proxy.cache.eviction_target_percent` 取值必须在 `1..=100`，`swr_max_concurrency` 与 `swr_queue_capacity` 必须大于 0，否则启动即失败。
 - `cargo.merge.proxy_index_max_bytes` 为 0 时回退 `8388608`（8 MiB）；`cargo.import.batch_size` 必须大于 0。
-- `cargo.governance.release_age_enabled = true` 时只丢弃上游代理索引中 `pubtime` 距当前不足 `release_age_min_minutes` 的版本行，本地发布与已缓存的代理制品不受影响；上游行缺少 `pubtime` 或 `pubtime` 无法按 RFC 3339 解析时一律放行（记 `warn` 日志）。`release_age_exempt_crates` 中的名称按小写归一化后匹配，空项忽略。该开关默认关闭，关闭时索引输出与关闭前完全一致。环境变量 `RSP_CARGO__GOVERNANCE__RELEASE_AGE_ENABLED` / `RSP_CARGO__GOVERNANCE__RELEASE_AGE_MIN_MINUTES` / `RSP_CARGO__GOVERNANCE__RELEASE_AGE_EXEMPT_CRATES`（逗号分隔）可覆盖。
+- `cargo.governance.release_age_enabled = true` 时只丢弃上游代理索引中 `pubtime` 距当前不足 `release_age_min_minutes` 的版本行，本地发布与已缓存的代理制品不受影响；上游行缺少 `pubtime` 或 `pubtime` 无法按 RFC 3339 解析时一律放行（记 `warn` 日志）。`release_age_exempt_crates` 中的名称按小写归一化后匹配，空项忽略。该开关默认关闭，关闭时索引输出与关闭前完全一致。索引缓存键为 `{registry}:{治理指纹}:{index_path}`，治理指纹是 `ReleaseAgeFilter`（启用开关、最小年龄、豁免列表）的稳定短摘要（SHA-256 前 16 个十六进制字符），因此修改这三项配置后旧缓存自然不再命中；许可证过滤只在发布入口生效，不参与索引输出，故不进入指纹。环境变量 `RSP_CARGO__GOVERNANCE__RELEASE_AGE_ENABLED` / `RSP_CARGO__GOVERNANCE__RELEASE_AGE_MIN_MINUTES` / `RSP_CARGO__GOVERNANCE__RELEASE_AGE_EXEMPT_CRATES`（逗号分隔）可覆盖。
 - `cargo.governance.license_filter_enabled = true` 时，发布请求在写入存储前按 `Cargo.toml` 的 `package.license` 做 SPDX 表达式判定：`OR` 分支任一命中允许清单即通过，`AND` 分支每一段都必须命中，`WITH` 例外只缩小匹配范围（允许清单中不带例外的条目对任意例外放行，带例外的条目必须精确匹配），标识符按 ASCII 不区分大小写比较，`+`（or-later）后缀按基础标识符匹配。`license_allowed` 每项可写成 `Apache-2.0` 或 `Apache-2.0 WITH LLVM-exception`；`license_exempt_crates` 中的名称按小写归一化后整 crate 豁免。`package.license` 缺失或表达式无法解析时按 `license_unknown_policy` 处理（`allow` 放行、`deny` 拒绝）。被拒绝的发布返回 HTTP 422 与错误码 `CRATE_LICENSE_DENIED`，不落盘、不入库。该开关默认关闭，关闭时发布行为与关闭前完全一致。环境变量 `RSP_CARGO__GOVERNANCE__LICENSE_FILTER_ENABLED` / `RSP_CARGO__GOVERNANCE__LICENSE_ALLOWED` / `RSP_CARGO__GOVERNANCE__LICENSE_UNKNOWN_POLICY` / `RSP_CARGO__GOVERNANCE__LICENSE_EXEMPT_CRATES` 可覆盖。
 - `[search].cache_max_entries` 为检索缓存单命名空间条目上限，默认 512，必须大于 0；环境变量 `RSP_SEARCH__CACHE_MAX_ENTRIES` 可覆盖。该值替代原先硬编码的 `SEARCH_CACHE_MAXIMUM_SIZE`，仅影响进程内容量，不改变 TTL（30 秒）与淘汰策略（LRU，由 `moka` 实现）；当前值及缓存总条目数可在 `GET /api/system/memory` 的 `searchCacheMaxEntries` / `searchCacheEntries` 字段观察。
 - `[storage].usage_cache_ttl_ms` 作用于两类进程内快照，默认 60000（毫秒），0 表示每次都重新计算。
@@ -368,10 +369,13 @@ retry_backoff_ms = 30000
 - `export_capacity.min_free_bytes` 为导出前必须保留的磁盘空间（默认 10 GiB）；`safety_factor` 用于放大预估字节数，非有限或非正值回退 1.0；`max_concurrent_jobs` 为进程内并发导出的许可数，0 回退 1。空间不足与并发占满分别返回 `EXPORT_CAPACITY_INSUFFICIENT`、`EXPORT_CAPACITY_BUSY`（HTTP 409）。
 - `import_capacity` 是导入侧的磁盘预检：在解包落盘前按「估计字节 × `safety_factor` + `min_free_bytes`」与目标文件系统可用空间比较，不足直接返回 `IMPORT_CAPACITY_INSUFFICIENT`（HTTP 409），避免解析到一半写满磁盘。`enabled` 默认 `true`；`min_free_bytes` 默认 `0`（不与导出共用 10 GiB 下限），`safety_factor` 默认 `3.0`——包体内是 xz/zstd 压缩的 blob，落盘是解压后大小，实测膨胀 1.5~5 倍。估计字节的来源：Cargo 用离线包清单声明的 `crates[].sizeBytes` 之和，rustup 多卷用清单 `volumes[].sizeBytes` 之和，单卷包用包文件自身大小。该预检只读 `statvfs`，不占用导出并发许可、不做预留，与 `export_capacity` 是两套独立语义。
 - `export_retention` 以 `*-manifest.json` 为锚点整组清理多卷导出文件；`max_total_bytes = 0` 表示只按 TTL 清理，不限制总量。生产环境若单卷上限为 4 GiB（`rustup_repository.max_volume_size_bytes` 默认 4294967296），且可能同时保留多个导出任务，应显式设置 `max_total_bytes`（例如 10 个 4 GiB 卷预留 `42949672960`），避免多卷导出产物无限累积占用磁盘。
-- `job_queue.enabled = false` 时后台任务回退为提交即 `tokio::spawn`，失去并发上限与启动恢复；`worker_count` 为进程内并发执行上限，`queue_capacity` 为待执行队列长度，`retry_count` 为处理器异常退出后的重试次数，`retry_backoff_ms` 为线性退避基数，`recover_pending_on_startup` 控制启动时是否重新投递窗口内遗留的 `Pending` 任务，窗口由 `recover_lookback_ms` 决定。
+- `job_queue.enabled = false` 时队列不创建，提交入口直接把任务标记为失败并返回 `JOB_QUEUE_UNAVAILABLE`，不再回退到不受并发约束的 `tokio::spawn`；`worker_count` 为进程内并发执行上限，`queue_capacity` 为待执行队列长度。
+- `retry_count` 是**业务失败后的额外重试次数**（首次执行不计入），实际尝试上限为 `retry_count + 1`；处理器返回错误或 panic 都走同一条重试路径，等待时间为 `retry_backoff_ms × 2^(n-1)`，指数上限为 64 倍。
+- `lease_ttl_ms` 是任务运行租约时长（默认 300000）：处理器每次 `Pending → Running` 的原子领取都把 `job.attempts` 加一并写入租约到期时间；`recover_pending_on_startup` 为真时，启动先用一条条件更新把「`status = Running` 且租约为空或已过期」的任务退回 `Pending`，再重新投递窗口内（`recover_lookback_ms`）的 `Pending` 任务，`attempts` 已用尽的任务直接标记失败。
+- 同一任务的重复投递是幂等的：处理器只有在条件更新成功（`Pending → Running`）后才执行业务，抢不到直接返回。
 - `[proxy.presets]` 的 `external_path` 不能为空；指向的 TOML 文件存在时整体替换内置预设，不存在时回退内置预设（启动日志记录 `source=builtin|external`）。预设校验失败（空列表、`id` 重复、四个端点任一为空、缺少 `hosts`）会使服务启动失败并返回 `PROXY_PRESET_FILE_INVALID`。样例见 `config/proxy-upstream-presets.example.toml`。
 - `cargo.auth.enabled = true` 时，Cargo 客户端请求必须携带 `Authorization` token，认证失败按 `docs/protocols/http.md` 的 Cargo 错误格式返回并附 `WWW-Authenticate: Cargo login_url="{login_url}"`。
-- `[webhook]` 控制供应链事件订阅的投递循环：`enabled = false` 时管理端 `/api/webhooks` 接口仍可用、事件仍写入 `webhook_delivery`，但后台循环不启动（等价「先攒后投」）；`dispatch_delay_ms` 为扫描间隔，`timeout_ms` 为单次 HTTP 投递超时，`max_attempts` 为单条记录最大尝试次数（含首次），`retry_backoff_ms` 为失败重试的线性退避基数（第 n 次失败后等待 `retry_backoff_ms × n` 毫秒）。三个数值项必须大于 0，否则启动即失败。签名算法为 `HMAC-SHA256(secret, timestamp + "." + body)`，请求头 `X-RSP-Signature: sha256=<hex>`、`X-RSP-Event`、`X-RSP-Delivery`、`X-RSP-Timestamp`。环境变量 `RSP_WEBHOOK__ENABLED` / `RSP_WEBHOOK__DISPATCH_DELAY_MS` / `RSP_WEBHOOK__TIMEOUT_MS` / `RSP_WEBHOOK__MAX_ATTEMPTS` / `RSP_WEBHOOK__RETRY_BACKOFF_MS` 可覆盖。
+- `[webhook]` 控制供应链事件订阅的投递循环：`enabled = false` 时管理端 `/api/webhooks` 接口仍可用、事件仍写入 `webhook_delivery`，但后台循环不启动（等价「先攒后投」）；`dispatch_delay_ms` 为扫描间隔，`timeout_ms` 为单次 HTTP 投递超时，`max_attempts` 为单条记录最大尝试次数（含首次），`retry_backoff_ms` 为失败重试的指数退避基数（第 attempt 次失败后等待 `retry_backoff_ms × 2^(attempt-1)` 毫秒，单次等待上限 86400000 毫秒即 24 小时；配置值会被夹到 1..=86400000）。三个数值项必须大于 0，否则启动即失败。签名算法为 `HMAC-SHA256(secret, timestamp + "." + body)`，请求头 `X-RSP-Signature: sha256=<hex>`、`X-RSP-Event`、`X-RSP-Delivery`、`X-RSP-Timestamp`。环境变量 `RSP_WEBHOOK__ENABLED` / `RSP_WEBHOOK__DISPATCH_DELAY_MS` / `RSP_WEBHOOK__TIMEOUT_MS` / `RSP_WEBHOOK__MAX_ATTEMPTS` / `RSP_WEBHOOK__RETRY_BACKOFF_MS` 可覆盖。
 - `config/default.toml` 为每个可配置项标注了默认值、可选值与推荐值，是配置样例的权威注释版；必须与本节默认值逐项一致，修改默认值需同时改文档、配置样例与 `crates/rsp-config/src/model.rs` 的 `Default` 实现。
 
 ## profile 语义

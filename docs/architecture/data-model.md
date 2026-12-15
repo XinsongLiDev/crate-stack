@@ -23,7 +23,7 @@
 | `cargo_crate_owner` | Cargo crate owner 关系表 | 6 |
 | `cargo_user` | Cargo registry 用户表 | 8 |
 | `crate_version` | Cargo registry crate 版本表 | 32 |
-| `job` | 后台任务表 | 10 |
+| `job` | 后台任务表 | 12 |
 | `local_scan_lease` | 本地扫描全局租约表 | 6 |
 | `proxy_cache_entry` | 代理缓存条目元数据表 | 24 |
 | `proxy_repository` | 代理仓库表 | 24 |
@@ -39,9 +39,9 @@
 | `rustup_target_matrix` | rustup host target 矩阵表 | 9 |
 | `sha256_mtime_cache` | SHA-256 mtime 缓存表 | 6 |
 | `webhook_endpoint` | Webhook 订阅端点表 | 9 |
-| `webhook_delivery` | Webhook 投递记录表 | 12 |
+| `webhook_delivery` | Webhook 投递记录表 | 13 |
 
-合计 23 张表 + 69 条索引。每节只列「列名 + 非显然语义 + 索引」，列类型、长度与非空约束由迁移文件
+合计 23 张表 + 71 条索引。每节只列「列名 + 非显然语义 + 索引」，列类型、长度与非空约束由迁移文件
 与 `crates/rsp-infra/tests/entity_columns.rs` 保证。
 
 ## admin_role
@@ -157,7 +157,7 @@ Cargo registry crate 版本表。
 
 后台任务表。
 
-列（10）：`id`、`type`、`status`、`title`、`progress`、`request_json`、`result_json`、`error_message`、`created_at`、`updated_at`。
+列（12）：`id`、`type`、`status`、`title`、`progress`、`request_json`、`result_json`、`error_message`、`attempts`、`lease_expires_at`、`created_at`、`updated_at`。
 
 - `type`：任务类型 code
 - `status`：任务状态 code
@@ -166,8 +166,11 @@ Cargo registry crate 版本表。
 - `request_json`：请求参数 JSON
 - `result_json`：结果 JSON
 - `error_message`：失败原因
+- `attempts`：已领取次数，每次 `Pending → Running` 的原子领取都会 +1，用于判定重试预算是否用尽
+- `lease_expires_at`：运行租约到期时间；为空或已过期且 `status = Running` 时视为原进程崩溃，
+  启动恢复会把它退回 `Pending` 并重新投递
 
-索引（2）：`idx_job_status_created_at`（INDEX ``status,created_at``）、`idx_job_type_created_at`（INDEX ``type,created_at``）。
+索引（3）：`idx_job_status_created_at`（INDEX ``status,created_at``）、`idx_job_type_created_at`（INDEX ``type,created_at``）、`idx_job_status_lease`（INDEX ``status,lease_expires_at``）。
 
 ## local_scan_lease
 
@@ -293,7 +296,7 @@ rustup 快照包文件表。
 - `host_triple`：host triple
 - `target_triple`：target triple
 - `file_name`：文件名
-- `upstream_url`：上游下载 URL
+- `upstream_url`：上游下载 URL。写入前由 `crates/rsp-rustup/src/manifest.rs` 的 `is_valid_upstream_url` 校验：只接受 `http` / `https` 且带 host 的地址，`username` / `password` / `query` / `fragment` 任一非空即判定非法（凭据会被写进客户端 manifest 与缓存键，查询参数与锚点在地址重写后也无法保持语义），非法条目在解析 manifest 时直接跳过、不入库
 - `storage_path`：存储相对路径
 - `sha256`：文件 SHA-256
 - `size_bytes`：文件大小
@@ -477,7 +480,7 @@ Webhook 订阅端点表。
 
 Webhook 投递记录表。
 
-列（12）：`id`、`endpoint_id`、`event_type`、`event_key`、`payload_json`、`status`、`attempts`、`last_error`、`response_status`、`next_retry_at`、`created_at`、`updated_at`。
+列（13）：`id`、`endpoint_id`、`event_type`、`event_key`、`payload_json`、`status`、`attempts`、`last_error`、`response_status`、`next_retry_at`、`created_at`、`updated_at`、`lease_expires_at`。
 
 - `endpoint_id`：订阅 ID
 - `event_type`：事件类型 code
@@ -488,15 +491,18 @@ Webhook 投递记录表。
 - `last_error`：最近一次失败原因
 - `response_status`：最近一次上游 HTTP 状态码
 - `next_retry_at`：下次可投递时间，`<= now` 才被循环取出
+- `lease_expires_at`：投递租约到期时间；worker 以 `status = DELIVERING` + `lease_expires_at` 原子抢占记录，租约为空或已过期时其他 worker 可重新抢占，投递结束后清空
 
-索引（2）：`idx_webhook_delivery_endpoint`（INDEX ``endpoint_id,id``）、`idx_webhook_delivery_pending`（INDEX ``status,next_retry_at``）。
+索引（3）：`idx_webhook_delivery_endpoint`（INDEX ``endpoint_id,id``）、`idx_webhook_delivery_pending`（INDEX ``status,next_retry_at``）、`idx_webhook_delivery_lease`（INDEX ``status,lease_expires_at``）。
 
 ## Rust 侧落地
 
-- 迁移共五份：`20260101000000_init_schema.sql`（19 张表 + 60 条索引）、`20261203000000_crate_metadata.sql`
+- 迁移共七份：`20260101000000_init_schema.sql`（19 张表 + 60 条索引）、`20261203000000_crate_metadata.sql`
   （crate_version 扩展 11 列 + 1 条索引）、`20261204000000_webhook.sql`（webhook_endpoint / webhook_delivery
-  两张表 + 4 条索引）、`20261205000000_admin_rbac.sql`（admin_role / admin_user 两张表 + 3 条索引）与
-  `20261206000000_crate_published_at.sql`（crate_version 增加 `published_at` 列 + 1 条索引），
+  两张表 + 4 条索引）、`20261205000000_admin_rbac.sql`（admin_role / admin_user 两张表 + 3 条索引）、
+  `20261206000000_crate_published_at.sql`（crate_version 增加 `published_at` 列 + 1 条索引）、
+  `20261207000000_job_lease.sql`（job 增加 `attempts` / `lease_expires_at` 两列 + 1 条索引）与
+  `20261209000000_webhook_delivery_lease.sql`（webhook_delivery 增加 `lease_expires_at` 列 + 1 条索引），
   PostgreSQL 版本在 `migrations/`，SQLite 版本在 `migrations/sqlite/`，两侧版本号必须一致
   （`verify_versions_align` 校验）；初始结构全部 `IF NOT EXISTS`，可重复执行。
 - 实体：`crates/rsp-infra/src/entity/`，每个表一个文件，由 `DeriveEntityModel` 生成 `Entity` / `Column` / `ActiveModel`。
@@ -506,6 +512,6 @@ Webhook 投递记录表。
 - 保留字列：`job.type` 在 Rust 中映射为 `job_type` 字段 + `#[sea_orm(column_name = "type")]`。
 - 一致性校验：`crates/rsp-infra/tests/entity_columns.rs` 断言 23 张表的列数与本文档一致；
   `crates/rsp-infra/tests/sqlite_migrations.rs` 在临时 SQLite 文件上执行迁移并核对表与幂等性；
-  `crates/rsp-infra/examples/schema_verify.rs` 在独立 PostgreSQL schema 中执行**全部五份迁移**并核对
-  23 张表的列数、69 条业务二级索引（不含主键索引）与表数量（仅 PG），退出码非 0 表示与本文档不一致。
+  `crates/rsp-infra/examples/schema_verify.rs` 在独立 PostgreSQL schema 中执行**全部七份迁移**并核对
+  23 张表的列数、71 条业务二级索引（不含主键索引）与表数量（仅 PG），退出码非 0 表示与本文档不一致。
 - 时间列在实体中为 `DateTimeWithTimeZone`，`sha256_mtime_cache.mtime` / `last_accessed_at` 为毫秒时间戳 `i64`。

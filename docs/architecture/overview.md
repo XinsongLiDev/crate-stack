@@ -47,6 +47,15 @@ RSP Manager 是什么、边界在哪里、由哪些运行时组件构成，以�
 [../operations/deployment.md](../operations/deployment.md)）。多实例部署时各实例共享同一数据库与存储根，
 通过任务表协作，不依赖进程内共享状态。
 
+例外是代理运行期的几份进程级单例：`crates/rsp-platform/src/proxy/runtime.rs` 的
+`limiter`（Cargo / rustup 下载限流器）、`active_paths`（正在写入的缓存路径集合）、
+`revalidation_queue`（SWR 重验证队列）、`presets` / `install_presets`（上游预设注册表）。
+它们由 `OnceLock` 首次调用时初始化，多实例部署时**每个实例各持一份配额与集合，互不共享**：
+下载并发上限是单实例上限而非集群上限，缓存清理避让也只能看到本实例登记的活跃路径
+（因此同一存储根只应有一个清理方）。需要跨实例一致的限流必须放到数据库或外部协调组件。
+`[proxy.concurrency]`、`[proxy.cache]` 等配置在首次初始化后不再重读，运行期修改需重启进程；
+`rustup_download.max_concurrent_downloads` 例外，它按配置值缓存信号量实例、运行期改值对新任务立即生效。
+
 ## 部署模式
 
 由配置 `deployment.mode` 控制，配置层约束见 [../protocols/config.md](../protocols/config.md#profile-语义)。
@@ -106,11 +115,11 @@ rsp-server
 
 - 依赖方向单一，禁止环依赖；出现环依赖时禁止用 trait 反向注入绕过，应重新划分边界。
 - `rsp-common` 不依赖任何内部 crate。
-- `rsp-infra` 只依赖 `rsp-common`；不得依赖 `rsp-platform` / `rsp-cargo` / `rsp-rustup`。
+- `rsp-infra` 只依赖 `rsp-common` 与 `rsp-config`（后者仅用于读取字段定义，如日志与容量阈值），不得依赖 `rsp-platform` / `rsp-cargo` / `rsp-rustup`。
 - `rsp-cargo` 与 `rsp-rustup` 互不依赖；共享能力放 `rsp-platform`。
 - 领域 crate 不感知 HTTP；`rsp-api` 是唯一依赖 `axum` 的 crate（`rsp-server` 除外，用于启动监听），
   HTTP 层只做协议转换与鉴权。
-- 存储与数据库访问下沉到 `rsp-infra`，领域 crate 依赖抽象 trait。
+- 存储与数据库连接由 `rsp-infra` 统一提供（`LocalStorage`、`DatabaseConnection`、迁移与实体），领域 crate 直接使用这些实现；跨域复用的判定规则（唯一键冲突、容量闸门）也下沉到 `rsp-infra`，避免各域各写一份。
 - 每个 crate 必须有明确的职责边界，跨域协作走显式接口而非共享可变状态。
 
 ## 域模块索引
@@ -128,7 +137,7 @@ rsp-server
 | `dashboard` | 控制台概览统计（制品、版本、仓库、去重存储字节；存储字节按 `[storage].usage_cache_ttl_ms` 缓存） |
 | `storage_usage` | 本地存储占用统计：低 IO 模式只做 `statvfs` + 一条聚合 SQL，深度扫描模式遍历目录给出 `unregisteredBytes` |
 | `environment` | 部署模式、网络环境判定与直传/在线能力校验；探测结果进程级缓存并做 single-flight 与 stale-while-revalidate |
-| `job` | 任务生命周期状态迁移、列表与详情查询，以及进程内队列（有界通道 + 固定 worker + 按 `JobType` 注册处理器 + 失败重试 + 启动恢复）；`task` 子模块提供 `JobTaskHandler` 契约与通用骨架，各域任务服务只描述任务身份、业务体与暂存清理 |
+| `job` | 任务生命周期状态迁移、列表与详情查询，以及进程内队列（有界通道 + 固定 worker + 按 `JobType` 注册处理器 + 业务失败退避重试 + 启动恢复）；`task` 子模块提供 `JobTaskHandler` 契约与通用骨架，各域任务服务只描述任务身份、业务体与暂存清理 |
 | `admin` | 管理端认证、无状态会话令牌签发、角色与账号管理（协议见 [../protocols/auth.md](../protocols/auth.md)） |
 | `artifact` | 制品目录检索与下载准备 |
 | `search` | 检索结果缓存 `SearchCache`：7 个命名空间、30 秒 TTL、单命名空间 512 条，TTL 与 LRU 容量淘汰由 `moka` 承担，失效由 `rsp-api` 写路径触发 |
@@ -141,6 +150,8 @@ HTTP 缓存与 ETag、索引生成与进程内 LRU 缓存、Cargo 原生协议 D
 发布协议、owner、用户与令牌、检索、索引重建、代理索引、本地扫描编排）；
 `rsp-rustup` 同样分文件，其中同步任务最大，按 `sync_task/` 子模块拆为查询、控制、主循环与下载。
 
+「Rust 版本」的口径（滚动 channel `stable`/`beta`/`nightly`、日期化 channel `stable-2024-01-01`、精确版本 `1.99.0` 与 `1.99.0-nightly`，允许字符集 `[0-9A-Za-z._+-]`，大小写不敏感并统一小写化）**只有一份实现**，在 `crates/rsp-rustup/src/version.rs`：`normalize_version`、`is_valid_version`、`extract_version` 以及 `is_rolling_channel` / `is_dated_channel` / `is_exact_version` / `ROLLING_CHANNELS`。`path.rs` 的 manifest 身份解析与 `manifest.rs` 的 manifest 正文解析都调用该模块，禁止再各自维护正则或字符集副本。
+
 `rsp-api` 的 `routes/` 目录与 `rsp-platform` 子模块一一对应，路由只做参数提取与响应包装，
 业务规则一律留在平台域，禁止在 handler 中直接写 SQL 或事务。
 
@@ -150,20 +161,23 @@ HTTP 缓存与 ETag、索引生成与进程内 LRU 缓存、Cargo 原生协议 D
 | --- | --- |
 | `crates/rsp-api/src/router.rs` | 合并全部领域路由并套通用中间件与鉴权层 |
 | `crates/rsp-api/src/routes/` | 各领域路由子模块，与领域一一对应，只做参数提取与响应包装 |
-| `crates/rsp-api/src/auth.rs` | 管理端认证中间件：权限优先、级别兜底，鉴权结果写入请求扩展 |
+| `crates/rsp-api/src/auth.rs` | 管理端认证中间件：级别闸门 + 权限集合双条件，鉴权结果写入请求扩展 |
 | `crates/rsp-api/src/permission.rs` | 「路径 + 方法」到业务权限的映射表 `required_permission`；匿名路径与 cargo 协议路径返回 `None` |
 | `crates/rsp-api/src/cargo_auth.rs` | Cargo 发布令牌认证中间件与 `PUBLIC_PATTERNS` |
 | `crates/rsp-api/src/openapi/` | OpenAPI 3.1 文档与 Swagger UI，见 [../protocols/api.md](../protocols/api.md) 的「OpenAPI 文档」一节 |
-| `crates/rsp-api/src/background.rs` | 后台定时任务：分片上传清理、导出保留清理、导入 staging 清理、本地扫描调度、rustup 多卷清理、发布目录同步、代理缓存治理、SHA-256 缓存清理、rustup 同步任务统计刷新、Webhook 事件投递、网络环境探测预热 |
+| `crates/rsp-api/src/background.rs` | 后台定时任务：分片上传清理、导出保留清理、导入 staging 清理、本地扫描调度、rustup 多卷清理、发布目录同步、代理缓存治理、SHA-256 缓存清理、rustup 同步任务统计刷新、Webhook 事件投递、网络环境探测预热；所有循环定时器统一通过 `new_ticker` 使用 `MissedTickBehavior::Delay`，上一轮耗时超过周期时不连续补跑 |
 | `crates/rsp-api/src/local_scan_support.rs` | 本地扫描服务装配：注入 `rsp-rustup` 的 `RustupLocalScanService` 委托 |
-| `crates/rsp-api/src/file_response.rs` | 二进制响应、ETag/304、Range/206/416 |
+| `crates/rsp-api/src/file_response.rs` | 二进制响应、ETag/304、Range/206/416；`file_response_with_cache` 是全部下载类端点的唯一出口 |
+| `crates/rsp-api/src/http_util.rs` | 路由层共享的 HTTP 取值助手：`header_str`、`public_base_url` / `inferred_base_url` / `fallback_base_url`（对外地址推导的唯一入口，底层调 `rsp-cargo` 的 `resolve_public_base_url`） |
 | `crates/rsp-api/src/web_assets.rs` | 内嵌 Web 管理端：静态资源、强 ETag/304、单页应用回退；资源表由 `crates/rsp-api/build.rs` 在编译期从 `web/dist` 生成 |
 
 `openapi/` 内部再分四层：`document.rs` 装配元信息与安全方案，`documented.rs` 提供
 `DocumentedRoutes` 让各路由模块的 `routes()` 一次声明路径与操作描述，`schema/` 目录注册组件，
 `support.rs` 收敛重复构造；`routes.rs` 提供 `GET /api/openapi.json` 与 `/swagger-ui*` 静态资源。
-该模块**不依赖任何业务 DTO 的 derive**，DTO 改动不会静默改变文档；路径清单与 axum 路由同源，
-避免两份事实来源漂移。
+组件有两类来源：`rsp-api` / `rsp-cargo` / `rsp-rustup` / `rsp-infra` 的视图仍由 `#[derive(ToSchema)]` 派生，
+`rsp-platform` 的 21 个领域视图由 `schema/platform.rs` 手写构造器维护（该 crate 不依赖 `utoipa`，
+领域层不承载接口协议）。路径清单与 axum 路由同源，避免两份事实来源漂移；
+组件契约的漂移由 `crates/rsp-api/tests/openapi.rs` 的 `$ref` 可解析性与可达性断言兜底。
 
 ## 目录约定
 

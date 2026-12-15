@@ -77,10 +77,10 @@ Web 管理端的「Rustup → 客户端接入」页（路由 `/rustup/client`，
 
 | 部署模式 | 客户端行为 | 前置条件 |
 | --- | --- | --- |
-| `online` / `mixed` | 缓存未命中时服务端回源拉取，客户端无感 | 服务端能访问上游 |
+| `internet` / `mixed` | 缓存未命中时服务端回源拉取，客户端无感 | 服务端能访问上游 |
 | `intranet`（或 `offline_lock = true`） | 只命中本地缓存，未命中直接返回错误 | 已同步对应快照并提升 channel 指针，或已导入离线包 |
 
-内网模式下 `dist/channel-rust-{stable,beta,nightly}.toml` 与同名 `.sha256` 必须存在已提升的 channel 指针（`POST /api/rustup/channels/{snapshotId}/promote`），否则返回 `RUSTUP_CHANNEL_POINTER_MISSING`（404）。未提升且无缓存时错误消息会提示先同步快照并提升指针。
+内网模式下 `dist/channel-rust-{stable,beta,nightly}.toml` 与同名 `.sha256` 必须存在已提升的 channel 指针（`POST /api/rustup/channels/{snapshotId}/promote`），否则返回数值码 `40402`（HTTP 404，默认消息「内网 rustup channel 指针未配置」）。未提升且无缓存时错误消息会提示先同步快照并提升指针。
 
 ## 接入校验
 
@@ -114,5 +114,5 @@ rustup toolchain install stable
 | `rustup-init` 下载 404，但 `RUSTUP_DIST_SERVER` 已配 | 只设了 `RUSTUP_DIST_SERVER`，引导阶段用的是 `RUSTUP_UPDATE_ROOT` | 同时导出 `RUSTUP_UPDATE_ROOT` |
 | 引导成功但 `rustup toolchain install` 仍连官网 | `RUSTUP_DIST_SERVER` 未导出到 `rustup` 进程（只写进了当前 shell 的临时命令） | 写进 `/etc/environment`、`~/.profile` 或 CI 的环境变量 |
 | 清单能取到，包下载 404 | 清单里的地址被改写成客户端访问不到的前缀 | 配 `[proxy.rustup] client_dist_server` 或 `server.public_base_url` |
-| 内网模式报 `RUSTUP_CHANNEL_POINTER_MISSING` | 快照已同步但未提升 channel 指针 | `POST /api/rustup/channels/{snapshotId}/promote` |
-| 内网模式报 `PROXY_CACHE_MISSING_INTRANET` | 该文件从未缓存，且内网模式禁止回源 | 重新执行同步任务或导入离线包 |
+| 内网模式返回 `40402` 且消息为「内网 rustup channel 指针未配置」 | 快照已同步但未提升 channel 指针 | `POST /api/rustup/channels/{snapshotId}/promote` |
+| 内网模式返回 `40402`（消息含「内网 rustup channel … 未提升且没有缓存」） | 该文件从未缓存，且内网模式禁止回源 | 重新执行同步任务、提升 channel 指针，或导入离线包 |
