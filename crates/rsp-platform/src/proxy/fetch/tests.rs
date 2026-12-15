@@ -8,7 +8,7 @@ use rsp_infra::storage::StoredObject;
 
 use super::ProxyFetchResult;
 use super::flight::{FlightJoin, FlightOutcome, FlightRegistry};
-use super::response::{is_retryable, merge_expected_size, status_error};
+use super::response::{merge_expected_size, status_error};
 
 #[test]
 fn expected_size_mismatch_is_rejected() {
@@ -22,14 +22,6 @@ fn expected_size_mismatch_is_rejected() {
 fn status_mapping_distinguishes_not_found() {
     assert_eq!(status_error(404).code(), ErrorCode::ArtifactFileNotFound);
     assert_eq!(status_error(500).code(), ErrorCode::ProxyUpstreamError);
-}
-
-#[test]
-fn retryable_statuses_are_detected() {
-    assert!(is_retryable(&status_error(503)));
-    assert!(is_retryable(&status_error(429)));
-    assert!(!is_retryable(&status_error(400)));
-    assert!(!is_retryable(&status_error(404)));
 }
 
 fn sample_result(from_upstream: bool) -> ProxyFetchResult {

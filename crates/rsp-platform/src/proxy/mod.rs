@@ -41,7 +41,7 @@ pub use endpoint::{
     ProxyCacheRequest, endpoint_of, normalize_repository_code, positive, source_fingerprint,
     to_slash, usable_endpoints,
 };
-pub use fetch::{ProxyFetchResult, ProxyFetcher};
+pub use fetch::{ProxyFetchResult, ProxyFetcher, sleep_before_retry};
 pub use model::{
     CreateBindingRequest, CreateProxyRepositoryRequest, DiscoverProxyUpstreamRequest,
     ProxyDiscoveryConfidence, ProxyDiscoverySource, ProxyEndpointKind, ProxyEndpointTestView,

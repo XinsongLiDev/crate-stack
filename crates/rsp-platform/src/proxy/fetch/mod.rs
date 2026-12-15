@@ -8,6 +8,7 @@ mod client;
 mod flight;
 mod persist;
 mod response;
+pub use response::sleep_before_retry;
 #[cfg(test)]
 mod tests;
 
@@ -38,8 +39,8 @@ use client::EndpointIdentity;
 use flight::{FlightError, FlightJoin, FlightOutcome, FlightRegistry, flight_key};
 use persist::{modified_millis, save_response_body, sha256_file};
 use response::{
-    conditional_headers, is_fresh, is_retryable, merge_expected_size, missing_in_cache,
-    sleep_before_retry, status_error, upstream_io, upstream_metadata, upstream_path_of,
+    conditional_headers, is_fresh, merge_expected_size, missing_in_cache, status_error,
+    upstream_io, upstream_metadata, upstream_path_of,
 };
 
 /// 代理拉取结果。
@@ -221,13 +222,8 @@ impl ProxyFetcher {
                 match self.request_text(endpoint, upstream_path, max_bytes).await {
                     Ok(text) => return Ok(text),
                     Err(error) => {
-                        let retryable = is_retryable(&error);
                         last_error = Some(error);
-                        if !retryable {
-                            return Err(last_error
-                                .unwrap_or_else(|| AppError::new(ErrorCode::ProxyUpstreamError)));
-                        }
-                        sleep_before_retry(endpoint, attempt, attempts).await?;
+                        sleep_before_retry(endpoint, attempt, attempts).await;
                     }
                 }
             }
@@ -409,13 +405,8 @@ impl ProxyFetcher {
                 {
                     Ok(result) => return Ok(result),
                     Err(error) => {
-                        let retryable = is_retryable(&error);
                         last_error = Some(error);
-                        if !retryable {
-                            return Err(last_error
-                                .unwrap_or_else(|| AppError::new(ErrorCode::ProxyUpstreamError)));
-                        }
-                        sleep_before_retry(endpoint, attempt, attempts).await?;
+                        sleep_before_retry(endpoint, attempt, attempts).await;
                     }
                 }
             }

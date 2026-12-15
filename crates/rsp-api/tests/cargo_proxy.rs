@@ -20,7 +20,7 @@ use axum_test::TestServer;
 use rsp_api::AppState;
 use rsp_config::Config;
 use rsp_infra::entity::{proxy_repository, repository, repository_proxy_binding};
-use sea_orm::{ActiveModelTrait, DatabaseConnection, Set};
+use sea_orm::{ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, Set};
 use serde_json::Value;
 
 /// 准备独立 schema 的数据库连接并执行迁移。
@@ -97,6 +97,18 @@ async fn seed_proxy(
     index_url: Option<&str>,
     crates_url: Option<&str>,
 ) -> i64 {
+    seed_proxy_at(database, repository_id, code, index_url, crates_url, 10).await
+}
+
+/// 按指定绑定优先级插入代理仓库与绑定并返回代理 ID。
+async fn seed_proxy_at(
+    database: &DatabaseConnection,
+    repository_id: i64,
+    code: &str,
+    index_url: Option<&str>,
+    crates_url: Option<&str>,
+    priority: i32,
+) -> i64 {
     let now = chrono::Utc::now().fixed_offset();
     let proxy_id = proxy_repository::ActiveModel {
         code: Set(code.to_owned()),
@@ -116,7 +128,7 @@ async fn seed_proxy(
     repository_proxy_binding::ActiveModel {
         repository_id: Set(repository_id),
         proxy_repository_id: Set(proxy_id),
-        priority: Set(10),
+        priority: Set(priority),
         failover_policy: Set("FIRST_SUCCESS".to_owned()),
         enabled: Set(true),
         created_at: Set(now),
@@ -347,4 +359,67 @@ async fn release_age_filter_drops_too_new_upstream_versions() {
     let exempt = server(state).get("/api/cargo/hosted/pi/nn/pinned").await;
     exempt.assert_status_ok();
     assert!(exempt.text().contains("\"vers\":\"3.0.0\""));
+}
+
+#[tokio::test]
+async fn proxy_index_retries_not_found_on_first_endpoint_then_fails_over() {
+    let Some((state, database)) = prepare().await else {
+        return;
+    };
+    let not_found_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counter = Arc::clone(&not_found_calls);
+    let failing = upstream(move |_path| {
+        counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        (404, Vec::new())
+    })
+    .await;
+    let line = "{\"name\":\"demo\",\"vers\":\"1.0.0\",\"deps\":[],\"cksum\":\"aa\",\"features\":{},\"yanked\":false}\n";
+    let body = line.to_owned();
+    let working = upstream(move |path| {
+        if path == "de/mo/demo" {
+            (200, body.clone().into_bytes())
+        } else {
+            (404, Vec::new())
+        }
+    })
+    .await;
+    let repository_id = seed_repository(&database, "hosted").await;
+    // 第一个端点 retry_count = 1，即 2 次尝试；第二个端点优先级更低（数字更大）。
+    let first_id = seed_proxy_at(&database, repository_id, "first", Some(&failing), None, 1).await;
+    let _second_id =
+        seed_proxy_at(&database, repository_id, "second", Some(&working), None, 2).await;
+    // 第一个端点 retry_count = 1 且退避为 0，便于测试快速执行。
+    proxy_repository::Entity::update_many()
+        .col_expr(
+            proxy_repository::Column::RetryCount,
+            sea_orm::sea_query::Expr::value(1),
+        )
+        .col_expr(
+            proxy_repository::Column::RetryBackoffMs,
+            sea_orm::sea_query::Expr::value(0),
+        )
+        .filter(proxy_repository::Column::Id.eq(first_id))
+        .exec(&database)
+        .await
+        .expect("更新首个端点重试配置失败");
+    proxy_repository::Entity::update_many()
+        .col_expr(
+            proxy_repository::Column::RetryBackoffMs,
+            sea_orm::sea_query::Expr::value(0),
+        )
+        .filter(proxy_repository::Column::Id.eq(_second_id))
+        .exec(&database)
+        .await
+        .expect("更新第二个端点退避配置失败");
+
+    let response = server(state)
+        .get("/api/cargo/hosted/proxy/de/mo/demo")
+        .await;
+    response.assert_status_ok();
+    assert_eq!(response.text(), line);
+    assert_eq!(
+        not_found_calls.load(std::sync::atomic::Ordering::SeqCst),
+        2,
+        "404 也应在第一个端点内重试到 retry_count + 1 次后才切换"
+    );
 }

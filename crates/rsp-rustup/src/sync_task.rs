@@ -21,7 +21,9 @@ use rsp_infra::transaction_write;
 use rsp_platform::environment::EnvironmentService;
 use rsp_platform::job::{JobLifecycle, JobQueue, JobStatus, JobTask, JobType};
 use rsp_platform::proxy::support::build_upstream_uri;
-use rsp_platform::proxy::{EffectiveProxyEndpoint, ProxyEndpointKind, ProxyService};
+use rsp_platform::proxy::{
+    EffectiveProxyEndpoint, ProxyEndpointKind, ProxyService, sleep_before_retry,
+};
 use rsp_platform::repository::DEFAULT_RUSTUP_REPOSITORY_CODE;
 use sea_orm::sea_query::Expr;
 use sea_orm::{
@@ -931,16 +933,6 @@ fn build_client(endpoint: &EffectiveProxyEndpoint) -> Result<reqwest::Client, Ap
     builder.build().map_err(|error| {
         AppError::with_message(ErrorCode::InternalError, "构建 HTTP 客户端失败").with_source(error)
     })
-}
-
-async fn sleep_before_retry(endpoint: &EffectiveProxyEndpoint, attempt: i32, attempts: i32) {
-    if attempt >= attempts {
-        return;
-    }
-    let backoff = endpoint.retry_backoff().max(0) as u64;
-    if backoff > 0 {
-        tokio::time::sleep(Duration::from_millis(backoff)).await;
-    }
 }
 
 async fn local_cached_object(

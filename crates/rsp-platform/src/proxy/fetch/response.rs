@@ -148,30 +148,17 @@ pub(super) fn missing_in_cache(relative: &Path) -> AppError {
     )
 }
 
-pub(super) fn is_retryable(error: &AppError) -> bool {
-    match error.code() {
-        ErrorCode::ProxyUpstreamError => error
-            .message()
-            .rsplit_once(": ")
-            .and_then(|(_, status)| status.trim().parse::<u16>().ok())
-            .is_some_and(|status| status == 408 || status == 429 || status >= 500),
-        ErrorCode::ArtifactFileNotFound | ErrorCode::ProxyUpstreamInvalid => false,
-        _ => true,
-    }
-}
-
-pub(super) async fn sleep_before_retry(
-    endpoint: &EffectiveProxyEndpoint,
-    attempt: i32,
-    attempts: i32,
-) -> Result<(), AppError> {
+/// 重试前的线性退避：同一端点还必须继续尝试时才等待 retry_backoff 毫秒。
+///
+/// 公开代理抓取与 rustup 同步任务共用此函数，单端点内的尝试次数统一为
+/// retry_attempts()，所有错误一视同仁，耗尽后由调用方切换到下一个端点。
+pub async fn sleep_before_retry(endpoint: &EffectiveProxyEndpoint, attempt: i32, attempts: i32) {
     if attempt >= attempts {
-        return Ok(());
+        return;
     }
     let backoff = endpoint.retry_backoff();
     if backoff <= 0 {
-        return Ok(());
+        return;
     }
     tokio::time::sleep(Duration::from_millis(backoff as u64)).await;
-    Ok(())
 }
