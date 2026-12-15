@@ -77,7 +77,7 @@
 
 权限在 JSON 里是升序 int code 数组（如 `[101,401,411]`），落库为 `admin_role.permissions_json`，
 进程内用 `PermissionSet`（64 位位图）判定 `contains`。未知 code 一律报
-`400` + `ADMIN_PERMISSION_INVALID`。
+`400` + `40003`。
 
 `GET /api/admin/permissions` 返回 `{ code, name, categoryCode }` 三项，**不含任何展示文案**：
 `name` 是稳定英文标识（如 `REPOSITORY_READ`），`categoryCode` 是上表的分组键。
@@ -108,9 +108,9 @@
 
 - 内置角色 `builtin = true`：不可删除，`level` 不可修改；`super_admin` 的权限不可裁剪。
   名称、说明与非超级用户内置角色的权限可以调整（调整立即对所有持有该角色的账号生效）。
-- 自定义角色仍被任何 `admin_user` 引用时删除返回 `409` + `ADMIN_ROLE_IN_USE`，消息带引用数量。
-- 编码重复返回 `409` + `ADMIN_ROLE_EXISTS`；不存在返回 `404` + `ADMIN_ROLE_NOT_FOUND`。
-- 修改内置角色的级别、删除内置角色、裁剪超级用户权限都返回 `400` + `ADMIN_ROLE_BUILTIN`。
+- 自定义角色仍被任何 `admin_user` 引用时删除返回 `409` + `40901`，消息带引用数量。
+- 编码重复返回 `409` + `40901`；不存在返回 `404` + `40402`。
+- 修改内置角色的级别、删除内置角色、裁剪超级用户权限都返回 `400` + `40002`。
 
 ## 4. 管理端用户
 
@@ -121,14 +121,14 @@
 | `username` | 3–64 字符，小写字母、数字、下划线、中划线，入库前 `trim` + `to_ascii_lowercase` |
 | `password` | 8–128 字符，仅写入时出现，展示与日志都不含明文 |
 | `displayName` | 可选，最长 128 |
-| `roleCode` | 必须存在于 `admin_role`（含内置角色），否则 `404` + `ADMIN_ROLE_NOT_FOUND` |
+| `roleCode` | 必须存在于 `admin_role`（含内置角色），否则 `404` + `40402` |
 | `enabled` | 停用后该账号的旧会话立即失效（认证层每请求重查账号状态） |
 | `description` | 可选，最长 512 |
 
 约束与错误码：
 
-- 登录名重复 `409` + `ADMIN_USER_EXISTS`；账号不存在 `404` + `ADMIN_USER_NOT_FOUND`。
-- 停用或删除最后一个启用的 `super_admin` 账号返回 `400` + `VALIDATION_FAILED`，
+- 登录名重复 `409` + `40901`；账号不存在 `404` + `40402`。
+- 停用或删除最后一个启用的 `super_admin` 账号返回 `400` + `40008`，
   消息「系统必须保留至少一个启用的超级用户」。
 - 口令摘要计算与校验都是 CPU 密集操作，一律包在 `tokio::task::spawn_blocking` 中执行。
 
@@ -152,7 +152,7 @@
 - 数据库不可用时认证层按 `fallback_permissions(role_code)` / `fallback_level(role_code)` 兜底：
   内置编码取预设，未知编码按只读处理，避免坏数据把系统锁死。
 - 登录成功后异步回写 `last_login_at`。
-- 全部失败返回 `401` + `ADMIN_UNAUTHORIZED`；账号不存在时仍执行一次等时校验（固定 dummy 摘要），
+- 全部失败返回 `401` + `40101`；账号不存在时仍执行一次等时校验（固定 dummy 摘要），
   避免用响应时间枚举用户名。
 - 认证关闭（`admin.auth.enabled = false`）时直接返回超级用户视图，不写 Cookie。
 
@@ -194,9 +194,9 @@ Cookie：`{cookie_name}=v1.{expires_at}.{hex(role_code)}.{hex(username)}.{hex(hm
 
 1. 未认证：`ALWAYS_PUBLIC_PATTERNS`（`/api/admin/session`）与 `ANONYMOUS_PATTERNS` 放行，其余 `401`。
 2. 已认证：先按 `required_level(method, path)` 求最低级别（只读方法 `VIEWER`、写方法 `OPERATOR`，
-   命中 `SUPER_ADMIN_PATTERNS` 则是 `SUPER_ADMIN`），`principal.level().allows(required)` 为假即 `403` + `ADMIN_FORBIDDEN`。
+   命中 `SUPER_ADMIN_PATTERNS` 则是 `SUPER_ADMIN`），`principal.level().allows(required)` 为假即 `403` + `40301`。
 3. 级别通过后，若 `required_permission(method, path)` 返回 `Some(p)`，而权限集合不含 `p`，同样 `403` +
-   `ADMIN_FORBIDDEN`（消息「当前账号权限不足」）。两个条件都满足才放行，因此超级用户级别的账号
+   `40301`（消息「当前账号权限不足」）。两个条件都满足才放行，因此超级用户级别的账号
    也必须真正持有该权限，级别不能绕过权限判定。
 4. 未登记权限的路径只看第 2 步的级别。
 

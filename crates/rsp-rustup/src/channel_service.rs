@@ -432,7 +432,7 @@ fn normalize_channel(channel: &str) -> Result<String, AppError> {
     let trimmed = channel.trim();
     if trimmed.is_empty() {
         return Err(AppError::with_message(
-            ErrorCode::CargoExportFileNameInvalid,
+            ErrorCode::ValidationFailed,
             "rustup channel 不能为空",
         ));
     }
@@ -445,7 +445,7 @@ fn normalize_channel(channel: &str) -> Result<String, AppError> {
     let lowered = trimmed.to_ascii_lowercase();
     if !SUPPORTED_CHANNELS.contains(&lowered.as_str()) {
         return Err(AppError::with_message(
-            ErrorCode::CargoExportFileNameInvalid,
+            ErrorCode::ValidationFailed,
             "仅支持 stable、beta、nightly channel",
         ));
     }
@@ -511,7 +511,10 @@ async fn validate_snapshot_ready(
     snapshot: &rustup_snapshot::Model,
 ) -> Result<(), AppError> {
     if snapshot.status != SNAPSHOT_STATUS_SUCCESS {
-        return Err(AppError::new(ErrorCode::CargoOwnerLast));
+        return Err(AppError::with_message(
+            ErrorCode::ValidationFailed,
+            "rustup 快照未就绪，无法提升 channel",
+        ));
     }
     let manifest_path = snapshot
         .manifest_path
@@ -551,7 +554,10 @@ async fn validate_snapshot_ready(
         .await
         .map_err(map_db_error)?;
     if files.is_empty() {
-        return Err(AppError::new(ErrorCode::ArtifactDuplicate));
+        return Err(AppError::with_message(
+            ErrorCode::ArtifactDuplicate,
+            "rustup 快照不完整：没有可提升的包文件",
+        ));
     }
     let expectations: Vec<PackageFileExpectation> = files
         .into_iter()
@@ -632,35 +638,70 @@ fn verify_package_file(
     file: &PackageFileExpectation,
 ) -> Result<(), AppError> {
     if file.status != PACKAGE_FILE_STATUS_DOWNLOADED {
-        return Err(AppError::new(ErrorCode::ArtifactDuplicate));
+        return Err(AppError::with_message(
+            ErrorCode::ArtifactDuplicate,
+            "rustup 快照不完整：存在尚未下载完成的包文件",
+        ));
     }
     let storage_path = file
         .storage_path
         .as_deref()
         .map(str::trim)
         .filter(|value| !value.is_empty())
-        .ok_or_else(|| AppError::new(ErrorCode::ArtifactDuplicate))?;
+        .ok_or_else(|| {
+            AppError::with_message(
+                ErrorCode::ArtifactDuplicate,
+                "rustup 快照不完整：包文件缺少存储路径",
+            )
+        })?;
     let expected = file
         .sha256
         .as_deref()
         .map(str::trim)
         .filter(|value| !value.is_empty())
-        .ok_or_else(|| AppError::new(ErrorCode::ArtifactDuplicate))?;
-    let path = storage
-        .resolve(Path::new(storage_path))
-        .map_err(|_| AppError::new(ErrorCode::ArtifactDuplicate))?;
+        .ok_or_else(|| {
+            AppError::with_message(
+                ErrorCode::ArtifactDuplicate,
+                "rustup 快照不完整：包文件缺少 SHA-256 摘要",
+            )
+        })?;
+    let path = storage.resolve(Path::new(storage_path)).map_err(|_| {
+        AppError::with_message(
+            ErrorCode::ArtifactDuplicate,
+            "rustup 快照不完整：包文件存储路径不合法",
+        )
+    })?;
     if !path.is_file() {
-        return Err(AppError::new(ErrorCode::ArtifactDuplicate));
+        return Err(AppError::with_message(
+            ErrorCode::ArtifactDuplicate,
+            "rustup 快照不完整：包文件不存在",
+        ));
     }
     let size = std::fs::metadata(&path)
-        .map_err(|_| AppError::new(ErrorCode::ArtifactDuplicate))?
+        .map_err(|_| {
+            AppError::with_message(
+                ErrorCode::ArtifactDuplicate,
+                "rustup 快照不完整：无法读取包文件元数据",
+            )
+        })?
         .len();
     if size != file.size_bytes as u64 {
-        return Err(AppError::new(ErrorCode::ArtifactDuplicate));
+        return Err(AppError::with_message(
+            ErrorCode::ArtifactDuplicate,
+            "rustup 快照不完整：包文件大小与清单不一致",
+        ));
     }
-    let actual = sha256_file(&path).map_err(|_| AppError::new(ErrorCode::ArtifactDuplicate))?;
+    let actual = sha256_file(&path).map_err(|_| {
+        AppError::with_message(
+            ErrorCode::ArtifactDuplicate,
+            "rustup 快照不完整：无法计算包文件 SHA-256",
+        )
+    })?;
     if !actual.eq_ignore_ascii_case(expected) {
-        return Err(AppError::new(ErrorCode::ArtifactDuplicate));
+        return Err(AppError::with_message(
+            ErrorCode::ArtifactDuplicate,
+            "rustup 快照不完整：包文件 SHA-256 与清单不一致",
+        ));
     }
     Ok(())
 }

@@ -13,10 +13,10 @@
 
 ## 决策
 
-1. 在 `AppState` 加进程级 `Arc<Semaphore>`，许可数为 `database.max_connections` 的 60%（向下取整，至少 1），默认 20 连接时为 12。publish handler 在解析请求体前尝试获取许可，获取不到立即返回 HTTP 429 与错误码 `CARGO_PUBLISH_CONCURRENCY_LIMIT`。
+1. 在 `AppState` 加进程级 `Arc<Semaphore>`，许可数为 `database.max_connections` 的 60%（向下取整，至少 1），默认 20 连接时为 12。publish handler 在解析请求体前尝试获取许可，获取不到立即返回 HTTP 429 与错误码 `42901`。
 2. 该闸门为进程级，多实例部署时每个实例独立计数；不引入分布式限流组件。
 3. sparse index 缓存失效改为按 crate 精确失效：新增 `invalidate_crate(registry, crate)`，只删除 `{registry}:{index_path}` 条目；publish 与 yank 走精确失效，只有索引重建仍全量失效。
-4. 新增稳定错误码 `CARGO_PUBLISH_CONCURRENCY_LIMIT`（429），同步 `docs/protocols/errors.md` 与 `crates/rsp-common/src/error/code.rs` 的目录测试。
+4. 新增稳定错误码 `42901`（429），同步 `docs/protocols/errors.md` 与 `crates/rsp-common/src/error/code.rs` 的目录测试。
 5. 索引缓存淘汰改为 LRU：`IndexCache` 维护单调递增时钟，条目记录 `last_used`，写入前先清理过期条目，再在「条目数 ≥ 512 或字节数 + 新条目 > 64 MiB」时按 `last_used` 最小逐个淘汰，直到容纳新条目；不再在超限时清空整个缓存。缓存命中会刷新 `last_used`（TTL 仍以写入时间起算）。
 
 ## 理由

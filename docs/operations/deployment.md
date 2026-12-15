@@ -61,7 +61,7 @@ Web 管理端的构建产物在编译期内嵌进同一个二进制（见 [packa
    对账磁盘与登记表，二者都支持 `dryRun`。
 
 `GET /api/local-scans/config` 会回吐 `storageRootExists` / `hasCargoDir` / `hasRustupDir`，
-为 false 时先按 `storage.root` 建好目录再扫描，否则重建与对账会返回 `LOCAL_SCAN_STORAGE_ROOT_INVALID`。
+为 false 时先按 `storage.root` 建好目录再扫描，否则重建与对账会返回 `40905`。
 
 ## 启动检查清单
 
@@ -100,7 +100,7 @@ Web 管理端的构建产物在编译期内嵌进同一个二进制（见 [packa
 
 由 `crates/rsp-api/src/metrics.rs` 的 `MetricsLayer` 统计，位于中间件链最外层，因此能覆盖
 正常业务响应、未匹配路由的 404、方法不允许的 405、认证拒绝的 401、单请求超时
-（`server.request_timeout_ms`）产生的 408（错误码 `REQUEST_TIMEOUT`，不是 504）与 panic 兜底产生的 500。
+（`server.request_timeout_ms`）产生的 408（错误码 `40801`，不是 504）与 panic 兜底产生的 500。
 
 滚动窗口固定 60 秒（`WINDOW_SECONDS = 60`），按秒分桶，窗口滑动时淘汰过期桶，内存占用与请求量无关。
 
@@ -164,7 +164,7 @@ curl -s -b /tmp/rsp.cookie http://rsp.example.com/api/system/metrics \
 
 磁盘剩余空间低于 `export_capacity.min_free_bytes` 时，导出任务必须拒绝创建并返回明确错误码。
 
-代理下载并发由 `proxy.concurrency` 控制：`cargo` / `rustup` 两个通道各自限额，缺省继承 `max`（默认 128）；单个代理仓库还受端点 `maxConcurrentDownloads` 约束。取名额的顺序固定为**先全局能力信号量、后单代理名额**，等待全局名额时不会占用任何单代理配额；等待名额被取消时已取得的许可随 future 释放，并返回 `PROXY_FETCH_INTERRUPTED`。限流器是进程级单例，多实例部署时每个实例各有一份配额。
+代理下载并发由 `proxy.concurrency` 控制：`cargo` / `rustup` 两个通道各自限额，缺省继承 `max`（默认 128）；单个代理仓库还受端点 `maxConcurrentDownloads` 约束。取名额的顺序固定为**先全局能力信号量、后单代理名额**，等待全局名额时不会占用任何单代理配额；等待名额被取消时已取得的许可随 future 释放，并返回 `50005`。限流器是进程级单例，多实例部署时每个实例各有一份配额。
 
 ## rustup 拉取预检与缓存裁剪
 
@@ -194,7 +194,7 @@ curl -s -b /tmp/rsp.cookie http://rsp.example.com/api/system/metrics \
 
 - 输出格式由 `[logging].format` 控制：`plain`（默认，纯文本）或 `json`（结构化 JSON，字段至少含 `timestamp`、`level`、`target`、`request_id`、`message`）。该设置同时作用于 stdout 与文件日志，可由 `RSP_LOGGING__FORMAT` 覆盖。
 - 每个请求输出一条访问日志（`tower_http::trace::TraceLayer`，`INFO` 级别），含 `method`、`uri`、`status`、`latency`。
-- 请求超过 `server.request_timeout_ms` 时返回 `408` + `REQUEST_TIMEOUT`，并输出 `warn` 级别日志「请求处理超时」。
+- 请求超过 `server.request_timeout_ms` 时返回 `408` + `40801`，并输出 `warn` 级别日志「请求处理超时」。
 - 时间戳与文件日期时区由 `[logging].timezone` 控制，默认 `Asia/Shanghai`（北京时间，UTC+08:00），可由 `RSP_LOGGING__TIMEZONE` 覆盖；支持 IANA 时区名（自动处理夏令时）、`UTC`、`local` 与固定偏移 `±HH:MM` / `±HHMM`。时间戳输出带偏移的 RFC 3339，文件按配置时区的自然日切分。
 - 文件日志与滚动由 `[logging]` 配置段控制，默认写入 `./logs/rsp-YYYY-MM-DD[.N].log`：单文件超过 `max_file_size`（默认 50MiB）时滚动序号，跨天生成新文件；超过 `archive_after_days`（默认 15 天）的非空日志打包为 `.gz` 并保留原修改时间，空文件不归档；目录总量超过 `max_total_size`（默认 1GiB）时按时间升序删除最旧文件、同刻优先删除压缩包。`file_enabled = false` 可关闭文件日志，`console_enabled`（默认 `true`）控制是否同时输出到 stdout，两者相互独立、可任意组合（容器部署关闭文件日志、只保留 `docker logs` 是常见用法），都为 `false` 时不输出任何日志。stdout 通道保留 ANSI 颜色（`NO_COLOR` 环境变量可关闭），文件通道始终为纯文本（独立的字段格式器 + `with_ansi(false)`）；`GET /api/system/logs/{file_name}` 直接按 UTF-8 有损解码返回，不再做转义剥离。`cleanup_interval_ms`（默认 1 小时）必须在 0 以上。文件日志采用独立后台线程异步写盘：tracing 事件在调用线程上只做格式化并按行入队（有界队列 16384 行，写满时丢弃并计数并记一条 `warn`），写盘、滚动与每批 flush 由 `rsp-log-writer` 线程完成，不阻塞 async 线程；进程退出前释放全部前端句柄后写线程会把余下缓冲 flush 落盘。字节配置支持自适应单位，详见 [../protocols/config.md](../protocols/config.md)。
 - 禁止输出 token、密码、Cookie 原文；敏感字段统一脱敏为 `***`。

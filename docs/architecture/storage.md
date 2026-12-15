@@ -8,10 +8,10 @@
 
 - 根目录由配置 `storage.root` 指定，默认 `./data`。
 - 所有相对路径均相对于存储根解析：`root.join(rel).normalize()`。
-- 解析结果必须落在根目录内；出现绝对路径、`..` 段或符号链接逃逸时返回 `STORAGE_PATH_ESCAPE`（400）。
+- 解析结果必须落在根目录内；出现绝对路径、`..` 段或符号链接逃逸时返回 `40003`（400）。
 - 临时目录固定为 `<root>/tmp`，跨设备移动时先写 tmp 再原子重命名：rename 返回 `CrossesDevices` 时改为在目标目录内建唯一暂存名（`upload-staging-<pid>-<nanos>[-<序号>].tmp`）复制内容并 `sync_all`，再 rename 到目标并删除源临时文件，目标路径不会出现半成品。临时文件一律用 `create_new(true)` 创建（重名时追加序号重试，最多 32 次），绝不截断已有文件。
-- 大小不一致返回 `STORAGE_SIZE_MISMATCH`（502），SHA-256 不一致返回 `STORAGE_SHA256_MISMATCH`（502），
-  源文件不是普通文件返回 `STORAGE_SOURCE_FILE_INVALID`（400）。
+- 大小不一致返回 `50201`（502），SHA-256 不一致返回 `50201`（502），
+  源文件不是普通文件返回 `40003`（400）。
 
 ## 目录结构
 
@@ -70,7 +70,7 @@ data/
 | ≥4 | `{name[0..2]}/{name[2..4]}/{name}` |
 
 - 名称先 `trim` 再转小写；长度上限 64，字符集 `[A-Za-z0-9_-]`。
-- 反向解析时路径必须与推导结果**完全一致**，否则返回 `CARGO_INDEX_PATH_MISMATCH`。
+- 反向解析时路径必须与推导结果**完全一致**，否则返回 `40401`。
 - 拒绝以 `..` 开头、包含 `/../` 或 `//` 的路径。
 
 ### rustup dist 路径
@@ -106,7 +106,7 @@ data/
 - 数据库只保存相对路径，禁止保存绝对路径。
 - 删除文件必须先确认没有其他元数据引用同一 `storage_path`。
 - 同一内容按 SHA-256 去重时，只允许在 `artifact` 表登记一次（唯一索引 `uk_artifact_kind_sha256`）。
-- 重型导出（Cargo 仓库包、rustup 单卷/多卷包）在写文件前必须取得 `ExportCapacityGuard` 租约：并发许可由 `export_capacity.max_concurrent_jobs` 限制，空间校验要求可用空间不小于 `预计字节数 × safety_factor + min_free_bytes + 已预留字节数`，不满足分别返回 `EXPORT_CAPACITY_BUSY` 与 `EXPORT_CAPACITY_INSUFFICIENT`。
+- 重型导出（Cargo 仓库包、rustup 单卷/多卷包）在写文件前必须取得 `ExportCapacityGuard` 租约：并发许可由 `export_capacity.max_concurrent_jobs` 限制，空间校验要求可用空间不小于 `预计字节数 × safety_factor + min_free_bytes + 已预留字节数`，不满足分别返回 `40902` 与 `40903`。
 
 ## Rust 侧落地
 
@@ -115,10 +115,10 @@ data/
 | 方法 | 行为 |
 | --- | --- |
 | `LocalStorage::new(root, fsync)` | 构造句柄；`root` 与 `fsync` 来自 `storage.root` / `storage.fsync` |
-| `resolve(&Path)` | 解析相对路径；绝对路径、`..` 段、符号链接逃逸返回 `STORAGE_PATH_ESCAPE` |
+| `resolve(&Path)` | 解析相对路径；绝对路径、`..` 段、符号链接逃逸返回 `40003` |
 | `save(&Path, &mut dyn Read)` | 写入 `<root>/tmp` 临时文件后原子重命名，返回 `StoredObject` |
 | `save_verified(rel, reader, size, sha256)` | 同上并校验期望大小与 SHA-256 |
-| `save_file(rel, source)` | 复制本地普通文件，边拷贝边算摘要；源不是普通文件返回 `STORAGE_SOURCE_FILE_INVALID` |
+| `save_file(rel, source)` | 复制本地普通文件，边拷贝边算摘要；源不是普通文件返回 `40003` |
 | `save_file_verified(rel, source, known, sha256)` | 同上并校验期望摘要；`known` 给出已算好的 `FileDigest` 时复用，不再重复读源文件 |
 | `exists(&Path)` / `remove(&Path)` | 判断存在、删除；删除不存在视为成功 |
 

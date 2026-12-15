@@ -176,7 +176,7 @@ async fn promote_rejects_unsupported_channel() {
         .await;
     response.assert_status_bad_request();
     let body: Value = response.json();
-    assert_eq!(body["code"], "40003");
+    assert_eq!(body["code"], "40008");
 }
 
 #[tokio::test]
@@ -206,6 +206,11 @@ async fn promote_rejects_incomplete_snapshot() {
     response.assert_status_conflict();
     let body: Value = response.json();
     assert_eq!(body["code"], "40901");
+    assert!(
+        body["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("快照不完整"))
+    );
 }
 
 #[tokio::test]
@@ -220,7 +225,7 @@ async fn promote_rejects_failed_snapshot() {
         .await;
     response.assert_status_bad_request();
     let body: Value = response.json();
-    assert_eq!(body["code"], "40001");
+    assert_eq!(body["code"], "40008");
 }
 
 #[tokio::test]

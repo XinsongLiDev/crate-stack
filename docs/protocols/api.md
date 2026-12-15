@@ -32,7 +32,7 @@ Cargo 客户端看到的 `{version}` 只是协议侧占位名）。
 
 登录名 3–64 字符（小写字母、数字、下划线、中划线，入库前统一小写），口令 8–128 字符，
 口令以 Argon2id PHC 串存储，响应中永不出现。系统始终保留至少一个启用的超级用户账号，
-停用或删除最后一个会返回 `400 VALIDATION_FAILED`（「系统必须保留至少一个启用的超级用户」）。
+停用或删除最后一个会返回 `400 `40008``（「系统必须保留至少一个启用的超级用户」）。
 
 ## AdminSessionController
 
@@ -64,7 +64,7 @@ Cargo 客户端看到的 `{version}` 只是协议侧占位名）。
   因此 `?q=%` 只匹配名称里真的含百分号的 crate，不再返回全量。列表与 `meta.total` 使用同一套转义规则。
 - **分页**：`per_page` 缺省 10、上下限归一化到 `1..=100`；`page`/`size` 仅管理端版本列表使用。
 - **错误体**：查询串无法反序列化（如 `?per_page=abc`）返回 `400` + Cargo 原生错误体
-  `{"errors":[{"detail":"查询参数无法解析：…"}]}`，不再由框架渲染 `text/plain`；管理端版本列表返回统一响应体 + `VALIDATION_FAILED`。
+  `{"errors":[{"detail":"查询参数无法解析：…"}]}`，不再由框架渲染 `text/plain`；管理端版本列表返回统一响应体 + `40008`。
 - **索引行 `pubtime`**：来自 `crate_version.published_at`。本地发布写入发布时刻，代理缓存写入落库时刻，
   重建索引与离线包导入缺失该值时为 `NULL` 且不输出 `pubtime` 字段。
   输出格式固定为 UTC 的 `%Y-%m-%dT%H:%M:%SZ`（例如 `2026-01-02T03:04:05Z`）：cargo 用 `strptime` 解析该字段，
@@ -122,7 +122,7 @@ Cargo 客户端看到的 `{version}` 只是协议侧占位名）。
   `sizeBytes > 0`、`sha256` 为 64 位十六进制。
 - 配对：优先用上传时的原始文件名匹配清单条目的 `fileName`（大小写不敏感），匹配不到时按清单顺序
   取下一个未占用的 zip；上传数量与清单条数不一致返回 `400`，
-  单个 zip 的字节数或 SHA-256 与清单不符返回 `400 CARGO_REPOSITORY_ZIP_SHA256_MISMATCH`。
+  单个 zip 的字节数或 SHA-256 与清单不符返回 `400` + `40003`。
 - 导入：每个 zip 复用单包导入流程（同样的清单/校验和/元数据校验与完整性报告），
   目标 registry 取集合清单条目的 `registryCode`。
 - 响应 `data` 为 `CargoRepositoryImportSetResponse`：`repositories` 逐 registry 给出
@@ -187,7 +187,7 @@ Cargo 客户端看到的 `{version}` 只是协议侧占位名）。
 - 预设来源：`proxy.presets.external_path`（默认 `config/proxy-upstream-presets.toml`）指向的外部 TOML 文件存在时，**整体替换**内置预设；文件不存在时回退 `crates/rsp-platform/src/proxy/preset.rs` 的 13 条内置预设，数组顺序即默认优先级：`rsproxy`、`ustc`、`tuna`、`aliyun`、`sjtu`、`nju`、`cernet`、`bfsu`、`tencent`、`huawei`、`zju`、`rustup-official`、`crates-io`（国内低延迟镜像在前，官方源兜底）。
 - 内置预设的可用性按本文「探测路径」逐条实测（sparse index 取 4 个 crate、crate 下载取同 4 个 crate 并与官方 `cksum` 比对 SHA-256、dist 与 update 取清单文件）：13 条中 `huawei` 的 crate 制品覆盖不全（部分版本返回 404）、`zju` 响应较慢且大文件偶发断流、`cernet` 的 crate 下载会重定向到成员镜像、`aliyun` 的 rustup dist 镜像更新滞后，这几条的限制都写在各自的 `warnings` 里。`cqu`（`mirrors.cqu.edu.cn`）实测不可达，因此未收录。
 - 预设列表 `GET /api/proxy-repositories/presets` 返回 `id`、`name`、`baseUrl`、`protocolTypes` 与 `warnings`；`warnings` 为该预设的已知限制（与发现接口返回的 `warnings` 同源），管理端在选择预设时直接展示，避免用户把受限镜像当作完全可用。
-- 外部预设文件在启动期一次性加载并校验：`[[presets]]` 数组，每条必须提供 `id`、`name`、`hosts` 与四个端点（`cargo_index_url`、`cargo_crates_url`、`rustup_dist_url`、`rustup_update_url`）；`id` 重复、四个端点任一为空、列表为空都会导致启动失败并返回 `PROXY_PRESET_FILE_INVALID`。文件格式为 TOML（不使用 YAML）。
+- 外部预设文件在启动期一次性加载并校验：`[[presets]]` 数组，每条必须提供 `id`、`name`、`hosts` 与四个端点（`cargo_index_url`、`cargo_crates_url`、`rustup_dist_url`、`rustup_update_url`）；`id` 重复、四个端点任一为空、列表为空都会导致启动失败并返回 `50002`。文件格式为 TOML（不使用 YAML）。
 - 预设列表与上游发现均只依赖预设注册表与 HTTP 客户端，不需要数据库连接。
 - 上游发现：`POST /api/proxy-repositories/discover` 命中预设时返回 `source = 1`（PRESET）、`confidence = 1`（HIGH）；否则读取上游 `config.json`，成功返回 `source = 2`（CARGO_CONFIG）/`confidence = 2`（MEDIUM），失败回退通用路径返回 `source = 3`（CONVENTION）/`confidence = 3`（LOW）。
 - 网络默认值：`connectTimeoutMs = 10000`、`readTimeoutMs = 30000`、`responseTimeoutMs = 30000`、`downloadIdleTimeoutMs = 60000`、`downloadTotalTimeoutMs = 300000`、`retryCount = 3`、`retryBackoffMs = 500`、`maxRedirects = 10`、`maxConcurrentDownloads = 64`、`tlsVerify = true`、`userAgent = "rsp-manager/<版本>"`。`userAgent` 留空时自动填充默认值：`aliyun`、`cernet` 等镜像对缺少 User-Agent 的请求直接返回 403，而 HTTP 客户端默认不发送该头，因此代理抓取、rustup 下载与连通性探测三处客户端都会带上它。`retryCount` 是「同一个代理失败后再试几次」，因此每个代理最多尝试 `retryCount + 1 = 4` 次；跨代理的轮询由端点遍历负责，与 `retryCount` 无关。
@@ -221,12 +221,12 @@ Cargo 客户端看到的 `{version}` 只是协议侧占位名）。
 
 业务规则：
 
-1. `code` 全局唯一，重复返回 `REPOSITORY_CODE_EXISTS`。
-2. 更新时 `kind` 变化返回 `REPOSITORY_KIND_IMMUTABLE`，`code` 变化返回 `REPOSITORY_CODE_IMMUTABLE`。
-3. 删除 `hosted` 与 `rustup` 两个默认仓库返回 `DEFAULT_REPOSITORY_DELETE_DENIED`。
-4. 代理成员 `proxyRepositoryId` 重复返回 `REPOSITORY_PROXY_MEMBER_DUPLICATED`，不存在返回 `PROXY_REPOSITORY_NOT_FOUND`，协议与仓库 `kind` 不一致返回 `REPOSITORY_PROXY_PROTOCOL_MISMATCH`。
+1. `code` 全局唯一，重复返回 `40901`。
+2. 更新时 `kind` 变化返回 `40002`，`code` 变化返回 `40002`。
+3. 删除 `hosted` 与 `rustup` 两个默认仓库返回 `40002`。
+4. 代理成员 `proxyRepositoryId` 重复返回 `40001`，不存在返回 `40402`，协议与仓库 `kind` 不一致返回 `40003`。
 5. 代理成员顺序完全由请求数组决定：`POST /api/repositories/configs` 与 `PUT /api/repositories/{id}/config` 都会先按数组下标重排 `priority`，再整体覆盖该仓库的绑定，因此不存在「优先级重复」这种非法状态。
-5. 仓库不存在返回 `REPOSITORY_NOT_FOUND`，提示语「本地仓库不存在」。
+5. 仓库不存在返回 `40402`，提示语「本地仓库不存在」。
 6. 成员替换在单个事务内完成：先按 `repository_id` 全删，再按请求顺序插入。
 
 ## RustupCatalogController
@@ -249,7 +249,7 @@ Cargo 客户端看到的 `{version}` 只是协议侧占位名）。
 
 错误码：
 
-- `INTERNAL_ERROR`（500）：数据库不可用或查询失败
+- `50001`（500）：数据库不可用或查询失败
 
 ### 客户端接入配置
 
@@ -266,7 +266,7 @@ Cargo 客户端看到的 `{version}` 只是协议侧占位名）。
 
 访问级别为只读（`VIEWER`），匿名不可访问。错误码：
 
-- `INTERNAL_ERROR`（500）：配置中的地址无法解析为合法 URL
+- `50001`（500）：配置中的地址无法解析为合法 URL
 
 ## RustupChannelPointerController
 
@@ -289,8 +289,8 @@ Cargo 客户端看到的 `{version}` 只是协议侧占位名）。
 
 提升流程（单事务）：
 
-1. 按 `snapshotId` 加排他锁读取 `rustup_snapshot`，不存在返回 `404` + `RUSTUP_SNAPSHOT_NOT_FOUND`。
-2. 校验快照可提升：`status` 必须为 `3`（SUCCESS），否则 `400` + `RUSTUP_SNAPSHOT_NOT_READY`；`manifest_path` 为空、路径不合法或文件不存在分别返回 `400` + `RUSTUP_SNAPSHOT_MANIFEST_MISSING`；`available = true` 的包文件为空，或任一文件 `status != 3`、缺 `storage_path` / `sha256`、文件缺失、大小或摘要不一致，返回 `409` + `RUSTUP_SNAPSHOT_INCOMPLETE`。
+1. 按 `snapshotId` 加排他锁读取 `rustup_snapshot`，不存在返回 `404` + `40402`。
+2. 校验快照可提升：`status` 必须为 `3`（SUCCESS），否则 `400` + `40008`（消息「rustup 快照未就绪，无法提升 channel」）；`manifest_path` 为空、路径不合法或文件不存在分别返回 `400` + `40004`；`available = true` 的包文件为空，或任一文件 `status != 3`、缺 `storage_path` / `sha256`、文件缺失、大小或摘要不一致，返回 `409` + `40901`（消息以「rustup 快照不完整：」开头）。
 3. 按 `channel` upsert `rustup_channel_pointer`：`version`、`snapshot_id`、`status = 4`（PROMOTED）、`manifest_path` 取快照值，`created_at` 仅首次写入。
 4. 把同 `channel` 的其他快照 `promoted_channel` 清空并回退 `release_status = 3`（READY）。
 5. 当前快照写 `promoted_channel = channel`、`release_status = 4`（PROMOTED）。
@@ -305,11 +305,12 @@ Cargo 客户端看到的 `{version}` 只是协议侧占位名）。
 
 错误码：
 
-- `RUSTUP_CHANNEL_INVALID`（400）：channel 为空或不在白名单
-- `RUSTUP_SNAPSHOT_NOT_FOUND`（404）、`RUSTUP_SNAPSHOT_NOT_READY`（400）、`RUSTUP_SNAPSHOT_MANIFEST_MISSING`（400）、`RUSTUP_SNAPSHOT_INCOMPLETE`（409）
-- `RUSTUP_CHANNEL_POINTER_MISSING`（404）、`RUSTUP_CHANNEL_MANIFEST_MISSING`（404）、`RUSTUP_CHANNEL_MANIFEST_INVALID`（500）
-- `RUSTUP_VERSION_MANIFEST_MISSING`（404）、`RUSTUP_VERSION_MANIFEST_INVALID`（404）
-- `VALIDATION_FAILED`（400）：channel 超过 64 字符或 description 超过 512 字符
+- `40008`（400）：channel 为空或不在白名单，或 channel 超过 64 字符、description 超过 512 字符
+- `40402`（404）：快照不存在
+- `40004`（400）：快照 manifest 为空、路径不合法或文件不存在
+- `40901`（409）：快照包文件不完整
+- `40402`（404）：channel 指针不存在、channel manifest 缺失、版本 manifest 缺失
+- `50002`（500）：channel manifest 无效；`40402`（404）：版本 manifest 无效
 
 ## RustupExportTaskController
 
@@ -321,13 +322,13 @@ Cargo 客户端看到的 `{version}` 只是协议侧占位名）。
 
 请求体 `CreateRustupExportTaskRequest`：
 
-- `mode = 2` 且 `versions` 为空、`versionSelections` 也无选择时返回 `RUSTUP_EXPORT_VERSIONS_EMPTY`；`maxVolumeSizeBytes <= 0` 返回 `RUSTUP_EXPORT_VOLUME_SIZE_INVALID`。
+- `mode = 2` 且 `versions` 为空、`versionSelections` 也无选择时返回 `40006`；`maxVolumeSizeBytes <= 0` 返回 `40003`。
 - 任务标题：`mode = 1` 为「rustup 导出 全部版本」，`mode = 2` 为「rustup 导出 {版本逗号列表}」（`versionSelections` 优先），其余为「rustup 导出 channel 指针版本」。
 - 创建后立即返回 `JobView`（`type = 4`），导出在后台执行：起始进度 5，按已完成字节数线性推进到最多 95，进度变化 `>= 2` 才写库。
 - `resultJson` 为 `RustupExportTaskResult`（OpenAPI 里通过 `JobView.resultJson` 的 `contentSchema` 关联到该组件）：`relativePath`、`fileName`、`sizeBytes`、`sha256`、`snapshotCount`、`versions`、`downloadedOnly`、`mode`、`includeReleaseCatalog`、`includeChannelPointers`、`maxVolumeSizeBytes`、`artifacts[]`。单卷时 `artifacts[0].kind = 1`（`ARCHIVE`）；多卷时为 `kind = 2`（`MANIFEST`）加每个分卷的 `kind = 3`（`VOLUME`）。
 - `GET /{jobId}/download` 只对 `status = 3`（成功）开放，返回主产物二进制流（单卷为 `.tar`，多卷为清单 `.json`）。
-- `GET /{jobId}/artifacts/{fileName}/download` 先校验文件名（空、超过 255 字符、含 `/`、`\`、`..` 均返回 `RUSTUP_EXPORT_FILE_NAME_INVALID`），再在 `artifacts` 中精确匹配，未命中返回 `RUSTUP_EXPORT_ARTIFACT_NOT_FOUND`；响应带 `ETag: "{sha256}"`。
-- 错误码：`RUSTUP_EXPORT_TASK_NOT_FOUND`（404）、`RUSTUP_EXPORT_TASK_TYPE_INVALID`（400）、`RUSTUP_EXPORT_TASK_NOT_READY`（400）、`RUSTUP_EXPORT_RESULT_INVALID`（500）、`RUSTUP_EXPORT_FILE_NOT_FOUND`（404）、`RUSTUP_EXPORT_FILE_NAME_INVALID`（400）、`RUSTUP_EXPORT_ARTIFACT_NOT_FOUND`（404）。
+- `GET /{jobId}/artifacts/{fileName}/download` 先校验文件名（空、超过 255 字符、含 `/`、`\`、`..` 均返回 `40003`），再在 `artifacts` 中精确匹配，未命中返回 `40402`；响应带 `ETag: "{sha256}"`。
+- 错误码：`40402`（404）、`40003`（400）、`40901`（400）、`50002`（500）、`40402`（404）、`40003`（400）、`40402`（404）。
 
 ## RustupProxyController
 
@@ -337,7 +338,7 @@ Cargo 客户端看到的 `{version}` 只是协议侧占位名）。
 
 两条公开端点（`crates/rsp-api/src/auth.rs` 的公开前缀 `/api/rustup/dist/**`、`/api/rustup/update/**`，不带 Cookie 与 `Authorization`），直接返回二进制流：
 
-- `GET /api/rustup/dist/{*path}`：dist 通道。路径先经 `normalize_proxy_path` 规整（去前导斜杠、折叠 `.`/`..`、拒绝越界，失败 `PROXY_PATH_INVALID`，400）。命中 manifest 身份（`channel-rust-{stable,beta,nightly}.toml`、`{yyyy-mm-dd}/channel-rust-{channel}.toml`、`channel-rust-{version}.toml`，含同名 `.sha256`）时：滚动 channel 若存在 `status = 4` 的提升指针，用指针指向的本地 manifest 生成客户端清单并就地写 `client-manifests/`，`.sha256` 请求返回 `<sha256>  <file_name>` 单行而不是清单正文；否则按代理缓存回源拉取上游 manifest 并改写包地址。v1 清单（`channel-rust-{stable,beta,nightly}` 与 `{yyyy-mm-dd}/channel-rust-{channel}` 这类无 `.toml` 后缀的历史清单，含同名 `.sha256`）单独识别，按 `ProxyCacheNamespace::RustupManifest` 缓存并走 `proxy.cache.rustup_manifest_ttl_ms` 的 TTL，不按不可变制品永久缓存；v1 正文是包文件名列表、不含下载地址，因此不做地址重写。其余非 manifest 路径按 `rustup/dist-cache/{cachePath}` 缓存，先查本地 manifest 完整性索引取 `expectedSizeBytes` / `expectedSha256`，索引缺该文件时回退到上游同名 `.sha256` 侧车（缺失或非法都视为无期望值，不影响下载）。
+- `GET /api/rustup/dist/{*path}`：dist 通道。路径先经 `normalize_proxy_path` 规整（去前导斜杠、折叠 `.`/`..`、拒绝越界，失败 `40003`，400）。命中 manifest 身份（`channel-rust-{stable,beta,nightly}.toml`、`{yyyy-mm-dd}/channel-rust-{channel}.toml`、`channel-rust-{version}.toml`，含同名 `.sha256`）时：滚动 channel 若存在 `status = 4` 的提升指针，用指针指向的本地 manifest 生成客户端清单并就地写 `client-manifests/`，`.sha256` 请求返回 `<sha256>  <file_name>` 单行而不是清单正文；否则按代理缓存回源拉取上游 manifest 并改写包地址。v1 清单（`channel-rust-{stable,beta,nightly}` 与 `{yyyy-mm-dd}/channel-rust-{channel}` 这类无 `.toml` 后缀的历史清单，含同名 `.sha256`）单独识别，按 `ProxyCacheNamespace::RustupManifest` 缓存并走 `proxy.cache.rustup_manifest_ttl_ms` 的 TTL，不按不可变制品永久缓存；v1 正文是包文件名列表、不含下载地址，因此不做地址重写。其余非 manifest 路径按 `rustup/dist-cache/{cachePath}` 缓存，先查本地 manifest 完整性索引取 `expectedSizeBytes` / `expectedSha256`，索引缺该文件时回退到上游同名 `.sha256` 侧车（缺失或非法都视为无期望值，不影响下载）。
 - `GET /api/rustup/update/{*path}`：update 通道，按 `rustup/update-cache/{path}` 缓存，用于 `rustup self update` 的发布清单与安装包。
 - 两条通道命中缓存且需要登记制品时，写代理缓存元数据并登记 artifact（`kind = 2`、`source = 3`），同时失效 rustup 检索缓存；响应带 `ETag: "{sha256}"`。
 - 客户端侧的环境变量与两条通道的对应关系见 [../operations/rustup-client.md](../operations/rustup-client.md)。
@@ -351,12 +352,12 @@ Cargo 客户端看到的 `{version}` 只是协议侧占位名）。
 查询参数：`keyword`（匹配 `version` 或 `release_date`）、`page`（默认 1）、`size`（默认 100，上限 `CATALOG_MAX_SIZE=500`）。只返回 `available = true` 的记录，按 `release_date DESC, version DESC` 排序。
 
 - **空目录兜底**：`rustup_release_sync.bundled_fallback_enabled = true` 且可用记录数为 0 时，列表请求会先执行一次内置目录导入，再返回结果。
-- **官方同步** `POST /sync`：先经 `EnvironmentService::require_online_rustup_allowed` 校验部署模式（失败返回 `DEPLOYMENT_ONLINE_RUSTUP_DISABLED`，400）；随后按 `rustup_release_sync.official_releases_url` 拉取公告页 HTML，用正则提取 `<a href>` 中的 `/{yyyy}/{mm}/{dd}/` 日期与 `Rust x.y[.z]` 版本号，按版本去重后以 `source = rust-blog-releases`、`sourceKind = 1`、`overwriteExisting = true` 写入。拉取或解析失败且允许兜底时，自动改用内置目录，返回 `fallbackUsed = true`、`sourceKind = 2` 与消息「官方 Rust 发布版本目录不可用，已使用服务内置版本目录兜底: …」。
+- **官方同步** `POST /sync`：先经 `EnvironmentService::require_online_rustup_allowed` 校验部署模式（失败返回 `40002`，400）；随后按 `rustup_release_sync.official_releases_url` 拉取公告页 HTML，用正则提取 `<a href>` 中的 `/{yyyy}/{mm}/{dd}/` 日期与 `Rust x.y[.z]` 版本号，按版本去重后以 `source = rust-blog-releases`、`sourceKind = 1`、`overwriteExisting = true` 写入。拉取或解析失败且允许兜底时，自动改用内置目录，返回 `fallbackUsed = true`、`sourceKind = 2` 与消息「官方 Rust 发布版本目录不可用，已使用服务内置版本目录兜底: …」。
 - **内置导入** `POST /sync-bundled`：读取编译期资源 `crates/rsp-rustup/resources/rustup/bundled-release-versions.json`（`include_str!`），以 `source = classpath:{bundled_catalog_path}`、`sourceKind = 2`、`overwriteExisting = false` 写入；已存在的版本不覆盖。
 - **写入字段**：`version`、`channel = "stable"`、`release_date`、`announcement_url`、`manifest_path = channel-rust-{version}.toml`、`available = true`、`source`、`updated_at`；`created_at` 仅首次写入。全部写入在单个事务内完成。
 - **响应**：`{imported, updated, total, source, sourceKind, fallbackUsed, message}`。
 - **定时任务**：`rustup_release_sync.enabled = true` 时，服务启动后先等待 `initial_delay_ms`，再按 `fixed_delay_ms` 周期执行官方同步；部署模式禁止在线 rustup 时跳过本轮，`AtomicBool` 防止上一轮未完成时重入。
-- **错误码**：`RUSTUP_RELEASE_CATALOG_EMPTY`（502，官方目录为空）、`RUSTUP_BUNDLED_RELEASE_CATALOG_EMPTY`（500）、`RUSTUP_BUNDLED_RELEASE_CATALOG_INVALID`（500）、`RUSTUP_BUNDLED_RELEASE_CATALOG_MISSING`（500）、`DEPLOYMENT_ONLINE_RUSTUP_DISABLED`（400）。
+- **错误码**：`50202`（502，官方目录为空）、`50004`（500）、`50002`（500）、`50003`（500）、`40002`（400）。
 
 ## RustupRepositoryBundleController
 
@@ -366,50 +367,50 @@ Cargo 客户端看到的 `{version}` 只是协议侧占位名）。
 
 实现位置：`crates/rsp-rustup/src/bundle/`（`planner.rs` 选材、`exporter.rs` 写包、`importer.rs` 导入、`upload.rs` 多卷上传会话）、`crates/rsp-rustup/src/export_task.rs`（异步导出任务）、`crates/rsp-api/src/routes/rustup_repository.rs`（路由）。
 
-**仓库编码**：`{repositoryCode}` 经 `trim` + 小写后必须等于 `rustup`，否则返回 `RUSTUP_REPOSITORY_CODE_INVALID`（400，「rustup 仓库当前只支持 rustup」）。
+**仓库编码**：`{repositoryCode}` 经 `trim` + 小写后必须等于 `rustup`，否则返回 `40003`（400，「rustup 仓库当前只支持 rustup」）。
 
 **v2 包格式**（`format = "rust-rsp-rustup-repository-v2"`，`version = 2`）：单层 tar，第一条必须是 `manifest.json`，随后是 7 个 zstd 压缩的 JSONL 元数据（`metadata/snapshots.jsonl.zst`、`metadata/package-files.jsonl.zst`、`metadata/matrix.jsonl.zst`、`metadata/release-catalog.jsonl.zst`、`metadata/channel-pointers.jsonl.zst`、`metadata/dist-cache-files.jsonl.zst`、`metadata/update-cache-files.jsonl.zst`），最后是原始 blob（`blobs/dist/`、`blobs/manifests/`、`blobs/dist-cache/`、`blobs/update-cache/` 前缀）。`manifest.json` 记录 `counts`（各类条目数与 `blobFiles`、`metadataOnlyFiles`、`blobBytes`）、`metadata` 路径映射与 `requiredFeatures`（白名单 `single-layer-tar`、`zstd-jsonl`、`raw-blobs`）。
 
 **多卷布局**：**头部只写首卷**——第 0 卷以 `manifest.json` 与 7 个元数据开头，后续卷只装 blob；额外生成 `{prefix}-manifest.json`（`format = "rust-rsp-rustup-repository-v2-multivolume"`，`version = 1`，含 `totalVolumes`、`maxVolumeSizeBytes`、`volumes[{volumeIndex,fileName,sizeBytes,sha256}]`）。切卷判定在写入下一个 blob 前进行：仅当本卷已写入至少一个 blob（`current.size() > header_size`，后续卷 `header_size = 0`）且「当前大小 + 该 blob 的 tar 占用（512 字节头 + 内容按 512 向上取整）+ 预留 1024 字节」超过上限时才切卷，因此单卷可能略超上限（最多一个 blob 的增量），不会出现空卷。默认单卷上限 `4294967296` 字节（4 GiB），最小 `67108864` 字节。
 
-**导出**：`GET /export?downloadedOnly=true` 与 `POST /export` 返回单卷 tar 二进制（`POST` 的请求体为 `RustupRepositoryExportSelection`，字段为 `mode`、`versions`、`versionSelections`、`downloadedOnly`、`includeReleaseCatalog`、`includeChannelPointers`、`archiveFormats`，带 `deny_unknown_fields`）；`GET|POST /export-multivolume` 的 `downloadedOnly` 与 `maxVolumeSizeBytes` **只能通过查询参数传递，不接受写在请求体里**（请求体同样是 `RustupRepositoryExportSelection`，多写 `maxVolumeSizeBytes` 返回 422），返回 `RustupRepositoryMultiVolumeExportResponse`（`manifestRelativePath`、`manifestFileName`、`volumeRelativePaths`、`volumeFileNames`、`totalVolumes`、`totalSizeBytes`、`snapshotCount`、`versions`、`downloadedOnly`、`maxVolumeSizeBytes`）。`downloadedOnly` 默认 `true`，为 `true` 时缺失磁盘文件的条目会被跳过，且若无任何可用 blob 则返回 `RUSTUP_EXPORT_BLOBS_EMPTY`。产物写入 `exports/`，文件名前缀 `rust-rsp-rustup-repository-v2-{%Y%m%d%H%M%S}-{uuid}`。
+**导出**：`GET /export?downloadedOnly=true` 与 `POST /export` 返回单卷 tar 二进制（`POST` 的请求体为 `RustupRepositoryExportSelection`，字段为 `mode`、`versions`、`versionSelections`、`downloadedOnly`、`includeReleaseCatalog`、`includeChannelPointers`、`archiveFormats`，带 `deny_unknown_fields`）；`GET|POST /export-multivolume` 的 `downloadedOnly` 与 `maxVolumeSizeBytes` **只能通过查询参数传递，不接受写在请求体里**（请求体同样是 `RustupRepositoryExportSelection`，多写 `maxVolumeSizeBytes` 返回 422），返回 `RustupRepositoryMultiVolumeExportResponse`（`manifestRelativePath`、`manifestFileName`、`volumeRelativePaths`、`volumeFileNames`、`totalVolumes`、`totalSizeBytes`、`snapshotCount`、`versions`、`downloadedOnly`、`maxVolumeSizeBytes`）。`downloadedOnly` 默认 `true`，为 `true` 时缺失磁盘文件的条目会被跳过，且若无任何可用 blob 则返回 `40006`。产物写入 `exports/`，文件名前缀 `rust-rsp-rustup-repository-v2-{%Y%m%d%H%M%S}-{uuid}`。
 
 **导入** `POST /import`（multipart：`file` 必填、`selection` 可选 JSON）：流式解析 tar，校验顺序为「首条 manifest」→ 条目路径安全 → 重复条目 → 元数据条目 → blob 声明与摘要。落库在单个事务内完成：快照 upsert（`versionKey` 取 `requestedVersion` 的 dated 形式优先，否则取解析后版本）、包文件 upsert（内容冲突只计 `duplicateFiles` 并告警）、矩阵 upsert、发布目录 upsert、channel 指针 upsert（包内指针版本必须比本地指针更新才覆盖，更旧时跳过并告警，不得让 `stable`/`beta`/`nightly` 回退）、快照提升标记与本地指针校准（指针未指向的快照清空 `promoted_channel` 并回退 `release_status = 3`）、制品登记（`kind = 2`、`source = 4`）与快照计数刷新。响应为 `RustupSnapshotImportResponse[]`：`{snapshotId, version, importedFiles, skippedFiles, reusedFiles, metadataOnlyFiles, updatedMetadata, duplicateFiles, promotedChannels}`。
 
 **导入后提升 channel**：`selection.promoteChannels` 非空时，每个导入完成的快照会依次尝试提升到列出的 channel（单文件、多卷包、多卷上传会话三条路径一致）。提升是尽力而为：目标 channel 尚无已提升指针、或已有指针但版本更旧时才写入；已存在同版本或更新版本时跳过且不覆盖（记录 `tracing::info`）。单个 channel 提升失败只记 `tracing::warn`，不影响导入结果，成功的 channel 记入响应的 `promotedChannels`。内网部署（`deployment.mode = intranet`）建议在导入时勾选 `stable`，否则 rustup 客户端在内网拿不到本地 manifest。
 
 **导出选择细节**：
-- `archiveFormats`（`string[]`，可选）取值 `xz`、`gz`、`zst`，缺省为 `["xz"]`；按包文件名后缀 `.tar.xz`、`.tar.gz`、`.tar.zst` 过滤，未列出的格式整行不进入包体。非法取值返回 `RUSTUP_EXPORT_ARCHIVE_FORMAT_INVALID`（400）。
+- `archiveFormats`（`string[]`，可选）取值 `xz`、`gz`、`zst`，缺省为 `["xz"]`；按包文件名后缀 `.tar.xz`、`.tar.gz`、`.tar.zst` 过滤，未列出的格式整行不进入包体。非法取值返回 `40003`（400）。
 - `versionSelections[].hostTriples`、`targetTriples`、`components`（`string[]`，可选）是唯一的选择通道，仅在 `scope = 2`（指定维度）时生效，**必须写具体的 triple 与组件名**；不接受任何分组名或预设名。导出页的「组件组」下拉只是把所选组的成员一次性写进 `components`（例如 `minimal` → `rustc`/`cargo`/`rust-std`，`standard` 另含 `rust-docs`/`rustfmt-preview`/`clippy-preview`，`full` 表示不限组件），平台范围同理写具体 triple 到 `hostTriples`。
 - 通配值 `*` 在 host/target/组件维度上一律放行；库内 `host_triple` 或 `target_triple` 本身为 `*` 的行（如 `rust-src`）同样被放行，不再被白名单误排除。WASM 目标在库中是独立 host 行，勾选对应 triple 即可覆盖。
 - 同一 `storage_path` 在一个包内只写一份 blob（去重），重复行仍写入包内 `package-files` 元数据并计入 `metadataOnlyFiles`。
-- 按平台与格式过滤后若无任何包文件，返回 `RUSTUP_EXPORT_BLOBS_FILTERED_EMPTY`（400，「按所选平台与压缩格式过滤后没有可导出的文件」）。
+- 按平台与格式过滤后若无任何包文件，返回 `40006`（400，「按所选平台与压缩格式过滤后没有可导出的文件」）。
 
 **导出预检** `POST /export-precheck`：请求体同 `RustupRepositoryExportSelection`，查询参数可带 `maxVolumeSizeBytes`；只做选材与体积统计，不写任何制品文件（也不写元数据临时文件），返回 `RustupExportPrecheck`：`{snapshotCount, versions, packageFiles, blobFiles, metadataOnlyFiles, blobBytes, estimatedBytes, maxVolumeSizeBytes?, estimatedVolumes?, selectedVersions, versionSelections}`。`estimatedVolumes` 按与导出器完全一致的切卷规则模拟得出（首卷计入 `manifest.json` 与 7 个元数据的 tar 占用，逐 blob 累加 tar 头与 512 字节对齐后判断是否切卷），不是简单的 `ceil(estimatedBytes / maxVolumeSizeBytes)`；未传 `maxVolumeSizeBytes` 时省略。元数据体积在预检阶段用只计数的 zstd 编码估算，不会落盘。
 
-**导入筛选条件** `selection` 的字段与导出不同：含 `versionSelections`（`RustupVersionChainSelection[]`，每项 `version` 必填，可选 `scope`、`hostTriples`、`targetTriples`、`components`）与 `promoteChannels`（`string[]`，可选，取值 `stable`、`beta`、`nightly`）；带 `deny_unknown_fields`，出现其它字段即 400 `VALIDATION_FAILED`（单卷与多卷一致，不允许静默退化为全量导入）。命中筛选时元数据与 blob 都按下发白名单裁剪，未命中的 `blobs/**` 条目视为「按选择跳过」而非 `RUSTUP_REPOSITORY_V2_BLOB_UNDECLARED`。
+**导入筛选条件** `selection` 的字段与导出不同：含 `versionSelections`（`RustupVersionChainSelection[]`，每项 `version` 必填，可选 `scope`、`hostTriples`、`targetTriples`、`components`）与 `promoteChannels`（`string[]`，可选，取值 `stable`、`beta`、`nightly`）；带 `deny_unknown_fields`，出现其它字段即 400 `40008`（单卷与多卷一致，不允许静默退化为全量导入）。命中筛选时元数据与 blob 都按下发白名单裁剪，未命中的 `blobs/**` 条目视为「按选择跳过」而非 `40003`。
 
-**多卷导入** `POST /import-multivolume`（multipart：`manifest`、多个 `volumes`、可选 `selection`）：先按清单顺序校验每个分卷的大小与 SHA-256，再逐卷以 `strictBlobCompleteness = false` 解析。第 0 卷必须自带 `manifest.json` 与完整 7 个元数据；后续卷允许无头部（`manifest` 与元数据集合均空），此时继承首卷的 blob 声明集合，因此跨卷仍能校验「无重复 blob、无缺失 blob」；声明了头部的后续卷必须与首卷完全一致，否则返回 `RUSTUP_REPOSITORY_V2_VOLUME_METADATA_MISMATCH`。所有卷合并后校验 `blobBytes` 与实测一致。
+**多卷导入** `POST /import-multivolume`（multipart：`manifest`、多个 `volumes`、可选 `selection`）：先按清单顺序校验每个分卷的大小与 SHA-256，再逐卷以 `strictBlobCompleteness = false` 解析。第 0 卷必须自带 `manifest.json` 与完整 7 个元数据；后续卷允许无头部（`manifest` 与元数据集合均空），此时继承首卷的 blob 声明集合，因此跨卷仍能校验「无重复 blob、无缺失 blob」；声明了头部的后续卷必须与首卷完全一致，否则返回 `40003`。所有卷合并后校验 `blobBytes` 与实测一致。
 
 > 多卷导入按卷提交事务，**不是全局原子操作**：某一卷落库失败时，之前已成功的卷仍然生效，错误消息会显式标注进度，形如「第 2 卷导入失败（共 5 卷，已完成 1 卷导入）: {原始错误}」，错误码沿用原始错误的稳定码。重试前应先核对已导入的版本，避免重复写同一卷。
 
 **多卷上传会话**（会话目录 `tmp/rustup-multivolume-upload/{uploadId}`，`uploadId` 为清单与筛选条件字节的 SHA-256 小写十六进制）：
 
 1. `POST .../import-multivolume-sessions` 提交 `{manifest, selection}`，校验 `totalVolumes` 与 `volumes` 数量一致、索引连续、文件名安全、`sizeBytes > 0`、`sha256` 为 64 位十六进制；返回 `{uploadId, uploadedVolumes}`。
-2. `POST .../{uploadId}/volumes/{volumeIndex}` 整卷上传（multipart 字段 `file`）：文件名必须与清单一致，请求体直接流式写到会话目录的暂存名 `volumes/{index}.tar.part.tmp-{uuid}`，写入后比对大小与 SHA-256，不符删除暂存文件并返回 `RUSTUP_UPLOAD_VOLUME_CHECKSUM_MISMATCH`；通过则一次原子改名就位为 `volumes/{index}.tar`。`uploadedVolumes` 只比对文件大小，不重算摘要。
+2. `POST .../{uploadId}/volumes/{volumeIndex}` 整卷上传（multipart 字段 `file`）：文件名必须与清单一致，请求体直接流式写到会话目录的暂存名 `volumes/{index}.tar.part.tmp-{uuid}`，写入后比对大小与 SHA-256，不符删除暂存文件并返回 `40003`；通过则一次原子改名就位为 `volumes/{index}.tar`。`uploadedVolumes` 只比对文件大小，不重算摘要。
 3. **卷内分片**（单卷超过分片阈值或弱网需要断点续传时使用，与第 2 步二选一）：
    - `GET .../volumes/{volumeIndex}/chunks` 返回 `{uploadedChunks, uploadedBytes, totalChunks, totalBytes, chunkSize}`；`chunkSize` 固定取 `chunk_upload.default_chunk_size`（默认 `67108864`），`totalChunks = ceil(sizeBytes / chunkSize)`，客户端据此切片并跳过 `uploadedChunks` 中已完成的索引。
-   - `POST .../volumes/{volumeIndex}/chunks/{chunkIndex}`（multipart 字段 `file`）上传单个分片，请求体直接流式写到 `volumes/{index}.tar.part.{chunkIndex}.tmp-{uuid}` 后原子改名为 `volumes/{index}.tar.part.{chunkIndex}`；同一索引重复上传覆盖旧内容。`chunkIndex` 必须落在 `0..totalChunks`，越界返回 `RUSTUP_UPLOAD_VOLUME_INVALID`（400，「分片索引超出本卷范围」）；分片全部落盘前整卷不算已上传，`uploadedVolumes` 保持不含该卷。
-   - `POST .../volumes/{volumeIndex}/complete` 按索引顺序合并分片到暂存名，校验总字节数与清单 `sizeBytes` 一致、SHA-256 与清单一致后原子改名为 `volumes/{index}.tar` 并删除分片残留；分片缺号、总数不符或摘要不符分别返回 `RUSTUP_UPLOAD_INCOMPLETE`（409）与 `RUSTUP_UPLOAD_VOLUME_CHECKSUM_MISMATCH`（400）。该端点**只落盘不触发导入**。
+   - `POST .../volumes/{volumeIndex}/chunks/{chunkIndex}`（multipart 字段 `file`）上传单个分片，请求体直接流式写到 `volumes/{index}.tar.part.{chunkIndex}.tmp-{uuid}` 后原子改名为 `volumes/{index}.tar.part.{chunkIndex}`；同一索引重复上传覆盖旧内容。`chunkIndex` 必须落在 `0..totalChunks`，越界返回 `40003`（400，「分片索引超出本卷范围」）；分片全部落盘前整卷不算已上传，`uploadedVolumes` 保持不含该卷。
+   - `POST .../volumes/{volumeIndex}/complete` 按索引顺序合并分片到暂存名，校验总字节数与清单 `sizeBytes` 一致、SHA-256 与清单一致后原子改名为 `volumes/{index}.tar` 并删除分片残留；分片缺号、总数不符或摘要不符分别返回 `40901`（409）与 `40003`（400）。该端点**只落盘不触发导入**。
    - `DELETE .../volumes/{volumeIndex}/chunks` 删除该卷全部分片，用于放弃续传重新开始。
-4. `POST .../{uploadId}/complete` 只校验分卷齐全，随后创建 `JobType = 9`（`RUSTUP_IMPORT`）后台任务并返回 `JobView`（`id`、`type`、`status`、`progress`、`resultJson` 等），**不再同步返回导入结果**；导入进度与结果通过 `GET /api/jobs/{id}` 查询，`resultJson` 为 `RustupSnapshotImportResponse[]`。任务成功后删除会话目录，此时查询该会话返回 `RUSTUP_UPLOAD_NOT_FOUND`；同一 `uploadId` 正在导入时重复提交返回 `RUSTUP_UPLOAD_INCOMPLETE`（409，「多卷上传会话正在导入，请查询任务状态」）。
+4. `POST .../{uploadId}/complete` 只校验分卷齐全，随后创建 `JobType = 9`（`RUSTUP_IMPORT`）后台任务并返回 `JobView`（`id`、`type`、`status`、`progress`、`resultJson` 等），**不再同步返回导入结果**；导入进度与结果通过 `GET /api/jobs/{id}` 查询，`resultJson` 为 `RustupSnapshotImportResponse[]`。任务成功后删除会话目录，此时查询该会话返回 `40402`；同一 `uploadId` 正在导入时重复提交返回 `40901`（409，「多卷上传会话正在导入，请查询任务状态」）。
 
 > 会话路径不再重复计算整卷 SHA-256：每一卷在落盘时（整卷上传的第 2 步或卷内分片合并的第 3 步）已校验过大小与摘要，导入侧直接复用该结论，避免 20 GB 级包在导入时再完整读一遍；`POST /import-multivolume`（外部 multipart 上传）仍会逐卷校验，因为那是刚落盘、尚未验证的文件。
 5. `GET .../{uploadId}` 返回会话状态；会话 `manifest.json` 的修改时间超过 `chunk_upload.session_ttl_ms`（默认 24 小时）后由后台任务按 `chunk_upload.cleanup_delay_ms`（默认 15 分钟）周期清理。
 
-`GET /{repositoryCode}/exports/{fileName}` 下载已导出的包文件，文件名含 `/`、`\`、`..` 时返回 `RUSTUP_EXPORT_FILE_NAME_INVALID`。
+`GET /{repositoryCode}/exports/{fileName}` 下载已导出的包文件，文件名含 `/`、`\`、`..` 时返回 `40003`。
 
-错误码（除上述）：`RUSTUP_REPOSITORY_V2_MANIFEST_MISSING`（400）、`RUSTUP_REPOSITORY_V2_MANIFEST_NOT_FOUND`（404）、`RUSTUP_REPOSITORY_V2_FORMAT_INVALID`（400）、`RUSTUP_REPOSITORY_V2_ENTRY_DUPLICATE`（400）、`RUSTUP_REPOSITORY_V2_ENTRY_UNEXPECTED`（400）、`RUSTUP_REPOSITORY_V2_ENTRY_PATH_INVALID`（400）、`RUSTUP_REPOSITORY_V2_METADATA_MISSING`（400）、`RUSTUP_REPOSITORY_V2_BLOB_MISSING`（400）、`RUSTUP_REPOSITORY_V2_BLOB_DUPLICATE`（400）、`RUSTUP_REPOSITORY_V2_BLOB_UNDECLARED`（400）、`RUSTUP_REPOSITORY_V2_BLOB_SIZE_MISMATCH`（400）、`RUSTUP_REPOSITORY_V2_BLOB_SHA256_MISMATCH`（400）、`RUSTUP_REPOSITORY_V2_COUNT_MISMATCH`（400）、`RUSTUP_REPOSITORY_V2_VOLUMES_EMPTY`（400）、`RUSTUP_REPOSITORY_V2_VOLUME_COUNT_MISMATCH`（400）、`RUSTUP_REPOSITORY_V2_VOLUME_NOT_FOUND`（404）、`RUSTUP_REPOSITORY_V2_VOLUME_SIZE_MISMATCH`（400）、`RUSTUP_REPOSITORY_V2_VOLUME_SHA256_MISMATCH`（400）、`RUSTUP_REPOSITORY_V2_VOLUME_METADATA_MISMATCH`（400）、`RUSTUP_UPLOAD_MANIFEST_INVALID`（400）、`RUSTUP_UPLOAD_ID_INVALID`（400）、`RUSTUP_UPLOAD_NOT_FOUND`（404）、`RUSTUP_UPLOAD_VOLUME_INVALID`（400）、`RUSTUP_UPLOAD_VOLUME_CHECKSUM_MISMATCH`（400）、`RUSTUP_UPLOAD_INCOMPLETE`（400）。
+错误码（除上述）：`40004`（400）、`40004`（404）、`40003`（400）、`40001`（400）、`40003`（400）、`40003`（400）、`40004`（400）、`40004`（400）、`40001`（400）、`40003`（400）、`40003`（400）、`40003`（400）、`40003`（400）、`40006`（400）、`40003`（400）、`40004`（404）、`40003`（400）、`40003`（400）、`40003`（400）、`40003`（400）、`40003`（400）、`40402`（404）、`40003`（400）、`40003`（400）、`40901`（400）。
 
 ## RustupSnapshotController
 
@@ -427,9 +428,9 @@ Cargo 客户端看到的 `{version}` 只是协议侧占位名）。
 
 错误码：
 
-- `RUSTUP_SNAPSHOT_NOT_FOUND`（404）：快照不存在
-- `SNAPSHOT_NOT_FOUND`（404）：删除时快照不存在
-- `SNAPSHOT_IN_USE`（409）：快照仍被 channel 指针引用且未指定 `force=true`
+- `40402`（404）：快照不存在
+- `40402`（404）：删除时快照不存在
+- `40901`（409）：快照仍被 channel 指针引用且未指定 `force=true`
 
 ## RustupSyncTaskController
 
@@ -437,17 +438,17 @@ Cargo 客户端看到的 `{version}` 只是协议侧占位名）。
 
 ### 同步任务实现约定
 
-- **创建** `POST /api/rustup/sync-tasks`：先经 `EnvironmentService::require_online_rustup_allowed` 校验（失败 `DEPLOYMENT_ONLINE_RUSTUP_DISABLED`，400）。请求体 `{channel, target, version, mode, includeRustup, hostTriples, targetTriples, components, proxySelectionMode, proxyRepositoryIds}`；版本取 `version` 与 `channel` 中第一个非空值（都空则 `RUSTUP_VERSION_INVALID`，400）。版本口径唯一实现在 `crates/rsp-rustup/src/version.rs`：只接受滚动 channel（`stable`、`beta`、`nightly`）、日期化 channel（`stable-2024-01-01`）与精确版本（`1.99.0`、`1.99.0-nightly`，必须落在 `MAJOR.MINOR.PATCH` 形态）三类，允许字符集为 `[0-9A-Za-z._+-]`，大小写不敏感并统一小写化；manifest 正文里的 `pkg.rust.version`（形如 `1.99.0-nightly (abcdef 2024-06-13)`）也由同一模块的 `extract_version` 提取，不再各自维护正则。平台过滤以 `targetTriples`（可多值）为准，仅当它为空时才回退使用单值 `target`；两者都空表示不限平台。`POST /api/jobs/rustup-sync` 复用同一请求体与同一套归一逻辑。`mode` 缺省 `1`（METADATA），`proxySelectionMode` 缺省 `1`（AUTO）。创建时写入 `job`（`type = 1` RUSTUP_SYNC，标题 `rustup 同步 {version}`）、任务行（`status = 1`、`phase = 1`、计数全 0）与代理快照，随后在后台启动编排。
-- **代理快照**：AUTO 取 `rustup` 仓库的 `RUSTUP_DIST` 有效端点（`priority = binding_priority`）；INCLUDE 按 `proxyRepositoryIds` 顺序去重，优先级从 `10` 起每项 `+10`，代理不存在或未启用返回 `RUSTUP_SYNC_PROXY_INVALID`（400），列表为空返回 `RUSTUP_SYNC_PROXY_REQUIRED`（400），最终无可用代理返回 `RUSTUP_SYNC_PROXY_MISSING`（400）。
+- **创建** `POST /api/rustup/sync-tasks`：先经 `EnvironmentService::require_online_rustup_allowed` 校验（失败 `40002`，400）。请求体 `{channel, target, version, mode, includeRustup, hostTriples, targetTriples, components, proxySelectionMode, proxyRepositoryIds}`；版本取 `version` 与 `channel` 中第一个非空值（都空则 `40003`，400）。版本口径唯一实现在 `crates/rsp-rustup/src/version.rs`：只接受滚动 channel（`stable`、`beta`、`nightly`）、日期化 channel（`stable-2024-01-01`）与精确版本（`1.99.0`、`1.99.0-nightly`，必须落在 `MAJOR.MINOR.PATCH` 形态）三类，允许字符集为 `[0-9A-Za-z._+-]`，大小写不敏感并统一小写化；manifest 正文里的 `pkg.rust.version`（形如 `1.99.0-nightly (abcdef 2024-06-13)`）也由同一模块的 `extract_version` 提取，不再各自维护正则。平台过滤以 `targetTriples`（可多值）为准，仅当它为空时才回退使用单值 `target`；两者都空表示不限平台。`POST /api/jobs/rustup-sync` 复用同一请求体与同一套归一逻辑。`mode` 缺省 `1`（METADATA），`proxySelectionMode` 缺省 `1`（AUTO）。创建时写入 `job`（`type = 1` RUSTUP_SYNC，标题 `rustup 同步 {version}`）、任务行（`status = 1`、`phase = 1`、计数全 0）与代理快照，随后在后台启动编排。
+- **代理快照**：AUTO 取 `rustup` 仓库的 `RUSTUP_DIST` 有效端点（`priority = binding_priority`）；INCLUDE 按 `proxyRepositoryIds` 顺序去重，优先级从 `10` 起每项 `+10`，代理不存在或未启用返回 `40003`（400），列表为空返回 `40006`（400），最终无可用代理返回 `40004`（400）。
 - **代理顺序即时生效**：`ProxyService::effective_endpoints` 每次调用都直接查 `repository_proxy_binding`（`enabled = true`，按 `priority ASC, id ASC`），**没有进程级缓存**，因此在「仓库配置」里拖动调整成员顺序后，下一个新建任务（以及 `metadata-check` 预检）立即按新顺序拉取。已创建的任务把顺序快照进 `rustup_sync_task_proxy`，改序不会回溯修改运行中或历史任务。
 - **重试语义**：每个代理内部按 `retryCount`（默认 `3`）重试，即单个代理最多尝试 `retryCount + 1 = 4` 次；跨代理轮询由文件下载循环顺序遍历 `rustup_sync_task_proxy` 完成，前一个代理全部尝试失败后才切换到下一个。
 - **编排阶段**：`METADATA(1) → PLANNING(2) → DOWNLOADING(3) → COMPLETED(5)`。METADATA 阶段按任务代理快照拉取 `channel-rust-*.toml`，写入快照、包文件与目标矩阵；`mode = 1` 时该阶段结束即置 `SUCCESS(6)`。
 - **快照合并语义**（`crates/rsp-rustup/src/snapshot_sync.rs`）：包文件按 `upstream_url`、目标矩阵按 `(host_triple, target_triple, component_name)` 各建一次哈希索引做 O(n + m) 合并——manifest 内重复条目按**首次出现**保留（`Vec` + `HashSet` 保序去重，写入顺序与 manifest 顺序一致），未出现在本次 manifest 中且原本 `available = true` 的既有行标记为下线（`available = false`），已下线行不重复下线；矩阵条目内容（`available` 与 `component_kind`）未变时不产生 UPDATE。新增行按 `SNAPSHOT_ROW_CHUNK`（`500`）分块 `insert_many`，下线行同样合并成一条 `UPDATE`。快照行本身并发插入撞唯一索引时，冲突判定走 `rsp_infra::db::error::is_unique_violation`（判 SQLSTATE `23505`），命中后按 `version_key` 回查既有快照行并改写，不再比对错误文案里的 `duplicate key`。
-- **update-root 预缓存**（`includeRustup = true` 时执行，位于 METADATA 阶段写库之后）：先解析 `update` 端点（取 `rustup` 仓库的 `RUSTUP_UPDATE` 有效端点，若任务已选定 dist 代理快照则按 `proxyRepositoryId` 交集过滤并保持端点原序，交集为空返回 `RUSTUP_UPDATE_PROXY_MISSING`，400），再拉取 `release-stable.toml` 并解析 `version`（缺失或非法字符集返回 `RUSTUP_UPDATE_RELEASE_INVALID`，502）。随后落盘 `rustup/update-cache/release-stable.toml`，并按平台集合预缓存四个文件。平台集合由 `crates/rsp-rustup/src/platform.rs` 的 `merge_rustup_init_triples` 计算：`hostTriples` 非空时**原样采用**（只做去空白、小写与去重保序，不再用白名单过滤，非法返回 `RUSTUP_HOST_TRIPLE_INVALID`，400），上游没有该平台时按 404 跳过并告警；`hostTriples` 为空表示不限平台，此时取内置白名单 `RUSTUP_INIT_TRIPLES`（41 个平台，与 `platforms[].rustupInit` 同源）与**本次 dist manifest 中出现的全部平台**的并集，官网新增平台无需改代码即可被覆盖。预缓存的文件为：`archive/{version}/{triple}/rustup-init`（Windows triple 为 `rustup-init.exe`）与其 `.sha256`、`dist/{triple}/rustup-init` 与其 `.sha256`。这些文件同时写代理缓存元数据并登记 artifact（`kind = 2`、`source = 3`），否则会被孤儿回收；上游拉取失败包成 `RUSTUP_UPDATE_SYNC_FAILED`（500），单文件登记失败只记告警、不中断同步。单个平台返回 `PROXY_UPSTREAM_NOT_FOUND`（上游未提供该平台的 `rustup-init`）时**跳过该平台并记告警**，不中断整个同步；其余上游错误仍然失败。
-- **文件筛选**：`mode = 3`（FULL）选取快照内全部 `available = true` 的包文件；`mode = 2`（SELECTED）按 `hostTriples`、`targetTriples`、`components` 过滤（`hostTriples` 与 `targetTriples` 取并集，命中任一即保留；`components` 同时匹配 `-preview` 后缀），三者全空返回 `RUSTUP_SELECTED_FILTER_REQUIRED`（400），过滤后为空返回 `RUSTUP_SYNC_FILES_EMPTY`（400）。Web 端的「目标平台」选择器只有一份选择，提交时同时写入 `hostTriples` 与 `targetTriples`，因此两个字段内容一致。
-- **下载**：每个文件任务按代理优先级遍历上游，落盘 `rustup/dist-cache/{cachePath}`，临时文件 `tmp/rustup-download/{taskId}/{fileTaskId}.part`；支持 `Range` 续传（校验 `Content-Range`，无效返回 `RUSTUP_SYNC_INVALID_CONTENT_RANGE`，502）、按 `expectedSizeBytes` 与 `expectedSha256` 校验（`RUSTUP_SYNC_FILE_SIZE_MISMATCH`、`RUSTUP_SYNC_FILE_SHA256_MISMATCH`，502），校验通过后原子重命名并回写包文件状态。本地缓存已存在且大小与摘要一致时直接置 `SKIPPED(7)`。并发上限取 `[rustup_download] max_concurrent_downloads`（默认 48，非正值回退 4）。
-- **控制动作**（全部条件更新，冲突返回 409）：`pause`（`1,2,3,4 → 3`，失败 `RUSTUP_SYNC_TASK_TERMINAL`）、`resume`（`3,5 → 1` 并换发 `runToken`，SUCCESS 返回 `RUSTUP_SYNC_TASK_DONE`、其他状态返回 `RUSTUP_SYNC_TASK_NOT_RESUMABLE`）、`stop`（`1,2,3,4 → 4`）、`cancel`（`1,2,3,4 → 10`）、`retry-failed`（`7,8 → 1`，其他状态 `RUSTUP_SYNC_TASK_NOT_RETRYABLE`）。`resume`、`retry-failed` 需通过在线 rustup 校验。
-- **删除** `DELETE /api/rustup/sync-tasks/{taskId}?force=false`：非 `force` 时仅允许删除 `5,6,7,8,9` 状态，否则 `RUSTUP_SYNC_TASK_NOT_DELETABLE`（409）；事务内依次删除文件任务、代理快照、任务行与关联 `job`。
+- **update-root 预缓存**（`includeRustup = true` 时执行，位于 METADATA 阶段写库之后）：先解析 `update` 端点（取 `rustup` 仓库的 `RUSTUP_UPDATE` 有效端点，若任务已选定 dist 代理快照则按 `proxyRepositoryId` 交集过滤并保持端点原序，交集为空返回 `40004`，400），再拉取 `release-stable.toml` 并解析 `version`（缺失或非法字符集返回 `50201`，502）。随后落盘 `rustup/update-cache/release-stable.toml`，并按平台集合预缓存四个文件。平台集合由 `crates/rsp-rustup/src/platform.rs` 的 `merge_rustup_init_triples` 计算：`hostTriples` 非空时**原样采用**（只做去空白、小写与去重保序，不再用白名单过滤，非法返回 `40003`，400），上游没有该平台时按 404 跳过并告警；`hostTriples` 为空表示不限平台，此时取内置白名单 `RUSTUP_INIT_TRIPLES`（41 个平台，与 `platforms[].rustupInit` 同源）与**本次 dist manifest 中出现的全部平台**的并集，官网新增平台无需改代码即可被覆盖。预缓存的文件为：`archive/{version}/{triple}/rustup-init`（Windows triple 为 `rustup-init.exe`）与其 `.sha256`、`dist/{triple}/rustup-init` 与其 `.sha256`。这些文件同时写代理缓存元数据并登记 artifact（`kind = 2`、`source = 3`），否则会被孤儿回收；上游拉取失败包成 `50005`（500），单文件登记失败只记告警、不中断同步。单个平台返回 `40402`（上游未提供该平台的 `rustup-init`）时**跳过该平台并记告警**，不中断整个同步；其余上游错误仍然失败。
+- **文件筛选**：`mode = 3`（FULL）选取快照内全部 `available = true` 的包文件；`mode = 2`（SELECTED）按 `hostTriples`、`targetTriples`、`components` 过滤（`hostTriples` 与 `targetTriples` 取并集，命中任一即保留；`components` 同时匹配 `-preview` 后缀），三者全空返回 `40006`（400），过滤后为空返回 `40006`（400）。Web 端的「目标平台」选择器只有一份选择，提交时同时写入 `hostTriples` 与 `targetTriples`，因此两个字段内容一致。
+- **下载**：每个文件任务按代理优先级遍历上游，落盘 `rustup/dist-cache/{cachePath}`，临时文件 `tmp/rustup-download/{taskId}/{fileTaskId}.part`；支持 `Range` 续传（校验 `Content-Range`，无效返回 `50201`，502）、按 `expectedSizeBytes` 与 `expectedSha256` 校验（`50201`、`50201`，502），校验通过后原子重命名并回写包文件状态。本地缓存已存在且大小与摘要一致时直接置 `SKIPPED(7)`。并发上限取 `[rustup_download] max_concurrent_downloads`（默认 48，非正值回退 4）。
+- **控制动作**（全部条件更新，冲突返回 409）：`pause`（`1,2,3,4 → 3`，失败 `40901`）、`resume`（`3,5 → 1` 并换发 `runToken`，SUCCESS 返回 `40901`、其他状态返回 `40901`）、`stop`（`1,2,3,4 → 4`）、`cancel`（`1,2,3,4 → 10`）、`retry-failed`（`7,8 → 1`，其他状态 `40901`）。`resume`、`retry-failed` 需通过在线 rustup 校验。
+- **删除** `DELETE /api/rustup/sync-tasks/{taskId}?force=false`：非 `force` 时仅允许删除 `5,6,7,8,9` 状态，否则 `40901`（409）；事务内依次删除文件任务、代理快照、任务行与关联 `job`。
 - **列表与文件**：`GET` 列表按 `created_at DESC, id DESC`，`page` 从 1、`size` 默认 20 上限 100，`status` 可选；`GET /{taskId}/files` 按 `id ASC`，`size` 默认 50，`status` 可选。
 - **实时视图** `GET /{taskId}/live?filePage=1&fileSize=100&fileStatus=`：返回 `{task, hostTriples, targetTriples, components, proxyRepositoryIds, availableActions, fileCounts, files, progressPercent, serverTime}`。`fileCounts.running` 为 `QUEUED + RUNNING` 数量；`progressPercent` 在 `SUCCESS` 时为 `100`，总数为 0 时 METADATA 阶段为 `10` 否则 `0`，其余按 `(downloaded + skipped + failed) / total` 取整并截断到 `99`。
 - **可用动作**：`PENDING/RUNNING → [1,3,4,6]`、`PAUSED → [2,3,4,6]`、`STOPPING → [4,6]`、`STOPPED → [2,6]`、`SUCCESS/CANCELED → [6]`、`PARTIAL_FAILED/FAILED → [5,6]`、`CANCELING → [6]`。
@@ -456,29 +457,29 @@ Cargo 客户端看到的 `{version}` 只是协议侧占位名）。
 
 错误码：
 
-- `RUSTUP_VERSION_INVALID`（400）：版本为空、字符集不在 `[0-9A-Za-z._+-]` 内，或形态不属于滚动 channel / 日期化 channel / 精确版本（规则唯一实现在 `crates/rsp-rustup/src/version.rs`）
-- `RUSTUP_SYNC_TASK_NOT_FOUND`（404）：任务不存在
-- `RUSTUP_SYNC_TASK_TERMINAL`（409）/ `RUSTUP_SYNC_TASK_DONE`（409）/ `RUSTUP_SYNC_TASK_NOT_RESUMABLE`（409）/ `RUSTUP_SYNC_TASK_NOT_RETRYABLE`（409）/ `RUSTUP_SYNC_TASK_NOT_DELETABLE`（409）
-- `RUSTUP_SYNC_PROXY_REQUIRED`（400）/ `RUSTUP_SYNC_PROXY_INVALID`（400）/ `RUSTUP_SYNC_PROXY_MISSING`（400）/ `RUSTUP_SELECTED_FILTER_REQUIRED`（400）/ `RUSTUP_SYNC_FILES_EMPTY`（400）
-- `RUSTUP_SYNC_UPSTREAM_NOT_FOUND`（404）/ `RUSTUP_SYNC_UPSTREAM_ERROR`（502）/ `RUSTUP_SYNC_INVALID_CONTENT_RANGE`（502）/ `RUSTUP_SYNC_FILE_SIZE_MISMATCH`（502）/ `RUSTUP_SYNC_FILE_SHA256_MISMATCH`（502）
+- `40003`（400）：版本为空、字符集不在 `[0-9A-Za-z._+-]` 内，或形态不属于滚动 channel / 日期化 channel / 精确版本（规则唯一实现在 `crates/rsp-rustup/src/version.rs`）
+- `40402`（404）：任务不存在
+- `40901`（409）/ `40901`（409）/ `40901`（409）/ `40901`（409）/ `40901`（409）
+- `40006`（400）/ `40003`（400）/ `40004`（400）/ `40006`（400）/ `40006`（400）
+- `40402`（404）/ `50203`（502）/ `50201`（502）/ `50201`（502）/ `50201`（502）
 
 ### 元数据预检
 
-`POST /api/rustup/metadata-check`（实现：`crates/rsp-rustup/src/metadata_check.rs`）在真正建任务前逐个代理验证 manifest 是否可用，只读上游、不写缓存、不改快照。请求体与创建任务的前四个字段同构：`{channel, version, proxySelectionMode, proxyRepositoryIds}`；`version` 与 `channel` 取第一个非空值（都空返回 `RUSTUP_VERSION_INVALID`，400），随后按 `normalize_version` 归一、`parse_identity` 解析，再 `manifest_path_for` 得到相对路径。
+`POST /api/rustup/metadata-check`（实现：`crates/rsp-rustup/src/metadata_check.rs`）在真正建任务前逐个代理验证 manifest 是否可用，只读上游、不写缓存、不改快照。请求体与创建任务的前四个字段同构：`{channel, version, proxySelectionMode, proxyRepositoryIds}`；`version` 与 `channel` 取第一个非空值（都空返回 `40003`，400），随后按 `normalize_version` 归一、`parse_identity` 解析，再 `manifest_path_for` 得到相对路径。
 
 代理集合与创建任务完全一致（AUTO 取 `rustup` 仓库的 `RUSTUP_DIST` 有效端点，INCLUDE 按提交顺序去重并逐条校验存在、启用、含 rustup 协议、有 dist 地址），因此预检结果的顺序就是实际拉取顺序。
 
 响应 `RustupMetadataCheckView`：`requestedVersion, manifestPath, proxySelectionMode, anySuccess, items, serverTime`。`items` 每项为 `RustupMetadataCheckItemView`：`proxyRepositoryId, proxyCode, upstreamRoot, manifestUrl, success, statusCode, elapsedMillis, version, releaseDate, fileCount, matrixEntryCount, message`。
 
-- 单个代理失败不影响其余代理，`success = false` 并填 `statusCode`（上游 HTTP 状态码，类型为无符号整数，直接取自 `reqwest::StatusCode::as_u16()`，未拿到响应时为 `null`）与 `message`（`{稳定错误码}: {文案}`）。预检不复用 `ProxyFetcher`（它把非 2xx 统一折成文案），而是自己构造 `reqwest::Client` 读取结构化状态码：`404` 映射 `PROXY_UPSTREAM_NOT_FOUND`，其余非 2xx 映射 `PROXY_UPSTREAM_ERROR`；连接失败、超时等拿不到响应的情况 `statusCode = null`，错误码与文案仍按同样格式返回。
+- 单个代理失败不影响其余代理，`success = false` 并填 `statusCode`（上游 HTTP 状态码，类型为无符号整数，直接取自 `reqwest::StatusCode::as_u16()`，未拿到响应时为 `null`）与 `message`（`{稳定错误码}: {文案}`）。预检不复用 `ProxyFetcher`（它把非 2xx 统一折成文案），而是自己构造 `reqwest::Client` 读取结构化状态码：`404` 映射 `40402`，其余非 2xx 映射 `50203`；连接失败、超时等拿不到响应的情况 `statusCode = null`，错误码与文案仍按同样格式返回。
 - `anySuccess` 表示是否至少有一个代理可用；全部失败时仍返回 200，由调用方决定是否继续。
-- 需要在线 rustup 能力（`DEPLOYMENT_ONLINE_RUSTUP_DISABLED`，400），与创建任务一致。
+- 需要在线 rustup 能力（`40002`，400），与创建任务一致。
 
 错误码：
 
-- `RUSTUP_VERSION_INVALID`（400）：版本为空、字符集不在 `[0-9A-Za-z._+-]` 内，或形态不属于滚动 channel / 日期化 channel / 精确版本（规则唯一实现在 `crates/rsp-rustup/src/version.rs`）
-- `RUSTUP_SYNC_PROXY_REQUIRED`（400）/ `RUSTUP_SYNC_PROXY_INVALID`（400）/ `RUSTUP_SYNC_PROXY_MISSING`（400）
-- `DEPLOYMENT_ONLINE_RUSTUP_DISABLED`（400）：部署模式禁止在线 rustup
+- `40003`（400）：版本为空、字符集不在 `[0-9A-Za-z._+-]` 内，或形态不属于滚动 channel / 日期化 channel / 精确版本（规则唯一实现在 `crates/rsp-rustup/src/version.rs`）
+- `40006`（400）/ `40003`（400）/ `40004`（400）
+- `40002`（400）：部署模式禁止在线 rustup
 
 ## RustupCacheController
 
@@ -490,7 +491,7 @@ Cargo 客户端看到的 `{version}` 只是协议侧占位名）。
 
 `GET /api/rustup/cache?keyword=&namespace=&proxyRepositoryId=&page=1&size=20`
 
-- 只返回 rustup 三个命名空间；`namespace` 传其他值返回 `PROXY_PATH_INVALID`（400）。
+- 只返回 rustup 三个命名空间；`namespace` 传其他值返回 `40003`（400）。
 - `keyword` 同时匹配 `cache_key` 与 `storage_path`（子串）。
 - 按 `last_access_at DESC, id DESC` 排序；`size` 默认 20、上限 200。
 - 响应 `RustupCachePageView`：`{page: {items, page, size, total, hasNext}, summary: {totalEntries, totalBytes}}`，`summary` 统计的是**全部** rustup 缓存条目（不受筛选条件影响）。
@@ -503,7 +504,7 @@ Cargo 客户端看到的 `{version}` 只是协议侧占位名）。
 请求体 `TrimRustupCacheRequest`：`{entryIds, proxyRepositoryId, namespace, before, dryRun}`。
 
 - 传 `entryIds` 时按 ID 精确删除（同样限定 rustup 三个命名空间），单次上限 500 条。
-- 不传 `entryIds` 时要求 `proxyRepositoryId`、`namespace`、`before` 至少一个，否则 `VALIDATION_FAILED`（400）；`before` 按 `fetched_at` 过滤；命中超过 500 条返回 `VALIDATION_FAILED`（400）并提示缩小范围。
+- 不传 `entryIds` 时要求 `proxyRepositoryId`、`namespace`、`before` 至少一个，否则 `40008`（400）；`before` 按 `fetched_at` 过滤；命中超过 500 条返回 `40008`（400）并提示缩小范围。
 - `dryRun = true` 不删除任何文件，但返回**真实计划统计**：按扫描结果逐条套用下面的安全判据，`matchedEntries` 为命中总数、`deletedEntries` 为将删除条数、`retainedEntries` 为将保留条数、`bytesFreed` 为将释放的字节数；`deletedEntries` 在 `dryRun` 下不代表已删除。判定逻辑由 `crates/rsp-rustup/src/cache_service.rs` 的 `classify_trim_entries` 统一提供，`dryRun` 与真删走同一份判据，因此计划值与实际执行值一致。
 - 删除复用 `ProxyCacheCleanupService::trim_entries` 的安全判据：正在下载的路径（`active_paths`）、rustup 引导目录 `rustup/update-cache/dist`、仍被快照引用的文件都不删，只计入 `retainedEntries`。
 
@@ -511,9 +512,9 @@ Cargo 客户端看到的 `{version}` 只是协议侧占位名）。
 
 错误码：
 
-- `VALIDATION_FAILED`（400）：未指定任何筛选条件、或命中数超过单次上限
-- `PROXY_PATH_INVALID`（400）：命名空间不属于 rustup
-- `INTERNAL_ERROR`（500）：数据库不可用或查询失败
+- `40008`（400）：未指定任何筛选条件、或命中数超过单次上限
+- `40003`（400）：命名空间不属于 rustup
+- `50001`（500）：数据库不可用或查询失败
 
 ## OpenAPI 文档与 Swagger UI
 
@@ -748,7 +749,7 @@ rustup 快照/同步/导出/缓存、系统指标、存储用量与 Webhook。
 六个端点均为管理端接口，`/api/webhooks/**` 属超级用户前缀，读写都要求 `SUPER_ADMIN`。
 
 订阅对象字段：`id`、`name`、`url`、`secret`（响应中固定为 `********`）、`events`（int code 数组）、`enabled`、`description`、`createdAt`、`updatedAt`。
-创建时 `secret` 长度必须为 16–256，`url` 必须是 http/https 绝对地址且全局唯一（重复返回 409 `WEBHOOK_URL_EXISTS`），`events` 非空且每项必须是已登记的事件类型 code（未知返回 400 `WEBHOOK_EVENT_INVALID`）。
+创建时 `secret` 长度必须为 16–256，`url` 必须是 http/https 绝对地址且全局唯一（重复返回 409 `40901`），`events` 非空且每项必须是已登记的事件类型 code（未知返回 400 `40003`）。
 
 ### 事件订阅与投递实现约定
 
