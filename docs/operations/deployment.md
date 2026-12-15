@@ -178,6 +178,44 @@ curl -s -b /tmp/rsp.cookie http://rsp.example.com/api/system/metrics \
 - 冷请求回源：客户端请求本地从未拉取过的 dist / update 文件时，`RustupProxyService` 直接走上游 `fetch_object` 拉取并写入代理缓存，随后再请求即命中本地缓存；不需要预先建同步任务。同一缓存键的并发回源由 single-flight 去重：只有一个发起者执行上游抓取，其余请求只等待「结果可用」而不阻塞在抓取锁上；登记表只在登记与清理时短暂加锁，抓取与落盘全程在锁外进行，发起者失败或取消时登记会被清理并唤醒等待者。
 - rustup 同步下载的并发上限取 `rustup_download.max_concurrent_downloads`（非正值回退 4），按配置值缓存信号量实例：运行期修改配置后，新值对新开始的文件任务立即生效，旧上限的在途任务释放后自然收尾。
 
+## 容器内完全冷启动验证
+
+用于复现「本机没有任何缓存」的冷启动场景：每轮先清空本机 `data/`（含归档目录与本地 SQLite 文件）、
+启动全新的 RSP 服务，再在没有预装 Rust 的容器内从本机服务拉取 rustup 引导、工具链与全部 Cargo 依赖并编译，
+最后在容器内起一个全新的后台服务并跑全量集成测试。
+
+- 镜像：`docker build -f docker/Dockerfile.verify -t rsp-verify:base .`（仅含 curl、git、编译工具链与 `xz-utils`，不含 Rust）。
+- 编排：`bash docker/verify/run-cold-round.sh sqlite` 或 `bash docker/verify/run-cold-round.sh postgres`。
+  脚本依次清理并重建 `data/`、编译 release 版 `rsp-server`、以 `RSP_SERVER__PORT`（默认 `18090`）
+  和 `RSP_SERVER__PUBLIC_BASE_URL=http://172.17.0.1:18090` 启动本机服务，断言冷态（`/api/repositories` 仅 `hosted`、`rustup`，
+  `/api/cargo/hosted/api/v1/crates`、`/api/rustup/snapshots`、`/api/rustup/channels`、`/api/jobs`、`/api/rustup/cache` 均无数据，
+  `data/` 下除 `rsp.db`、`rsp.db-wal`、`rsp.db-shm` 外没有其它文件，日志含「数据库迁移完成」且「已应用迁移」计数为 7），
+  再在容器内执行 `docker/verify/verify.sh` 全流程，结束后清理服务和新增库。
+- 参数：`RSP_SERVICE_BASE`（默认 `http://172.17.0.1:18090`，容器访问宿主机不能用 `localhost` 或 `127.0.0.1`，且不能带路径）、
+  `VERIFY_GIT_URL`（默认取 `git remote origin`，`localhost` / `127.0.0.1` 自动改写为 `172.17.0.1`）、`VERIFY_GIT_BRANCH`（默认 `main`）、
+  `VERIFY_RUST_VERSION`（默认 `1.99.0`）、`VERIFY_TARGET`（默认 `x86_64-unknown-linux-musl`）、`VERIFY_IMAGE`（默认 `rsp-verify:base`）。
+  PostgreSQL 轮另需 `VERIFY_PG_ADMIN_URL`（建库/删库用的超管连接串）与 `VERIFY_PG_URL_BASE`（应用连接串，不含数据库名，
+  脚本自动创建 `rsp_cold_host_*` 与 `rsp_cold_verify_*` 两个全新库，结束后删除）；
+  `VERIFY_PG_URL_BASE` 的主机若是 `localhost` / `127.0.0.1` / `::1`，传给容器时自动改写为 docker bridge 网关
+  （宿主机 PostgreSQL 供容器访问），宿主机本地服务仍用原始地址。
+
+~~~bash
+# SQLite 轮
+bash docker/verify/run-cold-round.sh sqlite
+
+# PostgreSQL 轮（密码里的 @、*、& 等字符需按 RFC 3986 百分号编码）
+VERIFY_PG_ADMIN_URL='postgres://postgres:<password>@127.0.0.1:5432/postgres' \
+VERIFY_PG_URL_BASE='postgres://<user>:<password>@127.0.0.1:5432' \
+bash docker/verify/run-cold-round.sh postgres
+~~~
+
+容器内步骤（`docker/verify/verify.sh`）：0 断言镜像无 Rust/Cargo/rustup；1 从 `$RSP_SERVICE_BASE/api/rustup/update` 下载
+`rustup-init` 并以 `--default-toolchain none` 安装；2 用 `rustup toolchain install` 与 `rustup target add` 从本机服务安装工具链、组件与目标平台；
+3 把 `$CARGO_HOME/config.toml` 的 `crates-io` 替换为本机 sparse registry `$RSP_SERVICE_BASE/api/cargo/hosted/`；
+4 `cargo fetch --locked`；5 `cargo build --workspace --locked --offline`；6 起全新 debug 后端并断言迁移与默认仓库；
+7 以 `RSP_TEST_REQUIRE_DB=1` 跑 `cargo test --workspace --locked --offline --no-fail-fast`。
+宿主机服务不覆盖 `server.request_timeout_ms`（保留默认 `30000`），以复现冷缓存首次回源大文件的超时场景。
+
 ## 常见故障
 
 | 现象 | 排查方向 |
