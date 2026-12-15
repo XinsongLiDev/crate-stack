@@ -106,8 +106,9 @@ curl -fsS "http://127.0.0.1:$PORT/api/health"
 echo
 grep -q '数据库迁移完成' "$DATA_DIR/server.log"
 grep -q 'applied=7' "$DATA_DIR/server.log"
-curl -fsS "http://127.0.0.1:$PORT/api/repositories" | grep -q '"code":"hosted"'
-curl -fsS "http://127.0.0.1:$PORT/api/repositories" | grep -q '"code":"rustup"'
+REPOSITORIES_JSON="$(curl -fsS "http://127.0.0.1:$PORT/api/repositories")"
+grep -q '"code":"hosted"' <<<"$REPOSITORIES_JSON"
+grep -q '"code":"rustup"' <<<"$REPOSITORIES_JSON"
 curl -fsS "http://127.0.0.1:$PORT/api/rustup/catalog" >/dev/null
 kill "$SERVER_PID"
 wait "$SERVER_PID" || true
