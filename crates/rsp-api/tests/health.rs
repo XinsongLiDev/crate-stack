@@ -237,6 +237,25 @@ fn server_with_skipped_prefix(timeout_ms: u64) -> TestServer {
     TestServer::new(app).expect("测试服务器应可创建")
 }
 
+/// 冷缓存下公开代理路径（rustup dist/update、cargo 协议）必须跳过全局超时，
+/// 否则首次回源大文件超过 30 秒会被 408 截断；他们由代理自身超时兜底。
+#[test]
+fn global_timeout_excludes_public_proxy_prefixes() {
+    use rsp_api::GLOBAL_TIMEOUT_EXCLUDED_PREFIXES;
+    for prefix in [
+        "/api/rustup/dist",
+        "/api/rustup/update",
+        "/api/cargo/",
+        "/api/chunk-uploads",
+        "/api/local-scans",
+    ] {
+        assert!(
+            GLOBAL_TIMEOUT_EXCLUDED_PREFIXES.contains(&prefix),
+            "全局超时排除表缺少 {prefix}"
+        );
+    }
+}
+
 /// 分片上传前缀必须跳过全局超时，改由该前缀自己的超时层计时。
 #[tokio::test]
 async fn timeout_layer_skips_excluded_prefix() {

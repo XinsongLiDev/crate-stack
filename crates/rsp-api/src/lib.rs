@@ -42,7 +42,8 @@ pub use path_match::matches_path;
 pub use permission::required_permission;
 pub use proxy_presets::install as install_proxy_presets;
 pub use router::{
-    build_router, build_routes, with_common_layers, with_configured_layers, with_layers,
+    GLOBAL_TIMEOUT_EXCLUDED_PREFIXES, build_router, build_routes, with_common_layers,
+    with_configured_layers, with_layers,
 };
 pub use routes::admin::ensure_builtin_roles;
 pub use seed::ensure_builtin_repositories;

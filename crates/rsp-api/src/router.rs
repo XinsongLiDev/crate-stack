@@ -34,6 +34,29 @@ const CARGO_REPOSITORY_PREFIX: &str = "/api/cargo-repositories";
 const REPOSITORY_PREFIX: &str = "/api/repositories";
 /// 本地扫描路径前缀；导入收件箱、元数据重建与存储对账都可能跨小时。
 const LOCAL_SCAN_PREFIX: &str = "/api/local-scans";
+/// rustup 代理路径前缀；冷缓存首次回源大文件（rustc 约 84 MiB）可能远超全局 30 秒。
+/// 该前缀由代理自身的 read_timeout / download_total_timeout_ms 兜底，不叠加请求超时层。
+const RUSTUP_PROXY_PREFIX: &str = "/api/rustup/dist";
+/// rustup update 通道前缀；rustup-init 约 21 MiB，与 dist 通道同理跳过全局超时。
+const RUSTUP_UPDATE_PROXY_PREFIX: &str = "/api/rustup/update";
+/// Cargo 协议路径前缀；sparse index 与 crate 下载在冷缓存回源时可能超过全局 30 秒。
+const CARGO_PROTOCOL_PREFIX: &str = "/api/cargo/";
+
+/// 全局单请求超时跳过的路径前缀。
+///
+/// 前四个前缀由 `chunk_upload.request_timeout_ms` 单独计时，`/api/local-scans`
+/// 不叠加任何超时，三个公开代理/协议前缀交由代理自身的 read_timeout 与
+/// `download_total_timeout_ms` 兜底。
+pub const GLOBAL_TIMEOUT_EXCLUDED_PREFIXES: [&str; 8] = [
+    CHUNK_UPLOAD_PREFIX,
+    RUSTUP_UPLOAD_PREFIX,
+    CARGO_REPOSITORY_PREFIX,
+    REPOSITORY_PREFIX,
+    LOCAL_SCAN_PREFIX,
+    RUSTUP_PROXY_PREFIX,
+    RUSTUP_UPDATE_PROXY_PREFIX,
+    CARGO_PROTOCOL_PREFIX,
+];
 
 /// 保证该状态的后台任务处理器已注册。
 ///
@@ -58,15 +81,8 @@ pub fn build_router(state: Arc<AppState>) -> Router {
     // 否则错误率会漏掉这几类最常见的失败。
     with_configured_layers(
         with_admin_auth(build_routes(state), auth),
-        timeout_layer(timeout_ms).map(|layer| {
-            layer.without_paths([
-                CHUNK_UPLOAD_PREFIX,
-                RUSTUP_UPLOAD_PREFIX,
-                CARGO_REPOSITORY_PREFIX,
-                REPOSITORY_PREFIX,
-                LOCAL_SCAN_PREFIX,
-            ])
-        }),
+        timeout_layer(timeout_ms)
+            .map(|layer| layer.without_paths(GLOBAL_TIMEOUT_EXCLUDED_PREFIXES)),
         cors,
     )
     .layer(metrics)
