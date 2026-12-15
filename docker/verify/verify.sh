@@ -109,8 +109,12 @@ if [ "$READY" != 1 ]; then
 fi
 curl -fsS "http://127.0.0.1:$PORT/api/health"
 echo
-grep -q '数据库迁移完成' "$DATA_DIR/server.log"
-grep -q 'applied=7' "$DATA_DIR/server.log"
+grep -a -q '数据库迁移完成' "$DATA_DIR/server.log"
+APPLIED_COUNT="$(grep -a -c '已应用迁移' "$DATA_DIR/server.log" || true)"
+if [ "$APPLIED_COUNT" != 7 ]; then
+  echo "期望应用 7 份迁移，实际 $APPLIED_COUNT" >&2
+  exit 1
+fi
 REPOSITORIES_JSON="$(curl -fsS "http://127.0.0.1:$PORT/api/repositories")"
 grep -q '"code":"hosted"' <<<"$REPOSITORIES_JSON"
 grep -q '"code":"rustup"' <<<"$REPOSITORIES_JSON"
