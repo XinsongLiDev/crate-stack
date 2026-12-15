@@ -3,7 +3,7 @@ export default {
   'system.roles.description': '角色 = 入口访问级别 + 业务权限集合。内置角色不可删除，自定义角色可按权限目录自由组合。',
   'system.roles.create': '新建角色',
   'system.roles.edit': '编辑角色',
-  'system.roles.alert': '访问级别只决定页面入口与菜单可见性；接口是否放行取决于角色持有的业务权限。',
+  'system.roles.alert': '访问级别决定页面入口与菜单可见性，也是接口的兜底闸门；接口放行要求级别达标且角色持有对应业务权限。',
   'system.roles.column.role': '角色',
   'system.roles.column.type': '类型',
   'system.roles.column.level': '访问级别',

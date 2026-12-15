@@ -1,0 +1,193 @@
+<template>
+  <el-drawer :model-value="modelValue" :title="liveTitle" size="72%" @update:model-value="onVisibleChange" @closed="stopPolling">
+    <template v-if="live">
+      <div class="metric-grid">
+        <div class="metric-card">
+          <div class="metric-label">{{ t('common.status') }}</div>
+          <div class="metric-value">{{ labelOf(RustupSyncTaskStatusOptions, live.task.status) }}</div>
+          <div class="metric-hint">{{ labelOf(RustupSyncTaskPhaseOptions, live.task.phase) }}</div>
+        </div>
+        <div class="metric-card">
+          <div class="metric-label">{{ t('rustup.sync.totalProgress') }}</div>
+          <div class="metric-value">{{ live.progressPercent ?? 0 }}%</div>
+          <div class="metric-hint">{{ formatBytes(live.task.downloadedBytes) }} / {{ formatBytes(live.task.totalBytes) }}</div>
+        </div>
+        <div class="metric-card">
+          <div class="metric-label">{{ t('rustup.sync.files') }}</div>
+          <div class="metric-value">{{ live.fileCounts?.downloaded ?? 0 }} / {{ live.fileCounts?.total ?? 0 }}</div>
+          <div class="metric-hint">{{ t('rustup.sync.fileHint', { failed: live.fileCounts?.failed ?? 0, skipped: live.fileCounts?.skipped ?? 0 }) }}</div>
+        </div>
+        <div class="metric-card">
+          <div class="metric-label">{{ t('rustup.sync.serverTime') }}</div>
+          <div class="metric-value">{{ formatDateTime(live.serverTime) }}</div>
+          <div class="metric-hint">{{ t('rustup.sync.autoRefreshHint') }}</div>
+        </div>
+      </div>
+
+      <div class="toolbar-actions">
+        <el-button :disabled="!live.availableActions?.includes(1)" @click="control(live.task, 'pause')">{{ t('rustup.sync.pause') }}</el-button>
+        <el-button :disabled="!live.availableActions?.includes(2)" @click="control(live.task, 'resume')">{{ t('rustup.sync.resume') }}</el-button>
+        <el-button :disabled="!live.availableActions?.includes(3)" @click="control(live.task, 'stop')">{{ t('rustup.sync.stop') }}</el-button>
+        <el-button type="danger" :disabled="!live.availableActions?.includes(4)" @click="control(live.task, 'cancel')">{{ t('common.cancel') }}</el-button>
+        <el-button type="warning" :disabled="!live.availableActions?.includes(5)" @click="control(live.task, 'retry-failed')">{{ t('rustup.sync.retryFailed') }}</el-button>
+      </div>
+
+      <el-descriptions :column="3" border size="small">
+        <el-descriptions-item :label="t('rustup.sync.requestedVersion')">{{ live.task.requestedVersion || '-' }}</el-descriptions-item>
+        <el-descriptions-item :label="t('rustup.sync.resolvedVersion')">{{ live.task.resolvedVersion || '-' }}</el-descriptions-item>
+        <el-descriptions-item :label="t('rustup.sync.includeRustup')">{{ live.task.includeRustup ? t('common.yes') : t('common.no') }}</el-descriptions-item>
+        <el-descriptions-item :label="t('rustup.sync.targetPlatforms')">{{ platformSummary(live) }}</el-descriptions-item>
+        <el-descriptions-item :label="t('rustup.sync.components')">{{ live.components?.join(', ') || '-' }}</el-descriptions-item>
+      </el-descriptions>
+
+      <div class="toolbar-actions mt-3">
+        <el-select v-model="fileStatus" clearable :placeholder="t('rustup.sync.allFileStatuses')" class="w-[170px]" @change="loadLive">
+          <el-option v-for="item in RustupSyncFileStatusOptions" :key="item.code" :label="textOf(item)" :value="item.code" />
+        </el-select>
+        <el-button :icon="'Refresh'" @click="loadLive">{{ t('common.refresh') }}</el-button>
+      </div>
+
+      <el-table :data="live.files?.items ?? []" border stripe size="small">
+        <el-table-column prop="id" label="ID" width="80" />
+        <el-table-column prop="upstreamUrl" :label="t('rustup.sync.upstreamUrl')" min-width="260" show-overflow-tooltip />
+        <el-table-column :label="t('common.status')" width="100">
+          <template #default="{ row }">
+            <el-tag :type="tagTypeOf(RustupSyncFileStatusOptions, row.status)" effect="plain">
+              {{ labelOf(RustupSyncFileStatusOptions, row.status) }}
+            </el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column :label="t('rustup.sync.size')" width="110">
+          <template #default="{ row }">{{ formatBytes(row.expectedSizeBytes) }}</template>
+        </el-table-column>
+        <el-table-column prop="downloadedBytes" :label="t('rustup.sync.downloadedBytes')" width="110" />
+        <el-table-column prop="retryCount" :label="t('rustup.sync.retryCount')" width="80" />
+        <el-table-column prop="lastError" :label="t('rustup.sync.error')" min-width="180" show-overflow-tooltip />
+      </el-table>
+      <div class="pager">
+        <el-pagination
+          v-model:current-page="filePage"
+          v-model:page-size="fileSize"
+          :total="live.files?.total ?? 0"
+          layout="total, prev, pager, next"
+          @current-change="loadLive"
+        />
+      </div>
+    </template>
+  </el-drawer>
+</template>
+
+<script setup lang="ts">
+import { computed, ref, watch } from 'vue';
+import { useIntervalFn } from '@vueuse/core';
+import { ElMessage } from 'element-plus';
+import { useI18n } from 'vue-i18n';
+import { controlRustupSyncTask, fetchRustupSyncTaskLive, type RustupSyncTaskAction } from '@/api/rustup';
+import {
+  RustupSyncFileStatusOptions,
+  RustupSyncTaskPhaseOptions,
+  RustupSyncTaskStatusOptions,
+  labelOf,
+  tagTypeOf,
+  textOf
+} from '@/api/enums';
+import type { RustupSyncTaskLiveResponse, RustupSyncTaskResponse } from '@/api/types';
+import { formatBytes, formatDateTime } from '@/utils/format';
+
+defineOptions({ name: 'RustupSyncTaskLiveDrawer' });
+
+const props = defineProps<{
+  /** 抽屉是否可见。 */
+  modelValue: boolean;
+  /** 打开实时视图时传入的列表行，用于首屏渲染。 */
+  row: RustupSyncTaskResponse | null;
+}>();
+
+const emit = defineEmits<{
+  /** 更新抽屉可见性。 */
+  (e: 'update:modelValue', value: boolean): void;
+  /** 抽屉内执行控制动作后通知父页刷新列表。 */
+  (e: 'changed'): void;
+}>();
+
+const { t } = useI18n();
+
+const live = ref<RustupSyncTaskLiveResponse | null>(null);
+const filePage = ref(1);
+const fileSize = ref(20);
+const fileStatus = ref<number | undefined>(undefined);
+let pollingInFlight = false;
+
+const liveTitle = computed(() => (live.value ? t('rustup.sync.liveTitleWithId', { id: live.value.task.id }) : t('rustup.sync.liveTitle')));
+
+/** 实时视图里的平台摘要：Host 与 Target 已是同一份选择，合并去重后展示。 */
+function platformSummary(view: RustupSyncTaskLiveResponse): string {
+  const merged = [...new Set([...(view.targetTriples ?? []), ...(view.hostTriples ?? [])])];
+  return merged.length ? merged.join(', ') : '-';
+}
+
+/** 加载实时视图。 */
+async function loadLive(): Promise<void> {
+  if (!live.value) {
+    return;
+  }
+  live.value = await fetchRustupSyncTaskLive(live.value.task.id, {
+    filePage: filePage.value,
+    fileSize: fileSize.value,
+    fileStatus: fileStatus.value
+  });
+}
+
+/** 轮询定时器：作用域销毁时由 useIntervalFn 自动清理。 */
+const pollingTimer = useIntervalFn(() => {
+  if (pollingInFlight) {
+    return;
+  }
+  if (props.modelValue) {
+    pollingInFlight = true;
+    loadLive()
+      .catch(() => stopPolling())
+      .finally(() => {
+        pollingInFlight = false;
+      });
+  }
+}, 2000, { immediate: false });
+
+/** 启动轮询。 */
+function startPolling(): void {
+  pollingTimer.resume();
+}
+
+/** 停止轮询。 */
+function stopPolling(): void {
+  pollingTimer.pause();
+}
+
+/** 抽屉可见性变化。 */
+function onVisibleChange(value: boolean): void {
+  emit('update:modelValue', value);
+}
+
+/** 执行控制动作。 */
+async function control(row: RustupSyncTaskResponse, action: RustupSyncTaskAction): Promise<void> {
+  const result = await controlRustupSyncTask(row.id, action);
+  ElMessage.success(result.message || t('rustup.sync.actionSubmitted'));
+  emit('changed');
+  if (props.modelValue && live.value) {
+    await loadLive();
+  }
+}
+
+watch(
+  () => [props.modelValue, props.row] as const,
+  async ([visible]) => {
+    if (!visible || !props.row) {
+      return;
+    }
+    filePage.value = 1;
+    live.value = { task: props.row } as RustupSyncTaskLiveResponse;
+    await loadLive();
+    startPolling();
+  }
+);
+</script>

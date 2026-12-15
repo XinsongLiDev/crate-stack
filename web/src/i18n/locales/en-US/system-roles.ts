@@ -3,7 +3,7 @@ export default {
   'system.roles.description': 'A role is an entry access level plus a set of business permissions. Built-in roles cannot be deleted; custom roles can combine any permissions from the catalog.',
   'system.roles.create': 'New role',
   'system.roles.edit': 'Edit role',
-  'system.roles.alert': 'The access level only decides which pages and menu entries are visible; whether an API call is allowed depends on the business permissions the role holds.',
+  'system.roles.alert': 'The access level decides page and menu visibility and also gates API calls; an API call is allowed only when the level is sufficient and the role holds the matching permission.',
   'system.roles.column.role': 'Role',
   'system.roles.column.type': 'Type',
   'system.roles.column.level': 'Access level',
