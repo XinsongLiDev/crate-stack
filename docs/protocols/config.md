@@ -15,7 +15,7 @@ Rust 版配置结构、键名、默认值与部署模式语义。
 
 1. 内置默认值（`Config::default()`）
 2. 外部配置文件，按 `-c` / `--config <路径>` > `RSP_CONFIG=<路径>` > `config/default.toml` 的顺序选出一份
-3. 环境变量覆盖：前缀 `RSP_`，`__` 表示层级分隔（如 `RSP_SERVER__PORT=9090`）。**只覆盖下文「可用环境变量清单」中列出的 125 个键**，其余键写环境变量会被静默忽略，必须改配置文件
+3. 环境变量覆盖：前缀 `RSP_`，`__` 表示层级分隔（如 `RSP_SERVER__PORT=9090`）。**只覆盖下文「可用环境变量清单」中列出的 130 个键**，其余键写环境变量会被静默忽略，必须改配置文件
 4. 命令行覆盖（`--host`、`--port`、`--mode`）
 
 后者覆盖前者，同一键在命令行与环境变量同时给出时以命令行为准。
@@ -70,7 +70,7 @@ max_connections = 33
 
 ## 可用环境变量清单
 
-环境变量覆盖由 `crates/rsp-config/src/loader/env.rs` 的 `apply_env` 显式实现：描述表（环境变量名、目标字段、解析函数）逐条登记要覆盖的键，统一由泛型 `apply_env_value` 完成「取环境变量 → 去除首尾空白并判空 → 解析 → 赋值」。**只覆盖下表中的 125 个键**（统计口径：`apply_env` 描述表 `env_overrides!` 中登记的环境变量名去重计数，与下表键名一一对应）；未列出的配置键（例如 `proxy.presets.external_path`、`rustup_release_sync.bundled_catalog_path`、`cargo.auth.update_last_used_time`）只能通过配置文件修改，写成环境变量会被静默忽略。值为空白字符串时按未设置处理，数字/布尔解析失败启动即退出，错误信息包含完整环境变量名与实际取值。
+环境变量覆盖由 `crates/rsp-config/src/loader/env.rs` 的 `apply_env` 显式实现：描述表（环境变量名、目标字段、解析函数）逐条登记要覆盖的键，统一由泛型 `apply_env_value` 完成「取环境变量 → 去除首尾空白并判空 → 解析 → 赋值」。**只覆盖下表中的 130 个键**（统计口径：`apply_env` 描述表 `env_overrides!` 中登记的环境变量名去重计数，与下表键名一一对应）；未列出的配置键（例如 `proxy.presets.external_path`、`rustup_release_sync.bundled_catalog_path`、`cargo.auth.update_last_used_time`）只能通过配置文件修改，写成环境变量会被静默忽略。值为空白字符串时按未设置处理，数字/布尔解析失败启动即退出，错误信息包含完整环境变量名与实际取值。
 
 | 配置段 | 环境变量 |
 | --- | --- |
@@ -84,7 +84,7 @@ max_connections = 33
 | `admin`（管理端鉴权） | `RSP_ADMIN__AUTH__ENABLED` · `RSP_ADMIN__AUTH__USERNAME` · `RSP_ADMIN__AUTH__PASSWORD` · `RSP_ADMIN__AUTH__USERS` · `RSP_ADMIN__AUTH__COOKIE_NAME` · `RSP_ADMIN__AUTH__SESSION_TTL_MS` · `RSP_ADMIN__AUTH__COOKIE_SECURE` · `RSP_ADMIN__AUTH__VERBOSE_ERROR` |
 | `cargo`（Cargo 域） | `RSP_CARGO__AUTH__ENABLED` · `RSP_CARGO__AUTH__LOGIN_URL` · `RSP_CARGO__MERGE__PROXY_INDEX_ENABLED` · `RSP_CARGO__GOVERNANCE__RELEASE_AGE_ENABLED` · `RSP_CARGO__GOVERNANCE__RELEASE_AGE_MIN_MINUTES` · `RSP_CARGO__GOVERNANCE__RELEASE_AGE_EXEMPT_CRATES` · `RSP_CARGO__GOVERNANCE__LICENSE_FILTER_ENABLED` · `RSP_CARGO__GOVERNANCE__LICENSE_ALLOWED` · `RSP_CARGO__GOVERNANCE__LICENSE_UNKNOWN_POLICY` · `RSP_CARGO__GOVERNANCE__LICENSE_EXEMPT_CRATES` · `RSP_CARGO__IMPORT__ALLOW_PARTIAL` · `RSP_CARGO__IMPORT__BATCH_SIZE` · `RSP_CARGO__MERGE__PROXY_INDEX_MAX_BYTES` |
 | `webhook`（Webhook） | `RSP_WEBHOOK__ENABLED` · `RSP_WEBHOOK__DISPATCH_DELAY_MS` · `RSP_WEBHOOK__TIMEOUT_MS` · `RSP_WEBHOOK__MAX_ATTEMPTS` · `RSP_WEBHOOK__RETRY_BACKOFF_MS` |
-| `proxy`（上游代理与缓存） | `RSP_PROXY__CONCURRENCY__MAX` · `RSP_PROXY__CONCURRENCY__CARGO` · `RSP_PROXY__CONCURRENCY__RUSTUP` · `RSP_PROXY__CARGO__UPSTREAM_INDEX` · `RSP_PROXY__CARGO__UPSTREAM_CRATES` · `RSP_PROXY__RUSTUP__DIST_SERVER` · `RSP_PROXY__RUSTUP__UPDATE_ROOT` · `RSP_PROXY__CACHE__CARGO_INDEX_TTL_MS` · `RSP_PROXY__CACHE__CARGO_INDEX_STALE_TTL_MS` · `RSP_PROXY__CACHE__RUSTUP_MANIFEST_TTL_MS` · `RSP_PROXY__CACHE__RUSTUP_MANIFEST_STALE_TTL_MS` · `RSP_PROXY__CACHE__RUSTUP_UPDATE_TTL_MS` · `RSP_PROXY__CACHE__RUSTUP_UPDATE_STALE_TTL_MS` · `RSP_PROXY__CACHE__GENERIC_TTL_MS` · `RSP_PROXY__CACHE__GENERIC_STALE_TTL_MS` · `RSP_PROXY__CACHE__CLEANUP_DELAY_MS` · `RSP_PROXY__CACHE__ORPHAN_RETENTION_MS` · `RSP_PROXY__CACHE__TMP_RETENTION_MS` · `RSP_PROXY__CACHE__MAX_TOTAL_BYTES` · `RSP_PROXY__CACHE__EVICTION_TARGET_PERCENT` · `RSP_PROXY__CACHE__MAX_TEXT_BYTES` · `RSP_PROXY__CACHE__LAST_ACCESS_UPDATE_INTERVAL_MS` · `RSP_PROXY__CACHE__STALE_WHILE_REVALIDATE` · `RSP_PROXY__CACHE__SWR_MAX_CONCURRENCY` · `RSP_PROXY__CACHE__SWR_QUEUE_CAPACITY` · `RSP_PROXY__RUSTUP__CLIENT_DIST_SERVER` |
+| `proxy`（上游代理与缓存） | `RSP_PROXY__CONCURRENCY__MAX` · `RSP_PROXY__CONCURRENCY__CARGO` · `RSP_PROXY__CONCURRENCY__RUSTUP` · `RSP_PROXY__CARGO__UPSTREAM_INDEX` · `RSP_PROXY__CARGO__UPSTREAM_CRATES` · `RSP_PROXY__RUSTUP__DIST_SERVER` · `RSP_PROXY__RUSTUP__UPDATE_ROOT` · `RSP_PROXY__CACHE__CARGO_INDEX_TTL_MS` · `RSP_PROXY__CACHE__CARGO_INDEX_STALE_TTL_MS` · `RSP_PROXY__CACHE__RUSTUP_MANIFEST_TTL_MS` · `RSP_PROXY__CACHE__RUSTUP_MANIFEST_STALE_TTL_MS` · `RSP_PROXY__CACHE__RUSTUP_UPDATE_TTL_MS` · `RSP_PROXY__CACHE__RUSTUP_UPDATE_STALE_TTL_MS` · `RSP_PROXY__CACHE__GENERIC_TTL_MS` · `RSP_PROXY__CACHE__GENERIC_STALE_TTL_MS` · `RSP_PROXY__CACHE__CLEANUP_DELAY_MS` · `RSP_PROXY__CACHE__ORPHAN_RETENTION_MS` · `RSP_PROXY__CACHE__TMP_RETENTION_MS` · `RSP_PROXY__CACHE__MAX_TOTAL_BYTES` · `RSP_PROXY__CACHE__EVICTION_TARGET_PERCENT` · `RSP_PROXY__CACHE__MAX_TEXT_BYTES` · `RSP_PROXY__CACHE__LAST_ACCESS_UPDATE_INTERVAL_MS` · `RSP_PROXY__CACHE__STALE_WHILE_REVALIDATE` · `RSP_PROXY__CACHE__SWR_MAX_CONCURRENCY` · `RSP_PROXY__CACHE__SWR_QUEUE_CAPACITY` · `RSP_PROXY__HEALTH__ENABLED` · `RSP_PROXY__HEALTH__FAILURE_THRESHOLD` · `RSP_PROXY__HEALTH__COOLDOWN_MS` · `RSP_PROXY__HEALTH__PROBE_INTERVAL_MS` · `RSP_PROXY__HEALTH__EWMA_ALPHA` · `RSP_PROXY__RUSTUP__CLIENT_DIST_SERVER` |
 | `chunk_upload`（分片上传） | `RSP_CHUNK_UPLOAD__SESSION_TTL_MS` · `RSP_CHUNK_UPLOAD__CLEANUP_DELAY_MS` · `RSP_CHUNK_UPLOAD__DEFAULT_CHUNK_SIZE` · `RSP_CHUNK_UPLOAD__REQUEST_TIMEOUT_MS` |
 | `export_retention`（导出保留） | `RSP_EXPORT_RETENTION__TTL_MS` · `RSP_EXPORT_RETENTION__CLEANUP_DELAY_MS` · `RSP_EXPORT_RETENTION__MAX_TOTAL_BYTES` |
 | `export_capacity`（导出容量） | `RSP_EXPORT_CAPACITY__MIN_FREE_BYTES` · `RSP_EXPORT_CAPACITY__SAFETY_FACTOR` · `RSP_EXPORT_CAPACITY__MAX_CONCURRENT_JOBS` |
@@ -257,6 +257,13 @@ stale_while_revalidate = true
 swr_max_concurrency = 64
 swr_queue_capacity = 512
 
+[proxy.health]
+enabled = true
+failure_threshold = 3
+cooldown_ms = 30000
+probe_interval_ms = 30000
+ewma_alpha = 0.3
+
 [export_retention]
 ttl_ms = 604800000
 cleanup_delay_ms = 3600000
@@ -321,6 +328,7 @@ retry_backoff_ms = 30000
 | `[proxy.cargo]` | `CargoUpstreamConfig` | 已实现 |
 | `[proxy.rustup]` | `RustupUpstreamConfig` | 已实现，`dist_server` 为上游回源根、`client_dist_server` 为客户端重写前缀 |
 | `[proxy.cache]` | `ProxyCacheConfig` | 已实现，`cleanup_delay_ms` 必须大于 0，18 个键全部就位；该段与 `[proxy.concurrency]` 的进程级运行期对象首次初始化后不随配置变化 |
+| `[proxy.health]` | `ProxyHealthConfig` | 已实现，`failure_threshold`、`cooldown_ms`、`probe_interval_ms` 必须大于 0，`ewma_alpha` 必须在 `(0.0, 1.0]` 范围内；进程内共享一份健康注册表，运行期重排端点顺序并熔断连续失败端点 |
 | `[proxy.presets]` | `ProxyPresetConfig` | 已实现，`external_path` 指向外部 TOML 预设文件；文件不存在时回退 `crates/rsp-platform/src/proxy/preset.rs` 的 13 条内置预设 |
 | `[chunk_upload]` | `ChunkUploadConfig` | 已实现，`session_ttl_ms` 与 `cleanup_delay_ms` 必须大于 0；`default_chunk_size` 必须在 1048576–536870912 之间（cargo 分片会话与 rustup 卷内分片共用）；`request_timeout_ms` 为 0 表示不限制，同时覆盖 `/api/chunk-uploads/**`、`/api/rustup-repositories/**`、`/api/cargo-repositories/**` 与 `/api/repositories/**`（`/api/local-scans/**` 不加该超时） |
 | `[webhook]` | `WebhookConfig` | 已实现，`dispatch_delay_ms`、`timeout_ms`、`max_attempts` 必须大于 0；`enabled = false` 时管理端接口仍可用，但后台投递循环不启动 |
@@ -356,6 +364,7 @@ retry_backoff_ms = 30000
 - `deployment.probe_cache_ttl_ms` 为网络环境探测结果的进程级缓存时长（默认 300000，`0` 表示每次都重新判定）；过期后接口先返回上一轮结果、后台异步刷新（stale-while-revalidate），刷新登记由 RAII 守卫在任务结束/取消/panic 时注销，不会让键永久卡在刷新中；服务启动时立即预热一次并每 `probe_cache_ttl_ms / 2`（最小 10000 毫秒）刷新一次。`deployment.probe_timeout_ms` 为单次探测请求超时（默认 2000，`0` 回退 5000），多目标并发探测，总耗时取决于最慢的目标。auto 模式额外把 `rustup_release_sync.official_releases_url` 作为探测目标。
 - `proxy.cache.stale_while_revalidate = true` 时，命中过期缓存由 `ProxyRevalidationQueue` 有界执行器异步刷新：并发上限取 `swr_max_concurrency`（钳制在 `1..=1024`），排队容量取 `swr_queue_capacity`；准入总量用尽后直接保留旧内容返回，不阻塞请求。
 - `proxy.cache.eviction_target_percent` 取值必须在 `1..=100`，`swr_max_concurrency` 与 `swr_queue_capacity` 必须大于 0，否则启动即失败。
+- `[proxy.health]` 控制代理端点运行时健康排序与熔断：`enabled = false` 时完全沿用原始优先级顺序且不熔断任何端点；`failure_threshold` 为连续失败达到多少次后打开熔断（默认 3），`cooldown_ms` 为熔断打开后的冷却时长（默认 30000），`probe_interval_ms` 为冷却到期后半开探测的最小间隔（默认 30000），`ewma_alpha` 为延迟 EWMA 的平滑系数（默认 0.3，必须在 `(0.0, 1.0]`）。熔断状态在进程内共享，多实例部署每个实例独立计数，重启后清空；Open 端点被跳过，冷却到期后仅允许一次真实请求探测（成功恢复 Closed，失败重新 Open 并把冷却时间翻倍，最长不超过基础冷却的 8 倍）。排序带迟滞：延迟分数相差不超过 500 毫秒时保持原始优先级顺序；连续失败的惩罚（每次失败 +10000 毫秒）高于延迟差异。只有真正的上游错误才计入连续失败：404（`ArtifactFileNotFound`）与「代理上游未配置」（`CargoRepositoryZipMissingEntry`）不计入，避免正常的文件缺失或可选 sidecar 缺失触发熔断。
 - `cargo.merge.proxy_index_max_bytes` 为 0 时回退 `8388608`（8 MiB）；`cargo.import.batch_size` 必须大于 0。
 - `cargo.governance.release_age_enabled = true` 时只丢弃上游代理索引中 `pubtime` 距当前不足 `release_age_min_minutes` 的版本行，本地发布与已缓存的代理制品不受影响；上游行缺少 `pubtime` 或 `pubtime` 无法按 RFC 3339 解析时一律放行（记 `warn` 日志）。`release_age_exempt_crates` 中的名称按小写归一化后匹配，空项忽略。该开关默认关闭，关闭时索引输出与关闭前完全一致。索引缓存键为 `{registry}:{治理指纹}:{index_path}`，治理指纹是 `ReleaseAgeFilter`（启用开关、最小年龄、豁免列表）的稳定短摘要（SHA-256 前 16 个十六进制字符），因此修改这三项配置后旧缓存自然不再命中；许可证过滤只在发布入口生效，不参与索引输出，故不进入指纹。环境变量 `RSP_CARGO__GOVERNANCE__RELEASE_AGE_ENABLED` / `RSP_CARGO__GOVERNANCE__RELEASE_AGE_MIN_MINUTES` / `RSP_CARGO__GOVERNANCE__RELEASE_AGE_EXEMPT_CRATES`（逗号分隔）可覆盖。
 - `cargo.governance.license_filter_enabled = true` 时，发布请求在写入存储前按 `Cargo.toml` 的 `package.license` 做 SPDX 表达式判定：`OR` 分支任一命中允许清单即通过，`AND` 分支每一段都必须命中，`WITH` 例外只缩小匹配范围（允许清单中不带例外的条目对任意例外放行，带例外的条目必须精确匹配），标识符按 ASCII 不区分大小写比较，`+`（or-later）后缀按基础标识符匹配。`license_allowed` 每项可写成 `Apache-2.0` 或 `Apache-2.0 WITH LLVM-exception`；`license_exempt_crates` 中的名称按小写归一化后整 crate 豁免。`package.license` 缺失或表达式无法解析时按 `license_unknown_policy` 处理（`allow` 放行、`deny` 拒绝）。被拒绝的发布返回 HTTP 422 与错误码 `42201`，不落盘、不入库。该开关默认关闭，关闭时发布行为与关闭前完全一致。环境变量 `RSP_CARGO__GOVERNANCE__LICENSE_FILTER_ENABLED` / `RSP_CARGO__GOVERNANCE__LICENSE_ALLOWED` / `RSP_CARGO__GOVERNANCE__LICENSE_UNKNOWN_POLICY` / `RSP_CARGO__GOVERNANCE__LICENSE_EXEMPT_CRATES` 可覆盖。
