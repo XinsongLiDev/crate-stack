@@ -279,9 +279,9 @@ Cargo 客户端看到的 `{version}` 只是协议侧占位名）。
 
 三个端点均为管理端接口：提升通道指针是写操作，受 `AdminAuthLayer` 的 `OPERATOR` 级别约束（`/api/rustup/channels/**` 不在超级用户前缀内，也不是匿名路径）。
 
-`PromoteRustupChannelRequest`：
+`PromoteRustupChannelRequest`：`{channel, description?, scopeKind?}`。`scopeKind` 取 `0`（FULL，缺省）或 `1`（SELECTED，仅同步任务选中的范围）；其它值返回 `40008`（400，「仅支持按完整快照或同步范围提升 channel」）。
 
-`RustupChannelPointerResponse`：`id, channel, version, snapshotId, status, manifestPath, description, createdAt, updatedAt`，时间一律 RFC 3339 UTC。
+`RustupChannelPointerResponse`：`id, channel, version, snapshotId, status, scopeKind, scopeFileCount, manifestPath, description, createdAt, updatedAt`，时间一律 RFC 3339 UTC。`scopeKind` 为 `0` 时 `scopeFileCount` 为快照全部 `available = true` 包文件数，为 `1` 时为被选中包文件数。
 
 列表与分页均按 `channel` 升序；分页默认 `page = 1`、`size = 20`，响应为统一 `{items, page, size, total, hasNext}`。
 
@@ -291,8 +291,8 @@ Cargo 客户端看到的 `{version}` 只是协议侧占位名）。
 提升流程（单事务）：
 
 1. 按 `snapshotId` 加排他锁读取 `rustup_snapshot`，不存在返回 `404` + `40402`。
-2. 校验快照可提升：`status` 必须为 `3`（SUCCESS），否则 `400` + `40008`（消息「rustup 快照未就绪，无法提升 channel」）；`manifest_path` 为空、路径不合法或文件不存在分别返回 `400` + `40004`；`available = true` 的包文件为空，或任一文件 `status != 3`、缺 `storage_path` / `sha256`、文件缺失、大小或摘要不一致，返回 `409` + `40901`（消息以「rustup 快照不完整：」开头）。
-3. 按 `channel` upsert `rustup_channel_pointer`：`version`、`snapshot_id`、`status = 4`（PROMOTED）、`manifest_path` 取快照值，`created_at` 仅首次写入。
+2. 校验快照可提升：`status` 必须为 `3`（SUCCESS），否则 `400` + `40008`（消息「rustup 快照未就绪，无法提升 channel」）；`manifest_path` 为空、路径不合法或文件不存在分别返回 `400` + `40004`；该快照存在状态为 `1`（PENDING）、`2`（RUNNING）、`4`（STOPPING）或 `10`（CANCELING）的活动同步任务时返回 `409` + `40901`（消息含任务 ID 与状态）；范围内包文件为空，或任一文件 `status != 3`、缺 `storage_path` / `sha256`、文件缺失、大小或摘要不一致，返回 `409` + `40901`。完整范围检查全部 `available = true` 包文件；`scopeKind = 1` 只检查 `rustup_package_file.selected = true` 的文件，并先用 `missing_closure_packages` 校验最小安装闭包（每个 host 需要 `rust`、`rustc`、`cargo`、`rust-std`；每个非 `*` target 除 `rust-src`、`rust-docs` 外需要 `rust-std`），缺项返回 `409` + `40901`，消息列出形如 `rustc@<triple>` 的缺项。不完整消息以「rustup 快照不完整：」开头并给出范围内总数、已完成数、未完成数、失败数与前几个示例文件。
+3. 按 `channel` upsert `rustup_channel_pointer`：`version`、`snapshot_id`、`status = 4`（PROMOTED）、`scope_kind`、`scope_file_count`、`created_at` 仅首次写入。`scopeKind = 0` 时 `manifest_path` 取快照值；`scopeKind = 1` 时用 `build_scoped_manifest` 从快照原始 manifest 生成仅声明选中 target/component 的派生清单（同时裁剪 `components`/`extensions` 引用与 `profiles`），写到 `rustup/channel-scopes/{snapshotId}-{sha256前16位}.toml` 并在同目录写同名 `.sha256`（`{sha256}  {fileName}\n`），`manifest_path` 指向该派生文件；文件已存在时复用。派生清单写入后不再随快照原始 manifest 变化，指针提升即冻结范围；提升后的 dist 请求按指针的 `manifest_path` 生成客户端清单。
 4. 把同 `channel` 的其他快照 `promoted_channel` 清空并回退 `release_status = 3`（READY）。
 5. 当前快照写 `promoted_channel = channel`、`release_status = 4`（PROMOTED）。
 
@@ -306,7 +306,7 @@ Cargo 客户端看到的 `{version}` 只是协议侧占位名）。
 
 错误码：
 
-- `40008`（400）：channel 为空或不在白名单，或 channel 超过 64 字符、description 超过 512 字符
+- `40008`（400）：channel 为空或不在白名单，channel 超过 64 字符、description 超过 512 字符，或 `scopeKind` 不是 `0` / `1`
 - `40402`（404）：快照不存在
 - `40004`（400）：快照 manifest 为空、路径不合法或文件不存在
 - `40901`（409）：快照包文件不完整
@@ -446,7 +446,7 @@ Cargo 客户端看到的 `{version}` 只是协议侧占位名）。
 - **编排阶段**：`METADATA(1) → PLANNING(2) → [UPDATE_ROOT(6)] → DOWNLOADING(3) → COMPLETED(5)`。METADATA 阶段按任务代理快照拉取 `channel-rust-*.toml`，写入快照、包文件与目标矩阵，并立即回填任务的快照、版本与总文件数统计；`mode = 1` 时该阶段（含 `includeRustup = true` 的 update-root 预缓存）结束后置 `SUCCESS(6)`。完整模式下 `includeRustup = true` 时进入 `UPDATE_ROOT(6)`：先入队并启动 dist 文件下载，同时并发执行 update-root 预缓存，预缓存完成后转回 `DOWNLOADING(3)`；只要处于 `UPDATE_ROOT(6)`，即使 dist 文件已全部完成也不会提前置任务终态，等待预缓存结束后再统一结算为 `SUCCESS(6)` 或 `PARTIAL_FAILED(7)`。`includeRustup = false` 时不进入 `UPDATE_ROOT(6)`。
 - **快照合并语义**（`crates/rsp-rustup/src/snapshot_sync.rs`）：包文件按 `upstream_url`、目标矩阵按 `(host_triple, target_triple, component_name)` 各建一次哈希索引做 O(n + m) 合并——manifest 内重复条目按**首次出现**保留（`Vec` + `HashSet` 保序去重，写入顺序与 manifest 顺序一致），未出现在本次 manifest 中且原本 `available = true` 的既有行标记为下线（`available = false`），已下线行不重复下线；矩阵条目内容（`available` 与 `component_kind`）未变时不产生 UPDATE。新增行按 `SNAPSHOT_ROW_CHUNK`（`500`）分块 `insert_many`，下线行同样合并成一条 `UPDATE`。快照行本身并发插入撞唯一索引时，冲突判定走 `rsp_infra::db::error::is_unique_violation`（判 SQLSTATE `23505`），命中后按 `version_key` 回查既有快照行并改写，不再比对错误文案里的 `duplicate key`。
 - **update-root 预缓存**（`includeRustup = true` 时执行，位于 METADATA 阶段写库之后）：先解析 `update` 端点（取 `rustup` 仓库的 `RUSTUP_UPDATE` 有效端点，若任务已选定 dist 代理快照则按 `proxyRepositoryId` 交集过滤并保持端点原序，交集为空返回 `40004`，400），再拉取 `release-stable.toml` 并解析 `version`（缺失或非法字符集返回 `50201`，502）。随后落盘 `rustup/update-cache/release-stable.toml`，并按平台集合预缓存四个文件。平台集合由 `crates/rsp-rustup/src/platform.rs` 的 `merge_rustup_init_triples` 计算：`hostTriples` 非空时先做去空白、小写与去重保序，再按白名单过滤，非法 `hostTriples` 返回 `40003`（400）；`hostTriples` 为空表示不限目标平台，此时取内置白名单 `RUSTUP_INIT_TRIPLES`（41 个平台，与 `platforms[].rustupInit` 同源）与本次 dist manifest 中出现的平台的交集。**只对官方提供 `rustup-init` 的平台发请求**，不具备该文件的平台被直接跳过，不发起必然 404 的跨代理请求；显式选中的平台若不在白名单同样跳过。不同平台之间按有界并发（最多 8 个平台同时执行）处理，每个平台内部仍依次缓存 4 个文件。预缓存的文件为：`archive/{version}/{triple}/rustup-init`（Windows triple 为 `rustup-init.exe`）与其 `.sha256`、`dist/{triple}/rustup-init` 与其 `.sha256`。这些文件同时写代理缓存元数据并登记 artifact（`kind = 2`、`source = 3`），否则会被孤儿回收；上游拉取失败包成 `50005`（500），单文件登记失败只记告警、不中断同步。单个平台返回 `40402`（上游未提供该平台的 `rustup-init`）时**跳过该平台并记告警**，不中断整个同步；其余上游错误仍然失败。
-- **文件筛选**：`mode = 3`（FULL）选取快照内全部 `available = true` 的包文件；`mode = 2`（SELECTED）按 `hostTriples`、`targetTriples`、`components` 过滤（`hostTriples` 与 `targetTriples` 取并集，命中任一即保留；`components` 同时匹配 `-preview` 后缀），三者全空返回 `40006`（400），过滤后为空返回 `40006`（400）。Web 端的「目标平台」选择器只有一份选择，提交时同时写入 `hostTriples` 与 `targetTriples`，因此两个字段内容一致。
+- **文件筛选**：`mode = 3`（FULL）选取快照内全部 `available = true` 的包文件；`mode = 2`（SELECTED）按 `hostTriples`、`targetTriples`、`components` 过滤（`hostTriples` 与 `targetTriples` 取并集，命中任一即保留；`components` 同时匹配 `-preview` 后缀），三者全空返回 `40006`（400），过滤后为空返回 `40006`（400）。选择模式还会自动补齐最小安装闭包：每个 host 补齐 `rust`、`rustc`、`cargo`、`rust-std`，每个 target 补齐 `rust-std`；`target = "*"` 的通配包只在显式选择组件时纳入。任务规划会把命中的 `rustup_package_file.selected` 标记为 `true`（同一快照重新规划前先清空旧标记），该标记冻结为快照的同步范围并供通道指针 `scopeKind = 1` 提升使用。Web 端的「目标平台」选择器只有一份选择，提交时同时写入 `hostTriples` 与 `targetTriples`，因此两个字段内容一致。
 - **下载**：每个文件任务按代理优先级遍历上游，落盘 `rustup/dist-cache/{cachePath}`，临时文件 `tmp/rustup-download/{taskId}/{fileTaskId}.part`；支持 `Range` 续传（校验 `Content-Range`，无效返回 `50201`，502）、按 `expectedSizeBytes` 与 `expectedSha256` 校验（`50201`、`50201`，502），校验通过后原子重命名并回写包文件状态。本地缓存已存在且大小与摘要一致时直接置 `SKIPPED(7)`。并发上限取 `[rustup_download] max_concurrent_downloads`（默认 12，非正值回退 4）。
 - **控制动作**（全部条件更新，冲突返回 409）：`pause`（`1,2,3,4 → 3`，失败 `40901`）、`resume`（`3,5 → 1` 并换发 `runToken`，SUCCESS 返回 `40901`、其他状态返回 `40901`）、`stop`（`1,2,3,4 → 4`）、`cancel`（`1,2,3,4 → 10`）、`retry-failed`（`7,8 → 1`，其他状态 `40901`）。`resume`、`retry-failed` 需通过在线 rustup 校验。
 - **删除** `DELETE /api/rustup/sync-tasks/{taskId}?force=false`：非 `force` 时仅允许删除 `5,6,7,8,9` 状态，否则 `40901`（409）；事务内依次删除文件任务、代理快照、任务行与关联 `job`。

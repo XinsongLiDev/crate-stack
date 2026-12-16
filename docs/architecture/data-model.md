@@ -29,8 +29,8 @@
 | `proxy_repository` | 代理仓库表 | 24 |
 | `repository` | 仓库配置表 | 8 |
 | `repository_proxy_binding` | 本地仓库代理绑定表 | 8 |
-| `rustup_channel_pointer` | rustup 内网 channel 指针表 | 9 |
-| `rustup_package_file` | rustup 快照包文件表 | 17 |
+| `rustup_channel_pointer` | rustup 内网 channel 指针表 | 11 |
+| `rustup_package_file` | rustup 快照包文件表 | 18 |
 | `rustup_release_version` | rustup 官方发布版本目录表 | 10 |
 | `rustup_snapshot` | rustup 工具链版本快照表 | 19 |
 | `rustup_sync_task` | rustup 同步任务表 | 25 |
@@ -273,13 +273,15 @@ Cargo registry crate 版本表。
 
 rustup 内网 channel 指针表。
 
-列（9）：`id`、`channel`、`version`、`snapshot_id`、`status`、`manifest_path`、`description`、`created_at`、`updated_at`。
+列（11）：`id`、`channel`、`version`、`snapshot_id`、`status`、`scope_kind`、`scope_file_count`、`manifest_path`、`description`、`created_at`、`updated_at`。
 
 - `channel`：内网 channel 名称
 - `version`：指向的精确 Rust 版本
 - `snapshot_id`：指向的 rustup 快照 ID
 - `status`：指针状态 code
-- `manifest_path`：指向版本 manifest 存储相对路径
+- `scope_kind`：提升范围 code，`0` 完整快照、`1` 仅同步选中范围
+- `scope_file_count`：参与提升校验的包文件数量
+- `manifest_path`：指向版本 manifest 存储相对路径；局部提升时指向冻结的派生 manifest
 - `description`：指针操作说明
 
 索引（2）：`uk_rustup_channel_pointer_channel`（UNIQUE ``channel``）、`idx_rustup_channel_pointer_version`（INDEX ``version``）。
@@ -288,7 +290,7 @@ rustup 内网 channel 指针表。
 
 rustup 快照包文件表。
 
-列（17）：`id`、`snapshot_id`、`package_name`、`component_kind`、`host_triple`、`target_triple`、`file_name`、`upstream_url`、`storage_path`、`sha256`、`size_bytes`、`available`、`status`、`retry_count`、`error_message`、`created_at`、`updated_at`。
+列（18）：`id`、`snapshot_id`、`package_name`、`component_kind`、`host_triple`、`target_triple`、`file_name`、`upstream_url`、`storage_path`、`sha256`、`size_bytes`、`available`、`selected`、`status`、`retry_count`、`error_message`、`created_at`、`updated_at`。
 
 - `snapshot_id`：所属快照 ID
 - `package_name`：package 名称
@@ -301,6 +303,7 @@ rustup 快照包文件表。
 - `sha256`：文件 SHA-256
 - `size_bytes`：文件大小
 - `available`：是否可用
+- `selected`：是否被同步任务选中，用于局部提升时确定范围与最小安装闭包
 - `status`：文件状态 code
 - `retry_count`：重试次数
 - `error_message`：失败原因
