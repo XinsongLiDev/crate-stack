@@ -1,0 +1,490 @@
+//! 代理端点运行时健康状态、熔断与排序。
+//!
+//! 进程内共享的轻量状态：按 `endpoint_key` 记录 EWMA 延迟、连续失败次数与
+//! 熔断状态。排序带迟滞：Open / HalfOpen 端点排在最后；Closed 端点按
+//! 「连续失败惩罚 + EWMA 延迟」排序，差异在阈值内保持原绑定顺序。
+//! 状态只保存在内存中，重启后回到初始 Closed。
+
+use std::collections::HashMap;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+use rsp_config::ProxyHealthConfig;
+
+use super::concurrency::endpoint_key;
+use super::endpoint::EffectiveProxyEndpoint;
+
+/// 连续失败一次折算的排序惩罚（毫秒），远大于常见延迟差异。
+const FAILURE_PENALTY_MS: f64 = 10_000.0;
+/// 延迟差异小于该阈值时保持原 priority 顺序，避免频繁抖动。
+const SCORE_HYSTERESIS_MS: f64 = 500.0;
+/// HalfOpen 探测失败后的最大冷却倍数（相对 `cooldown_ms`）。
+const MAX_COOLDOWN_MULTIPLIER: u32 = 8;
+
+/// 熔断状态。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CircuitState {
+    /// 正常可用。
+    Closed,
+    /// 已熔断，冷却期内跳过。
+    Open,
+    /// 冷却到期，允许一次真实请求探测。
+    HalfOpen,
+}
+
+/// 单个端点的健康快照（只读展示与测试用）。
+#[derive(Debug, Clone, PartialEq)]
+pub struct EndpointHealthView {
+    /// EWMA 延迟（毫秒），尚未成功过时为 None。
+    pub ewma_latency_ms: Option<f64>,
+    /// 连续失败次数。
+    pub consecutive_failures: u32,
+    /// 最近一次失败的错误码（展示用）。
+    pub last_failure_category: Option<u16>,
+    /// 当前熔断状态。
+    pub state: CircuitState,
+}
+
+#[derive(Debug, Clone)]
+struct EndpointHealth {
+    ewma_latency_ms: Option<f64>,
+    consecutive_failures: u32,
+    last_success_at: Option<Instant>,
+    last_failure_at: Option<Instant>,
+    last_failure_category: Option<u16>,
+    state: CircuitState,
+    open_until: Option<Instant>,
+    current_cooldown_ms: u64,
+    probe_in_flight: bool,
+    last_probe_at: Option<Instant>,
+}
+
+impl EndpointHealth {
+    fn closed() -> Self {
+        Self {
+            ewma_latency_ms: None,
+            consecutive_failures: 0,
+            last_success_at: None,
+            last_failure_at: None,
+            last_failure_category: None,
+            state: CircuitState::Closed,
+            open_until: None,
+            current_cooldown_ms: 0,
+            probe_in_flight: false,
+            last_probe_at: None,
+        }
+    }
+}
+
+/// 代理端点健康注册表，进程内共享。
+#[derive(Debug)]
+pub struct ProxyHealthRegistry {
+    config: ProxyHealthConfig,
+    entries: Mutex<HashMap<String, EndpointHealth>>,
+}
+
+impl ProxyHealthRegistry {
+    /// 按配置构造空注册表（不占进程级单例，便于测试独立构造）。
+    pub fn from_config(config: &ProxyHealthConfig) -> Self {
+        Self {
+            config: config.clone(),
+            entries: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// 是否启用健康排序与熔断。
+    pub fn enabled(&self) -> bool {
+        self.config.enabled
+    }
+
+    /// 按健康状态重排候选端点；禁用时保持原顺序。
+    ///
+    /// 使用稳定排序：Open / HalfOpen 端点排到 Closed 端点之后，Closed 端点内
+    /// 按分数排序，分数差异在迟滞阈值内保持原 priority 顺序。
+    pub fn sort_endpoints(&self, endpoints: &mut [EffectiveProxyEndpoint]) {
+        if !self.config.enabled {
+            return;
+        }
+        let now = Instant::now();
+        let keys = endpoints.iter().map(endpoint_key).collect::<Vec<_>>();
+        let scores = {
+            let entries = self
+                .entries
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            keys.iter()
+                .map(|key| score_of(entries.get(key), now))
+                .collect::<Vec<_>>()
+        };
+        let mut order = (0..endpoints.len()).collect::<Vec<_>>();
+        // 先按「是否不健康、分数、原序号」做严格全序排序，保证比较关系可传递；
+        // 迟滞在排序后按分数聚类处理：相邻分数差不超过阈值视为同一簇，簇内恢复原优先级顺序。
+        order.sort_by(|left, right| {
+            let (left_unhealthy, left_score) = scores[*left];
+            let (right_unhealthy, right_score) = scores[*right];
+            left_unhealthy
+                .cmp(&right_unhealthy)
+                .then_with(|| left_score.total_cmp(&right_score))
+                .then_with(|| left.cmp(right))
+        });
+        let mut clustered: Vec<usize> = Vec::with_capacity(order.len());
+        let mut start = 0;
+        while start < order.len() {
+            let mut end = start + 1;
+            let (base_unhealthy, mut previous_score) = scores[order[start]];
+            while end < order.len() {
+                let (unhealthy, score) = scores[order[end]];
+                if unhealthy != base_unhealthy || base_unhealthy {
+                    break;
+                }
+                if (score - previous_score).abs() > SCORE_HYSTERESIS_MS {
+                    break;
+                }
+                previous_score = score;
+                end += 1;
+            }
+            let mut cluster = order[start..end].to_vec();
+            cluster.sort_unstable();
+            clustered.extend(cluster);
+            start = end;
+        }
+        let mut reordered = Vec::with_capacity(endpoints.len());
+        for index in clustered {
+            reordered.push(endpoints[index].clone());
+        }
+        for (slot, endpoint) in endpoints.iter_mut().zip(reordered) {
+            *slot = endpoint;
+        }
+    }
+
+    /// 判断该端点本次是否允许发起真实请求。
+    ///
+    /// - Closed：允许；
+    /// - Open：冷却未到期跳过，到期后转 HalfOpen 并放行一次探测；
+    /// - HalfOpen：探测进行中或距离上次探测不足 `probe_interval_ms` 时跳过。
+    pub fn admit(&self, key: &str) -> bool {
+        if !self.config.enabled {
+            return true;
+        }
+        let now = Instant::now();
+        let mut entries = self
+            .entries
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let health = entries
+            .entry(key.to_owned())
+            .or_insert_with(EndpointHealth::closed);
+        match health.state {
+            CircuitState::Closed => true,
+            CircuitState::Open => {
+                let ready = health.open_until.is_none_or(|until| now >= until);
+                if !ready {
+                    return false;
+                }
+                health.state = CircuitState::HalfOpen;
+                health.probe_in_flight = true;
+                health.last_probe_at = Some(now);
+                true
+            }
+            CircuitState::HalfOpen => {
+                if health.probe_in_flight {
+                    return false;
+                }
+                let interval_ok = health.last_probe_at.is_none_or(|at| {
+                    now.duration_since(at) >= Duration::from_millis(self.config.probe_interval_ms)
+                });
+                if !interval_ok {
+                    return false;
+                }
+                health.probe_in_flight = true;
+                health.last_probe_at = Some(now);
+                true
+            }
+        }
+    }
+
+    /// 记录一次端点失败，但跳过不代表端点故障的错误。
+    ///
+    /// 上游返回 404（`ArtifactFileNotFound`）说明端点本身可达，只是该路径不存在；
+    /// 「代理上游未配置」属于配置缺失。把它们计入熔断会让一次正常的「文件不存在」
+    /// 或可选 sidecar 缺失拖垮整个端点，因此只有真正的上游错误才累计连续失败。
+    pub fn record_failure_for_error(&self, key: &str, code: rsp_common::ErrorCode) {
+        if matches!(
+            code,
+            rsp_common::ErrorCode::ArtifactFileNotFound
+                | rsp_common::ErrorCode::CargoRepositoryZipMissingEntry
+        ) {
+            return;
+        }
+        self.record_failure(key, code.as_code());
+    }
+
+    /// 记录一次成功：更新 EWMA 延迟，清零连续失败并恢复 Closed。
+    pub fn record_success(&self, key: &str, latency: Duration) {
+        if !self.config.enabled {
+            return;
+        }
+        let latency_ms = latency.as_secs_f64() * 1000.0;
+        let mut entries = self
+            .entries
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let health = entries
+            .entry(key.to_owned())
+            .or_insert_with(EndpointHealth::closed);
+        let alpha = self.config.ewma_alpha.clamp(0.0, 1.0);
+        health.ewma_latency_ms = Some(match health.ewma_latency_ms {
+            Some(previous) => previous + alpha * (latency_ms - previous),
+            None => latency_ms,
+        });
+        health.consecutive_failures = 0;
+        health.last_success_at = Some(Instant::now());
+        health.state = CircuitState::Closed;
+        health.open_until = None;
+        health.current_cooldown_ms = 0;
+        health.probe_in_flight = false;
+    }
+
+    /// 记录一次失败：累加连续失败，达到阈值或 HalfOpen 探测失败时熔断。
+    pub fn record_failure(&self, key: &str, category: u16) {
+        if !self.config.enabled {
+            return;
+        }
+        let now = Instant::now();
+        let mut entries = self
+            .entries
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let health = entries
+            .entry(key.to_owned())
+            .or_insert_with(EndpointHealth::closed);
+        health.consecutive_failures = health.consecutive_failures.saturating_add(1);
+        health.last_failure_at = Some(now);
+        health.last_failure_category = Some(category);
+        health.probe_in_flight = false;
+        match health.state {
+            CircuitState::HalfOpen => {
+                // 探测失败：重新 Open，并延长冷却（封顶 MAX_COOLDOWN_MULTIPLIER 倍）。
+                let base = self.config.cooldown_ms.max(1);
+                let next = health
+                    .current_cooldown_ms
+                    .saturating_mul(2)
+                    .min(base.saturating_mul(MAX_COOLDOWN_MULTIPLIER as u64))
+                    .max(base);
+                health.current_cooldown_ms = next;
+                health.state = CircuitState::Open;
+                health.open_until = Some(now + Duration::from_millis(next));
+            }
+            CircuitState::Closed => {
+                if health.consecutive_failures >= self.config.failure_threshold {
+                    let cooldown = self.config.cooldown_ms.max(1);
+                    health.current_cooldown_ms = cooldown;
+                    health.state = CircuitState::Open;
+                    health.open_until = Some(now + Duration::from_millis(cooldown));
+                }
+            }
+            CircuitState::Open => {
+                // Open 期间只记录失败，不重置冷却。
+            }
+        }
+    }
+
+    /// 读取某端点的熔断状态；未知端点视为 Closed。
+    pub fn state(&self, key: &str) -> CircuitState {
+        let now = Instant::now();
+        let entries = self
+            .entries
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let Some(health) = entries.get(key) else {
+            return CircuitState::Closed;
+        };
+        if health.state == CircuitState::Open && health.open_until.is_some_and(|until| now >= until)
+        {
+            // 仅展示用：冷却已到期视为 HalfOpen，不改变内部探测占用。
+            CircuitState::HalfOpen
+        } else {
+            health.state
+        }
+    }
+
+    /// 读取某端点的健康快照。
+    pub fn view(&self, key: &str) -> Option<EndpointHealthView> {
+        let entries = self
+            .entries
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        entries.get(key).map(|health| EndpointHealthView {
+            ewma_latency_ms: health.ewma_latency_ms,
+            consecutive_failures: health.consecutive_failures,
+            last_failure_category: health.last_failure_category,
+            state: health.state,
+        })
+    }
+}
+
+fn score_of(health: Option<&EndpointHealth>, now: Instant) -> (bool, f64) {
+    let Some(health) = health else {
+        return (false, 0.0);
+    };
+    let unhealthy = match health.state {
+        CircuitState::Closed => false,
+        CircuitState::Open => health.open_until.is_none_or(|until| now < until),
+        CircuitState::HalfOpen => true,
+    };
+    let score = health.consecutive_failures as f64 * FAILURE_PENALTY_MS
+        + health.ewma_latency_ms.unwrap_or(0.0);
+    (unhealthy, score)
+}
+
+#[cfg(test)]
+mod tests {
+    use rsp_config::ProxyHealthConfig;
+
+    use super::*;
+    use crate::proxy::endpoint::EffectiveProxyEndpoint;
+    use crate::proxy::model::ProxyEndpointKind;
+
+    fn endpoint(id: i64, priority: i32, root: &str) -> EffectiveProxyEndpoint {
+        EffectiveProxyEndpoint {
+            proxy_repository_id: Some(id),
+            proxy_code: Some(format!("proxy-{id}")),
+            endpoint_kind: ProxyEndpointKind::CargoCrates.code(),
+            upstream_root: Some(root.to_owned()),
+            binding_priority: Some(priority),
+            ..Default::default()
+        }
+    }
+
+    fn config() -> ProxyHealthConfig {
+        ProxyHealthConfig {
+            failure_threshold: 2,
+            cooldown_ms: 60_000,
+            probe_interval_ms: 1_000,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn failure_threshold_opens_circuit() {
+        let registry = ProxyHealthRegistry::from_config(&config());
+        let key = "id:1";
+        registry.record_failure(key, 50203);
+        assert_eq!(registry.state(key), CircuitState::Closed);
+        registry.record_failure(key, 50203);
+        assert_eq!(registry.state(key), CircuitState::Open);
+        assert!(!registry.admit(key), "冷却期内必须跳过");
+        assert_eq!(
+            registry.view(key).map(|view| view.consecutive_failures),
+            Some(2)
+        );
+    }
+
+    #[test]
+    fn success_closes_circuit_and_updates_ewma() {
+        let registry = ProxyHealthRegistry::from_config(&ProxyHealthConfig::default());
+        let key = "id:1";
+        registry.record_success(key, Duration::from_millis(100));
+        registry.record_success(key, Duration::from_millis(300));
+        let view = registry.view(key).expect("health view");
+        assert_eq!(view.state, CircuitState::Closed);
+        assert_eq!(view.consecutive_failures, 0);
+        assert!(view.ewma_latency_ms.expect("latency") > 100.0);
+    }
+
+    #[test]
+    fn open_transitions_to_half_open_after_cooldown() {
+        let registry = ProxyHealthRegistry::from_config(&ProxyHealthConfig {
+            failure_threshold: 1,
+            cooldown_ms: 1,
+            probe_interval_ms: 1,
+            ..Default::default()
+        });
+        let key = "id:1";
+        registry.record_failure(key, 50203);
+        assert_eq!(registry.state(key), CircuitState::Open);
+        std::thread::sleep(Duration::from_millis(5));
+        assert!(registry.admit(key), "冷却到期后允许一次探测");
+        assert!(!registry.admit(key), "探测进行中不得并发放行");
+    }
+
+    #[test]
+    fn half_open_failure_reopens_with_longer_cooldown() {
+        let registry = ProxyHealthRegistry::from_config(&ProxyHealthConfig {
+            failure_threshold: 1,
+            cooldown_ms: 1,
+            probe_interval_ms: 1,
+            ..Default::default()
+        });
+        let key = "id:1";
+        registry.record_failure(key, 50203);
+        std::thread::sleep(Duration::from_millis(5));
+        assert!(registry.admit(key));
+        registry.record_failure(key, 50203);
+        assert_eq!(registry.state(key), CircuitState::Open);
+        assert!(!registry.admit(key), "探测失败后重新进入冷却");
+    }
+
+    #[test]
+    fn sorting_puts_open_last_and_respects_hysteresis() {
+        let registry = ProxyHealthRegistry::from_config(&ProxyHealthConfig::default());
+        let first = endpoint(1, 1, "https://a.example");
+        let second = endpoint(2, 2, "https://b.example");
+        let key_first = endpoint_key(&first);
+        registry.record_success(&key_first, Duration::from_millis(100));
+        registry.record_success(&endpoint_key(&second), Duration::from_millis(350));
+        let mut endpoints = vec![first.clone(), second.clone()];
+        registry.sort_endpoints(&mut endpoints);
+        assert_eq!(
+            endpoint_key(&endpoints[0]),
+            key_first,
+            "延迟差在迟滞阈值内保持原顺序"
+        );
+
+        registry.record_success(&endpoint_key(&second), Duration::from_millis(2_000));
+        let mut endpoints = vec![first.clone(), second.clone()];
+        registry.sort_endpoints(&mut endpoints);
+        assert_eq!(endpoint_key(&endpoints[0]), key_first, "慢端点排后");
+
+        registry.record_failure(&key_first, 50203);
+        registry.record_failure(&key_first, 50203);
+        registry.record_failure(&key_first, 50203);
+        let mut endpoints = vec![first.clone(), second.clone()];
+        registry.sort_endpoints(&mut endpoints);
+        assert_eq!(
+            endpoint_key(&endpoints[0]),
+            endpoint_key(&second),
+            "Open 端点排到最后"
+        );
+    }
+
+    #[test]
+    fn not_found_and_missing_config_do_not_open_circuit() {
+        let registry = ProxyHealthRegistry::from_config(&ProxyHealthConfig {
+            failure_threshold: 1,
+            ..Default::default()
+        });
+        let key = "id:1";
+        registry.record_failure_for_error(key, rsp_common::ErrorCode::ArtifactFileNotFound);
+        assert_eq!(registry.state(key), CircuitState::Closed);
+        registry
+            .record_failure_for_error(key, rsp_common::ErrorCode::CargoRepositoryZipMissingEntry);
+        assert_eq!(registry.state(key), CircuitState::Closed);
+        registry.record_failure_for_error(key, rsp_common::ErrorCode::ProxyUpstreamError);
+        assert_eq!(registry.state(key), CircuitState::Open);
+    }
+
+    #[test]
+    fn disabled_registry_keeps_order_and_allows_all() {
+        let registry = ProxyHealthRegistry::from_config(&ProxyHealthConfig {
+            enabled: false,
+            ..Default::default()
+        });
+        let first = endpoint(1, 1, "https://a.example");
+        let second = endpoint(2, 2, "https://b.example");
+        let mut endpoints = vec![first, second];
+        registry.sort_endpoints(&mut endpoints);
+        assert_eq!(endpoint_key(&endpoints[0]), "id:1");
+        assert!(registry.admit("id:1"));
+    }
+}

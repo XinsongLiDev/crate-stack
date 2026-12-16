@@ -25,6 +25,7 @@ use sea_orm::{
 
 use super::discovery::{self, UpstreamDiscovery};
 use super::endpoint::{EffectiveProxyEndpoint, endpoint_of, usable_endpoints};
+use super::health::ProxyHealthRegistry;
 use super::model::{
     CreateProxyRepositoryRequest, ProxyEndpointKind, ProxyFields, ProxyProtocolSet,
     ProxyProtocolType, ProxyUpstreamDiscoveryView, ProxyUpstreamPresetView,
@@ -53,6 +54,7 @@ pub struct ProxyService {
     discovery: UpstreamDiscovery,
     prober: UpstreamProber,
     presets: Arc<ProxyPresetRegistry>,
+    health: Arc<ProxyHealthRegistry>,
 }
 
 impl ProxyService {
@@ -70,13 +72,21 @@ impl ProxyService {
         config: Config,
         presets: Arc<ProxyPresetRegistry>,
     ) -> Result<Self, AppError> {
+        let health = Arc::new(ProxyHealthRegistry::from_config(&config.proxy.health));
         Ok(Self {
             db,
             config,
             discovery: UpstreamDiscovery::with_presets(Arc::clone(&presets))?,
             prober: UpstreamProber::new()?,
             presets,
+            health,
         })
+    }
+
+    /// 注入共享的代理健康注册表。
+    pub fn with_health(mut self, health: Arc<ProxyHealthRegistry>) -> Self {
+        self.health = health;
+        self
     }
 
     /// 分页列出代理仓库，按 ID 升序。
@@ -303,7 +313,12 @@ impl ProxyService {
                 )
             })
             .collect::<Vec<_>>();
-        Ok(usable_endpoints(&rows).into_iter().cloned().collect())
+        let mut endpoints = usable_endpoints(&rows)
+            .into_iter()
+            .cloned()
+            .collect::<Vec<_>>();
+        self.health.sort_endpoints(&mut endpoints);
+        Ok(endpoints)
     }
 
     /// 根据基础地址补全缺失的端点。

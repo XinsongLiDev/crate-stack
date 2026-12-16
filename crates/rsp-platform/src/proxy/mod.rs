@@ -16,6 +16,7 @@ pub mod concurrency;
 pub mod discovery;
 pub mod endpoint;
 pub mod fetch;
+pub mod health;
 pub mod model;
 pub mod preset;
 pub mod probe;
@@ -42,6 +43,7 @@ pub use endpoint::{
     to_slash, usable_endpoints,
 };
 pub use fetch::{ProxyFetchResult, ProxyFetcher, sleep_before_retry};
+pub use health::{CircuitState, EndpointHealthView, ProxyHealthRegistry};
 pub use model::{
     CreateBindingRequest, CreateProxyRepositoryRequest, DiscoverProxyUpstreamRequest,
     ProxyDiscoveryConfidence, ProxyDiscoverySource, ProxyEndpointKind, ProxyEndpointTestView,

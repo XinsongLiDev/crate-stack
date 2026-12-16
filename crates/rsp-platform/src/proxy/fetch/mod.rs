@@ -26,11 +26,14 @@ use sea_orm::DatabaseConnection;
 use crate::environment::EnvironmentService;
 
 use super::cache::ProxyCacheMetadataService;
-use super::concurrency::{ActiveCachePathGuard, ActiveCachePaths, ProxyDownloadConcurrencyLimiter};
+use super::concurrency::{
+    ActiveCachePathGuard, ActiveCachePaths, ProxyDownloadConcurrencyLimiter, endpoint_key,
+};
 use super::endpoint::{
     EffectiveProxyEndpoint, ProxyCacheEntryState, ProxyCachePolicy, ProxyCacheRequest,
     source_fingerprint, usable_endpoints,
 };
+use super::health::ProxyHealthRegistry;
 use super::model::ProxyEndpointKind;
 use super::revalidation::{ProxyRevalidationQueue, RevalidationAdmission};
 use super::runtime;
@@ -72,6 +75,7 @@ pub struct ProxyFetcher {
     concurrency: Arc<ProxyDownloadConcurrencyLimiter>,
     active_paths: Arc<ActiveCachePaths>,
     revalidation: Arc<ProxyRevalidationQueue>,
+    health: Arc<ProxyHealthRegistry>,
 }
 
 impl std::fmt::Debug for ProxyFetcher {
@@ -92,6 +96,7 @@ impl ProxyFetcher {
         );
         let concurrency = runtime::limiter(&config);
         let revalidation = runtime::revalidation_queue(&config);
+        let health = Arc::new(ProxyHealthRegistry::from_config(&config.proxy.health));
         Self {
             db,
             config,
@@ -102,7 +107,14 @@ impl ProxyFetcher {
             concurrency,
             active_paths: runtime::active_paths(),
             revalidation,
+            health,
         }
+    }
+
+    /// 注入共享的代理健康注册表。
+    pub fn with_health(mut self, health: Arc<ProxyHealthRegistry>) -> Self {
+        self.health = health;
+        self
     }
 
     /// 缓存元数据服务。
@@ -214,19 +226,41 @@ impl ProxyFetcher {
         };
         let kind = ProxyEndpointKind::from_code(first.endpoint_kind)?;
         support::ensure_capability_allowed(&self.config, kind)?;
+        let mut owned = endpoints
+            .iter()
+            .map(|row| (*row).clone())
+            .collect::<Vec<_>>();
+        self.health.sort_endpoints(&mut owned);
         let mut last_error: Option<AppError> = None;
-        for endpoint in endpoints {
+        let mut attempted = false;
+        for endpoint in &owned {
+            let key = endpoint_key(endpoint);
             let attempts = endpoint.retry_attempts();
             for attempt in 1..=attempts {
+                if !self.health.admit(&key) {
+                    break;
+                }
+                attempted = true;
                 let _permit = self.concurrency.acquire(endpoint).await?;
+                let started = std::time::Instant::now();
                 match self.request_text(endpoint, upstream_path, max_bytes).await {
-                    Ok(text) => return Ok(text),
+                    Ok(text) => {
+                        self.health.record_success(&key, started.elapsed());
+                        return Ok(text);
+                    }
                     Err(error) => {
+                        self.health.record_failure_for_error(&key, error.code());
                         last_error = Some(error);
                         sleep_before_retry(endpoint, attempt, attempts).await;
                     }
                 }
             }
+        }
+        if !attempted && last_error.is_none() {
+            return Err(AppError::with_message(
+                ErrorCode::ProxyUpstreamError,
+                "所有代理端点均处于熔断状态",
+            ));
         }
         Err(last_error.unwrap_or_else(|| {
             AppError::with_message(ErrorCode::CargoRepositoryZipMissingEntry, "代理上游未配置")
@@ -392,24 +426,46 @@ impl ProxyFetcher {
                 .collect::<Vec<_>>()
                 .as_slice(),
         );
+        let mut owned = endpoints
+            .iter()
+            .map(|row| (*row).clone())
+            .collect::<Vec<_>>();
+        self.health.sort_endpoints(&mut owned);
         let mut last_error: Option<AppError> = None;
-        for endpoint in endpoints {
+        let mut attempted = false;
+        for endpoint in &owned {
+            let key = endpoint_key(endpoint);
             let kind = ProxyEndpointKind::from_code(endpoint.endpoint_kind)?;
             support::ensure_capability_allowed(&self.config, kind)?;
             let attempts = endpoint.retry_attempts();
             for attempt in 1..=attempts {
+                if !self.health.admit(&key) {
+                    break;
+                }
+                attempted = true;
                 let _permit = self.concurrency.acquire(endpoint).await?;
+                let started = std::time::Instant::now();
                 match self
                     .attempt(request, endpoint, entry, &fingerprint, policy)
                     .await
                 {
-                    Ok(result) => return Ok(result),
+                    Ok(result) => {
+                        self.health.record_success(&key, started.elapsed());
+                        return Ok(result);
+                    }
                     Err(error) => {
+                        self.health.record_failure_for_error(&key, error.code());
                         last_error = Some(error);
                         sleep_before_retry(endpoint, attempt, attempts).await;
                     }
                 }
             }
+        }
+        if !attempted && last_error.is_none() {
+            return Err(AppError::with_message(
+                ErrorCode::ProxyUpstreamError,
+                "所有代理端点均处于熔断状态",
+            ));
         }
         Err(last_error.unwrap_or_else(|| {
             AppError::with_message(ErrorCode::CargoRepositoryZipMissingEntry, "代理上游未配置")
