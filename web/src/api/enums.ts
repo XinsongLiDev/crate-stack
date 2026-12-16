@@ -209,6 +209,12 @@ export const RustupProxySelectionModeOptions = toOptions({
   2: ['enum.rustupProxySelectionMode.2', 'warning']
 });
 
+/** 通道提升范围。 */
+export const RustupChannelScopeOptions = toOptions({
+  0: ['enum.rustupChannelScope.0', 'info'],
+  1: ['enum.rustupChannelScope.1', 'warning']
+});
+
 /** 通道指针状态。 */
 export const RustupChannelPointerStatusOptions = toOptions({
   1: ['enum.rustupChannelPointerStatus.1', 'info'],

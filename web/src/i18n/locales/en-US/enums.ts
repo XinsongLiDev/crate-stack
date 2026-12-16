@@ -101,6 +101,8 @@ export default {
   'enum.rustupSyncFileStatus.7': 'Skipped',
   'enum.rustupProxySelectionMode.1': 'Automatic',
   'enum.rustupProxySelectionMode.2': 'Explicit',
+  'enum.rustupChannelScope.0': 'Full snapshot',
+  'enum.rustupChannelScope.1': 'Selected sync scope',
   'enum.rustupChannelPointerStatus.1': 'Discovered',
   'enum.rustupChannelPointerStatus.2': 'Mirroring',
   'enum.rustupChannelPointerStatus.3': 'Ready',

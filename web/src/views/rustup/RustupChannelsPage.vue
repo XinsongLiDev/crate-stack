@@ -9,6 +9,14 @@
         <el-table-column prop="channel" :label="t('rustup.channels.column.channel')" width="140" />
         <el-table-column prop="version" :label="t('rustup.channels.column.version')" min-width="140" />
         <el-table-column prop="snapshotId" :label="t('rustup.channels.column.snapshotId')" width="110" />
+        <el-table-column :label="t('rustup.channels.column.scope')" width="160">
+          <template #default="{ row }">
+            <el-tag :type="tagTypeOf(RustupChannelScopeOptions, row.scopeKind)" effect="plain">
+              {{ labelOf(RustupChannelScopeOptions, row.scopeKind) }}
+            </el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column prop="scopeFileCount" :label="t('rustup.channels.column.scopeFileCount')" width="120" />
         <el-table-column :label="t('common.status')" width="120">
           <template #default="{ row }">
             <el-tag :type="tagTypeOf(RustupChannelPointerStatusOptions, row.status)" effect="plain">
@@ -48,6 +56,17 @@
             />
           </el-select>
         </el-form-item>
+        <el-form-item :label="t('rustup.channels.scope')">
+          <el-select v-model="scopeKind" class="w-[200px]">
+            <el-option
+              v-for="item in scopeOptions"
+              :key="item.code"
+              :label="textOf(item)"
+              :value="item.code"
+            />
+          </el-select>
+          <div class="field-hint">{{ t('rustup.channels.scopeHint') }}</div>
+        </el-form-item>
         <el-form-item :label="t('rustup.channels.channel')">
           <el-select v-model="channel" allow-create filterable class="w-[180px]">
             <el-option v-for="item in channelOptions" :key="item" :label="item" :value="item" />
@@ -70,7 +89,7 @@ import { useI18n } from 'vue-i18n';
 import { ElMessage } from 'element-plus';
 import PanelHeading from '@/components/PanelHeading.vue';
 import { fetchRustupChannelsPaged, fetchRustupSnapshots, promoteRustupChannel } from '@/api/rustup';
-import { RustupChannelPointerStatusOptions, labelOf, tagTypeOf } from '@/api/enums';
+import { RustupChannelPointerStatusOptions, RustupChannelScopeOptions, labelOf, tagTypeOf, textOf } from '@/api/enums';
 import type { RustupChannelPointerResponse, RustupSnapshotResponse } from '@/api/types';
 import { formatDateTime } from '@/utils/format';
 
@@ -84,6 +103,8 @@ const rows = ref<RustupChannelPointerResponse[]>([]);
 const snapshots = ref<RustupSnapshotResponse[]>([]);
 const snapshotId = ref<number>();
 const channel = ref('stable');
+const scopeKind = ref(0);
+const scopeOptions = RustupChannelScopeOptions;
 const description = ref('');
 const channelNames = ['stable', 'beta', 'nightly'];
 const keyword = ref('');
@@ -137,7 +158,11 @@ async function promote(): Promise<void> {
   }
   promoting.value = true;
   try {
-    await promoteRustupChannel(snapshotId.value, { channel: channel.value, description: description.value });
+    await promoteRustupChannel(snapshotId.value, {
+      channel: channel.value,
+      description: description.value,
+      scopeKind: scopeKind.value
+    });
     ElMessage.success(t('rustup.channels.promoted'));
     description.value = '';
     await load();

@@ -224,6 +224,8 @@ export interface RustupChannelPointerResponse {
   version: string;
   snapshotId: number | null;
   status: number;
+  scopeKind: number;
+  scopeFileCount: number;
   manifestPath: string | null;
   description: string | null;
   createdAt: string;
@@ -480,6 +482,8 @@ export interface CreateRustupSyncRequest {
 export interface PromoteRustupChannelRequest {
   channel: string;
   description?: string;
+  /** 0 完整快照，1 仅同步任务选中的范围。 */
+  scopeKind?: number;
 }
 
 /** Rustup 导出任务产物（kind 1 单 tar，2 多卷 manifest，3 分卷 tar）。 */

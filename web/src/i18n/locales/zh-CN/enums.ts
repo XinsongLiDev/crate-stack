@@ -101,6 +101,8 @@ export default {
   'enum.rustupSyncFileStatus.7': '已跳过',
   'enum.rustupProxySelectionMode.1': '自动',
   'enum.rustupProxySelectionMode.2': '指定',
+  'enum.rustupChannelScope.0': '完整快照',
+  'enum.rustupChannelScope.1': '同步选中范围',
   'enum.rustupChannelPointerStatus.1': '已发现',
   'enum.rustupChannelPointerStatus.2': '镜像中',
   'enum.rustupChannelPointerStatus.3': '就绪',
