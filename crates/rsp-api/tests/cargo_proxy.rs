@@ -370,7 +370,7 @@ async fn proxy_index_retries_not_found_on_first_endpoint_then_fails_over() {
     let counter = Arc::clone(&not_found_calls);
     let failing = upstream(move |_path| {
         counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        (404, Vec::new())
+        (500, Vec::new())
     })
     .await;
     let line = "{\"name\":\"demo\",\"vers\":\"1.0.0\",\"deps\":[],\"cksum\":\"aa\",\"features\":{},\"yanked\":false}\n";
@@ -421,5 +421,72 @@ async fn proxy_index_retries_not_found_on_first_endpoint_then_fails_over() {
         not_found_calls.load(std::sync::atomic::Ordering::SeqCst),
         2,
         "404 也应在第一个端点内重试到 retry_count + 1 次后才切换"
+    );
+}
+
+#[tokio::test]
+async fn proxy_index_opens_circuit_and_skips_failed_endpoint() {
+    let Some((state, database)) = prepare_with(|config| {
+        config.proxy.health.enabled = true;
+        config.proxy.health.failure_threshold = 1;
+        config.proxy.health.cooldown_ms = 60_000;
+    })
+    .await
+    else {
+        return;
+    };
+    let failing_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counter = Arc::clone(&failing_calls);
+    let failing = upstream(move |path| {
+        // 环境探测也会访问代理端点的 config.json（HEAD），这里只统计索引请求。
+        if path.starts_with("de/mo/") {
+            counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+        (500, Vec::new())
+    })
+    .await;
+    let line = "{\"name\":\"demo\",\"vers\":\"1.0.0\",\"deps\":[],\"cksum\":\"aa\",\"features\":{},\"yanked\":false}\n";
+    let working = upstream(move |_path| (200, line.as_bytes().to_vec())).await;
+    let repository_id = seed_repository(&database, "hosted").await;
+    let first_id = seed_proxy_at(&database, repository_id, "first", Some(&failing), None, 1).await;
+    let second_id =
+        seed_proxy_at(&database, repository_id, "second", Some(&working), None, 2).await;
+    for id in [first_id, second_id] {
+        proxy_repository::Entity::update_many()
+            .col_expr(
+                proxy_repository::Column::RetryCount,
+                sea_orm::sea_query::Expr::value(0),
+            )
+            .col_expr(
+                proxy_repository::Column::RetryBackoffMs,
+                sea_orm::sea_query::Expr::value(0),
+            )
+            .filter(proxy_repository::Column::Id.eq(id))
+            .exec(&database)
+            .await
+            .expect("更新端点重试配置失败");
+    }
+
+    let first = server(Arc::clone(&state))
+        .get("/api/cargo/hosted/proxy/de/mo/demo")
+        .await;
+    first.assert_status_ok();
+    assert_eq!(first.text(), line);
+    assert_eq!(
+        failing_calls.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "首个端点失败一次后触发熔断"
+    );
+
+    // 第二个索引路径：熔断中的首端点应被跳过，不再收到请求。
+    let second = server(Arc::clone(&state))
+        .get("/api/cargo/hosted/proxy/de/mo/demo2")
+        .await;
+    second.assert_status_ok();
+    assert_eq!(second.text(), line);
+    assert_eq!(
+        failing_calls.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "熔断期内首个端点不再被尝试"
     );
 }

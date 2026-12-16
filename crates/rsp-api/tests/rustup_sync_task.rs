@@ -277,6 +277,29 @@ async fn seed_rustup_proxy_with_update(
     proxy_id
 }
 
+/// 只插入一个 rustup 代理仓库（不新增仓库绑定），供指定模式多代理用例使用。
+async fn seed_additional_rustup_proxy(
+    database: &DatabaseConnection,
+    code: &str,
+    dist_url: &str,
+) -> i64 {
+    let now = chrono::Utc::now().fixed_offset();
+    proxy_repository::ActiveModel {
+        code: Set(code.to_owned()),
+        name: Set(format!("rustup 代理 {code}")),
+        protocol_types: Set("2".to_owned()),
+        rustup_dist_url: Set(Some(dist_url.to_owned())),
+        enabled: Set(true),
+        created_at: Set(now),
+        updated_at: Set(now),
+        ..Default::default()
+    }
+    .insert(database)
+    .await
+    .expect("插入附加代理仓库失败")
+    .id
+}
+
 /// 调整代理的失败重试次数（默认 0 表示每个代理只尝试一次）。
 async fn set_retry_count(database: &DatabaseConnection, proxy_id: i64, retry_count: i32) {
     proxy_repository::Entity::update_many()
@@ -1140,4 +1163,90 @@ async fn interrupted_response_keeps_partial_file() {
         }
     }
     assert!(found, "校验失败时应保留临时文件以便续传");
+}
+
+#[tokio::test]
+async fn sync_task_skips_open_endpoint_after_manifest_failure() {
+    let env = common::prepare_with(
+        common::EnvOptions::new("跳过 rustup 同步任务集成测试", "rsp_rustup_health_it"),
+        |config| {
+            config.deployment.mode = rsp_config::DeploymentMode::Mixed;
+            config.rustup_sync.counter_refresh_delay_ms = 50;
+            config.proxy.health.enabled = true;
+            config.proxy.health.failure_threshold = 1;
+            config.proxy.health.cooldown_ms = 60_000;
+            config.deployment.network_probe_enabled = false;
+        },
+    )
+    .await;
+    let Some(env) = env else {
+        return;
+    };
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let _refresh =
+        rsp_api::spawn_rustup_sync_counter_refresh(Arc::clone(&env.state), cancel.clone());
+    let (state, database, root) = (env.state, env.database, env.root);
+
+    let payload = b"fake-rust-package-bytes".to_vec();
+    let stub_payload = payload.clone();
+    let working_url = upstream_with(move |base| {
+        let manifest = manifest_with_package(&base, &stub_payload);
+        let package = stub_payload.clone();
+        move |path: String| {
+            if path == "dist/channel-rust-stable.toml" {
+                (200, manifest.clone().into_bytes())
+            } else if path == "dist/2024-06-13/rustc-1.79.0-x86_64-unknown-linux-gnu.tar.xz" {
+                (200, package.clone())
+            } else {
+                (404, Vec::new())
+            }
+        }
+    })
+    .await;
+    let failing_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counter = Arc::clone(&failing_calls);
+    let failing_url = upstream(move |_path| {
+        counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        (500, Vec::new())
+    })
+    .await;
+
+    // 首个代理指向必失败的桩，第二个指向可用的桩。
+    let working_id = seed_rustup_proxy(&database, &working_url).await;
+    let failing_id = seed_additional_rustup_proxy(&database, "rustup-failing", &failing_url).await;
+    // 指定模式下按 proxyRepositoryIds 的顺序分配优先级（首个优先）。
+    let server = server(Arc::clone(&state));
+    let response = create_task(
+        &server,
+        json!({
+            "version": "stable",
+            "mode": 3,
+            "proxySelectionMode": 2,
+            "proxyRepositoryIds": [failing_id, working_id]
+        }),
+    )
+    .await;
+    response.assert_status_ok();
+    let task_id = response.json::<Value>()["data"]["id"]
+        .as_i64()
+        .expect("任务 ID");
+    let task = wait_for_status(&server, task_id, &[6, 7, 8]).await;
+    assert_eq!(
+        task["data"]["status"].as_i64(),
+        Some(6),
+        "任务应成功：{task}"
+    );
+    let failing_count = failing_calls.load(std::sync::atomic::Ordering::SeqCst);
+    assert!(
+        failing_count >= 1,
+        "首个端点应至少失败一次以触发熔断，实际 {failing_count}"
+    );
+    assert!(
+        failing_count <= 2,
+        "首个端点熔断后不应在后续请求中重复尝试，实际 {failing_count}"
+    );
+    let cached =
+        root.join("rustup/dist-cache/dist/2024-06-13/rustc-1.79.0-x86_64-unknown-linux-gnu.tar.xz");
+    assert!(cached.is_file(), "缓存文件应存在：{}", cached.display());
+    assert_eq!(std::fs::read(&cached).expect("读取缓存文件"), payload);
 }
