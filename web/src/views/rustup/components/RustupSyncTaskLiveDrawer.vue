@@ -50,6 +50,9 @@
       <el-table :data="live.files?.items ?? []" border stripe size="small">
         <el-table-column prop="id" label="ID" width="80" />
         <el-table-column prop="upstreamUrl" :label="t('rustup.sync.upstreamUrl')" min-width="260" show-overflow-tooltip />
+        <el-table-column :label="t('rustup.sync.lastProxy')" width="100">
+          <template #default="{ row }">{{ row.lastProxyRepositoryId ? `#${row.lastProxyRepositoryId}` : '-' }}</template>
+        </el-table-column>
         <el-table-column :label="t('common.status')" width="100">
           <template #default="{ row }">
             <el-tag :type="tagTypeOf(RustupSyncFileStatusOptions, row.status)" effect="plain">
