@@ -77,6 +77,8 @@ pub const TASK_PHASE_PLANNING: i32 = 2;
 pub const TASK_PHASE_DOWNLOADING: i32 = 3;
 /// 任务阶段：已完成。
 pub const TASK_PHASE_COMPLETED: i32 = 5;
+/// 任务阶段：预缓存 rustup update-root。
+pub const TASK_PHASE_UPDATE_ROOT: i32 = 6;
 
 /// 文件状态：待下载。
 pub const FILE_STATUS_PENDING: i32 = 1;

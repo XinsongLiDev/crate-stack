@@ -178,7 +178,8 @@ export const RustupSyncTaskPhaseOptions = toOptions({
   2: ['enum.rustupSyncTaskPhase.2', 'info'],
   3: ['enum.rustupSyncTaskPhase.3', 'primary'],
   4: ['enum.rustupSyncTaskPhase.4', 'warning'],
-  5: ['enum.rustupSyncTaskPhase.5', 'success']
+  5: ['enum.rustupSyncTaskPhase.5', 'success'],
+  6: ['enum.rustupSyncTaskPhase.6', 'primary']
 });
 
 /** Rustup 同步任务动作。 */

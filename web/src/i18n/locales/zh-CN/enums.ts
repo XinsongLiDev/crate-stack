@@ -85,6 +85,7 @@ export default {
   'enum.rustupSyncTaskPhase.3': '下载',
   'enum.rustupSyncTaskPhase.4': '校验',
   'enum.rustupSyncTaskPhase.5': '已完成',
+  'enum.rustupSyncTaskPhase.6': '预缓存 rustup',
   'enum.rustupSyncTaskAction.1': '暂停',
   'enum.rustupSyncTaskAction.2': '继续',
   'enum.rustupSyncTaskAction.3': '停止',

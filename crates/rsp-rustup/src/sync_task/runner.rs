@@ -1,6 +1,7 @@
 //! runner 子模块。
 
 use super::*;
+use crate::update_root::RustupUpdateRootSyncService;
 
 impl RustupSyncTaskService {
     /// 队列入口：payload 携带 run_token。
@@ -71,16 +72,74 @@ impl RustupSyncTaskService {
             return Ok(());
         }
         if task.sync_mode == SNAPSHOT_MODE_METADATA {
+            if task.include_rustup {
+                self.mark_running_phase(task_id, TASK_PHASE_UPDATE_ROOT, run_token)
+                    .await?;
+                self.prefetch_update_root(&task).await?;
+                let current = self.require_task(task_id).await?;
+                if current.pause_requested || current.stop_requested {
+                    self.mark_stopped_or_paused(&current, run_token).await?;
+                    return Ok(());
+                }
+            }
             self.finish_task(task_id, run_token).await?;
             return Ok(());
         }
         self.mark_running_phase(task_id, TASK_PHASE_PLANNING, run_token)
             .await?;
         self.plan_files(task_id, run_token).await?;
-        self.mark_running_phase(task_id, TASK_PHASE_DOWNLOADING, run_token)
-            .await?;
-        self.enqueue_pending_files(task_id, run_token).await?;
+        if task.include_rustup {
+            // update-root 预缓存与 dist 文件下载并发执行，任务阶段单独标记，
+            // 期间即使 dist 文件全部结束也不能直接判定终态（预缓存仍可能失败）。
+            self.mark_running_phase(task_id, TASK_PHASE_UPDATE_ROOT, run_token)
+                .await?;
+            self.enqueue_pending_files(task_id, run_token).await?;
+            let current = self.require_task(task_id).await?;
+            if !is_current_run(&current, run_token) {
+                return Ok(());
+            }
+            if current.pause_requested || current.stop_requested {
+                self.mark_stopped_or_paused(&current, run_token).await?;
+                return Ok(());
+            }
+            self.prefetch_update_root(&current).await?;
+            self.mark_running_phase(task_id, TASK_PHASE_DOWNLOADING, run_token)
+                .await?;
+        } else {
+            self.mark_running_phase(task_id, TASK_PHASE_DOWNLOADING, run_token)
+                .await?;
+            self.enqueue_pending_files(task_id, run_token).await?;
+        }
         self.refresh_task_counters(task_id).await?;
+        Ok(())
+    }
+
+    /// 按创建任务时的代理快照预缓存 rustup update-root 资源。
+    pub(super) async fn prefetch_update_root(
+        &self,
+        task: &rustup_sync_task::Model,
+    ) -> Result<(), AppError> {
+        let proxies = self.task_proxies(task.id).await?;
+        let endpoints: Vec<EffectiveProxyEndpoint> = proxies
+            .iter()
+            .map(ProxySnapshot::from_model)
+            .map(|snapshot| snapshot.to_endpoint())
+            .collect();
+        let host_triples = read_string_list(task.host_triples_json.as_deref())?;
+        let service = RustupUpdateRootSyncService::new(
+            self.db.clone(),
+            self.config.clone(),
+            self.storage.clone(),
+        )
+        .with_health(Arc::clone(&self.health));
+        service
+            .sync(&host_triples, &[], &endpoints)
+            .await
+            .map_err(|error| {
+                let message = format!("rustup update-root 预缓存失败: {}", describe_error(&error));
+                AppError::with_message(ErrorCode::CargoExportDownloadFailed, message)
+                    .with_source(error)
+            })?;
         Ok(())
     }
 
@@ -98,7 +157,8 @@ impl RustupSyncTaskService {
         let request = RustupSnapshotSyncRequest {
             version: task.requested_version.clone(),
             mode: Some(SNAPSHOT_MODE_METADATA),
-            include_rustup: task.include_rustup,
+            // update-root 由任务编排在文件下载阶段并发预缓存，元数据阶段只拉清单。
+            include_rustup: false,
             host_triples: read_string_list(task.host_triples_json.as_deref())?,
             target_triples: read_string_list(task.target_triples_json.as_deref())?,
             components: read_string_list(task.components_json.as_deref())?,

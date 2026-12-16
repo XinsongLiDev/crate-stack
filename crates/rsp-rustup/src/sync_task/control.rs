@@ -501,6 +501,11 @@ impl RustupSyncTaskService {
                 .map_err(map_db_error)?;
             return Ok(());
         }
+        if task.phase == TASK_PHASE_UPDATE_ROOT {
+            // update-root 预缓存仍在运行：dist 文件先完成也不提前写终态，
+            // 预缓存结束后由 runner 切回 DOWNLOADING 并重新刷新计数。
+            return Ok(());
+        }
         if counters.total > 0
             && counters.downloaded + counters.skipped + counters.failed == counters.total
         {

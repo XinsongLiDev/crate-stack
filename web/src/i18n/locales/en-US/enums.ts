@@ -85,6 +85,7 @@ export default {
   'enum.rustupSyncTaskPhase.3': 'Downloading',
   'enum.rustupSyncTaskPhase.4': 'Verifying',
   'enum.rustupSyncTaskPhase.5': 'Done',
+  'enum.rustupSyncTaskPhase.6': 'Caching rustup',
   'enum.rustupSyncTaskAction.1': 'Pause',
   'enum.rustupSyncTaskAction.2': 'Resume',
   'enum.rustupSyncTaskAction.3': 'Stop',
