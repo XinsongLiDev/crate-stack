@@ -212,7 +212,7 @@ bundled_fallback_enabled = true
 bundled_catalog_path = "rustup/bundled-release-versions.json"
 
 [rustup_download]
-max_concurrent_downloads = 48
+max_concurrent_downloads = 12
 
 [rustup_sync]
 # 文件任务落定后批量刷新任务统计的周期
@@ -336,7 +336,7 @@ retry_backoff_ms = 30000
 | `[search]` | `SearchConfig` | 已实现，`cache_max_entries` 必须大于 0，默认 512，用于构造 `AppState` 内的 `SearchCache` |
 | `[metrics]` | `MetricsConfig` | 已实现，`sample_interval_ms` 必须大于等于 200，默认 5000，控制主机指标后台采样周期 |
 | `[rustup_release_sync]` | `RustupReleaseSyncConfig` | 已实现，`fixed_delay_ms` 必须大于 0；内置目录编译进二进制，`bundled_catalog_path` 仅用于 `source` 字段展示 |
-| `[rustup_download]` | `RustupDownloadConfig` | 已实现，`max_concurrent_downloads` 为全局并发上限，非正值回退 4；并发上限跟随配置值，运行期改值对新文件任务立即生效（按配置值缓存信号量，同一上限进程内共享一份） |
+| `[rustup_download]` | `RustupDownloadConfig` | 已实现，`max_concurrent_downloads` 为全局并发上限（默认 12），非正值回退 4；并发上限跟随配置值，运行期改值对新文件任务立即生效（按配置值缓存信号量，同一上限进程内共享一份） |
 | `[rustup_sync]` | `RustupSyncConfig` | 已实现，`counter_refresh_delay_ms` 为脏标记统计刷新周期，必须大于 0 |
 | `[export_retention]` | `ExportRetentionConfig` | 已实现，`cleanup_delay_ms` 必须大于 0，`max_total_bytes` 不得为负（0 表示不限） |
 | `[export_capacity]` | `ExportCapacityConfig` | 已实现，`min_free_bytes` 不得为负，`safety_factor` 必须有限且大于 0，`max_concurrent_jobs` 为 0 时回退 1 |

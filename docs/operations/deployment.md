@@ -173,10 +173,10 @@ curl -s -b /tmp/rsp.cookie http://rsp.example.com/api/system/metrics \
 
 - 拉取前预检：`POST /api/rustup/metadata-check`，请求体 `{"channel": "stable", "proxySelectionMode": 1}` 或 `{"version": "1.79.0", "proxySelectionMode": 2, "proxyRepositoryIds": [3, 7]}`。服务端并发对每个候选代理拉取一次 `channel-rust-<channel>.toml`（或指定版本 manifest）并解析（单个探测由端点 `response_timeout_ms` 与 `read_timeout_ms` 的较小值兜底，不叠加 `server.request_timeout_ms`），逐条返回 `success`、`statusCode`、`elapsedMillis`、`version`、`fileCount`、`matrixEntryCount`、`message`；`statusCode` 是上游 HTTP 状态码（无符号整数，直接来自 `reqwest::StatusCode::as_u16()`，拿不到响应时为 `null`），排障时按它区分 404（上游无该版本）、403（凭据/限流）与 5xx（上游故障）。任一代理成功即 `anySuccess = true`，单个代理失败不中断其余探测。预检只读上游、不落快照，可反复执行。
 - 代理顺序即时生效：`ProxyService::effective_endpoints` 每次按 `priority ASC, id ASC` 查库且无进程级缓存，前端在「仓库与成员」调整成员顺序后，下一个新建任务与下一次预检立即按新顺序拉取；已建任务在创建时把顺序快照进 `rustup_sync_task_proxy`，改序不回溯历史任务。
-- 重试语义：每个代理内部按端点 `retryCount`（默认 3）重试，即单代理最多 `retryCount + 1 = 4` 次尝试；跨代理由文件下载循环按 `[proxy.health]` 健康状态重排本轮顺序后依次切换，全部失败才判定该文件失败并保留 `.part` 供下次续传。公开代理抓取路径（Cargo 代理与 rustup 冷请求回源）采用同一策略：无论失败原因（404、上游响应无效、网络失败等），都在当前端点用完全部尝试并等待 `retryBackoffMs` 后才切换到下一个端点；端点健康状态在进程内共享，连续失败达到 `failure_threshold` 后在 `cooldown_ms` 内跳过，冷却到期仅放行一次探测，成功恢复、失败延长冷却（最长基础冷却的 8 倍）。
+- 重试语义：每个代理内部按端点 `retryCount`（默认 3）重试，即单代理最多 `retryCount + 1 = 4` 次尝试；跨代理由文件下载循环按 `[proxy.health]` 健康状态重排本轮顺序后依次切换，全部失败才判定该文件失败并保留 `.part` 供下次续传。公开代理抓取路径（Cargo 代理与 rustup 冷请求回源）采用同一策略：遇到 404（`ArtifactFileNotFound`）立即结束当前端点并切换到下一个端点，不等待 `retryBackoffMs`、不在该端点重复尝试；其余错误（上游响应无效、网络失败等）在当前端点用完全部尝试并等待 `retryBackoffMs` 后才切换到下一个端点；端点健康状态在进程内共享，连续失败达到 `failure_threshold` 后在 `cooldown_ms` 内跳过，冷却到期仅放行一次探测，成功恢复、失败延长冷却（最长基础冷却的 8 倍）。
 - 缓存查看与裁剪：`GET /api/rustup/cache` 分页列出 `proxy_cache_entry` 中 rustup 三个命名空间（`4` dist、`5` update、`6` manifest）的条目，返回 `summary.totalEntries` / `summary.totalBytes`；`POST /api/rustup/cache/trim` 支持 `entryIds` 精确删除（单次上限 500 条）或按 `proxyRepositoryId` / `namespace` / `before` 批量裁剪，`dryRun = true` 不删除任何文件但返回真实计划统计（`deletedEntries` 为将删除条数、`bytesFreed` 为将释放字节数），计划与实际执行共用 `classify_trim_entries` 的同一份判据。仍被快照引用、正在下载（`active_paths`）或位于 `rustup/update-cache/dist/**` 引导目录的文件一律保留，结果体现在 `retainedEntries`。
 - 冷请求回源：客户端请求本地从未拉取过的 dist / update 文件时，`RustupProxyService` 直接走上游 `fetch_object` 拉取并写入代理缓存，随后再请求即命中本地缓存；不需要预先建同步任务。同一缓存键的并发回源由 single-flight 去重：只有一个发起者执行上游抓取，其余请求只等待「结果可用」而不阻塞在抓取锁上；登记表只在登记与清理时短暂加锁，抓取与落盘全程在锁外进行，发起者失败或取消时登记会被清理并唤醒等待者。
-- rustup 同步下载的并发上限取 `rustup_download.max_concurrent_downloads`（非正值回退 4），按配置值缓存信号量实例：运行期修改配置后，新值对新开始的文件任务立即生效，旧上限的在途任务释放后自然收尾。
+- rustup 同步下载的并发上限取 `rustup_download.max_concurrent_downloads`（默认 12，非正值回退 4），按配置值缓存信号量实例：运行期修改配置后，新值对新开始的文件任务立即生效，旧上限的在途任务释放后自然收尾。
 
 ## 容器内完全冷启动验证
 
@@ -227,7 +227,7 @@ bash docker/verify/run-cold-round.sh postgres
 | Cargo 拉取 404 | registry 未注册、index 未生成、crate 名称大小写不一致 |
 | rustup 更新失败 | dist 缓存缺失、上游不可达、模式为 intranet 但未预置快照 |
 | 同步任务卡在 RUNNING | Worker 未启动、文件级租约未释放、上游超时 |
-| rustup 大文件下载失败（已下载 0 B、SHA-256 校验失败、504 Gateway Timeout） | 上游链路在大包传输中途被掐断。端点用 readTimeoutMs / downloadIdleTimeoutMs（空闲计时，默认 60000）判定超时，不用 responseTimeoutMs；downloadTotalTimeoutMs（默认 300000）限制单文件总时长。传输中断时保留 tmp/rustup-download/{taskId}/{fileTaskId}.part 供下次续传，只有长度已对但摘要不符才丢弃重下。持续失败时调大这两个超时、保持或提高 retryCount（默认 3，即每个代理最多尝试 4 次，失败后自动切换到下一个代理），或换用带宽更好的代理仓库 |
+| rustup 大文件下载失败（已下载 0 B、SHA-256 校验失败、504 Gateway Timeout） | 上游链路在大包传输中途被掐断。端点用 readTimeoutMs / downloadIdleTimeoutMs（空闲计时，默认 60000）判定超时，不用 responseTimeoutMs；downloadTotalTimeoutMs 默认为 0（不限制单文件总时长，仅靠 downloadIdleTimeoutMs 的空闲超时兜底）。传输中断时保留 tmp/rustup-download/{taskId}/{fileTaskId}.part 供下次续传，只有长度已对但摘要不符才丢弃重下。持续失败时调大这两个超时、保持或提高 retryCount（默认 3，即每个代理最多尝试 4 次，失败后自动切换到下一个代理），或换用带宽更好的代理仓库 |
 | 磁盘持续增长 | 导出未清理、代理缓存未淘汰、孤儿文件未对账 |
 | `sampledAt` 长时间不前进 | 后台采样循环停止：进程正在关闭或 `spawn_blocking` 线程池被占满 |
 
