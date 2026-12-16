@@ -368,8 +368,11 @@ async fn proxy_index_retries_not_found_on_first_endpoint_then_fails_over() {
     };
     let not_found_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let counter = Arc::clone(&not_found_calls);
-    let failing = upstream(move |_path| {
-        counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let failing = upstream(move |path| {
+        // 环境探测也会访问代理端点的 config.json（HEAD），这里只统计索引请求。
+        if path.starts_with("de/mo/") {
+            counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
         (500, Vec::new())
     })
     .await;
