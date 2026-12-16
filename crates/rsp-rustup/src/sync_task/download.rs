@@ -2,6 +2,8 @@
 
 use super::*;
 
+use rsp_platform::proxy::endpoint_key;
+
 /// 下载暂存文件：`absolute` 用于文件 IO，`relative` 用于落库。
 ///
 /// 两者必须指向同一文件，分开携带是为了让入库路径始终是存储根下的相对路径。
@@ -51,23 +53,36 @@ impl RustupSyncTaskService {
         if proxies.is_empty() {
             return Err(AppError::new(ErrorCode::CargoRepositoryZipMissingEntry));
         }
+        // 任务里的代理快照保持创建时顺序用于追溯，本轮下载按运行时健康状态重排。
+        let mut endpoints = proxies
+            .iter()
+            .map(|proxy| ProxySnapshot::from_model(proxy).to_endpoint())
+            .collect::<Vec<_>>();
+        self.health.sort_endpoints(&mut endpoints);
         let request_path = dist_request_path(&file.upstream_url);
         let mut last_error: Option<AppError> = None;
         let mut retry_count = 0;
-        for proxy in &proxies {
-            let endpoint = ProxySnapshot::from_model(proxy).to_endpoint();
+        let mut attempted = false;
+        for endpoint in &endpoints {
+            let key = endpoint_key(endpoint);
             let attempts = endpoint.retry_attempts();
             for attempt in 1..=attempts {
+                if !self.health.admit(&key) {
+                    break;
+                }
+                attempted = true;
                 // 每轮都重新读取文件行：上一轮写入的 accept_ranges / etag / last_modified
                 // 是断点续传的前提，沿用内存里的旧快照会让重试永远从头下载。
                 let Some(current) = self.find_file_task(file.id).await else {
                     return Err(AppError::new(ErrorCode::CargoRepositoryExportFileCorrupted));
                 };
+                let started = std::time::Instant::now();
                 match self
-                    .download_via_proxy(&endpoint, &request_path, &current, task, &temp, run_token)
+                    .download_via_proxy(endpoint, &request_path, &current, task, &temp, run_token)
                     .await
                 {
                     Ok(stored) => {
+                        self.health.record_success(&key, started.elapsed());
                         let sha = stored.sha256.clone();
                         let stored = self
                             .promote_temp_file(&temp, &target, &cache_relative, stored)
@@ -84,6 +99,7 @@ impl RustupSyncTaskService {
                             .await;
                     }
                     Err(error) => {
+                        self.health.record_failure_for_error(&key, error.code());
                         let last_proxy_id = endpoint.proxy_repository_id;
                         let message = describe_error(&error);
                         retry_count += 1;
@@ -98,11 +114,17 @@ impl RustupSyncTaskService {
                         .await?;
                         last_error = Some(error);
                         if attempt < attempts {
-                            sleep_before_retry(&endpoint, attempt, attempts).await;
+                            sleep_before_retry(endpoint, attempt, attempts).await;
                         }
                     }
                 }
             }
+        }
+        if !attempted && last_error.is_none() {
+            return Err(AppError::with_message(
+                ErrorCode::ProxyUpstreamError,
+                "所有代理端点均处于熔断状态",
+            ));
         }
         Err(last_error.unwrap_or_else(|| AppError::new(ErrorCode::ProxyUpstreamError)))
     }

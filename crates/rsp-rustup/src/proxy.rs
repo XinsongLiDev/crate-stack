@@ -12,7 +12,7 @@ use rsp_config::Config;
 use rsp_infra::storage::LocalStorage;
 use rsp_platform::proxy::{
     EffectiveProxyEndpoint, ProxyCacheNamespace, ProxyCacheRequest, ProxyEndpointKind,
-    ProxyFetcher, ProxyService,
+    ProxyFetcher, ProxyHealthRegistry, ProxyService,
 };
 use rsp_platform::repository::DEFAULT_RUSTUP_REPOSITORY_CODE;
 use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter};
@@ -55,12 +55,15 @@ pub struct RustupProxyService {
     registry: RustupArtifactRegistryService,
     client_base_url: Option<String>,
     integrity_resolver: Option<Arc<RustupManifestIntegrityResolver>>,
+    health: Arc<ProxyHealthRegistry>,
 }
 
 impl RustupProxyService {
     /// 构造服务。
     pub fn new(db: DatabaseConnection, config: Config, storage: LocalStorage) -> Self {
-        let fetcher = ProxyFetcher::new(db.clone(), config.clone(), storage.clone());
+        let health = Arc::new(ProxyHealthRegistry::from_config(&config.proxy.health));
+        let fetcher = ProxyFetcher::new(db.clone(), config.clone(), storage.clone())
+            .with_health(Arc::clone(&health));
         let registry = RustupArtifactRegistryService::new(db.clone(), storage.clone());
         Self {
             db,
@@ -70,7 +73,15 @@ impl RustupProxyService {
             registry,
             client_base_url: None,
             integrity_resolver: None,
+            health,
         }
+    }
+
+    /// 注入共享的代理健康注册表。
+    pub fn with_health(mut self, health: Arc<ProxyHealthRegistry>) -> Self {
+        self.fetcher = self.fetcher.with_health(Arc::clone(&health));
+        self.health = health;
+        self
     }
 
     /// 注入由请求头推断出的对外基地址，供客户端 manifest 重写使用。
@@ -390,7 +401,8 @@ impl RustupProxyService {
         &self,
         kind: ProxyEndpointKind,
     ) -> Result<Vec<EffectiveProxyEndpoint>, AppError> {
-        let service = ProxyService::new(self.db.clone(), self.config.clone())?;
+        let service = ProxyService::new(self.db.clone(), self.config.clone())?
+            .with_health(Arc::clone(&self.health));
         let repository_code = normalize_proxy_repository_code(&self.config);
         service.effective_endpoints(&repository_code, kind).await
     }

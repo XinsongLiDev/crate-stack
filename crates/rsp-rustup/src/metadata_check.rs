@@ -3,6 +3,7 @@
 //! 预检只读上游、不写缓存、不改快照，返回每个代理的成败、耗时与解析结果，
 //! 供前端在建任务前提示「哪些代理当前不可用」。
 
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, FixedOffset, Utc};
@@ -12,7 +13,8 @@ use rsp_config::Config;
 use rsp_infra::storage::LocalStorage;
 use rsp_platform::proxy::support::{build_upstream_uri, rustup_dist_path};
 use rsp_platform::proxy::{
-    EffectiveProxyEndpoint, ProxyEndpointKind, ProxyProtocolSet, ProxyProtocolType, ProxyService,
+    EffectiveProxyEndpoint, ProxyEndpointKind, ProxyHealthRegistry, ProxyProtocolSet,
+    ProxyProtocolType, ProxyService,
 };
 use rsp_platform::repository::DEFAULT_RUSTUP_REPOSITORY_CODE;
 use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter};
@@ -95,6 +97,7 @@ pub struct RustupMetadataCheckService {
     db: DatabaseConnection,
     config: Config,
     max_text_bytes: usize,
+    health: Arc<ProxyHealthRegistry>,
 }
 
 impl RustupMetadataCheckService {
@@ -104,11 +107,19 @@ impl RustupMetadataCheckService {
     /// 保持一致而保留；一旦确认无调用方依赖，应连同调用点一起删除。
     pub fn new(db: DatabaseConnection, config: Config, _storage: LocalStorage) -> Self {
         let max_text_bytes = config.proxy.cache.max_text_bytes as usize;
+        let health = Arc::new(ProxyHealthRegistry::from_config(&config.proxy.health));
         Self {
             db,
             config,
             max_text_bytes,
+            health,
         }
+    }
+
+    /// 注入共享的代理健康注册表。
+    pub fn with_health(mut self, health: Arc<ProxyHealthRegistry>) -> Self {
+        self.health = health;
+        self
     }
 
     /// 执行一次预检。
@@ -257,7 +268,8 @@ impl RustupMetadataCheckService {
         proxy_repository_ids: &[i64],
     ) -> Result<Vec<ProxySnapshot>, AppError> {
         if mode == PROXY_SELECTION_AUTO {
-            let service = ProxyService::new(self.db.clone(), self.config.clone())?;
+            let service = ProxyService::new(self.db.clone(), self.config.clone())?
+                .with_health(Arc::clone(&self.health));
             let endpoints = service
                 .effective_endpoints(
                     DEFAULT_RUSTUP_REPOSITORY_CODE,

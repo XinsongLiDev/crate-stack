@@ -6,6 +6,7 @@
 //! - 下载：回源落盘后返回本地文件，并异步登记 `crate_version`（source=4）与 artifact。
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
 use rsp_common::{AppError, ErrorCode};
@@ -14,7 +15,8 @@ use rsp_infra::db::error::is_unique_violation;
 use rsp_infra::entity::{artifact, crate_version};
 use rsp_infra::storage::{LocalStorage, StoredObject};
 use rsp_platform::proxy::{
-    ProxyCacheNamespace, ProxyCacheRequest, ProxyEndpointKind, ProxyFetcher, ProxyService,
+    ProxyCacheNamespace, ProxyCacheRequest, ProxyEndpointKind, ProxyFetcher, ProxyHealthRegistry,
+    ProxyService,
 };
 use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, Set};
 
@@ -51,16 +53,25 @@ pub struct CargoProxyIndexProvider {
     db: DatabaseConnection,
     config: Config,
     storage: LocalStorage,
+    health: Arc<ProxyHealthRegistry>,
 }
 
 impl CargoProxyIndexProvider {
     /// 构造提供者。
     pub fn new(db: DatabaseConnection, config: Config, storage: LocalStorage) -> Self {
+        let health = Arc::new(ProxyHealthRegistry::from_config(&config.proxy.health));
         Self {
             db,
             config,
             storage,
+            health,
         }
+    }
+
+    /// 注入共享的代理健康注册表。
+    pub fn with_health(mut self, health: Arc<ProxyHealthRegistry>) -> Self {
+        self.health = health;
+        self
     }
 
     /// 读取上游索引正文，上游缺失时降级为 `None`。
@@ -90,7 +101,8 @@ impl CargoProxyIndexProvider {
         let registry = normalize_registry_code(registry_code)?;
         let crate_name = CargoIndexPath::crate_name_from_path(index_path)?;
         let normalized_path = CargoIndexPath::to_index_path(&crate_name);
-        let service = ProxyService::new(self.db.clone(), self.config.clone())?;
+        let service = ProxyService::new(self.db.clone(), self.config.clone())?
+            .with_health(Arc::clone(&self.health));
         let endpoints = service
             .effective_endpoints(&registry, ProxyEndpointKind::CargoIndex)
             .await?;
@@ -107,7 +119,8 @@ impl CargoProxyIndexProvider {
             &normalized_path,
             Some(CARGO_INDEX_MEDIA_TYPE),
         )?;
-        let fetcher = ProxyFetcher::new(self.db.clone(), self.config.clone(), self.storage.clone());
+        let fetcher = ProxyFetcher::new(self.db.clone(), self.config.clone(), self.storage.clone())
+            .with_health(Arc::clone(&self.health));
         let relative = request.cache_relative_path();
         if let Err(error) = fetcher.fetch_object(&request, &endpoints).await {
             if degrade && is_degradable(&error) {
@@ -178,16 +191,25 @@ pub struct CargoProxyCrateService {
     db: DatabaseConnection,
     config: Config,
     storage: LocalStorage,
+    health: Arc<ProxyHealthRegistry>,
 }
 
 impl CargoProxyCrateService {
     /// 构造服务。
     pub fn new(db: DatabaseConnection, config: Config, storage: LocalStorage) -> Self {
+        let health = Arc::new(ProxyHealthRegistry::from_config(&config.proxy.health));
         Self {
             db,
             config,
             storage,
+            health,
         }
+    }
+
+    /// 注入共享的代理健康注册表。
+    pub fn with_health(mut self, health: Arc<ProxyHealthRegistry>) -> Self {
+        self.health = health;
+        self
     }
 
     /// 代理缓存中 crate 文件的相对路径。
@@ -210,7 +232,8 @@ impl CargoProxyCrateService {
         let registry = normalize_registry_code(registry_code)?;
         let name = CargoIndexPath::parse_crate_name(crate_name)?;
         let version = version::validate(crate_version)?;
-        let service = ProxyService::new(self.db.clone(), self.config.clone())?;
+        let service = ProxyService::new(self.db.clone(), self.config.clone())?
+            .with_health(Arc::clone(&self.health));
         let endpoints = service
             .effective_endpoints(&registry, ProxyEndpointKind::CargoCrates)
             .await?;
@@ -233,7 +256,8 @@ impl CargoProxyCrateService {
             Some(CRATE_MEDIA_TYPE),
         )?
         .with_expectations(None, checksum.as_deref());
-        let fetcher = ProxyFetcher::new(self.db.clone(), self.config.clone(), self.storage.clone());
+        let fetcher = ProxyFetcher::new(self.db.clone(), self.config.clone(), self.storage.clone())
+            .with_health(Arc::clone(&self.health));
         let result = fetcher.fetch_object(&request, &endpoints).await?;
         let relative = request.cache_relative_path();
         let mut registered = false;

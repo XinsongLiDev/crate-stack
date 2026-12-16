@@ -7,13 +7,14 @@
 
 use std::collections::HashSet;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use rsp_common::{AppError, ErrorCode};
 use rsp_config::Config;
 use rsp_infra::storage::{LocalStorage, StoredObject};
 use rsp_platform::proxy::{
     EffectiveProxyEndpoint, ProxyCacheNamespace, ProxyCacheRequest, ProxyEndpointKind,
-    ProxyFetcher, ProxyService,
+    ProxyFetcher, ProxyHealthRegistry, ProxyService,
 };
 use rsp_platform::repository::DEFAULT_RUSTUP_REPOSITORY_CODE;
 use sea_orm::DatabaseConnection;
@@ -45,12 +46,15 @@ pub struct RustupUpdateRootSyncService {
     storage: LocalStorage,
     fetcher: ProxyFetcher,
     registry: RustupArtifactRegistryService,
+    health: Arc<ProxyHealthRegistry>,
 }
 
 impl RustupUpdateRootSyncService {
     /// 构造服务。
     pub fn new(db: DatabaseConnection, config: Config, storage: LocalStorage) -> Self {
-        let fetcher = ProxyFetcher::new(db.clone(), config.clone(), storage.clone());
+        let health = Arc::new(ProxyHealthRegistry::from_config(&config.proxy.health));
+        let fetcher = ProxyFetcher::new(db.clone(), config.clone(), storage.clone())
+            .with_health(Arc::clone(&health));
         let registry = RustupArtifactRegistryService::new(db.clone(), storage.clone());
         Self {
             db,
@@ -58,7 +62,15 @@ impl RustupUpdateRootSyncService {
             storage,
             fetcher,
             registry,
+            health,
         }
+    }
+
+    /// 注入共享的代理健康注册表。
+    pub fn with_health(mut self, health: Arc<ProxyHealthRegistry>) -> Self {
+        self.fetcher = self.fetcher.with_health(Arc::clone(&health));
+        self.health = health;
+        self
     }
 
     /// 预缓存 rustup update-root 资源，返回解析出的 rustup 版本。
@@ -155,7 +167,8 @@ impl RustupUpdateRootSyncService {
         &self,
         dist_endpoints: &[EffectiveProxyEndpoint],
     ) -> Result<Vec<EffectiveProxyEndpoint>, AppError> {
-        let service = ProxyService::new(self.db.clone(), self.config.clone())?;
+        let service = ProxyService::new(self.db.clone(), self.config.clone())?
+            .with_health(Arc::clone(&self.health));
         let endpoints = service
             .effective_endpoints(
                 DEFAULT_RUSTUP_REPOSITORY_CODE,

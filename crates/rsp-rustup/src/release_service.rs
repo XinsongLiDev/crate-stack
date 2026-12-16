@@ -6,7 +6,7 @@
 
 use std::cmp::Ordering;
 use std::collections::HashMap;
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 
 use chrono::Utc;
 use regex::Regex;
@@ -19,6 +19,7 @@ use rsp_infra::storage::LocalStorage;
 use rsp_infra::transaction_write;
 use rsp_platform::proxy::{
     DEFAULT_RUSTUP_PROXY_CODE, EffectiveProxyEndpoint, ProxyEndpointKind, ProxyFetcher,
+    ProxyHealthRegistry,
 };
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, Condition, DatabaseConnection, DbErr, EntityTrait,
@@ -131,16 +132,25 @@ pub struct RustupReleaseService {
     db: DatabaseConnection,
     storage: LocalStorage,
     config: Config,
+    health: Arc<ProxyHealthRegistry>,
 }
 
 impl RustupReleaseService {
     /// 构造服务。
     pub fn new(db: DatabaseConnection, storage: LocalStorage, config: Config) -> Self {
+        let health = Arc::new(ProxyHealthRegistry::from_config(&config.proxy.health));
         Self {
             db,
             storage,
             config,
+            health,
         }
+    }
+
+    /// 注入共享的代理健康注册表。
+    pub fn with_health(mut self, health: Arc<ProxyHealthRegistry>) -> Self {
+        self.health = health;
+        self
     }
 
     /// 同步配置。
@@ -273,7 +283,8 @@ impl RustupReleaseService {
             upstream_root: Some(origin),
             ..Default::default()
         };
-        let fetcher = ProxyFetcher::new(self.db.clone(), self.config.clone(), self.storage.clone());
+        let fetcher = ProxyFetcher::new(self.db.clone(), self.config.clone(), self.storage.clone())
+            .with_health(Arc::clone(&self.health));
         let max_bytes = self.config.proxy.cache.max_text_bytes;
         let html = fetcher
             .fetch_text(&[endpoint], &path, max_bytes as usize)

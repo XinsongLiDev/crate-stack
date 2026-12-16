@@ -22,7 +22,8 @@ use rsp_platform::environment::EnvironmentService;
 use rsp_platform::job::{JobLifecycle, JobQueue, JobStatus, JobTask, JobType};
 use rsp_platform::proxy::support::build_upstream_uri;
 use rsp_platform::proxy::{
-    EffectiveProxyEndpoint, ProxyEndpointKind, ProxyService, sleep_before_retry,
+    EffectiveProxyEndpoint, ProxyEndpointKind, ProxyHealthRegistry, ProxyService,
+    sleep_before_retry,
 };
 use rsp_platform::repository::DEFAULT_RUSTUP_REPOSITORY_CODE;
 use sea_orm::sea_query::Expr;
@@ -449,6 +450,7 @@ pub struct RustupSyncTaskService {
     storage: LocalStorage,
     queue: Option<std::sync::Arc<JobQueue>>,
     dirty: Arc<DirtyCounterTasks>,
+    health: Arc<ProxyHealthRegistry>,
 }
 
 impl RustupSyncTaskService {
@@ -457,13 +459,21 @@ impl RustupSyncTaskService {
     /// 脏标记集合默认随服务私有；需要与后台刷新循环共享同一集合时调用
     /// [`RustupSyncTaskService::with_dirty_tasks`] 注入。
     pub fn new(db: DatabaseConnection, config: Config, storage: LocalStorage) -> Self {
+        let health = Arc::new(ProxyHealthRegistry::from_config(&config.proxy.health));
         Self {
             db,
             config,
             storage,
             queue: None,
             dirty: Arc::new(DirtyCounterTasks::new()),
+            health,
         }
+    }
+
+    /// 注入共享的代理健康注册表。
+    pub fn with_health(mut self, health: Arc<ProxyHealthRegistry>) -> Self {
+        self.health = health;
+        self
     }
 
     /// 注入任务队列；未注入时回退为直接 spawn。
@@ -497,6 +507,7 @@ impl RustupSyncTaskService {
             self.config.clone(),
             self.storage.clone(),
         )
+        .with_health(Arc::clone(&self.health))
     }
 }
 

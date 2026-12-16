@@ -8,6 +8,7 @@
 //! - 最后重算快照文件计数。
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use chrono::Utc;
 use rsp_common::{AppError, ErrorCode};
@@ -18,6 +19,7 @@ use rsp_infra::storage::LocalStorage;
 use rsp_infra::transaction_write;
 use rsp_platform::proxy::{
     EffectiveProxyEndpoint, ProxyCacheNamespace, ProxyCacheRequest, ProxyFetcher,
+    ProxyHealthRegistry,
 };
 use sea_orm::sea_query::Expr;
 use sea_orm::{
@@ -93,18 +95,29 @@ pub struct RustupSnapshotOnlineSyncService {
     storage: LocalStorage,
     config: Config,
     fetcher: ProxyFetcher,
+    health: Arc<ProxyHealthRegistry>,
 }
 
 impl RustupSnapshotOnlineSyncService {
     /// 构造服务。
     pub fn new(db: DatabaseConnection, config: Config, storage: LocalStorage) -> Self {
-        let fetcher = ProxyFetcher::new(db.clone(), config.clone(), storage.clone());
+        let health = Arc::new(ProxyHealthRegistry::from_config(&config.proxy.health));
+        let fetcher = ProxyFetcher::new(db.clone(), config.clone(), storage.clone())
+            .with_health(Arc::clone(&health));
         Self {
             db,
             storage,
             config,
             fetcher,
+            health,
         }
+    }
+
+    /// 注入共享的代理健康注册表。
+    pub fn with_health(mut self, health: Arc<ProxyHealthRegistry>) -> Self {
+        self.fetcher = self.fetcher.with_health(Arc::clone(&health));
+        self.health = health;
+        self
     }
 
     /// 拉取 manifest 并刷新快照元数据，返回落库后的快照。
@@ -165,7 +178,8 @@ impl RustupSnapshotOnlineSyncService {
                 self.db.clone(),
                 self.config.clone(),
                 self.storage.clone(),
-            );
+            )
+            .with_health(Arc::clone(&self.health));
             let rustup_version = service
                 .sync(
                     &request.host_triples,
