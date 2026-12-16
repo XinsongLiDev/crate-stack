@@ -33,7 +33,9 @@ use std::sync::Arc;
 
 use axum_test::TestServer;
 use rsp_api::AppState;
-use rsp_infra::entity::{rustup_channel_pointer, rustup_package_file, rustup_snapshot};
+use rsp_infra::entity::{
+    rustup_channel_pointer, rustup_package_file, rustup_snapshot, rustup_sync_task,
+};
 use sea_orm::{ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, Set};
 use serde_json::{Value, json};
 
@@ -135,6 +137,138 @@ async fn seed_snapshot(
     .await
     .expect("插入包文件失败");
     snapshot.id
+}
+
+/// 覆盖最小安装闭包的 manifest。
+fn scoped_manifest_text() -> String {
+    let mut text = String::new();
+    for package in ["rust", "rustc", "cargo", "rust-std", "rust-docs"] {
+        text.push_str(&format!(
+            "[pkg.{package}]\nversion = \"1.79.0\"\ndate = \"2024-06-13\"\n"
+        ));
+        text.push_str(&format!(
+            "[pkg.{package}.target.x86_64-unknown-linux-gnu]\navailable = true\n"
+        ));
+        text.push_str(&format!(
+            "xz_url = \"https://static.rust-lang.org/dist/2024-06-13/{package}-1.79.0-x86_64-unknown-linux-gnu.tar.xz\"\n"
+        ));
+        text.push_str(&format!(
+            "xz_hash = \"{}\"\nxz_size = 1234\n",
+            "b".repeat(64)
+        ));
+    }
+    text.push_str(
+        "[pkg.rust.target.aarch64-unknown-linux-gnu]\navailable = true\nxz_url = \"https://static.rust-lang.org/dist/2024-06-13/rust-1.79.0-aarch64-unknown-linux-gnu.tar.xz\"\nxz_hash = \"",
+    );
+    text.push_str(&"b".repeat(64));
+    text.push_str("\"\nxz_size = 1234\n[profiles]\nminimal = [\"rust\", \"rustc\", \"cargo\", \"rust-std\"]\ndefault = [\"rust\", \"rustc\", \"cargo\", \"rust-std\", \"rust-docs\"]\n");
+    text
+}
+
+/// 写入带 4 个已选闭包包文件、1 个未选未完成包文件的快照。
+async fn seed_scoped_snapshot(database: &DatabaseConnection, root: &std::path::Path) -> i64 {
+    let now = chrono::Utc::now().fixed_offset();
+    let manifest_relative = "rustup/dist-cache/2024-06-13/channel-rust-stable.toml".to_owned();
+    let manifest_path = root.join(&manifest_relative);
+    std::fs::create_dir_all(manifest_path.parent().expect("manifest 目录"))
+        .expect("创建 manifest 目录失败");
+    std::fs::write(&manifest_path, scoped_manifest_text()).expect("写入 manifest 失败");
+    let snapshot = rustup_snapshot::ActiveModel {
+        requested_version: Set(Some("1.79.0".to_owned())),
+        version: Set("1.79.0".to_owned()),
+        version_key: Set(Some("1.79.0".to_owned())),
+        channel: Set("stable".to_owned()),
+        release_date: Set(Some("2024-06-13".to_owned())),
+        sync_mode: Set(2),
+        status: Set(3),
+        release_status: Set(Some(3)),
+        promoted_channel: Set(None),
+        total_files: Set(5),
+        downloaded_files: Set(4),
+        failed_files: Set(0),
+        total_bytes: Set(0),
+        downloaded_bytes: Set(0),
+        manifest_path: Set(Some(manifest_relative)),
+        error_message: Set(None),
+        created_at: Set(now),
+        updated_at: Set(now),
+        ..Default::default()
+    }
+    .insert(database)
+    .await
+    .expect("插入快照失败");
+    let packages = [
+        ("rust", true, 3),
+        ("rustc", true, 3),
+        ("cargo", true, 3),
+        ("rust-std", true, 3),
+        ("rust-docs", false, 1),
+    ];
+    for (package, selected, status) in packages {
+        let file_name = format!("{package}-1.79.0-x86_64-unknown-linux-gnu.tar.xz");
+        let package_relative = format!("rustup/dist-cache/2024-06-13/{file_name}");
+        let package_path = root.join(&package_relative);
+        std::fs::create_dir_all(package_path.parent().expect("包目录")).expect("创建包目录失败");
+        let bytes = format!("package-{package}").into_bytes();
+        std::fs::write(&package_path, &bytes).expect("写入包文件失败");
+        rustup_package_file::ActiveModel {
+            snapshot_id: Set(snapshot.id),
+            package_name: Set(package.to_owned()),
+            component_kind: Set("package".to_owned()),
+            host_triple: Set(Some("x86_64-unknown-linux-gnu".to_owned())),
+            target_triple: Set(None),
+            file_name: Set(file_name),
+            upstream_url: Set(format!(
+                "https://static.rust-lang.org/dist/2024-06-13/{package}-1.79.0-x86_64-unknown-linux-gnu.tar.xz"
+            )),
+            storage_path: Set(Some(package_relative)),
+            sha256: Set(Some(hex::encode(<sha2::Sha256 as sha2::Digest>::digest(
+                &bytes,
+            )))),
+            size_bytes: Set(bytes.len() as i64),
+            available: Set(true),
+            selected: Set(selected),
+            status: Set(status),
+            retry_count: Set(0),
+            error_message: Set(None),
+            created_at: Set(now),
+            updated_at: Set(now),
+            ..Default::default()
+        }
+        .insert(database)
+        .await
+        .expect("插入包文件失败");
+    }
+    snapshot.id
+}
+
+/// 插入指定状态的同步任务。
+async fn insert_sync_task(database: &DatabaseConnection, snapshot_id: i64, status: i32) {
+    let now = chrono::Utc::now().fixed_offset();
+    rustup_sync_task::ActiveModel {
+        snapshot_id: Set(Some(snapshot_id)),
+        requested_version: Set("1.79.0".to_owned()),
+        resolved_version: Set(Some("1.79.0".to_owned())),
+        sync_mode: Set(2),
+        include_rustup: Set(false),
+        status: Set(status),
+        phase: Set(3),
+        proxy_selection_mode: Set(0),
+        total_files: Set(4),
+        finished_files: Set(0),
+        failed_files: Set(0),
+        skipped_files: Set(0),
+        total_bytes: Set(0),
+        downloaded_bytes: Set(0),
+        pause_requested: Set(false),
+        stop_requested: Set(false),
+        created_at: Set(now),
+        updated_at: Set(now),
+        ..Default::default()
+    }
+    .insert(database)
+    .await
+    .expect("插入同步任务失败");
 }
 
 #[tokio::test]
@@ -356,4 +490,126 @@ async fn promoted_channel_without_manifest_path_falls_back_upstream() {
     checksum.assert_status_bad_request();
     let body: Value = checksum.json();
     assert_eq!(body["code"], "40004");
+}
+
+#[tokio::test]
+async fn selected_scope_promotion_ignores_unselected_files_and_freezes_manifest() {
+    let Some((state, database, root)) = prepare().await else {
+        return;
+    };
+    let snapshot_id = seed_scoped_snapshot(&database, &root).await;
+    let server = server(state);
+
+    // 默认完整范围仍要求全部文件完成，精确报错给出数量与前几个文件名。
+    let full = server
+        .post(&format!("/api/rustup/channels/{snapshot_id}/promote"))
+        .json(&json!({ "channel": "stable" }))
+        .await;
+    full.assert_status_conflict();
+    let body: Value = full.json();
+    assert_eq!(body["code"], "40901");
+    assert!(
+        body["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("rust-docs") && message.contains("5"))
+    );
+
+    // 活动同步任务未结束时不能提升范围。
+    insert_sync_task(&database, snapshot_id, 2).await;
+    let active = server
+        .post(&format!("/api/rustup/channels/{snapshot_id}/promote"))
+        .json(&json!({ "channel": "stable", "scopeKind": 1 }))
+        .await;
+    active.assert_status_conflict();
+    let body: Value = active.json();
+    assert_eq!(body["code"], "40901");
+    assert!(
+        body["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("同步任务"))
+    );
+    rustup_sync_task::Entity::update_many()
+        .col_expr(
+            rustup_sync_task::Column::Status,
+            sea_orm::sea_query::Expr::value(9),
+        )
+        .filter(rustup_sync_task::Column::SnapshotId.eq(snapshot_id))
+        .exec(&database)
+        .await
+        .expect("结束同步任务失败");
+
+    let promoted = server
+        .post(&format!("/api/rustup/channels/{snapshot_id}/promote"))
+        .json(&json!({ "channel": "stable", "scopeKind": 1 }))
+        .await;
+    promoted.assert_status_ok();
+    let body: Value = promoted.json();
+    assert_eq!(body["data"]["scopeKind"], json!(1));
+    assert_eq!(body["data"]["scopeFileCount"], json!(4));
+    let manifest_path = body["data"]["manifestPath"]
+        .as_str()
+        .expect("派生 manifest 路径")
+        .to_owned();
+    assert!(manifest_path.starts_with("rustup/channel-scopes/"));
+    assert!(
+        root.join(&manifest_path).is_file(),
+        "派生 manifest 应写入存储"
+    );
+    let checksum_relative = format!("{manifest_path}.sha256");
+    let checksum_text =
+        std::fs::read_to_string(root.join(&checksum_relative)).expect("派生 manifest 校验文件");
+    let expected_derived_hash = hex::encode(<sha2::Sha256 as sha2::Digest>::digest(
+        std::fs::read(root.join(&manifest_path)).expect("派生 manifest"),
+    ));
+    assert!(checksum_text.starts_with(&expected_derived_hash));
+
+    let manifest = server
+        .get("/api/rustup/dist/channel-rust-stable.toml")
+        .await;
+    manifest.assert_status_ok();
+    let text = manifest.text();
+    assert!(text.contains("pkg.rust"));
+    assert!(text.contains("pkg.rust-std"));
+    assert!(!text.contains("rust-docs"));
+    assert!(!text.contains("aarch64-unknown-linux-gnu"));
+
+    // 修改原始 manifest 不应改变已提升指针的输出：派生文件冻结了范围。
+    let snapshot_manifest = root.join("rustup/dist-cache/2024-06-13/channel-rust-stable.toml");
+    std::fs::write(&snapshot_manifest, "# changed-after-promotion\n").expect("改写快照 manifest");
+    let frozen = server
+        .get("/api/rustup/dist/channel-rust-stable.toml")
+        .await;
+    frozen.assert_status_ok();
+    assert!(!frozen.text().contains("changed-after-promotion"));
+}
+
+#[tokio::test]
+async fn selected_scope_promotion_rejects_missing_install_closure() {
+    let Some((state, database, root)) = prepare().await else {
+        return;
+    };
+    let snapshot_id = seed_scoped_snapshot(&database, &root).await;
+    // 只留下 rust 包被选中，缺失 rustc/cargo/rust-std 闭包。
+    rustup_package_file::Entity::update_many()
+        .col_expr(
+            rustup_package_file::Column::Selected,
+            sea_orm::sea_query::Expr::value(false),
+        )
+        .filter(rustup_package_file::Column::SnapshotId.eq(snapshot_id))
+        .filter(rustup_package_file::Column::PackageName.is_in(["rustc", "cargo", "rust-std"]))
+        .exec(&database)
+        .await
+        .expect("清理闭包选择失败");
+    let response = server(state)
+        .post(&format!("/api/rustup/channels/{snapshot_id}/promote"))
+        .json(&json!({ "channel": "stable", "scopeKind": 1 }))
+        .await;
+    response.assert_status_conflict();
+    let body: Value = response.json();
+    assert_eq!(body["code"], "40901");
+    assert!(
+        body["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("闭包"))
+    );
 }

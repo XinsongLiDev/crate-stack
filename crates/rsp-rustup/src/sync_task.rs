@@ -646,53 +646,6 @@ fn read_string_list(raw: Option<&str>) -> Result<Vec<String>, AppError> {
     })
 }
 
-fn matches_selection(
-    file: &rustup_package_file::Model,
-    hosts: &[String],
-    targets: &[String],
-    components: &[String],
-    sync_mode: i32,
-) -> bool {
-    if sync_mode == crate::snapshot_sync::SNAPSHOT_MODE_FULL {
-        return true;
-    }
-    if !component_matches(&file.package_name, components) {
-        return false;
-    }
-    if hosts.is_empty() && targets.is_empty() {
-        return true;
-    }
-    let host_hit = file
-        .host_triple
-        .as_deref()
-        .is_some_and(|value| contains_ignore_case(hosts, value));
-    let target_hit = file
-        .target_triple
-        .as_deref()
-        .is_some_and(|value| contains_ignore_case(targets, value));
-    host_hit || target_hit
-}
-
-fn component_matches(package_name: &str, components: &[String]) -> bool {
-    if components.is_empty() {
-        return true;
-    }
-    if contains_ignore_case(components, package_name) {
-        return true;
-    }
-    match package_name.strip_suffix("-preview") {
-        Some(base) => contains_ignore_case(components, base),
-        None => false,
-    }
-}
-
-fn contains_ignore_case(values: &[String], candidate: &str) -> bool {
-    let candidate = candidate.trim().to_lowercase();
-    values
-        .iter()
-        .any(|value| value.trim().to_lowercase() == candidate)
-}
-
 fn is_current_run(task: &rustup_sync_task::Model, run_token: &str) -> bool {
     task.jobrunr_job_id.as_deref() == Some(run_token)
 }

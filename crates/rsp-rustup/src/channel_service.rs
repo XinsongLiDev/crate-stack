@@ -8,7 +8,9 @@ use std::path::{Path, PathBuf};
 use chrono::Utc;
 use rsp_common::{AppError, ErrorCode, PageResult, normalize_page, normalize_size};
 use rsp_infra::db::with_row_lock;
-use rsp_infra::entity::{rustup_channel_pointer, rustup_package_file, rustup_snapshot};
+use rsp_infra::entity::{
+    rustup_channel_pointer, rustup_package_file, rustup_snapshot, rustup_sync_task,
+};
 use rsp_infra::storage::LocalStorage;
 use rsp_infra::transaction_write;
 use sea_orm::{
@@ -17,10 +19,16 @@ use sea_orm::{
 };
 use serde::{Deserialize, Serialize};
 
+use crate::channel_scope::{
+    CHANNEL_SCOPE_SELECTED, build_scoped_manifest, missing_closure_packages, normalize_scope_kind,
+};
 use crate::client_manifest::{ensure_checksum_async, materialize_async, resolve_dist_server};
-use crate::digest::sha256_file;
+use crate::digest::{sha256_bytes, sha256_file};
 use crate::path::{ManifestIdentity, manifest_file_name, parse_identity};
 use crate::registry::{PACKAGE_FILE_STATUS_DOWNLOADED, SNAPSHOT_STATUS_SUCCESS};
+use crate::sync_task::{
+    TASK_STATUS_CANCELING, TASK_STATUS_PENDING, TASK_STATUS_RUNNING, TASK_STATUS_STOPPING,
+};
 use crate::version::normalize_version;
 use utoipa::ToSchema;
 
@@ -43,6 +51,8 @@ pub struct PromoteRustupChannelRequest {
     pub channel: String,
     /// 操作说明。
     pub description: Option<String>,
+    /// 提升范围：0 完整快照，1 同步任务选中范围；缺省为完整快照。
+    pub scope_kind: Option<i32>,
 }
 
 /// channel 指针视图。
@@ -55,6 +65,8 @@ pub struct RustupChannelPointerView {
     pub snapshot_id: i64,
     pub status: i32,
     pub manifest_path: Option<String>,
+    pub scope_kind: i32,
+    pub scope_file_count: i64,
     pub description: Option<String>,
     pub created_at: chrono::DateTime<chrono::Utc>,
     pub updated_at: chrono::DateTime<chrono::Utc>,
@@ -70,6 +82,8 @@ impl RustupChannelPointerView {
             snapshot_id: model.snapshot_id,
             status: model.status,
             manifest_path: model.manifest_path.clone(),
+            scope_kind: model.scope_kind,
+            scope_file_count: model.scope_file_count,
             description: model.description.clone(),
             created_at: model.created_at.with_timezone(&Utc),
             updated_at: model.updated_at.with_timezone(&Utc),
@@ -159,6 +173,7 @@ impl RustupChannelService {
         request: PromoteRustupChannelRequest,
         skip_if_current: bool,
     ) -> Result<RustupChannelPointerView, AppError> {
+        let scope_kind = normalize_scope_kind(request.scope_kind)?;
         let channel = normalize_channel(&request.channel)?;
         let description = normalize_description(request.description.as_deref())?;
         let storage = self.storage.clone();
@@ -185,10 +200,12 @@ impl RustupChannelService {
                     && let Some(pointer) = existing.as_ref()
                     && pointer.status == POINTER_STATUS_PROMOTED
                     && pointer.snapshot_id == snapshot.id
+                    && pointer.scope_kind == scope_kind
                 {
                     return Ok(RustupChannelPointerView::from_model(pointer));
                 }
-                validate_snapshot_ready(&storage, txn, &snapshot).await?;
+                let (manifest_path, scope_file_count) =
+                    validate_snapshot_ready(&storage, txn, &snapshot, scope_kind).await?;
                 let now = Utc::now().fixed_offset();
                 let pointer = match existing {
                     Some(model) => {
@@ -196,7 +213,9 @@ impl RustupChannelService {
                         active.version = Set(snapshot.version.clone());
                         active.snapshot_id = Set(snapshot.id);
                         active.status = Set(POINTER_STATUS_PROMOTED);
-                        active.manifest_path = Set(snapshot.manifest_path.clone());
+                        active.manifest_path = Set(manifest_path.clone());
+                        active.scope_kind = Set(scope_kind);
+                        active.scope_file_count = Set(scope_file_count);
                         active.description = Set(description.clone());
                         active.updated_at = Set(now);
                         active.update(txn).await.map_err(map_db_error)?
@@ -206,7 +225,9 @@ impl RustupChannelService {
                         version: Set(snapshot.version.clone()),
                         snapshot_id: Set(snapshot.id),
                         status: Set(POINTER_STATUS_PROMOTED),
-                        manifest_path: Set(snapshot.manifest_path.clone()),
+                        manifest_path: Set(manifest_path.clone()),
+                        scope_kind: Set(scope_kind),
+                        scope_file_count: Set(scope_file_count),
                         description: Set(description.clone()),
                         created_at: Set(now),
                         updated_at: Set(now),
@@ -260,6 +281,7 @@ impl RustupChannelService {
         let request = PromoteRustupChannelRequest {
             channel: target.clone(),
             description: Some("导入后自动提升".to_owned()),
+            scope_kind: None,
         };
         self.promote_inner(snapshot_id, request, true)
             .await
@@ -510,7 +532,8 @@ async fn validate_snapshot_ready(
     storage: &LocalStorage,
     txn: &sea_orm::DatabaseTransaction,
     snapshot: &rustup_snapshot::Model,
-) -> Result<(), AppError> {
+    scope_kind: i32,
+) -> Result<(Option<String>, i64), AppError> {
     if snapshot.status != SNAPSHOT_STATUS_SUCCESS {
         return Err(AppError::with_message(
             ErrorCode::ValidationFailed,
@@ -527,9 +550,10 @@ async fn validate_snapshot_ready(
                 ErrorCode::CargoRepositoryZipMissingEntry,
                 "快照缺少 manifest，无法提升",
             )
-        })?;
+        })?
+        .to_owned();
     let storage_for_manifest = storage.clone();
-    let manifest_relative = manifest_path.to_owned();
+    let manifest_relative = manifest_path.clone();
     let manifest_exists = tokio::task::spawn_blocking(move || {
         storage_for_manifest.exists(Path::new(&manifest_relative))
     })
@@ -548,42 +572,188 @@ async fn validate_snapshot_ready(
             "快照 manifest 文件不存在，无法提升",
         ));
     }
-    let files = rustup_package_file::Entity::find()
-        .filter(rustup_package_file::Column::SnapshotId.eq(snapshot.id))
-        .filter(rustup_package_file::Column::Available.eq(true))
-        .all(txn)
+    let active_task = rustup_sync_task::Entity::find()
+        .filter(rustup_sync_task::Column::SnapshotId.eq(snapshot.id))
+        .filter(rustup_sync_task::Column::Status.is_in(vec![
+            TASK_STATUS_PENDING,
+            TASK_STATUS_RUNNING,
+            TASK_STATUS_STOPPING,
+            TASK_STATUS_CANCELING,
+        ]))
+        .one(txn)
         .await
         .map_err(map_db_error)?;
-    if files.is_empty() {
+    if let Some(task) = active_task {
         return Err(AppError::with_message(
             ErrorCode::ArtifactDuplicate,
-            "rustup 快照不完整：没有可提升的包文件",
+            format!(
+                "rustup 快照仍有同步任务运行中（任务 #{} 状态 {}），无法提升 channel",
+                task.id, task.status
+            ),
+        ));
+    }
+    let mut query = rustup_package_file::Entity::find()
+        .filter(rustup_package_file::Column::SnapshotId.eq(snapshot.id))
+        .filter(rustup_package_file::Column::Available.eq(true));
+    if scope_kind == CHANNEL_SCOPE_SELECTED {
+        query = query.filter(rustup_package_file::Column::Selected.eq(true));
+    }
+    let files = query.all(txn).await.map_err(map_db_error)?;
+    if files.is_empty() {
+        let message = if scope_kind == CHANNEL_SCOPE_SELECTED {
+            "rustup 快照不完整：没有同步任务选中的包文件，无法按范围提升"
+        } else {
+            "rustup 快照不完整：没有可提升的包文件"
+        };
+        return Err(AppError::with_message(
+            ErrorCode::ArtifactDuplicate,
+            message,
+        ));
+    }
+    if scope_kind == CHANNEL_SCOPE_SELECTED {
+        let selected_pairs: Vec<(String, String)> = files
+            .iter()
+            .map(|file| {
+                (
+                    file.package_name.clone(),
+                    file.target_triple
+                        .as_deref()
+                        .or(file.host_triple.as_deref())
+                        .unwrap_or("")
+                        .to_owned(),
+                )
+            })
+            .collect();
+        let missing = missing_closure_packages(&selected_pairs);
+        if !missing.is_empty() {
+            return Err(AppError::with_message(
+                ErrorCode::ArtifactDuplicate,
+                format!(
+                    "rustup 快照不完整：同步范围缺少最小安装闭包组件 {}",
+                    missing.join(", ")
+                ),
+            ));
+        }
+    }
+    let total = files.len();
+    let completed = files
+        .iter()
+        .filter(|file| file.status == PACKAGE_FILE_STATUS_DOWNLOADED)
+        .count();
+    if completed < total {
+        let failed = files
+            .iter()
+            .filter(|file| file.status == crate::registry::PACKAGE_FILE_STATUS_FAILED)
+            .count();
+        let pending = total - completed - failed;
+        let samples: Vec<String> = files
+            .iter()
+            .filter(|file| file.status != PACKAGE_FILE_STATUS_DOWNLOADED)
+            .take(5)
+            .map(|file| format!("{}（状态 {}）", file.file_name, file.status))
+            .collect();
+        return Err(AppError::with_message(
+            ErrorCode::ArtifactDuplicate,
+            format!(
+                "rustup 快照不完整：范围内 {total} 个包文件，已完成 {completed} 个，未完成 {pending} 个，失败 {failed} 个；示例: {}",
+                samples.join(", ")
+            ),
         ));
     }
     let expectations: Vec<PackageFileExpectation> = files
-        .into_iter()
+        .iter()
         .map(|file| PackageFileExpectation {
+            file_name: file.file_name.clone(),
             status: file.status,
-            storage_path: file.storage_path,
+            storage_path: file.storage_path.clone(),
             size_bytes: file.size_bytes,
-            sha256: file.sha256,
+            sha256: file.sha256.clone(),
         })
         .collect();
-    let storage = storage.clone();
+    let storage_for_verify = storage.clone();
     tokio::task::spawn_blocking(move || {
         for expectation in &expectations {
-            verify_package_file(&storage, expectation)?;
+            verify_package_file(&storage_for_verify, expectation).map_err(|error| {
+                AppError::with_message(
+                    error.code(),
+                    format!("包文件 {}: {}", expectation.file_name, error.message()),
+                )
+            })?;
         }
         Ok::<(), AppError>(())
     })
     .await
     .map_err(join_error)??;
-    Ok(())
+    if scope_kind != CHANNEL_SCOPE_SELECTED {
+        return Ok((Some(manifest_path), total as i64));
+    }
+    let selected_pairs: Vec<(String, String)> = files
+        .iter()
+        .map(|file| {
+            (
+                file.package_name.clone(),
+                file.target_triple
+                    .as_deref()
+                    .or(file.host_triple.as_deref())
+                    .unwrap_or("")
+                    .to_owned(),
+            )
+        })
+        .collect();
+    let source_relative = manifest_path.clone();
+    let storage_for_source = storage.clone();
+    let source_text = tokio::task::spawn_blocking(move || {
+        let path = storage_for_source
+            .resolve(Path::new(&source_relative))
+            .map_err(|error| {
+                AppError::with_message(
+                    ErrorCode::CargoRepositoryZipMissingEntry,
+                    "快照 manifest 路径不合法，无法生成范围 manifest",
+                )
+                .with_source(error)
+            })?;
+        std::fs::read_to_string(&path).map_err(|error| {
+            AppError::with_message(
+                ErrorCode::CargoRepositoryZipMissingEntry,
+                "快照 manifest 无法读取，无法生成范围 manifest",
+            )
+            .with_source(error)
+        })
+    })
+    .await
+    .map_err(join_error)??;
+    let derived_text = build_scoped_manifest(&source_text, &selected_pairs)?;
+    let digest = sha256_bytes(derived_text.as_bytes());
+    let short_digest = digest.get(..16).unwrap_or(&digest);
+    let derived_relative = format!("rustup/channel-scopes/{}-{short_digest}.toml", snapshot.id);
+    let checksum_relative = format!("{derived_relative}.sha256");
+    let file_name = Path::new(&derived_relative)
+        .file_name()
+        .map(|value| value.to_string_lossy().into_owned())
+        .unwrap_or_else(|| format!("{short_digest}.toml"));
+    let checksum_text = format!("{digest}  {file_name}\n");
+    let storage_for_write = storage.clone();
+    let derived_for_write = derived_relative.clone();
+    tokio::task::spawn_blocking(move || {
+        if !storage_for_write.exists(Path::new(&derived_for_write))? {
+            let mut bytes = derived_text.as_bytes();
+            storage_for_write.save(Path::new(&derived_for_write), &mut bytes)?;
+        }
+        if !storage_for_write.exists(Path::new(&checksum_relative))? {
+            let mut bytes = checksum_text.as_bytes();
+            storage_for_write.save(Path::new(&checksum_relative), &mut bytes)?;
+        }
+        Ok::<(), AppError>(())
+    })
+    .await
+    .map_err(join_error)??;
+    Ok((Some(derived_relative), total as i64))
 }
 
 /// 提升前校验所需的包文件元数据。
 #[derive(Debug, Clone)]
 struct PackageFileExpectation {
+    file_name: String,
     status: i32,
     storage_path: Option<String>,
     size_bytes: i64,

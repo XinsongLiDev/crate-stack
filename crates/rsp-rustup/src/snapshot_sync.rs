@@ -876,6 +876,7 @@ mod tests {
             sha256: None,
             size_bytes: 0,
             available,
+            selected: false,
             status: PACKAGE_FILE_STATUS_PENDING,
             retry_count: 0,
             error_message: None,

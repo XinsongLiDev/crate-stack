@@ -33,7 +33,11 @@ pub struct ChannelPageQuery {
 /// 组装 channel 指针路由。
 pub fn routes() -> DocumentedRoutes {
     let promote_body = obj(
-        &[("channel", string()), ("description", string())],
+        &[
+            ("channel", string()),
+            ("description", string()),
+            ("scopeKind", int64()),
+        ],
         &["channel"],
     );
 
@@ -64,7 +68,7 @@ pub fn routes() -> DocumentedRoutes {
                     "promoteRustupChannel",
                     "rustup 通道",
                     "提升快照为 channel 指针",
-                    "要求快照状态为成功、manifest 存在且全部可用包文件已下载并校验通过，否则返回 `RUSTUP_SNAPSHOT_INCOMPLETE`。",
+                    "要求快照状态为成功、manifest 存在、无活动中同步任务且范围内可用包文件已下载并校验通过，否则返回 `RUSTUP_SNAPSHOT_INCOMPLETE`。`scopeKind` 缺省为 0（完整快照）；为 1 时按同步任务选中文件校验最小安装闭包并生成派生 manifest，指针冻结该范围。",
                     vec![path_id("snapshot_id", "快照 ID")],
                     Some(json_body(promote_body, true)),
                     with_ok(ok(Some(reference("RustupChannelPointerView")))),

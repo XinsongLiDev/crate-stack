@@ -70,8 +70,8 @@ async fn migrations_create_all_tables_on_sqlite() {
         .await
         .expect("SQLite 迁移必须成功");
     assert_eq!(
-        applied, 8,
-        "仓库当前有八份迁移：初始结构、crate 元数据扩展、Webhook 订阅、管理端用户角色、crate 发布时间、任务租约、Webhook 投递租约与代理下载超时默认值迁移"
+        applied, 9,
+        "仓库当前有九份迁移：初始结构、crate 元数据扩展、Webhook 订阅、管理端用户角色、crate 发布时间、任务租约、Webhook 投递租约、代理下载超时默认值与 rustup 提升范围迁移"
     );
 
     let tables = table_names(&database).await;
@@ -104,7 +104,7 @@ async fn migrations_are_idempotent_on_sqlite() {
     let second = rsp_infra::run_migrations(&database)
         .await
         .expect("二次迁移必须成功");
-    assert_eq!(first, 8);
+    assert_eq!(first, 9);
     assert_eq!(second, 0, "二次执行不应重复应用迁移");
 
     let rows = database
@@ -114,7 +114,7 @@ async fn migrations_are_idempotent_on_sqlite() {
         ))
         .await
         .expect("记录表必须可查询");
-    assert_eq!(rows.len(), 8, "应有八条迁移记录");
+    assert_eq!(rows.len(), 9, "应有九条迁移记录");
     let version: String = rows[0].try_get("", "version").expect("version 列");
     let applied_at: String = rows[0].try_get("", "applied_at").expect("applied_at 列");
     assert_eq!(version, "20260101000000");

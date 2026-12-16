@@ -30,6 +30,8 @@ pub struct Model {
     pub size_bytes: i64,
     /// 是否可用
     pub available: bool,
+    /// 是否被同步任务选中纳入提升范围
+    pub selected: bool,
     /// 文件状态 code
     pub status: i32,
     /// 重试次数

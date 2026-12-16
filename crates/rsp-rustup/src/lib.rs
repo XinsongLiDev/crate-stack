@@ -4,6 +4,7 @@ pub mod bundle;
 pub mod cache_service;
 pub mod catalog_service;
 pub mod channel;
+pub mod channel_scope;
 pub mod channel_service;
 pub mod client_manifest;
 pub mod digest;
@@ -32,6 +33,10 @@ pub use catalog_service::{
     RustupGroupView,
 };
 pub use channel::Channel;
+pub use channel_scope::{
+    CHANNEL_SCOPE_FULL, CHANNEL_SCOPE_SELECTED, ScopeFile, build_scoped_manifest,
+    missing_closure_packages, normalize_scope_kind, select_file_indices,
+};
 pub use channel_service::{
     POINTER_STATUS_PROMOTED, POINTER_STATUS_READY, PromoteRustupChannelRequest,
     RustupChannelPointerView, RustupChannelService, SUPPORTED_CHANNELS,

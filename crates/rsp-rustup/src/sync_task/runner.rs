@@ -1,6 +1,7 @@
 //! runner 子模块。
 
 use super::*;
+use crate::channel_scope::{ScopeFile, select_file_indices};
 use crate::update_root::RustupUpdateRootSyncService;
 
 impl RustupSyncTaskService {
@@ -236,14 +237,42 @@ impl RustupSyncTaskService {
                     .all(txn)
                     .await
                     .map_err(map_db_error)?;
-                let selected: Vec<&rustup_package_file::Model> = files
+                let scope_files: Vec<ScopeFile<'_>> = files
                     .iter()
-                    .filter(|file| {
-                        matches_selection(file, &hosts, &targets, &components, task.sync_mode)
+                    .map(|file| ScopeFile {
+                        package_name: &file.package_name,
+                        host_triple: file.host_triple.as_deref(),
+                        target_triple: file.target_triple.as_deref(),
                     })
                     .collect();
+                let indices = select_file_indices(
+                    &scope_files,
+                    &hosts,
+                    &targets,
+                    &components,
+                    task.sync_mode,
+                    crate::snapshot_sync::SNAPSHOT_MODE_FULL,
+                );
+                let selected: Vec<&rustup_package_file::Model> =
+                    indices.iter().map(|index| &files[*index]).collect();
                 if selected.is_empty() {
                     return Err(AppError::new(ErrorCode::CargoExportRegistryLimitExceeded));
+                }
+                // 同一快照可能被多次同步，先清空旧选择，范围以最近一次任务规划为准。
+                rustup_package_file::Entity::update_many()
+                    .col_expr(rustup_package_file::Column::Selected, Expr::value(false))
+                    .filter(rustup_package_file::Column::SnapshotId.eq(snapshot_id))
+                    .exec(txn)
+                    .await
+                    .map_err(map_db_error)?;
+                let selected_ids: Vec<i64> = selected.iter().map(|file| file.id).collect();
+                for chunk in selected_ids.chunks(FILE_INSERT_CHUNK) {
+                    rustup_package_file::Entity::update_many()
+                        .col_expr(rustup_package_file::Column::Selected, Expr::value(true))
+                        .filter(rustup_package_file::Column::Id.is_in(chunk.to_vec()))
+                        .exec(txn)
+                        .await
+                        .map_err(map_db_error)?;
                 }
                 let existing: Vec<i64> = rustup_sync_task_file::Entity::find()
                     .filter(rustup_sync_task_file::Column::TaskId.eq(task_id))

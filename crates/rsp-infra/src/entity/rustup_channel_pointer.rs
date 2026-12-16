@@ -16,6 +16,10 @@ pub struct Model {
     pub snapshot_id: i64,
     /// 指针状态 code
     pub status: i32,
+    /// 提升范围 code：0 完整快照，1 仅同步范围
+    pub scope_kind: i32,
+    /// 提升范围包含的包文件数
+    pub scope_file_count: i64,
     /// 指向版本 manifest 存储相对路径
     pub manifest_path: Option<String>,
     /// 指针操作说明

@@ -196,6 +196,7 @@ impl RustupLocalScanService {
         let request = PromoteRustupChannelRequest {
             channel: channel.to_owned(),
             description: Some(PROMOTE_DESCRIPTION.to_owned()),
+            scope_kind: None,
         };
         match service.promote(snapshot.id, request).await {
             Ok(_) => {
