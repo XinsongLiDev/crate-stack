@@ -434,8 +434,14 @@ impl RustupSyncTaskService {
         drop(permit);
         if let Err(error) = outcome {
             let message = describe_error(&error);
+            // 保留最后一次实际尝试的代理；fail_file 传 None 会把它清空，
+            // 导致失败文件在界面上看不出最后命中的是哪个上游。
+            let last_proxy = self
+                .find_file_task(file_task_id)
+                .await
+                .and_then(|file| file.last_proxy_repository_id);
             let _ = self
-                .fail_file(file_task_id, None, &message, &run_token)
+                .fail_file(file_task_id, last_proxy, &message, &run_token)
                 .await;
         }
         // `finally { markTaskCountersDirty(taskId); }`：只登记脏标记，

@@ -1169,6 +1169,52 @@ async fn interrupted_response_keeps_partial_file() {
 }
 
 #[tokio::test]
+async fn sync_task_preserves_last_proxy_and_upstream_url_on_not_found() {
+    let Some((state, database, _root)) = prepare().await else {
+        return;
+    };
+    let package = b"missing-package-bytes".to_vec();
+    let stub_payload = package.clone();
+    let stub = upstream_with(move |base| {
+        let manifest = manifest_with_package(&base, &stub_payload);
+        move |path: String| {
+            if path == "dist/channel-rust-stable.toml" {
+                (200, manifest.clone().into_bytes())
+            } else {
+                (404, Vec::new())
+            }
+        }
+    })
+    .await;
+    let proxy_id = seed_rustup_proxy(&database, &stub).await;
+    let server = server(Arc::clone(&state));
+    let task_id = start_full_task(&server, proxy_id).await;
+    let task = wait_for_status(&server, task_id, &[6, 7, 8]).await;
+    assert_eq!(
+        task["data"]["status"].as_i64(),
+        Some(7),
+        "任务应部分失败：{task}"
+    );
+    let files = server
+        .get(&format!("/api/rustup/sync-tasks/{task_id}/files"))
+        .await;
+    files.assert_status_ok();
+    let body: Value = files.json();
+    let item = &body["data"]["items"][0];
+    assert_eq!(
+        item["lastProxyRepositoryId"].as_i64(),
+        Some(proxy_id),
+        "失败文件应保留最后尝试的代理：{item}"
+    );
+    let message = item["lastError"].as_str().unwrap_or_default();
+    let expected = format!("{stub}/dist/2024-06-13/rustc-1.79.0-x86_64-unknown-linux-gnu.tar.xz");
+    assert!(
+        message.contains(&expected),
+        "错误信息应带实际请求的上游 URL：{message}"
+    );
+}
+
+#[tokio::test]
 async fn sync_task_skips_open_endpoint_after_manifest_failure() {
     let env = common::prepare_with(
         common::EnvOptions::new("跳过 rustup 同步任务集成测试", "rsp_rustup_health_it"),

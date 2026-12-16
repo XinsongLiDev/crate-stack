@@ -172,7 +172,12 @@ impl RustupSyncTaskService {
         })?;
         let status = response.status();
         if status == reqwest::StatusCode::NOT_FOUND {
-            return Err(AppError::new(ErrorCode::ArtifactFileNotFound));
+            // 把实际探测的上游 URL 带进文件任务错误，避免界面只看到“制品文件不存在”
+            // 却无法判断究竟是哪个代理缺少文件。
+            return Err(AppError::with_message(
+                ErrorCode::ArtifactFileNotFound,
+                format!("上游文件不存在: {url}"),
+            ));
         }
         if !status.is_success() {
             return Err(AppError::with_message(
