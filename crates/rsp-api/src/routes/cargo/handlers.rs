@@ -201,7 +201,8 @@ pub(super) async fn proxy_index(
         Err(error) => return cargo_error(error),
     };
     let provider =
-        CargoProxyIndexProvider::new(database, state.config().clone(), state.storage().clone());
+        CargoProxyIndexProvider::new(database, state.config().clone(), state.storage().clone())
+            .with_health(Arc::clone(state.proxy_health()));
     let upstream = match provider.fetch_index(&registry, &index_path).await {
         Ok(Some(upstream)) => upstream,
         Ok(None) => return cargo_error(AppError::new(rsp_common::ErrorCode::ArtifactFileNotFound)),
@@ -693,7 +694,8 @@ pub(super) fn proxy_crate_service(state: &AppState) -> Result<CargoProxyCrateSer
         state.require_database()?.clone(),
         state.config().clone(),
         state.storage().clone(),
-    ))
+    )
+    .with_health(Arc::clone(state.proxy_health())))
 }
 
 /// 构造 Cargo owner 业务服务。

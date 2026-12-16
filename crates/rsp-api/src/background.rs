@@ -192,7 +192,8 @@ pub fn spawn_rustup_release_scheduler(
         database.clone(),
         state.storage().clone(),
         config.clone(),
-    );
+    )
+    .with_health(std::sync::Arc::clone(state.proxy_health()));
     let running = Arc::new(std::sync::atomic::AtomicBool::new(false));
     Some(tokio::spawn(async move {
         tokio::select! {
@@ -455,7 +456,8 @@ pub fn spawn_rustup_sync_counter_refresh(
         state.config().clone(),
         state.storage().clone(),
     )
-    .with_dirty_tasks(std::sync::Arc::clone(&dirty));
+    .with_dirty_tasks(std::sync::Arc::clone(&dirty))
+    .with_health(std::sync::Arc::clone(state.proxy_health()));
     let delay = std::time::Duration::from_millis(
         state
             .config()

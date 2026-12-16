@@ -301,6 +301,7 @@ fn service(state: &AppState) -> Result<ProxyService, ApiError> {
         state.config().clone(),
         Arc::clone(state.proxy_presets()),
     )
+    .map(|service| service.with_health(Arc::clone(state.proxy_health())))
     .map_err(ApiError::from)
 }
 

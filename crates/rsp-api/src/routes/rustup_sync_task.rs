@@ -290,7 +290,8 @@ async fn check_metadata(
         state.require_database()?.clone(),
         state.config().clone(),
         state.storage().clone(),
-    );
+    )
+    .with_health(Arc::clone(state.proxy_health()));
     let request = body.map(|Json(request)| request).unwrap_or_default();
     let view = service.check(&request).await?;
     Ok(Json(ApiResult::ok(

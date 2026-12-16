@@ -94,6 +94,7 @@ pub fn register_handlers(state: &Arc<AppState>) {
         config,
         &cache,
         Arc::clone(state.rustup_dirty_counters()),
+        Arc::clone(state.proxy_health()),
     );
 
     tracing::info!(
@@ -308,9 +309,11 @@ fn register_rustup_sync(
     config: &rsp_config::Config,
     cache: &Arc<SearchCache>,
     dirty: Arc<rsp_rustup::DirtyCounterTasks>,
+    health: Arc<rsp_platform::proxy::ProxyHealthRegistry>,
 ) {
     let service = RustupSyncTaskService::new(database.clone(), config.clone(), storage.clone())
-        .with_dirty_tasks(dirty);
+        .with_dirty_tasks(dirty)
+        .with_health(health);
     let cache = Arc::clone(cache);
     queue.register(JobType::RustupSync, move |task: JobTask| {
         let service = service.clone();

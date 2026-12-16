@@ -8,7 +8,7 @@ use rsp_cargo::{CargoIndexService, CargoProxyIndexProvider};
 use rsp_config::Config;
 use rsp_infra::{ExportCapacityGuard, LocalStorage};
 use rsp_platform::job::JobQueue;
-use rsp_platform::proxy::ProxyPresetRegistry;
+use rsp_platform::proxy::{ProxyHealthRegistry, ProxyPresetRegistry};
 use rsp_platform::search::{SEARCH_CACHE_TTL, SearchCache};
 use rsp_platform::storage_usage::{SnapshotCache, StorageUsageCache};
 use rsp_platform::webhook::WebhookSubscriptionCache;
@@ -50,6 +50,8 @@ struct Inner {
     dashboard_storage_bytes_cache: Arc<SnapshotCache<i64>>,
     /// rustup dist 完整性索引，进程内共享一份，避免每次请求都重新扫描 dist 目录。
     rustup_integrity_resolver: Arc<rsp_rustup::RustupManifestIntegrityResolver>,
+    /// 代理端点健康状态注册表，进程内各代理链路共享。
+    proxy_health: Arc<ProxyHealthRegistry>,
 }
 
 impl AppState {
@@ -71,9 +73,11 @@ impl AppState {
     /// 唯一的构造入口：`database` 为 None 时不建索引服务与任务队列。
     fn assemble(config: Config, database: Option<DatabaseConnection>) -> Arc<Self> {
         let storage = storage_of(&config);
+        let proxy_health = Arc::new(ProxyHealthRegistry::from_config(&config.proxy.health));
         let cargo_index = database.as_ref().map(|database| {
             let provider =
-                CargoProxyIndexProvider::new(database.clone(), config.clone(), storage.clone());
+                CargoProxyIndexProvider::new(database.clone(), config.clone(), storage.clone())
+                    .with_health(Arc::clone(&proxy_health));
             Arc::new(
                 CargoIndexService::new(database.clone(), provider)
                     .with_proxy_index_enabled(config.cargo.merge.proxy_index_enabled)
@@ -120,6 +124,7 @@ impl AppState {
                 storage_usage_cache: Arc::new(storage_usage_cache),
                 dashboard_storage_bytes_cache: Arc::new(dashboard_storage_bytes_cache),
                 rustup_integrity_resolver,
+                proxy_health,
             }),
             proxy_presets: Arc::new(ProxyPresetRegistry::builtin()),
         })
@@ -161,7 +166,8 @@ impl AppState {
             self.storage().clone(),
         )
         .with_queue(self.job_queue().cloned())
-        .with_dirty_tasks(Arc::clone(&self.inner.rustup_dirty_counters)))
+        .with_dirty_tasks(Arc::clone(&self.inner.rustup_dirty_counters))
+        .with_health(Arc::clone(self.proxy_health())))
     }
 
     /// rustup 同步任务的脏标记集合，供文件下载与统计刷新循环共享。
@@ -214,6 +220,11 @@ impl AppState {
     /// rustup dist 完整性索引，进程内共享一份，索引缓存按 TTL 复用。
     pub fn rustup_integrity_resolver(&self) -> &Arc<rsp_rustup::RustupManifestIntegrityResolver> {
         &self.inner.rustup_integrity_resolver
+    }
+
+    /// 代理端点健康注册表。
+    pub fn proxy_health(&self) -> &Arc<ProxyHealthRegistry> {
+        &self.inner.proxy_health
     }
 
     /// 上游预设注册表。

@@ -90,7 +90,8 @@ fn service(state: &AppState) -> Result<RustupReleaseService, ApiError> {
         state.require_database()?.clone(),
         state.storage().clone(),
         state.config().clone(),
-    ))
+    )
+    .with_health(Arc::clone(state.proxy_health())))
 }
 
 /// 分页查询发布版本：GET /api/rustup/releases。
