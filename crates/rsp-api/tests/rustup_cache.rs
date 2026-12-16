@@ -7,6 +7,7 @@ mod common;
 use std::sync::Arc;
 
 use axum::Router;
+use axum::http::StatusCode;
 use axum::routing::get;
 use axum_test::TestServer;
 use rsp_api::AppState;
@@ -33,6 +34,18 @@ async fn prepare() -> Option<(Arc<AppState>, DatabaseConnection, std::path::Path
     Some((env.state, env.database, env.root))
 }
 
+/// 启动上游桩路由，返回根地址。
+async fn serve_upstream(app: Router) -> String {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("绑定上游桩端口失败");
+    let address = listener.local_addr().expect("读取桩地址失败");
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    format!("http://{address}")
+}
+
 /// 启动上游桩服务，返回根地址。
 async fn upstream<F>(handler: F) -> String
 where
@@ -46,21 +59,14 @@ where
                 let handler = Arc::clone(&handler);
                 async move {
                     let (status, body) = handler(path);
-                    let status = axum::http::StatusCode::from_u16(status)
-                        .unwrap_or(axum::http::StatusCode::INTERNAL_SERVER_ERROR);
+                    let status =
+                        StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
                     (status, body)
                 }
             },
         ),
     );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("绑定上游桩端口失败");
-    let address = listener.local_addr().expect("读取桩地址失败");
-    tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
-    format!("http://{address}")
+    serve_upstream(app).await
 }
 
 /// 最小 channel manifest。
@@ -254,6 +260,67 @@ async fn metadata_check_reports_each_proxy() {
     assert_eq!(items[1]["success"].as_bool(), Some(false));
     assert_eq!(items[1]["statusCode"].as_i64(), Some(404));
     assert!(items[1]["message"].as_str().is_some());
+}
+
+/// 前一个代理必须等到后一个代理真正收到请求才返回；串行探测会把请求挂住，
+/// 并发探测则能在超时前拿到两个代理的结果。
+#[tokio::test]
+async fn metadata_check_probes_proxies_concurrently() {
+    let Some((state, database, _root)) = prepare().await else {
+        return;
+    };
+    let body = manifest_text();
+    let gate = Arc::new(tokio::sync::Notify::new());
+    let slow_gate = Arc::clone(&gate);
+    let slow_body = body.clone();
+    let slow = Router::new().route(
+        "/{*path}",
+        get(move |_: axum::extract::Path<String>| {
+            let gate = Arc::clone(&slow_gate);
+            let body = slow_body.clone();
+            async move {
+                gate.notified().await;
+                (StatusCode::OK, body)
+            }
+        }),
+    );
+    let fast_gate = Arc::clone(&gate);
+    let fast = Router::new().route(
+        "/{*path}",
+        get(move |_: axum::extract::Path<String>| {
+            let gate = Arc::clone(&fast_gate);
+            let body = body.clone();
+            async move {
+                gate.notify_one();
+                (StatusCode::OK, body)
+            }
+        }),
+    );
+    let slow_root = serve_upstream(slow).await;
+    let fast_root = serve_upstream(fast).await;
+    let slow_proxy = seed_rustup_proxy_with_code(&database, "rustup-slow", &slow_root).await;
+    let fast_proxy = seed_rustup_proxy_with_code(&database, "rustup-fast", &fast_root).await;
+
+    let response = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        server(Arc::clone(&state))
+            .post("/api/rustup/metadata-check")
+            .json(&json!({
+                "version": "stable",
+                "proxySelectionMode": 2,
+                "proxyRepositoryIds": [slow_proxy, fast_proxy]
+            })),
+    )
+    .await
+    .expect("预检应在并发模式下一次返回全部代理结果");
+    response.assert_status_ok();
+    let data: Value = response.json();
+    let items = data["data"]["items"].as_array().expect("items 必须是数组");
+    assert_eq!(items.len(), 2);
+    assert_eq!(items[0]["proxyRepositoryId"].as_i64(), Some(slow_proxy));
+    assert_eq!(items[0]["success"].as_bool(), Some(true));
+    assert_eq!(items[1]["proxyRepositoryId"].as_i64(), Some(fast_proxy));
+    assert_eq!(items[1]["success"].as_bool(), Some(true));
 }
 
 #[tokio::test]

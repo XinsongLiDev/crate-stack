@@ -245,6 +245,7 @@ fn global_timeout_excludes_public_proxy_prefixes() {
     for prefix in [
         "/api/rustup/dist",
         "/api/rustup/update",
+        "/api/rustup/metadata-check",
         "/api/cargo/",
         "/api/chunk-uploads",
         "/api/local-scans",

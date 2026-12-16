@@ -466,13 +466,14 @@ Cargo 客户端看到的 `{version}` 只是协议侧占位名）。
 
 ### 元数据预检
 
-`POST /api/rustup/metadata-check`（实现：`crates/rsp-rustup/src/metadata_check.rs`）在真正建任务前逐个代理验证 manifest 是否可用，只读上游、不写缓存、不改快照。请求体与创建任务的前四个字段同构：`{channel, version, proxySelectionMode, proxyRepositoryIds}`；`version` 与 `channel` 取第一个非空值（都空返回 `40003`，400），随后按 `normalize_version` 归一、`parse_identity` 解析，再 `manifest_path_for` 得到相对路径。
+`POST /api/rustup/metadata-check`（实现：`crates/rsp-rustup/src/metadata_check.rs`）在真正建任务前并发探测所有候选代理并逐条返回 manifest 可用性，只读上游、不写缓存、不改快照。请求体与创建任务的前四个字段同构：`{channel, version, proxySelectionMode, proxyRepositoryIds}`；`version` 与 `channel` 取第一个非空值（都空返回 `40003`，400），随后按 `normalize_version` 归一、`parse_identity` 解析，再 `manifest_path_for` 得到相对路径。
 
 代理集合与创建任务完全一致（AUTO 取 `rustup` 仓库的 `RUSTUP_DIST` 有效端点，INCLUDE 按提交顺序去重并逐条校验存在、启用、含 rustup 协议、有 dist 地址），因此预检结果的顺序就是实际拉取顺序。
 
 响应 `RustupMetadataCheckView`：`requestedVersion, manifestPath, proxySelectionMode, anySuccess, items, serverTime`。`items` 每项为 `RustupMetadataCheckItemView`：`proxyRepositoryId, proxyCode, upstreamRoot, manifestUrl, success, statusCode, elapsedMillis, version, releaseDate, fileCount, matrixEntryCount, message`。
 
 - 单个代理失败不影响其余代理，`success = false` 并填 `statusCode`（上游 HTTP 状态码，类型为无符号整数，直接取自 `reqwest::StatusCode::as_u16()`，未拿到响应时为 `null`）与 `message`（`{稳定错误码}: {文案}`）。预检不复用 `ProxyFetcher`（它把非 2xx 统一折成文案），而是自己构造 `reqwest::Client` 读取结构化状态码：`404` 映射 `40402`，其余非 2xx 映射 `50203`；连接失败、超时等拿不到响应的情况 `statusCode = null`，错误码与文案仍按同样格式返回。
+- 各候选代理并发探测，`items` 仍按代理集合顺序返回（AUTO 取有效端点顺序、INCLUDE 取提交顺序）。单个探测的总时长由端点 `response_timeout_ms` 与 `read_timeout_ms` 的较小值约束（默认 30000 毫秒），该端点不叠加 `server.request_timeout_ms`，避免候选代理较多时串行超时累加导致整次预检返回 `408` + `40801`。
 - `anySuccess` 表示是否至少有一个代理可用；全部失败时仍返回 200，由调用方决定是否继续。
 - 需要在线 rustup 能力（`40002`，400），与创建任务一致。
 

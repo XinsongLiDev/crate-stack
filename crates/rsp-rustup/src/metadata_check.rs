@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use chrono::{DateTime, FixedOffset, Utc};
 use futures_util::TryStreamExt;
+use futures_util::future::join_all;
 use rsp_common::{AppError, ErrorCode};
 use rsp_config::Config;
 use rsp_infra::storage::LocalStorage;
@@ -137,15 +138,19 @@ impl RustupMetadataCheckService {
             .unwrap_or_else(|| ManifestIdentity::Version(requested_version.clone()));
         let manifest_path = manifest_path_for(&identity);
         let requested_label = identity.as_str();
+        let requested_label_ref = requested_label.as_str();
         let proxies = self.proxies(mode, &request.proxy_repository_ids).await?;
-        let mut items = Vec::with_capacity(proxies.len());
-        for snapshot in &proxies {
+        // 各代理之间没有依赖，并发探测，避免候选代理逐个超时把耗时累加超过请求预算。
+        // `join_all` 保持输入顺序，因此 items 仍与实际拉取顺序一致。
+        let manifest_path_ref = manifest_path.as_str();
+        let items = join_all(proxies.iter().map(|snapshot| {
             let endpoint = snapshot.to_endpoint();
-            items.push(
-                self.check_one(&endpoint, &manifest_path, &requested_label)
-                    .await,
-            );
-        }
+            async move {
+                self.check_one(&endpoint, manifest_path_ref, requested_label_ref)
+                    .await
+            }
+        }))
+        .await;
         let any_success = items.iter().any(|item| item.success);
         Ok(RustupMetadataCheckView {
             requested_version,
@@ -415,8 +420,9 @@ impl MetadataFetchFailure {
 
 /// 构造预检用的 HTTP 客户端。
 ///
-/// 超时口径与 `rsp_platform::proxy::fetch` 里的客户端一致（连接超时 + 读取空闲超时，
-/// 不用 `ClientBuilder::timeout` 覆盖整体请求），但需要拿到未经转换的
+/// 连接超时与读取空闲超时沿用端点配置，另用端点的 `response_timeout_ms`
+/// （与 `read_timeout_ms` 取较小值，默认 30000）约束单次探测的总时长，
+/// 避免响应缓慢但不断流的端点拖住整个预检；仍需要拿到未经转换的
 /// `reqwest::Response`：平台层客户端把非 2xx 直接映射成错误文案，无法还原结构化状态码。
 fn metadata_client(
     endpoint: &EffectiveProxyEndpoint,
@@ -426,6 +432,7 @@ fn metadata_client(
         .read_timeout(Duration::from_millis(
             endpoint.download_idle_timeout() as u64
         ))
+        .timeout(Duration::from_millis(endpoint.response_timeout() as u64))
         .redirect(reqwest::redirect::Policy::limited(
             endpoint.max_redirects() as usize
         ))

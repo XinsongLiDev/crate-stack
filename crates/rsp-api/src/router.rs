@@ -39,15 +39,16 @@ const LOCAL_SCAN_PREFIX: &str = "/api/local-scans";
 const RUSTUP_PROXY_PREFIX: &str = "/api/rustup/dist";
 /// rustup update 通道前缀；rustup-init 约 21 MiB，与 dist 通道同理跳过全局超时。
 const RUSTUP_UPDATE_PROXY_PREFIX: &str = "/api/rustup/update";
+/// rustup 元数据预检路径；会并发探测全部候选代理，单次探测由端点超时兜底。
+const RUSTUP_METADATA_CHECK_PATH: &str = "/api/rustup/metadata-check";
 /// Cargo 协议路径前缀；sparse index 与 crate 下载在冷缓存回源时可能超过全局 30 秒。
 const CARGO_PROTOCOL_PREFIX: &str = "/api/cargo/";
 
 /// 全局单请求超时跳过的路径前缀。
 ///
 /// 前四个前缀由 `chunk_upload.request_timeout_ms` 单独计时，`/api/local-scans`
-/// 不叠加任何超时，三个公开代理/协议前缀交由代理自身的 read_timeout 与
-/// `download_total_timeout_ms` 兜底。
-pub const GLOBAL_TIMEOUT_EXCLUDED_PREFIXES: [&str; 8] = [
+/// 不叠加任何超时，公开代理/协议前缀与元数据预检交由代理端点自身的超时兜底。
+pub const GLOBAL_TIMEOUT_EXCLUDED_PREFIXES: [&str; 9] = [
     CHUNK_UPLOAD_PREFIX,
     RUSTUP_UPLOAD_PREFIX,
     CARGO_REPOSITORY_PREFIX,
@@ -55,6 +56,7 @@ pub const GLOBAL_TIMEOUT_EXCLUDED_PREFIXES: [&str; 8] = [
     LOCAL_SCAN_PREFIX,
     RUSTUP_PROXY_PREFIX,
     RUSTUP_UPDATE_PROXY_PREFIX,
+    RUSTUP_METADATA_CHECK_PATH,
     CARGO_PROTOCOL_PREFIX,
 ];
 
