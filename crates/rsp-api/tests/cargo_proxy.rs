@@ -362,7 +362,7 @@ async fn release_age_filter_drops_too_new_upstream_versions() {
 }
 
 #[tokio::test]
-async fn proxy_index_retries_not_found_on_first_endpoint_then_fails_over() {
+async fn proxy_index_retries_server_error_on_first_endpoint_then_fails_over() {
     let Some((state, database)) = prepare().await else {
         return;
     };
@@ -423,7 +423,64 @@ async fn proxy_index_retries_not_found_on_first_endpoint_then_fails_over() {
     assert_eq!(
         not_found_calls.load(std::sync::atomic::Ordering::SeqCst),
         2,
-        "404 也应在第一个端点内重试到 retry_count + 1 次后才切换"
+        "500 应在第一个端点内重试到 retry_count + 1 次后才切换"
+    );
+}
+
+#[tokio::test]
+async fn proxy_index_fails_over_immediately_on_not_found() {
+    let Some((state, database)) = prepare().await else {
+        return;
+    };
+    let not_found_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counter = Arc::clone(&not_found_calls);
+    let missing = upstream(move |path| {
+        // 环境探测也会访问代理端点的 config.json（HEAD），这里只统计索引请求。
+        if path.starts_with("de/mo/") {
+            counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+        (404, Vec::new())
+    })
+    .await;
+    let line = "{\"name\":\"demo\",\"vers\":\"1.0.0\",\"deps\":[],\"cksum\":\"aa\",\"features\":{},\"yanked\":false}\n";
+    let body = line.to_owned();
+    let working = upstream(move |path| {
+        if path == "de/mo/demo" {
+            (200, body.clone().into_bytes())
+        } else {
+            (404, Vec::new())
+        }
+    })
+    .await;
+    let repository_id = seed_repository(&database, "hosted").await;
+    let first_id = seed_proxy_at(&database, repository_id, "first", Some(&missing), None, 1).await;
+    let second_id =
+        seed_proxy_at(&database, repository_id, "second", Some(&working), None, 2).await;
+    for id in [first_id, second_id] {
+        proxy_repository::Entity::update_many()
+            .col_expr(
+                proxy_repository::Column::RetryCount,
+                sea_orm::sea_query::Expr::value(5),
+            )
+            .col_expr(
+                proxy_repository::Column::RetryBackoffMs,
+                sea_orm::sea_query::Expr::value(0),
+            )
+            .filter(proxy_repository::Column::Id.eq(id))
+            .exec(&database)
+            .await
+            .expect("更新端点重试配置失败");
+    }
+
+    let response = server(state)
+        .get("/api/cargo/hosted/proxy/de/mo/demo")
+        .await;
+    response.assert_status_ok();
+    assert_eq!(response.text(), line);
+    assert_eq!(
+        not_found_calls.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "404 不应在同一个端点内重复尝试"
     );
 }
 

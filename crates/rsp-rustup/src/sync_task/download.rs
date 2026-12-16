@@ -100,6 +100,7 @@ impl RustupSyncTaskService {
                     }
                     Err(error) => {
                         self.health.record_failure_for_error(&key, error.code());
+                        let not_found = error.code() == ErrorCode::ArtifactFileNotFound;
                         let last_proxy_id = endpoint.proxy_repository_id;
                         let message = describe_error(&error);
                         retry_count += 1;
@@ -113,6 +114,10 @@ impl RustupSyncTaskService {
                         )
                         .await?;
                         last_error = Some(error);
+                        if not_found {
+                            // 该端点没有这个文件，直接换下一个端点，不再重复等待。
+                            break;
+                        }
                         if attempt < attempts {
                             sleep_before_retry(endpoint, attempt, attempts).await;
                         }

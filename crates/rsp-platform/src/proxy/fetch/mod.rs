@@ -250,7 +250,13 @@ impl ProxyFetcher {
                     }
                     Err(error) => {
                         self.health.record_failure_for_error(&key, error.code());
+                        let not_found = error.code() == ErrorCode::ArtifactFileNotFound;
                         last_error = Some(error);
+                        if not_found {
+                            // 资源在该端点不存在，重复请求同一路径只会得到同样的 404；
+                            // 直接切换到下一个端点，仍不把 404 计入熔断。
+                            break;
+                        }
                         sleep_before_retry(endpoint, attempt, attempts).await;
                     }
                 }
@@ -455,7 +461,13 @@ impl ProxyFetcher {
                     }
                     Err(error) => {
                         self.health.record_failure_for_error(&key, error.code());
+                        let not_found = error.code() == ErrorCode::ArtifactFileNotFound;
                         last_error = Some(error);
+                        if not_found {
+                            // 资源在该端点不存在，重复请求同一路径只会得到同样的 404；
+                            // 直接切换到下一个端点，仍不把 404 计入熔断。
+                            break;
+                        }
                         sleep_before_retry(endpoint, attempt, attempts).await;
                     }
                 }

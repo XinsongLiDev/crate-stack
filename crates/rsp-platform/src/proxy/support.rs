@@ -17,8 +17,8 @@ pub const DEFAULT_RESPONSE_TIMEOUT_MS: i32 = 30_000;
 pub const DEFAULT_READ_TIMEOUT_MS: i32 = 30_000;
 /// 默认下载空闲超时毫秒。
 pub const DEFAULT_DOWNLOAD_IDLE_TIMEOUT_MS: i32 = 60_000;
-/// 默认下载总超时毫秒。
-pub const DEFAULT_DOWNLOAD_TOTAL_TIMEOUT_MS: i32 = 300_000;
+/// 默认下载总超时毫秒；0 表示不限制单文件总时长，仅由读取空闲超时兜底。
+pub const DEFAULT_DOWNLOAD_TOTAL_TIMEOUT_MS: i32 = 0;
 /// 默认失败重试次数。
 ///
 /// 语义是「同一个代理失败后再试几次」，配合 `retry_attempts()` 得到每个代理最多
@@ -147,7 +147,7 @@ pub fn validate_fields(fields: &ProxyFields) -> Result<(), AppError> {
     check_range(
         "下载总超时",
         fields.download_total_timeout_ms,
-        1,
+        0,
         DOWNLOAD_TOTAL_MAX_MS,
     )?;
     check_range("失败重试次数", fields.retry_count, 0, RETRY_COUNT_MAX)?;

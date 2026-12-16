@@ -286,9 +286,9 @@ bundled_fallback_enabled = true
 bundled_catalog_path = "rustup/bundled-release-versions.json"
 
 [rustup_download]
-# 全局最大并发下载数。默认 48；可选整数，非正值回退 4。
-# 推荐：保持 48；上游带宽有限时下调到 8~16。
-max_concurrent_downloads = 48
+# 全局最大并发下载数。默认 12；可选整数，非正值回退 4。
+# 推荐：保持 12；上游带宽充足时可上调，弱网或 SQLite 部署建议维持 12 以内。
+max_concurrent_downloads = 12
 
 [rustup_sync]
 # 文件任务落定后批量刷新任务统计的延迟（毫秒）。默认 2000；可选正数，0 回退 2000。
