@@ -9,6 +9,7 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use futures_util::stream::StreamExt;
 use rsp_common::{AppError, ErrorCode};
 use rsp_config::Config;
 use rsp_infra::storage::{LocalStorage, StoredObject};
@@ -37,6 +38,8 @@ pub const ARCHIVE_PREFIX: &str = "archive/";
 pub const BOOTSTRAP_PREFIX: &str = "dist/";
 /// sha256 侧车后缀。
 pub const SHA256_SUFFIX: &str = ".sha256";
+/// 同时预缓存 rustup-init 的平台数量上限。
+const UPDATE_ROOT_TRIPLE_CONCURRENCY: usize = 8;
 
 /// rustup update-root 预缓存服务。
 #[derive(Debug, Clone)]
@@ -77,8 +80,8 @@ impl RustupUpdateRootSyncService {
     ///
     /// `dist_endpoints` 是本次快照同步使用的 dist 端点；update 端点会按其中出现的
     /// 代理仓库过滤，保证与 dist 通道使用同一批上游。为空表示不过滤。
-    /// `discovered` 是本次 dist manifest 中出现的平台，用作白名单之外的新平台来源；
-    /// `host_triples` 为空时与内置白名单合并，非空时以显式指定为准。
+    /// `discovered` 是本次 dist manifest 中出现的平台；无论来自显式指定还是清单，
+    /// 最终都只保留官方提供 `rustup-init` 的平台。
     pub async fn sync(
         &self,
         host_triples: &[String],
@@ -117,11 +120,21 @@ impl RustupUpdateRootSyncService {
             );
         }
         let mut skipped = Vec::new();
-        for triple in &triples {
-            if let Err(error) = self
-                .cache_rustup_init(&endpoints, &rustup_version, triple)
-                .await
-            {
+        // 平台之间互不依赖，有界并发避免串行等待；单个平台内四个文件仍串行缓存。
+        let mut tasks = futures_util::stream::iter(triples.iter().cloned())
+            .map(|triple| {
+                let endpoints = &endpoints;
+                let rustup_version = &rustup_version;
+                async move {
+                    let result = self
+                        .cache_rustup_init(endpoints, rustup_version, &triple)
+                        .await;
+                    (triple, result)
+                }
+            })
+            .buffer_unordered(UPDATE_ROOT_TRIPLE_CONCURRENCY);
+        while let Some((triple, result)) = tasks.next().await {
+            if let Err(error) = result {
                 // 只有部分 target triple 有对应的 rustup-init（裸机、wasm、iOS 等都没有），
                 // 上游 404 时跳过该平台而不是让整次同步失败。
                 if error.code() != ErrorCode::ArtifactFileNotFound {
@@ -131,7 +144,7 @@ impl RustupUpdateRootSyncService {
                     triple = %triple,
                     "上游未提供该平台的 rustup-init，跳过 update-root 预缓存"
                 );
-                skipped.push(triple.clone());
+                skipped.push(triple);
             }
         }
         if !skipped.is_empty() {
@@ -141,6 +154,7 @@ impl RustupUpdateRootSyncService {
                 "部分平台缺少 rustup-init，已跳过"
             );
         }
+        drop(tasks);
         Ok(rustup_version)
     }
 

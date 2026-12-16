@@ -118,18 +118,15 @@ pub fn all_rustup_init_triples() -> Vec<String> {
 
 /// 计算 update-root 预缓存要覆盖的平台集合。
 ///
-/// `requested` 非空表示调用方显式指定了平台：原样采用（只做去空白、小写与去重），
-/// 不再用内置白名单静默过滤，否则上游新增平台后同步任务永远拿不到它的引导文件；
-/// 上游没有该平台的 `rustup-init` 时由同步流程按 404 跳过并告警。
-///
-/// `requested` 为空表示不限平台：以内置白名单为种子，并入 `discovered`
-/// （本次 dist manifest 里出现的平台），这样白名单滞后于官网时也能自动补上新平台。
+/// 无论显式指定还是来自 manifest，都只保留官方提供 `rustup-init` 的平台。
+/// 目标三元组里还有大量只存在于 dist 清单、没有引导程序的平台（wasm、裸机、
+/// sanitizer 等），对它们逐个请求 update-root 只会产生注定 404 的重试风暴。
 pub fn merge_rustup_init_triples(requested: &[String], discovered: &[String]) -> Vec<String> {
     let normalized = |triples: &[String]| -> Vec<String> {
         let mut result: Vec<String> = Vec::new();
         for triple in triples {
             let value = triple.trim().to_ascii_lowercase();
-            if !value.is_empty() && !result.contains(&value) {
+            if !value.is_empty() && !result.contains(&value) && supports_rustup_init(&value) {
                 result.push(value);
             }
         }
@@ -351,7 +348,7 @@ mod tests {
     }
 
     #[test]
-    fn merge_extends_whitelist_with_discovered_triples() {
+    fn merge_filters_discovered_triples_without_rustup_init() {
         let merged = merge_rustup_init_triples(
             &[],
             &[
@@ -360,9 +357,21 @@ mod tests {
                 "brand-new-target".to_owned(),
             ],
         );
-        assert_eq!(merged.len(), RUSTUP_INIT_TRIPLES.len() + 1);
-        assert!(merged.iter().any(|triple| triple == "brand-new-target"));
+        assert_eq!(merged.len(), RUSTUP_INIT_TRIPLES.len());
+        assert!(!merged.iter().any(|triple| triple == "brand-new-target"));
         assert!(merged.iter().any(|triple| triple == "aarch64-apple-darwin"));
+    }
+
+    #[test]
+    fn merge_filters_requested_triples_without_rustup_init() {
+        let merged = merge_rustup_init_triples(
+            &[
+                "x86_64-pc-windows-gnullvm".to_owned(),
+                "x86_64-unknown-linux-gnu".to_owned(),
+            ],
+            &[],
+        );
+        assert_eq!(merged, vec!["x86_64-unknown-linux-gnu".to_owned()]);
     }
 
     #[test]

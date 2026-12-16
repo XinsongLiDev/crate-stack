@@ -892,9 +892,9 @@ async fn include_rustup_rejects_unsafe_host_triple() {
     );
 }
 
-/// 官网新增平台（白名单未收录）在 hostTriples 为空时也要被预缓存覆盖。
+/// dist 清单里的平台若没有官方 rustup-init，不应进入 update-root 预缓存。
 #[tokio::test]
-async fn include_rustup_covers_platforms_discovered_from_manifest() {
+async fn include_rustup_ignores_platforms_without_rustup_init() {
     let Some((state, database, root)) = prepare().await else {
         return;
     };
@@ -958,7 +958,10 @@ async fn include_rustup_covers_platforms_discovered_from_manifest() {
         format!("archive/1.28.1/{new_triple}/rustup-init"),
         format!("dist/{new_triple}/rustup-init"),
     ] {
-        assert!(update_root.join(&relative).is_file(), "应预缓存 {relative}");
+        assert!(
+            !update_root.join(&relative).exists(),
+            "无 rustup-init 的平台不应被预缓存：{relative}"
+        );
     }
 }
 
