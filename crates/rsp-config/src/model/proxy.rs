@@ -10,6 +10,7 @@ pub struct ProxyConfig {
     pub rustup: RustupUpstreamConfig,
     pub cache: ProxyCacheConfig,
     pub presets: ProxyPresetConfig,
+    pub health: ProxyHealthConfig,
 }
 
 /// 代理上游预设来源。
@@ -39,6 +40,34 @@ impl ProxyPresetConfig {
             None
         } else {
             Some(trimmed)
+        }
+    }
+}
+
+/// 代理端点健康与熔断配置。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ProxyHealthConfig {
+    /// 是否启用运行时健康排序与熔断，默认 true。
+    pub enabled: bool,
+    /// 连续失败多少次后熔断（Open），默认 3。
+    pub failure_threshold: u32,
+    /// 熔断冷却时间（毫秒），到期后进入 HalfOpen 允许一次探测，默认 30000。
+    pub cooldown_ms: u64,
+    /// 探测间隔（毫秒），Open 状态到期前最短探测间隔，默认 30000。
+    pub probe_interval_ms: u64,
+    /// EWMA 延迟平滑系数，取值 (0.0, 1.0]，默认 0.3。
+    pub ewma_alpha: f64,
+}
+
+impl Default for ProxyHealthConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            failure_threshold: 3,
+            cooldown_ms: 30_000,
+            probe_interval_ms: 30_000,
+            ewma_alpha: 0.3,
         }
     }
 }

@@ -196,6 +196,11 @@ pub(super) fn apply_env(config: &mut Config) -> Result<(), ConfigError> {
         "RSP_PROXY__CACHE__STALE_WHILE_REVALIDATE" => "proxy.cache.stale_while_revalidate", parse_from_str::<bool>, proxy.cache.stale_while_revalidate;
         "RSP_PROXY__CACHE__SWR_MAX_CONCURRENCY" => "proxy.cache.swr_max_concurrency", parse_from_str::<u32>, proxy.cache.swr_max_concurrency;
         "RSP_PROXY__CACHE__SWR_QUEUE_CAPACITY" => "proxy.cache.swr_queue_capacity", parse_from_str::<u32>, proxy.cache.swr_queue_capacity;
+        "RSP_PROXY__HEALTH__ENABLED" => "proxy.health.enabled", parse_from_str::<bool>, proxy.health.enabled;
+        "RSP_PROXY__HEALTH__FAILURE_THRESHOLD" => "proxy.health.failure_threshold", parse_from_str::<u32>, proxy.health.failure_threshold;
+        "RSP_PROXY__HEALTH__COOLDOWN_MS" => "proxy.health.cooldown_ms", parse_from_str::<u64>, proxy.health.cooldown_ms;
+        "RSP_PROXY__HEALTH__PROBE_INTERVAL_MS" => "proxy.health.probe_interval_ms", parse_from_str::<u64>, proxy.health.probe_interval_ms;
+        "RSP_PROXY__HEALTH__EWMA_ALPHA" => "proxy.health.ewma_alpha", parse_from_str::<f64>, proxy.health.ewma_alpha;
         "RSP_CHUNK_UPLOAD__SESSION_TTL_MS" => "chunk_upload.session_ttl_ms", parse_from_str::<u64>, chunk_upload.session_ttl_ms;
         "RSP_CHUNK_UPLOAD__CLEANUP_DELAY_MS" => "chunk_upload.cleanup_delay_ms", parse_from_str::<u64>, chunk_upload.cleanup_delay_ms;
         "RSP_CHUNK_UPLOAD__DEFAULT_CHUNK_SIZE" => "chunk_upload.default_chunk_size", parse_from_str::<u64>, chunk_upload.default_chunk_size;
@@ -714,6 +719,32 @@ fn validate_proxy_presets_external_path(config: &Config) -> Result<(), ConfigErr
     Ok(())
 }
 
+/// 校验 proxy.health 配置取值。
+fn validate_proxy_health(config: &Config) -> Result<(), ConfigError> {
+    let health = &config.proxy.health;
+    if health.failure_threshold == 0 {
+        return Err(ConfigError::Invalid(
+            "proxy.health.failure_threshold 必须大于 0".to_owned(),
+        ));
+    }
+    if health.cooldown_ms == 0 {
+        return Err(ConfigError::Invalid(
+            "proxy.health.cooldown_ms 必须大于 0".to_owned(),
+        ));
+    }
+    if health.probe_interval_ms == 0 {
+        return Err(ConfigError::Invalid(
+            "proxy.health.probe_interval_ms 必须大于 0".to_owned(),
+        ));
+    }
+    if !(health.ewma_alpha > 0.0 && health.ewma_alpha <= 1.0) {
+        return Err(ConfigError::Invalid(
+            "proxy.health.ewma_alpha 必须在 (0.0, 1.0] 范围内".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
 /// 校验入口：按既定顺序调用各具名校验函数，任一失败立即返回。
 pub(super) fn validate(config: &Config) -> Result<(), ConfigError> {
     validate_server_port(config)?;
@@ -755,6 +786,7 @@ pub(super) fn validate(config: &Config) -> Result<(), ConfigError> {
     validate_webhook_timeout(config)?;
     validate_webhook_max_attempts(config)?;
     validate_proxy_presets_external_path(config)?;
+    validate_proxy_health(config)?;
     Ok(())
 }
 
@@ -763,7 +795,7 @@ mod tests {
     use super::*;
 
     /// 进程环境变量是全局状态：任何读取环境变量的用例都必须先持锁，
-    /// 因为 apply_env 会读取描述表中的全部 125 个键，load / load_default 内部也会调它。
+    /// 因为 apply_env 会读取描述表中的全部 130 个键，load / load_default 内部也会调它。
     static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     fn env_lock() -> std::sync::MutexGuard<'static, ()> {
