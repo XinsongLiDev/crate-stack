@@ -343,11 +343,11 @@ rustup 工具链版本快照表。
 - `status`：快照状态 code
 - `release_status`：发布状态 code
 - `promoted_channel`：已提升到的内网 channel
-- `total_files`：文件总数
-- `downloaded_files`：已下载文件数
-- `failed_files`：失败文件数
-- `total_bytes`：总字节数
-- `downloaded_bytes`：已下载字节数
+- `total_files`：有效同步范围的文件总数（存在 `available = true` 且 `selected = true` 的包文件时只统计选中行，否则统计全部 available 行）
+- `downloaded_files`：有效同步范围内已下载文件数
+- `failed_files`：有效同步范围内失败文件数；大于 0 时快照 `status = 4`（FAILED）
+- `total_bytes`：有效同步范围的总字节数
+- `downloaded_bytes`：有效同步范围的已下载字节数
 - `manifest_path`：manifest 存储相对路径
 - `error_message`：失败原因
 
