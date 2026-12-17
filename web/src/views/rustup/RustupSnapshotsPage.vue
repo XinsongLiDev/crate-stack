@@ -30,7 +30,7 @@
               :percentage="filePercent(row)"
               :status="row.status === 4 ? 'exception' : row.status === 3 ? 'success' : undefined"
             />
-            <span class="text-muted">{{ row.downloadedFiles ?? 0 }} / {{ row.totalFiles ?? 0 }} · {{ formatBytes(row.downloadedBytes) }}</span>
+            <span class="text-muted">{{ formatBytes(row.downloadedBytes) }} / {{ formatBytes(row.totalBytes) }} · {{ row.downloadedFiles ?? 0 }} / {{ row.totalFiles ?? 0 }}</span>
           </template>
         </el-table-column>
         <el-table-column prop="releaseDate" :label="t('rustup.snapshots.column.releaseDate')" width="120" />
@@ -175,6 +175,7 @@ import type {
   RustupSnapshotResponse
 } from '@/api/types';
 import { formatBytes, formatDateTime } from '@/utils/format';
+import { rustupSnapshotProgressPercent } from './rustupProgress';
 
 defineOptions({ name: 'RustupSnapshotsPage' });
 
@@ -214,11 +215,7 @@ const detailTitle = computed(() =>
 
 /** 计算文件下载百分比。 */
 function filePercent(row: RustupSnapshotResponse): number {
-  const totalFiles = Number(row.totalFiles ?? 0);
-  if (!totalFiles) {
-    return 0;
-  }
-  return Math.min(100, Math.round((Number(row.downloadedFiles ?? 0) / totalFiles) * 100));
+  return rustupSnapshotProgressPercent(row);
 }
 
 /** 加载快照列表。 */

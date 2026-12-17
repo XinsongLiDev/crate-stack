@@ -33,7 +33,7 @@
         <el-table-column :label="t('rustup.sync.progress')" min-width="180">
           <template #default="{ row }">
             <el-progress :percentage="percentOf(row)" :status="row.status === 8 ? 'exception' : row.status === 6 ? 'success' : undefined" />
-            <span class="text-muted">{{ t('rustup.sync.fileProgress', { finished: row.finishedFiles ?? 0, total: row.totalFiles ?? 0, failed: row.failedFiles ?? 0 }) }}</span>
+            <span class="text-muted">{{ t('rustup.sync.fileProgress', { finished: row.finishedFiles ?? 0, total: row.totalFiles ?? 0, failed: row.failedFiles ?? 0 }) }} · {{ formatBytes(row.downloadedBytes) }} / {{ formatBytes(row.totalBytes) }}</span>
           </template>
         </el-table-column>
         <el-table-column :label="t('common.actions')" width="290" fixed="right">
@@ -85,8 +85,10 @@ import {
   textOf
 } from '@/api/enums';
 import type { RustupSyncTaskResponse } from '@/api/types';
+import { formatBytes } from '@/utils/format';
 import RustupSyncTaskCreateDialog from './components/RustupSyncTaskCreateDialog.vue';
 import RustupSyncTaskLiveDrawer from './components/RustupSyncTaskLiveDrawer.vue';
+import { rustupTaskProgressPercent } from './rustupProgress';
 
 defineOptions({ name: 'RustupSyncTasksPage' });
 
@@ -105,11 +107,7 @@ const createVisible = ref(false);
 
 /** 计算进度百分比。 */
 function percentOf(row: RustupSyncTaskResponse): number {
-  const totalFiles = Number(row.totalFiles ?? 0);
-  if (!totalFiles) {
-    return 0;
-  }
-  return Math.min(100, Math.round((Number(row.finishedFiles ?? 0) / totalFiles) * 100));
+  return rustupTaskProgressPercent(row);
 }
 
 /** 是否处于活动状态。 */
