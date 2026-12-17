@@ -141,6 +141,10 @@ WAL 的 checkpoint 抖动。该规整在配置加载阶段完成后由 `rsp_infr
   其它连接在 `busy_timeout` 后报 `database is locked`（例如 rustup channel 提升曾因在写事务内校验 28GB 包文件耗时约 10 秒，
   导致并发下载进度写入被拒并永久标记失败）。这类校验必须在事务外完成，事务内只做短查询、指纹复核与指针写入
   （`crates/rsp-rustup/src/channel_service.rs` 的 `prepare_snapshot_ready` / `inspect_snapshot_ready`）。
+- rustup 同步任务的读写路径对 SQLite 繁忙错误做退避重试（`retry_database_busy`，默认 60 次、200ms 起指数退避封顶 2s）；
+  下载进度写入遇到繁忙只记录告警并跳过本次进度，不中断下载；失败状态与包文件状态在同一写事务内更新，避免留下半更新或
+  永久 `RUNNING` 的孤儿文件；后台统计刷新循环每 30 个周期回收超过 5 分钟未更新的 `RUNNING` 文件重排，启动恢复仍会重置所有
+  `RUNNING` 任务。
 - `Sha256MtimeCache` 采用单条 upsert 写缓存，读/写数据库失败时降级为 `warn`（读取按未命中、写入跳过），不影响摘要计算结果；
   Webhook 抢占在 SQLite 下通过 `transaction_write` 等待写锁，PostgreSQL 保持 `FOR UPDATE SKIP LOCKED`。
 - 聚合查询必须显式 `CAST(COALESCE(SUM(...), 0) AS BIGINT)`：PostgreSQL 的 `SUM(bigint)` 返回 `NUMERIC`，

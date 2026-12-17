@@ -12,6 +12,9 @@ use chrono::{DateTime, FixedOffset, Utc};
 use futures_util::StreamExt;
 use rsp_common::{AppError, ErrorCode, PageResult, normalize_page, normalize_size};
 use rsp_config::Config;
+use std::error::Error as StdError;
+
+use rsp_infra::db::error::is_database_busy;
 use rsp_infra::db::with_row_lock;
 use rsp_infra::entity::{
     rustup_package_file, rustup_sync_task, rustup_sync_task_file, rustup_sync_task_proxy,
@@ -533,20 +536,50 @@ impl RustupSyncTaskService {
         }
     }
 
-    pub(super) async fn find_file_task(
+    /// 读取任务并把数据库繁忙等错误向上抛出，用于不能把「读失败」误判为「不存在」的路径。
+    pub(super) async fn load_task(
+        &self,
+        task_id: i64,
+    ) -> Result<Option<rustup_sync_task::Model>, AppError> {
+        retry_database_busy(|| async {
+            rustup_sync_task::Entity::find_by_id(task_id)
+                .one(&self.db)
+                .await
+                .map_err(map_db_error)
+        })
+        .await
+    }
+
+    /// 带有限次繁忙重试的任务读取。
+    pub(super) async fn load_task_limited(
+        &self,
+        task_id: i64,
+        max_retries: u32,
+    ) -> Result<Option<rustup_sync_task::Model>, AppError> {
+        retry_database_busy_limited(
+            || async {
+                rustup_sync_task::Entity::find_by_id(task_id)
+                    .one(&self.db)
+                    .await
+                    .map_err(map_db_error)
+            },
+            max_retries,
+        )
+        .await
+    }
+
+    /// 读取文件任务并把数据库繁忙等错误向上抛出。
+    pub(super) async fn load_file_task(
         &self,
         file_task_id: i64,
-    ) -> Option<rustup_sync_task_file::Model> {
-        match rustup_sync_task_file::Entity::find_by_id(file_task_id)
-            .one(&self.db)
-            .await
-        {
-            Ok(file) => file,
-            Err(error) => {
-                tracing::warn!(file_task_id, error = %error, "读取 rustup 同步文件任务失败");
-                None
-            }
-        }
+    ) -> Result<Option<rustup_sync_task_file::Model>, AppError> {
+        retry_database_busy(|| async {
+            rustup_sync_task_file::Entity::find_by_id(file_task_id)
+                .one(&self.db)
+                .await
+                .map_err(map_db_error)
+        })
+        .await
     }
 }
 
@@ -653,6 +686,66 @@ fn is_current_run(task: &rustup_sync_task::Model, run_token: &str) -> bool {
 
 fn is_current_file_run(file: &rustup_sync_task_file::Model, run_token: &str) -> bool {
     file.run_token.as_deref() == Some(run_token)
+}
+
+/// 数据库繁忙重试的默认次数与退避上限。
+///
+/// SQLite 只有一个写者；提升 channel 等写事务可能持续数秒。同步任务里的关键写入
+/// （失败态、完成态、断点元数据）不能因为一次 busy 就永久失败或留下孤儿 RUNNING。
+const DB_BUSY_RETRY_LIMIT: u32 = 60;
+const DB_BUSY_RETRY_BASE_DELAY_MS: u64 = 200;
+const DB_BUSY_RETRY_MAX_DELAY_MS: u64 = 2_000;
+
+/// 判断 AppError 的错误链里是否包含数据库繁忙（SQLITE_BUSY/LOCKED 或 PG 55P03）。
+pub(super) fn is_database_busy_error(error: &AppError) -> bool {
+    fn walk(source: &(dyn std::error::Error + 'static)) -> bool {
+        if let Some(database) = source.downcast_ref::<sea_orm::DbErr>() {
+            return is_database_busy(database);
+        }
+        source.source().is_some_and(walk)
+    }
+    StdError::source(error).is_some_and(walk)
+}
+
+/// 在遇到数据库繁忙错误时按退避重试，其它错误立即返回。
+pub(super) async fn retry_database_busy<T, F, Fut>(operation: F) -> Result<T, AppError>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<T, AppError>>,
+{
+    retry_database_busy_limited(operation, DB_BUSY_RETRY_LIMIT).await
+}
+
+/// 带最大重试次数的繁忙重试实现。
+pub(super) async fn retry_database_busy_limited<T, F, Fut>(
+    mut operation: F,
+    max_retries: u32,
+) -> Result<T, AppError>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<T, AppError>>,
+{
+    let mut retry = 0;
+    loop {
+        match operation().await {
+            Ok(value) => return Ok(value),
+            Err(error) if is_database_busy_error(&error) && retry < max_retries => {
+                retry += 1;
+                let multiplier = 1u64 << retry.min(4);
+                let delay_ms = DB_BUSY_RETRY_BASE_DELAY_MS
+                    .saturating_mul(multiplier)
+                    .min(DB_BUSY_RETRY_MAX_DELAY_MS);
+                tracing::warn!(
+                    attempt = retry,
+                    delay_ms,
+                    error = %error,
+                    "rustup 同步任务数据库繁忙，延迟后重试"
+                );
+                tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+            }
+            Err(error) => return Err(error),
+        }
+    }
 }
 
 fn is_terminal_status(status: i32) -> bool {

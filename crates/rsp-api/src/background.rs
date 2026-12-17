@@ -437,6 +437,9 @@ pub fn spawn_sha256_cache_cleanup(
     }))
 }
 
+/// 运行期回收 rustup 同步中长时间未更新进度文件的时间阈值（5 分钟）。
+const RUSTUP_STALE_RUNNING_FILE_MS: i64 = 5 * 60 * 1000;
+
 /// 启动 rustup 同步任务统计的脏标记批量刷新循环。
 ///
 /// `RustupSyncTaskServiceImpl.flushDirtyTaskCounters`：单个文件下载结束后
@@ -469,6 +472,8 @@ pub fn spawn_rustup_sync_counter_refresh(
         if !wait_first_tick(&mut ticker, &cancel).await {
             return;
         }
+        // 每 30 个刷新周期（默认约 60 秒）回收一次长时间无进度更新的 RUNNING 文件。
+        let mut recovery_ticks: u32 = 0;
         loop {
             tokio::select! {
                 _ = cancel.cancelled() => return,
@@ -478,6 +483,21 @@ pub fn spawn_rustup_sync_counter_refresh(
                 if let Err(error) = service.flush_task_counters(task_id).await {
                     tracing::warn!(task_id, %error, "刷新 rustup 同步任务统计失败，将在下一周期重试");
                     dirty.requeue(task_id);
+                }
+            }
+            recovery_ticks = recovery_ticks.saturating_add(1);
+            if recovery_ticks.is_multiple_of(30) {
+                match service
+                    .recover_stale_running_files(RUSTUP_STALE_RUNNING_FILE_MS)
+                    .await
+                {
+                    Ok(recovered) if recovered > 0 => {
+                        tracing::warn!(recovered, "已回收长时间未更新的 rustup 下载文件");
+                    }
+                    Ok(_) => {}
+                    Err(error) => {
+                        tracing::warn!(%error, "回收长时间未更新的 rustup 下载文件失败");
+                    }
                 }
             }
         }

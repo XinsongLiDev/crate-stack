@@ -97,6 +97,69 @@ impl RustupSyncTaskService {
         Ok(())
     }
 
+    /// 运行期回收长时间未更新进度的 RUNNING 文件：把文件重新置为 QUEUED 并重投下载任务。
+    ///
+    /// 典型场景：worker 在写失败态时数据库持续不可用，错误被记录后 worker 退出，
+    /// 文件仍停在 RUNNING 导致整个任务永远无法完成。启动恢复覆盖重启场景，
+    /// 本方法覆盖进程仍在运行时的孤儿状态。
+    pub async fn recover_stale_running_files(
+        &self,
+        stale_after_ms: i64,
+    ) -> Result<usize, AppError> {
+        let cutoff =
+            Utc::now().fixed_offset() - chrono::TimeDelta::milliseconds(stale_after_ms.max(0));
+        let tasks = rustup_sync_task::Entity::find()
+            .filter(rustup_sync_task::Column::Status.eq(TASK_STATUS_RUNNING))
+            .all(&self.db)
+            .await
+            .map_err(map_db_error)?;
+        let mut recovered = 0usize;
+        for task in tasks {
+            if task.pause_requested || task.stop_requested {
+                continue;
+            }
+            let Some(run_token) = task.jobrunr_job_id.clone() else {
+                continue;
+            };
+            let stale_files = rustup_sync_task_file::Entity::find()
+                .filter(rustup_sync_task_file::Column::TaskId.eq(task.id))
+                .filter(rustup_sync_task_file::Column::RunToken.eq(run_token.as_str()))
+                .filter(rustup_sync_task_file::Column::Status.eq(FILE_STATUS_RUNNING))
+                .filter(rustup_sync_task_file::Column::UpdatedAt.lt(cutoff))
+                .all(&self.db)
+                .await
+                .map_err(map_db_error)?;
+            for file in stale_files {
+                let result = rustup_sync_task_file::Entity::update_many()
+                    .col_expr(
+                        rustup_sync_task_file::Column::Status,
+                        Expr::value(FILE_STATUS_QUEUED),
+                    )
+                    .col_expr(
+                        rustup_sync_task_file::Column::UpdatedAt,
+                        Expr::value(Utc::now().fixed_offset()),
+                    )
+                    .filter(rustup_sync_task_file::Column::Id.eq(file.id))
+                    .filter(rustup_sync_task_file::Column::RunToken.eq(run_token.as_str()))
+                    .filter(rustup_sync_task_file::Column::Status.eq(FILE_STATUS_RUNNING))
+                    .filter(rustup_sync_task_file::Column::UpdatedAt.lt(cutoff))
+                    .exec(&self.db)
+                    .await
+                    .map_err(map_db_error)?;
+                if result.rows_affected == 1 {
+                    tracing::warn!(
+                        task_id = task.id,
+                        file_task_id = file.id,
+                        "回收长时间未更新的 rustup 下载文件并重新排队"
+                    );
+                    self.spawn_run_file_task(file.id, run_token.clone());
+                    recovered += 1;
+                }
+            }
+        }
+        Ok(recovered)
+    }
+
     pub(super) async fn reset_active_files(
         &self,
         task_id: i64,

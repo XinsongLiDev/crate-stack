@@ -17,7 +17,9 @@ use axum::Router;
 use axum::routing::get;
 use axum_test::TestServer;
 use rsp_api::AppState;
-use rsp_infra::entity::{proxy_repository, repository, repository_proxy_binding, rustup_sync_task};
+use rsp_infra::entity::{
+    proxy_repository, repository, repository_proxy_binding, rustup_sync_task, rustup_sync_task_file,
+};
 use sea_orm::sea_query::Expr;
 use sea_orm::{ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, Set};
 use serde_json::{Value, json};
@@ -1059,6 +1061,93 @@ async fn interrupted_download_resumes_from_existing_bytes() {
     assert_eq!(cached, payload, "续传拼出的文件必须与上游一致");
 }
 
+/// 跨镜像续传不能沿用上一来源的 If-Range，否则 ETag 不一致会导致 200 截断已下载字节。
+#[tokio::test]
+async fn cross_proxy_resume_does_not_reuse_if_range_validator() {
+    let Some((state, database, root)) = prepare().await else {
+        return;
+    };
+    let payload: Vec<u8> = (0..(2 * 1024 * 1024))
+        .map(|index| (index % 251) as u8)
+        .collect();
+    let total = payload.len() as u64;
+    let half = payload.len() / 2;
+    let first_payload = payload.clone();
+    let first = upstream_raw(move |base| {
+        let manifest = manifest_with_package(&base, &first_payload);
+        let package = first_payload.clone();
+        move |path, _headers| {
+            if path == "dist/channel-rust-stable.toml" {
+                return full_response(manifest.as_bytes(), "\"manifest\"");
+            }
+            if path == "dist/2024-06-13/rustc-1.79.0-x86_64-unknown-linux-gnu.tar.xz" {
+                return interrupted_response(package.clone(), half);
+            }
+            not_found()
+        }
+    })
+    .await;
+    let second_payload = payload.clone();
+    let saw_if_range = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let flag = Arc::clone(&saw_if_range);
+    let second = upstream_raw(move |_base| {
+        let package = second_payload.clone();
+        move |path, headers| {
+            if path != "dist/2024-06-13/rustc-1.79.0-x86_64-unknown-linux-gnu.tar.xz" {
+                return not_found();
+            }
+            if headers.contains_key(axum::http::header::IF_RANGE) {
+                flag.store(true, std::sync::atomic::Ordering::SeqCst);
+                return axum::response::Response::builder()
+                    .status(axum::http::StatusCode::BAD_REQUEST)
+                    .body(axum::body::Body::empty())
+                    .expect("构造 400 响应失败");
+            }
+            match range_start(&headers) {
+                Some(start) => partial_response(
+                    &package[start as usize..],
+                    start,
+                    total,
+                    "\"second-mirror\"",
+                ),
+                None => full_response(&package, "\"second-mirror\""),
+            }
+        }
+    })
+    .await;
+    let first_proxy_id = seed_rustup_proxy(&database, &first).await;
+    let second_proxy_id = seed_additional_rustup_proxy(&database, "second-mirror", &second).await;
+    set_retry_count(&database, first_proxy_id, 0).await;
+    set_retry_count(&database, second_proxy_id, 0).await;
+    let server = server(Arc::clone(&state));
+    let response = create_task(
+        &server,
+        json!({
+            "version": "stable",
+            "mode": 3,
+            "proxySelectionMode": 2,
+            "proxyRepositoryIds": [first_proxy_id, second_proxy_id]
+        }),
+    )
+    .await;
+    response.assert_status_ok();
+    let task_id = response.json::<Value>()["data"]["id"]
+        .as_i64()
+        .expect("任务 ID");
+    let task = wait_for_status(&server, task_id, &[6, 7, 8]).await;
+    assert_eq!(
+        task["data"]["status"].as_i64(),
+        Some(6),
+        "切换到第二镜像后续传应成功：{task}"
+    );
+    assert!(
+        !saw_if_range.load(std::sync::atomic::Ordering::SeqCst),
+        "跨镜像请求不得携带上一镜像的 If-Range"
+    );
+    let cached = read_cached_package(&root).await;
+    assert_eq!(cached, payload, "跨镜像续传必须保留已有前缀并拼出相同内容");
+}
+
 /// Content-Range 起点与本地长度不一致时必须拒绝追加写。
 #[tokio::test]
 async fn mismatched_content_range_is_rejected() {
@@ -1298,6 +1387,125 @@ async fn sync_task_skips_open_endpoint_after_manifest_failure() {
         root.join("rustup/dist-cache/dist/2024-06-13/rustc-1.79.0-x86_64-unknown-linux-gnu.tar.xz");
     assert!(cached.is_file(), "缓存文件应存在：{}", cached.display());
     assert_eq!(std::fs::read(&cached).expect("读取缓存文件"), payload);
+}
+
+/// 长时间无进度更新的 RUNNING 文件任务应被回收重排，避免任务永久卡死。
+#[tokio::test]
+async fn stale_running_file_is_requeued_but_fresh_and_paused_are_kept() {
+    let Some((state, database, _root)) = prepare().await else {
+        return;
+    };
+    let now = chrono::Utc::now().fixed_offset();
+    let old = now - chrono::TimeDelta::minutes(10);
+    let make_task = |token: &str, pause_requested: bool| rustup_sync_task::ActiveModel {
+        job_id: Set(None),
+        jobrunr_job_id: Set(Some(token.to_owned())),
+        snapshot_id: Set(None),
+        requested_version: Set("stable".to_owned()),
+        resolved_version: Set(None),
+        sync_mode: Set(1),
+        include_rustup: Set(false),
+        status: Set(rsp_rustup::TASK_STATUS_RUNNING),
+        phase: Set(rsp_rustup::TASK_PHASE_DOWNLOADING),
+        proxy_selection_mode: Set(2),
+        total_files: Set(0),
+        finished_files: Set(0),
+        failed_files: Set(0),
+        skipped_files: Set(0),
+        total_bytes: Set(0),
+        downloaded_bytes: Set(0),
+        pause_requested: Set(pause_requested),
+        stop_requested: Set(false),
+        error_message: Set(None),
+        created_at: Set(now),
+        updated_at: Set(now),
+        ..Default::default()
+    };
+    let active = make_task("run-token-active", false)
+        .insert(&database)
+        .await
+        .expect("插入运行中任务");
+    let paused = make_task("run-token-paused", true)
+        .insert(&database)
+        .await
+        .expect("插入暂停中任务");
+    let make_file = |task_id: i64,
+                     token: &str,
+                     package_id: i64,
+                     updated_at: chrono::DateTime<chrono::FixedOffset>| {
+        rustup_sync_task_file::ActiveModel {
+            task_id: Set(task_id),
+            snapshot_id: Set(0),
+            rustup_package_file_id: Set(package_id),
+            run_token: Set(Some(token.to_owned())),
+            status: Set(rsp_rustup::FILE_STATUS_RUNNING),
+            upstream_url: Set(
+                "https://static.rust-lang.org/dist/2024-06-13/rustc.tar.xz".to_owned()
+            ),
+            cache_path: Set("rustup/dist-cache/dist/2024-06-13/rustc.tar.xz".to_owned()),
+            temp_path: Set(None),
+            expected_sha256: Set(None),
+            expected_size_bytes: Set(0),
+            downloaded_bytes: Set(0),
+            accept_ranges: Set(Some(true)),
+            retry_count: Set(0),
+            last_proxy_repository_id: Set(None),
+            last_error: Set(None),
+            locked_by: Set(None),
+            lock_until: Set(None),
+            created_at: Set(old),
+            updated_at: Set(updated_at),
+            ..Default::default()
+        }
+    };
+    let stale = make_file(active.id, "run-token-active", 1, old)
+        .insert(&database)
+        .await
+        .expect("插入陈旧运行文件");
+    let fresh = make_file(active.id, "run-token-active", 2, now)
+        .insert(&database)
+        .await
+        .expect("插入新鲜运行文件");
+    let paused_file = make_file(paused.id, "run-token-paused", 3, old)
+        .insert(&database)
+        .await
+        .expect("插入暂停任务运行文件");
+    let service = state.rustup_sync_task_service().expect("构建同步任务服务");
+    let recovered = service
+        .recover_stale_running_files(5 * 60 * 1000)
+        .await
+        .expect("回收陈旧运行文件");
+    assert_eq!(recovered, 1, "只应回收时长超过阈值的运行文件");
+    let stale_row = rustup_sync_task_file::Entity::find_by_id(stale.id)
+        .one(&database)
+        .await
+        .expect("查询陈旧文件")
+        .expect("陈旧文件存在");
+    assert_ne!(
+        stale_row.status,
+        rsp_rustup::FILE_STATUS_RUNNING,
+        "陈旧运行文件应被重排"
+    );
+    let fresh_row = rustup_sync_task_file::Entity::find_by_id(fresh.id)
+        .one(&database)
+        .await
+        .expect("查询新鲜文件")
+        .expect("新鲜文件存在");
+    assert_eq!(
+        fresh_row.status,
+        rsp_rustup::FILE_STATUS_RUNNING,
+        "仍有进度的文件不应被回收"
+    );
+    let paused_row = rustup_sync_task_file::Entity::find_by_id(paused_file.id)
+        .one(&database)
+        .await
+        .expect("查询暂停文件")
+        .expect("暂停文件存在");
+    assert_eq!(
+        paused_row.status,
+        rsp_rustup::FILE_STATUS_RUNNING,
+        "暂停中的任务不应被回收重投"
+    );
 }
 
 /// 运行中的 rustup 同步任务在启动恢复时退回 Pending 并返回重投所需的 run_token。

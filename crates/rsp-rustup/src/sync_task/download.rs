@@ -73,7 +73,7 @@ impl RustupSyncTaskService {
                 attempted = true;
                 // 每轮都重新读取文件行：上一轮写入的 accept_ranges / etag / last_modified
                 // 是断点续传的前提，沿用内存里的旧快照会让重试永远从头下载。
-                let Some(current) = self.find_file_task(file.id).await else {
+                let Some(current) = self.load_file_task(file.id).await? else {
                     return Err(AppError::new(ErrorCode::CargoRepositoryExportFileCorrupted));
                 };
                 let started = std::time::Instant::now();
@@ -162,7 +162,12 @@ impl RustupSyncTaskService {
         let mut request = client.get(&url);
         if resume {
             request = request.header("Range", format!("bytes={existing}-"));
-            if let Some(validator) = file.etag.as_deref().or(file.last_modified.as_deref()) {
+            // 本组校验器只对产生它的同一代理有效：各镜像 ETag/Last-Modified 不同，
+            // 跨镜像携带 If-Range 会收到 200 全文并截断已有 .part，大文件因此反复从头下载。
+            let same_source = file.last_proxy_repository_id == endpoint.proxy_repository_id;
+            if same_source
+                && let Some(validator) = file.etag.as_deref().or(file.last_modified.as_deref())
+            {
                 request = request.header("If-Range", validator);
             }
         }
@@ -260,8 +265,7 @@ impl RustupSyncTaskService {
             if written - last_progress_bytes >= PROGRESS_UPDATE_BYTES
                 || last_progress_at.elapsed() >= PROGRESS_UPDATE_INTERVAL
             {
-                self.ensure_task_still_running(task.id, run_token).await?;
-                self.update_file_downloaded_bytes(file.id, written, run_token)
+                self.report_download_progress(task.id, file.id, written, run_token)
                     .await?;
                 last_progress_bytes = written;
                 last_progress_at = std::time::Instant::now();
@@ -270,8 +274,7 @@ impl RustupSyncTaskService {
         handle.flush().await.map_err(io_error)?;
         drop(handle);
         if written != last_progress_bytes {
-            self.ensure_task_still_running(task.id, run_token).await?;
-            self.update_file_downloaded_bytes(file.id, written, run_token)
+            self.report_download_progress(task.id, file.id, written, run_token)
                 .await?;
         }
         let sha256 = hex::encode(hasher.finalize());
@@ -296,6 +299,29 @@ impl RustupSyncTaskService {
     }
 
     pub(super) async fn mark_file_success(
+        &self,
+        file: &rustup_sync_task_file::Model,
+        task: &rustup_sync_task::Model,
+        stored: StoredObject,
+        skipped: bool,
+        proxy: Option<(Option<i64>, String)>,
+        run_token: &str,
+    ) -> Result<(), AppError> {
+        retry_database_busy(|| async {
+            self.mark_file_success_once(
+                file,
+                task,
+                stored.clone(),
+                skipped,
+                proxy.clone(),
+                run_token,
+            )
+            .await
+        })
+        .await
+    }
+
+    async fn mark_file_success_once(
         &self,
         file: &rustup_sync_task_file::Model,
         task: &rustup_sync_task::Model,
@@ -405,74 +431,109 @@ impl RustupSyncTaskService {
         run_token: &str,
     ) -> Result<(), AppError> {
         let message = truncate(message, ERROR_MESSAGE_MAX_LEN);
-        let result = rustup_sync_task_file::Entity::update_many()
-            .col_expr(
-                rustup_sync_task_file::Column::Status,
-                Expr::value(FILE_STATUS_FAILED),
-            )
-            .col_expr(
-                rustup_sync_task_file::Column::RetryCount,
-                Expr::expr(sea_orm::sea_query::ExprTrait::add(
-                    Expr::col(rustup_sync_task_file::Column::RetryCount),
-                    1,
-                )),
-            )
-            .col_expr(
-                rustup_sync_task_file::Column::LastProxyRepositoryId,
-                Expr::value(proxy_repository_id),
-            )
-            .col_expr(
-                rustup_sync_task_file::Column::LastError,
-                Expr::value(Some(message.clone())),
-            )
-            .col_expr(
-                rustup_sync_task_file::Column::UpdatedAt,
-                Expr::value(Utc::now().fixed_offset()),
-            )
-            .filter(rustup_sync_task_file::Column::Id.eq(file_task_id))
-            .filter(rustup_sync_task_file::Column::RunToken.eq(run_token))
-            .filter(rustup_sync_task_file::Column::Status.is_in([
-                FILE_STATUS_PENDING,
-                FILE_STATUS_QUEUED,
-                FILE_STATUS_RUNNING,
-            ]))
-            .exec(&self.db)
-            .await
-            .map_err(map_db_error)?;
-        if result.rows_affected == 0 {
-            return Ok(());
-        }
-        let Some(file) = self.find_file_task(file_task_id).await else {
-            return Ok(());
-        };
-        rustup_package_file::Entity::update_many()
-            .col_expr(
-                rustup_package_file::Column::Status,
-                Expr::value(PACKAGE_FILE_STATUS_FAILED),
-            )
-            .col_expr(
-                rustup_package_file::Column::RetryCount,
-                Expr::expr(sea_orm::sea_query::ExprTrait::add(
-                    Expr::col(rustup_package_file::Column::RetryCount),
-                    1,
-                )),
-            )
-            .col_expr(
-                rustup_package_file::Column::ErrorMessage,
-                Expr::value(Some(message)),
-            )
-            .col_expr(
-                rustup_package_file::Column::UpdatedAt,
-                Expr::value(Utc::now().fixed_offset()),
-            )
-            .filter(rustup_package_file::Column::Id.eq(file.rustup_package_file_id))
-            .exec(&self.db)
-            .await
-            .map_err(map_db_error)?;
-        Ok(())
+        retry_database_busy(|| async {
+            self.fail_file_once(file_task_id, proxy_repository_id, &message, run_token)
+                .await
+        })
+        .await
+    }
+
+    /// 原子写入文件失败态与包文件失败态，避免只更新一半后无法再次修复。
+    async fn fail_file_once(
+        &self,
+        file_task_id: i64,
+        proxy_repository_id: Option<i64>,
+        message: &str,
+        run_token: &str,
+    ) -> Result<(), AppError> {
+        let db = self.db.clone();
+        let message = message.to_owned();
+        let run_token = run_token.to_owned();
+        transaction_write(&db, move |txn| {
+            Box::pin(async move {
+                let now = Utc::now().fixed_offset();
+                let result = rustup_sync_task_file::Entity::update_many()
+                    .col_expr(
+                        rustup_sync_task_file::Column::Status,
+                        Expr::value(FILE_STATUS_FAILED),
+                    )
+                    .col_expr(
+                        rustup_sync_task_file::Column::RetryCount,
+                        Expr::expr(sea_orm::sea_query::ExprTrait::add(
+                            Expr::col(rustup_sync_task_file::Column::RetryCount),
+                            1,
+                        )),
+                    )
+                    .col_expr(
+                        rustup_sync_task_file::Column::LastProxyRepositoryId,
+                        Expr::value(proxy_repository_id),
+                    )
+                    .col_expr(
+                        rustup_sync_task_file::Column::LastError,
+                        Expr::value(Some(message.clone())),
+                    )
+                    .col_expr(rustup_sync_task_file::Column::UpdatedAt, Expr::value(now))
+                    .filter(rustup_sync_task_file::Column::Id.eq(file_task_id))
+                    .filter(rustup_sync_task_file::Column::RunToken.eq(run_token.as_str()))
+                    .filter(rustup_sync_task_file::Column::Status.is_in([
+                        FILE_STATUS_PENDING,
+                        FILE_STATUS_QUEUED,
+                        FILE_STATUS_RUNNING,
+                    ]))
+                    .exec(txn)
+                    .await
+                    .map_err(map_db_error)?;
+                if result.rows_affected == 0 {
+                    return Ok(());
+                }
+                let file = rustup_sync_task_file::Entity::find_by_id(file_task_id)
+                    .one(txn)
+                    .await
+                    .map_err(map_db_error)?;
+                let Some(file) = file else {
+                    return Ok(());
+                };
+                rustup_package_file::Entity::update_many()
+                    .col_expr(
+                        rustup_package_file::Column::Status,
+                        Expr::value(PACKAGE_FILE_STATUS_FAILED),
+                    )
+                    .col_expr(
+                        rustup_package_file::Column::RetryCount,
+                        Expr::expr(sea_orm::sea_query::ExprTrait::add(
+                            Expr::col(rustup_package_file::Column::RetryCount),
+                            1,
+                        )),
+                    )
+                    .col_expr(
+                        rustup_package_file::Column::ErrorMessage,
+                        Expr::value(Some(message.clone())),
+                    )
+                    .col_expr(rustup_package_file::Column::UpdatedAt, Expr::value(now))
+                    .filter(rustup_package_file::Column::Id.eq(file.rustup_package_file_id))
+                    .exec(txn)
+                    .await
+                    .map_err(map_db_error)?;
+                Ok(())
+            })
+        })
+        .await
+        .map_err(map_txn_error)
     }
 
     pub(super) async fn try_claim_queued_file(
+        &self,
+        file_task_id: i64,
+        run_token: &str,
+    ) -> Result<bool, AppError> {
+        retry_database_busy(|| async {
+            self.try_claim_queued_file_once(file_task_id, run_token)
+                .await
+        })
+        .await
+    }
+
+    async fn try_claim_queued_file_once(
         &self,
         file_task_id: i64,
         run_token: &str,
@@ -496,6 +557,29 @@ impl RustupSyncTaskService {
     }
 
     pub(super) async fn persist_running_file(
+        &self,
+        file_task_id: i64,
+        temp_relative: &Path,
+        proxy_repository_id: Option<i64>,
+        last_error: Option<&str>,
+        retry_count: i32,
+        run_token: &str,
+    ) -> Result<(), AppError> {
+        retry_database_busy(|| async {
+            self.persist_running_file_once(
+                file_task_id,
+                temp_relative,
+                proxy_repository_id,
+                last_error,
+                retry_count,
+                run_token,
+            )
+            .await
+        })
+        .await
+    }
+
+    async fn persist_running_file_once(
         &self,
         file_task_id: i64,
         temp_relative: &Path,
@@ -543,6 +627,22 @@ impl RustupSyncTaskService {
         response: &reqwest::Response,
         run_token: &str,
     ) -> Result<(), AppError> {
+        retry_database_busy_limited(
+            || async {
+                self.update_range_metadata_once(file_task_id, response, run_token)
+                    .await
+            },
+            10,
+        )
+        .await
+    }
+
+    async fn update_range_metadata_once(
+        &self,
+        file_task_id: i64,
+        response: &reqwest::Response,
+        run_token: &str,
+    ) -> Result<(), AppError> {
         let headers = response.headers();
         let accept_ranges = headers
             .get(reqwest::header::ACCEPT_RANGES)
@@ -576,7 +676,7 @@ impl RustupSyncTaskService {
         Ok(())
     }
 
-    pub(super) async fn update_file_downloaded_bytes(
+    async fn update_file_downloaded_bytes_once(
         &self,
         file_task_id: i64,
         downloaded: u64,
@@ -603,12 +703,50 @@ impl RustupSyncTaskService {
         Ok(())
     }
 
+    /// 上报下载进度：数据库繁忙时进度写失败不应中断正在进行的 HTTP 流。
+    async fn report_download_progress(
+        &self,
+        task_id: i64,
+        file_task_id: i64,
+        downloaded: u64,
+        run_token: &str,
+    ) -> Result<(), AppError> {
+        if let Err(error) = self.ensure_task_still_running(task_id, run_token).await {
+            if is_database_busy_error(&error) {
+                tracing::warn!(
+                    task_id,
+                    file_task_id,
+                    error = %error,
+                    "检查 rustup 同步任务状态时数据库繁忙，继续当前下载"
+                );
+            } else {
+                return Err(error);
+            }
+        }
+        if let Err(error) = self
+            .update_file_downloaded_bytes_once(file_task_id, downloaded, run_token)
+            .await
+        {
+            if is_database_busy_error(&error) {
+                tracing::warn!(
+                    task_id,
+                    file_task_id,
+                    error = %error,
+                    "更新 rustup 下载进度时数据库繁忙，跳过本次进度写入"
+                );
+            } else {
+                return Err(error);
+            }
+        }
+        Ok(())
+    }
+
     pub(super) async fn ensure_task_still_running(
         &self,
         task_id: i64,
         run_token: &str,
     ) -> Result<(), AppError> {
-        let Some(task) = self.find_task(task_id).await else {
+        let Some(task) = self.load_task_limited(task_id, 2).await? else {
             return Err(AppError::new(ErrorCode::ArtifactFileNotFound));
         };
         if !is_current_run(&task, run_token) {
