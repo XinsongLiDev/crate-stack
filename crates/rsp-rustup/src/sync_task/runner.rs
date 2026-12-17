@@ -369,8 +369,13 @@ impl RustupSyncTaskService {
             .exec(&self.db)
             .await
             .map_err(map_db_error)?;
-        for file in files {
-            self.spawn_run_file_task(file.id, run_token.to_owned());
+        if let Err(error) = self.dispatch_queued_files(task_id, run_token).await {
+            tracing::warn!(
+                task_id,
+                error = %error,
+                "派发 rustup 队列文件失败，稍后重试"
+            );
+            self.schedule_dispatch_later(task_id, run_token, Duration::from_secs(2));
         }
         Ok(())
     }
@@ -402,49 +407,239 @@ impl RustupSyncTaskService {
         }
     }
 
-    pub(super) fn spawn_run_file_task(&self, file_task_id: i64, run_token: String) {
+    /// 派发当前任务已排队（QUEUED）的文件，受进程级并发信号量约束。
+    ///
+    /// 只有拿到并发许可的文件才会被领取并启动下载；不再预先为全部文件创建
+    /// 等待同一信号的 FIFO 任务，避免运行中手动重试的失败文件排到整个队列末尾。
+    pub(super) async fn dispatch_queued_files(
+        &self,
+        task_id: i64,
+        run_token: &str,
+    ) -> Result<(), AppError> {
+        if run_token.is_empty() {
+            return Ok(());
+        }
+        let Some(task) = self.load_task(task_id).await? else {
+            return Ok(());
+        };
+        if !is_current_run(&task, run_token) {
+            return Ok(());
+        }
+        if task.pause_requested || task.stop_requested {
+            self.mark_pending_files_paused(task_id, Some(run_token))
+                .await?;
+            return Ok(());
+        }
+        if is_terminal_status(task.status) {
+            return Ok(());
+        }
+        let limit = self
+            .config
+            .rustup_download
+            .effective_max_concurrent_downloads()
+            .max(1);
+        let semaphore = download_semaphore(limit);
+        let available = semaphore.available_permits();
+        if available == 0 {
+            // 其他任务占满进程级并发时，稍后重试派发，避免排队文件长期无人领取。
+            self.schedule_dispatch_later(task_id, run_token, Duration::from_millis(500));
+            return Ok(());
+        }
+        // 多取一些候选：并发派发时某些行可能已被其他调用领取，避免本轮空闲许可被浪费。
+        let candidate_limit = (available.saturating_mul(2)).max(1) as u64;
+        let files = rustup_sync_task_file::Entity::find()
+            .filter(rustup_sync_task_file::Column::TaskId.eq(task_id))
+            .filter(rustup_sync_task_file::Column::RunToken.eq(run_token))
+            .filter(rustup_sync_task_file::Column::Status.eq(FILE_STATUS_QUEUED))
+            .order_by_desc(rustup_sync_task_file::Column::UpdatedAt)
+            .order_by_asc(rustup_sync_task_file::Column::Id)
+            .limit(candidate_limit)
+            .all(&self.db)
+            .await
+            .map_err(map_db_error)?;
+        for file in files {
+            let Ok(permit) = semaphore.clone().try_acquire_owned() else {
+                break;
+            };
+            match self.try_claim_queued_file(file.id, run_token).await {
+                Ok(true) => {
+                    self.spawn_claimed_file_task(task_id, file.id, run_token.to_owned(), permit);
+                }
+                Ok(false) => drop(permit),
+                Err(error) => {
+                    drop(permit);
+                    tracing::warn!(
+                        task_id,
+                        file_task_id = file.id,
+                        error = %error,
+                        "领取 rustup 队列文件失败，延迟后重试派发"
+                    );
+                    self.schedule_dispatch_later(task_id, run_token, Duration::from_secs(2));
+                    return Ok(());
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn schedule_dispatch_later(&self, task_id: i64, run_token: &str, delay: Duration) {
         let service = self.clone();
+        let run_token = run_token.to_owned();
         match tokio::runtime::Handle::try_current() {
             Ok(handle) => {
                 handle.spawn(async move {
-                    service.run_file_task(file_task_id, run_token).await;
+                    tokio::time::sleep(delay).await;
+                    if let Err(error) = service.dispatch_queued_files(task_id, &run_token).await {
+                        tracing::warn!(
+                            task_id,
+                            error = %error,
+                            "延迟派发 rustup 队列文件失败，稍后重试"
+                        );
+                        service.schedule_dispatch_later(
+                            task_id,
+                            &run_token,
+                            Duration::from_secs(2),
+                        );
+                    }
                 });
             }
             Err(_) => {
-                tracing::warn!(file_task_id, "缺少 tokio 运行时，rustup 文件下载未启动");
+                tracing::warn!(task_id, "缺少 tokio 运行时，无法延迟派发 rustup 队列文件");
             }
         }
     }
 
-    /// 数据库暂不可用或繁忙时延迟重投同一文件任务，避免 QUEUED 文件无人领取。
-    fn respawn_file_task_later(
+    fn spawn_claimed_file_task(
         &self,
+        task_id: i64,
         file_task_id: i64,
         run_token: String,
-        delay: std::time::Duration,
+        permit: tokio::sync::OwnedSemaphorePermit,
     ) {
         let service = self.clone();
         match tokio::runtime::Handle::try_current() {
             Ok(handle) => {
                 handle.spawn(async move {
-                    tokio::time::sleep(delay).await;
-                    service.run_file_task(file_task_id, run_token).await;
+                    service
+                        .run_claimed_file_task(task_id, file_task_id, run_token, permit)
+                        .await;
                 });
             }
             Err(_) => {
                 tracing::warn!(
                     file_task_id,
-                    "缺少 tokio 运行时，无法延迟重投 rustup 文件任务"
+                    "缺少 tokio 运行时，rustup 已领取文件下载未启动"
                 );
             }
         }
     }
 
-    /// 后台执行单个文件下载。
-    pub async fn run_file_task(&self, file_task_id: i64, run_token: String) {
-        if run_token.is_empty() {
-            return;
+    /// 数据库错误时延迟把已领取的 RUNNING 文件退回 QUEUED 并重新派发。
+    fn requeue_claimed_file_later(&self, task_id: i64, file_task_id: i64, run_token: String) {
+        let service = self.clone();
+        match tokio::runtime::Handle::try_current() {
+            Ok(handle) => {
+                handle.spawn(async move {
+                    tokio::time::sleep(Duration::from_secs(2)).await;
+                    let result = rustup_sync_task_file::Entity::update_many()
+                        .col_expr(
+                            rustup_sync_task_file::Column::Status,
+                            Expr::value(FILE_STATUS_QUEUED),
+                        )
+                        .col_expr(
+                            rustup_sync_task_file::Column::UpdatedAt,
+                            Expr::value(Utc::now().fixed_offset()),
+                        )
+                        .filter(rustup_sync_task_file::Column::Id.eq(file_task_id))
+                        .filter(rustup_sync_task_file::Column::RunToken.eq(run_token.as_str()))
+                        .filter(rustup_sync_task_file::Column::Status.eq(FILE_STATUS_RUNNING))
+                        .exec(&service.db)
+                        .await;
+                    match result {
+                        Ok(_) => {
+                            if let Err(error) =
+                                service.dispatch_queued_files(task_id, &run_token).await
+                            {
+                                tracing::warn!(
+                                    task_id,
+                                    error = %error,
+                                    "重新派发 rustup 队列文件失败，稍后重试"
+                                );
+                                service.schedule_dispatch_later(
+                                    task_id,
+                                    &run_token,
+                                    Duration::from_secs(2),
+                                );
+                            }
+                        }
+                        Err(error) => {
+                            tracing::warn!(
+                                file_task_id,
+                                task_id,
+                                error = %error,
+                                "退回 rustup RUNNING 文件失败，稍后重试"
+                            );
+                            service.requeue_claimed_file_later(task_id, file_task_id, run_token);
+                        }
+                    }
+                });
+            }
+            Err(_) => {
+                tracing::warn!(
+                    file_task_id,
+                    "缺少 tokio 运行时，无法退回 rustup RUNNING 文件"
+                );
+            }
         }
+    }
+
+    fn pause_running_file_later(&self, file_task_id: i64, run_token: String, delay: Duration) {
+        let service = self.clone();
+        match tokio::runtime::Handle::try_current() {
+            Ok(handle) => {
+                handle.spawn(async move {
+                    tokio::time::sleep(delay).await;
+                    if let Err(error) = service.pause_running_file(file_task_id, &run_token).await {
+                        tracing::warn!(
+                            file_task_id,
+                            error = %error,
+                            "暂停 rustup 运行中文件失败，稍后重试"
+                        );
+                        service.pause_running_file_later(file_task_id, run_token, delay);
+                    }
+                });
+            }
+            Err(_) => {
+                tracing::warn!(
+                    file_task_id,
+                    "缺少 tokio 运行时，无法暂停 rustup 运行中文件"
+                );
+            }
+        }
+    }
+
+    /// 执行一个已经领取为 RUNNING 并持有并发许可的文件下载。
+    pub(super) async fn run_claimed_file_task(
+        &self,
+        task_id: i64,
+        file_task_id: i64,
+        run_token: String,
+        permit: tokio::sync::OwnedSemaphorePermit,
+    ) {
+        self.execute_claimed_file(task_id, file_task_id, &run_token)
+            .await;
+        drop(permit);
+        if let Err(error) = self.dispatch_queued_files(task_id, &run_token).await {
+            tracing::warn!(
+                task_id,
+                error = %error,
+                "下载完成后派发 rustup 队列文件失败，稍后重试"
+            );
+            self.schedule_dispatch_later(task_id, &run_token, Duration::from_secs(2));
+        }
+    }
+
+    async fn execute_claimed_file(&self, task_id: i64, file_task_id: i64, run_token: &str) {
         let file = match self.load_file_task(file_task_id).await {
             Ok(Some(file)) => file,
             Ok(None) => return,
@@ -452,20 +647,16 @@ impl RustupSyncTaskService {
                 tracing::warn!(
                     file_task_id,
                     error = %error,
-                    "读取 rustup 文件任务失败，延迟后重投"
+                    "读取已领取的 rustup 文件任务失败，延迟后重新排队"
                 );
-                self.respawn_file_task_later(
-                    file_task_id,
-                    run_token,
-                    std::time::Duration::from_secs(2),
-                );
+                self.requeue_claimed_file_later(task_id, file_task_id, run_token.to_owned());
                 return;
             }
         };
-        if file.status != FILE_STATUS_QUEUED || !is_current_file_run(&file, &run_token) {
+        if file.status != FILE_STATUS_RUNNING || !is_current_file_run(&file, run_token) {
             return;
         }
-        let task = match self.load_task(file.task_id).await {
+        let task = match self.load_task(task_id).await {
             Ok(Some(task)) => task,
             Ok(None) => {
                 if let Err(error) = rustup_sync_task_file::Entity::delete_many()
@@ -480,80 +671,33 @@ impl RustupSyncTaskService {
             Err(error) => {
                 tracing::warn!(
                     file_task_id,
-                    task_id = file.task_id,
+                    task_id,
                     error = %error,
-                    "读取 rustup 同步任务失败，延迟后重投文件任务"
+                    "读取 rustup 同步任务失败，延迟后重新排队文件任务"
                 );
-                self.respawn_file_task_later(
-                    file_task_id,
-                    run_token,
-                    std::time::Duration::from_secs(2),
-                );
+                self.requeue_claimed_file_later(task_id, file_task_id, run_token.to_owned());
                 return;
             }
         };
-        if !is_current_run(&task, &run_token) {
+        if !is_current_run(&task, run_token) {
             return;
         }
-        if is_terminal_status(task.status) {
-            if let Err(error) = self.pause_queued_file(file_task_id, &run_token).await {
-                tracing::warn!(file_task_id, error = %error, "暂停已结束任务的 rustup 文件失败，延迟重试");
-                self.respawn_file_task_later(
-                    file_task_id,
-                    run_token,
-                    std::time::Duration::from_secs(2),
-                );
-            }
-            return;
-        }
-        if task.pause_requested || task.stop_requested {
-            if let Err(error) = self.pause_queued_file(file_task_id, &run_token).await {
-                tracing::warn!(file_task_id, error = %error, "暂停 rustup 队列文件失败，延迟重试");
-                self.respawn_file_task_later(
-                    file_task_id,
-                    run_token,
-                    std::time::Duration::from_secs(2),
-                );
-                return;
-            }
-            if let Err(error) = self.mark_stopped_or_paused(&task, &run_token).await {
-                tracing::warn!(task_id = task.id, error = %error, "写入 rustup 任务暂停/停止状态失败");
-                self.respawn_file_task_later(
-                    file_task_id,
-                    run_token,
-                    std::time::Duration::from_secs(2),
-                );
-            }
-            return;
-        }
-        match self.try_claim_queued_file(file_task_id, &run_token).await {
-            Ok(true) => {}
-            Ok(false) => return,
-            Err(error) => {
+        if is_terminal_status(task.status) || task.pause_requested || task.stop_requested {
+            if let Err(error) = self.pause_running_file(file_task_id, run_token).await {
                 tracing::warn!(
                     file_task_id,
                     error = %error,
-                    "领取 rustup 文件任务失败，延迟后重投"
+                    "暂停已结束或已请求暂停任务的 rustup 文件失败，延迟重试"
                 );
-                self.respawn_file_task_later(
+                self.pause_running_file_later(
                     file_task_id,
-                    run_token,
-                    std::time::Duration::from_secs(2),
+                    run_token.to_owned(),
+                    Duration::from_secs(2),
                 );
-                return;
             }
+            return;
         }
-        let limit = self
-            .config
-            .rustup_download
-            .effective_max_concurrent_downloads();
-        let semaphore = download_semaphore(limit);
-        let permit = match semaphore.acquire().await {
-            Ok(permit) => permit,
-            Err(_) => return,
-        };
-        let outcome = self.execute_file_download(&file, &task, &run_token).await;
-        drop(permit);
+        let outcome = self.execute_file_download(&file, &task, run_token).await;
         if let Err(error) = outcome {
             let message = describe_error(&error);
             // 保留最后一次实际尝试的代理；fail_file 传 None 会把它清空，
@@ -571,12 +715,12 @@ impl RustupSyncTaskService {
                 }
             };
             if let Err(fail_error) = self
-                .fail_file(file_task_id, last_proxy, &message, &run_token)
+                .fail_file(file_task_id, last_proxy, &message, run_token)
                 .await
             {
                 tracing::error!(
                     file_task_id,
-                    task_id = task.id,
+                    task_id,
                     error = %fail_error,
                     "写入 rustup 文件失败状态失败，已保留 RUNNING 等待回收"
                 );
@@ -584,7 +728,7 @@ impl RustupSyncTaskService {
         }
         // `finally { markTaskCountersDirty(taskId); }`：只登记脏标记，
         // 统计刷新交给 `spawn_rustup_sync_counter_refresh` 周期批处理。
-        self.dirty.mark(task.id);
+        self.dirty.mark(task_id);
     }
 
     /// 供周期任务调用的统计刷新入口。

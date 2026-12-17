@@ -42,6 +42,25 @@ async fn prepare() -> Option<(Arc<AppState>, DatabaseConnection, PathBuf)> {
     Some((env.state, env.database, env.root))
 }
 
+/// 准备仅允许一个文件并发下载的集成测试环境，用于验证调度顺序。
+async fn prepare_with_download_concurrency(
+    max_concurrent_downloads: i32,
+) -> Option<(Arc<AppState>, DatabaseConnection, PathBuf)> {
+    let env = common::prepare_with(
+        common::EnvOptions::new("跳过 rustup 同步任务集成测试", "rsp_rustup_sync_task_it"),
+        |config| {
+            config.deployment.mode = rsp_config::DeploymentMode::Mixed;
+            config.rustup_sync.counter_refresh_delay_ms = 50;
+            config.rustup_download.max_concurrent_downloads = max_concurrent_downloads;
+        },
+    )
+    .await?;
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let _refresh =
+        rsp_api::spawn_rustup_sync_counter_refresh(Arc::clone(&env.state), cancel.clone());
+    Some((env.state, env.database, env.root))
+}
+
 /// 启动上游桩服务，返回根地址。
 async fn upstream<F>(handler: F) -> String
 where
@@ -959,6 +978,139 @@ async fn running_task_can_retry_failed_files_immediately() {
     assert_eq!(snapshot.release_status, Some(3));
 }
 
+/// 运行中手动重试的失败文件应优先于尚未开始的普通队列文件，
+/// 不能等全部原始文件下载完毕后才再次下载。
+#[tokio::test]
+async fn retried_failed_file_runs_before_remaining_queued_files() {
+    let Some((state, database, _root)) = prepare_with_download_concurrency(1).await else {
+        return;
+    };
+    let retry_payload = b"retry-priority-package".to_vec();
+    let slow_payload = b"slow-middle-package".to_vec();
+    let last_payload = b"last-queued-package".to_vec();
+    let retry_attempts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let order = Arc::new(std::sync::Mutex::new(Vec::<&'static str>::new()));
+    let stub = upstream_raw({
+        let retry_payload = retry_payload.clone();
+        let slow_payload = slow_payload.clone();
+        let last_payload = last_payload.clone();
+        let retry_attempts = Arc::clone(&retry_attempts);
+        let order = Arc::clone(&order);
+        move |base| {
+            let mut manifest =
+                String::from("[pkg.rust]\nversion = \"1.79.0\"\ndate = \"2024-06-13\"\n");
+            for (triple, payload) in [
+                ("aarch64-unknown-linux-gnu", &retry_payload),
+                ("x86_64-pc-windows-gnu", &slow_payload),
+                ("x86_64-unknown-linux-gnu", &last_payload),
+            ] {
+                manifest.push_str(&format!("[pkg.rust.target.{triple}]\navailable = true\n"));
+                manifest.push_str(&format!(
+                    "xz_url = \"{base}/dist/2024-06-13/rustc-1.79.0-{triple}.tar.xz\"\n"
+                ));
+                manifest.push_str(&format!("xz_hash = \"{}\"\n", sha256_hex(payload)));
+                manifest.push_str(&format!("xz_size = {}\n", payload.len()));
+            }
+            let record = {
+                let order = Arc::clone(&order);
+                move |label: &'static str| {
+                    if let Ok(mut entries) = order.lock() {
+                        entries.push(label);
+                    }
+                }
+            };
+            move |path: String, _headers| {
+                if path == "dist/channel-rust-stable.toml" {
+                    full_response(manifest.as_bytes(), "\"priority-manifest\"")
+                } else if path.ends_with("rustc-1.79.0-aarch64-unknown-linux-gnu.tar.xz") {
+                    if retry_attempts.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+                        record("retry-fail");
+                        not_found()
+                    } else {
+                        record("retry-success");
+                        full_response(&retry_payload, "\"retry-priority\"")
+                    }
+                } else if path.ends_with("rustc-1.79.0-x86_64-pc-windows-gnu.tar.xz") {
+                    record("slow-windows");
+                    delayed_response(slow_payload.clone(), Duration::from_secs(3))
+                } else if path.ends_with("rustc-1.79.0-x86_64-unknown-linux-gnu.tar.xz") {
+                    record("last-linux");
+                    full_response(&last_payload, "\"last-linux\"")
+                } else {
+                    not_found()
+                }
+            }
+        }
+    })
+    .await;
+    let proxy_id = seed_rustup_proxy(&database, &stub).await;
+    let server = server(Arc::clone(&state));
+    let response = create_task(
+        &server,
+        json!({
+            "version": "stable",
+            "mode": 3,
+            "proxySelectionMode": 2,
+            "proxyRepositoryIds": [proxy_id]
+        }),
+    )
+    .await;
+    response.assert_status_ok();
+    let task_id = response.json::<Value>()["data"]["id"]
+        .as_i64()
+        .expect("任务 ID");
+
+    // 等首个文件失败、慢文件正在下载时再触发重试，确保重试发生在原始队列完成之前。
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let mut ready = false;
+    while tokio::time::Instant::now() < deadline {
+        let live = server
+            .get(&format!(
+                "/api/rustup/sync-tasks/{task_id}/live?filePage=1&fileSize=20"
+            ))
+            .await;
+        live.assert_status_ok();
+        let live: Value = live.json();
+        let failed = live["data"]["fileCounts"]["failed"].as_i64().unwrap_or(0);
+        let running = live["data"]["fileCounts"]["running"].as_i64().unwrap_or(0);
+        let can_retry = live["data"]["availableActions"]
+            .as_array()
+            .is_some_and(|actions| actions.iter().any(|action| action.as_i64() == Some(5)));
+        if failed > 0 && running > 0 && can_retry {
+            ready = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(
+        ready,
+        "任务应同时出现失败文件与运行中文件，才能触发运行中重试"
+    );
+
+    let retry = server
+        .post(&format!("/api/rustup/sync-tasks/{task_id}/retry-failed"))
+        .await;
+    retry.assert_status_ok();
+    let retry_body: Value = retry.json();
+    assert_eq!(
+        retry_body["data"]["message"].as_str(),
+        Some("失败文件已重新排队")
+    );
+
+    let task = wait_for_status(&server, task_id, &[6, 7, 8]).await;
+    assert_eq!(
+        task["data"]["status"].as_i64(),
+        Some(6),
+        "重试文件与剩余文件完成后任务应成功：{task}"
+    );
+    let entries = order.lock().expect("读取请求顺序").clone();
+    assert_eq!(
+        entries,
+        vec!["retry-fail", "slow-windows", "retry-success", "last-linux"],
+        "手动重试的失败文件应在剩余排队文件之前执行"
+    );
+}
+
 #[tokio::test]
 async fn include_rustup_caches_update_root_files() {
     let Some((state, database, root)) = prepare().await else {
@@ -1738,10 +1890,9 @@ async fn stale_running_file_is_requeued_but_fresh_and_paused_are_kept() {
         .await
         .expect("查询陈旧文件")
         .expect("陈旧文件存在");
-    assert_ne!(
-        stale_row.status,
-        rsp_rustup::FILE_STATUS_RUNNING,
-        "陈旧运行文件应被重排"
+    assert!(
+        stale_row.updated_at > old,
+        "陈旧运行文件应被回收重排并刷新更新时间"
     );
     let fresh_row = rustup_sync_task_file::Entity::find_by_id(fresh.id)
         .one(&database)

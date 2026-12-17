@@ -129,6 +129,7 @@ impl RustupSyncTaskService {
                 .all(&self.db)
                 .await
                 .map_err(map_db_error)?;
+            let mut task_recovered = 0usize;
             for file in stale_files {
                 let result = rustup_sync_task_file::Entity::update_many()
                     .col_expr(
@@ -152,9 +153,19 @@ impl RustupSyncTaskService {
                         file_task_id = file.id,
                         "回收长时间未更新的 rustup 下载文件并重新排队"
                     );
-                    self.spawn_run_file_task(file.id, run_token.clone());
                     recovered += 1;
+                    task_recovered += 1;
                 }
+            }
+            if task_recovered > 0
+                && let Err(error) = self.dispatch_queued_files(task.id, &run_token).await
+            {
+                tracing::warn!(
+                    task_id = task.id,
+                    error = %error,
+                    "回收后派发 rustup 队列文件失败，稍后重试"
+                );
+                self.schedule_dispatch_later(task.id, &run_token, Duration::from_secs(2));
             }
         }
         Ok(recovered)
@@ -449,7 +460,7 @@ impl RustupSyncTaskService {
         Ok(())
     }
 
-    pub(super) async fn pause_queued_file(
+    pub(super) async fn pause_running_file(
         &self,
         file_task_id: i64,
         run_token: &str,
@@ -465,7 +476,7 @@ impl RustupSyncTaskService {
             )
             .filter(rustup_sync_task_file::Column::Id.eq(file_task_id))
             .filter(rustup_sync_task_file::Column::RunToken.eq(run_token))
-            .filter(rustup_sync_task_file::Column::Status.eq(FILE_STATUS_QUEUED))
+            .filter(rustup_sync_task_file::Column::Status.eq(FILE_STATUS_RUNNING))
             .exec(&self.db)
             .await
             .map_err(map_db_error)?;
