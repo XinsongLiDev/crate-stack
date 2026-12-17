@@ -13,7 +13,7 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  # 质量门：格式化、clippy、全量测试（PostgreSQL service 容器）。
+  # 质量门：格式化、clippy、全量测试（PostgreSQL 17 service 容器）。
   check:
     runs-on: ubuntu-24.04
     services:
@@ -53,9 +53,24 @@ jobs:
           RSP_MIGRATIONS_DIR: ${{ github.workspace }}/migrations
           RSP_TEST_REQUIRE_DB: "1"
 
+  # 默认部署后端 SQLite 的全量测试：每个用例使用独立临时库文件，不依赖外部服务。
+  sqlite:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.99.0
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --workspace
+        env:
+          RSP_TEST_BACKEND: sqlite
+          RSP_MIGRATIONS_DIR: ${{ github.workspace }}/migrations
+          RSP_TEST_REQUIRE_DB: "1"
+
   # Linux 四目标：glibc / musl 各自 x86_64 与 aarch64。
   build-linux:
-    needs: check
+    needs: [check, sqlite]
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
@@ -108,7 +123,7 @@ jobs:
   # Windows 两目标：x64 用 GNU 工具链（MSVC 产物同样可直接产出，见 packaging.md），
   # ARM64 只有 gnullvm 变体（rustup 不存在 aarch64-pc-windows-gnu）。
   build-windows:
-    needs: check
+    needs: [check, sqlite]
     runs-on: windows-2022
     strategy:
       fail-fast: false

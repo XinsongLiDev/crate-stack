@@ -182,6 +182,9 @@ cargo test --workspace
 - `crates/rsp-api/tests/sqlite_backend.rs`：SQLite 后端启动应用，覆盖健康检查、仓库 CRUD、仪表盘统计、
   Cargo 检索计数与 rustup channel 提升（`FOR UPDATE` 降级路径）。
 - PostgreSQL 回归：`RSP_MIGRATIONS_DIR=$PWD/migrations cargo test --workspace` 必须保持全绿。
+- SQLite 回归：`RSP_TEST_BACKEND=sqlite RSP_MIGRATIONS_DIR=$PWD/migrations cargo test --workspace`
+  必须保持全绿。`.github/workflows/ci.yml` 与 `.github/workflows/release.yml` 均把两种后端拆成
+  `check`（PostgreSQL 17）与 `sqlite` 两个并行作业，均设置 `RSP_TEST_REQUIRE_DB=1`。
 
 ### 测试 schema 的创建与清理
 

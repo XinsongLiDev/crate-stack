@@ -237,14 +237,15 @@ RSP_CONFIG=/etc/rsp/config.toml ./rsp-server
 
 | 工作流 | 触发 | 作业 | 作用 |
 | --- | --- | --- | --- |
-| `.github/workflows/ci.yml` | `pull_request`、推送到 `main`、手动 `workflow_dispatch` | `check` | 主干与合并请求的质量门，防止回归只在发版时才暴露 |
-| `.github/workflows/release.yml` | 推送 `v*` tag、手动 `workflow_dispatch` | `check`、`build-linux`、`build-windows`、`publish` | 质量门 + 六目标发行包 |
+| `.github/workflows/ci.yml` | `pull_request`、推送到 `main`、手动 `workflow_dispatch` | `check`、`sqlite` | 主干与合并请求的质量门（PostgreSQL 与 SQLite 双后端），防止回归只在发版时才暴露 |
+| `.github/workflows/release.yml` | 推送 `v*` tag、手动 `workflow_dispatch` | `check`、`sqlite`、`build-linux`、`build-windows`、`publish` | 质量门（双后端）+ 六目标发行包 |
 
-`ci.yml` 在 `main` 上使用 `concurrency` 取消同一分支的过期运行。`release.yml` 在推送 `v*` tag（或手动 `workflow_dispatch`）时执行四个作业：
+`ci.yml` 在 `main` 上使用 `concurrency` 取消同一分支的过期运行。`release.yml` 在推送 `v*` tag（或手动 `workflow_dispatch`）时执行五个作业：
 
 | 作业 | runner | 覆盖目标 | 说明 |
 | --- | --- | --- | --- |
-| `check` | `ubuntu-24.04` + `postgres:17` service | — | 格式化、clippy、全量测试，并先跑 `npm run build --prefix web` |
+| `check` | `ubuntu-24.04` + `postgres:17` service | — | 格式化、clippy、PostgreSQL 全量测试，并先跑 `npm run build --prefix web` |
+| `sqlite` | `ubuntu-24.04` | — | SQLite 全量测试（`RSP_TEST_BACKEND=sqlite`，每个用例独立临时库文件） |
 | `build-linux` | `ubuntu-24.04` | 4 个 Linux 目标 | 安装 `gcc-aarch64-linux-gnu` 与 `musl-tools`；`cargo build` 前先 `npm ci` + `npm run build` |
 | `build-windows` | `windows-2022` | `x86_64-pc-windows-gnu`、`aarch64-pc-windows-gnullvm` | 使用 runner 自带的 MinGW-w64 与 LLVM；`cargo build` 前先 `npm ci` + `npm run build` |
 | `publish` | `ubuntu-24.04` | — | 汇总产物、重算 `SHA256SUMS`、发布 Release |
@@ -253,8 +254,9 @@ RSP_CONFIG=/etc/rsp/config.toml ./rsp-server
 
 1. `cargo fmt --all --check`
 2. `cargo clippy --workspace --all-targets -- -D warnings`
-3. `cargo test --workspace`（PostgreSQL service 容器；SQLite 用例不依赖外部服务）
-   CI 中同时设置 `RSP_TEST_REQUIRE_DB=1`，数据库不可用时测试必须失败而不是跳过。
+3. `cargo test --workspace`：`check` 作业跑 PostgreSQL service 容器，`sqlite` 作业跑
+   `RSP_TEST_BACKEND=sqlite` 的 SQLite 全量测试；两个作业均设置 `RSP_TEST_REQUIRE_DB=1`，
+   数据库不可用或迁移失败时测试必须失败而不是跳过。
 
 ## 本地交叉验证
 
