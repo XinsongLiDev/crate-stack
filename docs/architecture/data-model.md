@@ -18,7 +18,7 @@
 | 表 | 说明 | 列数 |
 | --- | --- | --- |
 | `admin_role` | 管理端角色表 | 9 |
-| `admin_user` | 管理端用户表 | 10 |
+| `admin_user` | 管理端用户表 | 11 |
 | `artifact` | 制品元数据表 | 12 |
 | `cargo_crate_owner` | Cargo crate owner 关系表 | 6 |
 | `cargo_user` | Cargo registry 用户表 | 8 |
@@ -62,12 +62,13 @@
 
 管理端用户表：口令以 Argon2id 摘要保存，角色按 code 引用 admin_role。
 
-列（10）：`id`、`username`、`password_hash`、`display_name`、`role_code`、`enabled`、`description`、`last_login_at`、`created_at`、`updated_at`。
+列（11）：`id`、`username`、`password_hash`、`display_name`、`role_code`、`enabled`、`description`、`last_login_at`、`created_at`、`updated_at`、`credential_version`。
 
 - `username`：登录名，入库前统一小写，长度 3–64
 - `password_hash`：Argon2id 口令摘要（PHC 字符串），响应中永不返回
 - `role_code`：角色编码，引用 `admin_role.code`
 - `last_login_at`：最近登录时间
+- `credential_version`：凭据版本，默认 1；口令变更时递增，旧会话令牌中的版本不匹配即失效
 
 索引（2）：`uk_admin_user_username`（UNIQUE ``username``）、`idx_admin_user_role`（INDEX ``role_code``）。
 
@@ -501,7 +502,7 @@ Webhook 投递记录表。
 
 ## Rust 侧落地
 
-- 迁移共十份：`20260101000000_init_schema.sql`（19 张表 + 60 条索引）、`20261203000000_crate_metadata.sql`
+- 迁移共十一份：`20260101000000_init_schema.sql`（19 张表 + 60 条索引）、`20261203000000_crate_metadata.sql`
   （crate_version 扩展 11 列 + 1 条索引）、`20261204000000_webhook.sql`（webhook_endpoint / webhook_delivery
   两张表 + 4 条索引）、`20261205000000_admin_rbac.sql`（admin_role / admin_user 两张表 + 3 条索引）、
   `20261206000000_crate_published_at.sql`（crate_version 增加 `published_at` 列 + 1 条索引）、
@@ -509,7 +510,8 @@ Webhook 投递记录表。
   `20261209000000_webhook_delivery_lease.sql`（webhook_delivery 增加 `lease_expires_at` 列 + 1 条索引）、
   `20261216000000_proxy_download_timeout.sql`（把历史下载总超时 300000 毫秒迁移为 0）、
   `20261217000000_rustup_channel_scope.sql`（rustup_package_file 增加 `selected`，rustup_channel_pointer 增加 `scope_kind` / `scope_file_count`）与
-  `20261217010000_job_lease_owner.sql`（job 增加 `lease_owner` 列），
+  `20261217010000_job_lease_owner.sql`（job 增加 `lease_owner` 列）、
+  `20261217020000_admin_user_credential_version.sql`（admin_user 增加 `credential_version` 列），
   PostgreSQL 版本在 `migrations/`，SQLite 版本在 `migrations/sqlite/`，两侧版本号必须一致
   （`verify_versions_align` 校验）；初始结构全部 `IF NOT EXISTS`，可重复执行。
 - 实体：`crates/rsp-infra/src/entity/`，每个表一个文件，由 `DeriveEntityModel` 生成 `Entity` / `Column` / `ActiveModel`。
@@ -519,6 +521,6 @@ Webhook 投递记录表。
 - 保留字列：`job.type` 在 Rust 中映射为 `job_type` 字段 + `#[sea_orm(column_name = "type")]`。
 - 一致性校验：`crates/rsp-infra/tests/entity_columns.rs` 断言 23 张表的列数与本文档一致；
   `crates/rsp-infra/tests/sqlite_migrations.rs` 在临时 SQLite 文件上执行迁移并核对表与幂等性；
-  `crates/rsp-infra/examples/schema_verify.rs` 在独立 PostgreSQL schema 中执行**全部十份迁移**并核对
+  `crates/rsp-infra/examples/schema_verify.rs` 在独立 PostgreSQL schema 中执行**全部十一份迁移**并核对
   23 张表的列数、71 条业务二级索引（不含主键索引）与表数量（仅 PG），退出码非 0 表示与本文档不一致。
 - 时间列在实体中为 `DateTimeWithTimeZone`，`sha256_mtime_cache.mtime` / `last_accessed_at` 为毫秒时间戳 `i64`。

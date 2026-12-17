@@ -66,6 +66,8 @@ pub struct AdminAuthConfig {
     /// 角色化账号列表。
     pub users: Vec<AdminUserConfig>,
     pub cookie_name: String,
+    /// 会话令牌签名密钥；启用认证时必填且至少 32 字节，独立于登录口令，轮换后旧会话全部失效。
+    pub session_secret: String,
     pub session_ttl_ms: u64,
     pub cookie_secure: bool,
     pub verbose_error: bool,
@@ -79,6 +81,7 @@ impl Default for AdminAuthConfig {
             password: String::new(),
             users: Vec::new(),
             cookie_name: "rust_rsp_admin".to_owned(),
+            session_secret: String::new(),
             session_ttl_ms: 43_200_000,
             cookie_secure: false,
             verbose_error: false,
@@ -137,6 +140,7 @@ mod tests {
         assert_eq!(config.cargo.merge.proxy_index_max_bytes, 8_388_608);
         assert_eq!(config.admin.auth.cookie_name, "rust_rsp_admin");
         assert_eq!(config.admin.auth.session_ttl_ms, 43_200_000);
+        assert!(config.admin.auth.session_secret.is_empty());
         assert_eq!(config.proxy.concurrency.effective_max(), 128);
         assert_eq!(config.proxy.concurrency.effective_cargo(), 128);
         assert_eq!(config.proxy.concurrency.effective_rustup(), 128);

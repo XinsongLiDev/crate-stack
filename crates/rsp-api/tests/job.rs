@@ -250,6 +250,7 @@ async fn admin_session_login_sets_cookie_when_enabled() {
     };
     let mut config = test_config();
     config.admin.auth.enabled = true;
+    config.admin.auth.session_secret = "test-session-secret-0123456789abcdef".to_owned();
     config.admin.auth.username = "root".to_owned();
     config.admin.auth.password = "root-pass".to_owned();
     let response = server(config, database)
@@ -268,7 +269,7 @@ async fn admin_session_login_sets_cookie_when_enabled() {
         .to_owned();
     // 登录成功后写入的是签发的会话令牌，不再是原始凭据。
     assert!(
-        cookie.contains("rust_rsp_admin=v1."),
+        cookie.contains("rust_rsp_admin=v2."),
         "实际 Cookie: {cookie}"
     );
     assert!(cookie.contains("HttpOnly"));
@@ -283,6 +284,7 @@ async fn admin_session_login_rejects_invalid_password() {
     };
     let mut config = test_config();
     config.admin.auth.enabled = true;
+    config.admin.auth.session_secret = "test-session-secret-0123456789abcdef".to_owned();
     config.admin.auth.username = "root".to_owned();
     config.admin.auth.password = "root-pass".to_owned();
     let response = server(config, database)
@@ -302,6 +304,7 @@ async fn admin_session_login_rejects_blank_username() {
     };
     let mut config = test_config();
     config.admin.auth.enabled = true;
+    config.admin.auth.session_secret = "test-session-secret-0123456789abcdef".to_owned();
     config.admin.auth.username = "root".to_owned();
     config.admin.auth.password = "root-pass".to_owned();
     let response = server(config, database)
@@ -321,6 +324,7 @@ async fn admin_session_logout_clears_cookie() {
     };
     let mut config = test_config();
     config.admin.auth.enabled = true;
+    config.admin.auth.session_secret = "test-session-secret-0123456789abcdef".to_owned();
     config.admin.auth.username = "root".to_owned();
     config.admin.auth.password = "root-pass".to_owned();
     let response = server(config, database).delete("/api/admin/session").await;
@@ -344,6 +348,7 @@ async fn protected_route_requires_login_when_auth_enabled() {
     };
     let mut config = test_config();
     config.admin.auth.enabled = true;
+    config.admin.auth.session_secret = "test-session-secret-0123456789abcdef".to_owned();
     config.admin.auth.username = "root".to_owned();
     config.admin.auth.password = "root-pass".to_owned();
     let server = server(config, database);
@@ -369,6 +374,7 @@ async fn session_endpoint_stays_public_when_auth_enabled() {
     };
     let mut config = test_config();
     config.admin.auth.enabled = true;
+    config.admin.auth.session_secret = "test-session-secret-0123456789abcdef".to_owned();
     config.admin.auth.username = "root".to_owned();
     config.admin.auth.password = "root-pass".to_owned();
     let response = server(config, database).get("/api/admin/session").await;

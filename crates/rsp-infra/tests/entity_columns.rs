@@ -92,7 +92,7 @@ fn entity_column_counts_match_documentation() {
 
     let expected = [
         ("admin_role", 9),
-        ("admin_user", 10),
+        ("admin_user", 11),
         ("artifact", 12),
         ("cargo_crate_owner", 6),
         ("cargo_user", 8),

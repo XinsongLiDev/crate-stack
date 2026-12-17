@@ -21,6 +21,9 @@ fn redact(config: &mut Config) {
     if !config.admin.auth.password.is_empty() {
         config.admin.auth.password = REDACTED.to_owned();
     }
+    if !config.admin.auth.session_secret.is_empty() {
+        config.admin.auth.session_secret = REDACTED.to_owned();
+    }
     for user in &mut config.admin.auth.users {
         if !user.password.is_empty() {
             user.password = REDACTED.to_owned();
@@ -66,11 +69,13 @@ mod tests {
         let mut config = Config::default();
         config.database.url = "postgres://rust_rsp:s3cret@db.internal:5432/rust_rsp".to_owned();
         config.admin.auth.password = "super-secret".to_owned();
+        config.admin.auth.session_secret = "session-signing-secret".to_owned();
 
         let text = render(&config).expect("配置应可渲染");
 
         assert!(!text.contains("s3cret"));
         assert!(!text.contains("super-secret"));
+        assert!(!text.contains("session-signing-secret"));
         assert!(text.contains("postgres://rust_rsp:***@db.internal:5432/rust_rsp"));
         assert!(text.contains("***"));
     }

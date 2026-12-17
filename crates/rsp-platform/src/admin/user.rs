@@ -111,6 +111,8 @@ pub struct AdminUserCredential {
     pub username: String,
     /// 角色编码。
     pub role_code: String,
+    /// 凭据版本；口令变更时递增。
+    pub credential_version: i64,
 }
 
 /// 会话重放时数据库用户的三种状态。
@@ -120,7 +122,7 @@ pub enum AdminSessionSubject {
     Active(AdminUserCredential),
     /// 用户存在但已停用，旧会话必须立刻失效。
     Inactive,
-    /// 用户不在数据库里，交由会话令牌自带的角色兜底（配置账号）。
+    /// 用户不在数据库里；仅配置账号令牌可以使用，数据库令牌必须拒绝。
     Absent,
 }
 
@@ -209,6 +211,7 @@ impl AdminUserService {
             role_code: Set(role_code.clone()),
             enabled: Set(request.enabled),
             description: Set(description),
+            credential_version: Set(1),
             created_at: Set(now),
             updated_at: Set(now),
             ..Default::default()
@@ -238,6 +241,7 @@ impl AdminUserService {
         if let Some(password) = request.password.as_deref() {
             let password = normalize_password(password)?;
             active.password_hash = Set(hash_password(password).await?);
+            active.credential_version = Set(row.credential_version.saturating_add(1));
         }
         if let Some(display_name) = request.display_name.as_deref() {
             active.display_name = Set(normalize_optional(
@@ -310,6 +314,7 @@ impl AdminUserService {
             id: row.id,
             username: row.username,
             role_code: row.role_code,
+            credential_version: row.credential_version,
         }))
     }
 
@@ -325,6 +330,7 @@ impl AdminUserService {
             id: row.id,
             username: row.username,
             role_code: row.role_code,
+            credential_version: row.credential_version,
         }))
     }
 

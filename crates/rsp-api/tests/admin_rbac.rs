@@ -14,6 +14,7 @@ use serde_json::Value;
 fn config_with_root() -> Config {
     let mut config = Config::default();
     config.admin.auth.enabled = true;
+    config.admin.auth.session_secret = "test-session-secret-0123456789abcdef".to_owned();
     config.admin.auth.username = "root".to_owned();
     config.admin.auth.password = "root-pass".to_owned();
     config
@@ -215,4 +216,80 @@ async fn permission_catalog_is_exposed() {
     let last = &items[items.len() - 1];
     assert_eq!(last["code"], Permission::RoleWrite.code());
     assert_eq!(last["categoryCode"], "identity");
+}
+#[tokio::test]
+async fn database_user_password_change_and_delete_invalidate_sessions() {
+    let Some(env) = common::prepare_with(
+        common::EnvOptions::new("跳过数据库会话失效测试", "rsp_admin_session_it"),
+        |config| {
+            *config = config_with_root();
+        },
+    )
+    .await
+    else {
+        return;
+    };
+    rsp_api::ensure_builtin_roles(&env.state)
+        .await
+        .expect("内置角色同步失败");
+    let server = common::server(env.state);
+    let root = login_cookie(&server, "root", "root-pass").await;
+
+    let created: Value = server
+        .post("/api/admin/users")
+        .add_header("cookie", root.as_str())
+        .json(&serde_json::json!({
+            "username": "session-user",
+            "password": "first-pass",
+            "roleCode": "viewer",
+        }))
+        .await
+        .json();
+    assert_eq!(created["code"], "OK", "创建用户失败：{created}");
+
+    let old_cookie = login_cookie(&server, "session-user", "first-pass").await;
+    server
+        .get("/api/jobs")
+        .add_header("cookie", old_cookie.as_str())
+        .await
+        .assert_status_ok();
+
+    // 改口令后旧会话立即失效，新口令可以登录。
+    server
+        .patch("/api/admin/users/session-user")
+        .add_header("cookie", root.as_str())
+        .json(&serde_json::json!({ "password": "second-pass" }))
+        .await
+        .assert_status_ok();
+    let stale = server
+        .get("/api/jobs")
+        .add_header("cookie", old_cookie.as_str())
+        .await;
+    assert_eq!(
+        stale.status_code().as_u16(),
+        401,
+        "数据库账号改口令后旧会话必须失效"
+    );
+    let new_cookie = login_cookie(&server, "session-user", "second-pass").await;
+    server
+        .get("/api/jobs")
+        .add_header("cookie", new_cookie.as_str())
+        .await
+        .assert_status_ok();
+
+    // 删除账号后旧会话同样失效，不允许回落到令牌里的角色。
+    server
+        .delete("/api/admin/users/session-user")
+        .add_header("cookie", root.as_str())
+        .await
+        .assert_status_ok();
+    let deleted = server
+        .get("/api/jobs")
+        .add_header("cookie", new_cookie.as_str())
+        .await;
+    assert_eq!(
+        deleted.status_code().as_u16(),
+        401,
+        "数据库账号删除后旧会话必须失效"
+    );
 }

@@ -6,8 +6,9 @@
 //! - 账号列表 admin.auth.users：username + password + role，角色决定访问级别；
 //! - 预置超级用户 admin.auth.username / admin.auth.password。
 //!
-//! 登录成功后签发无状态会话令牌（v1.<过期时间>.<角色>.<用户名十六进制>.<签名>），
-//! 签名密钥由当前全部凭据派生：改口令即让旧会话全部失效，无需额外的会话表。
+//! 登录成功后签发无状态会话令牌（v2.<过期时间>.<主体类型>.<凭据版本>.<角色>.<用户名十六进制>.<签名>），
+//! 签名密钥来自独立的 `admin.auth.session_secret`，不随登录口令派生；口令变更通过
+//! `credential_version` 让对应账号的旧会话失效，无需额外的会话表。
 //! 口令与会话签名都用常量时间比较，避免长度与内容通过耗时泄漏。
 
 use chrono::Utc;
@@ -21,23 +22,53 @@ use rsp_common::{
     fallback_permissions, role_code_of,
 };
 use rsp_config::AdminAuthConfig;
-use sha2::{Digest, Sha256};
+use sha2::Sha256;
 use subtle::{Choice, ConstantTimeEq};
 
 /// 会话令牌版本前缀。
-const SESSION_VERSION: &str = "v1";
+const SESSION_VERSION: &str = "v2";
 
-/// 会话令牌里解析出的声明：用户名与角色编码。
+/// 会话主体的凭据来源；数据库账号删除后绝不允许回落到配置账号或令牌角色。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AdminSessionKind {
+    /// 数据库 `admin_user` 账号。
+    Database,
+    /// 配置文件账号（`admin.auth.users` 或预设超级用户）。
+    Config,
+}
+
+impl AdminSessionKind {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Database => "db",
+            Self::Config => "config",
+        }
+    }
+
+    fn parse(value: &str) -> Option<Self> {
+        match value {
+            "db" => Some(Self::Database),
+            "config" => Some(Self::Config),
+            _ => None,
+        }
+    }
+}
+
+/// 会话令牌里解析出的声明：主体来源、凭据版本、用户名与角色编码。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AdminSessionClaims {
     /// 登录名。
     pub username: String,
     /// 角色编码；自定义角色即其编码，内置角色为 super_admin / operator / viewer。
     pub role_code: String,
+    /// 登录时命中的凭据来源。
+    pub subject: AdminSessionKind,
+    /// 凭据版本：数据库账号为 `credential_version`，配置账号为口令的密钥化指纹。
+    pub credential_version: String,
 }
 
-/// 会话签名密钥的派生前缀，修改它等同于让全部会话失效。
-const SECRET_PREFIX: &str = "rust-rsp-admin-session";
+/// 配置账号口令版本指纹的 HMAC 域分隔前缀。
+const CONFIG_CREDENTIAL_PREFIX: &str = "rust-rsp-admin-config-credential";
 
 /// 认证成功后得到的身份。
 ///
@@ -253,51 +284,136 @@ impl AdminAuth {
         self.principal_of_claims(claims).await
     }
 
-    /// 把令牌声明还原成身份：数据库账号以当前行为准，配置账号按令牌里的角色兜底。
-    async fn principal_of_claims(&self, claims: AdminSessionClaims) -> Option<AdminPrincipal> {
-        if let Some(users) = &self.users {
-            match users.session_subject(&claims.username).await.ok()? {
-                AdminSessionSubject::Active(credential) => {
-                    return Some(
-                        self.principal_for_user(&credential.username, &credential.role_code)
-                            .await,
-                    );
-                }
-                // 用户已停用：旧会话立即失效。
-                AdminSessionSubject::Inactive => return None,
-                AdminSessionSubject::Absent => {}
+    /// 查找配置里的当前账号并返回规范化用户名、当前角色与口令。
+    fn config_credential(&self, username: &str) -> Option<(String, AdminRole, &str)> {
+        let username = username.trim();
+        if username.is_empty() {
+            return None;
+        }
+        for user in &self.config.users {
+            if user.username.trim().eq_ignore_ascii_case(username) {
+                let role = AdminRole::parse(&user.role).unwrap_or(AdminRole::Viewer);
+                return Some((
+                    user.username.trim().to_owned(),
+                    role,
+                    user.password.as_str(),
+                ));
             }
         }
-        Some(
-            self.principal_from_session(&claims.username, &claims.role_code)
-                .await,
+        if self.config.has_superuser() && self.config.username.trim().eq_ignore_ascii_case(username)
+        {
+            return Some((
+                self.config.username.trim().to_owned(),
+                AdminRole::SuperAdmin,
+                self.config.password.as_str(),
+            ));
+        }
+        None
+    }
+
+    /// 配置账号的凭据版本：以独立会话密钥为密钥对账号与口令做 HMAC，令牌中不泄漏口令指纹。
+    fn config_credential_version(&self, username: &str, password: &str) -> String {
+        let mut message = Vec::new();
+        message.extend_from_slice(CONFIG_CREDENTIAL_PREFIX.as_bytes());
+        message.push(0);
+        message.extend_from_slice(username.trim().to_ascii_lowercase().as_bytes());
+        message.push(0);
+        message.extend_from_slice(password.as_bytes());
+        hex::encode(hmac_sha256(self.config.session_secret.as_bytes(), &message))
+    }
+
+    /// 把令牌声明还原成身份：数据库账号以当前行为准，配置账号以当前配置为准。
+    ///
+    /// 数据库账号不存在或停用时直接拒绝，绝不回落到令牌里的角色或配置账号。
+    async fn principal_of_claims(&self, claims: AdminSessionClaims) -> Option<AdminPrincipal> {
+        match claims.subject {
+            AdminSessionKind::Database => {
+                let users = self.users.as_ref()?;
+                match users.session_subject(&claims.username).await.ok()? {
+                    AdminSessionSubject::Active(credential) => {
+                        if credential.credential_version.to_string() != claims.credential_version {
+                            return None;
+                        }
+                        Some(
+                            self.principal_for_user(&credential.username, &credential.role_code)
+                                .await,
+                        )
+                    }
+                    // 用户已停用或已删除：旧会话立即失效，且不允许回落到令牌角色。
+                    AdminSessionSubject::Inactive | AdminSessionSubject::Absent => None,
+                }
+            }
+            AdminSessionKind::Config => {
+                let (username, role, password) = self.config_credential(&claims.username)?;
+                if self.config_credential_version(&username, password) != claims.credential_version
+                {
+                    return None;
+                }
+                let role_code = role_code_of(role);
+                Some(self.principal_from_session(&username, role_code).await)
+            }
+        }
+    }
+
+    /// 签发配置账号会话令牌。
+    ///
+    /// 令牌自带过期时间、主体类型、凭据版本与角色编码，服务端不保存会话；
+    /// 配置账号口令变更或账号移除后，重放校验立即失效。
+    pub fn issue_session(&self, principal: &AdminPrincipal) -> String {
+        let credential_version = match self.config_credential(&principal.username) {
+            Some((username, _role, password)) => {
+                self.config_credential_version(&username, password)
+            }
+            None => String::new(),
+        };
+        self.issue_token(principal, AdminSessionKind::Config, &credential_version)
+    }
+
+    /// 签发数据库账号会话令牌；凭据版本来自登录时校验通过的 `admin_user.credential_version`。
+    pub fn issue_database_session(
+        &self,
+        principal: &AdminPrincipal,
+        credential_version: i64,
+    ) -> String {
+        self.issue_token(
+            principal,
+            AdminSessionKind::Database,
+            &credential_version.to_string(),
         )
     }
 
-    /// 签发会话令牌。
-    ///
-    /// 令牌自带过期时间与角色编码，服务端不保存会话；配置里的口令变更即让旧令牌失效，
-    /// 数据库用户则由重放时的角色与启用状态决定是否继续有效。
-    pub fn issue_session(&self, principal: &AdminPrincipal) -> String {
+    fn issue_token(
+        &self,
+        principal: &AdminPrincipal,
+        subject: AdminSessionKind,
+        credential_version: &str,
+    ) -> String {
         let expires_at = Utc::now()
             .timestamp()
             .saturating_add(self.session_ttl_seconds() as i64);
         let payload = format!(
-            "{SESSION_VERSION}.{expires_at}.{}.{}",
+            "{SESSION_VERSION}.{expires_at}.{}.{}.{}.{}",
+            subject.as_str(),
+            credential_version,
             hex::encode(principal.role_code.as_bytes()),
             hex::encode(principal.username.as_bytes())
         );
-        let signature = hex::encode(hmac_sha256(&self.secret(), payload.as_bytes()));
+        let signature = hex::encode(hmac_sha256(
+            self.config.session_secret.as_bytes(),
+            payload.as_bytes(),
+        ));
         format!("{payload}.{signature}")
     }
 
-    /// 校验会话令牌，成功返回令牌声称的用户名与角色编码。
+    /// 校验会话令牌，成功返回令牌声明。
     ///
-    /// 令牌里只放角色编码，级别与权限在重放时重新解析，角色收权立刻生效。
+    /// 角色、启用状态、删除状态与凭据版本都在重放时重新校验，收权或改口令立刻生效。
     pub fn verify_session(&self, raw: &str) -> Option<AdminSessionClaims> {
         let mut parts = raw.split('.');
         let version = parts.next()?;
         let expires_at = parts.next()?;
+        let subject = parts.next()?;
+        let credential_version = parts.next()?;
         let role = parts.next()?;
         let username = parts.next()?;
         let signature = parts.next()?;
@@ -308,9 +424,18 @@ impl AdminAuth {
         if expires_at <= Utc::now().timestamp() {
             return None;
         }
-        let payload = format!("{SESSION_VERSION}.{expires_at}.{role}.{username}");
-        let expected = hex::encode(hmac_sha256(&self.secret(), payload.as_bytes()));
+        let payload = format!(
+            "{SESSION_VERSION}.{expires_at}.{subject}.{credential_version}.{role}.{username}"
+        );
+        let expected = hex::encode(hmac_sha256(
+            self.config.session_secret.as_bytes(),
+            payload.as_bytes(),
+        ));
         if !constant_time_eq(expected.as_bytes(), signature.as_bytes()) {
+            return None;
+        }
+        let subject = AdminSessionKind::parse(subject)?;
+        if credential_version.is_empty() {
             return None;
         }
         let role_code = decode_role_code(role)?;
@@ -321,30 +446,9 @@ impl AdminAuth {
         Some(AdminSessionClaims {
             username,
             role_code,
+            subject,
+            credential_version: credential_version.to_owned(),
         })
-    }
-
-    /// 由当前全部凭据派生会话签名密钥。
-    fn secret(&self) -> Vec<u8> {
-        let mut hasher = Sha256::new();
-        hasher.update(SECRET_PREFIX.as_bytes());
-        for value in [
-            self.config.username.as_str(),
-            self.config.password.as_str(),
-            self.config.cookie_name.as_str(),
-        ] {
-            hasher.update([0u8]);
-            hasher.update(value.as_bytes());
-        }
-        for user in &self.config.users {
-            hasher.update([0u8]);
-            hasher.update(user.username.trim().as_bytes());
-            hasher.update([1u8]);
-            hasher.update(user.password.as_bytes());
-            hasher.update([2u8]);
-            hasher.update(user.role.trim().to_ascii_lowercase().as_bytes());
-        }
-        hasher.finalize().to_vec()
     }
 
     /// 构造权限不足错误（403），指出缺少的业务权限。
@@ -416,9 +520,12 @@ mod tests {
     use rsp_common::Permission;
     use rsp_config::AdminUserConfig;
 
+    const TEST_SESSION_SECRET: &str = "test-session-secret-0123456789abcdef";
+
     fn config(enabled: bool) -> AdminAuthConfig {
         AdminAuthConfig {
             enabled,
+            session_secret: TEST_SESSION_SECRET.to_owned(),
             ..AdminAuthConfig::default()
         }
     }
@@ -426,6 +533,7 @@ mod tests {
     fn with_users() -> AdminAuthConfig {
         AdminAuthConfig {
             enabled: true,
+            session_secret: TEST_SESSION_SECRET.to_owned(),
             username: "root".to_owned(),
             password: "root-pass".to_owned(),
             users: vec![
@@ -516,10 +624,12 @@ mod tests {
         let auth = AdminAuth::new(with_users());
         let principal = AdminPrincipal::new("ops", AdminRole::Operator);
         let token = auth.issue_session(&principal);
-        assert!(token.starts_with("v1."));
+        assert!(token.starts_with("v2."));
         let claims = auth.verify_session(&token).expect("签发的会话应可校验");
         assert_eq!(claims.username, "ops");
         assert_eq!(claims.role_code, "operator");
+        assert_eq!(claims.subject, AdminSessionKind::Config);
+        assert!(!claims.credential_version.is_empty());
         assert_eq!(
             auth.authenticate(Some(&format!("rust_rsp_admin={token}")))
                 .await,
@@ -533,11 +643,11 @@ mod tests {
         let principal = AdminPrincipal::new("guest", AdminRole::Viewer);
         let token = auth.issue_session(&principal);
         let mut parts = token.split('.').map(str::to_owned).collect::<Vec<_>>();
-        parts[2] = hex::encode("super_admin");
+        parts[4] = hex::encode("super_admin");
         let tampered = parts.join(".");
         assert!(auth.verify_session(&tampered).is_none());
         assert!(auth.verify_session("v1.bad.1.6162.63").is_none());
-        assert!(auth.verify_session("v2.1.1.6162.63").is_none());
+        assert!(auth.verify_session("v2.1.config.1.6162.63").is_none());
 
         let mut expired = with_users();
         expired.session_ttl_ms = 0;
@@ -548,14 +658,64 @@ mod tests {
         );
     }
 
-    #[test]
-    fn session_secret_follows_credentials() {
+    #[tokio::test]
+    async fn config_password_change_invalidates_only_that_account() {
         let auth = AdminAuth::new(with_users());
         let token = auth.issue_session(&AdminPrincipal::new("ops", AdminRole::Operator));
         let mut changed = with_users();
-        changed.password = "rotated".to_owned();
+        changed.users[0].password = "rotated".to_owned();
         let rotated = AdminAuth::new(changed);
+        let principal = rotated
+            .authenticate(Some(&format!("rust_rsp_admin={token}")))
+            .await;
+        assert!(principal.is_none());
+        // 令牌签名本身仍有效，但重放认证会因口令指纹不匹配而拒绝。
+        assert!(rotated.verify_session(&token).is_some());
+        // 其他配置账号的会话不受影响。
+        let other = AdminAuth::new(with_users());
+        let guest = other.issue_session(&AdminPrincipal::new("guest", AdminRole::Viewer));
+        assert!(rotated.verify_session(&guest).is_some());
+    }
+
+    #[tokio::test]
+    async fn session_secret_rotation_invalidates_tokens() {
+        let auth = AdminAuth::new(with_users());
+        let token = auth.issue_session(&AdminPrincipal::new("ops", AdminRole::Operator));
+        let mut rotated_config = with_users();
+        rotated_config.session_secret = "rotated-session-secret-0123456789abcdef".to_owned();
+        let rotated = AdminAuth::new(rotated_config);
         assert!(rotated.verify_session(&token).is_none());
+        assert!(
+            rotated
+                .authenticate(Some(&format!("rust_rsp_admin={token}")))
+                .await
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn config_account_removal_and_role_change_take_effect() {
+        let auth = AdminAuth::new(with_users());
+        let token = auth.issue_session(&AdminPrincipal::new("ops", AdminRole::Operator));
+        let mut demoted = with_users();
+        demoted.users[0].role = "viewer".to_owned();
+        let demoted = AdminAuth::new(demoted);
+        let principal = demoted
+            .authenticate(Some(&format!("rust_rsp_admin={token}")))
+            .await
+            .expect("账号仍在且口令未变，会话应继续有效");
+        assert_eq!(principal.role_code, "viewer");
+        assert_eq!(principal.level(), AccessLevel::Viewer);
+
+        let mut removed = with_users();
+        removed.users.retain(|user| user.username != "ops");
+        let removed = AdminAuth::new(removed);
+        assert!(
+            removed
+                .authenticate(Some(&format!("rust_rsp_admin={token}")))
+                .await
+                .is_none()
+        );
     }
 
     #[test]

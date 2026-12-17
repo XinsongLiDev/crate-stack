@@ -27,6 +27,8 @@ pub struct Model {
     pub created_at: DateTimeWithTimeZone,
     /// 更新时间。
     pub updated_at: DateTimeWithTimeZone,
+    /// 凭据版本；口令变更时递增，用于让旧会话失效。
+    pub credential_version: i64,
 }
 
 /// 关系。

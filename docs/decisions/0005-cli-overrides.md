@@ -31,8 +31,8 @@
    `rsp_config::load`（文件 + 环境变量）得到配置，再经 `ConfigOverrides::apply` 覆盖，最后统一
    执行 `normalize` 与 `validate`，因此 `--mode intranet` 同样触发 intranet 硬边界。
    配置文件路径先于环境变量解析，`RSP_CONFIG` 只决定「读哪份文件」，不参与字段覆盖。
-5. `--print-config` 渲染 TOML 快照后退出：`database.url` 的口令与 `admin.auth.password`
-   替换为 `***`，因此输出可以直接贴进工单。
+5. `--print-config` 渲染 TOML 快照后退出：`database.url` 的口令、`admin.auth.password` 与
+   `admin.auth.session_secret` 替换为 `***`，因此输出可以直接贴进工单。
 6. 退出码遵循 clap 约定：`--help` / `--version` 输出到标准输出并以 0 退出；未知参数、缺少取值、
    取值非法以 2 退出；配置加载失败与端口占用以 1 退出，文本包含配置来源与端口覆盖建议。
    输出一律走 `std::io::stdout/stderr`，不使用 `println!`。

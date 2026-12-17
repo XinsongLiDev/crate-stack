@@ -165,6 +165,7 @@ pub(super) fn apply_env(config: &mut Config) -> Result<(), ConfigError> {
         "RSP_DEPLOYMENT__PROBE_CACHE_TTL_MS" => "deployment.probe_cache_ttl_ms", parse_from_str::<u64>, deployment.probe_cache_ttl_ms;
         "RSP_ADMIN__AUTH__ENABLED" => "admin.auth.enabled", parse_from_str::<bool>, admin.auth.enabled;
         "RSP_ADMIN__AUTH__COOKIE_NAME" => "admin.auth.cookie_name", parse_raw, admin.auth.cookie_name;
+        "RSP_ADMIN__AUTH__SESSION_SECRET" => "admin.auth.session_secret", parse_raw, admin.auth.session_secret;
         "RSP_ADMIN__AUTH__SESSION_TTL_MS" => "admin.auth.session_ttl_ms", parse_from_str::<u64>, admin.auth.session_ttl_ms;
         "RSP_ADMIN__AUTH__COOKIE_SECURE" => "admin.auth.cookie_secure", parse_from_str::<bool>, admin.auth.cookie_secure;
         "RSP_ADMIN__AUTH__VERBOSE_ERROR" => "admin.auth.verbose_error", parse_from_str::<bool>, admin.auth.verbose_error;
@@ -279,6 +280,11 @@ pub(super) fn validate_admin_auth(config: &Config) -> Result<(), ConfigError> {
     if has_username != has_password {
         return Err(ConfigError::Invalid(
             "admin.auth.username 与 admin.auth.password 必须同时配置".to_owned(),
+        ));
+    }
+    if auth.enabled && auth.session_secret.len() < 32 {
+        return Err(ConfigError::Invalid(
+            "admin.auth.enabled 为 true 时 admin.auth.session_secret 必须至少 32 字节".to_owned(),
         ));
     }
     if auth.enabled && !auth.has_superuser() && auth.users.is_empty() {
@@ -795,7 +801,7 @@ mod tests {
     use super::*;
 
     /// 进程环境变量是全局状态：任何读取环境变量的用例都必须先持锁，
-    /// 因为 apply_env 会读取描述表中的全部 130 个键，load / load_default 内部也会调它。
+    /// 因为 apply_env 会读取描述表中的全部 131 个键，load / load_default 内部也会调它。
     static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     fn env_lock() -> std::sync::MutexGuard<'static, ()> {
@@ -968,6 +974,23 @@ mod tests {
         let mut config = Config::default();
         config.admin.auth.enabled = true;
         assert!(validate(&config).is_err());
+    }
+
+    #[test]
+    fn enabled_auth_requires_independent_session_secret() {
+        let mut config = Config::default();
+        config.admin.auth.enabled = true;
+        config.admin.auth.username = "root".to_owned();
+        config.admin.auth.password = "root-pass".to_owned();
+        let missing = validate(&config).expect_err("缺少会话密钥应校验失败");
+        assert!(missing.to_string().contains("session_secret"));
+
+        config.admin.auth.session_secret = "too-short".to_owned();
+        let short = validate(&config).expect_err("不足 32 字节应校验失败");
+        assert!(short.to_string().contains("至少 32 字节"));
+
+        config.admin.auth.session_secret = "0123456789abcdef0123456789abcdef".to_owned();
+        assert!(validate(&config).is_ok(), "32 字节独立会话密钥应通过校验");
     }
 
     #[test]

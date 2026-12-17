@@ -213,6 +213,7 @@ async fn sync_bundled_requires_admin_login_when_enabled() {
     };
     let mut config = state.config().clone();
     config.admin.auth.enabled = true;
+    config.admin.auth.session_secret = "test-session-secret-0123456789abcdef".to_owned();
     config.admin.auth.username = "root".to_owned();
     config.admin.auth.password = "root-pass".to_owned();
     let database = state.require_database().expect("数据库应可用").clone();

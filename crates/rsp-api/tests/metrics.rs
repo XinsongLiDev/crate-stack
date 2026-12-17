@@ -137,6 +137,7 @@ async fn metrics_route_is_protected_like_other_system_routes() {
     };
     let mut config = test_config();
     config.admin.auth.enabled = true;
+    config.admin.auth.session_secret = "test-session-secret-0123456789abcdef".to_owned();
     config.admin.auth.username = "root".to_owned();
     config.admin.auth.password = "root-pass".to_owned();
     let server = server(config, database);

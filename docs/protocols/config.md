@@ -15,7 +15,7 @@ Rust 版配置结构、键名、默认值与部署模式语义。
 
 1. 内置默认值（`Config::default()`）
 2. 外部配置文件，按 `-c` / `--config <路径>` > `RSP_CONFIG=<路径>` > `config/default.toml` 的顺序选出一份
-3. 环境变量覆盖：前缀 `RSP_`，`__` 表示层级分隔（如 `RSP_SERVER__PORT=9090`）。**只覆盖下文「可用环境变量清单」中列出的 130 个键**，其余键写环境变量会被静默忽略，必须改配置文件
+3. 环境变量覆盖：前缀 `RSP_`，`__` 表示层级分隔（如 `RSP_SERVER__PORT=9090`）。**只覆盖下文「可用环境变量清单」中列出的 131 个键**，其余键写环境变量会被静默忽略，必须改配置文件
 4. 命令行覆盖（`--host`、`--port`、`--mode`）
 
 后者覆盖前者，同一键在命令行与环境变量同时给出时以命令行为准。
@@ -70,7 +70,7 @@ max_connections = 33
 
 ## 可用环境变量清单
 
-环境变量覆盖由 `crates/rsp-config/src/loader/env.rs` 的 `apply_env` 显式实现：描述表（环境变量名、目标字段、解析函数）逐条登记要覆盖的键，统一由泛型 `apply_env_value` 完成「取环境变量 → 去除首尾空白并判空 → 解析 → 赋值」。**只覆盖下表中的 130 个键**（统计口径：`apply_env` 描述表 `env_overrides!` 中登记的环境变量名去重计数，与下表键名一一对应）；未列出的配置键（例如 `proxy.presets.external_path`、`rustup_release_sync.bundled_catalog_path`、`cargo.auth.update_last_used_time`）只能通过配置文件修改，写成环境变量会被静默忽略。值为空白字符串时按未设置处理，数字/布尔解析失败启动即退出，错误信息包含完整环境变量名与实际取值。
+环境变量覆盖由 `crates/rsp-config/src/loader/env.rs` 的 `apply_env` 显式实现：描述表（环境变量名、目标字段、解析函数）逐条登记要覆盖的键，统一由泛型 `apply_env_value` 完成「取环境变量 → 去除首尾空白并判空 → 解析 → 赋值」。**只覆盖下表中的 131 个键**（统计口径：`apply_env` 描述表 `env_overrides!` 中登记的环境变量名去重计数，与下表键名一一对应）；未列出的配置键（例如 `proxy.presets.external_path`、`rustup_release_sync.bundled_catalog_path`、`cargo.auth.update_last_used_time`）只能通过配置文件修改，写成环境变量会被静默忽略。值为空白字符串时按未设置处理，数字/布尔解析失败启动即退出，错误信息包含完整环境变量名与实际取值。
 
 | 配置段 | 环境变量 |
 | --- | --- |
@@ -81,7 +81,7 @@ max_connections = 33
 | `database`（数据库） | `RSP_DATABASE__URL` · `RSP_DATABASE__USERNAME` · `RSP_DATABASE__PASSWORD` · `RSP_DATABASE__MAX_CONNECTIONS` · `RSP_DATABASE__MIN_CONNECTIONS` · `RSP_DATABASE__ACQUIRE_TIMEOUT_MS` |
 | `storage`（存储） | `RSP_STORAGE__ROOT` · `RSP_STORAGE__USAGE_CACHE_TTL_MS` |
 | `deployment`（部署模式） | `RSP_DEPLOYMENT__MODE` · `RSP_DEPLOYMENT__OFFLINE_LOCK` · `RSP_DEPLOYMENT__DIRECT_UPLOAD_ENABLED` · `RSP_DEPLOYMENT__ONLINE_RUSTUP_ENABLED` · `RSP_DEPLOYMENT__CARGO_PROXY_FETCH_ENABLED` · `RSP_DEPLOYMENT__NETWORK_PROBE_ENABLED` · `RSP_DEPLOYMENT__PROBE_TIMEOUT_MS` · `RSP_DEPLOYMENT__PROBE_CACHE_TTL_MS` |
-| `admin`（管理端鉴权） | `RSP_ADMIN__AUTH__ENABLED` · `RSP_ADMIN__AUTH__USERNAME` · `RSP_ADMIN__AUTH__PASSWORD` · `RSP_ADMIN__AUTH__USERS` · `RSP_ADMIN__AUTH__COOKIE_NAME` · `RSP_ADMIN__AUTH__SESSION_TTL_MS` · `RSP_ADMIN__AUTH__COOKIE_SECURE` · `RSP_ADMIN__AUTH__VERBOSE_ERROR` |
+| `admin`（管理端鉴权） | `RSP_ADMIN__AUTH__ENABLED` · `RSP_ADMIN__AUTH__USERNAME` · `RSP_ADMIN__AUTH__PASSWORD` · `RSP_ADMIN__AUTH__USERS` · `RSP_ADMIN__AUTH__COOKIE_NAME` · `RSP_ADMIN__AUTH__SESSION_SECRET` · `RSP_ADMIN__AUTH__SESSION_TTL_MS` · `RSP_ADMIN__AUTH__COOKIE_SECURE` · `RSP_ADMIN__AUTH__VERBOSE_ERROR` |
 | `cargo`（Cargo 域） | `RSP_CARGO__AUTH__ENABLED` · `RSP_CARGO__AUTH__LOGIN_URL` · `RSP_CARGO__MERGE__PROXY_INDEX_ENABLED` · `RSP_CARGO__GOVERNANCE__RELEASE_AGE_ENABLED` · `RSP_CARGO__GOVERNANCE__RELEASE_AGE_MIN_MINUTES` · `RSP_CARGO__GOVERNANCE__RELEASE_AGE_EXEMPT_CRATES` · `RSP_CARGO__GOVERNANCE__LICENSE_FILTER_ENABLED` · `RSP_CARGO__GOVERNANCE__LICENSE_ALLOWED` · `RSP_CARGO__GOVERNANCE__LICENSE_UNKNOWN_POLICY` · `RSP_CARGO__GOVERNANCE__LICENSE_EXEMPT_CRATES` · `RSP_CARGO__IMPORT__ALLOW_PARTIAL` · `RSP_CARGO__IMPORT__BATCH_SIZE` · `RSP_CARGO__MERGE__PROXY_INDEX_MAX_BYTES` |
 | `webhook`（Webhook） | `RSP_WEBHOOK__ENABLED` · `RSP_WEBHOOK__DISPATCH_DELAY_MS` · `RSP_WEBHOOK__TIMEOUT_MS` · `RSP_WEBHOOK__MAX_ATTEMPTS` · `RSP_WEBHOOK__RETRY_BACKOFF_MS` |
 | `proxy`（上游代理与缓存） | `RSP_PROXY__CONCURRENCY__MAX` · `RSP_PROXY__CONCURRENCY__CARGO` · `RSP_PROXY__CONCURRENCY__RUSTUP` · `RSP_PROXY__CARGO__UPSTREAM_INDEX` · `RSP_PROXY__CARGO__UPSTREAM_CRATES` · `RSP_PROXY__RUSTUP__DIST_SERVER` · `RSP_PROXY__RUSTUP__UPDATE_ROOT` · `RSP_PROXY__CACHE__CARGO_INDEX_TTL_MS` · `RSP_PROXY__CACHE__CARGO_INDEX_STALE_TTL_MS` · `RSP_PROXY__CACHE__RUSTUP_MANIFEST_TTL_MS` · `RSP_PROXY__CACHE__RUSTUP_MANIFEST_STALE_TTL_MS` · `RSP_PROXY__CACHE__RUSTUP_UPDATE_TTL_MS` · `RSP_PROXY__CACHE__RUSTUP_UPDATE_STALE_TTL_MS` · `RSP_PROXY__CACHE__GENERIC_TTL_MS` · `RSP_PROXY__CACHE__GENERIC_STALE_TTL_MS` · `RSP_PROXY__CACHE__CLEANUP_DELAY_MS` · `RSP_PROXY__CACHE__ORPHAN_RETENTION_MS` · `RSP_PROXY__CACHE__TMP_RETENTION_MS` · `RSP_PROXY__CACHE__MAX_TOTAL_BYTES` · `RSP_PROXY__CACHE__EVICTION_TARGET_PERCENT` · `RSP_PROXY__CACHE__MAX_TEXT_BYTES` · `RSP_PROXY__CACHE__LAST_ACCESS_UPDATE_INTERVAL_MS` · `RSP_PROXY__CACHE__STALE_WHILE_REVALIDATE` · `RSP_PROXY__CACHE__SWR_MAX_CONCURRENCY` · `RSP_PROXY__CACHE__SWR_QUEUE_CAPACITY` · `RSP_PROXY__HEALTH__ENABLED` · `RSP_PROXY__HEALTH__FAILURE_THRESHOLD` · `RSP_PROXY__HEALTH__COOLDOWN_MS` · `RSP_PROXY__HEALTH__PROBE_INTERVAL_MS` · `RSP_PROXY__HEALTH__EWMA_ALPHA` · `RSP_PROXY__RUSTUP__CLIENT_DIST_SERVER` |
@@ -161,6 +161,7 @@ username = ""            # 超级用户名，建议用 RSP_ADMIN__AUTH__USERNAME
 password = ""            # 超级用户口令，建议用 RSP_ADMIN__AUTH__PASSWORD 注入
 users = []               # [{ username, password, role }]，role 取 SUPER_ADMIN/OPERATOR/VIEWER
 cookie_name = "rust_rsp_admin"
+session_secret = ""            # 会话签名密钥：启用认证时至少 32 字节，独立于登录口令，建议用 RSP_ADMIN__AUTH__SESSION_SECRET 注入
 session_ttl_ms = 43200000     # 12h
 cookie_secure = false
 
@@ -405,6 +406,7 @@ retry_backoff_ms = 30000
 
 ## 密钥处理
 
-- `admin.auth.password`、数据库密码等敏感项禁止写入仓库配置文件。
-- 生产环境通过环境变量 `RSP_ADMIN__AUTH__PASSWORD` 等注入。
+- `admin.auth.password`、`admin.auth.session_secret`、数据库密码等敏感项禁止写入仓库配置文件。
+- 生产环境通过环境变量 `RSP_ADMIN__AUTH__PASSWORD`、`RSP_ADMIN__AUTH__SESSION_SECRET` 等注入；
+  `--print-config` 对 `session_secret` 同样输出 `<redacted>`。
 - 日志中必须脱敏，禁止打印 token 原文。

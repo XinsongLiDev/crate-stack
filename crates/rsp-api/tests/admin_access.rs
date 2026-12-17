@@ -13,6 +13,7 @@ use serde_json::Value;
 fn config_with_roles() -> Config {
     let mut config = Config::default();
     config.admin.auth.enabled = true;
+    config.admin.auth.session_secret = "test-session-secret-0123456789abcdef".to_owned();
     config.admin.auth.username = "root".to_owned();
     config.admin.auth.password = "root-pass".to_owned();
     config.admin.auth.users = vec![

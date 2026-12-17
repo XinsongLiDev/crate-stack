@@ -152,11 +152,14 @@ impl AdminSessionService {
             });
         }
 
-        let principal = self
+        let (principal, database_credential_version) = self
             .authenticate_accounts(username, password)
             .await
             .ok_or_else(|| self.auth.unauthorized())?;
-        let session = self.auth.issue_session(&principal);
+        let session = match database_credential_version {
+            Some(version) => self.auth.issue_database_session(&principal, version),
+            None => self.auth.issue_session(&principal),
+        };
         Ok(AdminLogin {
             view: AdminSessionView::from_principal(true, &principal),
             session: Some(session),
@@ -164,11 +167,13 @@ impl AdminSessionService {
     }
 
     /// 按用户名匹配身份：数据库账号优先，其次配置账号列表与预置超级用户。
+    ///
+    /// 返回值第二项为数据库账号的凭据版本；配置账号为 None，令牌签名时按当前配置计算版本。
     async fn authenticate_accounts(
         &self,
         username: &str,
         password: &str,
-    ) -> Option<AdminPrincipal> {
+    ) -> Option<(AdminPrincipal, Option<i64>)> {
         if let Some(users) = self.auth.users()
             && let Ok(Some(credential)) = users.verify_credentials(username, password).await
         {
@@ -179,9 +184,11 @@ impl AdminSessionService {
             if let Err(error) = users.record_login(credential.id).await {
                 tracing::warn!(error = %error, username = credential.username, "记录登录时间失败");
             }
-            return Some(principal);
+            return Some((principal, Some(credential.credential_version)));
         }
-        self.auth.authenticate_password(username, password)
+        self.auth
+            .authenticate_password(username, password)
+            .map(|principal| (principal, None))
     }
 
     /// 登出：返回匿名视图，HTTP 层负责清除 Cookie。
@@ -195,9 +202,12 @@ mod tests {
     use super::*;
     use rsp_config::{AdminAuthConfig, AdminUserConfig};
 
+    const TEST_SESSION_SECRET: &str = "test-session-secret-0123456789abcdef";
+
     fn service(enabled: bool) -> AdminSessionService {
         AdminSessionService::new(AdminAuth::new(AdminAuthConfig {
             enabled,
+            session_secret: TEST_SESSION_SECRET.to_owned(),
             ..AdminAuthConfig::default()
         }))
     }
@@ -205,6 +215,7 @@ mod tests {
     fn service_with_users() -> AdminSessionService {
         AdminSessionService::new(AdminAuth::new(AdminAuthConfig {
             enabled: true,
+            session_secret: TEST_SESSION_SECRET.to_owned(),
             username: "root".to_owned(),
             password: "root-pass".to_owned(),
             users: vec![AdminUserConfig {
@@ -274,7 +285,7 @@ mod tests {
         assert!(login.view.authenticated);
         assert_eq!(login.view.role, "SUPER_ADMIN");
         let session = login.session.expect("应签发会话令牌");
-        assert!(session.starts_with("v1."));
+        assert!(session.starts_with("v2."));
         // 会话令牌可反向认证回同一身份。
         let view = service
             .status(Some(&format!("rust_rsp_admin={session}")))

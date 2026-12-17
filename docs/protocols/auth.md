@@ -158,15 +158,22 @@
 
 ## 6. 会话令牌
 
-Cookie：`{cookie_name}=v1.{expires_at}.{hex(role_code)}.{hex(username)}.{hex(hmac_sha256)}`，
+Cookie：`{cookie_name}=v2.{expires_at}.{subject}.{credential_version}.{hex(role_code)}.{hex(username)}.{hex(hmac_sha256)}`，
 属性 `HttpOnly; SameSite=Strict; Path=/; Max-Age={session_ttl_ms / 1000}`；
 `cookie_secure = true` 时追加 `Secure`（由 `cookie` crate 渲染，位置在 `Path` 之前）；登出写 `Max-Age=0`。
 请求侧按 `cookie` crate 的 `Cookie::split_parse` 解析 `Cookie` 头（不做百分号解码）。
 
-- 第二段 `hex(role_code)` 是角色编码的 UTF-8 十六进制（不是 int code），解码后查 `admin_role`
+- `subject` 取 `db`（数据库 `admin_user`）或 `config`（`admin.auth.users` 或预置超级用户）；
+  `credential_version` 在 `db` 令牌中是 `admin_user.credential_version`，在 `config` 令牌中是当前口令的密钥化指纹。
+- 数据库账号令牌重放时按当前行校验：行不存在、账号停用或 `credential_version` 不匹配直接拒绝，
+  **绝不回落到令牌里的角色或配置账号**；口令变更后只让该账号的旧会话失效。
+- 配置账号令牌重放时按当前配置重新查找账号、重算口令指纹并取当前角色；账号删除、口令修改后旧会话失效，
+  角色变更在下一次请求生效。
+- `hmac_sha256` 的密钥固定为 `admin.auth.session_secret`（启用认证时至少 32 字节，独立于登录口令）；
+  轮换该密钥让全部旧会话失效。默认配置为空串，启用认证时必须通过配置文件或
+  `RSP_ADMIN__AUTH__SESSION_SECRET` 提供，配置校验会拒绝不足 32 字节的值。
+- 角色编码 `hex(role_code)` 是 UTF-8 十六进制（不是 int code），解码后查 `admin_role`
   得到级别与权限——因此**角色收权、账号停用或删除在下一次请求立即生效**，不必等会话过期。
-- `hmac_sha256` 的密钥由 `admin.auth` 下的 `username` / `password` / `cookie_name` / `users`
-  派生，改动任一凭据即让全部旧会话失效。
 - 令牌无状态、不落库；`expires_at` 超时的令牌视为无效。
 - 管理端只认同源会话 Cookie，不接受 `Authorization` 头；Cargo 协议链路的 `Authorization`
   只承载 Cargo 发布令牌，两条链路互不通用。

@@ -1,0 +1,1 @@
+ALTER TABLE admin_user ADD COLUMN IF NOT EXISTS credential_version BIGINT NOT NULL DEFAULT 1;
