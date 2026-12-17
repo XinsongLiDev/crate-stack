@@ -139,7 +139,7 @@ pub fn routes() -> DocumentedRoutes {
                 "createProxyRepository",
                 "代理仓库",
                 "创建代理仓库",
-                "`code` 归一化为小写且仅含 `[a-z0-9_-]`；超时单位为毫秒，`retryCount` 默认 0、`maxRedirects` 默认 10。",
+                "`code` 归一化为小写且仅含 `[a-z0-9_-]`；超时单位为毫秒，`retryCount` 默认 1、`maxRedirects` 默认 10。",
                 vec![],
                 Some(json_body(create_body, true)),
                 with_ok(ok(Some(reference("ProxyRepositoryView")))),

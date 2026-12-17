@@ -151,7 +151,7 @@ const form = reactive<CreateProxyRepositoryRequest>({
   responseTimeoutMs: 30000,
   downloadIdleTimeoutMs: 60000,
   downloadTotalTimeoutMs: 1800000,
-  retryCount: 3,
+  retryCount: 1,
   retryBackoffMs: 500,
   maxRedirects: 5,
   maxConcurrentDownloads: 4,

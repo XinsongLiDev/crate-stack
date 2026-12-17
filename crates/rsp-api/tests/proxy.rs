@@ -146,7 +146,7 @@ async fn create_with_urls_returns_view() {
     assert_eq!(body["data"]["name"], "镜像");
     assert_eq!(body["data"]["protocolTypes"], json!([1]));
     assert_eq!(body["data"]["connectTimeoutMs"], 10000);
-    assert_eq!(body["data"]["retryCount"], 3);
+    assert_eq!(body["data"]["retryCount"], 1);
     assert_eq!(body["data"]["maxConcurrentDownloads"], 64);
     assert_eq!(body["data"]["tlsVerify"], true);
 }

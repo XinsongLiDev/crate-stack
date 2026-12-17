@@ -22,8 +22,9 @@ pub const DEFAULT_DOWNLOAD_TOTAL_TIMEOUT_MS: i32 = 0;
 /// 默认失败重试次数。
 ///
 /// 语义是「同一个代理失败后再试几次」，配合 `retry_attempts()` 得到每个代理最多
-/// `DEFAULT_RETRY_COUNT + 1 = 4` 次尝试；跨代理的轮询由调用方遍历端点负责。
-pub const DEFAULT_RETRY_COUNT: i32 = 3;
+/// `DEFAULT_RETRY_COUNT + 1 = 2` 次尝试，尽快切换到下一个代理以提高命中率；
+/// 跨代理的轮询由调用方遍历端点负责。
+pub const DEFAULT_RETRY_COUNT: i32 = 1;
 /// 默认重试退避毫秒。
 pub const DEFAULT_RETRY_BACKOFF_MS: i32 = 500;
 /// 默认最大重定向次数。
@@ -555,7 +556,7 @@ mod tests {
 
     #[test]
     fn network_defaults_enable_retry() {
-        assert_eq!(DEFAULT_RETRY_COUNT, 3);
+        assert_eq!(DEFAULT_RETRY_COUNT, 1);
 
         let mut defaults = ProxyFields::default();
         apply_network_defaults(&mut defaults);
