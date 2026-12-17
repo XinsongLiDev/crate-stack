@@ -46,7 +46,23 @@
         <el-switch v-model="form.includeRustup" />
         <span class="field-hint">{{ t('rustup.sync.includeRustupHint') }}</span>
       </el-form-item>
-      <el-form-item :label="t('rustup.sync.componentList')">
+      <el-form-item :label="t('rustup.sync.componentScope')">
+        <el-select
+          v-model="componentScope"
+          :loading="catalogLoading"
+          :placeholder="t('rustup.sync.componentScopePlaceholder')"
+          class="w-full"
+        >
+          <el-option
+            v-for="item in componentScopeOptions"
+            :key="item.value"
+            :label="item.label"
+            :value="item.value"
+          />
+        </el-select>
+        <span class="field-hint">{{ t('rustup.sync.componentScopeHint') }}</span>
+      </el-form-item>
+      <el-form-item v-if="componentScope === CUSTOM_COMPONENT_SCOPE" :label="t('rustup.sync.componentList')">
         <el-select
           v-model="form.components"
           multiple
@@ -136,7 +152,7 @@
 </template>
 
 <script setup lang="ts">
-import { reactive, ref, watch } from 'vue';
+import { computed, reactive, ref, watch } from 'vue';
 import { ElMessage } from 'element-plus';
 import { useI18n } from 'vue-i18n';
 import PlatformPicker from '@/components/PlatformPicker.vue';
@@ -153,9 +169,11 @@ import { RustupProxySelectionModeOptions, RustupSnapshotModeOptions, textOf } fr
 import type {
   CreateRustupSyncRequest,
   ProxyRepositoryResponse,
+  RustupGroupResponse,
   RustupMetadataCheckResponse,
   RustupPlatformResponse
 } from '@/api/types';
+import { CUSTOM_COMPONENT_SCOPE, resolveComponentScope } from '../componentScope';
 
 defineOptions({ name: 'RustupSyncTaskCreateDialog' });
 
@@ -190,6 +208,10 @@ let versionsLoaded = false;
 const catalogLoading = ref(false);
 const platformOptions = ref<RustupPlatformResponse[]>([]);
 const componentOptions = ref<string[]>([]);
+/** 后端下发的组件组（minimal / standard / full），用于把范围展开成具体组件。 */
+const componentGroups = ref<RustupGroupResponse[]>([]);
+/** 组件范围：默认最小工具链，避免选平台后顺手把全部组件拖下来。 */
+const componentScope = ref('minimal');
 /** 候选值目录是否已拉取过。 */
 let catalogLoaded = false;
 /** 平台候选是否来自内置白名单（尚未同步任何快照）。 */
@@ -214,6 +236,22 @@ const form = reactive<CreateRustupSyncRequest>({
   proxyRepositoryIds: []
 });
 
+/** 组件范围下拉项：后端组件组 + 自定义。 */
+const componentScopeOptions = computed(() => [
+  ...componentGroups.value.map((group) => ({
+    value: group.name,
+    label: componentScopeLabel(group)
+  })),
+  { value: CUSTOM_COMPONENT_SCOPE, label: t('rustup.sync.componentScope.custom') }
+]);
+
+/** 组件组展示名：已知组走界面语言，未知组回退后端 label / name。 */
+function componentScopeLabel(group: RustupGroupResponse): string {
+  const key = `rustup.sync.componentScope.${group.name}`;
+  const translated = t(key);
+  return translated === key ? group.label || group.name : translated;
+}
+
 /** 对话框可见性变化。 */
 function onVisibleChange(value: boolean): void {
   emit('update:modelValue', value);
@@ -230,6 +268,11 @@ async function loadCatalog(): Promise<void> {
     platformOptions.value = catalog.platforms;
     platformFallback.value = catalog.platformsSource === 'builtin';
     componentOptions.value = [...new Set([...catalog.components, ...catalog.packages])].sort();
+    componentGroups.value = catalog.componentGroups ?? [];
+    // 目录缺组件组时保留默认 minimal，提交时解析为 null 并被拦截，不能退回 custom + 空数组。
+    if (componentGroups.value.length > 0 && !componentGroups.value.some((item) => item.name === componentScope.value)) {
+      componentScope.value = componentGroups.value[0].name;
+    }
     catalogLoaded = true;
   } catch {
     // 目录不可用时保留 allow-create 手填能力，不阻塞创建。
@@ -348,10 +391,17 @@ async function submitCreate(): Promise<void> {
     ElMessage.warning(t('rustup.sync.proxyRepositoriesRequired'));
     return;
   }
+  // 组件组未加载时不能把空数组当默认值提交，否则会被后端解释为“全部组件”。
+  const components = resolveComponentScope(componentScope.value, componentGroups.value, form.components ?? []);
+  if (components === null) {
+    ElMessage.warning(t('rustup.sync.componentScopeMissing'));
+    return;
+  }
   creating.value = true;
   try {
     const task = await createRustupSyncTask({
       ...form,
+      components,
       // Host 与目标平台共用一份选择：过滤按 target 生效，rustup-init 预缓存只取有产物的子集（后端再兜一层）。
       hostTriples: platformSelection.value,
       targetTriples: platformSelection.value,
