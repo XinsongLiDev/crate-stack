@@ -104,6 +104,8 @@ Cargo 客户端看到的 `{version}` 只是协议侧占位名）。
 - 导入任务的 `resultJson` 是 `ArtifactImportResponse`（与同步导入一致）；打包任务的 `resultJson` 是
   `CargoBundlePackTaskResult`，包含 `relativePath`、`fileName`、`sizeBytes`、`crateCount`、
   `skippedCount`、`skippedFiles`，产物通过 `GET /api/cargo-repositories/bundles/pack-tasks/{jobId}/download` 下载。
+- 重复与冲突语义：同一 registry 下 crate 名称与版本相同且 SHA-256 一致记为 `skipped`（不新增制品与版本，删除暂存副本）；版本相同但 SHA-256 不同记为 `conflicts`（保留本地已有版本，并在 `skippedEntries` 追加 `reason = SKIP_CONTENT_CONFLICT` 的条目）。准备阶段的文件名不符、元数据不可读等跳过也计入 `skipped`。并发写入触发唯一键冲突时按数据库现状重新归类并重试，最多 3 轮；失败批次只清理本轮未入库的文件，已提交批次不回滚也不删除文件。
+- Web 导入页的散装 crate 支持选择单个目录：浏览器递归给出目录下全部文件，前端过滤出 `.crate` 并按 `webkitRelativePath` 排序后提交；其余文件被忽略并在页面提示。冲突数与跳过明细由导入任务结果 `ArtifactImportResponse` 返回。
 - 任务查询与下载只接受对应任务类型，类型不符返回 `400 CARGO_CRATE_IMPORT_TASK_TYPE_INVALID` /
   `400 CARGO_BUNDLE_PACK_TASK_TYPE_INVALID`；任务不存在返回 `404`；任务未成功返回 `409`。
 - 同步端点 `POST /api/cargo-repositories/{registryCode}/bundles/pack` 返回二进制流并用
@@ -175,6 +177,8 @@ Cargo 客户端看到的 `{version}` 只是协议侧占位名）。
 - 导入成功后整单元归档到 `processed/{yyyyMMdd}/`（清单与全部分卷一起移动）；导入失败时整单元归档到 `failed/{yyyyMMdd}/`。归档失败记为失败项，不中断其余单元。
 - 一个扫描单元的 `imported > 0` 且 `skipped > 0` 时（例如离线包部分文件新增、部分文件已存在被复用），`items` 会为该单元各记一条导入项与跳过项，因此 `items` 条数可能大于 `scannedFiles`；`scannedFiles` 始终按扫描单元计数。
 - 单卷 `*.tar` 仍按单文件处理；`-manifest.json` 无论同目录是否已有分卷都会被识别为待处理文件。
+- 收件箱 `cargo-crates/` 中的单个 `.crate` 复用散装 crate 导入流程且保留源文件：同版本同内容记为跳过；同版本不同内容记入 `LocalScanResponse.conflicts`（不计入 `skipped`，保留本地已有版本，`items` 追加状态为 `Skipped` 的原因条目）；文件名与 `{name}-{version}` 不一致或元数据不可读记为跳过。导入、跳过与冲突的单元完成后都归档到 `processed/{yyyyMMdd}/`，不会在 `imports/` 留下孤儿文件。
+- `LocalScanResponse` 保留 `imported`、`skipped`、`conflicts`、`failed` 与 `items` 等字段；`conflicts` 单列同版本不同内容的条目数，`scannedFiles` 仍按扫描单元计数。
 
 ## ProxyRepositoryController
 
