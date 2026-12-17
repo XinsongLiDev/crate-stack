@@ -27,7 +27,7 @@ fn config() -> JobQueueConfig {
 
 #[tokio::test]
 async fn submit_without_handler_is_rejected() {
-    let queue = JobQueue::new(&config());
+    let queue = JobQueue::new(&config(), None);
     let error = queue
         .submit(JobTask::new(1, JobType::RustupSync))
         .expect_err("未注册处理器时应拒绝投递");
@@ -38,7 +38,7 @@ async fn submit_without_handler_is_rejected() {
 
 #[tokio::test]
 async fn registered_handler_receives_task() {
-    let queue = JobQueue::new(&config());
+    let queue = JobQueue::new(&config(), None);
     let (sender, mut receiver) = mpsc::unbounded_channel();
     queue.register(JobType::CargoExport, move |task: JobTask| {
         let sender = sender.clone();
@@ -61,7 +61,7 @@ async fn registered_handler_receives_task() {
 
 #[tokio::test]
 async fn payload_is_forwarded_to_handler() {
-    let queue = JobQueue::new(&config());
+    let queue = JobQueue::new(&config(), None);
     let (sender, mut receiver) = mpsc::unbounded_channel();
     queue.register(JobType::RustupSync, move |task: JobTask| {
         let sender = sender.clone();
@@ -84,11 +84,14 @@ async fn payload_is_forwarded_to_handler() {
 /// 业务返回 Err 时队列应按 retry_count 重投。
 #[tokio::test]
 async fn handler_is_retried_when_it_returns_error() {
-    let queue = JobQueue::new(&JobQueueConfig {
-        retry_count: 2,
-        retry_backoff_ms: 1,
-        ..config()
-    });
+    let queue = JobQueue::new(
+        &JobQueueConfig {
+            retry_count: 2,
+            retry_backoff_ms: 1,
+            ..config()
+        },
+        None,
+    );
     let attempts = Arc::new(AtomicU64::new(0));
     let counter = Arc::clone(&attempts);
     queue.register(JobType::Import, move |_task: JobTask| {
@@ -112,11 +115,14 @@ async fn handler_is_retried_when_it_returns_error() {
 /// 重试预算用尽后不再重投。
 #[tokio::test]
 async fn handler_stops_retrying_when_budget_exhausted() {
-    let queue = JobQueue::new(&JobQueueConfig {
-        retry_count: 1,
-        retry_backoff_ms: 1,
-        ..config()
-    });
+    let queue = JobQueue::new(
+        &JobQueueConfig {
+            retry_count: 1,
+            retry_backoff_ms: 1,
+            ..config()
+        },
+        None,
+    );
     let attempts = Arc::new(AtomicU64::new(0));
     let counter = Arc::clone(&attempts);
     queue.register(JobType::Export, move |_task: JobTask| {
@@ -143,11 +149,14 @@ async fn handler_stops_retrying_when_budget_exhausted() {
 /// 处理器 panic 不能带走 worker，并且按重试预算重投。
 #[tokio::test]
 async fn handler_is_retried_when_it_panics() {
-    let queue = JobQueue::new(&JobQueueConfig {
-        retry_count: 2,
-        retry_backoff_ms: 1,
-        ..config()
-    });
+    let queue = JobQueue::new(
+        &JobQueueConfig {
+            retry_count: 2,
+            retry_backoff_ms: 1,
+            ..config()
+        },
+        None,
+    );
     let attempts = Arc::new(AtomicU64::new(0));
     let counter = Arc::clone(&attempts);
     queue.register(JobType::CargoCrateImport, move |_task: JobTask| {

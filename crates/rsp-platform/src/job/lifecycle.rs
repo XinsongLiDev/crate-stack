@@ -7,6 +7,9 @@
 //! - 运行中进度限制在 1..=99，通用进度限制在 0..=100；
 //! - `apply_snapshot` 只覆盖声明类型一致的任务。
 
+use std::sync::OnceLock;
+use std::time::{SystemTime, UNIX_EPOCH};
+
 use chrono::Utc;
 use rsp_common::{AppError, ErrorCode};
 use rsp_infra::entity::job;
@@ -25,6 +28,20 @@ const RUNNING_PROGRESS_MIN: i32 = 1;
 const RUNNING_PROGRESS_MAX: i32 = 99;
 /// 终态进度。
 const PROGRESS_MAX: i32 = 100;
+
+/// 当前进程的租约持有者标识（PID + 启动时间纳秒），每个进程只生成一次。
+static LEASE_OWNER: OnceLock<String> = OnceLock::new();
+
+/// 返回当前进程的租约持有者标识。
+pub fn current_lease_owner() -> &'static str {
+    LEASE_OWNER.get_or_init(|| {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|duration| duration.as_nanos())
+            .unwrap_or(0);
+        format!("{}-{nanos}", std::process::id())
+    })
+}
 
 /// 任务生命周期服务。
 #[derive(Debug, Clone)]
@@ -56,6 +73,7 @@ impl JobLifecycle {
             error_message: Set(None),
             attempts: Set(0),
             lease_expires_at: Set(None),
+            lease_owner: Set(None),
             created_at: Set(now),
             updated_at: Set(now),
             ..Default::default()
@@ -87,11 +105,13 @@ impl JobLifecycle {
     ) -> Result<Option<u32>, AppError> {
         let now = Utc::now().fixed_offset();
         let lease_expires_at = lease.map(|lease| now + to_chrono_duration(lease));
+        let lease_owner = lease.map(|_| current_lease_owner().to_owned());
         let active = job::ActiveModel {
             status: Set(JobStatus::Running.code()),
             progress: Set(normalize_running_progress(progress)),
             error_message: Set(None),
             lease_expires_at: Set(lease_expires_at),
+            lease_owner: Set(lease_owner),
             updated_at: Set(now),
             ..Default::default()
         };
@@ -113,7 +133,7 @@ impl JobLifecycle {
         Ok(Some(u32::try_from(job.attempts).unwrap_or(u32::MAX)))
     }
 
-    /// 续租：延长运行中任务的租约到期时间，任务已不在运行中时返回 false。
+    /// 续租：延长运行中任务的租约到期时间，任务已不在运行中或被其他进程持有时返回 false。
     pub async fn renew_lease(
         &self,
         job_id: i64,
@@ -129,6 +149,32 @@ impl JobLifecycle {
             .set(active)
             .filter(job::Column::Id.eq(job_id))
             .filter(job::Column::Status.eq(JobStatus::Running.code()))
+            .filter(job::Column::LeaseOwner.eq(current_lease_owner()))
+            .exec(&self.db)
+            .await
+            .map_err(map_db_error)?;
+        Ok(result.rows_affected == 1)
+    }
+
+    /// 按任务主键与类型续租，条件额外包含当前进程的租约持有者标识。
+    pub async fn renew_lease_owned(
+        &self,
+        job_id: i64,
+        job_type: JobType,
+        lease: std::time::Duration,
+    ) -> Result<bool, AppError> {
+        let now = Utc::now().fixed_offset();
+        let active = job::ActiveModel {
+            lease_expires_at: Set(Some(now + to_chrono_duration(lease))),
+            updated_at: Set(now),
+            ..Default::default()
+        };
+        let result = job::Entity::update_many()
+            .set(active)
+            .filter(job::Column::Id.eq(job_id))
+            .filter(job::Column::JobType.eq(job_type.code()))
+            .filter(job::Column::Status.eq(JobStatus::Running.code()))
+            .filter(job::Column::LeaseOwner.eq(current_lease_owner()))
             .exec(&self.db)
             .await
             .map_err(map_db_error)?;
@@ -148,12 +194,15 @@ impl JobLifecycle {
             status: Set(JobStatus::Pending.code()),
             progress: Set(0),
             lease_expires_at: Set(None),
+            lease_owner: Set(None),
             updated_at: Set(now),
             ..Default::default()
         };
         let mut query = job::Entity::update_many()
             .set(active)
             .filter(job::Column::Status.eq(JobStatus::Running.code()))
+            // RustupSync 的 job 行只是同步任务镜像，真实进度在 rustup_sync_task 表。
+            .filter(job::Column::JobType.ne(JobType::RustupSync.code()))
             .filter(
                 Condition::any()
                     .add(job::Column::LeaseExpiresAt.is_null())
@@ -194,6 +243,8 @@ impl JobLifecycle {
             progress: Set(PROGRESS_MAX),
             result_json: Set(result_json.map(str::to_owned)),
             error_message: Set(None),
+            lease_expires_at: Set(None),
+            lease_owner: Set(None),
             updated_at: Set(Utc::now().fixed_offset()),
             ..Default::default()
         };
@@ -212,6 +263,8 @@ impl JobLifecycle {
             progress: Set(PROGRESS_MAX),
             result_json: Set(result_json.map(str::to_owned)),
             error_message: Set(Some(error_message.to_owned())),
+            lease_expires_at: Set(None),
+            lease_owner: Set(None),
             updated_at: Set(Utc::now().fixed_offset()),
             ..Default::default()
         };
@@ -231,6 +284,7 @@ impl JobLifecycle {
             progress: Set(0),
             error_message: Set(Some(error_message.to_owned())),
             lease_expires_at: Set(None),
+            lease_owner: Set(None),
             updated_at: Set(Utc::now().fixed_offset()),
             ..Default::default()
         };
@@ -254,6 +308,8 @@ impl JobLifecycle {
             status: Set(JobStatus::Failed.code()),
             progress: Set(PROGRESS_MAX),
             error_message: Set(Some(error_message.to_owned())),
+            lease_expires_at: Set(None),
+            lease_owner: Set(None),
             updated_at: Set(Utc::now().fixed_offset()),
             ..Default::default()
         };
@@ -271,6 +327,8 @@ impl JobLifecycle {
     pub async fn mark_canceled(&self, job_id: i64) -> Result<bool, AppError> {
         let active = job::ActiveModel {
             status: Set(JobStatus::Canceled.code()),
+            lease_expires_at: Set(None),
+            lease_owner: Set(None),
             updated_at: Set(Utc::now().fixed_offset()),
             ..Default::default()
         };
@@ -312,6 +370,99 @@ impl JobLifecycle {
             .await
             .map_err(map_db_error)?;
         Ok(())
+    }
+
+    /// 把当前进程持有租约的运行中任务退回等待中，供优雅停机与处理器 panic 重试使用。
+    ///
+    /// 只匹配 id、类型、状态 Running 且租约持有者为当前进程，避免误改其他实例的任务；
+    /// 返回 false 表示任务已不在本进程的运行中状态（已成功、已重试或未领取）。
+    pub async fn requeue_owned_running(
+        &self,
+        job_id: i64,
+        job_type: JobType,
+        error_message: &str,
+    ) -> Result<bool, AppError> {
+        self.requeue_owned_running_with_attempts(job_id, job_type, error_message, false)
+            .await
+    }
+
+    /// 把因停机中断的运行中任务退回待执行，并回退领取时自增的 attempts。
+    ///
+    /// 停机中断不算一次业务失败，保留原有重试预算，使立即重启后的启动恢复仍可重投。
+    /// 只匹配当前进程持有的 Running 任务，条件与 requeue_owned_running 相同。
+    pub async fn requeue_owned_running_rollback(
+        &self,
+        job_id: i64,
+        job_type: JobType,
+        error_message: &str,
+    ) -> Result<bool, AppError> {
+        self.requeue_owned_running_with_attempts(job_id, job_type, error_message, true)
+            .await
+    }
+
+    async fn requeue_owned_running_with_attempts(
+        &self,
+        job_id: i64,
+        job_type: JobType,
+        error_message: &str,
+        rollback_attempt: bool,
+    ) -> Result<bool, AppError> {
+        let active = job::ActiveModel {
+            status: Set(JobStatus::Pending.code()),
+            progress: Set(0),
+            error_message: Set(Some(error_message.to_owned())),
+            lease_expires_at: Set(None),
+            lease_owner: Set(None),
+            updated_at: Set(Utc::now().fixed_offset()),
+            ..Default::default()
+        };
+        let query = job::Entity::update_many()
+            .set(active)
+            .filter(job::Column::Id.eq(job_id))
+            .filter(job::Column::JobType.eq(job_type.code()))
+            .filter(job::Column::Status.eq(JobStatus::Running.code()))
+            .filter(job::Column::LeaseOwner.eq(current_lease_owner()));
+        let result = if rollback_attempt {
+            query
+                .col_expr(
+                    job::Column::Attempts,
+                    Expr::col(job::Column::Attempts).sub(1),
+                )
+                .exec(&self.db)
+                .await
+                .map_err(map_db_error)?
+        } else {
+            query.exec(&self.db).await.map_err(map_db_error)?
+        };
+        Ok(result.rows_affected == 1)
+    }
+
+    /// 把当前进程持有租约的运行中任务写成失败终态，供处理器 panic 且重试预算用尽时兜底。
+    pub async fn mark_failed_owned_running(
+        &self,
+        job_id: i64,
+        job_type: JobType,
+        error_message: &str,
+    ) -> Result<bool, AppError> {
+        let active = job::ActiveModel {
+            status: Set(JobStatus::Failed.code()),
+            progress: Set(PROGRESS_MAX),
+            error_message: Set(Some(error_message.to_owned())),
+            lease_expires_at: Set(None),
+            lease_owner: Set(None),
+            updated_at: Set(Utc::now().fixed_offset()),
+            ..Default::default()
+        };
+        let result = job::Entity::update_many()
+            .set(active)
+            .filter(job::Column::Id.eq(job_id))
+            .filter(job::Column::JobType.eq(job_type.code()))
+            .filter(job::Column::Status.eq(JobStatus::Running.code()))
+            .filter(job::Column::LeaseOwner.eq(current_lease_owner()))
+            .exec(&self.db)
+            .await
+            .map_err(map_db_error)?;
+        Ok(result.rows_affected == 1)
     }
 
     /// 判断状态是否为终态；未知状态码视为非终态。

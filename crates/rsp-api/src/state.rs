@@ -100,7 +100,7 @@ impl AppState {
         ));
         // 任务队列依赖数据库处理器注册，没有数据库时即使配置开启也不创建。
         let job_queue = if database.is_some() && config.job_queue.enabled {
-            Some(JobQueue::new(&config.job_queue))
+            Some(JobQueue::new(&config.job_queue, database.clone()))
         } else {
             None
         };

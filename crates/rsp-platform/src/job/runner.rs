@@ -13,16 +13,18 @@
 //! - 进程崩溃留下的 Running 任务由 recover_pending 依据租约过期时间回收并重投。
 
 use std::collections::HashMap;
+use std::panic::AssertUnwindSafe;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use futures_util::future::BoxFuture;
+use futures_util::future::{BoxFuture, FutureExt};
 use rsp_common::{AppError, ErrorCode};
 use rsp_config::JobQueueConfig;
 use rsp_infra::entity::job;
 use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, QueryOrder, QuerySelect};
 use tokio::sync::{Semaphore, mpsc};
 use tokio::task::JoinHandle;
+use tokio_util::sync::CancellationToken;
 
 use super::lifecycle::JobLifecycle;
 use super::model::{JobStatus, JobType};
@@ -32,6 +34,31 @@ pub type JobOutcome = BoxFuture<'static, Result<(), AppError>>;
 
 /// 任务处理器：每次调用返回一次执行结果，由队列负责退避与重投。
 pub type JobHandler = Arc<dyn Fn(JobTask) -> JobOutcome + Send + Sync>;
+
+/// 队列中断任务时的处理动作。
+#[derive(Debug, Clone, Copy)]
+pub enum JobInterruptAction {
+    /// 把任务退回待执行并保留重试状态（panic 等失败路径，attempts 已计入）。
+    Requeue {
+        /// 写入任务记录的说明。
+        message: &'static str,
+    },
+    /// 把因停机中断的任务退回待执行，不计作一次失败尝试（回退领取时自增的 attempts）。
+    RequeueInterrupted {
+        /// 写入任务记录的说明。
+        message: &'static str,
+    },
+    /// 把任务写成失败终态。
+    Fail {
+        /// 写入任务记录的失败原因。
+        message: &'static str,
+    },
+}
+
+/// 任务中断钩子：用于 job 表之外维护真实状态的业务任务（例如 rustup 同步）。
+pub type JobInterruptHook = Arc<
+    dyn Fn(JobTask, JobInterruptAction) -> BoxFuture<'static, Result<bool, AppError>> + Send + Sync,
+>;
 
 /// 队列投递请求。
 ///
@@ -82,6 +109,9 @@ struct QueueState {
     queued: usize,
     running: usize,
     rejected: u64,
+    shutting_down: bool,
+    next_active_id: u64,
+    active: HashMap<u64, JobTask>,
 }
 
 /// 进程内任务队列。
@@ -90,10 +120,13 @@ struct QueueState {
 pub struct JobQueue {
     sender: mpsc::Sender<JobTask>,
     handlers: Arc<Mutex<HashMap<i32, JobHandler>>>,
+    interrupt_hooks: Arc<Mutex<HashMap<i32, JobInterruptHook>>>,
+    database: Option<DatabaseConnection>,
     state: Arc<Mutex<QueueState>>,
     max_attempts: u32,
     retry_backoff: Duration,
     lease_ttl: Duration,
+    cancel: CancellationToken,
     workers: Mutex<Vec<JoinHandle<()>>>,
 }
 
@@ -113,17 +146,23 @@ impl std::fmt::Debug for JobQueue {
 
 impl JobQueue {
     /// 按配置构造队列并启动 worker。
-    pub fn new(config: &JobQueueConfig) -> Arc<Self> {
+    ///
+    /// database 为 None 时队列只执行内存中的处理器调用，不做租约续期与中断状态写回，
+    /// 供不需要数据库的单元测试使用。
+    pub fn new(config: &JobQueueConfig, database: Option<DatabaseConnection>) -> Arc<Self> {
         let capacity = config.effective_queue_capacity();
         let workers = config.effective_worker_count();
         let (sender, receiver) = mpsc::channel(capacity);
         let queue = Arc::new(Self {
             sender,
             handlers: Arc::new(Mutex::new(HashMap::new())),
+            interrupt_hooks: Arc::new(Mutex::new(HashMap::new())),
+            database,
             state: Arc::new(Mutex::new(QueueState::default())),
             max_attempts: config.max_attempts(),
             retry_backoff: Duration::from_millis(config.retry_backoff_ms),
             lease_ttl: Duration::from_millis(config.effective_lease_ttl_ms()),
+            cancel: CancellationToken::new(),
             workers: Mutex::new(Vec::new()),
         });
         queue.start_workers(receiver, workers);
@@ -148,27 +187,40 @@ impl JobQueue {
     fn start_workers(&self, receiver: mpsc::Receiver<JobTask>, worker_count: usize) {
         let receiver = Arc::new(tokio::sync::Mutex::new(receiver));
         let semaphore = Arc::new(Semaphore::new(worker_count));
+        let cancel = self.cancel.clone();
+        let lease_ttl = self.lease_ttl;
+        let interrupt = InterruptContext {
+            database: self.database.clone(),
+            hooks: Arc::clone(&self.interrupt_hooks),
+        };
         let mut handles = Vec::with_capacity(worker_count);
         for index in 0..worker_count {
             let receiver = Arc::clone(&receiver);
             let handlers = Arc::clone(&self.handlers);
             let semaphore = Arc::clone(&semaphore);
             let state = Arc::clone(&self.state);
+            let cancel = cancel.clone();
+            let interrupt = interrupt.clone();
             let retry_budget = self.max_attempts.saturating_sub(1);
             let retry_backoff = self.retry_backoff;
             handles.push(tokio::spawn(async move {
                 loop {
-                    let task = {
-                        let mut guard = receiver.lock().await;
-                        guard.recv().await
+                    let task = tokio::select! {
+                        biased;
+                        _ = cancel.cancelled() => None,
+                        task = async { receiver.lock().await.recv().await } => task,
                     };
                     let Some(task) = task else {
                         break;
                     };
-                    {
+                    let active_id = {
                         let mut guard = lock_state(&state);
                         guard.queued = guard.queued.saturating_sub(1);
-                    }
+                        guard.next_active_id = guard.next_active_id.wrapping_add(1);
+                        let id = guard.next_active_id;
+                        guard.active.insert(id, task.clone());
+                        id
+                    };
                     let handler = {
                         let guard = lock_handlers(&handlers);
                         guard.get(&task.job_type).cloned()
@@ -182,6 +234,9 @@ impl JobQueue {
                                 retry_backoff,
                                 &semaphore,
                                 &state,
+                                lease_ttl,
+                                &interrupt,
+                                &cancel,
                             )
                             .await;
                         }
@@ -193,6 +248,10 @@ impl JobQueue {
                                 "任务类型没有注册处理器，投递被丢弃"
                             );
                         }
+                    }
+                    {
+                        let mut guard = lock_state(&state);
+                        guard.active.remove(&active_id);
                     }
                 }
             }));
@@ -208,6 +267,18 @@ impl JobQueue {
     {
         let mut guard = lock_handlers(&self.handlers);
         guard.insert(job_type.code(), Arc::new(handler));
+    }
+
+    /// 注册某个任务类型的中断钩子；未注册时使用 job 表租约按默认语义写回。
+    pub fn register_interrupt_hook<F>(&self, job_type: JobType, hook: F)
+    where
+        F: Fn(JobTask, JobInterruptAction) -> BoxFuture<'static, Result<bool, AppError>>
+            + Send
+            + Sync
+            + 'static,
+    {
+        let mut guard = lock_interrupt_hooks(&self.interrupt_hooks);
+        guard.insert(job_type.code(), Arc::new(hook));
     }
 
     /// 是否已注册某个任务类型的处理器。
@@ -233,6 +304,12 @@ impl JobQueue {
         }
         {
             let mut guard = lock_state(&self.state);
+            if guard.shutting_down {
+                return Err(AppError::with_message(
+                    ErrorCode::JobQueueUnavailable,
+                    "任务队列正在关闭，请稍后重试",
+                ));
+            }
             guard.queued += 1;
         }
         match self.sender.try_send(task) {
@@ -300,6 +377,11 @@ impl JobQueue {
             let Ok(job_type) = JobType::from_code(row.job_type) else {
                 continue;
             };
+            // RustupSync 的 job 行只是同步任务镜像，其真实任务在 rustup_sync_task 表，
+            // 由 RustupSyncTaskService 单独恢复并投递（job_id 为同步任务 ID）。
+            if job_type == JobType::RustupSync {
+                continue;
+            }
             if !self.supports(job_type) {
                 continue;
             }
@@ -326,12 +408,82 @@ impl JobQueue {
 
     /// 中止所有 worker，用于测试与进程退出前的兜底。
     pub fn shutdown(&self) {
+        {
+            let mut guard = lock_state(&self.state);
+            guard.shutting_down = true;
+        }
+        self.cancel.cancel();
         let handles = {
             let mut guard = lock_workers(&self.workers);
             std::mem::take(&mut *guard)
         };
         for handle in handles {
             handle.abort();
+        }
+    }
+
+    /// 优雅停止队列：不再接收新任务，等待在途任务最多 timeout，超时后中止 worker，
+    /// 并把仍未完成的运行中任务交回待执行，确保立即重启可以恢复。
+    pub async fn shutdown_gracefully(&self, timeout: Duration) {
+        {
+            let mut guard = lock_state(&self.state);
+            guard.shutting_down = true;
+        }
+        self.cancel.cancel();
+        let mut handles = {
+            let mut guard = lock_workers(&self.workers);
+            std::mem::take(&mut *guard)
+        };
+        let drained = tokio::time::timeout(timeout, async {
+            for handle in &mut handles {
+                let _ = handle.await;
+            }
+        })
+        .await
+        .is_ok();
+        if !drained {
+            for handle in &handles {
+                handle.abort();
+            }
+            for handle in handles {
+                let _ = handle.await;
+            }
+        } else {
+            handles.clear();
+        }
+        let active: Vec<JobTask> = {
+            let mut guard = lock_state(&self.state);
+            guard.active.drain().map(|(_, task)| task).collect()
+        };
+        let interrupt = InterruptContext {
+            database: self.database.clone(),
+            hooks: Arc::clone(&self.interrupt_hooks),
+        };
+        let mut released = 0_usize;
+        for task in active {
+            match interrupt
+                .handle(
+                    &task,
+                    JobInterruptAction::RequeueInterrupted {
+                        message: "服务关闭，任务退回待执行",
+                    },
+                )
+                .await
+            {
+                Ok(true) => released += 1,
+                Ok(false) => {}
+                Err(error) => {
+                    tracing::warn!(
+                        job_id = task.job_id,
+                        job_type = task.job_type,
+                        %error,
+                        "服务关闭时退回任务失败"
+                    );
+                }
+            }
+        }
+        if released > 0 {
+            tracing::info!(released, "服务关闭：运行中任务已退回待执行");
         }
     }
 }
@@ -352,6 +504,15 @@ fn lock_handlers(
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+/// 取中断钩子注册表锁；锁中毒时继续使用内部数据。
+fn lock_interrupt_hooks(
+    hooks: &Mutex<HashMap<i32, JobInterruptHook>>,
+) -> std::sync::MutexGuard<'_, HashMap<i32, JobInterruptHook>> {
+    hooks
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 /// 取 worker 注册表锁；锁中毒时继续使用内部数据。
 fn lock_workers(
     workers: &Mutex<Vec<JoinHandle<()>>>,
@@ -361,10 +522,133 @@ fn lock_workers(
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+/// 中断任务时的默认写回上下文。
+#[derive(Clone)]
+struct InterruptContext {
+    database: Option<DatabaseConnection>,
+    hooks: Arc<Mutex<HashMap<i32, JobInterruptHook>>>,
+}
+
+impl InterruptContext {
+    /// 执行注册的中断钩子，或按默认语义写回 job 表。
+    async fn handle(&self, task: &JobTask, action: JobInterruptAction) -> Result<bool, AppError> {
+        let hook = {
+            let guard = lock_interrupt_hooks(&self.hooks);
+            guard.get(&task.job_type).cloned()
+        };
+        if let Some(hook) = hook {
+            return hook(task.clone(), action).await;
+        }
+        let Some(database) = &self.database else {
+            return Ok(false);
+        };
+        let lifecycle = JobLifecycle::new(database.clone());
+        let Ok(job_type) = JobType::from_code(task.job_type) else {
+            return Ok(false);
+        };
+        match action {
+            JobInterruptAction::Requeue { message } => {
+                lifecycle
+                    .requeue_owned_running(task.job_id, job_type, message)
+                    .await
+            }
+            JobInterruptAction::RequeueInterrupted { message } => {
+                lifecycle
+                    .requeue_owned_running_rollback(task.job_id, job_type, message)
+                    .await
+            }
+            JobInterruptAction::Fail { message } => {
+                if lifecycle
+                    .mark_failed_owned_running(task.job_id, job_type, message)
+                    .await?
+                {
+                    Ok(true)
+                } else {
+                    lifecycle.mark_pending_failed(task.job_id, message).await
+                }
+            }
+        }
+    }
+}
+
+/// 运行中任务的租约心跳；正常结束时取消并等待退出，Drop 时兜底中止。
+struct LeaseHeartbeat {
+    cancel: CancellationToken,
+    handle: Option<JoinHandle<()>>,
+}
+
+impl LeaseHeartbeat {
+    fn start(
+        database: Option<DatabaseConnection>,
+        task: &JobTask,
+        lease_ttl: Duration,
+    ) -> Option<Self> {
+        if task.job_type == JobType::RustupSync.code() {
+            return None;
+        }
+        let database = database?;
+        let job_type = JobType::from_code(task.job_type).ok()?;
+        let job_id = task.job_id;
+        let interval = (lease_ttl / 3).max(Duration::from_millis(1));
+        let cancel = CancellationToken::new();
+        let token = cancel.clone();
+        let handle = tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    _ = token.cancelled() => break,
+                    _ = tokio::time::sleep(interval) => {}
+                }
+                match JobLifecycle::new(database.clone())
+                    .renew_lease_owned(job_id, job_type, lease_ttl)
+                    .await
+                {
+                    Ok(true) => {}
+                    Ok(false) => break,
+                    Err(error) => {
+                        tracing::warn!(job_id, %error, "任务租约续期失败");
+                    }
+                }
+            }
+        });
+        Some(Self {
+            cancel,
+            handle: Some(handle),
+        })
+    }
+
+    async fn stop(mut self) {
+        self.cancel.cancel();
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.await;
+        }
+    }
+}
+
+impl Drop for LeaseHeartbeat {
+    fn drop(&mut self) {
+        self.cancel.cancel();
+        if let Some(handle) = self.handle.take() {
+            handle.abort();
+        }
+    }
+}
+
+fn panic_message(payload: &(dyn std::any::Any + Send)) -> &str {
+    if let Some(message) = payload.downcast_ref::<&str>() {
+        message
+    } else if let Some(message) = payload.downcast_ref::<String>() {
+        message.as_str()
+    } else {
+        "未知 panic"
+    }
+}
+
 /// 执行处理器，失败时按指数退避重投。
 ///
 /// 处理器在重试用尽时必须自行写入终态并返回 Ok，因此这里的 retry_budget 只是
 /// 兜底上限，正常情况下由处理器决定重试何时结束。
+// 参数由 worker 一次性传入，拆分为结构体只会增加调用点噪音，因此在此逐条列出。
+#[allow(clippy::too_many_arguments)]
 async fn run_with_retry(
     handler: JobHandler,
     task: JobTask,
@@ -372,12 +656,23 @@ async fn run_with_retry(
     backoff: Duration,
     semaphore: &Arc<Semaphore>,
     state: &Mutex<QueueState>,
+    lease_ttl: Duration,
+    interrupt: &InterruptContext,
+    cancel: &CancellationToken,
 ) {
     let mut attempt = 0_u32;
     loop {
         // 只在真正执行处理器时占用并发许可；退避等待期间许可归还给队列，
         // 其它任务不必因某个任务 sleep 而排队等待。
-        let Ok(permit) = Arc::clone(semaphore).acquire_owned().await else {
+        let permit = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => {
+                tracing::info!(job_id = task.job_id, "任务队列正在关闭，放弃执行排队任务");
+                return;
+            }
+            permit = Arc::clone(semaphore).acquire_owned() => permit,
+        };
+        let Ok(permit) = permit else {
             tracing::warn!(job_id = task.job_id, "任务队列信号量已关闭，放弃重试");
             return;
         };
@@ -385,27 +680,49 @@ async fn run_with_retry(
             let mut guard = lock_state(state);
             guard.running += 1;
         }
-        // 处理器放在独立任务里轮询：业务 future 里的 panic 会被 join 捕获，
-        // 不会带走 worker 本身，队列因此保持可用。
-        let outcome = match tokio::spawn(handler(task.clone())).await {
+        // 处理器在当前 worker 内轮询，panic 被 catch_unwind 捕获，不会带走 worker；
+        // 同时启动租约心跳，避免长任务超过 lease_ttl 后被误判为崩溃遗留。
+        let heartbeat = LeaseHeartbeat::start(interrupt.database.clone(), &task, lease_ttl);
+        let outcome = match AssertUnwindSafe(handler(task.clone())).catch_unwind().await {
             Ok(result) => result,
-            Err(join_error) => {
-                if join_error.is_cancelled() {
-                    tracing::warn!(job_id = task.job_id, "任务处理器被取消");
-                    return;
-                }
+            Err(payload) => {
+                let message = panic_message(payload.as_ref());
                 tracing::error!(
                     job_id = task.job_id,
                     job_type = task.job_type,
-                    error = %join_error,
-                    "任务处理器崩溃，任务停留在运行中，租约过期后由启动恢复回收"
+                    error = %message,
+                    "任务处理器崩溃，清理任务状态后按重试预算处理"
                 );
+                let action = if attempt >= retry_budget {
+                    JobInterruptAction::Fail {
+                        message: "任务处理器异常退出，重试次数已用尽",
+                    }
+                } else {
+                    JobInterruptAction::Requeue {
+                        message: "任务处理器异常退出，等待重试",
+                    }
+                };
+                match interrupt.handle(&task, action).await {
+                    Ok(true) => {}
+                    Ok(false) => {}
+                    Err(error) => {
+                        tracing::warn!(
+                            job_id = task.job_id,
+                            job_type = task.job_type,
+                            %error,
+                            "任务处理器崩溃后的状态清理失败"
+                        );
+                    }
+                }
                 Err(AppError::with_message(
                     ErrorCode::InternalError,
                     "任务处理器异常退出",
                 ))
             }
         };
+        if let Some(heartbeat) = heartbeat {
+            heartbeat.stop().await;
+        }
         {
             let mut guard = lock_state(state);
             guard.running = guard.running.saturating_sub(1);
@@ -434,7 +751,14 @@ async fn run_with_retry(
                     %error,
                     "任务执行失败，退避后重试"
                 );
-                tokio::time::sleep(wait).await;
+                tokio::select! {
+                    biased;
+                    _ = cancel.cancelled() => {
+                        tracing::info!(job_id = task.job_id, "任务队列正在关闭，取消退避重试");
+                        return;
+                    }
+                    _ = tokio::time::sleep(wait) => {}
+                }
             }
         }
     }

@@ -245,7 +245,7 @@ impl RustupSyncTaskService {
         task_id: i64,
         message: &str,
         run_token: &str,
-    ) -> Result<(), AppError> {
+    ) -> Result<bool, AppError> {
         let result = rustup_sync_task::Entity::update_many()
             .col_expr(
                 rustup_sync_task::Column::Status,
@@ -278,7 +278,7 @@ impl RustupSyncTaskService {
                 .await?;
             self.sync_job(task_id, Some(message)).await?;
         }
-        Ok(())
+        Ok(result.rows_affected == 1)
     }
 
     pub(super) async fn mark_stopped_or_paused(

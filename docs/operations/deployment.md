@@ -151,8 +151,8 @@ curl -s -b /tmp/rsp.cookie http://rsp.example.com/api/system/metrics \
 
 ## 优雅关闭
 
-- 收到 `SIGTERM` / `Ctrl-C` 后停止接收新请求，并按 `server.shutdown_timeout_ms`（默认 30000）拆分关闭预算：前半段取消后台维护循环并中止任务队列 worker，后半段等待在途请求完成；任一阶段超时则强制退出，避免长连接悬挂。
-- 后台维护循环通过取消令牌在下一个周期边界退出；任务队列 worker 被中止，尚未完成的数据库任务由启动时的 `recover_pending` 重新投递，重启后从检查点续跑。
+- 收到 `SIGTERM` / `Ctrl-C` 后停止接收新请求，并按 `server.shutdown_timeout_ms`（默认 30000）拆分关闭预算：前半段并行取消后台维护循环并优雅关闭任务队列，后半段等待在途请求完成；任一阶段超时则强制退出，避免长连接悬挂。
+- 后台维护循环通过取消令牌在下一个周期边界退出；任务队列关闭后拒绝新提交，等待在途任务至多半个关闭预算，超时后中止 worker，并把本进程持有、仍为 `Running` 的任务退回 `Pending`、清空租约与持有者、回退领取时自增的 `attempts`（停机中断不计作失败尝试），随后由下次启动的 `recover_pending` 重新投递。`RustupSync` 的真实状态在 `rustup_sync_task` 表，停机时重置为 `Pending` 并重置活动文件，启动时由同步任务恢复流程重新投递；`job` 表的 `RustupSync` 行只是镜像，不参与通用恢复。
 - 正在写入的临时文件保留在 `tmp/`，由启动清理逻辑处理。
 
 ## 容量与清理

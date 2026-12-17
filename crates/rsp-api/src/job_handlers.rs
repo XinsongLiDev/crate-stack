@@ -10,7 +10,7 @@ use rsp_cargo::{
     CargoBundlePackTaskService, CargoCrateImportTaskService, CargoExportTaskService,
     ChunkUploadService, LocalScanService,
 };
-use rsp_platform::job::{JobQueue, JobTask, JobType};
+use rsp_platform::job::{JobInterruptAction, JobQueue, JobTask, JobType};
 use rsp_platform::search::{
     ARTIFACTS, CARGO_SEARCH, CRATE_VERSIONS, RUSTUP_MATRIX, RUSTUP_PACKAGE_FILES, RUSTUP_SNAPSHOTS,
     SearchCache,
@@ -315,6 +315,7 @@ fn register_rustup_sync(
         .with_dirty_tasks(dirty)
         .with_health(health);
     let cache = Arc::clone(cache);
+    let hook_service = service.clone();
     queue.register(JobType::RustupSync, move |task: JobTask| {
         let service = service.clone();
         let cache = Arc::clone(&cache);
@@ -329,6 +330,25 @@ fn register_rustup_sync(
                 RUSTUP_MATRIX,
             ]);
             outcome
+        })
+    });
+    queue.register_interrupt_hook(JobType::RustupSync, move |task, action| {
+        let service = hook_service.clone();
+        let run_token = task.payload.clone().unwrap_or_default();
+        Box::pin(async move {
+            match action {
+                JobInterruptAction::Requeue { message }
+                | JobInterruptAction::RequeueInterrupted { message } => {
+                    service
+                        .requeue_interrupted(task.job_id, &run_token, message)
+                        .await
+                }
+                JobInterruptAction::Fail { message } => {
+                    service
+                        .fail_interrupted(task.job_id, &run_token, message)
+                        .await
+                }
+            }
         })
     });
 }
@@ -354,5 +374,34 @@ pub async fn recover_pending(state: &Arc<AppState>) {
         }
         Ok(_) => {}
         Err(error) => tracing::warn!(%error, "恢复未完成后台任务失败"),
+    }
+    // RustupSync 的真实状态在 rustup_sync_task 表，job 表只是镜像，需要单独恢复并投递。
+    let config_value = (*state.config()).clone();
+    let sync_service = RustupSyncTaskService::new(
+        database.clone(),
+        config_value.clone(),
+        state.storage().clone(),
+    );
+    match sync_service
+        .recover_interrupted_tasks(config_value.job_queue.recover_lookback_ms)
+        .await
+    {
+        Ok(tasks) => {
+            let mut submitted = 0_usize;
+            for (task_id, run_token) in tasks {
+                match queue.submit(
+                    JobTask::new(task_id, JobType::RustupSync).with_payload(Some(run_token)),
+                ) {
+                    Ok(()) => submitted += 1,
+                    Err(error) => {
+                        tracing::warn!(task_id, %error, "恢复 rustup 同步任务投递失败");
+                    }
+                }
+            }
+            if submitted > 0 {
+                tracing::info!(submitted, "已恢复未完成的 rustup 同步任务");
+            }
+        }
+        Err(error) => tracing::warn!(%error, "恢复未完成的 rustup 同步任务失败"),
     }
 }

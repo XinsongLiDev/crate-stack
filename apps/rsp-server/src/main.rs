@@ -128,8 +128,8 @@ async fn serve(config: Config, overrides: &ConfigOverrides) -> Result<(), String
         Arc::clone(&background),
         cleanup_done_tx,
     ));
-    // 关闭预算一分为二：前半段取消后台任务与任务队列 worker，后半段等待在途请求；
-    // 任一阶段超时都强制结束 serve，避免长连接悬挂导致进程无法退出。
+    // 关闭预算一分为二：前半段并行结束后台维护并优雅停止任务队列（把未完成任务退回
+    // Pending），后半段等待在途请求；任一阶段超时都强制结束 serve，避免长连接悬挂。
     let drain_budget = shutdown_timeout / 2;
     let finished = tokio::select! {
         result = serve => {
@@ -260,12 +260,16 @@ async fn shutdown_signal(
 
     tracing::info!(
         timeout_ms = timeout.as_millis(),
-        "取消后台维护任务与任务队列 worker"
+        "停止后台维护任务并优雅关闭任务队列"
     );
-    background.shutdown(timeout / 2).await;
-    if let Some(queue) = state.job_queue() {
-        queue.shutdown();
-    }
+    let cancel_budget = timeout / 2;
+    let queue = state.job_queue().cloned();
+    let queue_shutdown = async move {
+        if let Some(queue) = queue {
+            queue.shutdown_gracefully(cancel_budget).await;
+        }
+    };
+    tokio::join!(background.shutdown(cancel_budget), queue_shutdown);
     let _ = cleanup_done.send(());
     tracing::info!("后台任务已停止，等待在途请求结束");
 }

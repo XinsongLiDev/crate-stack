@@ -23,7 +23,7 @@
 | `cargo_crate_owner` | Cargo crate owner 关系表 | 6 |
 | `cargo_user` | Cargo registry 用户表 | 8 |
 | `crate_version` | Cargo registry crate 版本表 | 32 |
-| `job` | 后台任务表 | 12 |
+| `job` | 后台任务表 | 13 |
 | `local_scan_lease` | 本地扫描全局租约表 | 6 |
 | `proxy_cache_entry` | 代理缓存条目元数据表 | 24 |
 | `proxy_repository` | 代理仓库表 | 24 |
@@ -157,7 +157,7 @@ Cargo registry crate 版本表。
 
 后台任务表。
 
-列（12）：`id`、`type`、`status`、`title`、`progress`、`request_json`、`result_json`、`error_message`、`attempts`、`lease_expires_at`、`created_at`、`updated_at`。
+列（13）：`id`、`type`、`status`、`title`、`progress`、`request_json`、`result_json`、`error_message`、`attempts`、`lease_expires_at`、`lease_owner`、`created_at`、`updated_at`。
 
 - `type`：任务类型 code
 - `status`：任务状态 code
@@ -169,6 +169,7 @@ Cargo registry crate 版本表。
 - `attempts`：已领取次数，每次 `Pending → Running` 的原子领取都会 +1，用于判定重试预算是否用尽
 - `lease_expires_at`：运行租约到期时间；为空或已过期且 `status = Running` 时视为原进程崩溃，
   启动恢复会把它退回 `Pending` 并重新投递
+- `lease_owner`：租约持有者的进程级唯一标识（`pid-启动时刻纳秒`）；续租与停机退回只作用于本进程持有的任务，避免多实例下误改其他进程的任务
 
 索引（3）：`idx_job_status_created_at`（INDEX ``status,created_at``）、`idx_job_type_created_at`（INDEX ``type,created_at``）、`idx_job_status_lease`（INDEX ``status,lease_expires_at``）。
 
@@ -500,12 +501,15 @@ Webhook 投递记录表。
 
 ## Rust 侧落地
 
-- 迁移共七份：`20260101000000_init_schema.sql`（19 张表 + 60 条索引）、`20261203000000_crate_metadata.sql`
+- 迁移共十份：`20260101000000_init_schema.sql`（19 张表 + 60 条索引）、`20261203000000_crate_metadata.sql`
   （crate_version 扩展 11 列 + 1 条索引）、`20261204000000_webhook.sql`（webhook_endpoint / webhook_delivery
   两张表 + 4 条索引）、`20261205000000_admin_rbac.sql`（admin_role / admin_user 两张表 + 3 条索引）、
   `20261206000000_crate_published_at.sql`（crate_version 增加 `published_at` 列 + 1 条索引）、
-  `20261207000000_job_lease.sql`（job 增加 `attempts` / `lease_expires_at` 两列 + 1 条索引）与
-  `20261209000000_webhook_delivery_lease.sql`（webhook_delivery 增加 `lease_expires_at` 列 + 1 条索引），
+  `20261207000000_job_lease.sql`（job 增加 `attempts` / `lease_expires_at` 两列 + 1 条索引）、
+  `20261209000000_webhook_delivery_lease.sql`（webhook_delivery 增加 `lease_expires_at` 列 + 1 条索引）、
+  `20261216000000_proxy_download_timeout.sql`（把历史下载总超时 300000 毫秒迁移为 0）、
+  `20261217000000_rustup_channel_scope.sql`（rustup_package_file 增加 `selected`，rustup_channel_pointer 增加 `scope_kind` / `scope_file_count`）与
+  `20261217010000_job_lease_owner.sql`（job 增加 `lease_owner` 列），
   PostgreSQL 版本在 `migrations/`，SQLite 版本在 `migrations/sqlite/`，两侧版本号必须一致
   （`verify_versions_align` 校验）；初始结构全部 `IF NOT EXISTS`，可重复执行。
 - 实体：`crates/rsp-infra/src/entity/`，每个表一个文件，由 `DeriveEntityModel` 生成 `Entity` / `Column` / `ActiveModel`。
@@ -515,6 +519,6 @@ Webhook 投递记录表。
 - 保留字列：`job.type` 在 Rust 中映射为 `job_type` 字段 + `#[sea_orm(column_name = "type")]`。
 - 一致性校验：`crates/rsp-infra/tests/entity_columns.rs` 断言 23 张表的列数与本文档一致；
   `crates/rsp-infra/tests/sqlite_migrations.rs` 在临时 SQLite 文件上执行迁移并核对表与幂等性；
-  `crates/rsp-infra/examples/schema_verify.rs` 在独立 PostgreSQL schema 中执行**全部七份迁移**并核对
+  `crates/rsp-infra/examples/schema_verify.rs` 在独立 PostgreSQL schema 中执行**全部十份迁移**并核对
   23 张表的列数、71 条业务二级索引（不含主键索引）与表数量（仅 PG），退出码非 0 表示与本文档不一致。
 - 时间列在实体中为 `DateTimeWithTimeZone`，`sha256_mtime_cache.mtime` / `last_accessed_at` 为毫秒时间戳 `i64`。

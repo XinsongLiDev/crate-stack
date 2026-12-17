@@ -97,7 +97,7 @@ fn entity_column_counts_match_documentation() {
         ("cargo_crate_owner", 6),
         ("cargo_user", 8),
         ("crate_version", 32),
-        ("job", 12),
+        ("job", 13),
         ("local_scan_lease", 6),
         ("proxy_cache_entry", 24),
         ("proxy_repository", 24),

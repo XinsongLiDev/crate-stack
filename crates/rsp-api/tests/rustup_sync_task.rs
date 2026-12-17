@@ -17,7 +17,7 @@ use axum::Router;
 use axum::routing::get;
 use axum_test::TestServer;
 use rsp_api::AppState;
-use rsp_infra::entity::{proxy_repository, repository, repository_proxy_binding};
+use rsp_infra::entity::{proxy_repository, repository, repository_proxy_binding, rustup_sync_task};
 use sea_orm::sea_query::Expr;
 use sea_orm::{ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, Set};
 use serde_json::{Value, json};
@@ -1298,4 +1298,87 @@ async fn sync_task_skips_open_endpoint_after_manifest_failure() {
         root.join("rustup/dist-cache/dist/2024-06-13/rustc-1.79.0-x86_64-unknown-linux-gnu.tar.xz");
     assert!(cached.is_file(), "缓存文件应存在：{}", cached.display());
     assert_eq!(std::fs::read(&cached).expect("读取缓存文件"), payload);
+}
+
+/// 运行中的 rustup 同步任务在启动恢复时退回 Pending 并返回重投所需的 run_token。
+#[tokio::test]
+async fn startup_recovery_requeues_running_sync_task() {
+    let Some((state, database, _root)) = prepare().await else {
+        return;
+    };
+    let now = chrono::Utc::now().fixed_offset();
+    let insert = |run_token: &str, status: i32, pause_requested: bool| {
+        let token = run_token.to_owned();
+        rustup_sync_task::ActiveModel {
+            job_id: Set(None),
+            jobrunr_job_id: Set(Some(token)),
+            snapshot_id: Set(None),
+            requested_version: Set("stable".to_owned()),
+            resolved_version: Set(None),
+            sync_mode: Set(1),
+            include_rustup: Set(false),
+            status: Set(status),
+            phase: Set(rsp_rustup::TASK_PHASE_DOWNLOADING),
+            proxy_selection_mode: Set(2),
+            host_triples_json: Set(None),
+            target_triples_json: Set(None),
+            components_json: Set(None),
+            total_files: Set(0),
+            finished_files: Set(0),
+            failed_files: Set(0),
+            skipped_files: Set(0),
+            total_bytes: Set(0),
+            downloaded_bytes: Set(0),
+            pause_requested: Set(pause_requested),
+            stop_requested: Set(false),
+            error_message: Set(None),
+            created_at: Set(now),
+            updated_at: Set(now),
+            ..Default::default()
+        }
+    };
+
+    let running_token = "run-token-running";
+    let running = insert(running_token, rsp_rustup::TASK_STATUS_RUNNING, false);
+    let task = running.insert(&database).await.expect("插入运行中任务");
+    let paused = insert("run-token-paused", rsp_rustup::TASK_STATUS_RUNNING, true);
+    let paused_task = paused.insert(&database).await.expect("插入暂停请求任务");
+
+    let service = rsp_rustup::RustupSyncTaskService::new(
+        database.clone(),
+        (*state.config()).clone(),
+        state.storage().clone(),
+    );
+    let recovered = service
+        .recover_interrupted_tasks(60_000)
+        .await
+        .expect("恢复同步任务");
+    assert!(recovered.contains(&(task.id, running_token.to_owned())));
+    assert!(
+        !recovered
+            .iter()
+            .any(|(task_id, _)| *task_id == paused_task.id),
+        "pause_requested 的任务不应被恢复重投"
+    );
+
+    let row = rustup_sync_task::Entity::find_by_id(task.id)
+        .one(&database)
+        .await
+        .expect("查询任务")
+        .expect("任务存在");
+    assert_eq!(row.status, rsp_rustup::TASK_STATUS_PENDING);
+    assert_eq!(row.phase, rsp_rustup::TASK_PHASE_METADATA);
+    let paused_row = rustup_sync_task::Entity::find_by_id(paused_task.id)
+        .one(&database)
+        .await
+        .expect("查询任务")
+        .expect("任务存在");
+    assert_eq!(paused_row.status, rsp_rustup::TASK_STATUS_RUNNING);
+
+    // 旧 run_token 的中断写回不得改动已经退回 Pending 的任务。
+    let changed = service
+        .requeue_interrupted(task.id, "stale-token", "服务关闭")
+        .await
+        .expect("中断写回");
+    assert!(!changed);
 }

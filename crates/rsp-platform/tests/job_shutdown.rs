@@ -1,0 +1,282 @@
+//! 任务队列优雅停机、租约持有者与 panic 清理集成测试。
+//!
+//! 与 job_lifecycle 测试相同：需要数据库，数据库不可用时跳过。
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+use rsp_config::JobQueueConfig;
+use rsp_infra::entity::job;
+use rsp_platform::job::{JobLifecycle, JobQueue, JobStatus, JobTask, JobType, current_lease_owner};
+use sea_orm::sea_query::Expr;
+use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter};
+
+static SCHEMA_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+async fn prepare() -> Option<DatabaseConnection> {
+    let seq = SCHEMA_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    match rsp_infra::testing::connect_test_database("rsp_job_shutdown_it", seq, 5).await {
+        Ok(database) => Some(database),
+        Err(error) => {
+            rsp_infra::testing::skip(format!("跳过任务停机测试：数据库准备失败（{error}）"))
+        }
+    }
+}
+
+fn config(retry_count: u32, lease_ttl_ms: u64) -> JobQueueConfig {
+    JobQueueConfig {
+        enabled: true,
+        worker_count: 1,
+        queue_capacity: 8,
+        retry_count,
+        retry_backoff_ms: 1,
+        lease_ttl_ms,
+        recover_pending_on_startup: false,
+        recover_lookback_ms: 60_000,
+    }
+}
+
+async fn job_row(database: &DatabaseConnection, job_id: i64) -> job::Model {
+    job::Entity::find_by_id(job_id)
+        .one(database)
+        .await
+        .expect("查询任务失败")
+        .expect("任务应存在")
+}
+
+async fn wait_for_status(
+    database: &DatabaseConnection,
+    job_id: i64,
+    expected: JobStatus,
+) -> job::Model {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let row = job_row(database, job_id).await;
+        if row.status == expected.code() {
+            return row;
+        }
+        if tokio::time::Instant::now() >= deadline {
+            panic!("等待任务状态 {} 超时，当前 {}", expected.code(), row.status);
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+#[tokio::test]
+async fn graceful_shutdown_requeues_running_job_and_restart_recovers() {
+    let Some(database) = prepare().await else {
+        return;
+    };
+    let lifecycle = JobLifecycle::new(database.clone());
+    let created = lifecycle
+        .create(JobType::MetadataRebuild, "停机测试", None)
+        .await
+        .expect("创建任务失败");
+    let queue = JobQueue::new(&config(0, 300_000), Some(database.clone()));
+    let started = Arc::new(AtomicBool::new(false));
+    let started_flag = started.clone();
+    let handler_lifecycle = JobLifecycle::new(database.clone());
+    queue.register(JobType::MetadataRebuild, move |task: JobTask| {
+        let lifecycle = handler_lifecycle.clone();
+        let started = started_flag.clone();
+        Box::pin(async move {
+            let claimed = lifecycle
+                .claim(task.job_id, 5, Some(Duration::from_secs(300)))
+                .await?;
+            if claimed.is_none() {
+                return Ok(());
+            }
+            started.store(true, Ordering::SeqCst);
+            tokio::time::sleep(Duration::from_secs(30)).await;
+            Ok(())
+        })
+    });
+    queue
+        .submit(JobTask::new(created.id, JobType::MetadataRebuild))
+        .expect("投递应成功");
+    wait_for_status(&database, created.id, JobStatus::Running).await;
+    let started_deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while !started.load(Ordering::SeqCst) {
+        assert!(
+            tokio::time::Instant::now() < started_deadline,
+            "等待处理器开始执行超时"
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+
+    queue.shutdown_gracefully(Duration::from_millis(100)).await;
+    let row = job_row(&database, created.id).await;
+    assert_eq!(row.status, JobStatus::Pending.code());
+    assert_eq!(row.lease_expires_at, None);
+    assert_eq!(row.lease_owner, None);
+    assert_eq!(row.attempts, 0, "停机中断不应消耗重试预算");
+
+    // 立即重启：新队列启动恢复把待执行任务重新投递并成功完成。
+    let restarted = JobQueue::new(&config(0, 300_000), Some(database.clone()));
+    let restart_lifecycle = JobLifecycle::new(database.clone());
+    restarted.register(JobType::MetadataRebuild, move |task: JobTask| {
+        let lifecycle = restart_lifecycle.clone();
+        Box::pin(async move {
+            if lifecycle
+                .claim(task.job_id, 5, Some(Duration::from_secs(300)))
+                .await?
+                .is_some()
+            {
+                lifecycle.mark_success(task.job_id, None).await?;
+            }
+            Ok(())
+        })
+    });
+    let submitted = restarted
+        .recover_pending(&database, 60_000)
+        .await
+        .expect("恢复待执行任务失败");
+    assert_eq!(submitted, 1);
+    let finished = wait_for_status(&database, created.id, JobStatus::Success).await;
+    assert_eq!(finished.lease_expires_at, None);
+    assert_eq!(finished.lease_owner, None);
+    restarted.shutdown();
+}
+
+#[tokio::test]
+async fn panic_without_retry_marks_failed_and_clears_lease() {
+    let Some(database) = prepare().await else {
+        return;
+    };
+    let lifecycle = JobLifecycle::new(database.clone());
+    let created = lifecycle
+        .create(JobType::MetadataRebuild, "panic 测试", None)
+        .await
+        .expect("创建任务失败");
+    let queue = JobQueue::new(&config(0, 300_000), Some(database.clone()));
+    let panic_lifecycle = JobLifecycle::new(database.clone());
+    queue.register(JobType::MetadataRebuild, move |task: JobTask| {
+        let lifecycle = panic_lifecycle.clone();
+        Box::pin(async move {
+            lifecycle
+                .claim(task.job_id, 5, Some(Duration::from_secs(300)))
+                .await?;
+            panic!("测试处理器崩溃");
+            #[allow(unreachable_code)]
+            Ok(())
+        })
+    });
+    queue
+        .submit(JobTask::new(created.id, JobType::MetadataRebuild))
+        .expect("投递应成功");
+    let failed = wait_for_status(&database, created.id, JobStatus::Failed).await;
+    assert_eq!(failed.lease_expires_at, None);
+    assert_eq!(failed.lease_owner, None);
+    assert!(
+        failed
+            .error_message
+            .as_deref()
+            .is_some_and(|message| message.contains("重试次数已用尽")),
+        "错误信息应说明重试预算用尽：{:?}",
+        failed.error_message
+    );
+    queue.shutdown();
+}
+
+#[tokio::test]
+async fn running_job_renews_lease_with_owner() {
+    let Some(database) = prepare().await else {
+        return;
+    };
+    let lifecycle = JobLifecycle::new(database.clone());
+    let created = lifecycle
+        .create(JobType::MetadataRebuild, "续租测试", None)
+        .await
+        .expect("创建任务失败");
+    let queue = JobQueue::new(&config(0, 1_000), Some(database.clone()));
+    let heartbeat_lifecycle = JobLifecycle::new(database.clone());
+    queue.register(JobType::MetadataRebuild, move |task: JobTask| {
+        let lifecycle = heartbeat_lifecycle.clone();
+        Box::pin(async move {
+            if lifecycle
+                .claim(task.job_id, 5, Some(Duration::from_millis(1_000)))
+                .await?
+                .is_some()
+            {
+                tokio::time::sleep(Duration::from_millis(2_600)).await;
+                lifecycle.mark_success(task.job_id, None).await?;
+            }
+            Ok(())
+        })
+    });
+    queue
+        .submit(JobTask::new(created.id, JobType::MetadataRebuild))
+        .expect("投递应成功");
+    let running = wait_for_status(&database, created.id, JobStatus::Running).await;
+    let initial_expiry = running.lease_expires_at.expect("运行任务应有租约");
+    assert_eq!(running.lease_owner.as_deref(), Some(current_lease_owner()));
+
+    tokio::time::sleep(Duration::from_millis(1_500)).await;
+    let renewed = job_row(&database, created.id).await;
+    assert_eq!(renewed.status, JobStatus::Running.code());
+    let renewed_expiry = renewed.lease_expires_at.expect("续租后应有租约");
+    assert!(
+        renewed_expiry > initial_expiry,
+        "心跳应延长租约：{initial_expiry} -> {renewed_expiry}"
+    );
+    wait_for_status(&database, created.id, JobStatus::Success).await;
+    queue.shutdown();
+}
+
+#[tokio::test]
+async fn requeue_and_renew_only_touch_current_owner() {
+    let Some(database) = prepare().await else {
+        return;
+    };
+    let lifecycle = JobLifecycle::new(database.clone());
+    let created = lifecycle
+        .create(JobType::MetadataRebuild, "租约持有者测试", None)
+        .await
+        .expect("创建任务失败");
+    let attempts = lifecycle
+        .claim(created.id, 0, Some(Duration::from_secs(300)))
+        .await
+        .expect("领取应成功")
+        .expect("待执行任务应可领取");
+    assert_eq!(attempts, 1);
+    let claimed = job_row(&database, created.id).await;
+    assert_eq!(claimed.lease_owner.as_deref(), Some(current_lease_owner()));
+    assert!(
+        lifecycle
+            .renew_lease_owned(
+                created.id,
+                JobType::MetadataRebuild,
+                Duration::from_secs(300)
+            )
+            .await
+            .expect("续租查询失败")
+    );
+
+    // 模拟租约由其他进程持有：本进程的续租与退回都必须跳过。
+    job::Entity::update_many()
+        .col_expr(job::Column::LeaseOwner, Expr::value(Some("other-process")))
+        .filter(job::Column::Id.eq(created.id))
+        .exec(&database)
+        .await
+        .expect("更新租约持有者失败");
+    assert!(
+        !lifecycle
+            .renew_lease_owned(
+                created.id,
+                JobType::MetadataRebuild,
+                Duration::from_secs(300)
+            )
+            .await
+            .expect("续租查询失败")
+    );
+    assert!(
+        !lifecycle
+            .requeue_owned_running(created.id, JobType::MetadataRebuild, "不应生效")
+            .await
+            .expect("退回查询失败")
+    );
+    let untouched = job_row(&database, created.id).await;
+    assert_eq!(untouched.status, JobStatus::Running.code());
+    assert_eq!(untouched.lease_owner.as_deref(), Some("other-process"));
+}

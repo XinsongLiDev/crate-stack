@@ -515,6 +515,7 @@ impl RustupSyncTaskService {
 
 mod control;
 mod download;
+mod interrupt;
 mod query;
 mod runner;
 

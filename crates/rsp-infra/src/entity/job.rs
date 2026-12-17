@@ -27,6 +27,8 @@ pub struct Model {
     pub attempts: i32,
     /// 运行租约到期时间：为空或已过期且状态为运行中，说明原进程已崩溃。
     pub lease_expires_at: Option<DateTimeWithTimeZone>,
+    /// 运行租约持有者：写入进程级唯一标识，用于只续租或回收本进程持有的任务。
+    pub lease_owner: Option<String>,
     /// 创建时间
     pub created_at: DateTimeWithTimeZone,
     /// 更新时间
