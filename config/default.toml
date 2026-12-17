@@ -451,7 +451,8 @@ min_free_bytes = 0
 safety_factor = 3.0
 
 # 进程内任务队列执行器。
-# enabled：默认 true（关闭后业务回退为直接 tokio::spawn，失去并发上限与启动恢复）。
+# enabled：默认 true（关闭后不创建队列，提交入口把任务标记为失败并返回 50301，不再直接 tokio::spawn；
+#         队列未创建时没有并发上限与启动恢复，需依赖外部调度或手工重新提交）。
 # worker_count：默认 4（必须大于 0，进程内并发执行上限）。
 # queue_capacity：默认 1024（必须大于 0，待执行队列长度）。
 # retry_count：默认 1（业务失败后的重试次数，首次执行不计入）。
