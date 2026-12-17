@@ -864,44 +864,6 @@ fn header_text(
         .map(str::to_owned)
 }
 
-fn build_client(endpoint: &EffectiveProxyEndpoint) -> Result<reqwest::Client, AppError> {
-    // 不能用 ClientBuilder::timeout：它覆盖整个请求（含响应体），
-    // 拿它当「响应超时」会让上百 MB 的工具链包在传输中途被直接掐断。
-    // 这里改用读取空闲超时，整体时长由下载循环自行控制。
-    let mut builder = reqwest::Client::builder()
-        .connect_timeout(Duration::from_millis(endpoint.connect_timeout() as u64))
-        .read_timeout(Duration::from_millis(
-            endpoint.download_idle_timeout() as u64
-        ))
-        .redirect(reqwest::redirect::Policy::limited(
-            endpoint.max_redirects() as usize
-        ))
-        .danger_accept_invalid_certs(!endpoint.tls_verify.unwrap_or(true));
-    // 部分国内镜像对缺少 User-Agent 的请求直接返回 403，端点未配置时用默认值兜底。
-    let agent = endpoint
-        .user_agent
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .unwrap_or(rsp_platform::proxy::support::DEFAULT_USER_AGENT);
-    builder = builder.user_agent(agent);
-    if let Some(proxy) = endpoint
-        .http_proxy_url
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-    {
-        let proxy = reqwest::Proxy::all(proxy).map_err(|error| {
-            AppError::with_message(ErrorCode::CargoExportFileNameInvalid, "HTTP 代理地址不合法")
-                .with_source(error)
-        })?;
-        builder = builder.proxy(proxy);
-    }
-    builder.build().map_err(|error| {
-        AppError::with_message(ErrorCode::InternalError, "构建 HTTP 客户端失败").with_source(error)
-    })
-}
-
 async fn local_cached_object(
     path: &Path,
     relative: &Path,

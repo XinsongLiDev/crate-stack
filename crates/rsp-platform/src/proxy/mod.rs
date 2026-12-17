@@ -17,6 +17,7 @@ pub mod discovery;
 pub mod endpoint;
 pub mod fetch;
 pub mod health;
+pub mod http_client;
 pub mod model;
 pub mod preset;
 pub mod probe;
@@ -44,6 +45,7 @@ pub use endpoint::{
 };
 pub use fetch::{ProxyFetchResult, ProxyFetcher, sleep_before_retry};
 pub use health::{CircuitState, EndpointHealthView, ProxyHealthRegistry};
+pub use http_client::{HttpClientIdentity, client as shared_client};
 pub use model::{
     CreateBindingRequest, CreateProxyRepositoryRequest, DiscoverProxyUpstreamRequest,
     ProxyDiscoveryConfidence, ProxyDiscoverySource, ProxyEndpointKind, ProxyEndpointTestView,

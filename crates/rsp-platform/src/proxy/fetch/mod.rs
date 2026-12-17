@@ -12,9 +12,8 @@ pub use response::sleep_before_retry;
 #[cfg(test)]
 mod tests;
 
-use std::collections::HashMap;
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use chrono::Utc;
 use futures_util::TryStreamExt;
@@ -38,7 +37,6 @@ use super::model::ProxyEndpointKind;
 use super::revalidation::{ProxyRevalidationQueue, RevalidationAdmission};
 use super::runtime;
 use super::support;
-use client::EndpointIdentity;
 use flight::{FlightError, FlightJoin, FlightOutcome, FlightRegistry, flight_key};
 use persist::{modified_millis, save_response_body, sha256_file};
 use response::{
@@ -65,13 +63,6 @@ pub struct ProxyFetcher {
     storage: LocalStorage,
     metadata: ProxyCacheMetadataService,
     flights: Arc<FlightRegistry>,
-    /// 按上游连接参数缓存的 HTTP 客户端。
-    ///
-    /// 每次回源新建客户端会重新握手 TLS，实测到 index.crates.io 单次约 0.35–0.42 秒；
-    /// 复用客户端后同连接池内的后续请求不再付这份握手成本。键是影响连接行为的那部分
-    /// 端点字段（见 EndpointIdentity），URL 与方法不参与，因此同一上游下的不同路径
-    /// 共享一个连接池。实例数被「生效端点组合数」自然限制，不会无界增长。
-    clients: Arc<Mutex<HashMap<EndpointIdentity, reqwest::Client>>>,
     concurrency: Arc<ProxyDownloadConcurrencyLimiter>,
     active_paths: Arc<ActiveCachePaths>,
     revalidation: Arc<ProxyRevalidationQueue>,
@@ -103,7 +94,6 @@ impl ProxyFetcher {
             storage,
             metadata,
             flights: Arc::new(FlightRegistry::default()),
-            clients: Arc::new(Mutex::new(HashMap::new())),
             concurrency,
             active_paths: runtime::active_paths(),
             revalidation,

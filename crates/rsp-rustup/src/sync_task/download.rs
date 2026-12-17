@@ -149,7 +149,7 @@ impl RustupSyncTaskService {
             .ok_or_else(|| AppError::new(ErrorCode::CargoRepositoryZipMissingEntry))?;
         let upstream_path = crate::path::dist_upstream_path(root, request_path);
         let url = build_upstream_uri(root, &upstream_path)?;
-        let client = build_client(endpoint)?;
+        let client = rsp_platform::proxy::http_client::client(endpoint)?;
         let existing = tokio::fs::metadata(temp_path)
             .await
             .map(|meta| meta.len())

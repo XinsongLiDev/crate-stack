@@ -49,7 +49,7 @@ RSP Manager 是什么、边界在哪里、由哪些运行时组件构成，以�
 
 例外是代理运行期的几份进程级单例：`crates/rsp-platform/src/proxy/runtime.rs` 的
 `limiter`（Cargo / rustup 下载限流器）、`active_paths`（正在写入的缓存路径集合）、
-`revalidation_queue`（SWR 重验证队列）、`presets` / `install_presets`（上游预设注册表）。
+`revalidation_queue`（SWR 重验证队列）、`presets` / `install_presets`（上游预设注册表），以及 `crates/rsp-platform/src/proxy/http_client.rs` 的共享 `reqwest::Client` 池（按端点超时 / 重定向 / TLS / UA / HTTP 代理等连接选项分组，不含上游根 URL，Cargo 与 rustup 同步、代理请求共用同一连接池与 TLS 会话）。
 它们由 `OnceLock` 首次调用时初始化，多实例部署时**每个实例各持一份配额与集合，互不共享**：
 下载并发上限是单实例上限而非集群上限，缓存清理避让也只能看到本实例登记的活跃路径
 （因此同一存储根只应有一个清理方）。需要跨实例一致的限流必须放到数据库或外部协调组件。

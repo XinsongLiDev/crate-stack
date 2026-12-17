@@ -4,7 +4,7 @@
 //! 供前端在建任务前提示「哪些代理当前不可用」。
 
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use chrono::{DateTime, FixedOffset, Utc};
 use futures_util::TryStreamExt;
@@ -427,39 +427,13 @@ impl MetadataFetchFailure {
 fn metadata_client(
     endpoint: &EffectiveProxyEndpoint,
 ) -> Result<reqwest::Client, MetadataFetchFailure> {
-    let mut builder = reqwest::Client::builder()
-        .connect_timeout(Duration::from_millis(endpoint.connect_timeout() as u64))
-        .read_timeout(Duration::from_millis(
-            endpoint.download_idle_timeout() as u64
-        ))
-        .timeout(Duration::from_millis(endpoint.response_timeout() as u64))
-        .redirect(reqwest::redirect::Policy::limited(
-            endpoint.max_redirects() as usize
-        ))
-        .danger_accept_invalid_certs(!endpoint.tls_verify.unwrap_or(true));
-    let agent = endpoint
-        .user_agent
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .unwrap_or(rsp_platform::proxy::support::DEFAULT_USER_AGENT);
-    builder = builder.user_agent(agent);
-    if let Some(proxy) = endpoint
-        .http_proxy_url
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-    {
-        let proxy = reqwest::Proxy::all(proxy).map_err(|error| {
-            MetadataFetchFailure::new(ErrorCode::CargoExportFileNameInvalid, "HTTP 代理地址不合法")
-                .with_source(error)
-        })?;
-        builder = builder.proxy(proxy);
-    }
-    builder.build().map_err(|error| {
-        MetadataFetchFailure::new(ErrorCode::InternalError, "构建 HTTP 客户端失败")
-            .with_source(error)
-    })
+    // 连接参数与普通回源一致，另按端点 response_timeout 约束单次探测总时长；
+    // 进程级客户端池按「连接参数 + 总超时」区分，避免污染普通下载客户端。
+    rsp_platform::proxy::http_client::client_with_total_timeout(
+        endpoint,
+        Some(endpoint.response_timeout()),
+    )
+    .map_err(MetadataFetchFailure::from_error)
 }
 
 #[cfg(test)]
