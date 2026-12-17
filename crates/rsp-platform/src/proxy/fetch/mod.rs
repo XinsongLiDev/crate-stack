@@ -237,9 +237,9 @@ impl ProxyFetcher {
             let key = endpoint_key(endpoint);
             let attempts = endpoint.retry_attempts();
             for attempt in 1..=attempts {
-                if !self.health.admit(&key) {
+                let Some(_admission) = self.health.admit(&key) else {
                     break;
-                }
+                };
                 attempted = true;
                 let _permit = self.concurrency.acquire(endpoint).await?;
                 let started = std::time::Instant::now();
@@ -445,9 +445,9 @@ impl ProxyFetcher {
             support::ensure_capability_allowed(&self.config, kind)?;
             let attempts = endpoint.retry_attempts();
             for attempt in 1..=attempts {
-                if !self.health.admit(&key) {
+                let Some(_admission) = self.health.admit(&key) else {
                     break;
-                }
+                };
                 attempted = true;
                 let _permit = self.concurrency.acquire(endpoint).await?;
                 let started = std::time::Instant::now();

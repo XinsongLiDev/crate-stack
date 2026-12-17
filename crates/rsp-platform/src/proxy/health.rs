@@ -56,6 +56,9 @@ struct EndpointHealth {
     open_until: Option<Instant>,
     current_cooldown_ms: u64,
     probe_in_flight: bool,
+    /// 当前探测的序号：仅持有同一序号的 AdmissionGuard 可以在 Drop 时释放探测位，
+    /// 避免旧请求的守卫清理掉后续请求新获得的探测位。
+    probe_sequence: u64,
     last_probe_at: Option<Instant>,
 }
 
@@ -71,6 +74,7 @@ impl EndpointHealth {
             open_until: None,
             current_cooldown_ms: 0,
             probe_in_flight: false,
+            probe_sequence: 0,
             last_probe_at: None,
         }
     }
@@ -81,6 +85,22 @@ impl EndpointHealth {
 pub struct ProxyHealthRegistry {
     config: ProxyHealthConfig,
     entries: Mutex<HashMap<String, EndpointHealth>>,
+}
+
+/// 一次 `admit` 的凭证：请求结束（包括提前返回、取消或 panic 展开）时自动释放探测位。
+#[derive(Debug)]
+pub struct AdmissionGuard<'a> {
+    registry: &'a ProxyHealthRegistry,
+    key: String,
+    probe_sequence: Option<u64>,
+}
+
+impl Drop for AdmissionGuard<'_> {
+    fn drop(&mut self) {
+        if let Some(sequence) = self.probe_sequence {
+            self.registry.release_probe(&self.key, sequence);
+        }
+    }
 }
 
 impl ProxyHealthRegistry {
@@ -159,12 +179,19 @@ impl ProxyHealthRegistry {
 
     /// 判断该端点本次是否允许发起真实请求。
     ///
-    /// - Closed：允许；
+    /// 返回的 `AdmissionGuard` 必须活到本次请求结束；探测请求的守卫在 Drop 时释放探测位。
+    /// 调用方不要只保留布尔值，否则探测位会在获取后立即释放。
+    ///
+    /// - Closed：允许，返回非探测守卫；
     /// - Open：冷却未到期跳过，到期后转 HalfOpen 并放行一次探测；
     /// - HalfOpen：探测进行中或距离上次探测不足 `probe_interval_ms` 时跳过。
-    pub fn admit(&self, key: &str) -> bool {
+    pub fn admit(&self, key: &str) -> Option<AdmissionGuard<'_>> {
         if !self.config.enabled {
-            return true;
+            return Some(AdmissionGuard {
+                registry: self,
+                key: key.to_owned(),
+                probe_sequence: None,
+            });
         }
         let now = Instant::now();
         let mut entries = self
@@ -174,32 +201,50 @@ impl ProxyHealthRegistry {
         let health = entries
             .entry(key.to_owned())
             .or_insert_with(EndpointHealth::closed);
-        match health.state {
-            CircuitState::Closed => true,
+        let probe_sequence = match health.state {
+            CircuitState::Closed => None,
             CircuitState::Open => {
                 let ready = health.open_until.is_none_or(|until| now >= until);
                 if !ready {
-                    return false;
+                    return None;
                 }
                 health.state = CircuitState::HalfOpen;
-                health.probe_in_flight = true;
-                health.last_probe_at = Some(now);
-                true
+                Some(next_probe_sequence(health))
             }
             CircuitState::HalfOpen => {
                 if health.probe_in_flight {
-                    return false;
+                    return None;
                 }
                 let interval_ok = health.last_probe_at.is_none_or(|at| {
                     now.duration_since(at) >= Duration::from_millis(self.config.probe_interval_ms)
                 });
                 if !interval_ok {
-                    return false;
+                    return None;
                 }
-                health.probe_in_flight = true;
-                health.last_probe_at = Some(now);
-                true
+                Some(next_probe_sequence(health))
             }
+        };
+        if probe_sequence.is_some() {
+            health.last_probe_at = Some(now);
+        }
+        Some(AdmissionGuard {
+            registry: self,
+            key: key.to_owned(),
+            probe_sequence,
+        })
+    }
+
+    /// 仅当探测位仍属于该序号时释放，防止旧守卫清理新探测。
+    fn release_probe(&self, key: &str, sequence: u64) {
+        let mut entries = self
+            .entries
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(health) = entries.get_mut(key)
+            && health.probe_in_flight
+            && health.probe_sequence == sequence
+        {
+            health.probe_in_flight = false;
         }
     }
 
@@ -208,6 +253,7 @@ impl ProxyHealthRegistry {
     /// 上游返回 404（`ArtifactFileNotFound`）说明端点本身可达，只是该路径不存在；
     /// 「代理上游未配置」属于配置缺失。把它们计入熔断会让一次正常的「文件不存在」
     /// 或可选 sidecar 缺失拖垮整个端点，因此只有真正的上游错误才累计连续失败。
+    /// 调用方应持有 `admit` 返回的 `AdmissionGuard`，被跳过的错误由守卫 Drop 释放探测位。
     pub fn record_failure_for_error(&self, key: &str, code: rsp_common::ErrorCode) {
         if matches!(
             code,
@@ -323,6 +369,12 @@ impl ProxyHealthRegistry {
     }
 }
 
+fn next_probe_sequence(health: &mut EndpointHealth) -> u64 {
+    health.probe_sequence = health.probe_sequence.wrapping_add(1);
+    health.probe_in_flight = true;
+    health.probe_sequence
+}
+
 fn score_of(health: Option<&EndpointHealth>, now: Instant) -> (bool, f64) {
     let Some(health) = health else {
         return (false, 0.0);
@@ -373,7 +425,7 @@ mod tests {
         assert_eq!(registry.state(key), CircuitState::Closed);
         registry.record_failure(key, 50203);
         assert_eq!(registry.state(key), CircuitState::Open);
-        assert!(!registry.admit(key), "冷却期内必须跳过");
+        assert!(registry.admit(key).is_none(), "冷却期内必须跳过");
         assert_eq!(
             registry.view(key).map(|view| view.consecutive_failures),
             Some(2)
@@ -397,15 +449,20 @@ mod tests {
         let registry = ProxyHealthRegistry::from_config(&ProxyHealthConfig {
             failure_threshold: 1,
             cooldown_ms: 1,
-            probe_interval_ms: 1,
+            probe_interval_ms: 0,
             ..Default::default()
         });
         let key = "id:1";
         registry.record_failure(key, 50203);
         assert_eq!(registry.state(key), CircuitState::Open);
         std::thread::sleep(Duration::from_millis(5));
-        assert!(registry.admit(key), "冷却到期后允许一次探测");
-        assert!(!registry.admit(key), "探测进行中不得并发放行");
+        let probe = registry.admit(key).expect("冷却到期后允许一次探测");
+        assert!(registry.admit(key).is_none(), "探测进行中不得并发放行");
+        drop(probe);
+        assert!(
+            registry.admit(key).is_some(),
+            "守卫 Drop 后释放探测位，允许下一次探测"
+        );
     }
 
     #[test]
@@ -419,10 +476,11 @@ mod tests {
         let key = "id:1";
         registry.record_failure(key, 50203);
         std::thread::sleep(Duration::from_millis(5));
-        assert!(registry.admit(key));
+        let probe = registry.admit(key).expect("冷却到期后允许探测");
         registry.record_failure(key, 50203);
         assert_eq!(registry.state(key), CircuitState::Open);
-        assert!(!registry.admit(key), "探测失败后重新进入冷却");
+        assert!(registry.admit(key).is_none(), "探测失败后重新进入冷却");
+        drop(probe);
     }
 
     #[test]
@@ -485,6 +543,58 @@ mod tests {
         let mut endpoints = vec![first, second];
         registry.sort_endpoints(&mut endpoints);
         assert_eq!(endpoint_key(&endpoints[0]), "id:1");
-        assert!(registry.admit("id:1"));
+        assert!(registry.admit("id:1").is_some());
+    }
+
+    #[test]
+    fn not_found_error_releases_half_open_probe_position() {
+        let registry = ProxyHealthRegistry::from_config(&ProxyHealthConfig {
+            failure_threshold: 1,
+            cooldown_ms: 1,
+            probe_interval_ms: 0,
+            ..Default::default()
+        });
+        let key = "id:1";
+        registry.record_failure(key, 50203);
+        std::thread::sleep(Duration::from_millis(5));
+        let probe = registry.admit(key).expect("冷却到期后允许探测");
+        registry.record_failure_for_error(key, rsp_common::ErrorCode::ArtifactFileNotFound);
+        assert_eq!(
+            registry.state(key),
+            CircuitState::HalfOpen,
+            "404 表示端点可达，不重新熔断"
+        );
+        assert!(
+            registry.admit(key).is_none(),
+            "404 结果被忽略时探测位仍由当前守卫占用"
+        );
+        drop(probe);
+        assert!(
+            registry.admit(key).is_some(),
+            "404 完成后守卫 Drop 必须释放探测位"
+        );
+    }
+
+    #[test]
+    fn stale_probe_guard_does_not_release_new_probe() {
+        let registry = ProxyHealthRegistry::from_config(&ProxyHealthConfig {
+            failure_threshold: 1,
+            cooldown_ms: 1,
+            probe_interval_ms: 0,
+            ..Default::default()
+        });
+        let key = "id:1";
+        registry.record_failure(key, 50203);
+        std::thread::sleep(Duration::from_millis(5));
+        let stale_probe = registry.admit(key).expect("第一次探测");
+        registry.record_failure(key, 50203);
+        std::thread::sleep(Duration::from_millis(5));
+        let new_probe = registry.admit(key).expect("冷却到期后的第二次探测");
+        drop(stale_probe);
+        assert!(
+            registry.admit(key).is_none(),
+            "旧守卫不得清理新请求已占用的探测位"
+        );
+        drop(new_probe);
     }
 }

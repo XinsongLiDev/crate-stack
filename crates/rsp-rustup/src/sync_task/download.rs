@@ -67,9 +67,9 @@ impl RustupSyncTaskService {
             let key = endpoint_key(endpoint);
             let attempts = endpoint.retry_attempts();
             for attempt in 1..=attempts {
-                if !self.health.admit(&key) {
+                let Some(_admission) = self.health.admit(&key) else {
                     break;
-                }
+                };
                 attempted = true;
                 // 每轮都重新读取文件行：上一轮写入的 accept_ranges / etag / last_modified
                 // 是断点续传的前提，沿用内存里的旧快照会让重试永远从头下载。
