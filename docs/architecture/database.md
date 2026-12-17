@@ -137,6 +137,10 @@ WAL 的 checkpoint 抖动。该规整在配置加载阶段完成后由 `rsp_infr
 - 写事务内禁止调用任何会经其它连接写库的辅助服务（如 `Sha256MtimeCache::sha256(write_cache=true)`、Webhook 投递）：
   SQLite 单写者下，外层 `BEGIN IMMEDIATE` 持有写锁时，内层连接会等到 `busy_timeout` 后退回 `database is locked`
   （SQLite 5/517），属于同进程自锁。需要读盘算摘要的复用判定在事务外预计算（如 rustup 导入的 `precompute_reusable_digests`）。
+- 写事务内同样禁止大文件完整性校验、逐文件读盘算 SHA-256 或生成大 manifest 等耗时 I/O：SQLite 的唯一写锁会被长时间占用，
+  其它连接在 `busy_timeout` 后报 `database is locked`（例如 rustup channel 提升曾因在写事务内校验 28GB 包文件耗时约 10 秒，
+  导致并发下载进度写入被拒并永久标记失败）。这类校验必须在事务外完成，事务内只做短查询、指纹复核与指针写入
+  （`crates/rsp-rustup/src/channel_service.rs` 的 `prepare_snapshot_ready` / `inspect_snapshot_ready`）。
 - `Sha256MtimeCache` 采用单条 upsert 写缓存，读/写数据库失败时降级为 `warn`（读取按未命中、写入跳过），不影响摘要计算结果；
   Webhook 抢占在 SQLite 下通过 `transaction_write` 等待写锁，PostgreSQL 保持 `FOR UPDATE SKIP LOCKED`。
 - 聚合查询必须显式 `CAST(COALESCE(SUM(...), 0) AS BIGINT)`：PostgreSQL 的 `SUM(bigint)` 返回 `NUMERIC`，
