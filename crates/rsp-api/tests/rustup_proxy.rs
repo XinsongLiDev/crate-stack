@@ -11,18 +11,22 @@ fn server(state: Arc<AppState>) -> TestServer {
     common::server(state)
 }
 
+use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use axum::routing::get;
 use axum::{Router, response::IntoResponse};
 use axum_test::TestServer;
 use rsp_api::AppState;
-use rsp_infra::entity::{proxy_repository, repository, repository_proxy_binding};
-use sea_orm::{ActiveModelTrait, DatabaseConnection, Set};
+use rsp_infra::entity::{
+    artifact, proxy_cache_entry, proxy_repository, repository, repository_proxy_binding,
+};
+use sea_orm::{ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, Set};
 use sha2::Digest;
 
 /// 准备集成测试环境。
-async fn prepare() -> Option<(Arc<AppState>, DatabaseConnection)> {
+async fn prepare() -> Option<(Arc<AppState>, DatabaseConnection, PathBuf)> {
     let env = common::prepare_with(
         common::EnvOptions::new("跳过 rustup 代理集成测试", "rsp_rustup_proxy_it"),
         |config| {
@@ -30,7 +34,7 @@ async fn prepare() -> Option<(Arc<AppState>, DatabaseConnection)> {
         },
     )
     .await?;
-    Some((env.state, env.database))
+    Some((env.state, env.database, env.root))
 }
 
 /// 启动上游桩服务并返回根地址。
@@ -128,7 +132,7 @@ fn manifest_text() -> String {
 
 #[tokio::test]
 async fn dist_manifest_is_rewritten_to_local_dist_server() {
-    let Some((state, database)) = prepare().await else {
+    let Some((state, database, _root)) = prepare().await else {
         return;
     };
     let body = manifest_text();
@@ -201,7 +205,7 @@ fn manifest_text_without_size(hash: &str) -> String {
 
 #[tokio::test]
 async fn dist_file_without_manifest_size_is_downloaded() {
-    let Some((state, database)) = prepare().await else {
+    let Some((state, database, _root)) = prepare().await else {
         return;
     };
     let payload = b"rsp-rustup-dist-payload".to_vec();
@@ -237,7 +241,7 @@ async fn dist_file_without_manifest_size_is_downloaded() {
 
 #[tokio::test]
 async fn dist_checksum_is_materialized_next_to_manifest() {
-    let Some((state, database)) = prepare().await else {
+    let Some((state, database, _root)) = prepare().await else {
         return;
     };
     let body = manifest_text();
@@ -262,7 +266,7 @@ async fn dist_checksum_is_materialized_next_to_manifest() {
 
 #[tokio::test]
 async fn update_file_is_cached_and_registered() {
-    let Some((state, database)) = prepare().await else {
+    let Some((state, database, _root)) = prepare().await else {
         return;
     };
     let root = upstream(|path| {
@@ -291,7 +295,7 @@ async fn update_file_is_cached_and_registered() {
 
 #[tokio::test]
 async fn dist_without_endpoint_reports_upstream_missing() {
-    let Some((state, _database)) = prepare().await else {
+    let Some((state, _database, _root)) = prepare().await else {
         return;
     };
     let response = server(state)
@@ -304,7 +308,7 @@ async fn dist_without_endpoint_reports_upstream_missing() {
 
 #[tokio::test]
 async fn invalid_proxy_path_is_rejected() {
-    let Some((state, _database)) = prepare().await else {
+    let Some((state, _database, _root)) = prepare().await else {
         return;
     };
     let response = server(state)
@@ -316,7 +320,7 @@ async fn invalid_proxy_path_is_rejected() {
 /// 冷启动时本地没有任何 manifest，代理必须回源读官方 `.sha256` 侧车完成摘要校验。
 #[tokio::test]
 async fn cold_start_dist_file_uses_upstream_checksum_sidecar() {
-    let Some((state, database)) = prepare().await else {
+    let Some((state, database, _root)) = prepare().await else {
         return;
     };
     let payload = b"rsp-rustup-cold-start-payload".to_vec();
@@ -341,12 +345,28 @@ async fn cold_start_dist_file_uses_upstream_checksum_sidecar() {
         .await;
     response.assert_status_ok();
     assert_eq!(response.as_bytes().as_ref(), payload.as_slice());
+
+    // 完全冷启动（没有 manifest / 快照行）也应把文件落到规范缓存路径，并登记到代理缓存与制品表，保证本地可见。
+    let storage_path =
+        "rustup/dist-cache/dist/2024-06-13/rustc-1.79.0-x86_64-unknown-linux-gnu.tar.xz";
+    let cache_entry = proxy_cache_entry::Entity::find()
+        .filter(proxy_cache_entry::Column::StoragePath.eq(storage_path))
+        .one(&database)
+        .await
+        .expect("查询代理缓存失败");
+    assert!(cache_entry.is_some(), "冷启动下载后应有代理缓存条目");
+    let artifact_row = artifact::Entity::find()
+        .filter(artifact::Column::StoragePath.eq(storage_path))
+        .one(&database)
+        .await
+        .expect("查询制品失败");
+    assert!(artifact_row.is_some(), "冷启动下载后应有可检索的制品记录");
 }
 
 /// 上游侧车摘要与实际内容不符时必须拒绝落盘。
 #[tokio::test]
 async fn cold_start_dist_file_rejects_sidecar_mismatch() {
-    let Some((state, database)) = prepare().await else {
+    let Some((state, database, _root)) = prepare().await else {
         return;
     };
     let payload = b"rsp-rustup-cold-start-payload".to_vec();
@@ -372,4 +392,84 @@ async fn cold_start_dist_file_rejects_sidecar_mismatch() {
         .await;
     response.assert_status(axum::http::StatusCode::BAD_GATEWAY);
     assert_eq!(response.json::<serde_json::Value>()["code"], "50201");
+}
+
+/// 本地已有目标文件且没有任何 manifest 时，不得再为空索引回源 .sha256 侧车。
+///
+/// 修复前 dist() 在查本地缓存前总会先探测侧车；冷启动或离线时这次探测要等满
+/// connectTimeout，还会被上游 5xx 拖慢纯本地命中。
+#[tokio::test]
+async fn cached_dist_file_without_manifest_skips_checksum_sidecar() {
+    let Some((state, database, root)) = prepare().await else {
+        return;
+    };
+    let payload = b"rsp-rustup-cached-cold-start-payload".to_vec();
+    let sidecar_requests = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&sidecar_requests);
+    let root_url = upstream(move |path| {
+        if path.ends_with(".sha256") {
+            counter.fetch_add(1, Ordering::SeqCst);
+            (500, Vec::new())
+        } else {
+            (404, Vec::new())
+        }
+    })
+    .await;
+    seed_rustup_proxy(&database, "rustup-official", Some(&root_url), None).await;
+
+    let relative = "rustup/dist-cache/dist/2024-06-13/rustc-1.79.0-x86_64-unknown-linux-gnu.tar.xz";
+    let absolute = root.join(relative);
+    std::fs::create_dir_all(absolute.parent().expect("缓存文件缺少父目录"))
+        .expect("创建缓存目录失败");
+    std::fs::write(&absolute, &payload).expect("写入本地缓存失败");
+
+    let response = server(state)
+        .get("/api/rustup/dist/2024-06-13/rustc-1.79.0-x86_64-unknown-linux-gnu.tar.xz")
+        .await;
+    response.assert_status_ok();
+    assert_eq!(response.as_bytes().as_ref(), payload.as_slice());
+    assert_eq!(sidecar_requests.load(Ordering::SeqCst), 0);
+}
+
+/// 目标文件未缓存但本地已有 .sha256 侧车时，优先使用本地侧车而不是回源。
+#[tokio::test]
+async fn cold_start_dist_file_prefers_local_checksum_sidecar() {
+    let Some((state, database, root)) = prepare().await else {
+        return;
+    };
+    let payload = b"rsp-rustup-local-sidecar-payload".to_vec();
+    let expected_hash = hex::encode(sha2::Sha256::digest(&payload));
+    let sidecar_requests = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&sidecar_requests);
+    let upstream_payload = payload.clone();
+    let root_url = upstream(move |path| {
+        if path.ends_with(".sha256") {
+            counter.fetch_add(1, Ordering::SeqCst);
+            (500, Vec::new())
+        } else if path == "dist/2024-06-13/rustc-1.79.0-x86_64-unknown-linux-gnu.tar.xz" {
+            (200, upstream_payload.clone())
+        } else {
+            (404, Vec::new())
+        }
+    })
+    .await;
+    seed_rustup_proxy(&database, "rustup-official", Some(&root_url), None).await;
+
+    let sidecar_relative =
+        "rustup/dist-cache/dist/2024-06-13/rustc-1.79.0-x86_64-unknown-linux-gnu.tar.xz.sha256";
+    let sidecar_absolute = root.join(sidecar_relative);
+    std::fs::create_dir_all(sidecar_absolute.parent().expect("侧车缺少父目录"))
+        .expect("创建侧车目录失败");
+    std::fs::write(
+        &sidecar_absolute,
+        format!("{expected_hash}  rustc-1.79.0-x86_64-unknown-linux-gnu.tar.xz"),
+    )
+    .expect("写入本地侧车失败");
+
+    let response = server(state)
+        .get("/api/rustup/dist/2024-06-13/rustc-1.79.0-x86_64-unknown-linux-gnu.tar.xz")
+        .await;
+    response.assert_status_ok();
+    assert_eq!(response.as_bytes().as_ref(), payload.as_slice());
+    assert_eq!(sidecar_requests.load(Ordering::SeqCst), 0);
 }

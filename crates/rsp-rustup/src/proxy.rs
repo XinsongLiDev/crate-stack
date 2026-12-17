@@ -111,12 +111,26 @@ impl RustupProxyService {
         let endpoints = self.endpoints(ProxyEndpointKind::RustupDist).await?;
         let mut expected = resolver.resolve_async(normalized.clone()).await?;
         if expected.as_ref().is_none_or(|value| value.sha256.is_none()) {
-            // 冷启动时本地还没有任何 manifest，完整性索引为空。官方 dist 目录为每个
-            // 文件同时提供 `{file}.sha256` 侧车，直接读它即可在首次下载时就校验摘要，
-            // 不必等某个 manifest 先被缓存下来。
-            if let Some(sidecar) = self.sidecar_expectation(&endpoints, &normalized).await {
-                resolver.remember(&normalized, sidecar.clone());
-                expected = Some(sidecar);
+            // 目标文件已在本地缓存时让 fetch_object 的不可变缓存分支直接复用磁盘内容：
+            // 该分支不会用摘要重新校验本地文件，跳过侧车回源才不会在冷启动/离线时
+            // 为一次纯本地命中多等一轮 connectTimeout。
+            if self.local_cache_file_exists(&cache_path).await {
+                tracing::debug!(
+                    path = %normalized,
+                    "rustup dist 文件已缓存且索引无摘要，跳过上游 .sha256 侧车"
+                );
+            } else {
+                // 冷启动时本地还没有任何 manifest，完整性索引为空。官方 dist 目录为每个
+                // 文件同时提供 `{file}.sha256` 侧车，直接读它即可在首次下载时就校验摘要，
+                // 不必等某个 manifest 先被缓存下来；先查本地已缓存的侧车，再回源。
+                let sidecar = match self.local_sidecar_expectation(&cache_path).await {
+                    Some(sidecar) => Some(sidecar),
+                    None => self.sidecar_expectation(&endpoints, &normalized).await,
+                };
+                if let Some(sidecar) = sidecar {
+                    resolver.remember(&normalized, sidecar.clone());
+                    expected = Some(sidecar);
+                }
             }
         }
         let mut request = ProxyCacheRequest::new(
@@ -331,6 +345,27 @@ impl RustupProxyService {
             .await
             .map_err(map_db_error)?;
         Ok(row)
+    }
+
+    /// 目标缓存文件是否已完整落盘（仅判断存在性，不读取内容）。
+    async fn local_cache_file_exists(&self, cache_path: &str) -> bool {
+        let relative = Path::new(crate::path::DIST_CACHE_ROOT).join(cache_path);
+        let Ok(absolute) = self.storage.resolve(&relative) else {
+            return false;
+        };
+        matches!(tokio::fs::metadata(&absolute).await, Ok(metadata) if metadata.is_file())
+    }
+
+    /// 读取本地已缓存的 `{file}.sha256` 侧车（同步任务与先前代理请求都会落盘）。
+    async fn local_sidecar_expectation(&self, cache_path: &str) -> Option<RustupExpectedFile> {
+        let sidecar = dist_cache_path(&format!("{cache_path}.sha256"));
+        let relative = Path::new(crate::path::DIST_CACHE_ROOT).join(sidecar);
+        let absolute = self.storage.resolve(&relative).ok()?;
+        let text = tokio::fs::read_to_string(&absolute).await.ok()?;
+        crate::digest::parse_checksum_text(&text).map(|sha256| RustupExpectedFile {
+            size_bytes: 0,
+            sha256: Some(sha256),
+        })
     }
 
     /// 回源读取官方 `{file}.sha256` 侧车，得到该文件应有的摘要。
