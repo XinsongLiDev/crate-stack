@@ -255,6 +255,7 @@ impl RustupSnapshotOnlineSyncService {
         }
     }
 
+    // 请求与清单字段来自上游抓取结果，拆结构体会让调用点重复搬运同一组值。
     #[allow(clippy::too_many_arguments)]
     async fn persist_snapshot_metadata(
         &self,
@@ -292,6 +293,7 @@ impl RustupSnapshotOnlineSyncService {
     }
 }
 
+// 事务内持久化需要请求、版本与清单全部字段，保持与 persist_snapshot_metadata 对称。
 #[allow(clippy::too_many_arguments)]
 async fn persist_in_transaction(
     txn: &DatabaseTransaction,

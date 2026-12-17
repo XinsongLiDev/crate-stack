@@ -2,6 +2,7 @@
 
 use super::*;
 
+// 导出计划由入口一次性传入过滤开关与仓库上下文，参数与配置字段一一对应，拆结构体收益低。
 #[allow(clippy::too_many_arguments)]
 pub(super) fn build_plan_files(
     storage: LocalStorage,
@@ -512,6 +513,7 @@ pub(super) fn list_cache_candidates(
 ///
 /// 摘要优先取自预取表（命中 mtime + size 记录时无需重读磁盘），
 /// 未命中才现算，因此每个文件最多读一遍。
+// 参数分别来自导出计划上下文与缓存预取记录，合并成结构体会在两个调用点各加一层包装。
 #[allow(clippy::too_many_arguments)]
 pub(super) fn collect_cache_files(
     storage: &LocalStorage,

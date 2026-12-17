@@ -95,6 +95,7 @@ pub(super) fn normalize_optional(value: Option<&str>) -> Option<String> {
 }
 
 /// 由请求参数生成确定性会话 ID。
+// 会话 ID 由创建请求的全部关键字段直接决定，签名与请求参数保持一一对应。
 #[allow(clippy::too_many_arguments)]
 pub(super) fn build_upload_id(
     upload_type: i32,

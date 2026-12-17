@@ -336,6 +336,7 @@ async fn preload_matrix<C: ConnectionTrait>(
     Ok(map)
 }
 
+// 参数与包文件表字段、复用摘要集合和事务上下文一一对应，拆结构体反而遮挡事务边界。
 #[allow(clippy::too_many_arguments)]
 async fn upsert_bundle_package_file<C: ConnectionTrait>(
     txn: &C,
