@@ -90,11 +90,14 @@ Web 管理端的构建产物在编译期内嵌进同一个二进制（见 [packa
 | 端点 | 回答什么问题 | 鉴权 |
 | --- | --- | --- |
 | `GET /api/health` | 进程活着吗（存活探针） | 匿名 |
+| `GET /api/health/ready` | 数据库与存储现在可用吗（就绪探针） | 匿名 |
 | `GET /api/system/metrics` | 现在忙不忙、错得多不多、机器还有多少余量 | 需 `[admin.auth]` 凭据 |
 | `GET /api/system/memory` | 进程自身内存是否异常增长（RSS、峰值、检索缓存条目数） | 需 `[admin.auth]` 凭据 |
 | `GET /api/dashboard` | 仓库里有多少制品、占了多少字节（业务统计，不是磁盘用量；存储字节按 `[storage].usage_cache_ttl_ms` 缓存） | 需 `[admin.auth]` 凭据 |
 
-`/api/health` 只做轻量 ping，数据库不可用时返回 `503` 且响应体仍是统一错误模型；不得在该端点做重查询。
+`/api/health` 只回答进程存活，不访问数据库与存储，成功返回 `200` 且 `data.status = "ok"`，任何依赖故障都不影响它。
+
+`/api/health/ready` 回答服务就绪：执行数据库 `SELECT 1`（超时 2 秒）并验证存储根目录可写；全部通过返回 `200` 且 `data.status = "ready"`、`data.checks = { database: "ok", storage: "ok" }`，任一失败返回 `503` 错误码 `50302`（`ServiceNotReady`）且响应体仍是统一错误模型。就绪探针不得替代存活探针；不要在这两个端点做重查询。
 
 字段级定义见 [../protocols/api.md](../protocols/api.md) 的 SystemEnvironmentController 一节，
 下面只讲口径与运维用法。

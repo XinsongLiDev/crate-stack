@@ -269,3 +269,71 @@ async fn timeout_layer_skips_excluded_prefix() {
     response.assert_status_ok();
     assert_eq!(response.text(), "late");
 }
+
+/// 就绪检查测试的独立数据库序号。
+static READINESS_DB_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+async fn readiness_database() -> Option<(sea_orm::DatabaseConnection, u64)> {
+    let seq = READINESS_DB_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    match rsp_infra::testing::connect_test_database("rsp_health_ready_it", seq, 2).await {
+        Ok(database) => Some((database, seq)),
+        Err(error) => {
+            let _ = rsp_infra::testing::skip::<()>(format!(
+                "跳过就绪检查测试：无法连接测试数据库（{error}）"
+            ));
+            None
+        }
+    }
+}
+
+fn readiness_server(state: Arc<AppState>) -> TestServer {
+    TestServer::new(rsp_api::build_router(state)).expect("测试服务器应可创建")
+}
+
+#[tokio::test]
+async fn readiness_reports_ready_with_database_and_writable_storage() {
+    let Some((database, seq)) = readiness_database().await else {
+        return;
+    };
+    let root = std::env::temp_dir().join(format!("rsp-health-ready-{}-{seq}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).expect("创建存储根目录失败");
+    let mut config = Config::default();
+    config.storage.root = root.clone();
+    let state = AppState::with_database(config, database);
+    let response = readiness_server(state).get("/api/health/ready").await;
+    response.assert_status_ok();
+    let body: serde_json::Value = response.json();
+    assert_eq!(body["code"], "OK");
+    assert_eq!(body["data"]["status"], "ready");
+    assert_eq!(body["data"]["checks"]["database"], "ok");
+    assert_eq!(body["data"]["checks"]["storage"], "ok");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[tokio::test]
+async fn readiness_returns_503_without_database() {
+    let response = server().get("/api/health/ready").await;
+    response.assert_status(axum::http::StatusCode::SERVICE_UNAVAILABLE);
+    let body: serde_json::Value = response.json();
+    assert_eq!(body["code"], "50302");
+    assert!(body.get("data").is_none());
+}
+
+#[tokio::test]
+async fn readiness_returns_503_when_storage_root_is_unavailable() {
+    let Some((database, seq)) = readiness_database().await else {
+        return;
+    };
+    let missing =
+        std::env::temp_dir().join(format!("rsp-health-missing-{}-{seq}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&missing);
+    let mut config = Config::default();
+    config.storage.root = missing;
+    let state = AppState::with_database(config, database);
+    let response = readiness_server(state).get("/api/health/ready").await;
+    response.assert_status(axum::http::StatusCode::SERVICE_UNAVAILABLE);
+    let body: serde_json::Value = response.json();
+    assert_eq!(body["code"], "50302");
+    assert!(body.get("data").is_none());
+}

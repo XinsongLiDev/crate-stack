@@ -1,6 +1,8 @@
 //! 控制台概览与系统环境路由。
 
+use std::io::Write;
 use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use axum::Json;
 use axum::extract::{Path, Query, State};
@@ -11,6 +13,7 @@ use rsp_platform::{
     DashboardService, DashboardView, EnvironmentService, NetworkEnvironmentView,
     StorageUsageService, StorageUsageView,
 };
+use sea_orm::{ConnectionTrait, Statement};
 use utoipa::openapi::path::HttpMethod;
 
 use crate::error::ApiError;
@@ -33,6 +36,22 @@ pub fn routes() -> DocumentedRoutes {
             ("startedAt", date_time()),
         ],
         &["status", "service", "version", "startedAt"],
+    );
+    let readiness_body = obj(
+        &[
+            ("status", string()),
+            ("service", string()),
+            ("version", string()),
+            ("startedAt", date_time()),
+            (
+                "checks",
+                obj(
+                    &[("database", string()), ("storage", string())],
+                    &["database", "storage"],
+                ),
+            ),
+        ],
+        &["status", "service", "version", "startedAt", "checks"],
     );
 
     DocumentedRoutes::new()
@@ -178,6 +197,22 @@ pub fn routes() -> DocumentedRoutes {
                 ),
             ],
         )
+        .documented(
+            "/api/health/ready",
+            get(health_ready),
+            vec![
+                op(
+                    HttpMethod::Get,
+                    "healthReady",
+                    "系统",
+                    "就绪检查",
+                    "检查数据库（SELECT 1，超时 2 秒）与存储根目录可写性；全部通过返回状态 ready，任一失败返回 503 错误码 50302。用于就绪探针，不得替换 /api/health 的存活探针语义。",
+                    vec![],
+                    None,
+                    with_ok(ok(Some(readiness_body))),
+                ),
+            ],
+        )
 }
 
 /// 健康检查响应体。
@@ -203,6 +238,128 @@ async fn health(State(state): State<Arc<AppState>>) -> Json<ApiResult<HealthBody
         started_at: state.started_at(),
     };
     Json(ApiResult::ok(body, current_request_id().into_string()))
+}
+
+/// 就绪检查响应的逐项结果。
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReadinessChecks {
+    /// 数据库短超时探测结果，固定 ok。
+    pub database: &'static str,
+    /// 存储根目录可写性探测结果，固定 ok。
+    pub storage: &'static str,
+}
+
+/// 就绪检查响应体。
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReadinessBody {
+    /// 固定为 ready。
+    pub status: &'static str,
+    /// 服务名。
+    pub service: &'static str,
+    /// 当前版本。
+    pub version: &'static str,
+    /// 启动时间，RFC 3339 UTC。
+    pub started_at: chrono::DateTime<chrono::Utc>,
+    /// 各项依赖检查结果。
+    pub checks: ReadinessChecks,
+}
+
+/// 就绪探针的数据库超时预算。
+const READINESS_DATABASE_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// 构造统一的服务未就绪错误，不把底层细节泄漏到响应。
+fn readiness_error(message: &str) -> ApiError {
+    ApiError::from(rsp_common::AppError::with_message(
+        ErrorCode::ServiceNotReady,
+        message,
+    ))
+}
+
+/// 就绪探针：数据库短超时探测与存储根目录可写性检查。
+async fn health_ready(
+    State(state): State<Arc<AppState>>,
+) -> Result<Json<ApiResult<ReadinessBody>>, ApiError> {
+    let database = state
+        .database()
+        .ok_or_else(|| readiness_error("数据库连接未初始化"))?;
+    let ping = tokio::time::timeout(
+        READINESS_DATABASE_TIMEOUT,
+        database.execute_raw(Statement::from_string(
+            database.get_database_backend(),
+            "SELECT 1",
+        )),
+    )
+    .await;
+    match ping {
+        Ok(Ok(_)) => {}
+        Ok(Err(error)) => {
+            return Err(ApiError::from(
+                rsp_common::AppError::new(ErrorCode::ServiceNotReady).with_source(error),
+            ));
+        }
+        Err(_) => return Err(readiness_error("数据库连接检查超时")),
+    }
+    let root = state.storage().root();
+    let storage_probe = tokio::task::spawn_blocking(move || probe_storage_writable(&root)).await;
+    match storage_probe {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => {
+            return Err(ApiError::from(
+                rsp_common::AppError::new(ErrorCode::ServiceNotReady).with_source(error),
+            ));
+        }
+        Err(error) => {
+            return Err(ApiError::from(
+                rsp_common::AppError::new(ErrorCode::ServiceNotReady)
+                    .with_source(std::io::Error::other(error.to_string())),
+            ));
+        }
+    }
+    let body = ReadinessBody {
+        status: "ready",
+        service: "rsp-server",
+        version: env!("CARGO_PKG_VERSION"),
+        started_at: state.started_at(),
+        checks: ReadinessChecks {
+            database: "ok",
+            storage: "ok",
+        },
+    };
+    Ok(Json(ApiResult::ok(
+        body,
+        current_request_id().into_string(),
+    )))
+}
+
+/// 在存储根目录创建并删除唯一探针文件，确认目录可写。
+fn probe_storage_writable(root: &std::path::Path) -> std::io::Result<()> {
+    if !root.is_dir() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            format!("存储根目录不存在或不是目录：{}", root.display()),
+        ));
+    }
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_nanos())
+        .unwrap_or(0);
+    let probe_path = root.join(format!(
+        ".rsp-readiness-probe-{}-{nanos}",
+        std::process::id()
+    ));
+    let write_result = (|| -> std::io::Result<()> {
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&probe_path)?;
+        file.write_all(b"ready")?;
+        file.flush()
+    })();
+    let remove_result = std::fs::remove_file(&probe_path);
+    write_result?;
+    remove_result
 }
 
 /// 控制台概览。

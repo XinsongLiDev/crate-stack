@@ -31,6 +31,7 @@ use crate::permission::required_permission;
 /// 匿名可访问的路径：cargo 检索、rustup 检索、健康检查与会话状态。
 const ANONYMOUS_PATTERNS: &[&str] = &[
     "/api/health",
+    "/api/health/ready",
     "/api/admin/session",
     "/api/cargo/**",
     "/api/rustup/dist/**",
@@ -232,6 +233,7 @@ mod tests {
         assert!(is_public("/api/rustup/snapshots"));
         assert!(is_public("/api/rustup/snapshots/12/files"));
         assert!(is_public("/api/health"));
+        assert!(is_public("/api/health/ready"));
         assert!(is_public("/api/admin/session"));
         assert_eq!(
             required_level(&Method::POST, "/api/cargo/hosted/api/v1/crates/new"),

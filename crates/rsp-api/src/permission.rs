@@ -198,6 +198,7 @@ mod tests {
             None
         );
         assert_eq!(required_permission(&Method::GET, "/api/health"), None);
+        assert_eq!(required_permission(&Method::GET, "/api/health/ready"), None);
         assert_eq!(
             required_permission(&Method::POST, "/api/admin/session"),
             None

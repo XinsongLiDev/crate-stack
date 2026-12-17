@@ -1,10 +1,10 @@
 //! 稳定错误码目录。
 //!
-//! 对外协议只有 35 个 5 位稳定数值码（前 3 位 = 默认 HTTP 状态，后 2 位 = 同状态内语义序号），
+//! 对外协议只有 36 个 5 位稳定数值码（前 3 位 = 默认 HTTP 状态，后 2 位 = 同状态内语义序号），
 //! 与 `docs/protocols/errors.md` 的表一一对应。每个数值码对应且仅对应一个 `ErrorCode` 变体；
 //! 历史英文大写错误码已按语义合并并删除，新增代码直接使用下表的规范变体。
 //!
-//! 35 个规范变体（变体名 → 数值码，语义取默认消息）：
+//! 36 个规范变体（变体名 → 数值码，语义取默认消息）：
 //! - `CargoOwnerLast` → `40001`：不能删除 crate 的最后一个 owner
 //! - `DefaultProxyBindingDeleteDenied` → `40002`：默认代理绑定由系统自动维护，不允许删除，请改为禁用
 //! - `CargoExportFileNameInvalid` → `40003`：Cargo 导出产物文件名不合法
@@ -40,6 +40,7 @@
 //! - `ProxyTextTooLarge` → `50202`：代理上游文本响应超过大小限制
 //! - `ProxyUpstreamError` → `50203`：代理上游请求失败
 //! - `JobQueueUnavailable` → `50301`：任务队列不可用，请稍后重试
+//! - `ServiceNotReady` → `50302`：服务未就绪
 //!
 //! 发布后数值码与默认 HTTP 状态不可复用；新增错误码应先改 `docs/protocols/errors.md`，
 //! 在本文件的 `canonical` 表中追加变体，并补充本文件测试与文档同步。
@@ -143,6 +144,7 @@ error_codes! {
         50202 => ProxyTextTooLarge (502, "代理上游文本响应超过大小限制"),
         50203 => ProxyUpstreamError (502, "代理上游请求失败"),
         50301 => JobQueueUnavailable (503, "任务队列不可用，请稍后重试"),
+        50302 => ServiceNotReady (503, "服务未就绪"),
     }
 }
 
@@ -191,8 +193,8 @@ mod tests {
     }
 
     #[test]
-    fn catalog_has_35_codes() {
-        assert_eq!(ErrorCode::ALL.len(), 35);
+    fn catalog_has_36_codes() {
+        assert_eq!(ErrorCode::ALL.len(), 36);
     }
 
     #[test]
@@ -208,7 +210,7 @@ mod tests {
         }
         codes.sort_unstable();
         codes.dedup();
-        assert_eq!(codes.len(), 35);
+        assert_eq!(codes.len(), 36);
     }
 
     #[test]

@@ -41,12 +41,13 @@
 | 50202 | BAD GATEWAY | 代理上游文本响应超过大小限制 |
 | 50203 | BAD GATEWAY | 代理上游请求失败 |
 | 50301 | SERVICE UNAVAILABLE | 任务队列不可用，请稍后重试 |
+| 50302 | SERVICE UNAVAILABLE | 服务未就绪 |
 
 ## 约束
 
 - 数值码为 5 位十进制：前 3 位等于默认 HTTP 状态码，后 2 位为同一状态内的语义序号。数值码与默认 HTTP 状态发布后不可复用。
-- 原英文大写错误码已按语义合并为 35 个数值码并删除，`ErrorCode` 枚举只保留 35 个规范变体，一个变体对应一个数值码；Rust 侧不再保留历史别名。
+- 原英文大写错误码已按语义合并为 35 个数值码，并在后续新增就绪检查错误码后共 36 个；`ErrorCode` 枚举只保留 36 个规范变体，一个变体对应一个数值码；Rust 侧不再保留历史别名。
 - 具体错误细节通过 `AppError::with_message` 保留自定义消息；默认消息仅作兜底，客户端应优先展示响应中的 `message`。
-- Rust 侧由 `crates/rsp-common/src/error/code.rs` 的 `error_codes!` 规范变体表生成 `ErrorCode` 枚举、`ALL`、`as_code()`、`status()`、`default_message()` 与 `from_code()`：表内声明 35 个变体的数值码、HTTP 状态与默认消息；`ALL` 顺序与上表行序一致，`from_code(code)` 返回唯一对应变体。
+- Rust 侧由 `crates/rsp-common/src/error/code.rs` 的 `error_codes!` 规范变体表生成 `ErrorCode` 枚举、`ALL`、`as_code()`、`status()`、`default_message()` 与 `from_code()`：表内声明 36 个变体的数值码、HTTP 状态与默认消息；`ALL` 顺序与上表行序一致，`from_code(code)` 返回唯一对应变体。
 - `tests::catalog_matches_documentation` 在编译期 `include_str!` 本文件并逐行核对数值码、HTTP 状态与默认消息，代码与本表不一致会直接测试失败。
 - HTTP 状态默认值由本表决定，与数值码前三位一致。
