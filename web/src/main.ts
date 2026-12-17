@@ -1,7 +1,6 @@
 import { createApp } from 'vue';
 import { createPinia } from 'pinia';
 import ElementPlus from 'element-plus';
-import * as ElementPlusIconsVue from '@element-plus/icons-vue';
 import 'element-plus/dist/index.css';
 import 'element-plus/theme-chalk/dark/css-vars.css';
 import 'nprogress/nprogress.css';
@@ -11,6 +10,7 @@ import './styles/index.css';
 import App from './App.vue';
 import router from './router';
 import { i18n } from './i18n';
+import { globalIcons } from './icons';
 import { applyTheme, readThemeMode } from './utils/theme';
 
 // 挂载前先落主题，避免深色用户看到一帧白屏。
@@ -18,7 +18,7 @@ applyTheme(readThemeMode());
 
 const app = createApp(App);
 
-for (const [key, component] of Object.entries(ElementPlusIconsVue)) {
+for (const [key, component] of Object.entries(globalIcons)) {
   app.component(key, component);
 }
 

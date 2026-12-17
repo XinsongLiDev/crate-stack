@@ -244,7 +244,7 @@ RSP_CONFIG=/etc/rsp/config.toml ./rsp-server
 
 | 作业 | runner | 覆盖目标 | 说明 |
 | --- | --- | --- | --- |
-| `check` | `ubuntu-24.04` + `postgres:17` service | — | 格式化、clippy、PostgreSQL 全量测试，并先跑 `npm run build --prefix web` |
+| `check` | `ubuntu-24.04` + `postgres:17` service | — | 前端 typecheck / 单元测试 / 构建 / 体积预算 / 样式与 i18n 检查，格式化、clippy、PostgreSQL 全量测试 |
 | `sqlite` | `ubuntu-24.04` | — | SQLite 全量测试（`RSP_TEST_BACKEND=sqlite`，每个用例独立临时库文件） |
 | `build-linux` | `ubuntu-24.04` | 4 个 Linux 目标 | 安装 `gcc-aarch64-linux-gnu` 与 `musl-tools`；`cargo build` 前先 `npm ci` + `npm run build` |
 | `build-windows` | `windows-2022` | `x86_64-pc-windows-gnu`、`aarch64-pc-windows-gnullvm` | 使用 runner 自带的 MinGW-w64 与 LLVM；`cargo build` 前先 `npm ci` + `npm run build` |
@@ -252,6 +252,11 @@ RSP_CONFIG=/etc/rsp/config.toml ./rsp-server
 
 校验作业内容：
 
+0. 前端质量门：`npm ci --prefix web`、`npm run typecheck --prefix web`、
+   `npm run test --prefix web`（Vitest 单元测试）、`npm run build --prefix web`、
+   `npm run check:bundle --prefix web`（入口 `< 500 KiB`、任意分包 `< 1000 KiB`、
+   入口静态依赖合计 `< 1600 KiB` 且 gzip `< 500 KiB`）、
+   `npm run check:styles --prefix web`、`node scripts/check-i18n-keys.mjs`。
 1. `cargo fmt --all --check`
 2. `cargo clippy --workspace --all-targets -- -D warnings`
 3. `cargo test --workspace`：`check` 作业跑 PostgreSQL service 容器，`sqlite` 作业跑

@@ -49,6 +49,8 @@ jobs:
       - run: npm run typecheck --prefix web
       # UnoCSS 的 shortcuts 是构建期生成的，配置写错只有 build 才会暴露，必须跑一次。
       - run: npm run build --prefix web
+      - run: npm run check:bundle --prefix web
+      - run: npm run test --prefix web
       - run: npm run check:styles --prefix web
       - run: node scripts/check-i18n-keys.mjs
       - run: cargo fmt --all --check

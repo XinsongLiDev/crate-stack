@@ -10,7 +10,9 @@
     "preview": "vite preview",
     "typecheck": "vue-tsc --noEmit",
     "check:i18n": "node ../scripts/check-i18n-keys.mjs",
-    "check:styles": "node ../scripts/check-web-styles.mjs"
+    "check:styles": "node ../scripts/check-web-styles.mjs",
+    "test": "vitest run",
+    "check:bundle": "node ../scripts/check-web-bundle.mjs"
   },
   "dependencies": {
     "@element-plus/icons-vue": "^2.3.2",
@@ -31,6 +33,7 @@
     "typescript": "^6.0.3",
     "unocss": "^66.14.0",
     "vite": "^8.4.0",
+    "vitest": "^5.1.2",
     "vue-tsc": "^3.3.14"
   }
 }

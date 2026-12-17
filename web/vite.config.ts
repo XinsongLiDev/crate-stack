@@ -48,7 +48,37 @@ export default defineConfig(({ mode }) => {
     },
     build: {
       outDir: 'dist',
-      chunkSizeWarningLimit: 1500
+      // 供 scripts/check-web-bundle.mjs 按入口与分包预算校验产物。
+      manifest: true,
+      chunkSizeWarningLimit: 1500,
+      rolldownOptions: {
+        output: {
+          codeSplitting: {
+            groups: [
+              {
+                name: 'element-plus-icons',
+                test: /node_modules[\\/]@element-plus[\\/]/,
+                priority: 40
+              },
+              {
+                name: 'element-plus',
+                test: /node_modules[\\/]element-plus[\\/]/,
+                priority: 30
+              },
+              {
+                name: 'vue-vendor',
+                test: /node_modules[\\/](?:@vue|vue|vue-router|vue-i18n|pinia|@intlify|@vueuse)[\\/]/,
+                priority: 20
+              },
+              {
+                name: 'vendor',
+                test: /node_modules[\\/]/,
+                priority: 10
+              }
+            ]
+          }
+        }
+      }
     }
   };
 });

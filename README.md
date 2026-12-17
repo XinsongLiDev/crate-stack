@@ -72,6 +72,8 @@ npm run dev     # http://localhost:8090，/dev-api 代理到 http://localhost:80
 ~~~bash
 cd web
 npm run build       # 产物在 web/dist
+npm run test        # Vitest 单元测试
+npm run check:bundle  # 校验入口与分包体积预算
 npx vue-tsc --noEmit
 ~~~
 
