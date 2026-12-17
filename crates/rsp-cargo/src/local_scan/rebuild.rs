@@ -491,7 +491,7 @@ impl LocalScanService {
                 .await?;
             return Ok(());
         }
-        let metadata = manifest::read_metadata(file)?;
+        let metadata = LocalScanService::read_crate_metadata(file).await?;
         let registry = infer_registry_code(relative, DEFAULT_REGISTRY);
         let source = crate::rebuild::infer_artifact_source(relative);
         let crate_name = CargoIndexPath::normalize_crate_name(&metadata.name);
@@ -561,7 +561,7 @@ impl LocalScanService {
         sha256: &str,
         accumulator: &mut LocalScanAccumulator,
     ) -> Result<(), AppError> {
-        let metadata = match manifest::read_metadata(file) {
+        let metadata = match LocalScanService::read_crate_metadata(file).await {
             Ok(value) => value,
             Err(error) => {
                 accumulator.record_failed(

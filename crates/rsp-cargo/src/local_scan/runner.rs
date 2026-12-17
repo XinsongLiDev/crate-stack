@@ -431,6 +431,14 @@ impl LocalScanService {
         }
     }
 
+    /// 在阻塞线程中读取 crate 包内 Cargo.toml 元数据，避免解压与解析占用异步运行时线程。
+    pub(super) async fn read_crate_metadata(file: &Path) -> Result<CrateMetadata, AppError> {
+        let path = file.to_path_buf();
+        tokio::task::spawn_blocking(move || manifest::read_metadata(&path))
+            .await
+            .map_err(join_error)?
+    }
+
     /// 导入单个 crate 文件并返回 registry 编码。
     pub(super) async fn import_crate_file(
         &self,
@@ -440,7 +448,7 @@ impl LocalScanService {
         if !file_name.ends_with(".crate") {
             return Err(AppError::new(ErrorCode::CargoExportFileNameInvalid));
         }
-        let metadata = manifest::read_metadata(file)?;
+        let metadata = Self::read_crate_metadata(file).await?;
         let crate_name = CargoIndexPath::parse_crate_name(&metadata.name)?;
         let semver_key = uniqueness_key(&metadata.version)?;
         let display_name = CargoIndexPath::normalize_crate_display_name(&metadata.name)?;

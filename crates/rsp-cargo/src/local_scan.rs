@@ -779,4 +779,47 @@ mod tests {
         assert!(ensure_under_root(&dir, &dir.join("child")).is_ok());
         assert!(ensure_under_root(&dir, Path::new("/")).is_err());
     }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn crate_metadata_reading_does_not_block_runtime() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let path =
+            std::env::temp_dir().join(format!("rsp-crate-metadata-{}.crate", uuid::Uuid::new_v4()));
+        let manifest = b"[package]\nname = \"demo\"\nversion = \"0.1.0\"\n";
+        let mut builder = tar::Builder::new(flate2::write::GzEncoder::new(
+            Vec::new(),
+            flate2::Compression::default(),
+        ));
+        let mut header = tar::Header::new_gnu();
+        header.set_size(manifest.len() as u64);
+        header.set_mode(0o644);
+        header.set_cksum();
+        builder
+            .append_data(&mut header, "demo-0.1.0/Cargo.toml", &manifest[..])
+            .expect("append manifest");
+        let compressed = builder
+            .into_inner()
+            .expect("finish tar")
+            .finish()
+            .expect("finish gzip");
+        std::fs::write(&path, compressed).expect("write crate");
+
+        let flag = Arc::new(AtomicBool::new(false));
+        let flag_for_task = Arc::clone(&flag);
+        tokio::spawn(async move {
+            flag_for_task.store(true, Ordering::SeqCst);
+        });
+        let metadata = LocalScanService::read_crate_metadata(&path)
+            .await
+            .expect("read metadata");
+        assert_eq!(metadata.name, "demo");
+        assert_eq!(metadata.version, "0.1.0");
+        assert!(
+            flag.load(Ordering::SeqCst),
+            "读取 crate 元数据应通过 spawn_blocking 让出异步运行时线程"
+        );
+        std::fs::remove_file(&path).expect("cleanup");
+    }
 }
