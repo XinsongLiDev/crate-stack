@@ -1,10 +1,10 @@
 //! 稳定错误码目录。
 //!
-//! 对外协议只有 36 个 5 位稳定数值码（前 3 位 = 默认 HTTP 状态，后 2 位 = 同状态内语义序号），
+//! 对外协议只有 37 个 5 位稳定数值码（前 3 位 = 默认 HTTP 状态，后 2 位 = 同状态内语义序号），
 //! 与 `docs/protocols/errors.md` 的表一一对应。每个数值码对应且仅对应一个 `ErrorCode` 变体；
 //! 历史英文大写错误码已按语义合并并删除，新增代码直接使用下表的规范变体。
 //!
-//! 36 个规范变体（变体名 → 数值码，语义取默认消息）：
+//! 37 个规范变体（变体名 → 数值码，语义取默认消息）：
 //! - `CargoOwnerLast` → `40001`：不能删除 crate 的最后一个 owner
 //! - `DefaultProxyBindingDeleteDenied` → `40002`：默认代理绑定由系统自动维护，不允许删除，请改为禁用
 //! - `CargoExportFileNameInvalid` → `40003`：Cargo 导出产物文件名不合法
@@ -31,6 +31,7 @@
 //! - `CrateLicenseDenied` → `42201`：crate 许可证不被允许
 //! - `LocalScanCrateMetadataInvalid` → `42202`：本地扫描发现的 crate 元数据无效
 //! - `CargoPublishConcurrencyLimit` → `42901`：Cargo 发布并发数已达上限，请稍后重试
+//! - `AdminLoginRateLimited` → `42902`：登录失败次数过多，请稍后再试
 //! - `InternalError` → `50001`：未预期服务端错误
 //! - `CargoExportJsonInvalid` → `50002`：Cargo 导出任务 JSON 序列化失败
 //! - `RustupBundledReleaseCatalogMissing` → `50003`：内置 rustup 发布目录缺失
@@ -135,6 +136,7 @@ error_codes! {
         42201 => CrateLicenseDenied (422, "crate 许可证不被允许"),
         42202 => LocalScanCrateMetadataInvalid (422, "本地扫描发现的 crate 元数据无效"),
         42901 => CargoPublishConcurrencyLimit (429, "Cargo 发布并发数已达上限，请稍后重试"),
+        42902 => AdminLoginRateLimited (429, "登录失败次数过多，请稍后再试"),
         50001 => InternalError (500, "未预期服务端错误"),
         50002 => CargoExportJsonInvalid (500, "Cargo 导出任务 JSON 序列化失败"),
         50003 => RustupBundledReleaseCatalogMissing (500, "内置 rustup 发布目录缺失"),
@@ -193,8 +195,8 @@ mod tests {
     }
 
     #[test]
-    fn catalog_has_36_codes() {
-        assert_eq!(ErrorCode::ALL.len(), 36);
+    fn catalog_has_37_codes() {
+        assert_eq!(ErrorCode::ALL.len(), 37);
     }
 
     #[test]
@@ -210,7 +212,7 @@ mod tests {
         }
         codes.sort_unstable();
         codes.dedup();
-        assert_eq!(codes.len(), 36);
+        assert_eq!(codes.len(), 37);
     }
 
     #[test]

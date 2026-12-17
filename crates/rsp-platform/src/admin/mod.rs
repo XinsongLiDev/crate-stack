@@ -3,6 +3,7 @@
 pub mod auth;
 pub mod role;
 pub mod service;
+pub mod throttle;
 pub mod user;
 
 pub use auth::{AdminAuth, AdminPrincipal, AdminSessionClaims};
@@ -11,6 +12,7 @@ pub use role::{
     parse_permissions,
 };
 pub use service::{AdminLogin, AdminSessionRequest, AdminSessionService, AdminSessionView};
+pub use throttle::{AdminLoginLimiter, LoginThrottleDecision, LoginThrottlePolicy};
 pub use user::{
     AdminSessionSubject, AdminUserCreateRequest, AdminUserCredential, AdminUserService,
     AdminUserUpdateRequest, AdminUserView, hash_password, verify_password,

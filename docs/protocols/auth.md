@@ -156,6 +156,25 @@
   避免用响应时间枚举用户名。
 - 认证关闭（`admin.auth.enabled = false`）时直接返回超级用户视图，不写 Cookie。
 
+### 登录限流与审计
+
+- 认证启用时，`POST /api/admin/session` 先按 `client_ip + username.trim().to_ascii_lowercase()` 查进程内限流器。
+- 同一键在 15 分钟内连续失败 5 次后锁定 5 分钟；锁定期内返回 `429` + `42902`，消息包含剩余秒数，
+  响应带 `Retry-After` 头，即使口令正确也拒绝。
+- 第 n 次失败后的下一次尝试前延迟 `min(100ms × 2^(n-1), 2000ms)`（n 从 1 开始）；
+  成功登录、15 分钟窗口过期或锁定到期都会清零失败计数。
+- 只有凭据错误 `40101` 计入失败；空用户名、空口令等 `40008` 与内部错误不计入失败，但都会写审计日志。
+- 客户端 IP 取 TCP 连接信息 `ConnectInfo<SocketAddr>`，不信任 `X-Forwarded-For`；
+  测试或无连接信息时记为 `unknown`。
+- 限流状态为进程内内存实现，重启清零、不跨实例共享；最多跟踪 4096 个键，满时先清理过期条目再淘汰最旧条目。
+  多实例部署且未在网关限流时，每个实例独立计数。
+- 登录审计使用 `tracing`，target 为 `rsp::admin::audit`，字段固定为
+  `event = "admin_login"`、`outcome`（`success` / `failure` / `locked`）、`username`、`client_ip`、
+  `subject`（`database` / `config` / `disabled`）、`reason`（`validation_failed` / `invalid_credentials` / `internal_error`）、
+  `request_id`，限流时额外带 `retry_after_secs`；**任何字段都不记录口令**。
+- 限流参数为代码常量（`crates/rsp-platform/src/admin/throttle.rs`），当前不提供配置项或审计表；
+  取舍见 `docs/decisions/0010-admin-login-throttle-and-audit.md`。
+
 ## 6. 会话令牌
 
 Cookie：`{cookie_name}=v2.{expires_at}.{subject}.{credential_version}.{hex(role_code)}.{hex(username)}.{hex(hmac_sha256)}`，

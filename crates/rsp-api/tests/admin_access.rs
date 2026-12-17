@@ -5,6 +5,10 @@
 
 mod common;
 
+use std::sync::Arc;
+
+use axum::Extension;
+use axum::extract::ConnectInfo;
 use axum_test::TestServer;
 use rsp_config::{AdminUserConfig, Config};
 use serde_json::Value;
@@ -227,4 +231,68 @@ beta
     assert_eq!(missing.status_code().as_u16(), 404);
     let body: Value = missing.json();
     assert_eq!(body["code"], "40402");
+}
+
+/// 构造带指定 TCP 来源地址的测试服务器，用于验证按 IP 隔离的登录限流。
+fn server_with_ip(state: Arc<rsp_api::AppState>, ip: [u8; 4]) -> TestServer {
+    let address = std::net::SocketAddr::from((ip, 40000));
+    let router = rsp_api::build_router(state).layer(Extension(ConnectInfo(address)));
+    TestServer::new(router).expect("测试服务器构建失败")
+}
+
+#[tokio::test]
+async fn login_failures_are_locked_per_ip_and_username() {
+    let Some(env) = common::prepare_with(
+        common::EnvOptions::new("跳过登录限流测试", "rsp_admin_throttle_it"),
+        |config| {
+            *config = config_with_roles();
+        },
+    )
+    .await
+    else {
+        return;
+    };
+    let first_ip = server_with_ip(Arc::clone(&env.state), [192, 0, 2, 10]);
+    for attempt in 1..=5 {
+        let response = first_ip
+            .post("/api/admin/session")
+            .json(&serde_json::json!({ "username": "guest", "password": "wrong-pass" }))
+            .await;
+        assert_eq!(
+            response.status_code().as_u16(),
+            401,
+            "第 {attempt} 次失败应返回 401"
+        );
+        let body: Value = response.json();
+        assert_eq!(body["code"], "40101");
+    }
+
+    let locked = first_ip
+        .post("/api/admin/session")
+        .json(&serde_json::json!({ "username": "guest", "password": "guest-pass" }))
+        .await;
+    assert_eq!(
+        locked.status_code().as_u16(),
+        429,
+        "锁定期内正确口令也应被拒绝"
+    );
+    assert!(
+        locked.headers().get("retry-after").is_some(),
+        "锁定响应应带 Retry-After"
+    );
+    let body: Value = locked.json();
+    assert_eq!(body["code"], "42902");
+
+    let other_ip = server_with_ip(Arc::clone(&env.state), [192, 0, 2, 11]);
+    let allowed = other_ip
+        .post("/api/admin/session")
+        .json(&serde_json::json!({ "username": "guest", "password": "guest-pass" }))
+        .await;
+    allowed.assert_status_ok();
+
+    let other_user = first_ip
+        .post("/api/admin/session")
+        .json(&serde_json::json!({ "username": "ops", "password": "ops-pass" }))
+        .await;
+    other_user.assert_status_ok();
 }

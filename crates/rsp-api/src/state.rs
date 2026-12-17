@@ -31,6 +31,8 @@ pub struct AppState {
 #[derive(Debug)]
 struct Inner {
     config: Arc<Config>,
+    /// 管理端登录失败限流器，按客户端 IP 与用户名计数。
+    admin_login_limiter: Arc<rsp_platform::AdminLoginLimiter>,
     started_at: chrono::DateTime<chrono::Utc>,
     database: Option<DatabaseConnection>,
     storage: LocalStorage,
@@ -107,6 +109,7 @@ impl AppState {
         Arc::new(Self {
             inner: Arc::new(Inner {
                 config: Arc::new(config),
+                admin_login_limiter: Arc::new(rsp_platform::AdminLoginLimiter::new()),
                 started_at: chrono::Utc::now(),
                 database,
                 storage,
@@ -133,6 +136,11 @@ impl AppState {
     /// 只读配置。
     pub fn config(&self) -> &Config {
         &self.inner.config
+    }
+
+    /// 管理端登录失败限流器。
+    pub fn admin_login_limiter(&self) -> &Arc<rsp_platform::AdminLoginLimiter> {
+        &self.inner.admin_login_limiter
     }
 
     /// 进程启动时间。

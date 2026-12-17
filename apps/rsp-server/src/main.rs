@@ -122,7 +122,11 @@ async fn serve(config: Config, overrides: &ConfigOverrides) -> Result<(), String
     tracing::info!(%addr, "rsp-server 已启动");
 
     let (cleanup_done_tx, cleanup_done_rx) = tokio::sync::oneshot::channel::<()>();
-    let serve = axum::serve(listener, app).with_graceful_shutdown(shutdown_signal(
+    let serve = axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .with_graceful_shutdown(shutdown_signal(
         shutdown_timeout,
         Arc::clone(&state),
         Arc::clone(&background),
