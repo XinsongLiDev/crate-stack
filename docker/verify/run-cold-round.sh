@@ -217,11 +217,12 @@ done
 if [ "$READY" != 1 ]; then echo "等待本机 rsp-server 健康检查超时" >&2; exit 1; fi
 grep -a -q "数据库迁移完成" "$HOST_LOG"
 APPLIED_COUNT="$(grep -a -c "已应用迁移" "$HOST_LOG" || true)"
-if [ "$APPLIED_COUNT" != 7 ]; then
-  echo "本机全新数据库期望应用 7 份迁移，实际 $APPLIED_COUNT" >&2
+EXPECTED_MIGRATIONS="$(ls "$ROOT"/migrations/sqlite/*.sql | wc -l | tr -d ' ')"
+if [ "$APPLIED_COUNT" != "$EXPECTED_MIGRATIONS" ]; then
+  echo "本机全新数据库期望应用 $EXPECTED_MIGRATIONS 份迁移，实际 $APPLIED_COUNT" >&2
   exit 1
 fi
-echo "迁移日志断言通过（applied=7），冷态接口断言："
+echo "迁移日志断言通过（applied=$EXPECTED_MIGRATIONS），冷态接口断言："
 python3 - "$HOST_BASE" <<'PY'
 import json
 import sys

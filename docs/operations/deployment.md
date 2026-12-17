@@ -20,6 +20,24 @@ Rust 版的进程拓扑、数据库后端、部署模式、启动检查项、优
 需要横向扩展时的既定方向是多实例共享同一 PostgreSQL 与同一存储根，存储必须支持跨进程
 原子重命名；SQLite 后端不支持跨进程共享（单写者 + 文件锁），任何多进程布局**必须**使用 PostgreSQL。
 
+### 多实例部署的进程级约束
+
+横向扩展为多实例前，必须确认以下状态只在单进程内生效、实例之间互不共享（完整清单见
+[../architecture/overview.md](../architecture/overview.md)）：
+
+- 代理运行时单例（`crates/rsp-platform/src/proxy/runtime.rs` 的 `limiter`、`active_paths`、
+  `revalidation_queue`、`presets` / `install_presets`）由 `OnceLock` 首次调用时初始化：
+  `[proxy.concurrency]` 是单实例上限而非集群上限；缓存清理避让与 SWR 重验证只能看到本实例登记的活跃路径，
+  因此同一存储根只应部署一个清理方。首次初始化后修改代理配置需重启进程才生效。
+- `[proxy.health]` 健康排序与熔断、`/api/cargo` 发布并发闸门（`42901`）、管理端登录失败限流（`42902`）、
+  任务队列 worker 与租约续租/停机回收、运行指标累计、网络探测缓存都是进程内状态：各实例独立计数、各自恢复，
+  重启后清零。
+- 任务的 `lease_owner` 只允许本进程续租或退回自己持有的 `Running` 任务；某个实例崩溃后遗留的租约要等
+  `job_queue.lease_ttl_ms` 过期才会被其他实例或下次启动回收。
+- 本地扫描与导入收件箱读取的是各实例本机文件系统；共享存储根时应只由固定实例或外部调度触发扫描，
+  避免多实例同时改动同一收件箱。
+- 当前未引入 Redis、分布式锁等跨实例协调组件；需要集群级限流、登录锁定或熔断时，由外部网关或调度组件承担。
+
 Web 管理端的构建产物在编译期内嵌进同一个二进制（见 [packaging.md](packaging.md)），
 进程同时扮演静态资源服务器的角色：`/` 返回管理界面，`/assets/**` 返回带强缓存的资源，
 未命中的前端路由回退到 `index.html`，`/api/**` 与 `/swagger-ui/**` 不回退。因此单机部署
@@ -51,7 +69,7 @@ Web 管理端的构建产物在编译期内嵌进同一个二进制（见 [packa
 完整离线链路：
 
 1. 启动：`cargo run -p rsp-server`（默认 `database.url = sqlite://data/rsp.db`，首次启动自动建库并跑
-   `migrations/sqlite/` 下 7 份迁移，不需要预置任何数据库组件）。
+   `migrations/sqlite/` 下全部迁移，不需要预置任何数据库组件）。
 2. 投料：把 `.crate` 放进 `{storage.root}/import-inbox/cargo-crates/`，rustup 文件放进
    `rustup-files/`，离线包放进 `cargo-bundles/` 或 `rustup-snapshots/`。
 3. 导入：`POST /api/local-scans/import-inbox`，body `{"dryRun": false}`（缺省是预检，不会真的导入）；
@@ -192,7 +210,7 @@ curl -s -b /tmp/rsp.cookie http://rsp.example.com/api/system/metrics \
   脚本依次清理并重建 `data/`、编译 release 版 `rsp-server`、以 `RSP_SERVER__PORT`（默认 `18090`）
   和 `RSP_SERVER__PUBLIC_BASE_URL=http://172.17.0.1:18090` 启动本机服务，断言冷态（`/api/repositories` 仅 `hosted`、`rustup`，
   `/api/cargo/hosted/api/v1/crates`、`/api/rustup/snapshots`、`/api/rustup/channels`、`/api/jobs`、`/api/rustup/cache` 均无数据，
-  `data/` 下除 `rsp.db`、`rsp.db-wal`、`rsp.db-shm` 外没有其它文件，日志含「数据库迁移完成」且「已应用迁移」计数为 7），
+  `data/` 下除 `rsp.db`、`rsp.db-wal`、`rsp.db-shm` 外没有其它文件，日志含「数据库迁移完成」且「已应用迁移」计数等于 `migrations/sqlite/*.sql` 文件数），
   再在容器内执行 `docker/verify/verify.sh` 全流程，结束后清理服务和新增库。
 - 参数：`RSP_SERVICE_BASE`（默认 `http://172.17.0.1:18090`，容器访问宿主机不能用 `localhost` 或 `127.0.0.1`，且不能带路径）、
   `VERIFY_GIT_URL`（默认取 `git remote origin`，`localhost` / `127.0.0.1` 自动改写为 `172.17.0.1`）、`VERIFY_GIT_BRANCH`（默认 `main`）、

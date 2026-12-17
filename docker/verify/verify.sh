@@ -111,8 +111,9 @@ curl -fsS "http://127.0.0.1:$PORT/api/health"
 echo
 grep -a -q '数据库迁移完成' "$DATA_DIR/server.log"
 APPLIED_COUNT="$(grep -a -c '已应用迁移' "$DATA_DIR/server.log" || true)"
-if [ "$APPLIED_COUNT" != 7 ]; then
-  echo "期望应用 7 份迁移，实际 $APPLIED_COUNT" >&2
+EXPECTED_MIGRATIONS="$(ls migrations/sqlite/*.sql | wc -l | tr -d ' ')"
+if [ "$APPLIED_COUNT" != "$EXPECTED_MIGRATIONS" ]; then
+  echo "期望应用 $EXPECTED_MIGRATIONS 份迁移，实际 $APPLIED_COUNT" >&2
   exit 1
 fi
 REPOSITORIES_JSON="$(curl -fsS "http://127.0.0.1:$PORT/api/repositories")"
