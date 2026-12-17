@@ -1847,3 +1847,95 @@ async fn startup_recovery_requeues_running_sync_task() {
         .expect("中断写回");
     assert!(!changed);
 }
+
+#[tokio::test]
+async fn not_found_manifest_is_negatively_cached_across_tasks() {
+    let Some((state, database, _root)) = prepare().await else {
+        return;
+    };
+    let bad_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let bad_manifest_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let good_manifest_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let payload = b"cached-rust-package-bytes".to_vec();
+    let stub_payload = payload.clone();
+    let good_calls = Arc::clone(&good_manifest_calls);
+    let good = upstream_with(move |base| {
+        let manifest = manifest_with_package(&base, &stub_payload);
+        let payload = stub_payload.clone();
+        move |path: String| {
+            if path == "dist/channel-rust-stable.toml" {
+                good_calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                (200, manifest.clone().into_bytes())
+            } else if path == "dist/2024-06-13/rustc-1.79.0-x86_64-unknown-linux-gnu.tar.xz" {
+                (200, payload.clone())
+            } else {
+                (404, Vec::new())
+            }
+        }
+    })
+    .await;
+    let bad_counter = Arc::clone(&bad_calls);
+    let bad_manifest_counter = Arc::clone(&bad_manifest_calls);
+    let bad = upstream(move |path| {
+        bad_counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if path == "dist/channel-rust-stable.toml" {
+            bad_manifest_counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+        (404, Vec::new())
+    })
+    .await;
+    let bad_proxy = seed_rustup_proxy(&database, &bad).await;
+    let good_proxy = seed_additional_rustup_proxy(&database, "rustup-good", &good).await;
+    let server = server(Arc::clone(&state));
+    let body = json!({
+        "version": "stable",
+        "mode": 3,
+        "proxySelectionMode": 2,
+        "proxyRepositoryIds": [bad_proxy, good_proxy]
+    });
+
+    let first = create_task(&server, body.clone()).await;
+    first.assert_status_ok();
+    let first_id = first.json::<Value>()["data"]["id"]
+        .as_i64()
+        .expect("任务 ID");
+    let first_task = wait_for_status(&server, first_id, &[6, 7, 8]).await;
+    assert_eq!(
+        first_task["data"]["status"].as_i64(),
+        Some(6),
+        "第一次任务应成功：{first_task}"
+    );
+    assert_eq!(
+        bad_manifest_calls.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "第一次任务对 404 端点只应请求一次 manifest"
+    );
+    let bad_calls_after_first = bad_calls.load(std::sync::atomic::Ordering::SeqCst);
+    assert!(bad_calls_after_first > 0);
+
+    let second = create_task(&server, body).await;
+    second.assert_status_ok();
+    let second_id = second.json::<Value>()["data"]["id"]
+        .as_i64()
+        .expect("任务 ID");
+    let second_task = wait_for_status(&server, second_id, &[6, 7, 8]).await;
+    assert_eq!(
+        second_task["data"]["status"].as_i64(),
+        Some(6),
+        "第二次任务应成功：{second_task}"
+    );
+    assert!(
+        good_manifest_calls.load(std::sync::atomic::Ordering::SeqCst) >= 2,
+        "第二次任务应重新拉取 manifest 以验证负缓存生效"
+    );
+    assert_eq!(
+        bad_manifest_calls.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "负缓存有效期内第二次任务不应再次请求 404 manifest"
+    );
+    assert_eq!(
+        bad_calls.load(std::sync::atomic::Ordering::SeqCst),
+        bad_calls_after_first,
+        "负缓存有效期内第二次任务不应新增对 404 端点的请求"
+    );
+}

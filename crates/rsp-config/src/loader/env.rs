@@ -202,6 +202,9 @@ pub(super) fn apply_env(config: &mut Config) -> Result<(), ConfigError> {
         "RSP_PROXY__HEALTH__COOLDOWN_MS" => "proxy.health.cooldown_ms", parse_from_str::<u64>, proxy.health.cooldown_ms;
         "RSP_PROXY__HEALTH__PROBE_INTERVAL_MS" => "proxy.health.probe_interval_ms", parse_from_str::<u64>, proxy.health.probe_interval_ms;
         "RSP_PROXY__HEALTH__EWMA_ALPHA" => "proxy.health.ewma_alpha", parse_from_str::<f64>, proxy.health.ewma_alpha;
+        "RSP_PROXY__HEALTH__NOT_FOUND_TTL_MS" => "proxy.health.not_found_ttl_ms", parse_from_str::<u64>, proxy.health.not_found_ttl_ms;
+        "RSP_PROXY__HEALTH__SLOW_SOURCE_MIN_BYTES_PER_SECOND" => "proxy.health.slow_source_min_bytes_per_second", parse_from_str::<u64>, proxy.health.slow_source_min_bytes_per_second;
+        "RSP_PROXY__HEALTH__SLOW_SOURCE_WINDOW_MS" => "proxy.health.slow_source_window_ms", parse_from_str::<u64>, proxy.health.slow_source_window_ms;
         "RSP_CHUNK_UPLOAD__SESSION_TTL_MS" => "chunk_upload.session_ttl_ms", parse_from_str::<u64>, chunk_upload.session_ttl_ms;
         "RSP_CHUNK_UPLOAD__CLEANUP_DELAY_MS" => "chunk_upload.cleanup_delay_ms", parse_from_str::<u64>, chunk_upload.cleanup_delay_ms;
         "RSP_CHUNK_UPLOAD__DEFAULT_CHUNK_SIZE" => "chunk_upload.default_chunk_size", parse_from_str::<u64>, chunk_upload.default_chunk_size;
@@ -747,6 +750,12 @@ fn validate_proxy_health(config: &Config) -> Result<(), ConfigError> {
     if !(health.ewma_alpha > 0.0 && health.ewma_alpha <= 1.0) {
         return Err(ConfigError::Invalid(
             "proxy.health.ewma_alpha 必须在 (0.0, 1.0] 范围内".to_owned(),
+        ));
+    }
+    if health.slow_source_min_bytes_per_second > 0 && health.slow_source_window_ms == 0 {
+        return Err(ConfigError::Invalid(
+            "proxy.health.slow_source_min_bytes_per_second 大于 0 时 slow_source_window_ms 必须大于 0"
+                .to_owned(),
         ));
     }
     Ok(())

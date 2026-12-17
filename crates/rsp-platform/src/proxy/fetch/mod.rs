@@ -223,11 +223,18 @@ impl ProxyFetcher {
         self.health.sort_endpoints(&mut owned);
         let mut last_error: Option<AppError> = None;
         let mut attempted = false;
+        let mut skipped_not_found = false;
+        let mut skipped_by_health = false;
         for endpoint in &owned {
             let key = endpoint_key(endpoint);
+            if self.health.is_not_found(&key, upstream_path) {
+                skipped_not_found = true;
+                continue;
+            }
             let attempts = endpoint.retry_attempts();
             for attempt in 1..=attempts {
                 let Some(_admission) = self.health.admit(&key) else {
+                    skipped_by_health = true;
                     break;
                 };
                 attempted = true;
@@ -236,15 +243,19 @@ impl ProxyFetcher {
                 match self.request_text(endpoint, upstream_path, max_bytes).await {
                     Ok(text) => {
                         self.health.record_success(&key, started.elapsed());
+                        self.health.clear_not_found(&key, upstream_path);
                         return Ok(text);
                     }
                     Err(error) => {
                         self.health.record_failure_for_error(&key, error.code());
                         let not_found = error.code() == ErrorCode::ArtifactFileNotFound;
-                        last_error = Some(error);
                         if not_found {
                             // 资源在该端点不存在，重复请求同一路径只会得到同样的 404；
-                            // 直接切换到下一个端点，仍不把 404 计入熔断。
+                            // 记录短时负缓存并直接切换到下一个端点，仍不把 404 计入熔断。
+                            self.health.record_not_found(&key, upstream_path);
+                        }
+                        last_error = Some(error);
+                        if not_found {
                             break;
                         }
                         sleep_before_retry(endpoint, attempt, attempts).await;
@@ -253,6 +264,12 @@ impl ProxyFetcher {
             }
         }
         if !attempted && last_error.is_none() {
+            if skipped_not_found && !skipped_by_health {
+                return Err(AppError::with_message(
+                    ErrorCode::ArtifactFileNotFound,
+                    "所有代理端点均缓存该路径不存在",
+                ));
+            }
             return Err(AppError::with_message(
                 ErrorCode::ProxyUpstreamError,
                 "所有代理端点均处于熔断状态",
@@ -429,13 +446,23 @@ impl ProxyFetcher {
         self.health.sort_endpoints(&mut owned);
         let mut last_error: Option<AppError> = None;
         let mut attempted = false;
+        let mut skipped_not_found = false;
+        let mut skipped_by_health = false;
         for endpoint in &owned {
             let key = endpoint_key(endpoint);
             let kind = ProxyEndpointKind::from_code(endpoint.endpoint_kind)?;
             support::ensure_capability_allowed(&self.config, kind)?;
+            let upstream_path = endpoint.root().map(|root| upstream_path_of(request, root));
+            if let Some(path) = upstream_path.as_deref()
+                && self.health.is_not_found(&key, path)
+            {
+                skipped_not_found = true;
+                continue;
+            }
             let attempts = endpoint.retry_attempts();
             for attempt in 1..=attempts {
                 let Some(_admission) = self.health.admit(&key) else {
+                    skipped_by_health = true;
                     break;
                 };
                 attempted = true;
@@ -447,15 +474,21 @@ impl ProxyFetcher {
                 {
                     Ok(result) => {
                         self.health.record_success(&key, started.elapsed());
+                        if let Some(path) = upstream_path.as_deref() {
+                            self.health.clear_not_found(&key, path);
+                        }
                         return Ok(result);
                     }
                     Err(error) => {
                         self.health.record_failure_for_error(&key, error.code());
                         let not_found = error.code() == ErrorCode::ArtifactFileNotFound;
+                        if not_found && let Some(path) = upstream_path.as_deref() {
+                            // 资源在该端点不存在，记录短时负缓存后直接切换到下一个端点，
+                            // 仍不把 404 计入熔断。
+                            self.health.record_not_found(&key, path);
+                        }
                         last_error = Some(error);
                         if not_found {
-                            // 资源在该端点不存在，重复请求同一路径只会得到同样的 404；
-                            // 直接切换到下一个端点，仍不把 404 计入熔断。
                             break;
                         }
                         sleep_before_retry(endpoint, attempt, attempts).await;
@@ -464,6 +497,12 @@ impl ProxyFetcher {
             }
         }
         if !attempted && last_error.is_none() {
+            if skipped_not_found && !skipped_by_health {
+                return Err(AppError::with_message(
+                    ErrorCode::ArtifactFileNotFound,
+                    "所有代理端点均缓存该路径不存在",
+                ));
+            }
             return Err(AppError::with_message(
                 ErrorCode::ProxyUpstreamError,
                 "所有代理端点均处于熔断状态",
@@ -531,6 +570,7 @@ impl ProxyFetcher {
             expected_size,
             request.expected_sha256.as_deref(),
             total_timeout,
+            self.health.slow_source_policy(),
             self.storage.clone(),
         )
         .await?;

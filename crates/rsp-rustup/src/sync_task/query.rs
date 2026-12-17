@@ -335,6 +335,29 @@ impl RustupSyncTaskService {
         })
     }
 
+    /// 手动重试失败文件前，清除这些文件路径在所有代理端点上的 404 负缓存。
+    ///
+    /// 失败文件可能因为上游短暂 404 被缓存，手动重试属于显式操作，应重新试探各端点。
+    async fn clear_not_found_for_failed_files(&self, task_id: i64) -> Result<(), AppError> {
+        let files = rustup_sync_task_file::Entity::find()
+            .filter(rustup_sync_task_file::Column::TaskId.eq(task_id))
+            .filter(rustup_sync_task_file::Column::Status.eq(FILE_STATUS_FAILED))
+            .all(&self.db)
+            .await
+            .map_err(map_db_error)?;
+        let mut paths = Vec::new();
+        for file in files {
+            let request_path = crate::path::dist_request_path(&file.upstream_url);
+            let stripped = crate::path::strip_dist_prefix(&request_path);
+            paths.push(request_path);
+            paths.push(stripped);
+        }
+        paths.sort();
+        paths.dedup();
+        self.health.clear_not_found_for_paths(&paths);
+        Ok(())
+    }
+
     /// 重跑失败文件。
     ///
     /// 运行中任务有失败文件时立即重新排队，不必等待其余文件全部结束；
@@ -352,6 +375,7 @@ impl RustupSyncTaskService {
                     "任务缺少运行标识，请刷新后重试",
                 ));
             };
+            self.clear_not_found_for_failed_files(task_id).await?;
             let requeued = self
                 .requeue_active_failed_files(task_id, &run_token)
                 .await?;
@@ -408,6 +432,7 @@ impl RustupSyncTaskService {
                 "任务状态已变化，请刷新后重试",
             ));
         }
+        self.clear_not_found_for_failed_files(task_id).await?;
         self.reset_failed_files(task_id, &run_token).await?;
         self.spawn_run_task(task_id, run_token);
         self.sync_job(task_id, Some("失败文件已重新提交")).await?;

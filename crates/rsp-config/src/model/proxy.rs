@@ -58,6 +58,12 @@ pub struct ProxyHealthConfig {
     pub probe_interval_ms: u64,
     /// EWMA 延迟平滑系数，取值 (0.0, 1.0]，默认 0.3。
     pub ewma_alpha: f64,
+    /// 上游 404 负缓存时长（毫秒），默认 300000；0 表示禁用负缓存。
+    pub not_found_ttl_ms: u64,
+    /// 慢源保护的最低平均吞吐（字节/秒），默认 32768；0 表示禁用慢源保护。
+    pub slow_source_min_bytes_per_second: u64,
+    /// 慢源保护统计窗口（毫秒），默认 30000；启用慢源保护时必须大于 0。
+    pub slow_source_window_ms: u64,
 }
 
 impl Default for ProxyHealthConfig {
@@ -68,6 +74,9 @@ impl Default for ProxyHealthConfig {
             cooldown_ms: 30_000,
             probe_interval_ms: 30_000,
             ewma_alpha: 0.3,
+            not_found_ttl_ms: 300_000,
+            slow_source_min_bytes_per_second: 32_768,
+            slow_source_window_ms: 30_000,
         }
     }
 }

@@ -402,6 +402,9 @@ swr_queue_capacity = 512
 # cooldown_ms：默认 30000（熔断冷却毫秒数，到期转 HalfOpen 允许一次探测，必须大于 0）。
 # probe_interval_ms：默认 30000（Open 状态最短探测间隔毫秒数，必须大于 0）。
 # ewma_alpha：默认 0.3（EWMA 延迟平滑系数，取值 (0.0, 1.0]）。
+# not_found_ttl_ms：默认 300000（同一端点同一路径的 404 负缓存毫秒数；0 表示禁用）。
+# slow_source_min_bytes_per_second：默认 32768（慢源保护最低平均吞吐，字节/秒；0 表示禁用）。
+# slow_source_window_ms：默认 30000（慢源保护统计窗口毫秒数；启用慢源保护时必须大于 0）。
 # 推荐：以上均保持默认。
 [proxy.health]
 enabled = true
@@ -409,6 +412,9 @@ failure_threshold = 3
 cooldown_ms = 30000
 probe_interval_ms = 30000
 ewma_alpha = 0.3
+not_found_ttl_ms = 300000
+slow_source_min_bytes_per_second = 32768
+slow_source_window_ms = 30000
 
 # 代理镜像预设：外部 TOML 文件存在时整体替换编译期内置的 13 条预设。
 # external_path：默认 "config/proxy-upstream-presets.toml"，不得为空；相对路径基于工作目录。

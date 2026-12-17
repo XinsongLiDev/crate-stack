@@ -13,6 +13,7 @@ use rsp_config::ProxyHealthConfig;
 
 use super::concurrency::endpoint_key;
 use super::endpoint::EffectiveProxyEndpoint;
+use super::throughput::SlowSourcePolicy;
 
 /// 连续失败一次折算的排序惩罚（毫秒），远大于常见延迟差异。
 const FAILURE_PENALTY_MS: f64 = 10_000.0;
@@ -20,6 +21,10 @@ const FAILURE_PENALTY_MS: f64 = 10_000.0;
 const SCORE_HYSTERESIS_MS: f64 = 500.0;
 /// HalfOpen 探测失败后的最大冷却倍数（相对 `cooldown_ms`）。
 const MAX_COOLDOWN_MULTIPLIER: u32 = 8;
+/// 404 负缓存条目上限，超出后先清理过期项再移除最早过期项。
+const MAX_NOT_FOUND_ENTRIES: usize = 2048;
+/// 负缓存键的分隔符，避免端点 key 与上游路径拼接时产生歧义。
+const NOT_FOUND_KEY_SEPARATOR: char = '\u{1f}';
 
 /// 熔断状态。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -85,6 +90,7 @@ impl EndpointHealth {
 pub struct ProxyHealthRegistry {
     config: ProxyHealthConfig,
     entries: Mutex<HashMap<String, EndpointHealth>>,
+    not_found: Mutex<HashMap<String, Instant>>,
 }
 
 /// 一次 `admit` 的凭证：请求结束（包括提前返回、取消或 panic 展开）时自动释放探测位。
@@ -109,12 +115,94 @@ impl ProxyHealthRegistry {
         Self {
             config: config.clone(),
             entries: Mutex::new(HashMap::new()),
+            not_found: Mutex::new(HashMap::new()),
         }
     }
 
     /// 是否启用健康排序与熔断。
     pub fn enabled(&self) -> bool {
         self.config.enabled
+    }
+
+    /// 当前配置对应的慢源保护策略；未启用时为 `None`。
+    pub fn slow_source_policy(&self) -> Option<SlowSourcePolicy> {
+        SlowSourcePolicy::from_health(&self.config)
+    }
+
+    /// 该端点该上游路径是否在 404 负缓存有效期内。
+    pub fn is_not_found(&self, key: &str, upstream_path: &str) -> bool {
+        if self.config.not_found_ttl_ms == 0 {
+            return false;
+        }
+        let cache_key = not_found_key(key, upstream_path);
+        let now = Instant::now();
+        let mut entries = self
+            .not_found
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        match entries.get(&cache_key) {
+            Some(expires) if now < *expires => true,
+            Some(_) => {
+                entries.remove(&cache_key);
+                false
+            }
+            None => false,
+        }
+    }
+
+    /// 记录一次 404 负缓存；TTL 为 0 或过期时间溢出时不写入。
+    pub fn record_not_found(&self, key: &str, upstream_path: &str) {
+        if self.config.not_found_ttl_ms == 0 {
+            return;
+        }
+        let now = Instant::now();
+        let Some(expires) = now.checked_add(Duration::from_millis(self.config.not_found_ttl_ms))
+        else {
+            return;
+        };
+        let cache_key = not_found_key(key, upstream_path);
+        let mut entries = self
+            .not_found
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        entries.retain(|_, expiry| now < *expiry);
+        if entries.len() >= MAX_NOT_FOUND_ENTRIES
+            && let Some(oldest) = entries
+                .iter()
+                .min_by_key(|(_, expiry)| **expiry)
+                .map(|(entry_key, _)| entry_key.clone())
+        {
+            entries.remove(&oldest);
+        }
+        entries.insert(cache_key, expires);
+    }
+
+    /// 上游成功返回后清除该端点该路径的 404 负缓存。
+    pub fn clear_not_found(&self, key: &str, upstream_path: &str) {
+        let cache_key = not_found_key(key, upstream_path);
+        self.not_found
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(&cache_key);
+    }
+
+    /// 手动重试失败文件时，清除这些路径在所有端点上的 404 负缓存。
+    ///
+    /// 负缓存只保存「端点 + 上游路径」，这里按路径后缀匹配，让下一次下载重新试探
+    /// 各代理；若仍返回 404 会再次写入缓存，不影响其他无关路径。
+    pub fn clear_not_found_for_paths(&self, paths: &[String]) {
+        if paths.is_empty() {
+            return;
+        }
+        let suffixes: Vec<String> = paths
+            .iter()
+            .map(|path| format!("{NOT_FOUND_KEY_SEPARATOR}{path}"))
+            .collect();
+        let mut entries = self
+            .not_found
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        entries.retain(|key, _| !suffixes.iter().any(|suffix| key.ends_with(suffix)));
     }
 
     /// 按健康状态重排候选端点；禁用时保持原顺序。
@@ -369,6 +457,10 @@ impl ProxyHealthRegistry {
     }
 }
 
+fn not_found_key(key: &str, upstream_path: &str) -> String {
+    format!("{key}{NOT_FOUND_KEY_SEPARATOR}{upstream_path}")
+}
+
 fn next_probe_sequence(health: &mut EndpointHealth) -> u64 {
     health.probe_sequence = health.probe_sequence.wrapping_add(1);
     health.probe_in_flight = true;
@@ -596,5 +688,56 @@ mod tests {
             "旧守卫不得清理新请求已占用的探测位"
         );
         drop(new_probe);
+    }
+
+    #[test]
+    fn not_found_cache_is_scoped_by_endpoint_and_path() {
+        let registry = ProxyHealthRegistry::from_config(&ProxyHealthConfig {
+            not_found_ttl_ms: 60_000,
+            ..Default::default()
+        });
+        registry.record_not_found("id:1", "dist/old.tar.xz");
+        assert!(registry.is_not_found("id:1", "dist/old.tar.xz"));
+        assert!(
+            !registry.is_not_found("id:2", "dist/old.tar.xz"),
+            "不同代理互不影响"
+        );
+        assert!(
+            !registry.is_not_found("id:1", "dist/new.tar.xz"),
+            "不同路径互不影响"
+        );
+        registry.clear_not_found("id:1", "dist/old.tar.xz");
+        assert!(!registry.is_not_found("id:1", "dist/old.tar.xz"));
+
+        registry.record_not_found("id:1", "dist/old.tar.xz");
+        registry.record_not_found("id:2", "dist/old.tar.xz");
+        registry.record_not_found("id:1", "dist/keep.tar.xz");
+        registry.clear_not_found_for_paths(&["dist/old.tar.xz".to_owned()]);
+        assert!(!registry.is_not_found("id:1", "dist/old.tar.xz"));
+        assert!(!registry.is_not_found("id:2", "dist/old.tar.xz"));
+        assert!(
+            registry.is_not_found("id:1", "dist/keep.tar.xz"),
+            "手动重试只清除失败文件路径，不影响其他路径"
+        );
+    }
+
+    #[test]
+    fn not_found_cache_expires_and_can_be_disabled() {
+        let expiring = ProxyHealthRegistry::from_config(&ProxyHealthConfig {
+            not_found_ttl_ms: 1,
+            ..Default::default()
+        });
+        expiring.record_not_found("id:1", "dist/old.tar.xz");
+        std::thread::sleep(Duration::from_millis(5));
+        assert!(
+            !expiring.is_not_found("id:1", "dist/old.tar.xz"),
+            "过期后应重新回源"
+        );
+        let disabled = ProxyHealthRegistry::from_config(&ProxyHealthConfig {
+            not_found_ttl_ms: 0,
+            ..Default::default()
+        });
+        disabled.record_not_found("id:1", "dist/old.tar.xz");
+        assert!(!disabled.is_not_found("id:1", "dist/old.tar.xz"));
     }
 }

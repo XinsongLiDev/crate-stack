@@ -63,6 +63,8 @@ impl RustupSyncTaskService {
         let mut last_error: Option<AppError> = None;
         let mut retry_count = 0;
         let mut attempted = false;
+        let mut skipped_not_found = false;
+        let mut skipped_by_health = false;
         // 同一端点最多尝试 retry_attempts() 次，但轮次之间必须先遍历完其它端点：
         // 一次上游失败立即换源，而不是在坏源上连续等待两次，失败后再换下一个。
         let max_rounds = endpoints
@@ -82,7 +84,17 @@ impl RustupSyncTaskService {
                 if not_found_keys.iter().any(|item| item == &key) {
                     continue;
                 }
+                let endpoint_path = endpoint
+                    .root()
+                    .map(|root| crate::path::dist_upstream_path(root, &request_path));
+                if let Some(path) = endpoint_path.as_deref()
+                    && self.health.is_not_found(&key, path)
+                {
+                    skipped_not_found = true;
+                    continue;
+                }
                 let Some(_admission) = self.health.admit(&key) else {
+                    skipped_by_health = true;
                     continue;
                 };
                 attempted = true;
@@ -99,6 +111,9 @@ impl RustupSyncTaskService {
                 {
                     Ok(stored) => {
                         self.health.record_success(&key, started.elapsed());
+                        if let Some(path) = endpoint_path.as_deref() {
+                            self.health.clear_not_found(&key, path);
+                        }
                         let sha = stored.sha256.clone();
                         let stored = self
                             .promote_temp_file(&temp, &target, &cache_relative, stored)
@@ -131,7 +146,11 @@ impl RustupSyncTaskService {
                         .await?;
                         last_error = Some(error);
                         if not_found {
-                            // 该端点已确认缺失此文件，后续轮次不再重复请求它。
+                            // 该端点已确认缺失此文件：写入短时负缓存，后续轮次与后续任务
+                            // 在 TTL 内都不再重复请求它。
+                            if let Some(path) = endpoint_path.as_deref() {
+                                self.health.record_not_found(&key, path);
+                            }
                             not_found_keys.push(key);
                         }
                     }
@@ -153,6 +172,12 @@ impl RustupSyncTaskService {
             }
         }
         if !attempted && last_error.is_none() {
+            if skipped_not_found && !skipped_by_health {
+                return Err(AppError::with_message(
+                    ErrorCode::ArtifactFileNotFound,
+                    "所有代理端点均缓存该文件不存在",
+                ));
+            }
             return Err(AppError::with_message(
                 ErrorCode::ProxyUpstreamError,
                 "所有代理端点均处于熔断状态",
@@ -265,6 +290,10 @@ impl RustupSyncTaskService {
             .await
             .map_err(io_error)?;
         let mut stream = response.bytes_stream();
+        let mut slow_source = self
+            .health
+            .slow_source_policy()
+            .map(|policy| policy.guard());
         let mut last_progress_bytes = written;
         let mut last_progress_at = std::time::Instant::now();
         let started = std::time::Instant::now();
@@ -288,6 +317,14 @@ impl RustupSyncTaskService {
                 hasher.update(&chunk);
                 handle.write_all(&chunk).await.map_err(io_error)?;
                 written += chunk.len() as u64;
+                if let Some(guard) = slow_source.as_mut()
+                    && let Err(message) = guard.observe(chunk.len())
+                {
+                    return Err(AppError::with_message(
+                        ErrorCode::ProxyUpstreamError,
+                        message,
+                    ));
+                }
             }
             if written - last_progress_bytes >= PROGRESS_UPDATE_BYTES
                 || last_progress_at.elapsed() >= PROGRESS_UPDATE_INTERVAL

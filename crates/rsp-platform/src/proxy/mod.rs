@@ -25,6 +25,7 @@ pub mod revalidation;
 pub mod runtime;
 pub mod service;
 pub mod support;
+pub mod throughput;
 
 pub use crate::repository::model::{ProxyBindingView, ProxyRepositoryView};
 pub use cache::{ProxyCacheMetadataService, UpstreamMetadata, normalize_path_key, storage_path_of};
@@ -57,3 +58,4 @@ pub use preset::{PRESETS, ProxyPresetRegistry, ProxyPresetSource};
 pub use revalidation::{ProxyRevalidationQueue, RevalidationAdmission};
 pub use runtime::{active_paths, install_presets, limiter, presets, revalidation_queue};
 pub use service::{DEFAULT_CARGO_PROXY_CODE, DEFAULT_RUSTUP_PROXY_CODE, ProxyService};
+pub use throughput::{SLOW_SOURCE_MESSAGE_PREFIX, SlowSourcePolicy, ThroughputGuard};
