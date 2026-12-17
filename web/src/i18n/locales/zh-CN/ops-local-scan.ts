@@ -40,6 +40,7 @@ export default {
   'ops.localScan.elapsed': '耗时 {ms} ms',
   'ops.localScan.imported': '导入',
   'ops.localScan.skippedFailed': '跳过 {skipped} · 失败 {failed}',
+  'ops.localScan.conflictsCount': '冲突 {conflicts}',
   'ops.localScan.movedCopied': '移动 / 复制',
   'ops.localScan.deletedCount': '删除 {deleted}',
   'ops.localScan.items': '条目',

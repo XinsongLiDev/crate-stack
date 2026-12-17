@@ -177,15 +177,24 @@
             </div>
           </el-alert>
 
-          <FilePicker
-            v-if="importSource === 'crates'"
-            accept=".crate"
-            multiple
-            :label="t('transfer.cargo.import.cratesLabel')"
-            :placeholder="t('transfer.cargo.import.cratesPlaceholder')"
-            :summary="crateFilesSummary"
-            @change="onCrateFiles"
-          />
+          <div v-if="importSource === 'crates'" class="picker-stack">
+            <FilePicker
+              directory
+              :label="t('transfer.cargo.import.cratesDirectoryLabel')"
+              :placeholder="t('transfer.cargo.import.cratesDirectoryPlaceholder')"
+              :summary="crateDirectorySummary"
+              @change="onCrateDirectory"
+            />
+            <FilePicker
+              accept=".crate"
+              multiple
+              :label="t('transfer.cargo.import.cratesLabel')"
+              :placeholder="t('transfer.cargo.import.cratesPlaceholder')"
+              :summary="crateFilesSummary"
+              @change="onCrateFiles"
+            />
+          </div>
+          <p v-if="crateDirectoryFilteredNote" class="field-hint">{{ crateDirectoryFilteredNote }}</p>
           <div v-else-if="importSource === 'set'" class="picker-stack">
             <FilePicker
               accept=".json"
@@ -471,7 +480,10 @@ const {
   onPackFiles,
   onPackDirectory,
   crateFilesSummary,
+  crateDirectorySummary,
+  crateDirectoryFilteredNote,
   onCrateFiles,
+  onCrateDirectory,
   refreshCrateImportJob,
   importBundle,
   cancelUpload,

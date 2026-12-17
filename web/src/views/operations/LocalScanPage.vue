@@ -76,7 +76,7 @@
         <div class="metric-card">
           <div class="metric-label">{{ t('ops.localScan.imported') }}</div>
           <div class="metric-value">{{ result.imported }}</div>
-          <div class="metric-hint">{{ t('ops.localScan.skippedFailed', { skipped: result.skipped, failed: result.failed }) }}</div>
+          <div class="metric-hint">{{ t('ops.localScan.skippedFailed', { skipped: result.skipped, failed: result.failed }) }} · {{ t('ops.localScan.conflictsCount', { conflicts: result.conflicts }) }}</div>
         </div>
         <div class="metric-card">
           <div class="metric-label">{{ t('ops.localScan.movedCopied') }}</div>

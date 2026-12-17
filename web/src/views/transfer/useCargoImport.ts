@@ -39,6 +39,8 @@ export function useCargoImport(t: I18nT, state: CargoTransferState) {
     importResult,
     selectedFile,
     crateFiles,
+    crateDirectory,
+    crateDirectorySkipped,
     crateImportJob,
     manifestFile,
     volumeFiles,
@@ -139,9 +141,37 @@ export function useCargoImport(t: I18nT, state: CargoTransferState) {
 
   /** 选择散装 crate 文件。 */
   function onCrateFiles(files: File[]): void {
+    crateDirectory.value = '';
+    crateDirectorySkipped.value = null;
     crateFiles.value = files;
     crateImportJob.value = null;
     importResult.value = null;
+  }
+
+  /** 选择散装 crate 目录：过滤非 .crate 文件并按相对路径排序，保证导入顺序稳定。 */
+  function onCrateDirectory(files: File[]): void {
+    const crates = files
+      .filter((file) => file.name.toLowerCase().endsWith('.crate'))
+      .sort((left, right) => relativePathOf(left).localeCompare(relativePathOf(right), undefined, { numeric: true }));
+    crateDirectory.value = directoryOf(files[0]);
+    crateDirectorySkipped.value = { total: files.length, kept: crates.length };
+    crateFiles.value = crates;
+    crateImportJob.value = null;
+    importResult.value = null;
+  }
+
+  /** 从 webkitRelativePath 里取出顶层目录名，仅用于展示。 */
+  function directoryOf(file: File | undefined): string {
+    const relative = (file as File & { webkitRelativePath?: string })?.webkitRelativePath ?? '';
+    if (!relative) {
+      return '';
+    }
+    return relative.split('/')[0] || '';
+  }
+
+  /** 目录选择时的相对路径，用于稳定排序。 */
+  function relativePathOf(file: File): string {
+    return (file as File & { webkitRelativePath?: string }).webkitRelativePath || file.name;
   }
 
   /** 提交散装 crate 批量导入任务，返回任务号后由任务中心执行。 */
@@ -343,6 +373,7 @@ export function useCargoImport(t: I18nT, state: CargoTransferState) {
     onSetManifestFile,
     onSetBundleFiles,
     onCrateFiles,
+    onCrateDirectory,
     importCrates,
     importRepositorySet,
     refreshCrateImportJob,

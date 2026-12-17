@@ -40,6 +40,7 @@ export default {
   'ops.localScan.elapsed': 'Took {ms} ms',
   'ops.localScan.imported': 'Imported',
   'ops.localScan.skippedFailed': 'Skipped {skipped} · failed {failed}',
+  'ops.localScan.conflictsCount': 'Conflicts {conflicts}',
   'ops.localScan.movedCopied': 'Moved / copied',
   'ops.localScan.deletedCount': 'Deleted {deleted}',
   'ops.localScan.items': 'Entries',

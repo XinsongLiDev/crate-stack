@@ -36,6 +36,8 @@ export interface LocalScanResponse {
   scannedFiles: number;
   imported: number;
   skipped: number;
+  /** 同版本不同内容、保留本地版本的冲突条目数（不计入 skipped）。 */
+  conflicts: number;
   failed: number;
   moved: number;
   copied: number;

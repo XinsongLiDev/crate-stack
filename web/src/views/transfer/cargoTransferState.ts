@@ -50,6 +50,10 @@ export function createCargoTransferState(t: I18nT) {
   const selectedFile = ref<File | null>(null);
   /** 散装 .crate 批量导入的待导入文件。 */
   const crateFiles = ref<File[]>([]);
+  /** 通过目录选择的顶层目录名，仅用于摘要展示。 */
+  const crateDirectory = ref('');
+  /** 目录选择时的文件总数与其中 .crate 数量。 */
+  const crateDirectorySkipped = ref<{ total: number; kept: number } | null>(null);
   /** 散装导入任务句柄。 */
   const crateImportJob = ref<JobResponse | null>(null);
   /** 多卷导入的卷清单文件。 */
@@ -257,13 +261,33 @@ export function createCargoTransferState(t: I18nT) {
     });
   });
 
-  /** 散装 crate 文件摘要。 */
+  /** 散装 crate 文件摘要；目录选择模式下由目录摘要展示，避免两个选择器重复。 */
   const crateFilesSummary = computed(() => {
-    if (!crateFiles.value.length) {
+    if (crateDirectory.value || !crateFiles.value.length) {
       return '';
     }
     const totalBytes = crateFiles.value.reduce((sum, file) => sum + file.size, 0);
     return t('transfer.cargo.pack.selected', { n: crateFiles.value.length, size: formatBytes(totalBytes) });
+  });
+
+  /** 散装 crate 目录选择摘要。 */
+  const crateDirectorySummary = computed(() => {
+    if (!crateDirectory.value) {
+      return '';
+    }
+    return t('transfer.cargo.import.cratesDirectorySummary', { directory: crateDirectory.value, n: crateFiles.value.length });
+  });
+
+  /** 散装 crate 目录选择时被忽略的非 .crate 文件提示。 */
+  const crateDirectoryFilteredNote = computed(() => {
+    const skipped = crateDirectorySkipped.value;
+    if (!skipped) {
+      return '';
+    }
+    return t('transfer.cargo.import.cratesDirectoryFiltered', {
+      total: skipped.total,
+      skipped: skipped.total - skipped.kept
+    });
   });
 
   return {
@@ -285,6 +309,8 @@ export function createCargoTransferState(t: I18nT) {
     packDirectorySkipped,
     selectedFile,
     crateFiles,
+    crateDirectory,
+    crateDirectorySkipped,
     crateImportJob,
     manifestFile,
     volumeFiles,
@@ -324,7 +350,9 @@ export function createCargoTransferState(t: I18nT) {
     packTaskType,
     packTaskTitle,
     packTaskSkippedRows,
-    crateFilesSummary
+    crateFilesSummary,
+    crateDirectorySummary,
+    crateDirectoryFilteredNote
   };
 }
 
