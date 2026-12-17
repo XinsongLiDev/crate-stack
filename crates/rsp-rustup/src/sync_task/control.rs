@@ -32,7 +32,7 @@ impl RustupSyncTaskService {
         let sql = format!(
             "SELECT COUNT(*) AS total, \
              CAST(COALESCE(SUM(expected_size_bytes), 0) AS BIGINT) AS total_bytes, \
-             CAST(COALESCE(SUM(downloaded_bytes), 0) AS BIGINT) AS downloaded_bytes, \
+             CAST(COALESCE(SUM(CASE WHEN status = {skipped} THEN expected_size_bytes ELSE downloaded_bytes END), 0) AS BIGINT) AS downloaded_bytes, \
              COALESCE(SUM(CASE WHEN status = {pending} THEN 1 ELSE 0 END), 0) AS pending, \
              COALESCE(SUM(CASE WHEN status = {queued} THEN 1 ELSE 0 END), 0) AS queued, \
              COALESCE(SUM(CASE WHEN status = {running} THEN 1 ELSE 0 END), 0) AS running, \

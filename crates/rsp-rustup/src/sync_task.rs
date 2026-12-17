@@ -793,18 +793,25 @@ fn available_actions(status: i32, failed_files: i64) -> Vec<i32> {
 }
 
 fn progress_percent(task: &rustup_sync_task::Model, counters: &FileCounters) -> i32 {
-    if task.status == TASK_STATUS_SUCCESS {
+    progress_percent_for(task.status, task.phase, counters)
+}
+
+fn progress_percent_for(status: i32, phase: i32, counters: &FileCounters) -> i32 {
+    if status == TASK_STATUS_SUCCESS {
         return 100;
     }
-    if counters.total <= 0 {
-        return if task.phase == TASK_PHASE_METADATA {
-            10
-        } else {
-            0
-        };
+    if counters.total <= 0 && counters.total_bytes <= 0 {
+        return if phase == TASK_PHASE_METADATA { 10 } else { 0 };
     }
-    let done = counters.downloaded + counters.skipped + counters.failed;
-    let percent = (done as f64 * 100.0 / counters.total as f64).round() as i32;
+    let ratio = if counters.total_bytes > 0 {
+        counters.downloaded_bytes as f64 / counters.total_bytes as f64
+    } else if counters.total > 0 {
+        // 字节未知时回退文件口径；失败文件不计入完成，避免把失败伪装成进度。
+        (counters.downloaded + counters.skipped) as f64 / counters.total as f64
+    } else {
+        0.0
+    };
+    let percent = (ratio * 100.0).round() as i32;
     percent.clamp(0, 99)
 }
 
@@ -1160,5 +1167,55 @@ mod dirty_counter_tests {
         assert!(second.is_empty());
         assert_eq!(second.take(), Vec::<i64>::new());
         assert_eq!(first.take(), vec![1]);
+    }
+}
+
+#[cfg(test)]
+mod progress_tests {
+    use super::{FileCounters, progress_percent_for};
+
+    #[test]
+    fn byte_progress_is_used_when_size_known() {
+        let counters = FileCounters {
+            total: 2,
+            downloaded: 1,
+            failed: 1,
+            total_bytes: 1000,
+            downloaded_bytes: 250,
+            ..Default::default()
+        };
+        assert_eq!(progress_percent_for(2, 2, &counters), 25);
+    }
+
+    #[test]
+    fn failed_files_do_not_count_as_completed_in_file_fallback() {
+        let counters = FileCounters {
+            total: 4,
+            downloaded: 2,
+            failed: 1,
+            skipped: 1,
+            ..Default::default()
+        };
+        assert_eq!(progress_percent_for(2, 2, &counters), 75);
+    }
+
+    #[test]
+    fn success_is_100_and_metadata_phase_without_files_is_10() {
+        let counters = FileCounters::default();
+        assert_eq!(progress_percent_for(6, 2, &counters), 100);
+        assert_eq!(progress_percent_for(2, 1, &counters), 10);
+        assert_eq!(progress_percent_for(2, 2, &counters), 0);
+    }
+
+    #[test]
+    fn non_success_progress_never_reaches_100() {
+        let counters = FileCounters {
+            total: 1,
+            downloaded: 1,
+            total_bytes: 100,
+            downloaded_bytes: 100,
+            ..Default::default()
+        };
+        assert_eq!(progress_percent_for(7, 2, &counters), 99);
     }
 }

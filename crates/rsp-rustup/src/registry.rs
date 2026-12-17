@@ -227,12 +227,18 @@ impl RustupArtifactRegistryService {
                 let Some(snapshot) = snapshot else {
                     return Ok(());
                 };
-                let files = rustup_package_file::Entity::find()
+                let mut files = rustup_package_file::Entity::find()
                     .filter(rustup_package_file::Column::SnapshotId.eq(snapshot_id))
                     .filter(rustup_package_file::Column::Available.eq(true))
                     .all(txn)
                     .await
                     .map_err(map_db_error)?;
+                // 有效范围：存在同步任务选中的文件时只统计选中范围，
+                // 避免未选中的旧失败行把已完成的同步范围拖成 FAILED；
+                // 导入等未指定范围（没有 selected 行）时统计全部可用文件。
+                if files.iter().any(|file| file.selected) {
+                    files.retain(|file| file.selected);
+                }
                 let total_files = files.len() as i64;
                 let mut downloaded_files = 0i64;
                 let mut failed_files = 0i64;

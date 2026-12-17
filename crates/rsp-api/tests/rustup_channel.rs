@@ -36,6 +36,8 @@ use rsp_api::AppState;
 use rsp_infra::entity::{
     rustup_channel_pointer, rustup_package_file, rustup_snapshot, rustup_sync_task,
 };
+use rsp_infra::storage::LocalStorage;
+use rsp_rustup::RustupArtifactRegistryService;
 use sea_orm::{ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, Set};
 use serde_json::{Value, json};
 
@@ -613,4 +615,84 @@ async fn selected_scope_promotion_rejects_missing_install_closure() {
             .as_str()
             .is_some_and(|message| message.contains("闭包"))
     );
+}
+
+#[tokio::test]
+async fn refresh_snapshot_counters_uses_selected_scope() {
+    let Some((_state, database, root)) = prepare().await else {
+        return;
+    };
+    let snapshot_id = seed_scoped_snapshot(&database, &root).await;
+    let mut snapshot: rustup_snapshot::ActiveModel =
+        rustup_snapshot::Entity::find_by_id(snapshot_id)
+            .one(&database)
+            .await
+            .expect("查询快照")
+            .expect("快照存在")
+            .into();
+    snapshot.status = Set(4);
+    snapshot.error_message = Set(Some("旧的部分失败".to_owned()));
+    snapshot.update(&database).await.expect("更新快照状态");
+    let mut unselected: rustup_package_file::ActiveModel = rustup_package_file::Entity::find()
+        .filter(rustup_package_file::Column::SnapshotId.eq(snapshot_id))
+        .filter(rustup_package_file::Column::PackageName.eq("rust-docs"))
+        .one(&database)
+        .await
+        .expect("查询未选中文件")
+        .expect("文件存在")
+        .into();
+    unselected.status = Set(4);
+    unselected
+        .update(&database)
+        .await
+        .expect("标记未选中文件失败");
+
+    let registry = RustupArtifactRegistryService::new(
+        database.clone(),
+        LocalStorage::new(root.clone(), false),
+    );
+    registry
+        .refresh_snapshot_counters(snapshot_id)
+        .await
+        .expect("刷新快照统计");
+    let refreshed = rustup_snapshot::Entity::find_by_id(snapshot_id)
+        .one(&database)
+        .await
+        .expect("查询快照")
+        .expect("快照存在");
+    assert_eq!(refreshed.status, 3, "未选中的旧失败行不应把快照拖成失败");
+    assert_eq!(refreshed.failed_files, 0);
+    assert_eq!(refreshed.total_files, 4, "仅统计选中范围");
+    assert_eq!(refreshed.downloaded_files, 4);
+    assert!(refreshed.total_bytes > 0);
+    assert_eq!(refreshed.downloaded_bytes, refreshed.total_bytes);
+    assert_eq!(refreshed.release_status, Some(3));
+    assert_eq!(refreshed.error_message, None);
+
+    let mut selected_failed: rustup_package_file::ActiveModel = rustup_package_file::Entity::find()
+        .filter(rustup_package_file::Column::SnapshotId.eq(snapshot_id))
+        .filter(rustup_package_file::Column::PackageName.eq("cargo"))
+        .one(&database)
+        .await
+        .expect("查询选中文件")
+        .expect("文件存在")
+        .into();
+    selected_failed.status = Set(4);
+    selected_failed
+        .update(&database)
+        .await
+        .expect("标记选中文件失败");
+    registry
+        .refresh_snapshot_counters(snapshot_id)
+        .await
+        .expect("刷新快照统计");
+    let failed_snapshot = rustup_snapshot::Entity::find_by_id(snapshot_id)
+        .one(&database)
+        .await
+        .expect("查询快照")
+        .expect("快照存在");
+    assert_eq!(failed_snapshot.status, 4, "选中范围内失败应使快照失败");
+    assert_eq!(failed_snapshot.failed_files, 1);
+    assert_eq!(failed_snapshot.total_files, 4);
+    assert_eq!(failed_snapshot.downloaded_files, 3);
 }

@@ -730,18 +730,37 @@ where
     C: ConnectionTrait,
 {
     let backend = db.get_database_backend();
+    let has_selected = rustup_package_file::Entity::find()
+        .filter(rustup_package_file::Column::SnapshotId.eq(snapshot_id))
+        .filter(rustup_package_file::Column::Available.eq(true))
+        .filter(rustup_package_file::Column::Selected.eq(true))
+        .one(db)
+        .await
+        .map_err(map_db_error)?
+        .is_some();
+    let scope_filter = if has_selected {
+        format!(" AND selected = {}", placeholder_of(backend, 3))
+    } else {
+        String::new()
+    };
     let sql = format!(
         "SELECT COUNT(*) AS total_files, \
          CAST(COALESCE(SUM(size_bytes), 0) AS BIGINT) AS total_bytes, \
          COALESCE(SUM(CASE WHEN status = {downloaded} THEN 1 ELSE 0 END), 0) AS downloaded_files, \
          CAST(COALESCE(SUM(CASE WHEN status = {downloaded} THEN size_bytes ELSE 0 END), 0) AS BIGINT) AS downloaded_bytes, \
          COALESCE(SUM(CASE WHEN status = {failed} THEN 1 ELSE 0 END), 0) AS failed_files \
-         FROM rustup_package_file WHERE snapshot_id = {}",
+         FROM rustup_package_file WHERE snapshot_id = {} AND available = {}{}",
         placeholder_of(backend, 1),
+        placeholder_of(backend, 2),
+        scope_filter,
         downloaded = PACKAGE_FILE_STATUS_DOWNLOADED,
         failed = PACKAGE_FILE_STATUS_FAILED,
     );
-    let statement = Statement::from_sql_and_values(backend, sql, vec![snapshot_id.into()]);
+    let mut values = vec![snapshot_id.into(), true.into()];
+    if has_selected {
+        values.push(true.into());
+    }
+    let statement = Statement::from_sql_and_values(backend, sql, values);
     let counters = SnapshotFileCounters::find_by_statement(statement)
         .one(db)
         .await
