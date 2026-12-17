@@ -63,14 +63,30 @@ impl RustupSyncTaskService {
         let mut last_error: Option<AppError> = None;
         let mut retry_count = 0;
         let mut attempted = false;
-        for endpoint in &endpoints {
-            let key = endpoint_key(endpoint);
-            let attempts = endpoint.retry_attempts();
-            for attempt in 1..=attempts {
+        // 同一端点最多尝试 retry_attempts() 次，但轮次之间必须先遍历完其它端点：
+        // 一次上游失败立即换源，而不是在坏源上连续等待两次，失败后再换下一个。
+        let max_rounds = endpoints
+            .iter()
+            .map(|endpoint| endpoint.retry_attempts())
+            .max()
+            .unwrap_or(1)
+            .max(1);
+        let mut not_found_keys: Vec<String> = Vec::new();
+        for round in 1..=max_rounds {
+            let mut round_attempted = false;
+            for endpoint in &endpoints {
+                if round > endpoint.retry_attempts() {
+                    continue;
+                }
+                let key = endpoint_key(endpoint);
+                if not_found_keys.iter().any(|item| item == &key) {
+                    continue;
+                }
                 let Some(_admission) = self.health.admit(&key) else {
-                    break;
+                    continue;
                 };
                 attempted = true;
+                round_attempted = true;
                 // 每轮都重新读取文件行：上一轮写入的 accept_ranges / etag / last_modified
                 // 是断点续传的前提，沿用内存里的旧快照会让重试永远从头下载。
                 let Some(current) = self.load_file_task(file.id).await? else {
@@ -115,13 +131,24 @@ impl RustupSyncTaskService {
                         .await?;
                         last_error = Some(error);
                         if not_found {
-                            // 该端点没有这个文件，直接换下一个端点，不再重复等待。
-                            break;
-                        }
-                        if attempt < attempts {
-                            sleep_before_retry(endpoint, attempt, attempts).await;
+                            // 该端点已确认缺失此文件，后续轮次不再重复请求它。
+                            not_found_keys.push(key);
                         }
                     }
+                }
+            }
+            if !round_attempted {
+                break;
+            }
+            if round < max_rounds {
+                let backoff = endpoints
+                    .iter()
+                    .filter(|endpoint| endpoint.retry_attempts() > round)
+                    .map(|endpoint| endpoint.retry_backoff().max(0))
+                    .min()
+                    .unwrap_or(0);
+                if backoff > 0 {
+                    tokio::time::sleep(Duration::from_millis(backoff as u64)).await;
                 }
             }
         }

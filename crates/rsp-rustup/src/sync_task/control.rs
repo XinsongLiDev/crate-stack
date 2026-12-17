@@ -195,8 +195,8 @@ impl RustupSyncTaskService {
         &self,
         task_id: i64,
         run_token: &str,
-    ) -> Result<(), AppError> {
-        rustup_sync_task_file::Entity::update_many()
+    ) -> Result<u64, AppError> {
+        let result = rustup_sync_task_file::Entity::update_many()
             .col_expr(
                 rustup_sync_task_file::Column::Status,
                 Expr::value(FILE_STATUS_PENDING),
@@ -218,7 +218,71 @@ impl RustupSyncTaskService {
             .exec(&self.db)
             .await
             .map_err(map_db_error)?;
-        Ok(())
+        Ok(result.rows_affected)
+    }
+
+    /// 运行中任务立即重排失败文件：只改当前 runToken 下的 FAILED 行为 PENDING，
+    /// 不更换 runToken、不改任务状态，与正在下载的文件并行执行。
+    ///
+    /// 事务内锁定任务行并复核状态，避免与最后一次计数刷新把任务写成终态相互竞争。
+    pub(super) async fn requeue_active_failed_files(
+        &self,
+        task_id: i64,
+        run_token: &str,
+    ) -> Result<u64, AppError> {
+        let backend = self.db.get_database_backend();
+        let run_token = run_token.to_owned();
+        transaction_write(&self.db, move |txn| {
+            Box::pin(async move {
+                let task = with_row_lock(rustup_sync_task::Entity::find_by_id(task_id), backend)
+                    .one(txn)
+                    .await
+                    .map_err(map_db_error)?;
+                let Some(task) = task else {
+                    return Err(AppError::new(ErrorCode::ArtifactFileNotFound));
+                };
+                if !matches!(task.status, TASK_STATUS_PENDING | TASK_STATUS_RUNNING) {
+                    return Err(AppError::with_message(
+                        ErrorCode::ArtifactDuplicate,
+                        "任务状态已变化，请刷新后重试",
+                    ));
+                }
+                if task.jobrunr_job_id.as_deref() != Some(run_token.as_str()) {
+                    return Err(AppError::with_message(
+                        ErrorCode::ArtifactDuplicate,
+                        "任务状态已变化，请刷新后重试",
+                    ));
+                }
+                if task.pause_requested || task.stop_requested {
+                    return Err(AppError::with_message(
+                        ErrorCode::ArtifactDuplicate,
+                        "任务已请求暂停或停止，不能重试失败文件",
+                    ));
+                }
+                let result = rustup_sync_task_file::Entity::update_many()
+                    .col_expr(
+                        rustup_sync_task_file::Column::Status,
+                        Expr::value(FILE_STATUS_PENDING),
+                    )
+                    .col_expr(
+                        rustup_sync_task_file::Column::LastError,
+                        Expr::value(None::<String>),
+                    )
+                    .col_expr(
+                        rustup_sync_task_file::Column::UpdatedAt,
+                        Expr::value(Utc::now().fixed_offset()),
+                    )
+                    .filter(rustup_sync_task_file::Column::TaskId.eq(task_id))
+                    .filter(rustup_sync_task_file::Column::RunToken.eq(run_token.as_str()))
+                    .filter(rustup_sync_task_file::Column::Status.eq(FILE_STATUS_FAILED))
+                    .exec(txn)
+                    .await
+                    .map_err(map_db_error)?;
+                Ok(result.rows_affected)
+            })
+        })
+        .await
+        .map_err(map_txn_error)
     }
 
     pub(super) async fn try_claim_pending_task(
@@ -502,8 +566,16 @@ impl RustupSyncTaskService {
             .await
             .map_err(map_db_error)?;
         self.advance_terminal_status(&task, &counters).await?;
-        if let Some(snapshot_id) = task.snapshot_id {
-            let _ = self.registry().refresh_snapshot_counters(snapshot_id).await;
+        if let Some(snapshot_id) = task.snapshot_id
+            && let Err(error) = self.registry().refresh_snapshot_counters(snapshot_id).await
+        {
+            tracing::warn!(
+                task_id,
+                snapshot_id,
+                %error,
+                "刷新 rustup 快照统计失败，将在下一刷新周期重试"
+            );
+            self.dirty.mark(task_id);
         }
         self.sync_job(task_id, None).await
     }

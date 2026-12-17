@@ -18,7 +18,8 @@ use axum::routing::get;
 use axum_test::TestServer;
 use rsp_api::AppState;
 use rsp_infra::entity::{
-    proxy_repository, repository, repository_proxy_binding, rustup_sync_task, rustup_sync_task_file,
+    proxy_repository, repository, repository_proxy_binding, rustup_snapshot, rustup_sync_task,
+    rustup_sync_task_file,
 };
 use sea_orm::sea_query::Expr;
 use sea_orm::{ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, Set};
@@ -187,6 +188,20 @@ fn interrupted_response(payload: Vec<u8>, prefix: usize) -> axum::response::Resp
         .header(axum::http::header::ETAG, "\"interrupted\"")
         .body(axum::body::Body::from_stream(stream))
         .expect("构造断流响应失败")
+}
+
+/// 延迟返回响应体的响应，用于让下载任务保持运行中状态。
+fn delayed_response(payload: Vec<u8>, delay: Duration) -> axum::response::Response {
+    let stream = futures_util::stream::once(async move {
+        tokio::time::sleep(delay).await;
+        Ok::<_, std::io::Error>(axum::body::Bytes::from(payload))
+    });
+    axum::response::Response::builder()
+        .status(axum::http::StatusCode::OK)
+        .header(axum::http::header::ACCEPT_RANGES, "bytes")
+        .header(axum::http::header::ETAG, "\"delayed\"")
+        .body(axum::body::Body::from_stream(stream))
+        .expect("构造延迟响应失败")
 }
 
 /// 构造 404 响应。
@@ -700,6 +715,248 @@ async fn full_mode_downloads_files_to_dist_cache() {
     assert!(cached.is_file(), "缓存文件应存在：{}", cached.display());
     let bytes = std::fs::read(&cached).expect("读取缓存文件");
     assert_eq!(bytes, payload);
+}
+
+/// 一个代理失败后必须立即切换到下一个代理，不能先在坏源上把重试次数耗尽。
+#[tokio::test]
+async fn bad_proxy_is_tried_once_before_switching_to_next_proxy() {
+    let Some((state, database, _root)) = prepare().await else {
+        return;
+    };
+    let payload = b"failover-package-bytes".to_vec();
+    let first_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let second_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let first_payload = payload.clone();
+    let first_count = Arc::clone(&first_calls);
+    let first = upstream_with(move |base| {
+        let manifest = manifest_with_package(&base, &first_payload);
+        move |path: String| {
+            if path == "dist/channel-rust-stable.toml" {
+                (200, manifest.clone().into_bytes())
+            } else if path.ends_with("rustc-1.79.0-x86_64-unknown-linux-gnu.tar.xz") {
+                first_count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                (500, Vec::new())
+            } else {
+                (404, Vec::new())
+            }
+        }
+    })
+    .await;
+    let second_payload = payload.clone();
+    let second_count = Arc::clone(&second_calls);
+    let second = upstream_with(move |base| {
+        let manifest = manifest_with_package(&base, &second_payload);
+        move |path: String| {
+            if path == "dist/channel-rust-stable.toml" {
+                (200, manifest.clone().into_bytes())
+            } else if path.ends_with("rustc-1.79.0-x86_64-unknown-linux-gnu.tar.xz") {
+                second_count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                (200, second_payload.clone())
+            } else {
+                (404, Vec::new())
+            }
+        }
+    })
+    .await;
+    let first_proxy_id = seed_rustup_proxy(&database, &first).await;
+    let second_proxy_id = seed_additional_rustup_proxy(&database, "second-mirror", &second).await;
+    set_retry_count(&database, first_proxy_id, 1).await;
+    set_retry_count(&database, second_proxy_id, 1).await;
+    let server = server(Arc::clone(&state));
+    let response = create_task(
+        &server,
+        json!({
+            "version": "stable",
+            "mode": 3,
+            "proxySelectionMode": 2,
+            "proxyRepositoryIds": [first_proxy_id, second_proxy_id]
+        }),
+    )
+    .await;
+    response.assert_status_ok();
+    let task_id = response.json::<Value>()["data"]["id"]
+        .as_i64()
+        .expect("任务 ID");
+    let task = wait_for_status(&server, task_id, &[6, 7, 8]).await;
+    assert_eq!(
+        task["data"]["status"].as_i64(),
+        Some(6),
+        "切换健康代理后任务应成功：{task}"
+    );
+    assert_eq!(
+        first_calls.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "第一个代理失败一次后应立即换源，不应同源先重试"
+    );
+    assert_eq!(
+        second_calls.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "第二个代理应一次下载成功"
+    );
+}
+
+/// 运行中的任务存在失败文件时可立即重排失败文件，而不必等待其余文件结束。
+#[tokio::test]
+async fn running_task_can_retry_failed_files_immediately() {
+    let Some((state, database, _root)) = prepare().await else {
+        return;
+    };
+    let hanging_payload = b"hanging-package-bytes".to_vec();
+    let linux_payload = b"retryable-package-bytes".to_vec();
+    let linux_attempts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let hanging = upstream_raw(move |base| {
+        let mut manifest = manifest_with_package(&base, &linux_payload);
+        manifest.push_str("[pkg.rust.target.x86_64-pc-windows-gnu]\navailable = true\n");
+        manifest.push_str(&format!(
+            "xz_url = \"{base}/dist/2024-06-13/rustc-1.79.0-x86_64-pc-windows-gnu.tar.xz\"\n"
+        ));
+        manifest.push_str(&format!("xz_hash = \"{}\"\n", sha256_hex(&hanging_payload)));
+        manifest.push_str(&format!("xz_size = {}\n", hanging_payload.len()));
+        let package = hanging_payload.clone();
+        let linux = linux_payload.clone();
+        let attempts = Arc::clone(&linux_attempts);
+        move |path: String, _headers| {
+            if path == "dist/channel-rust-stable.toml" {
+                full_response(manifest.as_bytes(), "\"two-targets\"")
+            } else if path.ends_with("rustc-1.79.0-x86_64-unknown-linux-gnu.tar.xz") {
+                if attempts.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+                    not_found()
+                } else {
+                    full_response(&linux, "\"linux-retry-ok\"")
+                }
+            } else if path.ends_with("rustc-1.79.0-x86_64-pc-windows-gnu.tar.xz") {
+                delayed_response(package.clone(), Duration::from_secs(2))
+            } else {
+                not_found()
+            }
+        }
+    })
+    .await;
+    let proxy_id = seed_rustup_proxy(&database, &hanging).await;
+    let server = server(Arc::clone(&state));
+    let response = create_task(
+        &server,
+        json!({
+            "version": "stable",
+            "mode": 3,
+            "proxySelectionMode": 2,
+            "proxyRepositoryIds": [proxy_id]
+        }),
+    )
+    .await;
+    response.assert_status_ok();
+    let task_id = response.json::<Value>()["data"]["id"]
+        .as_i64()
+        .expect("任务 ID");
+
+    let mut running_window_seen = false;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let mut failed_file_id = 0;
+    while tokio::time::Instant::now() < deadline {
+        let live = server
+            .get(&format!(
+                "/api/rustup/sync-tasks/{task_id}/live?filePage=1&fileSize=20"
+            ))
+            .await;
+        live.assert_status_ok();
+        let live: Value = live.json();
+        let failed = live["data"]["files"]["items"]
+            .as_array()
+            .map(|items| {
+                items
+                    .iter()
+                    .filter(|item| item["status"].as_i64() == Some(6))
+                    .count()
+            })
+            .unwrap_or(0);
+        let running = live["data"]["fileCounts"]["running"].as_i64().unwrap_or(0);
+        let can_retry = live["data"]["availableActions"]
+            .as_array()
+            .is_some_and(|actions| actions.iter().any(|action| action.as_i64() == Some(5)));
+        if failed > 0 && running > 0 && can_retry {
+            running_window_seen = true;
+            if let Some(items) = live["data"]["files"]["items"].as_array() {
+                for item in items {
+                    if item["status"].as_i64() == Some(6) {
+                        failed_file_id = item["id"].as_i64().unwrap_or(0);
+                    }
+                }
+            }
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(
+        running_window_seen,
+        "任务应同时存在失败文件与运行中文件，才能验证运行中重试"
+    );
+    assert!(failed_file_id > 0, "应能定位失败文件");
+    let task_before = rustup_sync_task::Entity::find_by_id(task_id)
+        .one(&database)
+        .await
+        .expect("查询任务")
+        .expect("任务存在");
+    let token_before = task_before
+        .jobrunr_job_id
+        .clone()
+        .expect("任务应已有运行 token");
+
+    let retry = server
+        .post(&format!("/api/rustup/sync-tasks/{task_id}/retry-failed"))
+        .await;
+    retry.assert_status_ok();
+    let retry_body: Value = retry.json();
+    assert_eq!(retry_body["message"].as_str(), Some("操作成功"));
+    assert_eq!(
+        retry_body["data"]["message"].as_str(),
+        Some("失败文件已重新排队")
+    );
+
+    let task_after = rustup_sync_task::Entity::find_by_id(task_id)
+        .one(&database)
+        .await
+        .expect("查询任务")
+        .expect("任务存在");
+    assert_eq!(
+        task_after.jobrunr_job_id.as_deref(),
+        Some(token_before.as_str()),
+        "运行中重试不应换发 runToken"
+    );
+    let file_after = rustup_sync_task_file::Entity::find_by_id(failed_file_id)
+        .one(&database)
+        .await
+        .expect("查询失败文件")
+        .expect("文件存在");
+    assert!(
+        file_after.status != rsp_rustup::FILE_STATUS_FAILED || file_after.retry_count > 1,
+        "失败文件应已重新排队并再次执行，而不是保持原失败状态"
+    );
+
+    let task = wait_for_status(&server, task_id, &[6, 7, 8]).await;
+    assert_eq!(
+        task["data"]["status"].as_i64(),
+        Some(6),
+        "失败文件重跑成功后任务应恢复成功：{task}"
+    );
+    let snapshot_id = task_after.snapshot_id.expect("任务应关联快照");
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let mut snapshot = None;
+    while tokio::time::Instant::now() < deadline {
+        let current = rustup_snapshot::Entity::find_by_id(snapshot_id)
+            .one(&database)
+            .await
+            .expect("查询快照")
+            .expect("快照存在");
+        if current.status == 3 && current.failed_files == 0 {
+            snapshot = Some(current);
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let snapshot = snapshot.expect("失败文件重跑后快照应恢复成功状态");
+    assert_eq!(snapshot.failed_files, 0);
+    assert_eq!(snapshot.downloaded_files, 2);
+    assert_eq!(snapshot.release_status, Some(3));
 }
 
 #[tokio::test]

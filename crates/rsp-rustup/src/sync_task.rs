@@ -26,7 +26,6 @@ use rsp_platform::job::{JobLifecycle, JobQueue, JobStatus, JobTask, JobType};
 use rsp_platform::proxy::support::build_upstream_uri;
 use rsp_platform::proxy::{
     EffectiveProxyEndpoint, ProxyEndpointKind, ProxyHealthRegistry, ProxyService,
-    sleep_before_retry,
 };
 use rsp_platform::repository::DEFAULT_RUSTUP_REPOSITORY_CODE;
 use sea_orm::sea_query::Expr;
@@ -772,10 +771,14 @@ fn is_mutable_status(status: i32) -> bool {
     )
 }
 
-fn available_actions(status: i32) -> Vec<i32> {
+fn available_actions(status: i32, failed_files: i64) -> Vec<i32> {
     match status {
         TASK_STATUS_PENDING | TASK_STATUS_RUNNING => {
-            vec![ACTION_PAUSE, ACTION_STOP, ACTION_CANCEL, ACTION_DELETE]
+            let mut actions = vec![ACTION_PAUSE, ACTION_STOP, ACTION_CANCEL, ACTION_DELETE];
+            if failed_files > 0 {
+                actions.push(ACTION_RETRY_FAILED);
+            }
+            actions
         }
         TASK_STATUS_PAUSED => vec![ACTION_RESUME, ACTION_STOP, ACTION_CANCEL, ACTION_DELETE],
         TASK_STATUS_STOPPING => vec![ACTION_CANCEL, ACTION_DELETE],

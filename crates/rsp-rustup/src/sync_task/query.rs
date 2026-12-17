@@ -146,7 +146,7 @@ impl RustupSyncTaskService {
         let target_triples = read_string_list(task.target_triples_json.as_deref())?;
         let components = read_string_list(task.components_json.as_deref())?;
         Ok(RustupSyncTaskLiveView {
-            available_actions: available_actions(task.status),
+            available_actions: available_actions(task.status, counters.failed),
             file_counts: counters.to_view(),
             progress_percent: progress_percent(&task, &counters),
             task: RustupSyncTaskView::from_model(&task),
@@ -336,12 +336,44 @@ impl RustupSyncTaskService {
     }
 
     /// 重跑失败文件。
+    ///
+    /// 运行中任务有失败文件时立即重新排队，不必等待其余文件全部结束；
+    /// 失败终态任务仍沿用换发 runToken、重新进入队列的完整重跑流程。
     pub async fn retry_failed(&self, task_id: i64) -> Result<RustupSyncTaskControlView, AppError> {
         let task = self.require_task(task_id).await?;
+        if matches!(task.status, TASK_STATUS_PENDING | TASK_STATUS_RUNNING) {
+            let Some(run_token) = task
+                .jobrunr_job_id
+                .clone()
+                .filter(|token| !token.is_empty())
+            else {
+                return Err(AppError::with_message(
+                    ErrorCode::ArtifactDuplicate,
+                    "任务缺少运行标识，请刷新后重试",
+                ));
+            };
+            let requeued = self
+                .requeue_active_failed_files(task_id, &run_token)
+                .await?;
+            if requeued == 0 {
+                return Err(AppError::with_message(
+                    ErrorCode::ArtifactDuplicate,
+                    "当前任务没有可重试的失败文件",
+                ));
+            }
+            self.refresh_task_counters(task_id).await?;
+            self.enqueue_pending_files(task_id, &run_token).await?;
+            self.sync_job(task_id, Some("失败文件已重新提交")).await?;
+            let task = self.require_task(task_id).await?;
+            return Ok(RustupSyncTaskControlView {
+                task: RustupSyncTaskView::from_model(&task),
+                message: "失败文件已重新排队".to_owned(),
+            });
+        }
         if !matches!(task.status, TASK_STATUS_PARTIAL_FAILED | TASK_STATUS_FAILED) {
             return Err(AppError::with_message(
                 ErrorCode::ArtifactDuplicate,
-                "只有失败终态任务可以重跑失败文件",
+                "只有运行中存在失败文件，或失败终态任务可以重跑失败文件",
             ));
         }
         let run_token = Uuid::new_v4().to_string();
