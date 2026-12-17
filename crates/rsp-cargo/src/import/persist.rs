@@ -1,6 +1,7 @@
 //! Cargo 仓库包导入的落库与清理：散装 crate 校验、批次写入、版本键与错误映射。
 
 use super::*;
+use rsp_infra::db::error::is_unique_violation;
 
 /// 校验散装 .crate 文件并落盘，产出与 zip 导入等价的 `PreparedCrate` 列表。
 ///
@@ -13,6 +14,7 @@ pub(super) fn prepare_crates_from_paths(
     files: Vec<(String, PathBuf)>,
     skipped: &mut Vec<CargoImportSkippedEntry>,
     strict: bool,
+    remove_sources: bool,
 ) -> Result<Vec<PreparedCrate>, AppError> {
     let mut prepared = Vec::new();
     let mut identities: BTreeSet<String> = BTreeSet::new();
@@ -24,7 +26,9 @@ pub(super) fn prepare_crates_from_paths(
                 return Err(error);
             }
             push_skipped(skipped, &original_name, None, SKIP_NOT_CRATE_FILE);
-            remove_uploaded_file(&uploaded_path);
+            if remove_sources {
+                remove_uploaded_file(&uploaded_path);
+            }
             continue;
         }
         // 摘要只算一次：这里既用于清单比对，也直接交给存储层，避免落盘时再整读一遍。
@@ -39,7 +43,9 @@ pub(super) fn prepare_crates_from_paths(
                 }
                 tracing::warn!(file = %original_name, error = %error.message(), "Cargo 散装导入跳过元数据不可读的文件");
                 push_skipped(skipped, &original_name, None, SKIP_METADATA_UNREADABLE);
-                remove_uploaded_file(&uploaded_path);
+                if remove_sources {
+                    remove_uploaded_file(&uploaded_path);
+                }
                 continue;
             }
         };
@@ -57,7 +63,9 @@ pub(super) fn prepare_crates_from_paths(
                 return Err(error);
             }
             push_skipped(skipped, &original_name, None, SKIP_FILE_NAME_MISMATCH);
-            remove_uploaded_file(&uploaded_path);
+            if remove_sources {
+                remove_uploaded_file(&uploaded_path);
+            }
             continue;
         }
         let identity = format!("{}\u{0}{}", metadata.name, metadata.version);
@@ -73,7 +81,9 @@ pub(super) fn prepare_crates_from_paths(
                 return Err(error);
             }
             push_skipped(skipped, &original_name, None, SKIP_DUPLICATE_ENTRY);
-            remove_uploaded_file(&uploaded_path);
+            if remove_sources {
+                remove_uploaded_file(&uploaded_path);
+            }
             continue;
         }
         let declared = CargoRepositoryBundleCrate {
@@ -97,7 +107,9 @@ pub(super) fn prepare_crates_from_paths(
             Some(&digest),
             None,
         )?;
-        remove_uploaded_file(&uploaded_path);
+        if remove_sources {
+            remove_uploaded_file(&uploaded_path);
+        }
         prepared.push(PreparedCrate {
             version_key: version_key(registry, &declared.name, &declared.version),
             declared,
@@ -122,11 +134,20 @@ pub(super) fn remove_uploaded_file(path: &Path) {
     }
 }
 
+/// 批量写入结果：成功写入或撞到并发导入造成的唯一约束冲突。
+pub(super) enum InsertBatchOutcome {
+    /// 整批写入成功。
+    Inserted,
+    /// 事务因唯一约束冲突回滚，调用方需要按数据库现状重新归类。
+    UniqueConflict,
+}
+
 /// 单事务写入一批 artifact 与 crate_version。
 pub(super) async fn insert_batch(
     db: &DatabaseConnection,
     batch: &[PreparedCrate],
-) -> Result<(), AppError> {
+) -> Result<InsertBatchOutcome, AppError> {
+    let item_count = batch.len();
     let now = Utc::now().fixed_offset();
     let mut artifacts = Vec::new();
     let mut versions = Vec::new();
@@ -182,25 +203,37 @@ pub(super) async fn insert_batch(
             ..Default::default()
         });
     }
-    transaction_write(db, move |txn| {
+    let result = transaction_write(db, move |txn| {
         Box::pin(async move {
             if !artifacts.is_empty() {
                 ArtifactEntity::insert_many(artifacts)
                     .exec_without_returning(txn)
-                    .await
-                    .map_err(map_db_error)?;
+                    .await?;
             }
             if !versions.is_empty() {
                 VersionEntity::insert_many(versions)
                     .exec_without_returning(txn)
-                    .await
-                    .map_err(map_db_error)?;
+                    .await?;
             }
-            Ok(())
+            Ok::<(), sea_orm::DbErr>(())
         })
     })
-    .await
-    .map_err(map_txn_error)
+    .await;
+    match result {
+        Ok(()) => Ok(InsertBatchOutcome::Inserted),
+        Err(sea_orm::TransactionError::Connection(error))
+        | Err(sea_orm::TransactionError::Transaction(error))
+            if is_unique_violation(&error) =>
+        {
+            tracing::warn!(
+                crate_count = item_count,
+                "Cargo 导入批次与并发写入发生唯一键冲突，重新按数据库现状归类"
+            );
+            Ok(InsertBatchOutcome::UniqueConflict)
+        }
+        Err(sea_orm::TransactionError::Connection(error))
+        | Err(sea_orm::TransactionError::Transaction(error)) => Err(map_db_error(error)),
+    }
 }
 
 /// 由版本唯一键还原 registry 编码。
@@ -253,9 +286,12 @@ pub(super) fn remove_quietly(storage: &LocalStorage, relative_path: &str) {
     }
 }
 
-pub(super) fn cleanup_files(storage: &LocalStorage, files: &[String]) {
-    for file in files {
-        remove_quietly(storage, file);
+/// 只清理本批尚未入库的新文件；已复用既有制品的条目不持有新文件。
+pub(super) fn cleanup_owned_files(storage: &LocalStorage, batch: &[PreparedCrate]) {
+    for item in batch {
+        if item.new_artifact {
+            remove_quietly(storage, &item.relative_path);
+        }
     }
 }
 
@@ -285,11 +321,4 @@ pub(super) fn join_error(error: tokio::task::JoinError) -> AppError {
 pub(super) fn map_db_error(error: sea_orm::DbErr) -> AppError {
     tracing::error!(error = %error, "数据库操作失败");
     AppError::from(ErrorCode::InternalError).with_source(error)
-}
-
-pub(super) fn map_txn_error(error: sea_orm::TransactionError<AppError>) -> AppError {
-    match error {
-        sea_orm::TransactionError::Connection(error) => map_db_error(error),
-        sea_orm::TransactionError::Transaction(error) => error,
-    }
 }

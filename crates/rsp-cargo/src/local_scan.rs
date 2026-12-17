@@ -16,7 +16,6 @@ use rsp_infra::collect_files;
 use rsp_infra::entity::artifact::{self, Column as ArtifactColumn, Entity as ArtifactEntity};
 use rsp_infra::entity::crate_version::{self, Column as VersionColumn, Entity as VersionEntity};
 use rsp_infra::entity::local_scan_lease::{self, Column as LeaseColumn, Entity as LeaseEntity};
-use rsp_infra::transaction_write;
 use rsp_platform::job::{JobLifecycle, JobQueue, JobStatus, JobTask, JobType, JobView};
 use rsp_platform::local_scan::{RustupScanDelegate, RustupScanFileType, RustupScanSink};
 use rsp_platform::sha256_cache::Sha256MtimeCache;
@@ -253,8 +252,10 @@ pub struct LocalScanResponse {
     pub scanned_files: i64,
     /// 导入数量。
     pub imported: i64,
-    /// 跳过数量。
+    /// 跳过数量（不含内容冲突）。
     pub skipped: i64,
+    /// 同版本不同内容的冲突数量（保留本地版本，不覆盖）。
+    pub conflicts: i64,
     /// 失败数量。
     pub failed: i64,
     /// 移动数量。
@@ -307,6 +308,7 @@ pub struct LocalScanAccumulator {
     scanned_files: i64,
     imported: i64,
     skipped: i64,
+    conflicts: i64,
     failed: i64,
     moved: i64,
     copied: i64,
@@ -326,6 +328,7 @@ impl LocalScanAccumulator {
             scanned_files: 0,
             imported: 0,
             skipped: 0,
+            conflicts: 0,
             failed: 0,
             moved: 0,
             copied: 0,
@@ -361,6 +364,18 @@ impl LocalScanAccumulator {
         message: impl Into<String>,
     ) {
         self.skipped += count.max(0);
+        self.push(path, file_type, LocalScanItemStatus::Skipped, message);
+    }
+
+    /// 记录同版本不同内容的冲突（保留本地版本，计入 conflicts 而不计入 skipped）。
+    pub fn record_conflicts(
+        &mut self,
+        path: impl Into<String>,
+        file_type: LocalScanFileType,
+        count: i64,
+        message: impl Into<String>,
+    ) {
+        self.conflicts += count.max(0);
         self.push(path, file_type, LocalScanItemStatus::Skipped, message);
     }
 
@@ -412,6 +427,7 @@ impl LocalScanAccumulator {
             scanned_files: self.scanned_files,
             imported: self.imported,
             skipped: self.skipped,
+            conflicts: self.conflicts,
             failed: self.failed,
             moved: self.moved,
             copied: self.copied,
@@ -581,7 +597,9 @@ impl LocalScanService {
 struct ImportOutcome {
     imported: i64,
     skipped: i64,
+    conflicts: i64,
     message: String,
+    conflict_message: String,
     registry_code: Option<String>,
     /// 随本次导入一并消费的附加文件（多卷离线包的其余分卷）。
     consumed: Vec<PathBuf>,
@@ -589,11 +607,19 @@ struct ImportOutcome {
 
 impl ImportOutcome {
     /// 构造只有主文件被消费的导入结果。
-    fn new(imported: i64, skipped: i64, message: String, registry_code: Option<String>) -> Self {
+    fn new(
+        imported: i64,
+        skipped: i64,
+        conflicts: i64,
+        message: String,
+        registry_code: Option<String>,
+    ) -> Self {
         Self {
             imported,
             skipped,
+            conflicts,
             message,
+            conflict_message: "存在同版本不同内容的冲突条目，已保留本地版本".to_owned(),
             registry_code,
             consumed: Vec::new(),
         }

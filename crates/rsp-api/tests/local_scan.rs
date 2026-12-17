@@ -47,8 +47,13 @@ async fn prepare_with_intranet() -> Option<(Arc<AppState>, DatabaseConnection, P
 
 /// 构造合法 `.crate` 包（gzip + tar，内含 `{name}-{version}/Cargo.toml`）。
 fn crate_archive(name: &str, version: &str) -> Vec<u8> {
+    crate_archive_with_description(name, version, "测试 crate")
+}
+
+/// 构造带指定描述、摘要不同的 `.crate` 包，用于制造同版本不同内容的冲突。
+fn crate_archive_with_description(name: &str, version: &str, description: &str) -> Vec<u8> {
     let manifest = format!(
-        "[package]\nname = \"{name}\"\nversion = \"{version}\"\ndescription = \"测试 crate\"\n"
+        "[package]\nname = \"{name}\"\nversion = \"{version}\"\ndescription = \"{description}\"\n"
     );
     let mut tar_bytes = Vec::new();
     {
@@ -292,6 +297,182 @@ async fn import_inbox_imports_crate_and_archives_it() {
         .await
         .expect("统计制品失败");
     assert_eq!(artifacts, 1);
+}
+
+/// 同一内容重复放入收件箱：应跳过导入、归档源文件，且不在存储中留下孤儿副本。
+#[tokio::test]
+async fn import_inbox_duplicate_crate_is_skipped_without_orphan_file() {
+    let Some((state, database, root)) = prepare().await else {
+        return;
+    };
+    let server = server(Arc::clone(&state));
+    let crate_dir = inbox_root(&state).join("cargo-crates");
+    std::fs::create_dir_all(&crate_dir).expect("创建收件箱目录失败");
+    let file = crate_dir.join("alpha-0.1.0.crate");
+    let archive = crate_archive("alpha", "0.1.0");
+
+    std::fs::write(&file, &archive).expect("写入 crate 失败");
+    let first = server
+        .post("/api/local-scans/import-inbox")
+        .json(&json!({ "dryRun": false }))
+        .await;
+    first.assert_status_ok();
+    let body: Value = first.json();
+    assert_eq!(body["data"]["imported"], 1);
+    assert_eq!(body["data"]["skipped"], 0);
+    assert_eq!(body["data"]["conflicts"], 0);
+
+    std::fs::write(&file, &archive).expect("再次写入 crate 失败");
+    let second = server
+        .post("/api/local-scans/import-inbox")
+        .json(&json!({ "dryRun": false }))
+        .await;
+    second.assert_status_ok();
+    let body: Value = second.json();
+    assert_eq!(body["data"]["imported"], 0, "重复导入不得重复入库: {body}");
+    assert_eq!(body["data"]["skipped"], 1, "重复导入应计为跳过: {body}");
+    assert_eq!(body["data"]["conflicts"], 0);
+    assert_eq!(body["data"]["failed"], 0);
+    assert_eq!(body["data"]["moved"], 1);
+    assert!(!file.exists(), "重复文件应被归档而不是留在收件箱");
+
+    let versions = rsp_infra::entity::crate_version::Entity::find()
+        .count(&database)
+        .await
+        .expect("统计版本失败");
+    assert_eq!(versions, 1);
+    let artifacts = rsp_infra::entity::artifact::Entity::find()
+        .count(&database)
+        .await
+        .expect("统计制品失败");
+    assert_eq!(artifacts, 1);
+    let imports_dir = root.join("cargo/hosted/imports");
+    let stored_files = std::fs::read_dir(&imports_dir)
+        .map(|entries| entries.filter_map(Result::ok).count())
+        .unwrap_or(0);
+    assert_eq!(stored_files, 1, "跳过导入不应在 imports 目录留下孤儿副本");
+}
+
+/// 不同子目录出现同版本但内容不同：保留本地版本，响应报告冲突并清掉重复副本。
+#[tokio::test]
+async fn import_inbox_same_version_different_content_reports_conflict() {
+    let Some((state, database, _root)) = prepare().await else {
+        return;
+    };
+    let server = server(Arc::clone(&state));
+    let crate_dir = inbox_root(&state).join("cargo-crates");
+    std::fs::create_dir_all(&crate_dir).expect("创建收件箱目录失败");
+    let first_file = crate_dir.join("alpha-0.1.0.crate");
+    std::fs::write(
+        &first_file,
+        crate_archive_with_description("alpha", "0.1.0", "本地版本"),
+    )
+    .expect("写入 crate 失败");
+    let first = server
+        .post("/api/local-scans/import-inbox")
+        .json(&json!({ "dryRun": false }))
+        .await;
+    first.assert_status_ok();
+    let body: Value = first.json();
+    assert_eq!(body["data"]["imported"], 1);
+
+    let original = rsp_infra::entity::artifact::Entity::find()
+        .one(&database)
+        .await
+        .expect("读取制品失败")
+        .expect("缺少制品记录");
+    let original_sha = original.sha256.clone();
+
+    let nested = crate_dir.join("nested");
+    std::fs::create_dir_all(&nested).expect("创建子目录失败");
+    let conflict_file = nested.join("alpha-0.1.0.crate");
+    std::fs::write(
+        &conflict_file,
+        crate_archive_with_description("alpha", "0.1.0", "另一个版本"),
+    )
+    .expect("写入冲突 crate 失败");
+
+    let second = server
+        .post("/api/local-scans/import-inbox")
+        .json(&json!({ "dryRun": false }))
+        .await;
+    second.assert_status_ok();
+    let body: Value = second.json();
+    assert_eq!(body["data"]["imported"], 0, "冲突不得覆盖本地版本: {body}");
+    assert_eq!(body["data"]["skipped"], 0);
+    assert_eq!(body["data"]["conflicts"], 1, "不同内容应计入冲突: {body}");
+    assert_eq!(body["data"]["failed"], 0);
+    assert_eq!(body["data"]["moved"], 1);
+    assert!(!conflict_file.exists(), "冲突文件应被归档而不是留在收件箱");
+    let item_message = body["data"]["items"][0]["message"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(
+        item_message.contains("同版本已存在且内容不同"),
+        "冲突条目的说明应明确原因: {item_message}"
+    );
+
+    let versions = rsp_infra::entity::crate_version::Entity::find()
+        .all(&database)
+        .await
+        .expect("读取版本失败");
+    assert_eq!(versions.len(), 1);
+    assert_eq!(versions[0].sha256, original_sha, "本地版本摘要不得被替换");
+    let artifacts = rsp_infra::entity::artifact::Entity::find()
+        .all(&database)
+        .await
+        .expect("读取制品失败");
+    assert_eq!(artifacts.len(), 1);
+    assert_eq!(artifacts[0].sha256, original_sha);
+}
+
+/// 文件名与包内元数据不一致时跳过，不登记数据库，也不在存储中留下副本。
+#[tokio::test]
+async fn import_inbox_filename_mismatch_is_skipped_and_archived() {
+    let Some((state, database, root)) = prepare().await else {
+        return;
+    };
+    let server = server(Arc::clone(&state));
+    let crate_dir = inbox_root(&state).join("cargo-crates");
+    std::fs::create_dir_all(&crate_dir).expect("创建收件箱目录失败");
+    let file = crate_dir.join("alpha-0.1.0.crate");
+    std::fs::write(&file, crate_archive("beta", "0.1.0")).expect("写入 crate 失败");
+
+    let response = server
+        .post("/api/local-scans/import-inbox")
+        .json(&json!({ "dryRun": false }))
+        .await;
+    response.assert_status_ok();
+    let body: Value = response.json();
+    assert_eq!(body["data"]["imported"], 0);
+    assert_eq!(body["data"]["skipped"], 1);
+    assert_eq!(body["data"]["conflicts"], 0);
+    assert_eq!(body["data"]["failed"], 0);
+    assert_eq!(body["data"]["moved"], 1);
+    assert!(!file.exists(), "文件名不符的文件应被归档");
+    let message = body["data"]["items"][0]["message"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(
+        message.contains("文件名") && message.contains("不一致"),
+        "应说明文件名与元数据不一致: {message}"
+    );
+
+    let versions = rsp_infra::entity::crate_version::Entity::find()
+        .count(&database)
+        .await
+        .expect("统计版本失败");
+    assert_eq!(versions, 0);
+    let artifacts = rsp_infra::entity::artifact::Entity::find()
+        .count(&database)
+        .await
+        .expect("统计制品失败");
+    assert_eq!(artifacts, 0);
+    let imports_dir = root.join("cargo/hosted/imports");
+    let stored_files = std::fs::read_dir(&imports_dir)
+        .map(|entries| entries.filter_map(Result::ok).count())
+        .unwrap_or(0);
+    assert_eq!(stored_files, 0, "跳过文件不应留下孤儿存储副本");
 }
 
 /// 内网离线场景：`intranet` 模式关闭出网能力，但本地扫描导入必须照常可用。

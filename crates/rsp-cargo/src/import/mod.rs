@@ -534,6 +534,30 @@ impl CargoRepositoryImportService {
         registry_code: &str,
         files: Vec<(String, PathBuf)>,
     ) -> Result<ArtifactImportResponse, AppError> {
+        self.import_crates_from_paths_inner(registry_code, files, false)
+            .await
+    }
+
+    /// 导入收件箱中的一组散装 .crate 文件。
+    ///
+    /// 与 `import_crates_from_paths` 共用校验、去重、冲突归类与入库逻辑，但保留
+    /// 调用方传入的源文件：本地扫描在导入结束后还要把收件箱文件归档到
+    /// `processed` 或 `failed`，不能提前删除。跳过与冲突时只清理本次复制出的存储副本。
+    pub async fn import_crates_from_inbox_paths(
+        &self,
+        registry_code: &str,
+        files: Vec<(String, PathBuf)>,
+    ) -> Result<ArtifactImportResponse, AppError> {
+        self.import_crates_from_paths_inner(registry_code, files, true)
+            .await
+    }
+
+    async fn import_crates_from_paths_inner(
+        &self,
+        registry_code: &str,
+        files: Vec<(String, PathBuf)>,
+        preserve_sources: bool,
+    ) -> Result<ArtifactImportResponse, AppError> {
         if files.is_empty() {
             return Err(AppError::new(ErrorCode::CargoExportRegistryLimitExceeded));
         }
@@ -558,8 +582,14 @@ impl CargoRepositoryImportService {
             let strict = !self.config.allow_partial;
             tokio::task::spawn_blocking(move || {
                 let mut skipped = Vec::new();
-                let prepared =
-                    prepare_crates_from_paths(&storage, &registry, files, &mut skipped, strict)?;
+                let prepared = prepare_crates_from_paths(
+                    &storage,
+                    &registry,
+                    files,
+                    &mut skipped,
+                    strict,
+                    !preserve_sources,
+                )?;
                 Ok::<_, AppError>((prepared, skipped))
             })
             .await
@@ -656,11 +686,12 @@ impl CargoRepositoryImportService {
         let mut next_report = step;
         let mut processed = 0_i64;
         let mut imported = 0_i64;
-        let mut skipped = 0_i64;
+        // 准备阶段（文件名不符、元数据不可读、非 .crate 等）跳过的条目同样计入 skipped；
+        // skipped_entries 会在后续循环中继续追加内容冲突，因此必须在循环前取初始值。
+        let mut skipped = i64::try_from(skipped_entries.len()).unwrap_or(i64::MAX);
         let mut conflicts = 0_i64;
         let mut pending: Vec<PreparedCrate> = Vec::new();
         let mut imported_paths: BTreeSet<String> = BTreeSet::new();
-        let mut kept_files: Vec<String> = Vec::new();
 
         for mut item in prepared {
             processed += 1;
@@ -687,7 +718,6 @@ impl CargoRepositoryImportService {
                 item.file_name = existing.file_name.clone();
                 item.new_artifact = false;
             } else {
-                kept_files.push(item.relative_path.clone());
                 artifacts.insert(
                     item.sha256.clone(),
                     ArtifactRef {
@@ -698,13 +728,14 @@ impl CargoRepositoryImportService {
             }
             versions.insert(item.version_key.clone(), item.sha256.clone());
             pending.push(item);
-            imported += 1;
             if pending.len() >= batch_size {
                 let batch = std::mem::take(&mut pending);
-                if let Err(error) = insert_batch(&self.db, &batch).await {
-                    cleanup_files(&self.storage, &kept_files);
-                    return Err(error);
-                }
+                let (batch_imported, batch_skipped, batch_conflicts) = self
+                    .commit_batch(batch, &mut versions, &mut artifacts, &mut skipped_entries)
+                    .await?;
+                imported += batch_imported;
+                skipped += batch_skipped;
+                conflicts += batch_conflicts;
                 if processed >= next_report {
                     self.report_progress(processed, total);
                     next_report = processed.saturating_add(step);
@@ -713,10 +744,12 @@ impl CargoRepositoryImportService {
         }
         if !pending.is_empty() {
             let batch = std::mem::take(&mut pending);
-            if let Err(error) = insert_batch(&self.db, &batch).await {
-                cleanup_files(&self.storage, &kept_files);
-                return Err(error);
-            }
+            let (batch_imported, batch_skipped, batch_conflicts) = self
+                .commit_batch(batch, &mut versions, &mut artifacts, &mut skipped_entries)
+                .await?;
+            imported += batch_imported;
+            skipped += batch_skipped;
+            conflicts += batch_conflicts;
         }
         self.report_progress(processed, total);
 
@@ -728,7 +761,6 @@ impl CargoRepositoryImportService {
             .cloned()
             .collect();
         if !missing.is_empty() && !self.config.allow_partial {
-            cleanup_files(&self.storage, &kept_files);
             return Err(AppError::with_message(
                 ErrorCode::CargoRepositoryZipMissingEntry,
                 format!(
@@ -752,6 +784,151 @@ impl CargoRepositoryImportService {
             skipped_entries,
             completeness,
         })
+    }
+
+    /// 提交一批待入库条目；若撞到并发导入造成的唯一键冲突，按数据库现状重新归类后重试。
+    ///
+    /// 返回本批最终新增、同内容跳过与内容冲突的数量。唯一冲突时整个事务已回滚，
+    /// 已归类为跳过或冲突的条目只清理本次新写入的文件，不触碰既有存储文件。
+    async fn commit_batch(
+        &self,
+        batch: Vec<PreparedCrate>,
+        versions: &mut HashMap<String, String>,
+        artifacts: &mut HashMap<String, ArtifactRef>,
+        skipped_entries: &mut Vec<CargoImportSkippedEntry>,
+    ) -> Result<(i64, i64, i64), AppError> {
+        const MAX_UNIQUE_CONFLICT_RETRIES: usize = 3;
+        let mut batch = batch;
+        let mut imported = 0_i64;
+        let mut skipped = 0_i64;
+        let mut conflicts = 0_i64;
+        for attempt in 0..MAX_UNIQUE_CONFLICT_RETRIES {
+            match insert_batch(&self.db, &batch).await? {
+                InsertBatchOutcome::Inserted => {
+                    imported += i64::try_from(batch.len()).unwrap_or(i64::MAX);
+                    return Ok((imported, skipped, conflicts));
+                }
+                InsertBatchOutcome::UniqueConflict => {
+                    let (remaining, batch_skipped, batch_conflicts) = self
+                        .resolve_unique_conflicts(batch, versions, artifacts, skipped_entries)
+                        .await?;
+                    skipped += batch_skipped;
+                    conflicts += batch_conflicts;
+                    if remaining.is_empty() {
+                        return Ok((imported, skipped, conflicts));
+                    }
+                    if attempt + 1 == MAX_UNIQUE_CONFLICT_RETRIES {
+                        cleanup_owned_files(&self.storage, &remaining);
+                        return Err(AppError::with_message(
+                            ErrorCode::InternalError,
+                            "Cargo 导入在并发唯一键冲突后重试仍未完成",
+                        ));
+                    }
+                    batch = remaining;
+                }
+            }
+        }
+        Err(AppError::with_message(
+            ErrorCode::InternalError,
+            "Cargo 导入批次重试状态异常",
+        ))
+    }
+
+    /// 唯一键冲突回滚后，按数据库最新状态重新归类整批条目。
+    async fn resolve_unique_conflicts(
+        &self,
+        batch: Vec<PreparedCrate>,
+        versions: &mut HashMap<String, String>,
+        artifacts: &mut HashMap<String, ArtifactRef>,
+        skipped_entries: &mut Vec<CargoImportSkippedEntry>,
+    ) -> Result<(Vec<PreparedCrate>, i64, i64), AppError> {
+        let mut remaining = Vec::with_capacity(batch.len());
+        let mut skipped = 0_i64;
+        let mut conflicts = 0_i64;
+        for mut item in batch {
+            if let Some(existing_sha) = self.find_existing_version_sha(&item).await? {
+                if item.new_artifact {
+                    remove_quietly(&self.storage, &item.relative_path);
+                }
+                if let Some(existing) = self.find_artifact_by_sha(&item.sha256).await? {
+                    artifacts.insert(item.sha256.clone(), existing);
+                } else {
+                    artifacts.remove(&item.sha256);
+                }
+                versions.insert(item.version_key.clone(), existing_sha.clone());
+                if existing_sha.eq_ignore_ascii_case(&item.sha256) {
+                    skipped += 1;
+                } else {
+                    conflicts += 1;
+                    skipped_entries.push(CargoImportSkippedEntry {
+                        path: item.declared.path.clone(),
+                        crate_name: item.declared.name.clone(),
+                        crate_version: item.declared.version.clone(),
+                        reason: SKIP_CONTENT_CONFLICT.to_owned(),
+                    });
+                }
+                continue;
+            }
+            if let Some(existing) = self.find_artifact_by_sha(&item.sha256).await? {
+                if item.new_artifact {
+                    remove_quietly(&self.storage, &item.relative_path);
+                }
+                item.storage_path = existing.storage_path.clone();
+                item.file_name = existing.file_name.clone();
+                item.new_artifact = false;
+                artifacts.insert(item.sha256.clone(), existing);
+            } else if item.new_artifact {
+                artifacts.insert(
+                    item.sha256.clone(),
+                    ArtifactRef {
+                        storage_path: item.storage_path.clone(),
+                        file_name: item.file_name.clone(),
+                    },
+                );
+            } else {
+                return Err(AppError::with_message(
+                    ErrorCode::InternalError,
+                    "并发导入后既有 crate 制品缺失，无法复用",
+                ));
+            }
+            remaining.push(item);
+        }
+        Ok((remaining, skipped, conflicts))
+    }
+
+    /// 按版本唯一键读取数据库当前摘要。
+    async fn find_existing_version_sha(
+        &self,
+        item: &PreparedCrate,
+    ) -> Result<Option<String>, AppError> {
+        let registry = version_registry(&item.version_key);
+        let normalized = CargoIndexPath::normalize_crate_name(&item.metadata.name);
+        let rows = VersionEntity::find()
+            .filter(VersionColumn::RegistryCode.eq(registry.as_str()))
+            .filter(VersionColumn::CrateName.eq(normalized.as_str()))
+            .all(&self.db)
+            .await
+            .map_err(map_db_error)?;
+        Ok(rows
+            .into_iter()
+            .find(|row| {
+                version_key(&registry, &row.crate_name, &row.crate_version) == item.version_key
+            })
+            .map(|row| row.sha256))
+    }
+
+    /// 按摘要读取数据库当前制品存储位置。
+    async fn find_artifact_by_sha(&self, sha256: &str) -> Result<Option<ArtifactRef>, AppError> {
+        let row = ArtifactEntity::find()
+            .filter(ArtifactColumn::Kind.eq(ARTIFACT_KIND_CARGO_CRATE))
+            .filter(ArtifactColumn::Sha256.eq(sha256))
+            .one(&self.db)
+            .await
+            .map_err(map_db_error)?;
+        Ok(row.map(|row| ArtifactRef {
+            storage_path: row.storage_path,
+            file_name: row.file_name,
+        }))
     }
 
     async fn preload_artifacts(

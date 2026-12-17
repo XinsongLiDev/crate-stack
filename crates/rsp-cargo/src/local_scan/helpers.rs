@@ -406,11 +406,3 @@ pub(super) fn join_error(error: tokio::task::JoinError) -> AppError {
 pub(super) fn map_db_error(error: sea_orm::DbErr) -> AppError {
     AppError::new(ErrorCode::InternalError).with_source(error)
 }
-
-/// 事务错误。
-pub(super) fn map_txn_error(error: sea_orm::TransactionError<AppError>) -> AppError {
-    match error {
-        sea_orm::TransactionError::Connection(error) => map_db_error(error),
-        sea_orm::TransactionError::Transaction(error) => error,
-    }
-}

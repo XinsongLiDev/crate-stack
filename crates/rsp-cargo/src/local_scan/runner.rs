@@ -314,6 +314,14 @@ impl LocalScanService {
                         outcome.message,
                     );
                 }
+                if outcome.conflicts > 0 {
+                    accumulator.record_conflicts(
+                        relative.clone(),
+                        file_type,
+                        outcome.conflicts,
+                        outcome.conflict_message,
+                    );
+                }
                 if let Some(code) = outcome.registry_code {
                     touched.push(code);
                 }
@@ -359,13 +367,7 @@ impl LocalScanService {
                 // 本地扫描读的是本机落盘文件，不经过任何网络传输，因此不受
                 // `deployment.direct_upload_enabled`（HTTP 直传能力）约束：内网离线部署下
                 // 这正是唯一的制品入库途径。见 docs/operations/deployment.md「内网离线导入」。
-                let registry = self.import_crate_file(file, &file_name).await?;
-                Ok(ImportOutcome::new(
-                    1,
-                    0,
-                    format!("crate 已导入: {file_name}"),
-                    Some(registry),
-                ))
+                self.import_crate_outcome(file, &file_name).await
             }
             LocalScanFileType::CargoRepositoryBundle => {
                 let service = CargoRepositoryImportService::new(
@@ -380,6 +382,7 @@ impl LocalScanService {
                 Ok(ImportOutcome::new(
                     response.imported,
                     response.skipped,
+                    response.conflicts,
                     "Cargo v2 仓库包已导入".to_owned(),
                     Some(response.completeness.registry_code),
                 ))
@@ -394,19 +397,21 @@ impl LocalScanService {
                     return Ok(ImportOutcome::new(
                         0,
                         1,
+                        0,
                         "未注入 rustup 扫描委托，本次跳过".to_owned(),
                         None,
                     ));
                 };
                 let outcome = delegate.import_inbox_file(file, scan_file_type).await?;
                 let mut imported =
-                    ImportOutcome::new(outcome.imported, outcome.skipped, outcome.message, None);
+                    ImportOutcome::new(outcome.imported, outcome.skipped, 0, outcome.message, None);
                 imported.consumed = outcome.consumed;
                 Ok(imported)
             }
             LocalScanFileType::MetadataRecord => Ok(ImportOutcome::new(
                 0,
                 1,
+                0,
                 "元数据记录不能作为导入文件处理".to_owned(),
                 None,
             )),
@@ -421,123 +426,54 @@ impl LocalScanService {
             .map_err(join_error)?
     }
 
-    /// 导入单个 crate 文件并返回 registry 编码。
-    pub(super) async fn import_crate_file(
+    /// 通过统一导入服务导入单个 crate 文件，并返回真实导入/跳过/冲突结果。
+    pub(super) async fn import_crate_outcome(
         &self,
         file: &Path,
         file_name: &str,
-    ) -> Result<String, AppError> {
+    ) -> Result<ImportOutcome, AppError> {
         if !file_name.ends_with(".crate") {
             return Err(AppError::new(ErrorCode::CargoExportFileNameInvalid));
         }
-        let metadata = Self::read_crate_metadata(file).await?;
-        let crate_name = CargoIndexPath::parse_crate_name(&metadata.name)?;
-        let semver_key = uniqueness_key(&metadata.version)?;
-        let display_name = CargoIndexPath::normalize_crate_display_name(&metadata.name)?;
-        let relative = format!(
-            "cargo/hosted/uploads/{}-{}",
-            uuid::Uuid::new_v4(),
-            file_name
+        let service = CargoRepositoryImportService::new(
+            self.db.clone(),
+            self.storage.clone(),
+            self.config.cargo.import.clone(),
+        )
+        .with_capacity(Some(self.config.import_capacity.clone()));
+        let response = service
+            .import_crates_from_inbox_paths(
+                DEFAULT_REGISTRY,
+                vec![(file_name.to_owned(), file.to_path_buf())],
+            )
+            .await?;
+        let conflict_message =
+            format!("crate 导入冲突: {file_name}，同版本已存在且内容不同，保留本地版本");
+        let skip_reason = response
+            .skipped_entries
+            .first()
+            .map(|entry| entry.reason.as_str());
+        let message = if response.imported > 0 {
+            format!("crate 已导入: {file_name}")
+        } else if response.conflicts > 0 {
+            conflict_message.clone()
+        } else {
+            format!(
+                "crate 导入跳过: {file_name}，{}",
+                skip_reason.unwrap_or("同内容已存在")
+            )
+        };
+        let mut outcome = ImportOutcome::new(
+            response.imported,
+            response.skipped,
+            response.conflicts,
+            message,
+            Some(response.completeness.registry_code),
         );
-        let storage = self.storage.clone();
-        let source = file.to_path_buf();
-        let relative_for_save = relative.clone();
-        let stored = tokio::task::spawn_blocking(move || {
-            storage.save_file(Path::new(&relative_for_save), &source)
-        })
-        .await
-        .map_err(join_error)??;
-        let size_bytes = stored.size as i64;
-        let sha256 = stored.sha256.clone();
-        let now = Utc::now().fixed_offset();
-        let db = self.db.clone();
-        let crate_name_owned = crate_name.clone();
-        let version = metadata.version.clone();
-        let file_name_owned = file_name.to_owned();
-        let relative_owned = relative.clone();
-        let result = transaction_write(&db, move |txn| {
-            Box::pin(async move {
-                let existing = ArtifactEntity::find()
-                    .filter(ArtifactColumn::Kind.eq(ARTIFACT_KIND_CARGO_CRATE))
-                    .filter(ArtifactColumn::Sha256.eq(sha256.as_str()))
-                    .one(txn)
-                    .await
-                    .map_err(map_db_error)?;
-                if existing.is_none() {
-                    artifact::ActiveModel {
-                        kind: Set(ARTIFACT_KIND_CARGO_CRATE),
-                        source: Set(ARTIFACT_SOURCE_CLI_UPLOAD),
-                        package_name: Set(Some(crate_name_owned.clone())),
-                        package_version: Set(Some(version.clone())),
-                        file_name: Set(file_name_owned.clone()),
-                        storage_path: Set(relative_owned.clone()),
-                        size_bytes: Set(size_bytes),
-                        sha256: Set(sha256.clone()),
-                        content_type: Set(Some(CRATE_CONTENT_TYPE.to_owned())),
-                        created_at: Set(now),
-                        updated_at: Set(now),
-                        ..Default::default()
-                    }
-                    .insert(txn)
-                    .await
-                    .map_err(map_db_error)?;
-                }
-                let found = VersionEntity::find()
-                    .filter(VersionColumn::RegistryCode.eq(DEFAULT_REGISTRY))
-                    .filter(VersionColumn::CrateName.eq(crate_name_owned.as_str()))
-                    .filter(VersionColumn::SemverKey.eq(semver_key.as_str()))
-                    .one(txn)
-                    .await
-                    .map_err(map_db_error)?;
-                if found.is_none() {
-                    crate_version::ActiveModel {
-                        registry_code: Set(DEFAULT_REGISTRY.to_owned()),
-                        crate_name: Set(crate_name_owned),
-                        crate_display_name: Set(Some(display_name)),
-                        crate_version: Set(version),
-                        semver_key: Set(Some(semver_key)),
-                        dependencies_json: Set(default_text(&metadata.dependencies_json, "[]")),
-                        features_json: Set(default_text(&metadata.features_json, "{}")),
-                        features2_json: Set(metadata.features2_json.clone()),
-                        links: Set(metadata.links.clone()),
-                        rust_version: Set(metadata.rust_version.clone()),
-                        description: Set(normalize_optional(metadata.description.as_deref())),
-                        license: Set(normalize_optional(metadata.license.as_deref())),
-                        license_file: Set(normalize_optional(metadata.license_file.as_deref())),
-                        readme: Set(normalize_optional(metadata.readme.as_deref())),
-                        documentation: Set(normalize_optional(metadata.documentation.as_deref())),
-                        homepage: Set(normalize_optional(metadata.homepage.as_deref())),
-                        repository: Set(normalize_optional(metadata.repository.as_deref())),
-                        keywords_json: Set(metadata.keywords_json.clone()),
-                        categories_json: Set(metadata.categories_json.clone()),
-                        publisher: Set(None),
-                        downloads: Set(0),
-                        last_downloaded_at: Set(None),
-                        yanked: Set(false),
-                        size_bytes: Set(size_bytes),
-                        sha256: Set(sha256),
-                        file_name: Set(file_name_owned),
-                        storage_path: Set(relative_owned),
-                        source: Set(CRATE_VERSION_SOURCE_CLI_UPLOAD),
-                        created_at: Set(now),
-                        updated_at: Set(now),
-                        ..Default::default()
-                    }
-                    .insert(txn)
-                    .await
-                    .map_err(map_db_error)?;
-                }
-                Ok(())
-            })
-        })
-        .await;
-        if let Err(error) = result {
-            let storage = self.storage.clone();
-            let cleanup = relative.clone();
-            let _ = tokio::task::spawn_blocking(move || storage.remove(Path::new(&cleanup))).await;
-            return Err(map_txn_error(error));
+        if response.conflicts > 0 {
+            outcome.conflict_message = conflict_message;
         }
-        Ok(DEFAULT_REGISTRY.to_owned())
+        Ok(outcome)
     }
 
     /// 刷新受影响的 Cargo 索引。
