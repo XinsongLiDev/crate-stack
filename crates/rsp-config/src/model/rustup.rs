@@ -148,6 +148,8 @@ impl Default for ChunkUploadConfig {
 pub struct LocalScanConfig {
     /// 是否启用定时导入目录扫描，默认 false。
     pub enabled: bool,
+    /// 同步扫描请求的最大处理时间，默认 1800000 ms（30 分钟），0 表示不限制。
+    pub sync_request_timeout_ms: u64,
     /// 导入收件箱根目录，空表示使用 storage.root 下的 import-inbox。
     pub import_inbox_root: String,
     /// 定时扫描间隔，默认 3600000 ms（1 小时）。
@@ -170,6 +172,7 @@ impl Default for LocalScanConfig {
     fn default() -> Self {
         Self {
             enabled: false,
+            sync_request_timeout_ms: 1_800_000,
             import_inbox_root: String::new(),
             fixed_delay_ms: 3_600_000,
             stable_quiet_period_ms: 3_000,

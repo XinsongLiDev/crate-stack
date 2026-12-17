@@ -15,7 +15,7 @@ Rust 版配置结构、键名、默认值与部署模式语义。
 
 1. 内置默认值（`Config::default()`）
 2. 外部配置文件，按 `-c` / `--config <路径>` > `RSP_CONFIG=<路径>` > `config/default.toml` 的顺序选出一份
-3. 环境变量覆盖：前缀 `RSP_`，`__` 表示层级分隔（如 `RSP_SERVER__PORT=9090`）。**只覆盖下文「可用环境变量清单」中列出的 131 个键**，其余键写环境变量会被静默忽略，必须改配置文件
+3. 环境变量覆盖：前缀 `RSP_`，`__` 表示层级分隔（如 `RSP_SERVER__PORT=9090`）。**只覆盖下文「可用环境变量清单」中列出的 132 个键**，其余键写环境变量会被静默忽略，必须改配置文件
 4. 命令行覆盖（`--host`、`--port`、`--mode`）
 
 后者覆盖前者，同一键在命令行与环境变量同时给出时以命令行为准。
@@ -70,7 +70,7 @@ max_connections = 33
 
 ## 可用环境变量清单
 
-环境变量覆盖由 `crates/rsp-config/src/loader/env.rs` 的 `apply_env` 显式实现：描述表（环境变量名、目标字段、解析函数）逐条登记要覆盖的键，统一由泛型 `apply_env_value` 完成「取环境变量 → 去除首尾空白并判空 → 解析 → 赋值」。**只覆盖下表中的 131 个键**（统计口径：`apply_env` 描述表 `env_overrides!` 中登记的环境变量名去重计数，与下表键名一一对应）；未列出的配置键（例如 `proxy.presets.external_path`、`rustup_release_sync.bundled_catalog_path`、`cargo.auth.update_last_used_time`）只能通过配置文件修改，写成环境变量会被静默忽略。值为空白字符串时按未设置处理，数字/布尔解析失败启动即退出，错误信息包含完整环境变量名与实际取值。
+环境变量覆盖由 `crates/rsp-config/src/loader/env.rs` 的 `apply_env` 显式实现：描述表（环境变量名、目标字段、解析函数）逐条登记要覆盖的键，统一由泛型 `apply_env_value` 完成「取环境变量 → 去除首尾空白并判空 → 解析 → 赋值」。**只覆盖下表中的 132 个键**（统计口径：`apply_env` 描述表 `env_overrides!` 中登记的环境变量名去重计数，与下表键名一一对应）；未列出的配置键（例如 `proxy.presets.external_path`、`rustup_release_sync.bundled_catalog_path`、`cargo.auth.update_last_used_time`）只能通过配置文件修改，写成环境变量会被静默忽略。值为空白字符串时按未设置处理，数字/布尔解析失败启动即退出，错误信息包含完整环境变量名与实际取值。
 
 | 配置段 | 环境变量 |
 | --- | --- |
@@ -91,7 +91,7 @@ max_connections = 33
 | `import_staging`（导入暂存） | `RSP_IMPORT_STAGING__TTL_MS` · `RSP_IMPORT_STAGING__CLEANUP_DELAY_MS` |
 | `import_capacity`（导入容量） | `RSP_IMPORT_CAPACITY__ENABLED` · `RSP_IMPORT_CAPACITY__MIN_FREE_BYTES` · `RSP_IMPORT_CAPACITY__SAFETY_FACTOR` |
 | `job_queue`（任务队列） | `RSP_JOB_QUEUE__ENABLED` · `RSP_JOB_QUEUE__WORKER_COUNT` · `RSP_JOB_QUEUE__QUEUE_CAPACITY` · `RSP_JOB_QUEUE__RETRY_COUNT` · `RSP_JOB_QUEUE__RETRY_BACKOFF_MS` · `RSP_JOB_QUEUE__LEASE_TTL_MS` · `RSP_JOB_QUEUE__RECOVER_PENDING_ON_STARTUP` · `RSP_JOB_QUEUE__RECOVER_LOOKBACK_MS` |
-| `local_scan`（本地扫描） | `RSP_LOCAL_SCAN__ENABLED` · `RSP_LOCAL_SCAN__IMPORT_INBOX_ROOT` · `RSP_LOCAL_SCAN__FIXED_DELAY_MS` · `RSP_LOCAL_SCAN__STABLE_QUIET_PERIOD_MS` · `RSP_LOCAL_SCAN__MAX_FILES_PER_RUN` · `RSP_LOCAL_SCAN__LEASE_TTL_MS` · `RSP_LOCAL_SCAN__BATCH_UPDATE_SIZE` |
+| `local_scan`（本地扫描） | `RSP_LOCAL_SCAN__ENABLED` · `RSP_LOCAL_SCAN__SYNC_REQUEST_TIMEOUT_MS` · `RSP_LOCAL_SCAN__IMPORT_INBOX_ROOT` · `RSP_LOCAL_SCAN__FIXED_DELAY_MS` · `RSP_LOCAL_SCAN__STABLE_QUIET_PERIOD_MS` · `RSP_LOCAL_SCAN__MAX_FILES_PER_RUN` · `RSP_LOCAL_SCAN__LEASE_TTL_MS` · `RSP_LOCAL_SCAN__BATCH_UPDATE_SIZE` |
 | `rustup_download`（rustup 下载） | `RSP_RUSTUP_DOWNLOAD__MAX_CONCURRENT_DOWNLOADS` |
 | `rustup_sync`（rustup 同步统计） | `RSP_RUSTUP_SYNC__COUNTER_REFRESH_DELAY_MS` |
 | `rustup_release_sync`（rustup 版本目录同步） | `RSP_RUSTUP_RELEASE_SYNC__ENABLED` · `RSP_RUSTUP_RELEASE_SYNC__OFFICIAL_RELEASES_URL` · `RSP_RUSTUP_RELEASE_SYNC__FIXED_DELAY_MS` · `RSP_RUSTUP_RELEASE_SYNC__INITIAL_DELAY_MS` · `RSP_RUSTUP_RELEASE_SYNC__BUNDLED_FALLBACK_ENABLED` |
@@ -189,6 +189,7 @@ license_exempt_crates = []
 
 [local_scan]
 enabled = false
+sync_request_timeout_ms = 1800000
 import_inbox_root = ""
 fixed_delay_ms = 3600000
 stable_quiet_period_ms = 3000
@@ -333,7 +334,7 @@ retry_backoff_ms = 30000
 | `[proxy.presets]` | `ProxyPresetConfig` | 已实现，`external_path` 指向外部 TOML 预设文件；文件不存在时回退 `crates/rsp-platform/src/proxy/preset.rs` 的 13 条内置预设 |
 | `[chunk_upload]` | `ChunkUploadConfig` | 已实现，`session_ttl_ms` 与 `cleanup_delay_ms` 必须大于 0；`default_chunk_size` 必须在 1048576–536870912 之间（cargo 分片会话与 rustup 卷内分片共用）；`request_timeout_ms` 为 0 表示不限制，同时覆盖 `/api/chunk-uploads/**`、`/api/rustup-repositories/**`、`/api/cargo-repositories/**` 与 `/api/repositories/**`（`/api/local-scans/**` 不加该超时） |
 | `[webhook]` | `WebhookConfig` | 已实现，`dispatch_delay_ms`、`timeout_ms`、`max_attempts` 必须大于 0；`enabled = false` 时管理端接口仍可用，但后台投递循环不启动 |
-| `[local_scan]` | `LocalScanConfig` | 已实现，`fixed_delay_ms` 与 `lease_ttl_ms` 必须大于 0；`max_files_per_run` 为负表示不限、为 0 回退 200 |
+| `[local_scan]` | `LocalScanConfig` | 已实现，`fixed_delay_ms` 与 `lease_ttl_ms` 必须大于 0；`max_files_per_run` 为负表示不限、为 0 回退 200；`sync_request_timeout_ms` 为 0 表示不限制同步扫描超时 |
 | `[search]` | `SearchConfig` | 已实现，`cache_max_entries` 必须大于 0，默认 512，用于构造 `AppState` 内的 `SearchCache` |
 | `[metrics]` | `MetricsConfig` | 已实现，`sample_interval_ms` 必须大于等于 200，默认 5000，控制主机指标后台采样周期 |
 | `[rustup_release_sync]` | `RustupReleaseSyncConfig` | 已实现，`fixed_delay_ms` 必须大于 0；内置目录编译进二进制，`bundled_catalog_path` 仅用于 `source` 字段展示 |
@@ -350,7 +351,7 @@ retry_backoff_ms = 30000
 约束：
 
 - `server.request_timeout_ms` 是单个管理端请求的统一超时预算（默认 30000，单位毫秒；0 表示不限制）。`/api/chunk-uploads/**`、`/api/rustup-repositories/**`、`/api/cargo-repositories/**`、`/api/repositories/**`、`/api/local-scans/**`、`/api/rustup/dist/**`、`/api/rustup/update/**`、`/api/rustup/metadata-check`、`/api/cargo/**` 九个前缀被排除在该预算之外（见下一条），其余同步导出/大包导入端点仍受其约束。导出大仓库或导入 4 GiB 单卷时，应先把该值调大（例如 600000）或设为 0，并配合 `export_capacity` 的磁盘容量校核；同步过的大包建议优先改用 `POST /api/cargo-repositories/export-tasks` / `POST /api/rustup/export-tasks` 异步任务端点。
-- `/api/chunk-uploads/**`、`/api/rustup-repositories/**`、`/api/cargo-repositories/**`、`/api/repositories/**`、`/api/local-scans/**`、`/api/rustup/dist/**`、`/api/rustup/update/**`、`/api/rustup/metadata-check` 与 `/api/cargo/**` 不受 `server.request_timeout_ms` 约束：前四个（`chunk-uploads`、`rustup-repositories`、`cargo-repositories`、`repositories`）改由 `chunk_upload.request_timeout_ms` 单独计时（默认 300000，0 表示不限制），`/api/local-scans/**` 则**完全不叠加任何超时**（同步 Cargo 仓库导入、收件箱扫描与存储对账在大仓库上可能超过任何固定预算，需要可控耗时时改用 `POST /api/local-scans/tasks` 异步任务端点）。`/api/rustup/dist/**`、`/api/rustup/update/**` 与 `/api/cargo/**` 交由代理自身的 `read_timeout` 与 `download_total_timeout_ms` 兜底：冷缓存首次回源 rustc（约 84 MiB）、rustup-init（约 21 MiB）、crate（最大 256 MiB）与 sparse index 的耗时可能超过 30 秒，沿用全局超时会让客户端第一次工具链安装返回 `408` + `40801`。`/api/rustup/metadata-check` 同样不叠加全局超时：它并发探测全部候选代理，每个探测由端点 `connect_timeout_ms`、读取空闲超时与 `response_timeout_ms`（与 `read_timeout_ms` 取较小值，默认 30000）约束总时长，结果仍按候选代理顺序返回；否则冷启动时多个慢代理的探测耗时累加会触发 `408` + `40801`。这五个上传前缀同时放开请求体上限到 `server.request_body_limit_bytes`，不受 axum 默认 2 MiB 限制。原因是 64 MiB 分片在 18 Mbps 链路上就要传满 30 秒，rustup 单卷可达数 GiB，沿用全局超时会让弱网下的每次分片/整卷请求都返回 `408` + `40801`，重试同样超时。`chunk_upload.default_chunk_size`（默认 67108864，允许 1048576–536870912）是创建会话未显式传 `chunkSize` 时的缺省分片大小，前端按 `GET /api/chunk-uploads/{uploadId}` 返回的 `chunkSize` 切分文件；rustup 多卷会话的卷内分片同样以该值为准，由 `GET /api/rustup-repositories/{repositoryCode}/import-multivolume-sessions/{uploadId}/volumes/{volumeIndex}/chunks` 返回给客户端，两端只需对齐该配置。
+- `/api/chunk-uploads/**`、`/api/rustup-repositories/**`、`/api/cargo-repositories/**`、`/api/repositories/**`、`/api/local-scans/**`、`/api/rustup/dist/**`、`/api/rustup/update/**`、`/api/rustup/metadata-check` 与 `/api/cargo/**` 不受 `server.request_timeout_ms` 约束：前四个（`chunk-uploads`、`rustup-repositories`、`cargo-repositories`、`repositories`）改由 `chunk_upload.request_timeout_ms` 单独计时（默认 300000，0 表示不限制），`/api/local-scans/**` 则由 `local_scan.sync_request_timeout_ms` 单独计时（默认 1800000，0 表示不限制；超时返回 `408` + `40801`，更长的收件箱扫描与存储对账应改用 `POST /api/local-scans/tasks` 异步任务端点）。`/api/rustup/dist/**`、`/api/rustup/update/**` 与 `/api/cargo/**` 交由代理自身的 `read_timeout` 与 `download_total_timeout_ms` 兜底：冷缓存首次回源 rustc（约 84 MiB）、rustup-init（约 21 MiB）、crate（最大 256 MiB）与 sparse index 的耗时可能超过 30 秒，沿用全局超时会让客户端第一次工具链安装返回 `408` + `40801`。`/api/rustup/metadata-check` 同样不叠加全局超时：它并发探测全部候选代理，每个探测由端点 `connect_timeout_ms`、读取空闲超时与 `response_timeout_ms`（与 `read_timeout_ms` 取较小值，默认 30000）约束总时长，结果仍按候选代理顺序返回；否则冷启动时多个慢代理的探测耗时累加会触发 `408` + `40801`。这五个上传前缀同时放开请求体上限到 `server.request_body_limit_bytes`，不受 axum 默认 2 MiB 限制。原因是 64 MiB 分片在 18 Mbps 链路上就要传满 30 秒，rustup 单卷可达数 GiB，沿用全局超时会让弱网下的每次分片/整卷请求都返回 `408` + `40801`，重试同样超时。`chunk_upload.default_chunk_size`（默认 67108864，允许 1048576–536870912）是创建会话未显式传 `chunkSize` 时的缺省分片大小，前端按 `GET /api/chunk-uploads/{uploadId}` 返回的 `chunkSize` 切分文件；rustup 多卷会话的卷内分片同样以该值为准，由 `GET /api/rustup-repositories/{repositoryCode}/import-multivolume-sessions/{uploadId}/volumes/{volumeIndex}/chunks` 返回给客户端，两端只需对齐该配置。
 - `server.shutdown_timeout_ms` 是进程关闭的总预算（默认 30000，单位毫秒）：收到 `SIGTERM` / `Ctrl-C` 后先用一半时间并行取消后台维护循环并优雅关闭任务队列（等待在途任务完成，超时后把本进程持有的 `Running` 任务退回 `Pending` 并清空租约/持有者），再用剩下的一半等待在途请求；任一阶段超时则强制退出。后台任务在周期边界检查取消令牌；队列任务与 `rustup_sync_task` 中未完成的任务由启动恢复流程重新投递。
 - `server.embed_web`（默认 `true`）控制是否注册内嵌 Web 管理端的静态路由：为 `true` 时后端提供 `/`、`/assets/**` 与单页应用回退（`/api/**`、`/swagger-ui/**` 不回退），前端产物在编译期由 `crates/rsp-api/build.rs` 打进二进制；为 `false` 时这些路由不注册，根路径回到统一 JSON 404，前端需另找静态服务器托管。关闭前必须确认二进制里确有前端产物（构建顺序见 [../operations/packaging.md](../operations/packaging.md)），否则关闭与否没有区别。
 - `server.cors.allowed_origins` 为浏览器跨域请求的来源白名单，默认空数组表示不启用 CORS；每项必须是 `http://` 或 `https://` 开头的完整来源（如 `https://repo.example.com`），通配符 `*` 与缺少协议的写法启动即失败。生产环境必须显式列出来源，禁止把 `CorsLayer::permissive()` 带入生产。环境变量 `RSP_SERVER__CORS__ALLOWED_ORIGINS` 用英文逗号分隔覆盖。中间件顺序为 requestId → 访问日志 → CORS → 认证 → 路由，见 `docs/protocols/http.md`。
@@ -375,6 +376,7 @@ retry_backoff_ms = 30000
   - `GET /api/dashboard` 的 `storageBytes`：该字段对 `artifact`、`crate_version`、`rustup_package_file`、`proxy_cache_entry` 四张登记表做 `UNION ALL` 再按 `storage_path` 去重求和，属全表扫描，因此按同一有效期缓存。命中缓存时响应里没有额外标志，只保证数值在有效期内不变。
   - 两处各持一个缓存实例，互不覆盖。环境变量 `RSP_STORAGE__USAGE_CACHE_TTL_MS` 可覆盖。
 - `[metrics].sample_interval_ms` 为 `GET /api/system/metrics` 的主机指标后台采样周期，默认 5000，单位毫秒，最小 200（低于 200 启动即失败：sysinfo 的 CPU 使用率是两次采样差值，间隔过短读数无意义）。采样在 `tokio::task::spawn_blocking` 中执行，每次会读取 `/proc/meminfo` 一类系统文件并枚举全部挂载点，因此不建议调到 1000 以下。环境变量 `RSP_METRICS__SAMPLE_INTERVAL_MS` 可覆盖。请求侧指标（QPS、错误率、耗时）由中间件实时累加，不受该配置影响。
+- `local_scan.sync_request_timeout_ms` 只作用于同步端点 `/api/local-scans/import-inbox`、`/api/local-scans/rebuild-metadata`、`/api/local-scans/storage-reconcile`，默认 1800000（30 分钟），0 表示不限制；异步任务端点不受该值约束。
 - `local_scan.max_files_per_run` 为负数时不限制单次导入文件数，为 0 时回退 200；`local_scan.sha256_parallelism` 为 0 或负数表示自动；`local_scan.batch_update_size` 不大于 0 时回退 500；`local_scan.import_inbox_root` 为空时取 `{storage.root}/import-inbox`。
 - `export_capacity.min_free_bytes` 为导出前必须保留的磁盘空间（默认 10 GiB）；`safety_factor` 用于放大预估字节数，非有限或非正值回退 1.0；`max_concurrent_jobs` 为进程内并发导出的许可数，0 回退 1。空间不足与并发占满分别返回 `40903`、`40902`（HTTP 409）。
 - `import_capacity` 是导入侧的磁盘预检：在解包落盘前按「估计字节 × `safety_factor` + `min_free_bytes`」与目标文件系统可用空间比较，不足直接返回 `40904`（HTTP 409），避免解析到一半写满磁盘。`enabled` 默认 `true`；`min_free_bytes` 默认 `0`（不与导出共用 10 GiB 下限），`safety_factor` 默认 `3.0`——包体内是 xz/zstd 压缩的 blob，落盘是解压后大小，实测膨胀 1.5~5 倍。估计字节的来源：Cargo 用离线包清单声明的 `crates[].sizeBytes` 之和，rustup 多卷用清单 `volumes[].sizeBytes` 之和，单卷包用包文件自身大小。该预检只读 `statvfs`，不占用导出并发许可、不做预留，与 `export_capacity` 是两套独立语义。

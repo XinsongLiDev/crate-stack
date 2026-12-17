@@ -226,6 +226,7 @@ pub(super) fn apply_env(config: &mut Config) -> Result<(), ConfigError> {
         "RSP_JOB_QUEUE__RECOVER_PENDING_ON_STARTUP" => "job_queue.recover_pending_on_startup", parse_from_str::<bool>, job_queue.recover_pending_on_startup;
         "RSP_JOB_QUEUE__RECOVER_LOOKBACK_MS" => "job_queue.recover_lookback_ms", parse_from_str::<u64>, job_queue.recover_lookback_ms;
         "RSP_LOCAL_SCAN__ENABLED" => "local_scan.enabled", parse_from_str::<bool>, local_scan.enabled;
+    "RSP_LOCAL_SCAN__SYNC_REQUEST_TIMEOUT_MS" => "local_scan.sync_request_timeout_ms", parse_from_str::<u64>, local_scan.sync_request_timeout_ms;
         "RSP_LOCAL_SCAN__IMPORT_INBOX_ROOT" => "local_scan.import_inbox_root", parse_raw, local_scan.import_inbox_root;
         "RSP_LOCAL_SCAN__FIXED_DELAY_MS" => "local_scan.fixed_delay_ms", parse_from_str::<u64>, local_scan.fixed_delay_ms;
         "RSP_LOCAL_SCAN__STABLE_QUIET_PERIOD_MS" => "local_scan.stable_quiet_period_ms", parse_from_str::<u64>, local_scan.stable_quiet_period_ms;
@@ -801,7 +802,7 @@ mod tests {
     use super::*;
 
     /// 进程环境变量是全局状态：任何读取环境变量的用例都必须先持锁，
-    /// 因为 apply_env 会读取描述表中的全部 131 个键，load / load_default 内部也会调它。
+    /// 因为 apply_env 会读取描述表中的全部 132 个键，load / load_default 内部也会调它。
     static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     fn env_lock() -> std::sync::MutexGuard<'static, ()> {
@@ -849,6 +850,7 @@ mod tests {
         let scope = EnvScope::new(vec![
             "RSP_CHUNK_UPLOAD__DEFAULT_CHUNK_SIZE",
             "RSP_CHUNK_UPLOAD__SESSION_TTL_MS",
+            "RSP_LOCAL_SCAN__SYNC_REQUEST_TIMEOUT_MS",
             "RSP_EXPORT_CAPACITY__MIN_FREE_BYTES",
             "RSP_JOB_QUEUE__WORKER_COUNT",
             "RSP_PROXY__CACHE__MAX_TOTAL_BYTES",
@@ -858,6 +860,7 @@ mod tests {
 
         scope.set("RSP_CHUNK_UPLOAD__DEFAULT_CHUNK_SIZE", "1048576");
         scope.set("RSP_CHUNK_UPLOAD__SESSION_TTL_MS", "60000");
+        scope.set("RSP_LOCAL_SCAN__SYNC_REQUEST_TIMEOUT_MS", "90000");
         scope.set("RSP_EXPORT_CAPACITY__MIN_FREE_BYTES", "0");
         scope.set("RSP_JOB_QUEUE__WORKER_COUNT", "3");
         scope.set("RSP_PROXY__CACHE__MAX_TOTAL_BYTES", "1048576");
@@ -865,6 +868,7 @@ mod tests {
 
         assert_eq!(config.chunk_upload.default_chunk_size, 1_048_576);
         assert_eq!(config.chunk_upload.session_ttl_ms, 60_000);
+        assert_eq!(config.local_scan.sync_request_timeout_ms, 90_000);
         assert_eq!(config.export_capacity.min_free_bytes, 0);
         assert_eq!(config.job_queue.worker_count, 3);
         assert_eq!(config.proxy.cache.max_total_bytes, 1_048_576);

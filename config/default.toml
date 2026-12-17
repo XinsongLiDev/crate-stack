@@ -223,6 +223,10 @@ request_timeout_ms = 300000
 # 是否启用定时导入目录扫描。默认 false；可选 true/false。
 # 推荐：仅在有落盘导入目录时改 true。
 enabled = false
+# 同步扫描请求的最大处理时间（毫秒）。默认 1800000（30 分钟）；可选非负数，0 表示不限制。
+# 仅作用于同步端点（/api/local-scans/import-inbox、/rebuild-metadata、/storage-reconcile），超时返回 408；异步任务不受此值限制。
+# 推荐：保持 1800000；大仓库耗时超过该值时改用异步任务端点 POST /api/local-scans/tasks。
+sync_request_timeout_ms = 1800000
 # 导入收件箱根目录。默认 ""（空，取 {storage.root}/import-inbox）；可选绝对路径。
 # 推荐：保持空，使用默认子目录。
 import_inbox_root = ""

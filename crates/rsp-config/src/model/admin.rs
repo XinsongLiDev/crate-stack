@@ -118,6 +118,7 @@ mod tests {
         assert_eq!(config.server.request_body_limit_bytes, 8_589_934_592);
         assert_eq!(config.server.shutdown_timeout_ms, 30_000);
         assert_eq!(config.server.request_timeout_ms, 30_000);
+        assert_eq!(config.local_scan.sync_request_timeout_ms, 1_800_000);
         assert_eq!(config.logging.format, LogFormat::Plain);
         assert_eq!(config.logging.timezone.as_str(), "Asia/Shanghai");
         assert!(config.logging.file_enabled);

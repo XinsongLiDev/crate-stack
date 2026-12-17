@@ -131,24 +131,6 @@ impl LocalScanService {
         Err(AppError::new(ErrorCode::ArtifactDuplicate))
     }
 
-    /// 释放扫描租约。
-    pub(super) async fn release_lease(&self, token: &str) {
-        let result = LeaseEntity::update_many()
-            .col_expr(LeaseColumn::OwnerToken, Expr::value(Some(String::new())))
-            .col_expr(LeaseColumn::ExpiresAt, Expr::value(0_i64))
-            .col_expr(
-                LeaseColumn::UpdatedAt,
-                Expr::value(Utc::now().fixed_offset()),
-            )
-            .filter(LeaseColumn::LockName.eq(LEASE_LOCK_NAME))
-            .filter(LeaseColumn::OwnerToken.eq(token))
-            .exec(&self.db)
-            .await;
-        if let Err(error) = result {
-            tracing::warn!(error = %error, "释放本地扫描租约失败");
-        }
-    }
-
     /// 导入收件箱扫描主流程。
     pub(super) async fn scan_import_inbox_inner(
         &self,

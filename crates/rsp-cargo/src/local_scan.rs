@@ -508,6 +508,24 @@ fn rustup_file_type(file_type: RustupScanFileType) -> LocalScanFileType {
     }
 }
 
+/// 释放指定数据库连接上的本地扫描租约。
+pub(super) async fn release_lease_for(db: &DatabaseConnection, token: &str) {
+    let result = LeaseEntity::update_many()
+        .col_expr(LeaseColumn::OwnerToken, Expr::value(Some(String::new())))
+        .col_expr(LeaseColumn::ExpiresAt, Expr::value(0_i64))
+        .col_expr(
+            LeaseColumn::UpdatedAt,
+            Expr::value(Utc::now().fixed_offset()),
+        )
+        .filter(LeaseColumn::LockName.eq(LEASE_LOCK_NAME))
+        .filter(LeaseColumn::OwnerToken.eq(token))
+        .exec(db)
+        .await;
+    if let Err(error) = result {
+        tracing::warn!(error = %error, "释放本地扫描租约失败");
+    }
+}
+
 /// 本地扫描服务。
 #[derive(Debug, Clone)]
 pub struct LocalScanService {

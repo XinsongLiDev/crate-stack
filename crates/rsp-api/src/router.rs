@@ -32,7 +32,7 @@ const RUSTUP_UPLOAD_PREFIX: &str = "/api/rustup-repositories";
 const CARGO_REPOSITORY_PREFIX: &str = "/api/cargo-repositories";
 /// 通用仓库包路径前缀；与专用仓库包前缀一样可传 GiB 级离线包。
 const REPOSITORY_PREFIX: &str = "/api/repositories";
-/// 本地扫描路径前缀；导入收件箱、元数据重建与存储对账都可能跨小时。
+/// 本地扫描路径前缀；全局超时跳过，由 `local_scan.sync_request_timeout_ms` 单独计时。
 const LOCAL_SCAN_PREFIX: &str = "/api/local-scans";
 /// rustup 代理路径前缀；冷缓存首次回源大文件（rustc 约 84 MiB）可能远超全局 30 秒。
 /// 该前缀由代理自身的 read_timeout / download_total_timeout_ms 兜底，不叠加请求超时层。
@@ -47,7 +47,8 @@ const CARGO_PROTOCOL_PREFIX: &str = "/api/cargo/";
 /// 全局单请求超时跳过的路径前缀。
 ///
 /// 前四个前缀由 `chunk_upload.request_timeout_ms` 单独计时，`/api/local-scans`
-/// 不叠加任何超时，公开代理/协议前缀与元数据预检交由代理端点自身的超时兜底。
+/// 由 `local_scan.sync_request_timeout_ms` 单独计时，公开代理/协议前缀与元数据预检
+/// 交由代理端点自身的超时兜底。
 pub const GLOBAL_TIMEOUT_EXCLUDED_PREFIXES: [&str; 9] = [
     CHUNK_UPLOAD_PREFIX,
     RUSTUP_UPLOAD_PREFIX,
@@ -142,11 +143,13 @@ pub fn build_routes(state: Arc<AppState>) -> Router {
     if let Some(timeout) = upload_timeout {
         chunk_upload = chunk_upload.layer(timeout);
     }
-    // 本地扫描任务可跨小时，全局超时在该前缀被跳过、这里**不叠加** chunk_upload 的
-    // 专用超时：收件箱扫描、元数据重建与存储对账在大仓库上可能跨小时，任何固定预算
-    // 都会把正常请求误判成超时。需要可控耗时的场景改用异步任务端点
+    // 本地扫描前缀被全局超时跳过，这里叠加独立的 `local_scan.sync_request_timeout_ms`
+    // （默认 30 分钟，0 表示不限制），避免同步扫描请求无限挂起；更长的扫描应使用异步任务端点
     // POST /api/local-scans/tasks，由任务队列与取消接口管理生命周期。
-    let local_scans = routes::local_scan::routes();
+    let mut local_scans = routes::local_scan::routes();
+    if let Some(timeout) = local_scan_timeout_layer(&state) {
+        local_scans = local_scans.layer(timeout);
+    }
     // 各模块自己声明路由与文档条目，这里只做合并，保证文档与路由同源。
     let modules = [
         routes::admin::routes(),
@@ -283,6 +286,11 @@ fn upload_timeout_layer(state: &AppState) -> Option<RequestTimeoutLayer> {
     (timeout_ms > 0).then(|| RequestTimeoutLayer::new(Duration::from_millis(timeout_ms)))
 }
 
+/// 按配置构造本地扫描同步端点超时层；0 表示不限制。
+fn local_scan_timeout_layer(state: &AppState) -> Option<RequestTimeoutLayer> {
+    timeout_layer(state.config().local_scan.sync_request_timeout_ms)
+}
+
 /// 按配置构造单请求超时层；0 表示不限制。
 fn timeout_layer(timeout_ms: u64) -> Option<RequestTimeoutLayer> {
     (timeout_ms > 0).then(|| RequestTimeoutLayer::new(Duration::from_millis(timeout_ms)))
@@ -293,4 +301,44 @@ fn timeout_layer(timeout_ms: u64) -> Option<RequestTimeoutLayer> {
 /// 必须在 `with_common_layers` 之前调用，保证 401 响应体与响应头使用同一个 requestId。
 pub fn with_admin_auth(router: Router, auth: AdminAuth) -> Router {
     router.layer(AdminAuthLayer::new(auth))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    async fn slow_scan_handler() -> &'static str {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        "late"
+    }
+
+    #[tokio::test]
+    async fn local_scan_timeout_layer_bounds_slow_requests() {
+        let mut config = rsp_config::Config::default();
+        config.local_scan.sync_request_timeout_ms = 50;
+        let state = AppState::new(config);
+        let layer = local_scan_timeout_layer(&state).expect("正数超时应构造超时层");
+        let app = crate::openapi::documented::DocumentedRoutes::new()
+            .undocumented(
+                "/api/local-scans/slow",
+                axum::routing::get(slow_scan_handler),
+            )
+            .layer(layer)
+            .into_router()
+            .with_state(state);
+        let server =
+            axum_test::TestServer::new(with_common_layers(app)).expect("测试服务器应可创建");
+        let response = server.get("/api/local-scans/slow").await;
+        response.assert_status(axum::http::StatusCode::REQUEST_TIMEOUT);
+        let body: serde_json::Value = response.json();
+        assert_eq!(body["code"], "40801");
+    }
+
+    #[test]
+    fn local_scan_timeout_zero_disables_layer() {
+        let mut config = rsp_config::Config::default();
+        config.local_scan.sync_request_timeout_ms = 0;
+        let state = AppState::new(config);
+        assert!(local_scan_timeout_layer(&state).is_none());
+    }
 }

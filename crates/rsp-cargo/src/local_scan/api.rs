@@ -2,6 +2,40 @@
 
 use super::*;
 
+/// 扫描租约守卫：正常结束时显式释放，请求被超时层取消（future 被丢弃）时
+/// 以独立任务释放租约，避免同步扫描超时后租约残留到 lease_ttl_ms 过期。
+struct ScanLeaseGuard {
+    db: DatabaseConnection,
+    token: String,
+}
+
+impl ScanLeaseGuard {
+    fn new(db: DatabaseConnection, token: String) -> Self {
+        Self { db, token }
+    }
+
+    async fn release(mut self) {
+        let token = std::mem::take(&mut self.token);
+        release_lease_for(&self.db, &token).await;
+    }
+}
+
+impl Drop for ScanLeaseGuard {
+    fn drop(&mut self) {
+        let token = std::mem::take(&mut self.token);
+        if token.is_empty() {
+            return;
+        }
+        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let db = self.db.clone();
+        handle.spawn(async move {
+            release_lease_for(&db, &token).await;
+        });
+    }
+}
+
 impl LocalScanService {
     /// 扫描配置响应。
     pub fn config_view(&self) -> Result<LocalScanConfigResponse, AppError> {
@@ -33,8 +67,9 @@ impl LocalScanService {
         request: &LocalScanRequest,
     ) -> Result<LocalScanResponse, AppError> {
         let token = self.acquire_lease().await?;
+        let lease = ScanLeaseGuard::new(self.db.clone(), token);
         let result = self.scan_import_inbox_inner(request).await;
-        self.release_lease(&token).await;
+        lease.release().await;
         result
     }
 
