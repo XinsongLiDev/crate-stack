@@ -2757,7 +2757,6 @@ dependencies = [
  "chrono",
  "flate2",
  "hex",
- "httpdate",
  "rsp-common",
  "rsp-config",
  "rsp-infra",
