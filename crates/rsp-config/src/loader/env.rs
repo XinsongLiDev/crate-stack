@@ -346,9 +346,19 @@ fn validate_cors_origins(config: &Config) -> Result<(), ConfigError> {
                 "server.cors.allowed_origins 不支持通配符 `*`，必须显式列出来源".to_owned(),
             ));
         }
-        if !(origin.starts_with("http://") || origin.starts_with("https://")) {
+        let valid = url::Url::parse(origin).is_ok_and(|parsed| {
+            matches!(parsed.scheme(), "http" | "https")
+                && parsed.host_str().is_some()
+                && parsed.username().is_empty()
+                && parsed.password().is_none()
+                && parsed.query().is_none()
+                && parsed.fragment().is_none()
+                && parsed.path() == "/"
+                && !origin.ends_with('/')
+        });
+        if !valid {
             return Err(ConfigError::Invalid(format!(
-                "server.cors.allowed_origins 中的来源 `{origin}` 必须是 http:// 或 https:// 开头的完整来源"
+                "server.cors.allowed_origins 中的来源 `{origin}` 必须是不带路径的 http:// 或 https:// 完整来源"
             )));
         }
     }
@@ -359,7 +369,14 @@ fn validate_cors_origins(config: &Config) -> Result<(), ConfigError> {
 fn validate_client_dist_server(config: &Config) -> Result<(), ConfigError> {
     if let Some(value) = config.proxy.rustup.client_dist_server.as_deref() {
         let value = value.trim();
-        if !value.is_empty() && !(value.starts_with("http://") || value.starts_with("https://")) {
+        if !value.is_empty()
+            && !url::Url::parse(value).is_ok_and(|parsed| {
+                matches!(parsed.scheme(), "http" | "https")
+                    && parsed.host_str().is_some()
+                    && parsed.query().is_none()
+                    && parsed.fragment().is_none()
+            })
+        {
             return Err(ConfigError::Invalid(format!(
                 "proxy.rustup.client_dist_server 中的 {} 必须是 http:// 或 https:// 开头的完整地址",
                 value
@@ -964,6 +981,16 @@ mod tests {
         assert!(validate(&config).is_err());
         config.server.cors.allowed_origins = vec!["https://repo.example.com".to_owned()];
         assert!(validate(&config).is_ok());
+        for invalid in [
+            "https://repo.example.com/path",
+            "https://repo.example.com/",
+            "https://user@repo.example.com",
+            "https://repo.example.com?x=1",
+            "ftp://repo.example.com",
+        ] {
+            config.server.cors.allowed_origins = vec![invalid.to_owned()];
+            assert!(validate(&config).is_err(), "{invalid} 应校验失败");
+        }
     }
 
     #[test]
