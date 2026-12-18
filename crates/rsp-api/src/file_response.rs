@@ -5,11 +5,18 @@
 //! 再交给 [`build_file_response`] 处理条件请求与分段。下载接口直接返回二进制流，
 //! 不套统一响应包装；条件请求与分段下载的语义按 RFC 9110 实现。
 
+use std::num::NonZeroUsize;
+use std::time::SystemTime;
+
 use axum::body::Body;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::Response;
 use chrono::{DateTime, Timelike, Utc};
-use rsp_cargo::{format_http_date, is_not_modified as cargo_is_not_modified, parse_http_date};
+use headers::{
+    ContentRange, ETag, HeaderMapExt, IfModifiedSince, IfNoneMatch, IfRange, LastModified,
+};
+use http_range_header::parse_range_header_with_max_ranges;
+use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use rsp_common::{AppError, ErrorCode};
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use tokio_util::io::ReaderStream;
@@ -86,7 +93,7 @@ pub async fn build_file_response(
     let range = range_header(headers).filter(|_value| if_range_matches(headers, &response));
     match range {
         None => full_response(response).await,
-        Some(value) => match parse_range(&value, response.size) {
+        Some(value) => match parse_range(value, response.size) {
             Ok(range) => partial_response(response, range).await,
             Err(_) => Ok(range_not_satisfiable(&response)),
         },
@@ -155,14 +162,9 @@ async fn partial_response(response: FileResponse, range: ByteRange) -> Result<Re
         header::CONTENT_LENGTH,
         HeaderValue::from_str(&length.to_string()).map_err(invalid_header)?,
     );
-    result.headers_mut().insert(
-        header::CONTENT_RANGE,
-        HeaderValue::from_str(&format!(
-            "bytes {}-{}/{}",
-            range.start, range.end, response.size
-        ))
-        .map_err(invalid_header)?,
-    );
+    let content_range = ContentRange::bytes(range.start..=range.end, response.size)
+        .map_err(|_| AppError::from(ErrorCode::InternalError))?;
+    result.headers_mut().typed_insert(content_range);
     result.headers_mut().insert(
         header::ACCEPT_RANGES,
         HeaderValue::from_static(ACCEPT_RANGES_BYTES),
@@ -187,23 +189,25 @@ fn range_not_satisfiable(response: &FileResponse) -> Response {
         header::ACCEPT_RANGES,
         HeaderValue::from_static(ACCEPT_RANGES_BYTES),
     );
-    if let Ok(value) = HeaderValue::from_str(&format!("bytes */{}", response.size)) {
-        result.headers_mut().insert(header::CONTENT_RANGE, value);
-    }
+    result
+        .headers_mut()
+        .typed_insert(ContentRange::unsatisfied_bytes(response.size));
     apply_validators(&mut result, response);
     result
 }
 
 /// 写入 `ETag` 与 `Last-Modified`。
 fn apply_validators(response: &mut Response, file: &FileResponse) {
-    if let Some(etag) = file.etag.as_deref()
-        && let Ok(value) = HeaderValue::from_str(etag)
+    if let Some(etag) = file
+        .etag
+        .as_deref()
+        .and_then(|value| value.parse::<ETag>().ok())
     {
-        response.headers_mut().insert(header::ETAG, value);
+        response.headers_mut().typed_insert(etag);
     }
-    if let Ok(value) = HeaderValue::from_str(&format_http_date(file.last_modified)) {
-        response.headers_mut().insert(header::LAST_MODIFIED, value);
-    }
+    response
+        .headers_mut()
+        .typed_insert(LastModified::from(SystemTime::from(file.last_modified)));
 }
 
 /// 下载流每次从文件读取的字节数。
@@ -251,94 +255,64 @@ impl ByteRange {
 
 /// 解析单段 `Range` 头；多段与非法输入返回错误（对应 416）。
 pub fn parse_range(header_value: &str, size: u64) -> Result<ByteRange, AppError> {
-    let value = header_value.trim().to_ascii_lowercase();
-    let Some(rest) = value.strip_prefix("bytes=") else {
-        return Err(range_invalid());
-    };
-    if rest.contains(',') {
-        return Err(range_invalid());
-    }
-    let rest = rest.trim();
-    let Some((start_text, end_text)) = rest.split_once('-') else {
-        return Err(range_invalid());
-    };
-    let start_text = start_text.trim();
-    let end_text = end_text.trim();
     if size == 0 {
         return Err(range_invalid());
     }
-    let (start, end) = if start_text.is_empty() {
-        let suffix: u64 = end_text.parse().map_err(|_| range_invalid())?;
-        if suffix == 0 {
-            return Err(range_invalid());
-        }
-        (size.saturating_sub(suffix), size - 1)
-    } else {
-        let start: u64 = start_text.parse().map_err(|_| range_invalid())?;
-        let end: u64 = if end_text.is_empty() {
-            size - 1
-        } else {
-            end_text.parse().map_err(|_| range_invalid())?
-        };
-        (start, end)
-    };
-    if start >= size || end < start {
-        return Err(range_invalid());
-    }
+    let max_ranges = NonZeroUsize::new(1).ok_or_else(range_invalid)?;
+    let ranges = parse_range_header_with_max_ranges(header_value.trim(), max_ranges)
+        .and_then(|parsed| parsed.validate(size))
+        .map_err(|_| range_invalid())?;
+    let range = ranges.first().ok_or_else(range_invalid)?;
     Ok(ByteRange {
-        start,
-        end: end.min(size - 1),
+        start: *range.start(),
+        end: *range.end(),
     })
 }
 
 /// 条件请求是否命中。
-fn is_not_modified(headers: &HeaderMap, etag: Option<&str>, last_modified: DateTime<Utc>) -> bool {
-    cargo_is_not_modified(
-        header_str(headers, header::IF_NONE_MATCH.as_str()),
-        header_str(headers, header::IF_MODIFIED_SINCE.as_str()),
-        etag.unwrap_or_default(),
-        last_modified,
-    )
+pub(crate) fn is_not_modified(
+    headers: &HeaderMap,
+    etag: Option<&str>,
+    last_modified: DateTime<Utc>,
+) -> bool {
+    if headers.contains_key(header::IF_NONE_MATCH) {
+        let Some(if_none_match) = headers.typed_get::<IfNoneMatch>() else {
+            return false;
+        };
+        let Some(current) = etag.and_then(|value| value.parse::<ETag>().ok()) else {
+            return header_str(headers, header::IF_NONE_MATCH.as_str())
+                .is_some_and(|value| value.trim() == "*");
+        };
+        return !if_none_match.precondition_passes(&current);
+    }
+    let Some(if_modified_since) = headers.typed_get::<IfModifiedSince>() else {
+        return false;
+    };
+    let since = DateTime::<Utc>::from(SystemTime::from(if_modified_since));
+    truncate_to_seconds(last_modified) <= truncate_to_seconds(since)
 }
 
 /// `If-Range` 校验：不匹配时忽略 `Range`，返回完整内容。
 fn if_range_matches(headers: &HeaderMap, file: &FileResponse) -> bool {
-    let Some(value) = header_str(headers, header::IF_RANGE.as_str()).map(str::trim) else {
+    if !headers.contains_key(header::IF_RANGE) {
         return true;
+    }
+    let Some(if_range) = headers.typed_get::<IfRange>() else {
+        return false;
     };
-    if value.starts_with('"') || value.to_ascii_lowercase().starts_with("w/") {
-        if value.to_ascii_lowercase().starts_with("w/") {
-            return false;
-        }
-        let Some(etag) = file.etag.as_deref() else {
-            return false;
-        };
-        return normalize_etag(value) == normalize_etag(etag);
-    }
-    match parse_http_date(value) {
-        Some(validator) => {
-            let truncated = truncate_to_seconds(file.last_modified);
-            truncated <= truncate_to_seconds(validator)
-        }
-        None => false,
-    }
+    let current_etag = file
+        .etag
+        .as_deref()
+        .and_then(|value| value.parse::<ETag>().ok());
+    let last_modified = LastModified::from(SystemTime::from(file.last_modified));
+    !if_range.is_modified(current_etag.as_ref(), Some(&last_modified))
 }
 
 /// 读取 `Range` 头。
-fn range_header(headers: &HeaderMap) -> Option<String> {
+fn range_header(headers: &HeaderMap) -> Option<&str> {
     header_str(headers, header::RANGE.as_str())
-        .filter(|value| !value.trim().is_empty())
-        .map(str::to_owned)
-}
-
-/// 去掉 ETag 两侧引号。
-fn normalize_etag(value: &str) -> String {
-    let trimmed = value.trim();
-    trimmed
-        .strip_prefix('"')
-        .and_then(|rest| rest.strip_suffix('"'))
-        .unwrap_or(trimmed)
-        .to_owned()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
 }
 
 /// 构造 `Content-Disposition`。
@@ -387,18 +361,16 @@ fn sanitize_file_name(file_name: &str) -> String {
     }
 }
 
-/// RFC 3986 百分号编码，仅保留 unreserved 字符。
+/// RFC 3986 unreserved 字符集之外全部百分号编码。
+const RFC3986_UNRESERVED: &AsciiSet = &NON_ALPHANUMERIC
+    .remove(b'-')
+    .remove(b'.')
+    .remove(b'_')
+    .remove(b'~');
+
+/// 使用 percent-encoding 按 RFC 3986 编码文件名。
 fn percent_encode(value: &str) -> String {
-    let mut encoded = String::with_capacity(value.len());
-    for byte in value.as_bytes() {
-        match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
-                encoded.push(char::from(*byte));
-            }
-            other => encoded.push_str(&format!("%{other:02X}")),
-        }
-    }
-    encoded
+    utf8_percent_encode(value, RFC3986_UNRESERVED).to_string()
 }
 
 fn truncate_to_seconds(value: DateTime<Utc>) -> DateTime<Utc> {
@@ -442,11 +414,63 @@ mod tests {
     }
 
     #[test]
+    fn clamps_suffix_larger_than_file() {
+        let range = parse_range("bytes=-200", 100).expect("应解析成功");
+        assert_eq!(range, ByteRange { start: 0, end: 99 });
+        assert!(parse_range("bytes=-0", 100).is_err());
+    }
+
+    #[test]
     fn rejects_multi_range_and_out_of_bounds() {
         assert!(parse_range("bytes=0-1,3-4", 100).is_err());
         assert!(parse_range("bytes=100-200", 100).is_err());
         assert!(parse_range("bytes=5-1", 100).is_err());
         assert!(parse_range("items=0-1", 100).is_err());
+    }
+
+    #[test]
+    fn conditional_headers_follow_typed_rfc_semantics() {
+        let at = |seconds| DateTime::<Utc>::from_timestamp(seconds, 0).expect("时间有效");
+        let mut headers = HeaderMap::new();
+        headers.insert(header::IF_NONE_MATCH, HeaderValue::from_static("W/\"abc\""));
+        headers.typed_insert(IfModifiedSince::from(SystemTime::from(at(2_000))));
+        assert!(is_not_modified(&headers, Some("\"abc\""), at(1_000)));
+        headers.insert(header::IF_NONE_MATCH, HeaderValue::from_static("\"other\""));
+        assert!(!is_not_modified(&headers, Some("\"abc\""), at(1_000)));
+        headers.remove(header::IF_NONE_MATCH);
+        assert!(is_not_modified(&headers, Some("\"abc\""), at(2_000)));
+        assert!(is_not_modified(&headers, Some("\"abc\""), at(1_000)));
+        assert!(!is_not_modified(&headers, Some("\"abc\""), at(3_000)));
+        headers.insert(
+            header::IF_MODIFIED_SINCE,
+            HeaderValue::from_static("not-a-date"),
+        );
+        assert!(!is_not_modified(&headers, Some("\"abc\""), at(1_000)));
+    }
+
+    #[test]
+    fn if_range_requires_strong_etag_or_fresh_date() {
+        let at = |seconds| DateTime::<Utc>::from_timestamp(seconds, 0).expect("时间有效");
+        let file = FileResponse {
+            path: std::path::PathBuf::new(),
+            file_name: "demo.crate".to_owned(),
+            content_type: "application/gzip".to_owned(),
+            inline: false,
+            etag: Some("\"abc\"".to_owned()),
+            size: 10,
+            last_modified: at(2_000),
+        };
+        let mut headers = HeaderMap::new();
+        headers.insert(header::IF_RANGE, HeaderValue::from_static("\"abc\""));
+        assert!(if_range_matches(&headers, &file));
+        headers.insert(header::IF_RANGE, HeaderValue::from_static("W/\"abc\""));
+        assert!(!if_range_matches(&headers, &file));
+        headers.insert(header::IF_RANGE, HeaderValue::from_static("\"other\""));
+        assert!(!if_range_matches(&headers, &file));
+        headers.typed_insert(IfRange::date(SystemTime::from(at(1_000))));
+        assert!(!if_range_matches(&headers, &file));
+        headers.typed_insert(IfRange::date(SystemTime::from(at(2_000))));
+        assert!(if_range_matches(&headers, &file));
     }
 
     #[test]

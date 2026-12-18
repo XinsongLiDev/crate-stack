@@ -52,6 +52,10 @@ chrono = { version = "0.4", features = ["serde"] }
 utoipa = { version = "6", default-features = false, features = ["macros", "chrono"] }
 uuid = { version = "1", features = ["v4", "serde"] }
 http = "1"
+# 标准 HTTP 头（Range/Content-Range/If-Range/ETag 等）的类型化解析与编码。
+headers = "0.4"
+# RFC 9110 单段/多段 Range 头解析与按文件长度裁剪。
+http-range-header = "1.1"
 # 内嵌 Web 管理端：按扩展名推断静态资源 Content-Type。
 mime_guess = "2"
 sha2 = "0.11"

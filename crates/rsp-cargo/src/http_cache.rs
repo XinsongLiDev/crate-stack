@@ -47,54 +47,6 @@ pub fn build_etag(body: &str) -> String {
     format!("\"{}\"", hex::encode(hasher.finalize()))
 }
 
-/// 判断请求条件是否命中缓存。
-///
-/// 按 RFC 9110：请求带 `If-None-Match` 时忽略 `If-Modified-Since`。
-pub fn is_not_modified(
-    if_none_match: Option<&str>,
-    if_modified_since: Option<&str>,
-    etag: &str,
-    last_modified: DateTime<Utc>,
-) -> bool {
-    if let Some(value) = if_none_match.filter(|value| !value.trim().is_empty()) {
-        return matches_etag(value, etag);
-    }
-    let Some(value) = if_modified_since.filter(|value| !value.trim().is_empty()) else {
-        return false;
-    };
-    match parse_http_date(value.trim()) {
-        Some(since) => truncate_to_seconds(last_modified) <= truncate_to_seconds(since),
-        None => false,
-    }
-}
-
-/// ETag 列表匹配：支持逗号分隔、`*` 与 `W/` 弱校验前缀。
-pub fn matches_etag(header_value: &str, etag: &str) -> bool {
-    header_value.split(',').any(|candidate| {
-        let normalized = candidate.trim();
-        if normalized == "*" {
-            return true;
-        }
-        let normalized = normalized
-            .strip_prefix("W/")
-            .map(str::trim)
-            .unwrap_or(normalized);
-        normalized == etag
-    })
-}
-
-/// 解析 RFC 1123 日期；非法输入返回 None。
-pub fn parse_http_date(value: &str) -> Option<DateTime<Utc>> {
-    httpdate::parse_http_date(value)
-        .ok()
-        .map(DateTime::<Utc>::from)
-}
-
-/// 格式化 RFC 1123 日期。
-pub fn format_http_date(value: DateTime<Utc>) -> String {
-    httpdate::fmt_http_date(value.into())
-}
-
 /// 截断到秒，与 HTTP 日期精度对齐。
 fn truncate_to_seconds(value: DateTime<Utc>) -> DateTime<Utc> {
     DateTime::from_timestamp(value.timestamp(), 0).unwrap_or(value)
@@ -105,10 +57,6 @@ mod tests {
     use super::*;
     use chrono::TimeZone;
 
-    fn at(seconds: i64) -> DateTime<Utc> {
-        Utc.timestamp_opt(seconds, 0).single().expect("时间应有效")
-    }
-
     #[test]
     fn etag_wraps_sha256_in_quotes() {
         let etag = build_etag("hello");
@@ -116,50 +64,6 @@ mod tests {
             etag,
             "\"2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824\""
         );
-    }
-
-    #[test]
-    fn if_none_match_wins_over_if_modified_since() {
-        let etag = build_etag("body");
-        assert!(is_not_modified(
-            Some(&etag),
-            Some("Thu, 01 Jan 1970 00:00:00 GMT"),
-            &etag,
-            at(1_000)
-        ));
-        assert!(!is_not_modified(
-            Some("\"other\""),
-            Some("Thu, 01 Jan 2030 00:00:00 GMT"),
-            &etag,
-            at(1_000)
-        ));
-    }
-
-    #[test]
-    fn etag_matching_accepts_weak_and_star() {
-        let etag = "\"abc\"";
-        assert!(matches_etag("W/\"abc\"", etag));
-        assert!(matches_etag("*", etag));
-        assert!(matches_etag("\"x\", \"abc\"", etag));
-        assert!(!matches_etag("\"x\"", etag));
-    }
-
-    #[test]
-    fn if_modified_since_hit_when_not_newer() {
-        let since = format_http_date(at(2_000));
-        assert!(is_not_modified(None, Some(&since), "\"abc\"", at(2_000)));
-        assert!(is_not_modified(None, Some(&since), "\"abc\"", at(1_000)));
-        assert!(!is_not_modified(None, Some(&since), "\"abc\"", at(3_000)));
-    }
-
-    #[test]
-    fn invalid_date_is_not_modified_miss() {
-        assert!(!is_not_modified(
-            None,
-            Some("not-a-date"),
-            "\"abc\"",
-            at(1_000)
-        ));
     }
 
     #[test]

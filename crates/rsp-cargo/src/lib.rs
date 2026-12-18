@@ -53,10 +53,7 @@ pub use export_task::{
     MAX_REGISTRY_COUNT, build_title, normalize_request,
 };
 pub use governance::ReleaseAgeFilter;
-pub use http_cache::{
-    CARGO_INDEX_MEDIA_TYPE, CargoIndexSnapshot, build_etag, format_http_date, is_not_modified,
-    parse_http_date,
-};
+pub use http_cache::{CARGO_INDEX_MEDIA_TYPE, CargoIndexSnapshot, build_etag};
 pub use import::{
     ArtifactImportResponse, CargoImportCompletenessReport, CargoImportMetadataOnlyEntry,
     CargoImportMissingDependency, CargoImportSkippedEntry, CargoImportUnresolvedDependency,

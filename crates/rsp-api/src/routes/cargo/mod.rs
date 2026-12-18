@@ -12,12 +12,13 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use axum::{Extension, Json};
 use futures_util::TryStreamExt;
+use headers::HeaderMapExt;
 use rsp_cargo::{
     CARGO_INDEX_MEDIA_TYPE, CargoApiOkResponse, CargoErrorResponse, CargoIndexRebuildResponse,
     CargoIndexRebuildService, CargoOwnerMutationRequest, CargoOwnerService, CargoProxyCrateService,
     CargoProxyIndexProvider, CargoPublishService, CargoRegistryConfigView, CargoRegistryService,
-    CargoSearchService, CrateVersionView, LicenseFilter, format_http_date, is_not_modified,
-    normalize_registry_code, read_payload_async,
+    CargoSearchService, CrateVersionView, LicenseFilter, normalize_registry_code,
+    read_payload_async,
 };
 use rsp_common::{ApiResult, AppError, ErrorCode, PageResult};
 use serde::Deserialize;
@@ -26,8 +27,8 @@ use utoipa::openapi::path::HttpMethod;
 
 use crate::cargo_auth::CargoUser;
 use crate::error::ApiError;
-use crate::file_response::file_response_with_cache;
-use crate::http_util::{header_str, public_base_url};
+use crate::file_response::{file_response_with_cache, is_not_modified};
+use crate::http_util::public_base_url;
 use crate::middleware::current_request_id;
 use crate::openapi::documented::DocumentedRoutes;
 use crate::openapi::support::{

@@ -62,14 +62,7 @@ pub(super) fn index_response(
     snapshot: rsp_cargo::CargoIndexSnapshot,
     headers: &HeaderMap,
 ) -> Response {
-    let if_none_match = header_str(headers, header::IF_NONE_MATCH.as_str());
-    let if_modified_since = header_str(headers, header::IF_MODIFIED_SINCE.as_str());
-    let mut response = if is_not_modified(
-        if_none_match,
-        if_modified_since,
-        &snapshot.etag,
-        snapshot.last_modified,
-    ) {
+    let mut response = if is_not_modified(headers, Some(&snapshot.etag), snapshot.last_modified) {
         let mut response = Response::new(Body::empty());
         *response.status_mut() = StatusCode::NOT_MODIFIED;
         response
@@ -81,12 +74,14 @@ pub(super) fn index_response(
         );
         response
     };
-    if let Ok(value) = HeaderValue::from_str(&snapshot.etag) {
-        response.headers_mut().insert(header::ETAG, value);
+    if let Ok(etag) = snapshot.etag.parse::<headers::ETag>() {
+        response.headers_mut().typed_insert(etag);
     }
-    if let Ok(value) = HeaderValue::from_str(&format_http_date(snapshot.last_modified)) {
-        response.headers_mut().insert(header::LAST_MODIFIED, value);
-    }
+    response
+        .headers_mut()
+        .typed_insert(headers::LastModified::from(std::time::SystemTime::from(
+            snapshot.last_modified,
+        )));
     response
 }
 
