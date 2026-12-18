@@ -9,11 +9,13 @@
 //! - 进程内副本上限 100000 条，按最近最少使用（LRU）淘汰，命中会刷新访问顺序；
 //! - 缓存过期清理保留 30 天未访问的记录，由后台任务周期性触发。
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use moka::policy::EvictionPolicy;
+use moka::sync::Cache;
 use sea_orm::sea_query::OnConflict;
 use sea_orm::{ColumnTrait, DatabaseConnection, DbErr, EntityTrait, QueryFilter, Set};
 
@@ -35,14 +37,16 @@ pub const CACHE_TTL_MS: i64 = 30 * 24 * 60 * 60 * 1000;
 /// 缓存清理默认周期：24 小时。
 pub const CACHE_CLEANUP_DELAY_MS: i64 = 24 * 60 * 60 * 1000;
 
-/// 进程级内存副本：与 单例服务的 Caffeine 缓存等价，多个服务实例共享同一份。
-static GLOBAL_MEMORY: OnceLock<Arc<Mutex<MemoryCache>>> = OnceLock::new();
+/// 进程级内存副本，多个服务实例共享同一份。
+static GLOBAL_MEMORY: OnceLock<Cache<String, CachedDigest>> = OnceLock::new();
 
-fn global_memory() -> Arc<Mutex<MemoryCache>> {
-    Arc::clone(GLOBAL_MEMORY.get_or_init(|| Arc::new(Mutex::new(MemoryCache::default()))))
+fn global_memory() -> Cache<String, CachedDigest> {
+    GLOBAL_MEMORY
+        .get_or_init(|| memory_cache(MEMORY_CACHE_CAPACITY as u64))
+        .clone()
 }
 
-/// 进程内缓存条目。
+/// 探测缓存条目。
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct CachedDigest {
     mtime: i64,
@@ -50,52 +54,12 @@ struct CachedDigest {
     sha256: String,
 }
 
-/// 进程内缓存：哈希表 + 访问顺序队列（队尾最新，队首最久未使用）。
-#[derive(Debug, Default)]
-struct MemoryCache {
-    entries: HashMap<String, CachedDigest>,
-    order: VecDeque<String>,
-}
-
-impl MemoryCache {
-    /// 读取命中时把条目移到队尾，使其不再成为最早被淘汰的候选。
-    fn get(&mut self, key: &str) -> Option<CachedDigest> {
-        let value = self.entries.get(key)?.clone();
-        self.touch(key);
-        Some(value)
-    }
-
-    fn put(&mut self, key: String, value: CachedDigest) {
-        if self.entries.insert(key.clone(), value).is_none() {
-            self.order.push_back(key);
-        } else {
-            self.touch(&key);
-        }
-        while self.order.len() > MEMORY_CACHE_CAPACITY {
-            if let Some(oldest) = self.order.pop_front() {
-                self.entries.remove(&oldest);
-            } else {
-                break;
-            }
-        }
-    }
-
-    /// 把已存在的键移到访问队列尾部。
-    fn touch(&mut self, key: &str) {
-        if let Some(position) = self.order.iter().position(|item| item == key) {
-            self.order.remove(position);
-        }
-        self.order.push_back(key.to_owned());
-    }
-
-    fn clear(&mut self) {
-        self.entries.clear();
-        self.order.clear();
-    }
-
-    fn len(&self) -> usize {
-        self.entries.len()
-    }
+/// 构建按最近最少使用策略淘汰的内存缓存。
+fn memory_cache(capacity: u64) -> Cache<String, CachedDigest> {
+    Cache::builder()
+        .max_capacity(capacity)
+        .eviction_policy(EvictionPolicy::lru())
+        .build()
 }
 
 /// SHA-256 计算与 mtime 缓存服务。
@@ -105,7 +69,7 @@ pub struct Sha256MtimeCache {
     enabled: bool,
     /// 配置值原样保存：`-1` 表示按 CPU 核数自动推导。
     parallelism: i64,
-    memory: Arc<Mutex<MemoryCache>>,
+    memory: Cache<String, CachedDigest>,
 }
 
 impl std::fmt::Debug for Sha256MtimeCache {
@@ -145,7 +109,7 @@ impl Sha256MtimeCache {
 
     /// 进程内缓存条目数（仅用于诊断）。
     pub fn memory_len(&self) -> usize {
-        self.lock_memory().len()
+        usize::try_from(self.memory.entry_count()).unwrap_or(usize::MAX)
     }
 
     /// 计算文件摘要，命中 mtime 缓存时直接复用。
@@ -212,7 +176,8 @@ impl Sha256MtimeCache {
             .exec(&self.db)
             .await
             .map_err(map_db_error)?;
-        self.lock_memory().clear();
+        self.memory.invalidate_all();
+        self.memory.run_pending_tasks();
         Ok(outcome.rows_affected)
     }
 
@@ -222,7 +187,7 @@ impl Sha256MtimeCache {
             return Ok(None);
         };
         let key = path_key(path);
-        if let Some(cached) = self.lock_memory().get(&key)
+        if let Some(cached) = self.memory.get(&key)
             && cached.mtime == mtime
             && cached.size_bytes == size_bytes
         {
@@ -300,11 +265,7 @@ impl Sha256MtimeCache {
     }
 
     fn memory_put(&self, key: String, value: CachedDigest) {
-        self.lock_memory().put(key, value);
-    }
-
-    fn lock_memory(&self) -> std::sync::MutexGuard<'_, MemoryCache> {
-        self.memory.lock().unwrap_or_else(PoisonError::into_inner)
+        self.memory.insert(key, value);
     }
 }
 
@@ -416,9 +377,9 @@ mod tests {
 
     #[test]
     fn memory_cache_evicts_oldest_entry() {
-        let mut cache = MemoryCache::default();
+        let cache = memory_cache(MEMORY_CACHE_CAPACITY as u64);
         for index in 0..MEMORY_CACHE_CAPACITY + 1 {
-            cache.put(
+            cache.insert(
                 format!("key-{index}"),
                 CachedDigest {
                     mtime: index as i64,
@@ -427,16 +388,17 @@ mod tests {
                 },
             );
         }
-        assert_eq!(cache.len(), MEMORY_CACHE_CAPACITY);
+        cache.run_pending_tasks();
+        assert_eq!(cache.entry_count(), MEMORY_CACHE_CAPACITY as u64);
         assert!(cache.get("key-0").is_none());
         assert!(cache.get(&format!("key-{MEMORY_CACHE_CAPACITY}")).is_some());
     }
 
     #[test]
     fn memory_cache_keeps_recently_accessed_entry() {
-        let mut cache = MemoryCache::default();
+        let cache = memory_cache(MEMORY_CACHE_CAPACITY as u64);
         for index in 0..MEMORY_CACHE_CAPACITY {
-            cache.put(
+            cache.insert(
                 format!("key-{index}"),
                 CachedDigest {
                     mtime: index as i64,
@@ -447,7 +409,7 @@ mod tests {
         }
         // 访问最老的条目，使其变为最近使用；此时最久未使用的是 key-1。
         assert!(cache.get("key-0").is_some());
-        cache.put(
+        cache.insert(
             format!("key-{MEMORY_CACHE_CAPACITY}"),
             CachedDigest {
                 mtime: MEMORY_CACHE_CAPACITY as i64,
@@ -455,7 +417,8 @@ mod tests {
                 sha256: format!("{:064x}", MEMORY_CACHE_CAPACITY),
             },
         );
-        assert_eq!(cache.len(), MEMORY_CACHE_CAPACITY);
+        cache.run_pending_tasks();
+        assert_eq!(cache.entry_count(), MEMORY_CACHE_CAPACITY as u64);
         assert!(cache.get("key-1").is_none(), "最久未使用的 key-1 应被淘汰");
         assert!(
             cache.get("key-0").is_some(),
