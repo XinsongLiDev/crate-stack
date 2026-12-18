@@ -130,90 +130,87 @@ pub fn ensure_checksum(manifest_file: &Path) -> Result<PathBuf, AppError> {
 
 /// 重写 manifest 文本中的下载地址。
 ///
-/// 逐行解析而不是用正则跨行匹配：TOML 里该键可以带缩进、可以被单引号或双引号包裹、
-/// 也可以在行尾带注释，正则很难同时覆盖这几种组合。逐行处理的规则是
-/// 「缩进 + 字段名 + `=` + 引号值 + 行尾任意内容」，只替换引号内的地址，其余字节原样保留，
-/// 因此注释、缩进与换行风格都不会被改写。
+/// 使用 `toml_edit` 解析并改写文档，保留注释、缩进、引号与换行等原始格式；
+/// 支持标准 TOML 的带引号键、内联表、点分键与多行字符串，非法 TOML 直接报错。
 pub fn rewrite_urls(text: &str, dist_server: &str) -> Result<String, AppError> {
     let prefix = dist_server.trim_end_matches('/');
-    let mut result = String::with_capacity(text.len());
-    for line in text.split_inclusive('\n') {
-        match rewrite_line(line, prefix) {
-            Some(rewritten) => result.push_str(&rewritten),
-            None => result.push_str(line),
+    let mut document: toml_edit::DocumentMut = text.parse().map_err(|error| {
+        AppError::with_message(
+            ErrorCode::ProxyUpstreamInvalid,
+            "rustup manifest 不是合法 TOML",
+        )
+        .with_source(error)
+    })?;
+    rewrite_table(document.as_table_mut(), prefix);
+    Ok(document.to_string())
+}
+
+fn rewrite_table(table: &mut toml_edit::Table, prefix: &str) {
+    for (key, item) in table.iter_mut() {
+        if FILE_URL_FIELDS.contains(&key.get()) {
+            if let toml_edit::Item::Value(value) = item {
+                rewrite_url_string(value, prefix);
+            }
+        } else {
+            rewrite_item(item, prefix);
         }
     }
-    Ok(result)
 }
 
-/// 一行 manifest 文本的字段解析结果。
-struct UrlFieldLine<'a> {
-    /// 行首缩进。
-    indent: &'a str,
-    /// 字段名原文（未被替换，逐字节保真）。
-    key: &'a str,
-    /// `=` 及其两侧空白。
-    separator: &'a str,
-    /// 值使用的引号字符。
-    quote: char,
-    /// 引号内的地址。
-    value: &'a str,
-    /// 收尾引号之后的内容，可能包含行尾注释。
-    trailer: &'a str,
-    /// 行尾换行符，`\n`、`\r\n` 或空串。
-    ending: &'a str,
+fn rewrite_item(item: &mut toml_edit::Item, prefix: &str) {
+    match item {
+        toml_edit::Item::Table(table) => rewrite_table(table, prefix),
+        toml_edit::Item::ArrayOfTables(tables) => {
+            for table in tables.iter_mut() {
+                rewrite_table(table, prefix);
+            }
+        }
+        toml_edit::Item::Value(value) => rewrite_nested_value(value, prefix),
+        toml_edit::Item::None => {}
+    }
 }
 
-/// 解析一行 `key = "value"`；不是地址字段或格式不符时返回 `None`。
-fn parse_url_field_line(line: &str) -> Option<UrlFieldLine<'_>> {
-    let (body, ending) = if let Some(body) = line.strip_suffix("\r\n") {
-        (body, "\r\n")
-    } else if let Some(body) = line.strip_suffix('\n') {
-        (body, "\n")
-    } else {
-        (line, "")
+fn rewrite_nested_value(value: &mut toml_edit::Value, prefix: &str) {
+    match value {
+        toml_edit::Value::InlineTable(table) => {
+            for (key, value) in table.iter_mut() {
+                if FILE_URL_FIELDS.contains(&key.get()) {
+                    rewrite_url_string(value, prefix);
+                } else {
+                    rewrite_nested_value(value, prefix);
+                }
+            }
+        }
+        toml_edit::Value::Array(array) => {
+            for value in array.iter_mut() {
+                rewrite_nested_value(value, prefix);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn rewrite_url_string(value: &mut toml_edit::Value, prefix: &str) {
+    let replacement = match value {
+        toml_edit::Value::String(formatted) => {
+            let Some(rewritten) = rewrite_url(formatted.value(), prefix) else {
+                return;
+            };
+            let literal = formatted.display_repr().starts_with('\'');
+            let decor = formatted.decor().clone();
+            let mut new_value = if literal && !rewritten.contains('\'') {
+                format!("'{rewritten}'")
+                    .parse::<toml_edit::Value>()
+                    .unwrap_or_else(|_| toml_edit::Value::from(rewritten))
+            } else {
+                toml_edit::Value::from(rewritten)
+            };
+            *new_value.decor_mut() = decor;
+            new_value
+        }
+        _ => return,
     };
-    let indent_len = body.len() - body.trim_start_matches([' ', '\t']).len();
-    let content = &body[indent_len..];
-    let (key, rest) = content.split_once('=')?;
-    if !FILE_URL_FIELDS.contains(&key.trim()) {
-        return None;
-    }
-    let value_start = rest.len() - rest.trim_start_matches([' ', '\t']).len();
-    let quoted = &rest[value_start..];
-    let quote = quoted.chars().next()?;
-    if !matches!(quote, '"' | '\'') {
-        return None;
-    }
-    let inner_start = quote.len_utf8();
-    let inner_end = inner_start + quoted[inner_start..].find(quote)?;
-    Some(UrlFieldLine {
-        indent: &body[..indent_len],
-        key,
-        // `=` 与值之间的空白原样保留，重写后缩进风格不变。
-        separator: &content[key.len()..key.len() + 1 + value_start],
-        quote,
-        value: &quoted[inner_start..inner_end],
-        // 收尾引号属于原样保留的部分，必须带上，否则重写后引号会失衡。
-        trailer: &quoted[inner_end..],
-        ending,
-    })
-}
-
-/// 重写一行；不需要重写时返回 `None`，调用方原样输出该行。
-fn rewrite_line(line: &str, prefix: &str) -> Option<String> {
-    let field = parse_url_field_line(line)?;
-    let rewritten = rewrite_url(field.value, prefix)?;
-    Some(format!(
-        "{}{}{}{}{}{}{}",
-        field.indent,
-        field.key,
-        field.separator,
-        field.quote,
-        rewritten,
-        field.trailer,
-        field.ending
-    ))
+    *value = replacement;
 }
 
 /// 把上游 dist 下载地址重写为本地代理地址。
@@ -357,6 +354,7 @@ mod tests {
             "url = \"https://static.rust-lang.org/distribution/rustc.tar.gz\"\n",
             "xz_url = \"https://static.rust-lang.org/release-stable.toml\"\n",
             "zst_url = \"https://static.rust-lang.org/distfile.tar.zst\"\n",
+            "[section]\n",
             "url = \"https://static.rust-lang.org/dist\"\n"
         );
         assert_eq!(
@@ -378,25 +376,52 @@ mod tests {
     }
 
     #[test]
-    fn rewrite_ignores_unrelated_keys_and_unquoted_values() {
+    fn rewrite_ignores_unrelated_keys_and_comments() {
         let text = concat!(
             "hash = \"https://static.rust-lang.org/dist/a.tar.xz\"\n",
-            "url = https://static.rust-lang.org/dist/a.tar.xz\n",
             "# url = \"https://static.rust-lang.org/dist/commented.tar.xz\"\n"
         );
         assert_eq!(
             rewrite_urls(text, "https://mirror.example.com/api/rustup").unwrap(),
             text,
-            "只处理 url/xz_url/zst_url 且值必须带引号；注释行以 # 开头，键名不匹配也不改写"
+            "只处理 url/xz_url/zst_url；注释行不改写"
         );
     }
 
     #[test]
-    fn rewrite_handles_missing_trailing_newline() {
+    fn rewrite_supports_standard_toml_syntax() {
+        let text = concat!(
+            "\"url\" = \"https://static.rust-lang.org/dist/a.tar.gz\"\n",
+            "[pkg]\n",
+            "meta = { xz_url = 'https://static.rust-lang.org/dist/b.tar.xz', note = \"https://static.rust-lang.org/dist/keep.toml\" }\n"
+        );
+        let rewritten = rewrite_urls(text, "https://mirror.example.com/api/rustup").unwrap();
+        assert_eq!(
+            rewritten,
+            concat!(
+                "\"url\" = \"https://mirror.example.com/api/rustup/dist/a.tar.gz\"\n",
+                "[pkg]\n",
+                "meta = { xz_url = 'https://mirror.example.com/api/rustup/dist/b.tar.xz', note = \"https://static.rust-lang.org/dist/keep.toml\" }\n"
+            )
+        );
+    }
+
+    #[test]
+    fn rewrite_rejects_invalid_toml() {
+        let error = rewrite_urls(
+            "url = https://static.rust-lang.org/dist/a.tar.xz",
+            "https://mirror.example.com",
+        )
+        .expect_err("非法 TOML 必须报错");
+        assert_eq!(error.code(), ErrorCode::ProxyUpstreamInvalid);
+    }
+
+    #[test]
+    fn rewrite_adds_terminal_newline_via_toml_edit() {
         let text = "url = \"https://static.rust-lang.org/dist/a.tar.xz\"";
         assert_eq!(
             rewrite_urls(text, "https://mirror.example.com/api/rustup").unwrap(),
-            "url = \"https://mirror.example.com/api/rustup/dist/a.tar.xz\""
+            "url = \"https://mirror.example.com/api/rustup/dist/a.tar.xz\"\n"
         );
     }
 

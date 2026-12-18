@@ -535,14 +535,21 @@ pub fn normalize_channels(values: &[String]) -> Result<Vec<String>, AppError> {
     Ok(normalized)
 }
 
-/// 粗略比较两个 Rust 版本号，判断候选版本是否更新。
+/// 比较两个 Rust 版本号，判断候选版本是否更新。
 ///
-/// 只比较点分数字前缀（`1.99.1` < `1.100.1`）；前缀相同则比较原串，
-/// 用于稳定版与带日期的 nightly 版本号共存的情况。
+/// 使用 `semver` 解析稳定的 `x.y.z[-prerelease]` 版本；无法按 SemVer 解析的
+/// channel 名称等输入回退到点分数字前缀比较，保证既有调用点不会因格式异常报错。
 pub(crate) fn version_is_newer(candidate: &str, current: &str) -> bool {
+    let candidate = candidate.trim();
+    let current = current.trim();
+    if let (Ok(left), Ok(right)) = (
+        semver::Version::parse(candidate),
+        semver::Version::parse(current),
+    ) {
+        return left > right;
+    }
     fn numeric_prefix(value: &str) -> Vec<u64> {
         value
-            .trim()
             .split('.')
             .map_while(|segment| {
                 let digits: String = segment.chars().take_while(char::is_ascii_digit).collect();
@@ -550,12 +557,10 @@ pub(crate) fn version_is_newer(candidate: &str, current: &str) -> bool {
             })
             .collect()
     }
-    let left = numeric_prefix(candidate);
-    let right = numeric_prefix(current);
-    match left.cmp(&right) {
+    match numeric_prefix(candidate).cmp(&numeric_prefix(current)) {
         std::cmp::Ordering::Greater => true,
         std::cmp::Ordering::Less => false,
-        std::cmp::Ordering::Equal => candidate.trim() > current.trim(),
+        std::cmp::Ordering::Equal => candidate > current,
     }
 }
 
@@ -1010,6 +1015,13 @@ mod tests {
             "1.99.0-nightly.2026-01-01",
             "1.99.0-nightly.2026-01-02"
         ));
+    }
+
+    #[test]
+    fn prerelease_versions_follow_semver_ordering() {
+        assert!(version_is_newer("1.99.0-beta.10", "1.99.0-beta.2"));
+        assert!(version_is_newer("1.99.0", "1.99.0-rc.1"));
+        assert!(!version_is_newer("1.99.0-rc.1", "1.99.0"));
     }
 
     #[test]
