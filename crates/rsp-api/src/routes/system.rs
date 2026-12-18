@@ -2,7 +2,7 @@
 
 use std::io::Write;
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use axum::Json;
 use axum::extract::{Path, Query, State};
@@ -341,25 +341,12 @@ fn probe_storage_writable(root: &std::path::Path) -> std::io::Result<()> {
             format!("存储根目录不存在或不是目录：{}", root.display()),
         ));
     }
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_nanos())
-        .unwrap_or(0);
-    let probe_path = root.join(format!(
-        ".rsp-readiness-probe-{}-{nanos}",
-        std::process::id()
-    ));
-    let write_result = (|| -> std::io::Result<()> {
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&probe_path)?;
-        file.write_all(b"ready")?;
-        file.flush()
-    })();
-    let remove_result = std::fs::remove_file(&probe_path);
-    write_result?;
-    remove_result
+    let mut probe = tempfile::Builder::new()
+        .prefix(".rsp-readiness-probe-")
+        .tempfile_in(root)?;
+    probe.write_all(b"ready")?;
+    probe.flush()?;
+    probe.close()
 }
 
 /// 控制台概览。

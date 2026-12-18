@@ -5,6 +5,8 @@
 
 use std::path::Path;
 
+use uuid::Uuid;
+
 use axum::extract::multipart::{Field, Multipart};
 use sha2::{Digest, Sha256};
 use tokio::io::{AsyncWriteExt, BufWriter};
@@ -12,16 +14,9 @@ use tokio::io::{AsyncWriteExt, BufWriter};
 use crate::error::ApiError;
 use crate::routes::cargo_repository::multipart_error;
 
-/// 在指定目录下创建唯一的临时子目录（毫秒时间戳 + 进程内序号）。
+/// 在指定目录下创建唯一的临时子目录（UUID v4）。
 pub(crate) async fn create_temp_directory(root: &Path) -> Result<std::path::PathBuf, ApiError> {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static SEQUENCE: AtomicU64 = AtomicU64::new(0);
-    let millis = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|value| value.as_millis())
-        .unwrap_or_default();
-    let sequence = SEQUENCE.fetch_add(1, Ordering::Relaxed);
-    let directory = root.join(format!("{millis}-{sequence}"));
+    let directory = root.join(Uuid::new_v4().to_string());
     tokio::fs::create_dir_all(&directory)
         .await
         .map_err(|error| {
@@ -170,16 +165,9 @@ pub(crate) async fn cleanup_staged_files(
     }
 }
 
-/// 生成进程内唯一的暂存文件前缀（毫秒时间戳 + 自增序号）。
+/// 生成暂存文件唯一前缀（UUID v4）。
 fn unique_token() -> String {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static SEQUENCE: AtomicU64 = AtomicU64::new(0);
-    let millis = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|value| value.as_millis())
-        .unwrap_or_default();
-    let sequence = SEQUENCE.fetch_add(1, Ordering::Relaxed);
-    format!("{millis}-{sequence}")
+    Uuid::new_v4().to_string()
 }
 
 /// 找到指定名称的第一个 multipart 字段并流式落盘，返回字节数。

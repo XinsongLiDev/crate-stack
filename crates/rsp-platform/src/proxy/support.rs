@@ -2,6 +2,7 @@
 //!
 //! 语义 与 ProxyUrlCredentials。
 
+use percent_encoding::percent_decode_str;
 use rsp_common::{AppError, ErrorCode};
 use rsp_config::Config;
 use url::Url;
@@ -279,24 +280,31 @@ pub fn preserve_masked_credentials(
     } else {
         password
     };
-    let host = parsed.host_str().unwrap_or_default().to_owned();
-    let authority = match parsed.port() {
-        Some(port) => format!("{host}:{port}"),
-        None => host,
-    };
-    let suffix = match parsed.path() {
-        "/" | "" => String::new(),
-        path => path.to_owned(),
-    };
-    let credentials = if final_pass.is_empty() {
-        final_user
+    let decode = |value: &str| percent_decode_str(value).decode_utf8_lossy().into_owned();
+    let mut target = parsed;
+    target.set_username(&decode(&final_user)).map_err(|()| {
+        AppError::with_message(
+            ErrorCode::CargoExportFileNameInvalid,
+            "HTTP 代理地址格式不合法",
+        )
+    })?;
+    let decoded_password = decode(&final_pass);
+    if decoded_password.is_empty() {
+        target.set_password(None).map_err(|()| {
+            AppError::with_message(
+                ErrorCode::CargoExportFileNameInvalid,
+                "HTTP 代理地址格式不合法",
+            )
+        })?;
     } else {
-        format!("{final_user}:{final_pass}")
-    };
-    Ok(Some(format!(
-        "{}://{credentials}@{authority}{suffix}",
-        parsed.scheme()
-    )))
+        target.set_password(Some(&decoded_password)).map_err(|()| {
+            AppError::with_message(
+                ErrorCode::CargoExportFileNameInvalid,
+                "HTTP 代理地址格式不合法",
+            )
+        })?;
+    }
+    Ok(Some(strip_root_slash_if_bare(&target)))
 }
 
 /// 该协议包含的端点类型。
@@ -449,6 +457,16 @@ fn check_range(label: &str, value: Option<i32>, min: i32, max: i32) -> Result<()
 /// 构造校验失败错误。
 fn validation(message: impl Into<String>) -> AppError {
     AppError::with_message(ErrorCode::ValidationFailed, message)
+}
+
+/// 序列化 URL；仅路径为根且无查询/片段时去掉末尾斜杠，保持代理地址既有写法。
+pub fn strip_root_slash_if_bare(url: &Url) -> String {
+    let rendered = url.to_string();
+    if url.path() == "/" && url.query().is_none() && url.fragment().is_none() {
+        rendered.trim_end_matches('/').to_owned()
+    } else {
+        rendered
+    }
 }
 
 /// 解析 HTTP 地址，缺省补 http://。
@@ -609,6 +627,20 @@ mod tests {
             Some("http://user:pass@proxy.local:3128")
         );
         assert!(preserve_masked_credentials(Some("http://********:********@p:1"), None).is_err());
+    }
+
+    #[test]
+    fn masked_credentials_keep_query_and_percent_encoding() {
+        let result = preserve_masked_credentials(
+            Some("http://********:********@proxy.local:3128/base?x=1#frag"),
+            Some("http://u%40x:p%3Ass@proxy.local:3128"),
+        )
+        .ok()
+        .flatten();
+        assert_eq!(
+            result.as_deref(),
+            Some("http://u%40x:p%3Ass@proxy.local:3128/base?x=1#frag")
+        );
     }
 
     #[test]

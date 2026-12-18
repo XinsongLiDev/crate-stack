@@ -8,7 +8,7 @@
 //! - `apply_snapshot` 只覆盖声明类型一致的任务。
 
 use std::sync::OnceLock;
-use std::time::{SystemTime, UNIX_EPOCH};
+use uuid::Uuid;
 
 use chrono::Utc;
 use rsp_common::{AppError, ErrorCode};
@@ -29,18 +29,12 @@ const RUNNING_PROGRESS_MAX: i32 = 99;
 /// 终态进度。
 const PROGRESS_MAX: i32 = 100;
 
-/// 当前进程的租约持有者标识（PID + 启动时间纳秒），每个进程只生成一次。
+/// 当前进程的租约持有者标识（UUID v4），每个进程只生成一次。
 static LEASE_OWNER: OnceLock<String> = OnceLock::new();
 
 /// 返回当前进程的租约持有者标识。
 pub fn current_lease_owner() -> &'static str {
-    LEASE_OWNER.get_or_init(|| {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|duration| duration.as_nanos())
-            .unwrap_or(0);
-        format!("{}-{nanos}", std::process::id())
-    })
+    LEASE_OWNER.get_or_init(|| Uuid::new_v4().to_string())
 }
 
 /// 任务生命周期服务。

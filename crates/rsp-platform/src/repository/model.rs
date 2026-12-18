@@ -5,6 +5,7 @@
 
 use rsp_common::{AppError, ErrorCode};
 use serde::{Deserialize, Serialize};
+use url::Url;
 
 use crate::proxy::model::{ProxyProtocolSet, ProxyProtocolType};
 
@@ -297,28 +298,24 @@ pub fn mask_proxy_url(raw: Option<&str>) -> Option<String> {
     if value.trim().is_empty() {
         return Some(value.to_owned());
     }
-    let Some(scheme_end) = value.find("://") else {
-        return Some("[invalid proxy URL]".to_owned());
+    let mut parsed = match Url::parse(value.trim()) {
+        Ok(parsed) => parsed,
+        Err(_) => return Some("[invalid proxy URL]".to_owned()),
     };
-    let after_scheme = &value[scheme_end + 3..];
-    let authority_end = after_scheme
-        .find(['/', '?', '#'])
-        .unwrap_or(after_scheme.len());
-    let authority = &after_scheme[..authority_end];
-    let Some(at) = authority.rfind('@') else {
-        return Some(value.to_owned());
-    };
-    if at == 0 {
+    if parsed.username().is_empty() && parsed.password().is_none() {
         return Some(value.to_owned());
     }
-    let rest = &after_scheme[at + 1..];
-    Some(format!(
-        "{}://{}:{}@{}",
-        &value[..scheme_end],
-        PROXY_URL_MASK,
-        PROXY_URL_MASK,
-        rest
-    ))
+    if parsed.set_username(PROXY_URL_MASK).is_err()
+        || parsed.set_password(Some(PROXY_URL_MASK)).is_err()
+    {
+        return Some("[invalid proxy URL]".to_owned());
+    }
+    let rendered = parsed.to_string();
+    if parsed.path() == "/" && parsed.query().is_none() && parsed.fragment().is_none() {
+        Some(rendered.trim_end_matches('/').to_owned())
+    } else {
+        Some(rendered)
+    }
 }
 
 #[cfg(test)]
@@ -366,6 +363,14 @@ mod tests {
             Some("http://proxy.local:3128")
         );
         assert_eq!(mask_proxy_url(None), None);
+        assert_eq!(
+            mask_proxy_url(Some("http://u:p@proxy.local:3128/base?x=1#frag")).as_deref(),
+            Some("http://********:********@proxy.local:3128/base?x=1#frag")
+        );
+        assert_eq!(
+            mask_proxy_url(Some("not a url")).as_deref(),
+            Some("[invalid proxy URL]")
+        );
     }
 
     #[test]

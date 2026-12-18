@@ -2747,6 +2747,7 @@ dependencies = [
  "tracing",
  "utoipa",
  "utoipa-swagger-ui",
+ "uuid",
 ]
 
 [[package]]
@@ -2839,6 +2840,7 @@ dependencies = [
  "hex",
  "hmac",
  "moka",
+ "percent-encoding",
  "reqwest",
  "rsp-common",
  "rsp-config",
@@ -2853,6 +2855,7 @@ dependencies = [
  "toml",
  "tracing",
  "url",
+ "uuid",
 ]
 
 [[package]]
