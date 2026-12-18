@@ -414,9 +414,11 @@ export interface RustupMetadataCheckResponse {
   serverTime: string;
 }
 
-/** rustup 缓存条目。 */
+/** rustup 缓存条目来源：1 proxy_cache / 2 snapshot_file / 3 local_manifest。 */
 export interface RustupCacheEntry {
   id: number;
+  source: number;
+  sourceLabel: string;
   namespace: number;
   namespaceLabel: string;
   cacheKey: string;
@@ -429,9 +431,57 @@ export interface RustupCacheEntry {
   sourceProxyRepositoryId: number | null;
   sourceProxyCode: string | null;
   sourceUpstreamRoot: string | null;
+  packageName: string | null;
+  packageVersion: string | null;
+  componentKind: string | null;
+  hostTriple: string | null;
+  targetTriple: string | null;
+  fileName: string | null;
+  fileType: number;
+  fileTypeLabel: string | null;
+  downloadUrl: string;
+  pullUrl: string | null;
   lastAccessAt: string;
   expiresAt: string;
   fetchedAt: string;
+}
+
+/** rustup 缓存清单发现条目：来自本地已缓存 manifest 声明的文件。 */
+export interface RustupCacheDiscoveryEntry {
+  manifestStoragePath: string;
+  manifestVersion: string;
+  releaseDate: string | null;
+  packageName: string;
+  componentKind: string;
+  hostTriple: string | null;
+  targetTriple: string | null;
+  fileName: string;
+  upstreamUrl: string;
+  sha256: string | null;
+  sizeBytes: number;
+  available: boolean;
+  fileType: number;
+  fileTypeLabel: string | null;
+  cached: boolean;
+  cachedSizeBytes: number | null;
+  storagePath: string;
+  cacheSource: number | null;
+  cacheEntryId: number | null;
+  downloadUrl: string;
+  pullUrl: string;
+}
+
+/** rustup 缓存清单发现汇总。 */
+export interface RustupCacheDiscoverySummary {
+  totalEntries: number;
+  cachedEntries: number;
+  cachedBytes: number;
+}
+
+/** rustup 缓存清单发现分页结果。 */
+export interface RustupCacheDiscoveryPage {
+  page: PageResult<RustupCacheDiscoveryEntry>;
+  summary: RustupCacheDiscoverySummary;
 }
 
 /** rustup 缓存汇总。 */

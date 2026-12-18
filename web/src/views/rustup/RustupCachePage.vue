@@ -2,139 +2,319 @@
   <div class="page-container">
     <el-card class="page-card" shadow="never">
       <PanelHeading :kicker="t('common.kicker.cache')" :title="t('rustup.cache.title')" :description="t('rustup.cache.description')">
-        <el-button :icon="'Refresh'" :loading="loading" @click="load">{{ t('common.refresh') }}</el-button>
+        <el-button :icon="'Refresh'" :loading="activeTab === 'entries' ? loading : discoveryLoading" @click="refreshActive">{{ t('common.refresh') }}</el-button>
       </PanelHeading>
 
-      <div class="metric-grid">
-        <div class="metric-card">
-          <div class="metric-label">{{ t('rustup.cache.summaryEntries') }}</div>
-          <div class="metric-value">{{ summary.totalEntries }}</div>
-          <div class="metric-hint">{{ t('rustup.cache.summaryEntriesHint') }}</div>
-        </div>
-        <div class="metric-card">
-          <div class="metric-label">{{ t('rustup.cache.summaryBytes') }}</div>
-          <div class="metric-value">{{ formatBytes(summary.totalBytes) }}</div>
-          <div class="metric-hint">{{ t('rustup.cache.summaryBytesHint') }}</div>
-        </div>
-        <div class="metric-card">
-          <div class="metric-label">{{ t('rustup.cache.selected') }}</div>
-          <div class="metric-value">{{ selectedIds.length }}</div>
-          <div class="metric-hint">{{ t('rustup.cache.selectedHint') }}</div>
-        </div>
-      </div>
+      <el-tabs v-model="activeTab" class="page-tabs" @tab-change="onTabChange">
+        <el-tab-pane :label="t('rustup.cache.tabEntries')" name="entries">
+          <div class="metric-grid">
+            <div class="metric-card">
+              <div class="metric-label">{{ t('rustup.cache.summaryEntries') }}</div>
+              <div class="metric-value">{{ summary.totalEntries }}</div>
+              <div class="metric-hint">{{ t('rustup.cache.summaryEntriesHint') }}</div>
+            </div>
+            <div class="metric-card">
+              <div class="metric-label">{{ t('rustup.cache.summaryBytes') }}</div>
+              <div class="metric-value">{{ formatBytes(summary.totalBytes) }}</div>
+              <div class="metric-hint">{{ t('rustup.cache.summaryBytesHint') }}</div>
+            </div>
+            <div class="metric-card">
+              <div class="metric-label">{{ t('rustup.cache.selected') }}</div>
+              <div class="metric-value">{{ selectedIds.length }}</div>
+              <div class="metric-hint">{{ t('rustup.cache.selectedHint') }}</div>
+            </div>
+          </div>
 
-      <div class="section-bar mt-3">
-        <div class="section-text">
-          <h4>{{ t('rustup.cache.filterTitle') }}</h4>
-          <p>{{ t('rustup.cache.filterHint') }}</p>
-        </div>
-        <div class="toolbar-actions">
-          <el-button type="primary" :icon="'Search'" :loading="loading" @click="search">{{ t('common.search') }}</el-button>
-          <el-button :icon="'RefreshLeft'" @click="reset">{{ t('common.reset') }}</el-button>
-        </div>
-      </div>
+          <div class="section-bar mt-3">
+            <div class="section-text">
+              <h4>{{ t('rustup.cache.filterTitle') }}</h4>
+              <p>{{ t('rustup.cache.filterHint') }}</p>
+            </div>
+          </div>
 
-      <el-form class="query-form" label-width="auto" @submit.prevent>
-        <el-form-item :label="t('common.keyword')">
-          <el-input v-model="query.keyword" clearable :placeholder="t('rustup.cache.keywordPlaceholder')" class="w-[280px]" @keyup.enter="search" />
-        </el-form-item>
-        <el-form-item :label="t('rustup.cache.namespace')">
-          <el-select v-model="query.namespace" clearable :placeholder="t('rustup.cache.allNamespaces')" class="w-[200px]">
-            <el-option v-for="item in namespaceOptions" :key="item.code" :label="textOf(item)" :value="item.code" />
-          </el-select>
-        </el-form-item>
-        <el-form-item :label="t('rustup.cache.sourceProxy')">
-          <el-select v-model="query.proxyRepositoryId" clearable filterable :loading="proxyLoading" :placeholder="t('rustup.cache.allProxies')" class="w-[240px]">
-            <el-option v-for="item in proxyOptions" :key="item.id" :label="`${item.name} · ${item.code}`" :value="item.id" />
-          </el-select>
-        </el-form-item>
-      </el-form>
+          <el-form class="query-form" label-width="auto" @submit.prevent>
+            <el-form-item :label="t('common.keyword')">
+              <el-input v-model="query.keyword" clearable :placeholder="t('rustup.cache.keywordPlaceholder')" class="w-[280px]" @keyup.enter="search" />
+            </el-form-item>
+            <el-form-item :label="t('rustup.cache.source')">
+              <el-select v-model="query.source" clearable :placeholder="t('rustup.cache.allSources')" class="w-[180px]">
+                <el-option v-for="item in RustupCacheSourceOptions" :key="item.code" :label="textOf(item)" :value="item.code" />
+              </el-select>
+            </el-form-item>
+            <el-form-item :label="t('rustup.cache.namespace')">
+              <el-select v-model="query.namespace" clearable :placeholder="t('rustup.cache.allNamespaces')" class="w-[200px]">
+                <el-option v-for="item in namespaceOptions" :key="item.code" :label="textOf(item)" :value="item.code" />
+              </el-select>
+            </el-form-item>
+            <el-form-item :label="t('rustup.cache.sourceProxy')">
+              <el-select v-model="query.proxyRepositoryId" clearable filterable :loading="proxyLoading" :placeholder="t('rustup.cache.allProxies')" class="w-[240px]">
+                <el-option v-for="item in proxyOptions" :key="item.id" :label="`${item.name} · ${item.code}`" :value="item.id" />
+              </el-select>
+            </el-form-item>
+            <el-form-item :label="t('rustup.cache.version')">
+              <el-input v-model="query.version" clearable :placeholder="t('rustup.cache.versionPlaceholder')" class="w-[200px]" @keyup.enter="search" />
+            </el-form-item>
+            <el-form-item :label="t('rustup.cache.platform')">
+              <el-input v-model="query.platform" clearable :placeholder="t('rustup.cache.platformPlaceholder')" class="w-[300px]" @keyup.enter="search" />
+            </el-form-item>
+            <el-form-item :label="t('rustup.cache.component')">
+              <el-input v-model="query.component" clearable :placeholder="t('rustup.cache.componentPlaceholder')" class="w-[240px]" @keyup.enter="search" />
+            </el-form-item>
+            <el-form-item :label="t('rustup.cache.fileType')">
+              <el-select v-model="query.fileType" clearable :placeholder="t('rustup.cache.allFileTypes')" class="w-[180px]">
+                <el-option v-for="item in RustupCacheFileTypeOptions" :key="item.code" :label="textOf(item)" :value="item.code" />
+              </el-select>
+            </el-form-item>
+          </el-form>
 
-      <div class="form-actions">
-        <el-button :loading="trimming" @click="trimSelected(true)">{{ t('rustup.cache.dryRunSelected') }}</el-button>
-        <el-button type="danger" :loading="trimming" @click="trimSelected(false)">{{ t('rustup.cache.deleteSelected') }}</el-button>
-        <el-button type="warning" :loading="trimming" @click="trimByFilter">{{ t('rustup.cache.trimByFilter') }}</el-button>
-      </div>
+          <div class="form-actions">
+            <el-button type="primary" :icon="'Search'" :loading="loading" @click="search">{{ t('common.search') }}</el-button>
+            <el-button :icon="'RefreshLeft'" @click="reset">{{ t('common.reset') }}</el-button>
+            <el-button :loading="trimming" @click="trimSelected(true)">{{ t('rustup.cache.dryRunSelected') }}</el-button>
+            <el-button type="danger" :loading="trimming" @click="trimSelected(false)">{{ t('rustup.cache.deleteSelected') }}</el-button>
+            <el-button type="warning" :loading="trimming" :disabled="trimFilterDisabled" :title="trimFilterDisabled ? t('rustup.cache.trimFilterDisabledHint') : undefined" @click="trimByFilter">
+              {{ t('rustup.cache.trimByFilter') }}
+            </el-button>
+          </div>
 
-      <el-alert
-        v-if="lastTrim"
-        class="result-block"
-        :type="lastTrim.dryRun ? 'info' : 'success'"
-        :closable="false"
-        show-icon
-        :title="lastTrim.dryRun ? t('rustup.cache.dryRunResult') : t('rustup.cache.trimResult')"
-        :description="
-          t('rustup.cache.trimSummary', {
-            matched: lastTrim.matchedEntries,
-            deleted: lastTrim.deletedEntries,
-            retained: lastTrim.retainedEntries,
-            bytes: formatBytes(lastTrim.bytesFreed)
-          })
-        "
-      />
+          <el-alert
+            v-if="lastTrim"
+            class="result-block"
+            :type="lastTrim.dryRun ? 'info' : 'success'"
+            :closable="false"
+            show-icon
+            :title="lastTrim.dryRun ? t('rustup.cache.dryRunResult') : t('rustup.cache.trimResult')"
+            :description="
+              t('rustup.cache.trimSummary', {
+                matched: lastTrim.matchedEntries,
+                deleted: lastTrim.deletedEntries,
+                retained: lastTrim.retainedEntries,
+                bytes: formatBytes(lastTrim.bytesFreed)
+              })
+            "
+          />
 
-      <el-table
-        v-loading="loading"
-        class="result-block"
-        :data="rows"
-        border
-        stripe
-        @selection-change="onSelectionChange"
-      >
-        <el-table-column type="selection" width="46" />
-        <el-table-column prop="id" label="ID" width="80" />
-        <el-table-column :label="t('rustup.cache.namespace')" width="120">
-          <template #default="{ row }">
-            <el-tag :type="tagTypeOf(namespaceOptions, row.namespace)" effect="plain">{{ row.namespaceLabel }}</el-tag>
-          </template>
-        </el-table-column>
-        <el-table-column prop="cacheKey" :label="t('rustup.cache.cacheKey')" min-width="240" show-overflow-tooltip />
-        <el-table-column :label="t('common.size')" width="110">
-          <template #default="{ row }">{{ formatBytes(row.sizeBytes) }}</template>
-        </el-table-column>
-        <el-table-column :label="t('rustup.cache.sourceProxy')" width="160" show-overflow-tooltip>
-          <template #default="{ row }">{{ row.sourceProxyCode || '-' }}</template>
-        </el-table-column>
-        <el-table-column :label="t('rustup.cache.state')" width="120">
-          <template #default="{ row }">{{ row.stateLabel || row.state }}</template>
-        </el-table-column>
-        <el-table-column :label="t('rustup.cache.fetchedAt')" width="170">
-          <template #default="{ row }">{{ formatDateTime(row.fetchedAt) }}</template>
-        </el-table-column>
-        <el-table-column :label="t('rustup.cache.lastAccessAt')" width="170">
-          <template #default="{ row }">{{ formatDateTime(row.lastAccessAt) }}</template>
-        </el-table-column>
-        <el-table-column :label="t('common.actions')" width="100" fixed="right">
-          <template #default="{ row }">
-            <el-button link type="danger" :loading="trimming" @click="trimOne(row)">{{ t('common.delete') }}</el-button>
-          </template>
-        </el-table-column>
-      </el-table>
-      <el-empty v-if="!loading && rows.length === 0" :description="t('common.empty')" />
-      <div class="pager">
-        <el-pagination
-          v-model:current-page="page"
-          v-model:page-size="size"
-          :total="total"
-          :page-sizes="[20, 50, 100]"
-          layout="total, sizes, prev, pager, next"
-          @current-change="load"
-          @size-change="load"
-        />
-      </div>
+          <el-table
+            v-loading="loading"
+            class="result-block"
+            :data="rows"
+            border
+            stripe
+            @selection-change="onSelectionChange"
+          >
+            <el-table-column type="selection" width="46" :selectable="isTrimmable" />
+            <el-table-column prop="id" label="ID" width="80" />
+            <el-table-column :label="t('rustup.cache.source')" width="130">
+              <template #default="{ row }">
+                <el-tag :type="tagTypeOf(RustupCacheSourceOptions, row.source)" effect="plain">{{ labelOf(RustupCacheSourceOptions, row.source) }}</el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column :label="t('rustup.cache.namespace')" width="130">
+              <template #default="{ row }">
+                <el-tag :type="tagTypeOf(namespaceOptions, row.namespace)" effect="plain">{{ labelOf(namespaceOptions, row.namespace) }}</el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column :label="t('rustup.cache.packageName')" width="120" show-overflow-tooltip>
+              <template #default="{ row }">{{ row.packageName || '-' }}</template>
+            </el-table-column>
+            <el-table-column :label="t('rustup.cache.packageVersion')" width="110">
+              <template #default="{ row }">{{ row.packageVersion || '-' }}</template>
+            </el-table-column>
+            <el-table-column :label="t('rustup.cache.componentKind')" width="140" show-overflow-tooltip>
+              <template #default="{ row }">{{ row.componentKind || '-' }}</template>
+            </el-table-column>
+            <el-table-column :label="t('rustup.cache.platform')" width="220" show-overflow-tooltip>
+              <template #default="{ row }">{{ row.hostTriple || row.targetTriple || '-' }}</template>
+            </el-table-column>
+            <el-table-column :label="t('rustup.cache.fileType')" width="120">
+              <template #default="{ row }">
+                <el-tag :type="tagTypeOf(RustupCacheFileTypeOptions, row.fileType)" effect="plain">{{ labelOf(RustupCacheFileTypeOptions, row.fileType) }}</el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column :label="t('rustup.cache.fileName')" min-width="260" show-overflow-tooltip>
+              <template #default="{ row }">{{ row.fileName || row.cacheKey }}</template>
+            </el-table-column>
+            <el-table-column :label="t('common.size')" width="110">
+              <template #default="{ row }">{{ formatBytes(row.sizeBytes) }}</template>
+            </el-table-column>
+            <el-table-column :label="t('rustup.cache.sourceProxy')" width="160" show-overflow-tooltip>
+              <template #default="{ row }">{{ row.sourceProxyCode || '-' }}</template>
+            </el-table-column>
+            <el-table-column :label="t('rustup.cache.state')" width="110">
+              <template #default="{ row }">{{ row.stateLabel || row.state }}</template>
+            </el-table-column>
+            <el-table-column :label="t('rustup.cache.fetchedAt')" width="180">
+              <template #default="{ row }">{{ formatDateTime(row.fetchedAt) }}</template>
+            </el-table-column>
+            <el-table-column :label="t('rustup.cache.lastAccessAt')" width="180">
+              <template #default="{ row }">{{ formatDateTime(row.lastAccessAt) }}</template>
+            </el-table-column>
+            <el-table-column :label="t('common.actions')" width="150" fixed="right">
+              <template #default="{ row }">
+                <el-button link type="primary" :loading="downloadingKey === entryKey(row)" @click="downloadEntry(row)">{{ t('common.download') }}</el-button>
+                <el-button v-if="isTrimmable(row)" link type="danger" :loading="trimming" @click="trimOne(row)">{{ t('common.delete') }}</el-button>
+              </template>
+            </el-table-column>
+          </el-table>
+          <el-empty v-if="!loading && rows.length === 0" :description="t('common.empty')" />
+          <div class="pager">
+            <el-pagination
+              v-model:current-page="page"
+              v-model:page-size="size"
+              :total="total"
+              :page-sizes="[20, 50, 100]"
+              layout="total, sizes, prev, pager, next"
+              @current-change="load"
+              @size-change="onEntrySizeChange"
+            />
+          </div>
+        </el-tab-pane>
+
+        <el-tab-pane :label="t('rustup.cache.tabDiscovery')" name="discovery">
+          <div class="metric-grid">
+            <div class="metric-card">
+              <div class="metric-label">{{ t('rustup.cache.discoverySummaryEntries') }}</div>
+              <div class="metric-value">{{ discoverySummary.totalEntries }}</div>
+              <div class="metric-hint">{{ t('rustup.cache.discoverySummaryEntriesHint') }}</div>
+            </div>
+            <div class="metric-card">
+              <div class="metric-label">{{ t('rustup.cache.discoverySummaryCached') }}</div>
+              <div class="metric-value">{{ discoverySummary.cachedEntries }}</div>
+              <div class="metric-hint">{{ t('rustup.cache.discoverySummaryCachedHint') }}</div>
+            </div>
+            <div class="metric-card">
+              <div class="metric-label">{{ t('rustup.cache.discoverySummaryCachedBytes') }}</div>
+              <div class="metric-value">{{ formatBytes(discoverySummary.cachedBytes) }}</div>
+              <div class="metric-hint">{{ t('rustup.cache.discoverySummaryCachedBytesHint') }}</div>
+            </div>
+          </div>
+
+          <div class="section-bar mt-3">
+            <div class="section-text">
+              <h4>{{ t('rustup.cache.discoveryTitle') }}</h4>
+              <p>{{ t('rustup.cache.discoveryHint') }}</p>
+            </div>
+          </div>
+
+          <el-form class="query-form" label-width="auto" @submit.prevent>
+            <el-form-item :label="t('common.keyword')">
+              <el-input v-model="discoveryQuery.keyword" clearable :placeholder="t('rustup.cache.discoveryKeywordPlaceholder')" class="w-[280px]" @keyup.enter="searchDiscovery" />
+            </el-form-item>
+            <el-form-item :label="t('rustup.cache.version')">
+              <el-input v-model="discoveryQuery.version" clearable :placeholder="t('rustup.cache.versionPlaceholder')" class="w-[200px]" @keyup.enter="searchDiscovery" />
+            </el-form-item>
+            <el-form-item :label="t('rustup.cache.platform')">
+              <el-input v-model="discoveryQuery.platform" clearable :placeholder="t('rustup.cache.platformPlaceholder')" class="w-[300px]" @keyup.enter="searchDiscovery" />
+            </el-form-item>
+            <el-form-item :label="t('rustup.cache.component')">
+              <el-input v-model="discoveryQuery.component" clearable :placeholder="t('rustup.cache.componentPlaceholder')" class="w-[240px]" @keyup.enter="searchDiscovery" />
+            </el-form-item>
+            <el-form-item :label="t('rustup.cache.fileType')">
+              <el-select v-model="discoveryQuery.fileType" clearable :placeholder="t('rustup.cache.allFileTypes')" class="w-[180px]">
+                <el-option v-for="item in RustupCacheFileTypeOptions" :key="item.code" :label="textOf(item)" :value="item.code" />
+              </el-select>
+            </el-form-item>
+            <el-form-item :label="t('rustup.cache.cached')">
+              <el-select v-model="discoveryQuery.cached" clearable :placeholder="t('rustup.cache.allCachedStates')" class="w-[180px]">
+                <el-option :label="t('rustup.cache.cachedYes')" :value="true" />
+                <el-option :label="t('rustup.cache.cachedNo')" :value="false" />
+              </el-select>
+            </el-form-item>
+          </el-form>
+
+          <div class="form-actions">
+            <el-button type="primary" :icon="'Search'" :loading="discoveryLoading" @click="searchDiscovery">{{ t('common.search') }}</el-button>
+            <el-button :icon="'RefreshLeft'" @click="resetDiscovery">{{ t('common.reset') }}</el-button>
+          </div>
+
+          <el-table v-loading="discoveryLoading" class="result-block" :data="discoveryRows" border stripe>
+            <el-table-column :label="t('rustup.cache.manifestVersion')" width="140">
+              <template #default="{ row }">{{ row.manifestVersion }}</template>
+            </el-table-column>
+            <el-table-column :label="t('rustup.cache.releaseDate')" width="130">
+              <template #default="{ row }">{{ row.releaseDate || '-' }}</template>
+            </el-table-column>
+            <el-table-column :label="t('rustup.cache.packageName')" width="120" show-overflow-tooltip>
+              <template #default="{ row }">{{ row.packageName }}</template>
+            </el-table-column>
+            <el-table-column :label="t('rustup.cache.componentKind')" width="140" show-overflow-tooltip>
+              <template #default="{ row }">{{ row.componentKind || '-' }}</template>
+            </el-table-column>
+            <el-table-column :label="t('rustup.cache.platform')" width="220" show-overflow-tooltip>
+              <template #default="{ row }">{{ row.hostTriple || row.targetTriple || '-' }}</template>
+            </el-table-column>
+            <el-table-column :label="t('rustup.cache.fileName')" min-width="260" show-overflow-tooltip>
+              <template #default="{ row }">{{ row.fileName }}</template>
+            </el-table-column>
+            <el-table-column :label="t('rustup.cache.fileType')" width="120">
+              <template #default="{ row }">
+                <el-tag :type="tagTypeOf(RustupCacheFileTypeOptions, row.fileType)" effect="plain">{{ labelOf(RustupCacheFileTypeOptions, row.fileType) }}</el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column :label="t('common.size')" width="110">
+              <template #default="{ row }">{{ formatBytes(row.sizeBytes) }}</template>
+            </el-table-column>
+            <el-table-column :label="t('rustup.cache.cached')" width="140">
+              <template #default="{ row }">
+                <el-tag :type="row.cached ? 'success' : 'info'" effect="plain">{{ row.cached ? t('rustup.cache.cachedYes') : t('rustup.cache.cachedNo') }}</el-tag>
+                <div v-if="row.cached && row.cachedSizeBytes !== null" class="text-xs text-app-muted">{{ formatBytes(row.cachedSizeBytes) }}</div>
+              </template>
+            </el-table-column>
+            <el-table-column :label="t('rustup.cache.manifestPath')" min-width="220" show-overflow-tooltip>
+              <template #default="{ row }">{{ row.manifestStoragePath }}</template>
+            </el-table-column>
+            <el-table-column :label="t('common.actions')" width="150" fixed="right">
+              <template #default="{ row }">
+                <el-button link type="primary" :loading="downloadingKey === discoveryKey(row)" @click="downloadDiscoveryRow(row)">
+                  {{ row.cached ? t('common.download') : t('rustup.cache.pullAndDownload') }}
+                </el-button>
+              </template>
+            </el-table-column>
+          </el-table>
+          <el-empty v-if="!discoveryLoading && discoveryRows.length === 0" :description="t('common.empty')" />
+          <div class="pager">
+            <el-pagination
+              v-model:current-page="discoveryPage"
+              v-model:page-size="discoverySize"
+              :total="discoveryTotal"
+              :page-sizes="[20, 50, 100]"
+              layout="total, sizes, prev, pager, next"
+              @current-change="loadDiscovery"
+              @size-change="onDiscoverySizeChange"
+            />
+          </div>
+        </el-tab-pane>
+      </el-tabs>
     </el-card>
   </div>
 </template>
 
 <script setup lang="ts">
-import { onMounted, reactive, ref } from 'vue';
+import { computed, onMounted, reactive, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import PanelHeading from '@/components/PanelHeading.vue';
-import { fetchRustupCache, trimRustupCache } from '@/api/rustup';
+import {
+  downloadRustupCacheFile,
+  fetchRustupCache,
+  fetchRustupCacheDiscovery,
+  trimRustupCache
+} from '@/api/rustup';
 import { fetchProxyRepositories } from '@/api/proxyRepository';
-import { ProxyCacheNamespaceOptions, tagTypeOf, textOf } from '@/api/enums';
-import type { ProxyRepositoryResponse, RustupCacheEntry, TrimRustupCacheResponse } from '@/api/types';
+import {
+  ProxyCacheNamespaceOptions,
+  RustupCacheFileTypeOptions,
+  RustupCacheSourceOptions,
+  labelOf,
+  tagTypeOf,
+  textOf
+} from '@/api/enums';
+import type {
+  ProxyRepositoryResponse,
+  RustupCacheDiscoveryEntry,
+  RustupCacheEntry,
+  TrimRustupCacheResponse
+} from '@/api/types';
 import { formatBytes, formatDateTime } from '@/utils/format';
 
 defineOptions({ name: 'RustupCachePage' });
@@ -148,6 +328,7 @@ const MAX_PROXY_PAGES = 50;
 
 const { t } = useI18n();
 
+const activeTab = ref<string>('entries');
 const loading = ref(false);
 const trimming = ref(false);
 const rows = ref<RustupCacheEntry[]>([]);
@@ -161,7 +342,38 @@ const proxyOptions = ref<ProxyRepositoryResponse[]>([]);
 const proxyLoading = ref(false);
 let proxyLoaded = false;
 
-const query = reactive<{ keyword?: string; namespace?: number; proxyRepositoryId?: number }>({});
+const discoveryLoading = ref(false);
+const discoveryRows = ref<RustupCacheDiscoveryEntry[]>([]);
+const discoveryTotal = ref(0);
+const discoveryPage = ref(1);
+const discoverySize = ref(20);
+const discoverySummary = reactive({ totalEntries: 0, cachedEntries: 0, cachedBytes: 0 });
+let discoveryLoaded = false;
+
+const downloadingKey = ref<string | null>(null);
+
+const query = reactive<{
+  keyword?: string;
+  source?: number;
+  namespace?: number;
+  proxyRepositoryId?: number;
+  version?: string;
+  platform?: string;
+  component?: string;
+  fileType?: number;
+}>({});
+
+const discoveryQuery = reactive<{
+  keyword?: string;
+  version?: string;
+  platform?: string;
+  component?: string;
+  fileType?: number;
+  cached?: boolean;
+}>({});
+
+/** 当前筛选来源不是代理缓存时，按筛选条件裁剪没有意义。 */
+const trimFilterDisabled = computed(() => query.source !== undefined && query.source !== 1);
 
 /** 加载缓存列表。 */
 async function load(): Promise<void> {
@@ -169,8 +381,13 @@ async function load(): Promise<void> {
   try {
     const result = await fetchRustupCache({
       keyword: query.keyword || undefined,
+      source: query.source,
       namespace: query.namespace,
       proxyRepositoryId: query.proxyRepositoryId,
+      version: query.version || undefined,
+      platform: query.platform || undefined,
+      component: query.component || undefined,
+      fileType: query.fileType,
       page: page.value,
       size: size.value
     });
@@ -183,24 +400,50 @@ async function load(): Promise<void> {
   }
 }
 
-/** 重新查询。 */
+/** 重新查询缓存列表。 */
 function search(): void {
   page.value = 1;
-  load();
+  void load();
 }
 
-/** 重置筛选条件。 */
+/** 重置缓存筛选条件。 */
 function reset(): void {
   query.keyword = undefined;
+  query.source = undefined;
   query.namespace = undefined;
   query.proxyRepositoryId = undefined;
+  query.version = undefined;
+  query.platform = undefined;
+  query.component = undefined;
+  query.fileType = undefined;
   lastTrim.value = null;
   search();
 }
 
-/** 表格勾选变化。 */
+/** 每页条数变化时回到第一页。 */
+function onEntrySizeChange(): void {
+  page.value = 1;
+  void load();
+}
+
+/** 仅代理缓存条目（source = 1）参与裁剪。 */
+function isTrimmable(row: RustupCacheEntry): boolean {
+  return row.source === 1;
+}
+
+/** 表格勾选变化，只保留代理缓存条目 ID。 */
 function onSelectionChange(items: RustupCacheEntry[]): void {
-  selectedIds.value = items.map((item) => item.id);
+  selectedIds.value = items.filter(isTrimmable).map((item) => item.id);
+}
+
+/** 缓存条目下载按钮的加载键。 */
+function entryKey(row: RustupCacheEntry): string {
+  return `${row.source}:${row.id}`;
+}
+
+/** 发现条目下载按钮的加载键。 */
+function discoveryKey(row: RustupCacheDiscoveryEntry): string {
+  return `${row.manifestStoragePath}:${row.storagePath}`;
 }
 
 /** 加载来源代理候选，用于按代理筛选。 */
@@ -262,14 +505,122 @@ function trimSelected(dryRun: boolean): Promise<void> {
   return runTrim({ entryIds: selectedIds.value, dryRun });
 }
 
-/** 按当前筛选条件裁剪。 */
-function trimByFilter(): Promise<void> {
+/** 按当前筛选条件裁剪代理缓存。 */
+function trimByFilter(): Promise<void> | void {
+  if (trimFilterDisabled.value) {
+    ElMessage.warning(t('rustup.cache.trimFilterDisabledHint'));
+    return;
+  }
   return runTrim({ dryRun: false, byFilter: true });
 }
 
-/** 删除单条缓存。 */
-function trimOne(row: RustupCacheEntry): Promise<void> {
+/** 删除单条代理缓存。 */
+function trimOne(row: RustupCacheEntry): Promise<void> | void {
+  if (!isTrimmable(row)) {
+    ElMessage.warning(t('rustup.cache.trimFilterDisabledHint'));
+    return;
+  }
   return runTrim({ entryIds: [row.id], dryRun: false });
+}
+
+/** 下载缓存条目。 */
+async function downloadEntry(row: RustupCacheEntry): Promise<void> {
+  const key = entryKey(row);
+  downloadingKey.value = key;
+  const fallbackName = row.fileName || row.cacheKey.split('/').pop() || 'rustup-cache-file';
+  try {
+    await downloadRustupCacheFile(row.downloadUrl, fallbackName);
+  } catch {
+    // saveDownload 已对失败做统一提示。
+  } finally {
+    if (downloadingKey.value === key) {
+      downloadingKey.value = null;
+    }
+  }
+}
+
+/** 加载清单发现列表。 */
+async function loadDiscovery(): Promise<void> {
+  discoveryLoading.value = true;
+  try {
+    const result = await fetchRustupCacheDiscovery({
+      keyword: discoveryQuery.keyword || undefined,
+      version: discoveryQuery.version || undefined,
+      platform: discoveryQuery.platform || undefined,
+      component: discoveryQuery.component || undefined,
+      fileType: discoveryQuery.fileType,
+      cached: discoveryQuery.cached,
+      page: discoveryPage.value,
+      size: discoverySize.value
+    });
+    discoveryRows.value = result.page?.items ?? [];
+    discoveryTotal.value = Number(result.page?.total ?? 0);
+    discoverySummary.totalEntries = Number(result.summary?.totalEntries ?? 0);
+    discoverySummary.cachedEntries = Number(result.summary?.cachedEntries ?? 0);
+    discoverySummary.cachedBytes = Number(result.summary?.cachedBytes ?? 0);
+    discoveryLoaded = true;
+  } finally {
+    discoveryLoading.value = false;
+  }
+}
+
+/** 重新查询清单发现。 */
+function searchDiscovery(): void {
+  discoveryPage.value = 1;
+  void loadDiscovery();
+}
+
+/** 重置清单发现筛选条件。 */
+function resetDiscovery(): void {
+  discoveryQuery.keyword = undefined;
+  discoveryQuery.version = undefined;
+  discoveryQuery.platform = undefined;
+  discoveryQuery.component = undefined;
+  discoveryQuery.fileType = undefined;
+  discoveryQuery.cached = undefined;
+  searchDiscovery();
+}
+
+/** 清单发现每页条数变化时回到第一页。 */
+function onDiscoverySizeChange(): void {
+  discoveryPage.value = 1;
+  void loadDiscovery();
+}
+
+/** 切换页签时按需加载清单发现。 */
+function onTabChange(name: string | number): void {
+  if (String(name) === 'discovery' && !discoveryLoaded) {
+    void loadDiscovery();
+  }
+}
+
+/** 刷新当前页签。 */
+function refreshActive(): void {
+  if (activeTab.value === 'discovery') {
+    void loadDiscovery();
+  } else {
+    void load();
+  }
+}
+
+/** 下载发现条目；未缓存条目拉取成功后刷新本地缓存状态。 */
+async function downloadDiscoveryRow(row: RustupCacheDiscoveryEntry): Promise<void> {
+  const key = discoveryKey(row);
+  downloadingKey.value = key;
+  let succeeded = false;
+  try {
+    await downloadRustupCacheFile(row.downloadUrl, row.fileName);
+    succeeded = true;
+  } catch {
+    // saveDownload 已对失败做统一提示。
+  } finally {
+    if (downloadingKey.value === key) {
+      downloadingKey.value = null;
+    }
+  }
+  if (succeeded && !row.cached) {
+    await loadDiscovery();
+  }
 }
 
 onMounted(async () => {

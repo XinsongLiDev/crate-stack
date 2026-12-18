@@ -6,6 +6,7 @@ import type {
   JobResponse,
   PageResult,
   PromoteRustupChannelRequest,
+  RustupCacheDiscoveryPage,
   RustupCachePage,
   RustupCatalogResponse,
   RustupChannelPointerResponse,
@@ -169,16 +170,44 @@ export interface RustupCacheQuery {
   keyword?: string;
   namespace?: number;
   proxyRepositoryId?: number;
+  source?: number;
+  version?: string;
+  platform?: string;
+  component?: string;
+  fileType?: number;
   page?: number;
   size?: number;
 }
 
-/** 分页查询已拉取的 rustup 缓存。 */
+/** 缓存清单发现查询条件。 */
+export interface RustupCacheDiscoveryQuery {
+  keyword?: string;
+  version?: string;
+  platform?: string;
+  component?: string;
+  fileType?: number;
+  cached?: boolean;
+  page?: number;
+  size?: number;
+}
+
+/** 分页查询已拉取的 rustup 缓存（合并代理缓存、快照包文件与本地 manifest）。 */
 export function fetchRustupCache(query: RustupCacheQuery): Promise<RustupCachePage> {
   return get<RustupCachePage>('/rustup/cache', { ...query });
 }
 
-/** 裁剪已拉取的 rustup 缓存；dryRun 为 true 时只统计命中条目。 */
+/** 分页查询本地已缓存 manifest 声明的文件及缓存状态。 */
+export function fetchRustupCacheDiscovery(query: RustupCacheDiscoveryQuery): Promise<RustupCacheDiscoveryPage> {
+  return get<RustupCacheDiscoveryPage>('/rustup/cache/discovery', { ...query });
+}
+
+/** 下载缓存条目或按原始协议路径拉取发现条目。服务端返回 /api/... 绝对路径，saveDownload 会再拼接 VITE_APP_BASE_API，这里先去掉 /api 前缀避免重复。 */
+export function downloadRustupCacheFile(downloadUrl: string, fileName: string): Promise<void> {
+  const url = downloadUrl.startsWith('/api/') ? downloadUrl.slice(4) : downloadUrl;
+  return saveDownload({ url, fallbackName: fileName || 'rustup-cache-file' });
+}
+
+/** 裁剪已拉取的 rustup 缓存（仅 proxy_cache_entry，source = 1）；dryRun 为 true 时只统计命中条目。 */
 export function trimRustupCache(payload: TrimRustupCacheRequest): Promise<TrimRustupCacheResponse> {
   return post<TrimRustupCacheResponse>('/rustup/cache/trim', payload);
 }

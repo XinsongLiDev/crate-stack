@@ -267,6 +267,22 @@ export const ProxyCacheNamespaceOptions = toOptions({
   6: ['enum.proxyCacheNamespace.6', 'info']
 });
 
+/** rustup 缓存条目来源：1 代理缓存 / 2 快照包文件 / 3 本地 manifest。 */
+export const RustupCacheSourceOptions = toOptions({
+  1: ['enum.rustupCacheSource.1', 'warning'],
+  2: ['enum.rustupCacheSource.2', 'success'],
+  3: ['enum.rustupCacheSource.3', 'info']
+});
+
+/** rustup 缓存文件类型：1 manifest / 2 checksum / 3 archive / 4 executable / 5 other。 */
+export const RustupCacheFileTypeOptions = toOptions({
+  1: ['enum.rustupCacheFileType.1', 'info'],
+  2: ['enum.rustupCacheFileType.2', 'info'],
+  3: ['enum.rustupCacheFileType.3', 'success'],
+  4: ['enum.rustupCacheFileType.4', 'warning'],
+  5: ['enum.rustupCacheFileType.5', 'info']
+});
+
 /** 部署模式（Service 层配置口径）：1 auto / 2 intranet / 3 internet / 4 mixed。 */
 export const DeploymentModeOptions = toOptions({
   1: ['enum.deploymentMode.1', 'primary'],
