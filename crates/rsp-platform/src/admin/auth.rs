@@ -23,7 +23,7 @@ use rsp_common::{
 };
 use rsp_config::AdminAuthConfig;
 use sha2::Sha256;
-use subtle::{Choice, ConstantTimeEq};
+use subtle::ConstantTimeEq;
 
 /// 会话令牌版本前缀。
 const SESSION_VERSION: &str = "v2";
@@ -427,11 +427,11 @@ impl AdminAuth {
         let payload = format!(
             "{SESSION_VERSION}.{expires_at}.{subject}.{credential_version}.{role}.{username}"
         );
-        let expected = hex::encode(hmac_sha256(
+        if !verify_hmac_sha256(
             self.config.session_secret.as_bytes(),
             payload.as_bytes(),
-        ));
-        if !constant_time_eq(expected.as_bytes(), signature.as_bytes()) {
+            signature,
+        ) {
             return None;
         }
         let subject = AdminSessionKind::parse(subject)?;
@@ -496,14 +496,9 @@ fn decode_role_code(encoded: &str) -> Option<String> {
     }
 }
 
-/// 常量时间字节比较：长度差异只影响结果，不提前返回。
-///
-/// 字节比较交给 `subtle::ConstantTimeEq`，长度差异单独并入结果。
+/// 常量时间字节比较，交给 `subtle::ConstantTimeEq` 处理长度差异与内容。
 fn constant_time_eq(expected: &[u8], candidate: &[u8]) -> bool {
-    let shorter = expected.len().min(candidate.len());
-    let bytes_match = expected[..shorter].ct_eq(&candidate[..shorter]);
-    let length_match = Choice::from(u8::from(expected.len() == candidate.len()));
-    bool::from(bytes_match & length_match)
+    bool::from(expected.ct_eq(candidate))
 }
 
 /// 计算 HMAC-SHA256 原始字节（RFC 2104），签名与校验统一走 `hmac` crate。
@@ -512,6 +507,16 @@ fn hmac_sha256(key: &[u8], message: &[u8]) -> [u8; 32] {
     let mut mac = Hmac::<Sha256>::new_from_slice(key).expect("Hmac<Sha256> 接受任意长度密钥");
     mac.update(message);
     mac.finalize().into_bytes().into()
+}
+
+/// 用 `hmac` crate 的常量时间校验判断十六进制签名是否匹配。
+fn verify_hmac_sha256(key: &[u8], message: &[u8], signature_hex: &str) -> bool {
+    let Ok(signature) = hex::decode(signature_hex) else {
+        return false;
+    };
+    let mut mac = Hmac::<Sha256>::new_from_slice(key).expect("Hmac<Sha256> 接受任意长度密钥");
+    mac.update(message);
+    mac.verify_slice(&signature).is_ok()
 }
 
 #[cfg(test)]
