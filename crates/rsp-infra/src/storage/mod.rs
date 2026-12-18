@@ -264,7 +264,7 @@ fn verify(
         return Ok(());
     };
     let normalized = expected.to_ascii_lowercase();
-    let valid = normalized.len() == 64 && normalized.bytes().all(|b| b.is_ascii_hexdigit());
+    let valid = hex::decode(&normalized).is_ok_and(|bytes| bytes.len() == 32);
     if !valid || normalized != sha256 {
         return Err(AppError::with_message(
             ErrorCode::ProxyUpstreamInvalid,

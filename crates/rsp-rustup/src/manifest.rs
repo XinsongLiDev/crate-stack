@@ -247,9 +247,7 @@ fn add_file_variants(
             .get(&format!("{prefix}hash"))
             .and_then(toml::Value::as_str)
             .map(|value| value.trim().to_ascii_lowercase())
-            .filter(|value| {
-                value.len() == 64 && value.chars().all(|item| item.is_ascii_hexdigit())
-            });
+            .filter(|value| hex::decode(value).is_ok_and(|bytes| bytes.len() == 32));
         let size_bytes = table
             .get(&format!("{prefix}size"))
             .and_then(toml::Value::as_integer)

@@ -21,14 +21,14 @@ pub fn sha256_bytes(bytes: &[u8]) -> String {
 /// 从 `.sha256` 侧车文本解析摘要：取首个 64 位十六进制字段，忽略文件名部分。
 pub fn parse_checksum_text(text: &str) -> Option<String> {
     text.split_whitespace()
-        .find(|token| token.len() == 64 && token.chars().all(|value| value.is_ascii_hexdigit()))
+        .find(|token| hex::decode(token).is_ok_and(|bytes| bytes.len() == 32))
         .map(|token| token.to_ascii_lowercase())
 }
 
 /// 规整摘要：去空白、转小写，非 64 位十六进制返回 None。
 pub fn normalize_sha256(raw: Option<&str>) -> Option<String> {
     let value = raw?.trim().to_ascii_lowercase();
-    if value.len() == 64 && value.chars().all(|item| item.is_ascii_hexdigit()) {
+    if hex::decode(&value).is_ok_and(|bytes| bytes.len() == 32) {
         Some(value)
     } else {
         None

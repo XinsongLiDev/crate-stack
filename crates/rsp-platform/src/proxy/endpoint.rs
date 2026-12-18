@@ -525,7 +525,7 @@ fn normalize_relative(path: &Path) -> Result<PathBuf, AppError> {
 /// 归一 SHA-256：仅接受 64 位小写十六进制。
 fn normalize_sha256(raw: &str) -> Option<String> {
     let trimmed = raw.trim().to_ascii_lowercase();
-    if trimmed.len() == 64 && trimmed.chars().all(|value| value.is_ascii_hexdigit()) {
+    if hex::decode(&trimmed).is_ok_and(|bytes| bytes.len() == 32) {
         Some(trimmed)
     } else {
         None

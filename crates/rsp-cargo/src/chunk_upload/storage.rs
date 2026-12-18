@@ -57,7 +57,7 @@ pub(super) fn normalize_sha256(value: Option<&str>) -> Result<Option<String>, Ap
         return Ok(None);
     }
     let lowered = raw.to_ascii_lowercase();
-    if lowered.len() != 64 || !lowered.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+    if !hex::decode(&lowered).is_ok_and(|bytes| bytes.len() == 32) {
         return Err(AppError::new(ErrorCode::CargoExportFileNameInvalid));
     }
     Ok(Some(lowered))

@@ -270,7 +270,7 @@ pub(super) fn resolve_registry_code(
 
 /// 校验 64 位十六进制摘要。
 pub(super) fn is_sha256(value: &str) -> bool {
-    value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+    hex::decode(value).is_ok_and(|bytes| bytes.len() == 32)
 }
 
 pub(super) fn checksums_invalid() -> AppError {

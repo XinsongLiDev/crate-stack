@@ -113,7 +113,7 @@ pub fn is_safe_export_file_name(name: &str) -> bool {
 
 /// 判断是否合法的 SHA-256 十六进制串。
 pub fn is_sha256_hex(value: &str) -> bool {
-    value.len() == 64 && value.chars().all(|item| item.is_ascii_hexdigit())
+    hex::decode(value).is_ok_and(|bytes| bytes.len() == 32)
 }
 
 /// 规范化版本列表（保序去重）。
