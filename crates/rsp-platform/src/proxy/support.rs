@@ -332,21 +332,38 @@ pub fn endpoint_upstream_root(
     normalize(raw)
 }
 
-/// 拼接上游请求地址：根地址补尾斜杠后解析相对路径。
+/// 拼接上游请求地址：根地址保持不变，相对路径逐段编码并限制在根路径之下。
 pub fn build_upstream_uri(root: &str, relative: &str) -> Result<String, AppError> {
-    let mut base = root.trim().to_owned();
-    if !base.ends_with('/') {
-        base.push('/');
+    let invalid =
+        || AppError::with_message(ErrorCode::CargoExportFileNameInvalid, "上游地址不合法");
+    let mut parsed = Url::parse(root.trim()).map_err(|_| invalid())?;
+    if parsed.cannot_be_a_base() {
+        return Err(invalid());
     }
-    let parsed = Url::parse(&base).map_err(|_| {
-        AppError::with_message(ErrorCode::CargoExportFileNameInvalid, "上游地址不合法")
-    })?;
-    parsed
-        .join(relative)
-        .map(|url| url.to_string())
-        .map_err(|_| {
-            AppError::with_message(ErrorCode::CargoExportFileNameInvalid, "上游地址不合法")
-        })
+    if !parsed.path().ends_with('/') {
+        let path = format!("{}/", parsed.path());
+        parsed.set_path(&path);
+    }
+    let relative = relative.trim();
+    if relative.is_empty()
+        || relative.starts_with('/')
+        || relative.contains('\\')
+        || relative.contains('?')
+        || relative.contains('#')
+    {
+        return Err(invalid());
+    }
+    {
+        let mut segments = parsed.path_segments_mut().map_err(|_| invalid())?;
+        segments.pop_if_empty();
+        for segment in relative.split('/') {
+            if segment.is_empty() || segment == "." || segment == ".." {
+                return Err(invalid());
+            }
+            segments.push(segment);
+        }
+    }
+    Ok(parsed.to_string())
 }
 
 /// Cargo crate 下载的上游相对路径。
@@ -503,6 +520,46 @@ fn last_dist_index(path: &str) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn build_upstream_uri_encodes_segments_under_root() {
+        assert_eq!(
+            build_upstream_uri(
+                "https://mirror.example/rustup",
+                "dist/2026-10-15/cargo.tar.xz"
+            )
+            .ok()
+            .as_deref(),
+            Some("https://mirror.example/rustup/dist/2026-10-15/cargo.tar.xz")
+        );
+        assert_eq!(
+            build_upstream_uri("https://mirror.example/root/", "crates/foo bar/1.0")
+                .ok()
+                .as_deref(),
+            Some("https://mirror.example/root/crates/foo%20bar/1.0")
+        );
+    }
+
+    #[test]
+    fn build_upstream_uri_rejects_path_escape() {
+        for relative in [
+            "",
+            "/absolute",
+            "../secret",
+            "dist/../../secret",
+            "dist//file",
+            "./file",
+            "dist\\..\\secret",
+            "dist/file?x=1",
+            "dist/file#frag",
+            "https://evil.example/file",
+        ] {
+            assert!(
+                build_upstream_uri("https://mirror.example/rustup", relative).is_err(),
+                "应拒绝 {relative}"
+            );
+        }
+    }
 
     #[test]
     fn cargo_path_uses_api_form_for_api_root() {
