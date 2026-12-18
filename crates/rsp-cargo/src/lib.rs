@@ -98,7 +98,7 @@ pub use service::{
     CargoIndexService, INDEX_CACHE_MAX_BYTES, INDEX_CACHE_MAX_ENTRIES, INDEX_CACHE_TTL,
     NoProxyIndex, ProxyIndexProvider, UpstreamIndex, build_snapshot, build_snapshot_with,
 };
-pub use user::{CargoUserService, hash_token, is_hashed};
+pub use user::{CargoUserService, hash_token};
 pub use version::{
     compare_ascending, compare_descending, compare_for_registry_output, uniqueness_key, validate,
 };

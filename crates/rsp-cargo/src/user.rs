@@ -233,14 +233,6 @@ pub fn hash_token(token: &str) -> String {
     hex::encode(hasher.finalize())
 }
 
-/// 判断存储值是否已是 64 位小写十六进制摘要。
-pub fn is_hashed(value: &str) -> bool {
-    value.len() == 64
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-}
-
 /// 生成一次性明文 token。
 fn generate_token() -> String {
     uuid::Uuid::new_v4().to_string()
@@ -323,13 +315,6 @@ mod tests {
             hash_token("secret"),
             "2bb80d537b1da3e38bd30361aa855686bde0eacd7162fef6a25fe97bf527a25b"
         );
-    }
-
-    #[test]
-    fn hashed_detection_requires_64_lowercase_hex() {
-        assert!(is_hashed(&"a".repeat(64)));
-        assert!(!is_hashed(&"A".repeat(64)));
-        assert!(!is_hashed("abc"));
     }
 
     #[test]
