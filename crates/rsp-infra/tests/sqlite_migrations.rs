@@ -70,8 +70,8 @@ async fn migrations_create_all_tables_on_sqlite() {
         .await
         .expect("SQLite 迁移必须成功");
     assert_eq!(
-        applied, 11,
-        "仓库当前有十一份迁移：初始结构、crate 元数据扩展、Webhook 订阅、管理端用户角色、crate 发布时间、任务租约、Webhook 投递租约、代理下载超时默认值、rustup 提升范围迁移、任务租约持有者迁移与管理端用户凭据版本迁移"
+        applied, 10,
+        "仓库当前有十份迁移：初始结构、crate 元数据扩展、Webhook 订阅、管理端用户角色、crate 发布时间、任务租约、Webhook 投递租约、rustup 提升范围迁移、任务租约持有者迁移与管理端用户凭据版本迁移"
     );
 
     let tables = table_names(&database).await;
@@ -104,7 +104,7 @@ async fn migrations_are_idempotent_on_sqlite() {
     let second = rsp_infra::run_migrations(&database)
         .await
         .expect("二次迁移必须成功");
-    assert_eq!(first, 11);
+    assert_eq!(first, 10);
     assert_eq!(second, 0, "二次执行不应重复应用迁移");
 
     let rows = database
@@ -114,7 +114,7 @@ async fn migrations_are_idempotent_on_sqlite() {
         ))
         .await
         .expect("记录表必须可查询");
-    assert_eq!(rows.len(), 11, "应有十一条迁移记录");
+    assert_eq!(rows.len(), 10, "应有十条迁移记录");
     let version: String = rows[0].try_get("", "version").expect("version 列");
     let applied_at: String = rows[0].try_get("", "applied_at").expect("applied_at 列");
     assert_eq!(version, "20260101000000");
@@ -131,13 +131,11 @@ async fn migrations_are_idempotent_on_sqlite() {
     let seventh: String = rows[6].try_get("", "version").expect("version 列");
     assert_eq!(seventh, "20261209000000");
     let eighth: String = rows[7].try_get("", "version").expect("version 列");
-    assert_eq!(eighth, "20261216000000");
+    assert_eq!(eighth, "20261217000000");
     let ninth: String = rows[8].try_get("", "version").expect("version 列");
-    assert_eq!(ninth, "20261217000000");
+    assert_eq!(ninth, "20261217010000");
     let tenth: String = rows[9].try_get("", "version").expect("version 列");
-    assert_eq!(tenth, "20261217010000");
-    let eleventh: String = rows[10].try_get("", "version").expect("version 列");
-    assert_eq!(eleventh, "20261217020000");
+    assert_eq!(tenth, "20261217020000");
     assert!(
         applied_at.contains('T'),
         "applied_at 必须是 RFC3339 文本，实际 {applied_at}"

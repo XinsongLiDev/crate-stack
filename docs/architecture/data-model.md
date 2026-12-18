@@ -502,13 +502,12 @@ Webhook 投递记录表。
 
 ## Rust 侧落地
 
-- 迁移共十一份：`20260101000000_init_schema.sql`（19 张表 + 60 条索引）、`20261203000000_crate_metadata.sql`
+- 迁移共十份：`20260101000000_init_schema.sql`（19 张表 + 60 条索引）、`20261203000000_crate_metadata.sql`
   （crate_version 扩展 11 列 + 1 条索引）、`20261204000000_webhook.sql`（webhook_endpoint / webhook_delivery
   两张表 + 4 条索引）、`20261205000000_admin_rbac.sql`（admin_role / admin_user 两张表 + 3 条索引）、
   `20261206000000_crate_published_at.sql`（crate_version 增加 `published_at` 列 + 1 条索引）、
   `20261207000000_job_lease.sql`（job 增加 `attempts` / `lease_expires_at` 两列 + 1 条索引）、
   `20261209000000_webhook_delivery_lease.sql`（webhook_delivery 增加 `lease_expires_at` 列 + 1 条索引）、
-  `20261216000000_proxy_download_timeout.sql`（把历史下载总超时 300000 毫秒迁移为 0）、
   `20261217000000_rustup_channel_scope.sql`（rustup_package_file 增加 `selected`，rustup_channel_pointer 增加 `scope_kind` / `scope_file_count`）与
   `20261217010000_job_lease_owner.sql`（job 增加 `lease_owner` 列）、
   `20261217020000_admin_user_credential_version.sql`（admin_user 增加 `credential_version` 列），
@@ -521,6 +520,6 @@ Webhook 投递记录表。
 - 保留字列：`job.type` 在 Rust 中映射为 `job_type` 字段 + `#[sea_orm(column_name = "type")]`。
 - 一致性校验：`crates/rsp-infra/tests/entity_columns.rs` 断言 23 张表的列数与本文档一致；
   `crates/rsp-infra/tests/sqlite_migrations.rs` 在临时 SQLite 文件上执行迁移并核对表与幂等性；
-  `crates/rsp-infra/examples/schema_verify.rs` 在独立 PostgreSQL schema 中执行**全部十一份迁移**并核对
+  `crates/rsp-infra/examples/schema_verify.rs` 在独立 PostgreSQL schema 中执行**全部十份迁移**并核对
   23 张表的列数、71 条业务二级索引（不含主键索引）与表数量（仅 PG），退出码非 0 表示与本文档不一致。
 - 时间列在实体中为 `DateTimeWithTimeZone`，`sha256_mtime_cache.mtime` / `last_accessed_at` 为毫秒时间戳 `i64`。
