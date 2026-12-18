@@ -3,8 +3,6 @@
 //! 对应 本仓库 \`ProxyPathValidator\`、\`RustupDistPathResolver\`、\`RustupManifestPathResolver\`：
 //! 负责把客户端请求路径规整成安全的相对路径，并在 dist 前缀、缓存路径、manifest 身份之间转换。
 
-use std::path::Path;
-
 use regex::Regex;
 use rsp_common::{AppError, ErrorCode};
 
@@ -30,22 +28,23 @@ pub fn normalize_proxy_path(raw: &str) -> Result<String, AppError> {
     if trimmed.is_empty() {
         return Err(AppError::new(ErrorCode::CargoExportRegistryLimitExceeded));
     }
-    let stripped = trimmed.strip_prefix('/').unwrap_or(trimmed);
-    let normalized = Path::new(stripped)
-        .components()
-        .map(|component| component.as_os_str().to_string_lossy().into_owned())
-        .collect::<Vec<_>>()
-        .join("/")
-        .replace('\\', "/");
-    if normalized.is_empty()
-        || normalized.starts_with("..")
-        || normalized.contains("/../")
-        || normalized.ends_with("/..")
-        || normalized.starts_with('/')
-    {
+    let unified = trimmed.replace('\\', "/");
+    let stripped = unified.strip_prefix('/').unwrap_or(&unified);
+    if stripped.starts_with('/') {
         return Err(AppError::new(ErrorCode::CargoExportFileNameInvalid));
     }
-    Ok(normalized)
+    let mut segments = Vec::new();
+    for segment in stripped.split('/') {
+        match segment {
+            "" | "." => continue,
+            ".." => return Err(AppError::new(ErrorCode::CargoExportFileNameInvalid)),
+            other => segments.push(other),
+        }
+    }
+    if segments.is_empty() {
+        return Err(AppError::new(ErrorCode::CargoExportRegistryLimitExceeded));
+    }
+    Ok(segments.join("/"))
 }
 
 /// 去掉路径里的 \`dist/\` 前缀。
@@ -282,6 +281,9 @@ mod tests {
             normalize_proxy_path("dist/channel-rust-stable.toml").unwrap(),
             "dist/channel-rust-stable.toml"
         );
+        assert!(normalize_proxy_path("dist\\..\\secret").is_err());
+        assert!(normalize_proxy_path("//dist/a").is_err());
+        assert_eq!(normalize_proxy_path("dist//a/./b/").unwrap(), "dist/a/b");
     }
 
     #[test]

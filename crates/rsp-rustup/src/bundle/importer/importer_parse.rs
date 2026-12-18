@@ -435,7 +435,8 @@ pub(super) fn validate_cache_file(
         return Err(AppError::new(ErrorCode::CargoExportFileNameInvalid));
     }
     let normalized = normalize_storage_path(Path::new(&file.storage_path));
-    if !normalized.starts_with(required_root) {
+    let root = Path::new(required_root);
+    if normalized == required_root || !Path::new(&normalized).starts_with(root) {
         return Err(AppError::new(ErrorCode::CargoExportFileNameInvalid));
     }
     Ok(())
@@ -723,4 +724,31 @@ fn import_blob<R: Read>(
         }
     };
     Ok(stored)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cache_file_must_stay_under_required_root() {
+        let valid = RustupRepositoryCacheFile {
+            path: "blobs/cache.tar.gz".to_owned(),
+            storage_path: "rustup/dist-cache/dist/rust-std.tar.xz".to_owned(),
+            ..Default::default()
+        };
+        assert!(validate_cache_file(&valid, "rustup/dist-cache").is_ok());
+
+        let sibling_prefix = RustupRepositoryCacheFile {
+            storage_path: "rustup/dist-cache-evil/dist/rust-std.tar.xz".to_owned(),
+            ..valid.clone()
+        };
+        assert!(validate_cache_file(&sibling_prefix, "rustup/dist-cache").is_err());
+
+        let root_only = RustupRepositoryCacheFile {
+            storage_path: "rustup/dist-cache".to_owned(),
+            ..valid
+        };
+        assert!(validate_cache_file(&root_only, "rustup/dist-cache").is_err());
+    }
 }
