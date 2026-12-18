@@ -361,6 +361,12 @@ pub fn build_upstream_uri(root: &str, relative: &str) -> Result<String, AppError
     {
         return Err(invalid());
     }
+    let trailing_slash = relative.ends_with('/');
+    let relative = if trailing_slash {
+        &relative[..relative.len() - 1]
+    } else {
+        relative
+    };
     {
         let mut segments = parsed.path_segments_mut().map_err(|_| invalid())?;
         segments.pop_if_empty();
@@ -369,6 +375,9 @@ pub fn build_upstream_uri(root: &str, relative: &str) -> Result<String, AppError
                 return Err(invalid());
             }
             segments.push(segment);
+        }
+        if trailing_slash {
+            segments.push("");
         }
     }
     Ok(parsed.to_string())
@@ -555,6 +564,22 @@ mod tests {
                 .ok()
                 .as_deref(),
             Some("https://mirror.example/root/crates/foo%20bar/1.0")
+        );
+    }
+
+    #[test]
+    fn build_upstream_uri_preserves_trailing_slash_only() {
+        assert_eq!(
+            build_upstream_uri("https://blog.rust-lang.org", "releases/")
+                .ok()
+                .as_deref(),
+            Some("https://blog.rust-lang.org/releases/")
+        );
+        assert_eq!(
+            build_upstream_uri("https://mirror.example/root/", "releases//")
+                .ok()
+                .as_deref(),
+            None
         );
     }
 

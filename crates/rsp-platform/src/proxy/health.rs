@@ -322,6 +322,7 @@ impl ProxyHealthRegistry {
             code,
             rsp_common::ErrorCode::ArtifactFileNotFound
                 | rsp_common::ErrorCode::CargoRepositoryZipMissingEntry
+                | rsp_common::ErrorCode::CargoExportFileNameInvalid
         ) {
             return;
         }
@@ -584,7 +585,7 @@ mod tests {
     }
 
     #[test]
-    fn not_found_and_missing_config_do_not_open_circuit() {
+    fn local_validation_errors_do_not_open_circuit() {
         let registry = ProxyHealthRegistry::from_config(&ProxyHealthConfig {
             failure_threshold: 1,
             ..Default::default()
@@ -594,6 +595,8 @@ mod tests {
         assert_eq!(registry.state(key), CircuitState::Closed);
         registry
             .record_failure_for_error(key, rsp_common::ErrorCode::CargoRepositoryZipMissingEntry);
+        assert_eq!(registry.state(key), CircuitState::Closed);
+        registry.record_failure_for_error(key, rsp_common::ErrorCode::CargoExportFileNameInvalid);
         assert_eq!(registry.state(key), CircuitState::Closed);
         registry.record_failure_for_error(key, rsp_common::ErrorCode::ProxyUpstreamError);
         assert_eq!(registry.state(key), CircuitState::Open);
