@@ -8,10 +8,11 @@ use std::sync::Arc;
 
 use axum::Router;
 use axum::extract::Path;
-use axum::http::header::{CACHE_CONTROL, CONTENT_TYPE, ETAG, IF_NONE_MATCH};
+use axum::http::header::{CACHE_CONTROL, CONTENT_TYPE};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
+use headers::{ETag, HeaderMapExt, IfNoneMatch};
 
 use crate::state::AppState;
 
@@ -96,11 +97,13 @@ fn find(path: &str) -> Option<&'static EmbeddedAsset> {
 
 /// 生成资源响应，处理 ETag 协商缓存。
 fn respond(asset: &'static EmbeddedAsset, headers: &HeaderMap) -> Response {
-    let etag = format!("\"{}\"", asset.etag);
+    let etag = format!("\"{}\"", asset.etag).parse::<ETag>().ok();
     let cache = cache_control(asset.path);
-    if not_modified(headers, asset.etag) {
+    if not_modified(headers, etag.as_ref()) {
         let mut response = StatusCode::NOT_MODIFIED.into_response();
-        insert_header(response.headers_mut(), ETAG, &etag);
+        if let Some(etag) = etag {
+            response.headers_mut().typed_insert(etag);
+        }
         insert_header(response.headers_mut(), CACHE_CONTROL, cache);
         return response;
     }
@@ -110,23 +113,22 @@ fn respond(asset: &'static EmbeddedAsset, headers: &HeaderMap) -> Response {
         CONTENT_TYPE,
         content_type(asset.path),
     );
-    insert_header(response.headers_mut(), ETAG, &etag);
+    if let Some(etag) = etag {
+        response.headers_mut().typed_insert(etag);
+    }
     insert_header(response.headers_mut(), CACHE_CONTROL, cache);
     response
 }
 
 /// 判断 If-None-Match 是否命中当前资源。
-fn not_modified(headers: &HeaderMap, etag: &str) -> bool {
-    let Some(value) = headers.get(IF_NONE_MATCH) else {
+fn not_modified(headers: &HeaderMap, etag: Option<&ETag>) -> bool {
+    let Some(condition) = headers.typed_get::<IfNoneMatch>() else {
         return false;
     };
-    match value.to_str() {
-        Ok(value) => value.split(',').any(|item| {
-            let item = item.trim();
-            item == "*" || item.trim_start_matches("W/").trim_matches('"') == etag
-        }),
-        Err(_) => false,
-    }
+    let Some(etag) = etag else {
+        return false;
+    };
+    !condition.precondition_passes(etag)
 }
 
 /// 缓存策略：带哈希的资源长期缓存，其余每次回源校验。
@@ -175,5 +177,34 @@ fn is_textual(mime: &mime_guess::Mime) -> bool {
 fn insert_header(headers: &mut HeaderMap, name: axum::http::header::HeaderName, value: &str) {
     if let Ok(value) = HeaderValue::from_str(value) {
         headers.insert(name, value);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ETag, HeaderMap, HeaderMapExt, HeaderValue, IfNoneMatch, not_modified};
+
+    #[test]
+    fn conditional_request_uses_typed_etag_semantics() {
+        let current: ETag = "\"abc\"".parse().expect("合法强 ETag");
+        let mut headers = HeaderMap::new();
+        assert!(!not_modified(&headers, Some(&current)));
+        headers.insert(
+            axum::http::header::IF_NONE_MATCH,
+            HeaderValue::from_static("W/\"abc\", \"other\""),
+        );
+        assert!(not_modified(&headers, Some(&current)));
+        headers.typed_insert(IfNoneMatch::any());
+        assert!(not_modified(&headers, Some(&current)));
+        headers.insert(
+            axum::http::header::IF_NONE_MATCH,
+            HeaderValue::from_static("\"other\""),
+        );
+        assert!(!not_modified(&headers, Some(&current)));
+        headers.insert(
+            axum::http::header::IF_NONE_MATCH,
+            HeaderValue::from_static("not-an-etag"),
+        );
+        assert!(!not_modified(&headers, Some(&current)));
     }
 }
