@@ -37,9 +37,7 @@ impl RustupRepositoryV2Importer {
             let record = &snapshot.record.snapshot;
             let version_key =
                 snapshot_identity(record.requested_version.as_deref(), &record.version);
-            if let Some(existing) =
-                find_snapshot_by_version_key(&self.db, &version_key, &record.version).await?
-            {
+            if let Some(existing) = find_snapshot_by_version_key(&self.db, &version_key).await? {
                 snapshot_ids.insert(snapshot.version.clone(), existing.id);
             }
         }
@@ -169,7 +167,7 @@ async fn upsert_bundle_snapshot<C: ConnectionTrait>(
         ));
     }
     let version_key = snapshot_identity(record.requested_version.as_deref(), &record.version);
-    let existing = find_snapshot_by_version_key(txn, &version_key, &record.version).await?;
+    let existing = find_snapshot_by_version_key(txn, &version_key).await?;
     let mut active: rustup_snapshot::ActiveModel = match &existing {
         Some(model) => {
             let mut active: rustup_snapshot::ActiveModel = model.clone().into();

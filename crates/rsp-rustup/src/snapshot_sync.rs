@@ -165,7 +165,6 @@ impl RustupSnapshotOnlineSyncService {
                 &requested,
                 &version,
                 &version_key,
-                identity.is_dated(),
                 &manifest,
                 &relative,
                 mode,
@@ -262,7 +261,6 @@ impl RustupSnapshotOnlineSyncService {
         requested: &str,
         version: &str,
         version_key: &str,
-        dated: bool,
         manifest: &RustupManifest,
         manifest_relative: &str,
         mode: i32,
@@ -280,7 +278,6 @@ impl RustupSnapshotOnlineSyncService {
                     &requested,
                     &version,
                     &version_key,
-                    dated,
                     &manifest,
                     &manifest_relative,
                     mode,
@@ -300,13 +297,12 @@ async fn persist_in_transaction(
     requested: &str,
     version: &str,
     version_key: &str,
-    dated: bool,
     manifest: &RustupManifest,
     manifest_relative: &str,
     mode: i32,
 ) -> Result<rustup_snapshot::Model, AppError> {
     let now = Utc::now().fixed_offset();
-    let existing = find_by_version_key(txn, version_key, version, dated).await?;
+    let existing = find_by_version_key(txn, version_key).await?;
     let total_bytes: i64 = manifest.files.iter().map(|file| file.size_bytes).sum();
     let (snapshot_id, is_new) = match existing {
         Some(row) => {
@@ -353,7 +349,7 @@ async fn persist_in_transaction(
             match active.insert(txn).await {
                 Ok(model) => (model.id, true),
                 Err(error) if is_unique_violation(&error) => {
-                    let row = find_by_version_key(txn, version_key, version, dated)
+                    let row = find_by_version_key(txn, version_key)
                         .await?
                         .ok_or_else(|| {
                             AppError::with_message(
@@ -400,22 +396,12 @@ async fn persist_in_transaction(
 async fn find_by_version_key<C>(
     db: &C,
     version_key: &str,
-    version: &str,
-    dated: bool,
 ) -> Result<Option<rustup_snapshot::Model>, AppError>
 where
     C: ConnectionTrait,
 {
-    let by_key = rustup_snapshot::Entity::find()
-        .filter(rustup_snapshot::Column::VersionKey.eq(version_key))
-        .one(db)
-        .await
-        .map_err(map_db_error)?;
-    if by_key.is_some() || dated {
-        return Ok(by_key);
-    }
     rustup_snapshot::Entity::find()
-        .filter(rustup_snapshot::Column::Version.eq(version))
+        .filter(rustup_snapshot::Column::VersionKey.eq(version_key))
         .one(db)
         .await
         .map_err(map_db_error)

@@ -80,9 +80,7 @@ impl RustupLocalScanService {
         let manifest = parse_manifest(&text, Some(version.as_str()))?;
         let actual_version = manifest.version.clone();
         let version_key = snapshot_identity(Some(version.as_str()), actual_version.as_str());
-        let existing = self
-            .find_snapshot_by_version_key(&version_key, actual_version.as_str())
-            .await?;
+        let existing = self.find_snapshot_by_version_key(&version_key).await?;
         let Some(snapshot) = existing else {
             if dry_run {
                 sink.record_imported(
@@ -268,22 +266,13 @@ impl RustupLocalScanService {
         Ok(count)
     }
 
-    /// 先按 version_key 查快照，未命中且非日期版本时回退按 version 查。
+    /// 按 version_key 查快照。
     async fn find_snapshot_by_version_key(
         &self,
         version_key: &str,
-        version: &str,
     ) -> Result<Option<rustup_snapshot::Model>, AppError> {
-        let by_key = SnapshotEntity::find()
-            .filter(SnapshotColumn::VersionKey.eq(version_key))
-            .one(&self.db)
-            .await
-            .map_err(map_db_error)?;
-        if by_key.is_some() || is_dated_channel(version_key) {
-            return Ok(by_key);
-        }
         SnapshotEntity::find()
-            .filter(SnapshotColumn::Version.eq(version))
+            .filter(SnapshotColumn::VersionKey.eq(version_key))
             .one(&self.db)
             .await
             .map_err(map_db_error)

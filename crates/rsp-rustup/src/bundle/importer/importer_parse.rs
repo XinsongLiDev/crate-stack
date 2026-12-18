@@ -506,21 +506,12 @@ pub(super) fn snapshot_identity(requested: Option<&str>, resolved: &str) -> Stri
 pub(super) async fn find_snapshot_by_version_key<C>(
     txn: &C,
     version_key: &str,
-    version: &str,
 ) -> Result<Option<rustup_snapshot::Model>, AppError>
 where
     C: sea_orm::ConnectionTrait,
 {
-    let by_key = rustup_snapshot::Entity::find()
-        .filter(rustup_snapshot::Column::VersionKey.eq(version_key))
-        .one(txn)
-        .await
-        .map_err(map_db_error)?;
-    if by_key.is_some() || is_dated_channel(version_key) {
-        return Ok(by_key);
-    }
     rustup_snapshot::Entity::find()
-        .filter(rustup_snapshot::Column::Version.eq(version))
+        .filter(rustup_snapshot::Column::VersionKey.eq(version_key))
         .one(txn)
         .await
         .map_err(map_db_error)
