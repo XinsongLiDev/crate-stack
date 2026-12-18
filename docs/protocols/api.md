@@ -492,17 +492,33 @@ Cargo 客户端看到的 `{version}` 只是协议侧占位名）。
 
 基址：`/api/rustup/cache`
 
-管理已拉取的 rustup 代理缓存（`proxy_cache_entry` 中命名空间 `4` dist、`5` update、`6` manifest 的条目），实现见 `crates/rsp-rustup/src/cache_service.rs`。
+管理 rustup 缓存统一视图：合并 `proxy_cache_entry`（命名空间 `4` dist、`5` update、`6` manifest）、已下载的快照包文件（`rustup_package_file.status = 3`）与本地 `rustup/dist-cache/dist` 下的 manifest 文件，按规范化 `storage_path` 去重（优先级：快照包文件 > 代理缓存 > 本地 manifest）。实现见 `crates/rsp-rustup/src/cache_service.rs` 与 `crates/rsp-rustup/src/cache_discovery.rs`。
 
 ### 列表
 
-`GET /api/rustup/cache?keyword=&namespace=&proxyRepositoryId=&page=1&size=20`
+`GET /api/rustup/cache?keyword=&namespace=&proxyRepositoryId=&source=&version=&platform=&component=&fileType=&page=1&size=20`
 
-- 只返回 rustup 三个命名空间；`namespace` 传其他值返回 `40003`（400）。
-- `keyword` 同时匹配 `cache_key` 与 `storage_path`（子串）。
-- 按 `last_access_at DESC, id DESC` 排序；`size` 默认 20、上限 200。
-- 响应 `RustupCachePageView`：`{page: {items, page, size, total, hasNext}, summary: {totalEntries, totalBytes}}`，`summary` 统计的是**全部** rustup 缓存条目（不受筛选条件影响）。
-- 条目视图 `RustupCacheEntryView`：`id, namespace, namespaceLabel, cacheKey, storagePath, sizeBytes, sha256, contentType, state, stateLabel, sourceProxyRepositoryId, sourceProxyCode, sourceUpstreamRoot, lastAccessAt, expiresAt, fetchedAt`。`stateLabel` 取 `ready` / `stale` / `revalidating` / `invalid`。
+- `namespace` 只接受 rustup 三个命名空间，其他值返回 `40003`（400）；`source` 取 `1` 代理缓存、`2` 快照包文件、`3` 本地 manifest，其他值返回 `40008`（400）；`fileType` 取 `1` manifest、`2` checksum、`3` archive、`4` executable、`5` other，其他值返回 `40008`（400）。
+- `keyword` 匹配 `cache_key`、`storage_path`、摘要、文件名、包名、版本、组件类型、宿主/目标 triple 与来源代理字段（子串，大小写不敏感）。
+- `version` 匹配包版本或文件名子串；`platform` 精确匹配 `hostTriple` 或 `targetTriple`；`component` 匹配包名子串或组件类型精确值。
+- 按 `last_access_at DESC, id DESC, source DESC, storage_path ASC` 排序；`size` 默认 20、上限 200。
+- 响应 `RustupCachePageView`：`{page: {items, page, size, total, hasNext}, summary: {totalEntries, totalBytes}}`，`summary` 统计的是**合并去重后的全部** rustup 缓存条目（不受筛选条件影响）。
+- 条目视图 `RustupCacheEntryView`：`id, source, sourceLabel, namespace, namespaceLabel, cacheKey, storagePath, sizeBytes, sha256, contentType, state, stateLabel, sourceProxyRepositoryId, sourceProxyCode, sourceUpstreamRoot, packageName, packageVersion, componentKind, hostTriple, targetTriple, fileName, fileType, fileTypeLabel, downloadUrl, pullUrl, lastAccessAt, expiresAt, fetchedAt`。`sourceLabel` 取 `proxy_cache` / `snapshot_file` / `local_manifest`；`stateLabel` 取 `ready` / `stale` / `revalidating` / `invalid`。本地 manifest 条目 `id = 0`、`namespace = 6`；快照包文件条目 `source = 2`、`namespace = 4`，`packageVersion` 取所属快照版本。
+
+### 下载
+
+- `GET /api/rustup/cache/entries/{source}/{id}/download`：`source = 1` 按 `proxy_cache_entry.id` 下载 rustup 命名空间条目；`source = 2` 按已下载的 `rustup_package_file.id` 下载。直接返回二进制流，支持 `Content-Length` / `ETag` / `Last-Modified` 与 `Range` 续传；条目不存在、尚未下载完成或文件缺失返回 `40402`（404），不支持的来源返回 `40008`（400）。
+- `GET /api/rustup/cache/manifests/download?path={dist 相对路径}`：下载本地 `dist` 目录下的 `.toml` manifest（例如 `path=channel-rust-stable.toml`），校验路径无 `..`、空段、反斜杠且扩展名为 `.toml` 后读取，ETag 由文件 SHA-256 计算；文件缺失或路径非法返回 `40402`（404）。
+
+### 发现与拉取
+
+`GET /api/rustup/cache/discovery?keyword=&version=&platform=&component=&fileType=&cached=&page=1&size=20`
+
+- 解析本地已缓存 manifest（扫描 `rustup/dist-cache/dist`，排除 `client-manifests` 目录），返回清单声明的全部文件条目；无需先创建同步任务即可检索并拉取。未缓存任何 manifest 时返回空列表。
+- 响应 `RustupCacheDiscoveryPageView`：`{page: {items, page, size, total, hasNext}, summary: {totalEntries, cachedEntries, cachedBytes}}`，`summary` 统计筛选前的全部清单文件。
+- 条目视图 `RustupCacheDiscoveryEntryView`：`manifestStoragePath, manifestVersion, releaseDate, packageName, componentKind, hostTriple, targetTriple, fileName, upstreamUrl, sha256, sizeBytes, available, fileType, fileTypeLabel, cached, cachedSizeBytes, storagePath, cacheSource, cacheEntryId, downloadUrl, pullUrl`。
+- `cached = true` 表示本地目标文件已存在；命中缓存条目时 `cacheSource` / `cacheEntryId` 回填并令 `downloadUrl` 指向缓存下载端点，否则 `downloadUrl` 与 `pullUrl` 相同，均为原始协议拉取路径 `/api/rustup/dist/{相对路径}`。
+- 筛选：`version` 匹配 `manifestVersion` 子串；`platform` 精确匹配 `hostTriple` 或 `targetTriple`；`component` 匹配包名子串或组件类型；`cached` 布尔筛选是否命中本地。
 
 ### 裁剪
 
@@ -510,7 +526,8 @@ Cargo 客户端看到的 `{version}` 只是协议侧占位名）。
 
 请求体 `TrimRustupCacheRequest`：`{entryIds, proxyRepositoryId, namespace, before, dryRun}`。
 
-- 传 `entryIds` 时按 ID 精确删除（同样限定 rustup 三个命名空间），单次上限 500 条。
+- 裁剪只作用于 `proxy_cache_entry`（统一视图中的 `source = 1` 条目），快照包文件与本地 manifest 不参与裁剪；前端对非代理来源条目禁用勾选。
+- 传 `entryIds` 时按 `proxy_cache_entry.id` 精确删除（同样限定 rustup 三个命名空间），单次上限 500 条。
 - 不传 `entryIds` 时要求 `proxyRepositoryId`、`namespace`、`before` 至少一个，否则 `40008`（400）；`before` 按 `fetched_at` 过滤；命中超过 500 条返回 `40008`（400）并提示缩小范围。
 - `dryRun = true` 不删除任何文件，但返回**真实计划统计**：按扫描结果逐条套用下面的安全判据，`matchedEntries` 为命中总数、`deletedEntries` 为将删除条数、`retainedEntries` 为将保留条数、`bytesFreed` 为将释放的字节数；`deletedEntries` 在 `dryRun` 下不代表已删除。判定逻辑由 `crates/rsp-rustup/src/cache_service.rs` 的 `classify_trim_entries` 统一提供，`dryRun` 与真删走同一份判据，因此计划值与实际执行值一致。
 - 删除复用 `ProxyCacheCleanupService::trim_entries` 的安全判据：正在下载的路径（`active_paths`）、rustup 引导目录 `rustup/update-cache/dist`、仍被快照引用的文件都不删，只计入 `retainedEntries`。
@@ -519,8 +536,9 @@ Cargo 客户端看到的 `{version}` 只是协议侧占位名）。
 
 错误码：
 
-- `40008`（400）：未指定任何筛选条件、或命中数超过单次上限
+- `40008`（400）：未指定任何筛选条件、命中数超过单次上限、来源或文件类型非法
 - `40003`（400）：命名空间不属于 rustup
+- `40402`（404）：缓存条目或文件不存在、快照文件尚未下载完成
 - `50001`（500）：数据库不可用或查询失败
 
 ## OpenAPI 文档与 Swagger UI
@@ -549,7 +567,7 @@ Web 管理端的「系统 → 接口文档」（路由 `/system/api-docs`，`met
 
 | 标签页 | 数据来源 | 说明 |
 | --- | --- | --- |
-| 端点列表 | `GET /api/openapi.json` | 原生渲染 124 条路径（154 个操作）、22 个分组与 88 个组件 schema，支持按分组与关键字过滤；点击行打开抽屉查看参数、请求体与响应字段 |
+| 端点列表 | `GET /api/openapi.json` | 原生渲染 127 条路径（157 个操作）、22 个分组与 91 个组件 schema，支持按分组与关键字过滤；点击行打开抽屉查看参数、请求体与响应字段 |
 | Swagger UI | `GET /swagger-ui/` | 以同源 `iframe` 内嵌后端自带的 Swagger UI 5.32.6（资源随二进制内嵌），可直接「Try it out」 |
 
 页面顶部另提供「打开 Swagger UI」「打开 JSON」与「复制文档地址」三个入口，便于把
@@ -601,7 +619,7 @@ Web 管理端的构建产物在**编译期**打进 `rsp-server`（`crates/rsp-ap
 | 位置 | 职责 |
 | --- | --- |
 | `crates/rsp-api/src/openapi/documented.rs` | `DocumentedRoutes` 构建器：累积 axum 路由与 `(路径, 操作)` 条目，并提供 `paths_from` |
-| `crates/rsp-api/src/routes/*.rs` | 23 个路由模块的 `routes()` 同时声明路由与操作描述（共 124 条路径、154 个操作，含 `/api/health` 与 `/api/health/ready`） |
+| `crates/rsp-api/src/routes/*.rs` | 23 个路由模块的 `routes()` 同时声明路由与操作描述（共 127 条路径、157 个操作，含 `/api/health` 与 `/api/health/ready`） |
 | `crates/rsp-api/src/openapi/document.rs` | `document(paths)`：装配 `Info`、`Server`、`Tags`、两个安全方案与传入的路径 |
 | `crates/rsp-api/src/openapi/schema/mod.rs` | 组件注册：`components()` 对手写视图调用 `builder.schema(名称, 构造器)`，对派生视图调用 `register::<T>()`（内部 `schema_from::<T>()` + `T::schemas()` 递归收集嵌套类型） |
 | `crates/rsp-api/src/openapi/schema/platform.rs` | `rsp-platform` 的 21 个领域视图的手写构造器：字段名、类型、必填项与描述在此维护 |
@@ -664,7 +682,7 @@ Cargo 协议的二进制下载端点仍用 `only(file(...))`，它们不返回 J
 
 ### 组件 schema
 
-组件共 **88 个**，命名即 Rust 类型名（如 `RustupSyncTaskView`）。来源分两类：
+组件共 **91 个**，命名即 Rust 类型名（如 `RustupSyncTaskView`）。来源分两类：
 
 - **派生视图**（`rsp-common`、`rsp-infra`、`rsp-cargo`、`rsp-rustup`、`crates/rsp-api`）：结构体标 `#[derive(ToSchema)]`，
   按名称去重后注册；嵌套结构（如 `CargoErrorDetail`、`CargoImportCompletenessReport`、
@@ -699,7 +717,7 @@ rustup 快照/同步/导出/缓存、系统指标、存储用量与 Webhook。
 
 | 用例 | 断言 |
 | --- | --- |
-| `openapi_document_exposes_all_paths` | `openapi = 3.1.0`、标题正确、路径数 = 124、操作数 = 154、schema 数 = 88、关键路径齐全、组件与安全方案存在 |
+| `openapi_document_exposes_all_paths` | `openapi = 3.1.0`、标题正确、路径数 = 127、操作数 = 157、schema 数 = 91、关键路径齐全、组件与安全方案存在 |
 | `openapi_references_are_resolvable` | 全部 `$ref` 指向已注册 schema |
 | `openapi_schemas_are_reachable_from_paths` | 全部已注册 schema 都能从 `paths` 沿 `$ref` 到达，不存在孤儿组件 |
 | `openapi_document_has_tags_and_servers` | 标签数 = 22、`servers[0].url = /` |

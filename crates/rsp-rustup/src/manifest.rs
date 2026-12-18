@@ -424,7 +424,7 @@ impl RustupManifestIntegrityResolver {
     }
 }
 
-fn collect_manifests(root: &Path, depth: usize) -> Result<Vec<PathBuf>, AppError> {
+pub(crate) fn collect_manifests(root: &Path, depth: usize) -> Result<Vec<PathBuf>, AppError> {
     let mut found = Vec::new();
     if depth == 0 {
         return Ok(found);

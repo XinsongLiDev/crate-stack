@@ -4,25 +4,47 @@
 //! `ProxyCacheCleanupService::trim_entries` 的安全判据：正在下载的路径、
 //! 引导目录与仍被快照引用的文件都不会被删除，只计入 `retained`。
 
-use std::collections::HashSet;
-use std::path::Path;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Utc};
 use rsp_common::{AppError, ErrorCode, PageResult};
 use rsp_config::Config;
-use rsp_infra::entity::proxy_cache_entry;
+use rsp_infra::entity::{proxy_cache_entry, rustup_package_file, rustup_snapshot};
 use rsp_infra::storage::LocalStorage;
 use rsp_platform::proxy::{
     ProxyCacheCleanupReport, ProxyCacheCleanupService, ProxyCacheEntryState,
     ProxyCacheMetadataService, ProxyCacheNamespace, active_paths, is_rustup_bootstrap_file,
     normalize_path_key,
 };
-use sea_orm::{
-    ColumnTrait, Condition, DatabaseConnection, EntityTrait, PaginatorTrait, QueryFilter,
-    QueryOrder,
-};
+use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, QueryOrder};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
+
+use crate::cache_discovery::{
+    DiscoveryFile, FILE_TYPE_OTHER, LocalManifestScan, dist_pull_url_for_cache_key,
+    dist_relative_path, file_type_label, file_type_of, normalize_storage_key, pull_url_for,
+    scan_local_manifests,
+};
+use crate::path::{DIST_CACHE_ROOT, identity_from_path};
+use crate::registry::PACKAGE_FILE_STATUS_DOWNLOADED;
+
+/// 缓存来源：代理缓存表。
+pub const CACHE_SOURCE_PROXY: i32 = 1;
+/// 缓存来源：快照包文件。
+pub const CACHE_SOURCE_SNAPSHOT_FILE: i32 = 2;
+/// 缓存来源：本地 manifest 文件。
+pub const CACHE_SOURCE_LOCAL_MANIFEST: i32 = 3;
+
+/// 来源标签。
+pub fn source_label(code: i32) -> Option<&'static str> {
+    match code {
+        CACHE_SOURCE_PROXY => Some("proxy_cache"),
+        CACHE_SOURCE_SNAPSHOT_FILE => Some("snapshot_file"),
+        CACHE_SOURCE_LOCAL_MANIFEST => Some("local_manifest"),
+        _ => None,
+    }
+}
 
 /// 列表默认每页数量。
 pub const CACHE_DEFAULT_PAGE_SIZE: u64 = 20;
@@ -35,8 +57,12 @@ pub const CACHE_TRIM_MAX_ENTRIES: usize = 500;
 #[derive(ToSchema, Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RustupCacheEntryView {
-    /// 缓存条目 ID。
+    /// 缓存条目 ID；本地 manifest 为 0。
     pub id: i64,
+    /// 来源 code：1 代理缓存、2 快照包文件、3 本地 manifest。
+    pub source: i32,
+    /// 来源标签。
+    pub source_label: String,
     /// 命名空间 code：4 dist、5 update、6 manifest。
     pub namespace: i32,
     /// 命名空间标签。
@@ -47,7 +73,7 @@ pub struct RustupCacheEntryView {
     pub storage_path: String,
     /// 文件字节数。
     pub size_bytes: i64,
-    /// SHA-256。
+    /// SHA-256；本地 manifest 未计算时为空串。
     pub sha256: String,
     /// 内容类型。
     pub content_type: Option<String>,
@@ -67,13 +93,47 @@ pub struct RustupCacheEntryView {
     pub expires_at: DateTime<Utc>,
     /// 完整下载时间。
     pub fetched_at: DateTime<Utc>,
+    /// 包名，如 rustc、cargo、rust-std。
+    pub package_name: Option<String>,
+    /// 工具链版本。
+    pub package_version: Option<String>,
+    /// 组件类型。
+    pub component_kind: Option<String>,
+    /// 宿主平台 triple。
+    pub host_triple: Option<String>,
+    /// 目标平台 triple。
+    pub target_triple: Option<String>,
+    /// 文件名。
+    pub file_name: Option<String>,
+    /// 文件类型 code：1 manifest、2 checksum、3 archive、4 executable、5 other。
+    pub file_type: i32,
+    /// 文件类型标签。
+    pub file_type_label: Option<String>,
+    /// 缓存端点下载地址。
+    pub download_url: String,
+    /// rustup 原始协议拉取地址。
+    pub pull_url: Option<String>,
 }
 
 impl RustupCacheEntryView {
-    /// 由实体行构造视图。
+    /// 由代理缓存实体行构造视图。
     pub fn from_model(model: &proxy_cache_entry::Model) -> Self {
+        let file_name = file_name_of_storage_path(&model.storage_path);
+        let file_type = file_name
+            .as_deref()
+            .map(file_type_of)
+            .unwrap_or(FILE_TYPE_OTHER);
+        let package_version = file_name
+            .as_deref()
+            .filter(|value| value.ends_with(".toml"))
+            .and_then(identity_from_path)
+            .map(|identity| identity.as_str());
         Self {
             id: model.id,
+            source: CACHE_SOURCE_PROXY,
+            source_label: source_label(CACHE_SOURCE_PROXY)
+                .unwrap_or("proxy_cache")
+                .to_owned(),
             namespace: model.namespace,
             namespace_label: ProxyCacheNamespace::from_code(model.namespace)
                 .map(|namespace| namespace.label().to_owned())
@@ -91,8 +151,41 @@ impl RustupCacheEntryView {
             last_access_at: millis_to_datetime(model.last_access_at),
             expires_at: millis_to_datetime(model.expires_at),
             fetched_at: millis_to_datetime(model.fetched_at),
+            package_name: None,
+            package_version,
+            component_kind: None,
+            host_triple: None,
+            target_triple: None,
+            file_name,
+            file_type,
+            file_type_label: file_type_label(file_type).map(str::to_owned),
+            download_url: cache_entry_download_url(CACHE_SOURCE_PROXY, model.id),
+            pull_url: pull_url_for(&model.storage_path, model.namespace),
         }
     }
+
+    fn source_priority(&self) -> u8 {
+        match self.source {
+            CACHE_SOURCE_SNAPSHOT_FILE => 3,
+            CACHE_SOURCE_PROXY => 2,
+            _ => 1,
+        }
+    }
+}
+
+/// 构造缓存条目下载地址。
+pub fn cache_entry_download_url(source: i32, id: i64) -> String {
+    format!("/api/rustup/cache/entries/{source}/{id}/download")
+}
+
+/// 从存储路径取文件名。
+fn file_name_of_storage_path(path: &str) -> Option<String> {
+    path.trim()
+        .replace('\\', "/")
+        .rsplit('/')
+        .next()
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned)
 }
 
 /// 缓存列表汇总。
@@ -113,6 +206,108 @@ pub struct RustupCachePageView {
     pub page: PageResult<RustupCacheEntryView>,
     /// 汇总信息。
     pub summary: RustupCacheSummaryView,
+}
+
+/// 已缓存清单发现条目视图。
+#[derive(ToSchema, Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RustupCacheDiscoveryEntryView {
+    /// 来源 manifest 的存储相对路径。
+    pub manifest_storage_path: String,
+    /// 来源 manifest 的版本或 channel 标识。
+    pub manifest_version: String,
+    /// 发布日期。
+    pub release_date: Option<String>,
+    /// 包名。
+    pub package_name: String,
+    /// 组件类型。
+    pub component_kind: String,
+    /// 宿主平台 triple。
+    pub host_triple: String,
+    /// 目标平台 triple。
+    pub target_triple: String,
+    /// 文件名。
+    pub file_name: String,
+    /// 上游地址。
+    pub upstream_url: String,
+    /// manifest 声明的 SHA-256。
+    pub sha256: Option<String>,
+    /// manifest 声明的字节数。
+    pub size_bytes: i64,
+    /// manifest 是否声明可用。
+    pub available: bool,
+    /// 文件类型 code。
+    pub file_type: i32,
+    /// 文件类型标签。
+    pub file_type_label: Option<String>,
+    /// 目标文件是否已存在于本地缓存。
+    pub cached: bool,
+    /// 本地文件实际字节数。
+    pub cached_size_bytes: Option<i64>,
+    /// 目标缓存相对路径。
+    pub storage_path: String,
+    /// 匹配到的缓存条目来源 code。
+    pub cache_source: Option<i32>,
+    /// 匹配到的缓存条目 ID。
+    pub cache_entry_id: Option<i64>,
+    /// 可直接下载的地址：已缓存走缓存端点，否则走协议拉取地址。
+    pub download_url: String,
+    /// rustup 协议拉取地址。
+    pub pull_url: String,
+}
+
+/// 已缓存清单发现汇总。
+#[derive(ToSchema, Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RustupCacheDiscoverySummaryView {
+    /// 清单文件总数。
+    pub total_entries: u64,
+    /// 已缓存文件数。
+    pub cached_entries: u64,
+    /// 已缓存文件字节数。
+    pub cached_bytes: i64,
+}
+
+/// 已缓存清单发现响应。
+#[derive(ToSchema, Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RustupCacheDiscoveryPageView {
+    /// 分页数据。
+    pub page: PageResult<RustupCacheDiscoveryEntryView>,
+    /// 汇总信息。
+    pub summary: RustupCacheDiscoverySummaryView,
+}
+
+/// 已缓存清单发现查询条件。
+#[derive(Debug, Clone, Default)]
+pub struct RustupCacheDiscoveryQuery {
+    /// 关键字。
+    pub keyword: Option<String>,
+    /// 版本，包含匹配。
+    pub version: Option<String>,
+    /// 平台 triple，精确匹配宿主或目标平台。
+    pub platform: Option<String>,
+    /// 组件，包名包含或组件类型精确匹配。
+    pub component: Option<String>,
+    /// 文件类型 code。
+    pub file_type: Option<i32>,
+    /// 是否已缓存。
+    pub cached: Option<bool>,
+    /// 页码，从 1 开始。
+    pub page: u64,
+    /// 每页数量。
+    pub size: u64,
+}
+
+/// 缓存下载解析结果。
+#[derive(Debug, Clone)]
+pub struct RustupCacheDownload {
+    /// 文件绝对路径。
+    pub path: PathBuf,
+    /// 下载文件名。
+    pub file_name: String,
+    /// 已带引号的 ETag。
+    pub etag: Option<String>,
 }
 
 /// 缓存裁剪请求。
@@ -227,12 +422,22 @@ pub fn classify_trim_entries(
 /// 缓存列表查询条件。
 #[derive(Debug, Clone, Default)]
 pub struct RustupCacheQuery {
-    /// 关键字，匹配缓存键与存储路径。
+    /// 关键字，匹配缓存键、存储路径与文件语义。
     pub keyword: Option<String>,
     /// 命名空间 code。
     pub namespace: Option<i32>,
     /// 来源代理仓库 ID。
     pub proxy_repository_id: Option<i64>,
+    /// 来源 code：1 代理缓存、2 快照包文件、3 本地 manifest。
+    pub source: Option<i32>,
+    /// 版本，包含匹配。
+    pub version: Option<String>,
+    /// 平台 triple，精确匹配宿主或目标平台。
+    pub platform: Option<String>,
+    /// 组件，包名包含或组件类型精确匹配。
+    pub component: Option<String>,
+    /// 文件类型 code。
+    pub file_type: Option<i32>,
     /// 页码，从 1 开始。
     pub page: u64,
     /// 每页数量。
@@ -259,65 +464,275 @@ impl RustupCacheService {
 
     /// 分页查询 rustup 缓存条目。
     pub async fn list(&self, query: &RustupCacheQuery) -> Result<RustupCachePageView, AppError> {
+        validate_cache_filters(query.namespace, query.source, query.file_type)?;
         let size = clamp_page_size(query.size);
         let page = query.page.max(1);
-        let mut select = proxy_cache_entry::Entity::find()
-            .filter(proxy_cache_entry::Column::Namespace.is_in(namespace_codes()));
-        if let Some(namespace) = query.namespace {
-            let namespace = ProxyCacheNamespace::from_code(namespace)?;
-            if !is_rustup_namespace(namespace) {
-                return Err(AppError::with_message(
-                    ErrorCode::CargoExportFileNameInvalid,
-                    format!("只支持 rustup 缓存命名空间，收到: {}", namespace.code()),
-                ));
-            }
-            select = select.filter(proxy_cache_entry::Column::Namespace.eq(namespace.code()));
-        }
-        if let Some(proxy_id) = query.proxy_repository_id {
-            select = select.filter(proxy_cache_entry::Column::SourceProxyRepositoryId.eq(proxy_id));
-        }
-        if let Some(keyword) = query
-            .keyword
-            .as_deref()
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-        {
-            select = select.filter(
-                Condition::any()
-                    .add(proxy_cache_entry::Column::CacheKey.contains(keyword))
-                    .add(proxy_cache_entry::Column::StoragePath.contains(keyword)),
-            );
-        }
-        let paginator = select
-            .order_by_desc(proxy_cache_entry::Column::LastAccessAt)
-            .order_by_desc(proxy_cache_entry::Column::Id)
-            .paginate(&self.db, size);
-        let total = paginator.num_items().await.map_err(map_db_error)?;
-        let rows = paginator
-            .fetch_page(page.saturating_sub(1))
-            .await
-            .map_err(map_db_error)?;
-        let items: Vec<RustupCacheEntryView> =
-            rows.iter().map(RustupCacheEntryView::from_model).collect();
-        let summary = self.summary().await?;
+        let (mut entries, _) = self.load_merged_entries().await?;
+        let summary = summary_of(&entries);
+        entries.retain(|entry| matches_cache_query(entry, query));
+        entries.sort_by(entry_order);
+        let total = u64::try_from(entries.len()).unwrap_or(u64::MAX);
+        let offset = pagination_offset(page, size);
+        let items = entries
+            .into_iter()
+            .skip(offset)
+            .take(usize::try_from(size).unwrap_or(usize::MAX))
+            .collect();
         Ok(RustupCachePageView {
             page: PageResult::new(items, page, size, total),
             summary,
         })
     }
 
-    /// 统计 rustup 缓存总量。
+    /// 统计 rustup 缓存总量（统一缓存视图，按存储路径去重）。
     pub async fn summary(&self) -> Result<RustupCacheSummaryView, AppError> {
-        let rows = proxy_cache_entry::Entity::find()
+        let (entries, _) = self.load_merged_entries().await?;
+        Ok(summary_of(&entries))
+    }
+
+    /// 基于本地已缓存 manifest 的发现视图，支持检索已声明文件并直接拉取。
+    pub async fn discovery(
+        &self,
+        query: &RustupCacheDiscoveryQuery,
+    ) -> Result<RustupCacheDiscoveryPageView, AppError> {
+        validate_file_type(query.file_type)?;
+        let size = clamp_page_size(query.size);
+        let page = query.page.max(1);
+        let (entries, scan) = self.load_merged_entries().await?;
+        let mut entry_index: HashMap<String, (i32, i64)> = HashMap::new();
+        for entry in &entries {
+            if entry.source == CACHE_SOURCE_LOCAL_MANIFEST {
+                continue;
+            }
+            entry_index.insert(
+                normalize_storage_key(&entry.storage_path),
+                (entry.source, entry.id),
+            );
+        }
+        let mut items: Vec<RustupCacheDiscoveryEntryView> = scan
+            .files
+            .values()
+            .map(|file| discovery_entry(file, &entry_index))
+            .collect();
+        let summary = RustupCacheDiscoverySummaryView {
+            total_entries: u64::try_from(items.len()).unwrap_or(u64::MAX),
+            cached_entries: u64::try_from(items.iter().filter(|item| item.cached).count())
+                .unwrap_or(u64::MAX),
+            cached_bytes: items
+                .iter()
+                .filter(|item| item.cached)
+                .fold(0_i64, |total, item| {
+                    total.saturating_add(item.cached_size_bytes.unwrap_or(0).max(0))
+                }),
+        };
+        items.retain(|item| matches_discovery_query(item, query));
+        items.sort_by(|left, right| {
+            right
+                .manifest_version
+                .cmp(&left.manifest_version)
+                .then_with(|| left.manifest_storage_path.cmp(&right.manifest_storage_path))
+                .then_with(|| left.storage_path.cmp(&right.storage_path))
+        });
+        let total = u64::try_from(items.len()).unwrap_or(u64::MAX);
+        let offset = pagination_offset(page, size);
+        let page_items = items
+            .into_iter()
+            .skip(offset)
+            .take(usize::try_from(size).unwrap_or(usize::MAX))
+            .collect();
+        Ok(RustupCacheDiscoveryPageView {
+            page: PageResult::new(page_items, page, size, total),
+            summary,
+        })
+    }
+
+    /// 解析统一缓存条目的下载文件；source=1 代理缓存、2 快照包文件。
+    pub async fn prepare_download(
+        &self,
+        source: i32,
+        id: i64,
+    ) -> Result<RustupCacheDownload, AppError> {
+        match source {
+            CACHE_SOURCE_PROXY => {
+                let row = proxy_cache_entry::Entity::find_by_id(id)
+                    .one(&self.db)
+                    .await
+                    .map_err(map_db_error)?
+                    .ok_or_else(|| cache_file_not_found("缓存条目不存在"))?;
+                let namespace = ProxyCacheNamespace::from_code(row.namespace)
+                    .map_err(|_| cache_file_not_found("缓存条目不存在"))?;
+                if !is_rustup_namespace(namespace) {
+                    return Err(cache_file_not_found("缓存条目不存在"));
+                }
+                self.prepare_storage_path(&row.storage_path, Some(&row.sha256), false)
+                    .await
+            }
+            CACHE_SOURCE_SNAPSHOT_FILE => {
+                let row = rustup_package_file::Entity::find_by_id(id)
+                    .one(&self.db)
+                    .await
+                    .map_err(map_db_error)?
+                    .ok_or_else(|| cache_file_not_found("快照文件不存在"))?;
+                if row.status != PACKAGE_FILE_STATUS_DOWNLOADED {
+                    return Err(cache_file_not_found("快照文件尚未下载完成"));
+                }
+                let storage_path = row
+                    .storage_path
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty())
+                    .ok_or_else(|| cache_file_not_found("快照文件不存在"))?;
+                self.prepare_storage_path(storage_path, row.sha256.as_deref(), false)
+                    .await
+            }
+            _ => Err(AppError::with_message(
+                ErrorCode::ValidationFailed,
+                format!("不支持的缓存来源: {source}"),
+            )),
+        }
+    }
+
+    /// 解析本地 manifest 文件下载；relative 为 dist 目录下的相对路径。
+    pub async fn prepare_local_manifest_download(
+        &self,
+        relative: &str,
+    ) -> Result<RustupCacheDownload, AppError> {
+        let relative = relative.trim().trim_start_matches('/');
+        if relative.is_empty()
+            || relative.contains('\\')
+            || relative.contains('\0')
+            || !relative.to_ascii_lowercase().ends_with(".toml")
+            || !relative
+                .split('/')
+                .all(|segment| !segment.is_empty() && segment != "." && segment != "..")
+        {
+            return Err(cache_file_not_found("本地 manifest 不存在"));
+        }
+        let storage_path = format!(
+            "{DIST_CACHE_ROOT}/{}/{relative}",
+            crate::path::DIST_DIRECTORY
+        );
+        self.prepare_storage_path(&storage_path, None, true).await
+    }
+
+    async fn prepare_storage_path(
+        &self,
+        storage_path: &str,
+        known_sha256: Option<&str>,
+        compute_sha256: bool,
+    ) -> Result<RustupCacheDownload, AppError> {
+        let trimmed = storage_path.trim();
+        if trimmed.is_empty() || trimmed.contains('\0') {
+            return Err(cache_file_not_found("缓存文件不存在"));
+        }
+        let storage = self.storage.clone();
+        let owned = trimmed.to_owned();
+        let (path, exists, computed_sha256) = tokio::task::spawn_blocking(
+            move || -> Result<(PathBuf, bool, Option<String>), AppError> {
+                let path = storage
+                    .resolve(Path::new(&owned))
+                    .map_err(|_| cache_file_not_found("缓存文件不存在"))?;
+                let exists = path.is_file();
+                let computed = if compute_sha256 && exists {
+                    Some(rsp_infra::storage::sha256_file(&path)?)
+                } else {
+                    None
+                };
+                Ok((path, exists, computed))
+            },
+        )
+        .await
+        .map_err(|error| {
+            tracing::error!(%error, "解析缓存下载文件失败");
+            AppError::with_message(ErrorCode::InternalError, "解析缓存下载文件失败")
+        })??;
+        if !exists {
+            return Err(cache_file_not_found("缓存文件不存在"));
+        }
+        let file_name =
+            file_name_of_storage_path(trimmed).unwrap_or_else(|| "cache.bin".to_owned());
+        let etag_value = known_sha256
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned)
+            .or(computed_sha256);
+        let etag = etag_value.map(|value| format!("\"{}\"", value.trim_matches('"')));
+        Ok(RustupCacheDownload {
+            path,
+            file_name,
+            etag,
+        })
+    }
+
+    async fn load_merged_entries(
+        &self,
+    ) -> Result<(Vec<RustupCacheEntryView>, LocalManifestScan), AppError> {
+        let proxy_rows = proxy_cache_entry::Entity::find()
             .filter(proxy_cache_entry::Column::Namespace.is_in(namespace_codes()))
+            .order_by_desc(proxy_cache_entry::Column::LastAccessAt)
+            .order_by_desc(proxy_cache_entry::Column::Id)
             .all(&self.db)
             .await
             .map_err(map_db_error)?;
-        let total_bytes = rows.iter().map(|row| row.size_bytes).sum();
-        Ok(RustupCacheSummaryView {
-            total_entries: u64::try_from(rows.len()).unwrap_or(u64::MAX),
-            total_bytes,
-        })
+        let package_rows = rustup_package_file::Entity::find()
+            .filter(rustup_package_file::Column::Status.eq(PACKAGE_FILE_STATUS_DOWNLOADED))
+            .filter(rustup_package_file::Column::StoragePath.is_not_null())
+            .all(&self.db)
+            .await
+            .map_err(map_db_error)?;
+        let snapshots = rustup_snapshot::Entity::find()
+            .all(&self.db)
+            .await
+            .map_err(map_db_error)?;
+        let snapshot_versions: HashMap<i64, String> = snapshots
+            .into_iter()
+            .map(|snapshot| (snapshot.id, snapshot.version))
+            .collect();
+        let root = self.storage.root();
+        let scan = tokio::task::spawn_blocking(move || scan_local_manifests(&root))
+            .await
+            .map_err(|error| {
+                tracing::error!(%error, "扫描 rustup 本地 manifest 失败");
+                AppError::with_message(ErrorCode::InternalError, "扫描 rustup 本地 manifest 失败")
+            })??;
+        let scan_files = &scan.files;
+        let mut merged: HashMap<String, RustupCacheEntryView> = HashMap::new();
+        {
+            let mut insert = |entry: RustupCacheEntryView| {
+                let key = normalize_storage_key(&entry.storage_path);
+                let key = if key.is_empty() {
+                    format!("__entry:{}:{}", entry.source, entry.id)
+                } else {
+                    key
+                };
+                let replace = match merged.get(&key) {
+                    Some(existing) => entry.source_priority() > existing.source_priority(),
+                    None => true,
+                };
+                if replace {
+                    merged.insert(key, entry);
+                }
+            };
+            for manifest in &scan.manifests {
+                if let Some(entry) = local_manifest_entry(manifest) {
+                    insert(entry);
+                }
+            }
+            for model in &proxy_rows {
+                let mut view = RustupCacheEntryView::from_model(model);
+                if let Some(file) = scan_files.get(&normalize_storage_key(&model.storage_path)) {
+                    enrich_proxy_view(&mut view, file);
+                }
+                insert(view);
+            }
+            for row in &package_rows {
+                if let Some(entry) = snapshot_package_entry(row, &snapshot_versions) {
+                    insert(entry);
+                }
+            }
+        }
+        let entries = merged.into_values().collect();
+        Ok((entries, scan))
     }
 
     /// 按条件裁剪缓存。
@@ -429,6 +844,406 @@ impl RustupCacheService {
             ));
         }
         Ok(rows)
+    }
+}
+
+fn validate_cache_filters(
+    namespace: Option<i32>,
+    source: Option<i32>,
+    file_type: Option<i32>,
+) -> Result<(), AppError> {
+    if let Some(namespace) = namespace {
+        let namespace = ProxyCacheNamespace::from_code(namespace)?;
+        if !is_rustup_namespace(namespace) {
+            return Err(AppError::with_message(
+                ErrorCode::CargoExportFileNameInvalid,
+                format!("只支持 rustup 缓存命名空间，收到: {}", namespace.code()),
+            ));
+        }
+    }
+    if let Some(source) = source
+        && !(CACHE_SOURCE_PROXY..=CACHE_SOURCE_LOCAL_MANIFEST).contains(&source)
+    {
+        return Err(AppError::with_message(
+            ErrorCode::ValidationFailed,
+            format!("不支持的缓存来源: {source}"),
+        ));
+    }
+    validate_file_type(file_type)
+}
+
+fn validate_file_type(file_type: Option<i32>) -> Result<(), AppError> {
+    if let Some(file_type) = file_type
+        && !(crate::cache_discovery::FILE_TYPE_MANIFEST..=crate::cache_discovery::FILE_TYPE_OTHER)
+            .contains(&file_type)
+    {
+        return Err(AppError::with_message(
+            ErrorCode::ValidationFailed,
+            format!("不支持的文件类型: {file_type}"),
+        ));
+    }
+    Ok(())
+}
+
+fn cache_file_not_found(message: impl Into<String>) -> AppError {
+    AppError::with_message(ErrorCode::ArtifactFileNotFound, message)
+}
+
+fn pagination_offset(page: u64, size: u64) -> usize {
+    let offset = page.saturating_sub(1).saturating_mul(size);
+    usize::try_from(offset).unwrap_or(usize::MAX)
+}
+
+fn summary_of(entries: &[RustupCacheEntryView]) -> RustupCacheSummaryView {
+    RustupCacheSummaryView {
+        total_entries: u64::try_from(entries.len()).unwrap_or(u64::MAX),
+        total_bytes: entries.iter().fold(0_i64, |total, entry| {
+            total.saturating_add(entry.size_bytes.max(0))
+        }),
+    }
+}
+
+fn entry_order(left: &RustupCacheEntryView, right: &RustupCacheEntryView) -> std::cmp::Ordering {
+    right
+        .last_access_at
+        .cmp(&left.last_access_at)
+        .then_with(|| right.id.cmp(&left.id))
+        .then_with(|| right.source.cmp(&left.source))
+        .then_with(|| left.storage_path.cmp(&right.storage_path))
+}
+
+fn normalized_filter(value: Option<&str>) -> Option<String> {
+    value
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_ascii_lowercase)
+}
+
+fn contains_filter(haystack: Option<&str>, needle_lower: &str) -> bool {
+    haystack
+        .map(|value| value.to_ascii_lowercase().contains(needle_lower))
+        .unwrap_or(false)
+}
+
+fn equals_filter(haystack: Option<&str>, needle_lower: &str) -> bool {
+    haystack
+        .map(|value| value.eq_ignore_ascii_case(needle_lower))
+        .unwrap_or(false)
+}
+
+fn matches_cache_query(entry: &RustupCacheEntryView, query: &RustupCacheQuery) -> bool {
+    if let Some(namespace) = query.namespace
+        && entry.namespace != namespace
+    {
+        return false;
+    }
+    if let Some(proxy_id) = query.proxy_repository_id
+        && entry.source_proxy_repository_id != Some(proxy_id)
+    {
+        return false;
+    }
+    if let Some(source) = query.source
+        && entry.source != source
+    {
+        return false;
+    }
+    if let Some(file_type) = query.file_type
+        && entry.file_type != file_type
+    {
+        return false;
+    }
+    if let Some(keyword) = normalized_filter(query.keyword.as_deref()) {
+        let haystacks = [
+            entry.cache_key.as_str(),
+            entry.storage_path.as_str(),
+            entry.sha256.as_str(),
+            entry.file_name.as_deref().unwrap_or(""),
+            entry.package_name.as_deref().unwrap_or(""),
+            entry.package_version.as_deref().unwrap_or(""),
+            entry.component_kind.as_deref().unwrap_or(""),
+            entry.host_triple.as_deref().unwrap_or(""),
+            entry.target_triple.as_deref().unwrap_or(""),
+            entry.source_proxy_code.as_deref().unwrap_or(""),
+            entry.source_upstream_root.as_deref().unwrap_or(""),
+        ];
+        if !haystacks
+            .iter()
+            .any(|value| value.to_ascii_lowercase().contains(&keyword))
+        {
+            return false;
+        }
+    }
+    if let Some(version) = normalized_filter(query.version.as_deref())
+        && !(contains_filter(entry.package_version.as_deref(), &version)
+            || contains_filter(entry.file_name.as_deref(), &version))
+    {
+        return false;
+    }
+    if let Some(platform) = normalized_filter(query.platform.as_deref())
+        && !(equals_filter(entry.host_triple.as_deref(), &platform)
+            || equals_filter(entry.target_triple.as_deref(), &platform))
+    {
+        return false;
+    }
+    if let Some(component) = normalized_filter(query.component.as_deref())
+        && !(contains_filter(entry.package_name.as_deref(), &component)
+            || equals_filter(entry.component_kind.as_deref(), &component))
+    {
+        return false;
+    }
+    true
+}
+
+fn matches_discovery_query(
+    item: &RustupCacheDiscoveryEntryView,
+    query: &RustupCacheDiscoveryQuery,
+) -> bool {
+    if let Some(file_type) = query.file_type
+        && item.file_type != file_type
+    {
+        return false;
+    }
+    if let Some(cached) = query.cached
+        && item.cached != cached
+    {
+        return false;
+    }
+    if let Some(keyword) = normalized_filter(query.keyword.as_deref()) {
+        let haystacks = [
+            item.manifest_storage_path.as_str(),
+            item.manifest_version.as_str(),
+            item.release_date.as_deref().unwrap_or(""),
+            item.package_name.as_str(),
+            item.component_kind.as_str(),
+            item.host_triple.as_str(),
+            item.target_triple.as_str(),
+            item.file_name.as_str(),
+            item.upstream_url.as_str(),
+            item.sha256.as_deref().unwrap_or(""),
+            item.storage_path.as_str(),
+        ];
+        if !haystacks
+            .iter()
+            .any(|value| value.to_ascii_lowercase().contains(&keyword))
+        {
+            return false;
+        }
+    }
+    if let Some(version) = normalized_filter(query.version.as_deref())
+        && !item
+            .manifest_version
+            .to_ascii_lowercase()
+            .contains(&version)
+    {
+        return false;
+    }
+    if let Some(platform) = normalized_filter(query.platform.as_deref())
+        && !(equals_filter(Some(item.host_triple.as_str()), &platform)
+            || equals_filter(Some(item.target_triple.as_str()), &platform))
+    {
+        return false;
+    }
+    if let Some(component) = normalized_filter(query.component.as_deref())
+        && !(contains_filter(Some(item.package_name.as_str()), &component)
+            || equals_filter(Some(item.component_kind.as_str()), &component))
+    {
+        return false;
+    }
+    true
+}
+
+fn local_manifest_entry(
+    manifest: &crate::cache_discovery::ScannedManifest,
+) -> Option<RustupCacheEntryView> {
+    let storage_path = manifest.storage_path.as_str();
+    let relative = dist_relative_path(storage_path)?;
+    let encoded: String = url::form_urlencoded::byte_serialize(relative.as_bytes()).collect();
+    let cache_key = storage_path
+        .strip_prefix(DIST_CACHE_ROOT)
+        .unwrap_or(storage_path)
+        .trim_start_matches('/')
+        .to_owned();
+    let pull_url = dist_pull_url_for_cache_key(&cache_key)?;
+    let namespace = ProxyCacheNamespace::RustupManifest.code();
+    let timestamp = millis_to_datetime(manifest.modified_millis);
+    Some(RustupCacheEntryView {
+        id: 0,
+        source: CACHE_SOURCE_LOCAL_MANIFEST,
+        source_label: source_label(CACHE_SOURCE_LOCAL_MANIFEST)
+            .unwrap_or("local_manifest")
+            .to_owned(),
+        namespace,
+        namespace_label: ProxyCacheNamespace::RustupManifest.label().to_owned(),
+        cache_key,
+        storage_path: storage_path.to_owned(),
+        size_bytes: manifest.size_bytes,
+        sha256: String::new(),
+        content_type: Some("text/plain; charset=utf-8".to_owned()),
+        state: ProxyCacheEntryState::Ready.code(),
+        state_label: Some("ready".to_owned()),
+        source_proxy_repository_id: None,
+        source_proxy_code: None,
+        source_upstream_root: None,
+        last_access_at: timestamp,
+        expires_at: timestamp,
+        fetched_at: timestamp,
+        package_name: None,
+        package_version: Some(manifest.version.clone()).filter(|value| !value.is_empty()),
+        component_kind: Some("manifest".to_owned()),
+        host_triple: None,
+        target_triple: None,
+        file_name: Some(manifest.file_name.clone()),
+        file_type: crate::cache_discovery::FILE_TYPE_MANIFEST,
+        file_type_label: file_type_label(crate::cache_discovery::FILE_TYPE_MANIFEST)
+            .map(str::to_owned),
+        download_url: format!("/api/rustup/cache/manifests/download?path={encoded}"),
+        pull_url: Some(pull_url),
+    })
+}
+
+fn enrich_proxy_view(view: &mut RustupCacheEntryView, file: &DiscoveryFile) {
+    let source = &file.file;
+    view.package_name = Some(source.package_name.clone()).filter(|value| !value.trim().is_empty());
+    view.package_version =
+        Some(file.manifest_version.clone()).filter(|value| !value.trim().is_empty());
+    view.component_kind =
+        Some(source.component_kind.clone()).filter(|value| !value.trim().is_empty());
+    view.host_triple = Some(source.host_triple.clone()).filter(|value| !value.trim().is_empty());
+    view.target_triple =
+        Some(source.target_triple.clone()).filter(|value| !value.trim().is_empty());
+    if !source.file_name.trim().is_empty() {
+        view.file_name = Some(source.file_name.clone());
+        view.file_type = file_type_of(&source.file_name);
+        view.file_type_label = file_type_label(view.file_type).map(str::to_owned);
+    }
+    if view.sha256.trim().is_empty()
+        && let Some(sha256) = source
+            .sha256
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+    {
+        view.sha256 = sha256.to_owned();
+    }
+    if view.pull_url.is_none() {
+        view.pull_url = dist_pull_url_for_cache_key(&view.cache_key);
+    }
+}
+
+fn snapshot_package_entry(
+    row: &rustup_package_file::Model,
+    snapshot_versions: &HashMap<i64, String>,
+) -> Option<RustupCacheEntryView> {
+    let storage_path = row
+        .storage_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())?
+        .to_owned();
+    let namespace = ProxyCacheNamespace::RustupDist.code();
+    let cache_key = storage_path
+        .strip_prefix(DIST_CACHE_ROOT)
+        .unwrap_or(&storage_path)
+        .trim_start_matches('/')
+        .to_owned();
+    let pull_url =
+        pull_url_for(&storage_path, namespace).or_else(|| dist_pull_url_for_cache_key(&cache_key));
+    let timestamp = millis_to_datetime(row.updated_at.timestamp_millis());
+    let file_type = file_type_of(&row.file_name);
+    Some(RustupCacheEntryView {
+        id: row.id,
+        source: CACHE_SOURCE_SNAPSHOT_FILE,
+        source_label: source_label(CACHE_SOURCE_SNAPSHOT_FILE)
+            .unwrap_or("snapshot_file")
+            .to_owned(),
+        namespace,
+        namespace_label: ProxyCacheNamespace::RustupDist.label().to_owned(),
+        cache_key,
+        storage_path,
+        size_bytes: row.size_bytes,
+        sha256: row.sha256.clone().unwrap_or_default(),
+        content_type: None,
+        state: ProxyCacheEntryState::Ready.code(),
+        state_label: Some("ready".to_owned()),
+        source_proxy_repository_id: None,
+        source_proxy_code: None,
+        source_upstream_root: None,
+        last_access_at: timestamp,
+        expires_at: timestamp,
+        fetched_at: timestamp,
+        package_name: Some(row.package_name.clone()).filter(|value| !value.trim().is_empty()),
+        package_version: snapshot_versions
+            .get(&row.snapshot_id)
+            .cloned()
+            .filter(|value| !value.trim().is_empty()),
+        component_kind: Some(row.component_kind.clone()).filter(|value| !value.trim().is_empty()),
+        host_triple: row
+            .host_triple
+            .clone()
+            .filter(|value| !value.trim().is_empty()),
+        target_triple: row
+            .target_triple
+            .clone()
+            .filter(|value| !value.trim().is_empty()),
+        file_name: Some(row.file_name.clone()).filter(|value| !value.trim().is_empty()),
+        file_type,
+        file_type_label: file_type_label(file_type).map(str::to_owned),
+        download_url: cache_entry_download_url(CACHE_SOURCE_SNAPSHOT_FILE, row.id),
+        pull_url,
+    })
+}
+
+fn discovery_entry(
+    file: &DiscoveryFile,
+    entry_index: &HashMap<String, (i32, i64)>,
+) -> RustupCacheDiscoveryEntryView {
+    let cache = entry_index
+        .get(&normalize_storage_key(&file.storage_path))
+        .copied()
+        .filter(|(source, _)| {
+            *source == CACHE_SOURCE_PROXY || *source == CACHE_SOURCE_SNAPSHOT_FILE
+        });
+    let pull_url = dist_pull_url_for_cache_key(&file.cache_key).unwrap_or_else(|| {
+        format!(
+            "/api/rustup/dist/{}",
+            file.cache_key.trim_start_matches("dist/")
+        )
+    });
+    let download_url = cache
+        .map(|(source, id)| cache_entry_download_url(source, id))
+        .unwrap_or_else(|| pull_url.clone());
+    let file_type = file_type_of(&file.file.file_name);
+    let size_bytes = if file.file.size_bytes > 0 {
+        file.file.size_bytes
+    } else {
+        file.cached_size_bytes.unwrap_or(0)
+    };
+    RustupCacheDiscoveryEntryView {
+        manifest_storage_path: file.manifest_storage_path.clone(),
+        manifest_version: file.manifest_version.clone(),
+        release_date: file.release_date.clone(),
+        package_name: file.file.package_name.clone(),
+        component_kind: file.file.component_kind.clone(),
+        host_triple: file.file.host_triple.clone(),
+        target_triple: file.file.target_triple.clone(),
+        file_name: file.file.file_name.clone(),
+        upstream_url: file.file.upstream_url.clone(),
+        sha256: file
+            .file
+            .sha256
+            .clone()
+            .filter(|value| !value.trim().is_empty()),
+        size_bytes,
+        available: file.file.available,
+        file_type,
+        file_type_label: file_type_label(file_type).map(str::to_owned),
+        cached: file.cached,
+        cached_size_bytes: file.cached_size_bytes,
+        storage_path: file.storage_path.clone(),
+        cache_source: cache.map(|(source, _)| source),
+        cache_entry_id: cache.map(|(_, id)| id),
+        download_url,
+        pull_url,
     }
 }
 

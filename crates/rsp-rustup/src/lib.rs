@@ -1,6 +1,7 @@
 //! rustup 域：dist / update 镜像、快照与同步任务。
 
 pub mod bundle;
+pub mod cache_discovery;
 pub mod cache_service;
 pub mod catalog_service;
 pub mod channel;
@@ -23,10 +24,17 @@ pub mod sync_task;
 pub mod update_root;
 pub mod version;
 
+pub use cache_discovery::{
+    FILE_TYPE_ARCHIVE, FILE_TYPE_CHECKSUM, FILE_TYPE_EXECUTABLE, FILE_TYPE_MANIFEST,
+    FILE_TYPE_OTHER, LocalManifestScan, file_type_label, file_type_of, scan_local_manifests,
+};
 pub use cache_service::{
-    CACHE_DEFAULT_PAGE_SIZE, CACHE_MAX_PAGE_SIZE, CACHE_TRIM_MAX_ENTRIES, RustupCacheEntryView,
-    RustupCachePageView, RustupCacheQuery, RustupCacheService, RustupCacheSummaryView,
-    TrimRustupCacheRequest, TrimRustupCacheView,
+    CACHE_DEFAULT_PAGE_SIZE, CACHE_MAX_PAGE_SIZE, CACHE_SOURCE_LOCAL_MANIFEST, CACHE_SOURCE_PROXY,
+    CACHE_SOURCE_SNAPSHOT_FILE, CACHE_TRIM_MAX_ENTRIES, RustupCacheDiscoveryEntryView,
+    RustupCacheDiscoveryPageView, RustupCacheDiscoveryQuery, RustupCacheDiscoverySummaryView,
+    RustupCacheDownload, RustupCacheEntryView, RustupCachePageView, RustupCacheQuery,
+    RustupCacheService, RustupCacheSummaryView, TrimRustupCacheRequest, TrimRustupCacheView,
+    source_label,
 };
 pub use catalog_service::{
     PLATFORMS_SOURCE_BUILTIN, PLATFORMS_SOURCE_MATRIX, RustupCatalogService, RustupCatalogView,

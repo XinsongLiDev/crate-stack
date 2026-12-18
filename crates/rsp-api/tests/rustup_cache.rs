@@ -12,7 +12,8 @@ use axum::routing::get;
 use axum_test::TestServer;
 use rsp_api::AppState;
 use rsp_infra::entity::{
-    proxy_cache_entry, proxy_repository, repository, repository_proxy_binding,
+    proxy_cache_entry, proxy_repository, repository, repository_proxy_binding, rustup_package_file,
+    rustup_snapshot,
 };
 use sea_orm::{ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, Set};
 use serde_json::{Value, json};
@@ -71,7 +72,7 @@ where
 
 /// 最小 channel manifest。
 fn manifest_text() -> String {
-    let mut text = String::from("[pkg.rust]\nversion = \"1.79.0\"\ndate = \"2024-06-13\"\n");
+    let mut text = String::from("date = \"2024-06-13\"\n[pkg.rust]\nversion = \"1.79.0\"\n");
     text.push_str("[pkg.rust.target.x86_64-unknown-linux-gnu]\navailable = true\n");
     text.push_str("xz_url = \"https://static.rust-lang.org/dist/2024-06-13/rustc-1.79.0-x86_64-unknown-linux-gnu.tar.xz\"\n");
     text.push_str("xz_hash = \"");
@@ -552,4 +553,231 @@ async fn cache_trim_requires_filter_and_keeps_bootstrap() {
             .exists(),
         "引导目录文件必须保留"
     );
+}
+
+#[tokio::test]
+async fn cache_unifies_snapshot_files_and_supports_discovery_and_downloads() {
+    let Some((state, database, root)) = prepare().await else {
+        return;
+    };
+    let proxy_id = seed_rustup_proxy(&database, "http://127.0.0.1:1").await;
+    let now = chrono::Utc::now().timestamp_millis();
+    let manifest = manifest_text();
+    let manifest_relative = "rustup/dist-cache/dist/channel-rust-stable.toml";
+    let manifest_entry = seed_cache_entry(
+        &database,
+        &root,
+        proxy_id,
+        CacheSeed {
+            namespace: 4,
+            cache_key: "dist/channel-rust-stable.toml",
+            storage_path: manifest_relative,
+            size_bytes: i64::try_from(manifest.len()).unwrap_or(0),
+            fetched_at: now,
+        },
+    )
+    .await;
+    // 覆盖占位内容为真实 manifest，使发现视图能解析出声明的文件。
+    tokio::fs::write(root.join(manifest_relative), manifest.as_bytes())
+        .await
+        .expect("写入 manifest 文件失败");
+
+    let archive_relative =
+        "rustup/dist-cache/dist/2024-06-13/rustc-1.79.0-x86_64-unknown-linux-gnu.tar.xz";
+    let archive_absolute = root.join(archive_relative);
+    tokio::fs::create_dir_all(archive_absolute.parent().expect("归档目录必须存在"))
+        .await
+        .expect("创建归档目录失败");
+    let archive_body = vec![7u8; 1234];
+    tokio::fs::write(&archive_absolute, &archive_body)
+        .await
+        .expect("写入归档文件失败");
+
+    let now_dt = chrono::Utc::now().fixed_offset();
+    let snapshot = rustup_snapshot::ActiveModel {
+        requested_version: Set(Some("1.79.0".to_owned())),
+        version: Set("1.79.0".to_owned()),
+        version_key: Set(Some("1.79.0".to_owned())),
+        channel: Set("stable".to_owned()),
+        release_date: Set(Some("2024-06-13".to_owned())),
+        sync_mode: Set(1),
+        status: Set(3),
+        release_status: Set(Some(3)),
+        promoted_channel: Set(None),
+        total_files: Set(1),
+        downloaded_files: Set(1),
+        failed_files: Set(0),
+        total_bytes: Set(1234),
+        downloaded_bytes: Set(1234),
+        manifest_path: Set(Some("dist/channel-rust-stable.toml".to_owned())),
+        error_message: Set(None),
+        created_at: Set(now_dt),
+        updated_at: Set(now_dt),
+        ..Default::default()
+    }
+    .insert(&database)
+    .await
+    .expect("插入快照失败");
+    let package = rustup_package_file::ActiveModel {
+        snapshot_id: Set(snapshot.id),
+        package_name: Set("rustc".to_owned()),
+        component_kind: Set("package".to_owned()),
+        host_triple: Set(Some("x86_64-unknown-linux-gnu".to_owned())),
+        target_triple: Set(None),
+        file_name: Set("rustc-1.79.0-x86_64-unknown-linux-gnu.tar.xz".to_owned()),
+        upstream_url: Set(
+            "https://static.rust-lang.org/dist/2024-06-13/rustc-1.79.0-x86_64-unknown-linux-gnu.tar.xz"
+                .to_owned(),
+        ),
+        storage_path: Set(Some(archive_relative.to_owned())),
+        sha256: Set(Some("c".repeat(64))),
+        size_bytes: Set(1234),
+        available: Set(true),
+        selected: Set(true),
+        status: Set(3),
+        retry_count: Set(0),
+        error_message: Set(None),
+        created_at: Set(now_dt),
+        updated_at: Set(now_dt),
+        ..Default::default()
+    }
+    .insert(&database)
+    .await
+    .expect("插入快照包文件失败");
+    let package_id = package.id;
+
+    let listed = server(Arc::clone(&state))
+        .get("/api/rustup/cache?page=1&size=10")
+        .await;
+    listed.assert_status_ok();
+    let listed: Value = listed.json();
+    assert_eq!(
+        listed["data"]["page"]["total"].as_i64(),
+        Some(2),
+        "本地 manifest 与代理条目按存储路径去重，快照包文件应纳入统一视图"
+    );
+    assert_eq!(listed["data"]["summary"]["totalEntries"].as_i64(), Some(2));
+    assert_eq!(
+        listed["data"]["summary"]["totalBytes"].as_i64(),
+        Some(i64::try_from(manifest.len()).unwrap_or(0) + 1234)
+    );
+
+    let filtered = server(Arc::clone(&state))
+        .get("/api/rustup/cache?source=2&version=1.79.0&platform=x86_64-unknown-linux-gnu&component=rustc&fileType=3")
+        .await;
+    filtered.assert_status_ok();
+    let filtered: Value = filtered.json();
+    assert_eq!(filtered["data"]["page"]["total"].as_i64(), Some(1));
+    let item = &filtered["data"]["page"]["items"][0];
+    assert_eq!(item["source"].as_i64(), Some(2));
+    assert_eq!(item["sourceLabel"].as_str(), Some("snapshot_file"));
+    assert_eq!(item["packageName"].as_str(), Some("rustc"));
+    assert_eq!(item["packageVersion"].as_str(), Some("1.79.0"));
+    assert_eq!(
+        item["hostTriple"].as_str(),
+        Some("x86_64-unknown-linux-gnu")
+    );
+    assert_eq!(item["fileType"].as_i64(), Some(3));
+    assert_eq!(
+        item["downloadUrl"].as_str(),
+        Some(format!("/api/rustup/cache/entries/2/{package_id}/download").as_str())
+    );
+    assert_eq!(
+        item["pullUrl"].as_str(),
+        Some("/api/rustup/dist/2024-06-13/rustc-1.79.0-x86_64-unknown-linux-gnu.tar.xz")
+    );
+
+    let invalid_source = server(Arc::clone(&state))
+        .get("/api/rustup/cache?source=99")
+        .await;
+    assert_eq!(invalid_source.status_code().as_u16(), 400);
+    assert_eq!(
+        invalid_source.json::<Value>()["code"].as_str(),
+        Some("40008")
+    );
+    let invalid_type = server(Arc::clone(&state))
+        .get("/api/rustup/cache?fileType=9")
+        .await;
+    assert_eq!(invalid_type.status_code().as_u16(), 400);
+
+    let download = server(Arc::clone(&state))
+        .get(&format!(
+            "/api/rustup/cache/entries/2/{package_id}/download"
+        ))
+        .await;
+    download.assert_status_ok();
+    assert_eq!(download.as_bytes().as_ref(), archive_body.as_slice());
+    assert_eq!(
+        download
+            .headers()
+            .get("etag")
+            .and_then(|value| value.to_str().ok()),
+        Some(format!("\"{}\"", "c".repeat(64)).as_str())
+    );
+    let manifest_download = server(Arc::clone(&state))
+        .get(&format!(
+            "/api/rustup/cache/entries/1/{manifest_entry}/download"
+        ))
+        .await;
+    manifest_download.assert_status_ok();
+    assert_eq!(manifest_download.as_bytes().as_ref(), manifest.as_bytes());
+    let manifest_by_path = server(Arc::clone(&state))
+        .get("/api/rustup/cache/manifests/download?path=channel-rust-stable.toml")
+        .await;
+    manifest_by_path.assert_status_ok();
+    assert_eq!(manifest_by_path.as_bytes().as_ref(), manifest.as_bytes());
+    assert!(
+        manifest_by_path
+            .headers()
+            .get("etag")
+            .and_then(|value| value.to_str().ok())
+            .map(|value| value.starts_with('"') && value.ends_with('"'))
+            .unwrap_or(false),
+        "本地 manifest 下载必须计算带引号的 ETag"
+    );
+    let escaped = server(Arc::clone(&state))
+        .get("/api/rustup/cache/manifests/download?path=..%2Fchannel-rust-stable.toml")
+        .await;
+    assert_eq!(escaped.status_code().as_u16(), 404);
+    assert_eq!(escaped.json::<Value>()["code"].as_str(), Some("40402"));
+
+    let discovery = server(Arc::clone(&state))
+        .get("/api/rustup/cache/discovery?version=1.79.0&platform=x86_64-unknown-linux-gnu&component=rust&fileType=3&cached=true")
+        .await;
+    discovery.assert_status_ok();
+    let discovery: Value = discovery.json();
+    assert_eq!(discovery["data"]["page"]["total"].as_i64(), Some(1));
+    assert_eq!(
+        discovery["data"]["summary"]["totalEntries"].as_i64(),
+        Some(1)
+    );
+    assert_eq!(
+        discovery["data"]["summary"]["cachedEntries"].as_i64(),
+        Some(1)
+    );
+    assert_eq!(
+        discovery["data"]["summary"]["cachedBytes"].as_i64(),
+        Some(1234)
+    );
+    let found = &discovery["data"]["page"]["items"][0];
+    assert_eq!(found["manifestVersion"].as_str(), Some("1.79.0"));
+    assert_eq!(found["releaseDate"].as_str(), Some("2024-06-13"));
+    assert_eq!(found["packageName"].as_str(), Some("rust"));
+    assert_eq!(found["cached"].as_bool(), Some(true));
+    assert_eq!(found["cacheSource"].as_i64(), Some(2));
+    assert_eq!(found["cacheEntryId"].as_i64(), Some(package_id));
+    assert_eq!(
+        found["downloadUrl"].as_str(),
+        Some(format!("/api/rustup/cache/entries/2/{package_id}/download").as_str())
+    );
+    assert_eq!(
+        found["pullUrl"].as_str(),
+        Some("/api/rustup/dist/2024-06-13/rustc-1.79.0-x86_64-unknown-linux-gnu.tar.xz")
+    );
+    let uncached = server(Arc::clone(&state))
+        .get("/api/rustup/cache/discovery?cached=false")
+        .await;
+    uncached.assert_status_ok();
+    let uncached: Value = uncached.json();
+    assert_eq!(uncached["data"]["page"]["total"].as_i64(), Some(0));
 }
