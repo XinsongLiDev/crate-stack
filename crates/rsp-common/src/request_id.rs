@@ -20,17 +20,9 @@ impl RequestId {
         Self(trimmed.to_owned())
     }
 
-    /// 生成一个新的链路 ID。
-    ///
-    /// 该值只用于链路追踪，不参与安全判定，因此不要求密码学随机源。
+    /// 生成一个新的链路 ID（UUID v4）。
     pub fn generate() -> Self {
-        use std::time::{SystemTime, UNIX_EPOCH};
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or_default();
-        let pid = std::process::id();
-        Self(format!("{nanos:032x}{pid:08x}"))
+        Self(uuid::Uuid::new_v4().to_string())
     }
 
     /// 取只读字符串。
@@ -58,6 +50,8 @@ mod tests {
     fn blank_value_falls_back_to_generated_id() {
         let id = RequestId::new("   ");
         assert!(!id.as_str().trim().is_empty());
+        uuid::Uuid::parse_str(id.as_str()).expect("链路 ID 应为 UUID");
+        assert_eq!(id.as_str().len(), 36);
     }
 
     #[test]

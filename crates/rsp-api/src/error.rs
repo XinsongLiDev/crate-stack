@@ -14,8 +14,9 @@ use rsp_common::{ApiResult, AppError, ErrorCode};
 use crate::middleware::current_request_id;
 
 /// handler 返回值中使用的错误类型。
-#[derive(Debug)]
-pub struct ApiError(pub AppError);
+#[derive(Debug, thiserror::Error)]
+#[error(transparent)]
+pub struct ApiError(#[from] pub AppError);
 
 impl ApiError {
     /// 使用错误码构造，消息取默认值。
@@ -34,27 +35,9 @@ impl ApiError {
     }
 }
 
-impl From<AppError> for ApiError {
-    fn from(error: AppError) -> Self {
-        Self(error)
-    }
-}
-
 impl From<ErrorCode> for ApiError {
     fn from(code: ErrorCode) -> Self {
         Self(AppError::new(code))
-    }
-}
-
-impl std::fmt::Display for ApiError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        self.0.fmt(f)
-    }
-}
-
-impl std::error::Error for ApiError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        std::error::Error::source(&self.0)
     }
 }
 

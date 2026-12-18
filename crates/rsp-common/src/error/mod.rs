@@ -11,12 +11,14 @@ use crate::api::ApiResult;
 use crate::request_id::RequestId;
 
 /// 应用错误。
-#[derive(Debug)]
+#[derive(Debug, thiserror::Error)]
+#[error("{}: {}", self.code.as_code(), self.message())]
 pub struct AppError {
     code: ErrorCode,
     /// 对外可见的提示语，为空时回退到错误码默认消息。
     message: Option<String>,
     /// 内部诊断信息，仅写日志，不返回客户端。
+    #[source]
     source: Option<Box<dyn std::error::Error + Send + Sync>>,
 }
 
@@ -69,20 +71,6 @@ impl AppError {
             self.message(),
             request_id.as_str(),
         )
-    }
-}
-
-impl std::fmt::Display for AppError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}: {}", self.code.as_code(), self.message())
-    }
-}
-
-impl std::error::Error for AppError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        self.source
-            .as_deref()
-            .map(|err| err as &(dyn std::error::Error + 'static))
     }
 }
 

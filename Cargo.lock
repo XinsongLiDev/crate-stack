@@ -2528,6 +2528,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "tar",
+ "thiserror",
  "tokio",
  "tokio-util",
  "tower",
@@ -2571,7 +2572,9 @@ dependencies = [
  "chrono",
  "serde",
  "serde_json",
+ "thiserror",
  "utoipa",
+ "uuid",
 ]
 
 [[package]]
