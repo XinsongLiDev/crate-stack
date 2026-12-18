@@ -1,8 +1,7 @@
 //! 发布时的 SPDX 许可证策略过滤。
 //!
-//! 只解析发布包内 `Cargo.toml` 的 `package.license` 表达式，按配置的允许清单判定，
-//! 不引入 SPDX 许可证清单依赖：表达式里的许可证标识符按字面比较（ASCII 不区分大小写），
-//! 未知标识符由 `license_unknown_policy` 决定放行还是拒绝。
+//! 使用 `spdx` 库解析发布包内 `Cargo.toml` 的 `package.license` 表达式并校验
+//! 标识符，未知或非法表达式由 `license_unknown_policy` 决定放行还是拒绝。
 //!
 //! 判定语义与 SPDX 表达式一致：`OR` 只需一支被允许，`AND` 必须每支都被允许，
 //! `WITH` 为许可证加上例外；允许清单里不带例外的条目对任意例外都放行（例外只增加权限）。
@@ -10,6 +9,7 @@
 use std::collections::BTreeSet;
 
 use rsp_config::{CargoGovernanceConfig, LicenseUnknownPolicy};
+use spdx::{Expression, LicenseItem, LicenseReq, Licensee, ParseMode};
 
 use crate::index::CargoIndexPath;
 
@@ -37,44 +37,50 @@ impl LicenseVerdict {
     }
 }
 
-/// 允许清单中的一条：许可证标识符与可选例外。
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// 允许清单中的一条：SPDX 许可证与可选例外。
+#[derive(Debug, Clone)]
 struct AllowedLicense {
-    id: String,
-    exception: Option<String>,
+    req: LicenseReq,
 }
 
 impl AllowedLicense {
     fn parse(raw: &str) -> Option<Self> {
-        let expr = Expression::parse(raw.trim())?;
-        match expr {
-            Expression::License {
-                id,
-                or_later,
-                exception,
-            } => {
+        let expression = Expression::parse_mode(raw.trim(), ParseMode::LAX).ok()?;
+        let mut requirements = expression.requirements();
+        let req = requirements.next()?.req.clone();
+        if requirements.next().is_some() {
+            tracing::warn!(license = %raw, "允许清单只支持单个许可证，复合表达式已忽略");
+            return None;
+        }
+        let req = match req.license {
+            LicenseItem::Spdx { id, or_later } => {
                 if or_later {
                     tracing::warn!(license = %raw, "允许清单不支持 or-later 后缀，已按基础标识符处理");
                 }
-                Some(Self { id, exception })
+                LicenseReq {
+                    license: LicenseItem::Spdx {
+                        id,
+                        or_later: false,
+                    },
+                    addition: req.addition,
+                }
             }
-            Expression::And(_, _) | Expression::Or(_, _) => {
-                tracing::warn!(license = %raw, "允许清单只支持单个许可证，复合表达式已忽略");
-                None
-            }
-        }
+            LicenseItem::Other(_) => req,
+        };
+        Some(Self { req })
     }
 
-    fn satisfies(&self, id: &str, exception: Option<&str>) -> bool {
-        if !eq_ignore_ascii_case(&self.id, id) {
-            return false;
-        }
-        match (&self.exception, exception) {
-            // 允许清单不带例外时，需求侧任意例外都视为放行。
-            (None, _) => true,
-            (Some(allowed), Some(required)) => eq_ignore_ascii_case(allowed, required),
-            (Some(_), None) => false,
-        }
+    fn satisfies(&self, req: &LicenseReq) -> bool {
+        // 允许清单不带例外时，需求侧任意例外都视为放行。
+        let candidate = LicenseReq {
+            license: req.license.clone(),
+            addition: if self.req.addition.is_none() {
+                None
+            } else {
+                req.addition.clone()
+            },
+        };
+        Licensee::new(self.req.license.clone(), self.req.addition.clone()).satisfies(&candidate)
     }
 }
 
@@ -130,10 +136,10 @@ impl LicenseFilter {
         let Some(license) = license.map(str::trim).filter(|value| !value.is_empty()) else {
             return self.unknown("crate 未声明 license".to_owned());
         };
-        let Some(expression) = Expression::parse(license) else {
+        let Ok(expression) = Expression::parse_mode(license, ParseMode::LAX) else {
             return self.unknown(format!("license \"{license}\" 不是合法的 SPDX 表达式"));
         };
-        if expression.evaluate(&self.allowed) {
+        if expression.evaluate(|req| self.allowed.iter().any(|entry| entry.satisfies(req))) {
             LicenseVerdict::Allow
         } else {
             LicenseVerdict::Deny(format!("license \"{license}\" 不在允许清单内"))
@@ -146,177 +152,6 @@ impl LicenseFilter {
             LicenseUnknownPolicy::Deny => LicenseVerdict::Deny(reason),
         }
     }
-}
-
-/// 解析后的 SPDX 表达式。
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum Expression {
-    License {
-        id: String,
-        or_later: bool,
-        exception: Option<String>,
-    },
-    And(Box<Self>, Box<Self>),
-    Or(Box<Self>, Box<Self>),
-}
-
-impl Expression {
-    /// 解析表达式；失败返回 `None`。
-    fn parse(input: &str) -> Option<Self> {
-        let tokens = tokenize(input)?;
-        if tokens.is_empty() {
-            return None;
-        }
-        let mut parser = Parser {
-            tokens,
-            position: 0,
-        };
-        let expression = parser.parse_or()?;
-        if parser.position != parser.tokens.len() {
-            return None;
-        }
-        Some(expression)
-    }
-
-    fn evaluate(&self, allowed: &[AllowedLicense]) -> bool {
-        match self {
-            Self::License {
-                id,
-                or_later: _,
-                exception,
-            } => allowed
-                .iter()
-                .any(|entry| entry.satisfies(id, exception.as_deref())),
-            Self::And(left, right) => left.evaluate(allowed) && right.evaluate(allowed),
-            Self::Or(left, right) => left.evaluate(allowed) || right.evaluate(allowed),
-        }
-    }
-}
-
-/// 词法单元。
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum Token {
-    Open,
-    Close,
-    And,
-    Or,
-    With,
-    Word(String),
-}
-
-fn tokenize(input: &str) -> Option<Vec<Token>> {
-    let mut tokens = Vec::new();
-    let mut current = String::new();
-    let flush = |current: &mut String, tokens: &mut Vec<Token>| {
-        if current.is_empty() {
-            return;
-        }
-        let token = match current.to_ascii_lowercase().as_str() {
-            "and" => Token::And,
-            "or" => Token::Or,
-            "with" => Token::With,
-            _ => Token::Word(current.clone()),
-        };
-        tokens.push(token);
-        current.clear();
-    };
-    for ch in input.chars() {
-        match ch {
-            '(' => {
-                flush(&mut current, &mut tokens);
-                tokens.push(Token::Open);
-            }
-            ')' => {
-                flush(&mut current, &mut tokens);
-                tokens.push(Token::Close);
-            }
-            c if c.is_whitespace() => flush(&mut current, &mut tokens),
-            c if c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '+' | ':') => {
-                current.push(c);
-            }
-            _ => return None,
-        }
-    }
-    flush(&mut current, &mut tokens);
-    Some(tokens)
-}
-
-struct Parser {
-    tokens: Vec<Token>,
-    position: usize,
-}
-
-impl Parser {
-    fn parse_or(&mut self) -> Option<Expression> {
-        let mut expression = self.parse_and()?;
-        while self.peek() == Some(&Token::Or) {
-            self.position += 1;
-            let right = self.parse_and()?;
-            expression = Expression::Or(Box::new(expression), Box::new(right));
-        }
-        Some(expression)
-    }
-
-    fn parse_and(&mut self) -> Option<Expression> {
-        let mut expression = self.parse_factor()?;
-        while self.peek() == Some(&Token::And) {
-            self.position += 1;
-            let right = self.parse_factor()?;
-            expression = Expression::And(Box::new(expression), Box::new(right));
-        }
-        Some(expression)
-    }
-
-    fn parse_factor(&mut self) -> Option<Expression> {
-        match self.next()? {
-            Token::Open => {
-                let expression = self.parse_or()?;
-                match self.next()? {
-                    Token::Close => Some(expression),
-                    _ => None,
-                }
-            }
-            Token::Word(word) => {
-                let (id, or_later) = split_or_later(&word);
-                let exception = if self.peek() == Some(&Token::With) {
-                    self.position += 1;
-                    match self.next()? {
-                        Token::Word(exception) => Some(exception),
-                        _ => return None,
-                    }
-                } else {
-                    None
-                };
-                Some(Expression::License {
-                    id,
-                    or_later,
-                    exception,
-                })
-            }
-            _ => None,
-        }
-    }
-
-    fn peek(&self) -> Option<&Token> {
-        self.tokens.get(self.position)
-    }
-
-    fn next(&mut self) -> Option<Token> {
-        let token = self.tokens.get(self.position).cloned()?;
-        self.position += 1;
-        Some(token)
-    }
-}
-
-fn split_or_later(word: &str) -> (String, bool) {
-    match word.strip_suffix('+') {
-        Some(base) if !base.is_empty() => (base.to_owned(), true),
-        _ => (word.to_owned(), false),
-    }
-}
-
-fn eq_ignore_ascii_case(left: &str, right: &str) -> bool {
-    left.trim().eq_ignore_ascii_case(right.trim())
 }
 
 #[cfg(test)]
@@ -477,11 +312,35 @@ mod tests {
     }
 
     #[test]
-    fn or_later_suffix_is_treated_as_base_license() {
+    fn or_later_suffix_matches_declared_license() {
         assert!(check(
+            &["GPL-3.0-or-later"],
+            LicenseUnknownPolicy::Deny,
+            Some("GPL-3.0+")
+        ));
+        assert!(!check(
             &["GPL-3.0"],
             LicenseUnknownPolicy::Deny,
             Some("GPL-3.0+")
+        ));
+        assert!(check(
+            &["GPL-3.0"],
+            LicenseUnknownPolicy::Deny,
+            Some("GPL-3.0")
+        ));
+    }
+
+    #[test]
+    fn unknown_identifier_follows_unknown_policy() {
+        assert!(!check(
+            &["MIT"],
+            LicenseUnknownPolicy::Deny,
+            Some("Not-a-real-license")
+        ));
+        assert!(check(
+            &["MIT"],
+            LicenseUnknownPolicy::Allow,
+            Some("Not-a-real-license")
         ));
     }
 }
