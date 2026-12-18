@@ -21,6 +21,7 @@ use rsp_platform::proxy::{
     DEFAULT_RUSTUP_PROXY_CODE, EffectiveProxyEndpoint, ProxyEndpointKind, ProxyFetcher,
     ProxyHealthRegistry,
 };
+use scraper::{Html, Selector};
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, Condition, DatabaseConnection, DbErr, EntityTrait,
     PaginatorTrait, QueryFilter, QueryOrder, Set,
@@ -47,11 +48,9 @@ pub const RELEASE_DEFAULT_PAGE_SIZE: u64 = 100;
 const BUNDLED_CATALOG_RESOURCE: &str =
     include_str!("../resources/rustup/bundled-release-versions.json");
 
-/// 官方公告页链接：`<a href="...">Rust 1.x.y</a>`。
-static ANCHOR_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"(?is)<a\s[^>]*href\s*=\s*["']([^"']*)["'][^>]*>(.*?)</a>"#)
-        .expect("内置链接正则必然可编译")
-});
+/// 官方公告页链接选择器：`<a href="...">Rust 1.x.y</a>`。
+static RELEASE_ANCHOR_SELECTOR: LazyLock<Selector> =
+    LazyLock::new(|| Selector::parse("a[href]").expect("内置链接选择器必然可编译"));
 /// 公告链接中的日期段 `/yyyy/MM/dd/`。
 static URL_DATE_PATTERN: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"/(\d{4})/(\d{2})/(\d{2})/").expect("内置日期正则必然可编译"));
@@ -59,9 +58,6 @@ static URL_DATE_PATTERN: LazyLock<Regex> =
 static VERSION_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)Rust\s+([0-9]+\.[0-9]+(?:\.[0-9]+)?)").expect("内置版本正则必然可编译")
 });
-/// 剩余标签，用于从链接文本中剥离内嵌标记。
-static TAG_PATTERN: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?is)<[^>]*>").expect("内置标签正则必然可编译"));
 
 /// 版本目录条目。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -411,20 +407,16 @@ impl RustupReleaseService {
 /// 解析官方发布公告页 HTML，按版本去重并按发布日期倒序。
 pub fn parse_release_catalog(html: &str, base_url: &str) -> Vec<RustupReleaseCatalogEntry> {
     let base = url::Url::parse(base_url).ok();
+    let document = Html::parse_document(html);
     let mut entries: Vec<RustupReleaseCatalogEntry> = Vec::new();
-    for captures in ANCHOR_PATTERN.captures_iter(html) {
-        let Some(href) = captures.get(1).map(|value| value.as_str().trim()) else {
+    for element in document.select(&RELEASE_ANCHOR_SELECTOR) {
+        let Some(href) = element.value().attr("href").map(str::trim) else {
             continue;
         };
         if href.is_empty() {
             continue;
         }
-        let text = captures
-            .get(2)
-            .map(|value| value.as_str())
-            .unwrap_or_default();
-        let text = TAG_PATTERN.replace_all(text, " ");
-        let text = decode_entities(&text);
+        let text = element.text().collect::<Vec<_>>().join(" ");
         let Some(version) = VERSION_PATTERN
             .captures(&text)
             .and_then(|captures| captures.get(1))
@@ -527,16 +519,6 @@ fn normalize_version(version: &str) -> String {
     }
 }
 
-/// 轻量 HTML 实体解码，覆盖官方页面常见实体。
-fn decode_entities(text: &str) -> String {
-    text.replace("&nbsp;", " ")
-        .replace("&amp;", "&")
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&quot;", "\"")
-        .replace("&#39;", "'")
-}
-
 fn trim_to_none(value: Option<String>) -> Option<String> {
     value
         .map(|value| value.trim().to_owned())
@@ -554,13 +536,10 @@ fn split_official_url(official_url: &str) -> Result<(String, String), AppError> 
         AppError::with_message(ErrorCode::CargoExportFileNameInvalid, "上游地址不合法")
             .with_source(error)
     })?;
-    let host = url.host_str().ok_or_else(|| {
+    url.host_str().ok_or_else(|| {
         AppError::with_message(ErrorCode::CargoExportFileNameInvalid, "上游地址不合法")
     })?;
-    let mut origin = format!("{}://{host}", url.scheme());
-    if let Some(port) = url.port() {
-        origin.push_str(&format!(":{port}"));
-    }
+    let origin = url.origin().ascii_serialization();
     let path = url.path().trim_start_matches('/').to_owned();
     Ok((origin, path))
 }
@@ -622,6 +601,14 @@ mod tests {
         );
         assert_eq!(entries[1].version, "1.81.0");
         assert_eq!(entries[2].version, "1.80.0");
+    }
+
+    #[test]
+    fn parses_nested_markup_and_entities_in_anchor_text() {
+        let html = r#"<a href="/2024/10/17/Rust-1.82.0/"><span>Announcing&nbsp;Rust</span> 1.82.0 &#38; notes</a>"#;
+        let entries = parse_release_catalog(html, "https://blog.rust-lang.org/releases/");
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].version, "1.82.0");
     }
 
     #[test]
