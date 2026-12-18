@@ -42,22 +42,16 @@ fn redact(config: &mut Config) {
 
 /// 把 `scheme://user:password@host` 中的口令替换为占位符；无口令时原样返回。
 fn mask_url_password(url: &str) -> String {
-    let Some(scheme_end) = url.find("://") else {
+    let Ok(mut parsed) = url::Url::parse(url) else {
         return url.to_owned();
     };
-    let authority_start = scheme_end + 3;
-    let Some(at) = url[authority_start..].find('@') else {
+    if parsed.password().is_none() {
         return url.to_owned();
-    };
-    let credentials = &url[authority_start..authority_start + at];
-    let Some(colon) = credentials.find(':') else {
+    }
+    if parsed.set_password(Some(REDACTED)).is_err() {
         return url.to_owned();
-    };
-    let mut masked = String::with_capacity(url.len());
-    masked.push_str(&url[..authority_start + colon + 1]);
-    masked.push_str(REDACTED);
-    masked.push_str(&url[authority_start + at..]);
-    masked
+    }
+    parsed.into()
 }
 
 #[cfg(test)]
@@ -78,6 +72,15 @@ mod tests {
         assert!(!text.contains("session-signing-secret"));
         assert!(text.contains("postgres://rust_rsp:***@db.internal:5432/rust_rsp"));
         assert!(text.contains("***"));
+    }
+
+    #[test]
+    fn masks_percent_encoded_and_nested_at_passwords() {
+        let encoded = mask_url_password("postgres://u:p%40ss@db.internal:5432/rust_rsp");
+        assert_eq!(encoded, "postgres://u:***@db.internal:5432/rust_rsp");
+        let nested = mask_url_password("postgres://u:p@ss@db.internal/rust_rsp");
+        assert!(!nested.contains("ss@db.internal"), "{nested}");
+        assert!(nested.contains(":***@db.internal"), "{nested}");
     }
 
     #[test]
