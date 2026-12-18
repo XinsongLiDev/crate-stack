@@ -239,13 +239,8 @@ pub fn normalize_base_url(raw: &str) -> Result<String, AppError> {
     }
     let stripped = strip_endpoint_suffixes(parsed.path());
     let path = strip_trailing_slashes(&stripped);
-    let path = if path == "/" { String::new() } else { path };
-    Ok(format!(
-        "{}://{}{}",
-        parsed.scheme(),
-        authority_of(&parsed),
-        path
-    ))
+    let path = if path == "/" { "" } else { &path };
+    Ok(format!("{}{}", origin_of(&parsed), path))
 }
 
 /// 归一化 Cargo crate 下载根地址。
@@ -304,21 +299,9 @@ fn template_start_index(raw: &str) -> Option<usize> {
     }
 }
 
-/// 取源站根：协议 + 主机（含端口）。
+/// 取源站根：协议 + 主机（含端口，由 url 库处理 IPv6 与默认端口）。
 pub fn origin_of(parsed: &Url) -> String {
-    format!("{}://{}", parsed.scheme(), authority_of(parsed))
-}
-
-/// 取 authority，IPv6 自动加方括号。
-fn authority_of(parsed: &Url) -> String {
-    let host = match parsed.host() {
-        Some(host) => host.to_string(),
-        None => String::new(),
-    };
-    match parsed.port() {
-        Some(port) => format!("{host}:{port}"),
-        None => host,
-    }
+    parsed.origin().ascii_serialization()
 }
 
 /// 去掉大小写不敏感的 sparse+ 前缀。
@@ -385,6 +368,18 @@ mod tests {
                 .ok()
                 .as_deref(),
             Some("https://mirrors.tuna.tsinghua.edu.cn")
+        );
+    }
+
+    #[test]
+    fn origin_serializes_ipv6_and_port_via_url_crate() {
+        let parsed = Url::parse("https://[::1]:8443/mirror/").unwrap_or_else(|err| panic!("{err}"));
+        assert_eq!(origin_of(&parsed), "https://[::1]:8443");
+        assert_eq!(
+            normalize_base_url("http://mirror.local:8080/index/")
+                .ok()
+                .as_deref(),
+            Some("http://mirror.local:8080")
         );
     }
 
