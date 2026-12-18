@@ -9,6 +9,7 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
+use moka::sync::Cache;
 use rsp_config::ProxyHealthConfig;
 
 use super::concurrency::endpoint_key;
@@ -21,7 +22,7 @@ const FAILURE_PENALTY_MS: f64 = 10_000.0;
 const SCORE_HYSTERESIS_MS: f64 = 500.0;
 /// HalfOpen 探测失败后的最大冷却倍数（相对 `cooldown_ms`）。
 const MAX_COOLDOWN_MULTIPLIER: u32 = 8;
-/// 404 负缓存条目上限，超出后先清理过期项再移除最早过期项。
+/// 404 负缓存条目上限，由 moka 按容量淘汰最久未使用的条目。
 const MAX_NOT_FOUND_ENTRIES: usize = 2048;
 /// 负缓存键的分隔符，避免端点 key 与上游路径拼接时产生歧义。
 const NOT_FOUND_KEY_SEPARATOR: char = '\u{1f}';
@@ -90,7 +91,7 @@ impl EndpointHealth {
 pub struct ProxyHealthRegistry {
     config: ProxyHealthConfig,
     entries: Mutex<HashMap<String, EndpointHealth>>,
-    not_found: Mutex<HashMap<String, Instant>>,
+    not_found: Cache<String, ()>,
 }
 
 /// 一次 `admit` 的凭证：请求结束（包括提前返回、取消或 panic 展开）时自动释放探测位。
@@ -115,7 +116,10 @@ impl ProxyHealthRegistry {
         Self {
             config: config.clone(),
             entries: Mutex::new(HashMap::new()),
-            not_found: Mutex::new(HashMap::new()),
+            not_found: Cache::builder()
+                .max_capacity(MAX_NOT_FOUND_ENTRIES as u64)
+                .time_to_live(Duration::from_millis(config.not_found_ttl_ms.max(1)))
+                .build(),
         }
     }
 
@@ -135,19 +139,7 @@ impl ProxyHealthRegistry {
             return false;
         }
         let cache_key = not_found_key(key, upstream_path);
-        let now = Instant::now();
-        let mut entries = self
-            .not_found
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        match entries.get(&cache_key) {
-            Some(expires) if now < *expires => true,
-            Some(_) => {
-                entries.remove(&cache_key);
-                false
-            }
-            None => false,
-        }
+        self.not_found.contains_key(&cache_key)
     }
 
     /// 记录一次 404 负缓存；TTL 为 0 或过期时间溢出时不写入。
@@ -155,35 +147,14 @@ impl ProxyHealthRegistry {
         if self.config.not_found_ttl_ms == 0 {
             return;
         }
-        let now = Instant::now();
-        let Some(expires) = now.checked_add(Duration::from_millis(self.config.not_found_ttl_ms))
-        else {
-            return;
-        };
         let cache_key = not_found_key(key, upstream_path);
-        let mut entries = self
-            .not_found
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        entries.retain(|_, expiry| now < *expiry);
-        if entries.len() >= MAX_NOT_FOUND_ENTRIES
-            && let Some(oldest) = entries
-                .iter()
-                .min_by_key(|(_, expiry)| **expiry)
-                .map(|(entry_key, _)| entry_key.clone())
-        {
-            entries.remove(&oldest);
-        }
-        entries.insert(cache_key, expires);
+        self.not_found.insert(cache_key, ());
     }
 
     /// 上游成功返回后清除该端点该路径的 404 负缓存。
     pub fn clear_not_found(&self, key: &str, upstream_path: &str) {
         let cache_key = not_found_key(key, upstream_path);
-        self.not_found
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .remove(&cache_key);
+        self.not_found.invalidate(&cache_key);
     }
 
     /// 手动重试失败文件时，清除这些路径在所有端点上的 404 负缓存。
@@ -198,11 +169,15 @@ impl ProxyHealthRegistry {
             .iter()
             .map(|path| format!("{NOT_FOUND_KEY_SEPARATOR}{path}"))
             .collect();
-        let mut entries = self
+        let stale: Vec<String> = self
             .not_found
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        entries.retain(|key, _| !suffixes.iter().any(|suffix| key.ends_with(suffix)));
+            .iter()
+            .map(|(key, _)| key.to_string())
+            .filter(|key| suffixes.iter().any(|suffix| key.ends_with(suffix)))
+            .collect();
+        for key in stale {
+            self.not_found.invalidate(&key);
+        }
     }
 
     /// 按健康状态重排候选端点；禁用时保持原顺序。
