@@ -32,37 +32,46 @@
             </div>
           </div>
 
-          <el-form class="query-form" label-width="auto" @submit.prevent>
+          <el-form class="query-form filter-grid" label-width="auto" @submit.prevent>
             <el-form-item :label="t('common.keyword')">
-              <el-input v-model="query.keyword" clearable :placeholder="t('rustup.cache.keywordPlaceholder')" class="w-[280px]" @keyup.enter="search" />
+              <el-input v-model="query.keyword" clearable :placeholder="t('rustup.cache.keywordPlaceholder')" class="w-full" @keyup.enter="search" />
+            </el-form-item>
+            <el-form-item :label="t('rustup.cache.version')">
+              <el-select v-model="query.version" clearable filterable :loading="optionLoading" :placeholder="t('rustup.cache.versionPlaceholder')" class="w-full">
+                <el-option v-for="item in versionOptions" :key="item.version" :label="item.version" :value="item.version">
+                  <span>{{ item.version }}</span>
+                  <span v-if="item.hint" class="ml-2 text-xs text-app-muted">{{ item.hint }}</span>
+                </el-option>
+              </el-select>
+            </el-form-item>
+            <el-form-item :label="t('rustup.cache.platform')">
+              <el-select v-model="query.platform" clearable filterable :loading="optionLoading" :placeholder="t('rustup.cache.platformPlaceholder')" class="w-full">
+                <el-option v-for="item in platformOptions" :key="item" :label="item" :value="item" />
+              </el-select>
+            </el-form-item>
+            <el-form-item :label="t('rustup.cache.component')">
+              <el-select v-model="query.component" clearable filterable :loading="optionLoading" :placeholder="t('rustup.cache.componentPlaceholder')" class="w-full">
+                <el-option v-for="item in componentOptions" :key="item" :label="item" :value="item" />
+              </el-select>
+            </el-form-item>
+            <el-form-item :label="t('rustup.cache.fileType')">
+              <el-select v-model="query.fileType" clearable :placeholder="t('rustup.cache.allFileTypes')" class="w-full">
+                <el-option v-for="item in RustupCacheFileTypeOptions" :key="item.code" :label="textOf(item)" :value="item.code" />
+              </el-select>
             </el-form-item>
             <el-form-item :label="t('rustup.cache.source')">
-              <el-select v-model="query.source" clearable :placeholder="t('rustup.cache.allSources')" class="w-[180px]">
+              <el-select v-model="query.source" clearable :placeholder="t('rustup.cache.allSources')" class="w-full">
                 <el-option v-for="item in RustupCacheSourceOptions" :key="item.code" :label="textOf(item)" :value="item.code" />
               </el-select>
             </el-form-item>
             <el-form-item :label="t('rustup.cache.namespace')">
-              <el-select v-model="query.namespace" clearable :placeholder="t('rustup.cache.allNamespaces')" class="w-[200px]">
+              <el-select v-model="query.namespace" clearable :placeholder="t('rustup.cache.allNamespaces')" class="w-full">
                 <el-option v-for="item in namespaceOptions" :key="item.code" :label="textOf(item)" :value="item.code" />
               </el-select>
             </el-form-item>
             <el-form-item :label="t('rustup.cache.sourceProxy')">
-              <el-select v-model="query.proxyRepositoryId" clearable filterable :loading="proxyLoading" :placeholder="t('rustup.cache.allProxies')" class="w-[240px]">
+              <el-select v-model="query.proxyRepositoryId" clearable filterable :loading="proxyLoading" :placeholder="t('rustup.cache.allProxies')" class="w-full">
                 <el-option v-for="item in proxyOptions" :key="item.id" :label="`${item.name} · ${item.code}`" :value="item.id" />
-              </el-select>
-            </el-form-item>
-            <el-form-item :label="t('rustup.cache.version')">
-              <el-input v-model="query.version" clearable :placeholder="t('rustup.cache.versionPlaceholder')" class="w-[200px]" @keyup.enter="search" />
-            </el-form-item>
-            <el-form-item :label="t('rustup.cache.platform')">
-              <el-input v-model="query.platform" clearable :placeholder="t('rustup.cache.platformPlaceholder')" class="w-[300px]" @keyup.enter="search" />
-            </el-form-item>
-            <el-form-item :label="t('rustup.cache.component')">
-              <el-input v-model="query.component" clearable :placeholder="t('rustup.cache.componentPlaceholder')" class="w-[240px]" @keyup.enter="search" />
-            </el-form-item>
-            <el-form-item :label="t('rustup.cache.fileType')">
-              <el-select v-model="query.fileType" clearable :placeholder="t('rustup.cache.allFileTypes')" class="w-[180px]">
-                <el-option v-for="item in RustupCacheFileTypeOptions" :key="item.code" :label="textOf(item)" :value="item.code" />
               </el-select>
             </el-form-item>
           </el-form>
@@ -196,26 +205,35 @@
             </div>
           </div>
 
-          <el-form class="query-form" label-width="auto" @submit.prevent>
+          <el-form class="query-form filter-grid" label-width="auto" @submit.prevent>
             <el-form-item :label="t('common.keyword')">
-              <el-input v-model="discoveryQuery.keyword" clearable :placeholder="t('rustup.cache.discoveryKeywordPlaceholder')" class="w-[280px]" @keyup.enter="searchDiscovery" />
+              <el-input v-model="discoveryQuery.keyword" clearable :placeholder="t('rustup.cache.discoveryKeywordPlaceholder')" class="w-full" @keyup.enter="searchDiscovery" />
             </el-form-item>
             <el-form-item :label="t('rustup.cache.version')">
-              <el-input v-model="discoveryQuery.version" clearable :placeholder="t('rustup.cache.versionPlaceholder')" class="w-[200px]" @keyup.enter="searchDiscovery" />
+              <el-select v-model="discoveryQuery.version" clearable filterable :loading="optionLoading" :placeholder="t('rustup.cache.versionPlaceholder')" class="w-full">
+                <el-option v-for="item in versionOptions" :key="item.version" :label="item.version" :value="item.version">
+                  <span>{{ item.version }}</span>
+                  <span v-if="item.hint" class="ml-2 text-xs text-app-muted">{{ item.hint }}</span>
+                </el-option>
+              </el-select>
             </el-form-item>
             <el-form-item :label="t('rustup.cache.platform')">
-              <el-input v-model="discoveryQuery.platform" clearable :placeholder="t('rustup.cache.platformPlaceholder')" class="w-[300px]" @keyup.enter="searchDiscovery" />
+              <el-select v-model="discoveryQuery.platform" clearable filterable :loading="optionLoading" :placeholder="t('rustup.cache.platformPlaceholder')" class="w-full">
+                <el-option v-for="item in platformOptions" :key="item" :label="item" :value="item" />
+              </el-select>
             </el-form-item>
             <el-form-item :label="t('rustup.cache.component')">
-              <el-input v-model="discoveryQuery.component" clearable :placeholder="t('rustup.cache.componentPlaceholder')" class="w-[240px]" @keyup.enter="searchDiscovery" />
+              <el-select v-model="discoveryQuery.component" clearable filterable :loading="optionLoading" :placeholder="t('rustup.cache.componentPlaceholder')" class="w-full">
+                <el-option v-for="item in componentOptions" :key="item" :label="item" :value="item" />
+              </el-select>
             </el-form-item>
             <el-form-item :label="t('rustup.cache.fileType')">
-              <el-select v-model="discoveryQuery.fileType" clearable :placeholder="t('rustup.cache.allFileTypes')" class="w-[180px]">
+              <el-select v-model="discoveryQuery.fileType" clearable :placeholder="t('rustup.cache.allFileTypes')" class="w-full">
                 <el-option v-for="item in RustupCacheFileTypeOptions" :key="item.code" :label="textOf(item)" :value="item.code" />
               </el-select>
             </el-form-item>
             <el-form-item :label="t('rustup.cache.cached')">
-              <el-select v-model="discoveryQuery.cached" clearable :placeholder="t('rustup.cache.allCachedStates')" class="w-[180px]">
+              <el-select v-model="discoveryQuery.cached" clearable :placeholder="t('rustup.cache.allCachedStates')" class="w-full">
                 <el-option :label="t('rustup.cache.cachedYes')" :value="true" />
                 <el-option :label="t('rustup.cache.cachedNo')" :value="false" />
               </el-select>
@@ -296,8 +314,11 @@ import { ElMessage, ElMessageBox } from 'element-plus';
 import PanelHeading from '@/components/PanelHeading.vue';
 import {
   downloadRustupCacheFile,
+  fetchAllRustupSnapshots,
   fetchRustupCache,
   fetchRustupCacheDiscovery,
+  fetchRustupCatalog,
+  fetchRustupSyncVersionOptions,
   trimRustupCache
 } from '@/api/rustup';
 import { fetchProxyRepositories } from '@/api/proxyRepository';
@@ -316,6 +337,12 @@ import type {
   TrimRustupCacheResponse
 } from '@/api/types';
 import { formatBytes, formatDateTime } from '@/utils/format';
+import {
+  collectComponentOptions,
+  collectPlatformOptions,
+  mergeCacheVersionOptions,
+  type CacheVersionOption
+} from './rustupCacheFilterOptions';
 
 defineOptions({ name: 'RustupCachePage' });
 
@@ -341,6 +368,11 @@ const lastTrim = ref<TrimRustupCacheResponse | null>(null);
 const proxyOptions = ref<ProxyRepositoryResponse[]>([]);
 const proxyLoading = ref(false);
 let proxyLoaded = false;
+const optionLoading = ref(false);
+let optionLoaded = false;
+const versionOptions = ref<CacheVersionOption[]>([]);
+const platformOptions = ref<string[]>([]);
+const componentOptions = ref<string[]>([]);
 
 const discoveryLoading = ref(false);
 const discoveryRows = ref<RustupCacheDiscoveryEntry[]>([]);
@@ -466,6 +498,35 @@ async function loadProxyOptions(): Promise<void> {
   } finally {
     proxyOptions.value = collected;
     proxyLoading.value = false;
+  }
+}
+
+/** 加载版本、平台与组件候选项，全部来自服务端已有数据。 */
+async function loadFilterOptions(): Promise<void> {
+  if (optionLoaded || optionLoading.value) {
+    return;
+  }
+  optionLoading.value = true;
+  try {
+    const [catalogResult, snapshotResult, versionResult] = await Promise.allSettled([
+      fetchRustupCatalog(),
+      fetchAllRustupSnapshots(),
+      fetchRustupSyncVersionOptions()
+    ]);
+    const releaseOptions = versionResult.status === 'fulfilled' ? versionResult.value : [];
+    const snapshotVersions =
+      snapshotResult.status === 'fulfilled'
+        ? snapshotResult.value
+            .map((item) => item.version)
+            .filter((value): value is string => typeof value === 'string' && value.trim().length > 0)
+        : [];
+    versionOptions.value = mergeCacheVersionOptions(releaseOptions, snapshotVersions);
+    const catalog = catalogResult.status === 'fulfilled' ? catalogResult.value : null;
+    platformOptions.value = collectPlatformOptions(catalog);
+    componentOptions.value = collectComponentOptions(catalog);
+    optionLoaded = [catalogResult, snapshotResult, versionResult].some((result) => result.status === 'fulfilled');
+  } finally {
+    optionLoading.value = false;
   }
 }
 
@@ -624,6 +685,6 @@ async function downloadDiscoveryRow(row: RustupCacheDiscoveryEntry): Promise<voi
 }
 
 onMounted(async () => {
-  await Promise.all([load(), loadProxyOptions()]);
+  await Promise.all([load(), loadProxyOptions(), loadFilterOptions()]);
 });
 </script>

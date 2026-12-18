@@ -182,6 +182,7 @@ export default defineConfig({
     'danger-text': 'text-el-danger',
     'page-tabs': '[&_.el-tabs\\_\\_header]:mb-4',
     'query-form': '[&_.el-form-item]:mb-3',
+    'filter-grid': 'grid gap-x-4 grid-cols-1 md:grid-cols-2 xl:grid-cols-3 [&_.el-form-item]:mb-3 [&_.el-form-item]:mr-0 [&_.el-form-item]:w-full [&_.el-form-item]:min-w-0 [&_.el-form-item_.el-input]:w-full [&_.el-form-item_.el-select]:w-full',
 
     /* ===================== 通用列表与代码块 ===================== */
     pager: 'flex justify-end mt-3',
