@@ -9,11 +9,12 @@
 //! 所有 IO 都是阻塞调用，调用方必须在 `tokio::task::spawn_blocking` 中使用，
 //! 禁止在 async 任务中直接调用。
 
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File};
 use std::io::{BufWriter, Read, Write};
 use std::path::{Component, Path, PathBuf};
 
 use rsp_common::{AppError, ErrorCode};
+use tempfile::{NamedTempFile, TempPath};
 
 pub mod capacity;
 pub mod digest;
@@ -130,8 +131,7 @@ impl LocalStorage {
         let tmp_dir = self.resolve(Path::new(TMP_DIR))?;
         fs::create_dir_all(&tmp_dir).map_err(|error| io_error(&tmp_dir, error))?;
         let tmp = create_temp_file(&tmp_dir)?;
-        let tmp_path = tmp.path.clone();
-        let result = write_and_move(
+        write_and_move(
             self,
             tmp,
             relative_path,
@@ -139,11 +139,7 @@ impl LocalStorage {
             reader,
             expected_size,
             expected_sha256,
-        );
-        if result.is_err() {
-            let _ = fs::remove_file(&tmp_path);
-        }
-        result
+        )
     }
 
     /// 保存本地已存在的普通文件到相对路径。
@@ -176,12 +172,7 @@ impl LocalStorage {
         let tmp_dir = self.resolve(Path::new(TMP_DIR))?;
         fs::create_dir_all(&tmp_dir).map_err(|error| io_error(&tmp_dir, error))?;
         let tmp = create_temp_file(&tmp_dir)?;
-        let tmp_path = tmp.path.clone();
-        let result = copy_and_move(tmp, &target, &mut file, size as u64);
-        if result.is_err() {
-            let _ = fs::remove_file(&tmp_path);
-        }
-        result?;
+        copy_and_move(tmp, &target, &mut file, size as u64)?;
         StoredObject::new(relative_path, size as u64, sha256)
     }
 
@@ -203,19 +194,18 @@ impl LocalStorage {
 
 fn write_and_move(
     storage: &LocalStorage,
-    tmp: TempFile,
+    tmp: NamedTempFile,
     relative_path: &Path,
     target: &Path,
     reader: &mut dyn Read,
     expected_size: Option<u64>,
     expected_sha256: Option<&str>,
 ) -> Result<StoredObject, AppError> {
-    let tmp_path = tmp.path;
-    let (mut file, size, sha256) = digest::copy_with_digest(
-        reader,
-        BufWriter::with_capacity(WRITE_BUFFER_SIZE, tmp.file),
-    )
-    .map_err(|error| io_error(&tmp_path, error))?;
+    let tmp_path = tmp.path().to_path_buf();
+    let (file, temp_path) = tmp.into_parts();
+    let (mut file, size, sha256) =
+        digest::copy_with_digest(reader, BufWriter::with_capacity(WRITE_BUFFER_SIZE, file))
+            .map_err(|error| io_error(&tmp_path, error))?;
     file.flush().map_err(|error| io_error(&tmp_path, error))?;
     if storage.fsync {
         let file = file
@@ -226,7 +216,7 @@ fn write_and_move(
     }
     let size = size as u64;
     verify(expected_size, expected_sha256, size, &sha256)?;
-    move_into_place(&tmp_path, target)?;
+    move_into_place(temp_path, target)?;
     StoredObject::new(relative_path, size, sha256)
 }
 
@@ -235,13 +225,14 @@ fn write_and_move(
 /// 摘要已由调用方算好（见 [LocalStorage::save_file_verified]），这里只做搬运，
 /// 因此不再重复读取源文件。
 fn copy_and_move(
-    tmp: TempFile,
+    tmp: NamedTempFile,
     target: &Path,
     reader: &mut File,
     size: u64,
 ) -> Result<(), AppError> {
-    let tmp_path = tmp.path;
-    let mut writer = BufWriter::with_capacity(WRITE_BUFFER_SIZE, tmp.file);
+    let tmp_path = tmp.path().to_path_buf();
+    let (file, temp_path) = tmp.into_parts();
+    let mut writer = BufWriter::with_capacity(WRITE_BUFFER_SIZE, file);
     let copied =
         digest::copy_stream(reader, &mut writer).map_err(|error| io_error(&tmp_path, error))?;
     if copied != size {
@@ -252,7 +243,7 @@ fn copy_and_move(
     }
     writer.flush().map_err(|error| io_error(&tmp_path, error))?;
     drop(writer);
-    move_into_place(&tmp_path, target)
+    move_into_place(temp_path, target)
 }
 
 fn verify(
@@ -288,114 +279,49 @@ fn verify(
 /// 同一文件系统内直接 rename；跨越文件系统时先把内容复制到目标目录内
 /// 唯一的临时名并 fsync，再 rename 到目标，最后删除源临时文件。目标路径
 /// 始终只会出现完整内容，不会以半成品形式暴露。
-fn move_into_place(tmp_file: &Path, target: &Path) -> Result<(), AppError> {
-    match fs::rename(tmp_file, target) {
+fn move_into_place(temp_path: TempPath, target: &Path) -> Result<(), AppError> {
+    match temp_path.persist(target) {
         Ok(()) => Ok(()),
-        Err(error) if error.kind() == std::io::ErrorKind::CrossesDevices => {
+        Err(error) if error.error.kind() == std::io::ErrorKind::CrossesDevices => {
             tracing::warn!(target = %target.display(), "文件系统不支持原子移动，退回同目录暂存后重命名");
-            copy_across_devices(tmp_file, target)
+            copy_across_devices(error.path, target)
         }
-        Err(error) => Err(io_error(target, error)),
+        Err(error) => Err(io_error(target, error.error)),
     }
 }
 
 /// 跨设备回退：在目标目录内创建唯一临时文件，复制内容并 fsync 后原子 rename。
-fn copy_across_devices(tmp_file: &Path, target: &Path) -> Result<(), AppError> {
+fn copy_across_devices(source: TempPath, target: &Path) -> Result<(), AppError> {
     let target_dir = target
         .parent()
         .ok_or_else(|| AppError::new(ErrorCode::InternalError))?;
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|value| value.as_nanos())
-        .unwrap_or(0);
-    let staging = create_unique_temp_file(
-        target_dir,
-        &format!("upload-staging-{}-{nanos}", std::process::id()),
-    )?;
-    let staging_path = staging.path.clone();
-    let staged = copy_and_sync(tmp_file, staging)
-        .and_then(|()| fs::rename(&staging_path, target).map_err(|error| io_error(target, error)));
-    if let Err(error) = staged {
-        if let Err(cleanup) = fs::remove_file(&staging_path)
-            && cleanup.kind() != std::io::ErrorKind::NotFound
-        {
-            tracing::warn!(path = %staging_path.display(), error = %cleanup, "清理跨设备暂存文件失败");
-        }
-        return Err(error);
-    }
-    if let Err(error) = fs::remove_file(tmp_file) {
-        tracing::warn!(path = %tmp_file.display(), error = %error, "删除已迁移的临时文件失败");
-    }
+    let mut staging = create_temp_file(target_dir)?;
+    copy_and_sync(source.as_ref(), &mut staging)?;
+    staging
+        .persist(target)
+        .map_err(|error| io_error(target, error.error))?;
+    drop(source);
     Ok(())
 }
 
-fn copy_and_sync(tmp_file: &Path, mut staging: TempFile) -> Result<(), AppError> {
+fn copy_and_sync(tmp_file: &Path, staging: &mut NamedTempFile) -> Result<(), AppError> {
+    let staging_path = staging.path().to_path_buf();
     let mut source = File::open(tmp_file).map_err(|error| io_error(tmp_file, error))?;
-    std::io::copy(&mut source, &mut staging.file)
-        .map_err(|error| io_error(&staging.path, error))?;
-    staging
-        .file
-        .flush()
-        .map_err(|error| io_error(&staging.path, error))?;
-    staging
-        .file
-        .sync_all()
-        .map_err(|error| io_error(&staging.path, error))
+    let file = staging.as_file_mut();
+    std::io::copy(&mut source, file).map_err(|error| io_error(&staging_path, error))?;
+    file.flush()
+        .map_err(|error| io_error(&staging_path, error))?;
+    file.sync_all()
+        .map_err(|error| io_error(&staging_path, error))
 }
 
-/// 由 create_new 创建、路径与句柄绑定的临时文件。
-struct TempFile {
-    path: PathBuf,
-    file: File,
-}
-
-fn create_temp_file(dir: &Path) -> Result<TempFile, AppError> {
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|value| value.as_nanos())
-        .unwrap_or(0);
-    create_unique_temp_file(dir, &format!("upload-{}-{nanos}", std::process::id()))
-}
-
-/// 以 create_new 创建唯一临时文件；重名时换序号重试，绝不截断已有文件。
-fn create_unique_temp_file(dir: &Path, base_name: &str) -> Result<TempFile, AppError> {
-    const MAX_ATTEMPTS: u32 = 32;
-    let mut last_error = None;
-    for attempt in 0..MAX_ATTEMPTS {
-        let name = if attempt == 0 {
-            format!("{base_name}.tmp")
-        } else {
-            format!("{base_name}-{attempt}.tmp")
-        };
-        let candidate = dir.join(name);
-        match OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&candidate)
-        {
-            Ok(file) => {
-                return Ok(TempFile {
-                    path: candidate,
-                    file,
-                });
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-                last_error = Some((candidate, error));
-            }
-            Err(error) => return Err(io_error(&candidate, error)),
-        }
-    }
-    let (path, error) = match last_error {
-        Some((path, error)) => (path, error),
-        None => (
-            dir.to_path_buf(),
-            std::io::Error::new(
-                std::io::ErrorKind::AlreadyExists,
-                "临时文件名冲突重试次数耗尽",
-            ),
-        ),
-    };
-    Err(io_error(&path, error))
+/// 在指定目录创建随机名的唯一临时文件；文件句柄关闭时或未被持久化时自动清理。
+fn create_temp_file(dir: &Path) -> Result<NamedTempFile, AppError> {
+    tempfile::Builder::new()
+        .prefix("upload-")
+        .suffix(".tmp")
+        .tempfile_in(dir)
+        .map_err(|error| io_error(dir, error))
 }
 
 fn absolute(path: &Path) -> Result<PathBuf, AppError> {
@@ -620,24 +546,20 @@ mod tests {
     }
 
     #[test]
-    fn create_unique_temp_file_never_truncates_existing_file() {
+    fn create_temp_file_never_truncates_existing_file() {
         let root = temp_root("unique-tmp");
         let dir = root.join(TMP_DIR);
         fs::create_dir_all(&dir).expect("创建临时目录失败");
         let existing = dir.join("upload-123.tmp");
         fs::write(&existing, b"existing").expect("写入既有文件失败");
 
-        let first = create_unique_temp_file(&dir, "upload-123").expect("应创建唯一临时文件");
-        assert_ne!(first.path, existing);
-        assert_eq!(
-            first.path.file_name(),
-            Some(std::ffi::OsStr::new("upload-123-1.tmp"))
-        );
-        let second = create_unique_temp_file(&dir, "upload-123").expect("应再次创建唯一临时文件");
-        assert_ne!(second.path, first.path);
+        let first = create_temp_file(&dir).expect("应创建唯一临时文件");
+        let second = create_temp_file(&dir).expect("应再次创建唯一临时文件");
+        assert_ne!(first.path(), existing);
+        assert_ne!(first.path(), second.path());
         assert_eq!(fs::read(&existing).expect("读取既有文件失败"), b"existing");
-        assert_eq!(fs::read(&first.path).expect("读取临时文件失败"), b"");
-        assert_eq!(fs::read(&second.path).expect("读取临时文件失败"), b"");
+        assert_eq!(fs::read(first.path()).expect("读取临时文件失败"), b"");
+        assert_eq!(fs::read(second.path()).expect("读取临时文件失败"), b"");
         let _ = fs::remove_dir_all(&root);
     }
 
@@ -648,14 +570,19 @@ mod tests {
         fs::create_dir_all(&tmp_dir).expect("创建临时目录失败");
         let staging_dir = root.join("cargo/hosted");
         fs::create_dir_all(&staging_dir).expect("创建目标目录失败");
-        let source = tmp_dir.join("source.tmp");
-        fs::write(&source, b"payload").expect("写入源临时文件失败");
+        let mut source = create_temp_file(&tmp_dir).expect("创建源临时文件失败");
+        source
+            .as_file_mut()
+            .write_all(b"payload")
+            .expect("写入源临时文件失败");
+        let source_path = source.path().to_path_buf();
         let target = staging_dir.join("target.bin");
+        let (_, source_temp) = source.into_parts();
 
-        copy_across_devices(&source, &target).expect("跨设备复制应成功");
+        copy_across_devices(source_temp, &target).expect("跨设备复制应成功");
 
         assert_eq!(fs::read(&target).expect("读取目标文件失败"), b"payload");
-        assert!(!source.exists(), "迁移成功后应删除源临时文件");
+        assert!(!source_path.exists(), "迁移成功后应删除源临时文件");
         let leftovers: Vec<_> = fs::read_dir(&staging_dir)
             .expect("读取目标目录失败")
             .map(|entry| entry.expect("读取目录项失败").file_name())
@@ -673,15 +600,20 @@ mod tests {
         let root = temp_root("cross-device-missing");
         let tmp_dir = root.join(TMP_DIR);
         fs::create_dir_all(&tmp_dir).expect("创建临时目录失败");
-        let source = tmp_dir.join("source.tmp");
-        fs::write(&source, b"payload").expect("写入源临时文件失败");
+        let mut source = create_temp_file(&tmp_dir).expect("创建源临时文件失败");
+        source
+            .as_file_mut()
+            .write_all(b"payload")
+            .expect("写入源临时文件失败");
+        let source_path = source.path().to_path_buf();
+        let (_, source_temp) = source.into_parts();
         let target = root.join("missing-dir/target.bin");
 
-        let error = copy_across_devices(&source, &target).expect_err("目标目录不存在应失败");
+        let error = copy_across_devices(source_temp, &target).expect_err("目标目录不存在应失败");
 
         assert_eq!(error.code(), ErrorCode::InternalError);
         assert!(!target.exists(), "失败时目标路径不应出现任何文件");
-        assert!(source.exists(), "失败时不应删除源临时文件");
+        assert!(!source_path.exists(), "失败时临时源文件应自动清理");
         let _ = fs::remove_dir_all(&root);
     }
 
