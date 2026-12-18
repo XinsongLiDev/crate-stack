@@ -213,7 +213,12 @@ impl RustupSyncTaskService {
         let resume = resumable && file.accept_ranges.unwrap_or(false);
         let mut request = client.get(&url);
         if resume {
-            request = request.header("Range", format!("bytes={existing}-"));
+            let range = Range::bytes(existing..).map_err(|_| {
+                AppError::with_message(ErrorCode::ProxyUpstreamInvalid, "rustup 续传 Range 无效")
+            })?;
+            let mut range_headers = reqwest::header::HeaderMap::new();
+            range_headers.typed_insert(range);
+            request = request.headers(range_headers);
             // 本组校验器只对产生它的同一代理有效：各镜像 ETag/Last-Modified 不同，
             // 跨镜像携带 If-Range 会收到 200 全文并截断已有 .part，大文件因此反复从头下载。
             let same_source = file.last_proxy_repository_id == endpoint.proxy_repository_id;

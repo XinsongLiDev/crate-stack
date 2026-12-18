@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use chrono::{DateTime, FixedOffset, Utc};
 use futures_util::StreamExt;
+use headers::{ContentRange, HeaderMapExt, Range};
 use rsp_common::{AppError, ErrorCode, PageResult, normalize_page, normalize_size};
 use rsp_config::Config;
 use std::error::Error as StdError;
@@ -1017,27 +1018,25 @@ async fn verify_temp_file(
     Ok(())
 }
 
-/// 解析 `Content-Range: bytes <start>-<end>/<total>`，返回起始偏移与总长度。
-fn parse_content_range(value: &str) -> Option<(u64, Option<u64>)> {
-    let rest = value.trim().strip_prefix("bytes")?.trim_start();
-    let (range, total) = rest.split_once('/')?;
-    let (start, _) = range.split_once('-')?;
-    let start = start.trim().parse::<u64>().ok()?;
-    let total = match total.trim() {
-        "*" => None,
-        other => Some(other.parse::<u64>().ok()?),
-    };
-    Some((start, total))
+/// 校验 206 响应的 `Content-Range` 并取出起始偏移；缺失、格式非法或不满足边界时返回错误。
+fn content_range_start(response: &reqwest::Response) -> Result<u64, AppError> {
+    content_range_start_from_headers(response.headers())
 }
 
-/// 取出 206 响应的起始偏移；缺失或格式非法时返回 `RustupSyncInvalidContentRange`。
-fn content_range_start(response: &reqwest::Response) -> Result<u64, AppError> {
-    let value = response
-        .headers()
-        .get(reqwest::header::CONTENT_RANGE)
-        .and_then(|value| value.to_str().ok())
+/// 从响应头解析并校验 `Content-Range`，供下载流程与单测共用。
+fn content_range_start_from_headers(headers: &reqwest::header::HeaderMap) -> Result<u64, AppError> {
+    let range = headers
+        .typed_get::<ContentRange>()
         .ok_or_else(invalid_content_range)?;
-    let (start, _) = parse_content_range(value).ok_or_else(invalid_content_range)?;
+    let (start, end) = range.bytes_range().ok_or_else(invalid_content_range)?;
+    if end < start {
+        return Err(invalid_content_range());
+    }
+    if let Some(total) = range.bytes_len()
+        && end >= total
+    {
+        return Err(invalid_content_range());
+    }
     Ok(start)
 }
 
@@ -1108,18 +1107,29 @@ mod download_semaphore_tests {
 
 #[cfg(test)]
 mod content_range_tests {
-    use super::parse_content_range;
+    use super::content_range_start_from_headers;
+
+    fn parse(value: &'static str) -> Result<u64, super::AppError> {
+        let mut headers = reqwest::header::HeaderMap::new();
+        headers.insert(
+            reqwest::header::CONTENT_RANGE,
+            reqwest::header::HeaderValue::from_static(value),
+        );
+        content_range_start_from_headers(&headers)
+    }
 
     #[test]
-    fn content_range_is_parsed() {
-        assert_eq!(
-            parse_content_range("bytes 1024-2047/4096"),
-            Some((1024, Some(4096)))
+    fn content_range_is_parsed_by_headers() {
+        assert_eq!(parse("bytes 1024-2047/4096").unwrap(), 1024);
+        assert_eq!(parse("bytes 0-0/*").unwrap(), 0);
+        assert!(parse("bytes=0-99/100").is_err());
+        assert!(parse("items 0-99/100").is_err());
+        assert!(parse("").is_err());
+        assert!(parse("bytes 0-99/100").is_ok());
+        assert!(
+            parse("bytes 0-100/100").is_err(),
+            "end 超出完整长度必须拒绝"
         );
-        assert_eq!(parse_content_range("bytes 0-0/*"), Some((0, None)));
-        assert_eq!(parse_content_range("bytes=0-99/100"), None);
-        assert_eq!(parse_content_range("items 0-99/100"), None);
-        assert_eq!(parse_content_range(""), None);
     }
 }
 

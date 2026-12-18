@@ -24,6 +24,7 @@ regex = "1"
 sha2 = "0.11"
 hex = "0.4"
 toml = { workspace = true }
+headers = { workspace = true }
 toml_edit = "0.22"
 semver = "1"
 sea-orm = { version = "2", features = ["sqlx-postgres", "runtime-tokio-rustls", "macros"] }
