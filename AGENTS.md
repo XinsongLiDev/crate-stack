@@ -30,6 +30,8 @@ RSP Manager 是企业级 Rust 依赖仓库平台，提供：
 
 升级主版本（axum / tokio / SeaORM）必须先写 ADR，并同步 `docs/`。
 
+Rust 代码写法统一遵循 `docs/development/rust-coding-standards.md`，覆盖命名与格式化、数据类型与字符串、错误处理、公共 API 与宏、内存与并发、异步性能、依赖与弃用 API、类型安全、序列化兼容、测试和 feature flag；该文档与下文异步纪律、SQLx 专项规则、错误处理与校验并行生效，更具体条款优先。
+
 ## 3. 模块划分
 
 ~~~text
@@ -72,7 +74,7 @@ rsp-server → rsp-config
 ## 6. 错误处理与校验
 
 - 禁止 `unwrap()` / `expect()`：运行时路径（非测试、非 main 启动期）严禁使用。必须用 `?` 将错误传播到 `AppError`。
-- 统一错误类型：`crates/rsp-common/src/error/mod.rs` 定义 `AppError`（当前手写 `Display`/`Error` impl，`thiserror` 依赖已声明但尚未用于该类型），由 `rsp-api` 映射为恰当的 HTTP 状态码（400/401/403/404/500 等）与结构化 JSON 响应体。禁止将 `sqlx::Error` 直接暴露给客户端。
+- 统一错误类型：`crates/rsp-common/src/error/mod.rs` 使用 `thiserror` 定义 `AppError`，由 `rsp-api` 映射为恰当的 HTTP 状态码（400/401/403/404/500 等）与结构化 JSON 响应体。禁止将 `sqlx::Error` 直接暴露给客户端。
 - 输入校验强制：所有请求体必须经过 `serde` + 领域构造函数校验（`validator` crate 为可选增强）。禁止信任未校验的输入直接入库。
 - 日志：使用 `tracing`，禁止 `println!` / `eprintln!` 输出业务日志。
 

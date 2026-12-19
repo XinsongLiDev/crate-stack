@@ -3,7 +3,7 @@
 本目录是 RSP Manager 的唯一事实来源。代码、配置、接口契约与运维约束必须与这里保持一致；
 发现不一致时，先修文档或同步修改，不允许只改代码。
 
-`docs/` 下共 21 篇文档（本索引除外）。**每篇只写一处事实**：同类内容只在一个文件里维护，其它文件用链接指向它，避免改一处漏三处。
+`docs/` 下共 22 篇文档（本索引除外）。**每篇只写一处事实**：同类内容只在一个文件里维护，其它文件用链接指向它，避免改一处漏三处。
 
 ## 阅读顺序
 
@@ -13,25 +13,26 @@
 2. [architecture/database.md](architecture/database.md) —— 数据库双后端、连接参数、迁移执行与方言差异
 3. [architecture/data-model.md](architecture/data-model.md) —— 23 张表的列语义与 71 条索引
 4. [architecture/storage.md](architecture/storage.md) —— 存储目录布局与文件生命周期
-5. [protocols/http.md](protocols/http.md) —— 统一响应、分页、requestId、上传下载与 Cargo 兼容格式
-6. [protocols/api.md](protocols/api.md) —— 各业务域的接口实现约定，以及 OpenAPI / Swagger UI 的维护方式
-7. [protocols/auth.md](protocols/auth.md) —— 管理端登录、角色、权限目录与「路径 → 权限」放行规则
-8. [protocols/errors.md](protocols/errors.md) —— 37 个稳定数值错误码
-9. [protocols/enums.md](protocols/enums.md) —— 稳定 int 枚举协议
-10. [protocols/config.md](protocols/config.md) —— 配置项、加载顺序与约束
-11. [operations/deployment.md](operations/deployment.md) —— 部署模式、启动检查、运行指标与故障排查
-12. [operations/reverse-proxy.md](operations/reverse-proxy.md) —— Nginx 反代的必改默认值、完整配置与链路校验
-13. [operations/packaging.md](operations/packaging.md) —— 6 个目标三元组的构建与发行包
-14. [operations/rustup-client.md](operations/rustup-client.md) —— 客户端 `RUSTUP_DIST_SERVER` / `RUSTUP_UPDATE_ROOT` 接入、引导与工具链安装两条通道、接入校验
+5. [development/rust-coding-standards.md](development/rust-coding-standards.md) —— Rust 命名与格式化、数据类型与字符串、错误处理、公共 API 与宏、内存并发、异步性能、依赖与弃用 API、类型安全、序列化兼容、测试与 feature 规范
+6. [protocols/http.md](protocols/http.md) —— 统一响应、分页、requestId、上传下载与 Cargo 兼容格式
+7. [protocols/api.md](protocols/api.md) —— 各业务域的接口实现约定，以及 OpenAPI / Swagger UI 的维护方式
+8. [protocols/auth.md](protocols/auth.md) —— 管理端登录、角色、权限目录与「路径 → 权限」放行规则
+9. [protocols/errors.md](protocols/errors.md) —— 37 个稳定数值错误码
+10. [protocols/enums.md](protocols/enums.md) —— 稳定 int 枚举协议
+11. [protocols/config.md](protocols/config.md) —— 配置项、加载顺序与约束
+12. [operations/deployment.md](operations/deployment.md) —— 部署模式、启动检查、运行指标与故障排查
+13. [operations/reverse-proxy.md](operations/reverse-proxy.md) —— Nginx 反代的必改默认值、完整配置与链路校验
+14. [operations/packaging.md](operations/packaging.md) —— 6 个目标三元组的构建与发行包
+15. [operations/rustup-client.md](operations/rustup-client.md) —— 客户端 `RUSTUP_DIST_SERVER` / `RUSTUP_UPDATE_ROOT` 接入、引导与工具链安装两条通道、接入校验
 架构决策记录（ADR）只在「为什么这么选、放弃了什么」无法被上面文档自然承载时新增：
 
-15. [decisions/0001-rust-architecture.md](decisions/0001-rust-architecture.md) —— Rust 服务端架构基线
-16. [decisions/0004-cargo-publish-admission.md](decisions/0004-cargo-publish-admission.md) —— Cargo 发布并发准入、索引缓存失效与 LRU 淘汰
-17. [decisions/0005-cli-overrides.md](decisions/0005-cli-overrides.md) —— 启动参数与外部配置来源
-18. [decisions/0007-numeric-error-codes.md](decisions/0007-numeric-error-codes.md) —— 稳定错误码数值化与语义合并
-19. [decisions/0008-task-openapi-and-test-scope.md](decisions/0008-task-openapi-and-test-scope.md) —— 任务编排骨架、OpenAPI 组件与测试基建的取舍边界
-20. [decisions/0009-readiness-probe.md](decisions/0009-readiness-probe.md) —— 存活探针与就绪探针拆分及 50302 错误码
-21. [decisions/0010-admin-login-throttle-and-audit.md](decisions/0010-admin-login-throttle-and-audit.md) —— 管理端登录限流、锁定与结构化审计
+16. [decisions/0001-rust-architecture.md](decisions/0001-rust-architecture.md) —— Rust 服务端架构基线
+17. [decisions/0004-cargo-publish-admission.md](decisions/0004-cargo-publish-admission.md) —— Cargo 发布并发准入、索引缓存失效与 LRU 淘汰
+18. [decisions/0005-cli-overrides.md](decisions/0005-cli-overrides.md) —— 启动参数与外部配置来源
+19. [decisions/0007-numeric-error-codes.md](decisions/0007-numeric-error-codes.md) —— 稳定错误码数值化与语义合并
+20. [decisions/0008-task-openapi-and-test-scope.md](decisions/0008-task-openapi-and-test-scope.md) —— 任务编排骨架、OpenAPI 组件与测试基建的取舍边界
+21. [decisions/0009-readiness-probe.md](decisions/0009-readiness-probe.md) —— 存活探针与就绪探针拆分及 50302 错误码
+22. [decisions/0010-admin-login-throttle-and-audit.md](decisions/0010-admin-login-throttle-and-audit.md) —— 管理端登录限流、锁定与结构化审计
 
 不在本目录、但同属事实来源的两篇：
 
@@ -46,6 +47,7 @@
 | `architecture/database.md` | 后端选择、连接参数、迁移执行、方言差异表 | 具体表的列与索引 |
 | `architecture/data-model.md` | 表清单、列语义、索引清单 | 列类型映射（由迁移文件与方言表保证） |
 | `architecture/storage.md` | 目录树、路径规则、文件生命周期 | 数据库元数据表 |
+| `development/rust-coding-standards.md` | Rust 命名与格式化、类型与字符串、错误处理、公共 API 与宏、内存并发、异步性能、依赖与弃用 API、类型安全、序列化兼容、测试与 feature 的统一编码规范 | crate 职责、具体协议字段、部署与运维命令 |
 | `protocols/http.md` | 响应外壳、分页、错误模型、上传下载约定 | 具体端点的业务规则 |
 | `protocols/api.md` | 各域实现约定、OpenAPI 生成与维护 | 端点全量表格（由 `DocumentedRoutes` 生成） |
 | `protocols/auth.md` | 权限目录、内置角色、路径→权限映射、令牌格式 | 账号管理页面的交互细节 |
@@ -62,6 +64,7 @@
 | 目录 | 内容 |
 | --- | --- |
 | `architecture/` | 系统结构、crate 划分、存储、数据模型与数据库后端 |
+| `development/` | Rust 开发规范与工程协作约定 |
 | `protocols/` | 对外协议：HTTP、API 实现约定、认证与权限、错误码、枚举、配置 |
 | `operations/` | 部署、构建打包、反代、容量与排障 |
 | `decisions/` | 架构决策记录（ADR），编号 `NNNN-短横线标题.md` |
