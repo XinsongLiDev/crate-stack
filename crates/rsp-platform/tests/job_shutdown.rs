@@ -39,16 +39,6 @@ fn config(retry_count: u32, lease_ttl_ms: u64) -> JobQueueConfig {
     }
 }
 
-/// 使用 tokio 暂停时钟驱动注入的 chrono 时钟，保证租约续期测试不依赖系统时钟。
-fn paused_runtime_clock(base_millis: i64) -> Clock {
-    let base = DateTime::from_timestamp_millis(base_millis).expect("固定时间戳必须可转换");
-    let origin = tokio::time::Instant::now();
-    Clock::new(move || {
-        let elapsed = chrono::Duration::from_std(origin.elapsed()).expect("运行时时钟不应溢出");
-        base + elapsed
-    })
-}
-
 async fn job_row(database: &DatabaseConnection, job_id: i64) -> job::Model {
     job::Entity::find_by_id(job_id)
         .one(database)
@@ -75,7 +65,7 @@ async fn wait_for_status(
     }
 }
 
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn graceful_shutdown_requeues_running_job_and_restart_recovers() {
     let Some(database) = prepare().await else {
         return;
@@ -100,7 +90,7 @@ async fn graceful_shutdown_requeues_running_job_and_restart_recovers() {
                 return Ok(());
             }
             started.store(true, Ordering::SeqCst);
-            tokio::time::sleep(Duration::from_secs(30)).await;
+            std::future::pending::<()>().await;
             Ok(())
         })
     });
@@ -151,7 +141,7 @@ async fn graceful_shutdown_requeues_running_job_and_restart_recovers() {
     restarted.shutdown();
 }
 
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn panic_without_retry_marks_failed_and_clears_lease() {
     let Some(database) = prepare().await else {
         return;
@@ -192,28 +182,36 @@ async fn panic_without_retry_marks_failed_and_clears_lease() {
     queue.shutdown();
 }
 
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn running_job_renews_lease_with_owner() {
     let Some(database) = prepare().await else {
         return;
     };
-    let clock = paused_runtime_clock(1_700_000_000_000);
+    let base = DateTime::from_timestamp_millis(1_700_000_000_000).expect("固定时间戳必须可转换");
+    let now = Arc::new(std::sync::Mutex::new(base));
+    let clock = Clock::new({
+        let now = Arc::clone(&now);
+        move || *now.lock().expect("测试时钟锁不可用")
+    });
     let lifecycle = JobLifecycle::new(database.clone()).with_clock(clock.clone());
     let created = lifecycle
         .create(JobType::MetadataRebuild, "续租测试", None)
         .await
         .expect("创建任务失败");
-    let queue = JobQueue::new_with_clock(&config(0, 1_000), Some(database.clone()), clock.clone());
+    let release = Arc::new(tokio::sync::Notify::new());
+    let handler_release = Arc::clone(&release);
+    let queue = JobQueue::new_with_clock(&config(0, 300), Some(database.clone()), clock.clone());
     let heartbeat_lifecycle = JobLifecycle::new(database.clone()).with_clock(clock);
     queue.register(JobType::MetadataRebuild, move |task: JobTask| {
         let lifecycle = heartbeat_lifecycle.clone();
+        let release = Arc::clone(&handler_release);
         Box::pin(async move {
             if lifecycle
-                .claim(task.job_id, 5, Some(Duration::from_millis(1_000)))
+                .claim(task.job_id, 5, Some(Duration::from_millis(300)))
                 .await?
                 .is_some()
             {
-                tokio::time::sleep(Duration::from_millis(2_600)).await;
+                release.notified().await;
                 lifecycle.mark_success(task.job_id, None).await?;
             }
             Ok(())
@@ -226,19 +224,32 @@ async fn running_job_renews_lease_with_owner() {
     let initial_expiry = running.lease_expires_at.expect("运行任务应有租约");
     assert_eq!(running.lease_owner.as_deref(), Some(current_lease_owner()));
 
-    tokio::time::sleep(Duration::from_millis(1_500)).await;
-    let renewed = job_row(&database, created.id).await;
+    *now.lock().expect("测试时钟锁不可用") += chrono::Duration::milliseconds(200);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let renewed = loop {
+        let row = job_row(&database, created.id).await;
+        let expiry = row.lease_expires_at.expect("运行任务应有租约");
+        if expiry > initial_expiry {
+            break row;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "等待心跳续租超时：{initial_expiry} -> {expiry}"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    };
     assert_eq!(renewed.status, JobStatus::Running.code());
     let renewed_expiry = renewed.lease_expires_at.expect("续租后应有租约");
     assert!(
         renewed_expiry > initial_expiry,
         "心跳应延长租约：{initial_expiry} -> {renewed_expiry}"
     );
+    release.notify_one();
     wait_for_status(&database, created.id, JobStatus::Success).await;
     queue.shutdown();
 }
 
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn requeue_and_renew_only_touch_current_owner() {
     let Some(database) = prepare().await else {
         return;
