@@ -41,8 +41,8 @@ pub struct FileResponse {
     pub etag: Option<String>,
     /// 文件字节数。
     pub size: u64,
-    /// 文件最后修改时间。
-    pub last_modified: DateTime<Utc>,
+    /// 文件最后修改时间；元数据不提供时省略 Last-Modified，不伪造当前时间。
+    pub last_modified: Option<DateTime<Utc>>,
 }
 
 impl FileResponse {
@@ -62,10 +62,13 @@ impl FileResponse {
         if !metadata.is_file() {
             return Err(AppError::new(ErrorCode::ArtifactFileNotFound));
         }
-        let last_modified = metadata
-            .modified()
-            .map(DateTime::<Utc>::from)
-            .unwrap_or_else(|_| Utc::now());
+        let last_modified = match metadata.modified() {
+            Ok(modified) => Some(DateTime::<Utc>::from(modified)),
+            Err(error) => {
+                tracing::warn!(path = %path.display(), error = %error, "读取文件修改时间失败，省略 Last-Modified");
+                None
+            }
+        };
         Ok(Self {
             path,
             file_name: file_name.into(),
@@ -205,9 +208,11 @@ fn apply_validators(response: &mut Response, file: &FileResponse) {
     {
         response.headers_mut().typed_insert(etag);
     }
-    response
-        .headers_mut()
-        .typed_insert(LastModified::from(SystemTime::from(file.last_modified)));
+    if let Some(last_modified) = file.last_modified {
+        response
+            .headers_mut()
+            .typed_insert(LastModified::from(SystemTime::from(last_modified)));
+    }
 }
 
 /// 下载流每次从文件读取的字节数。
@@ -273,7 +278,7 @@ pub fn parse_range(header_value: &str, size: u64) -> Result<ByteRange, AppError>
 pub(crate) fn is_not_modified(
     headers: &HeaderMap,
     etag: Option<&str>,
-    last_modified: DateTime<Utc>,
+    last_modified: Option<DateTime<Utc>>,
 ) -> bool {
     if headers.contains_key(header::IF_NONE_MATCH) {
         let Some(if_none_match) = headers.typed_get::<IfNoneMatch>() else {
@@ -286,6 +291,9 @@ pub(crate) fn is_not_modified(
         return !if_none_match.precondition_passes(&current);
     }
     let Some(if_modified_since) = headers.typed_get::<IfModifiedSince>() else {
+        return false;
+    };
+    let Some(last_modified) = last_modified else {
         return false;
     };
     let since = DateTime::<Utc>::from(SystemTime::from(if_modified_since));
@@ -304,8 +312,10 @@ fn if_range_matches(headers: &HeaderMap, file: &FileResponse) -> bool {
         .etag
         .as_deref()
         .and_then(|value| value.parse::<ETag>().ok());
-    let last_modified = LastModified::from(SystemTime::from(file.last_modified));
-    !if_range.is_modified(current_etag.as_ref(), Some(&last_modified))
+    let last_modified = file
+        .last_modified
+        .map(|value| LastModified::from(SystemTime::from(value)));
+    !if_range.is_modified(current_etag.as_ref(), last_modified.as_ref())
 }
 
 /// 读取 `Range` 头。
@@ -434,18 +444,19 @@ mod tests {
         let mut headers = HeaderMap::new();
         headers.insert(header::IF_NONE_MATCH, HeaderValue::from_static("W/\"abc\""));
         headers.typed_insert(IfModifiedSince::from(SystemTime::from(at(2_000))));
-        assert!(is_not_modified(&headers, Some("\"abc\""), at(1_000)));
+        assert!(is_not_modified(&headers, Some("\"abc\""), Some(at(1_000))));
         headers.insert(header::IF_NONE_MATCH, HeaderValue::from_static("\"other\""));
-        assert!(!is_not_modified(&headers, Some("\"abc\""), at(1_000)));
+        assert!(!is_not_modified(&headers, Some("\"abc\""), Some(at(1_000))));
         headers.remove(header::IF_NONE_MATCH);
-        assert!(is_not_modified(&headers, Some("\"abc\""), at(2_000)));
-        assert!(is_not_modified(&headers, Some("\"abc\""), at(1_000)));
-        assert!(!is_not_modified(&headers, Some("\"abc\""), at(3_000)));
+        assert!(is_not_modified(&headers, Some("\"abc\""), Some(at(2_000))));
+        assert!(is_not_modified(&headers, Some("\"abc\""), Some(at(1_000))));
+        assert!(!is_not_modified(&headers, Some("\"abc\""), Some(at(3_000))));
+        assert!(!is_not_modified(&headers, Some("\"abc\""), None));
         headers.insert(
             header::IF_MODIFIED_SINCE,
             HeaderValue::from_static("not-a-date"),
         );
-        assert!(!is_not_modified(&headers, Some("\"abc\""), at(1_000)));
+        assert!(!is_not_modified(&headers, Some("\"abc\""), Some(at(1_000))));
     }
 
     #[test]
@@ -458,7 +469,7 @@ mod tests {
             inline: false,
             etag: Some("\"abc\"".to_owned()),
             size: 10,
-            last_modified: at(2_000),
+            last_modified: Some(at(2_000)),
         };
         let mut headers = HeaderMap::new();
         headers.insert(header::IF_RANGE, HeaderValue::from_static("\"abc\""));

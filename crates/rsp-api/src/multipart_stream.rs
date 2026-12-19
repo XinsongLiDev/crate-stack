@@ -158,10 +158,21 @@ pub(crate) async fn cleanup_staged_files(
     storage: &rsp_infra::storage::LocalStorage,
     relative_paths: &[String],
 ) {
-    for relative_path in relative_paths {
-        if let Err(error) = storage.remove(Path::new(relative_path)) {
-            tracing::warn!(path = %relative_path, %error, "清理暂存上传文件失败");
+    if relative_paths.is_empty() {
+        return;
+    }
+    let storage = storage.clone();
+    let relative_paths = relative_paths.to_vec();
+    let result = tokio::task::spawn_blocking(move || {
+        for relative_path in relative_paths {
+            if let Err(error) = storage.remove(Path::new(&relative_path)) {
+                tracing::warn!(path = %relative_path, %error, "清理暂存上传文件失败");
+            }
         }
+    })
+    .await;
+    if let Err(error) = result {
+        tracing::warn!(error = %error, "清理暂存上传文件任务失败");
     }
 }
 

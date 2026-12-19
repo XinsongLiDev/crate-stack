@@ -62,18 +62,19 @@ pub(super) fn index_response(
     snapshot: rsp_cargo::CargoIndexSnapshot,
     headers: &HeaderMap,
 ) -> Response {
-    let mut response = if is_not_modified(headers, Some(&snapshot.etag), snapshot.last_modified) {
-        let mut response = Response::new(Body::empty());
-        *response.status_mut() = StatusCode::NOT_MODIFIED;
-        response
-    } else {
-        let mut response = Response::new(Body::from(snapshot.body));
-        response.headers_mut().insert(
-            header::CONTENT_TYPE,
-            HeaderValue::from_static(CARGO_INDEX_MEDIA_TYPE),
-        );
-        response
-    };
+    let mut response =
+        if is_not_modified(headers, Some(&snapshot.etag), Some(snapshot.last_modified)) {
+            let mut response = Response::new(Body::empty());
+            *response.status_mut() = StatusCode::NOT_MODIFIED;
+            response
+        } else {
+            let mut response = Response::new(Body::from(snapshot.body));
+            response.headers_mut().insert(
+                header::CONTENT_TYPE,
+                HeaderValue::from_static(CARGO_INDEX_MEDIA_TYPE),
+            );
+            response
+        };
     if let Ok(etag) = snapshot.etag.parse::<headers::ETag>() {
         response.headers_mut().typed_insert(etag);
     }

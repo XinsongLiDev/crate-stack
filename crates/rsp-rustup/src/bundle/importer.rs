@@ -274,7 +274,10 @@ impl RustupRepositoryV2Importer {
         selection: Option<RustupRepositoryImportSelection>,
         verify_volumes: bool,
     ) -> Result<Vec<RustupSnapshotImportResponse>, AppError> {
-        if !manifest_path.is_file() {
+        if !matches!(
+            tokio::fs::metadata(&manifest_path).await,
+            Ok(metadata) if metadata.is_file()
+        ) {
             return Err(AppError::new(ErrorCode::CargoRepositoryZipMissingEntry));
         }
         if volume_paths.is_empty() {

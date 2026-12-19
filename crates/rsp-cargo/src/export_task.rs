@@ -707,8 +707,16 @@ fn read_result(job: &job::Model) -> Result<CargoExportTaskResult, AppError> {
 }
 
 async fn delete_quietly(storage: &LocalStorage, relative_path: &str) {
-    if let Err(error) = storage.remove(Path::new(relative_path)) {
-        tracing::warn!(path = relative_path, error = %error, "清理 Cargo 导出产物失败");
+    let storage = storage.clone();
+    let relative_path = relative_path.to_owned();
+    let result = tokio::task::spawn_blocking(move || {
+        if let Err(error) = storage.remove(Path::new(&relative_path)) {
+            tracing::warn!(path = %relative_path, error = %error, "清理 Cargo 导出产物失败");
+        }
+    })
+    .await;
+    if let Err(error) = result {
+        tracing::warn!(error = %error, "清理 Cargo 导出产物任务失败");
     }
 }
 

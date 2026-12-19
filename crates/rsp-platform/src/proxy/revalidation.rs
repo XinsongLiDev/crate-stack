@@ -125,6 +125,8 @@ impl ProxyRevalidationQueue {
 
     /// 抢占一个准入名额：上限 = 并发数 + 排队容量。
     fn admit(&self) -> bool {
+        // 这里只做去重准入的乐观统计，不使用该计数做内存同步或资源释放判定，
+        // 因此 Relaxed 已足够；名额在 drop 守卫里归还。
         let limit = self.concurrency + self.capacity;
         let mut current = self.admitted.load(Ordering::Relaxed);
         loop {
