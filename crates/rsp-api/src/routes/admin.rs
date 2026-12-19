@@ -124,7 +124,7 @@ async fn login(
     let auth_enabled = state.config().admin.auth.enabled;
     let limiter = Arc::clone(state.admin_login_limiter());
     if auth_enabled {
-        match limiter.check(&client_ip, &audit_username) {
+        match limiter.check(&client_ip, &audit_username, std::time::Instant::now()) {
             LoginThrottleDecision::Locked { retry_after } => {
                 let seconds = retry_after.as_secs().max(1);
                 tracing::warn!(
@@ -158,7 +158,7 @@ async fn login(
         Ok(login) => login,
         Err(error) => {
             if auth_enabled && error.code() == ErrorCode::AdminUnauthorized {
-                limiter.record_failure(&client_ip, &audit_username);
+                limiter.record_failure(&client_ip, &audit_username, std::time::Instant::now());
             }
             tracing::warn!(
                 target: "rsp::admin::audit",

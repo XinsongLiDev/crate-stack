@@ -104,9 +104,8 @@ impl AdminLoginLimiter {
     /// 检查本次登录尝试是否允许及是否需要渐进延迟。
     ///
     /// 返回的守卫已释放，调用方可以安全地跨 .await 等待延迟。
-    pub fn check(&self, client_ip: &str, username: &str) -> LoginThrottleDecision {
+    pub fn check(&self, client_ip: &str, username: &str, now: Instant) -> LoginThrottleDecision {
         let key = LoginAttemptKey::new(client_ip, username);
-        let now = Instant::now();
         let mut attempts = self.lock_attempts();
         let Some(state) = attempts.get_mut(&key) else {
             return LoginThrottleDecision::Allowed {
@@ -136,9 +135,8 @@ impl AdminLoginLimiter {
     }
 
     /// 记录一次认证失败；达到阈值时立即进入锁定。
-    pub fn record_failure(&self, client_ip: &str, username: &str) {
+    pub fn record_failure(&self, client_ip: &str, username: &str, now: Instant) {
         let key = LoginAttemptKey::new(client_ip, username);
-        let now = Instant::now();
         let mut attempts = self.lock_attempts();
         if !attempts.contains_key(&key) && attempts.len() >= MAX_TRACKED_LOGIN_KEYS {
             self.prune_locked(&mut attempts, now, Some(&key));
@@ -234,37 +232,38 @@ mod tests {
     #[test]
     fn progressive_delay_grows_then_locks_and_recovers() {
         let limiter = AdminLoginLimiter::with_policy(short_policy());
+        let start = Instant::now();
         assert_eq!(
-            limiter.check("192.0.2.10", "alice"),
+            limiter.check("192.0.2.10", "alice", start),
             LoginThrottleDecision::Allowed {
                 delay: Duration::ZERO
             }
         );
-        limiter.record_failure("192.0.2.10", "alice");
+        limiter.record_failure("192.0.2.10", "alice", start);
         assert_eq!(
-            limiter.check("192.0.2.10", "alice"),
+            limiter.check("192.0.2.10", "alice", start),
             LoginThrottleDecision::Allowed {
                 delay: Duration::from_millis(10)
             }
         );
-        limiter.record_failure("192.0.2.10", "alice");
+        limiter.record_failure("192.0.2.10", "alice", start);
         assert_eq!(
-            limiter.check("192.0.2.10", "alice"),
+            limiter.check("192.0.2.10", "alice", start),
             LoginThrottleDecision::Allowed {
                 delay: Duration::from_millis(20)
             }
         );
-        limiter.record_failure("192.0.2.10", "alice");
-        match limiter.check("192.0.2.10", "alice") {
+        limiter.record_failure("192.0.2.10", "alice", start);
+        match limiter.check("192.0.2.10", "alice", start) {
             LoginThrottleDecision::Locked { retry_after } => {
                 assert!(retry_after > Duration::ZERO);
                 assert!(retry_after <= Duration::from_millis(80));
             }
             other => panic!("应处于锁定状态，实际为 {other:?}"),
         }
-        std::thread::sleep(Duration::from_millis(100));
+        let after_lock = start + Duration::from_millis(81);
         assert_eq!(
-            limiter.check("192.0.2.10", "alice"),
+            limiter.check("192.0.2.10", "alice", after_lock),
             LoginThrottleDecision::Allowed {
                 delay: Duration::ZERO
             }
@@ -278,24 +277,25 @@ mod tests {
             ..short_policy()
         };
         let limiter = AdminLoginLimiter::with_policy(policy);
-        limiter.record_failure("192.0.2.11", "bob");
-        limiter.record_failure("192.0.2.11", "bob");
+        let start = Instant::now();
+        limiter.record_failure("192.0.2.11", "bob", start);
+        limiter.record_failure("192.0.2.11", "bob", start);
         assert!(matches!(
-            limiter.check("192.0.2.11", "bob"),
+            limiter.check("192.0.2.11", "bob", start),
             LoginThrottleDecision::Allowed { delay } if delay > Duration::ZERO
         ));
         limiter.record_success("192.0.2.11", "bob");
         assert_eq!(
-            limiter.check("192.0.2.11", "bob"),
+            limiter.check("192.0.2.11", "bob", start),
             LoginThrottleDecision::Allowed {
                 delay: Duration::ZERO
             }
         );
 
-        limiter.record_failure("192.0.2.11", "bob");
-        std::thread::sleep(Duration::from_millis(60));
+        limiter.record_failure("192.0.2.11", "bob", start);
+        let after_window = start + Duration::from_millis(41);
         assert_eq!(
-            limiter.check("192.0.2.11", "bob"),
+            limiter.check("192.0.2.11", "bob", after_window),
             LoginThrottleDecision::Allowed {
                 delay: Duration::ZERO
             }
@@ -305,21 +305,22 @@ mod tests {
     #[test]
     fn keys_are_scoped_by_ip_and_normalized_username() {
         let limiter = AdminLoginLimiter::with_policy(short_policy());
+        let now = Instant::now();
         for _ in 0..3 {
-            limiter.record_failure("192.0.2.20", "ALICE");
+            limiter.record_failure("192.0.2.20", "ALICE", now);
         }
         assert!(matches!(
-            limiter.check("192.0.2.20", " alice "),
+            limiter.check("192.0.2.20", " alice ", now),
             LoginThrottleDecision::Locked { .. }
         ));
         assert_eq!(
-            limiter.check("192.0.2.21", "alice"),
+            limiter.check("192.0.2.21", "alice", now),
             LoginThrottleDecision::Allowed {
                 delay: Duration::ZERO
             }
         );
         assert_eq!(
-            limiter.check("192.0.2.20", "bob"),
+            limiter.check("192.0.2.20", "bob", now),
             LoginThrottleDecision::Allowed {
                 delay: Duration::ZERO
             }
@@ -329,8 +330,9 @@ mod tests {
     #[test]
     fn tracked_keys_are_bounded() {
         let limiter = AdminLoginLimiter::with_policy(short_policy());
+        let now = Instant::now();
         for index in 0..(MAX_TRACKED_LOGIN_KEYS + 50) {
-            limiter.record_failure("192.0.2.30", &format!("user-{index}"));
+            limiter.record_failure("192.0.2.30", &format!("user-{index}"), now);
         }
         assert!(limiter.lock_attempts().len() <= MAX_TRACKED_LOGIN_KEYS);
     }
