@@ -5,8 +5,8 @@
 //! 淘汰策略与 TTL 由 `moka` 提供（W-TinyLFU + 写入后过期），命名空间隔离避免通用缓存
 //! 反向依赖 Cargo 或 rustup 具体类型。
 
-use std::any::Any;
-use std::collections::HashMap;
+use std::any::{Any, TypeId};
+use std::collections::{HashMap, HashSet};
 use std::marker::PhantomData;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -78,9 +78,15 @@ pub fn key_part(value: Option<&str>) -> Option<String> {
 
 type NamespaceCache = Cache<String, Arc<dyn Any + Send + Sync>>;
 
+/// 命名空间缓存键：名称与值类型共同限定，避免同名不同类型互相读到错误缓存。
+///
+/// 值仍以类型擦除形式存储，但访问路径只按 `(name, TypeId)` 取表；同名但类型不同的
+/// 令牌各自持有独立缓存，因此 `downcast` 不会因类型错配而静默未命中。
+type NamespaceKey = (String, TypeId);
+
 /// 进程内检索结果缓存。
 pub struct SearchCache {
-    namespaces: Mutex<HashMap<String, NamespaceCache>>,
+    namespaces: Mutex<HashMap<NamespaceKey, NamespaceCache>>,
     ttl: Duration,
     max_entries: usize,
 }
@@ -133,7 +139,7 @@ impl SearchCache {
         namespace: &SearchNamespace<T>,
         key: &str,
     ) -> Option<Arc<T>> {
-        let cache = self.lock().get(namespace.name()).cloned()?;
+        let cache = self.lock().get(&Self::namespace_key(namespace)).cloned()?;
         let value = cache.get(key)?;
         value.downcast::<T>().ok()
     }
@@ -145,15 +151,15 @@ impl SearchCache {
         key: &str,
         value: Arc<T>,
     ) {
-        let cache = self.namespace(namespace.name());
+        let cache = self.namespace(Self::namespace_key(namespace));
         cache.insert(key.to_owned(), value);
     }
 
     /// 失效指定命名空间。
     pub fn invalidate(&self, namespaces: &[&str]) {
         let caches = self.lock();
-        for namespace in namespaces {
-            if let Some(cache) = caches.get(*namespace) {
+        for ((name, _), cache) in caches.iter() {
+            if namespaces.contains(&name.as_str()) {
                 cache.invalidate_all();
             }
         }
@@ -169,19 +175,22 @@ impl SearchCache {
 
     /// 指定命名空间的条目数。
     pub fn namespace_len(&self, namespace: &str) -> usize {
-        let cache = self.lock().get(namespace).cloned();
-        match cache {
-            Some(cache) => {
-                cache.run_pending_tasks();
-                usize::try_from(cache.entry_count()).unwrap_or(usize::MAX)
-            }
-            None => 0,
-        }
+        let caches: Vec<NamespaceCache> = self
+            .lock()
+            .iter()
+            .filter(|((name, _), _)| name == namespace)
+            .map(|(_, cache)| cache.clone())
+            .collect();
+        caches.iter().fold(0_usize, |total, cache| {
+            cache.run_pending_tasks();
+            total.saturating_add(usize::try_from(cache.entry_count()).unwrap_or(usize::MAX))
+        })
     }
 
     /// 命名空间数量。
     pub fn namespace_count(&self) -> usize {
-        self.lock().len()
+        let names: HashSet<String> = self.lock().keys().map(|(name, _)| name.clone()).collect();
+        names.len()
     }
 
     /// 全部命名空间的条目总数。
@@ -193,9 +202,13 @@ impl SearchCache {
         })
     }
 
-    fn namespace(&self, namespace: &str) -> NamespaceCache {
+    fn namespace_key<T: Any + Send + Sync>(namespace: &SearchNamespace<T>) -> NamespaceKey {
+        (namespace.name().to_owned(), TypeId::of::<T>())
+    }
+
+    fn namespace(&self, namespace: NamespaceKey) -> NamespaceCache {
         let mut caches = self.lock();
-        if let Some(cache) = caches.get(namespace) {
+        if let Some(cache) = caches.get(&namespace) {
             return cache.clone();
         }
         let cache = Cache::builder()
@@ -203,11 +216,11 @@ impl SearchCache {
             .time_to_live(self.ttl)
             .eviction_policy(EvictionPolicy::lru())
             .build();
-        caches.insert(namespace.to_owned(), cache.clone());
+        caches.insert(namespace, cache.clone());
         cache
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, NamespaceCache>> {
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<NamespaceKey, NamespaceCache>> {
         self.namespaces
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -251,6 +264,24 @@ mod tests {
         assert!(cache.get(&TEST_SECONDARY, "k").is_none());
         cache.invalidate(&[TEST_PRIMARY.name()]);
         assert!(cache.get(&TEST_PRIMARY, "k").is_none());
+    }
+
+    #[test]
+    fn same_name_with_different_types_does_not_collide() {
+        const SAME_I64: SearchNamespace<i64> = SearchNamespace::new("same");
+        const SAME_STRING: SearchNamespace<String> = SearchNamespace::new("same");
+        let cache = SearchCache::new();
+        cache.put(&SAME_I64, "k", Arc::new(1i64));
+        cache.put(&SAME_STRING, "k", Arc::new("value".to_owned()));
+        assert_eq!(cache.get(&SAME_I64, "k").map(|value| *value), Some(1));
+        assert_eq!(
+            cache.get(&SAME_STRING, "k").as_deref().map(String::as_str),
+            Some("value")
+        );
+        assert_eq!(cache.namespace_len("same"), 2);
+        cache.invalidate(&["same"]);
+        assert!(cache.get(&SAME_I64, "k").is_none());
+        assert!(cache.get(&SAME_STRING, "k").is_none());
     }
 
     #[test]
