@@ -2,6 +2,26 @@
 
 use super::*;
 
+/// 按预检或正式导出处理单个元数据条目：预检只统计压缩体积，正式导出写临时文件并登记。
+fn push_metadata_entries<T: Serialize>(
+    precheck: bool,
+    storage: &LocalStorage,
+    prefix: &str,
+    entry: &str,
+    records: &[T],
+    metadata_entry_sizes: &mut Vec<i64>,
+    metadata_entries: &mut Vec<RustupExportMetadataFile>,
+) -> Result<(), AppError> {
+    if precheck {
+        metadata_entry_sizes.push(measure_metadata_file(records)?);
+        return Ok(());
+    }
+    let entry = write_metadata_file(storage, prefix, entry, records)?;
+    metadata_entry_sizes.push(entry.size_bytes);
+    metadata_entries.push(entry);
+    Ok(())
+}
+
 // 导出计划由入口一次性传入过滤开关与仓库上下文，参数与配置字段一一对应，拆结构体收益低。
 #[allow(clippy::too_many_arguments)]
 pub(super) fn build_plan_files(
@@ -255,49 +275,70 @@ pub(super) fn build_plan_files(
     let mut metadata_entry_sizes: Vec<i64> = Vec::new();
     // 预检不落盘：只为每个元数据条目算出压缩后的字节数，避免在磁盘上留下无用产物。
     // 导出时写出临时文件，体积与预检完全一致（同一份 zstd 参数与 JSONL 拼装）。
-    macro_rules! push_metadata {
-        ($prefix:expr, $entry:expr, $records:expr) => {{
-            if precheck {
-                metadata_entry_sizes.push(measure_metadata_file($records)?);
-            } else {
-                let entry = write_metadata_file(&storage, $prefix, $entry, $records)?;
-                metadata_entry_sizes.push(entry.size_bytes);
-                metadata_entries.push(entry);
-            }
-        }};
-    }
     let result = (|| -> Result<(), AppError> {
-        push_metadata!(
+        push_metadata_entries(
+            precheck,
+            &storage,
             "rustup-v2-snapshots-",
             SNAPSHOTS_METADATA_ENTRY,
-            &snapshot_records
-        );
-        push_metadata!(
+            &snapshot_records,
+            &mut metadata_entry_sizes,
+            &mut metadata_entries,
+        )?;
+        push_metadata_entries(
+            precheck,
+            &storage,
             "rustup-v2-package-files-",
             PACKAGE_FILES_METADATA_ENTRY,
-            &package_records
-        );
-        push_metadata!("rustup-v2-matrix-", MATRIX_METADATA_ENTRY, &matrix_records);
-        push_metadata!(
+            &package_records,
+            &mut metadata_entry_sizes,
+            &mut metadata_entries,
+        )?;
+        push_metadata_entries(
+            precheck,
+            &storage,
+            "rustup-v2-matrix-",
+            MATRIX_METADATA_ENTRY,
+            &matrix_records,
+            &mut metadata_entry_sizes,
+            &mut metadata_entries,
+        )?;
+        push_metadata_entries(
+            precheck,
+            &storage,
             "rustup-v2-release-catalog-",
             RELEASE_CATALOG_METADATA_ENTRY,
-            &release_entries
-        );
-        push_metadata!(
+            &release_entries,
+            &mut metadata_entry_sizes,
+            &mut metadata_entries,
+        )?;
+        push_metadata_entries(
+            precheck,
+            &storage,
             "rustup-v2-channel-pointers-",
             CHANNEL_POINTERS_METADATA_ENTRY,
-            &pointer_entries
-        );
-        push_metadata!(
+            &pointer_entries,
+            &mut metadata_entry_sizes,
+            &mut metadata_entries,
+        )?;
+        push_metadata_entries(
+            precheck,
+            &storage,
             "rustup-v2-dist-cache-",
             DIST_CACHE_METADATA_ENTRY,
-            &dist_cache_files
-        );
-        push_metadata!(
+            &dist_cache_files,
+            &mut metadata_entry_sizes,
+            &mut metadata_entries,
+        )?;
+        push_metadata_entries(
+            precheck,
+            &storage,
             "rustup-v2-update-cache-",
             UPDATE_CACHE_METADATA_ENTRY,
-            &update_cache_files
-        );
+            &update_cache_files,
+            &mut metadata_entry_sizes,
+            &mut metadata_entries,
+        )?;
         Ok(())
     })();
     if let Err(error) = result {
