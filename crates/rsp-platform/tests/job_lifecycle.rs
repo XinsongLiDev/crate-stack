@@ -71,6 +71,51 @@ async fn require_job_reports_missing_job() {
 }
 
 #[tokio::test]
+async fn custom_lease_owner_is_used_for_claim_and_renewal() {
+    let Some(database) = prepare().await else {
+        return;
+    };
+    let lifecycle = JobLifecycle::with_lease_owner(database.clone(), "worker-a");
+    let model = lifecycle
+        .create(JobType::MetadataRebuild, "租约持有者注入", None)
+        .await
+        .expect("创建任务失败");
+    assert!(
+        lifecycle
+            .claim(model.id, 0, Some(std::time::Duration::from_secs(60)))
+            .await
+            .expect("领取应成功")
+            .is_some()
+    );
+    let claimed = job::Entity::find_by_id(model.id)
+        .one(&database)
+        .await
+        .expect("查询任务失败")
+        .expect("任务应存在");
+    assert_eq!(claimed.lease_owner.as_deref(), Some("worker-a"));
+    assert!(
+        lifecycle
+            .renew_lease_owned(
+                model.id,
+                JobType::MetadataRebuild,
+                std::time::Duration::from_secs(120),
+            )
+            .await
+            .expect("续租失败")
+    );
+    assert!(
+        !JobLifecycle::with_lease_owner(database.clone(), "worker-b")
+            .renew_lease_owned(
+                model.id,
+                JobType::MetadataRebuild,
+                std::time::Duration::from_secs(120),
+            )
+            .await
+            .expect("查询续租失败")
+    );
+}
+
+#[tokio::test]
 async fn running_progress_is_clamped_and_terminal_transitions_stop() {
     let Some(database) = prepare().await else {
         return;

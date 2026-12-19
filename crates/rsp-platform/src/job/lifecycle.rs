@@ -7,7 +7,7 @@
 //! - 运行中进度限制在 1..=99，通用进度限制在 0..=100；
 //! - `apply_snapshot` 只覆盖声明类型一致的任务。
 
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 use uuid::Uuid;
 
 use chrono::Utc;
@@ -41,12 +41,29 @@ pub fn current_lease_owner() -> &'static str {
 #[derive(Debug, Clone)]
 pub struct JobLifecycle {
     db: DatabaseConnection,
+    lease_owner: Arc<str>,
 }
 
 impl JobLifecycle {
     /// 由数据库连接构造。
     pub fn new(db: DatabaseConnection) -> Self {
-        Self { db }
+        Self {
+            db,
+            lease_owner: Arc::from(current_lease_owner()),
+        }
+    }
+
+    /// 使用指定租约持有者构造，供多实例与测试注入。
+    pub fn with_lease_owner(db: DatabaseConnection, lease_owner: impl Into<Arc<str>>) -> Self {
+        Self {
+            db,
+            lease_owner: lease_owner.into(),
+        }
+    }
+
+    /// 当前服务实例使用的租约持有者标识。
+    pub fn lease_owner(&self) -> &str {
+        &self.lease_owner
     }
 
     /// 创建等待执行的任务记录，进度为 0。
@@ -99,7 +116,7 @@ impl JobLifecycle {
     ) -> Result<Option<u32>, AppError> {
         let now = Utc::now().fixed_offset();
         let lease_expires_at = lease.map(|lease| now + to_chrono_duration(lease));
-        let lease_owner = lease.map(|_| current_lease_owner().to_owned());
+        let lease_owner = lease.map(|_| self.lease_owner.to_string());
         let active = job::ActiveModel {
             status: Set(JobStatus::Running.code()),
             progress: Set(normalize_running_progress(progress)),
@@ -143,7 +160,7 @@ impl JobLifecycle {
             .set(active)
             .filter(job::Column::Id.eq(job_id))
             .filter(job::Column::Status.eq(JobStatus::Running.code()))
-            .filter(job::Column::LeaseOwner.eq(current_lease_owner()))
+            .filter(job::Column::LeaseOwner.eq(self.lease_owner()))
             .exec(&self.db)
             .await
             .map_err(map_db_error)?;
@@ -168,7 +185,7 @@ impl JobLifecycle {
             .filter(job::Column::Id.eq(job_id))
             .filter(job::Column::JobType.eq(job_type.code()))
             .filter(job::Column::Status.eq(JobStatus::Running.code()))
-            .filter(job::Column::LeaseOwner.eq(current_lease_owner()))
+            .filter(job::Column::LeaseOwner.eq(self.lease_owner()))
             .exec(&self.db)
             .await
             .map_err(map_db_error)?;
@@ -415,7 +432,7 @@ impl JobLifecycle {
             .filter(job::Column::Id.eq(job_id))
             .filter(job::Column::JobType.eq(job_type.code()))
             .filter(job::Column::Status.eq(JobStatus::Running.code()))
-            .filter(job::Column::LeaseOwner.eq(current_lease_owner()));
+            .filter(job::Column::LeaseOwner.eq(self.lease_owner()));
         let result = if rollback_attempt {
             query
                 .col_expr(
@@ -452,7 +469,7 @@ impl JobLifecycle {
             .filter(job::Column::Id.eq(job_id))
             .filter(job::Column::JobType.eq(job_type.code()))
             .filter(job::Column::Status.eq(JobStatus::Running.code()))
-            .filter(job::Column::LeaseOwner.eq(current_lease_owner()))
+            .filter(job::Column::LeaseOwner.eq(self.lease_owner()))
             .exec(&self.db)
             .await
             .map_err(map_db_error)?;
