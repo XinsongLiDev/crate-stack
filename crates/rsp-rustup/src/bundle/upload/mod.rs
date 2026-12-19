@@ -33,6 +33,13 @@ use super::{
     RustupVolumeChunkProgressResponse, is_safe_export_file_name, is_sha256_hex,
 };
 
+/// rustup 导入后台任务参数；只读取 uploadId，忽略其它附加字段。
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RustupImportTaskRequest {
+    upload_id: String,
+}
+
 /// 多卷上传会话根目录（相对存储根）。
 pub const MULTIVOLUME_UPLOAD_ROOT: &str = "tmp/rustup-multivolume-upload";
 
@@ -378,13 +385,8 @@ impl RustupMultiVolumeUploadService {
         let upload_id = job
             .request_json
             .as_deref()
-            .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
-            .and_then(|value| {
-                value
-                    .get("uploadId")
-                    .and_then(serde_json::Value::as_str)
-                    .map(str::to_owned)
-            });
+            .and_then(|raw| serde_json::from_str::<RustupImportTaskRequest>(raw).ok())
+            .map(|request| request.upload_id);
         let Some(upload_id) = upload_id else {
             let message = "rustup 导入任务缺少 uploadId";
             let _ = lifecycle.mark_pending_failed(job_id, message).await;
