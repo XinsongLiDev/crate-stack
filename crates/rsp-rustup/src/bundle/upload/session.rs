@@ -15,7 +15,7 @@ pub fn validate_upload_manifest(
     if manifest.max_volume_size_bytes <= 0
         || manifest.total_volumes <= 0
         || manifest.volumes.is_empty()
-        || manifest.total_volumes as usize != manifest.volumes.len()
+        || usize::try_from(manifest.total_volumes).ok() != Some(manifest.volumes.len())
     {
         return Err(AppError::with_message(
             ErrorCode::CargoExportFileNameInvalid,
@@ -43,7 +43,7 @@ pub fn validate_upload_manifest(
             ));
         }
     }
-    if indexes.len() != manifest.total_volumes as usize {
+    if usize::try_from(manifest.total_volumes).ok() != Some(indexes.len()) {
         return Err(AppError::with_message(
             ErrorCode::CargoExportFileNameInvalid,
             "多卷 manifest 卷索引不连续",
@@ -93,7 +93,7 @@ pub(super) fn store_volume(
     let manifest = read_session_manifest(storage, upload_id)?;
     let expected = expected_volume(&manifest, volume_index)?;
     if file_name.trim() != expected.file_name {
-        let _ = fs::remove_file(source);
+        remove_temp_file(source);
         return Err(AppError::with_message(
             ErrorCode::CargoExportFileNameInvalid,
             "卷文件名或内容不合法",
@@ -128,8 +128,14 @@ pub(super) fn commit_volume(
         Ok(value) => value,
         Err(error) => return Err(io_error(source, error)),
     };
-    if metadata.len() == 0 || metadata.len() as i64 != expected.size_bytes {
-        let _ = fs::remove_file(source);
+    let actual_size = i64::try_from(metadata.len()).map_err(|_| {
+        AppError::with_message(
+            ErrorCode::CargoExportFileNameInvalid,
+            "分卷大小或 SHA-256 校验失败",
+        )
+    })?;
+    if metadata.len() == 0 || actual_size != expected.size_bytes {
+        remove_temp_file(source);
         return Err(AppError::with_message(
             ErrorCode::CargoExportFileNameInvalid,
             "分卷大小或 SHA-256 校验失败",
@@ -140,13 +146,13 @@ pub(super) fn commit_volume(
         None => match digest_file(source) {
             Ok(value) => value,
             Err(error) => {
-                let _ = fs::remove_file(source);
+                remove_temp_file(source);
                 return Err(error);
             }
         },
     };
     if !sha256.eq_ignore_ascii_case(expected.sha256.trim()) {
-        let _ = fs::remove_file(source);
+        remove_temp_file(source);
         return Err(AppError::with_message(
             ErrorCode::CargoExportFileNameInvalid,
             "分卷大小或 SHA-256 校验失败",
@@ -156,19 +162,19 @@ pub(super) fn commit_volume(
     let source_file = match fs::File::open(source) {
         Ok(file) => file,
         Err(error) => {
-            let _ = fs::remove_file(source);
+            remove_temp_file(source);
             return Err(io_error(source, error));
         }
     };
     // 落盘数据可能还在页缓存里，改名之前先 fsync，避免断电后得到一个长度对、
     // 内容为空洞的 "已上传" 分卷。
     if let Err(error) = source_file.sync_all() {
-        let _ = fs::remove_file(source);
+        remove_temp_file(source);
         return Err(io_error(source, error));
     }
     drop(source_file);
     if let Err(error) = fs::rename(source, &target) {
-        let _ = fs::remove_file(source);
+        remove_temp_file(source);
         return Err(io_error(&target, error));
     }
     touch_session(storage, upload_id, manifest)?;
@@ -188,7 +194,7 @@ pub(super) fn store_volume_chunk(
     source: &Path,
 ) -> Result<RustupMultiVolumeUploadSessionResponse, AppError> {
     if chunk_index < 0 {
-        let _ = fs::remove_file(source);
+        remove_temp_file(source);
         return Err(AppError::with_message(
             ErrorCode::CargoExportFileNameInvalid,
             "分片索引不合法",
@@ -198,7 +204,7 @@ pub(super) fn store_volume_chunk(
     expected_volume(&manifest, volume_index)?;
     let target = volume_chunk_path(storage, upload_id, volume_index, chunk_index)?;
     if let Err(error) = move_file_into_place(source, &target) {
-        let _ = fs::remove_file(source);
+        remove_temp_file(source);
         return Err(error);
     }
     touch_session(storage, upload_id, &manifest)?;
@@ -225,14 +231,25 @@ pub(super) fn merge_volume_chunks(
         ));
     }
     for (position, chunk) in chunks.iter().enumerate() {
-        if chunk.index != position as i32 {
+        if i32::try_from(position).ok() != Some(chunk.index) {
             return Err(AppError::with_message(
                 ErrorCode::ArtifactDuplicate,
                 "分卷分片未上传完整",
             ));
         }
     }
-    let total: i64 = chunks.iter().map(|chunk| chunk.size_bytes).sum();
+    let total = chunks
+        .iter()
+        .try_fold(0_i64, |acc, chunk| {
+            if chunk.size_bytes < 0 {
+                None
+            } else {
+                acc.checked_add(chunk.size_bytes)
+            }
+        })
+        .ok_or_else(|| {
+            AppError::with_message(ErrorCode::ArtifactDuplicate, "分卷分片未上传完整")
+        })?;
     if total != expected.size_bytes {
         return Err(AppError::with_message(
             ErrorCode::ArtifactDuplicate,
@@ -242,14 +259,14 @@ pub(super) fn merge_volume_chunks(
     let staging = volume_staging_file(storage, upload_id, volume_index)?;
     let merged = merge_chunks_into(&chunks, &staging);
     if let Err(error) = merged {
-        let _ = fs::remove_file(&staging);
+        remove_temp_file(&staging);
         return Err(error);
     }
     let response = match commit_volume(storage, upload_id, &manifest, volume_index, &staging, None)
     {
         Ok(value) => value,
         Err(error) => {
-            let _ = fs::remove_file(&staging);
+            remove_temp_file(&staging);
             return Err(error);
         }
     };
@@ -274,18 +291,17 @@ fn merge_chunks_into(chunks: &[VolumeChunk], staging: &Path) -> Result<(), AppEr
         .map_err(|error| io_error(staging, error))?;
     let mut offset = 0_u64;
     for batch in chunks.chunks(MERGE_WORKERS) {
-        let plan = batch
-            .iter()
-            .scan(offset, |cursor, chunk| {
-                let start = *cursor;
-                *cursor += chunk.size_bytes.max(0) as u64;
-                Some((chunk, start))
-            })
-            .collect::<Vec<_>>();
-        offset = plan
-            .last()
-            .map(|(chunk, start)| start + chunk.size_bytes.max(0) as u64)
-            .unwrap_or(offset);
+        let mut plan = Vec::with_capacity(batch.len());
+        for chunk in batch {
+            let start = offset;
+            let length = u64::try_from(chunk.size_bytes).map_err(|_| {
+                AppError::with_message(ErrorCode::ArtifactDuplicate, "分卷分片大小不合法")
+            })?;
+            offset = offset.checked_add(length).ok_or_else(|| {
+                AppError::with_message(ErrorCode::ArtifactDuplicate, "分卷分片大小不合法")
+            })?;
+            plan.push((chunk, start));
+        }
         std::thread::scope(|scope| -> Result<(), AppError> {
             let handles = plan
                 .iter()
@@ -334,7 +350,7 @@ pub(super) fn discard_volume_chunks(
     let manifest = read_session_manifest(storage, upload_id)?;
     expected_volume(&manifest, volume_index)?;
     for chunk in uploaded_volume_chunks(storage, upload_id, volume_index)? {
-        let _ = fs::remove_file(&chunk.path);
+        remove_temp_file(&chunk.path);
     }
     let uploaded_volumes = uploaded_volumes(storage, upload_id, &manifest)?;
     Ok(RustupMultiVolumeUploadSessionResponse {
@@ -387,10 +403,14 @@ pub(super) fn uploaded_volume_chunks(
         if !metadata.is_file() {
             continue;
         }
+        let Ok(size_bytes) = i64::try_from(metadata.len()) else {
+            tracing::warn!(path = %path.display(), "rustup 分卷分片大小超出范围，跳过");
+            continue;
+        };
         chunks.push(VolumeChunk {
             index,
             path,
-            size_bytes: metadata.len() as i64,
+            size_bytes,
         });
     }
     chunks.sort_by_key(|chunk| chunk.index);
@@ -436,9 +456,9 @@ pub(super) fn move_file_into_place(source: &Path, target: &Path) -> Result<(), A
                 .and_then(|_| {
                     fs::rename(&staging, target).map_err(|error| io_error(target, error))
                 });
-            let _ = fs::remove_file(source);
+            remove_temp_file(source);
             if let Err(error) = copied {
-                let _ = fs::remove_file(&staging);
+                remove_temp_file(&staging);
                 return Err(error);
             }
             Ok(())
@@ -505,8 +525,10 @@ pub(super) fn import_progress_reporter(
         if total <= 0 {
             return;
         }
-        let ratio = (completed as f64 / total as f64).clamp(0.0, 1.0);
-        let progress = 20 + (ratio * 75.0) as i32;
+        let completed = i128::from(completed.clamp(0, total));
+        let total = i128::from(total);
+        let offset = i32::try_from(completed * 75 / total).unwrap_or(75);
+        let progress = 20 + offset;
         if progress < last.load(Ordering::Relaxed) + 3 {
             return;
         }
@@ -629,7 +651,7 @@ pub(super) fn uploaded_volumes(
         let path = directory.join(format!("{}{VOLUME_SUFFIX}", volume.volume_index));
         if let Ok(metadata) = fs::metadata(&path)
             && metadata.is_file()
-            && metadata.len() as i64 == volume.size_bytes
+            && i64::try_from(metadata.len()).ok() == Some(volume.size_bytes)
         {
             uploaded.push(volume.volume_index);
         }
@@ -719,14 +741,23 @@ pub(super) fn build_upload_id(manifest_bytes: &[u8], selection_bytes: &[u8]) -> 
 pub(super) fn write_atomic(path: &Path, body: &[u8]) -> Result<(), AppError> {
     let temp = path.with_extension(format!("json.tmp-{}", uuid::Uuid::new_v4()));
     if let Err(error) = fs::write(&temp, body) {
-        let _ = fs::remove_file(&temp);
+        remove_temp_file(&temp);
         return Err(io_error(&temp, error));
     }
     if let Err(error) = fs::rename(&temp, path) {
-        let _ = fs::remove_file(&temp);
+        remove_temp_file(&temp);
         return Err(io_error(path, error));
     }
     Ok(())
+}
+
+/// 删除临时文件；清理失败时记录日志，不覆盖调用方正在返回的主错误。
+fn remove_temp_file(path: &Path) {
+    if let Err(error) = fs::remove_file(path)
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
+        tracing::warn!(path = %path.display(), %error, "清理 rustup 分卷临时文件失败");
+    }
 }
 
 pub(super) fn io_error(path: &Path, error: std::io::Error) -> AppError {

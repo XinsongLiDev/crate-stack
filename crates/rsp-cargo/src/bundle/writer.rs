@@ -175,7 +175,19 @@ pub(super) fn write_multi_volume_bundle(
     }
     let mut volumes: Vec<WrittenVolume> = Vec::new();
     for (offset, group) in groups.iter().enumerate() {
-        let volume_index = i32::try_from(offset + 1).unwrap_or(i32::MAX);
+        let volume_index = match offset
+            .checked_add(1)
+            .and_then(|value| i32::try_from(value).ok())
+        {
+            Some(index) => index,
+            None => {
+                rollback_volumes(storage, &volumes);
+                return Err(AppError::with_message(
+                    ErrorCode::CargoExportRegistryLimitExceeded,
+                    "导出卷数量超出范围",
+                ));
+            }
+        };
         let file_name = volume_file_name(prefix, volume_index);
         let relative_path = format!("exports/{file_name}");
         let selected: Vec<BundleEntry> = group
