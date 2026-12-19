@@ -157,12 +157,25 @@ impl UpstreamDiscovery {
             }
             buffer.extend_from_slice(&chunk);
         }
-        let parsed: serde_json::Value = serde_json::from_slice(&buffer).ok()?;
-        let template = parsed.get("dl")?.as_str()?.trim().to_owned();
-        if template.is_empty() {
-            return None;
-        }
+        let template = parse_cargo_download_template(&buffer)?;
         normalize_cargo_download_url(&config_url, &template)
+    }
+}
+
+/// Cargo sparse index config.json 中本模块关心的字段；未知字段保持忽略。
+#[derive(serde::Deserialize)]
+struct CargoIndexConfig {
+    dl: Option<String>,
+}
+
+/// 从 Cargo sparse index 的 config.json 正文提取非空下载模板。
+fn parse_cargo_download_template(body: &[u8]) -> Option<String> {
+    let parsed: CargoIndexConfig = serde_json::from_slice(body).ok()?;
+    let template = parsed.dl?.trim().to_owned();
+    if template.is_empty() {
+        None
+    } else {
+        Some(template)
     }
 }
 
@@ -416,5 +429,19 @@ mod tests {
             .as_deref(),
             Some("https://mirror.local/index/api/v1/crates/{crate}/{version}/download")
         );
+    }
+
+    #[test]
+    fn config_parser_reads_dl_and_ignores_unknown_fields() {
+        assert_eq!(
+            parse_cargo_download_template(
+                br#"{"dl":" https://mirror.local/api/v1/crates ","api":null}"#
+            )
+            .as_deref(),
+            Some("https://mirror.local/api/v1/crates")
+        );
+        assert!(parse_cargo_download_template(br#"{"dl":""}"#).is_none());
+        assert!(parse_cargo_download_template(br#"{"api":null}"#).is_none());
+        assert!(parse_cargo_download_template(b"{not-json").is_none());
     }
 }
