@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use rsp_config::ProxyCacheConfig;
 use rsp_platform::proxy::{ProxyRevalidationQueue, RevalidationAdmission};
-use tokio::sync::Notify;
+use tokio::sync::{Notify, oneshot};
 
 fn cache_config(concurrency: u32, capacity: u32) -> ProxyCacheConfig {
     ProxyCacheConfig {
@@ -20,11 +20,19 @@ async fn accepted_task_runs_and_releases_slot() {
     let queue = ProxyRevalidationQueue::new(&cache_config(2, 2));
     let done = Arc::new(AtomicUsize::new(0));
     let flag = Arc::clone(&done);
+    let (finished_tx, finished_rx) = oneshot::channel();
     let admission = queue.submit("cargo-index|a".to_owned(), async move {
         flag.fetch_add(1, Ordering::SeqCst);
+        let _ = finished_tx.send(());
     });
     assert_eq!(admission, RevalidationAdmission::Accepted);
-    tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+    finished_rx.await.expect("任务应执行");
+    for _ in 0..10 {
+        tokio::task::yield_now().await;
+        if queue.admitted() == 0 && queue.inflight_len() == 0 {
+            break;
+        }
+    }
     assert_eq!(done.load(Ordering::SeqCst), 1, "任务应被执行一次");
     assert_eq!(queue.admitted(), 0, "任务结束后应归还准入名额");
     assert_eq!(queue.inflight_len(), 0, "任务结束后应清空在飞键");
