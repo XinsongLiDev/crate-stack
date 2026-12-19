@@ -446,7 +446,7 @@ impl RustupSyncTaskService {
             return Ok(());
         }
         // 多取一些候选：并发派发时某些行可能已被其他调用领取，避免本轮空闲许可被浪费。
-        let candidate_limit = (available.saturating_mul(2)).max(1) as u64;
+        let candidate_limit = u64::try_from(available.saturating_mul(2).max(1)).unwrap_or(u64::MAX);
         let files = rustup_sync_task_file::Entity::find()
             .filter(rustup_sync_task_file::Column::TaskId.eq(task_id))
             .filter(rustup_sync_task_file::Column::RunToken.eq(run_token))

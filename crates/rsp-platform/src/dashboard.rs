@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use rsp_common::AppError;
+use rsp_common::{AppError, ErrorCode};
 use rsp_infra::entity::{artifact, crate_version, repository};
 use sea_orm::{
     ColumnTrait, DatabaseConnection, EntityTrait, FromQueryResult, PaginatorTrait, QueryFilter,
@@ -68,11 +68,15 @@ impl DashboardService {
         let cargo_registry_versions = crate_version::Entity::find()
             .count(&self.db)
             .await
-            .map_err(map_db_error)? as i64;
+            .map_err(map_db_error)?;
+        let cargo_registry_versions = i64::try_from(cargo_registry_versions)
+            .map_err(|_| AppError::new(ErrorCode::InternalError))?;
         let repositories = repository::Entity::find()
             .count(&self.db)
             .await
-            .map_err(map_db_error)? as i64;
+            .map_err(map_db_error)?;
+        let repositories =
+            i64::try_from(repositories).map_err(|_| AppError::new(ErrorCode::InternalError))?;
         let storage_bytes = self.storage_bytes().await?;
         Ok(DashboardView {
             cargo_artifacts,
@@ -100,8 +104,8 @@ async fn artifact_count(db: &DatabaseConnection, kind: i32) -> Result<i64, AppEr
         .filter(artifact::Column::Kind.eq(kind))
         .count(db)
         .await
-        .map(|count| count as i64)
         .map_err(map_db_error)
+        .and_then(|count| i64::try_from(count).map_err(|_| AppError::new(ErrorCode::InternalError)))
 }
 
 /// 统计存储路径去重后的文件总字节数，覆盖四张登记表。

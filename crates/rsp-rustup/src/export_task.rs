@@ -291,8 +291,8 @@ impl RustupExportTaskService {
                 let progress = if total <= 0 {
                     5
                 } else {
-                    let ratio = (completed as f64) * 90.0 / (total as f64);
-                    5 + ratio.min(90.0) as i32
+                    let scaled = completed.max(0).saturating_mul(90) / total;
+                    5 + i32::try_from(scaled).unwrap_or(90).clamp(0, 90)
                 };
                 if progress >= last.load(Ordering::Relaxed) + 2 {
                     last.store(progress, Ordering::Relaxed);

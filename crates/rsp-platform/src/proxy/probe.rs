@@ -72,7 +72,7 @@ impl UpstreamProber {
                 };
             }
         };
-        let timeout = Duration::from_millis(timeout_ms.max(1) as u64);
+        let timeout = Duration::from_millis(u64::try_from(timeout_ms.max(1)).unwrap_or(1));
 
         match self.client.head(&probe_url).timeout(timeout).send().await {
             Ok(response) => {

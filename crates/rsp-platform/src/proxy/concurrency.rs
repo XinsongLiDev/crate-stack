@@ -37,8 +37,12 @@ impl ProxyDownloadConcurrencyLimiter {
     /// 构造限流器。
     pub fn new(cargo: u32, rustup: u32) -> Self {
         Self {
-            cargo: Arc::new(Semaphore::new(cargo.max(1) as usize)),
-            rustup: Arc::new(Semaphore::new(rustup.max(1) as usize)),
+            cargo: Arc::new(Semaphore::new(
+                usize::try_from(cargo.max(1)).unwrap_or(usize::MAX),
+            )),
+            rustup: Arc::new(Semaphore::new(
+                usize::try_from(rustup.max(1)).unwrap_or(usize::MAX),
+            )),
             limits: Mutex::new(HashMap::new()),
         }
     }
@@ -132,7 +136,9 @@ pub fn endpoint_key(endpoint: &EffectiveProxyEndpoint) -> String {
 
 fn endpoint_max_concurrency(endpoint: &EffectiveProxyEndpoint) -> usize {
     match endpoint.max_concurrent_downloads {
-        Some(value) if value > 0 => value as usize,
+        Some(value) if value > 0 => {
+            usize::try_from(value).unwrap_or(DEFAULT_MAX_CONCURRENT_DOWNLOADS)
+        }
         _ => DEFAULT_MAX_CONCURRENT_DOWNLOADS,
     }
 }

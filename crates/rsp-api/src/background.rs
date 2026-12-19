@@ -414,8 +414,9 @@ pub fn spawn_sha256_cache_cleanup(
     };
     let cache =
         rsp_platform::sha256_cache::Sha256MtimeCache::new(database, &state.config().local_scan);
-    let delay =
-        std::time::Duration::from_millis(rsp_platform::sha256_cache::CACHE_CLEANUP_DELAY_MS as u64);
+    let delay = std::time::Duration::from_millis(
+        u64::try_from(rsp_platform::sha256_cache::CACHE_CLEANUP_DELAY_MS).unwrap_or(u64::MAX),
+    );
     Some(tokio::spawn(async move {
         let mut ticker = new_ticker(delay);
         if !wait_first_tick(&mut ticker, &cancel).await {

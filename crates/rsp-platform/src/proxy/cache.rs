@@ -312,7 +312,7 @@ impl ProxyCacheMetadataService {
             repository_code: Set(request.repository_code.clone()),
             cache_key: Set(request.cache_key()),
             storage_path: Set(to_slash(&relative)),
-            size_bytes: Set(stored.size as i64),
+            size_bytes: Set(i64::try_from(stored.size).unwrap_or(i64::MAX)),
             sha256: Set(stored.sha256.clone()),
             content_type: Set(Some(request.content_type.clone())),
             state: Set(ProxyCacheEntryState::Stale.code()),
@@ -386,7 +386,7 @@ pub fn reusable_stored(
     if entry.sha256.trim().is_empty() {
         return None;
     }
-    if entry.size_bytes < 0 || entry.size_bytes as u64 != size {
+    if entry.size_bytes < 0 || u64::try_from(entry.size_bytes).ok() != Some(size) {
         return None;
     }
     if modified_ms > entry.file_modified_at.saturating_add(MTIME_TOLERANCE_MS) {

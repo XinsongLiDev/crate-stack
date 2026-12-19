@@ -485,7 +485,7 @@ impl ProxyHealthRegistry {
                 let next = health
                     .current_cooldown_ms
                     .saturating_mul(2)
-                    .min(base.saturating_mul(MAX_COOLDOWN_MULTIPLIER as u64))
+                    .min(base.saturating_mul(u64::from(MAX_COOLDOWN_MULTIPLIER)))
                     .max(base);
                 health.current_cooldown_ms = next;
                 health.state = CircuitState::Open;

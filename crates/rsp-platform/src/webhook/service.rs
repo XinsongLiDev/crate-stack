@@ -783,14 +783,15 @@ fn claim_statement(
 
 /// 把配置的退避基数夹到 `1..=MAX_RETRY_BACKOFF_MS` 毫秒。
 fn clamp_retry_backoff(retry_backoff_ms: u64) -> i64 {
-    let clamped = retry_backoff_ms.clamp(1, MAX_RETRY_BACKOFF_MS as u64);
+    let upper = u64::try_from(MAX_RETRY_BACKOFF_MS).unwrap_or(u64::MAX);
+    let clamped = retry_backoff_ms.clamp(1, upper);
     i64::try_from(clamped).unwrap_or(MAX_RETRY_BACKOFF_MS)
 }
 
 /// 第 `attempt` 次失败后的退避时长：`base * 2^(attempt-1)`，夹到 24 小时上限。
 fn retry_delay_ms(base_ms: i64, attempt: i32) -> i64 {
     let base = base_ms.clamp(1, MAX_RETRY_BACKOFF_MS);
-    let exponent = attempt.saturating_sub(1).clamp(0, 30) as u32;
+    let exponent = u32::try_from(attempt.saturating_sub(1).clamp(0, 30)).unwrap_or(0);
     base.saturating_mul(1_i64 << exponent)
         .min(MAX_RETRY_BACKOFF_MS)
 }

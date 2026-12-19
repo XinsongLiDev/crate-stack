@@ -175,9 +175,10 @@ impl ProxyFetcher {
             return self.cached_result(request, policy, entry.as_ref()).await;
         }
 
-        let can_serve_stale = entry
-            .as_ref()
-            .is_none_or(|row| now <= row.expires_at + policy.stale_ttl_ms as i64);
+        let can_serve_stale = entry.as_ref().is_none_or(|row| {
+            let stale_ttl = i64::try_from(policy.stale_ttl_ms).unwrap_or(i64::MAX);
+            now <= row.expires_at.saturating_add(stale_ttl)
+        });
         if can_serve_stale {
             self.metadata
                 .mark_state(request, ProxyCacheEntryState::Stale)
@@ -260,14 +261,14 @@ impl ProxyFetcher {
                 match self.request_text(endpoint, upstream_path, max_bytes).await {
                     Ok(text) => {
                         let elapsed = started.elapsed();
-                        self.health
-                            .record_success_metrics(&key, elapsed, text.len() as u64);
+                        let bytes = u64::try_from(text.len()).unwrap_or(u64::MAX);
+                        self.health.record_success_metrics(&key, elapsed, bytes);
                         self.health.clear_not_found(&key, upstream_path);
                         tracing::debug!(
                             proxy = ?endpoint.proxy_code,
                             round,
-                            elapsed_ms = elapsed.as_millis() as u64,
-                            bytes = text.len() as u64,
+                            elapsed_ms = elapsed_millis_u64(elapsed),
+                            bytes,
                             "代理文本回源成功"
                         );
                         return Ok(text);
@@ -290,7 +291,7 @@ impl ProxyFetcher {
                         tracing::warn!(
                             proxy = ?endpoint.proxy_code,
                             round,
-                            elapsed_ms = elapsed.as_millis() as u64,
+                            elapsed_ms = elapsed_millis_u64(elapsed),
                             code = error.code().as_code(),
                             slow_source,
                             "代理文本回源失败，切换下一个端点"
@@ -556,7 +557,7 @@ impl ProxyFetcher {
                         tracing::debug!(
                             proxy = ?endpoint.proxy_code,
                             round,
-                            elapsed_ms = elapsed.as_millis() as u64,
+                            elapsed_ms = elapsed_millis_u64(elapsed),
                             bytes,
                             "代理缓存回源成功"
                         );
@@ -582,7 +583,7 @@ impl ProxyFetcher {
                         tracing::warn!(
                             proxy = ?endpoint.proxy_code,
                             round,
-                            elapsed_ms = elapsed.as_millis() as u64,
+                            elapsed_ms = elapsed_millis_u64(elapsed),
                             code = error.code().as_code(),
                             slow_source,
                             "代理缓存回源失败，切换下一个端点"
@@ -798,4 +799,8 @@ impl ProxyFetcher {
         let view = service.current_environment().await;
         view.offline_lock || view.environment == 1
     }
+}
+
+fn elapsed_millis_u64(elapsed: Duration) -> u64 {
+    u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX)
 }

@@ -173,7 +173,7 @@ impl SearchCache {
         match cache {
             Some(cache) => {
                 cache.run_pending_tasks();
-                cache.entry_count() as usize
+                usize::try_from(cache.entry_count()).unwrap_or(usize::MAX)
             }
             None => 0,
         }
@@ -187,13 +187,10 @@ impl SearchCache {
     /// 全部命名空间的条目总数。
     pub fn total_len(&self) -> usize {
         let caches: Vec<NamespaceCache> = self.lock().values().cloned().collect();
-        caches
-            .iter()
-            .map(|cache| {
-                cache.run_pending_tasks();
-                cache.entry_count() as usize
-            })
-            .sum()
+        caches.iter().fold(0_usize, |total, cache| {
+            cache.run_pending_tasks();
+            total.saturating_add(usize::try_from(cache.entry_count()).unwrap_or(usize::MAX))
+        })
     }
 
     fn namespace(&self, namespace: &str) -> NamespaceCache {
@@ -202,7 +199,7 @@ impl SearchCache {
             return cache.clone();
         }
         let cache = Cache::builder()
-            .max_capacity(self.max_entries as u64)
+            .max_capacity(u64::try_from(self.max_entries).unwrap_or(u64::MAX))
             .time_to_live(self.ttl)
             .eviction_policy(EvictionPolicy::lru())
             .build();

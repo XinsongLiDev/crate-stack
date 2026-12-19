@@ -804,16 +804,24 @@ fn progress_percent_for(status: i32, phase: i32, counters: &FileCounters) -> i32
     if counters.total <= 0 && counters.total_bytes <= 0 {
         return if phase == TASK_PHASE_METADATA { 10 } else { 0 };
     }
-    let ratio = if counters.total_bytes > 0 {
-        counters.downloaded_bytes as f64 / counters.total_bytes as f64
+    let percent = if counters.total_bytes > 0 {
+        let total = i128::from(counters.total_bytes.max(1));
+        let done = i128::from(counters.downloaded_bytes.max(0));
+        done.saturating_mul(100) / total
     } else if counters.total > 0 {
         // 字节未知时回退文件口径；失败文件不计入完成，避免把失败伪装成进度。
-        (counters.downloaded + counters.skipped) as f64 / counters.total as f64
+        let total = i128::from(counters.total.max(1));
+        let done = i128::from(
+            counters
+                .downloaded
+                .max(0)
+                .saturating_add(counters.skipped.max(0)),
+        );
+        done.saturating_mul(100) / total
     } else {
-        0.0
+        0
     };
-    let percent = (ratio * 100.0).round() as i32;
-    percent.clamp(0, 99)
+    i32::try_from(percent).unwrap_or(99).clamp(0, 99)
 }
 
 fn to_job_status(status: i32) -> JobStatus {
