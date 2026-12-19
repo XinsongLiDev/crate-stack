@@ -97,21 +97,20 @@ impl LocalScanService {
     /// 获取扫描租约。
     pub(super) async fn acquire_lease(&self) -> Result<String, AppError> {
         let token = uuid::Uuid::new_v4().to_string();
-        let now = rsp_common::time::now().timestamp_millis();
+        let now = self.clock.now();
+        let now_ms = now.timestamp_millis();
+        let now_offset = now.fixed_offset();
         let lease_ttl = i64::try_from(self.config.local_scan.lease_ttl_ms).unwrap_or(i64::MAX);
-        let expires_at = now.saturating_add(lease_ttl);
+        let expires_at = now_ms.saturating_add(lease_ttl);
         let updated = LeaseEntity::update_many()
             .col_expr(LeaseColumn::OwnerToken, Expr::value(Some(token.clone())))
             .col_expr(LeaseColumn::ExpiresAt, Expr::value(expires_at))
-            .col_expr(
-                LeaseColumn::UpdatedAt,
-                Expr::value(rsp_common::time::now().fixed_offset()),
-            )
+            .col_expr(LeaseColumn::UpdatedAt, Expr::value(now_offset))
             .filter(LeaseColumn::LockName.eq(LEASE_LOCK_NAME))
             .filter(
                 Condition::any()
                     .add(LeaseColumn::OwnerToken.is_null())
-                    .add(LeaseColumn::ExpiresAt.lte(now)),
+                    .add(LeaseColumn::ExpiresAt.lte(now_ms)),
             )
             .exec(&self.db)
             .await
@@ -125,13 +124,12 @@ impl LocalScanService {
             .await
             .map_err(map_db_error)?;
         if existing.is_none() {
-            let now_at = rsp_common::time::now().fixed_offset();
             let active = local_scan_lease::ActiveModel {
                 lock_name: Set(LEASE_LOCK_NAME.to_owned()),
                 owner_token: Set(Some(token.clone())),
                 expires_at: Set(expires_at),
-                created_at: Set(now_at),
-                updated_at: Set(now_at),
+                created_at: Set(now_offset),
+                updated_at: Set(now_offset),
                 ..Default::default()
             };
             if active.insert(&self.db).await.is_ok() {

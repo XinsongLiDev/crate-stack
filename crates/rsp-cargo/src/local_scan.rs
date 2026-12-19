@@ -8,6 +8,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+use rsp_common::time::Clock;
 use rsp_common::{AppError, ErrorCode};
 use rsp_config::Config;
 use rsp_infra::LocalStorage;
@@ -524,13 +525,13 @@ fn rustup_file_type(file_type: RustupScanFileType) -> LocalScanFileType {
 }
 
 /// 释放指定数据库连接上的本地扫描租约。
-pub(super) async fn release_lease_for(db: &DatabaseConnection, token: &str) {
+pub(super) async fn release_lease_for(db: &DatabaseConnection, token: &str, clock: &Clock) {
     let result = LeaseEntity::update_many()
         .col_expr(LeaseColumn::OwnerToken, Expr::value(Some(String::new())))
         .col_expr(LeaseColumn::ExpiresAt, Expr::value(0_i64))
         .col_expr(
             LeaseColumn::UpdatedAt,
-            Expr::value(rsp_common::time::now().fixed_offset()),
+            Expr::value(clock.now().fixed_offset()),
         )
         .filter(LeaseColumn::LockName.eq(LEASE_LOCK_NAME))
         .filter(LeaseColumn::OwnerToken.eq(token))
@@ -550,6 +551,7 @@ pub struct LocalScanService {
     queue: Option<std::sync::Arc<JobQueue>>,
     rustup: Option<std::sync::Arc<dyn RustupScanDelegate>>,
     sha256: Sha256MtimeCache,
+    clock: Clock,
 }
 
 mod api;
@@ -573,6 +575,7 @@ impl LocalScanService {
             queue: None,
             rustup: None,
             sha256,
+            clock: Clock::system(),
         }
     }
 
@@ -590,6 +593,12 @@ impl LocalScanService {
     /// 注入任务队列；未注入时回退为直接 spawn。
     pub fn with_queue(mut self, queue: Option<std::sync::Arc<JobQueue>>) -> Self {
         self.queue = queue;
+        self
+    }
+
+    /// 注入时间源；未注入时使用系统时钟。
+    pub fn with_clock(mut self, clock: Clock) -> Self {
+        self.clock = clock;
         self
     }
 }
@@ -864,5 +873,66 @@ mod tests {
             "读取 crate 元数据应通过 spawn_blocking 让出异步运行时线程"
         );
         std::fs::remove_file(&path).expect("cleanup");
+    }
+
+    async fn test_database() -> Option<DatabaseConnection> {
+        match rsp_infra::testing::connect_test_database("cargo_local_scan", 1, 4).await {
+            Ok(database) => Some(database),
+            Err(error) => {
+                rsp_infra::testing::skip(format!("跳过本地扫描租约测试：数据库准备失败（{error}）"))
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn lease_expiration_uses_injected_clock() {
+        use std::sync::Arc;
+
+        let Some(database) = test_database().await else {
+            return;
+        };
+        let base = chrono::DateTime::from_timestamp_millis(1_700_000_000_000)
+            .expect("固定时间戳必须可转换");
+        let now = Arc::new(std::sync::Mutex::new(base));
+        let clock = Clock::new({
+            let now = Arc::clone(&now);
+            move || *now.lock().expect("测试时钟锁不可用")
+        });
+        let mut config = Config::default();
+        config.local_scan.lease_ttl_ms = 1_000;
+        let service = LocalScanService::new(
+            database.clone(),
+            LocalStorage::new(std::env::temp_dir(), false),
+            config,
+        )
+        .with_clock(clock.clone());
+
+        let first = service.acquire_lease().await.expect("首次获取租约应成功");
+        let blocked = service.acquire_lease().await;
+        assert!(blocked.is_err(), "租约有效期内应拒绝重复获取");
+
+        *now.lock().expect("测试时钟锁不可用") += chrono::Duration::milliseconds(1_000);
+        let second = service.acquire_lease().await.expect("租约到期后应可获取");
+        assert_ne!(first, second);
+        let row = LeaseEntity::find()
+            .one(&database)
+            .await
+            .expect("查询租约失败")
+            .expect("租约记录应存在");
+        assert_eq!(row.owner_token.as_deref(), Some(second.as_str()));
+        assert_eq!(row.expires_at, base.timestamp_millis() + 2_000);
+
+        release_lease_for(&database, &second, &clock).await;
+        let released = LeaseEntity::find()
+            .one(&database)
+            .await
+            .expect("查询租约失败")
+            .expect("租约记录应存在");
+        assert_eq!(released.owner_token.as_deref(), Some(""));
+        assert_eq!(released.expires_at, 0);
+        assert_eq!(
+            released.updated_at.timestamp_millis(),
+            base.timestamp_millis() + 1_000
+        );
     }
 }

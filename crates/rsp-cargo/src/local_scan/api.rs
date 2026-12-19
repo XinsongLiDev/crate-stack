@@ -7,16 +7,17 @@ use super::*;
 struct ScanLeaseGuard {
     db: DatabaseConnection,
     token: String,
+    clock: Clock,
 }
 
 impl ScanLeaseGuard {
-    fn new(db: DatabaseConnection, token: String) -> Self {
-        Self { db, token }
+    fn new(db: DatabaseConnection, token: String, clock: Clock) -> Self {
+        Self { db, token, clock }
     }
 
     async fn release(mut self) {
         let token = std::mem::take(&mut self.token);
-        release_lease_for(&self.db, &token).await;
+        release_lease_for(&self.db, &token, &self.clock).await;
     }
 }
 
@@ -30,8 +31,9 @@ impl Drop for ScanLeaseGuard {
             return;
         };
         let db = self.db.clone();
+        let clock = self.clock.clone();
         handle.spawn(async move {
-            release_lease_for(&db, &token).await;
+            release_lease_for(&db, &token, &clock).await;
         });
     }
 }
@@ -70,7 +72,7 @@ impl LocalScanService {
         request: &LocalScanRequest,
     ) -> Result<LocalScanResponse, AppError> {
         let token = self.acquire_lease().await?;
-        let lease = ScanLeaseGuard::new(self.db.clone(), token);
+        let lease = ScanLeaseGuard::new(self.db.clone(), token, self.clock.clone());
         let result = self.scan_import_inbox_inner(request).await;
         lease.release().await;
         result
