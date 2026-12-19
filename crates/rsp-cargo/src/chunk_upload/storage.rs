@@ -540,11 +540,19 @@ pub(super) fn cleanup_session(storage: &LocalStorage, upload_id: &str) -> Result
 }
 
 pub(super) fn cleanup_expired(storage: &LocalStorage, ttl: Duration) -> Result<usize, AppError> {
+    cleanup_expired_at(storage, ttl, rsp_common::time::now())
+}
+
+/// 按给定当前时间清理过期会话；过期逻辑不直接读取系统时钟，便于测试注入。
+pub(super) fn cleanup_expired_at(
+    storage: &LocalStorage,
+    ttl: Duration,
+    now: DateTime<Utc>,
+) -> Result<usize, AppError> {
     let root = storage.resolve(Path::new(CHUNK_UPLOAD_ROOT))?;
     if !root.is_dir() {
         return Ok(0);
     }
-    let now = SystemTime::now();
     let mut removed = 0;
     let entries = fs::read_dir(&root).map_err(|error| io_error(&root, error))?;
     for entry in entries {
@@ -571,10 +579,7 @@ pub(super) fn cleanup_expired(storage: &LocalStorage, ttl: Duration) -> Result<u
                 continue;
             }
         };
-        let expired = match now.duration_since(modified) {
-            Ok(age) => age > ttl,
-            Err(_) => false,
-        };
+        let expired = session_expired(modified, now, ttl);
         if !expired {
             continue;
         }
@@ -584,6 +589,13 @@ pub(super) fn cleanup_expired(storage: &LocalStorage, ttl: Duration) -> Result<u
         }
     }
     Ok(removed)
+}
+
+/// 会话清单修改时间早于当前时间超过 ttl 即视为过期；时间倒退按未过期处理。
+fn session_expired(modified: SystemTime, now: DateTime<Utc>, ttl: Duration) -> bool {
+    now.signed_duration_since(DateTime::<Utc>::from(modified))
+        .to_std()
+        .is_ok_and(|age| age > ttl)
 }
 
 /// 安全错误文案：内部错误统一加「仓库导入失败」前缀，避免把驱动细节直接暴露给用户。
@@ -609,4 +621,79 @@ pub(super) fn join_error(error: tokio::task::JoinError) -> AppError {
 pub(super) fn io_error(path: &Path, error: std::io::Error) -> AppError {
     tracing::error!(%error, path = %path.display(), "分片上传文件操作失败");
     AppError::new(ErrorCode::InternalError).with_source(error)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    fn temp_storage(name: &str) -> (LocalStorage, PathBuf) {
+        static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+        let root = std::env::temp_dir().join(format!(
+            "rsp-chunk-cleanup-{name}-{}-{}",
+            std::process::id(),
+            SEQUENCE.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir_all(&root).expect("创建临时存储根失败");
+        (LocalStorage::new(&root, false), root)
+    }
+
+    #[test]
+    fn session_expiry_is_strict_and_ignores_future_modified_time() {
+        let base_seconds: i64 = 1_700_000_000;
+        let modified = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        let now = DateTime::from_timestamp(base_seconds, 0).expect("测试时间戳应有效");
+        let ttl = Duration::from_secs(60);
+
+        assert!(!session_expired(modified, now, ttl));
+        assert!(!session_expired(
+            modified,
+            now + chrono::Duration::seconds(60),
+            ttl
+        ));
+        assert!(session_expired(
+            modified,
+            now + chrono::Duration::seconds(61),
+            ttl
+        ));
+        assert!(!session_expired(
+            modified,
+            now - chrono::Duration::seconds(60),
+            ttl
+        ));
+    }
+
+    #[test]
+    fn cleanup_expired_at_removes_only_old_sessions() {
+        let (storage, root) = temp_storage("cleanup-clock");
+        let old_id = "a".repeat(64);
+        let fresh_id = "b".repeat(64);
+        let old_dir = session_dir(&storage, &old_id).expect("旧会话目录");
+        let fresh_dir = session_dir(&storage, &fresh_id).expect("新会话目录");
+        fs::create_dir_all(old_dir.join("chunks")).expect("创建旧会话目录");
+        fs::create_dir_all(fresh_dir.join("chunks")).expect("创建新会话目录");
+        fs::write(old_dir.join(MANIFEST_FILE), b"{}").expect("写入旧清单");
+        fs::write(fresh_dir.join(MANIFEST_FILE), b"{}").expect("写入新清单");
+        let base = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        let set_modified = |path: &Path, modified: SystemTime| {
+            fs::File::options()
+                .write(true)
+                .open(path)
+                .and_then(|file| file.set_modified(modified))
+                .expect("设置清单修改时间");
+        };
+        set_modified(&old_dir.join(MANIFEST_FILE), base);
+        set_modified(
+            &fresh_dir.join(MANIFEST_FILE),
+            base + Duration::from_secs(30),
+        );
+        let ttl = Duration::from_secs(60);
+        let now = DateTime::from_timestamp(1_700_000_061, 0).expect("测试时间戳应有效");
+        let removed = cleanup_expired_at(&storage, ttl, now).expect("清理过期会话");
+        assert_eq!(removed, 1);
+        assert!(!old_dir.exists());
+        assert!(fresh_dir.join(MANIFEST_FILE).exists());
+        let _ = fs::remove_dir_all(&root);
+    }
 }

@@ -1,6 +1,7 @@
 //! 上传会话的落盘、查询、完成导入与过期清理。
 
 use super::*;
+use chrono::{DateTime, Utc};
 
 /// 校验多卷清单，语义。
 pub fn validate_upload_manifest(
@@ -668,11 +669,19 @@ pub(super) fn remove_session(storage: &LocalStorage, upload_id: &str) -> Result<
 }
 
 pub(super) fn cleanup_expired(storage: &LocalStorage, ttl: Duration) -> Result<usize, AppError> {
+    cleanup_expired_at(storage, ttl, rsp_common::time::now())
+}
+
+/// 按给定当前时间清理过期会话；过期逻辑不直接读取系统时钟，便于测试注入。
+pub(super) fn cleanup_expired_at(
+    storage: &LocalStorage,
+    ttl: Duration,
+    now: DateTime<Utc>,
+) -> Result<usize, AppError> {
     let root = storage.resolve(Path::new(MULTIVOLUME_UPLOAD_ROOT))?;
     if !root.is_dir() {
         return Ok(0);
     }
-    let now = SystemTime::now();
     let mut removed = 0usize;
     let entries = fs::read_dir(&root).map_err(|error| io_error(&root, error))?;
     for entry in entries {
@@ -692,10 +701,7 @@ pub(super) fn cleanup_expired(storage: &LocalStorage, ttl: Duration) -> Result<u
             Ok(value) => value,
             Err(_) => continue,
         };
-        let expired = match now.duration_since(modified) {
-            Ok(elapsed) => elapsed > ttl,
-            Err(_) => false,
-        };
+        let expired = session_expired(modified, now, ttl);
         if !expired {
             continue;
         }
@@ -707,6 +713,13 @@ pub(super) fn cleanup_expired(storage: &LocalStorage, ttl: Duration) -> Result<u
         }
     }
     Ok(removed)
+}
+
+/// 会话清单修改时间早于当前时间超过 ttl 即视为过期；时间倒退按未过期处理。
+fn session_expired(modified: SystemTime, now: DateTime<Utc>, ttl: Duration) -> bool {
+    now.signed_duration_since(DateTime::<Utc>::from(modified))
+        .to_std()
+        .is_ok_and(|age| age > ttl)
 }
 
 pub(super) fn session_dir(storage: &LocalStorage, upload_id: &str) -> Result<PathBuf, AppError> {
@@ -845,5 +858,30 @@ mod tests {
         merge_chunks_into(&chunks, &staging).expect("merge chunks");
         assert_eq!(fs::read(&staging).expect("read merged"), b"only-one");
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn session_expiry_is_strict_and_ignores_future_modified_time() {
+        let base_seconds: i64 = 1_700_000_000;
+        let modified = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        let now = DateTime::from_timestamp(base_seconds, 0).expect("测试时间戳应有效");
+        let ttl = Duration::from_secs(60);
+
+        assert!(!session_expired(modified, now, ttl));
+        assert!(!session_expired(
+            modified,
+            now + chrono::Duration::seconds(60),
+            ttl
+        ));
+        assert!(session_expired(
+            modified,
+            now + chrono::Duration::seconds(61),
+            ttl
+        ));
+        assert!(!session_expired(
+            modified,
+            now - chrono::Duration::seconds(60),
+            ttl
+        ));
     }
 }
