@@ -13,6 +13,7 @@ use std::time::Duration;
 
 use chrono::{DateTime, FixedOffset, Utc};
 use futures_util::stream::{self, StreamExt};
+use rsp_common::time::Clock;
 use rsp_common::{AppError, ErrorCode, PageResult, normalize_page, normalize_size};
 use rsp_infra::entity::{webhook_delivery, webhook_endpoint};
 use rsp_infra::transaction_write;
@@ -86,6 +87,7 @@ pub struct WebhookService {
     max_attempts: i32,
     retry_backoff_ms: i64,
     subscriptions: Arc<WebhookSubscriptionCache>,
+    clock: Clock,
     /// 复用的 HTTP 客户端：投递端点是短请求，按服务实例共享连接池与 DNS 状态。
     /// 构造失败时为 None，投递按请求失败走重试/终止，不静默丢超时。
     client: Option<reqwest::Client>,
@@ -100,6 +102,7 @@ impl WebhookService {
             max_attempts: 5,
             retry_backoff_ms: i64::try_from(DEFAULT_RETRY_BACKOFF_MS).unwrap_or(30_000),
             subscriptions: WebhookSubscriptionCache::new(),
+            clock: Clock::system(),
             client: build_client(),
         }
     }
@@ -142,6 +145,13 @@ impl WebhookService {
         self
     }
 
+    /// 换用指定的时间源，供重试计划与租约过期测试控制时间。
+    #[must_use]
+    pub fn with_clock(mut self, clock: Clock) -> Self {
+        self.clock = clock;
+        self
+    }
+
     /// 分页列出订阅，按 ID 升序。
     pub async fn list(
         &self,
@@ -177,7 +187,7 @@ impl WebhookService {
         let description = normalize_description(request.description.as_deref())?;
         self.ensure_url_unique(&url, None).await?;
 
-        let now = rsp_common::time::now().fixed_offset();
+        let now = self.clock.now().fixed_offset();
         let active = webhook_endpoint::ActiveModel {
             name: Set(name),
             url: Set(url),
@@ -226,7 +236,7 @@ impl WebhookService {
         active.events_json = Set(encode_events(&events));
         active.enabled = Set(request.enabled);
         active.description = Set(description);
-        active.updated_at = Set(rsp_common::time::now().fixed_offset());
+        active.updated_at = Set(self.clock.now().fixed_offset());
         if let Some(secret) = secret {
             active.secret = Set(secret);
         }
@@ -308,7 +318,7 @@ impl WebhookService {
             }
         };
 
-        let now = rsp_common::time::now().fixed_offset();
+        let now = self.clock.now().fixed_offset();
         let rows: Vec<webhook_delivery::ActiveModel> = target
             .iter()
             .map(|rule| webhook_delivery::ActiveModel {
@@ -393,7 +403,7 @@ impl WebhookService {
     /// 并发上限 `DELIVERY_CONCURRENCY`。
     pub async fn dispatch_pending(&self) -> Result<usize, AppError> {
         let backend = self.db.get_database_backend();
-        let now = rsp_common::time::now();
+        let now = self.clock.now();
         let lease_expires_at = now + lease_duration(self.timeout);
         let statement = claim_statement(
             backend,
@@ -508,7 +518,7 @@ impl WebhookService {
         let event_name = WebhookEventType::from_code(delivery.event_type)
             .map(WebhookEventType::as_str)
             .unwrap_or("unknown");
-        let timestamp = rsp_common::time::now().timestamp().to_string();
+        let timestamp = self.clock.now().timestamp().to_string();
         let signature = signature_header(&endpoint.secret, &timestamp, &delivery.payload_json)?;
 
         let response = client
@@ -567,7 +577,7 @@ impl WebhookService {
             return Ok(());
         }
 
-        let now = rsp_common::time::now();
+        let now = self.clock.now();
         let delay_ms = retry_delay_ms(self.retry_backoff_ms, attempts);
         let next_retry_at = now + chrono::Duration::milliseconds(delay_ms);
         let updated = webhook_delivery::Entity::update_many()
@@ -636,7 +646,7 @@ impl WebhookService {
             )
             .col_expr(
                 webhook_delivery::Column::UpdatedAt,
-                Expr::value(rsp_common::time::now().fixed_offset()),
+                Expr::value(self.clock.now().fixed_offset()),
             )
             .col_expr(
                 webhook_delivery::Column::LeaseExpiresAt,

@@ -11,6 +11,8 @@ use axum::Router;
 use axum::extract::State;
 use axum::http::HeaderMap;
 use axum::routing::post;
+use chrono::Utc;
+use rsp_common::time::Clock;
 use serde_json::{Value, json};
 
 /// 一次收到的投递请求。
@@ -233,8 +235,14 @@ async fn webhook_delivery_retries_then_fails() {
     let created: Value = server.post("/api/webhooks").json(&body).await.json();
     assert_eq!(created["code"], "OK");
 
-    let service =
-        rsp_platform::WebhookService::new(env.database.clone()).with_dispatch_policy(10_000, 2, 1);
+    let now = Arc::new(Mutex::new(Utc::now()));
+    let clock = Clock::new({
+        let now = Arc::clone(&now);
+        move || now.lock().expect("测试时钟锁不可用").to_owned()
+    });
+    let service = rsp_platform::WebhookService::new(env.database.clone())
+        .with_dispatch_policy(10_000, 2, 1)
+        .with_clock(clock);
     let event = rsp_platform::WebhookEvent::new(
         rsp_platform::WebhookEventType::CrateYanked,
         "hosted:demo:1.0.0",
@@ -252,7 +260,7 @@ async fn webhook_delivery_retries_then_fails() {
     );
     assert_eq!(deliveries["data"]["items"][0]["attempts"], 1);
 
-    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    *now.lock().expect("测试时钟锁不可用") += chrono::Duration::milliseconds(2);
     assert_eq!(service.dispatch_pending().await.expect("二次投递应完成"), 0);
     let deliveries: Value = server.get("/api/webhooks/1/deliveries").await.json();
     assert_eq!(
