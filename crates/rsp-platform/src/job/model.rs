@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 /// 任务类型。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(i32)]
+#[non_exhaustive]
 pub enum JobType {
     /// rustup 同步。
     RustupSync = 1,
@@ -81,6 +82,7 @@ impl JobType {
 /// 任务状态。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(i32)]
+#[non_exhaustive]
 pub enum JobStatus {
     /// 等待执行。
     Pending = 1,

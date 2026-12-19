@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 /// rustup 通道。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
+#[non_exhaustive]
 pub enum Channel {
     Stable,
     Beta,

@@ -59,6 +59,7 @@ macro_rules! error_codes {
     ) => {
         /// 业务错误码（对外为纯数值）。
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+        #[non_exhaustive]
         pub enum ErrorCode {
             $(
                 #[doc = $message]

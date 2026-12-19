@@ -17,6 +17,7 @@ use crate::auth::{AccessLevel, AdminRole};
 /// 500 配置与集成、600 用户与角色。新增权限只能在对应域的末位追加。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[repr(i32)]
+#[non_exhaustive]
 pub enum Permission {
     /// 查看仓库与代理源配置。
     RepositoryRead = 101,

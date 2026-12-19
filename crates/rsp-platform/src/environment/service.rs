@@ -347,6 +347,10 @@ impl EnvironmentService {
                 NetworkEnvironment::Mixed
             }
             DeploymentMode::Auto => self.detect_auto_mode(reasons).await,
+            _ => {
+                reasons.push("未知部署模式，按内网安全策略处理".to_owned());
+                NetworkEnvironment::Intranet
+            }
         }
     }
 

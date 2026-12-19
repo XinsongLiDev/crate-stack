@@ -23,6 +23,7 @@ pub const CONFIG_PATH_ENV: &str = "RSP_CONFIG";
 
 /// 配置文件的来源。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ConfigSource {
     /// 命令行 `-c` / `--config` 指定。
     Cli,
@@ -60,6 +61,7 @@ fn choose_config_path(
 
 /// 配置加载错误。
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum ConfigError {
     /// 配置文件读取失败。
     #[error("读取配置文件失败 {path}: {source}")]

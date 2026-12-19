@@ -2,6 +2,7 @@
 
 /// 基础设施层错误。
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum InfraError {
     /// 存储路径非法或越界。
     #[error("存储路径非法: {0}")]

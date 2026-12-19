@@ -10,6 +10,7 @@ use crate::repository::model::normalize_optional;
 /// 代理协议类型，稳定 int code。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(i32)]
+#[non_exhaustive]
 pub enum ProxyProtocolType {
     /// Cargo 协议。
     Cargo = 1,
@@ -143,6 +144,7 @@ impl ProxyProtocolSet {
 /// 代理端点类型，稳定 int code。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(i32)]
+#[non_exhaustive]
 pub enum ProxyEndpointKind {
     /// Cargo sparse index。
     CargoIndex = 1,
@@ -206,6 +208,7 @@ impl ProxyEndpointKind {
 /// 代理上游发现来源，稳定 int code。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(i32)]
+#[non_exhaustive]
 pub enum ProxyDiscoverySource {
     /// 命中内置预设。
     Preset = 1,
@@ -218,6 +221,7 @@ pub enum ProxyDiscoverySource {
 /// 代理上游发现置信度，稳定 int code。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(i32)]
+#[non_exhaustive]
 pub enum ProxyDiscoveryConfidence {
     /// 高。
     High = 1,

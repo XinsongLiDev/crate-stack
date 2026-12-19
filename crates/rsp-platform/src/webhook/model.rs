@@ -28,6 +28,7 @@ pub const SECRET_MASK: &str = "********";
 /// Webhook 事件类型。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(i32)]
+#[non_exhaustive]
 pub enum WebhookEventType {
     /// crate 发布。
     CratePublished = 1,
@@ -96,6 +97,7 @@ impl WebhookEventType {
 /// Webhook 投递状态。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(i32)]
+#[non_exhaustive]
 pub enum WebhookDeliveryStatus {
     /// 等待投递。
     Pending = 1,

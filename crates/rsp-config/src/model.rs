@@ -78,6 +78,7 @@ pub struct CorsConfig {
 /// 日志输出格式。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
+#[non_exhaustive]
 pub enum LogFormat {
     /// 纯文本（默认），便于人工阅读。
     #[default]
@@ -94,6 +95,11 @@ impl LogFormat {
             "json" => Some(Self::Json),
             _ => None,
         }
+    }
+
+    /// 是否使用结构化 JSON 输出；未知的新增格式按纯文本处理。
+    pub fn is_json(self) -> bool {
+        matches!(self, Self::Json)
     }
 }
 
@@ -634,6 +640,7 @@ impl Default for DeploymentConfig {
 /// 部署模式。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
+#[non_exhaustive]
 pub enum DeploymentMode {
     /// 启动时按网络探测结果自动判定，判定后冻结。
     Auto,

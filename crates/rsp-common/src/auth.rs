@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 /// 因此新增更细的级别只能在末尾追加，不可插入中间。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[repr(i32)]
+#[non_exhaustive]
 pub enum AccessLevel {
     /// 匿名：只能读取公开检索接口。
     Anonymous = 0,
@@ -60,6 +61,7 @@ impl AccessLevel {
 /// 管理端角色，稳定 int code。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[repr(i32)]
+#[non_exhaustive]
 pub enum AdminRole {
     /// 超级用户：全部权限。
     SuperAdmin = 1,

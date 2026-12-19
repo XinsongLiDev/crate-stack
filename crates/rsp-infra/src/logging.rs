@@ -18,7 +18,7 @@ use chrono_tz::Tz as IanaTimeZone;
 use flate2::Compression;
 use flate2::write::GzEncoder;
 use rsp_config::model::parse_fixed_offset;
-use rsp_config::{LogFormat, LogTimezone, LoggingConfig};
+use rsp_config::{LogTimezone, LoggingConfig};
 use tracing_subscriber::Layer as _;
 use tracing_subscriber::Registry;
 use tracing_subscriber::field::MakeVisitor;
@@ -105,28 +105,30 @@ pub fn init_logging(config: &LoggingConfig) -> Result<(), Box<dyn std::error::Er
     let timer = ConfiguredTimer {
         zone: config.timezone.clone(),
     };
-    let format_marker = match config.format {
-        LogFormat::Plain => "plain",
-        LogFormat::Json => "json",
+    let format_marker = if config.format.is_json() {
+        "json"
+    } else {
+        "plain"
     };
     // 过滤器必须逐层挂载：把 EnvFilter 当独立层放进 Vec 时，Vec 的 enabled 取「任一层放行」，
     // 过滤会被旁路（RUST_LOG=off 仍会输出）。
     let mut layers: Vec<BoxedLayer> = Vec::with_capacity(2);
     if config.console_enabled {
-        layers.push(match config.format {
-            LogFormat::Plain => Box::new(
-                tracing_subscriber::fmt::layer()
-                    .with_timer(timer.clone())
-                    .with_writer(io::stdout)
-                    .with_filter(env_filter.clone()),
-            ),
-            LogFormat::Json => Box::new(
+        layers.push(if config.format.is_json() {
+            Box::new(
                 tracing_subscriber::fmt::layer()
                     .json()
                     .with_timer(timer.clone())
                     .with_writer(io::stdout)
                     .with_filter(env_filter.clone()),
-            ),
+            )
+        } else {
+            Box::new(
+                tracing_subscriber::fmt::layer()
+                    .with_timer(timer.clone())
+                    .with_writer(io::stdout)
+                    .with_filter(env_filter.clone()),
+            )
         });
     }
     if config.file_enabled {
@@ -142,23 +144,24 @@ pub fn init_logging(config: &LoggingConfig) -> Result<(), Box<dyn std::error::Er
         let writer = AsyncFileWriter::new(writer)?;
         // 文件通道必须自己持有 FormatFields 类型（PlainFileFields），否则 span 字段会复用
         // 控制台通道已经格式化好的、带 ANSI 转义的缓存，with_ansi(false) 形同无效。
-        layers.push(match config.format {
-            LogFormat::Plain => Box::new(
-                tracing_subscriber::fmt::layer()
-                    .with_ansi(false)
-                    .fmt_fields(PlainFileFields::default())
-                    .with_timer(timer.clone())
-                    .with_writer(writer)
-                    .with_filter(env_filter),
-            ),
-            LogFormat::Json => Box::new(
+        layers.push(if config.format.is_json() {
+            Box::new(
                 tracing_subscriber::fmt::layer()
                     .json()
                     .with_ansi(false)
                     .with_timer(timer)
                     .with_writer(writer)
                     .with_filter(env_filter),
-            ),
+            )
+        } else {
+            Box::new(
+                tracing_subscriber::fmt::layer()
+                    .with_ansi(false)
+                    .fmt_fields(PlainFileFields::default())
+                    .with_timer(timer.clone())
+                    .with_writer(writer)
+                    .with_filter(env_filter),
+            )
         });
     }
     tracing_subscriber::registry()

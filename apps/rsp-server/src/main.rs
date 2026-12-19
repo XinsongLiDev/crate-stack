@@ -58,6 +58,7 @@ fn config_source(overrides: &ConfigOverrides) -> String {
         ConfigSource::Builtin => {
             format!("内置默认值（未找到 {DEFAULT_CONFIG_PATH}）+ RSP_ 环境变量")
         }
+        _ => format!("未知配置来源 {shown}"),
     }
 }
 

@@ -15,6 +15,7 @@ use crate::index::CargoIndexPath;
 
 /// 许可证判定结果。
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum LicenseVerdict {
     /// 允许发布。
     Allow,
