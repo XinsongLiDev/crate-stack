@@ -697,7 +697,13 @@ fn write_physical_index(
     })();
 
     if let Err(error) = written {
-        let _ = std::fs::remove_dir_all(&staging_path);
+        if let Err(cleanup_error) = std::fs::remove_dir_all(&staging_path) {
+            tracing::warn!(
+                path = %staging_path.display(),
+                error = %cleanup_error,
+                "清理 Cargo 索引 staging 目录失败"
+            );
+        }
         return Err(error);
     }
 
@@ -718,14 +724,34 @@ fn write_physical_index(
         move_directory(&final_path, &backup_path)?;
     }
     if let Err(error) = move_directory(&staging_path, &final_path) {
-        if had_previous && !final_path.exists() && backup_path.exists() {
-            let _ = move_directory(&backup_path, &final_path);
+        if had_previous
+            && !final_path.exists()
+            && backup_path.exists()
+            && let Err(rollback_error) = move_directory(&backup_path, &final_path)
+        {
+            tracing::error!(
+                original_error = %error,
+                rollback_error = %rollback_error,
+                backup = %backup_path.display(),
+                target = %final_path.display(),
+                "Cargo 索引替换失败且回滚失败，需要人工恢复备份目录"
+            );
         }
-        let _ = std::fs::remove_dir_all(&staging_path);
+        if let Err(cleanup_error) = std::fs::remove_dir_all(&staging_path) {
+            tracing::warn!(
+                path = %staging_path.display(),
+                error = %cleanup_error,
+                "Cargo 索引替换失败后清理 staging 目录失败"
+            );
+        }
         return Err(error);
     }
-    if had_previous {
-        let _ = std::fs::remove_dir_all(&backup_path);
+    if had_previous && let Err(cleanup_error) = std::fs::remove_dir_all(&backup_path) {
+        tracing::warn!(
+            path = %backup_path.display(),
+            error = %cleanup_error,
+            "清理 Cargo 索引备份目录失败"
+        );
     }
     Ok(index_root)
 }
