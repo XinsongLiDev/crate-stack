@@ -913,10 +913,7 @@ async fn prepare_temp_directory(state: &AppState) -> Result<PathBuf, ApiError> {
 fn temp_directory_name() -> String {
     use std::sync::atomic::{AtomicU64, Ordering};
     static SEQUENCE: AtomicU64 = AtomicU64::new(0);
-    let millis = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|value| value.as_millis())
-        .unwrap_or_default();
+    let millis = rsp_common::time::now().timestamp_millis();
     let sequence = SEQUENCE.fetch_add(1, Ordering::Relaxed);
     format!("{millis}-{sequence}")
 }
