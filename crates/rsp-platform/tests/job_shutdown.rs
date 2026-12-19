@@ -39,6 +39,16 @@ fn config(retry_count: u32, lease_ttl_ms: u64) -> JobQueueConfig {
     }
 }
 
+/// 使用 tokio 暂停时钟驱动注入的 chrono 时钟，保证租约续期测试不依赖系统时钟。
+fn paused_runtime_clock(base_millis: i64) -> Clock {
+    let base = DateTime::from_timestamp_millis(base_millis).expect("固定时间戳必须可转换");
+    let origin = tokio::time::Instant::now();
+    Clock::new(move || {
+        let elapsed = chrono::Duration::from_std(origin.elapsed()).expect("运行时时钟不应溢出");
+        base + elapsed
+    })
+}
+
 async fn job_row(database: &DatabaseConnection, job_id: i64) -> job::Model {
     job::Entity::find_by_id(job_id)
         .one(database)
@@ -187,13 +197,14 @@ async fn running_job_renews_lease_with_owner() {
     let Some(database) = prepare().await else {
         return;
     };
-    let lifecycle = JobLifecycle::new(database.clone());
+    let clock = paused_runtime_clock(1_700_000_000_000);
+    let lifecycle = JobLifecycle::new(database.clone()).with_clock(clock.clone());
     let created = lifecycle
         .create(JobType::MetadataRebuild, "续租测试", None)
         .await
         .expect("创建任务失败");
-    let queue = JobQueue::new(&config(0, 1_000), Some(database.clone()));
-    let heartbeat_lifecycle = JobLifecycle::new(database.clone());
+    let queue = JobQueue::new_with_clock(&config(0, 1_000), Some(database.clone()), clock.clone());
+    let heartbeat_lifecycle = JobLifecycle::new(database.clone()).with_clock(clock);
     queue.register(JobType::MetadataRebuild, move |task: JobTask| {
         let lifecycle = heartbeat_lifecycle.clone();
         Box::pin(async move {
