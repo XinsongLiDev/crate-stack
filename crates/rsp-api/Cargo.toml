@@ -46,7 +46,7 @@ sha2 = "0.11"
 [dev-dependencies]
 rsp-infra = { workspace = true, features = ["testing"] }
 axum-test = "18"
-tokio.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
 tar = "0.4"
 flate2 = "1"
 sha2 = "0.11"

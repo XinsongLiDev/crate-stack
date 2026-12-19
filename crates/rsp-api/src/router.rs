@@ -312,7 +312,7 @@ mod tests {
         "late"
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn local_scan_timeout_layer_bounds_slow_requests() {
         let mut config = rsp_config::Config::default();
         config.local_scan.sync_request_timeout_ms = 50;
