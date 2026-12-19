@@ -1061,7 +1061,10 @@ fn prefix_hasher(path: &Path) -> Result<(Sha256, u64), AppError> {
             break;
         }
         hasher.update(&buffer[..read]);
-        total += read as u64;
+        let read = u64::try_from(read).map_err(|_| AppError::new(ErrorCode::InternalError))?;
+        total = total
+            .checked_add(read)
+            .ok_or_else(|| AppError::new(ErrorCode::InternalError))?;
     }
     Ok((hasher, total))
 }

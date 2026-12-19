@@ -49,7 +49,7 @@ impl std::io::Seek for ReadSeek {
 fn read_limited<R: Read>(reader: &mut R, limit: usize) -> Result<Vec<u8>, AppError> {
     let mut buffer = Vec::new();
     let read = reader
-        .take(limit as u64 + 1)
+        .take(u64::try_from(limit).unwrap_or(u64::MAX).saturating_add(1))
         .read_to_end(&mut buffer)
         .map_err(io_error)?;
     if read > limit {
@@ -183,7 +183,9 @@ pub(super) fn parse_archive(
         }
         if let Some(target) = expectations.get(&path).cloned() {
             let stored = import_blob(storage, target, &mut entry, &mut plan)?;
-            plan.blob_bytes = saturated_add(plan.blob_bytes, stored.size as i64);
+            let stored_size =
+                i64::try_from(stored.size).map_err(|_| AppError::new(ErrorCode::InternalError))?;
+            plan.blob_bytes = saturated_add(plan.blob_bytes, stored_size);
             plan.blob_entries.insert(path);
             continue;
         }
@@ -565,7 +567,7 @@ pub(super) fn reusable_target(
     }
     if let Some(expected) = file.size_bytes.filter(|size| *size > 0) {
         match std::fs::metadata(&absolute) {
-            Ok(metadata) if metadata.len() as i64 == expected => {}
+            Ok(metadata) if i64::try_from(metadata.len()).ok() == Some(expected) => {}
             _ => return None,
         }
     }
@@ -603,7 +605,7 @@ pub(super) fn package_file_active(
     match stored {
         Some(object) => {
             active.storage_path = Set(Some(normalize_storage_path(&object.relative_path)));
-            active.size_bytes = Set(object.size as i64);
+            active.size_bytes = Set(i64::try_from(object.size).unwrap_or(i64::MAX));
             active.sha256 = Set(Some(object.sha256.to_ascii_lowercase()));
             active.status = Set(PACKAGE_FILE_STATUS_DOWNLOADED);
         }
@@ -704,7 +706,7 @@ fn import_blob<R: Read>(
                 ));
             }
             if let Some(expected) = size_bytes.filter(|size| *size >= 0)
-                && expected as u64 != stored.size
+                && u64::try_from(expected).ok() != Some(stored.size)
             {
                 return Err(AppError::with_message(
                     ErrorCode::CargoExportFileNameInvalid,

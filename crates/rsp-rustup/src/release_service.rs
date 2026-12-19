@@ -285,9 +285,8 @@ impl RustupReleaseService {
         let fetcher = ProxyFetcher::new(self.db.clone(), self.config.clone(), self.storage.clone())
             .with_health(Arc::clone(&self.health));
         let max_bytes = self.config.proxy.cache.max_text_bytes;
-        let html = fetcher
-            .fetch_text(&[endpoint], &path, max_bytes as usize)
-            .await?;
+        let max_bytes = usize::try_from(max_bytes).unwrap_or(usize::MAX);
+        let html = fetcher.fetch_text(&[endpoint], &path, max_bytes).await?;
         let entries = parse_release_catalog(&html, official_url);
         if entries.is_empty() {
             return Err(AppError::new(ErrorCode::ProxyTextTooLarge));

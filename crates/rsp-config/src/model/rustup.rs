@@ -24,7 +24,7 @@ impl RustupDownloadConfig {
         if self.max_concurrent_downloads <= 0 {
             4
         } else {
-            self.max_concurrent_downloads as usize
+            usize::try_from(self.max_concurrent_downloads).unwrap_or(usize::MAX)
         }
     }
 }

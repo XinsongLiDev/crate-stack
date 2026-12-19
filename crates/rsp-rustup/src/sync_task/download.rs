@@ -116,7 +116,7 @@ impl RustupSyncTaskService {
                         tracing::debug!(
                             proxy = ?endpoint.proxy_code,
                             round,
-                            elapsed_ms = elapsed.as_millis() as u64,
+                            elapsed_ms = u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX),
                             bytes = stored.size,
                             "rustup 同步文件下载成功"
                         );
@@ -149,7 +149,7 @@ impl RustupSyncTaskService {
                         tracing::warn!(
                             proxy = ?endpoint.proxy_code,
                             round,
-                            elapsed_ms = started.elapsed().as_millis() as u64,
+                            elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
                             code = error.code().as_code(),
                             slow_source,
                             "rustup 同步文件下载失败，切换下一个端点"
@@ -189,7 +189,8 @@ impl RustupSyncTaskService {
                     .min()
                     .unwrap_or(0);
                 if backoff > 0 {
-                    tokio::time::sleep(Duration::from_millis(backoff as u64)).await;
+                    let backoff_ms = u64::try_from(backoff).unwrap_or(0);
+                    tokio::time::sleep(Duration::from_millis(backoff_ms)).await;
                 }
             }
         }
@@ -230,7 +231,7 @@ impl RustupSyncTaskService {
             .unwrap_or(0);
         // 已有字节达到或超过期望长度时不能再发 Range：要么文件已完整（只需重新校验），
         // 要么上一轮写坏了，上游会回 416 让这个文件永久卡住。这两种情况都从头重下。
-        let expected = file.expected_size_bytes.max(0) as u64;
+        let expected = u64::try_from(file.expected_size_bytes.max(0)).unwrap_or(u64::MAX);
         let resumable = existing > 0 && (expected == 0 || existing < expected);
         let resume = resumable && file.accept_ranges.unwrap_or(false);
         let mut request = client.get(&url);
@@ -326,7 +327,8 @@ impl RustupSyncTaskService {
         let started = std::time::Instant::now();
         let total_timeout = endpoint
             .download_total_timeout()
-            .map(|millis| Duration::from_millis(millis as u64));
+            .and_then(|millis| u64::try_from(millis).ok())
+            .map(Duration::from_millis);
         while let Some(chunk) = stream.next().await {
             let chunk = chunk.map_err(|error| {
                 AppError::with_message(ErrorCode::ProxyUpstreamError, "rustup 上游响应读取失败")
@@ -343,7 +345,7 @@ impl RustupSyncTaskService {
             if !chunk.is_empty() {
                 hasher.update(&chunk);
                 handle.write_all(&chunk).await.map_err(io_error)?;
-                written += chunk.len() as u64;
+                written = written.saturating_add(u64::try_from(chunk.len()).unwrap_or(u64::MAX));
                 if let Some(guard) = slow_source.as_mut()
                     && let Err(message) = guard.observe(chunk.len())
                 {
@@ -777,7 +779,10 @@ impl RustupSyncTaskService {
         let result = rustup_sync_task_file::Entity::update_many()
             .col_expr(
                 rustup_sync_task_file::Column::DownloadedBytes,
-                Expr::value(downloaded as i64),
+                Expr::value(
+                    i64::try_from(downloaded)
+                        .map_err(|_| AppError::new(ErrorCode::InternalError))?,
+                ),
             )
             .col_expr(
                 rustup_sync_task_file::Column::UpdatedAt,

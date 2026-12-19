@@ -107,7 +107,8 @@ impl RustupMetadataCheckService {
     /// 预检只读上游，不需要落盘，因此 `storage` 只为与其它 rustup 服务的构造签名
     /// 保持一致而保留；一旦确认无调用方依赖，应连同调用点一起删除。
     pub fn new(db: DatabaseConnection, config: Config, _storage: LocalStorage) -> Self {
-        let max_text_bytes = config.proxy.cache.max_text_bytes as usize;
+        let max_text_bytes =
+            usize::try_from(config.proxy.cache.max_text_bytes).unwrap_or(usize::MAX);
         let health = Arc::new(ProxyHealthRegistry::from_config(&config.proxy.health));
         Self {
             db,

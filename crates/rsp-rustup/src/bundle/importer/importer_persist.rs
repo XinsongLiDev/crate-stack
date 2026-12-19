@@ -451,7 +451,9 @@ async fn register_imported_artifact<C: ConnectionTrait>(
         package_version: Set(package_version.map(str::to_owned)),
         file_name: Set(file_name.to_owned()),
         storage_path: Set(normalize_storage_path(&stored.relative_path)),
-        size_bytes: Set(stored.size as i64),
+        size_bytes: Set(
+            i64::try_from(stored.size).map_err(|_| AppError::new(ErrorCode::InternalError))?
+        ),
         sha256: Set(sha256.clone()),
         content_type: Set(Some(RUSTUP_CONTENT_TYPE.to_owned())),
         created_at: Set(now),
@@ -853,7 +855,7 @@ fn validate_multi_volume_manifest(
             "rustup 仓库多卷 manifest 缺少卷列表",
         ));
     }
-    if manifest.total_volumes != manifest.volumes.len() as i32 {
+    if i32::try_from(manifest.volumes.len()).ok() != Some(manifest.total_volumes) {
         return Err(AppError::new(ErrorCode::CargoExportFileNameInvalid));
     }
     let mut indexes = BTreeSet::new();
@@ -889,7 +891,7 @@ fn validate_multi_volume_plans(plans: &[ImportPlan]) -> Result<(), AppError> {
     };
     let expected = first.expected_blobs.clone();
     if let Some(manifest) = first.manifest.as_ref()
-        && manifest.counts.blob_files != expected.len() as i64
+        && i64::try_from(expected.len()).ok() != Some(manifest.counts.blob_files)
     {
         return Err(AppError::new(ErrorCode::CargoExportFileNameInvalid));
     }
@@ -948,7 +950,7 @@ pub(super) fn import_multi_volume_sync(
     let manifest: RustupRepositoryV2MultiVolumeManifest = serde_json::from_slice(&bytes)
         .map_err(|error| AppError::new(ErrorCode::CargoExportFileNameInvalid).with_source(error))?;
     validate_multi_volume_manifest(&manifest)?;
-    if manifest.total_volumes as usize != volume_paths.len() {
+    if usize::try_from(manifest.total_volumes).ok() != Some(volume_paths.len()) {
         return Err(AppError::new(ErrorCode::CargoExportFileNameInvalid));
     }
     let mut by_name: BTreeMap<String, &Path> = BTreeMap::new();

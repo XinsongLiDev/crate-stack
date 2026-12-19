@@ -757,7 +757,7 @@ pub(super) async fn read_text_file(path: &Path) -> Result<String, AppError> {
 /// 文件大小。
 pub(super) fn file_size(path: &Path) -> Result<i64, AppError> {
     let metadata = std::fs::metadata(path).map_err(io_error)?;
-    Ok(metadata.len() as i64)
+    i64::try_from(metadata.len()).map_err(|_| AppError::new(ErrorCode::InternalError))
 }
 
 /// IO 错误统一转换为内部错误。

@@ -94,7 +94,7 @@ impl RustupUpdateRootSyncService {
             .fetch_text(
                 &endpoints,
                 RELEASE_MANIFEST_FILE_NAME,
-                self.config.proxy.cache.max_text_bytes as usize,
+                usize::try_from(self.config.proxy.cache.max_text_bytes).unwrap_or(usize::MAX),
             )
             .await
             .map_err(|error| {

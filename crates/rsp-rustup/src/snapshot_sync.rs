@@ -209,7 +209,7 @@ impl RustupSnapshotOnlineSyncService {
             .fetch_text(
                 endpoints,
                 &upstream_path,
-                self.config.proxy.cache.max_text_bytes as usize,
+                usize::try_from(self.config.proxy.cache.max_text_bytes).unwrap_or(usize::MAX),
             )
             .await
     }
