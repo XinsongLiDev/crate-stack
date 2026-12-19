@@ -35,4 +35,4 @@ moka = { version = "0.12", features = ["sync"] }
 [dev-dependencies]
 rsp-infra = { workspace = true, features = ["testing"] }
 chrono.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["test-util"] }

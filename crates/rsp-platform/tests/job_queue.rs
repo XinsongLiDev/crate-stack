@@ -25,7 +25,7 @@ fn config() -> JobQueueConfig {
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn submit_without_handler_is_rejected() {
     let queue = JobQueue::new(&config(), None);
     let error = queue
@@ -36,7 +36,7 @@ async fn submit_without_handler_is_rejected() {
     queue.shutdown();
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn registered_handler_receives_task() {
     let queue = JobQueue::new(&config(), None);
     let (sender, mut receiver) = mpsc::unbounded_channel();
@@ -59,7 +59,7 @@ async fn registered_handler_receives_task() {
     queue.shutdown();
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn payload_is_forwarded_to_handler() {
     let queue = JobQueue::new(&config(), None);
     let (sender, mut receiver) = mpsc::unbounded_channel();
@@ -82,7 +82,7 @@ async fn payload_is_forwarded_to_handler() {
 }
 
 /// 业务返回 Err 时队列应按 retry_count 重投。
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn handler_is_retried_when_it_returns_error() {
     let queue = JobQueue::new(
         &JobQueueConfig {
@@ -113,7 +113,7 @@ async fn handler_is_retried_when_it_returns_error() {
 }
 
 /// 重试预算用尽后不再重投。
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn handler_stops_retrying_when_budget_exhausted() {
     let queue = JobQueue::new(
         &JobQueueConfig {
@@ -136,7 +136,9 @@ async fn handler_stops_retrying_when_budget_exhausted() {
         .submit(JobTask::new(2, JobType::Export))
         .expect("投递应成功");
     let observed = wait_for_count(&attempts, 2).await;
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    // 虚拟时钟推进过原本的退避窗口，确认不会出现第三次执行。
+    tokio::time::advance(Duration::from_millis(200)).await;
+    tokio::task::yield_now().await;
     assert_eq!(observed, 2, "处理器应执行 1 次并只重试 1 次");
     assert_eq!(
         attempts.load(Ordering::SeqCst),
@@ -147,7 +149,7 @@ async fn handler_stops_retrying_when_budget_exhausted() {
 }
 
 /// 处理器 panic 不能带走 worker，并且按重试预算重投。
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn handler_is_retried_when_it_panics() {
     let queue = JobQueue::new(
         &JobQueueConfig {
