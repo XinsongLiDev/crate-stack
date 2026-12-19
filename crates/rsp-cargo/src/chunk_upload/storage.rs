@@ -253,8 +253,11 @@ pub(super) fn write_manifest(
     let result = fs::write(&temp, &payload)
         .and_then(|()| fs::rename(&temp, &path))
         .map_err(|error| io_error(&path, error));
-    if result.is_err() {
-        let _ = fs::remove_file(&temp);
+    if result.is_err()
+        && let Err(cleanup) = fs::remove_file(&temp)
+        && cleanup.kind() != std::io::ErrorKind::NotFound
+    {
+        tracing::warn!(path = %temp.display(), error = %cleanup, "清理分片上传清单临时文件失败");
     }
     result
 }

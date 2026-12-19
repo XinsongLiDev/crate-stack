@@ -258,12 +258,16 @@ fn write_atomically(target: &Path, content: &[u8]) -> Result<(), AppError> {
         .unwrap_or_else(|| "manifest".to_owned());
     let temp = target.with_file_name(format!(".{file_name}.tmp-{}", uuid::Uuid::new_v4()));
     if let Err(error) = std::fs::write(&temp, content) {
-        let _ = std::fs::remove_file(&temp);
+        if let Err(cleanup) = std::fs::remove_file(&temp) {
+            tracing::warn!(path = %temp.display(), error = %cleanup, "清理临时文件失败");
+        }
         tracing::error!(path = %temp.display(), error = %error, "写入临时文件失败");
         return Err(AppError::new(ErrorCode::InternalError).with_source(error));
     }
     if let Err(error) = std::fs::rename(&temp, target) {
-        let _ = std::fs::remove_file(&temp);
+        if let Err(cleanup) = std::fs::remove_file(&temp) {
+            tracing::warn!(path = %temp.display(), error = %cleanup, "清理临时文件失败");
+        }
         tracing::error!(path = %target.display(), error = %error, "替换文件失败");
         return Err(AppError::new(ErrorCode::InternalError).with_source(error));
     }

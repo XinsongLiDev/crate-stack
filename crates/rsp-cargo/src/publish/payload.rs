@@ -58,23 +58,40 @@ pub fn read_payload<R: std::io::Read>(
         tracing::error!(error = %error, "创建 publish 临时文件失败");
         AppError::from(ErrorCode::InternalError).with_source(error)
     })?;
-    let copied = copy_exactly(reader, &mut handle, crate_length)?;
-    handle.flush().map_err(|error| {
+    let copied = match copy_exactly(reader, &mut handle, crate_length) {
+        Ok(copied) => copied,
+        Err(error) => {
+            drop(handle);
+            cleanup_temp_file(&temp_file);
+            return Err(error);
+        }
+    };
+    if let Err(error) = handle.flush() {
+        drop(handle);
+        cleanup_temp_file(&temp_file);
         tracing::error!(error = %error, "写入 publish 临时文件失败");
-        AppError::from(ErrorCode::InternalError).with_source(error)
-    })?;
+        return Err(AppError::from(ErrorCode::InternalError).with_source(error));
+    }
     drop(handle);
     if copied != crate_length {
-        let _ = std::fs::remove_file(&temp_file);
+        cleanup_temp_file(&temp_file);
         return Err(AppError::with_message(
             ErrorCode::CargoExportFileNameInvalid,
             "Cargo publish crate 内容长度不完整",
         ));
     }
     let mut trailing = [0_u8; 1];
-    if reader.read(&mut trailing).unwrap_or(0) > 0 {
-        let _ = std::fs::remove_file(&temp_file);
-        return Err(AppError::new(ErrorCode::CargoExportFileNameInvalid));
+    match reader.read(&mut trailing) {
+        Ok(0) => {}
+        Ok(_) => {
+            cleanup_temp_file(&temp_file);
+            return Err(AppError::new(ErrorCode::CargoExportFileNameInvalid));
+        }
+        Err(error) => {
+            cleanup_temp_file(&temp_file);
+            tracing::error!(error = %error, "读取 publish crate 尾随字节失败");
+            return Err(AppError::from(ErrorCode::InternalError).with_source(error));
+        }
     }
     Ok(CargoPublishPayload {
         metadata,
@@ -128,29 +145,64 @@ where
         tracing::error!(error = %error, "创建 publish 临时文件失败");
         AppError::from(ErrorCode::InternalError).with_source(error)
     })?;
-    let copied = copy_exactly_async(reader, &mut handle, crate_length).await?;
-    handle.flush().await.map_err(|error| {
+    let copied = match copy_exactly_async(reader, &mut handle, crate_length).await {
+        Ok(copied) => copied,
+        Err(error) => {
+            drop(handle);
+            cleanup_temp_file_async(&temp_file).await;
+            return Err(error);
+        }
+    };
+    if let Err(error) = handle.flush().await {
+        drop(handle);
+        cleanup_temp_file_async(&temp_file).await;
         tracing::error!(error = %error, "写入 publish 临时文件失败");
-        AppError::from(ErrorCode::InternalError).with_source(error)
-    })?;
+        return Err(AppError::from(ErrorCode::InternalError).with_source(error));
+    }
     drop(handle);
     if copied != crate_length {
-        let _ = tokio::fs::remove_file(&temp_file).await;
+        cleanup_temp_file_async(&temp_file).await;
         return Err(AppError::with_message(
             ErrorCode::CargoExportFileNameInvalid,
             "Cargo publish crate 内容长度不完整",
         ));
     }
     let mut trailing = [0_u8; 1];
-    if reader.read(&mut trailing).await.unwrap_or(0) > 0 {
-        let _ = tokio::fs::remove_file(&temp_file).await;
-        return Err(AppError::new(ErrorCode::CargoExportFileNameInvalid));
+    match reader.read(&mut trailing).await {
+        Ok(0) => {}
+        Ok(_) => {
+            cleanup_temp_file_async(&temp_file).await;
+            return Err(AppError::new(ErrorCode::CargoExportFileNameInvalid));
+        }
+        Err(error) => {
+            cleanup_temp_file_async(&temp_file).await;
+            tracing::error!(error = %error, "读取 publish crate 尾随字节失败");
+            return Err(AppError::from(ErrorCode::InternalError).with_source(error));
+        }
     }
     Ok(CargoPublishPayload {
         metadata,
         crate_file: temp_file,
         size_bytes: copied,
     })
+}
+
+/// 清理临时文件，失败时仅记录告警，不覆盖原始错误。
+fn cleanup_temp_file(path: &Path) {
+    if let Err(error) = std::fs::remove_file(path)
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
+        tracing::warn!(path = %path.display(), %error, "清理 publish 临时文件失败");
+    }
+}
+
+/// 异步清理临时文件，失败时仅记录告警，不覆盖原始错误。
+async fn cleanup_temp_file_async(path: &Path) {
+    if let Err(error) = tokio::fs::remove_file(path).await
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
+        tracing::warn!(path = %path.display(), %error, "清理 publish 临时文件失败");
+    }
 }
 
 /// 读取小端 u32 长度并校验上限。

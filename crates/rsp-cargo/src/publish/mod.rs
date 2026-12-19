@@ -78,7 +78,11 @@ impl CargoPublishService {
         let result = self
             .publish_inner(&registry, &payload, publisher_login)
             .await;
-        let _ = tokio::fs::remove_file(&payload.crate_file).await;
+        if let Err(error) = tokio::fs::remove_file(&payload.crate_file).await
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            tracing::warn!(path = %payload.crate_file.display(), %error, "清理 publish 临时文件失败");
+        }
         result
     }
 

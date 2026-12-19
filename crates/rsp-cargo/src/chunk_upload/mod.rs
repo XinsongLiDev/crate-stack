@@ -370,7 +370,11 @@ impl ChunkUploadService {
         tokio::task::spawn_blocking(move || {
             let result = store_chunk(&storage, &upload_id, chunk_index, &source);
             // 临时文件无论成功与否都不再保留。
-            let _ = fs::remove_file(&source);
+            if let Err(error) = fs::remove_file(&source)
+                && error.kind() != std::io::ErrorKind::NotFound
+            {
+                tracing::warn!(path = %source.display(), %error, "清理分片临时文件失败");
+            }
             result
         })
         .await
@@ -538,8 +542,12 @@ impl ChunkUploadService {
             Err(error) => {
                 let storage = self.storage.clone();
                 let upload_id = manifest.upload_id.clone();
-                let _ =
-                    tokio::task::spawn_blocking(move || cleanup_chunks(&storage, &upload_id)).await;
+                let cleanup_upload_id = manifest.upload_id.clone();
+                if let Err(cleanup) =
+                    tokio::task::spawn_blocking(move || cleanup_chunks(&storage, &upload_id)).await
+                {
+                    tracing::warn!(upload_id = %cleanup_upload_id, error = %cleanup, "清理分片会话失败");
+                }
                 return Err(error);
             }
         };
@@ -561,12 +569,20 @@ impl ChunkUploadService {
 
         let storage = self.storage.clone();
         let upload_id = manifest.upload_id.clone();
+        let cleanup_upload_id = manifest.upload_id.clone();
         let merged_for_cleanup = merged.clone();
-        let _ = tokio::task::spawn_blocking(move || {
-            let _ = fs::remove_file(&merged_for_cleanup);
+        if let Err(cleanup) = tokio::task::spawn_blocking(move || {
+            if let Err(error) = fs::remove_file(&merged_for_cleanup)
+                && error.kind() != std::io::ErrorKind::NotFound
+            {
+                tracing::warn!(path = %merged_for_cleanup.display(), %error, "清理合并包临时文件失败");
+            }
             cleanup_chunks(&storage, &upload_id)
         })
-        .await;
+        .await
+        {
+            tracing::warn!(upload_id = %cleanup_upload_id, error = %cleanup, "清理合并包任务失败");
+        }
 
         let response = import_result?;
         let storage = self.storage.clone();
