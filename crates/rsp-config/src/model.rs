@@ -277,10 +277,12 @@ impl FromStr for ByteSize {
                 ));
             }
         };
+        // 单位倍率最大为 2^40，可被 f64 精确表示；结果范围在下方统一校验。
         let bytes = value * multiplier as f64;
         if bytes >= u64::MAX as f64 {
             return Err(format!("字节数 {input:?} 超出上限"));
         }
+        // 前面已确保 bytes 小于 u64::MAX，转换为整数不会截断。
         Ok(Self(bytes as u64))
     }
 }

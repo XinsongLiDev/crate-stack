@@ -237,6 +237,7 @@ pub(crate) fn percent(used: u64, total: u64) -> f32 {
     if total == 0 {
         return 0.0;
     }
+    // used/total 为容量计数，转 f64 计算百分比后限定在 0..=100，f32 仅用于展示。
     (used as f64 * 100.0 / total as f64) as f32
 }
 

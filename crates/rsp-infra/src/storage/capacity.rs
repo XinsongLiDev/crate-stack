@@ -92,6 +92,7 @@ impl ExportCapacityGuard {
     fn required_bytes(&self, estimated_bytes: i64) -> i64 {
         let estimated = estimated_bytes.max(0);
         let factor = self.config.effective_safety_factor();
+        // i64 估算值转为 f64 仅用于容量估算，下方对非有限和越界统一夹紧。
         let scaled = (estimated as f64 * factor).ceil();
         let with_safety = if scaled.is_finite() && scaled <= i64::MAX as f64 {
             scaled as i64
@@ -154,8 +155,10 @@ impl FilesystemSpace {
         if self.total_bytes == 0 {
             return 0.0;
         }
+        // 容量展示值允许浮点精度损失，调用方只用于百分比展示。
         let used = self.used_bytes as f64;
         let total = self.total_bytes as f64;
+        // 占比限定在 0..=100，转换为 f32 不会溢出。
         ((used / total) * 100.0) as f32
     }
 }
@@ -256,6 +259,7 @@ pub async fn ensure_import_capacity(
 fn required_import_bytes(expected_bytes: i64, config: &ImportCapacityConfig) -> u64 {
     let expected = expected_bytes.max(0);
     let factor = config.effective_safety_factor();
+    // u64 期望值转为 f64 仅用于容量估算，下方对非有限和越界统一夹紧。
     let scaled = (expected as f64 * factor).ceil();
     let with_safety = if scaled.is_finite() && scaled <= u64::MAX as f64 {
         scaled as u64

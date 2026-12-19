@@ -223,9 +223,11 @@ impl MetricsRegistry {
         let now_second = elapsed_seconds;
         let window = self.window().summarize(now_second);
         // 进程运行不足一个窗口时按实际运行秒数折算，避免刚启动的进程 QPS 被低估。
+        // 运行秒数限制在 1..=WINDOW_SECONDS，转 f64 仅用于 QPS 展示。
         let effective_seconds = elapsed_seconds.clamp(1, WINDOW_SECONDS) as f64;
         let total_requests = self.total_requests.load(Ordering::Relaxed);
         let total_errors = self.total_errors.load(Ordering::Relaxed);
+        // 以下计数与耗时转 f64 仅用于指标比率与延迟展示，允许浮点精度损失。
         let requests = RequestMetrics {
             window_seconds: WINDOW_SECONDS,
             window_requests: window.requests,

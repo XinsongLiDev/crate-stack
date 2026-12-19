@@ -422,6 +422,7 @@ impl ProxyHealthRegistry {
             return;
         }
         let latency_ms = latency.as_secs_f64() * 1000.0;
+        // 吞吐量只用于健康评分，字节数与耗时转 f64 允许统计精度损失。
         let throughput_sample = (bytes >= THROUGHPUT_SAMPLE_MIN_BYTES)
             .then(|| bytes as f64 / latency.as_secs_f64().max(0.001));
         let mut entries = self
@@ -571,6 +572,7 @@ fn score_of(health: Option<&EndpointHealth>, now: Instant) -> (bool, f64) {
             }
         })
         .unwrap_or(0.0);
+    // 失败计数与延迟转 f64 仅用于评分排序，不做持久化或精确计数。
     let score = health.consecutive_failures as f64 * FAILURE_PENALTY_MS
         + health.slow_source_failures as f64 * SLOW_SOURCE_FAILURE_PENALTY_MS
         + health.ewma_latency_ms.unwrap_or(0.0)
