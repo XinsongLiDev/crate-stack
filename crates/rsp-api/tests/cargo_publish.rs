@@ -784,7 +784,7 @@ async fn search_rejects_malformed_query_with_cargo_error_body() {
     let detail = body["errors"][0]["detail"]
         .as_str()
         .expect("错误体必须含 errors[0].detail");
-    assert!(detail.contains("per_page"), "错误详情应指出字段: {detail}");
+    assert_eq!(detail, "查询参数无法解析", "错误详情应为稳定提示: {detail}");
 
     let response = server
         .get("/api/cargo/hosted/proxy-api/api/v1/crates?per_page=abc")
