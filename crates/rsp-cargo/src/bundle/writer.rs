@@ -182,7 +182,16 @@ pub(super) fn write_multi_volume_bundle(
             .iter()
             .filter_map(|index| entries.get(*index).cloned())
             .collect();
-        let crate_count = selected.len() as i32;
+        let crate_count = match i32::try_from(selected.len()) {
+            Ok(count) => count,
+            Err(_) => {
+                rollback_volumes(storage, &volumes);
+                return Err(AppError::with_message(
+                    ErrorCode::CargoExportRegistryLimitExceeded,
+                    "单卷 crate 数量超出范围",
+                ));
+            }
+        };
         let written = write_bundle(
             storage,
             &relative_path,
@@ -394,7 +403,12 @@ pub(super) fn pack_bundle_inner(
     }
     let file_name = bundle_file_name(registry_code, Utc::now());
     let relative_path = format!("exports/{file_name}");
-    let crate_count = entries.len() as i32;
+    let crate_count = i32::try_from(entries.len()).map_err(|_| {
+        AppError::with_message(
+            ErrorCode::CargoExportRegistryLimitExceeded,
+            "导出的 crate 数量超出范围",
+        )
+    })?;
     let (size_bytes, _sha256) =
         write_bundle(storage, &relative_path, &file_name, registry_code, &entries)?;
     let skipped_count = i32::try_from(skipped_files.len()).unwrap_or(i32::MAX);

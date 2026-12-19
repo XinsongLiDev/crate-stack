@@ -31,8 +31,8 @@ pub(super) fn remove_completing(upload_id: &str) {
 pub(super) fn validate_upload_id(upload_id: &str) -> Result<(), AppError> {
     if upload_id.is_empty()
         || !upload_id
-            .chars()
-            .all(|value| value.is_ascii_alphanumeric() || matches!(value, '.' | '_' | '-'))
+            .bytes()
+            .all(|value| value.is_ascii_alphanumeric() || matches!(value, b'.' | b'_' | b'-'))
     {
         return Err(AppError::new(ErrorCode::CargoExportFileNameInvalid));
     }
@@ -78,8 +78,8 @@ pub(super) fn normalize_registry_code(value: Option<&str>) -> Result<Option<Stri
     }
     let lowered = raw.to_ascii_lowercase();
     if lowered.len() > 64
-        || !lowered.chars().all(|value| {
-            value.is_ascii_lowercase() || value.is_ascii_digit() || matches!(value, '_' | '-')
+        || !lowered.bytes().all(|value| {
+            value.is_ascii_lowercase() || value.is_ascii_digit() || matches!(value, b'_' | b'-')
         })
     {
         return Err(AppError::new(ErrorCode::CargoExportFileNameInvalid));
@@ -133,10 +133,35 @@ pub(super) fn build_upload_id(
     format!("{upload_type}-{total_size}-{sanitized}-{suffix}")
 }
 
+/// 分片在合并文件中的起始偏移。
+pub(super) fn chunk_offset(
+    manifest: &ChunkUploadSessionManifest,
+    index: i32,
+) -> Result<u64, AppError> {
+    let index = u64::try_from(index).map_err(|_| {
+        AppError::with_message(ErrorCode::CargoExportFileNameInvalid, "分片序号不能为负")
+    })?;
+    index.checked_mul(manifest.chunk_size).ok_or_else(|| {
+        AppError::with_message(ErrorCode::CargoExportFileNameInvalid, "分片偏移超出范围")
+    })
+}
+
 /// 单分片期望字节数。
-pub(super) fn expected_chunk_size(manifest: &ChunkUploadSessionManifest, index: i32) -> u64 {
-    let offset = u64::from(index as u32) * manifest.chunk_size;
-    manifest.chunk_size.min(manifest.total_size - offset)
+pub(super) fn expected_chunk_size(
+    manifest: &ChunkUploadSessionManifest,
+    index: i32,
+) -> Result<u64, AppError> {
+    let offset = chunk_offset(manifest, index)?;
+    manifest
+        .total_size
+        .checked_sub(offset)
+        .map(|remaining| manifest.chunk_size.min(remaining))
+        .ok_or_else(|| {
+            AppError::with_message(
+                ErrorCode::CargoExportFileNameInvalid,
+                "分片偏移超出会话大小",
+            )
+        })
 }
 
 pub(super) fn session_dir(storage: &LocalStorage, upload_id: &str) -> Result<PathBuf, AppError> {
@@ -258,6 +283,12 @@ pub(super) fn uploaded_chunks(manifest: &ChunkUploadSessionManifest) -> &[i32] {
     &manifest.uploaded_chunks
 }
 
+/// 分片总数，转为 `usize` 供集合长度比较。
+fn chunk_count(manifest: &ChunkUploadSessionManifest) -> Result<usize, AppError> {
+    usize::try_from(manifest.total_chunks)
+        .map_err(|_| AppError::new(ErrorCode::CargoExportFileNameInvalid))
+}
+
 /// 把分片索引并入清单的有序集合。
 pub(super) fn mark_uploaded(manifest: &mut ChunkUploadSessionManifest, chunk_index: i32) {
     if let Err(position) = manifest.uploaded_chunks.binary_search(&chunk_index) {
@@ -268,7 +299,7 @@ pub(super) fn mark_uploaded(manifest: &mut ChunkUploadSessionManifest, chunk_ind
 pub(super) fn ensure_all_chunks_uploaded(
     manifest: &ChunkUploadSessionManifest,
 ) -> Result<(), AppError> {
-    if uploaded_chunks(manifest).len() != manifest.total_chunks as usize {
+    if uploaded_chunks(manifest).len() != chunk_count(manifest)? {
         return Err(AppError::with_message(
             ErrorCode::ArtifactDuplicate,
             "分片未全部上传",
@@ -284,7 +315,7 @@ pub(super) fn to_response(
     let uploaded_bytes = uploaded_chunks
         .iter()
         .map(|index| expected_chunk_size(manifest, *index))
-        .sum();
+        .sum::<Result<u64, AppError>>()?;
     Ok(ChunkUploadSessionResponse {
         upload_id: manifest.upload_id.clone(),
         upload_type: manifest.upload_type,
@@ -316,7 +347,7 @@ pub(super) fn store_chunk(
     if source_len == 0 {
         return Err(AppError::new(ErrorCode::CargoExportRegistryLimitExceeded));
     }
-    let expected = expected_chunk_size(&manifest, chunk_index);
+    let expected = expected_chunk_size(&manifest, chunk_index)?;
     if source_len != expected {
         return Err(AppError::with_message(
             ErrorCode::CargoExportFileNameInvalid,
@@ -341,7 +372,8 @@ pub(super) fn store_chunk(
         upload_id: upload_id.to_owned(),
         chunk_index,
         chunk_size: expected,
-        uploaded_chunks: uploaded as i32,
+        uploaded_chunks: i32::try_from(uploaded)
+            .map_err(|_| AppError::new(ErrorCode::CargoExportFileNameInvalid))?,
         total_chunks: manifest.total_chunks,
     })
 }
@@ -364,8 +396,10 @@ pub(super) fn move_chunk_into_place(source: &Path, path: &Path) -> Result<(), Ap
     .map(|_| ())
     .and_then(|()| fs::rename(&temp, path))
     .map_err(|error| io_error(path, error));
-    if result.is_err() {
-        let _ = fs::remove_file(&temp);
+    if result.is_err()
+        && let Err(error) = fs::remove_file(&temp)
+    {
+        tracing::warn!(path = %temp.display(), %error, "清理分片临时文件失败");
     }
     result
 }
@@ -395,12 +429,14 @@ pub(super) fn merge_chunks(
     let mut total: u64 = 0;
     let mut index = 0_i32;
     while index < manifest.total_chunks {
-        let end = (index + MERGE_WORKERS as i32).min(manifest.total_chunks);
+        let workers =
+            i32::try_from(MERGE_WORKERS).map_err(|_| AppError::new(ErrorCode::InternalError))?;
+        let end = index.saturating_add(workers).min(manifest.total_chunks);
         let batch = (index..end)
             .map(|value| {
                 Ok((
                     chunk_path(storage, &manifest.upload_id, value)?,
-                    u64::from(value as u32) * manifest.chunk_size,
+                    chunk_offset(manifest, value)?,
                 ))
             })
             .collect::<Result<Vec<_>, AppError>>()?;
@@ -424,7 +460,9 @@ pub(super) fn merge_chunks(
         index = end;
     }
     if total != manifest.total_size {
-        let _ = fs::remove_file(&merged);
+        if let Err(error) = fs::remove_file(&merged) {
+            tracing::warn!(path = %merged.display(), %error, "清理合并文件失败");
+        }
         return Err(AppError::with_message(
             ErrorCode::CargoExportFileNameInvalid,
             "分片合并大小不一致",
@@ -433,7 +471,9 @@ pub(super) fn merge_chunks(
     if let Some(expected) = manifest.sha256.as_deref() {
         let actual = digest_file(&merged)?;
         if !actual.eq_ignore_ascii_case(expected) {
-            let _ = fs::remove_file(&merged);
+            if let Err(error) = fs::remove_file(&merged) {
+                tracing::warn!(path = %merged.display(), %error, "清理摘要校验失败的合并文件失败");
+            }
             return Err(AppError::with_message(
                 ErrorCode::CargoExportFileNameInvalid,
                 "合并文件 SHA-256 不一致",

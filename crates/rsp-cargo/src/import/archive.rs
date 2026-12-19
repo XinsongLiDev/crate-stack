@@ -251,7 +251,10 @@ pub(super) fn read_manifest<R: Read + Seek>(
     }
     validate_safe_zip_entry_path(&path)?;
     let mut buffer = Vec::new();
-    file.take(MAX_MANIFEST_BYTES as u64 + 1)
+    let manifest_limit = u64::try_from(MAX_MANIFEST_BYTES)
+        .map_err(|_| AppError::new(ErrorCode::CargoExportRegistryLimitExceeded))?
+        .saturating_add(1);
+    file.take(manifest_limit)
         .read_to_end(&mut buffer)
         .map_err(io_error)?;
     if buffer.len() > MAX_MANIFEST_BYTES {
@@ -290,7 +293,10 @@ pub(super) fn read_checksums<R: Read + Seek>(
         return Err(AppError::new(ErrorCode::CargoExportRegistryLimitExceeded));
     }
     let mut buffer = Vec::new();
-    file.take(MAX_CHECKSUMS_BYTES as u64 + 1)
+    let checksums_limit = u64::try_from(MAX_CHECKSUMS_BYTES)
+        .map_err(|_| AppError::new(ErrorCode::CargoExportFileNameInvalid))?
+        .saturating_add(1);
+    file.take(checksums_limit)
         .read_to_end(&mut buffer)
         .map_err(io_error)?;
     if buffer.len() > MAX_CHECKSUMS_BYTES {
@@ -491,10 +497,16 @@ pub(super) fn extract_crates<R: Read + Seek>(
             uuid::Uuid::new_v4()
         );
         let mut file = archive.by_index(entry.index).map_err(zip_error)?;
+        let expected_size = u64::try_from(declared.size_bytes).map_err(|_| {
+            AppError::with_message(
+                ErrorCode::CargoExportFileNameInvalid,
+                "清单 sizeBytes 不能为负",
+            )
+        })?;
         let stored = match storage.save_verified(
             Path::new(&relative_path),
             &mut file,
-            Some(declared.size_bytes as u64),
+            Some(expected_size),
             Some(&declared.sha256),
         ) {
             Ok(value) => value,
@@ -539,6 +551,12 @@ pub(super) fn extract_crates<R: Read + Seek>(
             continue;
         }
         let sha256 = stored.sha256.to_ascii_lowercase();
+        let size_bytes = i64::try_from(stored.size).map_err(|_| {
+            AppError::with_message(
+                ErrorCode::CargoExportFileNameInvalid,
+                "Cargo crate 文件大小超出范围",
+            )
+        })?;
         prepared.push(PreparedCrate {
             declared: declared.clone(),
             metadata,
@@ -546,7 +564,7 @@ pub(super) fn extract_crates<R: Read + Seek>(
             storage_path: relative_path,
             file_name,
             sha256: sha256.clone(),
-            size_bytes: stored.size as i64,
+            size_bytes,
             version_key: version_key(registry, &declared.name, &declared.version),
             new_artifact: true,
         });

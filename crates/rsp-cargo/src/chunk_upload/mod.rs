@@ -274,10 +274,9 @@ impl ChunkUploadService {
                 "分片大小超出允许范围",
             ));
         }
-        let total_chunks = total_size.div_ceil(chunk_size);
-        if total_chunks > i32::MAX as u64 {
-            return Err(AppError::new(ErrorCode::CargoExportFileNameInvalid));
-        }
+        let total_chunks = i32::try_from(total_size.div_ceil(chunk_size)).map_err(|_| {
+            AppError::with_message(ErrorCode::CargoExportFileNameInvalid, "分片数量超出范围")
+        })?;
         let sha256 = normalize_sha256(request.sha256.as_deref())?;
         let repository_kind = normalize_repository_kind(request.repository_kind)?;
         let registry_code = normalize_registry_code(request.registry_code.as_deref())?;
@@ -298,7 +297,7 @@ impl ChunkUploadService {
             total_size,
             sha256,
             chunk_size,
-            total_chunks: total_chunks as i32,
+            total_chunks,
             toolchain: normalize_optional(request.toolchain.as_deref()),
             target: normalize_optional(request.target.as_deref()),
             repository_kind: Some(repository_kind),
@@ -611,8 +610,9 @@ pub(crate) fn import_progress_reporter(
         if total <= 0 {
             return;
         }
-        let ratio = (completed as f64 / total as f64).clamp(0.0, 1.0);
-        let progress = 20 + (ratio * 75.0) as i32;
+        let bounded = completed.clamp(0, total);
+        let scaled = i128::from(bounded) * 75 / i128::from(total);
+        let progress = 20 + i32::try_from(scaled).unwrap_or(75);
         let previous = last.load(Ordering::Relaxed);
         if progress < previous + 3 {
             return;
@@ -648,7 +648,8 @@ mod tests {
             total_size,
             sha256: None,
             chunk_size,
-            total_chunks: total_size.div_ceil(chunk_size) as i32,
+            total_chunks: i32::try_from(total_size.div_ceil(chunk_size))
+                .expect("测试分片数量应在 i32 范围内"),
             toolchain: None,
             target: None,
             repository_kind: Some(1),
@@ -732,9 +733,11 @@ mod tests {
     #[test]
     fn expected_chunk_size_handles_last_chunk() {
         let value = manifest(1000, 300);
-        assert_eq!(expected_chunk_size(&value, 0), 300);
-        assert_eq!(expected_chunk_size(&value, 2), 300);
-        assert_eq!(expected_chunk_size(&value, 3), 100);
+        assert_eq!(expected_chunk_size(&value, 0).expect("分片大小应有效"), 300);
+        assert_eq!(expected_chunk_size(&value, 2).expect("分片大小应有效"), 300);
+        assert_eq!(expected_chunk_size(&value, 3).expect("分片大小应有效"), 100);
+        assert!(expected_chunk_size(&value, -1).is_err());
+        assert!(expected_chunk_size(&value, 4).is_err());
     }
 
     #[test]

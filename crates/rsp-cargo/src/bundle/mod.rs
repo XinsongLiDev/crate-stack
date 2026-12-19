@@ -514,7 +514,12 @@ impl CargoRepositoryExportService {
         let lease = self.acquire_capacity(estimated_bytes).await?;
         let file_name = bundle_file_name(&registry_code, Utc::now());
         let relative_path = format!("exports/{file_name}");
-        let crate_count = entries.len() as i32;
+        let crate_count = i32::try_from(entries.len()).map_err(|_| {
+            AppError::with_message(
+                ErrorCode::CargoExportRegistryLimitExceeded,
+                "导出的 crate 数量超出范围",
+            )
+        })?;
         let (size_bytes, sha256) = {
             let entries = entries.clone();
             let storage = self.storage.clone();
@@ -589,7 +594,12 @@ impl CargoRepositoryExportService {
                 "所有匹配的 Cargo crate 文件均缺失，无法生成导出包",
             ));
         }
-        let crate_count = entries.len() as i32;
+        let crate_count = i32::try_from(entries.len()).map_err(|_| {
+            AppError::with_message(
+                ErrorCode::CargoExportRegistryLimitExceeded,
+                "导出的 crate 数量超出范围",
+            )
+        })?;
         let estimated_bytes = entries
             .iter()
             .fold(EXPORT_METADATA_RESERVE_BYTES, |total, entry| {
