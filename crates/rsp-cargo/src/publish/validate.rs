@@ -2,7 +2,10 @@
 
 use rsp_common::{AppError, ErrorCode};
 
-use crate::model::{CargoIndexDependency, CargoPublishMetadata, CargoPublishWarningsResponse};
+use crate::model::{
+    CargoIndexDependency, CargoPublishBadgeValue, CargoPublishDependency, CargoPublishMetadata,
+    CargoPublishWarningsResponse,
+};
 
 /// 计算发布警告：非法 category 与非 https 徽章。
 pub fn publish_warnings(metadata: &CargoPublishMetadata) -> CargoPublishWarningsResponse {
@@ -35,24 +38,35 @@ pub fn publish_warnings(metadata: &CargoPublishMetadata) -> CargoPublishWarnings
     }
 }
 
-/// 递归收集徽章中的 URL，仅保留含 :// 的字符串。
-fn badge_urls(value: &serde_json::Value) -> Vec<String> {
+/// 收集徽章中的 URL，仅保留含 :// 的字符串。
+fn badge_urls(value: &CargoPublishBadgeValue) -> Vec<String> {
+    let mut urls = Vec::new();
+    collect_badge_urls(value, &mut urls);
+    urls
+}
+
+/// 递归收集徽章值中的 URL。
+fn collect_badge_urls(value: &CargoPublishBadgeValue, urls: &mut Vec<String>) {
     match value {
-        serde_json::Value::String(text) => {
+        CargoPublishBadgeValue::Text(text) => {
             let trimmed = text.trim();
             if trimmed.contains("://") {
-                vec![trimmed.to_owned()]
-            } else {
-                Vec::new()
+                urls.push(trimmed.to_owned());
             }
         }
-        serde_json::Value::Array(items) => items.iter().flat_map(badge_urls).collect(),
-        serde_json::Value::Object(map) => BADGE_URL_FIELDS
-            .iter()
-            .filter_map(|field| map.get(*field))
-            .flat_map(badge_urls)
-            .collect(),
-        _ => Vec::new(),
+        CargoPublishBadgeValue::List(items) => {
+            for item in items {
+                collect_badge_urls(item, urls);
+            }
+        }
+        CargoPublishBadgeValue::Map(map) => {
+            for field in BADGE_URL_FIELDS {
+                if let Some(value) = map.get(*field) {
+                    collect_badge_urls(value, urls);
+                }
+            }
+        }
+        CargoPublishBadgeValue::Other => {}
     }
 }
 
@@ -104,52 +118,33 @@ pub fn features2_json(metadata: &CargoPublishMetadata) -> Result<Option<String>,
 }
 
 /// 单个 publish 依赖转 index 依赖。
-fn to_index_dependency(value: &serde_json::Value) -> Result<CargoIndexDependency, AppError> {
-    let features = match value.get("features") {
-        None | Some(serde_json::Value::Null) => Vec::new(),
-        Some(serde_json::Value::Array(items)) => items
-            .iter()
-            .filter_map(|item| item.as_str().map(str::to_owned))
-            .collect(),
-        Some(_) => {
-            return Err(AppError::with_message(
-                ErrorCode::CargoExportFileNameInvalid,
-                "Cargo publish 依赖 features 不是数组",
-            ));
-        }
-    };
+fn to_index_dependency(item: &CargoPublishDependency) -> Result<CargoIndexDependency, AppError> {
+    let features = item.features.clone().unwrap_or_default();
     // 官方索引协议里 default_features 缺省为 true；缺省写成 false 会让
     // default-features = false 的语义反转，下游会多启用一批默认特性。
-    let default_features = value
-        .get("default_features")
-        .or_else(|| value.get("default-features"))
-        .and_then(serde_json::Value::as_bool)
-        .unwrap_or(true);
-    let original_name = required_text(value, "name")?;
-    let explicit_name = optional_text(value, "explicit_name_in_toml");
+    let default_features = item.default_features.unwrap_or(true);
+    let original_name = required_text(item.name.as_deref(), "name")?;
+    let explicit_name = optional_text(item.explicit_name_in_toml.as_deref());
     let (name, package) = match explicit_name {
         Some(explicit) => (explicit, Some(original_name)),
         None => (original_name, None),
     };
     Ok(CargoIndexDependency {
         name,
-        req: required_text(value, "version_req")?,
+        req: required_text(item.version_req.as_deref(), "version_req")?,
         features,
-        optional: value
-            .get("optional")
-            .and_then(serde_json::Value::as_bool)
-            .unwrap_or(false),
+        optional: item.optional.unwrap_or(false),
         default_features,
-        target: optional_text(value, "target"),
-        kind: normalize_dependency_kind(optional_text(value, "kind"))?,
-        registry: optional_text(value, "registry"),
+        target: optional_text(item.target.as_deref()),
+        kind: normalize_dependency_kind(optional_text(item.kind.as_deref()))?,
+        registry: optional_text(item.registry.as_deref()),
         package,
     })
 }
 
 /// 必填文本字段，缺失或空白报错。
-fn required_text(value: &serde_json::Value, field: &str) -> Result<String, AppError> {
-    optional_text(value, field).ok_or_else(|| {
+fn required_text(value: Option<&str>, field: &str) -> Result<String, AppError> {
+    optional_text(value).ok_or_else(|| {
         AppError::with_message(
             ErrorCode::CargoExportFileNameInvalid,
             format!("Cargo publish 依赖字段缺失: {field}"),
@@ -158,10 +153,8 @@ fn required_text(value: &serde_json::Value, field: &str) -> Result<String, AppEr
 }
 
 /// 可选文本字段，缺失、null 或空白返回 None。
-fn optional_text(value: &serde_json::Value, field: &str) -> Option<String> {
+fn optional_text(value: Option<&str>) -> Option<String> {
     value
-        .get(field)
-        .and_then(serde_json::Value::as_str)
         .map(str::trim)
         .filter(|text| !text.is_empty())
         .map(str::to_owned)
@@ -250,15 +243,16 @@ mod tests {
     #[test]
     fn dependency_conversion_renames_explicit_package() {
         let metadata = CargoPublishMetadata {
-            deps: Some(vec![serde_json::json!({
-                "name": "serde",
-                "version_req": "^1",
-                "features": ["derive"],
-                "optional": true,
-                "default_features": true,
-                "kind": "normal",
-                "explicit_name_in_toml": "serde_alias"
-            })]),
+            deps: Some(vec![CargoPublishDependency {
+                name: Some("serde".to_owned()),
+                version_req: Some("^1".to_owned()),
+                features: Some(vec!["derive".to_owned()]),
+                optional: Some(true),
+                default_features: Some(true),
+                kind: Some("normal".to_owned()),
+                explicit_name_in_toml: Some("serde_alias".to_owned()),
+                ..Default::default()
+            }]),
             ..Default::default()
         };
         let json = dependencies_json(&metadata).expect("应成功");
@@ -271,10 +265,11 @@ mod tests {
     #[test]
     fn dependency_default_features_defaults_to_true() {
         let metadata = CargoPublishMetadata {
-            deps: Some(vec![serde_json::json!({
-                "name": "serde",
-                "version_req": "^1"
-            })]),
+            deps: Some(vec![CargoPublishDependency {
+                name: Some("serde".to_owned()),
+                version_req: Some("^1".to_owned()),
+                ..Default::default()
+            }]),
             ..Default::default()
         };
         let json = dependencies_json(&metadata).expect("应成功");
@@ -286,7 +281,10 @@ mod tests {
     #[test]
     fn missing_dependency_field_is_reported() {
         let metadata = CargoPublishMetadata {
-            deps: Some(vec![serde_json::json!({"version_req": "^1"})]),
+            deps: Some(vec![CargoPublishDependency {
+                version_req: Some("^1".to_owned()),
+                ..Default::default()
+            }]),
             ..Default::default()
         };
         let error = dependencies_json(&metadata).expect_err("应失败");
@@ -302,7 +300,10 @@ mod tests {
             ]),
             badges: Some(std::collections::BTreeMap::from([(
                 "maintenance".to_owned(),
-                serde_json::json!({ "url": "http://img.example/badge.svg" }),
+                CargoPublishBadgeValue::Map(std::collections::BTreeMap::from([(
+                    "url".to_owned(),
+                    CargoPublishBadgeValue::Text("http://img.example/badge.svg".to_owned()),
+                )])),
             )])),
             ..Default::default()
         };

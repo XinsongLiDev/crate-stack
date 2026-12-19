@@ -72,9 +72,9 @@ pub use manifest::{CrateMetadata, MAX_CARGO_TOML_BYTES, parse_manifest, read_met
 pub use model::{
     CargoApiOkResponse, CargoErrorDetail, CargoErrorResponse, CargoIndexDependency, CargoIndexLine,
     CargoOwnerListResponse, CargoOwnerMutationRequest, CargoOwnerMutationResponse,
-    CargoOwnerUserResponse, CargoPublishMetadata, CargoPublishResponse,
-    CargoPublishWarningsResponse, CargoRegistryConfigView, CargoUserCreateRequest,
-    CargoUserResponse, CargoUserUpdateRequest,
+    CargoOwnerUserResponse, CargoPublishBadgeValue, CargoPublishDependency, CargoPublishMetadata,
+    CargoPublishResponse, CargoPublishWarningsResponse, CargoRegistryConfigView,
+    CargoUserCreateRequest, CargoUserResponse, CargoUserUpdateRequest,
 };
 pub use owner::CargoOwnerService;
 pub use proxy::{CargoProxyCrateService, CargoProxyIndexProvider, ProxyCrateFile, to_storage_path};

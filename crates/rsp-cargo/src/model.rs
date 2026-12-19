@@ -112,6 +112,139 @@ pub struct CargoIndexDependency {
     pub package: Option<String>,
 }
 
+/// Cargo publish 依赖条目。
+///
+/// 字段保持可选，由发布校验统一给出缺失字段提示，并在转换时归一化默认值。
+#[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
+pub struct CargoPublishDependency {
+    /// 依赖包名。
+    #[serde(default)]
+    pub name: Option<String>,
+    /// semver 版本约束。
+    #[serde(default)]
+    pub version_req: Option<String>,
+    /// 启用的 feature 列表。
+    #[serde(default)]
+    pub features: Option<Vec<String>>,
+    /// 是否可选依赖。
+    #[serde(default)]
+    pub optional: Option<bool>,
+    /// 是否启用默认 features，缺省按 true 处理。
+    #[serde(default, alias = "default-features")]
+    pub default_features: Option<bool>,
+    /// 目标平台条件。
+    #[serde(default)]
+    pub target: Option<String>,
+    /// 依赖类型：normal、dev 或 build。
+    #[serde(default)]
+    pub kind: Option<String>,
+    /// 依赖所在 registry。
+    #[serde(default)]
+    pub registry: Option<String>,
+    /// Cargo.toml 中显式重命名后的依赖名。
+    #[serde(default)]
+    pub explicit_name_in_toml: Option<String>,
+}
+
+/// Cargo publish 徽章值：文本、列表、映射或其他标量。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CargoPublishBadgeValue {
+    /// 文本值。
+    Text(String),
+    /// 列表值。
+    List(Vec<CargoPublishBadgeValue>),
+    /// 映射值。
+    Map(std::collections::BTreeMap<String, CargoPublishBadgeValue>),
+    /// 布尔、数值、null 等不参与 URL 检查的标量。
+    Other,
+}
+
+impl<'de> Deserialize<'de> for CargoPublishBadgeValue {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        struct BadgeVisitor;
+
+        impl<'de> serde::de::Visitor<'de> for BadgeVisitor {
+            type Value = CargoPublishBadgeValue;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("任意 Cargo 徽章 JSON 值")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                Ok(CargoPublishBadgeValue::Text(value.to_owned()))
+            }
+
+            fn visit_string<E>(self, value: String) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                Ok(CargoPublishBadgeValue::Text(value))
+            }
+
+            fn visit_seq<A>(self, mut seq: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::SeqAccess<'de>,
+            {
+                let mut items = Vec::new();
+                while let Some(item) = seq.next_element::<CargoPublishBadgeValue>()? {
+                    items.push(item);
+                }
+                Ok(CargoPublishBadgeValue::List(items))
+            }
+
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut entries = std::collections::BTreeMap::new();
+                while let Some((key, value)) = map.next_entry::<String, CargoPublishBadgeValue>()? {
+                    entries.insert(key, value);
+                }
+                Ok(CargoPublishBadgeValue::Map(entries))
+            }
+
+            fn visit_bool<E>(self, _value: bool) -> Result<Self::Value, E> {
+                Ok(CargoPublishBadgeValue::Other)
+            }
+
+            fn visit_i64<E>(self, _value: i64) -> Result<Self::Value, E> {
+                Ok(CargoPublishBadgeValue::Other)
+            }
+
+            fn visit_u64<E>(self, _value: u64) -> Result<Self::Value, E> {
+                Ok(CargoPublishBadgeValue::Other)
+            }
+
+            fn visit_f64<E>(self, _value: f64) -> Result<Self::Value, E> {
+                Ok(CargoPublishBadgeValue::Other)
+            }
+
+            fn visit_unit<E>(self) -> Result<Self::Value, E> {
+                Ok(CargoPublishBadgeValue::Other)
+            }
+
+            fn visit_none<E>(self) -> Result<Self::Value, E> {
+                Ok(CargoPublishBadgeValue::Other)
+            }
+
+            fn visit_some<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
+            where
+                D: serde::Deserializer<'de>,
+            {
+                CargoPublishBadgeValue::deserialize(deserializer)
+            }
+        }
+
+        deserializer.deserialize_any(BadgeVisitor)
+    }
+}
+
 /// Cargo publish 请求元数据。
 #[derive(Debug, Clone, Default, Deserialize, PartialEq)]
 pub struct CargoPublishMetadata {
@@ -119,9 +252,9 @@ pub struct CargoPublishMetadata {
     pub name: Option<String>,
     /// crate 版本号，Cargo 协议字段名为 vers。
     pub vers: Option<String>,
-    /// 依赖数组，保留 Cargo Web API 原始结构。
+    /// 依赖数组。
     #[serde(default)]
-    pub deps: Option<Vec<serde_json::Value>>,
+    pub deps: Option<Vec<CargoPublishDependency>>,
     /// features 映射。
     #[serde(default)]
     pub features: Option<std::collections::BTreeMap<String, Vec<String>>>,
@@ -137,9 +270,9 @@ pub struct CargoPublishMetadata {
     /// 分类列表。
     #[serde(default)]
     pub categories: Option<Vec<String>>,
-    /// 徽章映射，值保留原始 JSON。
+    /// 徽章映射。
     #[serde(default)]
-    pub badges: Option<std::collections::BTreeMap<String, serde_json::Value>>,
+    pub badges: Option<std::collections::BTreeMap<String, CargoPublishBadgeValue>>,
 }
 
 /// Cargo publish 警告响应。
