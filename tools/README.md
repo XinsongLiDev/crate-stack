@@ -11,8 +11,8 @@
 | --- | --- |
 | `tools/manifest.json` | 工具清单：zig 0.17.1、llvm-mingw 20261117、MinGW-w64 14.2.0、7-Zip 26.00；按主机键给出 URL、sha256、归档格式与解包目录 |
 | `tools/bootstrap.py` | 下载、校验、解包到 `tools/<dest>/`；`tools/.cache/` 缓存原始压缩包，`tools/.manifest-state.json` 记录已安装状态 |
-| `tools/build.py` | 按三元组设置 `CC_*` / linker / `RUSTFLAGS`，调用 `cargo build` 与 `scripts/package.*`；不下载工具链 |
-| `tools/build.ps1` | Windows 主机入口：先 bootstrap 再 build.py |
+| `tools/build.py` | 按三元组设置 `CC_*` / linker / `RUSTFLAGS`，自动补齐缺失工具链与 `rustup target` 后调用 `cargo build`，再调用 `scripts/package.py` 打包；`--no-bootstrap` 可关闭自动准备 |
+| `tools/build.ps1` | Windows 主机入口：探测 Python 并转发到 build.py（自动 bootstrap 由 build.py 完成） |
 
 被 `.gitignore` 排除、不入库：`tools/.cache/`、`tools/.manifest-state.json`、`tools/.zig-cache/`、
 `tools/.wrappers/`（构建时生成的 zig 适配器与 libgcc 替身）、`tools/zig-*/`、`tools/llvm-mingw-*/`、
@@ -24,8 +24,15 @@
 - Linux 主机可用 `python3 tools/build.py ...`；Windows 主机用 PowerShell `./tools/build.ps1 ...`。
 - Windows 主机一次备齐所有主机工具变体：`python3 tools/bootstrap.py --all-hosts`；
   仅校验已下载缓存：`python3 tools/bootstrap.py --verify-only`。
-- 需要 7z 解压 MinGW-w64 时，系统无 `7z` 会自动使用 `tools/7zip-linux/7zz`（Linux）或
-  `tools/7zip/7zr.exe`（Windows，仅解压用）。
+- 解压 .7z 格式的 MinGW-w64 工具链前，`bootstrap.py` 会自动下载并安装**运行 bootstrap 的主机**所需的
+  7-Zip：Linux 主机用 `tools/7zip-linux/7zz`，Windows 主机用 `tools/7zip/7zr.exe`（仅解压用），
+  不再要求系统预装 `7z` / `7za`；系统 `7z` 只在本地自动工具缺失时兜底。
+  `--host` 表示要安装的工具目标主机，解压程序始终按当前运行主机选择。
+- `tools/build.py` 构建前会自动调用 `bootstrap.py` 安装缺失的交叉工具链，并对每个目标执行
+  `rustup target add`（已安装则跳过），不需要手工先跑 bootstrap。
+- 打包由纯 Python 标准库实现的 `scripts/package.py` 完成（`scripts/package.sh` / `scripts/package.ps1`
+  只是薄包装），不依赖系统 `zip` / `tar` / `sha256sum` / `stat` / `sed` / `7z` 或 PowerShell 压缩命令；
+  Linux 与 Windows 主机都能为任意目标生成正确格式的发行包。
 
 ## 构建与打包
 
@@ -55,8 +62,23 @@ Windows 主机（PowerShell）：
 ~~~
 
 `build.py --all` 在 Linux 主机交叉 Windows 时自动用 `llvm-mingw-linux` 与 `mingw-posix-linux`，
-在 Windows 主机则用 `llvm-mingw-windows` 与 `mingw-win32`。产物仍由 `scripts/package.sh` /
-`scripts/package.ps1` 生成，命名与 CI 一致：`dist/rsp-manager-<version>-<triple>.<ext>`。
+在 Windows 主机则用 `llvm-mingw-windows` 与 `mingw-win32`。打包统一由 `scripts/package.py` 生成
+（`package.sh` / `package.ps1` 仅转发参数），目标是否含 `windows` 决定可执行文件后缀与归档格式
+（zip / tar.gz），命名与 CI 一致：`dist/rsp-manager-<version>-<triple>.<ext>`。
+
+也可以直接单独打包（不编译、不下载工具链）：
+
+~~~bash
+# Linux 主机打 Windows 目标（zip）
+python3 scripts/package.py x86_64-pc-windows-gnu target/x86_64-pc-windows-gnu/release/rsp-server.exe
+# 默认从 target/<triple>/release/ 取二进制
+bash scripts/package.sh x86_64-unknown-linux-gnu
+~~~
+
+~~~powershell
+# Windows 主机打 Linux 目标（tar.gz）
+powershell -ExecutionPolicy Bypass -File scripts/package.ps1 aarch64-unknown-linux-gnu targetaarch64-unknown-linux-gnueleasesp-server
+~~~
 
 ## 工具链选择约定
 

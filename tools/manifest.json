@@ -74,7 +74,7 @@
     {
       "id": "7zip",
       "version": "26.00",
-      "purpose": "解压 .7z 格式的 MinGW-w64 工具链（仅当系统无 7z/7za 时自动下载）",
+      "purpose": "供运行 bootstrap 的主机自动解压 .7z 格式的 MinGW-w64 工具链（Linux 用 7zz、Windows 用 7zr.exe），不依赖系统 7z/7za",
       "hosts": {
         "windows-x86_64": {
           "url": "https://www.7-zip.org/a/7zr.exe",

@@ -10,6 +10,10 @@ tools/<dest>/。下载缓存放在 tools/.cache/，解包后的工具链不入�
     python3 tools/bootstrap.py --host windows-x86_64 --all-hosts  # 任意主机下载全部工具
     python3 tools/bootstrap.py --tool zig llvm-mingw              # 只装指定工具
     python3 tools/bootstrap.py --verify-only                      # 仅校验已缓存压缩包
+
+解压 .7z（MinGW-w64）前会自动下载并安装当前主机（Linux 用 7zz、Windows 用 7zr.exe）
+的 7-Zip 到 tools/<dest>/，不依赖系统已安装的 7z/7za；--host 指定的是要安装的工具目标主机，
+解压程序始终按运行 bootstrap 的主机选择。
 """
 from __future__ import annotations
 
@@ -51,7 +55,26 @@ def sha256(path: Path) -> str:
     return h.hexdigest()
 
 
-def extract(archive: Path, archive_type: str, dest: Path, strip: int) -> None:
+def find_tool(manifest: dict, tool_id: str, host: str) -> tuple[dict, dict] | None:
+    for tool in manifest["tools"]:
+        if tool["id"] != tool_id:
+            continue
+        spec = tool["hosts"].get(host)
+        if spec is not None:
+            return tool, spec
+    return None
+
+
+def local_7zip_path(manifest: dict, host: str) -> Path | None:
+    found = find_tool(manifest, "7zip", host)
+    if found is None:
+        return None
+    _, spec = found
+    candidate = ROOT / spec["dest"] / spec["bin"]
+    return candidate if candidate.exists() else None
+
+
+def extract(archive: Path, archive_type: str, dest: Path, strip: int, seven_zip: str | None = None) -> None:
     if dest.exists():
         shutil.rmtree(dest)
     dest.mkdir(parents=True, exist_ok=True)
@@ -101,13 +124,17 @@ def extract(archive: Path, archive_type: str, dest: Path, strip: int) -> None:
                     if member.mode & 0o111:
                         target.chmod(member.mode | 0o644)
     elif archive_type == "7z":
-        sevenz = shutil.which("7z") or shutil.which("7za") or shutil.which("7zz")
+        # 优先使用 bootstrap 自动下载到 tools/<dest>/ 的 7-Zip；系统 7z 只作缺省兜底，
+        # 这样 Linux / Windows 主机都不要求预装 7z。
+        sevenz = seven_zip or ""
         if not sevenz:
-            local = ROOT / "7zip-linux" / "7zz"
+            local = ROOT / "7zip" / "7zr.exe" if os.name == "nt" else ROOT / "7zip-linux" / "7zz"
             if local.exists():
                 sevenz = str(local)
         if not sevenz:
-            raise RuntimeError("解压 .7z 需要 7z/7za；请先安装 p7zip 或运行 bootstrap 安装 7zip 工具")
+            sevenz = shutil.which("7z") or shutil.which("7za") or shutil.which("7zz") or ""
+        if not sevenz:
+            raise RuntimeError("缺少 7-Zip 解压程序；bootstrap 会自动下载当前主机所需的 7-Zip，请检查下载是否失败")
         subprocess.run([sevenz, "x", "-y", f"-o{dest}", str(archive)], check=True, stdout=subprocess.DEVNULL)
         if strip:
             # 7z 归档通常顶层是一个目录，将其中的内容上移一层。
@@ -138,8 +165,10 @@ def main() -> int:
     state = json.loads(STATE.read_text(encoding="utf-8")) if STATE.exists() else {}
     failures = []
 
-    # .7z 归档需要 7z 可执行文件，而提供 7z 的 7zip 工具在清单里排在 mingw-win32 之后。
-    # 先收集全部任务，把依赖 7z 的归档排到最后，使解包顺序与清单顺序无关。
+    # 选择任务时 --host 表示“要安装哪台主机的工具变体”，而解压 .7z 用的是
+    # 当前运行 bootstrap 的主机（runner_host）的工具：Linux 主机可用 7zz 解压
+    # windows-x86_64 变体的 .7z，Windows 主机可用 7zr.exe 解压 linux-x86_64 变体。
+    runner_host = host_key()
     tasks: list[tuple[dict, str, dict]] = []
     for tool in manifest["tools"]:
         if args.tool and tool["id"] not in args.tool:
@@ -150,7 +179,31 @@ def main() -> int:
                 print(f"[skip] {tool['id']} 无 {host} 变体")
                 continue
             tasks.append((tool, host, spec))
-    tasks.sort(key=lambda task: task[2].get("archive") == "7z")
+
+    # 只要本次需要解包 .7z 且本机还没有 7z 工具，就自动把当前主机的 7zip 任务
+    # 加入队首先安装；即使 --tool 只指定了 mingw-win32 也不依赖系统 7z。
+    if not args.verify_only and any(spec.get("archive") == "7z" for _, _, spec in tasks):
+        if local_7zip_path(manifest, runner_host) is None:
+            found = find_tool(manifest, "7zip", runner_host)
+            if found is None:
+                failures.append(f"清单缺少当前主机 {runner_host} 的 7zip 工具，无法自动解压 .7z")
+            else:
+                seven_tool, seven_spec = found
+                if not any(
+                    tool["id"] == "7zip" and host == runner_host for tool, host, _ in tasks
+                ):
+                    print(f"[bootstrap] 需要解压 .7z，自动加入 {runner_host} 的 7zip 工具")
+                    tasks.append((seven_tool, runner_host, seven_spec))
+
+    def task_priority(task: tuple[dict, str, dict]) -> int:
+        tool, host, spec = task
+        if tool["id"] == "7zip" and host == runner_host:
+            return 0
+        if spec.get("archive") == "7z":
+            return 2
+        return 1
+
+    tasks.sort(key=task_priority)
 
     for tool, host, spec in tasks:
         url = spec["url"]
@@ -186,7 +239,18 @@ def main() -> int:
             continue
         print(f"[extract] {state_key} -> {spec['dest']}")
         try:
-            extract(cached, spec["archive"], ROOT / spec["dest"], int(spec.get("strip", 1)))
+            seven_zip = None
+            if spec["archive"] == "7z":
+                local_seven = local_7zip_path(manifest, runner_host)
+                if local_seven is not None:
+                    seven_zip = str(local_seven)
+            extract(
+                cached,
+                spec["archive"],
+                ROOT / spec["dest"],
+                int(spec.get("strip", 1)),
+                seven_zip=seven_zip,
+            )
             bin_path = ROOT / spec["dest"] / spec["bin"]
             if bin_path.exists() and os.name != "nt":
                 bin_path.chmod(0o755)
@@ -200,7 +264,7 @@ def main() -> int:
         for failure in failures:
             print(" -", failure, file=sys.stderr)
         return 1
-    print("\nBootstrap 完成。工具链位于 tools/ 下各 dest 目录，可用 python3 tools/build.py 或 .\tools\build.ps1 直接调用。")
+    print("\nBootstrap 完成。工具链位于 tools/ 下各 dest 目录，可用 python3 tools/build.py 或 tools/build.ps1 直接调用。")
     return 0
 
 

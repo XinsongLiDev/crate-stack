@@ -11,9 +11,11 @@
     python3 tools/build.py --target x86_64-unknown-linux-musl
     python3 tools/build.py --all                            # 按本机能力构建全部目标
     python3 tools/build.py --target x86_64-pc-windows-gnu --no-package
-    python tools/build.py --host windows-x86_64 --all       # Windows 主机打包全部目标
 
-本脚本只负责 build + 调用 scripts/package.* 打包，不下载工具链。
+本脚本构建前会自动调用 tools/bootstrap.py 补齐缺失的交叉工具链并执行 rustup target add，
+然后调用 scripts/package.py 打包；--no-bootstrap 可关闭自动准备。打包不依赖系统
+zip / tar / sha256sum / 7z，也不依赖 PowerShell 压缩命令。--host 默认自动识别当前运行
+主机，一般无需指定；跨主机打包请直接调用 scripts/package.py 或其 .sh / .ps1 包装。
 """
 from __future__ import annotations
 
@@ -238,6 +240,58 @@ def build_env(target: dict, host: str) -> tuple[dict, list[str]]:
     return env, flags
 
 
+def tool_ready(tool_id: str, host: str) -> bool:
+    tool = next(t for t in MANIFEST["tools"] if t["id"] == tool_id)
+    spec = tool["hosts"].get(host)
+    if spec is None:
+        return False
+    if not (TOOLS / spec["dest"] / spec["bin"]).exists():
+        return False
+    state_path = TOOLS / ".manifest-state.json"
+    try:
+        state = json.loads(state_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return state.get(f"{tool_id}/{host}") == spec["url"]
+
+
+def required_tool_ids(targets: list[dict], host: str) -> list[str]:
+    ids: list[str] = []
+    for target in targets:
+        tool_id, _ = HOST_OVERRIDES.get((host, target["triple"]), (target["c"], host))
+        if tool_id not in ids:
+            ids.append(tool_id)
+    return ids
+
+
+def ensure_rust_target(triple: str) -> None:
+    exe_suffix = ".exe" if os.name == "nt" else ""
+    rustup = shutil.which("rustup")
+    if not rustup:
+        candidate = Path.home() / ".cargo" / "bin" / f"rustup{exe_suffix}"
+        rustup = str(candidate) if candidate.exists() else None
+    if not rustup:
+        print(f"警告：未找到 rustup，跳过自动安装 Rust 目标 {triple}（请先安装 rustup）", flush=True)
+        return
+    try:
+        listed = subprocess.run(
+            [rustup, "target", "list", "--installed"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except OSError:
+        print(f"警告：无法执行 rustup，跳过自动安装 Rust 目标 {triple}", flush=True)
+        return
+    if listed.returncode != 0:
+        print(f"警告：rustup target list 失败，跳过自动安装 Rust 目标 {triple}", flush=True)
+        return
+    if triple in listed.stdout.split():
+        return
+    print(f"== 自动安装 Rust 目标 {triple} ==", flush=True)
+    run([rustup, "target", "add", triple])
+
+
 def run(cmd: list[str], env: dict | None = None, cwd: Path = ROOT) -> None:
     full = dict(os.environ)
     if env:
@@ -251,9 +305,14 @@ def main() -> int:
     parser.add_argument("--target", help="目标三元组（与 --all 互斥）")
     parser.add_argument("--all", action="store_true", help="构建全部目标")
     parser.add_argument("--list", action="store_true", help="列出目标矩阵")
-    parser.add_argument("--host", default=host_key(), help="主机键，默认自动识别")
+    parser.add_argument(
+        "--host",
+        default=host_key(),
+        help="运行主机的工具变体键（默认自动识别，一般无需指定；跨主机打包用 scripts/package.py）",
+    )
     parser.add_argument("--profile", default="release", choices=["release", "debug"])
     parser.add_argument("--no-package", action="store_true", help="只构建不打包")
+    parser.add_argument("--no-bootstrap", action="store_true", help="跳过自动下载交叉工具链与 rustup target")
     args = parser.parse_args()
 
     if args.list:
@@ -267,8 +326,17 @@ def main() -> int:
     if not targets:
         parser.error(f"未知目标: {args.target}")
 
-    cargo = shutil.which("cargo") or str(Path.home() / ".cargo" / "bin" / "cargo")
+    cargo = shutil.which("cargo")
+    if not cargo:
+        cargo = str(Path.home() / ".cargo" / "bin" / f"cargo{'.exe' if os.name == 'nt' else ''}")
     host = args.host
+    if not args.no_bootstrap:
+        missing = [tool_id for tool_id in required_tool_ids(targets, host) if not tool_ready(tool_id, host)]
+        if missing:
+            print(f"== 自动引导缺失工具链：{', '.join(missing)} ==", flush=True)
+            run([sys.executable, str(TOOLS / "bootstrap.py"), "--host", host, "--tool", *missing])
+        for target in targets:
+            ensure_rust_target(target["triple"])
     for target in targets:
         env, flags = build_env(target, host)
         cmd = [cargo, "build", "--locked", "-p", "rsp-server", "--target", target["triple"]]
@@ -281,12 +349,9 @@ def main() -> int:
 
         if args.no_package:
             continue
-        # 打包脚本只接受 <triple> [binary] 两个位置参数，不传分配器变体。
-        if sys.platform == "win32":
-            run(["powershell", "-ExecutionPolicy", "Bypass", "-File", "scripts/package.ps1",
-                 target["triple"]], env)
-        else:
-            run(["bash", "scripts/package.sh", target["triple"]], env)
+        # 统一调用纯 Python 打包器：Linux / Windows 主机都能为任意目标生成正确归档格式，
+        # 不依赖 PowerShell 压缩命令或系统 zip / tar / sha256sum。
+        run([sys.executable, str(ROOT / "scripts" / "package.py"), target["triple"]], env)
     return 0
 
 

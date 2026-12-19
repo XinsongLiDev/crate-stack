@@ -41,11 +41,17 @@ Windows 说明：
 
 - `rustc >= 1.94`：SeaORM 2.0.4 与 sqlx 0.9.1 的 `rust-version` 均为 1.94，这是真实下限。
 - 仓库 `rust-toolchain.toml` 锁定 `1.99.0`；release 构建必须使用该版本或更高。
-- Linux 交叉到 aarch64-glibc 需要 `aarch64-linux-gnu-gcc`；musl 目标用 `rust-lld` 链接、`zig cc` 或
-  `musl-gcc` 编译 C 依赖。
-- Windows x64 需要 MinGW-w64（`x86_64-w64-mingw32-gcc` 与 `dlltool`）；ARM64 需要 llvm-mingw
-  （`aarch64-w64-mingw32-clang`）。
+- 手工交叉构建时，Linux 到 aarch64-glibc 需要 `aarch64-linux-gnu-gcc`；musl 目标用 `rust-lld` 链接、
+  `zig cc` 或 `musl-gcc` 编译 C 依赖。
+- 手工交叉构建时，Windows x64 需要 MinGW-w64（`x86_64-w64-mingw32-gcc` 与 `dlltool`）；ARM64 需要
+  llvm-mingw（`aarch64-w64-mingw32-clang`）。
+- 使用 `tools/build.py` 时上述交叉工具链与 `rustup target` 会自动下载/安装（`--no-bootstrap` 可关闭）。
 - 构建 `rsp-server` 不需要系统 SQLite、OpenSSL；TLS 走 `rustls`，SQLite 走 `sqlx` 的 `sqlite-bundled` 静态内嵌。
+- 使用仓库自带 `tools/` 时可自动下载并解包交叉工具链（见下文「仓库自带交叉工具链」），
+  不再要求手工安装 7z：解压 .7z 的 MinGW-w64 前，`tools/bootstrap.py` 会自动下载当前运行主机所需的
+  7-Zip（Linux 为 `tools/7zip-linux/7zz`，Windows 为 `tools/7zip/7zr.exe`），系统 `7z` 仅为兜底。
+- 打包只依赖 Python 3.9+ 标准库，不依赖系统 `zip` / `tar` / `sha256sum` / `stat` / `sed` /
+  PowerShell 压缩命令或 `7z`；Linux 与 Windows 主机可为任意目标生成对应格式的发行包。
 
 ## 构建命令
 
@@ -71,8 +77,10 @@ CARGO_TARGET_AARCH64_PC_WINDOWS_GNULLVM_RUSTFLAGS="-C target-feature=+crt-static
   cargo build --release --locked -p rsp-server --target aarch64-pc-windows-gnullvm
 ~~~
 
-打包脚本 `scripts/package.sh`（Linux 与跨平台）与 `scripts/package.ps1`（Windows / PowerShell）已提供，
-CI 工作流 `.github/workflows/release.yml` 已提供。手工打包：
+打包核心是纯 Python 标准库脚本 `scripts/package.py`，`scripts/package.sh`（Linux / 跨平台入口）与
+`scripts/package.ps1`（Windows / PowerShell 入口）只是转发参数的薄包装。Linux 与 Windows 主机都能
+为任意目标打包：目标三元组含 `windows` 时产出 `.zip` 与 `rsp-server.exe`，否则产出 `.tar.gz` 与
+`rsp-server`（在 Windows 主机打 Linux 包会强制写入可执行位 `0755`）。CI 工作流 `.github/workflows/release.yml` 已提供。手工打包：
 
 ~~~bash
 # 默认从 target/<triple>/release/ 取二进制
@@ -81,8 +89,11 @@ scripts/package.sh x86_64-unknown-linux-gnu
 # 交叉构建产物在别的目录时显式传路径
 scripts/package.sh aarch64-unknown-linux-gnu target/aarch64-unknown-linux-gnu/release/rsp-server
 
-# Windows（PowerShell）
+# Windows（PowerShell）打 Windows 目标
 powershell -ExecutionPolicy Bypass -File scripts/package.ps1 x86_64-pc-windows-gnu
+
+# Windows（PowerShell）打 Linux 目标（tar.gz）
+powershell -ExecutionPolicy Bypass -File scripts/package.ps1 aarch64-unknown-linux-gnu target\aarch64-unknown-linux-gnu\release\rsp-server
 ~~~
 
 脚本行为：从 `Cargo.toml` 读 workspace 版本；按目标三元组是否含 `windows` 决定 `.exe` 后缀与 `zip` / `tar.gz`；
@@ -96,8 +107,10 @@ powershell -ExecutionPolicy Bypass -File scripts/package.ps1 x86_64-pc-windows-g
 不想手工安装交叉编译器时，用仓库自带的 `tools/` 脚本：
 `tools/bootstrap.py` 按 `tools/manifest.json` 的 URL 与 sha256 下载并解包 zig / llvm-mingw /
 MinGW-w64 / 7-Zip 到 `tools/<dest>/`（缓存与解包目录均不入库），
-`tools/build.py` 按三元组设置编译器 / linker / RUSTFLAGS 后调用 `cargo build` 与打包脚本；
-Windows 主机用 `tools/build.ps1` 自动先 bootstrap 再 build。
+`tools/build.py` 构建前会自动调用 `bootstrap.py` 补齐缺失工具链，并对每个目标执行 `rustup target add`
+（已安装则跳过），然后按三元组设置编译器 / linker / RUSTFLAGS 调用 `cargo build`，最后调用
+`scripts/package.py` 打包；`--no-bootstrap` 可关闭自动准备。Windows 主机用 `tools/build.ps1`，
+它探测 Python 后转发到 build.py（自动 bootstrap 由 build.py 完成）。打包不依赖系统 7z/zip/tar。
 
 ~~~bash
 python3 tools/build.py --list                       # 查看 6 个目标矩阵
@@ -152,7 +165,7 @@ multipart 导入流式落盘、有界任务通道与 `[search].cache_max_entries
 
 ## 产物布局
 
-`scripts/package.sh` 的产出：
+`scripts/package.py`（`package.sh` / `package.ps1` 同）的产出：
 
 ~~~text
 dist/
@@ -247,7 +260,7 @@ RSP_CONFIG=/etc/rsp/config.toml ./rsp-server
 | `check` | `ubuntu-24.04` + `postgres:17` service | — | 前端 typecheck / 单元测试 / 构建 / 体积预算 / 样式与 i18n 检查，格式化、clippy、PostgreSQL 全量测试 |
 | `sqlite` | `ubuntu-24.04` | — | SQLite 全量测试（`RSP_TEST_BACKEND=sqlite`，每个用例独立临时库文件） |
 | `build-linux` | `ubuntu-24.04` | 4 个 Linux 目标 | 安装 `gcc-aarch64-linux-gnu` 与 `musl-tools`；`cargo build` 前先 `npm ci` + `npm run build` |
-| `build-windows` | `windows-2022` | `x86_64-pc-windows-gnu`、`aarch64-pc-windows-gnullvm` | 使用 runner 自带的 MinGW-w64 与 LLVM；`cargo build` 前先 `npm ci` + `npm run build` |
+| `build-windows` | `windows-2022` | `x86_64-pc-windows-gnu`、`aarch64-pc-windows-gnullvm` | 安装 Python 3.12（`actions/setup-python`，打包脚本需要）；使用 runner 自带的 MinGW-w64 与 LLVM；`cargo build` 前先 `npm ci` + `npm run build` |
 | `publish` | `ubuntu-24.04` | — | 汇总产物、重算 `SHA256SUMS`、发布 Release |
 
 校验作业内容：
@@ -265,8 +278,8 @@ RSP_CONFIG=/etc/rsp/config.toml ./rsp-server
 
 ## 本地交叉验证
 
-仓库不提供交叉工具链的安装脚本，以下是在 Linux 主机上免 root 验证全部 6 个目标的可行路径（供参考，不属于
-受支持的构建方式）：
+仓库已提供 `tools/` 自动准备交叉工具链（见上文「仓库自带交叉工具链」）；下表说明这些做法背后的约束，
+便于排查构建问题或在没有 `tools/` 的环境中手工验证：
 
 | 目标 | 关键做法 | 已知限制 |
 | --- | --- | --- |

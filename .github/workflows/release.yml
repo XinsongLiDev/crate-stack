@@ -135,6 +135,10 @@ jobs:
           - target: aarch64-pc-windows-gnullvm
     steps:
       - uses: actions/checkout@v4
+      # 打包脚本 scripts/package.py 需要 Python 3.9+ 标准库。
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: 1.99.0
