@@ -5,10 +5,13 @@
 
 use std::path::{Path, PathBuf};
 
+use chrono::DateTime;
 use rsp_config::LocalScanConfig;
 use rsp_infra::entity::sha256_mtime_cache::{self, Entity as Sha256CacheEntity};
 use rsp_platform::sha256_cache::{CACHE_TTL_MS, Sha256MtimeCache, parallelism_for};
 use sea_orm::{ActiveModelTrait, DatabaseConnection, EntityTrait, QueryOrder, Set};
+
+const TEST_NOW_MS: i64 = 1_700_000_000_000;
 
 static SCHEMA_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
@@ -143,8 +146,12 @@ async fn cleanup_expired_removes_old_rows() {
     let Some((database, root)) = prepare().await else {
         return;
     };
-    let service = Sha256MtimeCache::new(database.clone(), &LocalScanConfig::default());
-    let now = rsp_common::time::now().timestamp_millis();
+    let clock = rsp_common::time::Clock::new(|| {
+        DateTime::from_timestamp_millis(TEST_NOW_MS).expect("固定毫秒时间戳必须可转换")
+    });
+    let service =
+        Sha256MtimeCache::new(database.clone(), &LocalScanConfig::default()).with_clock(clock);
+    let now = TEST_NOW_MS;
     let fresh = root.join("fresh.crate");
     write_file(&fresh, b"fresh");
     sha256_mtime_cache::ActiveModel {

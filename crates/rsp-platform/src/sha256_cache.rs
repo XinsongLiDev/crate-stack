@@ -12,7 +12,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::UNIX_EPOCH;
 
 use moka::policy::EvictionPolicy;
 use moka::sync::Cache;
@@ -21,6 +21,7 @@ use sea_orm::{ColumnTrait, DatabaseConnection, DbErr, EntityTrait, QueryFilter, 
 
 use rsp_common::AppError;
 use rsp_common::error::ErrorCode;
+use rsp_common::time::Clock;
 use rsp_config::LocalScanConfig;
 use rsp_infra::entity::sha256_mtime_cache::{self, Column, Entity as Sha256CacheEntity};
 
@@ -68,6 +69,7 @@ pub struct Sha256MtimeCache {
     /// 配置值原样保存：`-1` 表示按 CPU 核数自动推导。
     parallelism: i64,
     memory: Cache<String, CachedDigest>,
+    clock: Clock,
 }
 
 impl std::fmt::Debug for Sha256MtimeCache {
@@ -89,7 +91,15 @@ impl Sha256MtimeCache {
             enabled: config.sha256_mtime_cache_enabled,
             parallelism: config.sha256_parallelism,
             memory: global_memory(),
+            clock: Clock::system(),
         }
+    }
+
+    /// 使用指定时钟计算缓存访问时间与过期截止点，便于测试注入。
+    #[must_use]
+    pub fn with_clock(mut self, clock: Clock) -> Self {
+        self.clock = clock;
+        self
     }
 
     /// 缓存是否启用。
@@ -168,7 +178,7 @@ impl Sha256MtimeCache {
         if !self.enabled {
             return Ok(0);
         }
-        let cutoff = now_millis() - CACHE_TTL_MS;
+        let cutoff = self.clock.now().timestamp_millis() - CACHE_TTL_MS;
         let outcome = Sha256CacheEntity::delete_many()
             .filter(Column::LastAccessedAt.lt(cutoff))
             .exec(&self.db)
@@ -223,7 +233,7 @@ impl Sha256MtimeCache {
             return Ok(());
         };
         let key = path_key(path);
-        let now = now_millis();
+        let now = self.clock.now().timestamp_millis();
         // 单条 upsert 避免先查后插在并发（以及 SQLite 单写者）下的唯一键冲突与锁等待。
         let active = sha256_mtime_cache::ActiveModel {
             file_path: Set(key.clone()),
@@ -320,14 +330,6 @@ async fn compute_sha256(path: &Path) -> Result<String, AppError> {
 /// 同步计算摘要，复用存储层的统一 1 MiB 顺序读取实现。
 fn digest_of(path: &Path) -> Result<String, AppError> {
     rsp_infra::storage::sha256_file(path)
-}
-
-/// 当前毫秒时间戳。
-fn now_millis() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|value| i64::try_from(value.as_millis()).unwrap_or(i64::MAX))
-        .unwrap_or(0)
 }
 
 fn io_error(error: std::io::Error) -> AppError {
