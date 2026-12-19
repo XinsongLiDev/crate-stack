@@ -82,9 +82,13 @@ impl WebhookSubscriptionCache {
 
     /// 取缓存快照；未写入或已过兜底 TTL 时返回 None。
     pub fn snapshot(&self) -> Option<Arc<Vec<EndpointRule>>> {
+        self.snapshot_at(Instant::now())
+    }
+
+    fn snapshot_at(&self, now: Instant) -> Option<Arc<Vec<EndpointRule>>> {
         let guard = self.entry.lock().unwrap_or_else(PoisonError::into_inner);
         let entry = guard.as_ref()?;
-        if entry.loaded_at.elapsed() >= WEBHOOK_SUBSCRIPTION_TTL {
+        if now.saturating_duration_since(entry.loaded_at) >= WEBHOOK_SUBSCRIPTION_TTL {
             return None;
         }
         Some(Arc::clone(&entry.rules))
@@ -92,23 +96,29 @@ impl WebhookSubscriptionCache {
 
     /// 当前失效代次。加载前读取、写回时比对，避免用旧数据覆盖新状态。
     pub fn generation(&self) -> u64 {
+        // 与 invalidate 的 AcqRel 配对，读取代次时同步缓存失效前的状态。
         self.generation.load(Ordering::Acquire)
     }
 
     /// 写入快照；若加载期间发生过失效则丢弃本次结果。
     pub fn store_if_current(&self, generation: u64, rules: Arc<Vec<EndpointRule>>) {
+        self.store_if_current_at(generation, rules, Instant::now());
+    }
+
+    fn store_if_current_at(&self, generation: u64, rules: Arc<Vec<EndpointRule>>, now: Instant) {
         let mut guard = self.entry.lock().unwrap_or_else(PoisonError::into_inner);
         if self.generation() != generation {
             return;
         }
         *guard = Some(Entry {
             rules,
-            loaded_at: Instant::now(),
+            loaded_at: now,
         });
     }
 
     /// 失效缓存；订阅增删改后必须调用。
     pub fn invalidate(&self) {
+        // AcqRel 同时提供读取旧代次与发布新代次所需同步，配合 generation 的 Acquire 读取。
         self.generation.fetch_add(1, Ordering::AcqRel);
         let mut guard = self.entry.lock().unwrap_or_else(PoisonError::into_inner);
         *guard = None;
@@ -158,5 +168,23 @@ mod tests {
         cache.invalidate();
         cache.store_if_current(generation, Arc::new(vec![rule(1, &[1])]));
         assert!(cache.snapshot().is_none(), "加载期间失效后不得写入旧结果");
+    }
+
+    #[test]
+    fn snapshot_expires_at_exact_ttl_without_real_wait() {
+        let cache = WebhookSubscriptionCache::default();
+        let start = Instant::now();
+        let generation = cache.generation();
+        cache.store_if_current_at(generation, Arc::new(vec![rule(1, &[1])]), start);
+        assert!(
+            cache
+                .snapshot_at(start + WEBHOOK_SUBSCRIPTION_TTL - Duration::from_nanos(1))
+                .is_some()
+        );
+        assert!(
+            cache
+                .snapshot_at(start + WEBHOOK_SUBSCRIPTION_TTL)
+                .is_none()
+        );
     }
 }
