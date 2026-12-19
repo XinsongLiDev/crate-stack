@@ -158,6 +158,7 @@ async fn panic_without_retry_marks_failed_and_clears_lease() {
                 .claim(task.job_id, 5, Some(Duration::from_secs(300)))
                 .await?;
             panic!("测试处理器崩溃");
+            // panic! 之后的代码用于满足处理器返回 Result 的类型要求，运行时不可达。
             #[allow(unreachable_code)]
             Ok(())
         })

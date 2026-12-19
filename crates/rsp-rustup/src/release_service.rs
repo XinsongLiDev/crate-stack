@@ -316,6 +316,7 @@ impl RustupReleaseService {
     }
 
     /// 按版本写入目录：不存在则新增，存在且允许覆盖则更新。
+    // 参数与目录同步结果字段一一对应，拆结构体会让调用点搬运同一组值。
     #[allow(clippy::too_many_arguments)]
     async fn upsert_entries(
         &self,

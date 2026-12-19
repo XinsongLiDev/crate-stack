@@ -159,6 +159,7 @@ pub(super) async fn save_and_record(
 }
 
 /// 登记 artifact，按 (kind, sha256) 去重。
+// 参数与 artifact 表字段一一对应，事务内的调用点只传一次，拆结构体会增加无意义搬运。
 #[allow(clippy::too_many_arguments)]
 async fn register_artifact<C: ConnectionTrait>(
     db: &C,

@@ -7,6 +7,7 @@
 //! 数据库不可用一律走 `rsp_infra::testing::skip`：默认打印提示并跳过，设置
 //! `RSP_TEST_REQUIRE_DB=1` 时直接 panic，避免集成测试静默通过。
 
+// 公共测试模块被多个独立测试二进制按需引入，各目标不会用到全部辅助函数。
 #![allow(dead_code)]
 
 use std::path::PathBuf;

@@ -359,6 +359,7 @@ impl RustupLocalScanService {
     }
 
     /// 按本地磁盘刷新已存在的 rustup 制品记录。
+    // 参数与制品表字段、复用摘要集合和事务上下文一一对应，拆结构体反而遮挡事务边界。
     #[allow(clippy::too_many_arguments)]
     pub(super) async fn refresh_existing_artifact(
         &self,

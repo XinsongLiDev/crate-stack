@@ -31,6 +31,7 @@ pub const CRATE_VERSION_SOURCE_PROXY_CACHE: i32 = 4;
 /// 上游代理索引提供者。
 ///
 /// 返回上游索引正文与其最后修改时间；未接入代理缓存时返回 None。
+// trait 仅在进程内被具体实现，固定 Rust 1.99，保留原生 async fn in trait。
 #[allow(async_fn_in_trait)]
 pub trait ProxyIndexProvider: Send + Sync {
     /// 读取指定 registry 与索引路径的上游索引。
