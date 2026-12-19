@@ -18,6 +18,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use futures_util::future::{BoxFuture, FutureExt};
+use rsp_common::time::Clock;
 use rsp_common::{AppError, ErrorCode};
 use rsp_config::JobQueueConfig;
 use rsp_infra::entity::job;
@@ -126,6 +127,7 @@ pub struct JobQueue {
     max_attempts: u32,
     retry_backoff: Duration,
     lease_ttl: Duration,
+    clock: Clock,
     cancel: CancellationToken,
     workers: Mutex<Vec<JoinHandle<()>>>,
 }
@@ -150,6 +152,17 @@ impl JobQueue {
     /// database 为 None 时队列只执行内存中的处理器调用，不做租约续期与中断状态写回，
     /// 供不需要数据库的单元测试使用。
     pub fn new(config: &JobQueueConfig, database: Option<DatabaseConnection>) -> Arc<Self> {
+        Self::new_with_clock(config, database, Clock::system())
+    }
+
+    /// 使用指定时钟构造队列并启动 worker。
+    ///
+    /// 时钟用于恢复扫描、租约心跳与停机写回；测试可注入受控时间避免真实等待。
+    pub fn new_with_clock(
+        config: &JobQueueConfig,
+        database: Option<DatabaseConnection>,
+        clock: Clock,
+    ) -> Arc<Self> {
         let capacity = config.effective_queue_capacity();
         let workers = config.effective_worker_count();
         let (sender, receiver) = mpsc::channel(capacity);
@@ -162,6 +175,7 @@ impl JobQueue {
             max_attempts: config.max_attempts(),
             retry_backoff: Duration::from_millis(config.retry_backoff_ms),
             lease_ttl: Duration::from_millis(config.effective_lease_ttl_ms()),
+            clock,
             cancel: CancellationToken::new(),
             workers: Mutex::new(Vec::new()),
         });
@@ -192,6 +206,7 @@ impl JobQueue {
         let interrupt = InterruptContext {
             database: self.database.clone(),
             hooks: Arc::clone(&self.interrupt_hooks),
+            clock: self.clock.clone(),
         };
         let mut handles = Vec::with_capacity(worker_count);
         for index in 0..worker_count {
@@ -353,12 +368,12 @@ impl JobQueue {
         lookback_ms: u64,
     ) -> Result<usize, AppError> {
         let lookback = Duration::from_millis(lookback_ms);
-        let lifecycle = JobLifecycle::new(database.clone());
+        let lifecycle = JobLifecycle::new(database.clone()).with_clock(self.clock.clone());
         let requeued = lifecycle.requeue_expired_running(Some(lookback)).await?;
         if requeued > 0 {
             tracing::warn!(requeued, "启动恢复：租约过期的运行中任务已退回待执行");
         }
-        let threshold = rsp_common::time::now().fixed_offset()
+        let threshold = self.clock.now().fixed_offset()
             - chrono::Duration::from_std(lookback).unwrap_or_else(|_| chrono::Duration::days(1));
         let rows = job::Entity::find()
             .filter(job::Column::Status.eq(JobStatus::Pending.code()))
@@ -466,6 +481,7 @@ impl JobQueue {
         let interrupt = InterruptContext {
             database: self.database.clone(),
             hooks: Arc::clone(&self.interrupt_hooks),
+            clock: self.clock.clone(),
         };
         let mut released = 0_usize;
         for task in active {
@@ -535,6 +551,7 @@ fn lock_workers(
 struct InterruptContext {
     database: Option<DatabaseConnection>,
     hooks: Arc<Mutex<HashMap<i32, JobInterruptHook>>>,
+    clock: Clock,
 }
 
 impl InterruptContext {
@@ -550,7 +567,7 @@ impl InterruptContext {
         let Some(database) = &self.database else {
             return Ok(false);
         };
-        let lifecycle = JobLifecycle::new(database.clone());
+        let lifecycle = JobLifecycle::new(database.clone()).with_clock(self.clock.clone());
         let Ok(job_type) = JobType::from_code(task.job_type) else {
             return Ok(false);
         };
@@ -590,6 +607,7 @@ impl LeaseHeartbeat {
         database: Option<DatabaseConnection>,
         task: &JobTask,
         lease_ttl: Duration,
+        clock: Clock,
     ) -> Option<Self> {
         if task.job_type == JobType::RustupSync.code() {
             return None;
@@ -607,6 +625,7 @@ impl LeaseHeartbeat {
                     _ = tokio::time::sleep(interval) => {}
                 }
                 match JobLifecycle::new(database.clone())
+                    .with_clock(clock.clone())
                     .renew_lease_owned(job_id, job_type, lease_ttl)
                     .await
                 {
@@ -693,7 +712,12 @@ async fn run_with_retry(
         }
         // 处理器在当前 worker 内轮询，panic 被 catch_unwind 捕获，不会带走 worker；
         // 同时启动租约心跳，避免长任务超过 lease_ttl 后被误判为崩溃遗留。
-        let heartbeat = LeaseHeartbeat::start(interrupt.database.clone(), &task, lease_ttl);
+        let heartbeat = LeaseHeartbeat::start(
+            interrupt.database.clone(),
+            &task,
+            lease_ttl,
+            interrupt.clock.clone(),
+        );
         let outcome = match AssertUnwindSafe(handler(task.clone())).catch_unwind().await {
             Ok(result) => result,
             Err(payload) => {

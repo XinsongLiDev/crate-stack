@@ -6,6 +6,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use chrono::DateTime;
+use rsp_common::time::Clock;
 use rsp_config::JobQueueConfig;
 use rsp_infra::entity::job;
 use rsp_platform::job::{JobLifecycle, JobQueue, JobStatus, JobTask, JobType, current_lease_owner};
@@ -280,4 +282,53 @@ async fn requeue_and_renew_only_touch_current_owner() {
     let untouched = job_row(&database, created.id).await;
     assert_eq!(untouched.status, JobStatus::Running.code());
     assert_eq!(untouched.lease_owner.as_deref(), Some("other-process"));
+}
+
+#[tokio::test]
+async fn recover_pending_uses_queue_injected_clock() {
+    let Some(database) = prepare().await else {
+        return;
+    };
+    let fixed = DateTime::from_timestamp_millis(1_700_000_000_000).expect("固定时间戳必须可转换");
+    let now = Arc::new(std::sync::Mutex::new(fixed));
+    let clock = Clock::new({
+        let now = Arc::clone(&now);
+        move || *now.lock().expect("测试时钟锁不可用")
+    });
+    let lifecycle = JobLifecycle::new(database.clone()).with_clock(clock.clone());
+    let created = lifecycle
+        .create(JobType::MetadataRebuild, "注入时钟恢复", None)
+        .await
+        .expect("创建任务失败");
+    assert!(
+        lifecycle
+            .claim(created.id, 0, Some(Duration::from_secs(60)))
+            .await
+            .expect("领取任务失败")
+            .is_some()
+    );
+    *now.lock().expect("测试时钟锁不可用") += chrono::Duration::seconds(61);
+
+    let queue = JobQueue::new_with_clock(&config(1, 60_000), Some(database.clone()), clock.clone());
+    let handler_lifecycle = JobLifecycle::new(database.clone()).with_clock(clock);
+    queue.register(JobType::MetadataRebuild, move |task: JobTask| {
+        let lifecycle = handler_lifecycle.clone();
+        Box::pin(async move {
+            if lifecycle
+                .claim(task.job_id, 5, Some(Duration::from_secs(60)))
+                .await?
+                .is_some()
+            {
+                lifecycle.mark_success(task.job_id, None).await?;
+            }
+            Ok(())
+        })
+    });
+    let submitted = queue
+        .recover_pending(&database, 3_600_000)
+        .await
+        .expect("恢复待执行任务失败");
+    assert_eq!(submitted, 1, "恢复窗口应使用队列注入时钟计算");
+    wait_for_status(&database, created.id, JobStatus::Success).await;
+    queue.shutdown();
 }
