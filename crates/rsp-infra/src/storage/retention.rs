@@ -164,6 +164,23 @@ fn build_retention_groups(root: &Path, files: &[PathBuf]) -> Vec<Vec<PathBuf>> {
     groups
 }
 
+/// 保留清理关心的导出清单字段；未知字段忽略，缺失数组按空处理。
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RetentionManifest {
+    #[serde(default)]
+    volumes: Vec<RetentionManifestFile>,
+    #[serde(default)]
+    repositories: Vec<RetentionManifestFile>,
+}
+
+/// 清单中带 `fileName` 的文件条目。
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RetentionManifestFile {
+    file_name: Option<String>,
+}
+
 /// 读取清单中 `volumes[]` 与 `repositories[]` 的 `fileName` 引用，只保留同目录的普通文件。
 fn manifest_references(root: &Path, manifest_path: &Path) -> Vec<PathBuf> {
     let bytes = match fs::read(manifest_path) {
@@ -173,29 +190,24 @@ fn manifest_references(root: &Path, manifest_path: &Path) -> Vec<PathBuf> {
             return Vec::new();
         }
     };
-    let value: serde_json::Value = match serde_json::from_slice(&bytes) {
-        Ok(value) => value,
+    let manifest: RetentionManifest = match serde_json::from_slice(&bytes) {
+        Ok(manifest) => manifest,
         Err(error) => {
             tracing::warn!(path = %manifest_path.display(), %error, "解析导出清单失败，按独立文件清理");
             return Vec::new();
         }
     };
     let mut references = Vec::new();
-    for key in ["volumes", "repositories"] {
-        let Some(entries) = value.get(key).and_then(|value| value.as_array()) else {
+    for entry in manifest.volumes.iter().chain(manifest.repositories.iter()) {
+        let Some(file_name) = entry.file_name.as_deref() else {
             continue;
         };
-        for entry in entries {
-            let Some(file_name) = entry.get("fileName").and_then(|value| value.as_str()) else {
-                continue;
-            };
-            if !is_safe_file_name(file_name) {
-                continue;
-            }
-            let candidate = root.join(file_name);
-            if candidate.is_file() {
-                references.push(candidate);
-            }
+        if !is_safe_file_name(file_name) {
+            continue;
+        }
+        let candidate = root.join(file_name);
+        if candidate.is_file() {
+            references.push(candidate);
         }
     }
     references
