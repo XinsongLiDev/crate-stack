@@ -205,7 +205,8 @@ impl RustupLocalScanService {
                 ..Default::default()
             });
         }
-        let count = rows.len() as i64;
+        let count =
+            i64::try_from(rows.len()).map_err(|_| AppError::new(ErrorCode::InternalError))?;
         if count == 0 || dry_run {
             return Ok(count);
         }
@@ -255,7 +256,8 @@ impl RustupLocalScanService {
                 ..Default::default()
             });
         }
-        let count = rows.len() as i64;
+        let count =
+            i64::try_from(rows.len()).map_err(|_| AppError::new(ErrorCode::InternalError))?;
         if count == 0 || dry_run {
             return Ok(count);
         }

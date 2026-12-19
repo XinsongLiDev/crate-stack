@@ -353,7 +353,8 @@ impl RustupScanDelegate for RustupLocalScanService {
             } else {
                 let mut files = Vec::new();
                 collect_files(&directory, &mut files);
-                total += files.iter().filter(|path| is_payload_file(path)).count() as i64;
+                let count = files.iter().filter(|path| is_payload_file(path)).count();
+                total = total.saturating_add(i64::try_from(count).unwrap_or(i64::MAX));
             }
         }
         total

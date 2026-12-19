@@ -43,15 +43,20 @@ impl RustupLocalScanService {
                 continue;
             }
             let rows = grouped.get(&snapshot.id).cloned().unwrap_or_default();
-            let total_files = rows.len() as i64;
-            let downloaded_files = rows
+            let total_files =
+                i64::try_from(rows.len()).map_err(|_| AppError::new(ErrorCode::InternalError))?;
+            let downloaded_count = rows
                 .iter()
                 .filter(|row| row.status == PACKAGE_FILE_STATUS_DOWNLOADED)
-                .count() as i64;
-            let failed_files = rows
+                .count();
+            let downloaded_files = i64::try_from(downloaded_count)
+                .map_err(|_| AppError::new(ErrorCode::InternalError))?;
+            let failed_count = rows
                 .iter()
                 .filter(|row| row.status == PACKAGE_FILE_STATUS_FAILED)
-                .count() as i64;
+                .count();
+            let failed_files =
+                i64::try_from(failed_count).map_err(|_| AppError::new(ErrorCode::InternalError))?;
             let total_bytes: i64 = rows.iter().map(|row| row.size_bytes).sum();
             let downloaded_bytes: i64 = rows
                 .iter()

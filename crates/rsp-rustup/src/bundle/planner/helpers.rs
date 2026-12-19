@@ -47,6 +47,8 @@ pub(super) fn build_plan_files(
     let mut covered_paths: HashSet<String> = HashSet::new();
     let mut packed_blob_paths: HashSet<String> = HashSet::new();
     let mut versions: Vec<String> = Vec::new();
+    let count_i64 =
+        |value: usize| i64::try_from(value).map_err(|_| AppError::new(ErrorCode::InternalError));
 
     for bundle in &bundles {
         let snapshot = &bundle.snapshot;
@@ -207,7 +209,9 @@ pub(super) fn build_plan_files(
             blob_file_count += 1;
         }
     }
-    blob_file_count += dist_cache_files.len() as i64 + update_cache_files.len() as i64;
+    blob_file_count = blob_file_count
+        .saturating_add(count_i64(dist_cache_files.len())?)
+        .saturating_add(count_i64(update_cache_files.len())?);
     let blob_bytes_total = saturated_add(
         stats.total_blob_bytes,
         saturated_add(
@@ -248,21 +252,21 @@ pub(super) fn build_plan_files(
         ],
         metadata: RustupRepositoryV2MetadataFiles::default(),
         counts: RustupRepositoryV2Counts {
-            snapshots: snapshot_records.len() as i64,
+            snapshots: count_i64(snapshot_records.len())?,
             package_files: stats.total_count,
-            matrix_entries: matrix_records.len() as i64,
+            matrix_entries: count_i64(matrix_records.len())?,
             release_catalog_entries: if include_release_catalog {
-                release_entries.len() as i64
+                count_i64(release_entries.len())?
             } else {
                 0
             },
             channel_pointers: if include_channel_pointers {
-                pointer_entries.len() as i64
+                count_i64(pointer_entries.len())?
             } else {
                 0
             },
-            dist_cache_files: dist_cache_files.len() as i64,
-            update_cache_files: update_cache_files.len() as i64,
+            dist_cache_files: count_i64(dist_cache_files.len())?,
+            update_cache_files: count_i64(update_cache_files.len())?,
             blob_files: blob_file_count,
             metadata_only_files: stats.metadata_only_count,
             blob_bytes: blob_bytes_total,
@@ -374,7 +378,7 @@ pub(super) fn estimate_volume_count(
     limit: i64,
 ) -> i64 {
     let limit = limit.max(1);
-    let mut header_size = tar_entry_bytes(manifest_bytes.len() as i64);
+    let mut header_size = tar_entry_bytes(i64::try_from(manifest_bytes.len()).unwrap_or(i64::MAX));
     for size in metadata_entry_sizes {
         header_size = saturated_add(header_size, tar_entry_bytes(*size));
     }
@@ -681,7 +685,9 @@ struct CountingWriter {
 
 impl Write for CountingWriter {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        self.len = self.len.saturating_add(buf.len() as i64);
+        self.len = self
+            .len
+            .saturating_add(i64::try_from(buf.len()).unwrap_or(i64::MAX));
         Ok(buf.len())
     }
 

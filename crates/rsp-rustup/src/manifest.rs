@@ -415,7 +415,7 @@ impl RustupManifestIntegrityResolver {
                     continue;
                 }
                 index.entry(key).or_insert(RustupExpectedFile {
-                    size_bytes: file.size_bytes.max(0) as u64,
+                    size_bytes: u64::try_from(file.size_bytes).unwrap_or(0),
                     sha256: file.sha256,
                 });
             }
