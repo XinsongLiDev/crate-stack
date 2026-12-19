@@ -26,8 +26,6 @@ use rsp_infra::entity::sha256_mtime_cache::{self, Column, Entity as Sha256CacheE
 
 /// 进程内副本上限。
 pub const MEMORY_CACHE_CAPACITY: usize = 100_000;
-/// 摘要计算的读缓冲大小（1 MiB）。
-const DIGEST_BUFFER_SIZE: usize = 1024 * 1024;
 /// 并行度上限。
 const MAX_PARALLELISM: usize = 32;
 /// 低于该文件数量时不做并行，避免调度开销盖过收益。
@@ -319,22 +317,9 @@ async fn compute_sha256(path: &Path) -> Result<String, AppError> {
         .map_err(join_error)?
 }
 
-/// 同步计算摘要（1 MiB 缓冲）。
+/// 同步计算摘要，复用存储层的统一 1 MiB 顺序读取实现。
 fn digest_of(path: &Path) -> Result<String, AppError> {
-    use sha2::{Digest, Sha256};
-    use std::io::Read;
-
-    let mut file = std::fs::File::open(path).map_err(io_error)?;
-    let mut hasher = Sha256::new();
-    let mut buffer = vec![0_u8; DIGEST_BUFFER_SIZE];
-    loop {
-        let read = file.read(&mut buffer).map_err(io_error)?;
-        if read == 0 {
-            break;
-        }
-        hasher.update(&buffer[..read]);
-    }
-    Ok(hex::encode(hasher.finalize()))
+    rsp_infra::storage::sha256_file(path)
 }
 
 /// 当前毫秒时间戳。
