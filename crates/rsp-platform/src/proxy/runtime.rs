@@ -28,6 +28,9 @@ use super::concurrency::{ActiveCachePaths, ProxyDownloadConcurrencyLimiter};
 use super::preset::ProxyPresetRegistry;
 use super::revalidation::ProxyRevalidationQueue;
 
+/// 进程级上游预设注册表；`presets()` 与 `install_presets()` 必须共用同一份。
+static PRESET_REGISTRY: OnceLock<Arc<ProxyPresetRegistry>> = OnceLock::new();
+
 /// 进程级下载限流器。
 ///
 /// 并发名额是全局资源，进程内只允许存在一个实例：两套限流器会让实际并发上限翻倍。
@@ -65,8 +68,7 @@ pub fn revalidation_queue(config: &Config) -> Arc<ProxyRevalidationQueue> {
 /// `AppState`，只能通过这里取启动期选定的注册表。未安装时回退内置预设，
 /// 保证单独构造领域服务的单元测试仍可运行。
 pub fn presets() -> Arc<ProxyPresetRegistry> {
-    static GLOBAL: OnceLock<Arc<ProxyPresetRegistry>> = OnceLock::new();
-    Arc::clone(GLOBAL.get_or_init(|| Arc::new(ProxyPresetRegistry::builtin())))
+    Arc::clone(PRESET_REGISTRY.get_or_init(|| Arc::new(ProxyPresetRegistry::builtin())))
 }
 
 /// 安装进程级上游预设注册表，重复安装只保留首次结果。
@@ -76,6 +78,17 @@ pub fn presets() -> Arc<ProxyPresetRegistry> {
 /// `rsp-api` 启动期加载后还会把同一份注册表注入 `AppState`；两条路径指向同一个
 /// `Arc`，但领域层服务若走 `ProxyService::new` 仍会读这里的进程级副本（见模块注释）。
 pub fn install_presets(registry: Arc<ProxyPresetRegistry>) -> bool {
-    static GLOBAL: OnceLock<Arc<ProxyPresetRegistry>> = OnceLock::new();
-    GLOBAL.set(registry).is_ok()
+    PRESET_REGISTRY.set(registry).is_ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn installed_presets_are_visible_to_runtime_presets() {
+        let registry = Arc::new(ProxyPresetRegistry::builtin());
+        assert!(install_presets(Arc::clone(&registry)));
+        assert!(Arc::ptr_eq(&registry, &presets()));
+    }
 }
