@@ -86,12 +86,12 @@ pub(super) fn write_bundle(
     let (size_bytes, sha256) = match result {
         Ok(value) => value,
         Err(error) => {
-            let _ = std::fs::remove_file(&temp_path);
+            remove_file_quietly(&temp_path, "清理 Cargo 仓库包临时文件失败");
             return Err(error);
         }
     };
     if let Err(error) = std::fs::rename(&temp_path, &export_path) {
-        let _ = std::fs::remove_file(&temp_path);
+        remove_file_quietly(&temp_path, "清理 Cargo 仓库包临时文件失败");
         return Err(io_error(error));
     }
     Ok((size_bytes, sha256))
@@ -266,7 +266,7 @@ pub(super) fn write_multi_volume_bundle(
 pub(super) fn rollback_volumes(storage: &LocalStorage, volumes: &[WrittenVolume]) {
     for volume in volumes {
         if let Ok(path) = storage.resolve(Path::new(&format!("exports/{}", volume.file_name))) {
-            let _ = std::fs::remove_file(path);
+            remove_file_quietly(&path, "回滚 Cargo 导出分卷失败");
         }
     }
 }
@@ -291,11 +291,11 @@ pub(crate) fn write_manifest_file(
         Ok(())
     })();
     if let Err(error) = write_result {
-        let _ = std::fs::remove_file(&temp_path);
+        remove_file_quietly(&temp_path, "清理 Cargo 导出清单临时文件失败");
         return Err(error);
     }
     if let Err(error) = std::fs::rename(&temp_path, &target) {
-        let _ = std::fs::remove_file(&temp_path);
+        remove_file_quietly(&temp_path, "清理 Cargo 导出清单临时文件失败");
         return Err(io_error(error));
     }
     file_digest(&target)
@@ -324,7 +324,7 @@ pub(super) fn pack_bundle(
     )))?;
     std::fs::create_dir_all(&work_dir).map_err(io_error)?;
     let result = pack_bundle_inner(storage, registry_code, files, &work_dir);
-    let _ = std::fs::remove_dir_all(&work_dir);
+    remove_dir_quietly(&work_dir, "清理 Cargo 打包临时目录失败");
     result
 }
 
@@ -344,7 +344,7 @@ pub(super) fn pack_bundle_inner(
             // 目录批量上传常会带上 README、索引等文件，逐个跳过而不是让整包失败。
             tracing::warn!(file = %original_name, "Cargo 打包跳过非 .crate 文件");
             skipped_files.push(format!("{original_name}: 不是 .crate 文件"));
-            let _ = std::fs::remove_file(&uploaded_path);
+            remove_file_quietly(&uploaded_path, "清理 Cargo 打包暂存文件失败");
             continue;
         }
         let source_path = work_dir.join(format!("{position}-{original_name}"));
@@ -355,7 +355,7 @@ pub(super) fn pack_bundle_inner(
             Ok(value) => value,
             Err(error) => {
                 tracing::warn!(file = %original_name, error = %error.message(), "Cargo 打包跳过元数据不可读的 crate");
-                let _ = std::fs::remove_file(&source_path);
+                remove_file_quietly(&source_path, "清理 Cargo 打包暂存文件失败");
                 skipped_files.push(format!("{original_name}: crate 元数据无法解析"));
                 continue;
             }
@@ -370,14 +370,14 @@ pub(super) fn pack_bundle_inner(
                 expected = %expected_base,
                 "Cargo 打包跳过文件名与元数据不一致的 crate"
             );
-            let _ = std::fs::remove_file(&source_path);
+            remove_file_quietly(&source_path, "清理 Cargo 打包暂存文件失败");
             skipped_files.push(format!("{original_name}: 文件名应为 {expected_base}.crate"));
             continue;
         }
         let identity = format!("{}\u{0}{}", metadata.name, metadata.version);
         if !identities.insert(identity) {
             tracing::warn!(name = %metadata.name, version = %metadata.version, "Cargo 打包跳过重复 crate");
-            let _ = std::fs::remove_file(&source_path);
+            remove_file_quietly(&source_path, "清理 Cargo 打包暂存文件失败");
             skipped_files.push(format!(
                 "{original_name}: 与已有条目重复（{} {}）",
                 metadata.name, metadata.version
@@ -464,4 +464,20 @@ pub(super) fn join_error(error: tokio::task::JoinError) -> AppError {
 pub(super) fn map_db_error(error: sea_orm::DbErr) -> AppError {
     tracing::error!(error = %error, "数据库操作失败");
     AppError::from(ErrorCode::InternalError).with_source(error)
+}
+
+fn remove_file_quietly(path: &Path, message: &str) {
+    if let Err(error) = std::fs::remove_file(path)
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
+        tracing::warn!(path = %path.display(), %error, "{message}");
+    }
+}
+
+fn remove_dir_quietly(path: &Path, message: &str) {
+    if let Err(error) = std::fs::remove_dir_all(path)
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
+        tracing::warn!(path = %path.display(), %error, "{message}");
+    }
 }
