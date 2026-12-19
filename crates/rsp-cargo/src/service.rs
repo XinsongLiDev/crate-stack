@@ -144,7 +144,7 @@ impl<P: ProxyIndexProvider> CargoIndexService<P> {
     ) -> Result<CargoIndexSnapshot, AppError> {
         let registry = crate::registry::normalize_registry_code(registry_code)?;
         let crate_name = CargoIndexPath::crate_name_from_path(index_path)?;
-        let normalized_path = CargoIndexPath::to_index_path(&crate_name);
+        let normalized_path = CargoIndexPath::to_index_path(&crate_name)?;
         let cache_key = self.cache_key(&registry, &normalized_path);
         let now = Utc::now();
 
@@ -185,7 +185,9 @@ impl<P: ProxyIndexProvider> CargoIndexService<P> {
     /// 不同的发布请求也会命中同一缓存键。
     pub fn invalidate_crate(&self, registry_code: &str, crate_name: &str) {
         let registry = registry_code.to_ascii_lowercase();
-        let index_path = CargoIndexPath::to_index_path(crate_name);
+        let Ok(index_path) = CargoIndexPath::to_index_path(crate_name) else {
+            return;
+        };
         let key = self.cache_key(&registry, &index_path);
         let mut cache = self
             .cache

@@ -100,7 +100,7 @@ impl CargoProxyIndexProvider {
     ) -> Result<Option<UpstreamIndex>, AppError> {
         let registry = normalize_registry_code(registry_code)?;
         let crate_name = CargoIndexPath::crate_name_from_path(index_path)?;
-        let normalized_path = CargoIndexPath::to_index_path(&crate_name);
+        let normalized_path = CargoIndexPath::to_index_path(&crate_name)?;
         let service = ProxyService::new(self.db.clone(), self.config.clone())?
             .with_health(Arc::clone(&self.health));
         let endpoints = service
@@ -296,11 +296,12 @@ impl CargoProxyCrateService {
         crate_name: &str,
         crate_version: &str,
     ) -> Option<String> {
+        let index_path = CargoIndexPath::to_index_path(crate_name).ok()?;
         let index_path = Path::new("cargo")
             .join("proxy-cache")
             .join(registry)
             .join("index")
-            .join(CargoIndexPath::to_index_path(crate_name));
+            .join(index_path);
         let path = self.storage.resolve(&index_path).ok()?;
         let body = tokio::fs::read_to_string(&path).await.ok()?;
         for line in body.lines() {

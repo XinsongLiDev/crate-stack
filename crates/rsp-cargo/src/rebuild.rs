@@ -689,7 +689,8 @@ fn write_physical_index(
                 body.push_str(&encoded);
                 body.push('\n');
             }
-            let relative = Path::new(&staging_root).join(CargoIndexPath::to_index_path(crate_name));
+            let relative =
+                Path::new(&staging_root).join(CargoIndexPath::to_index_path(crate_name)?);
             storage.save(&relative, &mut Cursor::new(body.into_bytes()))?;
         }
         Ok(())

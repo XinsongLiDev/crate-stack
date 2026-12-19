@@ -19,13 +19,15 @@ impl CargoIndexPath {
     }
 
     /// 由 crate 名推导 sparse index 相对路径。
-    pub fn to_index_path(name: &str) -> String {
-        let name = Self::normalize_crate_name(name);
+    ///
+    /// 先按 crate 名规则校验并归一化，避免空串或非 ASCII 名称在按字节切片时 panic。
+    pub fn to_index_path(name: &str) -> Result<String, AppError> {
+        let name = Self::parse_crate_name(name)?;
         match name.len() {
-            1 => format!("1/{name}"),
-            2 => format!("2/{name}"),
-            3 => format!("3/{}/{name}", &name[..1]),
-            _ => format!("{}/{}/{name}", &name[..2], &name[2..4]),
+            1 => Ok(format!("1/{name}")),
+            2 => Ok(format!("2/{name}")),
+            3 => Ok(format!("3/{}/{name}", &name[..1])),
+            _ => Ok(format!("{}/{}/{name}", &name[..2], &name[2..4])),
         }
     }
 
@@ -83,7 +85,7 @@ impl CargoIndexPath {
             ));
         }
         let crate_name = Self::parse_crate_name(name)?;
-        if Self::to_index_path(&crate_name) != normalized {
+        if Self::to_index_path(&crate_name)? != normalized {
             return Err(AppError::new(ErrorCode::CargoIndexPathMismatch));
         }
         Ok(crate_name)
@@ -115,27 +117,42 @@ mod tests {
 
     #[test]
     fn single_char_crate_uses_1_prefix() {
-        assert_eq!(CargoIndexPath::to_index_path("a"), "1/a");
+        assert_eq!(
+            CargoIndexPath::to_index_path("a").expect("合法 crate 名"),
+            "1/a"
+        );
     }
 
     #[test]
     fn two_char_crate_uses_2_prefix() {
-        assert_eq!(CargoIndexPath::to_index_path("ab"), "2/ab");
+        assert_eq!(
+            CargoIndexPath::to_index_path("ab").expect("合法 crate 名"),
+            "2/ab"
+        );
     }
 
     #[test]
     fn three_char_crate_uses_3_prefix() {
-        assert_eq!(CargoIndexPath::to_index_path("abc"), "3/a/abc");
+        assert_eq!(
+            CargoIndexPath::to_index_path("abc").expect("合法 crate 名"),
+            "3/a/abc"
+        );
     }
 
     #[test]
     fn longer_crate_splits_two_by_two() {
-        assert_eq!(CargoIndexPath::to_index_path("serde"), "se/rd/serde");
+        assert_eq!(
+            CargoIndexPath::to_index_path("serde").expect("合法 crate 名"),
+            "se/rd/serde"
+        );
     }
 
     #[test]
     fn name_is_lowercased() {
-        assert_eq!(CargoIndexPath::to_index_path("Serde"), "se/rd/serde");
+        assert_eq!(
+            CargoIndexPath::to_index_path("Serde").expect("合法 crate 名"),
+            "se/rd/serde"
+        );
     }
 
     #[test]
@@ -173,5 +190,13 @@ mod tests {
         let name = "a".repeat(65);
         let error = CargoIndexPath::parse_crate_name(&name).expect_err("应拒绝");
         assert_eq!(error.code(), ErrorCode::CargoExportFileNameInvalid);
+    }
+
+    #[test]
+    fn to_index_path_rejects_empty_and_non_ascii_names() {
+        for name in ["", "   ", "依赖", "..", "a/b"] {
+            let error = CargoIndexPath::to_index_path(name).expect_err("应拒绝");
+            assert_eq!(error.code(), ErrorCode::CargoExportFileNameInvalid);
+        }
     }
 }

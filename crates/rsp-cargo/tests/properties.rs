@@ -54,9 +54,12 @@ fn bundle_entry(name: &str, size_bytes: i64) -> BundleEntry {
 #[test]
 fn index_path_is_lowercase_and_ends_with_the_name() {
     for name in CRATE_NAMES {
-        let path = CargoIndexPath::to_index_path(name);
+        let path = CargoIndexPath::to_index_path(name).expect("crate 名合法");
         let lowered = name.to_ascii_lowercase();
-        assert_eq!(path, CargoIndexPath::to_index_path(&lowered));
+        assert_eq!(
+            path,
+            CargoIndexPath::to_index_path(&lowered).expect("crate 名合法")
+        );
         assert!(path.ends_with(&lowered), "{path} 应以 {lowered} 结尾");
         assert!(!path.starts_with('/'));
         assert!(!path.contains("//"));
@@ -67,7 +70,7 @@ fn index_path_is_lowercase_and_ends_with_the_name() {
 #[test]
 fn index_path_bucket_matches_name_length() {
     for name in CRATE_NAMES {
-        let path = CargoIndexPath::to_index_path(name);
+        let path = CargoIndexPath::to_index_path(name).expect("crate 名合法");
         let segments: Vec<&str> = path.split('/').collect();
         // 索引路径统一小写，分桶前缀必须取小写名的切片。
         let lowered = name.to_ascii_lowercase();
@@ -91,10 +94,13 @@ fn index_path_bucket_matches_name_length() {
 #[test]
 fn index_path_round_trips_back_to_crate_name() {
     for name in CRATE_NAMES {
-        let path = CargoIndexPath::to_index_path(name);
+        let path = CargoIndexPath::to_index_path(name).expect("crate 名合法");
         let parsed = CargoIndexPath::crate_name_from_path(&path).expect("规范路径应可反解");
         assert_eq!(parsed, name.to_ascii_lowercase());
-        assert_eq!(CargoIndexPath::to_index_path(&parsed), path);
+        assert_eq!(
+            CargoIndexPath::to_index_path(&parsed).expect("crate 名合法"),
+            path
+        );
     }
 }
 
@@ -104,7 +110,7 @@ fn index_path_rejects_layout_that_does_not_match_the_name() {
         let parsed = CargoIndexPath::crate_name_from_path(wrong);
         if let Ok(name) = parsed {
             assert_eq!(
-                CargoIndexPath::to_index_path(&name),
+                CargoIndexPath::to_index_path(&name).expect("crate 名合法"),
                 wrong,
                 "反解成功的路径必须是规范形"
             );
