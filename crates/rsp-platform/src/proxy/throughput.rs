@@ -4,10 +4,25 @@
 
 use std::time::{Duration, Instant};
 
+use rsp_common::AppError;
 use rsp_config::ProxyHealthConfig;
 
 /// 慢源错误消息前缀，供各层把 IO 错误还原成可重试的上游错误。
 pub const SLOW_SOURCE_MESSAGE_PREFIX: &str = "上游下载速率低于下限: ";
+
+/// 判断错误链上是否带有慢源保护消息，供健康排序区分慢源失败与普通上游失败。
+pub fn is_slow_source_error(error: &AppError) -> bool {
+    let mut current: Option<&(dyn std::error::Error + 'static)> = std::error::Error::source(error);
+    while let Some(source) = current {
+        if let Some(io) = source.downcast_ref::<std::io::Error>()
+            && io.to_string().starts_with(SLOW_SOURCE_MESSAGE_PREFIX)
+        {
+            return true;
+        }
+        current = source.source();
+    }
+    false
+}
 
 /// 慢源保护策略，由 `[proxy.health]` 配置转换而来。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -16,6 +31,8 @@ pub struct SlowSourcePolicy {
     min_bytes_per_second: u64,
     /// 统计窗口长度。
     window: Duration,
+    /// 首次判定窗口长度，短于统计窗口时可更早淘汰坏源。
+    initial_window: Duration,
 }
 
 impl SlowSourcePolicy {
@@ -24,9 +41,17 @@ impl SlowSourcePolicy {
         if config.slow_source_min_bytes_per_second == 0 || config.slow_source_window_ms == 0 {
             return None;
         }
+        let window = Duration::from_millis(config.slow_source_window_ms);
+        let initial = Duration::from_millis(config.slow_source_initial_window_ms);
+        let initial_window = if initial.is_zero() || initial > window {
+            window
+        } else {
+            initial
+        };
         Some(Self {
             min_bytes_per_second: config.slow_source_min_bytes_per_second,
-            window: Duration::from_millis(config.slow_source_window_ms),
+            window,
+            initial_window,
         })
     }
 
@@ -42,6 +67,7 @@ pub struct ThroughputGuard {
     policy: SlowSourcePolicy,
     started: Instant,
     bytes: u64,
+    first_window: bool,
 }
 
 impl ThroughputGuard {
@@ -51,6 +77,7 @@ impl ThroughputGuard {
             policy,
             started: Instant::now(),
             bytes: 0,
+            first_window: true,
         }
     }
 
@@ -62,7 +89,12 @@ impl ThroughputGuard {
     fn observe_at(&mut self, bytes: usize, now: Instant) -> Result<(), String> {
         self.bytes = self.bytes.saturating_add(bytes as u64);
         let elapsed = now.saturating_duration_since(self.started);
-        if elapsed < self.policy.window {
+        let window = if self.first_window {
+            self.policy.initial_window
+        } else {
+            self.policy.window
+        };
+        if elapsed < window {
             return Ok(());
         }
         let elapsed_ms = elapsed.as_millis().max(1);
@@ -77,6 +109,7 @@ impl ThroughputGuard {
         }
         self.started = now;
         self.bytes = 0;
+        self.first_window = false;
         Ok(())
     }
 }
@@ -86,9 +119,11 @@ mod tests {
     use super::*;
 
     fn policy(min_bytes_per_second: u64, window_ms: u64) -> SlowSourcePolicy {
+        let window = Duration::from_millis(window_ms);
         SlowSourcePolicy {
             min_bytes_per_second,
-            window: Duration::from_millis(window_ms),
+            window,
+            initial_window: window,
         }
     }
 
@@ -97,6 +132,7 @@ mod tests {
             policy,
             started,
             bytes: 0,
+            first_window: true,
         }
     }
 
@@ -138,6 +174,41 @@ mod tests {
         guard
             .observe_at(2_000_000, second)
             .expect("第二个窗口同样应通过");
+    }
+
+    #[test]
+    fn initial_window_judges_earlier_than_regular_window() {
+        let policy = SlowSourcePolicy {
+            min_bytes_per_second: 32_768,
+            window: Duration::from_secs(30),
+            initial_window: Duration::from_secs(10),
+        };
+        let start = Instant::now();
+        let mut guard = guard_at(policy, start);
+        guard
+            .observe_at(1024, start + Duration::from_secs(9))
+            .expect("首次窗口未满不判定");
+        let error = guard
+            .observe_at(0, start + Duration::from_secs(10))
+            .expect_err("首次窗口满即判定慢源");
+        assert!(error.starts_with(SLOW_SOURCE_MESSAGE_PREFIX), "{error}");
+    }
+
+    #[test]
+    fn invalid_initial_window_falls_back_to_regular_window() {
+        let config = ProxyHealthConfig {
+            slow_source_initial_window_ms: 0,
+            ..Default::default()
+        };
+        let policy = SlowSourcePolicy::from_health(&config).expect("慢源策略应启用");
+        assert_eq!(policy.initial_window, policy.window);
+
+        let config = ProxyHealthConfig {
+            slow_source_initial_window_ms: 60_000,
+            ..Default::default()
+        };
+        let policy = SlowSourcePolicy::from_health(&config).expect("慢源策略应启用");
+        assert_eq!(policy.initial_window, policy.window);
     }
 
     #[test]

@@ -18,6 +18,14 @@ use super::throughput::SlowSourcePolicy;
 
 /// 连续失败一次折算的排序惩罚（毫秒），远大于常见延迟差异。
 const FAILURE_PENALTY_MS: f64 = 10_000.0;
+/// 慢源失败一次额外增加的排序惩罚（毫秒），让慢源在同轮失败后暂时靠后。
+const SLOW_SOURCE_FAILURE_PENALTY_MS: f64 = 20_000.0;
+/// 只有足够大的响应才参与吞吐 EWMA，避免小索引文件被延迟污染。
+const THROUGHPUT_SAMPLE_MIN_BYTES: u64 = 64 * 1024;
+/// 吞吐折算惩罚的参考传输量：256 KiB。
+const THROUGHPUT_PENALTY_REFERENCE_BYTES: f64 = 256.0 * 1024.0;
+/// 吞吐折算惩罚上限（毫秒）。
+const THROUGHPUT_PENALTY_MAX_MS: f64 = 60_000.0;
 /// 延迟差异小于该阈值时保持原 priority 顺序，避免频繁抖动。
 const SCORE_HYSTERESIS_MS: f64 = 500.0;
 /// HalfOpen 探测失败后的最大冷却倍数（相对 `cooldown_ms`）。
@@ -54,7 +62,11 @@ pub struct EndpointHealthView {
 #[derive(Debug, Clone)]
 struct EndpointHealth {
     ewma_latency_ms: Option<f64>,
+    /// 观测到的响应吞吐（字节/秒），仅在响应体足够大时更新。
+    ewma_throughput_bps: Option<f64>,
     consecutive_failures: u32,
+    /// 其中由慢源保护中止的失败次数，成功后退零。
+    slow_source_failures: u32,
     last_success_at: Option<Instant>,
     last_failure_at: Option<Instant>,
     last_failure_category: Option<u16>,
@@ -72,7 +84,9 @@ impl EndpointHealth {
     fn closed() -> Self {
         Self {
             ewma_latency_ms: None,
+            ewma_throughput_bps: None,
             consecutive_failures: 0,
+            slow_source_failures: 0,
             last_success_at: None,
             last_failure_at: None,
             last_failure_category: None,
@@ -318,6 +332,17 @@ impl ProxyHealthRegistry {
     /// 或可选 sidecar 缺失拖垮整个端点，因此只有真正的上游错误才累计连续失败。
     /// 调用方应持有 `admit` 返回的 `AdmissionGuard`，被跳过的错误由守卫 Drop 释放探测位。
     pub fn record_failure_for_error(&self, key: &str, code: rsp_common::ErrorCode) {
+        self.record_failure_with_slow_source(key, code, false);
+    }
+
+    /// 记录一次上游失败；slow_source 为真时额外累计慢源失败惩罚，
+    /// 让低吞吐源在后续排序中靠后，但 404 等非端点故障仍不计入。
+    pub fn record_failure_with_slow_source(
+        &self,
+        key: &str,
+        code: rsp_common::ErrorCode,
+        slow_source: bool,
+    ) {
         if matches!(
             code,
             rsp_common::ErrorCode::ArtifactFileNotFound
@@ -326,15 +351,23 @@ impl ProxyHealthRegistry {
         ) {
             return;
         }
-        self.record_failure(key, code.as_code());
+        self.record_failure_internal(key, code.as_code(), slow_source);
     }
 
-    /// 记录一次成功：更新 EWMA 延迟，清零连续失败并恢复 Closed。
+    /// 记录一次成功：更新 EWMA 延迟，清零连续失败与慢源失败并恢复 Closed。
     pub fn record_success(&self, key: &str, latency: Duration) {
+        self.record_success_metrics(key, latency, 0);
+    }
+
+    /// 记录一次成功并附带响应字节数：响应体足够大时同步更新吞吐 EWMA，
+    /// 用于把低吞吐源排到更快的源之后。
+    pub fn record_success_metrics(&self, key: &str, latency: Duration, bytes: u64) {
         if !self.config.enabled {
             return;
         }
         let latency_ms = latency.as_secs_f64() * 1000.0;
+        let throughput_sample = (bytes >= THROUGHPUT_SAMPLE_MIN_BYTES)
+            .then(|| bytes as f64 / latency.as_secs_f64().max(0.001));
         let mut entries = self
             .entries
             .lock()
@@ -347,7 +380,14 @@ impl ProxyHealthRegistry {
             Some(previous) => previous + alpha * (latency_ms - previous),
             None => latency_ms,
         });
+        if let Some(sample) = throughput_sample {
+            health.ewma_throughput_bps = Some(match health.ewma_throughput_bps {
+                Some(previous) => previous + alpha * (sample - previous),
+                None => sample,
+            });
+        }
         health.consecutive_failures = 0;
+        health.slow_source_failures = 0;
         health.last_success_at = Some(Instant::now());
         health.state = CircuitState::Closed;
         health.open_until = None;
@@ -357,6 +397,10 @@ impl ProxyHealthRegistry {
 
     /// 记录一次失败：累加连续失败，达到阈值或 HalfOpen 探测失败时熔断。
     pub fn record_failure(&self, key: &str, category: u16) {
+        self.record_failure_internal(key, category, false);
+    }
+
+    fn record_failure_internal(&self, key: &str, category: u16, slow_source: bool) {
         if !self.config.enabled {
             return;
         }
@@ -369,6 +413,9 @@ impl ProxyHealthRegistry {
             .entry(key.to_owned())
             .or_insert_with(EndpointHealth::closed);
         health.consecutive_failures = health.consecutive_failures.saturating_add(1);
+        if slow_source {
+            health.slow_source_failures = health.slow_source_failures.saturating_add(1);
+        }
         health.last_failure_at = Some(now);
         health.last_failure_category = Some(category);
         health.probe_in_flight = false;
@@ -452,8 +499,20 @@ fn score_of(health: Option<&EndpointHealth>, now: Instant) -> (bool, f64) {
         CircuitState::Open => health.open_until.is_none_or(|until| now < until),
         CircuitState::HalfOpen => true,
     };
+    let throughput_penalty_ms = health
+        .ewma_throughput_bps
+        .map(|rate| {
+            if rate <= 0.0 {
+                THROUGHPUT_PENALTY_MAX_MS
+            } else {
+                (THROUGHPUT_PENALTY_REFERENCE_BYTES * 1000.0 / rate).min(THROUGHPUT_PENALTY_MAX_MS)
+            }
+        })
+        .unwrap_or(0.0);
     let score = health.consecutive_failures as f64 * FAILURE_PENALTY_MS
-        + health.ewma_latency_ms.unwrap_or(0.0);
+        + health.slow_source_failures as f64 * SLOW_SOURCE_FAILURE_PENALTY_MS
+        + health.ewma_latency_ms.unwrap_or(0.0)
+        + throughput_penalty_ms;
     (unhealthy, score)
 }
 
@@ -510,6 +569,59 @@ mod tests {
         assert_eq!(view.state, CircuitState::Closed);
         assert_eq!(view.consecutive_failures, 0);
         assert!(view.ewma_latency_ms.expect("latency") > 100.0);
+    }
+
+    #[test]
+    fn throughput_metrics_rank_faster_source_before_slower_source() {
+        let registry = ProxyHealthRegistry::from_config(&ProxyHealthConfig::default());
+        let first = endpoint(1, 1, "https://slow.example");
+        let second = endpoint(2, 2, "https://fast.example");
+        // 相同延迟下，首个端点响应体更小、吞吐更低，应被排到后面。
+        registry.record_success_metrics(&endpoint_key(&first), Duration::from_secs(1), 128 * 1024);
+        registry.record_success_metrics(
+            &endpoint_key(&second),
+            Duration::from_secs(1),
+            2 * 1024 * 1024,
+        );
+        let mut endpoints = vec![first, second];
+        registry.sort_endpoints(&mut endpoints);
+        assert_eq!(endpoint_key(&endpoints[0]), "id:2", "低吞吐端点排后");
+    }
+
+    #[test]
+    fn small_responses_do_not_affect_throughput_scoring() {
+        let registry = ProxyHealthRegistry::from_config(&ProxyHealthConfig::default());
+        let key = "id:1";
+        registry.record_success_metrics(key, Duration::from_millis(50), 1024);
+        let entries = registry.entries.lock().expect("health entries");
+        assert!(entries[key].ewma_throughput_bps.is_none());
+        assert!(entries[key].ewma_latency_ms.is_some());
+    }
+
+    #[test]
+    fn slow_source_failure_penalizes_endpoint_ranking() {
+        let registry = ProxyHealthRegistry::from_config(&ProxyHealthConfig::default());
+        let first = endpoint(1, 1, "https://slow.example");
+        let second = endpoint(2, 2, "https://fast.example");
+        let key_first = endpoint_key(&first);
+        registry.record_success(&key_first, Duration::from_millis(100));
+        registry.record_success(&endpoint_key(&second), Duration::from_millis(100));
+        registry.record_failure_with_slow_source(
+            &key_first,
+            rsp_common::ErrorCode::ProxyUpstreamError,
+            true,
+        );
+        let mut endpoints = vec![first, second];
+        registry.sort_endpoints(&mut endpoints);
+        assert_eq!(endpoint_key(&endpoints[0]), "id:2", "慢源失败端点排后");
+
+        registry.record_success(&key_first, Duration::from_millis(100));
+        let mut endpoints = vec![
+            endpoint(1, 1, "https://slow.example"),
+            endpoint(2, 2, "https://fast.example"),
+        ];
+        registry.sort_endpoints(&mut endpoints);
+        assert_eq!(endpoint_key(&endpoints[0]), "id:1", "成功清零慢源失败惩罚");
     }
 
     #[test]

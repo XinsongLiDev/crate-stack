@@ -64,6 +64,8 @@ pub struct ProxyHealthConfig {
     pub slow_source_min_bytes_per_second: u64,
     /// 慢源保护统计窗口（毫秒），默认 30000；启用慢源保护时必须大于 0。
     pub slow_source_window_ms: u64,
+    /// 慢源保护首次判定窗口（毫秒），默认 10000；0 或大于统计窗口时按统计窗口生效。
+    pub slow_source_initial_window_ms: u64,
 }
 
 impl Default for ProxyHealthConfig {
@@ -77,6 +79,7 @@ impl Default for ProxyHealthConfig {
             not_found_ttl_ms: 300_000,
             slow_source_min_bytes_per_second: 32_768,
             slow_source_window_ms: 30_000,
+            slow_source_initial_window_ms: 10_000,
         }
     }
 }

@@ -8,12 +8,12 @@ mod client;
 mod flight;
 mod persist;
 mod response;
-pub use response::sleep_before_retry;
 #[cfg(test)]
 mod tests;
 
 use std::path::Path;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use chrono::Utc;
 use futures_util::TryStreamExt;
@@ -37,6 +37,7 @@ use super::model::ProxyEndpointKind;
 use super::revalidation::{ProxyRevalidationQueue, RevalidationAdmission};
 use super::runtime;
 use super::support;
+use super::throughput::is_slow_source_error;
 use flight::{FlightError, FlightJoin, FlightOutcome, FlightRegistry, flight_key};
 use persist::{modified_millis, save_response_body, sha256_file};
 use response::{
@@ -225,41 +226,96 @@ impl ProxyFetcher {
         let mut attempted = false;
         let mut skipped_not_found = false;
         let mut skipped_by_health = false;
-        for endpoint in &owned {
-            let key = endpoint_key(endpoint);
-            if self.health.is_not_found(&key, upstream_path) {
-                skipped_not_found = true;
-                continue;
-            }
-            let attempts = endpoint.retry_attempts();
-            for attempt in 1..=attempts {
+        // 轮次制：每轮每个端点最多请求一次，失败立即换源；全部端点都失败后才进入下一轮。
+        // 同一端点最多尝试 retry_attempts() 次（retry_count=1 即 2 轮），404 端点不再重试。
+        let max_rounds = owned
+            .iter()
+            .map(|endpoint| endpoint.retry_attempts())
+            .max()
+            .unwrap_or(1)
+            .max(1);
+        let mut not_found_keys: Vec<String> = Vec::new();
+        for round in 1..=max_rounds {
+            let mut round_attempted = false;
+            for endpoint in &owned {
+                if round > endpoint.retry_attempts() {
+                    continue;
+                }
+                let key = endpoint_key(endpoint);
+                if not_found_keys.iter().any(|item| item == &key) {
+                    continue;
+                }
+                if self.health.is_not_found(&key, upstream_path) {
+                    skipped_not_found = true;
+                    continue;
+                }
                 let Some(_admission) = self.health.admit(&key) else {
                     skipped_by_health = true;
-                    break;
+                    continue;
                 };
                 attempted = true;
+                round_attempted = true;
                 let _permit = self.concurrency.acquire(endpoint).await?;
-                let started = std::time::Instant::now();
+                let started = Instant::now();
                 match self.request_text(endpoint, upstream_path, max_bytes).await {
                     Ok(text) => {
-                        self.health.record_success(&key, started.elapsed());
+                        let elapsed = started.elapsed();
+                        self.health
+                            .record_success_metrics(&key, elapsed, text.len() as u64);
                         self.health.clear_not_found(&key, upstream_path);
+                        tracing::debug!(
+                            proxy = ?endpoint.proxy_code,
+                            round,
+                            elapsed_ms = elapsed.as_millis() as u64,
+                            bytes = text.len() as u64,
+                            "代理文本回源成功"
+                        );
                         return Ok(text);
                     }
                     Err(error) => {
-                        self.health.record_failure_for_error(&key, error.code());
+                        let elapsed = started.elapsed();
+                        let slow_source = is_slow_source_error(&error);
+                        self.health.record_failure_with_slow_source(
+                            &key,
+                            error.code(),
+                            slow_source,
+                        );
                         let not_found = error.code() == ErrorCode::ArtifactFileNotFound;
                         if not_found {
                             // 资源在该端点不存在，重复请求同一路径只会得到同样的 404；
                             // 记录短时负缓存并直接切换到下一个端点，仍不把 404 计入熔断。
                             self.health.record_not_found(&key, upstream_path);
+                            not_found_keys.push(key.clone());
                         }
+                        tracing::warn!(
+                            proxy = ?endpoint.proxy_code,
+                            round,
+                            elapsed_ms = elapsed.as_millis() as u64,
+                            code = error.code().as_code(),
+                            slow_source,
+                            "代理文本回源失败，切换下一个端点"
+                        );
                         last_error = Some(error);
-                        if not_found {
-                            break;
-                        }
-                        sleep_before_retry(endpoint, attempt, attempts).await;
                     }
+                }
+            }
+            if !round_attempted {
+                break;
+            }
+            if round < max_rounds {
+                let backoff = owned
+                    .iter()
+                    .filter(|endpoint| {
+                        endpoint.retry_attempts() > round
+                            && !not_found_keys
+                                .iter()
+                                .any(|key| key == &endpoint_key(endpoint))
+                    })
+                    .map(|endpoint| endpoint.retry_backoff().max(0))
+                    .min()
+                    .unwrap_or(0);
+                if backoff > 0 {
+                    tokio::time::sleep(Duration::from_millis(backoff as u64)).await;
                 }
             }
         }
@@ -448,51 +504,108 @@ impl ProxyFetcher {
         let mut attempted = false;
         let mut skipped_not_found = false;
         let mut skipped_by_health = false;
-        for endpoint in &owned {
-            let key = endpoint_key(endpoint);
-            let kind = ProxyEndpointKind::from_code(endpoint.endpoint_kind)?;
-            support::ensure_capability_allowed(&self.config, kind)?;
-            let upstream_path = endpoint.root().map(|root| upstream_path_of(request, root));
-            if let Some(path) = upstream_path.as_deref()
-                && self.health.is_not_found(&key, path)
-            {
-                skipped_not_found = true;
-                continue;
-            }
-            let attempts = endpoint.retry_attempts();
-            for attempt in 1..=attempts {
+        // 轮次制：每轮每个端点最多请求一次，失败立即换源；全部端点都失败后才进入下一轮。
+        // 同一端点最多尝试 retry_attempts() 次（retry_count=1 即 2 轮），404 端点不再重试。
+        let max_rounds = owned
+            .iter()
+            .map(|endpoint| endpoint.retry_attempts())
+            .max()
+            .unwrap_or(1)
+            .max(1);
+        let mut not_found_keys: Vec<String> = Vec::new();
+        for round in 1..=max_rounds {
+            let mut round_attempted = false;
+            for endpoint in &owned {
+                if round > endpoint.retry_attempts() {
+                    continue;
+                }
+                let key = endpoint_key(endpoint);
+                if not_found_keys.iter().any(|item| item == &key) {
+                    continue;
+                }
+                let kind = ProxyEndpointKind::from_code(endpoint.endpoint_kind)?;
+                support::ensure_capability_allowed(&self.config, kind)?;
+                let upstream_path = endpoint.root().map(|root| upstream_path_of(request, root));
+                if let Some(path) = upstream_path.as_deref()
+                    && self.health.is_not_found(&key, path)
+                {
+                    skipped_not_found = true;
+                    continue;
+                }
                 let Some(_admission) = self.health.admit(&key) else {
                     skipped_by_health = true;
-                    break;
+                    continue;
                 };
                 attempted = true;
+                round_attempted = true;
                 let _permit = self.concurrency.acquire(endpoint).await?;
-                let started = std::time::Instant::now();
+                let started = Instant::now();
                 match self
                     .attempt(request, endpoint, entry, &fingerprint, policy)
                     .await
                 {
                     Ok(result) => {
-                        self.health.record_success(&key, started.elapsed());
+                        let elapsed = started.elapsed();
+                        let bytes = result.stored.size;
+                        self.health.record_success_metrics(&key, elapsed, bytes);
                         if let Some(path) = upstream_path.as_deref() {
                             self.health.clear_not_found(&key, path);
                         }
+                        tracing::debug!(
+                            proxy = ?endpoint.proxy_code,
+                            round,
+                            elapsed_ms = elapsed.as_millis() as u64,
+                            bytes,
+                            "代理缓存回源成功"
+                        );
                         return Ok(result);
                     }
                     Err(error) => {
-                        self.health.record_failure_for_error(&key, error.code());
+                        let elapsed = started.elapsed();
+                        let slow_source = is_slow_source_error(&error);
+                        self.health.record_failure_with_slow_source(
+                            &key,
+                            error.code(),
+                            slow_source,
+                        );
                         let not_found = error.code() == ErrorCode::ArtifactFileNotFound;
-                        if not_found && let Some(path) = upstream_path.as_deref() {
+                        if not_found {
                             // 资源在该端点不存在，记录短时负缓存后直接切换到下一个端点，
                             // 仍不把 404 计入熔断。
-                            self.health.record_not_found(&key, path);
+                            if let Some(path) = upstream_path.as_deref() {
+                                self.health.record_not_found(&key, path);
+                            }
+                            not_found_keys.push(key.clone());
                         }
+                        tracing::warn!(
+                            proxy = ?endpoint.proxy_code,
+                            round,
+                            elapsed_ms = elapsed.as_millis() as u64,
+                            code = error.code().as_code(),
+                            slow_source,
+                            "代理缓存回源失败，切换下一个端点"
+                        );
                         last_error = Some(error);
-                        if not_found {
-                            break;
-                        }
-                        sleep_before_retry(endpoint, attempt, attempts).await;
                     }
+                }
+            }
+            if !round_attempted {
+                break;
+            }
+            if round < max_rounds {
+                let backoff = owned
+                    .iter()
+                    .filter(|endpoint| {
+                        endpoint.retry_attempts() > round
+                            && !not_found_keys
+                                .iter()
+                                .any(|key| key == &endpoint_key(endpoint))
+                    })
+                    .map(|endpoint| endpoint.retry_backoff().max(0))
+                    .min()
+                    .unwrap_or(0);
+                if backoff > 0 {
+                    tokio::time::sleep(Duration::from_millis(backoff as u64)).await;
                 }
             }
         }

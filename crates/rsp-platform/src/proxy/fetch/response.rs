@@ -1,7 +1,6 @@
 //! 上游请求与响应判定的纯函数：路径映射、条件请求头、元数据、新鲜度与重试分类。
 
 use std::path::Path;
-use std::time::Duration;
 
 use rsp_common::{AppError, ErrorCode};
 
@@ -146,19 +145,4 @@ pub(super) fn missing_in_cache(relative: &Path) -> AppError {
             super::super::endpoint::to_slash(relative)
         ),
     )
-}
-
-/// 重试前的线性退避：同一端点还必须继续尝试时才等待 retry_backoff 毫秒。
-///
-/// 公开代理抓取与 rustup 同步任务共用此函数，单端点内的尝试次数统一为
-/// retry_attempts()，所有错误一视同仁，耗尽后由调用方切换到下一个端点。
-pub async fn sleep_before_retry(endpoint: &EffectiveProxyEndpoint, attempt: i32, attempts: i32) {
-    if attempt >= attempts {
-        return;
-    }
-    let backoff = endpoint.retry_backoff();
-    if backoff <= 0 {
-        return;
-    }
-    tokio::time::sleep(Duration::from_millis(backoff as u64)).await;
 }

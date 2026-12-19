@@ -110,7 +110,16 @@ impl RustupSyncTaskService {
                     .await
                 {
                     Ok(stored) => {
-                        self.health.record_success(&key, started.elapsed());
+                        let elapsed = started.elapsed();
+                        self.health
+                            .record_success_metrics(&key, elapsed, stored.size);
+                        tracing::debug!(
+                            proxy = ?endpoint.proxy_code,
+                            round,
+                            elapsed_ms = elapsed.as_millis() as u64,
+                            bytes = stored.size,
+                            "rustup 同步文件下载成功"
+                        );
                         if let Some(path) = endpoint_path.as_deref() {
                             self.health.clear_not_found(&key, path);
                         }
@@ -130,8 +139,21 @@ impl RustupSyncTaskService {
                             .await;
                     }
                     Err(error) => {
-                        self.health.record_failure_for_error(&key, error.code());
+                        let slow_source = rsp_platform::proxy::is_slow_source_error(&error);
+                        self.health.record_failure_with_slow_source(
+                            &key,
+                            error.code(),
+                            slow_source,
+                        );
                         let not_found = error.code() == ErrorCode::ArtifactFileNotFound;
+                        tracing::warn!(
+                            proxy = ?endpoint.proxy_code,
+                            round,
+                            elapsed_ms = started.elapsed().as_millis() as u64,
+                            code = error.code().as_code(),
+                            slow_source,
+                            "rustup 同步文件下载失败，切换下一个端点"
+                        );
                         let last_proxy_id = endpoint.proxy_repository_id;
                         let message = describe_error(&error);
                         retry_count += 1;

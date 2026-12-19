@@ -362,7 +362,7 @@ async fn release_age_filter_drops_too_new_upstream_versions() {
 }
 
 #[tokio::test]
-async fn proxy_index_retries_server_error_on_first_endpoint_then_fails_over() {
+async fn proxy_index_switches_endpoint_on_server_error_before_retrying() {
     let Some((state, database)) = prepare().await else {
         return;
     };
@@ -422,8 +422,8 @@ async fn proxy_index_retries_server_error_on_first_endpoint_then_fails_over() {
     assert_eq!(response.text(), line);
     assert_eq!(
         not_found_calls.load(std::sync::atomic::Ordering::SeqCst),
-        2,
-        "500 应在第一个端点内重试到 retry_count + 1 次后才切换"
+        1,
+        "500 应立即切换到下一个端点，同一轮内不重复请求第一个端点"
     );
 }
 

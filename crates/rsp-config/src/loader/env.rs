@@ -205,6 +205,7 @@ pub(super) fn apply_env(config: &mut Config) -> Result<(), ConfigError> {
         "RSP_PROXY__HEALTH__NOT_FOUND_TTL_MS" => "proxy.health.not_found_ttl_ms", parse_from_str::<u64>, proxy.health.not_found_ttl_ms;
         "RSP_PROXY__HEALTH__SLOW_SOURCE_MIN_BYTES_PER_SECOND" => "proxy.health.slow_source_min_bytes_per_second", parse_from_str::<u64>, proxy.health.slow_source_min_bytes_per_second;
         "RSP_PROXY__HEALTH__SLOW_SOURCE_WINDOW_MS" => "proxy.health.slow_source_window_ms", parse_from_str::<u64>, proxy.health.slow_source_window_ms;
+        "RSP_PROXY__HEALTH__SLOW_SOURCE_INITIAL_WINDOW_MS" => "proxy.health.slow_source_initial_window_ms", parse_from_str::<u64>, proxy.health.slow_source_initial_window_ms;
         "RSP_CHUNK_UPLOAD__SESSION_TTL_MS" => "chunk_upload.session_ttl_ms", parse_from_str::<u64>, chunk_upload.session_ttl_ms;
         "RSP_CHUNK_UPLOAD__CLEANUP_DELAY_MS" => "chunk_upload.cleanup_delay_ms", parse_from_str::<u64>, chunk_upload.cleanup_delay_ms;
         "RSP_CHUNK_UPLOAD__DEFAULT_CHUNK_SIZE" => "chunk_upload.default_chunk_size", parse_from_str::<u64>, chunk_upload.default_chunk_size;
