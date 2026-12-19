@@ -64,7 +64,8 @@ impl<R> DeadlineReader<R> {
             started: std::time::Instant::now(),
             limit: total_timeout_ms
                 .filter(|value| *value > 0)
-                .map(|value| Duration::from_millis(value as u64)),
+                .and_then(|value| u64::try_from(value).ok())
+                .map(Duration::from_millis),
             slow_source: slow_source.map(|policy| policy.guard()),
             pending_error: None,
         }
@@ -169,7 +170,7 @@ pub(super) fn modified_millis(metadata: &std::fs::Metadata) -> i64 {
         .modified()
         .ok()
         .and_then(|value| value.duration_since(std::time::UNIX_EPOCH).ok())
-        .map(|value| value.as_millis() as i64)
+        .and_then(|value| i64::try_from(value.as_millis()).ok())
         .unwrap_or(0)
 }
 

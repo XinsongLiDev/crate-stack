@@ -53,8 +53,9 @@ impl ProxyRevalidationQueue {
 
     /// 按缓存配置构造执行器。
     pub fn new(cache: &ProxyCacheConfig) -> Self {
-        let concurrency = clamp_concurrency(cache.swr_max_concurrency as usize);
-        let capacity = cache.swr_queue_capacity as usize;
+        let concurrency =
+            clamp_concurrency(usize::try_from(cache.swr_max_concurrency).unwrap_or(usize::MAX));
+        let capacity = usize::try_from(cache.swr_queue_capacity).unwrap_or(usize::MAX);
         Self {
             concurrency,
             capacity: capacity.max(1),

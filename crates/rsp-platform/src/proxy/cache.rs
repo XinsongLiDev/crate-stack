@@ -52,7 +52,8 @@ impl ProxyCacheMetadataService {
         Self {
             db,
             storage,
-            last_access_update_interval_ms: last_access_update_interval_ms as i64,
+            last_access_update_interval_ms: i64::try_from(last_access_update_interval_ms)
+                .unwrap_or(i64::MAX),
         }
     }
 
@@ -407,7 +408,7 @@ async fn file_modified_millis(storage: &LocalStorage, relative: &std::path::Path
             .modified()
             .ok()
             .and_then(|value| value.duration_since(std::time::UNIX_EPOCH).ok())
-            .map(|value| value.as_millis() as i64)
+            .and_then(|value| i64::try_from(value.as_millis()).ok())
             .unwrap_or_else(|| Utc::now().timestamp_millis()),
         Err(_) => Utc::now().timestamp_millis(),
     }
@@ -415,7 +416,11 @@ async fn file_modified_millis(storage: &LocalStorage, relative: &std::path::Path
 
 /// TTL 规整：非正数回退 1 毫秒。
 fn positive_millis(ttl_ms: u64) -> i64 {
-    if ttl_ms == 0 { 1 } else { ttl_ms as i64 }
+    if ttl_ms == 0 {
+        1
+    } else {
+        i64::try_from(ttl_ms).unwrap_or(i64::MAX)
+    }
 }
 
 fn apply_upstream(active: &mut proxy_cache_entry::ActiveModel, upstream: &UpstreamMetadata) {

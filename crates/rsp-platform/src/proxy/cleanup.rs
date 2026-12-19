@@ -167,7 +167,7 @@ impl ProxyCacheCleanupService {
         now: i64,
         report: &mut ProxyCacheCleanupReport,
     ) {
-        let retention = self.config.orphan_retention_ms as i64;
+        let retention = i64::try_from(self.config.orphan_retention_ms).unwrap_or(i64::MAX);
         if retention <= 0 {
             return;
         }
@@ -227,7 +227,7 @@ impl ProxyCacheCleanupService {
         now: i64,
         report: &mut ProxyCacheCleanupReport,
     ) {
-        let retention = self.config.orphan_retention_ms as i64;
+        let retention = i64::try_from(self.config.orphan_retention_ms).unwrap_or(i64::MAX);
         let cutoff = now.saturating_sub(retention.max(0));
         let mut known: std::collections::HashSet<String> = std::collections::HashSet::new();
         for entry in entries {
@@ -297,7 +297,7 @@ impl ProxyCacheCleanupService {
     }
 
     async fn cleanup_temporary_files(&self, now: i64, report: &mut ProxyCacheCleanupReport) {
-        let retention = self.config.tmp_retention_ms as i64;
+        let retention = i64::try_from(self.config.tmp_retention_ms).unwrap_or(i64::MAX);
         let cutoff = now.saturating_sub(retention.max(0));
         let files = self
             .collect_files_with_depth(TMP_ROOT, TMP_SCAN_DEPTH)
@@ -419,7 +419,7 @@ fn collect_files(root: &Path, depth: usize) -> Vec<(String, PathBuf, i64)> {
             .ok()
             .and_then(|metadata| metadata.modified().ok())
             .and_then(|value| value.duration_since(std::time::UNIX_EPOCH).ok())
-            .map(|value| value.as_millis() as i64)
+            .and_then(|value| i64::try_from(value.as_millis()).ok())
             .unwrap_or(0);
         collected.push((relative, path, modified));
     }

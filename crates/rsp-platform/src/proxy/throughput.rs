@@ -87,7 +87,9 @@ impl ThroughputGuard {
     }
 
     fn observe_at(&mut self, bytes: usize, now: Instant) -> Result<(), String> {
-        self.bytes = self.bytes.saturating_add(bytes as u64);
+        self.bytes = self
+            .bytes
+            .saturating_add(u64::try_from(bytes).unwrap_or(u64::MAX));
         let elapsed = now.saturating_duration_since(self.started);
         let window = if self.first_window {
             self.policy.initial_window

@@ -367,7 +367,7 @@ impl WebhookService {
                 return None;
             }
         };
-        if rows.len() as u64 > MAX_SUBSCRIPTION_ROWS {
+        if u64::try_from(rows.len()).unwrap_or(u64::MAX) > MAX_SUBSCRIPTION_ROWS {
             tracing::warn!(
                 limit = MAX_SUBSCRIPTION_ROWS,
                 "启用的 Webhook 订阅数超过上限，超出部分不会收到事件"
@@ -375,7 +375,7 @@ impl WebhookService {
         }
         let rules: Vec<EndpointRule> = rows
             .iter()
-            .take(MAX_SUBSCRIPTION_ROWS as usize)
+            .take(usize::try_from(MAX_SUBSCRIPTION_ROWS).unwrap_or(usize::MAX))
             .map(EndpointRule::from_model)
             .collect();
         let rules = Arc::new(rules);

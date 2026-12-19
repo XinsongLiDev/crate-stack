@@ -315,7 +315,8 @@ impl ProxyFetcher {
                     .min()
                     .unwrap_or(0);
                 if backoff > 0 {
-                    tokio::time::sleep(Duration::from_millis(backoff as u64)).await;
+                    let backoff_ms = u64::try_from(backoff).unwrap_or(0);
+                    tokio::time::sleep(Duration::from_millis(backoff_ms)).await;
                 }
             }
         }
@@ -352,8 +353,9 @@ impl ProxyFetcher {
         if !status.is_success() {
             return Err(status_error(status.as_u16()));
         }
+        let max_bytes_u64 = u64::try_from(max_bytes).unwrap_or(u64::MAX);
         if let Some(length) = response.content_length()
-            && length > max_bytes as u64
+            && length > max_bytes_u64
         {
             return Err(AppError::with_message(
                 ErrorCode::ProxyTextTooLarge,
@@ -605,7 +607,8 @@ impl ProxyFetcher {
                     .min()
                     .unwrap_or(0);
                 if backoff > 0 {
-                    tokio::time::sleep(Duration::from_millis(backoff as u64)).await;
+                    let backoff_ms = u64::try_from(backoff).unwrap_or(0);
+                    tokio::time::sleep(Duration::from_millis(backoff_ms)).await;
                 }
             }
         }

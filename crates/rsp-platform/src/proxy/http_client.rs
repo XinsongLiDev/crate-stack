@@ -100,17 +100,16 @@ pub fn build_client(
     endpoint: &EffectiveProxyEndpoint,
     total_timeout_ms: Option<i32>,
 ) -> Result<reqwest::Client, AppError> {
+    let connect_timeout = u64::try_from(endpoint.connect_timeout()).unwrap_or(0);
+    let idle_timeout = u64::try_from(endpoint.download_idle_timeout()).unwrap_or(0);
+    let max_redirects = usize::try_from(endpoint.max_redirects()).unwrap_or(0);
     let mut builder = reqwest::Client::builder()
-        .connect_timeout(Duration::from_millis(endpoint.connect_timeout() as u64))
-        .read_timeout(Duration::from_millis(
-            endpoint.download_idle_timeout() as u64
-        ))
-        .redirect(reqwest::redirect::Policy::limited(
-            endpoint.max_redirects() as usize
-        ))
+        .connect_timeout(Duration::from_millis(connect_timeout))
+        .read_timeout(Duration::from_millis(idle_timeout))
+        .redirect(reqwest::redirect::Policy::limited(max_redirects))
         .danger_accept_invalid_certs(!endpoint.tls_verify.unwrap_or(true));
-    if let Some(total_timeout_ms) = total_timeout_ms {
-        builder = builder.timeout(Duration::from_millis(total_timeout_ms as u64));
+    if let Some(total_timeout_ms) = total_timeout_ms.and_then(|value| u64::try_from(value).ok()) {
+        builder = builder.timeout(Duration::from_millis(total_timeout_ms));
     }
     let agent = endpoint
         .user_agent

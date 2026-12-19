@@ -398,7 +398,7 @@ impl AdminAuth {
     ) -> Result<String, AppError> {
         let expires_at = Utc::now()
             .timestamp()
-            .saturating_add(self.session_ttl_seconds() as i64);
+            .saturating_add(i64::try_from(self.session_ttl_seconds()).unwrap_or(i64::MAX));
         let payload = format!(
             "{SESSION_VERSION}.{expires_at}.{}.{}.{}.{}",
             subject.as_str(),
