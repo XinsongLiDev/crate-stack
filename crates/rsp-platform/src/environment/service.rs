@@ -183,7 +183,7 @@ impl EnvironmentService {
             return view;
         }
         let view = self.detect().await;
-        self.probe_cache.store(key, &view, ttl_ms);
+        self.probe_cache.store(key, &view, ttl_ms, Utc::now());
         drop(guard);
         view
     }
@@ -207,7 +207,7 @@ impl EnvironmentService {
             let guard = flight.lock().await;
             if cache.get(&key, ttl_ms, Utc::now()).is_none() {
                 let view = service.detect().await;
-                cache.store(&key, &view, ttl_ms);
+                cache.store(&key, &view, ttl_ms, Utc::now());
             }
             drop(guard);
         });

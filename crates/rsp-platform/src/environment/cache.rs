@@ -50,10 +50,9 @@ impl ProbeCache {
     }
 
     /// 写入缓存结果，必要时清理过期条目避免无界增长。
-    pub fn store(&self, key: &str, view: &NetworkEnvironmentView, ttl_ms: u64) {
+    pub fn store(&self, key: &str, view: &NetworkEnvironmentView, ttl_ms: u64, now: DateTime<Utc>) {
         let ttl = chrono::Duration::milliseconds(ttl_ms as i64);
         let mut guard = lock(&self.entries);
-        let now = Utc::now();
         if guard.len() >= PROBE_CACHE_MAX_KEYS {
             guard.retain(|_, cached| cached.detected_at + ttl > now);
         }
