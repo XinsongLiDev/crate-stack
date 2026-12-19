@@ -37,6 +37,13 @@ pub const ARTIFACT_SOURCE_PROXY_CACHE: i32 = 3;
 /// crate_version 来源：代理缓存。
 pub const CRATE_VERSION_SOURCE_PROXY_CACHE: i32 = 4;
 
+/// 代理索引行中做校验和解析所需的最小字段集。
+#[derive(serde::Deserialize)]
+struct CachedIndexChecksum<'a> {
+    vers: &'a str,
+    cksum: &'a str,
+}
+
 /// 允许降级为「上游无内容」的错误码。
 fn is_degradable(error: &AppError) -> bool {
     matches!(
@@ -309,14 +316,11 @@ impl CargoProxyCrateService {
             if trimmed.is_empty() {
                 continue;
             }
-            let Ok(value) = serde_json::from_str::<serde_json::Value>(trimmed) else {
+            let Ok(row) = serde_json::from_str::<CachedIndexChecksum>(trimmed) else {
                 continue;
             };
-            if value.get("vers").and_then(|row| row.as_str()) == Some(crate_version) {
-                return value
-                    .get("cksum")
-                    .and_then(|row| row.as_str())
-                    .map(|row| row.to_owned());
+            if row.vers == crate_version {
+                return Some(row.cksum.to_owned());
             }
         }
         None
