@@ -4,6 +4,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
+use rsp_common::time::Clock;
 use rsp_common::{AppError, ErrorCode};
 use rsp_config::{Config, DeploymentMode};
 use rsp_infra::entity::proxy_repository;
@@ -101,6 +102,7 @@ pub struct EnvironmentService {
     config: Config,
     database: Option<DatabaseConnection>,
     probe_cache: Arc<ProbeCache>,
+    clock: Clock,
 }
 
 impl EnvironmentService {
@@ -120,12 +122,19 @@ impl EnvironmentService {
             config,
             database,
             probe_cache: shared(),
+            clock: Clock::system(),
         }
     }
 
     /// 换用指定的探测缓存，供测试隔离进程级状态。
     pub fn with_probe_cache(mut self, probe_cache: Arc<ProbeCache>) -> Self {
         self.probe_cache = probe_cache;
+        self
+    }
+
+    /// 换用指定的时间源，供测试控制缓存 TTL 与探测时间。
+    pub fn with_clock(mut self, clock: Clock) -> Self {
+        self.clock = clock;
         self
     }
 
@@ -143,7 +152,7 @@ impl EnvironmentService {
             return self.detect().await;
         }
         let key = self.probe_cache_key();
-        let now = rsp_common::time::now();
+        let now = self.clock.now();
         if let Some(view) = self.probe_cache.get(&key, ttl_ms, now) {
             return view;
         }
@@ -178,20 +187,19 @@ impl EnvironmentService {
     async fn detect_and_store(&self, key: &str, ttl_ms: u64) -> NetworkEnvironmentView {
         let flight = self.probe_cache.flight(key);
         let guard = flight.lock().await;
-        let now = rsp_common::time::now();
+        let now = self.clock.now();
         if let Some(view) = self.probe_cache.get(key, ttl_ms, now) {
             return view;
         }
         let view = self.detect().await;
-        self.probe_cache
-            .store(key, &view, ttl_ms, rsp_common::time::now());
+        self.probe_cache.store(key, &view, ttl_ms, self.clock.now());
         drop(guard);
         view
     }
 
     /// 在后台刷新过期缓存；同一键已有刷新在途时直接跳过。
     fn spawn_revalidate(&self, key: String, ttl_ms: u64) {
-        let now = rsp_common::time::now();
+        let now = self.clock.now();
         if self.probe_cache.get(&key, ttl_ms, now).is_some() {
             return;
         }
@@ -206,9 +214,9 @@ impl EnvironmentService {
             let _refresh_guard = refresh_guard;
             let flight = cache.flight(&key);
             let guard = flight.lock().await;
-            if cache.get(&key, ttl_ms, rsp_common::time::now()).is_none() {
+            if cache.get(&key, ttl_ms, service.clock.now()).is_none() {
                 let view = service.detect().await;
-                cache.store(&key, &view, ttl_ms, rsp_common::time::now());
+                cache.store(&key, &view, ttl_ms, service.clock.now());
             }
             drop(guard);
         });
@@ -287,7 +295,7 @@ impl EnvironmentService {
             direct_upload_allowed,
             online_rustup_allowed,
             cargo_proxy_fetch_allowed,
-            detected_at: rsp_common::time::now(),
+            detected_at: self.clock.now(),
             reasons,
         }
     }
@@ -593,7 +601,7 @@ mod tests {
         let handle = tokio::spawn(async move {
             let _guard = guard;
             // 模拟长时间探测，让任务被取消而不是正常跑完。
-            tokio::time::sleep(std::time::Duration::from_secs(3600)).await;
+            std::future::pending::<()>().await;
         });
         tokio::task::yield_now().await;
         handle.abort();

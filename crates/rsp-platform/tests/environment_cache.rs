@@ -3,8 +3,10 @@
 //! 用例只使用无需联网的部署模式，避免测试依赖外网可达性。
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::sync::Mutex;
 
+use chrono::{DateTime, Utc};
+use rsp_common::time::Clock;
 use rsp_config::{Config, DeploymentMode};
 use rsp_platform::environment::{EnvironmentService, ProbeCache};
 
@@ -22,11 +24,27 @@ fn offline_probe_config(ttl_ms: u64) -> Config {
     config
 }
 
+/// 构造可手动推进的测试时钟，避免用例依赖真实等待。
+fn test_clock() -> (Clock, Arc<Mutex<DateTime<Utc>>>) {
+    let now = Arc::new(Mutex::new(Utc::now()));
+    let clock = Clock::new({
+        let now = Arc::clone(&now);
+        move || now.lock().expect("测试时钟锁不可用").to_owned()
+    });
+    (clock, now)
+}
+
+fn advance_clock(now: &Arc<Mutex<DateTime<Utc>>>, millis: i64) {
+    let mut guard = now.lock().expect("测试时钟锁不可用");
+    *guard += chrono::Duration::milliseconds(millis);
+}
+
 #[tokio::test]
 async fn probe_result_is_cached_within_ttl() {
-    let service = service(offline_probe_config(300_000));
+    let (clock, now) = test_clock();
+    let service = service(offline_probe_config(300_000)).with_clock(clock);
     let first = service.current_environment().await;
-    tokio::time::sleep(Duration::from_millis(5)).await;
+    advance_clock(&now, 1);
     let second = service.current_environment().await;
     assert_eq!(
         first.detected_at, second.detected_at,
@@ -38,9 +56,10 @@ async fn probe_result_is_cached_within_ttl() {
 
 #[tokio::test]
 async fn probe_cache_is_bypassed_when_ttl_is_zero() {
-    let service = service(offline_probe_config(0));
+    let (clock, now) = test_clock();
+    let service = service(offline_probe_config(0)).with_clock(clock);
     let first = service.current_environment().await;
-    tokio::time::sleep(Duration::from_millis(5)).await;
+    advance_clock(&now, 1);
     let second = service.current_environment().await;
     assert!(
         second.detected_at > first.detected_at,
@@ -60,9 +79,10 @@ async fn probe_cache_key_separates_deployment_modes() {
 
 #[tokio::test]
 async fn expired_cache_returns_stale_result_then_refreshes() {
-    let service = service(offline_probe_config(20));
+    let (clock, now) = test_clock();
+    let service = service(offline_probe_config(20)).with_clock(clock);
     let first = service.current_environment().await;
-    tokio::time::sleep(Duration::from_millis(40)).await;
+    advance_clock(&now, 40);
     let second = service.current_environment().await;
     assert_eq!(
         second.detected_at, first.detected_at,
@@ -70,7 +90,7 @@ async fn expired_cache_returns_stale_result_then_refreshes() {
     );
     let mut refreshed = false;
     for _ in 0..100 {
-        tokio::time::sleep(Duration::from_millis(10)).await;
+        tokio::task::yield_now().await;
         if service.current_environment().await.detected_at > first.detected_at {
             refreshed = true;
             break;
