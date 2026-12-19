@@ -458,7 +458,7 @@ impl RustupChannelService {
         &self,
         identity: &ManifestIdentity,
     ) -> Result<Option<rustup_snapshot::Model>, AppError> {
-        let key = identity.as_str();
+        let key = identity.to_string();
         let row = rustup_snapshot::Entity::find()
             .filter(rustup_snapshot::Column::VersionKey.eq(key.as_str()))
             .one(&self.db)

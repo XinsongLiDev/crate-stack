@@ -138,15 +138,6 @@ pub enum ManifestIdentity {
 }
 
 impl ManifestIdentity {
-    /// 身份文本。
-    pub fn as_str(&self) -> String {
-        match self {
-            Self::Channel(channel) => channel.clone(),
-            Self::Dated { channel, date } => format!("{channel}-{date}"),
-            Self::Version(version) => version.clone(),
-        }
-    }
-
     /// 是否日期化身份。
     pub fn is_dated(&self) -> bool {
         matches!(self, Self::Dated { .. })
@@ -157,6 +148,16 @@ impl ManifestIdentity {
         match self {
             Self::Channel(channel) => Some(channel.as_str()),
             _ => None,
+        }
+    }
+}
+
+impl std::fmt::Display for ManifestIdentity {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Channel(channel) => formatter.write_str(channel),
+            Self::Dated { channel, date } => write!(formatter, "{channel}-{date}"),
+            Self::Version(version) => formatter.write_str(version),
         }
     }
 }
@@ -221,7 +222,7 @@ pub fn manifest_path_for(identity: &ManifestIdentity) -> String {
         ManifestIdentity::Dated { channel, date } => {
             format!("{date}/channel-rust-{channel}.toml")
         }
-        other => format!("channel-rust-{}.toml", other.as_str()),
+        other => format!("channel-rust-{other}.toml"),
     }
 }
 
@@ -229,7 +230,7 @@ pub fn manifest_path_for(identity: &ManifestIdentity) -> String {
 pub fn manifest_file_name(identity: &ManifestIdentity) -> String {
     match identity {
         ManifestIdentity::Dated { channel, .. } => format!("channel-rust-{channel}.toml"),
-        other => format!("channel-rust-{}.toml", other.as_str()),
+        other => format!("channel-rust-{other}.toml"),
     }
 }
 

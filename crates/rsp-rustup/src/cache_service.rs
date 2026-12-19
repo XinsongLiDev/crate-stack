@@ -127,7 +127,7 @@ impl RustupCacheEntryView {
             .as_deref()
             .filter(|value| value.ends_with(".toml"))
             .and_then(identity_from_path)
-            .map(|identity| identity.as_str());
+            .map(|identity| identity.to_string());
         Self {
             id: model.id,
             source: CACHE_SOURCE_PROXY,

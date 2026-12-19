@@ -137,7 +137,7 @@ impl RustupMetadataCheckService {
         let identity = parse_identity(&requested_version)
             .unwrap_or_else(|| ManifestIdentity::Version(requested_version.clone()));
         let manifest_path = manifest_path_for(&identity);
-        let requested_label = identity.as_str();
+        let requested_label = identity.to_string();
         let requested_label_ref = requested_label.as_str();
         let proxies = self.proxies(mode, &request.proxy_repository_ids).await?;
         // 各代理之间没有依赖，并发探测，避免候选代理逐个超时把耗时累加超过请求预算。
