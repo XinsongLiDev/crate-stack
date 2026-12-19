@@ -529,7 +529,9 @@ pub fn compress_expired(
             continue;
         }
         if fs::metadata(&source)?.len() == 0 {
-            let _ = fs::remove_file(&source);
+            if let Err(error) = fs::remove_file(&source) {
+                tracing::warn!(path = %source.display(), error = %error, "清理空日志文件失败");
+            }
             continue;
         }
         let mut input = File::open(&source)?;
@@ -540,13 +542,15 @@ pub fn compress_expired(
         let modified = modified(&source)
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default();
-        let _ = File::open(&target).and_then(|file| {
+        if let Err(error) = File::open(&target).and_then(|file| {
             file.set_times(
                 FileTimes::new()
                     .set_accessed(UNIX_EPOCH + modified)
                     .set_modified(UNIX_EPOCH + modified),
             )
-        });
+        }) {
+            tracing::warn!(path = %target.display(), error = %error, "设置压缩日志文件时间失败");
+        }
         fs::remove_file(&source)?;
         count += 1;
     }
