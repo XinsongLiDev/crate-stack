@@ -3,24 +3,6 @@
 use super::*;
 use crate::{ByteSize, LogTimezone};
 
-/// 环境变量覆盖描述宏：按 (环境变量名, 目标字段路径, 解析函数, 赋值目标字段)
-/// 逐条登记，取值、空白判空、解析与赋值统一由 apply_env_value 完成。
-macro_rules! env_overrides {
-    ($config:ident : $( $key:literal => $path:literal, $parse:expr, $($field:ident).+ ; )* ) => {
-        $(
-            apply_env_value(
-                $config,
-                $key,
-                $path,
-                $parse,
-                |target, value| {
-                    target.$($field).+ = value;
-                },
-            )?;
-        )*
-    };
-}
-
 /// 统一处理单条环境变量覆盖：取环境变量 → 空白判空 → 解析 → 赋值。
 ///
 /// 未设置的变量与仅空白值的变量都按未设置处理；解析失败返回 ConfigError::Env，
@@ -107,145 +89,958 @@ fn parse_trimmed_optional(value: &str) -> Option<Option<String>> {
 
 /// 环境变量覆盖描述表：环境变量名 → 目标字段路径 → 解析函数 → 赋值目标字段。
 pub(super) fn apply_env(config: &mut Config) -> Result<(), ConfigError> {
-    env_overrides! {
-        config:
-        "RSP_SERVER__HOST" => "server.host", parse_raw, server.host;
-        "RSP_SERVER__PORT" => "server.port", parse_from_str::<u16>, server.port;
-        "RSP_SERVER__PUBLIC_BASE_URL" => "server.public_base_url", parse_some_raw, server.public_base_url;
-        "RSP_SERVER__REQUEST_BODY_LIMIT_BYTES" => "server.request_body_limit_bytes", parse_from_str::<u64>, server.request_body_limit_bytes;
-        "RSP_SERVER__REQUEST_TIMEOUT_MS" => "server.request_timeout_ms", parse_from_str::<u64>, server.request_timeout_ms;
-        "RSP_SERVER__EMBED_WEB" => "server.embed_web", parse_from_str::<bool>, server.embed_web;
-        "RSP_SERVER__CORS__ALLOWED_ORIGINS" => "server.cors.allowed_origins", parse_csv_list, server.cors.allowed_origins;
-        "RSP_SEARCH__CACHE_MAX_ENTRIES" => "search.cache_max_entries", parse_from_str::<usize>, search.cache_max_entries;
-        "RSP_METRICS__SAMPLE_INTERVAL_MS" => "metrics.sample_interval_ms", parse_from_str::<u64>, metrics.sample_interval_ms;
-        "RSP_LOGGING__FILE_ENABLED" => "logging.file_enabled", parse_from_str::<bool>, logging.file_enabled;
-        "RSP_LOGGING__CONSOLE_ENABLED" => "logging.console_enabled", parse_from_str::<bool>, logging.console_enabled;
-        "RSP_LOGGING__FORMAT" => "logging.format", parse_log_format, logging.format;
-        "RSP_LOGGING__TIMEZONE" => "logging.timezone", parse_from_str::<LogTimezone>, logging.timezone;
-        "RSP_LOGGING__DIRECTORY" => "logging.directory", parse_path, logging.directory;
-        "RSP_LOGGING__MAX_FILE_SIZE" => "logging.max_file_size", parse_from_str::<ByteSize>, logging.max_file_size;
-        "RSP_LOGGING__ARCHIVE_AFTER_DAYS" => "logging.archive_after_days", parse_from_str::<u64>, logging.archive_after_days;
-        "RSP_LOGGING__MAX_TOTAL_SIZE" => "logging.max_total_size", parse_from_str::<ByteSize>, logging.max_total_size;
-        "RSP_LOGGING__CLEANUP_INTERVAL_MS" => "logging.cleanup_interval_ms", parse_from_str::<u64>, logging.cleanup_interval_ms;
-        "RSP_DATABASE__URL" => "database.url", parse_raw, database.url;
-        "RSP_DATABASE__USERNAME" => "database.username", parse_some_raw, database.username;
-        "RSP_DATABASE__PASSWORD" => "database.password", parse_some_raw, database.password;
-        "RSP_DATABASE__MAX_CONNECTIONS" => "database.max_connections", parse_from_str::<u32>, database.max_connections;
-        "RSP_DATABASE__MIN_CONNECTIONS" => "database.min_connections", parse_from_str::<u32>, database.min_connections;
-        "RSP_DATABASE__ACQUIRE_TIMEOUT_MS" => "database.acquire_timeout_ms", parse_from_str::<u64>, database.acquire_timeout_ms;
-        "RSP_STORAGE__ROOT" => "storage.root", parse_path, storage.root;
-        "RSP_STORAGE__USAGE_CACHE_TTL_MS" => "storage.usage_cache_ttl_ms", parse_from_str::<u64>, storage.usage_cache_ttl_ms;
-        "RSP_DEPLOYMENT__MODE" => "deployment.mode", parse_deployment_mode, deployment.mode;
-        "RSP_DEPLOYMENT__OFFLINE_LOCK" => "deployment.offline_lock", parse_from_str::<bool>, deployment.offline_lock;
-        "RSP_ADMIN__AUTH__USERNAME" => "admin.auth.username", parse_raw, admin.auth.username;
-        "RSP_ADMIN__AUTH__PASSWORD" => "admin.auth.password", parse_raw, admin.auth.password;
-        "RSP_ADMIN__AUTH__USERS" => "admin.auth.users", parse_admin_users, admin.auth.users;
-        "RSP_CARGO__AUTH__ENABLED" => "cargo.auth.enabled", parse_from_str::<bool>, cargo.auth.enabled;
-        "RSP_CARGO__AUTH__LOGIN_URL" => "cargo.auth.login_url", parse_raw, cargo.auth.login_url;
-        "RSP_CARGO__MERGE__PROXY_INDEX_ENABLED" => "cargo.merge.proxy_index_enabled", parse_from_str::<bool>, cargo.merge.proxy_index_enabled;
-        "RSP_CARGO__GOVERNANCE__RELEASE_AGE_ENABLED" => "cargo.governance.release_age_enabled", parse_from_str::<bool>, cargo.governance.release_age_enabled;
-        "RSP_CARGO__GOVERNANCE__RELEASE_AGE_MIN_MINUTES" => "cargo.governance.release_age_min_minutes", parse_from_str::<u64>, cargo.governance.release_age_min_minutes;
-        "RSP_CARGO__GOVERNANCE__RELEASE_AGE_EXEMPT_CRATES" => "cargo.governance.release_age_exempt_crates", parse_csv_list, cargo.governance.release_age_exempt_crates;
-        "RSP_CARGO__GOVERNANCE__LICENSE_FILTER_ENABLED" => "cargo.governance.license_filter_enabled", parse_from_str::<bool>, cargo.governance.license_filter_enabled;
-        "RSP_CARGO__GOVERNANCE__LICENSE_ALLOWED" => "cargo.governance.license_allowed", parse_csv_list, cargo.governance.license_allowed;
-        "RSP_CARGO__GOVERNANCE__LICENSE_UNKNOWN_POLICY" => "cargo.governance.license_unknown_policy", parse_license_unknown_policy, cargo.governance.license_unknown_policy;
-        "RSP_CARGO__GOVERNANCE__LICENSE_EXEMPT_CRATES" => "cargo.governance.license_exempt_crates", parse_csv_list, cargo.governance.license_exempt_crates;
-        "RSP_WEBHOOK__ENABLED" => "webhook.enabled", parse_from_str::<bool>, webhook.enabled;
-        "RSP_WEBHOOK__DISPATCH_DELAY_MS" => "webhook.dispatch_delay_ms", parse_from_str::<u64>, webhook.dispatch_delay_ms;
-        "RSP_WEBHOOK__TIMEOUT_MS" => "webhook.timeout_ms", parse_from_str::<u64>, webhook.timeout_ms;
-        "RSP_WEBHOOK__MAX_ATTEMPTS" => "webhook.max_attempts", parse_from_str::<u32>, webhook.max_attempts;
-        "RSP_WEBHOOK__RETRY_BACKOFF_MS" => "webhook.retry_backoff_ms", parse_from_str::<u64>, webhook.retry_backoff_ms;
-        "RSP_SERVER__FORWARD_HEADERS" => "server.forward_headers", parse_from_str::<bool>, server.forward_headers;
-        "RSP_SERVER__SHUTDOWN_TIMEOUT_MS" => "server.shutdown_timeout_ms", parse_from_str::<u64>, server.shutdown_timeout_ms;
-        "RSP_DEPLOYMENT__DIRECT_UPLOAD_ENABLED" => "deployment.direct_upload_enabled", parse_from_str::<bool>, deployment.direct_upload_enabled;
-        "RSP_DEPLOYMENT__ONLINE_RUSTUP_ENABLED" => "deployment.online_rustup_enabled", parse_from_str::<bool>, deployment.online_rustup_enabled;
-        "RSP_DEPLOYMENT__CARGO_PROXY_FETCH_ENABLED" => "deployment.cargo_proxy_fetch_enabled", parse_from_str::<bool>, deployment.cargo_proxy_fetch_enabled;
-        "RSP_DEPLOYMENT__NETWORK_PROBE_ENABLED" => "deployment.network_probe_enabled", parse_from_str::<bool>, deployment.network_probe_enabled;
-        "RSP_DEPLOYMENT__PROBE_TIMEOUT_MS" => "deployment.probe_timeout_ms", parse_from_str::<u64>, deployment.probe_timeout_ms;
-        "RSP_DEPLOYMENT__PROBE_CACHE_TTL_MS" => "deployment.probe_cache_ttl_ms", parse_from_str::<u64>, deployment.probe_cache_ttl_ms;
-        "RSP_ADMIN__AUTH__ENABLED" => "admin.auth.enabled", parse_from_str::<bool>, admin.auth.enabled;
-        "RSP_ADMIN__AUTH__COOKIE_NAME" => "admin.auth.cookie_name", parse_raw, admin.auth.cookie_name;
-        "RSP_ADMIN__AUTH__SESSION_SECRET" => "admin.auth.session_secret", parse_raw, admin.auth.session_secret;
-        "RSP_ADMIN__AUTH__SESSION_TTL_MS" => "admin.auth.session_ttl_ms", parse_from_str::<u64>, admin.auth.session_ttl_ms;
-        "RSP_ADMIN__AUTH__COOKIE_SECURE" => "admin.auth.cookie_secure", parse_from_str::<bool>, admin.auth.cookie_secure;
-        "RSP_ADMIN__AUTH__VERBOSE_ERROR" => "admin.auth.verbose_error", parse_from_str::<bool>, admin.auth.verbose_error;
-        "RSP_CARGO__IMPORT__ALLOW_PARTIAL" => "cargo.import.allow_partial", parse_from_str::<bool>, cargo.import.allow_partial;
-        "RSP_CARGO__IMPORT__BATCH_SIZE" => "cargo.import.batch_size", parse_from_str::<u32>, cargo.import.batch_size;
-        "RSP_CARGO__MERGE__PROXY_INDEX_MAX_BYTES" => "cargo.merge.proxy_index_max_bytes", parse_from_str::<u64>, cargo.merge.proxy_index_max_bytes;
-        "RSP_PROXY__CONCURRENCY__MAX" => "proxy.concurrency.max", parse_from_str::<u32>, proxy.concurrency.max;
-        "RSP_PROXY__CONCURRENCY__CARGO" => "proxy.concurrency.cargo", parse_some_from_str::<u32>, proxy.concurrency.cargo;
-        "RSP_PROXY__CONCURRENCY__RUSTUP" => "proxy.concurrency.rustup", parse_some_from_str::<u32>, proxy.concurrency.rustup;
-        "RSP_PROXY__CARGO__UPSTREAM_INDEX" => "proxy.cargo.upstream_index", parse_some_raw, proxy.cargo.upstream_index;
-        "RSP_PROXY__CARGO__UPSTREAM_CRATES" => "proxy.cargo.upstream_crates", parse_some_raw, proxy.cargo.upstream_crates;
-        "RSP_PROXY__RUSTUP__DIST_SERVER" => "proxy.rustup.dist_server", parse_some_raw, proxy.rustup.dist_server;
-        "RSP_PROXY__RUSTUP__UPDATE_ROOT" => "proxy.rustup.update_root", parse_some_raw, proxy.rustup.update_root;
-        "RSP_PROXY__CACHE__CARGO_INDEX_TTL_MS" => "proxy.cache.cargo_index_ttl_ms", parse_from_str::<u64>, proxy.cache.cargo_index_ttl_ms;
-        "RSP_PROXY__CACHE__CARGO_INDEX_STALE_TTL_MS" => "proxy.cache.cargo_index_stale_ttl_ms", parse_from_str::<u64>, proxy.cache.cargo_index_stale_ttl_ms;
-        "RSP_PROXY__CACHE__RUSTUP_MANIFEST_TTL_MS" => "proxy.cache.rustup_manifest_ttl_ms", parse_from_str::<u64>, proxy.cache.rustup_manifest_ttl_ms;
-        "RSP_PROXY__CACHE__RUSTUP_MANIFEST_STALE_TTL_MS" => "proxy.cache.rustup_manifest_stale_ttl_ms", parse_from_str::<u64>, proxy.cache.rustup_manifest_stale_ttl_ms;
-        "RSP_PROXY__CACHE__RUSTUP_UPDATE_TTL_MS" => "proxy.cache.rustup_update_ttl_ms", parse_from_str::<u64>, proxy.cache.rustup_update_ttl_ms;
-        "RSP_PROXY__CACHE__RUSTUP_UPDATE_STALE_TTL_MS" => "proxy.cache.rustup_update_stale_ttl_ms", parse_from_str::<u64>, proxy.cache.rustup_update_stale_ttl_ms;
-        "RSP_PROXY__CACHE__GENERIC_TTL_MS" => "proxy.cache.generic_ttl_ms", parse_from_str::<u64>, proxy.cache.generic_ttl_ms;
-        "RSP_PROXY__CACHE__GENERIC_STALE_TTL_MS" => "proxy.cache.generic_stale_ttl_ms", parse_from_str::<u64>, proxy.cache.generic_stale_ttl_ms;
-        "RSP_PROXY__CACHE__CLEANUP_DELAY_MS" => "proxy.cache.cleanup_delay_ms", parse_from_str::<u64>, proxy.cache.cleanup_delay_ms;
-        "RSP_PROXY__CACHE__ORPHAN_RETENTION_MS" => "proxy.cache.orphan_retention_ms", parse_from_str::<u64>, proxy.cache.orphan_retention_ms;
-        "RSP_PROXY__CACHE__TMP_RETENTION_MS" => "proxy.cache.tmp_retention_ms", parse_from_str::<u64>, proxy.cache.tmp_retention_ms;
-        "RSP_PROXY__CACHE__MAX_TOTAL_BYTES" => "proxy.cache.max_total_bytes", parse_from_str::<u64>, proxy.cache.max_total_bytes;
-        "RSP_PROXY__CACHE__EVICTION_TARGET_PERCENT" => "proxy.cache.eviction_target_percent", parse_from_str::<u8>, proxy.cache.eviction_target_percent;
-        "RSP_PROXY__CACHE__MAX_TEXT_BYTES" => "proxy.cache.max_text_bytes", parse_from_str::<u64>, proxy.cache.max_text_bytes;
-        "RSP_PROXY__CACHE__LAST_ACCESS_UPDATE_INTERVAL_MS" => "proxy.cache.last_access_update_interval_ms", parse_from_str::<u64>, proxy.cache.last_access_update_interval_ms;
-        "RSP_PROXY__CACHE__STALE_WHILE_REVALIDATE" => "proxy.cache.stale_while_revalidate", parse_from_str::<bool>, proxy.cache.stale_while_revalidate;
-        "RSP_PROXY__CACHE__SWR_MAX_CONCURRENCY" => "proxy.cache.swr_max_concurrency", parse_from_str::<u32>, proxy.cache.swr_max_concurrency;
-        "RSP_PROXY__CACHE__SWR_QUEUE_CAPACITY" => "proxy.cache.swr_queue_capacity", parse_from_str::<u32>, proxy.cache.swr_queue_capacity;
-        "RSP_PROXY__HEALTH__ENABLED" => "proxy.health.enabled", parse_from_str::<bool>, proxy.health.enabled;
-        "RSP_PROXY__HEALTH__FAILURE_THRESHOLD" => "proxy.health.failure_threshold", parse_from_str::<u32>, proxy.health.failure_threshold;
-        "RSP_PROXY__HEALTH__COOLDOWN_MS" => "proxy.health.cooldown_ms", parse_from_str::<u64>, proxy.health.cooldown_ms;
-        "RSP_PROXY__HEALTH__PROBE_INTERVAL_MS" => "proxy.health.probe_interval_ms", parse_from_str::<u64>, proxy.health.probe_interval_ms;
-        "RSP_PROXY__HEALTH__EWMA_ALPHA" => "proxy.health.ewma_alpha", parse_from_str::<f64>, proxy.health.ewma_alpha;
-        "RSP_PROXY__HEALTH__NOT_FOUND_TTL_MS" => "proxy.health.not_found_ttl_ms", parse_from_str::<u64>, proxy.health.not_found_ttl_ms;
-        "RSP_PROXY__HEALTH__SLOW_SOURCE_MIN_BYTES_PER_SECOND" => "proxy.health.slow_source_min_bytes_per_second", parse_from_str::<u64>, proxy.health.slow_source_min_bytes_per_second;
-        "RSP_PROXY__HEALTH__SLOW_SOURCE_WINDOW_MS" => "proxy.health.slow_source_window_ms", parse_from_str::<u64>, proxy.health.slow_source_window_ms;
-        "RSP_PROXY__HEALTH__SLOW_SOURCE_INITIAL_WINDOW_MS" => "proxy.health.slow_source_initial_window_ms", parse_from_str::<u64>, proxy.health.slow_source_initial_window_ms;
-        "RSP_CHUNK_UPLOAD__SESSION_TTL_MS" => "chunk_upload.session_ttl_ms", parse_from_str::<u64>, chunk_upload.session_ttl_ms;
-        "RSP_CHUNK_UPLOAD__CLEANUP_DELAY_MS" => "chunk_upload.cleanup_delay_ms", parse_from_str::<u64>, chunk_upload.cleanup_delay_ms;
-        "RSP_CHUNK_UPLOAD__DEFAULT_CHUNK_SIZE" => "chunk_upload.default_chunk_size", parse_from_str::<u64>, chunk_upload.default_chunk_size;
-        "RSP_CHUNK_UPLOAD__REQUEST_TIMEOUT_MS" => "chunk_upload.request_timeout_ms", parse_from_str::<u64>, chunk_upload.request_timeout_ms;
-        "RSP_EXPORT_RETENTION__TTL_MS" => "export_retention.ttl_ms", parse_from_str::<u64>, export_retention.ttl_ms;
-        "RSP_EXPORT_RETENTION__CLEANUP_DELAY_MS" => "export_retention.cleanup_delay_ms", parse_from_str::<u64>, export_retention.cleanup_delay_ms;
-        "RSP_EXPORT_RETENTION__MAX_TOTAL_BYTES" => "export_retention.max_total_bytes", parse_from_str::<i64>, export_retention.max_total_bytes;
-        "RSP_EXPORT_CAPACITY__MIN_FREE_BYTES" => "export_capacity.min_free_bytes", parse_from_str::<i64>, export_capacity.min_free_bytes;
-        "RSP_EXPORT_CAPACITY__SAFETY_FACTOR" => "export_capacity.safety_factor", parse_from_str::<f64>, export_capacity.safety_factor;
-        "RSP_EXPORT_CAPACITY__MAX_CONCURRENT_JOBS" => "export_capacity.max_concurrent_jobs", parse_from_str::<u32>, export_capacity.max_concurrent_jobs;
-        "RSP_IMPORT_STAGING__TTL_MS" => "import_staging.ttl_ms", parse_from_str::<u64>, import_staging.ttl_ms;
-        "RSP_IMPORT_STAGING__CLEANUP_DELAY_MS" => "import_staging.cleanup_delay_ms", parse_from_str::<u64>, import_staging.cleanup_delay_ms;
-        "RSP_IMPORT_CAPACITY__ENABLED" => "import_capacity.enabled", parse_from_str::<bool>, import_capacity.enabled;
-        "RSP_IMPORT_CAPACITY__MIN_FREE_BYTES" => "import_capacity.min_free_bytes", parse_from_str::<i64>, import_capacity.min_free_bytes;
-        "RSP_IMPORT_CAPACITY__SAFETY_FACTOR" => "import_capacity.safety_factor", parse_from_str::<f64>, import_capacity.safety_factor;
-        "RSP_JOB_QUEUE__ENABLED" => "job_queue.enabled", parse_from_str::<bool>, job_queue.enabled;
-        "RSP_JOB_QUEUE__WORKER_COUNT" => "job_queue.worker_count", parse_from_str::<usize>, job_queue.worker_count;
-        "RSP_JOB_QUEUE__QUEUE_CAPACITY" => "job_queue.queue_capacity", parse_from_str::<usize>, job_queue.queue_capacity;
-        "RSP_JOB_QUEUE__RETRY_COUNT" => "job_queue.retry_count", parse_from_str::<u32>, job_queue.retry_count;
-        "RSP_JOB_QUEUE__RETRY_BACKOFF_MS" => "job_queue.retry_backoff_ms", parse_from_str::<u64>, job_queue.retry_backoff_ms;
-        "RSP_JOB_QUEUE__LEASE_TTL_MS" => "job_queue.lease_ttl_ms", parse_from_str::<u64>, job_queue.lease_ttl_ms;
-        "RSP_JOB_QUEUE__RECOVER_PENDING_ON_STARTUP" => "job_queue.recover_pending_on_startup", parse_from_str::<bool>, job_queue.recover_pending_on_startup;
-        "RSP_JOB_QUEUE__RECOVER_LOOKBACK_MS" => "job_queue.recover_lookback_ms", parse_from_str::<u64>, job_queue.recover_lookback_ms;
-        "RSP_LOCAL_SCAN__ENABLED" => "local_scan.enabled", parse_from_str::<bool>, local_scan.enabled;
-    "RSP_LOCAL_SCAN__SYNC_REQUEST_TIMEOUT_MS" => "local_scan.sync_request_timeout_ms", parse_from_str::<u64>, local_scan.sync_request_timeout_ms;
-        "RSP_LOCAL_SCAN__IMPORT_INBOX_ROOT" => "local_scan.import_inbox_root", parse_raw, local_scan.import_inbox_root;
-        "RSP_LOCAL_SCAN__FIXED_DELAY_MS" => "local_scan.fixed_delay_ms", parse_from_str::<u64>, local_scan.fixed_delay_ms;
-        "RSP_LOCAL_SCAN__STABLE_QUIET_PERIOD_MS" => "local_scan.stable_quiet_period_ms", parse_from_str::<u64>, local_scan.stable_quiet_period_ms;
-        "RSP_LOCAL_SCAN__MAX_FILES_PER_RUN" => "local_scan.max_files_per_run", parse_from_str::<i64>, local_scan.max_files_per_run;
-        "RSP_LOCAL_SCAN__LEASE_TTL_MS" => "local_scan.lease_ttl_ms", parse_from_str::<u64>, local_scan.lease_ttl_ms;
-        "RSP_LOCAL_SCAN__BATCH_UPDATE_SIZE" => "local_scan.batch_update_size", parse_from_str::<u32>, local_scan.batch_update_size;
-        "RSP_RUSTUP_DOWNLOAD__MAX_CONCURRENT_DOWNLOADS" => "rustup_download.max_concurrent_downloads", parse_from_str::<i32>, rustup_download.max_concurrent_downloads;
-        "RSP_RUSTUP_SYNC__COUNTER_REFRESH_DELAY_MS" => "rustup_sync.counter_refresh_delay_ms", parse_from_str::<u64>, rustup_sync.counter_refresh_delay_ms;
-        "RSP_RUSTUP_RELEASE_SYNC__ENABLED" => "rustup_release_sync.enabled", parse_from_str::<bool>, rustup_release_sync.enabled;
-        "RSP_RUSTUP_RELEASE_SYNC__OFFICIAL_RELEASES_URL" => "rustup_release_sync.official_releases_url", parse_raw, rustup_release_sync.official_releases_url;
-        "RSP_RUSTUP_RELEASE_SYNC__FIXED_DELAY_MS" => "rustup_release_sync.fixed_delay_ms", parse_from_str::<u64>, rustup_release_sync.fixed_delay_ms;
-        "RSP_RUSTUP_RELEASE_SYNC__INITIAL_DELAY_MS" => "rustup_release_sync.initial_delay_ms", parse_from_str::<u64>, rustup_release_sync.initial_delay_ms;
-        "RSP_RUSTUP_RELEASE_SYNC__BUNDLED_FALLBACK_ENABLED" => "rustup_release_sync.bundled_fallback_enabled", parse_from_str::<bool>, rustup_release_sync.bundled_fallback_enabled;
-        "RSP_PROXY__RUSTUP__CLIENT_DIST_SERVER" => "proxy.rustup.client_dist_server", parse_trimmed_optional, proxy.rustup.client_dist_server;
-    }
+    apply_env_value(
+        config,
+        "RSP_SERVER__HOST",
+        "server.host",
+        parse_raw,
+        |target, value| target.server.host = value,
+    )?;
+    apply_env_value(
+        config,
+        "RSP_SERVER__PORT",
+        "server.port",
+        parse_from_str::<u16>,
+        |target, value| target.server.port = value,
+    )?;
+    apply_env_value(
+        config,
+        "RSP_SERVER__PUBLIC_BASE_URL",
+        "server.public_base_url",
+        parse_some_raw,
+        |target, value| target.server.public_base_url = value,
+    )?;
+    apply_env_value(
+        config,
+        "RSP_SERVER__REQUEST_BODY_LIMIT_BYTES",
+        "server.request_body_limit_bytes",
+        parse_from_str::<u64>,
+        |target, value| target.server.request_body_limit_bytes = value,
+    )?;
+    apply_env_value(
+        config,
+        "RSP_SERVER__REQUEST_TIMEOUT_MS",
+        "server.request_timeout_ms",
+        parse_from_str::<u64>,
+        |target, value| target.server.request_timeout_ms = value,
+    )?;
+    apply_env_value(
+        config,
+        "RSP_SERVER__EMBED_WEB",
+        "server.embed_web",
+        parse_from_str::<bool>,
+        |target, value| target.server.embed_web = value,
+    )?;
+    apply_env_value(
+        config,
+        "RSP_SERVER__CORS__ALLOWED_ORIGINS",
+        "server.cors.allowed_origins",
+        parse_csv_list,
+        |target, value| target.server.cors.allowed_origins = value,
+    )?;
+    apply_env_value(
+        config,
+        "RSP_SEARCH__CACHE_MAX_ENTRIES",
+        "search.cache_max_entries",
+        parse_from_str::<usize>,
+        |target, value| target.search.cache_max_entries = value,
+    )?;
+    apply_env_value(
+        config,
+        "RSP_METRICS__SAMPLE_INTERVAL_MS",
+        "metrics.sample_interval_ms",
+        parse_from_str::<u64>,
+        |target, value| target.metrics.sample_interval_ms = value,
+    )?;
+    apply_env_value(
+        config,
+        "RSP_LOGGING__FILE_ENABLED",
+        "logging.file_enabled",
+        parse_from_str::<bool>,
+        |target, value| target.logging.file_enabled = value,
+    )?;
+    apply_env_value(
+        config,
+        "RSP_LOGGING__CONSOLE_ENABLED",
+        "logging.console_enabled",
+        parse_from_str::<bool>,
+        |target, value| target.logging.console_enabled = value,
+    )?;
+    apply_env_value(
+        config,
+        "RSP_LOGGING__FORMAT",
+        "logging.format",
+        parse_log_format,
+        |target, value| target.logging.format = value,
+    )?;
+    apply_env_value(
+        config,
+        "RSP_LOGGING__TIMEZONE",
+        "logging.timezone",
+        parse_from_str::<LogTimezone>,
+        |target, value| target.logging.timezone = value,
+    )?;
+    apply_env_value(
+        config,
+        "RSP_LOGGING__DIRECTORY",
+        "logging.directory",
+        parse_path,
+        |target, value| target.logging.directory = value,
+    )?;
+    apply_env_value(
+        config,
+        "RSP_LOGGING__MAX_FILE_SIZE",
+        "logging.max_file_size",
+        parse_from_str::<ByteSize>,
+        |target, value| target.logging.max_file_size = value,
+    )?;
+    apply_env_value(
+        config,
+        "RSP_LOGGING__ARCHIVE_AFTER_DAYS",
+        "logging.archive_after_days",
+        parse_from_str::<u64>,
+        |target, value| target.logging.archive_after_days = value,
+    )?;
+    apply_env_value(
+        config,
+        "RSP_LOGGING__MAX_TOTAL_SIZE",
+        "logging.max_total_size",
+        parse_from_str::<ByteSize>,
+        |target, value| target.logging.max_total_size = value,
+    )?;
+    apply_env_value(
+        config,
+        "RSP_LOGGING__CLEANUP_INTERVAL_MS",
+        "logging.cleanup_interval_ms",
+        parse_from_str::<u64>,
+        |target, value| target.logging.cleanup_interval_ms = value,
+    )?;
+    apply_env_value(
+        config,
+        "RSP_DATABASE__URL",
+        "database.url",
+        parse_raw,
+        |target, value| target.database.url = value,
+    )?;
+    apply_env_value(
+        config,
+        "RSP_DATABASE__USERNAME",
+        "database.username",
+        parse_some_raw,
+        |target, value| target.database.username = value,
+    )?;
+    apply_env_value(
+        config,
+        "RSP_DATABASE__PASSWORD",
+        "database.password",
+        parse_some_raw,
+        |target, value| target.database.password = value,
+    )?;
+    apply_env_value(
+        config,
+        "RSP_DATABASE__MAX_CONNECTIONS",
+        "database.max_connections",
+        parse_from_str::<u32>,
+        |target, value| target.database.max_connections = value,
+    )?;
+    apply_env_value(
+        config,
+        "RSP_DATABASE__MIN_CONNECTIONS",
+        "database.min_connections",
+        parse_from_str::<u32>,
+        |target, value| target.database.min_connections = value,
+    )?;
+    apply_env_value(
+        config,
+        "RSP_DATABASE__ACQUIRE_TIMEOUT_MS",
+        "database.acquire_timeout_ms",
+        parse_from_str::<u64>,
+        |target, value| target.database.acquire_timeout_ms = value,
+    )?;
+    apply_env_value(
+        config,
+        "RSP_STORAGE__ROOT",
+        "storage.root",
+        parse_path,
+        |target, value| target.storage.root = value,
+    )?;
+    apply_env_value(
+        config,
+        "RSP_STORAGE__USAGE_CACHE_TTL_MS",
+        "storage.usage_cache_ttl_ms",
+        parse_from_str::<u64>,
+        |target, value| target.storage.usage_cache_ttl_ms = value,
+    )?;
+    apply_env_value(
+        config,
+        "RSP_DEPLOYMENT__MODE",
+        "deployment.mode",
+        parse_deployment_mode,
+        |target, value| target.deployment.mode = value,
+    )?;
+    apply_env_value(
+        config,
+        "RSP_DEPLOYMENT__OFFLINE_LOCK",
+        "deployment.offline_lock",
+        parse_from_str::<bool>,
+        |target, value| target.deployment.offline_lock = value,
+    )?;
+    apply_env_value(
+        config,
+        "RSP_ADMIN__AUTH__USERNAME",
+        "admin.auth.username",
+        parse_raw,
+        |target, value| target.admin.auth.username = value,
+    )?;
+    apply_env_value(
+        config,
+        "RSP_ADMIN__AUTH__PASSWORD",
+        "admin.auth.password",
+        parse_raw,
+        |target, value| target.admin.auth.password = value,
+    )?;
+    apply_env_value(
+        config,
+        "RSP_ADMIN__AUTH__USERS",
+        "admin.auth.users",
+        parse_admin_users,
+        |target, value| target.admin.auth.users = value,
+    )?;
+    apply_env_value(
+        config,
+        "RSP_CARGO__AUTH__ENABLED",
+        "cargo.auth.enabled",
+        parse_from_str::<bool>,
+        |target, value| target.cargo.auth.enabled = value,
+    )?;
+    apply_env_value(
+        config,
+        "RSP_CARGO__AUTH__LOGIN_URL",
+        "cargo.auth.login_url",
+        parse_raw,
+        |target, value| target.cargo.auth.login_url = value,
+    )?;
+    apply_env_value(
+        config,
+        "RSP_CARGO__MERGE__PROXY_INDEX_ENABLED",
+        "cargo.merge.proxy_index_enabled",
+        parse_from_str::<bool>,
+        |target, value| target.cargo.merge.proxy_index_enabled = value,
+    )?;
+    apply_env_value(
+        config,
+        "RSP_CARGO__GOVERNANCE__RELEASE_AGE_ENABLED",
+        "cargo.governance.release_age_enabled",
+        parse_from_str::<bool>,
+        |target, value| target.cargo.governance.release_age_enabled = value,
+    )?;
+    apply_env_value(
+        config,
+        "RSP_CARGO__GOVERNANCE__RELEASE_AGE_MIN_MINUTES",
+        "cargo.governance.release_age_min_minutes",
+        parse_from_str::<u64>,
+        |target, value| target.cargo.governance.release_age_min_minutes = value,
+    )?;
+    apply_env_value(
+        config,
+        "RSP_CARGO__GOVERNANCE__RELEASE_AGE_EXEMPT_CRATES",
+        "cargo.governance.release_age_exempt_crates",
+        parse_csv_list,
+        |target, value| target.cargo.governance.release_age_exempt_crates = value,
+    )?;
+    apply_env_value(
+        config,
+        "RSP_CARGO__GOVERNANCE__LICENSE_FILTER_ENABLED",
+        "cargo.governance.license_filter_enabled",
+        parse_from_str::<bool>,
+        |target, value| target.cargo.governance.license_filter_enabled = value,
+    )?;
+    apply_env_value(
+        config,
+        "RSP_CARGO__GOVERNANCE__LICENSE_ALLOWED",
+        "cargo.governance.license_allowed",
+        parse_csv_list,
+        |target, value| target.cargo.governance.license_allowed = value,
+    )?;
+    apply_env_value(
+        config,
+        "RSP_CARGO__GOVERNANCE__LICENSE_UNKNOWN_POLICY",
+        "cargo.governance.license_unknown_policy",
+        parse_license_unknown_policy,
+        |target, value| target.cargo.governance.license_unknown_policy = value,
+    )?;
+    apply_env_value(
+        config,
+        "RSP_CARGO__GOVERNANCE__LICENSE_EXEMPT_CRATES",
+        "cargo.governance.license_exempt_crates",
+        parse_csv_list,
+        |target, value| target.cargo.governance.license_exempt_crates = value,
+    )?;
+    apply_env_value(
+        config,
+        "RSP_WEBHOOK__ENABLED",
+        "webhook.enabled",
+        parse_from_str::<bool>,
+        |target, value| target.webhook.enabled = value,
+    )?;
+    apply_env_value(
+        config,
+        "RSP_WEBHOOK__DISPATCH_DELAY_MS",
+        "webhook.dispatch_delay_ms",
+        parse_from_str::<u64>,
+        |target, value| target.webhook.dispatch_delay_ms = value,
+    )?;
+    apply_env_value(
+        config,
+        "RSP_WEBHOOK__TIMEOUT_MS",
+        "webhook.timeout_ms",
+        parse_from_str::<u64>,
+        |target, value| target.webhook.timeout_ms = value,
+    )?;
+    apply_env_value(
+        config,
+        "RSP_WEBHOOK__MAX_ATTEMPTS",
+        "webhook.max_attempts",
+        parse_from_str::<u32>,
+        |target, value| target.webhook.max_attempts = value,
+    )?;
+    apply_env_value(
+        config,
+        "RSP_WEBHOOK__RETRY_BACKOFF_MS",
+        "webhook.retry_backoff_ms",
+        parse_from_str::<u64>,
+        |target, value| target.webhook.retry_backoff_ms = value,
+    )?;
+    apply_env_value(
+        config,
+        "RSP_SERVER__FORWARD_HEADERS",
+        "server.forward_headers",
+        parse_from_str::<bool>,
+        |target, value| target.server.forward_headers = value,
+    )?;
+    apply_env_value(
+        config,
+        "RSP_SERVER__SHUTDOWN_TIMEOUT_MS",
+        "server.shutdown_timeout_ms",
+        parse_from_str::<u64>,
+        |target, value| target.server.shutdown_timeout_ms = value,
+    )?;
+    apply_env_value(
+        config,
+        "RSP_DEPLOYMENT__DIRECT_UPLOAD_ENABLED",
+        "deployment.direct_upload_enabled",
+        parse_from_str::<bool>,
+        |target, value| target.deployment.direct_upload_enabled = value,
+    )?;
+    apply_env_value(
+        config,
+        "RSP_DEPLOYMENT__ONLINE_RUSTUP_ENABLED",
+        "deployment.online_rustup_enabled",
+        parse_from_str::<bool>,
+        |target, value| target.deployment.online_rustup_enabled = value,
+    )?;
+    apply_env_value(
+        config,
+        "RSP_DEPLOYMENT__CARGO_PROXY_FETCH_ENABLED",
+        "deployment.cargo_proxy_fetch_enabled",
+        parse_from_str::<bool>,
+        |target, value| target.deployment.cargo_proxy_fetch_enabled = value,
+    )?;
+    apply_env_value(
+        config,
+        "RSP_DEPLOYMENT__NETWORK_PROBE_ENABLED",
+        "deployment.network_probe_enabled",
+        parse_from_str::<bool>,
+        |target, value| target.deployment.network_probe_enabled = value,
+    )?;
+    apply_env_value(
+        config,
+        "RSP_DEPLOYMENT__PROBE_TIMEOUT_MS",
+        "deployment.probe_timeout_ms",
+        parse_from_str::<u64>,
+        |target, value| target.deployment.probe_timeout_ms = value,
+    )?;
+    apply_env_value(
+        config,
+        "RSP_DEPLOYMENT__PROBE_CACHE_TTL_MS",
+        "deployment.probe_cache_ttl_ms",
+        parse_from_str::<u64>,
+        |target, value| target.deployment.probe_cache_ttl_ms = value,
+    )?;
+    apply_env_value(
+        config,
+        "RSP_ADMIN__AUTH__ENABLED",
+        "admin.auth.enabled",
+        parse_from_str::<bool>,
+        |target, value| target.admin.auth.enabled = value,
+    )?;
+    apply_env_value(
+        config,
+        "RSP_ADMIN__AUTH__COOKIE_NAME",
+        "admin.auth.cookie_name",
+        parse_raw,
+        |target, value| target.admin.auth.cookie_name = value,
+    )?;
+    apply_env_value(
+        config,
+        "RSP_ADMIN__AUTH__SESSION_SECRET",
+        "admin.auth.session_secret",
+        parse_raw,
+        |target, value| target.admin.auth.session_secret = value,
+    )?;
+    apply_env_value(
+        config,
+        "RSP_ADMIN__AUTH__SESSION_TTL_MS",
+        "admin.auth.session_ttl_ms",
+        parse_from_str::<u64>,
+        |target, value| target.admin.auth.session_ttl_ms = value,
+    )?;
+    apply_env_value(
+        config,
+        "RSP_ADMIN__AUTH__COOKIE_SECURE",
+        "admin.auth.cookie_secure",
+        parse_from_str::<bool>,
+        |target, value| target.admin.auth.cookie_secure = value,
+    )?;
+    apply_env_value(
+        config,
+        "RSP_ADMIN__AUTH__VERBOSE_ERROR",
+        "admin.auth.verbose_error",
+        parse_from_str::<bool>,
+        |target, value| target.admin.auth.verbose_error = value,
+    )?;
+    apply_env_value(
+        config,
+        "RSP_CARGO__IMPORT__ALLOW_PARTIAL",
+        "cargo.import.allow_partial",
+        parse_from_str::<bool>,
+        |target, value| target.cargo.import.allow_partial = value,
+    )?;
+    apply_env_value(
+        config,
+        "RSP_CARGO__IMPORT__BATCH_SIZE",
+        "cargo.import.batch_size",
+        parse_from_str::<u32>,
+        |target, value| target.cargo.import.batch_size = value,
+    )?;
+    apply_env_value(
+        config,
+        "RSP_CARGO__MERGE__PROXY_INDEX_MAX_BYTES",
+        "cargo.merge.proxy_index_max_bytes",
+        parse_from_str::<u64>,
+        |target, value| target.cargo.merge.proxy_index_max_bytes = value,
+    )?;
+    apply_env_value(
+        config,
+        "RSP_PROXY__CONCURRENCY__MAX",
+        "proxy.concurrency.max",
+        parse_from_str::<u32>,
+        |target, value| target.proxy.concurrency.max = value,
+    )?;
+    apply_env_value(
+        config,
+        "RSP_PROXY__CONCURRENCY__CARGO",
+        "proxy.concurrency.cargo",
+        parse_some_from_str::<u32>,
+        |target, value| target.proxy.concurrency.cargo = value,
+    )?;
+    apply_env_value(
+        config,
+        "RSP_PROXY__CONCURRENCY__RUSTUP",
+        "proxy.concurrency.rustup",
+        parse_some_from_str::<u32>,
+        |target, value| target.proxy.concurrency.rustup = value,
+    )?;
+    apply_env_value(
+        config,
+        "RSP_PROXY__CARGO__UPSTREAM_INDEX",
+        "proxy.cargo.upstream_index",
+        parse_some_raw,
+        |target, value| target.proxy.cargo.upstream_index = value,
+    )?;
+    apply_env_value(
+        config,
+        "RSP_PROXY__CARGO__UPSTREAM_CRATES",
+        "proxy.cargo.upstream_crates",
+        parse_some_raw,
+        |target, value| target.proxy.cargo.upstream_crates = value,
+    )?;
+    apply_env_value(
+        config,
+        "RSP_PROXY__RUSTUP__DIST_SERVER",
+        "proxy.rustup.dist_server",
+        parse_some_raw,
+        |target, value| target.proxy.rustup.dist_server = value,
+    )?;
+    apply_env_value(
+        config,
+        "RSP_PROXY__RUSTUP__UPDATE_ROOT",
+        "proxy.rustup.update_root",
+        parse_some_raw,
+        |target, value| target.proxy.rustup.update_root = value,
+    )?;
+    apply_env_value(
+        config,
+        "RSP_PROXY__CACHE__CARGO_INDEX_TTL_MS",
+        "proxy.cache.cargo_index_ttl_ms",
+        parse_from_str::<u64>,
+        |target, value| target.proxy.cache.cargo_index_ttl_ms = value,
+    )?;
+    apply_env_value(
+        config,
+        "RSP_PROXY__CACHE__CARGO_INDEX_STALE_TTL_MS",
+        "proxy.cache.cargo_index_stale_ttl_ms",
+        parse_from_str::<u64>,
+        |target, value| target.proxy.cache.cargo_index_stale_ttl_ms = value,
+    )?;
+    apply_env_value(
+        config,
+        "RSP_PROXY__CACHE__RUSTUP_MANIFEST_TTL_MS",
+        "proxy.cache.rustup_manifest_ttl_ms",
+        parse_from_str::<u64>,
+        |target, value| target.proxy.cache.rustup_manifest_ttl_ms = value,
+    )?;
+    apply_env_value(
+        config,
+        "RSP_PROXY__CACHE__RUSTUP_MANIFEST_STALE_TTL_MS",
+        "proxy.cache.rustup_manifest_stale_ttl_ms",
+        parse_from_str::<u64>,
+        |target, value| target.proxy.cache.rustup_manifest_stale_ttl_ms = value,
+    )?;
+    apply_env_value(
+        config,
+        "RSP_PROXY__CACHE__RUSTUP_UPDATE_TTL_MS",
+        "proxy.cache.rustup_update_ttl_ms",
+        parse_from_str::<u64>,
+        |target, value| target.proxy.cache.rustup_update_ttl_ms = value,
+    )?;
+    apply_env_value(
+        config,
+        "RSP_PROXY__CACHE__RUSTUP_UPDATE_STALE_TTL_MS",
+        "proxy.cache.rustup_update_stale_ttl_ms",
+        parse_from_str::<u64>,
+        |target, value| target.proxy.cache.rustup_update_stale_ttl_ms = value,
+    )?;
+    apply_env_value(
+        config,
+        "RSP_PROXY__CACHE__GENERIC_TTL_MS",
+        "proxy.cache.generic_ttl_ms",
+        parse_from_str::<u64>,
+        |target, value| target.proxy.cache.generic_ttl_ms = value,
+    )?;
+    apply_env_value(
+        config,
+        "RSP_PROXY__CACHE__GENERIC_STALE_TTL_MS",
+        "proxy.cache.generic_stale_ttl_ms",
+        parse_from_str::<u64>,
+        |target, value| target.proxy.cache.generic_stale_ttl_ms = value,
+    )?;
+    apply_env_value(
+        config,
+        "RSP_PROXY__CACHE__CLEANUP_DELAY_MS",
+        "proxy.cache.cleanup_delay_ms",
+        parse_from_str::<u64>,
+        |target, value| target.proxy.cache.cleanup_delay_ms = value,
+    )?;
+    apply_env_value(
+        config,
+        "RSP_PROXY__CACHE__ORPHAN_RETENTION_MS",
+        "proxy.cache.orphan_retention_ms",
+        parse_from_str::<u64>,
+        |target, value| target.proxy.cache.orphan_retention_ms = value,
+    )?;
+    apply_env_value(
+        config,
+        "RSP_PROXY__CACHE__TMP_RETENTION_MS",
+        "proxy.cache.tmp_retention_ms",
+        parse_from_str::<u64>,
+        |target, value| target.proxy.cache.tmp_retention_ms = value,
+    )?;
+    apply_env_value(
+        config,
+        "RSP_PROXY__CACHE__MAX_TOTAL_BYTES",
+        "proxy.cache.max_total_bytes",
+        parse_from_str::<u64>,
+        |target, value| target.proxy.cache.max_total_bytes = value,
+    )?;
+    apply_env_value(
+        config,
+        "RSP_PROXY__CACHE__EVICTION_TARGET_PERCENT",
+        "proxy.cache.eviction_target_percent",
+        parse_from_str::<u8>,
+        |target, value| target.proxy.cache.eviction_target_percent = value,
+    )?;
+    apply_env_value(
+        config,
+        "RSP_PROXY__CACHE__MAX_TEXT_BYTES",
+        "proxy.cache.max_text_bytes",
+        parse_from_str::<u64>,
+        |target, value| target.proxy.cache.max_text_bytes = value,
+    )?;
+    apply_env_value(
+        config,
+        "RSP_PROXY__CACHE__LAST_ACCESS_UPDATE_INTERVAL_MS",
+        "proxy.cache.last_access_update_interval_ms",
+        parse_from_str::<u64>,
+        |target, value| target.proxy.cache.last_access_update_interval_ms = value,
+    )?;
+    apply_env_value(
+        config,
+        "RSP_PROXY__CACHE__STALE_WHILE_REVALIDATE",
+        "proxy.cache.stale_while_revalidate",
+        parse_from_str::<bool>,
+        |target, value| target.proxy.cache.stale_while_revalidate = value,
+    )?;
+    apply_env_value(
+        config,
+        "RSP_PROXY__CACHE__SWR_MAX_CONCURRENCY",
+        "proxy.cache.swr_max_concurrency",
+        parse_from_str::<u32>,
+        |target, value| target.proxy.cache.swr_max_concurrency = value,
+    )?;
+    apply_env_value(
+        config,
+        "RSP_PROXY__CACHE__SWR_QUEUE_CAPACITY",
+        "proxy.cache.swr_queue_capacity",
+        parse_from_str::<u32>,
+        |target, value| target.proxy.cache.swr_queue_capacity = value,
+    )?;
+    apply_env_value(
+        config,
+        "RSP_PROXY__HEALTH__ENABLED",
+        "proxy.health.enabled",
+        parse_from_str::<bool>,
+        |target, value| target.proxy.health.enabled = value,
+    )?;
+    apply_env_value(
+        config,
+        "RSP_PROXY__HEALTH__FAILURE_THRESHOLD",
+        "proxy.health.failure_threshold",
+        parse_from_str::<u32>,
+        |target, value| target.proxy.health.failure_threshold = value,
+    )?;
+    apply_env_value(
+        config,
+        "RSP_PROXY__HEALTH__COOLDOWN_MS",
+        "proxy.health.cooldown_ms",
+        parse_from_str::<u64>,
+        |target, value| target.proxy.health.cooldown_ms = value,
+    )?;
+    apply_env_value(
+        config,
+        "RSP_PROXY__HEALTH__PROBE_INTERVAL_MS",
+        "proxy.health.probe_interval_ms",
+        parse_from_str::<u64>,
+        |target, value| target.proxy.health.probe_interval_ms = value,
+    )?;
+    apply_env_value(
+        config,
+        "RSP_PROXY__HEALTH__EWMA_ALPHA",
+        "proxy.health.ewma_alpha",
+        parse_from_str::<f64>,
+        |target, value| target.proxy.health.ewma_alpha = value,
+    )?;
+    apply_env_value(
+        config,
+        "RSP_PROXY__HEALTH__NOT_FOUND_TTL_MS",
+        "proxy.health.not_found_ttl_ms",
+        parse_from_str::<u64>,
+        |target, value| target.proxy.health.not_found_ttl_ms = value,
+    )?;
+    apply_env_value(
+        config,
+        "RSP_PROXY__HEALTH__SLOW_SOURCE_MIN_BYTES_PER_SECOND",
+        "proxy.health.slow_source_min_bytes_per_second",
+        parse_from_str::<u64>,
+        |target, value| target.proxy.health.slow_source_min_bytes_per_second = value,
+    )?;
+    apply_env_value(
+        config,
+        "RSP_PROXY__HEALTH__SLOW_SOURCE_WINDOW_MS",
+        "proxy.health.slow_source_window_ms",
+        parse_from_str::<u64>,
+        |target, value| target.proxy.health.slow_source_window_ms = value,
+    )?;
+    apply_env_value(
+        config,
+        "RSP_PROXY__HEALTH__SLOW_SOURCE_INITIAL_WINDOW_MS",
+        "proxy.health.slow_source_initial_window_ms",
+        parse_from_str::<u64>,
+        |target, value| target.proxy.health.slow_source_initial_window_ms = value,
+    )?;
+    apply_env_value(
+        config,
+        "RSP_CHUNK_UPLOAD__SESSION_TTL_MS",
+        "chunk_upload.session_ttl_ms",
+        parse_from_str::<u64>,
+        |target, value| target.chunk_upload.session_ttl_ms = value,
+    )?;
+    apply_env_value(
+        config,
+        "RSP_CHUNK_UPLOAD__CLEANUP_DELAY_MS",
+        "chunk_upload.cleanup_delay_ms",
+        parse_from_str::<u64>,
+        |target, value| target.chunk_upload.cleanup_delay_ms = value,
+    )?;
+    apply_env_value(
+        config,
+        "RSP_CHUNK_UPLOAD__DEFAULT_CHUNK_SIZE",
+        "chunk_upload.default_chunk_size",
+        parse_from_str::<u64>,
+        |target, value| target.chunk_upload.default_chunk_size = value,
+    )?;
+    apply_env_value(
+        config,
+        "RSP_CHUNK_UPLOAD__REQUEST_TIMEOUT_MS",
+        "chunk_upload.request_timeout_ms",
+        parse_from_str::<u64>,
+        |target, value| target.chunk_upload.request_timeout_ms = value,
+    )?;
+    apply_env_value(
+        config,
+        "RSP_EXPORT_RETENTION__TTL_MS",
+        "export_retention.ttl_ms",
+        parse_from_str::<u64>,
+        |target, value| target.export_retention.ttl_ms = value,
+    )?;
+    apply_env_value(
+        config,
+        "RSP_EXPORT_RETENTION__CLEANUP_DELAY_MS",
+        "export_retention.cleanup_delay_ms",
+        parse_from_str::<u64>,
+        |target, value| target.export_retention.cleanup_delay_ms = value,
+    )?;
+    apply_env_value(
+        config,
+        "RSP_EXPORT_RETENTION__MAX_TOTAL_BYTES",
+        "export_retention.max_total_bytes",
+        parse_from_str::<i64>,
+        |target, value| target.export_retention.max_total_bytes = value,
+    )?;
+    apply_env_value(
+        config,
+        "RSP_EXPORT_CAPACITY__MIN_FREE_BYTES",
+        "export_capacity.min_free_bytes",
+        parse_from_str::<i64>,
+        |target, value| target.export_capacity.min_free_bytes = value,
+    )?;
+    apply_env_value(
+        config,
+        "RSP_EXPORT_CAPACITY__SAFETY_FACTOR",
+        "export_capacity.safety_factor",
+        parse_from_str::<f64>,
+        |target, value| target.export_capacity.safety_factor = value,
+    )?;
+    apply_env_value(
+        config,
+        "RSP_EXPORT_CAPACITY__MAX_CONCURRENT_JOBS",
+        "export_capacity.max_concurrent_jobs",
+        parse_from_str::<u32>,
+        |target, value| target.export_capacity.max_concurrent_jobs = value,
+    )?;
+    apply_env_value(
+        config,
+        "RSP_IMPORT_STAGING__TTL_MS",
+        "import_staging.ttl_ms",
+        parse_from_str::<u64>,
+        |target, value| target.import_staging.ttl_ms = value,
+    )?;
+    apply_env_value(
+        config,
+        "RSP_IMPORT_STAGING__CLEANUP_DELAY_MS",
+        "import_staging.cleanup_delay_ms",
+        parse_from_str::<u64>,
+        |target, value| target.import_staging.cleanup_delay_ms = value,
+    )?;
+    apply_env_value(
+        config,
+        "RSP_IMPORT_CAPACITY__ENABLED",
+        "import_capacity.enabled",
+        parse_from_str::<bool>,
+        |target, value| target.import_capacity.enabled = value,
+    )?;
+    apply_env_value(
+        config,
+        "RSP_IMPORT_CAPACITY__MIN_FREE_BYTES",
+        "import_capacity.min_free_bytes",
+        parse_from_str::<i64>,
+        |target, value| target.import_capacity.min_free_bytes = value,
+    )?;
+    apply_env_value(
+        config,
+        "RSP_IMPORT_CAPACITY__SAFETY_FACTOR",
+        "import_capacity.safety_factor",
+        parse_from_str::<f64>,
+        |target, value| target.import_capacity.safety_factor = value,
+    )?;
+    apply_env_value(
+        config,
+        "RSP_JOB_QUEUE__ENABLED",
+        "job_queue.enabled",
+        parse_from_str::<bool>,
+        |target, value| target.job_queue.enabled = value,
+    )?;
+    apply_env_value(
+        config,
+        "RSP_JOB_QUEUE__WORKER_COUNT",
+        "job_queue.worker_count",
+        parse_from_str::<usize>,
+        |target, value| target.job_queue.worker_count = value,
+    )?;
+    apply_env_value(
+        config,
+        "RSP_JOB_QUEUE__QUEUE_CAPACITY",
+        "job_queue.queue_capacity",
+        parse_from_str::<usize>,
+        |target, value| target.job_queue.queue_capacity = value,
+    )?;
+    apply_env_value(
+        config,
+        "RSP_JOB_QUEUE__RETRY_COUNT",
+        "job_queue.retry_count",
+        parse_from_str::<u32>,
+        |target, value| target.job_queue.retry_count = value,
+    )?;
+    apply_env_value(
+        config,
+        "RSP_JOB_QUEUE__RETRY_BACKOFF_MS",
+        "job_queue.retry_backoff_ms",
+        parse_from_str::<u64>,
+        |target, value| target.job_queue.retry_backoff_ms = value,
+    )?;
+    apply_env_value(
+        config,
+        "RSP_JOB_QUEUE__LEASE_TTL_MS",
+        "job_queue.lease_ttl_ms",
+        parse_from_str::<u64>,
+        |target, value| target.job_queue.lease_ttl_ms = value,
+    )?;
+    apply_env_value(
+        config,
+        "RSP_JOB_QUEUE__RECOVER_PENDING_ON_STARTUP",
+        "job_queue.recover_pending_on_startup",
+        parse_from_str::<bool>,
+        |target, value| target.job_queue.recover_pending_on_startup = value,
+    )?;
+    apply_env_value(
+        config,
+        "RSP_JOB_QUEUE__RECOVER_LOOKBACK_MS",
+        "job_queue.recover_lookback_ms",
+        parse_from_str::<u64>,
+        |target, value| target.job_queue.recover_lookback_ms = value,
+    )?;
+    apply_env_value(
+        config,
+        "RSP_LOCAL_SCAN__ENABLED",
+        "local_scan.enabled",
+        parse_from_str::<bool>,
+        |target, value| target.local_scan.enabled = value,
+    )?;
+    apply_env_value(
+        config,
+        "RSP_LOCAL_SCAN__SYNC_REQUEST_TIMEOUT_MS",
+        "local_scan.sync_request_timeout_ms",
+        parse_from_str::<u64>,
+        |target, value| target.local_scan.sync_request_timeout_ms = value,
+    )?;
+    apply_env_value(
+        config,
+        "RSP_LOCAL_SCAN__IMPORT_INBOX_ROOT",
+        "local_scan.import_inbox_root",
+        parse_raw,
+        |target, value| target.local_scan.import_inbox_root = value,
+    )?;
+    apply_env_value(
+        config,
+        "RSP_LOCAL_SCAN__FIXED_DELAY_MS",
+        "local_scan.fixed_delay_ms",
+        parse_from_str::<u64>,
+        |target, value| target.local_scan.fixed_delay_ms = value,
+    )?;
+    apply_env_value(
+        config,
+        "RSP_LOCAL_SCAN__STABLE_QUIET_PERIOD_MS",
+        "local_scan.stable_quiet_period_ms",
+        parse_from_str::<u64>,
+        |target, value| target.local_scan.stable_quiet_period_ms = value,
+    )?;
+    apply_env_value(
+        config,
+        "RSP_LOCAL_SCAN__MAX_FILES_PER_RUN",
+        "local_scan.max_files_per_run",
+        parse_from_str::<i64>,
+        |target, value| target.local_scan.max_files_per_run = value,
+    )?;
+    apply_env_value(
+        config,
+        "RSP_LOCAL_SCAN__LEASE_TTL_MS",
+        "local_scan.lease_ttl_ms",
+        parse_from_str::<u64>,
+        |target, value| target.local_scan.lease_ttl_ms = value,
+    )?;
+    apply_env_value(
+        config,
+        "RSP_LOCAL_SCAN__BATCH_UPDATE_SIZE",
+        "local_scan.batch_update_size",
+        parse_from_str::<u32>,
+        |target, value| target.local_scan.batch_update_size = value,
+    )?;
+    apply_env_value(
+        config,
+        "RSP_RUSTUP_DOWNLOAD__MAX_CONCURRENT_DOWNLOADS",
+        "rustup_download.max_concurrent_downloads",
+        parse_from_str::<i32>,
+        |target, value| target.rustup_download.max_concurrent_downloads = value,
+    )?;
+    apply_env_value(
+        config,
+        "RSP_RUSTUP_SYNC__COUNTER_REFRESH_DELAY_MS",
+        "rustup_sync.counter_refresh_delay_ms",
+        parse_from_str::<u64>,
+        |target, value| target.rustup_sync.counter_refresh_delay_ms = value,
+    )?;
+    apply_env_value(
+        config,
+        "RSP_RUSTUP_RELEASE_SYNC__ENABLED",
+        "rustup_release_sync.enabled",
+        parse_from_str::<bool>,
+        |target, value| target.rustup_release_sync.enabled = value,
+    )?;
+    apply_env_value(
+        config,
+        "RSP_RUSTUP_RELEASE_SYNC__OFFICIAL_RELEASES_URL",
+        "rustup_release_sync.official_releases_url",
+        parse_raw,
+        |target, value| target.rustup_release_sync.official_releases_url = value,
+    )?;
+    apply_env_value(
+        config,
+        "RSP_RUSTUP_RELEASE_SYNC__FIXED_DELAY_MS",
+        "rustup_release_sync.fixed_delay_ms",
+        parse_from_str::<u64>,
+        |target, value| target.rustup_release_sync.fixed_delay_ms = value,
+    )?;
+    apply_env_value(
+        config,
+        "RSP_RUSTUP_RELEASE_SYNC__INITIAL_DELAY_MS",
+        "rustup_release_sync.initial_delay_ms",
+        parse_from_str::<u64>,
+        |target, value| target.rustup_release_sync.initial_delay_ms = value,
+    )?;
+    apply_env_value(
+        config,
+        "RSP_RUSTUP_RELEASE_SYNC__BUNDLED_FALLBACK_ENABLED",
+        "rustup_release_sync.bundled_fallback_enabled",
+        parse_from_str::<bool>,
+        |target, value| target.rustup_release_sync.bundled_fallback_enabled = value,
+    )?;
+    apply_env_value(
+        config,
+        "RSP_PROXY__RUSTUP__CLIENT_DIST_SERVER",
+        "proxy.rustup.client_dist_server",
+        parse_trimmed_optional,
+        |target, value| target.proxy.rustup.client_dist_server = value,
+    )?;
     Ok(())
 }
 
