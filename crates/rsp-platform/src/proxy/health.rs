@@ -9,7 +9,6 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use moka::sync::Cache;
 use rsp_config::ProxyHealthConfig;
 
 use super::concurrency::endpoint_key;
@@ -30,7 +29,7 @@ const THROUGHPUT_PENALTY_MAX_MS: f64 = 60_000.0;
 const SCORE_HYSTERESIS_MS: f64 = 500.0;
 /// HalfOpen 探测失败后的最大冷却倍数（相对 `cooldown_ms`）。
 const MAX_COOLDOWN_MULTIPLIER: u32 = 8;
-/// 404 负缓存条目上限，由 moka 按容量淘汰最久未使用的条目。
+/// 404 负缓存条目上限，超出时淘汰最早到期的条目。
 const MAX_NOT_FOUND_ENTRIES: usize = 2048;
 /// 负缓存键的分隔符，避免端点 key 与上游路径拼接时产生歧义。
 const NOT_FOUND_KEY_SEPARATOR: char = '\u{1f}';
@@ -105,7 +104,7 @@ impl EndpointHealth {
 pub struct ProxyHealthRegistry {
     config: ProxyHealthConfig,
     entries: Mutex<HashMap<String, EndpointHealth>>,
-    not_found: Cache<String, ()>,
+    not_found: Mutex<HashMap<String, Instant>>,
 }
 
 /// 一次 `admit` 的凭证：请求结束（包括提前返回、取消或 panic 展开）时自动释放探测位。
@@ -130,10 +129,7 @@ impl ProxyHealthRegistry {
         Self {
             config: config.clone(),
             entries: Mutex::new(HashMap::new()),
-            not_found: Cache::builder()
-                .max_capacity(MAX_NOT_FOUND_ENTRIES as u64)
-                .time_to_live(Duration::from_millis(config.not_found_ttl_ms.max(1)))
-                .build(),
+            not_found: Mutex::new(HashMap::new()),
         }
     }
 
@@ -149,26 +145,59 @@ impl ProxyHealthRegistry {
 
     /// 该端点该上游路径是否在 404 负缓存有效期内。
     pub fn is_not_found(&self, key: &str, upstream_path: &str) -> bool {
+        self.is_not_found_at(key, upstream_path, Instant::now())
+    }
+
+    fn is_not_found_at(&self, key: &str, upstream_path: &str, now: Instant) -> bool {
         if self.config.not_found_ttl_ms == 0 {
             return false;
         }
         let cache_key = not_found_key(key, upstream_path);
-        self.not_found.contains_key(&cache_key)
+        self.not_found
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(&cache_key)
+            .is_some_and(|expires_at| *expires_at > now)
     }
 
     /// 记录一次 404 负缓存；TTL 为 0 或过期时间溢出时不写入。
     pub fn record_not_found(&self, key: &str, upstream_path: &str) {
+        self.record_not_found_at(key, upstream_path, Instant::now());
+    }
+
+    fn record_not_found_at(&self, key: &str, upstream_path: &str, now: Instant) {
         if self.config.not_found_ttl_ms == 0 {
             return;
         }
+        let Some(expires_at) = now.checked_add(Duration::from_millis(self.config.not_found_ttl_ms))
+        else {
+            return;
+        };
         let cache_key = not_found_key(key, upstream_path);
-        self.not_found.insert(cache_key, ());
+        let mut entries = self
+            .not_found
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        entries.retain(|_, until| *until > now);
+        if entries.len() >= MAX_NOT_FOUND_ENTRIES {
+            let oldest = entries
+                .iter()
+                .min_by_key(|(_, until)| **until)
+                .map(|(key, _)| key.clone());
+            if let Some(oldest) = oldest {
+                entries.remove(&oldest);
+            }
+        }
+        entries.insert(cache_key, expires_at);
     }
 
     /// 上游成功返回后清除该端点该路径的 404 负缓存。
     pub fn clear_not_found(&self, key: &str, upstream_path: &str) {
         let cache_key = not_found_key(key, upstream_path);
-        self.not_found.invalidate(&cache_key);
+        self.not_found
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(&cache_key);
     }
 
     /// 手动重试失败文件时，清除这些路径在所有端点上的 404 负缓存。
@@ -183,14 +212,17 @@ impl ProxyHealthRegistry {
             .iter()
             .map(|path| format!("{NOT_FOUND_KEY_SEPARATOR}{path}"))
             .collect();
-        let stale: Vec<String> = self
+        let mut entries = self
             .not_found
-            .iter()
-            .map(|(key, _)| key.to_string())
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let stale: Vec<String> = entries
+            .keys()
             .filter(|key| suffixes.iter().any(|suffix| key.ends_with(suffix)))
+            .cloned()
             .collect();
         for key in stale {
-            self.not_found.invalidate(&key);
+            entries.remove(&key);
         }
     }
 
@@ -199,10 +231,13 @@ impl ProxyHealthRegistry {
     /// 使用稳定排序：Open / HalfOpen 端点排到 Closed 端点之后，Closed 端点内
     /// 按分数排序，分数差异在迟滞阈值内保持原 priority 顺序。
     pub fn sort_endpoints(&self, endpoints: &mut [EffectiveProxyEndpoint]) {
+        self.sort_endpoints_at(endpoints, Instant::now());
+    }
+
+    fn sort_endpoints_at(&self, endpoints: &mut [EffectiveProxyEndpoint], now: Instant) {
         if !self.config.enabled {
             return;
         }
-        let now = Instant::now();
         let keys = endpoints.iter().map(endpoint_key).collect::<Vec<_>>();
         let scores = {
             let entries = self
@@ -263,6 +298,10 @@ impl ProxyHealthRegistry {
     /// - Open：冷却未到期跳过，到期后转 HalfOpen 并放行一次探测；
     /// - HalfOpen：探测进行中或距离上次探测不足 `probe_interval_ms` 时跳过。
     pub fn admit(&self, key: &str) -> Option<AdmissionGuard<'_>> {
+        self.admit_at(key, Instant::now())
+    }
+
+    fn admit_at(&self, key: &str, now: Instant) -> Option<AdmissionGuard<'_>> {
         if !self.config.enabled {
             return Some(AdmissionGuard {
                 registry: self,
@@ -270,7 +309,6 @@ impl ProxyHealthRegistry {
                 probe_sequence: None,
             });
         }
-        let now = Instant::now();
         let mut entries = self
             .entries
             .lock()
@@ -332,7 +370,11 @@ impl ProxyHealthRegistry {
     /// 或可选 sidecar 缺失拖垮整个端点，因此只有真正的上游错误才累计连续失败。
     /// 调用方应持有 `admit` 返回的 `AdmissionGuard`，被跳过的错误由守卫 Drop 释放探测位。
     pub fn record_failure_for_error(&self, key: &str, code: rsp_common::ErrorCode) {
-        self.record_failure_with_slow_source(key, code, false);
+        self.record_failure_for_error_at(key, code, Instant::now());
+    }
+
+    fn record_failure_for_error_at(&self, key: &str, code: rsp_common::ErrorCode, now: Instant) {
+        self.record_failure_with_slow_source_at(key, code, false, now);
     }
 
     /// 记录一次上游失败；slow_source 为真时额外累计慢源失败惩罚，
@@ -343,6 +385,16 @@ impl ProxyHealthRegistry {
         code: rsp_common::ErrorCode,
         slow_source: bool,
     ) {
+        self.record_failure_with_slow_source_at(key, code, slow_source, Instant::now());
+    }
+
+    fn record_failure_with_slow_source_at(
+        &self,
+        key: &str,
+        code: rsp_common::ErrorCode,
+        slow_source: bool,
+        now: Instant,
+    ) {
         if matches!(
             code,
             rsp_common::ErrorCode::ArtifactFileNotFound
@@ -351,7 +403,7 @@ impl ProxyHealthRegistry {
         ) {
             return;
         }
-        self.record_failure_internal(key, code.as_code(), slow_source);
+        self.record_failure_internal(key, code.as_code(), slow_source, now);
     }
 
     /// 记录一次成功：更新 EWMA 延迟，清零连续失败与慢源失败并恢复 Closed。
@@ -362,6 +414,10 @@ impl ProxyHealthRegistry {
     /// 记录一次成功并附带响应字节数：响应体足够大时同步更新吞吐 EWMA，
     /// 用于把低吞吐源排到更快的源之后。
     pub fn record_success_metrics(&self, key: &str, latency: Duration, bytes: u64) {
+        self.record_success_metrics_at(key, latency, bytes, Instant::now());
+    }
+
+    fn record_success_metrics_at(&self, key: &str, latency: Duration, bytes: u64, now: Instant) {
         if !self.config.enabled {
             return;
         }
@@ -388,7 +444,7 @@ impl ProxyHealthRegistry {
         }
         health.consecutive_failures = 0;
         health.slow_source_failures = 0;
-        health.last_success_at = Some(Instant::now());
+        health.last_success_at = Some(now);
         health.state = CircuitState::Closed;
         health.open_until = None;
         health.current_cooldown_ms = 0;
@@ -397,14 +453,17 @@ impl ProxyHealthRegistry {
 
     /// 记录一次失败：累加连续失败，达到阈值或 HalfOpen 探测失败时熔断。
     pub fn record_failure(&self, key: &str, category: u16) {
-        self.record_failure_internal(key, category, false);
+        self.record_failure_at(key, category, Instant::now());
     }
 
-    fn record_failure_internal(&self, key: &str, category: u16, slow_source: bool) {
+    fn record_failure_at(&self, key: &str, category: u16, now: Instant) {
+        self.record_failure_internal(key, category, false, now);
+    }
+
+    fn record_failure_internal(&self, key: &str, category: u16, slow_source: bool, now: Instant) {
         if !self.config.enabled {
             return;
         }
-        let now = Instant::now();
         let mut entries = self
             .entries
             .lock()
@@ -448,7 +507,10 @@ impl ProxyHealthRegistry {
 
     /// 读取某端点的熔断状态；未知端点视为 Closed。
     pub fn state(&self, key: &str) -> CircuitState {
-        let now = Instant::now();
+        self.state_at(key, Instant::now())
+    }
+
+    fn state_at(&self, key: &str, now: Instant) -> CircuitState {
         let entries = self
             .entries
             .lock()
@@ -633,14 +695,20 @@ mod tests {
             ..Default::default()
         });
         let key = "id:1";
-        registry.record_failure(key, 50203);
-        assert_eq!(registry.state(key), CircuitState::Open);
-        std::thread::sleep(Duration::from_millis(5));
-        let probe = registry.admit(key).expect("冷却到期后允许一次探测");
-        assert!(registry.admit(key).is_none(), "探测进行中不得并发放行");
+        let start = Instant::now();
+        registry.record_failure_at(key, 50203, start);
+        assert_eq!(registry.state_at(key, start), CircuitState::Open);
+        let after_cooldown = start + Duration::from_millis(2);
+        let probe = registry
+            .admit_at(key, after_cooldown)
+            .expect("冷却到期后允许一次探测");
+        assert!(
+            registry.admit_at(key, after_cooldown).is_none(),
+            "探测进行中不得并发放行"
+        );
         drop(probe);
         assert!(
-            registry.admit(key).is_some(),
+            registry.admit_at(key, after_cooldown).is_some(),
             "守卫 Drop 后释放探测位，允许下一次探测"
         );
     }
@@ -654,12 +722,18 @@ mod tests {
             ..Default::default()
         });
         let key = "id:1";
-        registry.record_failure(key, 50203);
-        std::thread::sleep(Duration::from_millis(5));
-        let probe = registry.admit(key).expect("冷却到期后允许探测");
-        registry.record_failure(key, 50203);
-        assert_eq!(registry.state(key), CircuitState::Open);
-        assert!(registry.admit(key).is_none(), "探测失败后重新进入冷却");
+        let start = Instant::now();
+        registry.record_failure_at(key, 50203, start);
+        let after_cooldown = start + Duration::from_millis(2);
+        let probe = registry
+            .admit_at(key, after_cooldown)
+            .expect("冷却到期后允许探测");
+        registry.record_failure_at(key, 50203, after_cooldown);
+        assert_eq!(registry.state_at(key, after_cooldown), CircuitState::Open);
+        assert!(
+            registry.admit_at(key, after_cooldown).is_none(),
+            "探测失败后重新进入冷却"
+        );
         drop(probe);
     }
 
@@ -737,22 +811,29 @@ mod tests {
             ..Default::default()
         });
         let key = "id:1";
-        registry.record_failure(key, 50203);
-        std::thread::sleep(Duration::from_millis(5));
-        let probe = registry.admit(key).expect("冷却到期后允许探测");
-        registry.record_failure_for_error(key, rsp_common::ErrorCode::ArtifactFileNotFound);
+        let start = Instant::now();
+        registry.record_failure_at(key, 50203, start);
+        let after_cooldown = start + Duration::from_millis(2);
+        let probe = registry
+            .admit_at(key, after_cooldown)
+            .expect("冷却到期后允许探测");
+        registry.record_failure_for_error_at(
+            key,
+            rsp_common::ErrorCode::ArtifactFileNotFound,
+            after_cooldown,
+        );
         assert_eq!(
-            registry.state(key),
+            registry.state_at(key, after_cooldown),
             CircuitState::HalfOpen,
             "404 表示端点可达，不重新熔断"
         );
         assert!(
-            registry.admit(key).is_none(),
+            registry.admit_at(key, after_cooldown).is_none(),
             "404 结果被忽略时探测位仍由当前守卫占用"
         );
         drop(probe);
         assert!(
-            registry.admit(key).is_some(),
+            registry.admit_at(key, after_cooldown).is_some(),
             "404 完成后守卫 Drop 必须释放探测位"
         );
     }
@@ -766,15 +847,18 @@ mod tests {
             ..Default::default()
         });
         let key = "id:1";
-        registry.record_failure(key, 50203);
-        std::thread::sleep(Duration::from_millis(5));
-        let stale_probe = registry.admit(key).expect("第一次探测");
-        registry.record_failure(key, 50203);
-        std::thread::sleep(Duration::from_millis(5));
-        let new_probe = registry.admit(key).expect("冷却到期后的第二次探测");
+        let start = Instant::now();
+        registry.record_failure_at(key, 50203, start);
+        let first_probe_at = start + Duration::from_millis(2);
+        let stale_probe = registry.admit_at(key, first_probe_at).expect("第一次探测");
+        registry.record_failure_at(key, 50203, first_probe_at);
+        let second_probe_at = first_probe_at + Duration::from_millis(2);
+        let new_probe = registry
+            .admit_at(key, second_probe_at)
+            .expect("冷却到期后的第二次探测");
         drop(stale_probe);
         assert!(
-            registry.admit(key).is_none(),
+            registry.admit_at(key, second_probe_at).is_none(),
             "旧守卫不得清理新请求已占用的探测位"
         );
         drop(new_probe);
@@ -817,10 +901,11 @@ mod tests {
             not_found_ttl_ms: 1,
             ..Default::default()
         });
-        expiring.record_not_found("id:1", "dist/old.tar.xz");
-        std::thread::sleep(Duration::from_millis(5));
+        let start = Instant::now();
+        expiring.record_not_found_at("id:1", "dist/old.tar.xz", start);
+        assert!(expiring.is_not_found_at("id:1", "dist/old.tar.xz", start));
         assert!(
-            !expiring.is_not_found("id:1", "dist/old.tar.xz"),
+            !expiring.is_not_found_at("id:1", "dist/old.tar.xz", start + Duration::from_millis(2)),
             "过期后应重新回源"
         );
         let disabled = ProxyHealthRegistry::from_config(&ProxyHealthConfig {
