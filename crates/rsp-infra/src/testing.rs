@@ -37,6 +37,7 @@ pub enum TestBackend {
 }
 
 impl TestBackend {
+    /// 按环境变量解析测试后端：`RSP_TEST_BACKEND=sqlite` 或 SQLite 测试库地址时使用 SQLite，否则使用 PostgreSQL。
     pub fn from_env() -> Self {
         match std::env::var("RSP_TEST_BACKEND") {
             Ok(value) if value.trim().eq_ignore_ascii_case("sqlite") => TestBackend::Sqlite,
@@ -59,6 +60,7 @@ impl TestBackend {
         }
     }
 
+    /// 当前测试后端是否为 SQLite。
     pub fn is_sqlite(self) -> bool {
         self == TestBackend::Sqlite
     }

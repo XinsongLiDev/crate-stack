@@ -2,6 +2,7 @@
 
 use super::*;
 
+/// 代理子系统配置：并发、上游、缓存、预设与健康检查。
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ProxyConfig {
