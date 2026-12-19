@@ -372,7 +372,7 @@ impl CargoSearchService {
             .distinct()
             .filter(crate_version::Column::RegistryCode.eq(registry))
             .order_by_asc(crate_version::Column::CrateName)
-            .limit(limit as u64);
+            .limit(u64::try_from(limit).map_err(|_| AppError::new(ErrorCode::InternalError))?);
         name_query = match scope {
             SearchScope::ProxyCache => {
                 name_query.filter(crate_version::Column::Source.eq(SOURCE_PROXY_CACHE))

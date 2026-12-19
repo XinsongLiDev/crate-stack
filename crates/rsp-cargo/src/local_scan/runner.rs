@@ -89,7 +89,8 @@ impl LocalScanService {
     pub(super) async fn acquire_lease(&self) -> Result<String, AppError> {
         let token = uuid::Uuid::new_v4().to_string();
         let now = Utc::now().timestamp_millis();
-        let expires_at = now + self.config.local_scan.lease_ttl_ms as i64;
+        let lease_ttl = i64::try_from(self.config.local_scan.lease_ttl_ms).unwrap_or(i64::MAX);
+        let expires_at = now.saturating_add(lease_ttl);
         let updated = LeaseEntity::update_many()
             .col_expr(LeaseColumn::OwnerToken, Expr::value(Some(token.clone())))
             .col_expr(LeaseColumn::ExpiresAt, Expr::value(expires_at))
@@ -233,7 +234,8 @@ impl LocalScanService {
     /// 空批次不等待：收件箱的四个子目录每次扫描都会被遍历，空目录不该各自空等一个
     /// 静默期（默认 3 秒 × 4 个目录 = 12 秒纯空转）。
     pub(super) async fn wait_for_quiet_period(&self, files: &[PathBuf]) {
-        let quiet = self.config.local_scan.stable_quiet_period_ms as i64;
+        let quiet =
+            i64::try_from(self.config.local_scan.stable_quiet_period_ms).unwrap_or(i64::MAX);
         if quiet <= 0 || files.is_empty() {
             return;
         }
@@ -243,9 +245,9 @@ impl LocalScanService {
             .filter_map(|path| modified_millis(path))
             .max()
             .unwrap_or(now);
-        let ready_at = latest + quiet;
+        let ready_at = latest.saturating_add(quiet);
         if ready_at > now {
-            let wait = (ready_at - now).max(0) as u64;
+            let wait = u64::try_from((ready_at - now).max(0)).unwrap_or(0);
             tokio::time::sleep(std::time::Duration::from_millis(wait)).await;
         }
     }
@@ -290,7 +292,8 @@ impl LocalScanService {
             accumulator.record_skipped(relative, file_type, 1, "预检模式未执行导入");
             return;
         }
-        let quiet = self.config.local_scan.stable_quiet_period_ms as i64;
+        let quiet =
+            i64::try_from(self.config.local_scan.stable_quiet_period_ms).unwrap_or(i64::MAX);
         let latest = unit.iter().filter_map(|path| modified_millis(path)).max();
         if let Some(modified) = latest
             && Utc::now().timestamp_millis() - modified < quiet

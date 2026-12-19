@@ -118,7 +118,8 @@ pub(super) fn prepare_crates_from_paths(
             storage_path: relative_path,
             file_name,
             sha256: stored.sha256.to_ascii_lowercase(),
-            size_bytes: stored.size as i64,
+            size_bytes: i64::try_from(stored.size)
+                .map_err(|_| AppError::new(ErrorCode::InternalError))?,
             new_artifact: true,
         });
     }

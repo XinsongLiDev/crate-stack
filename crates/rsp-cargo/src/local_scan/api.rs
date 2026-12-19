@@ -56,7 +56,10 @@ impl LocalScanService {
             has_cargo_dir,
             has_rustup_dir,
             fixed_delay: iso_duration(self.config.local_scan.fixed_delay_ms),
-            stable_quiet_period_millis: self.config.local_scan.stable_quiet_period_ms as i64,
+            stable_quiet_period_millis: i64::try_from(
+                self.config.local_scan.stable_quiet_period_ms,
+            )
+            .unwrap_or(i64::MAX),
             max_files_per_run: normalize_max_files(self.config.local_scan.max_files_per_run),
         })
     }

@@ -419,7 +419,7 @@ impl LocalScanAccumulator {
     /// 输出响应。
     pub fn finish(self) -> LocalScanResponse {
         let total_items = self.total_items;
-        let items_len = self.items.len() as i64;
+        let items_len = i64::try_from(self.items.len()).unwrap_or(i64::MAX);
         LocalScanResponse {
             scan_type: self.scan_type.code(),
             root_path: self.root_path,
@@ -432,7 +432,7 @@ impl LocalScanAccumulator {
             moved: self.moved,
             copied: self.copied,
             deleted: self.deleted,
-            duration_millis: self.started.elapsed().as_millis() as i64,
+            duration_millis: i64::try_from(self.started.elapsed().as_millis()).unwrap_or(i64::MAX),
             items: self.items,
             total_items,
             items_truncated: total_items > items_len,

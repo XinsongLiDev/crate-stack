@@ -381,7 +381,9 @@ impl CargoProxyCrateService {
             last_downloaded_at: Set(None),
             published_at: Set(Some(now)),
             yanked: Set(false),
-            size_bytes: Set(stored.size as i64),
+            size_bytes: Set(
+                i64::try_from(stored.size).map_err(|_| AppError::new(ErrorCode::InternalError))?
+            ),
             sha256: Set(stored.sha256.clone()),
             file_name: Set(file_name.clone()),
             storage_path: Set(storage_path.clone()),
@@ -410,7 +412,8 @@ impl CargoProxyCrateService {
                 package_version: Set(Some(crate_version.to_owned())),
                 file_name: Set(file_name),
                 storage_path: Set(storage_path),
-                size_bytes: Set(stored.size as i64),
+                size_bytes: Set(i64::try_from(stored.size)
+                    .map_err(|_| AppError::new(ErrorCode::InternalError))?),
                 sha256: Set(stored.sha256.clone()),
                 content_type: Set(Some(CRATE_MEDIA_TYPE.to_owned())),
                 created_at: Set(now),

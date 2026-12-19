@@ -114,7 +114,7 @@ fn read_manifest_text(crate_path: &Path) -> Result<String, AppError> {
                 AppError::with_message(ErrorCode::CargoExportFileNameInvalid, "Cargo.toml 解析失败")
                     .with_source(error)
             })?;
-        if read as u64 > MAX_CARGO_TOML_BYTES {
+        if u64::try_from(read).unwrap_or(u64::MAX) > MAX_CARGO_TOML_BYTES {
             return Err(AppError::with_message(
                 ErrorCode::CargoExportRegistryLimitExceeded,
                 "Cargo.toml 过大",

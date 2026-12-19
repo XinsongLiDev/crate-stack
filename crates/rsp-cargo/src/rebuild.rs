@@ -168,8 +168,15 @@ impl CargoIndexRebuildService {
                 .or_default()
                 .push(version);
         }
-        let crate_count = groups.len() as i64;
-        let version_count: i64 = groups.values().map(|rows| rows.len() as i64).sum();
+        let crate_count =
+            i64::try_from(groups.len()).map_err(|_| AppError::new(ErrorCode::InternalError))?;
+        let version_count = groups.values().try_fold(0_i64, |total, rows| {
+            let count =
+                i64::try_from(rows.len()).map_err(|_| AppError::new(ErrorCode::InternalError))?;
+            total
+                .checked_add(count)
+                .ok_or_else(|| AppError::new(ErrorCode::InternalError))
+        })?;
 
         let storage = self.storage.clone();
         let index_registry = registry.clone();
@@ -631,7 +638,8 @@ fn scan_roots(registry: &str) -> Vec<PathBuf> {
 fn read_disk_crate(storage: &LocalStorage, relative: &str) -> Result<DiskCrate, AppError> {
     let path = storage.resolve(Path::new(relative))?;
     let metadata = manifest::read_metadata(&path)?;
-    let size_bytes = std::fs::metadata(&path).map_err(io_error)?.len() as i64;
+    let size_bytes = i64::try_from(std::fs::metadata(&path).map_err(io_error)?.len())
+        .map_err(|_| AppError::new(ErrorCode::InternalError))?;
     let sha256 = sha256_file(&path)?;
     let file_name = path
         .file_name()

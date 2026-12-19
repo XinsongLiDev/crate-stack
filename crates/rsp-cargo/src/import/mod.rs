@@ -679,7 +679,8 @@ impl CargoRepositoryImportService {
         let mut artifacts = self.preload_artifacts(&parsed).await?;
         let mut versions = self.preload_versions(&registry, &parsed).await?;
 
-        let batch_size = self.config.batch_size.max(1) as usize;
+        let batch_size = usize::try_from(self.config.batch_size.max(1))
+            .map_err(|_| AppError::new(ErrorCode::InternalError))?;
         let total = i64::try_from(prepared.len()).unwrap_or(i64::MAX);
         // 里程碑每 5% 上报一次；末尾单独上报 100%，避免大包把进度堵在 20%。
         let step = (total / 20).max(1);
@@ -1116,12 +1117,15 @@ impl CargoRepositoryImportService {
             }
         }
 
+        let count_i64 = |value: usize| {
+            i64::try_from(value).map_err(|_| AppError::new(ErrorCode::InternalError))
+        };
         Ok(CargoImportCompletenessReport {
             registry_code: registry.to_owned(),
-            checked_versions: checked.len() as i64,
-            metadata_only_skipped: metadata_only_entries.len() as i64,
-            missing_dependency_count: missing_dependencies.len() as i64,
-            unresolved_dependency_count: unresolved_dependencies.len() as i64,
+            checked_versions: count_i64(checked.len())?,
+            metadata_only_skipped: count_i64(metadata_only_entries.len())?,
+            missing_dependency_count: count_i64(missing_dependencies.len())?,
+            unresolved_dependency_count: count_i64(unresolved_dependencies.len())?,
             metadata_only_entries,
             missing_dependencies,
             unresolved_dependencies,
