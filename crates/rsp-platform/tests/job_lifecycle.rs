@@ -3,7 +3,12 @@
 //! 需要本地 PostgreSQL：默认 postgres://rust_rsp:rust_rsp@127.0.0.1:5432/postgres，
 //! 可用 RSP_TEST_DATABASE_URL 覆盖。数据库不可用时测试直接跳过并打印提示。
 
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use chrono::Utc;
 use rsp_common::ErrorCode;
+use rsp_common::time::Clock;
 use rsp_infra::entity::job;
 use rsp_platform::job::{JobLifecycle, JobStatus, JobType};
 use sea_orm::{DatabaseConnection, EntityTrait};
@@ -282,4 +287,58 @@ async fn snapshot_updates_only_matching_job_type() {
         status_of(&database, model.id).await,
         (JobStatus::Running.code(), 40)
     );
+}
+
+#[tokio::test]
+async fn expired_lease_is_requeued_using_injected_clock() {
+    let Some(database) = prepare().await else {
+        return;
+    };
+    let now = Arc::new(Mutex::new(Utc::now()));
+    let clock = Clock::new({
+        let now = Arc::clone(&now);
+        move || now.lock().expect("测试时钟锁不可用").to_owned()
+    });
+    let lifecycle = JobLifecycle::new(database.clone()).with_clock(clock);
+    let model = lifecycle
+        .create(JobType::MetadataRebuild, "租约回收", None)
+        .await
+        .expect("创建任务失败");
+    assert!(
+        lifecycle
+            .claim(model.id, 0, Some(Duration::from_secs(60)))
+            .await
+            .expect("领取任务失败")
+            .is_some()
+    );
+
+    *now.lock().expect("测试时钟锁不可用") += chrono::Duration::seconds(30);
+    assert_eq!(
+        lifecycle
+            .requeue_expired_running(None)
+            .await
+            .expect("回收租约失败"),
+        0,
+        "租约未到期时不应回收"
+    );
+
+    *now.lock().expect("测试时钟锁不可用") += chrono::Duration::seconds(31);
+    assert_eq!(
+        lifecycle
+            .requeue_expired_running(None)
+            .await
+            .expect("回收租约失败"),
+        1,
+        "租约到期后应回收运行中任务"
+    );
+    let requeued = job::Entity::find_by_id(model.id)
+        .one(&database)
+        .await
+        .expect("查询任务失败")
+        .expect("任务应存在");
+    assert_eq!(requeued.status, JobStatus::Pending.code());
+    assert_eq!(requeued.progress, 0);
+    assert_eq!(requeued.lease_expires_at, None);
+    assert_eq!(requeued.lease_owner, None);
+    assert_eq!(requeued.attempts, 1);
 }
