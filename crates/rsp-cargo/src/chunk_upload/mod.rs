@@ -18,7 +18,6 @@ use std::time::{Duration, SystemTime};
 use chrono::{DateTime, Utc};
 use sea_orm::DatabaseConnection;
 use serde::{Deserialize, Serialize};
-use serde_json::json;
 use sha2::{Digest, Sha256};
 
 use rsp_common::{AppError, ErrorCode};
@@ -39,6 +38,13 @@ pub const MAX_CHUNK_SIZE: u64 = 512 * 1024 * 1024;
 pub const MAX_UPLOAD_SIZE: u64 = 256 * 1024 * 1024 * 1024;
 /// 分片上传会话根目录（相对存储根）。
 pub const CHUNK_UPLOAD_ROOT: &str = "tmp/chunk-upload";
+/// 仓库导入后台任务的任务参数。
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CargoImportTaskRequest {
+    upload_id: String,
+}
+
 /// 仓库级离线包上传类型。
 pub const REPOSITORY_BUNDLE_UPLOAD_TYPE: i32 = 5;
 
@@ -406,7 +412,10 @@ impl ChunkUploadService {
         }
 
         let lifecycle = JobLifecycle::new(self.db.clone());
-        let request_json = json!({ "uploadId": manifest.upload_id }).to_string();
+        let request_json = serde_json::to_string(&CargoImportTaskRequest {
+            upload_id: manifest.upload_id.clone(),
+        })
+        .map_err(|error| AppError::new(ErrorCode::InternalError).with_source(error))?;
         let title = format!("导入仓库离线包 {}", manifest.file_name);
         let job = match lifecycle
             .create(JobType::Import, &title, Some(&request_json))
@@ -461,13 +470,8 @@ impl ChunkUploadService {
         let upload_id = job
             .request_json
             .as_deref()
-            .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
-            .and_then(|value| {
-                value
-                    .get("uploadId")
-                    .and_then(serde_json::Value::as_str)
-                    .map(str::to_owned)
-            });
+            .and_then(|raw| serde_json::from_str::<CargoImportTaskRequest>(raw).ok())
+            .map(|request| request.upload_id);
         let Some(upload_id) = upload_id else {
             let message = "仓库导入任务缺少 uploadId";
             let _ = lifecycle.mark_pending_failed(job_id, message).await;
