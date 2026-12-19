@@ -3,7 +3,7 @@
 use std::path::Path;
 use std::pin::Pin;
 use std::task::{Context, Poll};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use futures_util::TryStreamExt;
 use rsp_common::{AppError, ErrorCode};
@@ -51,7 +51,7 @@ pub(super) async fn save_response_body(
 /// 超时通过 `TimedOut` 错误上抛，由调用方翻译成可重试的上游错误。
 pub(super) struct DeadlineReader<R> {
     inner: R,
-    started: std::time::Instant,
+    started: Instant,
     limit: Option<Duration>,
     slow_source: Option<ThroughputGuard>,
     pending_error: Option<std::io::Error>,
@@ -59,14 +59,23 @@ pub(super) struct DeadlineReader<R> {
 
 impl<R> DeadlineReader<R> {
     fn new(inner: R, total_timeout_ms: Option<i32>, slow_source: Option<SlowSourcePolicy>) -> Self {
+        Self::new_at(inner, total_timeout_ms, slow_source, Instant::now())
+    }
+
+    fn new_at(
+        inner: R,
+        total_timeout_ms: Option<i32>,
+        slow_source: Option<SlowSourcePolicy>,
+        started: Instant,
+    ) -> Self {
         Self {
             inner,
-            started: std::time::Instant::now(),
+            started,
             limit: total_timeout_ms
                 .filter(|value| *value > 0)
                 .and_then(|value| u64::try_from(value).ok())
                 .map(Duration::from_millis),
-            slow_source: slow_source.map(|policy| policy.guard()),
+            slow_source: slow_source.map(|policy| policy.guard_at(started)),
             pending_error: None,
         }
     }
@@ -196,12 +205,16 @@ mod tests {
             tokio::io::AsyncWriteExt::write_all(&mut writer, b"1234")
                 .await
                 .expect("写入第一段");
-            tokio::time::sleep(Duration::from_millis(10)).await;
             tokio::io::AsyncWriteExt::write_all(&mut writer, b"1234")
                 .await
                 .expect("写入第二段");
         });
-        let mut reader = DeadlineReader::new(reader, None, Some(policy));
+        let mut reader = DeadlineReader::new_at(
+            reader,
+            None,
+            Some(policy),
+            Instant::now() - Duration::from_secs(10),
+        );
         let mut body = Vec::new();
         let error = tokio::io::AsyncReadExt::read_to_end(&mut reader, &mut body)
             .await
@@ -212,6 +225,27 @@ mod tests {
             error.to_string().starts_with(SLOW_SOURCE_MESSAGE_PREFIX),
             "错误消息应携带慢源前缀：{error}"
         );
+    }
+
+    #[tokio::test]
+    async fn expired_total_timeout_is_rejected_without_real_wait() {
+        let (mut writer, reader) = tokio::io::duplex(64);
+        tokio::io::AsyncWriteExt::write_all(&mut writer, b"1234")
+            .await
+            .expect("写入测试数据");
+        drop(writer);
+        let mut reader = DeadlineReader::new_at(
+            reader,
+            Some(1_000),
+            None,
+            Instant::now() - Duration::from_secs(2),
+        );
+        let mut body = Vec::new();
+        let error = tokio::io::AsyncReadExt::read_to_end(&mut reader, &mut body)
+            .await
+            .expect_err("超过总时长上限应失败");
+        assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
+        assert!(error.to_string().contains("1000 毫秒"), "{error}");
     }
 
     #[test]

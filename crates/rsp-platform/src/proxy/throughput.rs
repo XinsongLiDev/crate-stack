@@ -59,6 +59,11 @@ impl SlowSourcePolicy {
     pub fn guard(&self) -> ThroughputGuard {
         ThroughputGuard::new(*self)
     }
+
+    /// 为一次下载创建从指定时刻开始统计的吞吐对象，供调用方注入时间。
+    pub(crate) fn guard_at(&self, started: Instant) -> ThroughputGuard {
+        ThroughputGuard::new_at(*self, started)
+    }
 }
 
 /// 单次下载的吞吐统计；每收到一段数据调用一次 `observe`。
@@ -73,9 +78,14 @@ pub struct ThroughputGuard {
 impl ThroughputGuard {
     /// 以当前时刻开始统计。
     pub fn new(policy: SlowSourcePolicy) -> Self {
+        Self::new_at(policy, Instant::now())
+    }
+
+    /// 以指定时刻开始统计；调用方需要注入时间时使用。
+    pub fn new_at(policy: SlowSourcePolicy, started: Instant) -> Self {
         Self {
             policy,
-            started: Instant::now(),
+            started,
             bytes: 0,
             first_window: true,
         }
