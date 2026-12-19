@@ -509,7 +509,7 @@ impl WebhookService {
             .map(WebhookEventType::as_str)
             .unwrap_or("unknown");
         let timestamp = Utc::now().timestamp().to_string();
-        let signature = signature_header(&endpoint.secret, &timestamp, &delivery.payload_json);
+        let signature = signature_header(&endpoint.secret, &timestamp, &delivery.payload_json)?;
 
         let response = client
             .post(&endpoint.url)

@@ -204,7 +204,8 @@ async fn webhook_delivery_signs_payload() {
         .expect("缺少签名头")
         .to_str()
         .expect("签名必须是可见字符");
-    let expected = rsp_platform::webhook::sign::signature_header(secret, timestamp, &request.body);
+    let expected = rsp_platform::webhook::sign::signature_header(secret, timestamp, &request.body)
+        .expect("签名应成功");
     assert_eq!(
         signature, expected,
         "签名必须是 HMAC-SHA256(timestamp.body)"

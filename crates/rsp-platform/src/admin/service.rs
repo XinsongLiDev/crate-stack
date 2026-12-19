@@ -157,8 +157,8 @@ impl AdminSessionService {
             .await
             .ok_or_else(|| self.auth.unauthorized())?;
         let session = match database_credential_version {
-            Some(version) => self.auth.issue_database_session(&principal, version),
-            None => self.auth.issue_session(&principal),
+            Some(version) => self.auth.issue_database_session(&principal, version)?,
+            None => self.auth.issue_session(&principal)?,
         };
         Ok(AdminLogin {
             view: AdminSessionView::from_principal(true, &principal),

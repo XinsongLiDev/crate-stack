@@ -312,14 +312,21 @@ impl AdminAuth {
     }
 
     /// 配置账号的凭据版本：以独立会话密钥为密钥对账号与口令做 HMAC，令牌中不泄漏口令指纹。
-    fn config_credential_version(&self, username: &str, password: &str) -> String {
+    fn config_credential_version(
+        &self,
+        username: &str,
+        password: &str,
+    ) -> Result<String, AppError> {
         let mut message = Vec::new();
         message.extend_from_slice(CONFIG_CREDENTIAL_PREFIX.as_bytes());
         message.push(0);
         message.extend_from_slice(username.trim().to_ascii_lowercase().as_bytes());
         message.push(0);
         message.extend_from_slice(password.as_bytes());
-        hex::encode(hmac_sha256(self.config.session_secret.as_bytes(), &message))
+        Ok(hex::encode(hmac_sha256(
+            self.config.session_secret.as_bytes(),
+            &message,
+        )?))
     }
 
     /// 把令牌声明还原成身份：数据库账号以当前行为准，配置账号以当前配置为准。
@@ -345,7 +352,8 @@ impl AdminAuth {
             }
             AdminSessionKind::Config => {
                 let (username, role, password) = self.config_credential(&claims.username)?;
-                if self.config_credential_version(&username, password) != claims.credential_version
+                if self.config_credential_version(&username, password).ok()?
+                    != claims.credential_version
                 {
                     return None;
                 }
@@ -359,10 +367,10 @@ impl AdminAuth {
     ///
     /// 令牌自带过期时间、主体类型、凭据版本与角色编码，服务端不保存会话；
     /// 配置账号口令变更或账号移除后，重放校验立即失效。
-    pub fn issue_session(&self, principal: &AdminPrincipal) -> String {
+    pub fn issue_session(&self, principal: &AdminPrincipal) -> Result<String, AppError> {
         let credential_version = match self.config_credential(&principal.username) {
             Some((username, _role, password)) => {
-                self.config_credential_version(&username, password)
+                self.config_credential_version(&username, password)?
             }
             None => String::new(),
         };
@@ -374,7 +382,7 @@ impl AdminAuth {
         &self,
         principal: &AdminPrincipal,
         credential_version: i64,
-    ) -> String {
+    ) -> Result<String, AppError> {
         self.issue_token(
             principal,
             AdminSessionKind::Database,
@@ -387,7 +395,7 @@ impl AdminAuth {
         principal: &AdminPrincipal,
         subject: AdminSessionKind,
         credential_version: &str,
-    ) -> String {
+    ) -> Result<String, AppError> {
         let expires_at = Utc::now()
             .timestamp()
             .saturating_add(self.session_ttl_seconds() as i64);
@@ -401,8 +409,8 @@ impl AdminAuth {
         let signature = hex::encode(hmac_sha256(
             self.config.session_secret.as_bytes(),
             payload.as_bytes(),
-        ));
-        format!("{payload}.{signature}")
+        )?);
+        Ok(format!("{payload}.{signature}"))
     }
 
     /// 校验会话令牌，成功返回令牌声明。
@@ -431,7 +439,9 @@ impl AdminAuth {
             self.config.session_secret.as_bytes(),
             payload.as_bytes(),
             signature,
-        ) {
+        )
+        .ok()?
+        {
             return None;
         }
         let subject = AdminSessionKind::parse(subject)?;
@@ -502,21 +512,26 @@ fn constant_time_eq(expected: &[u8], candidate: &[u8]) -> bool {
 }
 
 /// 计算 HMAC-SHA256 原始字节（RFC 2104），签名与校验统一走 `hmac` crate。
-fn hmac_sha256(key: &[u8], message: &[u8]) -> [u8; 32] {
-    // `Hmac<Sha256>` 的密钥长度无上限，`new_from_slice` 不会返回 `InvalidLength`。
-    let mut mac = Hmac::<Sha256>::new_from_slice(key).expect("Hmac<Sha256> 接受任意长度密钥");
+fn hmac_sha256(key: &[u8], message: &[u8]) -> Result<[u8; 32], AppError> {
+    let mut mac = new_hmac(key)?;
     mac.update(message);
-    mac.finalize().into_bytes().into()
+    Ok(mac.finalize().into_bytes().into())
 }
 
 /// 用 `hmac` crate 的常量时间校验判断十六进制签名是否匹配。
-fn verify_hmac_sha256(key: &[u8], message: &[u8], signature_hex: &str) -> bool {
+fn verify_hmac_sha256(key: &[u8], message: &[u8], signature_hex: &str) -> Result<bool, AppError> {
     let Ok(signature) = hex::decode(signature_hex) else {
-        return false;
+        return Ok(false);
     };
-    let mut mac = Hmac::<Sha256>::new_from_slice(key).expect("Hmac<Sha256> 接受任意长度密钥");
+    let mut mac = new_hmac(key)?;
     mac.update(message);
-    mac.verify_slice(&signature).is_ok()
+    Ok(mac.verify_slice(&signature).is_ok())
+}
+
+/// 构造 HMAC-SHA256 实例；`Hmac` 仍以 `Result` 暴露密钥长度错误，这里统一映射为内部错误。
+fn new_hmac(key: &[u8]) -> Result<Hmac<Sha256>, AppError> {
+    Hmac::<Sha256>::new_from_slice(key)
+        .map_err(|error| AppError::new(ErrorCode::InternalError).with_source(error))
 }
 
 #[cfg(test)]
@@ -571,7 +586,7 @@ mod tests {
         let principal = auth
             .authenticate_password("root", "root-pass")
             .expect("预置超级用户应可登录");
-        let session = auth.issue_session(&principal);
+        let session = auth.issue_session(&principal).expect("签发会话应成功");
         assert_eq!(
             auth.authenticate(Some(&format!("rust_rsp_admin={session}")))
                 .await
@@ -628,7 +643,7 @@ mod tests {
     async fn session_token_round_trips() {
         let auth = AdminAuth::new(with_users());
         let principal = AdminPrincipal::new("ops", AdminRole::Operator);
-        let token = auth.issue_session(&principal);
+        let token = auth.issue_session(&principal).expect("签发会话应成功");
         assert!(token.starts_with("v2."));
         let claims = auth.verify_session(&token).expect("签发的会话应可校验");
         assert_eq!(claims.username, "ops");
@@ -646,7 +661,7 @@ mod tests {
     async fn session_token_rejects_tampering_and_expiry() {
         let auth = AdminAuth::new(with_users());
         let principal = AdminPrincipal::new("guest", AdminRole::Viewer);
-        let token = auth.issue_session(&principal);
+        let token = auth.issue_session(&principal).expect("签发会话应成功");
         let mut parts = token.split('.').map(str::to_owned).collect::<Vec<_>>();
         parts[4] = hex::encode("super_admin");
         let tampered = parts.join(".");
@@ -658,7 +673,7 @@ mod tests {
         expired.session_ttl_ms = 0;
         let auth = AdminAuth::new(expired);
         assert!(
-            auth.verify_session(&auth.issue_session(&principal))
+            auth.verify_session(&auth.issue_session(&principal).expect("签发会话应成功"),)
                 .is_none()
         );
     }
@@ -666,7 +681,9 @@ mod tests {
     #[tokio::test]
     async fn config_password_change_invalidates_only_that_account() {
         let auth = AdminAuth::new(with_users());
-        let token = auth.issue_session(&AdminPrincipal::new("ops", AdminRole::Operator));
+        let token = auth
+            .issue_session(&AdminPrincipal::new("ops", AdminRole::Operator))
+            .expect("签发会话应成功");
         let mut changed = with_users();
         changed.users[0].password = "rotated".to_owned();
         let rotated = AdminAuth::new(changed);
@@ -678,14 +695,18 @@ mod tests {
         assert!(rotated.verify_session(&token).is_some());
         // 其他配置账号的会话不受影响。
         let other = AdminAuth::new(with_users());
-        let guest = other.issue_session(&AdminPrincipal::new("guest", AdminRole::Viewer));
+        let guest = other
+            .issue_session(&AdminPrincipal::new("guest", AdminRole::Viewer))
+            .expect("签发会话应成功");
         assert!(rotated.verify_session(&guest).is_some());
     }
 
     #[tokio::test]
     async fn session_secret_rotation_invalidates_tokens() {
         let auth = AdminAuth::new(with_users());
-        let token = auth.issue_session(&AdminPrincipal::new("ops", AdminRole::Operator));
+        let token = auth
+            .issue_session(&AdminPrincipal::new("ops", AdminRole::Operator))
+            .expect("签发会话应成功");
         let mut rotated_config = with_users();
         rotated_config.session_secret = "rotated-session-secret-0123456789abcdef".to_owned();
         let rotated = AdminAuth::new(rotated_config);
@@ -701,7 +722,9 @@ mod tests {
     #[tokio::test]
     async fn config_account_removal_and_role_change_take_effect() {
         let auth = AdminAuth::new(with_users());
-        let token = auth.issue_session(&AdminPrincipal::new("ops", AdminRole::Operator));
+        let token = auth
+            .issue_session(&AdminPrincipal::new("ops", AdminRole::Operator))
+            .expect("签发会话应成功");
         let mut demoted = with_users();
         demoted.users[0].role = "viewer".to_owned();
         let demoted = AdminAuth::new(demoted);
@@ -739,7 +762,7 @@ mod tests {
         let principal = auth
             .authenticate_password("root", "root-pass")
             .expect("预置超级用户应可登录");
-        let session = auth.issue_session(&principal);
+        let session = auth.issue_session(&principal).expect("签发会话应成功");
         assert!(
             auth.authorize(Some(&format!("rust_rsp_admin={session}")))
                 .await
