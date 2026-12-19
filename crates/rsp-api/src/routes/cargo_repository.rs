@@ -356,11 +356,23 @@ async fn import_bundle(
                 .import_bundle_from_path(path.clone(), &registry_code)
                 .await
                 .map_err(ApiError::from);
-            let _ = tokio::fs::remove_dir_all(&directory).await;
+            if let Err(error) = tokio::fs::remove_dir_all(&directory).await {
+                tracing::warn!(
+                    path = %directory.display(),
+                    error = %error,
+                    "清理仓库包导入临时目录失败"
+                );
+            }
             result
         }
         Err(error) => {
-            let _ = tokio::fs::remove_dir_all(&directory).await;
+            if let Err(cleanup_error) = tokio::fs::remove_dir_all(&directory).await {
+                tracing::warn!(
+                    path = %directory.display(),
+                    error = %cleanup_error,
+                    "清理仓库包导入临时目录失败"
+                );
+            }
             Err(error)
         }
     }?;
@@ -804,5 +816,8 @@ async fn export_file_response(file: ExportFile, headers: &HeaderMap) -> Result<R
 /// 把 multipart 解析失败映射成统一的请求错误。
 pub(crate) fn multipart_error(error: axum::extract::multipart::MultipartError) -> ApiError {
     tracing::warn!(error = %error, "解析 multipart 请求失败");
-    ApiError::with_message(ErrorCode::CargoExportFileNameInvalid, error.body_text())
+    ApiError::with_message(
+        ErrorCode::CargoExportFileNameInvalid,
+        "multipart 请求解析失败",
+    )
 }

@@ -168,7 +168,15 @@ async fn upload_chunk(
     // 空分片仍交给服务层判定，复用 ChunkFileEmpty 错误码。
     let written = stream_named_field_to_file(&mut multipart, "file", &path).await;
     if let Err(error) = written {
-        let _ = tokio::fs::remove_file(&path).await;
+        if let Err(cleanup_error) = tokio::fs::remove_file(&path).await
+            && cleanup_error.kind() != std::io::ErrorKind::NotFound
+        {
+            tracing::warn!(
+                path = %path.display(),
+                error = %cleanup_error,
+                "清理分片上传临时文件失败"
+            );
+        }
         return Err(error);
     }
     let response = service

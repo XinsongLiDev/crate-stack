@@ -681,7 +681,8 @@ pub(super) fn parse_search_query(uri: &Uri) -> Result<SearchQuery, AppError> {
 
 /// 把 axum 的查询串拒绝信息转成稳定的中文提示。
 pub(super) fn query_error_message(error: &axum::extract::rejection::QueryRejection) -> String {
-    format!("查询参数无法解析：{}", error.body_text())
+    tracing::warn!(error = %error.body_text(), "解析 Cargo 查询参数失败");
+    "查询参数无法解析".to_owned()
 }
 
 /// 构造代理 crate 下载服务。
@@ -735,7 +736,6 @@ pub(super) fn proxy_config_view(
     })
 }
 
-/// 渲染 Cargo 原生错误响应。
 /// 校验当前部署模式是否允许单制品直传（仅约束 Cargo publish；离线包导入与本地扫描不受限）。
 async fn ensure_direct_upload_allowed(state: &AppState) -> Result<(), AppError> {
     let environment = match state.database() {
@@ -747,6 +747,7 @@ async fn ensure_direct_upload_allowed(state: &AppState) -> Result<(), AppError> 
     environment.require_direct_upload_allowed().await
 }
 
+/// 渲染 Cargo 原生错误响应。
 pub fn cargo_error(error: AppError) -> Response {
     let status = StatusCode::from_u16(error.status()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
     let body = CargoErrorResponse::new(error.message());

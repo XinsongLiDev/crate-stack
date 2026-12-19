@@ -438,7 +438,11 @@ async fn upload_volume(
     if result.is_err() {
         // 服务层只在拿到文件后才负责删除；字段缺失、超限等早期失败要由这里兜底，
         // 否则会话目录里会残留 {index}.tar.part.tmp-{uuid}。
-        let _ = tokio::fs::remove_file(&path).await;
+        if let Err(error) = tokio::fs::remove_file(&path).await
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            tracing::warn!(path = %path.display(), error = %error, "清理 rustup 卷临时文件失败");
+        }
     }
     let response = result?;
     Ok(Json(ApiResult::ok(
@@ -503,8 +507,11 @@ async fn upload_volume_chunk(
             .map_err(ApiError::from),
         Err(error) => Err(error),
     };
-    if result.is_err() {
-        let _ = tokio::fs::remove_file(&path).await;
+    if result.is_err()
+        && let Err(error) = tokio::fs::remove_file(&path).await
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
+        tracing::warn!(path = %path.display(), error = %error, "清理 rustup 分片临时文件失败");
     }
     let response = result?;
     Ok(Json(ApiResult::ok(
