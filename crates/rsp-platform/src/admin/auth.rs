@@ -16,6 +16,7 @@ use std::sync::Arc;
 use super::role::AdminRoleService;
 use super::user::{AdminSessionSubject, AdminUserService};
 use hmac::{Hmac, KeyInit, Mac};
+use rsp_common::time::Clock;
 use rsp_common::{
     AccessLevel, AdminRole, AppError, ErrorCode, PermissionSet, fallback_level,
     fallback_permissions, role_code_of,
@@ -124,6 +125,7 @@ pub struct AdminAuth {
     config: AdminAuthConfig,
     roles: Option<Arc<AdminRoleService>>,
     users: Option<Arc<AdminUserService>>,
+    clock: Clock,
 }
 
 impl AdminAuth {
@@ -133,6 +135,7 @@ impl AdminAuth {
             config,
             roles: None,
             users: None,
+            clock: Clock::system(),
         }
     }
 
@@ -142,6 +145,7 @@ impl AdminAuth {
             config,
             roles: Some(roles),
             users: None,
+            clock: Clock::system(),
         }
     }
 
@@ -155,7 +159,15 @@ impl AdminAuth {
             config,
             roles: Some(roles),
             users: Some(users),
+            clock: Clock::system(),
         }
+    }
+
+    /// 注入会话签发与过期校验使用的时钟。
+    #[must_use]
+    pub fn with_clock(mut self, clock: Clock) -> Self {
+        self.clock = clock;
+        self
     }
 
     /// 角色服务（未启用数据库账号时为 None）。
@@ -395,7 +407,9 @@ impl AdminAuth {
         subject: AdminSessionKind,
         credential_version: &str,
     ) -> Result<String, AppError> {
-        let expires_at = rsp_common::time::now()
+        let expires_at = self
+            .clock
+            .now()
             .timestamp()
             .saturating_add(i64::try_from(self.session_ttl_seconds()).unwrap_or(i64::MAX));
         let payload = format!(
@@ -428,7 +442,7 @@ impl AdminAuth {
             return None;
         }
         let expires_at: i64 = expires_at.parse().ok()?;
-        if expires_at <= rsp_common::time::now().timestamp() {
+        if expires_at <= self.clock.now().timestamp() {
             return None;
         }
         let payload = format!(
@@ -536,8 +550,10 @@ fn new_hmac(key: &[u8]) -> Result<Hmac<Sha256>, AppError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use chrono::DateTime;
     use rsp_common::Permission;
     use rsp_config::AdminUserConfig;
+    use std::sync::Mutex;
 
     const TEST_SESSION_SECRET: &str = "test-session-secret-0123456789abcdef";
 
@@ -675,6 +691,23 @@ mod tests {
             auth.verify_session(&auth.issue_session(&principal).expect("签发会话应成功"),)
                 .is_none()
         );
+    }
+
+    #[test]
+    fn session_expiry_uses_injected_clock() {
+        let start = DateTime::from_timestamp(1_700_000_000, 0).expect("测试时间戳应有效");
+        let now = Arc::new(Mutex::new(start));
+        let current = Arc::clone(&now);
+        let clock = Clock::new(move || *current.lock().expect("测试时钟锁不应中毒"));
+        let mut auth_config = with_users();
+        auth_config.session_ttl_ms = 60_000;
+        let auth = AdminAuth::new(auth_config).with_clock(clock);
+        let principal = AdminPrincipal::new("ops", AdminRole::Operator);
+        let token = auth.issue_session(&principal).expect("签发会话应成功");
+
+        assert!(auth.verify_session(&token).is_some());
+        *now.lock().expect("测试时钟锁不应中毒") = start + chrono::Duration::seconds(60);
+        assert!(auth.verify_session(&token).is_none());
     }
 
     #[tokio::test]
