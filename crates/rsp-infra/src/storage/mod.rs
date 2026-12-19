@@ -162,9 +162,10 @@ impl LocalStorage {
             // 摘要未知时交给写入路径边写边算，避免先整读一遍源文件。
             return self.save_verified(relative_path, &mut file, None, expected_sha256);
         };
-        let size = known.size;
+        let size =
+            u64::try_from(known.size).map_err(|_| AppError::new(ErrorCode::InternalError))?;
         let sha256 = known.sha256.clone();
-        verify(Some(size as u64), expected_sha256, size as u64, &sha256)?;
+        verify(Some(size), expected_sha256, size, &sha256)?;
         let target = self.resolve(relative_path)?;
         if let Some(parent) = target.parent() {
             fs::create_dir_all(parent).map_err(|error| io_error(parent, error))?;
@@ -172,8 +173,8 @@ impl LocalStorage {
         let tmp_dir = self.resolve(Path::new(TMP_DIR))?;
         fs::create_dir_all(&tmp_dir).map_err(|error| io_error(&tmp_dir, error))?;
         let tmp = create_temp_file(&tmp_dir)?;
-        copy_and_move(tmp, &target, &mut file, size as u64)?;
-        StoredObject::new(relative_path, size as u64, sha256)
+        copy_and_move(tmp, &target, &mut file, size)?;
+        StoredObject::new(relative_path, size, sha256)
     }
 
     /// 判断相对路径对应的文件是否存在。
@@ -214,7 +215,7 @@ fn write_and_move(
         file.sync_all()
             .map_err(|error| io_error(&tmp_path, error))?;
     }
-    let size = size as u64;
+    let size = u64::try_from(size).map_err(|_| AppError::new(ErrorCode::InternalError))?;
     verify(expected_size, expected_sha256, size, &sha256)?;
     move_into_place(temp_path, target)?;
     StoredObject::new(relative_path, size, sha256)

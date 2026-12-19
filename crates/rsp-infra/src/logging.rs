@@ -437,7 +437,10 @@ impl Write for RotatingFileWriter {
             self.rotate_to(today, 0)?;
         } else if self.max_file_size > 0
             && self.written > 0
-            && self.written.saturating_add(buf.len() as u64) > self.max_file_size
+            && self
+                .written
+                .saturating_add(u64::try_from(buf.len()).unwrap_or(u64::MAX))
+                > self.max_file_size
         {
             self.rotate_to(today, self.sequence + 1)?;
         }
@@ -446,7 +449,9 @@ impl Write for RotatingFileWriter {
             .as_mut()
             .ok_or_else(|| io::Error::new(io::ErrorKind::BrokenPipe, "日志文件未打开"))?;
         file.write_all(buf)?;
-        self.written = self.written.saturating_add(buf.len() as u64);
+        self.written = self
+            .written
+            .saturating_add(u64::try_from(buf.len()).unwrap_or(u64::MAX));
         Ok(buf.len())
     }
 
@@ -506,8 +511,10 @@ pub fn compress_expired(
     if archive_after_days == 0 {
         return Ok(0);
     }
-    let Some(cutoff) = today.checked_sub_signed(chrono::Duration::days(archive_after_days as i64))
-    else {
+    let Ok(archive_after_days) = i64::try_from(archive_after_days) else {
+        return Ok(0);
+    };
+    let Some(cutoff) = today.checked_sub_signed(chrono::Duration::days(archive_after_days)) else {
         return Ok(0);
     };
     let mut count = 0;
@@ -692,12 +699,13 @@ pub fn read_log_tail(directory: &Path, name: &str, max_bytes: usize) -> io::Resu
     }
     let mut file = File::open(&path)?;
     let size = file.metadata()?.len();
-    let start = size.saturating_sub(limit as u64);
+    let limit_u64 = u64::try_from(limit).unwrap_or(u64::MAX);
+    let start = size.saturating_sub(limit_u64);
     if start > 0 {
         file.seek(SeekFrom::Start(start))?;
     }
     let mut buffer = Vec::new();
-    file.take(limit as u64).read_to_end(&mut buffer)?;
+    file.take(limit_u64).read_to_end(&mut buffer)?;
     Ok(String::from_utf8_lossy(&buffer).into_owned())
 }
 

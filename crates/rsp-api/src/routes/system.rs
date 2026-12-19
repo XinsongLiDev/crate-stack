@@ -537,7 +537,7 @@ async fn read_log(
         ))
     })?
     .map_err(map_log_read_error)?;
-    let returned_bytes = content.len() as u64;
+    let returned_bytes = u64::try_from(content.len()).unwrap_or(u64::MAX);
     let view = SystemLogTailView {
         compressed: file_name.ends_with(".gz"),
         name: file_name,

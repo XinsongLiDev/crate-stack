@@ -282,7 +282,8 @@ impl AppState {
 /// 留出 40% 连接给读请求与后台任务，避免批量发布打满连接池后
 /// 索引与检索请求一起排队。
 fn cargo_publish_permit_count(config: &Config) -> usize {
-    std::cmp::max(1, config.database.max_connections as usize * 3 / 5)
+    let connections = usize::try_from(config.database.max_connections).unwrap_or(usize::MAX);
+    std::cmp::max(1, connections.saturating_mul(3) / 5)
 }
 
 /// 依据配置构造本地存储句柄。

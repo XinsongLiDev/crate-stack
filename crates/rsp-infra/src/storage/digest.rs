@@ -73,7 +73,11 @@ where
             break;
         }
         writer.write_all(&buffer[..read])?;
-        total += read as u64;
+        let read = u64::try_from(read)
+            .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
+        total = total.checked_add(read).ok_or_else(|| {
+            std::io::Error::new(std::io::ErrorKind::InvalidData, "读取字节数溢出")
+        })?;
     }
     Ok(total)
 }
@@ -131,9 +135,16 @@ impl<W: Write> HashingWriter<W> {
 
 impl<W: Write> Write for HashingWriter<W> {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let max_increment = i64::try_from(buf.len())
+            .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
+        self.size.checked_add(max_increment).ok_or_else(|| {
+            std::io::Error::new(std::io::ErrorKind::InvalidData, "写入字节数溢出")
+        })?;
         let written = self.inner.write(buf)?;
         self.hasher.update(&buf[..written]);
-        self.size += written as i64;
+        let written_i64 = i64::try_from(written)
+            .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
+        self.size += written_i64;
         Ok(written)
     }
 

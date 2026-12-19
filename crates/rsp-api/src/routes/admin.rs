@@ -197,7 +197,7 @@ async fn login(
         .same_site(cookie::SameSite::Strict)
         .path("/")
         .max_age(cookie::time::Duration::seconds(
-            auth.session_ttl_seconds() as i64
+            i64::try_from(auth.session_ttl_seconds()).unwrap_or(i64::MAX),
         ))
         .secure(auth.cookie_secure())
         .build()

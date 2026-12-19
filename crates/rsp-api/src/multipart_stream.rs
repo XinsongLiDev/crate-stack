@@ -76,7 +76,7 @@ pub(crate) async fn stream_field_to_file_with_digest(
             )
         })?;
         hasher.update(&chunk);
-        total = total.saturating_add(chunk.len() as u64);
+        total = total.saturating_add(u64::try_from(chunk.len()).unwrap_or(u64::MAX));
     }
     file.flush().await.map_err(|error| {
         ApiError::from(

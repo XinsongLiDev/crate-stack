@@ -369,7 +369,7 @@ impl RepositoryImportResponse {
             imported: responses.iter().map(|item| item.imported_files).sum(),
             skipped: responses.iter().map(|item| item.skipped_files).sum(),
             conflicts: 0,
-            snapshots: responses.len() as i64,
+            snapshots: i64::try_from(responses.len()).unwrap_or(i64::MAX),
             skipped_entries: Vec::new(),
             completeness: None,
         }
