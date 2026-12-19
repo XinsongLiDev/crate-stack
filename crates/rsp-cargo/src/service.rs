@@ -6,9 +6,10 @@
 
 use std::collections::BTreeMap;
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use chrono::{DateTime, Utc};
+use rsp_common::time::Clock;
 use rsp_common::{AppError, ErrorCode};
 use rsp_infra::entity::crate_version::{self, Column, Entity};
 use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, QueryOrder};
@@ -27,6 +28,11 @@ pub const INDEX_CACHE_MAX_ENTRIES: usize = 512;
 pub const INDEX_CACHE_MAX_BYTES: usize = 64 * 1024 * 1024;
 /// 代理缓存来源编码，索引输出时排除。
 pub const CRATE_VERSION_SOURCE_PROXY_CACHE: i32 = 4;
+
+/// 以 chrono 时长表示索引缓存 TTL，供与注入时钟比较。
+fn cache_ttl_chrono() -> chrono::Duration {
+    chrono::Duration::milliseconds(i64::try_from(INDEX_CACHE_TTL.as_millis()).unwrap_or(i64::MAX))
+}
 
 /// 上游代理索引提供者。
 ///
@@ -89,6 +95,7 @@ pub struct CargoIndexService<P: ProxyIndexProvider> {
     /// 发布年龄治理策略的稳定短摘要，参与索引缓存键。
     governance_fingerprint: String,
     cache: Mutex<IndexCache>,
+    clock: Clock,
 }
 
 impl<P: ProxyIndexProvider> CargoIndexService<P> {
@@ -103,6 +110,7 @@ impl<P: ProxyIndexProvider> CargoIndexService<P> {
             release_age_filter,
             governance_fingerprint,
             cache: Mutex::new(IndexCache::default()),
+            clock: Clock::system(),
         }
     }
 
@@ -136,6 +144,12 @@ impl<P: ProxyIndexProvider> CargoIndexService<P> {
         &self.release_age_filter
     }
 
+    /// 注入时间源；未注入时使用系统时钟。
+    pub fn with_clock(mut self, clock: Clock) -> Self {
+        self.clock = clock;
+        self
+    }
+
     /// 读取 sparse index 快照。
     pub async fn index(
         &self,
@@ -146,7 +160,7 @@ impl<P: ProxyIndexProvider> CargoIndexService<P> {
         let crate_name = CargoIndexPath::crate_name_from_path(index_path)?;
         let normalized_path = CargoIndexPath::to_index_path(&crate_name)?;
         let cache_key = self.cache_key(&registry, &normalized_path);
-        let now = rsp_common::time::now();
+        let now = self.clock.now();
 
         if let Some(snapshot) = self.cached(&cache_key, now) {
             return Ok(snapshot);
@@ -165,7 +179,7 @@ impl<P: ProxyIndexProvider> CargoIndexService<P> {
             now,
             Some(&self.release_age_filter),
         )?;
-        self.store(cache_key, snapshot.clone());
+        self.store(cache_key, snapshot.clone(), now);
         Ok(snapshot)
     }
 
@@ -246,7 +260,8 @@ impl<P: ProxyIndexProvider> CargoIndexService<P> {
             .cache
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let expired = cache.entries.get(key)?.stored_at.elapsed() >= INDEX_CACHE_TTL;
+        let expired =
+            now.signed_duration_since(cache.entries.get(key)?.stored_at) >= cache_ttl_chrono();
         if expired {
             cache.remove(key);
             return None;
@@ -260,7 +275,7 @@ impl<P: ProxyIndexProvider> CargoIndexService<P> {
         Some(snapshot)
     }
 
-    fn store(&self, key: String, snapshot: CargoIndexSnapshot) {
+    fn store(&self, key: String, snapshot: CargoIndexSnapshot, now: DateTime<Utc>) {
         let size = snapshot.body.len();
         // 单条索引超过总预算时不缓存，避免 LRU 预算被单条超大条目击穿。
         if size > INDEX_CACHE_MAX_BYTES {
@@ -271,13 +286,13 @@ impl<P: ProxyIndexProvider> CargoIndexService<P> {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         cache.remove(&key);
-        cache.evict_for(size);
+        cache.evict_for(size, now);
         let last_used = cache.tick();
         cache.entries.insert(
             key,
             IndexCacheEntry {
                 snapshot,
-                stored_at: Instant::now(),
+                stored_at: now,
                 last_used,
                 size,
             },
@@ -290,7 +305,7 @@ impl<P: ProxyIndexProvider> CargoIndexService<P> {
 #[derive(Debug)]
 struct IndexCacheEntry {
     snapshot: CargoIndexSnapshot,
-    stored_at: Instant,
+    stored_at: DateTime<Utc>,
     last_used: u64,
     size: usize,
 }
@@ -323,11 +338,11 @@ impl IndexCache {
     /// 淘汰最久未使用的条目，直到条目数与字节数都回到上限内。
     ///
     /// 调用时待写入条目的字节数尚未计入，因此按预留量判断字节上限。
-    fn evict_for(&mut self, reserve: usize) {
+    fn evict_for(&mut self, reserve: usize, now: DateTime<Utc>) {
         let expired: Vec<String> = self
             .entries
             .iter()
-            .filter(|(_, entry)| entry.stored_at.elapsed() >= INDEX_CACHE_TTL)
+            .filter(|(_, entry)| now.signed_duration_since(entry.stored_at) >= cache_ttl_chrono())
             .map(|(key, _)| key.clone())
             .collect();
         for key in expired {
@@ -459,6 +474,10 @@ fn map_db_error(error: sea_orm::DbErr) -> AppError {
 mod tests {
     use super::*;
 
+    fn base_time() -> DateTime<Utc> {
+        DateTime::from_timestamp(1_700_000_000, 0).expect("测试时间戳必须有效")
+    }
+
     fn snapshot(body: &str) -> CargoIndexSnapshot {
         CargoIndexSnapshot::new(body.to_owned(), None, rsp_common::time::now())
     }
@@ -471,7 +490,7 @@ mod tests {
     fn store_skips_oversized_snapshot() {
         let service = CargoIndexService::new(DatabaseConnection::default(), NoProxyIndex);
         let body = "x".repeat(INDEX_CACHE_MAX_BYTES + 1);
-        service.store("oversized".to_owned(), snapshot(&body));
+        service.store("oversized".to_owned(), snapshot(&body), base_time());
         assert!(
             service
                 .cache
@@ -485,16 +504,29 @@ mod tests {
     #[test]
     fn store_then_hit_refreshes_generated_at() {
         // 缓存读写不访问数据库，可用 Disconnected 连接构造服务。
-        let service = CargoIndexService::new(DatabaseConnection::default(), NoProxyIndex);
-        let written = rsp_common::time::now();
+        let base = base_time();
+        let service = CargoIndexService::new(DatabaseConnection::default(), NoProxyIndex)
+            .with_clock(Clock::new(move || base));
         let key = service.cache_key("hosted", "de/mo/demo");
-        service.store(key.clone(), snapshot("line"));
+        service.store(key.clone(), snapshot("line"), base);
 
-        let later = written + chrono::Duration::seconds(1);
+        let later = base + chrono::Duration::seconds(1);
         let hit = service.cached(&key, later).expect("写入后应命中");
         assert_eq!(hit.body, "line");
         assert_eq!(hit.generated_at, later, "命中应刷新生成时间");
         assert_eq!(service.cache.lock().map(|c| c.bytes).unwrap_or(0), 4);
+        assert!(
+            service
+                .cached(&key, base + chrono::Duration::seconds(4))
+                .is_some(),
+            "TTL 内应继续命中"
+        );
+        assert!(
+            service
+                .cached(&key, base + chrono::Duration::seconds(5))
+                .is_none(),
+            "恰好达到 TTL 应过期"
+        );
     }
 
     #[test]
@@ -549,14 +581,14 @@ mod tests {
     #[test]
     fn invalidate_crate_only_drops_target_entry() {
         let service = CargoIndexService::new(DatabaseConnection::default(), NoProxyIndex);
+        let now = base_time();
         let alpha = service.cache_key("hosted", "al/ph/alpha");
         let beta = service.cache_key("hosted", "be/ta/beta");
-        service.store(alpha.clone(), snapshot("alpha"));
-        service.store(beta.clone(), snapshot("beta"));
+        service.store(alpha.clone(), snapshot("alpha"), now);
+        service.store(beta.clone(), snapshot("beta"), now);
 
         service.invalidate_crate("hosted", "alpha");
 
-        let now = rsp_common::time::now();
         assert!(service.cached(&alpha, now).is_none());
         assert!(service.cached(&beta, now).is_some());
     }
@@ -564,6 +596,7 @@ mod tests {
     #[test]
     fn evict_for_drops_least_recently_used_entry_only() {
         let mut cache = IndexCache::default();
+        let now = base_time();
         // 填满条目上限，并以写入顺序确定 last_used。
         for index in 0..INDEX_CACHE_MAX_ENTRIES {
             let key = format!("crate-{index}");
@@ -572,7 +605,7 @@ mod tests {
                 key,
                 IndexCacheEntry {
                     snapshot: snapshot("line"),
-                    stored_at: Instant::now(),
+                    stored_at: now,
                     last_used,
                     size: 1,
                 },
@@ -587,7 +620,7 @@ mod tests {
             .expect("条目必须存在")
             .last_used = stamp;
 
-        cache.evict_for(1);
+        cache.evict_for(1, now);
 
         assert_eq!(cache.entries.len(), INDEX_CACHE_MAX_ENTRIES - 1);
         assert!(cache.entries.contains_key("crate-0"));
@@ -601,6 +634,7 @@ mod tests {
     #[test]
     fn evict_for_respects_byte_budget() {
         let mut cache = IndexCache::default();
+        let now = base_time();
         let half = INDEX_CACHE_MAX_BYTES / 2;
         for name in ["first", "second"] {
             let last_used = cache.tick();
@@ -608,7 +642,7 @@ mod tests {
                 name.to_owned(),
                 IndexCacheEntry {
                     snapshot: snapshot(name),
-                    stored_at: Instant::now(),
+                    stored_at: now,
                     last_used,
                     size: half,
                 },
@@ -616,7 +650,7 @@ mod tests {
             cache.bytes += half;
         }
         // 再写入 half 会超出 64 MiB，必须淘汰一个最旧条目而不是清空全部。
-        cache.evict_for(half);
+        cache.evict_for(half, now);
         assert_eq!(cache.entries.len(), 1);
         assert!(cache.entries.contains_key("second"));
         assert_eq!(cache.bytes, half);
@@ -625,17 +659,18 @@ mod tests {
     #[test]
     fn evict_for_purges_expired_entries_first() {
         let mut cache = IndexCache::default();
+        let now = base_time();
         cache.entries.insert(
             "stale".to_owned(),
             IndexCacheEntry {
                 snapshot: snapshot("stale"),
-                stored_at: Instant::now() - INDEX_CACHE_TTL - Duration::from_secs(1),
+                stored_at: now - chrono::Duration::seconds(6),
                 last_used: 1,
                 size: 10,
             },
         );
         cache.bytes = 10;
-        cache.evict_for(0);
+        cache.evict_for(0, now);
         assert!(cache.entries.is_empty());
         assert_eq!(cache.bytes, 0);
     }
@@ -647,7 +682,7 @@ mod tests {
             "key".to_owned(),
             IndexCacheEntry {
                 snapshot: snapshot("key"),
-                stored_at: Instant::now(),
+                stored_at: base_time(),
                 last_used: 1,
                 size: 42,
             },
