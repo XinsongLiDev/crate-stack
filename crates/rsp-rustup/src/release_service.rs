@@ -49,14 +49,17 @@ const BUNDLED_CATALOG_RESOURCE: &str =
     include_str!("../resources/rustup/bundled-release-versions.json");
 
 /// 官方公告页链接选择器：`<a href="...">Rust 1.x.y</a>`。
-static RELEASE_ANCHOR_SELECTOR: LazyLock<Selector> =
-    LazyLock::new(|| Selector::parse("a[href]").expect("内置链接选择器必然可编译"));
+static RELEASE_ANCHOR_SELECTOR: LazyLock<Result<Selector, String>> =
+    LazyLock::new(|| Selector::parse("a[href]").map_err(|error| format!("{error:?}")));
 /// 公告链接中的日期段 `/yyyy/MM/dd/`。
-static URL_DATE_PATTERN: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"/(\d{4})/(\d{2})/(\d{2})/").expect("内置日期正则必然可编译"));
+static URL_DATE_PATTERN: LazyLock<Result<Regex, String>> = LazyLock::new(|| {
+    Regex::new(r"/(\d{4})/(\d{2})/(\d{2})/")
+        .map_err(|error| format!("内置日期正则无法编译：{error}"))
+});
 /// 链接文本中的版本号 `Rust 1.x[.y]`，忽略大小写。
-static VERSION_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)Rust\s+([0-9]+\.[0-9]+(?:\.[0-9]+)?)").expect("内置版本正则必然可编译")
+static VERSION_PATTERN: LazyLock<Result<Regex, String>> = LazyLock::new(|| {
+    Regex::new(r"(?i)Rust\s+([0-9]+\.[0-9]+(?:\.[0-9]+)?)")
+        .map_err(|error| format!("内置版本正则无法编译：{error}"))
 });
 
 /// 版本目录条目。
@@ -410,7 +413,21 @@ pub fn parse_release_catalog(html: &str, base_url: &str) -> Vec<RustupReleaseCat
     let base = url::Url::parse(base_url).ok();
     let document = Html::parse_document(html);
     let mut entries: Vec<RustupReleaseCatalogEntry> = Vec::new();
-    for element in document.select(&RELEASE_ANCHOR_SELECTOR) {
+    let selector = match &*RELEASE_ANCHOR_SELECTOR {
+        Ok(selector) => selector,
+        Err(error) => {
+            tracing::error!(error = %error, "内置发布公告链接选择器无法解析");
+            return entries;
+        }
+    };
+    let version_pattern = match &*VERSION_PATTERN {
+        Ok(pattern) => pattern,
+        Err(error) => {
+            tracing::error!(error = %error, "内置发布公告版本正则无法编译");
+            return entries;
+        }
+    };
+    for element in document.select(selector) {
         let Some(href) = element.value().attr("href").map(str::trim) else {
             continue;
         };
@@ -418,7 +435,7 @@ pub fn parse_release_catalog(html: &str, base_url: &str) -> Vec<RustupReleaseCat
             continue;
         }
         let text = element.text().collect::<Vec<_>>().join(" ");
-        let Some(version) = VERSION_PATTERN
+        let Some(version) = version_pattern
             .captures(&text)
             .and_then(|captures| captures.get(1))
             .map(|value| normalize_version(value.as_str()))
@@ -497,7 +514,14 @@ fn compare_release_date(
 
 /// 从链接中提取 `yyyy-MM-dd` 日期；非法日期返回 None。
 fn release_date_of(url: &str) -> Option<String> {
-    let captures = URL_DATE_PATTERN.captures(url)?;
+    let pattern = match &*URL_DATE_PATTERN {
+        Ok(pattern) => pattern,
+        Err(error) => {
+            tracing::error!(error = %error, "内置发布公告日期正则无法编译");
+            return None;
+        }
+    };
+    let captures = pattern.captures(url)?;
     let year = captures.get(1)?.as_str().parse::<i32>().ok()?;
     let month = captures.get(2)?.as_str().parse::<u32>().ok()?;
     let day = captures.get(3)?.as_str().parse::<u32>().ok()?;

@@ -172,7 +172,7 @@ pub fn parse_identity(raw: &str) -> Option<ManifestIdentity> {
     if value.is_empty() {
         return None;
     }
-    if let Some(captures) = dated_identity_regex().captures(&value) {
+    if let Some(captures) = dated_identity_regex()?.captures(&value) {
         return Some(ManifestIdentity::Dated {
             channel: captures.get(1)?.as_str().to_owned(),
             date: captures.get(2)?.as_str().to_owned(),
@@ -193,18 +193,18 @@ pub fn identity_from_path(path: &str) -> Option<ManifestIdentity> {
     let trimmed = normalized
         .strip_suffix(".sha256")
         .unwrap_or(normalized.as_str());
-    if let Some(captures) = dated_manifest_regex().captures(trimmed) {
+    if let Some(captures) = dated_manifest_regex()?.captures(trimmed) {
         return Some(ManifestIdentity::Dated {
             channel: captures.get(2)?.as_str().to_owned(),
             date: captures.get(1)?.as_str().to_owned(),
         });
     }
-    if let Some(captures) = channel_manifest_regex().captures(trimmed) {
+    if let Some(captures) = channel_manifest_regex()?.captures(trimmed) {
         return Some(ManifestIdentity::Channel(
             captures.get(1)?.as_str().to_owned(),
         ));
     }
-    if let Some(captures) = version_manifest_regex().captures(trimmed) {
+    if let Some(captures) = version_manifest_regex()?.captures(trimmed) {
         let version = captures.get(1)?.as_str();
         // 文件名只是候选：还要过版本规则，避免把 `channel-rust-2024-01-01.toml`
         // 这类带日期的文件名误认成精确版本。
@@ -233,34 +233,61 @@ pub fn manifest_file_name(identity: &ManifestIdentity) -> String {
     }
 }
 
-fn dated_identity_regex() -> &'static Regex {
-    static REGEX: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
-    REGEX.get_or_init(|| {
-        Regex::new(r"^(stable|beta|nightly)-(\d{4}-\d{2}-\d{2})$").expect("dated identity regex")
-    })
+fn dated_identity_regex() -> Option<&'static Regex> {
+    static REGEX: std::sync::LazyLock<Result<Regex, String>> = std::sync::LazyLock::new(|| {
+        Regex::new(r"^(stable|beta|nightly)-(\d{4}-\d{2}-\d{2})$")
+            .map_err(|error| format!("dated identity regex: {error}"))
+    });
+    match &*REGEX {
+        Ok(regex) => Some(regex),
+        Err(error) => {
+            tracing::error!(error = %error, "Rust 日期化身份正则无法编译");
+            None
+        }
+    }
 }
 
-fn dated_manifest_regex() -> &'static Regex {
-    static REGEX: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
-    REGEX.get_or_init(|| {
+fn dated_manifest_regex() -> Option<&'static Regex> {
+    static REGEX: std::sync::LazyLock<Result<Regex, String>> = std::sync::LazyLock::new(|| {
         Regex::new(r"^(\d{4}-\d{2}-\d{2})/channel-rust-(stable|beta|nightly)\.toml$")
-            .expect("dated manifest regex")
-    })
+            .map_err(|error| format!("dated manifest regex: {error}"))
+    });
+    match &*REGEX {
+        Ok(regex) => Some(regex),
+        Err(error) => {
+            tracing::error!(error = %error, "Rust 日期化 manifest 正则无法编译");
+            None
+        }
+    }
 }
 
-fn channel_manifest_regex() -> &'static Regex {
-    static REGEX: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
-    REGEX.get_or_init(|| {
-        Regex::new(r"^channel-rust-(stable|beta|nightly)\.toml$").expect("channel manifest regex")
-    })
+fn channel_manifest_regex() -> Option<&'static Regex> {
+    static REGEX: std::sync::LazyLock<Result<Regex, String>> = std::sync::LazyLock::new(|| {
+        Regex::new(r"^channel-rust-(stable|beta|nightly)\.toml$")
+            .map_err(|error| format!("channel manifest regex: {error}"))
+    });
+    match &*REGEX {
+        Ok(regex) => Some(regex),
+        Err(error) => {
+            tracing::error!(error = %error, "Rust 通道 manifest 正则无法编译");
+            None
+        }
+    }
 }
 
 /// manifest 文件名里的版本候选；合法性由 `crate::version::is_exact_version` 判定。
-fn version_manifest_regex() -> &'static Regex {
-    static REGEX: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
-    REGEX.get_or_init(|| {
-        Regex::new(r"^channel-rust-([0-9][0-9A-Za-z._+-]*)\.toml$").expect("version manifest regex")
-    })
+fn version_manifest_regex() -> Option<&'static Regex> {
+    static REGEX: std::sync::LazyLock<Result<Regex, String>> = std::sync::LazyLock::new(|| {
+        Regex::new(r"^channel-rust-([0-9][0-9A-Za-z._+-]*)\.toml$")
+            .map_err(|error| format!("version manifest regex: {error}"))
+    });
+    match &*REGEX {
+        Ok(regex) => Some(regex),
+        Err(error) => {
+            tracing::error!(error = %error, "Rust 版本 manifest 正则无法编译");
+            None
+        }
+    }
 }
 
 #[cfg(test)]

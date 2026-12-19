@@ -10,6 +10,8 @@
 //! `crate::path`（manifest 身份解析）与 `crate::manifest`（manifest 正文解析）都调用这里，
 //! 不得再各自维护一套正则或字符集。
 
+use std::sync::LazyLock;
+
 use regex::Regex;
 use rsp_common::{AppError, ErrorCode};
 
@@ -23,7 +25,7 @@ pub fn is_rolling_channel(value: &str) -> bool {
 
 /// 判断是否日期化 channel，形如 `stable-2024-01-01`（大小写不敏感）。
 pub fn is_dated_channel(value: &str) -> bool {
-    dated_channel_regex().is_match(&normalize_text(value))
+    dated_channel_regex().is_some_and(|regex| regex.is_match(&normalize_text(value)))
 }
 
 /// 判断是否精确版本，形如 `1.99.0` 或 `1.99.0-nightly`（数字开头）。
@@ -33,7 +35,8 @@ pub fn is_dated_channel(value: &str) -> bool {
 /// `channel-rust-2024-01-01.toml` 被当成精确版本 manifest。
 pub fn is_exact_version(value: &str) -> bool {
     let normalized = normalize_text(value);
-    normalized.chars().all(is_version_char) && exact_version_pattern().is_match(&normalized)
+    normalized.chars().all(is_version_char)
+        && exact_version_pattern().is_some_and(|regex| regex.is_match(&normalized))
 }
 
 /// 校验版本、滚动 channel 或日期化 channel（大小写不敏感）。
@@ -74,18 +77,24 @@ pub fn normalize_version(raw: &str) -> Result<String, AppError> {
 /// manifest 的 `pkg.rust.version` 带括号内的提交号与日期，不能直接当版本用；
 /// 提取结果必须通过同一套 `is_exact_version` 校验。
 pub fn extract_version(text: &str) -> Option<String> {
-    let matched = version_in_text_pattern().find(text)?;
+    let matched = version_in_text_pattern()?.find(text)?;
     let candidate = matched.as_str();
     is_exact_version(candidate).then_some(normalize_text(candidate))
 }
 
 /// 在自由文本里搜索精确版本：同上形态，但允许前后有其它内容。
-fn version_in_text_pattern() -> &'static Regex {
-    static REGEX: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
-    REGEX.get_or_init(|| {
+fn version_in_text_pattern() -> Option<&'static Regex> {
+    static REGEX: LazyLock<Result<Regex, String>> = LazyLock::new(|| {
         Regex::new(r"[0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9a-zA-Z._-]+)?")
-            .expect("version in text pattern")
-    })
+            .map_err(|error| format!("version in text pattern: {error}"))
+    });
+    match &*REGEX {
+        Ok(regex) => Some(regex),
+        Err(error) => {
+            tracing::error!(error = %error, "Rust 版本提取正则无法编译");
+            None
+        }
+    }
 }
 
 /// 统一小写化的文本形式。
@@ -98,20 +107,33 @@ fn is_version_char(character: char) -> bool {
     character.is_ascii_alphanumeric() || matches!(character, '.' | '_' | '+' | '-')
 }
 
-fn dated_channel_regex() -> &'static Regex {
-    static REGEX: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
-    REGEX.get_or_init(|| {
-        Regex::new(r"^(stable|beta|nightly)-\d{4}-\d{2}-\d{2}$").expect("dated channel regex")
-    })
+fn dated_channel_regex() -> Option<&'static Regex> {
+    static REGEX: LazyLock<Result<Regex, String>> = LazyLock::new(|| {
+        Regex::new(r"^(stable|beta|nightly)-\d{4}-\d{2}-\d{2}$")
+            .map_err(|error| format!("dated channel regex: {error}"))
+    });
+    match &*REGEX {
+        Ok(regex) => Some(regex),
+        Err(error) => {
+            tracing::error!(error = %error, "Rust 日期化通道正则无法编译");
+            None
+        }
+    }
 }
 
 /// 整串匹配的精确版本形态：`MAJOR.MINOR.PATCH` 加上可选的 `-`/`+` 后缀。
-fn exact_version_pattern() -> &'static Regex {
-    static REGEX: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
-    REGEX.get_or_init(|| {
+fn exact_version_pattern() -> Option<&'static Regex> {
+    static REGEX: LazyLock<Result<Regex, String>> = LazyLock::new(|| {
         Regex::new(r"^[0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9a-zA-Z._-]+)?$")
-            .expect("exact version pattern")
-    })
+            .map_err(|error| format!("exact version pattern: {error}"))
+    });
+    match &*REGEX {
+        Ok(regex) => Some(regex),
+        Err(error) => {
+            tracing::error!(error = %error, "Rust 精确版本正则无法编译");
+            None
+        }
+    }
 }
 
 #[cfg(test)]
