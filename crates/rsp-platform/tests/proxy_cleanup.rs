@@ -6,6 +6,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
+use chrono::DateTime;
 use rsp_infra::entity::{artifact, proxy_cache_entry};
 use rsp_infra::{LocalStorage, StoredObject};
 use rsp_platform::proxy::{
@@ -14,7 +15,15 @@ use rsp_platform::proxy::{
 };
 use sea_orm::{ActiveModelTrait, DatabaseConnection, EntityTrait, Set};
 
+const TEST_NOW_MS: i64 = 1_700_000_000_000;
+
 static SCHEMA_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn test_clock() -> rsp_common::time::Clock {
+    rsp_common::time::Clock::new(|| {
+        DateTime::from_timestamp_millis(TEST_NOW_MS).expect("固定毫秒时间戳必须可转换")
+    })
+}
 
 async fn prepare() -> Option<(DatabaseConnection, LocalStorage)> {
     let seq = SCHEMA_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -62,7 +71,6 @@ async fn seed_entry(
 ) -> i64 {
     let stored = write_file(storage, relative, cache_key.as_bytes());
     set_modified(storage, relative, last_access_at);
-    let now = rsp_common::time::now().timestamp_millis();
     let model = proxy_cache_entry::ActiveModel {
         namespace: Set(namespace),
         repository_code: Set("hosted".to_owned()),
@@ -78,8 +86,8 @@ async fn seed_entry(
         last_validated_at: Set(last_access_at),
         last_access_at: Set(last_access_at),
         expires_at: Set(last_access_at),
-        created_at: Set(now),
-        updated_at: Set(now),
+        created_at: Set(TEST_NOW_MS),
+        updated_at: Set(TEST_NOW_MS),
         ..Default::default()
     };
     model.insert(database).await.expect("插入缓存条目失败").id
@@ -100,7 +108,7 @@ fn service(
     config: rsp_config::ProxyCacheConfig,
     active: Arc<ActiveCachePaths>,
 ) -> ProxyCacheCleanupService {
-    ProxyCacheCleanupService::new(database, storage, config, active)
+    ProxyCacheCleanupService::new(database, storage, config, active).with_clock(test_clock())
 }
 
 async fn count_entries(database: &DatabaseConnection) -> usize {
@@ -116,7 +124,6 @@ async fn expired_entry_is_removed_with_file() {
     let Some((database, storage)) = prepare().await else {
         return;
     };
-    let now = rsp_common::time::now().timestamp_millis();
     let relative = "cargo/proxy-cache/hosted/demo/1.0.0/demo-1.0.0.crate";
     seed_entry(
         &database,
@@ -124,7 +131,7 @@ async fn expired_entry_is_removed_with_file() {
         3,
         "demo/1.0.0",
         relative,
-        now - 7_200_000,
+        TEST_NOW_MS - 7_200_000,
     )
     .await;
     let cleanup = service(
@@ -144,7 +151,6 @@ async fn referenced_entry_is_kept() {
     let Some((database, storage)) = prepare().await else {
         return;
     };
-    let now = rsp_common::time::now().timestamp_millis();
     let relative = "cargo/proxy-cache/hosted/used/1.0.0/used-1.0.0.crate";
     seed_entry(
         &database,
@@ -152,7 +158,7 @@ async fn referenced_entry_is_kept() {
         3,
         "used/1.0.0",
         relative,
-        now - 7_200_000,
+        TEST_NOW_MS - 7_200_000,
     )
     .await;
     let stored = write_file(&storage, relative, b"used");
@@ -163,8 +169,12 @@ async fn referenced_entry_is_kept() {
         storage_path: Set(relative.to_owned()),
         size_bytes: Set(stored.size as i64),
         sha256: Set(stored.sha256),
-        created_at: Set(rsp_common::time::now().fixed_offset()),
-        updated_at: Set(rsp_common::time::now().fixed_offset()),
+        created_at: Set(DateTime::from_timestamp_millis(TEST_NOW_MS)
+            .expect("固定毫秒时间戳必须可转换")
+            .fixed_offset()),
+        updated_at: Set(DateTime::from_timestamp_millis(TEST_NOW_MS)
+            .expect("固定毫秒时间戳必须可转换")
+            .fixed_offset()),
         ..Default::default()
     }
     .insert(&database)
@@ -187,11 +197,18 @@ async fn quota_evicts_oldest_entries() {
     let Some((database, storage)) = prepare().await else {
         return;
     };
-    let now = rsp_common::time::now().timestamp_millis();
     let older = "cargo/proxy-cache/hosted/old/1.0.0/old-1.0.0.crate";
     let newer = "cargo/proxy-cache/hosted/new/1.0.0/new-1.0.0.crate";
-    seed_entry(&database, &storage, 3, "old/1.0.0", older, now - 1_000).await;
-    seed_entry(&database, &storage, 3, "new/1.0.0", newer, now).await;
+    seed_entry(
+        &database,
+        &storage,
+        3,
+        "old/1.0.0",
+        older,
+        TEST_NOW_MS - 1_000,
+    )
+    .await;
+    seed_entry(&database, &storage, 3, "new/1.0.0", newer, TEST_NOW_MS).await;
     // 两条各 9 字节，合计 18；上限 12、目标 90% = 10，淘汰最旧一条后 9 <= 10 即停止。
     let quota = rsp_config::ProxyCacheConfig {
         max_total_bytes: 12,
@@ -215,8 +232,7 @@ async fn orphan_files_are_collected_but_bootstrap_is_protected() {
     let Some((database, storage)) = prepare().await else {
         return;
     };
-    let now = rsp_common::time::now().timestamp_millis();
-    let old = now - 7_200_000;
+    let old = TEST_NOW_MS - 7_200_000;
     let orphan = format!("{CARGO_PROXY_CACHE_ROOT}/hosted/ghost/1.0.0/ghost-1.0.0.crate");
     write_file(&storage, &orphan, b"ghost");
     set_modified(&storage, &orphan, old);
@@ -245,7 +261,6 @@ async fn active_download_is_not_deleted() {
     let Some((database, storage)) = prepare().await else {
         return;
     };
-    let now = rsp_common::time::now().timestamp_millis();
     let relative = format!("{CARGO_PROXY_CACHE_ROOT}/hosted/live/1.0.0/live-1.0.0.crate");
     seed_entry(
         &database,
@@ -253,7 +268,7 @@ async fn active_download_is_not_deleted() {
         3,
         "live/1.0.0",
         &relative,
-        now - 7_200_000,
+        TEST_NOW_MS - 7_200_000,
     )
     .await;
     let active = Arc::new(ActiveCachePaths::new());
@@ -283,13 +298,12 @@ async fn temporary_upload_files_are_removed() {
     let Some((database, storage)) = prepare().await else {
         return;
     };
-    let now = rsp_common::time::now().timestamp_millis();
     let temp = format!("{TMP_ROOT}/upload-1234.tmp");
     write_file(&storage, &temp, b"partial");
-    set_modified(&storage, &temp, now - 7_200_000);
+    set_modified(&storage, &temp, TEST_NOW_MS - 7_200_000);
     let keep = format!("{TMP_ROOT}/keep-1234.tmp");
     write_file(&storage, &keep, b"keep");
-    set_modified(&storage, &keep, now - 7_200_000);
+    set_modified(&storage, &keep, TEST_NOW_MS - 7_200_000);
     let cleanup = service(
         database.clone(),
         storage.clone(),
@@ -307,7 +321,6 @@ async fn rustup_update_cache_entries_are_eligible_for_expiry() {
     let Some((database, storage)) = prepare().await else {
         return;
     };
-    let now = rsp_common::time::now().timestamp_millis();
     let relative = format!("{RUSTUP_UPDATE_CACHE_ROOT}/release-stable.toml");
     seed_entry(
         &database,
@@ -315,7 +328,7 @@ async fn rustup_update_cache_entries_are_eligible_for_expiry() {
         5,
         "release-stable.toml",
         &relative,
-        now - 7_200_000,
+        TEST_NOW_MS - 7_200_000,
     )
     .await;
     let cleanup = service(

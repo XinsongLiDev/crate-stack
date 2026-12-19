@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use rsp_common::AppError;
+use rsp_common::time::Clock;
 use rsp_config::ProxyCacheConfig;
 use rsp_infra::entity::proxy_cache_entry;
 use rsp_infra::storage::LocalStorage;
@@ -79,6 +80,7 @@ pub struct ProxyCacheCleanupService {
     storage: LocalStorage,
     config: ProxyCacheConfig,
     active_paths: Arc<ActiveCachePaths>,
+    clock: Clock,
 }
 
 impl ProxyCacheCleanupService {
@@ -99,12 +101,21 @@ impl ProxyCacheCleanupService {
             storage,
             config,
             active_paths,
+            clock: Clock::system(),
         }
+    }
+
+    /// 使用指定时钟判断保留期，便于测试注入。
+    #[must_use]
+    pub fn with_clock(mut self, clock: Clock) -> Self {
+        self.metadata = self.metadata.with_clock(clock.clone());
+        self.clock = clock;
+        self
     }
 
     /// 执行一次完整清理。
     pub async fn cleanup(&self) -> Result<ProxyCacheCleanupReport, AppError> {
-        let now = rsp_common::time::now().timestamp_millis();
+        let now = self.clock.now().timestamp_millis();
         let entries = self.metadata.find_all().await?;
         let referenced = self.referenced_paths(&entries).await;
         let mut report = ProxyCacheCleanupReport::default();
