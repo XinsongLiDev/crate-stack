@@ -117,7 +117,7 @@ fn read_process_memory() -> Result<ProcessMemoryView, String> {
     // 也无需 CloseHandle。
     let process: HANDLE = unsafe { GetCurrentProcess() };
     let mut counters = PROCESS_MEMORY_COUNTERS_EX {
-        cb: std::mem::size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32,
+        cb: u32::try_from(std::mem::size_of::<PROCESS_MEMORY_COUNTERS_EX>()).unwrap_or(u32::MAX),
         PageFaultCount: 0,
         PeakWorkingSetSize: 0,
         WorkingSetSize: 0,
@@ -142,9 +142,9 @@ fn read_process_memory() -> Result<ProcessMemoryView, String> {
         return Err("GetProcessMemoryInfo 调用失败".to_owned());
     }
     Ok(ProcessMemoryView {
-        working_set_size: counters.WorkingSetSize as u64,
-        pagefile_usage: counters.PagefileUsage as u64,
-        peak_working_set_size: counters.PeakWorkingSetSize as u64,
+        working_set_size: u64::try_from(counters.WorkingSetSize).unwrap_or(u64::MAX),
+        pagefile_usage: u64::try_from(counters.PagefileUsage).unwrap_or(u64::MAX),
+        peak_working_set_size: u64::try_from(counters.PeakWorkingSetSize).unwrap_or(u64::MAX),
     })
 }
 

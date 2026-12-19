@@ -388,7 +388,7 @@ impl PermissionSet {
 
     /// 权限数量。
     pub fn len(&self) -> usize {
-        self.0.count_ones() as usize
+        usize::try_from(self.0.count_ones()).unwrap_or(usize::MAX)
     }
 
     /// 并集。

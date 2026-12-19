@@ -40,7 +40,7 @@ static GLOBAL_MEMORY: OnceLock<Cache<String, CachedDigest>> = OnceLock::new();
 
 fn global_memory() -> Cache<String, CachedDigest> {
     GLOBAL_MEMORY
-        .get_or_init(|| memory_cache(MEMORY_CACHE_CAPACITY as u64))
+        .get_or_init(|| memory_cache(u64::try_from(MEMORY_CACHE_CAPACITY).unwrap_or(u64::MAX)))
         .clone()
 }
 
