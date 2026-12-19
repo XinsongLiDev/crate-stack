@@ -38,12 +38,20 @@ pub fn cleanup_expired_exports(
     storage: &LocalStorage,
     config: &ExportRetentionConfig,
 ) -> Result<usize, AppError> {
+    cleanup_expired_exports_at(storage, config, now_millis())
+}
+
+fn cleanup_expired_exports_at(
+    storage: &LocalStorage,
+    config: &ExportRetentionConfig,
+    now_ms: i64,
+) -> Result<usize, AppError> {
     let root = storage.resolve(Path::new(EXPORT_DIRECTORY))?;
     if !root.is_dir() {
         return Ok(0);
     }
     let files = list_regular_files(&root)?;
-    let cutoff = now_millis().saturating_sub(i64::try_from(config.ttl_ms).unwrap_or(i64::MAX));
+    let cutoff = now_ms.saturating_sub(i64::try_from(config.ttl_ms).unwrap_or(i64::MAX));
     let mut deleted = 0_usize;
     let mut retained: Vec<Vec<PathBuf>> = Vec::new();
     for group in build_retention_groups(&root, &files) {
@@ -59,7 +67,15 @@ pub fn cleanup_expired_exports(
 
 /// 清理导入 staging 与直接导入遗留的过期文件，返回删除的文件数。
 pub fn cleanup_import_staging(storage: &LocalStorage, ttl_ms: u64) -> Result<usize, AppError> {
-    let cutoff = now_millis().saturating_sub(i64::try_from(ttl_ms).unwrap_or(i64::MAX));
+    cleanup_import_staging_at(storage, ttl_ms, now_millis())
+}
+
+fn cleanup_import_staging_at(
+    storage: &LocalStorage,
+    ttl_ms: u64,
+    now_ms: i64,
+) -> Result<usize, AppError> {
+    let cutoff = now_ms.saturating_sub(i64::try_from(ttl_ms).unwrap_or(i64::MAX));
     let mut deleted = 0_usize;
     for relative in [IMPORT_DIRECTORY, RUSTUP_STAGING_DIRECTORY] {
         let directory = storage.resolve(Path::new(relative))?;
@@ -347,6 +363,17 @@ mod tests {
         fs::write(path, content).expect("写入文件失败");
     }
 
+    fn set_modified_millis(root: &Path, relative: &str, millis: u64) {
+        let path = root.join(relative);
+        let file = fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .expect("打开文件设置修改时间失败");
+        let modified = UNIX_EPOCH + std::time::Duration::from_millis(millis);
+        file.set_times(fs::FileTimes::new().set_modified(modified))
+            .expect("设置文件修改时间失败");
+    }
+
     #[test]
     fn expired_manifest_group_is_deleted_as_a_whole() {
         let (storage, root) = temp_storage("group");
@@ -356,13 +383,14 @@ mod tests {
             br#"{"volumes":[{"fileName":"set-volume-1.tar"}]}"#,
         );
         write_file(&root, "exports/set-volume-1.tar", b"volume");
-        std::thread::sleep(std::time::Duration::from_millis(5));
+        set_modified_millis(&root, "exports/set-manifest.json", 1_000_000);
+        set_modified_millis(&root, "exports/set-volume-1.tar", 1_000_000);
         let config = ExportRetentionConfig {
             ttl_ms: 0,
             cleanup_delay_ms: 3_600_000,
             max_total_bytes: 0,
         };
-        let deleted = cleanup_expired_exports(&storage, &config).expect("清理应成功");
+        let deleted = cleanup_expired_exports_at(&storage, &config, 2_000_000).expect("清理应成功");
         assert_eq!(deleted, 2);
         assert!(!root.join("exports/set-volume-1.tar").exists());
         let _ = fs::remove_dir_all(&root);
@@ -383,14 +411,15 @@ mod tests {
     fn total_size_limit_removes_oldest_group_first() {
         let (storage, root) = temp_storage("size");
         write_file(&root, "exports/old.tar", &[0_u8; 16]);
-        std::thread::sleep(std::time::Duration::from_millis(5));
+        set_modified_millis(&root, "exports/old.tar", 1_000_000);
         write_file(&root, "exports/new.tar", &[0_u8; 16]);
+        set_modified_millis(&root, "exports/new.tar", 2_000_000);
         let config = ExportRetentionConfig {
             ttl_ms: 604_800_000,
             cleanup_delay_ms: 3_600_000,
             max_total_bytes: 20,
         };
-        let deleted = cleanup_expired_exports(&storage, &config).expect("清理应成功");
+        let deleted = cleanup_expired_exports_at(&storage, &config, 2_000_000).expect("清理应成功");
         assert_eq!(deleted, 1);
         assert!(!root.join("exports/old.tar").exists());
         assert!(root.join("exports/new.tar").exists());
@@ -404,8 +433,14 @@ mod tests {
         write_file(&root, "rustup/imports/staging/stale.tar", b"stale");
         write_file(&root, "cargo/hosted/imports/staging/stale.crate", b"stale");
         write_file(&root, "cargo/hosted/uploads/keep.crate", b"keep");
-        std::thread::sleep(std::time::Duration::from_millis(5));
-        let deleted = cleanup_import_staging(&storage, 0).expect("清理应成功");
+        for relative in [
+            "imports/stale.zip",
+            "rustup/imports/staging/stale.tar",
+            "cargo/hosted/imports/staging/stale.crate",
+        ] {
+            set_modified_millis(&root, relative, 1_000_000);
+        }
+        let deleted = cleanup_import_staging_at(&storage, 0, 2_000_000).expect("清理应成功");
         assert_eq!(deleted, 3);
         assert!(root.join("cargo/hosted/uploads/keep.crate").exists());
         let _ = fs::remove_dir_all(&root);

@@ -281,12 +281,16 @@ impl<T> SnapshotCache<T> {
 
     /// 取未过期的快照；未命中或已过期返回 `None`，过期条目顺带清除。
     pub fn get(&self) -> Option<Arc<T>> {
+        self.get_at(Instant::now())
+    }
+
+    pub(crate) fn get_at(&self, now: Instant) -> Option<Arc<T>> {
         if !self.enabled() {
             return None;
         }
         let mut guard = self.lock();
         let cached = guard.as_ref()?;
-        if cached.stored_at.elapsed() >= self.ttl {
+        if now.saturating_duration_since(cached.stored_at) >= self.ttl {
             *guard = None;
             return None;
         }
@@ -295,12 +299,16 @@ impl<T> SnapshotCache<T> {
 
     /// 写入一次真实结果。
     pub fn put(&self, value: T) {
+        self.put_at(value, Instant::now());
+    }
+
+    pub(crate) fn put_at(&self, value: T, now: Instant) {
         if !self.enabled() {
             return;
         }
         *self.lock() = Some(CachedSnapshot {
             value: Arc::new(value),
-            stored_at: Instant::now(),
+            stored_at: now,
         });
     }
 
@@ -529,9 +537,20 @@ mod tests {
     #[test]
     fn expired_entry_is_dropped() {
         let cache = StorageUsageCache::new(Duration::from_millis(10));
-        cache.put(&sample_view(5));
-        std::thread::sleep(Duration::from_millis(20));
-        assert!(cache.get().is_none());
+        let base = Instant::now();
+        cache.inner.put_at(sample_view(5), base);
+        assert!(
+            cache
+                .inner
+                .get_at(base + Duration::from_millis(9))
+                .is_some()
+        );
+        assert!(
+            cache
+                .inner
+                .get_at(base + Duration::from_millis(10))
+                .is_none()
+        );
     }
 
     fn sample_view(total_bytes: u64) -> StorageUsageView {
