@@ -34,7 +34,9 @@ pub fn read_payload<R: std::io::Read>(
         MAX_METADATA_BYTES,
         ErrorCode::CargoExportRegistryLimitExceeded,
     )?;
-    let metadata_bytes = read_exactly(reader, metadata_length as usize).map_err(|_| {
+    let metadata_length =
+        usize::try_from(metadata_length).map_err(|_| AppError::new(ErrorCode::InternalError))?;
+    let metadata_bytes = read_exactly(reader, metadata_length).map_err(|_| {
         AppError::with_message(
             ErrorCode::CargoExportFileNameInvalid,
             "Cargo publish 元数据长度不完整",
@@ -117,7 +119,9 @@ where
         ErrorCode::CargoExportRegistryLimitExceeded,
     )
     .await?;
-    let mut metadata_bytes = vec![0_u8; metadata_length as usize];
+    let metadata_length =
+        usize::try_from(metadata_length).map_err(|_| AppError::new(ErrorCode::InternalError))?;
+    let mut metadata_bytes = vec![0_u8; metadata_length];
     read_exactly_async(reader, &mut metadata_bytes)
         .await
         .map_err(|_| {
@@ -219,7 +223,7 @@ fn read_length<R: std::io::Read>(
     };
     let mut buffer = [0_u8; 4];
     buffer.copy_from_slice(&bytes);
-    let length = u32::from_le_bytes(buffer) as u64;
+    let length = u64::from(u32::from_le_bytes(buffer));
     if length > max {
         return Err(AppError::with_message(
             too_large,
@@ -245,7 +249,8 @@ fn copy_exactly<R: std::io::Read, W: std::io::Write>(
     let mut remaining = count;
     let mut buffer = vec![0_u8; COPY_BUFFER_SIZE];
     while remaining > 0 {
-        let want = remaining.min(COPY_BUFFER_SIZE as u64) as usize;
+        let want = usize::try_from(remaining)
+            .map_or(COPY_BUFFER_SIZE, |value| value.min(COPY_BUFFER_SIZE));
         let read = reader.read(&mut buffer[..want]).map_err(|error| {
             tracing::error!(error = %error, "读取 publish crate 内容失败");
             AppError::from(ErrorCode::InternalError).with_source(error)
@@ -257,7 +262,8 @@ fn copy_exactly<R: std::io::Read, W: std::io::Write>(
             tracing::error!(error = %error, "写入 publish crate 内容失败");
             AppError::from(ErrorCode::InternalError).with_source(error)
         })?;
-        remaining -= read as u64;
+        let read = u64::try_from(read).map_err(|_| AppError::new(ErrorCode::InternalError))?;
+        remaining -= read;
     }
     Ok(count)
 }
@@ -278,7 +284,7 @@ where
             "Cargo publish 请求体长度不完整",
         ));
     }
-    let length = u32::from_le_bytes(buffer) as u64;
+    let length = u64::from(u32::from_le_bytes(buffer));
     if length > max {
         return Err(AppError::with_message(
             too_large,
@@ -310,7 +316,8 @@ where
     let mut remaining = count;
     let mut buffer = vec![0_u8; COPY_BUFFER_SIZE];
     while remaining > 0 {
-        let want = remaining.min(COPY_BUFFER_SIZE as u64) as usize;
+        let want = usize::try_from(remaining)
+            .map_or(COPY_BUFFER_SIZE, |value| value.min(COPY_BUFFER_SIZE));
         let read = reader.read(&mut buffer[..want]).await.map_err(|error| {
             tracing::error!(error = %error, "读取 publish crate 内容失败");
             AppError::from(ErrorCode::InternalError).with_source(error)
@@ -322,7 +329,8 @@ where
             tracing::error!(error = %error, "写入 publish crate 内容失败");
             AppError::from(ErrorCode::InternalError).with_source(error)
         })?;
-        remaining -= read as u64;
+        let read = u64::try_from(read).map_err(|_| AppError::new(ErrorCode::InternalError))?;
+        remaining -= read;
     }
     Ok(count)
 }

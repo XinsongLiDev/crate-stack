@@ -63,7 +63,8 @@ pub(super) async fn save_and_record(
     let crate_version_owned = record.crate_version.to_owned();
     let semver_key = record.semver_key.to_owned();
     let sha256 = stored.sha256.clone();
-    let size_bytes = stored.size as i64;
+    let size_bytes =
+        i64::try_from(stored.size).map_err(|_| AppError::new(ErrorCode::InternalError))?;
     let manifest = record.manifest;
     let display_name = manifest.name.clone();
     let description = manifest.description.clone();
