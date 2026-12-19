@@ -270,7 +270,11 @@ impl RustupMultiVolumeUploadService {
             // 分片号必须落在本卷范围内，否则合并阶段永远等不到末尾分片才会报不完整。
             let total_chunks = (volume.size_bytes + chunk_size - 1) / chunk_size;
             if i64::from(chunk_index) >= total_chunks {
-                let _ = fs::remove_file(&source);
+                if let Err(error) = fs::remove_file(&source)
+                    && error.kind() != std::io::ErrorKind::NotFound
+                {
+                    tracing::warn!(path = %source.display(), %error, "清理超出范围的上传分片失败");
+                }
                 return Err(AppError::with_message(
                     ErrorCode::CargoExportFileNameInvalid,
                     "分片索引超出本卷范围",

@@ -49,6 +49,20 @@ use crate::version::ROLLING_CHANNELS;
 mod rebuild;
 mod reconcile;
 
+/// 删除未登记入库的 rustup 暂存文件；失败只记录日志，不影响本次导入结果。
+async fn remove_staged_file(storage: LocalStorage, relative: String, reason: &'static str) {
+    let path = PathBuf::from(&relative);
+    match tokio::task::spawn_blocking(move || storage.remove(&path)).await {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => {
+            tracing::warn!(path = %relative, %error, reason, "清理 rustup 暂存文件失败");
+        }
+        Err(error) => {
+            tracing::warn!(path = %relative, %error, reason, "清理 rustup 暂存文件任务失败");
+        }
+    }
+}
+
 use reconcile::{is_payload_file, join_error, map_db_error};
 
 /// rustup 单文件上传落盘目录。
@@ -181,9 +195,12 @@ impl RustupLocalScanService {
             .await
             .map_err(map_db_error)?;
         if existing.is_some() {
-            let storage = self.storage.clone();
-            let cleanup = relative.clone();
-            let _ = tokio::task::spawn_blocking(move || storage.remove(Path::new(&cleanup))).await;
+            remove_staged_file(
+                self.storage.clone(),
+                relative.clone(),
+                "跳过重复的 rustup 文件",
+            )
+            .await;
             return Ok(RustupImportOutcome::skipped(
                 1,
                 format!("rustup 文件已存在，已跳过: {file_name}"),
@@ -197,9 +214,12 @@ impl RustupLocalScanService {
             .register_artifact(ARTIFACT_SOURCE_CLI_UPLOAD, None, None, file_name, &stored)
             .await
         {
-            let storage = self.storage.clone();
-            let cleanup = relative.clone();
-            let _ = tokio::task::spawn_blocking(move || storage.remove(Path::new(&cleanup))).await;
+            remove_staged_file(
+                self.storage.clone(),
+                relative.clone(),
+                "登记 rustup 文件失败",
+            )
+            .await;
             return Err(error);
         }
         Ok(RustupImportOutcome::imported(

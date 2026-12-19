@@ -1020,7 +1020,11 @@ async fn verify_temp_file(
     {
         // 长度已对但摘要不符，说明落盘的字节本身是坏的（续传时也可能是前缀坏了），
         // 保留它只会让后续每次续传都拼上同一段坏数据，必须丢弃重下。
-        let _ = tokio::fs::remove_file(path).await;
+        if let Err(error) = tokio::fs::remove_file(path).await
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            tracing::warn!(path = %path.display(), %error, "清理摘要不符的临时文件失败");
+        }
         return Err(AppError::new(ErrorCode::ProxyUpstreamInvalid));
     }
     Ok(())

@@ -748,7 +748,7 @@ pub(super) fn write_metadata_file<T: Serialize>(
         Ok(())
     })();
     if let Err(error) = result {
-        let _ = std::fs::remove_file(&temp_path);
+        remove_metadata_file(&temp_path);
         return Err(error);
     }
     let size_bytes = file_size(&temp_path)?;
@@ -761,7 +761,15 @@ pub(super) fn write_metadata_file<T: Serialize>(
 
 pub(super) fn cleanup_metadata_files(entries: &[RustupExportMetadataFile]) {
     for entry in entries {
-        let _ = std::fs::remove_file(&entry.temp_path);
+        remove_metadata_file(&entry.temp_path);
+    }
+}
+
+fn remove_metadata_file(path: &std::path::Path) {
+    if let Err(error) = std::fs::remove_file(path)
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
+        tracing::warn!(path = %path.display(), %error, "清理 rustup 导出元数据临时文件失败");
     }
 }
 
