@@ -5,6 +5,7 @@
 
 use std::path::Path;
 
+use rsp_common::time::Clock;
 use rsp_common::{AppError, ErrorCode};
 use rsp_infra::db::error::is_unique_violation;
 use rsp_infra::entity::proxy_cache_entry;
@@ -39,6 +40,7 @@ pub struct ProxyCacheMetadataService {
     db: DatabaseConnection,
     storage: LocalStorage,
     last_access_update_interval_ms: i64,
+    clock: Clock,
 }
 
 impl ProxyCacheMetadataService {
@@ -53,7 +55,15 @@ impl ProxyCacheMetadataService {
             storage,
             last_access_update_interval_ms: i64::try_from(last_access_update_interval_ms)
                 .unwrap_or(i64::MAX),
+            clock: Clock::system(),
         }
+    }
+
+    /// 使用指定时钟计算新鲜期与访问时间，便于测试注入。
+    #[must_use]
+    pub fn with_clock(mut self, clock: Clock) -> Self {
+        self.clock = clock;
+        self
     }
 
     /// 查询缓存条目；任何异常按「无元数据」处理。
@@ -85,7 +95,7 @@ impl ProxyCacheMetadataService {
         upstream: Option<&UpstreamMetadata>,
         ttl_ms: u64,
     ) {
-        let now = rsp_common::time::now().timestamp_millis();
+        let now = self.clock.now().timestamp_millis();
         let expires_at = now + positive_millis(ttl_ms);
         let identity = self.identity(request, stored).await;
         let mut active = identity;
@@ -104,7 +114,7 @@ impl ProxyCacheMetadataService {
 
     /// 仅登记文件摘要，不认为内容新鲜。
     pub async fn record_digest(&self, request: &ProxyCacheRequest, stored: &StoredObject) {
-        let now = rsp_common::time::now().timestamp_millis();
+        let now = self.clock.now().timestamp_millis();
         let mut active = self.identity(request, stored).await;
         active.state = Set(ProxyCacheEntryState::Stale.code());
         active.verified = Set(true);
@@ -135,7 +145,7 @@ impl ProxyCacheMetadataService {
             self.record_ready(request, stored, upstream, ttl_ms).await;
             return;
         }
-        let now = rsp_common::time::now().timestamp_millis();
+        let now = self.clock.now().timestamp_millis();
         let mut active = self.identity(request, stored).await;
         active.state = Set(ProxyCacheEntryState::Ready.code());
         active.verified = Set(true);
@@ -151,7 +161,7 @@ impl ProxyCacheMetadataService {
 
     /// 按节流间隔刷新最近访问时间。
     pub async fn touch_access(&self, entry: &proxy_cache_entry::Model) {
-        let now = rsp_common::time::now().timestamp_millis();
+        let now = self.clock.now().timestamp_millis();
         if now - entry.last_access_at < self.last_access_update_interval_ms {
             return;
         }
@@ -181,7 +191,7 @@ impl ProxyCacheMetadataService {
         else {
             return;
         };
-        let now = rsp_common::time::now().timestamp_millis();
+        let now = self.clock.now().timestamp_millis();
         let active = proxy_cache_entry::ActiveModel {
             id: Set(entry.id),
             state: Set(state.code()),
@@ -207,7 +217,7 @@ impl ProxyCacheMetadataService {
         let Some(entry) = self.find(namespace, repository_code, cache_key).await else {
             return;
         };
-        let now = rsp_common::time::now().timestamp_millis();
+        let now = self.clock.now().timestamp_millis();
         let active = proxy_cache_entry::ActiveModel {
             id: Set(entry.id),
             domain_registered: Set(registered),
@@ -302,8 +312,8 @@ impl ProxyCacheMetadataService {
         stored: &StoredObject,
     ) -> proxy_cache_entry::ActiveModel {
         let relative = request.cache_relative_path();
-        let file_modified_at = file_modified_millis(&self.storage, &relative).await;
-        let now = rsp_common::time::now().timestamp_millis();
+        let now = self.clock.now().timestamp_millis();
+        let file_modified_at = file_modified_millis(&self.storage, &relative, now).await;
         // 所有 NOT NULL 列都必须在插入时赋值；`..Default::default()` 会把它们留给
         // SeaORM 的默认值，而实体并未声明默认值，PostgreSQL/SQLite 均会报约束错误。
         proxy_cache_entry::ActiveModel {
@@ -397,10 +407,14 @@ pub fn reusable_stored(
 /// 文件系统时间戳与落库时刻之间允许的偏差。
 const MTIME_TOLERANCE_MS: i64 = 1000;
 
-/// 读取文件最后修改时间，失败回退当前时间。
-async fn file_modified_millis(storage: &LocalStorage, relative: &std::path::Path) -> i64 {
+/// 读取文件最后修改时间，失败回退调用方给定的当前时间。
+async fn file_modified_millis(
+    storage: &LocalStorage,
+    relative: &std::path::Path,
+    fallback_now: i64,
+) -> i64 {
     let Ok(path) = storage.resolve(relative) else {
-        return rsp_common::time::now().timestamp_millis();
+        return fallback_now;
     };
     match tokio::fs::metadata(&path).await {
         Ok(metadata) => metadata
@@ -408,8 +422,8 @@ async fn file_modified_millis(storage: &LocalStorage, relative: &std::path::Path
             .ok()
             .and_then(|value| value.duration_since(std::time::UNIX_EPOCH).ok())
             .and_then(|value| i64::try_from(value.as_millis()).ok())
-            .unwrap_or_else(|| rsp_common::time::now().timestamp_millis()),
-        Err(_) => rsp_common::time::now().timestamp_millis(),
+            .unwrap_or(fallback_now),
+        Err(_) => fallback_now,
     }
 }
 

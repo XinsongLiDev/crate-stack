@@ -8,6 +8,8 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use chrono::{TimeZone, Utc};
+use rsp_common::time::Clock;
 use rsp_config::Config;
 use rsp_infra::storage::{LocalStorage, StoredObject};
 use rsp_platform::proxy::{
@@ -60,11 +62,18 @@ fn request() -> ProxyCacheRequest {
 async fn record_ready_persists_cache_metadata_on_sqlite() {
     let (config, database, root) = prepare().await;
     let storage = LocalStorage::new(&root, false);
+    let now_ms = 1_700_000_000_000_i64;
+    let clock = Clock::new(move || {
+        Utc.timestamp_millis_opt(now_ms)
+            .single()
+            .expect("固定毫秒时间戳必须可转换")
+    });
     let service = ProxyCacheMetadataService::new(
         database.clone(),
         storage.clone(),
         config.proxy.cache.last_access_update_interval_ms,
-    );
+    )
+    .with_clock(clock);
     let request = request();
     let relative = request.cache_relative_path();
     let full = storage.resolve(&relative).expect("解析缓存路径失败");
@@ -86,7 +95,10 @@ async fn record_ready_persists_cache_metadata_on_sqlite() {
     assert_eq!(entry.state, 1, "state 应为 ready");
     assert!(entry.verified, "verified 应为 true");
     assert!(!entry.domain_registered, "首次记录尚未登记领域表");
-    assert!(entry.expires_at > entry.fetched_at, "新鲜期应大于下载时间");
+    assert_eq!(entry.fetched_at, now_ms, "下载时间必须使用注入时钟");
+    assert_eq!(entry.last_validated_at, now_ms);
+    assert_eq!(entry.last_access_at, now_ms);
+    assert_eq!(entry.expires_at, now_ms + 1_800_000, "新鲜期按 TTL 计算");
 
     // 再次写入走唯一键冲突后的更新路径，不应新增行或丢失 NOT NULL 列。
     service
