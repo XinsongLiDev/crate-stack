@@ -2,12 +2,12 @@
 //!
 //! 只缓存数据库元数据检索结果，不缓存文件内容与下载响应。
 //! 每个业务命名空间持有独立的类型化缓存实例，TTL 30 秒、默认单个实例最多 512 条，写入后过期。
-//! 淘汰策略与 TTL 由 `moka` 提供（W-TinyLFU + 写入后过期），值类型在编译期固定，
-//! 不再通过共享类型擦除表存储任意值。
+//! 容量淘汰由 `moka` 的 LRU 提供；TTL 以写入时刻显式判定，便于测试注入时间。
+//! 值类型在编译期固定，不再通过共享类型擦除表存储任意值。
 
 use std::fmt;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use moka::policy::EvictionPolicy;
 use moka::sync::Cache;
@@ -49,9 +49,23 @@ pub fn key_part(value: Option<&str>) -> Option<String> {
 /// 一个实例只服务一个业务命名空间，缓存值类型由泛型参数 `T` 在编译期固定，
 /// 不同命名空间各自持有独立实例，互不影响。
 pub struct SearchCache<T> {
-    cache: Cache<String, Arc<T>>,
+    cache: Cache<String, CacheEntry<T>>,
     ttl: Duration,
     max_entries: usize,
+}
+
+struct CacheEntry<T> {
+    value: Arc<T>,
+    stored_at: Instant,
+}
+
+impl<T> Clone for CacheEntry<T> {
+    fn clone(&self) -> Self {
+        Self {
+            value: Arc::clone(&self.value),
+            stored_at: self.stored_at,
+        }
+    }
 }
 
 impl<T> fmt::Debug for SearchCache<T> {
@@ -100,12 +114,31 @@ where
 
     /// 读取缓存；未命中或已过期返回 None。
     pub fn get(&self, key: &str) -> Option<Arc<T>> {
-        self.cache.get(key)
+        self.get_at(key, Instant::now())
+    }
+
+    fn get_at(&self, key: &str, now: Instant) -> Option<Arc<T>> {
+        let entry = self.cache.get(key)?;
+        if now.saturating_duration_since(entry.stored_at) >= self.ttl {
+            self.cache.invalidate(key);
+            return None;
+        }
+        Some(entry.value)
     }
 
     /// 写入缓存。
     pub fn put(&self, key: &str, value: Arc<T>) {
-        self.cache.insert(key.to_owned(), value);
+        self.put_at(key, value, Instant::now());
+    }
+
+    fn put_at(&self, key: &str, value: Arc<T>, now: Instant) {
+        self.cache.insert(
+            key.to_owned(),
+            CacheEntry {
+                value,
+                stored_at: now,
+            },
+        );
     }
 
     /// 失效全部条目。
@@ -172,10 +205,12 @@ mod tests {
 
     #[test]
     fn entries_expire_after_ttl() {
-        let cache: SearchCache<i64> = SearchCache::with_limits(Duration::from_millis(10), 8);
-        cache.put("k", Arc::new(1i64));
-        assert!(cache.get("k").is_some());
-        std::thread::sleep(Duration::from_millis(30));
+        let cache: SearchCache<i64> = SearchCache::with_limits(Duration::from_secs(60), 8);
+        let base = Instant::now();
+        cache.put_at("k", Arc::new(1i64), base);
+        assert!(cache.get_at("k", base).is_some());
+        assert!(cache.get_at("k", base + Duration::from_secs(59)).is_some());
+        assert!(cache.get_at("k", base + Duration::from_secs(60)).is_none());
         assert!(cache.get("k").is_none());
     }
 
@@ -183,9 +218,7 @@ mod tests {
     fn oldest_entry_is_evicted_when_full() {
         let cache: SearchCache<i64> = SearchCache::with_limits(SEARCH_CACHE_TTL, 2);
         cache.put("a", Arc::new(1i64));
-        std::thread::sleep(Duration::from_millis(2));
         cache.put("b", Arc::new(2i64));
-        std::thread::sleep(Duration::from_millis(2));
         cache.put("c", Arc::new(3i64));
         assert!(cache.len() <= 2);
         assert!(cache.get("a").is_none());
