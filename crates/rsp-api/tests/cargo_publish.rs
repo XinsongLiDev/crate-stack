@@ -99,7 +99,7 @@ fn metadata(name: &str, version: &str) -> Value {
 }
 
 async fn seed_user(database: &DatabaseConnection, username: &str, raw_token: &str) -> i64 {
-    let now = chrono::Utc::now().fixed_offset();
+    let now = rsp_common::time::now().fixed_offset();
     cargo_user::Entity::insert(cargo_user::ActiveModel {
         username: sea_orm::Set(username.to_owned()),
         token: sea_orm::Set(rsp_cargo::hash_token(raw_token)),
@@ -117,7 +117,7 @@ async fn seed_user(database: &DatabaseConnection, username: &str, raw_token: &st
 }
 
 async fn seed_version(database: &DatabaseConnection, crate_name: &str, version: &str) -> i64 {
-    let now = chrono::Utc::now().fixed_offset();
+    let now = rsp_common::time::now().fixed_offset();
     crate_version::Entity::insert(crate_version::ActiveModel {
         registry_code: sea_orm::Set("hosted".to_owned()),
         crate_name: sea_orm::Set(crate_name.to_owned()),
@@ -156,7 +156,7 @@ async fn seed_version_with_metadata(
     description: Option<&str>,
     keywords: Option<&str>,
 ) {
-    let now = chrono::Utc::now().fixed_offset();
+    let now = rsp_common::time::now().fixed_offset();
     let keywords_json = keywords.map(|value| {
         let items: Vec<&str> = value.split(',').map(str::trim).collect();
         serde_json::to_string(&items).expect("keywords 序列化失败")
@@ -190,7 +190,7 @@ async fn seed_version_with_metadata(
 
 /// 插入一条代理缓存版本记录（source = 4）。
 async fn seed_proxy_version(database: &DatabaseConnection, crate_name: &str, version: &str) -> i64 {
-    let now = chrono::Utc::now().fixed_offset();
+    let now = rsp_common::time::now().fixed_offset();
     crate_version::Entity::insert(crate_version::ActiveModel {
         registry_code: sea_orm::Set("hosted".to_owned()),
         crate_name: sea_orm::Set(crate_name.to_owned()),

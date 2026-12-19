@@ -74,7 +74,7 @@ async fn seed_rustup_proxy(
     dist_url: Option<&str>,
     update_url: Option<&str>,
 ) -> i64 {
-    let now = chrono::Utc::now().fixed_offset();
+    let now = rsp_common::time::now().fixed_offset();
     let repository_id = repository::ActiveModel {
         code: Set("rustup".to_owned()),
         name: Set("rustup 仓库".to_owned()),

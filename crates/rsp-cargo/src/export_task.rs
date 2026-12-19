@@ -5,7 +5,6 @@
 
 use std::path::{Path, PathBuf};
 
-use chrono::Utc;
 use sea_orm::DatabaseConnection;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -477,7 +476,7 @@ impl CargoExportTaskService {
         let manifest = CargoRepositoryExportSetManifest {
             format: EXPORT_SET_FORMAT.to_owned(),
             version: EXPORT_SET_VERSION,
-            created_at: Utc::now().fixed_offset(),
+            created_at: rsp_common::time::now().fixed_offset(),
             package_name: request.package_name.clone(),
             package_version: request.package_version.clone(),
             source: request.source,
@@ -495,7 +494,7 @@ impl CargoExportTaskService {
                 .collect(),
         };
         let body = serde_json::to_vec(&manifest).map_err(|error| json_error(&error))?;
-        let timestamp = Utc::now().format("%Y%m%d%H%M%S").to_string();
+        let timestamp = rsp_common::time::now().format("%Y%m%d%H%M%S").to_string();
         let file_name = format!(
             "rust-rsp-cargo-repositories-{timestamp}-{}-manifest.json",
             Uuid::new_v4()

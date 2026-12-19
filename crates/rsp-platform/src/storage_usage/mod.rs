@@ -239,7 +239,7 @@ impl StorageUsageService {
             truncated,
             cached: false,
             duration_ms: elapsed_millis(started),
-            scanned_at: Utc::now(),
+            scanned_at: rsp_common::time::now(),
         })
     }
 }
@@ -553,7 +553,7 @@ mod tests {
             truncated: false,
             cached: false,
             duration_ms: 12,
-            scanned_at: Utc::now(),
+            scanned_at: rsp_common::time::now(),
         }
     }
 }

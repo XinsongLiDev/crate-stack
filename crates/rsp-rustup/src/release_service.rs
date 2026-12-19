@@ -8,7 +8,6 @@ use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock};
 
-use chrono::Utc;
 use regex::Regex;
 use rsp_common::{
     AppError, CATALOG_MAX_SIZE, ErrorCode, PageResult, normalize_page, normalize_size_with,
@@ -330,7 +329,7 @@ impl RustupReleaseService {
         fallback_used: bool,
         message: &str,
     ) -> Result<RustupReleaseSyncView, AppError> {
-        let now = Utc::now().fixed_offset();
+        let now = rsp_common::time::now().fixed_offset();
         let total =
             i32::try_from(entries.len()).map_err(|_| AppError::new(ErrorCode::InternalError))?;
         let entries = entries.to_vec();

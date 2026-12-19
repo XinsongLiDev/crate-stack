@@ -6,7 +6,6 @@
 
 use std::path::{Path, PathBuf};
 
-use chrono::Utc;
 use sea_orm::{
     ConnectionTrait, DatabaseConnection, DbBackend, SqlxSqliteConnector, Statement,
     TransactionTrait,
@@ -147,7 +146,7 @@ fn create_table_statement(backend: DbBackend) -> String {
 /// 记录一条已应用迁移；SQLite 需要显式写入 `applied_at`（RFC3339 UTC）。
 fn record_statement(backend: DbBackend, version: &str, file_name: &str) -> Statement {
     if matches!(backend, DbBackend::Sqlite) {
-        let applied_at = Utc::now().to_rfc3339();
+        let applied_at = rsp_common::time::now().to_rfc3339();
         Statement::from_sql_and_values(
             backend,
             format!(

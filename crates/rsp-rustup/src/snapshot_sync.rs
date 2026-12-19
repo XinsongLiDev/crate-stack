@@ -10,7 +10,6 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use chrono::Utc;
 use rsp_common::{AppError, ErrorCode};
 use rsp_config::Config;
 use rsp_infra::db::{error::is_unique_violation, placeholder_of};
@@ -301,7 +300,7 @@ async fn persist_in_transaction(
     manifest_relative: &str,
     mode: i32,
 ) -> Result<rustup_snapshot::Model, AppError> {
-    let now = Utc::now().fixed_offset();
+    let now = rsp_common::time::now().fixed_offset();
     let existing = find_by_version_key(txn, version_key).await?;
     let total_bytes: i64 = manifest.files.iter().map(|file| file.size_bytes).sum();
     let (snapshot_id, is_new) = match existing {
@@ -887,8 +886,8 @@ mod tests {
             status: PACKAGE_FILE_STATUS_PENDING,
             retry_count: 0,
             error_message: None,
-            created_at: chrono::Utc::now().fixed_offset(),
-            updated_at: chrono::Utc::now().fixed_offset(),
+            created_at: rsp_common::time::now().fixed_offset(),
+            updated_at: rsp_common::time::now().fixed_offset(),
         }
     }
 
@@ -957,8 +956,8 @@ mod tests {
             component_name: component.to_owned(),
             component_kind: KIND_COMPONENT.to_owned(),
             available,
-            created_at: chrono::Utc::now().fixed_offset(),
-            updated_at: chrono::Utc::now().fixed_offset(),
+            created_at: rsp_common::time::now().fixed_offset(),
+            updated_at: rsp_common::time::now().fixed_offset(),
         }
     }
 

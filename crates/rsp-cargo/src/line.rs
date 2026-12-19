@@ -80,7 +80,6 @@ pub fn read_optional_features(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::Utc;
     use rsp_infra::entity::crate_version;
 
     fn entity(features2_json: Option<String>) -> crate_version::Model {
@@ -115,8 +114,8 @@ mod tests {
             file_name: "serde-1.0.0.crate".to_owned(),
             storage_path: "cargo/hosted/serde-1.0.0.crate".to_owned(),
             source: 1,
-            created_at: Utc::now().fixed_offset(),
-            updated_at: Utc::now().fixed_offset(),
+            created_at: rsp_common::time::now().fixed_offset(),
+            updated_at: rsp_common::time::now().fixed_offset(),
         }
     }
 

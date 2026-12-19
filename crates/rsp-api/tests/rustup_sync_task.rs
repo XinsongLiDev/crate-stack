@@ -268,7 +268,7 @@ async fn seed_rustup_proxy_with_update(
     dist_url: &str,
     update_url: Option<&str>,
 ) -> i64 {
-    let now = chrono::Utc::now().fixed_offset();
+    let now = rsp_common::time::now().fixed_offset();
     let repository_id = repository::ActiveModel {
         code: Set("rustup".to_owned()),
         name: Set("rustup 仓库".to_owned()),
@@ -319,7 +319,7 @@ async fn seed_additional_rustup_proxy(
     code: &str,
     dist_url: &str,
 ) -> i64 {
-    let now = chrono::Utc::now().fixed_offset();
+    let now = rsp_common::time::now().fixed_offset();
     proxy_repository::ActiveModel {
         code: Set(code.to_owned()),
         name: Set(format!("rustup 代理 {code}")),
@@ -1804,7 +1804,7 @@ async fn stale_running_file_is_requeued_but_fresh_and_paused_are_kept() {
     let Some((state, database, _root)) = prepare().await else {
         return;
     };
-    let now = chrono::Utc::now().fixed_offset();
+    let now = rsp_common::time::now().fixed_offset();
     let old = now - chrono::TimeDelta::minutes(10);
     let make_task = |token: &str, pause_requested: bool| rustup_sync_task::ActiveModel {
         job_id: Set(None),
@@ -1922,7 +1922,7 @@ async fn startup_recovery_requeues_running_sync_task() {
     let Some((state, database, _root)) = prepare().await else {
         return;
     };
-    let now = chrono::Utc::now().fixed_offset();
+    let now = rsp_common::time::now().fixed_offset();
     let insert = |run_token: &str, status: i32, pause_requested: bool| {
         let token = run_token.to_owned();
         rustup_sync_task::ActiveModel {

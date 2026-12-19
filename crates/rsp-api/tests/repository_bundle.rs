@@ -70,7 +70,7 @@ async fn seed_demo(state: &AppState, database: &DatabaseConnection) {
     .expect("存储任务失败")
     .expect("写入 crate 失败");
 
-    let now = chrono::Utc::now().fixed_offset();
+    let now = rsp_common::time::now().fixed_offset();
     crate_version::Entity::insert(crate_version::ActiveModel {
         registry_code: sea_orm::Set("hosted".to_owned()),
         crate_name: sea_orm::Set("demo".to_owned()),
@@ -109,7 +109,7 @@ async fn seed_rustup_snapshot(
     use sea_orm::{ActiveModelTrait, Set};
     use sha2::{Digest, Sha256};
 
-    let now = chrono::Utc::now().fixed_offset();
+    let now = rsp_common::time::now().fixed_offset();
     let package = format!("rust-package-{version}").into_bytes();
     let package_relative =
         format!("rustup/dist-cache/dist/{version}/rustc-{version}-x86_64.tar.xz");
@@ -350,7 +350,7 @@ async fn generic_repository_bundle_allows_large_payload() {
     .await
     .expect("存储任务失败")
     .expect("写入 crate 失败");
-    let now = chrono::Utc::now().fixed_offset();
+    let now = rsp_common::time::now().fixed_offset();
     crate_version::Entity::insert(crate_version::ActiveModel {
         registry_code: sea_orm::Set("hosted".to_owned()),
         crate_name: sea_orm::Set("big".to_owned()),

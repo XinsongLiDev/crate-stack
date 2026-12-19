@@ -32,7 +32,7 @@ async fn prepare() -> Option<(Arc<AppState>, DatabaseConnection)> {
 
 /// 插入本地仓库并返回 ID。
 async fn seed_repository(database: &DatabaseConnection, code: &str, kind: i32) -> i64 {
-    let now = chrono::Utc::now().fixed_offset();
+    let now = rsp_common::time::now().fixed_offset();
     repository::ActiveModel {
         code: Set(code.to_owned()),
         name: Set(format!("仓库 {code}")),
@@ -51,7 +51,7 @@ async fn seed_repository(database: &DatabaseConnection, code: &str, kind: i32) -
 /// 插入代理仓库并返回 ID。
 async fn seed_proxy(database: &DatabaseConnection, code: &str, protocol_type: i32) -> i64 {
     // 测试夹具直接写库，这里的 `protocol_type` 是「唯一协议 code」的简写。
-    let now = chrono::Utc::now().fixed_offset();
+    let now = rsp_common::time::now().fixed_offset();
     proxy_repository::ActiveModel {
         code: Set(code.to_owned()),
         name: Set(format!("代理 {code}")),
@@ -73,7 +73,7 @@ async fn seed_binding(
     repository_id: i64,
     proxy_repository_id: i64,
 ) -> i64 {
-    let now = chrono::Utc::now().fixed_offset();
+    let now = rsp_common::time::now().fixed_offset();
     repository_proxy_binding::ActiveModel {
         repository_id: Set(repository_id),
         proxy_repository_id: Set(proxy_repository_id),

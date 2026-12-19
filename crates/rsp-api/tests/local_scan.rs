@@ -578,8 +578,8 @@ async fn rebuild_metadata_reports_missing_records() {
         size_bytes: sea_orm::Set(10),
         sha256: sea_orm::Set("0".repeat(64)),
         content_type: sea_orm::Set(Some("application/gzip".to_owned())),
-        created_at: sea_orm::Set(chrono::Utc::now().fixed_offset()),
-        updated_at: sea_orm::Set(chrono::Utc::now().fixed_offset()),
+        created_at: sea_orm::Set(rsp_common::time::now().fixed_offset()),
+        updated_at: sea_orm::Set(rsp_common::time::now().fixed_offset()),
         ..Default::default()
     }
     .insert(&database)

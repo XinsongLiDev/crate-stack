@@ -82,7 +82,7 @@ async fn seed_version_with_usage(
     publisher: Option<&str>,
     downloads: i64,
 ) {
-    let now = chrono::Utc::now().fixed_offset();
+    let now = rsp_common::time::now().fixed_offset();
     crate_version::Entity::insert(crate_version::ActiveModel {
         publisher: sea_orm::Set(publisher.map(str::to_owned)),
         downloads: sea_orm::Set(downloads),
@@ -266,7 +266,7 @@ async fn rebuild_preserves_publisher_and_download_counts() {
     response.assert_status_ok();
 
     // 模拟真实下载与发布产生的使用侧字段。
-    let now = chrono::Utc::now().fixed_offset();
+    let now = rsp_common::time::now().fixed_offset();
     crate_version::Entity::update_many()
         .col_expr(
             crate_version::Column::Publisher,

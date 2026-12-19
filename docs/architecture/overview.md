@@ -92,7 +92,7 @@ RSP Manager 是什么、边界在哪里、由哪些运行时组件构成，以�
 
 | crate | 职责 |
 | --- | --- |
-| `rsp-common` | 统一响应、错误码、枚举协议、requestId、通用类型 |
+| `rsp-common` | 统一响应、错误码、枚举协议、requestId、统一时间源（`rsp_common::time::now`）、通用类型 |
 | `rsp-config` | 配置结构、加载与校验、命令行覆盖、配置快照渲染、部署模式、默认值 |
 | `rsp-infra` | 数据库（SeaORM）、文件存储、HTTP 客户端、代理抓取、缓存 |
 | `rsp-platform` | 仓库、代理源、绑定关系、任务、仪表盘等平台级领域 |

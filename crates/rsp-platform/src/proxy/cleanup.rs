@@ -6,7 +6,6 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use chrono::Utc;
 use rsp_common::AppError;
 use rsp_config::ProxyCacheConfig;
 use rsp_infra::entity::proxy_cache_entry;
@@ -105,7 +104,7 @@ impl ProxyCacheCleanupService {
 
     /// 执行一次完整清理。
     pub async fn cleanup(&self) -> Result<ProxyCacheCleanupReport, AppError> {
-        let now = Utc::now().timestamp_millis();
+        let now = rsp_common::time::now().timestamp_millis();
         let entries = self.metadata.find_all().await?;
         let referenced = self.referenced_paths(&entries).await;
         let mut report = ProxyCacheCleanupReport::default();

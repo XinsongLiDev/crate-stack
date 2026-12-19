@@ -266,7 +266,7 @@ pub(super) fn touch_activity(
     storage: &LocalStorage,
     mut manifest: ChunkUploadSessionManifest,
 ) -> Result<ChunkUploadSessionManifest, AppError> {
-    manifest.updated_at = Utc::now();
+    manifest.updated_at = rsp_common::time::now();
     write_manifest(storage, &manifest)?;
     Ok(manifest)
 }

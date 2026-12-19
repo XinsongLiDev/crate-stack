@@ -107,7 +107,7 @@ pub(super) fn write_bundle_inner(
     let manifest = CargoRepositoryBundleManifest {
         format: CARGO_REPOSITORY_V2_FORMAT.to_owned(),
         repository_code: registry_code.to_owned(),
-        created_at: Utc::now().fixed_offset(),
+        created_at: rsp_common::time::now().fixed_offset(),
         crates: entries
             .iter()
             .map(|entry| entry.crate_entry.clone())
@@ -230,7 +230,7 @@ pub(super) fn write_multi_volume_bundle(
         format: MULTIVOLUME_FORMAT.to_owned(),
         version: MULTIVOLUME_VERSION,
         repository_code: registry_code.to_owned(),
-        created_at: Utc::now().fixed_offset(),
+        created_at: rsp_common::time::now().fixed_offset(),
         total_volumes: i32::try_from(volumes.len()).unwrap_or(i32::MAX),
         max_volume_size_bytes,
         crate_count: volumes.iter().map(|volume| volume.crate_count).sum(),
@@ -413,7 +413,7 @@ pub(super) fn pack_bundle_inner(
             format!("没有可打包的 .crate 文件{detail}"),
         ));
     }
-    let file_name = bundle_file_name(registry_code, Utc::now());
+    let file_name = bundle_file_name(registry_code, rsp_common::time::now());
     let relative_path = format!("exports/{file_name}");
     let crate_count = i32::try_from(entries.len()).map_err(|_| {
         AppError::with_message(

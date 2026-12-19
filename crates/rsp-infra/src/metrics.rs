@@ -185,7 +185,7 @@ impl HostSampler {
         HostMetrics {
             available: true,
             platform: PLATFORM,
-            sampled_at: Some(chrono::Utc::now()),
+            sampled_at: Some(rsp_common::time::now()),
             host: self.host.clone(),
             cpu,
             memory,

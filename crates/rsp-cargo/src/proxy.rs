@@ -352,7 +352,7 @@ impl CargoProxyCrateService {
                 tracing::error!(error = %error, "读取 crate 元数据任务失败");
                 AppError::new(ErrorCode::InternalError).with_source(error)
             })??;
-        let now = Utc::now().fixed_offset();
+        let now = rsp_common::time::now().fixed_offset();
         let file_name = format!("{crate_name}-{crate_version}.crate");
         let storage_path = to_storage_path(relative);
         let semver_key = uniqueness_key(crate_version)?;

@@ -46,7 +46,7 @@ async fn seed_artifact(
     storage_path: &str,
     size_bytes: i64,
 ) {
-    let now = chrono::Utc::now().fixed_offset();
+    let now = rsp_common::time::now().fixed_offset();
     let inserted = artifact::ActiveModel {
         kind: Set(kind),
         source: Set(1),
@@ -75,7 +75,7 @@ static ARTIFACT_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64
 
 /// 插入一个本地仓库登记行。
 async fn seed_repository(database: &DatabaseConnection, code: &str) {
-    let now = chrono::Utc::now().fixed_offset();
+    let now = rsp_common::time::now().fixed_offset();
     let inserted = repository::ActiveModel {
         code: Set(code.to_owned()),
         name: Set(format!("仓库 {code}")),

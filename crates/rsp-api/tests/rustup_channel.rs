@@ -88,7 +88,7 @@ async fn seed_snapshot(
     package_status: i32,
     version: &str,
 ) -> i64 {
-    let now = chrono::Utc::now().fixed_offset();
+    let now = rsp_common::time::now().fixed_offset();
     let body = manifest_text();
     let package = b"fake-rust-package";
     let (manifest_relative, package_relative) = write_snapshot_files(root, &body, package);
@@ -169,7 +169,7 @@ fn scoped_manifest_text() -> String {
 
 /// 写入带 4 个已选闭包包文件、1 个未选未完成包文件的快照。
 async fn seed_scoped_snapshot(database: &DatabaseConnection, root: &std::path::Path) -> i64 {
-    let now = chrono::Utc::now().fixed_offset();
+    let now = rsp_common::time::now().fixed_offset();
     let manifest_relative = "rustup/dist-cache/2024-06-13/channel-rust-stable.toml".to_owned();
     let manifest_path = root.join(&manifest_relative);
     std::fs::create_dir_all(manifest_path.parent().expect("manifest 目录"))
@@ -246,7 +246,7 @@ async fn seed_scoped_snapshot(database: &DatabaseConnection, root: &std::path::P
 
 /// 插入指定状态的同步任务。
 async fn insert_sync_task(database: &DatabaseConnection, snapshot_id: i64, status: i32) {
-    let now = chrono::Utc::now().fixed_offset();
+    let now = rsp_common::time::now().fixed_offset();
     rustup_sync_task::ActiveModel {
         snapshot_id: Set(Some(snapshot_id)),
         requested_version: Set("1.79.0".to_owned()),

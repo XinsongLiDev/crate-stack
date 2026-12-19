@@ -207,7 +207,7 @@ pub(super) async fn proxy_index(
     let snapshot = rsp_cargo::CargoIndexSnapshot::new(
         upstream.body,
         upstream.last_modified,
-        chrono::Utc::now(),
+        rsp_common::time::now(),
     );
     index_response(snapshot, &headers)
 }

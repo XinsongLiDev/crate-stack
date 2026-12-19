@@ -244,7 +244,7 @@ impl LocalScanService {
             changed = true;
         }
         if changed && !accumulator.dry_run {
-            active.updated_at = Set(Utc::now().fixed_offset());
+            active.updated_at = Set(rsp_common::time::now().fixed_offset());
             active.update(&self.db).await.map_err(map_db_error)?;
         }
         if repaired {
@@ -365,7 +365,7 @@ impl LocalScanService {
                 file_name: Set(file_name),
                 size_bytes: Set(size_bytes),
                 sha256: Set(artifact.sha256.clone()),
-                updated_at: Set(Utc::now().fixed_offset()),
+                updated_at: Set(rsp_common::time::now().fixed_offset()),
                 ..Default::default()
             }
             .update(&self.db)
@@ -465,7 +465,7 @@ impl LocalScanService {
                     storage_path: Set(relative.to_owned()),
                     size_bytes: Set(size_bytes),
                     sha256: Set(sha256.clone()),
-                    updated_at: Set(Utc::now().fixed_offset()),
+                    updated_at: Set(rsp_common::time::now().fixed_offset()),
                     ..Default::default()
                 }
                 .update(&self.db)
@@ -509,7 +509,7 @@ impl LocalScanService {
             );
             return Ok(());
         }
-        let now = Utc::now().fixed_offset();
+        let now = rsp_common::time::now().fixed_offset();
         let inserted = artifact::ActiveModel {
             kind: Set(ARTIFACT_KIND_CARGO_CRATE),
             source: Set(source),
@@ -585,7 +585,7 @@ impl LocalScanService {
                     artifact,
                     sha256,
                     CRATE_VERSION_SOURCE_LOCAL_SCAN,
-                    Utc::now().fixed_offset(),
+                    rsp_common::time::now().fixed_offset(),
                 )?
                 .insert(&self.db)
                 .await

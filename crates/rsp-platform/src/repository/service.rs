@@ -88,7 +88,7 @@ impl RepositoryService {
         RepositoryKind::from_code(request.kind)?;
         self.ensure_code_unique(&code).await?;
 
-        let now = Utc::now().fixed_offset();
+        let now = rsp_common::time::now().fixed_offset();
         let active = repository::ActiveModel {
             code: Set(code),
             name: Set(name),
@@ -118,7 +118,7 @@ impl RepositoryService {
         let normalized = normalize_members(&members)?;
         let validated = self.validate_members(kind, &normalized).await?;
 
-        let now = Utc::now().fixed_offset();
+        let now = rsp_common::time::now().fixed_offset();
         let active = repository::ActiveModel {
             code: Set(code),
             name: Set(name),
@@ -165,7 +165,7 @@ impl RepositoryService {
         let normalized = normalize_members(&members)?;
         let validated = self.validate_members(kind, &normalized).await?;
 
-        let now = Utc::now().fixed_offset();
+        let now = rsp_common::time::now().fixed_offset();
         transaction_write(&self.db, move |txn| {
             Box::pin(async move {
                 let mut active: repository::ActiveModel = existing.into();

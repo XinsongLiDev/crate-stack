@@ -88,7 +88,7 @@ impl LocalScanService {
     /// 获取扫描租约。
     pub(super) async fn acquire_lease(&self) -> Result<String, AppError> {
         let token = uuid::Uuid::new_v4().to_string();
-        let now = Utc::now().timestamp_millis();
+        let now = rsp_common::time::now().timestamp_millis();
         let lease_ttl = i64::try_from(self.config.local_scan.lease_ttl_ms).unwrap_or(i64::MAX);
         let expires_at = now.saturating_add(lease_ttl);
         let updated = LeaseEntity::update_many()
@@ -96,7 +96,7 @@ impl LocalScanService {
             .col_expr(LeaseColumn::ExpiresAt, Expr::value(expires_at))
             .col_expr(
                 LeaseColumn::UpdatedAt,
-                Expr::value(Utc::now().fixed_offset()),
+                Expr::value(rsp_common::time::now().fixed_offset()),
             )
             .filter(LeaseColumn::LockName.eq(LEASE_LOCK_NAME))
             .filter(
@@ -116,7 +116,7 @@ impl LocalScanService {
             .await
             .map_err(map_db_error)?;
         if existing.is_none() {
-            let now_at = Utc::now().fixed_offset();
+            let now_at = rsp_common::time::now().fixed_offset();
             let active = local_scan_lease::ActiveModel {
                 lock_name: Set(LEASE_LOCK_NAME.to_owned()),
                 owner_token: Set(Some(token.clone())),
@@ -239,7 +239,7 @@ impl LocalScanService {
         if quiet <= 0 || files.is_empty() {
             return;
         }
-        let now = Utc::now().timestamp_millis();
+        let now = rsp_common::time::now().timestamp_millis();
         let latest = files
             .iter()
             .filter_map(|path| modified_millis(path))
@@ -296,7 +296,7 @@ impl LocalScanService {
             i64::try_from(self.config.local_scan.stable_quiet_period_ms).unwrap_or(i64::MAX);
         let latest = unit.iter().filter_map(|path| modified_millis(path)).max();
         if let Some(modified) = latest
-            && Utc::now().timestamp_millis() - modified < quiet
+            && rsp_common::time::now().timestamp_millis() - modified < quiet
         {
             accumulator.record_skipped(relative, file_type, 1, "文件仍在变化，等待下次扫描");
             return;

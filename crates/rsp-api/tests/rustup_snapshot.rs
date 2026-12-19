@@ -40,7 +40,7 @@ async fn seed_snapshot(
     version: &str,
     status: i32,
 ) -> i64 {
-    let now = chrono::Utc::now().fixed_offset();
+    let now = rsp_common::time::now().fixed_offset();
     let package = b"fake-rust-package";
     let package_relative = format!("rustup/dist-cache/{version}/rustc-{version}-x86_64.tar.xz");
     let package_path = root.join(&package_relative);
@@ -118,7 +118,7 @@ async fn seed_snapshot(
 
 /// 绑定 channel 指针，使快照被引用。
 async fn seed_pointer(database: &DatabaseConnection, snapshot_id: i64, version: &str) {
-    let now = chrono::Utc::now().fixed_offset();
+    let now = rsp_common::time::now().fixed_offset();
     rustup_channel_pointer::ActiveModel {
         channel: Set("stable".to_owned()),
         version: Set(version.to_owned()),

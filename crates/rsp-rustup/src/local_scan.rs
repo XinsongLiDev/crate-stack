@@ -9,7 +9,6 @@ use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 
-use chrono::Utc;
 use rsp_common::{AppError, ErrorCode};
 use rsp_config::Config;
 use rsp_infra::LocalStorage;

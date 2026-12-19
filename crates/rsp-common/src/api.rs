@@ -38,7 +38,7 @@ impl<T> ApiResult<T> {
             code: CODE_OK.to_owned(),
             message: MESSAGE_OK.to_owned(),
             request_id: request_id.into(),
-            timestamp: chrono::Utc::now(),
+            timestamp: crate::time::now(),
             data: Some(data),
         }
     }
@@ -53,7 +53,7 @@ impl<T> ApiResult<T> {
             code: code.into(),
             message: message.into(),
             request_id: request_id.into(),
-            timestamp: chrono::Utc::now(),
+            timestamp: crate::time::now(),
             data: None,
         }
     }

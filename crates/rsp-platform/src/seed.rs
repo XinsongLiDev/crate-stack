@@ -6,7 +6,6 @@
 
 use std::collections::HashMap;
 
-use chrono::Utc;
 use rsp_common::{AppError, ErrorCode};
 use rsp_infra::entity::{proxy_repository, repository, repository_proxy_binding};
 use sea_orm::{
@@ -101,8 +100,8 @@ pub async fn ensure_builtin(
                     kind: Set(definition.kind.code()),
                     description: Set(None),
                     enabled: Set(true),
-                    created_at: Set(Utc::now().fixed_offset()),
-                    updated_at: Set(Utc::now().fixed_offset()),
+                    created_at: Set(rsp_common::time::now().fixed_offset()),
+                    updated_at: Set(rsp_common::time::now().fixed_offset()),
                     ..Default::default()
                 }
                 .insert(db)
@@ -147,7 +146,7 @@ async fn seed_proxies(
             continue;
         }
         let fields = preset_fields(preset)?;
-        let now = Utc::now().fixed_offset();
+        let now = rsp_common::time::now().fixed_offset();
         let active = proxy_repository::ActiveModel {
             code: Set(preset.id.clone()),
             name: Set(fields.name.clone()),
@@ -274,7 +273,7 @@ async fn bind_missing(
         return Ok(0);
     }
 
-    let now = Utc::now().fixed_offset();
+    let now = rsp_common::time::now().fixed_offset();
     let mut created = 0;
     for (offset, (proxy_repository_id, _)) in candidates.iter().enumerate() {
         let active = repository_proxy_binding::ActiveModel {

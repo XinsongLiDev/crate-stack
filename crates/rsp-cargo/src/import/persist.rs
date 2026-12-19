@@ -149,7 +149,7 @@ pub(super) async fn insert_batch(
     batch: &[PreparedCrate],
 ) -> Result<InsertBatchOutcome, AppError> {
     let item_count = batch.len();
-    let now = Utc::now().fixed_offset();
+    let now = rsp_common::time::now().fixed_offset();
     let mut artifacts = Vec::new();
     let mut versions = Vec::new();
     for item in batch {

@@ -146,7 +146,7 @@ impl<P: ProxyIndexProvider> CargoIndexService<P> {
         let crate_name = CargoIndexPath::crate_name_from_path(index_path)?;
         let normalized_path = CargoIndexPath::to_index_path(&crate_name)?;
         let cache_key = self.cache_key(&registry, &normalized_path);
-        let now = Utc::now();
+        let now = rsp_common::time::now();
 
         if let Some(snapshot) = self.cached(&cache_key, now) {
             return Ok(snapshot);
@@ -460,7 +460,7 @@ mod tests {
     use super::*;
 
     fn snapshot(body: &str) -> CargoIndexSnapshot {
-        CargoIndexSnapshot::new(body.to_owned(), None, Utc::now())
+        CargoIndexSnapshot::new(body.to_owned(), None, rsp_common::time::now())
     }
 
     fn keys(cache: &IndexCache) -> Vec<String> {
@@ -486,7 +486,7 @@ mod tests {
     fn store_then_hit_refreshes_generated_at() {
         // 缓存读写不访问数据库，可用 Disconnected 连接构造服务。
         let service = CargoIndexService::new(DatabaseConnection::default(), NoProxyIndex);
-        let written = Utc::now();
+        let written = rsp_common::time::now();
         let key = service.cache_key("hosted", "de/mo/demo");
         service.store(key.clone(), snapshot("line"));
 
@@ -556,7 +556,7 @@ mod tests {
 
         service.invalidate_crate("hosted", "alpha");
 
-        let now = Utc::now();
+        let now = rsp_common::time::now();
         assert!(service.cached(&alpha, now).is_none());
         assert!(service.cached(&beta, now).is_some());
     }

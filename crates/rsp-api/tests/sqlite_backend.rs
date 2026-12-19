@@ -65,7 +65,7 @@ fn server(state: Arc<AppState>) -> TestServer {
 
 /// 插入一个制品登记行。
 async fn seed_artifact(database: &DatabaseConnection, kind: i32, storage_path: &str, size: i64) {
-    let now = chrono::Utc::now().fixed_offset();
+    let now = rsp_common::time::now().fixed_offset();
     let inserted = artifact::ActiveModel {
         kind: Set(kind),
         source: Set(1),
@@ -99,7 +99,7 @@ async fn seed_crate_version(
     version: &str,
     source: i32,
 ) {
-    let now = chrono::Utc::now().fixed_offset();
+    let now = rsp_common::time::now().fixed_offset();
     let inserted = crate_version::ActiveModel {
         registry_code: Set("hosted".to_owned()),
         crate_name: Set(crate_name.to_owned()),
@@ -160,7 +160,7 @@ fn write_snapshot_files(root: &std::path::Path, body: &str, package: &[u8]) -> (
 
 /// 插入一个可用快照与对应的包文件。
 async fn seed_snapshot(database: &DatabaseConnection, root: &std::path::Path) -> i64 {
-    let now = chrono::Utc::now().fixed_offset();
+    let now = rsp_common::time::now().fixed_offset();
     let body = manifest_text();
     let package = b"fake-rust-package";
     let (manifest_relative, package_relative) = write_snapshot_files(root, &body, package);

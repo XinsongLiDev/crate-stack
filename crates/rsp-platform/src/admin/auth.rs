@@ -11,7 +11,6 @@
 //! `credential_version` 让对应账号的旧会话失效，无需额外的会话表。
 //! 口令与会话签名都用常量时间比较，避免长度与内容通过耗时泄漏。
 
-use chrono::Utc;
 use std::sync::Arc;
 
 use super::role::AdminRoleService;
@@ -396,7 +395,7 @@ impl AdminAuth {
         subject: AdminSessionKind,
         credential_version: &str,
     ) -> Result<String, AppError> {
-        let expires_at = Utc::now()
+        let expires_at = rsp_common::time::now()
             .timestamp()
             .saturating_add(i64::try_from(self.session_ttl_seconds()).unwrap_or(i64::MAX));
         let payload = format!(
@@ -429,7 +428,7 @@ impl AdminAuth {
             return None;
         }
         let expires_at: i64 = expires_at.parse().ok()?;
-        if expires_at <= Utc::now().timestamp() {
+        if expires_at <= rsp_common::time::now().timestamp() {
             return None;
         }
         let payload = format!(

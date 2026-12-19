@@ -3,7 +3,7 @@
 //! 角色行保存在 admin_role 表，permissions_json 存权限 int code 的 JSON 数组。
 //! 数据库不可用时认证层按内置角色兜底（见 rsp_common::fallback_permissions）。
 
-use chrono::{DateTime, FixedOffset, Utc};
+use chrono::{DateTime, FixedOffset};
 use rsp_common::{
     AccessLevel, AppError, ErrorCode, Permission, PermissionSet, builtin_role, fallback_level,
     fallback_permissions,
@@ -141,7 +141,7 @@ impl AdminRoleService {
     ///
     /// 返回本次新建的角色编码。
     pub async fn ensure_builtin_roles(&self) -> Result<Vec<String>, AppError> {
-        let now = Utc::now().fixed_offset();
+        let now = rsp_common::time::now().fixed_offset();
         let mut created = Vec::new();
         for role in rsp_common::BUILTIN_ROLES {
             if self.find(role.code).await?.is_some() {
@@ -179,7 +179,7 @@ impl AdminRoleService {
         if self.find(&code).await?.is_some() {
             return Err(AppError::new(ErrorCode::ArtifactDuplicate));
         }
-        let now = Utc::now().fixed_offset();
+        let now = rsp_common::time::now().fixed_offset();
         let active = ActiveModel {
             code: Set(code),
             name: Set(name),
@@ -236,7 +236,7 @@ impl AdminRoleService {
             }
             active.permissions_json = Set(encode_permissions(parse_permissions(codes)?));
         }
-        active.updated_at = Set(Utc::now().fixed_offset());
+        active.updated_at = Set(rsp_common::time::now().fixed_offset());
         let row = active.update(&self.db).await.map_err(map_db_error)?;
         Ok(view_of(row))
     }

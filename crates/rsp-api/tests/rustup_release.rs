@@ -60,7 +60,7 @@ async fn seed_release(
     release_date: &str,
     available: bool,
 ) {
-    let now = chrono::Utc::now().fixed_offset();
+    let now = rsp_common::time::now().fixed_offset();
     rustup_release_version::ActiveModel {
         version: Set(version.to_owned()),
         channel: Set("stable".to_owned()),

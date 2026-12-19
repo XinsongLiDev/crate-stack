@@ -13,7 +13,6 @@ mod test;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use chrono::Utc;
 use rsp_common::{AppError, ErrorCode, PageResult, normalize_page, normalize_size};
 use rsp_config::Config;
 use rsp_infra::entity::{proxy_repository, repository, repository_proxy_binding};
@@ -131,7 +130,7 @@ impl ProxyService {
             fields.rustup_update_url.as_deref(),
         )?;
 
-        let now = Utc::now().fixed_offset();
+        let now = rsp_common::time::now().fixed_offset();
         let active = proxy_repository::ActiveModel {
             code: Set(code),
             name: Set(fields.name.clone()),
@@ -194,7 +193,7 @@ impl ProxyService {
             fields.rustup_update_url.as_deref(),
         )?;
 
-        let now = Utc::now().fixed_offset();
+        let now = rsp_common::time::now().fixed_offset();
         let mut active: proxy_repository::ActiveModel = existing.into();
         active.name = Set(fields.name.clone());
         active.protocol_types = Set(protocols.encoded());

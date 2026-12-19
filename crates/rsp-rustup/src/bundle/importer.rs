@@ -28,7 +28,7 @@ use crate::registry::{
     SNAPSHOT_STATUS_FAILED,
 };
 use crate::snapshot_sync::{SNAPSHOT_MODE_METADATA, normalize_hash};
-use chrono::{DateTime, FixedOffset, Utc};
+use chrono::{DateTime, FixedOffset};
 use rsp_common::{AppError, ErrorCode};
 use rsp_infra::db::with_row_lock;
 use rsp_infra::entity::{

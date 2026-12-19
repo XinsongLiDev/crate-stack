@@ -42,7 +42,7 @@ fn sha256_hex(bytes: &[u8]) -> String {
 
 /// 写入可导出的快照与包文件，保证导出计划非空。
 async fn seed_snapshot(database: &DatabaseConnection, root: &std::path::Path, version: &str) {
-    let now = chrono::Utc::now().fixed_offset();
+    let now = rsp_common::time::now().fixed_offset();
     let package = format!("rust-package-{version}").into_bytes();
     let package_relative =
         format!("rustup/dist-cache/dist/{version}/rustc-{version}-x86_64.tar.xz");

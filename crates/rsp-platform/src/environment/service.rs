@@ -143,7 +143,7 @@ impl EnvironmentService {
             return self.detect().await;
         }
         let key = self.probe_cache_key();
-        let now = Utc::now();
+        let now = rsp_common::time::now();
         if let Some(view) = self.probe_cache.get(&key, ttl_ms, now) {
             return view;
         }
@@ -178,19 +178,20 @@ impl EnvironmentService {
     async fn detect_and_store(&self, key: &str, ttl_ms: u64) -> NetworkEnvironmentView {
         let flight = self.probe_cache.flight(key);
         let guard = flight.lock().await;
-        let now = Utc::now();
+        let now = rsp_common::time::now();
         if let Some(view) = self.probe_cache.get(key, ttl_ms, now) {
             return view;
         }
         let view = self.detect().await;
-        self.probe_cache.store(key, &view, ttl_ms, Utc::now());
+        self.probe_cache
+            .store(key, &view, ttl_ms, rsp_common::time::now());
         drop(guard);
         view
     }
 
     /// 在后台刷新过期缓存；同一键已有刷新在途时直接跳过。
     fn spawn_revalidate(&self, key: String, ttl_ms: u64) {
-        let now = Utc::now();
+        let now = rsp_common::time::now();
         if self.probe_cache.get(&key, ttl_ms, now).is_some() {
             return;
         }
@@ -205,9 +206,9 @@ impl EnvironmentService {
             let _refresh_guard = refresh_guard;
             let flight = cache.flight(&key);
             let guard = flight.lock().await;
-            if cache.get(&key, ttl_ms, Utc::now()).is_none() {
+            if cache.get(&key, ttl_ms, rsp_common::time::now()).is_none() {
                 let view = service.detect().await;
-                cache.store(&key, &view, ttl_ms, Utc::now());
+                cache.store(&key, &view, ttl_ms, rsp_common::time::now());
             }
             drop(guard);
         });
@@ -286,7 +287,7 @@ impl EnvironmentService {
             direct_upload_allowed,
             online_rustup_allowed,
             cargo_proxy_fetch_allowed,
-            detected_at: Utc::now(),
+            detected_at: rsp_common::time::now(),
             reasons,
         }
     }

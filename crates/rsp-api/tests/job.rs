@@ -56,7 +56,7 @@ async fn login_cookie(server: &TestServer) -> String {
 
 /// 插入一个任务行。
 async fn seed_job(database: &DatabaseConnection, job_type: i32, status: i32, title: &str) -> i64 {
-    let now = chrono::Utc::now().fixed_offset();
+    let now = rsp_common::time::now().fixed_offset();
     let inserted = job::ActiveModel {
         job_type: Set(job_type),
         status: Set(status),
@@ -80,7 +80,7 @@ async fn seed_job(database: &DatabaseConnection, job_type: i32, status: i32, tit
 /// rustup 同步任务要求 rustup 仓库存在启用的 RUSTUP_DIST 端点，否则返回
 /// RUSTUP_SYNC_PROXY_MISSING（ErrorCode:509，400）。
 async fn seed_rustup_proxy(database: &DatabaseConnection) -> i64 {
-    let now = chrono::Utc::now().fixed_offset();
+    let now = rsp_common::time::now().fixed_offset();
     let repository_id = repository::ActiveModel {
         code: Set("rustup".to_owned()),
         name: Set("rustup 仓库".to_owned()),

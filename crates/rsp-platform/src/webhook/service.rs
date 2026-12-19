@@ -177,7 +177,7 @@ impl WebhookService {
         let description = normalize_description(request.description.as_deref())?;
         self.ensure_url_unique(&url, None).await?;
 
-        let now = Utc::now().fixed_offset();
+        let now = rsp_common::time::now().fixed_offset();
         let active = webhook_endpoint::ActiveModel {
             name: Set(name),
             url: Set(url),
@@ -226,7 +226,7 @@ impl WebhookService {
         active.events_json = Set(encode_events(&events));
         active.enabled = Set(request.enabled);
         active.description = Set(description);
-        active.updated_at = Set(Utc::now().fixed_offset());
+        active.updated_at = Set(rsp_common::time::now().fixed_offset());
         if let Some(secret) = secret {
             active.secret = Set(secret);
         }
@@ -308,7 +308,7 @@ impl WebhookService {
             }
         };
 
-        let now = Utc::now().fixed_offset();
+        let now = rsp_common::time::now().fixed_offset();
         let rows: Vec<webhook_delivery::ActiveModel> = target
             .iter()
             .map(|rule| webhook_delivery::ActiveModel {
@@ -393,7 +393,7 @@ impl WebhookService {
     /// 并发上限 `DELIVERY_CONCURRENCY`。
     pub async fn dispatch_pending(&self) -> Result<usize, AppError> {
         let backend = self.db.get_database_backend();
-        let now = Utc::now();
+        let now = rsp_common::time::now();
         let lease_expires_at = now + lease_duration(self.timeout);
         let statement = claim_statement(
             backend,
@@ -508,7 +508,7 @@ impl WebhookService {
         let event_name = WebhookEventType::from_code(delivery.event_type)
             .map(WebhookEventType::as_str)
             .unwrap_or("unknown");
-        let timestamp = Utc::now().timestamp().to_string();
+        let timestamp = rsp_common::time::now().timestamp().to_string();
         let signature = signature_header(&endpoint.secret, &timestamp, &delivery.payload_json)?;
 
         let response = client
@@ -567,7 +567,7 @@ impl WebhookService {
             return Ok(());
         }
 
-        let now = Utc::now();
+        let now = rsp_common::time::now();
         let delay_ms = retry_delay_ms(self.retry_backoff_ms, attempts);
         let next_retry_at = now + chrono::Duration::milliseconds(delay_ms);
         let updated = webhook_delivery::Entity::update_many()
@@ -636,7 +636,7 @@ impl WebhookService {
             )
             .col_expr(
                 webhook_delivery::Column::UpdatedAt,
-                Expr::value(Utc::now().fixed_offset()),
+                Expr::value(rsp_common::time::now().fixed_offset()),
             )
             .col_expr(
                 webhook_delivery::Column::LeaseExpiresAt,

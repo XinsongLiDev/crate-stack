@@ -50,7 +50,7 @@ impl CargoUserService {
             return Err(AppError::new(ErrorCode::ArtifactDuplicate));
         }
         let raw_token = generate_token();
-        let now = Utc::now().fixed_offset();
+        let now = rsp_common::time::now().fixed_offset();
         let active = cargo_user::ActiveModel {
             username: Set(username),
             token: Set(hash_token(&raw_token)),
@@ -104,7 +104,7 @@ impl CargoUserService {
         let active = cargo_user::ActiveModel {
             id: Set(existing.id),
             token: Set(hash_token(&raw_token)),
-            updated_at: Set(Utc::now().fixed_offset()),
+            updated_at: Set(rsp_common::time::now().fixed_offset()),
             ..Default::default()
         };
         let model = active.update(&self.db).await.map_err(map_db_error)?;
@@ -117,7 +117,7 @@ impl CargoUserService {
         let active = cargo_user::ActiveModel {
             id: Set(existing.id),
             enabled: Set(enabled),
-            updated_at: Set(Utc::now().fixed_offset()),
+            updated_at: Set(rsp_common::time::now().fixed_offset()),
             ..Default::default()
         };
         active.update(&self.db).await.map_err(map_db_error)?;
@@ -135,7 +135,7 @@ impl CargoUserService {
         let active = cargo_user::ActiveModel {
             id: Set(existing.id),
             description: Set(description),
-            updated_at: Set(Utc::now().fixed_offset()),
+            updated_at: Set(rsp_common::time::now().fixed_offset()),
             ..Default::default()
         };
         active.update(&self.db).await.map_err(map_db_error)?;
@@ -191,10 +191,12 @@ impl CargoUserService {
             return Ok(None);
         };
         if config.update_last_used_time {
-            let now = Utc::now().fixed_offset();
+            let now = rsp_common::time::now().fixed_offset();
             let should_touch = match user.last_used_at {
                 None => true,
-                Some(value) => value.with_timezone(&Utc) + LAST_USED_UPDATE_INTERVAL < Utc::now(),
+                Some(value) => {
+                    value.with_timezone(&Utc) + LAST_USED_UPDATE_INTERVAL < rsp_common::time::now()
+                }
             };
             if should_touch {
                 let active = cargo_user::ActiveModel {

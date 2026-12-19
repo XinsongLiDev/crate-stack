@@ -439,7 +439,7 @@ impl RustupSyncTaskService {
         let size_bytes =
             i64::try_from(stored.size).map_err(|_| AppError::new(ErrorCode::InternalError))?;
         let sha256 = stored.sha256.clone();
-        let now = Utc::now().fixed_offset();
+        let now = rsp_common::time::now().fixed_offset();
         transaction_write(&db, move |txn| {
             Box::pin(async move {
                 let result = rustup_sync_task_file::Entity::update_many()
@@ -545,7 +545,7 @@ impl RustupSyncTaskService {
         let run_token = run_token.to_owned();
         transaction_write(&db, move |txn| {
             Box::pin(async move {
-                let now = Utc::now().fixed_offset();
+                let now = rsp_common::time::now().fixed_offset();
                 let result = rustup_sync_task_file::Entity::update_many()
                     .col_expr(
                         rustup_sync_task_file::Column::Status,
@@ -639,7 +639,7 @@ impl RustupSyncTaskService {
             )
             .col_expr(
                 rustup_sync_task_file::Column::UpdatedAt,
-                Expr::value(Utc::now().fixed_offset()),
+                Expr::value(rsp_common::time::now().fixed_offset()),
             )
             .filter(rustup_sync_task_file::Column::Id.eq(file_task_id))
             .filter(rustup_sync_task_file::Column::RunToken.eq(run_token))
@@ -701,7 +701,7 @@ impl RustupSyncTaskService {
             )
             .col_expr(
                 rustup_sync_task_file::Column::UpdatedAt,
-                Expr::value(Utc::now().fixed_offset()),
+                Expr::value(rsp_common::time::now().fixed_offset()),
             )
             .filter(rustup_sync_task_file::Column::Id.eq(file_task_id))
             .filter(rustup_sync_task_file::Column::RunToken.eq(run_token))
@@ -756,7 +756,7 @@ impl RustupSyncTaskService {
             )
             .col_expr(
                 rustup_sync_task_file::Column::UpdatedAt,
-                Expr::value(Utc::now().fixed_offset()),
+                Expr::value(rsp_common::time::now().fixed_offset()),
             )
             .filter(rustup_sync_task_file::Column::Id.eq(file_task_id))
             .filter(rustup_sync_task_file::Column::RunToken.eq(run_token))
@@ -786,7 +786,7 @@ impl RustupSyncTaskService {
             )
             .col_expr(
                 rustup_sync_task_file::Column::UpdatedAt,
-                Expr::value(Utc::now().fixed_offset()),
+                Expr::value(rsp_common::time::now().fixed_offset()),
             )
             .filter(rustup_sync_task_file::Column::Id.eq(file_task_id))
             .filter(rustup_sync_task_file::Column::RunToken.eq(run_token))

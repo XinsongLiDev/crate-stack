@@ -3,7 +3,6 @@
 //! 把代理缓存或同步落盘的 rustup 文件
 //! 登记为 artifact（kind=2），回填 rustup_package_file 的存储信息，并重算快照统计。
 
-use chrono::Utc;
 use rsp_common::{AppError, ErrorCode};
 use rsp_infra::db::with_row_lock;
 use rsp_infra::entity::{artifact, rustup_package_file, rustup_snapshot};
@@ -92,7 +91,7 @@ impl RustupArtifactRegistryService {
         if sha256.is_empty() {
             return Ok(());
         }
-        let now = Utc::now().fixed_offset();
+        let now = rsp_common::time::now().fixed_offset();
         let size_bytes = stored_size_i64(stored.size)?;
         let model = artifact::ActiveModel {
             kind: Set(ARTIFACT_KIND_RUSTUP_FILE),
@@ -187,7 +186,7 @@ impl RustupArtifactRegistryService {
             return Ok(None);
         };
         let size_bytes = stored_size_i64(stored.size)?;
-        let now = Utc::now().fixed_offset();
+        let now = rsp_common::time::now().fixed_offset();
         let changed = row.storage_path.as_deref() != Some(storage_path.as_str())
             || row.size_bytes != size_bytes
             || row
@@ -260,7 +259,7 @@ impl RustupArtifactRegistryService {
                         failed_files += 1;
                     }
                 }
-                let now = Utc::now().fixed_offset();
+                let now = rsp_common::time::now().fixed_offset();
                 let status = if failed_files > 0 {
                     SNAPSHOT_STATUS_FAILED
                 } else {

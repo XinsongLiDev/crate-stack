@@ -8,7 +8,6 @@
 
 use std::path::PathBuf;
 
-use chrono::Utc;
 use rsp_common::{AppError, ErrorCode};
 use rsp_infra::LocalStorage;
 use rsp_infra::entity::crate_version::{self, Column, Entity};
@@ -129,7 +128,7 @@ impl CargoRegistryService {
     fn spawn_download_counter(&self, version_id: i64) {
         let db = self.db.clone();
         let task = tokio::spawn(async move {
-            let now = Utc::now().fixed_offset();
+            let now = rsp_common::time::now().fixed_offset();
             let result = Entity::update_many()
                 .col_expr(Column::Downloads, Expr::col(Column::Downloads).add(1))
                 .col_expr(Column::LastDownloadedAt, Expr::value(Some(now)))
@@ -164,7 +163,7 @@ impl CargoRegistryService {
         let active = crate_version::ActiveModel {
             id: Set(entity.id),
             yanked: Set(yanked),
-            updated_at: Set(Utc::now().fixed_offset()),
+            updated_at: Set(rsp_common::time::now().fixed_offset()),
             ..Default::default()
         };
         Entity::update(active)

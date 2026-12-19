@@ -82,7 +82,7 @@ impl RustupSyncTaskService {
             )
             .col_expr(
                 rustup_sync_task_file::Column::UpdatedAt,
-                Expr::value(Utc::now().fixed_offset()),
+                Expr::value(rsp_common::time::now().fixed_offset()),
             )
             .filter(rustup_sync_task_file::Column::TaskId.eq(task_id))
             .filter(
@@ -106,8 +106,8 @@ impl RustupSyncTaskService {
         &self,
         stale_after_ms: i64,
     ) -> Result<usize, AppError> {
-        let cutoff =
-            Utc::now().fixed_offset() - chrono::TimeDelta::milliseconds(stale_after_ms.max(0));
+        let cutoff = rsp_common::time::now().fixed_offset()
+            - chrono::TimeDelta::milliseconds(stale_after_ms.max(0));
         let tasks = rustup_sync_task::Entity::find()
             .filter(rustup_sync_task::Column::Status.eq(TASK_STATUS_RUNNING))
             .all(&self.db)
@@ -138,7 +138,7 @@ impl RustupSyncTaskService {
                     )
                     .col_expr(
                         rustup_sync_task_file::Column::UpdatedAt,
-                        Expr::value(Utc::now().fixed_offset()),
+                        Expr::value(rsp_common::time::now().fixed_offset()),
                     )
                     .filter(rustup_sync_task_file::Column::Id.eq(file.id))
                     .filter(rustup_sync_task_file::Column::RunToken.eq(run_token.as_str()))
@@ -187,7 +187,7 @@ impl RustupSyncTaskService {
             )
             .col_expr(
                 rustup_sync_task_file::Column::UpdatedAt,
-                Expr::value(Utc::now().fixed_offset()),
+                Expr::value(rsp_common::time::now().fixed_offset()),
             )
             .filter(rustup_sync_task_file::Column::TaskId.eq(task_id))
             .filter(rustup_sync_task_file::Column::Status.is_in([
@@ -222,7 +222,7 @@ impl RustupSyncTaskService {
             )
             .col_expr(
                 rustup_sync_task_file::Column::UpdatedAt,
-                Expr::value(Utc::now().fixed_offset()),
+                Expr::value(rsp_common::time::now().fixed_offset()),
             )
             .filter(rustup_sync_task_file::Column::TaskId.eq(task_id))
             .filter(rustup_sync_task_file::Column::Status.eq(FILE_STATUS_FAILED))
@@ -281,7 +281,7 @@ impl RustupSyncTaskService {
                     )
                     .col_expr(
                         rustup_sync_task_file::Column::UpdatedAt,
-                        Expr::value(Utc::now().fixed_offset()),
+                        Expr::value(rsp_common::time::now().fixed_offset()),
                     )
                     .filter(rustup_sync_task_file::Column::TaskId.eq(task_id))
                     .filter(rustup_sync_task_file::Column::RunToken.eq(run_token.as_str()))
@@ -312,7 +312,7 @@ impl RustupSyncTaskService {
             )
             .col_expr(
                 rustup_sync_task::Column::UpdatedAt,
-                Expr::value(Utc::now().fixed_offset()),
+                Expr::value(rsp_common::time::now().fixed_offset()),
             )
             .filter(rustup_sync_task::Column::Id.eq(task_id))
             .filter(rustup_sync_task::Column::JobrunrJobId.eq(run_token))
@@ -337,7 +337,7 @@ impl RustupSyncTaskService {
             )
             .col_expr(
                 rustup_sync_task::Column::UpdatedAt,
-                Expr::value(Utc::now().fixed_offset()),
+                Expr::value(rsp_common::time::now().fixed_offset()),
             )
             .filter(rustup_sync_task::Column::Id.eq(task_id))
             .filter(rustup_sync_task::Column::JobrunrJobId.eq(run_token))
@@ -362,7 +362,7 @@ impl RustupSyncTaskService {
             )
             .col_expr(
                 rustup_sync_task::Column::UpdatedAt,
-                Expr::value(Utc::now().fixed_offset()),
+                Expr::value(rsp_common::time::now().fixed_offset()),
             )
             .filter(rustup_sync_task::Column::Id.eq(task_id))
             .filter(rustup_sync_task::Column::JobrunrJobId.eq(run_token))
@@ -399,7 +399,7 @@ impl RustupSyncTaskService {
             )
             .col_expr(
                 rustup_sync_task::Column::UpdatedAt,
-                Expr::value(Utc::now().fixed_offset()),
+                Expr::value(rsp_common::time::now().fixed_offset()),
             )
             .filter(rustup_sync_task::Column::Id.eq(task_id))
             .filter(rustup_sync_task::Column::JobrunrJobId.eq(run_token))
@@ -435,7 +435,7 @@ impl RustupSyncTaskService {
             .col_expr(rustup_sync_task::Column::Status, Expr::value(target))
             .col_expr(
                 rustup_sync_task::Column::UpdatedAt,
-                Expr::value(Utc::now().fixed_offset()),
+                Expr::value(rsp_common::time::now().fixed_offset()),
             )
             .filter(rustup_sync_task::Column::Id.eq(task.id))
             .filter(rustup_sync_task::Column::JobrunrJobId.eq(run_token))
@@ -472,7 +472,7 @@ impl RustupSyncTaskService {
             )
             .col_expr(
                 rustup_sync_task_file::Column::UpdatedAt,
-                Expr::value(Utc::now().fixed_offset()),
+                Expr::value(rsp_common::time::now().fixed_offset()),
             )
             .filter(rustup_sync_task_file::Column::Id.eq(file_task_id))
             .filter(rustup_sync_task_file::Column::RunToken.eq(run_token))
@@ -570,7 +570,7 @@ impl RustupSyncTaskService {
             )
             .col_expr(
                 rustup_sync_task::Column::UpdatedAt,
-                Expr::value(Utc::now().fixed_offset()),
+                Expr::value(rsp_common::time::now().fixed_offset()),
             )
             .filter(rustup_sync_task::Column::Id.eq(task_id))
             .exec(&self.db)
@@ -600,7 +600,7 @@ impl RustupSyncTaskService {
             return Ok(());
         }
         let running = counters.queued + counters.running;
-        let now = Utc::now().fixed_offset();
+        let now = rsp_common::time::now().fixed_offset();
         if task.stop_requested && running == 0 {
             let target = if task.status == TASK_STATUS_CANCELING {
                 TASK_STATUS_CANCELED

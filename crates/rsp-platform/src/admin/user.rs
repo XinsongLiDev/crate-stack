@@ -6,7 +6,7 @@ use argon2::{
     Argon2,
     password_hash::{PasswordHasher, PasswordVerifier, phc::PasswordHash},
 };
-use chrono::{DateTime, FixedOffset, Utc};
+use chrono::{DateTime, FixedOffset};
 use rsp_common::{AppError, ErrorCode, PageResult};
 use rsp_infra::db::error::is_unique_violation;
 use rsp_infra::entity::admin_user::{ActiveModel, Column, Entity};
@@ -203,7 +203,7 @@ impl AdminUserService {
             return Err(AppError::new(ErrorCode::ArtifactDuplicate));
         }
         let password_hash = hash_password(password).await?;
-        let now = Utc::now().fixed_offset();
+        let now = rsp_common::time::now().fixed_offset();
         let active = ActiveModel {
             username: Set(username.clone()),
             password_hash: Set(password_hash),
@@ -269,7 +269,7 @@ impl AdminUserService {
         if loses_super {
             self.ensure_super_admin_remains(Some(row.id)).await?;
         }
-        active.updated_at = Set(Utc::now().fixed_offset());
+        active.updated_at = Set(rsp_common::time::now().fixed_offset());
         let row = active.update(&self.db).await.map_err(map_db_error)?;
         let names = self.role_names().await?;
         Ok(view_of(row, &names))
@@ -339,7 +339,7 @@ impl AdminUserService {
         Entity::update_many()
             .col_expr(
                 Column::LastLoginAt,
-                sea_orm::sea_query::Expr::value(Utc::now().fixed_offset()),
+                sea_orm::sea_query::Expr::value(rsp_common::time::now().fixed_offset()),
             )
             .filter(Column::Id.eq(id))
             .exec(&self.db)

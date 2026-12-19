@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
-use chrono::{DateTime, FixedOffset, Utc};
+use chrono::{DateTime, FixedOffset};
 use futures_util::StreamExt;
 use headers::{ContentRange, HeaderMapExt, Range};
 use rsp_common::{AppError, ErrorCode, PageResult, normalize_page, normalize_size};

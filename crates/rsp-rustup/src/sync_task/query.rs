@@ -37,7 +37,7 @@ impl RustupSyncTaskService {
             )
             .await?;
         let run_token = Uuid::new_v4().to_string();
-        let now = Utc::now().fixed_offset();
+        let now = rsp_common::time::now().fixed_offset();
         let model = rustup_sync_task::ActiveModel {
             job_id: Set(Some(job.id)),
             jobrunr_job_id: Set(Some(run_token.clone())),
@@ -155,14 +155,14 @@ impl RustupSyncTaskService {
             components,
             proxy_repository_ids,
             files,
-            server_time: Utc::now().fixed_offset(),
+            server_time: rsp_common::time::now().fixed_offset(),
         })
     }
 
     /// 暂停任务。
     pub async fn pause(&self, task_id: i64) -> Result<RustupSyncTaskControlView, AppError> {
         let task = self.require_task(task_id).await?;
-        let now = Utc::now().fixed_offset();
+        let now = rsp_common::time::now().fixed_offset();
         let result = rustup_sync_task::Entity::update_many()
             .col_expr(
                 rustup_sync_task::Column::Status,
@@ -210,7 +210,7 @@ impl RustupSyncTaskService {
             ));
         }
         let run_token = Uuid::new_v4().to_string();
-        let now = Utc::now().fixed_offset();
+        let now = rsp_common::time::now().fixed_offset();
         let result = rustup_sync_task::Entity::update_many()
             .col_expr(
                 rustup_sync_task::Column::Status,
@@ -249,7 +249,7 @@ impl RustupSyncTaskService {
     /// 停止任务。
     pub async fn stop(&self, task_id: i64) -> Result<RustupSyncTaskControlView, AppError> {
         let task = self.require_task(task_id).await?;
-        let now = Utc::now().fixed_offset();
+        let now = rsp_common::time::now().fixed_offset();
         let result = rustup_sync_task::Entity::update_many()
             .col_expr(
                 rustup_sync_task::Column::Status,
@@ -293,7 +293,7 @@ impl RustupSyncTaskService {
     /// 取消任务。
     pub async fn cancel(&self, task_id: i64) -> Result<RustupSyncTaskControlView, AppError> {
         let task = self.require_task(task_id).await?;
-        let now = Utc::now().fixed_offset();
+        let now = rsp_common::time::now().fixed_offset();
         let result = rustup_sync_task::Entity::update_many()
             .col_expr(
                 rustup_sync_task::Column::Status,
@@ -401,7 +401,7 @@ impl RustupSyncTaskService {
             ));
         }
         let run_token = Uuid::new_v4().to_string();
-        let now = Utc::now().fixed_offset();
+        let now = rsp_common::time::now().fixed_offset();
         let result = rustup_sync_task::Entity::update_many()
             .col_expr(
                 rustup_sync_task::Column::Status,
@@ -509,7 +509,7 @@ impl RustupSyncTaskService {
         transaction_write(&self.db, move |txn| {
             Box::pin(async move {
                 let task = model.insert(txn).await.map_err(map_db_error)?;
-                let created_at = Utc::now().fixed_offset();
+                let created_at = rsp_common::time::now().fixed_offset();
                 for proxy in proxies {
                     let row = rustup_sync_task_proxy::ActiveModel {
                         task_id: Set(task.id),

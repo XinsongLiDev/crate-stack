@@ -6,6 +6,7 @@ pub mod error;
 pub mod page;
 pub mod permission;
 pub mod request_id;
+pub mod time;
 
 pub use api::{ApiResult, CODE_OK, MESSAGE_OK, PageResult};
 pub use auth::{AccessLevel, AdminRole};

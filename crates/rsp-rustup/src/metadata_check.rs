@@ -6,7 +6,7 @@
 use std::sync::Arc;
 use std::time::Instant;
 
-use chrono::{DateTime, FixedOffset, Utc};
+use chrono::{DateTime, FixedOffset};
 use futures_util::TryStreamExt;
 use futures_util::future::join_all;
 use rsp_common::{AppError, ErrorCode};
@@ -159,7 +159,7 @@ impl RustupMetadataCheckService {
             proxy_selection_mode: mode,
             any_success,
             items,
-            server_time: Utc::now().fixed_offset(),
+            server_time: rsp_common::time::now().fixed_offset(),
         })
     }
 

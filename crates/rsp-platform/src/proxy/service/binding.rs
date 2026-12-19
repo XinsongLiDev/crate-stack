@@ -69,7 +69,7 @@ impl ProxyService {
         }
         self.ensure_binding_unique(repository.id, proxy.id).await?;
 
-        let now = Utc::now().fixed_offset();
+        let now = rsp_common::time::now().fixed_offset();
         let active = repository_proxy_binding::ActiveModel {
             repository_id: Set(repository.id),
             proxy_repository_id: Set(proxy.id),
@@ -93,7 +93,7 @@ impl ProxyService {
         request: UpdateBindingRequest,
     ) -> Result<ProxyBindingView, AppError> {
         let existing = self.require_binding(binding_id).await?;
-        let now = Utc::now().fixed_offset();
+        let now = rsp_common::time::now().fixed_offset();
         let mut active: repository_proxy_binding::ActiveModel = existing.into();
         active.priority = Set(request.priority);
         active.failover_policy = Set(normalize_failover_policy(

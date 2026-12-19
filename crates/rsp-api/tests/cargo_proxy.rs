@@ -73,7 +73,7 @@ where
 
 /// 插入本地仓库并返回 ID。
 async fn seed_repository(database: &DatabaseConnection, code: &str) -> i64 {
-    let now = chrono::Utc::now().fixed_offset();
+    let now = rsp_common::time::now().fixed_offset();
     repository::ActiveModel {
         code: Set(code.to_owned()),
         name: Set(format!("仓库 {code}")),
@@ -109,7 +109,7 @@ async fn seed_proxy_at(
     crates_url: Option<&str>,
     priority: i32,
 ) -> i64 {
-    let now = chrono::Utc::now().fixed_offset();
+    let now = rsp_common::time::now().fixed_offset();
     let proxy_id = proxy_repository::ActiveModel {
         code: Set(code.to_owned()),
         name: Set(format!("代理 {code}")),
@@ -321,9 +321,9 @@ async fn release_age_filter_drops_too_new_upstream_versions() {
     else {
         return;
     };
-    let old_time = (chrono::Utc::now() - chrono::TimeDelta::try_days(3).expect("构造三天"))
+    let old_time = (rsp_common::time::now() - chrono::TimeDelta::try_days(3).expect("构造三天"))
         .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
-    let fresh_time = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    let fresh_time = rsp_common::time::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
     let demo_body = [
         format!(
             "{{\"name\":\"demo\",\"vers\":\"1.0.0\",\"deps\":[],\"cksum\":\"aa\",\"features\":{{}},\"yanked\":false,\"pubtime\":\"{old_time}\"}}"

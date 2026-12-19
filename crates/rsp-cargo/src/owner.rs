@@ -4,7 +4,6 @@
 //! 发布者自动登记。权限规则完全：crate 尚无 owner 时任何启用的
 //! Cargo 用户都可成为首个 owner，之后只有既有 owner 能继续管理。
 
-use chrono::Utc;
 use rsp_common::{AppError, ErrorCode};
 use rsp_infra::entity::cargo_crate_owner::{self, Column as OwnerColumn, Entity as OwnerEntity};
 use rsp_infra::entity::cargo_user::{self, Column as UserColumn, Entity as UserEntity};
@@ -280,7 +279,7 @@ async fn insert_owner<C: ConnectionTrait>(
         crate_name: Set(crate_name.to_owned()),
         cargo_user_id: Set(Some(user.id)),
         owner_login: Set(user.username.clone()),
-        created_at: Set(Utc::now().fixed_offset()),
+        created_at: Set(rsp_common::time::now().fixed_offset()),
         ..Default::default()
     };
     OwnerEntity::insert(active)
@@ -371,7 +370,7 @@ mod tests {
             crate_name: "demo".to_owned(),
             cargo_user_id: user_id,
             owner_login: login.to_owned(),
-            created_at: Utc::now().fixed_offset(),
+            created_at: rsp_common::time::now().fixed_offset(),
         }
     }
 
@@ -382,8 +381,8 @@ mod tests {
             token: String::new(),
             enabled: true,
             description: None,
-            created_at: Utc::now().fixed_offset(),
-            updated_at: Utc::now().fixed_offset(),
+            created_at: rsp_common::time::now().fixed_offset(),
+            updated_at: rsp_common::time::now().fixed_offset(),
             last_used_at: None,
         }
     }

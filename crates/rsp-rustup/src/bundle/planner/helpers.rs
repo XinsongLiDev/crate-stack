@@ -233,7 +233,7 @@ pub(super) fn build_plan_files(
         format: REPOSITORY_V2_FORMAT.to_owned(),
         version: REPOSITORY_V2_VERSION,
         repository_code: DEFAULT_RUSTUP_REPOSITORY_CODE.to_owned(),
-        created_at: Utc::now().fixed_offset(),
+        created_at: rsp_common::time::now().fixed_offset(),
         downloaded_only,
         selection_mode: mode,
         selected_versions: versions.clone(),

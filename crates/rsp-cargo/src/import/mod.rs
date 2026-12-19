@@ -6,7 +6,7 @@ use std::fs::File;
 use std::io::{BufReader, Read, Seek};
 use std::path::{Path, PathBuf};
 
-use chrono::{DateTime, FixedOffset, Utc};
+use chrono::{DateTime, FixedOffset};
 use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, Set};
 use serde::{Deserialize, Serialize};
 use zip::{CompressionMethod, ZipArchive};
@@ -598,7 +598,7 @@ impl CargoRepositoryImportService {
         let mut manifest = CargoRepositoryBundleManifest {
             format: CARGO_REPOSITORY_V2_FORMAT.to_owned(),
             repository_code: registry,
-            created_at: Utc::now().fixed_offset(),
+            created_at: rsp_common::time::now().fixed_offset(),
             crates: Vec::new(),
         };
         let mut crates_by_path: BTreeMap<String, CargoRepositoryBundleCrate> = BTreeMap::new();
@@ -1170,7 +1170,7 @@ mod tests {
         let manifest = CargoRepositoryBundleManifest {
             format: CARGO_REPOSITORY_V2_FORMAT.to_owned(),
             repository_code: "hosted".to_owned(),
-            created_at: Utc::now().fixed_offset(),
+            created_at: rsp_common::time::now().fixed_offset(),
             crates: vec![CargoRepositoryBundleCrate {
                 path: "crates/demo/2.0.0/demo-1.0.0.crate".to_owned(),
                 name: "demo".to_owned(),
@@ -1191,7 +1191,7 @@ mod tests {
         let manifest = CargoRepositoryBundleManifest {
             format: CARGO_REPOSITORY_V2_FORMAT.to_owned(),
             repository_code: "hosted".to_owned(),
-            created_at: Utc::now().fixed_offset(),
+            created_at: rsp_common::time::now().fixed_offset(),
             crates: vec![CargoRepositoryBundleCrate {
                 path: "crates/demo/1.0.0/demo-1.0.0.crate".to_owned(),
                 name: "demo".to_owned(),

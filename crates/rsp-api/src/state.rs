@@ -110,7 +110,7 @@ impl AppState {
             inner: Arc::new(Inner {
                 config: Arc::new(config),
                 admin_login_limiter: Arc::new(rsp_platform::AdminLoginLimiter::new()),
-                started_at: chrono::Utc::now(),
+                started_at: rsp_common::time::now(),
                 database,
                 storage,
                 cargo_index,

@@ -12,7 +12,6 @@ use std::io::{BufReader, BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use chrono::Utc;
 use rsp_common::{AppError, ErrorCode};
 use rsp_infra::storage::{ExportCapacityGuard, LocalStorage};
 
@@ -209,7 +208,7 @@ fn write_export(
     let exports_dir = storage.resolve(Path::new(EXPORT_DIRECTORY))?;
     std::fs::create_dir_all(&exports_dir)
         .map_err(|error| AppError::new(ErrorCode::InternalError).with_source(error))?;
-    let timestamp = Utc::now().format("%Y%m%d%H%M%S").to_string();
+    let timestamp = rsp_common::time::now().format("%Y%m%d%H%M%S").to_string();
     let prefix = format!(
         "rust-rsp-rustup-repository-v2-{timestamp}-{}",
         uuid::Uuid::new_v4()
@@ -467,7 +466,7 @@ fn tar_header(entry_path: &str, size: i64) -> Result<tar::Header, AppError> {
         .map_err(|error| AppError::new(ErrorCode::InternalError).with_source(error))?;
     header.set_size(u64::try_from(size).map_err(|_| AppError::new(ErrorCode::InternalError))?);
     header.set_mode(0o644);
-    header.set_mtime(u64::try_from(Utc::now().timestamp()).unwrap_or(0));
+    header.set_mtime(u64::try_from(rsp_common::time::now().timestamp()).unwrap_or(0));
     header.set_cksum();
     Ok(header)
 }

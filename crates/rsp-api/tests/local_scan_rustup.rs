@@ -304,7 +304,7 @@ async fn storage_reconcile_relinks_package_file_and_registers_artifact() {
         return;
     };
     let (package, sha) = write_manifest_snapshot(&root);
-    let now = chrono::Utc::now().fixed_offset();
+    let now = rsp_common::time::now().fixed_offset();
     let snapshot = rsp_infra::entity::rustup_snapshot::ActiveModel {
         requested_version: Set(Some("1.79.0".to_owned())),
         version: Set("1.79.0".to_owned()),

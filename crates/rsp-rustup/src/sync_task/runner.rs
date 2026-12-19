@@ -187,7 +187,7 @@ impl RustupSyncTaskService {
             )
             .col_expr(
                 rustup_sync_task::Column::UpdatedAt,
-                Expr::value(Utc::now().fixed_offset()),
+                Expr::value(rsp_common::time::now().fixed_offset()),
             )
             .filter(rustup_sync_task::Column::Id.eq(task.id))
             .filter(rustup_sync_task::Column::JobrunrJobId.eq(run_token))
@@ -282,7 +282,7 @@ impl RustupSyncTaskService {
                     .into_iter()
                     .map(|row| row.rustup_package_file_id)
                     .collect();
-                let now = Utc::now().fixed_offset();
+                let now = rsp_common::time::now().fixed_offset();
                 // 先收集再分块批量插入：全量同步一次可能规划上万条文件，
                 // 逐条 INSERT 会让事务内产生同样数量的往返。
                 let rows: Vec<rustup_sync_task_file::ActiveModel> = selected
@@ -358,7 +358,7 @@ impl RustupSyncTaskService {
             )
             .col_expr(
                 rustup_sync_task_file::Column::UpdatedAt,
-                Expr::value(Utc::now().fixed_offset()),
+                Expr::value(rsp_common::time::now().fixed_offset()),
             )
             .filter(rustup_sync_task_file::Column::TaskId.eq(task_id))
             .filter(rustup_sync_task_file::Column::RunToken.eq(run_token))
@@ -548,7 +548,7 @@ impl RustupSyncTaskService {
                         )
                         .col_expr(
                             rustup_sync_task_file::Column::UpdatedAt,
-                            Expr::value(Utc::now().fixed_offset()),
+                            Expr::value(rsp_common::time::now().fixed_offset()),
                         )
                         .filter(rustup_sync_task_file::Column::Id.eq(file_task_id))
                         .filter(rustup_sync_task_file::Column::RunToken.eq(run_token.as_str()))

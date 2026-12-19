@@ -77,7 +77,7 @@ async fn seed_snapshot_with_package(
     version: &str,
     package: Vec<u8>,
 ) -> i64 {
-    let now = chrono::Utc::now().fixed_offset();
+    let now = rsp_common::time::now().fixed_offset();
     let package_relative =
         format!("rustup/dist-cache/dist/{version}/rustc-{version}-x86_64.tar.xz");
     let package_path = root.join(&package_relative);
@@ -496,7 +496,7 @@ async fn export_deduplicates_blobs_shared_by_upstream_mirrors() {
         .await
         .expect("查询包文件失败")
         .expect("包文件应存在");
-    let now = chrono::Utc::now().fixed_offset();
+    let now = rsp_common::time::now().fixed_offset();
     rustup_package_file::ActiveModel {
         snapshot_id: Set(snapshot_id),
         package_name: Set(existing.package_name.clone()),

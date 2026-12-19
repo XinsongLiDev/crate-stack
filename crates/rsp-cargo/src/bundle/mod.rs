@@ -512,7 +512,7 @@ impl CargoRepositoryExportService {
                 total.saturating_add(entry.crate_entry.size_bytes)
             });
         let lease = self.acquire_capacity(estimated_bytes).await?;
-        let file_name = bundle_file_name(&registry_code, Utc::now());
+        let file_name = bundle_file_name(&registry_code, rsp_common::time::now());
         let relative_path = format!("exports/{file_name}");
         let crate_count = i32::try_from(entries.len()).map_err(|_| {
             AppError::with_message(
@@ -606,7 +606,7 @@ impl CargoRepositoryExportService {
                 total.saturating_add(entry.crate_entry.size_bytes)
             });
         let lease = self.acquire_capacity(estimated_bytes).await?;
-        let prefix = bundle_prefix(&registry_code, Utc::now());
+        let prefix = bundle_prefix(&registry_code, rsp_common::time::now());
         let storage = self.storage.clone();
         let written = {
             let prefix = prefix.clone();

@@ -46,7 +46,7 @@ async fn seed_version(
     version: &str,
     yanked: bool,
 ) -> i64 {
-    let now = chrono::Utc::now().fixed_offset();
+    let now = rsp_common::time::now().fixed_offset();
     let active = crate_version::ActiveModel {
         registry_code: Set(registry.to_owned()),
         crate_name: Set(crate_name.to_owned()),

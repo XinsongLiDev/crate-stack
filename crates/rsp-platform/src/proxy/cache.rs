@@ -5,7 +5,6 @@
 
 use std::path::Path;
 
-use chrono::Utc;
 use rsp_common::{AppError, ErrorCode};
 use rsp_infra::db::error::is_unique_violation;
 use rsp_infra::entity::proxy_cache_entry;
@@ -86,7 +85,7 @@ impl ProxyCacheMetadataService {
         upstream: Option<&UpstreamMetadata>,
         ttl_ms: u64,
     ) {
-        let now = Utc::now().timestamp_millis();
+        let now = rsp_common::time::now().timestamp_millis();
         let expires_at = now + positive_millis(ttl_ms);
         let identity = self.identity(request, stored).await;
         let mut active = identity;
@@ -105,7 +104,7 @@ impl ProxyCacheMetadataService {
 
     /// 仅登记文件摘要，不认为内容新鲜。
     pub async fn record_digest(&self, request: &ProxyCacheRequest, stored: &StoredObject) {
-        let now = Utc::now().timestamp_millis();
+        let now = rsp_common::time::now().timestamp_millis();
         let mut active = self.identity(request, stored).await;
         active.state = Set(ProxyCacheEntryState::Stale.code());
         active.verified = Set(true);
@@ -136,7 +135,7 @@ impl ProxyCacheMetadataService {
             self.record_ready(request, stored, upstream, ttl_ms).await;
             return;
         }
-        let now = Utc::now().timestamp_millis();
+        let now = rsp_common::time::now().timestamp_millis();
         let mut active = self.identity(request, stored).await;
         active.state = Set(ProxyCacheEntryState::Ready.code());
         active.verified = Set(true);
@@ -152,7 +151,7 @@ impl ProxyCacheMetadataService {
 
     /// 按节流间隔刷新最近访问时间。
     pub async fn touch_access(&self, entry: &proxy_cache_entry::Model) {
-        let now = Utc::now().timestamp_millis();
+        let now = rsp_common::time::now().timestamp_millis();
         if now - entry.last_access_at < self.last_access_update_interval_ms {
             return;
         }
@@ -182,7 +181,7 @@ impl ProxyCacheMetadataService {
         else {
             return;
         };
-        let now = Utc::now().timestamp_millis();
+        let now = rsp_common::time::now().timestamp_millis();
         let active = proxy_cache_entry::ActiveModel {
             id: Set(entry.id),
             state: Set(state.code()),
@@ -208,7 +207,7 @@ impl ProxyCacheMetadataService {
         let Some(entry) = self.find(namespace, repository_code, cache_key).await else {
             return;
         };
-        let now = Utc::now().timestamp_millis();
+        let now = rsp_common::time::now().timestamp_millis();
         let active = proxy_cache_entry::ActiveModel {
             id: Set(entry.id),
             domain_registered: Set(registered),
@@ -304,7 +303,7 @@ impl ProxyCacheMetadataService {
     ) -> proxy_cache_entry::ActiveModel {
         let relative = request.cache_relative_path();
         let file_modified_at = file_modified_millis(&self.storage, &relative).await;
-        let now = Utc::now().timestamp_millis();
+        let now = rsp_common::time::now().timestamp_millis();
         // 所有 NOT NULL 列都必须在插入时赋值；`..Default::default()` 会把它们留给
         // SeaORM 的默认值，而实体并未声明默认值，PostgreSQL/SQLite 均会报约束错误。
         proxy_cache_entry::ActiveModel {
@@ -401,7 +400,7 @@ const MTIME_TOLERANCE_MS: i64 = 1000;
 /// 读取文件最后修改时间，失败回退当前时间。
 async fn file_modified_millis(storage: &LocalStorage, relative: &std::path::Path) -> i64 {
     let Ok(path) = storage.resolve(relative) else {
-        return Utc::now().timestamp_millis();
+        return rsp_common::time::now().timestamp_millis();
     };
     match tokio::fs::metadata(&path).await {
         Ok(metadata) => metadata
@@ -409,8 +408,8 @@ async fn file_modified_millis(storage: &LocalStorage, relative: &std::path::Path
             .ok()
             .and_then(|value| value.duration_since(std::time::UNIX_EPOCH).ok())
             .and_then(|value| i64::try_from(value.as_millis()).ok())
-            .unwrap_or_else(|| Utc::now().timestamp_millis()),
-        Err(_) => Utc::now().timestamp_millis(),
+            .unwrap_or_else(|| rsp_common::time::now().timestamp_millis()),
+        Err(_) => rsp_common::time::now().timestamp_millis(),
     }
 }
 

@@ -88,7 +88,7 @@ impl RustupLocalScanService {
                     downloaded_bytes: Set(downloaded_bytes),
                     total_bytes: Set(total_bytes),
                     status: Set(status),
-                    updated_at: Set(Utc::now().fixed_offset()),
+                    updated_at: Set(rsp_common::time::now().fixed_offset()),
                     ..Default::default()
                 };
                 model.update(&self.db).await.map_err(map_db_error)?;
@@ -330,7 +330,7 @@ impl RustupLocalScanService {
                         .file_name()
                         .map(|value| value.to_string_lossy().into_owned())
                         .unwrap_or_default();
-                    let now = Utc::now().fixed_offset();
+                    let now = rsp_common::time::now().fixed_offset();
                     artifact::ActiveModel {
                         kind: Set(ARTIFACT_KIND_RUSTUP_FILE),
                         source: Set(infer_artifact_source(relative)),
@@ -404,7 +404,7 @@ impl RustupLocalScanService {
                 file_name: Set(file_name),
                 size_bytes: Set(size),
                 sha256: Set(sha256.to_owned()),
-                updated_at: Set(Utc::now().fixed_offset()),
+                updated_at: Set(rsp_common::time::now().fixed_offset()),
                 ..Default::default()
             };
             if let Some(value) = package_name {
@@ -462,7 +462,7 @@ impl RustupLocalScanService {
                         id: Set(candidate.id),
                         status: Set(PACKAGE_FILE_STATUS_FAILED),
                         error_message: Set(Some(SHA_MISMATCH_MESSAGE.to_owned())),
-                        updated_at: Set(Utc::now().fixed_offset()),
+                        updated_at: Set(rsp_common::time::now().fixed_offset()),
                         ..Default::default()
                     };
                     model.update(&self.db).await.map_err(map_db_error)?;
@@ -488,7 +488,7 @@ impl RustupLocalScanService {
                     size_bytes: Set(size),
                     status: Set(PACKAGE_FILE_STATUS_DOWNLOADED),
                     error_message: Set(None),
-                    updated_at: Set(Utc::now().fixed_offset()),
+                    updated_at: Set(rsp_common::time::now().fixed_offset()),
                     ..Default::default()
                 };
                 if expected.is_none() {

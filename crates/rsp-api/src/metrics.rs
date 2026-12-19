@@ -257,7 +257,7 @@ impl MetricsRegistry {
             platform: host.platform.to_owned(),
             sampled_at: host.sampled_at,
             started_at,
-            uptime_seconds: (chrono::Utc::now() - started_at).num_seconds().max(0),
+            uptime_seconds: (rsp_common::time::now() - started_at).num_seconds().max(0),
             host: host.host,
             cpu: host.cpu,
             memory: host.memory,
@@ -399,7 +399,7 @@ mod tests {
         registry.finish_request(Some(StatusCode::NOT_FOUND), Duration::from_millis(2));
         registry.finish_request(Some(StatusCode::BAD_GATEWAY), Duration::from_millis(4));
         drop(guard);
-        let view = registry.view(chrono::Utc::now());
+        let view = registry.view(rsp_common::time::now());
         assert_eq!(view.requests.total_requests, 3);
         assert_eq!(view.requests.client_errors, 1);
         assert_eq!(view.requests.server_errors, 1);

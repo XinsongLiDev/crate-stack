@@ -14,7 +14,6 @@ use std::path::Path;
 use std::pin::Pin;
 use std::sync::Arc;
 
-use chrono::Utc;
 use sea_orm::{DatabaseConnection, DbErr, EntityTrait};
 
 use rsp_common::{AppError, ErrorCode};
@@ -278,7 +277,10 @@ pub fn ensure_success(job: &job::Model, not_ready: ErrorCode) -> Result<(), AppE
 pub fn safe_message(error: &AppError, fallback: &str) -> String {
     let message = error.message();
     if message.trim().is_empty() {
-        format!("{fallback}，发生时间 {} ms", Utc::now().timestamp_millis())
+        format!(
+            "{fallback}，发生时间 {} ms",
+            rsp_common::time::now().timestamp_millis()
+        )
     } else {
         message.to_owned()
     }

@@ -238,7 +238,7 @@ impl RustupChannelService {
                 let manifest_path = prepared.published_manifest_path.clone();
                 let scope_file_count = i64::try_from(current.expectations.len())
                     .map_err(|_| AppError::new(ErrorCode::InternalError))?;
-                let now = Utc::now().fixed_offset();
+                let now = rsp_common::time::now().fixed_offset();
                 let pointer = match existing {
                     Some(model) => {
                         let mut active: rustup_channel_pointer::ActiveModel = model.into();

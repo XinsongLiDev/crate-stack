@@ -47,7 +47,7 @@ async fn seed_artifact(
     .await
     .expect("存储任务失败")
     .expect("写入文件失败");
-    let now = chrono::Utc::now().fixed_offset();
+    let now = rsp_common::time::now().fixed_offset();
     let model = artifact::Entity::insert(artifact::ActiveModel {
         kind: Set(kind),
         source: Set(1),
@@ -178,7 +178,7 @@ async fn download_missing_file_returns_not_found() {
     let Some((state, database, _root)) = prepare().await else {
         return;
     };
-    let now = chrono::Utc::now().fixed_offset();
+    let now = rsp_common::time::now().fixed_offset();
     let model = artifact::Entity::insert(artifact::ActiveModel {
         kind: Set(1),
         source: Set(1),

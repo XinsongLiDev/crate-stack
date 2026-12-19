@@ -125,7 +125,7 @@ pub(super) fn archive_inbox_file(
     archive_dir: &str,
 ) -> Result<ArchiveOutcome, AppError> {
     let relative = relative_text(root, file);
-    let day = Utc::now().format("%Y%m%d").to_string();
+    let day = rsp_common::time::now().format("%Y%m%d").to_string();
     let target = root.join(archive_dir).join(day).join(&relative);
     ensure_under_root(root, &target)?;
     let target = unique_archive_target(target)?;

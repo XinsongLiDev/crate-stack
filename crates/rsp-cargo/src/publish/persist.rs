@@ -2,7 +2,6 @@
 
 use std::path::{Path, PathBuf};
 
-use chrono::Utc;
 use rsp_common::{AppError, ErrorCode};
 use rsp_infra::LocalStorage;
 use rsp_infra::entity::artifact::{self, Column as ArtifactColumn, Entity as ArtifactEntity};
@@ -56,7 +55,7 @@ pub(super) async fn save_and_record(
     let dependencies_json = dependencies_json(record.metadata)?;
     let features_json = features_json(record.metadata)?;
     let features2_json = features2_json(record.metadata)?;
-    let now = Utc::now().fixed_offset();
+    let now = rsp_common::time::now().fixed_offset();
     let storage_path = stored.relative_path.to_string_lossy().replace('\\', "/");
     let registry_owned = record.registry.to_owned();
     let crate_name_owned = record.crate_name.to_owned();

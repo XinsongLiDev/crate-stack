@@ -626,7 +626,9 @@ mod tests {
 
     #[test]
     fn truncates_to_seconds() {
-        let value = Utc::now().with_nanosecond(123_456_789).expect("纳秒合法");
+        let value = rsp_common::time::now()
+            .with_nanosecond(123_456_789)
+            .expect("纳秒合法");
         assert_eq!(truncate_to_seconds(value).nanosecond(), 0);
     }
 }

@@ -75,7 +75,7 @@ async fn persist_in_transaction<C: ConnectionTrait>(
     mut reusable_digests: HashMap<(i64, String), String>,
     plan: ImportPlan,
 ) -> Result<Vec<RustupSnapshotImportResponse>, AppError> {
-    let now = Utc::now().fixed_offset();
+    let now = rsp_common::time::now().fixed_offset();
     let mut order: Vec<String> = Vec::new();
     let mut snapshot_ids: BTreeMap<String, i64> = BTreeMap::new();
     for snapshot in &plan.snapshots {

@@ -91,7 +91,7 @@ impl RustupLocalScanService {
                 );
                 return Ok(());
             }
-            let now = Utc::now().fixed_offset();
+            let now = rsp_common::time::now().fixed_offset();
             let inserted = rustup_snapshot::ActiveModel {
                 requested_version: Set(Some(version.clone())),
                 version: Set(actual_version.clone()),
@@ -173,7 +173,7 @@ impl RustupLocalScanService {
             .await
             .map_err(map_db_error)?;
         let mut seen: HashSet<String> = existing.into_iter().map(|row| row.file_name).collect();
-        let now = Utc::now().fixed_offset();
+        let now = rsp_common::time::now().fixed_offset();
         let mut rows: Vec<rustup_package_file::ActiveModel> = Vec::new();
         for file in files {
             if !seen.insert(file.file_name.clone()) {
@@ -233,7 +233,7 @@ impl RustupLocalScanService {
             .into_iter()
             .map(|row| (row.host_triple, row.target_triple, row.component_name))
             .collect();
-        let now = Utc::now().fixed_offset();
+        let now = rsp_common::time::now().fixed_offset();
         let mut rows: Vec<rustup_target_matrix::ActiveModel> = Vec::new();
         for entry in entries {
             let key = (
@@ -392,7 +392,7 @@ impl RustupLocalScanService {
                 model.size_bytes = Set(size);
                 model.status = Set(PACKAGE_FILE_STATUS_FAILED);
                 model.error_message = Set(Some(SHA_MISMATCH_MESSAGE.to_owned()));
-                model.updated_at = Set(Utc::now().fixed_offset());
+                model.updated_at = Set(rsp_common::time::now().fixed_offset());
                 if let Some(value) = storage_path.clone() {
                     model.storage_path = Set(Some(value));
                 }
@@ -429,7 +429,7 @@ impl RustupLocalScanService {
             model.size_bytes = Set(size);
             model.status = Set(PACKAGE_FILE_STATUS_DOWNLOADED);
             model.error_message = Set(None);
-            model.updated_at = Set(Utc::now().fixed_offset());
+            model.updated_at = Set(rsp_common::time::now().fixed_offset());
             if let Some(value) = storage_path.clone() {
                 model.storage_path = Set(Some(value));
             }
@@ -477,7 +477,7 @@ impl RustupLocalScanService {
                 id: Set(row.id),
                 status: Set(PACKAGE_FILE_STATUS_PENDING),
                 error_message: Set(Some(MISSING_FILE_MESSAGE.to_owned())),
-                updated_at: Set(Utc::now().fixed_offset()),
+                updated_at: Set(rsp_common::time::now().fixed_offset()),
                 ..Default::default()
             };
             model.update(&self.db).await.map_err(map_db_error)?;

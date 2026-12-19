@@ -295,7 +295,7 @@ impl ChunkUploadService {
             repository_kind,
             registry_code.as_deref(),
         );
-        let now = Utc::now();
+        let now = rsp_common::time::now();
         let manifest = ChunkUploadSessionManifest {
             upload_id,
             upload_type,
@@ -592,7 +592,7 @@ impl ChunkUploadService {
         let storage = self.storage.clone();
         let mut completed = manifest.clone();
         completed.completed = true;
-        completed.updated_at = Utc::now();
+        completed.updated_at = rsp_common::time::now();
         tokio::task::spawn_blocking(move || write_manifest(&storage, &completed))
             .await
             .map_err(join_error)??;
@@ -677,8 +677,8 @@ mod tests {
             selection: None,
             uploaded_chunks: Vec::new(),
             completed: false,
-            created_at: Utc::now(),
-            updated_at: Utc::now(),
+            created_at: rsp_common::time::now(),
+            updated_at: rsp_common::time::now(),
         }
     }
 

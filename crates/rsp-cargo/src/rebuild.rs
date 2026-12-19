@@ -8,7 +8,6 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
 
-use chrono::Utc;
 use rsp_common::{AppError, ErrorCode};
 use rsp_infra::LocalStorage;
 use rsp_infra::entity::artifact::{self, Column as ArtifactColumn, Entity as ArtifactEntity};
@@ -253,7 +252,7 @@ impl CargoIndexRebuildService {
     ) -> Result<artifact::Model, AppError> {
         let source = infer_artifact_source(relative);
         let existing = artifacts.get(&disk.sha256).cloned();
-        let now = Utc::now().fixed_offset();
+        let now = rsp_common::time::now().fixed_offset();
         let storage_path = match existing.as_ref() {
             Some(record) if artifact_storage_usable(&self.storage, &record.storage_path) => {
                 record.storage_path.clone()
@@ -329,7 +328,7 @@ impl CargoIndexRebuildService {
             return Ok(());
         }
         let source = to_crate_version_source(artifact.source);
-        let now = Utc::now().fixed_offset();
+        let now = rsp_common::time::now().fixed_offset();
         match existing {
             None => {
                 let active =
@@ -427,7 +426,7 @@ impl CargoIndexRebuildService {
             .upsert_artifact(&crate_name, &row.storage_path, &disk, artifacts)
             .await?;
         let source = to_crate_version_source(row.source);
-        let now = Utc::now().fixed_offset();
+        let now = rsp_common::time::now().fixed_offset();
         let mut active = version_active_model(
             registry,
             &crate_name,

@@ -358,7 +358,7 @@ impl JobQueue {
         if requeued > 0 {
             tracing::warn!(requeued, "启动恢复：租约过期的运行中任务已退回待执行");
         }
-        let threshold = chrono::Utc::now().fixed_offset()
+        let threshold = rsp_common::time::now().fixed_offset()
             - chrono::Duration::from_std(lookback).unwrap_or_else(|_| chrono::Duration::days(1));
         let rows = job::Entity::find()
             .filter(job::Column::Status.eq(JobStatus::Pending.code()))

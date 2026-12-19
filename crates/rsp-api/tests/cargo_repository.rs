@@ -123,7 +123,7 @@ async fn seed_version(
     size_bytes: i64,
     sha256: &str,
 ) {
-    let now = chrono::Utc::now().fixed_offset();
+    let now = rsp_common::time::now().fixed_offset();
     crate_version::Entity::insert(crate_version::ActiveModel {
         registry_code: sea_orm::Set(registry.to_owned()),
         crate_name: sea_orm::Set(crate_name.to_owned()),
@@ -1152,7 +1152,7 @@ fn set_manifest(entries: &[(&str, &str, i64, &str)]) -> Value {
     json!({
         "format": "rust-rsp-cargo-repository-set-v1",
         "version": 1,
-        "createdAt": chrono::Utc::now().to_rfc3339(),
+        "createdAt": rsp_common::time::now().to_rfc3339(),
         "packageName": Value::Null,
         "packageVersion": Value::Null,
         "source": Value::Null,

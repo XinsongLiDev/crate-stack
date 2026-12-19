@@ -528,7 +528,6 @@ fn map_db_error(error: sea_orm::DbErr) -> AppError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::Utc;
 
     fn model(
         name: &str,
@@ -536,7 +535,7 @@ mod tests {
         yanked: bool,
         description: Option<&str>,
     ) -> crate_version::Model {
-        let now = Utc::now().fixed_offset();
+        let now = rsp_common::time::now().fixed_offset();
         crate_version::Model {
             id: 1,
             registry_code: "hosted".to_owned(),

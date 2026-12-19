@@ -8,7 +8,6 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use chrono::Utc;
 use rsp_common::{AppError, ErrorCode};
 use rsp_config::Config;
 use rsp_infra::LocalStorage;
@@ -531,7 +530,7 @@ pub(super) async fn release_lease_for(db: &DatabaseConnection, token: &str) {
         .col_expr(LeaseColumn::ExpiresAt, Expr::value(0_i64))
         .col_expr(
             LeaseColumn::UpdatedAt,
-            Expr::value(Utc::now().fixed_offset()),
+            Expr::value(rsp_common::time::now().fixed_offset()),
         )
         .filter(LeaseColumn::LockName.eq(LEASE_LOCK_NAME))
         .filter(LeaseColumn::OwnerToken.eq(token))

@@ -62,7 +62,7 @@ async fn seed_entry(
 ) -> i64 {
     let stored = write_file(storage, relative, cache_key.as_bytes());
     set_modified(storage, relative, last_access_at);
-    let now = chrono::Utc::now().timestamp_millis();
+    let now = rsp_common::time::now().timestamp_millis();
     let model = proxy_cache_entry::ActiveModel {
         namespace: Set(namespace),
         repository_code: Set("hosted".to_owned()),
@@ -116,7 +116,7 @@ async fn expired_entry_is_removed_with_file() {
     let Some((database, storage)) = prepare().await else {
         return;
     };
-    let now = chrono::Utc::now().timestamp_millis();
+    let now = rsp_common::time::now().timestamp_millis();
     let relative = "cargo/proxy-cache/hosted/demo/1.0.0/demo-1.0.0.crate";
     seed_entry(
         &database,
@@ -144,7 +144,7 @@ async fn referenced_entry_is_kept() {
     let Some((database, storage)) = prepare().await else {
         return;
     };
-    let now = chrono::Utc::now().timestamp_millis();
+    let now = rsp_common::time::now().timestamp_millis();
     let relative = "cargo/proxy-cache/hosted/used/1.0.0/used-1.0.0.crate";
     seed_entry(
         &database,
@@ -163,8 +163,8 @@ async fn referenced_entry_is_kept() {
         storage_path: Set(relative.to_owned()),
         size_bytes: Set(stored.size as i64),
         sha256: Set(stored.sha256),
-        created_at: Set(chrono::Utc::now().fixed_offset()),
-        updated_at: Set(chrono::Utc::now().fixed_offset()),
+        created_at: Set(rsp_common::time::now().fixed_offset()),
+        updated_at: Set(rsp_common::time::now().fixed_offset()),
         ..Default::default()
     }
     .insert(&database)
@@ -187,7 +187,7 @@ async fn quota_evicts_oldest_entries() {
     let Some((database, storage)) = prepare().await else {
         return;
     };
-    let now = chrono::Utc::now().timestamp_millis();
+    let now = rsp_common::time::now().timestamp_millis();
     let older = "cargo/proxy-cache/hosted/old/1.0.0/old-1.0.0.crate";
     let newer = "cargo/proxy-cache/hosted/new/1.0.0/new-1.0.0.crate";
     seed_entry(&database, &storage, 3, "old/1.0.0", older, now - 1_000).await;
@@ -215,7 +215,7 @@ async fn orphan_files_are_collected_but_bootstrap_is_protected() {
     let Some((database, storage)) = prepare().await else {
         return;
     };
-    let now = chrono::Utc::now().timestamp_millis();
+    let now = rsp_common::time::now().timestamp_millis();
     let old = now - 7_200_000;
     let orphan = format!("{CARGO_PROXY_CACHE_ROOT}/hosted/ghost/1.0.0/ghost-1.0.0.crate");
     write_file(&storage, &orphan, b"ghost");
@@ -245,7 +245,7 @@ async fn active_download_is_not_deleted() {
     let Some((database, storage)) = prepare().await else {
         return;
     };
-    let now = chrono::Utc::now().timestamp_millis();
+    let now = rsp_common::time::now().timestamp_millis();
     let relative = format!("{CARGO_PROXY_CACHE_ROOT}/hosted/live/1.0.0/live-1.0.0.crate");
     seed_entry(
         &database,
@@ -283,7 +283,7 @@ async fn temporary_upload_files_are_removed() {
     let Some((database, storage)) = prepare().await else {
         return;
     };
-    let now = chrono::Utc::now().timestamp_millis();
+    let now = rsp_common::time::now().timestamp_millis();
     let temp = format!("{TMP_ROOT}/upload-1234.tmp");
     write_file(&storage, &temp, b"partial");
     set_modified(&storage, &temp, now - 7_200_000);
@@ -307,7 +307,7 @@ async fn rustup_update_cache_entries_are_eligible_for_expiry() {
     let Some((database, storage)) = prepare().await else {
         return;
     };
-    let now = chrono::Utc::now().timestamp_millis();
+    let now = rsp_common::time::now().timestamp_millis();
     let relative = format!("{RUSTUP_UPDATE_CACHE_ROOT}/release-stable.toml");
     seed_entry(
         &database,

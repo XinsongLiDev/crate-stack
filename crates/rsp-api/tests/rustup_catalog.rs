@@ -29,7 +29,7 @@ async fn prepare() -> Option<(Arc<AppState>, DatabaseConnection)> {
 
 /// 插入矩阵行，覆盖通配符与不可用行。
 async fn seed_matrix(database: &DatabaseConnection) {
-    let now = chrono::Utc::now().fixed_offset();
+    let now = rsp_common::time::now().fixed_offset();
     for (host, target, component, available) in [
         (
             "x86_64-unknown-linux-gnu",
@@ -69,7 +69,7 @@ async fn seed_matrix(database: &DatabaseConnection) {
 }
 
 async fn seed_package(database: &DatabaseConnection, name: &str, available: bool) {
-    let now = chrono::Utc::now().fixed_offset();
+    let now = rsp_common::time::now().fixed_offset();
     rustup_package_file::ActiveModel {
         snapshot_id: Set(1),
         package_name: Set(name.to_owned()),

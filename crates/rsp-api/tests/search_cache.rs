@@ -35,7 +35,7 @@ async fn prepare() -> Option<(Arc<AppState>, DatabaseConnection, PathBuf)> {
 
 /// 直接写库登记一条 artifact（绕过 API，模拟后台写入）。
 async fn seed_artifact(database: &DatabaseConnection, name: &str) -> i64 {
-    let now = chrono::Utc::now().fixed_offset();
+    let now = rsp_common::time::now().fixed_offset();
     artifact::Entity::insert(artifact::ActiveModel {
         kind: Set(1),
         source: Set(1),
@@ -61,7 +61,7 @@ async fn seed_artifact(database: &DatabaseConnection, name: &str) -> i64 {
 
 /// 直接写库登记一条 crate 版本（绕过 API）。
 async fn seed_crate_version(database: &DatabaseConnection, crate_name: &str) -> i64 {
-    let now = chrono::Utc::now().fixed_offset();
+    let now = rsp_common::time::now().fixed_offset();
     crate_version::Entity::insert(crate_version::ActiveModel {
         registry_code: Set("hosted".to_owned()),
         crate_name: Set(crate_name.to_owned()),
@@ -98,7 +98,7 @@ async fn seed_snapshot(
     root: &std::path::Path,
     version: &str,
 ) -> i64 {
-    let now = chrono::Utc::now().fixed_offset();
+    let now = rsp_common::time::now().fixed_offset();
     let relative = format!("rustup/dist-cache/{version}/rustc-{version}-x86_64.tar.xz");
     let path = root.join(&relative);
     std::fs::create_dir_all(path.parent().expect("包目录")).expect("创建包目录失败");

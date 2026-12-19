@@ -18,7 +18,7 @@ impl RustupSyncTaskService {
         if run_token.is_empty() {
             return Ok(false);
         }
-        let now = Utc::now().fixed_offset();
+        let now = rsp_common::time::now().fixed_offset();
         let result = rustup_sync_task::Entity::update_many()
             .col_expr(
                 rustup_sync_task::Column::Status,
@@ -73,7 +73,7 @@ impl RustupSyncTaskService {
     ) -> Result<Vec<(i64, String)>, AppError> {
         let lookback = chrono::Duration::from_std(Duration::from_millis(lookback_ms))
             .unwrap_or_else(|_| chrono::Duration::days(1));
-        let threshold = Utc::now().fixed_offset() - lookback;
+        let threshold = rsp_common::time::now().fixed_offset() - lookback;
         let tasks = rustup_sync_task::Entity::find()
             .filter(
                 rustup_sync_task::Column::Status.is_in([TASK_STATUS_PENDING, TASK_STATUS_RUNNING]),
@@ -97,7 +97,7 @@ impl RustupSyncTaskService {
                 continue;
             };
             if task.status == TASK_STATUS_RUNNING {
-                let now = Utc::now().fixed_offset();
+                let now = rsp_common::time::now().fixed_offset();
                 let result = rustup_sync_task::Entity::update_many()
                     .col_expr(
                         rustup_sync_task::Column::Status,

@@ -15,7 +15,6 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use chrono::Utc;
 use futures_util::TryStreamExt;
 use rsp_common::{AppError, ErrorCode};
 use rsp_config::Config;
@@ -162,7 +161,7 @@ impl ProxyFetcher {
             )
             .await
             .filter(|row| row.state != ProxyCacheEntryState::Invalid.code());
-        let now = Utc::now().timestamp_millis();
+        let now = rsp_common::time::now().timestamp_millis();
 
         if is_fresh(entry.as_ref(), &fingerprint, policy, now) {
             if let Some(row) = entry.as_ref() {

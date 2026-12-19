@@ -27,7 +27,7 @@ async fn prepare() -> Option<(Arc<AppState>, DatabaseConnection)> {
 
 /// 插入一个代理仓库并返回 ID。
 async fn seed_proxy(database: &DatabaseConnection, code: &str, protocol_type: i32) -> i64 {
-    let now = chrono::Utc::now().fixed_offset();
+    let now = rsp_common::time::now().fixed_offset();
     let active = proxy_repository::ActiveModel {
         code: Set(code.to_owned()),
         name: Set(format!("代理 {code}")),

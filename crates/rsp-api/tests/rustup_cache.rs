@@ -91,7 +91,7 @@ async fn rustup_repository(database: &DatabaseConnection) -> i64 {
     {
         return row.id;
     }
-    let now = chrono::Utc::now().fixed_offset();
+    let now = rsp_common::time::now().fixed_offset();
     repository::ActiveModel {
         code: Set("rustup".to_owned()),
         name: Set("rustup 仓库".to_owned()),
@@ -118,7 +118,7 @@ async fn seed_rustup_proxy_with_code(
     code: &str,
     dist_url: &str,
 ) -> i64 {
-    let now = chrono::Utc::now().fixed_offset();
+    let now = rsp_common::time::now().fixed_offset();
     let repository_id = rustup_repository(database).await;
     let proxy_id = proxy_repository::ActiveModel {
         code: Set(code.to_owned()),
@@ -362,7 +362,7 @@ async fn cache_list_exposes_rustup_namespaces_only() {
         return;
     };
     let proxy_id = seed_rustup_proxy(&database, "http://127.0.0.1:1").await;
-    let now = chrono::Utc::now().timestamp_millis();
+    let now = rsp_common::time::now().timestamp_millis();
     seed_cache_entry(
         &database,
         &root,
@@ -442,7 +442,7 @@ async fn cache_trim_dry_run_and_delete() {
         return;
     };
     let proxy_id = seed_rustup_proxy(&database, "http://127.0.0.1:1").await;
-    let now = chrono::Utc::now().timestamp_millis();
+    let now = rsp_common::time::now().timestamp_millis();
     let first = seed_cache_entry(
         &database,
         &root,
@@ -516,7 +516,7 @@ async fn cache_trim_requires_filter_and_keeps_bootstrap() {
         return;
     };
     let proxy_id = seed_rustup_proxy(&database, "http://127.0.0.1:1").await;
-    let now = chrono::Utc::now().timestamp_millis();
+    let now = rsp_common::time::now().timestamp_millis();
     let bootstrap = seed_cache_entry(
         &database,
         &root,
@@ -561,7 +561,7 @@ async fn cache_unifies_snapshot_files_and_supports_discovery_and_downloads() {
         return;
     };
     let proxy_id = seed_rustup_proxy(&database, "http://127.0.0.1:1").await;
-    let now = chrono::Utc::now().timestamp_millis();
+    let now = rsp_common::time::now().timestamp_millis();
     let manifest = manifest_text();
     let manifest_relative = "rustup/dist-cache/dist/channel-rust-stable.toml";
     let manifest_entry = seed_cache_entry(
@@ -593,7 +593,7 @@ async fn cache_unifies_snapshot_files_and_supports_discovery_and_downloads() {
         .await
         .expect("写入归档文件失败");
 
-    let now_dt = chrono::Utc::now().fixed_offset();
+    let now_dt = rsp_common::time::now().fixed_offset();
     let snapshot = rustup_snapshot::ActiveModel {
         requested_version: Set(Some("1.79.0".to_owned())),
         version: Set("1.79.0".to_owned()),

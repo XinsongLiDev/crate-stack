@@ -144,7 +144,7 @@ async fn cleanup_expired_removes_old_rows() {
         return;
     };
     let service = Sha256MtimeCache::new(database.clone(), &LocalScanConfig::default());
-    let now = chrono::Utc::now().timestamp_millis();
+    let now = rsp_common::time::now().timestamp_millis();
     let fresh = root.join("fresh.crate");
     write_file(&fresh, b"fresh");
     sha256_mtime_cache::ActiveModel {

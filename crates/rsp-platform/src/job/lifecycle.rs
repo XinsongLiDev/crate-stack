@@ -10,7 +10,6 @@
 use std::sync::{Arc, OnceLock};
 use uuid::Uuid;
 
-use chrono::Utc;
 use rsp_common::{AppError, ErrorCode};
 use rsp_infra::entity::job;
 use sea_orm::ExprTrait;
@@ -73,7 +72,7 @@ impl JobLifecycle {
         title: &str,
         request_json: Option<&str>,
     ) -> Result<job::Model, AppError> {
-        let now = Utc::now().fixed_offset();
+        let now = rsp_common::time::now().fixed_offset();
         let active = job::ActiveModel {
             job_type: Set(job_type.code()),
             status: Set(JobStatus::Pending.code()),
@@ -114,7 +113,7 @@ impl JobLifecycle {
         progress: i32,
         lease: Option<std::time::Duration>,
     ) -> Result<Option<u32>, AppError> {
-        let now = Utc::now().fixed_offset();
+        let now = rsp_common::time::now().fixed_offset();
         let lease_expires_at = lease.map(|lease| now + to_chrono_duration(lease));
         let lease_owner = lease.map(|_| self.lease_owner.to_string());
         let active = job::ActiveModel {
@@ -150,7 +149,7 @@ impl JobLifecycle {
         job_id: i64,
         lease: std::time::Duration,
     ) -> Result<bool, AppError> {
-        let now = Utc::now().fixed_offset();
+        let now = rsp_common::time::now().fixed_offset();
         let active = job::ActiveModel {
             lease_expires_at: Set(Some(now + to_chrono_duration(lease))),
             updated_at: Set(now),
@@ -174,7 +173,7 @@ impl JobLifecycle {
         job_type: JobType,
         lease: std::time::Duration,
     ) -> Result<bool, AppError> {
-        let now = Utc::now().fixed_offset();
+        let now = rsp_common::time::now().fixed_offset();
         let active = job::ActiveModel {
             lease_expires_at: Set(Some(now + to_chrono_duration(lease))),
             updated_at: Set(now),
@@ -200,7 +199,7 @@ impl JobLifecycle {
         &self,
         lookback: Option<std::time::Duration>,
     ) -> Result<u64, AppError> {
-        let now = Utc::now().fixed_offset();
+        let now = rsp_common::time::now().fixed_offset();
         let active = job::ActiveModel {
             status: Set(JobStatus::Pending.code()),
             progress: Set(0),
@@ -230,7 +229,7 @@ impl JobLifecycle {
     pub async fn update_progress(&self, job_id: i64, progress: i32) -> Result<(), AppError> {
         let active = job::ActiveModel {
             progress: Set(normalize_progress(progress)),
-            updated_at: Set(Utc::now().fixed_offset()),
+            updated_at: Set(rsp_common::time::now().fixed_offset()),
             ..Default::default()
         };
         job::Entity::update_many()
@@ -256,7 +255,7 @@ impl JobLifecycle {
             error_message: Set(None),
             lease_expires_at: Set(None),
             lease_owner: Set(None),
-            updated_at: Set(Utc::now().fixed_offset()),
+            updated_at: Set(rsp_common::time::now().fixed_offset()),
             ..Default::default()
         };
         self.transition_from_running(job_id, active).await
@@ -276,7 +275,7 @@ impl JobLifecycle {
             error_message: Set(Some(error_message.to_owned())),
             lease_expires_at: Set(None),
             lease_owner: Set(None),
-            updated_at: Set(Utc::now().fixed_offset()),
+            updated_at: Set(rsp_common::time::now().fixed_offset()),
             ..Default::default()
         };
         self.transition_from_running(job_id, active).await
@@ -296,7 +295,7 @@ impl JobLifecycle {
             error_message: Set(Some(error_message.to_owned())),
             lease_expires_at: Set(None),
             lease_owner: Set(None),
-            updated_at: Set(Utc::now().fixed_offset()),
+            updated_at: Set(rsp_common::time::now().fixed_offset()),
             ..Default::default()
         };
         let result = job::Entity::update_many()
@@ -321,7 +320,7 @@ impl JobLifecycle {
             error_message: Set(Some(error_message.to_owned())),
             lease_expires_at: Set(None),
             lease_owner: Set(None),
-            updated_at: Set(Utc::now().fixed_offset()),
+            updated_at: Set(rsp_common::time::now().fixed_offset()),
             ..Default::default()
         };
         let result = job::Entity::update_many()
@@ -340,7 +339,7 @@ impl JobLifecycle {
             status: Set(JobStatus::Canceled.code()),
             lease_expires_at: Set(None),
             lease_owner: Set(None),
-            updated_at: Set(Utc::now().fixed_offset()),
+            updated_at: Set(rsp_common::time::now().fixed_offset()),
             ..Default::default()
         };
         let result = job::Entity::update_many()
@@ -370,7 +369,7 @@ impl JobLifecycle {
             progress: Set(normalize_progress(progress)),
             result_json: Set(result_json.map(str::to_owned)),
             error_message: Set(error_message.map(str::to_owned)),
-            updated_at: Set(Utc::now().fixed_offset()),
+            updated_at: Set(rsp_common::time::now().fixed_offset()),
             ..Default::default()
         };
         job::Entity::update_many()
@@ -424,7 +423,7 @@ impl JobLifecycle {
             error_message: Set(Some(error_message.to_owned())),
             lease_expires_at: Set(None),
             lease_owner: Set(None),
-            updated_at: Set(Utc::now().fixed_offset()),
+            updated_at: Set(rsp_common::time::now().fixed_offset()),
             ..Default::default()
         };
         let query = job::Entity::update_many()
@@ -461,7 +460,7 @@ impl JobLifecycle {
             error_message: Set(Some(error_message.to_owned())),
             lease_expires_at: Set(None),
             lease_owner: Set(None),
-            updated_at: Set(Utc::now().fixed_offset()),
+            updated_at: Set(rsp_common::time::now().fixed_offset()),
             ..Default::default()
         };
         let result = job::Entity::update_many()
