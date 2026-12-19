@@ -13,7 +13,7 @@
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::UNIX_EPOCH;
 
 use rsp_common::{AppError, ErrorCode};
 use rsp_config::ExportRetentionConfig;
@@ -331,10 +331,7 @@ fn last_modified_millis(path: &Path) -> i64 {
 }
 
 fn now_millis() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| i64::try_from(duration.as_millis()).unwrap_or(i64::MAX))
-        .unwrap_or(0)
+    rsp_common::time::now().timestamp_millis()
 }
 
 fn io_error(path: &Path, error: std::io::Error) -> AppError {
@@ -345,6 +342,7 @@ fn io_error(path: &Path, error: std::io::Error) -> AppError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::SystemTime;
 
     fn temp_storage(name: &str) -> (LocalStorage, PathBuf) {
         let nanos = SystemTime::now()
