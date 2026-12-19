@@ -35,7 +35,7 @@ pub fn is_dated_channel(value: &str) -> bool {
 /// `channel-rust-2024-01-01.toml` 被当成精确版本 manifest。
 pub fn is_exact_version(value: &str) -> bool {
     let normalized = normalize_text(value);
-    normalized.chars().all(is_version_char)
+    normalized.bytes().all(is_version_char)
         && exact_version_pattern().is_some_and(|regex| regex.is_match(&normalized))
 }
 
@@ -45,7 +45,7 @@ pub fn is_valid_version(value: &str) -> bool {
     if normalized.is_empty() {
         return false;
     }
-    if !normalized.chars().all(is_version_char) {
+    if !normalized.bytes().all(is_version_char) {
         return false;
     }
     is_rolling_channel(&normalized)
@@ -103,8 +103,8 @@ fn normalize_text(value: &str) -> String {
 }
 
 /// 版本允许的字符：ASCII 字母数字与 `.` `_` `+` `-`。
-fn is_version_char(character: char) -> bool {
-    character.is_ascii_alphanumeric() || matches!(character, '.' | '_' | '+' | '-')
+fn is_version_char(character: u8) -> bool {
+    character.is_ascii_alphanumeric() || matches!(character, b'.' | b'_' | b'+' | b'-')
 }
 
 fn dated_channel_regex() -> Option<&'static Regex> {

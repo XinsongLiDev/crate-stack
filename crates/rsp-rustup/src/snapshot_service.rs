@@ -474,14 +474,18 @@ impl RustupSnapshotService {
                         .exec(txn)
                         .await
                         .map_err(map_db_error)?
-                        .rows_affected as i32;
+                        .rows_affected
+                        .try_into()
+                        .map_err(|_| AppError::new(ErrorCode::InternalError))?;
                 }
                 let deleted_tasks = rustup_sync_task::Entity::delete_many()
                     .filter(rustup_sync_task::Column::SnapshotId.eq(snapshot_id))
                     .exec(txn)
                     .await
                     .map_err(map_db_error)?
-                    .rows_affected as i32;
+                    .rows_affected
+                    .try_into()
+                    .map_err(|_| AppError::new(ErrorCode::InternalError))?;
                 let files = rustup_package_file::Entity::find()
                     .filter(rustup_package_file::Column::SnapshotId.eq(snapshot_id))
                     .all(txn)

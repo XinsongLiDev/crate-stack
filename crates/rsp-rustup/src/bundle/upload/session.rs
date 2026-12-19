@@ -700,7 +700,7 @@ pub(super) fn session_manifest_path(
 
 /// 校验上传会话 ID 必须是 64 位小写十六进制。
 pub(super) fn validate_upload_id(upload_id: &str) -> Result<(), AppError> {
-    if !is_sha256_hex(upload_id) || upload_id.chars().any(|value| value.is_ascii_uppercase()) {
+    if !is_sha256_hex(upload_id) || upload_id.bytes().any(|value| value.is_ascii_uppercase()) {
         return Err(AppError::with_message(
             ErrorCode::CargoExportFileNameInvalid,
             "多卷上传会话 ID 不合法",

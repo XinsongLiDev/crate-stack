@@ -332,7 +332,8 @@ impl RustupReleaseService {
         message: &str,
     ) -> Result<RustupReleaseSyncView, AppError> {
         let now = Utc::now().fixed_offset();
-        let total = entries.len() as i32;
+        let total =
+            i32::try_from(entries.len()).map_err(|_| AppError::new(ErrorCode::InternalError))?;
         let entries = entries.to_vec();
         let source = source.to_owned();
         let (imported, updated) = transaction_write(&self.db, |txn| {
