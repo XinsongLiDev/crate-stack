@@ -63,7 +63,7 @@ async fn wait_for_status(
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn graceful_shutdown_requeues_running_job_and_restart_recovers() {
     let Some(database) = prepare().await else {
         return;
@@ -139,7 +139,7 @@ async fn graceful_shutdown_requeues_running_job_and_restart_recovers() {
     restarted.shutdown();
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn panic_without_retry_marks_failed_and_clears_lease() {
     let Some(database) = prepare().await else {
         return;
@@ -180,7 +180,7 @@ async fn panic_without_retry_marks_failed_and_clears_lease() {
     queue.shutdown();
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn running_job_renews_lease_with_owner() {
     let Some(database) = prepare().await else {
         return;
@@ -225,7 +225,7 @@ async fn running_job_renews_lease_with_owner() {
     queue.shutdown();
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn requeue_and_renew_only_touch_current_owner() {
     let Some(database) = prepare().await else {
         return;
