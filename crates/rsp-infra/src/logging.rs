@@ -224,8 +224,9 @@ pub fn spawn_log_maintenance(config: LoggingConfig) {
 /// 磁盘 IO 或滚动维护上。队列有界且写入端只做 try_send：队列写满时丢弃当前
 /// 日志并计数，绝不阻塞业务流程，也不会无界占用内存。
 struct AsyncFileWriter {
-    sender: SyncSender<Vec<u8>>,
+    sender: Option<SyncSender<Vec<u8>>>,
     dropped: std::sync::atomic::AtomicU64,
+    worker: Option<std::thread::JoinHandle<()>>,
 }
 
 impl std::fmt::Debug for AsyncFileWriter {
@@ -243,19 +244,26 @@ impl AsyncFileWriter {
     /// 启动专用写盘线程；线程启动失败时返回错误，调用方据此关闭文件日志。
     fn new(writer: RotatingFileWriter) -> io::Result<Self> {
         let (sender, receiver) = mpsc::sync_channel::<Vec<u8>>(Self::QUEUE_CAPACITY);
-        thread::Builder::new()
+        let worker = thread::Builder::new()
             .name("rsp-log-writer".to_string())
             .spawn(move || writer_loop(writer, receiver))
             .map_err(io::Error::other)?;
         Ok(Self {
-            sender,
+            sender: Some(sender),
             dropped: std::sync::atomic::AtomicU64::new(0),
+            worker: Some(worker),
         })
     }
 
     /// 非阻塞入队；队列满时丢弃并计数，绝不让调用方等待磁盘。
     fn enqueue(&self, line: Vec<u8>) -> io::Result<()> {
-        match self.sender.try_send(line) {
+        let Some(sender) = self.sender.as_ref() else {
+            return Err(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "日志写盘线程已退出",
+            ));
+        };
+        match sender.try_send(line) {
             Ok(()) => {
                 if self.dropped.swap(0, std::sync::atomic::Ordering::Relaxed) > 0 {
                     tracing::warn!("日志队列曾满，部分日志已丢弃");
@@ -271,6 +279,18 @@ impl AsyncFileWriter {
                 io::ErrorKind::BrokenPipe,
                 "日志写盘线程已退出",
             )),
+        }
+    }
+}
+
+impl Drop for AsyncFileWriter {
+    fn drop(&mut self) {
+        // 先关闭发送端，写线程排空队列并 flush 后退出；join 保证析构返回时日志已经落盘。
+        self.sender.take();
+        if let Some(worker) = self.worker.take()
+            && worker.join().is_err()
+        {
+            tracing::warn!("日志写盘线程异常退出");
         }
     }
 }
@@ -1002,14 +1022,7 @@ mod tests {
         drop(async_writer);
         let today = today_in_zone(&config.timezone);
         let path = log_path(dir.path(), today, 0, false);
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
-        let content = loop {
-            let text = fs::read_to_string(&path).unwrap_or_default();
-            if text.contains("line-2") || std::time::Instant::now() >= deadline {
-                break text;
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        };
+        let content = fs::read_to_string(&path).expect("析构返回后日志应已落盘");
         assert!(content.contains("line-1\n"));
         assert!(content.contains("line-2\n"));
     }
@@ -1018,8 +1031,9 @@ mod tests {
     fn async_writer_drops_when_queue_is_full() {
         let (sender, _receiver) = mpsc::sync_channel::<Vec<u8>>(1);
         let writer = AsyncFileWriter {
-            sender,
+            sender: Some(sender),
             dropped: std::sync::atomic::AtomicU64::new(0),
+            worker: None,
         };
         writer
             .enqueue(b"first\n".to_vec())
