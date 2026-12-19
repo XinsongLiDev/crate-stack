@@ -71,17 +71,26 @@ ZIG_DROPPED_LINK_ARGS = (
 ZIG_WRAPPER_TEMPLATE = '''#!/usr/bin/env python3
 """由 tools/build.py 生成，勿手工编辑。
 
-zig cc 适配器：cc-rs 与 rustc 传进来的参数里有 zig 不接受的写法，这里统一改写。
+zig 工具适配器：把 cc / ar / ranlib 三种调用统一转发给 zig，并做必要的参数改写。
 
 1. --target=<Rust 三元组> 与 -target <Rust 三元组>：zig 只认自己的目标查询形式，
-   丢弃后改用固定的 --target={zig_target}。
-2. --fix-cortex-a53-843419 系列：zig 的链接器不识别，全部剔除。
+   丢弃后改用固定的 --target={zig_target}（仅 cc 模式）。
+2. --fix-cortex-a53-843419 系列：zig 的链接器不识别，全部剔除（仅 cc 模式）。
+   rustc 链接时会把参数写进 @response-file 整体传入，因此必须展开响应文件逐条改写，
+   只在 argv 上过滤是无效的。
+3. 退出码必须原样返回。cc-rs 用 `-?` 的退出码判断编译器家族：zig cc 对该参数
+   退出码为 1，而 os.execv 在 Windows 上会把子进程退出码丢成 0，导致 cc-rs 把
+   zig cc 误判成 MSVC，进而注入 -nologo / /Zc:* 与 `--` 分隔符，报
+   `unknown clang option: "--"`。这里改用 subprocess 转发并显式传递 returncode。
 """
 import os
+import subprocess
 import sys
+import tempfile
 
 ZIG = {zig_bin!r}
 ZIG_TARGET = {zig_target!r}
+MODE = {mode!r}
 DROPPED = {dropped!r}
 
 
@@ -103,9 +112,60 @@ def rewrite(argv):
     return kept
 
 
+def expand_response_files(argv):
+    """把 @file 展开成真实参数，并返回 (展开后的参数, 临时文件列表)。
+
+    rustc 在命令行长度受限时用 @response-file 传链接参数，zig 自己也支持 @file，
+    但 zig 会原样读取其中的 `-Wl,--fix-cortex-a53-843419` 并报 unsupported linker arg，
+    所以必须由适配器先展开、过滤、再以普通参数传给 zig。
+    """
+    expanded = []
+    temps = []
+    for arg in argv:
+        if not arg.startswith("@") or len(arg) == 1:
+            expanded.append(arg)
+            continue
+        path = arg[1:]
+        try:
+            with open(path, encoding="utf-8", errors="surrogateescape") as handle:
+                content = handle.read()
+        except OSError:
+            expanded.append(arg)
+            continue
+        lines = [line for line in content.splitlines() if line.strip()]
+        filtered = [line for line in lines if line.strip() not in DROPPED]
+        if len(filtered) == len(lines):
+            # 没有需要剔除的参数，直接沿用原响应文件，避免重复落盘。
+            expanded.append(arg)
+            continue
+        handle = tempfile.NamedTemporaryFile(
+            "w", suffix=".rsp", delete=False, encoding="utf-8", errors="surrogateescape"
+        )
+        with handle:
+            handle.write(chr(10).join(filtered) + chr(10))
+        temps.append(handle.name)
+        expanded.append("@" + handle.name)
+    return expanded, temps
+
+
 def main():
-    args = rewrite(sys.argv[1:])
-    os.execv(ZIG, [ZIG, "cc", "--target=" + ZIG_TARGET, *args])
+    argv = sys.argv[1:]
+    temps = []
+    if MODE == "cc":
+        argv, temps = expand_response_files(argv)
+        argv = rewrite(argv)
+        cmd = [ZIG, "cc", "--target=" + ZIG_TARGET, *argv]
+    else:
+        cmd = [ZIG, MODE, *argv]
+    try:
+        code = subprocess.run(cmd).returncode
+    finally:
+        for name in temps:
+            try:
+                os.unlink(name)
+            except OSError:
+                pass
+    sys.exit(code)
 
 
 if __name__ == "__main__":
@@ -113,13 +173,14 @@ if __name__ == "__main__":
 '''
 
 POSIX_SHIM_TEMPLATE = """#!/bin/sh
-# 由 tools/build.py 生成：把 zig cc 适配器包成无空格路径，供 CC_* / *_LINKER 使用。
+# 由 tools/build.py 生成：把 zig 适配器包成无空格路径，供 CC_* / AR_* / RANLIB_* / *_LINKER 使用。
 exec {python} {script} "$@"
 """
 
 WINDOWS_SHIM_TEMPLATE = """@echo off
-rem 由 tools/build.py 生成：把 zig cc 适配器包成无空格路径，供 CC_* / *_LINKER 使用。
+rem 由 tools/build.py 生成：把 zig 适配器包成无空格路径，供 CC_* / AR_* / RANLIB_* / *_LINKER 使用。
 "{python}" "{script}" %*
+exit /b %ERRORLEVEL%
 """
 
 
@@ -144,32 +205,55 @@ def posix(path: str) -> str:
     return path.replace(chr(92), "/")
 
 
-def zig_wrapper(triple: str, host: str, tool_host: str) -> str:
-    """生成（或复用）zig cc 适配器，返回可直接写进 CC_* / *_LINKER 的脚本路径。"""
+def zig_wrapper(triple: str, host: str, tool_host: str, mode: str = "cc") -> str:
+    """生成（或复用）zig 适配器，返回可直接写进 CC_* / AR_* / RANLIB_* / *_LINKER 的脚本路径。
+
+    mode 取 cc / ar / ranlib；ar 与 ranlib 与目标三元组无关，共用同一个适配器。
+    """
     zig_bin = tool_path("zig", tool_host)
     zig_target = ZIG_TARGET_QUERY[triple]
+    name = f"zig-{zig_target}" if mode == "cc" else f"zig-{mode}"
     WRAPPERS.mkdir(parents=True, exist_ok=True)
-    script = WRAPPERS / f"zig-{zig_target}.py"
+    script = WRAPPERS / f"{name}.py"
     script.write_text(
         ZIG_WRAPPER_TEMPLATE.format(
-            zig_bin=zig_bin, zig_target=zig_target, dropped=ZIG_DROPPED_LINK_ARGS
+            zig_bin=zig_bin,
+            zig_target=zig_target,
+            mode=mode,
+            dropped=ZIG_DROPPED_LINK_ARGS,
         ),
         encoding="utf-8",
     )
     if host.startswith("windows"):
-        shim = WRAPPERS / f"zig-{zig_target}.cmd"
+        shim = WRAPPERS / f"{name}.cmd"
         shim.write_text(
             WINDOWS_SHIM_TEMPLATE.format(python=sys.executable, script=script),
             encoding="utf-8",
         )
         return str(shim)
-    shim = WRAPPERS / f"zig-{zig_target}.sh"
+    shim = WRAPPERS / f"{name}.sh"
     shim.write_text(
         POSIX_SHIM_TEMPLATE.format(python=posix(sys.executable or "python3"), script=posix(str(script))),
         encoding="utf-8",
     )
     shim.chmod(0o755)
     return str(shim)
+
+
+def archiver_paths(bin_dir: Path, prefix: str, tool_host: str) -> tuple[str, str]:
+    """返回交叉工具链 (ar, ranlib) 的绝对路径。
+
+    cc-rs 对非 wasm / android 目标不会去 PATH 里找 llvm-ar，只认 `ar` 与 `ranlib`，
+    因此必须显式通过 AR_<target> / RANLIB_<target> 指定。llvm-mingw 的归档器名带
+    目标前缀，MinGW-w64 的 `ar.exe` / `ranlib.exe` 不带前缀。`.exe` 后缀由工具链所在
+    主机变体（tool_host）决定，而不是运行主机：Linux 版工具链的文件不带 `.exe`。
+    """
+    exe = ".exe" if tool_host.startswith("windows") else ""
+    ar = bin_dir / f"{prefix}ar{exe}"
+    ranlib = bin_dir / f"{prefix}ranlib{exe}"
+    if not ar.is_file() or not ranlib.is_file():
+        raise SystemExit(f"交叉工具链缺少归档器：{ar} / {ranlib}")
+    return posix(str(ar)), posix(str(ranlib))
 
 
 def gnu_runtime_shims(root: Path, target_prefix: str) -> str:
@@ -209,6 +293,10 @@ def build_env(target: dict, host: str) -> tuple[dict, list[str]]:
         env["ZIG_GLOBAL_CACHE_DIR"] = str(TOOLS / ".zig-cache")
         wrapper = zig_wrapper(triple, host, tool_host)
         env["CC_" + triple.replace("-", "_")] = wrapper
+        # zig ar / ranlib 与目标三元组无关，各目标共用；cc-rs 不会自己找 llvm-ar，
+        # 缺这两个变量会报 `failed to find tool "ar": program not found`。
+        env["AR_" + triple.replace("-", "_")] = zig_wrapper(triple, host, tool_host, mode="ar")
+        env["RANLIB_" + triple.replace("-", "_")] = zig_wrapper(triple, host, tool_host, mode="ranlib")
         if target["linker"] is None and "linux-gnu" in triple:
             # zig cc 既作 C 编译器也作链接器，保证 GLIBC 符号版本可控。
             env["CARGO_TARGET_" + target_key + "_LINKER"] = wrapper
@@ -217,23 +305,30 @@ def build_env(target: dict, host: str) -> tuple[dict, list[str]]:
             env["CARGO_TARGET_" + target_key + "_LINKER"] = "rust-lld"
     elif tool_id == "mingw-win32":
         gcc = tool_path("mingw-win32", tool_host)
-        env["PATH"] = str(Path(gcc).parent).replace(chr(92), "/") + os.pathsep + os.environ.get("PATH", "")
+        bin_dir = Path(gcc).parent
+        env["PATH"] = posix(str(bin_dir)) + os.pathsep + os.environ.get("PATH", "")
         env["CC_" + triple.replace("-", "_")] = gcc
         env["CARGO_TARGET_" + target_key + "_LINKER"] = gcc
+        ar, ranlib = archiver_paths(bin_dir, "", host)
+        env["AR_" + triple.replace("-", "_")] = ar
+        env["RANLIB_" + triple.replace("-", "_")] = ranlib
     elif tool_id == "llvm-mingw":
         target_prefix = "aarch64-w64-mingw32" if "aarch64" in triple else "x86_64-w64-mingw32"
         bin_dir = TOOLS / spec_of("llvm-mingw", tool_host)["dest"] / "bin"
-        clang = str(bin_dir / (target_prefix + "-clang")).replace(chr(92), "/")
-        lib_dir = str(Path(clang).parent.parent / target_prefix / "lib").replace(chr(92), "/")
+        clang = posix(str(bin_dir / (target_prefix + "-clang" + (".exe" if tool_host.startswith("windows") else ""))))
+        lib_dir = posix(str(bin_dir.parent / target_prefix / "lib"))
         env["CC_" + triple.replace("-", "_")] = clang
         env["CARGO_TARGET_" + target_key + "_LINKER"] = clang
+        ar, ranlib = archiver_paths(bin_dir, target_prefix + "-", tool_host)
+        env["AR_" + triple.replace("-", "_")] = ar
+        env["RANLIB_" + triple.replace("-", "_")] = ranlib
         flags += ["-C", "link-arg=-L" + lib_dir]
         if triple == "x86_64-pc-windows-gnu":
             # GNU ABI 目标由 rustc 硬编码 -lgcc / -lgcc_eh，而 llvm-mingw 没有这两个归档；
             # 用 clang 的 builtins 顶替 libgcc，用 libunwind 顶替 libgcc_eh。同时把
             # llvm-mingw 的 bin 放进 PATH，供 cc-rs 调用 x86_64-w64-mingw32-dlltool。
             flags += ["-C", "link-arg=-L" + gnu_runtime_shims(bin_dir.parent, target_prefix)]
-            env["PATH"] = str(bin_dir).replace(chr(92), "/") + os.pathsep + os.environ.get("PATH", "")
+            env["PATH"] = posix(str(bin_dir)) + os.pathsep + os.environ.get("PATH", "")
         if "aarch64" in triple:
             # ARM64 目标机不自带 libunwind.dll，必须静态链接并静态化 CRT。
             flags += ["-C", "link-arg=-lunwind", "-C", "target-feature=+crt-static"]

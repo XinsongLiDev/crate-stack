@@ -82,23 +82,36 @@ powershell -ExecutionPolicy Bypass -File scripts/package.ps1 aarch64-unknown-lin
 
 ## 工具链选择约定
 
-| 目标 | C 编译器 | linker / RUSTFLAGS |
-| --- | --- | --- |
-| `x86_64-unknown-linux-gnu` | `zig cc`（经适配器） | 同左 |
-| `aarch64-unknown-linux-gnu` | `zig cc`（经适配器） | 同左 |
-| `x86_64-unknown-linux-musl` | `zig cc`（经适配器） | `rust-lld`（`zig cc` 链接会注入重复 `_start`） |
-| `aarch64-unknown-linux-musl` | `zig cc`（经适配器） | `rust-lld` |
-| `x86_64-pc-windows-gnu` | Windows 主机：MinGW-w64 `gcc`；Linux 主机：llvm-mingw `x86_64-w64-mingw32-clang`（niXman `posix` 归档是 Windows `.exe`，不能给 Linux 主机用） | 同左，`gcc` 或 `clang` |
-| `aarch64-pc-windows-gnullvm` | llvm-mingw `aarch64-w64-mingw32-clang` | `clang` + `-lunwind` + `+crt-static` |
+| 目标 | C 编译器 | 归档器（`AR_*` / `RANLIB_*`） | linker / RUSTFLAGS |
+| --- | --- | --- | --- |
+| `x86_64-unknown-linux-gnu` | `zig cc`（经适配器） | `zig ar` / `zig ranlib`（经适配器） | 同 C 编译器 |
+| `aarch64-unknown-linux-gnu` | `zig cc`（经适配器） | `zig ar` / `zig ranlib`（经适配器） | 同 C 编译器 |
+| `x86_64-unknown-linux-musl` | `zig cc`（经适配器） | `zig ar` / `zig ranlib`（经适配器） | `rust-lld`（`zig cc` 链接会注入重复 `_start`） |
+| `aarch64-unknown-linux-musl` | `zig cc`（经适配器） | `zig ar` / `zig ranlib`（经适配器） | `rust-lld` |
+| `x86_64-pc-windows-gnu` | Windows 主机：MinGW-w64 `gcc`；Linux 主机：llvm-mingw `x86_64-w64-mingw32-clang`（niXman `posix` 归档是 Windows `.exe`，不能给 Linux 主机用） | Windows 主机 `ar.exe` / `ranlib.exe`；Linux 主机 `x86_64-w64-mingw32-ar` / `-ranlib` | 同左，`gcc` 或 `clang` |
+| `aarch64-pc-windows-gnullvm` | llvm-mingw `aarch64-w64-mingw32-clang` | `aarch64-w64-mingw32-ar` / `-ranlib` | `clang` + `-lunwind` + `+crt-static` |
+
+归档器必须显式指定：cc-rs 对非 wasm / android 目标不会去 `PATH` 里搜索 `llvm-ar`，只认裸名
+`ar` / `ranlib`，缺失时报 `error occurred in cc-rs: failed to find tool "ar": program not found`。
+`tools/build.py` 因此为每个目标设置 `AR_<target>` 与 `RANLIB_<target>`（下划线形式的目标三元组）。
 
 `zig cc` 不能直接写进 `CC_*` / `CARGO_TARGET_*_LINKER`：这两个环境变量不接受带空格的命令，
 rustc 会报 `linker ... zig cc not found`。`tools/build.py` 因此在 `tools/.wrappers/` 下生成
-无空格的适配器脚本（不入库），它做两件改写：
+无空格的适配器脚本（不入库），它做三件改写：
 
 1. 丢弃 cc-rs / rustc 传进来的 `--target=<Rust 三元组>` 与 `-target <Rust 三元组>`，改用自己的
    `--target=<arch>-linux-<abi>`（zig 不认识 Rust 三元组，直接传会报 `UnknownOperatingSystem`）。
 2. 剔除 `--fix-cortex-a53-843419` 与 `--no-fix-cortex-a53-843419`：aarch64-gnu 的 rustc 默认会追加前者，
    而 zig 的链接器对两者都报 `unsupported linker arg`。
+   注意 rustc 链接时会把这些参数写进 `@response-file` 整体传入，只在 `argv` 上过滤无效；
+   适配器必须先展开 `@file`、逐行过滤，再以普通参数交给 zig。
+3. 原样返回 zig 的退出码。cc-rs 用 `-?` 的退出码判断编译器家族，而 `os.execv` 在 Windows 上会把
+   子进程退出码丢成 `0`；退出码一旦变成 0，cc-rs 就把 `zig cc` 误判成 MSVC，注入 `-nologo` /
+   `/Zc:*` 与 `--` 分隔符，报 `error: unknown clang option: "--"`。适配器因此改用 `subprocess`
+   转发并显式 `sys.exit(returncode)`。
+
+`zig ar` / `zig ranlib` 走同一套适配器（`mode` 为 `ar` / `ranlib`）：它们不接受 `--target`，
+适配器在非 `cc` 模式下原样透传参数，只做退出码转发。
 
 Linux 主机交叉 `x86_64-pc-windows-gnu` 时，llvm-mingw 没有 `libgcc.a` / `libgcc_eh.a`，而该目标的
 rustc 链接行硬编码了 `-lgcc` 与 `-lgcc_eh`；`tools/build.py` 用 clang 的 `libclang_rt.builtins` 与
