@@ -474,7 +474,9 @@ impl ChunkUploadService {
             .map(|request| request.upload_id);
         let Some(upload_id) = upload_id else {
             let message = "仓库导入任务缺少 uploadId";
-            let _ = lifecycle.mark_pending_failed(job_id, message).await;
+            if let Err(error) = lifecycle.mark_pending_failed(job_id, message).await {
+                tracing::warn!(job_id, %error, "写入仓库导入任务失败终态失败");
+            }
             return Err(AppError::with_message(ErrorCode::InternalError, message));
         };
         self.run_complete(job_id, upload_id).await
@@ -489,9 +491,12 @@ impl ChunkUploadService {
         if let Err(error) = &result {
             tracing::error!(%error, job_id, "仓库离线包导入失败");
             let message = safe_message(error);
-            let _ = JobLifecycle::new(self.db.clone())
+            if let Err(mark_error) = JobLifecycle::new(self.db.clone())
                 .mark_failed(job_id, &message, None)
-                .await;
+                .await
+            {
+                tracing::warn!(job_id, error = %mark_error, "写入仓库导入任务失败终态失败");
+            }
         }
         result
     }

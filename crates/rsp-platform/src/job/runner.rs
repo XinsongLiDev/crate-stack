@@ -436,7 +436,11 @@ impl JobQueue {
         };
         let drained = tokio::time::timeout(timeout, async {
             for handle in &mut handles {
-                let _ = handle.await;
+                if let Err(error) = handle.await
+                    && !error.is_cancelled()
+                {
+                    tracing::warn!(%error, "任务队列 worker 异常退出");
+                }
             }
         })
         .await
@@ -446,7 +450,11 @@ impl JobQueue {
                 handle.abort();
             }
             for handle in handles {
-                let _ = handle.await;
+                if let Err(error) = handle.await
+                    && !error.is_cancelled()
+                {
+                    tracing::warn!(%error, "任务队列 worker 中止后异常退出");
+                }
             }
         } else {
             handles.clear();
@@ -618,8 +626,11 @@ impl LeaseHeartbeat {
 
     async fn stop(mut self) {
         self.cancel.cancel();
-        if let Some(handle) = self.handle.take() {
-            let _ = handle.await;
+        if let Some(handle) = self.handle.take()
+            && let Err(error) = handle.await
+            && !error.is_cancelled()
+        {
+            tracing::warn!(%error, "租约心跳任务异常退出");
         }
     }
 }

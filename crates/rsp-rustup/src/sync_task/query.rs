@@ -72,7 +72,11 @@ impl RustupSyncTaskService {
             Ok(task_id) => task_id,
             Err(error) => {
                 let message = describe_error(&error);
-                let _ = self.lifecycle().mark_pending_failed(job.id, &message).await;
+                if let Err(mark_error) =
+                    self.lifecycle().mark_pending_failed(job.id, &message).await
+                {
+                    tracing::warn!(job_id = job.id, error = %mark_error, "写入 rustup 同步任务失败终态失败");
+                }
                 return Err(error);
             }
         };

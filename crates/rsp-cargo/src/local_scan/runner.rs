@@ -31,13 +31,16 @@ impl LocalScanService {
         let payload = serde_json::to_string(&response).ok();
         if response.failed > 0 {
             // 有条目失败属于业务结论，不重试：直接落终态并把明细写进结果。
-            let _ = lifecycle
+            if let Err(error) = lifecycle
                 .mark_failed(
                     job_id,
                     "存在失败条目，请查看任务结果明细",
                     payload.as_deref(),
                 )
-                .await;
+                .await
+            {
+                tracing::warn!(job_id, %error, "写入本地扫描任务失败终态失败");
+            }
         } else {
             lifecycle.mark_success(job_id, payload.as_deref()).await?;
         }
@@ -63,9 +66,12 @@ impl LocalScanService {
     pub(super) async fn enqueue(&self, job_id: i64, job_type: JobType) -> Result<(), AppError> {
         let Some(queue) = self.queue.as_ref() else {
             let message = "提交本地扫描后台任务失败：任务队列未启用，请重试";
-            let _ = JobLifecycle::new(self.db.clone())
+            if let Err(error) = JobLifecycle::new(self.db.clone())
                 .mark_pending_failed(job_id, message)
-                .await;
+                .await
+            {
+                tracing::warn!(job_id, %error, "写入本地扫描任务失败终态失败");
+            }
             return Err(AppError::with_message(
                 ErrorCode::JobQueueUnavailable,
                 message,
@@ -74,9 +80,12 @@ impl LocalScanService {
         if let Err(error) = queue.submit(JobTask::new(job_id, job_type)) {
             tracing::error!(error = %error, job_id, "提交本地扫描后台任务失败");
             let message = "提交本地扫描后台任务失败，请重试";
-            let _ = JobLifecycle::new(self.db.clone())
+            if let Err(mark_error) = JobLifecycle::new(self.db.clone())
                 .mark_pending_failed(job_id, message)
-                .await;
+                .await
+            {
+                tracing::warn!(job_id, error = %mark_error, "写入本地扫描任务失败终态失败");
+            }
             return Err(AppError::with_message(
                 ErrorCode::JobQueueUnavailable,
                 message,

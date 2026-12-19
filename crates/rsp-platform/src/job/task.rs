@@ -218,14 +218,17 @@ async fn remove_staged(storage: &LocalStorage, paths: &[String]) {
     }
     let storage = storage.clone();
     let paths = paths.to_vec();
-    let _ = tokio::task::spawn_blocking(move || {
+    if let Err(error) = tokio::task::spawn_blocking(move || {
         for path in paths {
             if let Err(error) = storage.remove(Path::new(&path)) {
                 tracing::warn!(path, error = %error, "清理任务暂存文件失败");
             }
         }
     })
-    .await;
+    .await
+    {
+        tracing::warn!(%error, "清理任务暂存文件任务失败");
+    }
 }
 
 /// 解析任务请求体。

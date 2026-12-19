@@ -26,7 +26,9 @@ impl RustupSyncTaskService {
             return Ok(());
         }
         if task.pause_requested || task.stop_requested {
-            let _ = self.mark_stopped_or_paused(&task, &run_token).await;
+            if let Err(error) = self.mark_stopped_or_paused(&task, &run_token).await {
+                tracing::warn!(task_id, %error, "更新 rustup 同步任务暂停/停止状态失败");
+            }
             return Ok(());
         }
         match self.try_claim_pending_task(task_id, &run_token).await {
@@ -389,7 +391,9 @@ impl RustupSyncTaskService {
             let service = self.clone();
             let message = "提交 rustup 同步任务失败：任务队列未启用";
             tokio::spawn(async move {
-                let _ = service.fail_task(task_id, message, &run_token).await;
+                if let Err(error) = service.fail_task(task_id, message, &run_token).await {
+                    tracing::warn!(task_id, %error, "写入 rustup 同步任务失败终态失败");
+                }
             });
             return;
         };
@@ -400,9 +404,12 @@ impl RustupSyncTaskService {
             tracing::error!(task_id, %error, "rustup 同步任务投递失败");
             let service = self.clone();
             tokio::spawn(async move {
-                let _ = service
+                if let Err(error) = service
                     .fail_task(task_id, "提交 rustup 同步任务失败，请重试", &run_token)
-                    .await;
+                    .await
+                {
+                    tracing::warn!(task_id, %error, "写入 rustup 同步任务失败终态失败");
+                }
             });
         }
     }
