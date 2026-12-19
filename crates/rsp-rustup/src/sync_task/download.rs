@@ -434,7 +434,8 @@ impl RustupSyncTaskService {
         let run_token = run_token.to_owned();
         let resolved_version = task.resolved_version.clone();
         let storage_path = slash_path(&stored.relative_path);
-        let size_bytes = stored.size as i64;
+        let size_bytes =
+            i64::try_from(stored.size).map_err(|_| AppError::new(ErrorCode::InternalError))?;
         let sha256 = stored.sha256.clone();
         let now = Utc::now().fixed_offset();
         transaction_write(&db, move |txn| {

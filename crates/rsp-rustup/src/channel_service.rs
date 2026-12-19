@@ -236,7 +236,8 @@ impl RustupChannelService {
                     ));
                 }
                 let manifest_path = prepared.published_manifest_path.clone();
-                let scope_file_count = current.expectations.len() as i64;
+                let scope_file_count = i64::try_from(current.expectations.len())
+                    .map_err(|_| AppError::new(ErrorCode::InternalError))?;
                 let now = Utc::now().fixed_offset();
                 let pointer = match existing {
                     Some(model) => {
@@ -971,7 +972,7 @@ fn verify_package_file(
             )
         })?
         .len();
-    if size != file.size_bytes as u64 {
+    if u64::try_from(file.size_bytes).ok() != Some(size) {
         return Err(AppError::with_message(
             ErrorCode::ArtifactDuplicate,
             "rustup 快照不完整：包文件大小与清单不一致",

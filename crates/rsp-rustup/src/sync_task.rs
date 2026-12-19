@@ -982,7 +982,7 @@ async fn local_cached_object(
         return Ok(None);
     }
     let size = metadata.len();
-    if expected_size > 0 && size != expected_size as u64 {
+    if expected_size > 0 && u64::try_from(expected_size).ok() != Some(size) {
         return Ok(None);
     }
     let path_buf = path.to_path_buf();
@@ -1003,7 +1003,7 @@ async fn verify_temp_file(
     size: u64,
     sha256: &str,
 ) -> Result<(), AppError> {
-    if file.expected_size_bytes > 0 && size != file.expected_size_bytes as u64 {
+    if file.expected_size_bytes > 0 && u64::try_from(file.expected_size_bytes).ok() != Some(size) {
         // 长度不足说明响应流提前结束，临时文件是下一次续传的起点，必须保留。
         return Err(AppError::new(ErrorCode::ProxyUpstreamInvalid));
     }

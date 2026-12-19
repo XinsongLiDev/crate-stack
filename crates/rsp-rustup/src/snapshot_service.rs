@@ -619,7 +619,7 @@ impl RustupSnapshotService {
                         .and_then(|path| storage.resolve(Path::new(path)).ok())
                         .and_then(|path| std::fs::metadata(path).ok())
                         .filter(|meta| meta.is_file())
-                        .map(|meta| meta.len() as i64)
+                        .and_then(|meta| i64::try_from(meta.len()).ok())
                         .filter(|size| *size > 0);
                     if size.is_none() {
                         size = hash.and_then(|hash| sizes.get(&hash).copied());
@@ -671,7 +671,12 @@ fn remove_snapshot_files(storage: &LocalStorage, storage_paths: &[String]) -> (i
         if !metadata.is_file() {
             continue;
         }
-        deleted_bytes += metadata.len() as i64;
+        match i64::try_from(metadata.len()) {
+            Ok(size) => deleted_bytes = deleted_bytes.saturating_add(size),
+            Err(_) => {
+                tracing::warn!(path = %path.display(), "rustup 快照文件大小超出统计范围，跳过字节统计");
+            }
+        }
         deleted_files += 1;
         if let Err(error) = std::fs::remove_file(&path) {
             tracing::warn!(path = %path.display(), error = %error, "删除 rustup 快照物理文件失败");
