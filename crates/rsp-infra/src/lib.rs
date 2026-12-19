@@ -9,6 +9,7 @@ pub mod logging;
 pub mod memory;
 pub mod metrics;
 pub mod storage;
+#[cfg(any(test, feature = "testing"))]
 pub mod testing;
 
 pub use db::{connect, run_migrations, transaction_write};
@@ -24,4 +25,5 @@ pub use storage::{
     StoredObject, UsageLimits, cleanup_expired_exports, cleanup_import_staging, collect_files,
     collect_files_with_depth, ensure_import_capacity, filesystem_space, scan_directory,
 };
+#[cfg(any(test, feature = "testing"))]
 pub use testing::{create_schema, drop_schema};

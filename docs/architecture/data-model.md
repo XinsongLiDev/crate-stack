@@ -520,6 +520,6 @@ Webhook 投递记录表。
 - 保留字列：`job.type` 在 Rust 中映射为 `job_type` 字段 + `#[sea_orm(column_name = "type")]`。
 - 一致性校验：`crates/rsp-infra/tests/entity_columns.rs` 断言 23 张表的列数与本文档一致；
   `crates/rsp-infra/tests/sqlite_migrations.rs` 在临时 SQLite 文件上执行迁移并核对表与幂等性；
-  `crates/rsp-infra/examples/schema_verify.rs` 在独立 PostgreSQL schema 中执行**全部十份迁移**并核对
+  `crates/rsp-infra/examples/schema_verify.rs`（`cargo run -p rsp-infra --features testing --example schema_verify`）在独立 PostgreSQL schema 中执行**全部十份迁移**并核对
   23 张表的列数、71 条业务二级索引（不含主键索引）与表数量（仅 PG），退出码非 0 表示与本文档不一致。
 - 时间列在实体中为 `DateTimeWithTimeZone`，`sha256_mtime_cache.mtime` / `last_accessed_at` 为毫秒时间戳 `i64`。

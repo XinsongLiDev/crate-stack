@@ -7,6 +7,15 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+# 集成测试共享支撑（数据库/临时 schema 生命周期）；默认不进入生产编译产物。
+testing = []
+
+[[example]]
+name = "schema_verify"
+path = "examples/schema_verify.rs"
+required-features = ["testing"]
+
 [dependencies]
 rsp-common.workspace = true
 rsp-config.workspace = true
@@ -32,4 +41,3 @@ sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio",
 
 [target.'cfg(target_os = "windows")'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_System_ProcessStatus", "Win32_Foundation", "Win32_System_Threading"] }
-

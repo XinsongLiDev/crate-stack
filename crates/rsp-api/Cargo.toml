@@ -44,6 +44,7 @@ utoipa-swagger-ui = { version = "10.0.2", default-features = false, features = [
 sha2 = "0.11"
 
 [dev-dependencies]
+rsp-infra = { workspace = true, features = ["testing"] }
 axum-test = "18"
 tokio.workspace = true
 tar = "0.4"

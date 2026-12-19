@@ -212,5 +212,5 @@ SQLite 测试后端（`RSP_TEST_BACKEND=sqlite`）由 `rsp_infra::testing::conne
 创建独立库目录 `rsp-<prefix>-it-<pid>-<seq>/rsp.db` 并执行全部 `migrations/sqlite` 脚本，
 同样通过 `libc::atexit` 在测试进程退出时删除整个目录。
 
-`crates/rsp-infra/examples/schema_verify.rs` 走同一套生命周期：schema 名 `rsp_verify_<pid>_0`，
+`crates/rsp-infra/examples/schema_verify.rs`（`cargo run -p rsp-infra --features testing --example schema_verify`）走同一套生命周期：schema 名 `rsp_verify_<pid>_0`，
 校验成功与失败都会删除。
