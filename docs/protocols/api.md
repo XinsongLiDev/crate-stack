@@ -146,6 +146,7 @@ Cargo 客户端看到的 `{version}` 只是协议侧占位名）。
 - `status = 2`（执行中）时 `progress` 取值区间：合并分片完成 20%，Cargo 离线包按 `cargo.import.batch_size` 分批入库期间线性推进到 95%，任务成功后置 100%。
 - `progress` 采用阈值节流（每 3% 写一次库），大包导入不会产生密集 UPDATE。
 - `resultJson` 为 `CompleteChunkUploadResponse`，其 `repositoryImportResult` 承载导入明细。
+- 会话磁盘清单 `manifest.json` 显式包含 `format = "rust-rsp-chunk-upload-session-v1"` 与 `version = 1`，读取时校验不通过返回 `400` + `40003`。
 
 ## DashboardController
 

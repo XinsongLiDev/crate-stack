@@ -47,6 +47,10 @@ struct CargoImportTaskRequest {
 
 /// 仓库级离线包上传类型。
 pub const REPOSITORY_BUNDLE_UPLOAD_TYPE: i32 = 5;
+/// 分片上传会话清单格式标识。
+pub const CHUNK_UPLOAD_SESSION_FORMAT: &str = "rust-rsp-chunk-upload-session-v1";
+/// 分片上传会话清单格式版本。
+pub const CHUNK_UPLOAD_SESSION_VERSION: u32 = 1;
 
 /// 会话清单文件名。
 const MANIFEST_FILE: &str = "manifest.json";
@@ -101,6 +105,10 @@ pub struct CreateChunkUploadRequest {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ChunkUploadSessionManifest {
+    /// 清单格式标识。
+    pub format: String,
+    /// 清单格式版本。
+    pub version: u32,
     /// 会话 ID。
     pub upload_id: String,
     /// 上传类型。
@@ -297,6 +305,8 @@ impl ChunkUploadService {
         );
         let now = rsp_common::time::now();
         let manifest = ChunkUploadSessionManifest {
+            format: CHUNK_UPLOAD_SESSION_FORMAT.to_owned(),
+            version: CHUNK_UPLOAD_SESSION_VERSION,
             upload_id,
             upload_type,
             file_name,
@@ -667,6 +677,8 @@ mod tests {
 
     fn manifest(total_size: u64, chunk_size: u64) -> ChunkUploadSessionManifest {
         ChunkUploadSessionManifest {
+            format: CHUNK_UPLOAD_SESSION_FORMAT.to_owned(),
+            version: CHUNK_UPLOAD_SESSION_VERSION,
             upload_id: "5-1-a-abc".to_owned(),
             upload_type: REPOSITORY_BUNDLE_UPLOAD_TYPE,
             file_name: "bundle.zip".to_owned(),
@@ -791,5 +803,21 @@ mod tests {
         assert!(validate_upload_id("abc-123_a.b").is_ok());
         assert!(validate_upload_id("abc/123").is_err());
         assert!(validate_upload_id("").is_err());
+    }
+
+    #[test]
+    fn manifest_round_trip_keeps_format_and_rejects_unknown_version() {
+        let (storage, root) = temp_storage("manifest-format");
+        let mut session = manifest(8, 4);
+        write_manifest(&storage, &session).expect("写入清单失败");
+        let loaded = read_manifest(&storage, &session.upload_id).expect("读取清单失败");
+        assert_eq!(loaded.format, CHUNK_UPLOAD_SESSION_FORMAT);
+        assert_eq!(loaded.version, CHUNK_UPLOAD_SESSION_VERSION);
+
+        session.version = CHUNK_UPLOAD_SESSION_VERSION + 1;
+        write_manifest(&storage, &session).expect("写入新版清单失败");
+        let error = read_manifest(&storage, &session.upload_id).expect_err("未知版本应被拒绝");
+        assert_eq!(error.code(), ErrorCode::CargoExportFileNameInvalid);
+        let _ = fs::remove_dir_all(&root);
     }
 }

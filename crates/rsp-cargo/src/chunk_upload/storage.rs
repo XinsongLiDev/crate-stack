@@ -234,10 +234,19 @@ pub(super) fn read_manifest(
         return Err(AppError::new(ErrorCode::ArtifactFileNotFound));
     }
     let bytes = fs::read(&path).map_err(|error| io_error(&path, error))?;
-    serde_json::from_slice(&bytes).map_err(|error| {
+    let manifest: ChunkUploadSessionManifest = serde_json::from_slice(&bytes).map_err(|error| {
         tracing::error!(%error, upload_id, "分片上传会话清单无法解析");
         AppError::new(ErrorCode::InternalError).with_source(error)
-    })
+    })?;
+    if manifest.format != CHUNK_UPLOAD_SESSION_FORMAT
+        || manifest.version != CHUNK_UPLOAD_SESSION_VERSION
+    {
+        return Err(AppError::with_message(
+            ErrorCode::CargoExportFileNameInvalid,
+            "分片上传会话清单格式不受支持",
+        ));
+    }
+    Ok(manifest)
 }
 
 pub(super) fn write_manifest(

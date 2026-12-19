@@ -46,7 +46,7 @@ data/
     cargo-import/{uuid}/manifest.json          # Cargo 多卷导入清单（导入后删除）
     cargo-import/{uuid}/volume-{i}.zip         # Cargo 多卷导入分卷（导入后删除）
     cargo-pack-{uuid}/                         # Cargo 打包暂存（结束即删除）
-    chunk-upload/{uploadId}/manifest.json      # 分片上传会话清单（含 uploadedChunks 进度）
+    chunk-upload/{uploadId}/manifest.json      # 分片上传会话清单（format=rust-rsp-chunk-upload-session-v1、version=1、含 uploadedChunks 进度）
     chunk-upload/{uploadId}/chunks/{i}.part    # 分片文件（上传中为 {i}.part.tmp-{uuid}）
     chunk-upload/{uploadId}/bundle.zip         # 4 路并发合并后的离线包（导入后删除）
     rustup-multivolume-upload/{uploadId}/manifest.json   # rustup 多卷会话清单
@@ -163,4 +163,3 @@ data/
 `rsp_platform::storage_usage` 在扫描前对三个入口路径（`storage.root`、收件箱、日志目录）各做一次 `absolutize`：优先 `std::fs::canonicalize`，失败（目录未创建、权限不足）退回 `std::path::absolute`，两者都失败时原样保留。规范化后的根目录同时用于 `external` 判断与路径展示，因此响应里的 `storageRoot` 与 `entries[].path` 恒为绝对路径，符号链接配置也不会让根目录内的条目被误判为「根目录外」。
 
 `StorageUsageCache` 是**深度扫描**结果的进程内单条目缓存（内部是泛型 `SnapshotCache<StorageUsageView>`，记录 `Arc<StorageUsageView>` 与写入时刻），有效期来自 `[storage].usage_cache_ttl_ms`（默认 `60000`，`0` 表示禁用）。同一份 `[storage].usage_cache_ttl_ms` 还供仪表盘的 `storageBytes` 聚合使用——该字段对四张登记表 `UNION ALL` 后按 `storage_path` 去重求和，是全表扫描，因此 `AppState` 另外持有一个 `SnapshotCache<i64>`，两个实例互不覆盖。缓存挂在 `AppState::storage_usage_cache()`，与 `SearchCache` 同样按应用实例隔离，集成测试各自 schema 互不干扰。命中时返回上一次真实扫描结果，`duration_ms` 与 `scanned_at` 保留原值（能看出这份数据是什么时候扫的），接口层命中时把 `cached` 置为 `true`、不再遍历磁盘；`scan=true&refresh=true` 触发重新扫描并覆盖缓存，`invalidate()` 供后续写入路径主动失效。低 IO 模式（缺省、无 `scan`）既不读也不写这份缓存，因此轮询不会因为缓存过期而触发磁盘遍历。
-
