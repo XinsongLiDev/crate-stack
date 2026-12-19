@@ -24,22 +24,19 @@ pub(super) fn read_export_set_manifest(
             "集合清单超过允许的大小",
         ));
     }
-    let value: serde_json::Value = serde_json::from_slice(&bytes).map_err(|_| {
-        AppError::with_message(
-            ErrorCode::CargoExportFileNameInvalid,
-            "集合清单内容无法解析",
-        )
-    })?;
-    if value.get("format").and_then(|item| item.as_str()) != Some(EXPORT_SET_FORMAT) {
+    let manifest: CargoRepositoryExportSetManifest =
+        serde_json::from_slice(&bytes).map_err(|_| {
+            AppError::with_message(
+                ErrorCode::CargoExportFileNameInvalid,
+                "集合清单内容无法解析",
+            )
+        })?;
+    if manifest.format != EXPORT_SET_FORMAT {
         return Err(AppError::with_message(
             ErrorCode::CargoExportFileNameInvalid,
             format!("集合清单格式必须为 {EXPORT_SET_FORMAT}"),
         ));
     }
-    let manifest: CargoRepositoryExportSetManifest =
-        serde_json::from_value(value).map_err(|_| {
-            AppError::with_message(ErrorCode::CargoExportFileNameInvalid, "集合清单字段不完整")
-        })?;
     if manifest.version != EXPORT_SET_VERSION {
         return Err(AppError::with_message(
             ErrorCode::CargoExportFileNameInvalid,
@@ -131,23 +128,19 @@ pub(super) fn read_multi_volume_manifest(path: &Path) -> Result<ScannedMultiVolu
     if bytes.len() > MAX_MANIFEST_BYTES {
         return Err(AppError::new(ErrorCode::CargoExportFileNameInvalid));
     }
-    let value: serde_json::Value = serde_json::from_slice(&bytes).map_err(|_| {
-        AppError::with_message(
-            ErrorCode::CargoExportFileNameInvalid,
-            "多卷清单内容无法解析",
-        )
-    })?;
-    let format = value.get("format").and_then(|item| item.as_str());
-    if format != Some(MULTIVOLUME_FORMAT) {
+    let manifest: CargoRepositoryMultiVolumeManifest =
+        serde_json::from_slice(&bytes).map_err(|_| {
+            AppError::with_message(
+                ErrorCode::CargoExportFileNameInvalid,
+                "多卷清单内容无法解析",
+            )
+        })?;
+    if manifest.format != MULTIVOLUME_FORMAT {
         return Err(AppError::with_message(
             ErrorCode::CargoExportFileNameInvalid,
             format!("多卷清单格式必须为 {MULTIVOLUME_FORMAT}"),
         ));
     }
-    let manifest: CargoRepositoryMultiVolumeManifest =
-        serde_json::from_value(value).map_err(|_| {
-            AppError::with_message(ErrorCode::CargoExportFileNameInvalid, "多卷清单字段不完整")
-        })?;
     if manifest.version != MULTIVOLUME_VERSION {
         return Err(AppError::with_message(
             ErrorCode::CargoExportFileNameInvalid,
