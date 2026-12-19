@@ -256,7 +256,7 @@ pub fn normalize_code(raw: &str) -> Result<String, AppError> {
             "编码不能为空",
         ));
     }
-    let lowered = trimmed.to_lowercase();
+    let lowered = trimmed.to_ascii_lowercase();
     if lowered.len() > CODE_MAX_LEN {
         return Err(AppError::with_message(
             ErrorCode::CargoExportFileNameInvalid,
@@ -264,8 +264,8 @@ pub fn normalize_code(raw: &str) -> Result<String, AppError> {
         ));
     }
     let valid = lowered
-        .chars()
-        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-');
+        .bytes()
+        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'_' | b'-'));
     if !valid {
         return Err(AppError::with_message(
             ErrorCode::CargoExportFileNameInvalid,

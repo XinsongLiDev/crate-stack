@@ -472,8 +472,8 @@ fn normalize_username(raw: &str) -> Result<String, AppError> {
         ));
     }
     if !username
-        .chars()
-        .all(|value| value.is_ascii_alphanumeric() || value == '_' || value == '-')
+        .bytes()
+        .all(|value| value.is_ascii_alphanumeric() || matches!(value, b'_' | b'-'))
     {
         return Err(AppError::with_message(
             ErrorCode::ValidationFailed,
