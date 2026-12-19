@@ -38,7 +38,7 @@ pub(super) fn create_inbox_directories(root: &Path) -> Result<(), AppError> {
 pub(super) fn count_crate_files(root: &Path) -> i64 {
     let mut files = Vec::new();
     collect_crate_files(root, &mut files);
-    files.len() as i64
+    i64::try_from(files.len()).unwrap_or(i64::MAX)
 }
 
 /// 递归收集 .crate 文件。
@@ -81,13 +81,14 @@ pub(super) fn modified_millis(path: &Path) -> Option<i64> {
     let metadata = std::fs::metadata(path).ok()?;
     let modified = metadata.modified().ok()?;
     let duration = modified.duration_since(std::time::UNIX_EPOCH).ok()?;
-    Some(duration.as_millis() as i64)
+    i64::try_from(duration.as_millis()).ok()
 }
 
 /// 文件字节数。
 pub(super) fn file_size(path: &Path) -> i64 {
     std::fs::metadata(path)
-        .map(|value| value.len() as i64)
+        .ok()
+        .and_then(|value| i64::try_from(value.len()).ok())
         .unwrap_or(0)
 }
 

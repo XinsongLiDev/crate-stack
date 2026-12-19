@@ -208,9 +208,11 @@ impl LocalScanService {
         // 否则分卷会被拆到下一轮扫描而永远等不到清单。
         let mut units = group_inbox_files(files, file_type);
         if remaining >= 0 {
-            units.truncate(remaining as usize);
+            let limit = usize::try_from(remaining).unwrap_or(usize::MAX);
+            units.truncate(limit);
         }
-        let total = units.len() as i64;
+        let total =
+            i64::try_from(units.len()).map_err(|_| AppError::new(ErrorCode::InternalError))?;
         if !accumulator.dry_run {
             let batch: Vec<PathBuf> = units.iter().flatten().cloned().collect();
             self.wait_for_quiet_period(&batch).await;
