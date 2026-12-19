@@ -93,6 +93,7 @@ impl RustupArtifactRegistryService {
             return Ok(());
         }
         let now = Utc::now().fixed_offset();
+        let size_bytes = stored_size_i64(stored.size)?;
         let model = artifact::ActiveModel {
             kind: Set(ARTIFACT_KIND_RUSTUP_FILE),
             source: Set(source),
@@ -100,7 +101,7 @@ impl RustupArtifactRegistryService {
             package_version: Set(package_version.map(str::to_owned)),
             file_name: Set(file_name.to_owned()),
             storage_path: Set(slash_path(&stored.relative_path)),
-            size_bytes: Set(stored.size as i64),
+            size_bytes: Set(size_bytes),
             sha256: Set(sha256),
             content_type: Set(Some(RUSTUP_CONTENT_TYPE.to_owned())),
             created_at: Set(now),
@@ -185,9 +186,10 @@ impl RustupArtifactRegistryService {
         let Some(mut row) = matched.pop() else {
             return Ok(None);
         };
+        let size_bytes = stored_size_i64(stored.size)?;
         let now = Utc::now().fixed_offset();
         let changed = row.storage_path.as_deref() != Some(storage_path.as_str())
-            || row.size_bytes != stored.size as i64
+            || row.size_bytes != size_bytes
             || row
                 .sha256
                 .as_deref()
@@ -201,14 +203,14 @@ impl RustupArtifactRegistryService {
         };
         active.storage_path = Set(Some(storage_path.clone()));
         active.sha256 = Set(Some(stored.sha256.to_ascii_lowercase()));
-        active.size_bytes = Set(stored.size as i64);
+        active.size_bytes = Set(size_bytes);
         active.status = Set(PACKAGE_FILE_STATUS_DOWNLOADED);
         active.error_message = Set(None);
         active.updated_at = Set(now);
         active.update(&self.db).await.map_err(map_db_error)?;
         row.storage_path = Some(storage_path);
         row.sha256 = Some(stored.sha256.to_ascii_lowercase());
-        row.size_bytes = stored.size as i64;
+        row.size_bytes = size_bytes;
         row.status = PACKAGE_FILE_STATUS_DOWNLOADED;
         row.error_message = None;
         Ok(Some(row))
@@ -239,16 +241,21 @@ impl RustupArtifactRegistryService {
                 if files.iter().any(|file| file.selected) {
                     files.retain(|file| file.selected);
                 }
-                let total_files = files.len() as i64;
+                let total_files = i64::try_from(files.len())
+                    .map_err(|_| AppError::new(ErrorCode::InternalError))?;
                 let mut downloaded_files = 0i64;
                 let mut failed_files = 0i64;
                 let mut total_bytes = 0i64;
                 let mut downloaded_bytes = 0i64;
                 for file in &files {
-                    total_bytes += file.size_bytes;
+                    total_bytes = total_bytes
+                        .checked_add(file.size_bytes)
+                        .ok_or_else(|| AppError::new(ErrorCode::InternalError))?;
                     if file.status == PACKAGE_FILE_STATUS_DOWNLOADED {
                         downloaded_files += 1;
-                        downloaded_bytes += file.size_bytes;
+                        downloaded_bytes = downloaded_bytes
+                            .checked_add(file.size_bytes)
+                            .ok_or_else(|| AppError::new(ErrorCode::InternalError))?;
                     } else if file.status == PACKAGE_FILE_STATUS_FAILED {
                         failed_files += 1;
                     }
@@ -302,6 +309,10 @@ pub fn slash_path(path: &std::path::Path) -> String {
         .map(|component| component.as_os_str().to_string_lossy().into_owned())
         .collect::<Vec<_>>()
         .join("/")
+}
+
+fn stored_size_i64(size: u64) -> Result<i64, AppError> {
+    i64::try_from(size).map_err(|_| AppError::new(ErrorCode::InternalError))
 }
 
 fn map_txn_error(error: TransactionError<AppError>) -> AppError {

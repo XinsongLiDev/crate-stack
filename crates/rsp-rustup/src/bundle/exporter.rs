@@ -190,7 +190,7 @@ impl RustupRepositoryExportService {
             volumes: result.volume_metadata.clone(),
             volume_relative_paths,
             volume_file_names,
-            total_volumes: result.volume_metadata.len() as i32,
+            total_volumes: checked_count(result.volume_metadata.len(), "导出卷数量超出范围")?,
             total_size_bytes: result.total_size_bytes,
             snapshot_count: result.snapshot_count,
             versions: result.versions,
@@ -247,7 +247,7 @@ fn write_export(
             if multi_volume
                 && should_roll_volume(current.size(), header_size, entry_bytes, volume_limit)
             {
-                let index = volumes.len() as i32;
+                let index = checked_count(volumes.len(), "导出卷数量超出范围")?;
                 let finished = current.publish(index)?;
                 total_size_bytes = saturated_add(total_size_bytes, finished.metadata.size_bytes);
                 volume_paths.push(relative_export_path(storage, &finished.path));
@@ -265,7 +265,7 @@ fn write_export(
                 progress(completed, total_bytes);
             }
         }
-        let index = volumes.len() as i32;
+        let index = checked_count(volumes.len(), "导出卷数量超出范围")?;
         let finished = current.publish(index)?;
         total_size_bytes = saturated_add(total_size_bytes, finished.metadata.size_bytes);
         volume_paths.push(relative_export_path(storage, &finished.path));
@@ -275,7 +275,7 @@ fn write_export(
             let manifest = RustupRepositoryV2MultiVolumeManifest {
                 format: MULTIVOLUME_FORMAT.to_owned(),
                 version: MULTIVOLUME_VERSION,
-                total_volumes: volumes.len() as i32,
+                total_volumes: checked_count(volumes.len(), "导出卷数量超出范围")?,
                 max_volume_size_bytes: volume_limit,
                 volumes: volumes.clone(),
             };
@@ -290,11 +290,11 @@ fn write_export(
                 manifest_path: Some(relative_export_path(storage, &manifest_path)),
                 volume_paths,
                 volume_metadata: volumes,
-                total_size_bytes: saturated_add(total_size_bytes, manifest_bytes.len() as i64),
+                total_size_bytes: saturated_add(total_size_bytes, byte_len(manifest_bytes.len())?),
                 snapshot_count: plan.manifest.counts.snapshots,
                 versions: plan.versions.clone(),
                 archive_sha256: None,
-                manifest_size_bytes: manifest_bytes.len() as i64,
+                manifest_size_bytes: byte_len(manifest_bytes.len())?,
                 manifest_sha256: Some(manifest_digest),
                 multi_volume: true,
             })
@@ -317,11 +317,11 @@ fn write_export(
     })();
     if result.is_err() {
         for volume in &published {
-            let _ = std::fs::remove_file(&volume.path);
+            remove_temp_file(&volume.path, "清理 rustup 导出分卷失败");
         }
     }
     for entry in &plan.metadata_entries {
-        let _ = std::fs::remove_file(&entry.temp_path);
+        remove_temp_file(&entry.temp_path, "清理 rustup 导出元数据临时文件失败");
     }
     result
 }
@@ -364,11 +364,13 @@ fn write_atomic(directory: &Path, file_name: &str, bytes: &[u8]) -> Result<PathB
         Ok(())
     })();
     if let Err(error) = result {
-        let _ = std::fs::remove_file(&temp);
+        remove_temp_file(&temp, "清理 rustup 导出清单临时文件失败");
         return Err(error);
     }
-    std::fs::rename(&temp, &target)
-        .map_err(|error| AppError::new(ErrorCode::InternalError).with_source(error))?;
+    if let Err(error) = std::fs::rename(&temp, &target) {
+        remove_temp_file(&temp, "清理 rustup 导出清单临时文件失败");
+        return Err(AppError::new(ErrorCode::InternalError).with_source(error));
+    }
     Ok(target)
 }
 
@@ -403,7 +405,7 @@ impl VolumeWriter {
     }
 
     fn append_bytes(&mut self, entry_path: &str, bytes: &[u8]) -> Result<(), AppError> {
-        let header = tar_header(entry_path, bytes.len() as i64)?;
+        let header = tar_header(entry_path, byte_len(bytes.len())?)?;
         let builder = self.builder()?;
         builder
             .append(&header, bytes)
@@ -415,10 +417,9 @@ impl VolumeWriter {
     fn append_file(&mut self, entry_path: &str, source: &Path) -> Result<(), AppError> {
         let metadata = std::fs::metadata(source)
             .map_err(|error| AppError::new(ErrorCode::InternalError).with_source(error))?;
-        let header = tar_header(
-            entry_path,
-            i64::try_from(metadata.len()).unwrap_or(i64::MAX),
-        )?;
+        let size =
+            i64::try_from(metadata.len()).map_err(|_| AppError::new(ErrorCode::InternalError))?;
+        let header = tar_header(entry_path, size)?;
         let file = File::open(source)
             .map_err(|error| AppError::new(ErrorCode::InternalError).with_source(error))?;
         let builder = self.builder()?;
@@ -464,11 +465,28 @@ fn tar_header(entry_path: &str, size: i64) -> Result<tar::Header, AppError> {
     header
         .set_path(entry_path)
         .map_err(|error| AppError::new(ErrorCode::InternalError).with_source(error))?;
-    header.set_size(u64::try_from(size).unwrap_or(0));
+    header.set_size(u64::try_from(size).map_err(|_| AppError::new(ErrorCode::InternalError))?);
     header.set_mode(0o644);
-    header.set_mtime(Utc::now().timestamp().max(0) as u64);
+    header.set_mtime(u64::try_from(Utc::now().timestamp()).unwrap_or(0));
     header.set_cksum();
     Ok(header)
+}
+
+fn checked_count(value: usize, message: &str) -> Result<i32, AppError> {
+    i32::try_from(value)
+        .map_err(|_| AppError::with_message(ErrorCode::CargoExportRegistryLimitExceeded, message))
+}
+
+fn byte_len(value: usize) -> Result<i64, AppError> {
+    i64::try_from(value).map_err(|_| AppError::new(ErrorCode::InternalError))
+}
+
+fn remove_temp_file(path: &Path, message: &str) {
+    if let Err(error) = std::fs::remove_file(path)
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
+        tracing::warn!(path = %path.display(), %error, "{message}");
+    }
 }
 
 #[cfg(test)]
