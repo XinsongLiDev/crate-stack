@@ -7,8 +7,10 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
+use chrono::{DateTime, Utc};
+use rsp_common::time::Clock;
 use rsp_common::{AppError, ErrorCode};
 
 use crate::path::normalize_manifest_path;
@@ -25,6 +27,11 @@ pub const KIND_EXTENSION: &str = "extension";
 pub const DIST_MANIFEST_SCAN_DEPTH: usize = 3;
 /// 索引缓存有效期。
 pub const INDEX_TTL: Duration = Duration::from_secs(60);
+
+/// 以 chrono 时长表示索引缓存 TTL，供与注入时钟比较。
+fn index_ttl_chrono() -> chrono::Duration {
+    chrono::Duration::milliseconds(i64::try_from(INDEX_TTL.as_millis()).unwrap_or(i64::MAX))
+}
 
 /// manifest 中的一个可下载文件。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -295,13 +302,14 @@ fn is_valid_upstream_url(value: &str) -> bool {
 }
 
 type ManifestIndex = BTreeMap<String, RustupExpectedFile>;
-type CachedManifestIndex = Option<(Instant, ManifestIndex)>;
+type CachedManifestIndex = Option<(DateTime<Utc>, ManifestIndex)>;
 
 /// 本地 dist 缓存的完整性索引。
 #[derive(Debug, Clone)]
 pub struct RustupManifestIntegrityResolver {
     dist_root: PathBuf,
     index: Arc<Mutex<CachedManifestIndex>>,
+    clock: Clock,
 }
 
 impl RustupManifestIntegrityResolver {
@@ -310,7 +318,14 @@ impl RustupManifestIntegrityResolver {
         Self {
             dist_root: dist_root.into(),
             index: Arc::new(Mutex::new(None)),
+            clock: Clock::system(),
         }
+    }
+
+    /// 注入时间源；未注入时使用系统时钟。
+    pub fn with_clock(mut self, clock: Clock) -> Self {
+        self.clock = clock;
+        self
     }
 
     /// 在阻塞线程池中解析请求路径，避免 async 代理热路径触发明细扫描读盘。
@@ -358,7 +373,7 @@ impl RustupManifestIntegrityResolver {
             Err(poisoned) => poisoned.into_inner(),
         };
         if let Some((built_at, index)) = guard.as_mut()
-            && built_at.elapsed() < INDEX_TTL
+            && self.clock.now().signed_duration_since(*built_at) < index_ttl_chrono()
         {
             index.insert(normalized, expected);
         }
@@ -367,11 +382,12 @@ impl RustupManifestIntegrityResolver {
     /// 强制重建索引。
     pub fn rebuild(&self) -> Result<BTreeMap<String, RustupExpectedFile>, AppError> {
         let index = self.scan()?;
+        let now = self.clock.now();
         let mut guard = match self.index.lock() {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
         };
-        *guard = Some((Instant::now(), index.clone()));
+        *guard = Some((now, index.clone()));
         Ok(index)
     }
 
@@ -382,7 +398,7 @@ impl RustupManifestIntegrityResolver {
                 Err(poisoned) => poisoned.into_inner(),
             };
             if let Some((built_at, index)) = guard.as_ref()
-                && built_at.elapsed() < INDEX_TTL
+                && self.clock.now().signed_duration_since(*built_at) < index_ttl_chrono()
             {
                 return Ok(index.clone());
             }
@@ -604,6 +620,66 @@ zst_size = 2048
         assert_eq!(
             found.sha256.as_deref(),
             Some("0000000000000000000000000000000000000000000000000000000000000000")
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn resolver_remember_honors_injected_clock_ttl() {
+        let dir = std::env::temp_dir().join(format!("rsp-rustup-ttl-{}", uuid::Uuid::new_v4()));
+        let dist = dir.join("dist").join("2024-01-01");
+        std::fs::create_dir_all(&dist).unwrap();
+        std::fs::write(dist.join("channel-rust-stable.toml"), SAMPLE).unwrap();
+
+        let base = DateTime::from_timestamp(1_700_000_000, 0).expect("测试时间戳必须有效");
+        let current = Arc::new(Mutex::new(base));
+        let clock_now = Arc::clone(&current);
+        let resolver = RustupManifestIntegrityResolver::new(dir.join("dist")).with_clock(
+            Clock::new(move || *clock_now.lock().expect("测试时钟锁可用")),
+        );
+        resolver.rebuild().unwrap();
+
+        let request = "2024-01-01/remembered.tar.xz";
+        resolver.remember(
+            "dist/2024-01-01/remembered.tar.xz",
+            RustupExpectedFile {
+                size_bytes: 1,
+                sha256: Some("1".repeat(64)),
+            },
+        );
+        assert_eq!(
+            resolver.resolve(request).unwrap().expect("命中缓存").sha256,
+            Some("1".repeat(64))
+        );
+
+        *current.lock().unwrap() = base + chrono::Duration::seconds(59);
+        resolver.remember(
+            "dist/2024-01-01/remembered.tar.xz",
+            RustupExpectedFile {
+                size_bytes: 2,
+                sha256: Some("2".repeat(64)),
+            },
+        );
+        assert_eq!(
+            resolver
+                .resolve(request)
+                .unwrap()
+                .expect("TTL 内仍命中")
+                .sha256,
+            Some("2".repeat(64))
+        );
+
+        *current.lock().unwrap() = base + chrono::Duration::seconds(60);
+        resolver.remember(
+            "dist/2024-01-01/remembered.tar.xz",
+            RustupExpectedFile {
+                size_bytes: 3,
+                sha256: Some("3".repeat(64)),
+            },
+        );
+        assert!(
+            resolver.resolve(request).unwrap().is_none(),
+            "恰好达到 TTL 应重建索引并丢弃 remember 条目"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
