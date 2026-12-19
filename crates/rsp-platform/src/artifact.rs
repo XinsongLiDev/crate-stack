@@ -105,11 +105,11 @@ impl ArtifactCatalogService {
             Some(page.to_string()),
             Some(size.to_string()),
         ]);
-        if let Some(cached) = self.cache.get::<PageResult<ArtifactView>>(ARTIFACTS, &key) {
+        if let Some(cached) = self.cache.get(&ARTIFACTS, &key) {
             return Ok((*cached).clone());
         }
         let response = self.search_from_database(keyword, kind, page, size).await?;
-        self.cache.put(ARTIFACTS, &key, Arc::new(response.clone()));
+        self.cache.put(&ARTIFACTS, &key, Arc::new(response.clone()));
         Ok(response)
     }
 

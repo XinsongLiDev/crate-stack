@@ -7,11 +7,15 @@
 
 use std::any::Any;
 use std::collections::HashMap;
+use std::marker::PhantomData;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use moka::policy::EvictionPolicy;
 use moka::sync::Cache;
+use rsp_common::PageResult;
+
+use crate::artifact::ArtifactView;
 
 /// 缓存过期时间，SearchCacheService。
 pub const SEARCH_CACHE_TTL: Duration = Duration::from_secs(30);
@@ -23,19 +27,31 @@ pub const SEARCH_CACHE_MAXIMUM_SIZE: usize = 512;
 pub const NULL_PART: &str = "<null>";
 
 /// 制品检索命名空间。
-pub const ARTIFACTS: &str = "artifacts";
-/// Cargo 本地检索命名空间。
-pub const CARGO_SEARCH: &str = "cargo-search";
-/// Cargo 代理检索命名空间。
-pub const CARGO_PROXY_SEARCH: &str = "cargo-proxy-search";
-/// Cargo 版本列表命名空间。
-pub const CRATE_VERSIONS: &str = "crate-versions";
-/// rustup 快照列表命名空间。
-pub const RUSTUP_SNAPSHOTS: &str = "rustup-snapshots";
-/// rustup 包文件列表命名空间。
-pub const RUSTUP_PACKAGE_FILES: &str = "rustup-package-files";
-/// rustup 工具链矩阵命名空间。
-pub const RUSTUP_MATRIX: &str = "rustup-matrix";
+pub const ARTIFACTS: SearchNamespace<PageResult<ArtifactView>> = SearchNamespace::new("artifacts");
+
+/// 带值类型的检索缓存命名空间令牌。
+///
+/// 读写的命名空间与缓存值类型在编译期绑定，避免把同一命名空间误当其他类型读取
+/// 而静默未命中。
+pub struct SearchNamespace<T> {
+    name: &'static str,
+    _value: PhantomData<fn() -> T>,
+}
+
+impl<T> SearchNamespace<T> {
+    /// 按命名空间名称构造令牌。
+    pub const fn new(name: &'static str) -> Self {
+        Self {
+            name,
+            _value: PhantomData,
+        }
+    }
+
+    /// 命名空间名称。
+    pub const fn name(&self) -> &'static str {
+        self.name
+    }
+}
 
 /// 拼接检索缓存键：各片段 trim 后以竖线连接，缺失片段记为 `<null>`。
 pub fn cache_key(parts: &[Option<String>]) -> String {
@@ -112,15 +128,24 @@ impl SearchCache {
     }
 
     /// 读取缓存；未命中或已过期返回 None。
-    pub fn get<T: Any + Send + Sync>(&self, namespace: &str, key: &str) -> Option<Arc<T>> {
-        let cache = self.lock().get(namespace).cloned()?;
+    pub fn get<T: Any + Send + Sync>(
+        &self,
+        namespace: &SearchNamespace<T>,
+        key: &str,
+    ) -> Option<Arc<T>> {
+        let cache = self.lock().get(namespace.name()).cloned()?;
         let value = cache.get(key)?;
         value.downcast::<T>().ok()
     }
 
     /// 写入缓存。
-    pub fn put<T: Any + Send + Sync>(&self, namespace: &str, key: &str, value: Arc<T>) {
-        let cache = self.namespace(namespace);
+    pub fn put<T: Any + Send + Sync>(
+        &self,
+        namespace: &SearchNamespace<T>,
+        key: &str,
+        value: Arc<T>,
+    ) {
+        let cache = self.namespace(namespace.name());
         cache.insert(key.to_owned(), value);
     }
 
@@ -196,6 +221,11 @@ impl SearchCache {
 mod tests {
     use super::*;
 
+    const TEST_PRIMARY: SearchNamespace<i64> = SearchNamespace::new("test-primary");
+    const TEST_SECONDARY: SearchNamespace<i64> = SearchNamespace::new("test-secondary");
+    const TEST_TTL: SearchNamespace<i64> = SearchNamespace::new("test-ttl");
+    const TEST_LRU: SearchNamespace<i64> = SearchNamespace::new("test-lru");
+
     #[test]
     fn key_joins_parts_and_marks_missing() {
         let key = cache_key(&[Some(" hosted ".to_owned()), None, Some("20".to_owned())]);
@@ -212,42 +242,39 @@ mod tests {
     #[test]
     fn hit_returns_stored_value() {
         let cache = SearchCache::new();
-        cache.put(ARTIFACTS, "k", Arc::new(7i64));
-        assert_eq!(
-            cache.get::<i64>(ARTIFACTS, "k").map(|value| *value),
-            Some(7)
-        );
-        assert!(cache.get::<i64>(ARTIFACTS, "missing").is_none());
+        cache.put(&TEST_PRIMARY, "k", Arc::new(7i64));
+        assert_eq!(cache.get(&TEST_PRIMARY, "k").map(|value| *value), Some(7));
+        assert!(cache.get(&TEST_PRIMARY, "missing").is_none());
     }
 
     #[test]
     fn namespaces_are_isolated() {
         let cache = SearchCache::new();
-        cache.put(CARGO_SEARCH, "k", Arc::new(1i64));
-        assert!(cache.get::<i64>(CARGO_PROXY_SEARCH, "k").is_none());
-        cache.invalidate(&[CARGO_SEARCH]);
-        assert!(cache.get::<i64>(CARGO_SEARCH, "k").is_none());
+        cache.put(&TEST_PRIMARY, "k", Arc::new(1i64));
+        assert!(cache.get(&TEST_SECONDARY, "k").is_none());
+        cache.invalidate(&[TEST_PRIMARY.name()]);
+        assert!(cache.get(&TEST_PRIMARY, "k").is_none());
     }
 
     #[test]
     fn entries_expire_after_ttl() {
         let cache = SearchCache::with_limits(Duration::from_millis(10), 8);
-        cache.put(CRATE_VERSIONS, "k", Arc::new(1i64));
-        assert!(cache.get::<i64>(CRATE_VERSIONS, "k").is_some());
+        cache.put(&TEST_TTL, "k", Arc::new(1i64));
+        assert!(cache.get(&TEST_TTL, "k").is_some());
         std::thread::sleep(Duration::from_millis(30));
-        assert!(cache.get::<i64>(CRATE_VERSIONS, "k").is_none());
+        assert!(cache.get(&TEST_TTL, "k").is_none());
     }
 
     #[test]
     fn oldest_entry_is_evicted_when_full() {
         let cache = SearchCache::with_limits(SEARCH_CACHE_TTL, 2);
-        cache.put(RUSTUP_MATRIX, "a", Arc::new(1i64));
+        cache.put(&TEST_LRU, "a", Arc::new(1i64));
         std::thread::sleep(Duration::from_millis(2));
-        cache.put(RUSTUP_MATRIX, "b", Arc::new(2i64));
+        cache.put(&TEST_LRU, "b", Arc::new(2i64));
         std::thread::sleep(Duration::from_millis(2));
-        cache.put(RUSTUP_MATRIX, "c", Arc::new(3i64));
-        assert!(cache.namespace_len(RUSTUP_MATRIX) <= 2);
-        assert!(cache.get::<i64>(RUSTUP_MATRIX, "a").is_none());
-        assert!(cache.get::<i64>(RUSTUP_MATRIX, "c").is_some());
+        cache.put(&TEST_LRU, "c", Arc::new(3i64));
+        assert!(cache.namespace_len(TEST_LRU.name()) <= 2);
+        assert!(cache.get(&TEST_LRU, "a").is_none());
+        assert!(cache.get(&TEST_LRU, "c").is_some());
     }
 }

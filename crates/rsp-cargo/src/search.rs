@@ -13,9 +13,7 @@ use rsp_common::page::normalize_limit;
 use rsp_common::{AppError, ErrorCode, PageResult, normalize_page, normalize_size};
 use rsp_infra::db::placeholder_of;
 use rsp_infra::entity::crate_version;
-use rsp_platform::search::{
-    CARGO_PROXY_SEARCH, CARGO_SEARCH, CRATE_VERSIONS, SearchCache, cache_key, key_part,
-};
+use rsp_platform::search::{SearchCache, SearchNamespace, cache_key, key_part};
 use sea_orm::sea_query::{Expr, Func, LikeExpr, Value};
 use sea_orm::{
     ColumnTrait, DatabaseConnection, EntityTrait, ExprTrait, FromQueryResult, PaginatorTrait,
@@ -29,6 +27,15 @@ use utoipa::ToSchema;
 
 /// 代理缓存版本来源编码。
 const SOURCE_PROXY_CACHE: i32 = 4;
+
+/// Cargo 本地检索命名空间。
+pub const CARGO_SEARCH: SearchNamespace<CargoSearchResponse> = SearchNamespace::new("cargo-search");
+/// Cargo 代理检索命名空间。
+pub const CARGO_PROXY_SEARCH: SearchNamespace<CargoSearchResponse> =
+    SearchNamespace::new("cargo-proxy-search");
+/// Cargo 版本列表命名空间。
+pub const CRATE_VERSIONS: SearchNamespace<PageResult<CrateVersionView>> =
+    SearchNamespace::new("crate-versions");
 
 /// `LIKE` 转义字符。取 `!` 而不是反斜杠：PostgreSQL 的字符串字面量里反斜杠需要
 /// `E'\'` 前缀，SQLite 不支持该前缀，`!` 在两种后端都是普通字符。
@@ -256,14 +263,14 @@ impl CargoSearchService {
             Some(limit.to_string()),
             Some(scope.cache_tag().to_owned()),
         ]);
-        if let Some(cached) = self.cache.get::<CargoSearchResponse>(CARGO_SEARCH, &key) {
+        if let Some(cached) = self.cache.get(&CARGO_SEARCH, &key) {
             return Ok((*cached).clone());
         }
         let response = self
             .search_from_database(&registry, query, limit, scope)
             .await?;
         self.cache
-            .put(CARGO_SEARCH, &key, Arc::new(response.clone()));
+            .put(&CARGO_SEARCH, &key, Arc::new(response.clone()));
         Ok(response)
     }
 
@@ -281,17 +288,14 @@ impl CargoSearchService {
             key_part(query),
             Some(limit.to_string()),
         ]);
-        if let Some(cached) = self
-            .cache
-            .get::<CargoSearchResponse>(CARGO_PROXY_SEARCH, &key)
-        {
+        if let Some(cached) = self.cache.get(&CARGO_PROXY_SEARCH, &key) {
             return Ok((*cached).clone());
         }
         let response = self
             .search_from_database(&registry, query, limit, SearchScope::ProxyCache)
             .await?;
         self.cache
-            .put(CARGO_PROXY_SEARCH, &key, Arc::new(response.clone()));
+            .put(&CARGO_PROXY_SEARCH, &key, Arc::new(response.clone()));
         Ok(response)
     }
 
@@ -311,17 +315,14 @@ impl CargoSearchService {
             Some(safe_page.to_string()),
             Some(safe_size.to_string()),
         ]);
-        if let Some(cached) = self
-            .cache
-            .get::<PageResult<CrateVersionView>>(CRATE_VERSIONS, &key)
-        {
+        if let Some(cached) = self.cache.get(&CRATE_VERSIONS, &key) {
             return Ok((*cached).clone());
         }
         let response = self
             .search_versions_from_database(registry_code, keyword, safe_page, safe_size)
             .await?;
         self.cache
-            .put(CRATE_VERSIONS, &key, Arc::new(response.clone()));
+            .put(&CRATE_VERSIONS, &key, Arc::new(response.clone()));
         Ok(response)
     }
 

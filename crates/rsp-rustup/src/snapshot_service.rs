@@ -16,9 +16,7 @@ use rsp_infra::entity::{
 };
 use rsp_infra::storage::LocalStorage;
 use rsp_infra::transaction_write;
-use rsp_platform::search::{
-    RUSTUP_MATRIX, RUSTUP_PACKAGE_FILES, RUSTUP_SNAPSHOTS, SearchCache, cache_key, key_part,
-};
+use rsp_platform::search::{SearchCache, SearchNamespace, cache_key, key_part};
 use sea_orm::{
     ColumnTrait, Condition, DatabaseConnection, DbErr, EntityTrait, PaginatorTrait, QueryFilter,
     QueryOrder, QuerySelect,
@@ -36,6 +34,15 @@ const POINTER_STATUS_READY: i32 = 3;
 pub const SNAPSHOT_DEFAULT_PAGE_SIZE: u64 = 20;
 /// 包文件与矩阵默认每页数量。
 pub const SNAPSHOT_DETAIL_DEFAULT_PAGE_SIZE: u64 = 50;
+
+/// rustup 快照列表命名空间。
+pub const RUSTUP_SNAPSHOTS: SearchNamespace<PageResult<RustupSnapshotView>> =
+    SearchNamespace::new("rustup-snapshots");
+/// rustup 包文件列表命名空间。
+pub const RUSTUP_PACKAGE_FILES: SearchNamespace<PageResult<RustupPackageFileView>> =
+    SearchNamespace::new("rustup-package-files");
+/// rustup 工具链矩阵命名空间。
+pub const RUSTUP_MATRIX: SearchNamespace<RustupMatrixView> = SearchNamespace::new("rustup-matrix");
 
 /// rustup 快照视图。
 #[derive(ToSchema, Debug, Clone, Serialize, Deserialize)]
@@ -223,15 +230,12 @@ impl RustupSnapshotService {
             Some(page.to_string()),
             Some(size.to_string()),
         ]);
-        if let Some(cached) = self
-            .cache
-            .get::<PageResult<RustupSnapshotView>>(RUSTUP_SNAPSHOTS, &key)
-        {
+        if let Some(cached) = self.cache.get(&RUSTUP_SNAPSHOTS, &key) {
             return Ok((*cached).clone());
         }
         let response = self.list_from_database(keyword, page, size).await?;
         self.cache
-            .put(RUSTUP_SNAPSHOTS, &key, Arc::new(response.clone()));
+            .put(&RUSTUP_SNAPSHOTS, &key, Arc::new(response.clone()));
         Ok(response)
     }
 
@@ -279,17 +283,14 @@ impl RustupSnapshotService {
             Some(page.to_string()),
             Some(size.to_string()),
         ]);
-        if let Some(cached) = self
-            .cache
-            .get::<PageResult<RustupPackageFileView>>(RUSTUP_PACKAGE_FILES, &key)
-        {
+        if let Some(cached) = self.cache.get(&RUSTUP_PACKAGE_FILES, &key) {
             return Ok((*cached).clone());
         }
         let response = self
             .list_package_files_from_database(snapshot_id, keyword, page, size)
             .await?;
         self.cache
-            .put(RUSTUP_PACKAGE_FILES, &key, Arc::new(response.clone()));
+            .put(&RUSTUP_PACKAGE_FILES, &key, Arc::new(response.clone()));
         Ok(response)
     }
 
@@ -340,14 +341,14 @@ impl RustupSnapshotService {
             Some(page.to_string()),
             Some(size.to_string()),
         ]);
-        if let Some(cached) = self.cache.get::<RustupMatrixView>(RUSTUP_MATRIX, &key) {
+        if let Some(cached) = self.cache.get(&RUSTUP_MATRIX, &key) {
             return Ok((*cached).clone());
         }
         let response = self
             .matrix_from_database(snapshot_id, keyword, page, size)
             .await?;
         self.cache
-            .put(RUSTUP_MATRIX, &key, Arc::new(response.clone()));
+            .put(&RUSTUP_MATRIX, &key, Arc::new(response.clone()));
         Ok(response)
     }
 

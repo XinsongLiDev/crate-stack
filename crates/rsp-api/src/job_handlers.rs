@@ -6,15 +6,14 @@
 
 use std::sync::Arc;
 
+use rsp_cargo::search::{CARGO_SEARCH, CRATE_VERSIONS};
 use rsp_cargo::{
     CargoBundlePackTaskService, CargoCrateImportTaskService, CargoExportTaskService,
     ChunkUploadService, LocalScanService,
 };
 use rsp_platform::job::{JobInterruptAction, JobQueue, JobTask, JobType};
-use rsp_platform::search::{
-    ARTIFACTS, CARGO_SEARCH, CRATE_VERSIONS, RUSTUP_MATRIX, RUSTUP_PACKAGE_FILES, RUSTUP_SNAPSHOTS,
-    SearchCache,
-};
+use rsp_platform::search::{ARTIFACTS, SearchCache};
+use rsp_rustup::snapshot_service::{RUSTUP_MATRIX, RUSTUP_PACKAGE_FILES, RUSTUP_SNAPSHOTS};
 use rsp_rustup::{RustupExportTaskService, RustupSyncTaskService};
 
 use crate::state::AppState;
@@ -129,7 +128,7 @@ fn register_chunk_upload(
             let outcome = service.run_queued_job(task.job_id).await;
             // 离线包导入会写入 crate 版本与制品记录，失败重投前也可能已部分落库，
             // 因此成功与失败都失效检索缓存。
-            cache.invalidate(&[CARGO_SEARCH, CRATE_VERSIONS, ARTIFACTS]);
+            cache.invalidate(&[CARGO_SEARCH.name(), CRATE_VERSIONS.name(), ARTIFACTS.name()]);
             // 与同步导入路径保持一致：稀疏索引快照同样依赖版本行，必须一并失效。
             if let Some(index) = cargo_index {
                 index.invalidate_all();
@@ -168,12 +167,12 @@ fn register_local_scan(
                 let outcome = service.run_task(task.job_id).await;
                 // 扫描可能补登记 crate、rustup 文件并刷新快照计数，四类检索结果都要失效。
                 cache.invalidate(&[
-                    ARTIFACTS,
-                    CARGO_SEARCH,
-                    CRATE_VERSIONS,
-                    RUSTUP_SNAPSHOTS,
-                    RUSTUP_PACKAGE_FILES,
-                    RUSTUP_MATRIX,
+                    ARTIFACTS.name(),
+                    CARGO_SEARCH.name(),
+                    CRATE_VERSIONS.name(),
+                    RUSTUP_SNAPSHOTS.name(),
+                    RUSTUP_PACKAGE_FILES.name(),
+                    RUSTUP_MATRIX.name(),
                 ]);
                 // 扫描可能写回 crate 版本，sparse index 快照必须同步失效。
                 if let Some(index) = cargo_index {
@@ -225,7 +224,7 @@ fn register_crate_import(
             let outcome = service.run_task(task.job_id).await;
             // 批量导入会写入 crate 版本与制品记录，失败重投前也可能已部分落库，
             // 因此成功与失败都失效检索缓存与索引快照。
-            cache.invalidate(&[CARGO_SEARCH, CRATE_VERSIONS, ARTIFACTS]);
+            cache.invalidate(&[CARGO_SEARCH.name(), CRATE_VERSIONS.name(), ARTIFACTS.name()]);
             if let Some(index) = cargo_index {
                 index.invalidate_all();
             }
@@ -293,7 +292,11 @@ fn register_rustup_import(
         let cache = Arc::clone(&cache);
         Box::pin(async move {
             let outcome = service.run_queued_job(task.job_id).await;
-            cache.invalidate(&[RUSTUP_SNAPSHOTS, RUSTUP_PACKAGE_FILES, RUSTUP_MATRIX]);
+            cache.invalidate(&[
+                RUSTUP_SNAPSHOTS.name(),
+                RUSTUP_PACKAGE_FILES.name(),
+                RUSTUP_MATRIX.name(),
+            ]);
             outcome
         })
     });
@@ -324,10 +327,10 @@ fn register_rustup_sync(
             let outcome = service.run_queued_job(task.job_id, run_token).await;
             // 同步完成后新增快照、包文件与制品，相关检索结果必须失效。
             cache.invalidate(&[
-                ARTIFACTS,
-                RUSTUP_SNAPSHOTS,
-                RUSTUP_PACKAGE_FILES,
-                RUSTUP_MATRIX,
+                ARTIFACTS.name(),
+                RUSTUP_SNAPSHOTS.name(),
+                RUSTUP_PACKAGE_FILES.name(),
+                RUSTUP_MATRIX.name(),
             ]);
             outcome
         })
