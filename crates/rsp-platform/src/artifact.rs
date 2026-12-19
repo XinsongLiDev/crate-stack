@@ -6,7 +6,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use crate::search::{ARTIFACTS, SearchCache, cache_key, key_part};
+use crate::search::{SearchCache, cache_key, key_part};
 use chrono::{DateTime, Utc};
 use rsp_common::{AppError, ErrorCode, PageResult, normalize_page, normalize_size};
 use rsp_infra::entity::artifact;
@@ -80,12 +80,16 @@ pub struct ArtifactDownload {
 pub struct ArtifactCatalogService {
     db: DatabaseConnection,
     storage: LocalStorage,
-    cache: Arc<SearchCache>,
+    cache: Arc<SearchCache<PageResult<ArtifactView>>>,
 }
 
 impl ArtifactCatalogService {
     /// 由数据库连接、存储与检索缓存构造。
-    pub fn new(db: DatabaseConnection, storage: LocalStorage, cache: Arc<SearchCache>) -> Self {
+    pub fn new(
+        db: DatabaseConnection,
+        storage: LocalStorage,
+        cache: Arc<SearchCache<PageResult<ArtifactView>>>,
+    ) -> Self {
         Self { db, storage, cache }
     }
 
@@ -105,11 +109,11 @@ impl ArtifactCatalogService {
             Some(page.to_string()),
             Some(size.to_string()),
         ]);
-        if let Some(cached) = self.cache.get(&ARTIFACTS, &key) {
+        if let Some(cached) = self.cache.get(&key) {
             return Ok((*cached).clone());
         }
         let response = self.search_from_database(keyword, kind, page, size).await?;
-        self.cache.put(&ARTIFACTS, &key, Arc::new(response.clone()));
+        self.cache.put(&key, Arc::new(response.clone()));
         Ok(response)
     }
 

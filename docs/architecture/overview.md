@@ -144,7 +144,7 @@ rsp-server
 | `job` | 任务生命周期状态迁移、列表与详情查询，以及进程内队列（有界通道 + 固定 worker + 按 `JobType` 注册处理器 + 业务失败退避重试 + 启动恢复）；`task` 子模块提供 `JobTaskHandler` 契约与通用骨架，各域任务服务只描述任务身份、业务体与暂存清理 |
 | `admin` | 管理端认证、无状态会话令牌签发、角色与账号管理（协议见 [../protocols/auth.md](../protocols/auth.md)） |
 | `artifact` | 制品目录检索与下载准备 |
-| `search` | 检索结果缓存 `SearchCache`：7 个命名空间、30 秒 TTL、单命名空间 512 条，TTL 与 LRU 容量淘汰由 `moka` 承担，失效由 `rsp-api` 写路径触发 |
+| `search` | 检索结果缓存 `SearchCache<T>`：每个业务命名空间独立持有类型化实例，共 7 个实例、各 30 秒 TTL、每实例 512 条，TTL 与 LRU 容量淘汰由 `moka` 承担，失效由 `rsp-api` 写路径触发 |
 | `sha256_cache` | SHA-256 计算与 mtime 缓存 `Sha256MtimeCache`，含并行索引与 30 天过期清理 |
 | `webhook` | 供应链事件订阅：事件类型与投递状态、`hmac` crate 的 HMAC-SHA256 签名、订阅缓存、到期投递与退避重试 |
 | `local_scan` | 本地扫描跨域委托协议，使 `rsp-cargo` 驱动收件箱遍历、`rsp-rustup` 注入 rustup 步骤而互不依赖 |

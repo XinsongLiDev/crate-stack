@@ -1,22 +1,86 @@
 //! 检索缓存失效辅助。
 //!
-//! 对齐 本仓库各服务的 `invalidateSearchCache` 调用点：写操作成功后按影响面失效命名空间，
+//! 对齐 本仓库各服务的 `invalidateSearchCache` 调用点：写操作成功后按影响面失效类型化缓存，
 //! 避免把缓存实例穿透到每个业务服务构造函数中。
 
-use rsp_cargo::search::{CARGO_PROXY_SEARCH, CARGO_SEARCH, CRATE_VERSIONS};
-use rsp_platform::search::ARTIFACTS;
-use rsp_rustup::snapshot_service::{RUSTUP_MATRIX, RUSTUP_PACKAGE_FILES, RUSTUP_SNAPSHOTS};
+use std::sync::Arc;
+
+use rsp_cargo::search::{CargoSearchResponse, CrateVersionView};
+use rsp_common::PageResult;
+use rsp_platform::ArtifactView;
+use rsp_platform::search::SearchCache;
+use rsp_rustup::snapshot_service::{RustupMatrixView, RustupPackageFileView, RustupSnapshotView};
 
 use crate::state::AppState;
 
+/// 进入后台任务闭包的一组类型化检索缓存。
+///
+/// 克隆只增加各缓存 `Arc` 的引用计数，任务完成或失败后按影响面失效。
+#[derive(Debug, Clone)]
+pub(crate) struct SearchCacheInvalidator {
+    artifacts: Arc<SearchCache<PageResult<ArtifactView>>>,
+    cargo_search: Arc<SearchCache<CargoSearchResponse>>,
+    cargo_proxy_search: Arc<SearchCache<CargoSearchResponse>>,
+    crate_versions: Arc<SearchCache<PageResult<CrateVersionView>>>,
+    rustup_snapshots: Arc<SearchCache<PageResult<RustupSnapshotView>>>,
+    rustup_package_files: Arc<SearchCache<PageResult<RustupPackageFileView>>>,
+    rustup_matrix: Arc<SearchCache<RustupMatrixView>>,
+}
+
+impl SearchCacheInvalidator {
+    /// 从共享状态克隆全部类型化检索缓存。
+    pub(crate) fn from_state(state: &AppState) -> Self {
+        Self {
+            artifacts: Arc::clone(state.artifact_search_cache()),
+            cargo_search: Arc::clone(state.cargo_search_cache()),
+            cargo_proxy_search: Arc::clone(state.cargo_proxy_search_cache()),
+            crate_versions: Arc::clone(state.crate_versions_search_cache()),
+            rustup_snapshots: Arc::clone(state.rustup_snapshots_search_cache()),
+            rustup_package_files: Arc::clone(state.rustup_package_files_search_cache()),
+            rustup_matrix: Arc::clone(state.rustup_matrix_search_cache()),
+        }
+    }
+
+    /// Cargo 写入后失效：本地检索、代理检索、版本列表与制品目录。
+    pub(crate) fn invalidate_cargo(&self) {
+        self.cargo_search.invalidate_all();
+        self.cargo_proxy_search.invalidate_all();
+        self.crate_versions.invalidate_all();
+        self.artifacts.invalidate_all();
+    }
+
+    /// Cargo 离线包导入后失效：本地检索、版本列表与制品目录，不含代理检索。
+    pub(crate) fn invalidate_cargo_import(&self) {
+        self.cargo_search.invalidate_all();
+        self.crate_versions.invalidate_all();
+        self.artifacts.invalidate_all();
+    }
+
+    /// rustup 写入后失效：制品目录、快照列表、包文件与工具链矩阵。
+    pub(crate) fn invalidate_rustup(&self) {
+        self.artifacts.invalidate_all();
+        self.invalidate_rustup_import();
+    }
+
+    /// rustup 快照、包文件与矩阵写入后失效对应检索缓存。
+    pub(crate) fn invalidate_rustup_import(&self) {
+        self.rustup_snapshots.invalidate_all();
+        self.rustup_package_files.invalidate_all();
+        self.rustup_matrix.invalidate_all();
+    }
+
+    /// 本地扫描可能补登记 crate、rustup 文件并刷新快照计数，按全量影响面失效。
+    pub(crate) fn invalidate_local_scan(&self) {
+        self.artifacts.invalidate_all();
+        self.cargo_search.invalidate_all();
+        self.crate_versions.invalidate_all();
+        self.invalidate_rustup_import();
+    }
+}
+
 /// Cargo 写入后失效：本地检索、代理检索、版本列表、制品目录与稀疏索引缓存。
 pub(crate) fn invalidate_cargo(state: &AppState) {
-    state.search_cache().invalidate(&[
-        CARGO_SEARCH.name(),
-        CARGO_PROXY_SEARCH.name(),
-        CRATE_VERSIONS.name(),
-        ARTIFACTS.name(),
-    ]);
+    SearchCacheInvalidator::from_state(state).invalidate_cargo();
     invalidate_cargo_index(state);
 }
 
@@ -29,20 +93,11 @@ pub(crate) fn invalidate_cargo_index(state: &AppState) {
 
 /// Cargo 离线包导入后失效：不含代理检索。
 pub(crate) fn invalidate_cargo_import(state: &AppState) {
-    state.search_cache().invalidate(&[
-        CARGO_SEARCH.name(),
-        CRATE_VERSIONS.name(),
-        ARTIFACTS.name(),
-    ]);
+    SearchCacheInvalidator::from_state(state).invalidate_cargo_import();
     invalidate_cargo_index(state);
 }
 
 /// rustup 写入后失效：制品目录、快照列表、包文件与工具链矩阵。
 pub(crate) fn invalidate_rustup(state: &AppState) {
-    state.search_cache().invalidate(&[
-        ARTIFACTS.name(),
-        RUSTUP_SNAPSHOTS.name(),
-        RUSTUP_PACKAGE_FILES.name(),
-        RUSTUP_MATRIX.name(),
-    ]);
+    SearchCacheInvalidator::from_state(state).invalidate_rustup();
 }

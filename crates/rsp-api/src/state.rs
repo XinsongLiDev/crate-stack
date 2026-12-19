@@ -5,6 +5,7 @@ use std::sync::Arc;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use rsp_cargo::{CargoIndexService, CargoProxyIndexProvider};
+use rsp_common::PageResult;
 use rsp_config::Config;
 use rsp_infra::{ExportCapacityGuard, LocalStorage};
 use rsp_platform::job::JobQueue;
@@ -16,6 +17,21 @@ use sea_orm::DatabaseConnection;
 
 /// sparse index 服务类型：本地版本优先，缺失时合并上游代理索引。
 pub type CargoIndex = CargoIndexService<CargoProxyIndexProvider>;
+
+/// 制品目录检索缓存类型。
+pub type ArtifactSearchCache = SearchCache<PageResult<rsp_platform::ArtifactView>>;
+/// Cargo 检索缓存类型（本地检索与代理检索各持有一个实例）。
+pub type CargoSearchCache = SearchCache<rsp_cargo::search::CargoSearchResponse>;
+/// Cargo 版本列表检索缓存类型。
+pub type CrateVersionsSearchCache = SearchCache<PageResult<rsp_cargo::search::CrateVersionView>>;
+/// rustup 快照列表检索缓存类型。
+pub type RustupSnapshotsSearchCache =
+    SearchCache<PageResult<rsp_rustup::snapshot_service::RustupSnapshotView>>;
+/// rustup 包文件列表检索缓存类型。
+pub type RustupPackageFilesSearchCache =
+    SearchCache<PageResult<rsp_rustup::snapshot_service::RustupPackageFileView>>;
+/// rustup 工具链矩阵检索缓存类型。
+pub type RustupMatrixSearchCache = SearchCache<rsp_rustup::snapshot_service::RustupMatrixView>;
 
 /// 全局共享状态，通过 axum::extract::State<Arc<AppState>> 注入。
 ///
@@ -41,7 +57,13 @@ struct Inner {
     cargo_publish_permits: Arc<Semaphore>,
     export_capacity: Arc<ExportCapacityGuard>,
     job_queue: Option<Arc<JobQueue>>,
-    search_cache: Arc<SearchCache>,
+    artifact_search_cache: Arc<ArtifactSearchCache>,
+    cargo_search_cache: Arc<CargoSearchCache>,
+    cargo_proxy_search_cache: Arc<CargoSearchCache>,
+    crate_versions_search_cache: Arc<CrateVersionsSearchCache>,
+    rustup_snapshots_search_cache: Arc<RustupSnapshotsSearchCache>,
+    rustup_package_files_search_cache: Arc<RustupPackageFilesSearchCache>,
+    rustup_matrix_search_cache: Arc<RustupMatrixSearchCache>,
     metrics: Arc<crate::metrics::MetricsRegistry>,
     rustup_dirty_counters: Arc<rsp_rustup::DirtyCounterTasks>,
     /// Webhook 启用订阅列表缓存，业务入队与投递循环共享同一份快照。
@@ -117,7 +139,31 @@ impl AppState {
                 cargo_publish_permits,
                 export_capacity,
                 job_queue,
-                search_cache: Arc::new(SearchCache::with_limits(
+                artifact_search_cache: Arc::new(SearchCache::with_limits(
+                    SEARCH_CACHE_TTL,
+                    search_max_entries,
+                )),
+                cargo_search_cache: Arc::new(SearchCache::with_limits(
+                    SEARCH_CACHE_TTL,
+                    search_max_entries,
+                )),
+                cargo_proxy_search_cache: Arc::new(SearchCache::with_limits(
+                    SEARCH_CACHE_TTL,
+                    search_max_entries,
+                )),
+                crate_versions_search_cache: Arc::new(SearchCache::with_limits(
+                    SEARCH_CACHE_TTL,
+                    search_max_entries,
+                )),
+                rustup_snapshots_search_cache: Arc::new(SearchCache::with_limits(
+                    SEARCH_CACHE_TTL,
+                    search_max_entries,
+                )),
+                rustup_package_files_search_cache: Arc::new(SearchCache::with_limits(
+                    SEARCH_CACHE_TTL,
+                    search_max_entries,
+                )),
+                rustup_matrix_search_cache: Arc::new(SearchCache::with_limits(
                     SEARCH_CACHE_TTL,
                     search_max_entries,
                 )),
@@ -200,9 +246,59 @@ impl AppState {
         self.inner.job_queue.as_ref()
     }
 
-    /// 检索结果缓存。
-    pub fn search_cache(&self) -> &Arc<SearchCache> {
-        &self.inner.search_cache
+    /// 制品目录检索缓存。
+    pub fn artifact_search_cache(&self) -> &Arc<ArtifactSearchCache> {
+        &self.inner.artifact_search_cache
+    }
+
+    /// Cargo 本地检索缓存。
+    pub fn cargo_search_cache(&self) -> &Arc<CargoSearchCache> {
+        &self.inner.cargo_search_cache
+    }
+
+    /// Cargo 代理检索缓存。
+    pub fn cargo_proxy_search_cache(&self) -> &Arc<CargoSearchCache> {
+        &self.inner.cargo_proxy_search_cache
+    }
+
+    /// Cargo 版本列表检索缓存。
+    pub fn crate_versions_search_cache(&self) -> &Arc<CrateVersionsSearchCache> {
+        &self.inner.crate_versions_search_cache
+    }
+
+    /// rustup 快照列表检索缓存。
+    pub fn rustup_snapshots_search_cache(&self) -> &Arc<RustupSnapshotsSearchCache> {
+        &self.inner.rustup_snapshots_search_cache
+    }
+
+    /// rustup 包文件列表检索缓存。
+    pub fn rustup_package_files_search_cache(&self) -> &Arc<RustupPackageFilesSearchCache> {
+        &self.inner.rustup_package_files_search_cache
+    }
+
+    /// rustup 工具链矩阵检索缓存。
+    pub fn rustup_matrix_search_cache(&self) -> &Arc<RustupMatrixSearchCache> {
+        &self.inner.rustup_matrix_search_cache
+    }
+
+    /// 全部检索缓存当前条目总数。
+    pub fn search_cache_entries(&self) -> usize {
+        [
+            self.inner.artifact_search_cache.len(),
+            self.inner.cargo_search_cache.len(),
+            self.inner.cargo_proxy_search_cache.len(),
+            self.inner.crate_versions_search_cache.len(),
+            self.inner.rustup_snapshots_search_cache.len(),
+            self.inner.rustup_package_files_search_cache.len(),
+            self.inner.rustup_matrix_search_cache.len(),
+        ]
+        .into_iter()
+        .sum()
+    }
+
+    /// 单个检索缓存的条目上限。
+    pub fn search_cache_max_entries(&self) -> usize {
+        self.inner.config.search.cache_max_entries
     }
 
     /// 运行指标注册表，供指标中间件、后台采样循环与指标接口共享。

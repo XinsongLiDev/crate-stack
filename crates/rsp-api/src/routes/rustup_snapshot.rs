@@ -163,7 +163,9 @@ fn service(state: &AppState) -> Result<RustupSnapshotService, ApiError> {
     Ok(RustupSnapshotService::new(
         state.require_database()?.clone(),
         state.storage().clone(),
-        std::sync::Arc::clone(state.search_cache()),
+        std::sync::Arc::clone(state.rustup_snapshots_search_cache()),
+        std::sync::Arc::clone(state.rustup_package_files_search_cache()),
+        std::sync::Arc::clone(state.rustup_matrix_search_cache()),
     ))
 }
 

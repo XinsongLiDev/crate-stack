@@ -16,7 +16,7 @@ use rsp_infra::entity::{
 };
 use rsp_infra::storage::LocalStorage;
 use rsp_infra::transaction_write;
-use rsp_platform::search::{SearchCache, SearchNamespace, cache_key, key_part};
+use rsp_platform::search::{SearchCache, cache_key, key_part};
 use sea_orm::{
     ColumnTrait, Condition, DatabaseConnection, DbErr, EntityTrait, PaginatorTrait, QueryFilter,
     QueryOrder, QuerySelect,
@@ -34,15 +34,6 @@ const POINTER_STATUS_READY: i32 = 3;
 pub const SNAPSHOT_DEFAULT_PAGE_SIZE: u64 = 20;
 /// 包文件与矩阵默认每页数量。
 pub const SNAPSHOT_DETAIL_DEFAULT_PAGE_SIZE: u64 = 50;
-
-/// rustup 快照列表命名空间。
-pub const RUSTUP_SNAPSHOTS: SearchNamespace<PageResult<RustupSnapshotView>> =
-    SearchNamespace::new("rustup-snapshots");
-/// rustup 包文件列表命名空间。
-pub const RUSTUP_PACKAGE_FILES: SearchNamespace<PageResult<RustupPackageFileView>> =
-    SearchNamespace::new("rustup-package-files");
-/// rustup 工具链矩阵命名空间。
-pub const RUSTUP_MATRIX: SearchNamespace<RustupMatrixView> = SearchNamespace::new("rustup-matrix");
 
 /// rustup 快照视图。
 #[derive(ToSchema, Debug, Clone, Serialize, Deserialize)]
@@ -207,13 +198,27 @@ pub struct RustupSnapshotDeleteView {
 pub struct RustupSnapshotService {
     db: DatabaseConnection,
     storage: LocalStorage,
-    cache: Arc<SearchCache>,
+    snapshots_cache: Arc<SearchCache<PageResult<RustupSnapshotView>>>,
+    package_files_cache: Arc<SearchCache<PageResult<RustupPackageFileView>>>,
+    matrix_cache: Arc<SearchCache<RustupMatrixView>>,
 }
 
 impl RustupSnapshotService {
     /// 构造服务。
-    pub fn new(db: DatabaseConnection, storage: LocalStorage, cache: Arc<SearchCache>) -> Self {
-        Self { db, storage, cache }
+    pub fn new(
+        db: DatabaseConnection,
+        storage: LocalStorage,
+        snapshots_cache: Arc<SearchCache<PageResult<RustupSnapshotView>>>,
+        package_files_cache: Arc<SearchCache<PageResult<RustupPackageFileView>>>,
+        matrix_cache: Arc<SearchCache<RustupMatrixView>>,
+    ) -> Self {
+        Self {
+            db,
+            storage,
+            snapshots_cache,
+            package_files_cache,
+            matrix_cache,
+        }
     }
 
     /// 分页查询快照，按创建时间倒序。
@@ -230,12 +235,11 @@ impl RustupSnapshotService {
             Some(page.to_string()),
             Some(size.to_string()),
         ]);
-        if let Some(cached) = self.cache.get(&RUSTUP_SNAPSHOTS, &key) {
+        if let Some(cached) = self.snapshots_cache.get(&key) {
             return Ok((*cached).clone());
         }
         let response = self.list_from_database(keyword, page, size).await?;
-        self.cache
-            .put(&RUSTUP_SNAPSHOTS, &key, Arc::new(response.clone()));
+        self.snapshots_cache.put(&key, Arc::new(response.clone()));
         Ok(response)
     }
 
@@ -283,14 +287,14 @@ impl RustupSnapshotService {
             Some(page.to_string()),
             Some(size.to_string()),
         ]);
-        if let Some(cached) = self.cache.get(&RUSTUP_PACKAGE_FILES, &key) {
+        if let Some(cached) = self.package_files_cache.get(&key) {
             return Ok((*cached).clone());
         }
         let response = self
             .list_package_files_from_database(snapshot_id, keyword, page, size)
             .await?;
-        self.cache
-            .put(&RUSTUP_PACKAGE_FILES, &key, Arc::new(response.clone()));
+        self.package_files_cache
+            .put(&key, Arc::new(response.clone()));
         Ok(response)
     }
 
@@ -341,14 +345,13 @@ impl RustupSnapshotService {
             Some(page.to_string()),
             Some(size.to_string()),
         ]);
-        if let Some(cached) = self.cache.get(&RUSTUP_MATRIX, &key) {
+        if let Some(cached) = self.matrix_cache.get(&key) {
             return Ok((*cached).clone());
         }
         let response = self
             .matrix_from_database(snapshot_id, keyword, page, size)
             .await?;
-        self.cache
-            .put(&RUSTUP_MATRIX, &key, Arc::new(response.clone()));
+        self.matrix_cache.put(&key, Arc::new(response.clone()));
         Ok(response)
     }
 

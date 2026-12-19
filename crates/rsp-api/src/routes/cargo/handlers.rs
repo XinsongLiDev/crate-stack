@@ -665,7 +665,9 @@ pub(super) fn registry_service(state: &AppState) -> Result<CargoRegistryService,
 pub(super) fn search_service(state: &AppState) -> Result<CargoSearchService, AppError> {
     Ok(CargoSearchService::new(
         state.require_database()?.clone(),
-        std::sync::Arc::clone(state.search_cache()),
+        std::sync::Arc::clone(state.cargo_search_cache()),
+        std::sync::Arc::clone(state.cargo_proxy_search_cache()),
+        std::sync::Arc::clone(state.crate_versions_search_cache()),
     )
     .with_proxy_index_enabled(state.config().cargo.merge.proxy_index_enabled))
 }

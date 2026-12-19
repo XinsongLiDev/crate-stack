@@ -14,9 +14,7 @@ use std::sync::Arc;
 
 use axum_test::TestServer;
 use rsp_api::AppState;
-use rsp_cargo::search::CARGO_SEARCH;
 use rsp_infra::entity::{artifact, crate_version, rustup_package_file, rustup_snapshot};
-use rsp_platform::search::ARTIFACTS;
 use sea_orm::{ActiveModelTrait, DatabaseConnection, EntityTrait, Set};
 use serde_json::{Value, json};
 
@@ -174,7 +172,7 @@ async fn artifact_search_serves_cached_page_until_invalidated() {
     let body: Value = cached.json();
     assert_eq!(body["data"]["total"], json!(1));
 
-    state.search_cache().invalidate(&[ARTIFACTS.name()]);
+    state.artifact_search_cache().invalidate_all();
     let refreshed = server.get("/api/artifacts").await;
     refreshed.assert_status_ok();
     let body: Value = refreshed.json();
@@ -251,7 +249,7 @@ async fn namespace_invalidation_is_isolated() {
     // 只新增数据并失效制品命名空间：Cargo 检索命名空间应保持旧值。
     seed_artifact(&database, "beta").await;
     seed_crate_version(&database, "serde-json").await;
-    state.search_cache().invalidate(&[ARTIFACTS.name()]);
+    state.artifact_search_cache().invalidate_all();
 
     let artifacts = server.get("/api/artifacts").await;
     artifacts.assert_status_ok();
@@ -263,7 +261,7 @@ async fn namespace_invalidation_is_isolated() {
     let body: Value = cargo.json();
     assert_eq!(body["meta"]["total"], json!(1));
 
-    state.search_cache().invalidate(&[CARGO_SEARCH.name()]);
+    state.cargo_search_cache().invalidate_all();
     let cargo = server.get("/api/cargo/hosted/api/v1/crates?q=ser").await;
     cargo.assert_status_ok();
     let body: Value = cargo.json();
