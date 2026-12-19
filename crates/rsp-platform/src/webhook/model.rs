@@ -131,7 +131,7 @@ impl WebhookDeliveryStatus {
 }
 
 /// 创建订阅请求。
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CreateWebhookRequest {
     /// 订阅名称。
@@ -150,8 +150,22 @@ pub struct CreateWebhookRequest {
     pub enabled: bool,
 }
 
+impl std::fmt::Debug for CreateWebhookRequest {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("CreateWebhookRequest")
+            .field("name", &self.name)
+            .field("url", &self.url)
+            .field("secret", &"<redacted>")
+            .field("events", &self.events)
+            .field("description", &self.description)
+            .field("enabled", &self.enabled)
+            .finish()
+    }
+}
+
 /// 更新订阅请求；`secret` 省略表示保持原值。
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct UpdateWebhookRequest {
     /// 订阅名称。
@@ -168,6 +182,20 @@ pub struct UpdateWebhookRequest {
     pub description: Option<String>,
     /// 是否启用。
     pub enabled: bool,
+}
+
+impl std::fmt::Debug for UpdateWebhookRequest {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("UpdateWebhookRequest")
+            .field("name", &self.name)
+            .field("url", &self.url)
+            .field("secret", &self.secret.as_ref().map(|_| "<redacted>"))
+            .field("events", &self.events)
+            .field("description", &self.description)
+            .field("enabled", &self.enabled)
+            .finish()
+    }
 }
 
 /// 是否启用默认值。

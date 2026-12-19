@@ -334,7 +334,7 @@ pub struct CargoOwnerMutationRequest {
 /// Cargo 用户响应。
 ///
 /// 字段命名与既有 本仓库 `CargoUserResponse` 一致，统一 camelCase。
-#[derive(ToSchema, Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(ToSchema, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct CargoUserResponse {
     /// 用户 ID。
@@ -356,6 +356,22 @@ pub struct CargoUserResponse {
     /// 最后使用时间。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_used_at: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+impl std::fmt::Debug for CargoUserResponse {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("CargoUserResponse")
+            .field("id", &self.id)
+            .field("username", &self.username)
+            .field("token", &self.token.as_ref().map(|_| "<redacted>"))
+            .field("enabled", &self.enabled)
+            .field("description", &self.description)
+            .field("created_at", &self.created_at)
+            .field("updated_at", &self.updated_at)
+            .field("last_used_at", &self.last_used_at)
+            .finish()
+    }
 }
 
 /// Cargo 用户创建请求。

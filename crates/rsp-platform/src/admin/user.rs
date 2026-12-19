@@ -61,7 +61,7 @@ pub struct AdminUserView {
 }
 
 /// 新建用户请求。
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AdminUserCreateRequest {
     /// 登录名。
@@ -81,8 +81,22 @@ pub struct AdminUserCreateRequest {
     pub description: Option<String>,
 }
 
+impl std::fmt::Debug for AdminUserCreateRequest {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("AdminUserCreateRequest")
+            .field("username", &self.username)
+            .field("password", &"<redacted>")
+            .field("display_name", &self.display_name)
+            .field("role_code", &self.role_code)
+            .field("enabled", &self.enabled)
+            .field("description", &self.description)
+            .finish()
+    }
+}
+
 /// 更新用户请求，字段为空表示不改。
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AdminUserUpdateRequest {
     /// 新口令，非空时重置。
@@ -100,6 +114,19 @@ pub struct AdminUserUpdateRequest {
     /// 说明，空串表示清空。
     #[serde(default)]
     pub description: Option<String>,
+}
+
+impl std::fmt::Debug for AdminUserUpdateRequest {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("AdminUserUpdateRequest")
+            .field("password", &self.password.as_ref().map(|_| "<redacted>"))
+            .field("display_name", &self.display_name)
+            .field("role_code", &self.role_code)
+            .field("enabled", &self.enabled)
+            .field("description", &self.description)
+            .finish()
+    }
 }
 
 /// 认证结果：口令校验通过时返回用户行与角色编码。

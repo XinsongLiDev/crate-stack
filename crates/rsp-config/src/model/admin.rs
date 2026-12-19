@@ -54,7 +54,7 @@ pub struct AdminConfig {
 ///
 /// - `users`：角色化账号，可配置多个，按 `role` 区分权限；
 /// - `username` + `password`：配置文件预设的超级用户，等价于一条 `role = "super_admin"` 的用户。
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct AdminAuthConfig {
     /// 是否启用管理端认证。关闭时全部请求按超级用户放行，仅用于本机调试。
@@ -71,6 +71,23 @@ pub struct AdminAuthConfig {
     pub session_ttl_ms: u64,
     pub cookie_secure: bool,
     pub verbose_error: bool,
+}
+
+impl std::fmt::Debug for AdminAuthConfig {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("AdminAuthConfig")
+            .field("enabled", &self.enabled)
+            .field("username", &self.username)
+            .field("password", &"<redacted>")
+            .field("users", &self.users)
+            .field("cookie_name", &self.cookie_name)
+            .field("session_secret", &"<redacted>")
+            .field("session_ttl_ms", &self.session_ttl_ms)
+            .field("cookie_secure", &self.cookie_secure)
+            .field("verbose_error", &self.verbose_error)
+            .finish()
+    }
 }
 
 impl Default for AdminAuthConfig {
@@ -97,7 +114,7 @@ impl AdminAuthConfig {
 }
 
 /// 角色化账号配置。
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct AdminUserConfig {
     pub username: String,
@@ -105,6 +122,17 @@ pub struct AdminUserConfig {
     pub password: String,
     /// 角色名：`super_admin` / `operator` / `viewer`，不区分大小写。
     pub role: String,
+}
+
+impl std::fmt::Debug for AdminUserConfig {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("AdminUserConfig")
+            .field("username", &self.username)
+            .field("password", &"<redacted>")
+            .field("role", &self.role)
+            .finish()
+    }
 }
 
 #[cfg(test)]
@@ -225,5 +253,32 @@ mod tests {
     fn intranet_is_detected() {
         assert!(DeploymentMode::Intranet.is_intranet());
         assert!(!DeploymentMode::Mixed.is_intranet());
+    }
+
+    #[test]
+    fn debug_output_redacts_database_and_admin_credentials() {
+        let mut config = Config::default();
+        config.database.url = "postgres://rsp:db-password@localhost/rsp".to_owned();
+        config.database.password = Some("database-secret".to_owned());
+        config.admin.auth.username = "root".to_owned();
+        config.admin.auth.password = "root-password".to_owned();
+        config.admin.auth.session_secret = "session-signing-secret".to_owned();
+        config.admin.auth.users = vec![AdminUserConfig {
+            username: "ops".to_owned(),
+            password: "ops-password".to_owned(),
+            role: "operator".to_owned(),
+        }];
+
+        let rendered = format!("{config:?}");
+        for secret in [
+            "db-password",
+            "database-secret",
+            "root-password",
+            "session-signing-secret",
+            "ops-password",
+        ] {
+            assert!(!rendered.contains(secret), "Debug 输出泄露敏感值 {secret}");
+        }
+        assert!(rendered.contains("<redacted>"));
     }
 }

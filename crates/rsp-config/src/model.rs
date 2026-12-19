@@ -361,7 +361,7 @@ impl Default for LoggingConfig {
 /// 账号有两种写法：直接写进 `url`，或留空后用 `username` / `password` 单独提供。
 /// 后者的值按 RFC 3986 的 userinfo 规则做百分号编码，口令里出现 `@`、`:`、`/`、
 /// `#`、`?`、空格等字符都不需要手工转义；两者同时存在时以 `username` / `password` 为准。
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct DatabaseConfig {
     /// 连接 URL，例如 `sqlite://data/rsp.db` 或 `postgres://localhost:5432/rust_rsp`。
@@ -373,6 +373,22 @@ pub struct DatabaseConfig {
     pub max_connections: u32,
     pub min_connections: u32,
     pub acquire_timeout_ms: u64,
+}
+
+impl std::fmt::Debug for DatabaseConfig {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let masked_url = crate::render::mask_url_password(&self.url);
+        let masked_password = self.password.as_ref().map(|_| "<redacted>");
+        formatter
+            .debug_struct("DatabaseConfig")
+            .field("url", &masked_url)
+            .field("username", &self.username)
+            .field("password", &masked_password)
+            .field("max_connections", &self.max_connections)
+            .field("min_connections", &self.min_connections)
+            .field("acquire_timeout_ms", &self.acquire_timeout_ms)
+            .finish()
+    }
 }
 
 impl Default for DatabaseConfig {

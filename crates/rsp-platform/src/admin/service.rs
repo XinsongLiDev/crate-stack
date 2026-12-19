@@ -60,7 +60,7 @@ impl AdminSessionView {
 /// 登录请求体。
 ///
 /// 只有一种写法：`{"username":"root","password":"..."}`。
-#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AdminSessionRequest {
     /// 用户名，与 password 成对出现。
@@ -69,6 +69,16 @@ pub struct AdminSessionRequest {
     /// 口令，与 username 成对出现。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub password: Option<String>,
+}
+
+impl std::fmt::Debug for AdminSessionRequest {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("AdminSessionRequest")
+            .field("username", &self.username)
+            .field("password", &self.password.as_ref().map(|_| "<redacted>"))
+            .finish()
+    }
 }
 
 impl AdminSessionRequest {
@@ -82,13 +92,23 @@ impl AdminSessionRequest {
 }
 
 /// 登录结果：会话视图 + 需要写入 Cookie 的令牌。
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct AdminLogin {
     /// 会话视图。
     pub view: AdminSessionView,
     /// 会话令牌；认证关闭时为 None。
     pub session: Option<String>,
+}
+
+impl std::fmt::Debug for AdminLogin {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("AdminLogin")
+            .field("view", &self.view)
+            .field("session", &self.session.as_ref().map(|_| "<redacted>"))
+            .finish()
+    }
 }
 
 /// 管理端会话服务。

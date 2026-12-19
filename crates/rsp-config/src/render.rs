@@ -41,9 +41,14 @@ fn redact(config: &mut Config) {
 }
 
 /// 把 `scheme://user:password@host` 中的口令替换为占位符；无口令时原样返回。
-fn mask_url_password(url: &str) -> String {
+pub(crate) fn mask_url_password(url: &str) -> String {
     let Ok(mut parsed) = url::Url::parse(url) else {
-        return url.to_owned();
+        // 无法解析的连接串如果带有 userinfo，宁可整体脱敏也不冒险输出原始口令。
+        return if url.contains("://") && url.contains('@') {
+            REDACTED.to_owned()
+        } else {
+            url.to_owned()
+        };
     };
     if parsed.password().is_none() {
         return url.to_owned();
@@ -81,6 +86,12 @@ mod tests {
         let nested = mask_url_password("postgres://u:p@ss@db.internal/rust_rsp");
         assert!(!nested.contains("ss@db.internal"), "{nested}");
         assert!(nested.contains(":***@db.internal"), "{nested}");
+    }
+
+    #[test]
+    fn mask_url_password_hides_secret_when_url_is_malformed() {
+        let malformed = mask_url_password("postgres://u:do-not-leak@");
+        assert_eq!(malformed, REDACTED);
     }
 
     #[test]

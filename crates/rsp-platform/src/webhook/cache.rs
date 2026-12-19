@@ -17,7 +17,7 @@ use super::model::decode_events;
 pub const WEBHOOK_SUBSCRIPTION_TTL: Duration = Duration::from_secs(30);
 
 /// 单个启用订阅的入队投影。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct EndpointRule {
     /// 订阅 ID。
     pub id: i64,
@@ -27,6 +27,18 @@ pub struct EndpointRule {
     pub secret: String,
     /// 订阅的事件类型稳定 code。
     pub events: Vec<i32>,
+}
+
+impl std::fmt::Debug for EndpointRule {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("EndpointRule")
+            .field("id", &self.id)
+            .field("url", &self.url)
+            .field("secret", &"<redacted>")
+            .field("events", &self.events)
+            .finish()
+    }
 }
 
 impl EndpointRule {
