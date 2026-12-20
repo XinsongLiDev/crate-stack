@@ -8,51 +8,36 @@ use std::sync::Arc;
 use axum::extract::{Path, State};
 use axum::http::HeaderMap;
 use axum::response::Response;
-use axum::routing::get;
 use rsp_rustup::{RUSTUP_MEDIA_TYPE, RustupProxyService};
-use utoipa::openapi::path::HttpMethod;
+use utoipa_axum::routes;
 
 use crate::error::ApiError;
 use crate::file_response::file_response_with_cache;
 use crate::http_util::inferred_base_url;
 use crate::openapi::documented::DocumentedRoutes;
-use crate::openapi::support::{file, only, op, path_param};
+use crate::openapi::responses::{ApiDistFileBinary, ApiUpdateFileBinary};
 use crate::state::AppState;
 
 /// 构建 rustup 代理路由。
 pub fn routes() -> DocumentedRoutes {
     DocumentedRoutes::new()
-        .documented(
-            "/api/rustup/dist/{*path}",
-            get(dist),
-            vec![op(
-                HttpMethod::Get,
-                "rustupDistProxy",
-                "rustup 代理",
-                "rustup dist 通道",
-                "公开端点，无需鉴权；本地缓存未命中时按仓库绑定的代理顺序回源拉取并落缓存。",
-                vec![path_param("path", "dist 通道相对路径")],
-                None,
-                only(file("dist 通道文件二进制流")),
-            )],
-        )
-        .documented(
-            "/api/rustup/update/{*path}",
-            get(update),
-            vec![op(
-                HttpMethod::Get,
-                "rustupUpdateProxy",
-                "rustup 代理",
-                "rustup update 通道",
-                "公开端点，无需鉴权；用于 `rustup self update` 的发布清单与安装包。",
-                vec![path_param("path", "update 通道相对路径")],
-                None,
-                only(file("update 通道文件二进制流")),
-            )],
-        )
+        .utoipa(routes!(dist))
+        .utoipa(routes!(update))
 }
 
 /// GET /api/rustup/dist/{*path}：dist 通道。
+#[utoipa::path(
+    get,
+    path = "/api/rustup/dist/{*path}",
+    operation_id = "rustupDistProxy",
+    tag = "rustup 代理",
+    summary = "rustup dist 通道",
+    description = "公开端点，无需鉴权；本地缓存未命中时按仓库绑定的代理顺序回源拉取并落缓存。",
+    params(
+        ("path" = String, Path, description = "dist 通道相对路径"),
+    ),
+    responses(ApiDistFileBinary)
+)]
 async fn dist(
     State(state): State<Arc<AppState>>,
     Path(path): Path<String>,
@@ -67,6 +52,18 @@ async fn dist(
 }
 
 /// GET /api/rustup/update/{*path}：update 通道。
+#[utoipa::path(
+    get,
+    path = "/api/rustup/update/{*path}",
+    operation_id = "rustupUpdateProxy",
+    tag = "rustup 代理",
+    summary = "rustup update 通道",
+    description = "公开端点，无需鉴权；用于 `rustup self update` 的发布清单与安装包。",
+    params(
+        ("path" = String, Path, description = "update 通道相对路径"),
+    ),
+    responses(ApiUpdateFileBinary)
+)]
 async fn update(
     State(state): State<Arc<AppState>>,
     Path(path): Path<String>,
