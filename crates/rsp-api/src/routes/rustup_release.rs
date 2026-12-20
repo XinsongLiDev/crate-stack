@@ -6,7 +6,6 @@ use std::sync::Arc;
 
 use axum::Json;
 use axum::extract::{Query, State};
-use axum::routing::{get, post};
 use rsp_common::{ApiResult, PageResult};
 use rsp_platform::EnvironmentService;
 use rsp_rustup::{
@@ -14,12 +13,12 @@ use rsp_rustup::{
     RustupReleaseVersionView,
 };
 use serde::Deserialize;
-use utoipa::openapi::path::HttpMethod;
+use utoipa_axum::routes;
 
 use crate::error::ApiError;
 use crate::middleware::current_request_id;
 use crate::openapi::documented::DocumentedRoutes;
-use crate::openapi::support::{int64, ok, ok_page_of, op, query_param, reference, string, with_ok};
+use crate::openapi::responses::{ApiOk, ApiPage};
 use crate::state::AppState;
 
 /// 版本目录列表查询参数。
@@ -37,52 +36,9 @@ pub struct ReleaseListQuery {
 /// 组装版本目录路由。
 pub fn routes() -> DocumentedRoutes {
     DocumentedRoutes::new()
-        .documented(
-            "/api/rustup/releases",
-            get(list),
-            vec![op(
-                HttpMethod::Get,
-                "listRustupReleases",
-                "rustup 发布",
-                "分页查询发布版本目录",
-                "`size` 默认 100、上限 500；`keyword` 匹配版本号。",
-                vec![
-                    query_param("keyword", "版本号关键字", string()),
-                    query_param("page", "页码，从 1 开始，默认 1", int64()),
-                    query_param("size", "每页数量，默认 100，上限 500", int64()),
-                ],
-                None,
-                with_ok(ok_page_of(reference("RustupReleaseVersionView"))),
-            )],
-        )
-        .documented(
-            "/api/rustup/releases/sync",
-            post(sync_official),
-            vec![op(
-                HttpMethod::Post,
-                "syncRustupReleases",
-                "rustup 发布",
-                "从官方同步发布目录",
-                "需要在线 rustup 能力；部署模式禁止时返回 `DEPLOYMENT_ONLINE_RUSTUP_DISABLED`。",
-                vec![],
-                None,
-                with_ok(ok(Some(reference("RustupReleaseSyncView")))),
-            )],
-        )
-        .documented(
-            "/api/rustup/releases/sync-bundled",
-            post(sync_bundled),
-            vec![op(
-                HttpMethod::Post,
-                "syncBundledRustupReleases",
-                "rustup 发布",
-                "从内置目录同步发布版本",
-                "使用编译期内置的 60 条发布目录，无需联网。",
-                vec![],
-                None,
-                with_ok(ok(Some(reference("RustupReleaseSyncView")))),
-            )],
-        )
+        .utoipa(routes!(list))
+        .utoipa(routes!(sync_official))
+        .utoipa(routes!(sync_bundled))
 }
 
 fn service(state: &AppState) -> Result<RustupReleaseService, ApiError> {
@@ -95,6 +51,20 @@ fn service(state: &AppState) -> Result<RustupReleaseService, ApiError> {
 }
 
 /// 分页查询发布版本：GET /api/rustup/releases。
+#[utoipa::path(
+    get,
+    path = "/api/rustup/releases",
+    operation_id = "listRustupReleases",
+    tag = "rustup 发布",
+    summary = "分页查询发布版本目录",
+    description = "`size` 默认 100、上限 500；`keyword` 匹配版本号。",
+    params(
+        ("keyword" = Option<String>, Query, description = "版本号关键字"),
+        ("page" = Option<i64>, Query, description = "页码，从 1 开始，默认 1"),
+        ("size" = Option<i64>, Query, description = "每页数量，默认 100，上限 500"),
+    ),
+    responses(ApiPage<RustupReleaseVersionView>)
+)]
 async fn list(
     State(state): State<Arc<AppState>>,
     Query(query): Query<ReleaseListQuery>,
@@ -113,6 +83,15 @@ async fn list(
 }
 
 /// 从官方公告页同步：POST /api/rustup/releases/sync。
+#[utoipa::path(
+    post,
+    path = "/api/rustup/releases/sync",
+    operation_id = "syncRustupReleases",
+    tag = "rustup 发布",
+    summary = "从官方同步发布目录",
+    description = "需要在线 rustup 能力；部署模式禁止时返回 `DEPLOYMENT_ONLINE_RUSTUP_DISABLED`。",
+    responses(ApiOk<RustupReleaseSyncView>)
+)]
 async fn sync_official(
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<ApiResult<RustupReleaseSyncView>>, ApiError> {
@@ -131,6 +110,15 @@ async fn sync_official(
 }
 
 /// 从内置目录导入：POST /api/rustup/releases/sync-bundled。
+#[utoipa::path(
+    post,
+    path = "/api/rustup/releases/sync-bundled",
+    operation_id = "syncBundledRustupReleases",
+    tag = "rustup 发布",
+    summary = "从内置目录同步发布版本",
+    description = "使用编译期内置的 60 条发布目录，无需联网。",
+    responses(ApiOk<RustupReleaseSyncView>)
+)]
 async fn sync_bundled(
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<ApiResult<RustupReleaseSyncView>>, ApiError> {
