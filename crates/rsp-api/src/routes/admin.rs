@@ -11,59 +11,23 @@ use axum::extract::{ConnectInfo, Extension, State};
 use axum::http::header::{COOKIE, RETRY_AFTER, SET_COOKIE};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
 use rsp_common::{ApiResult, AppError, ErrorCode};
 use rsp_platform::{
     AdminAuth, AdminRoleService, AdminSessionRequest, AdminSessionService, AdminSessionView,
     AdminUserService, LoginThrottleDecision,
 };
-use utoipa::openapi::path::HttpMethod;
+use utoipa_axum::routes;
 
 use crate::error::ApiError;
 use crate::http_util::header_str;
 use crate::middleware::current_request_id;
 use crate::openapi::documented::DocumentedRoutes;
-use crate::openapi::support::{json_body, ok, op, reference, with_ok};
+use crate::openapi::responses::{ApiNoData, ApiOk};
 use crate::state::AppState;
 
 /// 组装管理端会话路由。
 pub fn routes() -> DocumentedRoutes {
-    DocumentedRoutes::new().documented(
-        "/api/admin/session",
-        get(status).post(login).delete(logout),
-        vec![
-            op(
-                HttpMethod::Get,
-                "adminSessionStatus",
-                "管理端",
-                "查询会话状态",
-                "返回管理端鉴权是否启用、当前请求是否已通过校验，以及登录用户名与访问级别。",
-                vec![],
-                None,
-                with_ok(ok(Some(reference("AdminSessionView")))),
-            ),
-            op(
-                HttpMethod::Post,
-                "adminSessionLogin",
-                "管理端",
-                "登录管理端",
-                "使用配置或数据库中的账号口令（username + password）换取会话；成功后响应携带 `Set-Cookie`；同一 IP 与用户名连续失败 5 次后锁定并返回 429/42902。",
-                vec![],
-                Some(json_body(reference("AdminSessionRequest"), true)),
-                with_ok(ok(Some(reference("AdminSessionView")))),
-            ),
-            op(
-                HttpMethod::Delete,
-                "adminSessionLogout",
-                "管理端",
-                "退出管理端",
-                "清除会话 Cookie；未登录时同样返回成功。",
-                vec![],
-                None,
-                with_ok(ok(None)),
-            ),
-        ],
-    )
+    DocumentedRoutes::new().utoipa(routes!(status, login, logout))
 }
 
 /// 构造会话服务；数据库可用时接入库内用户与角色，否则只认配置文件账号。
@@ -95,6 +59,15 @@ pub fn admin_auth(state: &AppState) -> AdminAuth {
 }
 
 /// 查询当前会话状态。
+#[utoipa::path(
+    get,
+    path = "/api/admin/session",
+    operation_id = "adminSessionStatus",
+    tag = "管理端",
+    summary = "查询会话状态",
+    description = "返回管理端鉴权是否启用、当前请求是否已通过校验，以及登录用户名与访问级别。",
+    responses(ApiOk<AdminSessionView>)
+)]
 async fn status(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -106,6 +79,16 @@ async fn status(
 }
 
 /// 登录：按 IP + 用户名限流并记录结构化审计日志，校验凭据后写入会话 Cookie。
+#[utoipa::path(
+    post,
+    path = "/api/admin/session",
+    operation_id = "adminSessionLogin",
+    tag = "管理端",
+    summary = "登录管理端",
+    description = "使用配置或数据库中的账号口令（username + password）换取会话；成功后响应携带 `Set-Cookie`；同一 IP 与用户名连续失败 5 次后锁定并返回 429/42902。",
+    request_body = AdminSessionRequest,
+    responses(ApiOk<AdminSessionView>)
+)]
 async fn login(
     State(state): State<Arc<AppState>>,
     connect_info: Option<Extension<ConnectInfo<SocketAddr>>>,
@@ -236,6 +219,15 @@ fn session_subject(session: Option<&str>) -> &'static str {
 }
 
 /// 登出：清空会话 Cookie。
+#[utoipa::path(
+    delete,
+    path = "/api/admin/session",
+    operation_id = "adminSessionLogout",
+    tag = "管理端",
+    summary = "退出管理端",
+    description = "清除会话 Cookie；未登录时同样返回成功。",
+    responses(ApiNoData)
+)]
 async fn logout(State(state): State<Arc<AppState>>) -> Response {
     let service = service(&state);
     let view = service.logout();
