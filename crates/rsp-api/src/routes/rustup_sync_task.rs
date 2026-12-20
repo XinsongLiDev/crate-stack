@@ -79,7 +79,7 @@ pub fn routes() -> DocumentedRoutes {
                     "创建同步任务",
                     "解析版本、创建快照并生成下载任务；`proxySelectionMode` 取 1 自动、2 指定。",
                     vec![],
-                    Some(json_body(create, false)),
+                    Some(json_body(create.clone(), false)),
                     with_ok(ok(Some(reference("RustupSyncTaskView")))),
                 ),
                 op(
@@ -235,6 +235,21 @@ pub fn routes() -> DocumentedRoutes {
                 with_ok(ok(Some(reference("RustupSyncTaskControlView")))),
             )],
         )
+        .documented(
+            "/api/rustup/sync-tasks/{task_id}/supplement",
+            post(supplement_task),
+            vec![op(
+                HttpMethod::Post,
+                "supplementRustupSyncTask",
+                "rustup 同步",
+                "补拉同步任务",
+                "为已结束的同步任务追加平台或组件并新建补拉任务；固定沿用源任务解析版本，\
+                 合并源任务范围，已缓存且校验通过的文件直接跳过。",
+                vec![path_id("task_id", "源同步任务 ID")],
+                Some(json_body(create, false)),
+                with_ok(ok(Some(reference("RustupSyncTaskView")))),
+            )],
+        )
 }
 
 /// 任务列表查询参数。
@@ -308,6 +323,21 @@ async fn create_task(
     let service = state.rustup_sync_task_service()?;
     let request = body.map(|Json(request)| request);
     let task = service.create_task(request).await?;
+    Ok(Json(ApiResult::ok(
+        task,
+        current_request_id().into_string(),
+    )))
+}
+
+async fn supplement_task(
+    State(state): State<Arc<AppState>>,
+    Path(task_id): Path<i64>,
+    body: Option<Json<CreateRustupSyncTaskRequest>>,
+) -> Result<Json<ApiResult<RustupSyncTaskView>>, ApiError> {
+    ensure_online(&state).await?;
+    let service = state.rustup_sync_task_service()?;
+    let request = body.map(|Json(request)| request);
+    let task = service.supplement_task(task_id, request).await?;
     Ok(Json(ApiResult::ok(
         task,
         current_request_id().into_string(),

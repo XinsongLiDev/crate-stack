@@ -36,9 +36,10 @@
             <span class="text-muted">{{ t('rustup.sync.fileProgress', { finished: row.finishedFiles ?? 0, total: row.totalFiles ?? 0, failed: row.failedFiles ?? 0 }) }} · {{ formatBytes(row.downloadedBytes) }} / {{ formatBytes(row.totalBytes) }}</span>
           </template>
         </el-table-column>
-        <el-table-column :label="t('common.actions')" width="290" fixed="right">
+        <el-table-column :label="t('common.actions')" width="380" fixed="right">
           <template #default="{ row }">
             <el-button link type="primary" @click="openLive(row)">{{ t('rustup.sync.live') }}</el-button>
+            <el-button link type="primary" :disabled="!canSupplement(row)" @click="openSupplement(row)">{{ t('rustup.sync.supplement') }}</el-button>
             <el-button link type="primary" :disabled="!canPause(row)" @click="control(row, 'pause')">{{ t('rustup.sync.pause') }}</el-button>
             <el-button link type="primary" :disabled="!canResume(row)" @click="control(row, 'resume')">{{ t('rustup.sync.resume') }}</el-button>
             <el-button link type="warning" :disabled="!isActive(row)" @click="control(row, 'stop')">{{ t('rustup.sync.stop') }}</el-button>
@@ -59,9 +60,9 @@
       </div>
     </el-card>
 
-    <RustupSyncTaskLiveDrawer v-model="liveVisible" :row="liveRow" @changed="load" />
+    <RustupSyncTaskLiveDrawer v-model="liveVisible" :row="liveRow" @changed="load" @supplement="supplementFromLive" />
 
-    <RustupSyncTaskCreateDialog v-model="createVisible" @created="load" />
+    <RustupSyncTaskCreateDialog v-model="createVisible" :source-task-id="supplementTaskId" @created="load" />
   </div>
 </template>
 
@@ -104,6 +105,8 @@ const statusFilter = ref<number | undefined>(undefined);
 const liveVisible = ref(false);
 const liveRow = ref<RustupSyncTaskResponse | null>(null);
 const createVisible = ref(false);
+/** 补拉源任务 id；为空表示新建任务。 */
+const supplementTaskId = ref<number | null>(null);
 
 /** 计算进度百分比。 */
 function percentOf(row: RustupSyncTaskResponse): number {
@@ -123,6 +126,11 @@ function canPause(row: RustupSyncTaskResponse): boolean {
 /** 是否可恢复。 */
 function canResume(row: RustupSyncTaskResponse): boolean {
   return Number(row.status) === 3;
+}
+
+/** 是否可补拉：只有已结束且已解析出版本的任务可以追加范围。 */
+function canSupplement(row: RustupSyncTaskResponse): boolean {
+  return [5, 6, 7, 8, 9].includes(Number(row.status)) && Boolean((row.resolvedVersion ?? '').trim());
 }
 
 /** 加载任务列表。 */
@@ -151,7 +159,20 @@ function openLive(row: RustupSyncTaskResponse): void {
 
 /** 打开新建对话框。 */
 function openCreate(): void {
+  supplementTaskId.value = null;
   createVisible.value = true;
+}
+
+/** 打开补拉对话框。 */
+function openSupplement(row: RustupSyncTaskResponse): void {
+  supplementTaskId.value = row.id;
+  createVisible.value = true;
+}
+
+/** 从实时抽屉跳转到补拉对话框。 */
+function supplementFromLive(row: RustupSyncTaskResponse): void {
+  liveVisible.value = false;
+  openSupplement(row);
 }
 
 /** 执行控制动作。 */

@@ -30,6 +30,7 @@
         <el-button :disabled="!live.availableActions?.includes(3)" @click="control(live.task, 'stop')">{{ t('rustup.sync.stop') }}</el-button>
         <el-button type="danger" :disabled="!live.availableActions?.includes(4)" @click="control(live.task, 'cancel')">{{ t('common.cancel') }}</el-button>
         <el-button type="warning" :disabled="!live.availableActions?.includes(5)" @click="control(live.task, 'retry-failed')">{{ t('rustup.sync.retryFailed') }}</el-button>
+        <el-button type="primary" :disabled="!canSupplement(live.task)" @click="emit('supplement', live.task)">{{ t('rustup.sync.supplement') }}</el-button>
       </div>
 
       <el-descriptions :column="3" border size="small">
@@ -111,6 +112,8 @@ const emit = defineEmits<{
   (e: 'update:modelValue', value: boolean): void;
   /** 抽屉内执行控制动作后通知父页刷新列表。 */
   (e: 'changed'): void;
+  /** 请求对已结束任务发起补拉。 */
+  (e: 'supplement', row: RustupSyncTaskResponse): void;
 }>();
 
 const { t } = useI18n();
@@ -122,6 +125,11 @@ const fileStatus = ref<number | undefined>(undefined);
 let pollingInFlight = false;
 
 const liveTitle = computed(() => (live.value ? t('rustup.sync.liveTitleWithId', { id: live.value.task.id }) : t('rustup.sync.liveTitle')));
+
+/** 是否可补拉：只有已结束且已解析出版本的任务可以追加范围。 */
+function canSupplement(row: RustupSyncTaskResponse): boolean {
+  return [5, 6, 7, 8, 9].includes(Number(row.status)) && Boolean((row.resolvedVersion ?? '').trim());
+}
 
 /** 实时视图里的平台摘要：Host 与 Target 已是同一份选择，合并去重后展示。 */
 function platformSummary(view: RustupSyncTaskLiveResponse): string {

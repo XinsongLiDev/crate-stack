@@ -45,8 +45,8 @@ use crate::registry::{
     RustupArtifactRegistryService, slash_path,
 };
 use crate::snapshot_sync::{
-    RustupSnapshotOnlineSyncService, RustupSnapshotSyncRequest, SNAPSHOT_MODE_METADATA,
-    normalize_hash, resolve_mode,
+    RustupSnapshotOnlineSyncService, RustupSnapshotSyncRequest, SNAPSHOT_MODE_FULL,
+    SNAPSHOT_MODE_METADATA, SNAPSHOT_MODE_SELECTED, normalize_hash, resolve_mode,
 };
 use crate::version::normalize_version;
 use utoipa::ToSchema;

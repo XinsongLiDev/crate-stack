@@ -74,5 +74,15 @@ export default {
   'rustup.sync.precheckElapsed': '耗时',
   'rustup.sync.precheckVersion': '解析版本',
   'rustup.sync.precheckFiles': '文件/矩阵',
-  'rustup.sync.precheckMessage': '说明'
+  'rustup.sync.precheckMessage': '说明',
+  'rustup.sync.supplement': '补拉',
+  'rustup.sync.supplementTitleWithId': '补拉同步任务 #{id}',
+  'rustup.sync.supplementHint': '在源任务已选平台与组件的基础上追加新的范围；源任务范围始终保留，已缓存的工具链文件不会重复下载。',
+  'rustup.sync.supplementVersionHint': '固定沿用源任务解析版本，保证复用同一快照',
+  'rustup.sync.supplementModeHint': '源任务为完整模式时补拉保持完整模式；否则可选按选择范围或完整模式拉取',
+  'rustup.sync.supplementComponentHint': '源任务组件范围会在补拉中保留；这里选择的组件会追加到源范围',
+  'rustup.sync.supplementLoadingSource': '正在读取源任务…',
+  'rustup.sync.supplementSourceLoadFailed': '读取源任务失败，请关闭后重试',
+  'rustup.sync.supplementSubmit': '创建补拉任务',
+  'rustup.sync.supplementCreated': '已创建补拉任务 #{id}',
 };

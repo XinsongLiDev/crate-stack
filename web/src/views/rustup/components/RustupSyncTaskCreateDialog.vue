@@ -1,13 +1,39 @@
 <template>
-  <el-dialog :model-value="modelValue" :title="t('rustup.sync.createTitle')" width="640px" @update:model-value="onVisibleChange">
+  <el-dialog :model-value="modelValue" :title="dialogTitle" width="640px" @update:model-value="onVisibleChange">
+    <el-alert
+      v-if="supplementMode"
+      type="info"
+      :closable="false"
+      show-icon
+      class="mb-3"
+      :title="t('rustup.sync.supplementHint')"
+    />
+    <el-alert
+      v-if="supplementMode && supplementLoading"
+      type="info"
+      :closable="false"
+      show-icon
+      class="mb-3"
+      :title="t('rustup.sync.supplementLoadingSource')"
+    />
+    <el-alert
+      v-if="supplementMode && supplementLoadError"
+      type="error"
+      :closable="false"
+      show-icon
+      class="mb-3"
+      :title="t('rustup.sync.supplementSourceLoadFailed')"
+    />
     <el-form :model="form" label-width="auto">
-      <el-form-item :label="t('rustup.sync.channel')">
+      <el-form-item v-if="!supplementMode" :label="t('rustup.sync.channel')">
         <el-select v-model="form.channel" class="w-full">
           <el-option v-for="item in RUSTUP_CHANNELS" :key="item" :label="item" :value="item" />
         </el-select>
       </el-form-item>
       <el-form-item :label="t('rustup.sync.version')">
+        <el-input v-if="supplementMode" :model-value="form.version" disabled />
         <el-select
+          v-else
           v-model="form.version"
           filterable
           clearable
@@ -23,12 +49,13 @@
             <span class="version-empty">{{ versionsLoading ? t('rustup.sync.versionLoading') : t('rustup.sync.versionEmpty') }}</span>
           </template>
         </el-select>
-        <span class="field-hint">{{ t('rustup.sync.versionHint') }}</span>
+        <span class="field-hint">{{ supplementMode ? t('rustup.sync.supplementVersionHint') : t('rustup.sync.versionHint') }}</span>
       </el-form-item>
       <el-form-item :label="t('rustup.sync.syncMode')">
-        <el-select v-model="form.mode" class="w-full">
-          <el-option v-for="item in RustupSnapshotModeOptions" :key="item.code" :label="textOf(item)" :value="item.code" />
+        <el-select v-model="form.mode" :disabled="supplementMode && sourceSyncMode === 3" class="w-full">
+          <el-option v-for="item in syncModeOptions" :key="item.code" :label="textOf(item)" :value="item.code" />
         </el-select>
+        <span v-if="supplementMode" class="field-hint">{{ t('rustup.sync.supplementModeHint') }}</span>
       </el-form-item>
       <el-form-item :label="t('rustup.sync.targetPlatforms')">
         <PlatformPicker
@@ -60,7 +87,7 @@
             :value="item.value"
           />
         </el-select>
-        <span class="field-hint">{{ t('rustup.sync.componentScopeHint') }}</span>
+        <span class="field-hint">{{ supplementMode ? t('rustup.sync.supplementComponentHint') : t('rustup.sync.componentScopeHint') }}</span>
       </el-form-item>
       <el-form-item v-if="componentScope === CUSTOM_COMPONENT_SCOPE" :label="t('rustup.sync.componentList')">
         <el-select
@@ -146,7 +173,14 @@
 
     <template #footer>
       <el-button @click="onVisibleChange(false)">{{ t('common.cancel') }}</el-button>
-      <el-button type="primary" :loading="creating" @click="submitCreate">{{ t('common.create') }}</el-button>
+      <el-button
+        type="primary"
+        :loading="creating"
+        :disabled="supplementMode && (supplementLoading || supplementLoadError)"
+        @click="submitCreate"
+      >
+        {{ supplementMode ? t('rustup.sync.supplementSubmit') : t('common.create') }}
+      </el-button>
     </template>
   </el-dialog>
 </template>
@@ -160,7 +194,9 @@ import {
   checkRustupMetadata,
   createRustupSyncTask,
   fetchRustupCatalog,
+  fetchRustupSyncTaskLive,
   fetchRustupSyncVersionOptions,
+  supplementRustupSyncTask,
   RUSTUP_CHANNELS,
   type RustupSyncVersionOption
 } from '@/api/rustup';
@@ -171,7 +207,8 @@ import type {
   ProxyRepositoryResponse,
   RustupGroupResponse,
   RustupMetadataCheckResponse,
-  RustupPlatformResponse
+  RustupPlatformResponse,
+  RustupSyncTaskLiveResponse
 } from '@/api/types';
 import { CUSTOM_COMPONENT_SCOPE, resolveComponentScope } from '../componentScope';
 
@@ -180,6 +217,8 @@ defineOptions({ name: 'RustupSyncTaskCreateDialog' });
 const props = defineProps<{
   /** 对话框是否可见。 */
   modelValue: boolean;
+  /** 补拉源任务 id；为空表示创建全新同步任务。 */
+  sourceTaskId?: number | null;
 }>();
 
 const emit = defineEmits<{
@@ -199,6 +238,19 @@ const MAX_PROXY_PAGES = 50;
 const { t } = useI18n();
 
 const creating = ref(false);
+/** 是否处于补拉模式。 */
+const supplementMode = computed(() => Boolean(props.sourceTaskId));
+/** 补拉源任务读取状态。 */
+const supplementLoading = ref(false);
+const supplementLoadError = ref(false);
+/** 补拉源任务的同步模式，用于锁定下拉范围。 */
+const sourceSyncMode = ref<number | null>(null);
+/** 对话框标题。 */
+const dialogTitle = computed(() =>
+  supplementMode.value && props.sourceTaskId
+    ? t('rustup.sync.supplementTitleWithId', { id: props.sourceTaskId })
+    : t('rustup.sync.createTitle')
+);
 /** 版本候选，来自版本目录。 */
 const versionOptions = ref<RustupSyncVersionOption[]>([]);
 const versionsLoading = ref(false);
@@ -244,6 +296,14 @@ const componentScopeOptions = computed(() => [
   })),
   { value: CUSTOM_COMPONENT_SCOPE, label: t('rustup.sync.componentScope.custom') }
 ]);
+
+/** 补拉时可选同步模式：完整模式源保持完整，其余只允许选择范围或完整。 */
+const syncModeOptions = computed(() => {
+  if (supplementMode.value && sourceSyncMode.value !== 3) {
+    return RustupSnapshotModeOptions.filter((item) => item.code === 2 || item.code === 3);
+  }
+  return RustupSnapshotModeOptions;
+});
 
 /** 组件组展示名：已知组走界面语言，未知组回退后端 label / name。 */
 function componentScopeLabel(group: RustupGroupResponse): string {
@@ -313,23 +373,104 @@ function proxyLabel(item: ProxyRepositoryResponse): string {
   return `${item.name} · ${item.code}`;
 }
 
-/** 打开对话框时按需加载候选。 */
-function openCreate(): void {
+/** 重置对话框表单与补拉状态。 */
+function resetForm(): void {
+  form.channel = 'stable';
+  form.version = '';
+  form.mode = 2;
+  form.includeRustup = true;
+  form.components = [];
+  form.proxySelectionMode = 1;
+  form.proxyRepositoryIds = [];
+  platformSelection.value = [];
+  componentScope.value = 'minimal';
+  if (componentGroups.value.length > 0 && !componentGroups.value.some((item) => item.name === componentScope.value)) {
+    componentScope.value = componentGroups.value[0].name;
+  }
   precheck.value = null;
-  void loadCatalog();
-  void loadProxyOptions();
+  sourceSyncMode.value = null;
+  supplementLoading.value = false;
+  supplementLoadError.value = false;
+}
+
+/** 比较两组组件（忽略空值、顺序与重复项）。 */
+function sameComponentSet(left: string[], right: string[]): boolean {
+  const a = [...new Set(left.map((item) => item.trim()).filter(Boolean))].sort();
+  const b = [...new Set(right.map((item) => item.trim()).filter(Boolean))].sort();
+  return a.length === b.length && a.every((item, index) => item === b[index]);
+}
+
+/** 用源任务范围回填补拉表单。 */
+function applySupplementSource(live: RustupSyncTaskLiveResponse): void {
+  const task = live.task;
+  sourceSyncMode.value = Number(task.syncMode);
+  form.version = task.resolvedVersion ?? task.requestedVersion ?? '';
+  form.mode = sourceSyncMode.value === 3 ? 3 : 2;
+  form.includeRustup = Boolean(task.includeRustup);
+  platformSelection.value = [...new Set([...(live.hostTriples ?? []), ...(live.targetTriples ?? [])])];
+  const components = [...(live.components ?? [])];
+  const matchedGroup = componentGroups.value.find((group) => sameComponentSet(group.values ?? [], components));
+  if (matchedGroup) {
+    componentScope.value = matchedGroup.name;
+    form.components = [];
+  } else {
+    componentScope.value = CUSTOM_COMPONENT_SCOPE;
+    form.components = components;
+  }
+  form.proxySelectionMode = Number(task.proxySelectionMode ?? 1);
+  form.proxyRepositoryIds = [...(live.proxyRepositoryIds ?? [])];
+}
+
+/** 打开序号，防止快速切换对话框时旧请求结果覆盖新表单。 */
+let openSequence = 0;
+/** 上一次打开是否为补拉模式，用于避免补拉数据残留到新建表单。 */
+let previousSupplementMode = false;
+
+/** 打开对话框时按需加载候选；补拉模式读取源任务后回填。 */
+async function openDialog(): Promise<void> {
+  const sequence = ++openSequence;
+  const isSupplement = Boolean(props.sourceTaskId);
+  if (isSupplement || previousSupplementMode) {
+    resetForm();
+  }
+  previousSupplementMode = isSupplement;
+  const catalogPromise = loadCatalog();
+  void loadProxyOptions().catch(() => undefined);
+  if (props.sourceTaskId) {
+    supplementLoading.value = true;
+    supplementLoadError.value = false;
+    try {
+      const [live] = await Promise.all([
+        fetchRustupSyncTaskLive(props.sourceTaskId, { filePage: 1, fileSize: 1 }),
+        catalogPromise
+      ]);
+      if (sequence !== openSequence) {
+        return;
+      }
+      applySupplementSource(live);
+    } catch {
+      if (sequence !== openSequence) {
+        return;
+      }
+      supplementLoadError.value = true;
+      ElMessage.error(t('rustup.sync.supplementSourceLoadFailed'));
+    } finally {
+      if (sequence === openSequence) {
+        supplementLoading.value = false;
+      }
+    }
+    return;
+  }
   if (versionsLoaded || versionsLoading.value) {
     return;
   }
   versionsLoading.value = true;
-  fetchRustupSyncVersionOptions()
-    .then((options) => {
-      versionOptions.value = options;
-      versionsLoaded = true;
-    })
-    .finally(() => {
-      versionsLoading.value = false;
-    });
+  try {
+    versionOptions.value = await fetchRustupSyncVersionOptions();
+    versionsLoaded = true;
+  } finally {
+    versionsLoading.value = false;
+  }
 }
 
 /** 切回自动模式时清空已指定的代理，避免提交无意义的 id 列表。 */
@@ -357,7 +498,7 @@ watch(
     if (!visible) {
       return;
     }
-    openCreate();
+    void openDialog();
   }
 );
 
@@ -374,7 +515,7 @@ async function runPrecheck(): Promise<void> {
   prechecking.value = true;
   try {
     precheck.value = await checkRustupMetadata({
-      channel: form.channel,
+      ...(supplementMode.value ? {} : { channel: form.channel }),
       version: form.version || undefined,
       proxySelectionMode: form.proxySelectionMode,
       proxyRepositoryIds: form.proxySelectionMode === 2 ? form.proxyRepositoryIds : []
@@ -384,7 +525,7 @@ async function runPrecheck(): Promise<void> {
   }
 }
 
-/** 创建同步任务。 */
+/** 创建同步任务或补拉任务。 */
 async function submitCreate(): Promise<void> {
   const proxyIds = form.proxyRepositoryIds ?? [];
   if (form.proxySelectionMode === 2 && proxyIds.length === 0) {
@@ -397,8 +538,27 @@ async function submitCreate(): Promise<void> {
     ElMessage.warning(t('rustup.sync.componentScopeMissing'));
     return;
   }
+  if (supplementMode.value && (!props.sourceTaskId || supplementLoading.value || supplementLoadError.value)) {
+    return;
+  }
   creating.value = true;
   try {
+    if (supplementMode.value && props.sourceTaskId) {
+      const task = await supplementRustupSyncTask(props.sourceTaskId, {
+        version: form.version,
+        mode: form.mode,
+        includeRustup: form.includeRustup,
+        components,
+        hostTriples: platformSelection.value,
+        targetTriples: platformSelection.value,
+        proxySelectionMode: form.proxySelectionMode,
+        proxyRepositoryIds: form.proxySelectionMode === 2 ? proxyIds : []
+      });
+      emit('update:modelValue', false);
+      ElMessage.success(t('rustup.sync.supplementCreated', { id: task.id }));
+      emit('created');
+      return;
+    }
     const task = await createRustupSyncTask({
       ...form,
       components,

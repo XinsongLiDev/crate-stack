@@ -18,8 +18,8 @@ use axum::routing::get;
 use axum_test::TestServer;
 use rsp_api::AppState;
 use rsp_infra::entity::{
-    proxy_repository, repository, repository_proxy_binding, rustup_snapshot, rustup_sync_task,
-    rustup_sync_task_file,
+    proxy_repository, repository, repository_proxy_binding, rustup_package_file, rustup_snapshot,
+    rustup_sync_task, rustup_sync_task_file,
 };
 use sea_orm::sea_query::Expr;
 use sea_orm::{ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, Set};
@@ -390,6 +390,27 @@ fn manifest_with_package(root: &str, payload: &[u8]) -> String {
     text
 }
 
+/// 在基础 manifest 上追加同一 host 的额外组件包。
+fn manifest_with_components(
+    root: &str,
+    rust_payload: &[u8],
+    components: &[(&str, &[u8])],
+) -> String {
+    let mut text = manifest_with_package(root, rust_payload);
+    for (name, payload) in components {
+        text.push_str(&format!("[pkg.{name}]\nversion = \"1.79.0\"\n"));
+        text.push_str(&format!(
+            "[pkg.{name}.target.x86_64-unknown-linux-gnu]\navailable = true\n"
+        ));
+        text.push_str(&format!(
+            "xz_url = \"{root}/dist/2024-06-13/{name}-1.79.0-x86_64-unknown-linux-gnu.tar.xz\"\n"
+        ));
+        text.push_str(&format!("xz_hash = \"{}\"\n", sha256_hex(payload)));
+        text.push_str(&format!("xz_size = {}\n", payload.len()));
+    }
+    text
+}
+
 async fn create_task(server: &TestServer, body: Value) -> axum_test::TestResponse {
     server.post("/api/rustup/sync-tasks").json(&body).await
 }
@@ -736,6 +757,147 @@ async fn full_mode_downloads_files_to_dist_cache() {
     assert_eq!(bytes, payload);
 }
 
+/// 任务完成后补拉额外组件：沿用源解析版本与代理、合并既有范围并复用已缓存文件。
+#[tokio::test]
+async fn supplement_task_appends_components_and_reuses_cache() {
+    let Some((state, database, root)) = prepare().await else {
+        return;
+    };
+    let rust_payload = b"supplement-rust-package".to_vec();
+    let rustfmt_payload = b"supplement-rustfmt-package".to_vec();
+    let clippy_payload = b"supplement-clippy-package".to_vec();
+    let rust_stub = rust_payload.clone();
+    let rustfmt_stub = rustfmt_payload.clone();
+    let clippy_stub = clippy_payload.clone();
+    let root_url = upstream_with(move |base| {
+        let manifest = manifest_with_components(
+            &base,
+            &rust_stub,
+            &[
+                ("rustfmt", rustfmt_stub.as_slice()),
+                ("clippy", clippy_stub.as_slice()),
+            ],
+        );
+        let rust = rust_stub.clone();
+        let rustfmt = rustfmt_stub.clone();
+        let clippy = clippy_stub.clone();
+        move |path: String| {
+            if path == "dist/channel-rust-stable.toml" || path == "dist/channel-rust-1.79.0.toml" {
+                (200, manifest.clone().into_bytes())
+            } else if path.ends_with("rustc-1.79.0-x86_64-unknown-linux-gnu.tar.xz") {
+                (200, rust.clone())
+            } else if path.ends_with("rustfmt-1.79.0-x86_64-unknown-linux-gnu.tar.xz") {
+                (200, rustfmt.clone())
+            } else if path.ends_with("clippy-1.79.0-x86_64-unknown-linux-gnu.tar.xz") {
+                (200, clippy.clone())
+            } else {
+                (404, Vec::new())
+            }
+        }
+    })
+    .await;
+    let proxy_id = seed_rustup_proxy(&database, &root_url).await;
+    let server = server(Arc::clone(&state));
+    let created = create_task(
+        &server,
+        json!({
+            "version": "stable",
+            "mode": 2,
+            "hostTriples": ["x86_64-unknown-linux-gnu"],
+            "components": ["rustfmt"],
+            "proxySelectionMode": 2,
+            "proxyRepositoryIds": [proxy_id]
+        }),
+    )
+    .await;
+    created.assert_status_ok();
+    let source_id = created.json::<Value>()["data"]["id"]
+        .as_i64()
+        .expect("任务 ID");
+    let source = wait_for_status(&server, source_id, &[6, 7, 8]).await;
+    assert_eq!(
+        source["data"]["status"].as_i64(),
+        Some(6),
+        "源任务应成功：{source}"
+    );
+    assert_eq!(source["data"]["totalFiles"].as_i64(), Some(2));
+    assert_eq!(source["data"]["finishedFiles"].as_i64(), Some(2));
+    let snapshot_id = source["data"]["snapshotId"].as_i64().expect("快照 ID");
+
+    let supplement = server
+        .post(&format!("/api/rustup/sync-tasks/{source_id}/supplement"))
+        .json(&json!({ "mode": 2, "components": ["clippy"] }))
+        .await;
+    supplement.assert_status_ok();
+    let created_supplement: Value = supplement.json();
+    let supplement_id = created_supplement["data"]["id"]
+        .as_i64()
+        .expect("补拉任务 ID");
+    assert_ne!(supplement_id, source_id);
+    assert_eq!(
+        created_supplement["data"]["requestedVersion"].as_str(),
+        Some("1.79.0")
+    );
+    assert_eq!(created_supplement["data"]["syncMode"].as_i64(), Some(2));
+    let followed = wait_for_status(&server, supplement_id, &[6, 7, 8]).await;
+    assert_eq!(
+        followed["data"]["status"].as_i64(),
+        Some(6),
+        "补拉任务应成功：{followed}"
+    );
+    assert_eq!(followed["data"]["snapshotId"].as_i64(), Some(snapshot_id));
+    assert_eq!(followed["data"]["resolvedVersion"].as_str(), Some("1.79.0"));
+    assert_eq!(followed["data"]["totalFiles"].as_i64(), Some(3));
+    assert_eq!(followed["data"]["finishedFiles"].as_i64(), Some(3));
+    assert_eq!(followed["data"]["skippedFiles"].as_i64(), Some(2));
+
+    let selected = rustup_package_file::Entity::find()
+        .filter(rustup_package_file::Column::SnapshotId.eq(snapshot_id))
+        .filter(rustup_package_file::Column::Selected.eq(true))
+        .all(&database)
+        .await
+        .expect("查询选中包失败");
+    let mut names = selected
+        .iter()
+        .map(|file| file.package_name.as_str())
+        .collect::<Vec<_>>();
+    names.sort_unstable();
+    assert_eq!(names, vec!["clippy", "rust", "rustfmt"]);
+    let clippy_cached = root
+        .join("rustup/dist-cache/dist/2024-06-13/clippy-1.79.0-x86_64-unknown-linux-gnu.tar.xz");
+    assert_eq!(
+        std::fs::read(&clippy_cached).expect("读取 clippy 缓存"),
+        clippy_payload
+    );
+
+    let wrong_version = server
+        .post(&format!("/api/rustup/sync-tasks/{source_id}/supplement"))
+        .json(&json!({ "version": "1.80.0", "mode": 2 }))
+        .await;
+    wrong_version.assert_status_bad_request();
+    let wrong_version: Value = wrong_version.json();
+    assert_eq!(wrong_version["code"].as_str(), Some("40003"));
+
+    rustup_sync_task::Entity::update_many()
+        .col_expr(rustup_sync_task::Column::Status, Expr::value(2))
+        .filter(rustup_sync_task::Column::Id.eq(source_id))
+        .exec(&database)
+        .await
+        .expect("更新源任务状态失败");
+    let active = server
+        .post(&format!("/api/rustup/sync-tasks/{source_id}/supplement"))
+        .json(&json!({ "mode": 2 }))
+        .await;
+    active.assert_status_conflict();
+    let active: Value = active.json();
+    assert_eq!(active["code"].as_str(), Some("40901"));
+    rustup_sync_task::Entity::update_many()
+        .col_expr(rustup_sync_task::Column::Status, Expr::value(6))
+        .filter(rustup_sync_task::Column::Id.eq(source_id))
+        .exec(&database)
+        .await
+        .expect("恢复源任务状态失败");
+}
 /// 一个代理失败后必须立即切换到下一个代理，不能先在坏源上把重试次数耗尽。
 #[tokio::test]
 async fn bad_proxy_is_tried_once_before_switching_to_next_proxy() {

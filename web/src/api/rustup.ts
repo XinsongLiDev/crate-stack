@@ -113,6 +113,11 @@ export function createRustupSyncTask(payload: CreateRustupSyncRequest): Promise<
   return post<RustupSyncTaskResponse>('/rustup/sync-tasks', payload);
 }
 
+/** 对已结束的 Rustup 同步任务追加范围并创建补拉任务。 */
+export function supplementRustupSyncTask(taskId: number, payload: CreateRustupSyncRequest): Promise<RustupSyncTaskResponse> {
+  return post<RustupSyncTaskResponse>(`/rustup/sync-tasks/${taskId}/supplement`, payload);
+}
+
 /** 分页查询同步任务。 */
 export function fetchRustupSyncTasks(query: RustupSyncTaskQuery): Promise<PageResult<RustupSyncTaskResponse>> {
   return get<PageResult<RustupSyncTaskResponse>>('/rustup/sync-tasks', { ...query });

@@ -4,6 +4,29 @@ use rsp_platform::proxy::{ProxyProtocolSet, ProxyProtocolType};
 
 use super::*;
 
+/// 创建同步或补拉任务时已解析并规范化后的参数。
+struct PreparedSyncTask {
+    title: String,
+    request_json: String,
+    requested_version: String,
+    sync_mode: i32,
+    include_rustup: bool,
+    proxy_mode: i32,
+    host_triples: Vec<String>,
+    target_triples: Vec<String>,
+    components: Vec<String>,
+    proxies: Vec<ProxySnapshot>,
+}
+
+fn merge_lists(base: &[String], extra: &[String]) -> Vec<String> {
+    normalize_list(base.iter().chain(extra.iter()).map(String::as_str))
+}
+
+fn to_json_list(values: &[String]) -> Result<String, AppError> {
+    serde_json::to_string(values)
+        .map_err(|error| AppError::new(ErrorCode::CargoExportJsonInvalid).with_source(error))
+}
+
 impl RustupSyncTaskService {
     /// 创建同步任务。
     pub async fn create_task(
@@ -28,12 +51,165 @@ impl RustupSyncTaskService {
             .await?;
         let request_json = serde_json::to_string(&request)
             .map_err(|error| AppError::new(ErrorCode::CargoExportJsonInvalid).with_source(error))?;
+        self.insert_and_spawn_task(PreparedSyncTask {
+            title: format!("rustup 同步 {requested_version}"),
+            request_json,
+            requested_version,
+            sync_mode,
+            include_rustup: request.include_rustup.unwrap_or(false),
+            proxy_mode,
+            host_triples,
+            target_triples,
+            components,
+            proxies,
+        })
+        .await
+    }
+
+    /// 为已结束的同步任务创建补拉任务：沿用源任务解析版本并追加平台/组件范围。
+    pub async fn supplement_task(
+        &self,
+        source_task_id: i64,
+        request: Option<CreateRustupSyncTaskRequest>,
+    ) -> Result<RustupSyncTaskView, AppError> {
+        let source = self.require_task(source_task_id).await?;
+        if !matches!(
+            source.status,
+            TASK_STATUS_STOPPED
+                | TASK_STATUS_SUCCESS
+                | TASK_STATUS_PARTIAL_FAILED
+                | TASK_STATUS_FAILED
+                | TASK_STATUS_CANCELED
+        ) {
+            return Err(AppError::with_message(
+                ErrorCode::ArtifactDuplicate,
+                "只有已结束的同步任务可以补拉",
+            ));
+        }
+        let resolved_version = source
+            .resolved_version
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned)
+            .ok_or_else(|| {
+                AppError::with_message(
+                    ErrorCode::CargoExportFileNameInvalid,
+                    "源任务尚未解析出版本，无法补拉",
+                )
+            })?;
+        let request = request.unwrap_or_default();
+        if let Some(raw_version) =
+            first_present(request.version.as_deref(), request.channel.as_deref())
+        {
+            let requested_version = normalize_version(raw_version)?;
+            if requested_version != resolved_version {
+                return Err(AppError::with_message(
+                    ErrorCode::CargoExportFileNameInvalid,
+                    "补拉必须沿用源任务解析版本",
+                ));
+            }
+        }
+        let sync_mode = if source.sync_mode == SNAPSHOT_MODE_FULL {
+            SNAPSHOT_MODE_FULL
+        } else {
+            match request.mode {
+                None | Some(SNAPSHOT_MODE_SELECTED) => SNAPSHOT_MODE_SELECTED,
+                Some(SNAPSHOT_MODE_FULL) => SNAPSHOT_MODE_FULL,
+                Some(SNAPSHOT_MODE_METADATA) => {
+                    return Err(AppError::with_message(
+                        ErrorCode::CargoExportFileNameInvalid,
+                        "补拉不能只同步元数据",
+                    ));
+                }
+                Some(_) => return Err(AppError::new(ErrorCode::CargoExportFileNameInvalid)),
+            }
+        };
+        let source_hosts = read_string_list(source.host_triples_json.as_deref())?;
+        let source_targets = read_string_list(source.target_triples_json.as_deref())?;
+        let source_components = read_string_list(source.components_json.as_deref())?;
+        let host_triples = merge_lists(&source_hosts, &request.host_triples);
+        let mut target_triples = merge_lists(&source_targets, &request.target_triples);
+        if target_triples.is_empty()
+            && let Some(target) = request.target.as_deref()
+        {
+            target_triples = normalize_list(std::iter::once(target));
+        }
+        let components = merge_lists(&source_components, &request.components);
+        let include_rustup = source.include_rustup || request.include_rustup.unwrap_or(false);
+        let custom_proxy =
+            request.proxy_selection_mode.is_some() || !request.proxy_repository_ids.is_empty();
+        let proxy_mode = if custom_proxy {
+            let mode = match request.proxy_selection_mode {
+                Some(mode) => mode,
+                None if !request.proxy_repository_ids.is_empty() => PROXY_SELECTION_INCLUDE,
+                None => source.proxy_selection_mode,
+            };
+            resolve_proxy_selection_mode(Some(mode))?
+        } else {
+            resolve_proxy_selection_mode(Some(source.proxy_selection_mode))?
+        };
+        let proxies = if custom_proxy {
+            let ids = if request.proxy_repository_ids.is_empty() {
+                self.task_proxy_ids(source_task_id).await?
+            } else {
+                request.proxy_repository_ids.clone()
+            };
+            self.resolve_proxy_snapshots(proxy_mode, &ids).await?
+        } else {
+            self.task_proxies(source_task_id)
+                .await?
+                .iter()
+                .map(ProxySnapshot::from_model)
+                .collect()
+        };
+        let mut proxy_repository_ids: Vec<i64> = Vec::new();
+        for proxy in &proxies {
+            if let Some(id) = proxy.proxy_repository_id
+                && !proxy_repository_ids.contains(&id)
+            {
+                proxy_repository_ids.push(id);
+            }
+        }
+        let normalized_request = CreateRustupSyncTaskRequest {
+            channel: None,
+            target: None,
+            version: Some(resolved_version.clone()),
+            mode: Some(sync_mode),
+            include_rustup: Some(include_rustup),
+            host_triples: host_triples.clone(),
+            target_triples: target_triples.clone(),
+            components: components.clone(),
+            proxy_selection_mode: Some(proxy_mode),
+            proxy_repository_ids,
+        };
+        let request_json = serde_json::to_string(&normalized_request)
+            .map_err(|error| AppError::new(ErrorCode::CargoExportJsonInvalid).with_source(error))?;
+        self.insert_and_spawn_task(PreparedSyncTask {
+            title: format!("rustup 补拉 {resolved_version}"),
+            request_json,
+            requested_version: resolved_version,
+            sync_mode,
+            include_rustup,
+            proxy_mode,
+            host_triples,
+            target_triples,
+            components,
+            proxies,
+        })
+        .await
+    }
+
+    async fn insert_and_spawn_task(
+        &self,
+        prepared: PreparedSyncTask,
+    ) -> Result<RustupSyncTaskView, AppError> {
         let job = self
             .lifecycle()
             .create(
                 JobType::RustupSync,
-                &format!("rustup 同步 {requested_version}"),
-                Some(&request_json),
+                &prepared.title,
+                Some(&prepared.request_json),
             )
             .await?;
         let run_token = Uuid::new_v4().to_string();
@@ -41,21 +217,15 @@ impl RustupSyncTaskService {
         let model = rustup_sync_task::ActiveModel {
             job_id: Set(Some(job.id)),
             jobrunr_job_id: Set(Some(run_token.clone())),
-            requested_version: Set(requested_version),
-            sync_mode: Set(sync_mode),
-            include_rustup: Set(request.include_rustup.unwrap_or(false)),
+            requested_version: Set(prepared.requested_version),
+            sync_mode: Set(prepared.sync_mode),
+            include_rustup: Set(prepared.include_rustup),
             status: Set(TASK_STATUS_PENDING),
             phase: Set(TASK_PHASE_METADATA),
-            proxy_selection_mode: Set(proxy_mode),
-            host_triples_json: Set(Some(serde_json::to_string(&host_triples).map_err(
-                |error| AppError::new(ErrorCode::CargoExportJsonInvalid).with_source(error),
-            )?)),
-            target_triples_json: Set(Some(serde_json::to_string(&target_triples).map_err(
-                |error| AppError::new(ErrorCode::CargoExportJsonInvalid).with_source(error),
-            )?)),
-            components_json: Set(Some(serde_json::to_string(&components).map_err(
-                |error| AppError::new(ErrorCode::CargoExportJsonInvalid).with_source(error),
-            )?)),
+            proxy_selection_mode: Set(prepared.proxy_mode),
+            host_triples_json: Set(Some(to_json_list(&prepared.host_triples)?)),
+            target_triples_json: Set(Some(to_json_list(&prepared.target_triples)?)),
+            components_json: Set(Some(to_json_list(&prepared.components)?)),
             total_files: Set(0),
             finished_files: Set(0),
             failed_files: Set(0),
@@ -68,7 +238,7 @@ impl RustupSyncTaskService {
             updated_at: Set(now),
             ..Default::default()
         };
-        let task_id = match self.insert_task(model, proxies).await {
+        let task_id = match self.insert_task(model, prepared.proxies).await {
             Ok(task_id) => task_id,
             Err(error) => {
                 let message = describe_error(&error);

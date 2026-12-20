@@ -74,5 +74,15 @@ export default {
   'rustup.sync.precheckElapsed': 'Elapsed',
   'rustup.sync.precheckVersion': 'Resolved version',
   'rustup.sync.precheckFiles': 'Files / matrix',
-  'rustup.sync.precheckMessage': 'Message'
+  'rustup.sync.precheckMessage': 'Message',
+  'rustup.sync.supplement': 'Supplement',
+  'rustup.sync.supplementTitleWithId': 'Supplement sync task #{id}',
+  'rustup.sync.supplementHint': 'Append new platforms or components on top of the source task selection; the source scope is always kept and already cached toolchain files are not downloaded again.',
+  'rustup.sync.supplementVersionHint': 'Locked to the source task resolved version so the same snapshot is reused',
+  'rustup.sync.supplementModeHint': 'A full-mode source keeps full mode; otherwise choose selected scope or full mode',
+  'rustup.sync.supplementComponentHint': 'The source component scope is kept during supplement; components selected here are appended to it',
+  'rustup.sync.supplementLoadingSource': 'Loading source task…',
+  'rustup.sync.supplementSourceLoadFailed': 'Failed to load the source task; close and retry',
+  'rustup.sync.supplementSubmit': 'Create supplement task',
+  'rustup.sync.supplementCreated': 'Supplement task #{id} created',
 };
