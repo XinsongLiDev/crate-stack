@@ -5,10 +5,13 @@
 use std::sync::Arc;
 
 use axum::Json;
-use axum::extract::State;
+use axum::extract::{Path, State};
 use axum::http::HeaderMap;
 use rsp_common::ApiResult;
-use rsp_rustup::{RustupCatalogService, RustupCatalogView, resolve_dist_server};
+use rsp_rustup::{
+    RustupCatalogService, RustupCatalogView, RustupVersionPlatformsService,
+    RustupVersionPlatformsView, resolve_dist_server,
+};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use utoipa_axum::routes;
@@ -25,6 +28,7 @@ pub fn routes() -> DocumentedRoutes {
     DocumentedRoutes::new()
         .utoipa(routes!(catalog))
         .utoipa(routes!(client_config))
+        .utoipa(routes!(version_platforms))
 }
 
 /// rustup 客户端接入配置。
@@ -93,6 +97,42 @@ async fn client_config(
 
 fn service(state: &AppState) -> Result<RustupCatalogService, ApiError> {
     Ok(RustupCatalogService::new(state.require_database()?.clone()))
+}
+
+fn version_platforms_service(state: &AppState) -> Result<RustupVersionPlatformsService, ApiError> {
+    Ok(RustupVersionPlatformsService::new(
+        state.require_database()?.clone(),
+        state.config().clone(),
+        state.storage().clone(),
+    )
+    .with_health(Arc::clone(state.proxy_health()))
+    .with_cache(Arc::clone(state.rustup_version_platforms_cache())))
+}
+
+/// 查询指定版本可用的主机平台、目标平台与组件：GET /api/rustup/versions/{version}/platforms。
+#[utoipa::path(
+    get,
+    path = "/api/rustup/versions/{version}/platforms",
+    operation_id = "getRustupVersionPlatforms",
+    tag = "rustup 快照",
+    summary = "查询指定版本的可用平台与组件",
+    description = "按版本解析 rustup 平台目录，依次使用本地已有快照、本地 manifest 缓存（rustup/dist-cache/dist），最后经代理拉取上游 manifest。响应给出主机平台（具备 rust/cargo/rustc/rust-std 基础闭包）与目标平台（全部可用目标，含交叉编译目标）及各自组件；通道名会先解析为当前生效版本。",
+    params(
+        ("version" = String, Path, description = "rustup 版本或通道，例如 1.99.0 或 stable"),
+    ),
+    responses(ApiOk<RustupVersionPlatformsView>)
+)]
+async fn version_platforms(
+    State(state): State<Arc<AppState>>,
+    Path(version): Path<String>,
+) -> Result<Json<ApiResult<RustupVersionPlatformsView>>, ApiError> {
+    let data = version_platforms_service(&state)?
+        .platforms(&version)
+        .await?;
+    Ok(Json(ApiResult::ok(
+        data,
+        current_request_id().into_string(),
+    )))
 }
 
 /// 查询候选值目录：GET /api/rustup/catalog。

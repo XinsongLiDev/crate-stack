@@ -24,7 +24,7 @@ async fn openapi_document_exposes_all_paths() {
     let paths = body["paths"].as_object().expect("paths 必须是对象");
     // 数量与 docs/protocols/api.md「OpenAPI 文档与 Swagger UI」节的声明一致；
     // 新增或删除端点时必须同步该文档与本断言。
-    assert_eq!(paths.len(), 132, "路径数量与文档不一致：{}", paths.len());
+    assert_eq!(paths.len(), 133, "路径数量与文档不一致：{}", paths.len());
     let operations: usize = paths
         .values()
         .map(|item| {
@@ -37,7 +37,7 @@ async fn openapi_document_exposes_all_paths() {
                 .unwrap_or(0)
         })
         .sum();
-    assert_eq!(operations, 162, "操作数量与文档不一致：{operations}");
+    assert_eq!(operations, 163, "操作数量与文档不一致：{operations}");
     for expected in [
         "/api/health",
         "/api/health/ready",
@@ -70,6 +70,7 @@ async fn openapi_document_exposes_all_paths() {
         "/api/system/metrics",
         "/api/system/storage",
         "/api/rustup/catalog",
+        "/api/rustup/versions/{version}/platforms",
         "/api/rustup/catalog/client-config",
         "/api/rustup/metadata-check",
         "/api/rustup/cache",
@@ -85,10 +86,10 @@ async fn openapi_document_exposes_all_paths() {
     let schemas = body["components"]["schemas"]
         .as_object()
         .expect("components.schemas 必须是对象");
-    // 与 docs/protocols/api.md 声明的 128 个组件 schema 一致。
+    // 与 docs/protocols/api.md 声明的 130 个组件 schema 一致。
     assert_eq!(
         schemas.len(),
-        128,
+        130,
         "schema 数量与文档不一致：{}",
         schemas.len()
     );
@@ -106,6 +107,8 @@ async fn openapi_document_exposes_all_paths() {
     assert!(schemas.contains_key("PullRustupCacheRequest"));
     assert!(schemas.contains_key("TrimRustupCacheView"));
     assert!(schemas.contains_key("RustupPlatformView"));
+    assert!(schemas.contains_key("RustupVersionPlatformsView"));
+    assert!(schemas.contains_key("RustupVersionPlatformView"));
     assert!(schemas.contains_key("RustupSyncTaskFileCountsView"));
     assert!(schemas.contains_key("WebhookEndpointView"));
     assert!(schemas.contains_key("SystemMetricsView"));

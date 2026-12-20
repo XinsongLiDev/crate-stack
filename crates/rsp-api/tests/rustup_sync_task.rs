@@ -2539,3 +2539,103 @@ async fn snapshot_supplement_preview_and_pull_missing() {
     );
     assert!(clippy_path.is_file(), "失败快照补齐后应恢复缓存文件");
 }
+
+/// 带主机闭包与交叉目标的完整平台 manifest。
+fn manifest_with_platforms() -> String {
+    let mut text = String::from("[pkg.rust]\nversion = \"1.79.0\"\ndate = \"2024-06-13\"\n");
+    for package in ["rust", "rustc", "cargo", "rust-std"] {
+        text.push_str(&format!(
+            "[pkg.{package}.target.x86_64-unknown-linux-gnu]\navailable = true\n"
+        ));
+        text.push_str(&format!("xz_url = \"https://static.rust-lang.org/dist/2024-06-13/{package}-1.79.0-x86_64-unknown-linux-gnu.tar.xz\"\n"));
+        text.push_str(&format!("xz_hash = \"{}\"\n", "c".repeat(64)));
+        text.push_str("xz_size = 100\n");
+    }
+    text.push_str("[pkg.rust-std.target.wasm32-unknown-unknown]\navailable = true\n");
+    text.push_str("xz_url = \"https://static.rust-lang.org/dist/2024-06-13/rust-std-1.79.0-wasm32-unknown-unknown.tar.xz\"\n");
+    text.push_str(&format!("xz_hash = \"{}\"\n", "d".repeat(64)));
+    text.push_str("xz_size = 200\n");
+    text
+}
+
+#[tokio::test]
+async fn version_platforms_from_upstream_and_rejects_incompatible_scope() {
+    let Some((state, database, _root)) = prepare().await else {
+        return;
+    };
+    let manifest = manifest_with_platforms();
+    let root = upstream(move |path| {
+        if path == "dist/channel-rust-1.79.0.toml" {
+            (200, manifest.clone().into_bytes())
+        } else {
+            (404, Vec::new())
+        }
+    })
+    .await;
+    let proxy_id = seed_rustup_proxy(&database, &root).await;
+    let server = server(Arc::clone(&state));
+
+    let response = server.get("/api/rustup/versions/1.79.0/platforms").await;
+    response.assert_status_ok();
+    let body: Value = response.json();
+    let data = &body["data"];
+    assert_eq!(data["version"], json!("1.79.0"));
+    assert_eq!(data["resolvedVersion"], json!("1.79.0"));
+    assert_eq!(data["source"], json!("upstream"));
+    let hosts = data["hostPlatforms"]
+        .as_array()
+        .expect("hostPlatforms 数组");
+    assert!(
+        hosts
+            .iter()
+            .any(|item| item["triple"] == "x86_64-unknown-linux-gnu")
+    );
+    let targets = data["targetPlatforms"]
+        .as_array()
+        .expect("targetPlatforms 数组");
+    let wasm = targets
+        .iter()
+        .find(|item| item["triple"] == "wasm32-unknown-unknown")
+        .expect("交叉目标 wasm32-unknown-unknown");
+    assert_eq!(wasm["components"], json!(["rust-std"]));
+    assert!(
+        !hosts
+            .iter()
+            .any(|item| item["triple"] == "wasm32-unknown-unknown")
+    );
+
+    let invalid_host = create_task(
+        &server,
+        json!({
+            "version": "1.79.0",
+            "mode": 2,
+            "hostTriples": ["riscv64gc-unknown-linux-gnu"],
+            "proxySelectionMode": 2,
+            "proxyRepositoryIds": [proxy_id]
+        }),
+    )
+    .await;
+    assert_eq!(invalid_host.status_code().as_u16(), 400);
+    let body: Value = invalid_host.json();
+    assert_eq!(body["code"], "40003");
+    let message = body["message"].as_str().unwrap_or_default();
+    assert!(message.contains("不支持主机平台"), "{message}");
+
+    let invalid_component = create_task(
+        &server,
+        json!({
+            "version": "1.79.0",
+            "mode": 2,
+            "targetTriples": ["x86_64-unknown-linux-gnu"],
+            "components": ["clippy"],
+            "proxySelectionMode": 2,
+            "proxyRepositoryIds": [proxy_id]
+        }),
+    )
+    .await;
+    assert_eq!(invalid_component.status_code().as_u16(), 400);
+    let body: Value = invalid_component.json();
+    assert_eq!(body["code"], "40003");
+    let message = body["message"].as_str().unwrap_or_default();
+    assert!(message.contains("不包含组件"), "{message}");
+}

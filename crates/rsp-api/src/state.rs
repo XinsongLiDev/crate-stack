@@ -66,6 +66,8 @@ struct Inner {
     rustup_matrix_search_cache: Arc<RustupMatrixSearchCache>,
     metrics: Arc<crate::metrics::MetricsRegistry>,
     rustup_dirty_counters: Arc<rsp_rustup::DirtyCounterTasks>,
+    /// rustup 版本平台目录 manifest 缓存，平台接口与任务范围校验共享。
+    rustup_version_platforms_cache: Arc<rsp_rustup::RustupVersionPlatformsCache>,
     /// Webhook 启用订阅列表缓存，业务入队与投递循环共享同一份快照。
     webhook_subscriptions: Arc<WebhookSubscriptionCache>,
     /// 存储占用扫描结果缓存，避免每次轮询都全量遍历磁盘。
@@ -169,6 +171,9 @@ impl AppState {
                 )),
                 metrics: Arc::new(crate::metrics::MetricsRegistry::new()),
                 rustup_dirty_counters: Arc::new(rsp_rustup::DirtyCounterTasks::new()),
+                rustup_version_platforms_cache: Arc::new(
+                    rsp_rustup::RustupVersionPlatformsCache::new(),
+                ),
                 webhook_subscriptions: WebhookSubscriptionCache::new(),
                 storage_usage_cache: Arc::new(storage_usage_cache),
                 dashboard_storage_bytes_cache: Arc::new(dashboard_storage_bytes_cache),
@@ -221,7 +226,8 @@ impl AppState {
         )
         .with_queue(self.job_queue().cloned())
         .with_dirty_tasks(Arc::clone(&self.inner.rustup_dirty_counters))
-        .with_health(Arc::clone(self.proxy_health())))
+        .with_health(Arc::clone(self.proxy_health()))
+        .with_version_platforms_cache(Arc::clone(&self.inner.rustup_version_platforms_cache)))
     }
 
     /// rustup 同步任务的脏标记集合，供文件下载与统计刷新循环共享。
@@ -229,6 +235,11 @@ impl AppState {
     /// 集合按应用实例隔离，同一进程内不同数据库（集成测试各自 schema）互不干扰。
     pub fn rustup_dirty_counters(&self) -> &Arc<rsp_rustup::DirtyCounterTasks> {
         &self.inner.rustup_dirty_counters
+    }
+
+    /// rustup 版本平台目录 manifest 缓存。
+    pub fn rustup_version_platforms_cache(&self) -> &Arc<rsp_rustup::RustupVersionPlatformsCache> {
+        &self.inner.rustup_version_platforms_cache
     }
 
     /// 本地文件存储。

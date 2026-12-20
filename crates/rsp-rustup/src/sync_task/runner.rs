@@ -259,7 +259,10 @@ impl RustupSyncTaskService {
                     && targets.is_empty()
                     && components.is_empty()
                 {
-                    return Err(AppError::new(ErrorCode::CargoExportRegistryLimitExceeded));
+                    return Err(AppError::with_message(
+                        ErrorCode::CargoExportFileNameInvalid,
+                        "同步范围不能为空：请至少选择一个主机平台、目标平台或组件",
+                    ));
                 }
                 let files = rustup_package_file::Entity::find()
                     .filter(rustup_package_file::Column::SnapshotId.eq(snapshot_id))
@@ -311,7 +314,10 @@ impl RustupSyncTaskService {
                     })
                     .collect();
                 if selected.is_empty() {
-                    return Err(AppError::new(ErrorCode::CargoExportRegistryLimitExceeded));
+                    return Err(AppError::with_message(
+                        ErrorCode::CargoExportFileNameInvalid,
+                        "所选范围内没有可下载的 rustup 文件，请检查版本、平台与组件",
+                    ));
                 }
                 if task.preserve_selected {
                     // 补齐缓存不改变快照已选范围，只追加任务文件。

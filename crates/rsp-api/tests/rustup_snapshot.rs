@@ -162,6 +162,43 @@ async fn list_and_detail_return_snapshot() {
 }
 
 #[tokio::test]
+async fn version_platforms_uses_snapshot_and_resolves_channel_pointer() {
+    let Some((state, database, root)) = prepare().await else {
+        return;
+    };
+    let snapshot_id = seed_snapshot(&database, &root, "1.79.0", 3).await;
+    seed_pointer(&database, snapshot_id, "1.79.0").await;
+    let server = server(state);
+
+    let response = server.get("/api/rustup/versions/1.79.0/platforms").await;
+    response.assert_status_ok();
+    let body: Value = response.json();
+    let data = &body["data"];
+    assert_eq!(data["version"], json!("1.79.0"));
+    assert_eq!(data["resolvedVersion"], json!("1.79.0"));
+    assert_eq!(data["source"], json!("snapshot"));
+    let targets = data["targetPlatforms"]
+        .as_array()
+        .expect("targetPlatforms 数组");
+    assert!(
+        targets.iter().any(|item| {
+            item["triple"] == "x86_64-unknown-linux-gnu"
+                && item["components"] == json!(["rustc"])
+                && item["available"] == true
+        }),
+        "目标平台应包含 x86_64-unknown-linux-gnu: {targets:?}"
+    );
+
+    let response = server.get("/api/rustup/versions/stable/platforms").await;
+    response.assert_status_ok();
+    let body: Value = response.json();
+    let data = &body["data"];
+    assert_eq!(data["version"], json!("stable"));
+    assert_eq!(data["resolvedVersion"], json!("1.79.0"));
+    assert_eq!(data["source"], json!("snapshot"));
+}
+
+#[tokio::test]
 async fn list_filters_by_keyword() {
     let Some((state, database, root)) = prepare().await else {
         return;

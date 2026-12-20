@@ -24,6 +24,7 @@ pub mod snapshot_sync;
 pub mod sync_task;
 pub mod update_root;
 pub mod version;
+pub mod version_platforms;
 
 pub use cache_discovery::{
     FILE_TYPE_ARCHIVE, FILE_TYPE_CHECKSUM, FILE_TYPE_EXECUTABLE, FILE_TYPE_MANIFEST,
@@ -124,4 +125,9 @@ pub use update_root::{
 pub use version::{
     ROLLING_CHANNELS, extract_version, is_dated_channel, is_exact_version, is_rolling_channel,
     is_valid_version, normalize_version,
+};
+pub use version_platforms::{
+    PLATFORMS_SOURCE_MANIFEST_CACHE, PLATFORMS_SOURCE_SNAPSHOT, PLATFORMS_SOURCE_UPSTREAM,
+    RustupVersionPlatformView, RustupVersionPlatformsCache, RustupVersionPlatformsService,
+    RustupVersionPlatformsView,
 };

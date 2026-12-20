@@ -7,6 +7,7 @@ use crate::snapshot_scope::{
     CACHE_STATE_UNKNOWN, CACHE_STATE_VERIFIED, SnapshotScope, active_task_for_snapshot,
     ensure_snapshot_idle, evaluate_file_cache, load_or_backfill, merge_scope, select_scope_indexes,
 };
+use crate::version_platforms::{platforms_from_snapshot_files, validate_scope_against_view};
 use rsp_infra::entity::rustup_package_file;
 use std::collections::{HashMap, HashSet};
 
@@ -112,6 +113,18 @@ impl RustupSyncTaskService {
         let proxies = self
             .resolve_proxy_snapshots(proxy_mode, &request.proxy_repository_ids)
             .await?;
+        if sync_mode == SNAPSHOT_MODE_SELECTED {
+            self.version_platforms()
+                .validate_scope(
+                    &requested_version,
+                    &host_triples,
+                    &target_triples,
+                    &components,
+                    &proxies,
+                    sync_mode,
+                )
+                .await?;
+        }
         let request_json = serde_json::to_string(&request)
             .map_err(|error| AppError::new(ErrorCode::CargoExportJsonInvalid).with_source(error))?;
         self.insert_and_spawn_task(PreparedSyncTask {
@@ -232,6 +245,18 @@ impl RustupSyncTaskService {
                 .map(ProxySnapshot::from_model)
                 .collect()
         };
+        if sync_mode == SNAPSHOT_MODE_SELECTED {
+            self.version_platforms()
+                .validate_scope(
+                    &resolved_version,
+                    &host_triples,
+                    &target_triples,
+                    &components,
+                    &proxies,
+                    sync_mode,
+                )
+                .await?;
+        }
         let mut proxy_repository_ids: Vec<i64> = Vec::new();
         for proxy in &proxies {
             if let Some(id) = proxy.proxy_repository_id
@@ -372,6 +397,16 @@ impl RustupSyncTaskService {
             normalized.include_rustup,
         )?;
         let files = self.snapshot_available_files(snapshot_id).await?;
+        if !merged.is_full() {
+            let platform_view =
+                platforms_from_snapshot_files(&snapshot.version, &snapshot.version, &files);
+            validate_scope_against_view(
+                &platform_view,
+                &merged.host_triples,
+                &merged.target_triples,
+                &merged.components,
+            )?;
+        }
         let cache_states = self.evaluate_cache_states(&files).await?;
         let current_indices = select_scope_indexes(&files, &scope);
         let desired_indices = select_scope_indexes(&files, &merged);
@@ -518,6 +553,16 @@ impl RustupSyncTaskService {
             proxy_repository_ids,
         };
         let files = self.snapshot_available_files(snapshot_id).await?;
+        if !merged.is_full() {
+            let platform_view =
+                platforms_from_snapshot_files(&snapshot.version, &snapshot.version, &files);
+            validate_scope_against_view(
+                &platform_view,
+                &merged.host_triples,
+                &merged.target_triples,
+                &merged.components,
+            )?;
+        }
         let cache_states = self.evaluate_cache_states(&files).await?;
         let desired_ids: HashSet<i64> = select_scope_indexes(&files, &merged)
             .into_iter()
@@ -583,6 +628,16 @@ impl RustupSyncTaskService {
         }
         let mut scope = load_or_backfill(&self.db, snapshot_id).await?;
         let files = self.snapshot_available_files(snapshot_id).await?;
+        if !scope.is_full() {
+            let platform_view =
+                platforms_from_snapshot_files(&snapshot.version, &snapshot.version, &files);
+            validate_scope_against_view(
+                &platform_view,
+                &scope.host_triples,
+                &scope.target_triples,
+                &scope.components,
+            )?;
+        }
         let scope_ids: HashSet<i64> = select_scope_indexes(&files, &scope)
             .into_iter()
             .filter_map(|index| files.get(index).map(|file| file.id))

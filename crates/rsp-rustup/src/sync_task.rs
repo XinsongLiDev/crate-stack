@@ -574,6 +574,7 @@ pub struct RustupSyncTaskService {
     queue: Option<std::sync::Arc<JobQueue>>,
     dirty: Arc<DirtyCounterTasks>,
     health: Arc<ProxyHealthRegistry>,
+    version_platforms_cache: Arc<crate::version_platforms::RustupVersionPlatformsCache>,
 }
 
 impl RustupSyncTaskService {
@@ -590,6 +591,9 @@ impl RustupSyncTaskService {
             queue: None,
             dirty: Arc::new(DirtyCounterTasks::new()),
             health,
+            version_platforms_cache: Arc::new(
+                crate::version_platforms::RustupVersionPlatformsCache::new(),
+            ),
         }
     }
 
@@ -608,6 +612,15 @@ impl RustupSyncTaskService {
     /// 注入脏标记集合，使其与后台统计刷新循环共享同一实例。
     pub fn with_dirty_tasks(mut self, dirty: Arc<DirtyCounterTasks>) -> Self {
         self.dirty = dirty;
+        self
+    }
+
+    /// 注入共享的版本平台目录缓存。
+    pub fn with_version_platforms_cache(
+        mut self,
+        cache: Arc<crate::version_platforms::RustupVersionPlatformsCache>,
+    ) -> Self {
+        self.version_platforms_cache = cache;
         self
     }
 
@@ -631,6 +644,19 @@ impl RustupSyncTaskService {
             self.storage.clone(),
         )
         .with_health(Arc::clone(&self.health))
+    }
+
+    /// 版本平台目录服务，复用本服务的数据库、配置、存储、健康与 manifest 缓存。
+    pub(crate) fn version_platforms(
+        &self,
+    ) -> crate::version_platforms::RustupVersionPlatformsService {
+        crate::version_platforms::RustupVersionPlatformsService::new(
+            self.db.clone(),
+            self.config.clone(),
+            self.storage.clone(),
+        )
+        .with_health(Arc::clone(&self.health))
+        .with_cache(Arc::clone(&self.version_platforms_cache))
     }
 }
 

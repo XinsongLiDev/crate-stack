@@ -58,7 +58,8 @@ use rsp_rustup::{
     RustupSnapshotFilesPageView, RustupSnapshotFilesSummaryView, RustupSnapshotOptionsView,
     RustupSnapshotSupplementFileView, RustupSnapshotSupplementPreviewView, RustupSnapshotView,
     RustupSyncTaskControlView, RustupSyncTaskFileCountsView, RustupSyncTaskFileView,
-    RustupSyncTaskLiveView, RustupSyncTaskView, TrimRustupCacheRequest, TrimRustupCacheView,
+    RustupSyncTaskLiveView, RustupSyncTaskView, RustupVersionPlatformView,
+    RustupVersionPlatformsView, TrimRustupCacheRequest, TrimRustupCacheView,
 };
 
 /// 构造全部组件。
@@ -116,6 +117,8 @@ pub fn components() -> Components {
     let builder = register::<RustupGroupView>(builder, &mut nested);
     let builder = register::<RustupPlatformView>(builder, &mut nested);
     let builder = register::<RustupCatalogView>(builder, &mut nested);
+    let builder = register::<RustupVersionPlatformsView>(builder, &mut nested);
+    let builder = register::<RustupVersionPlatformView>(builder, &mut nested);
     let builder = register::<RustupClientConfigView>(builder, &mut nested);
     let builder = register::<RustupSnapshotDeleteView>(builder, &mut nested);
     let builder = register::<RustupReleaseVersionView>(builder, &mut nested);
