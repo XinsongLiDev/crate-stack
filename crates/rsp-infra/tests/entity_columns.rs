@@ -61,6 +61,10 @@ fn entity_column_counts_match_documentation() {
             column_count::<entity::rustup_snapshot::Entity>(),
         ),
         (
+            "rustup_snapshot_scope",
+            column_count::<entity::rustup_snapshot_scope::Entity>(),
+        ),
+        (
             "rustup_sync_task",
             column_count::<entity::rustup_sync_task::Entity>(),
         ),
@@ -107,7 +111,8 @@ fn entity_column_counts_match_documentation() {
         ("rustup_package_file", 18),
         ("rustup_release_version", 10),
         ("rustup_snapshot", 19),
-        ("rustup_sync_task", 25),
+        ("rustup_snapshot_scope", 8),
+        ("rustup_sync_task", 28),
         ("rustup_sync_task_file", 22),
         ("rustup_sync_task_proxy", 19),
         ("rustup_target_matrix", 9),

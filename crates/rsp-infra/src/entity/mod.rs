@@ -16,6 +16,7 @@ pub mod rustup_channel_pointer;
 pub mod rustup_package_file;
 pub mod rustup_release_version;
 pub mod rustup_snapshot;
+pub mod rustup_snapshot_scope;
 pub mod rustup_sync_task;
 pub mod rustup_sync_task_file;
 pub mod rustup_sync_task_proxy;

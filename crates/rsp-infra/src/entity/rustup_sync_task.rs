@@ -50,6 +50,12 @@ pub struct Model {
     pub pause_requested: bool,
     /// 是否请求停止
     pub stop_requested: bool,
+    /// 补齐缓存时保留既有 selected 范围
+    pub preserve_selected: bool,
+    /// 限定规划仅处理这些快照文件 ID（JSON）
+    pub scope_file_ids: Option<String>,
+    /// 已校验缓存跳过下载的文件 ID（JSON）
+    pub skip_file_ids: Option<String>,
     /// 错误摘要
     pub error_message: Option<String>,
     /// 创建时间

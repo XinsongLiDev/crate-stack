@@ -1,6 +1,6 @@
 //! SQLite 后端迁移集成测试。
 //!
-//! 在临时 SQLite 文件上执行 `migrations/sqlite/*.sql`，断言 23 张业务表存在、记录表时间列可用、
+//! 在临时 SQLite 文件上执行 `migrations/sqlite/*.sql`，断言 24 张业务表存在、记录表时间列可用、
 //! 二次执行幂等。契约见 `docs/architecture/database.md`。
 
 use std::path::{Path, PathBuf};
@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use rsp_config::Config;
 use sea_orm::{ConnectionTrait, Statement};
 
-/// 期望的表名，与 `docs/architecture/data-model.md` 的 23 张表一一对应。
+/// 期望的表名，与 `docs/architecture/data-model.md` 的 24 张表一一对应。
 const EXPECTED_TABLES: &[&str] = &[
     "admin_role",
     "admin_user",
@@ -27,6 +27,7 @@ const EXPECTED_TABLES: &[&str] = &[
     "rustup_package_file",
     "rustup_release_version",
     "rustup_snapshot",
+    "rustup_snapshot_scope",
     "rustup_sync_task",
     "rustup_sync_task_file",
     "rustup_sync_task_proxy",
@@ -70,8 +71,8 @@ async fn migrations_create_all_tables_on_sqlite() {
         .await
         .expect("SQLite 迁移必须成功");
     assert_eq!(
-        applied, 10,
-        "仓库当前有十份迁移：初始结构、crate 元数据扩展、Webhook 订阅、管理端用户角色、crate 发布时间、任务租约、Webhook 投递租约、rustup 提升范围迁移、任务租约持有者迁移与管理端用户凭据版本迁移"
+        applied, 12,
+        "仓库当前有十二份迁移：初始结构、crate 元数据扩展、Webhook 订阅、管理端用户角色、crate 发布时间、任务租约、Webhook 投递租约、rustup 提升范围迁移、任务租约持有者迁移、管理端用户凭据版本迁移、rustup 快照范围表与 rustup 任务规划元数据"
     );
 
     let tables = table_names(&database).await;
@@ -83,7 +84,7 @@ async fn migrations_create_all_tables_on_sqlite() {
     }
     assert!(
         tables.len() == EXPECTED_TABLES.len() + 1,
-        "表数量应为 23 张业务表 + 迁移记录表，实际 {}: {tables:?}",
+        "表数量应为 24 张业务表 + 迁移记录表，实际 {}: {tables:?}",
         tables.len()
     );
 
@@ -104,7 +105,7 @@ async fn migrations_are_idempotent_on_sqlite() {
     let second = rsp_infra::run_migrations(&database)
         .await
         .expect("二次迁移必须成功");
-    assert_eq!(first, 10);
+    assert_eq!(first, 12);
     assert_eq!(second, 0, "二次执行不应重复应用迁移");
 
     let rows = database
@@ -114,7 +115,7 @@ async fn migrations_are_idempotent_on_sqlite() {
         ))
         .await
         .expect("记录表必须可查询");
-    assert_eq!(rows.len(), 10, "应有十条迁移记录");
+    assert_eq!(rows.len(), 12, "应有十二条迁移记录");
     let version: String = rows[0].try_get("", "version").expect("version 列");
     let applied_at: String = rows[0].try_get("", "applied_at").expect("applied_at 列");
     assert_eq!(version, "20260101000000");
@@ -136,6 +137,10 @@ async fn migrations_are_idempotent_on_sqlite() {
     assert_eq!(ninth, "20261217010000");
     let tenth: String = rows[9].try_get("", "version").expect("version 列");
     assert_eq!(tenth, "20261217020000");
+    let eleventh: String = rows[10].try_get("", "version").expect("version 列");
+    assert_eq!(eleventh, "20261220000000");
+    let twelfth: String = rows[11].try_get("", "version").expect("version 列");
+    assert_eq!(twelfth, "20261220000100");
     assert!(
         applied_at.contains('T'),
         "applied_at 必须是 RFC3339 文本，实际 {applied_at}"
