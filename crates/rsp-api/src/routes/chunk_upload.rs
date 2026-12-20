@@ -7,87 +7,30 @@ use std::sync::Arc;
 
 use axum::Json;
 use axum::extract::{Multipart, Path, State};
-use axum::routing::{get, post};
 use rsp_cargo::{
     ChunkUploadPartResponse, ChunkUploadService, ChunkUploadSessionResponse,
     CompleteChunkUploadResponse, CreateChunkUploadRequest,
 };
 use rsp_common::ApiResult;
 use rsp_platform::job::JobView;
-use utoipa::openapi::path::HttpMethod;
+use utoipa_axum::routes;
 
 use crate::error::ApiError;
 use crate::middleware::current_request_id;
 use crate::multipart_stream::stream_named_field_to_file;
 use crate::openapi::documented::DocumentedRoutes;
-use crate::openapi::support::{
-    json_body, multipart_body, ok, op, path_id, path_param, reference, with_ok,
-};
+use crate::openapi::multipart::MultipartFileBody;
+use crate::openapi::responses::ApiOk;
 use crate::routes::cargo_repository::body_limit_layer;
 use crate::state::AppState;
 
 /// 组装分片上传路由。
 pub fn routes() -> DocumentedRoutes {
     DocumentedRoutes::new()
-        .documented(
-            "/api/chunk-uploads",
-            post(create_session),
-            vec![op(
-                HttpMethod::Post,
-                "createChunkUploadSession",
-                "分片上传",
-                "创建分片上传会话",
-                "`chunkSize` 默认 64 MiB，允许 1 MiB–512 MiB；单次上传总大小上限 256 GiB。",
-                vec![],
-                Some(json_body(reference("CreateChunkUploadRequest"), true)),
-                with_ok(ok(Some(reference("ChunkUploadSessionResponse")))),
-            )],
-        )
-        .documented(
-            "/api/chunk-uploads/{upload_id}",
-            get(get_session),
-            vec![op(
-                HttpMethod::Get,
-                "getChunkUploadSession",
-                "分片上传",
-                "查询分片上传会话",
-                "返回已上传分片索引、已上传字节数与完成状态。",
-                vec![path_param("upload_id", "上传会话 ID")],
-                None,
-                with_ok(ok(Some(reference("ChunkUploadSessionResponse")))),
-            )],
-        )
-        .documented(
-            "/api/chunk-uploads/{upload_id}/chunks/{chunk_index}",
-            post(upload_chunk),
-            vec![op(
-                HttpMethod::Post,
-                "uploadChunk",
-                "分片上传",
-                "上传单个分片",
-                "分片索引从 0 开始；重复上传同一索引覆盖旧内容。",
-                vec![
-                    path_param("upload_id", "上传会话 ID"),
-                    path_id("chunk_index", "分片索引，从 0 开始"),
-                ],
-                Some(multipart_body("file", "分片二进制内容")),
-                with_ok(ok(Some(reference("ChunkUploadPartResponse")))),
-            )],
-        )
-        .documented(
-            "/api/chunk-uploads/{upload_id}/complete",
-            post(complete),
-            vec![op(
-                HttpMethod::Post,
-                "completeChunkUpload",
-                "分片上传",
-                "合并分片并创建导入任务",
-                "校验分片完整性后合并为离线包，创建 `Import` 类型后台任务。",
-                vec![path_param("upload_id", "上传会话 ID")],
-                None,
-                with_ok(ok(Some(reference("JobView")))),
-            )],
-        )
+        .utoipa(routes!(create_session))
+        .utoipa(routes!(get_session))
+        .utoipa(routes!(upload_chunk))
+        .utoipa(routes!(complete))
 }
 
 /// 分片请求体上限层：上限由 `config.server.request_body_limit_bytes` 决定，另加 multipart 头开销余量。
@@ -106,6 +49,16 @@ fn service(state: &AppState) -> Result<ChunkUploadService, ApiError> {
 }
 
 /// 创建或复用分片上传会话。
+#[utoipa::path(
+    post,
+    path = "/api/chunk-uploads",
+    operation_id = "createChunkUploadSession",
+    tag = "分片上传",
+    summary = "创建分片上传会话",
+    description = "`chunkSize` 默认 64 MiB，允许 1 MiB–512 MiB；单次上传总大小上限 256 GiB。",
+    request_body = CreateChunkUploadRequest,
+    responses(ApiOk<ChunkUploadSessionResponse>)
+)]
 async fn create_session(
     State(state): State<Arc<AppState>>,
     Json(request): Json<CreateChunkUploadRequest>,
@@ -121,6 +74,18 @@ async fn create_session(
 }
 
 /// 查询分片上传会话状态。
+#[utoipa::path(
+    get,
+    path = "/api/chunk-uploads/{upload_id}",
+    operation_id = "getChunkUploadSession",
+    tag = "分片上传",
+    summary = "查询分片上传会话",
+    description = "返回已上传分片索引、已上传字节数与完成状态。",
+    params(
+        ("upload_id" = String, Path, description = "上传会话 ID"),
+    ),
+    responses(ApiOk<ChunkUploadSessionResponse>)
+)]
 async fn get_session(
     State(state): State<Arc<AppState>>,
     Path(upload_id): Path<String>,
@@ -139,6 +104,24 @@ async fn get_session(
 ///
 /// 分片直接流式写到会话目录下的暂存名，再由服务层 rename 成 `chunks/{index}.part`：
 /// 失败时最坏只留一个暂存文件，不会像「先写整份临时目录再拷贝」那样每片写两遍。
+#[utoipa::path(
+    post,
+    path = "/api/chunk-uploads/{upload_id}/chunks/{chunk_index}",
+    operation_id = "uploadChunk",
+    tag = "分片上传",
+    summary = "上传单个分片",
+    description = "分片索引从 0 开始；重复上传同一索引覆盖旧内容。",
+    params(
+        ("upload_id" = String, Path, description = "上传会话 ID"),
+        ("chunk_index" = i64, Path, description = "分片索引，从 0 开始"),
+    ),
+    request_body(
+        content = inline(MultipartFileBody),
+        description = "分片二进制内容",
+        content_type = "multipart/form-data"
+    ),
+    responses(ApiOk<ChunkUploadPartResponse>)
+)]
 async fn upload_chunk(
     State(state): State<Arc<AppState>>,
     Path((upload_id, chunk_index)): Path<(String, i32)>,
@@ -173,6 +156,18 @@ async fn upload_chunk(
 }
 
 /// 提交完成请求，创建后台导入任务。
+#[utoipa::path(
+    post,
+    path = "/api/chunk-uploads/{upload_id}/complete",
+    operation_id = "completeChunkUpload",
+    tag = "分片上传",
+    summary = "合并分片并创建导入任务",
+    description = "校验分片完整性后合并为离线包，创建 `Import` 类型后台任务。",
+    params(
+        ("upload_id" = String, Path, description = "上传会话 ID"),
+    ),
+    responses(ApiOk<JobView>)
+)]
 async fn complete(
     State(state): State<Arc<AppState>>,
     Path(upload_id): Path<String>,
