@@ -4,7 +4,6 @@ use std::sync::Arc;
 
 use axum::Json;
 use axum::extract::{Path, Query, State};
-use axum::routing::{get, post};
 use rsp_common::{ApiResult, PageResult};
 use rsp_platform::proxy::{
     CreateBindingRequest, CreateProxyRepositoryRequest, DiscoverProxyUpstreamRequest,
@@ -12,15 +11,12 @@ use rsp_platform::proxy::{
     ProxyUpstreamPresetView, UpdateBindingRequest, UpdateProxyRepositoryRequest,
 };
 use serde::Deserialize;
-use utoipa::openapi::path::HttpMethod;
+use utoipa_axum::routes;
 
 use crate::error::ApiError;
 use crate::middleware::current_request_id;
 use crate::openapi::documented::DocumentedRoutes;
-use crate::openapi::support::{
-    any_of, array, int64, json_body, ok, ok_page_of, op, page_of, path_id, query_param, reference,
-    with_ok,
-};
+use crate::openapi::responses::{ApiArray, ApiListOrPage, ApiNoData, ApiOk, ApiPage};
 use crate::routes::repository::PageQuery;
 use crate::state::AppState;
 
@@ -46,181 +42,14 @@ impl BindingQuery {
 /// 组装代理仓库域路由。
 pub fn routes() -> DocumentedRoutes {
     DocumentedRoutes::new()
-        .documented(
-            "/api/proxy-repositories",
-            get(list).post(create),
-            vec![
-                op(
-                    HttpMethod::Get,
-                    "listProxyRepositories",
-                    "代理仓库",
-                    "分页查询代理仓库",
-                    "按 ID 升序返回；`protocolTypes` 为代理支持的协议 code 列表，取 1 Cargo、2 rustup，非空且不允许重复。",
-                    vec![
-                        query_param("page", "页码，从 1 开始，默认 1", int64()),
-                        query_param("size", "每页数量，默认 20，上限 100", int64()),
-                ],
-                None,
-                with_ok(ok_page_of(reference("ProxyRepositoryView"))),
-            ),
-            op(
-                HttpMethod::Post,
-                "createProxyRepository",
-                "代理仓库",
-                "创建代理仓库",
-                "`code` 归一化为小写且仅含 `[a-z0-9_-]`；超时单位为毫秒，`retryCount` 默认 1、`maxRedirects` 默认 10。",
-                vec![],
-                Some(json_body(reference("CreateProxyRepositoryRequest"), true)),
-                with_ok(ok(Some(reference("ProxyRepositoryView")))),
-            ),
-            ],
-        )
-        .documented(
-            "/api/proxy-repositories/test",
-            get(test_effective_endpoints),
-            vec![
-                op(
-                    HttpMethod::Get,
-                    "testEffectiveEndpoints",
-                    "代理仓库",
-                    "探测全部生效端点",
-                    "按仓库绑定的代理优先级依次探测 Cargo index、Cargo crates、rustup dist、rustup update 四类端点。",
-                    vec![],
-                    None,
-                    with_ok(ok(Some(reference("ProxyTestView")))),
-                ),
-            ],
-        )
-        .documented(
-            "/api/proxy-repositories/presets",
-            get(list_presets),
-            vec![
-                op(
-                    HttpMethod::Get,
-                    "listProxyPresets",
-                    "代理仓库",
-                    "查询上游预设",
-                    "返回当前生效的上游预设基地址与协议类型。预设来自 proxy.presets.external_path 指向的外部 TOML 文件；文件不存在时回退内置的 rsproxy、crates-io、rustup-official、tuna、ustc 等 13 条预设。",
-                    vec![],
-                    None,
-                    with_ok(ok(Some(array(reference("ProxyUpstreamPresetView"))))),
-                ),
-            ],
-        )
-        .documented(
-            "/api/proxy-repositories/discover",
-            post(discover),
-            vec![
-                op(
-                    HttpMethod::Post,
-                    "discoverProxyUpstream",
-                    "代理仓库",
-                    "探测上游端点",
-                    "归一化 URL 后按预设或通用约定推断四类端点，返回来源、置信度与告警。命中预设时 source = 1、confidence = 1。",
-                    vec![],
-                Some(json_body(reference("DiscoverProxyUpstreamRequest"), true)),
-                    with_ok(ok(Some(reference("ProxyUpstreamDiscoveryView")))),
-                ),
-            ],
-        )
-        .documented(
-            "/api/proxy-repositories/bindings",
-            get(list_bindings).post(create_binding),
-            vec![
-                op(
-                    HttpMethod::Get,
-                    "listProxyBindings",
-                    "代理仓库",
-                    "查询仓库的代理绑定",
-                    "`repositoryId` 必填；结果按 `priority` 升序、`id` 升序。",
-                    vec![
-                        query_param("repositoryId", "仓库 ID，必填", int64()),
-                        query_param("page", "页码，从 1 开始，默认 1", int64()),
-                        query_param("size", "每页数量，默认 20，上限 100", int64()),
-                ],
-                None,
-                with_ok(ok(Some(any_of(vec![array(reference("ProxyBindingView")), page_of(reference("ProxyBindingView"))])))),
-            ),
-            op(
-                HttpMethod::Post,
-                "createProxyBinding",
-                "代理仓库",
-                "创建代理绑定",
-                "同一仓库与代理仓库之间不允许重复绑定，且协议类型必须与仓库类型一致。",
-                vec![],
-                Some(json_body(reference("CreateBindingRequest"), true)),
-                with_ok(ok(Some(reference("ProxyBindingView")))),
-            ),
-            ],
-        )
-        .documented(
-            "/api/proxy-repositories/bindings/{binding_id}",
-            axum::routing::put(update_binding).delete(delete_binding),
-            vec![
-                op(
-                    HttpMethod::Put,
-                    "updateProxyBinding",
-                    "代理仓库",
-                    "更新代理绑定",
-                    "仅允许修改优先级、失败切换策略与启用状态。",
-                    vec![path_id("binding_id", "绑定 ID")],
-                Some(json_body(reference("UpdateBindingRequest"), true)),
-                    with_ok(ok(Some(reference("ProxyBindingView")))),
-                ),
-                op(
-                    HttpMethod::Delete,
-                    "deleteProxyBinding",
-                    "代理仓库",
-                    "删除代理绑定",
-                    "默认绑定不允许删除。",
-                    vec![path_id("binding_id", "绑定 ID")],
-                    None,
-                    with_ok(ok(None)),
-                ),
-            ],
-        )
-        .documented(
-            "/api/proxy-repositories/{proxy_repository_id}",
-            axum::routing::put(update).delete(delete_proxy),
-            vec![
-                op(
-                    HttpMethod::Put,
-                    "updateProxyRepository",
-                    "代理仓库",
-                    "更新代理仓库",
-                    "`code` 不可变更；未提供的字段保留原值。",
-                    vec![path_id("proxy_repository_id", "代理仓库 ID")],
-                Some(json_body(reference("UpdateProxyRepositoryRequest"), true)),
-                    with_ok(ok(Some(reference("ProxyRepositoryView")))),
-                ),
-                op(
-                    HttpMethod::Delete,
-                    "deleteProxyRepository",
-                    "代理仓库",
-                    "删除代理仓库",
-                    "默认代理仓库或仍被绑定时不允许删除。",
-                    vec![path_id("proxy_repository_id", "代理仓库 ID")],
-                    None,
-                    with_ok(ok(None)),
-                ),
-            ],
-        )
-        .documented(
-            "/api/proxy-repositories/{proxy_repository_id}/test",
-            get(test_proxy),
-            vec![
-                op(
-                    HttpMethod::Get,
-                    "testProxyRepository",
-                    "代理仓库",
-                    "探测单个代理仓库端点",
-                    "对四类端点逐个发 `HEAD`，失败时回退 `GET` + `Range: bytes=0-0`。",
-                    vec![path_id("proxy_repository_id", "代理仓库 ID")],
-                    None,
-                    with_ok(ok(Some(reference("ProxyTestView")))),
-                ),
-            ],
-        )
+        .utoipa(routes!(list, create))
+        .utoipa(routes!(test_effective_endpoints))
+        .utoipa(routes!(list_presets))
+        .utoipa(routes!(discover))
+        .utoipa(routes!(list_bindings, create_binding))
+        .utoipa(routes!(update_binding, delete_binding))
+        .utoipa(routes!(update, delete_proxy))
+        .utoipa(routes!(test_proxy))
 }
 
 /// 取代理仓库域服务。
@@ -234,6 +63,19 @@ fn service(state: &AppState) -> Result<ProxyService, ApiError> {
     .map_err(ApiError::from)
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/proxy-repositories",
+    operation_id = "listProxyRepositories",
+    tag = "代理仓库",
+    summary = "分页查询代理仓库",
+    description = "按 ID 升序返回；`protocolTypes` 为代理支持的协议 code 列表，取 1 Cargo、2 rustup，非空且不允许重复。",
+    params(
+        ("page" = Option<i64>, Query, description = "页码，从 1 开始，默认 1"),
+        ("size" = Option<i64>, Query, description = "每页数量，默认 20，上限 100"),
+    ),
+    responses(ApiPage<ProxyRepositoryView>)
+)]
 async fn list(
     State(state): State<Arc<AppState>>,
     Query(query): Query<PageQuery>,
@@ -246,6 +88,16 @@ async fn list(
     )))
 }
 
+#[utoipa::path(
+    post,
+    path = "/api/proxy-repositories",
+    operation_id = "createProxyRepository",
+    tag = "代理仓库",
+    summary = "创建代理仓库",
+    description = "`code` 归一化为小写且仅含 `[a-z0-9_-]`；超时单位为毫秒，`retryCount` 默认 1、`maxRedirects` 默认 10。",
+    request_body = CreateProxyRepositoryRequest,
+    responses(ApiOk<ProxyRepositoryView>)
+)]
 async fn create(
     State(state): State<Arc<AppState>>,
     Json(request): Json<CreateProxyRepositoryRequest>,
@@ -257,6 +109,19 @@ async fn create(
     )))
 }
 
+#[utoipa::path(
+    put,
+    path = "/api/proxy-repositories/{proxy_repository_id}",
+    operation_id = "updateProxyRepository",
+    tag = "代理仓库",
+    summary = "更新代理仓库",
+    description = "`code` 不可变更；未提供的字段保留原值。",
+    params(
+        ("proxy_repository_id" = i64, Path, description = "代理仓库 ID"),
+    ),
+    request_body = UpdateProxyRepositoryRequest,
+    responses(ApiOk<ProxyRepositoryView>)
+)]
 async fn update(
     State(state): State<Arc<AppState>>,
     Path(proxy_repository_id): Path<i64>,
@@ -271,6 +136,18 @@ async fn update(
     )))
 }
 
+#[utoipa::path(
+    delete,
+    path = "/api/proxy-repositories/{proxy_repository_id}",
+    operation_id = "deleteProxyRepository",
+    tag = "代理仓库",
+    summary = "删除代理仓库",
+    description = "默认代理仓库或仍被绑定时不允许删除。",
+    params(
+        ("proxy_repository_id" = i64, Path, description = "代理仓库 ID"),
+    ),
+    responses(ApiNoData)
+)]
 async fn delete_proxy(
     State(state): State<Arc<AppState>>,
     Path(proxy_repository_id): Path<i64>,
@@ -279,6 +156,16 @@ async fn delete_proxy(
     Ok(Json(ApiResult::ok((), current_request_id().into_string())))
 }
 
+#[utoipa::path(
+    post,
+    path = "/api/proxy-repositories/discover",
+    operation_id = "discoverProxyUpstream",
+    tag = "代理仓库",
+    summary = "探测上游端点",
+    description = "归一化 URL 后按预设或通用约定推断四类端点，返回来源、置信度与告警。命中预设时 source = 1、confidence = 1。",
+    request_body = DiscoverProxyUpstreamRequest,
+    responses(ApiOk<ProxyUpstreamDiscoveryView>)
+)]
 async fn discover(
     State(state): State<Arc<AppState>>,
     Json(request): Json<DiscoverProxyUpstreamRequest>,
@@ -295,6 +182,15 @@ async fn discover(
 }
 
 /// 列出上游预设。预设来自启动期加载的注册表，不依赖数据库。
+#[utoipa::path(
+    get,
+    path = "/api/proxy-repositories/presets",
+    operation_id = "listProxyPresets",
+    tag = "代理仓库",
+    summary = "查询上游预设",
+    description = "返回当前生效的上游预设基地址与协议类型。预设来自 proxy.presets.external_path 指向的外部 TOML 文件；文件不存在时回退内置的 rsproxy、crates-io、rustup-official、tuna、ustc 等 13 条预设。",
+    responses(ApiArray<ProxyUpstreamPresetView>)
+)]
 async fn list_presets(
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<ApiResult<Vec<ProxyUpstreamPresetView>>>, ApiError> {
@@ -305,6 +201,15 @@ async fn list_presets(
     )))
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/proxy-repositories/test",
+    operation_id = "testEffectiveEndpoints",
+    tag = "代理仓库",
+    summary = "探测全部生效端点",
+    description = "按仓库绑定的代理优先级依次探测 Cargo index、Cargo crates、rustup dist、rustup update 四类端点。",
+    responses(ApiOk<ProxyTestView>)
+)]
 async fn test_effective_endpoints(
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<ApiResult<ProxyTestView>>, ApiError> {
@@ -315,6 +220,18 @@ async fn test_effective_endpoints(
     )))
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/proxy-repositories/{proxy_repository_id}/test",
+    operation_id = "testProxyRepository",
+    tag = "代理仓库",
+    summary = "探测单个代理仓库端点",
+    description = "对四类端点逐个发 `HEAD`，失败时回退 `GET` + `Range: bytes=0-0`。",
+    params(
+        ("proxy_repository_id" = i64, Path, description = "代理仓库 ID"),
+    ),
+    responses(ApiOk<ProxyTestView>)
+)]
 async fn test_proxy(
     State(state): State<Arc<AppState>>,
     Path(proxy_repository_id): Path<i64>,
@@ -338,6 +255,20 @@ pub enum BindingListBody {
     Paged(PageResult<ProxyBindingView>),
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/proxy-repositories/bindings",
+    operation_id = "listProxyBindings",
+    tag = "代理仓库",
+    summary = "查询仓库的代理绑定",
+    description = "`repositoryId` 必填；结果按 `priority` 升序、`id` 升序。",
+    params(
+        ("repositoryId" = Option<i64>, Query, description = "仓库 ID，必填"),
+        ("page" = Option<i64>, Query, description = "页码，从 1 开始，默认 1"),
+        ("size" = Option<i64>, Query, description = "每页数量，默认 20，上限 100"),
+    ),
+    responses(ApiListOrPage<ProxyBindingView>)
+)]
 async fn list_bindings(
     State(state): State<Arc<AppState>>,
     Query(query): Query<BindingQuery>,
@@ -358,6 +289,16 @@ async fn list_bindings(
     Ok(Json(ApiResult::ok(body, request_id)))
 }
 
+#[utoipa::path(
+    post,
+    path = "/api/proxy-repositories/bindings",
+    operation_id = "createProxyBinding",
+    tag = "代理仓库",
+    summary = "创建代理绑定",
+    description = "同一仓库与代理仓库之间不允许重复绑定，且协议类型必须与仓库类型一致。",
+    request_body = CreateBindingRequest,
+    responses(ApiOk<ProxyBindingView>)
+)]
 async fn create_binding(
     State(state): State<Arc<AppState>>,
     Json(request): Json<CreateBindingRequest>,
@@ -369,6 +310,19 @@ async fn create_binding(
     )))
 }
 
+#[utoipa::path(
+    put,
+    path = "/api/proxy-repositories/bindings/{binding_id}",
+    operation_id = "updateProxyBinding",
+    tag = "代理仓库",
+    summary = "更新代理绑定",
+    description = "仅允许修改优先级、失败切换策略与启用状态。",
+    params(
+        ("binding_id" = i64, Path, description = "绑定 ID"),
+    ),
+    request_body = UpdateBindingRequest,
+    responses(ApiOk<ProxyBindingView>)
+)]
 async fn update_binding(
     State(state): State<Arc<AppState>>,
     Path(binding_id): Path<i64>,
@@ -381,6 +335,18 @@ async fn update_binding(
     )))
 }
 
+#[utoipa::path(
+    delete,
+    path = "/api/proxy-repositories/bindings/{binding_id}",
+    operation_id = "deleteProxyBinding",
+    tag = "代理仓库",
+    summary = "删除代理绑定",
+    description = "默认绑定不允许删除。",
+    params(
+        ("binding_id" = i64, Path, description = "绑定 ID"),
+    ),
+    responses(ApiNoData)
+)]
 async fn delete_binding(
     State(state): State<Arc<AppState>>,
     Path(binding_id): Path<i64>,
