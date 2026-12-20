@@ -7,101 +7,36 @@ use std::sync::Arc;
 
 use axum::Json;
 use axum::extract::{Path, State};
-use axum::routing::get;
 use rsp_common::{ApiResult, Permission};
 use rsp_platform::{
     AdminRoleCreateRequest, AdminRoleService, AdminRoleUpdateRequest, AdminRoleView,
 };
-use utoipa::openapi::path::HttpMethod;
+use utoipa_axum::routes;
 
 use crate::error::ApiError;
 use crate::middleware::current_request_id;
 use crate::openapi::documented::DocumentedRoutes;
-use crate::openapi::support::{array, json_body, ok, op, path_param, reference, string, with_ok};
+use crate::openapi::responses::{ApiArray, ApiOk, ApiString};
 use crate::state::AppState;
 
 /// 组装管理端角色路由。
 pub fn routes() -> DocumentedRoutes {
     DocumentedRoutes::new()
-        .documented(
-            "/api/admin/roles",
-            get(list).post(create),
-            vec![
-                op(
-                    HttpMethod::Get,
-                    "listAdminRoles",
-                    "管理端角色",
-                    "列出全部角色",
-                    "按访问级别降序、编码升序返回；内置角色的 builtin 为 true，不可删除且级别不可改。",
-                    vec![],
-                    None,
-                    with_ok(ok(Some(array(reference("AdminRoleView"))))),
-                ),
-                op(
-                    HttpMethod::Post,
-                    "createAdminRole",
-                    "管理端角色",
-                    "创建自定义角色",
-                    "编码 2–64 字符，仅含小写字母、数字、下划线和中划线；权限取值为权限目录中的 code。",
-                    vec![],
-                    Some(json_body(reference("AdminRoleCreateRequest"), true)),
-                    with_ok(ok(Some(reference("AdminRoleView")))),
-                ),
-            ],
-        )
-        .documented(
-            "/api/admin/roles/{code}",
-            get(detail).patch(update).delete(delete_role),
-            vec![
-                op(
-                    HttpMethod::Get,
-                    "getAdminRole",
-                    "管理端角色",
-                    "查询角色详情",
-                    "返回级别、权限编码列表与是否内置。",
-                    vec![path_param("code", "角色编码")],
-                    None,
-                    with_ok(ok(Some(reference("AdminRoleView")))),
-                ),
-                op(
-                    HttpMethod::Patch,
-                    "updateAdminRole",
-                    "管理端角色",
-                    "更新角色",
-                    "permissions 为替换语义；内置角色的 level 不可修改，super_admin 的权限不可裁剪。",
-                    vec![path_param("code", "角色编码")],
-                    Some(json_body(reference("AdminRoleUpdateRequest"), true)),
-                    with_ok(ok(Some(reference("AdminRoleView")))),
-                ),
-                op(
-                    HttpMethod::Delete,
-                    "deleteAdminRole",
-                    "管理端角色",
-                    "删除自定义角色",
-                    "内置角色返回 ADMIN_ROLE_BUILTIN；仍被用户引用时返回 ADMIN_ROLE_IN_USE。",
-                    vec![path_param("code", "角色编码")],
-                    None,
-                    with_ok(ok(Some(string()))),
-                ),
-            ],
-        )
-        .documented(
-            "/api/admin/permissions",
-            get(permissions),
-            vec![op(
-                HttpMethod::Get,
-                "listAdminPermissions",
-                "管理端角色",
-                "列出权限目录",
-                "返回全部业务权限的 code、稳定名称与分组键（categoryCode），用于角色编辑时的勾选项；分组标题与权限说明由前端按 code 本地化，响应不含展示文案。",
-                vec![],
-                None,
-                with_ok(ok(Some(array(reference("AdminPermissionView"))))),
-            )],
-        )
+        .utoipa(routes!(list, create))
+        .utoipa(routes!(detail, update, delete_role))
+        .utoipa(routes!(permissions))
 }
 
 /// GET /api/admin/roles。
+#[utoipa::path(
+    get,
+    path = "/api/admin/roles",
+    operation_id = "listAdminRoles",
+    tag = "管理端角色",
+    summary = "列出全部角色",
+    description = "按访问级别降序、编码升序返回；内置角色的 builtin 为 true，不可删除且级别不可改。",
+    responses(ApiArray<AdminRoleView>)
+)]
 async fn list(
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<ApiResult<Vec<AdminRoleView>>>, ApiError> {
@@ -114,6 +49,16 @@ async fn list(
 }
 
 /// POST /api/admin/roles。
+#[utoipa::path(
+    post,
+    path = "/api/admin/roles",
+    operation_id = "createAdminRole",
+    tag = "管理端角色",
+    summary = "创建自定义角色",
+    description = "编码 2–64 字符，仅含小写字母、数字、下划线和中划线；权限取值为权限目录中的 code。",
+    request_body = AdminRoleCreateRequest,
+    responses(ApiOk<AdminRoleView>)
+)]
 async fn create(
     State(state): State<Arc<AppState>>,
     Json(request): Json<AdminRoleCreateRequest>,
@@ -127,6 +72,18 @@ async fn create(
 }
 
 /// GET /api/admin/roles/{code}。
+#[utoipa::path(
+    get,
+    path = "/api/admin/roles/{code}",
+    operation_id = "getAdminRole",
+    tag = "管理端角色",
+    summary = "查询角色详情",
+    description = "返回级别、权限编码列表与是否内置。",
+    params(
+        ("code" = String, Path, description = "角色编码"),
+    ),
+    responses(ApiOk<AdminRoleView>)
+)]
 async fn detail(
     State(state): State<Arc<AppState>>,
     Path(code): Path<String>,
@@ -140,6 +97,19 @@ async fn detail(
 }
 
 /// PATCH /api/admin/roles/{code}。
+#[utoipa::path(
+    patch,
+    path = "/api/admin/roles/{code}",
+    operation_id = "updateAdminRole",
+    tag = "管理端角色",
+    summary = "更新角色",
+    description = "permissions 为替换语义；内置角色的 level 不可修改，super_admin 的权限不可裁剪。",
+    params(
+        ("code" = String, Path, description = "角色编码"),
+    ),
+    request_body = AdminRoleUpdateRequest,
+    responses(ApiOk<AdminRoleView>)
+)]
 async fn update(
     State(state): State<Arc<AppState>>,
     Path(code): Path<String>,
@@ -157,6 +127,18 @@ async fn update(
 }
 
 /// DELETE /api/admin/roles/{code}。
+#[utoipa::path(
+    delete,
+    path = "/api/admin/roles/{code}",
+    operation_id = "deleteAdminRole",
+    tag = "管理端角色",
+    summary = "删除自定义角色",
+    description = "内置角色返回 ADMIN_ROLE_BUILTIN；仍被用户引用时返回 ADMIN_ROLE_IN_USE。",
+    params(
+        ("code" = String, Path, description = "角色编码"),
+    ),
+    responses(ApiString)
+)]
 async fn delete_role(
     State(state): State<Arc<AppState>>,
     Path(code): Path<String>,
@@ -170,6 +152,15 @@ async fn delete_role(
 }
 
 /// GET /api/admin/permissions。
+#[utoipa::path(
+    get,
+    path = "/api/admin/permissions",
+    operation_id = "listAdminPermissions",
+    tag = "管理端角色",
+    summary = "列出权限目录",
+    description = "返回全部业务权限的 code、稳定名称与分组键（categoryCode），用于角色编辑时的勾选项；分组标题与权限说明由前端按 code 本地化，响应不含展示文案。",
+    responses(ApiArray<PermissionView>)
+)]
 async fn permissions(State(_state): State<Arc<AppState>>) -> Json<ApiResult<Vec<PermissionView>>> {
     let items = Permission::ALL
         .iter()
