@@ -9,17 +9,18 @@ use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::HeaderMap;
 use axum::response::Response;
-use axum::routing::{get, post};
 use rsp_common::ApiResult;
 use rsp_platform::job::JobView;
-use rsp_rustup::export_task::{CreateRustupExportTaskRequest, RustupExportTaskService};
-use utoipa::openapi::path::HttpMethod;
+use rsp_rustup::export_task::{
+    CreateRustupExportTaskRequest, RustupExportTaskResult, RustupExportTaskService,
+};
+use utoipa_axum::routes;
 
 use crate::error::ApiError;
 use crate::middleware::current_request_id;
 use crate::openapi::documented::DocumentedRoutes;
-use crate::openapi::support::{
-    file, job_view_with_result, json_body, ok, only, op, path_id, path_param, reference, with_ok,
+use crate::openapi::responses::{
+    ApiBuildArtifactBinary, ApiJobResult, ApiOk, ApiTaskArtifactBinary,
 };
 use crate::routes::cargo_repository::bundle_response;
 use crate::state::AppState;
@@ -27,68 +28,23 @@ use crate::state::AppState;
 /// 组装 rustup 导出任务路由。
 pub fn routes() -> DocumentedRoutes {
     DocumentedRoutes::new()
-        .documented(
-            "/api/rustup/export-tasks",
-            post(create_task),
-            vec![op(
-                HttpMethod::Post,
-                "createRustupExportTask",
-                "rustup 导出",
-                "创建 rustup 导出任务",
-                "`mode` 取 1 全量、2 指定版本；`maxVolumeSizeBytes` 不得小于 64 MiB。",
-                vec![],
-                Some(json_body(reference("CreateRustupExportTaskRequest"), false)),
-                with_ok(ok(Some(reference("JobView")))),
-            )],
-        )
-        .documented(
-            "/api/rustup/export-tasks/{job_id}",
-            get(get_task),
-            vec![op(
-                HttpMethod::Get,
-                "getRustupExportTask",
-                "rustup 导出",
-                "查询 rustup 导出任务",
-                "返回任务状态、进度与 `RustupExportTaskResult` 结果快照；`resultJson` 为 JSON 字符串，解析后结构见该 schema。",
-                vec![path_id("job_id", "任务 ID")],
-                None,
-                with_ok(ok(Some(job_view_with_result(Some("RustupExportTaskResult"))))),
-            )],
-        )
-        .documented(
-            "/api/rustup/export-tasks/{job_id}/download",
-            get(download_task),
-            vec![op(
-                HttpMethod::Get,
-                "downloadRustupExportTask",
-                "rustup 导出",
-                "下载 rustup 导出产物",
-                "单卷任务返回离线包，多卷任务返回集合清单。",
-                vec![path_id("job_id", "任务 ID")],
-                None,
-                only(file("任务产物二进制流")),
-            )],
-        )
-        .documented(
-            "/api/rustup/export-tasks/{job_id}/artifacts/{file_name}/download",
-            get(download_artifact),
-            vec![op(
-                HttpMethod::Get,
-                "downloadRustupExportArtifact",
-                "rustup 导出",
-                "下载 rustup 导出任务指定产物",
-                "按产物文件名下载单卷离线包或集合清单。",
-                vec![
-                    path_id("job_id", "任务 ID"),
-                    path_param("file_name", "产物文件名"),
-                ],
-                None,
-                only(file("产物二进制流")),
-            )],
-        )
+        .utoipa(routes!(create_task))
+        .utoipa(routes!(get_task))
+        .utoipa(routes!(download_task))
+        .utoipa(routes!(download_artifact))
 }
 
 /// 创建导出任务：`POST /api/rustup/export-tasks`。
+#[utoipa::path(
+    post,
+    path = "/api/rustup/export-tasks",
+    operation_id = "createRustupExportTask",
+    tag = "rustup 导出",
+    summary = "创建 rustup 导出任务",
+    description = "`mode` 取 1 全量、2 指定版本；`maxVolumeSizeBytes` 不得小于 64 MiB。",
+    request_body(content = ref("#/components/schemas/CreateRustupExportTaskRequest")),
+    responses(ApiOk<JobView>)
+)]
 async fn create_task(
     State(state): State<Arc<AppState>>,
     request: Option<Json<CreateRustupExportTaskRequest>>,
@@ -104,6 +60,18 @@ async fn create_task(
 }
 
 /// 查询导出任务：`GET /api/rustup/export-tasks/{jobId}`。
+#[utoipa::path(
+    get,
+    path = "/api/rustup/export-tasks/{job_id}",
+    operation_id = "getRustupExportTask",
+    tag = "rustup 导出",
+    summary = "查询 rustup 导出任务",
+    description = "返回任务状态、进度与 `RustupExportTaskResult` 结果快照；`resultJson` 为 JSON 字符串，解析后结构见该 schema。",
+    params(
+        ("job_id" = i64, Path, description = "任务 ID"),
+    ),
+    responses(ApiJobResult<RustupExportTaskResult>)
+)]
 async fn get_task(
     State(state): State<Arc<AppState>>,
     Path(job_id): Path<i64>,
@@ -119,6 +87,18 @@ async fn get_task(
 }
 
 /// 下载任务主产物：`GET /api/rustup/export-tasks/{jobId}/download`。
+#[utoipa::path(
+    get,
+    path = "/api/rustup/export-tasks/{job_id}/download",
+    operation_id = "downloadRustupExportTask",
+    tag = "rustup 导出",
+    summary = "下载 rustup 导出产物",
+    description = "单卷任务返回离线包，多卷任务返回集合清单。",
+    params(
+        ("job_id" = i64, Path, description = "任务 ID"),
+    ),
+    responses(ApiTaskArtifactBinary)
+)]
 async fn download_task(
     State(state): State<Arc<AppState>>,
     Path(job_id): Path<i64>,
@@ -132,6 +112,19 @@ async fn download_task(
 }
 
 /// 下载任务单个产物。
+#[utoipa::path(
+    get,
+    path = "/api/rustup/export-tasks/{job_id}/artifacts/{file_name}/download",
+    operation_id = "downloadRustupExportArtifact",
+    tag = "rustup 导出",
+    summary = "下载 rustup 导出任务指定产物",
+    description = "按产物文件名下载单卷离线包或集合清单。",
+    params(
+        ("job_id" = i64, Path, description = "任务 ID"),
+        ("file_name" = String, Path, description = "产物文件名"),
+    ),
+    responses(ApiBuildArtifactBinary)
+)]
 async fn download_artifact(
     State(state): State<Arc<AppState>>,
     Path((job_id, file_name)): Path<(i64, String)>,
