@@ -184,8 +184,8 @@ cargo test --workspace
 
 - `crates/rsp-infra/src/db/migrate.rs` 单元测试 `collect_finds_repository_migrations`：
   断言任意 crate 目录下执行 `cargo test` 都能定位到仓库级 `migrations/`。
-- `crates/rsp-infra/tests/entity_columns.rs`：断言 23 张表的列数与 [data-model.md](data-model.md) 一致（后端无关）。
-- `crates/rsp-infra/tests/sqlite_migrations.rs`：临时 SQLite 文件上执行迁移，断言 23 张表存在、二次执行幂等。
+- `crates/rsp-infra/tests/entity_columns.rs`：断言 24 张表的列数与 [data-model.md](data-model.md) 一致（后端无关）。
+- `crates/rsp-infra/tests/sqlite_migrations.rs`：临时 SQLite 文件上执行迁移，断言 24 张表存在、二次执行幂等。
 - `crates/rsp-platform/tests/sqlite_write_contention.rs`：验证 SHA-256 缓存并发写不冲突、写锁竞争时降级、Webhook 抢占排队等待。
 - `crates/rsp-api/tests/sqlite_backend.rs`：SQLite 后端启动应用，覆盖健康检查、仓库 CRUD、仪表盘统计、
   Cargo 检索计数与 rustup channel 提升（`FOR UPDATE` 降级路径）。

@@ -428,17 +428,30 @@ Cargo 客户端看到的 `{version}` 只是协议侧占位名）。
 - 列表 `GET /api/rustup/snapshots?keyword=&page=1&size=20`：按 `created_at` 倒序；`keyword` 非空时对 `version` 与 `requested_version` 做 `LIKE` 匹配；`size` 上限 `100`（`DEFAULT_MAX_SIZE`）。
 - `releaseStatus` 落库为空时按 `status` 推导：`status = 3`（SUCCESS）取 `3`（READY），其余取 `1`（DISCOVERED）。
 - 快照计数与状态按有效同步范围统计：若快照存在 `available = true` 且 `selected = true` 的包文件，则 `total_files`、`downloaded_files`、`failed_files`、`total_bytes`、`downloaded_bytes` 只统计这些选中行；否则统计全部 `available = true` 行（例如导入场景）。范围内 `failed_files > 0` 时 `status = 4`（FAILED），否则为 `3`（SUCCESS）；失败文件全部重试完成后状态恢复 `SUCCESS`。未选中的旧失败行不会阻断按范围提升 channel；channel 指针仍只由显式 `promote` 请求变更。
-- 包文件 `GET /api/rustup/snapshots/{snapshotId}/files?keyword=&page=1&size=50`：按 `package_name, host_triple, target_triple` 升序；`keyword` 匹配 `package_name`、`host_triple`、`target_triple`、`file_name`、`sha256`；`size` 上限 `200`（`RUSTUP_DETAIL_MAX_SIZE`）。
+- 包文件 `GET /api/rustup/snapshots/{snapshotId}/files?keyword=&selected=&available=&status=&packageName=&componentKind=&hostTriple=&targetTriple=&cacheState=&page=1&size=50`：按 `package_name, host_triple, target_triple` 升序；`keyword` 匹配 `package_name`、`host_triple`、`target_triple`、`file_name`、`sha256`；其余过滤为精确匹配（`selected` / `available` 为布尔，`status` 为包文件状态码，`cacheState` 为缓存状态码）；`size` 上限 `200`（`RUSTUP_DETAIL_MAX_SIZE`）。
+- 包文件响应为 `RustupSnapshotFilesPageView`：`{page: {items, page, size, total, hasNext}, summary: {totalFiles, selectedFiles, cachedFiles, missingFiles, mismatchedFiles, failedFiles, selectedBytes, cachedBytes}}`。`summary` 统计筛选前的全部快照文件；`items` 每项在既有字段之外新增 `selected`（是否当前范围）、`cacheState`（`0` 未知、`1` 已缓存且大小一致、`2` 缺失、`3` 大小不一致、`4` 下载失败）、`cacheSource`（`0` 无、`1` dist-cache、`2` proxy-cache、`3` 仅元数据）、`storageSizeBytes`、`cacheEntryId` 与 `cacheCheckedAt`。缓存状态在 `spawn_blocking` 中按 `storage_path` 检查磁盘存在与大小，不重算 SHA-256，并回查匹配的 `proxy_cache_entry` 以回填来源条目。
 - `sizeBytes <= 0` 时先按 `storage_path` 读取磁盘大小，再回退 `artifact` 表（`kind = 2`，RUSTUP_FILE）按 `sha256` 匹配 `size_bytes > 0` 的第一条。
 - 矩阵 `GET /api/rustup/snapshots/{snapshotId}/matrix?keyword=&page=1&size=50`：`entries` 只含 `available = true` 且命中 `keyword` 的项，按 `host_triple, target_triple, component_name` 升序；`hosts`、`targets`、`components` 是该快照的**全量**去重轴（不受 `available` 与 `keyword` 过滤），`size` 上限 `200`。
 - 选择项 `GET /api/rustup/snapshots/{snapshotId}/options`：返回全量去重且升序的 `hosts`、`targets`、`components`，以及该快照全部包文件的去重 `packages`；所有取值 `trim` 后去空。
 - 删除 `DELETE /api/rustup/snapshots/{snapshotId}?force=false`：单事务内依次删除 `rustup_sync_task_file`、`rustup_sync_task`、`rustup_package_file`、`rustup_snapshot`，`force = true` 时一并删除引用它的 `rustup_channel_pointer`；事务提交后才在 `spawn_blocking` 中删除磁盘文件，返回 `{snapshotId, version, deletedFiles, deletedBytes, deletedTasks, deletedTaskFiles}`。
+
+### 快照补拉与缓存补齐
+
+- **补拉预检** `POST /api/rustup/snapshots/{snapshotId}/supplement/preview`：请求体可省略或复用创建同步任务的 `{channel, target, version, mode, includeRustup, hostTriples, targetTriples, components, proxySelectionMode, proxyRepositoryIds}`（`CreateRustupSyncTaskRequest`）。只接受 `status = 3`（SUCCESS）的快照，其他状态返回 `40901`（409，`只有已完成的快照可以补拉`）；不存在返回 `40402`（404）。请求中的 `version` / `channel` 归一化后必须等于快照版本，否则 `40003`（400）。预检将请求范围与快照当前 `rustup_snapshot_scope` 合并（FULL 保持 FULL，非 FULL 可扩展为 FULL），返回 `RustupSnapshotSupplementPreviewView`：`{mergedMode, mergedHosts, mergedTargets, mergedComponents, includeRustup, existingFileCount, newFileCount, alreadyCachedCount, skippedCount, estimatedDownloadBytes, newFiles, warnings}`。`newFiles` 最多 200 条，每项为 `{id, packageName, componentKind, hostTriple, targetTriple, fileName, sizeBytes, cacheState}`；`estimatedDownloadBytes` 只统计缓存状态不为已命中（存在且大小一致）的文件，`warnings` 提示范围扩展或 FULL 快照限制。
+- **追加快照补拉** `POST /api/rustup/snapshots/{snapshotId}/supplement`：校验与预检一致，并经在线 rustup 校验（失败 `40002`，400）。按当前范围与请求范围做并集（`hostTriples`、`targetTriples`、`components` 顺序去重，`includeRustup` 取逻辑或），在同一快照记录上创建新同步任务（标题 `rustup 补拉 {version}`），已命中现有缓存（文件存在且大小一致，不重算 SHA-256）的目标文件置为跳过，只下载未命中范围；冻结合并后的范围到 `rustup_snapshot_scope`。代理选择默认按 AUTO 规则解析；仅当显式指定 `proxySelectionMode = 2`（INCLUDE）且 `proxyRepositoryIds` 为空时，复用快照最近一次任务记录的代理列表。返回新任务的 `RustupSyncTaskView`。
+- **并发保护**：补拉与补齐创建任务时在同一事务内检查 `rustup_sync_task` 是否存在该快照的活动任务（非终态），存在则返回 `40901`（409）。追加快拉任务以 `preserveSelected = false` 重新规划合并后的范围；补齐缓存任务携带 `preserveSelected = true` 与 `scopeFileIds`，规划阶段不清空旧 `selected` 标记，只追加本次补齐文件。规划结果仍写入 `rustup_snapshot_scope` 作为快照范围的唯一事实来源。
+- **补齐当前范围缓存** `POST /api/rustup/snapshots/{snapshotId}/pull-missing`：请求体可省略，字段 `{fileIds, packageName, componentKind, hostTriple, targetTriple, proxySelectionMode, proxyRepositoryIds, includeRustup}`（`PullRustupSnapshotMissingRequest`）。不扩大范围，只从快照当前范围文件中选择候选：`fileIds` 非空取交集；`packageName` / `componentKind` / `hostTriple` / `targetTriple` 精确匹配（大小写不敏感）。候选为空返回 `40901`（409，`当前范围内没有匹配的快照文件`）；候选全部已命中现有缓存（文件存在且大小一致）返回 `40901`（409，`当前范围内没有需要补齐的缓存文件`）；快照未完成返回 `40901`（409，`只有已完成的快照可以补齐缓存`）；版本为空返回 `40003`（400）。`includeRustup` 为当前范围值与请求值的逻辑或。创建标题为 `rustup 补齐缓存 {version}` 的同步任务，`preserveSelected = true`，仅规划 `scopeFileIds` 中未命中现有缓存（文件存在且大小一致）的文件；返回 `RustupSyncTaskView`。
+- **按快照服务端拉取缓存** `POST /api/rustup/cache/pull`：请求体 `PullRustupCacheRequest` = `{snapshotId, fileIds, packageName, componentKind, hostTriple, targetTriple, proxySelectionMode, proxyRepositoryIds, includeRustup}`，`snapshotId` 必填。语义与 `pull-missing` 相同（内部转为 `PullRustupSnapshotMissingRequest`），返回 `RustupSyncTaskView`；同样受在线 rustup 校验与快照活动任务互斥约束。
 
 错误码：
 
 - `40402`（404）：快照不存在
 - `40402`（404）：删除时快照不存在
 - `40901`（409）：快照仍被 channel 指针引用且未指定 `force=true`
+- `40901`（409）：快照未完成、当前范围无匹配文件或无需补齐缓存
+- `40901`（409）：同一快照已有活动同步任务
+- `40003`（400）：补拉请求版本与快照版本不一致，或快照版本为空
+- `40002`（400）：部署模式禁止在线 rustup
 
 ## RustupSyncTaskController
 
@@ -499,13 +512,14 @@ Cargo 客户端看到的 `{version}` 只是协议侧占位名）。
 
 ### 列表
 
-`GET /api/rustup/cache?keyword=&namespace=&proxyRepositoryId=&source=&version=&platform=&component=&fileType=&page=1&size=20`
+`GET /api/rustup/cache?snapshotId=&keyword=&namespace=&proxyRepositoryId=&source=&version=&platform=&component=&fileType=&page=1&size=20`
 
 - `namespace` 只接受 rustup 三个命名空间，其他值返回 `40003`（400）；`source` 取 `1` 代理缓存、`2` 快照包文件、`3` 本地 manifest，其他值返回 `40008`（400）；`fileType` 取 `1` manifest、`2` checksum、`3` archive、`4` executable、`5` other，其他值返回 `40008`（400）。
 - `keyword` 匹配 `cache_key`、`storage_path`、摘要、文件名、包名、版本、组件类型、宿主/目标 triple 与来源代理字段（子串，大小写不敏感）。
 - `version` 匹配包版本或文件名子串；`platform` 精确匹配 `hostTriple` 或 `targetTriple`；`component` 匹配包名子串或组件类型精确值。
+- `snapshotId` 指定时只保留属于该快照的缓存条目（通过快照的 `rustup_package_file` 的 `storage_path` 与缓存条目关联），用于从快照维度查看已缓存文件。
 - 按 `last_access_at DESC, id DESC, source DESC, storage_path ASC` 排序；`size` 默认 20、上限 200。
-- 响应 `RustupCachePageView`：`{page: {items, page, size, total, hasNext}, summary: {totalEntries, totalBytes}}`，`summary` 统计的是**合并去重后的全部** rustup 缓存条目（不受筛选条件影响）。
+- 响应 `RustupCachePageView`：`{page: {items, page, size, total, hasNext}, summary: {totalEntries, totalBytes}}`，`summary` 统计的是**合并去重后的全部** rustup 缓存条目（不受关键字/语义筛选影响；指定 `snapshotId` 时统计该快照关联的条目）。
 - 条目视图 `RustupCacheEntryView`：`id, source, sourceLabel, namespace, namespaceLabel, cacheKey, storagePath, sizeBytes, sha256, contentType, state, stateLabel, sourceProxyRepositoryId, sourceProxyCode, sourceUpstreamRoot, packageName, packageVersion, componentKind, hostTriple, targetTriple, fileName, fileType, fileTypeLabel, downloadUrl, pullUrl, lastAccessAt, expiresAt, fetchedAt`。`sourceLabel` 取 `proxy_cache` / `snapshot_file` / `local_manifest`；`stateLabel` 取 `ready` / `stale` / `revalidating` / `invalid`。本地 manifest 条目 `id = 0`、`namespace = 6`；快照包文件条目 `source = 2`、`namespace = 4`，`packageVersion` 取所属快照版本。
 
 ### 下载
@@ -515,13 +529,15 @@ Cargo 客户端看到的 `{version}` 只是协议侧占位名）。
 
 ### 发现与拉取
 
-`GET /api/rustup/cache/discovery?keyword=&version=&platform=&component=&fileType=&cached=&page=1&size=20`
+`GET /api/rustup/cache/discovery?snapshotId=&keyword=&version=&platform=&component=&fileType=&cached=&page=1&size=20`
 
 - 解析本地已缓存 manifest（扫描 `rustup/dist-cache/dist`，排除 `client-manifests` 目录），返回清单声明的全部文件条目；无需先创建同步任务即可检索并拉取。未缓存任何 manifest 时返回空列表。
-- 响应 `RustupCacheDiscoveryPageView`：`{page: {items, page, size, total, hasNext}, summary: {totalEntries, cachedEntries, cachedBytes}}`，`summary` 统计筛选前的全部清单文件。
+- `snapshotId` 指定时改为以该快照的 `rustup_package_file` 作为发现数据源（不依赖本地 manifest 扫描），返回该快照声明的文件与缓存命中信息；同时给出 `snapshotId` 与 `keyword` 等筛选时先按快照数据源再应用筛选。
+- 响应 `RustupCacheDiscoveryPageView`：`{page: {items, page, size, total, hasNext}, summary: {totalEntries, cachedEntries, cachedBytes}}`，`summary` 统计筛选前的全部数据源文件（指定 `snapshotId` 时为该快照的全部快照包文件）。
 - 条目视图 `RustupCacheDiscoveryEntryView`：`manifestStoragePath, manifestVersion, releaseDate, packageName, componentKind, hostTriple, targetTriple, fileName, upstreamUrl, sha256, sizeBytes, available, fileType, fileTypeLabel, cached, cachedSizeBytes, storagePath, cacheSource, cacheEntryId, downloadUrl, pullUrl`。
 - `cached = true` 表示本地目标文件已存在；命中缓存条目时 `cacheSource` / `cacheEntryId` 回填并令 `downloadUrl` 指向缓存下载端点，否则 `downloadUrl` 与 `pullUrl` 相同，均为原始协议拉取路径 `/api/rustup/dist/{相对路径}`。
 - 筛选：`version` 匹配 `manifestVersion` 子串；`platform` 精确匹配 `hostTriple` 或 `targetTriple`；`component` 匹配包名子串或组件类型；`cached` 布尔筛选是否命中本地。
+- 服务端拉取：`POST /api/rustup/cache/pull`，请求体 `PullRustupCacheRequest` 见「快照补拉与缓存补齐」，按 `snapshotId` 当前范围或 `fileIds` / 语义筛选补齐缺失缓存，返回新建的 `RustupSyncTaskView`。该端点不直接复制文件，而是创建 rustup 同步任务执行下载与校验；已校验缓存不会重复下载。
 
 ### 裁剪
 
@@ -542,6 +558,8 @@ Cargo 客户端看到的 `{version}` 只是协议侧占位名）。
 - `40008`（400）：未指定任何筛选条件、命中数超过单次上限、来源或文件类型非法
 - `40003`（400）：命名空间不属于 rustup
 - `40402`（404）：缓存条目或文件不存在、快照文件尚未下载完成
+- `40901`（409）：快照未完成或当前范围没有需要补齐的文件
+- `40901`（409）：同一快照已有活动同步任务
 - `50001`（500）：数据库不可用或查询失败
 
 ## OpenAPI 文档与 Swagger UI
@@ -570,7 +588,7 @@ Web 管理端的「系统 → 接口文档」（路由 `/system/api-docs`，`met
 
 | 标签页 | 数据来源 | 说明 |
 | --- | --- | --- |
-| 端点列表 | `GET /api/openapi.json` | 原生渲染 128 条路径（158 个操作）、22 个分组与 122 个组件 schema，支持按分组与关键字过滤；点击行打开抽屉查看参数、请求体与响应字段 |
+| 端点列表 | `GET /api/openapi.json` | 原生渲染 132 条路径（162 个操作）、22 个分组与 128 个组件 schema，支持按分组与关键字过滤；点击行打开抽屉查看参数、请求体与响应字段 |
 | Swagger UI | `GET /swagger-ui/` | 以同源 `iframe` 内嵌后端自带的 Swagger UI 5.32.6（资源随二进制内嵌），可直接「Try it out」 |
 
 页面顶部另提供「打开 Swagger UI」「打开 JSON」与「复制文档地址」三个入口，便于把
@@ -624,7 +642,7 @@ Web 管理端的构建产物在**编译期**打进 `rsp-server`（`crates/rsp-ap
 | 位置 | 职责 |
 | --- | --- |
 | `crates/rsp-api/src/openapi/documented.rs` | `DocumentedRoutes` 桥接器：`utoipa(UtoipaMethodRouter)` 同时注册 axum 路由并收集 `(路径, PathItem)` 条目，`paths_from` 合并同路径条目 |
-| `crates/rsp-api/src/routes/*.rs` | 23 个路由模块的 handler 用 `#[utoipa::path]` 声明文档，`routes()` 用 `.utoipa(routes!(...))` 注册（共 128 条路径、158 个操作，含 `/api/health` 与 `/api/health/ready`） |
+| `crates/rsp-api/src/routes/*.rs` | 23 个路由模块的 handler 用 `#[utoipa::path]` 声明文档，`routes()` 用 `.utoipa(routes!(...))` 注册（共 132 条路径、162 个操作，含 `/api/health` 与 `/api/health/ready`） |
 | `crates/rsp-api/src/openapi/document.rs` | `document(paths)`：装配 `Info`、`Server`、`Tags`、两个安全方案与传入的路径 |
 | `crates/rsp-api/src/openapi/schema/mod.rs` | 组件注册：`components()` 对所有视图与请求 DTO 调用 `register::<T>()`（内部 `schema_from::<T>()` + `T::schemas()` 递归收集嵌套类型） |
 | `crates/rsp-api/src/openapi/responses.rs` | 类型化响应 marker：`ApiOk<T>`、`ApiPage<T>`、`ApiArray<T>`、`ApiNoData`、`ApiString`、`ApiListOrPage<T>`、`ApiJobResult<T>`、`Api*Binary`、`Cargo*`、`ApiHealth`、`ApiReadiness`，均实现 `IntoResponses` |
@@ -695,7 +713,7 @@ Web 管理端的构建产物在**编译期**打进 `rsp-server`（`crates/rsp-ap
 
 ### 组件 schema
 
-组件共 **122 个**，命名即 Rust 类型名（如 `RustupSyncTaskView`）。全部由结构体标
+组件共 **128 个**，命名即 Rust 类型名（如 `RustupSyncTaskView`）。全部由结构体标
 `#[derive(ToSchema)]` 派生，按名称去重后在 `components()` 里用 `register::<T>()` 注册；嵌套结构
 （如 `CargoErrorDetail`、`CargoImportCompletenessReport`、`RustupMatrixEntryView`、`HostInfo`、
 `LogFileEntry`）由 `T::schemas()` 递归收集，不需要单独登记。
@@ -727,7 +745,7 @@ rustup 快照/同步/导出/缓存、系统指标、存储用量与 Webhook。�
 
 | 用例 | 断言 |
 | --- | --- |
-| `openapi_document_exposes_all_paths` | `openapi = 3.1.0`、标题正确、路径数 = 128、操作数 = 158、schema 数 = 122、关键路径齐全、组件与安全方案存在 |
+| `openapi_document_exposes_all_paths` | `openapi = 3.1.0`、标题正确、路径数 = 132、操作数 = 162、schema 数 = 128、关键路径齐全、组件与安全方案存在 |
 | `openapi_references_are_resolvable` | 全部 `$ref` 指向已注册 schema |
 | `openapi_schemas_are_reachable_from_paths` | 全部已注册 schema 都能从 `paths` 沿 `$ref` 到达，不存在孤儿组件 |
 | `openapi_document_has_tags_and_servers` | 标签数 = 22、`servers[0].url = /` |

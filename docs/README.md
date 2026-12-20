@@ -3,7 +3,7 @@
 本目录是 RSP Manager 的唯一事实来源。代码、配置、接口契约与运维约束必须与这里保持一致；
 发现不一致时，先修文档或同步修改，不允许只改代码。
 
-`docs/` 下共 23 篇文档（本索引除外）。**每篇只写一处事实**：同类内容只在一个文件里维护，其它文件用链接指向它，避免改一处漏三处。
+`docs/` 下共 24 篇文档（本索引除外）。**每篇只写一处事实**：同类内容只在一个文件里维护，其它文件用链接指向它，避免改一处漏三处。
 
 ## 阅读顺序
 
@@ -11,7 +11,7 @@
 
 1. [architecture/overview.md](architecture/overview.md) —— 系统定位、能力边界、运行拓扑、部署模式、crate 划分与依赖方向
 2. [architecture/database.md](architecture/database.md) —— 数据库双后端、连接参数、迁移执行与方言差异
-3. [architecture/data-model.md](architecture/data-model.md) —— 23 张表的列语义与 71 条索引
+3. [architecture/data-model.md](architecture/data-model.md) —— 24 张表的列语义与 71 条索引
 4. [architecture/storage.md](architecture/storage.md) —— 存储目录布局与文件生命周期
 5. [development/rust-coding-standards.md](development/rust-coding-standards.md) —— Rust 命名与格式化、数据类型与字符串、错误处理、公共 API 与宏、内存并发、异步性能、依赖与弃用 API、类型安全、序列化兼容、测试与 feature 规范
 6. [protocols/http.md](protocols/http.md) —— 统一响应、分页、requestId、上传下载与 Cargo 兼容格式
@@ -34,6 +34,7 @@
 21. [decisions/0009-readiness-probe.md](decisions/0009-readiness-probe.md) —— 存活探针与就绪探针拆分及 50302 错误码
 22. [decisions/0010-admin-login-throttle-and-audit.md](decisions/0010-admin-login-throttle-and-audit.md) —— 管理端登录限流、锁定与结构化审计
 23. [decisions/0011-openapi-utoipa-route-migration.md](decisions/0011-openapi-utoipa-route-migration.md) —— OpenAPI 路由声明迁移至 `utoipa::path` 与类型化响应 marker
+24. [decisions/0012-rustup-snapshot-supplement-scope.md](decisions/0012-rustup-snapshot-supplement-scope.md) —— rustup 快照补拉、缓存补齐与显式范围模型
 
 不在本目录、但同属事实来源的两篇：
 

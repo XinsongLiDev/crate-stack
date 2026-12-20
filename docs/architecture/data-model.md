@@ -2,7 +2,7 @@
 
 ## 本文档回答什么
 
-23 张表的列语义与索引清单，以及 SeaORM 迁移约定。**列类型与方言映射不在这里重复**，
+24 张表的列语义与索引清单，以及 SeaORM 迁移约定。**列类型与方言映射不在这里重复**，
 见 [database.md](database.md#方言差异)；表结构的唯一事实来源是迁移文件，实体定义与本文档
 必须与迁移一致，不一致时先改迁移再改文档。
 
@@ -33,7 +33,8 @@
 | `rustup_package_file` | rustup 快照包文件表 | 18 |
 | `rustup_release_version` | rustup 官方发布版本目录表 | 10 |
 | `rustup_snapshot` | rustup 工具链版本快照表 | 19 |
-| `rustup_sync_task` | rustup 同步任务表 | 25 |
+| `rustup_snapshot_scope` | rustup 快照显式同步范围表 | 8 |
+| `rustup_sync_task` | rustup 同步任务表 | 28 |
 | `rustup_sync_task_file` | rustup 文件级同步任务表 | 22 |
 | `rustup_sync_task_proxy` | rustup 同步任务代理快照表 | 19 |
 | `rustup_target_matrix` | rustup host target 矩阵表 | 9 |
@@ -41,7 +42,7 @@
 | `webhook_endpoint` | Webhook 订阅端点表 | 9 |
 | `webhook_delivery` | Webhook 投递记录表 | 13 |
 
-合计 23 张表 + 71 条索引。每节只列「列名 + 非显然语义 + 索引」，列类型、长度与非空约束由迁移文件
+合计 24 张表 + 71 条索引。每节只列「列名 + 非显然语义 + 索引」，列类型、长度与非空约束由迁移文件
 与 `crates/rsp-infra/tests/entity_columns.rs` 保证。
 
 ## admin_role
@@ -353,11 +354,28 @@ rustup 工具链版本快照表。
 
 索引（3）：`uk_rustup_snapshot_version_key`（UNIQUE ``version_key``）、`idx_rustup_snapshot_version`（INDEX ``version``）、`idx_rustup_snapshot_status_created_at`（INDEX ``status,created_at``）。
 
+## rustup_snapshot_scope
+
+rustup 快照显式同步范围表：记录快照的权威范围（模式、平台、组件与 update-root 开关），与 `rustup_package_file.selected` 解耦，供补拉、补齐缓存与后续规划合并使用。
+
+列（8）：`snapshot_id`、`sync_mode`、`host_triples`、`target_triples`、`components`、`include_rustup`、`last_task_id`、`scope_updated_at`。
+
+- `snapshot_id`：快照 ID，主键
+- `sync_mode`：范围模式 code（2 部分、3 完整）
+- `host_triples`：host triple 列表 JSON
+- `target_triples`：target triple 列表 JSON
+- `components`：组件名列表 JSON
+- `include_rustup`：是否包含 update-root 资源
+- `last_task_id`：最近一次修改该范围的任务 ID
+- `scope_updated_at`：范围最近更新时间
+
+索引（0）：主键 `snapshot_id`，无业务二级索引。迁移会为已有快照回填：存在 `selected = true` 包文件时为模式 `2` 并聚合选中行的 host/target/component，否则为模式 `3`（完整范围）。
+
 ## rustup_sync_task
 
 rustup 同步任务表。
 
-列（25）：`id`、`job_id`、`jobrunr_job_id`、`snapshot_id`、`requested_version`、`resolved_version`、`sync_mode`、`include_rustup`、`status`、`phase`、`proxy_selection_mode`、`host_triples_json`、`target_triples_json`、`components_json`、`total_files`、`finished_files`、`failed_files`、`skipped_files`、`total_bytes`、`downloaded_bytes`、`pause_requested`、`stop_requested`、`error_message`、`created_at`、`updated_at`。
+列（28）：`id`、`job_id`、`jobrunr_job_id`、`snapshot_id`、`requested_version`、`resolved_version`、`sync_mode`、`include_rustup`、`status`、`phase`、`proxy_selection_mode`、`host_triples_json`、`target_triples_json`、`components_json`、`total_files`、`finished_files`、`failed_files`、`skipped_files`、`total_bytes`、`downloaded_bytes`、`pause_requested`、`stop_requested`、`error_message`、`preserve_selected`、`scope_file_ids`、`skip_file_ids`、`created_at`、`updated_at`。
 
 - `job_id`：关联通用 job ID
 - `jobrunr_job_id`：JobRunr 后台任务 ID
@@ -381,6 +399,9 @@ rustup 同步任务表。
 - `pause_requested`：是否请求暂停
 - `stop_requested`：是否请求停止
 - `error_message`：错误摘要
+- `preserve_selected`：规划时是否保留快照既有 `selected = true` 包文件（补齐缓存任务使用）
+- `scope_file_ids`：任务限定规划的 `rustup_package_file.id` 列表 JSON（补齐缓存任务使用）
+- `skip_file_ids`：任务规划时视为已命中缓存而跳过的包文件 ID 列表 JSON
 
 索引（2）：`idx_rustup_sync_task_status_created`（INDEX ``status,created_at``）、`idx_rustup_sync_task_snapshot`（INDEX ``snapshot_id``）。
 
@@ -502,7 +523,7 @@ Webhook 投递记录表。
 
 ## Rust 侧落地
 
-- 迁移共十份：`20260101000000_init_schema.sql`（19 张表 + 60 条索引）、`20261203000000_crate_metadata.sql`
+- 迁移共十二份：`20260101000000_init_schema.sql`（19 张表 + 60 条索引）、`20261203000000_crate_metadata.sql`
   （crate_version 扩展 11 列 + 1 条索引）、`20261204000000_webhook.sql`（webhook_endpoint / webhook_delivery
   两张表 + 4 条索引）、`20261205000000_admin_rbac.sql`（admin_role / admin_user 两张表 + 3 条索引）、
   `20261206000000_crate_published_at.sql`（crate_version 增加 `published_at` 列 + 1 条索引）、
@@ -510,7 +531,9 @@ Webhook 投递记录表。
   `20261209000000_webhook_delivery_lease.sql`（webhook_delivery 增加 `lease_expires_at` 列 + 1 条索引）、
   `20261217000000_rustup_channel_scope.sql`（rustup_package_file 增加 `selected`，rustup_channel_pointer 增加 `scope_kind` / `scope_file_count`）与
   `20261217010000_job_lease_owner.sql`（job 增加 `lease_owner` 列）、
-  `20261217020000_admin_user_credential_version.sql`（admin_user 增加 `credential_version` 列），
+  `20261217020000_admin_user_credential_version.sql`（admin_user 增加 `credential_version` 列）、
+  `20261220000000_rustup_snapshot_scope.sql`（新增 rustup_snapshot_scope 表并回填现有快照范围）、
+  `20261220000100_rustup_sync_task_plan_meta.sql`（rustup_sync_task 增加 preserve_selected / scope_file_ids / skip_file_ids 列），
   PostgreSQL 版本在 `migrations/`，SQLite 版本在 `migrations/sqlite/`，两侧版本号必须一致
   （`verify_versions_align` 校验）；初始结构全部 `IF NOT EXISTS`，可重复执行。
 - 实体：`crates/rsp-infra/src/entity/`，每个表一个文件，由 `DeriveEntityModel` 生成 `Entity` / `Column` / `ActiveModel`。
@@ -518,8 +541,8 @@ Webhook 投递记录表。
   `migrations/` 或 `migrations/sqlite/`），按文件名前缀版本号排序，已应用版本记录在
   `rsp_schema_migrations(version, file_name, applied_at)`，每个文件在独立事务内执行。
 - 保留字列：`job.type` 在 Rust 中映射为 `job_type` 字段 + `#[sea_orm(column_name = "type")]`。
-- 一致性校验：`crates/rsp-infra/tests/entity_columns.rs` 断言 23 张表的列数与本文档一致；
+- 一致性校验：`crates/rsp-infra/tests/entity_columns.rs` 断言 24 张表的列数与本文档一致；
   `crates/rsp-infra/tests/sqlite_migrations.rs` 在临时 SQLite 文件上执行迁移并核对表与幂等性；
-  `crates/rsp-infra/examples/schema_verify.rs`（`cargo run -p rsp-infra --features testing --example schema_verify`）在独立 PostgreSQL schema 中执行**全部十份迁移**并核对
-  23 张表的列数、71 条业务二级索引（不含主键索引）与表数量（仅 PG），退出码非 0 表示与本文档不一致。
+  `crates/rsp-infra/examples/schema_verify.rs`（`cargo run -p rsp-infra --features testing --example schema_verify`）在独立 PostgreSQL schema 中执行**全部十二份迁移**并核对
+  24 张表的列数、71 条业务二级索引（不含主键索引）与表数量（仅 PG），退出码非 0 表示与本文档不一致。
 - 时间列在实体中为 `DateTimeWithTimeZone`，`sha256_mtime_cache.mtime` / `last_accessed_at` 为毫秒时间戳 `i64`。
