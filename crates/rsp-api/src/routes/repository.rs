@@ -7,7 +7,6 @@ use axum::Json;
 use axum::extract::{Multipart, Path, Query, State};
 use axum::http::HeaderMap;
 use axum::response::Response;
-use axum::routing::{get, post};
 use rsp_cargo::{
     ArtifactImportResponse, CargoImportCompletenessReport, CargoImportSkippedEntry,
     CargoRepositoryExportSelection, CargoRepositoryExportService, CargoRepositoryImportService,
@@ -22,7 +21,8 @@ use rsp_rustup::bundle::{
     RustupRepositoryImportSelection, RustupRepositoryV2Importer, RustupSnapshotImportResponse,
 };
 use serde::{Deserialize, Serialize};
-use utoipa::openapi::path::HttpMethod;
+use utoipa::ToSchema;
+use utoipa_axum::routes;
 
 use crate::error::ApiError;
 use crate::middleware::current_request_id;
@@ -30,13 +30,10 @@ use crate::multipart_stream::{
     cleanup_temp_directory, create_temp_directory, stream_named_field_to_file,
 };
 use crate::openapi::documented::DocumentedRoutes;
-use crate::openapi::support::{
-    boolean, file, int64, json_body, multipart_body, ok, ok_page_of, only, op, path_id, path_param,
-    query_param, reference, string, with_ok,
-};
+use crate::openapi::multipart::MultipartFileBody;
+use crate::openapi::responses::{ApiNoData, ApiOfflineBundleBinary, ApiOk, ApiPage};
 use crate::routes::cargo_repository::bundle_response;
 use crate::state::AppState;
-use utoipa::ToSchema;
 
 /// 一次性导入临时目录。
 const IMPORT_TEMP_DIRECTORY: &str = "tmp/repository-import";
@@ -64,140 +61,11 @@ impl PageQuery {
 /// 组装仓库域路由。
 pub fn routes() -> DocumentedRoutes {
     DocumentedRoutes::new()
-        .documented(
-            "/api/repositories",
-            get(list).post(create),
-            vec![
-                op(
-                    HttpMethod::Get,
-                    "listRepositories",
-                    "仓库",
-                    "分页查询仓库",
-                    "按创建时间倒序返回；`kind` 取 1 Cargo、2 rustup。",
-                    vec![
-                        query_param("page", "页码，从 1 开始，默认 1", int64()),
-                        query_param("size", "每页数量，默认 20，上限 100", int64()),
-                ],
-                None,
-                with_ok(ok_page_of(reference("RepositoryView"))),
-            ),
-            op(
-                HttpMethod::Post,
-                "createRepository",
-                "仓库",
-                "创建仓库",
-                "`code` 归一化为小写且仅含 `[a-z0-9_-]`，创建后不可变更。",
-                vec![],
-                Some(json_body(reference("CreateRepositoryRequest"), true)),
-                with_ok(ok(Some(reference("RepositoryView")))),
-            ),
-            ],
-        )
-        .documented(
-            "/api/repositories/configs",
-            get(list_configs).post(create_config),
-            vec![
-                op(
-                    HttpMethod::Get,
-                    "listRepositoryConfigs",
-                    "仓库",
-                    "分页查询仓库配置",
-                    "每项包含仓库本体、代理成员列表与可用代理仓库列表。",
-                    vec![
-                        query_param("page", "页码，从 1 开始，默认 1", int64()),
-                        query_param("size", "每页数量，默认 20，上限 100", int64()),
-                ],
-                None,
-                with_ok(ok_page_of(reference("RepositoryConfigView"))),
-            ),
-            op(
-                HttpMethod::Post,
-                "createRepositoryConfig",
-                "仓库",
-                "创建仓库并配置代理成员",
-                "在同一事务内创建仓库并写入代理成员绑定。",
-                vec![],
-                Some(json_body(reference("RepositoryConfigRequest"), true)),
-                with_ok(ok(Some(reference("RepositoryConfigView")))),
-            ),
-            ],
-        )
-        .documented(
-            "/api/repositories/{repository_id}/config",
-            get(get_config).put(update_config).delete(delete_config),
-            vec![
-                op(
-                    HttpMethod::Get,
-                    "getRepositoryConfig",
-                    "仓库",
-                    "查询仓库配置",
-                    "返回仓库本体、按优先级排序的代理成员与全部可用代理仓库。",
-                    vec![path_id("repository_id", "仓库 ID")],
-                    None,
-                    with_ok(ok(Some(reference("RepositoryConfigView")))),
-                ),
-                op(
-                    HttpMethod::Put,
-                    "updateRepositoryConfig",
-                    "仓库",
-                    "更新仓库配置",
-                    "`kind` 与 `code` 不可变更；代理成员整体替换。",
-                    vec![path_id("repository_id", "仓库 ID")],
-                Some(json_body(reference("RepositoryConfigRequest"), true)),
-                    with_ok(ok(Some(reference("RepositoryConfigView")))),
-                ),
-                op(
-                    HttpMethod::Delete,
-                    "deleteRepositoryConfig",
-                    "仓库",
-                    "删除仓库",
-                    "默认仓库不允许删除；删除时同时清理代理成员绑定。",
-                    vec![path_id("repository_id", "仓库 ID")],
-                    None,
-                    with_ok(ok(None)),
-                ),
-            ],
-        )
-        .documented(
-            "/api/repositories/{kind}/export",
-            get(export_repository),
-            vec![
-                op(
-                    HttpMethod::Get,
-                    "exportRepositoryBundle",
-                    "仓库",
-                    "按仓库类型导出离线包",
-                    "`kind` 只接受 `cargo` 或 `rustup`。Cargo 仓库按 `registryCode` 导出 crate 包；rustup 仓库按 `downloadedOnly` 导出快照离线包。",
-                    vec![
-                        path_param("kind", "仓库类型：`cargo` 或 `rustup`"),
-                        query_param("downloadedOnly", "仅导出已下载文件", boolean()),
-                        query_param("registryCode", "限定 registry 编码", string()),
-                ],
-                None,
-                only(file("离线包二进制流")),
-            ),
-            ],
-        )
-        .documented(
-            "/api/repositories/{kind}/import",
-            post(import_repository),
-            vec![
-                op(
-                    HttpMethod::Post,
-                    "importRepositoryBundle",
-                    "仓库",
-                    "按仓库类型导入离线包",
-                    "上传离线包并返回导入统计与完整性报告；Cargo 仓库携带 `completeness`，rustup 仓库返回快照数且 `completeness` 省略。空文件返回 `RepositoryImportFileEmpty`。",
-                    vec![
-                        path_param("kind", "仓库类型：`cargo` 或 `rustup`"),
-                        query_param("downloadedOnly", "仅导入已下载文件", boolean()),
-                        query_param("registryCode", "限定 registry 编码", string()),
-                ],
-                Some(multipart_body("file", "离线包")),
-                with_ok(ok(Some(reference("RepositoryImportResponse")))),
-            ),
-            ],
-        )
+        .utoipa(routes!(list, create))
+        .utoipa(routes!(list_configs, create_config))
+        .utoipa(routes!(get_config, update_config, delete_config))
+        .utoipa(routes!(export_repository))
+        .utoipa(routes!(import_repository))
 }
 
 /// 取仓库域服务。
@@ -205,6 +73,19 @@ fn service(state: &AppState) -> Result<RepositoryService, ApiError> {
     Ok(RepositoryService::new(state.require_database()?.clone()))
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/repositories",
+    operation_id = "listRepositories",
+    tag = "仓库",
+    summary = "分页查询仓库",
+    description = "按创建时间倒序返回；`kind` 取 1 Cargo、2 rustup。",
+    params(
+        ("page" = Option<i64>, Query, description = "页码，从 1 开始，默认 1"),
+        ("size" = Option<i64>, Query, description = "每页数量，默认 20，上限 100"),
+    ),
+    responses(ApiPage<RepositoryView>)
+)]
 async fn list(
     State(state): State<Arc<AppState>>,
     Query(query): Query<PageQuery>,
@@ -217,6 +98,19 @@ async fn list(
     )))
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/repositories/configs",
+    operation_id = "listRepositoryConfigs",
+    tag = "仓库",
+    summary = "分页查询仓库配置",
+    description = "每项包含仓库本体、代理成员列表与可用代理仓库列表。",
+    params(
+        ("page" = Option<i64>, Query, description = "页码，从 1 开始，默认 1"),
+        ("size" = Option<i64>, Query, description = "每页数量，默认 20，上限 100"),
+    ),
+    responses(ApiPage<RepositoryConfigView>)
+)]
 async fn list_configs(
     State(state): State<Arc<AppState>>,
     Query(query): Query<PageQuery>,
@@ -229,6 +123,18 @@ async fn list_configs(
     )))
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/repositories/{repository_id}/config",
+    operation_id = "getRepositoryConfig",
+    tag = "仓库",
+    summary = "查询仓库配置",
+    description = "返回仓库本体、按优先级排序的代理成员与全部可用代理仓库。",
+    params(
+        ("repository_id" = i64, Path, description = "仓库 ID"),
+    ),
+    responses(ApiOk<RepositoryConfigView>)
+)]
 async fn get_config(
     State(state): State<Arc<AppState>>,
     Path(repository_id): Path<i64>,
@@ -240,6 +146,16 @@ async fn get_config(
     )))
 }
 
+#[utoipa::path(
+    post,
+    path = "/api/repositories",
+    operation_id = "createRepository",
+    tag = "仓库",
+    summary = "创建仓库",
+    description = "`code` 归一化为小写且仅含 `[a-z0-9_-]`，创建后不可变更。",
+    request_body = CreateRepositoryRequest,
+    responses(ApiOk<RepositoryView>)
+)]
 async fn create(
     State(state): State<Arc<AppState>>,
     Json(request): Json<CreateRepositoryRequest>,
@@ -251,6 +167,16 @@ async fn create(
     )))
 }
 
+#[utoipa::path(
+    post,
+    path = "/api/repositories/configs",
+    operation_id = "createRepositoryConfig",
+    tag = "仓库",
+    summary = "创建仓库并配置代理成员",
+    description = "在同一事务内创建仓库并写入代理成员绑定。",
+    request_body = RepositoryConfigRequest,
+    responses(ApiOk<RepositoryConfigView>)
+)]
 async fn create_config(
     State(state): State<Arc<AppState>>,
     Json(request): Json<RepositoryConfigRequest>,
@@ -262,6 +188,19 @@ async fn create_config(
     )))
 }
 
+#[utoipa::path(
+    put,
+    path = "/api/repositories/{repository_id}/config",
+    operation_id = "updateRepositoryConfig",
+    tag = "仓库",
+    summary = "更新仓库配置",
+    description = "`kind` 与 `code` 不可变更；代理成员整体替换。",
+    params(
+        ("repository_id" = i64, Path, description = "仓库 ID"),
+    ),
+    request_body = RepositoryConfigRequest,
+    responses(ApiOk<RepositoryConfigView>)
+)]
 async fn update_config(
     State(state): State<Arc<AppState>>,
     Path(repository_id): Path<i64>,
@@ -276,6 +215,18 @@ async fn update_config(
     )))
 }
 
+#[utoipa::path(
+    delete,
+    path = "/api/repositories/{repository_id}/config",
+    operation_id = "deleteRepositoryConfig",
+    tag = "仓库",
+    summary = "删除仓库",
+    description = "默认仓库不允许删除；删除时同时清理代理成员绑定。",
+    params(
+        ("repository_id" = i64, Path, description = "仓库 ID"),
+    ),
+    responses(ApiNoData)
+)]
 async fn delete_config(
     State(state): State<Arc<AppState>>,
     Path(repository_id): Path<i64>,
@@ -350,6 +301,20 @@ impl RepositoryImportResponse {
 ///
 /// `kind` 只接受 `cargo` 与 `rustup`。Cargo 仓库导出 `registryCode` 指定注册表
 /// （缺省 `hosted`）的 crate 包；rustup 仓库按 `downloadedOnly` 导出快照离线包。
+#[utoipa::path(
+    get,
+    path = "/api/repositories/{kind}/export",
+    operation_id = "exportRepositoryBundle",
+    tag = "仓库",
+    summary = "按仓库类型导出离线包",
+    description = "`kind` 只接受 `cargo` 或 `rustup`。Cargo 仓库按 `registryCode` 导出 crate 包；rustup 仓库按 `downloadedOnly` 导出快照离线包。",
+    params(
+        ("kind" = String, Path, description = "仓库类型：`cargo` 或 `rustup`"),
+        ("downloadedOnly" = Option<bool>, Query, description = "仅导出已下载文件"),
+        ("registryCode" = Option<String>, Query, description = "限定 registry 编码"),
+    ),
+    responses(ApiOfflineBundleBinary)
+)]
 async fn export_repository(
     State(state): State<Arc<AppState>>,
     Path(kind): Path<String>,
@@ -367,6 +332,25 @@ async fn export_repository(
 ///
 /// multipart 字段名固定为 `file`；Cargo 仓库编码通过查询参数 `registryCode` 传入，
 /// rustup 仓库固定为 `rustup`。
+#[utoipa::path(
+    post,
+    path = "/api/repositories/{kind}/import",
+    operation_id = "importRepositoryBundle",
+    tag = "仓库",
+    summary = "按仓库类型导入离线包",
+    description = "上传离线包并返回导入统计与完整性报告；Cargo 仓库携带 `completeness`，rustup 仓库返回快照数且 `completeness` 省略。空文件返回 `RepositoryImportFileEmpty`。",
+    params(
+        ("kind" = String, Path, description = "仓库类型：`cargo` 或 `rustup`"),
+        ("downloadedOnly" = Option<bool>, Query, description = "仅导入已下载文件"),
+        ("registryCode" = Option<String>, Query, description = "限定 registry 编码"),
+    ),
+    request_body(
+        content = inline(MultipartFileBody),
+        description = "离线包",
+        content_type = "multipart/form-data"
+    ),
+    responses(ApiOk<RepositoryImportResponse>)
+)]
 async fn import_repository(
     State(state): State<Arc<AppState>>,
     Path(kind): Path<String>,
