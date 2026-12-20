@@ -6,18 +6,15 @@ use std::sync::Arc;
 
 use axum::Json;
 use axum::extract::{Path, Query, State};
-use axum::routing::{get, post};
 use rsp_common::{ApiResult, PageResult};
 use rsp_rustup::{PromoteRustupChannelRequest, RustupChannelPointerView, RustupChannelService};
 use serde::Deserialize;
-use utoipa::openapi::path::HttpMethod;
+use utoipa_axum::routes;
 
 use crate::error::ApiError;
 use crate::middleware::current_request_id;
 use crate::openapi::documented::DocumentedRoutes;
-use crate::openapi::support::{
-    int64, json_body, ok, ok_page_of, op, path_id, query_param, reference, with_ok,
-};
+use crate::openapi::responses::{ApiOk, ApiPage};
 use crate::state::AppState;
 
 /// channel 列表分页参数。
@@ -33,39 +30,8 @@ pub struct ChannelPageQuery {
 /// 组装 channel 指针路由。
 pub fn routes() -> DocumentedRoutes {
     DocumentedRoutes::new()
-        .documented(
-            "/api/rustup/channels",
-            get(list),
-            vec![op(
-                HttpMethod::Get,
-                "listRustupChannels",
-                "rustup 通道",
-                "分页查询 channel 指针",
-                "按通道名升序返回，`size` 默认 20、上限 100。",
-                vec![
-                    query_param("page", "页码，从 1 开始，默认 1", int64()),
-                    query_param("size", "每页数量，默认 20，上限 100", int64()),
-                ],
-                None,
-                with_ok(ok_page_of(reference("RustupChannelPointerView"))),
-            )],
-        )
-        .documented(
-            "/api/rustup/channels/{snapshot_id}/promote",
-            post(promote),
-            vec![
-                op(
-                    HttpMethod::Post,
-                    "promoteRustupChannel",
-                    "rustup 通道",
-                    "提升快照为 channel 指针",
-                    "要求快照状态为成功、manifest 存在、无活动中同步任务且范围内可用包文件已下载并校验通过，否则返回 `RUSTUP_SNAPSHOT_INCOMPLETE`。`scopeKind` 缺省为 0（完整快照）；为 1 时按同步任务选中文件校验最小安装闭包并生成派生 manifest，指针冻结该范围。",
-                    vec![path_id("snapshot_id", "快照 ID")],
-                    Some(json_body(reference("PromoteRustupChannelRequest"), true)),
-                    with_ok(ok(Some(reference("RustupChannelPointerView")))),
-                ),
-            ],
-        )
+        .utoipa(routes!(list))
+        .utoipa(routes!(promote))
 }
 
 fn service(state: &AppState) -> Result<RustupChannelService, ApiError> {
@@ -77,6 +43,19 @@ fn service(state: &AppState) -> Result<RustupChannelService, ApiError> {
 }
 
 /// 分页列出指针：`GET /api/rustup/channels`。
+#[utoipa::path(
+    get,
+    path = "/api/rustup/channels",
+    operation_id = "listRustupChannels",
+    tag = "rustup 通道",
+    summary = "分页查询 channel 指针",
+    description = "按通道名升序返回，`size` 默认 20、上限 100。",
+    params(
+        ("page" = Option<i64>, Query, description = "页码，从 1 开始，默认 1"),
+        ("size" = Option<i64>, Query, description = "每页数量，默认 20，上限 100"),
+    ),
+    responses(ApiPage<RustupChannelPointerView>)
+)]
 async fn list(
     State(state): State<Arc<AppState>>,
     Query(query): Query<ChannelPageQuery>,
@@ -91,6 +70,19 @@ async fn list(
 }
 
 /// 提升快照：`POST /api/rustup/channels/{snapshotId}/promote`。
+#[utoipa::path(
+    post,
+    path = "/api/rustup/channels/{snapshot_id}/promote",
+    operation_id = "promoteRustupChannel",
+    tag = "rustup 通道",
+    summary = "提升快照为 channel 指针",
+    description = "要求快照状态为成功、manifest 存在、无活动中同步任务且范围内可用包文件已下载并校验通过，否则返回 `RUSTUP_SNAPSHOT_INCOMPLETE`。`scopeKind` 缺省为 0（完整快照）；为 1 时按同步任务选中文件校验最小安装闭包并生成派生 manifest，指针冻结该范围。",
+    params(
+        ("snapshot_id" = i64, Path, description = "快照 ID"),
+    ),
+    request_body = PromoteRustupChannelRequest,
+    responses(ApiOk<RustupChannelPointerView>)
+)]
 async fn promote(
     State(state): State<Arc<AppState>>,
     Path(snapshot_id): Path<i64>,
