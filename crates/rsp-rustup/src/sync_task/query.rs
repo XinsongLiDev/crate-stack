@@ -350,10 +350,13 @@ impl RustupSyncTaskService {
         request: Option<CreateRustupSyncTaskRequest>,
     ) -> Result<RustupSnapshotSupplementPreviewView, AppError> {
         let snapshot = self.require_snapshot_model(snapshot_id).await?;
-        if snapshot.status != crate::registry::SNAPSHOT_STATUS_SUCCESS {
+        if !matches!(
+            snapshot.status,
+            crate::registry::SNAPSHOT_STATUS_SUCCESS | crate::registry::SNAPSHOT_STATUS_FAILED
+        ) {
             return Err(AppError::with_message(
                 ErrorCode::ArtifactDuplicate,
-                "只有已完成的快照可以补拉",
+                "只有已完成或失败的快照可以补拉",
             ));
         }
         let request = request.unwrap_or_default();
@@ -466,10 +469,13 @@ impl RustupSyncTaskService {
         request: Option<CreateRustupSyncTaskRequest>,
     ) -> Result<RustupSyncTaskView, AppError> {
         let snapshot = self.require_snapshot_model(snapshot_id).await?;
-        if snapshot.status != crate::registry::SNAPSHOT_STATUS_SUCCESS {
+        if !matches!(
+            snapshot.status,
+            crate::registry::SNAPSHOT_STATUS_SUCCESS | crate::registry::SNAPSHOT_STATUS_FAILED
+        ) {
             return Err(AppError::with_message(
                 ErrorCode::ArtifactDuplicate,
-                "只有已完成的快照可以补拉",
+                "只有已完成或失败的快照可以补拉",
             ));
         }
         let request = request.unwrap_or_default();
@@ -560,10 +566,13 @@ impl RustupSyncTaskService {
         request: PullRustupSnapshotMissingRequest,
     ) -> Result<RustupSyncTaskView, AppError> {
         let snapshot = self.require_snapshot_model(snapshot_id).await?;
-        if snapshot.status != crate::registry::SNAPSHOT_STATUS_SUCCESS {
+        if !matches!(
+            snapshot.status,
+            crate::registry::SNAPSHOT_STATUS_SUCCESS | crate::registry::SNAPSHOT_STATUS_FAILED
+        ) {
             return Err(AppError::with_message(
                 ErrorCode::ArtifactDuplicate,
-                "只有已完成的快照可以补齐缓存",
+                "只有已完成或失败的快照可以补齐缓存",
             ));
         }
         if snapshot.version.trim().is_empty() {
@@ -1034,13 +1043,19 @@ impl RustupSyncTaskService {
         })
     }
 
-    /// 手动重试失败文件前，清除这些文件路径在所有代理端点上的 404 负缓存。
+    /// 手动重试前，清除待重跑文件路径在所有代理端点上的 404 负缓存。
     ///
-    /// 失败文件可能因为上游短暂 404 被缓存，手动重试属于显式操作，应重新试探各端点。
+    /// 文件可能因为上游短暂 404 被缓存；手动重试属于显式操作，应重新试探各端点。
     async fn clear_not_found_for_failed_files(&self, task_id: i64) -> Result<(), AppError> {
         let files = rustup_sync_task_file::Entity::find()
             .filter(rustup_sync_task_file::Column::TaskId.eq(task_id))
-            .filter(rustup_sync_task_file::Column::Status.eq(FILE_STATUS_FAILED))
+            .filter(rustup_sync_task_file::Column::Status.is_in([
+                FILE_STATUS_PENDING,
+                FILE_STATUS_QUEUED,
+                FILE_STATUS_RUNNING,
+                FILE_STATUS_PAUSED,
+                FILE_STATUS_FAILED,
+            ]))
             .all(&self.db)
             .await
             .map_err(map_db_error)?;

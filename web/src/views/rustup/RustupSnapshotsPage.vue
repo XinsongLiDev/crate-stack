@@ -40,7 +40,7 @@
         <el-table-column :label="t('common.actions')" width="250" fixed="right">
           <template #default="{ row }">
             <el-button link type="primary" @click="openDetail(row)">{{ t('common.detail') }}</el-button>
-            <el-button link type="primary" :disabled="row.status !== 3" @click="openSupplement(row)">{{ t('rustup.snapshots.action.supplement') }}</el-button>
+            <el-button link type="primary" :disabled="row.status !== 3 && row.status !== 4" @click="openSupplement(row)">{{ t('rustup.snapshots.action.supplement') }}</el-button>
             <el-button link type="primary" :disabled="row.status !== 3" @click="openPromote(row)">{{ t('rustup.snapshots.action.promote') }}</el-button>
             <el-button link type="danger" @click="remove(row)">{{ t('common.delete') }}</el-button>
           </template>

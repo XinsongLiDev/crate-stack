@@ -337,6 +337,12 @@ pub fn normalize_host_triples(host_triples: &[String]) -> Result<Vec<String>, Ap
         if trimmed.is_empty() {
             continue;
         }
+        // 快照范围会把 rust-src 等平台无关文件收敛成通配符 `*`。
+        // update-root 只需要有 rustup-init 的平台，通配符表示「不限平台」，
+        // 交给空 requested 的回退逻辑按内置白名单与 manifest 平台展开。
+        if trimmed == "*" {
+            continue;
+        }
         let normalized = trimmed.to_ascii_lowercase();
         if !is_safe_path_segment(&normalized) {
             return Err(AppError::with_message(
@@ -413,6 +419,16 @@ mod tests {
     fn rejects_unsafe_triple() {
         let error = normalize_host_triples(&["../etc/passwd".to_owned()]).unwrap_err();
         assert_eq!(error.code(), ErrorCode::CargoExportFileNameInvalid);
+    }
+
+    #[test]
+    fn ignores_wildcard_host_triple() {
+        let triples = normalize_host_triples(&["*".to_owned()]).unwrap();
+        assert!(triples.is_empty());
+        let triples =
+            normalize_host_triples(&["*".to_owned(), "x86_64-unknown-linux-gnu".to_owned()])
+                .unwrap();
+        assert_eq!(triples, vec!["x86_64-unknown-linux-gnu".to_owned()]);
     }
 
     #[test]

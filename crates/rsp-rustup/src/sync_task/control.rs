@@ -225,7 +225,13 @@ impl RustupSyncTaskService {
                 Expr::value(rsp_common::time::now().fixed_offset()),
             )
             .filter(rustup_sync_task_file::Column::TaskId.eq(task_id))
-            .filter(rustup_sync_task_file::Column::Status.eq(FILE_STATUS_FAILED))
+            .filter(rustup_sync_task_file::Column::Status.is_in([
+                FILE_STATUS_PENDING,
+                FILE_STATUS_QUEUED,
+                FILE_STATUS_RUNNING,
+                FILE_STATUS_PAUSED,
+                FILE_STATUS_FAILED,
+            ]))
             .exec(&self.db)
             .await
             .map_err(map_db_error)?;

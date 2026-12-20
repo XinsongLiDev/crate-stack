@@ -767,6 +767,35 @@ impl RustupSyncTaskService {
         }
         let outcome = self.execute_file_download(&file, &task, run_token).await;
         if let Err(error) = outcome {
+            // 任务已被终止、暂停或换了一轮 run_token 时，进行中的下载失败
+            // （典型是进度上报发现任务已非运行态返回 40901）只是取消信号，
+            // 应把文件退回暂停态，不能把文件记成失败覆盖真实原因。
+            let current_task = self.load_task(task_id).await.ok().flatten();
+            let cancelled = match current_task.as_ref() {
+                Some(current) => {
+                    !is_current_run(current, run_token)
+                        || is_terminal_status(current.status)
+                        || current.pause_requested
+                        || current.stop_requested
+                }
+                None => true,
+            };
+            if cancelled {
+                if let Err(pause_error) = self.pause_running_file(file_task_id, run_token).await {
+                    tracing::warn!(
+                        file_task_id,
+                        task_id,
+                        error = %pause_error,
+                        "任务已终止或暂停，退回 rustup 运行中文件失败，稍后重试"
+                    );
+                    self.pause_running_file_later(
+                        file_task_id,
+                        run_token.to_owned(),
+                        Duration::from_secs(2),
+                    );
+                }
+                return;
+            }
             let message = describe_error(&error);
             // 保留最后一次实际尝试的代理；fail_file 传 None 会把它清空，
             // 导致失败文件在界面上看不出最后命中的是哪个上游。

@@ -232,7 +232,10 @@ impl RustupSyncTaskService {
         // 已有字节达到或超过期望长度时不能再发 Range：要么文件已完整（只需重新校验），
         // 要么上一轮写坏了，上游会回 416 让这个文件永久卡住。这两种情况都从头重下。
         let expected = u64::try_from(file.expected_size_bytes.max(0)).unwrap_or(u64::MAX);
-        let resumable = existing > 0 && (expected == 0 || existing < expected);
+        // 期望长度未知（manifest 未给出 size）时无法判断已有临时文件是残缺、
+        // 完整还是损坏；此时续传会带着完整文件发 Range 触发上游 416，
+        // 因此只在期望长度明确且尚未达到时才续传，其余情况整份重下覆盖。
+        let resumable = existing > 0 && expected > 0 && existing < expected;
         let resume = resumable && file.accept_ranges.unwrap_or(false);
         let mut request = client.get(&url);
         if resume {

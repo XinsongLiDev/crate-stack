@@ -1140,6 +1140,86 @@ async fn running_task_can_retry_failed_files_immediately() {
     assert_eq!(snapshot.release_status, Some(3));
 }
 
+/// 失败任务重试时应把旧 runToken 遗留的排队文件一并重置，避免任务永久卡在未完成。
+#[tokio::test]
+async fn retry_failed_resets_stale_queued_files() {
+    let Some((state, database, _root)) = prepare().await else {
+        return;
+    };
+    let payload = b"retry-stale-queued-bytes";
+    let attempts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let stub = upstream_raw(move |base| {
+        let manifest = manifest_with_package(&base, payload);
+        let attempts = Arc::clone(&attempts);
+        move |path: String, _headers| {
+            if path == "dist/channel-rust-stable.toml" {
+                full_response(manifest.as_bytes(), "\"stale-manifest\"")
+            } else if path.ends_with("rustc-1.79.0-x86_64-unknown-linux-gnu.tar.xz") {
+                if attempts.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+                    not_found()
+                } else {
+                    full_response(payload, "\"stale-retry\"")
+                }
+            } else {
+                not_found()
+            }
+        }
+    })
+    .await;
+    let proxy_id = seed_rustup_proxy(&database, &stub).await;
+    let server = server(Arc::clone(&state));
+    let response = create_task(
+        &server,
+        json!({
+            "version": "stable",
+            "mode": 3,
+            "proxySelectionMode": 2,
+            "proxyRepositoryIds": [proxy_id]
+        }),
+    )
+    .await;
+    response.assert_status_ok();
+    let task_id = response.json::<Value>()["data"]["id"]
+        .as_i64()
+        .expect("任务 ID");
+    let failed = wait_for_status(&server, task_id, &[7, 8]).await;
+    assert!([7, 8].contains(&failed["data"]["status"].as_i64().unwrap_or(0)));
+
+    let file = rustup_sync_task_file::Entity::find()
+        .filter(rustup_sync_task_file::Column::TaskId.eq(task_id))
+        .one(&database)
+        .await
+        .expect("查询文件任务")
+        .expect("文件任务存在");
+    rustup_sync_task_file::ActiveModel {
+        id: Set(file.id),
+        status: Set(rsp_rustup::FILE_STATUS_QUEUED),
+        run_token: Set(Some("stale-run-token".to_owned())),
+        ..Default::default()
+    }
+    .update(&database)
+    .await
+    .expect("写入旧排队状态");
+
+    let retry = server
+        .post(&format!("/api/rustup/sync-tasks/{task_id}/retry-failed"))
+        .await;
+    retry.assert_status_ok();
+    let task = wait_for_status(&server, task_id, &[6, 7, 8]).await;
+    assert_eq!(
+        task["data"]["status"].as_i64(),
+        Some(6),
+        "重试应完成并下载旧排队文件：{task}"
+    );
+    let file = rustup_sync_task_file::Entity::find_by_id(file.id)
+        .one(&database)
+        .await
+        .expect("查询文件任务")
+        .expect("文件任务存在");
+    assert_eq!(file.status, rsp_rustup::FILE_STATUS_DOWNLOADED);
+    assert_ne!(file.run_token.as_deref(), Some("stale-run-token"));
+}
+
 /// 运行中手动重试的失败文件应优先于尚未开始的普通队列文件，
 /// 不能等全部原始文件下载完毕后才再次下载。
 #[tokio::test]
@@ -2427,4 +2507,35 @@ async fn snapshot_supplement_preview_and_pull_missing() {
         std::fs::read(&clippy_path).expect("读取补齐后的 clippy 缓存"),
         clippy_payload
     );
+
+    // 失败态快照仍应允许补拉预检与补齐，成功后可恢复为完成状态。
+    std::fs::remove_file(&clippy_path).expect("删除 clippy 缓存");
+    let failed = rustup_snapshot::ActiveModel {
+        id: Set(snapshot_id),
+        status: Set(4),
+        ..Default::default()
+    };
+    failed.update(&database).await.expect("标记快照失败");
+    let failed_preview = server
+        .post(&format!(
+            "/api/rustup/snapshots/{snapshot_id}/supplement/preview"
+        ))
+        .json(&json!({}))
+        .await;
+    failed_preview.assert_status_ok();
+    let failed_pull = server
+        .post(&format!("/api/rustup/snapshots/{snapshot_id}/pull-missing"))
+        .json(&json!({ "packageName": "clippy" }))
+        .await;
+    failed_pull.assert_status_ok();
+    let failed_pull_id = failed_pull.json::<Value>()["data"]["id"]
+        .as_i64()
+        .expect("失败快照补齐任务 ID");
+    let repaired = wait_for_status(&server, failed_pull_id, &[6, 7, 8]).await;
+    assert_eq!(
+        repaired["data"]["status"].as_i64(),
+        Some(6),
+        "失败快照补齐任务应成功：{repaired}"
+    );
+    assert!(clippy_path.is_file(), "失败快照补齐后应恢复缓存文件");
 }
