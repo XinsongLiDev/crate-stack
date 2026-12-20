@@ -8,19 +8,17 @@ use std::sync::Arc;
 
 use axum::Json;
 use axum::extract::{Path, Query, State};
-use axum::routing::{get, post};
 use rsp_common::{ApiResult, PageResult};
 use rsp_platform::job::{JobService, JobView};
 use rsp_rustup::CreateRustupSyncTaskRequest;
 use serde::Deserialize;
-use utoipa::openapi::path::HttpMethod;
+use utoipa_axum::routes;
 
 use crate::error::ApiError;
 use crate::middleware::current_request_id;
 use crate::openapi::documented::DocumentedRoutes;
-use crate::openapi::support::{
-    int64, integer, json_body, ok, ok_page_of, op, path_id, query_param, reference, with_ok,
-};
+use crate::openapi::params::Int32NoFormat;
+use crate::openapi::responses::{ApiOk, ApiPage};
 use crate::state::AppState;
 
 /// 任务列表查询参数。
@@ -47,58 +45,9 @@ impl JobQuery {
 /// 组装任务域路由。
 pub fn routes() -> DocumentedRoutes {
     DocumentedRoutes::new()
-        .documented(
-            "/api/jobs",
-            get(list),
-            vec![
-                op(
-                    HttpMethod::Get,
-                    "listJobs",
-                    "任务",
-                    "分页查询任务",
-                    "按创建时间倒序返回任务，`type` 为任务类型稳定 code。",
-                    vec![
-                        query_param("page", "页码，从 1 开始，默认 1", int64()),
-                        query_param("size", "每页数量，默认 20，上限 100", int64()),
-                        query_param("type", "任务类型稳定 code", integer()),
-                ],
-                None,
-                with_ok(ok_page_of(reference("JobView"))),
-            ),
-            ],
-        )
-        .documented(
-            "/api/jobs/rustup-sync",
-            post(create_rustup_sync),
-            vec![
-                op(
-                    HttpMethod::Post,
-                    "createRustupSync",
-                    "任务",
-                    "创建 rustup 同步任务",
-                    "先校验部署模式允许在线 rustup 同步，再创建同步任务并排队执行，最后返回通用任务记录。",
-                    Vec::new(),
-                    Some(json_body(reference("CreateRustupSyncTaskRequest"), false)),
-                    with_ok(ok(Some(reference("JobView")))),
-                ),
-            ],
-        )
-        .documented(
-            "/api/jobs/{job_id}",
-            get(get_job),
-            vec![
-                op(
-                    HttpMethod::Get,
-                    "getJob",
-                    "任务",
-                    "查询任务详情",
-                    "返回任务状态、进度、请求快照与结果快照。",
-                    vec![path_id("job_id", "任务 ID")],
-                    None,
-                    with_ok(ok(Some(reference("JobView")))),
-                ),
-            ],
-        )
+        .utoipa(routes!(list))
+        .utoipa(routes!(create_rustup_sync))
+        .utoipa(routes!(get_job))
 }
 
 /// 取任务域服务。
@@ -107,6 +56,20 @@ fn service(state: &AppState) -> Result<JobService, ApiError> {
 }
 
 /// 分页列出任务。
+#[utoipa::path(
+    get,
+    path = "/api/jobs",
+    operation_id = "listJobs",
+    tag = "任务",
+    summary = "分页查询任务",
+    description = "按创建时间倒序返回任务，`type` 为任务类型稳定 code。",
+    params(
+        ("page" = Option<i64>, Query, description = "页码，从 1 开始，默认 1"),
+        ("size" = Option<i64>, Query, description = "每页数量，默认 20，上限 100"),
+        ("type" = inline(Option<Int32NoFormat>), Query, description = "任务类型稳定 code"),
+    ),
+    responses(ApiPage<JobView>)
+)]
 async fn list(
     State(state): State<Arc<AppState>>,
     Query(query): Query<JobQuery>,
@@ -123,6 +86,18 @@ async fn list(
 }
 
 /// 查询单个任务。
+#[utoipa::path(
+    get,
+    path = "/api/jobs/{job_id}",
+    operation_id = "getJob",
+    tag = "任务",
+    summary = "查询任务详情",
+    description = "返回任务状态、进度、请求快照与结果快照。",
+    params(
+        ("job_id" = i64, Path, description = "任务 ID"),
+    ),
+    responses(ApiOk<JobView>)
+)]
 async fn get_job(
     State(state): State<Arc<AppState>>,
     Path(job_id): Path<i64>,
@@ -139,6 +114,16 @@ async fn get_job(
 /// 先校验当前部署模式允许在线 rustup 同步（离线模式返回
 /// `DEPLOYMENT_ONLINE_RUSTUP_DISABLED`），再委托 rustup 同步任务服务落库与排队，
 /// 最后按 本仓库语义返回 `job` 表记录。
+#[utoipa::path(
+    post,
+    path = "/api/jobs/rustup-sync",
+    operation_id = "createRustupSync",
+    tag = "任务",
+    summary = "创建 rustup 同步任务",
+    description = "先校验部署模式允许在线 rustup 同步，再创建同步任务并排队执行，最后返回通用任务记录。",
+    request_body(content = ref("#/components/schemas/CreateRustupSyncTaskRequest")),
+    responses(ApiOk<JobView>)
+)]
 async fn create_rustup_sync(
     State(state): State<Arc<AppState>>,
     body: Option<Json<CreateRustupSyncTaskRequest>>,
