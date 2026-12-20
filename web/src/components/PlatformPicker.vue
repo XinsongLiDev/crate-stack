@@ -22,15 +22,17 @@
           <template v-if="platformOf(data)">
             <span class="platform-node-label">{{ platformOf(data).environmentLabel }}</span>
             <span class="platform-node-triple">{{ platformOf(data).triple }}</span>
-            <el-tag
-              v-if="!platformOf(data).rustupInit"
-              size="small"
-              type="warning"
-              effect="plain"
-              class="platform-node-tag"
-            >
-              {{ t('platformPicker.noRustupInit') }}
-            </el-tag>
+            <span class="flex items-center gap-1 ml-auto">
+              <el-tag v-if="isHostPlatform(platformOf(data))" size="small" type="primary" effect="plain">
+                {{ t('platformPicker.hostRole') }}
+              </el-tag>
+              <el-tag v-else-if="isTargetOnly(platformOf(data))" size="small" type="info" effect="plain">
+                {{ t('platformPicker.targetRole') }}
+              </el-tag>
+              <el-tag v-if="!platformOf(data).rustupInit" size="small" type="warning" effect="plain">
+                {{ t('platformPicker.noRustupInit') }}
+              </el-tag>
+            </span>
           </template>
           <template v-else>
             <span class="platform-node-label">{{ data.label }}</span>
@@ -43,6 +45,12 @@
         <span class="platform-suggest">
           <span class="platform-suggest-main">{{ describe(item.data) }}</span>
           <span class="platform-suggest-triple">{{ (platformOf(item.data) || {}).triple }}</span>
+          <el-tag v-if="isHostPlatform(platformOf(item.data))" size="small" type="primary" effect="plain">
+            {{ t('platformPicker.hostRole') }}
+          </el-tag>
+          <el-tag v-else-if="isTargetOnly(platformOf(item.data))" size="small" type="info" effect="plain">
+            {{ t('platformPicker.targetRole') }}
+          </el-tag>
           <el-tag v-if="platformOf(item.data) && selectedSet.has(platformOf(item.data).triple)" size="small" type="primary" effect="plain">
             {{ t('platformPicker.selected') }}
           </el-tag>
@@ -302,6 +310,16 @@ function describeTriple(item: RustupPlatformResponse): string {
   return item.systemLabel + ' · ' + item.arch + ' · ' + env;
 }
 
+/** 该平台是否可作为主机平台（同时自动作为目标平台）。 */
+function isHostPlatform(item?: RustupPlatformResponse): boolean {
+  return item?.hostAvailable === true;
+}
+
+/** 该平台是否仅为交叉目标平台。 */
+function isTargetOnly(item?: RustupPlatformResponse): boolean {
+  return item?.targetAvailable === true && item.hostAvailable !== true;
+}
+
 function filterNode(node: { data: CascaderOption }, keyword: string): boolean {
   const tokens = keyword.trim().toLowerCase().split(/\s+/).filter(Boolean);
   if (!tokens.length) return true;
@@ -322,12 +340,19 @@ function tagLabel(tag: { node?: { data: PlatformOption } }): string {
   const data = tag.node && tag.node.data;
   if (!data || !data.platform) return '';
   const item = data.platform;
-  return item.systemLabel + ' · ' + item.arch + ' · ' + (item.environmentLabel || item.environment);
+  const base = item.systemLabel + ' · ' + item.arch + ' · ' + (item.environmentLabel || item.environment);
+  if (isHostPlatform(item)) return base + ' · ' + t('platformPicker.hostRole');
+  if (isTargetOnly(item)) return base + ' · ' + t('platformPicker.targetRole');
+  return base;
 }
 
 function tagTitle(tag: { node?: { data: PlatformOption } }): string {
   const data = tag.node && tag.node.data;
-  return data && data.platform ? data.platform.triple : '';
+  if (!data || !data.platform) return '';
+  const item = data.platform;
+  if (isHostPlatform(item)) return item.triple + '\n' + t('platformPicker.hostHint');
+  if (isTargetOnly(item)) return item.triple + '\n' + t('platformPicker.targetHint');
+  return item.triple;
 }
 
 function hiddenTitle(tags: { node?: { data: PlatformOption } }[]): string {
@@ -369,4 +394,3 @@ function closePanel(): void {
   cascaderRef.value?.togglePopperVisible(false);
 }
 </script>
-

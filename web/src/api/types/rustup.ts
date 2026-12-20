@@ -173,6 +173,29 @@ export interface RustupPlatformResponse {
   environmentLabel: string;
   /** 该平台是否有官方 rustup-init，决定能否用于预缓存 rustup 自更新引导文件。 */
   rustupInit: boolean;
+  /** 版本目录接口合并后的角色：可作为主机平台（同时计入 target）。 */
+  hostAvailable?: boolean;
+  /** 版本目录接口合并后的角色：可作为目标平台。 */
+  targetAvailable?: boolean;
+  /** 该平台在目标版本下可用的组件。 */
+  components?: string[];
+}
+
+/** 某个目标版本下的单个平台条目。 */
+export interface RustupVersionPlatformEntry {
+  triple: string;
+  available: boolean;
+  components: string[];
+}
+
+/** 目标版本的平台目录响应（按快照 / 本地 manifest 缓存 / 上游 manifest 解析）。 */
+export interface RustupVersionPlatformsResponse {
+  version: string;
+  resolvedVersion: string;
+  source: string;
+  hostPlatforms: RustupVersionPlatformEntry[];
+  targetPlatforms: RustupVersionPlatformEntry[];
+  warnings: string[];
 }
 
 /** rustup 候选值目录。 */

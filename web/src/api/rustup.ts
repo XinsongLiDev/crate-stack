@@ -27,6 +27,7 @@ import type {
   RustupSyncTaskFileResponse,
   RustupSyncTaskLiveResponse,
   RustupSyncTaskResponse,
+  RustupVersionPlatformsResponse,
   TrimRustupCacheRequest,
   TrimRustupCacheResponse
 } from './types';
@@ -358,6 +359,15 @@ export function fetchRustupCatalog(force = false): Promise<RustupCatalogResponse
     });
   }
   return catalogPromise;
+}
+
+/**
+ * 查询指定版本（或滚动通道）的平台目录。
+ *
+ * 平台候选按目标版本解析：优先已有快照，其次本地 manifest 缓存，最后按代理拉取上游 manifest。
+ */
+export function fetchRustupVersionPlatforms(version: string): Promise<RustupVersionPlatformsResponse> {
+  return get<RustupVersionPlatformsResponse>(`/rustup/versions/${encodeURIComponent(version)}/platforms`);
 }
 
 /**

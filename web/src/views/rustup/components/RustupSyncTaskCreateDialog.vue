@@ -61,13 +61,36 @@
         <PlatformPicker
           v-model="platformSelection"
           :platforms="platformOptions"
-          :loading="catalogLoading"
+          :loading="catalogLoading || versionPlatformsLoading"
+          :disabled="platformPickerDisabled"
           :placeholder="t('platformPicker.placeholder')"
         />
         <span class="field-hint">
-          {{ t('rustup.sync.platformHint') }}
+          {{ form.mode === 2 ? t('rustup.sync.platformHint') : t('rustup.sync.platformModeHint') }}
         </span>
-        <el-alert v-if="platformFallback" type="info" :closable="false" show-icon class="mt-2" :title="t('rustup.sync.platformFallback')" />
+        <span v-if="form.mode === 2 && versionPlatformsReady && versionPlatformsResolved" class="field-hint">
+          {{ t('rustup.sync.platformCatalogSource', { version: versionPlatformsResolved, source: platformSourceLabel(versionPlatformsSource) }) }}
+        </span>
+        <span v-if="form.mode === 2 && targetOnlySelection" class="field-hint">
+          {{ t('rustup.sync.platformTargetOnlyHint') }}
+        </span>
+        <el-alert
+          v-if="form.mode === 2 && (versionPlatformsError || (versionPlatformsReady && platformOptions.length === 0))"
+          type="error"
+          :closable="false"
+          show-icon
+          class="mt-2"
+          :title="t('rustup.sync.platformCatalogLoadFailed')"
+        />
+        <el-alert
+          v-for="(warning, index) in versionPlatformsWarnings"
+          :key="index"
+          type="warning"
+          :closable="false"
+          show-icon
+          class="mt-2"
+          :title="warning"
+        />
       </el-form-item>
       <el-form-item :label="t('rustup.sync.includeRustup')">
         <el-switch v-model="form.includeRustup" />
@@ -247,6 +270,7 @@ import {
   fetchRustupSnapshot,
   fetchRustupSyncTaskLive,
   fetchRustupSyncVersionOptions,
+  fetchRustupVersionPlatforms,
   previewRustupSnapshotSupplement,
   supplementRustupSnapshot,
   supplementRustupSyncTask,
@@ -263,7 +287,8 @@ import type {
   RustupPlatformResponse,
   RustupSnapshotResponse,
   RustupSnapshotSupplementPreviewView,
-  RustupSyncTaskLiveResponse
+  RustupSyncTaskLiveResponse,
+  RustupVersionPlatformsResponse
 } from '@/api/types';
 import { formatBytes } from '@/utils/format';
 import { CUSTOM_COMPONENT_SCOPE, resolveComponentScope } from '../componentScope';
@@ -324,6 +349,8 @@ let versionsLoaded = false;
 /** 候选值目录（platform/component），首次开对话框时拉取一次。 */
 const catalogLoading = ref(false);
 const platformOptions = ref<RustupPlatformResponse[]>([]);
+/** 全局目录里的平台展示明细索引，用于补全版本平台目录的三维标签。 */
+let catalogPlatformIndex = new Map<string, RustupPlatformResponse>();
 const componentOptions = ref<string[]>([]);
 /** 后端下发的组件组（minimal / standard / full），用于把范围展开成具体组件。 */
 const componentGroups = ref<RustupGroupResponse[]>([]);
@@ -331,14 +358,28 @@ const componentGroups = ref<RustupGroupResponse[]>([]);
 const componentScope = ref('minimal');
 /** 候选值目录是否已拉取过。 */
 let catalogLoaded = false;
-/** 平台候选是否来自内置白名单（尚未同步任何快照）。 */
-const platformFallback = ref(false);
+/** 版本平台目录加载状态。 */
+const versionPlatformsLoading = ref(false);
+const versionPlatformsReady = ref(false);
+const versionPlatformsError = ref(false);
+const versionPlatformsSource = ref('');
+const versionPlatformsResolved = ref('');
+const versionPlatformsWarnings = ref<string[]>([]);
+/** 已完成加载的版本平台键（版本或通道）。 */
+let loadedPlatformKey = '';
+/** 正在加载的版本平台键。 */
+let loadingPlatformKey = '';
+/** 在途版本平台请求，供并发调用方复用并等待同一结果。 */
+let platformLoadPromise: Promise<void> | null = null;
+let platformLoadPromiseKey = '';
+/** 版本平台目录请求序号，防止旧响应覆盖新版本。 */
+let versionPlatformsSequence = 0;
 /** 可作为 rustup 代理的仓库，只保留启用且声明了 rustup 协议的项。 */
 const proxyOptions = ref<ProxyRepositoryResponse[]>([]);
 const proxyLoading = ref(false);
 /** 代理候选是否已拉取过。 */
 let proxyLoaded = false;
-/** 平台选择：Host 与 Target 共用同一份列表，提交时同时写入两个字段。 */
+/** 平台选择：单一列表只选一次，提交时按版本平台目录角色拆分为 Host 与 Target。 */
 const platformSelection = ref<string[]>([]);
 /** 元数据预检结果。 */
 const precheck = ref<RustupMetadataCheckResponse | null>(null);
@@ -382,7 +423,7 @@ function onVisibleChange(value: boolean): void {
   emit('update:modelValue', value);
 }
 
-/** 加载 host / target / 组件候选；目标矩阵为空时后端回落内置白名单。 */
+/** 加载组件与平台展示明细目录。平台候选本身由版本平台目录接口提供。 */
 async function loadCatalog(): Promise<void> {
   if (catalogLoaded || catalogLoading.value) {
     return;
@@ -390,8 +431,7 @@ async function loadCatalog(): Promise<void> {
   catalogLoading.value = true;
   try {
     const catalog = await fetchRustupCatalog();
-    platformOptions.value = catalog.platforms;
-    platformFallback.value = catalog.platformsSource === 'builtin';
+    catalogPlatformIndex = new Map(catalog.platforms.map((item) => [item.triple, item]));
     componentOptions.value = [...new Set([...catalog.components, ...catalog.packages])].sort();
     componentGroups.value = catalog.componentGroups ?? [];
     // 目录缺组件组时保留默认 minimal，提交时解析为 null 并被拦截，不能退回 custom + 空数组。
@@ -404,6 +444,199 @@ async function loadCatalog(): Promise<void> {
   } finally {
     catalogLoading.value = false;
   }
+}
+
+/** 构造全局目录缺失时的平台展示兜底（退化为 triple 拆解）。 */
+function fallbackPlatform(triple: string): RustupPlatformResponse {
+  const parts = triple.split('-');
+  const arch = parts[0] || triple;
+  const system = parts[1] || 'unknown';
+  const environment = parts.slice(2).join('-') || 'unknown';
+  return {
+    triple,
+    arch,
+    system,
+    systemLabel: system,
+    environment,
+    environmentLabel: environment,
+    rustupInit: false
+  };
+}
+
+/** 把版本平台目录响应合并成带 host/target 角色的平台候选项。 */
+function buildVersionPlatformOptions(view: RustupVersionPlatformsResponse): RustupPlatformResponse[] {
+  const hosts = new Map(view.hostPlatforms.filter((item) => item.available !== false).map((item) => [item.triple, item]));
+  const targets = new Map(view.targetPlatforms.filter((item) => item.available !== false).map((item) => [item.triple, item]));
+  const triples = [...new Set([...targets.keys(), ...hosts.keys()])].sort();
+  return triples.map((triple) => {
+    const base = catalogPlatformIndex.get(triple) ?? fallbackPlatform(triple);
+    const host = hosts.get(triple);
+    const target = targets.get(triple);
+    return {
+      ...base,
+      hostAvailable: Boolean(host),
+      targetAvailable: Boolean(target) || Boolean(host),
+      components: [...new Set([...(host?.components ?? []), ...(target?.components ?? [])])].sort()
+    };
+  });
+}
+
+/** 重置版本平台目录状态，并让在途的旧请求失效。 */
+function resetVersionPlatforms(): void {
+  versionPlatformsSequence += 1;
+  versionPlatformsLoading.value = false;
+  versionPlatformsReady.value = false;
+  versionPlatformsError.value = false;
+  versionPlatformsSource.value = '';
+  versionPlatformsResolved.value = '';
+  versionPlatformsWarnings.value = [];
+  platformOptions.value = [];
+  loadedPlatformKey = '';
+  loadingPlatformKey = '';
+  platformLoadPromise = null;
+  platformLoadPromiseKey = '';
+}
+
+/** 当前平台目录应解析的版本键：补拉固定版本；新建任务优先指定版本，否则按通道解析。 */
+function versionPlatformKey(): string {
+  return supplementMode.value ? form.version.trim() : form.version.trim() || form.channel.trim();
+}
+
+/**
+ * 按目标版本加载平台目录。
+ *
+ * 加载成功后用可用平台过滤当前选择；同一版本/通道的并发或重复请求会被复用。
+ */
+async function requestVersionPlatforms(force = false): Promise<void> {
+  if (!props.modelValue) {
+    return;
+  }
+  if (form.mode !== 2) {
+    versionPlatformsSequence += 1;
+    versionPlatformsLoading.value = false;
+    versionPlatformsReady.value = false;
+    versionPlatformsError.value = false;
+    versionPlatformsWarnings.value = [];
+    loadingPlatformKey = '';
+    return;
+  }
+  const key = versionPlatformKey();
+  if (!key) {
+    resetVersionPlatforms();
+    return;
+  }
+  if (!force && versionPlatformsReady.value && loadedPlatformKey === key) {
+    return;
+  }
+  if (!force && versionPlatformsLoading.value && loadingPlatformKey === key) {
+    return;
+  }
+  const sequence = ++versionPlatformsSequence;
+  loadingPlatformKey = key;
+  versionPlatformsLoading.value = true;
+  versionPlatformsReady.value = false;
+  versionPlatformsError.value = false;
+  try {
+    const view = await fetchRustupVersionPlatforms(key);
+    if (sequence !== versionPlatformsSequence) {
+      return;
+    }
+    versionPlatformsSource.value = view.source;
+    versionPlatformsResolved.value = view.resolvedVersion;
+    versionPlatformsWarnings.value = [...(view.warnings ?? [])];
+    const options = buildVersionPlatformOptions(view);
+    platformOptions.value = options;
+    const allowed = new Set(options.map((item) => item.triple));
+    platformSelection.value = platformSelection.value.filter((triple) => allowed.has(triple));
+    loadedPlatformKey = key;
+    versionPlatformsReady.value = true;
+  } catch {
+    if (sequence !== versionPlatformsSequence) {
+      return;
+    }
+    versionPlatformsError.value = true;
+    versionPlatformsReady.value = false;
+    versionPlatformsSource.value = '';
+    versionPlatformsResolved.value = '';
+    versionPlatformsWarnings.value = [];
+    platformOptions.value = [];
+    loadedPlatformKey = '';
+  } finally {
+    if (sequence === versionPlatformsSequence) {
+      versionPlatformsLoading.value = false;
+      if (loadingPlatformKey === key) loadingPlatformKey = '';
+    }
+  }
+}
+
+/** 加载版本平台目录；同一键的在途请求会被调用方共同等待。 */
+function loadVersionPlatforms(force = false): Promise<void> {
+  const key = versionPlatformKey();
+  if (!force && platformLoadPromise && platformLoadPromiseKey === key) {
+    return platformLoadPromise;
+  }
+  const promise = requestVersionPlatforms(force);
+  platformLoadPromise = promise;
+  platformLoadPromiseKey = key;
+  void promise.finally(() => {
+    if (platformLoadPromise === promise) {
+      platformLoadPromise = null;
+      platformLoadPromiseKey = '';
+    }
+  });
+  return promise;
+}
+
+/** 平台目录来源文案：未知来源回退原始标识。 */
+function platformSourceLabel(source: string): string {
+  const key = `rustup.sync.platformCatalogSource.${source}`;
+  const translated = t(key);
+  return translated === key ? source : translated;
+}
+
+/** 平台选择器是否禁用：仅「选定范围」模式可用，目录加载中/失败时禁用。 */
+const platformPickerDisabled = computed(
+  () => form.mode !== 2 || versionPlatformsLoading.value || versionPlatformsError.value || !versionPlatformsReady.value
+);
+
+/** 按平台角色拆分当前选择：主机同时计入 target，交叉目标只计入 target。 */
+const platformScope = computed(() => {
+  const index = new Map(platformOptions.value.map((item) => [item.triple, item]));
+  const hosts: string[] = [];
+  const targets: string[] = [];
+  for (const triple of platformSelection.value) {
+    const item = index.get(triple);
+    if (!item) continue;
+    if (item.hostAvailable) hosts.push(triple);
+    if (item.targetAvailable || item.hostAvailable) targets.push(triple);
+  }
+  return { hosts, targets };
+});
+
+/** 当前只选了交叉目标平台、没有选择主机平台。 */
+const targetOnlySelection = computed(() => {
+  if (platformSelection.value.length === 0) {
+    return false;
+  }
+  const index = new Map(platformOptions.value.map((item) => [item.triple, item]));
+  return !platformSelection.value.some((triple) => index.get(triple)?.hostAvailable === true);
+});
+
+/** 「选定范围」模式提交/预检前确认版本平台目录已成功加载。 */
+function ensurePlatformCatalogReady(): boolean {
+  if (form.mode !== 2) {
+    return true;
+  }
+  if (
+    versionPlatformsLoading.value ||
+    versionPlatformsError.value ||
+    !versionPlatformsReady.value ||
+    platformOptions.value.length === 0
+  ) {
+    ElMessage.warning(t('rustup.sync.platformCatalogRequired'));
+    return false;
+  }
+  return true;
 }
 
 /**
@@ -457,6 +690,7 @@ function resetForm(): void {
   sourceSyncMode.value = null;
   supplementLoading.value = false;
   supplementLoadError.value = false;
+  resetVersionPlatforms();
 }
 
 /** 缓存状态文案。 */
@@ -555,7 +789,10 @@ async function openDialog(): Promise<void> {
       }
     }
     if (snapshot && sequence === openSequence) {
-      runSnapshotPreview().catch(() => undefined);
+      await loadVersionPlatforms();
+      if (sequence === openSequence) {
+        runSnapshotPreview().catch(() => undefined);
+      }
     }
     return;
   }
@@ -571,6 +808,7 @@ async function openDialog(): Promise<void> {
         return;
       }
       applySupplementSource(live);
+      void loadVersionPlatforms();
     } catch {
       if (sequence !== openSequence) {
         return;
@@ -584,15 +822,18 @@ async function openDialog(): Promise<void> {
     }
     return;
   }
-  if (versionsLoaded || versionsLoading.value) {
-    return;
+  if (!versionsLoaded && !versionsLoading.value) {
+    versionsLoading.value = true;
+    try {
+      versionOptions.value = await fetchRustupSyncVersionOptions();
+      versionsLoaded = true;
+    } finally {
+      versionsLoading.value = false;
+    }
   }
-  versionsLoading.value = true;
-  try {
-    versionOptions.value = await fetchRustupSyncVersionOptions();
-    versionsLoaded = true;
-  } finally {
-    versionsLoading.value = false;
+  await catalogPromise;
+  if (sequence === openSequence) {
+    await loadVersionPlatforms();
   }
 }
 
@@ -642,6 +883,29 @@ watch(
   }
 );
 
+/** 版本/通道或同步模式变化时重载版本平台目录，并移除不可用平台。 */
+watch(
+  () => [props.modelValue, form.version, form.channel, form.mode] as const,
+  ([visible, , , mode]) => {
+    if (!visible) {
+      return;
+    }
+    if (mode !== 2) {
+      versionPlatformsSequence += 1;
+      versionPlatformsLoading.value = false;
+      versionPlatformsReady.value = false;
+      versionPlatformsError.value = false;
+      versionPlatformsWarnings.value = [];
+      loadingPlatformKey = '';
+      return;
+    }
+    if (!catalogLoaded) {
+      return;
+    }
+    void loadVersionPlatforms();
+  }
+);
+
 /**
  * 按当前表单的通道 / 版本与代理选择预检元数据。
  *
@@ -668,13 +932,14 @@ async function runPrecheck(): Promise<void> {
 /** 组装补拉请求体；快照补拉与任务补拉共用同一协议形状。 */
 function buildSupplementRequest(components: string[]): CreateRustupSyncRequest {
   const proxyIds = form.proxyRepositoryIds ?? [];
+  const scope = platformScope.value;
   return {
     version: form.version || undefined,
     mode: form.mode,
     includeRustup: form.includeRustup,
     components,
-    hostTriples: platformSelection.value,
-    targetTriples: platformSelection.value,
+    hostTriples: scope.hosts,
+    targetTriples: scope.targets,
     proxySelectionMode: form.proxySelectionMode,
     proxyRepositoryIds: form.proxySelectionMode === 2 ? proxyIds : []
   };
@@ -688,6 +953,9 @@ async function runSnapshotPreview(): Promise<void> {
   const components = resolveComponentScope(componentScope.value, componentGroups.value, form.components ?? []);
   if (components === null) {
     ElMessage.warning(t('rustup.sync.componentScopeMissing'));
+    return;
+  }
+  if (!ensurePlatformCatalogReady()) {
     return;
   }
   snapshotPreviewing.value = true;
@@ -712,6 +980,9 @@ async function submitCreate(): Promise<void> {
   const components = resolveComponentScope(componentScope.value, componentGroups.value, form.components ?? []);
   if (components === null) {
     ElMessage.warning(t('rustup.sync.componentScopeMissing'));
+    return;
+  }
+  if (!ensurePlatformCatalogReady()) {
     return;
   }
   const supplementSourceId = props.sourceSnapshotId ?? props.sourceTaskId;
@@ -743,9 +1014,9 @@ async function submitCreate(): Promise<void> {
     const task = await createRustupSyncTask({
       ...form,
       components,
-      // Host 与目标平台共用一份选择：过滤按 target 生效，rustup-init 预缓存只取有产物的子集（后端再兜一层）。
-      hostTriples: platformSelection.value,
-      targetTriples: platformSelection.value,
+      // 单一选择按版本平台角色拆分：主机平台同时计入 Host 与 Target，交叉目标只计入 Target。
+      hostTriples: platformScope.value.hosts,
+      targetTriples: platformScope.value.targets,
       proxyRepositoryIds: form.proxySelectionMode === 2 ? proxyIds : []
     });
     emit('update:modelValue', false);
