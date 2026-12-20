@@ -11,7 +11,6 @@ use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, Multipart, Path, Query, State};
 use axum::http::HeaderMap;
 use axum::response::Response;
-use axum::routing::{get, post};
 use rsp_common::{ApiResult, ErrorCode};
 use rsp_platform::job::JobView;
 use rsp_rustup::bundle::{
@@ -22,7 +21,6 @@ use rsp_rustup::bundle::{
     RustupRepositoryV2Importer, RustupSnapshotImportResponse, RustupVolumeChunkProgressResponse,
 };
 use serde::Deserialize;
-use utoipa::openapi::path::HttpMethod;
 
 use crate::error::ApiError;
 use crate::middleware::current_request_id;
@@ -30,12 +28,11 @@ use crate::multipart_stream::{
     stream_field_to_file, stream_named_field_to_file, stream_named_field_to_file_with_digest,
 };
 use crate::openapi::documented::DocumentedRoutes;
-use crate::openapi::support::{
-    array, boolean, file, int64, json_body, multipart_body, ok, only, op, path_id, path_param,
-    query_param, reference, with_ok,
-};
+use crate::openapi::multipart::{MultipartFileBody, MultipartFilesBody};
+use crate::openapi::responses::{ApiArray, ApiBuildArtifactBinary, ApiOk, ApiSingleVolumeTar};
 use crate::routes::cargo_repository::{body_limit_layer, bundle_response, multipart_error};
 use crate::state::AppState;
+use utoipa_axum::routes;
 
 /// 多卷导出单卷字节数默认值（4 GiB）。
 const DEFAULT_MAX_VOLUME_SIZE_BYTES: i64 = 4_294_967_296;
@@ -65,284 +62,23 @@ pub struct MultiVolumeExportQuery {
 /// 组装 rustup 仓库离线包路由。
 pub fn routes() -> DocumentedRoutes {
     DocumentedRoutes::new()
-        .documented(
-            "/api/rustup-repositories/{repository_code}/import-multivolume-sessions",
-            post(create_upload_session),
-            vec![
-                op(
-                    HttpMethod::Post,
-                    "createRustupMultivolumeSession",
-                    "rustup 仓库包",
-                    "创建多卷导入上传会话",
-                    "请求体携带多卷清单与导入选择；`uploadId` 由清单与选择的 SHA-256 派生，重复创建幂等。",
-                    vec![path_param("repository_code", "rustup 仓库编码，当前只支持 `rustup`")],
-                    Some(json_body(reference("RustupMultiVolumeUploadSessionRequest"), false)),
-                    with_ok(ok(Some(reference("RustupMultiVolumeUploadSessionResponse")))),
-                ),
-            ],
-        )
-        .documented(
-            "/api/rustup-repositories/{repository_code}/import-multivolume-sessions/{upload_id}",
-            get(get_upload_session),
-            vec![
-                op(
-                    HttpMethod::Get,
-                    "getRustupMultivolumeSession",
-                    "rustup 仓库包",
-                    "查询多卷上传会话",
-                    "返回已上传卷索引与缺失卷清单。",
-                    vec![
-                        path_param("repository_code", "rustup 仓库编码"),
-                        path_param("upload_id", "上传会话 ID"),
-                ],
-                None,
-                with_ok(ok(Some(reference("RustupMultiVolumeUploadSessionResponse")))),
-            ),
-            ],
-        )
-        .documented(
-            "/api/rustup-repositories/{repository_code}/import-multivolume-sessions/{upload_id}/volumes/{volume_index}",
-            post(upload_volume),
-            vec![
-                op(
-                    HttpMethod::Post,
-                    "uploadRustupVolume",
-                    "rustup 仓库包",
-                    "上传单个分卷",
-                    "按清单校验卷大小与 SHA-256，不匹配返回 `RUSTUP_UPLOAD_VOLUME_CHECKSUM_MISMATCH`。",
-                    vec![
-                        path_param("repository_code", "rustup 仓库编码"),
-                        path_param("upload_id", "上传会话 ID"),
-                        path_id("volume_index", "卷索引，从 0 开始"),
-                ],
-                Some(multipart_body("file", "分卷 tar 文件")),
-                with_ok(ok(Some(reference("RustupMultiVolumeUploadSessionResponse")))),
-            ),
-            ],
-        )
-        .documented(
-            "/api/rustup-repositories/{repository_code}/import-multivolume-sessions/{upload_id}/volumes/{volume_index}/chunks",
-            get(get_volume_chunk_progress).delete(discard_volume_chunks),
-            vec![
-                op(
-                    HttpMethod::Get,
-                    "getRustupVolumeChunkProgress",
-                    "rustup 仓库包",
-                    "查询分卷分片上传进度",
-                    "返回已落盘分片索引、已上传字节数与服务端分片大小，供断点续传跳过已完成分片。",
-                    vec![
-                        path_param("repository_code", "rustup 仓库编码"),
-                        path_param("upload_id", "上传会话 ID"),
-                        path_id("volume_index", "卷索引，从 0 开始"),
-                    ],
-                    None,
-                    with_ok(ok(Some(reference("RustupVolumeChunkProgressResponse")))),
-                ),
-                op(
-                    HttpMethod::Delete,
-                    "discardRustupVolumeChunks",
-                    "rustup 仓库包",
-                    "丢弃分卷分片",
-                    "删除该卷已上传的全部分片，用于重新开始一次分片上传。",
-                    vec![
-                        path_param("repository_code", "rustup 仓库编码"),
-                        path_param("upload_id", "上传会话 ID"),
-                        path_id("volume_index", "卷索引，从 0 开始"),
-                    ],
-                    None,
-                    with_ok(ok(Some(reference("RustupMultiVolumeUploadSessionResponse")))),
-                ),
-            ],
-        )
-        .documented(
-            "/api/rustup-repositories/{repository_code}/import-multivolume-sessions/{upload_id}/volumes/{volume_index}/chunks/{chunk_index}",
-            post(upload_volume_chunk),
-            vec![op(
-                HttpMethod::Post,
-                "uploadRustupVolumeChunk",
-                "rustup 仓库包",
-                "上传分卷的单个分片",
-                "分片大小由 chunk_upload.default_chunk_size 决定，索引从 0 开始；重复上传同一索引覆盖旧内容。",
-                vec![
-                    path_param("repository_code", "rustup 仓库编码"),
-                    path_param("upload_id", "上传会话 ID"),
-                    path_id("volume_index", "卷索引，从 0 开始"),
-                    path_id("chunk_index", "分片索引，从 0 开始"),
-                ],
-                Some(multipart_body("file", "分片二进制内容")),
-                with_ok(ok(Some(reference("RustupMultiVolumeUploadSessionResponse")))),
-            )],
-        )
-        .documented(
-            "/api/rustup-repositories/{repository_code}/import-multivolume-sessions/{upload_id}/volumes/{volume_index}/complete",
-            post(complete_volume_chunks),
-            vec![op(
-                HttpMethod::Post,
-                "completeRustupVolumeChunks",
-                "rustup 仓库包",
-                "合并分卷分片并就位",
-                "按索引顺序合并分片，校验大小与 SHA-256 后落为 volumes/{index}.tar；不触发导入。",
-                vec![
-                    path_param("repository_code", "rustup 仓库编码"),
-                    path_param("upload_id", "上传会话 ID"),
-                    path_id("volume_index", "卷索引，从 0 开始"),
-                ],
-                None,
-                with_ok(ok(Some(reference("RustupMultiVolumeUploadSessionResponse")))),
-            )],
-        )
-        .documented(
-            "/api/rustup-repositories/{repository_code}/import-multivolume-sessions/{upload_id}/complete",
-            post(complete_upload_session),
-            vec![op(
-                HttpMethod::Post,
-                "completeRustupMultivolumeSession",
-                "rustup 仓库包",
-                "完成多卷导入",
-                "全部卷上传后创建后台导入任务，返回任务视图；导入进度与结果通过 /api/jobs/{id} 查询。",
-                vec![
-                    path_param("repository_code", "rustup 仓库编码"),
-                    path_param("upload_id", "上传会话 ID"),
-                ],
-                None,
-                with_ok(ok(Some(reference("JobView")))),
-            )],
-        )
-        .documented(
-            "/api/rustup-repositories/{repository_code}/export",
-            get(export_bundle).post(export_bundle_with_selection),
-            vec![
-                op(
-                    HttpMethod::Get,
-                    "exportRustupRepository",
-                    "rustup 仓库包",
-                    "导出 rustup 仓库单卷离线包",
-                    "查询参数控制是否仅导出已下载文件；结果直接以 tar 流下载。",
-                    vec![
-                        path_param("repository_code", "rustup 仓库编码"),
-                        query_param("downloadedOnly", "仅导出已下载文件，缺省 true", boolean()),
-                ],
-                None,
-                only(file("单卷 tar 离线包")),
-            ),
-            op(
-                HttpMethod::Post,
-                "exportRustupRepositoryWithSelection",
-                "rustup 仓库包",
-                "按选择条件导出 rustup 仓库单卷离线包",
-                "请求体为导出选择；`mode` 取 1 全量、2 指定版本、3 channel 指针链。",
-                vec![path_param("repository_code", "rustup 仓库编码")],
-                Some(json_body(reference("RustupRepositoryExportSelection"), false)),
-                only(file("单卷 tar 离线包")),
-            ),
-            ],
-        )
-        .documented(
-            "/api/rustup-repositories/{repository_code}/export-multivolume",
-            get(export_multi_volume).post(export_multi_volume_with_selection),
-            vec![
-                op(
-                    HttpMethod::Get,
-                    "exportRustupRepositoryMultivolume",
-                    "rustup 仓库包",
-                    "导出 rustup 仓库多卷离线包",
-                    "按 `maxVolumeSizeBytes` 切分（缺省 4 GiB，下限 64 MiB），返回卷清单与各卷下载路径。",
-                    vec![
-                        path_param("repository_code", "rustup 仓库编码"),
-                        query_param("downloadedOnly", "仅导出已下载文件，缺省 true", boolean()),
-                        query_param("maxVolumeSizeBytes", "单卷字节上限，缺省 4 GiB", int64()),
-                ],
-                None,
-                with_ok(ok(Some(reference("RustupRepositoryMultiVolumeExportResponse")))),
-            ),
-            op(
-                HttpMethod::Post,
-                "exportRustupRepositoryMultivolumeWithSelection",
-                "rustup 仓库包",
-                "按选择条件导出 rustup 仓库多卷离线包",
-                "请求体为导出选择，查询参数控制单卷上限。",
-                vec![
-                        path_param("repository_code", "rustup 仓库编码"),
-                        query_param("downloadedOnly", "仅导出已下载文件", boolean()),
-                        query_param("maxVolumeSizeBytes", "单卷字节上限", int64()),
-                ],
-                Some(json_body(reference("RustupRepositoryExportSelection"), false)),
-                with_ok(ok(Some(reference("RustupRepositoryMultiVolumeExportResponse")))),
-            ),
-            ],
-        )
-        .documented(
-            "/api/rustup-repositories/{repository_code}/export-precheck",
-            post(export_precheck),
-            vec![
-                op(
-                    HttpMethod::Post,
-                    "exportRustupRepositoryPrecheck",
-                    "rustup 仓库包",
-                    "预检 rustup 仓库导出体积",
-                    "按导出选择统计快照数、包文件数、blob 体积与预估卷数，不产生任何制品文件。",
-                    vec![
-                        path_param("repository_code", "rustup 仓库编码"),
-                        query_param("maxVolumeSizeBytes", "单卷字节上限，缺省按单卷估算", int64()),
-                    ],
-                    Some(json_body(reference("RustupRepositoryExportSelection"), false)),
-                    with_ok(ok(Some(reference("RustupExportPrecheck")))),
-                ),
-            ],
-        )
-        .documented(
-            "/api/rustup-repositories/{repository_code}/exports/{file_name}",
-            get(download_export_file),
-            vec![
-                op(
-                    HttpMethod::Get,
-                    "downloadRustupExportFile",
-                    "rustup 仓库包",
-                    "下载 rustup 导出产物文件",
-                    "按文件名下载 `exports/` 下的离线包或卷清单。",
-                    vec![
-                        path_param("repository_code", "rustup 仓库编码"),
-                        path_param("file_name", "产物文件名"),
-                ],
-                None,
-                only(file("产物二进制流")),
-            ),
-            ],
-        )
-        .documented(
-            "/api/rustup-repositories/{repository_code}/import",
-            post(import_bundle),
-            vec![
-                op(
-                    HttpMethod::Post,
-                    "importRustupRepository",
-                    "rustup 仓库包",
-                    "导入 rustup 仓库单卷离线包",
-                    "上传 `rust-rsp-rustup-repository-v2` tar 包，校验清单、元数据与 blob 后落库。",
-                    vec![path_param("repository_code", "rustup 仓库编码")],
-                    Some(multipart_body("file", "单卷 tar 离线包")),
-                    with_ok(ok(Some(array(reference("RustupSnapshotImportResponse"))))),
-                ),
-            ],
-        )
-        .documented(
-            "/api/rustup-repositories/{repository_code}/import-multivolume",
-            post(import_multi_volume),
-            vec![
-                op(
-                    HttpMethod::Post,
-                    "importRustupRepositoryMultivolume",
-                    "rustup 仓库包",
-                    "一次性导入 rustup 仓库多卷离线包",
-                    "`files` 可重复上传全部卷；校验卷清单一致性后合并导入。",
-                    vec![path_param("repository_code", "rustup 仓库编码")],
-                    Some(multipart_body("files", "全部卷 tar 文件")),
-                    with_ok(ok(Some(array(reference("RustupSnapshotImportResponse"))))),
-                ),
-            ],
-        )
+        .utoipa(routes!(create_upload_session))
+        .utoipa(routes!(get_upload_session))
+        .utoipa(routes!(upload_volume))
+        .utoipa(routes!(get_volume_chunk_progress, discard_volume_chunks))
+        .utoipa(routes!(upload_volume_chunk))
+        .utoipa(routes!(complete_volume_chunks))
+        .utoipa(routes!(complete_upload_session))
+        .utoipa(routes!(export_bundle, export_bundle_with_selection))
+        .utoipa(routes!(
+            export_multi_volume,
+            export_multi_volume_with_selection
+        ))
+        .utoipa(routes!(export_precheck))
+        .utoipa(routes!(download_export_file))
+        .utoipa(routes!(import_bundle))
+        .utoipa(routes!(import_multi_volume))
 }
-
 /// 请求体上限层，覆盖 axum 默认的 2 MiB 限制。
 pub fn rustup_bundle_body_limit_layer(limit_bytes: u64) -> DefaultBodyLimit {
     body_limit_layer(limit_bytes)
@@ -361,6 +97,17 @@ fn normalize_repository_code(value: &str) -> Result<String, ApiError> {
 }
 
 /// 创建多卷上传会话。
+#[utoipa::path(
+    post,
+    path = "/api/rustup-repositories/{repository_code}/import-multivolume-sessions",
+    operation_id = "createRustupMultivolumeSession",
+    tag = "rustup 仓库包",
+    summary = "创建多卷导入上传会话",
+    description = "请求体携带多卷清单与导入选择；`uploadId` 由清单与选择的 SHA-256 派生，重复创建幂等。",
+    params(("repository_code" = String, Path, description = "rustup 仓库编码，当前只支持 `rustup`")),
+    request_body(content = ref("#/components/schemas/RustupMultiVolumeUploadSessionRequest")),
+    responses(ApiOk<RustupMultiVolumeUploadSessionResponse>)
+)]
 async fn create_upload_session(
     State(state): State<Arc<AppState>>,
     Path(repository_code): Path<String>,
@@ -378,6 +125,19 @@ async fn create_upload_session(
 }
 
 /// 查询多卷上传会话。
+#[utoipa::path(
+    get,
+    path = "/api/rustup-repositories/{repository_code}/import-multivolume-sessions/{upload_id}",
+    operation_id = "getRustupMultivolumeSession",
+    tag = "rustup 仓库包",
+    summary = "查询多卷上传会话",
+    description = "返回已上传卷索引与缺失卷清单。",
+    params(
+        ("repository_code" = String, Path, description = "rustup 仓库编码"),
+        ("upload_id" = String, Path, description = "上传会话 ID")
+    ),
+    responses(ApiOk<RustupMultiVolumeUploadSessionResponse>)
+)]
 async fn get_upload_session(
     State(state): State<Arc<AppState>>,
     Path((repository_code, upload_id)): Path<(String, String)>,
@@ -394,6 +154,21 @@ async fn get_upload_session(
 }
 
 /// 上传单个分卷，multipart 字段名固定为 `file`。
+#[utoipa::path(
+    post,
+    path = "/api/rustup-repositories/{repository_code}/import-multivolume-sessions/{upload_id}/volumes/{volume_index}",
+    operation_id = "uploadRustupVolume",
+    tag = "rustup 仓库包",
+    summary = "上传单个分卷",
+    description = "按清单校验卷大小与 SHA-256，不匹配返回 `RUSTUP_UPLOAD_VOLUME_CHECKSUM_MISMATCH`。",
+    params(
+        ("repository_code" = String, Path, description = "rustup 仓库编码"),
+        ("upload_id" = String, Path, description = "上传会话 ID"),
+        ("volume_index" = i64, Path, description = "卷索引，从 0 开始")
+    ),
+    request_body(content = inline(MultipartFileBody), description = "分卷 tar 文件", content_type = "multipart/form-data"),
+    responses(ApiOk<RustupMultiVolumeUploadSessionResponse>)
+)]
 async fn upload_volume(
     State(state): State<Arc<AppState>>,
     Path((repository_code, upload_id, volume_index)): Path<(String, String, i32)>,
@@ -437,6 +212,20 @@ async fn upload_volume(
 }
 
 /// 查询某卷的分片上传进度，供前端断点续传。
+#[utoipa::path(
+    get,
+    path = "/api/rustup-repositories/{repository_code}/import-multivolume-sessions/{upload_id}/volumes/{volume_index}/chunks",
+    operation_id = "getRustupVolumeChunkProgress",
+    tag = "rustup 仓库包",
+    summary = "查询分卷分片上传进度",
+    description = "返回已落盘分片索引、已上传字节数与服务端分片大小，供断点续传跳过已完成分片。",
+    params(
+        ("repository_code" = String, Path, description = "rustup 仓库编码"),
+        ("upload_id" = String, Path, description = "上传会话 ID"),
+        ("volume_index" = i64, Path, description = "卷索引，从 0 开始")
+    ),
+    responses(ApiOk<RustupVolumeChunkProgressResponse>)
+)]
 async fn get_volume_chunk_progress(
     State(state): State<Arc<AppState>>,
     Path((repository_code, upload_id, volume_index)): Path<(String, String, i32)>,
@@ -453,6 +242,20 @@ async fn get_volume_chunk_progress(
 }
 
 /// 丢弃某卷的全部分片，重新开始一次分片上传。
+#[utoipa::path(
+    delete,
+    path = "/api/rustup-repositories/{repository_code}/import-multivolume-sessions/{upload_id}/volumes/{volume_index}/chunks",
+    operation_id = "discardRustupVolumeChunks",
+    tag = "rustup 仓库包",
+    summary = "丢弃分卷分片",
+    description = "删除该卷已上传的全部分片，用于重新开始一次分片上传。",
+    params(
+        ("repository_code" = String, Path, description = "rustup 仓库编码"),
+        ("upload_id" = String, Path, description = "上传会话 ID"),
+        ("volume_index" = i64, Path, description = "卷索引，从 0 开始")
+    ),
+    responses(ApiOk<RustupMultiVolumeUploadSessionResponse>)
+)]
 async fn discard_volume_chunks(
     State(state): State<Arc<AppState>>,
     Path((repository_code, upload_id, volume_index)): Path<(String, String, i32)>,
@@ -469,6 +272,22 @@ async fn discard_volume_chunks(
 }
 
 /// 上传某卷的单个分片，multipart 字段名固定为 `file`。
+#[utoipa::path(
+    post,
+    path = "/api/rustup-repositories/{repository_code}/import-multivolume-sessions/{upload_id}/volumes/{volume_index}/chunks/{chunk_index}",
+    operation_id = "uploadRustupVolumeChunk",
+    tag = "rustup 仓库包",
+    summary = "上传分卷的单个分片",
+    description = "分片大小由 chunk_upload.default_chunk_size 决定，索引从 0 开始；重复上传同一索引覆盖旧内容。",
+    params(
+        ("repository_code" = String, Path, description = "rustup 仓库编码"),
+        ("upload_id" = String, Path, description = "上传会话 ID"),
+        ("volume_index" = i64, Path, description = "卷索引，从 0 开始"),
+        ("chunk_index" = i64, Path, description = "分片索引，从 0 开始")
+    ),
+    request_body(content = inline(MultipartFileBody), description = "分片二进制内容", content_type = "multipart/form-data"),
+    responses(ApiOk<RustupMultiVolumeUploadSessionResponse>)
+)]
 async fn upload_volume_chunk(
     State(state): State<Arc<AppState>>,
     Path((repository_code, upload_id, volume_index, chunk_index)): Path<(String, String, i32, i32)>,
@@ -506,6 +325,20 @@ async fn upload_volume_chunk(
 }
 
 /// 合并某卷的全部分片并校验就位；只落盘，不触发导入。
+#[utoipa::path(
+    post,
+    path = "/api/rustup-repositories/{repository_code}/import-multivolume-sessions/{upload_id}/volumes/{volume_index}/complete",
+    operation_id = "completeRustupVolumeChunks",
+    tag = "rustup 仓库包",
+    summary = "合并分卷分片并就位",
+    description = "按索引顺序合并分片，校验大小与 SHA-256 后落为 volumes/{index}.tar；不触发导入。",
+    params(
+        ("repository_code" = String, Path, description = "rustup 仓库编码"),
+        ("upload_id" = String, Path, description = "上传会话 ID"),
+        ("volume_index" = i64, Path, description = "卷索引，从 0 开始")
+    ),
+    responses(ApiOk<RustupMultiVolumeUploadSessionResponse>)
+)]
 async fn complete_volume_chunks(
     State(state): State<Arc<AppState>>,
     Path((repository_code, upload_id, volume_index)): Path<(String, String, i32)>,
@@ -522,6 +355,19 @@ async fn complete_volume_chunks(
 }
 
 /// 提交多卷上传会话，执行导入。
+#[utoipa::path(
+    post,
+    path = "/api/rustup-repositories/{repository_code}/import-multivolume-sessions/{upload_id}/complete",
+    operation_id = "completeRustupMultivolumeSession",
+    tag = "rustup 仓库包",
+    summary = "完成多卷导入",
+    description = "全部卷上传后创建后台导入任务，返回任务视图；导入进度与结果通过 /api/jobs/{id} 查询。",
+    params(
+        ("repository_code" = String, Path, description = "rustup 仓库编码"),
+        ("upload_id" = String, Path, description = "上传会话 ID")
+    ),
+    responses(ApiOk<JobView>)
+)]
 async fn complete_upload_session(
     State(state): State<Arc<AppState>>,
     Path((repository_code, upload_id)): Path<(String, String)>,
@@ -538,6 +384,19 @@ async fn complete_upload_session(
 }
 
 /// 导出单卷包：`GET /api/rustup-repositories/{repositoryCode}/export`。
+#[utoipa::path(
+    get,
+    path = "/api/rustup-repositories/{repository_code}/export",
+    operation_id = "exportRustupRepository",
+    tag = "rustup 仓库包",
+    summary = "导出 rustup 仓库单卷离线包",
+    description = "查询参数控制是否仅导出已下载文件；结果直接以 tar 流下载。",
+    params(
+        ("repository_code" = String, Path, description = "rustup 仓库编码"),
+        ("downloadedOnly" = Option<bool>, Query, description = "仅导出已下载文件，缺省 true")
+    ),
+    responses(ApiSingleVolumeTar)
+)]
 async fn export_bundle(
     State(state): State<Arc<AppState>>,
     Path(repository_code): Path<String>,
@@ -553,6 +412,17 @@ async fn export_bundle(
 }
 
 /// 按请求体导出单卷包：`POST /api/rustup-repositories/{repositoryCode}/export`。
+#[utoipa::path(
+    post,
+    path = "/api/rustup-repositories/{repository_code}/export",
+    operation_id = "exportRustupRepositoryWithSelection",
+    tag = "rustup 仓库包",
+    summary = "按选择条件导出 rustup 仓库单卷离线包",
+    description = "请求体为导出选择；`mode` 取 1 全量、2 指定版本、3 channel 指针链。",
+    params(("repository_code" = String, Path, description = "rustup 仓库编码")),
+    request_body(content = ref("#/components/schemas/RustupRepositoryExportSelection")),
+    responses(ApiSingleVolumeTar)
+)]
 async fn export_bundle_with_selection(
     State(state): State<Arc<AppState>>,
     Path(repository_code): Path<String>,
@@ -565,6 +435,20 @@ async fn export_bundle_with_selection(
 }
 
 /// 多卷导出：`GET /api/rustup-repositories/{repositoryCode}/export-multivolume`。
+#[utoipa::path(
+    get,
+    path = "/api/rustup-repositories/{repository_code}/export-multivolume",
+    operation_id = "exportRustupRepositoryMultivolume",
+    tag = "rustup 仓库包",
+    summary = "导出 rustup 仓库多卷离线包",
+    description = "按 `maxVolumeSizeBytes` 切分（缺省 4 GiB，下限 64 MiB），返回卷清单与各卷下载路径。",
+    params(
+        ("repository_code" = String, Path, description = "rustup 仓库编码"),
+        ("downloadedOnly" = Option<bool>, Query, description = "仅导出已下载文件，缺省 true"),
+        ("maxVolumeSizeBytes" = Option<i64>, Query, description = "单卷字节上限，缺省 4 GiB")
+    ),
+    responses(ApiOk<RustupRepositoryMultiVolumeExportResponse>)
+)]
 async fn export_multi_volume(
     State(state): State<Arc<AppState>>,
     Path(repository_code): Path<String>,
@@ -587,6 +471,21 @@ async fn export_multi_volume(
 }
 
 /// 按请求体多卷导出：`POST /api/rustup-repositories/{repositoryCode}/export-multivolume`。
+#[utoipa::path(
+    post,
+    path = "/api/rustup-repositories/{repository_code}/export-multivolume",
+    operation_id = "exportRustupRepositoryMultivolumeWithSelection",
+    tag = "rustup 仓库包",
+    summary = "按选择条件导出 rustup 仓库多卷离线包",
+    description = "请求体为导出选择，查询参数控制单卷上限。",
+    params(
+        ("repository_code" = String, Path, description = "rustup 仓库编码"),
+        ("downloadedOnly" = Option<bool>, Query, description = "仅导出已下载文件"),
+        ("maxVolumeSizeBytes" = Option<i64>, Query, description = "单卷字节上限")
+    ),
+    request_body(content = ref("#/components/schemas/RustupRepositoryExportSelection")),
+    responses(ApiOk<RustupRepositoryMultiVolumeExportResponse>)
+)]
 async fn export_multi_volume_with_selection(
     State(state): State<Arc<AppState>>,
     Path(repository_code): Path<String>,
@@ -607,6 +506,19 @@ async fn export_multi_volume_with_selection(
 }
 
 /// 下载已导出的包文件：`GET /api/rustup-repositories/{repositoryCode}/exports/{fileName}`。
+#[utoipa::path(
+    get,
+    path = "/api/rustup-repositories/{repository_code}/exports/{file_name}",
+    operation_id = "downloadRustupExportFile",
+    tag = "rustup 仓库包",
+    summary = "下载 rustup 导出产物文件",
+    description = "按文件名下载 `exports/` 下的离线包或卷清单。",
+    params(
+        ("repository_code" = String, Path, description = "rustup 仓库编码"),
+        ("file_name" = String, Path, description = "产物文件名")
+    ),
+    responses(ApiBuildArtifactBinary)
+)]
 async fn download_export_file(
     State(state): State<Arc<AppState>>,
     Path((repository_code, file_name)): Path<(String, String)>,
@@ -629,6 +541,17 @@ async fn download_export_file(
 }
 
 /// 导入单卷包，multipart 字段为 `file` 与可选 `selection`。
+#[utoipa::path(
+    post,
+    path = "/api/rustup-repositories/{repository_code}/import",
+    operation_id = "importRustupRepository",
+    tag = "rustup 仓库包",
+    summary = "导入 rustup 仓库单卷离线包",
+    description = "上传 `rust-rsp-rustup-repository-v2` tar 包，校验清单、元数据与 blob 后落库。",
+    params(("repository_code" = String, Path, description = "rustup 仓库编码")),
+    request_body(content = inline(MultipartFileBody), description = "单卷 tar 离线包", content_type = "multipart/form-data"),
+    responses(ApiArray<RustupSnapshotImportResponse>)
+)]
 async fn import_bundle(
     State(state): State<Arc<AppState>>,
     Path(repository_code): Path<String>,
@@ -669,6 +592,17 @@ async fn import_bundle(
 }
 
 /// 导入多卷包，multipart 字段为 `manifest`、多个 `volumes` 与可选 `selection`。
+#[utoipa::path(
+    post,
+    path = "/api/rustup-repositories/{repository_code}/import-multivolume",
+    operation_id = "importRustupRepositoryMultivolume",
+    tag = "rustup 仓库包",
+    summary = "一次性导入 rustup 仓库多卷离线包",
+    description = "`files` 可重复上传全部卷；校验卷清单一致性后合并导入。",
+    params(("repository_code" = String, Path, description = "rustup 仓库编码")),
+    request_body(content = inline(MultipartFilesBody), description = "全部卷 tar 文件", content_type = "multipart/form-data"),
+    responses(ApiArray<RustupSnapshotImportResponse>)
+)]
 async fn import_multi_volume(
     State(state): State<Arc<AppState>>,
     Path(repository_code): Path<String>,
@@ -743,6 +677,20 @@ async fn import_multi_volume(
 }
 
 /// 预检导出体积：`POST /api/rustup-repositories/{repositoryCode}/export-precheck`。
+#[utoipa::path(
+    post,
+    path = "/api/rustup-repositories/{repository_code}/export-precheck",
+    operation_id = "exportRustupRepositoryPrecheck",
+    tag = "rustup 仓库包",
+    summary = "预检 rustup 仓库导出体积",
+    description = "按导出选择统计快照数、包文件数、blob 体积与预估卷数，不产生任何制品文件。",
+    params(
+        ("repository_code" = String, Path, description = "rustup 仓库编码"),
+        ("maxVolumeSizeBytes" = Option<i64>, Query, description = "单卷字节上限，缺省按单卷估算")
+    ),
+    request_body(content = ref("#/components/schemas/RustupRepositoryExportSelection")),
+    responses(ApiOk<RustupExportPrecheck>)
+)]
 async fn export_precheck(
     State(state): State<Arc<AppState>>,
     Path(repository_code): Path<String>,
