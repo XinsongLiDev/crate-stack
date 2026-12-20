@@ -4,7 +4,6 @@ use std::sync::Arc;
 
 use axum::Json;
 use axum::extract::{Path, Query, State};
-use axum::routing::{get, post};
 use rsp_common::{ApiResult, PageResult};
 use rsp_platform::environment::EnvironmentService;
 use rsp_rustup::{
@@ -13,217 +12,29 @@ use rsp_rustup::{
     RustupSyncTaskLiveView, RustupSyncTaskView,
 };
 use serde::Deserialize;
-use utoipa::openapi::path::HttpMethod;
+use utoipa_axum::routes;
 
 use crate::error::ApiError;
 use crate::middleware::current_request_id;
 use crate::openapi::documented::DocumentedRoutes;
-use crate::openapi::support::{
-    boolean, int64, integer, json_body, ok, ok_page_of, op, path_id, query_param, reference,
-    with_ok,
-};
+use crate::openapi::params::Int32NoFormat;
+use crate::openapi::responses::{ApiNoData, ApiOk, ApiPage};
 use crate::state::AppState;
 
 /// 注册 rustup 同步任务路由。
 pub fn routes() -> DocumentedRoutes {
     DocumentedRoutes::new()
-        .documented(
-            "/api/rustup/metadata-check",
-            post(check_metadata),
-            vec![op(
-                HttpMethod::Post,
-                "checkRustupMetadata",
-                "rustup 同步",
-                "预检代理元数据",
-                "在创建任务前逐个代理拉取 manifest，返回每个代理的可用性、耗时与解析结果；\
-                 只读上游，不写缓存、不改快照。",
-                vec![],
-                Some(json_body(reference("RustupMetadataCheckRequest"), false)),
-                with_ok(ok(Some(reference("RustupMetadataCheckView")))),
-            )],
-        )
-        .documented(
-            "/api/rustup/sync-tasks",
-            post(create_task).get(list_tasks),
-            vec![
-                op(
-                    HttpMethod::Post,
-                    "createRustupSyncTask",
-                    "rustup 同步",
-                    "创建同步任务",
-                    "解析版本、创建快照并生成下载任务；`proxySelectionMode` 取 1 自动、2 指定。",
-                    vec![],
-                    Some(json_body(reference("CreateRustupSyncTaskRequest"), false)),
-                    with_ok(ok(Some(reference("RustupSyncTaskView")))),
-                ),
-                op(
-                    HttpMethod::Get,
-                    "listRustupSyncTasks",
-                    "rustup 同步",
-                    "分页查询同步任务",
-                    "`status` 为任务状态稳定 code；按创建时间倒序。",
-                    vec![
-                        query_param("page", "页码，从 1 开始，默认 1", int64()),
-                        query_param("size", "每页数量，默认 20，上限 100", int64()),
-                        query_param("status", "任务状态稳定 code", integer()),
-                    ],
-                    None,
-                    with_ok(ok_page_of(reference("RustupSyncTaskView"))),
-                ),
-            ],
-        )
-        .documented(
-            "/api/rustup/sync-tasks/{task_id}",
-            get(get_task).delete(delete_task),
-            vec![
-                op(
-                    HttpMethod::Get,
-                    "getRustupSyncTask",
-                    "rustup 同步",
-                    "查询同步任务详情",
-                    "返回任务状态、阶段、文件计数与暂停/停止标记。",
-                    vec![path_id("task_id", "同步任务 ID")],
-                    None,
-                    with_ok(ok(Some(reference("RustupSyncTaskView")))),
-                ),
-                op(
-                    HttpMethod::Delete,
-                    "deleteRustupSyncTask",
-                    "rustup 同步",
-                    "删除同步任务",
-                    "`force=true` 时先停止任务再删除。",
-                    vec![
-                        path_id("task_id", "同步任务 ID"),
-                        query_param("force", "强制删除，缺省 false", boolean()),
-                    ],
-                    None,
-                    with_ok(ok(None)),
-                ),
-            ],
-        )
-        .documented(
-            "/api/rustup/sync-tasks/{task_id}/files",
-            get(list_files),
-            vec![op(
-                HttpMethod::Get,
-                "listRustupSyncTaskFiles",
-                "rustup 同步",
-                "分页查询任务文件",
-                "`status` 为文件状态稳定 code；返回下载进度与最近一次失败原因。",
-                vec![
-                    path_id("task_id", "同步任务 ID"),
-                    query_param("page", "页码，从 1 开始，默认 1", int64()),
-                    query_param("size", "每页数量，默认 20，上限 100", int64()),
-                    query_param("status", "文件状态稳定 code", integer()),
-                ],
-                None,
-                with_ok(ok_page_of(reference("RustupSyncTaskFileView"))),
-            )],
-        )
-        .documented(
-            "/api/rustup/sync-tasks/{task_id}/live",
-            get(live_task),
-            vec![op(
-                HttpMethod::Get,
-                "getRustupSyncTaskLive",
-                "rustup 同步",
-                "查询任务实时视图",
-                "一次返回任务本体、可选维度与当前可用操作，供前端轮询。",
-                vec![
-                    path_id("task_id", "同步任务 ID"),
-                    query_param("filePage", "文件页码，默认 1", int64()),
-                    query_param("fileSize", "文件每页数量，默认 20", int64()),
-                    query_param("fileStatus", "文件状态过滤", integer()),
-                ],
-                None,
-                with_ok(ok(Some(reference("RustupSyncTaskLiveView")))),
-            )],
-        )
-        .documented(
-            "/api/rustup/sync-tasks/{task_id}/pause",
-            post(pause_task),
-            vec![op(
-                HttpMethod::Post,
-                "pauseRustupSyncTask",
-                "rustup 同步",
-                "暂停同步任务",
-                "请求置位后，下载执行器在当前文件结束时挂起。",
-                vec![path_id("task_id", "同步任务 ID")],
-                None,
-                with_ok(ok(Some(reference("RustupSyncTaskControlView")))),
-            )],
-        )
-        .documented(
-            "/api/rustup/sync-tasks/{task_id}/resume",
-            post(resume_task),
-            vec![op(
-                HttpMethod::Post,
-                "resumeRustupSyncTask",
-                "rustup 同步",
-                "恢复同步任务",
-                "清除暂停标记并继续下载剩余文件。",
-                vec![path_id("task_id", "同步任务 ID")],
-                None,
-                with_ok(ok(Some(reference("RustupSyncTaskControlView")))),
-            )],
-        )
-        .documented(
-            "/api/rustup/sync-tasks/{task_id}/stop",
-            post(stop_task),
-            vec![op(
-                HttpMethod::Post,
-                "stopRustupSyncTask",
-                "rustup 同步",
-                "停止同步任务",
-                "置位停止标记，任务转为已停止，可后续重试失败文件。",
-                vec![path_id("task_id", "同步任务 ID")],
-                None,
-                with_ok(ok(Some(reference("RustupSyncTaskControlView")))),
-            )],
-        )
-        .documented(
-            "/api/rustup/sync-tasks/{task_id}/cancel",
-            post(cancel_task),
-            vec![op(
-                HttpMethod::Post,
-                "cancelRustupSyncTask",
-                "rustup 同步",
-                "取消同步任务",
-                "取消后任务不可恢复，需重新创建。",
-                vec![path_id("task_id", "同步任务 ID")],
-                None,
-                with_ok(ok(Some(reference("RustupSyncTaskControlView")))),
-            )],
-        )
-        .documented(
-            "/api/rustup/sync-tasks/{task_id}/retry-failed",
-            post(retry_failed),
-            vec![op(
-                HttpMethod::Post,
-                "retryRustupSyncTaskFailed",
-                "rustup 同步",
-                "重试失败文件",
-                "把失败文件重置为待下载并重新入队。",
-                vec![path_id("task_id", "同步任务 ID")],
-                None,
-                with_ok(ok(Some(reference("RustupSyncTaskControlView")))),
-            )],
-        )
-        .documented(
-            "/api/rustup/sync-tasks/{task_id}/supplement",
-            post(supplement_task),
-            vec![op(
-                HttpMethod::Post,
-                "supplementRustupSyncTask",
-                "rustup 同步",
-                "补拉同步任务",
-                "为已结束的同步任务追加平台或组件并新建补拉任务；固定沿用源任务解析版本，\
-                 合并源任务范围，已缓存且校验通过的文件直接跳过。",
-                vec![path_id("task_id", "源同步任务 ID")],
-                Some(json_body(reference("CreateRustupSyncTaskRequest"), false)),
-                with_ok(ok(Some(reference("RustupSyncTaskView")))),
-            )],
-        )
+        .utoipa(routes!(check_metadata))
+        .utoipa(routes!(create_task, list_tasks))
+        .utoipa(routes!(get_task, delete_task))
+        .utoipa(routes!(list_files))
+        .utoipa(routes!(live_task))
+        .utoipa(routes!(pause_task))
+        .utoipa(routes!(resume_task))
+        .utoipa(routes!(stop_task))
+        .utoipa(routes!(cancel_task))
+        .utoipa(routes!(retry_failed))
+        .utoipa(routes!(supplement_task))
 }
 
 /// 任务列表查询参数。
@@ -270,6 +81,16 @@ pub struct TaskDeleteQuery {
     pub force: Option<bool>,
 }
 
+#[utoipa::path(
+    post,
+    path = "/api/rustup/metadata-check",
+    operation_id = "checkRustupMetadata",
+    tag = "rustup 同步",
+    summary = "预检代理元数据",
+    description = "在创建任务前逐个代理拉取 manifest，返回每个代理的可用性、耗时与解析结果；只读上游，不写缓存、不改快照。",
+    request_body(content = ref("#/components/schemas/RustupMetadataCheckRequest")),
+    responses(ApiOk<RustupMetadataCheckView>)
+)]
 async fn check_metadata(
     State(state): State<Arc<AppState>>,
     body: Option<Json<RustupMetadataCheckRequest>>,
@@ -289,6 +110,16 @@ async fn check_metadata(
     )))
 }
 
+#[utoipa::path(
+    post,
+    path = "/api/rustup/sync-tasks",
+    operation_id = "createRustupSyncTask",
+    tag = "rustup 同步",
+    summary = "创建同步任务",
+    description = "解析版本、创建快照并生成下载任务；`proxySelectionMode` 取 1 自动、2 指定。",
+    request_body(content = ref("#/components/schemas/CreateRustupSyncTaskRequest")),
+    responses(ApiOk<RustupSyncTaskView>)
+)]
 async fn create_task(
     State(state): State<Arc<AppState>>,
     body: Option<Json<CreateRustupSyncTaskRequest>>,
@@ -303,6 +134,19 @@ async fn create_task(
     )))
 }
 
+#[utoipa::path(
+    post,
+    path = "/api/rustup/sync-tasks/{task_id}/supplement",
+    operation_id = "supplementRustupSyncTask",
+    tag = "rustup 同步",
+    summary = "补拉同步任务",
+    description = "为已结束的同步任务追加平台或组件并新建补拉任务；固定沿用源任务解析版本，合并源任务范围，已缓存且校验通过的文件直接跳过。",
+    params(
+        ("task_id" = i64, Path, description = "源同步任务 ID"),
+    ),
+    request_body(content = ref("#/components/schemas/CreateRustupSyncTaskRequest")),
+    responses(ApiOk<RustupSyncTaskView>)
+)]
 async fn supplement_task(
     State(state): State<Arc<AppState>>,
     Path(task_id): Path<i64>,
@@ -318,6 +162,20 @@ async fn supplement_task(
     )))
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/rustup/sync-tasks",
+    operation_id = "listRustupSyncTasks",
+    tag = "rustup 同步",
+    summary = "分页查询同步任务",
+    description = "`status` 为任务状态稳定 code；按创建时间倒序。",
+    params(
+        ("page" = Option<i64>, Query, description = "页码，从 1 开始，默认 1"),
+        ("size" = Option<i64>, Query, description = "每页数量，默认 20，上限 100"),
+        ("status" = inline(Option<Int32NoFormat>), Query, description = "任务状态稳定 code"),
+    ),
+    responses(ApiPage<RustupSyncTaskView>)
+)]
 async fn list_tasks(
     State(state): State<Arc<AppState>>,
     Query(query): Query<TaskListQuery>,
@@ -330,6 +188,18 @@ async fn list_tasks(
     )))
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/rustup/sync-tasks/{task_id}",
+    operation_id = "getRustupSyncTask",
+    tag = "rustup 同步",
+    summary = "查询同步任务详情",
+    description = "返回任务状态、阶段、文件计数与暂停/停止标记。",
+    params(
+        ("task_id" = i64, Path, description = "同步任务 ID"),
+    ),
+    responses(ApiOk<RustupSyncTaskView>)
+)]
 async fn get_task(
     State(state): State<Arc<AppState>>,
     Path(task_id): Path<i64>,
@@ -342,6 +212,21 @@ async fn get_task(
     )))
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/rustup/sync-tasks/{task_id}/files",
+    operation_id = "listRustupSyncTaskFiles",
+    tag = "rustup 同步",
+    summary = "分页查询任务文件",
+    description = "`status` 为文件状态稳定 code；返回下载进度与最近一次失败原因。",
+    params(
+        ("task_id" = i64, Path, description = "同步任务 ID"),
+        ("page" = Option<i64>, Query, description = "页码，从 1 开始，默认 1"),
+        ("size" = Option<i64>, Query, description = "每页数量，默认 20，上限 100"),
+        ("status" = inline(Option<Int32NoFormat>), Query, description = "文件状态稳定 code"),
+    ),
+    responses(ApiPage<RustupSyncTaskFileView>)
+)]
 async fn list_files(
     State(state): State<Arc<AppState>>,
     Path(task_id): Path<i64>,
@@ -357,6 +242,21 @@ async fn list_files(
     )))
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/rustup/sync-tasks/{task_id}/live",
+    operation_id = "getRustupSyncTaskLive",
+    tag = "rustup 同步",
+    summary = "查询任务实时视图",
+    description = "一次返回任务本体、可选维度与当前可用操作，供前端轮询。",
+    params(
+        ("task_id" = i64, Path, description = "同步任务 ID"),
+        ("filePage" = Option<i64>, Query, description = "文件页码，默认 1"),
+        ("fileSize" = Option<i64>, Query, description = "文件每页数量，默认 20"),
+        ("fileStatus" = inline(Option<Int32NoFormat>), Query, description = "文件状态过滤"),
+    ),
+    responses(ApiOk<RustupSyncTaskLiveView>)
+)]
 async fn live_task(
     State(state): State<Arc<AppState>>,
     Path(task_id): Path<i64>,
@@ -372,6 +272,18 @@ async fn live_task(
     )))
 }
 
+#[utoipa::path(
+    post,
+    path = "/api/rustup/sync-tasks/{task_id}/pause",
+    operation_id = "pauseRustupSyncTask",
+    tag = "rustup 同步",
+    summary = "暂停同步任务",
+    description = "请求置位后，下载执行器在当前文件结束时挂起。",
+    params(
+        ("task_id" = i64, Path, description = "同步任务 ID"),
+    ),
+    responses(ApiOk<RustupSyncTaskControlView>)
+)]
 async fn pause_task(
     State(state): State<Arc<AppState>>,
     Path(task_id): Path<i64>,
@@ -384,6 +296,18 @@ async fn pause_task(
     )))
 }
 
+#[utoipa::path(
+    post,
+    path = "/api/rustup/sync-tasks/{task_id}/resume",
+    operation_id = "resumeRustupSyncTask",
+    tag = "rustup 同步",
+    summary = "恢复同步任务",
+    description = "清除暂停标记并继续下载剩余文件。",
+    params(
+        ("task_id" = i64, Path, description = "同步任务 ID"),
+    ),
+    responses(ApiOk<RustupSyncTaskControlView>)
+)]
 async fn resume_task(
     State(state): State<Arc<AppState>>,
     Path(task_id): Path<i64>,
@@ -397,6 +321,18 @@ async fn resume_task(
     )))
 }
 
+#[utoipa::path(
+    post,
+    path = "/api/rustup/sync-tasks/{task_id}/stop",
+    operation_id = "stopRustupSyncTask",
+    tag = "rustup 同步",
+    summary = "停止同步任务",
+    description = "置位停止标记，任务转为已停止，可后续重试失败文件。",
+    params(
+        ("task_id" = i64, Path, description = "同步任务 ID"),
+    ),
+    responses(ApiOk<RustupSyncTaskControlView>)
+)]
 async fn stop_task(
     State(state): State<Arc<AppState>>,
     Path(task_id): Path<i64>,
@@ -409,6 +345,18 @@ async fn stop_task(
     )))
 }
 
+#[utoipa::path(
+    post,
+    path = "/api/rustup/sync-tasks/{task_id}/cancel",
+    operation_id = "cancelRustupSyncTask",
+    tag = "rustup 同步",
+    summary = "取消同步任务",
+    description = "取消后任务不可恢复，需重新创建。",
+    params(
+        ("task_id" = i64, Path, description = "同步任务 ID"),
+    ),
+    responses(ApiOk<RustupSyncTaskControlView>)
+)]
 async fn cancel_task(
     State(state): State<Arc<AppState>>,
     Path(task_id): Path<i64>,
@@ -421,6 +369,18 @@ async fn cancel_task(
     )))
 }
 
+#[utoipa::path(
+    post,
+    path = "/api/rustup/sync-tasks/{task_id}/retry-failed",
+    operation_id = "retryRustupSyncTaskFailed",
+    tag = "rustup 同步",
+    summary = "重试失败文件",
+    description = "把失败文件重置为待下载并重新入队。",
+    params(
+        ("task_id" = i64, Path, description = "同步任务 ID"),
+    ),
+    responses(ApiOk<RustupSyncTaskControlView>)
+)]
 async fn retry_failed(
     State(state): State<Arc<AppState>>,
     Path(task_id): Path<i64>,
@@ -434,6 +394,19 @@ async fn retry_failed(
     )))
 }
 
+#[utoipa::path(
+    delete,
+    path = "/api/rustup/sync-tasks/{task_id}",
+    operation_id = "deleteRustupSyncTask",
+    tag = "rustup 同步",
+    summary = "删除同步任务",
+    description = "`force=true` 时先停止任务再删除。",
+    params(
+        ("task_id" = i64, Path, description = "同步任务 ID"),
+        ("force" = Option<bool>, Query, description = "强制删除，缺省 false"),
+    ),
+    responses(ApiNoData)
+)]
 async fn delete_task(
     State(state): State<Arc<AppState>>,
     Path(task_id): Path<i64>,
