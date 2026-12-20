@@ -3,6 +3,12 @@
 use rsp_platform::proxy::{ProxyProtocolSet, ProxyProtocolType};
 
 use super::*;
+use crate::snapshot_scope::{
+    CACHE_STATE_UNKNOWN, CACHE_STATE_VERIFIED, SnapshotScope, active_task_for_snapshot,
+    ensure_snapshot_idle, evaluate_file_cache, load_or_backfill, merge_scope, select_scope_indexes,
+};
+use rsp_infra::entity::rustup_package_file;
+use std::collections::{HashMap, HashSet};
 
 /// 创建同步或补拉任务时已解析并规范化后的参数。
 struct PreparedSyncTask {
@@ -16,6 +22,12 @@ struct PreparedSyncTask {
     target_triples: Vec<String>,
     components: Vec<String>,
     proxies: Vec<ProxySnapshot>,
+    snapshot_id: Option<i64>,
+    resolved_version: Option<String>,
+    scope: Option<SnapshotScope>,
+    scope_file_ids: Option<Vec<i64>>,
+    skip_file_ids: Vec<i64>,
+    preserve_selected: bool,
 }
 
 fn merge_lists(base: &[String], extra: &[String]) -> Vec<String> {
@@ -25,6 +37,57 @@ fn merge_lists(base: &[String], extra: &[String]) -> Vec<String> {
 fn to_json_list(values: &[String]) -> Result<String, AppError> {
     serde_json::to_string(values)
         .map_err(|error| AppError::new(ErrorCode::CargoExportJsonInvalid).with_source(error))
+}
+
+struct NormalizedRequestScope {
+    hosts: Vec<String>,
+    targets: Vec<String>,
+    components: Vec<String>,
+    include_rustup: bool,
+}
+
+fn normalized_request_scope(
+    request: &CreateRustupSyncTaskRequest,
+) -> Result<NormalizedRequestScope, AppError> {
+    let hosts = normalize_list(request.host_triples.iter().map(String::as_str));
+    let mut targets = normalize_list(request.target_triples.iter().map(String::as_str));
+    if targets.is_empty()
+        && let Some(target) = request.target.as_deref()
+    {
+        targets = normalize_list(std::iter::once(target));
+    }
+    let components = normalize_list(request.components.iter().map(String::as_str));
+    let include_rustup = request.include_rustup.unwrap_or(false);
+    Ok(NormalizedRequestScope {
+        hosts,
+        targets,
+        components,
+        include_rustup,
+    })
+}
+
+fn validate_snapshot_version(
+    snapshot: &rsp_infra::entity::rustup_snapshot::Model,
+    request: &CreateRustupSyncTaskRequest,
+) -> Result<(), AppError> {
+    let snapshot_version = snapshot.version.trim();
+    if snapshot_version.is_empty() {
+        return Err(AppError::with_message(
+            ErrorCode::CargoExportFileNameInvalid,
+            "快照尚未解析出版本，无法补拉",
+        ));
+    }
+    if let Some(raw_version) = first_present(request.version.as_deref(), request.channel.as_deref())
+    {
+        let requested_version = normalize_version(raw_version)?;
+        if requested_version != snapshot_version {
+            return Err(AppError::with_message(
+                ErrorCode::CargoExportFileNameInvalid,
+                "补拉必须沿用快照版本",
+            ));
+        }
+    }
+    Ok(())
 }
 
 impl RustupSyncTaskService {
@@ -62,6 +125,12 @@ impl RustupSyncTaskService {
             target_triples,
             components,
             proxies,
+            snapshot_id: None,
+            resolved_version: None,
+            scope: None,
+            scope_file_ids: None,
+            skip_file_ids: Vec::new(),
+            preserve_selected: false,
         })
         .await
     }
@@ -196,6 +265,441 @@ impl RustupSyncTaskService {
             target_triples,
             components,
             proxies,
+            snapshot_id: None,
+            resolved_version: None,
+            scope: None,
+            scope_file_ids: None,
+            skip_file_ids: Vec::new(),
+            preserve_selected: false,
+        })
+        .await
+    }
+
+    async fn require_snapshot_model(
+        &self,
+        snapshot_id: i64,
+    ) -> Result<rsp_infra::entity::rustup_snapshot::Model, AppError> {
+        rsp_infra::entity::rustup_snapshot::Entity::find_by_id(snapshot_id)
+            .one(&self.db)
+            .await
+            .map_err(map_db_error)?
+            .ok_or_else(|| AppError::new(ErrorCode::ArtifactFileNotFound))
+    }
+
+    async fn snapshot_available_files(
+        &self,
+        snapshot_id: i64,
+    ) -> Result<Vec<rustup_package_file::Model>, AppError> {
+        rustup_package_file::Entity::find()
+            .filter(rustup_package_file::Column::SnapshotId.eq(snapshot_id))
+            .filter(rustup_package_file::Column::Available.eq(true))
+            .order_by_asc(rustup_package_file::Column::PackageName)
+            .order_by_asc(rustup_package_file::Column::FileName)
+            .all(&self.db)
+            .await
+            .map_err(map_db_error)
+    }
+
+    async fn evaluate_cache_states(
+        &self,
+        files: &[rustup_package_file::Model],
+    ) -> Result<HashMap<i64, i32>, AppError> {
+        let storage = self.storage.clone();
+        let files = files.to_vec();
+        tokio::task::spawn_blocking(move || {
+            files
+                .iter()
+                .map(|file| (file.id, evaluate_file_cache(&storage, file)))
+                .collect::<HashMap<i64, i32>>()
+        })
+        .await
+        .map_err(|error| AppError::new(ErrorCode::InternalError).with_source(error))
+    }
+
+    async fn resolve_request_proxies(
+        &self,
+        selection_mode: Option<i32>,
+        repository_ids: &[i64],
+        fallback_task_id: Option<i64>,
+    ) -> Result<(i32, Vec<ProxySnapshot>), AppError> {
+        let custom = selection_mode.is_some() || !repository_ids.is_empty();
+        let mode = if custom {
+            match selection_mode {
+                Some(mode) => mode,
+                None => PROXY_SELECTION_INCLUDE,
+            }
+        } else {
+            PROXY_SELECTION_AUTO
+        };
+        let proxy_mode = resolve_proxy_selection_mode(Some(mode))?;
+        let mut ids = repository_ids.to_vec();
+        if proxy_mode == PROXY_SELECTION_INCLUDE
+            && ids.is_empty()
+            && let Some(task_id) = fallback_task_id
+        {
+            ids = self.task_proxy_ids(task_id).await?;
+        }
+        let proxies = self.resolve_proxy_snapshots(proxy_mode, &ids).await?;
+        Ok((proxy_mode, proxies))
+    }
+
+    /// 预检快照补拉范围差异。
+    pub async fn preview_snapshot_supplement(
+        &self,
+        snapshot_id: i64,
+        request: Option<CreateRustupSyncTaskRequest>,
+    ) -> Result<RustupSnapshotSupplementPreviewView, AppError> {
+        let snapshot = self.require_snapshot_model(snapshot_id).await?;
+        if snapshot.status != crate::registry::SNAPSHOT_STATUS_SUCCESS {
+            return Err(AppError::with_message(
+                ErrorCode::ArtifactDuplicate,
+                "只有已完成的快照可以补拉",
+            ));
+        }
+        let request = request.unwrap_or_default();
+        validate_snapshot_version(&snapshot, &request)?;
+        let scope = load_or_backfill(&self.db, snapshot_id).await?;
+        let normalized = normalized_request_scope(&request)?;
+        let merged = merge_scope(
+            &scope,
+            request.mode,
+            &normalized.hosts,
+            &normalized.targets,
+            &normalized.components,
+            normalized.include_rustup,
+        )?;
+        let files = self.snapshot_available_files(snapshot_id).await?;
+        let cache_states = self.evaluate_cache_states(&files).await?;
+        let current_indices = select_scope_indexes(&files, &scope);
+        let desired_indices = select_scope_indexes(&files, &merged);
+        let current_ids: HashSet<i64> = current_indices
+            .iter()
+            .filter_map(|index| files.get(*index).map(|file| file.id))
+            .collect();
+        let desired_files: Vec<&rustup_package_file::Model> = desired_indices
+            .iter()
+            .filter_map(|index| files.get(*index))
+            .collect();
+        let new_files: Vec<&rustup_package_file::Model> = desired_files
+            .iter()
+            .copied()
+            .filter(|file| !current_ids.contains(&file.id))
+            .collect();
+        let already_cached_count = desired_files
+            .iter()
+            .filter(|file| {
+                cache_states
+                    .get(&file.id)
+                    .copied()
+                    .unwrap_or(CACHE_STATE_UNKNOWN)
+                    == CACHE_STATE_VERIFIED
+            })
+            .count() as i64;
+        let skipped_count = current_indices
+            .iter()
+            .filter_map(|index| files.get(*index))
+            .filter(|file| {
+                cache_states
+                    .get(&file.id)
+                    .copied()
+                    .unwrap_or(CACHE_STATE_UNKNOWN)
+                    == CACHE_STATE_VERIFIED
+            })
+            .count() as i64;
+        let estimated_download_bytes: i64 = desired_files
+            .iter()
+            .filter(|file| {
+                cache_states
+                    .get(&file.id)
+                    .copied()
+                    .unwrap_or(CACHE_STATE_UNKNOWN)
+                    != CACHE_STATE_VERIFIED
+            })
+            .map(|file| file.size_bytes.max(0))
+            .sum();
+        let mut warnings = Vec::new();
+        if merged.is_full() && !scope.is_full() {
+            warnings.push("本次补拉会扩展为完整快照范围，将纳入全部文件".to_owned());
+        }
+        if scope.is_full() && snapshot.sync_mode != SNAPSHOT_MODE_FULL {
+            warnings.push("导入快照未设置选中范围，按全部可用文件处理".to_owned());
+        }
+        if snapshot.sync_mode == SNAPSHOT_MODE_FULL {
+            warnings.push("当前快照为完整范围，补拉范围将保持 FULL".to_owned());
+        }
+        Ok(RustupSnapshotSupplementPreviewView {
+            merged_mode: merged.sync_mode,
+            merged_hosts: merged.host_triples.clone(),
+            merged_targets: merged.target_triples.clone(),
+            merged_components: merged.components.clone(),
+            include_rustup: merged.include_rustup,
+            existing_file_count: current_ids.len() as i64,
+            new_file_count: new_files.len() as i64,
+            already_cached_count,
+            skipped_count,
+            estimated_download_bytes,
+            new_files: new_files
+                .iter()
+                .take(200)
+                .map(|file| RustupSnapshotSupplementFileView {
+                    id: file.id,
+                    package_name: file.package_name.clone(),
+                    component_kind: file.component_kind.clone(),
+                    host_triple: file.host_triple.clone(),
+                    target_triple: file.target_triple.clone(),
+                    file_name: file.file_name.clone(),
+                    size_bytes: file.size_bytes,
+                    cache_state: cache_states
+                        .get(&file.id)
+                        .copied()
+                        .unwrap_or(CACHE_STATE_UNKNOWN),
+                })
+                .collect(),
+            warnings,
+        })
+    }
+
+    /// 为快照追加拉取范围：沿用快照版本与当前快照记录。
+    pub async fn supplement_snapshot(
+        &self,
+        snapshot_id: i64,
+        request: Option<CreateRustupSyncTaskRequest>,
+    ) -> Result<RustupSyncTaskView, AppError> {
+        let snapshot = self.require_snapshot_model(snapshot_id).await?;
+        if snapshot.status != crate::registry::SNAPSHOT_STATUS_SUCCESS {
+            return Err(AppError::with_message(
+                ErrorCode::ArtifactDuplicate,
+                "只有已完成的快照可以补拉",
+            ));
+        }
+        let request = request.unwrap_or_default();
+        validate_snapshot_version(&snapshot, &request)?;
+        let scope = load_or_backfill(&self.db, snapshot_id).await?;
+        let normalized = normalized_request_scope(&request)?;
+        let mut merged = merge_scope(
+            &scope,
+            request.mode,
+            &normalized.hosts,
+            &normalized.targets,
+            &normalized.components,
+            normalized.include_rustup,
+        )?;
+        let (proxy_mode, proxies) = self
+            .resolve_request_proxies(
+                request.proxy_selection_mode,
+                &request.proxy_repository_ids,
+                scope.last_task_id,
+            )
+            .await?;
+        let mut proxy_repository_ids: Vec<i64> = Vec::new();
+        for proxy in &proxies {
+            if let Some(id) = proxy.proxy_repository_id
+                && !proxy_repository_ids.contains(&id)
+            {
+                proxy_repository_ids.push(id);
+            }
+        }
+        let normalized_request = CreateRustupSyncTaskRequest {
+            channel: None,
+            target: None,
+            version: Some(snapshot.version.clone()),
+            mode: Some(merged.sync_mode),
+            include_rustup: Some(merged.include_rustup),
+            host_triples: merged.host_triples.clone(),
+            target_triples: merged.target_triples.clone(),
+            components: merged.components.clone(),
+            proxy_selection_mode: Some(proxy_mode),
+            proxy_repository_ids,
+        };
+        let files = self.snapshot_available_files(snapshot_id).await?;
+        let cache_states = self.evaluate_cache_states(&files).await?;
+        let desired_ids: HashSet<i64> = select_scope_indexes(&files, &merged)
+            .into_iter()
+            .filter_map(|index| files.get(index).map(|file| file.id))
+            .collect();
+        let skip_file_ids: Vec<i64> = files
+            .iter()
+            .filter(|file| desired_ids.contains(&file.id))
+            .filter(|file| {
+                cache_states
+                    .get(&file.id)
+                    .copied()
+                    .unwrap_or(CACHE_STATE_UNKNOWN)
+                    == CACHE_STATE_VERIFIED
+            })
+            .map(|file| file.id)
+            .collect();
+        let request_json = serde_json::to_string(&normalized_request)
+            .map_err(|error| AppError::new(ErrorCode::CargoExportJsonInvalid).with_source(error))?;
+        merged.last_task_id = None;
+        self.insert_and_spawn_task(PreparedSyncTask {
+            title: format!("rustup 补拉 {}", snapshot.version),
+            request_json,
+            requested_version: snapshot.version.clone(),
+            sync_mode: merged.sync_mode,
+            include_rustup: merged.include_rustup,
+            proxy_mode,
+            host_triples: merged.host_triples.clone(),
+            target_triples: merged.target_triples.clone(),
+            components: merged.components.clone(),
+            proxies,
+            snapshot_id: Some(snapshot_id),
+            resolved_version: Some(snapshot.version.clone()),
+            scope: Some(merged),
+            scope_file_ids: None,
+            skip_file_ids,
+            preserve_selected: false,
+        })
+        .await
+    }
+
+    /// 补齐当前快照选中范围内缺失或不一致的缓存文件，不扩大选择范围。
+    pub async fn pull_snapshot_missing(
+        &self,
+        snapshot_id: i64,
+        request: PullRustupSnapshotMissingRequest,
+    ) -> Result<RustupSyncTaskView, AppError> {
+        let snapshot = self.require_snapshot_model(snapshot_id).await?;
+        if snapshot.status != crate::registry::SNAPSHOT_STATUS_SUCCESS {
+            return Err(AppError::with_message(
+                ErrorCode::ArtifactDuplicate,
+                "只有已完成的快照可以补齐缓存",
+            ));
+        }
+        if snapshot.version.trim().is_empty() {
+            return Err(AppError::with_message(
+                ErrorCode::CargoExportFileNameInvalid,
+                "快照尚未解析出版本，无法补齐缓存",
+            ));
+        }
+        let mut scope = load_or_backfill(&self.db, snapshot_id).await?;
+        let files = self.snapshot_available_files(snapshot_id).await?;
+        let scope_ids: HashSet<i64> = select_scope_indexes(&files, &scope)
+            .into_iter()
+            .filter_map(|index| files.get(index).map(|file| file.id))
+            .collect();
+        let package_name = request
+            .package_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty());
+        let component_kind = request
+            .component_kind
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty());
+        let host_triple = request
+            .host_triple
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty());
+        let target_triple = request
+            .target_triple
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty());
+        let candidate_files: Vec<rustup_package_file::Model> = files
+            .iter()
+            .filter(|file| scope_ids.contains(&file.id))
+            .filter(|file| request.file_ids.is_empty() || request.file_ids.contains(&file.id))
+            .filter(|file| {
+                package_name.is_none_or(|value| file.package_name.eq_ignore_ascii_case(value))
+            })
+            .filter(|file| {
+                component_kind.is_none_or(|value| file.component_kind.eq_ignore_ascii_case(value))
+            })
+            .filter(|file| {
+                host_triple.is_none_or(|value| {
+                    file.host_triple
+                        .as_deref()
+                        .is_some_and(|item| item.eq_ignore_ascii_case(value))
+                })
+            })
+            .filter(|file| {
+                target_triple.is_none_or(|value| {
+                    file.target_triple
+                        .as_deref()
+                        .is_some_and(|item| item.eq_ignore_ascii_case(value))
+                })
+            })
+            .cloned()
+            .collect();
+        if candidate_files.is_empty() {
+            return Err(AppError::with_message(
+                ErrorCode::ArtifactDuplicate,
+                "当前范围内没有匹配的快照文件",
+            ));
+        }
+        let cache_states = self.evaluate_cache_states(&candidate_files).await?;
+        let skip_file_ids: Vec<i64> = candidate_files
+            .iter()
+            .filter(|file| {
+                cache_states
+                    .get(&file.id)
+                    .copied()
+                    .unwrap_or(CACHE_STATE_UNKNOWN)
+                    == CACHE_STATE_VERIFIED
+            })
+            .map(|file| file.id)
+            .collect();
+        let missing_count = candidate_files.len().saturating_sub(skip_file_ids.len());
+        if missing_count == 0 {
+            return Err(AppError::with_message(
+                ErrorCode::ArtifactDuplicate,
+                "当前范围内没有需要补齐的缓存文件",
+            ));
+        }
+        let candidate_ids: Vec<i64> = candidate_files.iter().map(|file| file.id).collect();
+        let include_rustup = scope.include_rustup || request.include_rustup.unwrap_or(false);
+        scope.include_rustup = include_rustup;
+        let fallback_task_id = scope.last_task_id;
+        scope.last_task_id = None;
+        let (proxy_mode, proxies) = self
+            .resolve_request_proxies(
+                request.proxy_selection_mode,
+                &request.proxy_repository_ids,
+                fallback_task_id,
+            )
+            .await?;
+        let mut proxy_repository_ids: Vec<i64> = Vec::new();
+        for proxy in &proxies {
+            if let Some(id) = proxy.proxy_repository_id
+                && !proxy_repository_ids.contains(&id)
+            {
+                proxy_repository_ids.push(id);
+            }
+        }
+        let normalized_request = CreateRustupSyncTaskRequest {
+            channel: None,
+            target: None,
+            version: Some(snapshot.version.clone()),
+            mode: Some(scope.sync_mode),
+            include_rustup: Some(include_rustup),
+            host_triples: scope.host_triples.clone(),
+            target_triples: scope.target_triples.clone(),
+            components: scope.components.clone(),
+            proxy_selection_mode: Some(proxy_mode),
+            proxy_repository_ids,
+        };
+        let request_json = serde_json::to_string(&normalized_request)
+            .map_err(|error| AppError::new(ErrorCode::CargoExportJsonInvalid).with_source(error))?;
+        self.insert_and_spawn_task(PreparedSyncTask {
+            title: format!("rustup 补齐缓存 {}", snapshot.version),
+            request_json,
+            requested_version: snapshot.version.clone(),
+            sync_mode: scope.sync_mode,
+            include_rustup,
+            proxy_mode,
+            host_triples: scope.host_triples.clone(),
+            target_triples: scope.target_triples.clone(),
+            components: scope.components.clone(),
+            proxies,
+            snapshot_id: Some(snapshot_id),
+            resolved_version: Some(snapshot.version.clone()),
+            scope: Some(scope),
+            scope_file_ids: Some(candidate_ids),
+            skip_file_ids,
+            preserve_selected: true,
         })
         .await
     }
@@ -217,6 +721,8 @@ impl RustupSyncTaskService {
         let model = rustup_sync_task::ActiveModel {
             job_id: Set(Some(job.id)),
             jobrunr_job_id: Set(Some(run_token.clone())),
+            snapshot_id: Set(prepared.snapshot_id),
+            resolved_version: Set(prepared.resolved_version),
             requested_version: Set(prepared.requested_version),
             sync_mode: Set(prepared.sync_mode),
             include_rustup: Set(prepared.include_rustup),
@@ -226,6 +732,22 @@ impl RustupSyncTaskService {
             host_triples_json: Set(Some(to_json_list(&prepared.host_triples)?)),
             target_triples_json: Set(Some(to_json_list(&prepared.target_triples)?)),
             components_json: Set(Some(to_json_list(&prepared.components)?)),
+            preserve_selected: Set(prepared.preserve_selected),
+            scope_file_ids: Set(match prepared.scope_file_ids.as_deref() {
+                Some(ids) => Some(serde_json::to_string(ids).map_err(|error| {
+                    AppError::new(ErrorCode::CargoExportJsonInvalid).with_source(error)
+                })?),
+                None => None,
+            }),
+            skip_file_ids: Set(if prepared.skip_file_ids.is_empty() {
+                None
+            } else {
+                Some(
+                    serde_json::to_string(&prepared.skip_file_ids).map_err(|error| {
+                        AppError::new(ErrorCode::CargoExportJsonInvalid).with_source(error)
+                    })?,
+                )
+            }),
             total_files: Set(0),
             finished_files: Set(0),
             failed_files: Set(0),
@@ -238,7 +760,10 @@ impl RustupSyncTaskService {
             updated_at: Set(now),
             ..Default::default()
         };
-        let task_id = match self.insert_task(model, prepared.proxies).await {
+        let task_id = match self
+            .insert_task(model, prepared.proxies, prepared.scope)
+            .await
+        {
             Ok(task_id) => task_id,
             Err(error) => {
                 let message = describe_error(&error);
@@ -679,10 +1204,50 @@ impl RustupSyncTaskService {
         &self,
         model: rustup_sync_task::ActiveModel,
         proxies: Vec<ProxySnapshot>,
+        mut scope: Option<SnapshotScope>,
     ) -> Result<i64, AppError> {
+        let backend = self.db.get_database_backend();
         transaction_write(&self.db, move |txn| {
             Box::pin(async move {
+                if let Some(current_scope) = scope.as_ref() {
+                    let snapshot_id = current_scope.snapshot_id;
+                    // 锁住快照行，串行化同一快照的补拉与补齐请求。
+                    let snapshot = with_row_lock(
+                        rsp_infra::entity::rustup_snapshot::Entity::find_by_id(snapshot_id),
+                        backend,
+                    )
+                    .one(txn)
+                    .await
+                    .map_err(map_db_error)?;
+                    if snapshot.is_none() {
+                        return Err(AppError::new(ErrorCode::ArtifactFileNotFound));
+                    }
+                    let active = active_task_for_snapshot(txn, snapshot_id).await?;
+                    ensure_snapshot_idle(active.as_ref())?;
+                }
                 let task = model.insert(txn).await.map_err(map_db_error)?;
+                if let Some(mut current_scope) = scope.take() {
+                    current_scope.last_task_id = Some(task.id);
+                    let now = rsp_common::time::now().fixed_offset();
+                    let active = current_scope.to_active_model(now)?;
+                    let existing = rsp_infra::entity::rustup_snapshot_scope::Entity::find_by_id(
+                        current_scope.snapshot_id,
+                    )
+                    .one(txn)
+                    .await
+                    .map_err(map_db_error)?;
+                    if existing.is_some() {
+                        rsp_infra::entity::rustup_snapshot_scope::Entity::update(active)
+                            .exec(txn)
+                            .await
+                            .map_err(map_db_error)?;
+                    } else {
+                        rsp_infra::entity::rustup_snapshot_scope::Entity::insert(active)
+                            .exec(txn)
+                            .await
+                            .map_err(map_db_error)?;
+                    }
+                }
                 let created_at = rsp_common::time::now().fixed_offset();
                 for proxy in proxies {
                     let row = rustup_sync_task_proxy::ActiveModel {

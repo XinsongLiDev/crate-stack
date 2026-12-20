@@ -178,6 +178,124 @@ pub struct CreateRustupSyncTaskRequest {
     pub proxy_repository_ids: Vec<i64>,
 }
 
+/// 按快照补齐缺失缓存请求。
+#[derive(Debug, Clone, Default, Deserialize, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PullRustupSnapshotMissingRequest {
+    /// 指定要补齐的快照包文件 ID；为空时按当前快照范围筛选。
+    #[serde(default)]
+    pub file_ids: Vec<i64>,
+    /// 包名过滤。
+    pub package_name: Option<String>,
+    /// 组件分类过滤。
+    pub component_kind: Option<String>,
+    /// host triple 过滤。
+    pub host_triple: Option<String>,
+    /// target triple 过滤。
+    pub target_triple: Option<String>,
+    /// 代理选择模式 code。
+    pub proxy_selection_mode: Option<i32>,
+    /// 指定代理仓库 ID。
+    #[serde(default)]
+    pub proxy_repository_ids: Vec<i64>,
+    /// 是否同步 rustup update-root 资源。
+    pub include_rustup: Option<bool>,
+}
+
+/// 服务端拉取缓存到服务端缓存的请求。
+#[derive(Debug, Clone, Default, Deserialize, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PullRustupCacheRequest {
+    /// 快照 ID。
+    pub snapshot_id: i64,
+    /// 指定要补齐的快照包文件 ID；为空时按快照当前范围筛选。
+    #[serde(default)]
+    pub file_ids: Vec<i64>,
+    /// 包名过滤。
+    pub package_name: Option<String>,
+    /// 组件分类过滤。
+    pub component_kind: Option<String>,
+    /// host triple 过滤。
+    pub host_triple: Option<String>,
+    /// target triple 过滤。
+    pub target_triple: Option<String>,
+    /// 代理选择模式 code。
+    pub proxy_selection_mode: Option<i32>,
+    /// 指定代理仓库 ID。
+    #[serde(default)]
+    pub proxy_repository_ids: Vec<i64>,
+    /// 是否同步 rustup update-root 资源。
+    pub include_rustup: Option<bool>,
+}
+
+impl PullRustupCacheRequest {
+    /// 转为补齐缓存请求。
+    pub fn into_missing_request(self) -> PullRustupSnapshotMissingRequest {
+        PullRustupSnapshotMissingRequest {
+            file_ids: self.file_ids,
+            package_name: self.package_name,
+            component_kind: self.component_kind,
+            host_triple: self.host_triple,
+            target_triple: self.target_triple,
+            proxy_selection_mode: self.proxy_selection_mode,
+            proxy_repository_ids: self.proxy_repository_ids,
+            include_rustup: self.include_rustup,
+        }
+    }
+}
+
+/// 补拉预检中的新增文件摘要。
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct RustupSnapshotSupplementFileView {
+    /// 快照包文件 ID。
+    pub id: i64,
+    /// package 名称。
+    pub package_name: String,
+    /// 组件分类。
+    pub component_kind: String,
+    /// host triple。
+    pub host_triple: Option<String>,
+    /// target triple。
+    pub target_triple: Option<String>,
+    /// 文件名。
+    pub file_name: String,
+    /// 文件字节数。
+    pub size_bytes: i64,
+    /// 当前缓存状态 code：1 已缓存校验通过、2 缺失、3 大小不一致、4 下载失败。
+    pub cache_state: i32,
+}
+
+/// 快照补拉预检结果。
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct RustupSnapshotSupplementPreviewView {
+    /// 合并后的同步模式 code。
+    pub merged_mode: i32,
+    /// 合并后的 host triple 列表。
+    pub merged_hosts: Vec<String>,
+    /// 合并后的 target triple 列表。
+    pub merged_targets: Vec<String>,
+    /// 合并后的组件列表。
+    pub merged_components: Vec<String>,
+    /// 合并后是否包含 rustup 发行文件。
+    pub include_rustup: bool,
+    /// 当前已选文件数。
+    pub existing_file_count: i64,
+    /// 新增文件数。
+    pub new_file_count: i64,
+    /// 目标范围内已缓存文件数。
+    pub already_cached_count: i64,
+    /// 已缓存且无需再次下载的已存在文件数。
+    pub skipped_count: i64,
+    /// 预计需要下载的字节数。
+    pub estimated_download_bytes: i64,
+    /// 新增文件摘要（最多 200 条）。
+    pub new_files: Vec<RustupSnapshotSupplementFileView>,
+    /// 预检提示。
+    pub warnings: Vec<String>,
+}
+
 /// 同步任务视图。
 #[derive(ToSchema, Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]

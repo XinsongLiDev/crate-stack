@@ -18,6 +18,7 @@ pub mod platform;
 pub mod proxy;
 pub mod registry;
 pub mod release_service;
+pub mod snapshot_scope;
 pub mod snapshot_service;
 pub mod snapshot_sync;
 pub mod sync_task;
@@ -91,6 +92,7 @@ pub use release_service::{
 };
 pub use snapshot_service::{
     RustupMatrixEntryView, RustupMatrixView, RustupPackageFileView, RustupSnapshotDeleteView,
+    RustupSnapshotFileQuery, RustupSnapshotFilesPageView, RustupSnapshotFilesSummaryView,
     RustupSnapshotOptionsView, RustupSnapshotService, RustupSnapshotView, effective_release_status,
 };
 pub use snapshot_sync::{
@@ -104,13 +106,15 @@ pub use sync_task::{
     CreateRustupSyncTaskRequest, DIRTY_COUNTER_TASK_LIMIT, DirtyCounterTasks,
     FILE_STATUS_DOWNLOADED, FILE_STATUS_FAILED, FILE_STATUS_PAUSED, FILE_STATUS_PENDING,
     FILE_STATUS_QUEUED, FILE_STATUS_RUNNING, FILE_STATUS_SKIPPED, PROXY_SELECTION_AUTO,
-    PROXY_SELECTION_INCLUDE, RustupSyncTaskControlView, RustupSyncTaskFileCountsView,
-    RustupSyncTaskFileView, RustupSyncTaskLiveView, RustupSyncTaskService, RustupSyncTaskView,
-    TASK_DEFAULT_PAGE_SIZE, TASK_FILE_DEFAULT_PAGE_SIZE, TASK_LIVE_FILE_PAGE_SIZE,
-    TASK_PHASE_COMPLETED, TASK_PHASE_DOWNLOADING, TASK_PHASE_METADATA, TASK_PHASE_PLANNING,
-    TASK_STATUS_CANCELED, TASK_STATUS_CANCELING, TASK_STATUS_FAILED, TASK_STATUS_PARTIAL_FAILED,
-    TASK_STATUS_PAUSED, TASK_STATUS_PENDING, TASK_STATUS_RUNNING, TASK_STATUS_STOPPED,
-    TASK_STATUS_STOPPING, TASK_STATUS_SUCCESS,
+    PROXY_SELECTION_INCLUDE, PullRustupCacheRequest, PullRustupSnapshotMissingRequest,
+    RustupSnapshotSupplementFileView, RustupSnapshotSupplementPreviewView,
+    RustupSyncTaskControlView, RustupSyncTaskFileCountsView, RustupSyncTaskFileView,
+    RustupSyncTaskLiveView, RustupSyncTaskService, RustupSyncTaskView, TASK_DEFAULT_PAGE_SIZE,
+    TASK_FILE_DEFAULT_PAGE_SIZE, TASK_LIVE_FILE_PAGE_SIZE, TASK_PHASE_COMPLETED,
+    TASK_PHASE_DOWNLOADING, TASK_PHASE_METADATA, TASK_PHASE_PLANNING, TASK_STATUS_CANCELED,
+    TASK_STATUS_CANCELING, TASK_STATUS_FAILED, TASK_STATUS_PARTIAL_FAILED, TASK_STATUS_PAUSED,
+    TASK_STATUS_PENDING, TASK_STATUS_RUNNING, TASK_STATUS_STOPPED, TASK_STATUS_STOPPING,
+    TASK_STATUS_SUCCESS,
 };
 pub use update_root::{
     ARCHIVE_PREFIX, BOOTSTRAP_PREFIX, RELEASE_MANIFEST_FILE_NAME, RUSTUP_INIT_FILE_NAME,

@@ -1,0 +1,406 @@
+//! rustup 快照显式范围模型与并发保护。
+//!
+//! 快照范围记录同步/补拉后的 host、target、组件与是否包含 rustup 发行文件，
+//! 补齐缓存只针对该范围，不再依赖每次覆盖 `rustup_package_file.selected` 推断范围。
+
+use std::collections::BTreeSet;
+
+use rsp_common::{AppError, ErrorCode};
+use rsp_infra::entity::rustup_package_file;
+use rsp_infra::entity::rustup_snapshot;
+use rsp_infra::entity::rustup_snapshot_scope;
+use rsp_infra::entity::rustup_sync_task;
+use sea_orm::{ColumnTrait, ConnectionTrait, EntityTrait, QueryFilter, QueryOrder, Set};
+
+use crate::sync_task::{
+    TASK_STATUS_CANCELING, TASK_STATUS_PAUSED, TASK_STATUS_PENDING, TASK_STATUS_RUNNING,
+    TASK_STATUS_STOPPING,
+};
+
+/// 快照显式范围。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SnapshotScope {
+    /// 快照 ID
+    pub snapshot_id: i64,
+    /// 同步模式：2 选中范围，3 完整快照
+    pub sync_mode: i32,
+    /// host triple 列表
+    pub host_triples: Vec<String>,
+    /// target triple 列表
+    pub target_triples: Vec<String>,
+    /// 组件列表
+    pub components: Vec<String>,
+    /// 是否包含 rustup 自身发行文件
+    pub include_rustup: bool,
+    /// 最近一次更新范围的任务 ID
+    pub last_task_id: Option<i64>,
+}
+
+impl SnapshotScope {
+    /// 当前是否完整快照范围。
+    pub fn is_full(&self) -> bool {
+        self.sync_mode == crate::snapshot_sync::SNAPSHOT_MODE_FULL
+    }
+
+    /// 空范围（FULL 模式忽略范围字段）。
+    pub fn full(snapshot_id: i64) -> Self {
+        Self {
+            snapshot_id,
+            sync_mode: crate::snapshot_sync::SNAPSHOT_MODE_FULL,
+            host_triples: Vec::new(),
+            target_triples: Vec::new(),
+            components: Vec::new(),
+            include_rustup: false,
+            last_task_id: None,
+        }
+    }
+
+    /// 从数据库行构造。
+    pub fn from_model(model: &rustup_snapshot_scope::Model) -> Result<Self, AppError> {
+        Ok(Self {
+            snapshot_id: model.snapshot_id,
+            sync_mode: model.sync_mode,
+            host_triples: read_list(Some(model.host_triples.as_str()))?,
+            target_triples: read_list(Some(model.target_triples.as_str()))?,
+            components: read_list(Some(model.components.as_str()))?,
+            include_rustup: model.include_rustup,
+            last_task_id: model.last_task_id,
+        })
+    }
+
+    /// 转为 ActiveModel（用于 upsert）。
+    pub fn to_active_model(
+        &self,
+        now: sea_orm::entity::prelude::DateTimeWithTimeZone,
+    ) -> Result<rustup_snapshot_scope::ActiveModel, AppError> {
+        Ok(rustup_snapshot_scope::ActiveModel {
+            snapshot_id: Set(self.snapshot_id),
+            sync_mode: Set(self.sync_mode),
+            host_triples: Set(write_list(&self.host_triples)?),
+            target_triples: Set(write_list(&self.target_triples)?),
+            components: Set(write_list(&self.components)?),
+            include_rustup: Set(self.include_rustup),
+            last_task_id: Set(self.last_task_id),
+            scope_updated_at: Set(now),
+        })
+    }
+}
+
+/// 读取 JSON 字符串列表。
+pub fn read_list(raw: Option<&str>) -> Result<Vec<String>, AppError> {
+    let Some(raw) = raw.filter(|value| !value.trim().is_empty()) else {
+        return Ok(Vec::new());
+    };
+    serde_json::from_str(raw).map_err(|error| {
+        AppError::with_message(
+            ErrorCode::CargoExportJsonInvalid,
+            "rustup 快照范围 JSON 解析失败",
+        )
+        .with_source(error)
+    })
+}
+
+/// 序列化字符串列表。
+pub fn write_list(values: &[String]) -> Result<String, AppError> {
+    serde_json::to_string(values)
+        .map_err(|error| AppError::new(ErrorCode::CargoExportJsonInvalid).with_source(error))
+}
+
+fn distinct(values: impl Iterator<Item = String>) -> Vec<String> {
+    let mut set = BTreeSet::new();
+    for value in values {
+        let trimmed = value.trim();
+        if !trimmed.is_empty() {
+            set.insert(trimmed.to_owned());
+        }
+    }
+    set.into_iter().collect()
+}
+
+/// 由快照当前文件选择推导范围：有 selected=true 按选中文件推导，
+/// 没有选中文件（导入快照等）视为 FULL。
+pub fn derive_scope(
+    snapshot: &rustup_snapshot::Model,
+    files: &[rustup_package_file::Model],
+) -> SnapshotScope {
+    let selected: Vec<&rustup_package_file::Model> = files
+        .iter()
+        .filter(|file| file.available && file.selected)
+        .collect();
+    if selected.is_empty() {
+        return SnapshotScope::full(snapshot.id);
+    }
+    let sync_mode = if snapshot.sync_mode == crate::snapshot_sync::SNAPSHOT_MODE_FULL {
+        crate::snapshot_sync::SNAPSHOT_MODE_FULL
+    } else {
+        crate::snapshot_sync::SNAPSHOT_MODE_SELECTED
+    };
+    SnapshotScope {
+        snapshot_id: snapshot.id,
+        sync_mode,
+        host_triples: if sync_mode == crate::snapshot_sync::SNAPSHOT_MODE_FULL {
+            Vec::new()
+        } else {
+            distinct(selected.iter().filter_map(|file| file.host_triple.clone()))
+        },
+        target_triples: if sync_mode == crate::snapshot_sync::SNAPSHOT_MODE_FULL {
+            Vec::new()
+        } else {
+            distinct(
+                selected
+                    .iter()
+                    .filter_map(|file| file.target_triple.clone()),
+            )
+        },
+        components: if sync_mode == crate::snapshot_sync::SNAPSHOT_MODE_FULL {
+            Vec::new()
+        } else {
+            distinct(selected.iter().map(|file| file.package_name.clone()))
+        },
+        include_rustup: false,
+        last_task_id: None,
+    }
+}
+
+/// 读取快照显式范围；缺失时按当前文件选择回填并写入数据库。
+pub async fn load_or_backfill<C: ConnectionTrait>(
+    db: &C,
+    snapshot_id: i64,
+) -> Result<SnapshotScope, AppError> {
+    if let Some(model) = rustup_snapshot_scope::Entity::find_by_id(snapshot_id)
+        .one(db)
+        .await
+        .map_err(map_db_error)?
+    {
+        return SnapshotScope::from_model(&model);
+    }
+    let snapshot = rustup_snapshot::Entity::find_by_id(snapshot_id)
+        .one(db)
+        .await
+        .map_err(map_db_error)?
+        .ok_or_else(|| AppError::new(ErrorCode::ArtifactFileNotFound))?;
+    let files = rustup_package_file::Entity::find()
+        .filter(rustup_package_file::Column::SnapshotId.eq(snapshot_id))
+        .all(db)
+        .await
+        .map_err(map_db_error)?;
+    let scope = derive_scope(&snapshot, &files);
+    let now = rsp_common::time::now().fixed_offset();
+    let active = scope.to_active_model(now)?;
+    rustup_snapshot_scope::Entity::insert(active)
+        .on_conflict(
+            sea_orm::sea_query::OnConflict::column(rustup_snapshot_scope::Column::SnapshotId)
+                .do_nothing()
+                .to_owned(),
+        )
+        .exec(db)
+        .await
+        .map_err(map_db_error)?;
+    if let Some(model) = rustup_snapshot_scope::Entity::find_by_id(snapshot_id)
+        .one(db)
+        .await
+        .map_err(map_db_error)?
+    {
+        return SnapshotScope::from_model(&model);
+    }
+    Ok(scope)
+}
+
+/// 快照是否存在活动同步任务。
+pub async fn active_task_for_snapshot<C: ConnectionTrait>(
+    db: &C,
+    snapshot_id: i64,
+) -> Result<Option<rustup_sync_task::Model>, AppError> {
+    let active_statuses = [
+        TASK_STATUS_PENDING,
+        TASK_STATUS_RUNNING,
+        TASK_STATUS_PAUSED,
+        TASK_STATUS_STOPPING,
+        TASK_STATUS_CANCELING,
+    ];
+    rustup_sync_task::Entity::find()
+        .filter(rustup_sync_task::Column::SnapshotId.eq(snapshot_id))
+        .filter(rustup_sync_task::Column::Status.is_in(active_statuses))
+        .order_by_asc(rustup_sync_task::Column::Id)
+        .one(db)
+        .await
+        .map_err(map_db_error)
+}
+
+/// 拒绝同快照已有活动任务的写入。
+pub fn ensure_snapshot_idle(active: Option<&rustup_sync_task::Model>) -> Result<(), AppError> {
+    if active.is_some() {
+        return Err(AppError::with_message(
+            ErrorCode::ArtifactDuplicate,
+            "该快照存在进行中的同步任务，请等待完成或停止后再操作",
+        ));
+    }
+    Ok(())
+}
+
+/// 映射数据库错误。
+pub fn map_db_error(error: sea_orm::DbErr) -> AppError {
+    tracing::error!(error = %error, "rustup 快照范围数据库操作失败");
+    AppError::new(ErrorCode::InternalError).with_source(error)
+}
+
+/// 合并快照范围与新增请求范围。
+pub fn merge_scope(
+    current: &SnapshotScope,
+    request_mode: Option<i32>,
+    hosts: &[String],
+    targets: &[String],
+    components: &[String],
+    include_rustup: bool,
+) -> Result<SnapshotScope, AppError> {
+    let requested_mode = match request_mode {
+        None | Some(crate::snapshot_sync::SNAPSHOT_MODE_SELECTED) => {
+            crate::snapshot_sync::SNAPSHOT_MODE_SELECTED
+        }
+        Some(crate::snapshot_sync::SNAPSHOT_MODE_FULL) => crate::snapshot_sync::SNAPSHOT_MODE_FULL,
+        Some(crate::snapshot_sync::SNAPSHOT_MODE_METADATA) => {
+            return Err(AppError::with_message(
+                ErrorCode::CargoExportFileNameInvalid,
+                "补拉不能只同步元数据",
+            ));
+        }
+        Some(_) => return Err(AppError::new(ErrorCode::CargoExportFileNameInvalid)),
+    };
+    let sync_mode =
+        if current.is_full() || requested_mode == crate::snapshot_sync::SNAPSHOT_MODE_FULL {
+            crate::snapshot_sync::SNAPSHOT_MODE_FULL
+        } else {
+            crate::snapshot_sync::SNAPSHOT_MODE_SELECTED
+        };
+    let merged_hosts = merge_values(&current.host_triples, hosts);
+    let merged_targets = merge_values(&current.target_triples, targets);
+    let merged_components = merge_values(&current.components, components);
+    Ok(SnapshotScope {
+        snapshot_id: current.snapshot_id,
+        sync_mode,
+        host_triples: if sync_mode == crate::snapshot_sync::SNAPSHOT_MODE_FULL {
+            Vec::new()
+        } else {
+            merged_hosts
+        },
+        target_triples: if sync_mode == crate::snapshot_sync::SNAPSHOT_MODE_FULL {
+            Vec::new()
+        } else {
+            merged_targets
+        },
+        components: if sync_mode == crate::snapshot_sync::SNAPSHOT_MODE_FULL {
+            Vec::new()
+        } else {
+            merged_components
+        },
+        include_rustup: current.include_rustup || include_rustup,
+        last_task_id: current.last_task_id,
+    })
+}
+
+fn merge_values(base: &[String], extra: &[String]) -> Vec<String> {
+    distinct(base.iter().chain(extra.iter()).cloned())
+}
+/// 缓存状态：未知。
+pub const CACHE_STATE_UNKNOWN: i32 = 0;
+/// 缓存状态：已缓存且校验通过。
+pub const CACHE_STATE_VERIFIED: i32 = 1;
+/// 缓存状态：缓存缺失。
+pub const CACHE_STATE_MISSING: i32 = 2;
+/// 缓存状态：缓存存在但大小不一致。
+pub const CACHE_STATE_MISMATCHED: i32 = 3;
+/// 缓存状态：下载失败。
+pub const CACHE_STATE_FAILED: i32 = 4;
+
+/// 缓存来源：无。
+pub const CACHE_SOURCE_NONE: i32 = 0;
+/// 缓存来源：dist-cache。
+pub const CACHE_SOURCE_DIST: i32 = 1;
+/// 缓存来源：proxy-cache。
+pub const CACHE_SOURCE_PROXY: i32 = 2;
+/// 缓存来源：仅元数据。
+pub const CACHE_SOURCE_METADATA: i32 = 3;
+
+/// 按存储文件大小与记录状态评估单个快照包文件的缓存状态。
+pub fn evaluate_file_cache(
+    storage: &rsp_infra::storage::LocalStorage,
+    file: &rustup_package_file::Model,
+) -> i32 {
+    let failed = file.status == crate::registry::PACKAGE_FILE_STATUS_FAILED;
+    let Some(storage_path) = file
+        .storage_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return if failed {
+            CACHE_STATE_FAILED
+        } else {
+            CACHE_STATE_MISSING
+        };
+    };
+    let Ok(resolved) = storage.resolve(std::path::Path::new(storage_path)) else {
+        return if failed {
+            CACHE_STATE_FAILED
+        } else {
+            CACHE_STATE_MISSING
+        };
+    };
+    match std::fs::metadata(&resolved) {
+        Ok(metadata) if metadata.is_file() => {
+            let actual = metadata.len();
+            let expected = u64::try_from(file.size_bytes.max(0)).unwrap_or(0);
+            if expected > 0 && actual != expected {
+                CACHE_STATE_MISMATCHED
+            } else {
+                CACHE_STATE_VERIFIED
+            }
+        }
+        _ => {
+            if failed {
+                CACHE_STATE_FAILED
+            } else {
+                CACHE_STATE_MISSING
+            }
+        }
+    }
+}
+
+/// 返回缓存状态对应的实际字节数（仅校验通过返回）。
+pub fn cached_size_of(
+    storage: &rsp_infra::storage::LocalStorage,
+    file: &rustup_package_file::Model,
+) -> i64 {
+    if evaluate_file_cache(storage, file) != CACHE_STATE_VERIFIED {
+        return 0;
+    }
+    file.storage_path
+        .as_deref()
+        .and_then(|path| storage.resolve(std::path::Path::new(path.trim())).ok())
+        .and_then(|path| std::fs::metadata(path).ok())
+        .and_then(|metadata| i64::try_from(metadata.len()).ok())
+        .unwrap_or(0)
+}
+
+/// 按显式范围选出当前快照应纳入的可用文件下标。
+pub fn select_scope_indexes(
+    files: &[rustup_package_file::Model],
+    scope: &SnapshotScope,
+) -> Vec<usize> {
+    let scope_files: Vec<crate::channel_scope::ScopeFile<'_>> = files
+        .iter()
+        .map(|file| crate::channel_scope::ScopeFile {
+            package_name: &file.package_name,
+            host_triple: file.host_triple.as_deref(),
+            target_triple: file.target_triple.as_deref(),
+        })
+        .collect();
+    crate::channel_scope::select_file_indices(
+        &scope_files,
+        &scope.host_triples,
+        &scope.target_triples,
+        &scope.components,
+        scope.sync_mode,
+        crate::snapshot_sync::SNAPSHOT_MODE_FULL,
+    )
+}

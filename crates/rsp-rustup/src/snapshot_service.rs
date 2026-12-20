@@ -11,8 +11,8 @@ use rsp_common::{
     AppError, ErrorCode, PageResult, RUSTUP_DETAIL_MAX_SIZE, normalize_page, normalize_size_with,
 };
 use rsp_infra::entity::{
-    artifact, rustup_channel_pointer, rustup_package_file, rustup_snapshot, rustup_sync_task,
-    rustup_sync_task_file, rustup_target_matrix,
+    artifact, proxy_cache_entry, rustup_channel_pointer, rustup_package_file, rustup_snapshot,
+    rustup_sync_task, rustup_sync_task_file, rustup_target_matrix,
 };
 use rsp_infra::storage::LocalStorage;
 use rsp_infra::transaction_write;
@@ -24,6 +24,11 @@ use sea_orm::{
 use serde::{Deserialize, Serialize};
 
 use crate::registry::{ARTIFACT_KIND_RUSTUP_FILE, SNAPSHOT_STATUS_SUCCESS};
+use crate::snapshot_scope::{
+    CACHE_SOURCE_DIST, CACHE_SOURCE_METADATA, CACHE_SOURCE_PROXY, CACHE_STATE_FAILED,
+    CACHE_STATE_MISMATCHED, CACHE_STATE_MISSING, CACHE_STATE_UNKNOWN, CACHE_STATE_VERIFIED,
+    evaluate_file_cache,
+};
 use utoipa::ToSchema;
 
 /// 指针状态：已发现，尚未就绪。
@@ -110,9 +115,21 @@ pub struct RustupPackageFileView {
     pub sha256: Option<String>,
     pub size_bytes: i64,
     pub available: bool,
+    /// 是否当前快照选择范围。
+    pub selected: bool,
     pub status: i32,
     pub retry_count: i32,
     pub error_message: Option<String>,
+    /// 缓存状态：0 未知、1 已缓存且校验通过、2 缺失、3 大小/摘要不一致、4 下载失败。
+    pub cache_state: i32,
+    /// 缓存来源：0 无、1 dist-cache、2 proxy-cache、3 仅元数据。
+    pub cache_source: i32,
+    /// 磁盘缓存文件实际字节数。
+    pub storage_size_bytes: i64,
+    /// 对应 proxy_cache_entry ID。
+    pub cache_entry_id: Option<i64>,
+    /// 缓存检查时间。
+    pub cache_checked_at: Option<chrono::DateTime<chrono::Utc>>,
     pub created_at: chrono::DateTime<chrono::Utc>,
     pub updated_at: chrono::DateTime<chrono::Utc>,
 }
@@ -133,13 +150,82 @@ impl RustupPackageFileView {
             sha256: model.sha256.clone(),
             size_bytes: model.size_bytes,
             available: model.available,
+            selected: model.selected,
             status: model.status,
             retry_count: model.retry_count,
             error_message: model.error_message.clone(),
+            cache_state: CACHE_STATE_UNKNOWN,
+            cache_source: if model
+                .storage_path
+                .as_deref()
+                .is_some_and(|path| !path.trim().is_empty())
+            {
+                CACHE_SOURCE_DIST
+            } else {
+                CACHE_SOURCE_METADATA
+            },
+            storage_size_bytes: 0,
+            cache_entry_id: None,
+            cache_checked_at: None,
             created_at: model.created_at.with_timezone(&Utc),
             updated_at: model.updated_at.with_timezone(&Utc),
         }
     }
+
+    fn with_cache(
+        model: &rustup_package_file::Model,
+        cache_state: i32,
+        cache_source: i32,
+        storage_size_bytes: i64,
+        cache_entry_id: Option<i64>,
+        checked_at: chrono::DateTime<chrono::Utc>,
+    ) -> Self {
+        let mut view = Self::from_model(model);
+        view.cache_state = cache_state;
+        view.cache_source = cache_source;
+        view.storage_size_bytes = storage_size_bytes;
+        view.cache_entry_id = cache_entry_id;
+        view.cache_checked_at = Some(checked_at);
+        view
+    }
+}
+
+/// 快照包文件查询条件。
+#[derive(Debug, Clone, Default)]
+pub struct RustupSnapshotFileQuery {
+    pub keyword: Option<String>,
+    pub selected: Option<bool>,
+    pub available: Option<bool>,
+    pub status: Option<i32>,
+    pub package_name: Option<String>,
+    pub component_kind: Option<String>,
+    pub host_triple: Option<String>,
+    pub target_triple: Option<String>,
+    pub cache_state: Option<i32>,
+    pub page: u64,
+    pub size: u64,
+}
+
+/// 快照文件缓存汇总。
+#[derive(ToSchema, Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RustupSnapshotFilesSummaryView {
+    pub total_files: i64,
+    pub selected_files: i64,
+    pub cached_files: i64,
+    pub missing_files: i64,
+    pub mismatched_files: i64,
+    pub failed_files: i64,
+    pub selected_bytes: i64,
+    pub cached_bytes: i64,
+}
+
+/// 快照包文件分页响应（含缓存汇总）。
+#[derive(ToSchema, Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RustupSnapshotFilesPageView {
+    pub page: PageResult<RustupPackageFileView>,
+    pub summary: RustupSnapshotFilesSummaryView,
 }
 
 /// 工具链矩阵条目。
@@ -199,7 +285,7 @@ pub struct RustupSnapshotService {
     db: DatabaseConnection,
     storage: LocalStorage,
     snapshots_cache: Arc<SearchCache<PageResult<RustupSnapshotView>>>,
-    package_files_cache: Arc<SearchCache<PageResult<RustupPackageFileView>>>,
+    package_files_cache: Arc<SearchCache<RustupSnapshotFilesPageView>>,
     matrix_cache: Arc<SearchCache<RustupMatrixView>>,
 }
 
@@ -209,7 +295,7 @@ impl RustupSnapshotService {
         db: DatabaseConnection,
         storage: LocalStorage,
         snapshots_cache: Arc<SearchCache<PageResult<RustupSnapshotView>>>,
-        package_files_cache: Arc<SearchCache<PageResult<RustupPackageFileView>>>,
+        package_files_cache: Arc<SearchCache<RustupSnapshotFilesPageView>>,
         matrix_cache: Arc<SearchCache<RustupMatrixView>>,
     ) -> Self {
         Self {
@@ -279,11 +365,39 @@ impl RustupSnapshotService {
         page: u64,
         size: u64,
     ) -> Result<PageResult<RustupPackageFileView>, AppError> {
-        let page = normalize_page(page);
-        let size = normalize_size_with(size, RUSTUP_DETAIL_MAX_SIZE);
+        Ok(self
+            .list_package_files_page(
+                snapshot_id,
+                RustupSnapshotFileQuery {
+                    keyword: keyword.map(str::to_owned),
+                    page,
+                    size,
+                    ..Default::default()
+                },
+            )
+            .await?
+            .page)
+    }
+
+    /// 按缓存状态与选择范围筛选快照包文件，并返回快照级缓存汇总。
+    pub async fn list_package_files_page(
+        &self,
+        snapshot_id: i64,
+        query: RustupSnapshotFileQuery,
+    ) -> Result<RustupSnapshotFilesPageView, AppError> {
+        let page = normalize_page(query.page);
+        let size = normalize_size_with(query.size, RUSTUP_DETAIL_MAX_SIZE);
         let key = cache_key(&[
             Some(snapshot_id.to_string()),
-            key_part(keyword),
+            key_part(query.keyword.as_deref()),
+            query.selected.map(|value| value.to_string()),
+            query.available.map(|value| value.to_string()),
+            query.status.map(|value| value.to_string()),
+            key_part(query.package_name.as_deref()),
+            key_part(query.component_kind.as_deref()),
+            key_part(query.host_triple.as_deref()),
+            key_part(query.target_triple.as_deref()),
+            query.cache_state.map(|value| value.to_string()),
             Some(page.to_string()),
             Some(size.to_string()),
         ]);
@@ -291,42 +405,187 @@ impl RustupSnapshotService {
             return Ok((*cached).clone());
         }
         let response = self
-            .list_package_files_from_database(snapshot_id, keyword, page, size)
+            .list_package_files_page_from_database(snapshot_id, &query, page, size)
             .await?;
         self.package_files_cache
             .put(&key, Arc::new(response.clone()));
         Ok(response)
     }
 
-    async fn list_package_files_from_database(
+    async fn list_package_files_page_from_database(
         &self,
         snapshot_id: i64,
-        keyword: Option<&str>,
+        query: &RustupSnapshotFileQuery,
         page: u64,
         size: u64,
-    ) -> Result<PageResult<RustupPackageFileView>, AppError> {
+    ) -> Result<RustupSnapshotFilesPageView, AppError> {
         self.require_snapshot(snapshot_id).await?;
-        let mut query = rustup_package_file::Entity::find()
+        let rows = rustup_package_file::Entity::find()
             .filter(rustup_package_file::Column::SnapshotId.eq(snapshot_id))
             .order_by_asc(rustup_package_file::Column::PackageName)
             .order_by_asc(rustup_package_file::Column::HostTriple)
-            .order_by_asc(rustup_package_file::Column::TargetTriple);
-        if let Some(keyword) = normalize_keyword(keyword) {
-            query = query.filter(
-                Condition::any()
-                    .add(rustup_package_file::Column::PackageName.contains(keyword.as_str()))
-                    .add(rustup_package_file::Column::HostTriple.contains(keyword.as_str()))
-                    .add(rustup_package_file::Column::TargetTriple.contains(keyword.as_str()))
-                    .add(rustup_package_file::Column::FileName.contains(keyword.as_str()))
-                    .add(rustup_package_file::Column::Sha256.contains(keyword.as_str())),
-            );
-        }
-        let paginator = query.paginate(&self.db, size);
-        let total = paginator.num_items().await.map_err(map_db_error)?;
-        let mut rows = paginator.fetch_page(page - 1).await.map_err(map_db_error)?;
+            .order_by_asc(rustup_package_file::Column::TargetTriple)
+            .all(&self.db)
+            .await
+            .map_err(map_db_error)?;
+        let mut rows = rows;
         self.fill_missing_sizes(&mut rows).await?;
-        let items = rows.iter().map(RustupPackageFileView::from_model).collect();
-        Ok(PageResult::new(items, page, size, total))
+
+        let storage_paths: Vec<String> = rows
+            .iter()
+            .filter_map(|file| file.storage_path.clone())
+            .filter(|path| !path.trim().is_empty())
+            .collect();
+        let mut entry_ids: HashMap<String, i64> = HashMap::new();
+        if !storage_paths.is_empty() {
+            let entries = proxy_cache_entry::Entity::find()
+                .filter(proxy_cache_entry::Column::StoragePath.is_in(storage_paths))
+                .all(&self.db)
+                .await
+                .map_err(map_db_error)?;
+            for entry in entries {
+                entry_ids.entry(entry.storage_path).or_insert(entry.id);
+            }
+        }
+
+        let storage = self.storage.clone();
+        let files_for_cache = rows.clone();
+        let cache_info = tokio::task::spawn_blocking(move || {
+            files_for_cache
+                .iter()
+                .map(|file| {
+                    let state = evaluate_file_cache(&storage, file);
+                    let actual_size = file
+                        .storage_path
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|path| !path.is_empty())
+                        .and_then(|path| storage.resolve(Path::new(path)).ok())
+                        .and_then(|path| std::fs::metadata(path).ok())
+                        .and_then(|metadata| i64::try_from(metadata.len()).ok())
+                        .unwrap_or(0);
+                    (file.id, (state, actual_size))
+                })
+                .collect::<HashMap<i64, (i32, i64)>>()
+        })
+        .await
+        .map_err(|error| AppError::new(ErrorCode::InternalError).with_source(error))?;
+
+        let checked_at = Utc::now();
+        let mut summary = RustupSnapshotFilesSummaryView::default();
+        let mut views = Vec::with_capacity(rows.len());
+        for file in &rows {
+            let (cache_state, storage_size_bytes) = cache_info
+                .get(&file.id)
+                .copied()
+                .unwrap_or((CACHE_STATE_UNKNOWN, 0));
+            let cache_entry_id = file
+                .storage_path
+                .as_deref()
+                .and_then(|path| entry_ids.get(path).copied());
+            let cache_source = if cache_entry_id.is_some() {
+                CACHE_SOURCE_PROXY
+            } else if file
+                .storage_path
+                .as_deref()
+                .is_some_and(|path| !path.trim().is_empty())
+                || cache_state == CACHE_STATE_VERIFIED
+            {
+                CACHE_SOURCE_DIST
+            } else {
+                CACHE_SOURCE_METADATA
+            };
+            let view = RustupPackageFileView::with_cache(
+                file,
+                cache_state,
+                cache_source,
+                storage_size_bytes,
+                cache_entry_id,
+                checked_at,
+            );
+            summary.total_files += 1;
+            if view.selected {
+                summary.selected_files += 1;
+                summary.selected_bytes += view.size_bytes.max(0);
+            }
+            match view.cache_state {
+                CACHE_STATE_VERIFIED => {
+                    summary.cached_files += 1;
+                    summary.cached_bytes += view.storage_size_bytes.max(0);
+                }
+                CACHE_STATE_MISSING => summary.missing_files += 1,
+                CACHE_STATE_MISMATCHED => summary.mismatched_files += 1,
+                CACHE_STATE_FAILED => summary.failed_files += 1,
+                _ => {}
+            }
+            views.push(view);
+        }
+
+        let keyword = query
+            .keyword
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_ascii_lowercase);
+        let filtered: Vec<RustupPackageFileView> =
+            views
+                .into_iter()
+                .filter(|view| {
+                    query.selected.is_none_or(|value| view.selected == value)
+                        && query.available.is_none_or(|value| view.available == value)
+                        && query.status.is_none_or(|value| view.status == value)
+                        && query
+                            .cache_state
+                            .is_none_or(|value| view.cache_state == value)
+                        && query.package_name.as_deref().is_none_or(|value| {
+                            view.package_name.eq_ignore_ascii_case(value.trim())
+                        })
+                        && query.component_kind.as_deref().is_none_or(|value| {
+                            view.component_kind.eq_ignore_ascii_case(value.trim())
+                        })
+                        && query.host_triple.as_deref().is_none_or(|value| {
+                            view.host_triple
+                                .as_deref()
+                                .is_some_and(|item| item.eq_ignore_ascii_case(value.trim()))
+                        })
+                        && query.target_triple.as_deref().is_none_or(|value| {
+                            view.target_triple
+                                .as_deref()
+                                .is_some_and(|item| item.eq_ignore_ascii_case(value.trim()))
+                        })
+                        && keyword.as_deref().is_none_or(|needle| {
+                            view.package_name.to_ascii_lowercase().contains(needle)
+                                || view.file_name.to_ascii_lowercase().contains(needle)
+                                || view
+                                    .host_triple
+                                    .as_deref()
+                                    .is_some_and(|item| item.to_ascii_lowercase().contains(needle))
+                                || view
+                                    .target_triple
+                                    .as_deref()
+                                    .is_some_and(|item| item.to_ascii_lowercase().contains(needle))
+                                || view
+                                    .sha256
+                                    .as_deref()
+                                    .is_some_and(|item| item.to_ascii_lowercase().contains(needle))
+                        })
+                })
+                .collect();
+        let total = filtered.len() as u64;
+        let start = ((page - 1).saturating_mul(size)) as usize;
+        let items: Vec<RustupPackageFileView> = if start >= filtered.len() {
+            Vec::new()
+        } else {
+            filtered
+                .into_iter()
+                .skip(start)
+                .take(size as usize)
+                .collect()
+        };
+        Ok(RustupSnapshotFilesPageView {
+            page: PageResult::new(items, page, size, total),
+            summary,
+        })
     }
 
     /// 查询工具链矩阵，仅返回可用条目。

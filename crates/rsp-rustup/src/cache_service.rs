@@ -26,8 +26,9 @@ use crate::cache_discovery::{
     dist_relative_path, file_type_label, file_type_of, normalize_storage_key, pull_url_for,
     scan_local_manifests,
 };
-use crate::path::{DIST_CACHE_ROOT, identity_from_path};
+use crate::path::{DIST_CACHE_ROOT, dist_cache_path, identity_from_path};
 use crate::registry::PACKAGE_FILE_STATUS_DOWNLOADED;
+use crate::snapshot_scope::{CACHE_STATE_VERIFIED, cached_size_of, evaluate_file_cache};
 
 /// 缓存来源：代理缓存表。
 pub const CACHE_SOURCE_PROXY: i32 = 1;
@@ -281,6 +282,8 @@ pub struct RustupCacheDiscoveryPageView {
 /// 已缓存清单发现查询条件。
 #[derive(Debug, Clone, Default)]
 pub struct RustupCacheDiscoveryQuery {
+    /// 快照 ID；指定时以该快照包文件作为发现数据源。
+    pub snapshot_id: Option<i64>,
     /// 关键字。
     pub keyword: Option<String>,
     /// 版本，包含匹配。
@@ -422,6 +425,8 @@ pub fn classify_trim_entries(
 /// 缓存列表查询条件。
 #[derive(Debug, Clone, Default)]
 pub struct RustupCacheQuery {
+    /// 快照 ID；指定时只保留属于该快照的缓存条目。
+    pub snapshot_id: Option<i64>,
     /// 关键字，匹配缓存键、存储路径与文件语义。
     pub keyword: Option<String>,
     /// 命名空间 code。
@@ -468,6 +473,16 @@ impl RustupCacheService {
         let size = clamp_page_size(query.size);
         let page = query.page.max(1);
         let (mut entries, _) = self.load_merged_entries().await?;
+        let snapshot_paths = match query.snapshot_id {
+            Some(snapshot_id) => Some(self.snapshot_storage_paths(snapshot_id).await?),
+            None => None,
+        };
+        if let Some(paths) = &snapshot_paths {
+            entries.retain(|entry| {
+                let key = normalize_storage_key(&entry.storage_path);
+                !key.is_empty() && paths.contains(&key)
+            });
+        }
         let summary = summary_of(&entries);
         entries.retain(|entry| matches_cache_query(entry, query));
         entries.sort_by(entry_order);
@@ -509,11 +524,17 @@ impl RustupCacheService {
                 (entry.source, entry.id),
             );
         }
-        let mut items: Vec<RustupCacheDiscoveryEntryView> = scan
-            .files
-            .values()
-            .map(|file| discovery_entry(file, &entry_index))
-            .collect();
+        let mut items: Vec<RustupCacheDiscoveryEntryView> = match query.snapshot_id {
+            Some(snapshot_id) => {
+                self.snapshot_discovery_items(snapshot_id, &entry_index)
+                    .await?
+            }
+            None => scan
+                .files
+                .values()
+                .map(|file| discovery_entry(file, &entry_index))
+                .collect(),
+        };
         let summary = RustupCacheDiscoverySummaryView {
             total_entries: u64::try_from(items.len()).unwrap_or(u64::MAX),
             cached_entries: u64::try_from(items.iter().filter(|item| item.cached).count())
@@ -543,6 +564,50 @@ impl RustupCacheService {
         Ok(RustupCacheDiscoveryPageView {
             page: PageResult::new(page_items, page, size, total),
             summary,
+        })
+    }
+
+    async fn snapshot_storage_paths(&self, snapshot_id: i64) -> Result<HashSet<String>, AppError> {
+        let rows = rustup_package_file::Entity::find()
+            .filter(rustup_package_file::Column::SnapshotId.eq(snapshot_id))
+            .all(&self.db)
+            .await
+            .map_err(map_db_error)?;
+        Ok(rows
+            .into_iter()
+            .filter_map(|row| row.storage_path)
+            .map(|path| normalize_storage_key(&path))
+            .filter(|key| !key.is_empty())
+            .collect())
+    }
+
+    async fn snapshot_discovery_items(
+        &self,
+        snapshot_id: i64,
+        entry_index: &HashMap<String, (i32, i64)>,
+    ) -> Result<Vec<RustupCacheDiscoveryEntryView>, AppError> {
+        let snapshot = rustup_snapshot::Entity::find_by_id(snapshot_id)
+            .one(&self.db)
+            .await
+            .map_err(map_db_error)?
+            .ok_or_else(|| AppError::with_message(ErrorCode::ArtifactFileNotFound, "快照不存在"))?;
+        let files = rustup_package_file::Entity::find()
+            .filter(rustup_package_file::Column::SnapshotId.eq(snapshot_id))
+            .all(&self.db)
+            .await
+            .map_err(map_db_error)?;
+        let storage = self.storage.clone();
+        let index = entry_index.clone();
+        tokio::task::spawn_blocking(move || {
+            files
+                .iter()
+                .map(|row| snapshot_discovery_entry(row, &snapshot, &storage, &index))
+                .collect()
+        })
+        .await
+        .map_err(|error| {
+            tracing::error!(%error, "构造快照缓存发现视图失败");
+            AppError::with_message(ErrorCode::InternalError, "构造快照缓存发现视图失败")
         })
     }
 
@@ -696,6 +761,16 @@ impl RustupCacheService {
                 AppError::with_message(ErrorCode::InternalError, "扫描 rustup 本地 manifest 失败")
             })??;
         let scan_files = &scan.files;
+        let package_semantic: HashMap<String, &rustup_package_file::Model> = package_rows
+            .iter()
+            .filter_map(|row| {
+                row.storage_path
+                    .as_deref()
+                    .map(normalize_storage_key)
+                    .filter(|key| !key.is_empty())
+                    .map(|key| (key, row))
+            })
+            .collect();
         let mut merged: HashMap<String, RustupCacheEntryView> = HashMap::new();
         {
             let mut insert = |entry: RustupCacheEntryView| {
@@ -722,6 +797,10 @@ impl RustupCacheService {
                 let mut view = RustupCacheEntryView::from_model(model);
                 if let Some(file) = scan_files.get(&normalize_storage_key(&model.storage_path)) {
                     enrich_proxy_view(&mut view, file);
+                }
+                if let Some(row) = package_semantic.get(&normalize_storage_key(&model.storage_path))
+                {
+                    enrich_proxy_from_package(&mut view, row, &snapshot_versions);
                 }
                 insert(view);
             }
@@ -1240,6 +1319,115 @@ fn discovery_entry(
         cached: file.cached,
         cached_size_bytes: file.cached_size_bytes,
         storage_path: file.storage_path.clone(),
+        cache_source: cache.map(|(source, _)| source),
+        cache_entry_id: cache.map(|(_, id)| id),
+        download_url,
+        pull_url,
+    }
+}
+
+fn enrich_proxy_from_package(
+    view: &mut RustupCacheEntryView,
+    row: &rustup_package_file::Model,
+    snapshot_versions: &HashMap<i64, String>,
+) {
+    if view.package_name.is_none() {
+        view.package_name = Some(row.package_name.clone()).filter(|value| !value.trim().is_empty());
+    }
+    if view.package_version.is_none() {
+        view.package_version = snapshot_versions
+            .get(&row.snapshot_id)
+            .cloned()
+            .filter(|value| !value.trim().is_empty());
+    }
+    if view.component_kind.is_none() {
+        view.component_kind =
+            Some(row.component_kind.clone()).filter(|value| !value.trim().is_empty());
+    }
+    if view.host_triple.is_none() {
+        view.host_triple = row
+            .host_triple
+            .clone()
+            .filter(|value| !value.trim().is_empty());
+    }
+    if view.target_triple.is_none() {
+        view.target_triple = row
+            .target_triple
+            .clone()
+            .filter(|value| !value.trim().is_empty());
+    }
+    if view.file_name.is_none() {
+        view.file_name = Some(row.file_name.clone()).filter(|value| !value.trim().is_empty());
+    }
+    if view.sha256.trim().is_empty() {
+        view.sha256 = row.sha256.clone().unwrap_or_default();
+    }
+}
+
+fn snapshot_discovery_entry(
+    row: &rustup_package_file::Model,
+    snapshot: &rustup_snapshot::Model,
+    storage: &LocalStorage,
+    entry_index: &HashMap<String, (i32, i64)>,
+) -> RustupCacheDiscoveryEntryView {
+    let fallback_path = dist_cache_path(&row.upstream_url);
+    let storage_path = row
+        .storage_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| fallback_path.clone());
+    let cache_key = if storage_path == fallback_path {
+        fallback_path
+    } else {
+        storage_path
+            .strip_prefix(DIST_CACHE_ROOT)
+            .unwrap_or(&storage_path)
+            .trim_start_matches('/')
+            .to_owned()
+    };
+    let cached = evaluate_file_cache(storage, row) == CACHE_STATE_VERIFIED;
+    let cached_size_bytes = if cached {
+        Some(cached_size_of(storage, row))
+    } else {
+        None
+    };
+    let cache = if cached {
+        entry_index
+            .get(&normalize_storage_key(&storage_path))
+            .copied()
+            .filter(|(source, _)| {
+                *source == CACHE_SOURCE_PROXY || *source == CACHE_SOURCE_SNAPSHOT_FILE
+            })
+            .or(Some((CACHE_SOURCE_SNAPSHOT_FILE, row.id)))
+    } else {
+        None
+    };
+    let pull_url = dist_pull_url_for_cache_key(&cache_key)
+        .unwrap_or_else(|| format!("/api/rustup/dist/{}", cache_key.trim_start_matches("dist/")));
+    let download_url = cache
+        .map(|(source, id)| cache_entry_download_url(source, id))
+        .unwrap_or_else(|| pull_url.clone());
+    let file_type = file_type_of(&row.file_name);
+    RustupCacheDiscoveryEntryView {
+        manifest_storage_path: snapshot.manifest_path.clone().unwrap_or_default(),
+        manifest_version: snapshot.version.clone(),
+        release_date: snapshot.release_date.clone(),
+        package_name: row.package_name.clone(),
+        component_kind: row.component_kind.clone(),
+        host_triple: row.host_triple.clone().unwrap_or_default(),
+        target_triple: row.target_triple.clone().unwrap_or_default(),
+        file_name: row.file_name.clone(),
+        upstream_url: row.upstream_url.clone(),
+        sha256: row.sha256.clone().filter(|value| !value.trim().is_empty()),
+        size_bytes: row.size_bytes,
+        available: row.available,
+        file_type,
+        file_type_label: file_type_label(file_type).map(str::to_owned),
+        cached,
+        cached_size_bytes,
+        storage_path,
         cache_source: cache.map(|(source, _)| source),
         cache_entry_id: cache.map(|(_, id)| id),
         download_url,

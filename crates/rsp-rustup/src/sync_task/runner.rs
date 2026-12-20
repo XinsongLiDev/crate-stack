@@ -3,6 +3,12 @@
 use super::*;
 use crate::channel_scope::{ScopeFile, select_file_indices};
 use crate::update_root::RustupUpdateRootSyncService;
+use std::collections::HashSet;
+
+fn parse_i64_list(raw: &str) -> Result<Vec<i64>, AppError> {
+    serde_json::from_str(raw)
+        .map_err(|error| AppError::new(ErrorCode::CargoExportJsonInvalid).with_source(error))
+}
 
 impl RustupSyncTaskService {
     /// 队列入口：payload 携带 run_token。
@@ -151,6 +157,30 @@ impl RustupSyncTaskService {
         task: &rustup_sync_task::Model,
         run_token: &str,
     ) -> Result<(), AppError> {
+        if let Some(snapshot_id) = task.snapshot_id {
+            let snapshot = rsp_infra::entity::rustup_snapshot::Entity::find_by_id(snapshot_id)
+                .one(&self.db)
+                .await
+                .map_err(map_db_error)?
+                .ok_or_else(|| AppError::new(ErrorCode::ArtifactFileNotFound))?;
+            if snapshot.version.trim().is_empty() {
+                return Err(AppError::with_message(
+                    ErrorCode::CargoExportFileNameInvalid,
+                    "快照尚未解析出版本，无法补拉",
+                ));
+            }
+            if let Some(resolved) = task.resolved_version.as_deref()
+                && !resolved.trim().is_empty()
+                && resolved.trim() != snapshot.version.trim()
+            {
+                return Err(AppError::with_message(
+                    ErrorCode::CargoExportFileNameInvalid,
+                    "补拉必须沿用快照版本",
+                ));
+            }
+            // 快照补拉与补齐缓存直接复用已有快照，不再访问上游元数据。
+            return Ok(());
+        }
         let proxies = self.task_proxies(task.id).await?;
         let endpoints: Vec<EffectiveProxyEndpoint> = proxies
             .iter()
@@ -255,26 +285,53 @@ impl RustupSyncTaskService {
                     task.sync_mode,
                     crate::snapshot_sync::SNAPSHOT_MODE_FULL,
                 );
-                let selected: Vec<&rustup_package_file::Model> =
-                    indices.iter().map(|index| &files[*index]).collect();
+                let scope_file_ids: Option<HashSet<i64>> = task
+                    .scope_file_ids
+                    .as_deref()
+                    .filter(|value| !value.trim().is_empty())
+                    .map(parse_i64_list)
+                    .transpose()?
+                    .map(|ids| ids.into_iter().collect());
+                let skip_file_ids: HashSet<i64> = task
+                    .skip_file_ids
+                    .as_deref()
+                    .filter(|value| !value.trim().is_empty())
+                    .map(parse_i64_list)
+                    .transpose()?
+                    .unwrap_or_default()
+                    .into_iter()
+                    .collect();
+                let selected: Vec<&rustup_package_file::Model> = indices
+                    .iter()
+                    .map(|index| &files[*index])
+                    .filter(|file| {
+                        scope_file_ids
+                            .as_ref()
+                            .is_none_or(|ids| ids.contains(&file.id))
+                    })
+                    .collect();
                 if selected.is_empty() {
                     return Err(AppError::new(ErrorCode::CargoExportRegistryLimitExceeded));
                 }
-                // 同一快照可能被多次同步，先清空旧选择，范围以最近一次任务规划为准。
-                rustup_package_file::Entity::update_many()
-                    .col_expr(rustup_package_file::Column::Selected, Expr::value(false))
-                    .filter(rustup_package_file::Column::SnapshotId.eq(snapshot_id))
-                    .exec(txn)
-                    .await
-                    .map_err(map_db_error)?;
-                let selected_ids: Vec<i64> = selected.iter().map(|file| file.id).collect();
-                for chunk in selected_ids.chunks(FILE_INSERT_CHUNK) {
+                if task.preserve_selected {
+                    // 补齐缓存不改变快照已选范围，只追加任务文件。
+                } else {
+                    // 同一快照可能被多次同步，先清空旧选择，范围以最近一次任务规划为准。
                     rustup_package_file::Entity::update_many()
-                        .col_expr(rustup_package_file::Column::Selected, Expr::value(true))
-                        .filter(rustup_package_file::Column::Id.is_in(chunk.to_vec()))
+                        .col_expr(rustup_package_file::Column::Selected, Expr::value(false))
+                        .filter(rustup_package_file::Column::SnapshotId.eq(snapshot_id))
                         .exec(txn)
                         .await
                         .map_err(map_db_error)?;
+                    let selected_ids: Vec<i64> = selected.iter().map(|file| file.id).collect();
+                    for chunk in selected_ids.chunks(FILE_INSERT_CHUNK) {
+                        rustup_package_file::Entity::update_many()
+                            .col_expr(rustup_package_file::Column::Selected, Expr::value(true))
+                            .filter(rustup_package_file::Column::Id.is_in(chunk.to_vec()))
+                            .exec(txn)
+                            .await
+                            .map_err(map_db_error)?;
+                    }
                 }
                 let existing: Vec<i64> = rustup_sync_task_file::Entity::find()
                     .filter(rustup_sync_task_file::Column::TaskId.eq(task_id))
@@ -297,7 +354,11 @@ impl RustupSyncTaskService {
                             snapshot_id: Set(snapshot_id),
                             rustup_package_file_id: Set(file.id),
                             run_token: Set(Some(run_token.to_owned())),
-                            status: Set(FILE_STATUS_PENDING),
+                            status: Set(if skip_file_ids.contains(&file.id) {
+                                FILE_STATUS_SKIPPED
+                            } else {
+                                FILE_STATUS_PENDING
+                            }),
                             upstream_url: Set(file.upstream_url.clone()),
                             cache_path: Set(cache_path),
                             expected_sha256: Set(normalize_hash(file.sha256.as_deref())),
