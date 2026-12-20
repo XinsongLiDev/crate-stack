@@ -267,9 +267,9 @@ Cargo 客户端看到的 `{version}` 只是协议侧占位名）。
 - `version`：归一化后的请求版本或 channel；`resolvedVersion`：解析出的精确 Rust 工具链版本（来自 manifest 的 `pkg.rust.version` 或既有快照版本）。
 - `source`：平台目录来源，取值 `snapshot`（已有快照的可用包文件）、`manifest-cache`（本地 `rustup/dist-cache/dist` 下的 manifest 缓存）或 `upstream`（按 rustup 代理拉取 manifest）。解析顺序固定为 `snapshot → manifest-cache → upstream`。
 - `hostPlatforms` / `targetPlatforms`：每项为 `{triple, available, components}`；`components` 为该平台在 manifest 中可用的包名（按字母序去重）。`hostPlatforms` 仅包含基础组件 `cargo`、`rust`、`rust-std`、`rustc` 齐备或包含 `rust` 包的主机平台；`targetPlatforms` 包含该版本全部可用平台（含交叉目标）；通配符 `*` 不计入平台列表。
-- `warnings`：非致命提示；某个代理拉取失败后继续尝试下一个代理时会记录对应告警，最终成功时随响应返回。
+- `warnings`：留作非致命提示；当前成功解析时返回空数组。单个代理拉取失败后自动切换到下一个代理只写入服务端日志，不把中间失败作为告警返回给前端，避免误显示为错误。
 
-上游 manifest 按「manifest 路径 + 代理签名（`proxyRepositoryId`、`proxyCode`、`rustupDistUrl`）」在进程内缓存，TTL 取 `[proxy.cache].rustup_manifest_ttl_ms`；命中缓存时 `warnings` 为空。
+上游 manifest 通过 `ProxyFetcher::fetch_text` 按 rustup 代理顺序拉取，复用代理的轮次重试（每个代理 `retry_count + 1` 次）、退避、健康熔断与 404 负缓存；某个代理失败（例如返回 504）时自动尝试下一个代理，不中断请求，全部代理失败才按上表错误码返回最后一个错误。拉取结果按「manifest 路径 + 代理签名（`proxyRepositoryId`、`proxyCode`、`rustupDistUrl`）」在进程内缓存，TTL 取 `[proxy.cache].rustup_manifest_ttl_ms`；命中缓存时 `warnings` 为空。
 
 错误码：
 
