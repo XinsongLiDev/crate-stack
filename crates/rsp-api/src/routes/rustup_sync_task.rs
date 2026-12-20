@@ -19,39 +19,13 @@ use crate::error::ApiError;
 use crate::middleware::current_request_id;
 use crate::openapi::documented::DocumentedRoutes;
 use crate::openapi::support::{
-    array, boolean, int64, integer, json_body, obj, ok, ok_page_of, op, path_id, query_param,
-    reference, string, with_ok,
+    boolean, int64, integer, json_body, ok, ok_page_of, op, path_id, query_param, reference,
+    with_ok,
 };
 use crate::state::AppState;
 
 /// 注册 rustup 同步任务路由。
 pub fn routes() -> DocumentedRoutes {
-    let create = obj(
-        &[
-            ("channel", string()),
-            ("target", string()),
-            ("version", string()),
-            ("mode", integer()),
-            ("includeRustup", boolean()),
-            ("hostTriples", array(string())),
-            ("targetTriples", array(string())),
-            ("components", array(string())),
-            ("proxySelectionMode", integer()),
-            ("proxyRepositoryIds", array(int64())),
-        ],
-        &[],
-    );
-
-    let metadata_check = obj(
-        &[
-            ("channel", string()),
-            ("version", string()),
-            ("proxySelectionMode", integer()),
-            ("proxyRepositoryIds", array(int64())),
-        ],
-        &[],
-    );
-
     DocumentedRoutes::new()
         .documented(
             "/api/rustup/metadata-check",
@@ -64,7 +38,7 @@ pub fn routes() -> DocumentedRoutes {
                 "在创建任务前逐个代理拉取 manifest，返回每个代理的可用性、耗时与解析结果；\
                  只读上游，不写缓存、不改快照。",
                 vec![],
-                Some(json_body(metadata_check, false)),
+                Some(json_body(reference("RustupMetadataCheckRequest"), false)),
                 with_ok(ok(Some(reference("RustupMetadataCheckView")))),
             )],
         )
@@ -79,7 +53,7 @@ pub fn routes() -> DocumentedRoutes {
                     "创建同步任务",
                     "解析版本、创建快照并生成下载任务；`proxySelectionMode` 取 1 自动、2 指定。",
                     vec![],
-                    Some(json_body(create.clone(), false)),
+                    Some(json_body(reference("CreateRustupSyncTaskRequest"), false)),
                     with_ok(ok(Some(reference("RustupSyncTaskView")))),
                 ),
                 op(
@@ -246,7 +220,7 @@ pub fn routes() -> DocumentedRoutes {
                 "为已结束的同步任务追加平台或组件并新建补拉任务；固定沿用源任务解析版本，\
                  合并源任务范围，已缓存且校验通过的文件直接跳过。",
                 vec![path_id("task_id", "源同步任务 ID")],
-                Some(json_body(create, false)),
+                Some(json_body(reference("CreateRustupSyncTaskRequest"), false)),
                 with_ok(ok(Some(reference("RustupSyncTaskView")))),
             )],
         )

@@ -15,6 +15,7 @@ use rsp_config::Config;
 use rsp_infra::UsageLimits;
 use sea_orm::DatabaseConnection;
 use serde::Serialize;
+use utoipa::ToSchema;
 
 mod layout;
 mod scan;
@@ -67,7 +68,7 @@ const DIRECTORY_STORAGE_SQL: &str = "SELECT CASE WHEN storage_path LIKE 'cargo/%
      GROUP BY directory_key";
 
 /// 单个目录的实际占用。
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct StorageUsageEntry {
     /// 目录键名，固定取值：`cargo` / `rustup` / `exports` / `imports` / `import-inbox` / `tmp` / `logs`。
@@ -95,7 +96,7 @@ pub struct StorageUsageEntry {
 }
 
 /// 文件系统容量。
-#[derive(Debug, Clone, Copy, Serialize)]
+#[derive(Debug, Clone, Copy, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct StorageFilesystemView {
     /// 总容量字节数，0 表示平台不支持探测。
@@ -109,7 +110,7 @@ pub struct StorageFilesystemView {
 }
 
 /// 存储占用统计响应。
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct StorageUsageView {
     /// 存储根目录绝对路径。

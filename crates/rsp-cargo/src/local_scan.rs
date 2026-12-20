@@ -184,7 +184,7 @@ impl LocalScanFileType {
 }
 
 /// 扫描请求。
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct LocalScanRequest {
     /// 可选根目录；正式存储扫描只允许使用配置目录。
@@ -203,7 +203,7 @@ impl LocalScanRequest {
 }
 
 /// 创建本地扫描任务请求。
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CreateLocalScanTaskRequest {
     /// 扫描类型 code。

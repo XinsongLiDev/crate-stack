@@ -18,8 +18,8 @@ use crate::error::ApiError;
 use crate::middleware::current_request_id;
 use crate::openapi::documented::DocumentedRoutes;
 use crate::openapi::support::{
-    any_of, array, boolean, int64, integer, json_body, obj, ok, ok_page_of, op, page_of, path_id,
-    query_param, reference, string, with_ok,
+    any_of, array, int64, json_body, ok, ok_page_of, op, page_of, path_id, query_param, reference,
+    with_ok,
 };
 use crate::routes::repository::PageQuery;
 use crate::state::AppState;
@@ -45,77 +45,6 @@ impl BindingQuery {
 
 /// 组装代理仓库域路由。
 pub fn routes() -> DocumentedRoutes {
-    let create_body = obj(
-        &[
-            ("code", string()),
-            ("name", string()),
-            ("protocolTypes", array(integer())),
-            ("upstreamBaseUrl", string()),
-            ("cargoIndexUrl", string()),
-            ("cargoCratesUrl", string()),
-            ("rustupDistUrl", string()),
-            ("rustupUpdateUrl", string()),
-            ("enabled", boolean()),
-            ("connectTimeoutMs", integer()),
-            ("readTimeoutMs", integer()),
-            ("responseTimeoutMs", integer()),
-            ("downloadIdleTimeoutMs", integer()),
-            ("downloadTotalTimeoutMs", integer()),
-            ("retryCount", integer()),
-            ("retryBackoffMs", integer()),
-            ("maxRedirects", integer()),
-            ("maxConcurrentDownloads", integer()),
-            ("httpProxyUrl", string()),
-            ("tlsVerify", boolean()),
-            ("userAgent", string()),
-        ],
-        &["code", "name", "protocolTypes"],
-    );
-    let update_body = obj(
-        &[
-            ("name", string()),
-            ("protocolTypes", array(integer())),
-            ("upstreamBaseUrl", string()),
-            ("cargoIndexUrl", string()),
-            ("cargoCratesUrl", string()),
-            ("rustupDistUrl", string()),
-            ("rustupUpdateUrl", string()),
-            ("enabled", boolean()),
-            ("connectTimeoutMs", integer()),
-            ("readTimeoutMs", integer()),
-            ("responseTimeoutMs", integer()),
-            ("downloadIdleTimeoutMs", integer()),
-            ("downloadTotalTimeoutMs", integer()),
-            ("retryCount", integer()),
-            ("retryBackoffMs", integer()),
-            ("maxRedirects", integer()),
-            ("maxConcurrentDownloads", integer()),
-            ("httpProxyUrl", string()),
-            ("tlsVerify", boolean()),
-            ("userAgent", string()),
-        ],
-        &["name", "protocolTypes"],
-    );
-    let discover_body = obj(&[("url", string())], &["url"]);
-    let create_binding_body = obj(
-        &[
-            ("repositoryId", int64()),
-            ("proxyRepositoryId", int64()),
-            ("priority", integer()),
-            ("failoverPolicy", string()),
-            ("enabled", boolean()),
-        ],
-        &["repositoryId", "proxyRepositoryId"],
-    );
-    let update_binding_body = obj(
-        &[
-            ("priority", integer()),
-            ("failoverPolicy", string()),
-            ("enabled", boolean()),
-        ],
-        &[],
-    );
-
     DocumentedRoutes::new()
         .documented(
             "/api/proxy-repositories",
@@ -141,7 +70,7 @@ pub fn routes() -> DocumentedRoutes {
                 "创建代理仓库",
                 "`code` 归一化为小写且仅含 `[a-z0-9_-]`；超时单位为毫秒，`retryCount` 默认 1、`maxRedirects` 默认 10。",
                 vec![],
-                Some(json_body(create_body, true)),
+                Some(json_body(reference("CreateProxyRepositoryRequest"), true)),
                 with_ok(ok(Some(reference("ProxyRepositoryView")))),
             ),
             ],
@@ -189,7 +118,7 @@ pub fn routes() -> DocumentedRoutes {
                     "探测上游端点",
                     "归一化 URL 后按预设或通用约定推断四类端点，返回来源、置信度与告警。命中预设时 source = 1、confidence = 1。",
                     vec![],
-                    Some(json_body(discover_body, true)),
+                Some(json_body(reference("DiscoverProxyUpstreamRequest"), true)),
                     with_ok(ok(Some(reference("ProxyUpstreamDiscoveryView")))),
                 ),
             ],
@@ -219,7 +148,7 @@ pub fn routes() -> DocumentedRoutes {
                 "创建代理绑定",
                 "同一仓库与代理仓库之间不允许重复绑定，且协议类型必须与仓库类型一致。",
                 vec![],
-                Some(json_body(create_binding_body, true)),
+                Some(json_body(reference("CreateBindingRequest"), true)),
                 with_ok(ok(Some(reference("ProxyBindingView")))),
             ),
             ],
@@ -235,7 +164,7 @@ pub fn routes() -> DocumentedRoutes {
                     "更新代理绑定",
                     "仅允许修改优先级、失败切换策略与启用状态。",
                     vec![path_id("binding_id", "绑定 ID")],
-                    Some(json_body(update_binding_body, true)),
+                Some(json_body(reference("UpdateBindingRequest"), true)),
                     with_ok(ok(Some(reference("ProxyBindingView")))),
                 ),
                 op(
@@ -261,7 +190,7 @@ pub fn routes() -> DocumentedRoutes {
                     "更新代理仓库",
                     "`code` 不可变更；未提供的字段保留原值。",
                     vec![path_id("proxy_repository_id", "代理仓库 ID")],
-                    Some(json_body(update_body, true)),
+                Some(json_body(reference("UpdateProxyRepositoryRequest"), true)),
                     with_ok(ok(Some(reference("ProxyRepositoryView")))),
                 ),
                 op(

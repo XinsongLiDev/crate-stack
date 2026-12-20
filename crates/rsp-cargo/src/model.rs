@@ -324,7 +324,7 @@ pub struct CargoOwnerMutationResponse {
 }
 
 /// Cargo owner 添加或删除请求。
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CargoOwnerMutationRequest {
     /// 需要添加或删除的 owner 登录名。
@@ -375,7 +375,7 @@ impl std::fmt::Debug for CargoUserResponse {
 }
 
 /// Cargo 用户创建请求。
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CargoUserCreateRequest {
     /// 用户名。
@@ -386,7 +386,7 @@ pub struct CargoUserCreateRequest {
 }
 
 /// Cargo 用户更新请求。
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CargoUserUpdateRequest {
     /// 用户描述。

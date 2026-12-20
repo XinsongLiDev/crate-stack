@@ -18,23 +18,11 @@ use utoipa::openapi::path::HttpMethod;
 use crate::error::ApiError;
 use crate::middleware::current_request_id;
 use crate::openapi::documented::DocumentedRoutes;
-use crate::openapi::support::{
-    boolean, integer, json_body, obj, ok, op, path_id, reference, string, with_ok,
-};
+use crate::openapi::support::{json_body, ok, op, path_id, reference, with_ok};
 use crate::state::AppState;
 
 /// 组装本地扫描路由。
 pub fn routes() -> DocumentedRoutes {
-    let request = obj(&[("rootPath", string()), ("dryRun", boolean())], &[]);
-    let task = obj(
-        &[
-            ("scanType", integer()),
-            ("rootPath", string()),
-            ("dryRun", boolean()),
-        ],
-        &[],
-    );
-
     DocumentedRoutes::new()
         .documented(
             "/api/local-scans/config",
@@ -63,7 +51,7 @@ pub fn routes() -> DocumentedRoutes {
                     "扫描导入收件箱",
                     "同步扫描 `cargo-crates`、`cargo-bundles`、`rustup-files`、`rustup-snapshots` 四个子目录。",
                     vec![],
-                    Some(json_body(request.clone(), false)),
+                Some(json_body(reference("LocalScanRequest"), false)),
                     with_ok(ok(Some(reference("LocalScanResponse")))),
                 ),
             ],
@@ -79,7 +67,7 @@ pub fn routes() -> DocumentedRoutes {
                     "重建元数据",
                     "扫描存储目录，按实际文件重建版本与制品记录。",
                     vec![],
-                    Some(json_body(request.clone(), false)),
+                Some(json_body(reference("LocalScanRequest"), false)),
                     with_ok(ok(Some(reference("LocalScanResponse")))),
                 ),
             ],
@@ -95,7 +83,7 @@ pub fn routes() -> DocumentedRoutes {
                     "存储对账",
                     "比对数据库记录与磁盘文件，报告缺失与孤儿文件。",
                     vec![],
-                    Some(json_body(request, false)),
+                Some(json_body(reference("LocalScanRequest"), false)),
                     with_ok(ok(Some(reference("LocalScanResponse")))),
                 ),
             ],
@@ -111,7 +99,7 @@ pub fn routes() -> DocumentedRoutes {
                     "创建本地扫描任务",
                     "`scanType` 取 1 导入收件箱、2 元数据重建、3 存储对账；后台任务执行。",
                     vec![],
-                    Some(json_body(task, false)),
+                Some(json_body(reference("CreateLocalScanTaskRequest"), false)),
                     with_ok(ok(Some(reference("JobView")))),
                 ),
             ],

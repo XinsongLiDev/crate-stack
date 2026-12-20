@@ -1,16 +1,10 @@
 //! OpenAPI 组件 schema。
 //!
-//! 组件按来源分两类：
+//! 所有视图与请求 DTO 均派生 `#[derive(ToSchema)]`，字段、可选性与 `serde` 重命名直接来自
+//! 结构体定义；只有没有对应 Rust 结构的健康检查响应在路由里手写 schema。
 //!
-//! - `rsp-api`、`rsp-cargo`、`rsp-rustup`、`rsp-infra` 的视图仍派生 `#[derive(ToSchema)]`，
-//!   字段、可选性与 `serde` 重命名直接来自结构体定义；
-//! - `rsp-platform` 的领域视图不再依赖 `utoipa`，其 schema 由 [`platform`] 模块手写维护，
-//!   字段必须与该 crate 中同名结构体的 `serde` 输出一致。
-//!
-//! 本模块负责把两类组件注册进 [`Components`]，并递归收集派生视图引用到的嵌套类型，
+//! 本模块负责把组件注册进 [`Components`]，并递归收集派生类型引用到的嵌套类型，
 //! 保证文档里不出现无法解析的 `$ref`。
-
-pub(crate) mod platform;
 
 use utoipa::ToSchema;
 use utoipa::openapi::{Components, ComponentsBuilder, RefOr, Schema};
@@ -22,24 +16,47 @@ use crate::routes::rustup_catalog::RustupClientConfigView;
 use crate::routes::system::{SystemLogFilesView, SystemLogTailView};
 use rsp_cargo::{
     ArtifactImportResponse, CargoBundlePackTaskResult, CargoErrorResponse, CargoExportTaskResult,
-    CargoIndexRebuildResponse, CargoRepositoryImportSetResponse, CargoUserResponse,
-    ChunkUploadPartResponse, ChunkUploadSessionResponse, CrateVersionView, LocalScanConfigResponse,
-    LocalScanResponse,
+    CargoIndexRebuildResponse, CargoOwnerMutationRequest, CargoRepositoryImportSetResponse,
+    CargoUserCreateRequest, CargoUserResponse, CargoUserUpdateRequest, ChunkUploadPartResponse,
+    ChunkUploadSessionResponse, CrateVersionView, CreateCargoExportTaskRequest,
+    CreateChunkUploadRequest, CreateLocalScanTaskRequest, LocalScanConfigResponse,
+    LocalScanRequest, LocalScanResponse,
 };
 use rsp_infra::MemorySnapshot;
+use rsp_platform::proxy::{
+    CreateBindingRequest, CreateProxyRepositoryRequest, DiscoverProxyUpstreamRequest,
+    ProxyBindingView, ProxyEndpointTestView, ProxyRepositoryView, ProxyTestView,
+    ProxyUpstreamDiscoveryView, ProxyUpstreamEndpointView, ProxyUpstreamPresetView,
+    UpdateBindingRequest, UpdateProxyRepositoryRequest,
+};
+use rsp_platform::repository::{
+    CreateRepositoryRequest, ProxyMemberRequest, RepositoryConfigRequest, RepositoryConfigView,
+    RepositoryView,
+};
+use rsp_platform::{
+    AdminRoleCreateRequest, AdminRoleUpdateRequest, AdminRoleView, AdminSessionRequest,
+    AdminSessionView, AdminUserCreateRequest, AdminUserUpdateRequest, AdminUserView, ArtifactView,
+    CreateWebhookRequest, DashboardView, JobView, NetworkEnvironmentView, StorageFilesystemView,
+    StorageUsageEntry, StorageUsageView, UpdateWebhookRequest, WebhookDeliveryView,
+    WebhookEndpointView,
+};
 use rsp_rustup::bundle::{
-    RustupExportPrecheck, RustupMultiVolumeUploadSessionResponse,
-    RustupRepositoryMultiVolumeExportResponse, RustupSnapshotImportResponse,
+    RustupExportPrecheck, RustupMultiVolumeUploadSessionRequest,
+    RustupMultiVolumeUploadSessionResponse, RustupRepositoryExportSelection,
+    RustupRepositoryImportSelection, RustupRepositoryMultiVolumeExportResponse,
+    RustupRepositoryV2MultiVolumeManifest, RustupSnapshotImportResponse,
     RustupVolumeChunkProgressResponse,
 };
+use rsp_rustup::export_task::CreateRustupExportTaskRequest;
 use rsp_rustup::{
-    RustupCacheDiscoveryPageView, RustupCacheDiscoverySummaryView, RustupCachePageView,
-    RustupCacheSummaryView, RustupCatalogView, RustupChannelPointerView, RustupExportTaskResult,
-    RustupGroupView, RustupMatrixView, RustupMetadataCheckView, RustupPackageFileView,
+    CreateRustupSyncTaskRequest, PromoteRustupChannelRequest, RustupCacheDiscoveryPageView,
+    RustupCacheDiscoverySummaryView, RustupCachePageView, RustupCacheSummaryView,
+    RustupCatalogView, RustupChannelPointerView, RustupExportTaskResult, RustupGroupView,
+    RustupMatrixView, RustupMetadataCheckRequest, RustupMetadataCheckView, RustupPackageFileView,
     RustupPlatformView, RustupReleaseSyncView, RustupReleaseVersionView, RustupSnapshotDeleteView,
     RustupSnapshotOptionsView, RustupSnapshotView, RustupSyncTaskControlView,
     RustupSyncTaskFileCountsView, RustupSyncTaskFileView, RustupSyncTaskLiveView,
-    RustupSyncTaskView, TrimRustupCacheView,
+    RustupSyncTaskView, TrimRustupCacheRequest, TrimRustupCacheView,
 };
 
 /// 构造全部组件。
@@ -50,47 +67,31 @@ pub fn components() -> Components {
     let mut nested: Vec<(String, RefOr<Schema>)> = Vec::new();
     let builder = ComponentsBuilder::new();
     let builder = register::<CargoErrorResponse>(builder, &mut nested);
-    let builder = builder.schema("JobView", platform::job_view());
-    let builder = builder.schema("RepositoryView", platform::repository_view());
-    let builder = builder.schema("RepositoryConfigView", platform::repository_config_view());
-    let builder = builder.schema("ProxyRepositoryView", platform::proxy_repository_view());
-    let builder = builder.schema("ProxyBindingView", platform::proxy_binding_view());
-    let builder = builder.schema(
-        "ProxyEndpointTestView",
-        platform::proxy_endpoint_test_view(),
-    );
-    let builder = builder.schema("ProxyTestView", platform::proxy_test_view());
-    let builder = builder.schema(
-        "ProxyUpstreamDiscoveryView",
-        platform::proxy_upstream_discovery_view(),
-    );
-    // 上游发现结果里的端点条目同样作为独立组件暴露。
-    let builder = builder.schema(
-        "ProxyUpstreamEndpointView",
-        platform::proxy_upstream_endpoint_view(),
-    );
-    let builder = builder.schema(
-        "ProxyUpstreamPresetView",
-        platform::proxy_upstream_preset_view(),
-    );
-    let builder = builder.schema("AdminSessionView", platform::admin_session_view());
-    let builder = builder.schema("AdminRoleView", platform::admin_role_view());
-    let builder = builder.schema("AdminUserView", platform::admin_user_view());
+    let builder = register::<JobView>(builder, &mut nested);
+    let builder = register::<RepositoryView>(builder, &mut nested);
+    let builder = register::<RepositoryConfigView>(builder, &mut nested);
+    let builder = register::<ProxyRepositoryView>(builder, &mut nested);
+    let builder = register::<ProxyBindingView>(builder, &mut nested);
+    let builder = register::<ProxyEndpointTestView>(builder, &mut nested);
+    let builder = register::<ProxyTestView>(builder, &mut nested);
+    let builder = register::<ProxyUpstreamDiscoveryView>(builder, &mut nested);
+    let builder = register::<ProxyUpstreamEndpointView>(builder, &mut nested);
+    let builder = register::<ProxyUpstreamPresetView>(builder, &mut nested);
+    let builder = register::<AdminSessionView>(builder, &mut nested);
+    let builder = register::<AdminRoleView>(builder, &mut nested);
+    let builder = register::<AdminUserView>(builder, &mut nested);
     // 权限目录条目只有内部结构体，靠 `#[schema(as = ...)]` 对外暴露稳定组件名。
     let builder = register::<PermissionView>(builder, &mut nested);
-    let builder = builder.schema("ArtifactView", platform::artifact_view());
-    let builder = builder.schema("DashboardView", platform::dashboard_view());
-    let builder = builder.schema(
-        "NetworkEnvironmentView",
-        platform::network_environment_view(),
-    );
+    let builder = register::<ArtifactView>(builder, &mut nested);
+    let builder = register::<DashboardView>(builder, &mut nested);
+    let builder = register::<NetworkEnvironmentView>(builder, &mut nested);
     let builder = register::<MemorySnapshot>(builder, &mut nested);
     let builder = register::<SystemMetricsView>(builder, &mut nested);
     let builder = register::<SystemLogFilesView>(builder, &mut nested);
     let builder = register::<SystemLogTailView>(builder, &mut nested);
-    let builder = builder.schema("StorageUsageView", platform::storage_usage_view());
-    let builder = builder.schema("StorageFilesystemView", platform::storage_filesystem_view());
-    let builder = builder.schema("StorageUsageEntry", platform::storage_usage_entry());
+    let builder = register::<StorageUsageView>(builder, &mut nested);
+    let builder = register::<StorageFilesystemView>(builder, &mut nested);
+    let builder = register::<StorageUsageEntry>(builder, &mut nested);
     let builder = register::<CargoUserResponse>(builder, &mut nested);
     let builder = register::<CrateVersionView>(builder, &mut nested);
     let builder = register::<CargoIndexRebuildResponse>(builder, &mut nested);
@@ -132,8 +133,40 @@ pub fn components() -> Components {
     let builder = register::<RustupVolumeChunkProgressResponse>(builder, &mut nested);
     let builder = register::<RustupRepositoryMultiVolumeExportResponse>(builder, &mut nested);
     let builder = register::<RustupExportPrecheck>(builder, &mut nested);
-    let builder = builder.schema("WebhookEndpointView", platform::webhook_endpoint_view());
-    let builder = builder.schema("WebhookDeliveryView", platform::webhook_delivery_view());
+    let builder = register::<WebhookEndpointView>(builder, &mut nested);
+    let builder = register::<WebhookDeliveryView>(builder, &mut nested);
+    // 请求 DTO：直接由 serde 结构派生，与路由实际接收体保持一致。
+    let builder = register::<AdminSessionRequest>(builder, &mut nested);
+    let builder = register::<AdminRoleCreateRequest>(builder, &mut nested);
+    let builder = register::<AdminRoleUpdateRequest>(builder, &mut nested);
+    let builder = register::<AdminUserCreateRequest>(builder, &mut nested);
+    let builder = register::<AdminUserUpdateRequest>(builder, &mut nested);
+    let builder = register::<CreateWebhookRequest>(builder, &mut nested);
+    let builder = register::<UpdateWebhookRequest>(builder, &mut nested);
+    let builder = register::<CreateRepositoryRequest>(builder, &mut nested);
+    let builder = register::<ProxyMemberRequest>(builder, &mut nested);
+    let builder = register::<RepositoryConfigRequest>(builder, &mut nested);
+    let builder = register::<CreateProxyRepositoryRequest>(builder, &mut nested);
+    let builder = register::<UpdateProxyRepositoryRequest>(builder, &mut nested);
+    let builder = register::<DiscoverProxyUpstreamRequest>(builder, &mut nested);
+    let builder = register::<CreateBindingRequest>(builder, &mut nested);
+    let builder = register::<UpdateBindingRequest>(builder, &mut nested);
+    let builder = register::<CargoOwnerMutationRequest>(builder, &mut nested);
+    let builder = register::<CargoUserCreateRequest>(builder, &mut nested);
+    let builder = register::<CargoUserUpdateRequest>(builder, &mut nested);
+    let builder = register::<CreateChunkUploadRequest>(builder, &mut nested);
+    let builder = register::<LocalScanRequest>(builder, &mut nested);
+    let builder = register::<CreateLocalScanTaskRequest>(builder, &mut nested);
+    let builder = register::<CreateCargoExportTaskRequest>(builder, &mut nested);
+    let builder = register::<CreateRustupExportTaskRequest>(builder, &mut nested);
+    let builder = register::<TrimRustupCacheRequest>(builder, &mut nested);
+    let builder = register::<PromoteRustupChannelRequest>(builder, &mut nested);
+    let builder = register::<CreateRustupSyncTaskRequest>(builder, &mut nested);
+    let builder = register::<RustupMetadataCheckRequest>(builder, &mut nested);
+    let builder = register::<RustupRepositoryExportSelection>(builder, &mut nested);
+    let builder = register::<RustupRepositoryImportSelection>(builder, &mut nested);
+    let builder = register::<RustupRepositoryV2MultiVolumeManifest>(builder, &mut nested);
+    let builder = register::<RustupMultiVolumeUploadSessionRequest>(builder, &mut nested);
     builder.schemas_from_iter(nested).build()
 }
 

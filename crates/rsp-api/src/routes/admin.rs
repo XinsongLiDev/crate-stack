@@ -23,13 +23,11 @@ use crate::error::ApiError;
 use crate::http_util::header_str;
 use crate::middleware::current_request_id;
 use crate::openapi::documented::DocumentedRoutes;
-use crate::openapi::support::{json_body, obj, ok, op, reference, string, with_ok};
+use crate::openapi::support::{json_body, ok, op, reference, with_ok};
 use crate::state::AppState;
 
 /// 组装管理端会话路由。
 pub fn routes() -> DocumentedRoutes {
-    let request = obj(&[("username", string()), ("password", string())], &[]);
-
     DocumentedRoutes::new().documented(
         "/api/admin/session",
         get(status).post(login).delete(logout),
@@ -51,7 +49,7 @@ pub fn routes() -> DocumentedRoutes {
                 "登录管理端",
                 "使用配置或数据库中的账号口令（username + password）换取会话；成功后响应携带 `Set-Cookie`；同一 IP 与用户名连续失败 5 次后锁定并返回 429/42902。",
                 vec![],
-                Some(json_body(request, true)),
+                Some(json_body(reference("AdminSessionRequest"), true)),
                 with_ok(ok(Some(reference("AdminSessionView")))),
             ),
             op(

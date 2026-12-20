@@ -6,11 +6,12 @@
 
 use rsp_common::{AccessLevel, AdminRole, AppError, ErrorCode};
 use serde::{Deserialize, Serialize};
+use utoipa::ToSchema;
 
 use super::auth::{AdminAuth, AdminPrincipal};
 
 /// 会话状态视图。
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct AdminSessionView {
     /// 认证是否启用。
@@ -60,7 +61,7 @@ impl AdminSessionView {
 /// 登录请求体。
 ///
 /// 只有一种写法：`{"username":"root","password":"..."}`。
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[derive(Clone, Default, Deserialize, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AdminSessionRequest {
     /// 用户名，与 password 成对出现。

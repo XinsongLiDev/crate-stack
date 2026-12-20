@@ -18,35 +18,13 @@ use crate::error::ApiError;
 use crate::middleware::current_request_id;
 use crate::openapi::documented::DocumentedRoutes;
 use crate::openapi::support::{
-    int64, json_body, obj, ok, ok_page_of, op, path_param, query_param, reference, string, with_ok,
+    int64, json_body, ok, ok_page_of, op, path_param, query_param, reference, string, with_ok,
 };
 use crate::routes::repository::PageQuery;
 use crate::state::AppState;
 
 /// 组装管理端用户路由。
 pub fn routes() -> DocumentedRoutes {
-    let create_body = obj(
-        &[
-            ("username", string()),
-            ("password", string()),
-            ("displayName", string()),
-            ("roleCode", string()),
-            ("enabled", crate::openapi::support::boolean()),
-            ("description", string()),
-        ],
-        &["username", "password", "roleCode"],
-    );
-    let update_body = obj(
-        &[
-            ("password", string()),
-            ("displayName", string()),
-            ("roleCode", string()),
-            ("enabled", crate::openapi::support::boolean()),
-            ("description", string()),
-        ],
-        &[],
-    );
-
     DocumentedRoutes::new()
         .documented(
             "/api/admin/users",
@@ -72,7 +50,7 @@ pub fn routes() -> DocumentedRoutes {
                     "创建管理端用户",
                     "登录名 3–64 字符且仅含字母、数字、下划线和中划线；口令 8–128 字符；roleCode 必须是已存在的角色。",
                     vec![],
-                    Some(json_body(create_body, true)),
+                    Some(json_body(reference("AdminUserCreateRequest"), true)),
                     with_ok(ok(Some(reference("AdminUserView")))),
                 ),
             ],
@@ -98,7 +76,7 @@ pub fn routes() -> DocumentedRoutes {
                     "更新管理端用户",
                     "password 非空时重置口令（旧会话立即失效）；系统必须保留至少一个启用的超级用户。",
                     vec![path_param("username", "登录名")],
-                    Some(json_body(update_body, true)),
+                    Some(json_body(reference("AdminUserUpdateRequest"), true)),
                     with_ok(ok(Some(reference("AdminUserView")))),
                 ),
                 op(

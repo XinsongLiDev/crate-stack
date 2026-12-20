@@ -311,7 +311,7 @@ pub struct RustupCacheDownload {
 }
 
 /// 缓存裁剪请求。
-#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct TrimRustupCacheRequest {
     /// 指定要删除的缓存条目 ID。

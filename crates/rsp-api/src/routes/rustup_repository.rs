@@ -31,8 +31,8 @@ use crate::multipart_stream::{
 };
 use crate::openapi::documented::DocumentedRoutes;
 use crate::openapi::support::{
-    array, boolean, file, int64, integer, json_body, multipart_body, obj, object, ok, only, op,
-    path_id, path_param, query_param, reference, string, with_ok,
+    array, boolean, file, int64, json_body, multipart_body, ok, only, op, path_id, path_param,
+    query_param, reference, with_ok,
 };
 use crate::routes::cargo_repository::{body_limit_layer, bundle_response, multipart_error};
 use crate::state::AppState;
@@ -64,21 +64,6 @@ pub struct MultiVolumeExportQuery {
 
 /// 组装 rustup 仓库离线包路由。
 pub fn routes() -> DocumentedRoutes {
-    let selection = obj(
-        &[
-            ("mode", integer()),
-            ("versions", array(string())),
-            ("versionSelections", array(object())),
-            ("downloadedOnly", boolean()),
-            ("includeReleaseCatalog", boolean()),
-            ("includeChannelPointers", boolean()),
-            ("archiveFormats", array(string())),
-            ("promoteChannels", array(string())),
-        ],
-        &[],
-    );
-    let session = obj(&[("manifest", object()), ("selection", object())], &[]);
-
     DocumentedRoutes::new()
         .documented(
             "/api/rustup-repositories/{repository_code}/import-multivolume-sessions",
@@ -91,7 +76,7 @@ pub fn routes() -> DocumentedRoutes {
                     "创建多卷导入上传会话",
                     "请求体携带多卷清单与导入选择；`uploadId` 由清单与选择的 SHA-256 派生，重复创建幂等。",
                     vec![path_param("repository_code", "rustup 仓库编码，当前只支持 `rustup`")],
-                    Some(json_body(session, false)),
+                    Some(json_body(reference("RustupMultiVolumeUploadSessionRequest"), false)),
                     with_ok(ok(Some(reference("RustupMultiVolumeUploadSessionResponse")))),
                 ),
             ],
@@ -247,7 +232,7 @@ pub fn routes() -> DocumentedRoutes {
                 "按选择条件导出 rustup 仓库单卷离线包",
                 "请求体为导出选择；`mode` 取 1 全量、2 指定版本、3 channel 指针链。",
                 vec![path_param("repository_code", "rustup 仓库编码")],
-                Some(json_body(selection.clone(), false)),
+                Some(json_body(reference("RustupRepositoryExportSelection"), false)),
                 only(file("单卷 tar 离线包")),
             ),
             ],
@@ -281,7 +266,7 @@ pub fn routes() -> DocumentedRoutes {
                         query_param("downloadedOnly", "仅导出已下载文件", boolean()),
                         query_param("maxVolumeSizeBytes", "单卷字节上限", int64()),
                 ],
-                Some(json_body(selection.clone(), false)),
+                Some(json_body(reference("RustupRepositoryExportSelection"), false)),
                 with_ok(ok(Some(reference("RustupRepositoryMultiVolumeExportResponse")))),
             ),
             ],
@@ -300,7 +285,7 @@ pub fn routes() -> DocumentedRoutes {
                         path_param("repository_code", "rustup 仓库编码"),
                         query_param("maxVolumeSizeBytes", "单卷字节上限，缺省按单卷估算", int64()),
                     ],
-                    Some(json_body(selection, false)),
+                    Some(json_body(reference("RustupRepositoryExportSelection"), false)),
                     with_ok(ok(Some(reference("RustupExportPrecheck")))),
                 ),
             ],

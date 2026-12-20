@@ -178,9 +178,10 @@ HTTP 缓存与 ETag、索引生成与进程内 LRU 缓存、Cargo 原生协议 D
 `openapi/` 内部再分四层：`document.rs` 装配元信息与安全方案，`documented.rs` 提供
 `DocumentedRoutes` 让各路由模块的 `routes()` 一次声明路径与操作描述，`schema/` 目录注册组件，
 `support.rs` 收敛重复构造；`routes.rs` 提供 `GET /api/openapi.json` 与 `/swagger-ui*` 静态资源。
-组件有两类来源：`rsp-api` / `rsp-cargo` / `rsp-rustup` / `rsp-infra` 的视图仍由 `#[derive(ToSchema)]` 派生，
-`rsp-platform` 的 21 个领域视图由 `schema/platform.rs` 手写构造器维护（该 crate 不依赖 `utoipa`，
-领域层不承载接口协议）。路径清单与 axum 路由同源，避免两份事实来源漂移；
+组件全部由 `rsp-api` / `rsp-platform` / `rsp-cargo` / `rsp-rustup` / `rsp-infra` 的视图与请求 DTO
+通过 `#[derive(ToSchema)]` 派生，并在 `schema/mod.rs` 用 `register::<T>()` 注册（`rsp-platform`
+自 2026-12-20 起依赖 `utoipa` 仅用于派生宏与 schema 模型）；只有无对应 Rust 结构的健康检查响应
+在路由内联手写。路径清单与 axum 路由同源，避免两份事实来源漂移；
 组件契约的漂移由 `crates/rsp-api/tests/openapi.rs` 的 `$ref` 可解析性与可达性断言兜底。
 
 ## 目录约定

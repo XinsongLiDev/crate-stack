@@ -4,6 +4,7 @@
 
 use rsp_common::{AppError, ErrorCode};
 use serde::{Deserialize, Serialize};
+use utoipa::ToSchema;
 
 use crate::repository::model::normalize_optional;
 
@@ -232,7 +233,7 @@ pub enum ProxyDiscoveryConfidence {
 }
 
 /// 创建代理仓库请求。
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CreateProxyRepositoryRequest {
     /// 代理仓库编码。
@@ -297,7 +298,7 @@ pub struct CreateProxyRepositoryRequest {
 }
 
 /// 更新代理仓库请求，编码不可变更。
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct UpdateProxyRepositoryRequest {
     /// 代理仓库名称。
@@ -467,7 +468,7 @@ impl UpdateProxyRepositoryRequest {
 }
 
 /// 上游发现请求。
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DiscoverProxyUpstreamRequest {
     /// 待发现的镜像地址。
@@ -475,7 +476,7 @@ pub struct DiscoverProxyUpstreamRequest {
 }
 
 /// 创建代理绑定请求。
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CreateBindingRequest {
     /// 本地仓库 ID。
@@ -492,7 +493,7 @@ pub struct CreateBindingRequest {
 }
 
 /// 更新代理绑定请求。
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct UpdateBindingRequest {
     /// 优先级，越小越先尝试。
@@ -505,7 +506,7 @@ pub struct UpdateBindingRequest {
 }
 
 /// 代理上游端点。
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ProxyUpstreamEndpointView {
     /// 端点类型 code。
@@ -515,7 +516,7 @@ pub struct ProxyUpstreamEndpointView {
 }
 
 /// 上游发现结果。
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ProxyUpstreamDiscoveryView {
     /// 归一化后的镜像基础地址。
@@ -531,7 +532,7 @@ pub struct ProxyUpstreamDiscoveryView {
 }
 
 /// 内置上游预设。
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ProxyUpstreamPresetView {
     /// 预设标识。
@@ -547,7 +548,7 @@ pub struct ProxyUpstreamPresetView {
 }
 
 /// 单端点连通性测试结果，字段顺序。
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ProxyEndpointTestView {
     /// 端点类型 code。
@@ -619,7 +620,7 @@ impl ProxyEndpointTestView {
 }
 
 /// 全量端点测试结果。
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ProxyTestView {
     /// 是否存在测试结果。

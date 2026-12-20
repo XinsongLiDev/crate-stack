@@ -37,7 +37,7 @@ pub const ARTIFACT_KIND_MANIFEST: i32 = 2;
 pub const EXPORT_MANIFEST_CONTENT_TYPE: &str = "application/json";
 
 /// 创建 Cargo 仓库导出任务的请求。
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CreateCargoExportTaskRequest {
     /// 单个 registry 编码，为空时使用 `hosted`。

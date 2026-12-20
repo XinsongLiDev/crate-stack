@@ -17,33 +17,11 @@ use utoipa::openapi::path::HttpMethod;
 use crate::error::ApiError;
 use crate::middleware::current_request_id;
 use crate::openapi::documented::DocumentedRoutes;
-use crate::openapi::support::{
-    array, integer, json_body, obj, ok, op, path_param, reference, string, with_ok,
-};
+use crate::openapi::support::{array, json_body, ok, op, path_param, reference, string, with_ok};
 use crate::state::AppState;
 
 /// 组装管理端角色路由。
 pub fn routes() -> DocumentedRoutes {
-    let create_body = obj(
-        &[
-            ("code", string()),
-            ("name", string()),
-            ("description", string()),
-            ("level", integer()),
-            ("permissions", array(integer())),
-        ],
-        &["code", "name", "level"],
-    );
-    let update_body = obj(
-        &[
-            ("name", string()),
-            ("description", string()),
-            ("level", integer()),
-            ("permissions", array(integer())),
-        ],
-        &[],
-    );
-
     DocumentedRoutes::new()
         .documented(
             "/api/admin/roles",
@@ -66,7 +44,7 @@ pub fn routes() -> DocumentedRoutes {
                     "创建自定义角色",
                     "编码 2–64 字符，仅含小写字母、数字、下划线和中划线；权限取值为权限目录中的 code。",
                     vec![],
-                    Some(json_body(create_body, true)),
+                    Some(json_body(reference("AdminRoleCreateRequest"), true)),
                     with_ok(ok(Some(reference("AdminRoleView")))),
                 ),
             ],
@@ -92,7 +70,7 @@ pub fn routes() -> DocumentedRoutes {
                     "更新角色",
                     "permissions 为替换语义；内置角色的 level 不可修改，super_admin 的权限不可裁剪。",
                     vec![path_param("code", "角色编码")],
-                    Some(json_body(update_body, true)),
+                    Some(json_body(reference("AdminRoleUpdateRequest"), true)),
                     with_ok(ok(Some(reference("AdminRoleView")))),
                 ),
                 op(

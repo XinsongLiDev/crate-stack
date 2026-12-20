@@ -30,7 +30,7 @@ use crate::sync_task::{
 use crate::version::normalize_version;
 
 /// 预检请求。
-#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct RustupMetadataCheckRequest {
     /// channel 名称，与 version 二选一。

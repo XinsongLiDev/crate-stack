@@ -6,6 +6,7 @@
 use rsp_common::{AppError, ErrorCode};
 use serde::{Deserialize, Serialize};
 use url::Url;
+use utoipa::ToSchema;
 
 use crate::proxy::model::{ProxyProtocolSet, ProxyProtocolType};
 
@@ -78,7 +79,7 @@ impl RepositoryKind {
 }
 
 /// 创建仓库请求。
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CreateRepositoryRequest {
     /// 仓库编码。
@@ -98,7 +99,7 @@ pub struct CreateRepositoryRequest {
 ///
 /// 顺序由数组下标决定：第 1 个成员的优先级为 0，依次递增。请求体不接受
 /// `priority`，传了会因 `deny_unknown_fields` 被 JSON 提取器拒绝（422）。
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ProxyMemberRequest {
     /// 代理仓库 ID。
@@ -111,7 +112,7 @@ pub struct ProxyMemberRequest {
 }
 
 /// 仓库配置请求。
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RepositoryConfigRequest {
     /// 仓库编码。
@@ -131,7 +132,7 @@ pub struct RepositoryConfigRequest {
 }
 
 /// 仓库响应。
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct RepositoryView {
     pub id: i64,
@@ -145,7 +146,7 @@ pub struct RepositoryView {
 }
 
 /// 代理仓库响应。
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ProxyRepositoryView {
     pub id: i64,
@@ -176,7 +177,7 @@ pub struct ProxyRepositoryView {
 }
 
 /// 仓库代理绑定响应。
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ProxyBindingView {
     pub id: i64,
@@ -191,7 +192,7 @@ pub struct ProxyBindingView {
 }
 
 /// 仓库配置响应。
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct RepositoryConfigView {
     pub repository: RepositoryView,

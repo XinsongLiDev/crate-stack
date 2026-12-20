@@ -32,8 +32,8 @@ use crate::multipart_stream::{
 };
 use crate::openapi::documented::DocumentedRoutes;
 use crate::openapi::support::{
-    array, boolean, file, integer, job_view_with_result, json_body, multipart_body, obj, ok, only,
-    op, path_id, path_param, query_param, reference, string, with_ok,
+    boolean, file, integer, job_view_with_result, json_body, multipart_body, ok, only, op, path_id,
+    path_param, query_param, reference, string, with_ok,
 };
 use crate::state::AppState;
 
@@ -55,19 +55,6 @@ pub struct ExportQuery {
 ///
 /// 上传体积上限由调用方通过 `DefaultBodyLimit` 覆盖。
 pub fn routes() -> DocumentedRoutes {
-    let export_task = obj(
-        &[
-            ("registryCode", string()),
-            ("registryCodes", array(string())),
-            ("packageName", string()),
-            ("packageVersion", string()),
-            ("source", integer()),
-            ("strict", boolean()),
-            ("maxVolumeSizeBytes", integer()),
-        ],
-        &[],
-    );
-
     DocumentedRoutes::new()
         .documented(
             "/api/cargo-repositories/{registry_code}/export",
@@ -166,7 +153,7 @@ pub fn routes() -> DocumentedRoutes {
                     "创建 Cargo 导出任务",
                     "异步生成离线包；任务类型为 `CARGO_EXPORT = 8`，请求体省略时导出全部 registry。携带 maxVolumeSizeBytes 时按该上限切分为多卷，并额外产出一份卷清单。",
                     vec![],
-                    Some(json_body(export_task, false)),
+                Some(json_body(reference("CreateCargoExportTaskRequest"), false)),
                     with_ok(ok(Some(reference("JobView")))),
                 ),
             ],

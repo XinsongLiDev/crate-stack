@@ -30,7 +30,7 @@ use utoipa::ToSchema;
 const MAX_FILE_NAME_LENGTH: usize = 255;
 
 /// 创建 rustup 导出任务的请求。
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
 #[serde(rename_all = "camelCase", default, deny_unknown_fields)]
 pub struct CreateRustupExportTaskRequest {
     /// 选择模式 code，缺省为全部。

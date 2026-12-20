@@ -16,7 +16,7 @@ use crate::error::ApiError;
 use crate::middleware::current_request_id;
 use crate::openapi::documented::DocumentedRoutes;
 use crate::openapi::support::{
-    int64, json_body, obj, ok, ok_page_of, op, path_id, query_param, reference, string, with_ok,
+    int64, json_body, ok, ok_page_of, op, path_id, query_param, reference, with_ok,
 };
 use crate::state::AppState;
 
@@ -32,15 +32,6 @@ pub struct ChannelPageQuery {
 
 /// 组装 channel 指针路由。
 pub fn routes() -> DocumentedRoutes {
-    let promote_body = obj(
-        &[
-            ("channel", string()),
-            ("description", string()),
-            ("scopeKind", int64()),
-        ],
-        &["channel"],
-    );
-
     DocumentedRoutes::new()
         .documented(
             "/api/rustup/channels",
@@ -70,7 +61,7 @@ pub fn routes() -> DocumentedRoutes {
                     "提升快照为 channel 指针",
                     "要求快照状态为成功、manifest 存在、无活动中同步任务且范围内可用包文件已下载并校验通过，否则返回 `RUSTUP_SNAPSHOT_INCOMPLETE`。`scopeKind` 缺省为 0（完整快照）；为 1 时按同步任务选中文件校验最小安装闭包并生成派生 manifest，指针冻结该范围。",
                     vec![path_id("snapshot_id", "快照 ID")],
-                    Some(json_body(promote_body, true)),
+                    Some(json_body(reference("PromoteRustupChannelRequest"), true)),
                     with_ok(ok(Some(reference("RustupChannelPointerView")))),
                 ),
             ],

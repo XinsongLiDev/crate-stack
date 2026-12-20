@@ -19,7 +19,7 @@ use crate::error::ApiError;
 use crate::middleware::current_request_id;
 use crate::openapi::documented::DocumentedRoutes;
 use crate::openapi::support::{
-    int64, integer, json_body, object, ok, ok_page_of, op, path_id, query_param, reference, with_ok,
+    int64, integer, json_body, ok, ok_page_of, op, path_id, query_param, reference, with_ok,
 };
 use crate::state::AppState;
 
@@ -78,7 +78,7 @@ pub fn routes() -> DocumentedRoutes {
                     "创建 rustup 同步任务",
                     "先校验部署模式允许在线 rustup 同步，再创建同步任务并排队执行，最后返回通用任务记录。",
                     Vec::new(),
-                    Some(json_body(object(), false)),
+                    Some(json_body(reference("CreateRustupSyncTaskRequest"), false)),
                     with_ok(ok(Some(reference("JobView")))),
                 ),
             ],

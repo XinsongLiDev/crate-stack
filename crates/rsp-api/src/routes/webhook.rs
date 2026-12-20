@@ -19,37 +19,13 @@ use crate::error::ApiError;
 use crate::middleware::current_request_id;
 use crate::openapi::documented::DocumentedRoutes;
 use crate::openapi::support::{
-    array, boolean, int64, integer, json_body, obj, ok, ok_page_of, op, path_id, query_param,
-    reference, string, with_ok,
+    int64, json_body, ok, ok_page_of, op, path_id, query_param, reference, string, with_ok,
 };
 use crate::routes::repository::PageQuery;
 use crate::state::AppState;
 
 /// 组装 Webhook 路由。
 pub fn routes() -> DocumentedRoutes {
-    let create_body = obj(
-        &[
-            ("name", string()),
-            ("url", string()),
-            ("secret", string()),
-            ("events", array(integer())),
-            ("description", string()),
-            ("enabled", boolean()),
-        ],
-        &["name", "url", "secret", "events"],
-    );
-    let update_body = obj(
-        &[
-            ("name", string()),
-            ("url", string()),
-            ("secret", string()),
-            ("events", array(integer())),
-            ("description", string()),
-            ("enabled", boolean()),
-        ],
-        &["name", "url", "events", "enabled"],
-    );
-
     DocumentedRoutes::new()
         .documented(
             "/api/webhooks",
@@ -75,7 +51,7 @@ pub fn routes() -> DocumentedRoutes {
                     "创建 Webhook 订阅",
                     "`url` 必须是 http/https 绝对地址且全局唯一；`secret` 长度 16–256，用于 HMAC-SHA256 签名；`events` 取 1 crate.published、2 crate.yanked、3 crate.unyanked、4 owner.added、5 owner.removed，最多 16 项。",
                     vec![],
-                    Some(json_body(create_body, true)),
+                    Some(json_body(reference("CreateWebhookRequest"), true)),
                     with_ok(ok(Some(reference("WebhookEndpointView")))),
                 ),
             ],
@@ -101,7 +77,7 @@ pub fn routes() -> DocumentedRoutes {
                     "更新 Webhook 订阅",
                     "全量覆盖式更新；`secret` 省略或为 null 时保持原密钥不变。",
                     vec![path_id("webhook_id", "Webhook 订阅 ID")],
-                    Some(json_body(update_body, true)),
+                    Some(json_body(reference("UpdateWebhookRequest"), true)),
                     with_ok(ok(Some(reference("WebhookEndpointView")))),
                 ),
                 op(

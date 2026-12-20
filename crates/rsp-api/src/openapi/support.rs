@@ -145,11 +145,10 @@ pub fn ok_page_of(item: RefOr<Schema>) -> Response {
 
 /// 任务视图 schema：`result` 非空时把 `resultJson` 声明为内嵌 JSON 字符串。
 ///
-/// `resultJson` 在传输层是字符串，内容由各域任务结果结构决定；这里以
-/// [`crate::openapi::schema::platform::job_view`] 手写的 `JobView` 组件为底稿替换该属性，
-/// 用 `contentSchema` 表达内层结构，让任务结果 schema 从路径可达。
+/// `resultJson` 在传输层是字符串，内容由各域任务结果结构决定；这里以派生的
+/// `JobView` schema 为底稿替换该属性，用 `contentSchema` 表达内层结构，让任务结果 schema 从路径可达。
 pub fn job_view_with_result(result: Option<&str>) -> RefOr<Schema> {
-    let schema = crate::openapi::schema::platform::job_view();
+    let schema = <rsp_platform::job::JobView as utoipa::PartialSchema>::schema();
     let RefOr::T(Schema::Object(mut object)) = schema else {
         return schema;
     };

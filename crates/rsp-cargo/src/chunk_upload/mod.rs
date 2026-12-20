@@ -19,6 +19,7 @@ use chrono::{DateTime, Utc};
 use sea_orm::DatabaseConnection;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use utoipa::ToSchema;
 
 use rsp_common::{AppError, ErrorCode};
 use rsp_config::{CargoImportConfig, ChunkUploadConfig};
@@ -76,7 +77,7 @@ async fn mark_dispatch_failed(db: &DatabaseConnection, job_id: i64, message: &st
 }
 
 /// 创建分片上传会话请求。
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct CreateChunkUploadRequest {
     /// 上传类型，当前仅支持 5（仓库级离线包）。
@@ -98,6 +99,7 @@ pub struct CreateChunkUploadRequest {
     /// registry 编码，可选。
     pub registry_code: Option<String>,
     /// rustup 版本选择，仓库级离线包场景为空。
+    #[schema(value_type = Option<Object>)]
     pub selection: Option<serde_json::Value>,
 }
 
@@ -669,7 +671,6 @@ pub(crate) fn import_progress_reporter(
 mod storage;
 
 use storage::*;
-use utoipa::ToSchema;
 
 #[cfg(test)]
 mod tests {

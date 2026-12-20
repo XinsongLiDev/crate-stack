@@ -32,8 +32,8 @@ use crate::http_util::public_base_url;
 use crate::middleware::current_request_id;
 use crate::openapi::documented::DocumentedRoutes;
 use crate::openapi::support::{
-    array, binary_body, cargo_json, cargo_only, file, int64, json_body, obj, ok, ok_page_of, only,
-    op, path_param, query_param, reference, string, with_ok,
+    binary_body, cargo_json, cargo_only, file, int64, json_body, ok, ok_page_of, only, op,
+    path_param, query_param, reference, string, with_ok,
 };
 use crate::state::AppState;
 use rsp_platform::environment::EnvironmentService;
@@ -72,8 +72,6 @@ pub const PUBLISH_TEMP_DIRECTORY: &str = "tmp";
 
 /// 组装 Cargo registry 路由。
 pub fn routes() -> DocumentedRoutes {
-    let owner_request = obj(&[("users", array(string()))], &["users"]);
-
     DocumentedRoutes::new()
         .documented(
             "/api/cargo/{registry_code}/config.json",
@@ -166,7 +164,7 @@ pub fn routes() -> DocumentedRoutes {
                         path_param("registry_code", "registry 编码"),
                         path_param("crate_name", "crate 名称"),
                 ],
-                Some(json_body(owner_request.clone(), true)),
+                    Some(json_body(reference("CargoOwnerMutationRequest"), true)),
                 cargo_only(cargo_json("owner 变更结果")),
             ),
             op(
@@ -179,7 +177,7 @@ pub fn routes() -> DocumentedRoutes {
                         path_param("registry_code", "registry 编码"),
                         path_param("crate_name", "crate 名称"),
                 ],
-                Some(json_body(owner_request, true)),
+                    Some(json_body(reference("CargoOwnerMutationRequest"), true)),
                 cargo_only(cargo_json("owner 变更结果")),
             ),
             ],

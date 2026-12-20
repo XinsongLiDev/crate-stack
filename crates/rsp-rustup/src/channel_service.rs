@@ -44,7 +44,7 @@ const CHANNEL_MAX_LEN: usize = 64;
 const DESCRIPTION_MAX_LEN: usize = 512;
 
 /// 提升 channel 指针请求。
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct PromoteRustupChannelRequest {
     /// 内网 channel 名称。

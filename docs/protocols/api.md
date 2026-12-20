@@ -569,7 +569,7 @@ Web 管理端的「系统 → 接口文档」（路由 `/system/api-docs`，`met
 
 | 标签页 | 数据来源 | 说明 |
 | --- | --- | --- |
-| 端点列表 | `GET /api/openapi.json` | 原生渲染 127 条路径（157 个操作）、22 个分组与 91 个组件 schema，支持按分组与关键字过滤；点击行打开抽屉查看参数、请求体与响应字段 |
+| 端点列表 | `GET /api/openapi.json` | 原生渲染 128 条路径（158 个操作）、22 个分组与 122 个组件 schema，支持按分组与关键字过滤；点击行打开抽屉查看参数、请求体与响应字段 |
 | Swagger UI | `GET /swagger-ui/` | 以同源 `iframe` 内嵌后端自带的 Swagger UI 5.32.6（资源随二进制内嵌），可直接「Try it out」 |
 
 页面顶部另提供「打开 Swagger UI」「打开 JSON」与「复制文档地址」三个入口，便于把
@@ -616,27 +616,27 @@ Web 管理端的构建产物在**编译期**打进 `rsp-server`（`crates/rsp-ap
 
 路径元数据与 axum 路由**同源声明**：各路由模块在自己的 `routes()` 里用
 `DocumentedRoutes::documented(path, methods, operations)` 一次写出「路径 + 方法 + handler + 文档」，
-不存在第二份路径清单。组件 schema 分两类来源（见下文「组件 schema」），代码是文档的唯一事实来源。
+不存在第二份路径清单。组件 schema 均由结构体派生（见下文「组件 schema」），代码是文档的唯一事实来源。
 
 | 位置 | 职责 |
 | --- | --- |
 | `crates/rsp-api/src/openapi/documented.rs` | `DocumentedRoutes` 构建器：累积 axum 路由与 `(路径, 操作)` 条目，并提供 `paths_from` |
-| `crates/rsp-api/src/routes/*.rs` | 23 个路由模块的 `routes()` 同时声明路由与操作描述（共 127 条路径、157 个操作，含 `/api/health` 与 `/api/health/ready`） |
+| `crates/rsp-api/src/routes/*.rs` | 23 个路由模块的 `routes()` 同时声明路由与操作描述（共 128 条路径、158 个操作，含 `/api/health` 与 `/api/health/ready`） |
 | `crates/rsp-api/src/openapi/document.rs` | `document(paths)`：装配 `Info`、`Server`、`Tags`、两个安全方案与传入的路径 |
-| `crates/rsp-api/src/openapi/schema/mod.rs` | 组件注册：`components()` 对手写视图调用 `builder.schema(名称, 构造器)`，对派生视图调用 `register::<T>()`（内部 `schema_from::<T>()` + `T::schemas()` 递归收集嵌套类型） |
-| `crates/rsp-api/src/openapi/schema/platform.rs` | `rsp-platform` 的 21 个领域视图的手写构造器：字段名、类型、必填项与描述在此维护 |
+| `crates/rsp-api/src/openapi/schema/mod.rs` | 组件注册：`components()` 对所有视图与请求 DTO 调用 `register::<T>()`（内部 `schema_from::<T>()` + `T::schemas()` 递归收集嵌套类型） |
 | `crates/rsp-api/src/openapi/support.rs` | 统一构造函数：`op`、`ok`、`ok_page_of`、`page_of`、`job_view_with_result`、`cargo_only`、`path_param`、`json_body` 等 |
 | `crates/rsp-api/src/openapi/routes.rs` | `GET /api/openapi.json` 与 Swagger UI 静态资源 |
 
 依赖 `utoipa`（启用 `macros` 与 `chrono` feature）的是 `rsp-common`、`rsp-infra`、`rsp-cargo`、
-`rsp-rustup` 与 `crates/rsp-api`：这些 crate 的对外视图在结构体上标 `#[derive(ToSchema)]`，改字段即改文档。
-`rsp-platform` **不依赖 `utoipa`**：领域层不承载接口协议，它的 21 个视图
-（`JobView`、`RepositoryView`、`ProxyRepositoryView`、`AdminRoleView`、`ArtifactView`、
-`StorageUsageView`、`WebhookDeliveryView` 等）由 `openapi/schema/platform.rs` 手写构造器维护，
-字段必须与该 crate 中同名结构体的 `serde` 输出逐一对应。
+`rsp-rustup`、`rsp-platform` 与 `crates/rsp-api`：这些 crate 的对外视图与请求 DTO 在结构体上标
+`#[derive(ToSchema)]`，改字段即改文档。`rsp-platform` 的 21 个领域视图（`JobView`、
+`RepositoryView`、`ProxyRepositoryView`、`AdminRoleView`、`ArtifactView`、`StorageUsageView`、
+`WebhookDeliveryView` 等）同样由派生维护，不再存在手写构造器；只有没有对应 Rust 结构的
+健康检查响应在 `routes/system.rs` 内联手写。
 
-因此新增视图要么派生（api / cargo / rustup / infra 侧），要么在 `platform.rs` 补构造器并注册；
-两条路径都必须让集成测试的 `$ref` 可解析性与可达性断言通过。取舍与替代方案见
+因此新增视图或请求 DTO 时，在定义处派生 `ToSchema` 并在 `components()` 里 `register::<T>()`；
+路由请求体用 `json_body(reference("DTO 名称"), required)`，不再手写 `obj()`。集成测试的 `$ref`
+可解析性与可达性断言会兜底。取舍与替代方案见
 [ADR 0008](../decisions/0008-task-openapi-and-test-scope.md)。
 
 文档对象在 `build_routes` 装配路由时由 `paths_from(entries)` 一次性构建，并以 `Arc` 随
@@ -684,29 +684,25 @@ Cargo 协议的二进制下载端点仍用 `only(file(...))`，它们不返回 J
 
 ### 组件 schema
 
-组件共 **91 个**，命名即 Rust 类型名（如 `RustupSyncTaskView`）。来源分两类：
+组件共 **122 个**，命名即 Rust 类型名（如 `RustupSyncTaskView`）。全部由结构体标
+`#[derive(ToSchema)]` 派生，按名称去重后在 `components()` 里用 `register::<T>()` 注册；嵌套结构
+（如 `CargoErrorDetail`、`CargoImportCompletenessReport`、`RustupMatrixEntryView`、`HostInfo`、
+`LogFileEntry`）由 `T::schemas()` 递归收集，不需要单独登记。
 
-- **派生视图**（`rsp-common`、`rsp-infra`、`rsp-cargo`、`rsp-rustup`、`crates/rsp-api`）：结构体标 `#[derive(ToSchema)]`，
-  按名称去重后注册；嵌套结构（如 `CargoErrorDetail`、`CargoImportCompletenessReport`、
-  `RustupMatrixEntryView`、`HostInfo`、`LogFileEntry`）由 `T::schemas()` 递归收集，不需要单独登记。
-- **手写视图**（`rsp-platform` 的 21 个领域组件）：由 `openapi/schema/platform.rs` 的构造器描述，
-  覆盖任务（`JobView`）、仓库与代理（`RepositoryView`、`ProxyRepositoryView`、`ProxyBindingView`…）、
-  Admin（`AdminSessionView`、`AdminRoleView`、`AdminUserView`）、制品（`ArtifactView`）、
-  仪表盘与网络环境（`DashboardView`、`NetworkEnvironmentView`）、存储用量（`StorageUsageView` 及其
-  `StorageFilesystemView`、`StorageUsageEntry`）、Webhook（`WebhookEndpointView`、`WebhookDeliveryView`）。
-  这 21 个组件（含 `StorageFilesystemView`、`StorageUsageEntry`、`ProxyUpstreamEndpointView` 三个嵌套结构）
-  无法被 `T::schemas()` 收集，必须在 `components()` 里用 `builder.schema(名称, 构造器)` **显式注册**。
-
-两类来源合计覆盖错误体、任务结果外壳、仓库与代理、制品、Admin、Cargo 版本、
-rustup 快照/同步/导出/缓存、系统指标、存储用量与 Webhook。
+来源覆盖 `rsp-platform` 的 21 个领域视图（任务 `JobView`、仓库与代理、Admin、制品、仪表盘与
+网络环境、存储用量、Webhook）、各域请求 DTO（Admin、Webhook、仓库与代理、Cargo 用户与导出、
+分片上传、本地扫描、rustup 同步/导出/缓存/通道/仓库包），以及错误体、任务结果外壳、Cargo 版本、
+rustup 快照/同步/导出/缓存、系统指标、存储用量与 Webhook。唯一保留的手写 schema 是没有对应 Rust
+结构的 `/api/health` 与 `/api/health/ready` 响应体，它们内联在 `routes/system.rs` 的端点描述里，
+不注册为组件。
 
 需要内联展开的字段用 `#[schema(inline)]` 标记：泛型外壳 `PageResult<T>` 只能内联
 （否则会生成 `PageResult_RustupSyncTaskFileView` 这类带类型参数的组件名），
 `RustupSyncTaskLiveView.files` 即为此例。其余分页端点用 `ok_page_of(item)` 内联声明
 `items` 的元素类型，保留统一的 `{items, page, size, total, hasNext}` 形状。
 
-内部中间结构（如 `CargoRepositoryExportBundleResult`）不派生 `ToSchema`，也不注册为组件，
-避免出现无人引用的孤儿 schema；`rsp-platform` 的领域结构体更不派生（该 crate 不依赖 `utoipa`）。
+内部中间结构（如 `CargoRepositoryExportBundleResult`、`CargoRepositoryExportSelection`）不派生
+`ToSchema`，也不注册为组件，避免出现无人引用的孤儿 schema。
 
 引用不存在的 schema 会让 Swagger UI 显示断链。集成测试 `openapi_references_are_resolvable`
 递归扫描全部 `$ref`，任何未注册的组件名都会让测试失败——新增引用前必须先注册 schema。
@@ -719,7 +715,7 @@ rustup 快照/同步/导出/缓存、系统指标、存储用量与 Webhook。
 
 | 用例 | 断言 |
 | --- | --- |
-| `openapi_document_exposes_all_paths` | `openapi = 3.1.0`、标题正确、路径数 = 127、操作数 = 157、schema 数 = 91、关键路径齐全、组件与安全方案存在 |
+| `openapi_document_exposes_all_paths` | `openapi = 3.1.0`、标题正确、路径数 = 128、操作数 = 158、schema 数 = 122、关键路径齐全、组件与安全方案存在 |
 | `openapi_references_are_resolvable` | 全部 `$ref` 指向已注册 schema |
 | `openapi_schemas_are_reachable_from_paths` | 全部已注册 schema 都能从 `paths` 沿 `$ref` 到达，不存在孤儿组件 |
 | `openapi_document_has_tags_and_servers` | 标签数 = 22、`servers[0].url = /` |
@@ -746,14 +742,10 @@ rustup 快照/同步/导出/缓存、系统指标、存储用量与 Webhook。
 1. 在 `crates/rsp-api/src/routes/` 实现 handler。
 2. 在该模块 `routes()` 里用 `.documented(path, methods, vec![op(...)])` 同时注册路由与文档，
    路径字符串只写一次；带 `{snake_case}` 参数与 `{*path}` 通配符的路由照 axum 语法书写即可。
-3. 若响应引用了新的视图类型，按来源二选一：
-   - `rsp-common` / `rsp-infra` / `rsp-cargo` / `rsp-rustup` / `rsp-api` 的结构体：加 `#[derive(ToSchema)]`（嵌套类型同样派生，
-     会被 `T::schemas()` 递归收集），再在 `openapi/schema/mod.rs` 的 `components()` 里用
-     `register::<T>(builder, &mut nested)` 注册。
-   - `rsp-platform` 的结构体：**不要**引入 `utoipa`（领域层不承载接口协议），在
-     `openapi/schema/platform.rs` 补一个构造器，并在 `components()` 里用
-     `builder.schema("名称", platform::xxx_view())` 注册；手写 schema 的字段名、可选性、`required`
-     必须与该结构体的 `serde` 输出逐一对齐。
+3. 若响应或请求体引用了新的视图类型或 DTO：在定义处加 `#[derive(ToSchema)]`（嵌套类型同样派生，
+   会被 `T::schemas()` 递归收集），再在 `openapi/schema/mod.rs` 的 `components()` 里用
+   `register::<T>(builder, &mut nested)` 注册；请求体用 `json_body(reference("DTO 名称"), required)`，
+   禁止再手写 `obj()` 字段。只有确实没有对应 Rust 结构的响应（如健康检查）才允许内联手写。
 
    分页响应用 `ok_page_of(item)` 声明元素类型，任务查询用 `job_view_with_result(Some("<结果 schema>"))`。
 4. 运行 `cargo test -p rsp-api --offline --test openapi` 与

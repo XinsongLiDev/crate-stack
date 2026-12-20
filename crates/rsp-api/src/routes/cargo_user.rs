@@ -18,19 +18,13 @@ use crate::error::ApiError;
 use crate::middleware::current_request_id;
 use crate::openapi::documented::DocumentedRoutes;
 use crate::openapi::support::{
-    int64, json_body, obj, ok, ok_page_of, op, path_param, query_param, reference, string, with_ok,
+    int64, json_body, ok, ok_page_of, op, path_param, query_param, reference, string, with_ok,
 };
 use crate::routes::repository::PageQuery;
 use crate::state::AppState;
 
 /// 组装 Cargo 用户管理路由。
 pub fn routes() -> DocumentedRoutes {
-    let create_body = obj(
-        &[("username", string()), ("description", string())],
-        &["username"],
-    );
-    let update_body = obj(&[("description", string())], &[]);
-
     DocumentedRoutes::new()
         .documented(
             "/api/admin/cargo-users",
@@ -56,7 +50,7 @@ pub fn routes() -> DocumentedRoutes {
                 "创建 Cargo 用户",
                 "用户名 3–128 字符且仅含 `A-Za-z0-9_-`，描述不超过 512 字符；响应中的 `token` 为明文，仅本次返回。",
                 vec![],
-                Some(json_body(create_body, true)),
+                Some(json_body(reference("CargoUserCreateRequest"), true)),
                 with_ok(ok(Some(reference("CargoUserResponse")))),
             ),
             ],
@@ -82,7 +76,7 @@ pub fn routes() -> DocumentedRoutes {
                     "更新 Cargo 用户描述",
                     "仅允许修改描述，用户名不可变更。",
                     vec![path_param("username", "用户名")],
-                    Some(json_body(update_body, true)),
+                    Some(json_body(reference("CargoUserUpdateRequest"), true)),
                     with_ok(ok(Some(reference("CargoUserResponse")))),
                 ),
                 op(

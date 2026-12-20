@@ -10,6 +10,7 @@ use rsp_config::{Config, DeploymentMode};
 use rsp_infra::entity::proxy_repository;
 use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter};
 use serde::Serialize;
+use utoipa::ToSchema;
 
 use crate::proxy::support::{
     build_upstream_uri, cargo_crate_download_path, ensure_capability_allowed, rustup_dist_path,
@@ -50,7 +51,7 @@ impl NetworkEnvironment {
 }
 
 /// 网络环境与部署能力响应。
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct NetworkEnvironmentView {
     /// 部署模式稳定 code。

@@ -22,8 +22,8 @@ use crate::file_response::file_response_with_cache;
 use crate::middleware::current_request_id;
 use crate::openapi::documented::DocumentedRoutes;
 use crate::openapi::support::{
-    array, boolean, file, int64, integer, json_body, obj, ok, only, op, path_id, query_param,
-    reference, string, with_ok,
+    boolean, file, int64, integer, json_body, ok, only, op, path_id, query_param, reference,
+    string, with_ok,
 };
 use crate::state::AppState;
 
@@ -85,17 +85,6 @@ pub struct ManifestDownloadQuery {
 
 /// 注册 rustup 缓存路由。
 pub fn routes() -> DocumentedRoutes {
-    let trim = obj(
-        &[
-            ("entryIds", array(int64())),
-            ("proxyRepositoryId", int64()),
-            ("namespace", integer()),
-            ("before", string()),
-            ("dryRun", boolean()),
-        ],
-        &[],
-    );
-
     DocumentedRoutes::new()
         .documented(
             "/api/rustup/cache",
@@ -214,7 +203,7 @@ pub fn routes() -> DocumentedRoutes {
                 "裁剪已拉取的 rustup 缓存",
                 "传 entryIds 精确删除，或按代理 / 命名空间 / 时间批量裁剪；dryRun=true 不删文件，按与真实执行相同的判据返回 matchedEntries、deletedEntries（计划删除）、retainedEntries 与 bytesFreed（按登记体积估算）。只作用于 proxy_cache_entry，仍被快照引用、正在下载或位于引导目录的文件一律保留。",
                 vec![],
-                Some(json_body(trim, false)),
+            Some(json_body(reference("TrimRustupCacheRequest"), false)),
                 with_ok(ok(Some(reference("TrimRustupCacheView")))),
             )],
         )

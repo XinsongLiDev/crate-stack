@@ -149,7 +149,7 @@ static DOWNLOAD_SEMAPHORES: OnceLock<Mutex<HashMap<usize, Arc<tokio::sync::Semap
     OnceLock::new();
 
 /// 创建 rustup 同步任务请求。
-#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct CreateRustupSyncTaskRequest {
     /// channel 名称，与 version 二选一。

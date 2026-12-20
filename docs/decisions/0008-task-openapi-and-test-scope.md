@@ -1,6 +1,6 @@
 # ADR 0008：任务编排、OpenAPI 组件与测试基建的取舍
 
-本文档回答什么：为什么本地扫描与分片上传**不**迁到 `JobTaskHandler` 骨架、为什么 OpenAPI 组件改为 `#[derive(ToSchema)]` 派生（以及此前为何手写、为何领域层又改回手写）、为什么基准只在本地跑而不进 CI、为什么保留若干进程级单例，以及为什么依赖里仍有重复版本。
+本文档回答什么：为什么本地扫描与分片上传**不**迁到 `JobTaskHandler` 骨架、为什么 OpenAPI 组件统一改为 `#[derive(ToSchema)]` 派生（以及此前为何手写、为何领域层曾例外手写后又撤销）、为什么基准只在本地跑而不进 CI、为什么保留若干进程级单例，以及为什么依赖里仍有重复版本。
 
 - 状态：已接受
 - 日期：2026-12-12
@@ -41,7 +41,7 @@ DTO 重构不会静默改变文档」。
 本身就是对外契约声明，再抄一份不产生额外约束，只产生额外维护成本。
 
 **上一版决策（下方 2026-12-15 修订已收窄其适用范围）**：被文档引用的 DTO 一律 `#[derive(ToSchema)]`，`crates/rsp-api/src/openapi/schema/mod.rs`
-只用 `register::<T>()`（内部 `schema_from::<T>()`）注册，嵌套类型由 `T::schemas()` 递归收集。当前组件数 87
+只用 `register::<T>()`（内部 `schema_from::<T>()`）注册，嵌套类型由 `T::schemas()` 递归收集。当时组件数 87
 （64 个对外视图 + 23 个被引用的嵌套结构）。「独立成层」的诉求改由测试承担：
 `openapi_schemas_are_reachable_from_paths` 保证注册的组件都被引用，
 `openapi_document_exposes_all_paths` 固定路径数与组件数，任何契约变更都会显式失败。
@@ -51,7 +51,7 @@ DTO 重构不会静默改变文档」。
 
 **2026-12-15 修订（领域层不再派生）**：上一版把派生用到了 `rsp-platform`，使领域 crate 反向依赖
 Web 框架生态的 `utoipa`，违反依赖方向（`rsp-api → rsp-platform`，领域层不应知道 HTTP 契约）。
-现决策：
+当时决策：
 
 - `crates/rsp-platform` **不依赖 `utoipa`**，其 21 个领域视图（`JobView`、`RepositoryView`、
   `ProxyRepositoryView`、`ProxyBindingView`、`AdminSessionView`、`ArtifactView`、`DashboardView`、
@@ -61,10 +61,27 @@ Web 框架生态的 `utoipa`，违反依赖方向（`rsp-api → rsp-platform`�
 - `rsp-common`、`rsp-infra`、`rsp-cargo`、`rsp-rustup`、`crates/rsp-api` 的视图继续 `#[derive(ToSchema)]`，
   仍用 `register::<T>()` 注册。这些 crate 都在 `rsp-api` 之下（或是它自身），
   `utoipa` 依赖不构成反向依赖。
-- 组件总数与名称不变（87 个），改造前后对 `/api-docs/openapi.json` 做过逐字段比对：
+- 组件总数与名称不变（当时 87 个），改造前后对 `/api-docs/openapi.json` 做过逐字段比对：
   21 个手写组件与派生结果完全一致。漂移风险由同一组集成测试兜底
   （`openapi_references_are_resolvable`、`openapi_schemas_are_reachable_from_paths`）以及
   「手写 schema 必须与同名结构体的 `serde` 输出对齐」的代码评审约定承担。
+
+**2026-12-20 修订（撤销领域层例外）**：手写 `platform.rs` 继续维护 738 行、21 个视图与
+路由请求体，字段漂移和双份维护的成本已经超过依赖方向上的顾虑。现决策：
+
+- `rsp-platform` 增加 `utoipa` 依赖并撤销上述例外：21 个领域视图与 Admin/Webhook/仓库/代理的
+  请求 DTO 全部 `#[derive(ToSchema)]`，`crates/rsp-api/src/openapi/schema/platform.rs` 删除。
+  `utoipa` 只提供派生宏与 schema 数据类型，不引入 Web 框架依赖。
+- 各域路由的请求体构造从手写 `obj()` 改为 `json_body(reference("DTO 名称"), required)`；
+  Cargo/rustup 的请求 DTO 同步派生 `ToSchema` 并注册。仅无对应 Rust 结构的健康检查响应
+  （`routes/system.rs`）保留内联手写 schema。
+- 组件总数由 91 个变为 122 个（新增 31 个请求 DTO 相关组件；`CargoRepositoryExportSelection`
+  等内部中间结构仍不派生也不注册）。`crates/rsp-api/tests/openapi.rs` 与
+  `docs/protocols/api.md` 的计数同步更新（另含此前已加入的 `POST /api/rustup/sync-tasks/{task_id}/supplement`，
+  路径 128、操作 158）。
+- 正：领域层不承载 HTTP 路由的定位不变，但 schema 的字段名、可选性、`required` 与 `serde` 由同一份
+  结构定义保证；新增请求 DTO 只需派生与注册两行。
+- 负：`rsp-platform` 的依赖树增加 `utoipa`（仅宏与 schema 数据模型）。
 
 ### 3. 基准只在本地跑，不设 CI 门禁
 
@@ -109,10 +126,10 @@ Web 框架生态的 `utoipa`，违反依赖方向（`rsp-api → rsp-platform`�
 ## 后果
 
 - 正：后续迭代不必重新论证上述五项，避免反复试错；骨架保持单一职责，不为个别任务开分支。
-- 正：OpenAPI 组件在 api / cargo / rustup / infra 侧由 DTO 派生，新增字段只改一处，契约变更会由集成测试显式暴露。
+- 正：OpenAPI 组件全部由 DTO 派生（含 platform / 请求 DTO），新增字段只改一处，契约变更会由集成测试显式暴露。
 - 正：进程级单例的保留理由有据可查，新人不会误把它们当作待清理的技术债。
 - 负：本地扫描与分片上传的生命周期仍与骨架并行存在两套写法，改动进度语义时需同时看两处。
-- 负：`rsp-platform` 的 21 个视图需要在 `openapi/schema/platform.rs` 手工同步，改字段时要同时改两处（换来领域层不依赖 `utoipa`）。
+- 负：`rsp-platform` 新增 `utoipa` 依赖（2026-12-20 起），不再保持领域层完全零接口工具依赖。
 
 ## 参考
 

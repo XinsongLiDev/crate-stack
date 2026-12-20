@@ -31,6 +31,7 @@ futures-util = "0.3"
 argon2 = "0.6"
 cookie = "0.18"
 moka = { version = "0.12", features = ["sync"] }
+utoipa.workspace = true
 
 [dev-dependencies]
 rsp-infra = { workspace = true, features = ["testing"] }

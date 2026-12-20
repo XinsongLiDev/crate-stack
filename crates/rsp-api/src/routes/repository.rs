@@ -31,8 +31,8 @@ use crate::multipart_stream::{
 };
 use crate::openapi::documented::DocumentedRoutes;
 use crate::openapi::support::{
-    array, boolean, file, int64, integer, json_body, multipart_body, obj, ok, ok_page_of, only, op,
-    path_id, path_param, query_param, reference, string, with_ok,
+    boolean, file, int64, json_body, multipart_body, ok, ok_page_of, only, op, path_id, path_param,
+    query_param, reference, string, with_ok,
 };
 use crate::routes::cargo_repository::bundle_response;
 use crate::state::AppState;
@@ -63,36 +63,6 @@ impl PageQuery {
 
 /// 组装仓库域路由。
 pub fn routes() -> DocumentedRoutes {
-    let create_body = obj(
-        &[
-            ("code", string()),
-            ("name", string()),
-            ("kind", integer()),
-            ("description", string()),
-            ("enabled", boolean()),
-        ],
-        &["code", "name", "kind"],
-    );
-    let member = obj(
-        &[
-            ("proxyRepositoryId", int64()),
-            ("failoverPolicy", string()),
-            ("enabled", boolean()),
-        ],
-        &["proxyRepositoryId"],
-    );
-    let config = obj(
-        &[
-            ("code", string()),
-            ("name", string()),
-            ("kind", integer()),
-            ("description", string()),
-            ("enabled", boolean()),
-            ("proxyMembers", array(member)),
-        ],
-        &["code", "name", "kind"],
-    );
-
     DocumentedRoutes::new()
         .documented(
             "/api/repositories",
@@ -118,7 +88,7 @@ pub fn routes() -> DocumentedRoutes {
                 "创建仓库",
                 "`code` 归一化为小写且仅含 `[a-z0-9_-]`，创建后不可变更。",
                 vec![],
-                Some(json_body(create_body, true)),
+                Some(json_body(reference("CreateRepositoryRequest"), true)),
                 with_ok(ok(Some(reference("RepositoryView")))),
             ),
             ],
@@ -147,7 +117,7 @@ pub fn routes() -> DocumentedRoutes {
                 "创建仓库并配置代理成员",
                 "在同一事务内创建仓库并写入代理成员绑定。",
                 vec![],
-                Some(json_body(config.clone(), true)),
+                Some(json_body(reference("RepositoryConfigRequest"), true)),
                 with_ok(ok(Some(reference("RepositoryConfigView")))),
             ),
             ],
@@ -173,7 +143,7 @@ pub fn routes() -> DocumentedRoutes {
                     "更新仓库配置",
                     "`kind` 与 `code` 不可变更；代理成员整体替换。",
                     vec![path_id("repository_id", "仓库 ID")],
-                    Some(json_body(config.clone(), true)),
+                Some(json_body(reference("RepositoryConfigRequest"), true)),
                     with_ok(ok(Some(reference("RepositoryConfigView")))),
                 ),
                 op(

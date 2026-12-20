@@ -16,6 +16,7 @@ use sea_orm::{
     QueryOrder, Set,
 };
 use serde::{Deserialize, Serialize};
+use utoipa::ToSchema;
 
 /// 角色编码最小长度。
 const CODE_MIN_LEN: usize = 2;
@@ -27,7 +28,7 @@ const NAME_MAX_LEN: usize = 64;
 const DESCRIPTION_MAX_LEN: usize = 512;
 
 /// 角色视图。
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct AdminRoleView {
     /// 主键。
@@ -51,7 +52,7 @@ pub struct AdminRoleView {
 }
 
 /// 新建角色请求。
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AdminRoleCreateRequest {
     /// 稳定编码，小写字母、数字、下划线、中划线。
@@ -69,7 +70,7 @@ pub struct AdminRoleCreateRequest {
 }
 
 /// 更新角色请求，字段为空表示不改。
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AdminRoleUpdateRequest {
     /// 展示名称。

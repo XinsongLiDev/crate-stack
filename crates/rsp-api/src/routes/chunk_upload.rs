@@ -21,30 +21,13 @@ use crate::middleware::current_request_id;
 use crate::multipart_stream::stream_named_field_to_file;
 use crate::openapi::documented::DocumentedRoutes;
 use crate::openapi::support::{
-    int64, integer, json_body, multipart_body, obj, object, ok, op, path_id, path_param, reference,
-    string, with_ok,
+    json_body, multipart_body, ok, op, path_id, path_param, reference, with_ok,
 };
 use crate::routes::cargo_repository::body_limit_layer;
 use crate::state::AppState;
 
 /// 组装分片上传路由。
 pub fn routes() -> DocumentedRoutes {
-    let create = obj(
-        &[
-            ("uploadType", integer()),
-            ("fileName", string()),
-            ("totalSize", int64()),
-            ("sha256", string()),
-            ("chunkSize", int64()),
-            ("toolchain", string()),
-            ("target", string()),
-            ("repositoryKind", integer()),
-            ("registryCode", string()),
-            ("selection", object()),
-        ],
-        &[],
-    );
-
     DocumentedRoutes::new()
         .documented(
             "/api/chunk-uploads",
@@ -56,7 +39,7 @@ pub fn routes() -> DocumentedRoutes {
                 "创建分片上传会话",
                 "`chunkSize` 默认 64 MiB，允许 1 MiB–512 MiB；单次上传总大小上限 256 GiB。",
                 vec![],
-                Some(json_body(create, true)),
+                Some(json_body(reference("CreateChunkUploadRequest"), true)),
                 with_ok(ok(Some(reference("ChunkUploadSessionResponse")))),
             )],
         )

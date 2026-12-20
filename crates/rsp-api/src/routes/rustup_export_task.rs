@@ -19,28 +19,13 @@ use crate::error::ApiError;
 use crate::middleware::current_request_id;
 use crate::openapi::documented::DocumentedRoutes;
 use crate::openapi::support::{
-    array, boolean, file, int64, integer, job_view_with_result, json_body, obj, ok, only, op,
-    path_id, path_param, reference, string, with_ok,
+    file, job_view_with_result, json_body, ok, only, op, path_id, path_param, reference, with_ok,
 };
 use crate::routes::cargo_repository::bundle_response;
 use crate::state::AppState;
 
 /// 组装 rustup 导出任务路由。
 pub fn routes() -> DocumentedRoutes {
-    let selection = obj(&[("version", string()), ("channel", string())], &[]);
-    let create = obj(
-        &[
-            ("mode", integer()),
-            ("versions", array(string())),
-            ("versionSelections", array(selection)),
-            ("downloadedOnly", boolean()),
-            ("includeReleaseCatalog", boolean()),
-            ("includeChannelPointers", boolean()),
-            ("maxVolumeSizeBytes", int64()),
-        ],
-        &[],
-    );
-
     DocumentedRoutes::new()
         .documented(
             "/api/rustup/export-tasks",
@@ -52,7 +37,7 @@ pub fn routes() -> DocumentedRoutes {
                 "创建 rustup 导出任务",
                 "`mode` 取 1 全量、2 指定版本；`maxVolumeSizeBytes` 不得小于 64 MiB。",
                 vec![],
-                Some(json_body(create, false)),
+                Some(json_body(reference("CreateRustupExportTaskRequest"), false)),
                 with_ok(ok(Some(reference("JobView")))),
             )],
         )

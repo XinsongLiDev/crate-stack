@@ -106,7 +106,7 @@ pub const IMPORT_STAGING_DIRECTORY: &str = "rustup/imports/staging";
 pub const METADATA_TMP_DIRECTORY: &str = "tmp";
 
 /// 导出筛选条件。
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
 #[serde(rename_all = "camelCase", default, deny_unknown_fields)]
 pub struct RustupRepositoryExportSelection {
     /// 选择模式，缺省为全部。
@@ -126,7 +126,7 @@ pub struct RustupRepositoryExportSelection {
 }
 
 /// 导入筛选条件。
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
 #[serde(rename_all = "camelCase", default, deny_unknown_fields)]
 pub struct RustupRepositoryImportSelection {
     /// 版本链选择。
@@ -371,7 +371,7 @@ pub struct RustupSnapshotBundleMatrixEntry {
 }
 
 /// 多卷清单。
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct RustupRepositoryV2MultiVolumeManifest {
     /// 格式标识。
@@ -472,7 +472,7 @@ pub struct RustupRepositoryMultiVolumeExportResponse {
 }
 
 /// 多卷上传会话创建请求。
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
 #[serde(rename_all = "camelCase", default, deny_unknown_fields)]
 pub struct RustupMultiVolumeUploadSessionRequest {
     /// 多卷清单。

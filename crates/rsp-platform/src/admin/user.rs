@@ -16,6 +16,7 @@ use sea_orm::{
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use utoipa::ToSchema;
 
 use super::role::AdminRoleService;
 
@@ -35,7 +36,7 @@ const DESCRIPTION_MAX_LEN: usize = 512;
 const MIN_SUPER_ADMINS: u64 = 1;
 
 /// 用户视图。
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct AdminUserView {
     /// 主键。
@@ -61,7 +62,7 @@ pub struct AdminUserView {
 }
 
 /// 新建用户请求。
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AdminUserCreateRequest {
     /// 登录名。
@@ -96,7 +97,7 @@ impl std::fmt::Debug for AdminUserCreateRequest {
 }
 
 /// 更新用户请求，字段为空表示不改。
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AdminUserUpdateRequest {
     /// 新口令，非空时重置。
