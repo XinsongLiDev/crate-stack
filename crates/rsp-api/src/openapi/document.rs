@@ -3,7 +3,7 @@
 use utoipa::openapi::info::{ContactBuilder, Info};
 use utoipa::openapi::path::Paths;
 use utoipa::openapi::security::{ApiKey, ApiKeyValue, SecurityScheme};
-use utoipa::openapi::{Components, OpenApi, OpenApiBuilder, Server, Tag};
+use utoipa::openapi::{Components, OpenApi, OpenApiBuilder, RefOr, Required, Server, Tag};
 
 use crate::openapi::schema;
 
@@ -43,7 +43,8 @@ const TAGS: &[(&str, &str)] = &[
 /// 构建完整的 OpenAPI 文档。
 ///
 /// `paths` 来自各路由模块 `routes()` 累积的文档条目，与 axum 路由同源。
-pub fn document(paths: Paths) -> OpenApi {
+pub fn document(mut paths: Paths) -> OpenApi {
+    normalize_optional_request_bodies(&mut paths);
     let info = Info::builder()
         .title(TITLE)
         .version(env!("CARGO_PKG_VERSION"))
@@ -67,6 +68,31 @@ pub fn document(paths: Paths) -> OpenApi {
         .components(Some(components()))
         .tags(Some(tags))
         .build()
+}
+
+/// utoipa 对非必填请求体会省略 `required`，这里补回显式 `false`，保持迁移前逐字段一致。
+fn normalize_optional_request_bodies(paths: &mut Paths) {
+    for item in paths.paths.values_mut() {
+        for operation in [
+            &mut item.get,
+            &mut item.put,
+            &mut item.post,
+            &mut item.delete,
+            &mut item.options,
+            &mut item.head,
+            &mut item.patch,
+            &mut item.trace,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if let Some(RefOr::T(body)) = operation.request_body.as_mut()
+                && body.required.is_none()
+            {
+                body.required = Some(Required::False);
+            }
+        }
+    }
 }
 
 /// 组装组件：业务 schema 与两个安全方案。
