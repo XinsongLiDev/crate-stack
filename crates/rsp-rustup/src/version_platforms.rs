@@ -451,6 +451,7 @@ fn build_platform_view(
     warnings: Vec<String>,
 ) -> RustupVersionPlatformsView {
     let mut grouped: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut wildcard_components: BTreeSet<String> = BTreeSet::new();
     for (package, target, host) in files {
         let package = package.trim().to_ascii_lowercase();
         if package.is_empty() {
@@ -463,6 +464,8 @@ fn build_platform_view(
         }
         .to_ascii_lowercase();
         if triple.is_empty() || triple == "*" {
+            // target = "*" 的包（如 rust-src）不依赖具体平台，可被所有平台选择。
+            wildcard_components.insert(package);
             continue;
         }
         grouped.entry(triple).or_default().insert(package);
@@ -470,7 +473,11 @@ fn build_platform_view(
     let mut host_platforms = Vec::new();
     let mut target_platforms = Vec::new();
     for (triple, packages) in &grouped {
-        let components: Vec<String> = packages.iter().cloned().collect();
+        let components: Vec<String> = packages
+            .iter()
+            .chain(wildcard_components.iter())
+            .cloned()
+            .collect();
         let is_host = HOST_BASE_PACKAGES
             .iter()
             .all(|required| packages.contains(*required))
@@ -662,6 +669,49 @@ mod tests {
                 .expect_err("不存在的平台应被拒绝");
         assert_eq!(error.code(), ErrorCode::CargoExportFileNameInvalid);
         assert!(error.message().contains("不支持主机平台"));
+    }
+
+    #[test]
+    fn wildcard_component_is_available_on_all_platforms() {
+        let manifest = RustupManifest {
+            version: "1.99.0".to_owned(),
+            release_date: None,
+            files: vec![
+                manifest_file("rust", "x86_64-unknown-linux-gnu", true),
+                manifest_file("rust-std", "wasm32-unknown-unknown", true),
+                manifest_file("rust-src", "*", true),
+            ],
+            matrix_entries: Vec::new(),
+        };
+        let view = platforms_from_manifest(
+            "1.99.0",
+            "1.99.0",
+            PLATFORMS_SOURCE_SNAPSHOT,
+            &manifest,
+            Vec::new(),
+        );
+        assert_eq!(view.host_platforms.len(), 1);
+        assert_eq!(view.target_platforms.len(), 2);
+        for platform in view
+            .host_platforms
+            .iter()
+            .chain(view.target_platforms.iter())
+        {
+            assert!(
+                platform.components.iter().any(|item| item == "rust-src"),
+                "{} 应包含通配组件 rust-src",
+                platform.triple
+            );
+        }
+        assert!(
+            validate_scope_against_view(
+                &view,
+                &["x86_64-unknown-linux-gnu".to_owned()],
+                &[],
+                &["rust-src".to_owned()],
+            )
+            .is_ok()
+        );
     }
 
     #[test]
