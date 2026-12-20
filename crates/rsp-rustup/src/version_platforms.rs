@@ -7,15 +7,13 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use futures_util::TryStreamExt;
 use rsp_common::{AppError, ErrorCode};
 use rsp_config::Config;
 use rsp_infra::entity::{rustup_channel_pointer, rustup_package_file, rustup_snapshot};
 use rsp_infra::storage::LocalStorage;
 use rsp_platform::proxy::ProxyHealthRegistry;
-use rsp_platform::proxy::http_client::client_with_total_timeout;
-use rsp_platform::proxy::support::{build_upstream_uri, rustup_dist_path};
-use rsp_platform::proxy::{ProxyEndpointKind, ProxyService};
+use rsp_platform::proxy::support::rustup_dist_path;
+use rsp_platform::proxy::{EffectiveProxyEndpoint, ProxyEndpointKind, ProxyFetcher, ProxyService};
 use rsp_platform::repository::DEFAULT_RUSTUP_REPOSITORY_CODE;
 use sea_orm::sea_query::ExprTrait;
 use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, QueryOrder};
@@ -29,7 +27,7 @@ use crate::path::{
     parse_identity,
 };
 use crate::snapshot_sync::SNAPSHOT_MODE_FULL;
-use crate::sync_task::{ProxySnapshot, describe_error};
+use crate::sync_task::ProxySnapshot;
 use crate::version::{is_rolling_channel, normalize_version};
 
 /// manifest 只来自快照时的平台目录来源标识。
@@ -68,7 +66,7 @@ pub struct RustupVersionPlatformsView {
     pub host_platforms: Vec<RustupVersionPlatformView>,
     /// 可作为目标平台的三元组。
     pub target_platforms: Vec<RustupVersionPlatformView>,
-    /// 解析过程中的非致命提示（例如某个代理失败后改用下一个）。
+    /// 解析过程中的非致命提示；代理失败自动切换只写入服务端日志，不在此返回。
     pub warnings: Vec<String>,
 }
 
@@ -362,51 +360,29 @@ impl RustupVersionPlatformsService {
                 .collect::<Vec<_>>()
                 .join(";")
         );
-        let (manifest, warnings) = if let Some(manifest) = self.cache.get(&cache_key) {
-            (manifest, Vec::new())
+        let manifest = if let Some(manifest) = self.cache.get(&cache_key) {
+            manifest
         } else {
-            let mut warnings = Vec::new();
-            let mut found: Option<RustupManifest> = None;
-            let mut last_error: Option<AppError> = None;
+            let endpoints = proxies
+                .iter()
+                .map(ProxySnapshot::to_endpoint)
+                .collect::<Vec<EffectiveProxyEndpoint>>();
+            let upstream_path = match endpoints.iter().find_map(EffectiveProxyEndpoint::root) {
+                Some(root) => rustup_dist_path(root, &manifest_path),
+                None => rustup_dist_path(&proxies[0].rustup_dist_url, &manifest_path),
+            };
             let max_text_bytes =
                 usize::try_from(self.config.proxy.cache.max_text_bytes).unwrap_or(usize::MAX);
-            for proxy in proxies {
-                let endpoint = proxy.to_endpoint();
-                match fetch_manifest_text(&endpoint, &manifest_path, max_text_bytes, requested)
-                    .await
-                {
-                    Ok(manifest) => {
-                        found = Some(manifest);
-                        break;
-                    }
-                    Err(error) => {
-                        let label = proxy
-                            .proxy_code
-                            .clone()
-                            .or_else(|| proxy.proxy_repository_id.map(|id| id.to_string()))
-                            .unwrap_or_else(|| proxy.rustup_dist_url.clone());
-                        warnings.push(format!(
-                            "代理 {label} 拉取 rustup manifest 失败: {}",
-                            describe_error(&error)
-                        ));
-                        last_error = Some(error);
-                    }
-                }
-            }
-            let manifest = match found {
-                Some(manifest) => manifest,
-                None => {
-                    return Err(last_error.unwrap_or_else(|| {
-                        AppError::with_message(
-                            ErrorCode::ProxyUpstreamError,
-                            "拉取 rustup manifest 失败",
-                        )
-                    }));
-                }
-            };
+            let fetcher =
+                ProxyFetcher::new(self.db.clone(), self.config.clone(), self.storage.clone())
+                    .with_health(Arc::clone(&self.health));
+            let text = fetcher
+                .fetch_text(&endpoints, &upstream_path, max_text_bytes)
+                .await?;
+            let manifest = parse_manifest(&text, Some(requested))?;
             let ttl = Duration::from_millis(self.config.proxy.cache.rustup_manifest_ttl_ms);
             self.cache.insert(cache_key, manifest.clone(), ttl);
-            (manifest, warnings)
+            manifest
         };
         let resolved = normalize_version(&manifest.version)?;
         Ok(platforms_from_manifest(
@@ -414,62 +390,9 @@ impl RustupVersionPlatformsService {
             &resolved,
             PLATFORMS_SOURCE_UPSTREAM,
             &manifest,
-            warnings,
+            Vec::new(),
         ))
     }
-}
-
-async fn fetch_manifest_text(
-    endpoint: &rsp_platform::proxy::EffectiveProxyEndpoint,
-    manifest_path: &str,
-    max_text_bytes: usize,
-    requested: &str,
-) -> Result<RustupManifest, AppError> {
-    let root = endpoint.root().ok_or_else(|| {
-        AppError::with_message(
-            ErrorCode::CargoRepositoryZipMissingEntry,
-            "代理未配置 rustup dist 根地址",
-        )
-    })?;
-    let upstream_path = rustup_dist_path(root, manifest_path);
-    let url = build_upstream_uri(root, &upstream_path)?;
-    let client = client_with_total_timeout(endpoint, Some(endpoint.response_timeout()))?;
-    let response = client.get(&url).send().await.map_err(|error| {
-        AppError::with_message(ErrorCode::ProxyUpstreamError, "代理上游请求失败").with_source(error)
-    })?;
-    let status = response.status();
-    if !status.is_success() {
-        let code = if status == reqwest::StatusCode::NOT_FOUND {
-            ErrorCode::ArtifactFileNotFound
-        } else {
-            ErrorCode::ProxyUpstreamError
-        };
-        return Err(AppError::with_message(
-            code,
-            format!("上游拉取失败，状态码: {}", status.as_u16()),
-        ));
-    }
-    let mut stream = response.bytes_stream();
-    let mut bytes = Vec::new();
-    while let Some(chunk) = stream.try_next().await.map_err(|error| {
-        AppError::with_message(ErrorCode::ProxyUpstreamError, "代理上游请求失败").with_source(error)
-    })? {
-        if bytes.len().saturating_add(chunk.len()) > max_text_bytes {
-            return Err(AppError::with_message(
-                ErrorCode::ProxyTextTooLarge,
-                format!("上游文本响应超过大小上限: {max_text_bytes}"),
-            ));
-        }
-        bytes.extend_from_slice(&chunk);
-    }
-    let text = String::from_utf8(bytes).map_err(|error| {
-        AppError::with_message(
-            ErrorCode::ProxyUpstreamInvalid,
-            "上游文本响应不是合法 UTF-8",
-        )
-        .with_source(error)
-    })?;
-    parse_manifest(&text, Some(requested))
 }
 
 /// 从快照包文件构造平台目录，供快照补拉预检/补拉直接复用当前快照数据。

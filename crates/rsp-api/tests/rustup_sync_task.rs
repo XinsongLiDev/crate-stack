@@ -2639,3 +2639,80 @@ async fn version_platforms_from_upstream_and_rejects_incompatible_scope() {
     let message = body["message"].as_str().unwrap_or_default();
     assert!(message.contains("不包含组件"), "{message}");
 }
+
+#[tokio::test]
+async fn version_platforms_falls_back_when_primary_proxy_fails() {
+    let Some((state, database, _root)) = prepare().await else {
+        return;
+    };
+    let manifest = manifest_with_platforms();
+    let primary_hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let primary_counter = Arc::clone(&primary_hits);
+    let primary = upstream(move |path| {
+        if path == "dist/channel-rust-1.79.0.toml" {
+            primary_counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            (504, Vec::new())
+        } else {
+            (404, Vec::new())
+        }
+    })
+    .await;
+    let fallback_hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let fallback_counter = Arc::clone(&fallback_hits);
+    let fallback = upstream(move |path| {
+        if path == "dist/channel-rust-1.79.0.toml" {
+            fallback_counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            (200, manifest.clone().into_bytes())
+        } else {
+            (404, Vec::new())
+        }
+    })
+    .await;
+    seed_rustup_proxy(&database, &primary).await;
+    let fallback_id = seed_additional_rustup_proxy(&database, "rustup-fallback", &fallback).await;
+    let repository_model = repository::Entity::find()
+        .filter(repository::Column::Code.eq("rustup"))
+        .one(&database)
+        .await
+        .expect("查询 rustup 仓库失败")
+        .expect("rustup 仓库存在");
+    let now = rsp_common::time::now().fixed_offset();
+    repository_proxy_binding::ActiveModel {
+        repository_id: Set(repository_model.id),
+        proxy_repository_id: Set(fallback_id),
+        priority: Set(20),
+        failover_policy: Set("FIRST_SUCCESS".to_owned()),
+        enabled: Set(true),
+        created_at: Set(now),
+        updated_at: Set(now),
+        ..Default::default()
+    }
+    .insert(&database)
+    .await
+    .expect("插入备用代理绑定失败");
+
+    let server = server(Arc::clone(&state));
+    let response = server.get("/api/rustup/versions/1.79.0/platforms").await;
+    response.assert_status_ok();
+    let body: Value = response.json();
+    let data = &body["data"];
+    assert_eq!(data["source"], json!("upstream"));
+    assert_eq!(data["warnings"], json!([]));
+    assert!(
+        data["hostPlatforms"]
+            .as_array()
+            .expect("hostPlatforms 数组")
+            .iter()
+            .any(|item| item["triple"] == "x86_64-unknown-linux-gnu")
+    );
+    assert_eq!(
+        primary_hits.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "主代理失败一次后应切换到备用代理"
+    );
+    assert_eq!(
+        fallback_hits.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "备用代理应返回一次 manifest"
+    );
+}
