@@ -4,6 +4,7 @@
 //! 补齐缓存只针对该范围，不再依赖每次覆盖 `rustup_package_file.selected` 推断范围。
 
 use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
 
 use rsp_common::{AppError, ErrorCode};
 use rsp_infra::entity::rustup_package_file;
@@ -12,6 +13,7 @@ use rsp_infra::entity::rustup_snapshot_scope;
 use rsp_infra::entity::rustup_sync_task;
 use sea_orm::{ColumnTrait, ConnectionTrait, EntityTrait, QueryFilter, QueryOrder, Set};
 
+use crate::path::{DIST_CACHE_ROOT, dist_cache_path};
 use crate::sync_task::{
     TASK_STATUS_CANCELING, TASK_STATUS_PAUSED, TASK_STATUS_PENDING, TASK_STATUS_RUNNING,
     TASK_STATUS_STOPPING,
@@ -321,48 +323,64 @@ pub const CACHE_SOURCE_PROXY: i32 = 2;
 /// 缓存来源：仅元数据。
 pub const CACHE_SOURCE_METADATA: i32 = 3;
 
+/// 返回快照包文件可能存在的缓存相对路径（记录路径优先，按 upstream_url 回退）。
+pub fn snapshot_file_cache_paths(file: &rustup_package_file::Model) -> Vec<String> {
+    let mut paths = Vec::new();
+    if let Some(storage_path) = file
+        .storage_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        paths.push(storage_path.to_owned());
+    }
+    let upstream = file.upstream_url.trim();
+    if !upstream.is_empty() {
+        let derived = format!("{}/{}", DIST_CACHE_ROOT, dist_cache_path(upstream));
+        if !paths.iter().any(|path| path == &derived) {
+            paths.push(derived);
+        }
+    }
+    paths
+}
+
+/// 查找快照包文件在磁盘上的缓存副本，优先使用记录路径，其次回退到 upstream_url 推导路径。
+fn locate_cached_file(
+    storage: &rsp_infra::storage::LocalStorage,
+    file: &rustup_package_file::Model,
+) -> Option<PathBuf> {
+    snapshot_file_cache_paths(file)
+        .into_iter()
+        .find_map(|relative| {
+            let resolved = storage.resolve(Path::new(&relative)).ok()?;
+            match std::fs::metadata(&resolved) {
+                Ok(metadata) if metadata.is_file() => Some(resolved),
+                _ => None,
+            }
+        })
+}
+
 /// 按存储文件大小与记录状态评估单个快照包文件的缓存状态。
 pub fn evaluate_file_cache(
     storage: &rsp_infra::storage::LocalStorage,
     file: &rustup_package_file::Model,
 ) -> i32 {
     let failed = file.status == crate::registry::PACKAGE_FILE_STATUS_FAILED;
-    let Some(storage_path) = file
-        .storage_path
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-    else {
-        return if failed {
-            CACHE_STATE_FAILED
+    if let Some(resolved) = locate_cached_file(storage, file) {
+        let actual = std::fs::metadata(&resolved)
+            .map(|meta| meta.len())
+            .unwrap_or(0);
+        let expected = u64::try_from(file.size_bytes.max(0)).unwrap_or(0);
+        return if expected > 0 && actual != expected {
+            CACHE_STATE_MISMATCHED
         } else {
-            CACHE_STATE_MISSING
+            CACHE_STATE_VERIFIED
         };
-    };
-    let Ok(resolved) = storage.resolve(std::path::Path::new(storage_path)) else {
-        return if failed {
-            CACHE_STATE_FAILED
-        } else {
-            CACHE_STATE_MISSING
-        };
-    };
-    match std::fs::metadata(&resolved) {
-        Ok(metadata) if metadata.is_file() => {
-            let actual = metadata.len();
-            let expected = u64::try_from(file.size_bytes.max(0)).unwrap_or(0);
-            if expected > 0 && actual != expected {
-                CACHE_STATE_MISMATCHED
-            } else {
-                CACHE_STATE_VERIFIED
-            }
-        }
-        _ => {
-            if failed {
-                CACHE_STATE_FAILED
-            } else {
-                CACHE_STATE_MISSING
-            }
-        }
+    }
+    if failed {
+        CACHE_STATE_FAILED
+    } else {
+        CACHE_STATE_MISSING
     }
 }
 
@@ -374,9 +392,7 @@ pub fn cached_size_of(
     if evaluate_file_cache(storage, file) != CACHE_STATE_VERIFIED {
         return 0;
     }
-    file.storage_path
-        .as_deref()
-        .and_then(|path| storage.resolve(std::path::Path::new(path.trim())).ok())
+    locate_cached_file(storage, file)
         .and_then(|path| std::fs::metadata(path).ok())
         .and_then(|metadata| i64::try_from(metadata.len()).ok())
         .unwrap_or(0)

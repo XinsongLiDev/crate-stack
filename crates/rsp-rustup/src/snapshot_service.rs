@@ -2,7 +2,7 @@
 //!
 //! 工具链矩阵、选择项，以及带 channel 指针保护的快照删除。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -27,7 +27,7 @@ use crate::registry::{ARTIFACT_KIND_RUSTUP_FILE, SNAPSHOT_STATUS_SUCCESS};
 use crate::snapshot_scope::{
     CACHE_SOURCE_DIST, CACHE_SOURCE_METADATA, CACHE_SOURCE_PROXY, CACHE_STATE_FAILED,
     CACHE_STATE_MISMATCHED, CACHE_STATE_MISSING, CACHE_STATE_UNKNOWN, CACHE_STATE_VERIFIED,
-    evaluate_file_cache,
+    evaluate_file_cache, snapshot_file_cache_paths,
 };
 use utoipa::ToSchema;
 
@@ -431,10 +431,16 @@ impl RustupSnapshotService {
         let mut rows = rows;
         self.fill_missing_sizes(&mut rows).await?;
 
-        let storage_paths: Vec<String> = rows
+        let candidate_paths: HashMap<i64, Vec<String>> = rows
             .iter()
-            .filter_map(|file| file.storage_path.clone())
-            .filter(|path| !path.trim().is_empty())
+            .map(|file| (file.id, snapshot_file_cache_paths(file)))
+            .collect();
+        let storage_paths: Vec<String> = candidate_paths
+            .values()
+            .flatten()
+            .cloned()
+            .collect::<HashSet<_>>()
+            .into_iter()
             .collect();
         let mut entry_ids: HashMap<String, i64> = HashMap::new();
         if !storage_paths.is_empty() {
@@ -450,19 +456,24 @@ impl RustupSnapshotService {
 
         let storage = self.storage.clone();
         let files_for_cache = rows.clone();
+        let candidates_for_cache = candidate_paths.clone();
         let cache_info = tokio::task::spawn_blocking(move || {
             files_for_cache
                 .iter()
                 .map(|file| {
                     let state = evaluate_file_cache(&storage, file);
-                    let actual_size = file
-                        .storage_path
-                        .as_deref()
-                        .map(str::trim)
-                        .filter(|path| !path.is_empty())
-                        .and_then(|path| storage.resolve(Path::new(path)).ok())
-                        .and_then(|path| std::fs::metadata(path).ok())
-                        .and_then(|metadata| i64::try_from(metadata.len()).ok())
+                    let actual_size = candidates_for_cache
+                        .get(&file.id)
+                        .into_iter()
+                        .flatten()
+                        .find_map(|path| {
+                            storage
+                                .resolve(Path::new(path))
+                                .ok()
+                                .and_then(|path| std::fs::metadata(path).ok())
+                                .filter(|metadata| metadata.is_file())
+                                .and_then(|metadata| i64::try_from(metadata.len()).ok())
+                        })
                         .unwrap_or(0);
                     (file.id, (state, actual_size))
                 })
@@ -479,17 +490,16 @@ impl RustupSnapshotService {
                 .get(&file.id)
                 .copied()
                 .unwrap_or((CACHE_STATE_UNKNOWN, 0));
-            let cache_entry_id = file
-                .storage_path
-                .as_deref()
-                .and_then(|path| entry_ids.get(path).copied());
+            let cache_entry_id = candidate_paths
+                .get(&file.id)
+                .and_then(|paths| paths.iter().find_map(|path| entry_ids.get(path).copied()));
             let cache_source = if cache_entry_id.is_some() {
                 CACHE_SOURCE_PROXY
-            } else if file
-                .storage_path
-                .as_deref()
-                .is_some_and(|path| !path.trim().is_empty())
-                || cache_state == CACHE_STATE_VERIFIED
+            } else if cache_state == CACHE_STATE_VERIFIED
+                || file
+                    .storage_path
+                    .as_deref()
+                    .is_some_and(|path| !path.trim().is_empty())
             {
                 CACHE_SOURCE_DIST
             } else {
@@ -837,14 +847,14 @@ impl RustupSnapshotService {
         &self,
         files: &mut [rustup_package_file::Model],
     ) -> Result<(), AppError> {
-        let candidates: Vec<(usize, Option<String>, Option<String>)> = files
+        let candidates: Vec<(usize, Vec<String>, Option<String>)> = files
             .iter()
             .enumerate()
             .filter(|(_, file)| file.size_bytes <= 0)
             .map(|(index, file)| {
                 (
                     index,
-                    file.storage_path.clone(),
+                    snapshot_file_cache_paths(file),
                     file.sha256.as_deref().map(normalize_hash),
                 )
             })
@@ -875,14 +885,16 @@ impl RustupSnapshotService {
         let resolved = tokio::task::spawn_blocking(move || {
             candidates
                 .into_iter()
-                .map(|(index, storage_path, hash)| {
-                    let mut size = storage_path
-                        .as_deref()
-                        .and_then(|path| storage.resolve(Path::new(path)).ok())
-                        .and_then(|path| std::fs::metadata(path).ok())
-                        .filter(|meta| meta.is_file())
-                        .and_then(|meta| i64::try_from(meta.len()).ok())
-                        .filter(|size| *size > 0);
+                .map(|(index, storage_paths, hash)| {
+                    let mut size = storage_paths.iter().find_map(|path| {
+                        storage
+                            .resolve(Path::new(path))
+                            .ok()
+                            .and_then(|path| std::fs::metadata(path).ok())
+                            .filter(|meta| meta.is_file())
+                            .and_then(|meta| i64::try_from(meta.len()).ok())
+                            .filter(|size| *size > 0)
+                    });
                     if size.is_none() {
                         size = hash.and_then(|hash| sizes.get(&hash).copied());
                     }

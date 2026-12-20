@@ -28,7 +28,9 @@ use crate::cache_discovery::{
 };
 use crate::path::{DIST_CACHE_ROOT, dist_cache_path, identity_from_path};
 use crate::registry::PACKAGE_FILE_STATUS_DOWNLOADED;
-use crate::snapshot_scope::{CACHE_STATE_VERIFIED, cached_size_of, evaluate_file_cache};
+use crate::snapshot_scope::{
+    CACHE_STATE_VERIFIED, cached_size_of, evaluate_file_cache, snapshot_file_cache_paths,
+};
 
 /// 缓存来源：代理缓存表。
 pub const CACHE_SOURCE_PROXY: i32 = 1;
@@ -574,8 +576,8 @@ impl RustupCacheService {
             .await
             .map_err(map_db_error)?;
         Ok(rows
-            .into_iter()
-            .filter_map(|row| row.storage_path)
+            .iter()
+            .flat_map(snapshot_file_cache_paths)
             .map(|path| normalize_storage_key(&path))
             .filter(|key| !key.is_empty())
             .collect())
@@ -740,8 +742,6 @@ impl RustupCacheService {
             .await
             .map_err(map_db_error)?;
         let package_rows = rustup_package_file::Entity::find()
-            .filter(rustup_package_file::Column::Status.eq(PACKAGE_FILE_STATUS_DOWNLOADED))
-            .filter(rustup_package_file::Column::StoragePath.is_not_null())
             .all(&self.db)
             .await
             .map_err(map_db_error)?;
@@ -761,16 +761,15 @@ impl RustupCacheService {
                 AppError::with_message(ErrorCode::InternalError, "扫描 rustup 本地 manifest 失败")
             })??;
         let scan_files = &scan.files;
-        let package_semantic: HashMap<String, &rustup_package_file::Model> = package_rows
-            .iter()
-            .filter_map(|row| {
-                row.storage_path
-                    .as_deref()
-                    .map(normalize_storage_key)
-                    .filter(|key| !key.is_empty())
-                    .map(|key| (key, row))
-            })
-            .collect();
+        let mut package_semantic: HashMap<String, &rustup_package_file::Model> = HashMap::new();
+        for row in &package_rows {
+            for path in snapshot_file_cache_paths(row) {
+                let key = normalize_storage_key(&path);
+                if !key.is_empty() {
+                    package_semantic.entry(key).or_insert(row);
+                }
+            }
+        }
         let mut merged: HashMap<String, RustupCacheEntryView> = HashMap::new();
         {
             let mut insert = |entry: RustupCacheEntryView| {
@@ -805,6 +804,9 @@ impl RustupCacheService {
                 insert(view);
             }
             for row in &package_rows {
+                if row.status != PACKAGE_FILE_STATUS_DOWNLOADED {
+                    continue;
+                }
                 if let Some(entry) = snapshot_package_entry(row, &snapshot_versions) {
                     insert(entry);
                 }
@@ -1371,21 +1373,20 @@ fn snapshot_discovery_entry(
     entry_index: &HashMap<String, (i32, i64)>,
 ) -> RustupCacheDiscoveryEntryView {
     let fallback_path = dist_cache_path(&row.upstream_url);
-    let storage_path = row
-        .storage_path
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(str::to_owned)
+    let cache_paths = snapshot_file_cache_paths(row);
+    let storage_path = cache_paths
+        .first()
+        .cloned()
         .unwrap_or_else(|| fallback_path.clone());
-    let cache_key = if storage_path == fallback_path {
+    let derived_key = storage_path
+        .strip_prefix(DIST_CACHE_ROOT)
+        .unwrap_or(&storage_path)
+        .trim_start_matches('/')
+        .to_owned();
+    let cache_key = if derived_key.is_empty() {
         fallback_path
     } else {
-        storage_path
-            .strip_prefix(DIST_CACHE_ROOT)
-            .unwrap_or(&storage_path)
-            .trim_start_matches('/')
-            .to_owned()
+        derived_key
     };
     let cached = evaluate_file_cache(storage, row) == CACHE_STATE_VERIFIED;
     let cached_size_bytes = if cached {
@@ -1394,13 +1395,17 @@ fn snapshot_discovery_entry(
         None
     };
     let cache = if cached {
-        entry_index
-            .get(&normalize_storage_key(&storage_path))
-            .copied()
+        cache_paths
+            .iter()
+            .find_map(|path| entry_index.get(&normalize_storage_key(path)).copied())
             .filter(|(source, _)| {
                 *source == CACHE_SOURCE_PROXY || *source == CACHE_SOURCE_SNAPSHOT_FILE
             })
-            .or(Some((CACHE_SOURCE_SNAPSHOT_FILE, row.id)))
+            .or_else(|| {
+                row.storage_path
+                    .as_ref()
+                    .map(|_| (CACHE_SOURCE_SNAPSHOT_FILE, row.id))
+            })
     } else {
         None
     };

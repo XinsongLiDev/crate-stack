@@ -812,3 +812,118 @@ async fn cache_unifies_snapshot_files_and_supports_discovery_and_downloads() {
     let uncached: Value = uncached.json();
     assert_eq!(uncached["data"]["page"]["total"].as_i64(), Some(0));
 }
+
+#[tokio::test]
+async fn snapshot_cache_views_include_client_pulled_dist_cache() {
+    let Some((state, database, root)) = prepare().await else {
+        return;
+    };
+    let proxy_id = seed_rustup_proxy(&database, "http://127.0.0.1:1").await;
+    let now = rsp_common::time::now().timestamp_millis();
+    let version = "1.81.0";
+    let file_name = "rustc-1.81.0-x86_64-unknown-linux-gnu.tar.xz";
+    let relative = format!("rustup/dist-cache/dist/2024-09-05/{file_name}");
+    let payload = b"client-pulled-cache";
+    let absolute = root.join(&relative);
+    tokio::fs::create_dir_all(absolute.parent().expect("缓存目录必须存在"))
+        .await
+        .expect("创建缓存目录失败");
+    tokio::fs::write(&absolute, payload)
+        .await
+        .expect("写入客户端缓存失败");
+    let entry = seed_cache_entry(
+        &database,
+        &root,
+        proxy_id,
+        CacheSeed {
+            namespace: 4,
+            cache_key: &format!("dist/2024-09-05/{file_name}"),
+            storage_path: &relative,
+            size_bytes: i64::try_from(payload.len()).unwrap_or(0),
+            fetched_at: now,
+        },
+    )
+    .await;
+    let now_dt = rsp_common::time::now().fixed_offset();
+    let snapshot = rustup_snapshot::ActiveModel {
+        requested_version: Set(Some(version.to_owned())),
+        version: Set(version.to_owned()),
+        version_key: Set(Some(version.to_owned())),
+        channel: Set("stable".to_owned()),
+        release_date: Set(Some("2024-09-05".to_owned())),
+        sync_mode: Set(1),
+        status: Set(3),
+        release_status: Set(Some(3)),
+        promoted_channel: Set(None),
+        total_files: Set(1),
+        downloaded_files: Set(0),
+        failed_files: Set(0),
+        total_bytes: Set(0),
+        downloaded_bytes: Set(0),
+        manifest_path: Set(None),
+        error_message: Set(None),
+        created_at: Set(now_dt),
+        updated_at: Set(now_dt),
+        ..Default::default()
+    }
+    .insert(&database)
+    .await
+    .expect("插入快照失败");
+    rustup_package_file::ActiveModel {
+        snapshot_id: Set(snapshot.id),
+        package_name: Set("rustc".to_owned()),
+        component_kind: Set("package".to_owned()),
+        host_triple: Set(Some("x86_64-unknown-linux-gnu".to_owned())),
+        target_triple: Set(None),
+        file_name: Set(file_name.to_owned()),
+        upstream_url: Set(format!(
+            "https://static.rust-lang.org/dist/2024-09-05/{file_name}"
+        )),
+        storage_path: Set(None),
+        sha256: Set(Some("c".repeat(64))),
+        size_bytes: Set(payload.len() as i64),
+        available: Set(true),
+        selected: Set(true),
+        status: Set(3),
+        retry_count: Set(0),
+        error_message: Set(None),
+        created_at: Set(now_dt),
+        updated_at: Set(now_dt),
+        ..Default::default()
+    }
+    .insert(&database)
+    .await
+    .expect("插入快照包文件失败");
+
+    let listed = server(Arc::clone(&state))
+        .get(&format!("/api/rustup/cache?snapshotId={}", snapshot.id))
+        .await;
+    listed.assert_status_ok();
+    let listed: Value = listed.json();
+    assert_eq!(listed["data"]["page"]["total"].as_i64(), Some(1));
+    let item = &listed["data"]["page"]["items"][0];
+    assert_eq!(item["source"].as_i64(), Some(1));
+    assert_eq!(
+        item["cacheKey"].as_str(),
+        Some("dist/2024-09-05/rustc-1.81.0-x86_64-unknown-linux-gnu.tar.xz")
+    );
+    assert_eq!(item["storagePath"].as_str(), Some(relative.as_str()));
+    assert_eq!(item["packageName"].as_str(), Some("rustc"));
+    assert_eq!(item["packageVersion"].as_str(), Some(version));
+
+    let discovery = server(Arc::clone(&state))
+        .get(&format!(
+            "/api/rustup/cache/discovery?snapshotId={}&cached=true",
+            snapshot.id
+        ))
+        .await;
+    discovery.assert_status_ok();
+    let discovery: Value = discovery.json();
+    assert_eq!(discovery["data"]["page"]["total"].as_i64(), Some(1));
+    let found = &discovery["data"]["page"]["items"][0];
+    assert_eq!(found["cached"].as_bool(), Some(true));
+    assert_eq!(found["cacheSource"].as_i64(), Some(1));
+    assert_eq!(found["cacheEntryId"].as_i64(), Some(entry));
+    assert_eq!(found["packageName"].as_str(), Some("rustc"));
+    assert_eq!(found["manifestVersion"].as_str(), Some(version));
+}

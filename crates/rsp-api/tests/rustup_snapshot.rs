@@ -15,7 +15,8 @@ use std::sync::Arc;
 use axum_test::TestServer;
 use rsp_api::AppState;
 use rsp_infra::entity::{
-    rustup_channel_pointer, rustup_package_file, rustup_snapshot, rustup_target_matrix,
+    proxy_cache_entry, rustup_channel_pointer, rustup_package_file, rustup_snapshot,
+    rustup_target_matrix,
 };
 use sea_orm::{ActiveModelTrait, DatabaseConnection, Set};
 use serde_json::{Value, json};
@@ -219,6 +220,115 @@ async fn files_returns_package_files() {
     filtered.assert_status_ok();
     let body: Value = filtered.json();
     assert_eq!(body["data"]["page"]["total"], json!(0));
+}
+
+#[tokio::test]
+async fn files_show_client_pulled_dist_cache() {
+    let Some((state, database, root)) = prepare().await else {
+        return;
+    };
+    let now = rsp_common::time::now().fixed_offset();
+    let version = "1.80.0";
+    let file_name = "rustc-1.80.0-x86_64-unknown-linux-gnu.tar.xz";
+    let payload = b"client-pulled-cache";
+    let relative = format!("rustup/dist-cache/dist/{version}/{file_name}");
+    let absolute = root.join(&relative);
+    std::fs::create_dir_all(absolute.parent().expect("缓存目录")).expect("创建缓存目录失败");
+    std::fs::write(&absolute, payload).expect("写入客户端缓存失败");
+    let snapshot = rustup_snapshot::ActiveModel {
+        requested_version: Set(Some(version.to_owned())),
+        version: Set(version.to_owned()),
+        version_key: Set(Some(version.to_owned())),
+        channel: Set("stable".to_owned()),
+        release_date: Set(Some("2024-07-25".to_owned())),
+        sync_mode: Set(1),
+        status: Set(3),
+        release_status: Set(Some(3)),
+        promoted_channel: Set(None),
+        total_files: Set(1),
+        downloaded_files: Set(0),
+        failed_files: Set(0),
+        total_bytes: Set(0),
+        downloaded_bytes: Set(0),
+        manifest_path: Set(None),
+        error_message: Set(None),
+        created_at: Set(now),
+        updated_at: Set(now),
+        ..Default::default()
+    }
+    .insert(&database)
+    .await
+    .expect("插入快照失败");
+    rustup_package_file::ActiveModel {
+        snapshot_id: Set(snapshot.id),
+        package_name: Set("rustc".to_owned()),
+        component_kind: Set("package".to_owned()),
+        host_triple: Set(Some("x86_64-unknown-linux-gnu".to_owned())),
+        target_triple: Set(None),
+        file_name: Set(file_name.to_owned()),
+        upstream_url: Set(format!(
+            "https://static.rust-lang.org/dist/{version}/{file_name}"
+        )),
+        storage_path: Set(None),
+        sha256: Set(Some("c".repeat(64))),
+        size_bytes: Set(payload.len() as i64),
+        available: Set(true),
+        status: Set(3),
+        retry_count: Set(0),
+        error_message: Set(None),
+        created_at: Set(now),
+        updated_at: Set(now),
+        ..Default::default()
+    }
+    .insert(&database)
+    .await
+    .expect("插入快照包文件失败");
+    let cache_now = rsp_common::time::now().timestamp_millis();
+    let entry = proxy_cache_entry::ActiveModel {
+        namespace: Set(4),
+        repository_code: Set("rustup".to_owned()),
+        cache_key: Set(format!("dist/{version}/{file_name}")),
+        storage_path: Set(relative.clone()),
+        size_bytes: Set(payload.len() as i64),
+        sha256: Set("c".repeat(64)),
+        source_proxy_repository_id: Set(None),
+        source_proxy_code: Set(None),
+        content_type: Set(None),
+        state: Set(1),
+        verified: Set(true),
+        domain_registered: Set(false),
+        file_modified_at: Set(cache_now),
+        fetched_at: Set(cache_now),
+        last_validated_at: Set(cache_now),
+        last_access_at: Set(cache_now),
+        expires_at: Set(cache_now),
+        created_at: Set(cache_now),
+        updated_at: Set(cache_now),
+        ..Default::default()
+    }
+    .insert(&database)
+    .await
+    .expect("插入客户端缓存条目失败");
+    let response = server(state)
+        .get(&format!(
+            "/api/rustup/snapshots/{}/files?cacheState=1",
+            snapshot.id
+        ))
+        .await;
+    response.assert_status_ok();
+    let body: Value = response.json();
+    assert_eq!(body["data"]["page"]["total"], json!(1));
+    assert_eq!(body["data"]["summary"]["cachedFiles"], json!(1));
+    assert_eq!(
+        body["data"]["summary"]["cachedBytes"],
+        json!(payload.len() as i64)
+    );
+    let item = &body["data"]["page"]["items"][0];
+    assert_eq!(item["cacheState"], json!(1));
+    assert_eq!(item["cacheSource"], json!(2));
+    assert_eq!(item["cacheEntryId"], json!(entry.id));
+    assert_eq!(item["storageSizeBytes"], json!(payload.len() as i64));
+    assert_eq!(item["storagePath"], Value::Null);
 }
 
 #[tokio::test]
