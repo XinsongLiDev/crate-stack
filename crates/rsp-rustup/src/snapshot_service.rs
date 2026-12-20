@@ -324,6 +324,7 @@ impl RustupSnapshotService {
         if let Some(cached) = self.snapshots_cache.get(&key) {
             return Ok((*cached).clone());
         }
+        crate::snapshot_sync::import_cached_snapshots(&self.db, &self.storage).await?;
         let response = self.list_from_database(keyword, page, size).await?;
         self.snapshots_cache.put(&key, Arc::new(response.clone()));
         Ok(response)

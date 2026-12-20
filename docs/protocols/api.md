@@ -425,7 +425,7 @@ Cargo 客户端看到的 `{version}` 只是协议侧占位名）。
 
 ### 快照查询实现约定
 
-- 列表 `GET /api/rustup/snapshots?keyword=&page=1&size=20`：按 `created_at` 倒序；`keyword` 非空时对 `version` 与 `requested_version` 做 `LIKE` 匹配；`size` 上限 `100`（`DEFAULT_MAX_SIZE`）。
+- 列表 `GET /api/rustup/snapshots?keyword=&page=1&size=20`：按 `created_at` 倒序；`keyword` 非空时对 `version` 与 `requested_version` 做 `LIKE` 匹配；`size` 上限 `100`（`DEFAULT_MAX_SIZE`）。列表结果在检索缓存未命中时会先扫描本地 `rustup/dist-cache/dist` 下的精确版本 manifest（如 `channel-rust-1.99.0.toml`，扫描深度上限 3）：对数据库中尚无同版本快照、且至少有一个可用包文件已缓存（磁盘文件存在且大小与 manifest 一致）的版本自动创建快照，`syncMode = 2`（SELECTED），已缓存包文件标记为 `selected = true`、`status = 3`（DOWNLOADED）并写入相对 `storage_path`，其余 available 文件保留 `selected = false`；只有 manifest 而无包文件缓存时不创建空快照。已有快照不修改，新增快照最迟在检索缓存 30 秒过期后的下一次列表请求可见。
 - `releaseStatus` 落库为空时按 `status` 推导：`status = 3`（SUCCESS）取 `3`（READY），其余取 `1`（DISCOVERED）。
 - 快照计数与状态按有效同步范围统计：若快照存在 `available = true` 且 `selected = true` 的包文件，则 `total_files`、`downloaded_files`、`failed_files`、`total_bytes`、`downloaded_bytes` 只统计这些选中行；否则统计全部 `available = true` 行（例如导入场景）。范围内 `failed_files > 0` 时 `status = 4`（FAILED），否则为 `3`（SUCCESS）；失败文件全部重试完成后状态恢复 `SUCCESS`。未选中的旧失败行不会阻断按范围提升 channel；channel 指针仍只由显式 `promote` 请求变更。
 - 包文件 `GET /api/rustup/snapshots/{snapshotId}/files?keyword=&selected=&available=&status=&packageName=&componentKind=&hostTriple=&targetTriple=&cacheState=&page=1&size=50`：按 `package_name, host_triple, target_triple` 升序；`keyword` 匹配 `package_name`、`host_triple`、`target_triple`、`file_name`、`sha256`；其余过滤为精确匹配（`selected` / `available` 为布尔，`status` 为包文件状态码，`cacheState` 为缓存状态码）；`size` 上限 `200`（`RUSTUP_DETAIL_MAX_SIZE`）。

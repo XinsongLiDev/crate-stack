@@ -332,6 +332,105 @@ async fn files_show_client_pulled_dist_cache() {
 }
 
 #[tokio::test]
+async fn imports_cached_manifest_version_into_snapshots() {
+    let Some((state, _database, root)) = prepare().await else {
+        return;
+    };
+    let version = "1.81.0";
+    let file_name = "rust-1.81.0-x86_64-unknown-linux-gnu.tar.xz";
+    let payload = b"cached-rust-package";
+    let relative = format!("rustup/dist-cache/dist/{version}/{file_name}");
+    let absolute = root.join(&relative);
+    std::fs::create_dir_all(absolute.parent().expect("缓存目录")).expect("创建缓存目录失败");
+    std::fs::write(&absolute, payload).expect("写入缓存文件失败");
+    let rust_hash = "d".repeat(64);
+    let rustfmt_hash = "e".repeat(64);
+    let manifest = format!(
+        "date = \"2024-09-05\"\n\
+[pkg.rust]\nversion = \"{version} (abcdef 2024-09-05)\"\n\
+        [pkg.rust.target.x86_64-unknown-linux-gnu]\navailable = true\n\
+        xz_url = \"https://static.rust-lang.org/dist/{version}/{file_name}\"\n\
+        xz_hash = \"{rust_hash}\"\n\
+        [pkg.rustfmt]\nversion = \"{version}\"\n\
+        [pkg.rustfmt.target.x86_64-unknown-linux-gnu]\navailable = true\n\
+        xz_url = \"https://static.rust-lang.org/dist/{version}/rustfmt-{version}-x86_64-unknown-linux-gnu.tar.xz\"\n\
+        xz_hash = \"{rustfmt_hash}\"\n",
+    );
+    let manifest_path = root.join(format!(
+        "rustup/dist-cache/dist/channel-rust-{version}.toml"
+    ));
+    std::fs::create_dir_all(manifest_path.parent().expect("manifest 目录"))
+        .expect("创建 manifest 目录失败");
+    std::fs::write(&manifest_path, manifest).expect("写入 manifest 失败");
+    // 只有 manifest、没有任何包文件缓存的版本不应生成空快照。
+    let manifest_only_version = "1.82.0";
+    let manifest_only = format!(
+        "date = \"2024-10-17\"\n\
+[pkg.rust]\nversion = \"{manifest_only_version} (123456 2024-10-17)\"\n\
+[pkg.rust.target.x86_64-unknown-linux-gnu]\navailable = true\n\
+xz_url = \"https://static.rust-lang.org/dist/{manifest_only_version}/rust-{manifest_only_version}-x86_64-unknown-linux-gnu.tar.xz\"\n\
+xz_hash = \"{}\"\nxz_size = 128\n",
+        "f".repeat(64)
+    );
+    let manifest_only_path = root.join(format!(
+        "rustup/dist-cache/dist/channel-rust-{manifest_only_version}.toml"
+    ));
+    std::fs::write(&manifest_only_path, manifest_only).expect("写入仅 manifest 版本失败");
+
+    let response = server(state.clone()).get("/api/rustup/snapshots").await;
+    response.assert_status_ok();
+    let body: Value = response.json();
+    assert_eq!(body["data"]["total"], json!(1));
+    let snapshot = &body["data"]["items"][0];
+    assert_eq!(snapshot["version"], json!(version));
+    assert_eq!(snapshot["syncMode"], json!(2));
+    assert_eq!(snapshot["status"], json!(3));
+    assert_eq!(snapshot["totalFiles"], json!(1));
+    assert_eq!(snapshot["downloadedFiles"], json!(1));
+    assert_eq!(snapshot["totalBytes"], json!(payload.len() as i64));
+    assert_eq!(snapshot["downloadedBytes"], json!(payload.len() as i64));
+    let snapshot_id = snapshot["id"].as_i64().expect("快照 ID");
+
+    let response = server(state.clone())
+        .get(&format!("/api/rustup/snapshots/{snapshot_id}/files"))
+        .await;
+    response.assert_status_ok();
+    let body: Value = response.json();
+    assert_eq!(body["data"]["page"]["total"], json!(2));
+    assert_eq!(body["data"]["summary"]["selectedFiles"], json!(1));
+    assert_eq!(body["data"]["summary"]["cachedFiles"], json!(1));
+    let items = body["data"]["page"]["items"]
+        .as_array()
+        .expect("items 数组");
+    let rust = items
+        .iter()
+        .find(|item| item["packageName"] == json!("rust"))
+        .expect("rust 包文件");
+    assert_eq!(rust["selected"], json!(true));
+    assert_eq!(rust["status"], json!(3));
+    assert_eq!(rust["storagePath"], json!(relative));
+    assert_eq!(rust["sizeBytes"], json!(payload.len() as i64));
+    assert_eq!(rust["cacheState"], json!(1));
+    let rustfmt = items
+        .iter()
+        .find(|item| item["packageName"] == json!("rustfmt"))
+        .expect("rustfmt 包文件");
+    assert_eq!(rustfmt["selected"], json!(false));
+
+    let response = server(state)
+        .post(&format!(
+            "/api/rustup/snapshots/{snapshot_id}/supplement/preview"
+        ))
+        .json(&json!({"mode": 2, "components": ["rustfmt"]}))
+        .await;
+    response.assert_status_ok();
+    let body: Value = response.json();
+    assert_eq!(body["data"]["existingFileCount"], json!(1));
+    assert_eq!(body["data"]["newFileCount"], json!(1));
+    assert_eq!(body["data"]["alreadyCachedCount"], json!(1));
+}
+
+#[tokio::test]
 async fn matrix_returns_full_axis_and_filtered_entries() {
     let Some((state, database, root)) = prepare().await else {
         return;

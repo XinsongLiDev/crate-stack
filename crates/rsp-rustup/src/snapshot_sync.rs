@@ -27,11 +27,12 @@ use sea_orm::{
 };
 
 use crate::manifest::{
-    RustupManifest, RustupManifestFile, RustupManifestMatrixEntry, parse_manifest,
+    DIST_MANIFEST_SCAN_DEPTH, RustupManifest, RustupManifestFile, RustupManifestMatrixEntry,
+    collect_manifests, parse_manifest,
 };
 use crate::path::{
-    DIST_CACHE_ROOT, ManifestIdentity, dist_cache_path, manifest_path_for, normalize_identity,
-    parse_identity,
+    DIST_CACHE_ROOT, DIST_DIRECTORY, ManifestIdentity, dist_cache_path, identity_from_path,
+    manifest_path_for, normalize_identity, parse_identity,
 };
 use crate::proxy::RUSTUP_REPOSITORY_CODE;
 use crate::registry::{
@@ -167,6 +168,7 @@ impl RustupSnapshotOnlineSyncService {
                 &manifest,
                 &relative,
                 mode,
+                None,
             )
             .await?;
         if request.include_rustup {
@@ -263,6 +265,7 @@ impl RustupSnapshotOnlineSyncService {
         manifest: &RustupManifest,
         manifest_relative: &str,
         mode: i32,
+        cached_files: Option<HashMap<String, (String, i64)>>,
     ) -> Result<rustup_snapshot::Model, AppError> {
         let db = self.db.clone();
         let requested = requested.to_owned();
@@ -280,6 +283,7 @@ impl RustupSnapshotOnlineSyncService {
                     &manifest,
                     &manifest_relative,
                     mode,
+                    cached_files,
                 )
                 .await
             })
@@ -299,6 +303,7 @@ async fn persist_in_transaction(
     manifest: &RustupManifest,
     manifest_relative: &str,
     mode: i32,
+    cached_files: Option<HashMap<String, (String, i64)>>,
 ) -> Result<rustup_snapshot::Model, AppError> {
     let now = rsp_common::time::now().fixed_offset();
     let existing = find_by_version_key(txn, version_key).await?;
@@ -374,6 +379,9 @@ async fn persist_in_transaction(
     let files_changed = insert_package_files(txn, snapshot_id, &manifest.files, now).await?;
     let matrix_changed =
         insert_matrix_entries(txn, snapshot_id, &manifest.matrix_entries, now).await?;
+    if let Some(cached_files) = cached_files {
+        mark_cached_package_files(txn, snapshot_id, &cached_files, now).await?;
+    }
     if !is_new && (files_changed || matrix_changed) {
         let active = rustup_snapshot::ActiveModel {
             id: Set(snapshot_id),
@@ -570,6 +578,203 @@ where
     }
     active.update(db).await.map_err(map_db_error)?;
     Ok(true)
+}
+
+async fn mark_cached_package_files<C>(
+    db: &C,
+    snapshot_id: i64,
+    cached_files: &HashMap<String, (String, i64)>,
+    now: chrono::DateTime<chrono::FixedOffset>,
+) -> Result<(), AppError>
+where
+    C: ConnectionTrait,
+{
+    if cached_files.is_empty() {
+        return Ok(());
+    }
+    let rows = rustup_package_file::Entity::find()
+        .filter(rustup_package_file::Column::SnapshotId.eq(snapshot_id))
+        .all(db)
+        .await
+        .map_err(map_db_error)?;
+    for row in rows {
+        let Some((storage_path, size_bytes)) = cached_files.get(&row.upstream_url) else {
+            continue;
+        };
+        if row.selected
+            && row.status == PACKAGE_FILE_STATUS_DOWNLOADED
+            && row.storage_path.as_deref() == Some(storage_path.as_str())
+            && row.size_bytes == *size_bytes
+        {
+            continue;
+        }
+        let active = rustup_package_file::ActiveModel {
+            id: Set(row.id),
+            selected: Set(true),
+            status: Set(PACKAGE_FILE_STATUS_DOWNLOADED),
+            storage_path: Set(Some(storage_path.clone())),
+            size_bytes: Set(*size_bytes),
+            retry_count: Set(0),
+            error_message: Set(None),
+            updated_at: Set(now),
+            ..Default::default()
+        };
+        active.update(db).await.map_err(map_db_error)?;
+    }
+    Ok(())
+}
+
+struct CachedManifestCandidate {
+    version: String,
+    version_key: String,
+    manifest: RustupManifest,
+    manifest_relative: String,
+    cached_files: HashMap<String, (String, i64)>,
+}
+
+fn scan_cached_manifests(
+    storage: &LocalStorage,
+    existing_versions: &HashSet<String>,
+) -> Result<Vec<CachedManifestCandidate>, AppError> {
+    let root = storage.root();
+    let dist_root = root.join(DIST_CACHE_ROOT).join(DIST_DIRECTORY);
+    if !dist_root.is_dir() {
+        return Ok(Vec::new());
+    }
+    let manifests = collect_manifests(&dist_root, DIST_MANIFEST_SCAN_DEPTH)?;
+    let mut candidates = Vec::new();
+    for path in manifests {
+        let Ok(relative_to_dist) = path.strip_prefix(&dist_root) else {
+            continue;
+        };
+        let relative_to_dist = relative_to_dist.to_string_lossy().replace('\\', "/");
+        let Some(ManifestIdentity::Version(identity_version)) =
+            identity_from_path(&relative_to_dist)
+        else {
+            continue;
+        };
+        let Ok(relative_to_root) = path.strip_prefix(&root) else {
+            continue;
+        };
+        let manifest_relative = relative_to_root.to_string_lossy().replace('\\', "/");
+        let text = match std::fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(error) => {
+                tracing::debug!(path = %path.display(), %error, "读取本地缓存的 rustup manifest 失败");
+                continue;
+            }
+        };
+        let manifest = match parse_manifest(&text, Some(&identity_version)) {
+            Ok(manifest) => manifest,
+            Err(error) => {
+                tracing::debug!(path = %path.display(), %error, "解析本地缓存的 rustup manifest 失败");
+                continue;
+            }
+        };
+        let Ok(version) = normalize_version(&manifest.version) else {
+            continue;
+        };
+        if version != identity_version {
+            continue;
+        }
+        let version_key = normalize_identity(&version);
+        if existing_versions.contains(&version_key) || existing_versions.contains(&version) {
+            continue;
+        }
+        let mut cached_files = HashMap::new();
+        for file in &manifest.files {
+            if !file.available {
+                continue;
+            }
+            let relative = format!(
+                "{}/{}",
+                DIST_CACHE_ROOT,
+                dist_cache_path(&file.upstream_url)
+            );
+            let Ok(metadata) = std::fs::metadata(root.join(&relative)) else {
+                continue;
+            };
+            if !metadata.is_file() {
+                continue;
+            }
+            if file.size_bytes > 0 && i64::try_from(metadata.len()).ok() != Some(file.size_bytes) {
+                continue;
+            }
+            let actual_size = i64::try_from(metadata.len()).unwrap_or(0);
+            cached_files.insert(file.upstream_url.clone(), (relative, actual_size));
+        }
+        if cached_files.is_empty() {
+            // 只有 manifest、没有任何可用包文件缓存时不生成空快照，避免出现
+            // 状态为成功但下载数为 0 的伪快照；等客户端实际缓存包文件后再导入。
+            continue;
+        }
+        candidates.push(CachedManifestCandidate {
+            version,
+            version_key,
+            manifest,
+            manifest_relative,
+            cached_files,
+        });
+    }
+    Ok(candidates)
+}
+
+/// 把本地缓存的精确版本 manifest 导入为可选快照，并把已缓存的包文件标为已下载。
+///
+/// 只处理没有既有快照记录的版本，已有快照仍由同步任务维护选择范围。
+pub async fn import_cached_snapshots(
+    db: &DatabaseConnection,
+    storage: &LocalStorage,
+) -> Result<usize, AppError> {
+    let rows = rustup_snapshot::Entity::find()
+        .all(db)
+        .await
+        .map_err(map_db_error)?;
+    let mut existing_versions = HashSet::new();
+    for row in rows {
+        if let Some(key) = row.version_key {
+            existing_versions.insert(key);
+        }
+        existing_versions.insert(normalize_identity(&row.version));
+        existing_versions.insert(row.version);
+    }
+    let storage_for_scan = storage.clone();
+    let candidates = tokio::task::spawn_blocking(move || {
+        scan_cached_manifests(&storage_for_scan, &existing_versions)
+    })
+    .await
+    .map_err(join_error)??;
+    let mut imported = 0;
+    for candidate in candidates {
+        let created = transaction_write(db, move |txn| {
+            Box::pin(async move {
+                if find_by_version_key(txn, &candidate.version_key)
+                    .await?
+                    .is_some()
+                {
+                    return Ok(false);
+                }
+                persist_in_transaction(
+                    txn,
+                    &candidate.version,
+                    &candidate.version,
+                    &candidate.version_key,
+                    &candidate.manifest,
+                    &candidate.manifest_relative,
+                    SNAPSHOT_MODE_SELECTED,
+                    Some(candidate.cached_files),
+                )
+                .await?;
+                Ok(true)
+            })
+        })
+        .await
+        .map_err(map_txn_error)?;
+        if created {
+            imported += 1;
+        }
+    }
+    Ok(imported)
 }
 
 async fn insert_matrix_entries<C>(
