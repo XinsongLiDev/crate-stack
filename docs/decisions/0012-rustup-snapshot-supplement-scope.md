@@ -14,7 +14,7 @@
 
 1. **引入显式快照范围表 `rustup_snapshot_scope`**。每个快照一行，保存 `sync_mode`、`host_triples`、`target_triples`、`components`、`include_rustup` 与 `last_task_id`。新表作为范围合并的权威输入，`selected` 仅保留为已规划文件标记；合并逻辑只做集合并集与模式升级（FULL 保持 FULL，非 FULL 可升级为 FULL），不把 `selected` 当作范围定义。迁移为存量快照回填：存在选中文件时按选中行聚合为模式 `2`，否则按完整范围模式 `3`。
 2. **补拉与补齐都作用于既有快照，版本固定**。`POST /api/rustup/snapshots/{snapshotId}/supplement/preview` 只做预检，不检查活动任务；`POST .../supplement` 追加快照范围并创建标题为 `rustup 补拉 {version}` 的任务，规划时以新范围重新选择文件并跳过已校验缓存；`POST .../pull-missing` 与 `POST /api/rustup/cache/pull` 不扩大范围，只从当前范围筛选缺失文件，任务带 `scope_file_ids` 与 `preserve_selected = true`，避免改写快照既有范围。请求中的版本或 channel 归一化后必须等于快照版本，否则返回 `40003`。
-3. **活动任务互斥放在快照维度**。创建补拉或补齐任务时，在事务内锁定快照行并检查该快照是否已有活动任务；有则拒绝，避免并发任务各自规划并覆盖 `selected`。快照不存在、未完成或没有可补齐文件沿用 `40402` / `40901` 错误码。
+3. **活动任务互斥放在快照维度**。创建补拉或补齐任务时，在事务内锁定快照行并检查该快照是否已有活动任务；有则拒绝，避免并发任务各自规划并覆盖 `selected`。补拉与补齐允许 `status = 3`（SUCCESS）与 `status = 4`（FAILED）的快照，失败态快照可通过重试或补齐恢复；快照不存在、处于其他状态或没有可补齐文件沿用 `40402` / `40901` 错误码。
 4. **缓存命中采用可快速验证的存在性与大小判定**。`evaluate_file_cache` 只检查目标存储文件是否存在、实际字节数是否等于声明大小，不对每个文件重算 SHA-256；结果状态为 `0` 未知、`1` 已校验、`2` 缺失、`3` 大小不一致、`4` 下载失败。预检与任务规划跳过状态 `1` 的文件；真正下载完成后仍由既有校验链路核对摘要。
 5. **快照详情与缓存视图统一展示缓存状态**。快照文件分页响应改为 `{page, summary}`，支持按 `selected`、`available`、`status`、包名、组件、平台与 `cacheState` 过滤，并返回缓存状态、实际大小与匹配缓存条目 ID。缓存列表与发现接口支持 `snapshotId`：列表按快照包文件的 `storage_path` 关联缓存条目，发现接口指定快照时直接以快照包文件为数据源。快照包文件的 `storage_path` 为空时，按 `upstream_url` 推导客户端直拉缓存路径 `rustup/dist-cache/{dist_cache_path}` 参与缓存状态检查、`proxy_cache_entry` 关联与快照过滤，避免客户端直拉的文件在快照文件列表与缓存视图中显示为缺失。
 6. **任务规划元数据持久化**。`rustup_sync_task` 增加 `preserve_selected`、`scope_file_ids`、`skip_file_ids` 三列，记录补齐任务的保留策略、候选文件集合与预判跳过集合，使后台执行与重启恢复不再依赖创建时的内存状态。
