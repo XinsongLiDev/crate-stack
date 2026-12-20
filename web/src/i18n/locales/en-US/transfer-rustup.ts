@@ -120,6 +120,7 @@ export default {
   'transfer.rustup.result.reused': 'Reused',
   'transfer.rustup.result.duplicate': 'Duplicate',
   'transfer.rustup.result.promotedChannels': 'Promoted channels',
+  'transfer.rustup.result.supplement': 'Supplement',
 
   'transfer.rustup.componentGroup.minimal': 'Minimal toolchain',
   'transfer.rustup.componentGroup.standard': 'Standard toolchain',

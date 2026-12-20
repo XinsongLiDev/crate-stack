@@ -16,10 +16,13 @@ import type {
   RustupReleaseVersionResponse,
   RustupReleaseVersionSyncResponse,
   RustupSnapshotDeleteResponse,
+  RustupSnapshotFilesPageView,
   RustupSnapshotOptionsResponse,
   RustupSnapshotResponse,
-  RustupPackageFileResponse,
+  RustupSnapshotSupplementPreviewView,
   RustupMatrixResponse,
+  PullRustupCacheRequest,
+  PullRustupSnapshotMissingRequest,
   RustupSyncTaskControlResponse,
   RustupSyncTaskFileResponse,
   RustupSyncTaskLiveResponse,
@@ -74,9 +77,45 @@ export function fetchRustupSnapshot(snapshotId: number): Promise<RustupSnapshotR
 /** 分页查询快照文件。 */
 export function fetchRustupSnapshotFiles(
   snapshotId: number,
-  query: { keyword?: string; page?: number; size?: number }
-): Promise<PageResult<RustupPackageFileResponse>> {
-  return get<PageResult<RustupPackageFileResponse>>(`/rustup/snapshots/${snapshotId}/files`, { ...query });
+  query: {
+    keyword?: string;
+    selected?: boolean;
+    available?: boolean;
+    status?: number;
+    packageName?: string;
+    componentKind?: string;
+    hostTriple?: string;
+    targetTriple?: string;
+    cacheState?: number;
+    page?: number;
+    size?: number;
+  }
+): Promise<RustupSnapshotFilesPageView> {
+  return get<RustupSnapshotFilesPageView>(`/rustup/snapshots/${snapshotId}/files`, { ...query });
+}
+
+/** 预检快照补拉范围差异（只读，不创建任务）。 */
+export function previewRustupSnapshotSupplement(
+  snapshotId: number,
+  payload: CreateRustupSyncRequest
+): Promise<RustupSnapshotSupplementPreviewView> {
+  return post<RustupSnapshotSupplementPreviewView>(`/rustup/snapshots/${snapshotId}/supplement/preview`, payload);
+}
+
+/** 为已完成快照追加同步范围并创建补拉任务。 */
+export function supplementRustupSnapshot(
+  snapshotId: number,
+  payload: CreateRustupSyncRequest
+): Promise<RustupSyncTaskResponse> {
+  return post<RustupSyncTaskResponse>(`/rustup/snapshots/${snapshotId}/supplement`, payload);
+}
+
+/** 补齐当前快照范围内缺失或不一致的缓存文件（不扩大选择范围）。 */
+export function pullRustupSnapshotMissing(
+  snapshotId: number,
+  payload: PullRustupSnapshotMissingRequest
+): Promise<RustupSyncTaskResponse> {
+  return post<RustupSyncTaskResponse>(`/rustup/snapshots/${snapshotId}/pull-missing`, payload);
 }
 
 /** 查询快照的 host/target/component 矩阵。 */
@@ -172,6 +211,7 @@ export function checkRustupMetadata(payload: RustupMetadataCheckRequest): Promis
 
 /** 缓存列表查询条件。 */
 export interface RustupCacheQuery {
+  snapshotId?: number;
   keyword?: string;
   namespace?: number;
   proxyRepositoryId?: number;
@@ -186,6 +226,7 @@ export interface RustupCacheQuery {
 
 /** 缓存清单发现查询条件。 */
 export interface RustupCacheDiscoveryQuery {
+  snapshotId?: number;
   keyword?: string;
   version?: string;
   platform?: string;
@@ -204,6 +245,11 @@ export function fetchRustupCache(query: RustupCacheQuery): Promise<RustupCachePa
 /** 分页查询本地已缓存 manifest 声明的文件及缓存状态。 */
 export function fetchRustupCacheDiscovery(query: RustupCacheDiscoveryQuery): Promise<RustupCacheDiscoveryPage> {
   return get<RustupCacheDiscoveryPage>('/rustup/cache/discovery', { ...query });
+}
+
+/** 按快照在服务端创建补齐缺失缓存的任务。 */
+export function pullRustupCache(payload: PullRustupCacheRequest): Promise<RustupSyncTaskResponse> {
+  return post<RustupSyncTaskResponse>('/rustup/cache/pull', payload);
 }
 
 /** 下载缓存条目或按原始协议路径拉取发现条目。服务端返回 /api/... 绝对路径，saveDownload 会再拼接 VITE_APP_BASE_API，这里先去掉 /api 前缀避免重复。 */

@@ -127,6 +127,56 @@
       </el-form-item>
     </el-form>
 
+    <template v-if="isSnapshotSupplement">
+      <div class="section-bar mt-3">
+        <div class="section-text">
+          <h4>{{ t('rustup.sync.supplementPreviewTitle') }}</h4>
+          <p>{{ t('rustup.sync.supplementPreviewHint') }}</p>
+        </div>
+        <div class="toolbar-actions">
+          <el-button :loading="snapshotPreviewing" :icon="'Connection'" @click="runSnapshotPreview">
+            {{ t('rustup.sync.supplementPreviewAction') }}
+          </el-button>
+        </div>
+      </div>
+      <el-alert
+        v-if="snapshotPreview"
+        class="result-block"
+        type="info"
+        :closable="false"
+        show-icon
+        :title="t('rustup.sync.supplementPreviewSummary', {
+          existing: snapshotPreview.existingFileCount,
+          added: snapshotPreview.newFileCount,
+          cached: snapshotPreview.alreadyCachedCount,
+          skipped: snapshotPreview.skippedCount,
+          bytes: formatBytes(snapshotPreview.estimatedDownloadBytes)
+        })"
+      />
+      <el-alert
+        v-for="(warning, index) in snapshotPreview?.warnings ?? []"
+        :key="index"
+        class="result-block"
+        type="warning"
+        :closable="false"
+        show-icon
+        :title="warning"
+      />
+      <el-table v-if="snapshotPreview" class="result-block" :data="snapshotPreview.newFiles" border stripe size="small">
+        <el-table-column prop="packageName" :label="t('rustup.snapshots.column.package')" min-width="140" show-overflow-tooltip />
+        <el-table-column prop="componentKind" :label="t('rustup.snapshots.column.component')" width="120" />
+        <el-table-column prop="hostTriple" :label="t('common.kicker.host')" min-width="150" show-overflow-tooltip />
+        <el-table-column prop="targetTriple" :label="t('rustup.snapshots.target')" min-width="150" show-overflow-tooltip />
+        <el-table-column prop="fileName" :label="t('rustup.snapshots.column.file')" min-width="200" show-overflow-tooltip />
+        <el-table-column :label="t('common.size')" width="110">
+          <template #default="{ row }">{{ formatBytes(row.sizeBytes) }}</template>
+        </el-table-column>
+        <el-table-column :label="t('rustup.cache.cached')" width="100">
+          <template #default="{ row }">{{ cacheStateLabel(row.cacheState) }}</template>
+        </el-table-column>
+      </el-table>
+    </template>
+
     <div class="section-bar mt-3">
       <div class="section-text">
         <h4>{{ t('rustup.sync.precheckTitle') }}</h4>
@@ -194,8 +244,11 @@ import {
   checkRustupMetadata,
   createRustupSyncTask,
   fetchRustupCatalog,
+  fetchRustupSnapshot,
   fetchRustupSyncTaskLive,
   fetchRustupSyncVersionOptions,
+  previewRustupSnapshotSupplement,
+  supplementRustupSnapshot,
   supplementRustupSyncTask,
   RUSTUP_CHANNELS,
   type RustupSyncVersionOption
@@ -208,8 +261,11 @@ import type {
   RustupGroupResponse,
   RustupMetadataCheckResponse,
   RustupPlatformResponse,
+  RustupSnapshotResponse,
+  RustupSnapshotSupplementPreviewView,
   RustupSyncTaskLiveResponse
 } from '@/api/types';
+import { formatBytes } from '@/utils/format';
 import { CUSTOM_COMPONENT_SCOPE, resolveComponentScope } from '../componentScope';
 
 defineOptions({ name: 'RustupSyncTaskCreateDialog' });
@@ -219,6 +275,8 @@ const props = defineProps<{
   modelValue: boolean;
   /** 补拉源任务 id；为空表示创建全新同步任务。 */
   sourceTaskId?: number | null;
+  /** 补拉源快照 id；为空表示非快照补拉。与 sourceTaskId 互斥，优先使用快照。 */
+  sourceSnapshotId?: number | null;
 }>();
 
 const emit = defineEmits<{
@@ -238,16 +296,23 @@ const MAX_PROXY_PAGES = 50;
 const { t } = useI18n();
 
 const creating = ref(false);
+/** 是否为按快照补拉模式。 */
+const isSnapshotSupplement = computed(() => Boolean(props.sourceSnapshotId));
 /** 是否处于补拉模式。 */
-const supplementMode = computed(() => Boolean(props.sourceTaskId));
+const supplementMode = computed(() => Boolean(props.sourceSnapshotId || props.sourceTaskId));
 /** 补拉源任务读取状态。 */
 const supplementLoading = ref(false);
 const supplementLoadError = ref(false);
 /** 补拉源任务的同步模式，用于锁定下拉范围。 */
 const sourceSyncMode = ref<number | null>(null);
+/** 快照补拉范围预检结果。 */
+const snapshotPreview = ref<RustupSnapshotSupplementPreviewView | null>(null);
+const snapshotPreviewing = ref(false);
 /** 对话框标题。 */
 const dialogTitle = computed(() =>
-  supplementMode.value && props.sourceTaskId
+  isSnapshotSupplement.value && props.sourceSnapshotId
+    ? t('rustup.sync.supplementSnapshotTitleWithId', { id: props.sourceSnapshotId })
+    : supplementMode.value && props.sourceTaskId
     ? t('rustup.sync.supplementTitleWithId', { id: props.sourceTaskId })
     : t('rustup.sync.createTitle')
 );
@@ -388,9 +453,35 @@ function resetForm(): void {
     componentScope.value = componentGroups.value[0].name;
   }
   precheck.value = null;
+  snapshotPreview.value = null;
   sourceSyncMode.value = null;
   supplementLoading.value = false;
   supplementLoadError.value = false;
+}
+
+/** 缓存状态文案。 */
+function cacheStateLabel(state: number): string {
+  const keys: Record<number, string> = {
+    0: 'rustup.snapshots.cacheState.unknown',
+    1: 'rustup.snapshots.cacheState.verified',
+    2: 'rustup.snapshots.cacheState.missing',
+    3: 'rustup.snapshots.cacheState.mismatched',
+    4: 'rustup.snapshots.cacheState.failed'
+  };
+  return t(keys[state] ?? 'rustup.snapshots.cacheState.unknown');
+}
+
+/** 用源快照回填补拉表单；快照范围由后端合并，这里只展示版本与模式。 */
+function applySnapshotSource(snapshot: RustupSnapshotResponse): void {
+  sourceSyncMode.value = Number(snapshot.syncMode ?? 2);
+  form.version = snapshot.version ?? '';
+  form.mode = sourceSyncMode.value === 3 ? 3 : 2;
+  form.includeRustup = false;
+  platformSelection.value = [];
+  componentScope.value = 'minimal';
+  form.components = [];
+  form.proxySelectionMode = 1;
+  form.proxyRepositoryIds = [];
 }
 
 /** 比较两组组件（忽略空值、顺序与重复项）。 */
@@ -429,14 +520,46 @@ let previousSupplementMode = false;
 /** 打开对话框时按需加载候选；补拉模式读取源任务后回填。 */
 async function openDialog(): Promise<void> {
   const sequence = ++openSequence;
-  const isSupplement = Boolean(props.sourceTaskId);
+  const isSnapshot = Boolean(props.sourceSnapshotId);
+  const isTaskSupplement = !isSnapshot && Boolean(props.sourceTaskId);
+  const isSupplement = isSnapshot || isTaskSupplement;
   if (isSupplement || previousSupplementMode) {
     resetForm();
   }
   previousSupplementMode = isSupplement;
   const catalogPromise = loadCatalog();
   void loadProxyOptions().catch(() => undefined);
-  if (props.sourceTaskId) {
+  if (isSnapshot && props.sourceSnapshotId) {
+    let snapshot: RustupSnapshotResponse | null = null;
+    supplementLoading.value = true;
+    supplementLoadError.value = false;
+    try {
+      const [loaded] = await Promise.all([
+        fetchRustupSnapshot(props.sourceSnapshotId),
+        catalogPromise
+      ]);
+      if (sequence !== openSequence) {
+        return;
+      }
+      snapshot = loaded;
+      applySnapshotSource(loaded);
+    } catch {
+      if (sequence !== openSequence) {
+        return;
+      }
+      supplementLoadError.value = true;
+      ElMessage.error(t('rustup.sync.supplementSourceLoadFailed'));
+    } finally {
+      if (sequence === openSequence) {
+        supplementLoading.value = false;
+      }
+    }
+    if (snapshot && sequence === openSequence) {
+      runSnapshotPreview().catch(() => undefined);
+    }
+    return;
+  }
+  if (isTaskSupplement && props.sourceTaskId) {
     supplementLoading.value = true;
     supplementLoadError.value = false;
     try {
@@ -481,6 +604,7 @@ watch(
       form.proxyRepositoryIds = [];
     }
     precheck.value = null;
+    snapshotPreview.value = null;
   }
 );
 
@@ -489,6 +613,22 @@ watch(
   () => [form.channel, form.version, form.proxyRepositoryIds.join(',')],
   () => {
     precheck.value = null;
+  }
+);
+
+/** 平台 / 组件 / 模式或代理变化后，旧的快照补拉预检结果不再可信。 */
+watch(
+  () => [
+    form.mode,
+    form.includeRustup,
+    form.proxySelectionMode,
+    form.proxyRepositoryIds.join(','),
+    platformSelection.value.join(','),
+    componentScope.value,
+    (form.components ?? []).join(',')
+  ],
+  () => {
+    snapshotPreview.value = null;
   }
 );
 
@@ -525,6 +665,42 @@ async function runPrecheck(): Promise<void> {
   }
 }
 
+/** 组装补拉请求体；快照补拉与任务补拉共用同一协议形状。 */
+function buildSupplementRequest(components: string[]): CreateRustupSyncRequest {
+  const proxyIds = form.proxyRepositoryIds ?? [];
+  return {
+    version: form.version || undefined,
+    mode: form.mode,
+    includeRustup: form.includeRustup,
+    components,
+    hostTriples: platformSelection.value,
+    targetTriples: platformSelection.value,
+    proxySelectionMode: form.proxySelectionMode,
+    proxyRepositoryIds: form.proxySelectionMode === 2 ? proxyIds : []
+  };
+}
+
+/** 快照补拉前预检合并范围、已缓存与跳过数量。 */
+async function runSnapshotPreview(): Promise<void> {
+  if (!props.sourceSnapshotId || snapshotPreviewing.value) {
+    return;
+  }
+  const components = resolveComponentScope(componentScope.value, componentGroups.value, form.components ?? []);
+  if (components === null) {
+    ElMessage.warning(t('rustup.sync.componentScopeMissing'));
+    return;
+  }
+  snapshotPreviewing.value = true;
+  try {
+    snapshotPreview.value = await previewRustupSnapshotSupplement(
+      props.sourceSnapshotId,
+      buildSupplementRequest(components)
+    );
+  } finally {
+    snapshotPreviewing.value = false;
+  }
+}
+
 /** 创建同步任务或补拉任务。 */
 async function submitCreate(): Promise<void> {
   const proxyIds = form.proxyRepositoryIds ?? [];
@@ -538,22 +714,27 @@ async function submitCreate(): Promise<void> {
     ElMessage.warning(t('rustup.sync.componentScopeMissing'));
     return;
   }
-  if (supplementMode.value && (!props.sourceTaskId || supplementLoading.value || supplementLoadError.value)) {
+  const supplementSourceId = props.sourceSnapshotId ?? props.sourceTaskId;
+  if (supplementMode.value && (!supplementSourceId || supplementLoading.value || supplementLoadError.value)) {
     return;
   }
   creating.value = true;
   try {
+    if (isSnapshotSupplement.value && props.sourceSnapshotId) {
+      const task = await supplementRustupSnapshot(
+        props.sourceSnapshotId,
+        buildSupplementRequest(components)
+      );
+      emit('update:modelValue', false);
+      ElMessage.success(t('rustup.sync.supplementCreated', { id: task.id }));
+      emit('created');
+      return;
+    }
     if (supplementMode.value && props.sourceTaskId) {
-      const task = await supplementRustupSyncTask(props.sourceTaskId, {
-        version: form.version,
-        mode: form.mode,
-        includeRustup: form.includeRustup,
-        components,
-        hostTriples: platformSelection.value,
-        targetTriples: platformSelection.value,
-        proxySelectionMode: form.proxySelectionMode,
-        proxyRepositoryIds: form.proxySelectionMode === 2 ? proxyIds : []
-      });
+      const task = await supplementRustupSyncTask(
+        props.sourceTaskId,
+        buildSupplementRequest(components)
+      );
       emit('update:modelValue', false);
       ElMessage.success(t('rustup.sync.supplementCreated', { id: task.id }));
       emit('created');

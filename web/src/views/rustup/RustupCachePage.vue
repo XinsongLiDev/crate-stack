@@ -36,6 +36,11 @@
             <el-form-item :label="t('common.keyword')">
               <el-input v-model="query.keyword" clearable :placeholder="t('rustup.cache.keywordPlaceholder')" class="w-full" @keyup.enter="search" />
             </el-form-item>
+            <el-form-item :label="t('rustup.cache.snapshot')">
+              <el-select v-model="query.snapshotId" clearable filterable :loading="optionLoading" :placeholder="t('rustup.cache.allSnapshots')" class="w-full">
+                <el-option v-for="item in snapshotOptions" :key="item.id" :label="snapshotLabel(item)" :value="item.id" />
+              </el-select>
+            </el-form-item>
             <el-form-item :label="t('rustup.cache.version')">
               <el-select v-model="query.version" clearable filterable :loading="optionLoading" :placeholder="t('rustup.cache.versionPlaceholder')" class="w-full">
                 <el-option v-for="item in versionOptions" :key="item.version" :label="item.version" :value="item.version">
@@ -209,6 +214,11 @@
             <el-form-item :label="t('common.keyword')">
               <el-input v-model="discoveryQuery.keyword" clearable :placeholder="t('rustup.cache.discoveryKeywordPlaceholder')" class="w-full" @keyup.enter="searchDiscovery" />
             </el-form-item>
+            <el-form-item :label="t('rustup.cache.snapshot')">
+              <el-select v-model="discoveryQuery.snapshotId" clearable filterable :loading="optionLoading" :placeholder="t('rustup.cache.allSnapshots')" class="w-full">
+                <el-option v-for="item in snapshotOptions" :key="item.id" :label="snapshotLabel(item)" :value="item.id" />
+              </el-select>
+            </el-form-item>
             <el-form-item :label="t('rustup.cache.version')">
               <el-select v-model="discoveryQuery.version" clearable filterable :loading="optionLoading" :placeholder="t('rustup.cache.versionPlaceholder')" class="w-full">
                 <el-option v-for="item in versionOptions" :key="item.version" :label="item.version" :value="item.version">
@@ -243,6 +253,15 @@
           <div class="form-actions">
             <el-button type="primary" :icon="'Search'" :loading="discoveryLoading" @click="searchDiscovery">{{ t('common.search') }}</el-button>
             <el-button :icon="'RefreshLeft'" @click="resetDiscovery">{{ t('common.reset') }}</el-button>
+            <el-button
+              type="warning"
+              :loading="pullingCache"
+              :disabled="!discoveryQuery.snapshotId"
+              :title="!discoveryQuery.snapshotId ? t('rustup.cache.serverPullSnapshotRequired') : undefined"
+              @click="pullMissingCache"
+            >
+              {{ t('rustup.cache.serverPull') }}
+            </el-button>
           </div>
 
           <el-table v-loading="discoveryLoading" class="result-block" :data="discoveryRows" border stripe>
@@ -319,6 +338,7 @@ import {
   fetchRustupCacheDiscovery,
   fetchRustupCatalog,
   fetchRustupSyncVersionOptions,
+  pullRustupCache,
   trimRustupCache
 } from '@/api/rustup';
 import { fetchProxyRepositories } from '@/api/proxyRepository';
@@ -334,6 +354,7 @@ import type {
   ProxyRepositoryResponse,
   RustupCacheDiscoveryEntry,
   RustupCacheEntry,
+  RustupSnapshotResponse,
   TrimRustupCacheResponse
 } from '@/api/types';
 import { formatBytes, formatDateTime } from '@/utils/format';
@@ -373,6 +394,8 @@ let optionLoaded = false;
 const versionOptions = ref<CacheVersionOption[]>([]);
 const platformOptions = ref<string[]>([]);
 const componentOptions = ref<string[]>([]);
+const snapshotOptions = ref<RustupSnapshotResponse[]>([]);
+const pullingCache = ref(false);
 
 const discoveryLoading = ref(false);
 const discoveryRows = ref<RustupCacheDiscoveryEntry[]>([]);
@@ -393,6 +416,7 @@ const query = reactive<{
   platform?: string;
   component?: string;
   fileType?: number;
+  snapshotId?: number;
 }>({});
 
 const discoveryQuery = reactive<{
@@ -402,6 +426,7 @@ const discoveryQuery = reactive<{
   component?: string;
   fileType?: number;
   cached?: boolean;
+  snapshotId?: number;
 }>({});
 
 /** 当前筛选来源不是代理缓存时，按筛选条件裁剪没有意义。 */
@@ -413,6 +438,7 @@ async function load(): Promise<void> {
   try {
     const result = await fetchRustupCache({
       keyword: query.keyword || undefined,
+      snapshotId: query.snapshotId,
       source: query.source,
       namespace: query.namespace,
       proxyRepositoryId: query.proxyRepositoryId,
@@ -448,6 +474,7 @@ function reset(): void {
   query.platform = undefined;
   query.component = undefined;
   query.fileType = undefined;
+  query.snapshotId = undefined;
   lastTrim.value = null;
   search();
 }
@@ -521,6 +548,9 @@ async function loadFilterOptions(): Promise<void> {
             .filter((value): value is string => typeof value === 'string' && value.trim().length > 0)
         : [];
     versionOptions.value = mergeCacheVersionOptions(releaseOptions, snapshotVersions);
+    if (snapshotResult.status === 'fulfilled') {
+      snapshotOptions.value = snapshotResult.value;
+    }
     const catalog = catalogResult.status === 'fulfilled' ? catalogResult.value : null;
     platformOptions.value = collectPlatformOptions(catalog);
     componentOptions.value = collectComponentOptions(catalog);
@@ -606,6 +636,7 @@ async function loadDiscovery(): Promise<void> {
   try {
     const result = await fetchRustupCacheDiscovery({
       keyword: discoveryQuery.keyword || undefined,
+      snapshotId: discoveryQuery.snapshotId,
       version: discoveryQuery.version || undefined,
       platform: discoveryQuery.platform || undefined,
       component: discoveryQuery.component || undefined,
@@ -639,6 +670,7 @@ function resetDiscovery(): void {
   discoveryQuery.component = undefined;
   discoveryQuery.fileType = undefined;
   discoveryQuery.cached = undefined;
+  discoveryQuery.snapshotId = undefined;
   searchDiscovery();
 }
 
@@ -681,6 +713,31 @@ async function downloadDiscoveryRow(row: RustupCacheDiscoveryEntry): Promise<voi
   }
   if (succeeded && !row.cached) {
     await loadDiscovery();
+  }
+}
+
+/** 快照下拉显示版本与 ID。 */
+function snapshotLabel(item: RustupSnapshotResponse): string {
+  return `${item.version || '-'} (#${item.id})`;
+}
+
+/** 按快照当前范围在服务端补齐缺失缓存。 */
+async function pullMissingCache(): Promise<void> {
+  if (!discoveryQuery.snapshotId || pullingCache.value) {
+    return;
+  }
+  pullingCache.value = true;
+  try {
+    const task = await pullRustupCache({
+      snapshotId: discoveryQuery.snapshotId,
+      packageName: discoveryQuery.keyword || undefined,
+      componentKind: discoveryQuery.component || undefined,
+      hostTriple: discoveryQuery.platform || undefined,
+      targetTriple: discoveryQuery.platform || undefined
+    });
+    ElMessage.success(t('rustup.cache.serverPullCreated', { id: task.id }));
+  } finally {
+    pullingCache.value = false;
   }
 }
 

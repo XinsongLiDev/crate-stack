@@ -452,17 +452,31 @@
             <el-table-column :label="t('transfer.rustup.result.promotedChannels')" min-width="150">
               <template #default="{ row }">{{ row.promotedChannels?.join(', ') || '-' }}</template>
             </el-table-column>
+            <el-table-column :label="t('common.actions')" width="120" fixed="right">
+              <template #default="{ row }">
+                <el-button link type="primary" :disabled="!row.snapshotId" @click="openSupplement(row.snapshotId)">
+                  {{ t('transfer.rustup.result.supplement') }}
+                </el-button>
+              </template>
+            </el-table-column>
           </el-table>
         </el-tab-pane>
       </el-tabs>
     </el-card>
+
+    <RustupSyncTaskCreateDialog
+      v-model="supplementVisible"
+      :source-snapshot-id="supplementSnapshotId"
+    />
   </div>
 </template>
 
 <script setup lang="ts">
+import { ref } from 'vue';
 import PanelHeading from '@/components/PanelHeading.vue';
 import FilePicker from '@/components/FilePicker.vue';
 import PlatformPicker from '@/components/PlatformPicker.vue';
+import RustupSyncTaskCreateDialog from '@/views/rustup/components/RustupSyncTaskCreateDialog.vue';
 import {
   JobStatusOptions,
   RustupExportArtifactKindOptions,
@@ -475,6 +489,18 @@ import { formatBytes, formatDateTime } from '@/utils/format';
 import { useRustupTransfer } from './useRustupTransfer';
 
 defineOptions({ name: 'RustupTransferPage' });
+
+const supplementVisible = ref(false);
+const supplementSnapshotId = ref<number | null>(null);
+
+/** 打开导入结果快照的补拉对话框。 */
+function openSupplement(snapshotId: number | null | undefined): void {
+  if (!snapshotId) {
+    return;
+  }
+  supplementSnapshotId.value = snapshotId;
+  supplementVisible.value = true;
+}
 
 const {
   t,

@@ -40,11 +40,87 @@ export interface RustupPackageFileResponse {
   sha256: string | null;
   sizeBytes: number | null;
   available: boolean | null;
+  /** 是否属于快照当前选择范围。 */
+  selected: boolean;
   status: number | null;
   retryCount: number | null;
   errorMessage: string | null;
+  /** 缓存状态：0 未知、1 已缓存且校验通过、2 缺失、3 大小/摘要不一致、4 下载失败。 */
+  cacheState: number;
+  /** 缓存来源：0 无、1 dist-cache、2 proxy-cache、3 仅元数据。 */
+  cacheSource: number;
+  /** 磁盘缓存文件实际字节数。 */
+  storageSizeBytes: number;
+  /** 对应 proxy_cache_entry ID。 */
+  cacheEntryId: number | null;
+  /** 缓存检查时间。 */
+  cacheCheckedAt: string | null;
   createdAt: string;
   updatedAt: string;
+}
+
+/** 快照文件缓存汇总。 */
+export interface RustupSnapshotFilesSummaryView {
+  totalFiles: number;
+  selectedFiles: number;
+  cachedFiles: number;
+  missingFiles: number;
+  mismatchedFiles: number;
+  failedFiles: number;
+  selectedBytes: number;
+  cachedBytes: number;
+}
+
+/** 快照文件分页响应（含缓存汇总）。 */
+export interface RustupSnapshotFilesPageView {
+  page: PageResult<RustupPackageFileResponse>;
+  summary: RustupSnapshotFilesSummaryView;
+}
+
+/** 快照补拉预检中的新增文件摘要。 */
+export interface RustupSnapshotSupplementFileView {
+  id: number;
+  packageName: string;
+  componentKind: string;
+  hostTriple: string | null;
+  targetTriple: string | null;
+  fileName: string;
+  sizeBytes: number;
+  cacheState: number;
+}
+
+/** 快照补拉预检结果。 */
+export interface RustupSnapshotSupplementPreviewView {
+  mergedMode: number;
+  mergedHosts: string[];
+  mergedTargets: string[];
+  mergedComponents: string[];
+  includeRustup: boolean;
+  existingFileCount: number;
+  newFileCount: number;
+  alreadyCachedCount: number;
+  skippedCount: number;
+  estimatedDownloadBytes: number;
+  newFiles: RustupSnapshotSupplementFileView[];
+  warnings: string[];
+}
+
+/** 按快照补齐缺失缓存请求。 */
+export interface PullRustupSnapshotMissingRequest {
+  fileIds?: number[];
+  packageName?: string;
+  componentKind?: string;
+  hostTriple?: string;
+  targetTriple?: string;
+  proxySelectionMode?: number;
+  proxyRepositoryIds?: number[];
+  includeRustup?: boolean;
+}
+
+/** 服务端按快照拉取缓存请求。 */
+export interface PullRustupCacheRequest extends Omit<PullRustupSnapshotMissingRequest, 'fileIds'> {
+  snapshotId: number;
+  fileIds?: number[];
 }
 
 /** Rustup 矩阵条目。 */

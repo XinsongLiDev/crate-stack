@@ -64,5 +64,10 @@ export default {
   'rustup.cache.manifestVersion': 'Manifest version',
   'rustup.cache.releaseDate': 'Release date',
   'rustup.cache.manifestPath': 'Source manifest',
-  'rustup.cache.pullAndDownload': 'Pull and download'
+  'rustup.cache.pullAndDownload': 'Pull and download',
+  'rustup.cache.snapshot': 'Snapshot',
+  'rustup.cache.allSnapshots': 'All snapshots',
+  'rustup.cache.serverPull': 'Pull missing cache for scope',
+  'rustup.cache.serverPullSnapshotRequired': 'Select a snapshot first; the server pulls missing cache files in its current scope',
+  'rustup.cache.serverPullCreated': 'Cache supplement task #{id} created'
 };

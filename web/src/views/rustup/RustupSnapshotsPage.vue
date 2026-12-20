@@ -37,9 +37,10 @@
         <el-table-column :label="t('common.createdAt')" width="170">
           <template #default="{ row }">{{ formatDateTime(row.createdAt) }}</template>
         </el-table-column>
-        <el-table-column :label="t('common.actions')" width="200" fixed="right">
+        <el-table-column :label="t('common.actions')" width="250" fixed="right">
           <template #default="{ row }">
             <el-button link type="primary" @click="openDetail(row)">{{ t('common.detail') }}</el-button>
+            <el-button link type="primary" :disabled="row.status !== 3" @click="openSupplement(row)">{{ t('rustup.snapshots.action.supplement') }}</el-button>
             <el-button link type="primary" :disabled="row.status !== 3" @click="openPromote(row)">{{ t('rustup.snapshots.action.promote') }}</el-button>
             <el-button link type="danger" @click="remove(row)">{{ t('common.delete') }}</el-button>
           </template>
@@ -61,7 +62,40 @@
     <el-drawer v-model="detailVisible" :title="detailTitle" size="70%">
       <el-tabs v-model="activeTab">
         <el-tab-pane :label="t('rustup.snapshots.tab.files')" name="files">
+          <el-alert
+            v-if="fileSummary"
+            class="result-block"
+            type="info"
+            :closable="false"
+            show-icon
+            :title="fileSummaryText"
+          />
+          <el-form :inline="true" :model="fileFilter" class="query-form" label-width="auto">
+            <el-form-item :label="t('rustup.snapshots.filter.keyword')">
+              <el-input v-model="fileFilter.keyword" clearable class="w-[220px]" :placeholder="t('rustup.snapshots.filter.keywordPlaceholder')" @keyup.enter="searchFiles" />
+            </el-form-item>
+            <el-form-item :label="t('rustup.snapshots.filter.selected')">
+              <el-select v-model="fileFilter.selected" clearable class="w-[150px]">
+                <el-option :label="t('rustup.snapshots.filter.selectedYes')" :value="true" />
+                <el-option :label="t('rustup.snapshots.filter.selectedNo')" :value="false" />
+              </el-select>
+            </el-form-item>
+            <el-form-item :label="t('rustup.snapshots.filter.cacheState')">
+              <el-select v-model="fileFilter.cacheState" clearable class="w-[170px]">
+                <el-option v-for="state in cacheStates" :key="state" :label="cacheStateLabel(state)" :value="state" />
+              </el-select>
+            </el-form-item>
+          </el-form>
+          <div class="form-actions">
+            <el-button type="primary" :loading="fileLoading" @click="searchFiles">{{ t('common.search') }}</el-button>
+            <el-button @click="resetFileFilter">{{ t('common.reset') }}</el-button>
+          </div>
           <el-table v-loading="fileLoading" :data="files" border stripe size="small">
+            <el-table-column :label="t('rustup.snapshots.column.selected')" width="90">
+              <template #default="{ row }">
+                <el-tag :type="row.selected ? 'success' : 'info'" effect="plain">{{ row.selected ? t('common.yes') : t('common.no') }}</el-tag>
+              </template>
+            </el-table-column>
             <el-table-column prop="packageName" :label="t('rustup.snapshots.column.package')" min-width="140" show-overflow-tooltip />
             <el-table-column prop="componentKind" :label="t('rustup.snapshots.column.component')" width="120" />
             <el-table-column prop="hostTriple" :label="t('common.kicker.host')" min-width="150" show-overflow-tooltip />
@@ -72,6 +106,11 @@
                 <el-tag :type="tagTypeOf(RustupPackageFileStatusOptions, row.status)" effect="plain">
                   {{ labelOf(RustupPackageFileStatusOptions, row.status) }}
                 </el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column :label="t('rustup.snapshots.column.cacheState')" width="130">
+              <template #default="{ row }">
+                <el-tag :type="cacheStateTagType(row.cacheState)" effect="plain">{{ cacheStateLabel(row.cacheState) }}</el-tag>
               </template>
             </el-table-column>
             <el-table-column :label="t('common.size')" width="110">
@@ -144,6 +183,12 @@
         <el-button type="primary" :loading="promoting" @click="submitPromote">{{ t('common.confirm') }}</el-button>
       </template>
     </el-dialog>
+
+    <RustupSyncTaskCreateDialog
+      v-model="supplementVisible"
+      :source-snapshot-id="supplementSnapshotId"
+      @created="onSupplementCreated"
+    />
   </div>
 </template>
 
@@ -152,6 +197,7 @@ import { computed, onMounted, reactive, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import PanelHeading from '@/components/PanelHeading.vue';
+import RustupSyncTaskCreateDialog from './components/RustupSyncTaskCreateDialog.vue';
 import {
   deleteRustupSnapshot,
   fetchRustupSnapshot,
@@ -171,6 +217,7 @@ import {
 import type {
   RustupMatrixResponse,
   RustupPackageFileResponse,
+  RustupSnapshotFilesSummaryView,
   RustupSnapshotOptionsResponse,
   RustupSnapshotResponse
 } from '@/api/types';
@@ -196,6 +243,13 @@ const fileTotal = ref(0);
 const filePage = ref(1);
 const fileSize = ref(20);
 const fileLoading = ref(false);
+const fileSummary = ref<RustupSnapshotFilesSummaryView | null>(null);
+const fileFilter = reactive<{ keyword: string; selected: boolean | null; cacheState: number | null }>({
+  keyword: '',
+  selected: null,
+  cacheState: null
+});
+const cacheStates = [0, 1, 2, 3, 4];
 const matrix = ref<RustupMatrixResponse | null>(null);
 const matrixPage = ref(1);
 const matrixSize = ref(20);
@@ -207,11 +261,57 @@ const promoting = ref(false);
 const promoteForm = reactive({ channel: 'stable', description: '' });
 const channelNames = ['stable', 'beta', 'nightly'];
 
+const supplementVisible = ref(false);
+const supplementSnapshotId = ref<number | null>(null);
+
 const detailTitle = computed(() =>
   current.value
     ? t('rustup.snapshots.detailTitle', { version: current.value.version, id: current.value.id })
     : t('rustup.snapshots.detailTitlePlain')
 );
+
+const fileSummaryText = computed(() => {
+  const summary = fileSummary.value;
+  if (!summary) {
+    return '';
+  }
+  return t('rustup.snapshots.filesSummary', {
+    total: summary.totalFiles,
+    selected: summary.selectedFiles,
+    cached: summary.cachedFiles,
+    missing: summary.missingFiles,
+    mismatched: summary.mismatchedFiles,
+    failed: summary.failedFiles,
+    selectedBytes: formatBytes(summary.selectedBytes),
+    cachedBytes: formatBytes(summary.cachedBytes)
+  });
+});
+
+/** 缓存状态文案。 */
+function cacheStateLabel(state: number): string {
+  const keys: Record<number, string> = {
+    0: 'rustup.snapshots.cacheState.unknown',
+    1: 'rustup.snapshots.cacheState.verified',
+    2: 'rustup.snapshots.cacheState.missing',
+    3: 'rustup.snapshots.cacheState.mismatched',
+    4: 'rustup.snapshots.cacheState.failed'
+  };
+  return t(keys[state] ?? 'rustup.snapshots.cacheState.unknown');
+}
+
+/** 缓存状态标签色。 */
+function cacheStateTagType(state: number): 'success' | 'warning' | 'danger' | 'info' {
+  if (state === 1) {
+    return 'success';
+  }
+  if (state === 2) {
+    return 'warning';
+  }
+  if (state === 3 || state === 4) {
+    return 'danger';
+  }
+  return 'info';
+}
 
 /** 计算文件下载百分比。 */
 function filePercent(row: RustupSnapshotResponse): number {
@@ -243,11 +343,46 @@ async function loadFiles(): Promise<void> {
   }
   fileLoading.value = true;
   try {
-    const result = await fetchRustupSnapshotFiles(current.value.id, { page: filePage.value, size: fileSize.value });
-    files.value = result.items ?? [];
-    fileTotal.value = Number(result.total ?? 0);
+    const result = await fetchRustupSnapshotFiles(current.value.id, {
+      page: filePage.value,
+      size: fileSize.value,
+      keyword: fileFilter.keyword || undefined,
+      selected: fileFilter.selected ?? undefined,
+      cacheState: fileFilter.cacheState ?? undefined
+    });
+    files.value = result.page.items ?? [];
+    fileTotal.value = Number(result.page.total ?? 0);
+    fileSummary.value = result.summary;
   } finally {
     fileLoading.value = false;
+  }
+}
+
+/** 按筛选条件重新加载快照文件。 */
+function searchFiles(): void {
+  filePage.value = 1;
+  loadFiles();
+}
+
+/** 重置快照文件筛选条件。 */
+function resetFileFilter(): void {
+  fileFilter.keyword = '';
+  fileFilter.selected = null;
+  fileFilter.cacheState = null;
+  searchFiles();
+}
+
+/** 打开快照补拉对话框。 */
+function openSupplement(row: RustupSnapshotResponse): void {
+  supplementSnapshotId.value = row.id;
+  supplementVisible.value = true;
+}
+
+/** 快照补拉任务创建后刷新列表与当前详情。 */
+async function onSupplementCreated(): Promise<void> {
+  await load();
+  if (detailVisible.value && current.value) {
+    await loadFiles();
   }
 }
 
@@ -270,6 +405,9 @@ async function openDetail(row: RustupSnapshotResponse): Promise<void> {
   detailVisible.value = true;
   activeTab.value = 'files';
   filePage.value = 1;
+  fileFilter.keyword = '';
+  fileFilter.selected = null;
+  fileFilter.cacheState = null;
   matrixPage.value = 1;
   const [snapshot] = await Promise.all([
     fetchRustupSnapshot(row.id).catch(() => row),

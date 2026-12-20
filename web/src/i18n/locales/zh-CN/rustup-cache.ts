@@ -64,5 +64,10 @@ export default {
   'rustup.cache.manifestVersion': '清单版本',
   'rustup.cache.releaseDate': '发布日期',
   'rustup.cache.manifestPath': '来源清单',
-  'rustup.cache.pullAndDownload': '拉取并下载'
+  'rustup.cache.pullAndDownload': '拉取并下载',
+  'rustup.cache.snapshot': '快照',
+  'rustup.cache.allSnapshots': '全部快照',
+  'rustup.cache.serverPull': '服务端补齐当前范围缓存',
+  'rustup.cache.serverPullSnapshotRequired': '请先选择快照，服务端按该快照当前范围补齐缺失缓存',
+  'rustup.cache.serverPullCreated': '已创建补齐缓存任务 #{id}'
 };

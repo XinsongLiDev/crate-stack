@@ -120,6 +120,7 @@ export default {
   'transfer.rustup.result.reused': '复用',
   'transfer.rustup.result.duplicate': '重复',
   'transfer.rustup.result.promotedChannels': '已提升 channel',
+  'transfer.rustup.result.supplement': '补拉',
 
   'transfer.rustup.componentGroup.minimal': '最小工具链',
   'transfer.rustup.componentGroup.standard': '标准工具链',
