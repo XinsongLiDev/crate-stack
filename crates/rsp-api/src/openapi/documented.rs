@@ -10,6 +10,7 @@ use axum::routing::{MethodRouter, Route};
 use tower::Layer;
 use tower::Service;
 use utoipa::openapi::path::{PathItem, Paths, PathsBuilder};
+use utoipa_axum::router::UtoipaMethodRouter;
 
 use crate::state::AppState;
 
@@ -43,6 +44,19 @@ impl DocumentedRoutes {
         self.router = self.router.route(path, methods);
         for operation in operations {
             self.entries.push((path.to_string(), operation));
+        }
+        self
+    }
+
+    /// 注册由 `utoipa_axum::routes!` 生成的 handler 路由与路径元数据。
+    ///
+    /// `routes!` 返回的 `Paths` 已按路径合并同一路径上的多个方法，
+    /// 这里把每条路径与对应的 `PathItem` 一起登记，axum 路由与 OpenAPI
+    /// 文档因此继续来自 handler 上的同一份 `#[utoipa::path]` 声明。
+    pub fn utoipa(mut self, (_schemas, paths, methods): UtoipaMethodRouter<Arc<AppState>>) -> Self {
+        for (path, item) in paths.paths {
+            self.router = self.router.route(&path, methods.clone());
+            self.entries.push((path, item));
         }
         self
     }

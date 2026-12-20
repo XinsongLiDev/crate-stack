@@ -8,19 +8,17 @@ use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::HeaderMap;
 use axum::response::Response;
-use axum::routing::get;
 use rsp_common::{ApiResult, PageResult};
 use rsp_platform::artifact::{ArtifactCatalogService, ArtifactView};
 use serde::Deserialize;
-use utoipa::openapi::path::HttpMethod;
+use utoipa_axum::routes;
 
 use crate::error::ApiError;
 use crate::file_response::file_response_with_cache;
 use crate::middleware::current_request_id;
 use crate::openapi::documented::DocumentedRoutes;
-use crate::openapi::support::{
-    file, int64, integer, ok_page_of, only, op, path_id, query_param, reference, string, with_ok,
-};
+use crate::openapi::params::Int32NoFormat;
+use crate::openapi::responses::{ApiArtifactBinary, ApiPage};
 use crate::state::AppState;
 
 /// 制品下载内容类型。
@@ -53,43 +51,8 @@ impl ArtifactQuery {
 /// 组装制品目录路由。
 pub fn routes() -> DocumentedRoutes {
     DocumentedRoutes::new()
-        .documented(
-            "/api/artifacts",
-            get(search),
-            vec![
-                op(
-                    HttpMethod::Get,
-                    "listArtifacts",
-                    "制品",
-                    "检索制品目录",
-                    "按关键字匹配包名、版本与文件名，`kind` 为制品类型稳定 code，结果按创建时间倒序分页。",
-                    vec![
-                        query_param("keyword", "关键字，匹配包名、版本与文件名", string()),
-                        query_param("kind", "制品类型稳定 code", integer()),
-                        query_param("page", "页码，从 1 开始，默认 1", int64()),
-                        query_param("size", "每页数量，默认 20，上限 100", int64()),
-                ],
-                None,
-                with_ok(ok_page_of(reference("ArtifactView"))),
-            ),
-            ],
-        )
-        .documented(
-            "/api/artifacts/{artifact_id}/download",
-            get(download),
-            vec![
-                op(
-                    HttpMethod::Get,
-                    "downloadArtifact",
-                    "制品",
-                    "下载制品",
-                    "直接返回二进制流，响应头包含 `Content-Length`、`ETag`、`Last-Modified`，并支持 `Range` 断点续传。",
-                    vec![path_id("artifact_id", "制品 ID")],
-                    None,
-                    only(file("制品二进制流")),
-                ),
-            ],
-        )
+        .utoipa(routes!(search))
+        .utoipa(routes!(download))
 }
 
 /// 取制品目录服务。
@@ -102,6 +65,21 @@ fn service(state: &AppState) -> Result<ArtifactCatalogService, ApiError> {
 }
 
 /// 检索制品：`GET /api/artifacts`。
+#[utoipa::path(
+    get,
+    path = "/api/artifacts",
+    operation_id = "listArtifacts",
+    tag = "制品",
+    summary = "检索制品目录",
+    description = "按关键字匹配包名、版本与文件名，`kind` 为制品类型稳定 code，结果按创建时间倒序分页。",
+    params(
+        ("keyword" = Option<String>, Query, description = "关键字，匹配包名、版本与文件名"),
+        ("kind" = inline(Option<Int32NoFormat>), Query, description = "制品类型稳定 code"),
+        ("page" = Option<i64>, Query, description = "页码，从 1 开始，默认 1"),
+        ("size" = Option<i64>, Query, description = "每页数量，默认 20，上限 100"),
+    ),
+    responses(ApiPage<ArtifactView>)
+)]
 async fn search(
     State(state): State<Arc<AppState>>,
     Query(query): Query<ArtifactQuery>,
@@ -117,6 +95,18 @@ async fn search(
 }
 
 /// 下载制品：`GET /api/artifacts/{artifactId}/download`。
+#[utoipa::path(
+    get,
+    path = "/api/artifacts/{artifact_id}/download",
+    operation_id = "downloadArtifact",
+    tag = "制品",
+    summary = "下载制品",
+    description = "直接返回二进制流，响应头包含 `Content-Length`、`ETag`、`Last-Modified`，并支持 `Range` 断点续传。",
+    params(
+        ("artifact_id" = i64, Path, description = "制品 ID"),
+    ),
+    responses(ApiArtifactBinary)
+)]
 async fn download(
     State(state): State<Arc<AppState>>,
     Path(artifact_id): Path<i64>,

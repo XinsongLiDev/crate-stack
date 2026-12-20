@@ -10,6 +10,8 @@
 
 pub mod document;
 pub mod documented;
+pub mod params;
+pub mod responses;
 pub mod routes;
 pub mod schema;
 pub mod support;

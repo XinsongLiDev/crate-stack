@@ -50,6 +50,8 @@ chrono = { version = "0.4", features = ["serde"] }
 # OpenAPI 文档：DTO 直接派生 ToSchema，代码是 schema 的唯一事实来源。
 # chrono feature 让 DateTime<Utc> / DateTime<FixedOffset> 映射为 string + date-time。
 utoipa = { version = "6", default-features = false, features = ["macros", "chrono"] }
+# 路由与 OpenAPI 描述同源：routes! 从 handler 上的 #[utoipa::path] 生成 axum MethodRouter 与 Paths。
+utoipa-axum = "0.3"
 uuid = { version = "1", features = ["v4", "serde"] }
 http = "1"
 # 标准 HTTP 头（Range/Content-Range/If-Range/ETag 等）的类型化解析与编码。
