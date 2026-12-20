@@ -242,7 +242,7 @@ Cargo 客户端看到的 `{version}` 只是协议侧占位名）。
 
 ### 候选值目录
 
-同步任务的「目标平台」（多选，同一份选择同时写入 `targetTriples` 与 `hostTriples`）、「组件范围」（默认最小工具链，按 `componentGroups` 展开成具体 `components` 提交），以及导出页的平台范围（勾选结果直接写入 `versionSelections[].hostTriples`）、组件组、压缩格式、提升 channel，候选项统一由该端点下发，前端不手抄 triple 与分组常量。前端用 `PlatformPicker`（`el-cascader` + `filterable`）以「系统 → 架构 → ABI」三列联动面板呈现 `platforms`，支持按系统、架构、ABI 或 triple 多关键字检索，勾选结果按面板顺序写回请求字段。
+同步任务的「目标平台」、「组件范围」（默认最小工具链，按 `componentGroups` 展开成具体 `components` 提交），以及导出页的平台范围（勾选结果直接写入 `versionSelections[].hostTriples`）、组件组、压缩格式、提升 channel，候选项统一由该端点下发，前端不手抄 triple 与分组常量。本端点提供全局候选目录；新建同步任务与快照补拉在「选择模式（`mode = 2`）」下改为调用「版本化平台目录」`GET /api/rustup/versions/{version}/platforms`，以目标版本真实可用的平台与组件为准。前端用 `PlatformPicker`（`el-cascader` + `filterable`）以「系统 → 架构 → ABI」三列联动面板呈现 `platforms`，支持按系统、架构、ABI 或 triple 多关键字检索，勾选结果按面板顺序写回请求字段；版本化目录会在候选项上标注 `hostAvailable` / `targetAvailable` 角色，同一平台只需选择一次：具备主机角色的 triple 同时写入 `hostTriples` 与 `targetTriples`，仅具备目标角色的交叉平台只写入 `targetTriples`。
 
 - `hosts`、`targets`、`components`：`rustup_target_matrix` 全表（不限快照）在 `available = true` 下的去重取值，`trim` 后去空、剔除通配值 `*`，按字典序升序。
 - `platformsSource`：`platforms` 的来源标记。`matrix` 表示取自已同步的目标矩阵；`builtin` 表示矩阵为空（全新部署尚未同步任何快照）时回落到内置平台白名单，此时 `targets` 与 `hosts` 为同一份白名单取值（官方 rustup-init 平台 `RUSTUP_INIT_TRIPLES` 与 `PLATFORM_GROUPS` 中具体 triple 的并集，跳过通配符 `*`），保证新建同步任务时平台选择器不为空。前端据此提示「候选来自内置白名单」。
@@ -256,6 +256,29 @@ Cargo 客户端看到的 `{version}` 只是协议侧占位名）。
 
 错误码：
 
+- `50001`（500）：数据库不可用或查询失败
+
+### 版本化平台目录
+
+`GET /api/rustup/versions/{version}/platforms`（`operationId = getRustupVersionPlatforms`）按目标版本返回真实可用的主机平台、目标平台与组件。`version` 接受滚动 channel、日期化 channel 或精确版本，归一化规则统一由 `crates/rsp-rustup/src/version.rs` 的 `normalize_version` 实现；访问级别为只读（`VIEWER`）。
+
+响应 `RustupVersionPlatformsView`：
+
+- `version`：归一化后的请求版本或 channel；`resolvedVersion`：解析出的精确 Rust 工具链版本（来自 manifest 的 `pkg.rust.version` 或既有快照版本）。
+- `source`：平台目录来源，取值 `snapshot`（已有快照的可用包文件）、`manifest-cache`（本地 `rustup/dist-cache/dist` 下的 manifest 缓存）或 `upstream`（按 rustup 代理拉取 manifest）。解析顺序固定为 `snapshot → manifest-cache → upstream`。
+- `hostPlatforms` / `targetPlatforms`：每项为 `{triple, available, components}`；`components` 为该平台在 manifest 中可用的包名（按字母序去重）。`hostPlatforms` 仅包含基础组件 `cargo`、`rust`、`rust-std`、`rustc` 齐备或包含 `rust` 包的主机平台；`targetPlatforms` 包含该版本全部可用平台（含交叉目标）；通配符 `*` 不计入平台列表。
+- `warnings`：非致命提示；某个代理拉取失败后继续尝试下一个代理时会记录对应告警，最终成功时随响应返回。
+
+上游 manifest 按「manifest 路径 + 代理签名（`proxyRepositoryId`、`proxyCode`、`rustupDistUrl`）」在进程内缓存，TTL 取 `[proxy.cache].rustup_manifest_ttl_ms`；命中缓存时 `warnings` 为空。
+
+错误码：
+
+- `40003`（400）：版本号不合法，或 manifest 中解析出的版本不合法
+- `40004`（400）：没有可用的 rustup 代理，或代理未配置 rustup dist 根地址
+- `40402`（404）：所有可用代理均返回 manifest 不存在（404）
+- `50201`（502）：代理上游配置或响应无效（如 manifest 解析失败）
+- `50202`（502）：上游 manifest 超过 `[proxy.cache].max_text_bytes` 文本大小上限
+- `50203`（502）：代理上游请求失败；全部代理失败时返回最后一个错误
 - `50001`（500）：数据库不可用或查询失败
 
 ### 客户端接入配置
@@ -437,9 +460,10 @@ Cargo 客户端看到的 `{version}` 只是协议侧占位名）。
 
 ### 快照补拉与缓存补齐
 
-- **补拉预检** `POST /api/rustup/snapshots/{snapshotId}/supplement/preview`：请求体可省略或复用创建同步任务的 `{channel, target, version, mode, includeRustup, hostTriples, targetTriples, components, proxySelectionMode, proxyRepositoryIds}`（`CreateRustupSyncTaskRequest`）。只接受 `status = 3`（SUCCESS）或 `status = 4`（FAILED）的快照（失败态快照可补拉修复），其他状态返回 `40901`（409，`只有已完成或失败的快照可以补拉`）；不存在返回 `40402`（404）。请求中的 `version` / `channel` 归一化后必须等于快照版本，否则 `40003`（400）。预检将请求范围与快照当前 `rustup_snapshot_scope` 合并（FULL 保持 FULL，非 FULL 可扩展为 FULL），返回 `RustupSnapshotSupplementPreviewView`：`{mergedMode, mergedHosts, mergedTargets, mergedComponents, includeRustup, existingFileCount, newFileCount, alreadyCachedCount, skippedCount, estimatedDownloadBytes, newFiles, warnings}`。`newFiles` 最多 200 条，每项为 `{id, packageName, componentKind, hostTriple, targetTriple, fileName, sizeBytes, cacheState}`；`estimatedDownloadBytes` 只统计缓存状态不为已命中（存在且大小一致）的文件，`warnings` 提示范围扩展或 FULL 快照限制。
+- **补拉预检** `POST /api/rustup/snapshots/{snapshotId}/supplement/preview`：请求体可省略或复用创建同步任务的 `{channel, target, version, mode, includeRustup, hostTriples, targetTriples, components, proxySelectionMode, proxyRepositoryIds}`（`CreateRustupSyncTaskRequest`）。只接受 `status = 3`（SUCCESS）或 `status = 4`（FAILED）的快照（失败态快照可补拉修复），其他状态返回 `40901`（409，`只有已完成或失败的快照可以补拉`）；不存在返回 `40402`（404）。请求中的 `version` / `channel` 归一化后必须等于快照版本，否则 `40003`（400）。预检将请求范围与快照当前 `rustup_snapshot_scope` 合并（FULL 保持 FULL，非 FULL 可扩展为 FULL），并基于快照可用文件得到的平台目录校验合并后的主机平台、目标平台与组件：版本不支持的主机平台、目标平台或不包含的组件返回 `40003`（400）。返回 `RustupSnapshotSupplementPreviewView`：`{mergedMode, mergedHosts, mergedTargets, mergedComponents, includeRustup, existingFileCount, newFileCount, alreadyCachedCount, skippedCount, estimatedDownloadBytes, newFiles, warnings}`。`newFiles` 最多 200 条，每项为 `{id, packageName, componentKind, hostTriple, targetTriple, fileName, sizeBytes, cacheState}`；`estimatedDownloadBytes` 只统计缓存状态不为已命中（存在且大小一致）的文件，`warnings` 提示范围扩展或 FULL 快照限制。
 - **追加快照补拉** `POST /api/rustup/snapshots/{snapshotId}/supplement`：校验与预检一致，并经在线 rustup 校验（失败 `40002`，400）。按当前范围与请求范围做并集（`hostTriples`、`targetTriples`、`components` 顺序去重，`includeRustup` 取逻辑或），在同一快照记录上创建新同步任务（标题 `rustup 补拉 {version}`），已命中现有缓存（文件存在且大小一致，不重算 SHA-256）的目标文件置为跳过，只下载未命中范围；冻结合并后的范围到 `rustup_snapshot_scope`。代理选择默认按 AUTO 规则解析；仅当显式指定 `proxySelectionMode = 2`（INCLUDE）且 `proxyRepositoryIds` 为空时，复用快照最近一次任务记录的代理列表。返回新任务的 `RustupSyncTaskView`。
 - **并发保护**：补拉与补齐创建任务时在同一事务内检查 `rustup_sync_task` 是否存在该快照的活动任务（非终态），存在则返回 `40901`（409）。追加快拉任务以 `preserveSelected = false` 重新规划合并后的范围；补齐缓存任务携带 `preserveSelected = true` 与 `scopeFileIds`，规划阶段不清空旧 `selected` 标记，只追加本次补齐文件。规划结果仍写入 `rustup_snapshot_scope` 作为快照范围的唯一事实来源。
+- **范围校验**：补拉预检、补拉与缓存补齐都按固定快照版本校验范围；合并后的主机平台必须在该版本 `hostPlatforms` 中、目标平台必须在 `targetPlatforms` 中、组件必须至少出现在一个目标平台的可用包中，否则返回 `40003`（400，消息为 `目标版本 {version} 不支持主机平台: {host}`、`目标版本 {version} 不支持目标平台: {target}`、`目标版本 {version} 不包含组件: {component}` 之一）；`*` 在平台维度视为通配符，跳过该维度的平台校验，但组件仍会校验。
 - **补齐当前范围缓存** `POST /api/rustup/snapshots/{snapshotId}/pull-missing`：请求体可省略，字段 `{fileIds, packageName, componentKind, hostTriple, targetTriple, proxySelectionMode, proxyRepositoryIds, includeRustup}`（`PullRustupSnapshotMissingRequest`）。不扩大范围，只从快照当前范围文件中选择候选：`fileIds` 非空取交集；`packageName` / `componentKind` / `hostTriple` / `targetTriple` 精确匹配（大小写不敏感）。候选为空返回 `40901`（409，`当前范围内没有匹配的快照文件`）；候选全部已命中现有缓存（文件存在且大小一致）返回 `40901`（409，`当前范围内没有需要补齐的缓存文件`）；快照状态不是 `3`（SUCCESS）或 `4`（FAILED）时返回 `40901`（409，`只有已完成或失败的快照可以补齐缓存`）；版本为空返回 `40003`（400）。`includeRustup` 为当前范围值与请求值的逻辑或。创建标题为 `rustup 补齐缓存 {version}` 的同步任务，`preserveSelected = true`，仅规划 `scopeFileIds` 中未命中现有缓存（文件存在且大小一致）的文件；返回 `RustupSyncTaskView`。
 - **按快照服务端拉取缓存** `POST /api/rustup/cache/pull`：请求体 `PullRustupCacheRequest` = `{snapshotId, fileIds, packageName, componentKind, hostTriple, targetTriple, proxySelectionMode, proxyRepositoryIds, includeRustup}`，`snapshotId` 必填。语义与 `pull-missing` 相同（内部转为 `PullRustupSnapshotMissingRequest`），返回 `RustupSyncTaskView`；同样受在线 rustup 校验与快照活动任务互斥约束。
 
@@ -459,14 +483,14 @@ Cargo 客户端看到的 `{version}` 只是协议侧占位名）。
 
 ### 同步任务实现约定
 
-- **创建** `POST /api/rustup/sync-tasks`：先经 `EnvironmentService::require_online_rustup_allowed` 校验（失败 `40002`，400）。请求体 `{channel, target, version, mode, includeRustup, hostTriples, targetTriples, components, proxySelectionMode, proxyRepositoryIds}`；版本取 `version` 与 `channel` 中第一个非空值（都空则 `40003`，400）。版本口径唯一实现在 `crates/rsp-rustup/src/version.rs`：只接受滚动 channel（`stable`、`beta`、`nightly`）、日期化 channel（`stable-2024-01-01`）与精确版本（`1.99.0`、`1.99.0-nightly`，必须落在 `MAJOR.MINOR.PATCH` 形态）三类，允许字符集为 `[0-9A-Za-z._+-]`，大小写不敏感并统一小写化；manifest 正文里的 `pkg.rust.version`（形如 `1.99.0-nightly (abcdef 2024-06-13)`）也由同一模块的 `extract_version` 提取，不再各自维护正则。平台过滤以 `targetTriples`（可多值）为准，仅当它为空时才回退使用单值 `target`；两者都空表示不限平台。`POST /api/jobs/rustup-sync` 复用同一请求体与同一套归一逻辑。`mode` 缺省 `1`（METADATA），`proxySelectionMode` 缺省 `1`（AUTO）。创建时写入 `job`（`type = 1` RUSTUP_SYNC，标题 `rustup 同步 {version}`）、任务行（`status = 1`、`phase = 1`、计数全 0）与代理快照，随后在后台启动编排。
+- **创建** `POST /api/rustup/sync-tasks`：先经 `EnvironmentService::require_online_rustup_allowed` 校验（失败 `40002`，400）。请求体 `{channel, target, version, mode, includeRustup, hostTriples, targetTriples, components, proxySelectionMode, proxyRepositoryIds}`；版本取 `version` 与 `channel` 中第一个非空值（都空则 `40003`，400）。版本口径唯一实现在 `crates/rsp-rustup/src/version.rs`：只接受滚动 channel（`stable`、`beta`、`nightly`）、日期化 channel（`stable-2024-01-01`）与精确版本（`1.99.0`、`1.99.0-nightly`，必须落在 `MAJOR.MINOR.PATCH` 形态）三类，允许字符集为 `[0-9A-Za-z._+-]`，大小写不敏感并统一小写化；manifest 正文里的 `pkg.rust.version`（形如 `1.99.0-nightly (abcdef 2024-06-13)`）也由同一模块的 `extract_version` 提取，不再各自维护正则。平台过滤以 `targetTriples`（可多值）为准，仅当它为空时才回退使用单值 `target`；两者都空表示不限平台。`mode = 2`（SELECTED）创建任务时先按目标版本调用版本化平台目录校验请求范围：`hostTriples`、`targetTriples`、`components` 三者全空返回 `40003`（400，`同步范围不能为空：请至少选择一个主机平台、目标平台或组件`）；主机平台、目标平台不在目标版本可用列表或组件不被该版本包含同样返回 `40003`（400）。`mode = 3`（FULL）与 `mode = 1`（METADATA）不校验平台范围。`POST /api/jobs/rustup-sync` 复用同一请求体与同一套归一逻辑。`mode` 缺省 `1`（METADATA），`proxySelectionMode` 缺省 `1`（AUTO）。创建时写入 `job`（`type = 1` RUSTUP_SYNC，标题 `rustup 同步 {version}`）、任务行（`status = 1`、`phase = 1`、计数全 0）与代理快照，随后在后台启动编排。
 - **代理快照**：AUTO 取 `rustup` 仓库的 `RUSTUP_DIST` 有效端点（`priority = binding_priority`）；INCLUDE 按 `proxyRepositoryIds` 顺序去重，优先级从 `10` 起每项 `+10`，代理不存在或未启用返回 `40003`（400），列表为空返回 `40006`（400），最终无可用代理返回 `40004`（400）。
 - **代理顺序即时生效**：`ProxyService::effective_endpoints` 每次调用都直接查 `repository_proxy_binding`（`enabled = true`，按 `priority ASC, id ASC`），**没有进程级缓存**，因此在「仓库配置」里拖动调整成员顺序后，下一个新建任务（以及 `metadata-check` 预检）立即按新顺序拉取。已创建的任务把顺序快照进 `rustup_sync_task_proxy`，改序不会回溯修改运行中或历史任务。
 - **重试语义**：文件下载按轮次遍历 `rustup_sync_task_proxy` 候选（按 `[proxy.health]` 健康顺序，综合 EWMA 延迟、实测吞吐与慢源失败惩罚）。同一轮内每个代理只尝试一次，任何失败都立即切换到下一个代理，不在坏源上连续等待；一轮内所有可用代理都失败后进入下一轮，最多执行 `max(retryCount + 1)` 轮（`retryCount` 默认 `1`，即每个代理最多尝试 2 次），轮间按剩余代理的最短退避时间等待。某代理返回 404（`ArtifactFileNotFound`）后，本次文件下载的后续轮次不再请求该代理；该 404 还会写入进程内负缓存（`[proxy.health].not_found_ttl_ms`，默认 `300000` 毫秒），后续任务在有效期内跳过同端点同路径，成功响应或过期后恢复回源；手动 `retry-failed` 会清除所有待重跑文件（失败及遗留的排队/运行/暂停/待处理文件）对应路径在所有端点上的负缓存以重新试探。
 - **编排阶段**：`METADATA(1) → PLANNING(2) → [UPDATE_ROOT(6)] → DOWNLOADING(3) → COMPLETED(5)`。METADATA 阶段按任务代理快照拉取 `channel-rust-*.toml`，写入快照、包文件与目标矩阵，并立即回填任务的快照、版本与总文件数统计；`mode = 1` 时该阶段（含 `includeRustup = true` 的 update-root 预缓存）结束后置 `SUCCESS(6)`。完整模式下 `includeRustup = true` 时进入 `UPDATE_ROOT(6)`：先入队并启动 dist 文件下载，同时并发执行 update-root 预缓存，预缓存完成后转回 `DOWNLOADING(3)`；只要处于 `UPDATE_ROOT(6)`，即使 dist 文件已全部完成也不会提前置任务终态，等待预缓存结束后再统一结算为 `SUCCESS(6)` 或 `PARTIAL_FAILED(7)`。`includeRustup = false` 时不进入 `UPDATE_ROOT(6)`。
 - **快照合并语义**（`crates/rsp-rustup/src/snapshot_sync.rs`）：包文件按 `upstream_url`、目标矩阵按 `(host_triple, target_triple, component_name)` 各建一次哈希索引做 O(n + m) 合并——manifest 内重复条目按**首次出现**保留（`Vec` + `HashSet` 保序去重，写入顺序与 manifest 顺序一致），未出现在本次 manifest 中且原本 `available = true` 的既有行标记为下线（`available = false`），已下线行不重复下线；矩阵条目内容（`available` 与 `component_kind`）未变时不产生 UPDATE。新增行按 `SNAPSHOT_ROW_CHUNK`（`500`）分块 `insert_many`，下线行同样合并成一条 `UPDATE`。快照行本身并发插入撞唯一索引时，冲突判定走 `rsp_infra::db::error::is_unique_violation`（判 SQLSTATE `23505`），命中后按 `version_key` 回查既有快照行并改写，不再比对错误文案里的 `duplicate key`。
 - **update-root 预缓存**（`includeRustup = true` 时执行，位于 METADATA 阶段写库之后）：先解析 `update` 端点（取 `rustup` 仓库的 `RUSTUP_UPDATE` 有效端点，若任务已选定 dist 代理快照则按 `proxyRepositoryId` 交集过滤并保持端点原序，交集为空返回 `40004`，400），再拉取 `release-stable.toml` 并解析 `version`（缺失或非法字符集返回 `50201`，502）。随后落盘 `rustup/update-cache/release-stable.toml`，并按平台集合预缓存四个文件。平台集合由 `crates/rsp-rustup/src/platform.rs` 的 `merge_rustup_init_triples` 计算：`hostTriples` 非空时先做去空白、小写与去重保序，再按白名单过滤，非法 `hostTriples` 返回 `40003`（400）；`*` 视为通配符会被忽略，不参与白名单过滤；`hostTriples` 为空（或仅含 `*`）表示不限目标平台，此时取内置白名单 `RUSTUP_INIT_TRIPLES`（41 个平台，与 `platforms[].rustupInit` 同源）与本次 dist manifest 中出现的平台的交集。**只对官方提供 `rustup-init` 的平台发请求**，不具备该文件的平台被直接跳过，不发起必然 404 的跨代理请求；显式选中的平台若不在白名单同样跳过。不同平台之间按有界并发（最多 8 个平台同时执行）处理，每个平台内部仍依次缓存 4 个文件。预缓存的文件为：`archive/{version}/{triple}/rustup-init`（Windows triple 为 `rustup-init.exe`）与其 `.sha256`、`dist/{triple}/rustup-init` 与其 `.sha256`。这些文件同时写代理缓存元数据并登记 artifact（`kind = 2`、`source = 3`），否则会被孤儿回收；上游拉取失败包成 `50005`（500），单文件登记失败只记告警、不中断同步。单个平台返回 `40402`（上游未提供该平台的 `rustup-init`）时**跳过该平台并记告警**，不中断整个同步；其余上游错误仍然失败。
-- **文件筛选**：`mode = 3`（FULL）选取快照内全部 `available = true` 的包文件；`mode = 2`（SELECTED）按 `hostTriples`、`targetTriples`、`components` 过滤（`hostTriples` 与 `targetTriples` 取并集，命中任一即保留；`components` 同时匹配 `-preview` 后缀），三者全空返回 `40006`（400），过滤后为空返回 `40006`（400）。`components` 为空数组时**不限制组件**，会命中所选平台的全部组件（含 `rust-docs`、`rust-src`、`clippy-preview`、`rustfmt-preview` 等），因此 Web 同步对话框默认选择「最小工具链」范围，用 `componentGroups` 中 `minimal` 组的 `values` 展开为具体组件后提交，不再默认提交空数组；「全部组件」范围才显式提交空数组，「自定义组件」原样提交用户选择；组件目录未加载时前端阻止提交，避免把空数组误当成最小闭包。选择模式还会自动补齐最小安装闭包：每个 host 补齐 `rust`、`rustc`、`cargo`、`rust-std`，每个 target 补齐 `rust-std`；`target = "*"` 的通配包只在显式选择组件时纳入。任务规划会把命中的 `rustup_package_file.selected` 标记为 `true`（同一快照重新规划前先清空旧标记），该标记冻结为快照的同步范围并供通道指针 `scopeKind = 1` 提升使用。Web 端的「目标平台」选择器只有一份选择，提交时同时写入 `hostTriples` 与 `targetTriples`，因此两个字段内容一致。
+- **文件筛选**：`mode = 3`（FULL）选取快照内全部 `available = true` 的包文件；`mode = 2`（SELECTED）按 `hostTriples`、`targetTriples`、`components` 过滤（`hostTriples` 与 `targetTriples` 取并集，命中任一即保留；`components` 同时匹配 `-preview` 后缀）。请求范围为空返回 `40003`（400，`同步范围不能为空：请至少选择一个主机平台、目标平台或组件`），平台或组件不被目标版本包含返回 `40003`（400），按范围过滤后没有任何可用文件同样返回 `40003`（400，不再使用 `40006`）。`components` 为空数组时**不限制组件**，会命中所选平台的全部组件（含 `rust-docs`、`rust-src`、`clippy-preview`、`rustfmt-preview` 等），因此 Web 同步对话框默认选择「最小工具链」范围，用 `componentGroups` 中 `minimal` 组的 `values` 展开为具体组件后提交，不再默认提交空数组；「全部组件」范围才显式提交空数组，「自定义组件」原样提交用户选择；组件目录或版本平台目录未加载时前端阻止提交，避免把空数组误当成最小闭包。选择模式还会自动补齐最小安装闭包：每个 host 补齐 `rust`、`rustc`、`cargo`、`rust-std`，每个 target 补齐 `rust-std`；`target = "*"` 的通配包只在显式选择组件时纳入。任务规划会把命中的 `rustup_package_file.selected` 标记为 `true`（同一快照重新规划前先清空旧标记），该标记冻结为快照的同步范围并供通道指针 `scopeKind = 1` 提升使用。Web 端的「目标平台」使用单一 `PlatformPicker`（`PlatformPicker.vue`）：候选项来自版本化平台目录并带 `hostAvailable` / `targetAvailable` 角色，具备主机角色的 triple 自动同时计入 `hostTriples` 与 `targetTriples`，仅交叉目标角色只计入 `targetTriples`，同一平台不会要求重复选择；`mode = 3`（FULL）时平台选择器禁用，`mode = 1`（METADATA）时不校验平台范围。
 - **完成后补拉** `POST /api/rustup/sync-tasks/{taskId}/supplement`：请求体可省略或复用创建任务的 `{channel, target, version, mode, includeRustup, hostTriples, targetTriples, components, proxySelectionMode, proxyRepositoryIds}` 字段。源任务必须存在且处于终态 `STOPPED(5)`、`SUCCESS(6)`、`PARTIAL_FAILED(7)`、`FAILED(8)`、`CANCELED(9)`（活动任务返回 `40901`，409；不存在返回 `40402`，404），在线 rustup 校验失败返回 `40002`（400）。目标版本固定沿用源任务 `resolvedVersion`（未解析出版本返回 `40003`，400）；请求若提供 `version` 或 `channel`，归一化后必须与源解析版本一致，否则 `40003`（400）。`mode`：源任务为 FULL 时保持 FULL；源任务非 FULL 时允许 SELECTED 或 FULL（缺省 SELECTED），METADATA 返回 `40003`（400）。`hostTriples`、`targetTriples`、`components` 与源任务既有范围做顺序并集去重后写入新任务，`includeRustup` 为源值与请求值逻辑或；因此源任务的 SELECTED 范围不会被新任务规划清掉。请求未指定 `proxySelectionMode` 且 `proxyRepositoryIds` 为空时复用源任务的代理快照，否则按创建任务的代理规则解析。该接口新建一条 `job` 与同步任务（标题 `rustup 补拉 {resolvedVersion}`）并立即后台执行，目标版本与源任务相同、复用同一快照、已存在于 dist 缓存且大小与摘要匹配的文件置 `SKIPPED(7)`，只下载新增范围。返回新任务的 `RustupSyncTaskView`。
 - **下载**：每个文件任务按代理优先级遍历上游，落盘 `rustup/dist-cache/{cachePath}`，临时文件 `tmp/rustup-download/{taskId}/{fileTaskId}.part`；支持 `Range` 续传（校验 `Content-Range`，无效返回 `50201`，502）、按 `expectedSizeBytes` 与 `expectedSha256` 校验（`50201`、`50201`，502），校验通过后原子重命名并回写包文件状态。本地缓存已存在且大小与摘要一致时直接置 `SKIPPED(7)`。并发上限取 `[rustup_download] max_concurrent_downloads`（默认 12，非正值回退 4）。任务入队后只把文件标记为 `QUEUED`，由调度器按当前全局并发许可领取：每次用 `try_acquire_owned` 获取许可后，按 `updated_at DESC, id ASC` 取候选并条件更新 `QUEUED → RUNNING`，只有拿到许可的文件才进入下载，不再为全部文件预先 `spawn` 后排队等待信号量。没有可用许可时 500 毫秒后重派，调度或领取遇到数据库错误时 2 秒后重派；文件完成释放许可后立即派发下一个。
 - **控制动作**（全部条件更新，冲突返回 409）：`pause`（`1,2,3,4 → 3`，失败 `40901`）、`resume`（`3,5 → 1` 并换发 `runToken`，SUCCESS 返回 `40901`、其他状态返回 `40901`）、`stop`（`1,2,3,4 → 4`）、`cancel`（`1,2,3,4 → 10`）、`retry-failed`（`PENDING/RUNNING` 且存在当前 `runToken` 的失败文件时，仅把失败文件重排为 `PENDING` 并立即入队，不更换 `runToken`、不改变任务状态；无失败文件返回 `40901`；`7,8 → 1` 时换发 `runToken`，并把该任务所有未完成文件（`PENDING`/`QUEUED`/`RUNNING`/`PAUSED`/`FAILED`）重置为 `PENDING` 归属新 `runToken`，避免旧运行标识遗留的排队文件永久无人领取；其他状态 `40901`）。手动重试会先清除待重跑文件路径的 404 负缓存，确保重新探测代理；运行中重排会刷新失败文件的 `updated_at`，因此在并发受限时优先于尚未领取的原队列文件进入下载。`resume`、`retry-failed` 需通过在线 rustup 校验。
@@ -588,7 +612,7 @@ Web 管理端的「系统 → 接口文档」（路由 `/system/api-docs`，`met
 
 | 标签页 | 数据来源 | 说明 |
 | --- | --- | --- |
-| 端点列表 | `GET /api/openapi.json` | 原生渲染 132 条路径（162 个操作）、22 个分组与 128 个组件 schema，支持按分组与关键字过滤；点击行打开抽屉查看参数、请求体与响应字段 |
+| 端点列表 | `GET /api/openapi.json` | 原生渲染 133 条路径（163 个操作）、22 个分组与 130 个组件 schema，支持按分组与关键字过滤；点击行打开抽屉查看参数、请求体与响应字段 |
 | Swagger UI | `GET /swagger-ui/` | 以同源 `iframe` 内嵌后端自带的 Swagger UI 5.32.6（资源随二进制内嵌），可直接「Try it out」 |
 
 页面顶部另提供「打开 Swagger UI」「打开 JSON」与「复制文档地址」三个入口，便于把
@@ -642,7 +666,7 @@ Web 管理端的构建产物在**编译期**打进 `rsp-server`（`crates/rsp-ap
 | 位置 | 职责 |
 | --- | --- |
 | `crates/rsp-api/src/openapi/documented.rs` | `DocumentedRoutes` 桥接器：`utoipa(UtoipaMethodRouter)` 同时注册 axum 路由并收集 `(路径, PathItem)` 条目，`paths_from` 合并同路径条目 |
-| `crates/rsp-api/src/routes/*.rs` | 23 个路由模块的 handler 用 `#[utoipa::path]` 声明文档，`routes()` 用 `.utoipa(routes!(...))` 注册（共 132 条路径、162 个操作，含 `/api/health` 与 `/api/health/ready`） |
+| `crates/rsp-api/src/routes/*.rs` | 23 个路由模块的 handler 用 `#[utoipa::path]` 声明文档，`routes()` 用 `.utoipa(routes!(...))` 注册（共 133 条路径、163 个操作，含 `/api/health` 与 `/api/health/ready`） |
 | `crates/rsp-api/src/openapi/document.rs` | `document(paths)`：装配 `Info`、`Server`、`Tags`、两个安全方案与传入的路径 |
 | `crates/rsp-api/src/openapi/schema/mod.rs` | 组件注册：`components()` 对所有视图与请求 DTO 调用 `register::<T>()`（内部 `schema_from::<T>()` + `T::schemas()` 递归收集嵌套类型） |
 | `crates/rsp-api/src/openapi/responses.rs` | 类型化响应 marker：`ApiOk<T>`、`ApiPage<T>`、`ApiArray<T>`、`ApiNoData`、`ApiString`、`ApiListOrPage<T>`、`ApiJobResult<T>`、`Api*Binary`、`Cargo*`、`ApiHealth`、`ApiReadiness`，均实现 `IntoResponses` |
@@ -713,7 +737,7 @@ Web 管理端的构建产物在**编译期**打进 `rsp-server`（`crates/rsp-ap
 
 ### 组件 schema
 
-组件共 **128 个**，命名即 Rust 类型名（如 `RustupSyncTaskView`）。全部由结构体标
+组件共 **130 个**，命名即 Rust 类型名（如 `RustupSyncTaskView`）。全部由结构体标
 `#[derive(ToSchema)]` 派生，按名称去重后在 `components()` 里用 `register::<T>()` 注册；嵌套结构
 （如 `CargoErrorDetail`、`CargoImportCompletenessReport`、`RustupMatrixEntryView`、`HostInfo`、
 `LogFileEntry`）由 `T::schemas()` 递归收集，不需要单独登记。
@@ -745,7 +769,7 @@ rustup 快照/同步/导出/缓存、系统指标、存储用量与 Webhook。�
 
 | 用例 | 断言 |
 | --- | --- |
-| `openapi_document_exposes_all_paths` | `openapi = 3.1.0`、标题正确、路径数 = 132、操作数 = 162、schema 数 = 128、关键路径齐全、组件与安全方案存在 |
+| `openapi_document_exposes_all_paths` | `openapi = 3.1.0`、标题正确、路径数 = 133、操作数 = 163、schema 数 = 130、关键路径齐全、组件与安全方案存在 |
 | `openapi_references_are_resolvable` | 全部 `$ref` 指向已注册 schema |
 | `openapi_schemas_are_reachable_from_paths` | 全部已注册 schema 都能从 `paths` 沿 `$ref` 到达，不存在孤儿组件 |
 | `openapi_document_has_tags_and_servers` | 标签数 = 22、`servers[0].url = /` |
