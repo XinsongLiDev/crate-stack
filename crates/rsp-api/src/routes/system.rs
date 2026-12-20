@@ -6,7 +6,6 @@ use std::time::Duration;
 
 use axum::Json;
 use axum::extract::{Path, Query, State};
-use axum::routing::get;
 use rsp_common::{ApiResult, AppError, ErrorCode};
 use rsp_infra::{LogFileEntry, MemorySnapshot};
 use rsp_platform::{
@@ -14,205 +13,28 @@ use rsp_platform::{
     StorageUsageService, StorageUsageView,
 };
 use sea_orm::{ConnectionTrait, Statement};
-use utoipa::openapi::path::HttpMethod;
 
 use crate::error::ApiError;
 use crate::metrics::SystemMetricsView;
 use crate::middleware::current_request_id;
 use crate::openapi::documented::DocumentedRoutes;
-use crate::openapi::support::{
-    boolean, date_time, int64, obj, ok, op, path_id, query_param, reference, string, with_ok,
-};
+use crate::openapi::responses::{ApiHealth, ApiOk, ApiReadiness};
 use crate::state::AppState;
 use utoipa::ToSchema;
+use utoipa_axum::routes;
 
 /// 组装系统域路由。
 pub fn routes() -> DocumentedRoutes {
-    let health_body = obj(
-        &[
-            ("status", string()),
-            ("service", string()),
-            ("version", string()),
-            ("startedAt", date_time()),
-        ],
-        &["status", "service", "version", "startedAt"],
-    );
-    let readiness_body = obj(
-        &[
-            ("status", string()),
-            ("service", string()),
-            ("version", string()),
-            ("startedAt", date_time()),
-            (
-                "checks",
-                obj(
-                    &[("database", string()), ("storage", string())],
-                    &["database", "storage"],
-                ),
-            ),
-        ],
-        &["status", "service", "version", "startedAt", "checks"],
-    );
-
     DocumentedRoutes::new()
-        .documented(
-            "/api/dashboard",
-            get(dashboard),
-            vec![
-                op(
-                    HttpMethod::Get,
-                    "getDashboard",
-                    "系统",
-                    "查询仪表盘统计",
-                    "汇总 Cargo 制品、registry 版本、rustup 制品、仓库数量与存储占用。前四项是 COUNT(*) 计数；storageBytes 要对 artifact、crate_version、rustup_package_file、proxy_cache_entry 四张登记表做 UNION ALL 再按 storage_path 去重求和，是全表扫描，因此按 [storage].usage_cache_ttl_ms 缓存，0 表示每次都重新聚合。",
-                    vec![],
-                    None,
-                    with_ok(ok(Some(reference("DashboardView")))),
-                ),
-            ],
-        )
-        .documented(
-            "/api/system/memory",
-            get(memory),
-            vec![
-                op(
-                    HttpMethod::Get,
-                    "getSystemMemory",
-                    "系统",
-                    "查询进程内存快照",
-                    "返回当前进程的 RSS、虚拟内存、数据段、历史 RSS 峰值（字节）及检索缓存当前条目数与单命名空间上限；非 Linux 平台内存读数为 None，检索缓存计数仍可用。",
-                    vec![],
-                    None,
-                    with_ok(ok(Some(reference("MemorySnapshot")))),
-                ),
-            ],
-        )
-        .documented(
-            "/api/system/metrics",
-            get(metrics),
-            vec![
-                op(
-                    HttpMethod::Get,
-                    "getSystemMetrics",
-                    "系统",
-                    "查询运行指标",
-                    "返回主机资源（CPU 使用率与各核读数、整机内存与交换分区、磁盘容量、负载均值）与请求侧指标（QPS、错误率、平均与最大耗时、并发数、累计计数）。主机读数由后台按 metrics.sample_interval_ms 周期采样，接口只返回最近一次快照，不触发实时采集。",
-                    vec![],
-                    None,
-                    with_ok(ok(Some(reference("SystemMetricsView")))),
-                ),
-            ],
-        )
-        .documented(
-            "/api/system/storage",
-            get(storage_usage),
-            vec![
-                op(
-                    HttpMethod::Get,
-                    "getSystemStorage",
-                    "系统",
-                    "查询本地存储占用",
-                    "默认走低 IO 路径（mode=fast）：只做一次 statvfs 取存储根目录所在文件系统的总容量、已用与可用字节，再用一条聚合 SQL 取各一级目录的登记字节，全程不遍历磁盘，开销恒定。需要磁盘真实占用时带 scan=true 走深度扫描（mode=scan）：递归遍历 cargo、rustup、exports、imports、import-inbox、tmp 与日志目录，按文件系统元数据累加真实字节数与文件数，并给出「实际字节 − 登记字节」的未登记差额。返回的 storageRoot 与 entries[].path 均为绝对路径。单个目录遍历有预算上限，超限时 truncated 为 true。深度扫描结果按 [storage].usage_cache_ttl_ms 缓存，命中时 cached 为 true，durationMs 与 scannedAt 仍是上次真实扫描的值；带 refresh=true 可绕过缓存重新扫描。",
-                    vec![
-                        query_param(
-                            "scan",
-                            "为 true 时递归遍历目录树统计真实占用，缺省 false 只读文件系统容量与登记字节",
-                            boolean(),
-                        ),
-                        query_param(
-                            "refresh",
-                            "深度扫描时强制重新扫描，忽略缓存，缺省 false",
-                            boolean(),
-                        ),
-                    ],
-                    None,
-                    with_ok(ok(Some(reference("StorageUsageView")))),
-                ),
-            ],
-        )
-        .documented(
-            "/api/system/network-environment",
-            get(network_environment),
-            vec![
-                op(
-                    HttpMethod::Get,
-                    "getNetworkEnvironment",
-                    "系统",
-                    "查询网络环境",
-                    "返回部署模式、探测到的网络环境、离线锁状态与三项能力开关，并给出判定原因。",
-                    vec![],
-                    None,
-                    with_ok(ok(Some(reference("NetworkEnvironmentView")))),
-                ),
-            ],
-        )
-        .documented(
-            "/api/system/logs",
-            get(list_logs),
-            vec![
-                op(
-                    HttpMethod::Get,
-                    "listSystemLogs",
-                    "系统",
-                    "列出运行日志文件",
-                    "读取 logging.directory 下的日志文件清单（rsp-YYYY-MM-DD[.N].log 与压缩归档 .log.gz），按修改时间倒序。仅允许超级用户访问。",
-                    vec![],
-                    None,
-                    with_ok(ok(Some(reference("SystemLogFilesView")))),
-                ),
-            ],
-        )
-        .documented(
-            "/api/system/logs/{file_name}",
-            get(read_log),
-            vec![
-                op(
-                    HttpMethod::Get,
-                    "readSystemLog",
-                    "系统",
-                    "读取运行日志尾部",
-                    "返回指定日志文件的尾部内容；压缩归档先解压再截取。maxBytes 默认 65536，上限 1048576。文件名必须是日志目录下的 rsp-*.log 或 rsp-*.log.gz，越界名称直接拒绝。仅允许超级用户访问。",
-                    vec![
-                        path_id("file_name", "日志文件名，例如 rsp-2026-12-07.log"),
-                        query_param("maxBytes", "读取的最大字节数，默认 65536，上限 1048576", int64()),
-                    ],
-                    None,
-                    with_ok(ok(Some(reference("SystemLogTailView")))),
-                ),
-            ],
-        )
-        .documented(
-            "/api/health",
-            get(health),
-            vec![
-                op(
-                    HttpMethod::Get,
-                    "health",
-                    "系统",
-                    "健康检查",
-                    "返回服务名、版本与启动时间，用于存活探针。",
-                    vec![],
-                    None,
-                    with_ok(ok(Some(health_body))),
-                ),
-            ],
-        )
-        .documented(
-            "/api/health/ready",
-            get(health_ready),
-            vec![
-                op(
-                    HttpMethod::Get,
-                    "healthReady",
-                    "系统",
-                    "就绪检查",
-                    "检查数据库（SELECT 1，超时 2 秒）与存储根目录可写性；全部通过返回状态 ready，任一失败返回 503 错误码 50302。用于就绪探针，不得替换 /api/health 的存活探针语义。",
-                    vec![],
-                    None,
-                    with_ok(ok(Some(readiness_body))),
-                ),
-            ],
-        )
+        .utoipa(routes!(dashboard))
+        .utoipa(routes!(memory))
+        .utoipa(routes!(metrics))
+        .utoipa(routes!(storage_usage))
+        .utoipa(routes!(network_environment))
+        .utoipa(routes!(list_logs))
+        .utoipa(routes!(read_log))
+        .utoipa(routes!(health))
+        .utoipa(routes!(health_ready))
 }
 
 /// 健康检查响应体。
@@ -230,6 +52,15 @@ pub struct HealthBody {
 }
 
 /// 存活探针。
+#[utoipa::path(
+    get,
+    path = "/api/health",
+    operation_id = "health",
+    tag = "系统",
+    summary = "健康检查",
+    description = "返回服务名、版本与启动时间，用于存活探针。",
+    responses(ApiHealth)
+)]
 async fn health(State(state): State<Arc<AppState>>) -> Json<ApiResult<HealthBody>> {
     let body = HealthBody {
         status: "ok",
@@ -278,6 +109,15 @@ fn readiness_error(message: &str) -> ApiError {
 }
 
 /// 就绪探针：数据库短超时探测与存储根目录可写性检查。
+#[utoipa::path(
+    get,
+    path = "/api/health/ready",
+    operation_id = "healthReady",
+    tag = "系统",
+    summary = "就绪检查",
+    description = "检查数据库（SELECT 1，超时 2 秒）与存储根目录可写性；全部通过返回状态 ready，任一失败返回 503 错误码 50302。用于就绪探针，不得替换 /api/health 的存活探针语义。",
+    responses(ApiReadiness)
+)]
 async fn health_ready(
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<ApiResult<ReadinessBody>>, ApiError> {
@@ -350,6 +190,15 @@ fn probe_storage_writable(root: &std::path::Path) -> std::io::Result<()> {
 }
 
 /// 控制台概览。
+#[utoipa::path(
+    get,
+    path = "/api/dashboard",
+    operation_id = "getDashboard",
+    tag = "系统",
+    summary = "查询仪表盘统计",
+    description = "汇总 Cargo 制品、registry 版本、rustup 制品、仓库数量与存储占用。前四项是 COUNT(*) 计数；storageBytes 要对 artifact、crate_version、rustup_package_file、proxy_cache_entry 四张登记表做 UNION ALL 再按 storage_path 去重求和，是全表扫描，因此按 [storage].usage_cache_ttl_ms 缓存，0 表示每次都重新聚合。",
+    responses(ApiOk<DashboardView>)
+)]
 async fn dashboard(
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<ApiResult<DashboardView>>, ApiError> {
@@ -363,6 +212,15 @@ async fn dashboard(
 }
 
 /// 运行指标快照：主机资源 + 请求侧 QPS 与错误率。
+#[utoipa::path(
+    get,
+    path = "/api/system/metrics",
+    operation_id = "getSystemMetrics",
+    tag = "系统",
+    summary = "查询运行指标",
+    description = "返回主机资源（CPU 使用率与各核读数、整机内存与交换分区、磁盘容量、负载均值）与请求侧指标（QPS、错误率、平均与最大耗时、并发数、累计计数）。主机读数由后台按 metrics.sample_interval_ms 周期采样，接口只返回最近一次快照，不触发实时采集。",
+    responses(ApiOk<SystemMetricsView>)
+)]
 async fn metrics(State(state): State<Arc<AppState>>) -> Json<ApiResult<SystemMetricsView>> {
     let view = state.metrics().view(state.started_at());
     Json(ApiResult::ok(view, current_request_id().into_string()))
@@ -383,6 +241,19 @@ pub struct StorageUsageQuery {
 /// 缺省路径不做任何目录遍历：一次 `statvfs` 加一条聚合 SQL 就是全部开销，
 /// 适合前端轮询。带 `scan=true` 时才递归遍历磁盘，此时结果按缓存 TTL 复用，
 /// `refresh=true` 绕过缓存。
+#[utoipa::path(
+    get,
+    path = "/api/system/storage",
+    operation_id = "getSystemStorage",
+    tag = "系统",
+    summary = "查询本地存储占用",
+    description = "默认走低 IO 路径（mode=fast）：只做一次 statvfs 取存储根目录所在文件系统的总容量、已用与可用字节，再用一条聚合 SQL 取各一级目录的登记字节，全程不遍历磁盘，开销恒定。需要磁盘真实占用时带 scan=true 走深度扫描（mode=scan）：递归遍历 cargo、rustup、exports、imports、import-inbox、tmp 与日志目录，按文件系统元数据累加真实字节数与文件数，并给出「实际字节 − 登记字节」的未登记差额。返回的 storageRoot 与 entries[].path 均为绝对路径。单个目录遍历有预算上限，超限时 truncated 为 true。深度扫描结果按 [storage].usage_cache_ttl_ms 缓存，命中时 cached 为 true，durationMs 与 scannedAt 仍是上次真实扫描的值；带 refresh=true 可绕过缓存重新扫描。",
+    params(
+        ("scan" = Option<bool>, Query, description = "为 true 时递归遍历目录树统计真实占用，缺省 false 只读文件系统容量与登记字节"),
+        ("refresh" = Option<bool>, Query, description = "深度扫描时强制重新扫描，忽略缓存，缺省 false")
+    ),
+    responses(ApiOk<StorageUsageView>)
+)]
 async fn storage_usage(
     State(state): State<Arc<AppState>>,
     Query(query): Query<StorageUsageQuery>,
@@ -416,6 +287,15 @@ async fn storage_usage(
 }
 
 /// 当前进程内存快照，供长运行诊断与 RSS 回落观察。
+#[utoipa::path(
+    get,
+    path = "/api/system/memory",
+    operation_id = "getSystemMemory",
+    tag = "系统",
+    summary = "查询进程内存快照",
+    description = "返回当前进程的 RSS、虚拟内存、数据段、历史 RSS 峰值（字节）及检索缓存当前条目数与单命名空间上限；非 Linux 平台内存读数为 None，检索缓存计数仍可用。",
+    responses(ApiOk<MemorySnapshot>)
+)]
 async fn memory(State(state): State<Arc<AppState>>) -> Json<ApiResult<MemorySnapshot>> {
     let mut snapshot = rsp_infra::memory_snapshot();
     snapshot.search_cache_entries = Some(state.search_cache_entries());
@@ -487,6 +367,15 @@ fn map_log_read_error(error: std::io::Error) -> ApiError {
 }
 
 /// 列举日志文件：`GET /api/system/logs`。
+#[utoipa::path(
+    get,
+    path = "/api/system/logs",
+    operation_id = "listSystemLogs",
+    tag = "系统",
+    summary = "列出运行日志文件",
+    description = "读取 logging.directory 下的日志文件清单（rsp-YYYY-MM-DD[.N].log 与压缩归档 .log.gz），按修改时间倒序。仅允许超级用户访问。",
+    responses(ApiOk<SystemLogFilesView>)
+)]
 async fn list_logs(
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<ApiResult<SystemLogFilesView>>, ApiError> {
@@ -512,6 +401,19 @@ async fn list_logs(
 }
 
 /// 读取日志尾部：`GET /api/system/logs/{file_name}`。
+#[utoipa::path(
+    get,
+    path = "/api/system/logs/{file_name}",
+    operation_id = "readSystemLog",
+    tag = "系统",
+    summary = "读取运行日志尾部",
+    description = "返回指定日志文件的尾部内容；压缩归档先解压再截取。maxBytes 默认 65536，上限 1048576。文件名必须是日志目录下的 rsp-*.log 或 rsp-*.log.gz，越界名称直接拒绝。仅允许超级用户访问。",
+    params(
+        ("file_name" = i64, Path, description = "日志文件名，例如 rsp-2026-12-07.log"),
+        ("maxBytes" = Option<i64>, Query, description = "读取的最大字节数，默认 65536，上限 1048576")
+    ),
+    responses(ApiOk<SystemLogTailView>)
+)]
 async fn read_log(
     State(state): State<Arc<AppState>>,
     Path(file_name): Path<String>,
@@ -552,6 +454,15 @@ async fn read_log(
 }
 
 /// 当前网络环境与部署能力。
+#[utoipa::path(
+    get,
+    path = "/api/system/network-environment",
+    operation_id = "getNetworkEnvironment",
+    tag = "系统",
+    summary = "查询网络环境",
+    description = "返回部署模式、探测到的网络环境、离线锁状态与三项能力开关，并给出判定原因。",
+    responses(ApiOk<NetworkEnvironmentView>)
+)]
 async fn network_environment(
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<ApiResult<NetworkEnvironmentView>>, ApiError> {
