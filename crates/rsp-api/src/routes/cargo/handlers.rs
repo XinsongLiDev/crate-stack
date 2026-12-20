@@ -3,6 +3,16 @@
 use super::*;
 
 /// `GET /api/cargo/{registry}/config.json`。
+#[utoipa::path(
+    get,
+    path = "/api/cargo/{registry_code}/config.json",
+    operation_id = "cargoConfig",
+    tag = "Cargo",
+    summary = "Cargo registry 配置",
+    description = "返回 sparse index 的 `dl` 与 `api` 地址；需要认证时附带 `auth-required`。",
+    params(("registry_code" = String, Path, description = "registry 编码")),
+    responses(CargoRegistryConfig)
+)]
 pub(super) async fn config(
     State(state): State<Arc<AppState>>,
     Path(registry_code): Path<String>,
@@ -15,6 +25,16 @@ pub(super) async fn config(
 }
 
 /// `GET /api/cargo/{registry}/login`：返回给 cargo 客户端的登录说明。
+#[utoipa::path(
+    get,
+    path = "/api/cargo/{registry_code}/login",
+    operation_id = "cargoLogin",
+    tag = "Cargo",
+    summary = "Cargo 登录提示",
+    description = "`cargo login` 访问该地址，返回提示文本。",
+    params(("registry_code" = String, Path, description = "registry 编码")),
+    responses(ApiHintText)
+)]
 pub(super) async fn login(Path(registry_code): Path<String>) -> Response {
     let registry = match normalize_registry_code(&registry_code) {
         Ok(value) => value,
@@ -32,6 +52,19 @@ pub(super) async fn login(Path(registry_code): Path<String>) -> Response {
 }
 
 /// `GET /api/cargo/{registry}/{*index_path}`。
+#[utoipa::path(
+    get,
+    path = "/api/cargo/{registry_code}/{*index_path}",
+    operation_id = "cargoIndex",
+    tag = "Cargo",
+    summary = "sparse index 文件",
+    description = "返回托管 registry 的索引文件；`ETag` 未变化时返回 `304 Not Modified`。",
+    params(
+        ("registry_code" = String, Path, description = "registry 编码"),
+        ("index_path" = String, Path, description = "sparse index 相对路径"),
+    ),
+    responses(CargoIndexFile)
+)]
 pub(super) async fn index(
     State(state): State<Arc<AppState>>,
     Path((registry_code, index_path)): Path<(String, String)>,
@@ -87,6 +120,20 @@ pub(super) fn index_response(
 }
 
 /// `GET /api/cargo/{registry}/api/v1/crates/{crate}/{version}/download`。
+#[utoipa::path(
+    get,
+    path = "/api/cargo/{registry_code}/api/v1/crates/{crate_name}/{crate_version}/download",
+    operation_id = "cargoDownloadCrate",
+    tag = "Cargo",
+    summary = "下载 crate",
+    description = "直接返回 `.crate` 二进制流，支持 `ETag` 与 `Range`。",
+    params(
+        ("registry_code" = String, Path, description = "registry 编码"),
+        ("crate_name" = String, Path, description = "crate 名称"),
+        ("crate_version" = String, Path, description = "crate 版本"),
+    ),
+    responses(ApiCrateBinary)
+)]
 pub(super) async fn download(
     State(state): State<Arc<AppState>>,
     Path((registry_code, crate_name, crate_version)): Path<(String, String, String)>,
@@ -152,6 +199,20 @@ pub(super) async fn download(
 }
 
 /// `GET /api/cargo/{registry}/proxy-api/v1/crates/{crate}/{version}/download`。
+#[utoipa::path(
+    get,
+    path = "/api/cargo/{registry_code}/proxy-api/v1/crates/{crate_name}/{crate_version}/download",
+    operation_id = "cargoProxyDownload",
+    tag = "Cargo 代理",
+    summary = "下载代理缓存 crate",
+    description = "本地未命中时回退上游拉取；命中后返回 `Cache-Control: public, max-age=31536000, immutable`。",
+    params(
+        ("registry_code" = String, Path, description = "registry 编码"),
+        ("crate_name" = String, Path, description = "crate 名称"),
+        ("crate_version" = String, Path, description = "crate 版本"),
+    ),
+    responses(ApiCrateBinary)
+)]
 pub(super) async fn proxy_download(
     State(state): State<Arc<AppState>>,
     Path((registry_code, crate_name, crate_version)): Path<(String, String, String)>,
@@ -183,6 +244,19 @@ pub(super) async fn proxy_download(
 }
 
 /// `GET /api/cargo/{registry}/proxy/{*index_path}`：返回代理缓存的 sparse index 原文。
+#[utoipa::path(
+    get,
+    path = "/api/cargo/{registry_code}/proxy/{*index_path}",
+    operation_id = "cargoProxyIndex",
+    tag = "Cargo 代理",
+    summary = "代理 sparse index 文件",
+    description = "按 `{*index_path}` 返回索引文件；本地未命中时回退上游拉取并写入缓存。",
+    params(
+        ("registry_code" = String, Path, description = "registry 编码"),
+        ("index_path" = String, Path, description = "sparse index 相对路径"),
+    ),
+    responses(CargoIndexFile)
+)]
 pub(super) async fn proxy_index(
     State(state): State<Arc<AppState>>,
     Path((registry_code, index_path)): Path<(String, String)>,
@@ -265,6 +339,20 @@ fn config_json_response(view: &CargoRegistryConfigView) -> Response {
 }
 
 /// `DELETE /api/cargo/{registry}/api/v1/crates/{crate}/{version}/yank`。
+#[utoipa::path(
+    delete,
+    path = "/api/cargo/{registry_code}/api/v1/crates/{crate_name}/{crate_version}/yank",
+    operation_id = "cargoYank",
+    tag = "Cargo",
+    summary = "yank crate 版本",
+    description = "把版本标记为 yank，索引行 `yanked` 置为 `true`。",
+    params(
+        ("registry_code" = String, Path, description = "registry 编码"),
+        ("crate_name" = String, Path, description = "crate 名称"),
+        ("crate_version" = String, Path, description = "crate 版本"),
+    ),
+    responses(CargoYankResult)
+)]
 pub(super) async fn yank(
     State(state): State<Arc<AppState>>,
     Path((registry_code, crate_name, crate_version)): Path<(String, String, String)>,
@@ -273,6 +361,20 @@ pub(super) async fn yank(
 }
 
 /// `PUT /api/cargo/{registry}/api/v1/crates/{crate}/{version}/unyank`。
+#[utoipa::path(
+    put,
+    path = "/api/cargo/{registry_code}/api/v1/crates/{crate_name}/{crate_version}/unyank",
+    operation_id = "cargoUnyank",
+    tag = "Cargo",
+    summary = "取消 yank",
+    description = "把版本恢复为可下载，索引行 `yanked` 置为 `false`。",
+    params(
+        ("registry_code" = String, Path, description = "registry 编码"),
+        ("crate_name" = String, Path, description = "crate 名称"),
+        ("crate_version" = String, Path, description = "crate 版本"),
+    ),
+    responses(CargoUnyankResult)
+)]
 pub(super) async fn unyank(
     State(state): State<Arc<AppState>>,
     Path((registry_code, crate_name, crate_version)): Path<(String, String, String)>,
@@ -281,6 +383,17 @@ pub(super) async fn unyank(
 }
 
 /// `PUT /api/cargo/{registry}/api/v1/crates/new`：发布 crate。
+#[utoipa::path(
+    put,
+    path = "/api/cargo/{registry_code}/api/v1/crates/new",
+    operation_id = "cargoPublish",
+    tag = "Cargo",
+    summary = "发布 crate",
+    description = "请求体为 Cargo 原生二进制协议：小端 `u32` 元数据长度 + JSON 元数据 + 小端 `u32` crate 长度 + `.crate` 内容。",
+    params(("registry_code" = String, Path, description = "registry 编码")),
+    request_body(content = inline(BinaryBody), description = "Cargo 发布负载", content_type = "application/octet-stream"),
+    responses(CargoPublishResult)
+)]
 pub(super) async fn publish(
     State(state): State<Arc<AppState>>,
     Path(registry_code): Path<String>,
@@ -364,6 +477,16 @@ pub(super) async fn publish(
 /// `GET /api/cargo/{registry}/api/v1/me`：返回当前认证用户。
 ///
 /// 返回数据库中的真实用户记录（省略 token），而非占位对象。
+#[utoipa::path(
+    get,
+    path = "/api/cargo/{registry_code}/api/v1/me",
+    operation_id = "cargoCurrentUser",
+    tag = "Cargo",
+    summary = "查询当前 Cargo 用户",
+    description = "返回 `Authorization` 头对应账号的登录名与 owner 列表。",
+    params(("registry_code" = String, Path, description = "registry 编码")),
+    responses(CargoCurrentUser)
+)]
 pub(super) async fn current_user(
     State(state): State<Arc<AppState>>,
     publisher: Option<Extension<CargoUser>>,
@@ -385,6 +508,19 @@ pub(super) async fn current_user(
 }
 
 /// `GET /api/cargo/{registry}/api/v1/crates/{crate}/owners`。
+#[utoipa::path(
+    get,
+    path = "/api/cargo/{registry_code}/api/v1/crates/{crate_name}/owners",
+    operation_id = "cargoListOwners",
+    tag = "Cargo",
+    summary = "查询 crate owner",
+    description = "返回 `users` 数组，每项包含 `id`、`login`、`name`。",
+    params(
+        ("registry_code" = String, Path, description = "registry 编码"),
+        ("crate_name" = String, Path, description = "crate 名称"),
+    ),
+    responses(CargoOwnerList)
+)]
 pub(super) async fn list_owners(
     State(state): State<Arc<AppState>>,
     Path((registry_code, crate_name)): Path<(String, String)>,
@@ -400,6 +536,20 @@ pub(super) async fn list_owners(
 }
 
 /// `PUT /api/cargo/{registry}/api/v1/crates/{crate}/owners`。
+#[utoipa::path(
+    put,
+    path = "/api/cargo/{registry_code}/api/v1/crates/{crate_name}/owners",
+    operation_id = "cargoAddOwners",
+    tag = "Cargo",
+    summary = "新增 crate owner",
+    description = "`users` 为登录名数组；重复添加返回既有 owner，不报错。",
+    params(
+        ("registry_code" = String, Path, description = "registry 编码"),
+        ("crate_name" = String, Path, description = "crate 名称"),
+    ),
+    request_body = CargoOwnerMutationRequest,
+    responses(CargoOwnerChange)
+)]
 pub(super) async fn add_owners(
     State(state): State<Arc<AppState>>,
     Path((registry_code, crate_name)): Path<(String, String)>,
@@ -469,6 +619,20 @@ pub(super) async fn emit_owner_event(
 }
 
 /// `DELETE /api/cargo/{registry}/api/v1/crates/{crate}/owners`。
+#[utoipa::path(
+    delete,
+    path = "/api/cargo/{registry_code}/api/v1/crates/{crate_name}/owners",
+    operation_id = "cargoRemoveOwners",
+    tag = "Cargo",
+    summary = "移除 crate owner",
+    description = "不允许移除最后一个 owner，否则返回 `cargo owner forbidden` 类错误。",
+    params(
+        ("registry_code" = String, Path, description = "registry 编码"),
+        ("crate_name" = String, Path, description = "crate 名称"),
+    ),
+    request_body = CargoOwnerMutationRequest,
+    responses(CargoOwnerChange)
+)]
 pub(super) async fn remove_owners(
     State(state): State<Arc<AppState>>,
     Path((registry_code, crate_name)): Path<(String, String)>,
@@ -507,6 +671,20 @@ pub(super) async fn remove_owners(
 }
 
 /// `GET /api/cargo/{registry}/api/v1/crates?q&per_page`：cargo search。
+#[utoipa::path(
+    get,
+    path = "/api/cargo/{registry_code}/api/v1/crates",
+    operation_id = "cargoSearch",
+    tag = "Cargo",
+    summary = "检索 crate",
+    description = "`q` 为关键字，`per_page` 默认 10、上限 100；返回 `crates` 与 `meta.total`。",
+    params(
+        ("registry_code" = String, Path, description = "registry 编码"),
+        ("q" = Option<String>, Query, description = "关键字"),
+        ("per_page" = Option<i64>, Query, description = "每页数量，默认 10，上限 100"),
+    ),
+    responses(CargoSearchResult)
+)]
 pub(super) async fn search(
     State(state): State<Arc<AppState>>,
     Path(registry_code): Path<String>,
@@ -530,6 +708,21 @@ pub(super) async fn search(
 }
 
 /// `GET /api/cargo/{registry}/versions?keyword&page&size`：管理端版本列表。
+#[utoipa::path(
+    get,
+    path = "/api/cargo/{registry_code}/versions",
+    operation_id = "listCrateVersions",
+    tag = "Cargo",
+    summary = "分页查询 crate 版本",
+    description = "管理端视图：按 `updatedAt` 倒序返回版本记录，使用统一响应包装。",
+    params(
+        ("registry_code" = String, Path, description = "registry 编码"),
+        ("keyword" = Option<String>, Query, description = "关键字，匹配 crate 名、版本与 sha256"),
+        ("page" = Option<i64>, Query, description = "页码，从 1 开始，默认 1"),
+        ("size" = Option<i64>, Query, description = "每页数量，默认 20，上限 100"),
+    ),
+    responses(ApiPage<CrateVersionView>)
+)]
 pub(super) async fn versions(
     State(state): State<Arc<AppState>>,
     Path(registry_code): Path<String>,
@@ -554,6 +747,16 @@ pub(super) async fn versions(
 }
 
 /// `GET /api/cargo/{registry}/proxy/config.json`：代理 registry 配置。
+#[utoipa::path(
+    get,
+    path = "/api/cargo/{registry_code}/proxy/config.json",
+    operation_id = "cargoProxyConfig",
+    tag = "Cargo 代理",
+    summary = "代理 registry 配置",
+    description = "返回代理 sparse index 的 `dl` 与 `api` 地址。",
+    params(("registry_code" = String, Path, description = "registry 编码")),
+    responses(CargoProxyConfig)
+)]
 pub(super) async fn proxy_config(
     State(state): State<Arc<AppState>>,
     Path(registry_code): Path<String>,
@@ -566,6 +769,20 @@ pub(super) async fn proxy_config(
 }
 
 /// `GET /api/cargo/{registry}/proxy-api/api/v1/crates?q&per_page`：只检索代理缓存。
+#[utoipa::path(
+    get,
+    path = "/api/cargo/{registry_code}/proxy-api/api/v1/crates",
+    operation_id = "cargoProxySearch",
+    tag = "Cargo 代理",
+    summary = "检索代理缓存 crate",
+    description = "仅检索 `source = 4`（代理缓存）的版本记录。",
+    params(
+        ("registry_code" = String, Path, description = "registry 编码"),
+        ("q" = Option<String>, Query, description = "关键字"),
+        ("per_page" = Option<i64>, Query, description = "每页数量，默认 10，上限 100"),
+    ),
+    responses(CargoSearchResult)
+)]
 pub(super) async fn proxy_search(
     State(state): State<Arc<AppState>>,
     Path(registry_code): Path<String>,
@@ -589,6 +806,16 @@ pub(super) async fn proxy_search(
 }
 
 /// `POST /api/cargo/{registry}/indexes/rebuild`：按磁盘清单重建 sparse index。
+#[utoipa::path(
+    post,
+    path = "/api/cargo/{registry_code}/indexes/rebuild",
+    operation_id = "rebuildCargoIndex",
+    tag = "Cargo",
+    summary = "重建 sparse index",
+    description = "扫描托管目录与代理缓存，重建物理索引文件并校验版本记录。",
+    params(("registry_code" = String, Path, description = "registry 编码")),
+    responses(ApiOk<CargoIndexRebuildResponse>)
+)]
 pub(super) async fn rebuild_index(
     State(state): State<Arc<AppState>>,
     Path(registry_code): Path<String>,

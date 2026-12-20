@@ -43,3 +43,18 @@ multipart_body_type!(/// 字段 `files`。
     MultipartFilesBody, "files");
 multipart_body_type!(/// 字段 `manifest`。
     MultipartManifestBody, "manifest");
+
+/// 非 multipart 的二进制请求体（如 Cargo publish 原生协议体）。
+pub struct BinaryBody;
+
+impl PartialSchema for BinaryBody {
+    fn schema() -> RefOr<Schema> {
+        file_schema()
+    }
+}
+
+impl ToSchema for BinaryBody {
+    fn name() -> Cow<'static, str> {
+        Cow::Borrowed("BinaryBody")
+    }
+}
