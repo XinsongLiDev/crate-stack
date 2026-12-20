@@ -687,6 +687,21 @@ async fn cache_unifies_snapshot_files_and_supports_discovery_and_downloads() {
         Some("/api/rustup/dist/2024-06-13/rustc-1.79.0-x86_64-unknown-linux-gnu.tar.xz")
     );
 
+    let by_snapshot = server(Arc::clone(&state))
+        .get(&format!("/api/rustup/cache?snapshotId={}", snapshot.id))
+        .await;
+    by_snapshot.assert_status_ok();
+    let by_snapshot: Value = by_snapshot.json();
+    assert_eq!(by_snapshot["data"]["page"]["total"].as_i64(), Some(1));
+    assert_eq!(
+        by_snapshot["data"]["summary"]["totalEntries"].as_i64(),
+        Some(1)
+    );
+    assert_eq!(
+        by_snapshot["data"]["page"]["items"][0]["packageName"].as_str(),
+        Some("rustc")
+    );
+
     let invalid_source = server(Arc::clone(&state))
         .get("/api/rustup/cache?source=99")
         .await;
@@ -778,6 +793,22 @@ async fn cache_unifies_snapshot_files_and_supports_discovery_and_downloads() {
         .get("/api/rustup/cache/discovery?cached=false")
         .await;
     uncached.assert_status_ok();
+    let snapshot_discovery = server(Arc::clone(&state))
+        .get(&format!(
+            "/api/rustup/cache/discovery?snapshotId={}",
+            snapshot.id
+        ))
+        .await;
+    snapshot_discovery.assert_status_ok();
+    let snapshot_discovery: Value = snapshot_discovery.json();
+    assert_eq!(
+        snapshot_discovery["data"]["page"]["total"].as_i64(),
+        Some(1)
+    );
+    assert_eq!(
+        snapshot_discovery["data"]["page"]["items"][0]["packageName"].as_str(),
+        Some("rustc")
+    );
     let uncached: Value = uncached.json();
     assert_eq!(uncached["data"]["page"]["total"].as_i64(), Some(0));
 }

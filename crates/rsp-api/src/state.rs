@@ -29,7 +29,7 @@ pub type RustupSnapshotsSearchCache =
     SearchCache<PageResult<rsp_rustup::snapshot_service::RustupSnapshotView>>;
 /// rustup 包文件列表检索缓存类型。
 pub type RustupPackageFilesSearchCache =
-    SearchCache<PageResult<rsp_rustup::snapshot_service::RustupPackageFileView>>;
+    SearchCache<rsp_rustup::snapshot_service::RustupSnapshotFilesPageView>;
 /// rustup 工具链矩阵检索缓存类型。
 pub type RustupMatrixSearchCache = SearchCache<rsp_rustup::snapshot_service::RustupMatrixView>;
 

@@ -9,7 +9,9 @@ use rsp_cargo::search::{CargoSearchResponse, CrateVersionView};
 use rsp_common::PageResult;
 use rsp_platform::ArtifactView;
 use rsp_platform::search::SearchCache;
-use rsp_rustup::snapshot_service::{RustupMatrixView, RustupPackageFileView, RustupSnapshotView};
+use rsp_rustup::snapshot_service::{
+    RustupMatrixView, RustupSnapshotFilesPageView, RustupSnapshotView,
+};
 
 use crate::state::AppState;
 
@@ -23,7 +25,7 @@ pub(crate) struct SearchCacheInvalidator {
     cargo_proxy_search: Arc<SearchCache<CargoSearchResponse>>,
     crate_versions: Arc<SearchCache<PageResult<CrateVersionView>>>,
     rustup_snapshots: Arc<SearchCache<PageResult<RustupSnapshotView>>>,
-    rustup_package_files: Arc<SearchCache<PageResult<RustupPackageFileView>>>,
+    rustup_package_files: Arc<SearchCache<RustupSnapshotFilesPageView>>,
     rustup_matrix: Arc<SearchCache<RustupMatrixView>>,
 }
 

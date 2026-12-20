@@ -2252,3 +2252,179 @@ async fn not_found_manifest_is_negatively_cached_across_tasks() {
         "负缓存有效期内第二次任务不应新增对 404 端点的请求"
     );
 }
+
+/// 快照补拉预检、补拉任务与按缺失缓存补齐的完整链路。
+#[tokio::test]
+async fn snapshot_supplement_preview_and_pull_missing() {
+    let Some((state, database, root)) = prepare().await else {
+        return;
+    };
+    let rust_payload = b"snapshot-supplement-rust".to_vec();
+    let rustfmt_payload = b"snapshot-supplement-rustfmt".to_vec();
+    let clippy_payload = b"snapshot-supplement-clippy-package".to_vec();
+    let rust_stub = rust_payload.clone();
+    let rustfmt_stub = rustfmt_payload.clone();
+    let clippy_stub = clippy_payload.clone();
+    let root_url = upstream_with(move |base| {
+        let manifest = manifest_with_components(
+            &base,
+            &rust_stub,
+            &[
+                ("rustfmt", rustfmt_stub.as_slice()),
+                ("clippy", clippy_stub.as_slice()),
+            ],
+        );
+        let rust = rust_stub.clone();
+        let rustfmt = rustfmt_stub.clone();
+        let clippy = clippy_stub.clone();
+        move |path: String| {
+            if path == "dist/channel-rust-stable.toml" || path == "dist/channel-rust-1.79.0.toml" {
+                (200, manifest.clone().into_bytes())
+            } else if path.ends_with("rustc-1.79.0-x86_64-unknown-linux-gnu.tar.xz") {
+                (200, rust.clone())
+            } else if path.ends_with("rustfmt-1.79.0-x86_64-unknown-linux-gnu.tar.xz") {
+                (200, rustfmt.clone())
+            } else if path.ends_with("clippy-1.79.0-x86_64-unknown-linux-gnu.tar.xz") {
+                (200, clippy.clone())
+            } else {
+                (404, Vec::new())
+            }
+        }
+    })
+    .await;
+    let proxy_id = seed_rustup_proxy(&database, &root_url).await;
+    let server = server(Arc::clone(&state));
+    let created = create_task(
+        &server,
+        json!({
+            "version": "stable",
+            "mode": 2,
+            "hostTriples": ["x86_64-unknown-linux-gnu"],
+            "components": ["rustfmt"],
+            "proxySelectionMode": 2,
+            "proxyRepositoryIds": [proxy_id]
+        }),
+    )
+    .await;
+    created.assert_status_ok();
+    let source_id = created.json::<Value>()["data"]["id"]
+        .as_i64()
+        .expect("任务 ID");
+    let source = wait_for_status(&server, source_id, &[6, 7, 8]).await;
+    assert_eq!(
+        source["data"]["status"].as_i64(),
+        Some(6),
+        "源任务应成功：{source}"
+    );
+    let snapshot_id = source["data"]["snapshotId"].as_i64().expect("快照 ID");
+
+    let preview = server
+        .post(&format!(
+            "/api/rustup/snapshots/{snapshot_id}/supplement/preview"
+        ))
+        .json(&json!({ "mode": 2, "components": ["clippy"] }))
+        .await;
+    preview.assert_status_ok();
+    let preview: Value = preview.json();
+    assert_eq!(preview["data"]["mergedMode"].as_i64(), Some(2));
+    assert_eq!(preview["data"]["existingFileCount"].as_i64(), Some(2));
+    assert_eq!(preview["data"]["newFileCount"].as_i64(), Some(1));
+    assert_eq!(preview["data"]["alreadyCachedCount"].as_i64(), Some(2));
+    assert_eq!(preview["data"]["skippedCount"].as_i64(), Some(2));
+    assert_eq!(
+        preview["data"]["estimatedDownloadBytes"].as_i64(),
+        Some(clippy_payload.len() as i64)
+    );
+    assert_eq!(
+        preview["data"]["newFiles"][0]["packageName"].as_str(),
+        Some("clippy")
+    );
+
+    let supplement = server
+        .post(&format!("/api/rustup/snapshots/{snapshot_id}/supplement"))
+        .json(&json!({ "mode": 2, "components": ["clippy"] }))
+        .await;
+    supplement.assert_status_ok();
+    let created_supplement: Value = supplement.json();
+    let supplement_id = created_supplement["data"]["id"]
+        .as_i64()
+        .expect("补拉任务 ID");
+    assert_eq!(
+        created_supplement["data"]["snapshotId"].as_i64(),
+        Some(snapshot_id)
+    );
+    let followed = wait_for_status(&server, supplement_id, &[6, 7, 8]).await;
+    assert_eq!(
+        followed["data"]["status"].as_i64(),
+        Some(6),
+        "快照补拉任务应成功：{followed}"
+    );
+    assert_eq!(followed["data"]["totalFiles"].as_i64(), Some(3));
+    assert_eq!(followed["data"]["finishedFiles"].as_i64(), Some(3));
+    assert_eq!(followed["data"]["skippedFiles"].as_i64(), Some(2));
+
+    let clippy_path = root
+        .join("rustup/dist-cache/dist/2024-06-13/clippy-1.79.0-x86_64-unknown-linux-gnu.tar.xz");
+    assert_eq!(
+        std::fs::read(&clippy_path).expect("读取 clippy 缓存"),
+        clippy_payload
+    );
+
+    let no_missing = server
+        .post(&format!("/api/rustup/snapshots/{snapshot_id}/pull-missing"))
+        .json(&json!({}))
+        .await;
+    no_missing.assert_status(axum::http::StatusCode::CONFLICT);
+    let no_missing_body: Value = no_missing.json();
+    assert_eq!(no_missing_body["code"], "40901");
+
+    let rustfmt_path = root
+        .join("rustup/dist-cache/dist/2024-06-13/rustfmt-1.79.0-x86_64-unknown-linux-gnu.tar.xz");
+    std::fs::remove_file(&rustfmt_path).expect("删除 rustfmt 缓存");
+    let cache_pull = server
+        .post("/api/rustup/cache/pull")
+        .json(&json!({ "snapshotId": snapshot_id, "packageName": "rustfmt" }))
+        .await;
+    cache_pull.assert_status_ok();
+    let created_cache_pull: Value = cache_pull.json();
+    let cache_pull_id = created_cache_pull["data"]["id"]
+        .as_i64()
+        .expect("缓存补齐任务 ID");
+    let cache_pulled = wait_for_status(&server, cache_pull_id, &[6, 7, 8]).await;
+    assert_eq!(
+        cache_pulled["data"]["status"].as_i64(),
+        Some(6),
+        "缓存页补齐任务应成功：{cache_pulled}"
+    );
+    assert_eq!(cache_pulled["data"]["totalFiles"].as_i64(), Some(1));
+    assert_eq!(cache_pulled["data"]["finishedFiles"].as_i64(), Some(1));
+    assert_eq!(
+        std::fs::read(&rustfmt_path).expect("读取补齐后的 rustfmt 缓存"),
+        rustfmt_payload
+    );
+
+    std::fs::remove_file(&clippy_path).expect("删除 clippy 缓存");
+    let pull = server
+        .post(&format!("/api/rustup/snapshots/{snapshot_id}/pull-missing"))
+        .json(&json!({ "packageName": "clippy" }))
+        .await;
+    pull.assert_status_ok();
+    let created_pull: Value = pull.json();
+    let pull_id = created_pull["data"]["id"].as_i64().expect("补齐任务 ID");
+    assert_eq!(
+        created_pull["data"]["snapshotId"].as_i64(),
+        Some(snapshot_id)
+    );
+    let pulled = wait_for_status(&server, pull_id, &[6, 7, 8]).await;
+    assert_eq!(
+        pulled["data"]["status"].as_i64(),
+        Some(6),
+        "补齐任务应成功：{pulled}"
+    );
+    assert_eq!(pulled["data"]["totalFiles"].as_i64(), Some(1));
+    assert_eq!(pulled["data"]["finishedFiles"].as_i64(), Some(1));
+    assert_eq!(
+        std::fs::read(&clippy_path).expect("读取补齐后的 clippy 缓存"),
+        clippy_payload
+    );
+}

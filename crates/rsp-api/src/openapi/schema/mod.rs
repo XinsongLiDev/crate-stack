@@ -49,14 +49,16 @@ use rsp_rustup::bundle::{
 };
 use rsp_rustup::export_task::CreateRustupExportTaskRequest;
 use rsp_rustup::{
-    CreateRustupSyncTaskRequest, PromoteRustupChannelRequest, RustupCacheDiscoveryPageView,
+    CreateRustupSyncTaskRequest, PromoteRustupChannelRequest, PullRustupCacheRequest,
+    PullRustupSnapshotMissingRequest, RustupCacheDiscoveryPageView,
     RustupCacheDiscoverySummaryView, RustupCachePageView, RustupCacheSummaryView,
     RustupCatalogView, RustupChannelPointerView, RustupExportTaskResult, RustupGroupView,
-    RustupMatrixView, RustupMetadataCheckRequest, RustupMetadataCheckView, RustupPackageFileView,
-    RustupPlatformView, RustupReleaseSyncView, RustupReleaseVersionView, RustupSnapshotDeleteView,
-    RustupSnapshotOptionsView, RustupSnapshotView, RustupSyncTaskControlView,
-    RustupSyncTaskFileCountsView, RustupSyncTaskFileView, RustupSyncTaskLiveView,
-    RustupSyncTaskView, TrimRustupCacheRequest, TrimRustupCacheView,
+    RustupMatrixView, RustupMetadataCheckRequest, RustupMetadataCheckView, RustupPlatformView,
+    RustupReleaseSyncView, RustupReleaseVersionView, RustupSnapshotDeleteView,
+    RustupSnapshotFilesPageView, RustupSnapshotFilesSummaryView, RustupSnapshotOptionsView,
+    RustupSnapshotSupplementFileView, RustupSnapshotSupplementPreviewView, RustupSnapshotView,
+    RustupSyncTaskControlView, RustupSyncTaskFileCountsView, RustupSyncTaskFileView,
+    RustupSyncTaskLiveView, RustupSyncTaskView, TrimRustupCacheRequest, TrimRustupCacheView,
 };
 
 /// 构造全部组件。
@@ -105,7 +107,10 @@ pub fn components() -> Components {
     let builder = register::<LocalScanConfigResponse>(builder, &mut nested);
     let builder = register::<LocalScanResponse>(builder, &mut nested);
     let builder = register::<RustupSnapshotView>(builder, &mut nested);
-    let builder = register::<RustupPackageFileView>(builder, &mut nested);
+    let builder = register::<RustupSnapshotFilesSummaryView>(builder, &mut nested);
+    let builder = register::<RustupSnapshotFilesPageView>(builder, &mut nested);
+    let builder = register::<RustupSnapshotSupplementFileView>(builder, &mut nested);
+    let builder = register::<RustupSnapshotSupplementPreviewView>(builder, &mut nested);
     let builder = register::<RustupMatrixView>(builder, &mut nested);
     let builder = register::<RustupSnapshotOptionsView>(builder, &mut nested);
     let builder = register::<RustupGroupView>(builder, &mut nested);
@@ -162,6 +167,8 @@ pub fn components() -> Components {
     let builder = register::<TrimRustupCacheRequest>(builder, &mut nested);
     let builder = register::<PromoteRustupChannelRequest>(builder, &mut nested);
     let builder = register::<CreateRustupSyncTaskRequest>(builder, &mut nested);
+    let builder = register::<PullRustupSnapshotMissingRequest>(builder, &mut nested);
+    let builder = register::<PullRustupCacheRequest>(builder, &mut nested);
     let builder = register::<RustupMetadataCheckRequest>(builder, &mut nested);
     let builder = register::<RustupRepositoryExportSelection>(builder, &mut nested);
     let builder = register::<RustupRepositoryImportSelection>(builder, &mut nested);

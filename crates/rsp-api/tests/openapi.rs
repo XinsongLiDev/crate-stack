@@ -24,7 +24,7 @@ async fn openapi_document_exposes_all_paths() {
     let paths = body["paths"].as_object().expect("paths 必须是对象");
     // 数量与 docs/protocols/api.md「OpenAPI 文档与 Swagger UI」节的声明一致；
     // 新增或删除端点时必须同步该文档与本断言。
-    assert_eq!(paths.len(), 128, "路径数量与文档不一致：{}", paths.len());
+    assert_eq!(paths.len(), 132, "路径数量与文档不一致：{}", paths.len());
     let operations: usize = paths
         .values()
         .map(|item| {
@@ -37,7 +37,7 @@ async fn openapi_document_exposes_all_paths() {
                 .unwrap_or(0)
         })
         .sum();
-    assert_eq!(operations, 158, "操作数量与文档不一致：{operations}");
+    assert_eq!(operations, 162, "操作数量与文档不一致：{operations}");
     for expected in [
         "/api/health",
         "/api/health/ready",
@@ -59,6 +59,10 @@ async fn openapi_document_exposes_all_paths() {
         "/api/cargo-repositories/bundles/pack-tasks/{job_id}/download",
         "/api/rustup/sync-tasks/{task_id}/live",
         "/api/rustup/sync-tasks/{task_id}/supplement",
+        "/api/rustup/snapshots/{snapshot_id}/supplement/preview",
+        "/api/rustup/snapshots/{snapshot_id}/supplement",
+        "/api/rustup/snapshots/{snapshot_id}/pull-missing",
+        "/api/rustup/cache/pull",
         "/api/rustup-repositories/{repository_code}/export-multivolume",
         "/api/rustup-repositories/{repository_code}/export-precheck",
         "/api/dashboard",
@@ -81,10 +85,10 @@ async fn openapi_document_exposes_all_paths() {
     let schemas = body["components"]["schemas"]
         .as_object()
         .expect("components.schemas 必须是对象");
-    // 与 docs/protocols/api.md 声明的 122 个组件 schema 一致。
+    // 与 docs/protocols/api.md 声明的 128 个组件 schema 一致。
     assert_eq!(
         schemas.len(),
-        122,
+        128,
         "schema 数量与文档不一致：{}",
         schemas.len()
     );
@@ -97,6 +101,9 @@ async fn openapi_document_exposes_all_paths() {
     assert!(schemas.contains_key("RustupCachePageView"));
     assert!(schemas.contains_key("RustupCacheDiscoveryPageView"));
     assert!(schemas.contains_key("RustupCacheDiscoverySummaryView"));
+    assert!(schemas.contains_key("RustupSnapshotFilesPageView"));
+    assert!(schemas.contains_key("RustupSnapshotSupplementPreviewView"));
+    assert!(schemas.contains_key("PullRustupCacheRequest"));
     assert!(schemas.contains_key("TrimRustupCacheView"));
     assert!(schemas.contains_key("RustupPlatformView"));
     assert!(schemas.contains_key("RustupSyncTaskFileCountsView"));

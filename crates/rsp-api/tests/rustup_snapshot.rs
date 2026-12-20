@@ -201,11 +201,15 @@ async fn files_returns_package_files() {
         .await;
     response.assert_status_ok();
     let body: Value = response.json();
-    assert_eq!(body["data"]["total"], json!(1));
-    let item = &body["data"]["items"][0];
+    assert_eq!(body["data"]["page"]["total"], json!(1));
+    assert_eq!(body["data"]["summary"]["totalFiles"], json!(1));
+    assert_eq!(body["data"]["summary"]["cachedFiles"], json!(1));
+    let item = &body["data"]["page"]["items"][0];
     assert_eq!(item["packageName"], "rustc");
     assert_eq!(item["sizeBytes"], json!(17));
     assert_eq!(item["available"], json!(true));
+    assert_eq!(item["cacheState"], json!(1));
+    assert_eq!(item["storageSizeBytes"], json!(17));
 
     let filtered = server
         .get(&format!(
@@ -214,7 +218,7 @@ async fn files_returns_package_files() {
         .await;
     filtered.assert_status_ok();
     let body: Value = filtered.json();
-    assert_eq!(body["data"]["total"], json!(0));
+    assert_eq!(body["data"]["page"]["total"], json!(0));
 }
 
 #[tokio::test]

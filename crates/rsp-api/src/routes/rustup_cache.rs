@@ -9,9 +9,9 @@ use axum::http::HeaderMap;
 use axum::response::Response;
 use rsp_common::ApiResult;
 use rsp_rustup::{
-    RUSTUP_MEDIA_TYPE, RustupCacheDiscoveryPageView, RustupCacheDiscoveryQuery,
-    RustupCachePageView, RustupCacheQuery, RustupCacheService, TrimRustupCacheRequest,
-    TrimRustupCacheView,
+    PullRustupCacheRequest, RUSTUP_MEDIA_TYPE, RustupCacheDiscoveryPageView,
+    RustupCacheDiscoveryQuery, RustupCachePageView, RustupCacheQuery, RustupCacheService,
+    RustupSyncTaskView, TrimRustupCacheRequest, TrimRustupCacheView,
 };
 use serde::Deserialize;
 use utoipa_axum::routes;
@@ -28,6 +28,8 @@ use crate::state::AppState;
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CacheListQuery {
+    /// 快照 ID，只保留属于该快照的缓存条目。
+    pub snapshot_id: Option<i64>,
     /// 关键字，匹配缓存键、存储路径与文件语义。
     pub keyword: Option<String>,
     /// 命名空间 code：4 dist、5 update、6 manifest。
@@ -54,6 +56,8 @@ pub struct CacheListQuery {
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CacheDiscoveryQuery {
+    /// 快照 ID；指定时以该快照包文件作为发现数据源。
+    pub snapshot_id: Option<i64>,
     /// 关键字。
     pub keyword: Option<String>,
     /// 版本，包含匹配。
@@ -88,6 +92,7 @@ pub fn routes() -> DocumentedRoutes {
         .utoipa(routes!(download_cache_entry))
         .utoipa(routes!(download_local_manifest))
         .utoipa(routes!(trim_cache))
+        .utoipa(routes!(pull_cache))
 }
 
 fn service(state: &AppState) -> Result<RustupCacheService, ApiError> {
@@ -107,6 +112,7 @@ fn service(state: &AppState) -> Result<RustupCacheService, ApiError> {
     description = "统一合并代理缓存（命名空间 4/5/6）、已下载的快照包文件与本地 manifest，按规范化存储路径去重；支持按来源、版本、平台、组件与文件类型筛选，按最近访问时间倒序。",
     params(
         ("keyword" = Option<String>, Query, description = "关键字，匹配缓存键、存储路径与文件语义"),
+        ("snapshotId" = Option<i64>, Query, description = "快照 ID，只保留属于该快照的缓存条目"),
         ("namespace" = inline(Option<Int32NoFormat>), Query, description = "命名空间 code：4 dist、5 update、6 manifest"),
         ("proxyRepositoryId" = Option<i64>, Query, description = "来源代理仓库 ID"),
         ("source" = inline(Option<Int32NoFormat>), Query, description = "来源 code：1 代理缓存、2 快照包文件、3 本地 manifest"),
@@ -126,6 +132,7 @@ async fn list_cache(
     let data = service(&state)?
         .list(&RustupCacheQuery {
             keyword: query.keyword,
+            snapshot_id: query.snapshot_id,
             namespace: query.namespace,
             proxy_repository_id: query.proxy_repository_id,
             source: query.source,
@@ -152,6 +159,7 @@ async fn list_cache(
     description = "解析本地已缓存的 channel manifest（排除 client-manifests），返回清单声明的文件、缓存命中状态与可拉取地址；支持版本、平台、组件、文件类型与是否已缓存筛选。",
     params(
         ("keyword" = Option<String>, Query, description = "关键字，匹配清单与文件字段"),
+        ("snapshotId" = Option<i64>, Query, description = "快照 ID；指定时以该快照包文件作为发现数据源"),
         ("version" = Option<String>, Query, description = "版本，包含匹配"),
         ("platform" = Option<String>, Query, description = "平台 triple，精确匹配宿主或目标平台"),
         ("component" = Option<String>, Query, description = "组件，包名包含或组件类型精确匹配"),
@@ -169,6 +177,7 @@ async fn discovery(
     let data = service(&state)?
         .discovery(&RustupCacheDiscoveryQuery {
             keyword: query.keyword,
+            snapshot_id: query.snapshot_id,
             version: query.version,
             platform: query.platform,
             component: query.component,
@@ -263,6 +272,32 @@ async fn trim_cache(
 ) -> Result<Json<ApiResult<TrimRustupCacheView>>, ApiError> {
     let request = body.map(|Json(request)| request).unwrap_or_default();
     let data = service(&state)?.trim(&request).await?;
+    Ok(Json(ApiResult::ok(
+        data,
+        current_request_id().into_string(),
+    )))
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/rustup/cache/pull",
+    operation_id = "pullRustupCache",
+    tag = "rustup 缓存",
+    summary = "按快照服务端拉取缓存",
+    description = "按快照当前范围或指定文件筛选缺失缓存，创建下载任务补齐文件；已校验的缓存不会重复下载。",
+    request_body(content = ref("#/components/schemas/PullRustupCacheRequest")),
+    responses(ApiOk<RustupSyncTaskView>)
+)]
+async fn pull_cache(
+    State(state): State<Arc<AppState>>,
+    Json(request): Json<PullRustupCacheRequest>,
+) -> Result<Json<ApiResult<RustupSyncTaskView>>, ApiError> {
+    crate::routes::rustup_sync_task::ensure_online(&state).await?;
+    let snapshot_id = request.snapshot_id;
+    let data = state
+        .rustup_sync_task_service()?
+        .pull_snapshot_missing(snapshot_id, request.into_missing_request())
+        .await?;
     Ok(Json(ApiResult::ok(
         data,
         current_request_id().into_string(),
