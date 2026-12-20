@@ -3,7 +3,7 @@
 本目录是 RSP Manager 的唯一事实来源。代码、配置、接口契约与运维约束必须与这里保持一致；
 发现不一致时，先修文档或同步修改，不允许只改代码。
 
-`docs/` 下共 22 篇文档（本索引除外）。**每篇只写一处事实**：同类内容只在一个文件里维护，其它文件用链接指向它，避免改一处漏三处。
+`docs/` 下共 23 篇文档（本索引除外）。**每篇只写一处事实**：同类内容只在一个文件里维护，其它文件用链接指向它，避免改一处漏三处。
 
 ## 阅读顺序
 
@@ -33,6 +33,7 @@
 20. [decisions/0008-task-openapi-and-test-scope.md](decisions/0008-task-openapi-and-test-scope.md) —— 任务编排骨架、OpenAPI 组件与测试基建的取舍边界
 21. [decisions/0009-readiness-probe.md](decisions/0009-readiness-probe.md) —— 存活探针与就绪探针拆分及 50302 错误码
 22. [decisions/0010-admin-login-throttle-and-audit.md](decisions/0010-admin-login-throttle-and-audit.md) —— 管理端登录限流、锁定与结构化审计
+23. [decisions/0011-openapi-utoipa-route-migration.md](decisions/0011-openapi-utoipa-route-migration.md) —— OpenAPI 路由声明迁移至 `utoipa::path` 与类型化响应 marker
 
 不在本目录、但同属事实来源的两篇：
 
@@ -49,7 +50,7 @@
 | `architecture/storage.md` | 目录树、路径规则、文件生命周期 | 数据库元数据表 |
 | `development/rust-coding-standards.md` | Rust 命名与格式化、类型与字符串、错误处理、公共 API 与宏、内存并发、异步性能、依赖与弃用 API、类型安全、序列化兼容、测试与 feature 的统一编码规范 | crate 职责、具体协议字段、部署与运维命令 |
 | `protocols/http.md` | 响应外壳、分页、错误模型、上传下载约定 | 具体端点的业务规则 |
-| `protocols/api.md` | 各域实现约定、OpenAPI 生成与维护 | 端点全量表格（由 `DocumentedRoutes` 生成） |
+| `protocols/api.md` | 各域实现约定、OpenAPI 生成与维护 | 端点全量表格（以路由上的 `#[utoipa::path]` 声明为准） |
 | `protocols/auth.md` | 权限目录、内置角色、路径→权限映射、令牌格式 | 账号管理页面的交互细节 |
 | `protocols/errors.md` | 数值错误码表 | 错误码的业务上下文 |
 | `protocols/enums.md` | 全部 `int code` 枚举取值 | 权限目录（在 auth.md） |
@@ -75,7 +76,7 @@
 - 每个文档开头必须有「本文档回答什么」一段，避免无主文档。
 - 涉及路径、配置键、错误码、枚举值时必须给出**精确值**，禁止「大概」「若干」。
 - 表格优先于长段落；流程用有序列表。
-- **能由代码生成的内容不手写**：端点清单以 `DocumentedRoutes` 为准，表结构以迁移文件为准，
+- **能由代码生成的内容不手写**：端点清单以路由 handler 上的 `#[utoipa::path]` 声明为准，表结构以迁移文件为准，
   错误码以 `crates/rsp-common/src/error/code.rs` 为准。文档只写代码表达不了的「为什么」与「怎么用」。
 - 新增文档前先确认能否并入现有文档；确实需要新文件时在本文档登记并写明职责边界。
 - 修改公共协议、目录结构、导入导出格式、兼容性决策时同步对应 `protocols/` 或 `architecture/` 文档；

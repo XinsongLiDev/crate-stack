@@ -129,7 +129,8 @@ rsp-server
 ## 域模块索引
 
 只列职责，不列端点数量与内部文件名——那些以代码为准（端点清单见
-[../protocols/api.md](../protocols/api.md)，其唯一事实来源是 `DocumentedRoutes`）。
+[../protocols/api.md](../protocols/api.md)，其唯一事实来源是路由 handler 上的
+`#[utoipa::path]` 声明）。
 
 `rsp-platform` 按业务域分子模块，每个子模块通常是 `model.rs`（DTO、枚举与字段规整）+
 `service.rs`（业务编排）：
@@ -175,13 +176,16 @@ HTTP 缓存与 ETag、索引生成与进程内 LRU 缓存、Cargo 原生协议 D
 | `crates/rsp-api/src/http_util.rs` | 路由层共享的 HTTP 取值助手：`header_str`、`public_base_url` / `inferred_base_url` / `fallback_base_url`（对外地址推导的唯一入口，底层调 `rsp-cargo` 的 `resolve_public_base_url`） |
 | `crates/rsp-api/src/web_assets.rs` | 内嵌 Web 管理端：静态资源、强 ETag/304、单页应用回退；资源表由 `crates/rsp-api/build.rs` 在编译期从 `web/dist` 生成 |
 
-`openapi/` 内部再分四层：`document.rs` 装配元信息与安全方案，`documented.rs` 提供
-`DocumentedRoutes` 让各路由模块的 `routes()` 一次声明路径与操作描述，`schema/` 目录注册组件，
-`support.rs` 收敛重复构造；`routes.rs` 提供 `GET /api/openapi.json` 与 `/swagger-ui*` 静态资源。
+`openapi/` 内部按职责分层：`document.rs` 装配元信息与安全方案，`documented.rs` 提供
+`DocumentedRoutes` 桥接 `utoipa_axum::routes!` 生成的 axum 路由与 `Paths`，路径与操作描述逐
+handler 写在 `#[utoipa::path]` 上；`schema/` 目录注册组件，`responses.rs`、`params.rs`、
+`multipart.rs` 提供类型化响应、参数与请求体 marker，`support.rs` 收敛底层构造；`routes.rs`
+提供 `GET /api/openapi.json` 与 `/swagger-ui*` 静态资源。
 组件全部由 `rsp-api` / `rsp-platform` / `rsp-cargo` / `rsp-rustup` / `rsp-infra` 的视图与请求 DTO
 通过 `#[derive(ToSchema)]` 派生，并在 `schema/mod.rs` 用 `register::<T>()` 注册（`rsp-platform`
 自 2026-12-20 起依赖 `utoipa` 仅用于派生宏与 schema 模型）；只有无对应 Rust 结构的健康检查响应
-在路由内联手写。路径清单与 axum 路由同源，避免两份事实来源漂移；
+在 `openapi/responses.rs` 的 `ApiHealth` / `ApiReadiness` 内联手写。路径清单与 axum 路由同源，
+避免两份事实来源漂移；
 组件契约的漂移由 `crates/rsp-api/tests/openapi.rs` 的 `$ref` 可解析性与可达性断言兜底。
 
 ## 目录约定

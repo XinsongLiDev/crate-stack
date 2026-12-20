@@ -4,8 +4,9 @@
 
 各业务域的接口实现约定：字段约束、状态机、默认值、错误码，以及 OpenAPI 文档与 Swagger UI 的维护方式。
 
-**端点清单不在这里维护**。路径、方法与参数的唯一事实来源是代码里的 `DocumentedRoutes` 声明
-（各路由模块 `routes()` 内），`GET /api/openapi.json` 是它的投影，Swagger UI 与 Web 管理端
+**端点清单不在这里维护**。路径、方法与参数的唯一事实来源是各路由 handler 上的
+`#[utoipa::path]` 声明与路由模块 `routes()` 中的 `utoipa_axum::routes!` 注册，
+`GET /api/openapi.json` 是它的投影，Swagger UI 与 Web 管理端
 「系统 → 接口文档」页是它的可视化。路径参数名同样以代码为准（本站路由是 `{crate_version}`，
 Cargo 客户端看到的 `{version}` 只是协议侧占位名）。
 
@@ -614,17 +615,22 @@ Web 管理端的构建产物在**编译期**打进 `rsp-server`（`crates/rsp-ap
 
 ### 文档来源
 
-路径元数据与 axum 路由**同源声明**：各路由模块在自己的 `routes()` 里用
-`DocumentedRoutes::documented(path, methods, operations)` 一次写出「路径 + 方法 + handler + 文档」，
-不存在第二份路径清单。组件 schema 均由结构体派生（见下文「组件 schema」），代码是文档的唯一事实来源。
+路径元数据与 axum 路由**同源声明**：每个 handler 用 `#[utoipa::path(...)]` 声明路径、方法、
+`operationId`、参数、请求体与响应；路由模块在自己的 `routes()` 里用
+`DocumentedRoutes::utoipa(routes!(...))` 把同一组 handler 同时注册到 axum 路由器与 OpenAPI
+`Paths`，不存在第二份路径清单。`utoipa_axum::routes!` 生成的同路径多方法路由会合并为一个
+`PathItem`。组件 schema 均由结构体派生（见下文「组件 schema」），代码是文档的唯一事实来源。
 
 | 位置 | 职责 |
 | --- | --- |
-| `crates/rsp-api/src/openapi/documented.rs` | `DocumentedRoutes` 构建器：累积 axum 路由与 `(路径, 操作)` 条目，并提供 `paths_from` |
-| `crates/rsp-api/src/routes/*.rs` | 23 个路由模块的 `routes()` 同时声明路由与操作描述（共 128 条路径、158 个操作，含 `/api/health` 与 `/api/health/ready`） |
+| `crates/rsp-api/src/openapi/documented.rs` | `DocumentedRoutes` 桥接器：`utoipa(UtoipaMethodRouter)` 同时注册 axum 路由并收集 `(路径, PathItem)` 条目，`paths_from` 合并同路径条目 |
+| `crates/rsp-api/src/routes/*.rs` | 23 个路由模块的 handler 用 `#[utoipa::path]` 声明文档，`routes()` 用 `.utoipa(routes!(...))` 注册（共 128 条路径、158 个操作，含 `/api/health` 与 `/api/health/ready`） |
 | `crates/rsp-api/src/openapi/document.rs` | `document(paths)`：装配 `Info`、`Server`、`Tags`、两个安全方案与传入的路径 |
 | `crates/rsp-api/src/openapi/schema/mod.rs` | 组件注册：`components()` 对所有视图与请求 DTO 调用 `register::<T>()`（内部 `schema_from::<T>()` + `T::schemas()` 递归收集嵌套类型） |
-| `crates/rsp-api/src/openapi/support.rs` | 统一构造函数：`op`、`ok`、`ok_page_of`、`page_of`、`job_view_with_result`、`cargo_only`、`path_param`、`json_body` 等 |
+| `crates/rsp-api/src/openapi/responses.rs` | 类型化响应 marker：`ApiOk<T>`、`ApiPage<T>`、`ApiArray<T>`、`ApiNoData`、`ApiString`、`ApiListOrPage<T>`、`ApiJobResult<T>`、`Api*Binary`、`Cargo*`、`ApiHealth`、`ApiReadiness`，均实现 `IntoResponses` |
+| `crates/rsp-api/src/openapi/params.rs` | `Int32NoFormat`：保持旧文档中不带 `format` 的 32 位整数参数 schema |
+| `crates/rsp-api/src/openapi/multipart.rs` | multipart 与二进制请求体 schema：`MultipartFileBody`、`MultipartFilesBody`、`MultipartManifestBody`、`BinaryBody` |
+| `crates/rsp-api/src/openapi/support.rs` | 底层 schema、响应与参数构造 helper（如 `reference`、`obj`、`envelope`、`ok_page_of`、`file`、`cargo_json`），供 `responses.rs`、`params.rs`、`multipart.rs` 复用，路由 handler 不再直接调用 |
 | `crates/rsp-api/src/openapi/routes.rs` | `GET /api/openapi.json` 与 Swagger UI 静态资源 |
 
 依赖 `utoipa`（启用 `macros` 与 `chrono` feature）的是 `rsp-common`、`rsp-infra`、`rsp-cargo`、
@@ -632,14 +638,19 @@ Web 管理端的构建产物在**编译期**打进 `rsp-server`（`crates/rsp-ap
 `#[derive(ToSchema)]`，改字段即改文档。`rsp-platform` 的 21 个领域视图（`JobView`、
 `RepositoryView`、`ProxyRepositoryView`、`AdminRoleView`、`ArtifactView`、`StorageUsageView`、
 `WebhookDeliveryView` 等）同样由派生维护，不再存在手写构造器；只有没有对应 Rust 结构的
-健康检查响应在 `routes/system.rs` 内联手写。
+健康检查响应在 `openapi/responses.rs` 的 `ApiHealth` 与 `ApiReadiness` 内联手写。
+`crates/rsp-api` 还依赖 `utoipa-axum` 0.3，用 `routes!` 把 handler 注册转为 axum 路由与 `Paths`。
 
 因此新增视图或请求 DTO 时，在定义处派生 `ToSchema` 并在 `components()` 里 `register::<T>()`；
-路由请求体用 `json_body(reference("DTO 名称"), required)`，不再手写 `obj()`。集成测试的 `$ref`
+路由请求体在 handler 的 `#[utoipa::path]` 里声明：必填 JSON 请求体写 `request_body = DTO 类型`，
+可选 JSON 请求体写 `request_body(content = ref("#/components/schemas/DTO 类型"))`，multipart 或
+二进制请求体写 `request_body(content = inline(...), description = "...", content_type = "...")`。
+已验证的默认规则是 inline 默认 `required = true`、ref 默认 `required = false`。集成测试的 `$ref`
 可解析性与可达性断言会兜底。取舍与替代方案见
-[ADR 0008](../decisions/0008-task-openapi-and-test-scope.md)。
+[ADR 0008](../decisions/0008-task-openapi-and-test-scope.md) 与
+[ADR 0011](../decisions/0011-openapi-utoipa-route-migration.md)。
 
-文档对象在 `build_routes` 装配路由时由 `paths_from(entries)` 一次性构建，并以 `Arc` 随
+文档对象在 `build_routes` 装配路由时由各模块 `into_parts()` 产生的条目经 `paths_from(entries)` 一次性构建，并以 `Arc` 随
 `/api/openapi.json` 路由捕获持有，后续请求直接复用；由于没有进程级静态缓存，同一进程内
 多次装配路由（例如集成测试各自建 `TestServer`）也不会互相污染。
 
@@ -652,7 +663,7 @@ Web 管理端的构建产物在**编译期**打进 `rsp-server`（`crates/rsp-ap
 `rustup 通道`、`rustup 快照`、`rustup 同步`、`rustup 发布`、`rustup 仓库包`、`rustup 导出`、
 `系统`、`Webhook`。
 
-新增或修改路由时，`op(...)` 的 `tag` 参数必须取上表之一；确实需要新分组时同步修改 `TAGS` 常量，
+新增或修改路由时，`#[utoipa::path]` 的 `tag = "..."` 必须取上表之一；确实需要新分组时同步修改 `TAGS` 常量，
 否则 Swagger UI 会多出一个无描述的默认分组。
 
 ### 安全方案
@@ -671,16 +682,16 @@ Web 管理端的构建产物在**编译期**打进 `rsp-server`（`crates/rsp-ap
 
 | 端点类别 | 文档中的响应 |
 | --- | --- |
-| 管理端 REST | `ok(...)` / `ok_page_of(item)`，即 `{code, message, requestId, timestamp, data}`；分页响应的 `items` 元素类型由 `item` 显式声明，元素视图因此可达 |
-| 管理端错误 | `error(...)`，同一外壳但 `data` 省略 |
-| Cargo 协议 | `cargo_json(...)`，不套外壳 |
-| Cargo 协议错误 | `cargo_only(...)`，在 200 之外追加 `default` 响应，内容为 `{errors:[{detail}]}` |
-| 文件下载 | `file(...)`，`application/octet-stream` 二进制流 |
-| 文件上传 | `multipart_body(field, desc)` |
+| 管理端 REST | `ApiOk<T>`、`ApiPage<T>`、`ApiArray<T>`、`ApiNoData`、`ApiString`、`ApiListOrPage<T>`、`ApiJobResult<T>`，即 `{code, message, requestId, timestamp, data}`；分页响应的 `items` 元素类型由泛型参数显式声明，元素视图因此可达 |
+| 管理端错误 | `responses.rs` 的 marker 通过 `support::with_ok` 追加统一错误响应（同一外壳但 `data` 省略） |
+| Cargo 协议 | `CargoRegistryConfig`、`CargoPublishResult`、`CargoSearchResult` 等 `Cargo*` marker，不套外壳 |
+| Cargo 协议错误 | 同一 `Cargo*` marker 在 200 之外追加 `default` 响应，内容为 `{errors:[{detail}]}` |
+| 文件下载 | `ApiCrateBinary`、`ApiArtifactBinary`、`ApiBuildArtifactBinary`、`ApiTaskArtifactBinary`、`ApiSingleVolumeTar`、`ApiCacheFileBinary`、`ApiOfflineBundleBinary`、`ApiOfflineZipBinary`、`ApiDistFileBinary`、`ApiManifestBinary`、`ApiUpdateFileBinary`、`ApiHintText`，`application/octet-stream` 二进制流或文本 |
+| 文件上传 | `MultipartFileBody`、`MultipartFilesBody`、`MultipartManifestBody`（`multipart/form-data`）与 `BinaryBody`（`application/octet-stream`） |
 
-`ok` / `ok_page_of` 只描述 200；需要列出错误响应的端点用 `with_ok(...)` 追加 400/401/404/500。
-Cargo 协议 JSON 端点用 `cargo_only(...)`（200 + `default` 两条），错误体只声明一次而不逐条重复；
-Cargo 协议的二进制下载端点仍用 `only(file(...))`，它们不返回 JSON 错误体。
+`Api*` / `Cargo*` marker 均实现 `utoipa::IntoResponses`，内部复用 `support.rs` 的旧构造 helper，
+确保响应体与迁移前的 OpenAPI JSON 逐字段一致。Cargo 协议 JSON 端点声明 200 + `default` 两条响应，
+错误体只声明一次而不逐条重复；Cargo 协议的二进制下载端点只声明 200，它们不返回 JSON 错误体。
 
 ### 组件 schema
 
@@ -693,13 +704,14 @@ Cargo 协议的二进制下载端点仍用 `only(file(...))`，它们不返回 J
 网络环境、存储用量、Webhook）、各域请求 DTO（Admin、Webhook、仓库与代理、Cargo 用户与导出、
 分片上传、本地扫描、rustup 同步/导出/缓存/通道/仓库包），以及错误体、任务结果外壳、Cargo 版本、
 rustup 快照/同步/导出/缓存、系统指标、存储用量与 Webhook。唯一保留的手写 schema 是没有对应 Rust
-结构的 `/api/health` 与 `/api/health/ready` 响应体，它们内联在 `routes/system.rs` 的端点描述里，
+结构的 `/api/health` 与 `/api/health/ready` 响应体，它们内联在 `openapi/responses.rs` 的
+`ApiHealth` 与 `ApiReadiness` 里，
 不注册为组件。
 
 需要内联展开的字段用 `#[schema(inline)]` 标记：泛型外壳 `PageResult<T>` 只能内联
 （否则会生成 `PageResult_RustupSyncTaskFileView` 这类带类型参数的组件名），
-`RustupSyncTaskLiveView.files` 即为此例。其余分页端点用 `ok_page_of(item)` 内联声明
-`items` 的元素类型，保留统一的 `{items, page, size, total, hasNext}` 形状。
+`RustupSyncTaskLiveView.files` 即为此例。其余分页端点用 `ApiPage<T>`，由 `support::ok_page_of`
+内联声明 `items` 的元素类型，保留统一的 `{items, page, size, total, hasNext}` 形状。
 
 内部中间结构（如 `CargoRepositoryExportBundleResult`、`CargoRepositoryExportSelection`）不派生
 `ToSchema`，也不注册为组件，避免出现无人引用的孤儿 schema。
@@ -728,6 +740,7 @@ rustup 快照/同步/导出/缓存、系统指标、存储用量与 Webhook。�
 | crate | 版本 | features | 说明 |
 | --- | --- | --- | --- |
 | `utoipa` | 6 | `default-features = false`, `macros` | OpenAPI 数据模型与构造器 |
+| `utoipa-axum` | 0.3 | 默认 | `routes!` 生成 handler 路由与 `Paths`，供 `DocumentedRoutes::utoipa` 桥接 |
 | `utoipa-swagger-ui` | 10.0.2 | `default-features = false`, `vendored` | Swagger UI 静态资源 |
 
 `vendored` 必需：不启用时 build 脚本会在编译期联网下载 Swagger UI 发行包，离线构建会失败。
@@ -739,15 +752,24 @@ rustup 快照/同步/导出/缓存、系统指标、存储用量与 Webhook。�
 
 ### 新增端点时必须做的事
 
-1. 在 `crates/rsp-api/src/routes/` 实现 handler。
-2. 在该模块 `routes()` 里用 `.documented(path, methods, vec![op(...)])` 同时注册路由与文档，
-   路径字符串只写一次；带 `{snake_case}` 参数与 `{*path}` 通配符的路由照 axum 语法书写即可。
+1. 在 `crates/rsp-api/src/routes/` 实现 handler，并在 handler 上写 `#[utoipa::path(...)]` 声明
+   方法、`path`、`operationId`、`tag`、`summary`、`description`、参数、请求体与响应。路径参数与
+   通配符照 axum 语法书写（如 `{registry_code}`、`{*index_path}`）。始终显式给出 `operationId`
+   与中文描述，`utoipa` 不会自动推导业务语义。
+2. 在该模块 `routes()` 里用 `.utoipa(routes!(handler...))` 同时注册路由与文档；同一路径的多个
+   方法放进一次 `routes!` 调用，不同路径分别调用 `.utoipa(...)`。
 3. 若响应或请求体引用了新的视图类型或 DTO：在定义处加 `#[derive(ToSchema)]`（嵌套类型同样派生，
    会被 `T::schemas()` 递归收集），再在 `openapi/schema/mod.rs` 的 `components()` 里用
-   `register::<T>(builder, &mut nested)` 注册；请求体用 `json_body(reference("DTO 名称"), required)`，
-   禁止再手写 `obj()` 字段。只有确实没有对应 Rust 结构的响应（如健康检查）才允许内联手写。
+   `register::<T>(builder, &mut nested)` 注册。响应从 `openapi/responses.rs` 选择或新增实现
+   `IntoResponses` 的 marker，内部复用 `support.rs` 的构造 helper；只有确实没有对应 Rust 结构的
+   响应（如健康检查）才允许内联手写 schema。
 
-   分页响应用 `ok_page_of(item)` 声明元素类型，任务查询用 `job_view_with_result(Some("<结果 schema>"))`。
+   请求体按上述规则声明：必填 JSON 用 `request_body = DTO 类型`，可选 JSON 用
+   `request_body(content = ref("#/components/schemas/DTO 类型"))`，文件用 `multipart` 模块的类型。
+   参数沿用旧契约：查询参数在路由文档里统一为 `Option<T>`（`required = false`），路径 id 为
+   `i64`（`format: int64`），不带 `format` 的 32 位整数用 `inline(Option<Int32NoFormat>)`。
+
+   分页响应用 `ApiPage<T>` 声明元素类型，任务查询用 `ApiJobResult<T>`。
 4. 运行 `cargo test -p rsp-api --offline --test openapi` 与
    `cargo clippy -p rsp-api --all-targets --offline -- -D warnings`。
 5. 有非显然实现约定时，在本文档对应域的小节补一段说明（端点表格不再维护）。
