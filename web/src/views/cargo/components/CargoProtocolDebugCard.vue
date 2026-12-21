@@ -1,7 +1,9 @@
 <template>
-  <el-card class="page-card" shadow="never">
-    <PanelHeading :kicker="t('common.debug')" :title="t('cargo.protocol.debugTitle')" :description="t('cargo.protocol.debugDescription')" />
-    <el-tabs v-model="activeTab">
+  <div class="result-block">
+    <el-select v-model="activeTab" class="mb-3 w-full sm:hidden" :aria-label="t('cargo.protocol.debugTool')">
+      <el-option v-for="item in debugTabs" :key="item.name" :label="item.label" :value="item.name" />
+    </el-select>
+    <el-tabs v-model="activeTab" class="page-tabs debug-tabs">
       <el-tab-pane :label="t('cargo.protocol.tabIndex')" name="index">
         <el-form class="query-form" :inline="true" @submit.prevent>
           <el-form-item :label="t('cargo.protocol.indexPath')">
@@ -9,15 +11,15 @@
               v-model="indexPath"
               :placeholder="t('cargo.protocol.indexPlaceholder')"
               clearable
-              class="w-[320px]"
+              class="w-[320px] max-w-full"
               @keyup.enter="loadIndex"
             />
           </el-form-item>
-          <el-form-item>
-            <el-button type="primary" :icon="'Search'" :loading="indexLoading" @click="loadIndex">{{ t('cargo.protocol.readHosted') }}</el-button>
-            <el-button :loading="indexLoading" @click="loadProxyIndex">{{ t('cargo.protocol.readProxy') }}</el-button>
-          </el-form-item>
         </el-form>
+        <div class="form-actions">
+          <el-button type="primary" :icon="'Search'" :loading="indexLoading" @click="loadIndex">{{ t('cargo.protocol.readHosted') }}</el-button>
+          <el-button :loading="indexLoading" @click="loadProxyIndex">{{ t('cargo.protocol.readProxy') }}</el-button>
+        </div>
         <pre v-loading="indexLoading" class="code-block">{{ indexText || t('cargo.protocol.indexHint') }}</pre>
       </el-tab-pane>
 
@@ -28,54 +30,54 @@
               v-model="searchQuery"
               :placeholder="t('cargo.protocol.cratePlaceholder')"
               clearable
-              class="w-[260px]"
+              class="w-[260px] max-w-full"
               @keyup.enter="runSearch"
             />
           </el-form-item>
           <el-form-item :label="t('cargo.protocol.perPage')">
-            <el-input-number v-model="searchPerPage" :min="1" :max="100" :controls="false" class="w-[100px]" />
-          </el-form-item>
-          <el-form-item>
-            <el-button type="primary" :icon="'Search'" :loading="searchLoading" @click="runSearch">{{ t('cargo.protocol.hostedAndProxy') }}</el-button>
-            <el-button :loading="searchLoading" @click="runProxySearch">{{ t('cargo.protocol.proxyOnly') }}</el-button>
+            <el-input-number v-model="searchPerPage" :min="1" :max="100" :controls="false" class="w-[100px] max-w-full" />
           </el-form-item>
         </el-form>
-        <el-table :data="searchRows" border stripe size="small" @row-click="pickCrate">
+        <div class="form-actions">
+          <el-button type="primary" :icon="'Search'" :loading="searchLoading" @click="runSearch">{{ t('cargo.protocol.hostedAndProxy') }}</el-button>
+          <el-button :loading="searchLoading" @click="runProxySearch">{{ t('cargo.protocol.proxyOnly') }}</el-button>
+        </div>
+        <el-table :data="searchRows" border stripe size="small" class="result-block" @row-click="pickCrate">
           <el-table-column prop="name" :label="t('cargo.protocol.colCrate')" min-width="220" show-overflow-tooltip />
           <el-table-column prop="max_version" :label="t('cargo.protocol.colMaxVersion')" width="160" />
           <el-table-column prop="description" :label="t('common.description')" min-width="320" show-overflow-tooltip />
         </el-table>
-        <p class="text-muted">{{ t('cargo.protocol.searchSummary', { total: searchTotal }) }}</p>
+        <p class="text-muted mt-2">{{ t('cargo.protocol.searchSummary', { total: searchTotal }) }}</p>
       </el-tab-pane>
 
       <el-tab-pane :label="t('cargo.protocol.tabDownload')" name="download">
         <el-form class="query-form" :inline="true" @submit.prevent>
           <el-form-item :label="t('cargo.protocol.crateLabel')">
-            <el-input v-model="crateName" :placeholder="t('cargo.protocol.cratePlaceholder')" clearable class="w-[220px]" />
+            <el-input v-model="crateName" :placeholder="t('cargo.protocol.cratePlaceholder')" clearable class="w-[220px] max-w-full" />
           </el-form-item>
           <el-form-item :label="t('common.version')">
-            <el-input v-model="crateVersion" :placeholder="t('cargo.protocol.versionPlaceholder')" clearable class="w-[160px]" />
-          </el-form-item>
-          <el-form-item>
-            <el-button type="primary" :loading="downloading" @click="downloadCrate(false)">{{ t('cargo.protocol.downloadHosted') }}</el-button>
-            <el-button :loading="downloading" @click="downloadCrate(true)">{{ t('cargo.protocol.downloadProxy') }}</el-button>
+            <el-input v-model="crateVersion" :placeholder="t('cargo.protocol.versionPlaceholder')" clearable class="w-[160px] max-w-full" />
           </el-form-item>
         </el-form>
+        <div class="form-actions">
+          <el-button type="primary" :loading="downloading" @click="downloadCrate(false)">{{ t('cargo.protocol.downloadHosted') }}</el-button>
+          <el-button :loading="downloading" @click="downloadCrate(true)">{{ t('cargo.protocol.downloadProxy') }}</el-button>
+        </div>
       </el-tab-pane>
 
       <el-tab-pane :label="t('cargo.protocol.tabYank')" name="yank">
         <el-form class="query-form" :inline="true" @submit.prevent>
           <el-form-item :label="t('cargo.protocol.crateLabel')">
-            <el-input v-model="crateName" :placeholder="t('cargo.protocol.cratePlaceholder')" clearable class="w-[220px]" />
+            <el-input v-model="crateName" :placeholder="t('cargo.protocol.cratePlaceholder')" clearable class="w-[220px] max-w-full" />
           </el-form-item>
           <el-form-item :label="t('common.version')">
-            <el-input v-model="crateVersion" :placeholder="t('cargo.protocol.versionPlaceholder')" clearable class="w-[160px]" />
-          </el-form-item>
-          <el-form-item>
-            <el-button type="warning" :loading="yankLoading" @click="doYank(true)">{{ t('cargo.protocol.yank') }}</el-button>
-            <el-button type="success" :loading="yankLoading" @click="doYank(false)">{{ t('cargo.protocol.unyank') }}</el-button>
+            <el-input v-model="crateVersion" :placeholder="t('cargo.protocol.versionPlaceholder')" clearable class="w-[160px] max-w-full" />
           </el-form-item>
         </el-form>
+        <div class="form-actions">
+          <el-button type="warning" :loading="yankLoading" @click="doYank(true)">{{ t('cargo.protocol.yank') }}</el-button>
+          <el-button type="success" :loading="yankLoading" @click="doYank(false)">{{ t('cargo.protocol.unyank') }}</el-button>
+        </div>
         <pre v-if="yankResult" class="code-block">{{ yankResult }}</pre>
       </el-tab-pane>
 
@@ -98,39 +100,35 @@
               @change="onPublishFileChange"
             />
           </el-form-item>
-          <el-form-item>
-            <el-button type="primary" :loading="publishLoading" :disabled="!publishFile" @click="doPublish">
-              {{ t('cargo.protocol.submitPublish') }}
-            </el-button>
-          </el-form-item>
         </el-form>
+        <div class="form-actions">
+          <el-button type="primary" :loading="publishLoading" :disabled="!publishFile" @click="doPublish">
+            {{ t('cargo.protocol.submitPublish') }}
+          </el-button>
+        </div>
         <pre v-if="publishResult" class="code-block">{{ publishResult }}</pre>
       </el-tab-pane>
 
       <el-tab-pane :label="t('cargo.protocol.tabOwner')" name="owner">
         <el-form class="query-form" :inline="true" @submit.prevent>
           <el-form-item :label="t('cargo.protocol.crateLabel')">
-            <el-input v-model="crateName" :placeholder="t('cargo.protocol.cratePlaceholder')" clearable class="w-[220px]" />
+            <el-input v-model="crateName" :placeholder="t('cargo.protocol.cratePlaceholder')" clearable class="w-[220px] max-w-full" />
           </el-form-item>
-          <el-form-item>
-            <el-button :loading="ownerLoading" @click="loadOwners">{{ t('cargo.protocol.queryOwner') }}</el-button>
-          </el-form-item>
-        </el-form>
-        <el-form class="query-form" :inline="true" @submit.prevent>
           <el-form-item :label="t('cargo.protocol.username')">
             <el-input
               v-model="ownerInput"
               :placeholder="t('cargo.protocol.usernamePlaceholder')"
               clearable
-              class="w-[320px]"
+              class="w-[320px] max-w-full"
             />
           </el-form-item>
-          <el-form-item>
-            <el-button type="primary" :loading="ownerMutating" @click="mutateOwners(true)">{{ t('common.add') }}</el-button>
-            <el-button type="danger" :loading="ownerMutating" @click="mutateOwners(false)">{{ t('common.remove') }}</el-button>
-          </el-form-item>
         </el-form>
-        <el-table :data="ownerRows" border stripe size="small">
+        <div class="form-actions">
+          <el-button :loading="ownerLoading" @click="loadOwners">{{ t('cargo.protocol.queryOwner') }}</el-button>
+          <el-button type="primary" :loading="ownerMutating" @click="mutateOwners(true)">{{ t('common.add') }}</el-button>
+          <el-button type="danger" :loading="ownerMutating" @click="mutateOwners(false)">{{ t('common.remove') }}</el-button>
+        </div>
+        <el-table :data="ownerRows" border stripe size="small" class="result-block">
           <el-table-column prop="login" :label="t('cargo.protocol.ownerLoginLabel')" min-width="200" />
           <el-table-column prop="name" :label="t('common.name')" min-width="200">
             <template #default="{ row }">{{ row.name || '-' }}</template>
@@ -141,14 +139,13 @@
         </el-table>
       </el-tab-pane>
     </el-tabs>
-  </el-card>
+  </div>
 </template>
 
 <script setup lang="ts">
-import { ref, watch } from 'vue';
+import { computed, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { ElMessage, ElMessageBox } from 'element-plus';
-import PanelHeading from '@/components/PanelHeading.vue';
 import FilePicker from '@/components/FilePicker.vue';
 import {
   addCrateOwners,
@@ -177,6 +174,15 @@ const props = defineProps<{
 }>();
 
 const { t } = useI18n();
+
+const debugTabs = computed(() => [
+  { name: 'index', label: t('cargo.protocol.tabIndex') },
+  { name: 'search', label: t('cargo.protocol.tabSearch') },
+  { name: 'download', label: t('cargo.protocol.tabDownload') },
+  { name: 'yank', label: t('cargo.protocol.tabYank') },
+  { name: 'publish', label: t('cargo.protocol.tabPublish') },
+  { name: 'owner', label: t('cargo.protocol.tabOwner') }
+]);
 
 const activeTab = ref('index');
 

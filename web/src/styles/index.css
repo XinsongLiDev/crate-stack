@@ -121,3 +121,39 @@ a {
   margin-top: 2px;
   line-height: 1.6;
 }
+
+/* 窄屏下 inline 表单改为上下排布，避免标签与固定宽度控件把输入框挤出容器。 */
+@media (max-width: 639px) {
+  .el-form--inline .el-form-item {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    width: 100%;
+    margin-right: 0;
+  }
+
+  .el-form--inline .el-form-item__label {
+    justify-content: flex-start;
+    width: auto !important;
+    margin-right: 0;
+    margin-bottom: 4px;
+  }
+
+  .el-form--inline .el-form-item__content {
+    width: 100%;
+    min-width: 0;
+    margin-left: 0 !important;
+    flex-wrap: wrap;
+  }
+
+  .el-form--inline .el-form-item__content > .el-input,
+  .el-form--inline .el-form-item__content > .el-select,
+  .el-form--inline .el-form-item__content > .el-input-number {
+    max-width: 100%;
+  }
+
+  /* 协议调试的内部 tab 在窄屏改用下拉选择，隐藏会被横向裁切的 tab 头。 */
+  .debug-tabs > .el-tabs__header {
+    display: none;
+  }
+}

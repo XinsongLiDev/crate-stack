@@ -2,84 +2,107 @@
   <div class="page-container">
     <el-card class="page-card" shadow="never">
       <PanelHeading :kicker="t('common.protocol')" :title="t('cargo.protocol.title')" :description="t('cargo.protocol.description')">
-        <el-button :icon="'Refresh'" :loading="loading" @click="loadAll">{{ t('common.refresh') }}</el-button>
-      </PanelHeading>
-      <el-form class="query-form" :inline="true" @submit.prevent>
-        <el-form-item :label="t('cargo.protocol.repository')">
-          <el-select v-model="registryCode" class="w-[220px]" @change="onRegistryChange">
+        <div class="field-inline">
+          <span class="field-label">{{ t('cargo.protocol.repository') }}</span>
+          <el-select v-model="registryCode" class="w-[200px] max-w-full" @change="onRegistryChange">
             <el-option v-for="item in registryOptions" :key="item.code" :label="item.name" :value="item.code" />
           </el-select>
-        </el-form-item>
-        <el-form-item :label="t('cargo.protocol.cargoToken')">
-          <el-input
-            v-model="cargoToken"
-            type="password"
-            show-password
-            :placeholder="t('cargo.protocol.tokenPlaceholder')"
-            clearable
-            class="w-[260px]"
-          />
-        </el-form-item>
-        <el-form-item>
-          <el-button :loading="meLoading" @click="loadMe">{{ t('cargo.protocol.verifyToken') }}</el-button>
-        </el-form-item>
-      </el-form>
-      <el-alert
-        v-if="meInfo"
-        type="success"
-        :closable="false"
-        show-icon
-        :title="t('cargo.protocol.currentUser', { user: meInfo })"
-      />
-      <el-alert
-        v-else-if="meError"
-        type="warning"
-        :closable="false"
-        show-icon
-        :title="meError"
-        :description="t('cargo.protocol.authHint')"
-      />
-    </el-card>
+        </div>
+        <el-button :icon="'Refresh'" :loading="loading" @click="loadAll">{{ t('common.refresh') }}</el-button>
+      </PanelHeading>
 
-    <el-row :gutter="12">
-      <el-col :xs="24" :lg="12">
-        <el-card class="page-card" shadow="never">
-          <PanelHeading :kicker="t('cargo.protocol.sparseKicker')" :title="t('cargo.protocol.sparseTitle')" :description="t('cargo.protocol.sparseDescription')">
-            <el-button link type="primary" :icon="'CopyDocument'" @click="copy(configText)">{{ t('common.copy') }}</el-button>
-          </PanelHeading>
+      <el-tabs v-model="activeTab" class="page-tabs">
+        <el-tab-pane :label="t('cargo.protocol.tabAccess')" name="access">
+          <section class="section-bar">
+            <div class="section-text">
+              <h4>{{ t('cargo.protocol.sparseTitle') }}</h4>
+              <p>{{ t('cargo.protocol.sparseDescription') }}</p>
+            </div>
+            <div class="toolbar-actions">
+              <el-button :icon="'CopyDocument'" :disabled="!configText" @click="copy(configText)">{{ t('common.copy') }}</el-button>
+            </div>
+          </section>
           <pre v-loading="loading" class="code-block">{{ prettyJson(configText) }}</pre>
-        </el-card>
-      </el-col>
-      <el-col :xs="24" :lg="12">
-        <el-card class="page-card" shadow="never">
-          <PanelHeading :kicker="t('cargo.protocol.proxyKicker')" :title="t('cargo.protocol.proxyTitle')" :description="t('cargo.protocol.proxyDescription')">
-            <el-button link type="primary" :icon="'CopyDocument'" @click="copy(proxyConfigText)">{{ t('common.copy') }}</el-button>
-          </PanelHeading>
+
+          <section class="section-bar mt-6">
+            <div class="section-text">
+              <h4>{{ t('cargo.protocol.proxyTitle') }}</h4>
+              <p>{{ t('cargo.protocol.proxyDescription') }}</p>
+            </div>
+            <div class="toolbar-actions">
+              <el-button :icon="'CopyDocument'" :disabled="!proxyConfigText" @click="copy(proxyConfigText)">{{ t('common.copy') }}</el-button>
+            </div>
+          </section>
           <pre v-loading="loading" class="code-block">{{ prettyJson(proxyConfigText) }}</pre>
-        </el-card>
-      </el-col>
-    </el-row>
+        </el-tab-pane>
 
-    <CargoProtocolDebugCard :registry-code="registryCode" :cargo-token="cargoToken" />
+        <el-tab-pane :label="t('cargo.protocol.tabDebug')" name="debug">
+          <section class="section-bar">
+            <div class="section-text">
+              <h4>{{ t('cargo.protocol.debugTitle') }}</h4>
+              <p>{{ t('cargo.protocol.debugDescription') }}</p>
+            </div>
+          </section>
+          <el-form class="query-form" label-width="auto" @submit.prevent="loadMe">
+            <el-form-item :label="t('cargo.protocol.cargoToken')">
+              <el-input
+                v-model="cargoToken"
+                type="password"
+                show-password
+                :placeholder="t('cargo.protocol.tokenPlaceholder')"
+                clearable
+                class="w-[320px] max-w-full"
+              />
+            </el-form-item>
+          </el-form>
+          <div class="form-actions">
+            <el-button :loading="meLoading" @click="loadMe">{{ t('cargo.protocol.verifyToken') }}</el-button>
+          </div>
+          <el-alert
+            v-if="meInfo"
+            class="result-block"
+            type="success"
+            :closable="false"
+            show-icon
+            :title="t('cargo.protocol.currentUser', { user: meInfo })"
+          />
+          <el-alert
+            v-else-if="meError"
+            class="result-block"
+            type="warning"
+            :closable="false"
+            show-icon
+            :title="meError"
+            :description="t('cargo.protocol.authHint')"
+          />
+          <CargoProtocolDebugCard :registry-code="registryCode" :cargo-token="cargoToken" />
+        </el-tab-pane>
 
-    <el-card class="page-card" shadow="never">
-      <PanelHeading :kicker="t('cargo.protocol.clientKicker')" :title="t('cargo.protocol.clientTitle')" :description="t('cargo.protocol.clientDescription')" />
-      <el-steps :active="3" simple>
-        <el-step :title="t('cargo.protocol.stepSparse')" />
-        <el-step :title="t('cargo.protocol.stepLogin')" />
-        <el-step :title="t('cargo.protocol.stepPublish')" />
-      </el-steps>
-      <el-alert type="info" :closable="false" show-icon class="hint">
-        {{ t('cargo.protocol.sparseNotePrefix') }}<span class="mono">{{ sparseRoot }}</span>{{ t('cargo.protocol.sparseNoteMiddle') }}<span class="mono">{{ proxyRoot }}</span>{{ t('cargo.protocol.sparseNoteSuffix') }}
-      </el-alert>
-      <pre class="code-block">{{ clientSnippet }}</pre>
-      <el-alert type="warning" :closable="false" show-icon class="result-block">
-        <template #title>{{ t('cargo.protocol.patchNoteTitle') }}</template>
-        <p>{{ t('cargo.protocol.patchNoteDescription') }}</p>
-        <pre class="code-block">{{ patchErrorSample }}</pre>
-      </el-alert>
-      <el-divider content-position="left">{{ t('cargo.protocol.loginHintDivider') }}</el-divider>
-      <pre v-loading="loading" class="code-block">{{ loginHint || t('cargo.protocol.loading') }}</pre>
+        <el-tab-pane :label="t('cargo.protocol.tabClient')" name="client">
+          <section class="section-bar">
+            <div class="section-text">
+              <h4>{{ t('cargo.protocol.clientTitle') }}</h4>
+              <p>{{ t('cargo.protocol.clientDescription') }}</p>
+            </div>
+          </section>
+          <el-steps :active="3" :direction="appStore.mobile ? 'vertical' : 'horizontal'" class="mb-4">
+            <el-step :title="t('cargo.protocol.stepSparse')" />
+            <el-step :title="t('cargo.protocol.stepLogin')" />
+            <el-step :title="t('cargo.protocol.stepPublish')" />
+          </el-steps>
+          <el-alert type="info" :closable="false" show-icon class="hint">
+            {{ t('cargo.protocol.sparseNotePrefix') }}<span class="mono">{{ sparseRoot }}</span>{{ t('cargo.protocol.sparseNoteMiddle') }}<span class="mono">{{ proxyRoot }}</span>{{ t('cargo.protocol.sparseNoteSuffix') }}
+          </el-alert>
+          <pre class="code-block">{{ clientSnippet }}</pre>
+          <el-alert type="warning" :closable="false" show-icon class="result-block">
+            <template #title>{{ t('cargo.protocol.patchNoteTitle') }}</template>
+            <p>{{ t('cargo.protocol.patchNoteDescription') }}</p>
+            <pre class="code-block">{{ patchErrorSample }}</pre>
+          </el-alert>
+          <el-divider content-position="left">{{ t('cargo.protocol.loginHintDivider') }}</el-divider>
+          <pre v-loading="loading" class="code-block">{{ loginHint || t('cargo.protocol.loading') }}</pre>
+        </el-tab-pane>
+      </el-tabs>
     </el-card>
   </div>
 </template>
@@ -99,12 +122,15 @@ import { describeCargoError } from '@/api/http';
 import { fetchRepositories } from '@/api/repository';
 import type { RepositoryResponse } from '@/api/types';
 import { copyText } from '@/utils/format';
+import { useAppStore } from '@/store/app';
 import CargoProtocolDebugCard from './components/CargoProtocolDebugCard.vue';
 
 defineOptions({ name: 'CargoProtocolPage' });
 
 const { t } = useI18n();
+const appStore = useAppStore();
 
+const activeTab = ref('access');
 const loading = ref(false);
 const registryCode = ref('cargo-hosted');
 const configText = ref('');
