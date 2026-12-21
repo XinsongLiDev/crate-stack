@@ -3,7 +3,7 @@
 本目录是 RSP Manager 的唯一事实来源。代码、配置、接口契约与运维约束必须与这里保持一致；
 发现不一致时，先修文档或同步修改，不允许只改代码。
 
-`docs/` 下共 25 篇文档（本索引除外）。**每篇只写一处事实**：同类内容只在一个文件里维护，其它文件用链接指向它，避免改一处漏三处。
+`docs/` 下共 26 篇文档（本索引除外）。**每篇只写一处事实**：同类内容只在一个文件里维护，其它文件用链接指向它，避免改一处漏三处。
 
 ## 阅读顺序
 
@@ -37,6 +37,10 @@
 24. [decisions/0012-rustup-snapshot-supplement-scope.md](decisions/0012-rustup-snapshot-supplement-scope.md) —— rustup 快照补拉、缓存补齐与显式范围模型
 25. [decisions/0013-rustup-version-platform-catalog.md](decisions/0013-rustup-version-platform-catalog.md) —— rustup 版本化平台目录、范围校验与单一平台选择器
 
+补充评审记录：
+
+26. [development/web-layout-review.md](development/web-layout-review.md) —— Web 管理端布局优化与五维评审记录（视觉一致性、响应式、可访问性、性能、评审门禁）
+
 不在本目录、但同属事实来源的两篇：
 
 - [../tools/README.md](../tools/README.md) —— 仓库自带交叉工具链的下载、校验与多平台构建
@@ -51,6 +55,7 @@
 | `architecture/data-model.md` | 表清单、列语义、索引清单 | 列类型映射（由迁移文件与方言表保证） |
 | `architecture/storage.md` | 目录树、路径规则、文件生命周期 | 数据库元数据表 |
 | `development/rust-coding-standards.md` | Rust 命名与格式化、类型与字符串、错误处理、公共 API 与宏、内存并发、异步性能、依赖与弃用 API、类型安全、序列化兼容、测试与 feature 的统一编码规范 | crate 职责、具体协议字段、部署与运维命令 |
+| `development/web-layout-review.md` | Web 管理端布局优化批次、五维评审结论、验证证据与待关闭事项 | 页面实现细节、接口协议与配置项 |
 | `protocols/http.md` | 响应外壳、分页、错误模型、上传下载约定 | 具体端点的业务规则 |
 | `protocols/api.md` | 各域实现约定、OpenAPI 生成与维护 | 端点全量表格（以路由上的 `#[utoipa::path]` 声明为准） |
 | `protocols/auth.md` | 权限目录、内置角色、路径→权限映射、令牌格式 | 账号管理页面的交互细节 |

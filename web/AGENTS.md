@@ -36,10 +36,10 @@ src/views/       按业务域分目录的页面
 
 每个标签页内部的固定顺序：
 
-1. `.section-bar`：左侧 `.section-text` 用 `<h4>` + `<p>` 说明本区块做什么、有哪些前置条件；右侧 `.toolbar-actions` 只放该区块的主操作（一个主按钮，最多加一个次按钮）。
+1. `.section-bar`：左侧 `.section-text` 用 `<h2>` + `<p>` 说明本区块做什么、有哪些前置条件；右侧 `.toolbar-actions` 只放该区块的主操作（一个主按钮，最多加一个次按钮）。页面标题由 `PanelHeading` 渲染为唯一 `<h1>`，区块标题统一 `<h2>`，禁止跳级。
 2. `.query-form`：条件表单，只放输入项，禁止把提交按钮塞进 `el-form-item`。
 3. `.form-actions`：条件表单之后的执行按钮行。
-4. 结果区：`el-alert` / `el-progress` / `el-descriptions` / `el-table`，统一加 `.result-block` 保持 12px 间距；无数据时给 `el-empty` 而不是空白。
+4. 结果区：`el-alert` / `el-progress` / `el-descriptions` / `el-table`，统一加 `.result-block` 保持 16px 间距；无数据时给 `el-empty` 而不是空白。
 
 文件选择一律使用 `src/components/FilePicker.vue`（props：`label`、`placeholder`、`summary`、`accept`、`multiple`、`disabled`；事件 `change(files: File[])`），禁止在页面里直接写裸 `<input type="file">`。
 
