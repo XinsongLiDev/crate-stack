@@ -64,42 +64,6 @@
             <el-form-item :label="t('transfer.rustup.export.downloadedOnly')">
               <el-switch v-model="exportSelection.downloadedOnly" />
             </el-form-item>
-            <el-form-item :label="t('transfer.rustup.export.includeReleaseCatalog')">
-              <el-switch v-model="exportSelection.includeReleaseCatalog" />
-            </el-form-item>
-            <el-form-item :label="t('transfer.rustup.export.includeChannelPointers')">
-              <el-switch v-model="exportSelection.includeChannelPointers" />
-            </el-form-item>
-            <el-form-item :label="t('transfer.rustup.export.platformScope')" class="platform-field">
-              <div class="platform-field-body">
-                <PlatformPicker
-                  v-model="exportPlatforms"
-                  :platforms="platformOptions"
-                  :loading="catalogLoading"
-                  :disabled="exportSelection.mode !== 2"
-                  :placeholder="t('transfer.rustup.export.platformPlaceholder')"
-                />
-                <span class="field-hint">{{ t('transfer.rustup.export.platformHint') }}</span>
-              </div>
-            </el-form-item>
-            <el-form-item :label="t('transfer.rustup.export.componentGroup')">
-              <el-select
-                v-model="componentGroups"
-                multiple
-                collapse-tags
-                collapse-tags-tooltip
-                :disabled="exportSelection.mode !== 2"
-                :placeholder="t('transfer.rustup.export.componentPlaceholder')"
-                class="w-[220px]"
-              >
-                <el-option
-                  v-for="item in componentGroupOptions"
-                  :key="item.value"
-                  :label="item.label"
-                  :value="item.value"
-                />
-              </el-select>
-            </el-form-item>
             <el-form-item :label="t('transfer.rustup.export.archiveFormats')">
               <el-select v-model="exportSelection.archiveFormats" multiple collapse-tags class="w-[200px]">
                 <el-option
@@ -110,18 +74,72 @@
                 />
               </el-select>
             </el-form-item>
-            <el-form-item :label="t('transfer.rustup.export.maxVolumeSize')">
-              <el-input-number v-model="maxVolumeSizeMb" :min="1" :max="102400" controls-position="right" class="w-[160px]" />
-              <span class="field-unit">MB</span>
-            </el-form-item>
           </el-form>
+          <el-collapse v-model="exportAdvancedOpen" class="mt-2">
+            <el-collapse-item name="advanced" :title="t('transfer.rustup.export.advanced')">
+              <el-form :inline="true" label-width="auto" class="query-form">
+                <el-form-item :label="t('transfer.rustup.export.includeReleaseCatalog')">
+                  <el-switch v-model="exportSelection.includeReleaseCatalog" />
+                </el-form-item>
+                <el-form-item :label="t('transfer.rustup.export.includeChannelPointers')">
+                  <el-switch v-model="exportSelection.includeChannelPointers" />
+                </el-form-item>
+                <el-form-item :label="t('transfer.rustup.export.platformScope')" class="platform-field">
+                  <div class="platform-field-body">
+                    <PlatformPicker
+                      v-model="exportPlatforms"
+                      :platforms="platformOptions"
+                      :loading="catalogLoading"
+                      :disabled="exportSelection.mode !== 2"
+                      :placeholder="t('transfer.rustup.export.platformPlaceholder')"
+                    />
+                    <span class="field-hint">{{ t('transfer.rustup.export.platformHint') }}</span>
+                  </div>
+                </el-form-item>
+                <el-form-item :label="t('transfer.rustup.export.componentGroup')">
+                  <el-select
+                    v-model="componentGroups"
+                    multiple
+                    collapse-tags
+                    collapse-tags-tooltip
+                    :disabled="exportSelection.mode !== 2"
+                    :placeholder="t('transfer.rustup.export.componentPlaceholder')"
+                    class="w-[220px]"
+                  >
+                    <el-option
+                      v-for="item in componentGroupOptions"
+                      :key="item.value"
+                      :label="item.label"
+                      :value="item.value"
+                    />
+                  </el-select>
+                </el-form-item>
+                <el-form-item :label="t('transfer.rustup.export.maxVolumeSize')">
+                  <el-input-number v-model="maxVolumeSizeMb" :min="1" :max="102400" controls-position="right" class="w-[160px]" />
+                  <span class="field-unit">MB</span>
+                </el-form-item>
+                    </el-form>
+            </el-collapse-item>
+          </el-collapse>
 
           <div class="form-actions">
-            <el-button :loading="prechecking" @click="runPrecheck">{{ t('transfer.rustup.export.precheck') }}</el-button>
-            <el-button :icon="'Download'" :loading="exporting" @click="exportDirect">{{ t('transfer.rustup.export.downloadTar') }}</el-button>
-            <el-button :loading="exportingSelection" @click="exportBySelection">{{ t('transfer.rustup.export.exportBySelection') }}</el-button>
-            <el-button :loading="voluming" @click="exportMultiVolume">{{ t('transfer.rustup.export.multiVolume') }}</el-button>
-            <el-button type="primary" :icon="'Plus'" :loading="taskCreating" @click="createExportTask">{{ t('transfer.rustup.export.createTask') }}</el-button>
+            <el-button type="primary" :icon="'Download'" :loading="exportingSelection" :disabled="exportActionBusy" @click="exportBySelection">
+              {{ t('transfer.rustup.export.exportBySelection') }}
+            </el-button>
+            <el-dropdown trigger="click" :disabled="exportActionBusy" @command="handleExportCommand">
+              <el-button :disabled="exportActionBusy">
+                {{ t('transfer.rustup.export.moreActions') }}
+                <el-icon class="ml-1"><ArrowDown /></el-icon>
+              </el-button>
+              <template #dropdown>
+                <el-dropdown-menu>
+                  <el-dropdown-item command="task" :disabled="taskCreating">{{ t('transfer.rustup.export.createTask') }}</el-dropdown-item>
+                  <el-dropdown-item command="precheck" :disabled="prechecking" divided>{{ t('transfer.rustup.export.precheck') }}</el-dropdown-item>
+                  <el-dropdown-item command="multi" :disabled="voluming">{{ t('transfer.rustup.export.multiVolume') }}</el-dropdown-item>
+                  <el-dropdown-item command="direct" :disabled="exporting" divided>{{ t('transfer.rustup.export.downloadTar') }}</el-dropdown-item>
+                </el-dropdown-menu>
+              </template>
+            </el-dropdown>
           </div>
 
           <template v-if="precheckResult">
@@ -153,14 +171,6 @@
               </div>
               <div class="toolbar-actions">
                 <el-button size="small" :icon="'Document'" @click="downloadExportFile(volumeResult.manifestFileName)">{{ t('transfer.rustup.volumes.downloadManifest') }}</el-button>
-                <el-button
-                  v-for="name in volumeResult.volumeFileNames"
-                  :key="name"
-                  size="small"
-                  @click="downloadExportFile(name)"
-                >
-                  {{ name }}
-                </el-button>
               </div>
             </div>
             <el-descriptions :column="3" border size="small">
@@ -170,6 +180,14 @@
               <el-descriptions-item :label="t('transfer.rustup.volumes.manifest')" :span="2">{{ volumeResult.manifestFileName }}</el-descriptions-item>
               <el-descriptions-item :label="t('transfer.rustup.volumes.versions')">{{ volumeResult.versions?.join(', ') || '-' }}</el-descriptions-item>
             </el-descriptions>
+            <el-table v-if="volumeArtifacts.length" :data="volumeArtifacts" border stripe size="small" class="result-block">
+              <el-table-column prop="name" :label="t('transfer.rustup.volumes.file')" min-width="220" show-overflow-tooltip />
+              <el-table-column :label="t('common.actions')" width="110" fixed="right">
+                <template #default="{ row }">
+                  <el-button link type="primary" @click="downloadExportFile(row.name)">{{ t('transfer.rustup.task.download') }}</el-button>
+                </template>
+              </el-table-column>
+            </el-table>
           </template>
         </el-tab-pane>
 
@@ -180,7 +198,6 @@
               <p>{{ t('transfer.rustup.task.hint') }}</p>
             </div>
             <div class="toolbar-actions">
-              <el-button :icon="'Refresh'" :loading="taskLoading" @click="refreshExportTask">{{ t('common.refresh') }}</el-button>
               <el-button type="primary" :icon="'Download'" :disabled="exportTask?.status !== 3" @click="downloadTaskBundle">
                 {{ t('transfer.rustup.task.downloadBundle') }}
               </el-button>
@@ -194,6 +211,9 @@
               <el-switch v-model="taskAutoRefresh" />
             </el-form-item>
           </el-form>
+          <div class="form-actions">
+            <el-button :icon="'Refresh'" :loading="taskLoading" @click="refreshExportTask">{{ t('common.refresh') }}</el-button>
+          </div>
 
           <el-descriptions v-if="exportTask" :column="4" border size="small">
             <el-descriptions-item :label="t('transfer.rustup.task.task')">{{ exportTask.title }}</el-descriptions-item>
@@ -354,23 +374,57 @@
                 <span v-if="resumeStale" class="field-hint">{{ t('transfer.rustup.import.resumeStale') }}</span>
               </div>
             </el-alert>
-            <div class="picker-stack">
-              <span class="picker-label">{{ t('transfer.rustup.import.volumeManifest') }}</span>
-              <FilePicker
-                accept=".json"
-                :label="t('transfer.rustup.import.pickManifest')"
-                :placeholder="t('transfer.rustup.import.sessionManifestPlaceholder')"
-                :summary="sessionManifestSummary"
-                :disabled="!!sessionId"
-                @change="onSessionManifestFiles"
-              />
+            <template v-if="!sessionId">
+              <div class="section-bar result-block">
+                <div class="section-text">
+                  <h4>{{ t('transfer.rustup.import.stepSession') }}</h4>
+                  <p>{{ t('transfer.rustup.import.stepSessionHint') }}</p>
+                </div>
+              </div>
+              <div class="picker-stack">
+                <span class="picker-label">{{ t('transfer.rustup.import.volumeManifest') }}</span>
+                <FilePicker
+                  accept=".json"
+                  :label="t('transfer.rustup.import.pickManifest')"
+                  :placeholder="t('transfer.rustup.import.sessionManifestPlaceholder')"
+                  :summary="sessionManifestSummary"
+                  @change="onSessionManifestFiles"
+                />
+              </div>
+              <div class="form-actions">
+                <el-button type="primary" :icon="'Plus'" :loading="sessionCreating" :disabled="!sessionManifestFile" @click="createSession">
+                  {{ t('transfer.rustup.import.createSession') }}
+                </el-button>
+              </div>
+              <el-collapse class="mt-3">
+                <el-collapse-item name="resume" :title="t('transfer.rustup.import.resumeExisting')">
+                  <div class="session-bar">
+                    <el-input v-model="resumeUploadId" :placeholder="t('transfer.rustup.import.resumeIdPlaceholder')" class="w-[240px]" clearable />
+                    <el-button :loading="sessionResuming" :disabled="!resumeUploadId" @click="resumeSession">{{ t('transfer.rustup.import.resumeSession') }}</el-button>
+                  </div>
+                </el-collapse-item>
+              </el-collapse>
+            </template>
+
+            <div class="section-bar result-block">
+              <div class="section-text">
+                <h4>{{ t('transfer.rustup.import.stepUpload') }}</h4>
+                <p>{{ t('transfer.rustup.import.stepUploadHint') }}</p>
+              </div>
+              <div v-if="sessionId" class="toolbar-actions">
+                <el-tag type="success" effect="plain">{{ t('transfer.rustup.import.sessionTag', { id: sessionId }) }}</el-tag>
+              </div>
             </div>
-            <div class="session-bar">
-              <el-button :icon="'Plus'" :loading="sessionCreating" @click="createSession">{{ t('transfer.rustup.import.createSession') }}</el-button>
-              <el-input v-model="resumeUploadId" :placeholder="t('transfer.rustup.import.resumeIdPlaceholder')" class="w-[240px]" clearable />
-              <el-button :loading="sessionResuming" :disabled="!resumeUploadId" @click="resumeSession">{{ t('transfer.rustup.import.resumeSession') }}</el-button>
-              <el-tag v-if="sessionId" type="success" effect="plain">{{ t('transfer.rustup.import.sessionTag', { id: sessionId }) }}</el-tag>
-            </div>
+            <el-form :inline="true" label-width="auto" class="query-form">
+              <el-form-item :label="t('transfer.rustup.import.uploadMode')">
+                <el-radio-group v-model="volumeUploadMode">
+                  <el-radio-button value="auto">{{ t('transfer.rustup.import.uploadModeAuto') }}</el-radio-button>
+                  <el-radio-button value="chunk">{{ t('transfer.rustup.import.uploadModeChunk') }}</el-radio-button>
+                  <el-radio-button value="direct">{{ t('transfer.rustup.import.uploadModeDirect') }}</el-radio-button>
+                </el-radio-group>
+                <span class="field-hint">{{ t('transfer.rustup.import.uploadModeHint') }}</span>
+              </el-form-item>
+            </el-form>
             <div class="picker-stack">
               <span class="picker-label">{{ t('transfer.rustup.import.volumeFiles') }}</span>
               <FilePicker
@@ -383,22 +437,14 @@
                 @change="onVolumeFiles"
               />
             </div>
-            <el-form :inline="true" label-width="auto" class="query-form">
-              <el-form-item :label="t('transfer.rustup.import.uploadMode')">
-                <el-radio-group v-model="volumeUploadMode">
-                  <el-radio-button value="auto">{{ t('transfer.rustup.import.uploadModeAuto') }}</el-radio-button>
-                  <el-radio-button value="chunk">{{ t('transfer.rustup.import.uploadModeChunk') }}</el-radio-button>
-                  <el-radio-button value="direct">{{ t('transfer.rustup.import.uploadModeDirect') }}</el-radio-button>
-                </el-radio-group>
-                <span class="field-hint">{{ t('transfer.rustup.import.uploadModeHint') }}</span>
-              </el-form-item>
-            </el-form>
             <div class="session-bar">
               <span class="field-hint">{{ t('transfer.rustup.import.uploadedVolumesLabel', { volumes: uploadedVolumes.join(', ') || t('common.none') }) }}</span>
               <el-button :icon="'Upload'" :loading="uploadingVolumes" :disabled="!sessionId || !volumeFiles.length" @click="uploadVolumes">
                 {{ t('transfer.rustup.import.uploadVolumes', { n: volumeFiles.length }) }}
               </el-button>
               <el-button v-if="uploadingVolumes" :icon="'Close'" @click="cancelVolumeUpload">{{ t('transfer.rustup.import.cancelUpload') }}</el-button>
+            </div>
+            <div class="form-actions">
               <el-button type="primary" :loading="completing" :disabled="!sessionId" @click="completeSession">{{ t('transfer.rustup.import.complete') }}</el-button>
             </div>
             <el-progress
@@ -472,7 +518,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref } from 'vue';
+import { computed, ref } from 'vue';
 import PanelHeading from '@/components/PanelHeading.vue';
 import FilePicker from '@/components/FilePicker.vue';
 import PlatformPicker from '@/components/PlatformPicker.vue';
@@ -492,6 +538,7 @@ defineOptions({ name: 'RustupTransferPage' });
 
 const supplementVisible = ref(false);
 const supplementSnapshotId = ref<number | null>(null);
+const exportAdvancedOpen = ref(false);
 
 /** 打开导入结果快照的补拉对话框。 */
 function openSupplement(snapshotId: number | null | undefined): void {
@@ -530,6 +577,7 @@ const {
   manifestFile,
   multiVolumeFiles,
   sessionId,
+  sessionManifestFile,
   resumeUploadId,
   uploadedVolumes,
   volumeFiles,
@@ -588,4 +636,35 @@ const {
   importTaskRunning,
   completeSession,
 } = useRustupTransfer();
+
+/** 多卷导出结果中的卷文件列表。 */
+const volumeArtifacts = computed(() => (volumeResult.value?.volumeFileNames ?? []).map((name) => ({ name })));
+
+/** 导出动作执行中：避免同时触发多个导出请求。 */
+const exportActionBusy = computed(
+  () => prechecking.value || exporting.value || exportingSelection.value || voluming.value || taskCreating.value
+);
+
+/** 导出更多动作；创建任务成功后切到任务跟踪页签。 */
+async function handleExportCommand(command: string): Promise<void> {
+  if (command === 'task') {
+    const previousTaskId = exportTaskId.value;
+    await createExportTask();
+    if (exportTaskId.value && exportTaskId.value !== previousTaskId) {
+      activeTab.value = 'task';
+    }
+    return;
+  }
+  if (command === 'precheck') {
+    await runPrecheck();
+    return;
+  }
+  if (command === 'multi') {
+    await exportMultiVolume();
+    return;
+  }
+  if (command === 'direct') {
+    await exportDirect();
+  }
+}
 </script>

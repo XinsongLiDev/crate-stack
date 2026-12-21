@@ -31,6 +31,8 @@ export default {
   'transfer.rustup.export.exportBySelection': '按选择导出',
   'transfer.rustup.export.multiVolume': '生成多卷',
   'transfer.rustup.export.createTask': '创建导出任务',
+  'transfer.rustup.export.moreActions': '更多操作',
+  'transfer.rustup.export.advanced': '高级导出选项',
 
   'transfer.rustup.precheck.section': '预检结果',
   'transfer.rustup.precheck.hint': '按当前选择统计的文件数与体积，未生成任何制品；预估卷数按单卷上限折算。',
@@ -52,6 +54,7 @@ export default {
   'transfer.rustup.volumes.totalSize': '总大小',
   'transfer.rustup.volumes.manifest': '清单文件',
   'transfer.rustup.volumes.versions': '版本',
+  'transfer.rustup.volumes.file': '卷文件',
 
   'transfer.rustup.task.section': '导出任务跟踪',
   'transfer.rustup.task.hint': '任务在后台生成导出包，完成后可下载整包或按制品分卷下载。',
@@ -68,6 +71,10 @@ export default {
 
   'transfer.rustup.import.section': '导入方式',
   'transfer.rustup.import.hint': '单文件适用于单卷 tar；多卷包一次性导入适合卷文件都在本机；上传会话适合分批上传超大包。',
+  'transfer.rustup.import.stepSession': '第 1 步：创建或恢复上传会话',
+  'transfer.rustup.import.stepSessionHint': '选择卷清单创建新会话；已有会话 ID 可在下方展开恢复。',
+  'transfer.rustup.import.stepUpload': '第 2 步：上传卷并完成导入',
+  'transfer.rustup.import.stepUploadHint': '会话建立后选择卷文件上传，全部卷上传完成后执行完成导入。',
   'transfer.rustup.import.mode': '导入模式',
   'transfer.rustup.import.versions': '导入版本',
   'transfer.rustup.import.versionsPlaceholder': '可从已同步版本中选，也可填写包内版本号',
@@ -98,6 +105,7 @@ export default {
   'transfer.rustup.import.createSession': '创建上传会话',
   'transfer.rustup.import.resumeIdPlaceholder': '已有会话 ID（可选）',
   'transfer.rustup.import.resumeSession': '恢复会话',
+  'transfer.rustup.import.resumeExisting': '已有上传会话？恢复会话',
   'transfer.rustup.import.sessionTag': '会话 {id}',
   'transfer.rustup.import.sessionVolumesPlaceholder': '请先创建或恢复会话，再选择要上传的卷',
   'transfer.rustup.import.uploadMode': '上传方式',

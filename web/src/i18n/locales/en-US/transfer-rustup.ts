@@ -31,6 +31,8 @@ export default {
   'transfer.rustup.export.exportBySelection': 'Export selection',
   'transfer.rustup.export.multiVolume': 'Build volumes',
   'transfer.rustup.export.createTask': 'Create export task',
+  'transfer.rustup.export.moreActions': 'More actions',
+  'transfer.rustup.export.advanced': 'Advanced export options',
 
   'transfer.rustup.precheck.section': 'Estimate result',
   'transfer.rustup.precheck.hint': 'Counts files and bytes for the current selection without producing any artifact; the estimated volume count is derived from the volume limit.',
@@ -52,6 +54,7 @@ export default {
   'transfer.rustup.volumes.totalSize': 'Total size',
   'transfer.rustup.volumes.manifest': 'Manifest file',
   'transfer.rustup.volumes.versions': 'Versions',
+  'transfer.rustup.volumes.file': 'Volume file',
 
   'transfer.rustup.task.section': 'Export task tracking',
   'transfer.rustup.task.hint': 'The task builds the export bundle in the background; once finished you can download the whole bundle or each artifact volume.',
@@ -68,6 +71,10 @@ export default {
 
   'transfer.rustup.import.section': 'Import method',
   'transfer.rustup.import.hint': 'A single file suits a single-volume tar; multi-volume import fits when all volume files are local; an upload session suits large bundles uploaded in batches.',
+  'transfer.rustup.import.stepSession': 'Step 1: Create or resume an upload session',
+  'transfer.rustup.import.stepSessionHint': 'Select the volume manifest to create a session; expand below to resume with an existing session ID.',
+  'transfer.rustup.import.stepUpload': 'Step 2: Upload volumes and finish the import',
+  'transfer.rustup.import.stepUploadHint': 'After the session exists, select volume files to upload, then finish the import once all volumes are uploaded.',
   'transfer.rustup.import.mode': 'Import mode',
   'transfer.rustup.import.versions': 'Import versions',
   'transfer.rustup.import.versionsPlaceholder': 'Pick synchronized versions or type the version inside the bundle',
@@ -98,6 +105,7 @@ export default {
   'transfer.rustup.import.createSession': 'Create upload session',
   'transfer.rustup.import.resumeIdPlaceholder': 'Existing session ID (optional)',
   'transfer.rustup.import.resumeSession': 'Resume session',
+  'transfer.rustup.import.resumeExisting': 'Existing upload session? Resume it',
   'transfer.rustup.import.sessionTag': 'Session {id}',
   'transfer.rustup.import.sessionVolumesPlaceholder': 'Create or resume a session before selecting volumes to upload',
   'transfer.rustup.import.uploadMode': 'Upload mode',
