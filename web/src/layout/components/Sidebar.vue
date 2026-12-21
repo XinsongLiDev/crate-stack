@@ -1,5 +1,10 @@
 <template>
-  <aside class="sidebar-container" :class="{ 'is-collapsed': collapsed }">
+  <aside
+    class="sidebar-container"
+    :class="{ 'is-collapsed': collapsed, 'is-mobile': appStore.mobile, 'is-open': appStore.mobile && appStore.mobileMenuOpen }"
+    :inert="drawerHidden"
+    :aria-hidden="drawerHidden ? 'true' : undefined"
+  >
     <div class="sidebar-logo">
       <span class="logo-mark">RSP</span>
       <span v-show="!collapsed" class="logo-title">{{ t('layout.sidebarTitle') }}</span>
@@ -11,6 +16,7 @@
         :collapse-transition="false"
         router
         unique-opened
+        @select="onMenuSelect"
       >
         <SidebarItem v-for="item in visibleMenu" :key="item.path" :item="item" />
       </el-menu>
@@ -35,9 +41,18 @@ const { t } = useI18n();
 const appStore = useAppStore();
 const session = useSessionStore();
 
-const collapsed = computed(() => appStore.sidebarCollapsed);
+const collapsed = computed(() => !appStore.mobile && appStore.sidebarCollapsed);
+/** 移动端抽屉收起时从可访问性树与 Tab 顺序中移除。 */
+const drawerHidden = computed(() => appStore.mobile && !appStore.mobileMenuOpen);
 const activePath = computed(() => route.path);
 
 /** 按当前访问级别裁剪菜单，避免点进去再被守卫拦回来。 */
 const visibleMenu = computed(() => filterMenu(menuItems, session.effectiveLevel));
+
+/** 移动端点中菜单项（含当前路由）后收起抽屉。 */
+function onMenuSelect(): void {
+  if (appStore.mobile) {
+    appStore.closeMobileMenu();
+  }
+}
 </script>

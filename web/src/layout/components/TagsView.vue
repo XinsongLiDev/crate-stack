@@ -1,26 +1,37 @@
 <template>
   <div class="tags-view">
-    <div class="tags-scroll">
-      <span
+    <div class="tags-scroll" role="tablist" :aria-label="t('layout.tab.actions')">
+      <div
         v-for="tag in tags"
         :key="tag.path"
         class="tag-item"
         :class="{ 'is-active': tag.path === route.path }"
+        role="tab"
+        tabindex="0"
+        :aria-selected="tag.path === route.path"
         @click="handleClick(tag)"
+        @keydown.enter.prevent="handleClick(tag)"
+        @keydown.space.prevent="handleClick(tag)"
         @click.middle="handleMiddleClick(tag)"
         @contextmenu.prevent="openMenu(tag, $event)"
       >
         <span class="tag-title">{{ t(titleOf(tag)) }}</span>
-        <el-icon v-if="!tag.affix" class="tag-close" @click.stop="closeTag(tag)">
-          <Close />
-        </el-icon>
-      </span>
+        <button
+          v-if="!tag.affix"
+          type="button"
+          class="tag-close"
+          :aria-label="t('layout.tab.closeTag')"
+          @click.stop="closeTag(tag)"
+        >
+          <el-icon><Close /></el-icon>
+        </button>
+      </div>
     </div>
 
     <el-dropdown class="tags-action" trigger="click" placement="bottom-end" @command="handleCommand">
-      <span class="tags-action-btn" :title="t('layout.tab.actions')">
+      <button type="button" class="tags-action-btn" :title="t('layout.tab.actions')" :aria-label="t('layout.tab.actions')">
         <el-icon><ArrowDown /></el-icon>
-      </span>
+      </button>
       <template #dropdown>
         <el-dropdown-menu>
           <el-dropdown-item command="refresh" :disabled="!currentTag">{{ t('layout.tab.refresh') }}</el-dropdown-item>

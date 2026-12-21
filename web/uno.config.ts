@@ -130,53 +130,53 @@ export default defineConfig({
     /* ===================== 应用外壳 ===================== */
     'app-wrapper': 'relative h-full w-full bg-app-shell',
     'sidebar-container':
-      'fixed top-3 left-3 z-[1001] w-[200px] h-[calc(100vh-24px)] overflow-hidden border border-app-border rounded-lg bg-app-surface shadow-md transition-[width] duration-[280ms] [&.is-collapsed]:w-[70px]',
+      'fixed top-4 left-4 z-[1001] w-[200px] h-[calc(100vh-32px)] overflow-hidden border border-app-border rounded-lg bg-app-surface shadow-md transition-[width] duration-[280ms] [&.is-collapsed]:w-[70px] [&.is-mobile]:fixed [&.is-mobile]:inset-y-0 [&.is-mobile]:left-0 [&.is-mobile]:top-0 [&.is-mobile]:z-[1002] [&.is-mobile]:h-screen [&.is-mobile]:w-[240px] [&.is-mobile]:rounded-none [&.is-mobile]:border-y-0 [&.is-mobile]:border-l-0 [&.is-mobile]:-translate-x-full [&.is-mobile]:transition-transform [&.is-mobile]:duration-200 [&.is-mobile.is-open]:translate-x-0 [&.is-mobile.is-open]:shadow-lg',
     'main-container':
-      'relative h-full ml-[224px] transition-[margin] duration-[280ms] [&.is-collapsed]:ml-[94px] [&.is-mobile]:ml-0',
-    'layout-header': 'relative z-[9] flex flex-col gap-[3px] px-3 pt-3',
-    'app-main': 'relative h-[calc(100vh-96px)] overflow-y-auto p-3',
-    'drawer-bg': 'fixed inset-0 z-[999] bg-app-drawer',
+      'relative flex flex-col h-screen ml-[232px] transition-[margin] duration-[280ms] [&.is-collapsed]:ml-[102px] [&.is-mobile]:ml-0',
+    'layout-header': 'relative z-[9] flex flex-none flex-col gap-2 px-4 pt-4',
+    'app-main': 'relative flex-1 min-h-0 overflow-y-auto px-3 pt-3 pb-6 md:px-4 md:pt-4 md:pb-6',
+    'drawer-bg': 'fixed inset-0 z-[1000] bg-app-drawer',
     'sidebar-logo':
-      'flex items-center gap-2.5 h-14 px-4 overflow-hidden whitespace-nowrap border-b border-app-border',
+      'flex items-center gap-2 h-14 px-4 overflow-hidden whitespace-nowrap border-b border-app-border',
     'logo-mark':
       'flex items-center justify-center w-8 h-8 flex-[0_0_32px] rounded-sm bg-[linear-gradient(135deg,#409eff,#6aa9ff)] text-white font-700 text-[13px]',
     'logo-title': 'text-[15px] font-600 text-app-title',
     'sidebar-menu':
       'h-[calc(100%-56px)] border-r-0 p-2 [&_.el-menu-item]:h-11 [&_.el-menu-item]:leading-[44px] [&_.el-menu-item]:mb-1 [&_.el-menu-item]:rounded-sm [&_.el-sub-menu\\_\\_title]:h-11 [&_.el-sub-menu\\_\\_title]:leading-[44px] [&_.el-sub-menu\\_\\_title]:mb-1 [&_.el-sub-menu\\_\\_title]:rounded-sm [&_.el-menu-item.is-active]:bg-app-menu-active [&_.el-menu-item.is-active]:text-el-primary [&_.el-menu-item.is-active]:font-600',
     navbar:
-      'flex items-center justify-between h-[52px] px-3.5 border border-app-border rounded-lg bg-app-surface shadow-sm',
-    'navbar-left': 'flex items-center gap-2.5',
-    'navbar-right': 'flex items-center gap-2.5',
+      'flex items-center justify-between gap-2 h-[52px] px-3 border border-app-border rounded-lg bg-app-surface shadow-sm',
+    'navbar-left': 'flex flex-1 items-center gap-2 min-w-0',
+    'navbar-right': 'flex flex-none items-center gap-2',
     'navbar-title': 'text-[15px] font-600 text-app-title',
     'tags-view':
-      'flex items-center gap-1.5 h-[38px] px-2 border border-app-border rounded-lg bg-app-surface shadow-sm',
+      'flex items-center gap-2 h-[38px] px-2 border border-app-border rounded-lg bg-app-surface shadow-sm',
 
     /* ===================== 页面通用容器 ===================== */
-    'page-container': 'flex flex-col gap-3',
+    'page-container': 'flex flex-col gap-4',
     'page-card':
       'border border-app-border rounded-lg bg-app-surface shadow-sm [&_.el-card\\_\\_header]:px-4 [&_.el-card\\_\\_header]:py-3.5 [&_.el-card\\_\\_header]:border-b [&_.el-card\\_\\_header]:border-app-border [&_.el-card\\_\\_body]:p-4',
     'panel-heading':
-      'flex items-center justify-between gap-3 [&_h3]:mt-0.5 [&_h3]:mb-0 [&_h3]:text-[15px] [&_h3]:font-600 [&_h3]:text-app-title [&_p]:mt-1 [&_p]:mb-0 [&_p]:text-xs [&_p]:text-app-muted',
+      'flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between sm:gap-4 [&>div:first-child]:min-w-0 [&>div:first-child]:flex-1 [&>div:last-child]:min-w-0 [&>.toolbar-actions]:w-full sm:[&>.toolbar-actions]:w-auto [&_h3]:mt-0.5 [&_h3]:mb-0 [&_h3]:text-[15px] [&_h3]:font-600 [&_h3]:text-app-title [&_p]:mt-1 [&_p]:mb-0 [&_p]:text-xs [&_p]:text-app-muted',
     'panel-kicker': 'block text-[11px] tracking-[0.08em] uppercase text-app-muted',
-    'toolbar-actions': 'flex items-center gap-2 flex-wrap',
+    'toolbar-actions': 'flex items-center gap-2 flex-wrap min-w-0',
     'section-bar':
-      'flex items-start justify-between gap-3 mb-2.5 [&_.section-text_h4]:m-0 [&_.section-text_h4]:text-sm [&_.section-text_h4]:font-600 [&_.section-text_h4]:text-app-title [&_.section-text_p]:mt-1 [&_.section-text_p]:mb-0 [&_.section-text_p]:text-xs [&_.section-text_p]:text-app-muted [&_.toolbar-actions]:flex-none [&_.toolbar-actions]:max-w-[60%] [&_.toolbar-actions]:justify-end',
-    'form-actions': 'flex flex-wrap gap-2 mt-1',
-    'result-block': 'mt-3',
-    'field-inline': 'inline-flex items-center gap-2',
+      'flex flex-col gap-3 mb-4 sm:flex-row sm:items-start sm:justify-between [&_.section-text]:min-w-0 [&_.section-text]:flex-1 [&_.section-text_h4]:m-0 [&_.section-text_h4]:text-sm [&_.section-text_h4]:font-600 [&_.section-text_h4]:text-app-title [&_.section-text_p]:mt-1 [&_.section-text_p]:mb-0 [&_.section-text_p]:text-xs [&_.section-text_p]:text-app-muted [&_.toolbar-actions]:w-full sm:[&_.toolbar-actions]:w-auto [&_.toolbar-actions]:justify-start sm:[&_.toolbar-actions]:justify-end',
+    'form-actions': 'flex flex-wrap gap-2 mt-3',
+    'result-block': 'mt-4',
+    'field-inline': 'inline-flex flex-wrap items-center gap-2 max-w-full',
     'field-label': 'text-xs text-app-muted',
     'field-hint': 'text-xs text-app-muted ml-2',
     'field-unit': 'ml-2 text-xs text-app-muted whitespace-nowrap',
     'version-hint': 'float-right ml-4 text-xs text-el-placeholder',
     'version-empty': 'block p-3 text-xs text-el-secondary text-center',
-    'picker-stack': 'flex items-center gap-3 mb-2.5',
+    'picker-stack': 'flex items-center gap-3 mb-3',
     'picker-label': 'flex-none basis-[72px] text-xs text-app-muted',
-    'session-bar': 'flex items-center flex-wrap gap-2 mt-2.5',
+    'session-bar': 'flex items-center flex-wrap gap-2 mt-3',
     'metric-grid': 'grid gap-3 grid-cols-[repeat(auto-fit,minmax(200px,1fr))]',
-    'metric-card': 'px-4.5 py-4 border border-app-border rounded-lg bg-app-surface shadow-sm',
+    'metric-card': 'px-4 py-4 border border-app-border rounded-lg bg-app-surface shadow-sm',
     'metric-label': 'text-xs text-app-muted',
     'metric-value': 'mt-2 text-[26px] font-600 text-app-title leading-[1.2]',
-    'metric-hint': 'mt-1.5 text-xs text-app-muted',
+    'metric-hint': 'mt-2 text-xs text-app-muted',
     'text-muted': 'text-app-muted',
     mono: 'font-mono text-xs',
     'danger-text': 'text-el-danger',
@@ -199,19 +199,22 @@ export default defineConfig({
 
     /* ===================== 侧栏与顶栏 ===================== */
     'sidebar-empty': 'p-4 text-el-secondary text-xs text-center',
-    'navbar-user': 'inline-flex items-center gap-1.5 cursor-pointer text-el-regular outline-none',
+    'navbar-user':
+      'inline-flex items-center gap-2 cursor-pointer text-sm text-el-regular border-0 bg-transparent p-0 rounded focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--el-color-primary)]',
     'navbar-icon-btn':
-      'inline-flex items-center justify-center h-7 min-w-7 px-1.5 rounded text-el-regular cursor-pointer outline-none transition-colors duration-200 hover:bg-el-fill-light',
+      'inline-flex items-center justify-center h-8 min-w-8 px-2 rounded text-el-regular border-0 bg-transparent cursor-pointer transition-colors duration-200 hover:bg-el-fill-light focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--el-color-primary)]',
     'navbar-lang': 'text-xs font-600 tracking-[0.5px]',
 
     /* ===================== 页签（TagsView） ===================== */
     'tags-scroll':
-      'flex items-center gap-1.5 flex-1 min-w-0 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden',
+      'flex items-center gap-2 flex-1 min-w-0 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden',
     'tag-item':
-      'inline-flex items-center gap-1 h-[26px] px-2.5 rounded-full border border-transparent bg-el-fill-light text-el-regular text-xs cursor-pointer whitespace-nowrap select-none transition-all duration-150 hover:bg-app-menu-active [&.is-active]:bg-app-menu-active [&.is-active]:border-el-primary [&.is-active]:text-el-primary [&_.tag-close]:w-3 [&_.tag-close]:h-3 [&_.tag-close]:text-xs [&_.tag-close]:rounded-full [&_.tag-close]:transition-colors [&_.tag-close:hover]:bg-el-border-light',
-    'tags-action': 'flex-none ml-1',
+      'inline-flex items-center gap-1 h-[28px] px-3 rounded-full border border-transparent bg-el-fill-light text-el-regular text-xs cursor-pointer whitespace-nowrap select-none transition-all duration-150 hover:bg-app-menu-active focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--el-color-primary)] [&.is-active]:bg-app-menu-active [&.is-active]:border-el-primary [&.is-active]:text-el-primary',
+    'tag-close':
+      'inline-flex items-center justify-center w-4 h-4 p-0 border-0 bg-transparent text-current cursor-pointer rounded-full transition-colors hover:bg-el-border-light focus-visible:outline-2 focus-visible:outline-[var(--el-color-primary)] [&_.el-icon]:text-xs',
+    'tags-action': 'flex-none ml-2',
     'tags-action-btn':
-      'inline-flex items-center justify-center w-6 h-6 rounded-sm text-el-secondary cursor-pointer hover:bg-el-fill',
+      'inline-flex items-center justify-center w-7 h-7 rounded-sm text-el-secondary border-0 bg-transparent cursor-pointer hover:bg-el-fill focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--el-color-primary)]',
     'tags-contextmenu':
       'fixed z-[3000] m-0 px-0 py-[5px] min-w-[150px] list-none bg-el-overlay border border-el-border-light rounded shadow-[var(--el-box-shadow-light)] [&_li]:flex [&_li]:items-center [&_li]:gap-2 [&_li]:px-3.5 [&_li]:h-8 [&_li]:text-[13px] [&_li]:text-el-regular [&_li]:cursor-pointer [&_li:hover]:bg-el-fill-light [&_li:hover]:text-el-primary [&_li.is-disabled]:text-el-disabled [&_li.is-disabled]:cursor-not-allowed [&_li.is-disabled:hover]:bg-transparent [&_li.is-disabled:hover]:text-el-disabled [&_li.is-divided]:mt-[5px] [&_li.is-divided]:border-t [&_li.is-divided]:border-el-border-lighter [&_li.is-divided]:pt-[5px] [&_li.is-divided]:h-[37px]',
 
@@ -273,7 +276,7 @@ export default defineConfig({
     'filepicker-summary': 'text-xs text-el-title break-all [&.is-empty]:text-el-secondary',
     'import-source': 'mb-3',
     'platform-field': 'w-full',
-    'platform-field-body': 'flex flex-col gap-1.5 w-full min-w-[520px]',
+    'platform-field-body': 'flex flex-col gap-2 w-full min-w-0',
 
     /* ===================== 仓库成员 ===================== */
     'add-member': 'w-full',
