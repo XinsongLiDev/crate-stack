@@ -3,6 +3,9 @@ export default {
   'system.apiDocs.title': 'API docs',
   'system.apiDocs.description':
     'Reads the backend OpenAPI 3.1 document directly, so every endpoint, parameter, request body and response model can be browsed by group without any internet access.',
+  'system.apiDocs.endpointsTitle': 'Endpoint list',
+  'system.apiDocs.endpointsHint': 'Filters live by group and keyword; click a row or Details to inspect parameters, request body and responses.',
+  'system.apiDocs.tools': 'External tools',
   'system.apiDocs.tabEndpoints': 'Endpoints',
   'system.apiDocs.tabSwagger': 'Swagger UI',
   'system.apiDocs.loadFailed': 'Failed to load the OpenAPI document',

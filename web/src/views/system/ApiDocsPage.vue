@@ -5,14 +5,7 @@
         :kicker="t('system.apiDocs.kicker')"
         :title="t('system.apiDocs.title')"
         :description="t('system.apiDocs.description')"
-      >
-        <el-button :icon="'Link'" @click="openSwagger">{{ t('system.apiDocs.openSwagger') }}</el-button>
-        <el-button :icon="'Document'" @click="openJson">{{ t('system.apiDocs.openJson') }}</el-button>
-        <el-button :icon="'CopyDocument'" @click="copyJsonPath">{{ t('system.apiDocs.copyJson') }}</el-button>
-        <el-button type="primary" :icon="'Refresh'" :loading="loading" @click="loadDocument">
-          {{ t('common.refresh') }}
-        </el-button>
-      </PanelHeading>
+      />
 
       <el-alert
         v-if="errorMessage"
@@ -49,9 +42,33 @@
 
       <el-tabs v-model="activeTab" class="page-tabs">
         <el-tab-pane :label="t('system.apiDocs.tabEndpoints')" name="endpoints">
-          <el-form class="query-form" :inline="true" @submit.prevent>
+          <div class="section-bar">
+            <div class="section-text">
+              <h4>{{ t('system.apiDocs.endpointsTitle') }}</h4>
+              <p>{{ t('system.apiDocs.endpointsHint') }}</p>
+            </div>
+            <div class="toolbar-actions">
+              <el-dropdown trigger="click" @command="handleToolbarCommand">
+                <el-button>
+                  {{ t('system.apiDocs.tools') }}
+                  <el-icon class="ml-1"><ArrowDown /></el-icon>
+                </el-button>
+                <template #dropdown>
+                  <el-dropdown-menu>
+                    <el-dropdown-item command="swagger">{{ t('system.apiDocs.openSwagger') }}</el-dropdown-item>
+                    <el-dropdown-item command="json">{{ t('system.apiDocs.openJson') }}</el-dropdown-item>
+                    <el-dropdown-item command="copy" divided>{{ t('system.apiDocs.copyJson') }}</el-dropdown-item>
+                  </el-dropdown-menu>
+                </template>
+              </el-dropdown>
+              <el-button type="primary" :icon="'Refresh'" :loading="loading" @click="loadDocument">
+                {{ t('common.refresh') }}
+              </el-button>
+            </div>
+          </div>
+          <el-form class="query-form" :inline="true" label-width="auto" @submit.prevent>
             <el-form-item :label="t('system.apiDocs.filterTag')">
-              <el-select v-model="tagFilter" clearable class="w-[200px]" :placeholder="t('system.apiDocs.filterTagPlaceholder')">
+              <el-select v-model="tagFilter" clearable class="w-[200px] max-w-full" :placeholder="t('system.apiDocs.filterTagPlaceholder')">
                 <el-option v-for="name in tags" :key="name" :label="name" :value="name" />
               </el-select>
             </el-form-item>
@@ -59,7 +76,7 @@
               <el-input
                 v-model="keyword"
                 clearable
-                class="w-[280px]"
+                class="w-[280px] max-w-full"
                 :placeholder="t('system.apiDocs.keywordPlaceholder')"
               />
             </el-form-item>
@@ -98,11 +115,17 @@
             <el-table-column :label="t('system.apiDocs.colTag')" width="140" show-overflow-tooltip>
               <template #default="{ row }">{{ row.tag || '-' }}</template>
             </el-table-column>
+            <el-table-column :label="t('common.actions')" width="90" :fixed="appStore.mobile ? false : 'right'">
+              <template #default="{ row }">
+                <el-button link type="primary" @click.stop="openDetail(row)">{{ t('common.detail') }}</el-button>
+              </template>
+            </el-table-column>
           </el-table>
 
           <el-empty
             v-if="!loading && filteredEndpoints.length === 0"
             :description="t('system.apiDocs.emptyEndpoints')"
+            class="result-block"
           />
 
           <p class="text-muted text-[13px] mt-2.5 mb-0">
@@ -129,7 +152,11 @@
       </el-tabs>
     </el-card>
 
-    <el-drawer v-model="detailVisible" :title="t('system.apiDocs.detailTitle')" size="720px">
+    <el-drawer
+      v-model="detailVisible"
+      :title="t('system.apiDocs.detailTitle')"
+      :size="appStore.mobile ? '100%' : '720px'"
+    >
       <template v-if="detailEndpoint">
         <div class="docs-path">{{ detailEndpoint.method }} {{ detailEndpoint.path }}</div>
         <p class="text-muted text-[13px] mt-2 mb-0">
@@ -259,6 +286,7 @@ import { computed, onMounted, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { ElMessage } from 'element-plus';
 import PanelHeading from '@/components/PanelHeading.vue';
+import { useAppStore } from '@/store/app';
 import {
   fetchOpenApiDocument,
   INVALID_DOCUMENT_ERROR,
@@ -288,6 +316,7 @@ const METHOD_TAG_TYPE: Record<string, TagType> = {
 };
 
 const { t } = useI18n();
+const appStore = useAppStore();
 
 const loading = ref(false);
 const errorMessage = ref('');
@@ -402,6 +431,17 @@ async function loadDocument(): Promise<void> {
 function resetFilter(): void {
   keyword.value = '';
   tagFilter.value = '';
+}
+
+/** 处理工具栏外部工具命令。 */
+function handleToolbarCommand(command: string | number | object): void {
+  if (command === 'swagger') {
+    openSwagger();
+  } else if (command === 'json') {
+    openJson();
+  } else if (command === 'copy') {
+    void copyJsonPath();
+  }
 }
 
 /** 打开端点详情抽屉。 */

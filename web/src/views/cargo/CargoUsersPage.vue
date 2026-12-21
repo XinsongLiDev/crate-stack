@@ -1,14 +1,25 @@
 <template>
   <div class="page-container">
     <el-card class="page-card" shadow="never">
-      <PanelHeading :kicker="t('common.kicker.cargoAuth')" :title="t('cargo.users.title')" :description="t('cargo.users.description')">
-        <el-button :icon="'Refresh'" :loading="loading" @click="load">{{ t('common.refresh') }}</el-button>
-        <el-button type="primary" :icon="'Plus'" @click="openCreate">{{ t('cargo.users.create') }}</el-button>
-      </PanelHeading>
-    </el-card>
-
-    <el-card class="page-card" shadow="never">
-      <el-table v-loading="loading" :data="rows" border stripe>
+      <PanelHeading :kicker="t('common.kicker.cargoAuth')" :title="t('cargo.users.title')" :description="t('cargo.users.description')" />
+      <div class="section-bar mt-4">
+        <div class="section-text">
+          <h4>{{ t('cargo.users.listTitle') }}</h4>
+          <p>{{ t('cargo.users.listHint') }}</p>
+        </div>
+        <div class="toolbar-actions">
+          <el-button :icon="'Refresh'" :loading="loading" @click="load">{{ t('common.refresh') }}</el-button>
+          <el-button type="primary" :icon="'Plus'" @click="openCreate">{{ t('cargo.users.create') }}</el-button>
+        </div>
+      </div>
+      <el-table
+        v-if="rows.length || loading"
+        v-loading="loading"
+        :data="rows"
+        border
+        stripe
+        class="result-block"
+      >
         <el-table-column prop="username" :label="t('cargo.users.column.username')" min-width="140" />
         <el-table-column :label="t('common.status')" width="100">
           <template #default="{ row }">
@@ -28,18 +39,30 @@
         <el-table-column :label="t('common.createdAt')" width="170">
           <template #default="{ row }">{{ formatDateTime(row.createdAt) }}</template>
         </el-table-column>
-        <el-table-column :label="t('common.actions')" width="300" fixed="right">
+        <el-table-column :label="t('common.actions')" width="160" :fixed="appStore.mobile ? false : 'right'">
           <template #default="{ row }">
             <el-button link type="primary" @click="openDetail(row)">{{ t('common.detail') }}</el-button>
-            <el-button link type="primary" @click="regenerate(row)">{{ t('cargo.users.resetToken') }}</el-button>
-            <el-button v-if="row.enabled" link type="warning" @click="toggle(row, false)">{{ t('common.disabled') }}</el-button>
-            <el-button v-else link type="success" @click="toggle(row, true)">{{ t('common.enabled') }}</el-button>
-            <el-button link type="primary" @click="openEdit(row)">{{ t('cargo.users.action.description') }}</el-button>
-            <el-button link type="danger" @click="remove(row)">{{ t('common.delete') }}</el-button>
+            <el-dropdown trigger="click" @command="(command) => handleRowCommand(row, command)">
+              <el-button link type="primary" class="ml-3">
+                {{ t('cargo.users.moreActions') }}
+                <el-icon class="ml-1"><ArrowDown /></el-icon>
+              </el-button>
+              <template #dropdown>
+                <el-dropdown-menu>
+                  <el-dropdown-item command="resetToken">{{ t('cargo.users.resetToken') }}</el-dropdown-item>
+                  <el-dropdown-item command="editDescription">{{ t('cargo.users.action.description') }}</el-dropdown-item>
+                  <el-dropdown-item command="toggle">
+                    {{ row.enabled ? t('cargo.users.action.disable') : t('cargo.users.action.enable') }}
+                  </el-dropdown-item>
+                  <el-dropdown-item command="delete" divided>{{ t('common.delete') }}</el-dropdown-item>
+                </el-dropdown-menu>
+              </template>
+            </el-dropdown>
           </template>
         </el-table-column>
       </el-table>
-      <div class="pager">
+      <el-empty v-else :description="t('cargo.users.empty')" class="result-block" />
+      <div v-if="rows.length" class="pager">
         <el-pagination
           v-model:current-page="page"
           v-model:page-size="size"
@@ -52,7 +75,11 @@
       </div>
     </el-card>
 
-    <el-drawer v-model="detailVisible" :title="t('cargo.users.detailTitle')" size="40%">
+    <el-drawer
+      v-model="detailVisible"
+      :title="t('cargo.users.detailTitle')"
+      :size="appStore.mobile ? '100%' : '40%'"
+    >
       <div v-loading="detailLoading">
         <el-descriptions v-if="detail" :column="1" border size="small">
           <el-descriptions-item :label="t('cargo.users.column.username')">{{ detail.username }}</el-descriptions-item>
@@ -70,7 +97,7 @@
       </div>
     </el-drawer>
 
-    <el-dialog v-model="createVisible" :title="t('cargo.users.createTitle')" width="480px">
+    <el-dialog v-model="createVisible" :title="t('cargo.users.createTitle')" :width="appStore.mobile ? '92%' : '480px'">
       <el-form ref="createFormRef" :model="createForm" :rules="createRules" label-width="auto">
         <el-form-item :label="t('cargo.users.column.username')" prop="username">
           <el-input v-model="createForm.username" :placeholder="t('cargo.users.usernamePlaceholder')" />
@@ -85,7 +112,7 @@
       </template>
     </el-dialog>
 
-    <el-dialog v-model="editVisible" :title="t('cargo.users.editTitle')" width="480px">
+    <el-dialog v-model="editVisible" :title="t('cargo.users.editTitle')" :width="appStore.mobile ? '92%' : '480px'">
       <el-form label-width="auto">
         <el-form-item :label="t('cargo.users.column.username')">
           <el-input :model-value="editUsername" disabled />
@@ -118,11 +145,13 @@ import {
   updateCargoUser
 } from '@/api/cargoUser';
 import type { CargoUserResponse } from '@/api/types';
+import { useAppStore } from '@/store/app';
 import { formatDateTime, truncate } from '@/utils/format';
 
 defineOptions({ name: 'CargoUsersPage' });
 
 const { t } = useI18n();
+const appStore = useAppStore();
 
 const loading = ref(false);
 const submitting = ref(false);
@@ -253,6 +282,19 @@ async function remove(row: CargoUserResponse): Promise<void> {
   await deleteCargoUser(row.username);
   ElMessage.success(t('cargo.users.deleted'));
   await load();
+}
+
+/** 处理行内更多操作。 */
+async function handleRowCommand(row: CargoUserResponse, command: string | number | object): Promise<void> {
+  if (command === 'resetToken') {
+    await regenerate(row);
+  } else if (command === 'editDescription') {
+    openEdit(row);
+  } else if (command === 'toggle') {
+    await toggle(row, !row.enabled);
+  } else if (command === 'delete') {
+    await remove(row);
+  }
 }
 
 onMounted(load);

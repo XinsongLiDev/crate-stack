@@ -3,6 +3,9 @@ export default {
   'system.apiDocs.title': '接口文档',
   'system.apiDocs.description':
     '直接读取后端 OpenAPI 3.1 文档，按分组浏览全部端点、参数、请求体与响应模型；文档与静态资源全部来自内网后端，不依赖外网。',
+  'system.apiDocs.endpointsTitle': '端点列表',
+  'system.apiDocs.endpointsHint': '按分组与关键字实时筛选，点击行或详情查看参数、请求体与响应结构。',
+  'system.apiDocs.tools': '外部工具',
   'system.apiDocs.tabEndpoints': '端点浏览',
   'system.apiDocs.tabSwagger': 'Swagger UI',
   'system.apiDocs.loadFailed': '读取 OpenAPI 文档失败',

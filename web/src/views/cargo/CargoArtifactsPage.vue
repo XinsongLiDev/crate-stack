@@ -1,59 +1,77 @@
 <template>
   <div class="page-container">
     <el-card class="page-card" shadow="never">
-      <PanelHeading :kicker="t('common.kicker.artifacts')" :title="t('cargo.artifacts.title')" :description="t('cargo.artifacts.description')">
-        <el-button :icon="'Refresh'" :loading="loading" @click="load">{{ t('common.refresh') }}</el-button>
-      </PanelHeading>
-      <el-form class="query-form" :inline="true" @submit.prevent>
+      <PanelHeading :kicker="t('common.kicker.artifacts')" :title="t('cargo.artifacts.title')" :description="t('cargo.artifacts.description')" />
+      <div class="section-bar mt-4">
+        <div class="section-text">
+          <h4>{{ t('cargo.artifacts.listTitle') }}</h4>
+          <p>{{ t('cargo.artifacts.listHint') }}</p>
+        </div>
+        <div class="toolbar-actions">
+          <el-button :icon="'Refresh'" :loading="loading" @click="load">{{ t('common.refresh') }}</el-button>
+        </div>
+      </div>
+      <el-form class="query-form" :inline="true" label-width="auto" @submit.prevent>
         <el-form-item :label="t('common.keyword')">
-          <el-input v-model="query.keyword" :placeholder="t('cargo.artifacts.keywordPlaceholder')" clearable class="w-[280px]" @keyup.enter="search" />
+          <el-input
+            v-model="query.keyword"
+            :placeholder="t('cargo.artifacts.keywordPlaceholder')"
+            clearable
+            class="w-[280px] max-w-full"
+            @keyup.enter="search"
+          />
         </el-form-item>
         <el-form-item :label="t('common.type')">
-          <el-select v-model="query.kind" :placeholder="t('common.all')" clearable class="w-[160px]">
+          <el-select v-model="query.kind" :placeholder="t('common.all')" clearable class="w-[160px] max-w-full">
             <el-option v-for="item in ArtifactKindOptions" :key="item.code" :label="textOf(item)" :value="item.code" />
           </el-select>
         </el-form-item>
-        <el-form-item>
-          <el-button type="primary" :icon="'Search'" @click="search">{{ t('common.search') }}</el-button>
-          <el-button @click="reset">{{ t('common.reset') }}</el-button>
-        </el-form-item>
       </el-form>
-    </el-card>
-
-    <el-card class="page-card" shadow="never">
-      <el-table v-loading="loading" :data="rows" border stripe>
-        <el-table-column prop="id" :label="t('common.id')" width="80" />
-        <el-table-column :label="t('common.type')" width="120">
+      <div class="form-actions">
+        <el-button type="primary" :icon="'Search'" @click="search">{{ t('common.search') }}</el-button>
+        <el-button @click="reset">{{ t('common.reset') }}</el-button>
+      </div>
+      <el-table
+        v-if="rows.length || loading"
+        v-loading="loading"
+        :data="rows"
+        border
+        stripe
+        class="result-block"
+      >
+        <el-table-column prop="id" :label="t('common.id')" width="70" />
+        <el-table-column :label="t('common.type')" width="100">
           <template #default="{ row }">
             <el-tag :type="tagTypeOf(ArtifactKindOptions, row.kind)" effect="plain">{{ labelOf(ArtifactKindOptions, row.kind) }}</el-tag>
           </template>
         </el-table-column>
-        <el-table-column :label="t('cargo.artifacts.column.source')" width="120">
+        <el-table-column :label="t('cargo.artifacts.column.source')" width="90">
           <template #default="{ row }">
             <el-tag :type="tagTypeOf(ArtifactSourceOptions, row.source)" effect="plain">{{ labelOf(ArtifactSourceOptions, row.source) }}</el-tag>
           </template>
         </el-table-column>
-        <el-table-column prop="packageName" :label="t('cargo.artifacts.column.package')" min-width="160" show-overflow-tooltip />
-        <el-table-column prop="packageVersion" :label="t('common.version')" width="120" />
-        <el-table-column prop="fileName" :label="t('cargo.artifacts.column.fileName')" min-width="220" show-overflow-tooltip />
-        <el-table-column :label="t('common.size')" width="110">
+        <el-table-column prop="packageName" :label="t('cargo.artifacts.column.package')" min-width="140" show-overflow-tooltip />
+        <el-table-column prop="packageVersion" :label="t('common.version')" width="100" />
+        <el-table-column prop="fileName" :label="t('cargo.artifacts.column.fileName')" min-width="180" show-overflow-tooltip />
+        <el-table-column :label="t('common.size')" width="90">
           <template #default="{ row }">{{ formatBytes(row.sizeBytes) }}</template>
         </el-table-column>
-        <el-table-column label="SHA256" min-width="180" show-overflow-tooltip>
+        <el-table-column label="SHA256" min-width="150" show-overflow-tooltip>
           <template #default="{ row }">
             <span class="mono">{{ truncate(row.sha256, 18) }}</span>
           </template>
         </el-table-column>
-        <el-table-column :label="t('common.updatedAt')" width="170">
+        <el-table-column :label="t('common.updatedAt')" width="160">
           <template #default="{ row }">{{ formatDateTime(row.updatedAt) }}</template>
         </el-table-column>
-        <el-table-column :label="t('common.actions')" width="110" fixed="right">
+        <el-table-column :label="t('common.actions')" width="80" :fixed="appStore.mobile ? false : 'right'">
           <template #default="{ row }">
             <el-button link type="primary" @click="download(row)">{{ t('common.download') }}</el-button>
           </template>
         </el-table-column>
       </el-table>
-      <div class="pager">
+      <el-empty v-else :description="t('cargo.artifacts.empty')" class="result-block" />
+      <div v-if="rows.length" class="pager">
         <el-pagination
           v-model:current-page="query.page"
           v-model:page-size="query.size"
@@ -76,11 +94,13 @@ import PanelHeading from '@/components/PanelHeading.vue';
 import { downloadArtifact, fetchArtifacts } from '@/api/artifact';
 import { ArtifactKindOptions, ArtifactSourceOptions, labelOf, tagTypeOf, textOf } from '@/api/enums';
 import type { ArtifactResponse } from '@/api/types';
+import { useAppStore } from '@/store/app';
 import { formatBytes, formatDateTime, truncate } from '@/utils/format';
 
 defineOptions({ name: 'CargoArtifactsPage' });
 
 const { t } = useI18n();
+const appStore = useAppStore();
 
 const loading = ref(false);
 const rows = ref<ArtifactResponse[]>([]);
