@@ -1,5 +1,10 @@
 export default {
   'system.storage.title': 'Local storage',
+  'system.storage.tabSelect': 'Local storage content',
+  'system.storage.tabOverview': 'Capacity overview',
+  'system.storage.tabDirs': 'Directory details',
+  'system.storage.overviewTitle': 'Storage capacity overview',
+  'system.storage.overviewHint': 'Storage root usage, file system capacity and registered bytes.',
   'system.storage.description':
     'By default only the file system capacity and database-registered bytes are read: one statvfs call plus one aggregate query, with no disk traversal. Run a deep scan when you need the real directory usage on disk and orphaned files.',
   'system.storage.deepScan': 'Deep scan',

@@ -1,5 +1,10 @@
 export default {
   'system.memory.title': 'Memory and cache',
+  'system.memory.tabSelect': 'Memory and cache content',
+  'system.memory.tabProcess': 'Process memory',
+  'system.memory.tabCache': 'Search cache',
+  'system.memory.overviewTitle': 'Process memory overview',
+  'system.memory.overviewHint': 'Current process memory readings and last sampling time.',
   'system.memory.description':
     'Shows memory readings for the current process and search cache usage; Linux and Windows read system counters directly, other platforms return empty values.',
   'system.memory.autoRefresh': 'Auto refresh',

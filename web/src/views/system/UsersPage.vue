@@ -5,14 +5,18 @@
         :kicker="t('common.kicker.rbac')"
         :title="t('system.users.title')"
         :description="t('system.users.description')"
-      >
-        <el-button :icon="'Refresh'" :loading="loading" @click="load">{{ t('common.refresh') }}</el-button>
-        <el-button type="primary" :icon="'Plus'" @click="openCreate">{{ t('system.users.create') }}</el-button>
-      </PanelHeading>
-    </el-card>
-
-    <el-card class="page-card" shadow="never">
-      <el-table v-loading="loading" :data="rows" border stripe>
+      />
+      <div class="section-bar mt-4">
+        <div class="section-text">
+          <h4>{{ t('system.users.listTitle') }}</h4>
+          <p>{{ t('system.users.listHint') }}</p>
+        </div>
+        <div class="toolbar-actions">
+          <el-button :icon="'Refresh'" :loading="loading" @click="load">{{ t('common.refresh') }}</el-button>
+          <el-button type="primary" :icon="'Plus'" @click="openCreate">{{ t('system.users.create') }}</el-button>
+        </div>
+      </div>
+      <el-table v-if="rows.length || loading" v-loading="loading" :data="rows" border stripe class="result-block">
         <el-table-column :label="t('system.users.username')" min-width="180">
           <template #default="{ row }">
             <div class="user-cell">
@@ -38,18 +42,26 @@
         <el-table-column :label="t('common.createdAt')" width="170">
           <template #default="{ row }">{{ formatDateTime(row.createdAt) }}</template>
         </el-table-column>
-        <el-table-column :label="t('common.actions')" width="280" fixed="right">
+        <el-table-column :label="t('common.actions')" width="150" :fixed="appStore.mobile ? false : 'right'">
           <template #default="{ row }">
             <el-button link type="primary" @click="openEdit(row)">{{ t('common.edit') }}</el-button>
-            <el-button link type="primary" @click="openPassword(row)">{{ t('system.users.resetPassword') }}</el-button>
-            <el-button v-if="row.enabled" link type="warning" @click="toggle(row, false)">{{ t('common.disabled') }}</el-button>
-            <el-button v-else link type="success" @click="toggle(row, true)">{{ t('common.enabled') }}</el-button>
-            <el-button link type="danger" @click="remove(row)">{{ t('common.delete') }}</el-button>
+            <el-dropdown trigger="click" @command="(command) => handleRowCommand(row, command)">
+              <el-button link type="primary" :aria-label="t('system.users.moreActions')">
+                {{ t('system.users.moreActions') }}<el-icon class="el-icon--right"><ArrowDown /></el-icon>
+              </el-button>
+              <template #dropdown>
+                <el-dropdown-menu>
+                  <el-dropdown-item command="password">{{ t('system.users.resetPassword') }}</el-dropdown-item>
+                  <el-dropdown-item command="toggle">{{ row.enabled ? t('common.disabled') : t('common.enabled') }}</el-dropdown-item>
+                  <el-dropdown-item command="delete" divided>{{ t('common.delete') }}</el-dropdown-item>
+                </el-dropdown-menu>
+              </template>
+            </el-dropdown>
           </template>
         </el-table-column>
       </el-table>
-      <el-empty v-if="!loading && rows.length === 0" :description="t('system.users.empty')" class="result-block" />
-      <div class="pager">
+      <el-empty v-else :description="t('system.users.empty')" class="result-block" />
+      <div v-if="rows.length" class="pager">
         <el-pagination
           v-model:current-page="page"
           v-model:page-size="size"
@@ -62,7 +74,7 @@
       </div>
     </el-card>
 
-    <el-dialog v-model="createVisible" :title="t('system.users.createTitle')" width="560px">
+    <el-dialog v-model="createVisible" :title="t('system.users.createTitle')" :width="appStore.mobile ? '92%' : '560px'">
       <el-form ref="createFormRef" :model="createForm" :rules="createRules" label-width="auto">
         <el-form-item :label="t('system.users.username')" prop="username">
           <el-input v-model="createForm.username" :placeholder="t('system.users.usernamePlaceholder')" />
@@ -96,7 +108,7 @@
       </template>
     </el-dialog>
 
-    <el-dialog v-model="editVisible" :title="t('system.users.editTitle')" width="560px">
+    <el-dialog v-model="editVisible" :title="t('system.users.editTitle')" :width="appStore.mobile ? '92%' : '560px'">
       <el-form label-width="auto">
         <el-form-item :label="t('system.users.username')">
           <el-input :model-value="editForm.username" disabled />
@@ -127,7 +139,7 @@
       </template>
     </el-dialog>
 
-    <el-dialog v-model="passwordVisible" :title="t('system.users.resetTitle')" width="480px">
+    <el-dialog v-model="passwordVisible" :title="t('system.users.resetTitle')" :width="appStore.mobile ? '92%' : '480px'">
       <el-form label-width="auto">
         <el-form-item :label="t('system.users.username')">
           <el-input :model-value="passwordUsername" disabled />
@@ -149,7 +161,9 @@
 import { computed, onMounted, reactive, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { ElMessage, ElMessageBox, type FormInstance, type FormRules } from 'element-plus';
+import { ArrowDown } from '@element-plus/icons-vue';
 import PanelHeading from '@/components/PanelHeading.vue';
+import { useAppStore } from '@/store/app';
 import { fetchAdminRoles } from '@/api/adminRole';
 import {
   createAdminUser,
@@ -164,6 +178,7 @@ import { roleNameOf } from '@/utils/adminRoleLabel';
 defineOptions({ name: 'UsersPage' });
 
 const { t } = useI18n();
+const appStore = useAppStore();
 
 const loading = ref(false);
 const submitting = ref(false);
@@ -317,6 +332,21 @@ async function toggle(row: AdminUserView, enable: boolean): Promise<void> {
   await updateAdminUser(row.username, { enabled: enable });
   ElMessage.success(enable ? t('system.users.enabledDone') : t('system.users.disabledDone'));
   await load();
+}
+
+/** 行内更多菜单：口令重置、启停与删除。 */
+function handleRowCommand(row: AdminUserView, command: string | number | object): void {
+  if (command === 'password') {
+    openPassword(row);
+    return;
+  }
+  if (command === 'toggle') {
+    void toggle(row, !row.enabled);
+    return;
+  }
+  if (command === 'delete') {
+    void remove(row);
+  }
 }
 
 /** 删除用户。 */

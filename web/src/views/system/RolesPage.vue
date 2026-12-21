@@ -5,13 +5,17 @@
         :kicker="t('common.kicker.rbac')"
         :title="t('system.roles.title')"
         :description="t('system.roles.description')"
-      >
-        <el-button :icon="'Refresh'" :loading="loading" @click="loadAll">{{ t('common.refresh') }}</el-button>
-        <el-button type="primary" :icon="'Plus'" @click="openCreate">{{ t('system.roles.create') }}</el-button>
-      </PanelHeading>
-    </el-card>
-
-    <el-card class="page-card" shadow="never">
+      />
+      <div class="section-bar mt-4">
+        <div class="section-text">
+          <h4>{{ t('system.roles.listTitle') }}</h4>
+          <p>{{ t('system.roles.listHint') }}</p>
+        </div>
+        <div class="toolbar-actions">
+          <el-button :icon="'Refresh'" :loading="loading" @click="loadAll">{{ t('common.refresh') }}</el-button>
+          <el-button type="primary" :icon="'Plus'" @click="openCreate">{{ t('system.roles.create') }}</el-button>
+        </div>
+      </div>
       <el-alert
         class="result-block"
         type="info"
@@ -19,8 +23,8 @@
         show-icon
         :title="t('system.roles.alert')"
       />
-      <el-table v-loading="loading" :data="rows" border stripe class="result-block">
-        <el-table-column :label="t('system.roles.column.role')" min-width="200">
+      <el-table v-if="rows.length || loading" v-loading="loading" :data="rows" border stripe class="result-block">
+        <el-table-column :label="t('system.roles.column.role')" min-width="190">
           <template #default="{ row }">
             <div class="role-cell">
               <span class="role-name">{{ roleName(row) }}</span>
@@ -39,24 +43,33 @@
         <el-table-column :label="t('system.roles.column.permissionCount')" width="120">
           <template #default="{ row }">{{ row.permissions.length }}</template>
         </el-table-column>
-        <el-table-column :label="t('common.description')" min-width="200" show-overflow-tooltip>
+        <el-table-column :label="t('common.description')" min-width="180" show-overflow-tooltip>
           <template #default="{ row }">{{ roleDescription(row) || '-' }}</template>
         </el-table-column>
         <el-table-column :label="t('common.updatedAt')" width="170">
           <template #default="{ row }">{{ formatDateTime(row.updatedAt) }}</template>
         </el-table-column>
-        <el-table-column :label="t('common.actions')" width="200" fixed="right">
+        <el-table-column :label="t('common.actions')" width="150" :fixed="appStore.mobile ? false : 'right'">
           <template #default="{ row }">
             <el-button link type="primary" @click="openEdit(row)">{{ t('common.edit') }}</el-button>
-            <el-button link type="primary" @click="openPermissions(row)">{{ t('system.roles.permission') }}</el-button>
-            <el-button v-if="!row.builtin" link type="danger" @click="remove(row)">{{ t('common.delete') }}</el-button>
+            <el-dropdown trigger="click" @command="(command) => handleRowCommand(row, command)">
+              <el-button link type="primary" :aria-label="t('system.roles.moreActions')">
+                {{ t('system.roles.moreActions') }}<el-icon class="el-icon--right"><ArrowDown /></el-icon>
+              </el-button>
+              <template #dropdown>
+                <el-dropdown-menu>
+                  <el-dropdown-item command="permissions">{{ t('system.roles.permission') }}</el-dropdown-item>
+                  <el-dropdown-item v-if="!row.builtin" command="delete" divided>{{ t('common.delete') }}</el-dropdown-item>
+                </el-dropdown-menu>
+              </template>
+            </el-dropdown>
           </template>
         </el-table-column>
       </el-table>
-      <el-empty v-if="!loading && rows.length === 0" :description="t('system.roles.empty')" class="result-block" />
+      <el-empty v-else :description="t('system.roles.empty')" class="result-block" />
     </el-card>
 
-    <el-dialog v-model="formVisible" :title="editing ? t('system.roles.edit') : t('system.roles.create')" width="760px">
+    <el-dialog v-model="formVisible" :title="editing ? t('system.roles.edit') : t('system.roles.create')" :width="appStore.mobile ? '92%' : '760px'">
       <el-form ref="formRef" :model="form" :rules="formRules" label-width="auto">
         <el-form-item :label="t('system.roles.codeLabel')" prop="code">
           <el-input v-model="form.code" :disabled="editing" :placeholder="t('system.roles.codePlaceholder')" />
@@ -117,7 +130,7 @@
       </template>
     </el-dialog>
 
-    <el-drawer v-model="permissionVisible" :title="drawerTitle" size="42%">
+    <el-drawer v-model="permissionVisible" :title="drawerTitle" :size="appStore.mobile ? '100%' : '42%'">
       <div v-loading="loading">
         <el-descriptions v-if="detail" :column="1" border size="small">
           <el-descriptions-item :label="t('system.roles.code')"><span class="mono">{{ detail.code }}</span></el-descriptions-item>
@@ -151,7 +164,9 @@
 import { computed, nextTick, onMounted, reactive, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { ElMessage, ElMessageBox, type FormInstance, type FormRules, type TreeInstance } from 'element-plus';
+import { ArrowDown } from '@element-plus/icons-vue';
 import PanelHeading from '@/components/PanelHeading.vue';
+import { useAppStore } from '@/store/app';
 import {
   createAdminRole,
   deleteAdminRole,
@@ -166,6 +181,7 @@ import { roleDescriptionOf, roleNameOf } from '@/utils/adminRoleLabel';
 defineOptions({ name: 'RolesPage' });
 
 const { t } = useI18n();
+const appStore = useAppStore();
 
 /** 访问级别选项，与后端 AccessLevel 数值一致；文案随语言切换重算。 */
 const levelOptions = computed(() => [
@@ -441,6 +457,17 @@ async function submitForm(): Promise<void> {
     await loadAll();
   } finally {
     submitting.value = false;
+  }
+}
+
+/** 行内更多菜单：权限查看与删除。 */
+function handleRowCommand(row: AdminRoleView, command: string | number | object): void {
+  if (command === 'permissions') {
+    openPermissions(row);
+    return;
+  }
+  if (command === 'delete') {
+    void remove(row);
   }
 }
 

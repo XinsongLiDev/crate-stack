@@ -1,5 +1,8 @@
 export default {
   'system.users.title': '管理端用户',
+  'system.users.listTitle': '用户列表',
+  'system.users.listHint': '管理后台账号、角色与启停状态。',
+  'system.users.moreActions': '更多',
   'system.users.description':
     '账号口令以 Argon2id 摘要保存，角色引用 admin_role 的编码；停用或改口令会让旧会话立即失效。',
   'system.users.create': '新建用户',

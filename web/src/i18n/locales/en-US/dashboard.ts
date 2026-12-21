@@ -1,5 +1,10 @@
 export default {
   'dashboard.title': 'Overview',
+  'dashboard.tabSelect': 'Overview content',
+  'dashboard.tabOverview': 'Overview',
+  'dashboard.tabShortcuts': 'Shortcuts',
+  'dashboard.overviewTitle': 'Runtime overview',
+  'dashboard.overviewHint': 'Repository scale, storage usage and network environment assessment.',
   'dashboard.description': 'Scale, storage usage and network environment assessment of the Cargo and Rustup repositories.',
   'dashboard.metric.cargoArtifacts': 'Cargo artifacts',
   'dashboard.metric.cargoArtifactsHint': 'crate files registered in the database',

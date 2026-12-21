@@ -1,5 +1,10 @@
 export default {
   'system.memory.title': '内存与缓存',
+  'system.memory.tabSelect': '内存与缓存内容',
+  'system.memory.tabProcess': '进程内存',
+  'system.memory.tabCache': '检索缓存',
+  'system.memory.overviewTitle': '进程内存概览',
+  'system.memory.overviewHint': '当前进程的内存读数与最近采样时间。',
   'system.memory.description':
     '展示当前进程的内存读数与检索缓存占用；Linux、Windows 直接读取系统计数器，其他平台返回空值。',
   'system.memory.autoRefresh': '自动刷新',

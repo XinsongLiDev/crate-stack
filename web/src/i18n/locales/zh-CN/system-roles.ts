@@ -1,5 +1,8 @@
 export default {
   'system.roles.title': '角色与权限',
+  'system.roles.listTitle': '角色列表',
+  'system.roles.listHint': '查看内置与自定义角色的访问级别与权限数量。',
+  'system.roles.moreActions': '更多',
   'system.roles.description': '角色 = 入口访问级别 + 业务权限集合。内置角色不可删除，自定义角色可按权限目录自由组合。',
   'system.roles.create': '新建角色',
   'system.roles.edit': '编辑角色',

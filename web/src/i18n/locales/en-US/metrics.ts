@@ -2,6 +2,14 @@ export default {
   'system.metrics.title': 'Metrics',
   'system.metrics.description':
     'Request metrics are accumulated in real time by the middleware (60-second sliding window); host metrics are sampled periodically by a background task at sample_interval_ms. The snapshot does not include the current request.',
+  'system.metrics.tabSelect': 'Metrics section',
+  'system.metrics.tabOverview': 'Overview',
+  'system.metrics.tabRequests': 'Requests',
+  'system.metrics.tabCores': 'Cores',
+  'system.metrics.tabDisks': 'Disks',
+  'system.metrics.tabHost': 'Host',
+  'system.metrics.overviewTitle': 'Runtime metrics',
+  'system.metrics.overviewHint': 'CPU, memory, load, QPS and latency overview.',
   'system.metrics.autoRefresh': 'Auto refresh',
   'system.metrics.hostUnavailable':
     'Host metrics unavailable (sysinfo initialization failed or the current platform is restricted); request metrics remain valid.',

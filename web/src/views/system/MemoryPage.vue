@@ -5,53 +5,70 @@
         :kicker="t('common.kicker.runtime')"
         :title="t('system.memory.title')"
         :description="t('system.memory.description')"
-      >
-        <el-button :icon="'Refresh'" :loading="loading" @click="load">{{ t('common.refresh') }}</el-button>
-        <el-switch v-model="autoRefresh" :active-text="t('system.memory.autoRefresh')" />
-      </PanelHeading>
-
-      <el-alert v-if="!snapshot.available" type="info" :closable="false" show-icon class="mb">
-        {{ t('system.memory.unsupported', { platform: snapshot.platform || t('system.memory.unknownPlatform') }) }}
-      </el-alert>
-
-      <div class="metric-grid">
-        <div class="metric-card">
-          <div class="metric-label">{{ t('system.memory.rss') }}</div>
-          <div class="metric-value">{{ formatBytes(snapshot.rssBytes) }}</div>
-          <div class="metric-hint">{{ t('system.memory.peakRssHint', { value: formatBytes(snapshot.peakRssBytes) }) }}</div>
-        </div>
-        <div class="metric-card">
-          <div class="metric-label">{{ t('system.memory.virtual') }}</div>
-          <div class="metric-value">{{ formatBytes(snapshot.virtualBytes) }}</div>
-          <div class="metric-hint">{{ t('system.memory.dataHint', { value: formatBytes(snapshot.dataBytes) }) }}</div>
-        </div>
-        <div class="metric-card">
-          <div class="metric-label">{{ t('system.memory.cacheEntries') }}</div>
-          <div class="metric-value">{{ snapshot.searchCacheEntries ?? '-' }}</div>
-          <div class="metric-hint">{{ t('system.memory.cacheLimitHint', { value: snapshot.searchCacheMaxEntries ?? '-' }) }}</div>
-        </div>
-        <div class="metric-card">
-          <div class="metric-label">{{ t('system.memory.platform') }}</div>
-          <div class="metric-value">{{ snapshot.platform || '-' }}</div>
-          <div class="metric-hint">{{ t('system.memory.sampledHint', { time: lastLoadedAt || '-' }) }}</div>
-        </div>
-      </div>
-    </el-card>
-
-    <el-card class="page-card" shadow="never">
-      <PanelHeading
-        :kicker="t('common.kicker.cache')"
-        :title="t('system.memory.cacheTitle')"
-        :description="t('system.memory.cacheDescription')"
       />
-      <el-progress
-        :percentage="cachePercent"
-        :status="cachePercent >= 90 ? 'warning' : undefined"
-        :stroke-width="16"
-      />
-      <p class="text-muted text-[13px] mt-2.5 mb-0">
-        {{ t('system.memory.cacheUsagePrefix', { used: snapshot.searchCacheEntries ?? 0, max: snapshot.searchCacheMaxEntries ?? 0, percent: cachePercent }) }}<code>[search].cache_max_entries</code>{{ t('system.memory.cacheUsageMid') }}<code>RSP_SEARCH__CACHE_MAX_ENTRIES</code>{{ t('system.memory.cacheUsageSuffix') }}
-      </p>
+      <el-select v-model="activeTab" class="mb-3 w-full sm:hidden" :aria-label="t('system.memory.tabSelect')">
+        <el-option :label="t('system.memory.tabProcess')" value="process" />
+        <el-option :label="t('system.memory.tabCache')" value="cache" />
+      </el-select>
+      <el-tabs v-model="activeTab" class="page-tabs debug-tabs">
+        <el-tab-pane :label="t('system.memory.tabProcess')" name="process">
+          <div class="section-bar">
+            <div class="section-text">
+              <h4>{{ t('system.memory.overviewTitle') }}</h4>
+              <p>{{ t('system.memory.overviewHint') }}</p>
+            </div>
+            <div class="toolbar-actions">
+              <el-switch v-model="autoRefresh" :active-text="t('system.memory.autoRefresh')" />
+              <el-button :icon="'Refresh'" :loading="loading" @click="load">{{ t('common.refresh') }}</el-button>
+            </div>
+          </div>
+          <div class="result-block">
+            <el-alert v-if="!snapshot.available" type="info" :closable="false" show-icon class="mb-3">
+              {{ t('system.memory.unsupported', { platform: snapshot.platform || t('system.memory.unknownPlatform') }) }}
+            </el-alert>
+            <div class="metric-grid">
+              <div class="metric-card">
+                <div class="metric-label">{{ t('system.memory.rss') }}</div>
+                <div class="metric-value">{{ formatBytes(snapshot.rssBytes) }}</div>
+                <div class="metric-hint">{{ t('system.memory.peakRssHint', { value: formatBytes(snapshot.peakRssBytes) }) }}</div>
+              </div>
+              <div class="metric-card">
+                <div class="metric-label">{{ t('system.memory.virtual') }}</div>
+                <div class="metric-value">{{ formatBytes(snapshot.virtualBytes) }}</div>
+                <div class="metric-hint">{{ t('system.memory.dataHint', { value: formatBytes(snapshot.dataBytes) }) }}</div>
+              </div>
+              <div class="metric-card">
+                <div class="metric-label">{{ t('system.memory.cacheEntries') }}</div>
+                <div class="metric-value">{{ snapshot.searchCacheEntries ?? '-' }}</div>
+                <div class="metric-hint">{{ t('system.memory.cacheLimitHint', { value: snapshot.searchCacheMaxEntries ?? '-' }) }}</div>
+              </div>
+              <div class="metric-card">
+                <div class="metric-label">{{ t('system.memory.platform') }}</div>
+                <div class="metric-value">{{ snapshot.platform || '-' }}</div>
+                <div class="metric-hint">{{ t('system.memory.sampledHint', { time: lastLoadedAt || '-' }) }}</div>
+              </div>
+            </div>
+          </div>
+        </el-tab-pane>
+        <el-tab-pane :label="t('system.memory.tabCache')" name="cache">
+          <div class="section-bar">
+            <div class="section-text">
+              <h4>{{ t('system.memory.cacheTitle') }}</h4>
+              <p>{{ t('system.memory.cacheDescription') }}</p>
+            </div>
+          </div>
+          <div class="result-block">
+            <el-progress
+              :percentage="cachePercent"
+              :status="cachePercent >= 90 ? 'warning' : undefined"
+              :stroke-width="16"
+            />
+            <p class="text-muted text-[13px] mt-2.5 mb-0">
+              {{ t('system.memory.cacheUsagePrefix', { used: snapshot.searchCacheEntries ?? 0, max: snapshot.searchCacheMaxEntries ?? 0, percent: cachePercent }) }}<code>[search].cache_max_entries</code>{{ t('system.memory.cacheUsageMid') }}<code>RSP_SEARCH__CACHE_MAX_ENTRIES</code>{{ t('system.memory.cacheUsageSuffix') }}
+            </p>
+          </div>
+        </el-tab-pane>
+      </el-tabs>
     </el-card>
   </div>
 </template>
@@ -69,6 +86,7 @@ defineOptions({ name: 'SystemMemoryPage' });
 
 const { t } = useI18n();
 
+const activeTab = ref('process');
 const loading = ref(false);
 const autoRefresh = ref(false);
 const lastLoadedAt = ref('');

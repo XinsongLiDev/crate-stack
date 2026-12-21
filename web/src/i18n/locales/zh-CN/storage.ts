@@ -1,5 +1,10 @@
 export default {
   'system.storage.title': '本地存储',
+  'system.storage.tabSelect': '本地存储内容',
+  'system.storage.tabOverview': '容量概览',
+  'system.storage.tabDirs': '目录明细',
+  'system.storage.overviewTitle': '存储容量概览',
+  'system.storage.overviewHint': '存储根目录占用、文件系统容量与登记字节。',
   'system.storage.description':
     '默认只读文件系统容量与数据库登记字节，一次 statvfs 加一条聚合查询就够，不遍历磁盘；需要磁盘上的真实目录占用与孤儿文件时再做深度扫描。',
   'system.storage.deepScan': '深度扫描',

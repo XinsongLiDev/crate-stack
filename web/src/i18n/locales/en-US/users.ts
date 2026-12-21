@@ -1,5 +1,8 @@
 export default {
   'system.users.title': 'Admin users',
+  'system.users.listTitle': 'User list',
+  'system.users.listHint': 'Manage admin accounts, roles and enabled state.',
+  'system.users.moreActions': 'More',
   'system.users.description':
     'Passwords are stored as Argon2id digests and roles reference the admin_role code; disabling an account or changing its password invalidates existing sessions immediately.',
   'system.users.create': 'New user',

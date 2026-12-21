@@ -1,5 +1,10 @@
 export default {
   'dashboard.title': '运行概览',
+  'dashboard.tabSelect': '运行概览内容',
+  'dashboard.tabOverview': '概览',
+  'dashboard.tabShortcuts': '常用入口',
+  'dashboard.overviewTitle': '运行概览',
+  'dashboard.overviewHint': '仓库规模、存储占用与网络环境判定。',
   'dashboard.description': 'Cargo 与 Rustup 双协议仓库的规模、存储占用和网络环境判定。',
   'dashboard.metric.cargoArtifacts': 'Cargo 制品',
   'dashboard.metric.cargoArtifactsHint': '数据库登记的 crate 文件数',

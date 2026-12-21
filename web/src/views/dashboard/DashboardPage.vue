@@ -5,44 +5,56 @@
         :kicker="t('common.kicker.dashboard')"
         :title="t('dashboard.title')"
         :description="t('dashboard.description')"
-      >
-        <el-button :icon="'Refresh'" :loading="statsLoading || envLoading" @click="loadAll">{{ t('common.refresh') }}</el-button>
-      </PanelHeading>
-    </el-card>
-
-    <div v-loading="statsLoading" class="metric-grid">
-      <div class="metric-card">
-        <div class="metric-label">{{ t('dashboard.metric.cargoArtifacts') }}</div>
-        <div class="metric-value">{{ stats.cargoArtifacts ?? '-' }}</div>
-        <div class="metric-hint">{{ t('dashboard.metric.cargoArtifactsHint') }}</div>
-      </div>
-      <div class="metric-card">
-        <div class="metric-label">{{ t('dashboard.metric.cargoVersions') }}</div>
-        <div class="metric-value">{{ stats.cargoRegistryVersions ?? '-' }}</div>
-        <div class="metric-hint">{{ t('dashboard.metric.cargoVersionsHint') }}</div>
-      </div>
-      <div class="metric-card">
-        <div class="metric-label">{{ t('dashboard.metric.rustupArtifacts') }}</div>
-        <div class="metric-value">{{ stats.rustupArtifacts ?? '-' }}</div>
-        <div class="metric-hint">{{ t('dashboard.metric.rustupArtifactsHint') }}</div>
-      </div>
-      <div class="metric-card">
-        <div class="metric-label">{{ t('dashboard.metric.repositories') }}</div>
-        <div class="metric-value">{{ stats.repositories ?? '-' }}</div>
-        <div class="metric-hint">{{ t('dashboard.metric.repositoriesHint') }}</div>
-      </div>
-      <div class="metric-card">
-        <div class="metric-label">{{ t('dashboard.metric.storage') }}</div>
-        <div class="metric-value">{{ formatBytes(stats.storageBytes) }}</div>
-        <div class="metric-hint">{{ t('dashboard.metric.storageHint') }}</div>
-      </div>
-    </div>
-
-    <el-row :gutter="12">
-      <el-col :xs="24" :lg="12">
-        <el-card class="page-card" shadow="never">
-          <PanelHeading :kicker="t('common.kicker.environment')" :title="t('dashboard.env.title')" :description="t('dashboard.env.description')" />
-          <el-descriptions v-loading="envLoading" :column="1" border>
+      />
+      <el-select v-model="activeTab" class="mb-3 w-full sm:hidden" :aria-label="t('dashboard.tabSelect')">
+        <el-option :label="t('dashboard.tabOverview')" value="overview" />
+        <el-option :label="t('dashboard.tabShortcuts')" value="shortcuts" />
+      </el-select>
+      <el-tabs v-model="activeTab" class="page-tabs debug-tabs">
+        <el-tab-pane :label="t('dashboard.tabOverview')" name="overview">
+          <div class="section-bar">
+            <div class="section-text">
+              <h4>{{ t('dashboard.overviewTitle') }}</h4>
+              <p>{{ t('dashboard.overviewHint') }}</p>
+            </div>
+            <div class="toolbar-actions">
+              <el-button :icon="'Refresh'" :loading="statsLoading || envLoading" @click="loadAll">{{ t('common.refresh') }}</el-button>
+            </div>
+          </div>
+          <div v-loading="statsLoading" class="metric-grid result-block">
+            <div class="metric-card">
+              <div class="metric-label">{{ t('dashboard.metric.cargoArtifacts') }}</div>
+              <div class="metric-value">{{ stats.cargoArtifacts ?? '-' }}</div>
+              <div class="metric-hint">{{ t('dashboard.metric.cargoArtifactsHint') }}</div>
+            </div>
+            <div class="metric-card">
+              <div class="metric-label">{{ t('dashboard.metric.cargoVersions') }}</div>
+              <div class="metric-value">{{ stats.cargoRegistryVersions ?? '-' }}</div>
+              <div class="metric-hint">{{ t('dashboard.metric.cargoVersionsHint') }}</div>
+            </div>
+            <div class="metric-card">
+              <div class="metric-label">{{ t('dashboard.metric.rustupArtifacts') }}</div>
+              <div class="metric-value">{{ stats.rustupArtifacts ?? '-' }}</div>
+              <div class="metric-hint">{{ t('dashboard.metric.rustupArtifactsHint') }}</div>
+            </div>
+            <div class="metric-card">
+              <div class="metric-label">{{ t('dashboard.metric.repositories') }}</div>
+              <div class="metric-value">{{ stats.repositories ?? '-' }}</div>
+              <div class="metric-hint">{{ t('dashboard.metric.repositoriesHint') }}</div>
+            </div>
+            <div class="metric-card">
+              <div class="metric-label">{{ t('dashboard.metric.storage') }}</div>
+              <div class="metric-value">{{ formatBytes(stats.storageBytes) }}</div>
+              <div class="metric-hint">{{ t('dashboard.metric.storageHint') }}</div>
+            </div>
+          </div>
+          <div class="section-bar mt-6">
+            <div class="section-text">
+              <h4>{{ t('dashboard.env.title') }}</h4>
+              <p>{{ t('dashboard.env.description') }}</p>
+            </div>
+          </div>
+          <el-descriptions v-loading="envLoading" :column="1" border class="result-block">
             <el-descriptions-item :label="t('dashboard.env.deploymentMode')">
               <el-tag :type="deploymentTagType" effect="plain">{{ deploymentLabel }}</el-tag>
             </el-descriptions-item>
@@ -62,20 +74,23 @@
               <span v-else class="text-muted">{{ t('common.none') }}</span>
             </el-descriptions-item>
           </el-descriptions>
-        </el-card>
-      </el-col>
-      <el-col :xs="24" :lg="12">
-        <el-card class="page-card" shadow="never">
-          <PanelHeading :kicker="t('common.kicker.shortcuts')" :title="t('dashboard.shortcuts.title')" :description="t('dashboard.shortcuts.description')" />
-          <div class="shortcut-grid">
+        </el-tab-pane>
+        <el-tab-pane :label="t('dashboard.tabShortcuts')" name="shortcuts">
+          <div class="section-bar">
+            <div class="section-text">
+              <h4>{{ t('dashboard.shortcuts.title') }}</h4>
+              <p>{{ t('dashboard.shortcuts.description') }}</p>
+            </div>
+          </div>
+          <div class="shortcut-grid result-block">
             <el-button v-for="item in shortcuts" :key="item.path" class="shortcut" @click="router.push(item.path)">
               <el-icon><component :is="item.icon" /></el-icon>
               <span>{{ item.title }}</span>
             </el-button>
           </div>
-        </el-card>
-      </el-col>
-    </el-row>
+        </el-tab-pane>
+      </el-tabs>
+    </el-card>
   </div>
 </template>
 
@@ -93,6 +108,7 @@ defineOptions({ name: 'DashboardPage' });
 
 const { t } = useI18n();
 const router = useRouter();
+const activeTab = ref('overview');
 const statsLoading = ref(false);
 const envLoading = ref(false);
 const env = ref<NetworkEnvironmentResponse | null>(null);

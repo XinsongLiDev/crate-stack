@@ -1,5 +1,8 @@
 export default {
   'system.roles.title': 'Roles & permissions',
+  'system.roles.listTitle': 'Role list',
+  'system.roles.listHint': 'Inspect access levels and permission counts for built-in and custom roles.',
+  'system.roles.moreActions': 'More',
   'system.roles.description': 'A role is an entry access level plus a set of business permissions. Built-in roles cannot be deleted; custom roles can combine any permissions from the catalog.',
   'system.roles.create': 'New role',
   'system.roles.edit': 'Edit role',
