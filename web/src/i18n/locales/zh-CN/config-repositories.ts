@@ -1,6 +1,9 @@
 export default {
   'config.repositories.title': '仓库与代理成员',
   'config.repositories.description': '配置 Cargo / Rustup 仓库以及它们使用的上游代理成员顺序。',
+  'config.repositories.listTitle': '仓库列表',
+  'config.repositories.listHint': '查看仓库列表并进入配置，调整代理成员优先级。',
+  'config.repositories.empty': '暂无仓库配置',
   'config.repositories.create': '新建仓库',
   'config.repositories.code': '编码',
   'config.repositories.codePlaceholder': '例如 cargo-hosted',

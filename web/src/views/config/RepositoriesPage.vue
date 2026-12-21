@@ -1,14 +1,18 @@
 <template>
   <div class="page-container">
     <el-card class="page-card" shadow="never">
-      <PanelHeading :kicker="t('common.kicker.repositories')" :title="t('config.repositories.title')" :description="t('config.repositories.description')">
-        <el-button :icon="'Refresh'" :loading="loading" @click="load">{{ t('common.refresh') }}</el-button>
-        <el-button type="primary" :icon="'Plus'" @click="openCreate">{{ t('config.repositories.create') }}</el-button>
-      </PanelHeading>
-    </el-card>
-
-    <el-card class="page-card" shadow="never">
-      <el-table v-loading="loading" :data="rows" border stripe>
+      <PanelHeading :kicker="t('common.kicker.repositories')" :title="t('config.repositories.title')" :description="t('config.repositories.description')" />
+      <div class="section-bar mt-4">
+        <div class="section-text">
+          <h4>{{ t('config.repositories.listTitle') }}</h4>
+          <p>{{ t('config.repositories.listHint') }}</p>
+        </div>
+        <div class="toolbar-actions">
+          <el-button :icon="'Refresh'" :loading="loading" @click="load">{{ t('common.refresh') }}</el-button>
+          <el-button type="primary" :icon="'Plus'" @click="openCreate">{{ t('config.repositories.create') }}</el-button>
+        </div>
+      </div>
+      <el-table v-if="rows.length || loading" v-loading="loading" :data="rows" border stripe class="result-block">
         <el-table-column prop="id" :label="t('common.id')" width="70" />
         <el-table-column prop="code" :label="t('config.repositories.code')" min-width="140" />
         <el-table-column prop="name" :label="t('common.name')" min-width="160" />
@@ -26,14 +30,15 @@
         <el-table-column :label="t('common.updatedAt')" width="170">
           <template #default="{ row }">{{ formatDateTime(row.updatedAt) }}</template>
         </el-table-column>
-        <el-table-column :label="t('common.actions')" width="180" fixed="right">
+        <el-table-column :label="t('common.actions')" width="160" :fixed="appStore.mobile ? false : 'right'">
           <template #default="{ row }">
             <el-button link type="primary" @click="openConfig(row)">{{ t('config.repositories.config') }}</el-button>
             <el-button link type="danger" @click="remove(row)">{{ t('common.delete') }}</el-button>
           </template>
         </el-table-column>
       </el-table>
-      <div class="pager">
+      <el-empty v-else-if="!loading" :description="t('config.repositories.empty')" class="result-block" />
+      <div v-if="rows.length" class="pager">
         <el-pagination
           v-model:current-page="page"
           v-model:page-size="size"
@@ -46,7 +51,7 @@
       </div>
     </el-card>
 
-    <el-dialog v-model="createVisible" :title="t('config.repositories.create')" width="560px">
+    <el-dialog v-model="createVisible" :title="t('config.repositories.create')" :width="appStore.mobile ? '92%' : '560px'">
       <el-form ref="createFormRef" :model="createForm" :rules="rules" label-width="auto">
         <el-form-item :label="t('config.repositories.code')" prop="code">
           <el-input v-model="createForm.code" :placeholder="t('config.repositories.codePlaceholder')" />
@@ -90,7 +95,7 @@
       </template>
     </el-dialog>
 
-    <el-drawer v-model="configVisible" :title="t('config.repositories.drawerTitle', { code: configForm.code })" size="620px">
+    <el-drawer v-model="configVisible" :title="t('config.repositories.drawerTitle', { code: configForm.code })" :size="appStore.mobile ? '100%' : '620px'">
       <el-form label-width="auto">
         <el-form-item :label="t('config.repositories.code')">
           <el-input v-model="configForm.code" disabled />
@@ -146,6 +151,7 @@ import { useI18n } from 'vue-i18n';
 import { ElMessage, ElMessageBox, type FormInstance, type FormRules } from 'element-plus';
 import DragSortList from '@/components/DragSortList.vue';
 import PanelHeading from '@/components/PanelHeading.vue';
+import { useAppStore } from '@/store/app';
 import {
   createRepositoryConfig,
   deleteRepositoryConfig,
@@ -166,6 +172,7 @@ import { formatDateTime } from '@/utils/format';
 defineOptions({ name: 'RepositoryConfigPage' });
 
 const { t } = useI18n();
+const appStore = useAppStore();
 
 /** 代理仓库分页拉取的单页大小，等于后端 `DEFAULT_MAX_SIZE`。 */
 const PROXY_PAGE_SIZE = 100;

@@ -1,6 +1,9 @@
 export default {
   'config.repositories.title': 'Repositories and Proxy Members',
   'config.repositories.description': 'Configure Cargo / Rustup repositories and the order of upstream proxy members they use.',
+  'config.repositories.listTitle': 'Repository list',
+  'config.repositories.listHint': 'Browse repositories and open configuration to adjust proxy member priority.',
+  'config.repositories.empty': 'No repositories configured',
   'config.repositories.create': 'New repository',
   'config.repositories.code': 'Code',
   'config.repositories.codePlaceholder': 'e.g. cargo-hosted',
