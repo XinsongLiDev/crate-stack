@@ -1,6 +1,8 @@
 export default {
   'rustup.sync.title': 'Sync tasks',
   'rustup.sync.description': 'Pull toolchains from upstream by channel or version; pause, resume, stop and retry failed files.',
+  'rustup.sync.listTitle': 'Sync task list',
+  'rustup.sync.listHint': 'Filter tasks by status. Row actions change with task status; use More to stop or delete a task.',
   'rustup.sync.allStatuses': 'All statuses',
   'rustup.sync.newTask': 'New sync task',
   'rustup.sync.requestedVersion': 'Requested version',

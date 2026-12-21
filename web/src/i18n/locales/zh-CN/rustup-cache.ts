@@ -11,6 +11,8 @@ export default {
   'rustup.cache.selectedHint': '仅代理缓存条目可勾选裁剪',
   'rustup.cache.filterTitle': '筛选缓存',
   'rustup.cache.filterHint': '关键字支持匹配缓存键、存储路径、摘要或包信息，其余条件从下拉列表选择；单次裁剪上限 500 条。快照包文件与本地 manifest 不参与裁剪。',
+  'rustup.cache.advancedFilter': '高级筛选',
+  'rustup.cache.trimActions': '裁剪缓存',
   'rustup.cache.keywordPlaceholder': '匹配缓存键、存储路径、摘要或包信息',
   'rustup.cache.namespace': '命名空间',
   'rustup.cache.allNamespaces': '全部 rustup 命名空间',

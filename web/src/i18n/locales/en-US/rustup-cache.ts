@@ -11,6 +11,8 @@ export default {
   'rustup.cache.selectedHint': 'Only proxy cache entries can be selected for trimming',
   'rustup.cache.filterTitle': 'Filter cache',
   'rustup.cache.filterHint': 'Keyword matches cache key, storage path, digest or package info; all other filters are chosen from dropdowns. A single trim is capped at 500 entries; snapshot files and local manifests are not trimmed.',
+  'rustup.cache.advancedFilter': 'Advanced filters',
+  'rustup.cache.trimActions': 'Trim cache',
   'rustup.cache.keywordPlaceholder': 'Matches cache key, storage path, digest or package info',
   'rustup.cache.namespace': 'Namespace',
   'rustup.cache.allNamespaces': 'All rustup namespaces',

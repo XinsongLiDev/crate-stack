@@ -1,18 +1,35 @@
 <template>
   <div class="page-container">
     <el-card class="page-card" shadow="never">
-      <PanelHeading :kicker="t('common.kicker.sync')" :title="t('rustup.sync.title')" :description="t('rustup.sync.description')">
-        <el-select v-model="statusFilter" clearable :placeholder="t('rustup.sync.allStatuses')" class="w-[160px]" @change="search">
-          <el-option v-for="item in RustupSyncTaskStatusOptions" :key="item.code" :label="textOf(item)" :value="item.code" />
-        </el-select>
-        <el-button type="primary" :icon="'Plus'" @click="openCreate">{{ t('rustup.sync.newTask') }}</el-button>
-        <el-button :icon="'Refresh'" :loading="loading" @click="load">{{ t('common.refresh') }}</el-button>
-      </PanelHeading>
+      <PanelHeading :kicker="t('common.kicker.sync')" :title="t('rustup.sync.title')" :description="t('rustup.sync.description')" />
 
-      <el-table v-loading="loading" :data="rows" border stripe @row-dblclick="openLive">
+      <div class="section-bar mt-4">
+        <div class="section-text">
+          <h4>{{ t('rustup.sync.listTitle') }}</h4>
+          <p>{{ t('rustup.sync.listHint') }}</p>
+        </div>
+        <div class="toolbar-actions">
+          <el-button type="primary" :icon="'Plus'" @click="openCreate">{{ t('rustup.sync.newTask') }}</el-button>
+          <el-button :icon="'Refresh'" :loading="loading" @click="load">{{ t('common.refresh') }}</el-button>
+        </div>
+      </div>
+
+      <el-form class="query-form" label-width="auto" @submit.prevent>
+        <el-form-item :label="t('common.status')">
+          <el-select v-model="statusFilter" clearable :placeholder="t('rustup.sync.allStatuses')" class="w-[220px] max-w-full">
+            <el-option v-for="item in RustupSyncTaskStatusOptions" :key="item.code" :label="textOf(item)" :value="item.code" />
+          </el-select>
+        </el-form-item>
+      </el-form>
+      <div class="form-actions">
+        <el-button type="primary" :icon="'Search'" :loading="loading" @click="search">{{ t('common.search') }}</el-button>
+        <el-button :icon="'RefreshLeft'" @click="resetFilter">{{ t('common.reset') }}</el-button>
+      </div>
+
+      <el-table v-loading="loading" class="result-block" :data="rows" border stripe @row-dblclick="openLive">
         <el-table-column prop="id" label="ID" width="80" />
-        <el-table-column prop="requestedVersion" :label="t('rustup.sync.requestedVersion')" min-width="130" />
-        <el-table-column prop="resolvedVersion" :label="t('rustup.sync.resolvedVersion')" min-width="130" />
+        <el-table-column prop="requestedVersion" :label="t('rustup.sync.requestedVersion')" min-width="130" show-overflow-tooltip />
+        <el-table-column prop="resolvedVersion" :label="t('rustup.sync.resolvedVersion')" min-width="130" show-overflow-tooltip />
         <el-table-column :label="t('rustup.sync.mode')" width="100">
           <template #default="{ row }">
             <el-tag :type="tagTypeOf(RustupSnapshotModeOptions, row.syncMode)" effect="plain">
@@ -30,23 +47,35 @@
         <el-table-column :label="t('rustup.sync.phase')" width="100">
           <template #default="{ row }">{{ labelOf(RustupSyncTaskPhaseOptions, row.phase) }}</template>
         </el-table-column>
-        <el-table-column :label="t('rustup.sync.progress')" min-width="180">
+        <el-table-column :label="t('rustup.sync.progress')" min-width="220">
           <template #default="{ row }">
             <el-progress :percentage="percentOf(row)" :status="row.status === 8 ? 'exception' : row.status === 6 ? 'success' : undefined" />
             <span class="text-muted">{{ t('rustup.sync.fileProgress', { finished: row.finishedFiles ?? 0, total: row.totalFiles ?? 0, failed: row.failedFiles ?? 0 }) }} · {{ formatBytes(row.downloadedBytes) }} / {{ formatBytes(row.totalBytes) }}</span>
           </template>
         </el-table-column>
-        <el-table-column :label="t('common.actions')" width="380" fixed="right">
+        <el-table-column :label="t('common.actions')" width="190" :fixed="appStore.mobile ? false : 'right'">
           <template #default="{ row }">
             <el-button link type="primary" @click="openLive(row)">{{ t('rustup.sync.live') }}</el-button>
-            <el-button link type="primary" :disabled="!canSupplement(row)" @click="openSupplement(row)">{{ t('rustup.sync.supplement') }}</el-button>
-            <el-button link type="primary" :disabled="!canPause(row)" @click="control(row, 'pause')">{{ t('rustup.sync.pause') }}</el-button>
-            <el-button link type="primary" :disabled="!canResume(row)" @click="control(row, 'resume')">{{ t('rustup.sync.resume') }}</el-button>
-            <el-button link type="warning" :disabled="!isActive(row)" @click="control(row, 'stop')">{{ t('rustup.sync.stop') }}</el-button>
-            <el-button link type="danger" @click="remove(row)">{{ t('common.delete') }}</el-button>
+            <el-button v-if="canPause(row)" link type="primary" @click="control(row, 'pause')">{{ t('rustup.sync.pause') }}</el-button>
+            <el-button v-else-if="canResume(row)" link type="primary" @click="control(row, 'resume')">{{ t('rustup.sync.resume') }}</el-button>
+            <el-button v-else-if="isActive(row)" link type="warning" @click="control(row, 'stop')">{{ t('rustup.sync.stop') }}</el-button>
+            <el-button v-else-if="canSupplement(row)" link type="primary" @click="openSupplement(row)">{{ t('rustup.sync.supplement') }}</el-button>
+            <el-dropdown trigger="click" @command="(command) => handleRowCommand(row, command)">
+              <el-button link type="primary">
+                {{ t('common.more') }}
+                <el-icon class="ml-1"><ArrowDown /></el-icon>
+              </el-button>
+              <template #dropdown>
+                <el-dropdown-menu>
+                  <el-dropdown-item v-if="isActive(row) && (canPause(row) || canResume(row))" command="stop">{{ t('rustup.sync.stop') }}</el-dropdown-item>
+                  <el-dropdown-item command="delete" :divided="isActive(row) && (canPause(row) || canResume(row))">{{ t('common.delete') }}</el-dropdown-item>
+                </el-dropdown-menu>
+              </template>
+            </el-dropdown>
           </template>
         </el-table-column>
       </el-table>
+      <el-empty v-if="!loading && rows.length === 0" :description="t('common.empty')" />
       <div class="pager">
         <el-pagination
           v-model:current-page="page"
@@ -86,6 +115,7 @@ import {
   textOf
 } from '@/api/enums';
 import type { RustupSyncTaskResponse } from '@/api/types';
+import { useAppStore } from '@/store/app';
 import { formatBytes } from '@/utils/format';
 import RustupSyncTaskCreateDialog from './components/RustupSyncTaskCreateDialog.vue';
 import RustupSyncTaskLiveDrawer from './components/RustupSyncTaskLiveDrawer.vue';
@@ -94,6 +124,7 @@ import { rustupTaskProgressPercent } from './rustupProgress';
 defineOptions({ name: 'RustupSyncTasksPage' });
 
 const { t } = useI18n();
+const appStore = useAppStore();
 
 const loading = ref(false);
 const rows = ref<RustupSyncTaskResponse[]>([]);
@@ -151,6 +182,12 @@ function search(): void {
   load();
 }
 
+/** 重置状态筛选。 */
+function resetFilter(): void {
+  statusFilter.value = undefined;
+  search();
+}
+
 /** 打开实时抽屉。 */
 function openLive(row: RustupSyncTaskResponse): void {
   liveRow.value = row;
@@ -180,6 +217,18 @@ async function control(row: RustupSyncTaskResponse, action: RustupSyncTaskAction
   const result = await controlRustupSyncTask(row.id, action);
   ElMessage.success(result.message || t('rustup.sync.actionSubmitted'));
   await load();
+}
+
+/** 处理行内更多菜单动作。 */
+function handleRowCommand(row: RustupSyncTaskResponse, command: string | number | object): void {
+  const action = String(command);
+  if (action === 'stop') {
+    void control(row, 'stop');
+    return;
+  }
+  if (action === 'delete') {
+    void remove(row);
+  }
 }
 
 /** 删除任务。 */

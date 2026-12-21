@@ -1,6 +1,8 @@
 export default {
   'rustup.sync.title': '同步任务',
   'rustup.sync.description': '按通道或版本从上游拉取工具链，可暂停、恢复、停止与重试失败文件。',
+  'rustup.sync.listTitle': '同步任务列表',
+  'rustup.sync.listHint': '按状态筛选任务；行内操作随任务状态变化，更多操作可停止或删除任务。',
   'rustup.sync.allStatuses': '全部状态',
   'rustup.sync.newTask': '新建同步任务',
   'rustup.sync.requestedVersion': '请求版本',

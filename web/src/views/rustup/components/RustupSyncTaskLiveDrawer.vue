@@ -1,5 +1,5 @@
 <template>
-  <el-drawer :model-value="modelValue" :title="liveTitle" size="72%" @update:model-value="onVisibleChange" @closed="stopPolling">
+  <el-drawer :model-value="modelValue" :title="liveTitle" :size="appStore.mobile ? '100%' : '72%'" @update:model-value="onVisibleChange" @closed="stopPolling">
     <template v-if="live">
       <div class="metric-grid">
         <div class="metric-card">
@@ -96,6 +96,7 @@ import {
   textOf
 } from '@/api/enums';
 import type { RustupSyncTaskLiveResponse, RustupSyncTaskResponse } from '@/api/types';
+import { useAppStore } from '@/store/app';
 import { formatBytes, formatDateTime } from '@/utils/format';
 
 defineOptions({ name: 'RustupSyncTaskLiveDrawer' });
@@ -117,6 +118,7 @@ const emit = defineEmits<{
 }>();
 
 const { t } = useI18n();
+const appStore = useAppStore();
 
 const live = ref<RustupSyncTaskLiveResponse | null>(null);
 const filePage = ref(1);

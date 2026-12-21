@@ -30,6 +30,21 @@
               <h4>{{ t('rustup.cache.filterTitle') }}</h4>
               <p>{{ t('rustup.cache.filterHint') }}</p>
             </div>
+            <div class="toolbar-actions">
+              <el-dropdown trigger="click" :disabled="trimming" @command="handleTrimCommand">
+                <el-button :loading="trimming">
+                  {{ t('rustup.cache.trimActions') }}
+                  <el-icon class="ml-1"><ArrowDown /></el-icon>
+                </el-button>
+                <template #dropdown>
+                  <el-dropdown-menu>
+                    <el-dropdown-item command="dryRunSelected" :disabled="!selectedIds.length">{{ t('rustup.cache.dryRunSelected') }}</el-dropdown-item>
+                    <el-dropdown-item command="deleteSelected" :disabled="!selectedIds.length">{{ t('rustup.cache.deleteSelected') }}</el-dropdown-item>
+                    <el-dropdown-item command="trimByFilter" :disabled="trimFilterDisabled" divided>{{ t('rustup.cache.trimByFilter') }}</el-dropdown-item>
+                  </el-dropdown-menu>
+                </template>
+              </el-dropdown>
+            </div>
           </div>
 
           <el-form class="query-form filter-grid" label-width="auto" @submit.prevent>
@@ -54,41 +69,42 @@
                 <el-option v-for="item in platformOptions" :key="item" :label="item" :value="item" />
               </el-select>
             </el-form-item>
-            <el-form-item :label="t('rustup.cache.component')">
-              <el-select v-model="query.component" clearable filterable :loading="optionLoading" :placeholder="t('rustup.cache.componentPlaceholder')" class="w-full">
-                <el-option v-for="item in componentOptions" :key="item" :label="item" :value="item" />
-              </el-select>
-            </el-form-item>
             <el-form-item :label="t('rustup.cache.fileType')">
               <el-select v-model="query.fileType" clearable :placeholder="t('rustup.cache.allFileTypes')" class="w-full">
                 <el-option v-for="item in RustupCacheFileTypeOptions" :key="item.code" :label="textOf(item)" :value="item.code" />
               </el-select>
             </el-form-item>
-            <el-form-item :label="t('rustup.cache.source')">
-              <el-select v-model="query.source" clearable :placeholder="t('rustup.cache.allSources')" class="w-full">
-                <el-option v-for="item in RustupCacheSourceOptions" :key="item.code" :label="textOf(item)" :value="item.code" />
-              </el-select>
-            </el-form-item>
-            <el-form-item :label="t('rustup.cache.namespace')">
-              <el-select v-model="query.namespace" clearable :placeholder="t('rustup.cache.allNamespaces')" class="w-full">
-                <el-option v-for="item in namespaceOptions" :key="item.code" :label="textOf(item)" :value="item.code" />
-              </el-select>
-            </el-form-item>
-            <el-form-item :label="t('rustup.cache.sourceProxy')">
-              <el-select v-model="query.proxyRepositoryId" clearable filterable :loading="proxyLoading" :placeholder="t('rustup.cache.allProxies')" class="w-full">
-                <el-option v-for="item in proxyOptions" :key="item.id" :label="`${item.name} · ${item.code}`" :value="item.id" />
-              </el-select>
-            </el-form-item>
           </el-form>
+          <el-collapse v-model="entriesAdvancedOpen" class="mt-2">
+            <el-collapse-item name="advanced" :title="t('rustup.cache.advancedFilter')">
+              <el-form class="query-form filter-grid" label-width="auto" @submit.prevent>
+                <el-form-item :label="t('rustup.cache.component')">
+                  <el-select v-model="query.component" clearable filterable :loading="optionLoading" :placeholder="t('rustup.cache.componentPlaceholder')" class="w-full">
+                    <el-option v-for="item in componentOptions" :key="item" :label="item" :value="item" />
+                  </el-select>
+                </el-form-item>
+                <el-form-item :label="t('rustup.cache.source')">
+                  <el-select v-model="query.source" clearable :placeholder="t('rustup.cache.allSources')" class="w-full">
+                    <el-option v-for="item in RustupCacheSourceOptions" :key="item.code" :label="textOf(item)" :value="item.code" />
+                  </el-select>
+                </el-form-item>
+                <el-form-item :label="t('rustup.cache.namespace')">
+                  <el-select v-model="query.namespace" clearable :placeholder="t('rustup.cache.allNamespaces')" class="w-full">
+                    <el-option v-for="item in namespaceOptions" :key="item.code" :label="textOf(item)" :value="item.code" />
+                  </el-select>
+                </el-form-item>
+                <el-form-item :label="t('rustup.cache.sourceProxy')">
+                  <el-select v-model="query.proxyRepositoryId" clearable filterable :loading="proxyLoading" :placeholder="t('rustup.cache.allProxies')" class="w-full">
+                    <el-option v-for="item in proxyOptions" :key="item.id" :label="`${item.name} · ${item.code}`" :value="item.id" />
+                  </el-select>
+                </el-form-item>
+              </el-form>
+            </el-collapse-item>
+          </el-collapse>
 
           <div class="form-actions">
             <el-button type="primary" :icon="'Search'" :loading="loading" @click="search">{{ t('common.search') }}</el-button>
             <el-button :icon="'RefreshLeft'" @click="reset">{{ t('common.reset') }}</el-button>
-            <el-button :loading="trimming" @click="trimSelected(true)">{{ t('rustup.cache.dryRunSelected') }}</el-button>
-            <el-button type="danger" :loading="trimming" @click="trimSelected(false)">{{ t('rustup.cache.deleteSelected') }}</el-button>
-            <el-button type="warning" :loading="trimming" :disabled="trimFilterDisabled" :title="trimFilterDisabled ? t('rustup.cache.trimFilterDisabledHint') : undefined" @click="trimByFilter">
-              {{ t('rustup.cache.trimByFilter') }}
-            </el-button>
           </div>
 
           <el-alert
@@ -163,7 +179,7 @@
             <el-table-column :label="t('rustup.cache.lastAccessAt')" width="180">
               <template #default="{ row }">{{ formatDateTime(row.lastAccessAt) }}</template>
             </el-table-column>
-            <el-table-column :label="t('common.actions')" width="150" fixed="right">
+            <el-table-column :label="t('common.actions')" width="130" :fixed="appStore.mobile ? false : 'right'">
               <template #default="{ row }">
                 <el-button link type="primary" :loading="downloadingKey === entryKey(row)" @click="downloadEntry(row)">{{ t('common.download') }}</el-button>
                 <el-button v-if="isTrimmable(row)" link type="danger" :loading="trimming" @click="trimOne(row)">{{ t('common.delete') }}</el-button>
@@ -208,6 +224,17 @@
               <h4>{{ t('rustup.cache.discoveryTitle') }}</h4>
               <p>{{ t('rustup.cache.discoveryHint') }}</p>
             </div>
+            <div class="toolbar-actions">
+              <el-button
+                type="primary"
+                :loading="pullingCache"
+                :disabled="!discoveryQuery.snapshotId"
+                :title="!discoveryQuery.snapshotId ? t('rustup.cache.serverPullSnapshotRequired') : undefined"
+                @click="pullMissingCache"
+              >
+                {{ t('rustup.cache.serverPull') }}
+              </el-button>
+            </div>
           </div>
 
           <el-form class="query-form filter-grid" label-width="auto" @submit.prevent>
@@ -232,16 +259,6 @@
                 <el-option v-for="item in platformOptions" :key="item" :label="item" :value="item" />
               </el-select>
             </el-form-item>
-            <el-form-item :label="t('rustup.cache.component')">
-              <el-select v-model="discoveryQuery.component" clearable filterable :loading="optionLoading" :placeholder="t('rustup.cache.componentPlaceholder')" class="w-full">
-                <el-option v-for="item in componentOptions" :key="item" :label="item" :value="item" />
-              </el-select>
-            </el-form-item>
-            <el-form-item :label="t('rustup.cache.fileType')">
-              <el-select v-model="discoveryQuery.fileType" clearable :placeholder="t('rustup.cache.allFileTypes')" class="w-full">
-                <el-option v-for="item in RustupCacheFileTypeOptions" :key="item.code" :label="textOf(item)" :value="item.code" />
-              </el-select>
-            </el-form-item>
             <el-form-item :label="t('rustup.cache.cached')">
               <el-select v-model="discoveryQuery.cached" clearable :placeholder="t('rustup.cache.allCachedStates')" class="w-full">
                 <el-option :label="t('rustup.cache.cachedYes')" :value="true" />
@@ -249,19 +266,26 @@
               </el-select>
             </el-form-item>
           </el-form>
+          <el-collapse v-model="discoveryAdvancedOpen" class="mt-2">
+            <el-collapse-item name="advanced" :title="t('rustup.cache.advancedFilter')">
+              <el-form class="query-form filter-grid" label-width="auto" @submit.prevent>
+                <el-form-item :label="t('rustup.cache.component')">
+                  <el-select v-model="discoveryQuery.component" clearable filterable :loading="optionLoading" :placeholder="t('rustup.cache.componentPlaceholder')" class="w-full">
+                    <el-option v-for="item in componentOptions" :key="item" :label="item" :value="item" />
+                  </el-select>
+                </el-form-item>
+                <el-form-item :label="t('rustup.cache.fileType')">
+                  <el-select v-model="discoveryQuery.fileType" clearable :placeholder="t('rustup.cache.allFileTypes')" class="w-full">
+                    <el-option v-for="item in RustupCacheFileTypeOptions" :key="item.code" :label="textOf(item)" :value="item.code" />
+                  </el-select>
+                </el-form-item>
+              </el-form>
+            </el-collapse-item>
+          </el-collapse>
 
           <div class="form-actions">
             <el-button type="primary" :icon="'Search'" :loading="discoveryLoading" @click="searchDiscovery">{{ t('common.search') }}</el-button>
             <el-button :icon="'RefreshLeft'" @click="resetDiscovery">{{ t('common.reset') }}</el-button>
-            <el-button
-              type="warning"
-              :loading="pullingCache"
-              :disabled="!discoveryQuery.snapshotId"
-              :title="!discoveryQuery.snapshotId ? t('rustup.cache.serverPullSnapshotRequired') : undefined"
-              @click="pullMissingCache"
-            >
-              {{ t('rustup.cache.serverPull') }}
-            </el-button>
           </div>
 
           <el-table v-loading="discoveryLoading" class="result-block" :data="discoveryRows" border stripe>
@@ -300,7 +324,7 @@
             <el-table-column :label="t('rustup.cache.manifestPath')" min-width="220" show-overflow-tooltip>
               <template #default="{ row }">{{ row.manifestStoragePath }}</template>
             </el-table-column>
-            <el-table-column :label="t('common.actions')" width="150" fixed="right">
+            <el-table-column :label="t('common.actions')" width="130" :fixed="appStore.mobile ? false : 'right'">
               <template #default="{ row }">
                 <el-button link type="primary" :loading="downloadingKey === discoveryKey(row)" @click="downloadDiscoveryRow(row)">
                   {{ row.cached ? t('common.download') : t('rustup.cache.pullAndDownload') }}
@@ -357,6 +381,7 @@ import type {
   RustupSnapshotResponse,
   TrimRustupCacheResponse
 } from '@/api/types';
+import { useAppStore } from '@/store/app';
 import { formatBytes, formatDateTime } from '@/utils/format';
 import {
   collectComponentOptions,
@@ -375,8 +400,11 @@ const PROXY_PAGE_SIZE = 100;
 const MAX_PROXY_PAGES = 50;
 
 const { t } = useI18n();
+const appStore = useAppStore();
 
 const activeTab = ref<string>('entries');
+const entriesAdvancedOpen = ref<string[]>([]);
+const discoveryAdvancedOpen = ref<string[]>([]);
 const loading = ref(false);
 const trimming = ref(false);
 const rows = ref<RustupCacheEntry[]>([]);
@@ -594,6 +622,19 @@ async function runTrim(payload: { entryIds?: number[]; dryRun: boolean; byFilter
 /** 裁剪勾选条目。 */
 function trimSelected(dryRun: boolean): Promise<void> {
   return runTrim({ entryIds: selectedIds.value, dryRun });
+}
+
+/** 处理裁剪下拉菜单动作。 */
+function handleTrimCommand(command: string): void {
+  if (command === 'dryRunSelected') {
+    void trimSelected(true);
+    return;
+  }
+  if (command === 'deleteSelected') {
+    void trimSelected(false);
+    return;
+  }
+  void trimByFilter();
 }
 
 /** 按当前筛选条件裁剪代理缓存。 */

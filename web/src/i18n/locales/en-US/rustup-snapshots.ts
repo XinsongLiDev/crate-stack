@@ -2,6 +2,8 @@ export default {
   'rustup.snapshots.target': 'Target',
   'rustup.snapshots.title': 'Rustup snapshots',
   'rustup.snapshots.description': 'A snapshot records the resolution result of one toolchain manifest along with file availability; progress and status are counted within the current sync scope, and promoting a channel requires every file in that scope to finish downloading.',
+  'rustup.snapshots.listTitle': 'Snapshot list',
+  'rustup.snapshots.listHint': 'Search snapshots by version or channel. Open details inline; use More for supplement, promote channel and delete.',
   'rustup.snapshots.searchPlaceholder': 'Search by version or channel',
   'rustup.snapshots.column.version': 'Version',
   'rustup.snapshots.column.channel': 'Channel',

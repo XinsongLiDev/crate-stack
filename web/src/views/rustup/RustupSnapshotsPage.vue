@@ -1,13 +1,29 @@
 <template>
   <div class="page-container">
     <el-card class="page-card" shadow="never">
-      <PanelHeading :kicker="t('common.kicker.snapshots')" :title="t('rustup.snapshots.title')" :description="t('rustup.snapshots.description')">
-        <el-input v-model="keyword" :placeholder="t('rustup.snapshots.searchPlaceholder')" clearable class="w-[240px]" @keyup.enter="search" />
-        <el-button type="primary" :icon="'Search'" :loading="loading" @click="search">{{ t('common.search') }}</el-button>
-        <el-button :icon="'Refresh'" @click="load">{{ t('common.refresh') }}</el-button>
-      </PanelHeading>
+      <PanelHeading :kicker="t('common.kicker.snapshots')" :title="t('rustup.snapshots.title')" :description="t('rustup.snapshots.description')" />
 
-      <el-table v-loading="loading" :data="rows" border stripe @row-dblclick="openDetail">
+      <div class="section-bar mt-4">
+        <div class="section-text">
+          <h4>{{ t('rustup.snapshots.listTitle') }}</h4>
+          <p>{{ t('rustup.snapshots.listHint') }}</p>
+        </div>
+        <div class="toolbar-actions">
+          <el-button :icon="'Refresh'" :loading="loading" @click="load">{{ t('common.refresh') }}</el-button>
+        </div>
+      </div>
+
+      <el-form class="query-form" label-width="auto" @submit.prevent>
+        <el-form-item :label="t('common.keyword')">
+          <el-input v-model="keyword" :placeholder="t('rustup.snapshots.searchPlaceholder')" clearable class="w-[260px] max-w-full" @keyup.enter="search" />
+        </el-form-item>
+      </el-form>
+      <div class="form-actions">
+        <el-button type="primary" :icon="'Search'" :loading="loading" @click="search">{{ t('common.search') }}</el-button>
+        <el-button :icon="'RefreshLeft'" @click="resetSearch">{{ t('common.reset') }}</el-button>
+      </div>
+
+      <el-table v-loading="loading" class="result-block" :data="rows" border stripe @row-dblclick="openDetail">
         <el-table-column prop="version" :label="t('rustup.snapshots.column.version')" min-width="140" />
         <el-table-column prop="channel" :label="t('rustup.snapshots.column.channel')" width="110" />
         <el-table-column :label="t('rustup.snapshots.column.syncMode')" width="110">
@@ -37,15 +53,26 @@
         <el-table-column :label="t('common.createdAt')" width="170">
           <template #default="{ row }">{{ formatDateTime(row.createdAt) }}</template>
         </el-table-column>
-        <el-table-column :label="t('common.actions')" width="250" fixed="right">
+        <el-table-column :label="t('common.actions')" width="160" :fixed="appStore.mobile ? false : 'right'">
           <template #default="{ row }">
             <el-button link type="primary" @click="openDetail(row)">{{ t('common.detail') }}</el-button>
-            <el-button link type="primary" :disabled="row.status !== 3 && row.status !== 4" @click="openSupplement(row)">{{ t('rustup.snapshots.action.supplement') }}</el-button>
-            <el-button link type="primary" :disabled="row.status !== 3" @click="openPromote(row)">{{ t('rustup.snapshots.action.promote') }}</el-button>
-            <el-button link type="danger" @click="remove(row)">{{ t('common.delete') }}</el-button>
+            <el-dropdown trigger="click" @command="(command) => handleRowCommand(row, command)">
+              <el-button link type="primary">
+                {{ t('common.more') }}
+                <el-icon class="ml-1"><ArrowDown /></el-icon>
+              </el-button>
+              <template #dropdown>
+                <el-dropdown-menu>
+                  <el-dropdown-item command="supplement" :disabled="row.status !== 3 && row.status !== 4">{{ t('rustup.snapshots.action.supplement') }}</el-dropdown-item>
+                  <el-dropdown-item command="promote" :disabled="row.status !== 3">{{ t('rustup.snapshots.action.promote') }}</el-dropdown-item>
+                  <el-dropdown-item command="delete" divided>{{ t('common.delete') }}</el-dropdown-item>
+                </el-dropdown-menu>
+              </template>
+            </el-dropdown>
           </template>
         </el-table-column>
       </el-table>
+      <el-empty v-if="!loading && rows.length === 0" :description="t('common.empty')" />
       <div class="pager">
         <el-pagination
           v-model:current-page="page"
@@ -59,7 +86,7 @@
       </div>
     </el-card>
 
-    <el-drawer v-model="detailVisible" :title="detailTitle" size="70%">
+    <el-drawer v-model="detailVisible" :title="detailTitle" :size="appStore.mobile ? '100%' : '70%'">
       <el-tabs v-model="activeTab">
         <el-tab-pane :label="t('rustup.snapshots.tab.files')" name="files">
           <el-alert
@@ -169,7 +196,7 @@
       </el-tabs>
     </el-drawer>
 
-    <el-dialog v-model="promoteVisible" :title="t('rustup.snapshots.promoteTitle')" width="480px">
+    <el-dialog v-model="promoteVisible" :title="t('rustup.snapshots.promoteTitle')" :width="appStore.mobile ? '92%' : '480px'">
       <el-form :model="promoteForm" label-width="auto">
         <el-form-item :label="t('rustup.snapshots.column.channel')">
           <el-select v-model="promoteForm.channel" allow-create filterable class="w-full">
@@ -221,12 +248,14 @@ import type {
   RustupSnapshotOptionsResponse,
   RustupSnapshotResponse
 } from '@/api/types';
+import { useAppStore } from '@/store/app';
 import { formatBytes, formatDateTime } from '@/utils/format';
 import { rustupSnapshotProgressPercent } from './rustupProgress';
 
 defineOptions({ name: 'RustupSnapshotsPage' });
 
 const { t } = useI18n();
+const appStore = useAppStore();
 
 const loading = ref(false);
 const keyword = ref('');
@@ -334,6 +363,28 @@ async function load(): Promise<void> {
 function search(): void {
   page.value = 1;
   load();
+}
+
+/** 重置搜索关键字。 */
+function resetSearch(): void {
+  keyword.value = '';
+  search();
+}
+
+/** 处理行内更多菜单动作。 */
+function handleRowCommand(row: RustupSnapshotResponse, command: string | number | object): void {
+  const action = String(command);
+  if (action === 'supplement') {
+    openSupplement(row);
+    return;
+  }
+  if (action === 'promote') {
+    openPromote(row);
+    return;
+  }
+  if (action === 'delete') {
+    void remove(row);
+  }
 }
 
 /** 加载快照文件。 */

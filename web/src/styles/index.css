@@ -89,6 +89,7 @@ a {
 
 .el-dialog {
   border-radius: 14px;
+  max-width: calc(100vw - 32px);
 }
 
 .el-button + .el-button {
