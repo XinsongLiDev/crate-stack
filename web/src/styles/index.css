@@ -260,6 +260,12 @@ a {
   margin-left: 0;
 }
 
+/* Element Plus 折叠面板头部默认没有焦点轮廓，键盘展开/收起时不可见。 */
+.el-collapse-item__header:focus-visible {
+  outline: 2px solid var(--el-color-primary);
+  outline-offset: 2px;
+}
+
 /* 表单控件后的补充说明单独占一行：窄容器（对话框、双列表单）里跟在同一行会被
    挤成多段换行。紧贴控件的单位（MB 等）用 .field-unit，保持同行。 */
 .el-form-item__content > .field-hint {
