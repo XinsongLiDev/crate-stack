@@ -1,6 +1,10 @@
 export default {
   'rustup.channels.title': '通道指针',
   'rustup.channels.description': '通道指针决定 rustup 客户端在 stable/beta/nightly 上看到的工具链版本。',
+  'rustup.channels.listTitle': '通道指针列表',
+  'rustup.channels.listHint': '查看已提升的通道指针；提升快照会新建或更新对应通道的指针。',
+  'rustup.channels.promoteSnapshot': '提升快照',
+  'rustup.channels.empty': '暂无通道指针',
   'rustup.channels.filterPlaceholder': '按通道或版本过滤',
   'rustup.channels.column.channel': '通道',
   'rustup.channels.column.version': '版本',

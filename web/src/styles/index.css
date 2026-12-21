@@ -125,11 +125,16 @@ a {
 /* 窄屏下 inline 表单改为上下排布，避免标签与固定宽度控件把输入框挤出容器。 */
 @media (max-width: 639px) {
   .el-form--inline .el-form-item {
-    display: flex;
+    display: flex !important;
     flex-direction: column;
     align-items: stretch;
     width: 100%;
     margin-right: 0;
+  }
+
+  .el-form--inline .el-form-item__label-wrap {
+    width: 100%;
+    margin-left: 0 !important;
   }
 
   .el-form--inline .el-form-item__label {
@@ -137,6 +142,7 @@ a {
     width: auto !important;
     margin-right: 0;
     margin-bottom: 4px;
+    text-align: left;
   }
 
   .el-form--inline .el-form-item__content {

@@ -1,6 +1,10 @@
 export default {
   'rustup.channels.title': 'Channel pointers',
   'rustup.channels.description': 'Channel pointers decide which toolchain version rustup clients see on stable/beta/nightly.',
+  'rustup.channels.listTitle': 'Channel pointers',
+  'rustup.channels.listHint': 'View promoted channel pointers; promoting a snapshot creates or updates the pointer for that channel.',
+  'rustup.channels.promoteSnapshot': 'Promote snapshot',
+  'rustup.channels.empty': 'No channel pointers yet',
   'rustup.channels.filterPlaceholder': 'Filter by channel or version',
   'rustup.channels.column.channel': 'Channel',
   'rustup.channels.column.version': 'Version',

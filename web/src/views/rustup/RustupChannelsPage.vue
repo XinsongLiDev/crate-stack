@@ -1,36 +1,59 @@
 <template>
   <div class="page-container">
     <el-card class="page-card" shadow="never">
-      <PanelHeading :kicker="t('common.kicker.channels')" :title="t('rustup.channels.title')" :description="t('rustup.channels.description')">
-        <el-input v-model="keyword" :placeholder="t('rustup.channels.filterPlaceholder')" clearable class="w-[200px]" @clear="load" @keyup.enter="load" />
-        <el-button :icon="'Refresh'" :loading="loading" @click="load">{{ t('common.refresh') }}</el-button>
-      </PanelHeading>
-      <el-table v-loading="loading" :data="filteredRows" border stripe>
-        <el-table-column prop="channel" :label="t('rustup.channels.column.channel')" width="140" />
-        <el-table-column prop="version" :label="t('rustup.channels.column.version')" min-width="140" />
-        <el-table-column prop="snapshotId" :label="t('rustup.channels.column.snapshotId')" width="110" />
-        <el-table-column :label="t('rustup.channels.column.scope')" width="160">
+      <PanelHeading :kicker="t('common.kicker.channels')" :title="t('rustup.channels.title')" :description="t('rustup.channels.description')" />
+      <div class="section-bar mt-4">
+        <div class="section-text">
+          <h4>{{ t('rustup.channels.listTitle') }}</h4>
+          <p>{{ t('rustup.channels.listHint') }}</p>
+        </div>
+        <div class="toolbar-actions">
+          <el-button :icon="'Refresh'" :loading="loading" @click="load">{{ t('common.refresh') }}</el-button>
+          <el-button type="primary" :icon="'Upload'" @click="openPromote">{{ t('rustup.channels.promoteSnapshot') }}</el-button>
+        </div>
+      </div>
+      <el-form class="query-form" :inline="true" label-width="auto" @submit.prevent>
+        <el-form-item :label="t('common.keyword')">
+          <el-input
+            v-model="keyword"
+            :placeholder="t('rustup.channels.filterPlaceholder')"
+            clearable
+            class="w-[240px] max-w-full"
+            @keyup.enter="search"
+          />
+        </el-form-item>
+      </el-form>
+      <div class="form-actions">
+        <el-button type="primary" :icon="'Search'" @click="search">{{ t('common.search') }}</el-button>
+        <el-button @click="reset">{{ t('common.reset') }}</el-button>
+      </div>
+      <el-table v-if="filteredRows.length || loading" v-loading="loading" :data="filteredRows" border stripe class="result-block">
+        <el-table-column prop="channel" :label="t('rustup.channels.column.channel')" width="120" />
+        <el-table-column prop="version" :label="t('rustup.channels.column.version')" min-width="120" />
+        <el-table-column prop="snapshotId" :label="t('rustup.channels.column.snapshotId')" width="100" />
+        <el-table-column :label="t('rustup.channels.column.scope')" width="150">
           <template #default="{ row }">
             <el-tag :type="tagTypeOf(RustupChannelScopeOptions, row.scopeKind)" effect="plain">
               {{ labelOf(RustupChannelScopeOptions, row.scopeKind) }}
             </el-tag>
           </template>
         </el-table-column>
-        <el-table-column prop="scopeFileCount" :label="t('rustup.channels.column.scopeFileCount')" width="120" />
-        <el-table-column :label="t('common.status')" width="120">
+        <el-table-column prop="scopeFileCount" :label="t('rustup.channels.column.scopeFileCount')" width="110" />
+        <el-table-column :label="t('common.status')" width="110">
           <template #default="{ row }">
             <el-tag :type="tagTypeOf(RustupChannelPointerStatusOptions, row.status)" effect="plain">
               {{ labelOf(RustupChannelPointerStatusOptions, row.status) }}
             </el-tag>
           </template>
         </el-table-column>
-        <el-table-column prop="manifestPath" :label="t('rustup.channels.column.manifestPath')" min-width="220" show-overflow-tooltip />
-        <el-table-column prop="description" :label="t('rustup.channels.column.description')" min-width="160" show-overflow-tooltip />
+        <el-table-column prop="manifestPath" :label="t('rustup.channels.column.manifestPath')" min-width="200" show-overflow-tooltip />
+        <el-table-column prop="description" :label="t('rustup.channels.column.description')" min-width="140" show-overflow-tooltip />
         <el-table-column :label="t('common.updatedAt')" width="170">
           <template #default="{ row }">{{ formatDateTime(row.updatedAt) }}</template>
         </el-table-column>
       </el-table>
-      <div class="pager">
+      <el-empty v-else :description="t('rustup.channels.empty')" class="result-block" />
+      <div v-if="filteredRows.length" class="pager">
         <el-pagination
           v-model:current-page="page"
           v-model:page-size="size"
@@ -38,16 +61,26 @@
           :page-sizes="[10, 20, 50]"
           layout="total, sizes, prev, pager, next"
           @current-change="load"
-          @size-change="load"
+          @size-change="search"
         />
       </div>
     </el-card>
 
-    <el-card class="page-card" shadow="never">
-      <PanelHeading :kicker="t('common.kicker.promote')" :title="t('rustup.channels.promoteTitle')" :description="t('rustup.channels.promoteDescription')" />
-      <el-form :inline="true" label-width="auto">
+    <el-dialog
+      v-model="promoteVisible"
+      :title="t('rustup.channels.promoteTitle')"
+      :width="appStore.mobile ? '92%' : '560px'"
+    >
+      <el-alert
+        type="info"
+        :closable="false"
+        show-icon
+        :title="t('rustup.channels.promoteDescription')"
+        class="mb-3"
+      />
+      <el-form label-width="auto" @submit.prevent>
         <el-form-item :label="t('rustup.channels.targetSnapshot')">
-          <el-select v-model="snapshotId" filterable :placeholder="t('rustup.channels.snapshotPlaceholder')" class="w-[320px]">
+          <el-select v-model="snapshotId" filterable :placeholder="t('rustup.channels.snapshotPlaceholder')" class="w-full">
             <el-option
               v-for="item in snapshots"
               :key="item.id"
@@ -57,7 +90,7 @@
           </el-select>
         </el-form-item>
         <el-form-item :label="t('rustup.channels.scope')">
-          <el-select v-model="scopeKind" class="w-[200px]">
+          <el-select v-model="scopeKind" class="w-full">
             <el-option
               v-for="item in scopeOptions"
               :key="item.code"
@@ -68,18 +101,19 @@
           <div class="field-hint">{{ t('rustup.channels.scopeHint') }}</div>
         </el-form-item>
         <el-form-item :label="t('rustup.channels.channel')">
-          <el-select v-model="channel" allow-create filterable class="w-[180px]">
+          <el-select v-model="channel" allow-create filterable class="w-full">
             <el-option v-for="item in channelOptions" :key="item" :label="item" :value="item" />
           </el-select>
         </el-form-item>
         <el-form-item :label="t('rustup.channels.descriptionLabel')">
-          <el-input v-model="description" class="w-[260px]" />
-        </el-form-item>
-        <el-form-item>
-          <el-button type="primary" :loading="promoting" @click="promote">{{ t('rustup.channels.promote') }}</el-button>
+          <el-input v-model="description" class="w-full" />
         </el-form-item>
       </el-form>
-    </el-card>
+      <template #footer>
+        <el-button @click="promoteVisible = false">{{ t('common.cancel') }}</el-button>
+        <el-button type="primary" :loading="promoting" @click="promote">{{ t('rustup.channels.promote') }}</el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
@@ -91,11 +125,13 @@ import PanelHeading from '@/components/PanelHeading.vue';
 import { fetchRustupChannelsPaged, fetchRustupSnapshots, promoteRustupChannel } from '@/api/rustup';
 import { RustupChannelPointerStatusOptions, RustupChannelScopeOptions, labelOf, tagTypeOf, textOf } from '@/api/enums';
 import type { RustupChannelPointerResponse, RustupSnapshotResponse } from '@/api/types';
+import { useAppStore } from '@/store/app';
 import { formatDateTime } from '@/utils/format';
 
 defineOptions({ name: 'RustupChannelsPage' });
 
 const { t } = useI18n();
+const appStore = useAppStore();
 
 const loading = ref(false);
 const promoting = ref(false);
@@ -108,6 +144,10 @@ const scopeOptions = RustupChannelScopeOptions;
 const description = ref('');
 const channelNames = ['stable', 'beta', 'nightly'];
 const keyword = ref('');
+/** 已应用的关键字过滤条件。 */
+const appliedKeyword = ref('');
+/** 提升快照对话框可见性。 */
+const promoteVisible = ref(false);
 const page = ref(1);
 const size = ref(20);
 const total = ref(0);
@@ -125,7 +165,7 @@ const channelOptions = computed(() => {
 
 /** 关键字过滤后的通道行。 */
 const filteredRows = computed(() => {
-  const key = keyword.value.trim().toLowerCase();
+  const key = appliedKeyword.value.trim().toLowerCase();
   if (!key) {
     return rows.value;
   }
@@ -133,6 +173,25 @@ const filteredRows = computed(() => {
     (row) => row.channel?.toLowerCase().includes(key) || row.version?.toLowerCase().includes(key)
   );
 });
+
+/** 应用关键字过滤。 */
+function search(): void {
+  appliedKeyword.value = keyword.value;
+  page.value = 1;
+  void load();
+}
+
+/** 重置关键字过滤。 */
+function reset(): void {
+  keyword.value = '';
+  appliedKeyword.value = '';
+  search();
+}
+
+/** 打开提升快照对话框。 */
+function openPromote(): void {
+  promoteVisible.value = true;
+}
 
 /** 加载通道与快照。 */
 async function load(): Promise<void> {
@@ -165,6 +224,7 @@ async function promote(): Promise<void> {
     });
     ElMessage.success(t('rustup.channels.promoted'));
     description.value = '';
+    promoteVisible.value = false;
     await load();
   } finally {
     promoting.value = false;
