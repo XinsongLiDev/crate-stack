@@ -95,6 +95,7 @@ export default {
   'transfer.cargo.pack.section': '本地 crate 打包',
   'transfer.cargo.pack.hint': '选择本地 .crate 文件或整个目录，服务端打包为标准 cargo-repository.zip 结构；非 .crate、元数据损坏与重复版本的条目会被跳过并列出。',
   'transfer.cargo.pack.submit': '打包 {n} 个文件',
+  'transfer.cargo.pack.packing': '正在打包…',
   'transfer.cargo.pack.files': '选择 .crate 文件',
   'transfer.cargo.pack.filesPlaceholder': '未选择 .crate 文件（可多选）',
   'transfer.cargo.pack.directory': '选择 crate 目录',

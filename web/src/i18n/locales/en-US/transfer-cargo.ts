@@ -95,6 +95,7 @@ export default {
   'transfer.cargo.pack.section': 'Pack local crates',
   'transfer.cargo.pack.hint': 'Select local .crate files or a whole directory; the server packs them into the standard cargo-repository.zip layout. Entries that are not .crate, have broken metadata or duplicate an existing version are skipped and listed.',
   'transfer.cargo.pack.submit': 'Pack {n} files',
+  'transfer.cargo.pack.packing': 'Packing…',
   'transfer.cargo.pack.files': 'Select .crate files',
   'transfer.cargo.pack.filesPlaceholder': 'No .crate files selected (multiple allowed)',
   'transfer.cargo.pack.directory': 'Select a crate directory',

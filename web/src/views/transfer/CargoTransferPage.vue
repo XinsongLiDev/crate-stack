@@ -72,7 +72,7 @@
             </el-form-item>
           </el-form>
 
-          <el-table v-if="taskRows.length" :data="taskRows" border stripe size="small">
+          <el-table v-if="taskRows.length" :data="taskRows" border stripe size="small" class="result-block">
             <el-table-column prop="id" :label="t('transfer.cargo.task.column.id')" width="100" />
             <el-table-column :label="t('common.status')" width="110">
               <template #default="{ row }">
@@ -93,25 +93,33 @@
             <el-table-column :label="t('common.createdAt')" width="170">
               <template #default="{ row }">{{ formatDateTime(row.createdAt) }}</template>
             </el-table-column>
-            <el-table-column :label="t('common.actions')" width="230" fixed="right">
+            <el-table-column :label="t('common.actions')" width="200" :fixed="appStore.mobile ? false : 'right'">
               <template #default="{ row }">
                 <el-button link type="primary" :disabled="Number(row.status) !== 3" @click="downloadTask(row)">{{ t('transfer.cargo.task.downloadBundle') }}</el-button>
-                <el-button
-                  v-for="artifact in artifactsOf(row)"
-                  :key="artifact.fileName"
-                  link
-                  type="primary"
-                  @click="downloadArtifact(row, artifact.fileName)"
-                >
-                  {{ labelOf(CargoExportArtifactKindOptions, artifact.kind) }}
-                </el-button>
-                <el-button link type="primary" @click="refreshTask(row)">{{ t('common.refresh') }}</el-button>
+                <el-dropdown trigger="click">
+                  <el-button link type="primary">
+                    {{ t('common.more') }}
+                    <el-icon class="ml-1"><ArrowDown /></el-icon>
+                  </el-button>
+                  <template #dropdown>
+                    <el-dropdown-menu>
+                      <el-dropdown-item
+                        v-for="artifact in artifactsOf(row)"
+                        :key="artifact.fileName"
+                        @click="downloadArtifact(row, artifact.fileName)"
+                      >
+                        {{ labelOf(CargoExportArtifactKindOptions, artifact.kind) }}
+                      </el-dropdown-item>
+                      <el-dropdown-item :divided="artifactsOf(row).length > 0" @click="refreshTask(row)">{{ t('common.refresh') }}</el-dropdown-item>
+                    </el-dropdown-menu>
+                  </template>
+                </el-dropdown>
               </template>
             </el-table-column>
           </el-table>
           <el-empty v-else :description="t('transfer.cargo.task.empty')" :image-size="70" />
 
-          <el-descriptions v-if="taskRows.length" :column="4" border size="small" class="result-block">
+          <el-descriptions v-if="taskRows.length" :column="appStore.mobile ? 1 : 4" border size="small" class="result-block">
             <el-descriptions-item :label="t('transfer.cargo.task.total')">{{ taskRows.length }}</el-descriptions-item>
             <el-descriptions-item :label="t('transfer.cargo.task.success')">{{ successTaskCount }}</el-descriptions-item>
             <el-descriptions-item :label="t('transfer.cargo.task.running')">{{ runningTaskCount }}</el-descriptions-item>
@@ -140,7 +148,7 @@
                 <el-radio-button value="crates">{{ t('transfer.cargo.import.source.crates') }}</el-radio-button>
                 <el-radio-button value="set">{{ t('transfer.cargo.import.source.set') }}</el-radio-button>
               </el-radio-group>
-              <span class="field-hint">{{ t('transfer.cargo.import.sourceHint') }}</span>
+              <span v-if="importSource === 'multi' || importSource === 'set'" class="field-hint">{{ t('transfer.cargo.import.sourceHint') }}</span>
             </el-form-item>
             <el-form-item v-if="importSource === 'single'" :label="t('transfer.cargo.field.uploadMode')">
               <el-radio-group v-model="importMode">
@@ -177,24 +185,26 @@
             </div>
           </el-alert>
 
-          <div v-if="importSource === 'crates'" class="picker-stack">
-            <FilePicker
-              directory
-              :label="t('transfer.cargo.import.cratesDirectoryLabel')"
-              :placeholder="t('transfer.cargo.import.cratesDirectoryPlaceholder')"
-              :summary="crateDirectorySummary"
-              @change="onCrateDirectory"
-            />
-            <FilePicker
-              accept=".crate"
-              multiple
-              :label="t('transfer.cargo.import.cratesLabel')"
-              :placeholder="t('transfer.cargo.import.cratesPlaceholder')"
-              :summary="crateFilesSummary"
-              @change="onCrateFiles"
-            />
-          </div>
-          <p v-if="crateDirectoryFilteredNote" class="field-hint">{{ crateDirectoryFilteredNote }}</p>
+          <template v-if="importSource === 'crates'">
+            <div class="picker-stack">
+              <FilePicker
+                directory
+                :label="t('transfer.cargo.import.cratesDirectoryLabel')"
+                :placeholder="t('transfer.cargo.import.cratesDirectoryPlaceholder')"
+                :summary="crateDirectorySummary"
+                @change="onCrateDirectory"
+              />
+              <FilePicker
+                accept=".crate"
+                multiple
+                :label="t('transfer.cargo.import.cratesLabel')"
+                :placeholder="t('transfer.cargo.import.cratesPlaceholder')"
+                :summary="crateFilesSummary"
+                @change="onCrateFiles"
+              />
+            </div>
+            <p v-if="crateDirectoryFilteredNote" class="field-hint">{{ crateDirectoryFilteredNote }}</p>
+          </template>
           <div v-else-if="importSource === 'set'" class="picker-stack">
             <FilePicker
               accept=".json"
@@ -264,7 +274,7 @@
             </template>
             <el-button link type="primary" @click="refreshImportJob">{{ t('transfer.cargo.import.refreshJob') }}</el-button>
           </el-alert>
-          <el-descriptions v-if="importResult" :column="4" border class="result-block">
+          <el-descriptions v-if="importResult" :column="appStore.mobile ? 1 : 4" border class="result-block">
             <el-descriptions-item :label="t('transfer.cargo.result.imported')">{{ importResult.imported }}</el-descriptions-item>
             <el-descriptions-item :label="t('transfer.cargo.result.skipped')">{{ importResult.skipped }}</el-descriptions-item>
             <el-descriptions-item :label="t('transfer.cargo.result.conflicts')">{{ importResult.conflicts }}</el-descriptions-item>
@@ -278,7 +288,7 @@
               show-icon
               :title="t('transfer.cargo.result.skippedNote', { n: importSkippedRows.length })"
             />
-            <el-table :data="importSkippedRows" size="small" border>
+            <el-table :data="importSkippedRows" size="small" border class="mt-2">
               <el-table-column prop="path" :label="t('transfer.cargo.result.path')" min-width="240" />
               <el-table-column prop="crateName" :label="t('cargo.protocol.crateLabel')" min-width="140" />
               <el-table-column prop="crateVersion" :label="t('common.version')" width="140" />
@@ -286,12 +296,12 @@
             </el-table>
           </div>
           <div v-if="setImportResult" class="result-block">
-            <el-descriptions :column="3" border size="small">
+            <el-descriptions :column="appStore.mobile ? 1 : 3" border size="small">
               <el-descriptions-item :label="t('transfer.cargo.result.imported')">{{ setImportResult.imported }}</el-descriptions-item>
               <el-descriptions-item :label="t('transfer.cargo.result.skipped')">{{ setImportResult.skipped }}</el-descriptions-item>
               <el-descriptions-item :label="t('transfer.cargo.result.conflicts')">{{ setImportResult.conflicts }}</el-descriptions-item>
             </el-descriptions>
-            <el-table :data="setImportResult.repositories" size="small" border>
+            <el-table :data="setImportResult.repositories" size="small" border class="mt-2">
               <el-table-column prop="registryCode" :label="t('transfer.cargo.result.registry')" min-width="160" />
               <el-table-column prop="fileName" :label="t('transfer.cargo.result.fileName')" min-width="220" />
               <el-table-column prop="imported" :label="t('transfer.cargo.result.imported')" width="100" />
@@ -306,7 +316,7 @@
               show-icon
               :title="t('transfer.cargo.result.skippedNote', { n: setSkippedRows.length })"
             />
-            <el-table :data="setSkippedRows" size="small" border>
+            <el-table :data="setSkippedRows" size="small" border class="mt-2">
               <el-table-column prop="registryCode" :label="t('transfer.cargo.result.registry')" min-width="140" />
               <el-table-column prop="path" :label="t('transfer.cargo.result.path')" min-width="240" />
               <el-table-column prop="crateName" :label="t('cargo.protocol.crateLabel')" min-width="140" />
@@ -323,12 +333,21 @@
               <p>{{ t('transfer.cargo.pack.hint') }}</p>
             </div>
             <div class="toolbar-actions">
-              <el-button :icon="'Files'" :loading="packingTask" :disabled="!packFiles.length" @click="packInBackground">
-                {{ t('transfer.cargo.pack.taskSubmit', { n: packFiles.length }) }}
-              </el-button>
-              <el-button type="primary" :icon="'Box'" :loading="packing" :disabled="!packFiles.length" @click="pack">
-                {{ t('transfer.cargo.pack.submit', { n: packFiles.length }) }}
-              </el-button>
+              <el-dropdown
+                split-button
+                type="primary"
+                trigger="click"
+                :disabled="!packFiles.length || packing || packingTask"
+                @click="pack"
+                @command="handlePackCommand"
+              >
+                {{ packActionLabel }}
+                <template #dropdown>
+                  <el-dropdown-menu>
+                    <el-dropdown-item command="background">{{ t('transfer.cargo.pack.taskSubmit', { n: packFiles.length }) }}</el-dropdown-item>
+                  </el-dropdown-menu>
+                </template>
+              </el-dropdown>
             </div>
           </div>
           <div class="picker-stack">
@@ -348,6 +367,7 @@
               @change="onPackDirectory"
             />
           </div>
+          <p v-if="packFiles.length" class="field-hint">{{ t('transfer.cargo.pack.taskHint') }}</p>
           <el-alert
             v-if="packFilteredNote"
             type="info"
@@ -363,7 +383,7 @@
               show-icon
               :title="t('transfer.cargo.pack.skippedTitle', { n: packReport.count })"
             />
-            <el-table :data="packReportRows" size="small" border>
+            <el-table :data="packReportRows" size="small" border class="mt-2">
               <el-table-column prop="name" :label="t('transfer.cargo.pack.column.file')" min-width="220" />
               <el-table-column prop="reason" :label="t('transfer.cargo.pack.column.reason')" min-width="220" />
             </el-table>
@@ -388,7 +408,7 @@
                 {{ t('transfer.cargo.pack.taskDownload') }}
               </el-button>
             </div>
-            <el-table v-if="packTaskSkippedRows.length" :data="packTaskSkippedRows" size="small" border>
+            <el-table v-if="packTaskSkippedRows.length" :data="packTaskSkippedRows" size="small" border class="mt-2">
               <el-table-column prop="name" :label="t('transfer.cargo.pack.taskColumn.file')" min-width="220" />
               <el-table-column prop="reason" :label="t('transfer.cargo.pack.taskColumn.reason')" min-width="220" />
             </el-table>
@@ -399,6 +419,7 @@
   </div>
 </template>
 <script setup lang="ts">
+import { computed } from 'vue';
 import PanelHeading from '@/components/PanelHeading.vue';
 import FilePicker from '@/components/FilePicker.vue';
 import {
@@ -410,6 +431,7 @@ import {
   textOf
 } from '@/api/enums';
 import { formatBytes, formatDateTime } from '@/utils/format';
+import { useAppStore } from '@/store/app';
 import { useCargoTransfer } from './useCargoTransfer';
 
 defineOptions({ name: 'CargoTransferPage' });
@@ -493,4 +515,16 @@ const {
   downloadPackTask,
   pack
 } = useCargoTransfer();
+
+const appStore = useAppStore();
+
+const packActionLabel = computed(() =>
+  packing.value ? t('transfer.cargo.pack.packing') : t('transfer.cargo.pack.submit', { n: packFiles.value.length })
+);
+
+function handlePackCommand(command: string | number | object): void {
+  if (command === 'background') {
+    void packInBackground();
+  }
+}
 </script>

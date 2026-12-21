@@ -169,7 +169,7 @@ export default defineConfig({
     'field-unit': 'ml-2 text-xs text-app-muted whitespace-nowrap',
     'version-hint': 'float-right ml-4 text-xs text-el-placeholder',
     'version-empty': 'block p-3 text-xs text-el-secondary text-center',
-    'picker-stack': 'flex items-center gap-3 mb-3',
+    'picker-stack': 'flex flex-col gap-3 mb-3 sm:flex-row sm:items-center [&>*]:min-w-0 [&>*]:max-w-full',
     'picker-label': 'flex-none basis-[72px] text-xs text-app-muted',
     'session-bar': 'flex items-center flex-wrap gap-2 mt-3',
     'metric-grid': 'grid gap-3 grid-cols-[repeat(auto-fit,minmax(200px,1fr))]',
