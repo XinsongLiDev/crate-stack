@@ -1,5 +1,11 @@
 export default {
   'system.webhooks.title': '事件订阅',
+  'system.webhooks.listTitle': '订阅列表',
+  'system.webhooks.listHint': '管理 Webhook 地址、事件类型与投递记录。',
+  'system.webhooks.moreActions': '更多',
+  'system.webhooks.empty': '还没有事件订阅',
+  'system.webhooks.deliveryHint': '查看该订阅的事件投递结果与重试状态。',
+  'system.webhooks.deliveryEmpty': '还没有投递记录',
   'system.webhooks.description': 'crate 发布、yank、owner 变更通过 HMAC-SHA256 签名的 HTTP 回调推送，失败按配置退避重试。',
   'system.webhooks.create': '新建订阅',
   'system.webhooks.edit': '编辑订阅',

@@ -1,5 +1,11 @@
 export default {
   'system.webhooks.title': 'Event subscriptions',
+  'system.webhooks.listTitle': 'Subscription list',
+  'system.webhooks.listHint': 'Manage Webhook endpoints, event types and delivery history.',
+  'system.webhooks.moreActions': 'More',
+  'system.webhooks.empty': 'No event subscriptions yet',
+  'system.webhooks.deliveryHint': 'Inspect delivery results and retry status for this subscription.',
+  'system.webhooks.deliveryEmpty': 'No deliveries yet',
   'system.webhooks.description': 'crate publish, yank and owner changes are pushed as HMAC-SHA256 signed HTTP callbacks; failures are retried with the configured backoff.',
   'system.webhooks.create': 'New subscription',
   'system.webhooks.edit': 'Edit subscription',

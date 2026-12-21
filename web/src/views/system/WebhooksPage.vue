@@ -5,12 +5,18 @@
         :kicker="t('common.kicker.webhook')"
         :title="t('system.webhooks.title')"
         :description="t('system.webhooks.description')"
-      >
-        <el-button :icon="'Refresh'" :loading="loading" @click="load">{{ t('common.refresh') }}</el-button>
-        <el-button type="primary" :icon="'Plus'" @click="openCreate">{{ t('system.webhooks.create') }}</el-button>
-      </PanelHeading>
-
-      <el-table v-loading="loading" :data="rows" border stripe>
+      />
+      <div class="section-bar mt-4">
+        <div class="section-text">
+          <h4>{{ t('system.webhooks.listTitle') }}</h4>
+          <p>{{ t('system.webhooks.listHint') }}</p>
+        </div>
+        <div class="toolbar-actions">
+          <el-button :icon="'Refresh'" :loading="loading" @click="load">{{ t('common.refresh') }}</el-button>
+          <el-button type="primary" :icon="'Plus'" @click="openCreate">{{ t('system.webhooks.create') }}</el-button>
+        </div>
+      </div>
+      <el-table v-if="rows.length || loading" v-loading="loading" :data="rows" border stripe class="result-block">
         <el-table-column prop="id" :label="t('common.id')" width="70" />
         <el-table-column prop="name" :label="t('common.name')" min-width="140" show-overflow-tooltip />
         <el-table-column prop="url" :label="t('system.webhooks.column.url')" min-width="220" show-overflow-tooltip />
@@ -37,15 +43,25 @@
         <el-table-column :label="t('common.updatedAt')" width="170">
           <template #default="{ row }">{{ formatDateTime(row.updatedAt) }}</template>
         </el-table-column>
-        <el-table-column :label="t('common.actions')" width="220" fixed="right">
+        <el-table-column :label="t('common.actions')" width="150" :fixed="appStore.mobile ? false : 'right'">
           <template #default="{ row }">
             <el-button link type="primary" @click="openEdit(row)">{{ t('common.edit') }}</el-button>
-            <el-button link type="primary" @click="openDeliveries(row)">{{ t('system.webhooks.deliveries') }}</el-button>
-            <el-button link type="danger" @click="remove(row)">{{ t('common.delete') }}</el-button>
+            <el-dropdown trigger="click" @command="(command) => handleRowCommand(row, command)">
+              <el-button link type="primary" :aria-label="t('system.webhooks.moreActions')">
+                {{ t('system.webhooks.moreActions') }}<el-icon class="el-icon--right"><ArrowDown /></el-icon>
+              </el-button>
+              <template #dropdown>
+                <el-dropdown-menu>
+                  <el-dropdown-item command="deliveries">{{ t('system.webhooks.deliveries') }}</el-dropdown-item>
+                  <el-dropdown-item command="delete" divided>{{ t('common.delete') }}</el-dropdown-item>
+                </el-dropdown-menu>
+              </template>
+            </el-dropdown>
           </template>
         </el-table-column>
       </el-table>
-      <div class="pager">
+      <el-empty v-else :description="t('system.webhooks.empty')" class="result-block" />
+      <div v-if="rows.length" class="pager">
         <el-pagination
           v-model:current-page="page"
           v-model:page-size="size"
@@ -58,7 +74,7 @@
       </div>
     </el-card>
 
-    <el-dialog v-model="formVisible" :title="formTitle" width="600px">
+    <el-dialog v-model="formVisible" :title="formTitle" :width="appStore.mobile ? '92%' : '600px'">
       <el-form ref="formRef" :model="form" :rules="rules" label-width="auto">
         <el-form-item :label="t('common.name')" prop="name">
           <el-input v-model="form.name" maxlength="128" :placeholder="t('system.webhooks.form.namePlaceholder')" />
@@ -87,11 +103,12 @@
       </template>
     </el-dialog>
 
-    <el-drawer v-model="deliveryVisible" :title="deliveryTitle" size="62%">
+    <el-drawer v-model="deliveryVisible" :title="deliveryTitle" :size="appStore.mobile ? '100%' : '62%'">
+      <p class="field-hint mb-3">{{ t('system.webhooks.deliveryHint') }}</p>
       <div class="toolbar-actions mb-3">
         <el-button :icon="'Refresh'" :loading="deliveryLoading" @click="loadDeliveries">{{ t('common.refresh') }}</el-button>
       </div>
-      <el-table v-loading="deliveryLoading" :data="deliveries" border stripe>
+      <el-table v-if="deliveries.length || deliveryLoading" v-loading="deliveryLoading" :data="deliveries" border stripe class="result-block">
         <el-table-column prop="id" :label="t('common.id')" width="70" />
         <el-table-column :label="t('system.webhooks.delivery.column.event')" width="160">
           <template #default="{ row }">
@@ -114,13 +131,14 @@
         <el-table-column :label="t('system.webhooks.delivery.column.nextRetryAt')" width="170">
           <template #default="{ row }">{{ formatDateTime(row.nextRetryAt) }}</template>
         </el-table-column>
-        <el-table-column :label="t('common.actions')" width="90" fixed="right">
+        <el-table-column :label="t('common.actions')" width="90" :fixed="appStore.mobile ? false : 'right'">
           <template #default="{ row }">
             <el-button link type="primary" @click="openPayload(row)">{{ t('system.webhooks.delivery.payload') }}</el-button>
           </template>
         </el-table-column>
       </el-table>
-      <div class="pager">
+      <el-empty v-else :description="t('system.webhooks.deliveryEmpty')" class="result-block" />
+      <div v-if="deliveries.length" class="pager">
         <el-pagination
           v-model:current-page="deliveryPage"
           v-model:page-size="deliverySize"
@@ -133,7 +151,7 @@
       </div>
     </el-drawer>
 
-    <el-dialog v-model="payloadVisible" :title="t('system.webhooks.payloadTitle')" width="720px">
+    <el-dialog v-model="payloadVisible" :title="t('system.webhooks.payloadTitle')" :width="appStore.mobile ? '92%' : '720px'">
       <pre class="json-block max-h-[420px]">{{ prettyPayload }}</pre>
     </el-dialog>
   </div>
@@ -143,7 +161,9 @@
 import { computed, onMounted, reactive, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { ElMessage, ElMessageBox, type FormInstance, type FormRules } from 'element-plus';
+import { ArrowDown } from '@element-plus/icons-vue';
 import PanelHeading from '@/components/PanelHeading.vue';
+import { useAppStore } from '@/store/app';
 import { createWebhook, deleteWebhook, fetchWebhookDeliveries, fetchWebhooks, updateWebhook } from '@/api/webhook';
 import { WebhookDeliveryStatusOptions, WebhookEventTypeOptions, labelOf, tagTypeOf, textOf } from '@/api/enums';
 import type { WebhookDeliveryResponse, WebhookEndpointResponse } from '@/api/types';
@@ -152,6 +172,7 @@ import { formatDateTime } from '@/utils/format';
 defineOptions({ name: 'WebhooksPage' });
 
 const { t } = useI18n();
+const appStore = useAppStore();
 const loading = ref(false);
 const submitting = ref(false);
 const rows = ref<WebhookEndpointResponse[]>([]);
@@ -294,6 +315,17 @@ async function submit(): Promise<void> {
     await load();
   } finally {
     submitting.value = false;
+  }
+}
+
+/** 行内更多菜单：投递记录与删除。 */
+function handleRowCommand(row: WebhookEndpointResponse, command: string | number | object): void {
+  if (command === 'deliveries') {
+    void openDeliveries(row);
+    return;
+  }
+  if (command === 'delete') {
+    void remove(row);
   }
 }
 
