@@ -1,6 +1,12 @@
 export default {
   'config.env.title': '网络环境判定',
   'config.env.description': '服务端根据配置推导的部署模式，决定在线同步与直传能力。',
+  'config.env.tabStatus': '当前环境',
+  'config.env.tabReasons': '判定依据',
+  'config.env.tabProfiles': '部署模式',
+  'config.env.statusTitle': '环境状态',
+  'config.env.statusHint': '当前生效的部署模式、网络环境与能力开关。',
+  'config.env.profilesDescription': '各部署模式对应的能力范围说明。',
   'config.env.deploymentMode': '部署模式',
   'config.env.networkEnvironment': '网络环境',
   'config.env.offlineLock': '离线锁定',

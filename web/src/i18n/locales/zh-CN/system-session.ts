@@ -1,6 +1,10 @@
 export default {
   'system.session.title': '管理端会话',
   'system.session.description': '账号绑定角色，角色持有权限集合；匿名只能使用 Cargo 与 rustup 检索，其余接口按角色权限放行。',
+  'system.session.tabStatus': '会话状态',
+  'system.session.tabLogin': '账号登录',
+  'system.session.statusTitle': '会话状态',
+  'system.session.statusHint': '当前认证开关、账号与权限概览。',
   'system.session.refresh': '刷新状态',
   'system.session.authSwitch': '认证开关',
   'system.session.enabled': '已开启',

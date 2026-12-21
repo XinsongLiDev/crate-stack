@@ -1,6 +1,10 @@
 export default {
   'system.session.title': 'Admin session',
   'system.session.description': 'Accounts are bound to roles and roles carry permission sets; anonymous callers can only use Cargo and rustup search, every other endpoint is gated by role permissions.',
+  'system.session.tabStatus': 'Session',
+  'system.session.tabLogin': 'Sign in',
+  'system.session.statusTitle': 'Session status',
+  'system.session.statusHint': 'Current auth switch, account and permission overview.',
   'system.session.refresh': 'Refresh status',
   'system.session.authSwitch': 'Authentication',
   'system.session.enabled': 'On',

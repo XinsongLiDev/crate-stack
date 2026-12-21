@@ -2,6 +2,8 @@ export default {
   'system.logs.title': '运行日志',
   'system.logs.description':
     '读取服务端 [logging].directory 下的日志文件；按天切分，超过单文件上限时追加序号，归档文件为 .gz。',
+  'system.logs.listTitle': '日志文件',
+  'system.logs.listHint': '选择一个日志文件查看尾部内容，支持调整读取字节数。',
   'system.logs.refreshList': '刷新列表',
   'system.logs.colFile': '文件名',
   'system.logs.colModified': '最后修改',

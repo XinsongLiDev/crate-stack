@@ -1,61 +1,89 @@
 <template>
   <div class="page-container">
     <el-card class="page-card" shadow="never">
-      <PanelHeading :kicker="t('common.kicker.security')" :title="t('system.session.title')" :description="t('system.session.description')">
-        <el-button :icon="'Refresh'" :loading="loading" @click="refresh">{{ t('system.session.refresh') }}</el-button>
-      </PanelHeading>
-      <el-descriptions :column="2" border>
-        <el-descriptions-item :label="t('system.session.authSwitch')">
-          <el-tag :type="session.enabled ? 'success' : 'info'" effect="plain">
-            {{ session.enabled ? t('system.session.enabled') : t('system.session.disabled') }}
-          </el-tag>
-        </el-descriptions-item>
-        <el-descriptions-item :label="t('system.session.current')">
-          <el-tag :type="session.authenticated ? 'success' : 'warning'" effect="plain">
-            {{ session.authenticated ? t('system.session.loggedIn') : t('system.session.notLoggedIn') }}
-          </el-tag>
-        </el-descriptions-item>
-        <el-descriptions-item :label="t('system.session.account')">
-          {{ session.username || (session.enabled ? t('system.session.anonymous') : t('system.session.localAdmin')) }}
-          <span class="role-hint mono">{{ session.roleCode }}</span>
-        </el-descriptions-item>
-        <el-descriptions-item :label="t('system.session.permissions')">
-          <el-tag effect="plain">{{ t('system.session.permissionCount', { n: session.permissions.length }) }}</el-tag>
-          <span class="role-hint">{{ t('system.session.permissionHint') }}</span>
-        </el-descriptions-item>
-        <el-descriptions-item :label="t('system.session.accessLevel')">
-          <el-tag :type="tagTypeOf(AccessLevelOptions, session.effectiveLevel)" effect="plain">
-            {{ labelOf(AccessLevelOptions, session.effectiveLevel) }}
-          </el-tag>
-          <span class="role-hint">{{ session.role }}</span>
-        </el-descriptions-item>
-        <el-descriptions-item :label="t('system.session.note')" :span="2">
-          {{ session.enabled
-            ? t('system.session.noteEnabled')
-            : t('system.session.noteDisabled') }}
-        </el-descriptions-item>
-      </el-descriptions>
-    </el-card>
-
-    <el-card class="page-card" shadow="never">
       <PanelHeading
-        :kicker="t('common.kicker.login')"
-        :title="t('system.session.loginTitle')"
-        :description="t('system.session.loginDescription')"
+        :kicker="t('common.kicker.security')"
+        :title="t('system.session.title')"
+        :description="t('system.session.description')"
       />
-      <el-form label-width="auto" @submit.prevent>
-        <el-form-item :label="t('system.session.username')">
-          <el-input v-model="username" :placeholder="t('system.session.usernamePlaceholder')" clearable class="max-w-[420px]" @keyup.enter="submitPassword" />
-        </el-form-item>
-        <el-form-item :label="t('system.session.password')">
-          <el-input v-model="password" type="password" show-password :placeholder="t('system.session.passwordPlaceholder')" class="max-w-[420px]" @keyup.enter="submitPassword" />
-        </el-form-item>
-        <el-form-item>
-          <el-button type="primary" :loading="submitting" @click="submitPassword">{{ t('system.session.login') }}</el-button>
-          <el-button :disabled="!session.authenticated" @click="logout">{{ t('system.session.logout') }}</el-button>
-        </el-form-item>
-      </el-form>
-      <el-alert type="info" :closable="false" show-icon :title="loginHint" />
+      <el-tabs v-model="activeTab" class="page-tabs">
+        <el-tab-pane :label="t('system.session.tabStatus')" name="status">
+          <div class="section-bar">
+            <div class="section-text">
+              <h4>{{ t('system.session.statusTitle') }}</h4>
+              <p>{{ t('system.session.statusHint') }}</p>
+            </div>
+            <div class="toolbar-actions">
+              <el-button :icon="'Refresh'" :loading="loading" @click="refresh">{{ t('system.session.refresh') }}</el-button>
+            </div>
+          </div>
+          <el-descriptions :column="appStore.mobile ? 1 : 2" border class="result-block">
+            <el-descriptions-item :label="t('system.session.authSwitch')">
+              <el-tag :type="session.enabled ? 'success' : 'info'" effect="plain">
+                {{ session.enabled ? t('system.session.enabled') : t('system.session.disabled') }}
+              </el-tag>
+            </el-descriptions-item>
+            <el-descriptions-item :label="t('system.session.current')">
+              <el-tag :type="session.authenticated ? 'success' : 'warning'" effect="plain">
+                {{ session.authenticated ? t('system.session.loggedIn') : t('system.session.notLoggedIn') }}
+              </el-tag>
+            </el-descriptions-item>
+            <el-descriptions-item :label="t('system.session.account')">
+              {{ session.username || (session.enabled ? t('system.session.anonymous') : t('system.session.localAdmin')) }}
+              <span class="role-hint mono">{{ session.roleCode }}</span>
+            </el-descriptions-item>
+            <el-descriptions-item :label="t('system.session.permissions')">
+              <el-tag effect="plain">{{ t('system.session.permissionCount', { n: session.permissions.length }) }}</el-tag>
+              <span class="role-hint">{{ t('system.session.permissionHint') }}</span>
+            </el-descriptions-item>
+            <el-descriptions-item :label="t('system.session.accessLevel')">
+              <el-tag :type="tagTypeOf(AccessLevelOptions, session.effectiveLevel)" effect="plain">
+                {{ labelOf(AccessLevelOptions, session.effectiveLevel) }}
+              </el-tag>
+              <span class="role-hint">{{ session.role }}</span>
+            </el-descriptions-item>
+            <el-descriptions-item :label="t('system.session.note')" :span="appStore.mobile ? 1 : 2">
+              {{ session.enabled
+                ? t('system.session.noteEnabled')
+                : t('system.session.noteDisabled') }}
+            </el-descriptions-item>
+          </el-descriptions>
+        </el-tab-pane>
+        <el-tab-pane :label="t('system.session.tabLogin')" name="login">
+          <div class="section-bar">
+            <div class="section-text">
+              <h4>{{ t('system.session.loginTitle') }}</h4>
+              <p>{{ t('system.session.loginDescription') }}</p>
+            </div>
+          </div>
+          <el-form label-width="auto" class="query-form" @submit.prevent>
+            <el-form-item :label="t('system.session.username')">
+              <el-input
+                v-model="username"
+                :placeholder="t('system.session.usernamePlaceholder')"
+                clearable
+                class="w-full max-w-[420px]"
+                @keyup.enter="submitPassword"
+              />
+            </el-form-item>
+            <el-form-item :label="t('system.session.password')">
+              <el-input
+                v-model="password"
+                type="password"
+                show-password
+                :placeholder="t('system.session.passwordPlaceholder')"
+                class="w-full max-w-[420px]"
+                @keyup.enter="submitPassword"
+              />
+            </el-form-item>
+          </el-form>
+          <div class="form-actions">
+            <el-button type="primary" :loading="submitting" @click="submitPassword">{{ t('system.session.login') }}</el-button>
+            <el-button :disabled="!session.authenticated" @click="logout">{{ t('system.session.logout') }}</el-button>
+          </div>
+          <el-alert type="info" :closable="false" show-icon :title="loginHint" class="result-block" />
+        </el-tab-pane>
+      </el-tabs>
     </el-card>
   </div>
 </template>
@@ -67,14 +95,17 @@ import { useI18n } from 'vue-i18n';
 import { ElMessage } from 'element-plus';
 import PanelHeading from '@/components/PanelHeading.vue';
 import { AccessLevelOptions, labelOf, tagTypeOf } from '@/api/enums';
+import { useAppStore } from '@/store/app';
 import { useSessionStore } from '@/store/session';
 
 defineOptions({ name: 'AdminSessionPage' });
 
 const { t } = useI18n();
+const appStore = useAppStore();
 const session = useSessionStore();
 const route = useRoute();
 const router = useRouter();
+const activeTab = ref('status');
 const loading = ref(false);
 const submitting = ref(false);
 const username = ref('');

@@ -1,6 +1,12 @@
 export default {
   'config.env.title': 'Network Environment',
   'config.env.description': 'Deployment mode inferred by the server from its configuration; it decides online sync and direct-upload capabilities.',
+  'config.env.tabStatus': 'Status',
+  'config.env.tabReasons': 'Reasons',
+  'config.env.tabProfiles': 'Profiles',
+  'config.env.statusTitle': 'Environment status',
+  'config.env.statusHint': 'Active deployment mode, network environment and capability switches.',
+  'config.env.profilesDescription': 'Capability scope of each deployment profile.',
   'config.env.deploymentMode': 'Deployment mode',
   'config.env.networkEnvironment': 'Network environment',
   'config.env.offlineLock': 'Offline lock',

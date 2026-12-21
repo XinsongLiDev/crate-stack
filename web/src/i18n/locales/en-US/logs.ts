@@ -2,6 +2,8 @@ export default {
   'system.logs.title': 'Runtime logs',
   'system.logs.description':
     'Reads the log files under the server-side [logging].directory; files are split per day, a sequence number is appended when a file exceeds the size limit, and archived files use .gz.',
+  'system.logs.listTitle': 'Log files',
+  'system.logs.listHint': 'Select a log file to view its tail and adjust the number of bytes read.',
   'system.logs.refreshList': 'Refresh list',
   'system.logs.colFile': 'File',
   'system.logs.colModified': 'Last modified',
