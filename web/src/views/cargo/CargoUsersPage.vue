@@ -4,7 +4,7 @@
       <PanelHeading :kicker="t('common.kicker.cargoAuth')" :title="t('cargo.users.title')" :description="t('cargo.users.description')" />
       <div class="section-bar mt-4">
         <div class="section-text">
-          <h4>{{ t('cargo.users.listTitle') }}</h4>
+          <h2>{{ t('cargo.users.listTitle') }}</h2>
           <p>{{ t('cargo.users.listHint') }}</p>
         </div>
         <div class="toolbar-actions">

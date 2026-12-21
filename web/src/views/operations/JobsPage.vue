@@ -5,7 +5,7 @@
 
       <div class="section-bar mt-4">
         <div class="section-text">
-          <h4>{{ t('ops.jobs.listTitle') }}</h4>
+          <h2>{{ t('ops.jobs.listTitle') }}</h2>
           <p>{{ t('ops.jobs.listHint') }}</p>
         </div>
         <div class="toolbar-actions">

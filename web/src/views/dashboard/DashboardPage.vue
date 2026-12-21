@@ -14,7 +14,7 @@
         <el-tab-pane :label="t('dashboard.tabOverview')" name="overview">
           <div class="section-bar">
             <div class="section-text">
-              <h4>{{ t('dashboard.overviewTitle') }}</h4>
+              <h2>{{ t('dashboard.overviewTitle') }}</h2>
               <p>{{ t('dashboard.overviewHint') }}</p>
             </div>
             <div class="toolbar-actions">
@@ -50,7 +50,7 @@
           </div>
           <div class="section-bar mt-6">
             <div class="section-text">
-              <h4>{{ t('dashboard.env.title') }}</h4>
+              <h2>{{ t('dashboard.env.title') }}</h2>
               <p>{{ t('dashboard.env.description') }}</p>
             </div>
           </div>
@@ -78,7 +78,7 @@
         <el-tab-pane :label="t('dashboard.tabShortcuts')" name="shortcuts">
           <div class="section-bar">
             <div class="section-text">
-              <h4>{{ t('dashboard.shortcuts.title') }}</h4>
+              <h2>{{ t('dashboard.shortcuts.title') }}</h2>
               <p>{{ t('dashboard.shortcuts.description') }}</p>
             </div>
           </div>

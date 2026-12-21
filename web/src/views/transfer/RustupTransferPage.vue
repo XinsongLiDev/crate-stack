@@ -24,7 +24,7 @@
         <el-tab-pane :label="t('transfer.rustup.tab.export')" name="export">
           <div class="section-bar">
             <div class="section-text">
-              <h4>{{ t('transfer.rustup.export.section') }}</h4>
+              <h2>{{ t('transfer.rustup.export.section') }}</h2>
               <p>{{ t('transfer.rustup.export.hint') }}</p>
             </div>
           </div>
@@ -145,7 +145,7 @@
           <template v-if="precheckResult">
             <div class="section-bar result-block">
               <div class="section-text">
-                <h4>{{ t('transfer.rustup.precheck.section') }}</h4>
+                <h2>{{ t('transfer.rustup.precheck.section') }}</h2>
                 <p>{{ t('transfer.rustup.precheck.hint') }}</p>
               </div>
             </div>
@@ -166,7 +166,7 @@
           <template v-if="volumeResult">
             <div class="section-bar result-block">
               <div class="section-text">
-                <h4>{{ t('transfer.rustup.volumes.section') }}</h4>
+                <h2>{{ t('transfer.rustup.volumes.section') }}</h2>
                 <p>{{ t('transfer.rustup.volumes.hint') }}</p>
               </div>
               <div class="toolbar-actions">
@@ -194,7 +194,7 @@
         <el-tab-pane :label="t('transfer.rustup.tab.task')" name="task">
           <div class="section-bar">
             <div class="section-text">
-              <h4>{{ t('transfer.rustup.task.section') }}</h4>
+              <h2>{{ t('transfer.rustup.task.section') }}</h2>
               <p>{{ t('transfer.rustup.task.hint') }}</p>
             </div>
             <div class="toolbar-actions">
@@ -255,7 +255,7 @@
         <el-tab-pane :label="t('transfer.rustup.tab.import')" name="import">
           <div class="section-bar">
             <div class="section-text">
-              <h4>{{ t('transfer.rustup.import.section') }}</h4>
+              <h2>{{ t('transfer.rustup.import.section') }}</h2>
               <p>{{ t('transfer.rustup.import.hint') }}</p>
             </div>
           </div>
@@ -377,7 +377,7 @@
             <template v-if="!sessionId">
               <div class="section-bar result-block">
                 <div class="section-text">
-                  <h4>{{ t('transfer.rustup.import.stepSession') }}</h4>
+                  <h2>{{ t('transfer.rustup.import.stepSession') }}</h2>
                   <p>{{ t('transfer.rustup.import.stepSessionHint') }}</p>
                 </div>
               </div>
@@ -408,7 +408,7 @@
 
             <div class="section-bar result-block">
               <div class="section-text">
-                <h4>{{ t('transfer.rustup.import.stepUpload') }}</h4>
+                <h2>{{ t('transfer.rustup.import.stepUpload') }}</h2>
                 <p>{{ t('transfer.rustup.import.stepUploadHint') }}</p>
               </div>
               <div v-if="sessionId" class="toolbar-actions">

@@ -6,7 +6,7 @@
         <el-tab-pane :label="t('config.proxyRepos.tabProxies')" name="proxies">
           <div class="section-bar">
             <div class="section-text">
-              <h4>{{ t('config.proxyRepos.proxiesTitle') }}</h4>
+              <h2>{{ t('config.proxyRepos.proxiesTitle') }}</h2>
               <p>{{ t('config.proxyRepos.proxiesHint') }}</p>
             </div>
             <div class="toolbar-actions">
@@ -73,7 +73,7 @@
         <el-tab-pane :label="t('config.proxyRepos.tabBindings')" name="bindings">
           <div class="section-bar">
             <div class="section-text">
-              <h4>{{ t('config.proxyRepos.bindingsTitle') }}</h4>
+              <h2>{{ t('config.proxyRepos.bindingsTitle') }}</h2>
               <p>{{ t('config.proxyRepos.bindingsDescription') }}</p>
             </div>
             <div class="toolbar-actions">

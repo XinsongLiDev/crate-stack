@@ -4,7 +4,7 @@
       <PanelHeading :kicker="t('common.kicker.repositories')" :title="t('config.repositories.title')" :description="t('config.repositories.description')" />
       <div class="section-bar mt-4">
         <div class="section-text">
-          <h4>{{ t('config.repositories.listTitle') }}</h4>
+          <h2>{{ t('config.repositories.listTitle') }}</h2>
           <p>{{ t('config.repositories.listHint') }}</p>
         </div>
         <div class="toolbar-actions">

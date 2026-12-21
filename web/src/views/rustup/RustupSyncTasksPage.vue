@@ -5,7 +5,7 @@
 
       <div class="section-bar mt-4">
         <div class="section-text">
-          <h4>{{ t('rustup.sync.listTitle') }}</h4>
+          <h2>{{ t('rustup.sync.listTitle') }}</h2>
           <p>{{ t('rustup.sync.listHint') }}</p>
         </div>
         <div class="toolbar-actions">

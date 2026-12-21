@@ -13,7 +13,7 @@
         <el-tab-pane :label="t('system.metrics.tabOverview')" name="overview">
           <div class="section-bar">
             <div class="section-text">
-              <h4>{{ t('system.metrics.overviewTitle') }}</h4>
+              <h2>{{ t('system.metrics.overviewTitle') }}</h2>
               <p>{{ t('system.metrics.overviewHint') }}</p>
             </div>
             <div class="toolbar-actions">
@@ -81,7 +81,7 @@
         <el-tab-pane :label="t('system.metrics.tabRequests')" name="requests">
           <div class="section-bar">
             <div class="section-text">
-              <h4>{{ t('system.metrics.requestsTitle') }}</h4>
+              <h2>{{ t('system.metrics.requestsTitle') }}</h2>
               <p>{{ t('system.metrics.requestsDescription') }}</p>
             </div>
           </div>
@@ -100,7 +100,7 @@
         <el-tab-pane :label="t('system.metrics.tabCores')" name="cores">
           <div class="section-bar">
             <div class="section-text">
-              <h4>{{ t('system.metrics.perCoreTitle') }}</h4>
+              <h2>{{ t('system.metrics.perCoreTitle') }}</h2>
               <p>{{ t('system.metrics.perCoreDescription') }}</p>
             </div>
           </div>
@@ -115,7 +115,7 @@
         <el-tab-pane :label="t('system.metrics.tabDisks')" name="disks">
           <div class="section-bar">
             <div class="section-text">
-              <h4>{{ t('system.metrics.disksTitle') }}</h4>
+              <h2>{{ t('system.metrics.disksTitle') }}</h2>
               <p>{{ t('system.metrics.disksDescription') }}</p>
             </div>
           </div>
@@ -148,7 +148,7 @@
         <el-tab-pane :label="t('system.metrics.tabHost')" name="host">
           <div class="section-bar">
             <div class="section-text">
-              <h4>{{ t('system.metrics.hostTitle') }}</h4>
+              <h2>{{ t('system.metrics.hostTitle') }}</h2>
               <p>{{ t('system.metrics.hostDescription') }}</p>
             </div>
           </div>

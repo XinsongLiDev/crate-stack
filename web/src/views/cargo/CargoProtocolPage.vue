@@ -15,7 +15,7 @@
         <el-tab-pane :label="t('cargo.protocol.tabAccess')" name="access">
           <section class="section-bar">
             <div class="section-text">
-              <h4>{{ t('cargo.protocol.sparseTitle') }}</h4>
+              <h2>{{ t('cargo.protocol.sparseTitle') }}</h2>
               <p>{{ t('cargo.protocol.sparseDescription') }}</p>
             </div>
             <div class="toolbar-actions">
@@ -26,7 +26,7 @@
 
           <section class="section-bar mt-6">
             <div class="section-text">
-              <h4>{{ t('cargo.protocol.proxyTitle') }}</h4>
+              <h2>{{ t('cargo.protocol.proxyTitle') }}</h2>
               <p>{{ t('cargo.protocol.proxyDescription') }}</p>
             </div>
             <div class="toolbar-actions">
@@ -39,7 +39,7 @@
         <el-tab-pane :label="t('cargo.protocol.tabDebug')" name="debug">
           <section class="section-bar">
             <div class="section-text">
-              <h4>{{ t('cargo.protocol.debugTitle') }}</h4>
+              <h2>{{ t('cargo.protocol.debugTitle') }}</h2>
               <p>{{ t('cargo.protocol.debugDescription') }}</p>
             </div>
           </section>
@@ -81,7 +81,7 @@
         <el-tab-pane :label="t('cargo.protocol.tabClient')" name="client">
           <section class="section-bar">
             <div class="section-text">
-              <h4>{{ t('cargo.protocol.clientTitle') }}</h4>
+              <h2>{{ t('cargo.protocol.clientTitle') }}</h2>
               <p>{{ t('cargo.protocol.clientDescription') }}</p>
             </div>
           </section>

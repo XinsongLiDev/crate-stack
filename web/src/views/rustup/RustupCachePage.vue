@@ -27,7 +27,7 @@
 
           <div class="section-bar mt-3">
             <div class="section-text">
-              <h4>{{ t('rustup.cache.filterTitle') }}</h4>
+              <h2>{{ t('rustup.cache.filterTitle') }}</h2>
               <p>{{ t('rustup.cache.filterHint') }}</p>
             </div>
             <div class="toolbar-actions">
@@ -221,7 +221,7 @@
 
           <div class="section-bar mt-3">
             <div class="section-text">
-              <h4>{{ t('rustup.cache.discoveryTitle') }}</h4>
+              <h2>{{ t('rustup.cache.discoveryTitle') }}</h2>
               <p>{{ t('rustup.cache.discoveryHint') }}</p>
             </div>
             <div class="toolbar-actions">

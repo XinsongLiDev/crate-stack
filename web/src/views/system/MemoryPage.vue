@@ -14,7 +14,7 @@
         <el-tab-pane :label="t('system.memory.tabProcess')" name="process">
           <div class="section-bar">
             <div class="section-text">
-              <h4>{{ t('system.memory.overviewTitle') }}</h4>
+              <h2>{{ t('system.memory.overviewTitle') }}</h2>
               <p>{{ t('system.memory.overviewHint') }}</p>
             </div>
             <div class="toolbar-actions">
@@ -53,7 +53,7 @@
         <el-tab-pane :label="t('system.memory.tabCache')" name="cache">
           <div class="section-bar">
             <div class="section-text">
-              <h4>{{ t('system.memory.cacheTitle') }}</h4>
+              <h2>{{ t('system.memory.cacheTitle') }}</h2>
               <p>{{ t('system.memory.cacheDescription') }}</p>
             </div>
           </div>

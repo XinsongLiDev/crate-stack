@@ -8,7 +8,7 @@
       />
       <div class="section-bar mt-4">
         <div class="section-text">
-          <h4>{{ t('system.logs.listTitle') }}</h4>
+          <h2>{{ t('system.logs.listTitle') }}</h2>
           <p>{{ t('system.logs.listHint') }}</p>
         </div>
         <div class="toolbar-actions">
@@ -52,7 +52,7 @@
       <template v-if="current">
         <div class="section-bar">
           <div class="section-text">
-            <h4 class="break-all">{{ current.name }}</h4>
+            <h2 class="break-all">{{ current.name }}</h2>
             <p>{{ tailDescription }}</p>
           </div>
           <div class="toolbar-actions">

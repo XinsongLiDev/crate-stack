@@ -153,7 +153,7 @@
     <template v-if="isSnapshotSupplement">
       <div class="section-bar mt-3">
         <div class="section-text">
-          <h4>{{ t('rustup.sync.supplementPreviewTitle') }}</h4>
+          <h2>{{ t('rustup.sync.supplementPreviewTitle') }}</h2>
           <p>{{ t('rustup.sync.supplementPreviewHint') }}</p>
         </div>
         <div class="toolbar-actions">
@@ -202,7 +202,7 @@
 
     <div class="section-bar mt-3">
       <div class="section-text">
-        <h4>{{ t('rustup.sync.precheckTitle') }}</h4>
+        <h2>{{ t('rustup.sync.precheckTitle') }}</h2>
         <p>{{ t('rustup.sync.precheckHint') }}</p>
       </div>
       <div class="toolbar-actions">

@@ -44,7 +44,7 @@
         <el-tab-pane :label="t('system.apiDocs.tabEndpoints')" name="endpoints">
           <div class="section-bar">
             <div class="section-text">
-              <h4>{{ t('system.apiDocs.endpointsTitle') }}</h4>
+              <h2>{{ t('system.apiDocs.endpointsTitle') }}</h2>
               <p>{{ t('system.apiDocs.endpointsHint') }}</p>
             </div>
             <div class="toolbar-actions">
@@ -137,7 +137,7 @@
         <el-tab-pane :label="t('system.apiDocs.tabSwagger')" name="swagger">
           <div class="section-bar">
             <div class="section-text">
-              <h4>{{ t('system.apiDocs.swaggerTitle') }}</h4>
+              <h2>{{ t('system.apiDocs.swaggerTitle') }}</h2>
               <p>{{ t('system.apiDocs.swaggerDescription') }}</p>
             </div>
           </div>

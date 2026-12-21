@@ -7,7 +7,7 @@
         <el-tab-pane :label="t('ops.localScan.tasksTitle')" name="tasks">
           <section class="section-bar">
             <div class="section-text">
-              <h4>{{ t('ops.localScan.tasksTitle') }}</h4>
+              <h2>{{ t('ops.localScan.tasksTitle') }}</h2>
               <p>{{ t('ops.localScan.tasksDescription') }}</p>
             </div>
           </section>
@@ -52,7 +52,7 @@
         <el-tab-pane :label="t('ops.localScan.manualTitle')" name="manual">
           <section class="section-bar">
             <div class="section-text">
-              <h4>{{ t('ops.localScan.manualTitle') }}</h4>
+              <h2>{{ t('ops.localScan.manualTitle') }}</h2>
               <p>{{ t('ops.localScan.manualDescription') }}</p>
             </div>
           </section>
@@ -131,7 +131,7 @@
         <el-tab-pane :label="t('ops.localScan.tabConfig')" name="config">
           <section class="section-bar">
             <div class="section-text">
-              <h4>{{ t('ops.localScan.tabConfig') }}</h4>
+              <h2>{{ t('ops.localScan.tabConfig') }}</h2>
               <p>{{ t('ops.localScan.configDescription') }}</p>
             </div>
             <div class="toolbar-actions">

@@ -24,7 +24,7 @@
         <el-tab-pane :label="t('transfer.cargo.tab.export')" name="export">
           <div class="section-bar">
             <div class="section-text">
-              <h4>{{ t('transfer.cargo.export.section') }}</h4>
+              <h2>{{ t('transfer.cargo.export.section') }}</h2>
               <p>{{ t('transfer.cargo.export.hint') }}</p>
             </div>
             <div class="toolbar-actions">
@@ -52,7 +52,7 @@
         <el-tab-pane :label="t('transfer.cargo.tab.task')" name="task">
           <div class="section-bar">
             <div class="section-text">
-              <h4>{{ t('transfer.cargo.task.section') }}</h4>
+              <h2>{{ t('transfer.cargo.task.section') }}</h2>
               <p>{{ t('transfer.cargo.task.hint') }}</p>
             </div>
             <div class="toolbar-actions">
@@ -130,7 +130,7 @@
         <el-tab-pane :label="t('transfer.cargo.tab.import')" name="import">
           <div class="section-bar">
             <div class="section-text">
-              <h4>{{ t('transfer.cargo.import.section') }}</h4>
+              <h2>{{ t('transfer.cargo.import.section') }}</h2>
               <p>{{ t('transfer.cargo.import.hint') }}</p>
             </div>
             <div class="toolbar-actions">
@@ -329,7 +329,7 @@
         <el-tab-pane :label="t('transfer.cargo.tab.pack')" name="pack">
           <div class="section-bar">
             <div class="section-text">
-              <h4>{{ t('transfer.cargo.pack.section') }}</h4>
+              <h2>{{ t('transfer.cargo.pack.section') }}</h2>
               <p>{{ t('transfer.cargo.pack.hint') }}</p>
             </div>
             <div class="toolbar-actions">

@@ -4,7 +4,7 @@
       <PanelHeading :kicker="t('common.kicker.channels')" :title="t('rustup.channels.title')" :description="t('rustup.channels.description')" />
       <div class="section-bar mt-4">
         <div class="section-text">
-          <h4>{{ t('rustup.channels.listTitle') }}</h4>
+          <h2>{{ t('rustup.channels.listTitle') }}</h2>
           <p>{{ t('rustup.channels.listHint') }}</p>
         </div>
         <div class="toolbar-actions">

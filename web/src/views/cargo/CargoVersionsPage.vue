@@ -4,7 +4,7 @@
       <PanelHeading :kicker="t('common.kicker.registry')" :title="t('cargo.versions.title')" :description="t('cargo.versions.description')" />
       <div class="section-bar mt-4">
         <div class="section-text">
-          <h4>{{ t('cargo.versions.listTitle') }}</h4>
+          <h2>{{ t('cargo.versions.listTitle') }}</h2>
           <p>{{ t('cargo.versions.listHint') }}</p>
         </div>
         <div class="toolbar-actions">

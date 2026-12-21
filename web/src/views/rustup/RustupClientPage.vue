@@ -9,7 +9,7 @@
         <el-tab-pane :label="t('rustup.client.tabConfig')" name="config">
           <div class="section-bar">
             <div class="section-text">
-              <h4>{{ t('rustup.client.configTitle') }}</h4>
+              <h2>{{ t('rustup.client.configTitle') }}</h2>
               <p>{{ t('rustup.client.configDescription') }}</p>
             </div>
             <div class="toolbar-actions">
@@ -52,7 +52,7 @@
         <el-tab-pane :label="t('rustup.client.tabShell')" name="shell">
           <div class="section-bar">
             <div class="section-text">
-              <h4>{{ t('rustup.client.scriptTitle') }}</h4>
+              <h2>{{ t('rustup.client.scriptTitle') }}</h2>
               <p>{{ t('rustup.client.scriptDescription') }}</p>
             </div>
             <div class="toolbar-actions">
@@ -65,7 +65,7 @@
         <el-tab-pane :label="t('rustup.client.tabPowershell')" name="powershell">
           <div class="section-bar">
             <div class="section-text">
-              <h4>{{ t('rustup.client.powershellTitle') }}</h4>
+              <h2>{{ t('rustup.client.powershellTitle') }}</h2>
               <p>{{ t('rustup.client.powershellDescription') }}</p>
             </div>
             <div class="toolbar-actions">
@@ -79,7 +79,7 @@
         <el-tab-pane :label="t('rustup.client.tabInstall')" name="install">
           <div class="section-bar">
             <div class="section-text">
-              <h4>{{ t('rustup.client.installTitle') }}</h4>
+              <h2>{{ t('rustup.client.installTitle') }}</h2>
               <p>{{ t('rustup.client.installDescription') }}</p>
             </div>
             <div class="toolbar-actions">

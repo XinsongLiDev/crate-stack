@@ -2,7 +2,7 @@
   <div v-if="testResult" class="result-block">
     <div class="section-bar">
       <div class="section-text">
-        <h4>{{ t('config.proxyRepos.probeTitle') }}</h4>
+        <h2>{{ t('config.proxyRepos.probeTitle') }}</h2>
         <p>{{ t('config.proxyRepos.probeDescription', { count: testResult.endpoints?.length ?? 0 }) }}</p>
       </div>
     </div>

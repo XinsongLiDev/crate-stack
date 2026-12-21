@@ -4,7 +4,7 @@
       <PanelHeading :kicker="t('common.kicker.releases')" :title="t('rustup.releases.title')" :description="t('rustup.releases.description')" />
       <div class="section-bar mt-4">
         <div class="section-text">
-          <h4>{{ t('rustup.releases.listTitle') }}</h4>
+          <h2>{{ t('rustup.releases.listTitle') }}</h2>
           <p>{{ t('rustup.releases.listHint') }}</p>
         </div>
         <div class="toolbar-actions">

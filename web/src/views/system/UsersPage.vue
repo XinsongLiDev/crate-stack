@@ -8,7 +8,7 @@
       />
       <div class="section-bar mt-4">
         <div class="section-text">
-          <h4>{{ t('system.users.listTitle') }}</h4>
+          <h2>{{ t('system.users.listTitle') }}</h2>
           <p>{{ t('system.users.listHint') }}</p>
         </div>
         <div class="toolbar-actions">

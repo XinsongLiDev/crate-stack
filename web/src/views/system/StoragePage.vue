@@ -14,7 +14,7 @@
         <el-tab-pane :label="t('system.storage.tabOverview')" name="overview">
           <div class="section-bar">
             <div class="section-text">
-              <h4>{{ t('system.storage.overviewTitle') }}</h4>
+              <h2>{{ t('system.storage.overviewTitle') }}</h2>
               <p>{{ t('system.storage.overviewHint') }}</p>
             </div>
             <div class="toolbar-actions">
@@ -60,7 +60,7 @@
             </div>
             <div class="section-bar mt-6">
               <div class="section-text">
-                <h4>{{ t('system.storage.fsTitle') }}</h4>
+                <h2>{{ t('system.storage.fsTitle') }}</h2>
                 <p>{{ t('system.storage.fsDescription') }}</p>
               </div>
             </div>
@@ -92,7 +92,7 @@
         <el-tab-pane :label="t('system.storage.tabDirs')" name="dirs">
           <div class="section-bar">
             <div class="section-text">
-              <h4>{{ t('system.storage.dirTitle') }}</h4>
+              <h2>{{ t('system.storage.dirTitle') }}</h2>
               <p>
                 <template v-if="scanned">{{ t('system.storage.dirDescriptionScanned') }}</template>
                 <template v-else>{{ t('system.storage.dirDescriptionFast') }}</template>

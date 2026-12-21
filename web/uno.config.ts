@@ -156,11 +156,11 @@ export default defineConfig({
     'page-card':
       'border border-app-border rounded-lg bg-app-surface shadow-sm [&_.el-card\\_\\_header]:px-4 [&_.el-card\\_\\_header]:py-3.5 [&_.el-card\\_\\_header]:border-b [&_.el-card\\_\\_header]:border-app-border [&_.el-card\\_\\_body]:p-4',
     'panel-heading':
-      'flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between sm:gap-4 [&>div:first-child]:min-w-0 [&>div:first-child]:flex-1 [&>div:last-child]:min-w-0 [&>.toolbar-actions]:w-full sm:[&>.toolbar-actions]:w-auto [&_h3]:mt-0.5 [&_h3]:mb-0 [&_h3]:text-[15px] [&_h3]:font-600 [&_h3]:text-app-title [&_p]:mt-1 [&_p]:mb-0 [&_p]:text-xs [&_p]:text-app-muted',
+      'flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between sm:gap-4 [&>div:first-child]:min-w-0 [&>div:first-child]:flex-1 [&>div:last-child]:min-w-0 [&>.toolbar-actions]:w-full sm:[&>.toolbar-actions]:w-auto [&_h1]:mt-0.5 [&_h1]:mb-0 [&_h1]:text-[15px] [&_h1]:font-600 [&_h1]:text-app-title [&_p]:mt-1 [&_p]:mb-0 [&_p]:text-xs [&_p]:text-app-muted',
     'panel-kicker': 'block text-[11px] tracking-[0.08em] uppercase text-app-muted',
     'toolbar-actions': 'flex items-center gap-2 flex-wrap min-w-0',
     'section-bar':
-      'flex flex-col gap-3 mb-4 sm:flex-row sm:items-start sm:justify-between [&_.section-text]:min-w-0 [&_.section-text]:flex-1 [&_.section-text_h4]:m-0 [&_.section-text_h4]:text-sm [&_.section-text_h4]:font-600 [&_.section-text_h4]:text-app-title [&_.section-text_p]:mt-1 [&_.section-text_p]:mb-0 [&_.section-text_p]:text-xs [&_.section-text_p]:text-app-muted [&_.toolbar-actions]:w-full sm:[&_.toolbar-actions]:w-auto [&_.toolbar-actions]:justify-start sm:[&_.toolbar-actions]:justify-end',
+      'flex flex-col gap-3 mb-4 sm:flex-row sm:items-start sm:justify-between [&_.section-text]:min-w-0 [&_.section-text]:flex-1 [&_.section-text_h2]:m-0 [&_.section-text_h2]:text-sm [&_.section-text_h2]:font-600 [&_.section-text_h2]:text-app-title [&_.section-text_p]:mt-1 [&_.section-text_p]:mb-0 [&_.section-text_p]:text-xs [&_.section-text_p]:text-app-muted [&_.toolbar-actions]:w-full sm:[&_.toolbar-actions]:w-auto [&_.toolbar-actions]:justify-start sm:[&_.toolbar-actions]:justify-end',
     'form-actions': 'flex flex-wrap gap-2 mt-3',
     'result-block': 'mt-4',
     'field-inline': 'inline-flex flex-wrap items-center gap-2 max-w-full',

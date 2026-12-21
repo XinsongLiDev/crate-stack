@@ -10,7 +10,7 @@
         <el-tab-pane :label="t('system.session.tabStatus')" name="status">
           <div class="section-bar">
             <div class="section-text">
-              <h4>{{ t('system.session.statusTitle') }}</h4>
+              <h2>{{ t('system.session.statusTitle') }}</h2>
               <p>{{ t('system.session.statusHint') }}</p>
             </div>
             <div class="toolbar-actions">
@@ -52,7 +52,7 @@
         <el-tab-pane :label="t('system.session.tabLogin')" name="login">
           <div class="section-bar">
             <div class="section-text">
-              <h4>{{ t('system.session.loginTitle') }}</h4>
+              <h2>{{ t('system.session.loginTitle') }}</h2>
               <p>{{ t('system.session.loginDescription') }}</p>
             </div>
           </div>

@@ -10,7 +10,7 @@
         <el-tab-pane :label="t('config.env.tabStatus')" name="status">
           <div class="section-bar">
             <div class="section-text">
-              <h4>{{ t('config.env.statusTitle') }}</h4>
+              <h2>{{ t('config.env.statusTitle') }}</h2>
               <p>{{ t('config.env.statusHint') }}</p>
             </div>
             <div class="toolbar-actions">
@@ -34,7 +34,7 @@
         <el-tab-pane :label="t('config.env.tabReasons')" name="reasons">
           <div class="section-bar">
             <div class="section-text">
-              <h4>{{ t('config.env.reasonsTitle') }}</h4>
+              <h2>{{ t('config.env.reasonsTitle') }}</h2>
               <p>{{ t('config.env.reasonsDescription') }}</p>
             </div>
           </div>
@@ -48,7 +48,7 @@
         <el-tab-pane :label="t('config.env.tabProfiles')" name="profiles">
           <div class="section-bar">
             <div class="section-text">
-              <h4>{{ t('config.env.profilesTitle') }}</h4>
+              <h2>{{ t('config.env.profilesTitle') }}</h2>
               <p>{{ t('config.env.profilesDescription') }}</p>
             </div>
           </div>
