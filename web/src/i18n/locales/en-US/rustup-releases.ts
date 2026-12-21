@@ -13,5 +13,9 @@ export default {
   'rustup.releases.column.manifestPath': 'Manifest path',
   'rustup.releases.column.announcement': 'Announcement',
   'rustup.releases.view': 'View',
-  'rustup.releases.syncDone': 'Sync completed'
+  'rustup.releases.syncDone': 'Sync completed',
+  'rustup.releases.listTitle': 'Release list',
+  'rustup.releases.listHint': 'Browse synced Rust release versions and refresh from upstream or the bundled catalog when needed.',
+  'rustup.releases.moreActions': 'More',
+  'rustup.releases.empty': 'No release version yet',
 };

@@ -21,5 +21,12 @@ export default {
   'rustup.client.loading': '正在读取客户端接入配置…',
   'rustup.client.failed': '读取客户端接入配置失败',
   'rustup.client.channelHint': '把 stable 换成 beta 或 nightly 可切换通道；指定版本用 rustup toolchain install 1.79.0。',
-  'rustup.client.copyAll': '复制全部'
+  'rustup.client.copyAll': '复制全部',
+  'rustup.client.tabSelect': '客户端接入内容',
+  'rustup.client.tabConfig': '客户端配置',
+  'rustup.client.configTitle': '服务端地址',
+  'rustup.client.configDescription': '查看 rustup 客户端应使用的 dist 与 update 地址，以及服务端配置来源。',
+  'rustup.client.tabShell': 'Shell 环境变量',
+  'rustup.client.tabPowershell': 'PowerShell',
+  'rustup.client.tabInstall': '安装命令',
 };

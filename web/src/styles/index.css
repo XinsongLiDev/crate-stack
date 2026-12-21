@@ -107,6 +107,12 @@ a {
   word-break: break-word;
 }
 
+/* 描述列表里的地址和长 token 在窄屏必须能在值列内换行，避免内容被卡片右边界裁掉。 */
+.el-descriptions__content {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
 .el-button + .el-button {
   margin-left: 0;
 }

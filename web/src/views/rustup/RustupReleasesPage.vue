@@ -1,17 +1,34 @@
 <template>
   <div class="page-container">
     <el-card class="page-card" shadow="never">
-      <PanelHeading :kicker="t('common.kicker.releases')" :title="t('rustup.releases.title')" :description="t('rustup.releases.description')">
-        <el-button :icon="'Refresh'" :loading="loading" @click="load">{{ t('common.refresh') }}</el-button>
-        <el-button type="primary" :loading="syncing" @click="syncUpstream">{{ t('rustup.releases.syncUpstream') }}</el-button>
-        <el-button :loading="syncing" @click="syncBundled">{{ t('rustup.releases.syncBundled') }}</el-button>
-      </PanelHeading>
+      <PanelHeading :kicker="t('common.kicker.releases')" :title="t('rustup.releases.title')" :description="t('rustup.releases.description')" />
+      <div class="section-bar mt-4">
+        <div class="section-text">
+          <h4>{{ t('rustup.releases.listTitle') }}</h4>
+          <p>{{ t('rustup.releases.listHint') }}</p>
+        </div>
+        <div class="toolbar-actions">
+          <el-dropdown trigger="click" :disabled="syncing" @command="handleToolbarCommand">
+            <el-button :disabled="syncing">
+              {{ t('rustup.releases.moreActions') }}
+              <el-icon class="ml-1"><ArrowDown /></el-icon>
+            </el-button>
+            <template #dropdown>
+              <el-dropdown-menu>
+                <el-dropdown-item command="refresh" :disabled="loading">{{ t('common.refresh') }}</el-dropdown-item>
+                <el-dropdown-item command="bundled" divided>{{ t('rustup.releases.syncBundled') }}</el-dropdown-item>
+              </el-dropdown-menu>
+            </template>
+          </el-dropdown>
+          <el-button type="primary" :loading="syncing" @click="syncUpstream">{{ t('rustup.releases.syncUpstream') }}</el-button>
+        </div>
+      </div>
 
-      <el-alert v-if="lastSync" type="success" :closable="false" show-icon class="mb-3">
+      <el-alert v-if="lastSync" type="success" :closable="false" show-icon class="mt-3">
         {{ syncSummary }}
       </el-alert>
 
-      <el-table v-loading="loading" :data="rows" border stripe>
+      <el-table v-if="rows.length || loading" v-loading="loading" :data="rows" border stripe class="result-block">
         <el-table-column prop="version" :label="t('rustup.releases.column.version')" min-width="140" />
         <el-table-column prop="channel" :label="t('rustup.releases.column.channel')" width="120" />
         <el-table-column prop="releaseDate" :label="t('rustup.releases.column.releaseDate')" width="130" />
@@ -29,7 +46,8 @@
           </template>
         </el-table-column>
       </el-table>
-      <div class="pager">
+      <el-empty v-else :description="t('rustup.releases.empty')" class="result-block" />
+      <div v-if="rows.length" class="pager">
         <el-pagination
           v-model:current-page="page"
           v-model:page-size="size"
@@ -113,6 +131,15 @@ async function syncBundled(): Promise<void> {
     await load();
   } finally {
     syncing.value = false;
+  }
+}
+
+/** 处理工具栏更多操作。 */
+function handleToolbarCommand(command: string | number | object): void {
+  if (command === 'refresh') {
+    void load();
+  } else if (command === 'bundled') {
+    void syncBundled();
   }
 }
 

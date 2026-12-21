@@ -13,5 +13,9 @@ export default {
   'rustup.releases.column.manifestPath': '清单路径',
   'rustup.releases.column.announcement': '公告',
   'rustup.releases.view': '查看',
-  'rustup.releases.syncDone': '同步完成'
+  'rustup.releases.syncDone': '同步完成',
+  'rustup.releases.listTitle': '版本列表',
+  'rustup.releases.listHint': '查看已同步的 Rust 版本目录，必要时从上游或内置目录刷新。',
+  'rustup.releases.moreActions': '更多',
+  'rustup.releases.empty': '暂无版本记录',
 };

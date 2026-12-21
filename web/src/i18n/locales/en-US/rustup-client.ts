@@ -21,5 +21,12 @@ export default {
   'rustup.client.loading': 'Loading the client access config…',
   'rustup.client.failed': 'Failed to load the client access config',
   'rustup.client.channelHint': 'Replace stable with beta or nightly to switch channels; install a specific version with rustup toolchain install 1.79.0.',
-  'rustup.client.copyAll': 'Copy all'
+  'rustup.client.copyAll': 'Copy all',
+  'rustup.client.tabSelect': 'Client setup section',
+  'rustup.client.tabConfig': 'Client config',
+  'rustup.client.configTitle': 'Server addresses',
+  'rustup.client.configDescription': 'Inspect the dist and update addresses for rustup clients and where the server config comes from.',
+  'rustup.client.tabShell': 'Shell variables',
+  'rustup.client.tabPowershell': 'PowerShell',
+  'rustup.client.tabInstall': 'Install commands',
 };

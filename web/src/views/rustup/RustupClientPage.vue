@@ -1,57 +1,96 @@
 <template>
   <div class="page-container">
     <el-card class="page-card" shadow="never">
-      <PanelHeading :kicker="t('rustup.client.kicker')" :title="t('rustup.client.title')" :description="t('rustup.client.description')">
-        <el-button :icon="'Refresh'" :loading="loading" @click="load">{{ t('common.refresh') }}</el-button>
-      </PanelHeading>
+      <PanelHeading :kicker="t('rustup.client.kicker')" :title="t('rustup.client.title')" :description="t('rustup.client.description')" />
+      <el-select v-model="activeTab" class="mb-3 w-full sm:hidden" :aria-label="t('rustup.client.tabSelect')">
+        <el-option v-for="item in tabOptions" :key="item.name" :label="item.label" :value="item.name" />
+      </el-select>
+      <el-tabs v-model="activeTab" class="page-tabs debug-tabs">
+        <el-tab-pane :label="t('rustup.client.tabConfig')" name="config">
+          <div class="section-bar">
+            <div class="section-text">
+              <h4>{{ t('rustup.client.configTitle') }}</h4>
+              <p>{{ t('rustup.client.configDescription') }}</p>
+            </div>
+            <div class="toolbar-actions">
+              <el-button :icon="'Refresh'" :loading="loading" @click="load">{{ t('common.refresh') }}</el-button>
+            </div>
+          </div>
+          <el-alert
+            v-if="config"
+            :type="config.configured ? 'success' : 'warning'"
+            :closable="false"
+            show-icon
+            class="result-block"
+            :title="config.configured ? t('rustup.client.configured') : t('rustup.client.inferred')"
+          />
+          <el-alert
+            v-else-if="errorMessage"
+            type="error"
+            :closable="false"
+            show-icon
+            class="result-block"
+            :title="t('rustup.client.failed')"
+            :description="errorMessage"
+          />
+          <el-descriptions :column="1" border size="small" class="result-block">
+            <el-descriptions-item :label="t('rustup.client.distServer')">
+              <span class="mono">{{ config?.distServer || '-' }}</span>
+              <div class="field-hint">{{ t('rustup.client.distServerHint') }}</div>
+            </el-descriptions-item>
+            <el-descriptions-item :label="t('rustup.client.updateRoot')">
+              <span class="mono">{{ config?.updateRoot || '-' }}</span>
+              <div class="field-hint">{{ t('rustup.client.updateRootHint') }}</div>
+            </el-descriptions-item>
+            <el-descriptions-item :label="t('rustup.client.manifestDistServer')">
+              <span class="mono">{{ config?.manifestDistServer || '-' }}</span>
+              <div class="field-hint">{{ t('rustup.client.manifestDistServerHint') }}</div>
+            </el-descriptions-item>
+          </el-descriptions>
+        </el-tab-pane>
 
-      <el-alert
-        v-if="config"
-        :type="config.configured ? 'success' : 'warning'"
-        :closable="false"
-        show-icon
-        :title="config.configured ? t('rustup.client.configured') : t('rustup.client.inferred')"
-      />
-      <el-alert v-else-if="errorMessage" type="error" :closable="false" show-icon :title="t('rustup.client.failed')" :description="errorMessage" />
+        <el-tab-pane :label="t('rustup.client.tabShell')" name="shell">
+          <div class="section-bar">
+            <div class="section-text">
+              <h4>{{ t('rustup.client.scriptTitle') }}</h4>
+              <p>{{ t('rustup.client.scriptDescription') }}</p>
+            </div>
+            <div class="toolbar-actions">
+              <el-button type="primary" :icon="'CopyDocument'" @click="copy(shellSnippet)">{{ t('common.copy') }}</el-button>
+            </div>
+          </div>
+          <pre class="code-block">{{ shellSnippet }}</pre>
+        </el-tab-pane>
 
-      <el-descriptions :column="1" border size="small" class="result-block">
-        <el-descriptions-item :label="t('rustup.client.distServer')">
-          <span class="mono">{{ config?.distServer || '-' }}</span>
-          <div class="field-hint">{{ t('rustup.client.distServerHint') }}</div>
-        </el-descriptions-item>
-        <el-descriptions-item :label="t('rustup.client.updateRoot')">
-          <span class="mono">{{ config?.updateRoot || '-' }}</span>
-          <div class="field-hint">{{ t('rustup.client.updateRootHint') }}</div>
-        </el-descriptions-item>
-        <el-descriptions-item :label="t('rustup.client.manifestDistServer')">
-          <span class="mono">{{ config?.manifestDistServer || '-' }}</span>
-          <div class="field-hint">{{ t('rustup.client.manifestDistServerHint') }}</div>
-        </el-descriptions-item>
-      </el-descriptions>
-    </el-card>
+        <el-tab-pane :label="t('rustup.client.tabPowershell')" name="powershell">
+          <div class="section-bar">
+            <div class="section-text">
+              <h4>{{ t('rustup.client.powershellTitle') }}</h4>
+              <p>{{ t('rustup.client.powershellDescription') }}</p>
+            </div>
+            <div class="toolbar-actions">
+              <el-button type="primary" :icon="'CopyDocument'" @click="copy(powerShellSnippet)">{{ t('common.copy') }}</el-button>
+            </div>
+          </div>
+          <pre class="code-block">{{ powerShellSnippet }}</pre>
+          <p class="text-muted">{{ t('rustup.client.powershellHint') }}</p>
+        </el-tab-pane>
 
-    <el-card class="page-card" shadow="never">
-      <PanelHeading :kicker="t('common.kicker.profiles')" :title="t('rustup.client.scriptTitle')" :description="t('rustup.client.scriptDescription')">
-        <el-button link type="primary" :icon="'CopyDocument'" @click="copy(shellSnippet)">{{ t('common.copy') }}</el-button>
-      </PanelHeading>
-      <pre class="code-block">{{ shellSnippet }}</pre>
-    </el-card>
-
-    <el-card class="page-card" shadow="never">
-      <PanelHeading :kicker="t('common.kicker.runtime')" :title="t('rustup.client.powershellTitle')" :description="t('rustup.client.powershellDescription')">
-        <el-button link type="primary" :icon="'CopyDocument'" @click="copy(powerShellSnippet)">{{ t('common.copy') }}</el-button>
-      </PanelHeading>
-      <pre class="code-block">{{ powerShellSnippet }}</pre>
-      <p class="text-muted">{{ t('rustup.client.powershellHint') }}</p>
-    </el-card>
-
-    <el-card class="page-card" shadow="never">
-      <PanelHeading :kicker="t('common.kicker.actions')" :title="t('rustup.client.installTitle')" :description="t('rustup.client.installDescription')">
-        <el-button link type="primary" :icon="'CopyDocument'" @click="copy(installSnippet)">{{ t('rustup.client.copyAll') }}</el-button>
-      </PanelHeading>
-      <pre class="code-block">{{ installSnippet }}</pre>
-      <p class="text-muted">{{ t('rustup.client.installHint') }}</p>
-      <p class="text-muted">{{ t('rustup.client.channelHint') }}</p>
+        <el-tab-pane :label="t('rustup.client.tabInstall')" name="install">
+          <div class="section-bar">
+            <div class="section-text">
+              <h4>{{ t('rustup.client.installTitle') }}</h4>
+              <p>{{ t('rustup.client.installDescription') }}</p>
+            </div>
+            <div class="toolbar-actions">
+              <el-button type="primary" :icon="'CopyDocument'" @click="copy(installSnippet)">{{ t('rustup.client.copyAll') }}</el-button>
+            </div>
+          </div>
+          <pre class="code-block">{{ installSnippet }}</pre>
+          <p class="text-muted">{{ t('rustup.client.installHint') }}</p>
+          <p class="text-muted">{{ t('rustup.client.channelHint') }}</p>
+        </el-tab-pane>
+      </el-tabs>
     </el-card>
   </div>
 </template>
@@ -73,6 +112,13 @@ const { t } = useI18n();
 const loading = ref(false);
 const config = ref<RustupClientConfigResponse | null>(null);
 const errorMessage = ref('');
+const activeTab = ref('config');
+const tabOptions = computed(() => [
+  { name: 'config', label: t('rustup.client.tabConfig') },
+  { name: 'shell', label: t('rustup.client.tabShell') },
+  { name: 'powershell', label: t('rustup.client.tabPowershell') },
+  { name: 'install', label: t('rustup.client.tabInstall') }
+]);
 
 /** 地址未取到时用占位符，避免示例里出现 undefined。 */
 const distServer = computed(() => config.value?.distServer || '<服务端地址>/api/rustup');
