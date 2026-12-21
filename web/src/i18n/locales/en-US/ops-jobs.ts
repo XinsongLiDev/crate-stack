@@ -1,6 +1,9 @@
 export default {
   'ops.jobs.title': 'Background jobs',
   'ops.jobs.description': 'Track asynchronous jobs such as imports, exports, syncs and local scans in one place.',
+  'ops.jobs.listTitle': 'Job list',
+  'ops.jobs.listHint': 'Filter jobs by type and inspect progress and details.',
+  'ops.jobs.empty': 'No jobs yet',
   'ops.jobs.allTypes': 'All types',
   'ops.jobs.newSync': 'New rustup sync',
   'ops.jobs.columnTitle': 'Title',

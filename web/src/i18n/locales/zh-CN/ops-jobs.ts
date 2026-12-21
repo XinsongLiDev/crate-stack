@@ -1,6 +1,9 @@
 export default {
   'ops.jobs.title': '后台任务',
   'ops.jobs.description': '导入、导出、同步、本地扫描等异步任务统一在此跟踪。',
+  'ops.jobs.listTitle': '任务列表',
+  'ops.jobs.listHint': '按类型筛选任务，查看进度与详情。',
+  'ops.jobs.empty': '暂无任务',
   'ops.jobs.allTypes': '全部类型',
   'ops.jobs.newSync': '新建 rustup 同步',
   'ops.jobs.columnTitle': '标题',

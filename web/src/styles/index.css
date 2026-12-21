@@ -92,6 +92,21 @@ a {
   max-width: calc(100vw - 32px);
 }
 
+/* 长英文、接口路径和错误码在窄对话框里必须能断行，避免被 alert 内容区裁掉。 */
+.el-alert__content {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.el-alert__description {
+  overflow-wrap: anywhere;
+}
+
+.el-alert code {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
 .el-button + .el-button {
   margin-left: 0;
 }

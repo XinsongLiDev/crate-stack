@@ -1,16 +1,32 @@
 <template>
   <div class="page-container">
     <el-card class="page-card" shadow="never">
-      <PanelHeading :kicker="t('common.kicker.jobs')" :title="t('ops.jobs.title')" :description="t('ops.jobs.description')">
-        <el-select v-model="typeFilter" clearable :placeholder="t('ops.jobs.allTypes')" class="w-[180px]" @change="search">
-          <el-option v-for="item in JobTypeOptions" :key="item.code" :label="textOf(item)" :value="item.code" />
-        </el-select>
-        <el-button type="primary" :icon="'Search'" :loading="loading" @click="search">{{ t('common.search') }}</el-button>
-        <el-button :icon="'Plus'" @click="openCreateSync">{{ t('ops.jobs.newSync') }}</el-button>
-        <el-button :icon="'Refresh'" @click="load">{{ t('common.refresh') }}</el-button>
-      </PanelHeading>
+      <PanelHeading :kicker="t('common.kicker.jobs')" :title="t('ops.jobs.title')" :description="t('ops.jobs.description')" />
 
-      <el-table v-loading="loading" :data="rows" border stripe>
+      <div class="section-bar mt-4">
+        <div class="section-text">
+          <h4>{{ t('ops.jobs.listTitle') }}</h4>
+          <p>{{ t('ops.jobs.listHint') }}</p>
+        </div>
+        <div class="toolbar-actions">
+          <el-button type="primary" :icon="'Plus'" @click="openCreateSync">{{ t('ops.jobs.newSync') }}</el-button>
+          <el-button :icon="'Refresh'" :loading="loading" @click="load">{{ t('common.refresh') }}</el-button>
+        </div>
+      </div>
+
+      <el-form class="query-form" label-width="auto" @submit.prevent="search">
+        <el-form-item :label="t('common.type')">
+          <el-select v-model="typeFilter" clearable :placeholder="t('ops.jobs.allTypes')" class="w-[220px] max-w-full">
+            <el-option v-for="item in JobTypeOptions" :key="item.code" :label="textOf(item)" :value="item.code" />
+          </el-select>
+        </el-form-item>
+      </el-form>
+      <div class="form-actions">
+        <el-button type="primary" :icon="'Search'" :loading="loading" @click="search">{{ t('common.search') }}</el-button>
+        <el-button :icon="'RefreshLeft'" @click="resetFilter">{{ t('common.reset') }}</el-button>
+      </div>
+
+      <el-table v-if="rows.length || loading" v-loading="loading" :data="rows" border stripe class="result-block">
         <el-table-column prop="id" label="ID" width="90" />
         <el-table-column :label="t('common.type')" width="140">
           <template #default="{ row }">
@@ -23,7 +39,7 @@
           </template>
         </el-table-column>
         <el-table-column prop="title" :label="t('ops.jobs.columnTitle')" min-width="180" show-overflow-tooltip />
-        <el-table-column :label="t('ops.jobs.progress')" min-width="160">
+        <el-table-column :label="t('ops.jobs.progress')" min-width="200">
           <template #default="{ row }">
             <el-progress :percentage="Number(row.progress ?? 0)" :status="Number(row.status) === 4 ? 'exception' : Number(row.status) === 3 ? 'success' : undefined" />
           </template>
@@ -31,14 +47,15 @@
         <el-table-column :label="t('common.createdAt')" width="170">
           <template #default="{ row }">{{ formatDateTime(row.createdAt) }}</template>
         </el-table-column>
-        <el-table-column :label="t('common.actions')" width="150" fixed="right">
+        <el-table-column :label="t('common.actions')" width="150" :fixed="appStore.mobile ? false : 'right'">
           <template #default="{ row }">
             <el-button link type="primary" @click="openDetail(row)">{{ t('common.detail') }}</el-button>
             <el-button v-if="canCancel(row)" link type="danger" @click="cancel(row)">{{ t('common.cancel') }}</el-button>
           </template>
         </el-table-column>
       </el-table>
-      <div class="pager">
+      <el-empty v-else-if="!loading" :description="t('ops.jobs.empty')" :image-size="70" class="result-block" />
+      <div v-if="rows.length" class="pager">
         <el-pagination
           v-model:current-page="page"
           v-model:page-size="size"
@@ -51,14 +68,14 @@
       </div>
     </el-card>
 
-    <el-drawer v-model="detailVisible" :title="t('ops.jobs.drawerTitle', { id: current?.id ?? '' })" size="55%">
+    <el-drawer v-model="detailVisible" :title="t('ops.jobs.drawerTitle', { id: current?.id ?? '' })" :size="appStore.mobile ? '100%' : '55%'">
       <template v-if="current">
         <div class="toolbar-actions mb-3">
           <el-button :icon="'Refresh'" :loading="detailLoading" @click="refreshDetail">{{ t('ops.jobs.refreshDetail') }}</el-button>
           <el-switch v-model="detailAutoRefresh" :active-text="t('ops.jobs.autoRefresh')" />
           <el-tag v-if="current.progress !== null" effect="plain">{{ t('ops.jobs.progressValue', { percent: current.progress }) }}</el-tag>
         </div>
-        <el-descriptions :column="2" border size="small">
+        <el-descriptions :column="appStore.mobile ? 1 : 2" border size="small">
           <el-descriptions-item :label="t('common.type')">{{ labelOf(JobTypeOptions, current.type) }}</el-descriptions-item>
           <el-descriptions-item :label="t('common.status')">{{ labelOf(JobStatusOptions, current.status) }}</el-descriptions-item>
           <el-descriptions-item :label="t('ops.jobs.columnTitle')" :span="2">{{ current.title || '-' }}</el-descriptions-item>
@@ -75,7 +92,7 @@
       </template>
     </el-drawer>
 
-    <el-dialog v-model="syncVisible" :title="t('ops.jobs.syncDialogTitle')" width="560px">
+    <el-dialog v-model="syncVisible" :title="t('ops.jobs.syncDialogTitle')" :width="appStore.mobile ? '92%' : '560px'">
       <el-form :model="syncForm" label-width="auto">
         <el-form-item :label="t('ops.jobs.channel')">
           <el-select v-model="syncForm.channel" class="w-full">
@@ -133,6 +150,7 @@ import { ElMessage, ElMessageBox } from 'element-plus';
 import { useI18n } from 'vue-i18n';
 import PanelHeading from '@/components/PanelHeading.vue';
 import PlatformPicker from '@/components/PlatformPicker.vue';
+import { useAppStore } from '@/store/app';
 import { createRustupSyncJob, fetchJob, fetchJobs } from '@/api/job';
 import { fetchRustupCatalog, fetchRustupSyncVersionOptions, RUSTUP_CHANNELS, type RustupSyncVersionOption } from '@/api/rustup';
 import { cancelLocalScanTask } from '@/api/localScan';
@@ -143,6 +161,7 @@ import { formatDateTime } from '@/utils/format';
 defineOptions({ name: 'JobsPage' });
 
 const { t } = useI18n();
+const appStore = useAppStore();
 
 /** 详情自动刷新间隔（毫秒）。 */
 const DETAIL_POLL_INTERVAL = 2000;
@@ -329,6 +348,12 @@ async function load(): Promise<void> {
 function search(): void {
   page.value = 1;
   load();
+}
+
+/** 重置类型筛选并重新查询。 */
+function resetFilter(): void {
+  typeFilter.value = undefined;
+  search();
 }
 
 /** 打开任务详情。 */
