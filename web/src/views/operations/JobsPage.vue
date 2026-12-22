@@ -47,10 +47,12 @@
         <el-table-column :label="t('common.createdAt')" width="170">
           <template #default="{ row }">{{ formatDateTime(row.createdAt) }}</template>
         </el-table-column>
-        <el-table-column :label="t('common.actions')" width="150" :fixed="appStore.mobile ? false : 'right'">
+        <el-table-column :label="t('common.actions')" width="160" :fixed="appStore.mobile ? false : 'right'">
           <template #default="{ row }">
-            <el-button link type="primary" @click="openDetail(row)">{{ t('common.detail') }}</el-button>
-            <el-button v-if="canCancel(row)" link type="danger" @click="cancel(row)">{{ t('common.cancel') }}</el-button>
+            <div class="row-actions">
+              <el-button link type="primary" @click="openDetail(row)">{{ t('common.detail') }}</el-button>
+              <el-button v-if="canCancel(row)" link type="danger" @click="cancel(row)">{{ t('common.cancel') }}</el-button>
+            </div>
           </template>
         </el-table-column>
       </el-table>

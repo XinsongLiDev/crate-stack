@@ -181,8 +181,10 @@
             </el-table-column>
             <el-table-column :label="t('common.actions')" width="130" :fixed="appStore.mobile ? false : 'right'">
               <template #default="{ row }">
-                <el-button link type="primary" :loading="downloadingKey === entryKey(row)" @click="downloadEntry(row)">{{ t('common.download') }}</el-button>
-                <el-button v-if="isTrimmable(row)" link type="danger" :loading="trimming" @click="trimOne(row)">{{ t('common.delete') }}</el-button>
+                <div class="row-actions">
+                  <el-button link type="primary" :loading="downloadingKey === entryKey(row)" @click="downloadEntry(row)">{{ t('common.download') }}</el-button>
+                  <el-button v-if="isTrimmable(row)" link type="danger" :loading="trimming" @click="trimOne(row)">{{ t('common.delete') }}</el-button>
+                </div>
               </template>
             </el-table-column>
           </el-table>
@@ -326,9 +328,11 @@
             </el-table-column>
             <el-table-column :label="t('common.actions')" width="130" :fixed="appStore.mobile ? false : 'right'">
               <template #default="{ row }">
-                <el-button link type="primary" :loading="downloadingKey === discoveryKey(row)" @click="downloadDiscoveryRow(row)">
-                  {{ row.cached ? t('common.download') : t('rustup.cache.pullAndDownload') }}
-                </el-button>
+                <div class="row-actions">
+                  <el-button link type="primary" :loading="downloadingKey === discoveryKey(row)" @click="downloadDiscoveryRow(row)">
+                    {{ row.cached ? t('common.download') : t('rustup.cache.pullAndDownload') }}
+                  </el-button>
+                </div>
               </template>
             </el-table-column>
           </el-table>

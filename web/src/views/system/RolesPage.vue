@@ -49,20 +49,13 @@
         <el-table-column :label="t('common.updatedAt')" width="170">
           <template #default="{ row }">{{ formatDateTime(row.updatedAt) }}</template>
         </el-table-column>
-        <el-table-column :label="t('common.actions')" width="150" :fixed="appStore.mobile ? false : 'right'">
+        <el-table-column :label="t('common.actions')" width="200" :fixed="appStore.mobile ? false : 'right'">
           <template #default="{ row }">
-            <el-button link type="primary" @click="openEdit(row)">{{ t('common.edit') }}</el-button>
-            <el-dropdown trigger="click" @command="(command) => handleRowCommand(row, command)">
-              <el-button link type="primary" :aria-label="t('system.roles.moreActions')">
-                {{ t('system.roles.moreActions') }}<el-icon class="el-icon--right"><ArrowDown /></el-icon>
-              </el-button>
-              <template #dropdown>
-                <el-dropdown-menu>
-                  <el-dropdown-item command="permissions">{{ t('system.roles.permission') }}</el-dropdown-item>
-                  <el-dropdown-item v-if="!row.builtin" command="delete" divided>{{ t('common.delete') }}</el-dropdown-item>
-                </el-dropdown-menu>
-              </template>
-            </el-dropdown>
+            <div class="row-actions">
+              <el-button link type="primary" @click="openEdit(row)">{{ t('common.edit') }}</el-button>
+              <el-button link type="primary" @click="openPermissions(row)">{{ t('system.roles.permission') }}</el-button>
+              <el-button v-if="!row.builtin" link type="danger" @click="remove(row)">{{ t('common.delete') }}</el-button>
+            </div>
           </template>
         </el-table-column>
       </el-table>
@@ -164,7 +157,6 @@
 import { computed, nextTick, onMounted, reactive, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { ElMessage, ElMessageBox, type FormInstance, type FormRules, type TreeInstance } from 'element-plus';
-import { ArrowDown } from '@element-plus/icons-vue';
 import PanelHeading from '@/components/PanelHeading.vue';
 import { useAppStore } from '@/store/app';
 import {
@@ -457,17 +449,6 @@ async function submitForm(): Promise<void> {
     await loadAll();
   } finally {
     submitting.value = false;
-  }
-}
-
-/** 行内更多菜单：权限查看与删除。 */
-function handleRowCommand(row: AdminRoleView, command: string | number | object): void {
-  if (command === 'permissions') {
-    openPermissions(row);
-    return;
-  }
-  if (command === 'delete') {
-    void remove(row);
   }
 }
 

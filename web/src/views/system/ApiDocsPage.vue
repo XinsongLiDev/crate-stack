@@ -115,9 +115,11 @@
             <el-table-column :label="t('system.apiDocs.colTag')" width="140" show-overflow-tooltip>
               <template #default="{ row }">{{ row.tag || '-' }}</template>
             </el-table-column>
-            <el-table-column :label="t('common.actions')" width="90" :fixed="appStore.mobile ? false : 'right'">
+            <el-table-column :label="t('common.actions')" width="120" :fixed="appStore.mobile ? false : 'right'">
               <template #default="{ row }">
-                <el-button link type="primary" @click.stop="openDetail(row)">{{ t('common.detail') }}</el-button>
+                <div class="row-actions">
+                  <el-button link type="primary" @click.stop="openDetail(row)">{{ t('common.detail') }}</el-button>
+                </div>
               </template>
             </el-table-column>
           </el-table>

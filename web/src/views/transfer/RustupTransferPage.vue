@@ -182,9 +182,11 @@
             </el-descriptions>
             <el-table v-if="volumeArtifacts.length" :data="volumeArtifacts" border stripe size="small" class="result-block">
               <el-table-column prop="name" :label="t('transfer.rustup.volumes.file')" min-width="220" show-overflow-tooltip />
-              <el-table-column :label="t('common.actions')" width="110" fixed="right">
+              <el-table-column :label="t('common.actions')" width="120" :fixed="appStore.mobile ? false : 'right'">
                 <template #default="{ row }">
-                  <el-button link type="primary" @click="downloadExportFile(row.name)">{{ t('transfer.rustup.task.download') }}</el-button>
+                  <div class="row-actions">
+                    <el-button link type="primary" @click="downloadExportFile(row.name)">{{ t('transfer.rustup.task.download') }}</el-button>
+                  </div>
                 </template>
               </el-table-column>
             </el-table>
@@ -243,9 +245,11 @@
               <template #default="{ row }">{{ formatBytes(row.sizeBytes) }}</template>
             </el-table-column>
             <el-table-column prop="sha256" label="SHA-256" min-width="200" show-overflow-tooltip />
-            <el-table-column :label="t('common.actions')" width="110" fixed="right">
+            <el-table-column :label="t('common.actions')" width="120" :fixed="appStore.mobile ? false : 'right'">
               <template #default="{ row }">
-                <el-button link type="primary" @click="downloadTaskArtifact(row.fileName)">{{ t('transfer.rustup.task.download') }}</el-button>
+                <div class="row-actions">
+                  <el-button link type="primary" @click="downloadTaskArtifact(row.fileName)">{{ t('transfer.rustup.task.download') }}</el-button>
+                </div>
               </template>
             </el-table-column>
           </el-table>
@@ -498,11 +502,13 @@
             <el-table-column :label="t('transfer.rustup.result.promotedChannels')" min-width="150">
               <template #default="{ row }">{{ row.promotedChannels?.join(', ') || '-' }}</template>
             </el-table-column>
-            <el-table-column :label="t('common.actions')" width="120" fixed="right">
+            <el-table-column :label="t('common.actions')" width="120" :fixed="appStore.mobile ? false : 'right'">
               <template #default="{ row }">
-                <el-button link type="primary" :disabled="!row.snapshotId" @click="openSupplement(row.snapshotId)">
-                  {{ t('transfer.rustup.result.supplement') }}
-                </el-button>
+                <div class="row-actions">
+                  <el-button link type="primary" :disabled="!row.snapshotId" @click="openSupplement(row.snapshotId)">
+                    {{ t('transfer.rustup.result.supplement') }}
+                  </el-button>
+                </div>
               </template>
             </el-table-column>
           </el-table>
@@ -519,6 +525,7 @@
 
 <script setup lang="ts">
 import { computed, ref } from 'vue';
+import { useAppStore } from '@/store/app';
 import PanelHeading from '@/components/PanelHeading.vue';
 import FilePicker from '@/components/FilePicker.vue';
 import PlatformPicker from '@/components/PlatformPicker.vue';
@@ -536,6 +543,7 @@ import { useRustupTransfer } from './useRustupTransfer';
 
 defineOptions({ name: 'RustupTransferPage' });
 
+const appStore = useAppStore();
 const supplementVisible = ref(false);
 const supplementSnapshotId = ref<number | null>(null);
 const exportAdvancedOpen = ref(false);

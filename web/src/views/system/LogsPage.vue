@@ -38,9 +38,11 @@
             <el-tag :type="row.compressed ? 'info' : 'success'" effect="plain">{{ row.compressed ? 'gz' : t('system.logs.uncompressed') }}</el-tag>
           </template>
         </el-table-column>
-        <el-table-column :label="t('common.actions')" width="100" :fixed="appStore.mobile ? false : 'right'">
+        <el-table-column :label="t('common.actions')" width="120" :fixed="appStore.mobile ? false : 'right'">
           <template #default="{ row }">
-            <el-button link type="primary" @click.stop="openFile(row)">{{ t('system.logs.viewTail') }}</el-button>
+            <div class="row-actions">
+              <el-button link type="primary" @click.stop="openFile(row)">{{ t('system.logs.viewTail') }}</el-button>
+            </div>
           </template>
         </el-table-column>
       </el-table>

@@ -50,9 +50,9 @@
             <el-tag :type="tagTypeOf(ArtifactSourceOptions, row.source)" effect="plain">{{ labelOf(ArtifactSourceOptions, row.source) }}</el-tag>
           </template>
         </el-table-column>
-        <el-table-column prop="packageName" :label="t('cargo.artifacts.column.package')" min-width="140" show-overflow-tooltip />
+        <el-table-column prop="packageName" :label="t('cargo.artifacts.column.package')" min-width="130" show-overflow-tooltip />
         <el-table-column prop="packageVersion" :label="t('common.version')" width="100" />
-        <el-table-column prop="fileName" :label="t('cargo.artifacts.column.fileName')" min-width="180" show-overflow-tooltip />
+        <el-table-column prop="fileName" :label="t('cargo.artifacts.column.fileName')" min-width="160" show-overflow-tooltip />
         <el-table-column :label="t('common.size')" width="90">
           <template #default="{ row }">{{ formatBytes(row.sizeBytes) }}</template>
         </el-table-column>
@@ -64,9 +64,11 @@
         <el-table-column :label="t('common.updatedAt')" width="160">
           <template #default="{ row }">{{ formatDateTime(row.updatedAt) }}</template>
         </el-table-column>
-        <el-table-column :label="t('common.actions')" width="80" :fixed="appStore.mobile ? false : 'right'">
+        <el-table-column :label="t('common.actions')" width="120" :fixed="appStore.mobile ? false : 'right'">
           <template #default="{ row }">
-            <el-button link type="primary" @click="download(row)">{{ t('common.download') }}</el-button>
+            <div class="row-actions">
+              <el-button link type="primary" @click="download(row)">{{ t('common.download') }}</el-button>
+            </div>
           </template>
         </el-table-column>
       </el-table>

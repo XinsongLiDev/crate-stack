@@ -177,6 +177,7 @@ export default defineConfig({
     'metric-label': 'text-xs text-app-muted',
     'metric-value': 'mt-2 text-[26px] font-600 text-app-title leading-[1.2]',
     'metric-hint': 'mt-2 text-xs text-app-muted',
+    'row-actions': 'inline-flex items-center justify-center gap-1',
     'text-muted': 'text-app-muted',
     mono: 'font-mono text-xs',
     'danger-text': 'text-el-danger',

@@ -77,24 +77,26 @@
         <el-table-column :label="t('common.updatedAt')" width="170">
           <template #default="{ row }">{{ formatDateTime(row.updatedAt) }}</template>
         </el-table-column>
-        <el-table-column :label="t('common.actions')" width="170" :fixed="appStore.mobile ? false : 'right'">
+        <el-table-column :label="t('common.actions')" width="200" :fixed="appStore.mobile ? false : 'right'">
           <template #default="{ row }">
-            <el-button link type="primary" @click="showDetail(row)">{{ t('common.detail') }}</el-button>
-            <el-dropdown trigger="click" @command="(command) => handleRowCommand(row, command)">
-              <el-button link type="primary" class="ml-3">
-                {{ t('cargo.versions.moreActions') }}
-                <el-icon class="ml-1"><ArrowDown /></el-icon>
+            <div class="row-actions">
+              <el-button link type="primary" @click="showDetail(row)">{{ t('common.detail') }}</el-button>
+              <el-button link type="primary" :loading="downloading === `${row.crateName}-${row.crateVersion}`" @click="download(row)">
+                {{ t('common.download') }}
               </el-button>
-              <template #dropdown>
-                <el-dropdown-menu>
-                  <el-dropdown-item command="download" :disabled="downloading === `${row.crateName}-${row.crateVersion}`">
-                    {{ t('common.download') }}
-                  </el-dropdown-item>
-                  <el-dropdown-item v-if="!row.yanked" command="yank" divided>{{ t('cargo.versions.action.yank') }}</el-dropdown-item>
-                  <el-dropdown-item v-else command="unyank" divided>{{ t('cargo.versions.action.unyank') }}</el-dropdown-item>
-                </el-dropdown-menu>
-              </template>
-            </el-dropdown>
+              <el-dropdown trigger="click" @command="(command) => handleRowCommand(row, command)">
+                <el-button link type="primary" :aria-label="t('cargo.versions.moreActions')">
+                  {{ t('cargo.versions.moreActions') }}
+                  <el-icon class="ml-1"><ArrowDown /></el-icon>
+                </el-button>
+                <template #dropdown>
+                  <el-dropdown-menu>
+                    <el-dropdown-item v-if="!row.yanked" command="yank">{{ t('cargo.versions.action.yank') }}</el-dropdown-item>
+                    <el-dropdown-item v-else command="unyank">{{ t('cargo.versions.action.unyank') }}</el-dropdown-item>
+                  </el-dropdown-menu>
+                </template>
+              </el-dropdown>
+            </div>
           </template>
         </el-table-column>
       </el-table>
@@ -237,9 +239,7 @@ function handleToolbarCommand(command: string | number | object): void {
 
 /** 处理行操作下拉命令。 */
 function handleRowCommand(row: CrateVersionResponse, command: string | number | object): void {
-  if (command === 'download') {
-    void download(row);
-  } else if (command === 'yank') {
+  if (command === 'yank') {
     void yank(row);
   } else if (command === 'unyank') {
     void unyank(row);

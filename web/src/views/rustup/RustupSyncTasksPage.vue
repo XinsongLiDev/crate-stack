@@ -53,25 +53,27 @@
             <span class="text-muted">{{ t('rustup.sync.fileProgress', { finished: row.finishedFiles ?? 0, total: row.totalFiles ?? 0, failed: row.failedFiles ?? 0 }) }} · {{ formatBytes(row.downloadedBytes) }} / {{ formatBytes(row.totalBytes) }}</span>
           </template>
         </el-table-column>
-        <el-table-column :label="t('common.actions')" width="190" :fixed="appStore.mobile ? false : 'right'">
+        <el-table-column :label="t('common.actions')" width="200" :fixed="appStore.mobile ? false : 'right'">
           <template #default="{ row }">
-            <el-button link type="primary" @click="openLive(row)">{{ t('rustup.sync.live') }}</el-button>
-            <el-button v-if="canPause(row)" link type="primary" @click="control(row, 'pause')">{{ t('rustup.sync.pause') }}</el-button>
-            <el-button v-else-if="canResume(row)" link type="primary" @click="control(row, 'resume')">{{ t('rustup.sync.resume') }}</el-button>
-            <el-button v-else-if="isActive(row)" link type="warning" @click="control(row, 'stop')">{{ t('rustup.sync.stop') }}</el-button>
-            <el-button v-else-if="canSupplement(row)" link type="primary" @click="openSupplement(row)">{{ t('rustup.sync.supplement') }}</el-button>
-            <el-dropdown trigger="click" @command="(command) => handleRowCommand(row, command)">
-              <el-button link type="primary">
-                {{ t('common.more') }}
-                <el-icon class="ml-1"><ArrowDown /></el-icon>
-              </el-button>
-              <template #dropdown>
-                <el-dropdown-menu>
-                  <el-dropdown-item v-if="isActive(row) && (canPause(row) || canResume(row))" command="stop">{{ t('rustup.sync.stop') }}</el-dropdown-item>
-                  <el-dropdown-item command="delete" :divided="isActive(row) && (canPause(row) || canResume(row))">{{ t('common.delete') }}</el-dropdown-item>
-                </el-dropdown-menu>
-              </template>
-            </el-dropdown>
+            <div class="row-actions">
+              <el-button link type="primary" @click="openLive(row)">{{ t('rustup.sync.live') }}</el-button>
+              <el-button v-if="canPause(row)" link type="primary" @click="control(row, 'pause')">{{ t('rustup.sync.pause') }}</el-button>
+              <el-button v-else-if="canResume(row)" link type="primary" @click="control(row, 'resume')">{{ t('rustup.sync.resume') }}</el-button>
+              <el-button v-else-if="isActive(row)" link type="warning" @click="control(row, 'stop')">{{ t('rustup.sync.stop') }}</el-button>
+              <el-button v-else-if="canSupplement(row)" link type="primary" @click="openSupplement(row)">{{ t('rustup.sync.supplement') }}</el-button>
+              <el-dropdown v-if="isActive(row) && (canPause(row) || canResume(row))" trigger="click" @command="(command) => handleRowCommand(row, command)">
+                <el-button link type="primary">
+                  {{ t('common.more') }}
+                  <el-icon class="ml-1"><ArrowDown /></el-icon>
+                </el-button>
+                <template #dropdown>
+                  <el-dropdown-menu>
+                    <el-dropdown-item command="stop">{{ t('rustup.sync.stop') }}</el-dropdown-item>
+                  </el-dropdown-menu>
+                </template>
+              </el-dropdown>
+              <el-button link type="danger" @click="remove(row)">{{ t('common.delete') }}</el-button>
+            </div>
           </template>
         </el-table-column>
       </el-table>
@@ -224,10 +226,6 @@ function handleRowCommand(row: RustupSyncTaskResponse, command: string | number 
   const action = String(command);
   if (action === 'stop') {
     void control(row, 'stop');
-    return;
-  }
-  if (action === 'delete') {
-    void remove(row);
   }
 }
 

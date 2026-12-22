@@ -42,21 +42,23 @@
         <el-table-column :label="t('common.createdAt')" width="170">
           <template #default="{ row }">{{ formatDateTime(row.createdAt) }}</template>
         </el-table-column>
-        <el-table-column :label="t('common.actions')" width="150" :fixed="appStore.mobile ? false : 'right'">
+        <el-table-column :label="t('common.actions')" width="200" :fixed="appStore.mobile ? false : 'right'">
           <template #default="{ row }">
-            <el-button link type="primary" @click="openEdit(row)">{{ t('common.edit') }}</el-button>
-            <el-dropdown trigger="click" @command="(command) => handleRowCommand(row, command)">
-              <el-button link type="primary" :aria-label="t('system.users.moreActions')">
-                {{ t('system.users.moreActions') }}<el-icon class="el-icon--right"><ArrowDown /></el-icon>
-              </el-button>
-              <template #dropdown>
-                <el-dropdown-menu>
-                  <el-dropdown-item command="password">{{ t('system.users.resetPassword') }}</el-dropdown-item>
-                  <el-dropdown-item command="toggle">{{ row.enabled ? t('common.disabled') : t('common.enabled') }}</el-dropdown-item>
-                  <el-dropdown-item command="delete" divided>{{ t('common.delete') }}</el-dropdown-item>
-                </el-dropdown-menu>
-              </template>
-            </el-dropdown>
+            <div class="row-actions">
+              <el-button link type="primary" @click="openEdit(row)">{{ t('common.edit') }}</el-button>
+              <el-dropdown trigger="click" @command="(command) => handleRowCommand(row, command)">
+                <el-button link type="primary" :aria-label="t('system.users.moreActions')">
+                  {{ t('system.users.moreActions') }}<el-icon class="el-icon--right"><ArrowDown /></el-icon>
+                </el-button>
+                <template #dropdown>
+                  <el-dropdown-menu>
+                    <el-dropdown-item command="password">{{ t('system.users.resetPassword') }}</el-dropdown-item>
+                    <el-dropdown-item command="toggle">{{ row.enabled ? t('common.disabled') : t('common.enabled') }}</el-dropdown-item>
+                  </el-dropdown-menu>
+                </template>
+              </el-dropdown>
+              <el-button link type="danger" @click="remove(row)">{{ t('common.delete') }}</el-button>
+            </div>
           </template>
         </el-table-column>
       </el-table>
@@ -334,7 +336,7 @@ async function toggle(row: AdminUserView, enable: boolean): Promise<void> {
   await load();
 }
 
-/** 行内更多菜单：口令重置、启停与删除。 */
+/** 行内更多菜单：口令重置与启停。 */
 function handleRowCommand(row: AdminUserView, command: string | number | object): void {
   if (command === 'password') {
     openPassword(row);
@@ -342,10 +344,6 @@ function handleRowCommand(row: AdminUserView, command: string | number | object)
   }
   if (command === 'toggle') {
     void toggle(row, !row.enabled);
-    return;
-  }
-  if (command === 'delete') {
-    void remove(row);
   }
 }
 

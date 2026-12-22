@@ -95,25 +95,27 @@
             </el-table-column>
             <el-table-column :label="t('common.actions')" width="200" :fixed="appStore.mobile ? false : 'right'">
               <template #default="{ row }">
-                <el-button link type="primary" :disabled="Number(row.status) !== 3" @click="downloadTask(row)">{{ t('transfer.cargo.task.downloadBundle') }}</el-button>
-                <el-dropdown trigger="click">
-                  <el-button link type="primary">
-                    {{ t('common.more') }}
-                    <el-icon class="ml-1"><ArrowDown /></el-icon>
-                  </el-button>
-                  <template #dropdown>
-                    <el-dropdown-menu>
-                      <el-dropdown-item
-                        v-for="artifact in artifactsOf(row)"
-                        :key="artifact.fileName"
-                        @click="downloadArtifact(row, artifact.fileName)"
-                      >
-                        {{ labelOf(CargoExportArtifactKindOptions, artifact.kind) }}
-                      </el-dropdown-item>
-                      <el-dropdown-item :divided="artifactsOf(row).length > 0" @click="refreshTask(row)">{{ t('common.refresh') }}</el-dropdown-item>
-                    </el-dropdown-menu>
-                  </template>
-                </el-dropdown>
+                <div class="row-actions">
+                  <el-button link type="primary" :disabled="Number(row.status) !== 3" @click="downloadTask(row)">{{ t('transfer.cargo.task.downloadBundle') }}</el-button>
+                  <el-dropdown trigger="click">
+                    <el-button link type="primary">
+                      {{ t('common.more') }}
+                      <el-icon class="ml-1"><ArrowDown /></el-icon>
+                    </el-button>
+                    <template #dropdown>
+                      <el-dropdown-menu>
+                        <el-dropdown-item
+                          v-for="artifact in artifactsOf(row)"
+                          :key="artifact.fileName"
+                          @click="downloadArtifact(row, artifact.fileName)"
+                        >
+                          {{ labelOf(CargoExportArtifactKindOptions, artifact.kind) }}
+                        </el-dropdown-item>
+                        <el-dropdown-item :divided="artifactsOf(row).length > 0" @click="refreshTask(row)">{{ t('common.refresh') }}</el-dropdown-item>
+                      </el-dropdown-menu>
+                    </template>
+                  </el-dropdown>
+                </div>
               </template>
             </el-table-column>
           </el-table>

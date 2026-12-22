@@ -47,11 +47,13 @@
             <el-table-column :label="t('config.proxyRepos.colRetryConcurrency')" width="120">
               <template #default="{ row }">{{ row.retryCount ?? '-' }} / {{ row.maxConcurrentDownloads ?? '-' }}</template>
             </el-table-column>
-            <el-table-column :label="t('common.actions')" width="160" :fixed="appStore.mobile ? false : 'right'">
+            <el-table-column :label="t('common.actions')" width="200" :fixed="appStore.mobile ? false : 'right'">
               <template #default="{ row }">
-                <el-button link type="primary" @click="testOne(row)">{{ t('config.proxyRepos.test') }}</el-button>
-                <el-button link type="primary" @click="openEdit(row)">{{ t('common.edit') }}</el-button>
-                <el-button link type="danger" @click="remove(row)">{{ t('common.delete') }}</el-button>
+                <div class="row-actions">
+                  <el-button link type="primary" @click="testOne(row)">{{ t('config.proxyRepos.test') }}</el-button>
+                  <el-button link type="primary" @click="openEdit(row)">{{ t('common.edit') }}</el-button>
+                  <el-button link type="danger" @click="remove(row)">{{ t('common.delete') }}</el-button>
+                </div>
               </template>
             </el-table-column>
           </el-table>
@@ -108,10 +110,12 @@
                 <el-tag :type="row.enabled ? 'success' : 'info'" effect="plain">{{ row.enabled ? t('common.enabled') : t('common.disabled') }}</el-tag>
               </template>
             </el-table-column>
-            <el-table-column :label="t('common.actions')" width="140" :fixed="appStore.mobile ? false : 'right'">
+            <el-table-column :label="t('common.actions')" width="160" :fixed="appStore.mobile ? false : 'right'">
               <template #default="{ row }">
-                <el-button link type="primary" @click="openBindingEdit(row)">{{ t('common.edit') }}</el-button>
-                <el-button link type="danger" @click="removeBinding(row)">{{ t('config.proxyRepos.unbind') }}</el-button>
+                <div class="row-actions">
+                  <el-button link type="primary" @click="openBindingEdit(row)">{{ t('common.edit') }}</el-button>
+                  <el-button link type="danger" @click="removeBinding(row)">{{ t('config.proxyRepos.unbind') }}</el-button>
+                </div>
               </template>
             </el-table-column>
           </el-table>

@@ -39,25 +39,27 @@
         <el-table-column :label="t('common.createdAt')" width="170">
           <template #default="{ row }">{{ formatDateTime(row.createdAt) }}</template>
         </el-table-column>
-        <el-table-column :label="t('common.actions')" width="160" :fixed="appStore.mobile ? false : 'right'">
+        <el-table-column :label="t('common.actions')" width="200" :fixed="appStore.mobile ? false : 'right'">
           <template #default="{ row }">
-            <el-button link type="primary" @click="openDetail(row)">{{ t('common.detail') }}</el-button>
-            <el-dropdown trigger="click" @command="(command) => handleRowCommand(row, command)">
-              <el-button link type="primary" class="ml-3">
-                {{ t('cargo.users.moreActions') }}
-                <el-icon class="ml-1"><ArrowDown /></el-icon>
-              </el-button>
-              <template #dropdown>
-                <el-dropdown-menu>
-                  <el-dropdown-item command="resetToken">{{ t('cargo.users.resetToken') }}</el-dropdown-item>
-                  <el-dropdown-item command="editDescription">{{ t('cargo.users.action.description') }}</el-dropdown-item>
-                  <el-dropdown-item command="toggle">
-                    {{ row.enabled ? t('cargo.users.action.disable') : t('cargo.users.action.enable') }}
-                  </el-dropdown-item>
-                  <el-dropdown-item command="delete" divided>{{ t('common.delete') }}</el-dropdown-item>
-                </el-dropdown-menu>
-              </template>
-            </el-dropdown>
+            <div class="row-actions">
+              <el-button link type="primary" @click="openDetail(row)">{{ t('common.detail') }}</el-button>
+              <el-dropdown trigger="click" @command="(command) => handleRowCommand(row, command)">
+                <el-button link type="primary" :aria-label="t('cargo.users.moreActions')">
+                  {{ t('cargo.users.moreActions') }}
+                  <el-icon class="ml-1"><ArrowDown /></el-icon>
+                </el-button>
+                <template #dropdown>
+                  <el-dropdown-menu>
+                    <el-dropdown-item command="resetToken">{{ t('cargo.users.resetToken') }}</el-dropdown-item>
+                    <el-dropdown-item command="editDescription">{{ t('cargo.users.action.description') }}</el-dropdown-item>
+                    <el-dropdown-item command="toggle">
+                      {{ row.enabled ? t('cargo.users.action.disable') : t('cargo.users.action.enable') }}
+                    </el-dropdown-item>
+                  </el-dropdown-menu>
+                </template>
+              </el-dropdown>
+              <el-button link type="danger" @click="remove(row)">{{ t('common.delete') }}</el-button>
+            </div>
           </template>
         </el-table-column>
       </el-table>
@@ -292,8 +294,6 @@ async function handleRowCommand(row: CargoUserResponse, command: string | number
     openEdit(row);
   } else if (command === 'toggle') {
     await toggle(row, !row.enabled);
-  } else if (command === 'delete') {
-    await remove(row);
   }
 }
 

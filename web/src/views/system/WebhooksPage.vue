@@ -43,20 +43,13 @@
         <el-table-column :label="t('common.updatedAt')" width="170">
           <template #default="{ row }">{{ formatDateTime(row.updatedAt) }}</template>
         </el-table-column>
-        <el-table-column :label="t('common.actions')" width="150" :fixed="appStore.mobile ? false : 'right'">
+        <el-table-column :label="t('common.actions')" width="200" :fixed="appStore.mobile ? false : 'right'">
           <template #default="{ row }">
-            <el-button link type="primary" @click="openEdit(row)">{{ t('common.edit') }}</el-button>
-            <el-dropdown trigger="click" @command="(command) => handleRowCommand(row, command)">
-              <el-button link type="primary" :aria-label="t('system.webhooks.moreActions')">
-                {{ t('system.webhooks.moreActions') }}<el-icon class="el-icon--right"><ArrowDown /></el-icon>
-              </el-button>
-              <template #dropdown>
-                <el-dropdown-menu>
-                  <el-dropdown-item command="deliveries">{{ t('system.webhooks.deliveries') }}</el-dropdown-item>
-                  <el-dropdown-item command="delete" divided>{{ t('common.delete') }}</el-dropdown-item>
-                </el-dropdown-menu>
-              </template>
-            </el-dropdown>
+            <div class="row-actions">
+              <el-button link type="primary" @click="openEdit(row)">{{ t('common.edit') }}</el-button>
+              <el-button link type="primary" @click="openDeliveries(row)">{{ t('system.webhooks.deliveries') }}</el-button>
+              <el-button link type="danger" @click="remove(row)">{{ t('common.delete') }}</el-button>
+            </div>
           </template>
         </el-table-column>
       </el-table>
@@ -131,9 +124,11 @@
         <el-table-column :label="t('system.webhooks.delivery.column.nextRetryAt')" width="170">
           <template #default="{ row }">{{ formatDateTime(row.nextRetryAt) }}</template>
         </el-table-column>
-        <el-table-column :label="t('common.actions')" width="90" :fixed="appStore.mobile ? false : 'right'">
+        <el-table-column :label="t('common.actions')" width="120" :fixed="appStore.mobile ? false : 'right'">
           <template #default="{ row }">
-            <el-button link type="primary" @click="openPayload(row)">{{ t('system.webhooks.delivery.payload') }}</el-button>
+            <div class="row-actions">
+              <el-button link type="primary" @click="openPayload(row)">{{ t('system.webhooks.delivery.payload') }}</el-button>
+            </div>
           </template>
         </el-table-column>
       </el-table>
@@ -161,7 +156,6 @@
 import { computed, onMounted, reactive, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { ElMessage, ElMessageBox, type FormInstance, type FormRules } from 'element-plus';
-import { ArrowDown } from '@element-plus/icons-vue';
 import PanelHeading from '@/components/PanelHeading.vue';
 import { useAppStore } from '@/store/app';
 import { createWebhook, deleteWebhook, fetchWebhookDeliveries, fetchWebhooks, updateWebhook } from '@/api/webhook';
@@ -315,17 +309,6 @@ async function submit(): Promise<void> {
     await load();
   } finally {
     submitting.value = false;
-  }
-}
-
-/** 行内更多菜单：投递记录与删除。 */
-function handleRowCommand(row: WebhookEndpointResponse, command: string | number | object): void {
-  if (command === 'deliveries') {
-    void openDeliveries(row);
-    return;
-  }
-  if (command === 'delete') {
-    void remove(row);
   }
 }
 

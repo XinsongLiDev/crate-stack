@@ -39,10 +39,12 @@
               <template #default="{ row }"><el-progress :percentage="Number(row.progress ?? 0)" /></template>
             </el-table-column>
             <el-table-column prop="title" :label="t('ops.localScan.titleColumn')" min-width="160" show-overflow-tooltip />
-            <el-table-column :label="t('common.actions')" width="150" :fixed="appStore.mobile ? false : 'right'">
+            <el-table-column :label="t('common.actions')" width="160" :fixed="appStore.mobile ? false : 'right'">
               <template #default="{ row }">
-                <el-button link type="primary" @click="refreshTask(row)">{{ t('common.refresh') }}</el-button>
-                <el-button link type="danger" :disabled="[3, 4, 5].includes(Number(row.status))" @click="cancelTask(row)">{{ t('common.cancel') }}</el-button>
+                <div class="row-actions">
+                  <el-button link type="primary" @click="refreshTask(row)">{{ t('common.refresh') }}</el-button>
+                  <el-button link type="danger" :disabled="[3, 4, 5].includes(Number(row.status))" @click="cancelTask(row)">{{ t('common.cancel') }}</el-button>
+                </div>
               </template>
             </el-table-column>
           </el-table>

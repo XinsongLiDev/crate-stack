@@ -32,8 +32,10 @@
         </el-table-column>
         <el-table-column :label="t('common.actions')" width="160" :fixed="appStore.mobile ? false : 'right'">
           <template #default="{ row }">
-            <el-button link type="primary" @click="openConfig(row)">{{ t('config.repositories.config') }}</el-button>
-            <el-button link type="danger" @click="remove(row)">{{ t('common.delete') }}</el-button>
+            <div class="row-actions">
+              <el-button link type="primary" @click="openConfig(row)">{{ t('config.repositories.config') }}</el-button>
+              <el-button link type="danger" @click="remove(row)">{{ t('common.delete') }}</el-button>
+            </div>
           </template>
         </el-table-column>
       </el-table>
@@ -125,11 +127,11 @@
                 :value="proxy.id"
               />
             </el-select>
-            <el-input v-model="member.failoverPolicy" :placeholder="t('config.repositories.failoverPolicy')" class="w-[140px]" />
+            <el-input v-model="member.failoverPolicy" :placeholder="t('config.repositories.failoverPolicy')" class="w-[140px] max-w-full" />
             <el-switch v-model="member.enabled" />
           </template>
           <template #actions="{ index }">
-            <el-button link type="danger" :icon="'Delete'" @click="configMembers.splice(index, 1)" />
+            <el-button link type="danger" :icon="'Delete'" :aria-label="t('common.delete')" @click="configMembers.splice(index, 1)" />
           </template>
           <template #footer>
             <el-button class="add-member" :icon="'Plus'" @click="addMember">{{ t('config.repositories.addMember') }}</el-button>
