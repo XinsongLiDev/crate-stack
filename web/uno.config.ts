@@ -229,7 +229,7 @@ export default defineConfig({
     /* ===================== 角色与权限树 ===================== */
     'role-cell': 'flex flex-col gap-0.5',
     'role-name': 'font-600',
-    'permission-tree-toolbar': 'flex items-center gap-4 w-full mb-2',
+    'permission-tree-toolbar': 'flex flex-wrap items-center gap-x-4 gap-y-1 w-full mb-2',
     'permission-tree-count': 'ml-auto text-el-secondary text-xs',
     'permission-tree':
       'w-full max-h-[300px] px-2 py-1.5 overflow-auto border border-el-border-lighter rounded-sm [&_.el-tree-node\\_\\_content]:h-auto [&_.el-tree-node\\_\\_content]:min-h-[30px] [&_.el-tree-node.is-group-static_.el-checkbox]:hidden',
