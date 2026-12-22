@@ -198,7 +198,12 @@
       </el-tabs>
     </el-drawer>
 
-    <el-dialog v-model="promoteVisible" :title="t('rustup.snapshots.promoteTitle')" :width="appStore.mobile ? '92%' : '480px'">
+    <el-dialog
+      v-model="promoteVisible"
+      :title="t('rustup.snapshots.promoteTitle')"
+      :width="appStore.mobile ? '92%' : '480px'"
+      :close-on-click-modal="false"
+    >
       <el-form :model="promoteForm" label-width="auto">
         <el-form-item :label="t('rustup.snapshots.column.channel')">
           <el-select v-model="promoteForm.channel" allow-create filterable class="w-full">

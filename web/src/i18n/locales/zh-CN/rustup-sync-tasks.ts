@@ -99,4 +99,5 @@ export default {
   'rustup.sync.supplementSourceLoadFailed': '读取源任务失败，请关闭后重试',
   'rustup.sync.supplementSubmit': '创建补拉任务',
   'rustup.sync.supplementCreated': '已创建补拉任务 #{id}',
+  'rustup.sync.actionUnavailable': '当前任务状态不支持该操作',
 };

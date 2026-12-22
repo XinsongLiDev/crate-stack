@@ -34,5 +34,6 @@ export default {
   'system.session.hintAnonymous': '未登录时只能访问 Cargo 检索与 rustup 检索；运行状态、运行日志与全部写操作需要登录。',
   'system.session.usernamePasswordRequired': '请输入用户名与口令',
   'system.session.loginSuccess': '登录成功',
-  'system.session.logoutSuccess': '已退出登录'
+  'system.session.logoutSuccess': '已退出登录',
+  'system.session.logoutDisabledHint': '当前未登录，无需退出'
 };

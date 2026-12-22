@@ -66,5 +66,7 @@ export default {
   'ops.localScan.scanDone': 'Scan completed',
   'ops.localScan.noErrorDetail': 'The server returned no error detail',
   'ops.localScan.taskCreated': 'Scan task #{id} created',
-  'ops.localScan.cancelSubmitted': 'Cancellation requested'
+  'ops.localScan.cancelSubmitted': 'Cancellation requested',
+  'ops.localScan.cancelUnavailable': 'The task has finished and cannot be cancelled',
+  'ops.localScan.scanBusy': 'A scan is running; wait for it to finish'
 };

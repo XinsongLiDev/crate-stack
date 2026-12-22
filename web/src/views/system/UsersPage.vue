@@ -76,7 +76,12 @@
       </div>
     </el-card>
 
-    <el-dialog v-model="createVisible" :title="t('system.users.createTitle')" :width="appStore.mobile ? '92%' : '560px'">
+    <el-dialog
+      v-model="createVisible"
+      :title="t('system.users.createTitle')"
+      :width="appStore.mobile ? '92%' : '560px'"
+      :close-on-click-modal="false"
+    >
       <el-form ref="createFormRef" :model="createForm" :rules="createRules" label-width="auto">
         <el-form-item :label="t('system.users.username')" prop="username">
           <el-input v-model="createForm.username" :placeholder="t('system.users.usernamePlaceholder')" />
@@ -110,7 +115,12 @@
       </template>
     </el-dialog>
 
-    <el-dialog v-model="editVisible" :title="t('system.users.editTitle')" :width="appStore.mobile ? '92%' : '560px'">
+    <el-dialog
+      v-model="editVisible"
+      :title="t('system.users.editTitle')"
+      :width="appStore.mobile ? '92%' : '560px'"
+      :close-on-click-modal="false"
+    >
       <el-form label-width="auto">
         <el-form-item :label="t('system.users.username')">
           <el-input :model-value="editForm.username" disabled />
@@ -141,7 +151,12 @@
       </template>
     </el-dialog>
 
-    <el-dialog v-model="passwordVisible" :title="t('system.users.resetTitle')" :width="appStore.mobile ? '92%' : '480px'">
+    <el-dialog
+      v-model="passwordVisible"
+      :title="t('system.users.resetTitle')"
+      :width="appStore.mobile ? '92%' : '480px'"
+      :close-on-click-modal="false"
+    >
       <el-form label-width="auto">
         <el-form-item :label="t('system.users.username')">
           <el-input :model-value="passwordUsername" disabled />

@@ -67,7 +67,12 @@
       </div>
     </el-card>
 
-    <el-dialog v-model="formVisible" :title="formTitle" :width="appStore.mobile ? '92%' : '600px'">
+    <el-dialog
+      v-model="formVisible"
+      :title="formTitle"
+      :width="appStore.mobile ? '92%' : '600px'"
+      :close-on-click-modal="false"
+    >
       <el-form ref="formRef" :model="form" :rules="rules" label-width="auto">
         <el-form-item :label="t('common.name')" prop="name">
           <el-input v-model="form.name" maxlength="128" :placeholder="t('system.webhooks.form.namePlaceholder')" />

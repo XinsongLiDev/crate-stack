@@ -34,5 +34,6 @@ export default {
   'system.session.hintAnonymous': 'While signed out only Cargo search and rustup search are reachable; runtime status, runtime logs and all write operations require signing in.',
   'system.session.usernamePasswordRequired': 'Enter the username and password',
   'system.session.loginSuccess': 'Signed in',
-  'system.session.logoutSuccess': 'Signed out'
+  'system.session.logoutSuccess': 'Signed out',
+  'system.session.logoutDisabledHint': 'Not signed in; nothing to sign out from'
 };

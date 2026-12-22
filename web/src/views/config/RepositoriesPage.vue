@@ -53,7 +53,12 @@
       </div>
     </el-card>
 
-    <el-dialog v-model="createVisible" :title="t('config.repositories.create')" :width="appStore.mobile ? '92%' : '560px'">
+    <el-dialog
+      v-model="createVisible"
+      :title="t('config.repositories.create')"
+      :width="appStore.mobile ? '92%' : '560px'"
+      :close-on-click-modal="false"
+    >
       <el-form ref="createFormRef" :model="createForm" :rules="rules" label-width="auto">
         <el-form-item :label="t('config.repositories.code')" prop="code">
           <el-input v-model="createForm.code" :placeholder="t('config.repositories.codePlaceholder')" />
@@ -97,7 +102,12 @@
       </template>
     </el-dialog>
 
-    <el-drawer v-model="configVisible" :title="t('config.repositories.drawerTitle', { code: configForm.code })" :size="appStore.mobile ? '100%' : '620px'">
+    <el-drawer
+      v-model="configVisible"
+      :title="t('config.repositories.drawerTitle', { code: configForm.code })"
+      :size="appStore.mobile ? '100%' : '620px'"
+      :close-on-click-modal="false"
+    >
       <el-form label-width="auto">
         <el-form-item :label="t('config.repositories.code')">
           <el-input v-model="configForm.code" disabled />

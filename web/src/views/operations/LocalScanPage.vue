@@ -43,7 +43,13 @@
               <template #default="{ row }">
                 <div class="row-actions">
                   <el-button link type="primary" @click="refreshTask(row)">{{ t('common.refresh') }}</el-button>
-                  <el-button link type="danger" :disabled="[3, 4, 5].includes(Number(row.status))" @click="cancelTask(row)">{{ t('common.cancel') }}</el-button>
+                  <el-button
+                    link
+                    type="danger"
+                    :disabled="[3, 4, 5].includes(Number(row.status))"
+                    :title="[3, 4, 5].includes(Number(row.status)) ? t('ops.localScan.cancelUnavailable') : undefined"
+                    @click="cancelTask(row)"
+                  >{{ t('common.cancel') }}</el-button>
                 </div>
               </template>
             </el-table-column>
@@ -68,7 +74,12 @@
           </el-form>
           <div class="form-actions">
             <el-button type="primary" :icon="'Search'" :loading="scanning" @click="runScan('import')">{{ t('ops.localScan.scanInbox') }}</el-button>
-            <el-dropdown trigger="click" :disabled="scanning" @command="handleScanCommand">
+            <el-dropdown
+              trigger="click"
+              :disabled="scanning"
+              :title="scanning ? t('ops.localScan.scanBusy') : undefined"
+              @command="handleScanCommand"
+            >
               <el-button :disabled="scanning">
                 {{ t('ops.localScan.moreActions') }}
                 <el-icon class="ml-1"><ArrowDown /></el-icon>

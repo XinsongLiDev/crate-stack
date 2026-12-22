@@ -94,7 +94,12 @@
       </template>
     </el-drawer>
 
-    <el-dialog v-model="syncVisible" :title="t('ops.jobs.syncDialogTitle')" :width="appStore.mobile ? '92%' : '560px'">
+    <el-dialog
+      v-model="syncVisible"
+      :title="t('ops.jobs.syncDialogTitle')"
+      :width="appStore.mobile ? '92%' : '560px'"
+      :close-on-click-modal="false"
+    >
       <el-form :model="syncForm" label-width="auto">
         <el-form-item :label="t('ops.jobs.channel')">
           <el-select v-model="syncForm.channel" class="w-full">

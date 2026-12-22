@@ -70,6 +70,7 @@
       v-model="promoteVisible"
       :title="t('rustup.channels.promoteTitle')"
       :width="appStore.mobile ? '92%' : '560px'"
+      :close-on-click-modal="false"
     >
       <el-alert
         type="info"

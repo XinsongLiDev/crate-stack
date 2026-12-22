@@ -138,5 +138,9 @@ export default {
   'transfer.cargo.msg.chunkFailed': '分片上传失败',
   'transfer.cargo.msg.cancelled': '上传已取消，已上传的分片仍保留在服务端，可用同一会话继续。',
   'transfer.cargo.msg.packedWithSkipped': '打包完成，已跳过 {n} 个文件，已开始下载',
-  'transfer.cargo.msg.packed': '打包完成，已开始下载'
+  'transfer.cargo.msg.packed': '打包完成，已开始下载',
+  'transfer.cargo.task.downloadUnavailable': '任务完成后才能下载导出包',
+  'transfer.cargo.pack.selectFilesHint': '请先选择要打包的 .crate 文件或目录',
+  'transfer.cargo.pack.busyHint': '正在打包，请等待当前任务结束后再试',
+  'transfer.cargo.pack.taskFinished': '打包任务已结束，无需刷新'
 };

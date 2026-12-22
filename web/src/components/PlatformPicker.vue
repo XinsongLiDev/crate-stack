@@ -104,7 +104,13 @@
           <span class="platform-foot-count">{{ t('platformPicker.selectedCount', { count: modelValue.length }) }}</span>
           <span class="platform-foot-total">{{ t('platformPicker.candidateCount', { count: platforms.length }) }}</span>
           <span class="platform-foot-spacer" />
-          <el-button link type="primary" :disabled="!modelValue.length" @click="clearAll">{{ t('common.clear') }}</el-button>
+          <el-button
+            link
+            type="primary"
+            :disabled="!modelValue.length"
+            :title="!modelValue.length ? t('platformPicker.clearEmpty') : undefined"
+            @click="clearAll"
+          >{{ t('common.clear') }}</el-button>
           <el-button size="small" type="primary" @click="closePanel">{{ t('platformPicker.done') }}</el-button>
         </div>
       </template>

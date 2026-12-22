@@ -47,5 +47,6 @@ export default {
   'cargo.versions.yankedDone': '已撤下',
   'cargo.versions.yankFailed': '撤下失败：{message}',
   'cargo.versions.unyankedDone': '已恢复',
-  'cargo.versions.unyankFailed': '恢复失败：{message}'
+  'cargo.versions.unyankFailed': '恢复失败：{message}',
+  'cargo.versions.lastRebuildEmpty': '尚无重建结果，请先执行重建索引'
 };

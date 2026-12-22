@@ -17,7 +17,12 @@
             <template #dropdown>
               <el-dropdown-menu>
                 <el-dropdown-item command="rebuild" :icon="'MagicStick'">{{ t('cargo.versions.rebuild') }}</el-dropdown-item>
-                <el-dropdown-item command="lastRebuild" :icon="'DataAnalysis'" :disabled="!rebuildResult">
+                <el-dropdown-item
+                  command="lastRebuild"
+                  :icon="'DataAnalysis'"
+                  :disabled="!rebuildResult"
+                  :title="!rebuildResult ? t('cargo.versions.lastRebuildEmpty') : undefined"
+                >
                   {{ t('cargo.versions.lastRebuild') }}
                 </el-dropdown-item>
               </el-dropdown-menu>

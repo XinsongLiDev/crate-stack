@@ -102,7 +102,13 @@
           </el-form-item>
         </el-form>
         <div class="form-actions">
-          <el-button type="primary" :loading="publishLoading" :disabled="!publishFile" @click="doPublish">
+          <el-button
+            type="primary"
+            :loading="publishLoading"
+            :disabled="!publishFile"
+            :title="!publishFile ? t('cargo.protocol.selectCrateFirst') : undefined"
+            @click="doPublish"
+          >
             {{ t('cargo.protocol.submitPublish') }}
           </el-button>
         </div>

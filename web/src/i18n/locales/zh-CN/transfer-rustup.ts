@@ -158,5 +158,14 @@ export default {
   'transfer.rustup.msg.directTooLarge': '卷 {volume} 超过 64 MiB 且选择了直传，弱网下单次请求失败需要整卷重传',
   'transfer.rustup.msg.volumesUploaded': '卷上传完成',
   'transfer.rustup.msg.volumesUploadFailed': '卷上传失败',
-  'transfer.rustup.msg.uploadCancelled': '上传已取消，已上传的分片仍保留在服务端，可用同一会话继续。'
+  'transfer.rustup.msg.uploadCancelled': '上传已取消，已上传的分片仍保留在服务端，可用同一会话继续。',
+  'transfer.rustup.export.busyHint': '当前有导出操作进行中，请稍后再试',
+  'transfer.rustup.task.downloadUnavailable': '任务完成后才能下载导出包',
+  'transfer.rustup.import.selectSingleFirst': '请先选择 rustup 导出包',
+  'transfer.rustup.import.selectMultiFirst': '请先选择卷清单和全部卷文件',
+  'transfer.rustup.import.selectManifestFirst': '请先选择会话卷清单',
+  'transfer.rustup.import.enterSessionId': '请填写上传会话 ID',
+  'transfer.rustup.import.createSessionFirst': '请先创建或恢复上传会话',
+  'transfer.rustup.import.selectVolumesFirst': '请先选择要上传的卷文件',
+  'transfer.rustup.result.noSnapshot': '该结果没有关联快照，无法补拉'
 };

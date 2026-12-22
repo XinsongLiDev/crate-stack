@@ -96,5 +96,7 @@ export default {
   'cargo.protocol.ownerAdded': 'Owner added',
   'cargo.protocol.ownerRemoved': 'Owner removed',
   'cargo.protocol.ownerQueryFailed': 'Query failed: {detail}',
-  'cargo.protocol.ownerMutateFailed': 'Operation failed: {detail}'
+  'cargo.protocol.ownerMutateFailed': 'Operation failed: {detail}',
+  'cargo.protocol.configUnavailable': 'Configuration is not loaded yet',
+  'cargo.protocol.selectCrateFirst': 'Select a .crate file first'
 };

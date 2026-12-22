@@ -1,5 +1,11 @@
 <template>
-  <el-dialog :model-value="modelValue" :title="dialogTitle" width="640px" @update:model-value="onVisibleChange">
+  <el-dialog
+    :model-value="modelValue"
+    :title="dialogTitle"
+    width="640px"
+    :close-on-click-modal="false"
+    @update:model-value="onVisibleChange"
+  >
     <el-alert
       v-if="supplementMode"
       type="info"

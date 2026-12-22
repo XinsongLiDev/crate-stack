@@ -19,7 +19,12 @@
               <p>{{ t('cargo.protocol.sparseDescription') }}</p>
             </div>
             <div class="toolbar-actions">
-              <el-button :icon="'CopyDocument'" :disabled="!configText" @click="copy(configText)">{{ t('common.copy') }}</el-button>
+              <el-button
+                :icon="'CopyDocument'"
+                :disabled="!configText"
+                :title="!configText ? t('cargo.protocol.configUnavailable') : undefined"
+                @click="copy(configText)"
+              >{{ t('common.copy') }}</el-button>
             </div>
           </section>
           <pre v-loading="loading" class="code-block">{{ prettyJson(configText) }}</pre>
@@ -30,7 +35,12 @@
               <p>{{ t('cargo.protocol.proxyDescription') }}</p>
             </div>
             <div class="toolbar-actions">
-              <el-button :icon="'CopyDocument'" :disabled="!proxyConfigText" @click="copy(proxyConfigText)">{{ t('common.copy') }}</el-button>
+              <el-button
+                :icon="'CopyDocument'"
+                :disabled="!proxyConfigText"
+                :title="!proxyConfigText ? t('cargo.protocol.configUnavailable') : undefined"
+                @click="copy(proxyConfigText)"
+              >{{ t('common.copy') }}</el-button>
             </div>
           </section>
           <pre v-loading="loading" class="code-block">{{ prettyJson(proxyConfigText) }}</pre>

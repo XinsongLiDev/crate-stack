@@ -25,12 +25,39 @@
       </div>
 
       <div class="toolbar-actions">
-        <el-button :disabled="!live.availableActions?.includes(1)" @click="control(live.task, 'pause')">{{ t('rustup.sync.pause') }}</el-button>
-        <el-button :disabled="!live.availableActions?.includes(2)" @click="control(live.task, 'resume')">{{ t('rustup.sync.resume') }}</el-button>
-        <el-button :disabled="!live.availableActions?.includes(3)" @click="control(live.task, 'stop')">{{ t('rustup.sync.stop') }}</el-button>
-        <el-button type="danger" :disabled="!live.availableActions?.includes(4)" @click="control(live.task, 'cancel')">{{ t('common.cancel') }}</el-button>
-        <el-button type="warning" :disabled="!live.availableActions?.includes(5)" @click="control(live.task, 'retry-failed')">{{ t('rustup.sync.retryFailed') }}</el-button>
-        <el-button type="primary" :disabled="!canSupplement(live.task)" @click="emit('supplement', live.task)">{{ t('rustup.sync.supplement') }}</el-button>
+        <el-button
+          :disabled="!live.availableActions?.includes(1)"
+          :title="!live.availableActions?.includes(1) ? t('rustup.sync.actionUnavailable') : undefined"
+          @click="control(live.task, 'pause')"
+        >{{ t('rustup.sync.pause') }}</el-button>
+        <el-button
+          :disabled="!live.availableActions?.includes(2)"
+          :title="!live.availableActions?.includes(2) ? t('rustup.sync.actionUnavailable') : undefined"
+          @click="control(live.task, 'resume')"
+        >{{ t('rustup.sync.resume') }}</el-button>
+        <el-button
+          :disabled="!live.availableActions?.includes(3)"
+          :title="!live.availableActions?.includes(3) ? t('rustup.sync.actionUnavailable') : undefined"
+          @click="control(live.task, 'stop')"
+        >{{ t('rustup.sync.stop') }}</el-button>
+        <el-button
+          type="danger"
+          :disabled="!live.availableActions?.includes(4)"
+          :title="!live.availableActions?.includes(4) ? t('rustup.sync.actionUnavailable') : undefined"
+          @click="control(live.task, 'cancel')"
+        >{{ t('common.cancel') }}</el-button>
+        <el-button
+          type="warning"
+          :disabled="!live.availableActions?.includes(5)"
+          :title="!live.availableActions?.includes(5) ? t('rustup.sync.actionUnavailable') : undefined"
+          @click="control(live.task, 'retry-failed')"
+        >{{ t('rustup.sync.retryFailed') }}</el-button>
+        <el-button
+          type="primary"
+          :disabled="!canSupplement(live.task)"
+          :title="!canSupplement(live.task) ? t('rustup.sync.actionUnavailable') : undefined"
+          @click="emit('supplement', live.task)"
+        >{{ t('rustup.sync.supplement') }}</el-button>
       </div>
 
       <el-descriptions :column="3" border size="small">

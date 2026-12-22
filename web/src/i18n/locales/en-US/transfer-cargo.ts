@@ -138,5 +138,9 @@ export default {
   'transfer.cargo.msg.chunkFailed': 'Chunked upload failed',
   'transfer.cargo.msg.cancelled': 'Upload cancelled; the uploaded chunks remain on the server and the same session can continue.',
   'transfer.cargo.msg.packedWithSkipped': 'Packing finished with {n} files skipped; the download has started',
-  'transfer.cargo.msg.packed': 'Packing finished; the download has started'
+  'transfer.cargo.msg.packed': 'Packing finished; the download has started',
+  'transfer.cargo.task.downloadUnavailable': 'The export bundle can be downloaded after the task completes',
+  'transfer.cargo.pack.selectFilesHint': 'Select .crate files or a directory to pack first',
+  'transfer.cargo.pack.busyHint': 'Packing is in progress; try again after it finishes',
+  'transfer.cargo.pack.taskFinished': 'The pack task has finished and no longer needs refresh'
 };

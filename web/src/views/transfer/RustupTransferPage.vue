@@ -123,10 +123,22 @@
           </el-collapse>
 
           <div class="form-actions">
-            <el-button type="primary" :icon="'Download'" :loading="exportingSelection" :disabled="exportActionBusy" @click="exportBySelection">
+            <el-button
+              type="primary"
+              :icon="'Download'"
+              :loading="exportingSelection"
+              :disabled="exportActionBusy"
+              :title="exportActionBusy && !exportingSelection ? t('transfer.rustup.export.busyHint') : undefined"
+              @click="exportBySelection"
+            >
               {{ t('transfer.rustup.export.exportBySelection') }}
             </el-button>
-            <el-dropdown trigger="click" :disabled="exportActionBusy" @command="handleExportCommand">
+            <el-dropdown
+              trigger="click"
+              :disabled="exportActionBusy"
+              :title="exportActionBusy ? t('transfer.rustup.export.busyHint') : undefined"
+              @command="handleExportCommand"
+            >
               <el-button :disabled="exportActionBusy">
                 {{ t('transfer.rustup.export.moreActions') }}
                 <el-icon class="ml-1"><ArrowDown /></el-icon>
@@ -200,7 +212,13 @@
               <p>{{ t('transfer.rustup.task.hint') }}</p>
             </div>
             <div class="toolbar-actions">
-              <el-button type="primary" :icon="'Download'" :disabled="exportTask?.status !== 3" @click="downloadTaskBundle">
+              <el-button
+                type="primary"
+                :icon="'Download'"
+                :disabled="exportTask?.status !== 3"
+                :title="exportTask?.status !== 3 ? t('transfer.rustup.task.downloadUnavailable') : undefined"
+                @click="downloadTaskBundle"
+              >
                 {{ t('transfer.rustup.task.downloadBundle') }}
               </el-button>
             </div>
@@ -318,7 +336,14 @@
               @change="onSingleFiles"
             />
             <div class="form-actions">
-              <el-button type="primary" :icon="'Upload'" :loading="importing" :disabled="!singleFile" @click="importSingle">
+              <el-button
+                type="primary"
+                :icon="'Upload'"
+                :loading="importing"
+                :disabled="!singleFile"
+                :title="!singleFile ? t('transfer.rustup.import.selectSingleFirst') : undefined"
+                @click="importSingle"
+              >
                 {{ t('transfer.rustup.import.submitSingle') }}
               </el-button>
             </div>
@@ -352,6 +377,7 @@
                 :icon="'Upload'"
                 :loading="multiImporting"
                 :disabled="!manifestFile || !multiVolumeFiles.length"
+                :title="!manifestFile || !multiVolumeFiles.length ? t('transfer.rustup.import.selectMultiFirst') : undefined"
                 @click="importMultiVolume"
               >
                 {{ t('transfer.rustup.import.submitMulti') }}
@@ -396,7 +422,14 @@
                 />
               </div>
               <div class="form-actions">
-                <el-button type="primary" :icon="'Plus'" :loading="sessionCreating" :disabled="!sessionManifestFile" @click="createSession">
+                <el-button
+                  type="primary"
+                  :icon="'Plus'"
+                  :loading="sessionCreating"
+                  :disabled="!sessionManifestFile"
+                  :title="!sessionManifestFile ? t('transfer.rustup.import.selectManifestFirst') : undefined"
+                  @click="createSession"
+                >
                   {{ t('transfer.rustup.import.createSession') }}
                 </el-button>
               </div>
@@ -404,7 +437,12 @@
                 <el-collapse-item name="resume" :title="t('transfer.rustup.import.resumeExisting')">
                   <div class="session-bar">
                     <el-input v-model="resumeUploadId" :placeholder="t('transfer.rustup.import.resumeIdPlaceholder')" class="w-[240px]" clearable />
-                    <el-button :loading="sessionResuming" :disabled="!resumeUploadId" @click="resumeSession">{{ t('transfer.rustup.import.resumeSession') }}</el-button>
+                    <el-button
+                      :loading="sessionResuming"
+                      :disabled="!resumeUploadId"
+                      :title="!resumeUploadId ? t('transfer.rustup.import.enterSessionId') : undefined"
+                      @click="resumeSession"
+                    >{{ t('transfer.rustup.import.resumeSession') }}</el-button>
                   </div>
                 </el-collapse-item>
               </el-collapse>
@@ -441,15 +479,28 @@
                 @change="onVolumeFiles"
               />
             </div>
+            <p v-if="!sessionId" class="field-hint">{{ t('transfer.rustup.import.createSessionFirst') }}</p>
             <div class="session-bar">
               <span class="field-hint">{{ t('transfer.rustup.import.uploadedVolumesLabel', { volumes: uploadedVolumes.join(', ') || t('common.none') }) }}</span>
-              <el-button :icon="'Upload'" :loading="uploadingVolumes" :disabled="!sessionId || !volumeFiles.length" @click="uploadVolumes">
+              <el-button
+                :icon="'Upload'"
+                :loading="uploadingVolumes"
+                :disabled="!sessionId || !volumeFiles.length"
+                :title="!sessionId ? t('transfer.rustup.import.createSessionFirst') : (!volumeFiles.length ? t('transfer.rustup.import.selectVolumesFirst') : undefined)"
+                @click="uploadVolumes"
+              >
                 {{ t('transfer.rustup.import.uploadVolumes', { n: volumeFiles.length }) }}
               </el-button>
               <el-button v-if="uploadingVolumes" :icon="'Close'" @click="cancelVolumeUpload">{{ t('transfer.rustup.import.cancelUpload') }}</el-button>
             </div>
             <div class="form-actions">
-              <el-button type="primary" :loading="completing" :disabled="!sessionId" @click="completeSession">{{ t('transfer.rustup.import.complete') }}</el-button>
+              <el-button
+                type="primary"
+                :loading="completing"
+                :disabled="!sessionId"
+                :title="!sessionId ? t('transfer.rustup.import.createSessionFirst') : undefined"
+                @click="completeSession"
+              >{{ t('transfer.rustup.import.complete') }}</el-button>
             </div>
             <el-progress
               v-if="uploadingVolumes && volumeUploadPercent > 0"
@@ -505,7 +556,13 @@
             <el-table-column :label="t('common.actions')" width="120" :fixed="appStore.mobile ? false : 'right'">
               <template #default="{ row }">
                 <div class="row-actions">
-                  <el-button link type="primary" :disabled="!row.snapshotId" @click="openSupplement(row.snapshotId)">
+                  <el-button
+                    link
+                    type="primary"
+                    :disabled="!row.snapshotId"
+                    :title="!row.snapshotId ? t('transfer.rustup.result.noSnapshot') : undefined"
+                    @click="openSupplement(row.snapshotId)"
+                  >
                     {{ t('transfer.rustup.result.supplement') }}
                   </el-button>
                 </div>

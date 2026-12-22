@@ -96,7 +96,13 @@
             <el-table-column :label="t('common.actions')" width="200" :fixed="appStore.mobile ? false : 'right'">
               <template #default="{ row }">
                 <div class="row-actions">
-                  <el-button link type="primary" :disabled="Number(row.status) !== 3" @click="downloadTask(row)">{{ t('transfer.cargo.task.downloadBundle') }}</el-button>
+                  <el-button
+                    link
+                    type="primary"
+                    :disabled="Number(row.status) !== 3"
+                    :title="Number(row.status) !== 3 ? t('transfer.cargo.task.downloadUnavailable') : undefined"
+                    @click="downloadTask(row)"
+                  >{{ t('transfer.cargo.task.downloadBundle') }}</el-button>
                   <el-dropdown trigger="click">
                     <el-button link type="primary">
                       {{ t('common.more') }}
@@ -340,6 +346,7 @@
                 type="primary"
                 trigger="click"
                 :disabled="!packFiles.length || packing || packingTask"
+                :title="packDisabledReason"
                 @click="pack"
                 @command="handlePackCommand"
               >
@@ -370,6 +377,7 @@
             />
           </div>
           <p v-if="packFiles.length" class="field-hint">{{ t('transfer.cargo.pack.taskHint') }}</p>
+          <p v-else class="field-hint">{{ t('transfer.cargo.pack.selectFilesHint') }}</p>
           <el-alert
             v-if="packFilteredNote"
             type="info"
@@ -398,7 +406,13 @@
               :title="packTaskTitle"
             />
             <div class="form-actions">
-              <el-button link type="primary" :disabled="packTask.status === 3 || packTask.status === 4" @click="refreshPackTask">
+              <el-button
+                link
+                type="primary"
+                :disabled="packTask.status === 3 || packTask.status === 4"
+                :title="packTask.status === 3 || packTask.status === 4 ? t('transfer.cargo.pack.taskFinished') : undefined"
+                @click="refreshPackTask"
+              >
                 {{ t('transfer.cargo.pack.taskRefresh') }}
               </el-button>
               <el-button
@@ -523,6 +537,16 @@ const appStore = useAppStore();
 const packActionLabel = computed(() =>
   packing.value ? t('transfer.cargo.pack.packing') : t('transfer.cargo.pack.submit', { n: packFiles.value.length })
 );
+
+const packDisabledReason = computed(() => {
+  if (!packFiles.value.length) {
+    return t('transfer.cargo.pack.selectFilesHint');
+  }
+  if (packing.value || packingTask.value) {
+    return t('transfer.cargo.pack.busyHint');
+  }
+  return undefined;
+});
 
 function handlePackCommand(command: string | number | object): void {
   if (command === 'background') {

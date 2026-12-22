@@ -99,4 +99,5 @@ export default {
   'rustup.sync.supplementSourceLoadFailed': 'Failed to load the source task; close and retry',
   'rustup.sync.supplementSubmit': 'Create supplement task',
   'rustup.sync.supplementCreated': 'Supplement task #{id} created',
+  'rustup.sync.actionUnavailable': 'The current task status does not allow this action',
 };

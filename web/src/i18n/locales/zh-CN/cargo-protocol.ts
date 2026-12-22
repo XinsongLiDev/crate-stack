@@ -96,5 +96,7 @@ export default {
   'cargo.protocol.ownerAdded': '已添加 owner',
   'cargo.protocol.ownerRemoved': '已移除 owner',
   'cargo.protocol.ownerQueryFailed': '查询失败：{detail}',
-  'cargo.protocol.ownerMutateFailed': '操作失败：{detail}'
+  'cargo.protocol.ownerMutateFailed': '操作失败：{detail}',
+  'cargo.protocol.configUnavailable': '配置内容尚未加载',
+  'cargo.protocol.selectCrateFirst': '请先选择 .crate 文件'
 };

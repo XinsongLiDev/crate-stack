@@ -1,5 +1,11 @@
 <template>
-  <el-dialog :model-value="modelValue" :title="editingRow ? t('config.proxyRepos.editProxy') : t('config.proxyRepos.newProxy')" width="720px" @update:model-value="onVisibleChange">
+  <el-dialog
+    :model-value="modelValue"
+    :title="editingRow ? t('config.proxyRepos.editProxy') : t('config.proxyRepos.newProxy')"
+    width="720px"
+    :close-on-click-modal="false"
+    @update:model-value="onVisibleChange"
+  >
     <el-form ref="formRef" :model="form" :rules="rules" label-width="auto">
       <div class="grid grid-cols-1 gap-x-3 md:grid-cols-2">
         <el-form-item :label="t('config.proxyRepos.code')" prop="code"><el-input v-model="form.code" /></el-form-item>

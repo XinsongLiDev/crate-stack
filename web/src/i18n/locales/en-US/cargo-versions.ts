@@ -47,5 +47,6 @@ export default {
   'cargo.versions.yankedDone': 'Yanked',
   'cargo.versions.yankFailed': 'Yank failed: {message}',
   'cargo.versions.unyankedDone': 'Restored',
-  'cargo.versions.unyankFailed': 'Unyank failed: {message}'
+  'cargo.versions.unyankFailed': 'Unyank failed: {message}',
+  'cargo.versions.lastRebuildEmpty': 'No rebuild result yet; run Rebuild index first'
 };

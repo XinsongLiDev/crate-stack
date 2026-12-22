@@ -158,5 +158,14 @@ export default {
   'transfer.rustup.msg.directTooLarge': 'Volume {volume} exceeds 64 MiB and direct upload is selected; on a weak network a failed request must resend the whole volume',
   'transfer.rustup.msg.volumesUploaded': 'Volumes uploaded',
   'transfer.rustup.msg.volumesUploadFailed': 'Volume upload failed',
-  'transfer.rustup.msg.uploadCancelled': 'Upload cancelled. Chunks already uploaded stay on the server and can continue in the same session.'
+  'transfer.rustup.msg.uploadCancelled': 'Upload cancelled. Chunks already uploaded stay on the server and can continue in the same session.',
+  'transfer.rustup.export.busyHint': 'Another export operation is running; try again later',
+  'transfer.rustup.task.downloadUnavailable': 'The export bundle can be downloaded after the task completes',
+  'transfer.rustup.import.selectSingleFirst': 'Select a rustup bundle first',
+  'transfer.rustup.import.selectMultiFirst': 'Select the manifest and all volume files first',
+  'transfer.rustup.import.selectManifestFirst': 'Select the session manifest first',
+  'transfer.rustup.import.enterSessionId': 'Enter an upload session ID',
+  'transfer.rustup.import.createSessionFirst': 'Create or resume an upload session first',
+  'transfer.rustup.import.selectVolumesFirst': 'Select volume files to upload first',
+  'transfer.rustup.result.noSnapshot': 'This result has no snapshot to supplement'
 };

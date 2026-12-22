@@ -79,7 +79,11 @@
           </el-form>
           <div class="form-actions">
             <el-button type="primary" :loading="submitting" @click="submitPassword">{{ t('system.session.login') }}</el-button>
-            <el-button :disabled="!session.authenticated" @click="logout">{{ t('system.session.logout') }}</el-button>
+            <el-button
+              :disabled="!session.authenticated"
+              :title="!session.authenticated ? t('system.session.logoutDisabledHint') : undefined"
+              @click="logout"
+            >{{ t('system.session.logout') }}</el-button>
           </div>
           <el-alert type="info" :closable="false" show-icon :title="loginHint" class="result-block" />
         </el-tab-pane>

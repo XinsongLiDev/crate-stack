@@ -1,5 +1,11 @@
 <template>
-  <el-dialog :model-value="modelValue" :title="editingRow ? t('config.proxyRepos.editBinding') : t('config.proxyRepos.newBinding')" width="560px" @update:model-value="onVisibleChange">
+  <el-dialog
+    :model-value="modelValue"
+    :title="editingRow ? t('config.proxyRepos.editBinding') : t('config.proxyRepos.newBinding')"
+    width="560px"
+    :close-on-click-modal="false"
+    @update:model-value="onVisibleChange"
+  >
     <el-form ref="bindingFormRef" :model="bindingForm" :rules="bindingRules" label-width="auto">
       <el-form-item :label="t('config.proxyRepos.colRepository')" prop="repositoryId">
         <el-select v-model="bindingForm.repositoryId" filterable class="w-full">

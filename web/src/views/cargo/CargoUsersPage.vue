@@ -99,7 +99,12 @@
       </div>
     </el-drawer>
 
-    <el-dialog v-model="createVisible" :title="t('cargo.users.createTitle')" :width="appStore.mobile ? '92%' : '480px'">
+    <el-dialog
+      v-model="createVisible"
+      :title="t('cargo.users.createTitle')"
+      :width="appStore.mobile ? '92%' : '480px'"
+      :close-on-click-modal="false"
+    >
       <el-form ref="createFormRef" :model="createForm" :rules="createRules" label-width="auto">
         <el-form-item :label="t('cargo.users.column.username')" prop="username">
           <el-input v-model="createForm.username" :placeholder="t('cargo.users.usernamePlaceholder')" />
@@ -114,7 +119,12 @@
       </template>
     </el-dialog>
 
-    <el-dialog v-model="editVisible" :title="t('cargo.users.editTitle')" :width="appStore.mobile ? '92%' : '480px'">
+    <el-dialog
+      v-model="editVisible"
+      :title="t('cargo.users.editTitle')"
+      :width="appStore.mobile ? '92%' : '480px'"
+      :close-on-click-modal="false"
+    >
       <el-form label-width="auto">
         <el-form-item :label="t('cargo.users.column.username')">
           <el-input :model-value="editUsername" disabled />

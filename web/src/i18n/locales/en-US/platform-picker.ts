@@ -12,5 +12,6 @@ export default {
   'platformPicker.loading': 'Loading candidate platforms…',
   'platformPicker.noMatch': 'No matching platforms',
   'platformPicker.done': 'Done',
-  'platformPicker.placeholder': 'No platform selected, meaning no platform filter'
+  'platformPicker.placeholder': 'No platform selected, meaning no platform filter',
+  'platformPicker.clearEmpty': 'No platforms selected'
 };

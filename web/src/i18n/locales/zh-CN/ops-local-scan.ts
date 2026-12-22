@@ -66,5 +66,7 @@ export default {
   'ops.localScan.scanDone': '扫描完成',
   'ops.localScan.noErrorDetail': '服务端未返回错误详情',
   'ops.localScan.taskCreated': '已创建扫描任务 #{id}',
-  'ops.localScan.cancelSubmitted': '已提交取消请求'
+  'ops.localScan.cancelSubmitted': '已提交取消请求',
+  'ops.localScan.cancelUnavailable': '任务已结束，无法取消',
+  'ops.localScan.scanBusy': '扫描进行中，请等待当前扫描结束'
 };

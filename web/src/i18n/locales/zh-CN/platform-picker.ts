@@ -12,5 +12,6 @@ export default {
   'platformPicker.loading': '候选平台加载中…',
   'platformPicker.noMatch': '没有匹配的平台',
   'platformPicker.done': '完成',
-  'platformPicker.placeholder': '未选择平台，表示不按平台过滤'
+  'platformPicker.placeholder': '未选择平台，表示不按平台过滤',
+  'platformPicker.clearEmpty': '尚未选择平台'
 };

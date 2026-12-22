@@ -62,7 +62,12 @@
       <el-empty v-else :description="t('system.roles.empty')" class="result-block" />
     </el-card>
 
-    <el-dialog v-model="formVisible" :title="editing ? t('system.roles.edit') : t('system.roles.create')" :width="appStore.mobile ? '92%' : '760px'">
+    <el-dialog
+      v-model="formVisible"
+      :title="editing ? t('system.roles.edit') : t('system.roles.create')"
+      :width="appStore.mobile ? '92%' : '760px'"
+      :close-on-click-modal="false"
+    >
       <el-form ref="formRef" :model="form" :rules="formRules" label-width="auto">
         <el-form-item :label="t('system.roles.codeLabel')" prop="code">
           <el-input v-model="form.code" :disabled="editing" :placeholder="t('system.roles.codePlaceholder')" />
@@ -123,7 +128,12 @@
       </template>
     </el-dialog>
 
-    <el-drawer v-model="permissionVisible" :title="drawerTitle" :size="appStore.mobile ? '100%' : '42%'">
+    <el-drawer
+      v-model="permissionVisible"
+      :title="drawerTitle"
+      :size="appStore.mobile ? '100%' : '42%'"
+      :close-on-click-modal="false"
+    >
       <div v-loading="loading">
         <el-descriptions v-if="detail" :column="1" border size="small">
           <el-descriptions-item :label="t('system.roles.code')"><span class="mono">{{ detail.code }}</span></el-descriptions-item>
