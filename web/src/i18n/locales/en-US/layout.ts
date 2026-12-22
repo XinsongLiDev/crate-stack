@@ -1,6 +1,6 @@
 export default {
-  'layout.appTitle': 'Rust RSP Console',
-  'layout.sidebarTitle': 'Rust RSP Console',
+  'layout.appTitle': 'CrateStack Console',
+  'layout.sidebarTitle': 'CrateStack',
   'layout.menuEmpty': 'No menu is available for the current identity',
   'layout.authDisabled': 'Auth disabled',
   'layout.notLoggedIn': 'Not signed in',
@@ -29,6 +29,6 @@ export default {
   'layout.tab.closeTag': 'Close tab',
   'router.forbidden': 'Your role cannot access this page',
   'router.loginRequired': 'Sign in to access this page',
-  'router.title': '{title} · Rust RSP Console',
-  'router.appTitle': 'Rust RSP Console'
+  'router.title': '{title} · CrateStack Console',
+  'router.appTitle': 'CrateStack Console'
 };

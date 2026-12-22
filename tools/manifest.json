@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "description": "RSP Manager 跨平台构建工具清单。bootstrap.py 按 host 平台下载、校验后解包到 tools/<dest>/；缓存与解包目录均不入库。sha256 为空表示暂未收录官方摘要，bootstrap 会打印警告并跳过校验。",
+  "description": "CrateStack 跨平台构建工具清单。bootstrap.py 按 host 平台下载、校验后解包到 tools/<dest>/；缓存与解包目录均不入库。sha256 为空表示暂未收录官方摘要，bootstrap 会打印警告并跳过校验。",
   "tools": [
     {
       "id": "zig",

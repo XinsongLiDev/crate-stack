@@ -1,6 +1,6 @@
 [package]
 name = "rsp-server"
-description = "RSP Manager 服务端入口"
+description = "CrateStack 服务端入口"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

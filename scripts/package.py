@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""RSP Manager 发行包打包（跨平台，仅依赖 Python 标准库）。
+"""CrateStack 发行包打包（跨平台，仅依赖 Python 标准库）。
 
 在 Linux 或 Windows 主机上都能为任意受支持的目标三元组打包：目标是否含 windows 决定
 二进制后缀 .exe 与归档格式（Windows 为 zip，其余为 tar.gz），与主机平台无关。
@@ -272,7 +272,7 @@ def package(triple: str, binary_arg: str | None) -> None:
         dist_dir = ROOT / dist_dir
     dist_dir.mkdir(parents=True, exist_ok=True)
 
-    pkg_name = f"rsp-manager-{version}-{triple}"
+    pkg_name = f"cratestack-{version}-{triple}"
     pkg_dir = dist_dir / pkg_name
     prepare_payload(binary, triple, pkg_dir, version, git_sha())
 

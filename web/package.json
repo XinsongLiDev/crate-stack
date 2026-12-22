@@ -1,9 +1,9 @@
 {
-  "name": "rust-rsp-web",
+  "name": "cratestack-web",
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Rust RSP 管理后台 Web 客户端",
+  "description": "CrateStack 管理后台 Web 客户端",
   "scripts": {
     "dev": "vite serve --mode development",
     "build": "vite build --mode production",

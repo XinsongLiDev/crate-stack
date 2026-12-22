@@ -46,7 +46,7 @@ async fn health_returns_unified_envelope() {
     assert_eq!(body["code"], "OK");
     assert_eq!(body["message"], "操作成功");
     assert_eq!(body["data"]["status"], "ok");
-    assert_eq!(body["data"]["service"], "rsp-server");
+    assert_eq!(body["data"]["service"], "cratestack-server");
     assert!(body["requestId"].as_str().is_some_and(|id| !id.is_empty()));
 }
 

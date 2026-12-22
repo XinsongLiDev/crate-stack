@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="CrateStack">
+  <defs>
+    <linearGradient id="cratestack-bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#2563eb" />
+      <stop offset="1" stop-color="#1d4ed8" />
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#cratestack-bg)" />
+  <!-- 三层堆叠的 crate 箱体，自下而上绘制，保持小尺寸下的清晰轮廓。 -->
+  <g>
+    <path d="M106 356 L256 408 L406 356 L406 390 L256 442 L106 390 Z" fill="#bfdbfe" />
+    <path d="M256 304 L406 356 L256 408 L106 356 Z" fill="#ffffff" />
+    <path d="M106 252 L256 304 L406 252 L406 286 L256 338 L106 286 Z" fill="#bfdbfe" />
+    <path d="M256 200 L406 252 L256 304 L106 252 Z" fill="#ffffff" />
+    <path d="M106 148 L256 200 L406 148 L406 182 L256 234 L106 182 Z" fill="#bfdbfe" />
+    <path d="M256 96 L406 148 L256 200 L106 148 Z" fill="#ffffff" />
+  </g>
+</svg>

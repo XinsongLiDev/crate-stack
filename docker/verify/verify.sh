@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 在全新容器内执行完全初始化：git 克隆源码 -> 从本机 RSP 服务初始化 rustup/工具链/目标平台
+# 在全新容器内执行完全初始化：git 克隆源码 -> 从本机 CrateStack 服务初始化 rustup/工具链/目标平台
 # -> Cargo 依赖指向本机 sparse registry -> 编译 -> 全新 PostgreSQL / SQLite 后台初始化与全量集成测试。
 set -euo pipefail
 
@@ -30,12 +30,12 @@ if [ ! -d "$WORK/.git" ]; then
 fi
 cd "$WORK"
 
-echo '== 1. 从本机 RSP 服务下载并运行 rustup-init'
+echo '== 1. 从本机 CrateStack 服务下载并运行 rustup-init'
 curl -fsSL "$RUSTUP_UPDATE_ROOT/dist/x86_64-unknown-linux-gnu/rustup-init" -o /tmp/rustup-init
 chmod +x /tmp/rustup-init
 /tmp/rustup-init -y --no-modify-path --profile minimal --default-toolchain none
 
-echo '== 2. 通过本机 RSP 服务安装工具链与目标平台'
+echo '== 2. 通过本机 CrateStack 服务安装工具链与目标平台'
 rustup toolchain install "$RUST_VERSION" --profile minimal --component rustfmt --component clippy
 rustup default "$RUST_VERSION"
 rustup target add "$TARGET"

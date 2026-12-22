@@ -203,7 +203,7 @@ curl -s -b /tmp/rsp.cookie http://rsp.example.com/api/system/metrics \
 ## 容器内完全冷启动验证
 
 用于复现「本机没有任何缓存」的冷启动场景：每轮先清空本机 `data/`（含归档目录与本地 SQLite 文件）、
-启动全新的 RSP 服务，再在没有预装 Rust 的容器内从本机服务拉取 rustup 引导、工具链与全部 Cargo 依赖并编译，
+启动全新的 CrateStack 服务，再在没有预装 Rust 的容器内从本机服务拉取 rustup 引导、工具链与全部 Cargo 依赖并编译，
 最后在容器内起一个全新的后台服务并跑全量集成测试。
 
 - 镜像：`docker build -f docker/Dockerfile.verify -t rsp-verify:base .`（仅含 curl、git、编译工具链与 `xz-utils`，不含 Rust）。

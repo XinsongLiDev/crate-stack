@@ -37,7 +37,7 @@ pub const DEFAULT_MAX_CONCURRENT_DOWNLOADS: i32 = 64;
 /// 部分国内镜像（如 aliyun、cernet）对没有 User-Agent 的请求直接返回 403，
 /// 因此所有访问上游的客户端都必须显式带上它，而不是依赖 reqwest 的默认行为
 /// （reqwest 默认不发送 User-Agent）。
-pub const DEFAULT_USER_AGENT: &str = concat!("rsp-manager/", env!("CARGO_PKG_VERSION"));
+pub const DEFAULT_USER_AGENT: &str = concat!("cratestack/", env!("CARGO_PKG_VERSION"));
 
 /// 超时字段上界。
 const TIMEOUT_MAX_MS: i32 = 3_600_000;
@@ -687,7 +687,7 @@ mod tests {
     #[test]
     fn network_defaults_fill_user_agent() {
         // aliyun / cernet 等镜像对缺少 User-Agent 的请求返回 403，默认值必须非空。
-        assert!(DEFAULT_USER_AGENT.starts_with("rsp-manager/"));
+        assert!(DEFAULT_USER_AGENT.starts_with("cratestack/"));
 
         let mut defaults = ProxyFields::default();
         apply_network_defaults(&mut defaults);

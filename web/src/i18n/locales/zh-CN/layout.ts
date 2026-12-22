@@ -1,6 +1,6 @@
 export default {
-  'layout.appTitle': 'Rust RSP 管理后台',
-  'layout.sidebarTitle': 'Rust RSP 管理后台',
+  'layout.appTitle': 'CrateStack 管理后台',
+  'layout.sidebarTitle': 'CrateStack',
   'layout.menuEmpty': '当前身份无可访问菜单',
   'layout.authDisabled': '认证已关闭',
   'layout.notLoggedIn': '未登录',
@@ -29,6 +29,6 @@ export default {
   'layout.tab.closeTag': '关闭页签',
   'router.forbidden': '当前角色无权访问该页面',
   'router.loginRequired': '该页面需要登录后访问',
-  'router.title': '{title} · Rust RSP 管理后台',
-  'router.appTitle': 'Rust RSP 管理后台'
+  'router.title': '{title} · CrateStack 管理后台',
+  'router.appTitle': 'CrateStack 管理后台'
 };

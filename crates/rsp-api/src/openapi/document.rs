@@ -8,7 +8,7 @@ use utoipa::openapi::{Components, OpenApi, OpenApiBuilder, RefOr, Required, Serv
 use crate::openapi::schema;
 
 /// 文档标题。
-pub const TITLE: &str = "RSP Manager API";
+pub const TITLE: &str = "CrateStack API";
 /// 文档说明。
 pub const DESCRIPTION: &str = "企业级 Rust 依赖仓库平台管理端 API。\
     \n\n统一响应为 `{code, message, requestId, timestamp, data}`，成功时 `code` 固定为 `OK`；\
@@ -49,9 +49,7 @@ pub fn document(mut paths: Paths) -> OpenApi {
         .title(TITLE)
         .version(env!("CARGO_PKG_VERSION"))
         .description(Some(DESCRIPTION))
-        .contact(Some(
-            ContactBuilder::new().name(Some("RSP Manager")).build(),
-        ))
+        .contact(Some(ContactBuilder::new().name(Some("CrateStack")).build()))
         .build();
     let tags = TAGS
         .iter()

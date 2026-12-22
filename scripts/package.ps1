@@ -1,4 +1,4 @@
-# RSP Manager 发行包打包脚本（Windows / PowerShell 入口）。
+# CrateStack 发行包打包脚本（Windows / PowerShell 入口）。
 #
 # 用法：
 #   powershell -ExecutionPolicy Bypass -File scripts/package.ps1 <target-triple> [二进制路径]

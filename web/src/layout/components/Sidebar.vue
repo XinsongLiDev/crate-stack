@@ -6,7 +6,7 @@
     :aria-hidden="drawerHidden ? 'true' : undefined"
   >
     <div class="sidebar-logo">
-      <span class="logo-mark">RSP</span>
+      <img src="/logo.svg" alt="" class="logo-image" width="32" height="32" />
       <span v-show="!collapsed" class="logo-title">{{ t('layout.sidebarTitle') }}</span>
     </div>
     <el-scrollbar class="sidebar-menu">

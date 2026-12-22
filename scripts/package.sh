@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# RSP Manager 发行包打包脚本（Linux / 跨平台入口）。
+# CrateStack 发行包打包脚本（Linux / 跨平台入口）。
 #
 # 用法：
 #   scripts/package.sh <target-triple> [二进制路径]

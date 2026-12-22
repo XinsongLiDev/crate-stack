@@ -1,9 +1,9 @@
 # 文档索引
 
-本目录是 RSP Manager 的唯一事实来源。代码、配置、接口契约与运维约束必须与这里保持一致；
+本目录是 CrateStack 的唯一事实来源。代码、配置、接口契约与运维约束必须与这里保持一致；
 发现不一致时，先修文档或同步修改，不允许只改代码。
 
-`docs/` 下共 26 篇文档（本索引除外）。**每篇只写一处事实**：同类内容只在一个文件里维护，其它文件用链接指向它，避免改一处漏三处。
+`docs/` 下共 27 篇文档（本索引除外）。**每篇只写一处事实**：同类内容只在一个文件里维护，其它文件用链接指向它，避免改一处漏三处。
 
 ## 阅读顺序
 
@@ -36,10 +36,11 @@
 23. [decisions/0011-openapi-utoipa-route-migration.md](decisions/0011-openapi-utoipa-route-migration.md) —— OpenAPI 路由声明迁移至 `utoipa::path` 与类型化响应 marker
 24. [decisions/0012-rustup-snapshot-supplement-scope.md](decisions/0012-rustup-snapshot-supplement-scope.md) —— rustup 快照补拉、缓存补齐与显式范围模型
 25. [decisions/0013-rustup-version-platform-catalog.md](decisions/0013-rustup-version-platform-catalog.md) —— rustup 版本化平台目录、范围校验与单一平台选择器
+26. [decisions/0014-cratestack-branding.md](decisions/0014-cratestack-branding.md) —— CrateStack 品牌命名、兼容标识边界与多分辨率图标
 
 补充评审记录：
 
-26. [development/web-layout-review.md](development/web-layout-review.md) —— Web 管理端布局优化与五维评审记录（视觉一致性、响应式、可访问性、性能、评审门禁）
+27. [development/web-layout-review.md](development/web-layout-review.md) —— Web 管理端布局优化与五维评审记录（视觉一致性、响应式、可访问性、性能、评审门禁）
 
 不在本目录、但同属事实来源的两篇：
 

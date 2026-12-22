@@ -20,8 +20,8 @@ use rsp_config::{ConfigOverrides, DeploymentMode};
     version,
     disable_help_flag = true,
     disable_version_flag = true,
-    about = "RSP Manager 服务端",
-    long_about = "RSP Manager 服务端。配置来源优先级：命令行 > RSP_ 环境变量 > 配置文件 > 内置默认值。",
+    about = "CrateStack 服务端",
+    long_about = "CrateStack 服务端。配置来源优先级：命令行 > RSP_ 环境变量 > 配置文件 > 内置默认值。",
     next_help_heading = "选项",
     help_template = "{about-with-newline}\n用法: {usage}\n\n{all-args}{after-help}",
     after_help = "示例:\n  rsp-server --config /etc/rsp/config.toml\n  rsp-server --port 18080 --host 127.0.0.1\n  rsp-server --print-config"

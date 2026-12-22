@@ -1,4 +1,4 @@
-# RSP Manager 跨平台构建编排（Windows 主机入口）。
+# CrateStack 跨平台构建编排（Windows 主机入口）。
 #
 # 首次运行会由 build.py 自动调用 bootstrap.py 下载并校验本主机缺失的交叉工具链，
 # 以及自动补充缺失的 rustup target；随后调用 scripts/package.py 打包。

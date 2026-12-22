@@ -41,7 +41,7 @@ pub(super) async fn login(Path(registry_code): Path<String>) -> Response {
         Err(error) => return cargo_error(error),
     };
     let body = format!(
-        "Rust RSP Cargo registry: {registry}\n请由管理员在 Rust RSP 管理端创建或重置 Cargo 用户 token，然后执行：\ncargo login --registry <registry-name> <token>\n"
+        "CrateStack Cargo registry: {registry}\n请由管理员在 CrateStack 管理端创建或重置 Cargo 用户 token，然后执行：\ncargo login --registry <registry-name> <token>\n"
     );
     let mut response = Response::new(Body::from(body));
     response.headers_mut().insert(

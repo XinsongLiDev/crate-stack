@@ -1,4 +1,4 @@
-# RSP Manager
+# CrateStack
 
 企业级 Rust 依赖仓库平台，提供私有 Cargo registry、rustup 镜像、上游代理与运维管理能力。
 

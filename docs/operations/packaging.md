@@ -169,7 +169,7 @@ multipart 导入流式落盘、有界任务通道与 `[search].cache_max_entries
 
 ~~~text
 dist/
-  rsp-manager-{version}-{target}/
+  cratestack-{version}-{target}/
     rsp-server                     # 可执行文件（Windows 为 rsp-server.exe）
     config/default.toml            # 默认配置
     config/proxy-upstream-presets.example.toml
@@ -178,8 +178,8 @@ dist/
     docs/                          # 文档快照
     README.md
     VERSION                        # 版本号、目标三元组与 git sha
-  rsp-manager-{version}-{target}.tar.gz   # Linux
-  rsp-manager-{version}-{target}.zip      # Windows
+  cratestack-{version}-{target}.tar.gz   # Linux
+  cratestack-{version}-{target}.zip      # Windows
   SHA256SUMS                       # dist 下所有压缩包的 sha256
 ~~~
 
@@ -187,7 +187,7 @@ dist/
 
 - 产物目录**不含** `data/`、`tmp/`、`exports/`、`config/local.toml`、`.env`、任何真实 token；脚本内置检查，命中即中止。
 - `VERSION` 内容为 `<workspace version> <target triple> <git sha>`，用于问题定位。
-- 压缩包内路径以 `rsp-manager-{version}-{target}/` 为根，解压即可运行，不写注册表、不装服务。
+- 压缩包内路径以 `cratestack-{version}-{target}/` 为根，解压即可运行，不写注册表、不装服务。
 - **Web 管理端已内嵌在可执行文件里**：前端产物由 `crates/rsp-api/build.rs` 在编译期转成
   `include_bytes!` 资源表，产物目录不需要也不包含 `web/dist`，解压启动后直接访问
   `http://<host>:8080/` 就是管理界面（`/api` 为接口、`/swagger-ui/` 为 Swagger UI）。

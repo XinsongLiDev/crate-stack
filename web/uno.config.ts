@@ -138,8 +138,7 @@ export default defineConfig({
     'drawer-bg': 'fixed inset-0 z-[1000] bg-app-drawer',
     'sidebar-logo':
       'flex items-center gap-2 h-14 px-4 overflow-hidden whitespace-nowrap border-b border-app-border',
-    'logo-mark':
-      'flex items-center justify-center w-8 h-8 flex-[0_0_32px] rounded bg-[var(--app-logo-bg)] text-app-inverse font-700 text-[13px]',
+    'logo-image': 'h-8 w-8 flex-[0_0_32px] rounded',
     'logo-title': 'text-[15px] font-600 text-app-title',
     'sidebar-menu':
       'h-[calc(100%-56px)] border-r-0 p-2 [&_.el-menu-item]:h-11 [&_.el-menu-item]:leading-[44px] [&_.el-menu-item]:mb-1 [&_.el-menu-item]:rounded [&_.el-sub-menu\\_\\_title]:h-11 [&_.el-sub-menu\\_\\_title]:leading-[44px] [&_.el-sub-menu\\_\\_title]:mb-1 [&_.el-sub-menu\\_\\_title]:rounded [&_.el-menu-item.is-active]:bg-app-menu-active [&_.el-menu-item.is-active]:text-el-primary [&_.el-menu-item.is-active]:font-600',

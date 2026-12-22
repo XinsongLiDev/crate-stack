@@ -2,7 +2,7 @@
 
 ## 本文档回答什么
 
-RSP Manager 是什么、边界在哪里、由哪些运行时组件构成，以及 Rust workspace 的 crate 边界、
+CrateStack 是什么、边界在哪里、由哪些运行时组件构成，以及 Rust workspace 的 crate 边界、
 依赖方向与职责划分。
 
 ## 定位
@@ -191,7 +191,7 @@ handler 写在 `#[utoipa::path]` 上；`schema/` 目录注册组件，`responses
 ## 目录约定
 
 ~~~text
-rsp-manager/
+cratestack/
   Cargo.toml            # workspace 根
   crates/
     rsp-common/

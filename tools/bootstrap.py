@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""RSP Manager 跨平台构建工具 Bootstrap。
+"""CrateStack 跨平台构建工具 Bootstrap。
 
 从 tools/manifest.json 读取工具清单，按当前主机平台下载、校验（有 sha256 时）并解包到
 tools/<dest>/。下载缓存放在 tools/.cache/，解包后的工具链不入库。重复运行是幂等的：

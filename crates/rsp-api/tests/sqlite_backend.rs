@@ -223,7 +223,7 @@ async fn health_check_works_on_sqlite() {
     let body: Value = response.json();
     assert_eq!(body["code"], "OK");
     assert_eq!(body["data"]["status"], "ok");
-    assert_eq!(body["data"]["service"], "rsp-server");
+    assert_eq!(body["data"]["service"], "cratestack-server");
 }
 
 #[tokio::test]

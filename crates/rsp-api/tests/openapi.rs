@@ -20,7 +20,7 @@ async fn openapi_document_exposes_all_paths() {
     response.assert_status_ok();
     let body: Value = response.json();
     assert_eq!(body["openapi"], "3.1.0");
-    assert_eq!(body["info"]["title"], "RSP Manager API");
+    assert_eq!(body["info"]["title"], "CrateStack API");
     let paths = body["paths"].as_object().expect("paths 必须是对象");
     // 数量与 docs/protocols/api.md「OpenAPI 文档与 Swagger UI」节的声明一致；
     // 新增或删除端点时必须同步该文档与本断言。

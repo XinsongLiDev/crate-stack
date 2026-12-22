@@ -64,7 +64,7 @@ Windows 主机（PowerShell）：
 `build.py --all` 在 Linux 主机交叉 Windows 时自动用 `llvm-mingw-linux` 与 `mingw-posix-linux`，
 在 Windows 主机则用 `llvm-mingw-windows` 与 `mingw-win32`。打包统一由 `scripts/package.py` 生成
 （`package.sh` / `package.ps1` 仅转发参数），目标是否含 `windows` 决定可执行文件后缀与归档格式
-（zip / tar.gz），命名与 CI 一致：`dist/rsp-manager-<version>-<triple>.<ext>`。
+（zip / tar.gz），命名与 CI 一致：`dist/cratestack-<version>-<triple>.<ext>`。
 
 也可以直接单独打包（不编译、不下载工具链）：
 

@@ -1,10 +1,10 @@
-# RSP Manager 协作规范
+# CrateStack 协作规范
 
 本文件约束在本仓库内的一切修改。进入子目录工作时，同时遵守根目录本文件与目标目录内的 `AGENTS.md`。
 
 ## 1. 项目定位
 
-RSP Manager 是企业级 Rust 依赖仓库平台，提供：
+CrateStack 是企业级 Rust 依赖仓库平台，提供：
 
 - 私有 Cargo registry：crate 发布、sparse index、下载、yank、owner 管理
 - rustup 工具链镜像：dist / update 双通道、快照、多代理同步

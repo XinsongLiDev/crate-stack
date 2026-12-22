@@ -64,7 +64,7 @@ pub struct HealthBody {
 async fn health(State(state): State<Arc<AppState>>) -> Json<ApiResult<HealthBody>> {
     let body = HealthBody {
         status: "ok",
-        service: "rsp-server",
+        service: "cratestack-server",
         version: env!("CARGO_PKG_VERSION"),
         started_at: state.started_at(),
     };
@@ -159,7 +159,7 @@ async fn health_ready(
     }
     let body = ReadinessBody {
         status: "ready",
-        service: "rsp-server",
+        service: "cratestack-server",
         version: env!("CARGO_PKG_VERSION"),
         started_at: state.started_at(),
         checks: ReadinessChecks {

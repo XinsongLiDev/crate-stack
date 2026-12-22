@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""RSP Manager 跨平台构建编排。
+"""CrateStack 跨平台构建编排。
 
 根据目标三元组自动设置 C 编译器 / linker / RUSTFLAGS。所有平台统一使用系统默认
 分配器，可在 Linux 或 Windows 主机上运行（需 Python 3.9+ 与 Rust 1.94+）。

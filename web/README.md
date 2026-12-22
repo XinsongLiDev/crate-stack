@@ -1,6 +1,6 @@
 # Web 管理端
 
-本目录是 RSP Manager 的 Web 管理后台，覆盖后端全部管理接口：Cargo 仓库与协议调试、Rustup 快照/同步/通道、
+本目录是 CrateStack 的 Web 管理后台，覆盖后端全部管理接口：Cargo 仓库与协议调试、Rustup 快照/同步/通道、
 仓库与代理配置、导入导出、任务中心、本地扫描、Webhook 订阅、运行监控（`/system/metrics`：CPU / 内存 / 磁盘 /
 负载 / QPS / 错误率 / 耗时）与系统运行状态。
 

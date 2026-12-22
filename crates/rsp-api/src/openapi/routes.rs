@@ -27,12 +27,8 @@ pub const OPENAPI_JSON_PATH: &str = "/api/openapi.json";
 pub const SWAGGER_UI_PREFIX: &str = "/swagger-ui";
 
 /// Swagger UI 配置同样只构建一次。
-static SWAGGER_CONFIG: LazyLock<Arc<Config<'static>>> = LazyLock::new(|| {
-    Arc::new(Config::new([Url::new(
-        "RSP Manager API",
-        OPENAPI_JSON_PATH,
-    )]))
-});
+static SWAGGER_CONFIG: LazyLock<Arc<Config<'static>>> =
+    LazyLock::new(|| Arc::new(Config::new([Url::new("CrateStack API", OPENAPI_JSON_PATH)])));
 
 /// 组装文档路由。
 ///

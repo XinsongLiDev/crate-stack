@@ -1,4 +1,4 @@
-//! RSP Manager 服务端入口。
+//! CrateStack 服务端入口。
 //!
 //! 统一使用平台默认分配器（glibc / musl / Windows HeapAlloc）：不启用外置 jemalloc / mimalloc，
 //! 内存峰值与碎片由应用侧流式处理、有界缓存和缓存上限治理，避免交叉构建 C 工具链依赖。
@@ -120,7 +120,7 @@ async fn serve(config: Config, overrides: &ConfigOverrides) -> Result<(), String
     let listener = tokio::net::TcpListener::bind(&addr)
         .await
         .map_err(|error| bind_error(&addr, overrides, &error))?;
-    tracing::info!(%addr, "rsp-server 已启动");
+    tracing::info!(%addr, "CrateStack 服务已启动");
 
     let (cleanup_done_tx, cleanup_done_rx) = tokio::sync::oneshot::channel::<()>();
     let serve = axum::serve(
@@ -155,7 +155,7 @@ async fn serve(config: Config, overrides: &ConfigOverrides) -> Result<(), String
         return Ok(());
     }
 
-    tracing::info!("rsp-server 已退出");
+    tracing::info!("CrateStack 服务已退出");
     Ok(())
 }
 
