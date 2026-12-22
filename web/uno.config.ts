@@ -92,6 +92,7 @@ export default defineConfig({
       app: {
         shell: 'var(--app-shell-bg)',
         surface: 'var(--app-surface-bg)',
+        subtle: 'var(--app-surface-subtle)',
         border: 'var(--app-surface-border)',
         title: 'var(--app-text-title)',
         body: 'var(--app-text-body)',
@@ -148,7 +149,7 @@ export default defineConfig({
     'navbar-right': 'flex flex-none items-center gap-2',
     'navbar-title': 'text-[15px] font-600 text-app-title',
     'tags-view':
-      'flex items-center gap-2 h-[38px] px-2 border border-app-border rounded-lg bg-app-surface shadow-sm',
+      'flex items-center gap-2 h-11 md:h-[38px] px-2 border border-app-border rounded-lg bg-app-surface shadow-sm',
 
     /* ===================== 页面通用容器 ===================== */
     'page-container': 'flex flex-col gap-4',
@@ -173,7 +174,7 @@ export default defineConfig({
     'picker-label': 'flex-none basis-[72px] text-xs text-app-muted',
     'session-bar': 'flex items-center flex-wrap gap-2 mt-3',
     'metric-grid': 'grid gap-3 grid-cols-[repeat(auto-fit,minmax(200px,1fr))]',
-    'metric-card': 'px-4 py-4 border border-app-border rounded-lg bg-app-surface shadow-sm',
+    'metric-card': 'px-4 py-4 rounded-lg bg-app-subtle',
     'metric-label': 'text-xs text-app-muted',
     'metric-value': 'mt-2 text-[26px] font-600 text-app-title leading-[1.2]',
     'metric-hint': 'mt-2 text-xs text-app-muted',
@@ -201,7 +202,7 @@ export default defineConfig({
     /* ===================== 侧栏与顶栏 ===================== */
     'sidebar-empty': 'p-4 text-el-secondary text-xs text-center',
     'navbar-user':
-      'inline-flex items-center gap-2 cursor-pointer text-sm text-el-regular border-0 bg-transparent p-0 rounded focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--el-color-primary)]',
+      'inline-flex items-center justify-center gap-2 min-h-11 min-w-11 px-2 cursor-pointer text-sm text-el-regular border-0 bg-transparent rounded focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--el-color-primary)] md:min-h-8 md:min-w-8',
     'navbar-icon-btn':
       'inline-flex items-center justify-center h-11 min-w-11 px-2 rounded text-el-regular border-0 bg-transparent cursor-pointer transition-colors duration-200 hover:bg-el-fill-light focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--el-color-primary)] md:h-8 md:min-w-8',
     'navbar-lang': 'text-xs font-600 tracking-[0.5px]',
@@ -210,12 +211,12 @@ export default defineConfig({
     'tags-scroll':
       'flex items-center gap-2 flex-1 min-w-0 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden',
     'tag-item':
-      'inline-flex items-center gap-1 h-[28px] px-3 rounded-lg border border-transparent bg-el-fill-light text-el-regular text-xs cursor-pointer whitespace-nowrap select-none transition-all duration-150 hover:bg-app-menu-active focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--el-color-primary)] [&.is-active]:bg-app-menu-active [&.is-active]:border-el-primary [&.is-active]:text-el-primary',
+      'inline-flex items-center gap-1 h-9 px-2 rounded-lg border border-transparent bg-el-fill-light text-el-regular text-xs cursor-pointer whitespace-nowrap select-none transition-all duration-150 hover:bg-app-menu-active focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--el-color-primary)] [&.is-active]:bg-app-menu-active [&.is-active]:border-el-primary [&.is-active]:text-el-primary',
     'tag-close':
-      'inline-flex items-center justify-center w-4 h-4 p-0 border-0 bg-transparent text-current cursor-pointer rounded-full transition-colors hover:bg-el-border-light focus-visible:outline-2 focus-visible:outline-[var(--el-color-primary)] [&_.el-icon]:text-xs',
+      'relative inline-flex items-center justify-center w-8 h-8 p-0 border-0 bg-transparent text-current cursor-pointer rounded-full transition-colors hover:bg-el-border-light before:absolute before:-inset-1.5 before:content-[""] md:before:hidden focus-visible:outline-2 focus-visible:outline-[var(--el-color-primary)] [&_.el-icon]:text-sm',
     'tags-action': 'flex-none ml-2',
     'tags-action-btn':
-      'inline-flex items-center justify-center w-8 h-8 rounded text-el-secondary border-0 bg-transparent cursor-pointer hover:bg-el-fill focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--el-color-primary)]',
+      'inline-flex items-center justify-center w-11 h-11 rounded text-el-secondary border-0 bg-transparent cursor-pointer hover:bg-el-fill focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--el-color-primary)] md:w-8 md:h-8',
     'tags-contextmenu':
       'fixed z-[3000] m-0 px-0 py-2 min-w-[150px] list-none bg-el-overlay border border-el-border-light rounded shadow-[var(--el-box-shadow-light)] [&_li]:flex [&_li]:items-center [&_li]:gap-2 [&_li]:px-4 [&_li]:h-8 [&_li]:text-[13px] [&_li]:text-el-regular [&_li]:cursor-pointer [&_li:hover]:bg-el-fill-light [&_li:hover]:text-el-primary [&_li.is-disabled]:text-el-disabled [&_li.is-disabled]:cursor-not-allowed [&_li.is-disabled:hover]:bg-transparent [&_li.is-disabled:hover]:text-el-disabled [&_li.is-divided]:mt-1 [&_li.is-divided]:border-t [&_li.is-divided]:border-el-border-lighter [&_li.is-divided]:pt-1 [&_li.is-divided]:h-9',
 

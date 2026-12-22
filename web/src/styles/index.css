@@ -15,6 +15,7 @@
 :root {
   --app-shell-bg: #f5f7fa;
   --app-surface-bg: #ffffff;
+  --app-surface-subtle: #f8fafc;
   --app-surface-border: #e5e7eb;
   --app-radius-small: 6px;
   --app-radius-control: 8px;
@@ -94,9 +95,15 @@
   --el-card-border-radius: var(--app-radius-card);
 }
 
+/* Element Plus 标签自带 4px 圆角变量，需要覆盖到 6px 小圆角档位。 */
+.el-tag {
+  --el-tag-border-radius: var(--app-radius-small);
+}
+
 html.dark {
   --app-shell-bg: #0f1319;
   --app-surface-bg: #171c24;
+  --app-surface-subtle: #1d242e;
   --app-surface-border: #2a3240;
   --app-text-title: #e5eaf3;
   --app-text-body: #cbd5e1;

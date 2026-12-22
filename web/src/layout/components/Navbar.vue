@@ -1,15 +1,17 @@
 <template>
   <div class="navbar">
     <div class="navbar-left">
-      <el-button
+      <button
         id="navbar-menu-toggle"
-        class="navbar-toggle"
-        text
-        :icon="collapsed ? 'Expand' : 'Fold'"
+        type="button"
+        class="navbar-icon-btn"
+        :title="t('layout.toggleSidebar')"
         :aria-label="t('layout.toggleSidebar')"
         :aria-expanded="menuExpanded"
         @click="appStore.toggleSidebar()"
-      />
+      >
+        <el-icon><Expand v-if="collapsed" /><Fold v-else /></el-icon>
+      </button>
       <span v-if="currentTitle" class="navbar-title truncate lg:hidden">{{ currentTitle }}</span>
       <el-breadcrumb separator="/" class="hidden lg:flex">
         <el-breadcrumb-item v-for="item in breadcrumbs" :key="item">{{ item }}</el-breadcrumb-item>
@@ -101,7 +103,7 @@ import { computed } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { useI18n } from 'vue-i18n';
 import { ElMessage } from 'element-plus';
-import { MoreFilled, Moon, Sunny } from '@element-plus/icons-vue';
+import { Expand, Fold, MoreFilled, Moon, Sunny } from '@element-plus/icons-vue';
 import { useAppStore } from '@/store/app';
 import { useSessionStore } from '@/store/session';
 import { usePreferenceStore } from '@/store/preference';
