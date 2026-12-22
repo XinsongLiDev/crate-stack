@@ -128,7 +128,7 @@
             class="result-block"
           />
 
-          <p class="text-muted text-[13px] mt-2.5 mb-0">
+          <p class="text-muted text-[13px] mt-3 mb-0">
             {{ t('system.apiDocs.returned', { total: endpoints.length, shown: filteredEndpoints.length }) }} ·
             {{ t('system.apiDocs.detailHint') }}
           </p>
@@ -147,7 +147,7 @@
             :title="t('system.apiDocs.swaggerTitle')"
             class="docs-frame"
           />
-          <p class="text-muted text-[13px] mt-2.5 mb-0">{{ t('system.apiDocs.swaggerHint') }}</p>
+          <p class="text-muted text-[13px] mt-3 mb-0">{{ t('system.apiDocs.swaggerHint') }}</p>
         </el-tab-pane>
       </el-tabs>
     </el-card>

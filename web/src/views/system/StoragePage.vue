@@ -69,10 +69,10 @@
               :status="filesystemPercent >= 90 ? 'exception' : filesystemPercent >= 75 ? 'warning' : undefined"
               :stroke-width="16"
             />
-            <p class="text-muted text-[13px] mt-2.5 mb-0">
+            <p class="text-muted text-[13px] mt-3 mb-0">
               {{ t('system.storage.fsSummary', { used: formatBytes(usage.filesystem.usedBytes), total: formatBytes(usage.filesystem.totalBytes), available: formatBytes(usage.filesystem.availableBytes) }) }}
             </p>
-            <p class="text-muted text-[13px] mt-2.5 mb-0">
+            <p class="text-muted text-[13px] mt-3 mb-0">
               <template v-if="usage.mode === 'fast'">
                 {{ t('system.storage.modeFast', { duration: usage.durationMs }) }}
               </template>

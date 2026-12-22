@@ -84,7 +84,7 @@
             </el-table-column>
             <el-table-column :label="t('transfer.cargo.task.column.artifacts')" min-width="220">
               <template #default="{ row }">
-                <el-tag v-for="artifact in artifactsOf(row)" :key="artifact.fileName" size="small" effect="plain" class="mt-0.5 mr-1 mb-0.5 ml-0">
+                <el-tag v-for="artifact in artifactsOf(row)" :key="artifact.fileName" size="small" effect="plain" class="my-1 mr-2">
                   {{ artifact.fileName }} · {{ formatBytes(artifact.sizeBytes) }}
                 </el-tag>
                 <span v-if="!artifactsOf(row).length" class="text-muted">-</span>

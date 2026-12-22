@@ -16,12 +16,17 @@
   --app-shell-bg: #f5f7fa;
   --app-surface-bg: #ffffff;
   --app-surface-border: #e5e7eb;
+  --app-radius-small: 6px;
+  --app-radius-control: 8px;
+  --app-radius-card: 12px;
   --app-text-title: #1f2937;
   --app-text-body: #374151;
   --app-text-muted: #6b7280;
+  --app-text-inverse: #ffffff;
+  --app-logo-bg: linear-gradient(135deg, #2563eb, #1d4ed8);
   --app-table-head-bg: #f8fafc;
   --app-table-head-text: #475569;
-  --app-menu-active-bg: rgba(64, 158, 255, 0.12);
+  --app-menu-active-bg: rgba(37, 99, 235, 0.12);
   --app-drawer-bg: rgba(15, 23, 42, 0.4);
   --app-code-bg: #0f172a;
   --app-code-text: #e2e8f0;
@@ -82,6 +87,11 @@
   --el-color-info-dark-2: #1e293b;
   --el-text-color-secondary: #6b7280;
   --el-text-color-placeholder: #6b7280;
+
+  /* 控件 8px、小标签 6px、卡片/弹窗 12px，由 Element Plus 组件统一消费。 */
+  --el-border-radius-base: var(--app-radius-control);
+  --el-border-radius-small: var(--app-radius-small);
+  --el-card-border-radius: var(--app-radius-card);
 }
 
 html.dark {
@@ -91,6 +101,7 @@ html.dark {
   --app-text-title: #e5eaf3;
   --app-text-body: #cbd5e1;
   --app-text-muted: #8b96a8;
+  --app-text-inverse: #ffffff;
   --app-table-head-bg: #1d242e;
   --app-table-head-text: #b6c2d2;
   --app-menu-active-bg: rgba(96, 165, 250, 0.2);
@@ -206,6 +217,7 @@ body,
 body {
   font-family: 'Helvetica Neue', Helvetica, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', Arial, sans-serif;
   font-size: 14px;
+  line-height: 1.5;
   color: var(--app-text-body);
   background: var(--app-shell-bg);
   -webkit-font-smoothing: antialiased;
@@ -221,7 +233,7 @@ a {
    ============================================================================= */
 
 .el-card {
-  border-radius: 14px;
+  border-radius: var(--app-radius-card);
 }
 
 .el-table th.el-table__cell {
@@ -231,8 +243,20 @@ a {
 }
 
 .el-dialog {
-  border-radius: 14px;
+  border-radius: var(--app-radius-card);
   max-width: calc(100vw - 32px);
+}
+
+.el-message-box {
+  border-radius: var(--app-radius-card);
+}
+
+/* 弹窗底部按钮行：组件库默认只做 text-align:right，按钮之间没有间距。 */
+.el-dialog__footer {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
 }
 
 /* 长英文、接口路径和错误码在窄对话框里必须能断行，避免被 alert 内容区裁掉。 */
@@ -260,6 +284,22 @@ a {
   margin-left: 0;
 }
 
+.el-button:focus-visible,
+.el-dropdown-menu__item:focus-visible {
+  outline: 2px solid var(--el-color-primary);
+  outline-offset: 2px;
+}
+
+/* 数字输入框默认居中，表单里统一左对齐。 */
+.el-input-number .el-input__inner {
+  text-align: left;
+}
+
+/* 表单行统一 16px 间距；inline 表单的横向间距也从 32px 收紧到 16px。 */
+.el-form-item {
+  --el-form-item-margin-bottom: 16px;
+}
+
 /* Element Plus 折叠面板头部默认没有焦点轮廓，键盘展开/收起时不可见。 */
 .el-collapse-item__header:focus-visible {
   outline: 2px solid var(--el-color-primary);
@@ -273,7 +313,7 @@ a {
   flex: 0 0 100%;
   width: 100%;
   margin-left: 0;
-  margin-top: 2px;
+  margin-top: 4px;
   line-height: 1.6;
 }
 
@@ -281,6 +321,7 @@ a {
    其他项（单选框/按钮组等）会被向上推移。改为顶部对齐，让说明文本向下伸展，控件保持同一水平线。 */
 .el-form--inline .el-form-item {
   vertical-align: top;
+  margin-right: 16px;
 }
 
 /* 窄屏下 inline 表单改为上下排布，避免标签与固定宽度控件把输入框挤出容器。 */

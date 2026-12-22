@@ -111,7 +111,7 @@ src/views/       按业务域分目录的页面
 - 样式唯一入口是 `web/uno.config.ts`：新增外观先加 `shortcuts`，页面模板里直接用类名。
 - **禁止新建 `.scss` / `.css` 文件，禁止在 `.vue` 里写 `<style>` / `<style scoped>`**；`src/styles/index.css` 只保留主题令牌、基础 reset 与 Element Plus 全局覆盖，不再追加其它规则。项目已移除 `sass` 依赖，不要再用 SCSS 语法。
 - 颜色只能引用 `theme.colors` 里的语义色（`text-app-muted`、`bg-app-surface`、`border-app-border`、`text-el-primary` 等），它们全部映射到 `--app-*` / `--el-*` CSS 变量，因此深色模式自动生效；禁止写 `#fff`、`rgb(...)` 等字面色值。
-- 间距用 px 刻度：`p-3` = 12px、`gap-2.5` = 10px；圆角 `rounded-sm` = 6px、`rounded` = 8px、`rounded-md` = 10px、`rounded-lg` = 14px；阴影 `shadow-sm|md|lg` 对应 `--app-shadow-*`。
+- 间距固定 4px 刻度，布局间距只使用 4/8/12/16/20/24px（`gap-1/2/3/4/5/6`、`p-*`、`m-*`），禁止 `0.5`/`1.5`/`2.5`/`3.5`/`4.5` 这类随手档位；表单行与 `form-actions` 间距统一 12/16px。圆角只保留三档：`rounded-sm` = 6px（小标签）、`rounded` / `rounded-md` = 8px（按钮、输入框）、`rounded-lg` = 12px（卡片、弹窗）；Element Plus 圆角令牌由 `index.css` 的 `--el-border-radius-*` / `--el-card-border-radius` 统一提供。阴影 `shadow-sm|md|lg` 对应 `--app-shadow-*`。
 - **禁止在模板里写静态 `style="..."`**：控件宽度用 `w-full` / `w-[220px]` / `max-w-[420px]`，间距用 `mt-3` / `mb-3` / `ml-0`，弹性布局用 `flex-1`。只有运行时才能算出的值（如右键菜单的 `left` / `top` 坐标）才允许用 `:style` 动态绑定，且必须与 UnoCSS 类名混用而不是替代它。
 - 覆盖 Element Plus 内部结构用任意变体，**双下划线必须写成四个反斜杠**：`[&_.el-card\\_\\_header]:px-4`（TS 源码里 4 个反斜杠，编译后 2 个）。写成 `__` 会被当成空格，生成无效选择器。
 - 不要用 `file-` 开头的 shortcut 名：UnoCSS 会把它解析成 `file:` 变体，生成 `::file-selector-button` 伪元素。已有 `filepicker` / `filepicker-input` / `filepicker-summary` 为正确写法。

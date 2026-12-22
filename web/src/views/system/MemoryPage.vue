@@ -63,7 +63,7 @@
               :status="cachePercent >= 90 ? 'warning' : undefined"
               :stroke-width="16"
             />
-            <p class="text-muted text-[13px] mt-2.5 mb-0">
+            <p class="text-muted text-[13px] mt-3 mb-0">
               {{ t('system.memory.cacheUsagePrefix', { used: snapshot.searchCacheEntries ?? 0, max: snapshot.searchCacheMaxEntries ?? 0, percent: cachePercent }) }}<code>[search].cache_max_entries</code>{{ t('system.memory.cacheUsageMid') }}<code>RSP_SEARCH__CACHE_MAX_ENTRIES</code>{{ t('system.memory.cacheUsageSuffix') }}
             </p>
           </div>
