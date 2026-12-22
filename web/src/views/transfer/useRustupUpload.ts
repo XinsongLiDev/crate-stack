@@ -35,6 +35,7 @@ import type { I18nT, RustupTransferState } from './rustupTransferState';
 export function useRustupUpload(t: I18nT, state: RustupTransferState) {
   const {
     repositoryCode,
+    formError,
     importing,
     multiImporting,
     sessionCreating,
@@ -136,16 +137,17 @@ export function useRustupUpload(t: I18nT, state: RustupTransferState) {
 
   /** 创建多卷上传会话。 */
   async function createSession(): Promise<void> {
+    formError.value = '';
     if (!repositoryCode.value) {
-      ElMessage.warning(t('transfer.rustup.msg.selectRepository'));
+      formError.value = t('transfer.rustup.msg.selectRepository');
       return;
     }
     if (!sessionManifestFile.value) {
-      ElMessage.warning(t('transfer.rustup.msg.manifestRequired'));
+      formError.value = t('transfer.rustup.msg.manifestRequired');
       return;
     }
     if (!sessionManifest.value) {
-      ElMessage.error(t('transfer.rustup.msg.manifestNotParsed'));
+      formError.value = t('transfer.rustup.msg.manifestNotParsed');
       return;
     }
     sessionCreating.value = true;
@@ -166,6 +168,7 @@ export function useRustupUpload(t: I18nT, state: RustupTransferState) {
 
   /** 恢复已有上传会话。 */
   async function resumeSession(): Promise<void> {
+    formError.value = '';
     if (!resumeUploadId.value) {
       return;
     }
@@ -183,6 +186,7 @@ export function useRustupUpload(t: I18nT, state: RustupTransferState) {
 
   /** 选择创建会话用的卷清单，并解析出卷顺序。 */
   async function onSessionManifestFiles(files: File[]): Promise<void> {
+    formError.value = '';
     const file = files[0] ?? null;
     sessionManifestFile.value = file;
     sessionManifest.value = null;
@@ -261,7 +265,8 @@ export function useRustupUpload(t: I18nT, state: RustupTransferState) {
           uploadedVolumes.value = session.uploadedVolumes ?? uploadedVolumes.value;
         } else {
           if (file.size > AUTO_CHUNK_UPLOAD_THRESHOLD) {
-            ElMessage.warning(t('transfer.rustup.msg.directTooLarge', { volume: index + 1 }));
+            volumeUploadHintType.value = 'warning';
+            volumeUploadHint.value = t('transfer.rustup.msg.directTooLarge', { volume: index + 1 });
           }
           const session = await uploadRustupImportVolume(repositoryCode.value, sessionId.value, index, file);
           uploadedVolumes.value = session.uploadedVolumes ?? uploadedVolumes.value;

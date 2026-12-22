@@ -6,7 +6,7 @@
     <el-tabs v-model="activeTab" class="page-tabs debug-tabs">
       <el-tab-pane :label="t('cargo.protocol.tabIndex')" name="index">
         <el-form class="query-form" :inline="true" @submit.prevent>
-          <el-form-item :label="t('cargo.protocol.indexPath')">
+          <el-form-item :label="t('cargo.protocol.indexPath')" :error="indexPathError">
             <el-input
               v-model="indexPath"
               :placeholder="t('cargo.protocol.indexPlaceholder')"
@@ -25,7 +25,7 @@
 
       <el-tab-pane :label="t('cargo.protocol.tabSearch')" name="search">
         <el-form class="query-form" :inline="true" @submit.prevent>
-          <el-form-item :label="t('common.keyword')">
+          <el-form-item :label="t('common.keyword')" :error="searchQueryError">
             <el-input
               v-model="searchQuery"
               :placeholder="t('cargo.protocol.cratePlaceholder')"
@@ -52,10 +52,10 @@
 
       <el-tab-pane :label="t('cargo.protocol.tabDownload')" name="download">
         <el-form class="query-form" :inline="true" @submit.prevent>
-          <el-form-item :label="t('cargo.protocol.crateLabel')">
+          <el-form-item :label="t('cargo.protocol.crateLabel')" :error="crateNameError">
             <el-input v-model="crateName" :placeholder="t('cargo.protocol.cratePlaceholder')" clearable class="w-[220px] max-w-full" />
           </el-form-item>
-          <el-form-item :label="t('common.version')">
+          <el-form-item :label="t('common.version')" :error="crateVersionError">
             <el-input v-model="crateVersion" :placeholder="t('cargo.protocol.versionPlaceholder')" clearable class="w-[160px] max-w-full" />
           </el-form-item>
         </el-form>
@@ -67,10 +67,10 @@
 
       <el-tab-pane :label="t('cargo.protocol.tabYank')" name="yank">
         <el-form class="query-form" :inline="true" @submit.prevent>
-          <el-form-item :label="t('cargo.protocol.crateLabel')">
+          <el-form-item :label="t('cargo.protocol.crateLabel')" :error="crateNameError">
             <el-input v-model="crateName" :placeholder="t('cargo.protocol.cratePlaceholder')" clearable class="w-[220px] max-w-full" />
           </el-form-item>
-          <el-form-item :label="t('common.version')">
+          <el-form-item :label="t('common.version')" :error="crateVersionError">
             <el-input v-model="crateVersion" :placeholder="t('cargo.protocol.versionPlaceholder')" clearable class="w-[160px] max-w-full" />
           </el-form-item>
         </el-form>
@@ -91,7 +91,7 @@
           class="hint"
         />
         <el-form class="query-form" :inline="true" @submit.prevent>
-          <el-form-item :label="t('cargo.protocol.bodyFile')">
+          <el-form-item :label="t('cargo.protocol.bodyFile')" :error="publishFileError">
             <FilePicker
               :label="t('cargo.protocol.bodyFile')"
               :placeholder="t('cargo.protocol.bodyFilePlaceholder')"
@@ -117,10 +117,10 @@
 
       <el-tab-pane :label="t('cargo.protocol.tabOwner')" name="owner">
         <el-form class="query-form" :inline="true" @submit.prevent>
-          <el-form-item :label="t('cargo.protocol.crateLabel')">
+          <el-form-item :label="t('cargo.protocol.crateLabel')" :error="crateNameError">
             <el-input v-model="crateName" :placeholder="t('cargo.protocol.cratePlaceholder')" clearable class="w-[220px] max-w-full" />
           </el-form-item>
-          <el-form-item :label="t('cargo.protocol.username')">
+          <el-form-item :label="t('cargo.protocol.username')" :error="ownerInputError">
             <el-input
               v-model="ownerInput"
               :placeholder="t('cargo.protocol.usernamePlaceholder')"
@@ -195,15 +195,19 @@ const activeTab = ref('index');
 const indexPath = ref('config.json');
 const indexText = ref('');
 const indexLoading = ref(false);
+const indexPathError = ref('');
 
 const searchQuery = ref('');
 const searchPerPage = ref(10);
 const searchLoading = ref(false);
 const searchRows = ref<CargoSearchCrateResponse[]>([]);
 const searchTotal = ref(0);
+const searchQueryError = ref('');
 
 const crateName = ref('');
 const crateVersion = ref('');
+const crateNameError = ref('');
+const crateVersionError = ref('');
 const downloading = ref(false);
 const yankLoading = ref(false);
 const yankResult = ref('');
@@ -211,11 +215,30 @@ const yankResult = ref('');
 const publishFile = ref<File | null>(null);
 const publishLoading = ref(false);
 const publishResult = ref('');
+const publishFileError = ref('');
 
 const ownerLoading = ref(false);
 const ownerMutating = ref(false);
 const ownerRows = ref<CargoOwnerUserResponse[]>([]);
 const ownerInput = ref('');
+const ownerInputError = ref('');
+
+/** 输入变化后就地清除提示，避免修正后仍显示旧错误。 */
+watch(indexPath, () => {
+  indexPathError.value = '';
+});
+watch(searchQuery, () => {
+  searchQueryError.value = '';
+});
+watch(crateName, () => {
+  crateNameError.value = '';
+});
+watch(crateVersion, () => {
+  crateVersionError.value = '';
+});
+watch(ownerInput, () => {
+  ownerInputError.value = '';
+});
 
 /** 当前输入的 Cargo token。 */
 function currentToken(): string | undefined {
@@ -236,9 +259,10 @@ watch(
 /** 读取 hosted 索引文件。 */
 async function loadIndex(): Promise<void> {
   if (!indexPath.value.trim()) {
-    ElMessage.warning(t('cargo.protocol.needIndexPath'));
+    indexPathError.value = t('cargo.protocol.needIndexPath');
     return;
   }
+  indexPathError.value = '';
   indexLoading.value = true;
   try {
     indexText.value = (await fetchCargoIndexFile(props.registryCode, indexPath.value.trim())) as unknown as string;
@@ -252,9 +276,10 @@ async function loadIndex(): Promise<void> {
 /** 读取代理索引文件。 */
 async function loadProxyIndex(): Promise<void> {
   if (!indexPath.value.trim()) {
-    ElMessage.warning(t('cargo.protocol.needIndexPath'));
+    indexPathError.value = t('cargo.protocol.needIndexPath');
     return;
   }
+  indexPathError.value = '';
   indexLoading.value = true;
   try {
     indexText.value = (await fetchCargoProxyIndexFile(props.registryCode, indexPath.value.trim())) as unknown as string;
@@ -268,9 +293,10 @@ async function loadProxyIndex(): Promise<void> {
 /** 检索 hosted 与代理合并结果。 */
 async function runSearch(): Promise<void> {
   if (!searchQuery.value.trim()) {
-    ElMessage.warning(t('cargo.protocol.needKeyword'));
+    searchQueryError.value = t('cargo.protocol.needKeyword');
     return;
   }
+  searchQueryError.value = '';
   searchLoading.value = true;
   try {
     const result = await searchCargoCrates(props.registryCode, searchQuery.value.trim(), searchPerPage.value, currentToken());
@@ -288,9 +314,10 @@ async function runSearch(): Promise<void> {
 /** 检索代理缓存。 */
 async function runProxySearch(): Promise<void> {
   if (!searchQuery.value.trim()) {
-    ElMessage.warning(t('cargo.protocol.needKeyword'));
+    searchQueryError.value = t('cargo.protocol.needKeyword');
     return;
   }
+  searchQueryError.value = '';
   searchLoading.value = true;
   try {
     const result = await searchCargoProxyCrates(props.registryCode, searchQuery.value.trim(), searchPerPage.value, currentToken());
@@ -314,9 +341,12 @@ function pickCrate(row: CargoSearchCrateResponse): void {
 /** 下载 crate。 */
 async function downloadCrate(proxy: boolean): Promise<void> {
   if (!crateName.value.trim() || !crateVersion.value.trim()) {
-    ElMessage.warning(t('cargo.protocol.needCrateVersion'));
+    crateNameError.value = !crateName.value.trim() ? t('cargo.protocol.needCrateName') : '';
+    crateVersionError.value = !crateVersion.value.trim() ? t('cargo.protocol.needCrateVersion') : '';
     return;
   }
+  crateNameError.value = '';
+  crateVersionError.value = '';
   downloading.value = true;
   try {
     if (proxy) {
@@ -335,9 +365,12 @@ async function downloadCrate(proxy: boolean): Promise<void> {
 /** 撤下或恢复版本。 */
 async function doYank(yank: boolean): Promise<void> {
   if (!crateName.value.trim() || !crateVersion.value.trim()) {
-    ElMessage.warning(t('cargo.protocol.needCrateVersion'));
+    crateNameError.value = !crateName.value.trim() ? t('cargo.protocol.needCrateName') : '';
+    crateVersionError.value = !crateVersion.value.trim() ? t('cargo.protocol.needCrateVersion') : '';
     return;
   }
+  crateNameError.value = '';
+  crateVersionError.value = '';
   const crate = crateName.value.trim();
   const version = crateVersion.value.trim();
   await ElMessageBox.confirm(
@@ -368,14 +401,18 @@ async function doYank(yank: boolean): Promise<void> {
 /** 选择发布请求体文件。 */
 function onPublishFileChange(files: File[]): void {
   publishFile.value = files[0] ?? null;
+  if (publishFile.value) {
+    publishFileError.value = '';
+  }
 }
 
 /** 提交发布请求体。 */
 async function doPublish(): Promise<void> {
   if (!publishFile.value) {
-    ElMessage.warning(t('cargo.protocol.needPublishFile'));
+    publishFileError.value = t('cargo.protocol.needPublishFile');
     return;
   }
+  publishFileError.value = '';
   publishLoading.value = true;
   publishResult.value = '';
   try {
@@ -393,9 +430,10 @@ async function doPublish(): Promise<void> {
 /** 查询 crate owner。 */
 async function loadOwners(): Promise<void> {
   if (!crateName.value.trim()) {
-    ElMessage.warning(t('cargo.protocol.needCrateName'));
+    crateNameError.value = t('cargo.protocol.needCrateName');
     return;
   }
+  crateNameError.value = '';
   ownerLoading.value = true;
   try {
     const result = await fetchCrateOwners(props.registryCode, crateName.value.trim(), currentToken());
@@ -411,17 +449,19 @@ async function loadOwners(): Promise<void> {
 /** 添加或移除 owner。 */
 async function mutateOwners(add: boolean): Promise<void> {
   if (!crateName.value.trim()) {
-    ElMessage.warning(t('cargo.protocol.needCrateName'));
+    crateNameError.value = t('cargo.protocol.needCrateName');
     return;
   }
+  crateNameError.value = '';
   const users = ownerInput.value
     .split(',')
     .map((item) => item.trim())
     .filter(Boolean);
   if (users.length === 0) {
-    ElMessage.warning(t('cargo.protocol.needUsername'));
+    ownerInputError.value = t('cargo.protocol.needUsername');
     return;
   }
+  ownerInputError.value = '';
   ownerMutating.value = true;
   try {
     const result = add

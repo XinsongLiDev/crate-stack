@@ -29,6 +29,7 @@ import type { CargoTransferState, I18nT } from './cargoTransferState';
 export function useCargoImport(t: I18nT, state: CargoTransferState) {
   const {
     registryCode,
+    formError,
     importing,
     uploading,
     uploadPercent,
@@ -176,12 +177,13 @@ export function useCargoImport(t: I18nT, state: CargoTransferState) {
 
   /** 提交散装 crate 批量导入任务，返回任务号后由任务中心执行。 */
   async function importCrates(): Promise<void> {
+    formError.value = '';
     if (!registryCode.value) {
-      ElMessage.warning(t('transfer.cargo.msg.repositoryRequired'));
+      formError.value = t('transfer.cargo.msg.repositoryRequired');
       return;
     }
     if (!crateFiles.value.length) {
-      ElMessage.warning(t('transfer.cargo.msg.cratesRequired'));
+      formError.value = t('transfer.cargo.msg.cratesRequired');
       return;
     }
     importing.value = true;
@@ -195,12 +197,13 @@ export function useCargoImport(t: I18nT, state: CargoTransferState) {
 
   /** 导入多 registry 集合包：集合清单里已经写明每个 zip 对应的 registry，因此不需要先选仓库。 */
   async function importRepositorySet(): Promise<void> {
+    formError.value = '';
     if (!setManifestFile.value) {
-      ElMessage.warning(t('transfer.cargo.msg.setManifestRequired'));
+      formError.value = t('transfer.cargo.msg.setManifestRequired');
       return;
     }
     if (!setBundleFiles.value.length) {
-      ElMessage.warning(t('transfer.cargo.msg.setBundlesRequired'));
+      formError.value = t('transfer.cargo.msg.setBundlesRequired');
       return;
     }
     importing.value = true;
@@ -226,12 +229,13 @@ export function useCargoImport(t: I18nT, state: CargoTransferState) {
 
   /** 导入仓库包。 */
   async function importBundle(): Promise<void> {
+    formError.value = '';
     if (importSource.value === 'set') {
       await importRepositorySet();
       return;
     }
     if (!registryCode.value) {
-      ElMessage.warning(t('transfer.cargo.msg.repositoryRequired'));
+      formError.value = t('transfer.cargo.msg.repositoryRequired');
       return;
     }
     if (importSource.value === 'crates') {
@@ -243,11 +247,12 @@ export function useCargoImport(t: I18nT, state: CargoTransferState) {
       return;
     }
     if (!selectedFile.value) {
-      ElMessage.warning(t('transfer.cargo.msg.bundleRequired'));
+      formError.value = t('transfer.cargo.msg.bundleRequired');
       return;
     }
     if (!willUseChunkUpload.value && selectedFile.value.size > AUTO_CHUNK_UPLOAD_THRESHOLD) {
-      ElMessage.warning(t('transfer.cargo.msg.directTooLarge'));
+      uploadHintType.value = 'warning';
+      uploadHint.value = t('transfer.cargo.msg.directTooLarge');
     }
     importing.value = true;
     try {
@@ -266,12 +271,13 @@ export function useCargoImport(t: I18nT, state: CargoTransferState) {
 
   /** 导入多卷离线包：卷清单与全部卷一次性提交，服务端按清单校验字节数与摘要。 */
   async function importMultiVolume(): Promise<void> {
+    formError.value = '';
     if (!manifestFile.value) {
-      ElMessage.warning(t('transfer.cargo.msg.manifestRequired'));
+      formError.value = t('transfer.cargo.msg.manifestRequired');
       return;
     }
     if (!volumeFiles.value.length) {
-      ElMessage.warning(t('transfer.cargo.msg.volumesRequired'));
+      formError.value = t('transfer.cargo.msg.volumesRequired');
       return;
     }
     importing.value = true;

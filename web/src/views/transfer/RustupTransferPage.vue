@@ -28,6 +28,7 @@
               <p>{{ t('transfer.rustup.export.hint') }}</p>
             </div>
           </div>
+          <el-alert v-if="formError" type="error" :closable="false" show-icon :title="formError" class="result-block" />
           <el-form :inline="true" label-width="auto" class="query-form">
             <el-form-item :label="t('transfer.rustup.export.mode')">
               <el-select v-model="exportSelection.mode" class="w-[180px]">
@@ -223,6 +224,7 @@
               </el-button>
             </div>
           </div>
+          <el-alert v-if="formError" type="error" :closable="false" show-icon :title="formError" class="result-block" />
           <el-form :inline="true" label-width="auto" class="query-form">
             <el-form-item :label="t('transfer.rustup.task.id')">
               <el-input v-model="exportTaskId" :placeholder="t('transfer.rustup.task.idPlaceholder')" class="w-[240px]" clearable />
@@ -281,6 +283,7 @@
               <p>{{ t('transfer.rustup.import.hint') }}</p>
             </div>
           </div>
+          <el-alert v-if="formError" type="error" :closable="false" show-icon :title="formError" class="result-block" />
           <el-form :inline="true" label-width="auto" class="query-form">
             <el-form-item :label="t('transfer.rustup.import.mode')">
               <el-select v-model="importMode" class="w-[180px]">
@@ -581,7 +584,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref } from 'vue';
+import { computed, ref, watch } from 'vue';
 import { useAppStore } from '@/store/app';
 import PanelHeading from '@/components/PanelHeading.vue';
 import FilePicker from '@/components/FilePicker.vue';
@@ -622,6 +625,7 @@ const {
   archiveFormatOptions,
   promoteChannelOptions,
   activeTab,
+  formError,
   rustupRepositories,
   repositoryCode,
   exporting,
@@ -711,6 +715,10 @@ const exportActionBusy = computed(
 );
 
 /** 导出更多动作；创建任务成功后切到任务跟踪页签。 */
+watch(activeTab, () => {
+  formError.value = '';
+});
+
 async function handleExportCommand(command: string): Promise<void> {
   if (command === 'task') {
     const previousTaskId = exportTaskId.value;

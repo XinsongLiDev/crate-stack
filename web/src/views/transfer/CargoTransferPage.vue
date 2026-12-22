@@ -31,6 +31,7 @@
               <el-button type="primary" :icon="'Download'" :loading="exporting" @click="exportBundle">{{ t('transfer.cargo.export.submit') }}</el-button>
             </div>
           </div>
+          <el-alert v-if="formError" type="error" :closable="false" show-icon :title="formError" class="result-block" />
           <el-form :inline="true" label-width="auto" class="query-form">
             <el-form-item :label="t('transfer.cargo.field.packageName')">
               <el-input v-model="exportForm.packageName" :placeholder="t('transfer.cargo.field.packageNamePlaceholder')" class="w-[220px]" />
@@ -59,6 +60,7 @@
               <el-button type="primary" :icon="'Plus'" :loading="creatingTask" @click="createTask">{{ t('transfer.cargo.task.create') }}</el-button>
             </div>
           </div>
+          <el-alert v-if="formError" type="error" :closable="false" show-icon :title="formError" class="result-block" />
           <el-form :inline="true" label-width="auto" class="query-form">
             <el-form-item :label="t('transfer.cargo.field.packageName')">
               <el-input v-model="taskForm.packageName" :placeholder="t('transfer.cargo.field.packageNamePlaceholder')" class="w-[220px]" />
@@ -148,6 +150,7 @@
               }}</el-button>
             </div>
           </div>
+          <el-alert v-if="formError" type="error" :closable="false" show-icon :title="formError" class="result-block" />
           <el-form :inline="true" label-width="auto" class="query-form">
             <el-form-item :label="t('transfer.cargo.field.packageType')">
               <el-radio-group v-model="importSource">
@@ -435,7 +438,7 @@
   </div>
 </template>
 <script setup lang="ts">
-import { computed } from 'vue';
+import { computed, watch } from 'vue';
 import PanelHeading from '@/components/PanelHeading.vue';
 import FilePicker from '@/components/FilePicker.vue';
 import {
@@ -456,6 +459,7 @@ defineOptions({ name: 'CargoTransferPage' });
 const {
   t,
   activeTab,
+  formError,
   cargoRepositories,
   registryCode,
   exporting,
@@ -533,6 +537,10 @@ const {
 } = useCargoTransfer();
 
 const appStore = useAppStore();
+
+watch(activeTab, () => {
+  formError.value = '';
+});
 
 const packActionLabel = computed(() =>
   packing.value ? t('transfer.cargo.pack.packing') : t('transfer.cargo.pack.submit', { n: packFiles.value.length })

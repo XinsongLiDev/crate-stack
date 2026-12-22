@@ -41,6 +41,7 @@ export function useRustupTransfer() {
   const state = createRustupTransferState(t);
   const {
     activeTab,
+    formError,
     rustupRepositories,
     repositoryCode,
     exporting,
@@ -215,6 +216,7 @@ export function useRustupTransfer() {
     archiveFormatOptions,
     promoteChannelOptions,
     activeTab,
+    formError,
     rustupRepositories,
     repositoryCode,
     exporting,

@@ -19,6 +19,7 @@ export function useCargoExport(t: I18nT, state: CargoTransferState) {
   const {
     cargoRepositories,
     registryCode,
+    formError,
     exporting,
     creatingTask,
     exportForm,
@@ -45,8 +46,9 @@ export function useCargoExport(t: I18nT, state: CargoTransferState) {
 
   /** 导出仓库包。 */
   async function exportBundle(): Promise<void> {
+    formError.value = '';
     if (!registryCode.value) {
-      ElMessage.warning(t('transfer.cargo.msg.repositoryRequired'));
+      formError.value = t('transfer.cargo.msg.repositoryRequired');
       return;
     }
     exporting.value = true;
@@ -68,8 +70,9 @@ export function useCargoExport(t: I18nT, state: CargoTransferState) {
 
   /** 创建导出任务。 */
   async function createTask(): Promise<void> {
+    formError.value = '';
     if (!registryCode.value) {
-      ElMessage.warning(t('transfer.cargo.msg.repositoryRequired'));
+      formError.value = t('transfer.cargo.msg.repositoryRequired');
       return;
     }
     creatingTask.value = true;

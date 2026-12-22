@@ -25,6 +25,8 @@ export type I18nT = ReturnType<typeof useI18n>['t'];
 export function createRustupTransferState(t: I18nT) {
   /** 当前标签页。 */
   const activeTab = ref('export');
+  /** 表单校验错误：就近展示在当前页签，而不是只弹全局提示。 */
+  const formError = ref('');
   const rustupRepositories = ref<RepositoryResponse[]>([]);
   const repositoryCode = ref('');
   const exporting = ref(false);
@@ -141,6 +143,7 @@ export function createRustupTransferState(t: I18nT) {
 
   return {
     activeTab,
+    formError,
     rustupRepositories,
     repositoryCode,
     exporting,

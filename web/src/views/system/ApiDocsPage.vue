@@ -469,7 +469,7 @@ async function copyJsonPath(): Promise<void> {
     await navigator.clipboard.writeText(url);
     ElMessage.success(t('system.apiDocs.copiedJson'));
   } catch {
-    ElMessage.warning(url);
+    ElMessage.error(t('common.copyFailed'));
   }
 }
 

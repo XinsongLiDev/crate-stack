@@ -23,6 +23,8 @@ export type I18nT = ReturnType<typeof useI18n>['t'];
 export function createCargoTransferState(t: I18nT) {
   /** 当前标签页。 */
   const activeTab = ref('export');
+  /** 表单校验错误：就近展示在当前页签，而不是只弹全局提示。 */
+  const formError = ref('');
   const cargoRepositories = ref<RepositoryResponse[]>([]);
   const registryCode = ref('');
   const exporting = ref(false);
@@ -292,6 +294,7 @@ export function createCargoTransferState(t: I18nT) {
 
   return {
     activeTab,
+    formError,
     cargoRepositories,
     registryCode,
     exporting,

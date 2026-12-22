@@ -47,6 +47,15 @@
             </div>
           </div>
 
+          <el-alert
+            v-if="trimError"
+            class="result-block"
+            type="error"
+            :closable="false"
+            show-icon
+            :title="trimError"
+          />
+
           <el-form class="query-form filter-grid" label-width="auto" @submit.prevent>
             <el-form-item :label="t('common.keyword')">
               <el-input v-model="query.keyword" clearable :placeholder="t('rustup.cache.keywordPlaceholder')" class="w-full" @keyup.enter="search" />
@@ -411,6 +420,8 @@ const entriesAdvancedOpen = ref<string[]>([]);
 const discoveryAdvancedOpen = ref<string[]>([]);
 const loading = ref(false);
 const trimming = ref(false);
+/** 裁剪前的字段级校验提示，紧邻裁剪操作区展示。 */
+const trimError = ref('');
 const rows = ref<RustupCacheEntry[]>([]);
 const total = ref(0);
 const page = ref(1);
@@ -595,9 +606,10 @@ async function loadFilterOptions(): Promise<void> {
 /** 执行裁剪并刷新列表。 */
 async function runTrim(payload: { entryIds?: number[]; dryRun: boolean; byFilter?: boolean }): Promise<void> {
   if (!payload.byFilter && !(payload.entryIds ?? []).length) {
-    ElMessage.warning(t('rustup.cache.selectRequired'));
+    trimError.value = t('rustup.cache.selectRequired');
     return;
   }
+  trimError.value = '';
   if (!payload.byFilter && !payload.dryRun) {
     await ElMessageBox.confirm(
       t('rustup.cache.deleteConfirm', { count: (payload.entryIds ?? []).length }),
@@ -644,18 +656,20 @@ function handleTrimCommand(command: string): void {
 /** 按当前筛选条件裁剪代理缓存。 */
 function trimByFilter(): Promise<void> | void {
   if (trimFilterDisabled.value) {
-    ElMessage.warning(t('rustup.cache.trimFilterDisabledHint'));
+    trimError.value = t('rustup.cache.trimFilterDisabledHint');
     return;
   }
+  trimError.value = '';
   return runTrim({ dryRun: false, byFilter: true });
 }
 
 /** 删除单条代理缓存。 */
 function trimOne(row: RustupCacheEntry): Promise<void> | void {
   if (!isTrimmable(row)) {
-    ElMessage.warning(t('rustup.cache.trimFilterDisabledHint'));
+    trimError.value = t('rustup.cache.trimFilterDisabledHint');
     return;
   }
+  trimError.value = '';
   return runTrim({ entryIds: [row.id], dryRun: false });
 }
 

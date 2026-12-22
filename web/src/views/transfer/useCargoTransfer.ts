@@ -69,6 +69,7 @@ export function useCargoTransfer() {
     packTask,
     packReport,
     activeTab,
+    formError,
     cargoRepositories,
     exporting,
     importing,
@@ -133,6 +134,7 @@ export function useCargoTransfer() {
   return {
     t,
     activeTab,
+    formError,
     cargoRepositories,
     registryCode,
     exporting,

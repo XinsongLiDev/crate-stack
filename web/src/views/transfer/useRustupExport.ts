@@ -36,6 +36,7 @@ export function useRustupExport(
 ) {
   const {
     repositoryCode,
+    formError,
     exporting,
     exportingSelection,
     voluming,
@@ -61,7 +62,7 @@ export function useRustupExport(
     if (exportSelection.mode !== 2 || exportSelection.versions?.length) {
       return true;
     }
-    ElMessage.warning(t('transfer.rustup.msg.selectVersionFirst'));
+    formError.value = t('transfer.rustup.msg.selectVersionFirst');
     return false;
   }
 
@@ -97,8 +98,9 @@ export function useRustupExport(
 
   /** 预检导出体积：不生成制品，只统计文件数与体积。 */
   async function runPrecheck(): Promise<void> {
+    formError.value = '';
     if (!repositoryCode.value) {
-      ElMessage.warning(t('transfer.rustup.msg.selectRepository'));
+      formError.value = t('transfer.rustup.msg.selectRepository');
       return;
     }
     if (!ensureVersionsSelected()) {
@@ -125,8 +127,9 @@ export function useRustupExport(
 
   /** 直接导出 tar。 */
   async function exportDirect(): Promise<void> {
+    formError.value = '';
     if (!repositoryCode.value) {
-      ElMessage.warning(t('transfer.rustup.msg.selectRepository'));
+      formError.value = t('transfer.rustup.msg.selectRepository');
       return;
     }
     exporting.value = true;
@@ -139,8 +142,9 @@ export function useRustupExport(
 
   /** 按选择导出（POST，后端按选择生成 tar 并直接返回二进制）。 */
   async function exportBySelection(): Promise<void> {
+    formError.value = '';
     if (!repositoryCode.value) {
-      ElMessage.warning(t('transfer.rustup.msg.selectRepository'));
+      formError.value = t('transfer.rustup.msg.selectRepository');
       return;
     }
     if (!ensureVersionsSelected()) {
@@ -159,8 +163,9 @@ export function useRustupExport(
 
   /** 生成多卷导出。 */
   async function exportMultiVolume(): Promise<void> {
+    formError.value = '';
     if (!repositoryCode.value) {
-      ElMessage.warning(t('transfer.rustup.msg.selectRepository'));
+      formError.value = t('transfer.rustup.msg.selectRepository');
       return;
     }
     if (!ensureVersionsSelected()) {
@@ -207,8 +212,9 @@ export function useRustupExport(
 
   /** 查询导出任务。 */
   async function refreshExportTask(): Promise<void> {
+    formError.value = '';
     if (!exportTaskId.value) {
-      ElMessage.warning(t('transfer.rustup.msg.taskIdRequired'));
+      formError.value = t('transfer.rustup.msg.taskIdRequired');
       return;
     }
     taskLoading.value = true;
@@ -222,8 +228,9 @@ export function useRustupExport(
 
   /** 创建导出任务。 */
   async function createExportTask(): Promise<void> {
+    formError.value = '';
     if (!repositoryCode.value) {
-      ElMessage.warning(t('transfer.rustup.msg.selectRepository'));
+      formError.value = t('transfer.rustup.msg.selectRepository');
       return;
     }
     if (!ensureVersionsSelected()) {
