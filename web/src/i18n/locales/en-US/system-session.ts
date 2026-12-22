@@ -35,5 +35,7 @@ export default {
   'system.session.usernamePasswordRequired': 'Enter the username and password',
   'system.session.loginSuccess': 'Signed in',
   'system.session.logoutSuccess': 'Signed out',
-  'system.session.logoutDisabledHint': 'Not signed in; nothing to sign out from'
+  'system.session.logoutDisabledHint': 'Not signed in; nothing to sign out from',
+  'system.session.usernameRequired': 'Enter the username',
+  'system.session.passwordRequired': 'Enter the password'
 };

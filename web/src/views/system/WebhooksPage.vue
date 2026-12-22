@@ -205,6 +205,18 @@ const secretPlaceholder = computed(() =>
 const rules = computed<FormRules>(() => ({
   name: [{ required: true, message: t('system.webhooks.nameRequired'), trigger: 'blur' }],
   url: [{ required: true, message: t('system.webhooks.urlRequired'), trigger: 'blur' }],
+  secret: [
+    {
+      validator: (_rule, value, callback) => {
+        if (form.id === 0 && String(value ?? '').trim().length < 16) {
+          callback(new Error(t('system.webhooks.secretTooShort')));
+          return;
+        }
+        callback();
+      },
+      trigger: 'blur'
+    }
+  ],
   events: [{ required: true, message: t('system.webhooks.eventsRequired'), trigger: 'change' }]
 }));
 
@@ -281,10 +293,6 @@ async function submit(): Promise<void> {
   }
   const valid = await formRef.value.validate().catch(() => false);
   if (!valid) {
-    return;
-  }
-  if (form.id === 0 && form.secret.trim().length < 16) {
-    ElMessage.warning(t('system.webhooks.secretTooShort'));
     return;
   }
   submitting.value = true;

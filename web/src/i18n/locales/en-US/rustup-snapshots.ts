@@ -45,5 +45,6 @@ export default {
   'rustup.snapshots.promoted': 'Promoted to channel pointer',
   'rustup.snapshots.confirmDelete': 'Delete snapshot {version}? Its files will be removed as well.',
   'rustup.snapshots.deleteTitle': 'Delete snapshot',
-  'rustup.snapshots.deleted': 'Deleted {count} files'
+  'rustup.snapshots.deleted': 'Deleted {count} files',
+  'rustup.snapshots.channelRequired': 'Select or enter a channel'
 };

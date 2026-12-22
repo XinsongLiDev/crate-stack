@@ -23,5 +23,6 @@ export default {
   'rustup.channels.descriptionLabel': '描述',
   'rustup.channels.promote': '提升',
   'rustup.channels.selectSnapshot': '请选择快照',
-  'rustup.channels.promoted': '通道指针已更新'
+  'rustup.channels.promoted': '通道指针已更新',
+  'rustup.channels.channelRequired': '请选择或填写通道'
 };

@@ -23,5 +23,6 @@ export default {
   'rustup.channels.descriptionLabel': 'Description',
   'rustup.channels.promote': 'Promote',
   'rustup.channels.selectSnapshot': 'Please select a snapshot',
-  'rustup.channels.promoted': 'Channel pointer updated'
+  'rustup.channels.promoted': 'Channel pointer updated',
+  'rustup.channels.channelRequired': 'Select or enter a channel'
 };

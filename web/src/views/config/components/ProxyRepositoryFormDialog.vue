@@ -28,7 +28,7 @@
           <li v-for="item in presetWarnings" :key="item">{{ item }}</li>
         </ul>
       </el-alert>
-      <el-form-item :label="t('config.proxyRepos.upstreamBaseUrl')">
+      <el-form-item :label="t('config.proxyRepos.upstreamBaseUrl')" :error="upstreamError">
         <el-input v-model="form.upstreamBaseUrl" :placeholder="upstreamPlaceholder">
           <template #append>
             <el-button :icon="'Aim'" :loading="discovering" @click="discover">{{ t('config.proxyRepos.discover') }}</el-button>
@@ -99,6 +99,8 @@ const upstreamPlaceholder = 'https://index.crates.io/';
 
 const submitting = ref(false);
 const discovering = ref(false);
+/** 上游地址探测错误的字段级提示。 */
+const upstreamError = ref('');
 const presetId = ref<string | undefined>(undefined);
 /** 当前所选预设的已知限制，直接展示后端下发的说明。 */
 const presetWarnings = computed(() => props.presets.find((item) => item.id === presetId.value)?.warnings ?? []);
@@ -158,9 +160,10 @@ function applyPreset(id: string | undefined): void {
 /** 探测上游地址。 */
 async function discover(): Promise<void> {
   if (!form.upstreamBaseUrl) {
-    ElMessage.warning(t('config.proxyRepos.needUpstream'));
+    upstreamError.value = t('config.proxyRepos.needUpstream');
     return;
   }
+  upstreamError.value = '';
   discovering.value = true;
   try {
     const result = await discoverProxyUpstream(form.upstreamBaseUrl);
@@ -242,6 +245,14 @@ watch(
       tlsVerify: row.tlsVerify ?? true,
       userAgent: row.userAgent ?? ''
     });
+  }
+);
+
+/** 上游地址变化后清除探测错误提示。 */
+watch(
+  () => form.upstreamBaseUrl,
+  () => {
+    upstreamError.value = '';
   }
 );
 </script>

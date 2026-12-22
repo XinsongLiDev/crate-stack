@@ -204,8 +204,8 @@
       :width="appStore.mobile ? '92%' : '480px'"
       :close-on-click-modal="false"
     >
-      <el-form :model="promoteForm" label-width="auto">
-        <el-form-item :label="t('rustup.snapshots.column.channel')">
+      <el-form ref="promoteFormRef" :model="promoteForm" :rules="promoteRules" label-width="auto" @submit.prevent>
+        <el-form-item :label="t('rustup.snapshots.column.channel')" prop="channel">
           <el-select v-model="promoteForm.channel" allow-create filterable class="w-full">
             <el-option v-for="item in channelNames" :key="item" :label="item" :value="item" />
           </el-select>
@@ -227,9 +227,9 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue';
+import { computed, nextTick, onMounted, reactive, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
-import { ElMessage, ElMessageBox } from 'element-plus';
+import { ElMessage, ElMessageBox, type FormInstance, type FormRules } from 'element-plus';
 import PanelHeading from '@/components/PanelHeading.vue';
 import RustupSyncTaskCreateDialog from './components/RustupSyncTaskCreateDialog.vue';
 import {
@@ -294,7 +294,11 @@ const options = ref<RustupSnapshotOptionsResponse | null>(null);
 
 const promoteVisible = ref(false);
 const promoting = ref(false);
+const promoteFormRef = ref<FormInstance>();
 const promoteForm = reactive({ channel: 'stable', description: '' });
+const promoteRules = computed<FormRules>(() => ({
+  channel: [{ required: true, whitespace: true, message: t('rustup.snapshots.channelRequired'), trigger: 'change' }]
+}));
 const channelNames = ['stable', 'beta', 'nightly'];
 
 const supplementVisible = ref(false);
@@ -478,11 +482,16 @@ function openPromote(row: RustupSnapshotResponse): void {
   promoteForm.channel = row.channel || 'stable';
   promoteForm.description = '';
   promoteVisible.value = true;
+  void nextTick(() => promoteFormRef.value?.clearValidate());
 }
 
 /** 提交提升通道。 */
 async function submitPromote(): Promise<void> {
   if (!current.value) {
+    return;
+  }
+  const valid = await promoteFormRef.value?.validate().catch(() => false);
+  if (!valid) {
     return;
   }
   promoting.value = true;

@@ -45,5 +45,6 @@ export default {
   'rustup.snapshots.promoted': '已提升为通道指针',
   'rustup.snapshots.confirmDelete': '确认删除快照 {version}？关联文件将一并移除。',
   'rustup.snapshots.deleteTitle': '删除快照',
-  'rustup.snapshots.deleted': '已删除 {count} 个文件'
+  'rustup.snapshots.deleted': '已删除 {count} 个文件',
+  'rustup.snapshots.channelRequired': '请选择或填写通道'
 };

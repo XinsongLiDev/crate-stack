@@ -100,8 +100,8 @@
       :width="appStore.mobile ? '92%' : '560px'"
       :close-on-click-modal="false"
     >
-      <el-form :model="syncForm" label-width="auto">
-        <el-form-item :label="t('ops.jobs.channel')">
+      <el-form ref="syncFormRef" :model="syncForm" :rules="syncRules" label-width="auto" @submit.prevent>
+        <el-form-item :label="t('ops.jobs.channel')" prop="channel">
           <el-select v-model="syncForm.channel" class="w-full">
             <el-option v-for="item in RUSTUP_CHANNELS" :key="item" :label="item" :value="item" />
           </el-select>
@@ -129,7 +129,7 @@
             <el-option v-for="item in RustupSnapshotModeOptions" :key="item.code" :label="textOf(item)" :value="item.code" />
           </el-select>
         </el-form-item>
-        <el-form-item :label="t('ops.jobs.targetPlatforms')">
+        <el-form-item :label="t('ops.jobs.targetPlatforms')" prop="targetTriples">
           <PlatformPicker
             v-model="syncForm.targetTriples"
             :platforms="platformOptions"
@@ -151,9 +151,9 @@
 </template>
 
 <script setup lang="ts">
-import { onMounted, reactive, ref, watch } from 'vue';
+import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue';
 import { useIntervalFn } from '@vueuse/core';
-import { ElMessage, ElMessageBox } from 'element-plus';
+import { ElMessage, ElMessageBox, type FormInstance, type FormRules } from 'element-plus';
 import { useI18n } from 'vue-i18n';
 import PanelHeading from '@/components/PanelHeading.vue';
 import PlatformPicker from '@/components/PlatformPicker.vue';
@@ -188,6 +188,7 @@ let detailPollingInFlight = false;
 
 const syncVisible = ref(false);
 const syncCreating = ref(false);
+const syncFormRef = ref<FormInstance>();
 /** 版本候选，来自版本目录。 */
 const syncVersionOptions = ref<RustupSyncVersionOption[]>([]);
 const syncVersionsLoading = ref(false);
@@ -204,10 +205,26 @@ const syncForm = reactive<CreateRustupSyncRequest>({
   mode: 2,
   targetTriples: []
 });
+const syncRules = computed<FormRules>(() => ({
+  channel: [{ required: true, message: t('ops.jobs.channelRequired'), trigger: 'change' }],
+  targetTriples: [
+    {
+      validator: (_rule, value, callback) => {
+        if (syncForm.mode === 2 && (!Array.isArray(value) || value.length === 0)) {
+          callback(new Error(t('ops.jobs.targetPlatformsRequired')));
+          return;
+        }
+        callback();
+      },
+      trigger: 'change'
+    }
+  ]
+}));
 
 /** 打开新建对话框，按需加载版本目录。 */
 async function openCreateSync(): Promise<void> {
   syncVisible.value = true;
+  void nextTick(() => syncFormRef.value?.clearValidate());
   void loadCatalog();
   if (syncVersionsLoaded || syncVersionsLoading.value) {
     return;
@@ -239,6 +256,10 @@ async function loadCatalog(): Promise<void> {
 
 /** 通过任务域创建 rustup 同步任务，成功后直接打开任务详情。 */
 async function submitSync(): Promise<void> {
+  const valid = await syncFormRef.value?.validate().catch(() => false);
+  if (!valid) {
+    return;
+  }
   syncCreating.value = true;
   try {
     const job = await createRustupSyncJob({
@@ -256,6 +277,14 @@ async function submitSync(): Promise<void> {
     syncCreating.value = false;
   }
 }
+
+/** 目标平台或同步模式变化后清除就近校验提示。 */
+watch(
+  () => [syncForm.mode, syncForm.targetTriples.length],
+  () => {
+    void syncFormRef.value?.clearValidate('targetTriples');
+  }
+);
 
 /**
  * 是否可取消。

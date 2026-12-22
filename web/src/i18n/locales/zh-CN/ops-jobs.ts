@@ -29,5 +29,7 @@ export default {
   'ops.jobs.taskCreated': '已创建任务 #{id}',
   'ops.jobs.cancelTitle': '取消任务',
   'ops.jobs.cancelConfirm': '确认取消本地扫描任务 #{id}？',
-  'ops.jobs.cancelSubmitted': '已提交取消请求'
+  'ops.jobs.cancelSubmitted': '已提交取消请求',
+  'ops.jobs.channelRequired': '请选择通道',
+  'ops.jobs.targetPlatformsRequired': '请至少选择一个目标平台'
 };

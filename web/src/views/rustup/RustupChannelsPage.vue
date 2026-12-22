@@ -79,8 +79,8 @@
         :title="t('rustup.channels.promoteDescription')"
         class="mb-3"
       />
-      <el-form label-width="auto" @submit.prevent>
-        <el-form-item :label="t('rustup.channels.targetSnapshot')">
+      <el-form ref="promoteFormRef" :model="promoteModel" :rules="promoteRules" label-width="auto" @submit.prevent>
+        <el-form-item :label="t('rustup.channels.targetSnapshot')" prop="snapshotId">
           <el-select v-model="snapshotId" filterable :placeholder="t('rustup.channels.snapshotPlaceholder')" class="w-full">
             <el-option
               v-for="item in snapshots"
@@ -101,7 +101,7 @@
           </el-select>
           <div class="field-hint">{{ t('rustup.channels.scopeHint') }}</div>
         </el-form-item>
-        <el-form-item :label="t('rustup.channels.channel')">
+        <el-form-item :label="t('rustup.channels.channel')" prop="channel">
           <el-select v-model="channel" allow-create filterable class="w-full">
             <el-option v-for="item in channelOptions" :key="item" :label="item" :value="item" />
           </el-select>
@@ -119,9 +119,9 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue';
+import { computed, nextTick, onMounted, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
-import { ElMessage } from 'element-plus';
+import { ElMessage, type FormInstance, type FormRules } from 'element-plus';
 import PanelHeading from '@/components/PanelHeading.vue';
 import { fetchRustupChannelsPaged, fetchRustupSnapshots, promoteRustupChannel } from '@/api/rustup';
 import { RustupChannelPointerStatusOptions, RustupChannelScopeOptions, labelOf, tagTypeOf, textOf } from '@/api/enums';
@@ -143,6 +143,23 @@ const channel = ref('stable');
 const scopeKind = ref(0);
 const scopeOptions = RustupChannelScopeOptions;
 const description = ref('');
+const promoteFormRef = ref<FormInstance>();
+const promoteModel = computed(() => ({ snapshotId: snapshotId.value, channel: channel.value }));
+const promoteRules = computed<FormRules>(() => ({
+  snapshotId: [
+    {
+      validator: (_rule, value, callback) => {
+        if (value === undefined || value === null) {
+          callback(new Error(t('rustup.channels.selectSnapshot')));
+          return;
+        }
+        callback();
+      },
+      trigger: 'change'
+    }
+  ],
+  channel: [{ required: true, whitespace: true, message: t('rustup.channels.channelRequired'), trigger: 'change' }]
+}));
 const channelNames = ['stable', 'beta', 'nightly'];
 const keyword = ref('');
 /** 已应用的关键字过滤条件。 */
@@ -192,6 +209,7 @@ function reset(): void {
 /** 打开提升快照对话框。 */
 function openPromote(): void {
   promoteVisible.value = true;
+  void nextTick(() => promoteFormRef.value?.clearValidate());
 }
 
 /** 加载通道与快照。 */
@@ -212,8 +230,11 @@ async function load(): Promise<void> {
 
 /** 提升快照为通道指针。 */
 async function promote(): Promise<void> {
+  const valid = await promoteFormRef.value?.validate().catch(() => false);
+  if (!valid) {
+    return;
+  }
   if (!snapshotId.value) {
-    ElMessage.warning(t('rustup.channels.selectSnapshot'));
     return;
   }
   promoting.value = true;

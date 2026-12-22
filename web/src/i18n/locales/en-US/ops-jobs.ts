@@ -29,5 +29,7 @@ export default {
   'ops.jobs.taskCreated': 'Job #{id} created',
   'ops.jobs.cancelTitle': 'Cancel job',
   'ops.jobs.cancelConfirm': 'Cancel local scan task #{id}?',
-  'ops.jobs.cancelSubmitted': 'Cancellation requested'
+  'ops.jobs.cancelSubmitted': 'Cancellation requested',
+  'ops.jobs.channelRequired': 'Please select a channel',
+  'ops.jobs.targetPlatformsRequired': 'Select at least one target platform'
 };

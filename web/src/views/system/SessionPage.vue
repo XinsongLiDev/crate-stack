@@ -56,19 +56,19 @@
               <p>{{ t('system.session.loginDescription') }}</p>
             </div>
           </div>
-          <el-form label-width="auto" class="query-form" @submit.prevent>
-            <el-form-item :label="t('system.session.username')">
+          <el-form ref="loginFormRef" :model="loginForm" :rules="loginRules" label-width="auto" class="query-form" @submit.prevent>
+            <el-form-item :label="t('system.session.username')" prop="username">
               <el-input
-                v-model="username"
+                v-model="loginForm.username"
                 :placeholder="t('system.session.usernamePlaceholder')"
                 clearable
                 class="w-full max-w-[420px]"
                 @keyup.enter="submitPassword"
               />
             </el-form-item>
-            <el-form-item :label="t('system.session.password')">
+            <el-form-item :label="t('system.session.password')" prop="password">
               <el-input
-                v-model="password"
+                v-model="loginForm.password"
                 type="password"
                 show-password
                 :placeholder="t('system.session.passwordPlaceholder')"
@@ -93,7 +93,8 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue';
+import { computed, onMounted, reactive, ref } from 'vue';
+import type { FormInstance, FormRules } from 'element-plus';
 import { useRoute, useRouter } from 'vue-router';
 import { useI18n } from 'vue-i18n';
 import { ElMessage } from 'element-plus';
@@ -112,8 +113,12 @@ const router = useRouter();
 const activeTab = ref('status');
 const loading = ref(false);
 const submitting = ref(false);
-const username = ref('');
-const password = ref('');
+const loginFormRef = ref<FormInstance>();
+const loginForm = reactive({ username: '', password: '' });
+const loginRules = computed<FormRules>(() => ({
+  username: [{ required: true, whitespace: true, message: t('system.session.usernameRequired'), trigger: 'blur' }],
+  password: [{ required: true, message: t('system.session.passwordRequired'), trigger: 'blur' }]
+}));
 
 const loginHint = computed(() =>
   session.authenticated
@@ -142,19 +147,19 @@ async function goBack(): Promise<void> {
 
 /** 登录结束后清空输入。 */
 function resetForm(): void {
-  username.value = '';
-  password.value = '';
+  loginForm.username = '';
+  loginForm.password = '';
 }
 
 /** 用户名 + 口令登录。 */
 async function submitPassword(): Promise<void> {
-  if (!username.value.trim() || !password.value) {
-    ElMessage.warning(t('system.session.usernamePasswordRequired'));
+  const valid = await loginFormRef.value?.validate().catch(() => false);
+  if (!valid) {
     return;
   }
   submitting.value = true;
   try {
-    await session.login({ username: username.value.trim(), password: password.value });
+    await session.login({ username: loginForm.username.trim(), password: loginForm.password });
     resetForm();
     ElMessage.success(t('system.session.loginSuccess'));
     await goBack();

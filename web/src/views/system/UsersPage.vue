@@ -157,12 +157,12 @@
       :width="appStore.mobile ? '92%' : '480px'"
       :close-on-click-modal="false"
     >
-      <el-form label-width="auto">
+      <el-form ref="passwordFormRef" :model="passwordForm" :rules="passwordRules" label-width="auto" @submit.prevent>
         <el-form-item :label="t('system.users.username')">
           <el-input :model-value="passwordUsername" disabled />
         </el-form-item>
-        <el-form-item :label="t('system.users.newPassword')">
-          <el-input v-model="newPassword" type="password" show-password :placeholder="t('system.users.passwordPlaceholder')" />
+        <el-form-item :label="t('system.users.newPassword')" prop="newPassword">
+          <el-input v-model="passwordForm.newPassword" type="password" show-password :placeholder="t('system.users.passwordPlaceholder')" />
           <p class="field-hint">{{ t('system.users.resetHint') }}</p>
         </el-form-item>
       </el-form>
@@ -175,7 +175,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue';
+import { computed, nextTick, onMounted, reactive, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { ElMessage, ElMessageBox, type FormInstance, type FormRules } from 'element-plus';
 import { ArrowDown } from '@element-plus/icons-vue';
@@ -238,7 +238,14 @@ const editForm = reactive({
 
 const passwordVisible = ref(false);
 const passwordUsername = ref('');
-const newPassword = ref('');
+const passwordFormRef = ref<FormInstance>();
+const passwordForm = reactive({ newPassword: '' });
+const passwordRules = computed<FormRules>(() => ({
+  newPassword: [
+    { required: true, message: t('system.users.rulePasswordRequired'), trigger: 'blur' },
+    { min: 8, max: 128, message: t('system.users.rulePasswordLength'), trigger: 'blur' }
+  ]
+}));
 
 /** 加载用户列表。 */
 async function load(): Promise<void> {
@@ -323,19 +330,20 @@ async function submitEdit(): Promise<void> {
 /** 打开口令重置。 */
 function openPassword(row: AdminUserView): void {
   passwordUsername.value = row.username;
-  newPassword.value = '';
+  passwordForm.newPassword = '';
   passwordVisible.value = true;
+  void nextTick(() => passwordFormRef.value?.clearValidate());
 }
 
 /** 提交口令重置。 */
 async function submitPassword(): Promise<void> {
-  if (newPassword.value.length < 8 || newPassword.value.length > 128) {
-    ElMessage.warning(t('system.users.passwordLengthInvalid'));
+  const valid = await passwordFormRef.value?.validate().catch(() => false);
+  if (!valid) {
     return;
   }
   submitting.value = true;
   try {
-    await updateAdminUser(passwordUsername.value, { password: newPassword.value });
+    await updateAdminUser(passwordUsername.value, { password: passwordForm.newPassword });
     passwordVisible.value = false;
     ElMessage.success(t('system.users.passwordReset'));
     await load();

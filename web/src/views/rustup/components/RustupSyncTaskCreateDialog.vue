@@ -63,7 +63,7 @@
         </el-select>
         <span v-if="supplementMode" class="field-hint">{{ t('rustup.sync.supplementModeHint') }}</span>
       </el-form-item>
-      <el-form-item :label="t('rustup.sync.targetPlatforms')">
+      <el-form-item :label="t('rustup.sync.targetPlatforms')" :error="platformCatalogError">
         <PlatformPicker
           v-model="platformSelection"
           :platforms="platformOptions"
@@ -102,7 +102,7 @@
         <el-switch v-model="form.includeRustup" />
         <span class="field-hint">{{ t('rustup.sync.includeRustupHint') }}</span>
       </el-form-item>
-      <el-form-item :label="t('rustup.sync.componentScope')">
+      <el-form-item :label="t('rustup.sync.componentScope')" :error="componentScopeError">
         <el-select
           v-model="componentScope"
           :loading="catalogLoading"
@@ -140,7 +140,7 @@
         </el-select>
         <span class="field-hint">{{ t('rustup.sync.proxySelectionHint') }}</span>
       </el-form-item>
-      <el-form-item v-if="form.proxySelectionMode === 2" :label="t('rustup.sync.proxyRepositories')">
+      <el-form-item v-if="form.proxySelectionMode === 2" :label="t('rustup.sync.proxyRepositories')" :error="proxyRepositoriesError">
         <el-select
           v-model="form.proxyRepositoryIds"
           multiple
@@ -327,6 +327,10 @@ const MAX_PROXY_PAGES = 50;
 const { t } = useI18n();
 
 const creating = ref(false);
+/** 字段级校验提示：代理仓库、组件范围与平台目录；就近展示在对应表单项下方。 */
+const proxyRepositoriesError = ref('');
+const componentScopeError = ref('');
+const platformCatalogError = ref('');
 /** 是否为按快照补拉模式。 */
 const isSnapshotSupplement = computed(() => Boolean(props.sourceSnapshotId));
 /** 是否处于补拉模式。 */
@@ -631,6 +635,7 @@ const targetOnlySelection = computed(() => {
 /** 「选定范围」模式提交/预检前确认版本平台目录已成功加载。 */
 function ensurePlatformCatalogReady(): boolean {
   if (form.mode !== 2) {
+    platformCatalogError.value = '';
     return true;
   }
   if (
@@ -639,9 +644,10 @@ function ensurePlatformCatalogReady(): boolean {
     !versionPlatformsReady.value ||
     platformOptions.value.length === 0
   ) {
-    ElMessage.warning(t('rustup.sync.platformCatalogRequired'));
+    platformCatalogError.value = t('rustup.sync.platformCatalogRequired');
     return false;
   }
+  platformCatalogError.value = '';
   return true;
 }
 
@@ -697,6 +703,14 @@ function resetForm(): void {
   supplementLoading.value = false;
   supplementLoadError.value = false;
   resetVersionPlatforms();
+  clearValidationErrors();
+}
+
+/** 清空所有字段级校验提示。 */
+function clearValidationErrors(): void {
+  proxyRepositoriesError.value = '';
+  componentScopeError.value = '';
+  platformCatalogError.value = '';
 }
 
 /** 缓存状态文案。 */
@@ -760,6 +774,7 @@ let previousSupplementMode = false;
 /** 打开对话框时按需加载候选；补拉模式读取源任务后回填。 */
 async function openDialog(): Promise<void> {
   const sequence = ++openSequence;
+  clearValidationErrors();
   const isSnapshot = Boolean(props.sourceSnapshotId);
   const isTaskSupplement = !isSnapshot && Boolean(props.sourceTaskId);
   const isSupplement = isSnapshot || isTaskSupplement;
@@ -850,6 +865,7 @@ watch(
     if (mode !== 2) {
       form.proxyRepositoryIds = [];
     }
+    proxyRepositoriesError.value = '';
     precheck.value = null;
     snapshotPreview.value = null;
   }
@@ -889,6 +905,33 @@ watch(
   }
 );
 
+/** 代理、组件或平台目录变化后清除对应字段的就近校验提示。 */
+watch(
+  () => (form.proxyRepositoryIds ?? []).join(','),
+  () => {
+    proxyRepositoriesError.value = '';
+  }
+);
+watch(
+  () => [componentScope.value, (form.components ?? []).join(',')],
+  () => {
+    componentScopeError.value = '';
+  }
+);
+watch(
+  () => [
+    form.version,
+    form.channel,
+    form.mode,
+    versionPlatformsReady.value,
+    versionPlatformsError.value,
+    platformOptions.value.length
+  ],
+  () => {
+    platformCatalogError.value = '';
+  }
+);
+
 /** 版本/通道或同步模式变化时重载版本平台目录，并移除不可用平台。 */
 watch(
   () => [props.modelValue, form.version, form.channel, form.mode] as const,
@@ -919,9 +962,10 @@ watch(
  */
 async function runPrecheck(): Promise<void> {
   if (form.proxySelectionMode === 2 && (form.proxyRepositoryIds ?? []).length === 0) {
-    ElMessage.warning(t('rustup.sync.proxyRepositoriesRequired'));
+    proxyRepositoriesError.value = t('rustup.sync.proxyRepositoriesRequired');
     return;
   }
+  proxyRepositoriesError.value = '';
   prechecking.value = true;
   try {
     precheck.value = await checkRustupMetadata({
@@ -958,9 +1002,10 @@ async function runSnapshotPreview(): Promise<void> {
   }
   const components = resolveComponentScope(componentScope.value, componentGroups.value, form.components ?? []);
   if (components === null) {
-    ElMessage.warning(t('rustup.sync.componentScopeMissing'));
+    componentScopeError.value = t('rustup.sync.componentScopeMissing');
     return;
   }
+  componentScopeError.value = '';
   if (!ensurePlatformCatalogReady()) {
     return;
   }
@@ -978,14 +1023,12 @@ async function runSnapshotPreview(): Promise<void> {
 /** 创建同步任务或补拉任务。 */
 async function submitCreate(): Promise<void> {
   const proxyIds = form.proxyRepositoryIds ?? [];
-  if (form.proxySelectionMode === 2 && proxyIds.length === 0) {
-    ElMessage.warning(t('rustup.sync.proxyRepositoriesRequired'));
-    return;
-  }
+  const proxyInvalid = form.proxySelectionMode === 2 && proxyIds.length === 0;
+  proxyRepositoriesError.value = proxyInvalid ? t('rustup.sync.proxyRepositoriesRequired') : '';
   // 组件组未加载时不能把空数组当默认值提交，否则会被后端解释为“全部组件”。
   const components = resolveComponentScope(componentScope.value, componentGroups.value, form.components ?? []);
-  if (components === null) {
-    ElMessage.warning(t('rustup.sync.componentScopeMissing'));
+  componentScopeError.value = components === null ? t('rustup.sync.componentScopeMissing') : '';
+  if (proxyInvalid || components === null) {
     return;
   }
   if (!ensurePlatformCatalogReady()) {

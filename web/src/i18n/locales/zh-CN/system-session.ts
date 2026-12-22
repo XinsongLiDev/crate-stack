@@ -35,5 +35,7 @@ export default {
   'system.session.usernamePasswordRequired': '请输入用户名与口令',
   'system.session.loginSuccess': '登录成功',
   'system.session.logoutSuccess': '已退出登录',
-  'system.session.logoutDisabledHint': '当前未登录，无需退出'
+  'system.session.logoutDisabledHint': '当前未登录，无需退出',
+  'system.session.usernameRequired': '请输入用户名',
+  'system.session.passwordRequired': '请输入口令'
 };
