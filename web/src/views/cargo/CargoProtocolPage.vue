@@ -163,20 +163,20 @@ const sparseRoot = computed(() => `${origin.value}/api/cargo/${registryCode.valu
 const proxyRoot = computed(() => `${origin.value}/api/cargo/${registryCode.value}/proxy/`);
 
 const clientSnippet = computed(() => `# ~/.cargo/config.toml
-[registries.rust-rsp]
+[registries.cratestack]
 index = "sparse+${sparseRoot.value}"
 
 [source.crates-io]
-replace-with = "rust-rsp"
+replace-with = "cratestack"
 
-[source.rust-rsp]
+[source.cratestack]
 registry = "sparse+${sparseRoot.value}"
 
 ${t('cargo.protocol.snippetLoginComment')}
-cargo login --registry rust-rsp <token>
+cargo login --registry cratestack <token>
 
 ${t('cargo.protocol.snippetPublishComment')}
-cargo publish --registry rust-rsp
+cargo publish --registry cratestack
 `);
 
 /** 典型的 patch 解析报错样例，帮助用户把服务端配置问题与本地补丁问题区分开。 */

@@ -1,7 +1,7 @@
 import { createI18n } from 'vue-i18n';
 
 /** 语言偏好存储键。 */
-export const LOCALE_STORAGE_KEY = 'rust-rsp-locale';
+export const LOCALE_STORAGE_KEY = 'cratestack-locale';
 
 /** 支持的语言。 */
 export type AppLocale = 'zh-CN' | 'en-US';

@@ -1,0 +1,16 @@
+[package]
+name = "cratestack-common"
+description = "统一响应、错误码、枚举协议与请求上下文"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde.workspace = true
+utoipa.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
+uuid.workspace = true
+thiserror.workspace = true

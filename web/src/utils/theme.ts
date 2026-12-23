@@ -14,7 +14,7 @@ import type { ComputedRef } from 'vue';
 export type ThemeMode = 'light' | 'dark' | 'auto';
 
 /** 主题偏好存储键。 */
-export const THEME_STORAGE_KEY = 'rust-rsp-theme';
+export const THEME_STORAGE_KEY = 'cratestack-theme';
 
 /** 系统深色查询（与 usePreferredDark 内部一致，仅用于挂载前的一次性判断）。 */
 const DARK_QUERY = '(prefers-color-scheme: dark)';

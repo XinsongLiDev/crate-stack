@@ -11,14 +11,14 @@
 
 | 平台 | 目标三元组 | 产物 | 最低系统版本 |
 | --- | --- | --- | --- |
-| Linux x86_64（glibc） | `x86_64-unknown-linux-gnu` | `rsp-server`（ELF） | glibc 2.30 及以上（Ubuntu 20.04、Debian 11、CentOS 9 起） |
-| Linux aarch64（glibc） | `aarch64-unknown-linux-gnu` | `rsp-server`（ELF） | glibc 2.30 及以上 |
-| Linux x86_64（musl） | `x86_64-unknown-linux-musl` | `rsp-server`（ELF，静态） | 无 glibc 依赖，任意 Linux 内核 3.2 以上 |
-| Linux aarch64（musl） | `aarch64-unknown-linux-musl` | `rsp-server`（ELF，静态） | 无 glibc 依赖 |
-| Windows 10 / 11 x64 | `x86_64-pc-windows-gnu` | `rsp-server.exe` | Windows 10 1809 及以上 |
-| Windows 11 ARM64 | `aarch64-pc-windows-gnullvm` | `rsp-server.exe` | Windows 10 1809 及以上（ARM64 设备） |
+| Linux x86_64（glibc） | `x86_64-unknown-linux-gnu` | `cratestack-server`（ELF） | glibc 2.30 及以上（Ubuntu 20.04、Debian 11、CentOS 9 起） |
+| Linux aarch64（glibc） | `aarch64-unknown-linux-gnu` | `cratestack-server`（ELF） | glibc 2.30 及以上 |
+| Linux x86_64（musl） | `x86_64-unknown-linux-musl` | `cratestack-server`（ELF，静态） | 无 glibc 依赖，任意 Linux 内核 3.2 以上 |
+| Linux aarch64（musl） | `aarch64-unknown-linux-musl` | `cratestack-server`（ELF，静态） | 无 glibc 依赖 |
+| Windows 10 / 11 x64 | `x86_64-pc-windows-gnu` | `cratestack-server.exe` | Windows 10 1809 及以上 |
+| Windows 11 ARM64 | `aarch64-pc-windows-gnullvm` | `cratestack-server.exe` | Windows 10 1809 及以上（ARM64 设备） |
 
-glibc 下限 `2.30` 由实测确定：对两个 GNU 产物执行 `objdump -T rsp-server | grep -o 'GLIBC_[0-9.]*' | sort -Vu | tail -1`，
+glibc 下限 `2.30` 由实测确定：对两个 GNU 产物执行 `objdump -T cratestack-server | grep -o 'GLIBC_[0-9.]*' | sort -Vu | tail -1`，
 符号版本最高为 `GLIBC_2.30`（不是 2.28）。需要更低 glibc 时改用 musl 产物，或在高版本 glibc 主机上用容器构建。
 
 Windows 说明：
@@ -46,7 +46,7 @@ Windows 说明：
 - 手工交叉构建时，Windows x64 需要 MinGW-w64（`x86_64-w64-mingw32-gcc` 与 `dlltool`）；ARM64 需要
   llvm-mingw（`aarch64-w64-mingw32-clang`）。
 - 使用 `tools/build.py` 时上述交叉工具链与 `rustup target` 会自动下载/安装（`--no-bootstrap` 可关闭）。
-- 构建 `rsp-server` 不需要系统 SQLite、OpenSSL；TLS 走 `rustls`，SQLite 走 `sqlx` 的 `sqlite-bundled` 静态内嵌。
+- 构建 `cratestack-server` 不需要系统 SQLite、OpenSSL；TLS 走 `rustls`，SQLite 走 `sqlx` 的 `sqlite-bundled` 静态内嵌。
 - 使用仓库自带 `tools/` 时可自动下载并解包交叉工具链（见下文「仓库自带交叉工具链」），
   不再要求手工安装 7z：解压 .7z 的 MinGW-w64 前，`tools/bootstrap.py` 会自动下载当前运行主机所需的
   7-Zip（Linux 为 `tools/7zip-linux/7zz`，Windows 为 `tools/7zip/7zr.exe`），系统 `7z` 仅为兜底。
@@ -57,43 +57,43 @@ Windows 说明：
 
 ~~~bash
 # Linux glibc x86_64（本机构建）
-cargo build --release --locked -p rsp-server --target x86_64-unknown-linux-gnu
+cargo build --release --locked -p cratestack-server --target x86_64-unknown-linux-gnu
 
 # Linux aarch64 glibc（交叉）
 CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc \
-  cargo build --release --locked -p rsp-server --target aarch64-unknown-linux-gnu
+  cargo build --release --locked -p cratestack-server --target aarch64-unknown-linux-gnu
 
 # Linux musl（两个架构都用 rust-lld 作 linker，避免 zig cc 注入重复的 _start）
 CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld \
-  cargo build --release --locked -p rsp-server --target x86_64-unknown-linux-musl
+  cargo build --release --locked -p cratestack-server --target x86_64-unknown-linux-musl
 CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld \
-  cargo build --release --locked -p rsp-server --target aarch64-unknown-linux-musl
+  cargo build --release --locked -p cratestack-server --target aarch64-unknown-linux-musl
 
 # Windows x64（在 Windows 主机或 CI 的 windows-2022 runner 上）
-cargo build --release --locked -p rsp-server --target x86_64-pc-windows-gnu
+cargo build --release --locked -p cratestack-server --target x86_64-pc-windows-gnu
 
 # Windows ARM64（必须静态化 CRT 与 unwinder）
 CARGO_TARGET_AARCH64_PC_WINDOWS_GNULLVM_RUSTFLAGS="-C target-feature=+crt-static" \
-  cargo build --release --locked -p rsp-server --target aarch64-pc-windows-gnullvm
+  cargo build --release --locked -p cratestack-server --target aarch64-pc-windows-gnullvm
 ~~~
 
 打包核心是纯 Python 标准库脚本 `scripts/package.py`，`scripts/package.sh`（Linux / 跨平台入口）与
 `scripts/package.ps1`（Windows / PowerShell 入口）只是转发参数的薄包装。Linux 与 Windows 主机都能
-为任意目标打包：目标三元组含 `windows` 时产出 `.zip` 与 `rsp-server.exe`，否则产出 `.tar.gz` 与
-`rsp-server`（在 Windows 主机打 Linux 包会强制写入可执行位 `0755`）。CI 工作流 `.github/workflows/release.yml` 已提供。手工打包：
+为任意目标打包：目标三元组含 `windows` 时产出 `.zip` 与 `cratestack-server.exe`，否则产出 `.tar.gz` 与
+`cratestack-server`（在 Windows 主机打 Linux 包会强制写入可执行位 `0755`）。CI 工作流 `.github/workflows/release.yml` 已提供。手工打包：
 
 ~~~bash
 # 默认从 target/<triple>/release/ 取二进制
 scripts/package.sh x86_64-unknown-linux-gnu
 
 # 交叉构建产物在别的目录时显式传路径
-scripts/package.sh aarch64-unknown-linux-gnu target/aarch64-unknown-linux-gnu/release/rsp-server
+scripts/package.sh aarch64-unknown-linux-gnu target/aarch64-unknown-linux-gnu/release/cratestack-server
 
 # Windows（PowerShell）打 Windows 目标
 powershell -ExecutionPolicy Bypass -File scripts/package.ps1 x86_64-pc-windows-gnu
 
 # Windows（PowerShell）打 Linux 目标（tar.gz）
-powershell -ExecutionPolicy Bypass -File scripts/package.ps1 aarch64-unknown-linux-gnu target\aarch64-unknown-linux-gnu\release\rsp-server
+powershell -ExecutionPolicy Bypass -File scripts/package.ps1 aarch64-unknown-linux-gnu target\aarch64-unknown-linux-gnu\release\cratestack-server
 ~~~
 
 脚本行为：从 `Cargo.toml` 读 workspace 版本；按目标三元组是否含 `windows` 决定 `.exe` 后缀与 `zip` / `tar.gz`；
@@ -170,7 +170,7 @@ multipart 导入流式落盘、有界任务通道与 `[search].cache_max_entries
 ~~~text
 dist/
   cratestack-{version}-{target}/
-    rsp-server                     # 可执行文件（Windows 为 rsp-server.exe）
+    cratestack-server                     # 可执行文件（Windows 为 cratestack-server.exe）
     config/default.toml            # 默认配置
     config/proxy-upstream-presets.example.toml
     migrations/                    # PostgreSQL 迁移
@@ -188,7 +188,7 @@ dist/
 - 产物目录**不含** `data/`、`tmp/`、`exports/`、`config/local.toml`、`.env`、任何真实 token；脚本内置检查，命中即中止。
 - `VERSION` 内容为 `<workspace version> <target triple> <git sha>`，用于问题定位。
 - 压缩包内路径以 `cratestack-{version}-{target}/` 为根，解压即可运行，不写注册表、不装服务。
-- **Web 管理端已内嵌在可执行文件里**：前端产物由 `crates/rsp-api/build.rs` 在编译期转成
+- **Web 管理端已内嵌在可执行文件里**：前端产物由 `crates/cratestack-api/build.rs` 在编译期转成
   `include_bytes!` 资源表，产物目录不需要也不包含 `web/dist`，解压启动后直接访问
   `http://<host>:8080/` 就是管理界面（`/api` 为接口、`/swagger-ui/` 为 Swagger UI）。
 - **构建二进制前必须先构建前端**：`npm ci --prefix web && npm run build --prefix web`。
@@ -201,21 +201,21 @@ dist/
 
 ~~~bash
 # Linux
-./rsp-server
+./cratestack-server
 
 # 换端口与配置文件启动
-./rsp-server --port 18080 --config /etc/rsp/config.toml
+./cratestack-server --port 18080 --config /etc/cratestack/config.toml
 
 # 查看版本与生效配置（口令字段为 ***）
-./rsp-server --version
-./rsp-server --print-config
+./cratestack-server --version
+./cratestack-server --print-config
 
 # Windows（PowerShell）
-.\rsp-server.exe
+.\cratestack-server.exe
 ~~~
 
-启动参数：配置文件按 `-c` / `--config` > `RSP_CONFIG` > `config/default.toml` 选定，
-再叠加 `RSP_` 前缀环境变量，最后命令行覆盖少量启动项（`--host`、`--port`、`--mode`、
+启动参数：配置文件按 `-c` / `--config` > `CRATESTACK_CONFIG` > `config/default.toml` 选定，
+再叠加 `CRATESTACK_` 前缀环境变量，最后命令行覆盖少量启动项（`--host`、`--port`、`--mode`、
 `--print-config`、`--version`、`--help`）。外部配置文件只需写要改的键，未写的键取内置默认值；
 完整优先级与取值见 [../protocols/config.md](../protocols/config.md)。
 `--worker-only` **尚未实现**，传入会因未知参数而启动失败（退出码 2）。
@@ -223,26 +223,26 @@ dist/
 容器或 systemd 部署推荐用环境变量指定外部配置，避免依赖进程工作目录：
 
 ~~~bash
-RSP_CONFIG=/etc/rsp/config.toml ./rsp-server
-./rsp-server --config /etc/rsp/config.toml --port 18080
+CRATESTACK_CONFIG=/etc/cratestack/config.toml ./cratestack-server
+./cratestack-server --config /etc/cratestack/config.toml --port 18080
 ~~~
 
 端口被占用时启动会直接失败并提示覆盖方式：
 
 ~~~text
 监听 0.0.0.0:8080 失败：端口已被占用
-配置来源：config/default.toml（默认路径）+ RSP_ 环境变量
-可用 --port <端口> 或 RSP_SERVER__PORT=<端口> 覆盖，也可用 --host 换绑地址
+配置来源：config/default.toml（默认路径）+ CRATESTACK_ 环境变量
+可用 --port <端口> 或 CRATESTACK_SERVER__PORT=<端口> 覆盖，也可用 --host 换绑地址
 排查占用进程：ss -ltnp 'sport = :8080'
-指定外部配置文件：-c <路径> 或 RSP_CONFIG=<路径>
+指定外部配置文件：-c <路径> 或 CRATESTACK_CONFIG=<路径>
 ~~~
 
 首启动行为：
 
-- 数据库默认 SQLite（`database.url = "sqlite://data/rsp.db"`），自动创建库文件与其父目录；用 PostgreSQL 时需先准备好库与账号，并以 `RSP_DATABASE__URL` 覆盖。
+- 数据库默认 SQLite（`database.url = "sqlite://data/cratestack.db"`），自动创建库文件与其父目录；用 PostgreSQL 时需先准备好库与账号，并以 `CRATESTACK_DATABASE__URL` 覆盖。
 - 存储根 `storage.root` 默认 `./data`，相对**进程工作目录**；作为服务运行时建议改成绝对路径。
-- 启动时会解析 `storage.root` 为绝对路径，并**自动创建** `cargo/`、`rustup/`、`imports/`、`exports/`、`tmp/` 五个子目录，随后打印「存储根目录就绪」。创建失败（如指向只读挂载点）时打印 `WARN` 并带上 `failed` 与 `hint` 字段，服务仍继续启动，但本地扫描的「重建元数据」与「存储对账」会返回 `409` + `40905`，「扫描收件箱」不受限。用 `RSP_STORAGE__ROOT=/abs/path` 可按部署覆盖。
-- Windows 下建议把 `data` 放在数据盘（如 `D:\rsp\data`），避免 `Program Files` 的写权限问题。
+- 启动时会解析 `storage.root` 为绝对路径，并**自动创建** `cargo/`、`rustup/`、`imports/`、`exports/`、`tmp/` 五个子目录，随后打印「存储根目录就绪」。创建失败（如指向只读挂载点）时打印 `WARN` 并带上 `failed` 与 `hint` 字段，服务仍继续启动，但本地扫描的「重建元数据」与「存储对账」会返回 `409` + `40905`，「扫描收件箱」不受限。用 `CRATESTACK_STORAGE__ROOT=/abs/path` 可按部署覆盖。
+- Windows 下建议把 `data` 放在数据盘（如 `D:\cratestack\data`），避免 `Program Files` 的写权限问题。
 
 ## CI 构建矩阵
 
@@ -258,7 +258,7 @@ RSP_CONFIG=/etc/rsp/config.toml ./rsp-server
 | 作业 | runner | 覆盖目标 | 说明 |
 | --- | --- | --- | --- |
 | `check` | `ubuntu-24.04` + `postgres:17` service | — | 前端 typecheck / 单元测试 / 构建 / 体积预算 / 样式与 i18n 检查，格式化、clippy、PostgreSQL 全量测试 |
-| `sqlite` | `ubuntu-24.04` | — | SQLite 全量测试（`RSP_TEST_BACKEND=sqlite`，每个用例独立临时库文件） |
+| `sqlite` | `ubuntu-24.04` | — | SQLite 全量测试（`CRATESTACK_TEST_BACKEND=sqlite`，每个用例独立临时库文件） |
 | `build-linux` | `ubuntu-24.04` | 4 个 Linux 目标 | 安装 `gcc-aarch64-linux-gnu` 与 `musl-tools`；`cargo build` 前先 `npm ci` + `npm run build` |
 | `build-windows` | `windows-2022` | `x86_64-pc-windows-gnu`、`aarch64-pc-windows-gnullvm` | 安装 Python 3.12（`actions/setup-python`，打包脚本需要）；使用 runner 自带的 MinGW-w64 与 LLVM；`cargo build` 前先 `npm ci` + `npm run build` |
 | `publish` | `ubuntu-24.04` | — | 汇总产物、重算 `SHA256SUMS`、发布 Release |
@@ -273,7 +273,7 @@ RSP_CONFIG=/etc/rsp/config.toml ./rsp-server
 1. `cargo fmt --all --check`
 2. `cargo clippy --workspace --all-targets -- -D warnings`
 3. `cargo test --workspace`：`check` 作业跑 PostgreSQL service 容器，`sqlite` 作业跑
-   `RSP_TEST_BACKEND=sqlite` 的 SQLite 全量测试；两个作业均设置 `RSP_TEST_REQUIRE_DB=1`，
+   `CRATESTACK_TEST_BACKEND=sqlite` 的 SQLite 全量测试；两个作业均设置 `CRATESTACK_TEST_REQUIRE_DB=1`，
    数据库不可用或迁移失败时测试必须失败而不是跳过。
 
 ## 本地交叉验证

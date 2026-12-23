@@ -24,7 +24,7 @@
 
 ## 3. 错误处理与不变量
 
-- 每个 crate 用类型化错误表达失败；对外边界统一落到 `crates/rsp-common/src/error/mod.rs` 的 `AppError`，由 `rsp-api` 映射 HTTP 状态码与稳定错误码。禁止把 `sqlx::Error`、`std::io::Error` 等底层错误直接暴露给客户端。
+- 每个 crate 用类型化错误表达失败；对外边界统一落到 `crates/cratestack-common/src/error/mod.rs` 的 `AppError`，由 `cratestack-api` 映射 HTTP 状态码与稳定错误码。禁止把 `sqlx::Error`、`std::io::Error` 等底层错误直接暴露给客户端。
 - 库代码公开 API 禁止返回 `anyhow::Result`；新增领域错误优先用 `thiserror` 定义可匹配枚举，并用 `#[from]` 聚合。禁止实现 `From<anyhow::Error>` 吞掉结构化错误。
 - 错误传播用 `?`，不使用已废弃的 `try!()`。业务运行期禁止 `unwrap()` / `expect()`；不得用 `expect()` 替代 `unwrap()` 绕过本约束。测试可使用 `expect` 并给出失败上下文；`main` 启动期确需 fail-fast 的路径仅在启动代码使用 `expect` 并写明不变量。内部错误通过 `AppError::with_source` 保留诊断信息，只写日志、不回传客户端。
 - `assert!` / `debug_assert!` 只用于程序内部不变量（违反即 bug），不得用于外部输入或可恢复失败；可失败的构造、解析和转换返回 `Result`，不要用 panic 做业务校验。
@@ -78,7 +78,7 @@
 
 ## 10. 测试
 
-- 核心逻辑必须配单元测试；跨模块、协议和数据库路径必须配集成测试。统一遵守 AGENTS 的验证命令与 `RSP_TEST_BACKEND`、`RSP_MIGRATIONS_DIR` 环境约束。
+- 核心逻辑必须配单元测试；跨模块、协议和数据库路径必须配集成测试。统一遵守 AGENTS 的验证命令与 `CRATESTACK_TEST_BACKEND`、`CRATESTACK_MIGRATIONS_DIR` 环境约束。
 - 测试必须覆盖边界值、空值、无效输入、错误路径和并发/竞态（适用时），禁止只覆盖正常路径。
 - 外部依赖（时钟、随机数、网络、文件系统）必须可通过 trait、参数或既有测试夹具替换/注入；测试不得访问真实外网、依赖真实等待或写死本机绝对路径。
 - 修复缺陷时先补能复现问题的失败测试，再修复；涉及并发、租约、锁和协议变更的修复必须保留回归用例。

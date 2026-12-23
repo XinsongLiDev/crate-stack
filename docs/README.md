@@ -36,7 +36,7 @@
 23. [decisions/0011-openapi-utoipa-route-migration.md](decisions/0011-openapi-utoipa-route-migration.md) —— OpenAPI 路由声明迁移至 `utoipa::path` 与类型化响应 marker
 24. [decisions/0012-rustup-snapshot-supplement-scope.md](decisions/0012-rustup-snapshot-supplement-scope.md) —— rustup 快照补拉、缓存补齐与显式范围模型
 25. [decisions/0013-rustup-version-platform-catalog.md](decisions/0013-rustup-version-platform-catalog.md) —— rustup 版本化平台目录、范围校验与单一平台选择器
-26. [decisions/0014-cratestack-branding.md](decisions/0014-cratestack-branding.md) —— CrateStack 品牌命名、兼容标识边界与多分辨率图标
+26. [decisions/0014-cratestack-branding.md](decisions/0014-cratestack-branding.md) —— CrateStack 品牌命名、全量技术标识迁移与多分辨率图标
 
 补充评审记录：
 
@@ -85,7 +85,7 @@
 - 涉及路径、配置键、错误码、枚举值时必须给出**精确值**，禁止「大概」「若干」。
 - 表格优先于长段落；流程用有序列表。
 - **能由代码生成的内容不手写**：端点清单以路由 handler 上的 `#[utoipa::path]` 声明为准，表结构以迁移文件为准，
-  错误码以 `crates/rsp-common/src/error/code.rs` 为准。文档只写代码表达不了的「为什么」与「怎么用」。
+  错误码以 `crates/cratestack-common/src/error/code.rs` 为准。文档只写代码表达不了的「为什么」与「怎么用」。
 - 新增文档前先确认能否并入现有文档；确实需要新文件时在本文档登记并写明职责边界。
 - 修改公共协议、目录结构、导入导出格式、兼容性决策时同步对应 `protocols/` 或 `architecture/` 文档；
   影响面大且需要记录取舍时才新增 ADR。

@@ -7,7 +7,7 @@
  */
 
 /** 本地存储键前缀，后接下载 URL。 */
-const STORAGE_PREFIX = 'rust-rsp-download-resume:';
+const STORAGE_PREFIX = 'cratestack-download-resume:';
 
 /** 记录有效期，与服务端导出产物的保留窗口同量级，过期即作废。 */
 export const DOWNLOAD_RESUME_TTL_MS = 24 * 60 * 60 * 1000;

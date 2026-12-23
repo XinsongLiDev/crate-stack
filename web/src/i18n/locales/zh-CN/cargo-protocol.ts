@@ -6,7 +6,7 @@ export default {
   'cargo.protocol.tokenPlaceholder': 'Cargo 协议 token（非管理端令牌）',
   'cargo.protocol.verifyToken': '校验 token',
   'cargo.protocol.currentUser': '当前 token 对应用户：{user}',
-  'cargo.protocol.authHint': '服务端 rust-rsp.cargo.auth.enabled=false 时会放行匿名请求，此时无需 token 即可执行发布、撤下等操作。',
+  'cargo.protocol.authHint': '服务端 cargo.auth.enabled=false 时会放行匿名请求，此时无需 token 即可执行发布、撤下等操作。',
   'cargo.protocol.sparseKicker': 'Sparse',
   'cargo.protocol.sparseTitle': '客户端 config.json',
   'cargo.protocol.sparseDescription': 'registry 的 sparse index 与下载地址。',

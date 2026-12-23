@@ -2,7 +2,7 @@
 
 本文档回答什么：全量稳定数值错误码、HTTP 状态与默认消息目录。
 
-错误码是 API、Web 管理端与 CLI 共用的稳定协议值：失败响应中的 `code` 为 5 位数值（HTTP 状态前 3 位 + 2 位语义序号），成功响应固定为 `OK`。数值码、默认 HTTP 状态与默认消息以 `crates/rsp-common/src/error/code.rs` 的 `error_codes!` 表为准，变更需同步本文档并在 `docs/decisions/` 中记录。
+错误码是 API、Web 管理端与 CLI 共用的稳定协议值：失败响应中的 `code` 为 5 位数值（HTTP 状态前 3 位 + 2 位语义序号），成功响应固定为 `OK`。数值码、默认 HTTP 状态与默认消息以 `crates/cratestack-common/src/error/code.rs` 的 `error_codes!` 表为准，变更需同步本文档并在 `docs/decisions/` 中记录。
 
 | 数值码 | HTTP | 默认消息 |
 | --- | --- | --- |
@@ -49,6 +49,6 @@
 - 数值码为 5 位十进制：前 3 位等于默认 HTTP 状态码，后 2 位为同一状态内的语义序号。数值码与默认 HTTP 状态发布后不可复用。
 - 原英文大写错误码已按语义合并为 35 个数值码，并在后续新增就绪检查与登录限流错误码后共 37 个；`ErrorCode` 枚举只保留 37 个规范变体，一个变体对应一个数值码；Rust 侧不再保留历史别名。
 - 具体错误细节通过 `AppError::with_message` 保留自定义消息；默认消息仅作兜底，客户端应优先展示响应中的 `message`。
-- Rust 侧由 `crates/rsp-common/src/error/code.rs` 的 `error_codes!` 规范变体表生成 `ErrorCode` 枚举、`ALL`、`as_code()`、`status()`、`default_message()` 与 `from_code()`：表内声明 37 个变体的数值码、HTTP 状态与默认消息；`ALL` 顺序与上表行序一致，`from_code(code)` 返回唯一对应变体。
+- Rust 侧由 `crates/cratestack-common/src/error/code.rs` 的 `error_codes!` 规范变体表生成 `ErrorCode` 枚举、`ALL`、`as_code()`、`status()`、`default_message()` 与 `from_code()`：表内声明 37 个变体的数值码、HTTP 状态与默认消息；`ALL` 顺序与上表行序一致，`from_code(code)` 返回唯一对应变体。
 - `tests::catalog_matches_documentation` 在编译期 `include_str!` 本文件并逐行核对数值码、HTTP 状态与默认消息，代码与本表不一致会直接测试失败。
 - HTTP 状态默认值由本表决定，与数值码前三位一致。

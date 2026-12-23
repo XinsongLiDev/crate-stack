@@ -1,10 +1,10 @@
 # CrateStack 测试镜像：从零编译、交叉编译并运行真实服务。
 #
 # 阶段划分（便于逐段构建与观察进度）：
-#   web       —— Node 构建管理前端产物，供 rsp-api 的 build.rs 内嵌；
+#   web       —— Node 构建管理前端产物，供 cratestack-api 的 build.rs 内嵌；
 #   toolchain —— 安装 rust-toolchain.toml 固定的 1.99.0 与 6 个交叉目标；
 #   source    —— 仅拷贝源码与前端产物（源码变更只影响此阶段之后）；
-#   build     —— 本机 release 编译 rsp-server；
+#   build     —— 本机 release 编译 cratestack-server；
 #   cross     —— 按 tools/build.py 的 6 个目标交叉编译；
 #   runtime   —— 最小 Debian 运行镜像。
 #
@@ -54,7 +54,7 @@ COPY --from=web /src/web/dist /src/web/dist
 RUN python3 tools/bootstrap.py
 
 FROM source AS build
-RUN cargo build --locked --release -p rsp-server
+RUN cargo build --locked --release -p cratestack-server
 
 # 预编译全部测试目标：E2E 阶段直接 cargo test，不再重复编译。
 FROM build AS verify
@@ -72,11 +72,11 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates curl tzdata \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
-COPY --from=build /src/target/release/rsp-server /app/rsp-server
+COPY --from=build /src/target/release/cratestack-server /app/cratestack-server
 COPY config/ /app/config/
 COPY migrations/ /app/migrations/
 COPY docker/entrypoint.sh /app/entrypoint.sh
-RUN chmod +x /app/rsp-server /app/entrypoint.sh && mkdir -p /app/data
-ENV RSP_CONFIG_FILE=/app/config/default.toml
+RUN chmod +x /app/cratestack-server /app/entrypoint.sh && mkdir -p /app/data
+ENV CRATESTACK_CONFIG_FILE=/app/config/default.toml
 EXPOSE 8080
 ENTRYPOINT ["/app/entrypoint.sh"]

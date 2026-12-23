@@ -1,0 +1,618 @@
+//! rebuild 子模块。
+
+use super::*;
+
+impl LocalScanService {
+    /// 元数据重建主流程。
+    pub(super) async fn rebuild_metadata_inner(
+        &self,
+        request: &LocalScanRequest,
+    ) -> Result<LocalScanResponse, AppError> {
+        let storage_root = self.resolve_storage_root(request)?;
+        let mut accumulator = LocalScanAccumulator::new(
+            LocalScanType::RebuildMetadata,
+            to_slash_path(&storage_root),
+            request.dry_run(),
+        );
+        self.rebuild_artifact_metadata(&storage_root, &mut accumulator, false, None)
+            .await?;
+        if let Some(delegate) = self.rustup.as_ref() {
+            delegate
+                .rebuild_metadata(&storage_root, request.dry_run(), &mut accumulator)
+                .await?;
+        }
+        let response = accumulator.finish();
+        if !request.dry_run() {
+            self.refresh_indexes(&[DEFAULT_REGISTRY.to_owned()]).await;
+        }
+        Ok(response)
+    }
+
+    /// 正式存储对账主流程。
+    pub(super) async fn reconcile_storage_inner(
+        &self,
+        request: &LocalScanRequest,
+    ) -> Result<LocalScanResponse, AppError> {
+        let storage_root = self.resolve_storage_root(request)?;
+        let mut accumulator = LocalScanAccumulator::new(
+            LocalScanType::StorageReconcile,
+            to_slash_path(&storage_root),
+            request.dry_run(),
+        );
+        let indexed_files = count_crate_files(&storage_root.join("cargo"))
+            + self
+                .rustup
+                .as_ref()
+                .map(|delegate| delegate.count_payload_files(&storage_root))
+                .unwrap_or(0);
+        let remove_missing_records = indexed_files > 0;
+        if !remove_missing_records {
+            accumulator.record_skipped(
+                "storage-index",
+                LocalScanFileType::MetadataRecord,
+                1,
+                "正式存储未发现任何可索引文件，疑似 storage.root 配置错误，本次保留缺失记录",
+            );
+        }
+        let index = self
+            .build_local_file_index(&storage_root, request.dry_run())
+            .await?;
+        self.rebuild_artifact_metadata(
+            &storage_root,
+            &mut accumulator,
+            remove_missing_records,
+            Some(&index),
+        )
+        .await?;
+        self.reconcile_cargo_storage(&storage_root, &mut accumulator)
+            .await?;
+        if let Some(delegate) = self.rustup.as_ref() {
+            delegate
+                .reconcile_storage(&storage_root, request.dry_run(), &mut accumulator)
+                .await?;
+        } else {
+            accumulator.record_skipped(
+                "rustup",
+                LocalScanFileType::MetadataRecord,
+                1,
+                "未注入 rustup 扫描委托，本次跳过 rustup 存储对账",
+            );
+        }
+        let response = accumulator.finish();
+        if !request.dry_run() {
+            self.refresh_indexes(&[DEFAULT_REGISTRY.to_owned()]).await;
+        }
+        Ok(response)
+    }
+
+    /// 解析并校验正式存储根目录。
+    ///
+    /// 失败时在错误消息里给出实际解析出的绝对路径、缺失的子目录与当前进程工作目录：
+    /// `storage.root` 是相对路径时按工作目录解析，报错只给固定文案会让用户无法判断
+    /// 是「路径配错」还是「目录为空」。
+    pub(super) fn resolve_storage_root(
+        &self,
+        request: &LocalScanRequest,
+    ) -> Result<PathBuf, AppError> {
+        let configured = storage_root_path(&self.storage)?;
+        if let Some(requested) = request.root_path.as_deref()
+            && !requested.trim().is_empty()
+        {
+            let requested = std::path::absolute(Path::new(requested.trim())).map_err(io_error)?;
+            if requested != configured {
+                return Err(AppError::with_message(
+                    ErrorCode::DefaultProxyBindingDeleteDenied,
+                    format!(
+                        "rootPath 必须与 storage.root 一致：服务端解析为 {}，请求传入 {}",
+                        display_path(&configured),
+                        display_path(&requested)
+                    ),
+                ));
+            }
+        }
+        if !configured.is_dir() {
+            return Err(AppError::with_message(
+                ErrorCode::CargoRepositoryExportFileCorrupted,
+                format!(
+                    "存储根目录不存在：{}（{}）",
+                    display_path(&configured),
+                    storage_root_hint()
+                ),
+            ));
+        }
+        let has_cargo = configured.join("cargo").is_dir();
+        let has_rustup = configured.join("rustup").is_dir();
+        if !has_cargo && !has_rustup {
+            return Err(AppError::with_message(
+                ErrorCode::CargoRepositoryExportFileCorrupted,
+                format!(
+                    "存储根目录下既没有 cargo/ 也没有 rustup/：{}（{}）",
+                    display_path(&configured),
+                    storage_root_hint()
+                ),
+            ));
+        }
+        Ok(configured)
+    }
+
+    /// 重建 artifact 元数据。
+    pub(super) async fn rebuild_artifact_metadata(
+        &self,
+        storage_root: &Path,
+        accumulator: &mut LocalScanAccumulator,
+        remove_missing_records: bool,
+        index: Option<&LocalFileIndex>,
+    ) -> Result<(), AppError> {
+        let batch = self.config.local_scan.effective_batch_update_size();
+        let mut last_id = 0_i64;
+        loop {
+            let page = ArtifactEntity::find()
+                .filter(ArtifactColumn::Id.gt(last_id))
+                .order_by_asc(ArtifactColumn::Id)
+                .limit(batch)
+                .all(&self.db)
+                .await
+                .map_err(map_db_error)?;
+            if page.is_empty() {
+                break;
+            }
+            last_id = page.last().map(|row| row.id).unwrap_or(last_id);
+            for artifact in page {
+                if let Err(error) = self
+                    .rebuild_single_artifact(
+                        storage_root,
+                        &artifact,
+                        accumulator,
+                        remove_missing_records,
+                        index,
+                    )
+                    .await
+                {
+                    accumulator.record_failed(
+                        metadata_record_path(&artifact),
+                        LocalScanFileType::MetadataRecord,
+                        format!("处理制品元数据失败：{}", error.message()),
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// 重建单条 artifact 元数据。
+    pub(super) async fn rebuild_single_artifact(
+        &self,
+        storage_root: &Path,
+        artifact: &artifact::Model,
+        accumulator: &mut LocalScanAccumulator,
+        remove_missing_records: bool,
+        index: Option<&LocalFileIndex>,
+    ) -> Result<(), AppError> {
+        accumulator.increment_scanned();
+        let mut relative = artifact.storage_path.replace('\\', "/");
+        let mut path = storage_root.join(&relative);
+        let mut repaired = false;
+        if ensure_under_root(storage_root, &path).is_err() || !path.is_file() {
+            match find_local_artifact_file(storage_root, artifact, index) {
+                None => {
+                    let conflicts = index
+                        .map(|value| value.find_by_file_name(&artifact.file_name).len())
+                        .unwrap_or(0);
+                    if conflicts > 1 {
+                        accumulator.record_failed(
+                            metadata_record_path(artifact),
+                            LocalScanFileType::MetadataRecord,
+                            "存在多个同名本地文件，无法安全匹配，已保留数据库记录",
+                        );
+                        return Ok(());
+                    }
+                    return self
+                        .remove_missing_artifact(
+                            storage_root,
+                            artifact,
+                            &relative,
+                            accumulator,
+                            remove_missing_records,
+                        )
+                        .await;
+                }
+                Some(found) => {
+                    relative = found;
+                    path = storage_root.join(&relative);
+                    repaired = true;
+                }
+            }
+        }
+        let write_cache = !accumulator.dry_run;
+        let sha256 = self.sha256.sha256(&path, write_cache).await?;
+        let size_bytes = file_size(&path);
+        let mut active = artifact::ActiveModel {
+            id: sea_orm::ActiveValue::Unchanged(artifact.id),
+            ..Default::default()
+        };
+        let mut changed = false;
+        if repaired {
+            active.storage_path = Set(relative.clone());
+            changed = true;
+        }
+        if size_bytes != artifact.size_bytes {
+            active.size_bytes = Set(size_bytes);
+            changed = true;
+        }
+        if !sha256.eq_ignore_ascii_case(&artifact.sha256) {
+            active.sha256 = Set(sha256.clone());
+            changed = true;
+        }
+        if changed && !accumulator.dry_run {
+            active.updated_at = Set(cratestack_common::time::now().fixed_offset());
+            active.update(&self.db).await.map_err(map_db_error)?;
+        }
+        if repaired {
+            accumulator.record_imported(
+                relative.clone(),
+                LocalScanFileType::MetadataRecord,
+                1,
+                "已按本地文件修复制品存储路径",
+            );
+        }
+        if changed {
+            accumulator.record_imported(
+                relative.clone(),
+                LocalScanFileType::MetadataRecord,
+                1,
+                "已刷新制品 size/sha256",
+            );
+        } else {
+            accumulator.record_skipped(
+                relative.clone(),
+                LocalScanFileType::MetadataRecord,
+                1,
+                "制品元数据已一致",
+            );
+        }
+        if artifact.kind == ARTIFACT_KIND_CARGO_CRATE {
+            self.ensure_crate_version_for_path(artifact, &path, &relative, &sha256, accumulator)
+                .await?;
+            self.sync_crate_version_storage_path(artifact, &path, &relative, accumulator)
+                .await?;
+        }
+        Ok(())
+    }
+
+    /// 处理本地文件缺失的 artifact 记录。
+    pub(super) async fn remove_missing_artifact(
+        &self,
+        storage_root: &Path,
+        artifact: &artifact::Model,
+        relative: &str,
+        accumulator: &mut LocalScanAccumulator,
+        remove_missing_records: bool,
+    ) -> Result<(), AppError> {
+        let _ = storage_root;
+        if !remove_missing_records {
+            accumulator.record_failed(
+                relative.to_owned(),
+                LocalScanFileType::MetadataRecord,
+                "数据库记录对应文件不存在，且本地存储未找到可对齐文件",
+            );
+            return Ok(());
+        }
+        if accumulator.dry_run {
+            accumulator.record_deleted(
+                relative.to_owned(),
+                LocalScanFileType::MetadataRecord,
+                "预检: 本地文件不存在，将删除数据库制品记录",
+            );
+            return Ok(());
+        }
+        VersionEntity::delete_many()
+            .filter(VersionColumn::StoragePath.eq(artifact.storage_path.as_str()))
+            .exec(&self.db)
+            .await
+            .map_err(map_db_error)?;
+        ArtifactEntity::delete_by_id(artifact.id)
+            .exec(&self.db)
+            .await
+            .map_err(map_db_error)?;
+        accumulator.record_deleted(
+            relative.to_owned(),
+            LocalScanFileType::MetadataRecord,
+            "本地文件不存在，已删除数据库制品记录",
+        );
+        Ok(())
+    }
+
+    /// 按本地磁盘同步 crate_version 的存储信息。
+    pub(super) async fn sync_crate_version_storage_path(
+        &self,
+        artifact: &artifact::Model,
+        path: &Path,
+        relative: &str,
+        accumulator: &mut LocalScanAccumulator,
+    ) -> Result<(), AppError> {
+        if artifact.kind != ARTIFACT_KIND_CARGO_CRATE {
+            return Ok(());
+        }
+        let (Some(package_name), Some(package_version)) = (
+            artifact.package_name.as_deref(),
+            artifact.package_version.as_deref(),
+        ) else {
+            return Ok(());
+        };
+        let registry = infer_registry_code(relative, DEFAULT_REGISTRY);
+        let Some(version) =
+            find_crate_version(&self.db, &registry, package_name, package_version).await?
+        else {
+            return Ok(());
+        };
+        let size_bytes = file_size(path);
+        let file_name = path
+            .file_name()
+            .and_then(|value| value.to_str())
+            .unwrap_or_default()
+            .to_owned();
+        let changed = version.storage_path != relative
+            || version.file_name != file_name
+            || version.size_bytes != size_bytes
+            || !version.sha256.eq_ignore_ascii_case(&artifact.sha256);
+        if !changed {
+            return Ok(());
+        }
+        if !accumulator.dry_run {
+            crate_version::ActiveModel {
+                id: sea_orm::ActiveValue::Unchanged(version.id),
+                storage_path: Set(relative.to_owned()),
+                file_name: Set(file_name),
+                size_bytes: Set(size_bytes),
+                sha256: Set(artifact.sha256.clone()),
+                updated_at: Set(cratestack_common::time::now().fixed_offset()),
+                ..Default::default()
+            }
+            .update(&self.db)
+            .await
+            .map_err(map_db_error)?;
+        }
+        accumulator.record_imported(
+            relative.to_owned(),
+            LocalScanFileType::MetadataRecord,
+            1,
+            "已按本地磁盘刷新 Cargo registry 版本记录",
+        );
+        Ok(())
+    }
+
+    /// 构建正式存储的本地文件索引。
+    pub(super) async fn build_local_file_index(
+        &self,
+        storage_root: &Path,
+        dry_run: bool,
+    ) -> Result<LocalFileIndex, AppError> {
+        let mut files = Vec::new();
+        for root in [
+            storage_root.join("cargo"),
+            storage_root.join("rustup").join("dist-cache"),
+            storage_root.join("rustup").join("uploads"),
+        ] {
+            if root.is_dir() {
+                collect_files(&root, &mut files);
+            }
+        }
+        files.retain(|path| is_indexable_file(path));
+        files.sort();
+        let digests = self.sha256.index_files_by_sha256(&files, !dry_run).await?;
+        Ok(LocalFileIndex::from_digests(digests))
+    }
+
+    /// 对账 Cargo 正式存储。
+    pub(super) async fn reconcile_cargo_storage(
+        &self,
+        storage_root: &Path,
+        accumulator: &mut LocalScanAccumulator,
+    ) -> Result<(), AppError> {
+        let cargo_root = storage_root.join("cargo");
+        if !cargo_root.is_dir() {
+            return Ok(());
+        }
+        let mut files = Vec::new();
+        collect_crate_files(&cargo_root, &mut files);
+        files.sort();
+        for file in files {
+            accumulator.increment_scanned();
+            let relative = match file.strip_prefix(storage_root) {
+                Ok(value) => value.to_string_lossy().replace('\\', "/"),
+                Err(_) => {
+                    accumulator.record_failed(
+                        to_slash_path(&file),
+                        LocalScanFileType::CargoCrate,
+                        "文件不在存储根目录内",
+                    );
+                    continue;
+                }
+            };
+            if let Err(error) = self
+                .reconcile_cargo_crate(&file, &relative, accumulator)
+                .await
+            {
+                accumulator.record_failed(relative, LocalScanFileType::CargoCrate, error.message());
+            }
+        }
+        Ok(())
+    }
+
+    /// 对账单条 Cargo crate 文件。
+    pub(super) async fn reconcile_cargo_crate(
+        &self,
+        file: &Path,
+        relative: &str,
+        accumulator: &mut LocalScanAccumulator,
+    ) -> Result<(), AppError> {
+        let write_cache = !accumulator.dry_run;
+        let sha256 = self.sha256.sha256(file, write_cache).await?;
+        let size_bytes = file_size(file);
+        let existing = ArtifactEntity::find()
+            .filter(ArtifactColumn::Kind.eq(ARTIFACT_KIND_CARGO_CRATE))
+            .filter(ArtifactColumn::Sha256.eq(sha256.as_str()))
+            .one(&self.db)
+            .await
+            .map_err(map_db_error)?;
+        if let Some(artifact) = existing {
+            let differs = artifact.size_bytes != size_bytes
+                || artifact.storage_path != relative
+                || !artifact.sha256.eq_ignore_ascii_case(&sha256);
+            if differs && !accumulator.dry_run {
+                artifact::ActiveModel {
+                    id: sea_orm::ActiveValue::Unchanged(artifact.id),
+                    storage_path: Set(relative.to_owned()),
+                    size_bytes: Set(size_bytes),
+                    sha256: Set(sha256.clone()),
+                    updated_at: Set(cratestack_common::time::now().fixed_offset()),
+                    ..Default::default()
+                }
+                .update(&self.db)
+                .await
+                .map_err(map_db_error)?;
+                accumulator.record_imported(
+                    relative,
+                    LocalScanFileType::CargoCrate,
+                    1,
+                    "已按本地磁盘刷新制品记录",
+                );
+            } else {
+                accumulator.record_skipped(
+                    relative,
+                    LocalScanFileType::CargoCrate,
+                    1,
+                    "制品已按本地磁盘登记",
+                );
+            }
+            self.ensure_crate_version_for_path(&artifact, file, relative, &sha256, accumulator)
+                .await?;
+            self.sync_crate_version_storage_path(&artifact, file, relative, accumulator)
+                .await?;
+            return Ok(());
+        }
+        let metadata = LocalScanService::read_crate_metadata(file).await?;
+        let registry = infer_registry_code(relative, DEFAULT_REGISTRY);
+        let source = crate::rebuild::infer_artifact_source(relative);
+        let crate_name = CargoIndexPath::normalize_crate_name(&metadata.name);
+        let file_name = file
+            .file_name()
+            .and_then(|value| value.to_str())
+            .unwrap_or_default()
+            .to_owned();
+        if accumulator.dry_run {
+            accumulator.record_imported(
+                relative,
+                LocalScanFileType::CargoCrate,
+                1,
+                "预检: 将补登记直接拷贝的 crate 文件",
+            );
+            return Ok(());
+        }
+        let now = cratestack_common::time::now().fixed_offset();
+        let inserted = artifact::ActiveModel {
+            kind: Set(ARTIFACT_KIND_CARGO_CRATE),
+            source: Set(source),
+            package_name: Set(Some(crate_name.clone())),
+            package_version: Set(Some(metadata.version.clone())),
+            file_name: Set(file_name),
+            storage_path: Set(relative.to_owned()),
+            size_bytes: Set(size_bytes),
+            sha256: Set(sha256.clone()),
+            content_type: Set(Some(CRATE_CONTENT_TYPE.to_owned())),
+            created_at: Set(now),
+            updated_at: Set(now),
+            ..Default::default()
+        }
+        .insert(&self.db)
+        .await
+        .map_err(map_db_error)?;
+        let existing =
+            find_crate_version(&self.db, &registry, &crate_name, &metadata.version).await?;
+        if existing.is_none() {
+            version_active_model(
+                &registry,
+                &crate_name,
+                &metadata,
+                &inserted,
+                &sha256,
+                CRATE_VERSION_SOURCE_LOCAL_SCAN,
+                now,
+            )?
+            .insert(&self.db)
+            .await
+            .map_err(map_db_error)?;
+        }
+        accumulator.record_imported(
+            relative,
+            LocalScanFileType::CargoCrate,
+            1,
+            "已补登记直接拷贝的 crate 文件",
+        );
+        Ok(())
+    }
+
+    /// 按已存在 artifact 补齐版本元数据。
+    pub(super) async fn ensure_crate_version_for_path(
+        &self,
+        artifact: &artifact::Model,
+        file: &Path,
+        relative: &str,
+        sha256: &str,
+        accumulator: &mut LocalScanAccumulator,
+    ) -> Result<(), AppError> {
+        let metadata = match LocalScanService::read_crate_metadata(file).await {
+            Ok(value) => value,
+            Err(error) => {
+                accumulator.record_failed(
+                    relative.to_owned(),
+                    LocalScanFileType::CargoCrate,
+                    error.message(),
+                );
+                return Ok(());
+            }
+        };
+        let registry = infer_registry_code(relative, DEFAULT_REGISTRY);
+        let crate_name = CargoIndexPath::normalize_crate_name(&metadata.name);
+        let existing =
+            find_crate_version(&self.db, &registry, &crate_name, &metadata.version).await?;
+        if existing.is_none() {
+            if !accumulator.dry_run {
+                version_active_model(
+                    &registry,
+                    &crate_name,
+                    &metadata,
+                    artifact,
+                    sha256,
+                    CRATE_VERSION_SOURCE_LOCAL_SCAN,
+                    cratestack_common::time::now().fixed_offset(),
+                )?
+                .insert(&self.db)
+                .await
+                .map_err(map_db_error)?;
+            }
+            accumulator.record_imported(
+                relative.to_owned(),
+                LocalScanFileType::CargoCrate,
+                1,
+                "已补齐 Cargo registry 版本元数据",
+            );
+        }
+        Ok(())
+    }
+}
+
+/// 错误消息里展示的绝对路径，统一使用正斜杠。
+fn display_path(path: &Path) -> String {
+    to_slash_path(path)
+}
+
+/// 存储根配置提示：说明相对路径的解析基准与覆盖方式。
+fn storage_root_hint() -> String {
+    let cwd = std::env::current_dir()
+        .map(|dir| to_slash_path(&dir))
+        .unwrap_or_else(|_| "未知".to_owned());
+    format!(
+        "storage.root 为相对路径时按进程工作目录解析，当前工作目录为 {cwd}，可用环境变量 CRATESTACK_STORAGE__ROOT 指定绝对路径"
+    )
+}

@@ -57,7 +57,7 @@ src/views/       按业务域分目录的页面
 - 组件内用 `const { t } = useI18n()` 或模板 `$t`（`globalInjection: true`）；拦截器、枚举映射、路由守卫等非组件模块用 `src/i18n/index.ts` 导出的 `translate(key, named?)`。**禁止在模块顶层求值 `t()` 并缓存成常量**（语言切换不会更新），需要动态文案时用 `computed`。
 - 业务枚举标签在 `src/api/enums.ts` 里保存的是 i18n 键（如 `1: ['enum.jobStatus.1', 'success']`）：渲染用 `labelOf(options, code)` / `tagTypeOf(options, code)`，遍历选项用 `textOf(option)`，禁止直接渲染 `option.label`。
 - 路由 `meta.title` 存的是 `menu.*` 键而不是中文：`router.beforeEach` 里翻译后写入 `document.title`，侧栏、面包屑、页签都在渲染点调 `t()`。页签标题在语言切换后用 `router.resolve(path).meta.title` 重算，不要持久化翻译结果。
-- 语言与主题偏好由 `src/store/preference.ts`（Pinia）统一持有：语言持久化键 `rust-rsp-locale`、主题键 `rust-rsp-theme`（`light` / `dark` / `auto`）。切换入口只在 `src/layout/components/Navbar.vue`，页面不要各自实现。
+- 语言与主题偏好由 `src/store/preference.ts`（Pinia）统一持有：语言持久化键 `cratestack-locale`、主题键 `cratestack-theme`（`light` / `dark` / `auto`）。切换入口只在 `src/layout/components/Navbar.vue`，页面不要各自实现。
 - 深色模式：Element Plus 深色主题靠 `html.dark` + `element-plus/theme-chalk/dark/css-vars.css`（已在 `main.ts` 引入）。本项目的自有配色一律走 `src/styles/index.css` 顶部的 `--app-*` CSS 变量（`--app-shell-bg`、`--app-surface-bg`、`--app-surface-border`、`--app-text-title|body|muted`、`--app-table-head-bg|text`、`--app-menu-active-bg`、`--app-drawer-bg`、`--app-code-bg|text`），`html.dark` 里成对覆盖；**页面与组件禁止再写死颜色**，在模板里用 `text-app-muted` / `bg-app-surface` / `border-app-border` 这类 UnoCSS 语义色，需要 Element Plus 主题色时用 `text-el-primary` 等映射（见 `uno.config.ts` 的 `theme.colors`）。
 - 主题在应用挂载前由 `main.ts` 调 `applyTheme(readThemeMode())` 落地，避免深色用户看到白屏闪烁；`auto` 模式通过 `matchMedia('(prefers-color-scheme: dark)')` 跟随系统，监听在 `preference.init()` 里注册。
 
@@ -68,15 +68,15 @@ src/views/       按业务域分目录的页面
 - 普通接口返回 `ApiResult<T>`，由 `http.ts` 统一解包；分页返回 `PageResult<T>`。
 - Cargo 协议接口（`/api/cargo/{registryCode}/**`）不包 `ApiResult`，且 token 是原始 `Authorization` 值而不是 `Bearer`：这类请求必须走 `rawAuthorization` 并设置 `skipErrorMessage`，由页面自行展示错误。
 - 下载接口返回二进制流，禁止当作 `ApiResult` 解析；文件名从 `Content-Disposition` 解析。
-- 所有请求自动携带 `X-Request-Id`；管理端鉴权优先用 `POST /api/admin/session` 换取的同源 Cookie（`HttpOnly`，`withCredentials: true` 自动携带），未登录但本地存有共享令牌时才退回 `Authorization: Bearer <token>`（`localStorage` 键 `rust-rsp-admin-token`）。
+- 所有请求自动携带 `X-Request-Id`；管理端鉴权优先用 `POST /api/admin/session` 换取的同源 Cookie（`HttpOnly`，`withCredentials: true` 自动携带），未登录但本地存有共享令牌时才退回 `Authorization: Bearer <token>`（`localStorage` 键 `cratestack-admin-token`）。
 
 ## 工程约束
 
 - 后端没有 CORS 配置：开发态必须走 `vite` 代理（`VITE_APP_BASE_API=/dev-api` 改写为 `/api`），生产态必须与后端同源反代，禁止直连跨域。
 - 大文件必须走分片上传，禁止一次性读入内存：Cargo 离线包用 `chunkUpload.uploadFileInChunks`，rustup 分卷用 `rustupBundle.uploadRustupVolumeInChunks`。两者分片大小都以服务端返回为准（`chunkSize`，来自 `[chunk_upload] default_chunk_size`，默认 64 MiB），前端不做硬编码假设。
 - 分片并发与退避重试统一来自 `src/api/uploadRetry.ts`（`DEFAULT_UPLOAD_CONCURRENCY = 3`、`DEFAULT_RETRY_LIMIT = 3`、1s/2s/4s 指数退避），新增加分片能力时复用该模块，不要各写一套。
-- 上传会话的断点续传记录统一走 `src/utils/uploadResume.ts`（键前缀 `rust-rsp-upload-resume:`，作用域按仓库隔离，有效期 `UPLOAD_RESUME_TTL_MS = 24 * 60 * 60 * 1000` 对齐 `[chunk_upload] session_ttl_ms`）。页面在会话创建或恢复后调用 `saveUploadResume`，导入完成后调用 `clearUploadResume`，禁止各自读写 `localStorage`。
-- 下载断点续传统一走 `src/api/download.ts` 与 `src/utils/downloadResume.ts`（键前缀 `rust-rsp-download-resume:`，有效期 `DOWNLOAD_RESUME_TTL_MS = 24 * 60 * 60 * 1000`）：仅 GET 且无请求体的下载可续传，靠 `Range` + `If-Range` 配合 ETag 与总长校验；POST 导出每次生成新包，禁止续传。
+- 上传会话的断点续传记录统一走 `src/utils/uploadResume.ts`（键前缀 `cratestack-upload-resume:`，作用域按仓库隔离，有效期 `UPLOAD_RESUME_TTL_MS = 24 * 60 * 60 * 1000` 对齐 `[chunk_upload] session_ttl_ms`）。页面在会话创建或恢复后调用 `saveUploadResume`，导入完成后调用 `clearUploadResume`，禁止各自读写 `localStorage`。
+- 下载断点续传统一走 `src/api/download.ts` 与 `src/utils/downloadResume.ts`（键前缀 `cratestack-download-resume:`，有效期 `DOWNLOAD_RESUME_TTL_MS = 24 * 60 * 60 * 1000`）：仅 GET 且无请求体的下载可续传，靠 `Range` + `If-Range` 配合 ETag 与总长校验；POST 导出每次生成新包，禁止续传。
 - 二进制下载用 `saveDownload({ formData })` 提交 multipart（如本地打包）：`download.ts` 的流式与 Blob 兜底两条路径都必须原样透传 `formData`，且不得手动设置 `Content-Type`（boundary 由浏览器生成，手写会导致服务端解析不到任何文件、返回 400）。
 - 版本类下拉的候选项必须来自服务端已有数据：rustup 导出/导入版本取自 `fetchAllRustupSnapshots()` 汇总的已同步快照版本，同步任务的目标版本取自版本目录 `fetchRustupSyncVersionOptions()`（`GET /api/rustup/releases`，只含 `available = true` 的记录）。导出与同步任务侧禁止 `allow-create` 让人手填不存在的版本；只有导入侧允许手填，因为包内版本可能尚未同步到本地。
 - 目标平台 / 组件列表的候选项统一来自 `GET /api/rustup/catalog`（`src/api/rustup.ts` 的 `fetchRustupCatalog`，模块内缓存一次 Promise），导出页的平台范围、组件组、压缩格式、提升 channel 也由该端点下发；`RustupTransferPage.vue` 里的 `FALLBACK_*` 常量只作目录不可用时的兜底，禁止在页面里手抄 triple 或新增预设常量。
@@ -100,7 +100,7 @@ src/views/       按业务域分目录的页面
 
 ## 访问级别与菜单过滤
 
-- 后端按「路径 + 方法」把每个接口归到四级访问级别：`0` 匿名、`1` 只读、`2` 运维、`3` 超级用户（定义在 `crates/rsp-common/src/auth.rs`）。
+- 后端按「路径 + 方法」把每个接口归到四级访问级别：`0` 匿名、`1` 只读、`2` 运维、`3` 超级用户（定义在 `crates/cratestack-common/src/auth.rs`）。
 - 前端对应常量在 `src/store/session.ts`：`LEVEL_ANONYMOUS`、`LEVEL_VIEWER`、`LEVEL_OPERATOR`、`LEVEL_SUPER_ADMIN`；`session.effectiveLevel` 在认证关闭时按超级用户处理。
 - 路由必须在 `meta.level` 声明进入该页面所需级别，`router.beforeEach` 会拦下不足的访问并跳转 `/system/session?redirect=<原路径>`。
 - 侧栏菜单由 `filterMenu(menuItems, session.effectiveLevel)` 裁剪，不要在组件里手写可见性判断。

@@ -139,7 +139,7 @@ def expand_response_files(argv):
             expanded.append(arg)
             continue
         handle = tempfile.NamedTemporaryFile(
-            "w", suffix=".rsp", delete=False, encoding="utf-8", errors="surrogateescape"
+            "w", suffix=".cratestack", delete=False, encoding="utf-8", errors="surrogateescape"
         )
         with handle:
             handle.write(chr(10).join(filtered) + chr(10))
@@ -434,7 +434,7 @@ def main() -> int:
             ensure_rust_target(target["triple"])
     for target in targets:
         env, flags = build_env(target, host)
-        cmd = [cargo, "build", "--locked", "-p", "rsp-server", "--target", target["triple"]]
+        cmd = [cargo, "build", "--locked", "-p", "cratestack-server", "--target", target["triple"]]
         if args.profile == "release":
             cmd.append("--release")
         if flags:

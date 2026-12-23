@@ -1,14 +1,14 @@
 [workspace]
 resolver = "3"
 members = [
-    "crates/rsp-common",
-    "crates/rsp-config",
-    "crates/rsp-infra",
-    "crates/rsp-platform",
-    "crates/rsp-cargo",
-    "crates/rsp-rustup",
-    "crates/rsp-api",
-    "apps/rsp-server",
+    "crates/cratestack-common",
+    "crates/cratestack-config",
+    "crates/cratestack-infra",
+    "crates/cratestack-platform",
+    "crates/cratestack-cargo",
+    "crates/cratestack-rustup",
+    "crates/cratestack-api",
+    "apps/cratestack-server",
 ]
 
 [workspace.package]
@@ -26,13 +26,13 @@ codegen-units = 4
 strip = "symbols"
 
 [workspace.dependencies]
-rsp-common = { path = "crates/rsp-common" }
-rsp-config = { path = "crates/rsp-config" }
-rsp-infra = { path = "crates/rsp-infra" }
-rsp-platform = { path = "crates/rsp-platform" }
-rsp-cargo = { path = "crates/rsp-cargo" }
-rsp-rustup = { path = "crates/rsp-rustup" }
-rsp-api = { path = "crates/rsp-api" }
+cratestack-common = { path = "crates/cratestack-common" }
+cratestack-config = { path = "crates/cratestack-config" }
+cratestack-infra = { path = "crates/cratestack-infra" }
+cratestack-platform = { path = "crates/cratestack-platform" }
+cratestack-cargo = { path = "crates/cratestack-cargo" }
+cratestack-rustup = { path = "crates/cratestack-rustup" }
+cratestack-api = { path = "crates/cratestack-api" }
 
 axum = { version = "0.8", features = ["multipart"] }
 tokio = { version = "1", features = ["full"] }

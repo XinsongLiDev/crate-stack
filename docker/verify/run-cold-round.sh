@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # 在宿主机执行一轮完全冷启动验证：
-#   1) 用当前工作区编译的 release rsp-server，清空本机数据目录 ./data（含默认 SQLite 数据库）；
+#   1) 用当前工作区编译的 release cratestack-server，清空本机数据目录 ./data（含默认 SQLite 数据库）；
 #      PostgreSQL 模式下为本轮创建全新的主机库与容器内验证库，轮末删除；
 #   2) 以空库、空存储启动本机服务并断言冷态（仓库 2 条，crate/快照/channel/任务/代理缓存均为空）；
-#   3) 在全新的 rsp-verify:base 容器（无 Rust、空 CARGO_HOME/RUSTUP_HOME）内通过该服务拉取
+#   3) 在全新的 cratestack-verify:base 容器（无 Rust、空 CARGO_HOME/RUSTUP_HOME）内通过该服务拉取
 #      rustup-init、工具链、目标平台与 Cargo 依赖并编译，再在容器内初始化全新后端并执行全量集成测试。
 # 用法：bash docker/verify/run-cold-round.sh sqlite|postgres
 set -euo pipefail
@@ -19,17 +19,17 @@ export PATH="${HOME}/.cargo/bin:${PATH}"
 command -v docker >/dev/null 2>&1 || { echo "需要 docker" >&2; exit 1; }
 command -v python3 >/dev/null 2>&1 || { echo "需要 python3" >&2; exit 1; }
 
-SERVICE_BASE="${RSP_SERVICE_BASE:-http://172.17.0.1:18090}"
+SERVICE_BASE="${CRATESTACK_SERVICE_BASE:-http://172.17.0.1:18090}"
 case "$SERVICE_BASE" in
   http://localhost*|http://127.0.0.1*|https://localhost*|https://127.0.0.1*)
-    echo "RSP_SERVICE_BASE 不能是 localhost/127.0.0.1：verify 容器访问不到宿主 loopback，请改用 docker0 网关或宿主 IP" >&2
+    echo "CRATESTACK_SERVICE_BASE 不能是 localhost/127.0.0.1：verify 容器访问不到宿主 loopback，请改用 docker0 网关或宿主 IP" >&2
     exit 2 ;;
   http://*|https://*) ;;
-  *) echo "RSP_SERVICE_BASE 必须是 http:// 或 https:// 地址" >&2; exit 2 ;;
+  *) echo "CRATESTACK_SERVICE_BASE 必须是 http:// 或 https:// 地址" >&2; exit 2 ;;
 esac
 HOST_PORT="$(python3 -c "import sys, urllib.parse as u; p = u.urlparse(sys.argv[1]); print(p.port or (443 if p.scheme == 'https' else 80))" "$SERVICE_BASE")"
 if [ "$(python3 -c "import sys, urllib.parse as u; p = u.urlparse(sys.argv[1]); print(p.path.rstrip('/'))" "$SERVICE_BASE")" != "" ]; then
-  echo "RSP_SERVICE_BASE 不能带路径" >&2; exit 2
+  echo "CRATESTACK_SERVICE_BASE 不能带路径" >&2; exit 2
 fi
 
 DATA_DIR="$ROOT/data"
@@ -54,10 +54,10 @@ esac
 GIT_BRANCH="${VERIFY_GIT_BRANCH:-main}"
 RUST_VERSION="${VERIFY_RUST_VERSION:-1.99.0}"
 TARGET="${VERIFY_TARGET:-x86_64-unknown-linux-musl}"
-IMAGE="${VERIFY_IMAGE:-rsp-verify:base}"
+IMAGE="${VERIFY_IMAGE:-cratestack-verify:base}"
 
 if ! python3 -c "import socket, sys; s = socket.socket(); s.bind(('0.0.0.0', int(sys.argv[1]))); s.close()" "$HOST_PORT" 2>/dev/null; then
-  echo "端口 $HOST_PORT 已被占用，请先停止占用进程，或用 RSP_SERVICE_BASE 指定其它地址" >&2
+  echo "端口 $HOST_PORT 已被占用，请先停止占用进程，或用 CRATESTACK_SERVICE_BASE 指定其它地址" >&2
   exit 1
 fi
 
@@ -65,10 +65,10 @@ echo "== 0. 准备验证镜像与 release 二进制（本机清理前）"
 if ! docker image inspect "$IMAGE" >/dev/null 2>&1; then
   docker build -f "$ROOT/docker/Dockerfile.verify" -t "$IMAGE" "$ROOT"
 fi
-(cd "$ROOT" && cargo build --release --locked -p rsp-server)
+(cd "$ROOT" && cargo build --release --locked -p cratestack-server)
 
 HOST_PID=""
-WORK_TMP="$(mktemp -d "${TMPDIR:-/tmp}/rsp-cold-round-XXXXXX")"
+WORK_TMP="$(mktemp -d "${TMPDIR:-/tmp}/cratestack-cold-round-XXXXXX")"
 HOST_LOG="$WORK_TMP/host-server.log"
 PG_ADMIN_URL="${VERIFY_PG_ADMIN_URL:-}"
 PG_URL_BASE="${VERIFY_PG_URL_BASE:-}"
@@ -112,7 +112,7 @@ cleanup() {
   local status=$?
   trap - EXIT
   if [ "$status" -ne 0 ] && [ -f "$HOST_LOG" ]; then
-    echo "--- 本机 rsp-server 日志末尾 ---" >&2
+    echo "--- 本机 cratestack-server 日志末尾 ---" >&2
     tail -n 80 "$HOST_LOG" >&2
     echo "完整日志保留在 $HOST_LOG" >&2
   fi
@@ -137,8 +137,8 @@ if [ "$BACKEND" = postgres ]; then
     echo "VERIFY_PG_URL_BASE 中的用户名不合法: $PG_ROLE" >&2; exit 2
   fi
   STAMP="$(date +%Y%m%d%H%M%S)_$$"
-  PG_HOST_DB="rsp_cold_host_$STAMP"
-  PG_VERIFY_DB="rsp_cold_verify_$STAMP"
+  PG_HOST_DB="cratestack_cold_host_$STAMP"
+  PG_VERIFY_DB="cratestack_cold_verify_$STAMP"
   for db in "$PG_HOST_DB" "$PG_VERIFY_DB"; do
     if [ -n "$PG_ROLE" ]; then
       run_psql -c "CREATE DATABASE \"$db\" OWNER \"$PG_ROLE\""
@@ -181,25 +181,25 @@ PY
   fi
   VERIFY_PG_URL="$CONTAINER_PG_URL_BASE/$PG_VERIFY_DB"
 else
-  HOST_DB_URL="sqlite://$DATA_DIR/rsp.db"
+  HOST_DB_URL="sqlite://$DATA_DIR/cratestack.db"
 fi
 
-echo "== 2. 以空库、空存储启动本机 release rsp-server（保留默认 request_timeout_ms=30000）"
+echo "== 2. 以空库、空存储启动本机 release cratestack-server（保留默认 request_timeout_ms=30000）"
 (
   for name in $(compgen -e); do
-    case "$name" in RSP_*) unset "$name" ;; esac
+    case "$name" in CRATESTACK_*) unset "$name" ;; esac
   done
-  export RSP_SERVER__HOST=0.0.0.0
-  export RSP_SERVER__PORT="$HOST_PORT"
-  export RSP_SERVER__PUBLIC_BASE_URL="$SERVICE_BASE"
-  export RSP_STORAGE__ROOT="$DATA_DIR"
-  export RSP_DATABASE__URL="$HOST_DB_URL"
-  export RSP_DEPLOYMENT__MODE=auto
-  export RSP_LOGGING__FILE_ENABLED=false
-  export RSP_LOGGING__CONSOLE_ENABLED=true
-  export RSP_EXPORT_CAPACITY__MIN_FREE_BYTES=0
-  export RSP_IMPORT_CAPACITY__MIN_FREE_BYTES=0
-  exec "$ROOT/target/release/rsp-server" --config "$ROOT/config/default.toml"
+  export CRATESTACK_SERVER__HOST=0.0.0.0
+  export CRATESTACK_SERVER__PORT="$HOST_PORT"
+  export CRATESTACK_SERVER__PUBLIC_BASE_URL="$SERVICE_BASE"
+  export CRATESTACK_STORAGE__ROOT="$DATA_DIR"
+  export CRATESTACK_DATABASE__URL="$HOST_DB_URL"
+  export CRATESTACK_DEPLOYMENT__MODE=auto
+  export CRATESTACK_LOGGING__FILE_ENABLED=false
+  export CRATESTACK_LOGGING__CONSOLE_ENABLED=true
+  export CRATESTACK_EXPORT_CAPACITY__MIN_FREE_BYTES=0
+  export CRATESTACK_IMPORT_CAPACITY__MIN_FREE_BYTES=0
+  exec "$ROOT/target/release/cratestack-server" --config "$ROOT/config/default.toml"
 ) >>"$HOST_LOG" 2>&1 &
 HOST_PID=$!
 
@@ -208,13 +208,13 @@ READY=0
 for _ in $(seq 1 90); do
   if curl -fsS "$HOST_BASE/api/health" >/dev/null 2>&1; then READY=1; break; fi
   if ! kill -0 "$HOST_PID" 2>/dev/null; then
-    echo "本机 rsp-server 启动失败：" >&2
+    echo "本机 cratestack-server 启动失败：" >&2
     cat "$HOST_LOG" >&2
     exit 1
   fi
   sleep 1
 done
-if [ "$READY" != 1 ]; then echo "等待本机 rsp-server 健康检查超时" >&2; exit 1; fi
+if [ "$READY" != 1 ]; then echo "等待本机 cratestack-server 健康检查超时" >&2; exit 1; fi
 grep -a -q "数据库迁移完成" "$HOST_LOG"
 APPLIED_COUNT="$(grep -a -c "已应用迁移" "$HOST_LOG" || true)"
 EXPECTED_MIGRATIONS="$(ls "$ROOT"/migrations/sqlite/*.sql | wc -l | tr -d ' ')"
@@ -258,7 +258,7 @@ assert cache["page"]["items"] == [], f"代理缓存列表应为空: {cache['page
 
 print("冷态断言通过：仓库 2 条，crate/快照/channel/任务/代理缓存均为空")
 PY
-LEFTOVER_FILES="$(find "$DATA_DIR" -type f ! -name "rsp.db" ! -name "rsp.db-wal" ! -name "rsp.db-shm" -print -quit 2>/dev/null || true)"
+LEFTOVER_FILES="$(find "$DATA_DIR" -type f ! -name "cratestack.db" ! -name "cratestack.db-wal" ! -name "cratestack.db-shm" -print -quit 2>/dev/null || true)"
 if [ -n "$LEFTOVER_FILES" ]; then
   echo "全新启动后存储目录不应存在缓存文件，发现: $LEFTOVER_FILES" >&2; exit 1
 fi
@@ -266,7 +266,7 @@ fi
 echo "== 3. 在全新无 Rust 容器内冷启动拉取并执行集成测试（$BACKEND）"
 DOCKER_ENV=(
   -e "VERIFY_BACKEND=$BACKEND"
-  -e "RSP_SERVICE_BASE=$SERVICE_BASE"
+  -e "CRATESTACK_SERVICE_BASE=$SERVICE_BASE"
   -e "VERIFY_GIT_URL=$GIT_URL"
   -e "VERIFY_GIT_BRANCH=$GIT_BRANCH"
   -e "VERIFY_RUST_VERSION=$RUST_VERSION"
@@ -275,7 +275,7 @@ DOCKER_ENV=(
 if [ "$BACKEND" = postgres ]; then
   DOCKER_ENV+=(-e "VERIFY_PG_URL=$VERIFY_PG_URL")
 fi
-docker run --rm --name "rsp-cold-verify-$$" "${DOCKER_ENV[@]}" \
+docker run --rm --name "cratestack-cold-verify-$$" "${DOCKER_ENV[@]}" \
   -v "$ROOT/docker/verify/verify.sh:/verify.sh:ro" "$IMAGE" bash /verify.sh
 
 echo "== COLD ROUND OK ($BACKEND)"

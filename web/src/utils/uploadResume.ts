@@ -6,7 +6,7 @@
  */
 
 /** 本地存储键前缀。 */
-const STORAGE_PREFIX = 'rust-rsp-upload-resume:';
+const STORAGE_PREFIX = 'cratestack-upload-resume:';
 
 /**
  * 记录有效期，与服务端 `[chunk_upload] session_ttl_ms` 默认值 `86400000`（24 小时）一致。

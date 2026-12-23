@@ -45,7 +45,7 @@ export default {
   'transfer.cargo.import.sourceHint': 'Multi-volume bundles are split by an export task; upload the volume manifest together with every volume in one request, without chunking. Repository sets are produced by an export task and the manifest maps every zip to its registry',
   'transfer.cargo.import.source.set': 'Repository set',
   'transfer.cargo.import.setManifest': 'Set manifest',
-  'transfer.cargo.import.setManifestPlaceholder': 'No set manifest selected (rust-rsp-cargo-repositories-*-manifest.json)',
+  'transfer.cargo.import.setManifestPlaceholder': 'No set manifest selected (cratestack-cargo-repositories-*-manifest.json)',
   'transfer.cargo.import.setBundleLabel': 'Repository zips',
   'transfer.cargo.import.setBundlePlaceholder': 'Select every repository zip in set manifest order (.zip, multiple allowed)',
   'transfer.cargo.import.setSubmit': 'Import {n} repository bundles',

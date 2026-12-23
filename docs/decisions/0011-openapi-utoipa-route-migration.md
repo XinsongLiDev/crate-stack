@@ -30,7 +30,7 @@
    `UtoipaMethodRouter`，遍历 `paths.paths` 同时注册 axum 路由并追加 `(路径, PathItem)` 条目；
    `paths_from` 仍负责把同一路径的条目合并为 `Paths`。不再在路由模块调用 `documented()` 与
    `op()`。
-3. **响应使用类型化 marker**。`crates/rsp-api/src/openapi/responses.rs` 定义实现
+3. **响应使用类型化 marker**。`crates/cratestack-api/src/openapi/responses.rs` 定义实现
    `IntoResponses` 的 marker：统一响应 `ApiOk<T>`、`ApiPage<T>`、`ApiArray<T>`、`ApiNoData`、
    `ApiString`、`ApiListOrPage<T>`、`ApiJobResult<T>`；二进制/文本响应 `Api*Binary`、
    `ApiHintText`；Cargo 原生协议 `Cargo*`；健康检查 `ApiHealth`、`ApiReadiness`。marker 内部复用
@@ -50,7 +50,7 @@
    模块提交前比对完整 OpenAPI JSON 无差异。
 7. **不引入自动扫描或自定义宏**。不使用 `inventory` / `linkme` 自动发现路由，也不新增仓库内
    过程宏；路由注册保持显式，便于审查新增端点与中间件顺序。依赖新增 `utoipa-axum` 0.3，仅
-   `rsp-api` 使用其 `routes!` 宏。
+   `cratestack-api` 使用其 `routes!` 宏。
 
 ## 后果
 
@@ -60,7 +60,7 @@
    helper 保留为公开底层函数，但路由层不再直接调用，后续可单独评估是否继续收窄。
 - 迁移完成后 `#[utoipa::path]` 的响应 marker 与参数类型承担契约表达，若未来要改变既有文档形状
   （例如给 `i32` 添加 `format` 或让查询参数必填），必须作为有意的契约变更同步更新
-  `crates/rsp-api/tests/openapi.rs` 与相关文档，而不是在迁移中顺手修改。
+  `crates/cratestack-api/tests/openapi.rs` 与相关文档，而不是在迁移中顺手修改。
 - OpenAPI JSON 的逐字段一致性只在本次迁移期间由临时导出 diff 验证；最终由
-  `crates/rsp-api/tests/openapi.rs` 的路径数、操作数、schema 数、引用可解析性与可达性断言持续
+  `crates/cratestack-api/tests/openapi.rs` 的路径数、操作数、schema 数、引用可解析性与可达性断言持续
   守护，未覆盖的字段差异需要依赖代码审查。

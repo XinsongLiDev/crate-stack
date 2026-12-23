@@ -1,0 +1,1216 @@
+//! rustup 快照在线同步：拉取 manifest、落盘缓存并刷新快照元数据。
+//!
+//! 本模块实现 RustupSnapshotOnlineSyncService：
+//!
+//! - 按请求版本推导 manifest 路径，经代理拉取并解析；
+//! - manifest 与 `.sha256` sidecar 落到 `rustup/dist-cache`；
+//! - 在单事务内写入快照、包文件与目标矩阵，并按变化情况重置为待下载；
+//! - 最后重算快照文件计数。
+
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+
+use cratestack_common::{AppError, ErrorCode};
+use cratestack_config::Config;
+use cratestack_infra::db::{error::is_unique_violation, placeholder_of};
+use cratestack_infra::entity::{rustup_package_file, rustup_snapshot, rustup_target_matrix};
+use cratestack_infra::storage::LocalStorage;
+use cratestack_infra::transaction_write;
+use cratestack_platform::proxy::{
+    EffectiveProxyEndpoint, ProxyCacheNamespace, ProxyCacheRequest, ProxyFetcher,
+    ProxyHealthRegistry,
+};
+use sea_orm::sea_query::Expr;
+use sea_orm::{
+    ActiveModelTrait, ColumnTrait, ConnectionTrait, DatabaseConnection, DatabaseTransaction,
+    EntityTrait, FromQueryResult, QueryFilter, Set, Statement,
+};
+
+use crate::manifest::{
+    DIST_MANIFEST_SCAN_DEPTH, RustupManifest, RustupManifestFile, RustupManifestMatrixEntry,
+    collect_manifests, parse_manifest,
+};
+use crate::path::{
+    DIST_CACHE_ROOT, DIST_DIRECTORY, ManifestIdentity, dist_cache_path, identity_from_path,
+    manifest_path_for, normalize_identity, parse_identity,
+};
+use crate::proxy::RUSTUP_REPOSITORY_CODE;
+use crate::registry::{
+    PACKAGE_FILE_STATUS_DOWNLOADED, PACKAGE_FILE_STATUS_FAILED, RUSTUP_CONTENT_TYPE,
+    SNAPSHOT_STATUS_SUCCESS,
+};
+use crate::version::normalize_version;
+use cratestack_platform::proxy::support::rustup_dist_path;
+/// 快照文件计数的聚合结果；空结果集下聚合列返回 NULL，故全部用 Option 承接。
+#[derive(Debug, Default, FromQueryResult)]
+struct SnapshotFileCounters {
+    total_files: Option<i64>,
+    total_bytes: Option<i64>,
+    downloaded_files: Option<i64>,
+    downloaded_bytes: Option<i64>,
+    failed_files: Option<i64>,
+}
+
+/// 快照渠道固定值：按精确版本同步。
+pub const SNAPSHOT_CHANNEL_VERSION: &str = "version";
+/// 快照模式：仅元数据。
+pub const SNAPSHOT_MODE_METADATA: i32 = 1;
+/// 快照包文件与目标矩阵的分块写入大小，避免单条 SQL 绑定参数超过数据库上限。
+const SNAPSHOT_ROW_CHUNK: usize = 500;
+
+/// 快照模式：按选择范围下载。
+pub const SNAPSHOT_MODE_SELECTED: i32 = 2;
+/// 快照模式：全量下载。
+pub const SNAPSHOT_MODE_FULL: i32 = 3;
+/// 快照状态：待下载。
+pub const SNAPSHOT_STATUS_PENDING: i32 = 1;
+/// 发布状态：已发现。
+pub const RELEASE_STATUS_DISCOVERED: i32 = 1;
+/// 包文件状态：待下载。
+pub const PACKAGE_FILE_STATUS_PENDING: i32 = 1;
+/// manifest 变更后等待重新下载的提示。
+pub const SNAPSHOT_STALE_MESSAGE: &str = "manifest 文件集合或校验信息已变化，等待重新下载";
+
+/// 快照在线同步请求。
+#[derive(Debug, Clone, Default)]
+pub struct RustupSnapshotSyncRequest {
+    /// 请求版本，可为 channel、dated channel 或精确版本。
+    pub version: String,
+    /// 同步模式 code，缺省按 METADATA 处理。
+    pub mode: Option<i32>,
+    /// 是否同步 rustup update-root 资源。
+    pub include_rustup: bool,
+    /// host triple 过滤条件。
+    pub host_triples: Vec<String>,
+    /// target triple 过滤条件。
+    pub target_triples: Vec<String>,
+    /// 组件过滤条件。
+    pub components: Vec<String>,
+}
+
+/// 快照在线同步服务。
+#[derive(Debug, Clone)]
+pub struct RustupSnapshotOnlineSyncService {
+    db: DatabaseConnection,
+    storage: LocalStorage,
+    config: Config,
+    fetcher: ProxyFetcher,
+    health: Arc<ProxyHealthRegistry>,
+}
+
+impl RustupSnapshotOnlineSyncService {
+    /// 构造服务。
+    pub fn new(db: DatabaseConnection, config: Config, storage: LocalStorage) -> Self {
+        let health = Arc::new(ProxyHealthRegistry::from_config(&config.proxy.health));
+        let fetcher = ProxyFetcher::new(db.clone(), config.clone(), storage.clone())
+            .with_health(Arc::clone(&health));
+        Self {
+            db,
+            storage,
+            config,
+            fetcher,
+            health,
+        }
+    }
+
+    /// 注入共享的代理健康注册表。
+    pub fn with_health(mut self, health: Arc<ProxyHealthRegistry>) -> Self {
+        self.fetcher = self.fetcher.with_health(Arc::clone(&health));
+        self.health = health;
+        self
+    }
+
+    /// 拉取 manifest 并刷新快照元数据，返回落库后的快照。
+    pub async fn sync_snapshot(
+        &self,
+        request: &RustupSnapshotSyncRequest,
+        endpoints: &[EffectiveProxyEndpoint],
+    ) -> Result<rustup_snapshot::Model, AppError> {
+        let requested = normalize_version(&request.version)?;
+        let mode = resolve_mode(request.mode)?;
+        let identity = parse_identity(&requested)
+            .unwrap_or_else(|| ManifestIdentity::Version(requested.clone()));
+        let requested_manifest = manifest_path_for(&identity);
+        let text = self
+            .fetch_text(endpoints, &requested_manifest)
+            .await
+            .map_err(|error| {
+                AppError::with_message(
+                    ErrorCode::CargoExportDownloadFailed,
+                    "rustup manifest 拉取失败",
+                )
+                .with_source(error)
+            })?;
+        let manifest = parse_manifest(&text, Some(&requested))?;
+        let version = normalize_version(&manifest.version)?;
+        let version_key = if identity.is_dated() {
+            requested.clone()
+        } else {
+            normalize_identity(&version)
+        };
+        let stored_manifest = if identity.is_dated() {
+            requested_manifest.clone()
+        } else {
+            manifest_path_for(&ManifestIdentity::Version(version.clone()))
+        };
+        let relative = self
+            .save_manifest(&stored_manifest, text.as_bytes())
+            .await?;
+        self.cache_sidecar(endpoints, &requested_manifest).await?;
+        if !identity.is_dated() && stored_manifest != requested_manifest {
+            self.cache_sidecar(endpoints, &stored_manifest).await?;
+        }
+        let snapshot = self
+            .persist_snapshot_metadata(
+                &requested,
+                &version,
+                &version_key,
+                &manifest,
+                &relative,
+                mode,
+                None,
+            )
+            .await?;
+        if request.include_rustup {
+            // update-root 与 dist 共用同一批上游：先按 dist 端点过滤 update 端点，
+            // 保证自更新与首次引导两条链路走同一个代理仓库。
+            let service = crate::update_root::RustupUpdateRootSyncService::new(
+                self.db.clone(),
+                self.config.clone(),
+                self.storage.clone(),
+            )
+            .with_health(Arc::clone(&self.health));
+            let rustup_version = service
+                .sync(
+                    &request.host_triples,
+                    &manifest_triples(&manifest),
+                    endpoints,
+                )
+                .await?;
+            tracing::debug!(
+                snapshot_id = snapshot.id,
+                rustup_version,
+                "rustup update-root 预缓存完成"
+            );
+        }
+        Ok(snapshot)
+    }
+
+    async fn fetch_text(
+        &self,
+        endpoints: &[EffectiveProxyEndpoint],
+        manifest_path: &str,
+    ) -> Result<String, AppError> {
+        let root = endpoints
+            .iter()
+            .find_map(EffectiveProxyEndpoint::root)
+            .unwrap_or_default();
+        let upstream_path = rustup_dist_path(root, manifest_path);
+        self.fetcher
+            .fetch_text(
+                endpoints,
+                &upstream_path,
+                usize::try_from(self.config.proxy.cache.max_text_bytes).unwrap_or(usize::MAX),
+            )
+            .await
+    }
+
+    async fn save_manifest(&self, path: &str, bytes: &[u8]) -> Result<String, AppError> {
+        let relative = format!("{}/{}", DIST_CACHE_ROOT, dist_cache_path(path));
+        let storage = self.storage.clone();
+        let target = std::path::PathBuf::from(relative.clone());
+        let payload = bytes.to_vec();
+        tokio::task::spawn_blocking(move || {
+            let mut reader = std::io::Cursor::new(payload);
+            storage.save(&target, &mut reader)
+        })
+        .await
+        .map_err(join_error)??;
+        Ok(relative)
+    }
+
+    async fn cache_sidecar(
+        &self,
+        endpoints: &[EffectiveProxyEndpoint],
+        manifest_path: &str,
+    ) -> Result<(), AppError> {
+        let sidecar = format!("{manifest_path}.sha256");
+        let root = endpoints
+            .iter()
+            .find_map(EffectiveProxyEndpoint::root)
+            .unwrap_or_default();
+        let request = ProxyCacheRequest::new(
+            ProxyCacheNamespace::RustupManifest,
+            RUSTUP_REPOSITORY_CODE,
+            DIST_CACHE_ROOT,
+            dist_cache_path(&sidecar),
+            Some(RUSTUP_CONTENT_TYPE),
+        )?
+        .with_upstream_path(rustup_dist_path(root, &sidecar));
+        match self.fetcher.fetch_object(&request, endpoints).await {
+            Ok(_) => Ok(()),
+            // 部分私有上游不提供 sidecar，缺失时按无校验信息处理。
+            Err(error) if error.code() == ErrorCode::ArtifactFileNotFound => Ok(()),
+            Err(error) => Err(error),
+        }
+    }
+
+    // 请求与清单字段来自上游抓取结果，拆结构体会让调用点重复搬运同一组值。
+    #[allow(clippy::too_many_arguments)]
+    async fn persist_snapshot_metadata(
+        &self,
+        requested: &str,
+        version: &str,
+        version_key: &str,
+        manifest: &RustupManifest,
+        manifest_relative: &str,
+        mode: i32,
+        cached_files: Option<HashMap<String, (String, i64)>>,
+    ) -> Result<rustup_snapshot::Model, AppError> {
+        let db = self.db.clone();
+        let requested = requested.to_owned();
+        let version = version.to_owned();
+        let version_key = version_key.to_owned();
+        let manifest = manifest.clone();
+        let manifest_relative = manifest_relative.to_owned();
+        transaction_write(&db, move |txn| {
+            Box::pin(async move {
+                persist_in_transaction(
+                    txn,
+                    &requested,
+                    &version,
+                    &version_key,
+                    &manifest,
+                    &manifest_relative,
+                    mode,
+                    cached_files,
+                )
+                .await
+            })
+        })
+        .await
+        .map_err(map_txn_error)
+    }
+}
+
+// 事务内持久化需要请求、版本与清单全部字段，保持与 persist_snapshot_metadata 对称。
+#[allow(clippy::too_many_arguments)]
+async fn persist_in_transaction(
+    txn: &DatabaseTransaction,
+    requested: &str,
+    version: &str,
+    version_key: &str,
+    manifest: &RustupManifest,
+    manifest_relative: &str,
+    mode: i32,
+    cached_files: Option<HashMap<String, (String, i64)>>,
+) -> Result<rustup_snapshot::Model, AppError> {
+    let now = cratestack_common::time::now().fixed_offset();
+    let existing = find_by_version_key(txn, version_key).await?;
+    let total_bytes: i64 = manifest.files.iter().map(|file| file.size_bytes).sum();
+    let (snapshot_id, is_new) = match existing {
+        Some(row) => {
+            let mut active = rustup_snapshot::ActiveModel {
+                id: Set(row.id),
+                requested_version: Set(Some(requested.to_owned())),
+                version: Set(version.to_owned()),
+                version_key: Set(Some(version_key.to_owned())),
+                channel: Set(SNAPSHOT_CHANNEL_VERSION.to_owned()),
+                release_date: Set(manifest.release_date.clone()),
+                sync_mode: Set(mode),
+                total_bytes: Set(total_bytes),
+                manifest_path: Set(Some(manifest_relative.to_owned())),
+                error_message: Set(None),
+                updated_at: Set(now),
+                ..Default::default()
+            };
+            if row.release_status.is_none() {
+                active.release_status = Set(Some(RELEASE_STATUS_DISCOVERED));
+            }
+            active.update(txn).await.map_err(map_db_error)?;
+            (row.id, false)
+        }
+        None => {
+            let active = rustup_snapshot::ActiveModel {
+                requested_version: Set(Some(requested.to_owned())),
+                version: Set(version.to_owned()),
+                version_key: Set(Some(version_key.to_owned())),
+                channel: Set(SNAPSHOT_CHANNEL_VERSION.to_owned()),
+                release_date: Set(manifest.release_date.clone()),
+                sync_mode: Set(mode),
+                status: Set(SNAPSHOT_STATUS_SUCCESS),
+                release_status: Set(Some(RELEASE_STATUS_DISCOVERED)),
+                total_files: Set(0),
+                downloaded_files: Set(0),
+                failed_files: Set(0),
+                total_bytes: Set(total_bytes),
+                downloaded_bytes: Set(0),
+                manifest_path: Set(Some(manifest_relative.to_owned())),
+                created_at: Set(now),
+                updated_at: Set(now),
+                ..Default::default()
+            };
+            match active.insert(txn).await {
+                Ok(model) => (model.id, true),
+                Err(error) if is_unique_violation(&error) => {
+                    let row = find_by_version_key(txn, version_key)
+                        .await?
+                        .ok_or_else(|| {
+                            AppError::with_message(
+                                ErrorCode::InternalError,
+                                "rustup 快照并发写入冲突",
+                            )
+                        })?;
+                    let update = rustup_snapshot::ActiveModel {
+                        id: Set(row.id),
+                        total_bytes: Set(total_bytes),
+                        manifest_path: Set(Some(manifest_relative.to_owned())),
+                        error_message: Set(None),
+                        updated_at: Set(now),
+                        ..Default::default()
+                    };
+                    update.update(txn).await.map_err(map_db_error)?;
+                    (row.id, false)
+                }
+                Err(error) => return Err(map_db_error(error)),
+            }
+        }
+    };
+    let files_changed = insert_package_files(txn, snapshot_id, &manifest.files, now).await?;
+    let matrix_changed =
+        insert_matrix_entries(txn, snapshot_id, &manifest.matrix_entries, now).await?;
+    if let Some(cached_files) = cached_files {
+        mark_cached_package_files(txn, snapshot_id, &cached_files, now).await?;
+    }
+    if !is_new && (files_changed || matrix_changed) {
+        let active = rustup_snapshot::ActiveModel {
+            id: Set(snapshot_id),
+            status: Set(SNAPSHOT_STATUS_PENDING),
+            error_message: Set(Some(SNAPSHOT_STALE_MESSAGE.to_owned())),
+            updated_at: Set(now),
+            ..Default::default()
+        };
+        active.update(txn).await.map_err(map_db_error)?;
+    }
+    refresh_file_counters(txn, snapshot_id, now).await?;
+    rustup_snapshot::Entity::find_by_id(snapshot_id)
+        .one(txn)
+        .await
+        .map_err(map_db_error)?
+        .ok_or_else(|| AppError::new(ErrorCode::ArtifactFileNotFound))
+}
+
+async fn find_by_version_key<C>(
+    db: &C,
+    version_key: &str,
+) -> Result<Option<rustup_snapshot::Model>, AppError>
+where
+    C: ConnectionTrait,
+{
+    rustup_snapshot::Entity::find()
+        .filter(rustup_snapshot::Column::VersionKey.eq(version_key))
+        .one(db)
+        .await
+        .map_err(map_db_error)
+}
+
+async fn insert_package_files<C>(
+    db: &C,
+    snapshot_id: i64,
+    files: &[RustupManifestFile],
+    now: chrono::DateTime<chrono::FixedOffset>,
+) -> Result<bool, AppError>
+where
+    C: ConnectionTrait,
+{
+    let existing = rustup_package_file::Entity::find()
+        .filter(rustup_package_file::Column::SnapshotId.eq(snapshot_id))
+        .all(db)
+        .await
+        .map_err(map_db_error)?;
+    let plan = plan_package_files(&existing, files);
+    let mut changed = false;
+    let mut pending: Vec<rustup_package_file::ActiveModel> = Vec::with_capacity(plan.inserts.len());
+    for file in &plan.inserts {
+        pending.push(rustup_package_file::ActiveModel {
+            snapshot_id: Set(snapshot_id),
+            package_name: Set(file.package_name.clone()),
+            component_kind: Set(file.component_kind.clone()),
+            host_triple: Set(Some(file.host_triple.clone())),
+            target_triple: Set(Some(file.target_triple.clone())),
+            file_name: Set(file.file_name.clone()),
+            upstream_url: Set(file.upstream_url.clone()),
+            storage_path: Set(None),
+            sha256: Set(normalize_hash(file.sha256.as_deref())),
+            size_bytes: Set(file.size_bytes),
+            available: Set(file.available),
+            status: Set(PACKAGE_FILE_STATUS_PENDING),
+            retry_count: Set(0),
+            error_message: Set(None),
+            created_at: Set(now),
+            updated_at: Set(now),
+            ..Default::default()
+        });
+    }
+    if !plan.inserts.is_empty() {
+        changed = true;
+    }
+    for (row, file) in &plan.updates {
+        if merge_package_file(db, row, file, now).await? {
+            changed = true;
+        }
+    }
+    // 新文件分块批量插入：一个 manifest 可含数百到数千个文件条目。
+    for chunk in pending.chunks(SNAPSHOT_ROW_CHUNK) {
+        rustup_package_file::Entity::insert_many(chunk.to_vec())
+            .exec_without_returning(db)
+            .await
+            .map_err(map_db_error)?;
+    }
+    // 已下线文件同样合并成一条 UPDATE，避免逐行往返。
+    for chunk in plan.stale.chunks(SNAPSHOT_ROW_CHUNK) {
+        rustup_package_file::Entity::update_many()
+            .col_expr(rustup_package_file::Column::Available, Expr::value(false))
+            .col_expr(rustup_package_file::Column::UpdatedAt, Expr::value(now))
+            .filter(rustup_package_file::Column::Id.is_in(chunk.to_vec()))
+            .exec(db)
+            .await
+            .map_err(map_db_error)?;
+        changed = true;
+    }
+    Ok(changed)
+}
+
+/// 一次 manifest 合并相对既有快照的差异计划。
+///
+/// 规划阶段只做纯内存计算（`by_url`/`seen` 各一次遍历），写入阶段再逐条落库：
+/// 去重与匹配都是 O(1) 哈希查找，整体复杂度 O(n + m)，不再是 O(n²)。
+struct PackageFilePlan<'a> {
+    /// 需要新增的文件，顺序与 manifest 中出现顺序一致。
+    inserts: Vec<&'a RustupManifestFile>,
+    /// 需要合并到既有行的文件。
+    updates: Vec<(&'a rustup_package_file::Model, &'a RustupManifestFile)>,
+    /// 需要标记为下线的既有行 id。
+    stale: Vec<i64>,
+}
+
+fn plan_package_files<'a>(
+    existing: &'a [rustup_package_file::Model],
+    files: &'a [RustupManifestFile],
+) -> PackageFilePlan<'a> {
+    // 唯一索引 `uk_rustup_package_file_snapshot_url` 保证同一快照内 upstream_url 唯一，
+    // 按 URL 一次建哈希索引即可。
+    let mut by_url: HashMap<&str, &rustup_package_file::Model> =
+        HashMap::with_capacity(existing.len());
+    for row in existing {
+        by_url.entry(row.upstream_url.as_str()).or_insert(row);
+    }
+    // 保序去重：`seen` 判重，`inserts`/`updates` 保持 manifest 中的原始顺序。
+    let mut seen: HashSet<&str> = HashSet::with_capacity(files.len());
+    let mut inserts: Vec<&RustupManifestFile> = Vec::new();
+    let mut updates: Vec<(&rustup_package_file::Model, &RustupManifestFile)> =
+        Vec::with_capacity(files.len());
+    for file in files {
+        if !seen.insert(file.upstream_url.as_str()) {
+            continue;
+        }
+        match by_url.get(file.upstream_url.as_str()) {
+            None => inserts.push(file),
+            Some(row) => updates.push((row, file)),
+        }
+    }
+    let stale: Vec<i64> = by_url
+        .values()
+        .filter(|row| row.available && !seen.contains(row.upstream_url.as_str()))
+        .map(|row| row.id)
+        .collect();
+    PackageFilePlan {
+        inserts,
+        updates,
+        stale,
+    }
+}
+
+async fn merge_package_file<C>(
+    db: &C,
+    existing: &rustup_package_file::Model,
+    incoming: &RustupManifestFile,
+    now: chrono::DateTime<chrono::FixedOffset>,
+) -> Result<bool, AppError>
+where
+    C: ConnectionTrait,
+{
+    let incoming_sha = normalize_hash(incoming.sha256.as_deref());
+    let existing_sha = normalize_hash(existing.sha256.as_deref());
+    let size_known = incoming.size_bytes > 0;
+    let content_changed =
+        existing_sha != incoming_sha || (size_known && existing.size_bytes != incoming.size_bytes);
+    let metadata_changed = existing.package_name != incoming.package_name
+        || existing.component_kind != incoming.component_kind
+        || existing.host_triple.as_deref() != Some(incoming.host_triple.as_str())
+        || existing.target_triple.as_deref() != Some(incoming.target_triple.as_str())
+        || existing.file_name != incoming.file_name
+        || content_changed
+        || existing.available != incoming.available;
+    if !metadata_changed {
+        return Ok(false);
+    }
+    let mut active = rustup_package_file::ActiveModel {
+        id: Set(existing.id),
+        package_name: Set(incoming.package_name.clone()),
+        component_kind: Set(incoming.component_kind.clone()),
+        host_triple: Set(Some(incoming.host_triple.clone())),
+        target_triple: Set(Some(incoming.target_triple.clone())),
+        file_name: Set(incoming.file_name.clone()),
+        available: Set(incoming.available),
+        updated_at: Set(now),
+        ..Default::default()
+    };
+    if size_known {
+        active.size_bytes = Set(incoming.size_bytes);
+    }
+    active.sha256 = Set(incoming_sha.clone());
+    if content_changed {
+        active.storage_path = Set(None);
+        active.status = Set(PACKAGE_FILE_STATUS_PENDING);
+        active.retry_count = Set(0);
+        active.error_message = Set(None);
+    }
+    active.update(db).await.map_err(map_db_error)?;
+    Ok(true)
+}
+
+async fn mark_cached_package_files<C>(
+    db: &C,
+    snapshot_id: i64,
+    cached_files: &HashMap<String, (String, i64)>,
+    now: chrono::DateTime<chrono::FixedOffset>,
+) -> Result<(), AppError>
+where
+    C: ConnectionTrait,
+{
+    if cached_files.is_empty() {
+        return Ok(());
+    }
+    let rows = rustup_package_file::Entity::find()
+        .filter(rustup_package_file::Column::SnapshotId.eq(snapshot_id))
+        .all(db)
+        .await
+        .map_err(map_db_error)?;
+    for row in rows {
+        let Some((storage_path, size_bytes)) = cached_files.get(&row.upstream_url) else {
+            continue;
+        };
+        if row.selected
+            && row.status == PACKAGE_FILE_STATUS_DOWNLOADED
+            && row.storage_path.as_deref() == Some(storage_path.as_str())
+            && row.size_bytes == *size_bytes
+        {
+            continue;
+        }
+        let active = rustup_package_file::ActiveModel {
+            id: Set(row.id),
+            selected: Set(true),
+            status: Set(PACKAGE_FILE_STATUS_DOWNLOADED),
+            storage_path: Set(Some(storage_path.clone())),
+            size_bytes: Set(*size_bytes),
+            retry_count: Set(0),
+            error_message: Set(None),
+            updated_at: Set(now),
+            ..Default::default()
+        };
+        active.update(db).await.map_err(map_db_error)?;
+    }
+    Ok(())
+}
+
+struct CachedManifestCandidate {
+    version: String,
+    version_key: String,
+    manifest: RustupManifest,
+    manifest_relative: String,
+    cached_files: HashMap<String, (String, i64)>,
+}
+
+fn scan_cached_manifests(
+    storage: &LocalStorage,
+    existing_versions: &HashSet<String>,
+) -> Result<Vec<CachedManifestCandidate>, AppError> {
+    let root = storage.root();
+    let dist_root = root.join(DIST_CACHE_ROOT).join(DIST_DIRECTORY);
+    if !dist_root.is_dir() {
+        return Ok(Vec::new());
+    }
+    let manifests = collect_manifests(&dist_root, DIST_MANIFEST_SCAN_DEPTH)?;
+    let mut candidates = Vec::new();
+    for path in manifests {
+        let Ok(relative_to_dist) = path.strip_prefix(&dist_root) else {
+            continue;
+        };
+        let relative_to_dist = relative_to_dist.to_string_lossy().replace('\\', "/");
+        let Some(ManifestIdentity::Version(identity_version)) =
+            identity_from_path(&relative_to_dist)
+        else {
+            continue;
+        };
+        let Ok(relative_to_root) = path.strip_prefix(&root) else {
+            continue;
+        };
+        let manifest_relative = relative_to_root.to_string_lossy().replace('\\', "/");
+        let text = match std::fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(error) => {
+                tracing::debug!(path = %path.display(), %error, "读取本地缓存的 rustup manifest 失败");
+                continue;
+            }
+        };
+        let manifest = match parse_manifest(&text, Some(&identity_version)) {
+            Ok(manifest) => manifest,
+            Err(error) => {
+                tracing::debug!(path = %path.display(), %error, "解析本地缓存的 rustup manifest 失败");
+                continue;
+            }
+        };
+        let Ok(version) = normalize_version(&manifest.version) else {
+            continue;
+        };
+        if version != identity_version {
+            continue;
+        }
+        let version_key = normalize_identity(&version);
+        if existing_versions.contains(&version_key) || existing_versions.contains(&version) {
+            continue;
+        }
+        let mut cached_files = HashMap::new();
+        for file in &manifest.files {
+            if !file.available {
+                continue;
+            }
+            let relative = format!(
+                "{}/{}",
+                DIST_CACHE_ROOT,
+                dist_cache_path(&file.upstream_url)
+            );
+            let Ok(metadata) = std::fs::metadata(root.join(&relative)) else {
+                continue;
+            };
+            if !metadata.is_file() {
+                continue;
+            }
+            if file.size_bytes > 0 && i64::try_from(metadata.len()).ok() != Some(file.size_bytes) {
+                continue;
+            }
+            let actual_size = i64::try_from(metadata.len()).unwrap_or(0);
+            cached_files.insert(file.upstream_url.clone(), (relative, actual_size));
+        }
+        if cached_files.is_empty() {
+            // 只有 manifest、没有任何可用包文件缓存时不生成空快照，避免出现
+            // 状态为成功但下载数为 0 的伪快照；等客户端实际缓存包文件后再导入。
+            continue;
+        }
+        candidates.push(CachedManifestCandidate {
+            version,
+            version_key,
+            manifest,
+            manifest_relative,
+            cached_files,
+        });
+    }
+    Ok(candidates)
+}
+
+/// 把本地缓存的精确版本 manifest 导入为可选快照，并把已缓存的包文件标为已下载。
+///
+/// 只处理没有既有快照记录的版本，已有快照仍由同步任务维护选择范围。
+pub async fn import_cached_snapshots(
+    db: &DatabaseConnection,
+    storage: &LocalStorage,
+) -> Result<usize, AppError> {
+    let rows = rustup_snapshot::Entity::find()
+        .all(db)
+        .await
+        .map_err(map_db_error)?;
+    let mut existing_versions = HashSet::new();
+    for row in rows {
+        if let Some(key) = row.version_key {
+            existing_versions.insert(key);
+        }
+        existing_versions.insert(normalize_identity(&row.version));
+        existing_versions.insert(row.version);
+    }
+    let storage_for_scan = storage.clone();
+    let candidates = tokio::task::spawn_blocking(move || {
+        scan_cached_manifests(&storage_for_scan, &existing_versions)
+    })
+    .await
+    .map_err(join_error)??;
+    let mut imported = 0;
+    for candidate in candidates {
+        let created = transaction_write(db, move |txn| {
+            Box::pin(async move {
+                if find_by_version_key(txn, &candidate.version_key)
+                    .await?
+                    .is_some()
+                {
+                    return Ok(false);
+                }
+                persist_in_transaction(
+                    txn,
+                    &candidate.version,
+                    &candidate.version,
+                    &candidate.version_key,
+                    &candidate.manifest,
+                    &candidate.manifest_relative,
+                    SNAPSHOT_MODE_SELECTED,
+                    Some(candidate.cached_files),
+                )
+                .await?;
+                Ok(true)
+            })
+        })
+        .await
+        .map_err(map_txn_error)?;
+        if created {
+            imported += 1;
+        }
+    }
+    Ok(imported)
+}
+
+async fn insert_matrix_entries<C>(
+    db: &C,
+    snapshot_id: i64,
+    entries: &[RustupManifestMatrixEntry],
+    now: chrono::DateTime<chrono::FixedOffset>,
+) -> Result<bool, AppError>
+where
+    C: ConnectionTrait,
+{
+    let existing = rustup_target_matrix::Entity::find()
+        .filter(rustup_target_matrix::Column::SnapshotId.eq(snapshot_id))
+        .all(db)
+        .await
+        .map_err(map_db_error)?;
+    let plan = plan_matrix_entries(&existing, entries);
+    let mut changed = !plan.inserts.is_empty();
+    let mut pending: Vec<rustup_target_matrix::ActiveModel> =
+        Vec::with_capacity(plan.inserts.len());
+    for entry in &plan.inserts {
+        pending.push(rustup_target_matrix::ActiveModel {
+            snapshot_id: Set(snapshot_id),
+            host_triple: Set(entry.host_triple.clone()),
+            target_triple: Set(entry.target_triple.clone()),
+            component_name: Set(entry.component_name.clone()),
+            component_kind: Set(entry.component_kind.clone()),
+            available: Set(entry.available),
+            created_at: Set(now),
+            updated_at: Set(now),
+            ..Default::default()
+        });
+    }
+    for (row, entry) in &plan.updates {
+        let active = rustup_target_matrix::ActiveModel {
+            id: Set(row.id),
+            component_kind: Set(entry.component_kind.clone()),
+            available: Set(entry.available),
+            updated_at: Set(now),
+            ..Default::default()
+        };
+        active.update(db).await.map_err(map_db_error)?;
+        changed = true;
+    }
+    for chunk in pending.chunks(SNAPSHOT_ROW_CHUNK) {
+        rustup_target_matrix::Entity::insert_many(chunk.to_vec())
+            .exec_without_returning(db)
+            .await
+            .map_err(map_db_error)?;
+    }
+    for chunk in plan.stale.chunks(SNAPSHOT_ROW_CHUNK) {
+        rustup_target_matrix::Entity::update_many()
+            .col_expr(rustup_target_matrix::Column::Available, Expr::value(false))
+            .col_expr(rustup_target_matrix::Column::UpdatedAt, Expr::value(now))
+            .filter(rustup_target_matrix::Column::Id.is_in(chunk.to_vec()))
+            .exec(db)
+            .await
+            .map_err(map_db_error)?;
+        changed = true;
+    }
+    Ok(changed)
+}
+
+/// 一次 manifest 合并相对既有目标矩阵的差异计划，判定与 `PackageFilePlan` 同构。
+struct MatrixPlan<'a> {
+    /// 需要新增的条目，顺序与 manifest 中出现顺序一致。
+    inserts: Vec<&'a RustupManifestMatrixEntry>,
+    /// 内容有变化、需要原地更新的条目。
+    updates: Vec<(
+        &'a rustup_target_matrix::Model,
+        &'a RustupManifestMatrixEntry,
+    )>,
+    /// 需要标记为下线的既有行 id。
+    stale: Vec<i64>,
+}
+
+fn plan_matrix_entries<'a>(
+    existing: &'a [rustup_target_matrix::Model],
+    entries: &'a [RustupManifestMatrixEntry],
+) -> MatrixPlan<'a> {
+    // 唯一索引 `uk_rustup_target_matrix_snapshot_host_target_component` 保证
+    // 同一 (snapshot, host, target, component) 唯一，按字符串键一次建哈希索引避免 O(n²)。
+    let mut by_key: HashMap<String, &rustup_target_matrix::Model> =
+        HashMap::with_capacity(existing.len());
+    for row in existing {
+        by_key
+            .entry(matrix_key(
+                &row.host_triple,
+                &row.target_triple,
+                &row.component_name,
+            ))
+            .or_insert(row);
+    }
+    // 保序去重：`seen` 判重，`inserts`/`updates` 保持 manifest 中的原始顺序。
+    let mut seen: HashSet<String> = HashSet::with_capacity(entries.len());
+    let mut inserts: Vec<&RustupManifestMatrixEntry> = Vec::new();
+    let mut updates: Vec<(&rustup_target_matrix::Model, &RustupManifestMatrixEntry)> = Vec::new();
+    for entry in entries {
+        let key = matrix_key(
+            &entry.host_triple,
+            &entry.target_triple,
+            &entry.component_name,
+        );
+        if seen.contains(&key) {
+            continue;
+        }
+        match by_key.get(&key) {
+            None => inserts.push(entry),
+            Some(row) => {
+                // 内容未变化时不进入更新队列，避免无意义的 UPDATE 往返。
+                if row.available != entry.available || row.component_kind != entry.component_kind {
+                    updates.push((row, entry));
+                }
+            }
+        }
+        seen.insert(key);
+    }
+    let stale: Vec<i64> = existing
+        .iter()
+        .filter(|row| {
+            row.available
+                && !seen.contains(&matrix_key(
+                    &row.host_triple,
+                    &row.target_triple,
+                    &row.component_name,
+                ))
+        })
+        .map(|row| row.id)
+        .collect();
+    MatrixPlan {
+        inserts,
+        updates,
+        stale,
+    }
+}
+
+async fn refresh_file_counters<C>(
+    db: &C,
+    snapshot_id: i64,
+    now: chrono::DateTime<chrono::FixedOffset>,
+) -> Result<(), AppError>
+where
+    C: ConnectionTrait,
+{
+    let backend = db.get_database_backend();
+    let has_selected = rustup_package_file::Entity::find()
+        .filter(rustup_package_file::Column::SnapshotId.eq(snapshot_id))
+        .filter(rustup_package_file::Column::Available.eq(true))
+        .filter(rustup_package_file::Column::Selected.eq(true))
+        .one(db)
+        .await
+        .map_err(map_db_error)?
+        .is_some();
+    let scope_filter = if has_selected {
+        format!(" AND selected = {}", placeholder_of(backend, 3))
+    } else {
+        String::new()
+    };
+    let sql = format!(
+        "SELECT COUNT(*) AS total_files, \
+         CAST(COALESCE(SUM(size_bytes), 0) AS BIGINT) AS total_bytes, \
+         COALESCE(SUM(CASE WHEN status = {downloaded} THEN 1 ELSE 0 END), 0) AS downloaded_files, \
+         CAST(COALESCE(SUM(CASE WHEN status = {downloaded} THEN size_bytes ELSE 0 END), 0) AS BIGINT) AS downloaded_bytes, \
+         COALESCE(SUM(CASE WHEN status = {failed} THEN 1 ELSE 0 END), 0) AS failed_files \
+         FROM rustup_package_file WHERE snapshot_id = {} AND available = {}{}",
+        placeholder_of(backend, 1),
+        placeholder_of(backend, 2),
+        scope_filter,
+        downloaded = PACKAGE_FILE_STATUS_DOWNLOADED,
+        failed = PACKAGE_FILE_STATUS_FAILED,
+    );
+    let mut values = vec![snapshot_id.into(), true.into()];
+    if has_selected {
+        values.push(true.into());
+    }
+    let statement = Statement::from_sql_and_values(backend, sql, values);
+    let counters = SnapshotFileCounters::find_by_statement(statement)
+        .one(db)
+        .await
+        .map_err(map_db_error)?
+        .unwrap_or_default();
+    let active = rustup_snapshot::ActiveModel {
+        id: Set(snapshot_id),
+        total_files: Set(counters.total_files.unwrap_or_default()),
+        total_bytes: Set(counters.total_bytes.unwrap_or_default()),
+        downloaded_files: Set(counters.downloaded_files.unwrap_or_default()),
+        failed_files: Set(counters.failed_files.unwrap_or_default()),
+        downloaded_bytes: Set(counters.downloaded_bytes.unwrap_or_default()),
+        updated_at: Set(now),
+        ..Default::default()
+    };
+    active.update(db).await.map_err(map_db_error)?;
+    Ok(())
+}
+
+/// manifest 中出现的全部平台，用于 update-root 预缓存覆盖上游新增平台。
+fn manifest_triples(manifest: &crate::manifest::RustupManifest) -> Vec<String> {
+    // 保序去重：`seen` 判重，返回顺序仍是 manifest 中首次出现的顺序。
+    let mut seen: HashSet<&str> = HashSet::new();
+    let mut triples: Vec<String> = Vec::new();
+    for file in &manifest.files {
+        for triple in [&file.host_triple, &file.target_triple] {
+            let value = triple.trim();
+            if !value.is_empty() && seen.insert(value) {
+                triples.push(value.to_owned());
+            }
+        }
+    }
+    triples
+}
+
+fn matrix_key(host: &str, target: &str, component: &str) -> String {
+    format!("{host}\n{target}\n{component}")
+}
+
+/// 解析快照模式，缺省按 METADATA 处理。
+pub fn resolve_mode(code: Option<i32>) -> Result<i32, AppError> {
+    match code {
+        None => Ok(SNAPSHOT_MODE_METADATA),
+        Some(code @ 1..=3) => Ok(code),
+        Some(_) => Err(AppError::with_message(
+            ErrorCode::ValidationFailed,
+            "rustup 快照模式不合法",
+        )),
+    }
+}
+
+/// 摘要归一化：空白转 None，其余 trim + 小写。
+pub fn normalize_hash(raw: Option<&str>) -> Option<String> {
+    raw.map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(|value| value.to_ascii_lowercase())
+}
+
+fn join_error(error: tokio::task::JoinError) -> AppError {
+    tracing::error!(error = %error, "rustup 快照同步阻塞任务失败");
+    AppError::new(ErrorCode::InternalError).with_source(error)
+}
+
+fn map_txn_error(error: sea_orm::TransactionError<AppError>) -> AppError {
+    match error {
+        sea_orm::TransactionError::Connection(err) => map_db_error(err),
+        sea_orm::TransactionError::Transaction(err) => err,
+    }
+}
+
+fn map_db_error(error: sea_orm::DbErr) -> AppError {
+    tracing::error!(error = %error, "rustup 快照元数据写入失败");
+    AppError::new(ErrorCode::InternalError).with_source(error)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::manifest::{KIND_COMPONENT, KIND_PACKAGE};
+
+    #[test]
+    fn manifest_triples_collects_unique_platforms() {
+        let text = concat!(
+            "[pkg.rust]\nversion = \"1.79.0\"\ndate = \"2024-06-13\"\n",
+            "[pkg.rust.target.x86_64-unknown-linux-gnu]\navailable = true\n",
+            "xz_url = \"https://static.rust-lang.org/dist/2024-06-13/rustc-1.79.0-x86_64-unknown-linux-gnu.tar.xz\"\n",
+            "xz_hash = \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"\n",
+            "xz_size = 1234\n"
+        );
+        let manifest =
+            crate::manifest::parse_manifest(text, Some("stable")).expect("解析 manifest 失败");
+        let triples = manifest_triples(&manifest);
+        assert!(
+            triples
+                .iter()
+                .any(|triple| triple == "x86_64-unknown-linux-gnu")
+        );
+        assert_eq!(
+            triples
+                .iter()
+                .filter(|triple| *triple == "x86_64-unknown-linux-gnu")
+                .count(),
+            1
+        );
+    }
+
+    fn sample_file(url: &str, available: bool) -> RustupManifestFile {
+        RustupManifestFile {
+            package_name: "rust".to_owned(),
+            component_kind: KIND_PACKAGE.to_owned(),
+            host_triple: "x86_64-unknown-linux-gnu".to_owned(),
+            target_triple: "x86_64-unknown-linux-gnu".to_owned(),
+            file_name: url.rsplit('/').next().unwrap_or_default().to_owned(),
+            upstream_url: url.to_owned(),
+            sha256: Some(
+                "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_owned(),
+            ),
+            size_bytes: 1024,
+            available,
+        }
+    }
+
+    fn sample_row(id: i64, url: &str, available: bool) -> rustup_package_file::Model {
+        rustup_package_file::Model {
+            id,
+            snapshot_id: 7,
+            package_name: "rust".to_owned(),
+            component_kind: KIND_PACKAGE.to_owned(),
+            host_triple: Some("x86_64-unknown-linux-gnu".to_owned()),
+            target_triple: Some("x86_64-unknown-linux-gnu".to_owned()),
+            file_name: "rustc.tar.gz".to_owned(),
+            upstream_url: url.to_owned(),
+            storage_path: None,
+            sha256: None,
+            size_bytes: 0,
+            available,
+            selected: false,
+            status: PACKAGE_FILE_STATUS_PENDING,
+            retry_count: 0,
+            error_message: None,
+            created_at: cratestack_common::time::now().fixed_offset(),
+            updated_at: cratestack_common::time::now().fixed_offset(),
+        }
+    }
+
+    #[test]
+    fn plan_package_files_keeps_first_occurrence_order() {
+        let existing = vec![sample_row(
+            1,
+            "https://static.rust-lang.org/dist/b.tar.gz",
+            true,
+        )];
+        let files = vec![
+            sample_file("https://static.rust-lang.org/dist/a.tar.gz", true),
+            sample_file("https://static.rust-lang.org/dist/b.tar.gz", true),
+            sample_file("https://static.rust-lang.org/dist/a.tar.gz", false),
+        ];
+        let plan = plan_package_files(&existing, &files);
+        // 保序去重：同 URL 只保留首次出现；重复项不会覆盖首次出现的 available 值。
+        assert_eq!(
+            plan.inserts
+                .iter()
+                .map(|file| file.upstream_url.as_str())
+                .collect::<Vec<_>>(),
+            vec!["https://static.rust-lang.org/dist/a.tar.gz"]
+        );
+        assert!(plan.inserts[0].available);
+        assert_eq!(plan.updates.len(), 1);
+        assert_eq!(plan.updates[0].0.id, 1);
+        // 下游没有任何已下线文件：b.tar.gz 仍在新 manifest 中。
+        assert!(plan.stale.is_empty());
+    }
+
+    #[test]
+    fn plan_package_files_marks_missing_rows_stale() {
+        let existing = vec![
+            sample_row(1, "https://static.rust-lang.org/dist/a.tar.gz", true),
+            sample_row(2, "https://static.rust-lang.org/dist/gone.tar.gz", true),
+            sample_row(3, "https://static.rust-lang.org/dist/old.tar.gz", false),
+        ];
+        let files = vec![sample_file(
+            "https://static.rust-lang.org/dist/a.tar.gz",
+            true,
+        )];
+        let plan = plan_package_files(&existing, &files);
+        assert!(plan.inserts.is_empty());
+        assert_eq!(plan.updates.len(), 1);
+        // 已下线的行不重复下线；丢失的可用行才需要更新。
+        assert_eq!(plan.stale, vec![2]);
+    }
+
+    fn sample_entry(component: &str, available: bool) -> RustupManifestMatrixEntry {
+        RustupManifestMatrixEntry {
+            host_triple: "x86_64-unknown-linux-gnu".to_owned(),
+            target_triple: "aarch64-unknown-linux-gnu".to_owned(),
+            component_name: component.to_owned(),
+            component_kind: KIND_COMPONENT.to_owned(),
+            available,
+        }
+    }
+
+    fn sample_matrix_row(id: i64, component: &str, available: bool) -> rustup_target_matrix::Model {
+        rustup_target_matrix::Model {
+            id,
+            snapshot_id: 7,
+            host_triple: "x86_64-unknown-linux-gnu".to_owned(),
+            target_triple: "aarch64-unknown-linux-gnu".to_owned(),
+            component_name: component.to_owned(),
+            component_kind: KIND_COMPONENT.to_owned(),
+            available,
+            created_at: cratestack_common::time::now().fixed_offset(),
+            updated_at: cratestack_common::time::now().fixed_offset(),
+        }
+    }
+
+    #[test]
+    fn plan_matrix_entries_dedups_and_skips_unchanged_rows() {
+        let existing = vec![
+            sample_matrix_row(1, "rustc", true),
+            sample_matrix_row(2, "gone", true),
+        ];
+        let entries = vec![
+            sample_entry("rustc", true),
+            sample_entry("cargo", true),
+            sample_entry("cargo", false),
+        ];
+        let plan = plan_matrix_entries(&existing, &entries);
+        assert_eq!(
+            plan.inserts
+                .iter()
+                .map(|entry| entry.component_name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["cargo"]
+        );
+        // rustc 内容未变，不产生 UPDATE。
+        assert!(plan.updates.is_empty());
+        assert_eq!(plan.stale, vec![2]);
+    }
+
+    #[test]
+    fn plan_matrix_entries_updates_changed_rows() {
+        let existing = vec![sample_matrix_row(1, "rustc", true)];
+        let entries = vec![sample_entry("rustc", false)];
+        let plan = plan_matrix_entries(&existing, &entries);
+        assert!(plan.inserts.is_empty());
+        assert_eq!(plan.updates.len(), 1);
+        assert_eq!(plan.updates[0].0.id, 1);
+    }
+
+    #[test]
+    fn resolve_mode_defaults_to_metadata() {
+        assert_eq!(resolve_mode(None).unwrap(), SNAPSHOT_MODE_METADATA);
+        assert_eq!(resolve_mode(Some(3)).unwrap(), SNAPSHOT_MODE_FULL);
+        assert!(resolve_mode(Some(9)).is_err());
+    }
+
+    #[test]
+    fn normalize_hash_trims_and_lowercases() {
+        assert_eq!(normalize_hash(Some(" ABC ")), Some("abc".to_owned()));
+        assert_eq!(normalize_hash(Some("   ")), None);
+        assert_eq!(normalize_hash(None), None);
+    }
+}

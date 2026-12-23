@@ -46,7 +46,7 @@ data/
     cargo-import/{uuid}/manifest.json          # Cargo 多卷导入清单（导入后删除）
     cargo-import/{uuid}/volume-{i}.zip         # Cargo 多卷导入分卷（导入后删除）
     cargo-pack-{uuid}/                         # Cargo 打包暂存（结束即删除）
-    chunk-upload/{uploadId}/manifest.json      # 分片上传会话清单（format=rust-rsp-chunk-upload-session-v1、version=1、含 uploadedChunks 进度）
+    chunk-upload/{uploadId}/manifest.json      # 分片上传会话清单（format=cratestack-chunk-upload-session-v1、version=1、含 uploadedChunks 进度）
     chunk-upload/{uploadId}/chunks/{i}.part    # 分片文件（上传中为 {i}.part.tmp-{uuid}）
     chunk-upload/{uploadId}/bundle.zip         # 4 路并发合并后的离线包（导入后删除）
     rustup-multivolume-upload/{uploadId}/manifest.json   # rustup 多卷会话清单
@@ -80,7 +80,7 @@ data/
 
 - 上游 channel manifest 落在 `rustup/dist-cache/dist/channel-rust-{channel}.toml` 与 `rustup/dist-cache/dist/{yyyy-mm-dd}/channel-rust-{channel}.toml`。
 - 代理的 dist 缓存键恒为 `dist/{rel}`，因此**只有 `rustup/dist-cache/dist/` 下的 manifest 才能被读取**。存储对账（`POST /api/local-scans/storage-reconcile`）只从该目录重建快照；放在 `rustup/dist-cache/` 其他层级（例如漏掉 `dist/` 的 `rustup/dist-cache/{yyyy-mm-dd}/channel-rust-{channel}.toml`）会被记为失败并提示规范路径，不会静默建出无法下载的快照。
-- 重写后的客户端 manifest 落在同目录的 `client-manifests/` 下，校验文件为 `{fileName}.sha256`，内容格式 `{sha256}  {fileName}\n`。重写只改 `url` / `xz_url` / `zst_url` 三个键引号内的地址，且仅当该地址的 `path` 含 `dist` 路径段（以 `/dist/` 开头或中间含 `/dist/` 段）时才替换为 `{distServer}/dist/{cachePath}`；缩进、引号风格与行尾注释逐字节保留，其余地址与非地址字段（例如 `hash`）原样输出。实现见 `crates/rsp-rustup/src/client_manifest.rs`。
+- 重写后的客户端 manifest 落在同目录的 `client-manifests/` 下，校验文件为 `{fileName}.sha256`，内容格式 `{sha256}  {fileName}\n`。重写只改 `url` / `xz_url` / `zst_url` 三个键引号内的地址，且仅当该地址的 `path` 含 `dist` 路径段（以 `/dist/` 开头或中间含 `/dist/` 段）时才替换为 `{distServer}/dist/{cachePath}`；缩进、引号风格与行尾注释逐字节保留，其余地址与非地址字段（例如 `hash`）原样输出。实现见 `crates/cratestack-rustup/src/client_manifest.rs`。
 - update 通道文件落在 `rustup/update-cache/{path}`，与上游相对路径一致。
 - 同步任务开启 `includeRustup` 时，预缓存 update-root 目录结构：`rustup/update-cache/release-stable.toml`、`rustup/update-cache/archive/{rustup-version}/{triple}/rustup-init[.exe]` 与其 `.sha256`、`rustup/update-cache/dist/{triple}/rustup-init[.exe]` 与其 `.sha256`。这四类文件同时登记 artifact（`kind = 2`、`source = 3`），避免被孤儿回收。
 
@@ -110,7 +110,7 @@ data/
 
 ## Rust 侧落地
 
-`rsp-infra::storage::LocalStorage` 是唯一的本地文件存储实现，全部方法都是**阻塞 IO**，调用方必须包在 `tokio::task::spawn_blocking` 中。
+`cratestack-infra::storage::LocalStorage` 是唯一的本地文件存储实现，全部方法都是**阻塞 IO**，调用方必须包在 `tokio::task::spawn_blocking` 中。
 
 | 方法 | 行为 |
 | --- | --- |
@@ -127,7 +127,7 @@ data/
 
 ### 摘要与缓冲
 
-`rsp-infra::storage::digest` 是仓库内唯一的「读文件算摘要」实现，其余 crate 的
+`cratestack-infra::storage::digest` 是仓库内唯一的「读文件算摘要」实现，其余 crate 的
 `file_digest` / `sha256_file` 一律委托到这里，不再各写一份循环：
 
 | 接口 | 行为 |
@@ -147,7 +147,7 @@ data/
 
 `GET /api/system/storage` 有两种口径：**文件系统实际使用**（`statvfs`）与**数据库登记字节**（聚合 SQL）。默认走低 IO 路径 `mode = "fast"`，只做一次 `statvfs` 加一条聚合 SQL 加七个 `is_dir()` 判断，开销与 `data/` 规模无关；只有显式 `scan=true` 才递归遍历目录树得到真实字节（`mode = "scan"`）。
 
-`rsp-infra::storage::usage` 提供按目录树的真实占用统计，`rsp-infra::storage::capacity::filesystem_space` 提供所在文件系统的容量读数；两者都是**阻塞 IO**，必须在 `spawn_blocking` 中调用。低 IO 模式只用到后者。
+`cratestack-infra::storage::usage` 提供按目录树的真实占用统计，`cratestack-infra::storage::capacity::filesystem_space` 提供所在文件系统的容量读数；两者都是**阻塞 IO**，必须在 `spawn_blocking` 中调用。低 IO 模式只用到后者。
 
 | 函数 | 行为 |
 | --- | --- |
@@ -156,10 +156,10 @@ data/
 
 `ExportCapacityGuard::acquire` 内部复用 `filesystem_space` 的 `available_bytes` 做空间校验，导出前的容量判断与 `GET /api/system/storage` 的报告口径一致。
 
-数据库侧的 `storage_bytes`（`distinct_storage_bytes`）只是登记值，与磁盘实际占用必然存在差异：未登记的孤儿文件、索引与清单、`tmp/` 暂存、日志目录都不会被统计。低 IO 模式把两者并列给出（且不臆造差额），深度扫描模式才额外给出 `unregisteredBytes = managedBytes − databaseBytes`。聚合 SQL 是 `rsp-platform` 内的私有常量 `DIRECTORY_STORAGE_SQL`（`crates/rsp-platform/src/storage_usage/mod.rs`，由同目录 `totals.rs` 使用，不对外导出）：内层沿用仪表盘的去重口径（同一 `storage_path` 取最大 `size_bytes`），外层用 `CASE` 按 `cargo/`、`rustup/`、`exports/`、`imports/`、`import-inbox/`、`tmp/` 前缀归并到一级目录；未匹配的路径只计入总量，不进入目录明细。字段口径见 `docs/protocols/api.md` 的「本地存储占用」一节。
+数据库侧的 `storage_bytes`（`distinct_storage_bytes`）只是登记值，与磁盘实际占用必然存在差异：未登记的孤儿文件、索引与清单、`tmp/` 暂存、日志目录都不会被统计。低 IO 模式把两者并列给出（且不臆造差额），深度扫描模式才额外给出 `unregisteredBytes = managedBytes − databaseBytes`。聚合 SQL 是 `cratestack-platform` 内的私有常量 `DIRECTORY_STORAGE_SQL`（`crates/cratestack-platform/src/storage_usage/mod.rs`，由同目录 `totals.rs` 使用，不对外导出）：内层沿用仪表盘的去重口径（同一 `storage_path` 取最大 `size_bytes`），外层用 `CASE` 按 `cargo/`、`rustup/`、`exports/`、`imports/`、`import-inbox/`、`tmp/` 前缀归并到一级目录；未匹配的路径只计入总量，不进入目录明细。字段口径见 `docs/protocols/api.md` 的「本地存储占用」一节。
 
 ### 路径规范化与结果缓存
 
-`rsp_platform::storage_usage` 在扫描前对三个入口路径（`storage.root`、收件箱、日志目录）各做一次 `absolutize`：优先 `std::fs::canonicalize`，失败（目录未创建、权限不足）退回 `std::path::absolute`，两者都失败时原样保留。规范化后的根目录同时用于 `external` 判断与路径展示，因此响应里的 `storageRoot` 与 `entries[].path` 恒为绝对路径，符号链接配置也不会让根目录内的条目被误判为「根目录外」。
+`cratestack_platform::storage_usage` 在扫描前对三个入口路径（`storage.root`、收件箱、日志目录）各做一次 `absolutize`：优先 `std::fs::canonicalize`，失败（目录未创建、权限不足）退回 `std::path::absolute`，两者都失败时原样保留。规范化后的根目录同时用于 `external` 判断与路径展示，因此响应里的 `storageRoot` 与 `entries[].path` 恒为绝对路径，符号链接配置也不会让根目录内的条目被误判为「根目录外」。
 
 `StorageUsageCache` 是**深度扫描**结果的进程内单条目缓存（内部是泛型 `SnapshotCache<StorageUsageView>`，记录 `Arc<StorageUsageView>` 与写入时刻），有效期来自 `[storage].usage_cache_ttl_ms`（默认 `60000`，`0` 表示禁用）。同一份 `[storage].usage_cache_ttl_ms` 还供仪表盘的 `storageBytes` 聚合使用——该字段对四张登记表 `UNION ALL` 后按 `storage_path` 去重求和，是全表扫描，因此 `AppState` 另外持有一个 `SnapshotCache<i64>`，两个实例互不覆盖。缓存挂在 `AppState::storage_usage_cache()`，与 `SearchCache` 同样按应用实例隔离，集成测试各自 schema 互不干扰。命中时返回上一次真实扫描结果，`duration_ms` 与 `scanned_at` 保留原值（能看出这份数据是什么时候扫的），接口层命中时把 `cached` 置为 `true`、不再遍历磁盘；`scan=true&refresh=true` 触发重新扫描并覆盖缓存，`invalidate()` 供后续写入路径主动失效。低 IO 模式（缺省、无 `scan`）既不读也不写这份缓存，因此轮询不会因为缓存过期而触发磁盘遍历。

@@ -19,13 +19,13 @@ CrateStack 是企业级 Rust 依赖仓库平台，提供：
 | 维度 | 选型 | 约束 |
 | --- | --- | --- |
 | 语言 | Rust edition 2024 | 最低 `rustc 1.94`（由 SeaORM 2 与 sqlx 0.9 决定），由 `rust-toolchain.toml` 固定 1.99.0 |
-| Web | axum 0.8 + tokio 1 | 仅 `rsp-api` / `rsp-server` 依赖 axum |
+| Web | axum 0.8 + tokio 1 | 仅 `cratestack-api` / `cratestack-server` 依赖 axum |
 | 数据 | SeaORM 2 + PostgreSQL | 迁移文件在 `migrations/` |
 | 错误 | thiserror 2 | 统一 `AppError`，实现 `IntoResponse` |
 | 序列化 | serde 1 + serde_json | 空值省略 |
 | 日志 | tracing + tracing-subscriber | 默认纯文本（`plain`），可配 `json`；禁止 `println!` |
 | 接口文档 | utoipa | OpenAPI 可网页查看且可测试 |
-| 命令行 | clap 4（derive） | 仅 `apps/rsp-server` 解析启动参数，定义在 `src/cli.rs` |
+| 命令行 | clap 4（derive） | 仅 `apps/cratestack-server` 解析启动参数，定义在 `src/cli.rs` |
 | 时间 | chrono | 一律 RFC 3339；日志时区由 `[logging].timezone` 配置，默认北京时间 |
 
 升级主版本（axum / tokio / SeaORM）必须先写 ADR，并同步 `docs/`。
@@ -36,25 +36,25 @@ Rust 代码写法统一遵循 `docs/development/rust-coding-standards.md`，覆�
 
 ~~~text
 crates/
-  rsp-common/     统一响应、错误码、枚举协议、requestId
-  rsp-config/     配置结构、加载与校验
-  rsp-infra/      数据库、存储、HTTP 客户端、代理抓取、缓存
-  rsp-platform/   仓库、代理源、绑定、任务、仪表盘
-  rsp-cargo/      Cargo 域
-  rsp-rustup/     rustup 域
-  rsp-api/        axum 路由、中间件、错误映射、OpenAPI
+  cratestack-common/     统一响应、错误码、枚举协议、requestId
+  cratestack-config/     配置结构、加载与校验
+  cratestack-infra/      数据库、存储、HTTP 客户端、代理抓取、缓存
+  cratestack-platform/   仓库、代理源、绑定、任务、仪表盘
+  cratestack-cargo/      Cargo 域
+  cratestack-rustup/     rustup 域
+  cratestack-api/        axum 路由、中间件、错误映射、OpenAPI
 apps/
-  rsp-server/     二进制入口
+  cratestack-server/     二进制入口
 ~~~
 
 依赖方向（禁止反向、禁止环依赖）：
 
 ```text
-rsp-server → rsp-api → {rsp-cargo, rsp-rustup} → rsp-platform → rsp-infra → rsp-common
-rsp-server → rsp-config
+cratestack-server → cratestack-api → {cratestack-cargo, cratestack-rustup} → cratestack-platform → cratestack-infra → cratestack-common
+cratestack-server → cratestack-config
 ```
 
-- `rsp-cargo` 与 `rsp-rustup` 互不依赖，共享能力下沉到 `rsp-platform`。
+- `cratestack-cargo` 与 `cratestack-rustup` 互不依赖，共享能力下沉到 `cratestack-platform`。
 - 新增 crate 必须同步更新 `docs/architecture/overview.md` 的 crate 布局与依赖方向。
 
 ## 4. 异步纪律（最高频出错点）
@@ -74,7 +74,7 @@ rsp-server → rsp-config
 ## 6. 错误处理与校验
 
 - 禁止 `unwrap()` / `expect()`：运行时路径（非测试、非 main 启动期）严禁使用。必须用 `?` 将错误传播到 `AppError`。
-- 统一错误类型：`crates/rsp-common/src/error/mod.rs` 使用 `thiserror` 定义 `AppError`，由 `rsp-api` 映射为恰当的 HTTP 状态码（400/401/403/404/500 等）与结构化 JSON 响应体。禁止将 `sqlx::Error` 直接暴露给客户端。
+- 统一错误类型：`crates/cratestack-common/src/error/mod.rs` 使用 `thiserror` 定义 `AppError`，由 `cratestack-api` 映射为恰当的 HTTP 状态码（400/401/403/404/500 等）与结构化 JSON 响应体。禁止将 `sqlx::Error` 直接暴露给客户端。
 - 输入校验强制：所有请求体必须经过 `serde` + 领域构造函数校验（`validator` crate 为可选增强）。禁止信任未校验的输入直接入库。
 - 日志：使用 `tracing`，禁止 `println!` / `eprintln!` 输出业务日志。
 
@@ -183,7 +183,7 @@ data/
 
 - 代码修改：`cargo build --workspace`、`cargo test --workspace`、`cargo clippy --workspace -- -D warnings`、`cargo fmt --check`。
 - 涉及数据库：空库执行全部迁移，再执行一次确认幂等。
-- 集成测试必须真实执行：设置 `RSP_TEST_REQUIRE_DB=1`、`RSP_TEST_DATABASE_URL` 与 `RSP_MIGRATIONS_DIR=$PWD/migrations`。
-  数据库不可用时测试会打印「跳过…」并计为通过，只有 `RSP_TEST_REQUIRE_DB=1` 才能让这种情况失败。
+- 集成测试必须真实执行：设置 `CRATESTACK_TEST_REQUIRE_DB=1`、`CRATESTACK_TEST_DATABASE_URL` 与 `CRATESTACK_MIGRATIONS_DIR=$PWD/migrations`。
+  数据库不可用时测试会打印「跳过…」并计为通过，只有 `CRATESTACK_TEST_REQUIRE_DB=1` 才能让这种情况失败。
 - 涉及协议：新增端点必须有成功路径与错误路径的集成测试。
 - 文档修改：保证命令、目录、配置键与当前实现一致，且 `docs/README.md` 链接可达。

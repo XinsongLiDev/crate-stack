@@ -4,7 +4,7 @@
 set -euo pipefail
 
 BACKEND="${VERIFY_BACKEND:?VERIFY_BACKEND 必须为 postgres 或 sqlite}"
-SERVICE_BASE="${RSP_SERVICE_BASE:?RSP_SERVICE_BASE 必须是容器可访问的 RSP 服务地址}"
+SERVICE_BASE="${CRATESTACK_SERVICE_BASE:?CRATESTACK_SERVICE_BASE 必须是容器可访问的 CrateStack 服务地址}"
 GIT_URL="${VERIFY_GIT_URL:?VERIFY_GIT_URL 必须设置}"
 GIT_BRANCH="${VERIFY_GIT_BRANCH:-main}"
 PG_URL="${VERIFY_PG_URL:-}"
@@ -43,12 +43,12 @@ rustc --version
 cargo --version
 rustup target list --installed | grep -qx "$TARGET"
 
-echo '== 3. Cargo 依赖指向本机 RSP sparse registry'
+echo '== 3. Cargo 依赖指向本机 CrateStack sparse registry'
 mkdir -p "$CARGO_HOME"
 cat > "$CARGO_HOME/config.toml" <<EOF
 [source.crates-io]
-replace-with = "rsp"
-[source.rsp]
+replace-with = "cratestack"
+[source.cratestack]
 registry = "sparse+$SERVICE_BASE/api/cargo/hosted/"
 EOF
 
@@ -59,24 +59,24 @@ echo '== 5. 编译工程'
 cargo build --workspace --locked --offline
 
 echo "== 6. 全新 $BACKEND 后台初始化与启动验证"
-DATA_DIR="$(mktemp -d /tmp/rsp-verify-data-XXXXXX)"
+DATA_DIR="$(mktemp -d /tmp/cratestack-verify-data-XXXXXX)"
 PORT=8080
-export RSP_SERVER__HOST=127.0.0.1
-export RSP_SERVER__PORT="$PORT"
-export RSP_SERVER__PUBLIC_BASE_URL="http://127.0.0.1:$PORT"
-export RSP_STORAGE__ROOT="$DATA_DIR/storage"
-export RSP_LOGGING__FILE_ENABLED=false
-export RSP_LOGGING__CONSOLE_ENABLED=true
-export RSP_EXPORT_CAPACITY__MIN_FREE_BYTES=0
-export RSP_IMPORT_CAPACITY__MIN_FREE_BYTES=0
-export RSP_DEPLOYMENT__MODE=mixed
-unset RSP_TEST_BACKEND RSP_TEST_DATABASE_URL RSP_TEST_REQUIRE_DB || true
+export CRATESTACK_SERVER__HOST=127.0.0.1
+export CRATESTACK_SERVER__PORT="$PORT"
+export CRATESTACK_SERVER__PUBLIC_BASE_URL="http://127.0.0.1:$PORT"
+export CRATESTACK_STORAGE__ROOT="$DATA_DIR/storage"
+export CRATESTACK_LOGGING__FILE_ENABLED=false
+export CRATESTACK_LOGGING__CONSOLE_ENABLED=true
+export CRATESTACK_EXPORT_CAPACITY__MIN_FREE_BYTES=0
+export CRATESTACK_IMPORT_CAPACITY__MIN_FREE_BYTES=0
+export CRATESTACK_DEPLOYMENT__MODE=mixed
+unset CRATESTACK_TEST_BACKEND CRATESTACK_TEST_DATABASE_URL CRATESTACK_TEST_REQUIRE_DB || true
 if [ "$BACKEND" = postgres ]; then
-  export RSP_DATABASE__URL="$PG_URL"
+  export CRATESTACK_DATABASE__URL="$PG_URL"
 else
-  export RSP_DATABASE__URL="sqlite://$DATA_DIR/rsp.db"
+  export CRATESTACK_DATABASE__URL="sqlite://$DATA_DIR/cratestack.db"
 fi
-./target/debug/rsp-server --config config/default.toml > "$DATA_DIR/server.log" 2>&1 &
+./target/debug/cratestack-server --config config/default.toml > "$DATA_DIR/server.log" 2>&1 &
 SERVER_PID=$!
 cleanup_server() {
   CLEANUP_STATUS=$?
@@ -96,14 +96,14 @@ for _ in $(seq 1 60); do
     break
   fi
   if ! kill -0 "$SERVER_PID" 2>/dev/null; then
-    echo 'rsp-server 启动失败：' >&2
+    echo 'cratestack-server 启动失败：' >&2
     cat "$DATA_DIR/server.log" >&2
     exit 1
   fi
   sleep 1
 done
 if [ "$READY" != 1 ]; then
-  echo '等待 rsp-server 健康检查超时' >&2
+  echo '等待 cratestack-server 健康检查超时' >&2
   cat "$DATA_DIR/server.log" >&2
   exit 1
 fi
@@ -127,18 +127,18 @@ rm -rf "$DATA_DIR"
 
 echo "== 7. 集成测试（$BACKEND）"
 # 主服务启动时注入的环境变量不得泄漏到单元测试，否则配置加载用例会读到进程环境。
-unset RSP_SERVER__HOST RSP_SERVER__PORT RSP_SERVER__PUBLIC_BASE_URL \
-  RSP_STORAGE__ROOT RSP_LOGGING__FILE_ENABLED RSP_LOGGING__CONSOLE_ENABLED \
-  RSP_EXPORT_CAPACITY__MIN_FREE_BYTES RSP_IMPORT_CAPACITY__MIN_FREE_BYTES \
-  RSP_DEPLOYMENT__MODE RSP_DATABASE__URL || true
-export RSP_TEST_REQUIRE_DB=1
-export RSP_MIGRATIONS_DIR="$PWD/migrations"
+unset CRATESTACK_SERVER__HOST CRATESTACK_SERVER__PORT CRATESTACK_SERVER__PUBLIC_BASE_URL \
+  CRATESTACK_STORAGE__ROOT CRATESTACK_LOGGING__FILE_ENABLED CRATESTACK_LOGGING__CONSOLE_ENABLED \
+  CRATESTACK_EXPORT_CAPACITY__MIN_FREE_BYTES CRATESTACK_IMPORT_CAPACITY__MIN_FREE_BYTES \
+  CRATESTACK_DEPLOYMENT__MODE CRATESTACK_DATABASE__URL || true
+export CRATESTACK_TEST_REQUIRE_DB=1
+export CRATESTACK_MIGRATIONS_DIR="$PWD/migrations"
 if [ "$BACKEND" = postgres ]; then
-  export RSP_TEST_DATABASE_URL="$PG_URL"
-  unset RSP_TEST_BACKEND || true
+  export CRATESTACK_TEST_DATABASE_URL="$PG_URL"
+  unset CRATESTACK_TEST_BACKEND || true
 else
-  export RSP_TEST_BACKEND=sqlite
-  unset RSP_TEST_DATABASE_URL || true
+  export CRATESTACK_TEST_BACKEND=sqlite
+  unset CRATESTACK_TEST_DATABASE_URL || true
 fi
 cargo test --workspace --locked --offline --no-fail-fast
 

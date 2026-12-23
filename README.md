@@ -27,33 +27,33 @@
 
 ~~~bash
 cargo build --workspace
-cargo run -p rsp-server
+cargo run -p cratestack-server
 ~~~
 
 ### 运行测试
 
-集成测试默认使用 PostgreSQL（每个用例独立 schema）；设置 `RSP_TEST_BACKEND=sqlite`（或把 `RSP_TEST_DATABASE_URL` 写成 `sqlite:` 前缀）时改为每个用例独立 SQLite 临时库文件：
+集成测试默认使用 PostgreSQL（每个用例独立 schema）；设置 `CRATESTACK_TEST_BACKEND=sqlite`（或把 `CRATESTACK_TEST_DATABASE_URL` 写成 `sqlite:` 前缀）时改为每个用例独立 SQLite 临时库文件：
 
 ~~~bash
 # PostgreSQL
-export RSP_TEST_DATABASE_URL=postgres://rust_rsp:rust_rsp@127.0.0.1:5432/postgres
-export RSP_MIGRATIONS_DIR=$PWD/migrations
+export CRATESTACK_TEST_DATABASE_URL=postgres://cratestack:cratestack@127.0.0.1:5432/postgres
+export CRATESTACK_MIGRATIONS_DIR=$PWD/migrations
 cargo test --workspace
 
 # SQLite（每用例临时库，进程退出自动删除）
-RSP_TEST_BACKEND=sqlite RSP_MIGRATIONS_DIR=$PWD/migrations cargo test --workspace
+CRATESTACK_TEST_BACKEND=sqlite CRATESTACK_MIGRATIONS_DIR=$PWD/migrations cargo test --workspace
 ~~~
 
-- `RSP_MIGRATIONS_DIR` 默认会从当前工作目录与 `CARGO_MANIFEST_DIR` 向上回溯查找
+- `CRATESTACK_MIGRATIONS_DIR` 默认会从当前工作目录与 `CARGO_MANIFEST_DIR` 向上回溯查找
   `migrations/`；显式设置可避免多工作副本场景下定位歧义。
 - 未配置数据库时集成测试会打印「跳过…」并计为通过。CI（`.github/workflows/ci.yml` 与
   `.github/workflows/release.yml`）同时运行 PostgreSQL 与 SQLite 两套全量测试，且必须设置
-  `RSP_TEST_REQUIRE_DB=1`，此时无法连接或创建数据库会直接失败，避免假绿灯：
+  `CRATESTACK_TEST_REQUIRE_DB=1`，此时无法连接或创建数据库会直接失败，避免假绿灯：
 
 ~~~bash
-RSP_TEST_REQUIRE_DB=1 \
-RSP_TEST_DATABASE_URL=postgres://rust_rsp:rust_rsp@127.0.0.1:5432/postgres \
-RSP_MIGRATIONS_DIR=$PWD/migrations \
+CRATESTACK_TEST_REQUIRE_DB=1 \
+CRATESTACK_TEST_DATABASE_URL=postgres://cratestack:cratestack@127.0.0.1:5432/postgres \
+CRATESTACK_MIGRATIONS_DIR=$PWD/migrations \
 cargo test --workspace
 ~~~
 
@@ -77,25 +77,25 @@ npm run check:bundle  # 校验入口与分包体积预算
 npx vue-tsc --noEmit
 ~~~
 
-`web/dist` 不随仓库提交。构建 `rsp-server` 之前必须先执行 `npm run build --prefix web`：
-`crates/rsp-api/build.rs` 会把整个 `web/dist` 转成 `include_bytes!` 资源表打进二进制，
+`web/dist` 不随仓库提交。构建 `cratestack-server` 之前必须先执行 `npm run build --prefix web`：
+`crates/cratestack-api/build.rs` 会把整个 `web/dist` 转成 `include_bytes!` 资源表打进二进制，
 因此发行包只有一个可执行文件，启动后访问 `http://<host>:8080/` 即是管理界面
 （`/api` 为接口、`/swagger-ui/` 为 Swagger UI），不需要额外的 Nginx 托管静态文件。
 缺少 `web/dist` 时编译仍会成功，只是产物不含管理界面。
 
 ### 数据库
 
-默认使用本地 SQLite（`config/default.toml` 与内置默认值都是 `sqlite://data/rsp.db`），
+默认使用本地 SQLite（`config/default.toml` 与内置默认值都是 `sqlite://data/cratestack.db`），
 首次启动自动创建数据库文件并执行 `migrations/sqlite/` 下的迁移，不需要预装 PostgreSQL：
 
 ~~~bash
-cargo run -p rsp-server
+cargo run -p cratestack-server
 ~~~
 
 改用 PostgreSQL 时只需覆盖连接串（后端由 scheme 决定）：
 
 ~~~bash
-RSP_DATABASE__URL=postgres://rust_rsp:rust_rsp@127.0.0.1:5432/rust_rsp cargo run -p rsp-server
+CRATESTACK_DATABASE__URL=postgres://cratestack:cratestack@127.0.0.1:5432/cratestack cargo run -p cratestack-server
 ~~~
 
 SQLite 是单进程后端；多实例、高并发发布与同步场景请用 PostgreSQL。
@@ -103,7 +103,7 @@ SQLite 是单进程后端；多实例、高并发发布与同步场景请用 Pos
 ### 发行包
 
 ~~~bash
-cargo build --release --locked -p rsp-server
+cargo build --release --locked -p cratestack-server
 ~~~
 
 支持 Linux（glibc / musl，x86_64 与 aarch64）与 Windows（GNU，x64 与 ARM64）共 6 个目标。

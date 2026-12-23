@@ -6,7 +6,7 @@ export default {
   'cargo.protocol.tokenPlaceholder': 'Cargo protocol token (not the admin token)',
   'cargo.protocol.verifyToken': 'Verify token',
   'cargo.protocol.currentUser': 'User for the current token: {user}',
-  'cargo.protocol.authHint': 'With rust-rsp.cargo.auth.enabled=false the server allows anonymous requests, so publish, yank and similar operations need no token.',
+  'cargo.protocol.authHint': 'With cargo.auth.enabled=false the server allows anonymous requests, so publish, yank and similar operations need no token.',
   'cargo.protocol.sparseKicker': 'Sparse',
   'cargo.protocol.sparseTitle': 'Client config.json',
   'cargo.protocol.sparseDescription': 'Sparse index and download URLs of the registry.',

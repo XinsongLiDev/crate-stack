@@ -127,7 +127,7 @@ def prepare_payload(binary: Path, triple: str, pkg_dir: Path, version: str, sha:
     (pkg_dir / "migrations" / "sqlite").mkdir(parents=True, exist_ok=True)
     (pkg_dir / "docs").mkdir(parents=True, exist_ok=True)
 
-    target_binary = pkg_dir / f"rsp-server{exe_suffix}"
+    target_binary = pkg_dir / f"cratestack-server{exe_suffix}"
     shutil.copy2(binary, target_binary)
     target_binary.chmod(0o755)
 
@@ -192,7 +192,7 @@ def write_tar_gz(pkg_dir: Path, archive_path: Path, pkg_name: str) -> None:
                     tf.addfile(info)
                 elif path.is_file():
                     # 在 Windows 主机打 Linux 包时补上可执行位；普通文件固定 0644。
-                    info.mode = 0o755 if path.name == "rsp-server" else 0o644
+                    info.mode = 0o755 if path.name == "cratestack-server" else 0o644
                     with path.open("rb") as handle:
                         tf.addfile(info, handle)
                 else:
@@ -243,10 +243,10 @@ def package(triple: str, binary_arg: str | None) -> None:
         if not binary.is_absolute():
             binary = ROOT / binary
     else:
-        binary = ROOT / "target" / triple / "release" / f"rsp-server{exe_suffix}"
+        binary = ROOT / "target" / triple / "release" / f"cratestack-server{exe_suffix}"
     if not binary.is_file():
         raise PackageError(
-            f"找不到二进制：{binary}（先执行 cargo build --release --target {triple} -p rsp-server）"
+            f"找不到二进制：{binary}（先执行 cargo build --release --target {triple} -p cratestack-server）"
         )
 
     if os.environ.get("SKIP_BINARY_FRESHNESS_CHECK", "0") != "1":
@@ -257,7 +257,7 @@ def package(triple: str, binary_arg: str | None) -> None:
         if stale is not None:
             raise PackageError(
                 f"二进制过期：{binary} 早于 {stale.relative_to(ROOT)}，"
-                f"请先执行 cargo build --release --locked --target {triple} -p rsp-server；"
+                f"请先执行 cargo build --release --locked --target {triple} -p cratestack-server；"
                 "如确认二进制内容正确（例如交叉构建 mtime 失真），可设置 SKIP_BINARY_FRESHNESS_CHECK=1 跳过此检查"
             )
         if not (ROOT / "web" / "dist").is_dir():
@@ -297,7 +297,7 @@ def package(triple: str, binary_arg: str | None) -> None:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("triple", help="目标三元组，如 x86_64-pc-windows-gnu")
-    parser.add_argument("binary", nargs="?", help="二进制路径（默认 target/<triple>/release/rsp-server）")
+    parser.add_argument("binary", nargs="?", help="二进制路径（默认 target/<triple>/release/cratestack-server）")
     args = parser.parse_args()
     try:
         package(args.triple, args.binary)

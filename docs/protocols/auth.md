@@ -13,8 +13,8 @@
 
 | 维度 | 载体 | 作用 | 定义位置 |
 | --- | --- | --- | --- |
-| 访问级别 `AccessLevel` | 角色行的 `level` 列 | 决定**页面入口**：前端路由 `meta.level` 与侧栏菜单裁剪 | `crates/rsp-common/src/auth.rs` |
-| 权限集合 `PermissionSet` | 角色行的 `permissions_json` 列 | 决定**接口是否放行**：后端中间件逐请求判定 | `crates/rsp-common/src/permission.rs` |
+| 访问级别 `AccessLevel` | 角色行的 `level` 列 | 决定**页面入口**：前端路由 `meta.level` 与侧栏菜单裁剪 | `crates/cratestack-common/src/auth.rs` |
+| 权限集合 `PermissionSet` | 角色行的 `permissions_json` 列 | 决定**接口是否放行**：后端中间件逐请求判定 | `crates/cratestack-common/src/permission.rs` |
 
 级别有两个用处：前端页面入口，以及后端兜底闸门。即使级别够高，只要角色没有对应权限，
 接口依然返回 `403`；反过来，有权限但级别不足同样被拒——两个条件必须同时满足（第 7 节），
@@ -168,11 +168,11 @@
   测试或无连接信息时记为 `unknown`。
 - 限流状态为进程内内存实现，重启清零、不跨实例共享；最多跟踪 4096 个键，满时先清理过期条目再淘汰最旧条目。
   多实例部署且未在网关限流时，每个实例独立计数。
-- 登录审计使用 `tracing`，target 为 `rsp::admin::audit`，字段固定为
+- 登录审计使用 `tracing`，target 为 `cratestack::admin::audit`，字段固定为
   `event = "admin_login"`、`outcome`（`success` / `failure` / `locked`）、`username`、`client_ip`、
   `subject`（`database` / `config` / `disabled`）、`reason`（`validation_failed` / `invalid_credentials` / `internal_error`）、
   `request_id`，限流时额外带 `retry_after_secs`；**任何字段都不记录口令**。
-- 限流参数为代码常量（`crates/rsp-platform/src/admin/throttle.rs`），当前不提供配置项或审计表；
+- 限流参数为代码常量（`crates/cratestack-platform/src/admin/throttle.rs`），当前不提供配置项或审计表；
   取舍见 `docs/decisions/0010-admin-login-throttle-and-audit.md`。
 
 ## 6. 会话令牌
@@ -190,7 +190,7 @@ Cookie：`{cookie_name}=v2.{expires_at}.{subject}.{credential_version}.{hex(role
   角色变更在下一次请求生效。
 - `hmac_sha256` 的密钥固定为 `admin.auth.session_secret`（启用认证时至少 32 字节，独立于登录口令）；
   轮换该密钥让全部旧会话失效。默认配置为空串，启用认证时必须通过配置文件或
-  `RSP_ADMIN__AUTH__SESSION_SECRET` 提供，配置校验会拒绝不足 32 字节的值。
+  `CRATESTACK_ADMIN__AUTH__SESSION_SECRET` 提供，配置校验会拒绝不足 32 字节的值。
 - 角色编码 `hex(role_code)` 是 UTF-8 十六进制（不是 int code），解码后查 `admin_role`
   得到级别与权限——因此**角色收权、账号停用或删除在下一次请求立即生效**，不必等会话过期。
 - 令牌无状态、不落库；`expires_at` 超时的令牌视为无效。
@@ -216,7 +216,7 @@ Cookie：`{cookie_name}=v2.{expires_at}.{subject}.{credential_version}.{hex(role
 
 ## 7. 放行规则：级别闸门 + 权限集合
 
-中间件在 `crates/rsp-api/src/auth.rs`，映射表在 `crates/rsp-api/src/permission.rs`：
+中间件在 `crates/cratestack-api/src/auth.rs`，映射表在 `crates/cratestack-api/src/permission.rs`：
 
 1. 未认证：`ALWAYS_PUBLIC_PATTERNS`（`/api/admin/session`）与 `ANONYMOUS_PATTERNS` 放行，其余 `401`。
 2. 已认证：先按 `required_level(method, path)` 求最低级别（只读方法 `VIEWER`、写方法 `OPERATOR`，
@@ -260,10 +260,10 @@ Cookie：`{cookie_name}=v2.{expires_at}.{subject}.{credential_version}.{hex(role
 
 ## 8. 新增接口时怎么登记权限
 
-1. 在 `crates/rsp-common/src/permission.rs` 的 `Permission` 枚举对应域末位追加 code，
+1. 在 `crates/cratestack-common/src/permission.rs` 的 `Permission` 枚举对应域末位追加 code，
    同时补 `category_code()`（若跨入新域）、`READ_ONLY` / `OPERATOR_SCOPE`（若属于只读或日常运维范围），
    并在前端两份 `system-roles.ts` 里补该 code 的名称与说明文案。
-2. 在 `crates/rsp-api/src/permission.rs` 的 `required_permission` 里登记新路径前缀与方法区分。
+2. 在 `crates/cratestack-api/src/permission.rs` 的 `required_permission` 里登记新路径前缀与方法区分。
 3. 同步本文档第 2、7 节（权限目录与「路径 → 权限」映射）。
 4. 前端在 `web/src/router/index.ts` 为新页面声明 `meta.level`，写操作按钮用
    `session.can(permission)` 控制可见性（见 `web/AGENTS.md`「访问级别与菜单过滤」）。

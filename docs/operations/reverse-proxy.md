@@ -2,13 +2,13 @@
 
 ## 本文档回答什么
 
-`rsp-server` 前面挂 Nginx（或同类 OpenResty、Traefik、Apache）时必须改哪些默认值，为什么默认配置会让大文件上传、分片上传、下载断点续传和 Cargo 拉包出现难以定位的故障，以及一份可直接复制执行的 HTTPS 反代配置示例。
+`cratestack-server` 前面挂 Nginx（或同类 OpenResty、Traefik、Apache）时必须改哪些默认值，为什么默认配置会让大文件上传、分片上传、下载断点续传和 Cargo 拉包出现难以定位的故障，以及一份可直接复制执行的 HTTPS 反代配置示例。
 
 本文档只覆盖反代层。进程本身的部署模式、端口与优雅关闭见 [deployment.md](deployment.md)，Web 管理端的开发代理见 [../../web/README.md](../../web/README.md)。
 
 ## 为什么必须调默认值
 
-`rsp-server` 的核心功能是搬运大文件：crate 制品最大接近 1 GiB、rustup 多卷导出按查询参数 `maxVolumeSizeBytes` 切分、Cargo 多卷导出按导出任务请求体的 `maxVolumeSizeBytes` 切分、分片上传的单片默认 64 MiB（`[chunk_upload] default_chunk_size`）。这两类多卷导出都没有配置项，每次导出显式传参，因此反代层不按固定体积调参，而是要求请求体不被截断。Nginx 的默认值是按「普通网页」设计的，与这条链路冲突的默认项有四个：
+`cratestack-server` 的核心功能是搬运大文件：crate 制品最大接近 1 GiB、rustup 多卷导出按查询参数 `maxVolumeSizeBytes` 切分、Cargo 多卷导出按导出任务请求体的 `maxVolumeSizeBytes` 切分、分片上传的单片默认 64 MiB（`[chunk_upload] default_chunk_size`）。这两类多卷导出都没有配置项，每次导出显式传参，因此反代层不按固定体积调参，而是要求请求体不被截断。Nginx 的默认值是按「普通网页」设计的，与这条链路冲突的默认项有四个：
 
 | Nginx 默认值 | 后果 | 必须改成 |
 | --- | --- | --- |
@@ -47,14 +47,14 @@
 
 ## 完整配置示例
 
-下面是最小可用的 HTTPS 反代配置。把 `rsp.example.com` 换成真实域名。
+下面是最小可用的 HTTPS 反代配置。把 `cratestack.example.com` 换成真实域名。
 
-Web 管理端产物已在编译期内嵌进 `rsp-server` 二进制（见 [打包与发布](packaging.md)），
+Web 管理端产物已在编译期内嵌进 `cratestack-server` 二进制（见 [打包与发布](packaging.md)），
 后端自己提供 `/`、`/assets/**` 与单页应用回退，因此反代只需把**所有**请求转发到后端，
 不再需要 `root` 指向 `web/dist`，也不需要在 Nginx 里写 `try_files`。
 
 ~~~nginx
-upstream rsp_backend {
+upstream cratestack_backend {
     server 127.0.0.1:8080;
     keepalive 32;
 }
@@ -63,10 +63,10 @@ upstream rsp_backend {
 server {
     listen 443 ssl;
     http2 on;
-    server_name rsp.example.com;
+    server_name cratestack.example.com;
 
-    ssl_certificate     /etc/nginx/certs/rsp.crt;
-    ssl_certificate_key /etc/nginx/certs/rsp.key;
+    ssl_certificate     /etc/nginx/certs/cratestack.crt;
+    ssl_certificate_key /etc/nginx/certs/cratestack.key;
 
     # 大文件上传不在反代层截断
     client_max_body_size 0;
@@ -80,7 +80,7 @@ server {
 
     # Web 管理端、Swagger UI、全部 API 与 Cargo 协议路径都交给后端
     location / {
-        proxy_pass http://rsp_backend;
+        proxy_pass http://cratestack_backend;
         proxy_http_version 1.1;
         proxy_set_header Connection "";
         proxy_set_header Host              $host;
@@ -98,21 +98,21 @@ server {
 
 server {
     listen 80;
-    server_name rsp.example.com;
+    server_name cratestack.example.com;
     return 301 https://$host$request_uri;
 }
 ~~~
 
-Cargo 协议路径 `/api/cargo/{registryCode}/**` 已包含在 `location /` 内，无需单独配置。若要把 Cargo registry 暴露在独立域名（例如 `crates.example.com`），再加一个 `location /` 把请求转发到 `http://rsp_backend/api/cargo/` 的同款配置即可，四项关键开关必须重复写一遍，`location` 之间不继承。
+Cargo 协议路径 `/api/cargo/{registryCode}/**` 已包含在 `location /` 内，无需单独配置。若要把 Cargo registry 暴露在独立域名（例如 `crates.example.com`），再加一个 `location /` 把请求转发到 `http://cratestack_backend/api/cargo/` 的同款配置即可，四项关键开关必须重复写一遍，`location` 之间不继承。
 
 ### 只用后端托管静态资源（推荐）
 
 内嵌模式下前端与接口天然同源：`web/.env.production` 的 `VITE_APP_BASE_API` 是 `/api`，
-浏览器请求 `https://rsp.example.com/api/...` 由后端直接响应，不存在前缀改写，也不需要 Nginx 托管 `web/dist`。
+浏览器请求 `https://cratestack.example.com/api/...` 由后端直接响应，不存在前缀改写，也不需要 Nginx 托管 `web/dist`。
 把 `[server] embed_web` 保持默认 `true` 即可。
 
 若要用已有的静态资源服务托管前端（例如统一走 CDN），把 `[server] embed_web` 设为 `false`
-（环境变量 `RSP_SERVER__EMBED_WEB=false`），此时后端只提供 `/api` 与 `/swagger-ui`，根路径回到统一的 JSON 404；
+（环境变量 `CRATESTACK_SERVER__EMBED_WEB=false`），此时后端只提供 `/api` 与 `/swagger-ui`，根路径回到统一的 JSON 404；
 前端改由静态服务器按 `try_files $uri $uri/ /index.html` 回退，但必须保证 `/api/` 与 `/swagger-ui` 反代到后端，
 否则接口会拿到 `index.html`，表现为「所有接口都返回 HTML」。
 
@@ -126,8 +126,8 @@ Web 管理端的「系统 → 接口文档」页已按带尾斜杠的地址内�
 客户端侧只需把两个环境变量指向本站，取值与拼装规则见 [rustup-client.md](rustup-client.md)：
 
 ~~~bash
-export RUSTUP_DIST_SERVER='https://rsp.example.com/api/rustup'
-export RUSTUP_UPDATE_ROOT='https://rsp.example.com/api/rustup/update'
+export RUSTUP_DIST_SERVER='https://cratestack.example.com/api/rustup'
+export RUSTUP_UPDATE_ROOT='https://cratestack.example.com/api/rustup/update'
 ~~~
 
 这两个前缀必须与 `[proxy.rustup] client_dist_server` 或 `server.public_base_url` 推导出的下载前缀一致；
@@ -142,14 +142,14 @@ export RUSTUP_UPDATE_ROOT='https://rsp.example.com/api/rustup/update'
 # 1. 反代层不再截断：应返回服务端响应，而不是 Nginx 的 413
 curl -sS -o /dev/null -w '%{http_code}\n' \
   -X POST -H 'Content-Type: application/octet-stream' \
-  --data-binary @/dev/null 'https://rsp.example.com/api/chunk-uploads'
+  --data-binary @/dev/null 'https://cratestack.example.com/api/chunk-uploads'
 
 # 2. Range 可用：应返回 206 且带 Content-Range
 curl -sS -D- -o /dev/null -H 'Range: bytes=0-1023' \
-  'https://rsp.example.com/api/openapi.json'
+  'https://cratestack.example.com/api/openapi.json'
 
 # 3. 文档可达：确认反代没有拦到子路径
-curl -sS 'https://rsp.example.com/api/openapi.json' | head -c 200
+curl -sS 'https://cratestack.example.com/api/openapi.json' | head -c 200
 ~~~
 
 第 2 步若返回 `200` 且无 `Content-Range`，说明 `proxy_buffering on` 或 `gzip` 把 `Range` 吃掉了。

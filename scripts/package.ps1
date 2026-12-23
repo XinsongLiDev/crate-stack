@@ -5,7 +5,7 @@
 #
 # 例：
 #   powershell -ExecutionPolicy Bypass -File scripts/package.ps1 x86_64-pc-windows-gnu
-#   powershell -ExecutionPolicy Bypass -File scripts/package.ps1 aarch64-unknown-linux-gnu target\aarch64-unknown-linux-gnu\release\rsp-server
+#   powershell -ExecutionPolicy Bypass -File scripts/package.ps1 aarch64-unknown-linux-gnu target\aarch64-unknown-linux-gnu\release\cratestack-server
 #
 # 实际打包由 scripts/package.py 完成（仅依赖 Python 3.9+ 标准库，不依赖 PowerShell 压缩命令或系统 7z/zip/tar）。
 # 目标是否含 windows 决定二进制后缀与归档格式（zip / tar.gz），与主机平台无关。

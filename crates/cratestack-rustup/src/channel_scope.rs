@@ -1,0 +1,409 @@
+//! rustup 同步范围与受限 channel manifest。
+//!
+//! 同步任务只下载选中的目标/组件文件，通道提升时按实际下载范围校验最小安装闭包，
+//! 并生成只声明范围内组件的派生 manifest。原始 manifest 始终保留在快照上。
+
+use std::collections::{BTreeSet, HashSet};
+
+use cratestack_common::{AppError, ErrorCode};
+
+/// 提升范围：完整快照。
+pub const CHANNEL_SCOPE_FULL: i32 = 0;
+/// 提升范围：仅同步任务选中的文件。
+pub const CHANNEL_SCOPE_SELECTED: i32 = 1;
+
+/// 生成范围校验与派生 manifest 所需的包文件描述。
+#[derive(Debug, Clone, Copy)]
+pub struct ScopeFile<'a> {
+    pub package_name: &'a str,
+    pub host_triple: Option<&'a str>,
+    pub target_triple: Option<&'a str>,
+}
+
+impl<'a> ScopeFile<'a> {
+    fn target_key(&self) -> Option<&'a str> {
+        self.target_triple
+            .or(self.host_triple)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+    }
+}
+
+/// 规范化请求中的提升范围；缺省仍为完整快照。
+pub fn normalize_scope_kind(scope_kind: Option<i32>) -> Result<i32, AppError> {
+    match scope_kind.unwrap_or(CHANNEL_SCOPE_FULL) {
+        CHANNEL_SCOPE_FULL | CHANNEL_SCOPE_SELECTED => Ok(scope_kind.unwrap_or(CHANNEL_SCOPE_FULL)),
+        _ => Err(AppError::with_message(
+            ErrorCode::ValidationFailed,
+            "仅支持按完整快照或同步范围提升 channel",
+        )),
+    }
+}
+
+/// 按任务选择与最小安装闭包挑选文件下标。
+///
+/// 完整模式返回全部文件。选择模式下总是补齐 host 基础包（rust/rustc/cargo/rust-std）、
+/// 每个非通配 target 的 rust-std，以及显式组件的匹配文件。
+pub fn select_file_indices(
+    files: &[ScopeFile<'_>],
+    hosts: &[String],
+    targets: &[String],
+    components: &[String],
+    sync_mode: i32,
+    full_mode: i32,
+) -> Vec<usize> {
+    if sync_mode == full_mode {
+        return (0..files.len()).collect();
+    }
+    let host_values: BTreeSet<String> = hosts
+        .iter()
+        .map(|value| value.trim().to_lowercase())
+        .filter(|value| !value.is_empty())
+        .collect();
+    let target_values: BTreeSet<String> = targets
+        .iter()
+        .map(|value| value.trim().to_lowercase())
+        .filter(|value| !value.is_empty())
+        .collect();
+    let discovered_hosts: BTreeSet<String> = files
+        .iter()
+        .filter(|file| file.package_name.eq_ignore_ascii_case("rust"))
+        .filter_map(|file| file.target_key())
+        .filter(|value| *value != "*")
+        .map(str::to_lowercase)
+        .collect();
+    let closure_hosts = if !host_values.is_empty() {
+        host_values.clone()
+    } else if !target_values.is_empty() {
+        target_values.clone()
+    } else {
+        discovered_hosts
+    };
+    let mut closure: BTreeSet<(String, String)> = BTreeSet::new();
+    for host in &closure_hosts {
+        for package in ["rust", "rustc", "cargo", "rust-std"] {
+            closure.insert((package.to_owned(), host.clone()));
+        }
+    }
+    for target in &target_values {
+        closure.insert(("rust-std".to_owned(), target.clone()));
+    }
+    files
+        .iter()
+        .enumerate()
+        .filter(|(_, file)| {
+            let target = file.target_key().unwrap_or("").to_lowercase();
+            let pair = (file.package_name.to_lowercase(), target.clone());
+            if closure.contains(&pair) {
+                return true;
+            }
+            if !component_matches(file.package_name, components) {
+                return false;
+            }
+            if host_values.is_empty() && target_values.is_empty() {
+                return true;
+            }
+            if target == "*" {
+                return !components.is_empty();
+            }
+            host_values.contains(&target) || target_values.contains(&target)
+        })
+        .map(|(index, _)| index)
+        .collect()
+}
+
+/// 按选中文件集合判断最小安装闭包缺项，返回形如 rustc@&lt;triple&gt; 的清单。
+pub fn missing_closure_packages(selected: &[(String, String)]) -> Vec<String> {
+    let pairs: BTreeSet<(String, String)> = selected
+        .iter()
+        .map(|(package, target)| (package.to_lowercase(), target.to_lowercase()))
+        .collect();
+    let mut hosts: BTreeSet<String> = pairs
+        .iter()
+        .filter(|(package, target)| package == "rust" && target != "*")
+        .map(|(_, target)| target.clone())
+        .collect();
+    if hosts.is_empty() {
+        hosts = pairs
+            .iter()
+            .filter(|(package, target)| (package == "rustc" || package == "cargo") && target != "*")
+            .map(|(_, target)| target.clone())
+            .collect();
+    }
+    let mut required: BTreeSet<(String, String)> = BTreeSet::new();
+    for host in &hosts {
+        for package in ["rust", "rustc", "cargo", "rust-std"] {
+            required.insert((package.to_owned(), host.clone()));
+        }
+    }
+    for (package, target) in &pairs {
+        if !target.is_empty() && target != "*" && package != "rust-src" && package != "rust-docs" {
+            required.insert(("rust-std".to_owned(), target.clone()));
+        }
+    }
+    required
+        .into_iter()
+        .filter(|pair| !pairs.contains(pair))
+        .map(|(package, target)| format!("{package}@{target}"))
+        .collect()
+}
+
+fn component_matches(package_name: &str, components: &[String]) -> bool {
+    if components.is_empty() {
+        return true;
+    }
+    let package = package_name.to_lowercase();
+    if components
+        .iter()
+        .any(|value| value.trim().to_lowercase() == package)
+    {
+        return true;
+    }
+    match package.strip_suffix("-preview") {
+        Some(base) => components
+            .iter()
+            .any(|value| value.trim().to_lowercase() == base),
+        None => false,
+    }
+}
+
+/// 用原始 manifest 生成只声明范围内组件的派生 manifest。
+///
+/// selected 是 (package_name, target_triple) 集合；会同步裁剪 pkg 下的 target 表、
+/// components/extensions 引用与 profiles，避免客户端请求未缓存的组件。
+pub fn build_scoped_manifest(
+    source: &str,
+    selected: &[(String, String)],
+) -> Result<String, AppError> {
+    let selected: HashSet<(String, String)> = selected
+        .iter()
+        .map(|(package, target)| (package.clone(), target.clone()))
+        .collect();
+    let mut root: toml::Value = toml::from_str(source).map_err(|error| {
+        AppError::with_message(
+            ErrorCode::CargoExportJsonInvalid,
+            "rustup manifest 无法解析",
+        )
+        .with_source(error)
+    })?;
+    let pkg = root
+        .get_mut("pkg")
+        .and_then(toml::Value::as_table_mut)
+        .ok_or_else(|| {
+            AppError::with_message(
+                ErrorCode::CargoRepositoryZipMissingEntry,
+                "rustup manifest 缺少 pkg 段",
+            )
+        })?;
+    let package_names: Vec<String> = pkg.keys().cloned().collect();
+    for package_name in &package_names {
+        let Some(package) = pkg
+            .get_mut(package_name)
+            .and_then(toml::Value::as_table_mut)
+        else {
+            continue;
+        };
+        let Some(targets) = package
+            .get_mut("target")
+            .and_then(toml::Value::as_table_mut)
+        else {
+            continue;
+        };
+        let target_names: Vec<String> = targets.keys().cloned().collect();
+        for target_name in &target_names {
+            if !selected.contains(&(package_name.clone(), target_name.clone())) {
+                targets.remove(target_name);
+                continue;
+            }
+            let Some(target) = targets
+                .get_mut(target_name)
+                .and_then(toml::Value::as_table_mut)
+            else {
+                continue;
+            };
+            filter_references(target, "components", &selected);
+            filter_references(target, "extensions", &selected);
+        }
+    }
+    pkg.retain(|_, value| {
+        value
+            .as_table()
+            .and_then(|table| table.get("target"))
+            .and_then(toml::Value::as_table)
+            .is_some_and(|targets| !targets.is_empty())
+    });
+    if pkg.is_empty() {
+        return Err(AppError::with_message(
+            ErrorCode::ValidationFailed,
+            "rustup 同步范围没有可写入 manifest 的包",
+        ));
+    }
+    let available_names: HashSet<String> = pkg.keys().cloned().collect();
+    if let Some(profiles) = root.get_mut("profiles").and_then(toml::Value::as_table_mut) {
+        let minimal: Vec<toml::Value> = profiles
+            .get("minimal")
+            .and_then(toml::Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter(|item| {
+                        item.as_str()
+                            .is_some_and(|name| available_names.contains(name))
+                    })
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default();
+        let keys: Vec<String> = profiles.keys().cloned().collect();
+        for key in keys {
+            let Some(items) = profiles.get_mut(&key).and_then(toml::Value::as_array_mut) else {
+                continue;
+            };
+            items.retain(|item| {
+                item.as_str()
+                    .is_some_and(|name| available_names.contains(name))
+            });
+            if key == "default" && items.is_empty() {
+                *items = minimal.clone();
+            }
+        }
+    }
+    toml::to_string_pretty(&root).map_err(|error| {
+        AppError::with_message(ErrorCode::InternalError, "生成 rustup 范围 manifest 失败")
+            .with_source(error)
+    })
+}
+
+fn filter_references(
+    target: &mut toml::map::Map<String, toml::Value>,
+    field: &str,
+    selected: &HashSet<(String, String)>,
+) {
+    let Some(items) = target.get_mut(field).and_then(toml::Value::as_array_mut) else {
+        return;
+    };
+    items.retain(|item| {
+        let Some(table) = item.as_table() else {
+            return false;
+        };
+        let package = table.get("pkg").and_then(toml::Value::as_str).unwrap_or("");
+        let target = table
+            .get("target")
+            .and_then(toml::Value::as_str)
+            .unwrap_or("");
+        selected.contains(&(package.to_owned(), target.to_owned()))
+    });
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn file<'a>(package: &'a str, triple: &'a str) -> ScopeFile<'a> {
+        ScopeFile {
+            package_name: package,
+            host_triple: Some(triple),
+            target_triple: None,
+        }
+    }
+
+    #[test]
+    fn selected_scope_always_includes_host_closure_and_wildcard_components() {
+        let files = vec![
+            file("rust", "x86_64-unknown-linux-gnu"),
+            file("rustc", "x86_64-unknown-linux-gnu"),
+            file("cargo", "x86_64-unknown-linux-gnu"),
+            file("rust-std", "x86_64-unknown-linux-gnu"),
+            file("rust-std", "aarch64-unknown-linux-gnu"),
+            ScopeFile {
+                package_name: "rust-src",
+                host_triple: None,
+                target_triple: Some("*"),
+            },
+        ];
+        let selected = select_file_indices(
+            &files,
+            &["x86_64-unknown-linux-gnu".to_owned()],
+            &["x86_64-unknown-linux-gnu".to_owned()],
+            &["rust-src".to_owned()],
+            2,
+            1,
+        );
+        assert_eq!(selected, vec![0, 1, 2, 3, 5]);
+    }
+
+    #[test]
+    fn closure_reports_missing_host_and_target_rust_std() {
+        let missing = missing_closure_packages(&[
+            ("rust".to_owned(), "x86_64-unknown-linux-gnu".to_owned()),
+            (
+                "rust-std".to_owned(),
+                "aarch64-unknown-linux-gnu".to_owned(),
+            ),
+        ]);
+        assert_eq!(
+            missing,
+            vec![
+                "cargo@x86_64-unknown-linux-gnu",
+                "rust-std@x86_64-unknown-linux-gnu",
+                "rustc@x86_64-unknown-linux-gnu",
+            ]
+        );
+    }
+
+    #[test]
+    fn scoped_manifest_removes_unselected_targets_references_and_profiles() {
+        let source = r#"
+[profiles]
+minimal = ["rustc", "cargo"]
+default = ["rust", "rust-docs"]
+
+[pkg.rust]
+version = "1.79.0"
+date = "2024-06-13"
+
+[pkg.rust.target.x86_64-unknown-linux-gnu]
+available = true
+components = [
+  { pkg = "rustc", target = "x86_64-unknown-linux-gnu" },
+  { pkg = "rust-src", target = "*" },
+]
+
+[pkg.rust.target.aarch64-unknown-linux-gnu]
+available = true
+
+[pkg.rustc]
+version = "1.79.0"
+
+[pkg.rustc.target.x86_64-unknown-linux-gnu]
+available = true
+
+[pkg.rust-src]
+version = "1.79.0"
+
+[pkg.rust-src.target."*"]
+available = true
+
+[pkg.rust-docs]
+version = "1.79.0"
+
+[pkg.rust-docs.target.x86_64-unknown-linux-gnu]
+available = true
+"#;
+        let selected = vec![
+            ("rust".to_owned(), "x86_64-unknown-linux-gnu".to_owned()),
+            ("rustc".to_owned(), "x86_64-unknown-linux-gnu".to_owned()),
+            ("rust-src".to_owned(), "*".to_owned()),
+        ];
+        let manifest = build_scoped_manifest(source, &selected).expect("派生 manifest");
+        assert!(manifest.contains("rustc"));
+        assert!(manifest.contains("rust-src"));
+        assert!(!manifest.contains("aarch64-unknown-linux-gnu"));
+        assert!(!manifest.contains("rust-docs"));
+        let parsed: toml::Value = toml::from_str(&manifest).expect("TOML 合法");
+        assert!(
+            parsed["profiles"]["default"]
+                .as_array()
+                .is_some_and(|items| items.iter().any(|item| item.as_str() == Some("rust")))
+        );
+    }
+}

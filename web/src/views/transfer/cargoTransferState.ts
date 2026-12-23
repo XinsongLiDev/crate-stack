@@ -62,7 +62,7 @@ export function createCargoTransferState(t: I18nT) {
   const manifestFile = ref<File | null>(null);
   /** 多卷导入的卷文件，顺序必须与清单一致。 */
   const volumeFiles = ref<File[]>([]);
-  /** 集合包导入的集合清单（rust-rsp-cargo-repositories-*-manifest.json）。 */
+  /** 集合包导入的集合清单（cratestack-cargo-repositories-*-manifest.json）。 */
   const setManifestFile = ref<File | null>(null);
   /** 集合包导入的各仓库 zip，顺序必须与清单里的 repositories 一致。 */
   const setBundleFiles = ref<File[]>([]);

@@ -43,7 +43,7 @@
 | `webhook_delivery` | Webhook 投递记录表 | 13 |
 
 合计 24 张表 + 71 条索引。每节只列「列名 + 非显然语义 + 索引」，列类型、长度与非空约束由迁移文件
-与 `crates/rsp-infra/tests/entity_columns.rs` 保证。
+与 `crates/cratestack-infra/tests/entity_columns.rs` 保证。
 
 ## admin_role
 
@@ -301,7 +301,7 @@ rustup 快照包文件表。
 - `host_triple`：host triple
 - `target_triple`：target triple
 - `file_name`：文件名
-- `upstream_url`：上游下载 URL。写入前由 `crates/rsp-rustup/src/manifest.rs` 的 `is_valid_upstream_url` 校验：只接受 `http` / `https` 且带 host 的地址，`username` / `password` / `query` / `fragment` 任一非空即判定非法（凭据会被写进客户端 manifest 与缓存键，查询参数与锚点在地址重写后也无法保持语义），非法条目在解析 manifest 时直接跳过、不入库
+- `upstream_url`：上游下载 URL。写入前由 `crates/cratestack-rustup/src/manifest.rs` 的 `is_valid_upstream_url` 校验：只接受 `http` / `https` 且带 host 的地址，`username` / `password` / `query` / `fragment` 任一非空即判定非法（凭据会被写进客户端 manifest 与缓存键，查询参数与锚点在地址重写后也无法保持语义），非法条目在解析 manifest 时直接跳过、不入库
 - `storage_path`：存储相对路径
 - `sha256`：文件 SHA-256
 - `size_bytes`：文件大小
@@ -536,13 +536,13 @@ Webhook 投递记录表。
   `20261220000100_rustup_sync_task_plan_meta.sql`（rustup_sync_task 增加 preserve_selected / scope_file_ids / skip_file_ids 列），
   PostgreSQL 版本在 `migrations/`，SQLite 版本在 `migrations/sqlite/`，两侧版本号必须一致
   （`verify_versions_align` 校验）；初始结构全部 `IF NOT EXISTS`，可重复执行。
-- 实体：`crates/rsp-infra/src/entity/`，每个表一个文件，由 `DeriveEntityModel` 生成 `Entity` / `Column` / `ActiveModel`。
-- 迁移执行：`rsp_infra::run_migrations(&db)` 读取迁移目录下全部 `.sql`（按 `db.get_database_backend()` 选择
+- 实体：`crates/cratestack-infra/src/entity/`，每个表一个文件，由 `DeriveEntityModel` 生成 `Entity` / `Column` / `ActiveModel`。
+- 迁移执行：`cratestack_infra::run_migrations(&db)` 读取迁移目录下全部 `.sql`（按 `db.get_database_backend()` 选择
   `migrations/` 或 `migrations/sqlite/`），按文件名前缀版本号排序，已应用版本记录在
-  `rsp_schema_migrations(version, file_name, applied_at)`，每个文件在独立事务内执行。
+  `cratestack_schema_migrations(version, file_name, applied_at)`，每个文件在独立事务内执行。
 - 保留字列：`job.type` 在 Rust 中映射为 `job_type` 字段 + `#[sea_orm(column_name = "type")]`。
-- 一致性校验：`crates/rsp-infra/tests/entity_columns.rs` 断言 24 张表的列数与本文档一致；
-  `crates/rsp-infra/tests/sqlite_migrations.rs` 在临时 SQLite 文件上执行迁移并核对表与幂等性；
-  `crates/rsp-infra/examples/schema_verify.rs`（`cargo run -p rsp-infra --features testing --example schema_verify`）在独立 PostgreSQL schema 中执行**全部十二份迁移**并核对
+- 一致性校验：`crates/cratestack-infra/tests/entity_columns.rs` 断言 24 张表的列数与本文档一致；
+  `crates/cratestack-infra/tests/sqlite_migrations.rs` 在临时 SQLite 文件上执行迁移并核对表与幂等性；
+  `crates/cratestack-infra/examples/schema_verify.rs`（`cargo run -p cratestack-infra --features testing --example schema_verify`）在独立 PostgreSQL schema 中执行**全部十二份迁移**并核对
   24 张表的列数、71 条业务二级索引（不含主键索引）与表数量（仅 PG），退出码非 0 表示与本文档不一致。
 - 时间列在实体中为 `DateTimeWithTimeZone`，`sha256_mtime_cache.mtime` / `last_accessed_at` 为毫秒时间戳 `i64`。

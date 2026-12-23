@@ -6,7 +6,7 @@
 #
 # 例：
 #   scripts/package.sh x86_64-unknown-linux-gnu
-#   scripts/package.sh x86_64-pc-windows-gnu target/x86_64-pc-windows-gnu/release/rsp-server.exe
+#   scripts/package.sh x86_64-pc-windows-gnu target/x86_64-pc-windows-gnu/release/cratestack-server.exe
 #
 # 实际打包由 scripts/package.py 完成（仅依赖 Python 3.9+ 标准库，不依赖系统 zip/tar/sha256sum）。
 # Windows 目标产出 zip，其余目标产出 tar.gz；默认从 target/<triple>/release/ 取二进制，

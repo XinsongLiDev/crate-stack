@@ -180,7 +180,7 @@
             <p>
               <code>storage.root</code> {{ t('ops.localScan.storageAlertRelPrefix') }}<strong>{{ t('ops.localScan.storageAlertRelStrong') }}</strong>{{ t('ops.localScan.storageAlertRelMid') }}
               <code>./data</code> {{ t('ops.localScan.storageAlertRelTail') }}
-              <code>RSP_STORAGE__ROOT</code> {{ t('ops.localScan.storageAlertRelTailEnd') }}
+              <code>CRATESTACK_STORAGE__ROOT</code> {{ t('ops.localScan.storageAlertRelTailEnd') }}
             </p>
             <p>{{ t('ops.localScan.storageAlertInboxNote') }}</p>
           </el-alert>

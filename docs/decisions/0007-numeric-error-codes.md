@@ -33,4 +33,4 @@
 
 - `docs/protocols/errors.md`
 - `docs/protocols/http.md`
-- `crates/rsp-common/src/error/code.rs`
+- `crates/cratestack-common/src/error/code.rs`

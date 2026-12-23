@@ -15,17 +15,17 @@
 | `RUSTUP_DIST_SERVER` | `https://static.rust-lang.org` | `GET /api/rustup/dist/{*path}` | 拉取 `dist/channel-rust-*.toml` 清单与清单里引用的工具链包 |
 | `RUSTUP_UPDATE_ROOT` | `https://static.rust-lang.org/rustup` | `GET /api/rustup/update/{*path}` | `rustup-init` 引导文件、`release-stable.toml` 与 `rustup self update` 的安装包 |
 
-两条路由都是**公开端点**（`crates/rsp-api/src/auth.rs` 的公开前缀 `/api/rustup/dist/**`、`/api/rustup/update/**`），不带 Cookie 也不带 `Authorization`，因此可以安全地写进客户端的环境变量。
+两条路由都是**公开端点**（`crates/cratestack-api/src/auth.rs` 的公开前缀 `/api/rustup/dist/**`、`/api/rustup/update/**`），不带 Cookie 也不带 `Authorization`，因此可以安全地写进客户端的环境变量。
 
 两个变量的取值都必须是「把路径拼在后面的基地址」，不能带尾斜杠：
 
 ~~~bash
-# 站点根地址为 https://rsp.example.com，服务端路由前缀为 /api/rustup
-export RUSTUP_DIST_SERVER='https://rsp.example.com/api/rustup'
-export RUSTUP_UPDATE_ROOT='https://rsp.example.com/api/rustup/update'
+# 站点根地址为 https://cratestack.example.com，服务端路由前缀为 /api/rustup
+export RUSTUP_DIST_SERVER='https://cratestack.example.com/api/rustup'
+export RUSTUP_UPDATE_ROOT='https://cratestack.example.com/api/rustup/update'
 ~~~
 
-拼出来的实际请求是 `https://rsp.example.com/api/rustup/dist/channel-rust-stable.toml` 与 `https://rsp.example.com/api/rustup/update/dist/x86_64-unknown-linux-gnu/rustup-init`，与两条路由一一对应。
+拼出来的实际请求是 `https://cratestack.example.com/api/rustup/dist/channel-rust-stable.toml` 与 `https://cratestack.example.com/api/rustup/update/dist/x86_64-unknown-linux-gnu/rustup-init`，与两条路由一一对应。
 
 ## 引导阶段：rustup-init
 
@@ -41,8 +41,8 @@ RUSTUP_UPDATE_ROOT="${RUSTUP_UPDATE_ROOT:-https://static.rust-lang.org/rustup}"
 完整的内网引导命令（脚本仍需从官网取得，或事先离线分发）：
 
 ~~~bash
-export RUSTUP_UPDATE_ROOT='https://rsp.example.com/api/rustup/update'
-export RUSTUP_DIST_SERVER='https://rsp.example.com/api/rustup'
+export RUSTUP_UPDATE_ROOT='https://cratestack.example.com/api/rustup/update'
+export RUSTUP_DIST_SERVER='https://cratestack.example.com/api/rustup'
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
 ~~~
 

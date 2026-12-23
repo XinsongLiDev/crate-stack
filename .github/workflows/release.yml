@@ -20,8 +20,8 @@ jobs:
       postgres:
         image: postgres:17
         env:
-          POSTGRES_USER: rust_rsp
-          POSTGRES_PASSWORD: rust_rsp
+          POSTGRES_USER: cratestack
+          POSTGRES_PASSWORD: cratestack
           POSTGRES_DB: postgres
         ports: ["5432:5432"]
         options: >-
@@ -51,9 +51,9 @@ jobs:
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
         env:
-          RSP_TEST_DATABASE_URL: postgres://rust_rsp:rust_rsp@127.0.0.1:5432/postgres
-          RSP_MIGRATIONS_DIR: ${{ github.workspace }}/migrations
-          RSP_TEST_REQUIRE_DB: "1"
+          CRATESTACK_TEST_DATABASE_URL: postgres://cratestack:cratestack@127.0.0.1:5432/postgres
+          CRATESTACK_MIGRATIONS_DIR: ${{ github.workspace }}/migrations
+          CRATESTACK_TEST_REQUIRE_DB: "1"
 
   # 默认部署后端 SQLite 的全量测试：每个用例使用独立临时库文件，不依赖外部服务。
   sqlite:
@@ -66,9 +66,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --workspace
         env:
-          RSP_TEST_BACKEND: sqlite
-          RSP_MIGRATIONS_DIR: ${{ github.workspace }}/migrations
-          RSP_TEST_REQUIRE_DB: "1"
+          CRATESTACK_TEST_BACKEND: sqlite
+          CRATESTACK_MIGRATIONS_DIR: ${{ github.workspace }}/migrations
+          CRATESTACK_TEST_REQUIRE_DB: "1"
 
   # Linux 四目标：glibc / musl 各自 x86_64 与 aarch64。
   build-linux:
@@ -101,7 +101,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y gcc-aarch64-linux-gnu musl-tools
-      # 前端产物在编译期由 crates/rsp-api/build.rs 打进二进制，必须在 cargo build 之前生成。
+      # 前端产物在编译期由 crates/cratestack-api/build.rs 打进二进制，必须在 cargo build 之前生成。
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -114,7 +114,7 @@ jobs:
           CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
           CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER: rust-lld
           CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: rust-lld
-        run: cargo build --release --locked -p rsp-server --target ${{ matrix.target }}
+        run: cargo build --release --locked -p cratestack-server --target ${{ matrix.target }}
       - name: 打包
         run: scripts/package.sh ${{ matrix.target }}
       - uses: actions/upload-artifact@v4
@@ -146,7 +146,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ matrix.target }}
-      # 前端产物在编译期由 crates/rsp-api/build.rs 打进二进制，必须在 cargo build 之前生成。
+      # 前端产物在编译期由 crates/cratestack-api/build.rs 打进二进制，必须在 cargo build 之前生成。
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -155,7 +155,7 @@ jobs:
       - run: npm ci --prefix web
       - run: npm run build --prefix web
       - name: 构建
-        run: cargo build --release --locked -p rsp-server --target ${{ matrix.target }}
+        run: cargo build --release --locked -p cratestack-server --target ${{ matrix.target }}
       - name: 打包
         shell: pwsh
         run: ./scripts/package.ps1 ${{ matrix.target }}

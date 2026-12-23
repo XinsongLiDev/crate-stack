@@ -29,7 +29,7 @@
    满时先清理过期条目，再淘汰最旧条目以限制内存占用。状态不跨实例共享，重启后清零；多实例需要
    全局限流时应在反向代理或网关层补充。
 6. **结构化审计使用 tracing**：登录成功、失败与限流分别写一条结构化日志，target 为
-   `rsp::admin::audit`，事件字段固定为 `event = "admin_login"`、`outcome`（`success` / `failure` /
+   `cratestack::admin::audit`，事件字段固定为 `event = "admin_login"`、`outcome`（`success` / `failure` /
    `locked`）、`username`、`client_ip`、`subject`（`database` / `config` / `disabled`）、
    `reason`（`validation_failed` / `invalid_credentials` / `internal_error`）、`request_id`，
    限流时额外带 `retry_after_secs`。**任何字段都不记录口令**。

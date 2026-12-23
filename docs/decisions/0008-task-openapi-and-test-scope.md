@@ -10,9 +10,9 @@
 对全仓做了一轮结构与质量整改，主要成果：
 
 - 收敛错误响应，禁止把驱动与文件系统细节回吐客户端。
-- 进程级 `OnceLock` 单例收编：代理限流器、活跃路径、重验证队列、上游预设注册表统一到 `crates/rsp-platform/src/proxy/runtime.rs`；网络探测缓存改为可注入的 `ProbeCache`。
-- 抽出任务骨架 `crates/rsp-platform/src/job/task.rs`（`JobTaskHandler` + 自由函数），Cargo 散装 crate 导入、仓库包打包、Cargo 仓库导出、rustup 导出四个任务服务改为实现该契约。
-- 拆分 11 个超过 1200 行的文件（含 `rsp-config` 的 `model`/`loader`、`rsp-cargo` 的 `import`/`bundle`/`chunk_upload`/`local_scan`、`rsp-rustup` 的 `bundle` 三个子模块、`rsp-api` 的 `routes/cargo` 与 `openapi/schema`）。
+- 进程级 `OnceLock` 单例收编：代理限流器、活跃路径、重验证队列、上游预设注册表统一到 `crates/cratestack-platform/src/proxy/runtime.rs`；网络探测缓存改为可注入的 `ProbeCache`。
+- 抽出任务骨架 `crates/cratestack-platform/src/job/task.rs`（`JobTaskHandler` + 自由函数），Cargo 散装 crate 导入、仓库包打包、Cargo 仓库导出、rustup 导出四个任务服务改为实现该契约。
+- 拆分 11 个超过 1200 行的文件（含 `cratestack-config` 的 `model`/`loader`、`cratestack-cargo` 的 `import`/`bundle`/`chunk_upload`/`local_scan`、`cratestack-rustup` 的 `bundle` 三个子模块、`cratestack-api` 的 `routes/cargo` 与 `openapi/schema`）。
 - 前端按域拆分 `web/src/api/types.ts`，两个导入导出页抽 composable（1437 → 565 行、1148 → 484 行）。
 - 修正 OpenAPI 组件引用，使全部组件都能从 `paths` 沿 `$ref` 到达，并新增可达性测试。
 - 新增性质测试（`crates/*/tests/properties.rs` 共 32 个用例）。
@@ -23,7 +23,7 @@
 
 ### 1. 本地扫描与分片上传不迁到 `JobTaskHandler`
 
-`crates/rsp-cargo/src/local_scan/runner.rs` 与 `crates/rsp-cargo/src/chunk_upload/mod.rs` 的任务生命周期与骨架语义不同：
+`crates/cratestack-cargo/src/local_scan/runner.rs` 与 `crates/cratestack-cargo/src/chunk_upload/mod.rs` 的任务生命周期与骨架语义不同：
 
 - 本地扫描只接受 `Pending` 且 `JobType` 属于扫描三类的任务，进度起点是 1（不是骨架的 5），成功与否取决于扫描结果里 `failed > 0` 而非是否返回 `Err`，失败文案固定为「存在失败条目，请查看任务结果明细」。
 - 分片上传的任务由**上传会话**驱动：任务 `request_json` 只有 `uploadId`，完成判定要读会话清单，`dispatch` 与 `remove_completing` 还有额外副作用。
@@ -40,7 +40,7 @@ DTO 重构不会静默改变文档」。
 必填列表全靠人工与 `serde` 属性保持一致，已经出现过漂移。DTO 的 `#[serde(rename_all = "camelCase")]`
 本身就是对外契约声明，再抄一份不产生额外约束，只产生额外维护成本。
 
-**上一版决策（下方 2026-12-15 修订已收窄其适用范围）**：被文档引用的 DTO 一律 `#[derive(ToSchema)]`，`crates/rsp-api/src/openapi/schema/mod.rs`
+**上一版决策（下方 2026-12-15 修订已收窄其适用范围）**：被文档引用的 DTO 一律 `#[derive(ToSchema)]`，`crates/cratestack-api/src/openapi/schema/mod.rs`
 只用 `register::<T>()`（内部 `schema_from::<T>()`）注册，嵌套类型由 `T::schemas()` 递归收集。当时组件数 87
 （64 个对外视图 + 23 个被引用的嵌套结构）。「独立成层」的诉求改由测试承担：
 `openapi_schemas_are_reachable_from_paths` 保证注册的组件都被引用，
@@ -49,17 +49,17 @@ DTO 重构不会静默改变文档」。
 **代价**：DTO 加字段即等于改文档，需要靠 code review 判断该字段是否该对外暴露；
 不需要对外暴露的中间结构**不加**派生即可，这一点与原决策的效果一致。
 
-**2026-12-15 修订（领域层不再派生）**：上一版把派生用到了 `rsp-platform`，使领域 crate 反向依赖
-Web 框架生态的 `utoipa`，违反依赖方向（`rsp-api → rsp-platform`，领域层不应知道 HTTP 契约）。
+**2026-12-15 修订（领域层不再派生）**：上一版把派生用到了 `cratestack-platform`，使领域 crate 反向依赖
+Web 框架生态的 `utoipa`，违反依赖方向（`cratestack-api → cratestack-platform`，领域层不应知道 HTTP 契约）。
 当时决策：
 
-- `crates/rsp-platform` **不依赖 `utoipa`**，其 21 个领域视图（`JobView`、`RepositoryView`、
+- `crates/cratestack-platform` **不依赖 `utoipa`**，其 21 个领域视图（`JobView`、`RepositoryView`、
   `ProxyRepositoryView`、`ProxyBindingView`、`AdminSessionView`、`ArtifactView`、`DashboardView`、
   `NetworkEnvironmentView`、`StorageUsageView`、`WebhookEndpointView` 等）的 schema 由
-  `crates/rsp-api/src/openapi/schema/platform.rs` 手写构造器描述，在 `components()` 里用
+  `crates/cratestack-api/src/openapi/schema/platform.rs` 手写构造器描述，在 `components()` 里用
   `builder.schema(名称, 构造器)` 注册。
-- `rsp-common`、`rsp-infra`、`rsp-cargo`、`rsp-rustup`、`crates/rsp-api` 的视图继续 `#[derive(ToSchema)]`，
-  仍用 `register::<T>()` 注册。这些 crate 都在 `rsp-api` 之下（或是它自身），
+- `cratestack-common`、`cratestack-infra`、`cratestack-cargo`、`cratestack-rustup`、`crates/cratestack-api` 的视图继续 `#[derive(ToSchema)]`，
+  仍用 `register::<T>()` 注册。这些 crate 都在 `cratestack-api` 之下（或是它自身），
   `utoipa` 依赖不构成反向依赖。
 - 组件总数与名称不变（当时 87 个），改造前后对 `/api-docs/openapi.json` 做过逐字段比对：
   21 个手写组件与派生结果完全一致。漂移风险由同一组集成测试兜底
@@ -69,25 +69,25 @@ Web 框架生态的 `utoipa`，违反依赖方向（`rsp-api → rsp-platform`�
 **2026-12-20 修订（撤销领域层例外）**：手写 `platform.rs` 继续维护 738 行、21 个视图与
 路由请求体，字段漂移和双份维护的成本已经超过依赖方向上的顾虑。现决策：
 
-- `rsp-platform` 增加 `utoipa` 依赖并撤销上述例外：21 个领域视图与 Admin/Webhook/仓库/代理的
-  请求 DTO 全部 `#[derive(ToSchema)]`，`crates/rsp-api/src/openapi/schema/platform.rs` 删除。
+- `cratestack-platform` 增加 `utoipa` 依赖并撤销上述例外：21 个领域视图与 Admin/Webhook/仓库/代理的
+  请求 DTO 全部 `#[derive(ToSchema)]`，`crates/cratestack-api/src/openapi/schema/platform.rs` 删除。
   `utoipa` 只提供派生宏与 schema 数据类型，不引入 Web 框架依赖。
 - 各域路由的请求体构造从手写 `obj()` 改为 `json_body(reference("DTO 名称"), required)`；
   Cargo/rustup 的请求 DTO 同步派生 `ToSchema` 并注册。仅无对应 Rust 结构的健康检查响应
   （`routes/system.rs`）保留内联手写 schema。
 - 组件总数由 91 个变为 122 个（新增 31 个请求 DTO 相关组件；`CargoRepositoryExportSelection`
-  等内部中间结构仍不派生也不注册）。`crates/rsp-api/tests/openapi.rs` 与
+  等内部中间结构仍不派生也不注册）。`crates/cratestack-api/tests/openapi.rs` 与
   `docs/protocols/api.md` 的计数同步更新（另含此前已加入的 `POST /api/rustup/sync-tasks/{task_id}/supplement`，
   路径 128、操作 158）。
 - 正：领域层不承载 HTTP 路由的定位不变，但 schema 的字段名、可选性、`required` 与 `serde` 由同一份
   结构定义保证；新增请求 DTO 只需派生与注册两行。
-- 负：`rsp-platform` 的依赖树增加 `utoipa`（仅宏与 schema 数据模型）。
+- 负：`cratestack-platform` 的依赖树增加 `utoipa`（仅宏与 schema 数据模型）。
 
 ### 3. 基准只在本地跑，不设 CI 门禁
 
 **原决策（保留）**：不引入 `criterion`，不把基准放进 CI。没有历史基线时基准无法断言回归，写出的基准只会变成没人看的代码、并且拖慢质量门。
 
-**2026-12-12 补充**：基准本身要有，只是不进门禁。`crates/rsp-cargo/benches/hot_paths.rs` 与 `crates/rsp-rustup/benches/hot_paths.rs` 用 `std::time::Instant` 计时、`std::hint::black_box` 防优化，零新增依赖（`criterion` 默认拉 plotters + rayon，对「同机前后对比」这个唯一用途是纯负担）。两个 crate 的 `Cargo.toml` 各声明一个 `[[bench]]` 目标（`name = "hot_paths"`、`harness = false`），因为基准自己实现 `main`。
+**2026-12-12 补充**：基准本身要有，只是不进门禁。`crates/cratestack-cargo/benches/hot_paths.rs` 与 `crates/cratestack-rustup/benches/hot_paths.rs` 用 `std::time::Instant` 计时、`std::hint::black_box` 防优化，零新增依赖（`criterion` 默认拉 plotters + rayon，对「同机前后对比」这个唯一用途是纯负担）。两个 crate 的 `Cargo.toml` 各声明一个 `[[bench]]` 目标（`name = "hot_paths"`、`harness = false`），因为基准自己实现 `main`。
 
 覆盖范围是逐请求热路径：sparse index 路径推导与反解、`semver` 约束匹配、`Cargo.toml` 解析、多卷规划、rustup 代理路径规整与 manifest 身份解析。输出 `ns/op` 与 `ops/s`，**绝对值不可跨机器比较**。
 
@@ -99,18 +99,18 @@ Web 框架生态的 `utoipa`，违反依赖方向（`rsp-api → rsp-platform`�
 
 | 位置 | 保留理由 |
 | --- | --- |
-| `crates/rsp-platform/src/sha256_cache.rs` 的 `GLOBAL_MEMORY` | 缓存只用于加速，多实例共享同一份内存副本才能提高命中率；实例隔离会退化 |
-| `crates/rsp-platform/src/admin/user.rs` 的 `DUMMY` | 时序攻击防护用的固定 dummy 哈希，必须全进程一致 |
-| `crates/rsp-cargo/src/chunk_upload/mod.rs` 的 `COMPLETING` | 防同一上传会话并发提交，跨实例共享才有意义 |
-| `crates/rsp-rustup/src/bundle/upload/mod.rs` 的 `COMPLETING` | 同上 |
-| `crates/rsp-rustup/src/sync_task.rs` 的 `DOWNLOAD_SEMAPHORES` | 全局限流，按 `rustup_download.max_concurrent_downloads` 的值缓存：同一并发上限在进程内共享一份配额，配置改值后新上限立即对新任务生效（旧上限的在途任务做完为止） |
-| `crates/rsp-platform/src/proxy/runtime.rs` 的 `limiter` / `active_paths` / `revalidation_queue` / `presets` | 领域层拿不到 `AppState`，只能读进程级副本；多实例时各实例独立计数与登记，跨实例一致性不在本层保证（约束见 `docs/architecture/overview.md`） |
-| `crates/rsp-cargo/src/chunk_upload/storage.rs` 的 `MANIFEST_LOCK` | 保护同一份 `manifest.json` 的读改写，临界区是微秒级 |
+| `crates/cratestack-platform/src/sha256_cache.rs` 的 `GLOBAL_MEMORY` | 缓存只用于加速，多实例共享同一份内存副本才能提高命中率；实例隔离会退化 |
+| `crates/cratestack-platform/src/admin/user.rs` 的 `DUMMY` | 时序攻击防护用的固定 dummy 哈希，必须全进程一致 |
+| `crates/cratestack-cargo/src/chunk_upload/mod.rs` 的 `COMPLETING` | 防同一上传会话并发提交，跨实例共享才有意义 |
+| `crates/cratestack-rustup/src/bundle/upload/mod.rs` 的 `COMPLETING` | 同上 |
+| `crates/cratestack-rustup/src/sync_task.rs` 的 `DOWNLOAD_SEMAPHORES` | 全局限流，按 `rustup_download.max_concurrent_downloads` 的值缓存：同一并发上限在进程内共享一份配额，配置改值后新上限立即对新任务生效（旧上限的在途任务做完为止） |
+| `crates/cratestack-platform/src/proxy/runtime.rs` 的 `limiter` / `active_paths` / `revalidation_queue` / `presets` | 领域层拿不到 `AppState`，只能读进程级副本；多实例时各实例独立计数与登记，跨实例一致性不在本层保证（约束见 `docs/architecture/overview.md`） |
+| `crates/cratestack-cargo/src/chunk_upload/storage.rs` 的 `MANIFEST_LOCK` | 保护同一份 `manifest.json` 的读改写，临界区是微秒级 |
 | 各文件的 `REGEX` | 编译期常量正则的惰性缓存，无状态 |
 
 ### 5. 依赖重复的处置边界
 
-`sha2` 与 `hmac` 已统一到 0.11 / 0.13 世代；`zip` 已从 2.6.1 升到 9.8.1，与 `utoipa-swagger-ui` 的 build-dependency 同世代，且 `crates/rsp-cargo/Cargo.toml` 只启用 `deflate-flate2`（复用工作区已有的 `flate2` 与 `miniz_oxide` 后端），不再把 `zopfli` 拉进运行时依赖树。
+`sha2` 与 `hmac` 已统一到 0.11 / 0.13 世代；`zip` 已从 2.6.1 升到 9.8.1，与 `utoipa-swagger-ui` 的 build-dependency 同世代，且 `crates/cratestack-cargo/Cargo.toml` 只启用 `deflate-flate2`（复用工作区已有的 `flate2` 与 `miniz_oxide` 后端），不再把 `zopfli` 拉进运行时依赖树。
 
 其余重复无法通过改本项目依赖消除：
 
@@ -129,12 +129,12 @@ Web 框架生态的 `utoipa`，违反依赖方向（`rsp-api → rsp-platform`�
 - 正：OpenAPI 组件全部由 DTO 派生（含 platform / 请求 DTO），新增字段只改一处，契约变更会由集成测试显式暴露。
 - 正：进程级单例的保留理由有据可查，新人不会误把它们当作待清理的技术债。
 - 负：本地扫描与分片上传的生命周期仍与骨架并行存在两套写法，改动进度语义时需同时看两处。
-- 负：`rsp-platform` 新增 `utoipa` 依赖（2026-12-20 起），不再保持领域层完全零接口工具依赖。
+- 负：`cratestack-platform` 新增 `utoipa` 依赖（2026-12-20 起），不再保持领域层完全零接口工具依赖。
 
 ## 参考
 
-- `crates/rsp-platform/src/job/task.rs`
-- `crates/rsp-platform/src/proxy/runtime.rs`
-- `crates/rsp-api/tests/openapi.rs`
+- `crates/cratestack-platform/src/job/task.rs`
+- `crates/cratestack-platform/src/proxy/runtime.rs`
+- `crates/cratestack-api/tests/openapi.rs`
 - [../protocols/api.md](../protocols/api.md)
 - [overview.md](../architecture/overview.md)

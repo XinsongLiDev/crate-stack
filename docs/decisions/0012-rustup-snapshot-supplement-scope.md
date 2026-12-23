@@ -25,4 +25,4 @@
 - 导入产生的快照与冷启动/组件拉取产生的快照都能通过快照 ID 进入统一补拉对话框，入口与同步任务补拉一致。
 - 补齐缓存任务不会改变快照原有选择范围；补拉任务按并集扩展范围并将新范围写回 `rustup_snapshot_scope`。
 - 缓存状态只反映文件是否存在与大小是否一致，界面文案与预检结论需避免表述为“摘要已校验”；下载完成后的摘要校验保持不变。
-- 新端点已同步到 OpenAPI 文档与 `crates/rsp-api/tests/openapi.rs` 的计数断言，新增迁移需同时维护 PostgreSQL 与 SQLite 两份 SQL。
+- 新端点已同步到 OpenAPI 文档与 `crates/cratestack-api/tests/openapi.rs` 的计数断言，新增迁移需同时维护 PostgreSQL 与 SQLite 两份 SQL。

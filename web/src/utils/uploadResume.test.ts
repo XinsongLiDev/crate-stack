@@ -39,7 +39,7 @@ describe('uploadResume', () => {
 
   it('drops expired and corrupted records', () => {
     const scope = cargoUploadResumeScope('expired');
-    const key = 'rust-rsp-upload-resume:' + scope;
+    const key = 'cratestack-upload-resume:' + scope;
     localStorage.setItem(key, JSON.stringify({ uploadId: 'old', savedAt: 1, expiresAt: 2 }));
     expect(loadUploadResume(scope)).toBeNull();
     expect(localStorage.getItem(key)).toBeNull();

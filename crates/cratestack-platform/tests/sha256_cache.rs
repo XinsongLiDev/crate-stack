@@ -1,0 +1,201 @@
+//! SHA-256 mtime 缓存集成测试。
+//!
+//! 需要本地 PostgreSQL：默认 postgres://cratestack:cratestack@127.0.0.1:5432/postgres，
+//! 可用 CRATESTACK_TEST_DATABASE_URL 覆盖。数据库不可用时测试直接跳过并打印提示。
+
+use std::path::{Path, PathBuf};
+
+use chrono::DateTime;
+use cratestack_config::LocalScanConfig;
+use cratestack_infra::entity::sha256_mtime_cache::{self, Entity as Sha256CacheEntity};
+use cratestack_platform::sha256_cache::{CACHE_TTL_MS, Sha256MtimeCache, parallelism_for};
+use sea_orm::{ActiveModelTrait, DatabaseConnection, EntityTrait, QueryOrder, Set};
+
+const TEST_NOW_MS: i64 = 1_700_000_000_000;
+
+static SCHEMA_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+async fn prepare() -> Option<(DatabaseConnection, PathBuf)> {
+    let seq = SCHEMA_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let database = match cratestack_infra::testing::connect_test_database(
+        "cratestack_sha256_it",
+        seq,
+        5,
+    )
+    .await
+    {
+        Ok(database) => database,
+        Err(error) => {
+            return cratestack_infra::testing::skip(format!(
+                "跳过 SHA-256 缓存测试：数据库准备失败（{error}）"
+            ));
+        }
+    };
+    let root =
+        std::env::temp_dir().join(format!("cratestack-sha256-it-{}-{seq}", std::process::id()));
+    if std::fs::create_dir_all(&root).is_err() {
+        return cratestack_infra::testing::skip("跳过 SHA-256 缓存测试：创建临时目录失败");
+    }
+    Some((database, root))
+}
+
+fn write_file(path: &Path, content: &[u8]) {
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    std::fs::write(path, content).expect("写入测试文件");
+}
+
+fn cache_rows(rows: &[sha256_mtime_cache::Model]) -> usize {
+    rows.len()
+}
+
+async fn all_rows(database: &DatabaseConnection) -> Vec<sha256_mtime_cache::Model> {
+    Sha256CacheEntity::find()
+        .order_by_asc(sha256_mtime_cache::Column::Id)
+        .all(database)
+        .await
+        .expect("查询缓存表")
+}
+
+#[tokio::test]
+async fn sha256_hits_cache_and_recomputes_after_change() {
+    let Some((database, root)) = prepare().await else {
+        return;
+    };
+    let service = Sha256MtimeCache::new(database.clone(), &LocalScanConfig::default());
+    let file = root.join("crate-1.0.0.crate");
+    write_file(&file, b"hello world");
+
+    let first = service.sha256(&file, true).await.expect("首次计算摘要");
+    assert_eq!(
+        first,
+        "b94d27b9934d3e08a52e52d7da7dabfac484efe37a5380ee9088f7ace2efcde9"
+    );
+    let rows = all_rows(&database).await;
+    assert_eq!(cache_rows(&rows), 1);
+    let cached = rows.first().expect("缓存行");
+    assert_eq!(cached.sha256, first);
+    assert_eq!(cached.size_bytes, 11);
+
+    // 文件未变：命中缓存，不新增记录。
+    let second = service.sha256(&file, true).await.expect("命中缓存");
+    assert_eq!(second, first);
+    assert_eq!(cache_rows(&all_rows(&database).await), 1);
+
+    // 修改内容后 mtime/size 变化：重新计算并更新同一行。
+    write_file(&file, b"hello rust world!!");
+    let third = service.sha256(&file, true).await.expect("重新计算摘要");
+    assert_ne!(third, first);
+    let rows = all_rows(&database).await;
+    assert_eq!(cache_rows(&rows), 1);
+    assert_eq!(rows[0].sha256, third);
+    assert_eq!(rows[0].size_bytes, 18);
+}
+
+#[tokio::test]
+async fn sha256_dry_run_does_not_write_cache() {
+    let Some((database, root)) = prepare().await else {
+        return;
+    };
+    let service = Sha256MtimeCache::new(database.clone(), &LocalScanConfig::default());
+    let file = root.join("dry-run.crate");
+    write_file(&file, b"dry-run");
+
+    let digest = service.sha256(&file, false).await.expect("预检摘要");
+    assert_eq!(digest.len(), 64);
+    assert_eq!(cache_rows(&all_rows(&database).await), 0);
+}
+
+#[tokio::test]
+async fn index_files_by_sha256_keeps_first_for_duplicates() {
+    let Some((_database, root)) = prepare().await else {
+        return;
+    };
+    let config = LocalScanConfig {
+        sha256_parallelism: 4,
+        ..Default::default()
+    };
+    let service = Sha256MtimeCache::new(_database.clone(), &config);
+    let mut files = Vec::new();
+    // 12 个文件触发并行分支，其中前两个内容相同。
+    for index in 0..12 {
+        let name = format!("file-{index}.crate");
+        let file = root.join(&name);
+        let content = if index < 2 {
+            "duplicate".to_owned()
+        } else {
+            format!("unique-{index}")
+        };
+        write_file(&file, content.as_bytes());
+        files.push(file);
+    }
+    let index = service
+        .index_files_by_sha256(&files, true)
+        .await
+        .expect("并行索引");
+    assert_eq!(index.len(), 11);
+
+    let duplicate_digest = service
+        .sha256(&files[0], false)
+        .await
+        .expect("重复文件摘要");
+    assert_eq!(index.get(&duplicate_digest), Some(&files[0]));
+    let second_digest = service
+        .sha256(&files[1], false)
+        .await
+        .expect("重复文件摘要");
+    assert_eq!(second_digest, duplicate_digest);
+}
+
+#[tokio::test]
+async fn cleanup_expired_removes_old_rows() {
+    let Some((database, root)) = prepare().await else {
+        return;
+    };
+    let clock = cratestack_common::time::Clock::new(|| {
+        DateTime::from_timestamp_millis(TEST_NOW_MS).expect("固定毫秒时间戳必须可转换")
+    });
+    let service =
+        Sha256MtimeCache::new(database.clone(), &LocalScanConfig::default()).with_clock(clock);
+    let now = TEST_NOW_MS;
+    let fresh = root.join("fresh.crate");
+    write_file(&fresh, b"fresh");
+    sha256_mtime_cache::ActiveModel {
+        file_path: Set(fresh.to_string_lossy().to_string()),
+        mtime: Set(1),
+        size_bytes: Set(5),
+        sha256: Set("a".repeat(64)),
+        last_accessed_at: Set(now),
+        ..Default::default()
+    }
+    .insert(&database)
+    .await
+    .expect("插入新记录");
+    sha256_mtime_cache::ActiveModel {
+        file_path: Set(root.join("stale.crate").to_string_lossy().to_string()),
+        mtime: Set(1),
+        size_bytes: Set(5),
+        sha256: Set("b".repeat(64)),
+        last_accessed_at: Set(now - CACHE_TTL_MS - 1),
+        ..Default::default()
+    }
+    .insert(&database)
+    .await
+    .expect("插入过期记录");
+
+    let removed = service.cleanup_expired().await.expect("清理缓存");
+    assert_eq!(removed, 1);
+    let rows = all_rows(&database).await;
+    assert_eq!(cache_rows(&rows), 1);
+    assert!(rows[0].file_path.ends_with("fresh.crate"));
+}
+
+#[test]
+fn local() {
+    assert_eq!(parallelism_for(-1, 8), 7);
+    assert_eq!(parallelism_for(-1, 1), 1);
+    assert_eq!(parallelism_for(0, 8), 1);
+    assert_eq!(parallelism_for(4, 8), 4);
+    assert_eq!(parallelism_for(64, 8), 32);
+}

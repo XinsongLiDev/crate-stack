@@ -6,7 +6,7 @@ Rust 版配置结构、键名、默认值与部署模式语义。
 
 ## 为什么是单一配置结构
 
-全部配置集中在 `rsp-config` 的 `Config` 结构体，TOML 表达、键名 snake_case，不再有多份环境 profile 文件。
+全部配置集中在 `cratestack-config` 的 `Config` 结构体，TOML 表达、键名 snake_case，不再有多份环境 profile 文件。
 理由是「配置存在但从未生效」最难排查：单一结构体可以在启动期一次性 `normalize` + `validate`，
 任何非法值都让进程立即失败，而不是等到某条请求路径才暴露。部署模式收敛为 `deployment.mode` 一个键，
 `intranet` 的硬边界写在加载后的代码里，不依赖运维记得逐个关闭开关。
@@ -14,13 +14,13 @@ Rust 版配置结构、键名、默认值与部署模式语义。
 ## 加载顺序
 
 1. 内置默认值（`Config::default()`）
-2. 外部配置文件，按 `-c` / `--config <路径>` > `RSP_CONFIG=<路径>` > `config/default.toml` 的顺序选出一份
-3. 环境变量覆盖：前缀 `RSP_`，`__` 表示层级分隔（如 `RSP_SERVER__PORT=9090`）。**只覆盖下文「可用环境变量清单」中列出的 132 个键**，其余键写环境变量会被静默忽略，必须改配置文件
+2. 外部配置文件，按 `-c` / `--config <路径>` > `CRATESTACK_CONFIG=<路径>` > `config/default.toml` 的顺序选出一份
+3. 环境变量覆盖：前缀 `CRATESTACK_`，`__` 表示层级分隔（如 `CRATESTACK_SERVER__PORT=9090`）。**只覆盖下文「可用环境变量清单」中列出的 132 个键**，其余键写环境变量会被静默忽略，必须改配置文件
 4. 命令行覆盖（`--host`、`--port`、`--mode`）
 
 后者覆盖前者，同一键在命令行与环境变量同时给出时以命令行为准。
 
-配置文件路径的优先级：命令行 `-c` / `--config` 最高，其次是环境变量 `RSP_CONFIG`，都没有时才用相对进程工作目录的默认路径 `config/default.toml`。三者只取一份，不做整文件合并。
+配置文件路径的优先级：命令行 `-c` / `--config` 最高，其次是环境变量 `CRATESTACK_CONFIG`，都没有时才用相对进程工作目录的默认路径 `config/default.toml`。三者只取一份，不做整文件合并。
 
 **外部配置文件是部分配置**：文件里只写要改的键即可，未出现的键一律取内置默认值，不要求填满所有字段。例如下面这份文件只改端口与连接数，其余配置项（`server.host`、`storage.root`、`logging.*`、`deployment.mode` 等）全部保持默认：
 
@@ -34,11 +34,11 @@ max_connections = 33
 
 合并按层级递归进行，等价于「内置默认值 → 用文件覆盖其中出现的键」：`[server]` 只写 `port` 时 `host`、`shutdown_timeout_ms` 等仍为默认值；`[server.cors]` 只写 `allowed_origins` 时该段其余键也保持默认。已知键写错类型或字段名拼错仍会启动失败（结构体带 `deny_unknown_fields`），避免拼写错误被静默忽略。
 
-- `-c` / `--config` 或 `RSP_CONFIG` 显式指定的路径不存在时启动失败，避免「改了路径却仍在读默认配置」。
+- `-c` / `--config` 或 `CRATESTACK_CONFIG` 显式指定的路径不存在时启动失败，避免「改了路径却仍在读默认配置」。
 - 默认路径 `config/default.toml` 不存在时静默回退内置默认值，保持既有部署兼容。
-- 启动日志与 `--print-config` 都会打印实际选中的来源，例如 `环境变量 RSP_CONFIG=/etc/rsp/config.toml`。
+- 启动日志与 `--print-config` 都会打印实际选中的来源，例如 `环境变量 CRATESTACK_CONFIG=/etc/cratestack/config.toml`。
 
-命令行参数由 `apps/rsp-server/src/cli.rs` 用 clap derive 定义，`apps/rsp-server/src/main.rs` 消费解析结果。全部可用参数：
+命令行参数由 `apps/cratestack-server/src/cli.rs` 用 clap derive 定义，`apps/cratestack-server/src/main.rs` 消费解析结果。全部可用参数：
 
 | 参数 | 取值 | 作用 |
 | --- | --- | --- |
@@ -47,7 +47,7 @@ max_connections = 33
 | `--port <端口>` | 1-65535 | 覆盖 `server.port` |
 | `--mode <模式>` | `auto` / `intranet` / `internet` / `mixed` | 覆盖 `deployment.mode` |
 | `--print-config` | 无 | 打印生效配置（TOML，口令字段替换为 `***`）后退出，不启动服务 |
-| `--version`、`-V` | 无 | 打印 `rsp-server <版本>` 后退出 |
+| `--version`、`-V` | 无 | 打印 `cratestack-server <版本>` 后退出 |
 | `--help`、`-h` | 无 | 打印用法后退出 |
 
 `--key value` 与 `--key=value` 两种写法等价。退出码约定：
@@ -62,39 +62,39 @@ max_connections = 33
 
 ~~~text
 监听 0.0.0.0:8080 失败：端口已被占用
-配置来源：config/default.toml（默认路径）+ RSP_ 环境变量
-可用 --port <端口> 或 RSP_SERVER__PORT=<端口> 覆盖，也可用 --host 换绑地址
+配置来源：config/default.toml（默认路径）+ CRATESTACK_ 环境变量
+可用 --port <端口> 或 CRATESTACK_SERVER__PORT=<端口> 覆盖，也可用 --host 换绑地址
 排查占用进程：ss -ltnp 'sport = :8080'
-指定外部配置文件：-c <路径> 或 RSP_CONFIG=<路径>
+指定外部配置文件：-c <路径> 或 CRATESTACK_CONFIG=<路径>
 ~~~
 
 ## 可用环境变量清单
 
-环境变量覆盖由 `crates/rsp-config/src/loader/env.rs` 的 `apply_env` 显式实现：描述表（环境变量名、目标字段、解析函数）逐条登记要覆盖的键，统一由泛型 `apply_env_value` 完成「取环境变量 → 去除首尾空白并判空 → 解析 → 赋值」。**只覆盖下表中的 132 个键**（统计口径：`apply_env` 描述表 `env_overrides!` 中登记的环境变量名去重计数，与下表键名一一对应）；未列出的配置键（例如 `proxy.presets.external_path`、`rustup_release_sync.bundled_catalog_path`、`cargo.auth.update_last_used_time`）只能通过配置文件修改，写成环境变量会被静默忽略。值为空白字符串时按未设置处理，数字/布尔解析失败启动即退出，错误信息包含完整环境变量名与实际取值。
+环境变量覆盖由 `crates/cratestack-config/src/loader/env.rs` 的 `apply_env` 显式实现：描述表（环境变量名、目标字段、解析函数）逐条登记要覆盖的键，统一由泛型 `apply_env_value` 完成「取环境变量 → 去除首尾空白并判空 → 解析 → 赋值」。**只覆盖下表中的 132 个键**（统计口径：`apply_env` 描述表 `env_overrides!` 中登记的环境变量名去重计数，与下表键名一一对应）；未列出的配置键（例如 `proxy.presets.external_path`、`rustup_release_sync.bundled_catalog_path`、`cargo.auth.update_last_used_time`）只能通过配置文件修改，写成环境变量会被静默忽略。值为空白字符串时按未设置处理，数字/布尔解析失败启动即退出，错误信息包含完整环境变量名与实际取值。
 
 | 配置段 | 环境变量 |
 | --- | --- |
-| `server`（HTTP 服务） | `RSP_SERVER__HOST` · `RSP_SERVER__PORT` · `RSP_SERVER__PUBLIC_BASE_URL` · `RSP_SERVER__REQUEST_BODY_LIMIT_BYTES` · `RSP_SERVER__REQUEST_TIMEOUT_MS` · `RSP_SERVER__CORS__ALLOWED_ORIGINS` · `RSP_SERVER__FORWARD_HEADERS` · `RSP_SERVER__SHUTDOWN_TIMEOUT_MS` · `RSP_SERVER__EMBED_WEB` |
-| `search`（检索） | `RSP_SEARCH__CACHE_MAX_ENTRIES` |
-| `metrics`（主机指标） | `RSP_METRICS__SAMPLE_INTERVAL_MS` |
-| `logging`（日志） | `RSP_LOGGING__FILE_ENABLED` · `RSP_LOGGING__CONSOLE_ENABLED` · `RSP_LOGGING__FORMAT` · `RSP_LOGGING__TIMEZONE` · `RSP_LOGGING__DIRECTORY` · `RSP_LOGGING__MAX_FILE_SIZE` · `RSP_LOGGING__ARCHIVE_AFTER_DAYS` · `RSP_LOGGING__MAX_TOTAL_SIZE` · `RSP_LOGGING__CLEANUP_INTERVAL_MS` |
-| `database`（数据库） | `RSP_DATABASE__URL` · `RSP_DATABASE__USERNAME` · `RSP_DATABASE__PASSWORD` · `RSP_DATABASE__MAX_CONNECTIONS` · `RSP_DATABASE__MIN_CONNECTIONS` · `RSP_DATABASE__ACQUIRE_TIMEOUT_MS` |
-| `storage`（存储） | `RSP_STORAGE__ROOT` · `RSP_STORAGE__USAGE_CACHE_TTL_MS` |
-| `deployment`（部署模式） | `RSP_DEPLOYMENT__MODE` · `RSP_DEPLOYMENT__OFFLINE_LOCK` · `RSP_DEPLOYMENT__DIRECT_UPLOAD_ENABLED` · `RSP_DEPLOYMENT__ONLINE_RUSTUP_ENABLED` · `RSP_DEPLOYMENT__CARGO_PROXY_FETCH_ENABLED` · `RSP_DEPLOYMENT__NETWORK_PROBE_ENABLED` · `RSP_DEPLOYMENT__PROBE_TIMEOUT_MS` · `RSP_DEPLOYMENT__PROBE_CACHE_TTL_MS` |
-| `admin`（管理端鉴权） | `RSP_ADMIN__AUTH__ENABLED` · `RSP_ADMIN__AUTH__USERNAME` · `RSP_ADMIN__AUTH__PASSWORD` · `RSP_ADMIN__AUTH__USERS` · `RSP_ADMIN__AUTH__COOKIE_NAME` · `RSP_ADMIN__AUTH__SESSION_SECRET` · `RSP_ADMIN__AUTH__SESSION_TTL_MS` · `RSP_ADMIN__AUTH__COOKIE_SECURE` · `RSP_ADMIN__AUTH__VERBOSE_ERROR` |
-| `cargo`（Cargo 域） | `RSP_CARGO__AUTH__ENABLED` · `RSP_CARGO__AUTH__LOGIN_URL` · `RSP_CARGO__MERGE__PROXY_INDEX_ENABLED` · `RSP_CARGO__GOVERNANCE__RELEASE_AGE_ENABLED` · `RSP_CARGO__GOVERNANCE__RELEASE_AGE_MIN_MINUTES` · `RSP_CARGO__GOVERNANCE__RELEASE_AGE_EXEMPT_CRATES` · `RSP_CARGO__GOVERNANCE__LICENSE_FILTER_ENABLED` · `RSP_CARGO__GOVERNANCE__LICENSE_ALLOWED` · `RSP_CARGO__GOVERNANCE__LICENSE_UNKNOWN_POLICY` · `RSP_CARGO__GOVERNANCE__LICENSE_EXEMPT_CRATES` · `RSP_CARGO__IMPORT__ALLOW_PARTIAL` · `RSP_CARGO__IMPORT__BATCH_SIZE` · `RSP_CARGO__MERGE__PROXY_INDEX_MAX_BYTES` |
-| `webhook`（Webhook） | `RSP_WEBHOOK__ENABLED` · `RSP_WEBHOOK__DISPATCH_DELAY_MS` · `RSP_WEBHOOK__TIMEOUT_MS` · `RSP_WEBHOOK__MAX_ATTEMPTS` · `RSP_WEBHOOK__RETRY_BACKOFF_MS` |
-| `proxy`（上游代理与缓存） | `RSP_PROXY__CONCURRENCY__MAX` · `RSP_PROXY__CONCURRENCY__CARGO` · `RSP_PROXY__CONCURRENCY__RUSTUP` · `RSP_PROXY__CARGO__UPSTREAM_INDEX` · `RSP_PROXY__CARGO__UPSTREAM_CRATES` · `RSP_PROXY__RUSTUP__DIST_SERVER` · `RSP_PROXY__RUSTUP__UPDATE_ROOT` · `RSP_PROXY__CACHE__CARGO_INDEX_TTL_MS` · `RSP_PROXY__CACHE__CARGO_INDEX_STALE_TTL_MS` · `RSP_PROXY__CACHE__RUSTUP_MANIFEST_TTL_MS` · `RSP_PROXY__CACHE__RUSTUP_MANIFEST_STALE_TTL_MS` · `RSP_PROXY__CACHE__RUSTUP_UPDATE_TTL_MS` · `RSP_PROXY__CACHE__RUSTUP_UPDATE_STALE_TTL_MS` · `RSP_PROXY__CACHE__GENERIC_TTL_MS` · `RSP_PROXY__CACHE__GENERIC_STALE_TTL_MS` · `RSP_PROXY__CACHE__CLEANUP_DELAY_MS` · `RSP_PROXY__CACHE__ORPHAN_RETENTION_MS` · `RSP_PROXY__CACHE__TMP_RETENTION_MS` · `RSP_PROXY__CACHE__MAX_TOTAL_BYTES` · `RSP_PROXY__CACHE__EVICTION_TARGET_PERCENT` · `RSP_PROXY__CACHE__MAX_TEXT_BYTES` · `RSP_PROXY__CACHE__LAST_ACCESS_UPDATE_INTERVAL_MS` · `RSP_PROXY__CACHE__STALE_WHILE_REVALIDATE` · `RSP_PROXY__CACHE__SWR_MAX_CONCURRENCY` · `RSP_PROXY__CACHE__SWR_QUEUE_CAPACITY` · `RSP_PROXY__HEALTH__ENABLED` · `RSP_PROXY__HEALTH__FAILURE_THRESHOLD` · `RSP_PROXY__HEALTH__COOLDOWN_MS` · `RSP_PROXY__HEALTH__PROBE_INTERVAL_MS` · `RSP_PROXY__HEALTH__EWMA_ALPHA` · `RSP_PROXY__HEALTH__NOT_FOUND_TTL_MS` · `RSP_PROXY__HEALTH__SLOW_SOURCE_MIN_BYTES_PER_SECOND` · `RSP_PROXY__HEALTH__SLOW_SOURCE_WINDOW_MS` · `RSP_PROXY__HEALTH__SLOW_SOURCE_INITIAL_WINDOW_MS` · `RSP_PROXY__RUSTUP__CLIENT_DIST_SERVER` |
-| `chunk_upload`（分片上传） | `RSP_CHUNK_UPLOAD__SESSION_TTL_MS` · `RSP_CHUNK_UPLOAD__CLEANUP_DELAY_MS` · `RSP_CHUNK_UPLOAD__DEFAULT_CHUNK_SIZE` · `RSP_CHUNK_UPLOAD__REQUEST_TIMEOUT_MS` |
-| `export_retention`（导出保留） | `RSP_EXPORT_RETENTION__TTL_MS` · `RSP_EXPORT_RETENTION__CLEANUP_DELAY_MS` · `RSP_EXPORT_RETENTION__MAX_TOTAL_BYTES` |
-| `export_capacity`（导出容量） | `RSP_EXPORT_CAPACITY__MIN_FREE_BYTES` · `RSP_EXPORT_CAPACITY__SAFETY_FACTOR` · `RSP_EXPORT_CAPACITY__MAX_CONCURRENT_JOBS` |
-| `import_staging`（导入暂存） | `RSP_IMPORT_STAGING__TTL_MS` · `RSP_IMPORT_STAGING__CLEANUP_DELAY_MS` |
-| `import_capacity`（导入容量） | `RSP_IMPORT_CAPACITY__ENABLED` · `RSP_IMPORT_CAPACITY__MIN_FREE_BYTES` · `RSP_IMPORT_CAPACITY__SAFETY_FACTOR` |
-| `job_queue`（任务队列） | `RSP_JOB_QUEUE__ENABLED` · `RSP_JOB_QUEUE__WORKER_COUNT` · `RSP_JOB_QUEUE__QUEUE_CAPACITY` · `RSP_JOB_QUEUE__RETRY_COUNT` · `RSP_JOB_QUEUE__RETRY_BACKOFF_MS` · `RSP_JOB_QUEUE__LEASE_TTL_MS` · `RSP_JOB_QUEUE__RECOVER_PENDING_ON_STARTUP` · `RSP_JOB_QUEUE__RECOVER_LOOKBACK_MS` |
-| `local_scan`（本地扫描） | `RSP_LOCAL_SCAN__ENABLED` · `RSP_LOCAL_SCAN__SYNC_REQUEST_TIMEOUT_MS` · `RSP_LOCAL_SCAN__IMPORT_INBOX_ROOT` · `RSP_LOCAL_SCAN__FIXED_DELAY_MS` · `RSP_LOCAL_SCAN__STABLE_QUIET_PERIOD_MS` · `RSP_LOCAL_SCAN__MAX_FILES_PER_RUN` · `RSP_LOCAL_SCAN__LEASE_TTL_MS` · `RSP_LOCAL_SCAN__BATCH_UPDATE_SIZE` |
-| `rustup_download`（rustup 下载） | `RSP_RUSTUP_DOWNLOAD__MAX_CONCURRENT_DOWNLOADS` |
-| `rustup_sync`（rustup 同步统计） | `RSP_RUSTUP_SYNC__COUNTER_REFRESH_DELAY_MS` |
-| `rustup_release_sync`（rustup 版本目录同步） | `RSP_RUSTUP_RELEASE_SYNC__ENABLED` · `RSP_RUSTUP_RELEASE_SYNC__OFFICIAL_RELEASES_URL` · `RSP_RUSTUP_RELEASE_SYNC__FIXED_DELAY_MS` · `RSP_RUSTUP_RELEASE_SYNC__INITIAL_DELAY_MS` · `RSP_RUSTUP_RELEASE_SYNC__BUNDLED_FALLBACK_ENABLED` |
+| `server`（HTTP 服务） | `CRATESTACK_SERVER__HOST` · `CRATESTACK_SERVER__PORT` · `CRATESTACK_SERVER__PUBLIC_BASE_URL` · `CRATESTACK_SERVER__REQUEST_BODY_LIMIT_BYTES` · `CRATESTACK_SERVER__REQUEST_TIMEOUT_MS` · `CRATESTACK_SERVER__CORS__ALLOWED_ORIGINS` · `CRATESTACK_SERVER__FORWARD_HEADERS` · `CRATESTACK_SERVER__SHUTDOWN_TIMEOUT_MS` · `CRATESTACK_SERVER__EMBED_WEB` |
+| `search`（检索） | `CRATESTACK_SEARCH__CACHE_MAX_ENTRIES` |
+| `metrics`（主机指标） | `CRATESTACK_METRICS__SAMPLE_INTERVAL_MS` |
+| `logging`（日志） | `CRATESTACK_LOGGING__FILE_ENABLED` · `CRATESTACK_LOGGING__CONSOLE_ENABLED` · `CRATESTACK_LOGGING__FORMAT` · `CRATESTACK_LOGGING__TIMEZONE` · `CRATESTACK_LOGGING__DIRECTORY` · `CRATESTACK_LOGGING__MAX_FILE_SIZE` · `CRATESTACK_LOGGING__ARCHIVE_AFTER_DAYS` · `CRATESTACK_LOGGING__MAX_TOTAL_SIZE` · `CRATESTACK_LOGGING__CLEANUP_INTERVAL_MS` |
+| `database`（数据库） | `CRATESTACK_DATABASE__URL` · `CRATESTACK_DATABASE__USERNAME` · `CRATESTACK_DATABASE__PASSWORD` · `CRATESTACK_DATABASE__MAX_CONNECTIONS` · `CRATESTACK_DATABASE__MIN_CONNECTIONS` · `CRATESTACK_DATABASE__ACQUIRE_TIMEOUT_MS` |
+| `storage`（存储） | `CRATESTACK_STORAGE__ROOT` · `CRATESTACK_STORAGE__USAGE_CACHE_TTL_MS` |
+| `deployment`（部署模式） | `CRATESTACK_DEPLOYMENT__MODE` · `CRATESTACK_DEPLOYMENT__OFFLINE_LOCK` · `CRATESTACK_DEPLOYMENT__DIRECT_UPLOAD_ENABLED` · `CRATESTACK_DEPLOYMENT__ONLINE_RUSTUP_ENABLED` · `CRATESTACK_DEPLOYMENT__CARGO_PROXY_FETCH_ENABLED` · `CRATESTACK_DEPLOYMENT__NETWORK_PROBE_ENABLED` · `CRATESTACK_DEPLOYMENT__PROBE_TIMEOUT_MS` · `CRATESTACK_DEPLOYMENT__PROBE_CACHE_TTL_MS` |
+| `admin`（管理端鉴权） | `CRATESTACK_ADMIN__AUTH__ENABLED` · `CRATESTACK_ADMIN__AUTH__USERNAME` · `CRATESTACK_ADMIN__AUTH__PASSWORD` · `CRATESTACK_ADMIN__AUTH__USERS` · `CRATESTACK_ADMIN__AUTH__COOKIE_NAME` · `CRATESTACK_ADMIN__AUTH__SESSION_SECRET` · `CRATESTACK_ADMIN__AUTH__SESSION_TTL_MS` · `CRATESTACK_ADMIN__AUTH__COOKIE_SECURE` · `CRATESTACK_ADMIN__AUTH__VERBOSE_ERROR` |
+| `cargo`（Cargo 域） | `CRATESTACK_CARGO__AUTH__ENABLED` · `CRATESTACK_CARGO__AUTH__LOGIN_URL` · `CRATESTACK_CARGO__MERGE__PROXY_INDEX_ENABLED` · `CRATESTACK_CARGO__GOVERNANCE__RELEASE_AGE_ENABLED` · `CRATESTACK_CARGO__GOVERNANCE__RELEASE_AGE_MIN_MINUTES` · `CRATESTACK_CARGO__GOVERNANCE__RELEASE_AGE_EXEMPT_CRATES` · `CRATESTACK_CARGO__GOVERNANCE__LICENSE_FILTER_ENABLED` · `CRATESTACK_CARGO__GOVERNANCE__LICENSE_ALLOWED` · `CRATESTACK_CARGO__GOVERNANCE__LICENSE_UNKNOWN_POLICY` · `CRATESTACK_CARGO__GOVERNANCE__LICENSE_EXEMPT_CRATES` · `CRATESTACK_CARGO__IMPORT__ALLOW_PARTIAL` · `CRATESTACK_CARGO__IMPORT__BATCH_SIZE` · `CRATESTACK_CARGO__MERGE__PROXY_INDEX_MAX_BYTES` |
+| `webhook`（Webhook） | `CRATESTACK_WEBHOOK__ENABLED` · `CRATESTACK_WEBHOOK__DISPATCH_DELAY_MS` · `CRATESTACK_WEBHOOK__TIMEOUT_MS` · `CRATESTACK_WEBHOOK__MAX_ATTEMPTS` · `CRATESTACK_WEBHOOK__RETRY_BACKOFF_MS` |
+| `proxy`（上游代理与缓存） | `CRATESTACK_PROXY__CONCURRENCY__MAX` · `CRATESTACK_PROXY__CONCURRENCY__CARGO` · `CRATESTACK_PROXY__CONCURRENCY__RUSTUP` · `CRATESTACK_PROXY__CARGO__UPSTREAM_INDEX` · `CRATESTACK_PROXY__CARGO__UPSTREAM_CRATES` · `CRATESTACK_PROXY__RUSTUP__DIST_SERVER` · `CRATESTACK_PROXY__RUSTUP__UPDATE_ROOT` · `CRATESTACK_PROXY__CACHE__CARGO_INDEX_TTL_MS` · `CRATESTACK_PROXY__CACHE__CARGO_INDEX_STALE_TTL_MS` · `CRATESTACK_PROXY__CACHE__RUSTUP_MANIFEST_TTL_MS` · `CRATESTACK_PROXY__CACHE__RUSTUP_MANIFEST_STALE_TTL_MS` · `CRATESTACK_PROXY__CACHE__RUSTUP_UPDATE_TTL_MS` · `CRATESTACK_PROXY__CACHE__RUSTUP_UPDATE_STALE_TTL_MS` · `CRATESTACK_PROXY__CACHE__GENERIC_TTL_MS` · `CRATESTACK_PROXY__CACHE__GENERIC_STALE_TTL_MS` · `CRATESTACK_PROXY__CACHE__CLEANUP_DELAY_MS` · `CRATESTACK_PROXY__CACHE__ORPHAN_RETENTION_MS` · `CRATESTACK_PROXY__CACHE__TMP_RETENTION_MS` · `CRATESTACK_PROXY__CACHE__MAX_TOTAL_BYTES` · `CRATESTACK_PROXY__CACHE__EVICTION_TARGET_PERCENT` · `CRATESTACK_PROXY__CACHE__MAX_TEXT_BYTES` · `CRATESTACK_PROXY__CACHE__LAST_ACCESS_UPDATE_INTERVAL_MS` · `CRATESTACK_PROXY__CACHE__STALE_WHILE_REVALIDATE` · `CRATESTACK_PROXY__CACHE__SWR_MAX_CONCURRENCY` · `CRATESTACK_PROXY__CACHE__SWR_QUEUE_CAPACITY` · `CRATESTACK_PROXY__HEALTH__ENABLED` · `CRATESTACK_PROXY__HEALTH__FAILURE_THRESHOLD` · `CRATESTACK_PROXY__HEALTH__COOLDOWN_MS` · `CRATESTACK_PROXY__HEALTH__PROBE_INTERVAL_MS` · `CRATESTACK_PROXY__HEALTH__EWMA_ALPHA` · `CRATESTACK_PROXY__HEALTH__NOT_FOUND_TTL_MS` · `CRATESTACK_PROXY__HEALTH__SLOW_SOURCE_MIN_BYTES_PER_SECOND` · `CRATESTACK_PROXY__HEALTH__SLOW_SOURCE_WINDOW_MS` · `CRATESTACK_PROXY__HEALTH__SLOW_SOURCE_INITIAL_WINDOW_MS` · `CRATESTACK_PROXY__RUSTUP__CLIENT_DIST_SERVER` |
+| `chunk_upload`（分片上传） | `CRATESTACK_CHUNK_UPLOAD__SESSION_TTL_MS` · `CRATESTACK_CHUNK_UPLOAD__CLEANUP_DELAY_MS` · `CRATESTACK_CHUNK_UPLOAD__DEFAULT_CHUNK_SIZE` · `CRATESTACK_CHUNK_UPLOAD__REQUEST_TIMEOUT_MS` |
+| `export_retention`（导出保留） | `CRATESTACK_EXPORT_RETENTION__TTL_MS` · `CRATESTACK_EXPORT_RETENTION__CLEANUP_DELAY_MS` · `CRATESTACK_EXPORT_RETENTION__MAX_TOTAL_BYTES` |
+| `export_capacity`（导出容量） | `CRATESTACK_EXPORT_CAPACITY__MIN_FREE_BYTES` · `CRATESTACK_EXPORT_CAPACITY__SAFETY_FACTOR` · `CRATESTACK_EXPORT_CAPACITY__MAX_CONCURRENT_JOBS` |
+| `import_staging`（导入暂存） | `CRATESTACK_IMPORT_STAGING__TTL_MS` · `CRATESTACK_IMPORT_STAGING__CLEANUP_DELAY_MS` |
+| `import_capacity`（导入容量） | `CRATESTACK_IMPORT_CAPACITY__ENABLED` · `CRATESTACK_IMPORT_CAPACITY__MIN_FREE_BYTES` · `CRATESTACK_IMPORT_CAPACITY__SAFETY_FACTOR` |
+| `job_queue`（任务队列） | `CRATESTACK_JOB_QUEUE__ENABLED` · `CRATESTACK_JOB_QUEUE__WORKER_COUNT` · `CRATESTACK_JOB_QUEUE__QUEUE_CAPACITY` · `CRATESTACK_JOB_QUEUE__RETRY_COUNT` · `CRATESTACK_JOB_QUEUE__RETRY_BACKOFF_MS` · `CRATESTACK_JOB_QUEUE__LEASE_TTL_MS` · `CRATESTACK_JOB_QUEUE__RECOVER_PENDING_ON_STARTUP` · `CRATESTACK_JOB_QUEUE__RECOVER_LOOKBACK_MS` |
+| `local_scan`（本地扫描） | `CRATESTACK_LOCAL_SCAN__ENABLED` · `CRATESTACK_LOCAL_SCAN__SYNC_REQUEST_TIMEOUT_MS` · `CRATESTACK_LOCAL_SCAN__IMPORT_INBOX_ROOT` · `CRATESTACK_LOCAL_SCAN__FIXED_DELAY_MS` · `CRATESTACK_LOCAL_SCAN__STABLE_QUIET_PERIOD_MS` · `CRATESTACK_LOCAL_SCAN__MAX_FILES_PER_RUN` · `CRATESTACK_LOCAL_SCAN__LEASE_TTL_MS` · `CRATESTACK_LOCAL_SCAN__BATCH_UPDATE_SIZE` |
+| `rustup_download`（rustup 下载） | `CRATESTACK_RUSTUP_DOWNLOAD__MAX_CONCURRENT_DOWNLOADS` |
+| `rustup_sync`（rustup 同步统计） | `CRATESTACK_RUSTUP_SYNC__COUNTER_REFRESH_DELAY_MS` |
+| `rustup_release_sync`（rustup 版本目录同步） | `CRATESTACK_RUSTUP_RELEASE_SYNC__ENABLED` · `CRATESTACK_RUSTUP_RELEASE_SYNC__OFFICIAL_RELEASES_URL` · `CRATESTACK_RUSTUP_RELEASE_SYNC__FIXED_DELAY_MS` · `CRATESTACK_RUSTUP_RELEASE_SYNC__INITIAL_DELAY_MS` · `CRATESTACK_RUSTUP_RELEASE_SYNC__BUNDLED_FALLBACK_ENABLED` |
 
 ## 顶层结构
 
@@ -130,11 +130,11 @@ cleanup_interval_ms = 3600000 # 归档与清理周期，必须大于 0
 
 [database]
 # 默认 SQLite（本地单文件，开箱即可启动）或 PostgreSQL；后端由 URL scheme 决定，见 docs/architecture/database.md
-url = "sqlite://data/rsp.db"
-# url = "postgres://rust_rsp:rust_rsp@localhost:5432/rust_rsp"
+url = "sqlite://data/cratestack.db"
+# url = "postgres://cratestack:cratestack@localhost:5432/cratestack"
 # 账号也可外置：留空表示沿用 url 里的 userinfo；外置值按 RFC 3986 userinfo 规则自动百分号编码，
 # 口令含 @ : / # ? 空格等字符无需手工转义。只支持 postgres scheme。
-# username = "rust_rsp"
+# username = "cratestack"
 # password = "s3cret"
 max_connections = 20
 min_connections = 8      # SQLite 下强制规整为 1
@@ -157,11 +157,11 @@ probe_cache_ttl_ms = 300000
 
 [admin.auth]
 enabled = false
-username = ""            # 超级用户名，建议用 RSP_ADMIN__AUTH__USERNAME 注入
-password = ""            # 超级用户口令，建议用 RSP_ADMIN__AUTH__PASSWORD 注入
+username = ""            # 超级用户名，建议用 CRATESTACK_ADMIN__AUTH__USERNAME 注入
+password = ""            # 超级用户口令，建议用 CRATESTACK_ADMIN__AUTH__PASSWORD 注入
 users = []               # [{ username, password, role }]，role 取 SUPER_ADMIN/OPERATOR/VIEWER
-cookie_name = "rust_rsp_admin"
-session_secret = ""            # 会话签名密钥：启用认证时至少 32 字节，独立于登录口令，建议用 RSP_ADMIN__AUTH__SESSION_SECRET 注入
+cookie_name = "cratestack_admin"
+session_secret = ""            # 会话签名密钥：启用认证时至少 32 字节，独立于登录口令，建议用 CRATESTACK_ADMIN__AUTH__SESSION_SECRET 注入
 session_ttl_ms = 43200000     # 12h
 cookie_secure = false
 
@@ -315,7 +315,7 @@ retry_backoff_ms = 30000
 
 ## Rust 侧落地状态
 
-已落地到 `crates/rsp-config` 的配置段与对应字段：
+已落地到 `crates/cratestack-config` 的配置段与对应字段：
 
 | 配置段 | 结构体 | 状态 |
 | --- | --- | --- |
@@ -335,7 +335,7 @@ retry_backoff_ms = 30000
 | `[proxy.rustup]` | `RustupUpstreamConfig` | 已实现，`dist_server` 为上游回源根、`client_dist_server` 为客户端重写前缀 |
 | `[proxy.cache]` | `ProxyCacheConfig` | 已实现，`cleanup_delay_ms` 必须大于 0，18 个键全部就位；该段与 `[proxy.concurrency]` 的进程级运行期对象首次初始化后不随配置变化 |
 | `[proxy.health]` | `ProxyHealthConfig` | 已实现，`failure_threshold`、`cooldown_ms`、`probe_interval_ms` 必须大于 0，`ewma_alpha` 必须在 `(0.0, 1.0]` 范围内；`slow_source_min_bytes_per_second > 0` 时 `slow_source_window_ms` 必须大于 0；`slow_source_initial_window_ms` 为 0 或大于统计窗口时按统计窗口生效；`not_found_ttl_ms` 为 0 时禁用 404 负缓存；进程内共享一份健康注册表，运行期重排端点顺序、熔断连续失败端点并缓存 404 路径 |
-| `[proxy.presets]` | `ProxyPresetConfig` | 已实现，`external_path` 指向外部 TOML 预设文件；文件不存在时回退 `crates/rsp-platform/src/proxy/preset.rs` 的 13 条内置预设 |
+| `[proxy.presets]` | `ProxyPresetConfig` | 已实现，`external_path` 指向外部 TOML 预设文件；文件不存在时回退 `crates/cratestack-platform/src/proxy/preset.rs` 的 13 条内置预设 |
 | `[chunk_upload]` | `ChunkUploadConfig` | 已实现，`session_ttl_ms` 与 `cleanup_delay_ms` 必须大于 0；`default_chunk_size` 必须在 1048576–536870912 之间（cargo 分片会话与 rustup 卷内分片共用）；`request_timeout_ms` 为 0 表示不限制，同时覆盖 `/api/chunk-uploads/**`、`/api/rustup-repositories/**`、`/api/cargo-repositories/**` 与 `/api/repositories/**`（`/api/local-scans/**` 不加该超时） |
 | `[webhook]` | `WebhookConfig` | 已实现，`dispatch_delay_ms`、`timeout_ms`、`max_attempts` 必须大于 0；`enabled = false` 时管理端接口仍可用，但后台投递循环不启动 |
 | `[local_scan]` | `LocalScanConfig` | 已实现，`fixed_delay_ms` 与 `lease_ttl_ms` 必须大于 0；`max_files_per_run` 为负表示不限、为 0 回退 200；`sync_request_timeout_ms` 为 0 表示不限制同步扫描超时 |
@@ -357,29 +357,29 @@ retry_backoff_ms = 30000
 - `server.request_timeout_ms` 是单个管理端请求的统一超时预算（默认 30000，单位毫秒；0 表示不限制）。`/api/chunk-uploads/**`、`/api/rustup-repositories/**`、`/api/cargo-repositories/**`、`/api/repositories/**`、`/api/local-scans/**`、`/api/rustup/dist/**`、`/api/rustup/update/**`、`/api/rustup/metadata-check`、`/api/cargo/**` 九个前缀被排除在该预算之外（见下一条），其余同步导出/大包导入端点仍受其约束。导出大仓库或导入 4 GiB 单卷时，应先把该值调大（例如 600000）或设为 0，并配合 `export_capacity` 的磁盘容量校核；同步过的大包建议优先改用 `POST /api/cargo-repositories/export-tasks` / `POST /api/rustup/export-tasks` 异步任务端点。
 - `/api/chunk-uploads/**`、`/api/rustup-repositories/**`、`/api/cargo-repositories/**`、`/api/repositories/**`、`/api/local-scans/**`、`/api/rustup/dist/**`、`/api/rustup/update/**`、`/api/rustup/metadata-check` 与 `/api/cargo/**` 不受 `server.request_timeout_ms` 约束：前四个（`chunk-uploads`、`rustup-repositories`、`cargo-repositories`、`repositories`）改由 `chunk_upload.request_timeout_ms` 单独计时（默认 300000，0 表示不限制），`/api/local-scans/**` 则由 `local_scan.sync_request_timeout_ms` 单独计时（默认 1800000，0 表示不限制；超时返回 `408` + `40801`，更长的收件箱扫描与存储对账应改用 `POST /api/local-scans/tasks` 异步任务端点）。`/api/rustup/dist/**`、`/api/rustup/update/**` 与 `/api/cargo/**` 交由代理自身的 `read_timeout` 与 `download_total_timeout_ms` 兜底：冷缓存首次回源 rustc（约 84 MiB）、rustup-init（约 21 MiB）、crate（最大 256 MiB）与 sparse index 的耗时可能超过 30 秒，沿用全局超时会让客户端第一次工具链安装返回 `408` + `40801`。`/api/rustup/metadata-check` 同样不叠加全局超时：它并发探测全部候选代理，每个探测由端点 `connect_timeout_ms`、读取空闲超时与 `response_timeout_ms`（与 `read_timeout_ms` 取较小值，默认 30000）约束总时长，结果仍按候选代理顺序返回；否则冷启动时多个慢代理的探测耗时累加会触发 `408` + `40801`。这五个上传前缀同时放开请求体上限到 `server.request_body_limit_bytes`，不受 axum 默认 2 MiB 限制。原因是 64 MiB 分片在 18 Mbps 链路上就要传满 30 秒，rustup 单卷可达数 GiB，沿用全局超时会让弱网下的每次分片/整卷请求都返回 `408` + `40801`，重试同样超时。`chunk_upload.default_chunk_size`（默认 67108864，允许 1048576–536870912）是创建会话未显式传 `chunkSize` 时的缺省分片大小，前端按 `GET /api/chunk-uploads/{uploadId}` 返回的 `chunkSize` 切分文件；rustup 多卷会话的卷内分片同样以该值为准，由 `GET /api/rustup-repositories/{repositoryCode}/import-multivolume-sessions/{uploadId}/volumes/{volumeIndex}/chunks` 返回给客户端，两端只需对齐该配置。
 - `server.shutdown_timeout_ms` 是进程关闭的总预算（默认 30000，单位毫秒）：收到 `SIGTERM` / `Ctrl-C` 后先用一半时间并行取消后台维护循环并优雅关闭任务队列（等待在途任务完成，超时后把本进程持有的 `Running` 任务退回 `Pending` 并清空租约/持有者），再用剩下的一半等待在途请求；任一阶段超时则强制退出。后台任务在周期边界检查取消令牌；队列任务与 `rustup_sync_task` 中未完成的任务由启动恢复流程重新投递。
-- `server.embed_web`（默认 `true`）控制是否注册内嵌 Web 管理端的静态路由：为 `true` 时后端提供 `/`、`/assets/**` 与单页应用回退（`/api/**`、`/swagger-ui/**` 不回退），前端产物在编译期由 `crates/rsp-api/build.rs` 打进二进制；为 `false` 时这些路由不注册，根路径回到统一 JSON 404，前端需另找静态服务器托管。关闭前必须确认二进制里确有前端产物（构建顺序见 [../operations/packaging.md](../operations/packaging.md)），否则关闭与否没有区别。
-- `server.cors.allowed_origins` 为浏览器跨域请求的来源白名单，默认空数组表示不启用 CORS；每项必须是 `http://` 或 `https://` 开头的完整来源（如 `https://repo.example.com`），通配符 `*` 与缺少协议的写法启动即失败。生产环境必须显式列出来源，禁止把 `CorsLayer::permissive()` 带入生产。环境变量 `RSP_SERVER__CORS__ALLOWED_ORIGINS` 用英文逗号分隔覆盖。中间件顺序为 requestId → 访问日志 → CORS → 认证 → 路由，见 `docs/protocols/http.md`。
-- `[logging]` 的字节大小键 `max_file_size` / `max_total_size` 解析自适应单位：裸数字为字节，`KiB/MiB/GiB/TiB` 按 1024 进制，`KB/MB/GB/TB` 按 1000 进制，支持小数（如 `1.5GiB`），非法值启动即失败；`0` 表示不限制。文件命名 `rsp-YYYY-MM-DD[.N].log`，跨天归零序号；当天达到 `max_file_size` 时递增序号滚动，不会切分同一条日志。`archive_after_days = 0` 时不压缩，否则超过该天数且非空的文件压缩为 `.gz` 并保留原修改时间，空文件直接删除；已存在同名 `.gz` 时跳过。`max_total_size` 超出时按修改时间升序删除最久的日志，同一时刻优先删除 `.gz` 压缩包，当前写入文件始终跳过。`cleanup_interval_ms` 必须大于 0；压缩/清理由 `spawn_blocking` 在后台周期执行，不阻塞请求线程；`file_enabled = false` 时不创建目录、不启动后台任务。文件通道由独立后台线程异步写盘：tracing 事件在调用线程完成格式化后按行入队（有界队列 16384 行，队列满时丢弃该条日志并计数，不阻塞调用线程），写盘、按日/按大小滚动与每批 flush 由 `rsp-log-writer` 线程完成。`console_enabled` 控制 stdout 通道，默认 `true`，与 `file_enabled` 相互独立：容器部署可 `file_enabled = false` + `console_enabled = true` 只输出到 stdout（由 `docker logs` 收集），两者都为 `false` 时不输出任何日志。两个通道的着色互相独立：stdout 通道按终端能力输出 ANSI 颜色（设置 `NO_COLOR` 可关闭），文件通道始终写纯文本 —— 文件通道持有独立的字段格式器，不会复用控制台通道已着色的 span 字段缓存。环境变量可用 `RSP_LOGGING__FILE_ENABLED` / `RSP_LOGGING__CONSOLE_ENABLED` / `RSP_LOGGING__FORMAT` / `RSP_LOGGING__TIMEZONE` / `RSP_LOGGING__DIRECTORY` / `RSP_LOGGING__MAX_FILE_SIZE` / `RSP_LOGGING__ARCHIVE_AFTER_DAYS` / `RSP_LOGGING__MAX_TOTAL_SIZE` / `RSP_LOGGING__CLEANUP_INTERVAL_MS` 覆盖。
+- `server.embed_web`（默认 `true`）控制是否注册内嵌 Web 管理端的静态路由：为 `true` 时后端提供 `/`、`/assets/**` 与单页应用回退（`/api/**`、`/swagger-ui/**` 不回退），前端产物在编译期由 `crates/cratestack-api/build.rs` 打进二进制；为 `false` 时这些路由不注册，根路径回到统一 JSON 404，前端需另找静态服务器托管。关闭前必须确认二进制里确有前端产物（构建顺序见 [../operations/packaging.md](../operations/packaging.md)），否则关闭与否没有区别。
+- `server.cors.allowed_origins` 为浏览器跨域请求的来源白名单，默认空数组表示不启用 CORS；每项必须是 `http://` 或 `https://` 开头的完整来源（如 `https://repo.example.com`），通配符 `*` 与缺少协议的写法启动即失败。生产环境必须显式列出来源，禁止把 `CorsLayer::permissive()` 带入生产。环境变量 `CRATESTACK_SERVER__CORS__ALLOWED_ORIGINS` 用英文逗号分隔覆盖。中间件顺序为 requestId → 访问日志 → CORS → 认证 → 路由，见 `docs/protocols/http.md`。
+- `[logging]` 的字节大小键 `max_file_size` / `max_total_size` 解析自适应单位：裸数字为字节，`KiB/MiB/GiB/TiB` 按 1024 进制，`KB/MB/GB/TB` 按 1000 进制，支持小数（如 `1.5GiB`），非法值启动即失败；`0` 表示不限制。文件命名 `cratestack-YYYY-MM-DD[.N].log`，跨天归零序号；当天达到 `max_file_size` 时递增序号滚动，不会切分同一条日志。`archive_after_days = 0` 时不压缩，否则超过该天数且非空的文件压缩为 `.gz` 并保留原修改时间，空文件直接删除；已存在同名 `.gz` 时跳过。`max_total_size` 超出时按修改时间升序删除最久的日志，同一时刻优先删除 `.gz` 压缩包，当前写入文件始终跳过。`cleanup_interval_ms` 必须大于 0；压缩/清理由 `spawn_blocking` 在后台周期执行，不阻塞请求线程；`file_enabled = false` 时不创建目录、不启动后台任务。文件通道由独立后台线程异步写盘：tracing 事件在调用线程完成格式化后按行入队（有界队列 16384 行，队列满时丢弃该条日志并计数，不阻塞调用线程），写盘、按日/按大小滚动与每批 flush 由 `cratestack-log-writer` 线程完成。`console_enabled` 控制 stdout 通道，默认 `true`，与 `file_enabled` 相互独立：容器部署可 `file_enabled = false` + `console_enabled = true` 只输出到 stdout（由 `docker logs` 收集），两者都为 `false` 时不输出任何日志。两个通道的着色互相独立：stdout 通道按终端能力输出 ANSI 颜色（设置 `NO_COLOR` 可关闭），文件通道始终写纯文本 —— 文件通道持有独立的字段格式器，不会复用控制台通道已着色的 span 字段缓存。环境变量可用 `CRATESTACK_LOGGING__FILE_ENABLED` / `CRATESTACK_LOGGING__CONSOLE_ENABLED` / `CRATESTACK_LOGGING__FORMAT` / `CRATESTACK_LOGGING__TIMEZONE` / `CRATESTACK_LOGGING__DIRECTORY` / `CRATESTACK_LOGGING__MAX_FILE_SIZE` / `CRATESTACK_LOGGING__ARCHIVE_AFTER_DAYS` / `CRATESTACK_LOGGING__MAX_TOTAL_SIZE` / `CRATESTACK_LOGGING__CLEANUP_INTERVAL_MS` 覆盖。
 - `[logging].format` 控制日志输出格式：`plain`（默认，纯文本，便于人工阅读）或 `json`（结构化 JSON，便于日志采集平台解析）。解析时忽略大小写与前后空白，只接受 `plain` 或 `json`；非法值启动即失败。该设置同时作用于 stdout 与文件日志。
 - `[logging].timezone` 控制日志时间戳与文件日期：默认 `Asia/Shanghai`（北京时间，UTC+08:00），支持四类写法——① IANA 时区名（如 `Asia/Shanghai`、`America/New_York`，自动处理夏令时）；② `UTC` / `utc`；③ `local`（使用主机本地时区）；④ 固定 UTC 偏移 `+HH:MM` / `-HH:MM` / `+HHMM` / `-HHMM`（范围 `-23:59` ~ `+23:59`）。空字符串等价于 `local`。非法时区名或偏移启动即失败。时间戳统一输出带偏移的 RFC 3339（如 `2026-11-30T23:02:55+08:00`），跨时区采集可还原绝对时刻；文件切片与过期归档均以该时区下的“当天”为准，而非机器时区。
 - `database.url` 的 scheme 必须是 `postgres`、`sqlite` 之一，否则启动即失败（`database.url 的 scheme 不受支持`）；SQLite 的 `min_connections` 在连接阶段规整为 1，`acquire_timeout_ms` 同时作为 `busy_timeout`。方言细节见 [../architecture/database.md](../architecture/database.md)。
-- `database.username` / `database.password` 是可选的**外置账号**，用于把口令从 `url` 里挪出来（便于用 `RSP_DATABASE__PASSWORD` 等环境变量或密钥注入，避免口令出现在配置文件与 `--print-config` 输出里）。两者按 RFC 3986 的 userinfo 规则做百分号编码后合并进 `url`，`@`、`:`、`/`、`#`、`?`、空格、字面量 `%` 都无需手工转义；非空时覆盖 `url` 里内联的账号，空白字符串按未设置处理。该能力只对 `postgres` 生效，写在 `sqlite:` 上启动即失败（`database.url 的 scheme \`sqlite\` 不支持 database.username / database.password，账号只能写在 url 里`）；`url` 无法解析为连接串时启动即失败（`database.url 无法解析为连接串`）。`--print-config` 渲染时 `database.password` 一律替换为 `***`。
+- `database.username` / `database.password` 是可选的**外置账号**，用于把口令从 `url` 里挪出来（便于用 `CRATESTACK_DATABASE__PASSWORD` 等环境变量或密钥注入，避免口令出现在配置文件与 `--print-config` 输出里）。两者按 RFC 3986 的 userinfo 规则做百分号编码后合并进 `url`，`@`、`:`、`/`、`#`、`?`、空格、字面量 `%` 都无需手工转义；非空时覆盖 `url` 里内联的账号，空白字符串按未设置处理。该能力只对 `postgres` 生效，写在 `sqlite:` 上启动即失败（`database.url 的 scheme \`sqlite\` 不支持 database.username / database.password，账号只能写在 url 里`）；`url` 无法解析为连接串时启动即失败（`database.url 无法解析为连接串`）。`--print-config` 渲染时 `database.password` 一律替换为 `***`。
 - `rustup_sync.counter_refresh_delay_ms` 必须大于 0。单个 rustup 同步文件任务结束后只写入当前应用实例的脏标记集合，由该实例的后台循环按此周期批量刷新任务统计；刷新失败的任务会重新入队等待下个周期，脏标记总数上限 10000。该循环每 30 个周期还会回收超过 5 分钟没有进度更新的 `RUNNING` 文件任务并重新排队，防止因数据库繁忙、进程异常等留下的孤儿 `RUNNING` 文件让任务永远无法完成。
-- `[proxy.rustup]` 有两个语义不同的地址：`dist_server`（默认 `https://rsproxy.cn`）与 `update_root`（默认 `https://rsproxy.cn/rustup`）是上游回源根，用于向代理源拉取制品；`client_dist_server`（默认空，表示不显式配置）是写回客户端 manifest 的下载前缀。客户端地址解析优先级为 `client_dist_server` → `server.public_base_url` + `/api/rustup` → 请求头推断（`server.forward_headers = true` 时用 `X-Forwarded-Proto` + `X-Forwarded-Host`，否则 `Host`）→ `http://localhost:{server.port}/api/rustup`。内网部署必须显式配置 `client_dist_server` 或 `server.public_base_url`，否则 manifest 里的下载地址会指向客户端本机。**`client_dist_server` 只影响服务端改写 manifest 内 `url` / `xz_url` / `zst_url` 三类包地址，不影响 `rustup-init` 引导路径**：引导阶段由客户端的环境变量 `RUSTUP_UPDATE_ROOT`（官方默认 `https://static.rust-lang.org/rustup`）决定，指向本服务的 `/api/rustup/update`；`RUSTUP_DIST_SERVER` 只影响工具链清单与包，不参与引导。两者都不读 `client_dist_server`，客户端接入方式见 [../operations/rustup-client.md](../operations/rustup-client.md)。环境变量 `RSP_PROXY__RUSTUP__CLIENT_DIST_SERVER` 可覆盖；非空值必须是 `http://` 或 `https://` 开头的完整地址，否则启动即失败。
+- `[proxy.rustup]` 有两个语义不同的地址：`dist_server`（默认 `https://rsproxy.cn`）与 `update_root`（默认 `https://rsproxy.cn/rustup`）是上游回源根，用于向代理源拉取制品；`client_dist_server`（默认空，表示不显式配置）是写回客户端 manifest 的下载前缀。客户端地址解析优先级为 `client_dist_server` → `server.public_base_url` + `/api/rustup` → 请求头推断（`server.forward_headers = true` 时用 `X-Forwarded-Proto` + `X-Forwarded-Host`，否则 `Host`）→ `http://localhost:{server.port}/api/rustup`。内网部署必须显式配置 `client_dist_server` 或 `server.public_base_url`，否则 manifest 里的下载地址会指向客户端本机。**`client_dist_server` 只影响服务端改写 manifest 内 `url` / `xz_url` / `zst_url` 三类包地址，不影响 `rustup-init` 引导路径**：引导阶段由客户端的环境变量 `RUSTUP_UPDATE_ROOT`（官方默认 `https://static.rust-lang.org/rustup`）决定，指向本服务的 `/api/rustup/update`；`RUSTUP_DIST_SERVER` 只影响工具链清单与包，不参与引导。两者都不读 `client_dist_server`，客户端接入方式见 [../operations/rustup-client.md](../operations/rustup-client.md)。环境变量 `CRATESTACK_PROXY__RUSTUP__CLIENT_DIST_SERVER` 可覆盖；非空值必须是 `http://` 或 `https://` 开头的完整地址，否则启动即失败。
 - `[proxy.concurrency]` 的 `max` 非正值回退 128；`cargo`、`rustup` 缺省或为 0 时继承 `effective_max()`。下载并发按固定顺序获取：先取对应能力（cargo / rustup）的全局信号量，成功后再取端点 `maxConcurrentDownloads` 的单代理名额；任一失败立即释放已取得许可，等待被取消时返回 `50005`。限流器是进程级单例，多实例部署时每个实例各有一份配额；运行期修改该段配置需重启才生效。同一缓存键的并发回源走 single-flight：登记只在登记与清理时加锁，抓取与落盘在锁外进行，等待者只等结果可用，发起者失败或取消会清理登记并唤醒等待者。
 - `deployment.probe_cache_ttl_ms` 为网络环境探测结果的进程级缓存时长（默认 300000，`0` 表示每次都重新判定）；过期后接口先返回上一轮结果、后台异步刷新（stale-while-revalidate），刷新登记由 RAII 守卫在任务结束/取消/panic 时注销，不会让键永久卡在刷新中；服务启动时立即预热一次并每 `probe_cache_ttl_ms / 2`（最小 10000 毫秒）刷新一次。`deployment.probe_timeout_ms` 为单次探测请求超时（默认 2000，`0` 回退 5000），多目标并发探测，总耗时取决于最慢的目标。auto 模式额外把 `rustup_release_sync.official_releases_url` 作为探测目标。
 - `proxy.cache.stale_while_revalidate = true` 时，命中过期缓存由 `ProxyRevalidationQueue` 有界执行器异步刷新：并发上限取 `swr_max_concurrency`（钳制在 `1..=1024`），排队容量取 `swr_queue_capacity`；准入总量用尽后直接保留旧内容返回，不阻塞请求。
 - `proxy.cache.eviction_target_percent` 取值必须在 `1..=100`，`swr_max_concurrency` 与 `swr_queue_capacity` 必须大于 0，否则启动即失败。
 - `[proxy.health]` 控制代理端点运行时健康排序与熔断：`enabled = false` 时完全沿用原始优先级顺序且不熔断任何端点；`failure_threshold` 为连续失败达到多少次后打开熔断（默认 3），`cooldown_ms` 为熔断打开后的冷却时长（默认 30000），`probe_interval_ms` 为冷却到期后半开探测的最小间隔（默认 30000），`ewma_alpha` 为延迟 EWMA 的平滑系数（默认 0.3，必须在 `(0.0, 1.0]`）。熔断状态在进程内共享，多实例部署每个实例独立计数，重启后清空；Open 端点被跳过，冷却到期后仅允许一次真实请求探测（成功恢复 Closed，失败重新 Open 并把冷却时间翻倍，最长不超过基础冷却的 8 倍）。排序带迟滞：分数相差不超过 500 毫秒时保持原始优先级顺序；连续失败每次 +10000 毫秒，慢源失败每次再 +20000 毫秒。响应体不小于 64 KiB 的成功请求会更新吞吐 EWMA，按 256 KiB 参考传输量折算吞吐惩罚（上限 60000 毫秒），使低吞吐源排后。只有真正的上游错误才计入连续失败：404（`ArtifactFileNotFound`）、「代理上游未配置」（`CargoRepositoryZipMissingEntry`）与本地上游地址/路径校验失败（`CargoExportFileNameInvalid`）不计入，避免正常的文件缺失、可选 sidecar 缺失或非法请求路径触发熔断。`not_found_ttl_ms` 控制 404 负缓存（默认 `300000`，0 表示禁用）：缓存键为「端点 + 上游请求路径」，仅缓存 HTTP 404，成功响应会清除对应项；缓存命中时该端点跳过回源，所有端点都命中时返回 `40402`（`ArtifactFileNotFound`），过期后自动重新回源。负缓存位于进程内，多实例部署各自独立，重启后清空；缓存条目上限 2048，满时按最近最少使用淘汰条目，条目在 TTL 到期后失效。`slow_source_min_bytes_per_second`、`slow_source_window_ms` 与 `slow_source_initial_window_ms` 控制慢源吞吐保护（默认 `32768` 字节/秒、`30000` 毫秒与 `10000` 毫秒；下限为 0 表示禁用；首次判定窗口更短，0 或大于统计窗口时按统计窗口生效）：流式下载在每个窗口内计算平均吞吐，低于下限即中止当前端点并立即切换下一个代理，错误消息以「上游下载速率低于下限: 」开头并归为可重试的 `ProxyUpstreamError`（`50203`）；窗口内没有数据时仍由读取空闲超时兜底。该保护作用于 rustup 同步任务下载与代理缓存流式落盘。
 - `cargo.merge.proxy_index_max_bytes` 为 0 时回退 `8388608`（8 MiB）；`cargo.import.batch_size` 必须大于 0。
-- `cargo.governance.release_age_enabled = true` 时只丢弃上游代理索引中 `pubtime` 距当前不足 `release_age_min_minutes` 的版本行，本地发布与已缓存的代理制品不受影响；上游行缺少 `pubtime` 或 `pubtime` 无法按 RFC 3339 解析时一律放行（记 `warn` 日志）。`release_age_exempt_crates` 中的名称按小写归一化后匹配，空项忽略。该开关默认关闭，关闭时索引输出与关闭前完全一致。索引缓存键为 `{registry}:{治理指纹}:{index_path}`，治理指纹是 `ReleaseAgeFilter`（启用开关、最小年龄、豁免列表）的稳定短摘要（SHA-256 前 16 个十六进制字符），因此修改这三项配置后旧缓存自然不再命中；许可证过滤只在发布入口生效，不参与索引输出，故不进入指纹。环境变量 `RSP_CARGO__GOVERNANCE__RELEASE_AGE_ENABLED` / `RSP_CARGO__GOVERNANCE__RELEASE_AGE_MIN_MINUTES` / `RSP_CARGO__GOVERNANCE__RELEASE_AGE_EXEMPT_CRATES`（逗号分隔）可覆盖。
-- `cargo.governance.license_filter_enabled = true` 时，发布请求在写入存储前按 `Cargo.toml` 的 `package.license` 做 SPDX 表达式判定：使用 `spdx` 库按 crates.io 兼容规则（`ParseMode::LAX`）解析并校验 SPDX 许可证/例外标识符，`OR` 分支任一命中允许清单即通过，`AND` 分支每一段都必须命中，`WITH` 例外只缩小匹配范围（允许清单中不带例外的条目对任意例外放行，带例外的条目必须精确匹配）；`GPL-3.0+` 等别名按 SPDX 规范归一为对应的 or-later 标识符后再与允许清单匹配。`license_allowed` 每项可写成 `Apache-2.0` 或 `Apache-2.0 WITH LLVM-exception`；`license_exempt_crates` 中的名称按小写归一化后整 crate 豁免。`package.license` 缺失或表达式无法解析时按 `license_unknown_policy` 处理（`allow` 放行、`deny` 拒绝）。被拒绝的发布返回 HTTP 422 与错误码 `42201`，不落盘、不入库。该开关默认关闭，关闭时发布行为与关闭前完全一致。环境变量 `RSP_CARGO__GOVERNANCE__LICENSE_FILTER_ENABLED` / `RSP_CARGO__GOVERNANCE__LICENSE_ALLOWED` / `RSP_CARGO__GOVERNANCE__LICENSE_UNKNOWN_POLICY` / `RSP_CARGO__GOVERNANCE__LICENSE_EXEMPT_CRATES` 可覆盖。
-- `[search].cache_max_entries` 为每个类型化检索缓存实例（每个业务命名空间一个 `SearchCache<T>` 实例）的条目上限，默认 512，必须大于 0；环境变量 `RSP_SEARCH__CACHE_MAX_ENTRIES` 可覆盖。该值替代原先硬编码的 `SEARCH_CACHE_MAXIMUM_SIZE`，仅影响进程内容量，不改变 TTL（30 秒）与淘汰策略（LRU，由 `moka` 实现）；当前值及缓存总条目数可在 `GET /api/system/memory` 的 `searchCacheMaxEntries` / `searchCacheEntries` 字段观察。
+- `cargo.governance.release_age_enabled = true` 时只丢弃上游代理索引中 `pubtime` 距当前不足 `release_age_min_minutes` 的版本行，本地发布与已缓存的代理制品不受影响；上游行缺少 `pubtime` 或 `pubtime` 无法按 RFC 3339 解析时一律放行（记 `warn` 日志）。`release_age_exempt_crates` 中的名称按小写归一化后匹配，空项忽略。该开关默认关闭，关闭时索引输出与关闭前完全一致。索引缓存键为 `{registry}:{治理指纹}:{index_path}`，治理指纹是 `ReleaseAgeFilter`（启用开关、最小年龄、豁免列表）的稳定短摘要（SHA-256 前 16 个十六进制字符），因此修改这三项配置后旧缓存自然不再命中；许可证过滤只在发布入口生效，不参与索引输出，故不进入指纹。环境变量 `CRATESTACK_CARGO__GOVERNANCE__RELEASE_AGE_ENABLED` / `CRATESTACK_CARGO__GOVERNANCE__RELEASE_AGE_MIN_MINUTES` / `CRATESTACK_CARGO__GOVERNANCE__RELEASE_AGE_EXEMPT_CRATES`（逗号分隔）可覆盖。
+- `cargo.governance.license_filter_enabled = true` 时，发布请求在写入存储前按 `Cargo.toml` 的 `package.license` 做 SPDX 表达式判定：使用 `spdx` 库按 crates.io 兼容规则（`ParseMode::LAX`）解析并校验 SPDX 许可证/例外标识符，`OR` 分支任一命中允许清单即通过，`AND` 分支每一段都必须命中，`WITH` 例外只缩小匹配范围（允许清单中不带例外的条目对任意例外放行，带例外的条目必须精确匹配）；`GPL-3.0+` 等别名按 SPDX 规范归一为对应的 or-later 标识符后再与允许清单匹配。`license_allowed` 每项可写成 `Apache-2.0` 或 `Apache-2.0 WITH LLVM-exception`；`license_exempt_crates` 中的名称按小写归一化后整 crate 豁免。`package.license` 缺失或表达式无法解析时按 `license_unknown_policy` 处理（`allow` 放行、`deny` 拒绝）。被拒绝的发布返回 HTTP 422 与错误码 `42201`，不落盘、不入库。该开关默认关闭，关闭时发布行为与关闭前完全一致。环境变量 `CRATESTACK_CARGO__GOVERNANCE__LICENSE_FILTER_ENABLED` / `CRATESTACK_CARGO__GOVERNANCE__LICENSE_ALLOWED` / `CRATESTACK_CARGO__GOVERNANCE__LICENSE_UNKNOWN_POLICY` / `CRATESTACK_CARGO__GOVERNANCE__LICENSE_EXEMPT_CRATES` 可覆盖。
+- `[search].cache_max_entries` 为每个类型化检索缓存实例（每个业务命名空间一个 `SearchCache<T>` 实例）的条目上限，默认 512，必须大于 0；环境变量 `CRATESTACK_SEARCH__CACHE_MAX_ENTRIES` 可覆盖。该值替代原先硬编码的 `SEARCH_CACHE_MAXIMUM_SIZE`，仅影响进程内容量，不改变 TTL（30 秒）与淘汰策略（LRU，由 `moka` 实现）；当前值及缓存总条目数可在 `GET /api/system/memory` 的 `searchCacheMaxEntries` / `searchCacheEntries` 字段观察。
 - `[storage].usage_cache_ttl_ms` 作用于两类进程内快照，默认 60000（毫秒），0 表示每次都重新计算。
   - `GET /api/system/storage?scan=true` 的深度扫描结果：全量遍历 `data/` 在 rustup 镜像达到数十 GB 时需要数秒，缓存让轮询与多标签页共用同一份结果，命中时 `cached` 为 `true`，`durationMs` 与 `scannedAt` 仍是上次真实扫描的值；带 `refresh=true` 查询参数会强制重扫并刷新缓存。该值对缺省的低 IO 模式无效——低 IO 模式只做一次 `statvfs` 加一条聚合 SQL，开销与 `data/` 规模无关，既不读也不写这份缓存。
   - `GET /api/dashboard` 的 `storageBytes`：该字段对 `artifact`、`crate_version`、`rustup_package_file`、`proxy_cache_entry` 四张登记表做 `UNION ALL` 再按 `storage_path` 去重求和，属全表扫描，因此按同一有效期缓存。命中缓存时响应里没有额外标志，只保证数值在有效期内不变。
-  - 两处各持一个缓存实例，互不覆盖。环境变量 `RSP_STORAGE__USAGE_CACHE_TTL_MS` 可覆盖。
-- `[metrics].sample_interval_ms` 为 `GET /api/system/metrics` 的主机指标后台采样周期，默认 5000，单位毫秒，最小 200（低于 200 启动即失败：sysinfo 的 CPU 使用率是两次采样差值，间隔过短读数无意义）。采样在 `tokio::task::spawn_blocking` 中执行，每次会读取 `/proc/meminfo` 一类系统文件并枚举全部挂载点，因此不建议调到 1000 以下。环境变量 `RSP_METRICS__SAMPLE_INTERVAL_MS` 可覆盖。请求侧指标（QPS、错误率、耗时）由中间件实时累加，不受该配置影响。
+  - 两处各持一个缓存实例，互不覆盖。环境变量 `CRATESTACK_STORAGE__USAGE_CACHE_TTL_MS` 可覆盖。
+- `[metrics].sample_interval_ms` 为 `GET /api/system/metrics` 的主机指标后台采样周期，默认 5000，单位毫秒，最小 200（低于 200 启动即失败：sysinfo 的 CPU 使用率是两次采样差值，间隔过短读数无意义）。采样在 `tokio::task::spawn_blocking` 中执行，每次会读取 `/proc/meminfo` 一类系统文件并枚举全部挂载点，因此不建议调到 1000 以下。环境变量 `CRATESTACK_METRICS__SAMPLE_INTERVAL_MS` 可覆盖。请求侧指标（QPS、错误率、耗时）由中间件实时累加，不受该配置影响。
 - `local_scan.sync_request_timeout_ms` 只作用于同步端点 `/api/local-scans/import-inbox`、`/api/local-scans/rebuild-metadata`、`/api/local-scans/storage-reconcile`，默认 1800000（30 分钟），0 表示不限制；异步任务端点不受该值约束。
 - `local_scan.max_files_per_run` 为负数时不限制单次导入文件数，为 0 时回退 200；`local_scan.sha256_parallelism` 为 0 或负数表示自动；`local_scan.batch_update_size` 不大于 0 时回退 500；`local_scan.import_inbox_root` 为空时取 `{storage.root}/import-inbox`。
 - `export_capacity.min_free_bytes` 为导出前必须保留的磁盘空间（默认 10 GiB）；`safety_factor` 用于放大预估字节数，非有限或非正值回退 1.0；`max_concurrent_jobs` 为进程内并发导出的许可数，0 回退 1。空间不足与并发占满分别返回 `40903`、`40902`（HTTP 409）。
@@ -391,8 +391,8 @@ retry_backoff_ms = 30000
 - 同一任务的重复投递是幂等的：处理器只有在条件更新成功（`Pending → Running`）后才执行业务，抢不到直接返回。
 - `[proxy.presets]` 的 `external_path` 不能为空；指向的 TOML 文件存在时整体替换内置预设，不存在时回退内置预设（启动日志记录 `source=builtin|external`）。预设校验失败（空列表、`id` 重复、四个端点任一为空、缺少 `hosts`）会使服务启动失败并返回 `50002`。样例见 `config/proxy-upstream-presets.example.toml`。
 - `cargo.auth.enabled = true` 时，Cargo 客户端请求必须携带 `Authorization` token，认证失败按 `docs/protocols/http.md` 的 Cargo 错误格式返回并附 `WWW-Authenticate: Cargo login_url="{login_url}"`。
-- `[webhook]` 控制供应链事件订阅的投递循环：`enabled = false` 时管理端 `/api/webhooks` 接口仍可用、事件仍写入 `webhook_delivery`，但后台循环不启动（等价「先攒后投」）；`dispatch_delay_ms` 为扫描间隔，`timeout_ms` 为单次 HTTP 投递超时，`max_attempts` 为单条记录最大尝试次数（含首次），`retry_backoff_ms` 为失败重试的指数退避基数（第 attempt 次失败后等待 `retry_backoff_ms × 2^(attempt-1)` 毫秒，单次等待上限 86400000 毫秒即 24 小时；配置值会被夹到 1..=86400000）。三个数值项必须大于 0，否则启动即失败。签名算法为 `HMAC-SHA256(secret, timestamp + "." + body)`，请求头 `X-RSP-Signature: sha256=<hex>`、`X-RSP-Event`、`X-RSP-Delivery`、`X-RSP-Timestamp`。环境变量 `RSP_WEBHOOK__ENABLED` / `RSP_WEBHOOK__DISPATCH_DELAY_MS` / `RSP_WEBHOOK__TIMEOUT_MS` / `RSP_WEBHOOK__MAX_ATTEMPTS` / `RSP_WEBHOOK__RETRY_BACKOFF_MS` 可覆盖。
-- `config/default.toml` 为每个可配置项标注了默认值、可选值与推荐值，是配置样例的权威注释版；必须与本节默认值逐项一致，修改默认值需同时改文档、配置样例与 `crates/rsp-config/src/model.rs` 的 `Default` 实现。
+- `[webhook]` 控制供应链事件订阅的投递循环：`enabled = false` 时管理端 `/api/webhooks` 接口仍可用、事件仍写入 `webhook_delivery`，但后台循环不启动（等价「先攒后投」）；`dispatch_delay_ms` 为扫描间隔，`timeout_ms` 为单次 HTTP 投递超时，`max_attempts` 为单条记录最大尝试次数（含首次），`retry_backoff_ms` 为失败重试的指数退避基数（第 attempt 次失败后等待 `retry_backoff_ms × 2^(attempt-1)` 毫秒，单次等待上限 86400000 毫秒即 24 小时；配置值会被夹到 1..=86400000）。三个数值项必须大于 0，否则启动即失败。签名算法为 `HMAC-SHA256(secret, timestamp + "." + body)`，请求头 `X-CrateStack-Signature: sha256=<hex>`、`X-CrateStack-Event`、`X-CrateStack-Delivery`、`X-CrateStack-Timestamp`。环境变量 `CRATESTACK_WEBHOOK__ENABLED` / `CRATESTACK_WEBHOOK__DISPATCH_DELAY_MS` / `CRATESTACK_WEBHOOK__TIMEOUT_MS` / `CRATESTACK_WEBHOOK__MAX_ATTEMPTS` / `CRATESTACK_WEBHOOK__RETRY_BACKOFF_MS` 可覆盖。
+- `config/default.toml` 为每个可配置项标注了默认值、可选值与推荐值，是配置样例的权威注释版；必须与本节默认值逐项一致，修改默认值需同时改文档、配置样例与 `crates/cratestack-config/src/model.rs` 的 `Default` 实现。
 
 ## profile 语义
 
@@ -413,6 +413,6 @@ retry_backoff_ms = 30000
 ## 密钥处理
 
 - `admin.auth.password`、`admin.auth.session_secret`、数据库密码等敏感项禁止写入仓库配置文件。
-- 生产环境通过环境变量 `RSP_ADMIN__AUTH__PASSWORD`、`RSP_ADMIN__AUTH__SESSION_SECRET` 等注入；
+- 生产环境通过环境变量 `CRATESTACK_ADMIN__AUTH__PASSWORD`、`CRATESTACK_ADMIN__AUTH__SESSION_SECRET` 等注入；
   `--print-config` 对 `session_secret` 同样输出 `<redacted>`。
 - 日志中必须脱敏，禁止打印 token 原文。

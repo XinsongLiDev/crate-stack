@@ -13,11 +13,11 @@
       // 首帧前落地主题与语言，避免深色用户看到白屏闪烁（逻辑与 src/utils/theme.ts 保持一致）。
       (function () {
         try {
-          var mode = localStorage.getItem('rust-rsp-theme') || 'auto';
+          var mode = localStorage.getItem('cratestack-theme') || 'auto';
           var dark = mode === 'dark' || (mode === 'auto' && window.matchMedia('(prefers-color-scheme: dark)').matches);
           document.documentElement.classList.toggle('dark', dark);
           document.documentElement.style.colorScheme = dark ? 'dark' : 'light';
-          var locale = localStorage.getItem('rust-rsp-locale');
+          var locale = localStorage.getItem('cratestack-locale');
           if (locale === 'zh-CN' || locale === 'en-US') {
             document.documentElement.setAttribute('lang', locale);
           }

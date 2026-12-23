@@ -745,6 +745,199 @@ dependencies = [
 ]
 
 [[package]]
+name = "cratestack-api"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "axum-test",
+ "chrono",
+ "cookie",
+ "cratestack-cargo",
+ "cratestack-common",
+ "cratestack-config",
+ "cratestack-infra",
+ "cratestack-platform",
+ "cratestack-rustup",
+ "flate2",
+ "futures-util",
+ "headers",
+ "hex",
+ "http",
+ "http-range-header",
+ "mime_guess",
+ "percent-encoding",
+ "sea-orm",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tar",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tokio-util",
+ "tower",
+ "tower-http",
+ "tracing",
+ "utoipa",
+ "utoipa-axum",
+ "utoipa-swagger-ui",
+ "uuid",
+]
+
+[[package]]
+name = "cratestack-cargo"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "cratestack-common",
+ "cratestack-config",
+ "cratestack-infra",
+ "cratestack-platform",
+ "flate2",
+ "hex",
+ "sea-orm",
+ "semver",
+ "serde",
+ "serde_json",
+ "sha2",
+ "spdx",
+ "tar",
+ "tokio",
+ "toml",
+ "tracing",
+ "url",
+ "utoipa",
+ "uuid",
+ "zip",
+]
+
+[[package]]
+name = "cratestack-common"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "utoipa",
+ "uuid",
+]
+
+[[package]]
+name = "cratestack-config"
+version = "0.1.0"
+dependencies = [
+ "chrono-tz",
+ "cratestack-common",
+ "serde",
+ "thiserror",
+ "toml",
+ "url",
+]
+
+[[package]]
+name = "cratestack-infra"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "chrono-tz",
+ "cratestack-common",
+ "cratestack-config",
+ "flate2",
+ "hex",
+ "libc",
+ "sea-orm",
+ "serde",
+ "serde_json",
+ "sha2",
+ "sqlx",
+ "sysinfo",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "utoipa",
+ "walkdir",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "cratestack-platform"
+version = "0.1.0"
+dependencies = [
+ "argon2",
+ "chrono",
+ "cookie",
+ "cratestack-common",
+ "cratestack-config",
+ "cratestack-infra",
+ "futures-util",
+ "hex",
+ "hmac",
+ "moka",
+ "percent-encoding",
+ "reqwest",
+ "sea-orm",
+ "serde",
+ "serde_json",
+ "sha2",
+ "subtle",
+ "tokio",
+ "tokio-util",
+ "toml",
+ "tracing",
+ "url",
+ "utoipa",
+ "uuid",
+]
+
+[[package]]
+name = "cratestack-rustup"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "cratestack-common",
+ "cratestack-config",
+ "cratestack-infra",
+ "cratestack-platform",
+ "futures-util",
+ "headers",
+ "hex",
+ "regex",
+ "reqwest",
+ "scraper",
+ "sea-orm",
+ "semver",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tar",
+ "tokio",
+ "toml",
+ "toml_edit 0.22.27",
+ "tracing",
+ "url",
+ "utoipa",
+ "uuid",
+ "zstd",
+]
+
+[[package]]
+name = "cratestack-server"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "clap",
+ "cratestack-api",
+ "cratestack-config",
+ "cratestack-infra",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "crc"
 version = "3.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2715,199 +2908,6 @@ dependencies = [
  "libc",
  "untrusted",
  "windows-sys 0.52.0",
-]
-
-[[package]]
-name = "rsp-api"
-version = "0.1.0"
-dependencies = [
- "axum",
- "axum-test",
- "chrono",
- "cookie",
- "flate2",
- "futures-util",
- "headers",
- "hex",
- "http",
- "http-range-header",
- "mime_guess",
- "percent-encoding",
- "rsp-cargo",
- "rsp-common",
- "rsp-config",
- "rsp-infra",
- "rsp-platform",
- "rsp-rustup",
- "sea-orm",
- "serde",
- "serde_json",
- "sha2",
- "tar",
- "tempfile",
- "thiserror",
- "tokio",
- "tokio-util",
- "tower",
- "tower-http",
- "tracing",
- "utoipa",
- "utoipa-axum",
- "utoipa-swagger-ui",
- "uuid",
-]
-
-[[package]]
-name = "rsp-cargo"
-version = "0.1.0"
-dependencies = [
- "chrono",
- "flate2",
- "hex",
- "rsp-common",
- "rsp-config",
- "rsp-infra",
- "rsp-platform",
- "sea-orm",
- "semver",
- "serde",
- "serde_json",
- "sha2",
- "spdx",
- "tar",
- "tokio",
- "toml",
- "tracing",
- "url",
- "utoipa",
- "uuid",
- "zip",
-]
-
-[[package]]
-name = "rsp-common"
-version = "0.1.0"
-dependencies = [
- "chrono",
- "serde",
- "serde_json",
- "thiserror",
- "utoipa",
- "uuid",
-]
-
-[[package]]
-name = "rsp-config"
-version = "0.1.0"
-dependencies = [
- "chrono-tz",
- "rsp-common",
- "serde",
- "thiserror",
- "toml",
- "url",
-]
-
-[[package]]
-name = "rsp-infra"
-version = "0.1.0"
-dependencies = [
- "chrono",
- "chrono-tz",
- "flate2",
- "hex",
- "libc",
- "rsp-common",
- "rsp-config",
- "sea-orm",
- "serde",
- "serde_json",
- "sha2",
- "sqlx",
- "sysinfo",
- "tempfile",
- "thiserror",
- "tokio",
- "tracing",
- "tracing-subscriber",
- "utoipa",
- "walkdir",
- "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "rsp-platform"
-version = "0.1.0"
-dependencies = [
- "argon2",
- "chrono",
- "cookie",
- "futures-util",
- "hex",
- "hmac",
- "moka",
- "percent-encoding",
- "reqwest",
- "rsp-common",
- "rsp-config",
- "rsp-infra",
- "sea-orm",
- "serde",
- "serde_json",
- "sha2",
- "subtle",
- "tokio",
- "tokio-util",
- "toml",
- "tracing",
- "url",
- "utoipa",
- "uuid",
-]
-
-[[package]]
-name = "rsp-rustup"
-version = "0.1.0"
-dependencies = [
- "chrono",
- "futures-util",
- "headers",
- "hex",
- "regex",
- "reqwest",
- "rsp-common",
- "rsp-config",
- "rsp-infra",
- "rsp-platform",
- "scraper",
- "sea-orm",
- "semver",
- "serde",
- "serde_json",
- "sha2",
- "tar",
- "tokio",
- "toml",
- "toml_edit 0.22.27",
- "tracing",
- "url",
- "utoipa",
- "uuid",
- "zstd",
-]
-
-[[package]]
-name = "rsp-server"
-version = "0.1.0"
-dependencies = [
- "axum",
- "clap",
- "rsp-api",
- "rsp-config",
- "rsp-infra",
- "tokio",
- "tracing",
- "tracing-subscriber",
 ]
 
 [[package]]

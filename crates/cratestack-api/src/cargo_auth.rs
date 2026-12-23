@@ -1,0 +1,174 @@
+//! Cargo registry token 认证中间件。
+//!
+//! `/api/cargo/*/**` 默认需要 Cargo token，
+//! 少数公开路径（config.json、login、versions、indexes/rebuild）例外。认证失败返回
+//! Cargo 原生错误体 `{"errors":[{"detail":"..."}]}` 与 403 状态码，并附带
+//! `WWW-Authenticate: Cargo login_url="..."` 供 cargo 客户端提示登录。
+
+use axum::extract::{Request, State};
+use axum::http::{StatusCode, header};
+use axum::middleware::Next;
+use axum::response::{IntoResponse, Response};
+use cratestack_cargo::{CargoErrorResponse, CargoUserService};
+use cratestack_common::ErrorCode;
+use cratestack_config::Config;
+
+use crate::path_match::matches_path;
+use crate::state::AppState;
+
+/// 认证成功后写入请求扩展的 Cargo 用户。
+#[derive(Debug, Clone)]
+pub struct CargoUser {
+    /// 用户登录名。
+    pub username: String,
+}
+
+/// 需要认证的路径前缀。
+const CARGO_PATH_PREFIX: &str = "/api/cargo/";
+
+/// 免认证的路径模式。
+const PUBLIC_PATTERNS: &[&str] = &[
+    "/api/cargo/*/config.json",
+    "/api/cargo/*/proxy/config.json",
+    "/api/cargo/*/login",
+    "/api/cargo/*/versions",
+    "/api/cargo/*/indexes/rebuild",
+];
+
+/// 判断路径是否需要 Cargo token 认证。
+pub fn is_protected(path: &str) -> bool {
+    if !path.starts_with(CARGO_PATH_PREFIX) {
+        return false;
+    }
+    !PUBLIC_PATTERNS
+        .iter()
+        .any(|pattern| matches_path(pattern, path))
+}
+
+/// 从请求路径中提取 registry 编码。
+pub fn registry_of(path: &str) -> Option<&str> {
+    let rest = path.strip_prefix(CARGO_PATH_PREFIX)?;
+    let registry = rest.split('/').next()?;
+    (!registry.is_empty()).then_some(registry)
+}
+
+/// Cargo token 认证中间件。
+pub async fn cargo_auth(
+    State(state): State<std::sync::Arc<AppState>>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let config = state.config();
+    if !config.cargo.auth.enabled || !is_protected(request.uri().path()) {
+        return next.run(request).await;
+    }
+    let path = request.uri().path().to_owned();
+    let login_url = login_challenge(config, &path, request.headers());
+    let verbose = config.cargo.auth.verbose_error;
+    let authorization =
+        crate::http_util::header_str(request.headers(), "authorization").map(str::to_owned);
+    let Some(raw) = authorization.filter(|value| !value.trim().is_empty()) else {
+        return forbidden(
+            ErrorCode::CargoAuthInvalid,
+            "Missing Authorization header",
+            verbose,
+            &login_url,
+        );
+    };
+    let Some(db) = state.database() else {
+        return forbidden(
+            ErrorCode::CargoAuthInvalid,
+            "Invalid or disabled token",
+            verbose,
+            &login_url,
+        );
+    };
+    match CargoUserService::new(db.clone())
+        .authenticate(raw.trim(), &config.cargo.auth)
+        .await
+    {
+        Ok(Some(username)) => {
+            let mut request = request;
+            request.extensions_mut().insert(CargoUser { username });
+            next.run(request).await
+        }
+        Ok(None) => forbidden(
+            ErrorCode::CargoAuthInvalid,
+            "Invalid or disabled token",
+            verbose,
+            &login_url,
+        ),
+        Err(error) => {
+            tracing::error!(error = %error, "Cargo token 校验失败");
+            forbidden(
+                ErrorCode::CargoAuthInvalid,
+                "Invalid or disabled token",
+                verbose,
+                &login_url,
+            )
+        }
+    }
+}
+
+/// 构造 403 Cargo 错误响应。
+fn forbidden(code: ErrorCode, detail: &str, verbose: bool, login_url: &str) -> Response {
+    let message = if verbose {
+        format!("{}: {detail}", code.as_code())
+    } else {
+        code.as_code().to_string()
+    };
+    let body = CargoErrorResponse::new(message);
+    let challenge = format!("Cargo login_url=\"{}\"", login_url.replace('"', "%22"));
+    let status = StatusCode::from_u16(code.status()).unwrap_or(StatusCode::FORBIDDEN);
+    let mut response = (status, axum::Json(body)).into_response();
+    if let Ok(value) = challenge.parse() {
+        response
+            .headers_mut()
+            .insert(header::WWW_AUTHENTICATE, value);
+    }
+    response
+}
+
+/// 计算登录提示地址：优先使用配置模板，否则由请求头推导。
+fn login_challenge(config: &Config, path: &str, headers: &axum::http::HeaderMap) -> String {
+    let registry = registry_of(path).unwrap_or("hosted");
+    let configured = config.cargo.auth.login_url.trim();
+    if !configured.is_empty() {
+        return configured.replace("{registryCode}", registry);
+    }
+    // 登录提示地址必须始终可给出：解析失败时回落到请求头拼接并记录告警。
+    let base = crate::http_util::fallback_base_url(config, headers);
+    format!("{base}/api/cargo/{registry}/login")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn public_paths_are_not_protected() {
+        assert!(!is_protected("/api/cargo/hosted/config.json"));
+        assert!(!is_protected("/api/cargo/hosted/login"));
+        assert!(!is_protected("/api/cargo/hosted/versions"));
+        assert!(!is_protected("/api/cargo/hosted/indexes/rebuild"));
+        assert!(!is_protected("/api/health"));
+    }
+
+    #[test]
+    fn write_paths_require_token() {
+        assert!(is_protected("/api/cargo/hosted/api/v1/crates/new"));
+        assert!(is_protected(
+            "/api/cargo/hosted/api/v1/crates/demo/1.0.0/yank"
+        ));
+        assert!(is_protected("/api/cargo/hosted/se/rd/serde"));
+    }
+
+    #[test]
+    fn registry_is_extracted_from_path() {
+        assert_eq!(
+            registry_of("/api/cargo/hosted/api/v1/crates/new"),
+            Some("hosted")
+        );
+        assert_eq!(registry_of("/api/health"), None);
+    }
+}

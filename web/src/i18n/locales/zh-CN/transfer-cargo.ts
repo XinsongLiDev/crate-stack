@@ -45,7 +45,7 @@ export default {
   'transfer.cargo.import.sourceHint': '多卷包由导出任务切分，需同时上传卷清单与全部卷，单次请求提交，不走分片；集合包由导出任务生成，清单里写明每个 zip 对应的 registry',
   'transfer.cargo.import.source.set': '集合包',
   'transfer.cargo.import.setManifest': '集合清单',
-  'transfer.cargo.import.setManifestPlaceholder': '未选择集合清单（rust-rsp-cargo-repositories-*-manifest.json）',
+  'transfer.cargo.import.setManifestPlaceholder': '未选择集合清单（cratestack-cargo-repositories-*-manifest.json）',
   'transfer.cargo.import.setBundleLabel': '仓库 zip',
   'transfer.cargo.import.setBundlePlaceholder': '按集合清单顺序选择全部仓库 zip（.zip，可多选）',
   'transfer.cargo.import.setSubmit': '导入 {n} 个仓库包',

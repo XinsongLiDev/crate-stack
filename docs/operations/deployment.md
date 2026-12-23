@@ -10,11 +10,11 @@ Rust 版的进程拓扑、数据库后端、部署模式、启动检查项、优
 
 ## 进程拓扑
 
-当前只有一个进程形态：API 与后台任务（同步、扫描、清理、恢复）都在同一个 `rsp-server`
-进程内，入口见 `apps/rsp-server/src/main.rs`（`register_handlers`、`recover_pending` 与各
+当前只有一个进程形态：API 与后台任务（同步、扫描、清理、恢复）都在同一个 `cratestack-server`
+进程内，入口见 `apps/cratestack-server/src/main.rs`（`register_handlers`、`recover_pending` 与各
 `spawn_*` 调度器）。**`--worker-only` 拆分模式尚未实现**：命令行只支持 `--host`、
 `--port`、`--mode`、`--print-config`、`--version`、`--help`，配置文件另由 `-c` /
-`--config` 或 `RSP_CONFIG` 指定（见 [../protocols/config.md](../protocols/config.md)），传入
+`--config` 或 `CRATESTACK_CONFIG` 指定（见 [../protocols/config.md](../protocols/config.md)），传入
 `--worker-only` 会因未知参数而启动失败。
 
 需要横向扩展时的既定方向是多实例共享同一 PostgreSQL 与同一存储根，存储必须支持跨进程
@@ -25,7 +25,7 @@ Rust 版的进程拓扑、数据库后端、部署模式、启动检查项、优
 横向扩展为多实例前，必须确认以下状态只在单进程内生效、实例之间互不共享（完整清单见
 [../architecture/overview.md](../architecture/overview.md)）：
 
-- 代理运行时单例（`crates/rsp-platform/src/proxy/runtime.rs` 的 `limiter`、`active_paths`、
+- 代理运行时单例（`crates/cratestack-platform/src/proxy/runtime.rs` 的 `limiter`、`active_paths`、
   `revalidation_queue`、`presets` / `install_presets`）由 `OnceLock` 首次调用时初始化：
   `[proxy.concurrency]` 是单实例上限而非集群上限；缓存清理避让与 SWR 重验证只能看到本实例登记的活跃路径，
   因此同一存储根只应部署一个清理方。首次初始化后修改代理配置需重启进程才生效。
@@ -42,14 +42,14 @@ Web 管理端的构建产物在编译期内嵌进同一个二进制（见 [packa
 进程同时扮演静态资源服务器的角色：`/` 返回管理界面，`/assets/**` 返回带强缓存的资源，
 未命中的前端路由回退到 `index.html`，`/api/**` 与 `/swagger-ui/**` 不回退。因此单机部署
 只需一个可执行文件加一份配置，不需要 Nginx 托管静态文件；关闭该行为用
-`[server] embed_web = false`（环境变量 `RSP_SERVER__EMBED_WEB=false`）。
+`[server] embed_web = false`（环境变量 `CRATESTACK_SERVER__EMBED_WEB=false`）。
 
 ## 数据库后端
 
 | 后端 | 适用场景 | 关键约束 |
 | --- | --- | --- |
 | PostgreSQL | 生产、多进程、高并发同步与发布 | 需 14 及以上版本 |
-| SQLite | 单机、内网小规模、开发与评测 | 单进程；`data/rsp.db` 与 `-wal`、`-shm` 必须同目录；备份用 `VACUUM INTO` 或停写后复制 |
+| SQLite | 单机、内网小规模、开发与评测 | 单进程；`data/cratestack.db` 与 `-wal`、`-shm` 必须同目录；备份用 `VACUUM INTO` 或停写后复制 |
 
 后端由 `database.url` 的 scheme 决定（`postgres://` / `sqlite://`），连接参数与方言差异见
 [../architecture/database.md](../architecture/database.md)。SQLite 首次启动自动建库并执行
@@ -68,7 +68,7 @@ Web 管理端的构建产物在编译期内嵌进同一个二进制（见 [packa
 与 `/api/local-scans/**` 在各部署模式下均可用；被 `intranet` 拒绝的只有 Cargo publish（返回 `40002`）与在线同步/代理抓取。
 完整离线链路：
 
-1. 启动：`cargo run -p rsp-server`（默认 `database.url = sqlite://data/rsp.db`，首次启动自动建库并跑
+1. 启动：`cargo run -p cratestack-server`（默认 `database.url = sqlite://data/cratestack.db`，首次启动自动建库并跑
    `migrations/sqlite/` 下全部迁移，不需要预置任何数据库组件）。
 2. 投料：把 `.crate` 放进 `{storage.root}/import-inbox/cargo-crates/`，rustup 文件放进
    `rustup-files/`，离线包放进 `cargo-bundles/` 或 `rustup-snapshots/`。
@@ -86,8 +86,8 @@ Web 管理端的构建产物在编译期内嵌进同一个二进制（见 [packa
 
 ## 启动检查清单
 
-1. 配置可解析：确认选中的配置文件（`-c` / `--config` > `RSP_CONFIG` > `config/default.toml`）与
-   `RSP_*` 环境变量、命令行覆盖项合并无冲突；可用 `rsp-server --print-config` 打印生效配置
+1. 配置可解析：确认选中的配置文件（`-c` / `--config` > `CRATESTACK_CONFIG` > `config/default.toml`）与
+   `CRATESTACK_*` 环境变量、命令行覆盖项合并无冲突；可用 `cratestack-server --print-config` 打印生效配置
    （口令脱敏）后退出，不启动服务。启动日志会打印实际选中的配置来源。
 2. 数据库连通：连接池在 `acquire_timeout` 内取到连接，迁移版本已是最新。
 3. 存储根可写：创建 `tmp/` 并做一次写-读-删探针。
@@ -122,7 +122,7 @@ Web 管理端的构建产物在编译期内嵌进同一个二进制（见 [packa
 
 ### 请求侧指标（中间件实时累加）
 
-由 `crates/rsp-api/src/metrics.rs` 的 `MetricsLayer` 统计，位于中间件链最外层，因此能覆盖
+由 `crates/cratestack-api/src/metrics.rs` 的 `MetricsLayer` 统计，位于中间件链最外层，因此能覆盖
 正常业务响应、未匹配路由的 404、方法不允许的 405、认证拒绝的 401、单请求超时
 （`server.request_timeout_ms`）产生的 408（错误码 `40801`，不是 504）与 panic 兜底产生的 500。
 
@@ -135,7 +135,7 @@ Web 管理端的构建产物在编译期内嵌进同一个二进制（见 [packa
 
 ### 主机侧指标（后台周期采样）
 
-由 `crates/rsp-infra/src/metrics.rs` 的 `HostSampler` 采集（`sysinfo` 0.40，只启用 `system` 与 `disk`
+由 `crates/cratestack-infra/src/metrics.rs` 的 `HostSampler` 采集（`sysinfo` 0.40，只启用 `system` 与 `disk`
 两个 feature），由 `spawn_metrics_sampler` 后台循环驱动，周期取 `[metrics] sample_interval_ms`，默认 5000 毫秒。
 
 1. **接口不触发实时采集**。请求只读最近一次快照，`sampledAt` 就是那次采样的时间；长时间不前进说明
@@ -157,10 +157,10 @@ Web 管理端的构建产物在编译期内嵌进同一个二进制（见 [packa
 
 ```bash
 # 管理端只认同源会话 Cookie：先登录换 Cookie，再带 Cookie 拉指标。
-curl -s -c /tmp/rsp.cookie -H "Content-Type: application/json" \
+curl -s -c /tmp/cratestack.cookie -H "Content-Type: application/json" \
   -d '{"username":"root","password":"<口令>"}' \
-  http://rsp.example.com/api/admin/session >/dev/null
-curl -s -b /tmp/rsp.cookie http://rsp.example.com/api/system/metrics \
+  http://cratestack.example.com/api/admin/session >/dev/null
+curl -s -b /tmp/cratestack.cookie http://cratestack.example.com/api/system/metrics \
   | jq '.data | {qps: .requests.qps, errorRate: .requests.windowErrorRatePercent, cpu: .cpu.usagePercent}'
 ```
 
@@ -206,18 +206,18 @@ curl -s -b /tmp/rsp.cookie http://rsp.example.com/api/system/metrics \
 启动全新的 CrateStack 服务，再在没有预装 Rust 的容器内从本机服务拉取 rustup 引导、工具链与全部 Cargo 依赖并编译，
 最后在容器内起一个全新的后台服务并跑全量集成测试。
 
-- 镜像：`docker build -f docker/Dockerfile.verify -t rsp-verify:base .`（仅含 curl、git、编译工具链与 `xz-utils`，不含 Rust）。
+- 镜像：`docker build -f docker/Dockerfile.verify -t cratestack-verify:base .`（仅含 curl、git、编译工具链与 `xz-utils`，不含 Rust）。
 - 编排：`bash docker/verify/run-cold-round.sh sqlite` 或 `bash docker/verify/run-cold-round.sh postgres`。
-  脚本依次清理并重建 `data/`、编译 release 版 `rsp-server`、以 `RSP_SERVER__PORT`（默认 `18090`）
-  和 `RSP_SERVER__PUBLIC_BASE_URL=http://172.17.0.1:18090` 启动本机服务，断言冷态（`/api/repositories` 仅 `hosted`、`rustup`，
+  脚本依次清理并重建 `data/`、编译 release 版 `cratestack-server`、以 `CRATESTACK_SERVER__PORT`（默认 `18090`）
+  和 `CRATESTACK_SERVER__PUBLIC_BASE_URL=http://172.17.0.1:18090` 启动本机服务，断言冷态（`/api/repositories` 仅 `hosted`、`rustup`，
   `/api/cargo/hosted/api/v1/crates`、`/api/rustup/snapshots`、`/api/rustup/channels`、`/api/jobs`、`/api/rustup/cache` 均无数据，
-  `data/` 下除 `rsp.db`、`rsp.db-wal`、`rsp.db-shm` 外没有其它文件，日志含「数据库迁移完成」且「已应用迁移」计数等于 `migrations/sqlite/*.sql` 文件数），
+  `data/` 下除 `cratestack.db`、`cratestack.db-wal`、`cratestack.db-shm` 外没有其它文件，日志含「数据库迁移完成」且「已应用迁移」计数等于 `migrations/sqlite/*.sql` 文件数），
   再在容器内执行 `docker/verify/verify.sh` 全流程，结束后清理服务和新增库。
-- 参数：`RSP_SERVICE_BASE`（默认 `http://172.17.0.1:18090`，容器访问宿主机不能用 `localhost` 或 `127.0.0.1`，且不能带路径）、
+- 参数：`CRATESTACK_SERVICE_BASE`（默认 `http://172.17.0.1:18090`，容器访问宿主机不能用 `localhost` 或 `127.0.0.1`，且不能带路径）、
   `VERIFY_GIT_URL`（默认取 `git remote origin`，`localhost` / `127.0.0.1` 自动改写为 `172.17.0.1`）、`VERIFY_GIT_BRANCH`（默认 `main`）、
-  `VERIFY_RUST_VERSION`（默认 `1.99.0`）、`VERIFY_TARGET`（默认 `x86_64-unknown-linux-musl`）、`VERIFY_IMAGE`（默认 `rsp-verify:base`）。
+  `VERIFY_RUST_VERSION`（默认 `1.99.0`）、`VERIFY_TARGET`（默认 `x86_64-unknown-linux-musl`）、`VERIFY_IMAGE`（默认 `cratestack-verify:base`）。
   PostgreSQL 轮另需 `VERIFY_PG_ADMIN_URL`（建库/删库用的超管连接串）与 `VERIFY_PG_URL_BASE`（应用连接串，不含数据库名，
-  脚本自动创建 `rsp_cold_host_*` 与 `rsp_cold_verify_*` 两个全新库，结束后删除）；
+  脚本自动创建 `cratestack_cold_host_*` 与 `cratestack_cold_verify_*` 两个全新库，结束后删除）；
   `VERIFY_PG_URL_BASE` 的主机若是 `localhost` / `127.0.0.1` / `::1`，传给容器时自动改写为 docker bridge 网关
   （宿主机 PostgreSQL 供容器访问），宿主机本地服务仍用原始地址。
 
@@ -231,11 +231,11 @@ VERIFY_PG_URL_BASE='postgres://<user>:<password>@127.0.0.1:5432' \
 bash docker/verify/run-cold-round.sh postgres
 ~~~
 
-容器内步骤（`docker/verify/verify.sh`）：0 断言镜像无 Rust/Cargo/rustup；1 从 `$RSP_SERVICE_BASE/api/rustup/update` 下载
+容器内步骤（`docker/verify/verify.sh`）：0 断言镜像无 Rust/Cargo/rustup；1 从 `$CRATESTACK_SERVICE_BASE/api/rustup/update` 下载
 `rustup-init` 并以 `--default-toolchain none` 安装；2 用 `rustup toolchain install` 与 `rustup target add` 从本机服务安装工具链、组件与目标平台；
-3 把 `$CARGO_HOME/config.toml` 的 `crates-io` 替换为本机 sparse registry `$RSP_SERVICE_BASE/api/cargo/hosted/`；
+3 把 `$CARGO_HOME/config.toml` 的 `crates-io` 替换为本机 sparse registry `$CRATESTACK_SERVICE_BASE/api/cargo/hosted/`；
 4 `cargo fetch --locked`；5 `cargo build --workspace --locked --offline`；6 起全新 debug 后端并断言迁移与默认仓库；
-7 以 `RSP_TEST_REQUIRE_DB=1` 跑 `cargo test --workspace --locked --offline --no-fail-fast`。
+7 以 `CRATESTACK_TEST_REQUIRE_DB=1` 跑 `cargo test --workspace --locked --offline --no-fail-fast`。
 宿主机服务不覆盖 `server.request_timeout_ms`（保留默认 `30000`），以复现冷缓存首次回源大文件的超时场景。
 
 ## 常见故障
@@ -243,8 +243,8 @@ bash docker/verify/run-cold-round.sh postgres
 | 现象 | 排查方向 |
 | --- | --- |
 | 启动即退出 | 配置解析错误、数据库不可达、存储根不可写 |
-| 启动报 `AddrInUse` | 错误信息已给出实际监听地址与配置来源；用 `--port` / `RSP_SERVER__PORT` 覆盖，用 `ss -ltnp` 定位占用进程 |
-| 配置未生效 | 用 `--print-config` 或启动日志的「配置加载完成 source=…」确认选中哪份文件；`--config` 与 `RSP_CONFIG` 同时存在时以命令行为准；未写的键取内置默认值，属预期 |
+| 启动报 `AddrInUse` | 错误信息已给出实际监听地址与配置来源；用 `--port` / `CRATESTACK_SERVER__PORT` 覆盖，用 `ss -ltnp` 定位占用进程 |
+| 配置未生效 | 用 `--print-config` 或启动日志的「配置加载完成 source=…」确认选中哪份文件；`--config` 与 `CRATESTACK_CONFIG` 同时存在时以命令行为准；未写的键取内置默认值，属预期 |
 | `/api/health` 503 | 连接池耗尽或数据库宕机 |
 | Cargo 拉取 404 | registry 未注册、index 未生成、crate 名称大小写不一致 |
 | rustup 更新失败 | dist 缓存缺失、上游不可达、模式为 intranet 但未预置快照 |
@@ -255,9 +255,9 @@ bash docker/verify/run-cold-round.sh postgres
 
 ## 日志
 
-- 输出格式由 `[logging].format` 控制：`plain`（默认，纯文本）或 `json`（结构化 JSON，字段至少含 `timestamp`、`level`、`target`、`request_id`、`message`）。该设置同时作用于 stdout 与文件日志，可由 `RSP_LOGGING__FORMAT` 覆盖。
+- 输出格式由 `[logging].format` 控制：`plain`（默认，纯文本）或 `json`（结构化 JSON，字段至少含 `timestamp`、`level`、`target`、`request_id`、`message`）。该设置同时作用于 stdout 与文件日志，可由 `CRATESTACK_LOGGING__FORMAT` 覆盖。
 - 每个请求输出一条访问日志（`tower_http::trace::TraceLayer`，`INFO` 级别），含 `method`、`uri`、`status`、`latency`。
 - 请求超过 `server.request_timeout_ms` 时返回 `408` + `40801`，并输出 `warn` 级别日志「请求处理超时」。
-- 时间戳与文件日期时区由 `[logging].timezone` 控制，默认 `Asia/Shanghai`（北京时间，UTC+08:00），可由 `RSP_LOGGING__TIMEZONE` 覆盖；支持 IANA 时区名（自动处理夏令时）、`UTC`、`local` 与固定偏移 `±HH:MM` / `±HHMM`。时间戳输出带偏移的 RFC 3339，文件按配置时区的自然日切分。
-- 文件日志与滚动由 `[logging]` 配置段控制，默认写入 `./logs/rsp-YYYY-MM-DD[.N].log`：单文件超过 `max_file_size`（默认 50MiB）时滚动序号，跨天生成新文件；超过 `archive_after_days`（默认 15 天）的非空日志打包为 `.gz` 并保留原修改时间，空文件不归档；目录总量超过 `max_total_size`（默认 1GiB）时按时间升序删除最旧文件、同刻优先删除压缩包。`file_enabled = false` 可关闭文件日志，`console_enabled`（默认 `true`）控制是否同时输出到 stdout，两者相互独立、可任意组合（容器部署关闭文件日志、只保留 `docker logs` 是常见用法），都为 `false` 时不输出任何日志。stdout 通道保留 ANSI 颜色（`NO_COLOR` 环境变量可关闭），文件通道始终为纯文本（独立的字段格式器 + `with_ansi(false)`）；`GET /api/system/logs/{file_name}` 直接按 UTF-8 有损解码返回，不再做转义剥离。`cleanup_interval_ms`（默认 1 小时）必须在 0 以上。文件日志采用独立后台线程异步写盘：tracing 事件在调用线程上只做格式化并按行入队（有界队列 16384 行，写满时丢弃并计数并记一条 `warn`），写盘、滚动与每批 flush 由 `rsp-log-writer` 线程完成，不阻塞 async 线程；进程退出前释放全部前端句柄后写线程会把余下缓冲 flush 落盘。字节配置支持自适应单位，详见 [../protocols/config.md](../protocols/config.md)。
+- 时间戳与文件日期时区由 `[logging].timezone` 控制，默认 `Asia/Shanghai`（北京时间，UTC+08:00），可由 `CRATESTACK_LOGGING__TIMEZONE` 覆盖；支持 IANA 时区名（自动处理夏令时）、`UTC`、`local` 与固定偏移 `±HH:MM` / `±HHMM`。时间戳输出带偏移的 RFC 3339，文件按配置时区的自然日切分。
+- 文件日志与滚动由 `[logging]` 配置段控制，默认写入 `./logs/cratestack-YYYY-MM-DD[.N].log`：单文件超过 `max_file_size`（默认 50MiB）时滚动序号，跨天生成新文件；超过 `archive_after_days`（默认 15 天）的非空日志打包为 `.gz` 并保留原修改时间，空文件不归档；目录总量超过 `max_total_size`（默认 1GiB）时按时间升序删除最旧文件、同刻优先删除压缩包。`file_enabled = false` 可关闭文件日志，`console_enabled`（默认 `true`）控制是否同时输出到 stdout，两者相互独立、可任意组合（容器部署关闭文件日志、只保留 `docker logs` 是常见用法），都为 `false` 时不输出任何日志。stdout 通道保留 ANSI 颜色（`NO_COLOR` 环境变量可关闭），文件通道始终为纯文本（独立的字段格式器 + `with_ansi(false)`）；`GET /api/system/logs/{file_name}` 直接按 UTF-8 有损解码返回，不再做转义剥离。`cleanup_interval_ms`（默认 1 小时）必须在 0 以上。文件日志采用独立后台线程异步写盘：tracing 事件在调用线程上只做格式化并按行入队（有界队列 16384 行，写满时丢弃并计数并记一条 `warn`），写盘、滚动与每批 flush 由 `cratestack-log-writer` 线程完成，不阻塞 async 线程；进程退出前释放全部前端句柄后写线程会把余下缓冲 flush 落盘。字节配置支持自适应单位，详见 [../protocols/config.md](../protocols/config.md)。
 - 禁止输出 token、密码、Cookie 原文；敏感字段统一脱敏为 `***`。

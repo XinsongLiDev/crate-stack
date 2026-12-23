@@ -40,26 +40,26 @@ npm run preview         # 预览构建产物
 | 开发 | `VITE_APP_PROXY_TARGET` | `http://localhost:8080` | 后端地址 |
 | 开发 | `/swagger-ui`、`/api` | 转发到同一 target | 直通后端内嵌的 Swagger UI 及其写死的 `/api/openapi.json`，不做前缀改写 |
 | 生产 | `VITE_APP_BASE_API` | `/api` | 与后端同源同前缀，无需前缀改写 |
-| 生产 | `/`、`/assets/**` | 由后端直接返回 | `dist/` 在编译期被打进 `rsp-server`，见下节 |
+| 生产 | `/`、`/assets/**` | 由后端直接返回 | `dist/` 在编译期被打进 `cratestack-server`，见下节 |
 
 禁止直连跨域；生产若需跨域请在后端显式配置 `[server.cors].allowed_origins` 白名单。
 
 ## 产物内嵌进后端
 
-`npm run build` 产出的 `dist/` 不单独部署，而是由 `crates/rsp-api/build.rs` 在编译期转成
-`include_bytes!` 资源表，随 `rsp-server` 一起分发：
+`npm run build` 产出的 `dist/` 不单独部署，而是由 `crates/cratestack-api/build.rs` 在编译期转成
+`include_bytes!` 资源表，随 `cratestack-server` 一起分发：
 
 ~~~bash
 npm run build --prefix web          # 必须先构建前端
-cargo build --release -p rsp-server # 编译期内嵌
-./target/release/rsp-server         # 单文件启动，http://localhost:8080/ 即管理界面
+cargo build --release -p cratestack-server # 编译期内嵌
+./target/release/cratestack-server         # 单文件启动，http://localhost:8080/ 即管理界面
 ~~~
 
 - 后端提供 `/`（`index.html`）、`/assets/**`（强缓存 + ETag）与单页应用回退；`/api/**` 与
   `/swagger-ui/**` 不回退，未命中仍返回统一 JSON 404。
 - 前端静态资源匿名可访问（否则登录页本身会 401），`/api/**` 仍按四级访问级别校验。
 - 构建时若 `dist/` 不存在，`build.rs` 只打印 `cargo:warning` 并生成空资源表，二进制不含管理界面。
-- 关闭内嵌用 `[server] embed_web = false`（`RSP_SERVER__EMBED_WEB=false`），此时前端需另找静态服务器托管，
+- 关闭内嵌用 `[server] embed_web = false`（`CRATESTACK_SERVER__EMBED_WEB=false`），此时前端需另找静态服务器托管，
   并把 `/api/` 与 `/swagger-ui` 反代到后端。
 
 ## 目录结构
@@ -90,8 +90,8 @@ src/views/       按业务域分目录的页面
 
 - 语言包在 `src/i18n/locales/zh-CN/` 与 `src/i18n/locales/en-US/`，每个域一份文件，导出扁平的「点分键 → 文案」映射，由 `src/i18n/index.ts` 用 `import.meta.glob` 自动合并。两份语言的键集合必须一致。
 - 组件内用 `useI18n().t` 或模板 `$t`，非组件模块（拦截器、枚举映射、路由守卫）用 `translate(key, named?)`。枚举标签在 `src/api/enums.ts` 里存的是 i18n 键，渲染统一走 `labelOf` / `tagTypeOf` / `textOf`。
-- 语言偏好持久化在 `localStorage` 的 `rust-rsp-locale`（`zh-CN` / `en-US`），默认中文。
-- 主题分 `light` / `dark` / `auto`（跟随系统 `prefers-color-scheme`），持久化在 `rust-rsp-theme`；深色通过 `html.dark` 叠加 `element-plus/theme-chalk/dark/css-vars.css` 生效。
+- 语言偏好持久化在 `localStorage` 的 `cratestack-locale`（`zh-CN` / `en-US`），默认中文。
+- 主题分 `light` / `dark` / `auto`（跟随系统 `prefers-color-scheme`），持久化在 `cratestack-theme`；深色通过 `html.dark` 叠加 `element-plus/theme-chalk/dark/css-vars.css` 生效。
 - 语言与主题的切换入口固定在导航栏右侧，状态由 `src/store/preference.ts` 统一持有，页面不要自行实现。
 
 ## 接口约定
@@ -101,7 +101,7 @@ src/views/       按业务域分目录的页面
 - 业务枚举一律使用稳定 `int code`，页面只按 `code` 判断；不同枚举即使用相同 code 也必须各自维护标签映射。
 - Cargo 协议接口（`/api/cargo/{registryCode}/**`）不包 `ApiResult`，token 是原始 `Authorization` 值而不是 `Bearer`：这类请求必须走 `rawAuthorization` 并设置 `skipErrorMessage`。
 - 下载接口返回二进制流，文件名从 `Content-Disposition` 解析；错误体无法解析时只提示 HTTP 状态码。
-- 每个请求自动携带 `X-Request-Id`；管理端鉴权优先用 `POST /api/admin/session` 换来的同源 Cookie，未登录但本地存有共享令牌时才退回 `Authorization: Bearer <token>`（`localStorage` 键 `rust-rsp-admin-token`）。
+- 每个请求自动携带 `X-Request-Id`；管理端鉴权优先用 `POST /api/admin/session` 换来的同源 Cookie，未登录但本地存有共享令牌时才退回 `Authorization: Bearer <token>`（`localStorage` 键 `cratestack-admin-token`）。
 - 接口文档页 `/system/api-docs` 用 `src/api/docs.ts` 的 `fetchOpenApiDocument()` 拉取 `/api/openapi.json`（先走 `VITE_APP_BASE_API` 前缀，失败回退同源绝对路径），并用 `src/utils/openapi.ts` 做 schema 解析与端点分组；Swagger UI 标签页以同源 `iframe` 内嵌 `/swagger-ui/`，必须带尾斜杠。
 
 ## 约束

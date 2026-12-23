@@ -70,14 +70,16 @@ Windows 主机（PowerShell）：
 
 ~~~bash
 # Linux 主机打 Windows 目标（zip）
-python3 scripts/package.py x86_64-pc-windows-gnu target/x86_64-pc-windows-gnu/release/rsp-server.exe
+python3 scripts/package.py x86_64-pc-windows-gnu target/x86_64-pc-windows-gnu/release/cratestack-server.exe
 # 默认从 target/<triple>/release/ 取二进制
 bash scripts/package.sh x86_64-unknown-linux-gnu
 ~~~
 
 ~~~powershell
 # Windows 主机打 Linux 目标（tar.gz）
-powershell -ExecutionPolicy Bypass -File scripts/package.ps1 aarch64-unknown-linux-gnu targetaarch64-unknown-linux-gnueleasesp-server
+powershell -ExecutionPolicy Bypass -File scripts/package.ps1 aarch64-unknown-linux-gnu targetaarch64-unknown-linux-gnu
+elease
+sp-server
 ~~~
 
 ## 工具链选择约定

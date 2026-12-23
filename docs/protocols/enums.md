@@ -100,13 +100,13 @@
 | `WebhookEventType` | CRATE_PUBLISHED=1, CRATE_YANKED=2, CRATE_UNYANKED=3, OWNER_ADDED=4, OWNER_REMOVED=5 |
 | `WebhookDeliveryStatus` | PENDING=1, DELIVERING=2, SUCCEEDED=3, FAILED=4 |
 
-`WebhookEventType` 的协议名称（`X-RSP-Event` 请求头取值）依次为 `crate.published`、`crate.yanked`、
+`WebhookEventType` 的协议名称（`X-CrateStack-Event` 请求头取值）依次为 `crate.published`、`crate.yanked`、
 `crate.unyanked`、`owner.added`、`owner.removed`；数字 code 用于数据库 `webhook_delivery.event_type`
 与订阅的 `events` 数组，协议名称仅出现在 HTTP 头，两者不可互换。
 
 ## 新增枚举流程
 
 1. 在本文档登记名称与 code。
-2. 在 `rsp-common/src/enums/` 增加 `#[repr(i32)]` 定义与 `TryFrom<i32>`。
+2. 在 `cratestack-common/src/enums/` 增加 `#[repr(i32)]` 定义与 `TryFrom<i32>`。
 3. 数据库列使用 `INTEGER`，迁移脚本只加列不加约束枚举。
 4. 若属于破坏性变更，必须新增 ADR。

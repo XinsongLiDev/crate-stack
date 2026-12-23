@@ -2,7 +2,7 @@ import { defineStore } from 'pinia';
 import { useStorage } from '@vueuse/core';
 import { ref } from 'vue';
 
-const COLLAPSE_KEY = 'rust-rsp-sidebar-collapsed';
+const COLLAPSE_KEY = 'cratestack-sidebar-collapsed';
 
 /** 应用外壳状态。 */
 export const useAppStore = defineStore('app', () => {

@@ -191,7 +191,7 @@ const form = reactive({
   description: ''
 });
 
-const urlPlaceholder = 'https://example.com/hooks/rsp';
+const urlPlaceholder = 'https://example.com/hooks/cratestack';
 const formTitle = computed(() =>
   form.id === 0 ? t('system.webhooks.create') : t('system.webhooks.editNamed', { id: form.id })
 );

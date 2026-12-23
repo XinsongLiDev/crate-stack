@@ -33,17 +33,17 @@ SQLite 通过 `bundled` 静态编译，构建与运行都不依赖系统 `libsql
 
 | URL 前缀 | 后端 | 示例 |
 | --- | --- | --- |
-| `postgres://` | PostgreSQL | `postgres://rust_rsp:rust_rsp@127.0.0.1:5432/rust_rsp` |
-| `sqlite:`、`sqlite://` | SQLite | `sqlite://data/rsp.db` |
+| `postgres://` | PostgreSQL | `postgres://cratestack:cratestack@127.0.0.1:5432/cratestack` |
+| `sqlite:`、`sqlite://` | SQLite | `sqlite://data/cratestack.db` |
 
 约束：
 
 - 其它 scheme 启动即失败，错误信息 `database.url 的 scheme 不受支持`。
 - SQLite 相对路径相对于**进程工作目录**解析；父目录不存在时自动创建。
-- SQLite 单文件即整库，业务表与 `rsp_schema_migrations` 位于同一文件。
+- SQLite 单文件即整库，业务表与 `cratestack_schema_migrations` 位于同一文件。
 - 默认值是 SQLite（`DatabaseConfig::default()` 与 `config/default.toml` 均为
-  `sqlite://data/rsp.db`），单机内网开箱即可启动，不需要任何外部数据库组件。改用 PostgreSQL 时把
-  `database.url` 换成 `postgres://` 连接串，或用 `RSP_DATABASE__URL` 覆盖。
+  `sqlite://data/cratestack.db`），单机内网开箱即可启动，不需要任何外部数据库组件。改用 PostgreSQL 时把
+  `database.url` 换成 `postgres://` 连接串，或用 `CRATESTACK_DATABASE__URL` 覆盖。
 - SQLite 是单进程后端：多实例或高并发发布/同步部署必须换成 PostgreSQL。
 
 ### 账号外置
@@ -53,8 +53,8 @@ SQLite 通过 `bundled` 静态编译，构建与运行都不依赖系统 `libsql
 1. **内联**：`url = "postgres://user:pass@host:5432/db"`。
 2. **外置**：`url = "postgres://host:5432/db"` + `username` / `password` 两个独立键。
 
-外置写法用于把口令从配置文件挪到环境变量或密钥注入（`RSP_DATABASE__USERNAME` /
-`RSP_DATABASE__PASSWORD`），避免口令出现在 `config/default.toml` 与 `--print-config` 输出里。
+外置写法用于把口令从配置文件挪到环境变量或密钥注入（`CRATESTACK_DATABASE__USERNAME` /
+`CRATESTACK_DATABASE__PASSWORD`），避免口令出现在 `config/default.toml` 与 `--print-config` 输出里。
 `DatabaseConfig::resolved_url()` 负责合并：把外置值按 RFC 3986 的 userinfo 规则做百分号编码后写入
 `url`，再交给驱动。因此口令里出现 `@`、`:`、`/`、`#`、`?`、空格、字面量 `%` 都不需要手工转义——
 驱动侧 `sqlx` 的 `parse_from_url` 会对 userinfo 做对应的百分号解码。
@@ -86,17 +86,17 @@ SQLite 建连时固定设置：
 - `synchronous = NORMAL`：WAL 下的推荐档位，崩溃不丢已提交事务。
 - `foreign_keys = ON`：当前迁移文件不声明外键，开启后行为与 PostgreSQL 一致。
 - `busy_timeout = database.acquire_timeout_ms`：写锁等待上限，超时返回数据库忙错误而不是立即失败。
-- 写事务统一通过 `rsp_infra::db::transaction_write` 发起：SQLite 下以 `BEGIN IMMEDIATE` 开始（`TransactionOptions.sqlite_transaction_mode = Immediate`），先取写锁再读，避免默认 `DEFERRED` 事务「读后升级写」时并发写者导致 `BUSY_SNAPSHOT`（SQLite 517 `database is locked`，此时 `busy_timeout` 不生效）。PostgreSQL 忽略该选项，语义不变。
+- 写事务统一通过 `cratestack_infra::db::transaction_write` 发起：SQLite 下以 `BEGIN IMMEDIATE` 开始（`TransactionOptions.sqlite_transaction_mode = Immediate`），先取写锁再读，避免默认 `DEFERRED` 事务「读后升级写」时并发写者导致 `BUSY_SNAPSHOT`（SQLite 517 `database is locked`，此时 `busy_timeout` 不生效）。PostgreSQL 忽略该选项，语义不变。
 
 `min_connections` 在 SQLite 下被规整为 1 的理由：单文件后端不需要常驻连接；保留多条空闲连接只会放大
-WAL 的 checkpoint 抖动。该规整在配置加载阶段完成后由 `rsp_infra::db::connect` 执行，日志会记录实际生效值。
+WAL 的 checkpoint 抖动。该规整在配置加载阶段完成后由 `cratestack_infra::db::connect` 执行，日志会记录实际生效值。
 
 ## 迁移执行
 
 | 项目 | PostgreSQL | SQLite |
 | --- | --- | --- |
 | 目录 | `migrations/*.sql` | `migrations/sqlite/*.sql` |
-| 记录表 | `rsp_schema_migrations(version PK, file_name, applied_at TIMESTAMPTZ)` | 同结构，`applied_at TEXT` |
+| 记录表 | `cratestack_schema_migrations(version PK, file_name, applied_at TIMESTAMPTZ)` | 同结构，`applied_at TEXT` |
 | 时间默认值 | `DEFAULT now()` | 无默认值，由应用写入 RFC3339 文本 |
 | 语句执行 | 整文件一次 `execute_unprepared` | 按 `;` 拆分后逐条执行 |
 | 事务 | 每个文件一个事务 | 每个文件一个事务 |
@@ -105,11 +105,11 @@ WAL 的 checkpoint 抖动。该规整在配置加载阶段完成后由 `rsp_infr
 
 - 两个目录的版本号（文件名 `_` 前段）必须完全一致；缺任一份启动即失败，
   错误信息 `迁移版本不一致: 缺少 ...`。新增迁移必须同时提交两份。
-- `RSP_MIGRATIONS_DIR` 覆盖迁移根目录；SQLite 会在其下追加 `sqlite` 子目录。
+- `CRATESTACK_MIGRATIONS_DIR` 覆盖迁移根目录；SQLite 会在其下追加 `sqlite` 子目录。
 - SQLite 驱动一次只接受一条语句，拆分按顶层 `;` 进行；因此迁移文件禁止写入含 `;` 的字符串字面量、
   `BEGIN ... END` 触发器体或 `CREATE TRIGGER` 以外需要分号块的结构。
 - 迁移文件头部注释必须写明「由 docs/architecture/data-model.md 机械生成」，禁止手改生产库结构。
-- SQLite 的迁移固定跑在一条一次性连接上，结束后立即关闭该连接（`crates/rsp-infra/src/db/migrate.rs` 的
+- SQLite 的迁移固定跑在一条一次性连接上，结束后立即关闭该连接（`crates/cratestack-infra/src/db/migrate.rs` 的
   `run_sqlite_migrations_in`）。原因：sqlx-sqlite 0.9 在 prepare 时缓存列元数据，若在同一连接上执行过
   `ALTER TABLE`，之后再执行 `SELECT *` 或 `INSERT ... RETURNING *` 会按旧列数取列并触发
   `index out of bounds`（`sqlx-sqlite-0.9.1/src/row.rs`）。业务连接池因此不会持有跑过迁移的连接。
@@ -122,8 +122,8 @@ WAL 的 checkpoint 抖动。该规整在配置加载阶段完成后由 `rsp_infr
 | 时间列 | `TIMESTAMPTZ` | `TEXT`（RFC3339，含时区偏移） | 迁移文件；实体统一 `DateTimeWithTimeZone` |
 | 布尔 | `BOOLEAN` | `INTEGER`（0/1） | 迁移文件；实体统一 `bool` |
 | 字符串 | `VARCHAR(n)` | `TEXT`（长度不强制） | 迁移文件 |
-| 占位符 | `$1`、`$2` | `?` | `rsp_infra::db::placeholder_of` |
-| 行级锁 | `SELECT ... FOR UPDATE` | 不支持 | `rsp_infra::db::supports_row_lock` |
+| 占位符 | `$1`、`$2` | `?` | `cratestack_infra::db::placeholder_of` |
+| 行级锁 | `SELECT ... FOR UPDATE` | 不支持 | `cratestack_infra::db::supports_row_lock` |
 | 聚合返回类型 | `SUM(bigint)` 返回 `NUMERIC` | 返回 `INTEGER` | 聚合必须显式 `CAST(... AS BIGINT)` |
 
 约束：
@@ -132,7 +132,7 @@ WAL 的 checkpoint 抖动。该规整在配置加载阶段完成后由 `rsp_infr
 - `lock_exclusive()` 只在 `supports_row_lock(backend)` 为真时调用；SQLite 依赖单写者事务与 WAL 的写互斥，
   语义等价于 `FOR UPDATE` 的串行化效果。
 - 业务代码中禁止直接用 `DatabaseConnection::transaction` / `begin()`（迁移执行除外），必须使用
-  `rsp_infra::db::transaction_write`；需要幂等插入时优先 `ON CONFLICT DO NOTHING`（如 `uk_artifact_kind_sha256`），
+  `cratestack_infra::db::transaction_write`；需要幂等插入时优先 `ON CONFLICT DO NOTHING`（如 `uk_artifact_kind_sha256`），
   不要在事务内「先查后插」依赖唯一索引报错。
 - 写事务内禁止调用任何会经其它连接写库的辅助服务（如 `Sha256MtimeCache::sha256(write_cache=true)`、Webhook 投递）：
   SQLite 单写者下，外层 `BEGIN IMMEDIATE` 持有写锁时，内层连接会等到 `busy_timeout` 后退回 `database is locked`
@@ -140,7 +140,7 @@ WAL 的 checkpoint 抖动。该规整在配置加载阶段完成后由 `rsp_infr
 - 写事务内同样禁止大文件完整性校验、逐文件读盘算 SHA-256 或生成大 manifest 等耗时 I/O：SQLite 的唯一写锁会被长时间占用，
   其它连接在 `busy_timeout` 后报 `database is locked`（例如 rustup channel 提升曾因在写事务内校验 28GB 包文件耗时约 10 秒，
   导致并发下载进度写入被拒并永久标记失败）。这类校验必须在事务外完成，事务内只做短查询、指纹复核与指针写入
-  （`crates/rsp-rustup/src/channel_service.rs` 的 `prepare_snapshot_ready` / `inspect_snapshot_ready`）。
+  （`crates/cratestack-rustup/src/channel_service.rs` 的 `prepare_snapshot_ready` / `inspect_snapshot_ready`）。
 - rustup 同步任务的读写路径对 SQLite 繁忙错误做退避重试（`retry_database_busy`，默认 60 次、200ms 起指数退避封顶 2s）；
   下载进度写入遇到繁忙只记录告警并跳过本次进度，不中断下载；失败状态与包文件状态在同一写事务内更新，避免留下半更新或
   永久 `RUNNING` 的孤儿文件；后台统计刷新循环每 30 个周期回收超过 5 分钟未更新的 `RUNNING` 文件重排，启动恢复仍会重置所有
@@ -167,50 +167,50 @@ WAL 的 checkpoint 抖动。该规整在配置加载阶段完成后由 `rsp_infr
 
 | 变量 | 默认值 | 作用 |
 | --- | --- | --- |
-| `RSP_TEST_BACKEND` | 未设置（PostgreSQL） | 设为 `sqlite` 时集成测试夹具改用每用例独立 SQLite 临时库；`RSP_TEST_DATABASE_URL` 以 `sqlite:` 开头时同样切到 SQLite |
-| `RSP_TEST_DATABASE_URL` | `postgres://rust_rsp:rust_rsp@127.0.0.1:5432/postgres` | 集成测试连接的管理库，每个测试在其中创建独立 schema（SQLite 后端下不使用） |
-| `RSP_MIGRATIONS_DIR` | 从当前工作目录与 `CARGO_MANIFEST_DIR` 向上回溯查找的 `migrations/` | 迁移脚本目录 |
-| `RSP_TEST_REQUIRE_DB` | 未设置 | 设为 `1` 时，任何「跳过集成测试」都变为失败 |
+| `CRATESTACK_TEST_BACKEND` | 未设置（PostgreSQL） | 设为 `sqlite` 时集成测试夹具改用每用例独立 SQLite 临时库；`CRATESTACK_TEST_DATABASE_URL` 以 `sqlite:` 开头时同样切到 SQLite |
+| `CRATESTACK_TEST_DATABASE_URL` | `postgres://cratestack:cratestack@127.0.0.1:5432/postgres` | 集成测试连接的管理库，每个测试在其中创建独立 schema（SQLite 后端下不使用） |
+| `CRATESTACK_MIGRATIONS_DIR` | 从当前工作目录与 `CARGO_MANIFEST_DIR` 向上回溯查找的 `migrations/` | 迁移脚本目录 |
+| `CRATESTACK_TEST_REQUIRE_DB` | 未设置 | 设为 `1` 时，任何「跳过集成测试」都变为失败 |
 
-未设置 `RSP_TEST_REQUIRE_DB` 时数据库不可用会让集成测试打印「跳过…」并计为通过；
+未设置 `CRATESTACK_TEST_REQUIRE_DB` 时数据库不可用会让集成测试打印「跳过…」并计为通过；
 这是本地开发的便利，不是可接受的验收状态。CI 与交付前必须：
 
 ~~~bash
-RSP_TEST_REQUIRE_DB=1 \
-RSP_TEST_DATABASE_URL=postgres://rust_rsp:rust_rsp@127.0.0.1:5432/postgres \
-RSP_MIGRATIONS_DIR=$PWD/migrations \
+CRATESTACK_TEST_REQUIRE_DB=1 \
+CRATESTACK_TEST_DATABASE_URL=postgres://cratestack:cratestack@127.0.0.1:5432/postgres \
+CRATESTACK_MIGRATIONS_DIR=$PWD/migrations \
 cargo test --workspace
 ~~~
 
-- `crates/rsp-infra/src/db/migrate.rs` 单元测试 `collect_finds_repository_migrations`：
+- `crates/cratestack-infra/src/db/migrate.rs` 单元测试 `collect_finds_repository_migrations`：
   断言任意 crate 目录下执行 `cargo test` 都能定位到仓库级 `migrations/`。
-- `crates/rsp-infra/tests/entity_columns.rs`：断言 24 张表的列数与 [data-model.md](data-model.md) 一致（后端无关）。
-- `crates/rsp-infra/tests/sqlite_migrations.rs`：临时 SQLite 文件上执行迁移，断言 24 张表存在、二次执行幂等。
-- `crates/rsp-platform/tests/sqlite_write_contention.rs`：验证 SHA-256 缓存并发写不冲突、写锁竞争时降级、Webhook 抢占排队等待。
-- `crates/rsp-api/tests/sqlite_backend.rs`：SQLite 后端启动应用，覆盖健康检查、仓库 CRUD、仪表盘统计、
+- `crates/cratestack-infra/tests/entity_columns.rs`：断言 24 张表的列数与 [data-model.md](data-model.md) 一致（后端无关）。
+- `crates/cratestack-infra/tests/sqlite_migrations.rs`：临时 SQLite 文件上执行迁移，断言 24 张表存在、二次执行幂等。
+- `crates/cratestack-platform/tests/sqlite_write_contention.rs`：验证 SHA-256 缓存并发写不冲突、写锁竞争时降级、Webhook 抢占排队等待。
+- `crates/cratestack-api/tests/sqlite_backend.rs`：SQLite 后端启动应用，覆盖健康检查、仓库 CRUD、仪表盘统计、
   Cargo 检索计数与 rustup channel 提升（`FOR UPDATE` 降级路径）。
-- PostgreSQL 回归：`RSP_MIGRATIONS_DIR=$PWD/migrations cargo test --workspace` 必须保持全绿。
-- SQLite 回归：`RSP_TEST_BACKEND=sqlite RSP_MIGRATIONS_DIR=$PWD/migrations cargo test --workspace`
+- PostgreSQL 回归：`CRATESTACK_MIGRATIONS_DIR=$PWD/migrations cargo test --workspace` 必须保持全绿。
+- SQLite 回归：`CRATESTACK_TEST_BACKEND=sqlite CRATESTACK_MIGRATIONS_DIR=$PWD/migrations cargo test --workspace`
   必须保持全绿。`.github/workflows/ci.yml` 与 `.github/workflows/release.yml` 均把两种后端拆成
-  `check`（PostgreSQL 17）与 `sqlite` 两个并行作业，均设置 `RSP_TEST_REQUIRE_DB=1`。
+  `check`（PostgreSQL 17）与 `sqlite` 两个并行作业，均设置 `CRATESTACK_TEST_REQUIRE_DB=1`。
 
 ### 测试 schema 的创建与清理
 
-每个集成测试用例独占一个 schema，名形如 `rsp_<域>_it_<pid>_<序号>`，统一由
-`rsp_infra::testing::create_schema` 创建：
+每个集成测试用例独占一个 schema，名形如 `cratestack_<域>_it_<pid>_<序号>`，统一由
+`cratestack_infra::testing::create_schema` 创建：
 
 - 建 schema 前先 `DROP SCHEMA IF EXISTS ... CASCADE`，保证用例从空库开始；
 - 建完即登记到进程级待清理清单，并由 `libc::atexit` 注册的退出钩子在测试进程结束时
   统一 `DROP SCHEMA ... CASCADE`——用例 panic、断言失败、提前 return 都不会把 schema 留在库里；
-- 进程首次建 schema 时还会扫描 `pg_namespace` 中形如 `rsp_*_it_<pid>_<序号>` 的历史残留，
+- 进程首次建 schema 时还会扫描 `pg_namespace` 中形如 `cratestack_*_it_<pid>_<序号>` 的历史残留，
   只删除「创建者进程已不存在」的那些（`kill(pid, 0)` 返回 `ESRCH`），避免上次被
   `kill -9` 打断的运行永久堆积；仍存活的进程（含其他并发测试进程）一律跳过；
-- 需要提前释放时调用 `rsp_infra::testing::drop_schema`；
-- 服务端不建 schema：`rsp_infra::connect` 对 PostgreSQL 固定 `search_path=public`。
+- 需要提前释放时调用 `cratestack_infra::testing::drop_schema`；
+- 服务端不建 schema：`cratestack_infra::connect` 对 PostgreSQL 固定 `search_path=public`。
 
-SQLite 测试后端（`RSP_TEST_BACKEND=sqlite`）由 `rsp_infra::testing::connect_test_database` 在系统临时目录
-创建独立库目录 `rsp-<prefix>-it-<pid>-<seq>/rsp.db` 并执行全部 `migrations/sqlite` 脚本，
+SQLite 测试后端（`CRATESTACK_TEST_BACKEND=sqlite`）由 `cratestack_infra::testing::connect_test_database` 在系统临时目录
+创建独立库目录 `cratestack-<prefix>-it-<pid>-<seq>/cratestack.db` 并执行全部 `migrations/sqlite` 脚本，
 同样通过 `libc::atexit` 在测试进程退出时删除整个目录。
 
-`crates/rsp-infra/examples/schema_verify.rs`（`cargo run -p rsp-infra --features testing --example schema_verify`）走同一套生命周期：schema 名 `rsp_verify_<pid>_0`，
+`crates/cratestack-infra/examples/schema_verify.rs`（`cargo run -p cratestack-infra --features testing --example schema_verify`）走同一套生命周期：schema 名 `cratestack_verify_<pid>_0`，
 校验成功与失败都会删除。

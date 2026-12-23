@@ -12,7 +12,7 @@ import {
 
 /** 界面偏好：语言与主题。 */
 export const usePreferenceStore = defineStore('preference', () => {
-  const locale = useStorage<AppLocale>('rust-rsp-locale', readLocale());
+  const locale = useStorage<AppLocale>('cratestack-locale', readLocale());
   const themeMode = useStorage<ThemeMode>(THEME_STORAGE_KEY, 'auto');
   // 本地存量值可能来自旧版本或被手工改写，非法值一律回落到跟随系统。
   if (themeMode.value !== 'light' && themeMode.value !== 'dark' && themeMode.value !== 'auto') {

@@ -1,0 +1,43 @@
+[package]
+name = "cratestack-cargo"
+description = "Cargo 私有仓库领域"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+cratestack-common.workspace = true
+cratestack-config.workspace = true
+cratestack-infra.workspace = true
+cratestack-platform.workspace = true
+serde.workspace = true
+utoipa.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+chrono.workspace = true
+url = "2"
+semver = "1"
+spdx.workspace = true
+sha2 = "0.11"
+hex = "0.4"
+tar = "0.4"
+flate2 = "1"
+toml = { workspace = true }
+sea-orm = { version = "2", features = ["sqlx-postgres", "runtime-tokio-rustls", "macros"] }
+tokio = { version = "1", features = ["fs", "io-util", "rt"] }
+uuid = { workspace = true }
+# 与 utoipa-swagger-ui 的构建期 zip 9 保持同一世代；deflate 只用 flate2 后端，
+# 避免同时引入 zopfli 与 zlib-rs 两套压缩实现。
+zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
+
+[dev-dependencies]
+tokio.workspace = true
+cratestack-infra = { workspace = true, features = ["testing"] }
+
+# 基准只在本机手动运行（cargo bench -p cratestack-cargo），不进入 CI；
+# 因此不依赖 criterion，直接用 std::time::Instant 计时，避免多引一层依赖树。
+[[bench]]
+name = "hot_paths"
+harness = false

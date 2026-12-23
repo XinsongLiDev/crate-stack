@@ -1,7 +1,7 @@
 import { defineStore } from 'pinia';
 import { ref } from 'vue';
 
-const STORAGE_KEY = 'rust-rsp-tags-view';
+const STORAGE_KEY = 'cratestack-tags-view';
 
 /** 已访问页签。 */
 export interface VisitedView {

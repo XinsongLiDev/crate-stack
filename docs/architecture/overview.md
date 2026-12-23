@@ -43,13 +43,13 @@ CrateStack 是什么、边界在哪里、由哪些运行时组件构成，以及
               └──────────────────────────┘
 ~~~
 
-后台 Worker 与 API 运行在同一 `rsp-server` 进程内（`--worker-only` 拆分尚未实现，见
+后台 Worker 与 API 运行在同一 `cratestack-server` 进程内（`--worker-only` 拆分尚未实现，见
 [../operations/deployment.md](../operations/deployment.md)）。多实例部署时各实例共享同一数据库与存储根，
 通过任务表协作，不依赖进程内共享状态。
 
-例外是代理运行期的几份进程级单例：`crates/rsp-platform/src/proxy/runtime.rs` 的
+例外是代理运行期的几份进程级单例：`crates/cratestack-platform/src/proxy/runtime.rs` 的
 `limiter`（Cargo / rustup 下载限流器）、`active_paths`（正在写入的缓存路径集合）、
-`revalidation_queue`（SWR 重验证队列）、`presets` / `install_presets`（上游预设注册表），以及 `crates/rsp-platform/src/proxy/http_client.rs` 的共享 `reqwest::Client` 池（按端点超时 / 重定向 / TLS / UA / HTTP 代理等连接选项分组，不含上游根 URL，Cargo 与 rustup 同步、代理请求共用同一连接池与 TLS 会话）。
+`revalidation_queue`（SWR 重验证队列）、`presets` / `install_presets`（上游预设注册表），以及 `crates/cratestack-platform/src/proxy/http_client.rs` 的共享 `reqwest::Client` 池（按端点超时 / 重定向 / TLS / UA / HTTP 代理等连接选项分组，不含上游根 URL，Cargo 与 rustup 同步、代理请求共用同一连接池与 TLS 会话）。
 它们由 `OnceLock` 首次调用时初始化，多实例部署时**每个实例各持一份配额与集合，互不共享**：
 下载并发上限是单实例上限而非集群上限，缓存清理避让也只能看到本实例登记的活跃路径
 （因此同一存储根只应有一个清理方）。需要跨实例一致的限流必须放到数据库或外部协调组件。
@@ -92,38 +92,38 @@ CrateStack 是什么、边界在哪里、由哪些运行时组件构成，以及
 
 | crate | 职责 |
 | --- | --- |
-| `rsp-common` | 统一响应、错误码、枚举协议、requestId、统一时间源（`rsp_common::time::now`）、通用类型 |
-| `rsp-config` | 配置结构、加载与校验、命令行覆盖、配置快照渲染、部署模式、默认值 |
-| `rsp-infra` | 数据库（SeaORM）、文件存储、HTTP 客户端、代理抓取、缓存 |
-| `rsp-platform` | 仓库、代理源、绑定关系、任务、仪表盘等平台级领域 |
-| `rsp-cargo` | Cargo 域：索引、发布、下载、yank、owner、导入导出 |
-| `rsp-rustup` | rustup 域：dist/update 镜像、快照、同步任务、导入导出 |
-| `rsp-api` | axum 路由、中间件、提取器、错误映射、OpenAPI |
-| `rsp-server` | 二进制入口：装配配置、日志、数据库、路由、后台任务 |
+| `cratestack-common` | 统一响应、错误码、枚举协议、requestId、统一时间源（`cratestack_common::time::now`）、通用类型 |
+| `cratestack-config` | 配置结构、加载与校验、命令行覆盖、配置快照渲染、部署模式、默认值 |
+| `cratestack-infra` | 数据库（SeaORM）、文件存储、HTTP 客户端、代理抓取、缓存 |
+| `cratestack-platform` | 仓库、代理源、绑定关系、任务、仪表盘等平台级领域 |
+| `cratestack-cargo` | Cargo 域：索引、发布、下载、yank、owner、导入导出 |
+| `cratestack-rustup` | rustup 域：dist/update 镜像、快照、同步任务、导入导出 |
+| `cratestack-api` | axum 路由、中间件、提取器、错误映射、OpenAPI |
+| `cratestack-server` | 二进制入口：装配配置、日志、数据库、路由、后台任务 |
 
 ## 依赖方向
 
 ~~~text
-rsp-server
-  ├── rsp-api
-  │     ├── rsp-cargo
-  │     │     └── rsp-platform
-  │     │           └── rsp-infra
-  │     │                 └── rsp-common
-  │     └── rsp-rustup
-  │           └── rsp-platform
-  └── rsp-config
+cratestack-server
+  ├── cratestack-api
+  │     ├── cratestack-cargo
+  │     │     └── cratestack-platform
+  │     │           └── cratestack-infra
+  │     │                 └── cratestack-common
+  │     └── cratestack-rustup
+  │           └── cratestack-platform
+  └── cratestack-config
 ~~~
 
 约束：
 
 - 依赖方向单一，禁止环依赖；出现环依赖时禁止用 trait 反向注入绕过，应重新划分边界。
-- `rsp-common` 不依赖任何内部 crate。
-- `rsp-infra` 只依赖 `rsp-common` 与 `rsp-config`（后者仅用于读取字段定义，如日志与容量阈值），不得依赖 `rsp-platform` / `rsp-cargo` / `rsp-rustup`。
-- `rsp-cargo` 与 `rsp-rustup` 互不依赖；共享能力放 `rsp-platform`。
-- 领域 crate 不感知 HTTP；`rsp-api` 是唯一依赖 `axum` 的 crate（`rsp-server` 除外，用于启动监听），
+- `cratestack-common` 不依赖任何内部 crate。
+- `cratestack-infra` 只依赖 `cratestack-common` 与 `cratestack-config`（后者仅用于读取字段定义，如日志与容量阈值），不得依赖 `cratestack-platform` / `cratestack-cargo` / `cratestack-rustup`。
+- `cratestack-cargo` 与 `cratestack-rustup` 互不依赖；共享能力放 `cratestack-platform`。
+- 领域 crate 不感知 HTTP；`cratestack-api` 是唯一依赖 `axum` 的 crate（`cratestack-server` 除外，用于启动监听），
   HTTP 层只做协议转换与鉴权。
-- 存储与数据库连接由 `rsp-infra` 统一提供（`LocalStorage`、`DatabaseConnection`、迁移与实体），领域 crate 直接使用这些实现；跨域复用的判定规则（唯一键冲突、容量闸门）也下沉到 `rsp-infra`，避免各域各写一份。
+- 存储与数据库连接由 `cratestack-infra` 统一提供（`LocalStorage`、`DatabaseConnection`、迁移与实体），领域 crate 直接使用这些实现；跨域复用的判定规则（唯一键冲突、容量闸门）也下沉到 `cratestack-infra`，避免各域各写一份。
 - 每个 crate 必须有明确的职责边界，跨域协作走显式接口而非共享可变状态。
 
 ## 域模块索引
@@ -132,7 +132,7 @@ rsp-server
 [../protocols/api.md](../protocols/api.md)，其唯一事实来源是路由 handler 上的
 `#[utoipa::path]` 声明）。
 
-`rsp-platform` 按业务域分子模块，每个子模块通常是 `model.rs`（DTO、枚举与字段规整）+
+`cratestack-platform` 按业务域分子模块，每个子模块通常是 `model.rs`（DTO、枚举与字段规整）+
 `service.rs`（业务编排）：
 
 | 子模块 | 职责 |
@@ -145,48 +145,48 @@ rsp-server
 | `job` | 任务生命周期状态迁移、列表与详情查询，以及进程内队列（有界通道 + 固定 worker + 按 `JobType` 注册处理器 + 业务失败退避重试 + 启动恢复）；`task` 子模块提供 `JobTaskHandler` 契约与通用骨架，各域任务服务只描述任务身份、业务体与暂存清理 |
 | `admin` | 管理端认证、无状态会话令牌签发、角色与账号管理（协议见 [../protocols/auth.md](../protocols/auth.md)） |
 | `artifact` | 制品目录检索与下载准备 |
-| `search` | 检索结果缓存 `SearchCache<T>`：每个业务命名空间独立持有类型化实例，共 7 个实例、各 30 秒 TTL、每实例 512 条，LRU 容量淘汰由 `moka` 承担，TTL 以写入时刻显式判定，失效由 `rsp-api` 写路径触发 |
+| `search` | 检索结果缓存 `SearchCache<T>`：每个业务命名空间独立持有类型化实例，共 7 个实例、各 30 秒 TTL、每实例 512 条，LRU 容量淘汰由 `moka` 承担，TTL 以写入时刻显式判定，失效由 `cratestack-api` 写路径触发 |
 | `sha256_cache` | SHA-256 计算与 mtime 缓存 `Sha256MtimeCache`，含并行索引与 30 天过期清理 |
 | `webhook` | 供应链事件订阅：事件类型与投递状态、`hmac` crate 的 HMAC-SHA256 签名、订阅缓存、到期投递与退避重试 |
-| `local_scan` | 本地扫描跨域委托协议，使 `rsp-cargo` 驱动收件箱遍历、`rsp-rustup` 注入 rustup 步骤而互不依赖 |
+| `local_scan` | 本地扫描跨域委托协议，使 `cratestack-cargo` 驱动收件箱遍历、`cratestack-rustup` 注入 rustup 步骤而互不依赖 |
 
-`rsp-cargo` 内部按职责分文件（索引路径与名称规整、SemVer 校验、索引行构造、registry 编码、
+`cratestack-cargo` 内部按职责分文件（索引路径与名称规整、SemVer 校验、索引行构造、registry 编码、
 HTTP 缓存与 ETag、索引生成与进程内 LRU 缓存、Cargo 原生协议 DTO、下载与 yank、manifest 解析、
 发布协议、owner、用户与令牌、检索、索引重建、代理索引、本地扫描编排）；
-`rsp-rustup` 同样分文件，其中同步任务最大，按 `sync_task/` 子模块拆为查询、控制、主循环与下载。
+`cratestack-rustup` 同样分文件，其中同步任务最大，按 `sync_task/` 子模块拆为查询、控制、主循环与下载。
 
-「Rust 版本」的口径（滚动 channel `stable`/`beta`/`nightly`、日期化 channel `stable-2024-01-01`、精确版本 `1.99.0` 与 `1.99.0-nightly`，允许字符集 `[0-9A-Za-z._+-]`，大小写不敏感并统一小写化）**只有一份实现**，在 `crates/rsp-rustup/src/version.rs`：`normalize_version`、`is_valid_version`、`extract_version` 以及 `is_rolling_channel` / `is_dated_channel` / `is_exact_version` / `ROLLING_CHANNELS`。`path.rs` 的 manifest 身份解析与 `manifest.rs` 的 manifest 正文解析都调用该模块，禁止再各自维护正则或字符集副本。
+「Rust 版本」的口径（滚动 channel `stable`/`beta`/`nightly`、日期化 channel `stable-2024-01-01`、精确版本 `1.99.0` 与 `1.99.0-nightly`，允许字符集 `[0-9A-Za-z._+-]`，大小写不敏感并统一小写化）**只有一份实现**，在 `crates/cratestack-rustup/src/version.rs`：`normalize_version`、`is_valid_version`、`extract_version` 以及 `is_rolling_channel` / `is_dated_channel` / `is_exact_version` / `ROLLING_CHANNELS`。`path.rs` 的 manifest 身份解析与 `manifest.rs` 的 manifest 正文解析都调用该模块，禁止再各自维护正则或字符集副本。
 
-`rsp-api` 的 `routes/` 目录与 `rsp-platform` 子模块一一对应，路由只做参数提取与响应包装，
+`cratestack-api` 的 `routes/` 目录与 `cratestack-platform` 子模块一一对应，路由只做参数提取与响应包装，
 业务规则一律留在平台域，禁止在 handler 中直接写 SQL 或事务。
 
-### `rsp-api` 内部结构
+### `cratestack-api` 内部结构
 
 | 路径 | 职责 |
 | --- | --- |
-| `crates/rsp-api/src/router.rs` | 合并全部领域路由并套通用中间件与鉴权层 |
-| `crates/rsp-api/src/routes/` | 各领域路由子模块，与领域一一对应，只做参数提取与响应包装 |
-| `crates/rsp-api/src/auth.rs` | 管理端认证中间件：级别闸门 + 权限集合双条件，鉴权结果写入请求扩展 |
-| `crates/rsp-api/src/permission.rs` | 「路径 + 方法」到业务权限的映射表 `required_permission`；匿名路径与 cargo 协议路径返回 `None` |
-| `crates/rsp-api/src/cargo_auth.rs` | Cargo 发布令牌认证中间件与 `PUBLIC_PATTERNS` |
-| `crates/rsp-api/src/openapi/` | OpenAPI 3.1 文档与 Swagger UI，见 [../protocols/api.md](../protocols/api.md) 的「OpenAPI 文档」一节 |
-| `crates/rsp-api/src/background.rs` | 后台定时任务：分片上传清理、导出保留清理、导入 staging 清理、本地扫描调度、rustup 多卷清理、发布目录同步、代理缓存治理、SHA-256 缓存清理、rustup 同步任务统计刷新、Webhook 事件投递、网络环境探测预热；所有循环定时器统一通过 `new_ticker` 使用 `MissedTickBehavior::Delay`，上一轮耗时超过周期时不连续补跑 |
-| `crates/rsp-api/src/local_scan_support.rs` | 本地扫描服务装配：注入 `rsp-rustup` 的 `RustupLocalScanService` 委托 |
-| `crates/rsp-api/src/file_response.rs` | 二进制响应、ETag/304、Range/206/416；`file_response_with_cache` 是全部下载类端点的唯一出口 |
-| `crates/rsp-api/src/http_util.rs` | 路由层共享的 HTTP 取值助手：`header_str`、`public_base_url` / `inferred_base_url` / `fallback_base_url`（对外地址推导的唯一入口，底层调 `rsp-cargo` 的 `resolve_public_base_url`） |
-| `crates/rsp-api/src/web_assets.rs` | 内嵌 Web 管理端：静态资源、强 ETag/304、单页应用回退；资源表由 `crates/rsp-api/build.rs` 在编译期从 `web/dist` 生成 |
+| `crates/cratestack-api/src/router.rs` | 合并全部领域路由并套通用中间件与鉴权层 |
+| `crates/cratestack-api/src/routes/` | 各领域路由子模块，与领域一一对应，只做参数提取与响应包装 |
+| `crates/cratestack-api/src/auth.rs` | 管理端认证中间件：级别闸门 + 权限集合双条件，鉴权结果写入请求扩展 |
+| `crates/cratestack-api/src/permission.rs` | 「路径 + 方法」到业务权限的映射表 `required_permission`；匿名路径与 cargo 协议路径返回 `None` |
+| `crates/cratestack-api/src/cargo_auth.rs` | Cargo 发布令牌认证中间件与 `PUBLIC_PATTERNS` |
+| `crates/cratestack-api/src/openapi/` | OpenAPI 3.1 文档与 Swagger UI，见 [../protocols/api.md](../protocols/api.md) 的「OpenAPI 文档」一节 |
+| `crates/cratestack-api/src/background.rs` | 后台定时任务：分片上传清理、导出保留清理、导入 staging 清理、本地扫描调度、rustup 多卷清理、发布目录同步、代理缓存治理、SHA-256 缓存清理、rustup 同步任务统计刷新、Webhook 事件投递、网络环境探测预热；所有循环定时器统一通过 `new_ticker` 使用 `MissedTickBehavior::Delay`，上一轮耗时超过周期时不连续补跑 |
+| `crates/cratestack-api/src/local_scan_support.rs` | 本地扫描服务装配：注入 `cratestack-rustup` 的 `RustupLocalScanService` 委托 |
+| `crates/cratestack-api/src/file_response.rs` | 二进制响应、ETag/304、Range/206/416；`file_response_with_cache` 是全部下载类端点的唯一出口 |
+| `crates/cratestack-api/src/http_util.rs` | 路由层共享的 HTTP 取值助手：`header_str`、`public_base_url` / `inferred_base_url` / `fallback_base_url`（对外地址推导的唯一入口，底层调 `cratestack-cargo` 的 `resolve_public_base_url`） |
+| `crates/cratestack-api/src/web_assets.rs` | 内嵌 Web 管理端：静态资源、强 ETag/304、单页应用回退；资源表由 `crates/cratestack-api/build.rs` 在编译期从 `web/dist` 生成 |
 
 `openapi/` 内部按职责分层：`document.rs` 装配元信息与安全方案，`documented.rs` 提供
 `DocumentedRoutes` 桥接 `utoipa_axum::routes!` 生成的 axum 路由与 `Paths`，路径与操作描述逐
 handler 写在 `#[utoipa::path]` 上；`schema/` 目录注册组件，`responses.rs`、`params.rs`、
 `multipart.rs` 提供类型化响应、参数与请求体 marker，`support.rs` 收敛底层构造；`routes.rs`
 提供 `GET /api/openapi.json` 与 `/swagger-ui*` 静态资源。
-组件全部由 `rsp-api` / `rsp-platform` / `rsp-cargo` / `rsp-rustup` / `rsp-infra` 的视图与请求 DTO
-通过 `#[derive(ToSchema)]` 派生，并在 `schema/mod.rs` 用 `register::<T>()` 注册（`rsp-platform`
+组件全部由 `cratestack-api` / `cratestack-platform` / `cratestack-cargo` / `cratestack-rustup` / `cratestack-infra` 的视图与请求 DTO
+通过 `#[derive(ToSchema)]` 派生，并在 `schema/mod.rs` 用 `register::<T>()` 注册（`cratestack-platform`
 自 2026-12-20 起依赖 `utoipa` 仅用于派生宏与 schema 模型）；只有无对应 Rust 结构的健康检查响应
 在 `openapi/responses.rs` 的 `ApiHealth` / `ApiReadiness` 内联手写。路径清单与 axum 路由同源，
 避免两份事实来源漂移；
-组件契约的漂移由 `crates/rsp-api/tests/openapi.rs` 的 `$ref` 可解析性与可达性断言兜底。
+组件契约的漂移由 `crates/cratestack-api/tests/openapi.rs` 的 `$ref` 可解析性与可达性断言兜底。
 
 ## 目录约定
 
@@ -194,15 +194,15 @@ handler 写在 `#[utoipa::path]` 上；`schema/` 目录注册组件，`responses
 cratestack/
   Cargo.toml            # workspace 根
   crates/
-    rsp-common/
-    rsp-config/
-    rsp-infra/
-    rsp-platform/
-    rsp-cargo/
-    rsp-rustup/
-    rsp-api/
+    cratestack-common/
+    cratestack-config/
+    cratestack-infra/
+    cratestack-platform/
+    cratestack-cargo/
+    cratestack-rustup/
+    cratestack-api/
   apps/
-    rsp-server/         # 二进制
+    cratestack-server/         # 二进制
   migrations/           # 迁移脚本，YYYYMMDDHHMMSS_name.sql
     sqlite/             # SQLite 方言迁移，版本号与上级一一对应
   docs/                 # 唯一事实来源
@@ -210,10 +210,10 @@ cratestack/
 
 ## 验证要求
 
-- 修改 `rsp-common` 后必须运行 `cargo test --workspace`。
+- 修改 `cratestack-common` 后必须运行 `cargo test --workspace`。
 - 新增 crate 必须在本文档与本 crate 的 `README.md` 中登记职责。
-- 性质测试统一放在各 crate 的 `tests/properties.rs`，**不引入 proptest / quickcheck**：离线环境无法新增依赖，改为穷举小定义域（分页参数、crate 名、版本号、归档格式、路径规整的候选集）逐个断言不变量，确定性执行且比随机采样覆盖更全。当前用例分布：`crates/rsp-common/tests/properties.rs` 6 个、`crates/rsp-cargo/tests/properties.rs` 14 个、`crates/rsp-rustup/tests/properties.rs` 12 个，用 `cargo test -p rsp-common -p rsp-cargo -p rsp-rustup --test properties` 运行。
-- 基准（benchmark）只在本地跑，**不进入 CI**：`crates/rsp-cargo/benches/hot_paths.rs` 与 `crates/rsp-rustup/benches/hot_paths.rs` 覆盖索引路径推导、版本约束匹配、`Cargo.toml` 解析、多卷规划、rustup 路径规整与 manifest 身份解析等逐请求热路径，用 `cargo bench -p rsp-cargo` / `cargo bench -p rsp-rustup` 运行。
+- 性质测试统一放在各 crate 的 `tests/properties.rs`，**不引入 proptest / quickcheck**：离线环境无法新增依赖，改为穷举小定义域（分页参数、crate 名、版本号、归档格式、路径规整的候选集）逐个断言不变量，确定性执行且比随机采样覆盖更全。当前用例分布：`crates/cratestack-common/tests/properties.rs` 6 个、`crates/cratestack-cargo/tests/properties.rs` 14 个、`crates/cratestack-rustup/tests/properties.rs` 12 个，用 `cargo test -p cratestack-common -p cratestack-cargo -p cratestack-rustup --test properties` 运行。
+- 基准（benchmark）只在本地跑，**不进入 CI**：`crates/cratestack-cargo/benches/hot_paths.rs` 与 `crates/cratestack-rustup/benches/hot_paths.rs` 覆盖索引路径推导、版本约束匹配、`Cargo.toml` 解析、多卷规划、rustup 路径规整与 manifest 身份解析等逐请求热路径，用 `cargo bench -p cratestack-cargo` / `cargo bench -p cratestack-rustup` 运行。
   - **不引入 criterion**：它默认拉 plotters 与 rayon，而仓库要的只是「同机前后对比」；基准主体直接用 `std::time::Instant` 计时、`std::hint::black_box` 防优化，零新增依赖。
   - 每个基准先跑迭代数 1/10 的预热再正式计时，输出 `ns/op` 与 `ops/s`。**绝对值不可跨机器比较**，只能对比同一台机器改动前后的数值。
   - CI 不跑基准：没有历史基线时基准无法断言回归，跑只会拖慢质量门；它回答的是「这次改动让这条路径慢了多少」，不是「能不能合并」。
