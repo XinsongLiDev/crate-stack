@@ -21,7 +21,8 @@ use serde_json::{Value, json};
 /// 准备集成测试环境。
 async fn prepare() -> Option<(Arc<AppState>, DatabaseConnection, PathBuf)> {
     let env = common::prepare_with(
-        common::EnvOptions::new("跳过检索缓存集成测试", "cratestack_search_cache_it"),
+        common::EnvOptions::new("跳过检索缓存集成测试", "cratestack_search_cache_it")
+            .subdirs(&["cargo"]),
         |config| {
             config.deployment.mode = cratestack_config::DeploymentMode::Mixed;
             config.server.public_base_url = Some("https://mirror.example.com".to_owned());
@@ -266,4 +267,37 @@ async fn namespace_invalidation_is_isolated() {
     cargo.assert_status_ok();
     let body: Value = cargo.json();
     assert_eq!(body["meta"]["total"], json!(2));
+}
+
+#[tokio::test]
+async fn sync_local_scan_invalidates_artifact_search_cache() {
+    let Some((state, database, _root)) = prepare().await else {
+        return;
+    };
+    seed_artifact(&database, "alpha").await;
+    let server = server(Arc::clone(&state));
+
+    let warmed = server.get("/api/artifacts").await;
+    warmed.assert_status_ok();
+    let body: Value = warmed.json();
+    assert_eq!(body["data"]["total"], json!(1));
+
+    // 绕过 API 再写一条：缓存未失效前查询仍返回旧总数。
+    seed_artifact(&database, "beta").await;
+    let cached = server.get("/api/artifacts").await;
+    cached.assert_status_ok();
+    let body: Value = cached.json();
+    assert_eq!(body["data"]["total"], json!(1));
+
+    // 同步扫描路由必须在返回前失效本地扫描相关缓存与 sparse index 缓存。
+    let rebuilt = server
+        .post("/api/local-scans/rebuild-metadata")
+        .json(&json!({ "dryRun": true }))
+        .await;
+    rebuilt.assert_status_ok();
+
+    let refreshed = server.get("/api/artifacts").await;
+    refreshed.assert_status_ok();
+    let body: Value = refreshed.json();
+    assert_eq!(body["data"]["total"], json!(2));
 }

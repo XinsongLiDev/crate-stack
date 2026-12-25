@@ -235,7 +235,7 @@ impl RustupLocalScanService {
         &self,
         storage_root: &Path,
         dry_run: bool,
-        _index: &StorageIndex,
+        index: &StorageIndex,
         sink: &mut dyn RustupScanSink,
     ) -> Result<(), AppError> {
         let package_index = load_package_file_index(&self.db).await?;
@@ -250,14 +250,7 @@ impl RustupLocalScanService {
         for file in files {
             let relative = storage_relative_path(&file, storage_root);
             if let Err(error) = self
-                .reconcile_rustup_file(
-                    storage_root,
-                    &file,
-                    &relative,
-                    dry_run,
-                    &package_index,
-                    sink,
-                )
+                .reconcile_rustup_file(&file, &relative, dry_run, index, &package_index, sink)
                 .await
             {
                 sink.record_failed(
@@ -276,10 +269,10 @@ impl RustupLocalScanService {
     /// 对账单个 rustup 存储文件。
     pub(super) async fn reconcile_rustup_file(
         &self,
-        storage_root: &Path,
         file: &Path,
         relative: &str,
         dry_run: bool,
+        index: &StorageIndex,
         package_index: &HashMap<String, Vec<rustup_package_file::Model>>,
         sink: &mut dyn RustupScanSink,
     ) -> Result<(), AppError> {
@@ -302,7 +295,10 @@ impl RustupLocalScanService {
             );
             return Ok(());
         }
-        let sha256 = self.sha256.sha256(file, !dry_run).await?;
+        let sha256 = match index.find_sha256_by_path(file) {
+            Some(value) => value.to_owned(),
+            None => self.sha256.sha256(file, !dry_run).await?,
+        };
         let size = file_size(file)?;
         let existing = ArtifactEntity::find()
             .filter(ArtifactColumn::Kind.eq(ARTIFACT_KIND_RUSTUP_FILE))
@@ -359,7 +355,6 @@ impl RustupLocalScanService {
         }
         self.link_rustup_package_file(relative, &sha256, size, dry_run, package_index, sink)
             .await?;
-        let _ = storage_root;
         Ok(())
     }
 

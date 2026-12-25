@@ -709,3 +709,178 @@ async fn scan_task_cancel_marks_terminal() {
     let status = body["data"]["status"].as_i64().unwrap_or_default();
     assert!(status == 5 || status == 3, "unexpected status: {status}");
 }
+
+#[tokio::test]
+async fn rebuild_metadata_refreshes_crate_version_after_file_change() {
+    let Some((state, database, root)) = prepare().await else {
+        return;
+    };
+    let server = server(Arc::clone(&state));
+    let target = root.join("cargo/hosted/hosted/delta/0.1.0/delta-0.1.0.crate");
+    std::fs::create_dir_all(target.parent().expect("缺少父目录")).expect("创建目录失败");
+    std::fs::write(
+        &target,
+        crate_archive_with_description("delta", "0.1.0", "v1"),
+    )
+    .expect("写入 crate 失败");
+    let response = server
+        .post("/api/local-scans/storage-reconcile")
+        .json(&json!({ "dryRun": false }))
+        .await;
+    response.assert_status_ok();
+    let before_artifacts = cratestack_infra::entity::artifact::Entity::find()
+        .all(&database)
+        .await
+        .expect("读取制品失败");
+    let artifact_id = before_artifacts[0].id;
+    let old_sha = before_artifacts[0].sha256.clone();
+
+    std::fs::write(
+        &target,
+        crate_archive_with_description("delta", "0.1.0", "v2"),
+    )
+    .expect("覆盖 crate 失败");
+    let response = server
+        .post("/api/local-scans/rebuild-metadata")
+        .json(&json!({ "dryRun": false }))
+        .await;
+    response.assert_status_ok();
+    let body: Value = response.json();
+    assert_eq!(body["data"]["failed"], 0, "重建不应失败: {body}");
+
+    let artifacts = cratestack_infra::entity::artifact::Entity::find()
+        .all(&database)
+        .await
+        .expect("读取制品失败");
+    let artifact = artifacts
+        .iter()
+        .find(|item| item.id == artifact_id)
+        .expect("缺少制品");
+    assert_ne!(artifact.sha256, old_sha, "制品摘要应随磁盘内容更新");
+    let versions = cratestack_infra::entity::crate_version::Entity::find()
+        .all(&database)
+        .await
+        .expect("读取版本失败");
+    let version = versions
+        .iter()
+        .find(|item| item.registry_code == "hosted" && item.crate_name == "delta")
+        .expect("缺少版本记录");
+    assert_eq!(version.sha256, artifact.sha256, "版本摘要应与制品保持一致");
+    assert_eq!(version.size_bytes, artifact.size_bytes);
+    assert_eq!(version.storage_path, artifact.storage_path);
+}
+
+#[tokio::test]
+async fn storage_reconcile_rebuilds_non_default_registry_index() {
+    let Some((state, database, root)) = prepare().await else {
+        return;
+    };
+    let server = server(Arc::clone(&state));
+    let target = root.join("cargo/mirror/team/echo/0.1.0/echo-0.1.0.crate");
+    std::fs::create_dir_all(target.parent().expect("缺少父目录")).expect("创建目录失败");
+    std::fs::write(&target, crate_archive("echo", "0.1.0")).expect("写入 crate 失败");
+    let response = server
+        .post("/api/local-scans/storage-reconcile")
+        .json(&json!({ "dryRun": false }))
+        .await;
+    response.assert_status_ok();
+    let versions = cratestack_infra::entity::crate_version::Entity::find()
+        .all(&database)
+        .await
+        .expect("读取版本失败");
+    assert!(
+        versions.iter().any(|item| item.registry_code == "team"),
+        "应登记非默认 registry 的版本"
+    );
+    let index_root = root.join("cargo/index/team");
+    assert!(index_root.is_dir(), "应重建非默认 registry 的稀疏索引");
+    let index_file = index_root.join("ec/ho/echo");
+    let content =
+        std::fs::read_to_string(&index_file).expect("缺少非默认 registry 的 crate 索引文件");
+    let line: Value = serde_json::from_str(content.trim()).expect("索引行不是合法 JSON");
+    assert_eq!(line["name"], "echo");
+    assert_eq!(line["vers"], "0.1.0");
+
+    // 重建元数据同样应按数据库中已有版本所属的 registry 刷新稀疏索引。
+    std::fs::remove_dir_all(&index_root).expect("删除索引目录失败");
+    let rebuilt = server
+        .post("/api/local-scans/rebuild-metadata")
+        .json(&json!({ "dryRun": false }))
+        .await;
+    rebuilt.assert_status_ok();
+    let content =
+        std::fs::read_to_string(&index_file).expect("重建元数据应恢复非默认 registry 索引");
+    assert!(
+        content.contains("\"vers\":\"0.1.0\""),
+        "索引内容应包含版本 0.1.0"
+    );
+}
+
+#[tokio::test]
+async fn storage_reconcile_keeps_missing_record_when_kind_root_is_empty() {
+    let Some((state, database, root)) = prepare().await else {
+        return;
+    };
+    let server = server(Arc::clone(&state));
+    let target = root.join("cargo/hosted/gamma/0.2.0/gamma-0.2.0.crate");
+    std::fs::create_dir_all(target.parent().expect("缺少父目录")).expect("创建目录失败");
+    std::fs::write(&target, crate_archive("gamma", "0.2.0")).expect("写入 crate 失败");
+    cratestack_infra::entity::artifact::ActiveModel {
+        kind: sea_orm::Set(2),
+        source: sea_orm::Set(4),
+        package_name: sea_orm::Set(None),
+        package_version: sea_orm::Set(None),
+        file_name: sea_orm::Set("missing-rustup.tar.xz".to_owned()),
+        storage_path: sea_orm::Set("rustup/dist-cache/missing-rustup.tar.xz".to_owned()),
+        size_bytes: sea_orm::Set(1),
+        sha256: sea_orm::Set("1".repeat(64)),
+        content_type: sea_orm::Set(Some("application/octet-stream".to_owned())),
+        created_at: sea_orm::Set(cratestack_common::time::now().fixed_offset()),
+        updated_at: sea_orm::Set(cratestack_common::time::now().fixed_offset()),
+        ..Default::default()
+    }
+    .insert(&database)
+    .await
+    .expect("插入 rustup 制品失败");
+
+    let response = server
+        .post("/api/local-scans/storage-reconcile")
+        .json(&json!({ "dryRun": false }))
+        .await;
+    response.assert_status_ok();
+    let artifacts = cratestack_infra::entity::artifact::Entity::find()
+        .all(&database)
+        .await
+        .expect("读取制品失败");
+    assert!(
+        artifacts.iter().any(|item| item.kind == 2),
+        "rustup 根目录没有文件时不得删除 rustup 制品"
+    );
+}
+
+#[tokio::test]
+async fn sync_scan_rejects_when_lease_is_held() {
+    let Some((state, database, _root)) = prepare().await else {
+        return;
+    };
+    let server = server(Arc::clone(&state));
+    let now = cratestack_common::time::now().fixed_offset();
+    cratestack_infra::entity::local_scan_lease::ActiveModel {
+        lock_name: sea_orm::Set("global".to_owned()),
+        owner_token: sea_orm::Set(Some("held-by-test".to_owned())),
+        expires_at: sea_orm::Set(now.timestamp_millis() + 60_000),
+        created_at: sea_orm::Set(now),
+        updated_at: sea_orm::Set(now),
+        ..Default::default()
+    }
+    .insert(&database)
+    .await
+    .expect("插入租约失败");
+    let response = server
+        .post("/api/local-scans/rebuild-metadata")
+        .json(&json!({ "dryRun": true }))
+        .await;
+    assert_eq!(response.status_code().as_u16(), 409);
+    let body: Value = response.json();
+    assert_eq!(body["code"], "40901");
+}

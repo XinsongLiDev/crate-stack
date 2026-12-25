@@ -103,3 +103,9 @@ pub(crate) fn invalidate_cargo_import(state: &AppState) {
 pub(crate) fn invalidate_rustup(state: &AppState) {
     SearchCacheInvalidator::from_state(state).invalidate_rustup();
 }
+
+/// 本地扫描完成后失效：检索缓存与 sparse index 缓存同时清除。
+pub(crate) fn invalidate_local_scan(state: &AppState) {
+    SearchCacheInvalidator::from_state(state).invalidate_local_scan();
+    invalidate_cargo_index(state);
+}

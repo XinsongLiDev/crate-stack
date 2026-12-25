@@ -164,6 +164,7 @@ impl RustupLocalScanService {
                     .or_default()
                     .push(file.clone());
             }
+            index.by_path.insert(file.clone(), sha256.clone());
             index.by_sha256.insert(sha256, file);
         }
         Ok(index)
@@ -340,7 +341,8 @@ impl RustupScanDelegate for RustupLocalScanService {
         sink: &'a mut dyn RustupScanSink,
     ) -> Pin<Box<dyn Future<Output = Result<(), AppError>> + Send + 'a>> {
         Box::pin(async move {
-            self.rebuild_rustup_package_metadata(storage_root, dry_run, None, sink)
+            let index = self.build_storage_index(storage_root, dry_run).await?;
+            self.rebuild_rustup_package_metadata(storage_root, dry_run, Some(&index), sink)
                 .await?;
             self.refresh_rustup_snapshot_counters(dry_run, sink).await?;
             self.promote_rolling_channel_snapshots(storage_root, dry_run, sink)
@@ -390,6 +392,7 @@ impl RustupScanDelegate for RustupLocalScanService {
 #[derive(Debug, Default)]
 pub(super) struct StorageIndex {
     by_sha256: HashMap<String, PathBuf>,
+    by_path: HashMap<PathBuf, String>,
     by_file_name: HashMap<String, Vec<PathBuf>>,
 }
 
@@ -398,6 +401,11 @@ impl StorageIndex {
     fn find_by_sha256(&self, sha256: Option<&str>) -> Option<&PathBuf> {
         let key = normalize_sha256(sha256)?;
         self.by_sha256.get(&key)
+    }
+
+    /// 按文件路径读取已计算的 SHA-256，避免重复哈希。
+    fn find_sha256_by_path(&self, path: &Path) -> Option<&str> {
+        self.by_path.get(path).map(String::as_str)
     }
 
     /// 按文件名命中唯一文件，候选必须位于存储根目录内。

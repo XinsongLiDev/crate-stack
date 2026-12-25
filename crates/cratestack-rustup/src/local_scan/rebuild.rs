@@ -372,7 +372,10 @@ impl RustupLocalScanService {
             return Ok(());
         };
         let write_cache = !dry_run;
-        let actual = self.sha256.sha256(&path, write_cache).await?;
+        let actual = match index.find_sha256_by_path(&path) {
+            Some(value) => value.to_owned(),
+            None => self.sha256.sha256(&path, write_cache).await?,
+        };
         let size = file_size(&path)?;
         let relative = storage_relative_path(&path, storage_root);
         let expected = normalize_sha256(row.sha256.as_deref());

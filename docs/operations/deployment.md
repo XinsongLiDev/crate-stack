@@ -78,8 +78,9 @@ Web 管理端的构建产物在编译期内嵌进同一个二进制（见 [packa
    `{storage.root}/cargo/index/{registry}/{xx}/{yy}/{name}`，同时 `GET /api/cargo/{registry}/{prefix}/{name}`
    即时可读（索引是数据库现算 + 磁盘文件双份，请求路径不依赖重建）。
 5. 消费：客户端把 `[source.crates-io]` 指向 `sparse+http://<host>:<port>/api/cargo/{registry}/` 即可解析下载。
-6. 维护：`POST /api/local-scans/rebuild-metadata` 重建元数据、`POST /api/local-scans/storage-reconcile`
-   对账磁盘与登记表，二者都支持 `dryRun`。
+6. 维护：`POST /api/local-scans/rebuild-metadata` 按数据库记录核对并修复已有元数据（不发现磁盘新增文件）；
+   `POST /api/local-scans/storage-reconcile` 对账磁盘与登记表，会补登记纯磁盘新增的 crate/rustup 文件、按 manifest 重建快照，并在对应存储子根存在可索引文件时回收缺失记录；
+   二者都支持 `dryRun`，且共用全局扫描租约；长耗时扫描改用 `POST /api/local-scans/tasks` 异步任务并在任务中心查看历史。接口细节见 [../protocols/api.md](../protocols/api.md) 的 LocalScanController 约定。
 
 `GET /api/local-scans/config` 会回吐 `storageRootExists` / `hasCargoDir` / `hasRustupDir`，
 为 false 时先按 `storage.root` 建好目录再扫描，否则重建与对账会返回 `40905`。

@@ -286,20 +286,24 @@ pub(super) fn find_local_artifact_file(
     artifact: &artifact::Model,
     index: Option<&LocalFileIndex>,
 ) -> Option<String> {
+    let scope = artifact_scope_root(storage_root, artifact.kind);
     if let Some(index) = index {
-        if let Some(found) = index.find_by_sha256(&artifact.sha256) {
+        if let Some(found) = index
+            .find_by_sha256(&artifact.sha256)
+            .filter(|path| path.starts_with(&scope))
+        {
             return found
                 .strip_prefix(storage_root)
                 .ok()
                 .map(|value| value.to_string_lossy().replace('\\', "/"));
         }
         return index
-            .find_unique_by_file_name(&artifact.file_name, storage_root)
+            .find_unique_by_file_name(&artifact.file_name, &scope)
             .and_then(|found| found.strip_prefix(storage_root).ok())
             .map(|value| value.to_string_lossy().replace('\\', "/"));
     }
     let mut files = Vec::new();
-    collect_files(storage_root, &mut files);
+    collect_files(&scope, &mut files);
     let mut name_match: Option<String> = None;
     let mut name_matches = 0_usize;
     for file in files {
@@ -324,6 +328,15 @@ pub(super) fn find_local_artifact_file(
         }
     }
     if name_matches == 1 { name_match } else { None }
+}
+
+/// 按制品类型限定本地文件检索子根，避免 cargo 与 rustup 同名或同摘要文件互相误匹配。
+pub(super) fn artifact_scope_root(storage_root: &Path, kind: i32) -> PathBuf {
+    match kind {
+        1 => storage_root.join("cargo"),
+        2 => storage_root.join("rustup"),
+        _ => storage_root.to_path_buf(),
+    }
 }
 /// 构造版本 ActiveModel。
 pub(super) fn version_active_model(

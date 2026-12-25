@@ -72,10 +72,9 @@ async fn scan_import_inbox(
     request: Option<Json<LocalScanRequest>>,
 ) -> Result<Json<ApiResult<LocalScanResponse>>, ApiError> {
     let request = request.map(|Json(value)| value).unwrap_or_default();
-    let response = service(&state)?
-        .scan_import_inbox(&request)
-        .await
-        .map_err(ApiError::from)?;
+    let result = service(&state)?.scan_import_inbox(&request).await;
+    crate::search_cache::invalidate_local_scan(&state);
+    let response = result.map_err(ApiError::from)?;
     Ok(Json(ApiResult::ok(
         response,
         current_request_id().into_string(),
@@ -98,10 +97,9 @@ async fn rebuild_metadata(
     request: Option<Json<LocalScanRequest>>,
 ) -> Result<Json<ApiResult<LocalScanResponse>>, ApiError> {
     let request = request.map(|Json(value)| value).unwrap_or_default();
-    let response = service(&state)?
-        .rebuild_metadata(&request)
-        .await
-        .map_err(ApiError::from)?;
+    let result = service(&state)?.rebuild_metadata(&request).await;
+    crate::search_cache::invalidate_local_scan(&state);
+    let response = result.map_err(ApiError::from)?;
     Ok(Json(ApiResult::ok(
         response,
         current_request_id().into_string(),
@@ -124,10 +122,9 @@ async fn reconcile_storage(
     request: Option<Json<LocalScanRequest>>,
 ) -> Result<Json<ApiResult<LocalScanResponse>>, ApiError> {
     let request = request.map(|Json(value)| value).unwrap_or_default();
-    let response = service(&state)?
-        .reconcile_storage(&request)
-        .await
-        .map_err(ApiError::from)?;
+    let result = service(&state)?.reconcile_storage(&request).await;
+    crate::search_cache::invalidate_local_scan(&state);
+    let response = result.map_err(ApiError::from)?;
     Ok(Json(ApiResult::ok(
         response,
         current_request_id().into_string(),

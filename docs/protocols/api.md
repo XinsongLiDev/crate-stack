@@ -182,6 +182,20 @@ Cargo 客户端看到的 `{version}` 只是协议侧占位名）。
 - 收件箱 `cargo-crates/` 中的单个 `.crate` 复用散装 crate 导入流程且保留源文件：同版本同内容记为跳过；同版本不同内容记入 `LocalScanResponse.conflicts`（不计入 `skipped`，保留本地已有版本，`items` 追加状态为 `Skipped` 的原因条目）；文件名与 `{name}-{version}` 不一致或元数据不可读记为跳过。导入、跳过与冲突的单元完成后都归档到 `processed/{yyyyMMdd}/`，不会在 `imports/` 留下孤儿文件。
 - `LocalScanResponse` 保留 `imported`、`skipped`、`conflicts`、`failed` 与 `items` 等字段；`conflicts` 单列同版本不同内容的条目数，`scannedFiles` 仍按扫描单元计数。
 
+### 元数据重建与存储对账语义
+
+- `POST /api/local-scans/rebuild-metadata`（`scanType = 2`）：按数据库已有的 `artifact` 记录逐条核对本地文件，修复 `storage_path`、`file_name`、`size_bytes`、`sha256`，并同步刷新对应的 `crate_version` 与 rustup 包文件元数据；**不会发现仅存在于磁盘的纯新增 crate，也不会从 rustup manifest 创建或补齐快照**。完成后按受影响仓库刷新 sparse index。
+- `POST /api/local-scans/storage-reconcile`（`scanType = 3`）：遍历 `{storage.root}/cargo/`、`{storage.root}/rustup/dist-cache/` 与 `{storage.root}/rustup/uploads/`，补登记磁盘上新增的文件与 Cargo 版本、按 manifest 重建/补齐 rustup 快照，并刷新已有制品与版本元数据；需要回收数据库中的缺失记录时，只有对应类型的存储子根（Cargo 制品看 `cargo/`，rustup 文件看 `rustup/`）至少存在一个可索引文件才会删除，避免存储根配错导致批量误删。删除 Cargo 制品时仅移除同仓库、同存储路径的 `crate_version`。
+- 两者都支持 `dryRun`：预检不写库、不删记录，明细消息以「预检:」开头；正式执行时按受影响仓库（从 `cargo/` 路径推断的 registry 与数据库中已有 `crate_version.registry_code` 的并集）刷新 sparse index，不限于默认 `hosted`。
+- 两者与 `scan_import_inbox` 共用全局 `local_scan_lease` 租约（`lock_name = global`），同一时间只允许一个本地扫描动作；已有租约未释放时同步端点返回 `409` + 错误码 `40901`，异步任务在队列中等待或按队列策略失败。租约在正常完成、取消与请求异常退出时都会释放。
+- 同步端点与异步任务完成（或失败）后都会失效本地扫描相关检索缓存与 Cargo sparse index 缓存，保证返回结果与后续查询一致。
+
+### 异步任务与任务历史
+
+- 长耗时扫描使用 `POST /api/local-scans/tasks`，请求体 `scanType`（1 收件箱、2 重建元数据、3 存储对账）、`rootPath`、`dryRun`；查询进度用 `GET /api/local-scans/tasks/{job_id}`，取消用 `POST /api/local-scans/tasks/{job_id}/cancel`。
+- 任务历史通过任务中心按类型查询：`GET /api/jobs?type=5`（收件箱）、`type=6`（重建元数据）、`type=7`（存储对账），返回分页 `JobView`，按 `created_at DESC, id DESC` 排序；本地扫描页面的任务列表即合并这三类任务按 `id` 倒序展示并轮询进行中的任务。
+- 同步端点默认受 `local_scan.sync_request_timeout_ms`（默认 `1800000`，0 为不限制）约束，超过时返回 `408` + `40801`；超过该时长预期的扫描应改用异步任务。
+
 ## ProxyRepositoryController
 
 基址：`/api/proxy-repositories`

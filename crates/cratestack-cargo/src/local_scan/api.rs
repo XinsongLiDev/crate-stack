@@ -83,7 +83,11 @@ impl LocalScanService {
         &self,
         request: &LocalScanRequest,
     ) -> Result<LocalScanResponse, AppError> {
-        self.rebuild_metadata_inner(request).await
+        let token = self.acquire_lease().await?;
+        let lease = ScanLeaseGuard::new(self.db.clone(), token, self.clock.clone());
+        let result = self.rebuild_metadata_inner(request).await;
+        lease.release().await;
+        result
     }
 
     /// 执行正式存储对账。
@@ -91,7 +95,11 @@ impl LocalScanService {
         &self,
         request: &LocalScanRequest,
     ) -> Result<LocalScanResponse, AppError> {
-        self.reconcile_storage_inner(request).await
+        let token = self.acquire_lease().await?;
+        let lease = ScanLeaseGuard::new(self.db.clone(), token, self.clock.clone());
+        let result = self.reconcile_storage_inner(request).await;
+        lease.release().await;
+        result
     }
 
     /// 按类型分派扫描。

@@ -14,7 +14,10 @@ impl LocalScanService {
             to_slash_path(&storage_root),
             request.dry_run(),
         );
-        self.rebuild_artifact_metadata(&storage_root, &mut accumulator, false, None)
+        let index = self
+            .build_local_file_index(&storage_root, request.dry_run())
+            .await?;
+        self.rebuild_artifact_metadata(&storage_root, &mut accumulator, false, Some(&index))
             .await?;
         if let Some(delegate) = self.rustup.as_ref() {
             delegate
@@ -23,7 +26,8 @@ impl LocalScanService {
         }
         let response = accumulator.finish();
         if !request.dry_run() {
-            self.refresh_indexes(&[DEFAULT_REGISTRY.to_owned()]).await;
+            let registries = self.affected_registries(&storage_root).await?;
+            self.refresh_indexes(&registries).await;
         }
         Ok(response)
     }
@@ -80,7 +84,8 @@ impl LocalScanService {
         }
         let response = accumulator.finish();
         if !request.dry_run() {
-            self.refresh_indexes(&[DEFAULT_REGISTRY.to_owned()]).await;
+            let registries = self.affected_registries(&storage_root).await?;
+            self.refresh_indexes(&registries).await;
         }
         Ok(response)
     }
@@ -195,8 +200,15 @@ impl LocalScanService {
         if ensure_under_root(storage_root, &path).is_err() || !path.is_file() {
             match find_local_artifact_file(storage_root, artifact, index) {
                 None => {
+                    let scope = artifact_scope_root(storage_root, artifact.kind);
                     let conflicts = index
-                        .map(|value| value.find_by_file_name(&artifact.file_name).len())
+                        .map(|value| {
+                            value
+                                .find_by_file_name(&artifact.file_name)
+                                .iter()
+                                .filter(|path| path.starts_with(&scope))
+                                .count()
+                        })
                         .unwrap_or(0);
                     if conflicts > 1 {
                         accumulator.record_failed(
@@ -226,6 +238,12 @@ impl LocalScanService {
         let write_cache = !accumulator.dry_run;
         let sha256 = self.sha256.sha256(&path, write_cache).await?;
         let size_bytes = file_size(&path);
+        let file_name = path
+            .file_name()
+            .and_then(|value| value.to_str())
+            .unwrap_or_default()
+            .to_owned();
+        let mut updated = artifact.clone();
         let mut active = artifact::ActiveModel {
             id: sea_orm::ActiveValue::Unchanged(artifact.id),
             ..Default::default()
@@ -233,14 +251,22 @@ impl LocalScanService {
         let mut changed = false;
         if repaired {
             active.storage_path = Set(relative.clone());
+            updated.storage_path = relative.clone();
+            changed = true;
+        }
+        if !file_name.is_empty() && file_name != artifact.file_name {
+            active.file_name = Set(file_name.clone());
+            updated.file_name = file_name;
             changed = true;
         }
         if size_bytes != artifact.size_bytes {
             active.size_bytes = Set(size_bytes);
+            updated.size_bytes = size_bytes;
             changed = true;
         }
         if !sha256.eq_ignore_ascii_case(&artifact.sha256) {
             active.sha256 = Set(sha256.clone());
+            updated.sha256 = sha256.clone();
             changed = true;
         }
         if changed && !accumulator.dry_run {
@@ -248,19 +274,29 @@ impl LocalScanService {
             active.update(&self.db).await.map_err(map_db_error)?;
         }
         if repaired {
+            let message = if accumulator.dry_run {
+                "预检: 将按本地文件修复制品存储路径"
+            } else {
+                "已按本地文件修复制品存储路径"
+            };
             accumulator.record_imported(
                 relative.clone(),
                 LocalScanFileType::MetadataRecord,
                 1,
-                "已按本地文件修复制品存储路径",
+                message,
             );
         }
         if changed {
+            let message = if accumulator.dry_run {
+                "预检: 将刷新制品 size/sha256"
+            } else {
+                "已刷新制品 size/sha256"
+            };
             accumulator.record_imported(
                 relative.clone(),
                 LocalScanFileType::MetadataRecord,
                 1,
-                "已刷新制品 size/sha256",
+                message,
             );
         } else {
             accumulator.record_skipped(
@@ -271,9 +307,9 @@ impl LocalScanService {
             );
         }
         if artifact.kind == ARTIFACT_KIND_CARGO_CRATE {
-            self.ensure_crate_version_for_path(artifact, &path, &relative, &sha256, accumulator)
+            self.ensure_crate_version_for_path(&updated, &path, &relative, &sha256, accumulator)
                 .await?;
-            self.sync_crate_version_storage_path(artifact, &path, &relative, accumulator)
+            self.sync_crate_version_storage_path(&updated, &path, &relative, accumulator)
                 .await?;
         }
         Ok(())
@@ -288,8 +324,18 @@ impl LocalScanService {
         accumulator: &mut LocalScanAccumulator,
         remove_missing_records: bool,
     ) -> Result<(), AppError> {
-        let _ = storage_root;
-        if !remove_missing_records {
+        let has_kind_files = match artifact.kind {
+            ARTIFACT_KIND_CARGO_CRATE => count_crate_files(&storage_root.join("cargo")) > 0,
+            2 => {
+                self.rustup
+                    .as_ref()
+                    .map(|delegate| delegate.count_payload_files(storage_root))
+                    .unwrap_or(0)
+                    > 0
+            }
+            _ => false,
+        };
+        if !remove_missing_records || !has_kind_files {
             accumulator.record_failed(
                 relative.to_owned(),
                 LocalScanFileType::MetadataRecord,
@@ -305,11 +351,16 @@ impl LocalScanService {
             );
             return Ok(());
         }
-        VersionEntity::delete_many()
-            .filter(VersionColumn::StoragePath.eq(artifact.storage_path.as_str()))
-            .exec(&self.db)
-            .await
-            .map_err(map_db_error)?;
+        if artifact.kind == ARTIFACT_KIND_CARGO_CRATE {
+            let normalized = artifact.storage_path.replace('\\', "/");
+            let registry = infer_registry_code(&normalized, DEFAULT_REGISTRY);
+            VersionEntity::delete_many()
+                .filter(VersionColumn::StoragePath.eq(normalized.as_str()))
+                .filter(VersionColumn::RegistryCode.eq(registry.as_str()))
+                .exec(&self.db)
+                .await
+                .map_err(map_db_error)?;
+        }
         ArtifactEntity::delete_by_id(artifact.id)
             .exec(&self.db)
             .await
@@ -372,11 +423,16 @@ impl LocalScanService {
             .await
             .map_err(map_db_error)?;
         }
+        let message = if accumulator.dry_run {
+            "预检: 将按本地磁盘刷新 Cargo registry 版本记录"
+        } else {
+            "已按本地磁盘刷新 Cargo registry 版本记录"
+        };
         accumulator.record_imported(
             relative.to_owned(),
             LocalScanFileType::MetadataRecord,
             1,
-            "已按本地磁盘刷新 Cargo registry 版本记录",
+            message,
         );
         Ok(())
     }
@@ -456,13 +512,21 @@ impl LocalScanService {
             .await
             .map_err(map_db_error)?;
         if let Some(artifact) = existing {
+            let file_name = file
+                .file_name()
+                .and_then(|value| value.to_str())
+                .unwrap_or_default()
+                .to_owned();
             let differs = artifact.size_bytes != size_bytes
                 || artifact.storage_path != relative
+                || artifact.file_name != file_name
                 || !artifact.sha256.eq_ignore_ascii_case(&sha256);
+            let mut updated = artifact.clone();
             if differs && !accumulator.dry_run {
                 artifact::ActiveModel {
                     id: sea_orm::ActiveValue::Unchanged(artifact.id),
                     storage_path: Set(relative.to_owned()),
+                    file_name: Set(file_name.clone()),
                     size_bytes: Set(size_bytes),
                     sha256: Set(sha256.clone()),
                     updated_at: Set(cratestack_common::time::now().fixed_offset()),
@@ -471,11 +535,26 @@ impl LocalScanService {
                 .update(&self.db)
                 .await
                 .map_err(map_db_error)?;
+                updated.storage_path = relative.to_owned();
+                updated.file_name = file_name.clone();
+                updated.size_bytes = size_bytes;
+                updated.sha256 = sha256.clone();
                 accumulator.record_imported(
                     relative,
                     LocalScanFileType::CargoCrate,
                     1,
                     "已按本地磁盘刷新制品记录",
+                );
+            } else if differs && accumulator.dry_run {
+                updated.storage_path = relative.to_owned();
+                updated.file_name = file_name.clone();
+                updated.size_bytes = size_bytes;
+                updated.sha256 = sha256.clone();
+                accumulator.record_imported(
+                    relative,
+                    LocalScanFileType::CargoCrate,
+                    1,
+                    "预检: 将刷新制品记录",
                 );
             } else {
                 accumulator.record_skipped(
@@ -485,9 +564,9 @@ impl LocalScanService {
                     "制品已按本地磁盘登记",
                 );
             }
-            self.ensure_crate_version_for_path(&artifact, file, relative, &sha256, accumulator)
+            self.ensure_crate_version_for_path(&updated, file, relative, &sha256, accumulator)
                 .await?;
-            self.sync_crate_version_storage_path(&artifact, file, relative, accumulator)
+            self.sync_crate_version_storage_path(&updated, file, relative, accumulator)
                 .await?;
             return Ok(());
         }
@@ -591,14 +670,57 @@ impl LocalScanService {
                 .await
                 .map_err(map_db_error)?;
             }
+            let message = if accumulator.dry_run {
+                "预检: 将补齐 Cargo registry 版本元数据"
+            } else {
+                "已补齐 Cargo registry 版本元数据"
+            };
             accumulator.record_imported(
                 relative.to_owned(),
                 LocalScanFileType::CargoCrate,
                 1,
-                "已补齐 Cargo registry 版本元数据",
+                message,
             );
         }
         Ok(())
+    }
+}
+
+impl LocalScanService {
+    /// 收集受影响 registry：磁盘 Cargo 文件推断出的编码与数据库已有版本编码的并集。
+    pub(super) async fn affected_registries(
+        &self,
+        storage_root: &Path,
+    ) -> Result<Vec<String>, AppError> {
+        let mut registries = vec![DEFAULT_REGISTRY.to_owned()];
+        let cargo_root = storage_root.join("cargo");
+        if cargo_root.is_dir() {
+            let mut files = Vec::new();
+            collect_crate_files(&cargo_root, &mut files);
+            for file in files {
+                if let Ok(relative) = file.strip_prefix(storage_root) {
+                    let relative = relative.to_string_lossy().replace('\\', "/");
+                    registries.push(infer_registry_code(&relative, DEFAULT_REGISTRY));
+                }
+            }
+        }
+        let existing = VersionEntity::find()
+            .select_only()
+            .column(VersionColumn::RegistryCode)
+            .distinct()
+            .into_tuple::<String>()
+            .all(&self.db)
+            .await
+            .map_err(map_db_error)?;
+        for code in existing {
+            let trimmed = code.trim();
+            if !trimmed.is_empty() {
+                registries.push(trimmed.to_owned());
+            }
+        }
+        registries.sort();
+        registries.dedup();
+        Ok(registries)
     }
 }
 
