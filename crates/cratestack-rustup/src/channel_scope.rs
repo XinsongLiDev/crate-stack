@@ -170,7 +170,8 @@ fn component_matches(package_name: &str, components: &[String]) -> bool {
 /// 用原始 manifest 生成只声明范围内组件的派生 manifest。
 ///
 /// selected 是 (package_name, target_triple) 集合；会同步裁剪 pkg 下的 target 表、
-/// components/extensions 引用与 profiles，避免客户端请求未缓存的组件。
+/// components/extensions 引用、profiles 与 renames，避免客户端请求未缓存的组件，
+/// 也避免保留指向已裁剪包的 rename 导致 rustup 校验 manifest 失败。
 pub fn build_scoped_manifest(
     source: &str,
     selected: &[(String, String)],
@@ -267,6 +268,15 @@ pub fn build_scoped_manifest(
                 *items = minimal.clone();
             }
         }
+    }
+    if let Some(renames) = root.get_mut("renames").and_then(toml::Value::as_table_mut) {
+        renames.retain(|_, value| {
+            value
+                .as_table()
+                .and_then(|table| table.get("to"))
+                .and_then(toml::Value::as_str)
+                .is_some_and(|target| available_names.contains(target))
+        });
     }
     toml::to_string_pretty(&root).map_err(|error| {
         AppError::with_message(ErrorCode::InternalError, "生成 rustup 范围 manifest 失败")
@@ -405,5 +415,50 @@ available = true
                 .as_array()
                 .is_some_and(|items| items.iter().any(|item| item.as_str() == Some("rust")))
         );
+    }
+
+    #[test]
+    fn scoped_manifest_prunes_renames_for_removed_packages() {
+        let source = r#"
+[pkg.rust]
+version = "1.101.0"
+
+[pkg.rust.target.x86_64-unknown-linux-gnu]
+available = true
+components = [
+  { pkg = "clippy-preview", target = "x86_64-unknown-linux-gnu" },
+]
+
+[pkg.clippy-preview]
+version = "1.101.0"
+
+[pkg.clippy-preview.target.x86_64-unknown-linux-gnu]
+available = true
+
+[pkg.enzyme-preview]
+version = "1.101.0"
+
+[pkg.enzyme-preview.target.x86_64-unknown-linux-gnu]
+available = true
+
+[renames.clippy]
+to = "clippy-preview"
+
+[renames.enzyme]
+to = "enzyme-preview"
+"#;
+        let selected = vec![
+            ("rust".to_owned(), "x86_64-unknown-linux-gnu".to_owned()),
+            (
+                "clippy-preview".to_owned(),
+                "x86_64-unknown-linux-gnu".to_owned(),
+            ),
+        ];
+        let manifest = build_scoped_manifest(source, &selected).expect("派生 manifest");
+        let parsed: toml::Value = toml::from_str(&manifest).expect("TOML 合法");
+        let renames = parsed["renames"].as_table().expect("renames 表");
+        assert!(renames.contains_key("clippy"));
+        assert!(!renames.contains_key("enzyme"));
+        assert!(!manifest.contains("enzyme-preview"));
     }
 }

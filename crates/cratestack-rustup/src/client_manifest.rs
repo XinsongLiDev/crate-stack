@@ -142,7 +142,59 @@ pub fn rewrite_urls(text: &str, dist_server: &str) -> Result<String, AppError> {
         .with_source(error)
     })?;
     rewrite_table(document.as_table_mut(), prefix);
+    prune_dangling_renames(document.as_table_mut());
     Ok(document.to_string())
+}
+
+/// 删除指向不存在 package 的 `renames` 项。
+///
+/// rustup 会校验每个 rename 的 `to` 目标必须存在于 `pkg` 中；范围裁剪或上游
+/// manifest 异常都可能留下悬空 rename，物化客户端 manifest 时统一清理。
+fn prune_dangling_renames(table: &mut toml_edit::Table) {
+    let dangling: Vec<String> = {
+        let Some(pkg) = table.get("pkg").and_then(toml_edit::Item::as_table_like) else {
+            return;
+        };
+        if pkg.is_empty() {
+            return;
+        }
+        let packages: std::collections::HashSet<&str> = pkg.iter().map(|(key, _)| key).collect();
+        table
+            .get("renames")
+            .and_then(toml_edit::Item::as_table_like)
+            .map(|renames| {
+                renames
+                    .iter()
+                    .filter_map(|(key, item)| {
+                        let target = item
+                            .as_table_like()
+                            .and_then(|rename| rename.get("to"))
+                            .and_then(toml_edit::Item::as_str);
+                        target
+                            .is_some_and(|target| !packages.contains(target))
+                            .then(|| key.to_owned())
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    if dangling.is_empty() {
+        return;
+    }
+    let remove_table = if let Some(renames) = table
+        .get_mut("renames")
+        .and_then(toml_edit::Item::as_table_like_mut)
+    {
+        for key in dangling {
+            renames.remove(&key);
+        }
+        renames.is_empty()
+    } else {
+        false
+    };
+    if remove_table {
+        table.remove("renames");
+    }
 }
 
 fn rewrite_table(table: &mut toml_edit::Table, prefix: &str) {
@@ -418,6 +470,42 @@ mod tests {
         )
         .expect_err("非法 TOML 必须报错");
         assert_eq!(error.code(), ErrorCode::ProxyUpstreamInvalid);
+    }
+
+    #[test]
+    fn rewrite_prunes_renames_whose_target_package_is_missing() {
+        let text = r#"
+[pkg.rust]
+version = "1.101.0"
+
+[pkg.clippy-preview]
+version = "1.101.0"
+
+[renames.clippy]
+to = "clippy-preview"
+
+[renames.enzyme]
+to = "enzyme-preview"
+"#;
+        let rewritten = rewrite_urls(text, "http://node/api/rustup").expect("重写 manifest");
+        let parsed: toml::Value = toml::from_str(&rewritten).expect("TOML 合法");
+        let renames = parsed["renames"].as_table().expect("renames 表");
+        assert!(renames.contains_key("clippy"));
+        assert!(!renames.contains_key("enzyme"));
+    }
+
+    #[test]
+    fn rewrite_removes_renames_table_when_all_targets_are_missing() {
+        let text = r#"
+[pkg.rust]
+version = "1.101.0"
+
+[renames.enzyme]
+to = "enzyme-preview"
+"#;
+        let rewritten = rewrite_urls(text, "http://node/api/rustup").expect("重写 manifest");
+        let parsed: toml::Value = toml::from_str(&rewritten).expect("TOML 合法");
+        assert!(parsed.get("renames").is_none());
     }
 
     #[test]

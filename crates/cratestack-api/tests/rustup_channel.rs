@@ -166,7 +166,11 @@ fn scoped_manifest_text() -> String {
         "[pkg.rust.target.aarch64-unknown-linux-gnu]\navailable = true\nxz_url = \"https://static.rust-lang.org/dist/2024-06-13/rust-1.79.0-aarch64-unknown-linux-gnu.tar.xz\"\nxz_hash = \"",
     );
     text.push_str(&"b".repeat(64));
-    text.push_str("\"\nxz_size = 1234\n[profiles]\nminimal = [\"rust\", \"rustc\", \"cargo\", \"rust-std\"]\ndefault = [\"rust\", \"rustc\", \"cargo\", \"rust-std\", \"rust-docs\"]\n");
+    text.push_str("\"\nxz_size = 1234\n");
+    text.push_str("[pkg.enzyme-preview]\nversion = \"1.79.0\"\ndate = \"2024-06-13\"\n");
+    text.push_str("[pkg.enzyme-preview.target.x86_64-unknown-linux-gnu]\navailable = true\n");
+    text.push_str("[renames.enzyme]\nto = \"enzyme-preview\"\n");
+    text.push_str("[profiles]\nminimal = [\"rust\", \"rustc\", \"cargo\", \"rust-std\"]\ndefault = [\"rust\", \"rustc\", \"cargo\", \"rust-std\", \"rust-docs\"]\n");
     text
 }
 
@@ -578,6 +582,8 @@ async fn selected_scope_promotion_ignores_unselected_files_and_freezes_manifest(
     assert!(text.contains("pkg.rust-std"));
     assert!(!text.contains("rust-docs"));
     assert!(!text.contains("aarch64-unknown-linux-gnu"));
+    assert!(!text.contains("enzyme-preview"));
+    assert!(!text.contains("renames.enzyme"));
 
     // 修改原始 manifest 不应改变已提升指针的输出：派生文件冻结了范围。
     let snapshot_manifest = root.join("rustup/dist-cache/2024-06-13/channel-rust-stable.toml");
