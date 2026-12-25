@@ -10,6 +10,9 @@
               <h2>{{ t('ops.localScan.tasksTitle') }}</h2>
               <p>{{ t('ops.localScan.tasksDescription') }}</p>
             </div>
+            <div class="toolbar-actions">
+              <el-button :icon="'Refresh'" :loading="loadingTasks" @click="loadTasks">{{ t('ops.localScan.refreshTasks') }}</el-button>
+            </div>
           </section>
           <el-form class="query-form" :inline="true" label-width="auto" @submit.prevent="createTask">
             <el-form-item :label="t('ops.localScan.scanType')">
@@ -28,7 +31,7 @@
             <el-button type="primary" :icon="'Plus'" :loading="creating" @click="createTask">{{ t('ops.localScan.createTask') }}</el-button>
           </div>
 
-          <el-table v-if="tasks.length" :data="tasks" border stripe size="small" class="result-block">
+          <el-table v-if="tasks.length || loadingTasks" v-loading="loadingTasks" :data="tasks" border stripe size="small" class="result-block">
             <el-table-column prop="id" :label="t('ops.localScan.taskId')" width="100" />
             <el-table-column :label="t('common.status')" width="110">
               <template #default="{ row }">
@@ -93,6 +96,13 @@
             </el-dropdown>
           </div>
           <p class="field-hint">{{ t('ops.localScan.storageHint') }}</p>
+
+          <div v-if="scanning" class="result-block">
+            <el-alert type="info" show-icon :closable="false" :title="t('ops.localScan.syncRunning', { action: scanningTitle })">
+              <p>{{ t('ops.localScan.syncRunningHint') }}</p>
+              <el-progress :percentage="50" :indeterminate="true" class="mt-2" />
+            </el-alert>
+          </div>
 
           <div v-if="scanError" class="result-block">
             <el-alert type="error" show-icon :closable="false" :title="scanError.title">
@@ -191,7 +201,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue';
+import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue';
 import { ElMessage } from 'element-plus';
 import { useI18n } from 'vue-i18n';
 import PanelHeading from '@/components/PanelHeading.vue';
@@ -201,6 +211,7 @@ import {
   createLocalScanTask,
   fetchLocalScanConfig,
   fetchLocalScanTask,
+  fetchLocalScanTasks,
   rebuildMetadata,
   reconcileStorage,
   scanImportInbox
@@ -225,7 +236,9 @@ const appStore = useAppStore();
 const activeTab = ref<'tasks' | 'manual' | 'config'>('tasks');
 const configLoading = ref(false);
 const scanning = ref(false);
+const scanningKind = ref<'import' | 'metadata' | 'storage' | null>(null);
 const creating = ref(false);
+const loadingTasks = ref(false);
 const config = ref<LocalScanConfigResponse | null>(null);
 const result = ref<LocalScanResponse | null>(null);
 const rootPath = ref('');
@@ -233,6 +246,16 @@ const dryRun = ref(false);
 const tasks = ref<JobResponse[]>([]);
 const taskForm = reactive({ scanType: 1, rootPath: '', dryRun: false });
 const scanError = ref<{ title: string; detail: string; code?: string; requestId?: string } | null>(null);
+
+/** 扫描动作的标题键：在 setup 内取值，语言切换后仍随当前语言变化。 */
+const SCAN_TITLE_KEYS: Record<'import' | 'metadata' | 'storage', string> = {
+  import: 'ops.localScan.action.import',
+  metadata: 'ops.localScan.action.metadata',
+  storage: 'ops.localScan.action.storage'
+};
+
+/** 当前同步扫描动作的显示标题。 */
+const scanningTitle = computed(() => (scanningKind.value ? t(SCAN_TITLE_KEYS[scanningKind.value]) : ''));
 
 /** 存储根是否可用于元数据重建与存储对账。 */
 const storageReady = computed(() => Boolean(config.value && config.value.storageRootExists && (config.value.hasCargoDir || config.value.hasRustupDir)));
@@ -268,7 +291,9 @@ async function loadConfig(): Promise<void> {
 /** 执行手动扫描。 */
 async function runScan(kind: 'import' | 'metadata' | 'storage'): Promise<void> {
   scanning.value = true;
+  scanningKind.value = kind;
   scanError.value = null;
+  result.value = null;
   try {
     const payload = { rootPath: rootPath.value || undefined, dryRun: dryRun.value };
     if (kind === 'import') {
@@ -293,6 +318,7 @@ async function runScan(kind: 'import' | 'metadata' | 'storage'): Promise<void> {
     }
   } finally {
     scanning.value = false;
+    scanningKind.value = null;
   }
 }
 
@@ -315,31 +341,76 @@ async function createTask(): Promise<void> {
   }
 }
 
-/** 刷新任务状态。 */
-async function refreshTask(row: JobResponse): Promise<void> {
-  const updated = await fetchLocalScanTask(row.id);
-  const index = tasks.value.findIndex((item) => item.id === row.id);
+/** 用最新任务覆盖列表中的同 ID 记录。 */
+function replaceTask(updated: JobResponse): void {
+  const index = tasks.value.findIndex((item) => item.id === updated.id);
   if (index >= 0) {
     tasks.value[index] = updated;
   }
+}
+
+/** 加载本地扫描任务历史。 */
+async function loadTasks(): Promise<void> {
+  loadingTasks.value = true;
+  try {
+    tasks.value = await fetchLocalScanTasks();
+  } finally {
+    loadingTasks.value = false;
+  }
+}
+
+/** 后台轮询进行中的扫描任务。 */
+let pollTimer: number | null = null;
+let polling = false;
+async function pollActiveTasks(): Promise<void> {
+  if (polling) {
+    return;
+  }
+  const active = tasks.value.filter((item) => item.status === 1 || item.status === 2);
+  if (!active.length) {
+    return;
+  }
+  polling = true;
+  try {
+    await Promise.all(
+      active.map(async (row) => {
+        try {
+          replaceTask(await fetchLocalScanTask(row.id));
+        } catch {
+          // 轮询失败保持现有行数据，下一轮重试。
+        }
+      })
+    );
+  } finally {
+    polling = false;
+  }
+}
+
+/** 刷新任务状态。 */
+async function refreshTask(row: JobResponse): Promise<void> {
+  const updated = await fetchLocalScanTask(row.id);
+  replaceTask(updated);
 }
 
 /** 取消任务。 */
 async function cancelTask(row: JobResponse): Promise<void> {
   const updated = await cancelLocalScanTask(row.id);
-  const index = tasks.value.findIndex((item) => item.id === row.id);
-  if (index >= 0) {
-    tasks.value[index] = updated;
-  }
+  replaceTask(updated);
   ElMessage.success(t('ops.localScan.cancelSubmitted'));
 }
 
-/** 扫描动作的标题键：在 setup 内取值，语言切换后仍随当前语言变化。 */
-const SCAN_TITLE_KEYS: Record<'import' | 'metadata' | 'storage', string> = {
-  import: 'ops.localScan.action.import',
-  metadata: 'ops.localScan.action.metadata',
-  storage: 'ops.localScan.action.storage'
-};
+onMounted(() => {
+  void loadConfig();
+  void loadTasks();
+  pollTimer = window.setInterval(() => {
+    void pollActiveTasks();
+  }, 3000);
+});
 
-onMounted(loadConfig);
+onBeforeUnmount(() => {
+  if (pollTimer !== null) {
+    window.clearInterval(pollTimer);
+    pollTimer = null;
+  }
+});
 </script>

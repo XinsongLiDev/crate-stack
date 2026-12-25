@@ -68,5 +68,8 @@ export default {
   'ops.localScan.taskCreated': 'Scan task #{id} created',
   'ops.localScan.cancelSubmitted': 'Cancellation requested',
   'ops.localScan.cancelUnavailable': 'The task has finished and cannot be cancelled',
-  'ops.localScan.scanBusy': 'A scan is running; wait for it to finish'
+  'ops.localScan.scanBusy': 'A scan is running; wait for it to finish',
+  'ops.localScan.refreshTasks': 'Refresh tasks',
+  'ops.localScan.syncRunning': 'Running {action}…',
+  'ops.localScan.syncRunningHint': 'The result appears here when the synchronous scan completes; for long scans, create a background task in the Scan tasks tab instead.'
 };

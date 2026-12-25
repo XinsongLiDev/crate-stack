@@ -1,4 +1,5 @@
 import { get, post } from './http';
+import { fetchJobs } from './job';
 import type {
   CreateLocalScanTaskRequest,
   JobResponse,
@@ -40,4 +41,12 @@ export function fetchLocalScanTask(jobId: number): Promise<JobResponse> {
 /** 取消本地扫描任务。 */
 export function cancelLocalScanTask(jobId: number): Promise<JobResponse> {
   return post<JobResponse>(`/local-scans/tasks/${jobId}/cancel`);
+}
+
+/** 查询本地扫描任务历史（任务类型 5/6/7），按任务 ID 倒序。 */
+export async function fetchLocalScanTasks(): Promise<JobResponse[]> {
+  const pages = await Promise.all([5, 6, 7].map((type) => fetchJobs({ type, page: 1, size: 20 })));
+  return pages
+    .flatMap((page) => page.items)
+    .sort((left, right) => right.id - left.id);
 }
