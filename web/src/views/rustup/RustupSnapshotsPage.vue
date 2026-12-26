@@ -139,7 +139,7 @@
             </el-table-column>
             <el-table-column :label="t('rustup.snapshots.column.cacheState')" width="130">
               <template #default="{ row }">
-                <el-tag :type="cacheStateTagType(row.cacheState)" effect="plain">{{ cacheStateLabel(row.cacheState) }}</el-tag>
+                <el-tag :type="fileCacheStateTagType(row)" effect="plain">{{ fileCacheStateLabel(row) }}</el-tag>
               </template>
             </el-table-column>
             <el-table-column :label="t('common.size')" width="110">
@@ -351,6 +351,22 @@ function cacheStateTagType(state: number): 'success' | 'warning' | 'danger' | 'i
     return 'danger';
   }
   return 'info';
+}
+
+/** 表格行的缓存状态文案：未选中且无本地文件时不显示为缺失。 */
+function fileCacheStateLabel(row: RustupPackageFileResponse): string {
+  if (!row.selected && row.cacheState === 2) {
+    return t('rustup.snapshots.cacheState.unselected');
+  }
+  return cacheStateLabel(row.cacheState);
+}
+
+/** 表格行的缓存状态标签色：未选中缺失用中性色。 */
+function fileCacheStateTagType(row: RustupPackageFileResponse): 'success' | 'warning' | 'danger' | 'info' {
+  if (!row.selected && row.cacheState === 2) {
+    return 'info';
+  }
+  return cacheStateTagType(row.cacheState);
 }
 
 /** 计算文件下载百分比。 */
