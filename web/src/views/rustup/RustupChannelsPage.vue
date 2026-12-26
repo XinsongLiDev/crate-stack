@@ -102,7 +102,7 @@
           <div class="field-hint">{{ t('rustup.channels.scopeHint') }}</div>
         </el-form-item>
         <el-form-item :label="t('rustup.channels.channel')" prop="channel">
-          <el-select v-model="channel" allow-create filterable class="w-full">
+          <el-select v-model="channel" filterable class="w-full">
             <el-option v-for="item in channelOptions" :key="item" :label="item" :value="item" />
           </el-select>
         </el-form-item>
@@ -123,7 +123,7 @@ import { computed, nextTick, onMounted, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { ElMessage, type FormInstance, type FormRules } from 'element-plus';
 import PanelHeading from '@/components/PanelHeading.vue';
-import { fetchRustupChannelsPaged, fetchRustupSnapshots, promoteRustupChannel } from '@/api/rustup';
+import { fetchAllRustupSnapshots, fetchRustupChannelsPaged, promoteRustupChannel } from '@/api/rustup';
 import { RustupChannelPointerStatusOptions, RustupChannelScopeOptions, labelOf, tagTypeOf, textOf } from '@/api/enums';
 import type { RustupChannelPointerResponse, RustupSnapshotResponse } from '@/api/types';
 import { useAppStore } from '@/store/app';
@@ -170,15 +170,9 @@ const page = ref(1);
 const size = ref(20);
 const total = ref(0);
 
-/** 通道名候选：内置三通道 + 已存在通道。 */
+/** 通道名候选：后端只接受三个滚动 channel。 */
 const channelOptions = computed(() => {
-  const names = new Set(channelNames);
-  rows.value.forEach((row) => {
-    if (row.channel) {
-      names.add(row.channel);
-    }
-  });
-  return Array.from(names);
+  return [...channelNames];
 });
 
 /** 关键字过滤后的通道行。 */
@@ -216,13 +210,13 @@ function openPromote(): void {
 async function load(): Promise<void> {
   loading.value = true;
   try {
-    const [channels, snapshotPage] = await Promise.all([
+    const [channels, allSnapshots] = await Promise.all([
       fetchRustupChannelsPaged(page.value, size.value),
-      fetchRustupSnapshots({ page: 1, size: 100 })
+      fetchAllRustupSnapshots()
     ]);
     rows.value = channels.items ?? [];
     total.value = Number(channels.total ?? 0);
-    snapshots.value = (snapshotPage.items ?? []).filter((item) => Number(item.status) === 3);
+    snapshots.value = allSnapshots.filter((item) => Number(item.status) === 3);
   } finally {
     loading.value = false;
   }

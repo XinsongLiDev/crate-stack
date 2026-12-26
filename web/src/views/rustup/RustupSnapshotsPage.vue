@@ -206,7 +206,7 @@
     >
       <el-form ref="promoteFormRef" :model="promoteForm" :rules="promoteRules" label-width="auto" @submit.prevent>
         <el-form-item :label="t('rustup.snapshots.column.channel')" prop="channel">
-          <el-select v-model="promoteForm.channel" allow-create filterable class="w-full">
+          <el-select v-model="promoteForm.channel" filterable class="w-full">
             <el-option v-for="item in channelNames" :key="item" :label="item" :value="item" />
           </el-select>
         </el-form-item>
@@ -479,7 +479,7 @@ async function openDetail(row: RustupSnapshotResponse): Promise<void> {
 /** 打开提升通道对话框。 */
 function openPromote(row: RustupSnapshotResponse): void {
   current.value = row;
-  promoteForm.channel = row.channel || 'stable';
+  promoteForm.channel = row.channel && channelNames.includes(row.channel) ? row.channel : 'stable';
   promoteForm.description = '';
   promoteVisible.value = true;
   void nextTick(() => promoteFormRef.value?.clearValidate());
