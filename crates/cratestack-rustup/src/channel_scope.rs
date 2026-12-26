@@ -168,19 +168,16 @@ fn component_matches(package_name: &str, components: &[String]) -> bool {
     }
 }
 
-/// 用原始 manifest 生成只声明范围内组件的派生 manifest。
+/// 用原始 manifest 生成限定平台范围的派生 manifest。
 ///
-/// selected 是 (package_name, target_triple) 集合；会同步裁剪 pkg 下的 target 表、
-/// components/extensions 引用、profiles 与 renames，避免客户端请求未缓存的组件，
-/// 也避免保留指向已裁剪包的 rename 导致 rustup 校验 manifest 失败。
+/// selected 是 (package_name, target_triple) 集合；派生清单保留这些平台上的全部组件
+/// 元数据以及通配 target `*` 的包，供客户端在需要时按需请求并回源缓存；只裁剪未选中
+/// 平台的 target，并同步裁剪 components/extensions 引用、profiles 与 renames，避免
+/// 保留指向已裁剪包的 rename 导致 rustup 校验 manifest 失败。
 pub fn build_scoped_manifest(
     source: &str,
     selected: &[(String, String)],
 ) -> Result<String, AppError> {
-    let selected: HashSet<(String, String)> = selected
-        .iter()
-        .map(|(package, target)| (package.clone(), target.clone()))
-        .collect();
     let selected_platforms: HashSet<String> = selected
         .iter()
         .filter_map(|(_, target)| {
@@ -204,30 +201,11 @@ pub fn build_scoped_manifest(
                 "rustup manifest 缺少 pkg 段",
             )
         })?;
-    // 所选平台上游标记为 available=false 的组件没有可下载文件，但保留其 target
-    // 元数据可以让 rustup 继续解析组件引用与 renames，避免把不可用组件误判为缺失包。
-    let mut retained_unavailable: HashSet<(String, String)> = HashSet::new();
-    for (package_name, value) in pkg.iter() {
-        let Some(targets) = value.get("target").and_then(toml::Value::as_table) else {
-            continue;
-        };
-        for (target_name, target_value) in targets {
-            if !selected_platforms.contains(target_name) {
-                continue;
-            }
-            let unavailable = target_value
-                .as_table()
-                .and_then(|table| table.get("available"))
-                .and_then(toml::Value::as_bool)
-                == Some(false);
-            if unavailable {
-                retained_unavailable.insert((package_name.clone(), target_name.clone()));
-            }
-        }
-    }
-    let mut allowed_references = selected.clone();
-    allowed_references.extend(retained_unavailable.iter().cloned());
     let package_names: Vec<String> = pkg.keys().cloned().collect();
+    let mut allowed_references: HashSet<(String, String)> = HashSet::new();
+    // 先按平台裁剪 target，并记录保留的 (package, target) 供后续引用过滤使用。
+    // 选中平台上未缓存/未选中/available=false 的组件都保留元数据：客户端仍可查询并
+    // 按需拉取（如 rust-analyzer），只有不在选中平台的 target 才被裁掉。
     for package_name in &package_names {
         let Some(package) = pkg
             .get_mut(package_name)
@@ -243,12 +221,29 @@ pub fn build_scoped_manifest(
         };
         let target_names: Vec<String> = targets.keys().cloned().collect();
         for target_name in &target_names {
-            if !selected.contains(&(package_name.clone(), target_name.clone()))
-                && !retained_unavailable.contains(&(package_name.clone(), target_name.clone()))
-            {
+            let retained = target_name == "*" || selected_platforms.contains(target_name);
+            if !retained {
                 targets.remove(target_name);
                 continue;
             }
+            allowed_references.insert((package_name.clone(), target_name.clone()));
+        }
+    }
+    for package_name in &package_names {
+        let Some(package) = pkg
+            .get_mut(package_name)
+            .and_then(toml::Value::as_table_mut)
+        else {
+            continue;
+        };
+        let Some(targets) = package
+            .get_mut("target")
+            .and_then(toml::Value::as_table_mut)
+        else {
+            continue;
+        };
+        let target_names: Vec<String> = targets.keys().cloned().collect();
+        for target_name in &target_names {
             let Some(target) = targets
                 .get_mut(target_name)
                 .and_then(toml::Value::as_table_mut)
@@ -420,7 +415,7 @@ mod tests {
     }
 
     #[test]
-    fn scoped_manifest_removes_unselected_targets_references_and_profiles() {
+    fn scoped_manifest_keeps_all_components_on_selected_platforms() {
         let source = r#"
 [profiles]
 minimal = ["rustc", "cargo"]
@@ -457,6 +452,12 @@ version = "1.79.0"
 
 [pkg.rust-docs.target.x86_64-unknown-linux-gnu]
 available = true
+
+[pkg.rust-analyzer-preview]
+version = "1.79.0"
+
+[pkg.rust-analyzer-preview.target.x86_64-unknown-linux-gnu]
+available = true
 "#;
         let selected = vec![
             ("rust".to_owned(), "x86_64-unknown-linux-gnu".to_owned()),
@@ -466,13 +467,19 @@ available = true
         let manifest = build_scoped_manifest(source, &selected).expect("派生 manifest");
         assert!(manifest.contains("rustc"));
         assert!(manifest.contains("rust-src"));
+        // 选中平台上的未缓存/未选中组件仍保留元数据，客户端可按需拉取。
+        assert!(manifest.contains("rust-docs"));
+        assert!(manifest.contains("rust-analyzer-preview"));
+        assert!(manifest.contains("x86_64-unknown-linux-gnu"));
         assert!(!manifest.contains("aarch64-unknown-linux-gnu"));
-        assert!(!manifest.contains("rust-docs"));
         let parsed: toml::Value = toml::from_str(&manifest).expect("TOML 合法");
         assert!(
             parsed["profiles"]["default"]
                 .as_array()
-                .is_some_and(|items| items.iter().any(|item| item.as_str() == Some("rust")))
+                .is_some_and(|items| {
+                    items.iter().any(|item| item.as_str() == Some("rust"))
+                        && items.iter().any(|item| item.as_str() == Some("rust-docs"))
+                })
         );
     }
 
@@ -497,7 +504,7 @@ available = true
 [pkg.enzyme-preview]
 version = "1.101.0"
 
-[pkg.enzyme-preview.target.x86_64-unknown-linux-gnu]
+[pkg.enzyme-preview.target.aarch64-unknown-linux-gnu]
 available = true
 
 [renames.clippy]

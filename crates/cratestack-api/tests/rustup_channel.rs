@@ -588,10 +588,12 @@ async fn selected_scope_promotion_ignores_unselected_files_and_freezes_manifest(
     let text = manifest.text();
     assert!(text.contains("pkg.rust"));
     assert!(text.contains("pkg.rust-std"));
-    assert!(!text.contains("rust-docs"));
+    // 选中平台上的全部组件都保留元数据（含未缓存/未选中的 rust-docs、enzyme-preview），
+    // 客户端可按需执行 `rustup component add` 并回源缓存；只裁剪未选中平台。
+    assert!(text.contains("rust-docs"));
     assert!(!text.contains("aarch64-unknown-linux-gnu"));
-    assert!(!text.contains("enzyme-preview"));
-    assert!(!text.contains("renames.enzyme"));
+    assert!(text.contains("enzyme-preview"));
+    assert!(text.contains("renames.enzyme"));
     assert!(text.contains("offload-preview"));
     assert!(text.contains("renames.offload"));
 

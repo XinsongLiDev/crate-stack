@@ -524,7 +524,9 @@ impl RustupSnapshotService {
                     summary.cached_files += 1;
                     summary.cached_bytes += view.storage_size_bytes.max(0);
                 }
-                CACHE_STATE_MISSING => summary.missing_files += 1,
+                // 只有选中范围内缺失才计入 missing；未选中组件的 PENDING 行
+                // 不代表缺失，避免把未缓存组件误报为等待下载。
+                CACHE_STATE_MISSING if view.selected => summary.missing_files += 1,
                 CACHE_STATE_MISMATCHED => summary.mismatched_files += 1,
                 CACHE_STATE_FAILED => summary.failed_files += 1,
                 _ => {}

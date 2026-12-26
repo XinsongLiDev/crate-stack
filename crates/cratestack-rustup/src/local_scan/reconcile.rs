@@ -29,12 +29,17 @@ async fn set_snapshot_selected(
     selected: bool,
 ) -> Result<(), AppError> {
     for chunk in ids.chunks(200) {
-        FileEntity::update_many()
+        let mut update = FileEntity::update_many()
             .col_expr(FileColumn::Selected, Expr::value(selected))
-            .filter(FileColumn::Id.is_in(chunk.to_vec()))
-            .exec(db)
-            .await
-            .map_err(map_db_error)?;
+            .filter(FileColumn::Id.is_in(chunk.to_vec()));
+        // 退出选中范围的文件不再属于本地可恢复范围，不能残留「本地文件缺失」提示。
+        if !selected {
+            update = update.col_expr(
+                FileColumn::ErrorMessage,
+                Expr::value(Option::<String>::None),
+            );
+        }
+        update.exec(db).await.map_err(map_db_error)?;
     }
     Ok(())
 }

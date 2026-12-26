@@ -152,6 +152,11 @@ impl RustupProxyService {
         );
         request = request.with_upstream_path(upstream);
         let result = self.fetcher.fetch_object(&request, &endpoints).await?;
+        tracing::debug!(
+            path = %normalized,
+            cache_hit = !result.fetched_from_upstream,
+            "rustup dist 代理缓存状态"
+        );
         let registered = result.domain_registration_required;
         if registered {
             self.registry
@@ -192,6 +197,11 @@ impl RustupProxyService {
             .fetch_object(&request, &endpoints)
             .await
             .map_err(|error| enrich_intranet_miss(error, &normalized))?;
+        tracing::debug!(
+            path = %normalized,
+            cache_hit = !result.fetched_from_upstream,
+            "rustup update 代理缓存状态"
+        );
         let registered = result.domain_registration_required;
         if registered {
             self.registry

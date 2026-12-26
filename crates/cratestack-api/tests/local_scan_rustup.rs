@@ -287,6 +287,15 @@ async fn storage_reconcile_marks_local_scope_and_promotes_scoped_channel() {
             std::fs::write(manifest_dir.join(&file_name), &bytes).expect("写入包文件失败");
         }
     }
+    // 同文件名、不同 target/URL 的文件都必须保留，不能按文件名去重丢行。
+    body.push_str("[pkg.rust-docs]\nversion = \"1.79.0\"\ndate = \"2024-06-13\"\n");
+    for target in ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"] {
+        let file_name = "rust-docs-1.79.0-shared.tar.xz";
+        body.push_str(&format!(
+            "[pkg.rust-docs.target.{target}]\navailable = true\nxz_url = \"https://static.rust-lang.org/dist/2024-06-13/{target}/{file_name}\"\nxz_hash = \"{}\"\nxz_size = 1\n",
+            sha256_hex(b"missing-rust-docs")
+        ));
+    }
     std::fs::write(manifest_dir.join("channel-rust-stable.toml"), body)
         .expect("写入 manifest 失败");
 
@@ -322,6 +331,41 @@ async fn storage_reconcile_marks_local_scope_and_promotes_scoped_channel() {
             .iter()
             .any(|file| file.package_name == "clippy" && !file.selected)
     );
+    assert_eq!(
+        files
+            .iter()
+            .filter(|file| file.package_name == "rust-docs")
+            .count(),
+        2,
+        "同文件名不同 target/URL 的包文件都必须保留"
+    );
+    assert!(
+        files
+            .iter()
+            .filter(|file| !file.selected)
+            .all(|file| file.error_message.is_none()),
+        "未选中范围的文件不应带缺失等待重新下载提示"
+    );
+
+    let files_response = server
+        .get(&format!(
+            "/api/rustup/snapshots/{}/files?size=50",
+            snapshot.id
+        ))
+        .await;
+    files_response.assert_status_ok();
+    let files_body: Value = files_response.json();
+    assert_eq!(
+        files_body["data"]["summary"]["missingFiles"],
+        json!(0),
+        "未选中文件的缺失不应计入范围内缺失统计: {files_body}"
+    );
+    let clippy_item = files_body["data"]["page"]["items"]
+        .as_array()
+        .and_then(|items| items.iter().find(|item| item["packageName"] == "clippy"))
+        .expect("应返回 clippy 包文件");
+    assert_eq!(clippy_item["selected"], json!(false));
+    assert_eq!(clippy_item["cacheState"], json!(2));
 
     let pointer = PointerEntity::find()
         .filter(PointerColumn::Channel.eq("stable"))
@@ -333,6 +377,34 @@ async fn storage_reconcile_marks_local_scope_and_promotes_scoped_channel() {
     assert_eq!(pointer.scope_kind, 1, "部分本地缓存必须按选中范围提升");
     assert_eq!(pointer.scope_file_count, 4);
     assert_eq!(pointer.status, 4);
+
+    // 派生清单保留选中平台的全部组件元数据（含未选中的 clippy），
+    // 避免已提升通道的客户端 `rustup component add` 报组件不存在。
+    let manifest_path = pointer.manifest_path.clone().expect("派生清单路径");
+    let derived = std::fs::read_to_string(root.join(&manifest_path)).expect("读取派生清单失败");
+    assert!(derived.contains("clippy"), "{derived}");
+    assert!(derived.contains("rust-docs"), "{derived}");
+    assert!(!derived.contains("aarch64-unknown-linux-gnu"), "{derived}");
+
+    // 已选中的本地文件被删除后再次对账，应退出选中范围并清空缺失提示。
+    let cargo_relative =
+        "rustup/dist-cache/dist/2024-06-13/cargo-1.79.0-x86_64-unknown-linux-gnu.tar.xz";
+    std::fs::remove_file(root.join(cargo_relative)).expect("删除 cargo 包文件失败");
+    let response = server
+        .post("/api/local-scans/storage-reconcile")
+        .json(&json!({ "dryRun": false }))
+        .await;
+    response.assert_status_ok();
+    let cargo = FileEntity::find()
+        .filter(FileColumn::SnapshotId.eq(snapshot.id))
+        .filter(FileColumn::PackageName.eq("cargo"))
+        .one(&database)
+        .await
+        .expect("查询 cargo 包文件失败")
+        .expect("缺少 cargo 包文件");
+    assert!(!cargo.selected, "缺失文件应退出选中范围");
+    assert_eq!(cargo.status, 1, "缺失文件应回到待下载状态");
+    assert_eq!(cargo.error_message, None, "未选中文件不应保留缺失提示");
 }
 
 #[tokio::test]

@@ -172,11 +172,46 @@ impl RustupLocalScanService {
             .all(&self.db)
             .await
             .map_err(map_db_error)?;
-        let mut seen: HashSet<String> = existing.into_iter().map(|row| row.file_name).collect();
+        // `rustup_package_file` 的唯一键是 (snapshot_id, upstream_url)，不是文件名；
+        // 不同 target 可能共用同一 URL，也可能出现同名但不同 URL 的文件，按 URL 匹配
+        // 才能既符合表约束，又不会丢掉同一文件名下另一个目标的条目。
+        let mut existing_by_url: std::collections::HashMap<String, rustup_package_file::Model> =
+            existing
+                .into_iter()
+                .map(|row| (row.upstream_url.clone(), row))
+                .collect();
+        let mut seen_urls: HashSet<String> = HashSet::new();
         let now = cratestack_common::time::now().fixed_offset();
         let mut rows: Vec<rustup_package_file::ActiveModel> = Vec::new();
+        let mut updates: Vec<rustup_package_file::ActiveModel> = Vec::new();
         for file in files {
-            if !seen.insert(file.file_name.clone()) {
+            if !seen_urls.insert(file.upstream_url.clone()) {
+                continue;
+            }
+            let host_triple = normalize_optional(file.host_triple.as_str());
+            let target_triple = normalize_optional(file.target_triple.as_str());
+            if let Some(row) = existing_by_url.remove(file.upstream_url.as_str()) {
+                // 旧版本按文件名去重时可能把同 URL 的条目归属到错误 target；这里同步
+                // manifest 中的包/组件/平台/可用性元数据，保留本地缓存状态与摘要。
+                let metadata_changed = row.package_name != file.package_name
+                    || row.component_kind != file.component_kind
+                    || row.host_triple != host_triple
+                    || row.target_triple != target_triple
+                    || row.file_name != file.file_name
+                    || row.available != file.available;
+                if metadata_changed {
+                    updates.push(rustup_package_file::ActiveModel {
+                        id: Set(row.id),
+                        package_name: Set(file.package_name.clone()),
+                        component_kind: Set(file.component_kind.clone()),
+                        host_triple: Set(host_triple),
+                        target_triple: Set(target_triple),
+                        file_name: Set(file.file_name.clone()),
+                        available: Set(file.available),
+                        updated_at: Set(now),
+                        ..Default::default()
+                    });
+                }
                 continue;
             }
             let local = index.find_by_sha256(file.sha256.as_deref());
@@ -190,8 +225,8 @@ impl RustupLocalScanService {
                 snapshot_id: Set(snapshot_id),
                 package_name: Set(file.package_name.clone()),
                 component_kind: Set(file.component_kind.clone()),
-                host_triple: Set(normalize_optional(file.host_triple.as_str())),
-                target_triple: Set(normalize_optional(file.target_triple.as_str())),
+                host_triple: Set(host_triple),
+                target_triple: Set(target_triple),
                 file_name: Set(file.file_name.clone()),
                 upstream_url: Set(file.upstream_url.clone()),
                 storage_path: Set(storage_path),
@@ -207,13 +242,18 @@ impl RustupLocalScanService {
         }
         let count =
             i64::try_from(rows.len()).map_err(|_| AppError::new(ErrorCode::InternalError))?;
-        if count == 0 || dry_run {
+        if dry_run {
             return Ok(count);
         }
-        FileEntity::insert_many(rows)
-            .exec(&self.db)
-            .await
-            .map_err(map_db_error)?;
+        if count > 0 {
+            FileEntity::insert_many(rows)
+                .exec(&self.db)
+                .await
+                .map_err(map_db_error)?;
+        }
+        for update in updates {
+            update.update(&self.db).await.map_err(map_db_error)?;
+        }
         Ok(count)
     }
 
@@ -464,31 +504,34 @@ impl RustupLocalScanService {
             row.id,
             row.storage_path.as_deref().unwrap_or_default(),
         );
-        let changed = row.status != PACKAGE_FILE_STATUS_PENDING
-            || row.error_message.as_deref() != Some(MISSING_FILE_MESSAGE);
+        let selected = row.selected;
+        let desired_error = selected.then(|| MISSING_FILE_MESSAGE.to_owned());
+        let changed =
+            row.status != PACKAGE_FILE_STATUS_PENDING || row.error_message != desired_error;
         if !changed {
-            sink.record_skipped(
-                &item_path,
-                RustupScanFileType::MetadataRecord,
-                1,
-                "rustup 包文件本地缺失，已处于待下载状态",
-            );
+            let skipped = if selected {
+                "rustup 包文件本地缺失，已处于待下载状态"
+            } else {
+                "rustup 包文件本地缺失且未在选中范围，保持待下载状态"
+            };
+            sink.record_skipped(&item_path, RustupScanFileType::MetadataRecord, 1, skipped);
             return Ok(());
         }
         if !dry_run {
             let model = rustup_package_file::ActiveModel {
                 id: Set(row.id),
                 status: Set(PACKAGE_FILE_STATUS_PENDING),
-                error_message: Set(Some(MISSING_FILE_MESSAGE.to_owned())),
+                error_message: Set(desired_error),
                 updated_at: Set(cratestack_common::time::now().fixed_offset()),
                 ..Default::default()
             };
             model.update(&self.db).await.map_err(map_db_error)?;
         }
-        let message = if dry_run {
-            "预检: 本地文件不存在，将重置为待下载"
-        } else {
-            "本地文件不存在，已重置为待下载"
+        let message = match (dry_run, selected) {
+            (true, true) => "预检: 本地文件不存在，将重置为待下载",
+            (false, true) => "本地文件不存在，已重置为待下载",
+            (true, false) => "预检: 本地文件不存在且未在选中范围，将保持待下载",
+            (false, false) => "本地文件不存在且未在选中范围，保持待下载",
         };
         sink.record_imported(&item_path, RustupScanFileType::MetadataRecord, 1, message);
         Ok(())
