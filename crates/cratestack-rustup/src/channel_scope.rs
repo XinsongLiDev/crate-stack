@@ -43,7 +43,8 @@ pub fn normalize_scope_kind(scope_kind: Option<i32>) -> Result<i32, AppError> {
 /// 按任务选择与最小安装闭包挑选文件下标。
 ///
 /// 完整模式返回全部文件。选择模式下总是补齐 host 基础包（rust/rustc/cargo/rust-std）、
-/// 每个非通配 target 的 rust-std，以及显式组件的匹配文件。
+/// 每个非通配 target 的 rust-std，以及显式组件的匹配文件；组件列表为空表示不限制组件，
+/// 会包含所选平台的全部可用组件以及通配 target（如 rust-src）的包。
 pub fn select_file_indices(
     files: &[ScopeFile<'_>],
     hosts: &[String],
@@ -104,7 +105,7 @@ pub fn select_file_indices(
                 return true;
             }
             if target == "*" {
-                return !components.is_empty();
+                return true;
             }
             host_values.contains(&target) || target_values.contains(&target)
         })
@@ -180,6 +181,13 @@ pub fn build_scoped_manifest(
         .iter()
         .map(|(package, target)| (package.clone(), target.clone()))
         .collect();
+    let selected_platforms: HashSet<String> = selected
+        .iter()
+        .filter_map(|(_, target)| {
+            let target = target.trim();
+            (!target.is_empty() && target != "*").then(|| target.to_owned())
+        })
+        .collect();
     let mut root: toml::Value = toml::from_str(source).map_err(|error| {
         AppError::with_message(
             ErrorCode::CargoExportJsonInvalid,
@@ -196,6 +204,29 @@ pub fn build_scoped_manifest(
                 "rustup manifest 缺少 pkg 段",
             )
         })?;
+    // 所选平台上游标记为 available=false 的组件没有可下载文件，但保留其 target
+    // 元数据可以让 rustup 继续解析组件引用与 renames，避免把不可用组件误判为缺失包。
+    let mut retained_unavailable: HashSet<(String, String)> = HashSet::new();
+    for (package_name, value) in pkg.iter() {
+        let Some(targets) = value.get("target").and_then(toml::Value::as_table) else {
+            continue;
+        };
+        for (target_name, target_value) in targets {
+            if !selected_platforms.contains(target_name) {
+                continue;
+            }
+            let unavailable = target_value
+                .as_table()
+                .and_then(|table| table.get("available"))
+                .and_then(toml::Value::as_bool)
+                == Some(false);
+            if unavailable {
+                retained_unavailable.insert((package_name.clone(), target_name.clone()));
+            }
+        }
+    }
+    let mut allowed_references = selected.clone();
+    allowed_references.extend(retained_unavailable.iter().cloned());
     let package_names: Vec<String> = pkg.keys().cloned().collect();
     for package_name in &package_names {
         let Some(package) = pkg
@@ -212,7 +243,9 @@ pub fn build_scoped_manifest(
         };
         let target_names: Vec<String> = targets.keys().cloned().collect();
         for target_name in &target_names {
-            if !selected.contains(&(package_name.clone(), target_name.clone())) {
+            if !selected.contains(&(package_name.clone(), target_name.clone()))
+                && !retained_unavailable.contains(&(package_name.clone(), target_name.clone()))
+            {
                 targets.remove(target_name);
                 continue;
             }
@@ -222,8 +255,8 @@ pub fn build_scoped_manifest(
             else {
                 continue;
             };
-            filter_references(target, "components", &selected);
-            filter_references(target, "extensions", &selected);
+            filter_references(target, "components", &allowed_references);
+            filter_references(target, "extensions", &allowed_references);
         }
     }
     pkg.retain(|_, value| {
@@ -339,6 +372,32 @@ mod tests {
             1,
         );
         assert_eq!(selected, vec![0, 1, 2, 3, 5]);
+    }
+
+    #[test]
+    fn unrestricted_components_select_all_platform_packages_and_wildcard() {
+        let files = vec![
+            file("rust", "x86_64-unknown-linux-gnu"),
+            file("rustc", "x86_64-unknown-linux-gnu"),
+            file("cargo", "x86_64-unknown-linux-gnu"),
+            file("rust-std", "x86_64-unknown-linux-gnu"),
+            file("rust-docs", "x86_64-unknown-linux-gnu"),
+            ScopeFile {
+                package_name: "rust-src",
+                host_triple: None,
+                target_triple: Some("*"),
+            },
+            file("rust-std", "aarch64-unknown-linux-gnu"),
+        ];
+        let selected = select_file_indices(
+            &files,
+            &["x86_64-unknown-linux-gnu".to_owned()],
+            &["x86_64-unknown-linux-gnu".to_owned()],
+            &[],
+            2,
+            1,
+        );
+        assert_eq!(selected, vec![0, 1, 2, 3, 4, 5]);
     }
 
     #[test]
@@ -460,5 +519,50 @@ to = "enzyme-preview"
         assert!(renames.contains_key("clippy"));
         assert!(!renames.contains_key("enzyme"));
         assert!(!manifest.contains("enzyme-preview"));
+    }
+
+    #[test]
+    fn scoped_manifest_keeps_unavailable_component_metadata_on_selected_platform() {
+        let source = r#"
+[pkg.rust]
+version = "1.101.0"
+
+[pkg.rust.target.x86_64-pc-windows-msvc]
+available = true
+extensions = [
+  { pkg = "enzyme-preview", target = "x86_64-pc-windows-msvc" },
+]
+
+[pkg.enzyme-preview]
+version = "1.101.0"
+
+[pkg.enzyme-preview.target.x86_64-pc-windows-msvc]
+available = false
+
+[pkg.enzyme-preview.target.x86_64-unknown-linux-gnu]
+available = true
+
+[renames.enzyme]
+to = "enzyme-preview"
+"#;
+        let selected = vec![("rust".to_owned(), "x86_64-pc-windows-msvc".to_owned())];
+        let manifest = build_scoped_manifest(source, &selected).expect("派生 manifest");
+        let parsed: toml::Value = toml::from_str(&manifest).expect("TOML 合法");
+        assert_eq!(
+            parsed["pkg"]["enzyme-preview"]["target"]["x86_64-pc-windows-msvc"]["available"],
+            toml::Value::Boolean(false)
+        );
+        assert!(
+            parsed
+                .get("renames")
+                .and_then(toml::Value::as_table)
+                .is_some_and(|renames| renames.contains_key("enzyme"))
+        );
+        assert!(
+            parsed["pkg"]["rust"]["target"]["x86_64-pc-windows-msvc"]["extensions"]
+                .as_array()
+                .is_some_and(|items| items.len() == 1)
+        );
+        assert!(!manifest.contains("x86_64-unknown-linux-gnu"));
     }
 }
