@@ -267,6 +267,75 @@ async fn storage_reconcile_creates_snapshot_and_promotes_channel() {
 }
 
 #[tokio::test]
+async fn storage_reconcile_marks_local_scope_and_promotes_scoped_channel() {
+    let Some((state, database, root)) = prepare().await else {
+        return;
+    };
+    let manifest_dir = root.join("rustup/dist-cache/dist/2024-06-13");
+    std::fs::create_dir_all(&manifest_dir).expect("创建 manifest 目录失败");
+    let mut body = String::new();
+    for name in ["rust", "rustc", "cargo", "rust-std", "clippy"] {
+        let file_name = format!("{name}-1.79.0-x86_64-unknown-linux-gnu.tar.xz");
+        let bytes = format!("fake-{name}-package-bytes").into_bytes();
+        let sha = sha256_hex(&bytes);
+        body.push_str(&format!(
+            "[pkg.{name}]\nversion = \"1.79.0\"\ndate = \"2024-06-13\"\n[pkg.{name}.target.x86_64-unknown-linux-gnu]\navailable = true\nxz_url = \"https://static.rust-lang.org/dist/2024-06-13/{file_name}\"\nxz_hash = \"{sha}\"\nxz_size = {}\n",
+            bytes.len()
+        ));
+        // clippy 故意缺失，验证只有本地已发现文件进入选中范围。
+        if name != "clippy" {
+            std::fs::write(manifest_dir.join(&file_name), &bytes).expect("写入包文件失败");
+        }
+    }
+    std::fs::write(manifest_dir.join("channel-rust-stable.toml"), body)
+        .expect("写入 manifest 失败");
+
+    let server = server(Arc::clone(&state));
+    let response = server
+        .post("/api/local-scans/storage-reconcile")
+        .json(&json!({ "dryRun": false }))
+        .await;
+    response.assert_status_ok();
+    let body: Value = response.json();
+    assert_eq!(body["data"]["failed"], 0, "{body}");
+
+    let snapshot = SnapshotEntity::find()
+        .one(&database)
+        .await
+        .expect("查询快照失败")
+        .expect("缺少快照");
+    assert_eq!(
+        snapshot.status, 3,
+        "部分本地文件也应进入 SUCCESS 待提升范围"
+    );
+    assert_eq!(snapshot.total_files, 4, "应只统计选中的本地文件");
+    assert_eq!(snapshot.downloaded_files, 4);
+
+    let files = FileEntity::find()
+        .filter(FileColumn::SnapshotId.eq(snapshot.id))
+        .all(&database)
+        .await
+        .expect("查询包文件失败");
+    assert_eq!(files.iter().filter(|file| file.selected).count(), 4);
+    assert!(
+        files
+            .iter()
+            .any(|file| file.package_name == "clippy" && !file.selected)
+    );
+
+    let pointer = PointerEntity::find()
+        .filter(PointerColumn::Channel.eq("stable"))
+        .one(&database)
+        .await
+        .expect("查询 channel 指针失败")
+        .expect("未恢复 channel 指针");
+    assert_eq!(pointer.version, "1.79.0");
+    assert_eq!(pointer.scope_kind, 1, "部分本地缓存必须按选中范围提升");
+    assert_eq!(pointer.scope_file_count, 4);
+    assert_eq!(pointer.status, 4);
+}
+
+#[tokio::test]
 async fn storage_reconcile_reports_manifest_outside_dist_directory() {
     let Some((state, _database, root)) = prepare().await else {
         return;

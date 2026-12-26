@@ -3,9 +3,62 @@
 //! 刷新快照统计、恢复 rolling channel 指针，并对账正式存储中的制品文件。
 
 use super::*;
+use sea_orm::sea_query::Expr;
+
+use crate::channel_scope::CHANNEL_SCOPE_SELECTED;
+
+/// 本地扫描元数据快照：计算需要同步的 `selected` 标记差异。
+fn metadata_selection_diff(rows: &[&rustup_package_file::Model]) -> (Vec<i64>, Vec<i64>) {
+    let mut select = Vec::new();
+    let mut unselect = Vec::new();
+    for row in rows {
+        let desired = row.status == PACKAGE_FILE_STATUS_DOWNLOADED;
+        if desired && !row.selected {
+            select.push(row.id);
+        } else if !desired && row.selected {
+            unselect.push(row.id);
+        }
+    }
+    (select, unselect)
+}
+
+/// 分块批量写入包文件的 `selected` 标记。
+async fn set_snapshot_selected(
+    db: &DatabaseConnection,
+    ids: &[i64],
+    selected: bool,
+) -> Result<(), AppError> {
+    for chunk in ids.chunks(200) {
+        FileEntity::update_many()
+            .col_expr(FileColumn::Selected, Expr::value(selected))
+            .filter(FileColumn::Id.is_in(chunk.to_vec()))
+            .exec(db)
+            .await
+            .map_err(map_db_error)?;
+    }
+    Ok(())
+}
+
+/// 快照仅部分可用文件被选中时，提升必须使用选中范围（生成派生 manifest）。
+async fn snapshot_scope_requires_selected(
+    db: &DatabaseConnection,
+    snapshot_id: i64,
+) -> Result<bool, AppError> {
+    let rows = FileEntity::find()
+        .filter(FileColumn::SnapshotId.eq(snapshot_id))
+        .filter(FileColumn::Available.eq(true))
+        .all(db)
+        .await
+        .map_err(map_db_error)?;
+    let selected = rows.iter().filter(|row| row.selected).count();
+    Ok(selected > 0 && selected < rows.len())
+}
 
 impl RustupLocalScanService {
     /// 刷新全部快照的统计与状态，仅统计可用文件。
+    ///
+    /// 本地扫描恢复的元数据快照按已发现的本地文件同步 `selected` 标记，
+    /// 再把选中范围作为有效同步范围参与统计，使部分缓存也能得到 SUCCESS 状态。
     pub(super) async fn refresh_rustup_snapshot_counters(
         &self,
         dry_run: bool,
@@ -43,22 +96,50 @@ impl RustupLocalScanService {
                 continue;
             }
             let rows = grouped.get(&snapshot.id).cloned().unwrap_or_default();
-            let total_files =
-                i64::try_from(rows.len()).map_err(|_| AppError::new(ErrorCode::InternalError))?;
-            let downloaded_count = rows
+            let mut selection_changed = false;
+            let metadata_scope = snapshot.sync_mode == SNAPSHOT_MODE_METADATA;
+            if metadata_scope {
+                let (select_ids, unselect_ids) = metadata_selection_diff(&rows);
+                if !select_ids.is_empty() || !unselect_ids.is_empty() {
+                    selection_changed = true;
+                    if !dry_run {
+                        set_snapshot_selected(&self.db, &select_ids, true).await?;
+                        set_snapshot_selected(&self.db, &unselect_ids, false).await?;
+                    }
+                }
+            }
+            let active_rows: Vec<&rustup_package_file::Model> = if metadata_scope {
+                let discovered: Vec<&rustup_package_file::Model> = rows
+                    .iter()
+                    .copied()
+                    .filter(|row| row.status == PACKAGE_FILE_STATUS_DOWNLOADED)
+                    .collect();
+                if discovered.is_empty() {
+                    rows.clone()
+                } else {
+                    discovered
+                }
+            } else if rows.iter().any(|row| row.selected) {
+                rows.iter().copied().filter(|row| row.selected).collect()
+            } else {
+                rows.clone()
+            };
+            let total_files = i64::try_from(active_rows.len())
+                .map_err(|_| AppError::new(ErrorCode::InternalError))?;
+            let downloaded_count = active_rows
                 .iter()
                 .filter(|row| row.status == PACKAGE_FILE_STATUS_DOWNLOADED)
                 .count();
             let downloaded_files = i64::try_from(downloaded_count)
                 .map_err(|_| AppError::new(ErrorCode::InternalError))?;
-            let failed_count = rows
+            let failed_count = active_rows
                 .iter()
                 .filter(|row| row.status == PACKAGE_FILE_STATUS_FAILED)
                 .count();
             let failed_files =
                 i64::try_from(failed_count).map_err(|_| AppError::new(ErrorCode::InternalError))?;
-            let total_bytes: i64 = rows.iter().map(|row| row.size_bytes).sum();
-            let downloaded_bytes: i64 = rows
+            let total_bytes: i64 = active_rows.iter().map(|row| row.size_bytes).sum();
+            let downloaded_bytes: i64 = active_rows
                 .iter()
                 .filter(|row| row.status == PACKAGE_FILE_STATUS_DOWNLOADED)
                 .map(|row| row.size_bytes)
@@ -69,7 +150,8 @@ impl RustupLocalScanService {
                 || snapshot.failed_files != failed_files
                 || snapshot.downloaded_bytes != downloaded_bytes
                 || snapshot.total_bytes != total_bytes
-                || snapshot.status != status;
+                || snapshot.status != status
+                || selection_changed;
             if !changed {
                 sink.record_skipped(
                     &item_path,
@@ -93,8 +175,12 @@ impl RustupLocalScanService {
                 };
                 model.update(&self.db).await.map_err(map_db_error)?;
             }
-            let message = if dry_run {
+            let message = if dry_run && selection_changed {
+                "预检: 将按本地已发现文件同步快照选中范围并刷新统计和状态"
+            } else if dry_run {
                 "预检: 将刷新 rustup 快照统计和状态"
+            } else if selection_changed {
+                "已按本地已发现文件同步快照选中范围并刷新统计和状态"
             } else {
                 "已刷新 rustup 快照统计和状态"
             };
@@ -196,12 +282,17 @@ impl RustupLocalScanService {
             );
             return Ok(());
         }
+        let scope_kind = if snapshot_scope_requires_selected(&self.db, snapshot.id).await? {
+            Some(CHANNEL_SCOPE_SELECTED)
+        } else {
+            None
+        };
         let service =
             RustupChannelService::new(self.db.clone(), self.storage.clone(), self.config.clone());
         let request = PromoteRustupChannelRequest {
             channel: channel.to_owned(),
             description: Some(PROMOTE_DESCRIPTION.to_owned()),
-            scope_kind: None,
+            scope_kind,
         };
         match service.promote(snapshot.id, request).await {
             Ok(_) => {
