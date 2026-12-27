@@ -147,6 +147,37 @@ pub fn normalize_relative_slash_path(value: &str) -> Result<String, PathValidati
     Ok(parts.join("/"))
 }
 
+/// 按当前平台归一存储相对路径的大小写。
+///
+/// Windows 文件系统大小写不敏感，若同一文件可以同时以 `A/B` 与 `a/b` 写入
+/// 数据库和内存缓存，会产生无法用唯一索引区分的别名。因此 Windows 下统一
+/// 转为小写；Linux 等大小写敏感平台保留原始大小写。转换在路径段校验之后
+/// 执行，不改变非法字符、保留设备名等判断结果。
+pub fn normalize_platform_slash_path(value: &str) -> String {
+    if cfg!(windows) {
+        value.to_lowercase()
+    } else {
+        value.to_owned()
+    }
+}
+
+/// 归一平台相关的相对路径分量大小写；非 Windows 原样返回。
+pub fn normalize_platform_relative_path(path: &Path) -> PathBuf {
+    if !cfg!(windows) {
+        return path.to_path_buf();
+    }
+    let mut normalized = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::Normal(part) => {
+                normalized.push(part.to_string_lossy().to_lowercase());
+            }
+            other => normalized.push(other.as_os_str()),
+        }
+    }
+    normalized
+}
+
 /// 通过校验的存储相对路径。
 ///
 /// 内部使用 `relative-path` 的 `RelativePathBuf`，始终以 `/` 分隔各段，
@@ -164,13 +195,17 @@ impl StorageRelativePath {
         if relative.as_str().is_empty() {
             return Err(PathValidationError::Empty);
         }
-        Ok(Self(relative))
+        Ok(Self(RelativePathBuf::from(normalize_platform_slash_path(
+            relative.as_str(),
+        ))))
     }
 
     /// 从可能包含 `.`、反斜杠或重复斜杠的字符串构造。
     pub fn from_slash(value: &str) -> Result<Self, PathValidationError> {
         let normalized = normalize_relative_slash_path(value)?;
-        Ok(Self(RelativePathBuf::from(normalized)))
+        Ok(Self(RelativePathBuf::from(normalize_platform_slash_path(
+            &normalized,
+        ))))
     }
 
     /// 返回 `/` 分隔的相对路径文本。
@@ -419,5 +454,33 @@ mod tests {
             StorageRelativePath::from_path(Path::new("")).unwrap_err(),
             PathValidationError::Empty
         );
+    }
+
+    #[test]
+    fn platform_normalization_matches_host_case_sensitivity() {
+        let slash = normalize_platform_slash_path("Cargo/Hosted/Demo.Crate");
+        let relative = normalize_platform_relative_path(Path::new("Cargo/Hosted/Demo.Crate"));
+        if cfg!(windows) {
+            assert_eq!(slash, "cargo/hosted/demo.crate");
+            assert_eq!(
+                relative,
+                PathBuf::from("cargo").join("hosted").join("demo.crate")
+            );
+            assert_eq!(
+                StorageRelativePath::from_path(Path::new("Cargo/Hosted/Demo.Crate"))
+                    .expect("应接受相对路径")
+                    .as_str(),
+                "cargo/hosted/demo.crate"
+            );
+        } else {
+            assert_eq!(slash, "Cargo/Hosted/Demo.Crate");
+            assert_eq!(relative, Path::new("Cargo/Hosted/Demo.Crate"));
+            assert_eq!(
+                StorageRelativePath::from_slash("./Dist//A/./B/")
+                    .expect("应归一化")
+                    .as_str(),
+                "Dist/A/B"
+            );
+        }
     }
 }

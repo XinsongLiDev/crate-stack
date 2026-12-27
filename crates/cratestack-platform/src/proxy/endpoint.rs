@@ -6,7 +6,9 @@
 
 use std::path::{Component, Path, PathBuf};
 
-use cratestack_common::{AppError, ErrorCode, validate_relative_path};
+use cratestack_common::{
+    AppError, ErrorCode, normalize_platform_relative_path, validate_relative_path,
+};
 use cratestack_config::ProxyCacheConfig;
 use cratestack_infra::entity::{proxy_repository, repository_proxy_binding};
 use sha2::{Digest, Sha256};
@@ -519,7 +521,7 @@ fn normalize_relative(path: &Path) -> Result<PathBuf, AppError> {
             "代理缓存路径不能为空",
         ));
     }
-    Ok(normalized)
+    Ok(normalize_platform_relative_path(&normalized))
 }
 
 /// 归一 SHA-256：仅接受 64 位小写十六进制。
@@ -642,5 +644,41 @@ mod tests {
                 "{path}"
             );
         }
+    }
+
+    #[test]
+    fn cache_request_normalizes_case_on_windows_only() {
+        let request = ProxyCacheRequest::new(
+            ProxyCacheNamespace::RustupDist,
+            "hosted",
+            "rustup/dist-cache",
+            "Dist/Channel-Rust-Stable.TOML",
+            None,
+        )
+        .expect("request")
+        .with_upstream_path("Dist/Channel-Rust-Stable.TOML");
+        if cfg!(windows) {
+            assert_eq!(
+                request.cache_path,
+                PathBuf::from("dist").join("channel-rust-stable.toml")
+            );
+            assert_eq!(
+                request.cache_key(),
+                "rustup/dist-cache/dist/channel-rust-stable.toml"
+            );
+        } else {
+            assert_eq!(
+                request.cache_path,
+                PathBuf::from("Dist").join("Channel-Rust-Stable.TOML")
+            );
+            assert_eq!(
+                request.cache_key(),
+                "rustup/dist-cache/Dist/Channel-Rust-Stable.TOML"
+            );
+        }
+        assert_eq!(
+            request.upstream_path.as_deref(),
+            Some("Dist/Channel-Rust-Stable.TOML")
+        );
     }
 }

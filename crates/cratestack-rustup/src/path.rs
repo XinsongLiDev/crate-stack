@@ -3,7 +3,9 @@
 //! 对应 本仓库 \`ProxyPathValidator\`、\`RustupDistPathResolver\`、\`RustupManifestPathResolver\`：
 //! 负责把客户端请求路径规整成安全的相对路径，并在 dist 前缀、缓存路径、manifest 身份之间转换。
 
-use cratestack_common::{AppError, ErrorCode, validate_path_segment};
+use cratestack_common::{
+    AppError, ErrorCode, normalize_platform_slash_path, validate_path_segment,
+};
 use regex::Regex;
 
 use crate::version::{is_exact_version, is_rolling_channel};
@@ -103,7 +105,7 @@ pub fn dist_request_path(request_path: &str) -> String {
 }
 
 /// 由请求路径推导缓存相对路径，保证带 \`dist/\` 前缀。
-pub fn dist_cache_path(request_path: &str) -> String {
+pub fn dist_relative_path(request_path: &str) -> String {
     let normalized = format!("/{}", dist_request_path(request_path));
     match normalized.rfind("/dist/") {
         Some(index) => normalized[index + 1..].to_owned(),
@@ -116,6 +118,14 @@ pub fn dist_cache_path(request_path: &str) -> String {
             }
         }
     }
+}
+
+/// 由请求路径推导当前平台存储使用的缓存相对路径。
+///
+/// Windows 下对结果做大小写归一，与 `StorageRelativePath` 和代理缓存键一致；
+/// 上游 URL 推导请使用不改变大小写的 [`dist_relative_path`]。
+pub fn dist_cache_path(request_path: &str) -> String {
+    normalize_platform_slash_path(&dist_relative_path(request_path))
 }
 
 /// 由请求路径推导上游相对路径，按上游根是否已含 \`dist\` 段决定是否补前缀。
@@ -174,6 +184,19 @@ impl std::fmt::Display for ManifestIdentity {
 /// 规整 manifest 身份文本。
 pub fn normalize_identity(raw: &str) -> String {
     raw.trim().to_ascii_lowercase()
+}
+
+/// 规范化可选文本：去空白，空串视为 None。
+pub fn trim_to_none(value: Option<&str>) -> Option<String> {
+    value
+        .map(str::trim)
+        .filter(|item| !item.is_empty())
+        .map(str::to_owned)
+}
+
+/// 规范化可选关键词（与 `trim_to_none` 同一规则）。
+pub fn normalize_keyword(keyword: Option<&str>) -> Option<String> {
+    trim_to_none(keyword)
 }
 
 /// 解析 manifest 身份。
@@ -346,6 +369,12 @@ mod tests {
             dist_upstream_path("https://example.com/dist", "dist/channel-rust-stable.toml"),
             "channel-rust-stable.toml"
         );
+        let mixed_case = dist_cache_path("/api/rustup/dist/dist/Channel-Rust-Stable.TOML");
+        if cfg!(windows) {
+            assert_eq!(mixed_case, "dist/channel-rust-stable.toml");
+        } else {
+            assert_eq!(mixed_case, "dist/Channel-Rust-Stable.TOML");
+        }
     }
 
     #[test]

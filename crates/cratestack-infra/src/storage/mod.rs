@@ -13,8 +13,10 @@ use std::fs::{self, File};
 use std::io::{BufWriter, Read, Write};
 use std::path::{Component, Path, PathBuf};
 
-use cratestack_common::{AppError, ErrorCode, PathValidationError, StorageRelativePath};
-use cratestack_common::{validate_path_segment, validate_relative_path};
+use cratestack_common::validate_path_segment;
+use cratestack_common::{
+    AppError, ErrorCode, PathValidationError, StorageRelativePath, normalize_platform_slash_path,
+};
 use tempfile::{NamedTempFile, TempPath};
 
 pub mod capacity;
@@ -63,7 +65,8 @@ impl StoredObject {
         sha256: impl Into<String>,
     ) -> Result<Self, AppError> {
         let relative_path = relative_path.into();
-        reject_unsafe_components(&relative_path)?;
+        let relative = StorageRelativePath::from_path(&relative_path).map_err(path_error)?;
+        let relative_path = relative.to_path(Path::new(""));
         Ok(Self {
             relative_path: normalize(&relative_path),
             size,
@@ -109,7 +112,7 @@ impl LocalStorage {
             ));
         }
         verify_no_symlink_escape(&root, &target)?;
-        Ok(target)
+        Ok(io_path(&target))
     }
 
     /// 保存数据流到相对路径，不校验期望值。
@@ -358,10 +361,6 @@ fn normalize(path: &Path) -> PathBuf {
     path_clean::clean(path)
 }
 
-fn reject_unsafe_components(relative_path: &Path) -> Result<(), AppError> {
-    validate_relative_path(relative_path).map_err(path_error)
-}
-
 fn path_error(error: PathValidationError) -> AppError {
     AppError::with_message(
         ErrorCode::CargoExportFileNameInvalid,
@@ -400,7 +399,7 @@ pub fn storage_relative_slash_path(path: &Path, root: &Path) -> Option<String> {
     if segments.is_empty() {
         return None;
     }
-    Some(segments.join("/"))
+    Some(normalize_platform_slash_path(&segments.join("/")))
 }
 
 /// 比较两个路径在词法归一后是否指向同一位置。
@@ -462,22 +461,79 @@ fn verify_no_symlink_escape(root: &Path, target: &Path) -> Result<(), AppError> 
     if !root.exists() {
         return Ok(());
     }
-    let real_root = dunce::canonicalize(root).map_err(|error| io_error(root, error))?;
-    let mut existing = target;
+    let root_io = io_path(root);
+    let target_io = io_path(target);
+    let real_root = dunce::canonicalize(&root_io).map_err(|error| io_error(&root_io, error))?;
+    let mut existing = target_io;
     while !existing.exists() {
         existing = match existing.parent() {
-            Some(parent) => parent,
+            Some(parent) => parent.to_path_buf(),
             None => return Ok(()),
         };
     }
-    let real_existing = dunce::canonicalize(existing).map_err(|error| io_error(existing, error))?;
-    if !real_existing.starts_with(&real_root) {
+    let real_existing =
+        dunce::canonicalize(&existing).map_err(|error| io_error(&existing, error))?;
+    if !path_is_within(&real_root, &real_existing) {
         return Err(AppError::with_message(
             ErrorCode::CargoExportFileNameInvalid,
             "存储路径不能通过符号链接逃逸根目录",
         ));
     }
     Ok(())
+}
+
+/// 判断 `path` 是否位于 `root` 之下（允许二者相等）。
+///
+/// 使用与 `storage_relative_slash_path` 相同的跨平台分量比较，避免 Windows
+/// 上的 verbatim 前缀与盘符大小写导致 `Path::starts_with` 误判。
+fn path_is_within(root: &Path, path: &Path) -> bool {
+    let (Some(root), Some(path)) = (absolute_for_compare(root), absolute_for_compare(path)) else {
+        return false;
+    };
+    let root_components: Vec<Component<'_>> = root.components().collect();
+    let path_components: Vec<Component<'_>> = path.components().collect();
+    if path_components.len() < root_components.len() {
+        return false;
+    }
+    root_components
+        .iter()
+        .zip(path_components.iter())
+        .all(|(root, path)| components_equal(root, path))
+}
+
+/// 构造用于文件系统调用的路径。
+///
+/// Windows 普通路径上限为 260 个字符，超过安全阈值时显式加上 `\\?\` 扩展前缀
+/// （UNC 路径转为 `\\?\UNC\server\share`），避免中间目录或文件名总量超限。
+/// 短路径沿用 `dunce::simplified` 的普通形式，保持与用户配置、日志中的路径一致。
+fn io_path(path: &Path) -> PathBuf {
+    #[cfg(windows)]
+    {
+        use std::path::Prefix;
+
+        const LONG_PATH_THRESHOLD: usize = 240;
+        let simplified = simplify_platform_path(path);
+        if simplified.as_os_str().len() <= LONG_PATH_THRESHOLD {
+            return simplified;
+        }
+        let Some(Component::Prefix(prefix)) = simplified.components().next() else {
+            return simplified;
+        };
+        let text = simplified.to_string_lossy();
+        match prefix.kind() {
+            Prefix::Verbatim(_) | Prefix::VerbatimDisk(_) | Prefix::VerbatimUNC(_, _) => simplified,
+            Prefix::Disk(_) => PathBuf::from(format!(r"\\?\{text}")),
+            Prefix::UNC(_, _) => {
+                let rest = text.strip_prefix(r"\\").unwrap_or(text.as_ref());
+                PathBuf::from(format!(r"\\?\UNC\{rest}"))
+            }
+            _ => simplified,
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        path.to_path_buf()
+    }
 }
 
 /// 打开源文件，非普通文件按存储源文件非法处理。
@@ -790,6 +846,110 @@ mod tests {
         assert_eq!(
             normalize(Path::new("a/./b//c")),
             Path::new("a").join("b").join("c")
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn path_is_within_accepts_descendants_and_rejects_siblings() {
+        let root = temp_root("within");
+        let child = root.join("a").join("b.bin");
+        let sibling = root.with_file_name("cratestack-storage-within-sibling");
+        assert!(path_is_within(&root, &root));
+        assert!(path_is_within(&root, &child));
+        assert!(!path_is_within(&root, &sibling));
+        assert!(!path_is_within(&child, &root));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn io_path_keeps_lexical_path_outside_windows() {
+        let deep = PathBuf::from("a").join("b".repeat(300));
+        assert_eq!(io_path(&deep), deep);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn resolve_applies_verbatim_prefix_for_long_windows_paths() {
+        let root = temp_root("long-path");
+        let storage = LocalStorage::new(&root, false);
+        let mut relative = PathBuf::from("cargo").join("hosted");
+        for _ in 0..16 {
+            relative.push("segment-abcdefghij");
+        }
+        relative.push("payload.bin");
+        assert!(relative.as_os_str().len() > 240);
+        let resolved = storage.resolve(&relative).expect("长路径应可解析");
+        assert!(
+            resolved.to_string_lossy().starts_with(r"\\?\"),
+            "{} ",
+            resolved.display()
+        );
+        let mut cursor = Cursor::new(b"long-path-payload".to_vec());
+        let stored = storage
+            .save(&relative, &mut cursor)
+            .expect("长路径应可写入");
+        assert_eq!(stored.relative_path, relative);
+        assert_eq!(
+            fs::read(&resolved).expect("读取长路径失败"),
+            b"long-path-payload"
+        );
+        storage.remove(&relative).expect("删除长路径失败");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn resolve_normalizes_case_aliases_on_windows() {
+        let root = temp_root("case-alias");
+        let storage = LocalStorage::new(&root, false);
+        let mut cursor = Cursor::new(b"alias".to_vec());
+        let stored = storage
+            .save(Path::new("Cargo/Hosted/Demo.Crate"), &mut cursor)
+            .expect("保存失败");
+        assert_eq!(
+            stored.relative_path,
+            PathBuf::from("cargo").join("hosted").join("demo.crate")
+        );
+        assert!(
+            storage
+                .exists(Path::new("CARGO/HOSTED/DEMO.CRATE"))
+                .expect("查询失败")
+        );
+        storage
+            .remove(Path::new("CARGO/HOSTED/DEMO.CRATE"))
+            .expect("删除失败");
+        assert!(
+            !storage
+                .exists(Path::new("cargo/hosted/demo.crate"))
+                .expect("查询失败")
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn resolve_preserves_case_outside_windows() {
+        let root = temp_root("case-sensitive");
+        let storage = LocalStorage::new(&root, false);
+        let mut cursor = Cursor::new(b"alias".to_vec());
+        let stored = storage
+            .save(Path::new("Cargo/Hosted/Demo.Crate"), &mut cursor)
+            .expect("保存失败");
+        assert_eq!(
+            stored.relative_path,
+            PathBuf::from("Cargo").join("Hosted").join("Demo.Crate")
+        );
+        assert!(
+            storage
+                .exists(Path::new("Cargo/Hosted/Demo.Crate"))
+                .expect("查询失败")
+        );
+        assert!(
+            !storage
+                .exists(Path::new("cargo/hosted/demo.crate"))
+                .expect("查询失败")
         );
         let _ = fs::remove_dir_all(&root);
     }

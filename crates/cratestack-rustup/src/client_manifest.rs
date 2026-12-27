@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use cratestack_common::{AppError, ErrorCode};
 
-use crate::path::{dist_cache_path, strip_dist_prefix};
+use crate::path::{dist_cache_path, dist_relative_path, strip_dist_prefix};
 
 /// 允许重写的下载地址字段名：manifest 中每个组件用这三个键给出下载地址。
 const FILE_URL_FIELDS: [&str; 3] = ["url", "xz_url", "zst_url"];
@@ -279,7 +279,7 @@ fn rewrite_url(value: &str, prefix: &str) -> Option<String> {
     if !has_dist_segment(path) {
         return None;
     }
-    Some(format!("{prefix}/{}", dist_cache_path(path)))
+    Some(format!("{prefix}/{}", dist_relative_path(path)))
 }
 
 /// `path` 是否含有 `dist` 路径段（前后都是分隔符）。
@@ -380,6 +380,16 @@ mod tests {
         assert_eq!(
             rewritten,
             "url = \"https://mirror.example.com/api/rustup/dist/2024-01-01/rustc.tar.gz\"\n"
+        );
+    }
+
+    #[test]
+    fn rewrite_preserves_upstream_path_case() {
+        let text = "url = \"https://static.rust-lang.org/dist/Channel/Mixed-Case.Tar.Gz\"\n";
+        let rewritten = rewrite_urls(text, "https://mirror.example.com/api/rustup").unwrap();
+        assert_eq!(
+            rewritten,
+            "url = \"https://mirror.example.com/api/rustup/dist/Channel/Mixed-Case.Tar.Gz\"\n"
         );
     }
 

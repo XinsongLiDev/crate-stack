@@ -75,3 +75,19 @@ jobs:
           CRATESTACK_TEST_BACKEND: sqlite
           CRATESTACK_MIGRATIONS_DIR: ${{ github.workspace }}/migrations
           CRATESTACK_TEST_REQUIRE_DB: "1"
+
+  # Windows 路径语义验收：在 Windows Server 2022 上执行完整 SQLite 测试，覆盖
+  # 大小写不敏感别名、\\?\ 长路径与文件锁/句柄释放回归（未设置 REQUIRE_DB 的跳过用例视为通过，这里强制真实执行）。
+  windows:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.99.0
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --workspace --locked
+        env:
+          CRATESTACK_TEST_BACKEND: sqlite
+          CRATESTACK_MIGRATIONS_DIR: ${{ github.workspace }}/migrations
+          CRATESTACK_TEST_REQUIRE_DB: "1"

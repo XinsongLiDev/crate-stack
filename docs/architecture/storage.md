@@ -8,6 +8,9 @@
 
 - 根目录由配置 `storage.root` 指定，默认 `./data`。`LocalStorage::new` 在构造时把相对根按当前工作目录转成绝对路径，并调用 `path-clean 1.0.1` 的 `path_clean::clean()` 做纯词法归一（不访问文件系统）；Windows 下比较时先用 `dunce::simplified` 在路径可安全表达且不超过 260 字符时去掉 verbatim 前缀，`\\?\UNC\` 由 `simplify_platform_path` 策略归一为 `\\`，且大小写不敏感，避免同一目录的多种写法被误判为根目录外。
 - 所有相对路径均相对于存储根解析：先由 `StorageRelativePath::from_path` 校验并归一为 `/` 分隔相对路径，再调用 `to_path(&root)` 按当前平台分隔符拼接并做词法归一。
+- Windows 上相对路径的普通路径段在构造 `StorageRelativePath` 时统一转为小写（`normalize_platform_relative_path` / `normalize_platform_slash_path`），避免大小写不敏感文件系统出现同一文件多个缓存键/存储别名；非 Windows 保留原始大小写。代理缓存请求的 `cache_path` 与 `cache_key()` 在 Windows 上同样小写，但 `upstream_path` 与重写后的客户端 URL 始终保留上游原始大小写（rustup dist 用 `dist_relative_path` 生成 URL、`dist_cache_path` 生成缓存键）。
+- Windows 实际文件系统访问统一经 `io_path`：简化后的绝对路径长度超过 `240` 时，盘符路径转为 `\\?\<盘符与路径>`，UNC 路径转为 `\\?\UNC\<服务器与共享>`；符号链接逃逸检查对 `io_path` 结果调用 `dunce::canonicalize`，再按平台大小写不敏感的分量比较（`path_is_within`）确认仍在根目录内。
+- 数据库只保存归一后的 `/` 相对路径；在 Windows 上新增写入的缓存/存储路径即为小写，Linux 写入的历史记录按原大小写保留。
 - 解析前先做跨平台路径段校验，再确认解析结果落在根目录内；出现绝对路径、`..` 段、符号链接逃逸或不合法的路径段时返回 `40003`（400）。
 - 临时目录固定为 `<root>/tmp`，跨设备移动时先写 tmp 再原子重命名：rename 返回 `CrossesDevices` 时改为在目标目录内建唯一暂存名（`upload-staging-<pid>-<nanos>[-<序号>].tmp`）复制内容并 `sync_all`，再 rename 到目标并删除源临时文件，目标路径不会出现半成品。临时文件一律用 `create_new(true)` 创建（重名时追加序号重试，最多 32 次），绝不截断已有文件。
 - 大小不一致返回 `50201`（502），SHA-256 不一致返回 `50201`（502），
@@ -125,6 +128,7 @@ data/
 - 路径一律使用 `/` 分隔（相对路径字符串），禁止写入 Windows 反斜杠；新代码在存储边界优先使用 `StorageRelativePath` 表达相对路径。
 - 数据库只保存相对路径，禁止保存绝对路径。
 - SHA-256 mtime 缓存同样以相对存储根的 `/` 路径作为持久化键；内存键附带存储根前缀，隔离同一进程内的多个存储实例。
+- SHA-256 mtime 缓存过期清理按每批 500 条循环删除 `last_accessed_at` 早于 30 天截止点的记录，只失效被删除条目的进程内缓存键，不再清空整个内存缓存。
 - 删除文件必须先确认没有其他元数据引用同一 `storage_path`。
 - 同一内容按 SHA-256 去重时，只允许在 `artifact` 表登记一次（唯一索引 `uk_artifact_kind_sha256`）。
 - 重型导出（Cargo 仓库包、rustup 单卷/多卷包）在写文件前必须取得 `ExportCapacityGuard` 租约：并发许可由 `export_capacity.max_concurrent_jobs` 限制，空间校验要求可用空间不小于 `预计字节数 × safety_factor + min_free_bytes + 已预留字节数`，不满足分别返回 `40902` 与 `40903`。

@@ -70,9 +70,24 @@ jobs:
           CRATESTACK_MIGRATIONS_DIR: ${{ github.workspace }}/migrations
           CRATESTACK_TEST_REQUIRE_DB: "1"
 
+  # Windows Server 2022 验收：大小写别名、\\?\ 长路径与文件锁回归。
+  windows:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.99.0
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --workspace --locked
+        env:
+          CRATESTACK_TEST_BACKEND: sqlite
+          CRATESTACK_MIGRATIONS_DIR: ${{ github.workspace }}/migrations
+          CRATESTACK_TEST_REQUIRE_DB: "1"
+
   # Linux 四目标：glibc / musl 各自 x86_64 与 aarch64。
   build-linux:
-    needs: [check, sqlite]
+    needs: [check, sqlite, windows]
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
@@ -125,7 +140,7 @@ jobs:
   # Windows 两目标：x64 用 GNU 工具链（MSVC 产物同样可直接产出，见 packaging.md），
   # ARM64 只有 gnullvm 变体（rustup 不存在 aarch64-pc-windows-gnu）。
   build-windows:
-    needs: [check, sqlite]
+    needs: [check, sqlite, windows]
     runs-on: windows-2022
     strategy:
       fail-fast: false
