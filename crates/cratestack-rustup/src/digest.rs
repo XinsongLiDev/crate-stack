@@ -35,6 +35,13 @@ pub fn normalize_sha256(raw: Option<&str>) -> Option<String> {
     }
 }
 
+/// 规整摘要文本（宽松版）：空白转 None，其余 trim + 小写；用于库内比较，不校验长度。
+pub fn normalize_hash(raw: Option<&str>) -> Option<String> {
+    raw.map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(|value| value.to_ascii_lowercase())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

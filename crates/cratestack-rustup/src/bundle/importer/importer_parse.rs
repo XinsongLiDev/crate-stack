@@ -490,15 +490,12 @@ pub(super) fn map_txn_error(error: sea_orm::TransactionError<AppError>) -> AppEr
     }
 }
 
-/// 判断是否为 `stable-2024-01-01` 形式的带日期 channel。
-fn is_dated_channel(value: &str) -> bool {
-    crate::path::parse_identity(value).is_some_and(|identity| identity.is_dated())
-}
-
 /// 计算快照的版本键：带日期的请求版本优先，否则用解析后的版本。
 pub(super) fn snapshot_identity(requested: Option<&str>, resolved: &str) -> String {
     match requested {
-        Some(requested) if is_dated_channel(&crate::path::normalize_identity(requested)) => {
+        Some(requested)
+            if crate::version::is_dated_channel(&crate::path::normalize_identity(requested)) =>
+        {
             crate::path::normalize_identity(requested)
         }
         _ => crate::path::normalize_identity(resolved),

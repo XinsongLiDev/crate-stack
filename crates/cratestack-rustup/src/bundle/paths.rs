@@ -117,12 +117,7 @@ pub fn normalize_version_list(values: &[String]) -> Result<Vec<String>, AppError
 }
 
 /// 规范化可选字符串（空白视为 None）。
-pub fn trim_to_none(value: Option<&str>) -> Option<String> {
-    value
-        .map(str::trim)
-        .filter(|item| !item.is_empty())
-        .map(str::to_owned)
-}
+pub use crate::path::trim_to_none;
 
 /// 支持的制品压缩格式。
 pub const ARCHIVE_FORMATS: [&str; 3] = ["xz", "gz", "zst"];

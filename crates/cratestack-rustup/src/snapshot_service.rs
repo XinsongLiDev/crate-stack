@@ -6,6 +6,8 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
 
+use crate::digest::normalize_hash;
+use crate::path::normalize_keyword;
 use chrono::Utc;
 use cratestack_common::{
     AppError, ErrorCode, PageResult, RUSTUP_DETAIL_MAX_SIZE, normalize_page,
@@ -30,7 +32,6 @@ use crate::snapshot_scope::{
     CACHE_STATE_MISMATCHED, CACHE_STATE_MISSING, CACHE_STATE_UNKNOWN, CACHE_STATE_VERIFIED,
     evaluate_file_cache, snapshot_file_cache_paths,
 };
-use utoipa::ToSchema;
 
 /// 指针状态：已发现，尚未就绪。
 const POINTER_STATUS_DISCOVERED: i32 = 1;
@@ -42,7 +43,8 @@ pub const SNAPSHOT_DEFAULT_PAGE_SIZE: u64 = 20;
 pub const SNAPSHOT_DETAIL_DEFAULT_PAGE_SIZE: u64 = 50;
 
 /// rustup 快照视图。
-#[derive(ToSchema, Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct RustupSnapshotView {
     pub id: i64,
@@ -101,7 +103,8 @@ pub fn effective_release_status(model: &rustup_snapshot::Model) -> i32 {
 }
 
 /// rustup 包文件视图。
-#[derive(ToSchema, Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct RustupPackageFileView {
     pub id: i64,
@@ -208,7 +211,8 @@ pub struct RustupSnapshotFileQuery {
 }
 
 /// 快照文件缓存汇总。
-#[derive(ToSchema, Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct RustupSnapshotFilesSummaryView {
     pub total_files: i64,
@@ -222,7 +226,8 @@ pub struct RustupSnapshotFilesSummaryView {
 }
 
 /// 快照包文件分页响应（含缓存汇总）。
-#[derive(ToSchema, Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct RustupSnapshotFilesPageView {
     pub page: PageResult<RustupPackageFileView>,
@@ -230,7 +235,8 @@ pub struct RustupSnapshotFilesPageView {
 }
 
 /// 工具链矩阵条目。
-#[derive(ToSchema, Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct RustupMatrixEntryView {
     pub host_triple: String,
@@ -241,7 +247,8 @@ pub struct RustupMatrixEntryView {
 }
 
 /// 工具链矩阵响应。
-#[derive(ToSchema, Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct RustupMatrixView {
     pub snapshot_id: i64,
@@ -257,7 +264,8 @@ pub struct RustupMatrixView {
 }
 
 /// 快照选择项响应。
-#[derive(ToSchema, Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct RustupSnapshotOptionsView {
     pub snapshot_id: i64,
@@ -269,7 +277,8 @@ pub struct RustupSnapshotOptionsView {
 }
 
 /// 快照删除响应。
-#[derive(ToSchema, Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct RustupSnapshotDeleteView {
     pub snapshot_id: i64,
@@ -860,7 +869,7 @@ impl RustupSnapshotService {
                 (
                     index,
                     snapshot_file_cache_paths(file),
-                    file.sha256.as_deref().map(normalize_hash),
+                    normalize_hash(file.sha256.as_deref()),
                 )
             })
             .collect();
@@ -880,7 +889,7 @@ impl RustupSnapshotService {
                 .await
                 .map_err(map_db_error)?;
             for row in artifacts {
-                let hash = normalize_hash(&row.sha256);
+                let hash = normalize_hash(Some(row.sha256.as_str())).unwrap_or_default();
                 if row.size_bytes > 0 {
                     sizes.entry(hash).or_insert(row.size_bytes);
                 }
@@ -967,17 +976,6 @@ fn remove_snapshot_files(storage: &LocalStorage, storage_paths: &[String]) -> (i
         }
     }
     (deleted_files, deleted_bytes)
-}
-
-fn normalize_keyword(keyword: Option<&str>) -> Option<String> {
-    keyword
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(str::to_owned)
-}
-
-fn normalize_hash(hash: &str) -> String {
-    hash.trim().to_ascii_lowercase()
 }
 
 fn sorted_distinct(values: Vec<String>) -> Vec<String> {

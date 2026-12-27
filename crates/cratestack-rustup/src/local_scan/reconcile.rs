@@ -815,14 +815,9 @@ pub(super) fn rolling_manifest_channel(file_name: &str) -> Option<String> {
 pub(super) fn snapshot_identity(requested: Option<&str>, resolved: &str) -> String {
     let normalized = requested.map(|value| value.trim().to_ascii_lowercase());
     match normalized {
-        Some(value) if is_dated_channel(&value) => value,
+        Some(value) if crate::version::is_dated_channel(&value) => value,
         _ => resolved.trim().to_ascii_lowercase(),
     }
-}
-
-/// 判断是否为带日期的 channel 版本。
-pub(super) fn is_dated_channel(value: &str) -> bool {
-    parse_identity(value).is_some_and(|identity| identity.is_dated())
 }
 
 /// 计算文件相对存储根的斜杠路径；越界或含 Windows 不安全段时返回 `None`。

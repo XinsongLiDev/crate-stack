@@ -72,6 +72,21 @@ pub fn normalize_version(raw: &str) -> Result<String, AppError> {
     Ok(normalized)
 }
 
+/// 发布目录版本号规整：只有一个小数点时补 `.0`（如 `1.75` → `1.75.0`）。
+pub fn normalize_short_version(version: &str) -> String {
+    let trimmed = version.trim();
+    if trimmed
+        .chars()
+        .filter(|character| *character == '.')
+        .count()
+        == 1
+    {
+        format!("{trimmed}.0")
+    } else {
+        trimmed.to_owned()
+    }
+}
+
 /// 从自由文本里提取精确版本，例如 `"1.75.0 (abcdef 2024-01-01)"` → `"1.75.0"`。
 ///
 /// manifest 的 `pkg.rust.version` 带括号内的提交号与日期，不能直接当版本用；
