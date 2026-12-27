@@ -3,7 +3,7 @@
 //! 规则见 `docs/architecture/storage.md`：长度 1 → `1/{name}`，长度 2 → `2/{name}`，
 //! 长度 3 → `3/{首字母}/{name}`，其余 → `{name[0..2]}/{name[2..4]}/{name}`。
 
-use cratestack_common::{AppError, ErrorCode};
+use cratestack_common::{AppError, ErrorCode, validate_path_segment};
 
 /// crate 名称最大长度。
 pub const CRATE_NAME_MAX_LEN: usize = 64;
@@ -50,6 +50,13 @@ impl CargoIndexPath {
                 "crate 名称最长 64 个字符，且只能包含 ASCII 字母、数字、下划线和连字符",
             ));
         }
+        validate_path_segment(normalized).map_err(|error| {
+            AppError::with_message(
+                ErrorCode::CargoExportFileNameInvalid,
+                format!("crate 名称不合法: {error}"),
+            )
+            .with_source(error)
+        })?;
         Ok(normalized.to_owned())
     }
 
@@ -99,7 +106,22 @@ fn normalize_index_path(path: &str) -> Result<String, AppError> {
     for segment in unified.split('/') {
         match segment {
             "" | "." => {}
-            other => segments.push(other),
+            ".." => {
+                return Err(AppError::with_message(
+                    ErrorCode::CargoExportFileNameInvalid,
+                    "Cargo index 路径不能包含上级目录引用",
+                ));
+            }
+            other => {
+                validate_path_segment(other).map_err(|error| {
+                    AppError::with_message(
+                        ErrorCode::CargoExportFileNameInvalid,
+                        format!("Cargo index 路径不合法: {error}"),
+                    )
+                    .with_source(error)
+                })?;
+                segments.push(other);
+            }
         }
     }
     if segments.is_empty() {

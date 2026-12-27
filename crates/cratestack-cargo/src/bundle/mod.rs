@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
-use cratestack_common::{AppError, ErrorCode};
+use cratestack_common::{AppError, ErrorCode, sanitize_file_name, validate_relative_slash_path};
 use cratestack_config::Config;
 use cratestack_infra::entity::crate_version::{
     self, Column as VersionColumn, Entity as VersionEntity,
@@ -258,20 +258,13 @@ pub fn safe_filename(original: Option<&str>) -> String {
     };
     let replaced = original.replace('\\', "/");
     let name = replaced.rsplit('/').next().unwrap_or("upload.crate").trim();
-    if name.is_empty() {
-        "upload.crate".to_owned()
-    } else {
-        name.to_owned()
-    }
+    sanitize_file_name(name, "upload.crate")
 }
 
 /// 把任意文本规整为 zip 路径片段。
 pub fn safe_zip_path_segment(value: &str) -> String {
     let trimmed = value.trim();
-    if trimmed.is_empty() {
-        return value.to_owned();
-    }
-    trimmed
+    let replaced: String = trimmed
         .chars()
         .map(|ch| {
             if ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '+' | '-') {
@@ -280,25 +273,20 @@ pub fn safe_zip_path_segment(value: &str) -> String {
                 '_'
             }
         })
-        .collect()
+        .collect();
+    let candidate = replaced.trim_end_matches([' ', '.']);
+    sanitize_file_name(candidate, "file")
 }
 
 /// 校验 zip 条目路径安全。
 pub fn validate_safe_zip_entry_path(entry_path: &str) -> Result<(), AppError> {
-    let invalid = entry_path.trim().is_empty()
-        || entry_path.contains('\\')
-        || entry_path.contains(':')
-        || entry_path.starts_with('/')
-        || entry_path == "."
-        || entry_path == ".."
-        || entry_path.starts_with("../")
-        || entry_path.contains("/../")
-        || entry_path.ends_with("/..")
-        || entry_path.contains("//");
-    if invalid {
-        return Err(AppError::new(ErrorCode::CargoExportFileNameInvalid));
-    }
-    Ok(())
+    validate_relative_slash_path(entry_path).map_err(|error| {
+        AppError::with_message(
+            ErrorCode::CargoExportFileNameInvalid,
+            format!("zip 条目路径不合法: {error}"),
+        )
+        .with_source(error)
+    })
 }
 
 /// 计算清单声明的 zip 内路径。

@@ -130,6 +130,7 @@ async fn upload_chunk(
     let service = service(&state)?;
     let path = service
         .chunk_staging_path(&upload_id, chunk_index)
+        .await
         .map_err(ApiError::from)?;
     // 空分片仍交给服务层判定，复用 ChunkFileEmpty 错误码。
     let written = stream_named_field_to_file(&mut multipart, "file", &path).await;

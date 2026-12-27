@@ -331,7 +331,7 @@ impl CargoExportTaskService {
                     "Cargo 导出任务结果缺少文件路径",
                 )
             })?;
-        let path = self.resolve_export(relative_path)?;
+        let path = self.resolve_export(relative_path).await?;
         let file_name = result
             .file_name
             .as_deref()
@@ -368,7 +368,7 @@ impl CargoExportTaskService {
             .iter()
             .find(|artifact| artifact.file_name == name)
             .ok_or_else(|| AppError::new(ErrorCode::ArtifactFileNotFound))?;
-        let path = self.resolve_export(&artifact.relative_path)?;
+        let path = self.resolve_export(&artifact.relative_path).await?;
         let etag = artifact
             .sha256
             .as_deref()
@@ -519,15 +519,22 @@ impl CargoExportTaskService {
         })
     }
 
-    fn resolve_export(&self, relative_path: &str) -> Result<PathBuf, AppError> {
-        let path = self
-            .storage
-            .resolve(Path::new(relative_path))
-            .map_err(|_| AppError::new(ErrorCode::ArtifactFileNotFound))?;
-        if !path.is_file() {
-            return Err(AppError::new(ErrorCode::ArtifactFileNotFound));
-        }
-        Ok(path)
+    async fn resolve_export(&self, relative_path: &str) -> Result<PathBuf, AppError> {
+        let storage = self.storage.clone();
+        let relative_path = relative_path.to_owned();
+        tokio::task::spawn_blocking(move || {
+            let normalized = cratestack_common::normalize_relative_slash_path(&relative_path)
+                .map_err(|_| AppError::new(ErrorCode::ArtifactFileNotFound))?;
+            let path = storage
+                .resolve(Path::new(&normalized))
+                .map_err(|_| AppError::new(ErrorCode::ArtifactFileNotFound))?;
+            if !path.is_file() {
+                return Err(AppError::new(ErrorCode::ArtifactFileNotFound));
+            }
+            Ok(path)
+        })
+        .await
+        .map_err(join_error)?
     }
 }
 

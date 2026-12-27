@@ -8,14 +8,14 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
 
-use cratestack_common::{AppError, ErrorCode};
-use cratestack_infra::LocalStorage;
+use cratestack_common::{AppError, ErrorCode, normalize_relative_slash_path};
 use cratestack_infra::entity::artifact::{
     self, Column as ArtifactColumn, Entity as ArtifactEntity,
 };
 use cratestack_infra::entity::crate_version::{
     self, Column as VersionColumn, Entity as VersionEntity,
 };
+use cratestack_infra::{LocalStorage, storage_relative_slash_path};
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, QueryOrder, Set,
 };
@@ -406,19 +406,29 @@ impl CargoIndexRebuildService {
         row: &crate_version::Model,
         artifacts: &mut ArtifactIndex,
     ) -> Result<bool, AppError> {
-        if row.storage_path.trim().is_empty() {
+        let relative = row.storage_path.trim().to_owned();
+        if relative.is_empty() {
             return Ok(false);
         }
         let storage = self.storage.clone();
-        let relative = row.storage_path.clone();
-        let path = tokio::task::spawn_blocking(move || storage.resolve(Path::new(&relative)))
-            .await
-            .map_err(join_error)??;
-        if !path.is_file() {
+        let exists = tokio::task::spawn_blocking(move || -> Result<bool, AppError> {
+            let normalized = normalize_relative_slash_path(&relative).map_err(|error| {
+                AppError::with_message(
+                    ErrorCode::CargoExportFileNameInvalid,
+                    format!("crate 存储路径不合法: {error}"),
+                )
+                .with_source(error)
+            })?;
+            let path = storage.resolve(Path::new(&normalized))?;
+            Ok(path.is_file())
+        })
+        .await
+        .map_err(join_error)??;
+        if !exists {
             return Ok(false);
         }
         let storage = self.storage.clone();
-        let relative_owned = row.storage_path.clone();
+        let relative_owned = row.storage_path.trim().to_owned();
         let disk = tokio::task::spawn_blocking(move || read_disk_crate(&storage, &relative_owned))
             .await
             .map_err(join_error)??;
@@ -592,10 +602,9 @@ fn collect_crate_files(storage: &LocalStorage, registry: &str) -> Result<Vec<Str
         let mut files = Vec::new();
         collect_recursive(&path, &mut files);
         for file in files {
-            let Ok(relative) = file.strip_prefix(&root) else {
-                continue;
-            };
-            visited.insert(relative.to_string_lossy().replace('\\', "/"));
+            if let Some(relative) = storage_relative_slash_path(&file, &root) {
+                visited.insert(relative);
+            }
         }
     }
     Ok(visited.into_iter().collect())
@@ -639,7 +648,14 @@ fn scan_roots(registry: &str) -> Vec<PathBuf> {
 
 /// 读取磁盘 crate 文件的元数据、大小与摘要。
 fn read_disk_crate(storage: &LocalStorage, relative: &str) -> Result<DiskCrate, AppError> {
-    let path = storage.resolve(Path::new(relative))?;
+    let normalized = normalize_relative_slash_path(relative).map_err(|error| {
+        AppError::with_message(
+            ErrorCode::CargoExportFileNameInvalid,
+            format!("crate 存储路径不合法: {error}"),
+        )
+        .with_source(error)
+    })?;
+    let path = storage.resolve(Path::new(&normalized))?;
     let metadata = manifest::read_metadata(&path)?;
     let size_bytes = i64::try_from(std::fs::metadata(&path).map_err(io_error)?.len())
         .map_err(|_| AppError::new(ErrorCode::InternalError))?;
@@ -805,7 +821,10 @@ fn artifact_storage_usable(storage: &LocalStorage, relative: &str) -> bool {
     if relative.trim().is_empty() {
         return false;
     }
-    match storage.resolve(Path::new(relative)) {
+    let Ok(normalized) = normalize_relative_slash_path(relative) else {
+        return false;
+    };
+    match storage.resolve(Path::new(&normalized)) {
         Ok(path) => path.is_file(),
         Err(_) => false,
     }
@@ -816,7 +835,10 @@ fn version_storage_usable(storage: &LocalStorage, relative: &str, sha256: &str) 
     if relative.trim().is_empty() || sha256.is_empty() {
         return false;
     }
-    let Ok(path) = storage.resolve(Path::new(relative)) else {
+    let Ok(normalized) = normalize_relative_slash_path(relative) else {
+        return false;
+    };
+    let Ok(path) = storage.resolve(Path::new(&normalized)) else {
         return false;
     };
     if !path.is_file() {

@@ -40,30 +40,31 @@ impl Drop for ScanLeaseGuard {
 
 impl LocalScanService {
     /// 扫描配置响应。
-    pub fn config_view(&self) -> Result<LocalScanConfigResponse, AppError> {
-        let storage_root = storage_root_path(&self.storage)?;
-        let inbox = self
-            .config
-            .local_scan
-            .effective_import_inbox_root(&storage_root);
-        // 存储根可用性随配置一起下发：页面据此在点按钮前提示，而不是让用户先撞一次 409。
-        let storage_root_exists = storage_root.is_dir();
-        let has_cargo_dir = storage_root.join("cargo").is_dir();
-        let has_rustup_dir = storage_root.join("rustup").is_dir();
-        Ok(LocalScanConfigResponse {
-            enabled: self.config.local_scan.enabled,
-            import_inbox_root: to_slash_path(&inbox),
-            storage_root: to_slash_path(&storage_root),
-            storage_root_exists,
-            has_cargo_dir,
-            has_rustup_dir,
-            fixed_delay: iso_duration(self.config.local_scan.fixed_delay_ms),
-            stable_quiet_period_millis: i64::try_from(
-                self.config.local_scan.stable_quiet_period_ms,
-            )
-            .unwrap_or(i64::MAX),
-            max_files_per_run: normalize_max_files(self.config.local_scan.max_files_per_run),
+    pub async fn config_view(&self) -> Result<LocalScanConfigResponse, AppError> {
+        let storage = self.storage.clone();
+        let config = self.config.clone();
+        tokio::task::spawn_blocking(move || {
+            let storage_root = storage_root_path(&storage)?;
+            let inbox = config.local_scan.effective_import_inbox_root(&storage_root);
+            // 存储根可用性随配置一起下发：页面据此在点按钮前提示，而不是让用户先撞一次 409。
+            let storage_root_exists = storage_root.is_dir();
+            let has_cargo_dir = storage_root.join("cargo").is_dir();
+            let has_rustup_dir = storage_root.join("rustup").is_dir();
+            Ok(LocalScanConfigResponse {
+                enabled: config.local_scan.enabled,
+                import_inbox_root: to_slash_path(&inbox),
+                storage_root: to_slash_path(&storage_root),
+                storage_root_exists,
+                has_cargo_dir,
+                has_rustup_dir,
+                fixed_delay: iso_duration(config.local_scan.fixed_delay_ms),
+                stable_quiet_period_millis: i64::try_from(config.local_scan.stable_quiet_period_ms)
+                    .unwrap_or(i64::MAX),
+                max_files_per_run: normalize_max_files(config.local_scan.max_files_per_run),
+            })
         })
+        .await
+        .map_err(|error| AppError::new(ErrorCode::InternalError).with_source(error))?
     }
 
     /// 执行导入收件箱扫描。

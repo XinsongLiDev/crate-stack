@@ -152,7 +152,7 @@ impl LocalScanService {
         let inbox_root = resolve_scan_root(request, &default_root)?;
         let dry_run = request.dry_run();
         if !dry_run {
-            create_inbox_directories(&inbox_root)?;
+            create_inbox_directories(&inbox_root).await?;
         }
         let mut accumulator = LocalScanAccumulator::new(
             LocalScanType::ImportInbox,
@@ -203,13 +203,23 @@ impl LocalScanService {
         }
         let directory = inbox_root.join(child);
         ensure_under_root(inbox_root, &directory)?;
-        if !directory.is_dir() {
+        if !tokio::fs::metadata(&directory)
+            .await
+            .map(|metadata| metadata.is_dir())
+            .unwrap_or(false)
+        {
             return Ok(remaining);
         }
         let processed_root = inbox_root.join(PROCESSED_DIR);
         let failed_root = inbox_root.join(FAILED_DIR);
-        let mut files = Vec::new();
-        collect_files(&directory, &mut files);
+        let walk_directory = directory.clone();
+        let mut files = tokio::task::spawn_blocking(move || {
+            let mut files = Vec::new();
+            collect_files(&walk_directory, &mut files);
+            files
+        })
+        .await
+        .map_err(|error| AppError::new(ErrorCode::InternalError).with_source(error))?;
         files.retain(|path| !path.starts_with(&processed_root) && !path.starts_with(&failed_root));
         files.sort();
         // 多卷离线包必须整组处理，按「扫描单元」分组后再截断，
@@ -247,11 +257,13 @@ impl LocalScanService {
             return;
         }
         let now = cratestack_common::time::now().timestamp_millis();
-        let latest = files
-            .iter()
-            .filter_map(|path| modified_millis(path))
-            .max()
-            .unwrap_or(now);
+        let mut latest: Option<i64> = None;
+        for path in files {
+            if let Some(modified) = modified_millis(path).await {
+                latest = Some(latest.map_or(modified, |current| current.max(modified)));
+            }
+        }
+        let latest = latest.unwrap_or(now);
         let ready_at = latest.saturating_add(quiet);
         if ready_at > now {
             let wait = u64::try_from((ready_at - now).max(0)).unwrap_or(0);
@@ -275,10 +287,21 @@ impl LocalScanService {
             return;
         };
         accumulator.increment_scanned();
-        let relative = relative_text(inbox_root, entry);
+        let relative = match relative_text(inbox_root, entry) {
+            Ok(relative) => relative,
+            Err(_) => {
+                accumulator.record_failed(
+                    invalid_storage_path_label(entry),
+                    file_type,
+                    "文件路径不在扫描根目录内或包含不合法路径段，已跳过",
+                );
+                return;
+            }
+        };
         for file in unit {
             if let Err(error) = ensure_under_root(inbox_root, file) {
-                let failed = relative_text(inbox_root, file);
+                let failed = relative_text(inbox_root, file)
+                    .unwrap_or_else(|_| invalid_storage_path_label(file));
                 accumulator.record_failed(failed, file_type, error.message());
                 return;
             }
@@ -301,7 +324,12 @@ impl LocalScanService {
         }
         let quiet =
             i64::try_from(self.config.local_scan.stable_quiet_period_ms).unwrap_or(i64::MAX);
-        let latest = unit.iter().filter_map(|path| modified_millis(path)).max();
+        let mut latest: Option<i64> = None;
+        for path in unit {
+            if let Some(modified) = modified_millis(path).await {
+                latest = Some(latest.map_or(modified, |current| current.max(modified)));
+            }
+        }
         if let Some(modified) = latest
             && cratestack_common::time::now().timestamp_millis() - modified < quiet
         {
@@ -338,11 +366,12 @@ impl LocalScanService {
                     touched.push(code);
                 }
                 for file in unit_archive_targets(unit, &outcome.consumed) {
-                    match archive_inbox_file(inbox_root, &file, PROCESSED_DIR) {
+                    match archive_inbox_file(inbox_root, &file, PROCESSED_DIR).await {
                         Ok(ArchiveOutcome::Moved) => accumulator.record_moved(1),
                         Ok(ArchiveOutcome::Copied) => accumulator.record_copied(1),
                         Err(error) => accumulator.record_failed(
-                            relative_text(inbox_root, &file),
+                            relative_text(inbox_root, &file)
+                                .unwrap_or_else(|_| invalid_storage_path_label(&file)),
                             file_type,
                             error.message(),
                         ),
@@ -352,7 +381,9 @@ impl LocalScanService {
             Err(error) => {
                 accumulator.record_failed(relative, file_type, error.message());
                 for file in unit_archive_targets(unit, &[]) {
-                    if let Err(archive_error) = archive_inbox_file(inbox_root, &file, FAILED_DIR) {
+                    if let Err(archive_error) =
+                        archive_inbox_file(inbox_root, &file, FAILED_DIR).await
+                    {
                         tracing::warn!(
                             error = %archive_error.message(),
                             "本地扫描失败文件归档失败"

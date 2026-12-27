@@ -3,7 +3,7 @@
 use super::*;
 
 pub(super) fn storage_root_path(storage: &LocalStorage) -> Result<PathBuf, AppError> {
-    std::path::absolute(storage.root()).map_err(io_error)
+    Ok(storage.root())
 }
 
 /// 解析扫描根目录。
@@ -20,7 +20,7 @@ pub(super) fn resolve_scan_root(
 }
 
 /// 创建收件箱目录结构。
-pub(super) fn create_inbox_directories(root: &Path) -> Result<(), AppError> {
+pub(super) async fn create_inbox_directories(root: &Path) -> Result<(), AppError> {
     for child in [
         CARGO_CRATES_DIR,
         CARGO_BUNDLES_DIR,
@@ -29,16 +29,22 @@ pub(super) fn create_inbox_directories(root: &Path) -> Result<(), AppError> {
         PROCESSED_DIR,
         FAILED_DIR,
     ] {
-        std::fs::create_dir_all(root.join(child)).map_err(io_error)?;
+        tokio::fs::create_dir_all(root.join(child))
+            .await
+            .map_err(io_error)?;
     }
     Ok(())
 }
 
 /// 统计目录下 .crate 文件数量。
-pub(super) fn count_crate_files(root: &Path) -> i64 {
-    let mut files = Vec::new();
-    collect_crate_files(root, &mut files);
-    i64::try_from(files.len()).unwrap_or(i64::MAX)
+pub(super) async fn count_crate_files(root: PathBuf) -> i64 {
+    tokio::task::spawn_blocking(move || {
+        let mut files = Vec::new();
+        collect_crate_files(&root, &mut files);
+        i64::try_from(files.len()).unwrap_or(i64::MAX)
+    })
+    .await
+    .unwrap_or(0)
 }
 
 /// 递归收集 .crate 文件。
@@ -54,21 +60,34 @@ pub(super) fn collect_crate_files(root: &Path, out: &mut Vec<PathBuf>) {
 
 /// 校验路径位于根目录内。
 pub(super) fn ensure_under_root(root: &Path, path: &Path) -> Result<(), AppError> {
-    let root = std::path::absolute(root).map_err(io_error)?;
-    let target = std::path::absolute(path).map_err(io_error)?;
-    if target.starts_with(&root) {
+    if storage_relative_slash_path(path, root).is_some() {
         Ok(())
     } else {
-        Err(AppError::new(ErrorCode::CargoExportFileNameInvalid))
+        Err(AppError::with_message(
+            ErrorCode::CargoExportFileNameInvalid,
+            "路径不在扫描根目录内或包含不合法路径段",
+        ))
     }
 }
 
 /// 生成相对根目录的文本路径。
-pub(super) fn relative_text(root: &Path, path: &Path) -> String {
-    match path.strip_prefix(root) {
-        Ok(value) => to_slash_path(value),
-        Err(_) => to_slash_path(path),
-    }
+pub(super) fn relative_text(root: &Path, path: &Path) -> Result<String, AppError> {
+    storage_relative_slash_path(path, root).ok_or_else(|| {
+        AppError::with_message(
+            ErrorCode::CargoExportFileNameInvalid,
+            "路径不在扫描根目录内或包含不合法路径段",
+        )
+    })
+}
+
+/// 不暴露绝对路径的非法条目展示标签。
+pub(super) fn invalid_storage_path_label(path: &Path) -> String {
+    let name = path
+        .file_name()
+        .and_then(|value| value.to_str())
+        .map(|value| sanitize_file_name(value, "file"))
+        .unwrap_or_else(|| "file".to_owned());
+    format!("invalid-path/{name}")
 }
 
 /// 把路径转换为斜杠分隔文本。
@@ -77,19 +96,49 @@ pub(super) fn to_slash_path(path: &Path) -> String {
 }
 
 /// 文件修改时间毫秒。
-pub(super) fn modified_millis(path: &Path) -> Option<i64> {
-    let metadata = std::fs::metadata(path).ok()?;
+pub(super) async fn modified_millis(path: &Path) -> Option<i64> {
+    let metadata = tokio::fs::metadata(path).await.ok()?;
     let modified = metadata.modified().ok()?;
     let duration = modified.duration_since(std::time::UNIX_EPOCH).ok()?;
     i64::try_from(duration.as_millis()).ok()
 }
 
 /// 文件字节数。
-pub(super) fn file_size(path: &Path) -> i64 {
-    std::fs::metadata(path)
+pub(super) async fn file_size(path: &Path) -> i64 {
+    tokio::fs::metadata(path)
+        .await
         .ok()
         .and_then(|value| i64::try_from(value.len()).ok())
         .unwrap_or(0)
+}
+
+/// 在阻塞线程池统计 rustup 委托侧存储文件数。
+pub(super) async fn count_rustup_payload_files(
+    delegate: Option<&std::sync::Arc<dyn RustupScanDelegate>>,
+    storage_root: PathBuf,
+) -> i64 {
+    let Some(delegate) = delegate.cloned() else {
+        return 0;
+    };
+    tokio::task::spawn_blocking(move || delegate.count_payload_files(&storage_root))
+        .await
+        .unwrap_or(0)
+}
+
+/// 异步判断路径是否为目录。
+pub(super) async fn path_is_dir(path: &Path) -> bool {
+    tokio::fs::metadata(path)
+        .await
+        .map(|metadata| metadata.is_dir())
+        .unwrap_or(false)
+}
+
+/// 异步判断路径是否为普通文件。
+pub(super) async fn path_is_file(path: &Path) -> bool {
+    tokio::fs::metadata(path)
+        .await
+        .map(|metadata| metadata.is_file())
+        .unwrap_or(false)
 }
 
 /// 计算文件 SHA-256。
@@ -251,12 +300,12 @@ impl LocalFileIndex {
     pub(super) fn find_unique_by_file_name(
         &self,
         file_name: &str,
-        storage_root: &Path,
+        scope: &Path,
     ) -> Option<&PathBuf> {
         let mut candidates = self
             .find_by_file_name(file_name)
             .iter()
-            .filter(|file| file.starts_with(storage_root));
+            .filter(|file| storage_relative_slash_path(file, scope).is_some());
         let first = candidates.next()?;
         if candidates.next().is_some() {
             None
@@ -281,7 +330,7 @@ pub(super) fn is_indexable_file(path: &Path) -> bool {
 }
 
 /// 按 sha256 或文件名查找本地文件。
-pub(super) fn find_local_artifact_file(
+pub(super) async fn find_local_artifact_file(
     storage_root: &Path,
     artifact: &artifact::Model,
     index: Option<&LocalFileIndex>,
@@ -290,44 +339,47 @@ pub(super) fn find_local_artifact_file(
     if let Some(index) = index {
         if let Some(found) = index
             .find_by_sha256(&artifact.sha256)
-            .filter(|path| path.starts_with(&scope))
+            .filter(|path| storage_relative_slash_path(path, &scope).is_some())
         {
-            return found
-                .strip_prefix(storage_root)
-                .ok()
-                .map(|value| value.to_string_lossy().replace('\\', "/"));
+            return storage_relative_slash_path(found, storage_root);
         }
         return index
             .find_unique_by_file_name(&artifact.file_name, &scope)
-            .and_then(|found| found.strip_prefix(storage_root).ok())
-            .map(|value| value.to_string_lossy().replace('\\', "/"));
+            .and_then(|found| storage_relative_slash_path(found, storage_root));
     }
-    let mut files = Vec::new();
-    collect_files(&scope, &mut files);
-    let mut name_match: Option<String> = None;
-    let mut name_matches = 0_usize;
-    for file in files {
-        let Ok(relative) = file.strip_prefix(storage_root) else {
-            continue;
-        };
-        let relative = relative.to_string_lossy().replace('\\', "/");
-        if file_digest(&file)
-            .map(|digest| digest.eq_ignore_ascii_case(&artifact.sha256))
-            .unwrap_or(false)
-        {
-            return Some(relative);
+    let storage_root = storage_root.to_path_buf();
+    let file_name = artifact.file_name.clone();
+    let sha256 = artifact.sha256.clone();
+    tokio::task::spawn_blocking(move || {
+        let mut files = Vec::new();
+        collect_files(&scope, &mut files);
+        let mut name_match: Option<String> = None;
+        let mut name_matches = 0_usize;
+        for file in files {
+            let Some(relative) = storage_relative_slash_path(&file, &storage_root) else {
+                continue;
+            };
+            if file_digest(&file)
+                .map(|digest| digest.eq_ignore_ascii_case(&sha256))
+                .unwrap_or(false)
+            {
+                return Some(relative);
+            }
+            if file
+                .file_name()
+                .and_then(|value| value.to_str())
+                .map(|value| value == file_name)
+                .unwrap_or(false)
+            {
+                name_matches += 1;
+                name_match = Some(relative);
+            }
         }
-        if file
-            .file_name()
-            .and_then(|value| value.to_str())
-            .map(|value| value == artifact.file_name)
-            .unwrap_or(false)
-        {
-            name_matches += 1;
-            name_match = Some(relative);
-        }
-    }
-    if name_matches == 1 { name_match } else { None }
+        if name_matches == 1 { name_match } else { None }
+    })
+    .await
+    .ok()
+    .flatten()
 }
 
 /// 按制品类型限定本地文件检索子根，避免 cargo 与 rustup 同名或同摘要文件互相误匹配。

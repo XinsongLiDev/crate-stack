@@ -119,32 +119,32 @@ pub(super) fn is_expected_inbox_file(file_type: LocalScanFileType, file: &Path) 
 }
 
 /// 归档收件箱文件。
-pub(super) fn archive_inbox_file(
+pub(super) async fn archive_inbox_file(
     root: &Path,
     file: &Path,
     archive_dir: &str,
 ) -> Result<ArchiveOutcome, AppError> {
-    let relative = relative_text(root, file);
+    let relative = relative_text(root, file)?;
     let day = cratestack_common::time::now().format("%Y%m%d").to_string();
     let target = root.join(archive_dir).join(day).join(&relative);
     ensure_under_root(root, &target)?;
-    let target = unique_archive_target(target)?;
+    let target = unique_archive_target(target).await?;
     if let Some(parent) = target.parent() {
-        std::fs::create_dir_all(parent).map_err(io_error)?;
+        tokio::fs::create_dir_all(parent).await.map_err(io_error)?;
     }
-    match std::fs::rename(file, &target) {
+    match tokio::fs::rename(file, &target).await {
         Ok(()) => Ok(ArchiveOutcome::Moved),
         Err(_) => {
-            std::fs::copy(file, &target).map_err(io_error)?;
-            std::fs::remove_file(file).map_err(io_error)?;
+            tokio::fs::copy(file, &target).await.map_err(io_error)?;
+            tokio::fs::remove_file(file).await.map_err(io_error)?;
             Ok(ArchiveOutcome::Copied)
         }
     }
 }
 
 /// 生成不冲突的归档目标路径。
-pub(super) fn unique_archive_target(target: PathBuf) -> Result<PathBuf, AppError> {
-    if !target.exists() {
+pub(super) async fn unique_archive_target(target: PathBuf) -> Result<PathBuf, AppError> {
+    if !tokio::fs::try_exists(&target).await.unwrap_or(false) {
         return Ok(target);
     }
     let parent = target.parent().map(Path::to_path_buf).unwrap_or_default();
@@ -159,7 +159,7 @@ pub(super) fn unique_archive_target(target: PathBuf) -> Result<PathBuf, AppError
     };
     for index in 1..=ARCHIVE_TARGET_RETRY {
         let candidate = parent.join(format!("{stem}-{index}{extension}"));
-        if !candidate.exists() {
+        if !tokio::fs::try_exists(&candidate).await.unwrap_or(false) {
             return Ok(candidate);
         }
     }

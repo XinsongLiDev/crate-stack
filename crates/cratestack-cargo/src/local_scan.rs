@@ -8,10 +8,10 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+use cratestack_common::path::{normalize_relative_slash_path, sanitize_file_name};
 use cratestack_common::time::Clock;
 use cratestack_common::{AppError, ErrorCode};
 use cratestack_config::Config;
-use cratestack_infra::LocalStorage;
 use cratestack_infra::collect_files;
 use cratestack_infra::entity::artifact::{
     self, Column as ArtifactColumn, Entity as ArtifactEntity,
@@ -22,6 +22,7 @@ use cratestack_infra::entity::crate_version::{
 use cratestack_infra::entity::local_scan_lease::{
     self, Column as LeaseColumn, Entity as LeaseEntity,
 };
+use cratestack_infra::{LocalStorage, paths_equal, storage_relative_slash_path};
 use cratestack_platform::job::{JobLifecycle, JobQueue, JobStatus, JobTask, JobType, JobView};
 use cratestack_platform::local_scan::{RustupScanDelegate, RustupScanFileType, RustupScanSink};
 use cratestack_platform::sha256_cache::Sha256MtimeCache;
@@ -573,7 +574,8 @@ use inbox::{
 impl LocalScanService {
     /// 创建服务。
     pub fn new(db: DatabaseConnection, storage: LocalStorage, config: Config) -> Self {
-        let sha256 = Sha256MtimeCache::new(db.clone(), &config.local_scan);
+        let sha256 =
+            Sha256MtimeCache::new(db.clone(), &config.local_scan).with_storage_root(storage.root());
         Self {
             db,
             storage,
@@ -820,13 +822,13 @@ mod tests {
         assert_eq!(response.skipped, (MAX_ITEMS + 5) as i64);
     }
 
-    #[test]
-    fn unique_archive_target_appends_index() {
+    #[tokio::test(flavor = "current_thread")]
+    async fn unique_archive_target_appends_index() {
         let dir = std::env::temp_dir().join(format!("cratestack-scan-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).expect("create dir");
         let target = dir.join("a.crate");
         std::fs::write(&target, b"x").expect("write");
-        let next = unique_archive_target(target.clone()).expect("next");
+        let next = unique_archive_target(target.clone()).await.expect("next");
         assert_eq!(next, dir.join("a-1.crate"));
         std::fs::remove_dir_all(&dir).expect("cleanup");
     }

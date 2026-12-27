@@ -49,7 +49,10 @@ fn service(state: &AppState) -> Result<LocalScanService, ApiError> {
 async fn get_config(
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<ApiResult<LocalScanConfigResponse>>, ApiError> {
-    let response = service(&state)?.config_view().map_err(ApiError::from)?;
+    let response = service(&state)?
+        .config_view()
+        .await
+        .map_err(ApiError::from)?;
     Ok(Json(ApiResult::ok(
         response,
         current_request_id().into_string(),

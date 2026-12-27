@@ -313,7 +313,11 @@ fn safe_segments_only_contain_zip_safe_characters() {
             "{sample:?} 规整后仍含不安全字符：{segment:?}"
         );
         if !sample.trim().is_empty() {
-            assert_eq!(segment.chars().count(), sample.trim().chars().count());
+            if sample == ".." {
+                assert_eq!(segment, "file");
+            } else {
+                assert_eq!(segment.chars().count(), sample.trim().chars().count());
+            }
         }
     }
 }

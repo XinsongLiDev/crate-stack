@@ -355,21 +355,27 @@ impl ChunkUploadService {
     ///
     /// 路由层把 multipart 字段直接流式写到这里，随后 `upload_chunk` 在同一目录内
     /// rename 成最终文件名，全程只写一遍字节；中途失败留下的临时文件随会话 TTL 一起清理。
-    pub fn chunk_staging_path(
+    pub async fn chunk_staging_path(
         &self,
         upload_id: &str,
         chunk_index: i32,
     ) -> Result<PathBuf, AppError> {
-        validate_upload_id(upload_id)?;
-        if chunk_index < 0 {
-            return Err(AppError::new(ErrorCode::CargoExportFileNameInvalid));
-        }
-        let path = chunk_path(&self.storage, upload_id, chunk_index)?
-            .with_extension(format!("part.tmp-{}", uuid::Uuid::new_v4()));
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).map_err(|error| io_error(parent, error))?;
-        }
-        Ok(path)
+        let storage = self.storage.clone();
+        let upload_id = upload_id.to_owned();
+        tokio::task::spawn_blocking(move || {
+            validate_upload_id(&upload_id)?;
+            if chunk_index < 0 {
+                return Err(AppError::new(ErrorCode::CargoExportFileNameInvalid));
+            }
+            let path = chunk_path(&storage, &upload_id, chunk_index)?
+                .with_extension(format!("part.tmp-{}", uuid::Uuid::new_v4()));
+            if let Some(parent) = path.parent() {
+                fs::create_dir_all(parent).map_err(|error| io_error(parent, error))?;
+            }
+            Ok(path)
+        })
+        .await
+        .map_err(join_error)?
     }
 
     /// 上传单个分片，落盘完成后源文件即被删除。

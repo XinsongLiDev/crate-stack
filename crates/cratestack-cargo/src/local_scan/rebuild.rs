@@ -8,7 +8,7 @@ impl LocalScanService {
         &self,
         request: &LocalScanRequest,
     ) -> Result<LocalScanResponse, AppError> {
-        let storage_root = self.resolve_storage_root(request)?;
+        let storage_root = self.resolve_storage_root(request).await?;
         let mut accumulator = LocalScanAccumulator::new(
             LocalScanType::RebuildMetadata,
             to_slash_path(&storage_root),
@@ -37,18 +37,14 @@ impl LocalScanService {
         &self,
         request: &LocalScanRequest,
     ) -> Result<LocalScanResponse, AppError> {
-        let storage_root = self.resolve_storage_root(request)?;
+        let storage_root = self.resolve_storage_root(request).await?;
         let mut accumulator = LocalScanAccumulator::new(
             LocalScanType::StorageReconcile,
             to_slash_path(&storage_root),
             request.dry_run(),
         );
-        let indexed_files = count_crate_files(&storage_root.join("cargo"))
-            + self
-                .rustup
-                .as_ref()
-                .map(|delegate| delegate.count_payload_files(&storage_root))
-                .unwrap_or(0);
+        let indexed_files = count_crate_files(storage_root.join("cargo")).await
+            + count_rustup_payload_files(self.rustup.as_ref(), storage_root.clone()).await;
         let remove_missing_records = indexed_files > 0;
         if !remove_missing_records {
             accumulator.record_skipped(
@@ -95,7 +91,7 @@ impl LocalScanService {
     /// 失败时在错误消息里给出实际解析出的绝对路径、缺失的子目录与当前进程工作目录：
     /// `storage.root` 是相对路径时按工作目录解析，报错只给固定文案会让用户无法判断
     /// 是「路径配错」还是「目录为空」。
-    pub(super) fn resolve_storage_root(
+    pub(super) async fn resolve_storage_root(
         &self,
         request: &LocalScanRequest,
     ) -> Result<PathBuf, AppError> {
@@ -104,7 +100,7 @@ impl LocalScanService {
             && !requested.trim().is_empty()
         {
             let requested = std::path::absolute(Path::new(requested.trim())).map_err(io_error)?;
-            if requested != configured {
+            if !paths_equal(&requested, &configured) {
                 return Err(AppError::with_message(
                     ErrorCode::DefaultProxyBindingDeleteDenied,
                     format!(
@@ -115,25 +111,25 @@ impl LocalScanService {
                 ));
             }
         }
-        if !configured.is_dir() {
+        if !path_is_dir(&configured).await {
             return Err(AppError::with_message(
                 ErrorCode::CargoRepositoryExportFileCorrupted,
                 format!(
                     "存储根目录不存在：{}（{}）",
                     display_path(&configured),
-                    storage_root_hint()
+                    storage_root_hint().await
                 ),
             ));
         }
-        let has_cargo = configured.join("cargo").is_dir();
-        let has_rustup = configured.join("rustup").is_dir();
+        let has_cargo = path_is_dir(&configured.join("cargo")).await;
+        let has_rustup = path_is_dir(&configured.join("rustup")).await;
         if !has_cargo && !has_rustup {
             return Err(AppError::with_message(
                 ErrorCode::CargoRepositoryExportFileCorrupted,
                 format!(
                     "存储根目录下既没有 cargo/ 也没有 rustup/：{}（{}）",
                     display_path(&configured),
-                    storage_root_hint()
+                    storage_root_hint().await
                 ),
             ));
         }
@@ -194,11 +190,23 @@ impl LocalScanService {
         index: Option<&LocalFileIndex>,
     ) -> Result<(), AppError> {
         accumulator.increment_scanned();
-        let mut relative = artifact.storage_path.replace('\\', "/");
-        let mut path = storage_root.join(&relative);
+        let stored_relative = normalize_relative_slash_path(artifact.storage_path.trim()).ok();
+        let mut relative = stored_relative
+            .clone()
+            .unwrap_or_else(|| invalid_storage_path_label(Path::new(&artifact.storage_path)));
+        let mut path = stored_relative
+            .as_ref()
+            .map(|relative| storage_root.join(relative));
         let mut repaired = false;
-        if ensure_under_root(storage_root, &path).is_err() || !path.is_file() {
-            match find_local_artifact_file(storage_root, artifact, index) {
+        let mut exists = false;
+        if let Some(candidate) = path.as_deref()
+            && ensure_under_root(storage_root, candidate).is_ok()
+            && path_is_file(candidate).await
+        {
+            exists = true;
+        }
+        if !exists {
+            match find_local_artifact_file(storage_root, artifact, index).await {
                 None => {
                     let scope = artifact_scope_root(storage_root, artifact.kind);
                     let conflicts = index
@@ -223,6 +231,7 @@ impl LocalScanService {
                             storage_root,
                             artifact,
                             &relative,
+                            stored_relative.as_deref(),
                             accumulator,
                             remove_missing_records,
                         )
@@ -230,14 +239,22 @@ impl LocalScanService {
                 }
                 Some(found) => {
                     relative = found;
-                    path = storage_root.join(&relative);
+                    path = Some(storage_root.join(&relative));
                     repaired = true;
                 }
             }
         }
+        let Some(path) = path.as_deref() else {
+            accumulator.record_failed(
+                relative,
+                LocalScanFileType::MetadataRecord,
+                "制品存储路径不合法且无法在本地存储中定位",
+            );
+            return Ok(());
+        };
         let write_cache = !accumulator.dry_run;
-        let sha256 = self.sha256.sha256(&path, write_cache).await?;
-        let size_bytes = file_size(&path);
+        let sha256 = self.sha256.sha256(path, write_cache).await?;
+        let size_bytes = file_size(path).await;
         let file_name = path
             .file_name()
             .and_then(|value| value.to_str())
@@ -307,9 +324,9 @@ impl LocalScanService {
             );
         }
         if artifact.kind == ARTIFACT_KIND_CARGO_CRATE {
-            self.ensure_crate_version_for_path(&updated, &path, &relative, &sha256, accumulator)
+            self.ensure_crate_version_for_path(&updated, path, &relative, &sha256, accumulator)
                 .await?;
-            self.sync_crate_version_storage_path(&updated, &path, &relative, accumulator)
+            self.sync_crate_version_storage_path(&updated, path, &relative, accumulator)
                 .await?;
         }
         Ok(())
@@ -321,16 +338,14 @@ impl LocalScanService {
         storage_root: &Path,
         artifact: &artifact::Model,
         relative: &str,
+        stored_relative: Option<&str>,
         accumulator: &mut LocalScanAccumulator,
         remove_missing_records: bool,
     ) -> Result<(), AppError> {
         let has_kind_files = match artifact.kind {
-            ARTIFACT_KIND_CARGO_CRATE => count_crate_files(&storage_root.join("cargo")) > 0,
+            ARTIFACT_KIND_CARGO_CRATE => count_crate_files(storage_root.join("cargo")).await > 0,
             2 => {
-                self.rustup
-                    .as_ref()
-                    .map(|delegate| delegate.count_payload_files(storage_root))
-                    .unwrap_or(0)
+                count_rustup_payload_files(self.rustup.as_ref(), storage_root.to_path_buf()).await
                     > 0
             }
             _ => false,
@@ -351,11 +366,12 @@ impl LocalScanService {
             );
             return Ok(());
         }
-        if artifact.kind == ARTIFACT_KIND_CARGO_CRATE {
-            let normalized = artifact.storage_path.replace('\\', "/");
-            let registry = infer_registry_code(&normalized, DEFAULT_REGISTRY);
+        if artifact.kind == ARTIFACT_KIND_CARGO_CRATE
+            && let Some(normalized) = stored_relative
+        {
+            let registry = infer_registry_code(normalized, DEFAULT_REGISTRY);
             VersionEntity::delete_many()
-                .filter(VersionColumn::StoragePath.eq(normalized.as_str()))
+                .filter(VersionColumn::StoragePath.eq(normalized))
                 .filter(VersionColumn::RegistryCode.eq(registry.as_str()))
                 .exec(&self.db)
                 .await
@@ -396,7 +412,7 @@ impl LocalScanService {
         else {
             return Ok(());
         };
-        let size_bytes = file_size(path);
+        let size_bytes = file_size(path).await;
         let file_name = path
             .file_name()
             .and_then(|value| value.to_str())
@@ -443,18 +459,24 @@ impl LocalScanService {
         storage_root: &Path,
         dry_run: bool,
     ) -> Result<LocalFileIndex, AppError> {
-        let mut files = Vec::new();
-        for root in [
+        let roots = vec![
             storage_root.join("cargo"),
             storage_root.join("rustup").join("dist-cache"),
             storage_root.join("rustup").join("uploads"),
-        ] {
-            if root.is_dir() {
-                collect_files(&root, &mut files);
+        ];
+        let files = tokio::task::spawn_blocking(move || {
+            let mut files = Vec::new();
+            for root in roots {
+                if root.is_dir() {
+                    collect_files(&root, &mut files);
+                }
             }
-        }
-        files.retain(|path| is_indexable_file(path));
-        files.sort();
+            files.retain(|path| is_indexable_file(path));
+            files.sort();
+            files
+        })
+        .await
+        .map_err(|error| AppError::new(ErrorCode::InternalError).with_source(error))?;
         let digests = self.sha256.index_files_by_sha256(&files, !dry_run).await?;
         Ok(LocalFileIndex::from_digests(digests))
     }
@@ -466,21 +488,26 @@ impl LocalScanService {
         accumulator: &mut LocalScanAccumulator,
     ) -> Result<(), AppError> {
         let cargo_root = storage_root.join("cargo");
-        if !cargo_root.is_dir() {
+        if !path_is_dir(&cargo_root).await {
             return Ok(());
         }
-        let mut files = Vec::new();
-        collect_crate_files(&cargo_root, &mut files);
-        files.sort();
+        let files = tokio::task::spawn_blocking(move || {
+            let mut files = Vec::new();
+            collect_crate_files(&cargo_root, &mut files);
+            files.sort();
+            files
+        })
+        .await
+        .map_err(|error| AppError::new(ErrorCode::InternalError).with_source(error))?;
         for file in files {
             accumulator.increment_scanned();
-            let relative = match file.strip_prefix(storage_root) {
-                Ok(value) => value.to_string_lossy().replace('\\', "/"),
-                Err(_) => {
+            let relative = match storage_relative_slash_path(&file, storage_root) {
+                Some(value) => value,
+                None => {
                     accumulator.record_failed(
-                        to_slash_path(&file),
+                        invalid_storage_path_label(&file),
                         LocalScanFileType::CargoCrate,
-                        "文件不在存储根目录内",
+                        "文件不在存储根目录内或包含不合法路径段",
                     );
                     continue;
                 }
@@ -504,7 +531,7 @@ impl LocalScanService {
     ) -> Result<(), AppError> {
         let write_cache = !accumulator.dry_run;
         let sha256 = self.sha256.sha256(file, write_cache).await?;
-        let size_bytes = file_size(file);
+        let size_bytes = file_size(file).await;
         let existing = ArtifactEntity::find()
             .filter(ArtifactColumn::Kind.eq(ARTIFACT_KIND_CARGO_CRATE))
             .filter(ArtifactColumn::Sha256.eq(sha256.as_str()))
@@ -694,14 +721,18 @@ impl LocalScanService {
     ) -> Result<Vec<String>, AppError> {
         let mut registries = vec![DEFAULT_REGISTRY.to_owned()];
         let cargo_root = storage_root.join("cargo");
-        if cargo_root.is_dir() {
+        let files = tokio::task::spawn_blocking(move || {
             let mut files = Vec::new();
-            collect_crate_files(&cargo_root, &mut files);
-            for file in files {
-                if let Ok(relative) = file.strip_prefix(storage_root) {
-                    let relative = relative.to_string_lossy().replace('\\', "/");
-                    registries.push(infer_registry_code(&relative, DEFAULT_REGISTRY));
-                }
+            if cargo_root.is_dir() {
+                collect_crate_files(&cargo_root, &mut files);
+            }
+            files
+        })
+        .await
+        .map_err(|error| AppError::new(ErrorCode::InternalError).with_source(error))?;
+        for file in files {
+            if let Some(relative) = storage_relative_slash_path(&file, storage_root) {
+                registries.push(infer_registry_code(&relative, DEFAULT_REGISTRY));
             }
         }
         let existing = VersionEntity::find()
@@ -730,10 +761,14 @@ fn display_path(path: &Path) -> String {
 }
 
 /// 存储根配置提示：说明相对路径的解析基准与覆盖方式。
-fn storage_root_hint() -> String {
-    let cwd = std::env::current_dir()
+async fn storage_root_hint() -> String {
+    let cwd = tokio::task::spawn_blocking(|| std::env::current_dir().ok())
+        .await
+        .ok()
+        .flatten();
+    let cwd = cwd
         .map(|dir| to_slash_path(&dir))
-        .unwrap_or_else(|_| "未知".to_owned());
+        .unwrap_or_else(|| "未知".to_owned());
     format!(
         "storage.root 为相对路径时按进程工作目录解析，当前工作目录为 {cwd}，可用环境变量 CRATESTACK_STORAGE__ROOT 指定绝对路径"
     )

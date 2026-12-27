@@ -134,7 +134,7 @@ impl CargoCrateImportTaskService {
         job_id: i64,
     ) -> Result<ArtifactImportResponse, AppError> {
         let request: CrateImportTaskRequest = task::parse_request(job, TASK_LABEL)?;
-        let files = self.resolve_files(&request)?;
+        let files = self.resolve_files(&request).await?;
         let service = CargoRepositoryImportService::new(
             self.db.clone(),
             self.storage.clone(),
@@ -148,18 +148,29 @@ impl CargoCrateImportTaskService {
     }
 
     /// 把暂存相对路径还原为绝对路径。
-    fn resolve_files(
+    async fn resolve_files(
         &self,
         request: &CrateImportTaskRequest,
     ) -> Result<Vec<(String, PathBuf)>, AppError> {
-        request
+        let storage = self.storage.clone();
+        let files = request
             .files
             .iter()
-            .map(|file| {
-                let path = self.storage.resolve(Path::new(&file.path))?;
-                Ok((file.name.clone(), path))
-            })
-            .collect()
+            .map(|file| (file.name.clone(), file.path.clone()))
+            .collect::<Vec<_>>();
+        tokio::task::spawn_blocking(move || {
+            files
+                .into_iter()
+                .map(|(name, raw)| {
+                    let normalized = cratestack_common::normalize_relative_slash_path(&raw)
+                        .map_err(|_| AppError::new(ErrorCode::CargoExportFileNameInvalid))?;
+                    let path = storage.resolve(Path::new(&normalized))?;
+                    Ok((name, path))
+                })
+                .collect()
+        })
+        .await
+        .map_err(|error| AppError::new(ErrorCode::InternalError).with_source(error))?
     }
 }
 

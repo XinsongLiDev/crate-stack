@@ -151,7 +151,7 @@ impl CargoBundlePackTaskService {
         let job = task::require_job(self, job_id).await?;
         task::ensure_success(&job, ErrorCode::ArtifactDuplicate)?;
         let result = read_result(&job)?;
-        let path = self.resolve(&result.relative_path)?;
+        let path = self.resolve(&result.relative_path).await?;
         let file_name = if result.file_name.trim().is_empty() {
             path.file_name()
                 .and_then(|value| value.to_str())
@@ -180,37 +180,55 @@ impl CargoBundlePackTaskService {
     /// 读取请求、还原暂存路径并执行打包。
     async fn pack_all(&self, job: &job::Model) -> Result<CargoBundlePackTaskResult, AppError> {
         let request: BundlePackTaskRequest = task::parse_request(job, TASK_LABEL)?;
-        let files = self.resolve_files(&request)?;
+        let files = self.resolve_files(&request).await?;
         let outcome = self.export.pack(Some(&request.registry_code), files).await;
         remove_staged(&self.storage, &request.staged_paths()).await;
         outcome.map(CargoBundlePackTaskResult::from_packed)
     }
 
     /// 把暂存相对路径还原为绝对路径。
-    fn resolve_files(
+    async fn resolve_files(
         &self,
         request: &BundlePackTaskRequest,
     ) -> Result<Vec<(String, PathBuf)>, AppError> {
-        request
+        let storage = self.storage.clone();
+        let files = request
             .files
             .iter()
-            .map(|file| {
-                let path = self.storage.resolve(Path::new(&file.path))?;
-                Ok((file.name.clone(), path))
-            })
-            .collect()
+            .map(|file| (file.name.clone(), file.path.clone()))
+            .collect::<Vec<_>>();
+        tokio::task::spawn_blocking(move || {
+            files
+                .into_iter()
+                .map(|(name, raw)| {
+                    let normalized = cratestack_common::normalize_relative_slash_path(&raw)
+                        .map_err(|_| AppError::new(ErrorCode::CargoExportFileNameInvalid))?;
+                    let path = storage.resolve(Path::new(&normalized))?;
+                    Ok((name, path))
+                })
+                .collect()
+        })
+        .await
+        .map_err(|error| AppError::new(ErrorCode::InternalError).with_source(error))?
     }
 
     /// 解析产物路径，文件不存在时报「任务尚未完成」。
-    fn resolve(&self, relative_path: &str) -> Result<PathBuf, AppError> {
-        let path = self
-            .storage
-            .resolve(Path::new(relative_path))
-            .map_err(|_| AppError::new(ErrorCode::ArtifactDuplicate))?;
-        if !path.is_file() {
-            return Err(AppError::new(ErrorCode::ArtifactDuplicate));
-        }
-        Ok(path)
+    async fn resolve(&self, relative_path: &str) -> Result<PathBuf, AppError> {
+        let storage = self.storage.clone();
+        let relative_path = relative_path.to_owned();
+        tokio::task::spawn_blocking(move || {
+            let normalized = cratestack_common::normalize_relative_slash_path(&relative_path)
+                .map_err(|_| AppError::new(ErrorCode::ArtifactDuplicate))?;
+            let path = storage
+                .resolve(Path::new(&normalized))
+                .map_err(|_| AppError::new(ErrorCode::ArtifactDuplicate))?;
+            if !path.is_file() {
+                return Err(AppError::new(ErrorCode::ArtifactDuplicate));
+            }
+            Ok(path)
+        })
+        .await
+        .map_err(|error| AppError::new(ErrorCode::InternalError).with_source(error))?
     }
 }
 
