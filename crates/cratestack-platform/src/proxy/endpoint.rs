@@ -6,7 +6,7 @@
 
 use std::path::{Component, Path, PathBuf};
 
-use cratestack_common::{AppError, ErrorCode};
+use cratestack_common::{AppError, ErrorCode, validate_relative_path};
 use cratestack_config::ProxyCacheConfig;
 use cratestack_infra::entity::{proxy_repository, repository_proxy_binding};
 use sha2::{Digest, Sha256};
@@ -500,17 +500,17 @@ fn ttl(value: u64) -> u64 {
 
 /// 归一相对路径：拒绝绝对路径、上级目录引用与空路径。
 fn normalize_relative(path: &Path) -> Result<PathBuf, AppError> {
+    validate_relative_path(path).map_err(|error| {
+        AppError::with_message(
+            ErrorCode::CargoExportFileNameInvalid,
+            format!("代理缓存路径不合法: {error}"),
+        )
+        .with_source(error)
+    })?;
     let mut normalized = PathBuf::new();
     for component in path.components() {
-        match component {
-            Component::Normal(part) => normalized.push(part),
-            Component::CurDir => {}
-            _ => {
-                return Err(AppError::with_message(
-                    ErrorCode::CargoExportFileNameInvalid,
-                    "代理缓存路径不能逃逸缓存根目录",
-                ));
-            }
+        if let Component::Normal(part) = component {
+            normalized.push(part);
         }
     }
     if normalized.as_os_str().is_empty() {
@@ -618,5 +618,29 @@ mod tests {
         )
         .expect_err("must reject");
         assert_eq!(error.code(), ErrorCode::CargoExportFileNameInvalid);
+    }
+
+    #[test]
+    fn cache_request_rejects_windows_unsafe_segment() {
+        for path in [
+            "cargo/CON/index",
+            "cargo/tail./a",
+            "cargo/a:b",
+            "cargo\\con",
+        ] {
+            let error = ProxyCacheRequest::new(
+                ProxyCacheNamespace::CargoIndex,
+                "hosted",
+                "cargo/proxy-cache/hosted/index",
+                path,
+                None,
+            )
+            .expect_err("应拒绝 Windows 不安全路径");
+            assert_eq!(
+                error.code(),
+                ErrorCode::CargoExportFileNameInvalid,
+                "{path}"
+            );
+        }
     }
 }

@@ -1,0 +1,296 @@
+//! 跨平台路径校验与文件名清洗。
+//!
+//! 数据库与协议中持久化的路径统一使用 `/` 分隔的相对路径。本模块提供
+//! Windows 与 Linux 都安全的路径段校验：拒绝绝对路径、上级目录引用、
+//! Windows 非法字符、控制字符、尾点/空格与保留设备名。
+
+use std::path::{Component, Path};
+
+use thiserror::Error;
+
+/// 路径校验错误。
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum PathValidationError {
+    /// 路径为空。
+    #[error("路径不能为空")]
+    Empty,
+    /// 路径是绝对路径。
+    #[error("路径必须是相对路径")]
+    Absolute,
+    /// 路径包含 `..` 段。
+    #[error("路径不能包含上级目录引用")]
+    ParentReference,
+    /// 路径段为 `.`。
+    #[error("路径段不能为 .")]
+    DotSegment,
+    /// 斜杠路径包含空段（如 `a//b` 或前后导斜杠）。
+    #[error("路径不能包含空段")]
+    EmptySegment,
+    /// 路径段包含 Windows 非法字符或控制字符。
+    #[error("路径段包含非法字符: {0}")]
+    InvalidCharacter(String),
+    /// 路径段以点或空格结尾（Windows 会静默去掉）。
+    #[error("路径段不能以点或空格结尾: {0}")]
+    TrailingDotOrSpace(String),
+    /// 路径段命中 Windows 保留设备名。
+    #[error("路径段使用了 Windows 保留设备名: {0}")]
+    ReservedDeviceName(String),
+    /// 路径段不是合法 UTF-8。
+    #[error("路径不是合法的 UTF-8")]
+    InvalidUtf8,
+}
+
+/// 判断路径段是否命中 Windows 保留设备名（忽略大小写与扩展名）。
+pub fn is_windows_reserved_device_name(segment: &str) -> bool {
+    let trimmed = segment.trim_end_matches([' ', '.']);
+    let base = trimmed.split('.').next().unwrap_or(trimmed);
+    let upper = base.to_ascii_uppercase();
+    match upper.as_str() {
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$" => true,
+        other => {
+            let bytes = other.as_bytes();
+            bytes.len() == 4
+                && (bytes.starts_with(b"COM") || bytes.starts_with(b"LPT"))
+                && bytes[3].is_ascii_digit()
+                && bytes[3] != b'0'
+        }
+    }
+}
+
+/// 校验单个路径段（不含 `/` 与 `\` 分隔符）在两个平台都安全。
+pub fn validate_path_segment(segment: &str) -> Result<(), PathValidationError> {
+    if segment.is_empty() {
+        return Err(PathValidationError::Empty);
+    }
+    if segment == "." {
+        return Err(PathValidationError::DotSegment);
+    }
+    if segment == ".." {
+        return Err(PathValidationError::ParentReference);
+    }
+    if segment.chars().any(|ch| {
+        ch.is_control() || matches!(ch, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*')
+    }) {
+        return Err(PathValidationError::InvalidCharacter(segment.to_owned()));
+    }
+    if segment.ends_with('.') || segment.ends_with(' ') {
+        return Err(PathValidationError::TrailingDotOrSpace(segment.to_owned()));
+    }
+    if is_windows_reserved_device_name(segment) {
+        return Err(PathValidationError::ReservedDeviceName(segment.to_owned()));
+    }
+    Ok(())
+}
+
+/// 校验相对 `Path`：允许 `.` 段（调用方归一化时丢弃），拒绝绝对路径、`..`、
+/// 非 UTF-8 与不安全的路径段。空路径返回 `Empty`。
+pub fn validate_relative_path(path: &Path) -> Result<(), PathValidationError> {
+    if path.as_os_str().is_empty() {
+        return Err(PathValidationError::Empty);
+    }
+    let mut has_component = false;
+    for component in path.components() {
+        match component {
+            Component::Normal(part) => {
+                has_component = true;
+                let Some(text) = part.to_str() else {
+                    return Err(PathValidationError::InvalidUtf8);
+                };
+                validate_path_segment(text)?;
+            }
+            Component::CurDir => {}
+            Component::ParentDir => return Err(PathValidationError::ParentReference),
+            Component::RootDir | Component::Prefix(_) => {
+                return Err(PathValidationError::Absolute);
+            }
+        }
+    }
+    if !has_component {
+        return Err(PathValidationError::Empty);
+    }
+    Ok(())
+}
+
+/// 校验严格的正斜杠相对路径：不允许空段、`.`、`..`、反斜杠与不安全路径段。
+pub fn validate_relative_slash_path(value: &str) -> Result<(), PathValidationError> {
+    if value.is_empty() {
+        return Err(PathValidationError::Empty);
+    }
+    for segment in value.split('/') {
+        if segment.is_empty() {
+            return Err(PathValidationError::EmptySegment);
+        }
+        validate_path_segment(segment)?;
+    }
+    Ok(())
+}
+
+/// 归一化正斜杠相对路径：反斜杠转 `/`，跳过空段与 `.`，拒绝 `..` 与不安全路径段。
+pub fn normalize_relative_slash_path(value: &str) -> Result<String, PathValidationError> {
+    let mut parts: Vec<&str> = Vec::new();
+    for segment in value.split(['/', '\\']) {
+        match segment {
+            "" | "." => continue,
+            ".." => return Err(PathValidationError::ParentReference),
+            other => {
+                validate_path_segment(other)?;
+                parts.push(other);
+            }
+        }
+    }
+    if parts.is_empty() {
+        return Err(PathValidationError::Empty);
+    }
+    Ok(parts.join("/"))
+}
+
+/// 把任意文件名文本清洗成 Windows 与 Linux 都安全的单段文件名。
+///
+/// 非法字符与控制字符替换为 `_`，去掉结尾的点与空格；保留设备名与 `.`/`..`
+/// 等退化结果加上 `_` 前缀或回退到 `fallback`。
+pub fn sanitize_file_name(raw: &str, fallback: &str) -> String {
+    let sanitized = sanitize_core(raw);
+    if !sanitized.is_empty() {
+        return avoid_reserved(sanitized);
+    }
+    let fallback = sanitize_core(fallback);
+    if fallback.is_empty() {
+        "file".to_owned()
+    } else {
+        avoid_reserved(fallback)
+    }
+}
+
+fn sanitize_core(raw: &str) -> String {
+    let replaced: String = raw
+        .chars()
+        .map(|ch| {
+            if ch.is_control() || matches!(ch, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*')
+            {
+                '_'
+            } else {
+                ch
+            }
+        })
+        .collect();
+    replaced.trim_end_matches([' ', '.']).to_owned()
+}
+
+fn avoid_reserved(mut value: String) -> String {
+    if value == "." || value == ".." || is_windows_reserved_device_name(&value) {
+        value.insert(0, '_');
+    }
+    value
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_windows_invalid_segments() {
+        for segment in ["con", "CON.txt", "lpt1", "nul.tar.gz", "aux", "prn"] {
+            assert!(
+                matches!(
+                    validate_path_segment(segment),
+                    Err(PathValidationError::ReservedDeviceName(_))
+                ),
+                "{segment}"
+            );
+        }
+        for segment in [
+            "a:b", "a*b", "a?b", "a<b", "a>b", "a|b", "a\"b", "a\nb", "a\\b", "a/b",
+        ] {
+            assert!(
+                matches!(
+                    validate_path_segment(segment),
+                    Err(PathValidationError::InvalidCharacter(_))
+                ),
+                "{segment}"
+            );
+        }
+        for segment in ["tail.", "tail "] {
+            assert!(
+                matches!(
+                    validate_path_segment(segment),
+                    Err(PathValidationError::TrailingDotOrSpace(_))
+                ),
+                "{segment}"
+            );
+        }
+        assert!(validate_path_segment("channel-rust-1.99.0.toml").is_ok());
+        assert!(validate_path_segment("x86_64-unknown-linux-gnu").is_ok());
+        assert!(validate_path_segment("console").is_ok());
+    }
+
+    #[test]
+    fn validates_relative_paths() {
+        assert!(validate_relative_path(Path::new("cargo/hosted/a.crate")).is_ok());
+        assert_eq!(
+            validate_relative_path(Path::new("../a")),
+            Err(PathValidationError::ParentReference)
+        );
+        assert_eq!(
+            validate_relative_path(Path::new("/abs/a")),
+            Err(PathValidationError::Absolute)
+        );
+        assert_eq!(
+            validate_relative_path(Path::new("")),
+            Err(PathValidationError::Empty)
+        );
+        assert!(matches!(
+            validate_relative_path(Path::new("a/con.txt")),
+            Err(PathValidationError::ReservedDeviceName(_))
+        ));
+    }
+
+    #[test]
+    fn slash_paths_are_strict_or_normalized() {
+        assert!(validate_relative_slash_path("cargo/hosted/a.crate").is_ok());
+        assert_eq!(
+            validate_relative_slash_path("a//b"),
+            Err(PathValidationError::EmptySegment)
+        );
+        assert_eq!(
+            validate_relative_slash_path("a/./b"),
+            Err(PathValidationError::DotSegment)
+        );
+        assert_eq!(
+            normalize_relative_slash_path("./dist//a/./b/").as_deref(),
+            Ok("dist/a/b")
+        );
+        assert_eq!(
+            normalize_relative_slash_path("dist\\a\\b").as_deref(),
+            Ok("dist/a/b")
+        );
+        assert_eq!(
+            normalize_relative_slash_path("dist/../secret"),
+            Err(PathValidationError::ParentReference)
+        );
+        assert_eq!(
+            normalize_relative_slash_path("./"),
+            Err(PathValidationError::Empty)
+        );
+        assert!(matches!(
+            normalize_relative_slash_path("cargo/con/index"),
+            Err(PathValidationError::ReservedDeviceName(_))
+        ));
+    }
+
+    #[test]
+    fn sanitizes_file_names_for_both_platforms() {
+        assert_eq!(
+            sanitize_file_name("demo-1.0.0.crate", "upload.crate"),
+            "demo-1.0.0.crate"
+        );
+        assert_eq!(
+            sanitize_file_name("a<b>:c|d?e*.txt", "f"),
+            "a_b__c_d_e_.txt"
+        );
+        assert_eq!(sanitize_file_name("name. ", "f"), "name");
+        assert_eq!(sanitize_file_name("con.txt", "f"), "_con.txt");
+        assert_eq!(sanitize_file_name("..", "f"), "f");
+        assert_eq!(sanitize_file_name("", "upload.crate"), "upload.crate");
+        assert_eq!(sanitize_file_name("a\\b/c", "f"), "a_b_c");
+    }
+}

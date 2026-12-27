@@ -6,7 +6,7 @@
 use std::path::Path;
 
 use cratestack_common::time::Clock;
-use cratestack_common::{AppError, ErrorCode};
+use cratestack_common::{AppError, ErrorCode, normalize_relative_slash_path};
 use cratestack_infra::db::error::is_unique_violation;
 use cratestack_infra::entity::proxy_cache_entry;
 use cratestack_infra::storage::{LocalStorage, StoredObject};
@@ -265,14 +265,17 @@ impl ProxyCacheMetadataService {
         for batch in paths.chunks(BATCH_SIZE) {
             let candidates: Vec<String> = batch
                 .iter()
-                .map(|value| normalize_path_key(value))
-                .filter(|value| !value.is_empty())
+                .filter_map(|value| normalize_path_key(value).ok())
                 .collect();
             if candidates.is_empty() {
                 continue;
             }
             match domain_paths(&self.db, &candidates).await {
-                Ok(found) => referenced.extend(found.into_iter().map(|v| normalize_path_key(&v))),
+                Ok(found) => referenced.extend(
+                    found
+                        .into_iter()
+                        .filter_map(|v| normalize_path_key(&v).ok()),
+                ),
                 Err(error) => {
                     tracing::warn!(
                         error = %error,
@@ -455,24 +458,16 @@ fn map_db_error(operation: &'static str, error: sea_orm::DbErr) -> AppError {
     .with_source(error)
 }
 
-/// 存储相对路径归一化：统一正斜杠并去掉 `.` 段。
-///
-pub fn normalize_path_key(value: &str) -> String {
-    let trimmed = value.trim().replace('\\', "/");
-    if trimmed.is_empty() {
-        return String::new();
-    }
-    let mut parts: Vec<&str> = Vec::new();
-    for part in trimmed.split('/') {
-        match part {
-            "" | "." => continue,
-            ".." => {
-                parts.pop();
-            }
-            other => parts.push(other),
-        }
-    }
-    parts.join("/")
+/// 存储相对路径归一化：统一正斜杠、去掉空段与 `.` 段，并拒绝 `..` 与
+/// Windows 不安全路径段（保留设备名、尾点/尾空格、非法字符）。
+pub fn normalize_path_key(value: &str) -> Result<String, AppError> {
+    normalize_relative_slash_path(value.trim()).map_err(|error| {
+        AppError::with_message(
+            ErrorCode::CargoExportFileNameInvalid,
+            format!("存储相对路径不合法: {error}"),
+        )
+        .with_source(error)
+    })
 }
 
 /// 在领域表中查找给定存储路径的引用情况。
@@ -519,6 +514,24 @@ mod tests {
     fn positive_ttl_falls_back_to_one_millisecond() {
         assert_eq!(positive_millis(0), 1);
         assert_eq!(positive_millis(1_800_000), 1_800_000);
+    }
+
+    #[test]
+    fn path_key_normalizes_and_rejects_escape_or_windows_unsafe_segments() {
+        assert_eq!(
+            normalize_path_key(" cargo\\proxy/./demo//a ").expect("合法相对路径"),
+            "cargo/proxy/demo/a"
+        );
+        for invalid in [
+            "../escape",
+            "cargo/../escape",
+            "cargo/CON/index",
+            "cargo/aux",
+            "cargo/tail./a",
+            "",
+        ] {
+            assert!(normalize_path_key(invalid).is_err(), "{invalid} 应被拒绝");
+        }
     }
 
     #[test]

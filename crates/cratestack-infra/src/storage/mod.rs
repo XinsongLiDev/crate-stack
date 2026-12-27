@@ -14,6 +14,7 @@ use std::io::{BufWriter, Read, Write};
 use std::path::{Component, Path, PathBuf};
 
 use cratestack_common::{AppError, ErrorCode};
+use cratestack_common::{validate_path_segment, validate_relative_path};
 use tempfile::{NamedTempFile, TempPath};
 
 pub mod capacity;
@@ -80,9 +81,13 @@ pub struct LocalStorage {
 
 impl LocalStorage {
     /// 以存储根目录与 fsync 开关构造。
+    ///
+    /// 存储根目录在构造时绝对化并做词法归一（不访问文件系统），避免运行期
+    /// 工作目录变化导致 `root()` 与解析结果不一致。
     pub fn new(root: impl Into<PathBuf>, fsync: bool) -> Self {
+        let root = root.into();
         Self {
-            root: root.into(),
+            root: absolutize_lossy(&root),
             fsync,
         }
     }
@@ -336,6 +341,18 @@ fn absolute(path: &Path) -> Result<PathBuf, AppError> {
     Ok(normalize(&base))
 }
 
+/// 构造期把根目录绝对化并做词法归一；无法读取当前目录时保留相对形式，
+/// 由后续的 `resolve` 返回明确错误。
+fn absolutize_lossy(path: &Path) -> PathBuf {
+    if path.is_absolute() {
+        return normalize(path);
+    }
+    match std::env::current_dir() {
+        Ok(cwd) => normalize(&cwd.join(path)),
+        Err(_) => normalize(path),
+    }
+}
+
 /// 去掉 `.` 与 `..` 段的纯路径规范化，不访问文件系统。
 fn normalize(path: &Path) -> PathBuf {
     let mut parts: Vec<Component<'_>> = Vec::new();
@@ -360,24 +377,102 @@ fn normalize(path: &Path) -> PathBuf {
 }
 
 fn reject_unsafe_components(relative_path: &Path) -> Result<(), AppError> {
-    if relative_path.is_absolute() {
-        return Err(AppError::with_message(
+    validate_relative_path(relative_path).map_err(|error| {
+        AppError::with_message(
             ErrorCode::CargoExportFileNameInvalid,
-            "存储路径必须是相对路径",
-        ));
+            format!("存储路径不合法: {error}"),
+        )
+        .with_source(error)
+    })
+}
+
+/// 计算文件相对存储根的斜杠路径，供持久化到数据库。
+///
+/// 路径与存储根都会绝对化、词法归一并在 Windows 上统一为不带 `\\?\` 前缀的
+/// 形式；Windows 盘符与目录大小写不敏感。越界、非 UTF-8 或包含 Windows 不安全
+/// 路径段时返回 `None`，调用方不得退化为写绝对路径。
+pub fn storage_relative_slash_path(path: &Path, root: &Path) -> Option<String> {
+    let path = absolute_for_compare(path)?;
+    let root = absolute_for_compare(root)?;
+    let path_components: Vec<Component<'_>> = path.components().collect();
+    let root_components: Vec<Component<'_>> = root.components().collect();
+    if path_components.len() <= root_components.len() {
+        return None;
     }
-    for component in relative_path.components() {
-        if matches!(
-            component,
-            Component::ParentDir | Component::RootDir | Component::Prefix(_)
-        ) {
-            return Err(AppError::with_message(
-                ErrorCode::CargoExportFileNameInvalid,
-                "存储路径不能包含上级目录引用",
-            ));
+    for (path_component, root_component) in path_components.iter().zip(root_components.iter()) {
+        if !components_equal(path_component, root_component) {
+            return None;
         }
     }
-    Ok(())
+    let mut segments = Vec::with_capacity(path_components.len() - root_components.len());
+    for component in &path_components[root_components.len()..] {
+        let Component::Normal(part) = component else {
+            return None;
+        };
+        let text = part.to_str()?;
+        validate_path_segment(text).ok()?;
+        segments.push(text);
+    }
+    if segments.is_empty() {
+        return None;
+    }
+    Some(segments.join("/"))
+}
+
+/// 比较两个路径在词法归一后是否指向同一位置。
+///
+/// 相对路径按当前工作目录解析；Windows 下忽略盘符与目录大小写，并去除
+/// `\\?\` 前缀。不访问文件系统，不解析符号链接。
+pub fn paths_equal(left: &Path, right: &Path) -> bool {
+    let (Some(left), Some(right)) = (absolute_for_compare(left), absolute_for_compare(right))
+    else {
+        return false;
+    };
+    let left_components: Vec<Component<'_>> = left.components().collect();
+    let right_components: Vec<Component<'_>> = right.components().collect();
+    left_components.len() == right_components.len()
+        && left_components
+            .iter()
+            .zip(right_components.iter())
+            .all(|(left, right)| components_equal(left, right))
+}
+
+fn absolute_for_compare(path: &Path) -> Option<PathBuf> {
+    let base = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir().ok()?.join(path)
+    };
+    Some(strip_verbatim_prefix(&normalize(&base)))
+}
+
+#[cfg(windows)]
+fn strip_verbatim_prefix(path: &Path) -> PathBuf {
+    let text = path.to_string_lossy();
+    if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+        return PathBuf::from(format!(r"\\{rest}"));
+    }
+    if let Some(rest) = text.strip_prefix(r"\\?\") {
+        return PathBuf::from(rest);
+    }
+    path.to_path_buf()
+}
+
+#[cfg(not(windows))]
+fn strip_verbatim_prefix(path: &Path) -> PathBuf {
+    path.to_path_buf()
+}
+
+fn components_equal(left: &Component<'_>, right: &Component<'_>) -> bool {
+    #[cfg(windows)]
+    {
+        return left.as_os_str().to_string_lossy().to_ascii_lowercase()
+            == right.as_os_str().to_string_lossy().to_ascii_lowercase();
+    }
+    #[cfg(not(windows))]
+    {
+        left.as_os_str() == right.as_os_str()
+    }
 }
 
 fn verify_no_symlink_escape(root: &Path, target: &Path) -> Result<(), AppError> {
@@ -404,6 +499,13 @@ fn verify_no_symlink_escape(root: &Path, target: &Path) -> Result<(), AppError> 
 
 /// 打开源文件，非普通文件按存储源文件非法处理。
 fn open_source_file(source: &Path) -> Result<File, AppError> {
+    let metadata = fs::metadata(source).map_err(|error| io_error(source, error))?;
+    if !metadata.is_file() {
+        return Err(AppError::with_message(
+            ErrorCode::CargoExportFileNameInvalid,
+            "源文件不存在或不是普通文件",
+        ));
+    }
     let file = File::open(source).map_err(|error| io_error(source, error))?;
     let metadata = file.metadata().map_err(|error| io_error(source, error))?;
     if !metadata.is_file() {
@@ -631,6 +733,58 @@ mod tests {
             .remove(Path::new("dir/x.bin"))
             .expect("重复删除应成功");
         assert!(!storage.exists(Path::new("dir/x.bin")).expect("判断失败"));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn rejects_windows_unsafe_storage_paths_cross_platform() {
+        let root = temp_root("windows-unsafe");
+        let storage = LocalStorage::new(&root, false);
+        for relative in [
+            "cargo/con/index",
+            "cargo/aux/file.txt",
+            "cargo/tail./a",
+            "cargo/a:b",
+            "cargo\\hosted\\a",
+        ] {
+            let error = storage
+                .resolve(Path::new(relative))
+                .expect_err("应拒绝 Windows 不安全路径");
+            assert_eq!(
+                error.code(),
+                ErrorCode::CargoExportFileNameInvalid,
+                "{relative}"
+            );
+        }
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn root_is_absolute_after_construction() {
+        let root = temp_root("absolute-root");
+        let storage = LocalStorage::new(&root, false);
+        assert!(storage.root().is_absolute());
+        assert_eq!(storage.root(), normalize(&root));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn storage_relative_slash_path_returns_slash_relative_path() {
+        let root = temp_root("relative-slash");
+        let file = root.join("cargo/hosted/demo-1.0.0.crate");
+        assert_eq!(
+            storage_relative_slash_path(&file, &root).as_deref(),
+            Some("cargo/hosted/demo-1.0.0.crate")
+        );
+        assert_eq!(storage_relative_slash_path(&root, &root), None);
+        assert_eq!(
+            storage_relative_slash_path(Path::new("/outside/elsewhere"), &root),
+            None
+        );
+        assert_eq!(
+            storage_relative_slash_path(&root.join("cargo/con/index"), &root),
+            None
+        );
         let _ = fs::remove_dir_all(&root);
     }
 }

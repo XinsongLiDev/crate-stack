@@ -24,6 +24,7 @@ use cratestack_common::error::ErrorCode;
 use cratestack_common::time::Clock;
 use cratestack_config::LocalScanConfig;
 use cratestack_infra::entity::sha256_mtime_cache::{self, Column, Entity as Sha256CacheEntity};
+use cratestack_infra::storage_relative_slash_path;
 
 /// 进程内副本上限。
 pub const MEMORY_CACHE_CAPACITY: usize = 100_000;
@@ -70,6 +71,8 @@ pub struct Sha256MtimeCache {
     parallelism: i64,
     memory: Cache<String, CachedDigest>,
     clock: Clock,
+    /// 存储根目录；仅用于将文件路径映射为数据库中的相对路径键。
+    storage_root: Option<PathBuf>,
 }
 
 impl std::fmt::Debug for Sha256MtimeCache {
@@ -92,6 +95,7 @@ impl Sha256MtimeCache {
             parallelism: config.sha256_parallelism,
             memory: global_memory(),
             clock: Clock::system(),
+            storage_root: None,
         }
     }
 
@@ -99,6 +103,13 @@ impl Sha256MtimeCache {
     #[must_use]
     pub fn with_clock(mut self, clock: Clock) -> Self {
         self.clock = clock;
+        self
+    }
+
+    /// 指定存储根目录，使持久化缓存键保持为相对路径且内存键按根目录隔离。
+    #[must_use]
+    pub fn with_storage_root(mut self, root: impl Into<PathBuf>) -> Self {
+        self.storage_root = Some(root.into());
         self
     }
 
@@ -191,11 +202,13 @@ impl Sha256MtimeCache {
 
     /// 尝试从缓存读取摘要。
     async fn try_read_mtime_cache(&self, path: &Path) -> Result<Option<String>, AppError> {
+        let Some((db_key, memory_key)) = self.cache_keys(path) else {
+            return Ok(None);
+        };
         let Some((mtime, size_bytes)) = file_signature_async(path).await? else {
             return Ok(None);
         };
-        let key = path_key(path);
-        if let Some(cached) = self.memory.get(&key)
+        if let Some(cached) = self.memory.get(&memory_key)
             && cached.mtime == mtime
             && cached.size_bytes == size_bytes
         {
@@ -203,7 +216,7 @@ impl Sha256MtimeCache {
         }
         // 缓存读取属于尽力而为：数据库锁冲突或不可用时放弃缓存命中，不影响摘要计算。
         let row = match Sha256CacheEntity::find()
-            .filter(Column::FilePath.eq(key.as_str()))
+            .filter(Column::FilePath.eq(db_key.as_str()))
             .one(&self.db)
             .await
         {
@@ -223,20 +236,22 @@ impl Sha256MtimeCache {
         };
         let matched = cached.mtime == mtime && cached.size_bytes == size_bytes;
         let sha256 = cached.sha256.clone();
-        self.memory_put(key, cached);
+        self.memory_put(memory_key, cached);
         if matched { Ok(Some(sha256)) } else { Ok(None) }
     }
 
     /// 写入或更新 mtime 缓存。
     async fn update_mtime_cache(&self, path: &Path, sha256: &str) -> Result<(), AppError> {
+        let Some((db_key, memory_key)) = self.cache_keys(path) else {
+            return Ok(());
+        };
         let Some((mtime, size_bytes)) = file_signature_async(path).await? else {
             return Ok(());
         };
-        let key = path_key(path);
         let now = self.clock.now().timestamp_millis();
         // 单条 upsert 避免先查后插在并发（以及 SQLite 单写者）下的唯一键冲突与锁等待。
         let active = sha256_mtime_cache::ActiveModel {
-            file_path: Set(key.clone()),
+            file_path: Set(db_key),
             mtime: Set(mtime),
             size_bytes: Set(size_bytes),
             sha256: Set(sha256.to_owned()),
@@ -262,7 +277,7 @@ impl Sha256MtimeCache {
             return Ok(());
         }
         self.memory_put(
-            key,
+            memory_key,
             CachedDigest {
                 mtime,
                 size_bytes,
@@ -270,6 +285,14 @@ impl Sha256MtimeCache {
             },
         );
         Ok(())
+    }
+
+    /// 计算数据库相对键与进程内内存键；未配置存储根目录或路径越界时跳过缓存。
+    fn cache_keys(&self, path: &Path) -> Option<(String, String)> {
+        let root = self.storage_root.as_deref()?;
+        let relative = storage_relative_slash_path(path, root)?;
+        let memory_key = format!("{}\u{0}{relative}", root.to_string_lossy());
+        Some((relative, memory_key))
     }
 
     fn memory_put(&self, key: String, value: CachedDigest) {
@@ -284,11 +307,6 @@ pub fn parallelism_for(configured: i64, available: usize) -> usize {
     }
     let configured = usize::try_from(configured).unwrap_or(1).max(1);
     configured.clamp(1, MAX_PARALLELISM)
-}
-
-/// 缓存键：路径字符串（`path.toString()` ）。
-fn path_key(path: &Path) -> String {
-    path.to_string_lossy().to_string()
 }
 
 /// 在阻塞线程池中读取文件签名，避免 async 热路径直接调用 std::fs。

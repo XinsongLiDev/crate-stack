@@ -56,14 +56,12 @@ fn write_file(path: &Path, content: &[u8]) {
 /// 并发写缓存：16 个任务同时计算同一文件的摘要并写 mtime 缓存，必须全部成功且只落一行。
 #[tokio::test]
 async fn sha256_cache_concurrent_writes_do_not_fail_on_sqlite() {
-    let (_config, database, _root) = prepare(3_000).await;
-    let service = Arc::new(Sha256MtimeCache::new(
-        database.clone(),
-        &LocalScanConfig::default(),
-    ));
-    let file = temp_paths()
-        .0
-        .with_file_name(format!("cache-{}.crate", std::process::id()));
+    let (_config, database, root) = prepare(3_000).await;
+    let service = Arc::new(
+        Sha256MtimeCache::new(database.clone(), &LocalScanConfig::default())
+            .with_storage_root(root.clone()),
+    );
+    let file = root.join(format!("cache-{}.crate", std::process::id()));
     write_file(&file, b"concurrent-sha");
 
     let mut handles = Vec::new();
@@ -87,6 +85,10 @@ async fn sha256_cache_concurrent_writes_do_not_fail_on_sqlite() {
         .await
         .expect("查询缓存表失败");
     assert_eq!(rows.len(), 1, "并发写同一路径只能保留一行");
+    assert_eq!(
+        rows[0].file_path,
+        format!("cache-{}.crate", std::process::id())
+    );
     let _ = std::fs::remove_file(&file);
 }
 
@@ -94,11 +96,10 @@ async fn sha256_cache_concurrent_writes_do_not_fail_on_sqlite() {
 #[tokio::test]
 async fn sha256_cache_write_degrades_when_sqlite_is_locked() {
     // busy_timeout 设为 100ms，便于让写缓存确定性地撞上锁等待超时。
-    let (_config, database, _root) = prepare(100).await;
-    let service = Sha256MtimeCache::new(database.clone(), &LocalScanConfig::default());
-    let file = temp_paths()
-        .0
-        .with_file_name(format!("degrade-{}.crate", std::process::id()));
+    let (_config, database, root) = prepare(100).await;
+    let service = Sha256MtimeCache::new(database.clone(), &LocalScanConfig::default())
+        .with_storage_root(root.clone());
+    let file = root.join(format!("degrade-{}.crate", std::process::id()));
     write_file(&file, b"locked-sha");
 
     let locked_db = database.clone();

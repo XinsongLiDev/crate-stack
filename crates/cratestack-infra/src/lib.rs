@@ -23,7 +23,8 @@ pub use metrics::{
 pub use storage::{
     DirectoryUsage, ExportCapacityGuard, ExportCapacityLease, FilesystemSpace, LocalStorage,
     StoredObject, UsageLimits, cleanup_expired_exports, cleanup_import_staging, collect_files,
-    collect_files_with_depth, ensure_import_capacity, filesystem_space, scan_directory,
+    collect_files_with_depth, ensure_import_capacity, filesystem_space, paths_equal,
+    scan_directory, storage_relative_slash_path,
 };
 #[cfg(any(test, feature = "testing"))]
 pub use testing::{create_schema, drop_schema};

@@ -1221,6 +1221,41 @@ fn validate_database_url(config: &Config) -> Result<(), ConfigError> {
     Ok(())
 }
 
+/// 校验文件系统路径配置在启动期具备可用的基本形态。
+///
+/// 这里只做平台无关的最小校验（非空、无 NUL、UTF-8），完整路径安全校验
+/// 由 `LocalStorage` 与各业务模块在解析相对路径时完成。
+fn validate_filesystem_paths(config: &Config) -> Result<(), ConfigError> {
+    validate_non_empty_path("storage.root", &config.storage.root)?;
+    validate_non_empty_path("logging.directory", &config.logging.directory)?;
+    let inbox = &config.local_scan.import_inbox_root;
+    if !inbox.is_empty() && inbox.trim().is_empty() {
+        return Err(ConfigError::Invalid(
+            "local_scan.import_inbox_root 不能仅包含空白".to_owned(),
+        ));
+    }
+    if inbox.contains('\0') {
+        return Err(ConfigError::Invalid(
+            "local_scan.import_inbox_root 不能包含 NUL 字符".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+fn validate_non_empty_path(name: &str, value: &std::path::Path) -> Result<(), ConfigError> {
+    let text = value
+        .as_os_str()
+        .to_str()
+        .ok_or_else(|| ConfigError::Invalid(format!("{name} 必须是有效 UTF-8 路径")))?;
+    if text.trim().is_empty() {
+        return Err(ConfigError::Invalid(format!("{name} 不能为空")));
+    }
+    if text.contains('\0') {
+        return Err(ConfigError::Invalid(format!("{name} 不能包含 NUL 字符")));
+    }
+    Ok(())
+}
+
 /// 校验 proxy.cache.eviction_target_percent 取值在 1 到 100 之间。
 fn validate_proxy_cache_eviction_target(config: &Config) -> Result<(), ConfigError> {
     if !(1..=100).contains(&config.proxy.cache.eviction_target_percent) {
@@ -1583,6 +1618,7 @@ pub(super) fn validate(config: &Config) -> Result<(), ConfigError> {
     validate_database_max_connections(config)?;
     validate_database_connection_bounds(config)?;
     validate_database_url(config)?;
+    validate_filesystem_paths(config)?;
     validate_admin_auth(config)?;
     validate_proxy_cache_eviction_target(config)?;
     validate_proxy_cache_swr_max_concurrency(config)?;
@@ -1949,5 +1985,25 @@ mod tests {
         assert_eq!(config.server.host, "10.0.0.1");
         assert_eq!(config.server.port, 9001);
         assert_eq!(config.deployment.mode, DeploymentMode::Mixed);
+    }
+
+    #[test]
+    fn filesystem_paths_are_validated() {
+        let mut config = Config::default();
+        config.storage.root = PathBuf::from("   ");
+        let error = validate(&config).expect_err("空白存储根应校验失败");
+        assert!(error.to_string().contains("storage.root"));
+        config.storage.root = PathBuf::from("data\0bad");
+        assert!(validate(&config).is_err());
+        config.storage.root = PathBuf::from("data");
+        config.logging.directory = PathBuf::new();
+        let error = validate(&config).expect_err("空日志目录应校验失败");
+        assert!(error.to_string().contains("logging.directory"));
+        config.logging.directory = PathBuf::from("logs");
+        config.local_scan.import_inbox_root = "  ".to_owned();
+        let error = validate(&config).expect_err("空白导入收件箱应校验失败");
+        assert!(error.to_string().contains("local_scan.import_inbox_root"));
+        config.local_scan.import_inbox_root = String::new();
+        assert!(validate(&config).is_ok());
     }
 }

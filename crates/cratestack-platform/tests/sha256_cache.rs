@@ -63,7 +63,8 @@ async fn sha256_hits_cache_and_recomputes_after_change() {
     let Some((database, root)) = prepare().await else {
         return;
     };
-    let service = Sha256MtimeCache::new(database.clone(), &LocalScanConfig::default());
+    let service = Sha256MtimeCache::new(database.clone(), &LocalScanConfig::default())
+        .with_storage_root(root.clone());
     let file = root.join("crate-1.0.0.crate");
     write_file(&file, b"hello world");
 
@@ -77,6 +78,7 @@ async fn sha256_hits_cache_and_recomputes_after_change() {
     let cached = rows.first().expect("缓存行");
     assert_eq!(cached.sha256, first);
     assert_eq!(cached.size_bytes, 11);
+    assert_eq!(cached.file_path, "crate-1.0.0.crate");
 
     // 文件未变：命中缓存，不新增记录。
     let second = service.sha256(&file, true).await.expect("命中缓存");
@@ -98,7 +100,8 @@ async fn sha256_dry_run_does_not_write_cache() {
     let Some((database, root)) = prepare().await else {
         return;
     };
-    let service = Sha256MtimeCache::new(database.clone(), &LocalScanConfig::default());
+    let service = Sha256MtimeCache::new(database.clone(), &LocalScanConfig::default())
+        .with_storage_root(root.clone());
     let file = root.join("dry-run.crate");
     write_file(&file, b"dry-run");
 
@@ -116,7 +119,7 @@ async fn index_files_by_sha256_keeps_first_for_duplicates() {
         sha256_parallelism: 4,
         ..Default::default()
     };
-    let service = Sha256MtimeCache::new(_database.clone(), &config);
+    let service = Sha256MtimeCache::new(_database.clone(), &config).with_storage_root(root.clone());
     let mut files = Vec::new();
     // 12 个文件触发并行分支，其中前两个内容相同。
     for index in 0..12 {
@@ -156,13 +159,14 @@ async fn cleanup_expired_removes_old_rows() {
     let clock = cratestack_common::time::Clock::new(|| {
         DateTime::from_timestamp_millis(TEST_NOW_MS).expect("固定毫秒时间戳必须可转换")
     });
-    let service =
-        Sha256MtimeCache::new(database.clone(), &LocalScanConfig::default()).with_clock(clock);
+    let service = Sha256MtimeCache::new(database.clone(), &LocalScanConfig::default())
+        .with_storage_root(root.clone())
+        .with_clock(clock);
     let now = TEST_NOW_MS;
     let fresh = root.join("fresh.crate");
     write_file(&fresh, b"fresh");
     sha256_mtime_cache::ActiveModel {
-        file_path: Set(fresh.to_string_lossy().to_string()),
+        file_path: Set("fresh.crate".to_owned()),
         mtime: Set(1),
         size_bytes: Set(5),
         sha256: Set("a".repeat(64)),
@@ -173,7 +177,7 @@ async fn cleanup_expired_removes_old_rows() {
     .await
     .expect("插入新记录");
     sha256_mtime_cache::ActiveModel {
-        file_path: Set(root.join("stale.crate").to_string_lossy().to_string()),
+        file_path: Set("stale.crate".to_owned()),
         mtime: Set(1),
         size_bytes: Set(5),
         sha256: Set("b".repeat(64)),
@@ -188,7 +192,33 @@ async fn cleanup_expired_removes_old_rows() {
     assert_eq!(removed, 1);
     let rows = all_rows(&database).await;
     assert_eq!(cache_rows(&rows), 1);
-    assert!(rows[0].file_path.ends_with("fresh.crate"));
+    assert_eq!(rows[0].file_path, "fresh.crate");
+}
+
+#[tokio::test]
+async fn sha256_cache_skips_files_outside_storage_root() {
+    let Some((database, root)) = prepare().await else {
+        return;
+    };
+    let outside = std::env::temp_dir().join(format!(
+        "cratestack-sha256-outside-{}-{}.crate",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|value| value.as_nanos())
+            .unwrap_or_default()
+    ));
+    write_file(&outside, b"outside-root");
+    let service = Sha256MtimeCache::new(database.clone(), &LocalScanConfig::default())
+        .with_storage_root(root);
+
+    let digest = service
+        .sha256(&outside, true)
+        .await
+        .expect("越界文件仍应计算摘要");
+    assert_eq!(digest.len(), 64);
+    assert_eq!(cache_rows(&all_rows(&database).await), 0);
+    let _ = std::fs::remove_file(&outside);
 }
 
 #[test]

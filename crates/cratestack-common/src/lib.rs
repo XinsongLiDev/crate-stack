@@ -4,6 +4,7 @@ pub mod api;
 pub mod auth;
 pub mod error;
 pub mod page;
+pub mod path;
 pub mod permission;
 pub mod request_id;
 pub mod time;
@@ -14,6 +15,11 @@ pub use error::{AppError, ErrorCode};
 pub use page::{
     CATALOG_MAX_SIZE, DEFAULT_MAX_SIZE, RUSTUP_DETAIL_MAX_SIZE, normalize_limit, normalize_page,
     normalize_size, normalize_size_with,
+};
+pub use path::{
+    PathValidationError, is_windows_reserved_device_name, normalize_relative_slash_path,
+    sanitize_file_name, validate_path_segment, validate_relative_path,
+    validate_relative_slash_path,
 };
 pub use permission::{
     BUILTIN_ROLES, BuiltinRole, Permission, PermissionSet, builtin_role, fallback_level,

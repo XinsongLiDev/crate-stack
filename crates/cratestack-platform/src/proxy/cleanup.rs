@@ -241,8 +241,7 @@ impl ProxyCacheCleanupService {
         let cutoff = now.saturating_sub(retention.max(0));
         let mut known: std::collections::HashSet<String> = std::collections::HashSet::new();
         for entry in entries {
-            let key = normalize_path_key(&entry.storage_path);
-            if !key.is_empty() {
+            if let Ok(key) = normalize_path_key(&entry.storage_path) {
                 known.insert(key);
             }
         }
@@ -359,7 +358,15 @@ impl ProxyCacheCleanupService {
             self.metadata.delete(entry).await;
             return false;
         }
-        let normalized = normalize_path_key(raw);
+        let Ok(normalized) = normalize_path_key(raw) else {
+            tracing::warn!(
+                id = entry.id,
+                storage_path = raw,
+                "代理缓存元数据路径非法，删除元数据但不访问文件"
+            );
+            self.metadata.delete(entry).await;
+            return false;
+        };
         let Ok(absolute) = self.storage.resolve(Path::new(&normalized)) else {
             tracing::warn!(
                 id = entry.id,
@@ -484,9 +491,10 @@ pub fn is_derived_client_manifest(relative: &str) -> bool {
 
 /// 判断是否落在 rustup 引导目录内。
 pub fn is_rustup_bootstrap_file(relative: &str) -> bool {
-    let normalized = normalize_path_key(relative);
-    normalized == RUSTUP_UPDATE_BOOTSTRAP_ROOT
-        || normalized.starts_with(&format!("{RUSTUP_UPDATE_BOOTSTRAP_ROOT}/"))
+    normalize_path_key(relative).is_ok_and(|normalized| {
+        normalized == RUSTUP_UPDATE_BOOTSTRAP_ROOT
+            || normalized.starts_with(&format!("{RUSTUP_UPDATE_BOOTSTRAP_ROOT}/"))
+    })
 }
 
 #[cfg(test)]

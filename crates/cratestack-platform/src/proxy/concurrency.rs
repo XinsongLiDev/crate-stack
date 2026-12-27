@@ -160,7 +160,7 @@ impl ActiveCachePaths {
 
     /// 登记一个活跃路径，返回的守卫在 Drop 时移除。
     pub fn insert(self: &Arc<Self>, key: &str) -> ActiveCachePathGuard {
-        let normalized = super::cache::normalize_path_key(key);
+        let normalized = super::cache::normalize_path_key(key).unwrap_or_default();
         if !normalized.is_empty() {
             self.lock().insert(normalized.clone());
         }
@@ -172,7 +172,7 @@ impl ActiveCachePaths {
 
     /// 按缓存键移除登记。
     pub fn remove(&self, key: &str) {
-        let normalized = super::cache::normalize_path_key(key);
+        let normalized = super::cache::normalize_path_key(key).unwrap_or_default();
         if normalized.is_empty() {
             return;
         }
@@ -181,8 +181,8 @@ impl ActiveCachePaths {
 
     /// 判断该相对路径是否正在下载。
     pub fn contains(&self, key: &str) -> bool {
-        let normalized = super::cache::normalize_path_key(key);
-        !normalized.is_empty() && self.lock().contains(&normalized)
+        super::cache::normalize_path_key(key)
+            .is_ok_and(|normalized| self.lock().contains(&normalized))
     }
 
     /// 当前登记数量。
