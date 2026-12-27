@@ -43,7 +43,7 @@ SQLite 通过 `bundled` 静态编译，构建与运行都不依赖系统 `libsql
 - SQLite URL 中的路径分隔符统一按 `/` 处理：`cratestack_infra::connect` 会先把 `sqlite:` 连接串里的 `\` 规范化为 `/`，
   因此 Windows 下 `sqlite://C:\data\cratestack.db` 与 `sqlite://C:/data/cratestack.db` 等价；PostgreSQL 连接串原样传递。
 - SQLite 单文件即整库，业务表与 `cratestack_schema_migrations` 位于同一文件。
-- 业务表中的文件路径（`artifact.storage_path`、`crate_version.storage_path`、`rustup_package_file.storage_path`、`proxy_cache_entry.storage_path` 等）与 `sha256_mtime_cache.file_path` 一律保存相对 `storage.root` 的 `/` 分隔路径；写入前与读取后都经 `normalize_relative_slash_path` / `storage_relative_slash_path` 校验，禁止写入平台绝对路径。
+- 业务表中的文件路径（`artifact.storage_path`、`crate_version.storage_path`、`rustup_package_file.storage_path`、`proxy_cache_entry.storage_path` 等）与 `sha256_mtime_cache.file_path` 一律保存相对 `storage.root` 的 `/` 分隔路径；写入前与读取后都经 `normalize_relative_slash_path` / `storage_relative_slash_path` 校验，禁止写入平台绝对路径。`LocalStorage::resolve` 另用 `StorageRelativePath::from_path` 约束相对路径后再按平台拼接。
 - 默认值是 SQLite（`DatabaseConfig::default()` 与 `config/default.toml` 均为
   `sqlite://data/cratestack.db`），单机内网开箱即可启动，不需要任何外部数据库组件。改用 PostgreSQL 时把
   `database.url` 换成 `postgres://` 连接串，或用 `CRATESTACK_DATABASE__URL` 覆盖。

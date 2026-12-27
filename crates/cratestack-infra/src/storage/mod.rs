@@ -13,7 +13,7 @@ use std::fs::{self, File};
 use std::io::{BufWriter, Read, Write};
 use std::path::{Component, Path, PathBuf};
 
-use cratestack_common::{AppError, ErrorCode};
+use cratestack_common::{AppError, ErrorCode, PathValidationError, StorageRelativePath};
 use cratestack_common::{validate_path_segment, validate_relative_path};
 use tempfile::{NamedTempFile, TempPath};
 
@@ -100,8 +100,8 @@ impl LocalStorage {
     /// 解析相对路径为本地真实路径，越界时返回 `STORAGE_PATH_ESCAPE`。
     pub fn resolve(&self, relative_path: &Path) -> Result<PathBuf, AppError> {
         let root = absolute(&self.root)?;
-        reject_unsafe_components(relative_path)?;
-        let target = normalize(&root.join(relative_path));
+        let relative = StorageRelativePath::from_path(relative_path).map_err(path_error)?;
+        let target = normalize(&relative.to_path(&root));
         if !target.starts_with(&root) {
             return Err(AppError::with_message(
                 ErrorCode::CargoExportFileNameInvalid,
@@ -359,13 +359,15 @@ fn normalize(path: &Path) -> PathBuf {
 }
 
 fn reject_unsafe_components(relative_path: &Path) -> Result<(), AppError> {
-    validate_relative_path(relative_path).map_err(|error| {
-        AppError::with_message(
-            ErrorCode::CargoExportFileNameInvalid,
-            format!("存储路径不合法: {error}"),
-        )
-        .with_source(error)
-    })
+    validate_relative_path(relative_path).map_err(path_error)
+}
+
+fn path_error(error: PathValidationError) -> AppError {
+    AppError::with_message(
+        ErrorCode::CargoExportFileNameInvalid,
+        format!("存储路径不合法: {error}"),
+    )
+    .with_source(error)
 }
 
 /// 计算文件相对存储根的斜杠路径，供持久化到数据库。
@@ -746,6 +748,17 @@ mod tests {
         let storage = LocalStorage::new(&root, false);
         assert!(storage.root().is_absolute());
         assert_eq!(storage.root(), normalize(&root));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn resolve_normalizes_dot_segments_before_joining_root() {
+        let root = temp_root("resolve-dot");
+        let storage = LocalStorage::new(&root, false);
+        let resolved = storage
+            .resolve(Path::new("./dir/./file.txt"))
+            .expect("应接受含 . 段的相对路径");
+        assert_eq!(resolved, storage.root().join("dir").join("file.txt"));
         let _ = fs::remove_dir_all(&root);
     }
 

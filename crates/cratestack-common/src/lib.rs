@@ -17,9 +17,9 @@ pub use page::{
     normalize_size, normalize_size_with,
 };
 pub use path::{
-    PathValidationError, is_windows_reserved_device_name, normalize_relative_slash_path,
-    sanitize_file_name, validate_path_segment, validate_relative_path,
-    validate_relative_slash_path,
+    PathValidationError, StorageRelativePath, is_windows_reserved_device_name,
+    normalize_relative_slash_path, sanitize_file_name, validate_path_segment,
+    validate_relative_path, validate_relative_slash_path,
 };
 pub use permission::{
     BUILTIN_ROLES, BuiltinRole, Permission, PermissionSet, builtin_role, fallback_level,

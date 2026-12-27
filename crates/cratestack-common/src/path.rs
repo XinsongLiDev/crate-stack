@@ -4,8 +4,10 @@
 //! Windows 与 Linux 都安全的路径段校验：拒绝绝对路径、上级目录引用、
 //! Windows 非法字符、控制字符、尾点/空格与保留设备名。
 
-use std::path::{Component, Path};
+use std::fmt;
+use std::path::{Component, Path, PathBuf};
 
+use relative_path::RelativePathBuf;
 use sanitize_filename::{Options, sanitize_with_options};
 use thiserror::Error;
 
@@ -143,6 +145,72 @@ pub fn normalize_relative_slash_path(value: &str) -> Result<String, PathValidati
         return Err(PathValidationError::Empty);
     }
     Ok(parts.join("/"))
+}
+
+/// 通过校验的存储相对路径。
+///
+/// 内部使用 `relative-path` 的 `RelativePathBuf`，始终以 `/` 分隔各段，
+/// 不允许绝对路径、`..` 或 Windows 不安全的路径段；需要本地文件路径时
+/// 调用 [`StorageRelativePath::to_path`] 按当前平台分隔符拼接。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StorageRelativePath(RelativePathBuf);
+
+impl StorageRelativePath {
+    /// 从平台相关相对 `Path` 构造；`.` 段会被丢弃。
+    pub fn from_path(path: &Path) -> Result<Self, PathValidationError> {
+        validate_relative_path(path)?;
+        let relative = RelativePathBuf::from_path(path)
+            .map_err(|error| map_relative_path_error(error, path))?;
+        if relative.as_str().is_empty() {
+            return Err(PathValidationError::Empty);
+        }
+        Ok(Self(relative))
+    }
+
+    /// 从可能包含 `.`、反斜杠或重复斜杠的字符串构造。
+    pub fn from_slash(value: &str) -> Result<Self, PathValidationError> {
+        let normalized = normalize_relative_slash_path(value)?;
+        Ok(Self(RelativePathBuf::from(normalized)))
+    }
+
+    /// 返回 `/` 分隔的相对路径文本。
+    pub fn as_str(&self) -> &str {
+        self.0.as_str()
+    }
+
+    /// 在当前平台把相对路径拼接到 `root` 之下。
+    pub fn to_path(&self, root: &Path) -> PathBuf {
+        self.0.to_path(root)
+    }
+
+    /// 消费自身得到 `/` 分隔的相对路径字符串。
+    pub fn into_string(self) -> String {
+        self.0.into_string()
+    }
+}
+
+fn map_relative_path_error(
+    error: relative_path::FromPathError,
+    path: &Path,
+) -> PathValidationError {
+    use relative_path::FromPathErrorKind;
+    match error.kind() {
+        FromPathErrorKind::NonRelative => PathValidationError::Absolute,
+        FromPathErrorKind::NonUtf8 => PathValidationError::InvalidUtf8,
+        _ => PathValidationError::InvalidCharacter(path.to_string_lossy().into_owned()),
+    }
+}
+
+impl fmt::Display for StorageRelativePath {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
+impl AsRef<str> for StorageRelativePath {
+    fn as_ref(&self) -> &str {
+        self.as_str()
+    }
 }
 
 /// 把任意文件名文本清洗成 Windows 与 Linux 都安全的单段文件名。
@@ -316,5 +384,40 @@ mod tests {
         let sanitized = sanitize_file_name(&long, "f");
         assert_eq!(sanitized.len(), 255);
         assert!(validate_path_segment(&sanitized).is_ok());
+    }
+
+    #[test]
+    fn storage_relative_path_normalizes_and_builds_platform_path() {
+        let from_path = StorageRelativePath::from_path(Path::new("./cargo//hosted/./a.crate"))
+            .expect("应接受相对路径");
+        assert_eq!(from_path.as_str(), "cargo/hosted/a.crate");
+        assert_eq!(
+            from_path.to_path(Path::new("root")),
+            Path::new("root")
+                .join("cargo")
+                .join("hosted")
+                .join("a.crate")
+        );
+        let from_slash = StorageRelativePath::from_slash("./dist//a/./b/").expect("应归一化");
+        assert_eq!(from_slash.as_str(), "dist/a/b");
+        assert_eq!(from_slash.to_string(), "dist/a/b");
+        assert_eq!(from_slash.clone().into_string(), "dist/a/b");
+        assert_eq!(from_slash.as_ref(), "dist/a/b");
+        assert_eq!(
+            StorageRelativePath::from_slash("../secret").unwrap_err(),
+            PathValidationError::ParentReference
+        );
+        assert!(matches!(
+            StorageRelativePath::from_slash("cargo/con/index"),
+            Err(PathValidationError::ReservedDeviceName(_))
+        ));
+        assert_eq!(
+            StorageRelativePath::from_path(Path::new("/abs/a")).unwrap_err(),
+            PathValidationError::Absolute
+        );
+        assert_eq!(
+            StorageRelativePath::from_path(Path::new("")).unwrap_err(),
+            PathValidationError::Empty
+        );
     }
 }

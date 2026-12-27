@@ -7,7 +7,7 @@
 ## 根与解析
 
 - 根目录由配置 `storage.root` 指定，默认 `./data`。`LocalStorage::new` 在构造时把相对根按当前工作目录转成绝对路径，并调用 `path-clean 1.0.1` 的 `path_clean::clean()` 做纯词法归一（不访问文件系统）；Windows 下比较时先用 `dunce::simplified` 在路径可安全表达且不超过 260 字符时去掉 verbatim 前缀，`\\?\UNC\` 由 `simplify_platform_path` 策略归一为 `\\`，且大小写不敏感，避免同一目录的多种写法被误判为根目录外。
-- 所有相对路径均相对于存储根解析：`root.join(rel).normalize()`。
+- 所有相对路径均相对于存储根解析：先由 `StorageRelativePath::from_path` 校验并归一为 `/` 分隔相对路径，再调用 `to_path(&root)` 按当前平台分隔符拼接并做词法归一。
 - 解析前先做跨平台路径段校验，再确认解析结果落在根目录内；出现绝对路径、`..` 段、符号链接逃逸或不合法的路径段时返回 `40003`（400）。
 - 临时目录固定为 `<root>/tmp`，跨设备移动时先写 tmp 再原子重命名：rename 返回 `CrossesDevices` 时改为在目标目录内建唯一暂存名（`upload-staging-<pid>-<nanos>[-<序号>].tmp`）复制内容并 `sync_all`，再 rename 到目标并删除源临时文件，目标路径不会出现半成品。临时文件一律用 `create_new(true)` 创建（重名时追加序号重试，最多 32 次），绝不截断已有文件。
 - 大小不一致返回 `50201`（502），SHA-256 不一致返回 `50201`（502），
@@ -85,8 +85,11 @@ data/
 | `validate_relative_slash_path(&str)` | 严格校验 `/` 分隔相对路径，额外拒绝空段（`a//b`、前导或尾随 `/`）、`.`、`..` 与反斜杠 |
 | `normalize_relative_slash_path(&str)` | 把反斜杠转 `/`，跳过空段与 `.`，拒绝 `..` 与不合法的路径段，返回 `/` 分隔路径 |
 | `sanitize_file_name(raw, fallback)` | 把非法字符与控制字符替换为 `_`，按 UTF-8 字符边界截断到最多 255 字节，去掉结尾点与空格，保留设备名、`.`、`..` 前加 `_`，清洗后为空时回退到同样清洗过的 `fallback`（仍为空用 `file`） |
+| `StorageRelativePath` | `relative-path 2.x` 的 `RelativePathBuf` 包装类型；`from_path(&Path)` 经 `validate_relative_path` 后用库规范化，`from_slash(&str)` 经 `normalize_relative_slash_path`；内部恒为 `/` 分隔相对路径，`to_path(root)` 按当前平台分隔符拼接，`as_str`/`into_string` 返回 `/` 路径 |
 
 `sanitize_file_name` 的非法字符/控制字符替换、Windows 保留名识别与 255 字节截断由 `sanitize-filename 0.6.0`（`Options { windows: true, truncate: true, replacement: "_" }`）完成；本模块在调用前先为 `is_windows_reserved_device_name` 命中的名称（含库未识别的 `CONIN$` / `CONOUT$`）加 `_` 前缀以保留可读性，并在截断后再次去掉可能的尾部点/空格、处理保留名，保证输出满足 `validate_path_segment`。
+
+`StorageRelativePath` 的通用相对路径解析与平台分隔符拼接由 `relative-path 2.x` 提供；绝对路径、`..`、Windows 保留设备名/非法字符等策略仍由本模块先校验，保证 Linux 与 Windows 行为一致。`LocalStorage::resolve` 已使用该类型生成目标路径，数据库与 API 的 `String`/`PathBuf` 字段签名保持不变。
 
 各业务入口在解析/持久化前调用上述函数：Cargo 索引与 crate 名称、Cargo 离线包 zip 条目与文件名、rustup 代理路径与 bundle 条目、代理缓存请求与缓存键路径、local_scan 收件箱与存储对账、`LocalStorage::resolve`。错误码由调用方映射为既有稳定错误码（如 `40003`），不新增错误码。
 
@@ -119,7 +122,7 @@ data/
 ## 约束
 
 - 文件写入必须先写 `tmp/`，校验 SHA-256 后再原子移动到目标位置。
-- 路径一律使用 `/` 分隔（相对路径字符串），禁止写入 Windows 反斜杠。
+- 路径一律使用 `/` 分隔（相对路径字符串），禁止写入 Windows 反斜杠；新代码在存储边界优先使用 `StorageRelativePath` 表达相对路径。
 - 数据库只保存相对路径，禁止保存绝对路径。
 - SHA-256 mtime 缓存同样以相对存储根的 `/` 路径作为持久化键；内存键附带存储根前缀，隔离同一进程内的多个存储实例。
 - 删除文件必须先确认没有其他元数据引用同一 `storage_path`。
@@ -133,7 +136,7 @@ data/
 | 方法 | 行为 |
 | --- | --- |
 | `LocalStorage::new(root, fsync)` | 构造句柄；`root` 与 `fsync` 来自 `storage.root` / `storage.fsync`；相对根按当前工作目录绝对化并经 `path_clean::clean` 归一 |
-| `resolve(&Path)` | 解析相对路径；绝对路径、`..` 段、不合法路径段、符号链接逃逸（`dunce::canonicalize`）返回 `40003` |
+| `resolve(&Path)` | 用 `StorageRelativePath::from_path` 校验并归一相对路径，再 `to_path(root)` 拼接；绝对路径、`..` 段、不合法路径段、符号链接逃逸（`dunce::canonicalize`）返回 `40003` |
 | `save(&Path, &mut dyn Read)` | 写入 `<root>/tmp` 临时文件后原子重命名，返回 `StoredObject` |
 | `save_verified(rel, reader, size, sha256)` | 同上并校验期望大小与 SHA-256 |
 | `save_file(rel, source)` | 复制本地普通文件，边拷贝边算摘要；源不是普通文件返回 `40003` |
