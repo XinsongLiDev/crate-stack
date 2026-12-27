@@ -33,6 +33,8 @@ sha2 = "0.11"
 hex = "0.4"
 libc = "0.2"
 walkdir = { workspace = true }
+dunce.workspace = true
+path-clean.workspace = true
 sysinfo.workspace = true
 tempfile.workspace = true
 sea-orm = { version = "2", features = ["sqlx-postgres", "sqlx-sqlite", "runtime-tokio-rustls", "macros"] }

@@ -355,25 +355,7 @@ fn absolutize_lossy(path: &Path) -> PathBuf {
 
 /// 去掉 `.` 与 `..` 段的纯路径规范化，不访问文件系统。
 fn normalize(path: &Path) -> PathBuf {
-    let mut parts: Vec<Component<'_>> = Vec::new();
-    for component in path.components() {
-        match component {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                if matches!(parts.last(), Some(Component::Normal(_))) {
-                    parts.pop();
-                } else {
-                    parts.push(component);
-                }
-            }
-            other => parts.push(other),
-        }
-    }
-    let mut result = PathBuf::new();
-    for part in parts {
-        result.push(part.as_os_str());
-    }
-    result
+    path_clean::clean(path)
 }
 
 fn reject_unsafe_components(relative_path: &Path) -> Result<(), AppError> {
@@ -443,24 +425,23 @@ fn absolute_for_compare(path: &Path) -> Option<PathBuf> {
     } else {
         std::env::current_dir().ok()?.join(path)
     };
-    Some(strip_verbatim_prefix(&normalize(&base)))
+    Some(simplify_platform_path(&normalize(&base)))
 }
 
-#[cfg(windows)]
-fn strip_verbatim_prefix(path: &Path) -> PathBuf {
-    let text = path.to_string_lossy();
-    if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
-        return PathBuf::from(format!(r"\\{rest}"));
+/// 把路径统一为便于跨平台比较的简化形式，不访问文件系统。
+///
+/// Windows 上先交给 `dunce::simplified` 去除可安全简化的 verbatim 盘符前缀；
+/// `dunce 1.0.5` 不处理 `\\?\UNC\`，这里保留策略将其降为 `\\`。非 Windows 原样返回。
+pub fn simplify_platform_path(path: &Path) -> PathBuf {
+    let simplified = dunce::simplified(path);
+    #[cfg(windows)]
+    {
+        let text = simplified.to_string_lossy();
+        if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+            return PathBuf::from(format!(r"\\{rest}"));
+        }
     }
-    if let Some(rest) = text.strip_prefix(r"\\?\") {
-        return PathBuf::from(rest);
-    }
-    path.to_path_buf()
-}
-
-#[cfg(not(windows))]
-fn strip_verbatim_prefix(path: &Path) -> PathBuf {
-    path.to_path_buf()
+    simplified.to_path_buf()
 }
 
 fn components_equal(left: &Component<'_>, right: &Component<'_>) -> bool {
@@ -479,7 +460,7 @@ fn verify_no_symlink_escape(root: &Path, target: &Path) -> Result<(), AppError> 
     if !root.exists() {
         return Ok(());
     }
-    let real_root = fs::canonicalize(root).map_err(|error| io_error(root, error))?;
+    let real_root = dunce::canonicalize(root).map_err(|error| io_error(root, error))?;
     let mut existing = target;
     while !existing.exists() {
         existing = match existing.parent() {
@@ -487,7 +468,7 @@ fn verify_no_symlink_escape(root: &Path, target: &Path) -> Result<(), AppError> 
             None => return Ok(()),
         };
     }
-    let real_existing = fs::canonicalize(existing).map_err(|error| io_error(existing, error))?;
+    let real_existing = dunce::canonicalize(existing).map_err(|error| io_error(existing, error))?;
     if !real_existing.starts_with(&real_root) {
         return Err(AppError::with_message(
             ErrorCode::CargoExportFileNameInvalid,
@@ -784,6 +765,18 @@ mod tests {
         assert_eq!(
             storage_relative_slash_path(&root.join("cargo/con/index"), &root),
             None
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn normalize_cleans_lexical_segments_without_filesystem() {
+        let root = temp_root("lexical-normalize");
+        let unresolved = root.join("nested").join("..").join("file.txt");
+        assert_eq!(normalize(&unresolved), root.join("file.txt"));
+        assert_eq!(
+            normalize(Path::new("a/./b//c")),
+            Path::new("a").join("b").join("c")
         );
         let _ = fs::remove_dir_all(&root);
     }

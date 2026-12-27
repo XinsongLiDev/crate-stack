@@ -844,9 +844,11 @@ dependencies = [
  "chrono-tz",
  "cratestack-common",
  "cratestack-config",
+ "dunce",
  "flate2",
  "hex",
  "libc",
+ "path-clean",
  "sea-orm",
  "serde",
  "serde_json",
@@ -873,6 +875,7 @@ dependencies = [
  "cratestack-common",
  "cratestack-config",
  "cratestack-infra",
+ "dunce",
  "futures-util",
  "hex",
  "hmac",
@@ -1187,6 +1190,12 @@ checksum = "cd1511a7b6a56299bd043a9c167a6d2bfb37bf84a6dfceaba651168adfb43c87"
 dependencies = [
  "dtoa",
 ]
+
+[[package]]
+name = "dunce"
+version = "1.0.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "92773504d58c093f6de2459af4af33faa518c13451eb8f2b5698ed3d36e7c813"
 
 [[package]]
 name = "ego-tree"
@@ -2450,6 +2459,12 @@ name = "pastey"
 version = "0.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2ee67f1008b1ba2321834326597b8e186293b049a023cdef258527550b9935b4"
+
+[[package]]
+name = "path-clean"
+version = "1.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "17359afc20d7ab31fdb42bb844c8b3bb1dabd7dcf7e68428492da7f16966fcef"
 
 [[package]]
 name = "percent-encoding"

@@ -69,6 +69,10 @@ sha2 = "0.11"
 walkdir = "2"
 # 跨平台文件名清洗：替换非法字符/控制字符、处理 Windows 保留名与 255 字节截断。
 sanitize-filename = "0.6"
+# Windows verbatim 路径安全简化与跨平台 canonicalize。
+dunce = "1"
+# 纯词法路径规范化（Plan 9 cleanname 算法），不访问文件系统。
+path-clean = "1"
 # 只启用 system 与 disk 能力：进程、网络、组件、GPU 采集用不到，关掉可显著缩小依赖树。
 sysinfo = { version = "0.40", default-features = false, features = ["system", "disk"] }
 # 数据库连接串解析：把外置的用户名/口令按 userinfo 规则编码后合并进 database.url。

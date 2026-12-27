@@ -6,7 +6,7 @@
 
 ## 根与解析
 
-- 根目录由配置 `storage.root` 指定，默认 `./data`。`LocalStorage::new` 在构造时把相对根按当前工作目录转成绝对路径，并做词法 `normalize()`；Windows 下比较时去掉 `\\?\` 前缀且大小写不敏感，避免同一目录的多种写法被误判为根目录外。
+- 根目录由配置 `storage.root` 指定，默认 `./data`。`LocalStorage::new` 在构造时把相对根按当前工作目录转成绝对路径，并调用 `path-clean 1.0.1` 的 `path_clean::clean()` 做纯词法归一（不访问文件系统）；Windows 下比较时先用 `dunce::simplified` 在路径可安全表达且不超过 260 字符时去掉 verbatim 前缀，`\\?\UNC\` 由 `simplify_platform_path` 策略归一为 `\\`，且大小写不敏感，避免同一目录的多种写法被误判为根目录外。
 - 所有相对路径均相对于存储根解析：`root.join(rel).normalize()`。
 - 解析前先做跨平台路径段校验，再确认解析结果落在根目录内；出现绝对路径、`..` 段、符号链接逃逸或不合法的路径段时返回 `40003`（400）。
 - 临时目录固定为 `<root>/tmp`，跨设备移动时先写 tmp 再原子重命名：rename 返回 `CrossesDevices` 时改为在目标目录内建唯一暂存名（`upload-staging-<pid>-<nanos>[-<序号>].tmp`）复制内容并 `sync_all`，再 rename 到目标并删除源临时文件，目标路径不会出现半成品。临时文件一律用 `create_new(true)` 创建（重名时追加序号重试，最多 32 次），绝不截断已有文件。
@@ -132,8 +132,8 @@ data/
 
 | 方法 | 行为 |
 | --- | --- |
-| `LocalStorage::new(root, fsync)` | 构造句柄；`root` 与 `fsync` 来自 `storage.root` / `storage.fsync`；相对根按当前工作目录绝对化并归一 |
-| `resolve(&Path)` | 解析相对路径；绝对路径、`..` 段、不合法路径段、符号链接逃逸返回 `40003` |
+| `LocalStorage::new(root, fsync)` | 构造句柄；`root` 与 `fsync` 来自 `storage.root` / `storage.fsync`；相对根按当前工作目录绝对化并经 `path_clean::clean` 归一 |
+| `resolve(&Path)` | 解析相对路径；绝对路径、`..` 段、不合法路径段、符号链接逃逸（`dunce::canonicalize`）返回 `40003` |
 | `save(&Path, &mut dyn Read)` | 写入 `<root>/tmp` 临时文件后原子重命名，返回 `StoredObject` |
 | `save_verified(rel, reader, size, sha256)` | 同上并校验期望大小与 SHA-256 |
 | `save_file(rel, source)` | 复制本地普通文件，边拷贝边算摘要；源不是普通文件返回 `40003` |
@@ -141,7 +141,7 @@ data/
 | `exists(&Path)` / `remove(&Path)` | 判断存在、删除；删除不存在视为成功 |
 
 `StoredObject { relative_path, size, sha256 }` 中 `sha256` 为小写十六进制，`relative_path` 为存储根下的相对路径（不保存绝对路径）。
-`cratestack_infra::storage::storage_relative_slash_path(path, root)` 把绝对文件路径映射为存储根下的 `/` 相对路径（校验越界、非法段与非 UTF-8，失败返回 `None`）；`paths_equal(left, right)` 按平台语义比较两个路径（Windows 去 `\\?\` 前缀并忽略大小写）。需要从 DB 读取 `storage_path` 或从磁盘路径回写数据库的模块都必须先经过这两个 helper 归一，不得直接拼接或保存原始绝对路径。
+`cratestack_infra::storage::storage_relative_slash_path(path, root)` 把绝对文件路径映射为存储根下的 `/` 相对路径（校验越界、非法段与非 UTF-8，失败返回 `None`）；`paths_equal(left, right)` 按平台语义比较两个路径（绝对化、`path_clean::clean` 后经 `simplify_platform_path` 简化：Windows 下 `dunce::simplified` 安全去 verbatim 前缀、`\\?\UNC\` 归一为 `\\` 并忽略大小写）。需要从 DB 读取 `storage_path` 或从磁盘路径回写数据库的模块都必须先经过这两个 helper 归一，不得直接拼接或保存原始绝对路径。
 写入失败会删除临时文件，不留半成品。`fsync = true` 时在重命名前 `sync_all`；跨设备回退路径的暂存文件总在 rename 前 `sync_all`。`collect_files` / `collect_files_with_depth` 遍历失败时不静默丢弃：每个失败条目输出一条 `warn` 日志并跳过，最后再输出一条带 `skipped` 计数的 `warn` 汇总。
 
 ### 摘要与缓冲
@@ -179,6 +179,6 @@ data/
 
 ### 路径规范化与结果缓存
 
-`cratestack_platform::storage_usage` 在扫描前对三个入口路径（`storage.root`、收件箱、日志目录）各做一次 `absolutize`：优先 `std::fs::canonicalize`，失败（目录未创建、权限不足）退回 `std::path::absolute`，两者都失败时原样保留。Windows 上会把 `canonicalize` 的 `\\?\` 前缀去掉（UNC 的 `\\?\UNC\` 归一为 `\\`），并以大小写不敏感方式比较路径前缀，避免已创建与未创建目录因路径形式不同被误判为根目录外。规范化后的根目录同时用于 `external` 判断与路径展示，因此响应里的 `storageRoot` 与 `entries[].path` 恒为绝对路径，符号链接配置也不会让根目录内的条目被误判为「根目录外」。
+`cratestack_platform::storage_usage` 在扫描前对三个入口路径（`storage.root`、收件箱、日志目录）各做一次 `absolutize`：优先 `dunce::canonicalize`，失败（目录未创建、权限不足）退回 `std::path::absolute`，两者都失败时原样保留。随后经 `cratestack_infra::simplify_platform_path` 统一平台形式：`dunce::simplified` 在安全且不超过 260 字符时去掉 `\\?\` 盘符前缀，`\\?\UNC\` 按策略归一为 `\\`。Windows 上以大小写不敏感方式比较路径前缀，避免已创建与未创建目录因路径形式不同被误判为根目录外。规范化后的根目录同时用于 `external` 判断与路径展示，因此响应里的 `storageRoot` 与 `entries[].path` 恒为绝对路径，符号链接配置也不会让根目录内的条目被误判为「根目录外」。
 
 `StorageUsageCache` 是**深度扫描**结果的进程内单条目缓存（内部是泛型 `SnapshotCache<StorageUsageView>`，记录 `Arc<StorageUsageView>` 与写入时刻），有效期来自 `[storage].usage_cache_ttl_ms`（默认 `60000`，`0` 表示禁用）。同一份 `[storage].usage_cache_ttl_ms` 还供仪表盘的 `storageBytes` 聚合使用——该字段对四张登记表 `UNION ALL` 后按 `storage_path` 去重求和，是全表扫描，因此 `AppState` 另外持有一个 `SnapshotCache<i64>`，两个实例互不覆盖。缓存挂在 `AppState::storage_usage_cache()`，与 `SearchCache` 同样按应用实例隔离，集成测试各自 schema 互不干扰。命中时返回上一次真实扫描结果，`duration_ms` 与 `scanned_at` 保留原值（能看出这份数据是什么时候扫的），接口层命中时把 `cached` 置为 `true`、不再遍历磁盘；`scan=true&refresh=true` 触发重新扫描并覆盖缓存，`invalidate()` 供后续写入路径主动失效。低 IO 模式（缺省、无 `scan`）既不读也不写这份缓存，因此轮询不会因为缓存过期而触发磁盘遍历。
