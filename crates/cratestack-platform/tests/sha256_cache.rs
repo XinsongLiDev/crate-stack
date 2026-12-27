@@ -9,7 +9,9 @@ use chrono::DateTime;
 use cratestack_config::LocalScanConfig;
 use cratestack_infra::entity::sha256_mtime_cache::{self, Entity as Sha256CacheEntity};
 use cratestack_platform::sha256_cache::{CACHE_TTL_MS, Sha256MtimeCache, parallelism_for};
-use sea_orm::{ActiveModelTrait, DatabaseConnection, EntityTrait, QueryOrder, Set};
+use sea_orm::{
+    ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, QueryOrder, Set,
+};
 
 const TEST_NOW_MS: i64 = 1_700_000_000_000;
 
@@ -165,17 +167,18 @@ async fn cleanup_expired_removes_old_rows() {
     let now = TEST_NOW_MS;
     let fresh = root.join("fresh.crate");
     write_file(&fresh, b"fresh");
-    sha256_mtime_cache::ActiveModel {
-        file_path: Set("fresh.crate".to_owned()),
-        mtime: Set(1),
-        size_bytes: Set(5),
-        sha256: Set("a".repeat(64)),
-        last_accessed_at: Set(now),
-        ..Default::default()
-    }
-    .insert(&database)
-    .await
-    .expect("插入新记录");
+    // 先写入并命中内存缓存，后续用来验证清理只失效过期键。
+    let fresh_digest = service.sha256(&fresh, true).await.expect("写入新记录");
+    let fresh_row = Sha256CacheEntity::find()
+        .filter(sha256_mtime_cache::Column::FilePath.eq("fresh.crate"))
+        .one(&database)
+        .await
+        .expect("查询新记录")
+        .expect("新记录应存在");
+    // 篡改数据库摘要但保持 mtime/size 不变：若内存未被清理就会继续返回旧摘要。
+    let mut tampered: sha256_mtime_cache::ActiveModel = fresh_row.into();
+    tampered.sha256 = Set("c".repeat(64));
+    tampered.update(&database).await.expect("篡改数据库摘要");
     sha256_mtime_cache::ActiveModel {
         file_path: Set("stale.crate".to_owned()),
         mtime: Set(1),
@@ -193,6 +196,12 @@ async fn cleanup_expired_removes_old_rows() {
     let rows = all_rows(&database).await;
     assert_eq!(cache_rows(&rows), 1);
     assert_eq!(rows[0].file_path, "fresh.crate");
+    assert_eq!(rows[0].sha256, "c".repeat(64));
+    let still_cached = service.sha256(&fresh, false).await.expect("再次读取摘要");
+    assert_eq!(
+        still_cached, fresh_digest,
+        "清理过期键不应失效未过期内存缓存"
+    );
 }
 
 #[tokio::test]

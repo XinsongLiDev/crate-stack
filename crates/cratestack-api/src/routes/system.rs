@@ -296,11 +296,25 @@ async fn storage_usage(
     description = "返回当前进程的 RSS、虚拟内存、数据段、历史 RSS 峰值（字节）及检索缓存当前条目数与单命名空间上限；非 Linux 平台内存读数为 None，检索缓存计数仍可用。",
     responses(ApiOk<MemorySnapshot>)
 )]
-async fn memory(State(state): State<Arc<AppState>>) -> Json<ApiResult<MemorySnapshot>> {
-    let mut snapshot = cratestack_infra::memory_snapshot();
+async fn memory(
+    State(state): State<Arc<AppState>>,
+) -> Result<Json<ApiResult<MemorySnapshot>>, ApiError> {
+    // /proc/self/status 与 Windows 进程计数器都是阻塞的系统调用，放到阻塞线程池采集。
+    let mut snapshot = tokio::task::spawn_blocking(cratestack_infra::memory_snapshot)
+        .await
+        .map_err(|error| {
+            tracing::error!(error = %error, "进程内存快照采集任务异常退出");
+            ApiError::from(
+                AppError::with_message(ErrorCode::InternalError, "进程内存快照采集失败")
+                    .with_source(error),
+            )
+        })?;
     snapshot.search_cache_entries = Some(state.search_cache_entries());
     snapshot.search_cache_max_entries = Some(state.search_cache_max_entries());
-    Json(ApiResult::ok(snapshot, current_request_id().into_string()))
+    Ok(Json(ApiResult::ok(
+        snapshot,
+        current_request_id().into_string(),
+    )))
 }
 
 /// 日志文件清单响应体。
@@ -471,7 +485,8 @@ async fn network_environment(
             EnvironmentService::with_database(state.config().clone(), database.clone())
         }
         None => EnvironmentService::new(state.config().clone()),
-    };
+    }
+    .with_probe_cache(state.proxy_runtime().probe_cache());
     let view = service.current_environment().await;
     Ok(Json(ApiResult::ok(
         view,

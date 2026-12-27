@@ -22,7 +22,10 @@ use cratestack_common::{AppError, ErrorCode};
 use cratestack_config::JobQueueConfig;
 use cratestack_infra::entity::job;
 use futures_util::future::{BoxFuture, FutureExt};
-use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, QueryOrder, QuerySelect};
+use sea_orm::{
+    ColumnTrait, DatabaseConnection, EntityTrait, PaginatorTrait, QueryFilter, QueryOrder,
+    QuerySelect,
+};
 use tokio::sync::{Semaphore, mpsc};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
@@ -32,6 +35,9 @@ use super::model::{JobStatus, JobType};
 
 /// 单次任务执行结果：Ok 表示任务已进入终态或无需再执行，Err 表示可重试的失败。
 pub type JobOutcome = BoxFuture<'static, Result<(), AppError>>;
+
+/// 启动恢复单批扫描行数。
+const RECOVERY_BATCH_SIZE: u64 = 500;
 
 /// 任务处理器：每次调用返回一次执行结果，由队列负责退避与重投。
 pub type JobHandler = Arc<dyn Fn(JobTask) -> JobOutcome + Send + Sync>;
@@ -103,6 +109,16 @@ pub struct JobQueueStats {
     pub handlers: usize,
     /// 已丢弃的投递数量（队列已满）。
     pub rejected: u64,
+    /// 最近一次启动恢复中重试次数用尽而标记失败的任务数。
+    pub recovery_exhausted: u64,
+    /// 最近一次启动恢复中超出恢复窗口、未自动重新投递的待执行任务数。
+    pub recovery_out_of_window: u64,
+    /// 最近一次启动恢复中任务类型 code 无法识别的行数。
+    pub recovery_unknown_type: u64,
+    /// 最近一次启动恢复中当前进程未注册处理器而跳过的行数。
+    pub recovery_unsupported: u64,
+    /// 最近一次启动恢复中跳过的 RustupSync 镜像行数。
+    pub recovery_rustup_mirror: u64,
 }
 
 #[derive(Debug, Default)]
@@ -113,6 +129,11 @@ struct QueueState {
     shutting_down: bool,
     next_active_id: u64,
     active: HashMap<u64, JobTask>,
+    recovery_exhausted: u64,
+    recovery_out_of_window: u64,
+    recovery_unknown_type: u64,
+    recovery_unsupported: u64,
+    recovery_rustup_mirror: u64,
 }
 
 /// 进程内任务队列。
@@ -141,6 +162,8 @@ impl std::fmt::Debug for JobQueue {
             .field("running", &stats.running)
             .field("handlers", &stats.handlers)
             .field("rejected", &stats.rejected)
+            .field("recovery_out_of_window", &stats.recovery_out_of_window)
+            .field("recovery_exhausted", &stats.recovery_exhausted)
             .field("max_attempts", &self.max_attempts)
             .finish()
     }
@@ -353,6 +376,46 @@ impl JobQueue {
             running: guard.running,
             handlers,
             rejected: guard.rejected,
+            recovery_exhausted: guard.recovery_exhausted,
+            recovery_out_of_window: guard.recovery_out_of_window,
+            recovery_unknown_type: guard.recovery_unknown_type,
+            recovery_unsupported: guard.recovery_unsupported,
+            recovery_rustup_mirror: guard.recovery_rustup_mirror,
+        }
+    }
+
+    /// 启动恢复专用投递：队列满时等待容量释放，不丢弃待恢复任务。
+    async fn submit_recovery(&self, task: JobTask) -> Result<(), AppError> {
+        if !self.supports_type(task.job_type) {
+            return Err(AppError::with_message(
+                ErrorCode::JobQueueUnavailable,
+                format!("任务类型 {} 未注册处理器", task.job_type),
+            ));
+        }
+        {
+            let mut guard = lock_state(&self.state);
+            if guard.shutting_down {
+                return Err(AppError::with_message(
+                    ErrorCode::JobQueueUnavailable,
+                    "任务队列正在关闭，无法恢复待执行任务",
+                ));
+            }
+            guard.queued += 1;
+        }
+        match self.sender.send(task).await {
+            Ok(()) => Ok(()),
+            Err(error) => {
+                {
+                    let mut guard = lock_state(&self.state);
+                    guard.queued = guard.queued.saturating_sub(1);
+                    guard.rejected += 1;
+                }
+                tracing::warn!(error = %error, "启动恢复投递任务失败");
+                Err(AppError::with_message(
+                    ErrorCode::JobQueueUnavailable,
+                    "任务队列不可用，恢复待执行任务失败",
+                ))
+            }
         }
     }
 
@@ -375,45 +438,95 @@ impl JobQueue {
         }
         let threshold = self.clock.now().fixed_offset()
             - chrono::Duration::from_std(lookback).unwrap_or_else(|_| chrono::Duration::days(1));
-        let rows = job::Entity::find()
+        let out_of_window = job::Entity::find()
             .filter(job::Column::Status.eq(JobStatus::Pending.code()))
-            .filter(job::Column::CreatedAt.gte(threshold))
-            .order_by_asc(job::Column::Id)
-            .limit(10_000)
-            .all(database)
+            .filter(job::Column::CreatedAt.lt(threshold))
+            .filter(job::Column::JobType.ne(JobType::RustupSync.code()))
+            .count(database)
             .await
             .map_err(|error| {
-                tracing::error!(%error, "查询待恢复任务失败");
+                tracing::error!(%error, "统计超出恢复窗口的待执行任务失败");
                 AppError::new(ErrorCode::InternalError).with_source(error)
             })?;
         let mut submitted = 0_usize;
         let mut exhausted = 0_usize;
-        for row in rows {
-            let Ok(job_type) = JobType::from_code(row.job_type) else {
-                continue;
-            };
-            // RustupSync 的 job 行只是同步任务镜像，其真实任务在 rustup_sync_task 表，
-            // 由 RustupSyncTaskService 单独恢复并投递（job_id 为同步任务 ID）。
-            if job_type == JobType::RustupSync {
-                continue;
+        let mut unknown_type = 0_u64;
+        let mut unsupported = 0_u64;
+        let mut rustup_mirror = 0_u64;
+        let mut cursor = i64::MIN;
+        loop {
+            let rows = job::Entity::find()
+                .filter(job::Column::Status.eq(JobStatus::Pending.code()))
+                .filter(job::Column::CreatedAt.gte(threshold))
+                .filter(job::Column::Id.gt(cursor))
+                .order_by_asc(job::Column::Id)
+                .limit(RECOVERY_BATCH_SIZE)
+                .all(database)
+                .await
+                .map_err(|error| {
+                    tracing::error!(%error, "查询待恢复任务失败");
+                    AppError::new(ErrorCode::InternalError).with_source(error)
+                })?;
+            let batch_len = rows.len();
+            if batch_len == 0 {
+                break;
             }
-            if !self.supports(job_type) {
-                continue;
-            }
-            let attempts = u32::try_from(row.attempts).unwrap_or(u32::MAX);
-            if attempts >= self.max_attempts {
-                lifecycle
-                    .mark_pending_failed(row.id, "任务重试次数已用尽，请重新提交（启动恢复）")
-                    .await?;
-                exhausted += 1;
-                continue;
-            }
-            if self.submit(JobTask::new(row.id, job_type)).is_ok() {
+            for row in rows {
+                cursor = row.id;
+                let Ok(job_type) = JobType::from_code(row.job_type) else {
+                    unknown_type = unknown_type.saturating_add(1);
+                    continue;
+                };
+                // RustupSync 的 job 行只是同步任务镜像，其真实任务在 rustup_sync_task 表，
+                // 由 RustupSyncTaskService 单独恢复并投递（job_id 为同步任务 ID）。
+                if job_type == JobType::RustupSync {
+                    rustup_mirror = rustup_mirror.saturating_add(1);
+                    continue;
+                }
+                if !self.supports(job_type) {
+                    unsupported = unsupported.saturating_add(1);
+                    continue;
+                }
+                let attempts = u32::try_from(row.attempts).unwrap_or(u32::MAX);
+                if attempts >= self.max_attempts {
+                    lifecycle
+                        .mark_pending_failed(row.id, "任务重试次数已用尽，请重新提交（启动恢复）")
+                        .await?;
+                    exhausted += 1;
+                    continue;
+                }
+                self.submit_recovery(JobTask::new(row.id, job_type)).await?;
                 submitted += 1;
             }
+            if batch_len < RECOVERY_BATCH_SIZE as usize {
+                break;
+            }
+        }
+        {
+            let mut guard = lock_state(&self.state);
+            guard.recovery_exhausted = u64::try_from(exhausted).unwrap_or(u64::MAX);
+            guard.recovery_out_of_window = out_of_window;
+            guard.recovery_unknown_type = unknown_type;
+            guard.recovery_unsupported = unsupported;
+            guard.recovery_rustup_mirror = rustup_mirror;
+        }
+        if out_of_window > 0 {
+            tracing::warn!(
+                out_of_window,
+                lookback_ms,
+                "启动恢复：存在超出恢复窗口的待执行任务，未自动重新投递，请人工处理"
+            );
         }
         if exhausted > 0 {
             tracing::warn!(exhausted, "启动恢复：重试次数已用尽的任务已标记失败");
+        }
+        if unknown_type > 0 || unsupported > 0 || rustup_mirror > 0 {
+            tracing::warn!(
+                unknown_type,
+                unsupported,
+                rustup_mirror,
+                "启动恢复：存在跳过的任务"
+            );
         }
         if submitted > 0 {
             tracing::info!(submitted, "启动恢复：重新投递未完成任务");

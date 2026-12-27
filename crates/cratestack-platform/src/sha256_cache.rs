@@ -11,13 +11,15 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 use std::time::UNIX_EPOCH;
 
 use moka::policy::EvictionPolicy;
 use moka::sync::Cache;
 use sea_orm::sea_query::OnConflict;
-use sea_orm::{ColumnTrait, DatabaseConnection, DbErr, EntityTrait, QueryFilter, Set};
+use sea_orm::{
+    ColumnTrait, DatabaseConnection, DbErr, EntityTrait, QueryFilter, QueryOrder, QuerySelect, Set,
+};
 
 use cratestack_common::AppError;
 use cratestack_common::error::ErrorCode;
@@ -36,15 +38,8 @@ const PARALLEL_MIN_FILES: usize = 10;
 pub const CACHE_TTL_MS: i64 = 30 * 24 * 60 * 60 * 1000;
 /// 缓存清理默认周期：24 小时。
 pub const CACHE_CLEANUP_DELAY_MS: i64 = 24 * 60 * 60 * 1000;
-
-/// 进程级内存副本，多个服务实例共享同一份。
-static GLOBAL_MEMORY: OnceLock<Cache<String, CachedDigest>> = OnceLock::new();
-
-fn global_memory() -> Cache<String, CachedDigest> {
-    GLOBAL_MEMORY
-        .get_or_init(|| memory_cache(u64::try_from(MEMORY_CACHE_CAPACITY).unwrap_or(u64::MAX)))
-        .clone()
-}
+/// 单次清理批次大小，避免一次读取/删除全部过期记录。
+const SHA256_CLEANUP_BATCH: u64 = 500;
 
 /// 探测缓存条目。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -62,6 +57,47 @@ fn memory_cache(capacity: u64) -> Cache<String, CachedDigest> {
         .build()
 }
 
+/// 可跨服务共享的 SHA-256 内存副本，由 `AppState` 持有并注入各服务。
+#[derive(Clone, Debug)]
+pub struct Sha256MemoryCache {
+    inner: Cache<String, CachedDigest>,
+}
+
+impl Sha256MemoryCache {
+    /// 构造一份独立缓存。
+    pub fn new() -> Self {
+        Self {
+            inner: memory_cache(u64::try_from(MEMORY_CACHE_CAPACITY).unwrap_or(u64::MAX)),
+        }
+    }
+
+    fn entry_count(&self) -> u64 {
+        self.inner.entry_count()
+    }
+
+    fn get(&self, key: &str) -> Option<CachedDigest> {
+        self.inner.get(key)
+    }
+
+    fn insert(&self, key: String, value: CachedDigest) {
+        self.inner.insert(key, value);
+    }
+
+    fn invalidate(&self, key: &str) {
+        self.inner.invalidate(key);
+    }
+
+    fn run_pending_tasks(&self) {
+        self.inner.run_pending_tasks();
+    }
+}
+
+impl Default for Sha256MemoryCache {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// SHA-256 计算与 mtime 缓存服务。
 #[derive(Clone)]
 pub struct Sha256MtimeCache {
@@ -69,7 +105,7 @@ pub struct Sha256MtimeCache {
     enabled: bool,
     /// 配置值原样保存：`-1` 表示按 CPU 核数自动推导。
     parallelism: i64,
-    memory: Cache<String, CachedDigest>,
+    memory: Sha256MemoryCache,
     clock: Clock,
     /// 存储根目录；仅用于将文件路径映射为数据库中的相对路径键。
     storage_root: Option<PathBuf>,
@@ -93,7 +129,7 @@ impl Sha256MtimeCache {
             db,
             enabled: config.sha256_mtime_cache_enabled,
             parallelism: config.sha256_parallelism,
-            memory: global_memory(),
+            memory: Sha256MemoryCache::new(),
             clock: Clock::system(),
             storage_root: None,
         }
@@ -103,6 +139,13 @@ impl Sha256MtimeCache {
     #[must_use]
     pub fn with_clock(mut self, clock: Clock) -> Self {
         self.clock = clock;
+        self
+    }
+
+    /// 注入共享的内存副本，使过期清理能失效其他服务持有的同一份缓存。
+    #[must_use]
+    pub fn with_memory_cache(mut self, memory: Sha256MemoryCache) -> Self {
+        self.memory = memory;
         self
     }
 
@@ -190,14 +233,42 @@ impl Sha256MtimeCache {
             return Ok(0);
         }
         let cutoff = self.clock.now().timestamp_millis() - CACHE_TTL_MS;
-        let outcome = Sha256CacheEntity::delete_many()
-            .filter(Column::LastAccessedAt.lt(cutoff))
-            .exec(&self.db)
-            .await
-            .map_err(map_db_error)?;
-        self.memory.invalidate_all();
+        let mut removed = 0_u64;
+        loop {
+            // 分批取出过期键：既不静默截断，也避免一次性把全部过期路径读进内存。
+            let expired_paths: Vec<String> = Sha256CacheEntity::find()
+                .select_only()
+                .column(Column::FilePath)
+                .filter(Column::LastAccessedAt.lt(cutoff))
+                .order_by_asc(Column::FilePath)
+                .limit(SHA256_CLEANUP_BATCH)
+                .into_tuple()
+                .all(&self.db)
+                .await
+                .map_err(map_db_error)?;
+            if expired_paths.is_empty() {
+                break;
+            }
+            // 删除时再次限定访问时间，避免并发刷新过的记录被误删。
+            let outcome = Sha256CacheEntity::delete_many()
+                .filter(Column::LastAccessedAt.lt(cutoff))
+                .filter(Column::FilePath.is_in(expired_paths.clone()))
+                .exec(&self.db)
+                .await
+                .map_err(map_db_error)?;
+            for relative in &expired_paths {
+                if let Some(memory_key) = self.memory_key(relative) {
+                    self.memory.invalidate(&memory_key);
+                }
+            }
+            removed = removed.saturating_add(outcome.rows_affected);
+            if outcome.rows_affected == 0 {
+                // 已选中的行都被并发刷新，下一轮会重新筛选；为防异常后端死循环直接结束。
+                break;
+            }
+        }
         self.memory.run_pending_tasks();
-        Ok(outcome.rows_affected)
+        Ok(removed)
     }
 
     /// 尝试从缓存读取摘要。
@@ -291,8 +362,14 @@ impl Sha256MtimeCache {
     fn cache_keys(&self, path: &Path) -> Option<(String, String)> {
         let root = self.storage_root.as_deref()?;
         let relative = storage_relative_slash_path(path, root)?;
-        let memory_key = format!("{}\u{0}{relative}", root.to_string_lossy());
+        let memory_key = self.memory_key(&relative)?;
         Some((relative, memory_key))
+    }
+
+    /// 按数据库相对路径还原进程内缓存键；未配置存储根目录时返回 `None`。
+    fn memory_key(&self, relative: &str) -> Option<String> {
+        let root = self.storage_root.as_deref()?;
+        Some(format!("{}\u{0}{relative}", root.to_string_lossy()))
     }
 
     fn memory_put(&self, key: String, value: CachedDigest) {

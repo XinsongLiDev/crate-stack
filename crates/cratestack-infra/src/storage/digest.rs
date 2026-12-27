@@ -3,7 +3,9 @@
 //! 存储写入、导入校验、导出登记与本地扫描都需要「读一遍文件算摘要」，
 //! 各域曾各自实现过一份，缓冲大小从 64 KiB 到 1 MiB 不等。这里收口成一份：
 //! 缓冲统一 1 MiB，写入路径用 [`HashingWriter`] 边写边算，避免落盘后再整读一遍。
+//! 读取缓冲按线程复用，高频摘要计算不再每次分配 1 MiB 内存。
 
+use std::cell::RefCell;
 use std::fs::File;
 use std::io::Write;
 use std::path::Path;
@@ -18,6 +20,43 @@ use super::io_error;
 /// 摘要计算是 CPU 密集的，缓冲从 64 KiB 提到 1 MiB 后，read 系统调用次数
 /// 下降一个数量级，单次顺序读的实际耗时主要落在 SHA-256 本身。
 pub const DIGEST_BUFFER_SIZE: usize = 1024 * 1024;
+
+thread_local! {
+    /// 每线程复用一份 1 MiB 顺序读取缓冲；租约期间槽位为空，允许同线程嵌套调用
+    /// 各自使用独立缓冲而不触发借用冲突。
+    static DIGEST_BUFFER: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+}
+
+/// 1 MiB 摘要缓冲租约，离开作用域时归还当前线程复用槽。
+struct DigestBuffer(Vec<u8>);
+
+impl DigestBuffer {
+    fn acquire() -> Self {
+        let buffer = DIGEST_BUFFER.with(|slot| {
+            let mut slot = slot.borrow_mut();
+            if slot.len() == DIGEST_BUFFER_SIZE {
+                std::mem::take(&mut *slot)
+            } else {
+                vec![0_u8; DIGEST_BUFFER_SIZE]
+            }
+        });
+        Self(buffer)
+    }
+}
+
+impl Drop for DigestBuffer {
+    fn drop(&mut self) {
+        let buffer = std::mem::take(&mut self.0);
+        let _ = DIGEST_BUFFER.try_with(|slot| {
+            let Ok(mut slot) = slot.try_borrow_mut() else {
+                return;
+            };
+            if slot.is_empty() {
+                *slot = buffer;
+            }
+        });
+    }
+}
 
 /// 文件的字节数与 SHA-256。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -46,9 +85,10 @@ where
     W: Write,
 {
     let mut hashing = HashingWriter::new(writer);
-    let mut buffer = vec![0_u8; DIGEST_BUFFER_SIZE];
+    let mut lease = DigestBuffer::acquire();
+    let buffer = &mut lease.0;
     loop {
-        let read = reader.read(&mut buffer)?;
+        let read = reader.read(buffer)?;
         if read == 0 {
             break;
         }
@@ -65,10 +105,11 @@ where
     R: std::io::Read + ?Sized,
     W: Write + ?Sized,
 {
-    let mut buffer = vec![0_u8; DIGEST_BUFFER_SIZE];
+    let mut lease = DigestBuffer::acquire();
+    let buffer = &mut lease.0;
     let mut total = 0_u64;
     loop {
-        let read = reader.read(&mut buffer)?;
+        let read = reader.read(buffer)?;
         if read == 0 {
             break;
         }
@@ -195,5 +236,17 @@ mod tests {
     fn missing_file_is_internal_error() {
         let error = sha256_file(Path::new("definitely-missing-file.bin")).expect_err("应失败");
         assert_eq!(error.code(), cratestack_common::ErrorCode::InternalError);
+    }
+
+    #[test]
+    fn digest_buffer_is_reused_between_calls() {
+        let first = DigestBuffer::acquire();
+        let pointer = first.0.as_ptr();
+        assert_eq!(first.0.len(), DIGEST_BUFFER_SIZE);
+        drop(first);
+
+        let second = DigestBuffer::acquire();
+        assert_eq!(second.0.as_ptr(), pointer, "同一线程应复用已归还的缓冲");
+        assert_eq!(second.0.len(), DIGEST_BUFFER_SIZE);
     }
 }

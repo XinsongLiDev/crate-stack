@@ -14,7 +14,7 @@ use cratestack_platform::job::{
     JobLifecycle, JobQueue, JobStatus, JobTask, JobType, current_lease_owner,
 };
 use sea_orm::sea_query::Expr;
-use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter};
+use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, PaginatorTrait, QueryFilter};
 
 static SCHEMA_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
@@ -356,5 +356,103 @@ async fn recover_pending_uses_queue_injected_clock() {
         .expect("恢复待执行任务失败");
     assert_eq!(submitted, 1, "恢复窗口应使用队列注入时钟计算");
     wait_for_status(&database, created.id, JobStatus::Success).await;
+    queue.shutdown();
+}
+
+#[tokio::test]
+async fn recover_pending_recovers_all_pages_under_queue_backpressure() {
+    let Some(database) = prepare().await else {
+        return;
+    };
+    let lifecycle = JobLifecycle::new(database.clone());
+    let total = 510_usize;
+    for index in 0..total {
+        lifecycle
+            .create(
+                JobType::MetadataRebuild,
+                &format!("批量恢复测试-{index}"),
+                None,
+            )
+            .await
+            .expect("创建批量恢复任务失败");
+    }
+    let queue = JobQueue::new(&config(0, 300_000), Some(database.clone()));
+    let handler_lifecycle = JobLifecycle::new(database.clone());
+    queue.register(JobType::MetadataRebuild, move |task: JobTask| {
+        let lifecycle = handler_lifecycle.clone();
+        Box::pin(async move {
+            if lifecycle
+                .claim(task.job_id, 5, Some(Duration::from_secs(300)))
+                .await?
+                .is_some()
+            {
+                lifecycle.mark_success(task.job_id, None).await?;
+            }
+            Ok(())
+        })
+    });
+    let submitted = queue
+        .recover_pending(&database, 60_000)
+        .await
+        .expect("恢复批量待执行任务失败");
+    assert_eq!(submitted, total, "恢复不应在 500 条批次或队列容量处截断");
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        let success = job::Entity::find()
+            .filter(job::Column::Status.eq(JobStatus::Success.code()))
+            .count(&database)
+            .await
+            .expect("统计成功任务失败");
+        if success == u64::try_from(total).expect("任务总数必须可转换") {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "等待批量恢复任务完成超时，当前成功 {success}"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    queue.shutdown();
+}
+
+#[tokio::test]
+async fn recover_pending_reports_out_of_window_and_rustup_mirror_rows() {
+    let Some(database) = prepare().await else {
+        return;
+    };
+    let old_ms = 1_700_000_000_000_i64;
+    let now_ms = old_ms + 120_000;
+    let old_lifecycle = JobLifecycle::new(database.clone()).with_clock(Clock::new(move || {
+        DateTime::from_timestamp_millis(old_ms).expect("固定时间戳必须可转换")
+    }));
+    let old_job = old_lifecycle
+        .create(JobType::MetadataRebuild, "窗口外任务", None)
+        .await
+        .expect("创建窗口外任务失败");
+    let now_clock =
+        Clock::new(move || DateTime::from_timestamp_millis(now_ms).expect("固定时间戳必须可转换"));
+    let now_lifecycle = JobLifecycle::new(database.clone()).with_clock(now_clock.clone());
+    let mirror_job = now_lifecycle
+        .create(JobType::RustupSync, "rustup 镜像任务", None)
+        .await
+        .expect("创建 rustup 镜像任务失败");
+    let queue = JobQueue::new_with_clock(&config(0, 300_000), Some(database.clone()), now_clock);
+    let submitted = queue
+        .recover_pending(&database, 60_000)
+        .await
+        .expect("执行恢复扫描失败");
+    assert_eq!(submitted, 0);
+    let stats = queue.stats();
+    assert_eq!(stats.recovery_out_of_window, 1);
+    assert_eq!(stats.recovery_rustup_mirror, 1);
+    assert_eq!(stats.recovery_exhausted, 0);
+    assert_eq!(
+        job_row(&database, old_job.id).await.status,
+        JobStatus::Pending.code()
+    );
+    assert_eq!(
+        job_row(&database, mirror_job.id).await.status,
+        JobStatus::Pending.code()
+    );
     queue.shutdown();
 }
