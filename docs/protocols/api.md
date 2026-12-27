@@ -443,6 +443,8 @@ Cargo 客户端看到的 `{version}` 只是协议侧占位名）。
 
 **多卷导入** `POST /import-multivolume`（multipart：`manifest`、多个 `volumes`、可选 `selection`）：先按清单顺序校验每个分卷的大小与 SHA-256，再逐卷以 `strictBlobCompleteness = false` 解析。第 0 卷必须自带 `manifest.json` 与完整 7 个元数据；后续卷允许无头部（`manifest` 与元数据集合均空），此时继承首卷的 blob 声明集合，因此跨卷仍能校验「无重复 blob、无缺失 blob」；声明了头部的后续卷必须与首卷完全一致，否则返回 `40003`。所有卷合并后校验 `blobBytes` 与实测一致。
 
+> 直传 `volumes` 时，multipart 分卷文件名（basename）必须与清单 `volumes[].fileName` 完全一致（例如 `cratestack-rustup-repository-v2-20261227130112-...-volume-0.tar`）；服务端按文件名与清单匹配，改名上传（如 `volume-0.tar`）会因缺少清单声明条目返回 `40004` 或校验失败返回 `40003`。若调用方需要按顺序流式上传任意文件名，请改用下方的多卷上传会话（按 `volumeIndex` 上传）。
+
 > 多卷导入按卷提交事务，**不是全局原子操作**：某一卷落库失败时，之前已成功的卷仍然生效，错误消息会显式标注进度，形如「第 2 卷导入失败（共 5 卷，已完成 1 卷导入）: {原始错误}」，错误码沿用原始错误的稳定码。重试前应先核对已导入的版本，避免重复写同一卷。
 
 **多卷上传会话**（会话目录 `tmp/rustup-multivolume-upload/{uploadId}`，`uploadId` 为清单与筛选条件字节的 SHA-256 小写十六进制）：
