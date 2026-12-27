@@ -244,7 +244,7 @@ bash docker/verify/run-cold-round.sh postgres
 | 现象 | 排查方向 |
 | --- | --- |
 | 启动即退出 | 配置解析错误、数据库不可达、存储根不可写 |
-| 启动报 `AddrInUse` | 错误信息已给出实际监听地址与配置来源；用 `--port` / `CRATESTACK_SERVER__PORT` 覆盖，用 `ss -ltnp` 定位占用进程 |
+| 启动报 `AddrInUse` | 错误信息已给出实际监听地址与配置来源；用 `--port` / `CRATESTACK_SERVER__PORT` 覆盖，Linux 用 `ss -ltnp`、Windows 用 `netstat -ano` 定位占用进程 |
 | 配置未生效 | 用 `--print-config` 或启动日志的「配置加载完成 source=…」确认选中哪份文件；`--config` 与 `CRATESTACK_CONFIG` 同时存在时以命令行为准；未写的键取内置默认值，属预期 |
 | `/api/health` 503 | 连接池耗尽或数据库宕机 |
 | Cargo 拉取 404 | registry 未注册、index 未生成、crate 名称大小写不一致 |

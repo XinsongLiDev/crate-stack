@@ -15,7 +15,7 @@ Rust 版配置结构、键名、默认值与部署模式语义。
 
 1. 内置默认值（`Config::default()`）
 2. 外部配置文件，按 `-c` / `--config <路径>` > `CRATESTACK_CONFIG=<路径>` > `config/default.toml` 的顺序选出一份
-3. 环境变量覆盖：前缀 `CRATESTACK_`，`__` 表示层级分隔（如 `CRATESTACK_SERVER__PORT=9090`）。**只覆盖下文「可用环境变量清单」中列出的 132 个键**，其余键写环境变量会被静默忽略，必须改配置文件
+3. 环境变量覆盖：前缀 `CRATESTACK_`，`__` 表示层级分隔（如 `CRATESTACK_SERVER__PORT=9090`）。**只覆盖下文「可用环境变量清单」中列出的 136 个键**，其余键写环境变量会被静默忽略，必须改配置文件
 4. 命令行覆盖（`--host`、`--port`、`--mode`）
 
 后者覆盖前者，同一键在命令行与环境变量同时给出时以命令行为准。
@@ -68,9 +68,11 @@ max_connections = 33
 指定外部配置文件：-c <路径> 或 CRATESTACK_CONFIG=<路径>
 ~~~
 
+Windows 上最后一条提示替换为 `netstat -ano | findstr :8080`，并附带 PowerShell `Get-NetTCPConnection -LocalPort 8080 | Select-Object OwningProcess`。
+
 ## 可用环境变量清单
 
-环境变量覆盖由 `crates/cratestack-config/src/loader/env.rs` 的 `apply_env` 显式实现：描述表（环境变量名、目标字段、解析函数）逐条登记要覆盖的键，统一由泛型 `apply_env_value` 完成「取环境变量 → 去除首尾空白并判空 → 解析 → 赋值」。**只覆盖下表中的 132 个键**（统计口径：`apply_env` 描述表 `env_overrides!` 中登记的环境变量名去重计数，与下表键名一一对应）；未列出的配置键（例如 `proxy.presets.external_path`、`rustup_release_sync.bundled_catalog_path`、`cargo.auth.update_last_used_time`）只能通过配置文件修改，写成环境变量会被静默忽略。值为空白字符串时按未设置处理，数字/布尔解析失败启动即退出，错误信息包含完整环境变量名与实际取值。
+环境变量覆盖由 `crates/cratestack-config/src/loader/env.rs` 的 `apply_env` 显式实现：描述表（环境变量名、目标字段、解析函数）逐条登记要覆盖的键，统一由泛型 `apply_env_value` 完成「取环境变量 → 去除首尾空白并判空 → 解析 → 赋值」。**只覆盖下表中的 136 个键**（统计口径：`apply_env` 中登记的环境变量名去重计数，与下表键名一一对应）；未列出的配置键（例如 `proxy.presets.external_path`、`rustup_release_sync.bundled_catalog_path`、`cargo.auth.update_last_used_time`）只能通过配置文件修改，写成环境变量会被静默忽略。值为空白字符串时按未设置处理，数字/布尔解析失败启动即退出，错误信息包含完整环境变量名与实际取值。
 
 | 配置段 | 环境变量 |
 | --- | --- |
@@ -363,6 +365,7 @@ retry_backoff_ms = 30000
 - `[logging].format` 控制日志输出格式：`plain`（默认，纯文本，便于人工阅读）或 `json`（结构化 JSON，便于日志采集平台解析）。解析时忽略大小写与前后空白，只接受 `plain` 或 `json`；非法值启动即失败。该设置同时作用于 stdout 与文件日志。
 - `[logging].timezone` 控制日志时间戳与文件日期：默认 `Asia/Shanghai`（北京时间，UTC+08:00），支持四类写法——① IANA 时区名（如 `Asia/Shanghai`、`America/New_York`，自动处理夏令时）；② `UTC` / `utc`；③ `local`（使用主机本地时区）；④ 固定 UTC 偏移 `+HH:MM` / `-HH:MM` / `+HHMM` / `-HHMM`（范围 `-23:59` ~ `+23:59`）。空字符串等价于 `local`。非法时区名或偏移启动即失败。时间戳统一输出带偏移的 RFC 3339（如 `2026-11-30T23:02:55+08:00`），跨时区采集可还原绝对时刻；文件切片与过期归档均以该时区下的“当天”为准，而非机器时区。
 - `database.url` 的 scheme 必须是 `postgres`、`sqlite` 之一，否则启动即失败（`database.url 的 scheme 不受支持`）；SQLite 的 `min_connections` 在连接阶段规整为 1，`acquire_timeout_ms` 同时作为 `busy_timeout`。方言细节见 [../architecture/database.md](../architecture/database.md)。
+- SQLite 的 `database.url` 路径分隔符统一为 `/`：连接阶段把 `sqlite:` URL 中的 `\` 转成 `/`，Windows 下可写 `sqlite://C:/data/cratestack.db`（也接受 `sqlite://C:\data\cratestack.db`）。
 - `database.username` / `database.password` 是可选的**外置账号**，用于把口令从 `url` 里挪出来（便于用 `CRATESTACK_DATABASE__PASSWORD` 等环境变量或密钥注入，避免口令出现在配置文件与 `--print-config` 输出里）。两者按 RFC 3986 的 userinfo 规则做百分号编码后合并进 `url`，`@`、`:`、`/`、`#`、`?`、空格、字面量 `%` 都无需手工转义；非空时覆盖 `url` 里内联的账号，空白字符串按未设置处理。该能力只对 `postgres` 生效，写在 `sqlite:` 上启动即失败（`database.url 的 scheme \`sqlite\` 不支持 database.username / database.password，账号只能写在 url 里`）；`url` 无法解析为连接串时启动即失败（`database.url 无法解析为连接串`）。`--print-config` 渲染时 `database.password` 一律替换为 `***`。
 - `rustup_sync.counter_refresh_delay_ms` 必须大于 0。单个 rustup 同步文件任务结束后只写入当前应用实例的脏标记集合，由该实例的后台循环按此周期批量刷新任务统计；刷新失败的任务会重新入队等待下个周期，脏标记总数上限 10000。该循环每 30 个周期还会回收超过 5 分钟没有进度更新的 `RUNNING` 文件任务并重新排队，防止因数据库繁忙、进程异常等留下的孤儿 `RUNNING` 文件让任务永远无法完成。
 - `[proxy.rustup]` 有两个语义不同的地址：`dist_server`（默认 `https://rsproxy.cn`）与 `update_root`（默认 `https://rsproxy.cn/rustup`）是上游回源根，用于向代理源拉取制品；`client_dist_server`（默认空，表示不显式配置）是写回客户端 manifest 的下载前缀。客户端地址解析优先级为 `client_dist_server` → `server.public_base_url` + `/api/rustup` → 请求头推断（`server.forward_headers = true` 时用 `X-Forwarded-Proto` + `X-Forwarded-Host`，否则 `Host`）→ `http://localhost:{server.port}/api/rustup`。内网部署必须显式配置 `client_dist_server` 或 `server.public_base_url`，否则 manifest 里的下载地址会指向客户端本机。**`client_dist_server` 只影响服务端改写 manifest 内 `url` / `xz_url` / `zst_url` 三类包地址，不影响 `rustup-init` 引导路径**：引导阶段由客户端的环境变量 `RUSTUP_UPDATE_ROOT`（官方默认 `https://static.rust-lang.org/rustup`）决定，指向本服务的 `/api/rustup/update`；`RUSTUP_DIST_SERVER` 只影响工具链清单与包，不参与引导。两者都不读 `client_dist_server`，客户端接入方式见 [../operations/rustup-client.md](../operations/rustup-client.md)。环境变量 `CRATESTACK_PROXY__RUSTUP__CLIENT_DIST_SERVER` 可覆盖；非空值必须是 `http://` 或 `https://` 开头的完整地址，否则启动即失败。
@@ -382,8 +385,9 @@ retry_backoff_ms = 30000
 - `[metrics].sample_interval_ms` 为 `GET /api/system/metrics` 的主机指标后台采样周期，默认 5000，单位毫秒，最小 200（低于 200 启动即失败：sysinfo 的 CPU 使用率是两次采样差值，间隔过短读数无意义）。采样在 `tokio::task::spawn_blocking` 中执行，每次会读取 `/proc/meminfo` 一类系统文件并枚举全部挂载点，因此不建议调到 1000 以下。环境变量 `CRATESTACK_METRICS__SAMPLE_INTERVAL_MS` 可覆盖。请求侧指标（QPS、错误率、耗时）由中间件实时累加，不受该配置影响。
 - `local_scan.sync_request_timeout_ms` 只作用于同步端点 `/api/local-scans/import-inbox`、`/api/local-scans/rebuild-metadata`、`/api/local-scans/storage-reconcile`，默认 1800000（30 分钟），0 表示不限制；异步任务端点不受该值约束。
 - `local_scan.max_files_per_run` 为负数时不限制单次导入文件数，为 0 时回退 200；`local_scan.sha256_parallelism` 为 0 或负数表示自动；`local_scan.batch_update_size` 不大于 0 时回退 500；`local_scan.import_inbox_root` 为空时取 `{storage.root}/import-inbox`。
+- 文件系统路径配置在启动校验阶段检查：`storage.root` 与 `logging.directory` 必须是有效 UTF-8、非空白且不包含 NUL 字符；`local_scan.import_inbox_root` 允许为空（表示使用默认收件箱），非空时不能仅包含空白且不能包含 NUL 字符，否则启动失败并返回配置错误。相对路径按进程工作目录解析；`storage.root` 在构造 `LocalStorage` 时会绝对化并归一，Windows 与 Linux 使用同一套路径规则。
 - `export_capacity.min_free_bytes` 为导出前必须保留的磁盘空间（默认 10 GiB）；`safety_factor` 用于放大预估字节数，非有限或非正值回退 1.0；`max_concurrent_jobs` 为进程内并发导出的许可数，0 回退 1。空间不足与并发占满分别返回 `40903`、`40902`（HTTP 409）。
-- `import_capacity` 是导入侧的磁盘预检：在解包落盘前按「估计字节 × `safety_factor` + `min_free_bytes`」与目标文件系统可用空间比较，不足直接返回 `40904`（HTTP 409），避免解析到一半写满磁盘。`enabled` 默认 `true`；`min_free_bytes` 默认 `0`（不与导出共用 10 GiB 下限），`safety_factor` 默认 `3.0`——包体内是 xz/zstd 压缩的 blob，落盘是解压后大小，实测膨胀 1.5~5 倍。估计字节的来源：Cargo 用离线包清单声明的 `crates[].sizeBytes` 之和，rustup 多卷用清单 `volumes[].sizeBytes` 之和，单卷包用包文件自身大小。该预检只读 `statvfs`，不占用导出并发许可、不做预留，与 `export_capacity` 是两套独立语义。
+- `import_capacity` 是导入侧的磁盘预检：在解包落盘前按「估计字节 × `safety_factor` + `min_free_bytes`」与目标文件系统可用空间比较，不足直接返回 `40904`（HTTP 409），避免解析到一半写满磁盘。`enabled` 默认 `true`；`min_free_bytes` 默认 `0`（不与导出共用 10 GiB 下限），`safety_factor` 默认 `3.0`——包体内是 xz/zstd 压缩的 blob，落盘是解压后大小，实测膨胀 1.5~5 倍。估计字节的来源：Cargo 用离线包清单声明的 `crates[].sizeBytes` 之和，rustup 多卷用清单 `volumes[].sizeBytes` 之和，单卷包用包文件自身大小。该预检只读取文件系统容量（Unix `statvfs`、Windows `GetDiskFreeSpaceExW`），不占用导出并发许可、不做预留，与 `export_capacity` 是两套独立语义。
 - `export_retention` 以 `*-manifest.json` 为锚点整组清理多卷导出文件；`max_total_bytes = 0` 表示只按 TTL 清理，不限制总量。生产环境若单卷上限为 4 GiB（`rustup_repository.max_volume_size_bytes` 默认 4294967296），且可能同时保留多个导出任务，应显式设置 `max_total_bytes`（例如 10 个 4 GiB 卷预留 `42949672960`），避免多卷导出产物无限累积占用磁盘。
 - `job_queue.enabled = false` 时队列不创建，提交入口直接把任务标记为失败并返回 `50301`，不再回退到不受并发约束的 `tokio::spawn`；`worker_count` 为进程内并发执行上限，`queue_capacity` 为待执行队列长度。
 - `retry_count` 是**业务失败后的额外重试次数**（首次执行不计入），实际尝试上限为 `retry_count + 1`；处理器返回错误或 panic 都走同一条重试路径，等待时间为 `retry_backoff_ms × 2^(n-1)`，指数上限为 64 倍。

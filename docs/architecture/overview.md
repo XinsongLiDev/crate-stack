@@ -149,6 +149,7 @@ cratestack-server
 | `sha256_cache` | SHA-256 计算与 mtime 缓存 `Sha256MtimeCache`，含并行索引与 30 天过期清理 |
 | `webhook` | 供应链事件订阅：事件类型与投递状态、`hmac` crate 的 HMAC-SHA256 签名、订阅缓存、到期投递与退避重试 |
 | `local_scan` | 本地扫描跨域委托协议，使 `cratestack-cargo` 驱动收件箱遍历、`cratestack-rustup` 注入 rustup 步骤而互不依赖 |
+| `seed` | 启动期播种：按内置预设补齐代理仓库、默认本地仓库与绑定，已存在的配置不覆盖 |
 
 `cratestack-cargo` 内部按职责分文件（索引路径与名称规整、SemVer 校验、索引行构造、registry 编码、
 HTTP 缓存与 ETag、索引生成与进程内 LRU 缓存、Cargo 原生协议 DTO、下载与 yank、manifest 解析、

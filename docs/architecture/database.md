@@ -40,7 +40,10 @@ SQLite 通过 `bundled` 静态编译，构建与运行都不依赖系统 `libsql
 
 - 其它 scheme 启动即失败，错误信息 `database.url 的 scheme 不受支持`。
 - SQLite 相对路径相对于**进程工作目录**解析；父目录不存在时自动创建。
+- SQLite URL 中的路径分隔符统一按 `/` 处理：`cratestack_infra::connect` 会先把 `sqlite:` 连接串里的 `\` 规范化为 `/`，
+  因此 Windows 下 `sqlite://C:\data\cratestack.db` 与 `sqlite://C:/data/cratestack.db` 等价；PostgreSQL 连接串原样传递。
 - SQLite 单文件即整库，业务表与 `cratestack_schema_migrations` 位于同一文件。
+- 业务表中的文件路径（`artifact.storage_path`、`crate_version.storage_path`、`rustup_package_file.storage_path`、`proxy_cache_entry.storage_path` 等）与 `sha256_mtime_cache.file_path` 一律保存相对 `storage.root` 的 `/` 分隔路径；写入前与读取后都经 `normalize_relative_slash_path` / `storage_relative_slash_path` 校验，禁止写入平台绝对路径。
 - 默认值是 SQLite（`DatabaseConfig::default()` 与 `config/default.toml` 均为
   `sqlite://data/cratestack.db`），单机内网开箱即可启动，不需要任何外部数据库组件。改用 PostgreSQL 时把
   `database.url` 换成 `postgres://` 连接串，或用 `CRATESTACK_DATABASE__URL` 覆盖。
@@ -145,7 +148,7 @@ WAL 的 checkpoint 抖动。该规整在配置加载阶段完成后由 `cratesta
   下载进度写入遇到繁忙只记录告警并跳过本次进度，不中断下载；失败状态与包文件状态在同一写事务内更新，避免留下半更新或
   永久 `RUNNING` 的孤儿文件；后台统计刷新循环每 30 个周期回收超过 5 分钟未更新的 `RUNNING` 文件重排，启动恢复仍会重置所有
   `RUNNING` 任务。
-- `Sha256MtimeCache` 采用单条 upsert 写缓存，读/写数据库失败时降级为 `warn`（读取按未命中、写入跳过），不影响摘要计算结果；
+- `Sha256MtimeCache` 采用单条 upsert 写缓存，读/写数据库失败时降级为 `warn`（读取按未命中、写入跳过），不影响摘要计算结果；持久化键为相对 `storage.root` 的 `/` 路径，构造时通过 `with_storage_root` 注入根目录，内存键附带根目录前缀以隔离多存储实例。历史版本写入的绝对路径记录不再命中，会按未命中重新计算并 upsert 为相对路径；
   Webhook 抢占在 SQLite 下通过 `transaction_write` 等待写锁，PostgreSQL 保持 `FOR UPDATE SKIP LOCKED`。
 - 聚合查询必须显式 `CAST(COALESCE(SUM(...), 0) AS BIGINT)`：PostgreSQL 的 `SUM(bigint)` 返回 `NUMERIC`，
   不 `CAST` 会在 `i64` 解码处失败（历史缺陷，已修）。
@@ -203,7 +206,8 @@ cargo test --workspace
 - 建完即登记到进程级待清理清单，并由 `libc::atexit` 注册的退出钩子在测试进程结束时
   统一 `DROP SCHEMA ... CASCADE`——用例 panic、断言失败、提前 return 都不会把 schema 留在库里；
 - 进程首次建 schema 时还会扫描 `pg_namespace` 中形如 `cratestack_*_it_<pid>_<序号>` 的历史残留，
-  只删除「创建者进程已不存在」的那些（`kill(pid, 0)` 返回 `ESRCH`），避免上次被
+  只删除「创建者进程已不存在」的那些（Unix 用 `kill(pid, 0)` 返回 `ESRCH` 判定，Windows 用
+  `OpenProcess` + `GetExitCodeProcess` 判定），避免上次被
   `kill -9` 打断的运行永久堆积；仍存活的进程（含其他并发测试进程）一律跳过；
 - 需要提前释放时调用 `cratestack_infra::testing::drop_schema`；
 - 服务端不建 schema：`cratestack_infra::connect` 对 PostgreSQL 固定 `search_path=public`。

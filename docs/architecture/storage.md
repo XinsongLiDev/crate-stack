@@ -6,9 +6,9 @@
 
 ## 根与解析
 
-- 根目录由配置 `storage.root` 指定，默认 `./data`。
+- 根目录由配置 `storage.root` 指定，默认 `./data`。`LocalStorage::new` 在构造时把相对根按当前工作目录转成绝对路径，并做词法 `normalize()`；Windows 下比较时去掉 `\\?\` 前缀且大小写不敏感，避免同一目录的多种写法被误判为根目录外。
 - 所有相对路径均相对于存储根解析：`root.join(rel).normalize()`。
-- 解析结果必须落在根目录内；出现绝对路径、`..` 段或符号链接逃逸时返回 `40003`（400）。
+- 解析前先做跨平台路径段校验，再确认解析结果落在根目录内；出现绝对路径、`..` 段、符号链接逃逸或不合法的路径段时返回 `40003`（400）。
 - 临时目录固定为 `<root>/tmp`，跨设备移动时先写 tmp 再原子重命名：rename 返回 `CrossesDevices` 时改为在目标目录内建唯一暂存名（`upload-staging-<pid>-<nanos>[-<序号>].tmp`）复制内容并 `sync_all`，再 rename 到目标并删除源临时文件，目标路径不会出现半成品。临时文件一律用 `create_new(true)` 创建（重名时追加序号重试，最多 32 次），绝不截断已有文件。
 - 大小不一致返回 `50201`（502），SHA-256 不一致返回 `50201`（502），
   源文件不是普通文件返回 `40003`（400）。
@@ -70,8 +70,23 @@ data/
 | ≥4 | `{name[0..2]}/{name[2..4]}/{name}` |
 
 - 名称先 `trim` 再转小写；长度上限 64，字符集 `[A-Za-z0-9_-]`。
+- 名称还必须通过统一的跨平台路径段校验：拒绝 Windows 保留设备名（`CON`、`NUL`、`COM1` 等，忽略大小写与扩展名）以及尾点/尾空格。
 - 反向解析时路径必须与推导结果**完全一致**，否则返回 `40401`。
 - 拒绝以 `..` 开头、包含 `/../` 或 `//` 的路径。
+
+### 跨平台路径校验与文件名清洗
+
+统一实现在 `crates/cratestack-common/src/path.rs`，Linux 与 Windows 使用同一套更严格的规则，保证 Linux 上生成的产物在 Windows 上仍可用：
+
+| 函数 | 规则 |
+| --- | --- |
+| `validate_path_segment` | 拒绝空段、`.`、`..`、控制字符、Windows 非法字符（`<`、`>`、`:`、`"`、`/`、`\\`、竖线、`?`、`*`）、以点或空格结尾、Windows 保留设备名（`CON`/`PRN`/`AUX`/`NUL`/`CONIN$`/`CONOUT$`/`COM1`-`COM9`/`LPT1`-`LPT9`，大小写不敏感且忽略扩展名） |
+| `validate_relative_path(&Path)` | 允许 `.` 段但拒绝绝对路径、`..`、非 UTF-8 与不合法的普通段；空路径视为非法 |
+| `validate_relative_slash_path(&str)` | 严格校验 `/` 分隔相对路径，额外拒绝空段（`a//b`、前导或尾随 `/`）、`.`、`..` 与反斜杠 |
+| `normalize_relative_slash_path(&str)` | 把反斜杠转 `/`，跳过空段与 `.`，拒绝 `..` 与不合法的路径段，返回 `/` 分隔路径 |
+| `sanitize_file_name(raw, fallback)` | 把非法字符与控制字符替换为 `_`，去掉结尾点与空格，保留设备名、`.`、`..` 前加 `_`，清洗后为空时回退到同样清洗过的 `fallback`（仍为空用 `file`） |
+
+各业务入口在解析/持久化前调用上述函数：Cargo 索引与 crate 名称、Cargo 离线包 zip 条目与文件名、rustup 代理路径与 bundle 条目、代理缓存请求与缓存键路径、local_scan 收件箱与存储对账、`LocalStorage::resolve`。错误码由调用方映射为既有稳定错误码（如 `40003`），不新增错误码。
 
 ### rustup dist 路径
 
@@ -104,6 +119,7 @@ data/
 - 文件写入必须先写 `tmp/`，校验 SHA-256 后再原子移动到目标位置。
 - 路径一律使用 `/` 分隔（相对路径字符串），禁止写入 Windows 反斜杠。
 - 数据库只保存相对路径，禁止保存绝对路径。
+- SHA-256 mtime 缓存同样以相对存储根的 `/` 路径作为持久化键；内存键附带存储根前缀，隔离同一进程内的多个存储实例。
 - 删除文件必须先确认没有其他元数据引用同一 `storage_path`。
 - 同一内容按 SHA-256 去重时，只允许在 `artifact` 表登记一次（唯一索引 `uk_artifact_kind_sha256`）。
 - 重型导出（Cargo 仓库包、rustup 单卷/多卷包）在写文件前必须取得 `ExportCapacityGuard` 租约：并发许可由 `export_capacity.max_concurrent_jobs` 限制，空间校验要求可用空间不小于 `预计字节数 × safety_factor + min_free_bytes + 已预留字节数`，不满足分别返回 `40902` 与 `40903`。
@@ -114,15 +130,16 @@ data/
 
 | 方法 | 行为 |
 | --- | --- |
-| `LocalStorage::new(root, fsync)` | 构造句柄；`root` 与 `fsync` 来自 `storage.root` / `storage.fsync` |
-| `resolve(&Path)` | 解析相对路径；绝对路径、`..` 段、符号链接逃逸返回 `40003` |
+| `LocalStorage::new(root, fsync)` | 构造句柄；`root` 与 `fsync` 来自 `storage.root` / `storage.fsync`；相对根按当前工作目录绝对化并归一 |
+| `resolve(&Path)` | 解析相对路径；绝对路径、`..` 段、不合法路径段、符号链接逃逸返回 `40003` |
 | `save(&Path, &mut dyn Read)` | 写入 `<root>/tmp` 临时文件后原子重命名，返回 `StoredObject` |
 | `save_verified(rel, reader, size, sha256)` | 同上并校验期望大小与 SHA-256 |
 | `save_file(rel, source)` | 复制本地普通文件，边拷贝边算摘要；源不是普通文件返回 `40003` |
 | `save_file_verified(rel, source, known, sha256)` | 同上并校验期望摘要；`known` 给出已算好的 `FileDigest` 时复用，不再重复读源文件 |
 | `exists(&Path)` / `remove(&Path)` | 判断存在、删除；删除不存在视为成功 |
 
-`StoredObject { relative_path, size, sha256 }` 中 `sha256` 为小写十六进制，`relative_path` 为规范化后的绝对路径。
+`StoredObject { relative_path, size, sha256 }` 中 `sha256` 为小写十六进制，`relative_path` 为存储根下的相对路径（不保存绝对路径）。
+`cratestack_infra::storage::storage_relative_slash_path(path, root)` 把绝对文件路径映射为存储根下的 `/` 相对路径（校验越界、非法段与非 UTF-8，失败返回 `None`）；`paths_equal(left, right)` 按平台语义比较两个路径（Windows 去 `\\?\` 前缀并忽略大小写）。需要从 DB 读取 `storage_path` 或从磁盘路径回写数据库的模块都必须先经过这两个 helper 归一，不得直接拼接或保存原始绝对路径。
 写入失败会删除临时文件，不留半成品。`fsync = true` 时在重命名前 `sync_all`；跨设备回退路径的暂存文件总在 rename 前 `sync_all`。`collect_files` / `collect_files_with_depth` 遍历失败时不静默丢弃：每个失败条目输出一条 `warn` 日志并跳过，最后再输出一条带 `skipped` 计数的 `warn` 汇总。
 
 ### 摘要与缓冲
@@ -145,14 +162,14 @@ data/
 
 ## 占用统计
 
-`GET /api/system/storage` 有两种口径：**文件系统实际使用**（`statvfs`）与**数据库登记字节**（聚合 SQL）。默认走低 IO 路径 `mode = "fast"`，只做一次 `statvfs` 加一条聚合 SQL 加七个 `is_dir()` 判断，开销与 `data/` 规模无关；只有显式 `scan=true` 才递归遍历目录树得到真实字节（`mode = "scan"`）。
+`GET /api/system/storage` 有两种口径：**文件系统实际使用**（Unix `statvfs` / Windows `GetDiskFreeSpaceExW`）与**数据库登记字节**（聚合 SQL）。默认走低 IO 路径 `mode = "fast"`，只做一次文件系统容量探测加一条聚合 SQL 加七个 `is_dir()` 判断，开销与 `data/` 规模无关；只有显式 `scan=true` 才递归遍历目录树得到真实字节（`mode = "scan"`）。
 
 `cratestack-infra::storage::usage` 提供按目录树的真实占用统计，`cratestack-infra::storage::capacity::filesystem_space` 提供所在文件系统的容量读数；两者都是**阻塞 IO**，必须在 `spawn_blocking` 中调用。低 IO 模式只用到后者。
 
 | 函数 | 行为 |
 | --- | --- |
 | `scan_directory(root, UsageLimits)` | 显式栈深度优先遍历，累加普通文件的 `metadata().len()`；不跟随符号链接（只计入 `skipped_count`）；预算为 `UsageLimits { max_entries: 200000, max_depth: 12 }`，超限置 `truncated` 并立即返回；目录不存在返回 `exists = false` 而不是报错 |
-| `filesystem_space(dir) -> FilesystemSpace` | `libc::statvfs` 读取 `f_blocks / f_bfree / f_bavail / f_frsize`，给出 `total_bytes`、`used_bytes`（总容量 − 空闲区块）与 `available_bytes`（当前进程可写入余量）；非 Unix 平台返回全 0 |
+| `filesystem_space(dir) -> FilesystemSpace` | Unix 用 `libc::statvfs` 读取 `f_blocks / f_bfree / f_bavail / f_frsize`；Windows 用 `GetDiskFreeSpaceExW` 读取总容量、调用者可用容量与总剩余容量。两者都给出 `total_bytes`、`used_bytes`（总容量 − 空闲区块）与 `available_bytes`（当前进程可写入余量）；其他平台返回全 0 |
 
 `ExportCapacityGuard::acquire` 内部复用 `filesystem_space` 的 `available_bytes` 做空间校验，导出前的容量判断与 `GET /api/system/storage` 的报告口径一致。
 
@@ -160,6 +177,6 @@ data/
 
 ### 路径规范化与结果缓存
 
-`cratestack_platform::storage_usage` 在扫描前对三个入口路径（`storage.root`、收件箱、日志目录）各做一次 `absolutize`：优先 `std::fs::canonicalize`，失败（目录未创建、权限不足）退回 `std::path::absolute`，两者都失败时原样保留。规范化后的根目录同时用于 `external` 判断与路径展示，因此响应里的 `storageRoot` 与 `entries[].path` 恒为绝对路径，符号链接配置也不会让根目录内的条目被误判为「根目录外」。
+`cratestack_platform::storage_usage` 在扫描前对三个入口路径（`storage.root`、收件箱、日志目录）各做一次 `absolutize`：优先 `std::fs::canonicalize`，失败（目录未创建、权限不足）退回 `std::path::absolute`，两者都失败时原样保留。Windows 上会把 `canonicalize` 的 `\\?\` 前缀去掉（UNC 的 `\\?\UNC\` 归一为 `\\`），并以大小写不敏感方式比较路径前缀，避免已创建与未创建目录因路径形式不同被误判为根目录外。规范化后的根目录同时用于 `external` 判断与路径展示，因此响应里的 `storageRoot` 与 `entries[].path` 恒为绝对路径，符号链接配置也不会让根目录内的条目被误判为「根目录外」。
 
 `StorageUsageCache` 是**深度扫描**结果的进程内单条目缓存（内部是泛型 `SnapshotCache<StorageUsageView>`，记录 `Arc<StorageUsageView>` 与写入时刻），有效期来自 `[storage].usage_cache_ttl_ms`（默认 `60000`，`0` 表示禁用）。同一份 `[storage].usage_cache_ttl_ms` 还供仪表盘的 `storageBytes` 聚合使用——该字段对四张登记表 `UNION ALL` 后按 `storage_path` 去重求和，是全表扫描，因此 `AppState` 另外持有一个 `SnapshotCache<i64>`，两个实例互不覆盖。缓存挂在 `AppState::storage_usage_cache()`，与 `SearchCache` 同样按应用实例隔离，集成测试各自 schema 互不干扰。命中时返回上一次真实扫描结果，`duration_ms` 与 `scanned_at` 保留原值（能看出这份数据是什么时候扫的），接口层命中时把 `cached` 置为 `true`、不再遍历磁盘；`scan=true&refresh=true` 触发重新扫描并覆盖缓存，`invalidate()` 供后续写入路径主动失效。低 IO 模式（缺省、无 `scan`）既不读也不写这份缓存，因此轮询不会因为缓存过期而触发磁盘遍历。

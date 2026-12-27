@@ -97,7 +97,7 @@ powershell -ExecutionPolicy Bypass -File scripts/package.ps1 aarch64-unknown-lin
 ~~~
 
 脚本行为：从 `Cargo.toml` 读 workspace 版本；按目标三元组是否含 `windows` 决定 `.exe` 后缀与 `zip` / `tar.gz`；
-校验二进制新于源码与随包分发配置（防止「新配置 + 旧二进制」导致启动失败）；生成发行目录并做密钥自检；
+校验二进制新于源码与随包分发配置（防止「新配置 + 旧二进制」导致启动失败；源码遍历会跳过运行期生成的 `data/`、`logs/`、`target/`、`.git/`、`node_modules/` 目录以及不进入二进制的 `tests/` 目录）；生成发行目录并做密钥自检；
 最后对 `dist/` 下所有压缩包重算 `SHA256SUMS`。
 可用 `DIST_DIR` 环境变量改输出目录、用第二个参数或 `BINARY` 环境变量覆盖二进制路径；
 交叉构建产物 mtime 失真时可用 `SKIP_BINARY_FRESHNESS_CHECK=1` 显式跳过新鲜度校验。
@@ -237,6 +237,8 @@ CRATESTACK_CONFIG=/etc/cratestack/config.toml ./cratestack-server
 指定外部配置文件：-c <路径> 或 CRATESTACK_CONFIG=<路径>
 ~~~
 
+Windows 上「排查占用进程」一行改为 `netstat -ano | findstr :8080`，并在括号中附带 PowerShell 命令 `Get-NetTCPConnection -LocalPort 8080 | Select-Object OwningProcess`。
+
 首启动行为：
 
 - 数据库默认 SQLite（`database.url = "sqlite://data/cratestack.db"`），自动创建库文件与其父目录；用 PostgreSQL 时需先准备好库与账号，并以 `CRATESTACK_DATABASE__URL` 覆盖。
@@ -303,7 +305,7 @@ CRATESTACK_CONFIG=/etc/cratestack/config.toml ./cratestack-server
 
 发布前必须逐项确认：
 
-1. 打包脚本已通过二进制新鲜度校验（或显式设置 `SKIP_BINARY_FRESHNESS_CHECK=1`），且发行包内可执行文件与 `VERSION` 中的 workspace 版本一致（`--version` 尚未实现）。
+1. 打包脚本已通过二进制新鲜度校验（或显式设置 `SKIP_BINARY_FRESHNESS_CHECK=1`），且发行包内可执行文件与 `VERSION` 中的 workspace 版本一致；`cratestack-server --version` 输出 `cratestack-server <workspace 版本>`。
 2. 空目录首启动：自动建库（SQLite）、自动建迁移表、`GET /api/health` 返回 200。
 3. `GET /api/openapi.json` 返回 102 条路径，Swagger UI 可打开。
 4. 迁移幂等：连续启动两次，第二次日志 `数据库迁移完成 applied=0`。

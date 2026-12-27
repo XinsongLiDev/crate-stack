@@ -77,9 +77,7 @@ bash scripts/package.sh x86_64-unknown-linux-gnu
 
 ~~~powershell
 # Windows 主机打 Linux 目标（tar.gz）
-powershell -ExecutionPolicy Bypass -File scripts/package.ps1 aarch64-unknown-linux-gnu targetaarch64-unknown-linux-gnu
-elease
-sp-server
+powershell -ExecutionPolicy Bypass -File scripts/package.ps1 aarch64-unknown-linux-gnu
 ~~~
 
 ## 工具链选择约定
