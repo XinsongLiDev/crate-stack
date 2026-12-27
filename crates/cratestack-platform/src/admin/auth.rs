@@ -238,21 +238,33 @@ impl AdminAuth {
         None
     }
 
-    /// 用数据库用户的角色解析身份：级别与权限来自角色行，行缺失时按内置角色兜底。
-    pub async fn principal_for_user(&self, username: &str, role_code: &str) -> AdminPrincipal {
+    /// 用数据库用户的角色解析身份：级别与权限来自角色行。
+    ///
+    /// 角色查询失败直接返回错误，绝不降级成内置角色权限；未接入角色服务时
+    /// （纯配置账号场景）按内置角色解析。角色行缺失由 `profile_of` 按内置角色兜底。
+    pub async fn principal_for_user(
+        &self,
+        username: &str,
+        role_code: &str,
+    ) -> Result<AdminPrincipal, AppError> {
         let (level, permissions) = match &self.roles {
-            // 级别与权限来自同一行，一次查询取回，失败按内置角色兜底。
-            Some(roles) => roles.profile_of(role_code).await.unwrap_or_else(|error| {
-                tracing::warn!(%error, role_code, "解析角色行失败，按内置角色兜底");
-                (fallback_level(role_code), fallback_permissions(role_code))
-            }),
+            Some(roles) => roles.profile_of(role_code).await?,
             None => (fallback_level(role_code), fallback_permissions(role_code)),
         };
-        AdminPrincipal::with_role(username, role_code, level, permissions)
+        Ok(AdminPrincipal::with_role(
+            username,
+            role_code,
+            level,
+            permissions,
+        ))
     }
 
     /// 会话令牌里只有角色编码，重放时重新解析级别与权限，角色被收权立即生效。
-    pub async fn principal_from_session(&self, username: &str, role_code: &str) -> AdminPrincipal {
+    pub async fn principal_from_session(
+        &self,
+        username: &str,
+        role_code: &str,
+    ) -> Result<AdminPrincipal, AppError> {
         self.principal_for_user(username, role_code).await
     }
 
@@ -271,27 +283,35 @@ impl AdminAuth {
     ///
     /// 认证关闭时直接返回超级用户；启用时只认同源会话 Cookie，
     /// 不接受 `Authorization` 头（该头在 Cargo 协议链路承载发布令牌）。
-    pub async fn authenticate(&self, cookie: Option<&str>) -> Option<AdminPrincipal> {
+    /// 数据库故障返回服务端错误，不得当作未登录或回退角色权限。
+    pub async fn authenticate(
+        &self,
+        cookie: Option<&str>,
+    ) -> Result<Option<AdminPrincipal>, AppError> {
         if !self.enabled() {
-            return Some(AdminPrincipal::new("local", AdminRole::SuperAdmin));
+            return Ok(Some(AdminPrincipal::new("local", AdminRole::SuperAdmin)));
         }
-        let value = Self::cookie_value(cookie, self.cookie_name())?;
+        let Some(value) = Self::cookie_value(cookie, self.cookie_name()) else {
+            return Ok(None);
+        };
         self.resolve_token(&value).await
     }
 
     /// 校验请求是否携带有效凭据，失败返回 401。
     pub async fn authorize(&self, cookie: Option<&str>) -> Result<AdminPrincipal, AppError> {
         self.authenticate(cookie)
-            .await
+            .await?
             .ok_or_else(|| self.unauthorized())
     }
 
     /// 把一个字符串当作会话令牌解析。
-    async fn resolve_token(&self, raw: &str) -> Option<AdminPrincipal> {
+    async fn resolve_token(&self, raw: &str) -> Result<Option<AdminPrincipal>, AppError> {
         if !raw.starts_with(SESSION_VERSION) {
-            return None;
+            return Ok(None);
         }
-        let claims = self.verify_session(raw)?;
+        let Some(claims) = self.verify_session(raw) else {
+            return Ok(None);
+        };
         self.principal_of_claims(claims).await
     }
 
@@ -343,33 +363,42 @@ impl AdminAuth {
     /// 把令牌声明还原成身份：数据库账号以当前行为准，配置账号以当前配置为准。
     ///
     /// 数据库账号不存在或停用时直接拒绝，绝不回落到令牌里的角色或配置账号。
-    async fn principal_of_claims(&self, claims: AdminSessionClaims) -> Option<AdminPrincipal> {
+    async fn principal_of_claims(
+        &self,
+        claims: AdminSessionClaims,
+    ) -> Result<Option<AdminPrincipal>, AppError> {
         match claims.subject {
             AdminSessionKind::Database => {
-                let users = self.users.as_ref()?;
-                match users.session_subject(&claims.username).await.ok()? {
+                let Some(users) = self.users.as_ref() else {
+                    return Ok(None);
+                };
+                match users.session_subject(&claims.username).await? {
                     AdminSessionSubject::Active(credential) => {
                         if credential.credential_version.to_string() != claims.credential_version {
-                            return None;
+                            return Ok(None);
                         }
-                        Some(
+                        Ok(Some(
                             self.principal_for_user(&credential.username, &credential.role_code)
-                                .await,
-                        )
+                                .await?,
+                        ))
                     }
                     // 用户已停用或已删除：旧会话立即失效，且不允许回落到令牌角色。
-                    AdminSessionSubject::Inactive | AdminSessionSubject::Absent => None,
+                    AdminSessionSubject::Inactive | AdminSessionSubject::Absent => Ok(None),
                 }
             }
             AdminSessionKind::Config => {
-                let (username, role, password) = self.config_credential(&claims.username)?;
-                if self.config_credential_version(&username, password).ok()?
-                    != claims.credential_version
+                let Some((username, role, password)) = self.config_credential(&claims.username)
+                else {
+                    return Ok(None);
+                };
+                if self.config_credential_version(&username, password)? != claims.credential_version
                 {
-                    return None;
+                    return Ok(None);
                 }
                 let role_code = role_code_of(role);
-                Some(self.principal_from_session(&username, role_code).await)
+                Ok(Some(
+                    self.principal_from_session(&username, role_code).await?,
+                ))
             }
         }
     }
@@ -590,7 +619,11 @@ mod tests {
     #[tokio::test]
     async fn disabled_auth_accepts_everything() {
         let auth = AdminAuth::new(config(false));
-        let principal = auth.authenticate(None).await.expect("认证关闭时应放行");
+        let principal = auth
+            .authenticate(None)
+            .await
+            .expect("认证关闭时查询不应失败")
+            .expect("认证关闭时应放行");
         assert_eq!(principal.role_code, "super_admin");
         assert_eq!(principal.level(), AccessLevel::SuperAdmin);
     }
@@ -605,15 +638,22 @@ mod tests {
         assert_eq!(
             auth.authenticate(Some(&format!("cratestack_admin={session}")))
                 .await
+                .expect("查询角色不应失败")
                 .map(|principal| principal.role_code),
             Some("super_admin".to_owned())
         );
         assert!(
             auth.authenticate(Some("cratestack_admin=bad"))
                 .await
+                .expect("无效令牌不应触发数据库查询")
                 .is_none()
         );
-        assert!(auth.authenticate(None).await.is_none());
+        assert!(
+            auth.authenticate(None)
+                .await
+                .expect("缺少 Cookie 不应失败")
+                .is_none()
+        );
     }
 
     #[test]
@@ -667,7 +707,8 @@ mod tests {
         assert!(!claims.credential_version.is_empty());
         assert_eq!(
             auth.authenticate(Some(&format!("cratestack_admin={token}")))
-                .await,
+                .await
+                .expect("查询角色不应失败"),
             Some(principal)
         );
     }
@@ -722,7 +763,7 @@ mod tests {
         let principal = rotated
             .authenticate(Some(&format!("cratestack_admin={token}")))
             .await;
-        assert!(principal.is_none());
+        assert!(principal.expect("查询角色不应失败").is_none());
         // 令牌签名本身仍有效，但重放认证会因口令指纹不匹配而拒绝。
         assert!(rotated.verify_session(&token).is_some());
         // 其他配置账号的会话不受影响。
@@ -747,6 +788,7 @@ mod tests {
             rotated
                 .authenticate(Some(&format!("cratestack_admin={token}")))
                 .await
+                .expect("查询角色不应失败")
                 .is_none()
         );
     }
@@ -763,6 +805,7 @@ mod tests {
         let principal = demoted
             .authenticate(Some(&format!("cratestack_admin={token}")))
             .await
+            .expect("查询角色不应失败")
             .expect("账号仍在且口令未变，会话应继续有效");
         assert_eq!(principal.role_code, "viewer");
         assert_eq!(principal.level(), AccessLevel::Viewer);
@@ -774,6 +817,7 @@ mod tests {
             removed
                 .authenticate(Some(&format!("cratestack_admin={token}")))
                 .await
+                .expect("查询账号不应失败")
                 .is_none()
         );
     }

@@ -73,11 +73,17 @@ pub fn admin_auth(state: &AppState) -> AdminAuth {
 async fn status(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
-) -> Json<ApiResult<AdminSessionView>> {
+) -> Result<Json<ApiResult<AdminSessionView>>, ApiError> {
     let service = service(&state);
     let cookie = header_str(&headers, COOKIE.as_str()).map(str::to_owned);
-    let view = service.status(cookie.as_deref()).await;
-    Json(ApiResult::ok(view, current_request_id().into_string()))
+    let view = service
+        .status(cookie.as_deref())
+        .await
+        .map_err(ApiError::from)?;
+    Ok(Json(ApiResult::ok(
+        view,
+        current_request_id().into_string(),
+    )))
 }
 
 /// 登录：按 IP + 用户名限流并记录结构化审计日志，校验凭据后写入会话 Cookie。

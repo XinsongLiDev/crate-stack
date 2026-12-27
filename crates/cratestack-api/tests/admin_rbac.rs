@@ -291,3 +291,81 @@ async fn database_user_password_change_and_delete_invalidate_sessions() {
         "数据库账号删除后旧会话必须失效"
     );
 }
+
+#[tokio::test]
+async fn role_database_failure_is_rejected_with_server_error() {
+    let Some(env) = common::prepare_with(
+        common::EnvOptions::new("跳过角色表故障测试", "cratestack_admin_role_failure_it"),
+        |config| {
+            apply_root(config);
+        },
+    )
+    .await
+    else {
+        return;
+    };
+    cratestack_api::ensure_builtin_roles(&env.state)
+        .await
+        .expect("内置角色同步失败");
+    let server = common::server(env.state.clone());
+    let root = login_cookie(&server, "root", "root-pass").await;
+    let created: Value = server
+        .post("/api/admin/users")
+        .add_header("cookie", root.as_str())
+        .json(&serde_json::json!({
+            "username": "role-outage",
+            "password": "role-outage-pass",
+            "roleCode": "viewer",
+        }))
+        .await
+        .json();
+    assert_eq!(created["code"], "OK", "创建用户失败：{created}");
+    let user_cookie = login_cookie(&server, "role-outage", "role-outage-pass").await;
+    server
+        .get("/api/jobs")
+        .add_header("cookie", user_cookie.as_str())
+        .await
+        .assert_status_ok();
+
+    // 模拟角色表故障：认证必须显式失败，绝不能回退到内置角色权限。
+    use sea_orm::ConnectionTrait;
+    env.database
+        .execute_unprepared("DROP TABLE admin_role")
+        .await
+        .expect("删除 admin_role 表失败");
+
+    let protected = server
+        .get("/api/jobs")
+        .add_header("cookie", user_cookie.as_str())
+        .await;
+    assert_eq!(
+        protected.status_code().as_u16(),
+        500,
+        "角色查询失败必须返回 500，不能回退权限"
+    );
+    let body: Value = protected.json();
+    assert_eq!(body["code"], "50001");
+
+    let status = server
+        .get("/api/admin/session")
+        .add_header("cookie", user_cookie.as_str())
+        .await;
+    assert_eq!(
+        status.status_code().as_u16(),
+        500,
+        "会话状态查询必须暴露角色存储故障，不能伪装成匿名"
+    );
+
+    let login = server
+        .post("/api/admin/session")
+        .json(&serde_json::json!({
+            "username": "role-outage",
+            "password": "role-outage-pass",
+        }))
+        .await;
+    assert_eq!(
+        login.status_code().as_u16(),
+        500,
+        "角色解析失败时登录不得签发会话"
+    );
+}

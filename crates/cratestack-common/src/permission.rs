@@ -478,7 +478,8 @@ pub fn role_code_of(role: AdminRole) -> &'static str {
     }
 }
 
-/// 数据库不可用或角色行缺失时的兜底权限集合：按内置角色编码取预设，未知编码按只读处理。
+/// 未接入角色服务或角色行缺失时的兜底权限集合：按内置角色编码取预设，未知编码按只读处理。
+/// 数据库查询失败不得调用本函数降级。
 pub fn fallback_permissions(role_code: &str) -> PermissionSet {
     match builtin_role(role_code) {
         Some(role) => PermissionSet::from_permissions(role.permissions),

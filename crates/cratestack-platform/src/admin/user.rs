@@ -16,7 +16,6 @@ use sea_orm::{
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use utoipa::ToSchema;
 
 use super::role::AdminRoleService;
 
@@ -36,7 +35,8 @@ const DESCRIPTION_MAX_LEN: usize = 512;
 const MIN_SUPER_ADMINS: u64 = 1;
 
 /// 用户视图。
-#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct AdminUserView {
     /// 主键。
@@ -62,7 +62,8 @@ pub struct AdminUserView {
 }
 
 /// 新建用户请求。
-#[derive(Clone, Deserialize, ToSchema)]
+#[derive(Clone, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AdminUserCreateRequest {
     /// 登录名。
@@ -97,7 +98,8 @@ impl std::fmt::Debug for AdminUserCreateRequest {
 }
 
 /// 更新用户请求，字段为空表示不改。
-#[derive(Clone, Deserialize, ToSchema)]
+#[derive(Clone, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AdminUserUpdateRequest {
     /// 新口令，非空时重置。
@@ -422,10 +424,10 @@ impl AdminUserService {
 
 /// 用户不存在时使用的等时校验摘要，首次使用时由固定口令现算一次。
 fn dummy_hash() -> &'static str {
-    static DUMMY: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    DUMMY.get_or_init(|| {
+    static DUMMY: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
         hash_password_blocking("cratestack-dummy-password").unwrap_or_else(|_| String::new())
-    })
+    });
+    &DUMMY
 }
 
 /// 计算口令摘要（异步包装）。

@@ -1,7 +1,8 @@
 //! 管理端角色：角色 = 访问级别 + 权限集合，内置角色不可删除。
 //!
 //! 角色行保存在 admin_role 表，permissions_json 存权限 int code 的 JSON 数组。
-//! 数据库不可用时认证层按内置角色兜底（见 cratestack_common::fallback_permissions）。
+//! 角色行缺失时解析层按内置角色兜底（见 cratestack_common::fallback_permissions）；
+//! 数据库故障直接返回错误，认证层不得回退到内置权限。
 
 use chrono::{DateTime, FixedOffset};
 use cratestack_common::{
@@ -16,7 +17,6 @@ use sea_orm::{
     QueryOrder, Set,
 };
 use serde::{Deserialize, Serialize};
-use utoipa::ToSchema;
 
 /// 角色编码最小长度。
 const CODE_MIN_LEN: usize = 2;
@@ -28,7 +28,8 @@ const NAME_MAX_LEN: usize = 64;
 const DESCRIPTION_MAX_LEN: usize = 512;
 
 /// 角色视图。
-#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct AdminRoleView {
     /// 主键。
@@ -52,7 +53,8 @@ pub struct AdminRoleView {
 }
 
 /// 新建角色请求。
-#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[derive(Debug, Clone, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AdminRoleCreateRequest {
     /// 稳定编码，小写字母、数字、下划线、中划线。
@@ -70,7 +72,8 @@ pub struct AdminRoleCreateRequest {
 }
 
 /// 更新角色请求，字段为空表示不改。
-#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[derive(Debug, Clone, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AdminRoleUpdateRequest {
     /// 展示名称。
@@ -128,7 +131,7 @@ impl AdminRoleService {
             .map_err(map_db_error)
     }
 
-    /// 按编码一次取回访问级别与权限集合，行缺失时按内置角色兜底。
+    /// 按编码一次取回访问级别与权限集合，行缺失时按内置角色兜底；数据库故障返回错误。
     ///
     /// 鉴权热路径每个请求都要解析角色，合成单次查询避免同一行被查两遍。
     pub async fn profile_of(&self, code: &str) -> Result<(AccessLevel, PermissionSet), AppError> {

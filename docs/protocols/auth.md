@@ -149,8 +149,11 @@
 
 - 配置里的 `users[].role` 只接受 `super_admin` / `operator` / `viewer`（大小写不敏感，不接受别名）；
   自定义角色只能来自数据库。
-- 数据库不可用时认证层按 `fallback_permissions(role_code)` / `fallback_level(role_code)` 兜底：
-  内置编码取预设，未知编码按只读处理，避免坏数据把系统锁死。
+- 角色行缺失时按 `fallback_permissions(role_code)` / `fallback_level(role_code)` 兜底：
+  内置编码取预设，未知编码按只读处理；未接入角色服务（纯配置账号）同样按内置角色解析。
+- 角色查询发生数据库故障时一律返回 `500` + `50001`，不得回退到内置角色权限：
+  受保护接口拒绝访问，`GET /api/admin/session` 返回服务端错误而非匿名视图，
+  库内账号登录不签发会话。
 - 登录成功后异步回写 `last_login_at`。
 - 全部失败返回 `401` + `40101`；账号不存在时仍执行一次等时校验（固定 dummy 摘要），
   避免用响应时间枚举用户名。

@@ -6,12 +6,12 @@
 
 use cratestack_common::{AccessLevel, AdminRole, AppError, ErrorCode};
 use serde::{Deserialize, Serialize};
-use utoipa::ToSchema;
 
 use super::auth::{AdminAuth, AdminPrincipal};
 
 /// 会话状态视图。
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct AdminSessionView {
     /// 认证是否启用。
@@ -61,7 +61,8 @@ impl AdminSessionView {
 /// 登录请求体。
 ///
 /// 只有一种写法：`{"username":"root","password":"..."}`。
-#[derive(Clone, Default, Deserialize, Serialize, ToSchema)]
+#[derive(Clone, Default, Deserialize, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AdminSessionRequest {
     /// 用户名，与 password 成对出现。
@@ -129,15 +130,15 @@ impl AdminSessionService {
         &self.auth
     }
 
-    /// 查询当前会话状态。
-    pub async fn status(&self, cookie: Option<&str>) -> AdminSessionView {
+    /// 查询当前会话状态；数据库故障返回服务端错误，不按匿名处理。
+    pub async fn status(&self, cookie: Option<&str>) -> Result<AdminSessionView, AppError> {
         if !self.auth.enabled() {
             let principal = AdminPrincipal::new("local", AdminRole::SuperAdmin);
-            return AdminSessionView::from_principal(false, &principal);
+            return Ok(AdminSessionView::from_principal(false, &principal));
         }
-        match self.auth.authenticate(cookie).await {
-            Some(principal) => AdminSessionView::from_principal(true, &principal),
-            None => AdminSessionView::anonymous(true),
+        match self.auth.authenticate(cookie).await? {
+            Some(principal) => Ok(AdminSessionView::from_principal(true, &principal)),
+            None => Ok(AdminSessionView::anonymous(true)),
         }
     }
 
@@ -175,7 +176,7 @@ impl AdminSessionService {
 
         let (principal, database_credential_version) = self
             .authenticate_accounts(username, password)
-            .await
+            .await?
             .ok_or_else(|| self.auth.unauthorized())?;
         let session = match database_credential_version {
             Some(version) => self.auth.issue_database_session(&principal, version)?,
@@ -194,22 +195,23 @@ impl AdminSessionService {
         &self,
         username: &str,
         password: &str,
-    ) -> Option<(AdminPrincipal, Option<i64>)> {
+    ) -> Result<Option<(AdminPrincipal, Option<i64>)>, AppError> {
         if let Some(users) = self.auth.users()
-            && let Ok(Some(credential)) = users.verify_credentials(username, password).await
+            && let Some(credential) = users.verify_credentials(username, password).await?
         {
             let principal = self
                 .auth
                 .principal_for_user(&credential.username, &credential.role_code)
-                .await;
+                .await?;
             if let Err(error) = users.record_login(credential.id).await {
                 tracing::warn!(error = %error, username = credential.username, "记录登录时间失败");
             }
-            return Some((principal, Some(credential.credential_version)));
+            return Ok(Some((principal, Some(credential.credential_version))));
         }
-        self.auth
+        Ok(self
+            .auth
             .authenticate_password(username, password)
-            .map(|principal| (principal, None))
+            .map(|principal| (principal, None)))
     }
 
     /// 登出：返回匿名视图，HTTP 层负责清除 Cookie。
@@ -251,7 +253,7 @@ mod tests {
     #[tokio::test]
     async fn disabled_auth_reports_authenticated() {
         let service = service(false);
-        let view = service.status(None).await;
+        let view = service.status(None).await.expect("关闭认证时查询不应失败");
         assert!(!view.enabled);
         assert!(view.authenticated);
         assert_eq!(view.level, AccessLevel::SuperAdmin.code());
@@ -262,7 +264,7 @@ mod tests {
     #[tokio::test]
     async fn enabled_auth_reports_unauthenticated_without_credentials() {
         let service = service(true);
-        let view = service.status(None).await;
+        let view = service.status(None).await.expect("匿名查询不应失败");
         assert!(view.enabled);
         assert!(!view.authenticated);
         assert_eq!(view.role, "ANONYMOUS");
@@ -310,7 +312,8 @@ mod tests {
         // 会话令牌可反向认证回同一身份。
         let view = service
             .status(Some(&format!("cratestack_admin={session}")))
-            .await;
+            .await
+            .expect("查询会话不应失败");
         assert_eq!(view.level, AccessLevel::SuperAdmin.code());
     }
 
@@ -329,7 +332,8 @@ mod tests {
         let session = login.session.expect("应签发会话令牌");
         let view = service
             .status(Some(&format!("cratestack_admin={session}")))
-            .await;
+            .await
+            .expect("查询会话不应失败");
         assert!(view.authenticated);
         assert_eq!(view.username.as_deref(), Some("ops"));
         assert_eq!(view.role_code, "operator");

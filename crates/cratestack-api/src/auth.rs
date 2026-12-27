@@ -184,8 +184,9 @@ where
         let mut inner = std::mem::replace(&mut self.inner, clone);
         Box::pin(async move {
             let principal = match auth.authenticate(cookie.as_deref()).await {
-                Some(principal) => principal,
-                None => return Ok(render(&auth.unauthorized())),
+                Ok(Some(principal)) => principal,
+                Ok(None) => return Ok(render(&auth.unauthorized())),
+                Err(error) => return Ok(render(&error)),
             };
             // 需要登录的路径先确认已认证；权限模型下匿名主体权限集为空，
             // 不先判登录会把「未登录」误报成「权限不足」。
