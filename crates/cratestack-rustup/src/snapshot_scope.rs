@@ -137,13 +137,29 @@ pub fn derive_scope(
     } else {
         crate::snapshot_sync::SNAPSHOT_MODE_SELECTED
     };
+    // 只有 rust 汇总包的 target 才代表真正的 host 平台；其余组件（rustc/cargo/...）的
+    // target 同时包含目标平台，直接拿它们推导 host 会把目标平台误当成 host，补拉时
+    // 为每个平台额外选中 rust 汇总包。rust 汇总包本身也是 host 自动补齐项，不写入
+    // components，否则补拉会按显式组件匹配把 rust 包铺到所有目标平台；但若选中范围内
+    // 只有 rust 包（没有其他组件），components 为空会被解释为“不限制组件”，因此回退为
+    // 仅选择 rust 包，避免范围意外扩大。
+    let rust_hosts = distinct(
+        selected
+            .iter()
+            .filter(|file| file.package_name.eq_ignore_ascii_case("rust"))
+            .filter_map(|file| file.target_triple.clone())
+            .filter(|target| !target.trim().is_empty() && target.trim() != "*"),
+    );
+    let selected_hosts = distinct(selected.iter().filter_map(|file| file.host_triple.clone()));
     SnapshotScope {
         snapshot_id: snapshot.id,
         sync_mode,
         host_triples: if sync_mode == crate::snapshot_sync::SNAPSHOT_MODE_FULL {
             Vec::new()
+        } else if rust_hosts.is_empty() {
+            selected_hosts
         } else {
-            distinct(selected.iter().filter_map(|file| file.host_triple.clone()))
+            rust_hosts
         },
         target_triples: if sync_mode == crate::snapshot_sync::SNAPSHOT_MODE_FULL {
             Vec::new()
@@ -157,7 +173,17 @@ pub fn derive_scope(
         components: if sync_mode == crate::snapshot_sync::SNAPSHOT_MODE_FULL {
             Vec::new()
         } else {
-            distinct(selected.iter().map(|file| file.package_name.clone()))
+            let components = distinct(
+                selected
+                    .iter()
+                    .map(|file| file.package_name.clone())
+                    .filter(|package| !package.eq_ignore_ascii_case("rust")),
+            );
+            if components.is_empty() {
+                vec!["rust".to_owned()]
+            } else {
+                components
+            }
         },
         include_rustup: false,
         last_task_id: None,
@@ -420,4 +446,96 @@ pub fn select_scope_indexes(
         scope.sync_mode,
         crate::snapshot_sync::SNAPSHOT_MODE_FULL,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sea_orm::prelude::DateTimeWithTimeZone;
+
+    fn snapshot() -> rustup_snapshot::Model {
+        let now: DateTimeWithTimeZone = cratestack_common::time::now().fixed_offset();
+        rustup_snapshot::Model {
+            id: 1,
+            requested_version: Some("1.99.0".to_owned()),
+            version: "1.99.0".to_owned(),
+            version_key: None,
+            channel: "stable".to_owned(),
+            release_date: None,
+            sync_mode: crate::snapshot_sync::SNAPSHOT_MODE_SELECTED,
+            status: crate::registry::SNAPSHOT_STATUS_SUCCESS,
+            release_status: None,
+            promoted_channel: None,
+            total_files: 0,
+            downloaded_files: 0,
+            failed_files: 0,
+            total_bytes: 0,
+            downloaded_bytes: 0,
+            manifest_path: None,
+            error_message: None,
+            created_at: now,
+            updated_at: now,
+        }
+    }
+
+    fn file(
+        id: i64,
+        package: &str,
+        host: &str,
+        target: &str,
+        selected: bool,
+    ) -> rustup_package_file::Model {
+        let now: DateTimeWithTimeZone = cratestack_common::time::now().fixed_offset();
+        rustup_package_file::Model {
+            id,
+            snapshot_id: 1,
+            package_name: package.to_owned(),
+            component_kind: package.to_owned(),
+            host_triple: Some(host.to_owned()),
+            target_triple: Some(target.to_owned()),
+            file_name: format!("{package}-{target}.tar.xz"),
+            upstream_url: format!("https://example.invalid/{package}-{target}.tar.xz"),
+            storage_path: None,
+            sha256: None,
+            size_bytes: 1,
+            available: true,
+            selected,
+            status: 5,
+            retry_count: 0,
+            error_message: None,
+            created_at: now,
+            updated_at: now,
+        }
+    }
+
+    #[test]
+    fn derive_scope_uses_rust_meta_package_for_hosts_and_excludes_it_from_components() {
+        let files = vec![
+            file(1, "rust", "host-a", "host-a", true),
+            file(2, "rust", "host-b", "host-b", true),
+            file(3, "rust", "target-c", "target-c", false),
+            file(4, "rustc", "host-a", "target-c", true),
+            file(5, "rustfmt-preview", "host-a", "target-c", true),
+        ];
+        let scope = derive_scope(&snapshot(), &files);
+        assert_eq!(
+            scope.host_triples,
+            vec!["host-a".to_owned(), "host-b".to_owned()]
+        );
+        assert!(scope.target_triples.contains(&"target-c".to_owned()));
+        assert!(scope.components.contains(&"rustc".to_owned()));
+        assert!(scope.components.contains(&"rustfmt-preview".to_owned()));
+        assert!(!scope.components.contains(&"rust".to_owned()));
+    }
+
+    #[test]
+    fn derive_scope_falls_back_to_rust_only_component_when_only_meta_packages_selected() {
+        let files = vec![
+            file(1, "rust", "host-a", "host-a", true),
+            file(2, "rustfmt-preview", "host-a", "host-a", false),
+        ];
+        let scope = derive_scope(&snapshot(), &files);
+        assert_eq!(scope.host_triples, vec!["host-a".to_owned()]);
+        assert_eq!(scope.components, vec!["rust".to_owned()]);
+    }
 }
