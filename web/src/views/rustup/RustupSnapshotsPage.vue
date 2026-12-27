@@ -210,6 +210,17 @@
             <el-option v-for="item in channelNames" :key="item" :label="item" :value="item" />
           </el-select>
         </el-form-item>
+        <el-form-item :label="t('rustup.channels.scope')">
+          <el-select v-model="promoteForm.scopeKind" class="w-full">
+            <el-option
+              v-for="item in scopeOptions"
+              :key="item.code"
+              :label="textOf(item)"
+              :value="item.code"
+            />
+          </el-select>
+          <div class="field-hint">{{ t('rustup.channels.scopeHint') }}</div>
+        </el-form-item>
         <el-form-item :label="t('rustup.snapshots.field.description')"><el-input v-model="promoteForm.description" type="textarea" :rows="3" /></el-form-item>
       </el-form>
       <template #footer>
@@ -242,11 +253,13 @@ import {
   promoteRustupChannel
 } from '@/api/rustup';
 import {
+  RustupChannelScopeOptions,
   RustupPackageFileStatusOptions,
   RustupSnapshotModeOptions,
   RustupSnapshotStatusOptions,
   labelOf,
-  tagTypeOf
+  tagTypeOf,
+  textOf
 } from '@/api/enums';
 import type {
   RustupMatrixResponse,
@@ -257,6 +270,7 @@ import type {
 } from '@/api/types';
 import { useAppStore } from '@/store/app';
 import { formatBytes, formatDateTime } from '@/utils/format';
+import { defaultPromoteScopeKind } from '@/utils/rustup';
 import { rustupSnapshotProgressPercent } from './rustupProgress';
 
 defineOptions({ name: 'RustupSnapshotsPage' });
@@ -295,7 +309,8 @@ const options = ref<RustupSnapshotOptionsResponse | null>(null);
 const promoteVisible = ref(false);
 const promoting = ref(false);
 const promoteFormRef = ref<FormInstance>();
-const promoteForm = reactive({ channel: 'stable', description: '' });
+const promoteForm = reactive({ channel: 'stable', description: '', scopeKind: 0 });
+const scopeOptions = RustupChannelScopeOptions;
 const promoteRules = computed<FormRules>(() => ({
   channel: [{ required: true, whitespace: true, message: t('rustup.snapshots.channelRequired'), trigger: 'change' }]
 }));
@@ -497,6 +512,7 @@ function openPromote(row: RustupSnapshotResponse): void {
   current.value = row;
   promoteForm.channel = row.channel && channelNames.includes(row.channel) ? row.channel : 'stable';
   promoteForm.description = '';
+  promoteForm.scopeKind = defaultPromoteScopeKind(row);
   promoteVisible.value = true;
   void nextTick(() => promoteFormRef.value?.clearValidate());
 }

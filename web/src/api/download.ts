@@ -51,7 +51,10 @@ function buildUrl(url: string, params?: Record<string, unknown>): string {
 }
 
 /** 请求头：管理端靠同源 Cookie，Cargo 协议链路原样透传 rawAuthorization。 */
-function buildHeaders(config: AxiosRequestConfig | undefined, hasBody: boolean): Record<string, string> {
+export function buildDownloadHeaders(
+  config: AxiosRequestConfig | undefined,
+  jsonBody: boolean
+): Record<string, string> {
   const headers: Record<string, string> = {};
   const rawAuthorization = config?.rawAuthorization;
   if (rawAuthorization) {
@@ -59,10 +62,17 @@ function buildHeaders(config: AxiosRequestConfig | undefined, hasBody: boolean):
     headers.Authorization = rawAuthorization;
   }
   headers['X-Request-Id'] = `web-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
-  if (hasBody && !(config?.headers as Record<string, string>)?.['Content-Type']) {
+  if (jsonBody && !(config?.headers as Record<string, string>)?.['Content-Type']) {
     headers['Content-Type'] = 'application/json';
   }
   return headers;
+}
+
+/** multipart 请求必须由浏览器生成 boundary，不能补 JSON Content-Type。 */
+export function downloadRequestHasJsonBody(
+  request: Pick<DownloadRequest, 'data' | 'formData'>
+): boolean {
+  return !!request.data && !request.formData;
 }
 
 /** 从失败响应里取出后端错误描述。 */
@@ -183,7 +193,7 @@ export async function saveDownload(request: DownloadRequest): Promise<void> {
   store.start({ id: taskId, fileName, receivedBytes: 0, totalBytes: undefined, cancel: () => controller.abort() });
 
   const url = buildUrl(request.url, request.params);
-  const headers = buildHeaders(request.config, !!request.data);
+  const headers = buildDownloadHeaders(request.config, downloadRequestHasJsonBody(request));
   // 只有 GET 且无请求体才能安全重放：POST 导出每次都会生成新包，续传偏移不可复用。
   const resumable = (request.method ?? 'GET') === 'GET' && request.data === undefined && !request.formData;
 
@@ -289,7 +299,8 @@ export async function saveDownload(request: DownloadRequest): Promise<void> {
 async function saveDownloadAsBlob(request: DownloadRequest): Promise<void> {
   const { default: axios } = await import('axios');
   const config = request.config;
-  const headers = buildHeaders(config, !!request.formData || !!request.data);
+  // FormData 必须交给浏览器生成 multipart boundary，不能补 JSON Content-Type。
+  const headers = buildDownloadHeaders(config, downloadRequestHasJsonBody(request));
   const response = await axios.request<Blob>({
     baseURL: import.meta.env.VITE_APP_BASE_API,
     url: request.url,

@@ -119,7 +119,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref } from 'vue';
+import { computed, nextTick, onMounted, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { ElMessage, type FormInstance, type FormRules } from 'element-plus';
 import PanelHeading from '@/components/PanelHeading.vue';
@@ -128,6 +128,7 @@ import { RustupChannelPointerStatusOptions, RustupChannelScopeOptions, labelOf, 
 import type { RustupChannelPointerResponse, RustupSnapshotResponse } from '@/api/types';
 import { useAppStore } from '@/store/app';
 import { formatDateTime } from '@/utils/format';
+import { defaultPromoteScopeKind } from '@/utils/rustup';
 
 defineOptions({ name: 'RustupChannelsPage' });
 
@@ -169,6 +170,14 @@ const promoteVisible = ref(false);
 const page = ref(1);
 const size = ref(20);
 const total = ref(0);
+
+// 选择按范围同步的快照时默认使用选中范围提升，用户仍可手动切换。
+watch(snapshotId, (value) => {
+  const snapshot = snapshots.value.find((item) => item.id === value);
+  if (snapshot) {
+    scopeKind.value = defaultPromoteScopeKind(snapshot);
+  }
+});
 
 /** 通道名候选：后端只接受三个滚动 channel。 */
 const channelOptions = computed(() => {
