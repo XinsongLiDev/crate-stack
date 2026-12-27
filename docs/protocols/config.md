@@ -179,6 +179,8 @@ batch_size = 100
 [cargo.merge]
 proxy_index_enabled = true
 proxy_index_max_bytes = 8388608
+proxy_index_local_first = true
+proxy_index_local_wait_ms = 400
 
 [cargo.governance]
 release_age_enabled = false
@@ -243,6 +245,8 @@ client_dist_server = ""
 
 [proxy.fetch]
 endpoint_plan_cache_ttl_ms = 20000
+hedge_enabled = true
+hedge_delay_ms = 400
 
 [proxy.cache]
 cargo_index_ttl_ms = 1800000
@@ -333,10 +337,10 @@ retry_backoff_ms = 30000
 | `[admin.auth]` | `AdminAuthConfig` | 已实现 |
 | `[cargo.auth]` | `CargoAuthConfig` | 已实现 |
 | `[cargo.import]` | `CargoImportConfig` | 已实现 |
-| `[cargo.merge]` | `CargoMergeConfig` | 已实现，`proxy_index_max_bytes` 为 0 时回退 8388608 |
+| `[cargo.merge]` | `CargoMergeConfig` | 已实现，`proxy_index_max_bytes` 为 0 时回退 8388608；`proxy_index_local_first` 默认 true、`proxy_index_local_wait_ms` 默认 400（0 表示不等待） |
 | `[cargo.governance]` | `CargoGovernanceConfig` | 已实现，发布年龄过滤作用于上游代理索引行，许可证过滤作用于发布（`PUT /api/cargo/{registry}/api/v1/crates/new`）；启用发布年龄过滤时 `release_age_min_minutes` 必须大于 0，启用许可证过滤时 `license_allowed` 不能为空；发布年龄策略的指纹参与索引缓存键 |
 | `[proxy.concurrency]` | `ProxyConcurrencyConfig` | 已实现，`effective_max/effective_cargo/effective_rustup`；下载并发等待时不跨等待持有全局与单代理名额，限流键按协议/端点类型/上游根隔离 |
-| `[proxy.fetch]` | `ProxyFetchConfig` | 已实现，`endpoint_plan_cache_ttl_ms` 默认 20000，0 表示禁用端点计划缓存；缓存按仓库编码 + 端点类型保存未排序的生效端点，读取时叠加健康排序，代理配置/绑定/仓库写操作立即失效 |
+| `[proxy.fetch]` | `ProxyFetchConfig` | 已实现，`endpoint_plan_cache_ttl_ms` 默认 20000，0 表示禁用端点计划缓存；缓存按仓库编码 + 端点类型保存未排序的生效端点，读取时叠加健康排序，代理配置/绑定/仓库写操作立即失效；`hedge_enabled` 默认 true、`hedge_delay_ms` 默认 400 控制索引/小文本回源的并行竞速 |
 | `[proxy.cargo]` | `CargoUpstreamConfig` | 已实现 |
 | `[proxy.rustup]` | `RustupUpstreamConfig` | 已实现，`dist_server` 为上游回源根、`client_dist_server` 为客户端重写前缀 |
 | `[proxy.cache]` | `ProxyCacheConfig` | 已实现，`cleanup_delay_ms` 必须大于 0，18 个键全部就位；该段与 `[proxy.concurrency]` 的进程级运行期对象首次初始化后不随配置变化 |
@@ -379,7 +383,8 @@ retry_backoff_ms = 30000
 - `proxy.cache.eviction_target_percent` 取值必须在 `1..=100`，`swr_max_concurrency` 与 `swr_queue_capacity` 必须大于 0，否则启动即失败。
 - `[proxy.health]` 控制代理端点运行时健康排序与熔断：`enabled = false` 时完全沿用原始优先级顺序且不熔断任何端点；`failure_threshold` 为连续失败达到多少次后打开熔断（默认 3），`cooldown_ms` 为熔断打开后的冷却时长（默认 30000），`probe_interval_ms` 为冷却到期后半开探测的最小间隔（默认 30000），`ewma_alpha` 为延迟 EWMA 的平滑系数（默认 0.3，必须在 `(0.0, 1.0]`）。熔断状态在进程内共享，多实例部署每个实例独立计数，重启后清空；Open 端点被跳过，冷却到期后仅允许一次真实请求探测（成功恢复 Closed，失败重新 Open 并把冷却时间翻倍，最长不超过基础冷却的 8 倍）。排序带迟滞：分数相差不超过 500 毫秒时保持原始优先级顺序；连续失败每次 +10000 毫秒，慢源失败每次再 +20000 毫秒。响应体不小于 64 KiB 的成功请求会更新吞吐 EWMA，按 256 KiB 参考传输量折算吞吐惩罚（上限 60000 毫秒），使低吞吐源排后。只有真正的上游错误才计入连续失败：404（`ArtifactFileNotFound`）、「代理上游未配置」（`CargoRepositoryZipMissingEntry`）与本地上游地址/路径校验失败（`CargoExportFileNameInvalid`）不计入，避免正常的文件缺失、可选 sidecar 缺失或非法请求路径触发熔断。`not_found_ttl_ms` 控制 404 负缓存（默认 `300000`，0 表示禁用）：缓存键为「端点类型、上游根与端点标识 + 上游请求路径」，健康与熔断状态同样按端点类型和上游根隔离，同一代理仓库的索引端点熔断不会连带制品或 rustup 端点，仅缓存 HTTP 404，成功响应会清除对应项；缓存命中时该端点跳过回源，所有端点都命中时返回 `40402`（`ArtifactFileNotFound`），过期后自动重新回源。负缓存位于进程内，多实例部署各自独立，重启后清空；缓存条目上限 2048，满时按最近最少使用淘汰条目，条目在 TTL 到期后失效。`slow_source_min_bytes_per_second`、`slow_source_window_ms` 与 `slow_source_initial_window_ms` 控制慢源吞吐保护（默认 `32768` 字节/秒、`30000` 毫秒与 `10000` 毫秒；下限为 0 表示禁用；首次判定窗口更短，0 或大于统计窗口时按统计窗口生效）：流式下载在每个窗口内计算平均吞吐，低于下限即中止当前端点并立即切换下一个代理，错误消息以「上游下载速率低于下限: 」开头并归为可重试的 `ProxyUpstreamError`（`50203`）；窗口内没有数据时仍由读取空闲超时兜底。该保护作用于 rustup 同步任务下载与代理缓存流式落盘。
 - `[proxy.fetch].endpoint_plan_cache_ttl_ms` 为生效代理端点计划（仓库编码 + 端点类型 → 未排序端点列表）的进程内缓存时长，默认 20000，`0` 表示禁用缓存。缓存启用时代理仓库创建/更新/删除、绑定创建/更新/删除、仓库配置更新会立即推进代数并失效全部计划；失效期间正在计算的计划不会回写。命中缓存后仍会按当前健康状态重新排序，因此健康排序和熔断不受计划缓存影响。环境变量 `CRATESTACK_PROXY__FETCH__ENDPOINT_PLAN_CACHE_TTL_MS` 可覆盖。
-- `cargo.merge.proxy_index_max_bytes` 为 0 时回退 `8388608`（8 MiB）；`cargo.import.batch_size` 必须大于 0。
+- `[proxy.fetch].hedge_enabled`（默认 true）为 Cargo 索引与小文本回源启用两两并行竞速：每个轮次按健康排序取最多两个可用端点，首选端点请求超过 `hedge_delay_ms`（默认 400，0 表示同时启动）仍未返回时并行启动下一个端点，先成功者胜出并取消败者（败者不计失败、不写 404 负缓存、不占用响应缓存写锁）；失败发生在延迟之前时立即换下一个端点。索引回源只竞速响应头，胜出后再独占写缓存；下载大文件仍按端点串行。关闭后恢复逐端点串行回退。环境变量 `CRATESTACK_PROXY__FETCH__HEDGE_ENABLED` / `CRATESTACK_PROXY__FETCH__HEDGE_DELAY_MS` 可覆盖。
+- `cargo.merge.proxy_index_max_bytes` 为 0 时回退 `8388608`（8 MiB）；`cargo.import.batch_size` 必须大于 0。`cargo.merge.proxy_index_local_first`（默认 true）在本地已有版本时不再阻塞等待上游索引：后台启动上游读取，最多等待 `cargo.merge.proxy_index_local_wait_ms`（默认 400，0 表示不等待）毫秒；等待期间上游返回则正常合并，超时、失败或读取异常则先返回本地索引，后台任务继续刷新代理缓存，后续请求命中更新缓存；本地没有版本时仍同步读取上游并向上传播错误。环境变量 `CRATESTACK_CARGO__MERGE__PROXY_INDEX_LOCAL_FIRST` / `CRATESTACK_CARGO__MERGE__PROXY_INDEX_LOCAL_WAIT_MS` 可覆盖。首次经由代理下载的 crate 缓存落盘后立即返回客户端，领域表登记（`crate_version`/artifact）由后台任务执行，按 `registry:crate:version` 去重并最多重试 3 次（退避 200/400 毫秒），成功后清除缓存元数据的领域登记标记并失效 Cargo 检索与索引缓存。
 - `cargo.governance.release_age_enabled = true` 时只丢弃上游代理索引中 `pubtime` 距当前不足 `release_age_min_minutes` 的版本行，本地发布与已缓存的代理制品不受影响；上游行缺少 `pubtime` 或 `pubtime` 无法按 RFC 3339 解析时一律放行（记 `warn` 日志）。`release_age_exempt_crates` 中的名称按小写归一化后匹配，空项忽略。该开关默认关闭，关闭时索引输出与关闭前完全一致。索引缓存键为 `{registry}:{治理指纹}:{index_path}`，治理指纹是 `ReleaseAgeFilter`（启用开关、最小年龄、豁免列表）的稳定短摘要（SHA-256 前 16 个十六进制字符），因此修改这三项配置后旧缓存自然不再命中；许可证过滤只在发布入口生效，不参与索引输出，故不进入指纹。环境变量 `CRATESTACK_CARGO__GOVERNANCE__RELEASE_AGE_ENABLED` / `CRATESTACK_CARGO__GOVERNANCE__RELEASE_AGE_MIN_MINUTES` / `CRATESTACK_CARGO__GOVERNANCE__RELEASE_AGE_EXEMPT_CRATES`（逗号分隔）可覆盖。
 - `cargo.governance.license_filter_enabled = true` 时，发布请求在写入存储前按 `Cargo.toml` 的 `package.license` 做 SPDX 表达式判定：使用 `spdx` 库按 crates.io 兼容规则（`ParseMode::LAX`）解析并校验 SPDX 许可证/例外标识符，`OR` 分支任一命中允许清单即通过，`AND` 分支每一段都必须命中，`WITH` 例外只缩小匹配范围（允许清单中不带例外的条目对任意例外放行，带例外的条目必须精确匹配）；`GPL-3.0+` 等别名按 SPDX 规范归一为对应的 or-later 标识符后再与允许清单匹配。`license_allowed` 每项可写成 `Apache-2.0` 或 `Apache-2.0 WITH LLVM-exception`；`license_exempt_crates` 中的名称按小写归一化后整 crate 豁免。`package.license` 缺失或表达式无法解析时按 `license_unknown_policy` 处理（`allow` 放行、`deny` 拒绝）。被拒绝的发布返回 HTTP 422 与错误码 `42201`，不落盘、不入库。该开关默认关闭，关闭时发布行为与关闭前完全一致。环境变量 `CRATESTACK_CARGO__GOVERNANCE__LICENSE_FILTER_ENABLED` / `CRATESTACK_CARGO__GOVERNANCE__LICENSE_ALLOWED` / `CRATESTACK_CARGO__GOVERNANCE__LICENSE_UNKNOWN_POLICY` / `CRATESTACK_CARGO__GOVERNANCE__LICENSE_EXEMPT_CRATES` 可覆盖。
 - `[search].cache_max_entries` 为每个类型化检索缓存实例（每个业务命名空间一个 `SearchCache<T>` 实例）的条目上限，默认 512，必须大于 0；环境变量 `CRATESTACK_SEARCH__CACHE_MAX_ENTRIES` 可覆盖。该值替代原先硬编码的 `SEARCH_CACHE_MAXIMUM_SIZE`，仅影响进程内容量，不改变 TTL（30 秒）与淘汰策略（LRU，由 `moka` 实现）；当前值及缓存总条目数可在 `GET /api/system/memory` 的 `searchCacheMaxEntries` / `searchCacheEntries` 字段观察。

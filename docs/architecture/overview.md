@@ -48,8 +48,8 @@ CrateStack 是什么、边界在哪里、由哪些运行时组件构成，以及
 通过任务表协作，不依赖进程内共享状态。
 
 代理运行期共享状态统一由 `AppState` 内的 `ProxyRuntime` 持有并注入：`crates/cratestack-platform/src/proxy/runtime.rs` 的
-`limiter`（Cargo / rustup 下载限流器）、`active_paths`（正在写入的缓存路径集合）、
-`revalidation_queue`（SWR 重验证队列）、`presets` / `install_presets`（上游预设注册表）、
+`limiter`（Cargo / rustup 下载限流器，按协议/端点类型/上游根隔离）、`endpoint_plans`（生效端点计划缓存，代理仓库/绑定/仓库配置写操作立即失效）、`active_paths`（正在写入的缓存路径集合）、
+`revalidation_queue`（SWR 重验证队列）、`flights`（同路径回源 single-flight）、`pending_registrations`（后台 crate 领域登记去重集合）、`presets` / `install_presets`（上游预设注册表）、
 `probe_cache`（网络探测缓存），以及 `crates/cratestack-platform/src/proxy/http_client.rs` 的共享 `reqwest::Client` 池（按端点超时 / 重定向 / TLS / UA / HTTP 代理等连接选项分组，不含上游根 URL，Cargo 与 rustup 同步、代理请求共用同一连接池与 TLS 会话）。
 `AppState` 同时持有 chunk upload 共享锁（`ChunkUploadSharedState`）、rustup 多卷上传完成集合（`RustupUploadSharedState`）、rustup 下载信号量（`RustupDownloadLimiter`）与 SHA-256 内存摘要缓存（`Sha256MemoryCache`），通过服务构造器的 `with_*` 方法注入；集成测试或同一进程的多应用实例各自构造独立实例，互不共享。
 多实例部署时**每个实例各持一份配额与集合，互不共享**：
