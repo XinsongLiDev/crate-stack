@@ -29,6 +29,11 @@ import tarfile
 import zipfile
 from pathlib import Path
 
+# Windows 重定向输出到文件时默认编码可能是 cp1252，中文提示会触发 UnicodeEncodeError。
+for _stream in (sys.stdout, sys.stderr):
+    if hasattr(_stream, "reconfigure"):
+        _stream.reconfigure(encoding="utf-8", errors="replace")
+
 ROOT = Path(__file__).resolve().parent.parent
 
 # 与 package.sh 原逻辑一致：源码、随包配置与迁移比二进制新即视为过期。

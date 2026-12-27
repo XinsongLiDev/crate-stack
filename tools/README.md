@@ -33,6 +33,8 @@
 - 打包由纯 Python 标准库实现的 `scripts/package.py` 完成（`scripts/package.sh` / `scripts/package.ps1`
   只是薄包装），不依赖系统 `zip` / `tar` / `sha256sum` / `stat` / `sed` / `7z` 或 PowerShell 压缩命令；
   Linux 与 Windows 主机都能为任意目标生成正确格式的发行包。
+- `tools/bootstrap.py`、`tools/build.py` 与 `scripts/package.py` 会把 stdout/stderr 重新配置为 UTF-8；
+  Windows 主机在 PowerShell 中重定向输出到文件或 CI 日志时不会再因默认代码页打印中文失败。
 
 ## 构建与打包
 

@@ -111,6 +111,9 @@ MinGW-w64 / 7-Zip 到 `tools/<dest>/`（缓存与解包目录均不入库），
 （已安装则跳过），然后按三元组设置编译器 / linker / RUSTFLAGS 调用 `cargo build`，最后调用
 `scripts/package.py` 打包；`--no-bootstrap` 可关闭自动准备。Windows 主机用 `tools/build.ps1`，
 它探测 Python 后转发到 build.py（自动 bootstrap 由 build.py 完成）。打包不依赖系统 7z/zip/tar。
+`tools/bootstrap.py`、`tools/build.py` 与 `scripts/package.py` 启动时会把标准输出/标准错误切换为 UTF-8
+（`errors="replace"`），避免 Windows 重定向到文件或 CI 日志时因默认代码页导致中文输出触发
+`UnicodeEncodeError`；在 Windows 主机后台构建时建议显式重定向 stdout/stderr 到日志文件并检查退出码。
 
 ~~~bash
 python3 tools/build.py --list                       # 查看 6 个目标矩阵
