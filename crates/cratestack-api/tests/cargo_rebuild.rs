@@ -304,3 +304,49 @@ async fn rebuild_preserves_publisher_and_download_counts() {
         "重建不得清空最近下载时间"
     );
 }
+
+#[tokio::test]
+async fn rebuild_preserves_existing_version_source() {
+    let Some((state, database, root)) = prepare().await else {
+        return;
+    };
+    let storage_path = write_crate(&root, "cargo/hosted/imports", "demo", "0.1.0");
+    seed_version(&database, "demo", "0.1.0", &storage_path).await;
+    crate_version::Entity::update_many()
+        .col_expr(
+            crate_version::Column::Source,
+            sea_orm::sea_query::Expr::value(3_i32),
+        )
+        .filter(crate_version::Column::CrateName.eq("demo"))
+        .exec(&database)
+        .await
+        .expect("设置版本来源失败");
+    let server = server(state);
+
+    let response = server.post("/api/cargo/hosted/indexes/rebuild").await;
+    response.assert_status_ok();
+    let body: Value = response.json();
+    assert_eq!(body["data"]["validatedVersionCount"], 1);
+    assert_eq!(body["data"]["prunedVersionCount"], 0);
+
+    let record = crate_version::Entity::find()
+        .one(&database)
+        .await
+        .expect("查询版本失败")
+        .expect("版本记录丢失");
+    assert_eq!(record.source, 3, "重建不得改写既有版本来源");
+    let served = server.get("/api/cargo/hosted/de/mo/demo").await;
+    served.assert_status_ok();
+    assert!(served.text().contains("\"vers\":\"0.1.0\""));
+
+    // 第二次重建仍然保留版本，验证不会被按代理缓存修剪。
+    let response = server.post("/api/cargo/hosted/indexes/rebuild").await;
+    response.assert_status_ok();
+    let body: Value = response.json();
+    assert_eq!(body["data"]["prunedVersionCount"], 0);
+    let stored = crate_version::Entity::find()
+        .count(&database)
+        .await
+        .expect("统计版本失败");
+    assert_eq!(stored, 1);
+}

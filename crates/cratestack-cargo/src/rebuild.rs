@@ -439,7 +439,10 @@ impl CargoIndexRebuildService {
         let artifact = self
             .upsert_artifact(&crate_name, &row.storage_path, &disk, artifacts)
             .await?;
-        let source = to_crate_version_source(row.source);
+        // `row` 已经是 crate_version 记录，其 source 值就是版本来源枚举，
+        // 不能再按 artifact -> version 的映射二次转换，否则 CLI 上传(3)
+        // 会被误映射为代理缓存(4)，导致重建后版本从稀疏索引与下载接口消失。
+        let source = row.source;
         let now = cratestack_common::time::now().fixed_offset();
         let mut active = version_active_model(
             registry,
