@@ -47,13 +47,15 @@ CrateStack 是什么、边界在哪里、由哪些运行时组件构成，以及
 [../operations/deployment.md](../operations/deployment.md)）。多实例部署时各实例共享同一数据库与存储根，
 通过任务表协作，不依赖进程内共享状态。
 
-例外是代理运行期的几份进程级单例：`crates/cratestack-platform/src/proxy/runtime.rs` 的
+代理运行期共享状态统一由 `AppState` 内的 `ProxyRuntime` 持有并注入：`crates/cratestack-platform/src/proxy/runtime.rs` 的
 `limiter`（Cargo / rustup 下载限流器）、`active_paths`（正在写入的缓存路径集合）、
-`revalidation_queue`（SWR 重验证队列）、`presets` / `install_presets`（上游预设注册表），以及 `crates/cratestack-platform/src/proxy/http_client.rs` 的共享 `reqwest::Client` 池（按端点超时 / 重定向 / TLS / UA / HTTP 代理等连接选项分组，不含上游根 URL，Cargo 与 rustup 同步、代理请求共用同一连接池与 TLS 会话）。
-它们由 `OnceLock` 首次调用时初始化，多实例部署时**每个实例各持一份配额与集合，互不共享**：
+`revalidation_queue`（SWR 重验证队列）、`presets` / `install_presets`（上游预设注册表）、
+`probe_cache`（网络探测缓存），以及 `crates/cratestack-platform/src/proxy/http_client.rs` 的共享 `reqwest::Client` 池（按端点超时 / 重定向 / TLS / UA / HTTP 代理等连接选项分组，不含上游根 URL，Cargo 与 rustup 同步、代理请求共用同一连接池与 TLS 会话）。
+`AppState` 同时持有 chunk upload 共享锁（`ChunkUploadSharedState`）、rustup 多卷上传完成集合（`RustupUploadSharedState`）、rustup 下载信号量（`RustupDownloadLimiter`）与 SHA-256 内存摘要缓存（`Sha256MemoryCache`），通过服务构造器的 `with_*` 方法注入；集成测试或同一进程的多应用实例各自构造独立实例，互不共享。
+多实例部署时**每个实例各持一份配额与集合，互不共享**：
 下载并发上限是单实例上限而非集群上限，缓存清理避让也只能看到本实例登记的活跃路径
 （因此同一存储根只应有一个清理方）。需要跨实例一致的限流必须放到数据库或外部协调组件。
-`[proxy.concurrency]`、`[proxy.cache]` 等配置在首次初始化后不再重读，运行期修改需重启进程；
+`[proxy.concurrency]`、`[proxy.cache]` 等配置在 `AppState` 构建后不再重读，运行期修改需重启进程；
 `rustup_download.max_concurrent_downloads` 例外，它按配置值缓存信号量实例、运行期改值对新任务立即生效。
 
 ## 部署模式
@@ -158,6 +160,9 @@ HTTP 缓存与 ETag、索引生成与进程内 LRU 缓存、Cargo 原生协议 D
 
 「Rust 版本」的口径（滚动 channel `stable`/`beta`/`nightly`、日期化 channel `stable-2024-01-01`、精确版本 `1.99.0` 与 `1.99.0-nightly`，允许字符集 `[0-9A-Za-z._+-]`，大小写不敏感并统一小写化）**只有一份实现**，在 `crates/cratestack-rustup/src/version.rs`：`normalize_version`、`is_valid_version`、`extract_version` 以及 `is_rolling_channel` / `is_dated_channel` / `is_exact_version` / `ROLLING_CHANNELS`。`path.rs` 的 manifest 身份解析与 `manifest.rs` 的 manifest 正文解析都调用该模块，禁止再各自维护正则或字符集副本。
 
+同域的文本与摘要辅助也各只有一份实现：宽松摘要归一 `normalize_hash` 在 `crates/cratestack-rustup/src/digest.rs`，可选文本去空白 `trim_to_none` 与关键词归一 `normalize_keyword` 在 `crates/cratestack-rustup/src/path.rs`，发布目录短版本补 `.0` 的 `normalize_short_version` 在 `crates/cratestack-rustup/src/version.rs`。
+`release_service`、`snapshot_service`、`snapshot_sync`、`local_scan`、`bundle` 的对应逻辑一律导入上述实现；每次调用保留各自的日志文案、错误码与错误处理语义。
+
 `cratestack-api` 的 `routes/` 目录与 `cratestack-platform` 子模块一一对应，路由只做参数提取与响应包装，
 业务规则一律留在平台域，禁止在 handler 中直接写 SQL 或事务。
 
@@ -183,8 +188,10 @@ handler 写在 `#[utoipa::path]` 上；`schema/` 目录注册组件，`responses
 `multipart.rs` 提供类型化响应、参数与请求体 marker，`support.rs` 收敛底层构造；`routes.rs`
 提供 `GET /api/openapi.json` 与 `/swagger-ui*` 静态资源。
 组件全部由 `cratestack-api` / `cratestack-platform` / `cratestack-cargo` / `cratestack-rustup` / `cratestack-infra` 的视图与请求 DTO
-通过 `#[derive(ToSchema)]` 派生，并在 `schema/mod.rs` 用 `register::<T>()` 注册（`cratestack-platform`
-自 2026-12-20 起依赖 `utoipa` 仅用于派生宏与 schema 模型）；只有无对应 Rust 结构的健康检查响应
+通过 `#[derive(ToSchema)]` 派生，并在 `schema/mod.rs` 用 `register::<T>()` 注册；`cratestack-platform` /
+`cratestack-cargo` / `cratestack-rustup` 的 `utoipa` 为可选依赖，默认不启用，DTO 以
+`#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]` 声明，`cratestack-api` 依赖时启用各自的
+`openapi` feature（详见 `docs/decisions/0008-task-openapi-and-test-scope.md`）；只有无对应 Rust 结构的健康检查响应
 在 `openapi/responses.rs` 的 `ApiHealth` / `ApiReadiness` 内联手写。路径清单与 axum 路由同源，
 避免两份事实来源漂移；
 组件契约的漂移由 `crates/cratestack-api/tests/openapi.rs` 的 `$ref` 可解析性与可达性断言兜底。
