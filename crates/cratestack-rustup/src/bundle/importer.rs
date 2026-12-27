@@ -185,10 +185,13 @@ impl RustupRepositoryV2Importer {
     /// 导入复用判定要确认既有包文件内容仍与包内摘要一致。缓存按 mtime + size
     /// 记录，重复导入同一批文件时不再整读磁盘；未注入时逐文件现算。
     pub fn with_config(mut self, config: &cratestack_config::Config) -> Self {
-        self.sha256 = Some(cratestack_platform::sha256_cache::Sha256MtimeCache::new(
-            self.db.clone(),
-            &config.local_scan,
-        ));
+        self.sha256 = Some(
+            cratestack_platform::sha256_cache::Sha256MtimeCache::new(
+                self.db.clone(),
+                &config.local_scan,
+            )
+            .with_storage_root(self.storage.root()),
+        );
         self
     }
 

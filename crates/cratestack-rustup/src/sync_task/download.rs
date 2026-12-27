@@ -19,7 +19,16 @@ impl RustupSyncTaskService {
         task: &rustup_sync_task::Model,
         run_token: &str,
     ) -> Result<(), AppError> {
-        let cache_relative = PathBuf::from(DIST_CACHE_ROOT).join(&file.cache_path);
+        let cache_raw = format!("{DIST_CACHE_ROOT}/{}", file.cache_path);
+        let cache_normalized = cratestack_common::normalize_relative_slash_path(&cache_raw)
+            .map_err(|error| {
+                AppError::with_message(
+                    ErrorCode::CargoExportFileNameInvalid,
+                    format!("rustup 同步缓存路径不合法: {error}"),
+                )
+                .with_source(error)
+            })?;
+        let cache_relative = PathBuf::from(&cache_normalized);
         let target = self.storage.resolve(&cache_relative)?;
         if let Some(stored) = local_cached_object(
             &target,

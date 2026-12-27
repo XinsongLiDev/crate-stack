@@ -15,15 +15,25 @@ impl RustupLocalScanService {
         sink: &mut dyn RustupScanSink,
     ) -> Result<(), AppError> {
         let dist_root = storage_root.join(DIST_CACHE_ROOT);
-        if !dist_root.is_dir() {
-            return Ok(());
-        }
-        // 放错层级的 manifest 建不出可读取的快照，先显式报告再处理规范布局。
-        let mut misplaced = Vec::new();
-        collect_misplaced_manifest_files(&dist_root, MANIFEST_SCAN_DEPTH, &mut misplaced);
-        misplaced.sort();
+        let scanned = tokio::task::spawn_blocking(move || {
+            if !dist_root.is_dir() {
+                return (Vec::new(), Vec::new());
+            }
+            // 放错层级的 manifest 建不出可读取的快照，先显式报告再处理规范布局。
+            let mut misplaced = Vec::new();
+            collect_misplaced_manifest_files(&dist_root, MANIFEST_SCAN_DEPTH, &mut misplaced);
+            misplaced.sort();
+            let mut files = Vec::new();
+            collect_manifest_files(&dist_root, MANIFEST_SCAN_DEPTH, &mut files);
+            files.sort();
+            (misplaced, files)
+        })
+        .await
+        .map_err(join_error)?;
+        let (misplaced, files) = scanned;
         for file in misplaced {
-            let relative = storage_relative_path(&file, storage_root);
+            let relative = storage_relative_path(&file, storage_root)
+                .unwrap_or_else(|| invalid_storage_path_label(&file));
             sink.record_failed(
                 &relative,
                 RustupScanFileType::MetadataRecord,
@@ -34,11 +44,15 @@ impl RustupLocalScanService {
                 ),
             );
         }
-        let mut files = Vec::new();
-        collect_manifest_files(&dist_root, MANIFEST_SCAN_DEPTH, &mut files);
-        files.sort();
         for file in files {
-            let relative = storage_relative_path(&file, storage_root);
+            let Some(relative) = storage_relative_path(&file, storage_root) else {
+                sink.record_failed(
+                    &invalid_storage_path_label(&file),
+                    RustupScanFileType::MetadataRecord,
+                    "文件路径不在存储根目录内或包含不合法路径段，已跳过",
+                );
+                continue;
+            };
             if let Err(error) = self
                 .scan_manifest_file(storage_root, &file, &relative, dry_run, index, sink)
                 .await
@@ -215,8 +229,8 @@ impl RustupLocalScanService {
                 continue;
             }
             let local = index.find_by_sha256(file.sha256.as_deref());
-            let storage_path = local.map(|path| storage_relative_path(path, storage_root));
-            let status = if local.is_some() {
+            let storage_path = local.and_then(|path| storage_relative_path(path, storage_root));
+            let status = if storage_path.is_some() {
                 PACKAGE_FILE_STATUS_DOWNLOADED
             } else {
                 PACKAGE_FILE_STATUS_PENDING
@@ -380,13 +394,17 @@ impl RustupLocalScanService {
         let mut storage_path = row
             .storage_path
             .clone()
-            .filter(|value| !value.trim().is_empty());
-        let absolute = storage_path
-            .as_deref()
-            .map(|value| storage_root.join(value.replace('\\', "/")));
-        let resolved = match absolute {
-            Some(path) if path.is_file() => Some(path),
-            _ => None,
+            .filter(|value| !value.trim().is_empty())
+            .and_then(|value| normalize_relative_slash_path(&value).ok());
+        let resolved = match storage_path.as_deref() {
+            Some(relative) => {
+                let path = storage_root.join(relative);
+                match tokio::fs::metadata(&path).await {
+                    Ok(metadata) if metadata.is_file() => Some(path),
+                    _ => None,
+                }
+            }
+            None => None,
         };
         let mut updated_storage_path = false;
         let resolved = match resolved {
@@ -401,8 +419,8 @@ impl RustupLocalScanService {
                     return Ok(());
                 }
                 if let Some(path) = found.as_deref() {
-                    storage_path = Some(storage_relative_path(path, storage_root));
-                    updated_storage_path = true;
+                    storage_path = storage_relative_path(path, storage_root);
+                    updated_storage_path = storage_path.is_some();
                 }
                 found
             }
@@ -416,8 +434,15 @@ impl RustupLocalScanService {
             Some(value) => value.to_owned(),
             None => self.sha256.sha256(&path, write_cache).await?,
         };
-        let size = file_size(&path)?;
-        let relative = storage_relative_path(&path, storage_root);
+        let size = file_size(&path).await?;
+        let Some(relative) = storage_relative_path(&path, storage_root) else {
+            sink.record_failed(
+                &invalid_storage_path_label(&path),
+                RustupScanFileType::MetadataRecord,
+                "文件路径不在存储根目录内或包含不合法路径段，已跳过",
+            );
+            return Ok(());
+        };
         let expected = normalize_sha256(row.sha256.as_deref());
         let mut model = rustup_package_file::ActiveModel {
             id: Set(row.id),

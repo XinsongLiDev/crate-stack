@@ -120,19 +120,25 @@ impl RustupMultiVolumeUploadService {
     ///
     /// 返回 `volumes/{index}.tar.part.tmp-{uuid}`：与最终文件名同目录，因此
     /// `upload_volume` 校验通过后只需一次原子改名即可就位，不必先落临时目录再整卷复制。
-    pub fn volume_staging_path(
+    pub async fn volume_staging_path(
         &self,
         upload_id: &str,
         volume_index: i32,
     ) -> Result<PathBuf, AppError> {
-        validate_upload_id(upload_id)?;
-        if volume_index < 0 {
-            return Err(AppError::with_message(
-                ErrorCode::CargoExportFileNameInvalid,
-                "卷索引不合法",
-            ));
-        }
-        volume_staging_file(&self.storage, upload_id, volume_index)
+        let storage = self.storage.clone();
+        let upload_id = upload_id.to_owned();
+        tokio::task::spawn_blocking(move || {
+            validate_upload_id(&upload_id)?;
+            if volume_index < 0 {
+                return Err(AppError::with_message(
+                    ErrorCode::CargoExportFileNameInvalid,
+                    "卷索引不合法",
+                ));
+            }
+            volume_staging_file(&storage, &upload_id, volume_index)
+        })
+        .await
+        .map_err(join_error)?
     }
 
     /// 创建或复用多卷上传会话。
@@ -221,26 +227,32 @@ impl RustupMultiVolumeUploadService {
     }
 
     /// 分配某卷某个分片的暂存路径，供路由层把请求体直接流式写进会话目录。
-    pub fn volume_chunk_staging_path(
+    pub async fn volume_chunk_staging_path(
         &self,
         upload_id: &str,
         volume_index: i32,
         chunk_index: i32,
     ) -> Result<PathBuf, AppError> {
-        validate_upload_id(upload_id)?;
-        if volume_index < 0 || chunk_index < 0 {
-            return Err(AppError::with_message(
-                ErrorCode::CargoExportFileNameInvalid,
-                "分片索引不合法",
-            ));
-        }
-        let directory = session_dir(&self.storage, upload_id)?.join(VOLUMES_DIR);
-        fs::create_dir_all(&directory).map_err(|error| io_error(&directory, error))?;
-        // 暂存名后缀不是纯数字，uploaded_volume_chunks 会把它当成本卷分片之外的文件忽略。
-        Ok(directory.join(format!(
-            "{volume_index}{VOLUME_SUFFIX}.{VOLUME_PART_SUFFIX}.{chunk_index}.tmp-{}",
-            uuid::Uuid::new_v4()
-        )))
+        let storage = self.storage.clone();
+        let upload_id = upload_id.to_owned();
+        tokio::task::spawn_blocking(move || {
+            validate_upload_id(&upload_id)?;
+            if volume_index < 0 || chunk_index < 0 {
+                return Err(AppError::with_message(
+                    ErrorCode::CargoExportFileNameInvalid,
+                    "分片索引不合法",
+                ));
+            }
+            let directory = session_dir(&storage, &upload_id)?.join(VOLUMES_DIR);
+            fs::create_dir_all(&directory).map_err(|error| io_error(&directory, error))?;
+            // 暂存名后缀不是纯数字，uploaded_volume_chunks 会把它当成本卷分片之外的文件忽略。
+            Ok(directory.join(format!(
+                "{volume_index}{VOLUME_SUFFIX}.{VOLUME_PART_SUFFIX}.{chunk_index}.tmp-{}",
+                uuid::Uuid::new_v4()
+            )))
+        })
+        .await
+        .map_err(join_error)?
     }
 
     /// 上传单个分片，用于单卷超过分片阈值、需要断点续传的场景。

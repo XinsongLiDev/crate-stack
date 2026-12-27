@@ -8,7 +8,9 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Utc};
-use cratestack_common::{AppError, ErrorCode, PageResult};
+use cratestack_common::{
+    AppError, ErrorCode, PageResult, normalize_relative_slash_path, validate_relative_slash_path,
+};
 use cratestack_config::Config;
 use cratestack_infra::entity::{proxy_cache_entry, rustup_package_file, rustup_snapshot};
 use cratestack_infra::storage::LocalStorage;
@@ -406,7 +408,7 @@ pub fn classify_trim_entries(
     };
     for entry in entries {
         let raw = entry.storage_path.trim();
-        let normalized = normalize_path_key(raw);
+        let normalized = normalize_path_key(raw).unwrap_or_default();
         let deletable = !raw.is_empty()
             && !raw.contains('\0')
             && !normalized.is_empty()
@@ -669,9 +671,7 @@ impl RustupCacheService {
             || relative.contains('\\')
             || relative.contains('\0')
             || !relative.to_ascii_lowercase().ends_with(".toml")
-            || !relative
-                .split('/')
-                .all(|segment| !segment.is_empty() && segment != "." && segment != "..")
+            || validate_relative_slash_path(relative).is_err()
         {
             return Err(cache_file_not_found("本地 manifest 不存在"));
         }
@@ -692,8 +692,9 @@ impl RustupCacheService {
         if trimmed.is_empty() || trimmed.contains('\0') {
             return Err(cache_file_not_found("缓存文件不存在"));
         }
+        let owned = normalize_relative_slash_path(trimmed)
+            .map_err(|_| cache_file_not_found("缓存文件不存在"))?;
         let storage = self.storage.clone();
-        let owned = trimmed.to_owned();
         let (path, exists, computed_sha256) = tokio::task::spawn_blocking(
             move || -> Result<(PathBuf, bool, Option<String>), AppError> {
                 let path = storage

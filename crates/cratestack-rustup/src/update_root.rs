@@ -9,7 +9,7 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use cratestack_common::{AppError, ErrorCode};
+use cratestack_common::{AppError, ErrorCode, validate_path_segment};
 use cratestack_config::Config;
 use cratestack_infra::storage::{LocalStorage, StoredObject};
 use cratestack_platform::proxy::{
@@ -372,6 +372,7 @@ fn is_safe_path_segment(value: &str) -> bool {
         && value
             .chars()
             .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '+' | '-'))
+        && validate_path_segment(value).is_ok()
 }
 
 #[cfg(test)]

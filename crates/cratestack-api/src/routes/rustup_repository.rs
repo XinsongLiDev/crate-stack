@@ -180,6 +180,7 @@ async fn upload_volume(
     // 不再先落 tmp/rustup-volume-upload 再整卷复制，省掉一遍全量写盘。
     let path = service
         .volume_staging_path(&upload_id, volume_index)
+        .await
         .map_err(ApiError::from)?;
     // 落盘与摘要共用同一遍数据：服务层直接拿这里算出的 SHA-256 比对，
     // 不再对整卷做第二次全量读。
@@ -298,6 +299,7 @@ async fn upload_volume_chunk(
     // 与其他上传端点一致：请求体直接流式写入会话目录的暂存名，服务层只负责原子改名。
     let path = service
         .volume_chunk_staging_path(&upload_id, volume_index, chunk_index)
+        .await
         .map_err(ApiError::from)?;
     let streamed = stream_named_field_to_file(&mut multipart, "file", &path).await;
     let result = match streamed {

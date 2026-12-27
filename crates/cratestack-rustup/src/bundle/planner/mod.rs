@@ -163,7 +163,8 @@ impl RustupRepositoryExportPlanner {
 
     /// 按配置注入 SHA-256 摘要缓存。
     pub fn with_config(self, config: &cratestack_config::Config) -> Self {
-        let cache = Sha256MtimeCache::new(self.db.clone(), &config.local_scan);
+        let cache = Sha256MtimeCache::new(self.db.clone(), &config.local_scan)
+            .with_storage_root(self.storage.root());
         self.with_sha256_cache(cache)
     }
 

@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use cratestack_common::{AppError, ErrorCode};
+use cratestack_common::{AppError, ErrorCode, normalize_relative_slash_path};
 use cratestack_config::Config;
 use cratestack_infra::entity::{rustup_channel_pointer, rustup_package_file, rustup_snapshot};
 use cratestack_infra::storage::LocalStorage;
@@ -285,11 +285,21 @@ impl RustupVersionPlatformsService {
             .unwrap_or_else(|| ManifestIdentity::Version(requested.to_owned()));
         let manifest_path = manifest_path_for(&identity);
         let relative = format!("{DIST_CACHE_ROOT}/{}", dist_cache_path(&manifest_path));
-        let path = self.storage.resolve(std::path::Path::new(&relative))?;
-        let text = tokio::task::spawn_blocking(move || match std::fs::read_to_string(&path) {
-            Ok(text) => Ok(Some(text)),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(error) => Err(AppError::new(ErrorCode::InternalError).with_source(error)),
+        let normalized = normalize_relative_slash_path(&relative).map_err(|error| {
+            AppError::with_message(
+                ErrorCode::CargoExportFileNameInvalid,
+                format!("本地 rustup manifest 路径不合法: {error}"),
+            )
+            .with_source(error)
+        })?;
+        let storage = self.storage.clone();
+        let text = tokio::task::spawn_blocking(move || {
+            let path = storage.resolve(std::path::Path::new(&normalized))?;
+            match std::fs::read_to_string(&path) {
+                Ok(text) => Ok(Some(text)),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+                Err(error) => Err(AppError::new(ErrorCode::InternalError).with_source(error)),
+            }
         })
         .await
         .map_err(|error| AppError::new(ErrorCode::InternalError).with_source(error))??;

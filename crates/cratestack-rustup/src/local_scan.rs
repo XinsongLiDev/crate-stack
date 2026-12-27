@@ -9,9 +9,10 @@ use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 
-use cratestack_common::{AppError, ErrorCode};
+use cratestack_common::{
+    AppError, ErrorCode, normalize_relative_slash_path, sanitize_file_name, validate_path_segment,
+};
 use cratestack_config::Config;
-use cratestack_infra::LocalStorage;
 use cratestack_infra::entity::artifact::{
     self, Column as ArtifactColumn, Entity as ArtifactEntity,
 };
@@ -27,6 +28,7 @@ use cratestack_infra::entity::rustup_snapshot::{
 use cratestack_infra::entity::rustup_target_matrix::{
     self, Column as MatrixColumn, Entity as MatrixEntity,
 };
+use cratestack_infra::{LocalStorage, storage_relative_slash_path};
 use cratestack_infra::{collect_files, collect_files_with_depth};
 use cratestack_platform::job::task;
 use cratestack_platform::local_scan::{
@@ -127,7 +129,8 @@ pub struct RustupLocalScanService {
 impl RustupLocalScanService {
     /// 创建服务。
     pub fn new(db: DatabaseConnection, storage: LocalStorage, config: Config) -> Self {
-        let sha256 = Sha256MtimeCache::new(db.clone(), &config.local_scan);
+        let sha256 =
+            Sha256MtimeCache::new(db.clone(), &config.local_scan).with_storage_root(storage.root());
         Self {
             db,
             storage,
@@ -152,8 +155,14 @@ impl RustupLocalScanService {
         storage_root: &Path,
         dry_run: bool,
     ) -> Result<StorageIndex, AppError> {
-        let mut files = Vec::new();
-        collect_payload_files(storage_root, &mut files);
+        let root = storage_root.to_path_buf();
+        let files = tokio::task::spawn_blocking(move || {
+            let mut files = Vec::new();
+            collect_payload_files(&root, &mut files);
+            files
+        })
+        .await
+        .map_err(join_error)?;
         let digests = self.sha256.index_files_by_sha256(&files, !dry_run).await?;
         let mut index = StorageIndex::default();
         for (sha256, file) in digests {
@@ -179,13 +188,17 @@ impl RustupLocalScanService {
         // 本地扫描读的是本机落盘文件，不经过任何网络传输，因此不受
         // `deployment.direct_upload_enabled`（HTTP 直传能力）约束：内网离线部署下
         // 收件箱导入正是把 rustup 文件放进仓库的唯一途径。
-        if !file.is_file() {
+        let is_file = tokio::fs::metadata(file)
+            .await
+            .map(|metadata| metadata.is_file())
+            .unwrap_or(false);
+        if !is_file {
             return Err(AppError::new(ErrorCode::CargoExportRegistryLimitExceeded));
         }
         let relative = format!(
             "{RUSTUP_UPLOADS_ROOT}/{}-{}",
             uuid::Uuid::new_v4(),
-            file_name
+            sanitize_file_name(file_name, "file")
         );
         let storage = self.storage.clone();
         let source = file.to_path_buf();
@@ -282,8 +295,18 @@ impl RustupLocalScanService {
         let mut volume_paths: Vec<(String, PathBuf)> = Vec::new();
         for volume in &manifest.volumes {
             let name = volume.file_name.trim().to_owned();
+            validate_path_segment(&name).map_err(|error| {
+                AppError::with_message(
+                    ErrorCode::CargoExportFileNameInvalid,
+                    format!("rustup 仓库多卷分卷名不合法: {error}"),
+                )
+            })?;
             let path = directory.join(&name);
-            if !path.is_file() {
+            let is_file = tokio::fs::metadata(&path)
+                .await
+                .map(|metadata| metadata.is_file())
+                .unwrap_or(false);
+            if !is_file {
                 return Err(AppError::with_message(
                     ErrorCode::CargoRepositoryZipMissingEntry,
                     format!("rustup 仓库多卷缺少分卷: {name}"),
@@ -413,7 +436,7 @@ impl StorageIndex {
         let candidates = self.by_file_name.get(file_name)?;
         let matched: Vec<&PathBuf> = candidates
             .iter()
-            .filter(|path| path.starts_with(root))
+            .filter(|path| storage_relative_slash_path(path, root).is_some())
             .collect();
         if matched.len() == 1 {
             matched.first().copied()

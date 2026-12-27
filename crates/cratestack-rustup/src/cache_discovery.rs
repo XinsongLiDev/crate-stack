@@ -6,6 +6,7 @@ use std::path::Path;
 use std::time::UNIX_EPOCH;
 
 use cratestack_common::AppError;
+use cratestack_infra::storage_relative_slash_path;
 
 use crate::manifest::{
     DIST_MANIFEST_SCAN_DEPTH, RustupManifestFile, collect_manifests, parse_manifest,
@@ -138,14 +139,12 @@ pub fn scan_local_manifests(storage_root: &Path) -> Result<LocalManifestScan, Ap
     let manifests = collect_manifests(&dist_root, DIST_MANIFEST_SCAN_DEPTH)?;
     let mut found: Vec<(ScannedManifest, Option<Vec<RustupManifestFile>>)> = Vec::new();
     for manifest_path in manifests {
-        let Ok(relative_to_dist) = manifest_path.strip_prefix(&dist_root) else {
+        let Some(relative_to_dist) = storage_relative_slash_path(&manifest_path, &dist_root) else {
             continue;
         };
-        let relative_to_dist = relative_to_dist.to_string_lossy().replace('\\', "/");
-        let Ok(relative_to_root) = manifest_path.strip_prefix(storage_root) else {
+        let Some(storage_path) = storage_relative_slash_path(&manifest_path, storage_root) else {
             continue;
         };
-        let storage_path = relative_to_root.to_string_lossy().replace('\\', "/");
         let file_name = manifest_path
             .file_name()
             .map(|value| value.to_string_lossy().into_owned())

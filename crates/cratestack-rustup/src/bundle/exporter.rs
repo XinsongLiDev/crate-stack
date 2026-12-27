@@ -251,7 +251,7 @@ fn write_export(
                 let index = checked_count(volumes.len(), "导出卷数量超出范围")?;
                 let finished = current.publish(index)?;
                 total_size_bytes = saturated_add(total_size_bytes, finished.metadata.size_bytes);
-                volume_paths.push(relative_export_path(storage, &finished.path));
+                volume_paths.push(relative_export_path(storage, &finished.path)?);
                 published.push(finished.clone());
                 volumes.push(finished.metadata);
                 current = open_volume(index + 1)?;
@@ -269,7 +269,7 @@ fn write_export(
         let index = checked_count(volumes.len(), "导出卷数量超出范围")?;
         let finished = current.publish(index)?;
         total_size_bytes = saturated_add(total_size_bytes, finished.metadata.size_bytes);
-        volume_paths.push(relative_export_path(storage, &finished.path));
+        volume_paths.push(relative_export_path(storage, &finished.path)?);
         if multi_volume {
             published.push(finished.clone());
             volumes.push(finished.metadata.clone());
@@ -288,7 +288,7 @@ fn write_export(
             let manifest_digest = super::bytes_digest(&manifest_bytes);
             Ok(RustupRepositoryExportResult {
                 archive_path: None,
-                manifest_path: Some(relative_export_path(storage, &manifest_path)),
+                manifest_path: Some(relative_export_path(storage, &manifest_path)?),
                 volume_paths,
                 volume_metadata: volumes,
                 total_size_bytes: saturated_add(total_size_bytes, byte_len(manifest_bytes.len())?),
@@ -302,7 +302,7 @@ fn write_export(
         } else {
             let archive_sha256 = finished.metadata.sha256.clone();
             Ok(RustupRepositoryExportResult {
-                archive_path: Some(relative_export_path(storage, &finished.path)),
+                archive_path: Some(relative_export_path(storage, &finished.path)?),
                 manifest_path: None,
                 volume_paths,
                 volume_metadata: vec![finished.metadata],
@@ -338,18 +338,14 @@ fn write_header(
     Ok(())
 }
 
-fn relative_export_path(storage: &LocalStorage, absolute: &Path) -> String {
-    // `LocalStorage::root()` 返回配置原值，可能是 `./data` 这样的相对路径；
-    // 而传入的 `absolute` 来自 `storage.resolve()`，已经绝对化并规范化。
-    // 必须通过 `resolve("")` 取绝对化后的根，否则 `strip_prefix` 必然失败，
-    // 返回的绝对路径随后会被下载路由当成路径逃逸拒绝。
-    let root = storage
-        .resolve(Path::new(""))
-        .unwrap_or_else(|_| storage.root());
-    absolute
-        .strip_prefix(&root)
-        .map(|path| path.to_string_lossy().replace('\\', "/"))
-        .unwrap_or_else(|_| absolute.to_string_lossy().replace('\\', "/"))
+fn relative_export_path(storage: &LocalStorage, absolute: &Path) -> Result<String, AppError> {
+    // 导出文件位于 storage 根目录下，持久化与下载路由只接受相对存储根的斜杠路径。
+    cratestack_infra::storage_relative_slash_path(absolute, &storage.root()).ok_or_else(|| {
+        AppError::with_message(
+            ErrorCode::CargoExportFileNameInvalid,
+            "导出文件不在存储根目录内或路径段不合法",
+        )
+    })
 }
 
 fn write_atomic(directory: &Path, file_name: &str, bytes: &[u8]) -> Result<PathBuf, AppError> {
@@ -503,8 +499,15 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let storage = LocalStorage::new(dir.join("data"), false);
         let absolute = storage.resolve(Path::new("exports/archive.tar")).unwrap();
-        let relative = relative_export_path(&storage, &absolute);
+        let relative = relative_export_path(&storage, &absolute).expect("应得到相对导出路径");
         assert_eq!(relative, "exports/archive.tar");
+        let outside = std::env::temp_dir().join("outside-export.tar");
+        assert_eq!(
+            relative_export_path(&storage, &outside)
+                .expect_err("越界导出路径应报错")
+                .code(),
+            ErrorCode::CargoExportFileNameInvalid
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

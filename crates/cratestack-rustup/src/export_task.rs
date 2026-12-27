@@ -209,7 +209,7 @@ impl RustupExportTaskService {
                 "rustup 导出任务结果缺少文件路径",
             ));
         }
-        let path = self.resolve_export(relative_path)?;
+        let path = self.resolve_export(relative_path).await?;
         let file_name = if result.file_name.trim().is_empty() {
             path.file_name()
                 .map(|name| name.to_string_lossy().into_owned())
@@ -247,7 +247,7 @@ impl RustupExportTaskService {
             .iter()
             .find(|artifact| artifact.file_name == name)
             .ok_or_else(|| AppError::new(ErrorCode::ArtifactFileNotFound))?;
-        let path = self.resolve_export(&artifact.relative_path)?;
+        let path = self.resolve_export(&artifact.relative_path).await?;
         let etag = artifact
             .sha256
             .as_deref()
@@ -327,15 +327,22 @@ impl RustupExportTaskService {
         Ok(build_task_result(&request, outcome))
     }
 
-    fn resolve_export(&self, relative_path: &str) -> Result<PathBuf, AppError> {
-        let path = self
-            .storage
-            .resolve(Path::new(relative_path))
-            .map_err(|_| AppError::new(ErrorCode::ArtifactFileNotFound))?;
-        if !path.is_file() {
-            return Err(AppError::new(ErrorCode::ArtifactFileNotFound));
-        }
-        Ok(path)
+    async fn resolve_export(&self, relative_path: &str) -> Result<PathBuf, AppError> {
+        let storage = self.storage.clone();
+        let relative_path = relative_path.to_owned();
+        tokio::task::spawn_blocking(move || {
+            let normalized = cratestack_common::normalize_relative_slash_path(&relative_path)
+                .map_err(|_| AppError::new(ErrorCode::ArtifactFileNotFound))?;
+            let path = storage
+                .resolve(Path::new(&normalized))
+                .map_err(|_| AppError::new(ErrorCode::ArtifactFileNotFound))?;
+            if !path.is_file() {
+                return Err(AppError::new(ErrorCode::ArtifactFileNotFound));
+            }
+            Ok(path)
+        })
+        .await
+        .map_err(|error| AppError::new(ErrorCode::InternalError).with_source(error))?
     }
 }
 

@@ -530,7 +530,10 @@ pub(super) async fn compute_reusable_digest(
     storage: LocalStorage,
     sha256: Option<&Sha256MtimeCache>,
 ) -> Option<String> {
-    let target = reusable_target(&existing, &file, &storage)?;
+    let target = tokio::task::spawn_blocking(move || reusable_target(&existing, &file, &storage))
+        .await
+        .ok()
+        .flatten()?;
     match sha256 {
         Some(cache) => cache.sha256(&target, true).await.ok(),
         None => {
@@ -561,7 +564,8 @@ pub(super) fn reusable_target(
     if normalize_hash(existing.sha256.as_deref()).as_deref() != Some(bundle_sha.as_str()) {
         return None;
     }
-    let absolute = storage.resolve(Path::new(storage_path)).ok()?;
+    let normalized = cratestack_common::normalize_relative_slash_path(storage_path).ok()?;
+    let absolute = storage.resolve(Path::new(&normalized)).ok()?;
     if !absolute.is_file() {
         return None;
     }

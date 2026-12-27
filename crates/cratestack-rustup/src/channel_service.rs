@@ -6,7 +6,9 @@
 use std::path::{Path, PathBuf};
 
 use chrono::Utc;
-use cratestack_common::{AppError, ErrorCode, PageResult, normalize_page, normalize_size};
+use cratestack_common::{
+    AppError, ErrorCode, PageResult, normalize_page, normalize_relative_slash_path, normalize_size,
+};
 use cratestack_infra::db::with_row_lock;
 use cratestack_infra::entity::{
     rustup_channel_pointer, rustup_package_file, rustup_snapshot, rustup_sync_task,
@@ -351,7 +353,7 @@ impl RustupChannelService {
             .map(str::trim)
             .filter(|value| !value.is_empty())
             .ok_or_else(|| AppError::new(ErrorCode::ArtifactFileNotFound))?;
-        let source = self.resolve_manifest(manifest_path)?;
+        let source = self.resolve_manifest(manifest_path).await?;
         let target_directory = source
             .parent()
             .map(|parent| parent.join(crate::path::CLIENT_MANIFEST_DIRECTORY))
@@ -393,7 +395,7 @@ impl RustupChannelService {
                     "该 Rust 版本快照缺少 manifest",
                 )
             })?;
-        let source = self.resolve_version_manifest(manifest_path)?;
+        let source = self.resolve_version_manifest(manifest_path).await?;
         let target_directory = source
             .parent()
             .map(|parent| parent.join(crate::path::CLIENT_MANIFEST_DIRECTORY))
@@ -414,41 +416,61 @@ impl RustupChannelService {
         ensure_checksum_async(manifest).await
     }
 
-    fn resolve_manifest(&self, manifest_path: &str) -> Result<PathBuf, AppError> {
-        let source = self
-            .storage
-            .resolve(Path::new(manifest_path))
-            .map_err(|error| {
+    async fn resolve_manifest(&self, manifest_path: &str) -> Result<PathBuf, AppError> {
+        let storage = self.storage.clone();
+        let manifest_path = manifest_path.trim().to_owned();
+        tokio::task::spawn_blocking(move || {
+            let normalized = normalize_relative_slash_path(&manifest_path).map_err(|error| {
                 AppError::with_message(
                     ErrorCode::CargoExportJsonInvalid,
                     "无法生成本地 rustup channel manifest",
                 )
                 .with_source(error)
             })?;
-        if !source.is_file() {
-            return Err(AppError::new(ErrorCode::ArtifactFileNotFound));
-        }
-        Ok(source)
+            let source = storage.resolve(Path::new(&normalized)).map_err(|error| {
+                AppError::with_message(
+                    ErrorCode::CargoExportJsonInvalid,
+                    "无法生成本地 rustup channel manifest",
+                )
+                .with_source(error)
+            })?;
+            if !source.is_file() {
+                return Err(AppError::new(ErrorCode::ArtifactFileNotFound));
+            }
+            Ok(source)
+        })
+        .await
+        .map_err(join_error)?
     }
 
-    fn resolve_version_manifest(&self, manifest_path: &str) -> Result<PathBuf, AppError> {
-        let source = self
-            .storage
-            .resolve(Path::new(manifest_path))
-            .map_err(|error| {
+    async fn resolve_version_manifest(&self, manifest_path: &str) -> Result<PathBuf, AppError> {
+        let storage = self.storage.clone();
+        let manifest_path = manifest_path.trim().to_owned();
+        tokio::task::spawn_blocking(move || {
+            let normalized = normalize_relative_slash_path(&manifest_path).map_err(|error| {
                 AppError::with_message(
                     ErrorCode::ArtifactFileNotFound,
                     "该 Rust 版本 manifest 路径不合法",
                 )
                 .with_source(error)
             })?;
-        if !source.is_file() {
-            return Err(AppError::with_message(
-                ErrorCode::ArtifactFileNotFound,
-                "该 Rust 版本 manifest 文件不存在",
-            ));
-        }
-        Ok(source)
+            let source = storage.resolve(Path::new(&normalized)).map_err(|error| {
+                AppError::with_message(
+                    ErrorCode::ArtifactFileNotFound,
+                    "该 Rust 版本 manifest 路径不合法",
+                )
+                .with_source(error)
+            })?;
+            if !source.is_file() {
+                return Err(AppError::with_message(
+                    ErrorCode::ArtifactFileNotFound,
+                    "该 Rust 版本 manifest 文件不存在",
+                ));
+            }
+            Ok(source)
+        })
+        .await
+        .map_err(join_error)?
     }
 
     fn dist_server(&self) -> Result<String, AppError> {
@@ -821,6 +843,13 @@ async fn write_scoped_manifest(
     let source_relative = manifest_path.to_owned();
     let storage_for_source = storage.clone();
     let source_text = tokio::task::spawn_blocking(move || {
+        let source_relative = normalize_relative_slash_path(&source_relative).map_err(|error| {
+            AppError::with_message(
+                ErrorCode::CargoRepositoryZipMissingEntry,
+                "快照 manifest 路径不合法，无法生成范围 manifest",
+            )
+            .with_source(error)
+        })?;
         let path = storage_for_source
             .resolve(Path::new(&source_relative))
             .map_err(|error| {
@@ -956,12 +985,22 @@ fn verify_package_file(
                 "rustup 快照不完整：包文件缺少 SHA-256 摘要",
             )
         })?;
-    let path = storage.resolve(Path::new(storage_path)).map_err(|_| {
+    let normalized_path = normalize_relative_slash_path(storage_path).map_err(|error| {
         AppError::with_message(
             ErrorCode::ArtifactDuplicate,
             "rustup 快照不完整：包文件存储路径不合法",
         )
+        .with_source(error)
     })?;
+    let path = storage
+        .resolve(Path::new(&normalized_path))
+        .map_err(|error| {
+            AppError::with_message(
+                ErrorCode::ArtifactDuplicate,
+                "rustup 快照不完整：包文件存储路径不合法",
+            )
+            .with_source(error)
+        })?;
     if !path.is_file() {
         return Err(AppError::with_message(
             ErrorCode::ArtifactDuplicate,

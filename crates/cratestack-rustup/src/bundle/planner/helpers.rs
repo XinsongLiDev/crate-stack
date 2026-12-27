@@ -2,6 +2,17 @@
 
 use super::*;
 
+/// 将来自数据库或元数据的相对存储路径归一为斜杠形式并校验跨平台合法性。
+fn normalize_storage_path_for_lookup(raw: &str) -> Result<String, AppError> {
+    cratestack_common::normalize_relative_slash_path(raw).map_err(|error| {
+        AppError::with_message(
+            ErrorCode::CargoExportFileNameInvalid,
+            "rustup 存储相对路径不合法",
+        )
+        .with_source(error)
+    })
+}
+
 /// 按预检或正式导出处理单个元数据条目：预检只统计压缩体积，正式导出写临时文件并登记。
 fn push_metadata_entries<T: Serialize>(
     precheck: bool,
@@ -190,7 +201,8 @@ pub(super) fn build_plan_files(
         &cache_digests,
     )?;
     for cache_file in dist_cache_files.iter().chain(update_cache_files.iter()) {
-        let source = storage.resolve(Path::new(&cache_file.storage_path))?;
+        let normalized = normalize_storage_path_for_lookup(&cache_file.storage_path)?;
+        let source = storage.resolve(Path::new(&normalized))?;
         blobs.push(RustupRepositoryExportBlob {
             entry_path: cache_file.path.clone(),
             source_path: source,
@@ -403,7 +415,8 @@ pub(super) fn resolve_manifest_source(
     let Some(raw) = manifest_path.map(str::trim).filter(|item| !item.is_empty()) else {
         return Ok(None);
     };
-    let source = storage.resolve(Path::new(raw))?;
+    let normalized = normalize_storage_path_for_lookup(raw)?;
+    let source = storage.resolve(Path::new(&normalized))?;
     Ok(source.is_file().then_some(source))
 }
 
@@ -428,7 +441,8 @@ pub(super) fn prepare_bundle_file(
         && !storage_path.trim().is_empty()
     {
         {
-            let source = storage.resolve(Path::new(storage_path.trim()))?;
+            let normalized = normalize_storage_path_for_lookup(storage_path.trim())?;
+            let source = storage.resolve(Path::new(&normalized))?;
             if source.is_file() {
                 let unique = file.id.to_string();
                 let blob_path = format!(
@@ -531,21 +545,20 @@ pub(super) fn list_cache_candidates(
             {
                 continue;
             }
-            let relative = path
-                .strip_prefix(&root)
-                .map_err(|error| AppError::new(ErrorCode::InternalError).with_source(error))?;
-            let relative = relative.to_string_lossy().replace('\\', "/");
+            let Some(storage_path) =
+                cratestack_infra::storage_relative_slash_path(&path, &storage.root())
+            else {
+                continue;
+            };
+            let Some(relative) = cratestack_infra::storage_relative_slash_path(&path, &root) else {
+                continue;
+            };
             if !is_safe_relative_path(&relative) {
                 continue;
             }
             if !is_cache_path_selected(&relative, rules_by_release_date, chain) {
                 continue;
             }
-            let storage_path = format!(
-                "{}/{}",
-                cache_root.to_string_lossy().replace('\\', "/"),
-                relative
-            );
             let size = i64::try_from(metadata.len()).unwrap_or(i64::MAX);
             collected.push((storage_path, path, size));
         }
@@ -596,7 +609,13 @@ pub(super) fn collect_cache_files(
 
 /// 由存储相对路径还原「相对缓存根」的部分，用于生成包内条目路径。
 pub(super) fn cache_entry_relative(cache_root: &Path, storage_path: &str) -> String {
-    let prefix = format!("{}/", cache_root.to_string_lossy().replace('\\', "/"));
+    let prefix = format!(
+        "{}/",
+        cache_root
+            .to_string_lossy()
+            .replace('\\', "/")
+            .trim_matches('/')
+    );
     storage_path
         .strip_prefix(&prefix)
         .unwrap_or(storage_path)
@@ -662,7 +681,8 @@ pub(super) fn count_snapshot_manifest_bytes(
         if manifest_path.trim().is_empty() {
             continue;
         }
-        let source = storage.resolve(Path::new(manifest_path.trim()))?;
+        let normalized = normalize_storage_path_for_lookup(manifest_path.trim())?;
+        let source = storage.resolve(Path::new(&normalized))?;
         if source.is_file() {
             total = saturated_add(total, file_size(&source)?);
         }

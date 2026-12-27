@@ -8,7 +8,8 @@ use std::sync::Arc;
 
 use chrono::Utc;
 use cratestack_common::{
-    AppError, ErrorCode, PageResult, RUSTUP_DETAIL_MAX_SIZE, normalize_page, normalize_size_with,
+    AppError, ErrorCode, PageResult, RUSTUP_DETAIL_MAX_SIZE, normalize_page,
+    normalize_relative_slash_path, normalize_size_with,
 };
 use cratestack_infra::entity::{
     artifact, proxy_cache_entry, rustup_channel_pointer, rustup_package_file, rustup_snapshot,
@@ -468,8 +469,9 @@ impl RustupSnapshotService {
                         .into_iter()
                         .flatten()
                         .find_map(|path| {
+                            let normalized = normalize_relative_slash_path(path).ok()?;
                             storage
-                                .resolve(Path::new(path))
+                                .resolve(Path::new(&normalized))
                                 .ok()
                                 .and_then(|path| std::fs::metadata(path).ok())
                                 .filter(|metadata| metadata.is_file())
@@ -890,8 +892,9 @@ impl RustupSnapshotService {
                 .into_iter()
                 .map(|(index, storage_paths, hash)| {
                     let mut size = storage_paths.iter().find_map(|path| {
+                        let normalized = normalize_relative_slash_path(path).ok()?;
                         storage
-                            .resolve(Path::new(path))
+                            .resolve(Path::new(&normalized))
                             .ok()
                             .and_then(|path| std::fs::metadata(path).ok())
                             .filter(|meta| meta.is_file())
@@ -938,7 +941,11 @@ fn remove_snapshot_files(storage: &LocalStorage, storage_paths: &[String]) -> (i
     let mut deleted_files = 0i32;
     let mut deleted_bytes = 0i64;
     for relative in storage_paths {
-        let Ok(path) = storage.resolve(Path::new(relative)) else {
+        let Ok(normalized) = normalize_relative_slash_path(relative) else {
+            tracing::warn!(path = %relative, "rustup 快照物理文件路径不合法，跳过统计");
+            continue;
+        };
+        let Ok(path) = storage.resolve(Path::new(&normalized)) else {
             tracing::warn!(path = %relative, "rustup 快照物理文件路径不合法，跳过统计");
             continue;
         };

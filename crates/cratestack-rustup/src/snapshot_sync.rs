@@ -644,19 +644,20 @@ fn scan_cached_manifests(
     let manifests = collect_manifests(&dist_root, DIST_MANIFEST_SCAN_DEPTH)?;
     let mut candidates = Vec::new();
     for path in manifests {
-        let Ok(relative_to_dist) = path.strip_prefix(&dist_root) else {
+        let Some(relative_to_dist) =
+            cratestack_infra::storage_relative_slash_path(&path, &dist_root)
+        else {
             continue;
         };
-        let relative_to_dist = relative_to_dist.to_string_lossy().replace('\\', "/");
         let Some(ManifestIdentity::Version(identity_version)) =
             identity_from_path(&relative_to_dist)
         else {
             continue;
         };
-        let Ok(relative_to_root) = path.strip_prefix(&root) else {
+        let Some(manifest_relative) = cratestack_infra::storage_relative_slash_path(&path, &root)
+        else {
             continue;
         };
-        let manifest_relative = relative_to_root.to_string_lossy().replace('\\', "/");
         let text = match std::fs::read_to_string(&path) {
             Ok(text) => text,
             Err(error) => {

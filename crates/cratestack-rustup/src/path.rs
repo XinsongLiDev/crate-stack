@@ -3,7 +3,7 @@
 //! 对应 本仓库 \`ProxyPathValidator\`、\`RustupDistPathResolver\`、\`RustupManifestPathResolver\`：
 //! 负责把客户端请求路径规整成安全的相对路径，并在 dist 前缀、缓存路径、manifest 身份之间转换。
 
-use cratestack_common::{AppError, ErrorCode};
+use cratestack_common::{AppError, ErrorCode, validate_path_segment};
 use regex::Regex;
 
 use crate::version::{is_exact_version, is_rolling_channel};
@@ -22,7 +22,7 @@ pub const CLIENT_MANIFEST_DIRECTORY: &str = "client-manifests";
 
 /// 规整客户端传入的代理路径。
 ///
-/// 去掉一个前导斜杠，折叠 \`.\` 与 \`..\`，拒绝越界与绝对路径。
+/// 去掉一个前导斜杠，折叠 \`.\`，拒绝 \`..\`、绝对路径与 Windows 非法路径段。
 pub fn normalize_proxy_path(raw: &str) -> Result<String, AppError> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -38,7 +38,16 @@ pub fn normalize_proxy_path(raw: &str) -> Result<String, AppError> {
         match segment {
             "" | "." => continue,
             ".." => return Err(AppError::new(ErrorCode::CargoExportFileNameInvalid)),
-            other => segments.push(other),
+            other => {
+                validate_path_segment(other).map_err(|error| {
+                    AppError::with_message(
+                        ErrorCode::CargoExportFileNameInvalid,
+                        format!("rustup 代理路径段不合法: {error}"),
+                    )
+                    .with_source(error)
+                })?;
+                segments.push(other);
+            }
         }
     }
     if segments.is_empty() {
@@ -312,6 +321,15 @@ mod tests {
         assert!(normalize_proxy_path("dist\\..\\secret").is_err());
         assert!(normalize_proxy_path("//dist/a").is_err());
         assert_eq!(normalize_proxy_path("dist//a/./b/").unwrap(), "dist/a/b");
+        assert_eq!(
+            normalize_proxy_path("dist/CON/channel.toml")
+                .unwrap_err()
+                .code(),
+            ErrorCode::CargoExportFileNameInvalid
+        );
+        assert!(normalize_proxy_path("dist/aux").is_err());
+        assert!(normalize_proxy_path("dist/tail./a").is_err());
+        assert!(normalize_proxy_path("dist/a:b").is_err());
     }
 
     #[test]

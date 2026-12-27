@@ -335,16 +335,29 @@ impl RustupLocalScanService {
         sink: &mut dyn RustupScanSink,
     ) -> Result<(), AppError> {
         let package_index = load_package_file_index(&self.db).await?;
-        let mut files = Vec::new();
-        for root in RUSTUP_STORAGE_ROOTS {
-            let directory = storage_root.join(root);
-            if directory.is_dir() {
-                collect_files(&directory, &mut files);
+        let root = storage_root.to_path_buf();
+        let files = tokio::task::spawn_blocking(move || {
+            let mut files = Vec::new();
+            for rustup_root in RUSTUP_STORAGE_ROOTS {
+                let directory = root.join(rustup_root);
+                if directory.is_dir() {
+                    collect_files(&directory, &mut files);
+                }
             }
-        }
-        files.sort();
+            files.sort();
+            files
+        })
+        .await
+        .map_err(join_error)?;
         for file in files {
-            let relative = storage_relative_path(&file, storage_root);
+            let Some(relative) = storage_relative_path(&file, storage_root) else {
+                sink.record_failed(
+                    &invalid_storage_path_label(&file),
+                    RustupScanFileType::RustupFile,
+                    "文件路径不在存储根目录内或包含不合法路径段，已跳过",
+                );
+                continue;
+            };
             if let Err(error) = self
                 .reconcile_rustup_file(&file, &relative, dry_run, index, &package_index, sink)
                 .await
@@ -395,7 +408,7 @@ impl RustupLocalScanService {
             Some(value) => value.to_owned(),
             None => self.sha256.sha256(file, !dry_run).await?,
         };
-        let size = file_size(file)?;
+        let size = file_size(file).await?;
         let existing = ArtifactEntity::find()
             .filter(ArtifactColumn::Kind.eq(ARTIFACT_KIND_RUSTUP_FILE))
             .filter(ArtifactColumn::Sha256.eq(sha256.as_str()))
@@ -674,9 +687,12 @@ pub(super) fn collect_misplaced_manifest_files(
         if !is_channel_manifest_file(path) {
             return false;
         }
-        match path.strip_prefix(dist_root) {
-            Ok(relative) => !relative.starts_with(DIST_DIRECTORY),
-            Err(_) => true,
+        match storage_relative_path(path, dist_root) {
+            Some(relative) => !relative
+                .split('/')
+                .next()
+                .is_some_and(|first| first.eq_ignore_ascii_case(DIST_DIRECTORY)),
+            None => true,
         }
     }));
 }
@@ -736,12 +752,20 @@ pub(super) async fn resolve_rolling_channel_versions(
     storage_root: &Path,
 ) -> Result<Vec<(String, String)>, AppError> {
     let dist_root = storage_root.join(DIST_CACHE_ROOT);
-    if !dist_root.is_dir() {
+    let files = tokio::task::spawn_blocking(move || {
+        if !dist_root.is_dir() {
+            return Vec::new();
+        }
+        let mut files = Vec::new();
+        collect_manifest_files(&dist_root, MANIFEST_SCAN_DEPTH, &mut files);
+        files.sort();
+        files
+    })
+    .await
+    .map_err(join_error)?;
+    if files.is_empty() {
         return Ok(Vec::new());
     }
-    let mut files = Vec::new();
-    collect_manifest_files(&dist_root, MANIFEST_SCAN_DEPTH, &mut files);
-    files.sort();
     let mut resolved: Vec<(String, String)> = Vec::new();
     for file in files {
         let Some(channel) = file
@@ -801,20 +825,19 @@ pub(super) fn is_dated_channel(value: &str) -> bool {
     parse_identity(value).is_some_and(|identity| identity.is_dated())
 }
 
-/// 计算文件相对存储根的斜杠路径。
-pub(super) fn storage_relative_path(path: &Path, storage_root: &Path) -> String {
-    match path.strip_prefix(storage_root) {
-        Ok(relative) => to_slash_path(relative),
-        Err(_) => to_slash_path(path),
-    }
+/// 计算文件相对存储根的斜杠路径；越界或含 Windows 不安全段时返回 `None`。
+pub(super) fn storage_relative_path(path: &Path, storage_root: &Path) -> Option<String> {
+    cratestack_infra::storage_relative_slash_path(path, storage_root)
 }
 
-/// 把路径转成正斜杠文本。
-pub(super) fn to_slash_path(path: &Path) -> String {
-    path.components()
-        .map(|component| component.as_os_str().to_string_lossy().into_owned())
-        .collect::<Vec<String>>()
-        .join("/")
+/// 生成非法路径的展示标签；不暴露绝对路径。
+pub(super) fn invalid_storage_path_label(path: &Path) -> String {
+    let name = path
+        .file_name()
+        .and_then(|value| value.to_str())
+        .map(|value| cratestack_common::sanitize_file_name(value, "file"))
+        .unwrap_or_else(|| "file".to_owned());
+    format!("invalid-path/{name}")
 }
 
 /// 空白字符串归一为 None。
@@ -851,8 +874,8 @@ pub(super) async fn read_text_file(path: &Path) -> Result<String, AppError> {
 }
 
 /// 文件大小。
-pub(super) fn file_size(path: &Path) -> Result<i64, AppError> {
-    let metadata = std::fs::metadata(path).map_err(io_error)?;
+pub(super) async fn file_size(path: &Path) -> Result<i64, AppError> {
+    let metadata = tokio::fs::metadata(path).await.map_err(io_error)?;
     i64::try_from(metadata.len()).map_err(|_| AppError::new(ErrorCode::InternalError))
 }
 

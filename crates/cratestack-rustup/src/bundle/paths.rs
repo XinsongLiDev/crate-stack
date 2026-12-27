@@ -66,49 +66,36 @@ pub fn safe_filename(name: &str) -> String {
     if trimmed.is_empty() {
         return "file".to_owned();
     }
-    trimmed
+    let replaced: String = trimmed
         .chars()
         .map(|value| match value {
             '\\' | '/' | ':' => '-',
             other => other,
         })
-        .collect()
+        .collect();
+    sanitize_file_name(&replaced, "file")
 }
 
 /// 判断是否安全的相对路径。
 pub fn is_safe_relative_path(path: &str) -> bool {
-    if path.trim().is_empty() {
-        return false;
-    }
-    if path.contains('\\') || path.contains(':') {
-        return false;
-    }
-    if path.starts_with('/') {
-        return false;
-    }
-    if path == "." || path == ".." {
-        return false;
-    }
-    if path.starts_with("../") || path.ends_with("/..") || path.contains("/../") {
-        return false;
-    }
-    !path.contains("//")
+    !path.trim().is_empty() && validate_relative_slash_path(path).is_ok()
 }
 
 /// 校验 v2 包条目路径。
 pub fn validate_v2_entry_path(path: &str) -> Result<(), AppError> {
-    if is_safe_relative_path(path) {
-        return Ok(());
+    match validate_relative_slash_path(path) {
+        Ok(()) => Ok(()),
+        Err(error) => Err(AppError::with_message(
+            ErrorCode::CargoExportFileNameInvalid,
+            format!("rustup 仓库 v2 包条目路径不合法: {path}"),
+        )
+        .with_source(error)),
     }
-    Err(AppError::with_message(
-        ErrorCode::CargoExportFileNameInvalid,
-        format!("rustup 仓库 v2 包条目路径不合法: {path}"),
-    ))
 }
 
 /// 判断是否安全的导出文件名。
 pub fn is_safe_export_file_name(name: &str) -> bool {
-    !name.trim().is_empty() && !name.contains('/') && !name.contains('\\') && !name.contains("..")
+    !name.trim().is_empty() && !name.contains("..") && validate_path_segment(name).is_ok()
 }
 
 /// 判断是否合法的 SHA-256 十六进制串。

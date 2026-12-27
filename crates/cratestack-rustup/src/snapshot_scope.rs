@@ -6,7 +6,7 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use cratestack_common::{AppError, ErrorCode};
+use cratestack_common::{AppError, ErrorCode, normalize_relative_slash_path};
 use cratestack_infra::entity::rustup_package_file;
 use cratestack_infra::entity::rustup_snapshot;
 use cratestack_infra::entity::rustup_snapshot_scope;
@@ -331,8 +331,9 @@ pub fn snapshot_file_cache_paths(file: &rustup_package_file::Model) -> Vec<Strin
         .as_deref()
         .map(str::trim)
         .filter(|value| !value.is_empty())
+        && let Ok(normalized) = normalize_relative_slash_path(storage_path)
     {
-        paths.push(storage_path.to_owned());
+        paths.push(normalized);
     }
     let upstream = file.upstream_url.trim();
     if !upstream.is_empty() {

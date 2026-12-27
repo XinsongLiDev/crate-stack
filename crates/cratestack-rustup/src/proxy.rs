@@ -7,7 +7,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use cratestack_common::{AppError, ErrorCode};
+use cratestack_common::{AppError, ErrorCode, normalize_relative_slash_path};
 use cratestack_config::Config;
 use cratestack_infra::storage::LocalStorage;
 use cratestack_platform::proxy::{
@@ -241,9 +241,16 @@ impl RustupProxyService {
         if manifest_path.trim().is_empty() {
             return Ok(None);
         }
+        let normalized = normalize_relative_slash_path(manifest_path).map_err(|error| {
+            AppError::with_message(
+                ErrorCode::CargoExportJsonInvalid,
+                "无法生成本地 rustup channel manifest",
+            )
+            .with_source(error)
+        })?;
         let absolute = self
             .storage
-            .resolve(Path::new(manifest_path))
+            .resolve(Path::new(&normalized))
             .map_err(|error| {
                 AppError::with_message(
                     ErrorCode::CargoExportJsonInvalid,
