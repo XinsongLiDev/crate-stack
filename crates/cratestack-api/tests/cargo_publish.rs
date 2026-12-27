@@ -875,26 +875,18 @@ async fn publish_records_presentation_metadata_and_counts_downloads() {
     assert_eq!(version.downloads, 0);
     assert!(version.last_downloaded_at.is_none());
 
-    // 下载成功后异步累加计数，轮询等待避免依赖调度时序。
+    // 下载计数在响应返回前已同步落库，不再依赖异步任务调度。
     let response = server
         .get("/api/cargo/hosted/api/v1/crates/demo/0.1.0/download")
         .await;
     response.assert_status_ok();
-    let mut counted = 0;
-    for _ in 0..100 {
-        let found = crate_version::Entity::find()
-            .one(&database)
-            .await
-            .expect("查询 crate 版本失败")
-            .expect("缺少 crate 版本记录");
-        if found.downloads >= 1 {
-            assert!(found.last_downloaded_at.is_some());
-            counted = found.downloads;
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    }
-    assert_eq!(counted, 1, "下载计数未累加");
+    let found = crate_version::Entity::find()
+        .one(&database)
+        .await
+        .expect("查询 crate 版本失败")
+        .expect("缺少 crate 版本记录");
+    assert_eq!(found.downloads, 1, "下载响应返回前必须已累加计数");
+    assert!(found.last_downloaded_at.is_some());
 
     let response = server.get("/api/cargo/hosted/versions").await;
     response.assert_status_ok();

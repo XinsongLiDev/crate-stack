@@ -119,28 +119,31 @@ impl CargoRegistryService {
             file_name: entity.file_name,
             sha256: entity.sha256,
         };
-        // 下载统计不阻塞响应：数据库错误与任务 panic 都只记日志，不影响下载本身。
-        self.spawn_download_counter(entity.id);
+        // 计数在返回下载描述前同步落库：统计失败时拒绝响应，避免 fire-and-forget 在进程退出时丢失计数。
+        self.record_download(entity.id).await?;
         Ok(file)
     }
 
-    /// 异步累加下载计数与最近下载时间；数据库错误与任务自身异常都会被记录。
-    fn spawn_download_counter(&self, version_id: i64) {
-        let db = self.db.clone();
-        let task = tokio::spawn(async move {
-            let now = cratestack_common::time::now().fixed_offset();
-            let result = Entity::update_many()
-                .col_expr(Column::Downloads, Expr::col(Column::Downloads).add(1))
-                .col_expr(Column::LastDownloadedAt, Expr::value(Some(now)))
-                .filter(Column::Id.eq(version_id))
-                .exec(&db)
-                .await;
-            if let Err(error) = result {
-                tracing::warn!(error = %error, version_id, "累加 crate 下载计数失败");
-            }
-        });
-        // 外层只等待 JoinHandle 并把 panic/取消等任务异常写入日志，避免错误静默丢失。
-        let _watcher = tokio::spawn(supervise_counter(task, version_id));
+    /// 原子累加下载计数并刷新最近下载时间；更新失败直接返回错误。
+    async fn record_download(&self, version_id: i64) -> Result<(), AppError> {
+        let now = cratestack_common::time::now().fixed_offset();
+        let result = Entity::update_many()
+            .col_expr(Column::Downloads, Expr::col(Column::Downloads).add(1))
+            .col_expr(Column::LastDownloadedAt, Expr::value(Some(now)))
+            .filter(Column::Id.eq(version_id))
+            .exec(&self.db)
+            .await
+            .map_err(|error| {
+                tracing::error!(error = %error, version_id, "累加 crate 下载计数失败");
+                AppError::from(ErrorCode::InternalError).with_source(error)
+            })?;
+        if result.rows_affected == 0 {
+            return Err(AppError::with_message(
+                ErrorCode::ArtifactFileNotFound,
+                "crate 版本不存在",
+            ));
+        }
+        Ok(())
     }
 
     /// 设置 yank 状态，返回受影响 crate 名称供索引缓存失效。
@@ -179,29 +182,12 @@ fn map_db_error(error: sea_orm::DbErr) -> AppError {
     AppError::from(ErrorCode::InternalError).with_source(error)
 }
 
-/// 等待下载计数任务结束，任务 panic 或被取消时记录日志而不是静默丢弃。
-async fn supervise_counter(task: tokio::task::JoinHandle<()>, version_id: i64) {
-    if let Err(error) = task.await {
-        tracing::warn!(error = %error, version_id, "下载计数任务异常退出");
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[tokio::test]
-    async fn supervise_counter_logs_panicking_task_without_propagating() {
-        let task = tokio::spawn(async {
-            panic!("模拟计数任务 panic");
-        });
-        // 任务已 panic 时 supervise_counter 必须吞掉 JoinError 并正常返回。
-        supervise_counter(task, 42).await;
-    }
-
-    #[tokio::test]
-    async fn supervise_counter_finishes_on_success() {
-        let task = tokio::spawn(async {});
-        supervise_counter(task, 7).await;
+    #[test]
+    fn proxy_cache_source_code_is_stable() {
+        assert_eq!(SOURCE_PROXY_CACHE, 4);
     }
 }

@@ -72,6 +72,9 @@ Cargo 客户端看到的 `{version}` 只是协议侧占位名）。
   RFC 3339 的 `+00:00` 偏移会让它整行解析失败并把该版本判为无效（表现为 `cargo info` 找不到 crate）。
 - **下载缓存语义**：本地制品与代理缓存制品都返回 `Cache-Control: public, max-age=31536000, immutable`，
   同一版本同一 SHA-256 属不可变内容，两类来源不再有差异。
+- **下载计数**：托管 crate 下载在返回文件描述前同步执行
+  `crate_version.downloads = downloads + 1` 与 `last_downloaded_at` 更新；数据库更新失败时返回服务端错误，
+  不返回成功下载响应，避免 fire-and-forget 任务在进程退出时丢失计数。
 - **索引重建与版本来源**：`POST /api/cargo/{registryCode}/indexes/rebuild` 校验已有 `crate_version` 时直接沿用该记录的 `source` 值，不再从制品来源二次映射，因此 `CARGO_PUBLISH(1)`、`WEB_UPLOAD(2)`、`CLI_UPLOAD(3)`、`PROXY_CACHE(4)` 等来源在重建后保持不变；文件缺失或元数据不匹配的版本按既有规则修剪。
 
 ## CargoRepositoryBundleController
