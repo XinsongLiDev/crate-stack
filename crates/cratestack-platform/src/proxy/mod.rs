@@ -22,6 +22,7 @@ pub mod http_client;
 pub mod model;
 pub mod preset;
 pub mod probe;
+pub mod registrations;
 pub mod revalidation;
 pub mod runtime;
 pub mod service;
@@ -57,6 +58,7 @@ pub use model::{
     UpdateProxyRepositoryRequest,
 };
 pub use preset::{PRESETS, ProxyPresetRegistry, ProxyPresetSource};
+pub use registrations::{PendingRegistrationGuard, PendingRegistrations};
 pub use revalidation::{ProxyRevalidationQueue, RevalidationAdmission};
 pub use runtime::ProxyRuntime;
 pub use service::{DEFAULT_CARGO_PROXY_CODE, DEFAULT_RUSTUP_PROXY_CODE, ProxyService};

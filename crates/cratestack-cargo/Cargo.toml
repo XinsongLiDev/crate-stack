@@ -30,7 +30,7 @@ tar = "0.4"
 flate2 = "1"
 toml = { workspace = true }
 sea-orm = { version = "2", features = ["sqlx-postgres", "runtime-tokio-rustls", "macros"] }
-tokio = { version = "1", features = ["fs", "io-util", "rt"] }
+tokio = { version = "1", features = ["fs", "io-util", "rt", "sync"] }
 uuid = { workspace = true }
 # 与 utoipa-swagger-ui 的构建期 zip 9 保持同一世代；deflate 只用 flate2 后端，
 # 避免同时引入 zopfli 与 zlib-rs 两套压缩实现。

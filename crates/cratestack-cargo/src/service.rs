@@ -46,6 +46,15 @@ pub trait ProxyIndexProvider: Send + Sync {
         registry: &str,
         index_path: &str,
     ) -> Result<Option<UpstreamIndex>, AppError>;
+
+    /// 在后台读取上游索引。返回 None 表示实现不支持后台读取，调用方回退到 `read`。
+    fn spawn_read(
+        &self,
+        _registry: &str,
+        _index_path: &str,
+    ) -> Option<tokio::sync::oneshot::Receiver<Result<Option<UpstreamIndex>, AppError>>> {
+        None
+    }
 }
 
 /// 上游索引内容。
@@ -91,6 +100,8 @@ pub struct CargoIndexService<P: ProxyIndexProvider> {
     db: DatabaseConnection,
     provider: P,
     proxy_index_enabled: bool,
+    proxy_index_local_first: bool,
+    proxy_index_local_wait_ms: u64,
     release_age_filter: ReleaseAgeFilter,
     /// 发布年龄治理策略的稳定短摘要，参与索引缓存键。
     governance_fingerprint: String,
@@ -107,6 +118,8 @@ impl<P: ProxyIndexProvider> CargoIndexService<P> {
             db,
             provider,
             proxy_index_enabled: true,
+            proxy_index_local_first: false,
+            proxy_index_local_wait_ms: 0,
             release_age_filter,
             governance_fingerprint,
             cache: Mutex::new(IndexCache::default()),
@@ -127,6 +140,15 @@ impl<P: ProxyIndexProvider> CargoIndexService<P> {
     /// 是否合并上游代理索引。
     pub fn proxy_index_enabled(&self) -> bool {
         self.proxy_index_enabled
+    }
+
+    /// 配置本地优先索引合并：本地已有版本时只等待上游合并的预算时长，
+    /// 超时后立即返回本地索引，回源继续在后台完成。
+    #[must_use]
+    pub fn with_proxy_index_local_first(mut self, enabled: bool, wait_ms: u64) -> Self {
+        self.proxy_index_local_first = enabled;
+        self.proxy_index_local_wait_ms = wait_ms;
+        self
     }
 
     /// 设置发布年龄过滤策略。
@@ -168,11 +190,9 @@ impl<P: ProxyIndexProvider> CargoIndexService<P> {
 
         let versions = self.hosted_versions(&registry, &crate_name).await?;
         // 关闭合并时完全跳过上游，避免代理索引绕过 `cargo.merge.proxy-index-enabled`。
-        let upstream = if self.proxy_index_enabled {
-            self.provider.read(&registry, &normalized_path).await?
-        } else {
-            None
-        };
+        let upstream = self
+            .read_upstream_index(&registry, &normalized_path, !versions.is_empty())
+            .await?;
         let snapshot = build_snapshot_with(
             &versions,
             upstream.as_ref(),
@@ -181,6 +201,76 @@ impl<P: ProxyIndexProvider> CargoIndexService<P> {
         )?;
         self.store(cache_key, snapshot.clone(), now);
         Ok(snapshot)
+    }
+
+    async fn read_upstream_index(
+        &self,
+        registry: &str,
+        normalized_path: &str,
+        has_local_versions: bool,
+    ) -> Result<Option<UpstreamIndex>, AppError> {
+        if !self.proxy_index_enabled {
+            return Ok(None);
+        }
+        if !(has_local_versions && self.proxy_index_local_first) {
+            return self.provider.read(registry, normalized_path).await;
+        }
+        if let Some(receiver) = self.provider.spawn_read(registry, normalized_path) {
+            if self.proxy_index_local_wait_ms == 0 {
+                tracing::debug!(
+                    registry,
+                    index_path = normalized_path,
+                    "cargo 索引本地优先：跳过等待上游合并，后台刷新"
+                );
+                drop(receiver);
+                return Ok(None);
+            }
+            let wait = Duration::from_millis(self.proxy_index_local_wait_ms);
+            match tokio::time::timeout(wait, receiver).await {
+                Ok(Ok(Ok(Some(upstream)))) => return Ok(Some(upstream)),
+                Ok(Ok(Ok(None))) => return Ok(None),
+                Ok(Ok(Err(error))) => {
+                    tracing::warn!(
+                        registry,
+                        index_path = normalized_path,
+                        code = error.code().as_code(),
+                        error = %error,
+                        "cargo 索引本地优先：上游合并失败，降级为本地索引"
+                    );
+                    return Ok(None);
+                }
+                Ok(Err(_)) => {
+                    tracing::warn!(
+                        registry,
+                        index_path = normalized_path,
+                        "cargo 索引本地优先：上游合并任务未返回结果"
+                    );
+                    return Ok(None);
+                }
+                Err(_) => {
+                    tracing::debug!(
+                        registry,
+                        index_path = normalized_path,
+                        wait_ms = self.proxy_index_local_wait_ms,
+                        "cargo 索引本地优先：等待上游超时，降级为本地索引并继续后台刷新"
+                    );
+                    return Ok(None);
+                }
+            }
+        }
+        match self.provider.read(registry, normalized_path).await {
+            Ok(upstream) => Ok(upstream),
+            Err(error) => {
+                tracing::warn!(
+                    registry,
+                    index_path = normalized_path,
+                    code = error.code().as_code(),
+                    error = %error,
+                    "cargo 索引本地优先：上游读取失败，降级为本地索引"
+                );
+                Ok(None)
+            }
+        }
     }
 
     /// 索引缓存键：`{registry}:{治理指纹}:{index_path}`。
@@ -692,5 +782,115 @@ mod tests {
         assert!(cache.remove("key").is_some());
         assert_eq!(cache.bytes, 0);
         assert!(cache.remove("key").is_none());
+    }
+
+    #[derive(Clone)]
+    enum StubOutcome {
+        Body(String),
+        Error,
+    }
+
+    #[derive(Clone)]
+    struct StubUpstreamProvider {
+        outcome: StubOutcome,
+        delay: Duration,
+    }
+
+    impl ProxyIndexProvider for StubUpstreamProvider {
+        async fn read(
+            &self,
+            _registry: &str,
+            _index_path: &str,
+        ) -> Result<Option<UpstreamIndex>, AppError> {
+            tokio::time::sleep(self.delay).await;
+            match &self.outcome {
+                StubOutcome::Body(body) => Ok(Some(UpstreamIndex {
+                    body: body.clone(),
+                    last_modified: None,
+                })),
+                StubOutcome::Error => Err(AppError::with_message(
+                    ErrorCode::ProxyUpstreamError,
+                    "stub upstream error",
+                )),
+            }
+        }
+
+        fn spawn_read(
+            &self,
+            registry: &str,
+            index_path: &str,
+        ) -> Option<tokio::sync::oneshot::Receiver<Result<Option<UpstreamIndex>, AppError>>>
+        {
+            let provider = self.clone();
+            let registry = registry.to_owned();
+            let index_path = index_path.to_owned();
+            let (sender, receiver) = tokio::sync::oneshot::channel();
+            tokio::spawn(async move {
+                let result = provider.read(&registry, &index_path).await;
+                let _ = sender.send(result);
+            });
+            Some(receiver)
+        }
+    }
+
+    #[tokio::test]
+    async fn local_first_returns_local_index_when_upstream_exceeds_wait_budget() {
+        let provider = StubUpstreamProvider {
+            outcome: StubOutcome::Body("upstream".to_owned()),
+            delay: Duration::from_millis(200),
+        };
+        let service = CargoIndexService::new(DatabaseConnection::default(), provider)
+            .with_proxy_index_local_first(true, 20);
+        let upstream = service
+            .read_upstream_index("hosted", "de/mo/demo", true)
+            .await
+            .expect("本地优先超时应降级为本地索引");
+        assert!(upstream.is_none());
+    }
+
+    #[tokio::test]
+    async fn local_first_merges_upstream_finished_within_wait_budget() {
+        let provider = StubUpstreamProvider {
+            outcome: StubOutcome::Body("upstream".to_owned()),
+            delay: Duration::from_millis(5),
+        };
+        let service = CargoIndexService::new(DatabaseConnection::default(), provider)
+            .with_proxy_index_local_first(true, 300);
+        let upstream = service
+            .read_upstream_index("hosted", "de/mo/demo", true)
+            .await
+            .expect("预算内完成应返回上游索引")
+            .expect("应返回上游正文");
+        assert_eq!(upstream.body, "upstream");
+    }
+
+    #[tokio::test]
+    async fn local_first_degrades_when_upstream_fails_with_local_versions() {
+        let provider = StubUpstreamProvider {
+            outcome: StubOutcome::Error,
+            delay: Duration::from_millis(1),
+        };
+        let service = CargoIndexService::new(DatabaseConnection::default(), provider)
+            .with_proxy_index_local_first(true, 300);
+        let upstream = service
+            .read_upstream_index("hosted", "de/mo/demo", true)
+            .await
+            .expect("本地有版本时上游失败应降级");
+        assert!(upstream.is_none());
+    }
+
+    #[tokio::test]
+    async fn without_local_versions_upstream_error_is_propagated() {
+        let provider = StubUpstreamProvider {
+            outcome: StubOutcome::Error,
+            delay: Duration::from_millis(1),
+        };
+        let service = CargoIndexService::new(DatabaseConnection::default(), provider)
+            .with_proxy_index_local_first(true, 300);
+        let error = service
+            .read_upstream_index("hosted", "de/mo/demo", false)
+            .await
+            .expect_err("本地无版本时上游错误必须返回");
+        assert_eq!(error.code(), ErrorCode::ProxyUpstreamError);
     }
 }

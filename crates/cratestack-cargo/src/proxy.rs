@@ -37,6 +37,17 @@ pub const ARTIFACT_SOURCE_PROXY_CACHE: i32 = 3;
 /// crate_version 来源：代理缓存。
 pub const CRATE_VERSION_SOURCE_PROXY_CACHE: i32 = 4;
 
+/// 后台领域登记完成后失效 Cargo 相关缓存的回调。
+pub trait CargoCacheInvalidator: Send + Sync + std::fmt::Debug {
+    /// 代理 crate 登记成功后调用，`registry`/`crate_name` 为本次登记目标。
+    fn invalidate_cargo(&self, registry: &str, crate_name: &str);
+}
+
+/// 后台登记的最大尝试次数。
+const BACKGROUND_REGISTRATION_MAX_ATTEMPTS: u32 = 3;
+/// 后台登记重试的退避基数（毫秒），按尝试次数线性增长。
+const BACKGROUND_REGISTRATION_BACKOFF_MS: u64 = 200;
+
 /// 代理索引行中做校验和解析所需的最小字段集。
 #[derive(serde::Deserialize)]
 struct CachedIndexChecksum<'a> {
@@ -208,6 +219,22 @@ impl ProxyIndexProvider for CargoProxyIndexProvider {
     ) -> Result<Option<UpstreamIndex>, AppError> {
         self.read_index(registry, index_path).await
     }
+
+    fn spawn_read(
+        &self,
+        registry: &str,
+        index_path: &str,
+    ) -> Option<tokio::sync::oneshot::Receiver<Result<Option<UpstreamIndex>, AppError>>> {
+        let provider = self.clone();
+        let registry = registry.to_owned();
+        let index_path = index_path.to_owned();
+        let (sender, receiver) = tokio::sync::oneshot::channel();
+        tokio::spawn(async move {
+            let result = provider.read_index(&registry, &index_path).await;
+            let _ = sender.send(result);
+        });
+        Some(receiver)
+    }
 }
 
 /// 代理 crate 下载与登记服务。
@@ -218,6 +245,7 @@ pub struct CargoProxyCrateService {
     storage: LocalStorage,
     runtime: Arc<ProxyRuntime>,
     health: Arc<ProxyHealthRegistry>,
+    invalidator: Option<Arc<dyn CargoCacheInvalidator>>,
 }
 
 impl CargoProxyCrateService {
@@ -231,6 +259,7 @@ impl CargoProxyCrateService {
             storage,
             runtime,
             health,
+            invalidator: None,
         }
     }
 
@@ -246,6 +275,12 @@ impl CargoProxyCrateService {
         self
     }
 
+    /// 注入后台领域登记成功后的缓存失效回调。
+    pub fn with_cache_invalidator(mut self, invalidator: Arc<dyn CargoCacheInvalidator>) -> Self {
+        self.invalidator = Some(invalidator);
+        self
+    }
+
     /// 代理缓存中 crate 文件的相对路径。
     pub fn cache_relative_path(registry: &str, crate_name: &str, crate_version: &str) -> PathBuf {
         Path::new("cargo")
@@ -256,7 +291,7 @@ impl CargoProxyCrateService {
             .join(format!("{crate_name}-{crate_version}.crate"))
     }
 
-    /// 回源下载 crate 文件，必要时登记领域表。
+    /// 回源下载 crate 文件，首次登记领域表的任务放到后台执行。
     pub async fn download(
         &self,
         registry_code: &str,
@@ -303,33 +338,99 @@ impl CargoProxyCrateService {
         .with_health(Arc::clone(&self.health));
         let result = fetcher.fetch_object(&request, &endpoints).await?;
         let relative = request.cache_relative_path();
-        let mut registered = false;
         if result.domain_registration_required {
-            if let Err(error) = self
-                .register_cached_crate(&registry, &name, version, &relative, &result.stored)
-                .await
-            {
-                tracing::warn!(error = %error, "代理缓存文件已下载，但登记领域表失败");
-            } else {
-                registered = true;
-                fetcher
-                    .metadata()
-                    .mark_domain_registered(
-                        ProxyCacheNamespace::CargoCrate,
-                        &registry,
-                        &request.cache_key(),
-                        true,
-                    )
-                    .await;
-            }
+            self.schedule_domain_registration(
+                &registry,
+                &name,
+                version,
+                relative.clone(),
+                result.stored.clone(),
+                request.cache_key(),
+                fetcher.metadata().clone(),
+            );
         }
         let path = self.storage.resolve(&relative)?;
         Ok(ProxyCrateFile {
             path,
             file_name: format!("{name}-{version}.crate"),
             sha256: result.stored.sha256,
-            registered,
+            registered: false,
         })
+    }
+
+    /// 调度后台领域登记：同一 crate 版本去重，失败有限重试，成功后标记元数据并失效缓存。
+    #[allow(clippy::too_many_arguments)]
+    fn schedule_domain_registration(
+        &self,
+        registry: &str,
+        crate_name: &str,
+        crate_version: &str,
+        relative: PathBuf,
+        stored: StoredObject,
+        cache_key: String,
+        metadata: cratestack_platform::proxy::ProxyCacheMetadataService,
+    ) {
+        let key = format!("{registry}:{crate_name}:{crate_version}");
+        let Some(guard) = self.runtime.pending_registrations().try_begin(&key) else {
+            tracing::debug!(key = %key, "代理 crate 领域登记任务已在后台执行，跳过重复调度");
+            return;
+        };
+        let service = self.clone();
+        let registry = registry.to_owned();
+        let crate_name = crate_name.to_owned();
+        let crate_version = crate_version.to_owned();
+        tokio::spawn(async move {
+            let _guard = guard;
+            for attempt in 1..=BACKGROUND_REGISTRATION_MAX_ATTEMPTS {
+                match service
+                    .register_cached_crate(
+                        &registry,
+                        &crate_name,
+                        &crate_version,
+                        &relative,
+                        &stored,
+                    )
+                    .await
+                {
+                    Ok(()) => {
+                        metadata
+                            .mark_domain_registered(
+                                ProxyCacheNamespace::CargoCrate,
+                                &registry,
+                                &cache_key,
+                                true,
+                            )
+                            .await;
+                        if let Some(invalidator) = service.invalidator.as_ref() {
+                            invalidator.invalidate_cargo(&registry, &crate_name);
+                        }
+                        tracing::debug!(
+                            registry = %registry,
+                            crate_name = %crate_name,
+                            attempt,
+                            "代理 crate 后台领域登记完成"
+                        );
+                        return;
+                    }
+                    Err(error) => {
+                        tracing::warn!(
+                            error = %error,
+                            registry = %registry,
+                            crate_name = %crate_name,
+                            attempt,
+                            max_attempts = BACKGROUND_REGISTRATION_MAX_ATTEMPTS,
+                            "代理缓存文件已下载，但后台登记领域表失败"
+                        );
+                        if attempt < BACKGROUND_REGISTRATION_MAX_ATTEMPTS {
+                            tokio::time::sleep(std::time::Duration::from_millis(
+                                BACKGROUND_REGISTRATION_BACKOFF_MS * u64::from(attempt),
+                            ))
+                            .await;
+                        }
+                    }
+                }
+            }
+        });
     }
 
     /// 从本地代理索引缓存中解析该版本的 cksum。
@@ -475,7 +576,7 @@ pub struct ProxyCrateFile {
     pub file_name: String,
     /// 文件 SHA-256。
     pub sha256: String,
-    /// 本次下载是否新登记了领域记录（需调用方失效检索缓存）。
+    /// 本次下载是否同步新登记了领域记录；后台登记模式下恒为 false。
     pub registered: bool,
 }
 

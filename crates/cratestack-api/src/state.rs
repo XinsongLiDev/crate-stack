@@ -120,6 +120,10 @@ impl AppState {
             Arc::new(
                 CargoIndexService::new(database.clone(), provider)
                     .with_proxy_index_enabled(config.cargo.merge.proxy_index_enabled)
+                    .with_proxy_index_local_first(
+                        config.cargo.merge.proxy_index_local_first,
+                        config.cargo.merge.proxy_index_local_wait_ms,
+                    )
                     .with_release_age_filter(cratestack_cargo::ReleaseAgeFilter::from_config(
                         &config.cargo.governance,
                     )),

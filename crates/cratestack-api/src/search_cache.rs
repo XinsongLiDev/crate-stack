@@ -15,6 +15,32 @@ use cratestack_rustup::snapshot_service::{
 
 use crate::state::AppState;
 
+/// 代理 crate 后台登记成功后的缓存失效回调。
+#[derive(Debug, Clone)]
+pub(crate) struct CargoProxyCacheInvalidator {
+    caches: SearchCacheInvalidator,
+    cargo_index: Option<Arc<crate::state::CargoIndex>>,
+}
+
+impl CargoProxyCacheInvalidator {
+    /// 从共享状态捕获检索缓存与 sparse index 服务。
+    pub(crate) fn from_state(state: &AppState) -> Self {
+        Self {
+            caches: SearchCacheInvalidator::from_state(state),
+            cargo_index: state.cargo_index().cloned(),
+        }
+    }
+}
+
+impl cratestack_cargo::proxy::CargoCacheInvalidator for CargoProxyCacheInvalidator {
+    fn invalidate_cargo(&self, _registry: &str, _crate_name: &str) {
+        self.caches.invalidate_cargo();
+        if let Some(index) = self.cargo_index.as_ref() {
+            index.invalidate_all();
+        }
+    }
+}
+
 /// 进入后台任务闭包的一组类型化检索缓存。
 ///
 /// 克隆只增加各缓存 `Arc` 的引用计数，任务完成或失败后按影响面失效。

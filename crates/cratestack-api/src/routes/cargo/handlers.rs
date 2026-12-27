@@ -931,7 +931,10 @@ pub(super) fn proxy_crate_service(state: &AppState) -> Result<CargoProxyCrateSer
         state.storage().clone(),
     )
     .with_health(Arc::clone(state.proxy_health()))
-    .with_runtime(Arc::clone(state.proxy_runtime())))
+    .with_runtime(Arc::clone(state.proxy_runtime()))
+    .with_cache_invalidator(Arc::new(
+        crate::search_cache::CargoProxyCacheInvalidator::from_state(state),
+    )))
 }
 
 /// 构造 Cargo owner 业务服务。

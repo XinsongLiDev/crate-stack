@@ -19,6 +19,7 @@ use super::endpoint_plan::EndpointPlanCache;
 use super::fetch::flight::FlightRegistry;
 use super::http_client::HttpClientPool;
 use super::preset::ProxyPresetRegistry;
+use super::registrations::PendingRegistrations;
 use super::revalidation::ProxyRevalidationQueue;
 use super::support::DEFAULT_USER_AGENT;
 use crate::environment::ProbeCache;
@@ -30,6 +31,7 @@ pub struct ProxyRuntime {
     endpoint_plans: Arc<EndpointPlanCache>,
     active_paths: Arc<ActiveCachePaths>,
     revalidation: Arc<ProxyRevalidationQueue>,
+    pending_registrations: Arc<PendingRegistrations>,
     flights: Arc<FlightRegistry>,
     http_clients: HttpClientPool,
     probe_client: Mutex<Option<reqwest::Client>>,
@@ -61,6 +63,7 @@ impl ProxyRuntime {
             )),
             active_paths: Arc::new(ActiveCachePaths::new()),
             revalidation: Arc::new(ProxyRevalidationQueue::from_config(config)),
+            pending_registrations: PendingRegistrations::new(),
             flights: Arc::new(FlightRegistry::default()),
             http_clients: HttpClientPool::new(),
             probe_client: Mutex::new(None),
@@ -107,6 +110,11 @@ impl ProxyRuntime {
     /// 后台重新验证队列。
     pub fn revalidation_queue(&self) -> Arc<ProxyRevalidationQueue> {
         Arc::clone(&self.revalidation)
+    }
+
+    /// 后台领域登记任务去重表。
+    pub fn pending_registrations(&self) -> Arc<PendingRegistrations> {
+        Arc::clone(&self.pending_registrations)
     }
 
     /// 单飞表（平台内部使用）。

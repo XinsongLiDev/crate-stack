@@ -19,7 +19,9 @@ use axum::{Router, response::IntoResponse};
 use axum_test::TestServer;
 use cratestack_api::AppState;
 use cratestack_config::Config;
-use cratestack_infra::entity::{proxy_repository, repository, repository_proxy_binding};
+use cratestack_infra::entity::{
+    crate_version, proxy_repository, repository, repository_proxy_binding,
+};
 use sea_orm::{ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, Set};
 use serde_json::Value;
 
@@ -39,6 +41,30 @@ where
     )
     .await?;
     Some((env.state, env.database))
+}
+
+/// 等待后台代理登记任务写入 crate_version 行。
+async fn wait_for_registered_version(
+    database: &DatabaseConnection,
+    registry: &str,
+    crate_name: &str,
+    crate_version_text: &str,
+) {
+    for _ in 0..200 {
+        if crate_version::Entity::find()
+            .filter(crate_version::Column::RegistryCode.eq(registry))
+            .filter(crate_version::Column::CrateName.eq(crate_name))
+            .filter(crate_version::Column::CrateVersion.eq(crate_version_text))
+            .one(database)
+            .await
+            .expect("查询后台登记版本失败")
+            .is_some()
+        {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    panic!("后台代理登记超时: {registry}/{crate_name}@{crate_version_text}");
 }
 
 /// 启动上游桩服务并返回根地址。
@@ -245,7 +271,8 @@ async fn proxy_download_caches_crate_and_registers_version() {
         Some("public, max-age=31536000, immutable")
     );
 
-    // 回源后登记为代理缓存版本，普通下载路径与代理检索都能看到。
+    // 回源响应不等待登记；后台任务完成后普通下载路径与代理检索都能看到。
+    wait_for_registered_version(&database, "hosted", "demo", "1.0.0").await;
     let download = server(state.clone())
         .get("/api/cargo/hosted/api/v1/crates/demo/1.0.0/download")
         .await;
