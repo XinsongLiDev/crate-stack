@@ -294,10 +294,17 @@ import type {
   RustupSnapshotResponse,
   RustupSnapshotSupplementPreviewView,
   RustupSyncTaskLiveResponse,
-  RustupVersionPlatformsResponse
 } from '@/api/types';
 import { formatBytes } from '@/utils/format';
 import { CUSTOM_COMPONENT_SCOPE, resolveComponentScope } from '../componentScope';
+import {
+  buildCreateRequest,
+  buildPlatformScope,
+  buildSupplementRequest,
+  buildVersionPlatformOptions,
+  isTargetOnlySelection,
+  sameComponentSet
+} from '../syncTaskCreateForm';
 
 defineOptions({ name: 'RustupSyncTaskCreateDialog' });
 
@@ -456,41 +463,6 @@ async function loadCatalog(): Promise<void> {
   }
 }
 
-/** 构造全局目录缺失时的平台展示兜底（退化为 triple 拆解）。 */
-function fallbackPlatform(triple: string): RustupPlatformResponse {
-  const parts = triple.split('-');
-  const arch = parts[0] || triple;
-  const system = parts[1] || 'unknown';
-  const environment = parts.slice(2).join('-') || 'unknown';
-  return {
-    triple,
-    arch,
-    system,
-    systemLabel: system,
-    environment,
-    environmentLabel: environment,
-    rustupInit: false
-  };
-}
-
-/** 把版本平台目录响应合并成带 host/target 角色的平台候选项。 */
-function buildVersionPlatformOptions(view: RustupVersionPlatformsResponse): RustupPlatformResponse[] {
-  const hosts = new Map(view.hostPlatforms.filter((item) => item.available !== false).map((item) => [item.triple, item]));
-  const targets = new Map(view.targetPlatforms.filter((item) => item.available !== false).map((item) => [item.triple, item]));
-  const triples = [...new Set([...targets.keys(), ...hosts.keys()])].sort();
-  return triples.map((triple) => {
-    const base = catalogPlatformIndex.get(triple) ?? fallbackPlatform(triple);
-    const host = hosts.get(triple);
-    const target = targets.get(triple);
-    return {
-      ...base,
-      hostAvailable: Boolean(host),
-      targetAvailable: Boolean(target) || Boolean(host),
-      components: [...new Set([...(host?.components ?? []), ...(target?.components ?? [])])].sort()
-    };
-  });
-}
-
 /** 重置版本平台目录状态，并让在途的旧请求失效。 */
 function resetVersionPlatforms(): void {
   versionPlatformsSequence += 1;
@@ -554,7 +526,7 @@ async function requestVersionPlatforms(force = false): Promise<void> {
     versionPlatformsSource.value = view.source;
     versionPlatformsResolved.value = view.resolvedVersion;
     versionPlatformsWarnings.value = [...(view.warnings ?? [])];
-    const options = buildVersionPlatformOptions(view);
+    const options = buildVersionPlatformOptions(view, catalogPlatformIndex);
     platformOptions.value = options;
     const allowed = new Set(options.map((item) => item.triple));
     platformSelection.value = platformSelection.value.filter((triple) => allowed.has(triple));
@@ -610,27 +582,10 @@ const platformPickerDisabled = computed(
 );
 
 /** 按平台角色拆分当前选择：主机同时计入 target，交叉目标只计入 target。 */
-const platformScope = computed(() => {
-  const index = new Map(platformOptions.value.map((item) => [item.triple, item]));
-  const hosts: string[] = [];
-  const targets: string[] = [];
-  for (const triple of platformSelection.value) {
-    const item = index.get(triple);
-    if (!item) continue;
-    if (item.hostAvailable) hosts.push(triple);
-    if (item.targetAvailable || item.hostAvailable) targets.push(triple);
-  }
-  return { hosts, targets };
-});
+const platformScope = computed(() => buildPlatformScope(platformOptions.value, platformSelection.value));
 
 /** 当前只选了交叉目标平台、没有选择主机平台。 */
-const targetOnlySelection = computed(() => {
-  if (platformSelection.value.length === 0) {
-    return false;
-  }
-  const index = new Map(platformOptions.value.map((item) => [item.triple, item]));
-  return !platformSelection.value.some((triple) => index.get(triple)?.hostAvailable === true);
-});
+const targetOnlySelection = computed(() => isTargetOnlySelection(platformOptions.value, platformSelection.value));
 
 /** 「选定范围」模式提交/预检前确认版本平台目录已成功加载。 */
 function ensurePlatformCatalogReady(): boolean {
@@ -736,13 +691,6 @@ function applySnapshotSource(snapshot: RustupSnapshotResponse): void {
   form.components = [];
   form.proxySelectionMode = 1;
   form.proxyRepositoryIds = [];
-}
-
-/** 比较两组组件（忽略空值、顺序与重复项）。 */
-function sameComponentSet(left: string[], right: string[]): boolean {
-  const a = [...new Set(left.map((item) => item.trim()).filter(Boolean))].sort();
-  const b = [...new Set(right.map((item) => item.trim()).filter(Boolean))].sort();
-  return a.length === b.length && a.every((item, index) => item === b[index]);
 }
 
 /** 用源任务范围回填补拉表单。 */
@@ -979,22 +927,6 @@ async function runPrecheck(): Promise<void> {
   }
 }
 
-/** 组装补拉请求体；快照补拉与任务补拉共用同一协议形状。 */
-function buildSupplementRequest(components: string[]): CreateRustupSyncRequest {
-  const proxyIds = form.proxyRepositoryIds ?? [];
-  const scope = platformScope.value;
-  return {
-    version: form.version || undefined,
-    mode: form.mode,
-    includeRustup: form.includeRustup,
-    components,
-    hostTriples: scope.hosts,
-    targetTriples: scope.targets,
-    proxySelectionMode: form.proxySelectionMode,
-    proxyRepositoryIds: form.proxySelectionMode === 2 ? proxyIds : []
-  };
-}
-
 /** 快照补拉前预检合并范围、已缓存与跳过数量。 */
 async function runSnapshotPreview(): Promise<void> {
   if (!props.sourceSnapshotId || snapshotPreviewing.value) {
@@ -1013,7 +945,7 @@ async function runSnapshotPreview(): Promise<void> {
   try {
     snapshotPreview.value = await previewRustupSnapshotSupplement(
       props.sourceSnapshotId,
-      buildSupplementRequest(components)
+      buildSupplementRequest(form, platformScope.value, components)
     );
   } finally {
     snapshotPreviewing.value = false;
@@ -1043,7 +975,7 @@ async function submitCreate(): Promise<void> {
     if (isSnapshotSupplement.value && props.sourceSnapshotId) {
       const task = await supplementRustupSnapshot(
         props.sourceSnapshotId,
-        buildSupplementRequest(components)
+        buildSupplementRequest(form, platformScope.value, components)
       );
       emit('update:modelValue', false);
       ElMessage.success(t('rustup.sync.supplementCreated', { id: task.id }));
@@ -1053,21 +985,15 @@ async function submitCreate(): Promise<void> {
     if (supplementMode.value && props.sourceTaskId) {
       const task = await supplementRustupSyncTask(
         props.sourceTaskId,
-        buildSupplementRequest(components)
+        buildSupplementRequest(form, platformScope.value, components)
       );
       emit('update:modelValue', false);
       ElMessage.success(t('rustup.sync.supplementCreated', { id: task.id }));
       emit('created');
       return;
     }
-    const task = await createRustupSyncTask({
-      ...form,
-      components,
-      // 单一选择按版本平台角色拆分：主机平台同时计入 Host 与 Target，交叉目标只计入 Target。
-      hostTriples: platformScope.value.hosts,
-      targetTriples: platformScope.value.targets,
-      proxyRepositoryIds: form.proxySelectionMode === 2 ? proxyIds : []
-    });
+    // 单一选择按版本平台角色拆分：主机平台同时计入 Host 与 Target，交叉目标只计入 Target。
+    const task = await createRustupSyncTask(buildCreateRequest(form, platformScope.value, components));
     emit('update:modelValue', false);
     ElMessage.success(t('rustup.sync.taskCreated', { id: task.id }));
     emit('created');

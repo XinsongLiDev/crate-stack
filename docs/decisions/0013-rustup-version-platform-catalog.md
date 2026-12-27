@@ -20,3 +20,4 @@ rustup 同步任务与快照补拉原本使用全局 `GET /api/rustup/catalog` �
 - 新增 1 条路径、1 个操作与 2 个组件 schema（`RustupVersionPlatformsView`、`RustupVersionPlatformView`）。
 - `GET /api/rustup/catalog` 保持原样，继续作为导出页、全局候选目录与兜底来源。
 - 版本化目录解析在快照未覆盖该版本时会访问上游代理；纯离线部署应确保已有快照或本地 manifest 缓存。
+- 前端平台角色合并/拆分与提交体组装抽取到 `web/src/views/rustup/syncTaskCreateForm.ts`（`fallbackPlatform`、`buildVersionPlatformOptions`、`buildPlatformScope`、`isTargetOnlySelection`、`sameComponentSet`、`buildSupplementRequest`、`buildCreateRequest`），由 `web/src/views/rustup/syncTaskCreateForm.test.ts` 覆盖；对话框组件只持有界面状态并调用这些纯函数，避免模板与平台角色规则重复。
