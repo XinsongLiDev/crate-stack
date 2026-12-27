@@ -243,6 +243,28 @@ bash docker/verify/run-cold-round.sh postgres
 7 以 `CRATESTACK_TEST_REQUIRE_DB=1` 跑 `cargo test --workspace --locked --offline --no-fail-fast`。
 宿主机服务不覆盖 `server.request_timeout_ms`（保留默认 `30000`），以复现冷缓存首次回源大文件的超时场景。
 
+### 冷启动缓存补录与指定 stable
+
+数据库丢失但 `storage.root` 缓存目录保留（或离线导入到全新服务）时，按以下顺序恢复业务；全部验证命令均可直接复制执行：
+
+1. **缓存补录**：服务以 `deployment.mode = "intranet"` 启动空库后，先执行 `POST /api/local-scans/storage-reconcile`（请求体 `{"dryRun":false}`）。它会扫描 `cargo/` 与 `rustup/dist-cache/`、`rustup/uploads/`，补登记 Cargo 版本/制品、rustup 快照与包文件；部署 mode 为 `intranet` 时 `GET /api/rustup/dist/channel-rust-stable.toml` 仍返回 `404`/`40402`，因为自动恢复滚动通道只针对 `stable`/`beta`/`nightly` 同步快照，手动提升的精确版本快照（`channel = version`、`requestedVersion = 1.99.0`）不会被自动提升。
+2. **显式提升 stable**：读取 `GET /api/rustup/snapshots` 获得快照 `id` 与 `syncMode`。对 `syncMode = 2`（SELECTED）的快照执行 `POST /api/rustup/channels/{snapshotId}/promote`，请求体 `{"channel":"stable","scopeKind":1,"description":"cold-reconcile-promote-selected"}`；`scopeKind` 缺省为 `0`（FULL），会校验全部 `available = true` 包文件（包含未下载、未选中的元数据行），未缓存时返回 `409`/`40901`「rustup 快照不完整：…」。`scopeKind = 1` 只校验 `selected = true` 的缓存文件与最小安装闭包并生成 `rustup/channel-scopes/{snapshotId}-<sha256前16位>.toml` 派生清单，随后 `channel-rust-stable.toml` 返回 200。
+3. **离线包导入**：无 `channel-pointers` 的 rustup v2 tar 导入时，在 `selection` 中传 `{"promoteChannels":["stable"]}` 可在导入完成后自动提升 stable（响应 `promotedChannels` 列出成功通道）；但若 tar 自身包含 `channel-pointers.jsonl`（导出默认 `includeChannelPointers` 为真），导入会按包内指针落库，此时 `promoteChannels` 因已存在同版本指针而跳过（`promotedChannels = []`），stable 仍指向包内指针。需要「导入后重新提升并保证范围正确」时，导出方应使用 `includeChannelPointers = false`，或导入后再显式调用 promote。
+4. **Web 默认提升范围**：快照页与通道页的提升对话框按所选快照 `syncMode` 自动预设范围——`syncMode = 2` 默认「同步选中范围」`scopeKind = 1`，其余默认「完整快照」`scopeKind = 0`，用户仍可手动切换；前端默认值由 `web/src/utils/rustup.ts` 的 `defaultPromoteScopeKind` 计算。
+
+冷启动验证步骤示例（假设服务在 `http://127.0.0.1:18090`）：
+
+~~~bash
+curl -sS -X POST http://127.0.0.1:18090/api/local-scans/storage-reconcile \
+  -H 'Content-Type: application/json' -d '{"dryRun":false}'
+curl -sS -X POST http://127.0.0.1:18090/api/rustup/channels/1/promote \
+  -H 'Content-Type: application/json' \
+  -d '{"channel":"stable","scopeKind":1,"description":"cold-reconcile-promote-selected"}'
+curl -sSI http://127.0.0.1:18090/api/rustup/dist/channel-rust-stable.toml
+~~~
+
+注意：`syncMode = 2` 快照若曾对多个 target 误选 `rust` 汇总包，`derive_scope` 只从 `package_name = "rust"` 的包文件推导 `host_triples` 并把 `rust` 从 `components` 剔除，避免补拉为所有目标平台额外选 0 字节的 `rust` 包；若选中范围只有 `rust` 包，则 `components` 回退为 `["rust"]`，避免空数组被解释为不限制组件。该修复在 `crates/cratestack-rustup/src/snapshot_scope.rs` 的 `derive_scope`。
+
 ## 常见故障
 
 | 现象 | 排查方向 |

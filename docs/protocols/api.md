@@ -428,6 +428,8 @@ Cargo 客户端看到的 `{version}` 只是协议侧占位名）。
 
 **导入后提升 channel**：`selection.promoteChannels` 非空时，每个导入完成的快照会依次尝试提升到列出的 channel（单文件、多卷包、多卷上传会话三条路径一致）。提升是尽力而为：目标 channel 尚无已提升指针、或已有指针但版本更旧时才写入；已存在同版本或更新版本时跳过且不覆盖（记录 `tracing::info`）。单个 channel 提升失败只记 `tracing::warn`，不影响导入结果，成功的 channel 记入响应的 `promotedChannels`。内网部署（`deployment.mode = intranet`）建议在导入时勾选 `stable`，否则 rustup 客户端在内网拿不到本地 manifest。
 
+**包内通道指针与导入后提升的关系**：导出默认包含 `channel-pointers.jsonl`（`includeChannelPointers = true`）。这类 tar 导入时包内指针先按版本新旧落库（可能已存在同版本 `stable` 指针，`scopeKind = 0`、`scopeFileCount = 0` 亦会保留），后续 `promoteChannels` 因目标 channel 已有同版本指针而跳过（`promotedChannels` 为空）；若需要导入后按所选范围重新生成派生 manifest 并提升，应在导出时传 `selection` 的 `includeChannelPointers = false`，再在导入 `selection` 中传 `promoteChannels`，或导入完成后显式调用 `POST /api/rustup/channels/{snapshotId}/promote` 并指定 `scopeKind`。
+
 **导出选择细节**：
 - `archiveFormats`（`string[]`，可选）取值 `xz`、`gz`、`zst`，缺省为 `["xz"]`；按包文件名后缀 `.tar.xz`、`.tar.gz`、`.tar.zst` 过滤，未列出的格式整行不进入包体。非法取值返回 `40003`（400）。
 - `versionSelections[].hostTriples`、`targetTriples`、`components`（`string[]`，可选）是唯一的选择通道，仅在 `scope = 2`（指定维度）时生效，**必须写具体的 triple 与组件名**；不接受任何分组名或预设名。导出页的「组件组」下拉只是把所选组的成员一次性写进 `components`（例如 `minimal` → `rustc`/`cargo`/`rust-std`，`standard` 另含 `rust-docs`/`rustfmt-preview`/`clippy-preview`，`full` 表示不限组件），平台范围同理写具体 triple 到 `hostTriples`。
