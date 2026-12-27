@@ -503,14 +503,6 @@ pub(super) fn volume_path(
     Ok(directory.join(format!("{volume_index}{VOLUME_SUFFIX}")))
 }
 
-/// 从会话集合里移除完成标记。
-pub(super) fn remove_completing(upload_id: &str) {
-    completing_sessions()
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .remove(upload_id);
-}
-
 /// 任务标题里展示的短会话 ID。
 pub(super) fn short_upload_id(upload_id: &str) -> &str {
     upload_id.get(..12).unwrap_or(upload_id)

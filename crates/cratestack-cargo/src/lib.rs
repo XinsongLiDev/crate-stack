@@ -41,8 +41,8 @@ pub use bundle::{
 pub use bundle_pack_task::{CargoBundlePackTaskResult, CargoBundlePackTaskService};
 pub use chunk_upload::{
     CHUNK_UPLOAD_ROOT, ChunkUploadPartResponse, ChunkUploadService, ChunkUploadSessionManifest,
-    ChunkUploadSessionResponse, CompleteChunkUploadResponse, CreateChunkUploadRequest,
-    REPOSITORY_BUNDLE_UPLOAD_TYPE,
+    ChunkUploadSessionResponse, ChunkUploadSharedState, CompleteChunkUploadResponse,
+    CreateChunkUploadRequest, REPOSITORY_BUNDLE_UPLOAD_TYPE,
 };
 pub use crate_import_task::CargoCrateImportTaskService;
 pub use download::{CargoRegistryService, CrateFile, SOURCE_PROXY_CACHE};

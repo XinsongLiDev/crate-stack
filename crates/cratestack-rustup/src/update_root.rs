@@ -9,12 +9,14 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use cratestack_common::{AppError, ErrorCode, validate_path_segment};
+use cratestack_common::{
+    AppError, ErrorCode, normalize_platform_slash_path, validate_path_segment,
+};
 use cratestack_config::Config;
 use cratestack_infra::storage::{LocalStorage, StoredObject};
 use cratestack_platform::proxy::{
     EffectiveProxyEndpoint, ProxyCacheNamespace, ProxyCacheRequest, ProxyEndpointKind,
-    ProxyFetcher, ProxyHealthRegistry, ProxyService,
+    ProxyFetcher, ProxyHealthRegistry, ProxyRuntime, ProxyService,
 };
 use cratestack_platform::repository::DEFAULT_RUSTUP_REPOSITORY_CODE;
 use futures_util::stream::StreamExt;
@@ -50,14 +52,21 @@ pub struct RustupUpdateRootSyncService {
     fetcher: ProxyFetcher,
     registry: RustupArtifactRegistryService,
     health: Arc<ProxyHealthRegistry>,
+    runtime: Arc<ProxyRuntime>,
 }
 
 impl RustupUpdateRootSyncService {
     /// 构造服务。
     pub fn new(db: DatabaseConnection, config: Config, storage: LocalStorage) -> Self {
         let health = Arc::new(ProxyHealthRegistry::from_config(&config.proxy.health));
-        let fetcher = ProxyFetcher::new(db.clone(), config.clone(), storage.clone())
-            .with_health(Arc::clone(&health));
+        let runtime = ProxyRuntime::from_config(&config);
+        let fetcher = ProxyFetcher::with_runtime(
+            db.clone(),
+            config.clone(),
+            storage.clone(),
+            Arc::clone(&runtime),
+        )
+        .with_health(Arc::clone(&health));
         let registry = RustupArtifactRegistryService::new(db.clone(), storage.clone());
         Self {
             db,
@@ -66,6 +75,7 @@ impl RustupUpdateRootSyncService {
             fetcher,
             registry,
             health,
+            runtime,
         }
     }
 
@@ -73,6 +83,19 @@ impl RustupUpdateRootSyncService {
     pub fn with_health(mut self, health: Arc<ProxyHealthRegistry>) -> Self {
         self.fetcher = self.fetcher.with_health(Arc::clone(&health));
         self.health = health;
+        self
+    }
+
+    /// 注入共享的代理运行期状态。
+    pub fn with_runtime(mut self, runtime: Arc<ProxyRuntime>) -> Self {
+        self.fetcher = ProxyFetcher::with_runtime(
+            self.db.clone(),
+            self.config.clone(),
+            self.storage.clone(),
+            Arc::clone(&runtime),
+        )
+        .with_health(Arc::clone(&self.health));
+        self.runtime = runtime;
         self
     }
 
@@ -181,8 +204,12 @@ impl RustupUpdateRootSyncService {
         &self,
         dist_endpoints: &[EffectiveProxyEndpoint],
     ) -> Result<Vec<EffectiveProxyEndpoint>, AppError> {
-        let service = ProxyService::new(self.db.clone(), self.config.clone())?
-            .with_health(Arc::clone(&self.health));
+        let service = ProxyService::with_runtime(
+            self.db.clone(),
+            self.config.clone(),
+            Arc::clone(&self.runtime),
+        )?
+        .with_health(Arc::clone(&self.health));
         let endpoints = service
             .effective_endpoints(
                 DEFAULT_RUSTUP_REPOSITORY_CODE,
@@ -285,7 +312,12 @@ impl RustupUpdateRootSyncService {
 
     /// 登记制品；失败只告警，留给后续同步重试。
     async fn register(&self, path: &str, stored: &StoredObject) {
-        if let Err(error) = self.registry.register_proxy_cached(path, stored).await {
+        let cache_path = normalize_platform_slash_path(path);
+        if let Err(error) = self
+            .registry
+            .register_proxy_cached(&cache_path, stored)
+            .await
+        {
             tracing::warn!(
                 path,
                 error = %error,
@@ -296,13 +328,15 @@ impl RustupUpdateRootSyncService {
 }
 
 fn build_request(path: &str) -> Result<ProxyCacheRequest, AppError> {
+    let cache_path = normalize_platform_slash_path(path);
     ProxyCacheRequest::new(
         ProxyCacheNamespace::RustupUpdate,
         RUSTUP_REPOSITORY_CODE,
         UPDATE_CACHE_ROOT,
-        path,
+        cache_path.as_str(),
         Some(RUSTUP_MEDIA_TYPE),
     )
+    .map(|request| request.with_upstream_path(path))
 }
 
 /// 从 `release-stable.toml` 解析 rustup 版本。

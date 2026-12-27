@@ -22,12 +22,13 @@ use super::{
     is_safe_export_file_name, is_safe_relative_path, is_sha256_hex, normalize_storage_path,
     request_path_from_upstream_url, trim_to_none, validate_v2_entry_path,
 };
+use crate::digest::normalize_hash;
 use crate::path::{DIST_CACHE_ROOT, dist_cache_path};
 use crate::registry::{
     ARTIFACT_KIND_RUSTUP_FILE, ARTIFACT_SOURCE_SYNC, PARTIAL_FAILURE_MESSAGE, RUSTUP_CONTENT_TYPE,
     SNAPSHOT_STATUS_FAILED,
 };
-use crate::snapshot_sync::{SNAPSHOT_MODE_METADATA, normalize_hash};
+use crate::snapshot_sync::SNAPSHOT_MODE_METADATA;
 use chrono::{DateTime, FixedOffset};
 use cratestack_common::{AppError, ErrorCode};
 use cratestack_infra::db::with_row_lock;
@@ -192,6 +193,16 @@ impl RustupRepositoryV2Importer {
             )
             .with_storage_root(self.storage.root()),
         );
+        self
+    }
+
+    /// 注入调用方共享的 SHA-256 摘要缓存。
+    #[must_use]
+    pub fn with_sha256_cache(
+        mut self,
+        cache: cratestack_platform::sha256_cache::Sha256MtimeCache,
+    ) -> Self {
+        self.sha256 = Some(cache);
         self
     }
 

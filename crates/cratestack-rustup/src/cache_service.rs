@@ -6,6 +6,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
 use cratestack_common::{
@@ -16,12 +17,11 @@ use cratestack_infra::entity::{proxy_cache_entry, rustup_package_file, rustup_sn
 use cratestack_infra::storage::LocalStorage;
 use cratestack_platform::proxy::{
     ProxyCacheCleanupReport, ProxyCacheCleanupService, ProxyCacheEntryState,
-    ProxyCacheMetadataService, ProxyCacheNamespace, active_paths, is_rustup_bootstrap_file,
+    ProxyCacheMetadataService, ProxyCacheNamespace, ProxyRuntime, is_rustup_bootstrap_file,
     normalize_path_key,
 };
 use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, QueryOrder};
 use serde::{Deserialize, Serialize};
-use utoipa::ToSchema;
 
 use crate::cache_discovery::{
     DiscoveryFile, FILE_TYPE_OTHER, LocalManifestScan, dist_pull_url_for_cache_key,
@@ -59,7 +59,8 @@ pub const CACHE_MAX_PAGE_SIZE: u64 = 200;
 pub const CACHE_TRIM_MAX_ENTRIES: usize = 500;
 
 /// rustup 缓存条目视图。
-#[derive(ToSchema, Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct RustupCacheEntryView {
     /// 缓存条目 ID；本地 manifest 为 0。
@@ -194,7 +195,8 @@ fn file_name_of_storage_path(path: &str) -> Option<String> {
 }
 
 /// 缓存列表汇总。
-#[derive(ToSchema, Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct RustupCacheSummaryView {
     /// 条目总数。
@@ -204,7 +206,8 @@ pub struct RustupCacheSummaryView {
 }
 
 /// 缓存列表响应。
-#[derive(ToSchema, Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct RustupCachePageView {
     /// 分页数据。
@@ -214,7 +217,8 @@ pub struct RustupCachePageView {
 }
 
 /// 已缓存清单发现条目视图。
-#[derive(ToSchema, Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct RustupCacheDiscoveryEntryView {
     /// 来源 manifest 的存储相对路径。
@@ -262,7 +266,8 @@ pub struct RustupCacheDiscoveryEntryView {
 }
 
 /// 已缓存清单发现汇总。
-#[derive(ToSchema, Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct RustupCacheDiscoverySummaryView {
     /// 清单文件总数。
@@ -274,7 +279,8 @@ pub struct RustupCacheDiscoverySummaryView {
 }
 
 /// 已缓存清单发现响应。
-#[derive(ToSchema, Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct RustupCacheDiscoveryPageView {
     /// 分页数据。
@@ -318,7 +324,8 @@ pub struct RustupCacheDownload {
 }
 
 /// 缓存裁剪请求。
-#[derive(Debug, Clone, Default, Deserialize, Serialize, ToSchema)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct TrimRustupCacheRequest {
     /// 指定要删除的缓存条目 ID。
@@ -336,7 +343,8 @@ pub struct TrimRustupCacheRequest {
 }
 
 /// 缓存裁剪结果。
-#[derive(ToSchema, Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct TrimRustupCacheView {
     /// 命中的条目数。
@@ -459,16 +467,25 @@ pub struct RustupCacheService {
     db: DatabaseConnection,
     storage: LocalStorage,
     config: Config,
+    runtime: Arc<ProxyRuntime>,
 }
 
 impl RustupCacheService {
     /// 构造服务。
     pub fn new(db: DatabaseConnection, config: Config, storage: LocalStorage) -> Self {
+        let runtime = ProxyRuntime::from_config(&config);
         Self {
             db,
             storage,
             config,
+            runtime,
         }
+    }
+
+    /// 注入共享的代理运行期状态，与其他服务共享活跃下载路径。
+    pub fn with_runtime(mut self, runtime: Arc<ProxyRuntime>) -> Self {
+        self.runtime = runtime;
+        self
     }
 
     /// 分页查询 rustup 缓存条目。
@@ -833,7 +850,7 @@ impl RustupCacheService {
             self.db.clone(),
             self.storage.clone(),
             self.config.proxy.cache.clone(),
-            active_paths(),
+            self.runtime.active_paths(),
         );
         let report = service.trim_entries(&entries).await?;
         Ok(TrimRustupCacheView::from_report(matched, &report, false))
@@ -853,9 +870,12 @@ impl RustupCacheService {
         );
         let referenced = metadata.find_domain_referenced_paths(&candidates).await;
         let storage = &self.storage;
-        classify_trim_entries(entries, &referenced, &active_paths(), |normalized| {
-            storage.resolve(Path::new(normalized)).is_ok()
-        })
+        classify_trim_entries(
+            entries,
+            &referenced,
+            &self.runtime.active_paths(),
+            |normalized| storage.resolve(Path::new(normalized)).is_ok(),
+        )
     }
 
     async fn select_for_trim(

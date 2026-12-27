@@ -100,7 +100,8 @@ fn service(state: &AppState) -> Result<RustupCacheService, ApiError> {
         state.require_database()?.clone(),
         state.config().clone(),
         state.storage().clone(),
-    ))
+    )
+    .with_runtime(Arc::clone(state.proxy_runtime())))
 }
 
 #[utoipa::path(

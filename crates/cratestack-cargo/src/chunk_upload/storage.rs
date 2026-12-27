@@ -4,29 +4,6 @@
 
 use super::*;
 
-/// 清单写入锁：并发分片会同时读写同一份 manifest.json。
-///
-/// 用全局锁而非按会话加锁：临界区只是「读 JSON + 插入索引 + 原子 rename」，
-/// 微秒级，且分片拷贝与摘要计算都在锁外，不会互相拖慢。
-pub(super) fn lock_manifest() -> std::sync::MutexGuard<'static, ()> {
-    static MANIFEST_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
-    MANIFEST_LOCK
-        .get_or_init(|| Mutex::new(()))
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-}
-
-pub(super) fn lock_completing() -> std::sync::MutexGuard<'static, HashSet<String>> {
-    match completing_uploads().lock() {
-        Ok(guard) => guard,
-        Err(poisoned) => poisoned.into_inner(),
-    }
-}
-
-pub(super) fn remove_completing(upload_id: &str) {
-    lock_completing().remove(upload_id);
-}
-
 /// 校验会话 ID 只包含安全字符。
 pub(super) fn validate_upload_id(upload_id: &str) -> Result<(), AppError> {
     if upload_id.is_empty()
@@ -347,6 +324,7 @@ pub(super) fn store_chunk(
     upload_id: &str,
     chunk_index: i32,
     source: &std::path::Path,
+    shared: &ChunkUploadSharedState,
 ) -> Result<ChunkUploadPartResponse, AppError> {
     let manifest = read_manifest(storage, upload_id)?;
     ensure_not_completed(&manifest)?;
@@ -374,7 +352,7 @@ pub(super) fn store_chunk(
     // 并发上传时各分片会同时改同一份清单：重读 + 合并 + 原子写必须在锁内完成，
     // 否则后写的会话会用旧进度覆盖前面的分片记录。拷贝已在锁外完成，临界区只有毫秒级。
     let manifest = {
-        let _guard = lock_manifest();
+        let _guard = shared.lock_manifest();
         let mut manifest = read_manifest(storage, upload_id)?;
         mark_uploaded(&mut manifest, chunk_index);
         touch_activity(storage, manifest)?

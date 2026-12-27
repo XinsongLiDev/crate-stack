@@ -13,14 +13,13 @@ use cratestack_infra::storage::LocalStorage;
 use cratestack_platform::proxy::support::{build_upstream_uri, rustup_dist_path};
 use cratestack_platform::proxy::{
     EffectiveProxyEndpoint, ProxyEndpointKind, ProxyHealthRegistry, ProxyProtocolSet,
-    ProxyProtocolType, ProxyService,
+    ProxyProtocolType, ProxyRuntime, ProxyService,
 };
 use cratestack_platform::repository::DEFAULT_RUSTUP_REPOSITORY_CODE;
 use futures_util::TryStreamExt;
 use futures_util::future::join_all;
 use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter};
 use serde::{Deserialize, Serialize};
-use utoipa::ToSchema;
 
 use crate::manifest::parse_manifest;
 use crate::path::{ManifestIdentity, manifest_path_for, parse_identity};
@@ -30,7 +29,8 @@ use crate::sync_task::{
 use crate::version::normalize_version;
 
 /// 预检请求。
-#[derive(Debug, Clone, Default, Deserialize, Serialize, ToSchema)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct RustupMetadataCheckRequest {
     /// channel 名称，与 version 二选一。
@@ -45,7 +45,8 @@ pub struct RustupMetadataCheckRequest {
 }
 
 /// 单个代理的预检结果。
-#[derive(ToSchema, Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct RustupMetadataCheckItemView {
     /// 代理仓库 ID。
@@ -75,7 +76,8 @@ pub struct RustupMetadataCheckItemView {
 }
 
 /// 预检汇总。
-#[derive(ToSchema, Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct RustupMetadataCheckView {
     /// 归一化后的请求版本。
@@ -99,6 +101,7 @@ pub struct RustupMetadataCheckService {
     config: Config,
     max_text_bytes: usize,
     health: Arc<ProxyHealthRegistry>,
+    runtime: Arc<ProxyRuntime>,
 }
 
 impl RustupMetadataCheckService {
@@ -110,17 +113,25 @@ impl RustupMetadataCheckService {
         let max_text_bytes =
             usize::try_from(config.proxy.cache.max_text_bytes).unwrap_or(usize::MAX);
         let health = Arc::new(ProxyHealthRegistry::from_config(&config.proxy.health));
+        let runtime = ProxyRuntime::from_config(&config);
         Self {
             db,
             config,
             max_text_bytes,
             health,
+            runtime,
         }
     }
 
     /// 注入共享的代理健康注册表。
     pub fn with_health(mut self, health: Arc<ProxyHealthRegistry>) -> Self {
         self.health = health;
+        self
+    }
+
+    /// 注入共享的代理运行期状态。
+    pub fn with_runtime(mut self, runtime: Arc<ProxyRuntime>) -> Self {
+        self.runtime = runtime;
         self
     }
 
@@ -236,7 +247,7 @@ impl RustupMetadataCheckService {
         })?;
         let url =
             build_upstream_uri(root, upstream_path).map_err(MetadataFetchFailure::from_error)?;
-        let client = metadata_client(endpoint)?;
+        let client = metadata_client(&self.runtime, endpoint)?;
         let response = client.get(&url).send().await.map_err(|error| {
             MetadataFetchFailure::new(ErrorCode::ProxyUpstreamError, "代理上游请求失败")
                 .with_source(error)
@@ -274,8 +285,12 @@ impl RustupMetadataCheckService {
         proxy_repository_ids: &[i64],
     ) -> Result<Vec<ProxySnapshot>, AppError> {
         if mode == PROXY_SELECTION_AUTO {
-            let service = ProxyService::new(self.db.clone(), self.config.clone())?
-                .with_health(Arc::clone(&self.health));
+            let service = ProxyService::with_runtime(
+                self.db.clone(),
+                self.config.clone(),
+                Arc::clone(&self.runtime),
+            )?
+            .with_health(Arc::clone(&self.health));
             let endpoints = service
                 .effective_endpoints(
                     DEFAULT_RUSTUP_REPOSITORY_CODE,
@@ -426,15 +441,14 @@ impl MetadataFetchFailure {
 /// 避免响应缓慢但不断流的端点拖住整个预检；仍需要拿到未经转换的
 /// `reqwest::Response`：平台层客户端把非 2xx 直接映射成错误文案，无法还原结构化状态码。
 fn metadata_client(
+    runtime: &ProxyRuntime,
     endpoint: &EffectiveProxyEndpoint,
 ) -> Result<reqwest::Client, MetadataFetchFailure> {
     // 连接参数与普通回源一致，另按端点 response_timeout 约束单次探测总时长；
-    // 进程级客户端池按「连接参数 + 总超时」区分，避免污染普通下载客户端。
-    cratestack_platform::proxy::http_client::client_with_total_timeout(
-        endpoint,
-        Some(endpoint.response_timeout()),
-    )
-    .map_err(MetadataFetchFailure::from_error)
+    // 共享客户端池按「连接参数 + 总超时」区分，避免污染普通下载客户端。
+    runtime
+        .client_with_total_timeout(endpoint, Some(endpoint.response_timeout()))
+        .map_err(MetadataFetchFailure::from_error)
 }
 
 #[cfg(test)]

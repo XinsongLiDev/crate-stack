@@ -57,6 +57,11 @@ impl UpstreamProber {
         Ok(Self { client })
     }
 
+    /// 使用共享 HTTP 客户端构造探测器。
+    pub fn with_client(client: reqwest::Client) -> Self {
+        Self { client }
+    }
+
     /// 探测上游根地址下的相对路径。
     pub async fn probe(&self, root: &str, relative: &str, timeout_ms: i32) -> ProbeOutcome {
         let started = Instant::now();

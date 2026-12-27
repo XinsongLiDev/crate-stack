@@ -8,6 +8,8 @@ use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock};
 
+use crate::path::{normalize_keyword, trim_to_none};
+use crate::version::normalize_short_version;
 use cratestack_common::{
     AppError, CATALOG_MAX_SIZE, ErrorCode, PageResult, normalize_page, normalize_size_with,
 };
@@ -17,7 +19,7 @@ use cratestack_infra::storage::LocalStorage;
 use cratestack_infra::transaction_write;
 use cratestack_platform::proxy::{
     DEFAULT_RUSTUP_PROXY_CODE, EffectiveProxyEndpoint, ProxyEndpointKind, ProxyFetcher,
-    ProxyHealthRegistry,
+    ProxyHealthRegistry, ProxyRuntime,
 };
 use regex::Regex;
 use scraper::{Html, Selector};
@@ -26,7 +28,6 @@ use sea_orm::{
     PaginatorTrait, QueryFilter, QueryOrder, Set,
 };
 use serde::{Deserialize, Serialize};
-use utoipa::ToSchema;
 
 /// 官方发布公告页同步来源标记。
 pub const SOURCE_OFFICIAL_RELEASES: &str = "rust-blog-releases";
@@ -82,7 +83,8 @@ struct BundledReleaseVersion {
 }
 
 /// 发布版本视图。
-#[derive(ToSchema, Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct RustupReleaseVersionView {
     pub id: i64,
@@ -112,7 +114,8 @@ impl RustupReleaseVersionView {
 }
 
 /// 版本目录同步结果。
-#[derive(ToSchema, Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct RustupReleaseSyncView {
     pub imported: i32,
@@ -131,23 +134,32 @@ pub struct RustupReleaseService {
     storage: LocalStorage,
     config: Config,
     health: Arc<ProxyHealthRegistry>,
+    runtime: Arc<ProxyRuntime>,
 }
 
 impl RustupReleaseService {
     /// 构造服务。
     pub fn new(db: DatabaseConnection, storage: LocalStorage, config: Config) -> Self {
         let health = Arc::new(ProxyHealthRegistry::from_config(&config.proxy.health));
+        let runtime = ProxyRuntime::from_config(&config);
         Self {
             db,
             storage,
             config,
             health,
+            runtime,
         }
     }
 
     /// 注入共享的代理健康注册表。
     pub fn with_health(mut self, health: Arc<ProxyHealthRegistry>) -> Self {
         self.health = health;
+        self
+    }
+
+    /// 注入共享的代理运行期状态。
+    pub fn with_runtime(mut self, runtime: Arc<ProxyRuntime>) -> Self {
+        self.runtime = runtime;
         self
     }
 
@@ -281,8 +293,13 @@ impl RustupReleaseService {
             upstream_root: Some(origin),
             ..Default::default()
         };
-        let fetcher = ProxyFetcher::new(self.db.clone(), self.config.clone(), self.storage.clone())
-            .with_health(Arc::clone(&self.health));
+        let fetcher = ProxyFetcher::with_runtime(
+            self.db.clone(),
+            self.config.clone(),
+            self.storage.clone(),
+            Arc::clone(&self.runtime),
+        )
+        .with_health(Arc::clone(&self.health));
         let max_bytes = self.config.proxy.cache.max_text_bytes;
         let max_bytes = usize::try_from(max_bytes).unwrap_or(usize::MAX);
         let html = fetcher.fetch_text(&[endpoint], &path, max_bytes).await?;
@@ -437,7 +454,7 @@ pub fn parse_release_catalog(html: &str, base_url: &str) -> Vec<RustupReleaseCat
         let Some(version) = version_pattern
             .captures(&text)
             .and_then(|captures| captures.get(1))
-            .map(|value| normalize_version(value.as_str()))
+            .map(|value| normalize_short_version(value.as_str()))
         else {
             continue;
         };
@@ -476,8 +493,8 @@ pub fn parse_bundled_catalog(text: &str) -> Result<Vec<RustupReleaseCatalogEntry
             }
             Some(RustupReleaseCatalogEntry {
                 version,
-                release_date: trim_to_none(row.release_date),
-                announcement_url: trim_to_none(row.announcement_url),
+                release_date: trim_to_none(row.release_date.as_deref()),
+                announcement_url: trim_to_none(row.announcement_url.as_deref()),
             })
         })
         .collect();
@@ -528,27 +545,6 @@ fn release_date_of(url: &str) -> Option<String> {
         .map(|date| date.format("%Y-%m-%d").to_string())
 }
 
-/// 版本号只有一个小数点时补 `.0`。
-fn normalize_version(version: &str) -> String {
-    let trimmed = version.trim();
-    if trimmed
-        .chars()
-        .filter(|character| *character == '.')
-        .count()
-        == 1
-    {
-        format!("{trimmed}.0")
-    } else {
-        trimmed.to_owned()
-    }
-}
-
-fn trim_to_none(value: Option<String>) -> Option<String> {
-    value
-        .map(|value| value.trim().to_owned())
-        .filter(|value| !value.is_empty())
-}
-
 /// 官方 manifest 相对路径：`channel-rust-{version}.toml`。
 fn manifest_path_of(version: &str) -> String {
     format!("channel-rust-{version}.toml")
@@ -573,13 +569,6 @@ fn normalize_bundled_path(value: &str) -> String {
     let trimmed = value.trim();
     let without_prefix = trimmed.strip_prefix("classpath:").unwrap_or(trimmed);
     without_prefix.trim_start_matches('/').to_owned()
-}
-
-fn normalize_keyword(keyword: Option<&str>) -> Option<String> {
-    keyword
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(str::to_owned)
 }
 
 fn describe_error(error: &AppError) -> String {

@@ -7,12 +7,14 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use cratestack_common::{AppError, ErrorCode, normalize_relative_slash_path};
+use cratestack_common::{
+    AppError, ErrorCode, normalize_platform_slash_path, normalize_relative_slash_path,
+};
 use cratestack_config::Config;
 use cratestack_infra::storage::LocalStorage;
 use cratestack_platform::proxy::{
     EffectiveProxyEndpoint, ProxyCacheNamespace, ProxyCacheRequest, ProxyEndpointKind,
-    ProxyFetcher, ProxyHealthRegistry, ProxyService,
+    ProxyFetcher, ProxyHealthRegistry, ProxyRuntime, ProxyService,
 };
 use cratestack_platform::repository::DEFAULT_RUSTUP_REPOSITORY_CODE;
 use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter};
@@ -56,14 +58,21 @@ pub struct RustupProxyService {
     client_base_url: Option<String>,
     integrity_resolver: Option<Arc<RustupManifestIntegrityResolver>>,
     health: Arc<ProxyHealthRegistry>,
+    runtime: Arc<ProxyRuntime>,
 }
 
 impl RustupProxyService {
     /// 构造服务。
     pub fn new(db: DatabaseConnection, config: Config, storage: LocalStorage) -> Self {
         let health = Arc::new(ProxyHealthRegistry::from_config(&config.proxy.health));
-        let fetcher = ProxyFetcher::new(db.clone(), config.clone(), storage.clone())
-            .with_health(Arc::clone(&health));
+        let runtime = ProxyRuntime::from_config(&config);
+        let fetcher = ProxyFetcher::with_runtime(
+            db.clone(),
+            config.clone(),
+            storage.clone(),
+            Arc::clone(&runtime),
+        )
+        .with_health(Arc::clone(&health));
         let registry = RustupArtifactRegistryService::new(db.clone(), storage.clone());
         Self {
             db,
@@ -74,6 +83,7 @@ impl RustupProxyService {
             client_base_url: None,
             integrity_resolver: None,
             health,
+            runtime,
         }
     }
 
@@ -81,6 +91,19 @@ impl RustupProxyService {
     pub fn with_health(mut self, health: Arc<ProxyHealthRegistry>) -> Self {
         self.fetcher = self.fetcher.with_health(Arc::clone(&health));
         self.health = health;
+        self
+    }
+
+    /// 注入共享的代理运行期状态。
+    pub fn with_runtime(mut self, runtime: Arc<ProxyRuntime>) -> Self {
+        self.fetcher = ProxyFetcher::with_runtime(
+            self.db.clone(),
+            self.config.clone(),
+            self.storage.clone(),
+            Arc::clone(&runtime),
+        )
+        .with_health(Arc::clone(&self.health));
+        self.runtime = runtime;
         self
     }
 
@@ -184,13 +207,15 @@ impl RustupProxyService {
     /// update 通道：rustup 自更新文件。
     pub async fn update(&self, path: &str) -> Result<RustupProxyResponse, AppError> {
         let normalized = normalize_proxy_path(path)?;
+        let cache_path = normalize_platform_slash_path(&normalized);
         let request = ProxyCacheRequest::new(
             ProxyCacheNamespace::RustupUpdate,
             RUSTUP_REPOSITORY_CODE,
             crate::path::UPDATE_CACHE_ROOT,
-            normalized.as_str(),
+            cache_path.as_str(),
             Some(RUSTUP_MEDIA_TYPE),
-        )?;
+        )?
+        .with_upstream_path(normalized.as_str());
         let endpoints = self.endpoints(ProxyEndpointKind::RustupUpdate).await?;
         let result = self
             .fetcher
@@ -205,7 +230,7 @@ impl RustupProxyService {
         let registered = result.domain_registration_required;
         if registered {
             self.registry
-                .register_proxy_cached(&normalized, &result.stored)
+                .register_proxy_cached(&cache_path, &result.stored)
                 .await?;
             self.fetcher
                 .metadata()
@@ -219,7 +244,7 @@ impl RustupProxyService {
         }
         Ok(RustupProxyResponse {
             path: self.storage.resolve(&result.stored.relative_path)?,
-            file_name: file_name_of(&normalized),
+            file_name: file_name_of(&cache_path),
             content_type: RUSTUP_MEDIA_TYPE.to_owned(),
             etag: Some(format!("\"{}\"", result.stored.sha256)),
             registered,
@@ -453,8 +478,12 @@ impl RustupProxyService {
         &self,
         kind: ProxyEndpointKind,
     ) -> Result<Vec<EffectiveProxyEndpoint>, AppError> {
-        let service = ProxyService::new(self.db.clone(), self.config.clone())?
-            .with_health(Arc::clone(&self.health));
+        let service = ProxyService::with_runtime(
+            self.db.clone(),
+            self.config.clone(),
+            Arc::clone(&self.runtime),
+        )?
+        .with_health(Arc::clone(&self.health));
         let repository_code = normalize_proxy_repository_code(&self.config);
         service.effective_endpoints(&repository_code, kind).await
     }

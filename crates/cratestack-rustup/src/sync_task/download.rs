@@ -43,6 +43,7 @@ impl RustupSyncTaskService {
                 .await;
         }
         EnvironmentService::with_database(self.config.clone(), self.db.clone())
+            .with_probe_cache(self.runtime.probe_cache())
             .require_online_rustup_allowed()
             .await?;
         let temp_relative = PathBuf::from(DOWNLOAD_TMP_ROOT)
@@ -233,7 +234,7 @@ impl RustupSyncTaskService {
             .ok_or_else(|| AppError::new(ErrorCode::CargoRepositoryZipMissingEntry))?;
         let upstream_path = crate::path::dist_upstream_path(root, request_path);
         let url = build_upstream_uri(root, &upstream_path)?;
-        let client = cratestack_platform::proxy::http_client::client(endpoint)?;
+        let client = self.runtime.client(endpoint)?;
         let existing = tokio::fs::metadata(temp_path)
             .await
             .map(|meta| meta.len())

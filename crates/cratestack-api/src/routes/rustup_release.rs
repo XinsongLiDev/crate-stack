@@ -47,7 +47,8 @@ fn service(state: &AppState) -> Result<RustupReleaseService, ApiError> {
         state.storage().clone(),
         state.config().clone(),
     )
-    .with_health(Arc::clone(state.proxy_health())))
+    .with_health(Arc::clone(state.proxy_health()))
+    .with_runtime(Arc::clone(state.proxy_runtime())))
 }
 
 /// 分页查询发布版本：GET /api/rustup/releases。
@@ -100,7 +101,8 @@ async fn sync_official(
             EnvironmentService::with_database(state.config().clone(), database.clone())
         }
         None => EnvironmentService::new(state.config().clone()),
-    };
+    }
+    .with_probe_cache(state.proxy_runtime().probe_cache());
     environment.require_online_rustup_allowed().await?;
     let data = service(&state)?.sync_official().await?;
     Ok(Json(ApiResult::ok(

@@ -46,9 +46,7 @@ use crate::channel_service::POINTER_STATUS_PROMOTED;
 use crate::channel_service::{PromoteRustupChannelRequest, RustupChannelService};
 use crate::digest::normalize_sha256;
 use crate::manifest::parse_manifest;
-use crate::path::{
-    CLIENT_MANIFEST_DIRECTORY, DIST_CACHE_ROOT, DIST_DIRECTORY, dist_cache_path, parse_identity,
-};
+use crate::path::{CLIENT_MANIFEST_DIRECTORY, DIST_CACHE_ROOT, DIST_DIRECTORY, dist_cache_path};
 use crate::registry::{
     ARTIFACT_KIND_RUSTUP_FILE, ARTIFACT_SOURCE_PROXY_CACHE, RUSTUP_CONTENT_TYPE,
 };
@@ -142,6 +140,16 @@ impl RustupLocalScanService {
     /// 数据库连接。
     pub fn db(&self) -> &DatabaseConnection {
         &self.db
+    }
+
+    /// 注入共享的 SHA-256 内存副本，使清理任务能失效扫描与导入持有的缓存。
+    #[must_use]
+    pub fn with_sha256_memory(
+        mut self,
+        memory: cratestack_platform::sha256_cache::Sha256MemoryCache,
+    ) -> Self {
+        self.sha256 = self.sha256.with_memory_cache(memory);
+        self
     }
 
     /// 本地存储。
@@ -261,7 +269,7 @@ impl RustupLocalScanService {
         }
         let importer = RustupRepositoryV2Importer::new(self.db.clone(), self.storage.clone())
             .with_capacity(Some(self.config.import_capacity.clone()))
-            .with_config(&self.config);
+            .with_sha256_cache(self.sha256.clone());
         let responses = importer.import_bundle(file.to_path_buf(), None).await?;
         let imported: i64 = responses.iter().map(|item| item.imported_files).sum();
         let skipped: i64 = responses.iter().map(|item| item.skipped_files).sum();
@@ -317,7 +325,7 @@ impl RustupLocalScanService {
         let consumed: Vec<PathBuf> = volume_paths.iter().map(|(_, path)| path.clone()).collect();
         let importer = RustupRepositoryV2Importer::new(self.db.clone(), self.storage.clone())
             .with_capacity(Some(self.config.import_capacity.clone()))
-            .with_config(&self.config);
+            .with_sha256_cache(self.sha256.clone());
         let responses = importer
             .import_multi_volume(manifest_path.to_path_buf(), volume_paths, None)
             .await?;

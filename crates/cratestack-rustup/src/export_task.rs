@@ -24,13 +24,13 @@ use crate::bundle::{
     RustupVersionChainSelection, RustupVersionChainSelector, normalize_archive_formats,
     resolve_export_mode,
 };
-use utoipa::ToSchema;
 
 /// 导出任务产物下载文件名最大长度。
 const MAX_FILE_NAME_LENGTH: usize = 255;
 
 /// 创建 rustup 导出任务的请求。
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase", default, deny_unknown_fields)]
 pub struct CreateRustupExportTaskRequest {
     /// 选择模式 code，缺省为全部。
@@ -74,7 +74,8 @@ pub struct NormalizedRustupExportRequest {
 }
 
 /// 导出产物描述。
-#[derive(ToSchema, Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct RustupExportArtifact {
     /// 产物类型 code：1 单卷、2 多卷清单、3 分卷。
@@ -90,7 +91,8 @@ pub struct RustupExportArtifact {
 }
 
 /// 导出任务结果，写入 `job.result_json`。
-#[derive(ToSchema, Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct RustupExportTaskResult {
     /// 主产物存储相对路径。
@@ -140,6 +142,8 @@ pub struct RustupExportTaskService {
     storage: LocalStorage,
     export: RustupRepositoryExportService,
     queue: Option<std::sync::Arc<JobQueue>>,
+    capacity: std::sync::Arc<cratestack_infra::ExportCapacityGuard>,
+    config: cratestack_config::Config,
 }
 
 impl RustupExportTaskService {
@@ -153,11 +157,34 @@ impl RustupExportTaskService {
         let planner =
             RustupRepositoryExportPlanner::new(db.clone(), storage.clone()).with_config(config);
         Self {
-            export: RustupRepositoryExportService::new(planner, storage.clone(), capacity),
+            export: RustupRepositoryExportService::new(
+                planner,
+                storage.clone(),
+                std::sync::Arc::clone(&capacity),
+            ),
             db,
             storage,
             queue: None,
+            capacity,
+            config: config.clone(),
         }
+    }
+
+    /// 注入共享的 SHA-256 摘要缓存，重建导出计划器。
+    #[must_use]
+    pub fn with_sha256_cache(
+        mut self,
+        cache: cratestack_platform::sha256_cache::Sha256MtimeCache,
+    ) -> Self {
+        let planner = RustupRepositoryExportPlanner::new(self.db.clone(), self.storage.clone())
+            .with_config(&self.config)
+            .with_sha256_cache(cache);
+        self.export = RustupRepositoryExportService::new(
+            planner,
+            self.storage.clone(),
+            std::sync::Arc::clone(&self.capacity),
+        );
+        self
     }
 
     /// 注入任务队列；未注入时回退为直接 spawn。

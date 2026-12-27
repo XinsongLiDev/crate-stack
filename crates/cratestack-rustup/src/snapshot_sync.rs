@@ -18,7 +18,7 @@ use cratestack_infra::storage::LocalStorage;
 use cratestack_infra::transaction_write;
 use cratestack_platform::proxy::{
     EffectiveProxyEndpoint, ProxyCacheNamespace, ProxyCacheRequest, ProxyFetcher,
-    ProxyHealthRegistry,
+    ProxyHealthRegistry, ProxyRuntime,
 };
 use sea_orm::sea_query::Expr;
 use sea_orm::{
@@ -26,6 +26,7 @@ use sea_orm::{
     EntityTrait, FromQueryResult, QueryFilter, Set, Statement,
 };
 
+use crate::digest::normalize_hash;
 use crate::manifest::{
     DIST_MANIFEST_SCAN_DEPTH, RustupManifest, RustupManifestFile, RustupManifestMatrixEntry,
     collect_manifests, parse_manifest,
@@ -96,20 +97,28 @@ pub struct RustupSnapshotOnlineSyncService {
     config: Config,
     fetcher: ProxyFetcher,
     health: Arc<ProxyHealthRegistry>,
+    runtime: Arc<ProxyRuntime>,
 }
 
 impl RustupSnapshotOnlineSyncService {
     /// 构造服务。
     pub fn new(db: DatabaseConnection, config: Config, storage: LocalStorage) -> Self {
         let health = Arc::new(ProxyHealthRegistry::from_config(&config.proxy.health));
-        let fetcher = ProxyFetcher::new(db.clone(), config.clone(), storage.clone())
-            .with_health(Arc::clone(&health));
+        let runtime = ProxyRuntime::from_config(&config);
+        let fetcher = ProxyFetcher::with_runtime(
+            db.clone(),
+            config.clone(),
+            storage.clone(),
+            Arc::clone(&runtime),
+        )
+        .with_health(Arc::clone(&health));
         Self {
             db,
             storage,
             config,
             fetcher,
             health,
+            runtime,
         }
     }
 
@@ -117,6 +126,19 @@ impl RustupSnapshotOnlineSyncService {
     pub fn with_health(mut self, health: Arc<ProxyHealthRegistry>) -> Self {
         self.fetcher = self.fetcher.with_health(Arc::clone(&health));
         self.health = health;
+        self
+    }
+
+    /// 注入共享的代理运行期状态。
+    pub fn with_runtime(mut self, runtime: Arc<ProxyRuntime>) -> Self {
+        self.fetcher = ProxyFetcher::with_runtime(
+            self.db.clone(),
+            self.config.clone(),
+            self.storage.clone(),
+            Arc::clone(&runtime),
+        )
+        .with_health(Arc::clone(&self.health));
+        self.runtime = runtime;
         self
     }
 
@@ -179,7 +201,8 @@ impl RustupSnapshotOnlineSyncService {
                 self.config.clone(),
                 self.storage.clone(),
             )
-            .with_health(Arc::clone(&self.health));
+            .with_health(Arc::clone(&self.health))
+            .with_runtime(Arc::clone(&self.runtime));
             let rustup_version = service
                 .sync(
                     &request.host_triples,
@@ -1024,13 +1047,6 @@ pub fn resolve_mode(code: Option<i32>) -> Result<i32, AppError> {
             "rustup 快照模式不合法",
         )),
     }
-}
-
-/// 摘要归一化：空白转 None，其余 trim + 小写。
-pub fn normalize_hash(raw: Option<&str>) -> Option<String> {
-    raw.map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(|value| value.to_ascii_lowercase())
 }
 
 fn join_error(error: tokio::task::JoinError) -> AppError {

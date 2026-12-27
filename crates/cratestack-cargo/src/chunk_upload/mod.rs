@@ -12,14 +12,13 @@ use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicI32, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 use chrono::{DateTime, Utc};
 use sea_orm::DatabaseConnection;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use utoipa::ToSchema;
 
 use cratestack_common::{AppError, ErrorCode};
 use cratestack_config::{CargoImportConfig, ChunkUploadConfig};
@@ -60,10 +59,39 @@ const CHUNKS_DIR: &str = "chunks";
 /// 合并后的离线包文件名。
 const MERGED_FILE: &str = "bundle.zip";
 
-/// 进程内正在完成的会话集合，防止同一会话并发提交。
-fn completing_uploads() -> &'static Mutex<HashSet<String>> {
-    static COMPLETING: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
-    COMPLETING.get_or_init(|| Mutex::new(HashSet::new()))
+/// 分片上传在进程内共享的协调状态。
+///
+/// 默认随服务私有；应用通过 [`ChunkUploadService::with_shared_state`] 注入同一实例，
+/// 让所有请求与后台清理任务共享清单锁和正在完成集合。
+#[derive(Debug, Default)]
+pub struct ChunkUploadSharedState {
+    manifest_lock: Mutex<()>,
+    completing: Mutex<HashSet<String>>,
+}
+
+impl ChunkUploadSharedState {
+    /// 取得清单写入锁，串行化同一服务进程内的 manifest 读改写入。
+    pub(super) fn lock_manifest(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.manifest_lock
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+    }
+
+    /// 登记正在完成的会话；已存在时返回 false。
+    pub(super) fn insert_completing(&self, upload_id: &str) -> bool {
+        self.completing
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .insert(upload_id.to_owned())
+    }
+
+    /// 移除正在完成的会话标记。
+    pub(super) fn remove_completing(&self, upload_id: &str) {
+        self.completing
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .remove(upload_id);
+    }
 }
 
 /// 提交后台任务失败时把任务写成失败终态，写入失败只记日志。
@@ -77,7 +105,8 @@ async fn mark_dispatch_failed(db: &DatabaseConnection, job_id: i64, message: &st
 }
 
 /// 创建分片上传会话请求。
-#[derive(Debug, Clone, Default, Deserialize, ToSchema)]
+#[derive(Debug, Clone, Default, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct CreateChunkUploadRequest {
     /// 上传类型，当前仅支持 5（仓库级离线包）。
@@ -157,7 +186,8 @@ pub struct ChunkUploadSessionManifest {
 }
 
 /// 分片上传会话视图。
-#[derive(ToSchema, Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct ChunkUploadSessionResponse {
     /// 会话 ID。
@@ -184,7 +214,8 @@ pub struct ChunkUploadSessionResponse {
 }
 
 /// 分片上传结果。
-#[derive(ToSchema, Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct ChunkUploadPartResponse {
     /// 会话 ID。
@@ -229,6 +260,7 @@ pub struct ChunkUploadService {
     config: ChunkUploadConfig,
     import: CargoImportConfig,
     queue: Option<std::sync::Arc<JobQueue>>,
+    shared: std::sync::Arc<ChunkUploadSharedState>,
 }
 
 impl ChunkUploadService {
@@ -245,7 +277,14 @@ impl ChunkUploadService {
             config,
             import,
             queue: None,
+            shared: std::sync::Arc::new(ChunkUploadSharedState::default()),
         }
+    }
+
+    /// 注入进程内共享的上传协调状态。
+    pub fn with_shared_state(mut self, shared: std::sync::Arc<ChunkUploadSharedState>) -> Self {
+        self.shared = shared;
+        self
     }
 
     /// 注入任务队列；未注入时回退为直接 spawn。
@@ -391,8 +430,9 @@ impl ChunkUploadService {
         validate_upload_id(upload_id)?;
         let storage = self.storage.clone();
         let upload_id = upload_id.to_owned();
+        let shared = std::sync::Arc::clone(&self.shared);
         tokio::task::spawn_blocking(move || {
-            let result = store_chunk(&storage, &upload_id, chunk_index, &source);
+            let result = store_chunk(&storage, &upload_id, chunk_index, &source, &shared);
             // 临时文件无论成功与否都不再保留。
             if let Err(error) = fs::remove_file(&source)
                 && error.kind() != std::io::ErrorKind::NotFound
@@ -420,8 +460,7 @@ impl ChunkUploadService {
         .map_err(join_error)??;
 
         {
-            let mut completing = lock_completing();
-            if !completing.insert(manifest.upload_id.clone()) {
+            if !self.shared.insert_completing(&manifest.upload_id) {
                 return Err(AppError::with_message(
                     ErrorCode::ArtifactDuplicate,
                     "分片上传正在完成，请查询任务状态",
@@ -441,7 +480,7 @@ impl ChunkUploadService {
         {
             Ok(job) => job,
             Err(error) => {
-                remove_completing(&manifest.upload_id);
+                self.shared.remove_completing(&manifest.upload_id);
                 tracing::error!(%error, "创建仓库导入任务失败");
                 return Err(AppError::with_message(
                     ErrorCode::InternalError,
@@ -460,7 +499,7 @@ impl ChunkUploadService {
     /// 不回退 tokio::spawn，避免绕过 worker 数与并发上限。
     async fn dispatch(&self, job_id: i64, upload_id: String) -> Result<(), AppError> {
         let Some(queue) = self.queue.as_ref() else {
-            remove_completing(&upload_id);
+            self.shared.remove_completing(&upload_id);
             let message = "提交仓库导入任务失败：任务队列未启用，请重试";
             mark_dispatch_failed(&self.db, job_id, message).await;
             return Err(AppError::with_message(
@@ -470,7 +509,7 @@ impl ChunkUploadService {
         };
         if let Err(error) = queue.submit(JobTask::new(job_id, JobType::Import)) {
             tracing::error!(%error, job_id, "后台导入任务无法提交");
-            remove_completing(&upload_id);
+            self.shared.remove_completing(&upload_id);
             let message = "提交仓库导入任务失败，请重试";
             mark_dispatch_failed(&self.db, job_id, message).await;
             return Err(AppError::with_message(
@@ -505,7 +544,7 @@ impl ChunkUploadService {
     /// 无论成功或失败都释放完成态占位；失败时返回 Err 交给队列按重试预算重投。
     pub async fn run_complete(&self, job_id: i64, upload_id: String) -> Result<(), AppError> {
         let result = self.run_complete_inner(job_id, &upload_id).await;
-        remove_completing(&upload_id);
+        self.shared.remove_completing(&upload_id);
         if let Err(error) = &result {
             tracing::error!(%error, job_id, "仓库离线包导入失败");
             let message = safe_message(error);

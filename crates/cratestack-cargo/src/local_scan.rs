@@ -191,7 +191,8 @@ impl LocalScanFileType {
 }
 
 /// 扫描请求。
-#[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct LocalScanRequest {
     /// 可选根目录；正式存储扫描只允许使用配置目录。
@@ -210,7 +211,8 @@ impl LocalScanRequest {
 }
 
 /// 创建本地扫描任务请求。
-#[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CreateLocalScanTaskRequest {
     /// 扫描类型 code。
@@ -232,7 +234,8 @@ impl CreateLocalScanTaskRequest {
 }
 
 /// 单条扫描结果。
-#[derive(ToSchema, Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct LocalScanItemResponse {
     /// 文件路径或逻辑标识。
@@ -246,7 +249,8 @@ pub struct LocalScanItemResponse {
 }
 
 /// 扫描响应。
-#[derive(ToSchema, Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct LocalScanResponse {
     /// 扫描类型 code。
@@ -282,7 +286,8 @@ pub struct LocalScanResponse {
 }
 
 /// 扫描配置响应。
-#[derive(ToSchema, Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct LocalScanConfigResponse {
     /// 是否启用定时扫描。
@@ -592,6 +597,16 @@ impl LocalScanService {
         &self.sha256
     }
 
+    /// 注入共享的 SHA-256 内存副本，使清理任务能失效本地扫描持有的缓存。
+    #[must_use]
+    pub fn with_sha256_memory(
+        mut self,
+        memory: cratestack_platform::sha256_cache::Sha256MemoryCache,
+    ) -> Self {
+        self.sha256 = self.sha256.with_memory_cache(memory);
+        self
+    }
+
     /// 注入 rustup 域扫描委托；未注入时 rustup 步骤以 skipped 条目说明。
     pub fn with_rustup(mut self, rustup: Option<std::sync::Arc<dyn RustupScanDelegate>>) -> Self {
         self.rustup = rustup;
@@ -655,7 +670,6 @@ enum ArchiveOutcome {
 mod helpers;
 
 use helpers::*;
-use utoipa::ToSchema;
 
 #[cfg(test)]
 mod tests {

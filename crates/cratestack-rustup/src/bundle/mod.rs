@@ -12,7 +12,6 @@ use cratestack_common::{
 };
 
 use crate::version::normalize_version;
-use utoipa::ToSchema;
 
 pub mod exporter;
 pub mod groups;
@@ -30,7 +29,7 @@ pub use planner::{
     RustupReleaseCatalogEntryRecord, RustupRepositoryExportPlanner, SnapshotBundle,
     UPDATE_CACHE_ROOT_PATH, resolve_export_mode,
 };
-pub use upload::RustupMultiVolumeUploadService;
+pub use upload::{RustupMultiVolumeUploadService, RustupUploadSharedState};
 
 /// 离线包内固定使用的 channel 名称。
 pub const VERSION_CHANNEL: &str = "version";
@@ -108,7 +107,8 @@ pub const IMPORT_STAGING_DIRECTORY: &str = "rustup/imports/staging";
 pub const METADATA_TMP_DIRECTORY: &str = "tmp";
 
 /// 导出筛选条件。
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase", default, deny_unknown_fields)]
 pub struct RustupRepositoryExportSelection {
     /// 选择模式，缺省为全部。
@@ -128,7 +128,8 @@ pub struct RustupRepositoryExportSelection {
 }
 
 /// 导入筛选条件。
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase", default, deny_unknown_fields)]
 pub struct RustupRepositoryImportSelection {
     /// 版本链选择。
@@ -138,7 +139,8 @@ pub struct RustupRepositoryImportSelection {
 }
 
 /// 单版本发布链选择。
-#[derive(ToSchema, Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase", default, deny_unknown_fields)]
 pub struct RustupVersionChainSelection {
     /// 精确 Rust 版本。
@@ -373,7 +375,8 @@ pub struct RustupSnapshotBundleMatrixEntry {
 }
 
 /// 多卷清单。
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct RustupRepositoryV2MultiVolumeManifest {
     /// 格式标识。
@@ -389,7 +392,8 @@ pub struct RustupRepositoryV2MultiVolumeManifest {
 }
 
 /// 分卷元数据。
-#[derive(ToSchema, Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase", default, deny_unknown_fields)]
 pub struct RustupRepositoryV2VolumeMetadata {
     /// 卷序号，从 0 开始。
@@ -417,7 +421,8 @@ pub struct RustupRepositoryCacheFile {
 }
 
 /// 快照导入结果。
-#[derive(ToSchema, Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct RustupSnapshotImportResponse {
     /// 快照 ID。
@@ -442,7 +447,8 @@ pub struct RustupSnapshotImportResponse {
 }
 
 /// 多卷导出结果。
-#[derive(ToSchema, Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct RustupRepositoryMultiVolumeExportResponse {
     /// 清单相对路径。
@@ -474,7 +480,8 @@ pub struct RustupRepositoryMultiVolumeExportResponse {
 }
 
 /// 多卷上传会话创建请求。
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase", default, deny_unknown_fields)]
 pub struct RustupMultiVolumeUploadSessionRequest {
     /// 多卷清单。
@@ -484,7 +491,8 @@ pub struct RustupMultiVolumeUploadSessionRequest {
 }
 
 /// 多卷上传会话响应。
-#[derive(ToSchema, Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct RustupMultiVolumeUploadSessionResponse {
     /// 上传会话 ID。
@@ -494,7 +502,8 @@ pub struct RustupMultiVolumeUploadSessionResponse {
 }
 
 /// 单个分卷的分片上传进度。
-#[derive(ToSchema, Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct RustupVolumeChunkProgressResponse {
     /// 已落盘的分片索引，升序去重，供断点续传跳过。

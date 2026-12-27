@@ -28,9 +28,6 @@ pub async fn install(state: Arc<AppState>) -> Result<Arc<AppState>, AppError> {
             .with_source(error)
         })??;
     let registry = Arc::new(registry);
-    if !cratestack_platform::proxy::install_presets(Arc::clone(&registry)) {
-        tracing::warn!("代理镜像预设已存在，本次加载结果不覆盖进程级注册表");
-    }
     tracing::info!(
         source = registry.source().as_str(),
         count = registry.len(),

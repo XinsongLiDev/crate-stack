@@ -1,14 +1,12 @@
-//! 网络环境探测的进程级缓存与 single-flight 协调。
+//! 网络环境探测的共享缓存与 single-flight 协调。
 //!
 //! 探测结果按配置指纹缓存 `deployment.probe_cache_ttl_ms`，并发调用按同一键
-//! single-flight。这些状态必须全进程共享：`EnvironmentService` 会在每个请求里
-//! 重新构造，若缓存挂在实例上，每次请求都会重新探测上游。
-//!
-//! 需要隔离状态的场景（测试）可以直接构造 [`ProbeCache::new`]，再用
-//! [`super::EnvironmentService::with_probe_cache`] 注入，不要走 [`shared`]。
+//! single-flight。`EnvironmentService` 会在每个请求里重新构造，API 层通过
+//! `ProxyRuntime` 持有唯一的 [`ProbeCache`] 并注入，保证全进程共享同一份结果。
+//! 单独构造服务或测试可直接使用 [`ProbeCache::new`] 得到隔离实例。
 
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 
 use chrono::{DateTime, Utc};
 
@@ -77,12 +75,6 @@ impl ProbeCache {
                 .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))),
         )
     }
-}
-
-/// 进程级缓存句柄。
-pub fn shared() -> Arc<ProbeCache> {
-    static SHARED: OnceLock<Arc<ProbeCache>> = OnceLock::new();
-    Arc::clone(SHARED.get_or_init(|| Arc::new(ProbeCache::new())))
 }
 
 /// 取锁：缓存只保存可重建的探测结果，中毒后直接沿用内部数据。

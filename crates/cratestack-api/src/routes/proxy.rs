@@ -54,10 +54,10 @@ pub fn routes() -> DocumentedRoutes {
 
 /// 取代理仓库域服务。
 fn service(state: &AppState) -> Result<ProxyService, ApiError> {
-    ProxyService::with_presets(
+    ProxyService::with_runtime(
         state.require_database()?.clone(),
         state.config().clone(),
-        Arc::clone(state.proxy_presets()),
+        Arc::clone(state.proxy_runtime()),
     )
     .map(|service| service.with_health(Arc::clone(state.proxy_health())))
     .map_err(ApiError::from)
@@ -171,10 +171,9 @@ async fn discover(
     Json(request): Json<DiscoverProxyUpstreamRequest>,
 ) -> Result<Json<ApiResult<ProxyUpstreamDiscoveryView>>, ApiError> {
     // 上游发现只依赖预设注册表与 HTTP 客户端，不需要数据库连接。
-    let discovery = cratestack_platform::proxy::UpstreamDiscovery::with_presets(Arc::clone(
-        state.proxy_presets(),
-    ))
-    .map_err(ApiError::from)?;
+    let discovery =
+        cratestack_platform::proxy::UpstreamDiscovery::with_presets(state.proxy_presets())
+            .map_err(ApiError::from)?;
     let data = discovery.discover(&request.url).await?;
     Ok(Json(ApiResult::ok(
         data,

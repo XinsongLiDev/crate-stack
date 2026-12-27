@@ -106,7 +106,8 @@ fn version_platforms_service(state: &AppState) -> Result<RustupVersionPlatformsS
         state.storage().clone(),
     )
     .with_health(Arc::clone(state.proxy_health()))
-    .with_cache(Arc::clone(state.rustup_version_platforms_cache())))
+    .with_cache(Arc::clone(state.rustup_version_platforms_cache()))
+    .with_runtime(Arc::clone(state.proxy_runtime())))
 }
 
 /// 查询指定版本可用的主机平台、目标平台与组件：GET /api/rustup/versions/{version}/platforms。

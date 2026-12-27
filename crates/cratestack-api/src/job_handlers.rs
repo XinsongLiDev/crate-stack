@@ -55,6 +55,9 @@ pub fn register_handlers(state: &Arc<AppState>) {
     let cache = SearchCacheInvalidator::from_state(state);
     let capacity = Arc::clone(state.export_capacity());
     let cargo_index = state.cargo_index().cloned();
+    let chunk_upload_state = Arc::clone(state.chunk_upload_state());
+    let rustup_upload_state = Arc::clone(state.rustup_upload_state());
+    let sha256_memory = state.sha256_memory().clone();
 
     register_chunk_upload(
         &queue,
@@ -63,6 +66,7 @@ pub fn register_handlers(state: &Arc<AppState>) {
         config,
         &cache,
         cargo_index.clone(),
+        chunk_upload_state,
     );
     register_local_scan(
         &queue,
@@ -71,6 +75,7 @@ pub fn register_handlers(state: &Arc<AppState>) {
         config,
         &cache,
         cargo_index.clone(),
+        sha256_memory.clone(),
     );
     register_cargo_export(&queue, &database, &storage, &capacity);
     register_crate_import(
@@ -82,17 +87,31 @@ pub fn register_handlers(state: &Arc<AppState>) {
         cargo_index.clone(),
     );
     register_bundle_pack(&queue, &database, &storage, &capacity);
-    register_rustup_export(&queue, &database, &storage, config, &capacity);
-    register_rustup_import(&queue, &database, &storage, config, &cache);
-    register_rustup_sync(
+    register_rustup_export(
+        &queue,
+        &database,
+        &storage,
+        config,
+        &capacity,
+        sha256_memory.clone(),
+    );
+    register_rustup_import(
         &queue,
         &database,
         &storage,
         config,
         &cache,
-        Arc::clone(state.rustup_dirty_counters()),
-        Arc::clone(state.proxy_health()),
+        rustup_upload_state,
+        sha256_memory,
     );
+    let sync_service = match state.rustup_sync_task_service() {
+        Ok(service) => service,
+        Err(error) => {
+            tracing::error!(%error, "构造 rustup 同步任务服务失败，跳过处理器注册");
+            return;
+        }
+    };
+    register_rustup_sync(&queue, &cache, sync_service);
 
     tracing::info!(
         handlers = queue.stats().handlers,
@@ -109,13 +128,16 @@ fn register_chunk_upload(
     config: &cratestack_config::Config,
     cache: &SearchCacheInvalidator,
     cargo_index: Option<Arc<crate::state::CargoIndex>>,
+    shared: Arc<cratestack_cargo::ChunkUploadSharedState>,
 ) {
     let service = ChunkUploadService::new(
         database.clone(),
         storage.clone(),
         config.chunk_upload.clone(),
         config.cargo.import.clone(),
-    );
+    )
+    .with_queue(Some(Arc::clone(queue)))
+    .with_shared_state(shared);
     let cache = cache.clone();
     let cargo_index = cargo_index.clone();
     queue.register(JobType::Import, move |task: JobTask| {
@@ -144,13 +166,16 @@ fn register_local_scan(
     config: &cratestack_config::Config,
     cache: &SearchCacheInvalidator,
     cargo_index: Option<Arc<crate::state::CargoIndex>>,
+    sha256_memory: cratestack_platform::Sha256MemoryCache,
 ) {
     let rustup = cratestack_rustup::RustupLocalScanService::new(
         database.clone(),
         storage.clone(),
         config.clone(),
-    );
+    )
+    .with_sha256_memory(sha256_memory.clone());
     let service = LocalScanService::new(database.clone(), storage.clone(), config.clone())
+        .with_sha256_memory(sha256_memory)
         .with_rustup(Some(std::sync::Arc::new(rustup)));
     for job_type in [
         JobType::LocalImportScan,
@@ -249,13 +274,19 @@ fn register_rustup_export(
     storage: &cratestack_infra::LocalStorage,
     config: &cratestack_config::Config,
     capacity: &Arc<cratestack_infra::ExportCapacityGuard>,
+    sha256_memory: cratestack_platform::Sha256MemoryCache,
 ) {
+    let sha256_cache =
+        cratestack_platform::Sha256MtimeCache::new(database.clone(), &config.local_scan)
+            .with_storage_root(storage.root())
+            .with_memory_cache(sha256_memory);
     let service = RustupExportTaskService::new(
         database.clone(),
         storage.clone(),
         config,
         Arc::clone(capacity),
-    );
+    )
+    .with_sha256_cache(sha256_cache);
     queue.register(JobType::Export, move |task: JobTask| {
         let service = service.clone();
         Box::pin(async move { service.run_export_task(task.job_id).await })
@@ -272,14 +303,22 @@ fn register_rustup_import(
     storage: &cratestack_infra::LocalStorage,
     config: &cratestack_config::Config,
     cache: &SearchCacheInvalidator,
+    shared: Arc<cratestack_rustup::bundle::RustupUploadSharedState>,
+    sha256_memory: cratestack_platform::Sha256MemoryCache,
 ) {
+    let sha256_cache =
+        cratestack_platform::Sha256MtimeCache::new(database.clone(), &config.local_scan)
+            .with_storage_root(storage.root())
+            .with_memory_cache(sha256_memory);
     let service = cratestack_rustup::bundle::RustupMultiVolumeUploadService::new(
         database.clone(),
         storage.clone(),
         config.chunk_upload.clone(),
     )
     .with_capacity(Some(config.import_capacity.clone()))
-    .with_config(config);
+    .with_config(config)
+    .with_sha256_cache(sha256_cache)
+    .with_shared_state(shared);
     let cache = cache.clone();
     queue.register(JobType::RustupImport, move |task: JobTask| {
         let service = service.clone();
@@ -297,16 +336,9 @@ fn register_rustup_import(
 /// 投递时 job_id 承载同步任务 ID，payload 承载本次运行的 run_token。
 fn register_rustup_sync(
     queue: &Arc<JobQueue>,
-    database: &sea_orm::DatabaseConnection,
-    storage: &cratestack_infra::LocalStorage,
-    config: &cratestack_config::Config,
     cache: &SearchCacheInvalidator,
-    dirty: Arc<cratestack_rustup::DirtyCounterTasks>,
-    health: Arc<cratestack_platform::proxy::ProxyHealthRegistry>,
+    service: RustupSyncTaskService,
 ) {
-    let service = RustupSyncTaskService::new(database.clone(), config.clone(), storage.clone())
-        .with_dirty_tasks(dirty)
-        .with_health(health);
     let cache = cache.clone();
     let hook_service = service.clone();
     queue.register(JobType::RustupSync, move |task: JobTask| {
@@ -370,6 +402,10 @@ pub async fn recover_pending(state: &Arc<AppState>) {
         config_value.clone(),
         state.storage().clone(),
     );
+    let sync_service = sync_service
+        .with_health(Arc::clone(state.proxy_health()))
+        .with_runtime(Arc::clone(state.proxy_runtime()))
+        .with_download_limiter(Arc::clone(state.rustup_download_limiter()));
     match sync_service
         .recover_interrupted_tasks(config_value.job_queue.recover_lookback_ms)
         .await

@@ -13,7 +13,7 @@ use std::collections::{BTreeSet, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicI32, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 use sea_orm::DatabaseConnection;
@@ -54,10 +54,31 @@ const VOLUME_SUFFIX: &str = ".tar";
 /// 卷内分片暂存后缀：分片落盘为 `{index}.tar.part.{chunk}`，整卷暂存名为 `{index}.tar.part.tmp-{uuid}`。
 const VOLUME_PART_SUFFIX: &str = "part";
 
-/// 完成导入的会话集合，防止同一会话并发提交两次导入。
-fn completing_sessions() -> &'static Mutex<HashSet<String>> {
-    static COMPLETING: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
-    COMPLETING.get_or_init(|| Mutex::new(HashSet::new()))
+/// 多卷上传在进程内共享的完成协调状态。
+///
+/// 默认随服务私有；应用通过 [`RustupMultiVolumeUploadService::with_shared_state`]
+/// 注入同一实例，防止不同请求实例并发提交同一会话。
+#[derive(Debug, Default)]
+pub struct RustupUploadSharedState {
+    completing: Mutex<HashSet<String>>,
+}
+
+impl RustupUploadSharedState {
+    /// 登记正在导入的会话；已存在时返回 false。
+    pub(super) fn insert_completing(&self, upload_id: &str) -> bool {
+        self.completing
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .insert(upload_id.to_owned())
+    }
+
+    /// 移除正在导入的会话标记。
+    pub(super) fn remove_completing(&self, upload_id: &str) {
+        self.completing
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .remove(upload_id);
+    }
 }
 
 /// rustup 多卷上传服务。
@@ -71,6 +92,7 @@ pub struct RustupMultiVolumeUploadService {
     chunk_size: i64,
     capacity: Option<ImportCapacityConfig>,
     queue: Option<Arc<JobQueue>>,
+    shared: Arc<RustupUploadSharedState>,
 }
 
 impl RustupMultiVolumeUploadService {
@@ -84,7 +106,14 @@ impl RustupMultiVolumeUploadService {
             chunk_size: i64::try_from(config.default_chunk_size).unwrap_or(i64::MAX),
             capacity: None,
             queue: None,
+            shared: Arc::new(RustupUploadSharedState::default()),
         }
+    }
+
+    /// 注入进程内共享的完成协调状态。
+    pub fn with_shared_state(mut self, shared: Arc<RustupUploadSharedState>) -> Self {
+        self.shared = shared;
+        self
     }
 
     /// 注入导入磁盘预检配置。
@@ -97,6 +126,16 @@ impl RustupMultiVolumeUploadService {
     /// 按配置注入 SHA-256 摘要缓存，供导入复用判定使用。
     pub fn with_config(mut self, config: &cratestack_config::Config) -> Self {
         self.importer = self.importer.with_config(config);
+        self
+    }
+
+    /// 注入共享的 SHA-256 摘要缓存。
+    #[must_use]
+    pub fn with_sha256_cache(
+        mut self,
+        cache: cratestack_platform::sha256_cache::Sha256MtimeCache,
+    ) -> Self {
+        self.importer = self.importer.with_sha256_cache(cache);
         self
     }
 
@@ -357,11 +396,7 @@ impl RustupMultiVolumeUploadService {
         tokio::task::spawn_blocking(move || prepare_complete(&storage, &upload_id_owned))
             .await
             .map_err(join_error)??;
-        if !completing_sessions()
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .insert(upload_id.to_owned())
-        {
+        if !self.shared.insert_completing(upload_id) {
             return Err(AppError::with_message(
                 ErrorCode::ArtifactDuplicate,
                 "多卷上传会话正在导入，请查询任务状态",
@@ -376,7 +411,7 @@ impl RustupMultiVolumeUploadService {
         {
             Ok(job) => job,
             Err(error) => {
-                remove_completing(upload_id);
+                self.shared.remove_completing(upload_id);
                 tracing::error!(%error, upload_id, "创建 rustup 导入任务失败");
                 return Err(AppError::with_message(
                     ErrorCode::InternalError,
@@ -418,7 +453,7 @@ impl RustupMultiVolumeUploadService {
     /// 无论成功或失败都释放完成态占位；失败时返回 Err 交给队列按重试预算重投。
     pub async fn run_complete(&self, job_id: i64, upload_id: String) -> Result<(), AppError> {
         let result = self.run_complete_inner(job_id, &upload_id).await;
-        remove_completing(&upload_id);
+        self.shared.remove_completing(&upload_id);
         if let Err(error) = &result {
             tracing::error!(%error, job_id, upload_id, "rustup 仓库多卷包导入失败");
             let message = error.message().to_owned();
@@ -480,7 +515,7 @@ impl RustupMultiVolumeUploadService {
     /// 不回退 tokio::spawn，避免绕过 worker 数与并发上限。
     async fn dispatch(&self, job_id: i64, upload_id: String) -> Result<(), AppError> {
         let Some(queue) = self.queue.as_ref() else {
-            remove_completing(&upload_id);
+            self.shared.remove_completing(&upload_id);
             let message = "提交 rustup 导入任务失败：任务队列未启用，请重试";
             mark_dispatch_failed(&self.db, job_id, message).await;
             return Err(AppError::with_message(
@@ -490,7 +525,7 @@ impl RustupMultiVolumeUploadService {
         };
         if let Err(error) = queue.submit(JobTask::new(job_id, JobType::RustupImport)) {
             tracing::error!(%error, job_id, "后台 rustup 导入任务无法提交");
-            remove_completing(&upload_id);
+            self.shared.remove_completing(&upload_id);
             let message = "提交 rustup 导入任务失败，请重试";
             mark_dispatch_failed(&self.db, job_id, message).await;
             return Err(AppError::with_message(

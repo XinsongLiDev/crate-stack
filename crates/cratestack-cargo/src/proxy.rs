@@ -16,7 +16,7 @@ use cratestack_infra::entity::{artifact, crate_version};
 use cratestack_infra::storage::{LocalStorage, StoredObject};
 use cratestack_platform::proxy::{
     ProxyCacheNamespace, ProxyCacheRequest, ProxyEndpointKind, ProxyFetcher, ProxyHealthRegistry,
-    ProxyService,
+    ProxyRuntime, ProxyService,
 };
 use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, Set};
 
@@ -60,19 +60,28 @@ pub struct CargoProxyIndexProvider {
     db: DatabaseConnection,
     config: Config,
     storage: LocalStorage,
+    runtime: Arc<ProxyRuntime>,
     health: Arc<ProxyHealthRegistry>,
 }
 
 impl CargoProxyIndexProvider {
     /// 构造提供者。
     pub fn new(db: DatabaseConnection, config: Config, storage: LocalStorage) -> Self {
+        let runtime = ProxyRuntime::from_config(&config);
         let health = Arc::new(ProxyHealthRegistry::from_config(&config.proxy.health));
         Self {
             db,
             config,
             storage,
+            runtime,
             health,
         }
+    }
+
+    /// 使用共享代理运行期状态。
+    pub fn with_runtime(mut self, runtime: Arc<ProxyRuntime>) -> Self {
+        self.runtime = runtime;
+        self
     }
 
     /// 注入共享的代理健康注册表。
@@ -108,8 +117,12 @@ impl CargoProxyIndexProvider {
         let registry = normalize_registry_code(registry_code)?;
         let crate_name = CargoIndexPath::crate_name_from_path(index_path)?;
         let normalized_path = CargoIndexPath::to_index_path(&crate_name)?;
-        let service = ProxyService::new(self.db.clone(), self.config.clone())?
-            .with_health(Arc::clone(&self.health));
+        let service = ProxyService::with_runtime(
+            self.db.clone(),
+            self.config.clone(),
+            Arc::clone(&self.runtime),
+        )?
+        .with_health(Arc::clone(&self.health));
         let endpoints = service
             .effective_endpoints(&registry, ProxyEndpointKind::CargoIndex)
             .await?;
@@ -126,8 +139,13 @@ impl CargoProxyIndexProvider {
             &normalized_path,
             Some(CARGO_INDEX_MEDIA_TYPE),
         )?;
-        let fetcher = ProxyFetcher::new(self.db.clone(), self.config.clone(), self.storage.clone())
-            .with_health(Arc::clone(&self.health));
+        let fetcher = ProxyFetcher::with_runtime(
+            self.db.clone(),
+            self.config.clone(),
+            self.storage.clone(),
+            Arc::clone(&self.runtime),
+        )
+        .with_health(Arc::clone(&self.health));
         let relative = request.cache_relative_path();
         if let Err(error) = fetcher.fetch_object(&request, &endpoints).await {
             if degrade && is_degradable(&error) {
@@ -198,19 +216,28 @@ pub struct CargoProxyCrateService {
     db: DatabaseConnection,
     config: Config,
     storage: LocalStorage,
+    runtime: Arc<ProxyRuntime>,
     health: Arc<ProxyHealthRegistry>,
 }
 
 impl CargoProxyCrateService {
     /// 构造服务。
     pub fn new(db: DatabaseConnection, config: Config, storage: LocalStorage) -> Self {
+        let runtime = ProxyRuntime::from_config(&config);
         let health = Arc::new(ProxyHealthRegistry::from_config(&config.proxy.health));
         Self {
             db,
             config,
             storage,
+            runtime,
             health,
         }
+    }
+
+    /// 使用共享代理运行期状态。
+    pub fn with_runtime(mut self, runtime: Arc<ProxyRuntime>) -> Self {
+        self.runtime = runtime;
+        self
     }
 
     /// 注入共享的代理健康注册表。
@@ -239,8 +266,12 @@ impl CargoProxyCrateService {
         let registry = normalize_registry_code(registry_code)?;
         let name = CargoIndexPath::parse_crate_name(crate_name)?;
         let version = version::validate(crate_version)?;
-        let service = ProxyService::new(self.db.clone(), self.config.clone())?
-            .with_health(Arc::clone(&self.health));
+        let service = ProxyService::with_runtime(
+            self.db.clone(),
+            self.config.clone(),
+            Arc::clone(&self.runtime),
+        )?
+        .with_health(Arc::clone(&self.health));
         let endpoints = service
             .effective_endpoints(&registry, ProxyEndpointKind::CargoCrates)
             .await?;
@@ -263,8 +294,13 @@ impl CargoProxyCrateService {
             Some(CRATE_MEDIA_TYPE),
         )?
         .with_expectations(None, checksum.as_deref());
-        let fetcher = ProxyFetcher::new(self.db.clone(), self.config.clone(), self.storage.clone())
-            .with_health(Arc::clone(&self.health));
+        let fetcher = ProxyFetcher::with_runtime(
+            self.db.clone(),
+            self.config.clone(),
+            self.storage.clone(),
+            Arc::clone(&self.runtime),
+        )
+        .with_health(Arc::clone(&self.health));
         let result = fetcher.fetch_object(&request, &endpoints).await?;
         let relative = request.cache_relative_path();
         let mut registered = false;

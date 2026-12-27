@@ -274,7 +274,8 @@ pub(super) async fn proxy_index(
     };
     let provider =
         CargoProxyIndexProvider::new(database, state.config().clone(), state.storage().clone())
-            .with_health(Arc::clone(state.proxy_health()));
+            .with_health(Arc::clone(state.proxy_health()))
+            .with_runtime(Arc::clone(state.proxy_runtime()));
     let upstream = match provider.fetch_index(&registry, &index_path).await {
         Ok(Some(upstream)) => upstream,
         Ok(None) => {
@@ -929,7 +930,8 @@ pub(super) fn proxy_crate_service(state: &AppState) -> Result<CargoProxyCrateSer
         state.config().clone(),
         state.storage().clone(),
     )
-    .with_health(Arc::clone(state.proxy_health())))
+    .with_health(Arc::clone(state.proxy_health()))
+    .with_runtime(Arc::clone(state.proxy_runtime())))
 }
 
 /// 构造 Cargo owner 业务服务。
@@ -980,7 +982,8 @@ async fn ensure_direct_upload_allowed(state: &AppState) -> Result<(), AppError> 
             EnvironmentService::with_database(state.config().clone(), database.clone())
         }
         None => EnvironmentService::new(state.config().clone()),
-    };
+    }
+    .with_probe_cache(state.proxy_runtime().probe_cache());
     environment.require_direct_upload_allowed().await
 }
 

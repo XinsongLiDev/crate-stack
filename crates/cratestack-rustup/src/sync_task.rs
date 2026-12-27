@@ -5,7 +5,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use chrono::{DateTime, FixedOffset};
@@ -26,7 +26,7 @@ use cratestack_platform::environment::EnvironmentService;
 use cratestack_platform::job::{JobLifecycle, JobQueue, JobStatus, JobTask, JobType};
 use cratestack_platform::proxy::support::build_upstream_uri;
 use cratestack_platform::proxy::{
-    EffectiveProxyEndpoint, ProxyEndpointKind, ProxyHealthRegistry, ProxyService,
+    EffectiveProxyEndpoint, ProxyEndpointKind, ProxyHealthRegistry, ProxyRuntime, ProxyService,
 };
 use cratestack_platform::repository::DEFAULT_RUSTUP_REPOSITORY_CODE;
 use sea_orm::sea_query::Expr;
@@ -39,6 +39,7 @@ use sha2::{Digest, Sha256};
 use tokio::io::AsyncWriteExt;
 use uuid::Uuid;
 
+use crate::digest::normalize_hash;
 use crate::path::{DIST_CACHE_ROOT, dist_cache_path, dist_request_path};
 use crate::registry::{
     ARTIFACT_SOURCE_SYNC, PACKAGE_FILE_STATUS_DOWNLOADED, PACKAGE_FILE_STATUS_FAILED,
@@ -46,10 +47,9 @@ use crate::registry::{
 };
 use crate::snapshot_sync::{
     RustupSnapshotOnlineSyncService, RustupSnapshotSyncRequest, SNAPSHOT_MODE_FULL,
-    SNAPSHOT_MODE_METADATA, SNAPSHOT_MODE_SELECTED, normalize_hash, resolve_mode,
+    SNAPSHOT_MODE_METADATA, SNAPSHOT_MODE_SELECTED, resolve_mode,
 };
 use crate::version::normalize_version;
-use utoipa::ToSchema;
 
 /// 任务状态：待运行。
 pub const TASK_STATUS_PENDING: i32 = 1;
@@ -142,14 +142,34 @@ const PREFIX_HASH_BUFFER_SIZE: usize = 1024 * 1024;
 
 /// 进程内按并发上限缓存的下载信号量。
 ///
-/// 旧实现用 `OnceLock` 在首次配置后永久固定上限，运行期改配置不生效；这里改为
 /// 以配置值为键缓存多实例：同一上限的任务共享同一个信号量，配置值变化后新上限
 /// 立即对新任务生效，正在进行的旧任务继续持有旧信号量直至释放。
-static DOWNLOAD_SEMAPHORES: OnceLock<Mutex<HashMap<usize, Arc<tokio::sync::Semaphore>>>> =
-    OnceLock::new();
+///
+/// 默认随 [`RustupSyncTaskService`] 私有；应用通过 `with_download_limiter` 注入共享实例，
+/// 让所有任务与队列处理器遵守同一进程级并发上限。
+#[derive(Debug, Default)]
+pub struct RustupDownloadLimiter {
+    semaphores: Mutex<HashMap<usize, Arc<tokio::sync::Semaphore>>>,
+}
+
+impl RustupDownloadLimiter {
+    /// 取得当前配置并发上限对应的信号量，零值按 1 处理。
+    pub fn semaphore(&self, limit: usize) -> Arc<tokio::sync::Semaphore> {
+        let limit = limit.max(1);
+        let mut semaphores = self
+            .semaphores
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        semaphores
+            .entry(limit)
+            .or_insert_with(|| Arc::new(tokio::sync::Semaphore::new(limit)))
+            .clone()
+    }
+}
 
 /// 创建 rustup 同步任务请求。
-#[derive(Debug, Clone, Default, Deserialize, Serialize, ToSchema)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct CreateRustupSyncTaskRequest {
     /// channel 名称，与 version 二选一。
@@ -179,7 +199,8 @@ pub struct CreateRustupSyncTaskRequest {
 }
 
 /// 按快照补齐缺失缓存请求。
-#[derive(Debug, Clone, Default, Deserialize, Serialize, ToSchema)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct PullRustupSnapshotMissingRequest {
     /// 指定要补齐的快照包文件 ID；为空时按当前快照范围筛选。
@@ -203,7 +224,8 @@ pub struct PullRustupSnapshotMissingRequest {
 }
 
 /// 服务端拉取缓存到服务端缓存的请求。
-#[derive(Debug, Clone, Default, Deserialize, Serialize, ToSchema)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct PullRustupCacheRequest {
     /// 快照 ID。
@@ -245,7 +267,8 @@ impl PullRustupCacheRequest {
 }
 
 /// 补拉预检中的新增文件摘要。
-#[derive(Debug, Clone, Serialize, ToSchema)]
+#[derive(Debug, Clone, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct RustupSnapshotSupplementFileView {
     /// 快照包文件 ID。
@@ -267,7 +290,8 @@ pub struct RustupSnapshotSupplementFileView {
 }
 
 /// 快照补拉预检结果。
-#[derive(Debug, Clone, Serialize, ToSchema)]
+#[derive(Debug, Clone, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct RustupSnapshotSupplementPreviewView {
     /// 合并后的同步模式 code。
@@ -297,7 +321,8 @@ pub struct RustupSnapshotSupplementPreviewView {
 }
 
 /// 同步任务视图。
-#[derive(ToSchema, Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct RustupSyncTaskView {
     /// 任务 ID。
@@ -374,7 +399,8 @@ impl RustupSyncTaskView {
 }
 
 /// 同步任务文件视图。
-#[derive(ToSchema, Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct RustupSyncTaskFileView {
     /// 文件任务 ID。
@@ -436,7 +462,8 @@ impl RustupSyncTaskFileView {
 }
 
 /// 文件状态计数。
-#[derive(ToSchema, Debug, Clone, Default, Serialize)]
+#[derive(Debug, Clone, Default, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct RustupSyncTaskFileCountsView {
     /// 总数。
@@ -458,7 +485,8 @@ pub struct RustupSyncTaskFileCountsView {
 }
 
 /// 同步任务实时视图。
-#[derive(ToSchema, Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct RustupSyncTaskLiveView {
     /// 任务视图。
@@ -488,7 +516,8 @@ pub struct RustupSyncTaskLiveView {
 }
 
 /// 同步任务控制结果。
-#[derive(ToSchema, Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct RustupSyncTaskControlView {
     /// 任务视图。
@@ -575,6 +604,8 @@ pub struct RustupSyncTaskService {
     dirty: Arc<DirtyCounterTasks>,
     health: Arc<ProxyHealthRegistry>,
     version_platforms_cache: Arc<crate::version_platforms::RustupVersionPlatformsCache>,
+    runtime: Arc<ProxyRuntime>,
+    download_limiter: Arc<RustupDownloadLimiter>,
 }
 
 impl RustupSyncTaskService {
@@ -584,6 +615,7 @@ impl RustupSyncTaskService {
     /// [`RustupSyncTaskService::with_dirty_tasks`] 注入。
     pub fn new(db: DatabaseConnection, config: Config, storage: LocalStorage) -> Self {
         let health = Arc::new(ProxyHealthRegistry::from_config(&config.proxy.health));
+        let runtime = ProxyRuntime::from_config(&config);
         Self {
             db,
             config,
@@ -594,12 +626,26 @@ impl RustupSyncTaskService {
             version_platforms_cache: Arc::new(
                 crate::version_platforms::RustupVersionPlatformsCache::new(),
             ),
+            runtime,
+            download_limiter: Arc::new(RustupDownloadLimiter::default()),
         }
+    }
+
+    /// 注入共享的下载并发信号量集合。
+    pub fn with_download_limiter(mut self, limiter: Arc<RustupDownloadLimiter>) -> Self {
+        self.download_limiter = limiter;
+        self
     }
 
     /// 注入共享的代理健康注册表。
     pub fn with_health(mut self, health: Arc<ProxyHealthRegistry>) -> Self {
         self.health = health;
+        self
+    }
+
+    /// 注入共享的代理运行期状态。
+    pub fn with_runtime(mut self, runtime: Arc<ProxyRuntime>) -> Self {
+        self.runtime = runtime;
         self
     }
 
@@ -644,6 +690,7 @@ impl RustupSyncTaskService {
             self.storage.clone(),
         )
         .with_health(Arc::clone(&self.health))
+        .with_runtime(Arc::clone(&self.runtime))
     }
 
     /// 版本平台目录服务，复用本服务的数据库、配置、存储、健康与 manifest 缓存。
@@ -657,6 +704,7 @@ impl RustupSyncTaskService {
         )
         .with_health(Arc::clone(&self.health))
         .with_cache(Arc::clone(&self.version_platforms_cache))
+        .with_runtime(Arc::clone(&self.runtime))
     }
 }
 
@@ -1092,22 +1140,6 @@ impl DirtyCounterTasks {
     }
 }
 
-/// 取得当前配置并发上限对应的进程内下载信号量。
-///
-/// 以 `limit` 为键缓存：同一上限复用同一实例，上限变化时返回对应新实例，
-/// 从而跟随 `rustup_download.max_concurrent_downloads` 的配置变更。
-fn download_semaphore(limit: usize) -> Arc<tokio::sync::Semaphore> {
-    let limit = limit.max(1);
-    let mut semaphores = DOWNLOAD_SEMAPHORES
-        .get_or_init(|| Mutex::new(HashMap::new()))
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    semaphores
-        .entry(limit)
-        .or_insert_with(|| Arc::new(tokio::sync::Semaphore::new(limit)))
-        .clone()
-}
-
 fn header_text(
     headers: &reqwest::header::HeaderMap,
     name: reqwest::header::HeaderName,
@@ -1229,12 +1261,13 @@ fn prefix_hasher(path: &Path) -> Result<(Sha256, u64), AppError> {
 mod download_semaphore_tests {
     use std::sync::Arc;
 
-    use super::download_semaphore;
+    use super::RustupDownloadLimiter;
 
     #[test]
     fn same_limit_shares_one_semaphore() {
-        let first = download_semaphore(101);
-        let second = download_semaphore(101);
+        let limiter = RustupDownloadLimiter::default();
+        let first = limiter.semaphore(101);
+        let second = limiter.semaphore(101);
         assert!(
             Arc::ptr_eq(&first, &second),
             "同一并发上限必须复用同一个进程内信号量"
@@ -1244,15 +1277,16 @@ mod download_semaphore_tests {
 
     #[test]
     fn changed_limit_gets_a_new_semaphore() {
-        let fixed = download_semaphore(102);
-        let changed = download_semaphore(103);
+        let limiter = RustupDownloadLimiter::default();
+        let fixed = limiter.semaphore(102);
+        let changed = limiter.semaphore(103);
         assert!(
             !Arc::ptr_eq(&fixed, &changed),
             "配置上限变化后必须换用新的信号量"
         );
         assert_eq!(changed.available_permits(), 103);
         assert_eq!(
-            download_semaphore(102).available_permits(),
+            limiter.semaphore(102).available_permits(),
             102,
             "旧上限的信号量仍可独立使用"
         );
@@ -1260,7 +1294,8 @@ mod download_semaphore_tests {
 
     #[test]
     fn zero_limit_falls_back_to_one_permit() {
-        assert_eq!(download_semaphore(0).available_permits(), 1);
+        let limiter = RustupDownloadLimiter::default();
+        assert_eq!(limiter.semaphore(0).available_permits(), 1);
     }
 }
 

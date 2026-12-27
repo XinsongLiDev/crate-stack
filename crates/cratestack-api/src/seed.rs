@@ -4,8 +4,6 @@
 //! 内置预设补齐代理仓库，并把两个默认本地仓库（`hosted`、`rustup`）与全部同协议
 //! 代理绑定好。播种只补缺失项，不覆盖已有配置。
 
-use std::sync::Arc;
-
 use cratestack_common::AppError;
 use cratestack_platform::seed::ensure_builtin;
 
@@ -20,7 +18,7 @@ pub async fn ensure_builtin_repositories(
     let Some(database) = state.database() else {
         return Ok(cratestack_platform::SeedReport::default());
     };
-    let presets = Arc::clone(state.proxy_presets());
+    let presets = state.proxy_presets();
     let report = ensure_builtin(database, &presets).await?;
     if !report.is_empty() {
         tracing::info!(

@@ -30,7 +30,7 @@ pub use proxy::ProxyService;
 pub use repository::RepositoryService;
 pub use search::SearchCache;
 pub use seed::{SeedReport, ensure_builtin};
-pub use sha256_cache::Sha256MtimeCache;
+pub use sha256_cache::{Sha256MemoryCache, Sha256MtimeCache};
 pub use storage_usage::{
     StorageFilesystemView, StorageUsageCache, StorageUsageEntry, StorageUsageService,
     StorageUsageView,

@@ -1,11 +1,11 @@
-//! 上游 HTTP 客户端按连接参数进程级复用。
+//! 上游 HTTP 客户端按连接参数在运行期实例内复用。
 //!
 //! 代理路由、代理回源和 rustup 同步下载都从同一个池里取客户端，才能让同端点下的
 //! 不同请求共享连接池与 TLS 会话。首次建连的握手成本（实测 index.crates.io
 //! 约 0.35–0.42 秒）只在真正的新连接上支付，而不是每个请求都支付。
 
 use std::collections::HashMap;
-use std::sync::{Mutex, OnceLock};
+use std::sync::Mutex;
 use std::time::Duration;
 
 use cratestack_common::{AppError, ErrorCode};
@@ -52,45 +52,54 @@ impl HttpClientIdentity {
     }
 }
 
-/// 取端点对应的进程级共享 HTTP 客户端（不设总请求时长上限）。
-///
-/// 大文件下载由读取空闲超时与下载循环自行约束，不能沿用
-/// `ClientBuilder::timeout`：它覆盖整个请求（含响应体），会在传输中途掐断大文件。
-pub fn client(endpoint: &EffectiveProxyEndpoint) -> Result<reqwest::Client, AppError> {
-    client_with_total_timeout(endpoint, None)
+/// 运行期内的上游 HTTP 客户端池。
+#[derive(Debug, Default)]
+pub struct HttpClientPool {
+    clients: Mutex<HashMap<HttpClientIdentity, reqwest::Client>>,
 }
 
-/// 取端点对应的进程级共享 HTTP 客户端，并可选设置总请求时长上限。
-///
-/// 总时长上限用于探测类请求（元数据预检等）；文件下载传 `None`。
-pub fn client_with_total_timeout(
-    endpoint: &EffectiveProxyEndpoint,
-    total_timeout_ms: Option<i32>,
-) -> Result<reqwest::Client, AppError> {
-    let identity = HttpClientIdentity::of(endpoint, total_timeout_ms);
-    if let Some(client) = cached_client(&identity) {
-        return Ok(client);
+impl HttpClientPool {
+    /// 构造空客户端池。
+    pub fn new() -> Self {
+        Self::default()
     }
-    let built = build_client(endpoint, total_timeout_ms)?;
-    let mut clients = lock_clients();
-    Ok(clients.entry(identity).or_insert(built).clone())
-}
 
-fn cached_client(identity: &HttpClientIdentity) -> Option<reqwest::Client> {
-    lock_clients().get(identity).cloned()
-}
-
-fn lock_clients() -> std::sync::MutexGuard<'static, HashMap<HttpClientIdentity, reqwest::Client>> {
-    match clients().lock() {
-        Ok(guard) => guard,
-        Err(poisoned) => poisoned.into_inner(),
+    /// 取端点对应的共享 HTTP 客户端（不设总请求时长上限）。
+    ///
+    /// 大文件下载由读取空闲超时与下载循环自行约束，不能沿用
+    /// `ClientBuilder::timeout`：它覆盖整个请求（含响应体），会在传输中途掐断大文件。
+    pub fn client(&self, endpoint: &EffectiveProxyEndpoint) -> Result<reqwest::Client, AppError> {
+        self.client_with_total_timeout(endpoint, None)
     }
-}
 
-fn clients() -> &'static Mutex<HashMap<HttpClientIdentity, reqwest::Client>> {
-    static CLIENT_POOL: OnceLock<Mutex<HashMap<HttpClientIdentity, reqwest::Client>>> =
-        OnceLock::new();
-    CLIENT_POOL.get_or_init(|| Mutex::new(HashMap::new()))
+    /// 取端点对应的共享 HTTP 客户端，并可选设置总请求时长上限。
+    ///
+    /// 总时长上限用于探测类请求（元数据预检等）；文件下载传 `None`。
+    pub fn client_with_total_timeout(
+        &self,
+        endpoint: &EffectiveProxyEndpoint,
+        total_timeout_ms: Option<i32>,
+    ) -> Result<reqwest::Client, AppError> {
+        let identity = HttpClientIdentity::of(endpoint, total_timeout_ms);
+        {
+            let clients = self.lock_clients();
+            if let Some(client) = clients.get(&identity) {
+                return Ok(client.clone());
+            }
+        }
+        let built = build_client(endpoint, total_timeout_ms)?;
+        let mut clients = self.lock_clients();
+        Ok(clients.entry(identity).or_insert(built).clone())
+    }
+
+    fn lock_clients(
+        &self,
+    ) -> std::sync::MutexGuard<'_, HashMap<HttpClientIdentity, reqwest::Client>> {
+        match self.clients.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        }
+    }
 }
 
 /// 按端点配置构建 HTTP 客户端。

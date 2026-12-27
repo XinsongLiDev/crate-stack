@@ -140,7 +140,8 @@ impl RustupSyncTaskService {
             self.config.clone(),
             self.storage.clone(),
         )
-        .with_health(Arc::clone(&self.health));
+        .with_health(Arc::clone(&self.health))
+        .with_runtime(Arc::clone(&self.runtime));
         service
             .sync(&host_triples, &[], &endpoints)
             .await
@@ -513,7 +514,7 @@ impl RustupSyncTaskService {
             .rustup_download
             .effective_max_concurrent_downloads()
             .max(1);
-        let semaphore = download_semaphore(limit);
+        let semaphore = self.download_limiter.semaphore(limit);
         let available = semaphore.available_permits();
         if available == 0 {
             // 其他任务占满进程级并发时，稍后重试派发，避免排队文件长期无人领取。

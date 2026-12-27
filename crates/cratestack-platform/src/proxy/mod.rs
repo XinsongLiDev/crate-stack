@@ -46,7 +46,7 @@ pub use endpoint::{
 };
 pub use fetch::{ProxyFetchResult, ProxyFetcher};
 pub use health::{CircuitState, EndpointHealthView, ProxyHealthRegistry};
-pub use http_client::{HttpClientIdentity, client as shared_client};
+pub use http_client::{HttpClientIdentity, HttpClientPool};
 pub use model::{
     CreateBindingRequest, CreateProxyRepositoryRequest, DiscoverProxyUpstreamRequest,
     ProxyDiscoveryConfidence, ProxyDiscoverySource, ProxyEndpointKind, ProxyEndpointTestView,
@@ -56,7 +56,7 @@ pub use model::{
 };
 pub use preset::{PRESETS, ProxyPresetRegistry, ProxyPresetSource};
 pub use revalidation::{ProxyRevalidationQueue, RevalidationAdmission};
-pub use runtime::{active_paths, install_presets, limiter, presets, revalidation_queue};
+pub use runtime::ProxyRuntime;
 pub use service::{DEFAULT_CARGO_PROXY_CODE, DEFAULT_RUSTUP_PROXY_CODE, ProxyService};
 pub use throughput::{
     SLOW_SOURCE_MESSAGE_PREFIX, SlowSourcePolicy, ThroughputGuard, is_slow_source_error,

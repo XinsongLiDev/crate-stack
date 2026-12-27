@@ -9,7 +9,7 @@ use cratestack_common::PageResult;
 use cratestack_config::Config;
 use cratestack_infra::{ExportCapacityGuard, LocalStorage};
 use cratestack_platform::job::JobQueue;
-use cratestack_platform::proxy::{ProxyHealthRegistry, ProxyPresetRegistry};
+use cratestack_platform::proxy::{ProxyHealthRegistry, ProxyPresetRegistry, ProxyRuntime};
 use cratestack_platform::search::{SEARCH_CACHE_TTL, SearchCache};
 use cratestack_platform::storage_usage::{SnapshotCache, StorageUsageCache};
 use cratestack_platform::webhook::WebhookSubscriptionCache;
@@ -37,18 +37,19 @@ pub type RustupMatrixSearchCache =
 
 /// 全局共享状态，通过 axum::extract::State<Arc<AppState>> 注入。
 ///
-/// 除上游预设注册表外的字段都放在 `Inner` 里共享：`with_proxy_presets` 只替换
-/// 注册表一个字段，不必复制整份状态，也就不会出现「新增字段忘记同步」的漏改。
+/// 全部字段都放在 `Inner` 里共享；上游预设注册表由 `ProxyRuntime` 统一持有，
+/// 运行时替换预设对所有共享同一运行期的服务立即生效。
 #[derive(Debug)]
 pub struct AppState {
     inner: Arc<Inner>,
-    proxy_presets: Arc<ProxyPresetRegistry>,
 }
 
-/// 状态中除上游预设注册表之外的全部字段。
+/// 状态中的全部共享字段。
 #[derive(Debug)]
 struct Inner {
     config: Arc<Config>,
+    /// 代理运行期共享状态：预设注册表、并发限流、活跃路径、回源校验队列与 HTTP 客户端池。
+    proxy_runtime: Arc<ProxyRuntime>,
     /// 管理端登录失败限流器，按客户端 IP 与用户名计数。
     admin_login_limiter: Arc<cratestack_platform::AdminLoginLimiter>,
     started_at: chrono::DateTime<chrono::Utc>,
@@ -80,6 +81,14 @@ struct Inner {
     rustup_integrity_resolver: Arc<cratestack_rustup::RustupManifestIntegrityResolver>,
     /// 代理端点健康状态注册表，进程内各代理链路共享。
     proxy_health: Arc<ProxyHealthRegistry>,
+    /// 分片上传共享协调状态：清单写入锁与正在完成会话集合。
+    chunk_upload_state: Arc<cratestack_cargo::ChunkUploadSharedState>,
+    /// rustup 多卷上传共享完成集合。
+    rustup_upload_state: Arc<cratestack_rustup::bundle::RustupUploadSharedState>,
+    /// rustup 同步任务进程级下载并发信号量。
+    rustup_download_limiter: Arc<cratestack_rustup::RustupDownloadLimiter>,
+    /// 进程内共享的 SHA-256 记忆缓存，各摘要计算服务注入同一份以避免重复计算。
+    sha256_memory: cratestack_platform::Sha256MemoryCache,
 }
 
 impl AppState {
@@ -101,11 +110,13 @@ impl AppState {
     /// 唯一的构造入口：`database` 为 None 时不建索引服务与任务队列。
     fn assemble(config: Config, database: Option<DatabaseConnection>) -> Arc<Self> {
         let storage = storage_of(&config);
+        let proxy_runtime = ProxyRuntime::from_config(&config);
         let proxy_health = Arc::new(ProxyHealthRegistry::from_config(&config.proxy.health));
         let cargo_index = database.as_ref().map(|database| {
             let provider =
                 CargoProxyIndexProvider::new(database.clone(), config.clone(), storage.clone())
-                    .with_health(Arc::clone(&proxy_health));
+                    .with_health(Arc::clone(&proxy_health))
+                    .with_runtime(Arc::clone(&proxy_runtime));
             Arc::new(
                 CargoIndexService::new(database.clone(), provider)
                     .with_proxy_index_enabled(config.cargo.merge.proxy_index_enabled)
@@ -182,8 +193,16 @@ impl AppState {
                 dashboard_storage_bytes_cache: Arc::new(dashboard_storage_bytes_cache),
                 rustup_integrity_resolver,
                 proxy_health,
+                proxy_runtime,
+                chunk_upload_state: Arc::new(cratestack_cargo::ChunkUploadSharedState::default()),
+                rustup_upload_state: Arc::new(
+                    cratestack_rustup::bundle::RustupUploadSharedState::default(),
+                ),
+                rustup_download_limiter: Arc::new(
+                    cratestack_rustup::RustupDownloadLimiter::default(),
+                ),
+                sha256_memory: cratestack_platform::Sha256MemoryCache::new(),
             }),
-            proxy_presets: Arc::new(ProxyPresetRegistry::builtin()),
         })
     }
 
@@ -230,7 +249,39 @@ impl AppState {
         .with_queue(self.job_queue().cloned())
         .with_dirty_tasks(Arc::clone(&self.inner.rustup_dirty_counters))
         .with_health(Arc::clone(self.proxy_health()))
-        .with_version_platforms_cache(Arc::clone(&self.inner.rustup_version_platforms_cache)))
+        .with_version_platforms_cache(Arc::clone(&self.inner.rustup_version_platforms_cache))
+        .with_runtime(Arc::clone(self.proxy_runtime()))
+        .with_download_limiter(Arc::clone(&self.inner.rustup_download_limiter)))
+    }
+
+    /// 分片上传共享协调状态。
+    pub fn chunk_upload_state(&self) -> &Arc<cratestack_cargo::ChunkUploadSharedState> {
+        &self.inner.chunk_upload_state
+    }
+
+    /// rustup 多卷上传共享完成集合。
+    pub fn rustup_upload_state(&self) -> &Arc<cratestack_rustup::bundle::RustupUploadSharedState> {
+        &self.inner.rustup_upload_state
+    }
+
+    /// rustup 同步任务进程级下载信号量。
+    pub fn rustup_download_limiter(&self) -> &Arc<cratestack_rustup::RustupDownloadLimiter> {
+        &self.inner.rustup_download_limiter
+    }
+
+    /// 进程内共享的 SHA-256 记忆缓存。
+    pub fn sha256_memory(&self) -> &cratestack_platform::Sha256MemoryCache {
+        &self.inner.sha256_memory
+    }
+
+    /// 构造共享同一内存缓存的 SHA-256 摘要服务。
+    pub fn sha256_cache(
+        &self,
+        database: &DatabaseConnection,
+    ) -> cratestack_platform::Sha256MtimeCache {
+        cratestack_platform::Sha256MtimeCache::new(database.clone(), &self.config().local_scan)
+            .with_storage_root(self.storage().root())
+            .with_memory_cache(self.inner.sha256_memory.clone())
     }
 
     /// rustup 同步任务的脏标记集合，供文件下载与统计刷新循环共享。
@@ -349,20 +400,23 @@ impl AppState {
         &self.inner.proxy_health
     }
 
-    /// 上游预设注册表。
-    pub fn proxy_presets(&self) -> &Arc<ProxyPresetRegistry> {
-        &self.proxy_presets
+    /// 上游预设注册表（由代理运行期统一持有）。
+    pub fn proxy_presets(&self) -> Arc<ProxyPresetRegistry> {
+        self.inner.proxy_runtime.presets()
     }
 
-    /// 替换上游预设注册表，返回新的共享状态。
+    /// 代理运行期共享状态。
+    pub fn proxy_runtime(&self) -> &Arc<ProxyRuntime> {
+        &self.inner.proxy_runtime
+    }
+
+    /// 替换上游预设注册表，返回同一个共享状态。
     ///
-    /// 进程启动时由 cratestack_api::install_proxy_presets 调用，用于把外部 TOML 预设
-    /// 注入到状态与进程级默认注册表。
+    /// 进程启动时由 cratestack_api::install_proxy_presets 调用，把外部 TOML 预设注入
+    /// 由 `ProxyRuntime` 统一持有的注册表，已构造的服务共享同一份预设。
     pub fn with_proxy_presets(self: Arc<Self>, presets: Arc<ProxyPresetRegistry>) -> Arc<Self> {
-        Arc::new(Self {
-            inner: Arc::clone(&self.inner),
-            proxy_presets: presets,
-        })
+        self.inner.proxy_runtime.set_presets(presets);
+        self
     }
 
     /// 尝试获取一个 Cargo publish 并发许可，已满时立即返回 None。

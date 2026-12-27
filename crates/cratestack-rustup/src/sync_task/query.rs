@@ -1434,8 +1434,12 @@ impl RustupSyncTaskService {
             }
             return Ok(snapshots);
         }
-        let service = ProxyService::new(self.db.clone(), self.config.clone())?
-            .with_health(Arc::clone(&self.health));
+        let service = ProxyService::with_runtime(
+            self.db.clone(),
+            self.config.clone(),
+            Arc::clone(&self.runtime),
+        )?
+        .with_health(Arc::clone(&self.health));
         let endpoints = service
             .effective_endpoints(
                 DEFAULT_RUSTUP_REPOSITORY_CODE,

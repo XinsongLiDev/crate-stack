@@ -51,6 +51,7 @@ pub fn spawn_chunk_upload_cleanup(
         state.config().cargo.import.clone(),
     )
     .with_queue(state.job_queue().cloned());
+    let service = service.with_shared_state(std::sync::Arc::clone(state.chunk_upload_state()));
     Some(tokio::spawn(async move {
         let mut ticker = new_ticker(delay);
         if !wait_first_tick(&mut ticker, &cancel).await {
@@ -85,11 +86,15 @@ pub fn spawn_rustup_multivolume_cleanup(
         return None;
     };
     let delay = std::time::Duration::from_millis(state.config().chunk_upload.cleanup_delay_ms);
+    let sha256_cache = state.sha256_cache(&database);
     let service = cratestack_rustup::bundle::RustupMultiVolumeUploadService::new(
         database,
         state.storage().clone(),
         state.config().chunk_upload.clone(),
-    );
+    )
+    .with_config(state.config())
+    .with_sha256_cache(sha256_cache)
+    .with_shared_state(std::sync::Arc::clone(state.rustup_upload_state()));
     Some(tokio::spawn(async move {
         let mut ticker = new_ticker(delay);
         if !wait_first_tick(&mut ticker, &cancel).await {
@@ -127,16 +132,19 @@ pub fn spawn_local_scan_scheduler(
         return None;
     };
     let delay = std::time::Duration::from_millis(state.config().local_scan.fixed_delay_ms);
+    let sha256_memory = state.sha256_memory().clone();
     let rustup = cratestack_rustup::RustupLocalScanService::new(
         database.clone(),
         state.storage().clone(),
         state.config().clone(),
-    );
+    )
+    .with_sha256_memory(sha256_memory.clone());
     let service = cratestack_cargo::LocalScanService::new(
         database,
         state.storage().clone(),
         state.config().clone(),
     )
+    .with_sha256_memory(sha256_memory)
     .with_queue(state.job_queue().cloned())
     .with_rustup(Some(std::sync::Arc::new(rustup)));
     Some(tokio::spawn(async move {
@@ -196,8 +204,10 @@ pub fn spawn_rustup_release_scheduler(
         state.storage().clone(),
         config.clone(),
     )
-    .with_health(std::sync::Arc::clone(state.proxy_health()));
+    .with_health(std::sync::Arc::clone(state.proxy_health()))
+    .with_runtime(std::sync::Arc::clone(state.proxy_runtime()));
     let running = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let probe_cache = state.proxy_runtime().probe_cache();
     Some(tokio::spawn(async move {
         tokio::select! {
             _ = cancel.cancelled() => return,
@@ -216,7 +226,8 @@ pub fn spawn_rustup_release_scheduler(
             let environment = cratestack_platform::EnvironmentService::with_database(
                 config.clone(),
                 database.clone(),
-            );
+            )
+            .with_probe_cache(std::sync::Arc::clone(&probe_cache));
             if let Err(error) = environment.require_online_rustup_allowed().await {
                 running.store(false, std::sync::atomic::Ordering::SeqCst);
                 tracing::info!(%error, "当前部署模式禁止在线 rustup，跳过版本目录同步");
@@ -259,7 +270,8 @@ pub fn spawn_environment_warm_up(
             database.clone(),
         ),
         None => cratestack_platform::EnvironmentService::new(state.config().clone()),
-    };
+    }
+    .with_probe_cache(state.proxy_runtime().probe_cache());
     Some(tokio::spawn(async move {
         let mut ticker = new_ticker(interval);
         loop {
@@ -378,7 +390,7 @@ pub fn spawn_proxy_cache_cleanup(
         database,
         storage,
         config,
-        cratestack_platform::proxy::active_paths(),
+        std::sync::Arc::clone(&state.proxy_runtime().active_paths()),
     );
     Some(tokio::spawn(async move {
         let mut ticker = new_ticker(delay);
@@ -417,10 +429,7 @@ pub fn spawn_sha256_cache_cleanup(
         tracing::warn!("数据库不可用，跳过启动 SHA-256 缓存清理任务");
         return None;
     };
-    let cache = cratestack_platform::sha256_cache::Sha256MtimeCache::new(
-        database,
-        &state.config().local_scan,
-    );
+    let cache = state.sha256_cache(&database);
     let delay = std::time::Duration::from_millis(
         u64::try_from(cratestack_platform::sha256_cache::CACHE_CLEANUP_DELAY_MS)
             .unwrap_or(u64::MAX),
@@ -469,7 +478,9 @@ pub fn spawn_rustup_sync_counter_refresh(
         state.storage().clone(),
     )
     .with_dirty_tasks(std::sync::Arc::clone(&dirty))
-    .with_health(std::sync::Arc::clone(state.proxy_health()));
+    .with_health(std::sync::Arc::clone(state.proxy_health()))
+    .with_runtime(std::sync::Arc::clone(state.proxy_runtime()))
+    .with_download_limiter(std::sync::Arc::clone(state.rustup_download_limiter()));
     let delay = std::time::Duration::from_millis(
         state
             .config()

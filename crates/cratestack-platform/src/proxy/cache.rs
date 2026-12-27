@@ -1,7 +1,7 @@
 //! 代理缓存元数据：`proxy_cache_entry` 表的读写。
 //!
-//! 所有元数据写入失败都只记录日志，
-//! 不影响已经落盘的缓存文件被继续使用。
+//! 元数据写入失败只记录日志，不影响已经落盘的缓存文件；元数据读取失败必须向上返回，
+//! 不能伪装成「未命中」导致调用方误判缓存状态或回源。
 
 use std::path::Path;
 
@@ -66,25 +66,14 @@ impl ProxyCacheMetadataService {
         self
     }
 
-    /// 查询缓存条目；任何异常按「无元数据」处理。
+    /// 查询缓存条目；数据库错误向上返回，只有确实不存在才返回 `None`。
     pub async fn find(
         &self,
         namespace: ProxyCacheNamespace,
         repository_code: &str,
         cache_key: &str,
-    ) -> Option<proxy_cache_entry::Model> {
-        match self.lookup(namespace, repository_code, cache_key).await {
-            Ok(entry) => entry,
-            Err(error) => {
-                tracing::error!(
-                    error = %error,
-                    operation = "查询",
-                    cache_key,
-                    "代理缓存元数据查询失败，按无元数据处理"
-                );
-                None
-            }
-        }
+    ) -> Result<Option<proxy_cache_entry::Model>, AppError> {
+        self.lookup(namespace, repository_code, cache_key).await
     }
 
     /// 记录一次完整下载：状态置为 READY 并重算新鲜期。
@@ -134,13 +123,24 @@ impl ProxyCacheMetadataService {
         upstream: Option<&UpstreamMetadata>,
         ttl_ms: u64,
     ) {
-        let existing = self
+        let existing = match self
             .find(
                 request.namespace,
                 &request.repository_code,
                 &request.cache_key(),
             )
-            .await;
+            .await
+        {
+            Ok(entry) => entry,
+            Err(error) => {
+                tracing::warn!(
+                    error = %error,
+                    cache_key = %request.cache_key(),
+                    "查询代理缓存元数据失败，跳过 304 重新验证记录"
+                );
+                None
+            }
+        };
         if existing.is_none() {
             self.record_ready(request, stored, upstream, ttl_ms).await;
             return;
@@ -181,15 +181,24 @@ impl ProxyCacheMetadataService {
 
     /// 更新条目状态。
     pub async fn mark_state(&self, request: &ProxyCacheRequest, state: ProxyCacheEntryState) {
-        let Some(entry) = self
+        let entry = match self
             .find(
                 request.namespace,
                 &request.repository_code,
                 &request.cache_key(),
             )
             .await
-        else {
-            return;
+        {
+            Ok(Some(entry)) => entry,
+            Ok(None) => return,
+            Err(error) => {
+                tracing::debug!(
+                    error = %error,
+                    cache_key = %request.cache_key(),
+                    "查询代理缓存元数据失败，跳过状态更新"
+                );
+                return;
+            }
         };
         let now = self.clock.now().timestamp_millis();
         let active = proxy_cache_entry::ActiveModel {
@@ -214,8 +223,17 @@ impl ProxyCacheMetadataService {
         cache_key: &str,
         registered: bool,
     ) {
-        let Some(entry) = self.find(namespace, repository_code, cache_key).await else {
-            return;
+        let entry = match self.find(namespace, repository_code, cache_key).await {
+            Ok(Some(entry)) => entry,
+            Ok(None) => return,
+            Err(error) => {
+                tracing::debug!(
+                    error = %error,
+                    cache_key,
+                    "查询代理缓存元数据失败，跳过领域登记标记更新"
+                );
+                return;
+            }
         };
         let now = self.clock.now().timestamp_millis();
         let active = proxy_cache_entry::ActiveModel {
@@ -360,15 +378,24 @@ impl ProxyCacheMetadataService {
                 return;
             }
         }
-        let Some(existing) = self
+        let existing = match self
             .find(
                 request.namespace,
                 &request.repository_code,
                 &request.cache_key(),
             )
             .await
-        else {
-            return;
+        {
+            Ok(Some(existing)) => existing,
+            Ok(None) => return,
+            Err(error) => {
+                tracing::warn!(
+                    error = %error,
+                    cache_key = %request.cache_key(),
+                    "唯一键冲突后查询代理缓存元数据失败，放弃更新"
+                );
+                return;
+            }
         };
         let mut update = active;
         update.id = Set(existing.id);

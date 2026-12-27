@@ -32,6 +32,7 @@ use super::model::{
 };
 use super::preset::ProxyPresetRegistry;
 use super::probe::UpstreamProber;
+use super::runtime::ProxyRuntime;
 use super::support;
 use crate::repository::model::{ProxyRepositoryView, normalize_code};
 use shared::{is_blank, map_db_error, map_txn_error, normalize_name};
@@ -52,32 +53,42 @@ pub struct ProxyService {
     config: Config,
     discovery: UpstreamDiscovery,
     prober: UpstreamProber,
-    presets: Arc<ProxyPresetRegistry>,
+    runtime: Arc<ProxyRuntime>,
     health: Arc<ProxyHealthRegistry>,
 }
 
 impl ProxyService {
-    /// 由数据库连接与运行配置构造，使用进程级预设注册表。
-    ///
-    /// 预设由启动期从 `[proxy.presets] external_path` 加载，领域层无需感知配置来源；
-    /// 未安装时 `super::runtime::presets` 回退内置预设。
+    /// 由数据库连接与运行配置构造，使用独立的默认运行期状态。
     pub fn new(db: DatabaseConnection, config: Config) -> Result<Self, AppError> {
-        Self::with_presets(db, config, super::runtime::presets())
+        let runtime = ProxyRuntime::from_config(&config);
+        Self::with_runtime(db, config, runtime)
     }
 
-    /// 由数据库连接、运行配置与预设注册表构造。
+    /// 使用显式预设构造（保留给独立测试与兼容调用）。
     pub fn with_presets(
         db: DatabaseConnection,
         config: Config,
         presets: Arc<ProxyPresetRegistry>,
     ) -> Result<Self, AppError> {
+        let runtime = ProxyRuntime::with_presets(&config, presets);
+        Self::with_runtime(db, config, runtime)
+    }
+
+    /// 使用共享代理运行期状态构造服务。
+    pub fn with_runtime(
+        db: DatabaseConnection,
+        config: Config,
+        runtime: Arc<ProxyRuntime>,
+    ) -> Result<Self, AppError> {
+        let presets = runtime.presets();
+        let probe_client = runtime.probe_client()?;
         let health = Arc::new(ProxyHealthRegistry::from_config(&config.proxy.health));
         Ok(Self {
             db,
             config,
             discovery: UpstreamDiscovery::with_presets(Arc::clone(&presets))?,
-            prober: UpstreamProber::new()?,
-            presets,
+            prober: UpstreamProber::with_client(probe_client),
+            runtime,
             health,
         })
     }
@@ -253,7 +264,7 @@ impl ProxyService {
 
     /// 列出上游预设。
     pub fn presets(&self) -> Vec<ProxyUpstreamPresetView> {
-        self.presets.list_views()
+        self.runtime.presets().list_views()
     }
 
     /// 解析某仓库某端点类型下的生效端点，按绑定优先级升序。

@@ -139,11 +139,14 @@ async fn download_artifact(
 
 /// 取导出任务服务。
 fn service(state: &AppState) -> Result<RustupExportTaskService, ApiError> {
+    let database = state.require_database()?.clone();
+    let sha256_cache = state.sha256_cache(&database);
     Ok(RustupExportTaskService::new(
-        state.require_database()?.clone(),
+        database,
         state.storage().clone(),
         state.config(),
         Arc::clone(state.export_capacity()),
     )
+    .with_sha256_cache(sha256_cache)
     .with_queue(state.job_queue().cloned()))
 }

@@ -101,7 +101,8 @@ async fn check_metadata(
         state.config().clone(),
         state.storage().clone(),
     )
-    .with_health(Arc::clone(state.proxy_health()));
+    .with_health(Arc::clone(state.proxy_health()))
+    .with_runtime(Arc::clone(state.proxy_runtime()));
     let request = body.map(|Json(request)| request).unwrap_or_default();
     let view = service.check(&request).await?;
     Ok(Json(ApiResult::ok(
@@ -427,7 +428,8 @@ pub(crate) async fn ensure_online(state: &AppState) -> Result<(), ApiError> {
             EnvironmentService::with_database(state.config().clone(), database.clone())
         }
         None => EnvironmentService::new(state.config().clone()),
-    };
+    }
+    .with_probe_cache(state.proxy_runtime().probe_cache());
     environment.require_online_rustup_allowed().await?;
     Ok(())
 }

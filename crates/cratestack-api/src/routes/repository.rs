@@ -494,12 +494,12 @@ async fn import_rustup_repository(
 
 /// 构造 rustup 仓库导出服务。
 fn rustup_export_service(state: &AppState) -> Result<RustupRepositoryExportService, ApiError> {
+    let database = state.require_database()?.clone();
+    let sha256_cache = state.sha256_cache(&database);
     Ok(RustupRepositoryExportService::new(
-        RustupRepositoryExportPlanner::new(
-            state.require_database()?.clone(),
-            state.storage().clone(),
-        )
-        .with_config(state.config()),
+        RustupRepositoryExportPlanner::new(database, state.storage().clone())
+            .with_config(state.config())
+            .with_sha256_cache(sha256_cache),
         state.storage().clone(),
         Arc::clone(state.export_capacity()),
     ))
@@ -507,9 +507,12 @@ fn rustup_export_service(state: &AppState) -> Result<RustupRepositoryExportServi
 
 /// 构造 rustup 仓库导入服务。
 fn rustup_importer(state: &AppState) -> Result<RustupRepositoryV2Importer, ApiError> {
+    let database = state.require_database()?.clone();
+    let sha256_cache = state.sha256_cache(&database);
     Ok(
-        RustupRepositoryV2Importer::new(state.require_database()?.clone(), state.storage().clone())
+        RustupRepositoryV2Importer::new(database, state.storage().clone())
             .with_capacity(Some(state.config().import_capacity.clone()))
-            .with_config(state.config()),
+            .with_config(state.config())
+            .with_sha256_cache(sha256_cache),
     )
 }

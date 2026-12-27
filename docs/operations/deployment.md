@@ -25,10 +25,12 @@ Rust 版的进程拓扑、数据库后端、部署模式、启动检查项、优
 横向扩展为多实例前，必须确认以下状态只在单进程内生效、实例之间互不共享（完整清单见
 [../architecture/overview.md](../architecture/overview.md)）：
 
-- 代理运行时单例（`crates/cratestack-platform/src/proxy/runtime.rs` 的 `limiter`、`active_paths`、
-  `revalidation_queue`、`presets` / `install_presets`）由 `OnceLock` 首次调用时初始化：
+- 代理运行时共享状态（`crates/cratestack-platform/src/proxy/runtime.rs` 的 `limiter`、`active_paths`、
+  `revalidation_queue`、`presets` / `install_presets`、`probe_cache` 与共享 HTTP 客户端池）由 `AppState` 内的
+  `ProxyRuntime` 持有并注入各服务；`AppState` 还持有 chunk/rustup 上传共享状态、rustup 下载限流器与 SHA-256 内存摘要缓存。
+  这些状态仍是进程内单例（按应用实例划分），多实例之间不共享：
   `[proxy.concurrency]` 是单实例上限而非集群上限；缓存清理避让与 SWR 重验证只能看到本实例登记的活跃路径，
-  因此同一存储根只应部署一个清理方。首次初始化后修改代理配置需重启进程才生效。
+  因此同一存储根只应部署一个清理方。`AppState` 构建后修改代理配置需重启进程才生效。
 - `[proxy.health]` 健康排序与熔断、`/api/cargo` 发布并发闸门（`42901`）、管理端登录失败限流（`42902`）、
   任务队列 worker 与租约续租/停机回收、运行指标累计、网络探测缓存都是进程内状态：各实例独立计数、各自恢复，
   重启后清零。
@@ -117,6 +119,8 @@ Web 管理端的构建产物在编译期内嵌进同一个二进制（见 [packa
 `/api/health` 只回答进程存活，不访问数据库与存储，成功返回 `200` 且 `data.status = "ok"`，任何依赖故障都不影响它。
 
 `/api/health/ready` 回答服务就绪：执行数据库 `SELECT 1`（超时 2 秒）并验证存储根目录可写；全部通过返回 `200` 且 `data.status = "ready"`、`data.checks = { database: "ok", storage: "ok" }`，任一失败返回 `503` 错误码 `50302`（`ServiceNotReady`）且响应体仍是统一错误模型。就绪探针不得替代存活探针；不要在这两个端点做重查询。
+
+`GET /api/system/memory` 的 Linux `/proc/self/status` 读取与 Windows `GetProcessMemoryInfo` 调用都在 `spawn_blocking` 阻塞线程池执行，不占用 async 运行时线程；采集任务异常退出时返回错误码 `50001`（HTTP 500）。
 
 字段级定义见 [../protocols/api.md](../protocols/api.md) 的 SystemEnvironmentController 一节，
 下面只讲口径与运维用法。

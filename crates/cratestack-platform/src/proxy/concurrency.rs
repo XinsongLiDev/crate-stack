@@ -388,12 +388,13 @@ mod tests {
     #[test]
     fn global_limit_uses_capability_semaphores() {
         let config = cratestack_config::Config::default();
-        let limiter = super::super::runtime::limiter(&config);
+        let runtime = super::super::runtime::ProxyRuntime::from_config(&config);
+        let limiter = runtime.limiter();
         assert!(limiter.cargo.available_permits() >= 1);
         assert!(limiter.rustup.available_permits() >= 1);
         assert!(
-            Arc::ptr_eq(&limiter, &super::super::runtime::limiter(&config)),
-            "进程级限流器必须只有一个实例"
+            Arc::ptr_eq(&limiter, &runtime.limiter()),
+            "同一运行期内限流器必须只有一个实例"
         );
     }
 }

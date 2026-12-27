@@ -9,26 +9,24 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use chrono::{TimeZone, Utc};
+use cratestack_common::ErrorCode;
 use cratestack_common::time::Clock;
 use cratestack_config::Config;
 use cratestack_infra::storage::{LocalStorage, StoredObject};
 use cratestack_platform::proxy::{
     ProxyCacheMetadataService, ProxyCacheNamespace, ProxyCacheRequest, UpstreamMetadata,
 };
-use sea_orm::EntityTrait;
+use sea_orm::{ConnectionTrait, EntityTrait};
 
 static FILE_SEQ: AtomicU64 = AtomicU64::new(0);
 
 fn temp_paths() -> (PathBuf, PathBuf) {
     let seq = FILE_SEQ.fetch_add(1, Ordering::SeqCst);
     let dir = std::env::temp_dir().join(format!(
-        "cratestack-proxy-cache-meta-{}",
+        "cratestack-proxy-cache-meta-{}-{seq}",
         std::process::id()
     ));
-    (
-        dir.join(format!("cratestack-{seq}.db")),
-        dir.join(format!("storage-{seq}")),
-    )
+    (dir.join("cratestack.db"), dir.join("storage"))
 }
 
 async fn prepare() -> (Config, sea_orm::DatabaseConnection, PathBuf) {
@@ -112,6 +110,30 @@ async fn record_ready_persists_cache_metadata_on_sqlite() {
         .await
         .expect("查询缓存条目失败");
     assert_eq!(entries.len(), 1, "重复写入不应新增行");
+
+    let _ = std::fs::remove_dir_all(root.parent().expect("临时目录"));
+}
+
+/// 元数据查询失败必须返回服务端错误，不能伪装成未命中。
+#[tokio::test]
+async fn find_propagates_database_error_instead_of_reporting_a_miss() {
+    let (config, database, root) = prepare().await;
+    let storage = LocalStorage::new(&root, false);
+    let service = ProxyCacheMetadataService::new(
+        database.clone(),
+        storage,
+        config.proxy.cache.last_access_update_interval_ms,
+    );
+    database
+        .execute_unprepared("DROP TABLE proxy_cache_entry")
+        .await
+        .expect("删除元数据表失败");
+
+    let error = service
+        .find(ProxyCacheNamespace::CargoCrate, "hosted", "demo/key")
+        .await
+        .expect_err("数据库查询失败必须向上返回错误");
+    assert_eq!(error.code(), ErrorCode::InternalError);
 
     let _ = std::fs::remove_dir_all(root.parent().expect("临时目录"));
 }

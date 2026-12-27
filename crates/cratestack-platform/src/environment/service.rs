@@ -10,14 +10,13 @@ use cratestack_config::{Config, DeploymentMode};
 use cratestack_infra::entity::proxy_repository;
 use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter};
 use serde::Serialize;
-use utoipa::ToSchema;
 
 use crate::proxy::support::{
     build_upstream_uri, cargo_crate_download_path, ensure_capability_allowed, rustup_dist_path,
 };
 use crate::proxy::{ProxyEndpointKind, ProxyProtocolSet};
 
-use super::cache::{ProbeCache, shared};
+use super::cache::ProbeCache;
 
 /// 探测单个上游的兜底超时，配置未给出正数时使用，单位毫秒。
 const DEFAULT_PROBE_TIMEOUT_MS: u64 = 5_000;
@@ -51,7 +50,8 @@ impl NetworkEnvironment {
 }
 
 /// 网络环境与部署能力响应。
-#[derive(Debug, Clone, Serialize, ToSchema)]
+#[derive(Debug, Clone, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct NetworkEnvironmentView {
     /// 部署模式稳定 code。
@@ -117,17 +117,18 @@ impl EnvironmentService {
         Self::assemble(config, Some(database))
     }
 
-    /// 唯一构造入口：默认挂到进程级探测缓存。
+    /// 唯一构造入口：默认使用独立探测缓存，共享实例由调用方通过
+    /// [`Self::with_probe_cache`] 注入（API 层由 `ProxyRuntime` 持有）。
     fn assemble(config: Config, database: Option<DatabaseConnection>) -> Self {
         Self {
             config,
             database,
-            probe_cache: shared(),
+            probe_cache: Arc::new(ProbeCache::new()),
             clock: Clock::system(),
         }
     }
 
-    /// 换用指定的探测缓存，供测试隔离进程级状态。
+    /// 换用指定的探测缓存，用于跨请求共享或测试隔离。
     pub fn with_probe_cache(mut self, probe_cache: Arc<ProbeCache>) -> Self {
         self.probe_cache = probe_cache;
         self

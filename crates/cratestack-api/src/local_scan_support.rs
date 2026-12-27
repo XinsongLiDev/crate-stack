@@ -17,8 +17,11 @@ pub fn build_service(state: &AppState) -> Result<LocalScanService, ApiError> {
     let database = state.require_database()?.clone();
     let storage = state.storage().clone();
     let config = state.config().clone();
-    let rustup = RustupLocalScanService::new(database.clone(), storage.clone(), config.clone());
+    let sha256_memory = state.sha256_memory().clone();
+    let rustup = RustupLocalScanService::new(database.clone(), storage.clone(), config.clone())
+        .with_sha256_memory(sha256_memory.clone());
     Ok(LocalScanService::new(database, storage, config)
+        .with_sha256_memory(sha256_memory)
         .with_queue(state.job_queue().cloned())
         .with_rustup(Some(Arc::new(rustup))))
 }

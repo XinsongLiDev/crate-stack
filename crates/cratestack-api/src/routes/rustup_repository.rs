@@ -701,11 +701,11 @@ async fn export_precheck(
 ) -> Result<Json<ApiResult<RustupExportPrecheck>>, ApiError> {
     normalize_repository_code(&repository_code)?;
     let selection = request.map(|Json(value)| value).unwrap_or_default();
-    let planner = RustupRepositoryExportPlanner::new(
-        state.require_database()?.clone(),
-        state.storage().clone(),
-    )
-    .with_config(state.config());
+    let database = state.require_database()?.clone();
+    let sha256_cache = state.sha256_cache(&database);
+    let planner = RustupRepositoryExportPlanner::new(database, state.storage().clone())
+        .with_config(state.config())
+        .with_sha256_cache(sha256_cache);
     let precheck = planner
         .precheck(Some(&selection), query.max_volume_size_bytes)
         .await
@@ -755,34 +755,41 @@ fn resolve_max_volume_size(value: Option<i64>) -> Result<i64, ApiError> {
 }
 
 fn export_service(state: &AppState) -> Result<RustupRepositoryExportService, ApiError> {
+    let database = state.require_database()?.clone();
+    let sha256_cache = state.sha256_cache(&database);
     Ok(RustupRepositoryExportService::new(
-        RustupRepositoryExportPlanner::new(
-            state.require_database()?.clone(),
-            state.storage().clone(),
-        )
-        .with_config(state.config()),
+        RustupRepositoryExportPlanner::new(database, state.storage().clone())
+            .with_config(state.config())
+            .with_sha256_cache(sha256_cache),
         state.storage().clone(),
         Arc::clone(state.export_capacity()),
     ))
 }
 
 fn importer(state: &AppState) -> Result<RustupRepositoryV2Importer, ApiError> {
+    let database = state.require_database()?.clone();
+    let sha256_cache = state.sha256_cache(&database);
     Ok(
-        RustupRepositoryV2Importer::new(state.require_database()?.clone(), state.storage().clone())
+        RustupRepositoryV2Importer::new(database, state.storage().clone())
             .with_capacity(Some(state.config().import_capacity.clone()))
-            .with_config(state.config()),
+            .with_config(state.config())
+            .with_sha256_cache(sha256_cache),
     )
 }
 
 fn upload_service(state: &AppState) -> Result<RustupMultiVolumeUploadService, ApiError> {
+    let database = state.require_database()?.clone();
+    let sha256_cache = state.sha256_cache(&database);
     Ok(RustupMultiVolumeUploadService::new(
-        state.require_database()?.clone(),
+        database,
         state.storage().clone(),
         state.config().chunk_upload.clone(),
     )
     .with_capacity(Some(state.config().import_capacity.clone()))
     .with_config(state.config())
-    .with_queue(state.job_queue().cloned()))
+    .with_sha256_cache(sha256_cache)
+    .with_queue(state.job_queue().cloned())
+    .with_shared_state(std::sync::Arc::clone(state.rustup_upload_state())))
 }
 
 async fn read_selection_part(

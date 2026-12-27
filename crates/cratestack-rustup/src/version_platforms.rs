@@ -14,13 +14,12 @@ use cratestack_infra::storage::LocalStorage;
 use cratestack_platform::proxy::ProxyHealthRegistry;
 use cratestack_platform::proxy::support::rustup_dist_path;
 use cratestack_platform::proxy::{
-    EffectiveProxyEndpoint, ProxyEndpointKind, ProxyFetcher, ProxyService,
+    EffectiveProxyEndpoint, ProxyEndpointKind, ProxyFetcher, ProxyRuntime, ProxyService,
 };
 use cratestack_platform::repository::DEFAULT_RUSTUP_REPOSITORY_CODE;
 use sea_orm::sea_query::ExprTrait;
 use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, QueryOrder};
 use serde::{Deserialize, Serialize};
-use utoipa::ToSchema;
 
 use crate::channel_service::POINTER_STATUS_PROMOTED;
 use crate::manifest::{RustupManifest, parse_manifest};
@@ -43,7 +42,8 @@ pub const PLATFORMS_SOURCE_UPSTREAM: &str = "upstream";
 const HOST_BASE_PACKAGES: [&str; 4] = ["cargo", "rust", "rust-std", "rustc"];
 
 /// 版本化平台目录中的单个平台。
-#[derive(ToSchema, Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct RustupVersionPlatformView {
     /// 平台三元组。
@@ -55,7 +55,8 @@ pub struct RustupVersionPlatformView {
 }
 
 /// 指定 rustup 版本的平台目录。
-#[derive(ToSchema, Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct RustupVersionPlatformsView {
     /// 规整后的请求版本或 channel。
@@ -138,18 +139,21 @@ pub struct RustupVersionPlatformsService {
     storage: LocalStorage,
     health: Arc<ProxyHealthRegistry>,
     cache: Arc<RustupVersionPlatformsCache>,
+    runtime: Arc<ProxyRuntime>,
 }
 
 impl RustupVersionPlatformsService {
     /// 构造服务。
     pub fn new(db: DatabaseConnection, config: Config, storage: LocalStorage) -> Self {
         let health = Arc::new(ProxyHealthRegistry::from_config(&config.proxy.health));
+        let runtime = ProxyRuntime::from_config(&config);
         Self {
             db,
             config,
             storage,
             health,
             cache: Arc::new(RustupVersionPlatformsCache::new()),
+            runtime,
         }
     }
 
@@ -162,6 +166,12 @@ impl RustupVersionPlatformsService {
     /// 注入共享的 manifest 缓存。
     pub fn with_cache(mut self, cache: Arc<RustupVersionPlatformsCache>) -> Self {
         self.cache = cache;
+        self
+    }
+
+    /// 注入共享的代理运行期状态。
+    pub fn with_runtime(mut self, runtime: Arc<ProxyRuntime>) -> Self {
+        self.runtime = runtime;
         self
     }
 
@@ -324,8 +334,12 @@ impl RustupVersionPlatformsService {
     }
 
     async fn auto_proxies(&self) -> Result<Vec<ProxySnapshot>, AppError> {
-        let service = ProxyService::new(self.db.clone(), self.config.clone())?
-            .with_health(Arc::clone(&self.health));
+        let service = ProxyService::with_runtime(
+            self.db.clone(),
+            self.config.clone(),
+            Arc::clone(&self.runtime),
+        )?
+        .with_health(Arc::clone(&self.health));
         let endpoints = service
             .effective_endpoints(
                 DEFAULT_RUSTUP_REPOSITORY_CODE,
@@ -385,9 +399,13 @@ impl RustupVersionPlatformsService {
             };
             let max_text_bytes =
                 usize::try_from(self.config.proxy.cache.max_text_bytes).unwrap_or(usize::MAX);
-            let fetcher =
-                ProxyFetcher::new(self.db.clone(), self.config.clone(), self.storage.clone())
-                    .with_health(Arc::clone(&self.health));
+            let fetcher = ProxyFetcher::with_runtime(
+                self.db.clone(),
+                self.config.clone(),
+                self.storage.clone(),
+                Arc::clone(&self.runtime),
+            )
+            .with_health(Arc::clone(&self.health));
             let text = fetcher
                 .fetch_text(&endpoints, &upstream_path, max_text_bytes)
                 .await?;

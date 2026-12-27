@@ -55,7 +55,9 @@ pub use client_manifest::{
     cache_path_of, ensure_checksum, is_local_dist_url, materialize, resolve_dist_server,
     rewrite_urls,
 };
-pub use digest::{normalize_sha256, parse_checksum_text, sha256_bytes, sha256_file};
+pub use digest::{
+    normalize_hash, normalize_sha256, parse_checksum_text, sha256_bytes, sha256_file,
+};
 pub use export_task::{
     CreateRustupExportTaskRequest, NormalizedRustupExportRequest, RustupExportArtifact,
     RustupExportFile, RustupExportTaskResult, RustupExportTaskService,
@@ -100,7 +102,7 @@ pub use snapshot_sync::{
     PACKAGE_FILE_STATUS_PENDING, RELEASE_STATUS_DISCOVERED, RustupSnapshotOnlineSyncService,
     RustupSnapshotSyncRequest, SNAPSHOT_CHANNEL_VERSION, SNAPSHOT_MODE_FULL,
     SNAPSHOT_MODE_METADATA, SNAPSHOT_MODE_SELECTED, SNAPSHOT_STALE_MESSAGE,
-    SNAPSHOT_STATUS_PENDING, normalize_hash, resolve_mode,
+    SNAPSHOT_STATUS_PENDING, resolve_mode,
 };
 pub use sync_task::{
     ACTION_CANCEL, ACTION_DELETE, ACTION_PAUSE, ACTION_RESUME, ACTION_RETRY_FAILED, ACTION_STOP,
@@ -108,7 +110,7 @@ pub use sync_task::{
     FILE_STATUS_DOWNLOADED, FILE_STATUS_FAILED, FILE_STATUS_PAUSED, FILE_STATUS_PENDING,
     FILE_STATUS_QUEUED, FILE_STATUS_RUNNING, FILE_STATUS_SKIPPED, PROXY_SELECTION_AUTO,
     PROXY_SELECTION_INCLUDE, PullRustupCacheRequest, PullRustupSnapshotMissingRequest,
-    RustupSnapshotSupplementFileView, RustupSnapshotSupplementPreviewView,
+    RustupDownloadLimiter, RustupSnapshotSupplementFileView, RustupSnapshotSupplementPreviewView,
     RustupSyncTaskControlView, RustupSyncTaskFileCountsView, RustupSyncTaskFileView,
     RustupSyncTaskLiveView, RustupSyncTaskService, RustupSyncTaskView, TASK_DEFAULT_PAGE_SIZE,
     TASK_FILE_DEFAULT_PAGE_SIZE, TASK_LIVE_FILE_PAGE_SIZE, TASK_PHASE_COMPLETED,

@@ -7,7 +7,7 @@
 //! - 运行中进度限制在 1..=99，通用进度限制在 0..=100；
 //! - `apply_snapshot` 只覆盖声明类型一致的任务。
 
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, LazyLock};
 use uuid::Uuid;
 
 use cratestack_common::time::Clock;
@@ -30,11 +30,14 @@ const RUNNING_PROGRESS_MAX: i32 = 99;
 const PROGRESS_MAX: i32 = 100;
 
 /// 当前进程的租约持有者标识（UUID v4），每个进程只生成一次。
-static LEASE_OWNER: OnceLock<String> = OnceLock::new();
+///
+/// 这是进程身份常量而非可变共享状态：同一进程内的所有任务服务必须使用同一标识，
+/// 才能续租或回收自己领取的任务；需要隔离的测试通过 `with_lease_owner` 注入。
+static LEASE_OWNER: LazyLock<String> = LazyLock::new(|| Uuid::new_v4().to_string());
 
 /// 返回当前进程的租约持有者标识。
 pub fn current_lease_owner() -> &'static str {
-    LEASE_OWNER.get_or_init(|| Uuid::new_v4().to_string())
+    &LEASE_OWNER
 }
 
 /// 任务生命周期服务。

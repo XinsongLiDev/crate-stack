@@ -191,6 +191,8 @@ Cargo registry crate 版本表。
 
 代理缓存条目元数据表。
 
+读取该表时的数据库错误向上返回错误码 `50001`（`InternalError`，HTTP 500）的服务端错误，不再伪装成「无元数据」：缓存命中路径必须中止并报告错误，避免把数据库故障误判为未命中、复用陈旧状态或错误回源。元数据写入失败仍只记录日志，不影响已落盘文件继续被使用。
+
 列（24）：`id`、`namespace`、`repository_code`、`cache_key`、`storage_path`、`size_bytes`、`sha256`、`content_type`、`upstream_etag`、`upstream_last_modified`、`source_fingerprint`、`source_proxy_repository_id`、`source_proxy_code`、`source_upstream_root`、`state`、`verified`、`domain_registered`、`file_modified_at`、`fetched_at`、`last_validated_at`、`last_access_at`、`expires_at`、`created_at`、`updated_at`。
 
 - `namespace`：缓存命名空间 code
