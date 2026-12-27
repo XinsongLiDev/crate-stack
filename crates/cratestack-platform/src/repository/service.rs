@@ -4,6 +4,7 @@
 //! docs/protocols/errors.md。
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use chrono::Utc;
 use cratestack_common::{AppError, ErrorCode, PageResult, normalize_page, normalize_size};
@@ -14,6 +15,7 @@ use sea_orm::{
     PaginatorTrait, QueryFilter, QueryOrder, Set, TransactionError,
 };
 
+use crate::proxy::ProxyRuntime;
 use crate::proxy::model::ProxyProtocolSet;
 
 use super::model::{
@@ -27,12 +29,25 @@ use super::model::{
 #[derive(Debug, Clone)]
 pub struct RepositoryService {
     db: DatabaseConnection,
+    runtime: Option<Arc<ProxyRuntime>>,
 }
 
 impl RepositoryService {
     /// 由数据库连接构造。
     pub fn new(db: DatabaseConnection) -> Self {
-        Self { db }
+        Self { db, runtime: None }
+    }
+
+    /// 注入共享代理运行期状态；仓库或代理成员变更后同步失效端点计划缓存。
+    pub fn with_runtime(mut self, runtime: Arc<ProxyRuntime>) -> Self {
+        self.runtime = Some(runtime);
+        self
+    }
+
+    fn invalidate_endpoint_plans(&self) {
+        if let Some(runtime) = self.runtime.as_ref() {
+            runtime.invalidate_endpoint_plans();
+        }
     }
 
     /// 分页列出本地仓库，按 ID 升序。
@@ -100,6 +115,7 @@ impl RepositoryService {
             ..Default::default()
         };
         let model = active.insert(&self.db).await.map_err(map_db_error)?;
+        self.invalidate_endpoint_plans();
         Ok(RepositoryView::from_model(&model))
     }
 
@@ -139,6 +155,8 @@ impl RepositoryService {
         })
         .await
         .map_err(map_txn_error)?;
+
+        self.invalidate_endpoint_plans();
 
         self.get_config(repository_id).await
     }
@@ -188,6 +206,8 @@ impl RepositoryService {
         .await
         .map_err(map_txn_error)?;
 
+        self.invalidate_endpoint_plans();
+
         self.get_config(repository_id).await
     }
 
@@ -213,7 +233,9 @@ impl RepositoryService {
             })
         })
         .await
-        .map_err(map_txn_error)
+        .map_err(map_txn_error)?;
+        self.invalidate_endpoint_plans();
+        Ok(())
     }
 
     /// 按 ID 读取仓库，不存在时返回 REPOSITORY_NOT_FOUND。

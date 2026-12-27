@@ -70,7 +70,8 @@ pub fn routes() -> DocumentedRoutes {
 
 /// 取仓库域服务。
 fn service(state: &AppState) -> Result<RepositoryService, ApiError> {
-    Ok(RepositoryService::new(state.require_database()?.clone()))
+    Ok(RepositoryService::new(state.require_database()?.clone())
+        .with_runtime(Arc::clone(state.proxy_runtime())))
 }
 
 #[utoipa::path(

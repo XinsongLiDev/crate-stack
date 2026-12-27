@@ -1,6 +1,6 @@
 //! 代理下载并发限流。
 //!
-//! 每个代理（按代理仓库 ID → 代理编码 → 上游地址依次取键）有可调整的并发上限，
+//! 每个代理端点（按协议类型、端点类型与上游根隔离）有可调整的并发上限，
 //! 全进程再按 Cargo 与 rustup 两类能力各持有一个公平信号量。
 
 use std::collections::HashMap;
@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 
 use cratestack_common::{AppError, ErrorCode};
 use cratestack_config::Config;
-use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore};
+use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, TryAcquireError};
 
 use super::endpoint::EffectiveProxyEndpoint;
 use super::model::ProxyProtocolType;
@@ -58,28 +58,54 @@ impl ProxyDownloadConcurrencyLimiter {
 
     /// 申请一次下载名额，成功返回 Drop 时自动释放的许可。
     ///
-    /// 先申请全局能力信号量，再申请单个代理的并发名额：全局名额紧张时不会预占
-    /// 单代理名额，避免「握着单代理名额等全局」把其它代理的可用名额占住。
-    /// 任一阶段被取消时，已申请的全局许可随 future 释放。
+    /// 申请时不在等待任一名额的同时持有另一个名额：拿到全局名额后若单端点已满，
+    /// 先释放全局名额再等待单端点名额；单端点名额到手后若全局已满，先释放单端点
+    /// 名额再等待全局名额。取消时也不会残留许可。
     pub async fn acquire(
         &self,
         endpoint: &EffectiveProxyEndpoint,
     ) -> Result<ProxyDownloadPermit, AppError> {
         let semaphore = self.semaphore(endpoint.protocol());
-        let global = semaphore.acquire_owned().await.map_err(|error| {
-            AppError::with_message(
-                ErrorCode::CargoExportDownloadFailed,
-                "等待代理下载并发名额时被中断",
-            )
-            .with_source(error)
-        })?;
-        let key = endpoint_key(endpoint);
+        let key = limiter_key(endpoint);
         let limit = self.limit(&key);
-        limit.acquire(endpoint_max_concurrency(endpoint)).await;
-        Ok(ProxyDownloadPermit {
-            limit,
-            _global: global,
-        })
+        let max = endpoint_max_concurrency(endpoint);
+        loop {
+            let global = match semaphore.clone().try_acquire_owned() {
+                Ok(permit) => permit,
+                Err(TryAcquireError::NoPermits) => semaphore
+                    .clone()
+                    .acquire_owned()
+                    .await
+                    .map_err(acquire_interrupted)?,
+                Err(TryAcquireError::Closed) => return Err(acquire_interrupted_closed()),
+            };
+            if limit.try_acquire(max) {
+                return Ok(ProxyDownloadPermit {
+                    limit,
+                    _global: global,
+                });
+            }
+            // 单端点已满：释放刚取得的名额，等待单端点名额时不占用全局名额。
+            drop(global);
+            limit.acquire(max).await;
+            match semaphore.clone().try_acquire_owned() {
+                Ok(global) => {
+                    return Ok(ProxyDownloadPermit {
+                        limit,
+                        _global: global,
+                    });
+                }
+                Err(_) => {
+                    // 全局名额也被占满：先归还单端点名额，再等待全局名额后重试。
+                    limit.release();
+                    let _ = semaphore
+                        .clone()
+                        .acquire_owned()
+                        .await
+                        .map_err(acquire_interrupted)?;
+                }
+            }
+        }
     }
 
     /// 指定代理键当前占用的名额数。
@@ -132,6 +158,43 @@ pub fn endpoint_key(endpoint: &EffectiveProxyEndpoint) -> String {
         return format!("code:{code}");
     }
     format!("upstream:{}", endpoint.root().unwrap_or_default())
+}
+
+/// 健康、熔断与 404 负缓存键：在同一代理基础上再按端点类型与上游根隔离，
+/// 避免同一镜像的 Cargo 索引、crate 下载与 rustup 通道共享失败计数。
+pub fn health_key(endpoint: &EffectiveProxyEndpoint) -> String {
+    format!(
+        "{}|kind={}|root={}",
+        endpoint_key(endpoint),
+        endpoint.endpoint_kind,
+        endpoint.root().unwrap_or_default()
+    )
+}
+
+/// 并发限流键：按协议类型、端点类型与上游根隔离单端点名额。
+pub fn limiter_key(endpoint: &EffectiveProxyEndpoint) -> String {
+    format!(
+        "{}|protocol={}|kind={}|root={}",
+        endpoint_key(endpoint),
+        endpoint.protocol().code(),
+        endpoint.endpoint_kind,
+        endpoint.root().unwrap_or_default()
+    )
+}
+
+fn acquire_interrupted(error: tokio::sync::AcquireError) -> AppError {
+    AppError::with_message(
+        ErrorCode::CargoExportDownloadFailed,
+        "等待代理下载并发名额时被中断",
+    )
+    .with_source(error)
+}
+
+fn acquire_interrupted_closed() -> AppError {
+    AppError::with_message(
+        ErrorCode::CargoExportDownloadFailed,
+        "等待代理下载并发名额时被中断",
+    )
 }
 
 fn endpoint_max_concurrency(endpoint: &EffectiveProxyEndpoint) -> usize {
@@ -278,6 +341,18 @@ impl ProxyDownloadConcurrencyLimit {
         }
     }
 
+    /// 非阻塞尝试占用名额，成功返回 true。
+    fn try_acquire(&self, max: usize) -> bool {
+        let mut state = self.lock_state();
+        state.max = max.max(1);
+        if state.active < state.max {
+            state.active += 1;
+            true
+        } else {
+            false
+        }
+    }
+
     fn release(&self) {
         {
             let mut state = self.lock_state();
@@ -332,7 +407,7 @@ mod tests {
     async fn limiter_blocks_until_permit_released() {
         let limiter = ProxyDownloadConcurrencyLimiter::new(4, 4);
         let endpoint = endpoint(Some(1));
-        let key = endpoint_key(&endpoint);
+        let key = limiter_key(&endpoint);
         let first = limiter.acquire(&endpoint).await.expect("first permit");
         assert_eq!(limiter.active_requests(&key), 1);
         let waiting =
@@ -352,7 +427,7 @@ mod tests {
     async fn global_limit_does_not_hold_per_proxy_permit_while_waiting() {
         let limiter = ProxyDownloadConcurrencyLimiter::new(1, 4);
         let endpoint = endpoint(Some(4));
-        let key = endpoint_key(&endpoint);
+        let key = limiter_key(&endpoint);
         let first = limiter.acquire(&endpoint).await.expect("first permit");
         assert_eq!(limiter.active_requests(&key), 1);
         let waiting =
@@ -371,6 +446,65 @@ mod tests {
         assert_eq!(limiter.active_requests(&key), 1);
         drop(second);
         assert_eq!(limiter.active_requests(&key), 0);
+    }
+
+    #[tokio::test]
+    async fn waiting_per_endpoint_limit_does_not_hold_global_permit() {
+        let limiter = ProxyDownloadConcurrencyLimiter::new(2, 4);
+        let first_endpoint = endpoint(Some(1));
+        let other_endpoint = EffectiveProxyEndpoint {
+            upstream_root: Some("https://other.example/api/v1/crates".to_owned()),
+            max_concurrent_downloads: Some(1),
+            ..endpoint(Some(1))
+        };
+        let first = limiter
+            .acquire(&first_endpoint)
+            .await
+            .expect("first permit");
+        let waiting_limiter = &limiter;
+        let waiting_endpoint = first_endpoint.clone();
+        let waiting = async move { waiting_limiter.acquire(&waiting_endpoint).await };
+        let mut waiting = Box::pin(waiting);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(80), waiting.as_mut())
+                .await
+                .is_err(),
+            "单端点名额耗尽时必须等待"
+        );
+        assert_eq!(
+            limiter.cargo.available_permits(),
+            1,
+            "等待单端点名额时不得占用全局名额"
+        );
+        let other =
+            tokio::time::timeout(Duration::from_millis(200), limiter.acquire(&other_endpoint))
+                .await
+                .expect("等待单端点时全局名额仍可用")
+                .expect("acquire other");
+        drop(first);
+        let second = tokio::time::timeout(Duration::from_millis(500), waiting.as_mut())
+            .await
+            .expect("释放后应拿到名额")
+            .expect("acquire waiting");
+        drop(second);
+        drop(other);
+    }
+
+    #[test]
+    fn health_and_limiter_keys_isolate_kind_and_root() {
+        let index = EffectiveProxyEndpoint {
+            endpoint_kind: ProxyEndpointKind::CargoIndex.code(),
+            ..endpoint(None)
+        };
+        let crate_endpoint = endpoint(None);
+        let other_root = EffectiveProxyEndpoint {
+            upstream_root: Some("https://other.example/api/v1/crates".to_owned()),
+            ..endpoint(None)
+        };
+        assert_ne!(health_key(&index), health_key(&crate_endpoint));
+        assert_ne!(health_key(&crate_endpoint), health_key(&other_root));
+        assert_ne!(limiter_key(&index), limiter_key(&crate_endpoint));
+        assert_ne!(limiter_key(&crate_endpoint), limiter_key(&other_root));
     }
 
     #[test]

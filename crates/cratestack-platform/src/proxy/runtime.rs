@@ -15,6 +15,7 @@ use cratestack_config::Config;
 
 use super::concurrency::{ActiveCachePaths, ProxyDownloadConcurrencyLimiter};
 use super::endpoint::EffectiveProxyEndpoint;
+use super::endpoint_plan::EndpointPlanCache;
 use super::fetch::flight::FlightRegistry;
 use super::http_client::HttpClientPool;
 use super::preset::ProxyPresetRegistry;
@@ -26,6 +27,7 @@ use crate::environment::ProbeCache;
 pub struct ProxyRuntime {
     presets: RwLock<Arc<ProxyPresetRegistry>>,
     limiter: Arc<ProxyDownloadConcurrencyLimiter>,
+    endpoint_plans: Arc<EndpointPlanCache>,
     active_paths: Arc<ActiveCachePaths>,
     revalidation: Arc<ProxyRevalidationQueue>,
     flights: Arc<FlightRegistry>,
@@ -54,6 +56,9 @@ impl ProxyRuntime {
         Arc::new(Self {
             presets: RwLock::new(presets),
             limiter: Arc::new(ProxyDownloadConcurrencyLimiter::from_config(config)),
+            endpoint_plans: Arc::new(EndpointPlanCache::new(
+                config.proxy.fetch.endpoint_plan_cache_ttl_ms,
+            )),
             active_paths: Arc::new(ActiveCachePaths::new()),
             revalidation: Arc::new(ProxyRevalidationQueue::from_config(config)),
             flights: Arc::new(FlightRegistry::default()),
@@ -82,6 +87,16 @@ impl ProxyRuntime {
     /// 下载并发限流器。
     pub fn limiter(&self) -> Arc<ProxyDownloadConcurrencyLimiter> {
         Arc::clone(&self.limiter)
+    }
+
+    /// 生效端点计划缓存。
+    pub fn endpoint_plans(&self) -> Arc<EndpointPlanCache> {
+        Arc::clone(&self.endpoint_plans)
+    }
+
+    /// 仓库、绑定或代理仓库配置变化后使端点计划缓存失效。
+    pub fn invalidate_endpoint_plans(&self) {
+        self.endpoint_plans.invalidate();
     }
 
     /// 活跃缓存路径集合。

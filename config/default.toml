@@ -356,6 +356,9 @@ dist_server = "https://rsproxy.cn"
 update_root = "https://rsproxy.cn/rustup"
 client_dist_server = ""
 
+[proxy.fetch]
+endpoint_plan_cache_ttl_ms = 20000
+
 # 代理缓存 TTL 与容量，时间单位毫秒。
 # cargo_index_ttl_ms：默认 1800000（30 分钟，Cargo 索引新鲜期）。
 # cargo_index_stale_ttl_ms：默认 3600000（1 小时，索引陈旧可用期）。

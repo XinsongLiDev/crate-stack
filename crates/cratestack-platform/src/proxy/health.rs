@@ -1,6 +1,6 @@
 //! 代理端点运行时健康状态、熔断与排序。
 //!
-//! 进程内共享的轻量状态：按 `endpoint_key` 记录 EWMA 延迟、连续失败次数与
+//! 进程内共享的轻量状态：按 `health_key` 记录 EWMA 延迟、连续失败次数与
 //! 熔断状态。排序带迟滞：Open / HalfOpen 端点排在最后；Closed 端点按
 //! 「连续失败惩罚 + EWMA 延迟」排序，差异在阈值内保持原绑定顺序。
 //! 状态只保存在内存中，重启后回到初始 Closed。
@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use cratestack_config::ProxyHealthConfig;
 
-use super::concurrency::endpoint_key;
+use super::concurrency::health_key;
 use super::endpoint::EffectiveProxyEndpoint;
 use super::throughput::SlowSourcePolicy;
 
@@ -238,7 +238,7 @@ impl ProxyHealthRegistry {
         if !self.config.enabled {
             return;
         }
-        let keys = endpoints.iter().map(endpoint_key).collect::<Vec<_>>();
+        let keys = endpoints.iter().map(health_key).collect::<Vec<_>>();
         let scores = {
             let entries = self
                 .entries
@@ -629,6 +629,28 @@ mod tests {
     }
 
     #[test]
+    fn circuit_isolated_by_endpoint_kind_and_root() {
+        let registry = ProxyHealthRegistry::from_config(&ProxyHealthConfig {
+            failure_threshold: 1,
+            cooldown_ms: 60_000,
+            ..Default::default()
+        });
+        let index = EffectiveProxyEndpoint {
+            endpoint_kind: ProxyEndpointKind::CargoIndex.code(),
+            ..endpoint(1, 1, "https://mirror.example")
+        };
+        let crates = endpoint(1, 1, "https://mirror.example");
+        let other_root = endpoint(1, 1, "https://other.example");
+        registry.record_failure(&health_key(&index), 50203);
+        assert_eq!(registry.state(&health_key(&index)), CircuitState::Open);
+        assert_eq!(registry.state(&health_key(&crates)), CircuitState::Closed);
+        assert_eq!(
+            registry.state(&health_key(&other_root)),
+            CircuitState::Closed
+        );
+    }
+
+    #[test]
     fn success_closes_circuit_and_updates_ewma() {
         let registry = ProxyHealthRegistry::from_config(&ProxyHealthConfig::default());
         let key = "id:1";
@@ -646,15 +668,19 @@ mod tests {
         let first = endpoint(1, 1, "https://slow.example");
         let second = endpoint(2, 2, "https://fast.example");
         // 相同延迟下，首个端点响应体更小、吞吐更低，应被排到后面。
-        registry.record_success_metrics(&endpoint_key(&first), Duration::from_secs(1), 128 * 1024);
+        registry.record_success_metrics(&health_key(&first), Duration::from_secs(1), 128 * 1024);
         registry.record_success_metrics(
-            &endpoint_key(&second),
+            &health_key(&second),
             Duration::from_secs(1),
             2 * 1024 * 1024,
         );
-        let mut endpoints = vec![first, second];
+        let mut endpoints = vec![first, second.clone()];
         registry.sort_endpoints(&mut endpoints);
-        assert_eq!(endpoint_key(&endpoints[0]), "id:2", "低吞吐端点排后");
+        assert_eq!(
+            health_key(&endpoints[0]),
+            health_key(&second),
+            "低吞吐端点排后"
+        );
     }
 
     #[test]
@@ -672,17 +698,21 @@ mod tests {
         let registry = ProxyHealthRegistry::from_config(&ProxyHealthConfig::default());
         let first = endpoint(1, 1, "https://slow.example");
         let second = endpoint(2, 2, "https://fast.example");
-        let key_first = endpoint_key(&first);
+        let key_first = health_key(&first);
         registry.record_success(&key_first, Duration::from_millis(100));
-        registry.record_success(&endpoint_key(&second), Duration::from_millis(100));
+        registry.record_success(&health_key(&second), Duration::from_millis(100));
         registry.record_failure_with_slow_source(
             &key_first,
             cratestack_common::ErrorCode::ProxyUpstreamError,
             true,
         );
-        let mut endpoints = vec![first, second];
+        let mut endpoints = vec![first, second.clone()];
         registry.sort_endpoints(&mut endpoints);
-        assert_eq!(endpoint_key(&endpoints[0]), "id:2", "慢源失败端点排后");
+        assert_eq!(
+            health_key(&endpoints[0]),
+            health_key(&second),
+            "慢源失败端点排后"
+        );
 
         registry.record_success(&key_first, Duration::from_millis(100));
         let mut endpoints = vec![
@@ -690,7 +720,7 @@ mod tests {
             endpoint(2, 2, "https://fast.example"),
         ];
         registry.sort_endpoints(&mut endpoints);
-        assert_eq!(endpoint_key(&endpoints[0]), "id:1", "成功清零慢源失败惩罚");
+        assert_eq!(health_key(&endpoints[0]), key_first, "成功清零慢源失败惩罚");
     }
 
     #[test]
@@ -749,21 +779,21 @@ mod tests {
         let registry = ProxyHealthRegistry::from_config(&ProxyHealthConfig::default());
         let first = endpoint(1, 1, "https://a.example");
         let second = endpoint(2, 2, "https://b.example");
-        let key_first = endpoint_key(&first);
+        let key_first = health_key(&first);
         registry.record_success(&key_first, Duration::from_millis(100));
-        registry.record_success(&endpoint_key(&second), Duration::from_millis(350));
+        registry.record_success(&health_key(&second), Duration::from_millis(350));
         let mut endpoints = vec![first.clone(), second.clone()];
         registry.sort_endpoints(&mut endpoints);
         assert_eq!(
-            endpoint_key(&endpoints[0]),
+            health_key(&endpoints[0]),
             key_first,
             "延迟差在迟滞阈值内保持原顺序"
         );
 
-        registry.record_success(&endpoint_key(&second), Duration::from_millis(2_000));
+        registry.record_success(&health_key(&second), Duration::from_millis(2_000));
         let mut endpoints = vec![first.clone(), second.clone()];
         registry.sort_endpoints(&mut endpoints);
-        assert_eq!(endpoint_key(&endpoints[0]), key_first, "慢端点排后");
+        assert_eq!(health_key(&endpoints[0]), key_first, "慢端点排后");
 
         registry.record_failure(&key_first, 50203);
         registry.record_failure(&key_first, 50203);
@@ -771,8 +801,8 @@ mod tests {
         let mut endpoints = vec![first.clone(), second.clone()];
         registry.sort_endpoints(&mut endpoints);
         assert_eq!(
-            endpoint_key(&endpoints[0]),
-            endpoint_key(&second),
+            health_key(&endpoints[0]),
+            health_key(&second),
             "Open 端点排到最后"
         );
     }
@@ -810,8 +840,11 @@ mod tests {
         let second = endpoint(2, 2, "https://b.example");
         let mut endpoints = vec![first, second];
         registry.sort_endpoints(&mut endpoints);
-        assert_eq!(endpoint_key(&endpoints[0]), "id:1");
-        assert!(registry.admit("id:1").is_some());
+        assert_eq!(
+            health_key(&endpoints[0]),
+            "id:1|kind=2|root=https://a.example"
+        );
+        assert!(registry.admit(&health_key(&endpoints[0])).is_some());
     }
 
     #[test]

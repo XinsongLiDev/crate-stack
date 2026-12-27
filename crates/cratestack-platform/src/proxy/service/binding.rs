@@ -83,6 +83,7 @@ impl ProxyService {
             ..Default::default()
         };
         let model = active.insert(&self.db).await.map_err(map_db_error)?;
+        self.runtime.invalidate_endpoint_plans();
         Ok(binding_view(&model, Some(&proxy)))
     }
 
@@ -106,6 +107,7 @@ impl ProxyService {
             .one(&self.db)
             .await
             .map_err(map_db_error)?;
+        self.runtime.invalidate_endpoint_plans();
         Ok(binding_view(&model, proxy.as_ref()))
     }
 
@@ -129,6 +131,7 @@ impl ProxyService {
             .exec(&self.db)
             .await
             .map_err(map_db_error)?;
+        self.runtime.invalidate_endpoint_plans();
         Ok(())
     }
 

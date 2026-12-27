@@ -2,7 +2,7 @@
 
 use super::*;
 
-use cratestack_platform::proxy::endpoint_key;
+use cratestack_platform::proxy::health_key;
 
 /// 下载暂存文件：`absolute` 用于文件 IO，`relative` 用于落库。
 ///
@@ -90,7 +90,7 @@ impl RustupSyncTaskService {
                 if round > endpoint.retry_attempts() {
                     continue;
                 }
-                let key = endpoint_key(endpoint);
+                let key = health_key(endpoint);
                 if not_found_keys.iter().any(|item| item == &key) {
                     continue;
                 }

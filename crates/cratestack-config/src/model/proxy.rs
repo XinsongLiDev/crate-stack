@@ -9,9 +9,26 @@ pub struct ProxyConfig {
     pub concurrency: ProxyConcurrencyConfig,
     pub cargo: CargoUpstreamConfig,
     pub rustup: RustupUpstreamConfig,
+    pub fetch: ProxyFetchConfig,
     pub cache: ProxyCacheConfig,
     pub presets: ProxyPresetConfig,
     pub health: ProxyHealthConfig,
+}
+
+/// 代理回源取数策略配置。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ProxyFetchConfig {
+    /// 生效端点计划缓存时长（毫秒），默认 20000；0 表示禁用缓存。
+    pub endpoint_plan_cache_ttl_ms: u64,
+}
+
+impl Default for ProxyFetchConfig {
+    fn default() -> Self {
+        Self {
+            endpoint_plan_cache_ttl_ms: 20_000,
+        }
+    }
 }
 
 /// 代理上游预设来源。

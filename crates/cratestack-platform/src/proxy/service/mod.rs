@@ -169,6 +169,7 @@ impl ProxyService {
             ..Default::default()
         };
         let model = active.insert(&self.db).await.map_err(map_db_error)?;
+        self.runtime.invalidate_endpoint_plans();
         Ok(ProxyRepositoryView::from_model(&model))
     }
 
@@ -228,6 +229,7 @@ impl ProxyService {
         active.user_agent = Set(fields.user_agent.clone());
         active.updated_at = Set(now);
         let model = active.update(&self.db).await.map_err(map_db_error)?;
+        self.runtime.invalidate_endpoint_plans();
         Ok(ProxyRepositoryView::from_model(&model))
     }
 
@@ -254,7 +256,9 @@ impl ProxyService {
             })
         })
         .await
-        .map_err(map_txn_error)
+        .map_err(map_txn_error)?;
+        self.runtime.invalidate_endpoint_plans();
+        Ok(())
     }
 
     /// 发现镜像地址的上游端点。
@@ -277,6 +281,27 @@ impl ProxyService {
         kind: ProxyEndpointKind,
     ) -> Result<Vec<EffectiveProxyEndpoint>, AppError> {
         let code = normalize_code(repository_code)?;
+        let cache_key = format!("{code}:{}", kind.code());
+        let plans = self.runtime.endpoint_plans();
+        let generation = plans.generation();
+        let mut endpoints = match plans.get(&cache_key) {
+            Some(cached) => cached,
+            None => {
+                let computed = self.load_effective_endpoints(&code, kind).await?;
+                plans.store_if_generation(&cache_key, generation, &computed);
+                computed
+            }
+        };
+        self.health.sort_endpoints(&mut endpoints);
+        Ok(endpoints)
+    }
+
+    /// 从数据库解析并过滤生效端点（未排序的绑定优先级结果）。
+    async fn load_effective_endpoints(
+        &self,
+        code: &str,
+        kind: ProxyEndpointKind,
+    ) -> Result<Vec<EffectiveProxyEndpoint>, AppError> {
         let Some(repository) = repository::Entity::find()
             .filter(repository::Column::Code.eq(code))
             .one(&self.db)
@@ -323,11 +348,10 @@ impl ProxyService {
                 )
             })
             .collect::<Vec<_>>();
-        let mut endpoints = usable_endpoints(&rows)
+        let endpoints = usable_endpoints(&rows)
             .into_iter()
             .cloned()
             .collect::<Vec<_>>();
-        self.health.sort_endpoints(&mut endpoints);
         Ok(endpoints)
     }
 

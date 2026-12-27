@@ -15,6 +15,7 @@ pub mod cleanup;
 pub mod concurrency;
 pub mod discovery;
 pub mod endpoint;
+pub mod endpoint_plan;
 pub mod fetch;
 pub mod health;
 pub mod http_client;
@@ -36,7 +37,7 @@ pub use cleanup::{
 };
 pub use concurrency::{
     ActiveCachePathGuard, ActiveCachePaths, DEFAULT_MAX_CONCURRENT_DOWNLOADS,
-    ProxyDownloadConcurrencyLimiter, ProxyDownloadPermit, endpoint_key,
+    ProxyDownloadConcurrencyLimiter, ProxyDownloadPermit, endpoint_key, health_key, limiter_key,
 };
 pub use discovery::UpstreamDiscovery;
 pub use endpoint::{
@@ -44,6 +45,7 @@ pub use endpoint::{
     ProxyCacheRequest, endpoint_of, normalize_repository_code, positive, source_fingerprint,
     to_slash, usable_endpoints,
 };
+pub use endpoint_plan::EndpointPlanCache;
 pub use fetch::{ProxyFetchResult, ProxyFetcher};
 pub use health::{CircuitState, EndpointHealthView, ProxyHealthRegistry};
 pub use http_client::{HttpClientIdentity, HttpClientPool};

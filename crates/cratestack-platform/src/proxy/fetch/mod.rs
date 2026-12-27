@@ -24,7 +24,7 @@ use sea_orm::DatabaseConnection;
 use crate::environment::EnvironmentService;
 
 use super::cache::ProxyCacheMetadataService;
-use super::concurrency::{ActiveCachePathGuard, endpoint_key};
+use super::concurrency::{ActiveCachePathGuard, health_key};
 use super::endpoint::{
     EffectiveProxyEndpoint, ProxyCacheEntryState, ProxyCachePolicy, ProxyCacheRequest,
     source_fingerprint, usable_endpoints,
@@ -237,7 +237,7 @@ impl ProxyFetcher {
                 if round > endpoint.retry_attempts() {
                     continue;
                 }
-                let key = endpoint_key(endpoint);
+                let key = health_key(endpoint);
                 if not_found_keys.iter().any(|item| item == &key) {
                     continue;
                 }
@@ -305,7 +305,7 @@ impl ProxyFetcher {
                         endpoint.retry_attempts() > round
                             && !not_found_keys
                                 .iter()
-                                .any(|key| key == &endpoint_key(endpoint))
+                                .any(|key| key == &health_key(endpoint))
                     })
                     .map(|endpoint| endpoint.retry_backoff().max(0))
                     .min()

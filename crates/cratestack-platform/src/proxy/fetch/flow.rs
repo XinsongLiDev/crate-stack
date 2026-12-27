@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use cratestack_common::{AppError, ErrorCode};
 use futures_util::TryStreamExt;
 
-use super::super::concurrency::endpoint_key;
+use super::super::concurrency::health_key;
 use super::super::endpoint::{
     EffectiveProxyEndpoint, ProxyCacheEntryState, ProxyCachePolicy, ProxyCacheRequest,
     source_fingerprint,
@@ -211,7 +211,7 @@ impl ProxyFetcher {
                 if round > endpoint.retry_attempts() {
                     continue;
                 }
-                let key = endpoint_key(endpoint);
+                let key = health_key(endpoint);
                 if not_found_keys.iter().any(|item| item == &key) {
                     continue;
                 }
@@ -291,7 +291,7 @@ impl ProxyFetcher {
                         endpoint.retry_attempts() > round
                             && !not_found_keys
                                 .iter()
-                                .any(|key| key == &endpoint_key(endpoint))
+                                .any(|key| key == &health_key(endpoint))
                     })
                     .map(|endpoint| endpoint.retry_backoff().max(0))
                     .min()
