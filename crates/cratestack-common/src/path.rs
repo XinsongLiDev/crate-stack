@@ -6,6 +6,7 @@
 
 use std::path::{Component, Path};
 
+use sanitize_filename::{Options, sanitize_with_options};
 use thiserror::Error;
 
 /// 路径校验错误。
@@ -162,18 +163,33 @@ pub fn sanitize_file_name(raw: &str, fallback: &str) -> String {
 }
 
 fn sanitize_core(raw: &str) -> String {
-    let replaced: String = raw
-        .chars()
-        .map(|ch| {
-            if ch.is_control() || matches!(ch, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*')
-            {
-                '_'
-            } else {
-                ch
-            }
-        })
-        .collect();
-    replaced.trim_end_matches([' ', '.']).to_owned()
+    let trimmed = raw.trim_end_matches([' ', '.']);
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    // 第三方库对 Windows 保留名会整段替换为 `_`；先按本项目策略加 `_` 前缀，
+    // 保留原名称可读性，并覆盖库未识别的 `CONIN$` / `CONOUT$`。
+    let mut candidate = trimmed.to_owned();
+    if is_windows_reserved_device_name(&candidate) {
+        candidate.insert(0, '_');
+    }
+    let sanitized = sanitize_with_options(
+        candidate,
+        Options {
+            windows: true,
+            truncate: true,
+            replacement: "_",
+        },
+    );
+    // 库在截断前处理尾部点/空格，截断后可能重新留下尾点或空格，这里再裁剪一次。
+    let mut sanitized = sanitized.trim_end_matches([' ', '.']).to_owned();
+    if sanitized.is_empty() {
+        return String::new();
+    }
+    if sanitized == "." || sanitized == ".." || is_windows_reserved_device_name(&sanitized) {
+        sanitized.insert(0, '_');
+    }
+    sanitized
 }
 
 fn avoid_reserved(mut value: String) -> String {
@@ -292,5 +308,13 @@ mod tests {
         assert_eq!(sanitize_file_name("..", "f"), "f");
         assert_eq!(sanitize_file_name("", "upload.crate"), "upload.crate");
         assert_eq!(sanitize_file_name("a\\b/c", "f"), "a_b_c");
+        assert_eq!(sanitize_file_name("CONIN$", "f"), "_CONIN$");
+        assert_eq!(sanitize_file_name("", "bad/name?"), "bad_name_");
+        assert_eq!(sanitize_file_name("a\u{0000}b", "f"), "a_b");
+        assert_eq!(sanitize_file_name("a<>b:c", "f"), "a__b_c");
+        let long = "a".repeat(300);
+        let sanitized = sanitize_file_name(&long, "f");
+        assert_eq!(sanitized.len(), 255);
+        assert!(validate_path_segment(&sanitized).is_ok());
     }
 }

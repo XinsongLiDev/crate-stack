@@ -84,7 +84,9 @@ data/
 | `validate_relative_path(&Path)` | 允许 `.` 段但拒绝绝对路径、`..`、非 UTF-8 与不合法的普通段；空路径视为非法 |
 | `validate_relative_slash_path(&str)` | 严格校验 `/` 分隔相对路径，额外拒绝空段（`a//b`、前导或尾随 `/`）、`.`、`..` 与反斜杠 |
 | `normalize_relative_slash_path(&str)` | 把反斜杠转 `/`，跳过空段与 `.`，拒绝 `..` 与不合法的路径段，返回 `/` 分隔路径 |
-| `sanitize_file_name(raw, fallback)` | 把非法字符与控制字符替换为 `_`，去掉结尾点与空格，保留设备名、`.`、`..` 前加 `_`，清洗后为空时回退到同样清洗过的 `fallback`（仍为空用 `file`） |
+| `sanitize_file_name(raw, fallback)` | 把非法字符与控制字符替换为 `_`，按 UTF-8 字符边界截断到最多 255 字节，去掉结尾点与空格，保留设备名、`.`、`..` 前加 `_`，清洗后为空时回退到同样清洗过的 `fallback`（仍为空用 `file`） |
+
+`sanitize_file_name` 的非法字符/控制字符替换、Windows 保留名识别与 255 字节截断由 `sanitize-filename 0.6.0`（`Options { windows: true, truncate: true, replacement: "_" }`）完成；本模块在调用前先为 `is_windows_reserved_device_name` 命中的名称（含库未识别的 `CONIN$` / `CONOUT$`）加 `_` 前缀以保留可读性，并在截断后再次去掉可能的尾部点/空格、处理保留名，保证输出满足 `validate_path_segment`。
 
 各业务入口在解析/持久化前调用上述函数：Cargo 索引与 crate 名称、Cargo 离线包 zip 条目与文件名、rustup 代理路径与 bundle 条目、代理缓存请求与缓存键路径、local_scan 收件箱与存储对账、`LocalStorage::resolve`。错误码由调用方映射为既有稳定错误码（如 `40003`），不新增错误码。
 
