@@ -167,12 +167,17 @@ mod tests {
         assert_eq!(config.cargo.import.batch_size, 100);
         assert!(config.cargo.merge.proxy_index_enabled);
         assert_eq!(config.cargo.merge.proxy_index_max_bytes, 8_388_608);
+        assert!(config.cargo.merge.proxy_index_local_first);
+        assert_eq!(config.cargo.merge.proxy_index_local_wait_ms, 400);
         assert_eq!(config.admin.auth.cookie_name, "cratestack_admin");
         assert_eq!(config.admin.auth.session_ttl_ms, 43_200_000);
         assert!(config.admin.auth.session_secret.is_empty());
         assert_eq!(config.proxy.concurrency.effective_max(), 128);
         assert_eq!(config.proxy.concurrency.effective_cargo(), 128);
         assert_eq!(config.proxy.concurrency.effective_rustup(), 128);
+        assert_eq!(config.proxy.fetch.endpoint_plan_cache_ttl_ms, 20_000);
+        assert!(config.proxy.fetch.hedge_enabled);
+        assert_eq!(config.proxy.fetch.hedge_delay_ms, 400);
         assert_eq!(
             config.proxy.cargo.upstream_index.as_deref(),
             Some("https://rsproxy.cn/index/")

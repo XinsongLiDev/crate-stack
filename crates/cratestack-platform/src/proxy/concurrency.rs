@@ -98,11 +98,8 @@ impl ProxyDownloadConcurrencyLimiter {
                 Err(_) => {
                     // 全局名额也被占满：先归还单端点名额，再等待全局名额后重试。
                     limit.release();
-                    let _ = semaphore
-                        .clone()
-                        .acquire_owned()
-                        .await
-                        .map_err(acquire_interrupted)?;
+                    // 不在这里额外等待一次全局名额：回到循环开头重新申请，避免醒来后
+                    // 抢占已被其他请求拿到的名额或重复持有单端点名额。
                 }
             }
         }

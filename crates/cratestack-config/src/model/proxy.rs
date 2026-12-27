@@ -21,12 +21,18 @@ pub struct ProxyConfig {
 pub struct ProxyFetchConfig {
     /// 生效端点计划缓存时长（毫秒），默认 20000；0 表示禁用缓存。
     pub endpoint_plan_cache_ttl_ms: u64,
+    /// 是否对索引与小文本回源启用并行竞速（hedge），默认开启。
+    pub hedge_enabled: bool,
+    /// 并行竞速时备用端点的延迟启动时间（毫秒），默认 400。
+    pub hedge_delay_ms: u64,
 }
 
 impl Default for ProxyFetchConfig {
     fn default() -> Self {
         Self {
             endpoint_plan_cache_ttl_ms: 20_000,
+            hedge_enabled: true,
+            hedge_delay_ms: 400,
         }
     }
 }
@@ -303,6 +309,10 @@ pub struct CargoMergeConfig {
     pub proxy_index_enabled: bool,
     /// 单个代理索引文件允许的最大字节数。
     pub proxy_index_max_bytes: u64,
+    /// 本地已有版本时是否优先返回本地索引，仅等待有限预算的上游结果。
+    pub proxy_index_local_first: bool,
+    /// 本地优先合并时等待上游索引的预算（毫秒），默认 400。
+    pub proxy_index_local_wait_ms: u64,
 }
 
 impl Default for CargoMergeConfig {
@@ -310,6 +320,8 @@ impl Default for CargoMergeConfig {
         Self {
             proxy_index_enabled: true,
             proxy_index_max_bytes: 8_388_608,
+            proxy_index_local_first: true,
+            proxy_index_local_wait_ms: 400,
         }
     }
 }

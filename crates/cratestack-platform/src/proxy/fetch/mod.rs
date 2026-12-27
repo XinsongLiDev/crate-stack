@@ -7,6 +7,7 @@
 mod client;
 pub(crate) mod flight;
 mod flow;
+mod hedge;
 mod persist;
 mod response;
 #[cfg(test)]
@@ -29,7 +30,7 @@ use super::endpoint::{
     EffectiveProxyEndpoint, ProxyCacheEntryState, ProxyCachePolicy, ProxyCacheRequest,
     source_fingerprint, usable_endpoints,
 };
-use super::health::ProxyHealthRegistry;
+use super::health::{AdmissionGuard, ProxyHealthRegistry};
 use super::model::ProxyEndpointKind;
 use super::runtime::ProxyRuntime;
 use super::support;
@@ -233,66 +234,152 @@ impl ProxyFetcher {
         let mut not_found_keys: Vec<String> = Vec::new();
         for round in 1..=max_rounds {
             let mut round_attempted = false;
-            for endpoint in &owned {
-                if round > endpoint.retry_attempts() {
-                    continue;
+            let pair_size = if self.config.proxy.fetch.hedge_enabled {
+                2
+            } else {
+                1
+            };
+            let hedge_delay = Duration::from_millis(self.config.proxy.fetch.hedge_delay_ms);
+            let mut index = 0usize;
+            while index < owned.len() {
+                let mut admitted: Vec<(EffectiveProxyEndpoint, String, AdmissionGuard<'_>)> =
+                    Vec::new();
+                while index < owned.len() && admitted.len() < pair_size {
+                    let endpoint = &owned[index];
+                    index += 1;
+                    if round > endpoint.retry_attempts() {
+                        continue;
+                    }
+                    let key = health_key(endpoint);
+                    if not_found_keys.iter().any(|item| item == &key) {
+                        continue;
+                    }
+                    if self.health.is_not_found(&key, upstream_path) {
+                        skipped_not_found = true;
+                        continue;
+                    }
+                    let Some(admission) = self.health.admit(&key) else {
+                        skipped_by_health = true;
+                        continue;
+                    };
+                    admitted.push((endpoint.clone(), key, admission));
                 }
-                let key = health_key(endpoint);
-                if not_found_keys.iter().any(|item| item == &key) {
+                let mut entries = admitted.into_iter();
+                let Some((ep0, key0, admission0)) = entries.next() else {
                     continue;
-                }
-                if self.health.is_not_found(&key, upstream_path) {
-                    skipped_not_found = true;
-                    continue;
-                }
-                let Some(_admission) = self.health.admit(&key) else {
-                    skipped_by_health = true;
-                    continue;
+                };
+                let second = entries.next();
+                let meta0 = (ep0.clone(), key0.clone());
+                let meta1 = second
+                    .as_ref()
+                    .map(|(endpoint, key, _)| (endpoint.clone(), key.clone()));
+                let primary = async {
+                    let _admission: AdmissionGuard<'_> = admission0;
+                    let permit = self
+                        .runtime
+                        .limiter()
+                        .acquire(&ep0)
+                        .await
+                        .map_err(|error| hedge::AttemptFailure {
+                            error,
+                            elapsed: Duration::ZERO,
+                        })?;
+                    let started = Instant::now();
+                    let result = self.request_text(&ep0, upstream_path, max_bytes).await;
+                    let elapsed = started.elapsed();
+                    drop(permit);
+                    match result {
+                        Ok(text) => Ok(hedge::AttemptSuccess {
+                            value: text,
+                            elapsed,
+                        }),
+                        Err(error) => Err(hedge::AttemptFailure { error, elapsed }),
+                    }
+                };
+                let race = if let Some((ep1, _key1, admission1)) = second {
+                    let secondary = async {
+                        let _admission: AdmissionGuard<'_> = admission1;
+                        let permit =
+                            self.runtime
+                                .limiter()
+                                .acquire(&ep1)
+                                .await
+                                .map_err(|error| hedge::AttemptFailure {
+                                    error,
+                                    elapsed: Duration::ZERO,
+                                })?;
+                        let started = Instant::now();
+                        let result = self.request_text(&ep1, upstream_path, max_bytes).await;
+                        let elapsed = started.elapsed();
+                        drop(permit);
+                        match result {
+                            Ok(text) => Ok(hedge::AttemptSuccess {
+                                value: text,
+                                elapsed,
+                            }),
+                            Err(error) => Err(hedge::AttemptFailure { error, elapsed }),
+                        }
+                    };
+                    hedge::race_pair(primary, secondary, hedge_delay).await
+                } else {
+                    hedge::race_single(primary).await
                 };
                 attempted = true;
                 round_attempted = true;
-                let _permit = self.runtime.limiter().acquire(endpoint).await?;
-                let started = Instant::now();
-                match self.request_text(endpoint, upstream_path, max_bytes).await {
-                    Ok(text) => {
-                        let elapsed = started.elapsed();
-                        let bytes = u64::try_from(text.len()).unwrap_or(u64::MAX);
-                        self.health.record_success_metrics(&key, elapsed, bytes);
-                        self.health.clear_not_found(&key, upstream_path);
-                        tracing::debug!(
-                            proxy = ?endpoint.proxy_code,
-                            round,
-                            elapsed_ms = elapsed_millis_u64(elapsed),
-                            bytes,
-                            "代理文本回源成功"
-                        );
-                        return Ok(text);
-                    }
-                    Err(error) => {
-                        let elapsed = started.elapsed();
-                        let slow_source = is_slow_source_error(&error);
-                        self.health.record_failure_with_slow_source(
-                            &key,
-                            error.code(),
-                            slow_source,
-                        );
-                        let not_found = error.code() == ErrorCode::ArtifactFileNotFound;
-                        if not_found {
-                            // 资源在该端点不存在，重复请求同一路径只会得到同样的 404；
-                            // 记录短时负缓存并直接切换到下一个端点，仍不把 404 计入熔断。
-                            self.health.record_not_found(&key, upstream_path);
-                            not_found_keys.push(key.clone());
+                let mut failures = race.failures;
+                failures.sort_by_key(|(position, _)| *position);
+                for (position, failure) in failures {
+                    let (endpoint, key) = if position == 0 {
+                        (&meta0.0, &meta0.1)
+                    } else {
+                        match &meta1 {
+                            Some(meta) => (&meta.0, &meta.1),
+                            None => continue,
                         }
-                        tracing::warn!(
-                            proxy = ?endpoint.proxy_code,
-                            round,
-                            elapsed_ms = elapsed_millis_u64(elapsed),
-                            code = error.code().as_code(),
-                            slow_source,
-                            "代理文本回源失败，切换下一个端点"
-                        );
-                        last_error = Some(error);
+                    };
+                    let error = failure.error;
+                    let elapsed = failure.elapsed;
+                    let slow_source = is_slow_source_error(&error);
+                    self.health
+                        .record_failure_with_slow_source(key, error.code(), slow_source);
+                    let not_found = error.code() == ErrorCode::ArtifactFileNotFound;
+                    if not_found {
+                        // 资源在该端点不存在，重复请求同一路径只会得到同样的 404；
+                        // 记录短时负缓存并直接切换到下一个端点，仍不把 404 计入熔断。
+                        self.health.record_not_found(key, upstream_path);
+                        not_found_keys.push(key.clone());
                     }
+                    tracing::warn!(
+                        proxy = ?endpoint.proxy_code,
+                        round,
+                        elapsed_ms = elapsed_millis_u64(elapsed),
+                        code = error.code().as_code(),
+                        slow_source,
+                        "代理文本回源失败，切换下一个端点"
+                    );
+                    last_error = Some(error);
+                }
+                if let Some((position, success)) = race.winner {
+                    let (endpoint, key) = if position == 0 {
+                        (&meta0.0, &meta0.1)
+                    } else {
+                        match &meta1 {
+                            Some(meta) => (&meta.0, &meta.1),
+                            None => continue,
+                        }
+                    };
+                    let bytes = u64::try_from(success.value.len()).unwrap_or(u64::MAX);
+                    self.health
+                        .record_success_metrics(key, success.elapsed, bytes);
+                    self.health.clear_not_found(key, upstream_path);
+                    tracing::debug!(
+                        proxy = ?endpoint.proxy_code,
+                        round,
+                        elapsed_ms = elapsed_millis_u64(success.elapsed),
+                        bytes,
+                        "代理文本回源成功"
+                    );
+                    return Ok(success.value);
                 }
             }
             if !round_attempted {

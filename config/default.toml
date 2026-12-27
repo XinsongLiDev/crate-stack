@@ -176,6 +176,13 @@ proxy_index_enabled = true
 # 单个代理索引文件允许的最大字节数。默认 8388608（8 MiB）；可选正数，0 回退 8388608。
 # 推荐：保持 8388608。
 proxy_index_max_bytes = 8388608
+# 本地已有版本时是否优先返回本地索引。默认 true；可选 true/false。
+# 开启时最多等待 proxy_index_local_wait_ms 毫秒获取上游索引，超时后先返回本地索引并在后台刷新。
+# 环境变量：CRATESTACK_CARGO__MERGE__PROXY_INDEX_LOCAL_FIRST
+proxy_index_local_first = true
+# 本地优先合并等待上游索引的预算（毫秒）。默认 400；可选非负整数，0 表示不等待并在后台刷新。
+# 环境变量：CRATESTACK_CARGO__MERGE__PROXY_INDEX_LOCAL_WAIT_MS
+proxy_index_local_wait_ms = 400
 
 [cargo.governance]
 # 是否过滤上游索引中发布时间过新的版本。默认 false；可选 true/false。
@@ -358,6 +365,13 @@ client_dist_server = ""
 
 [proxy.fetch]
 endpoint_plan_cache_ttl_ms = 20000
+# 是否对索引与小文本回源启用并行竞速（hedge）。默认 true；可选 true/false。
+# 开启后先请求健康排序中的首选端点，超过 hedge_delay_ms 仍未完成时并行启动下一个端点，先成功者胜出。
+# 环境变量：CRATESTACK_PROXY__FETCH__HEDGE_ENABLED
+hedge_enabled = true
+# 并行竞速时备用端点的延迟启动时间（毫秒）。默认 400；可选非负整数，0 表示同时启动。
+# 环境变量：CRATESTACK_PROXY__FETCH__HEDGE_DELAY_MS
+hedge_delay_ms = 400
 
 # 代理缓存 TTL 与容量，时间单位毫秒。
 # cargo_index_ttl_ms：默认 1800000（30 分钟，Cargo 索引新鲜期）。
