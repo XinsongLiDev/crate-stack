@@ -56,7 +56,7 @@ pub(super) fn inspect_layout(root: &Path, inbox: &Path, logs: &Path) -> Director
         if seen.iter().any(|existing| existing == &path) {
             continue;
         }
-        let external = !path.starts_with(&root);
+        let external = !path_is_within(&path, &root);
         let exists = path.is_dir();
         seen.push(path.clone());
         dirs.push(LayoutDir {
@@ -96,9 +96,45 @@ pub(super) fn display_path(path: &Path) -> String {
 /// 优先 `canonicalize`（同时消解 `..` 与符号链接，让 `starts_with` 判断可靠）；
 /// 目录尚未创建或被权限拒绝时退回 `std::path::absolute`（只做拼接与 `..` 归一），
 /// 两者都失败时原样返回，保证统计流程不因路径规范化中断。
-fn absolutize(path: &Path) -> PathBuf {
-    match std::fs::canonicalize(path) {
+pub(super) fn absolutize(path: &Path) -> PathBuf {
+    let resolved = match std::fs::canonicalize(path) {
         Ok(resolved) => resolved,
         Err(_) => std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf()),
+    };
+    normalize_platform_path(resolved)
+}
+
+/// 统一平台路径形式：Windows 去掉 `canonicalize` 产生的 `\\?\` 前缀。
+///
+/// 已存在目录经 `canonicalize` 会带 \\?\ 前缀，未创建目录经 `std::path::absolute`
+/// 不带前缀；不统一会导致同一根目录下的候选目录被误判为 external。
+#[cfg(windows)]
+fn normalize_platform_path(path: PathBuf) -> PathBuf {
+    let text = path.to_string_lossy();
+    if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+        return PathBuf::from(format!(r"\\{rest}"));
+    }
+    if let Some(rest) = text.strip_prefix(r"\\?\") {
+        return PathBuf::from(rest);
+    }
+    path
+}
+
+#[cfg(not(windows))]
+fn normalize_platform_path(path: PathBuf) -> PathBuf {
+    path
+}
+
+/// 判断 `path` 是否位于 `root` 下（Windows 盘符与目录大小写不敏感）。
+fn path_is_within(path: &Path, root: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        let path = path.to_string_lossy().to_ascii_lowercase();
+        let root = root.to_string_lossy().to_ascii_lowercase();
+        return Path::new(&path).starts_with(Path::new(&root));
+    }
+    #[cfg(not(windows))]
+    {
+        path.starts_with(root)
     }
 }

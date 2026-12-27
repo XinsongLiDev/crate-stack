@@ -569,6 +569,8 @@ mod tests {
             Some("\"abc\"")
         );
 
+        // Windows 上响应体流仍持有文件句柄，先释放响应再删除临时目录。
+        drop(response);
         std::fs::remove_dir_all(&dir).expect("清理临时目录");
     }
 
@@ -597,6 +599,7 @@ mod tests {
             "未指定缓存策略时不得写入 Cache-Control"
         );
 
+        drop(response);
         std::fs::remove_dir_all(&dir).expect("清理临时目录");
     }
 

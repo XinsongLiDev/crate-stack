@@ -224,6 +224,11 @@ fn bind_error(addr: &str, overrides: &ConfigOverrides, error: &std::io::Error) -
         message.push_str(
             "\n可用 --port <端口> 或 CRATESTACK_SERVER__PORT=<端口> 覆盖，也可用 --host 换绑地址",
         );
+        #[cfg(windows)]
+        message.push_str(&format!(
+            "\n排查占用进程：netstat -ano | findstr :{port}（或 PowerShell：Get-NetTCPConnection -LocalPort {port} | Select-Object OwningProcess）"
+        ));
+        #[cfg(not(windows))]
         message.push_str(&format!("\n排查占用进程：ss -ltnp 'sport = :{port}'"));
         message.push_str("\n指定外部配置文件：-c <路径> 或 CRATESTACK_CONFIG=<路径>");
         return message;

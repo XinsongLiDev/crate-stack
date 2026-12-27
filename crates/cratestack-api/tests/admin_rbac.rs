@@ -10,14 +10,12 @@ use cratestack_common::Permission;
 use cratestack_config::Config;
 use serde_json::Value;
 
-/// 构造启用认证并预置超级用户 root 的配置。
-fn config_with_root() -> Config {
-    let mut config = Config::default();
+/// 在现有测试配置上启用认证并预置超级用户 root，保留公共夹具的临时存储根与数据库配置。
+fn apply_root(config: &mut Config) {
     config.admin.auth.enabled = true;
     config.admin.auth.session_secret = "test-session-secret-0123456789abcdef".to_owned();
     config.admin.auth.username = "root".to_owned();
     config.admin.auth.password = "root-pass".to_owned();
-    config
 }
 
 /// 登录并返回会话 Cookie 原始值（name=value）。
@@ -49,7 +47,7 @@ async fn custom_role_scopes_a_database_user() {
     let Some(env) = common::prepare_with(
         common::EnvOptions::new("跳过角色权限测试", "cratestack_admin_rbac_it"),
         |config| {
-            *config = config_with_root();
+            apply_root(config);
         },
     )
     .await
@@ -191,7 +189,7 @@ async fn permission_catalog_is_exposed() {
     let Some(env) = common::prepare_with(
         common::EnvOptions::new("跳过权限目录测试", "cratestack_admin_perm_is"),
         |config| {
-            *config = config_with_root();
+            apply_root(config);
         },
     )
     .await
@@ -222,7 +220,7 @@ async fn database_user_password_change_and_delete_invalidate_sessions() {
     let Some(env) = common::prepare_with(
         common::EnvOptions::new("跳过数据库会话失效测试", "cratestack_admin_session_it"),
         |config| {
-            *config = config_with_root();
+            apply_root(config);
         },
     )
     .await

@@ -160,7 +160,9 @@ pub(super) fn commit_volume(
         ));
     }
     let target = volume_path(storage, upload_id, volume_index)?;
-    let source_file = match fs::File::open(source) {
+    // Windows 上 `FlushFileBuffers` 要求句柄具有写权限，`File::open` 只拿到只读句柄，
+    // 随后 `sync_all` 会返回 `Access denied (os error 5)`；这里以写模式重新打开。
+    let source_file = match fs::OpenOptions::new().write(true).open(source) {
         Ok(file) => file,
         Err(error) => {
             remove_temp_file(source);

@@ -103,10 +103,11 @@ where
 /// `database.password` 会按 userinfo 规则编码后合并进 `database.url`，因此口令里
 /// 含 `@`、`:`、`/` 等特殊字符也无需手工转义。
 pub async fn connect(config: &Config) -> Result<DatabaseConnection, DbErr> {
-    let url = config
+    let raw_url = config
         .database
         .resolved_url()
         .map_err(|error| DbErr::Custom(error.to_string()))?;
+    let url = normalize_sqlite_url(&raw_url);
     let backend = Backend::from_url(&url)?;
     let acquire_timeout = Duration::from_millis(config.database.acquire_timeout_ms);
     let min_connections = match backend {
@@ -212,10 +213,25 @@ where
     res
 }
 
+/// 规范化 SQLite 连接串中的路径分隔符。
+///
+/// `sqlite:` URL 在交给 SeaORM 做 URL 合法性校验时会拒绝反斜杠；Windows 上
+/// `Path::display()` 产生的 `sqlite://C:\\data\\cratestack.db` 需转成
+/// `sqlite://C:/data/cratestack.db`，SQLite 驱动随后会把正斜杠路径交给系统 API。
+/// PostgreSQL 连接串原样返回，不做改写。
+fn normalize_sqlite_url(url: &str) -> String {
+    let trimmed = url.trim();
+    if trimmed.to_ascii_lowercase().starts_with("sqlite:") {
+        trimmed.replace('\\', "/")
+    } else {
+        trimmed.to_owned()
+    }
+}
+
 /// 从 `database.url` 解析 SQLite 数据库文件路径。
 ///
 /// `sqlite://data/cratestack.db` 与 `sqlite:data/cratestack.db` 都得到相对路径 `data/cratestack.db`（相对进程工作目录）；
-/// 查询参数（`?...`）不参与路径。
+/// 查询参数（`?...`）不参与路径；反斜杠统一视为 `/`。
 pub fn sqlite_file(url: &str) -> PathBuf {
     let trimmed = url.trim();
     let without_scheme = trimmed
@@ -226,7 +242,7 @@ pub fn sqlite_file(url: &str) -> PathBuf {
         .split_once('?')
         .map(|(path, _)| path)
         .unwrap_or(without_scheme);
-    Path::new(without_query).to_path_buf()
+    Path::new(&without_query.replace('\\', "/")).to_path_buf()
 }
 
 #[cfg(test)]
@@ -286,6 +302,26 @@ mod tests {
         assert_eq!(
             sqlite_file("sqlite://data/cratestack.db?mode=rwc"),
             PathBuf::from("data/cratestack.db")
+        );
+    }
+
+    #[test]
+    fn sqlite_urls_accept_windows_path_separators() {
+        assert_eq!(
+            normalize_sqlite_url(r"sqlite://C:\Users\root\data\cratestack.db"),
+            "sqlite://C:/Users/root/data/cratestack.db"
+        );
+        assert_eq!(
+            normalize_sqlite_url(r"sqlite://C:\Users\root\data\cratestack.db?mode=rwc"),
+            "sqlite://C:/Users/root/data/cratestack.db?mode=rwc"
+        );
+        assert_eq!(
+            normalize_sqlite_url("postgres://user:pw@127.0.0.1:5432/cratestack"),
+            "postgres://user:pw@127.0.0.1:5432/cratestack"
+        );
+        assert_eq!(
+            sqlite_file(r"sqlite://C:\Users\root\data\cratestack.db"),
+            PathBuf::from("C:/Users/root/data/cratestack.db")
         );
     }
 }

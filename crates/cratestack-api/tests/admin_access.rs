@@ -13,9 +13,11 @@ use axum_test::TestServer;
 use cratestack_config::{AdminUserConfig, Config};
 use serde_json::Value;
 
-/// 构造启用认证的配置，预置超级用户 root 与两个下级账号。
-fn config_with_roles() -> Config {
-    let mut config = Config::default();
+/// 在现有测试配置上启用认证，并预置超级用户 root 与两个下级账号。
+///
+/// 只覆盖认证字段，保留公共夹具设置的临时存储根、数据库 URL 与容量阈值，
+/// 避免测试写入仓库目录。
+fn apply_roles(config: &mut Config) {
     config.admin.auth.enabled = true;
     config.admin.auth.session_secret = "test-session-secret-0123456789abcdef".to_owned();
     config.admin.auth.username = "root".to_owned();
@@ -32,7 +34,6 @@ fn config_with_roles() -> Config {
             role: "viewer".to_owned(),
         },
     ];
-    config
 }
 
 /// 用 root 账号登录并返回会话 Cookie 的原始值（name=value）。
@@ -64,7 +65,7 @@ async fn anonymous_reaches_only_search_endpoints() {
     let Some(env) = common::prepare_with(
         common::EnvOptions::new("跳过超管授权测试", "cratestack_admin_it"),
         |config| {
-            *config = config_with_roles();
+            apply_roles(config);
         },
     )
     .await
@@ -95,7 +96,7 @@ async fn viewer_can_read_but_not_write() {
     let Some(env) = common::prepare_with(
         common::EnvOptions::new("跳过只读账号测试", "cratestack_admin_viewer_it"),
         |config| {
-            *config = config_with_roles();
+            apply_roles(config);
         },
     )
     .await
@@ -126,7 +127,7 @@ async fn operator_can_operate_but_not_configure() {
     let Some(env) = common::prepare_with(
         common::EnvOptions::new("跳过操作员账号测试", "cratestack_admin_operator_it"),
         |config| {
-            *config = config_with_roles();
+            apply_roles(config);
         },
     )
     .await
@@ -180,7 +181,7 @@ async fn superuser_lists_and_reads_runtime_logs() {
     let Some(env) = common::prepare_with(
         common::EnvOptions::new("跳过运行日志测试", "cratestack_admin_logs_it"),
         |config| {
-            *config = config_with_roles();
+            apply_roles(config);
             config.logging.directory = config.storage.root.join("logs");
         },
     )
@@ -245,7 +246,7 @@ async fn login_failures_are_locked_per_ip_and_username() {
     let Some(env) = common::prepare_with(
         common::EnvOptions::new("跳过登录限流测试", "cratestack_admin_throttle_it"),
         |config| {
-            *config = config_with_roles();
+            apply_roles(config);
         },
     )
     .await

@@ -546,7 +546,8 @@ const MIN_VOLUME_BYTES: i64 = 64 * 1024 * 1024;
 async fn wait_export_task(server: &TestServer, job_id: i64) -> Value {
     let mut status = 0;
     let mut snapshot = Value::Null;
-    for _ in 0..200 {
+    // 低配 Windows 或测试并发较高时导出可能超过 10 秒，放宽到 60 秒。
+    for _ in 0..1200 {
         let fetched = server
             .get(&format!("/api/cargo-repositories/export-tasks/{job_id}"))
             .await;
@@ -717,7 +718,7 @@ async fn multi_volume_export_splits_and_imports() {
 async fn wait_job(server: &TestServer, path: &str, job_id: i64) -> Value {
     let mut status = 0;
     let mut snapshot = Value::Null;
-    for _ in 0..200 {
+    for _ in 0..1200 {
         let fetched = server.get(&format!("{path}/{job_id}")).await;
         fetched.assert_status_ok();
         let body: Value = fetched.json();

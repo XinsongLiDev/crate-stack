@@ -96,6 +96,7 @@ mod tests {
                     .expect("应位于根目录下")
                     .display()
                     .to_string()
+                    .replace('\\', "/")
             })
             .collect();
         names.sort();

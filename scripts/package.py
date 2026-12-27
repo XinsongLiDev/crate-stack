@@ -43,6 +43,9 @@ FRESHNESS_ROOTS = (
 )
 FORBIDDEN_SUFFIXES = (".pem", ".key")
 FORBIDDEN_NAMES = ("local.toml", ".env")
+# 源码根下可能混入运行期/测试生成的目录（如 crates/<name>/data）或测试目录；
+# 它们不属于随包分发的源码与配置，不应触发“二进制过期”误报。
+FRESHNESS_SKIP_DIRS = {"data", "logs", "target", ".git", "node_modules", "tests"}
 
 
 class PackageError(RuntimeError):
@@ -81,7 +84,7 @@ def newest_payload_file(paths: list[Path], binary_mtime_ns: int) -> Path | None:
                 continue
             continue
         for dirpath, dirnames, filenames in os.walk(root):
-            dirnames.sort()
+            dirnames[:] = sorted(d for d in dirnames if d not in FRESHNESS_SKIP_DIRS)
             for filename in sorted(filenames):
                 candidate = Path(dirpath) / filename
                 if skip_freshness_source(candidate):

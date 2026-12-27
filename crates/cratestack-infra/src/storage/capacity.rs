@@ -166,7 +166,8 @@ impl FilesystemSpace {
 /// 读取目录所在文件系统的总容量、可用容量与已用容量。
 ///
 /// 目录必须已存在：统计存储用量前应先用 `std::fs::create_dir_all` 建好目录，
-/// 否则 statvfs 会因 ENOENT 失败。非 Unix 平台无法探测，返回全 0 表示未知。
+/// 否则探测调用会因路径不存在失败。Unix 使用 `statvfs`，Windows 使用
+/// `GetDiskFreeSpaceExW`；其他平台无法探测，返回全 0 表示未知。
 #[cfg(unix)]
 pub fn filesystem_space(directory: &Path) -> Result<FilesystemSpace, AppError> {
     use std::ffi::CString;
@@ -196,8 +197,40 @@ pub fn filesystem_space(directory: &Path) -> Result<FilesystemSpace, AppError> {
     })
 }
 
-/// 非 Unix 平台不支持文件系统探测，返回全 0 表示未知。
-#[cfg(not(unix))]
+/// Windows 通过 `GetDiskFreeSpaceExW` 读取调用者可见的可用容量与总容量。
+///
+/// `available_bytes` 取调用者配额内的可用字节数，`used_bytes` 为总容量减去
+/// 文件系统总剩余字节数（与 Unix `statvfs` 口径一致）。
+#[cfg(windows)]
+pub fn filesystem_space(directory: &Path) -> Result<FilesystemSpace, AppError> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+
+    let wide: Vec<u16> = directory
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let mut available: u64 = 0;
+    let mut total: u64 = 0;
+    let mut free: u64 = 0;
+    // SAFETY: wide 是以 NUL 结尾的 UTF-16 路径；三个输出指针均指向有效可写内存，
+    // 函数成功时写入对应容量值。
+    let ok = unsafe { GetDiskFreeSpaceExW(wide.as_ptr(), &mut available, &mut total, &mut free) };
+    if ok == 0 {
+        let error = std::io::Error::last_os_error();
+        tracing::error!(path = %directory.display(), %error, "读取文件系统容量失败");
+        return Err(AppError::new(ErrorCode::InternalError).with_source(error));
+    }
+    Ok(FilesystemSpace {
+        total_bytes: total,
+        available_bytes: available,
+        used_bytes: total.saturating_sub(free),
+    })
+}
+
+/// 其他平台不支持文件系统探测，返回全 0 表示未知。
+#[cfg(not(any(unix, windows)))]
 pub fn filesystem_space(_directory: &Path) -> Result<FilesystemSpace, AppError> {
     Ok(FilesystemSpace {
         total_bytes: 0,
@@ -233,7 +266,7 @@ pub async fn ensure_import_capacity(
     .await
     .map_err(|error| AppError::new(ErrorCode::InternalError).with_source(error))??;
     if space.total_bytes == 0 {
-        // 非 Unix 平台读不到容量，视为未知，放行。
+        // 平台探测不到容量（仅其他平台），视为未知，放行。
         return Ok(());
     }
     let required = required_import_bytes(expected_bytes, config);
@@ -320,6 +353,31 @@ mod tests {
             .await
             .expect_err("保留空间过大时应拒绝");
         assert_eq!(error.code(), ErrorCode::ExportCapacityInsufficient);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn filesystem_space_reports_nonzero_capacity() {
+        let dir = temp_dir("space");
+        std::fs::create_dir_all(&dir).expect("创建测试目录失败");
+        let space = filesystem_space(&dir).expect("读取文件系统容量失败");
+        assert!(
+            space.total_bytes > 0,
+            "总容量应大于 0，实际 {}",
+            space.total_bytes
+        );
+        assert!(
+            space.available_bytes <= space.total_bytes,
+            "可用容量 {} 不应超过总容量 {}",
+            space.available_bytes,
+            space.total_bytes
+        );
+        assert!(
+            space.used_bytes <= space.total_bytes,
+            "已用容量 {} 不应超过总容量 {}",
+            space.used_bytes,
+            space.total_bytes
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

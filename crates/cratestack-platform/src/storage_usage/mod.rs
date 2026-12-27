@@ -381,7 +381,7 @@ impl StorageUsageCache {
 
 #[cfg(test)]
 mod tests {
-    use super::layout::{LayoutDir, inspect_layout};
+    use super::layout::{LayoutDir, absolutize, inspect_layout};
     use super::scan::{scan_paths, to_entry};
     use super::*;
     use cratestack_infra::DirectoryUsage;
@@ -419,7 +419,7 @@ mod tests {
         let layout = inspect_layout(&root, &root.join(INBOX_DIRECTORY), &outside);
 
         assert!(layout.root.is_absolute(), "root 必须规范化");
-        assert_eq!(layout.root, fs::canonicalize(&root).expect("规范化"));
+        assert_eq!(layout.root, absolutize(&root));
         let cargo = layout
             .dirs
             .iter()

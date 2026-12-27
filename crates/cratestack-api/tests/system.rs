@@ -288,9 +288,14 @@ async fn storage_usage_fast_mode_reads_database_without_scanning() {
     assert_eq!(data["cached"], false);
     // storageRoot 必须是规范化后的绝对路径，避免前端显示 ./data 这类相对路径。
     let expected_root = std::fs::canonicalize(&env.root).expect("规范化测试根目录");
+    let expected_root = expected_root.to_string_lossy();
+    // Windows 的 canonicalize 会加 `\\?\` 前缀，服务端统一去掉以保持展示一致。
+    let expected_root = expected_root
+        .strip_prefix(r"\\?\")
+        .unwrap_or(&expected_root);
     assert_eq!(
         data["storageRoot"].as_str().unwrap_or_default(),
-        expected_root.to_string_lossy()
+        expected_root
     );
     // 没有遍历磁盘，真实字节与未登记差额都无从得出。
     assert_eq!(data["totalBytes"], 0);

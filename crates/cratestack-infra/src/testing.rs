@@ -331,7 +331,41 @@ fn process_alive(pid: u32) -> bool {
     std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+fn process_alive(pid: u32) -> bool {
+    use windows_sys::Win32::Foundation::{
+        CloseHandle, ERROR_INVALID_PARAMETER, GetLastError, STILL_ACTIVE,
+    };
+    use windows_sys::Win32::System::Threading::{
+        GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+
+    if pid == 0 {
+        return false;
+    }
+    // SAFETY: OpenProcess 只请求查询退出码所需的只读权限，不修改目标进程状态；
+    // 成功返回的句柄在下方统一 CloseHandle。
+    let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if handle.is_null() {
+        let code = unsafe { GetLastError() };
+        // ERROR_INVALID_PARAMETER 表示 pid 不存在；拒绝访问等错误保守视为存活，
+        // 避免误清理其他用户进程仍在使用的 schema。
+        return code != ERROR_INVALID_PARAMETER;
+    }
+    let mut exit_code: u32 = 0;
+    // SAFETY: handle 是上一行 OpenProcess 成功返回的有效句柄，exit_code 可写。
+    let ok = unsafe { GetExitCodeProcess(handle, &mut exit_code) };
+    // SAFETY: handle 仍有效且只关闭一次。
+    unsafe {
+        CloseHandle(handle);
+    };
+    if ok == 0 {
+        return true;
+    }
+    exit_code == STILL_ACTIVE as u32
+}
+
+#[cfg(not(any(unix, windows)))]
 fn process_alive(_pid: u32) -> bool {
     true
 }
@@ -379,5 +413,11 @@ mod tests {
     #[test]
     fn current_process_is_alive() {
         assert!(process_alive(std::process::id()));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn unknown_pid_is_not_alive() {
+        assert!(!process_alive(u32::MAX));
     }
 }
