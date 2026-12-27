@@ -7,13 +7,17 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+default = []
+openapi = ["dep:utoipa"]
+
 [dependencies]
 cratestack-common.workspace = true
 cratestack-config.workspace = true
 cratestack-infra.workspace = true
 cratestack-platform.workspace = true
 serde.workspace = true
-utoipa.workspace = true
+utoipa = { workspace = true, optional = true }
 serde_json.workspace = true
 tracing.workspace = true
 chrono.workspace = true

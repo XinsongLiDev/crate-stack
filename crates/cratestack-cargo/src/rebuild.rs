@@ -25,7 +25,6 @@ use crate::line::to_index_line;
 use crate::manifest::{self, CrateMetadata};
 use crate::registry::normalize_registry_code;
 use crate::version::{compare_for_registry_output, uniqueness_key};
-use utoipa::ToSchema;
 
 /// 默认 registry 编码。
 pub const DEFAULT_REGISTRY_CODE: &str = "hosted";
@@ -58,7 +57,8 @@ pub struct CargoIndexRebuildStats {
 }
 
 /// 索引重建结果。
-#[derive(ToSchema, Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct CargoIndexRebuildResponse {
     /// registry 编码。

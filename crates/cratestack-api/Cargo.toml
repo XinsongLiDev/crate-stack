@@ -11,9 +11,9 @@ publish.workspace = true
 cratestack-common.workspace = true
 cratestack-config.workspace = true
 cratestack-infra.workspace = true
-cratestack-platform.workspace = true
-cratestack-cargo.workspace = true
-cratestack-rustup.workspace = true
+cratestack-platform = { workspace = true, features = ["openapi"] }
+cratestack-cargo = { workspace = true, features = ["openapi"] }
+cratestack-rustup = { workspace = true, features = ["openapi"] }
 axum.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true

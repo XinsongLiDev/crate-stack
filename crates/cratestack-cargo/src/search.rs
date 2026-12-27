@@ -23,7 +23,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::registry::normalize_registry_code;
 use crate::version::compare_ascending;
-use utoipa::ToSchema;
 
 /// 代理缓存版本来源编码。
 const SOURCE_PROXY_CACHE: i32 = 4;
@@ -124,7 +123,8 @@ pub struct CargoSearchResponse {
 }
 
 /// 管理端 crate 版本视图。
-#[derive(ToSchema, Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct CrateVersionView {
     /// 版本主键。

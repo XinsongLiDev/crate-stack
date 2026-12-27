@@ -4,7 +4,6 @@
 //! 禁止套用统一响应包装。空值字段不序列化，等价 Jackson `NON_NULL`。
 
 use serde::{Deserialize, Serialize};
-use utoipa::ToSchema;
 
 /// `GET /api/cargo/{registry}/config.json` 响应。
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -19,13 +18,15 @@ pub struct CargoRegistryConfigView {
 }
 
 /// Cargo 错误响应：`{"errors":[{"detail":"..."}]}`。
-#[derive(ToSchema, Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct CargoErrorResponse {
     pub errors: Vec<CargoErrorDetail>,
 }
 
 /// 单条 Cargo 错误明细。
-#[derive(ToSchema, Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct CargoErrorDetail {
     pub detail: String,
 }
@@ -324,7 +325,8 @@ pub struct CargoOwnerMutationResponse {
 }
 
 /// Cargo owner 添加或删除请求。
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq, ToSchema)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(deny_unknown_fields)]
 pub struct CargoOwnerMutationRequest {
     /// 需要添加或删除的 owner 登录名。
@@ -334,7 +336,8 @@ pub struct CargoOwnerMutationRequest {
 /// Cargo 用户响应。
 ///
 /// 字段命名与既有 本仓库 `CargoUserResponse` 一致，统一 camelCase。
-#[derive(ToSchema, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct CargoUserResponse {
     /// 用户 ID。
@@ -375,7 +378,8 @@ impl std::fmt::Debug for CargoUserResponse {
 }
 
 /// Cargo 用户创建请求。
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq, ToSchema)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(deny_unknown_fields)]
 pub struct CargoUserCreateRequest {
     /// 用户名。
@@ -386,7 +390,8 @@ pub struct CargoUserCreateRequest {
 }
 
 /// Cargo 用户更新请求。
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq, ToSchema)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(deny_unknown_fields)]
 pub struct CargoUserUpdateRequest {
     /// 用户描述。

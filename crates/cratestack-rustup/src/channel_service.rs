@@ -32,7 +32,6 @@ use crate::sync_task::{
     TASK_STATUS_CANCELING, TASK_STATUS_PENDING, TASK_STATUS_RUNNING, TASK_STATUS_STOPPING,
 };
 use crate::version::normalize_version;
-use utoipa::ToSchema;
 
 /// 支持的滚动 channel。
 pub const SUPPORTED_CHANNELS: [&str; 3] = ["stable", "beta", "nightly"];
@@ -46,7 +45,8 @@ const CHANNEL_MAX_LEN: usize = 64;
 const DESCRIPTION_MAX_LEN: usize = 512;
 
 /// 提升 channel 指针请求。
-#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct PromoteRustupChannelRequest {
     /// 内网 channel 名称。
@@ -58,7 +58,8 @@ pub struct PromoteRustupChannelRequest {
 }
 
 /// channel 指针视图。
-#[derive(ToSchema, Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct RustupChannelPointerView {
     pub id: i64,

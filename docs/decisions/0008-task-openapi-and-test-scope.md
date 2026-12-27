@@ -83,6 +83,18 @@ Web 框架生态的 `utoipa`，违反依赖方向（`cratestack-api → cratesta
   结构定义保证；新增请求 DTO 只需派生与注册两行。
 - 负：`cratestack-platform` 的依赖树增加 `utoipa`（仅宏与 schema 数据模型）。
 
+**2026-12-27 修订（schema 派生按 feature 隔离）**：领域 crate 默认不再编译 `utoipa`，OpenAPI 派生由显式 feature 开启：
+
+- `cratestack-platform`、`cratestack-cargo`、`cratestack-rustup` 的 `utoipa` 改为可选依赖，默认 feature 不启用；
+  三个 crate 各自声明 `openapi = ["dep:utoipa"]`。
+- 所有对外 DTO 使用 `#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]`，源文件不再写
+  `use utoipa::ToSchema;`。
+- `cratestack-api` 对三个域 crate 的依赖启用 `features = ["openapi"]`；只有构建 API 及其依赖图时
+  才派生和注册 schema 组件，域 crate 独立构建、单元测试和基准不解析 `utoipa`。
+- 正：默认构建隔离接口文档生态依赖，契约仍由同一结构定义保证；`crates/cratestack-api/tests/openapi.rs`
+  全部通过。
+- 负：构建 `cratestack-api` 时领域 crate 仍会启用 `utoipa`；新增 DTO 需写 `cfg_attr` 而不是裸 `derive`。
+
 ### 3. 基准只在本地跑，不设 CI 门禁
 
 **原决策（保留）**：不引入 `criterion`，不把基准放进 CI。没有历史基线时基准无法断言回归，写出的基准只会变成没人看的代码、并且拖慢质量门。
@@ -93,20 +105,22 @@ Web 框架生态的 `utoipa`，违反依赖方向（`cratestack-api → cratesta
 
 性质测试仍用**穷举小定义域**实现（不引入 `proptest`），确定性执行且覆盖更全。
 
-### 4. 保留的进程级单例
+### 4. 进程级状态边界（2026-12-27 修订）
 
-以下 `OnceLock` 是**正确语义**，不改造为 `AppState` 字段：
+**原决策（保留）**：早期以下可变状态使用 `OnceLock` 作为进程级单例，理由是领域层拿不到 `AppState`、单进程内共享一份即可。
 
-| 位置 | 保留理由 |
-| --- | --- |
-| `crates/cratestack-platform/src/sha256_cache.rs` 的 `GLOBAL_MEMORY` | 缓存只用于加速，多实例共享同一份内存副本才能提高命中率；实例隔离会退化 |
-| `crates/cratestack-platform/src/admin/user.rs` 的 `DUMMY` | 时序攻击防护用的固定 dummy 哈希，必须全进程一致 |
-| `crates/cratestack-cargo/src/chunk_upload/mod.rs` 的 `COMPLETING` | 防同一上传会话并发提交，跨实例共享才有意义 |
-| `crates/cratestack-rustup/src/bundle/upload/mod.rs` 的 `COMPLETING` | 同上 |
-| `crates/cratestack-rustup/src/sync_task.rs` 的 `DOWNLOAD_SEMAPHORES` | 全局限流，按 `rustup_download.max_concurrent_downloads` 的值缓存：同一并发上限在进程内共享一份配额，配置改值后新上限立即对新任务生效（旧上限的在途任务做完为止） |
-| `crates/cratestack-platform/src/proxy/runtime.rs` 的 `limiter` / `active_paths` / `revalidation_queue` / `presets` | 领域层拿不到 `AppState`，只能读进程级副本；多实例时各实例独立计数与登记，跨实例一致性不在本层保证（约束见 `docs/architecture/overview.md`） |
-| `crates/cratestack-cargo/src/chunk_upload/storage.rs` 的 `MANIFEST_LOCK` | 保护同一份 `manifest.json` 的读改写，临界区是微秒级 |
-| 各文件的 `REGEX` | 编译期常量正则的惰性缓存，无状态 |
+**2026-12-27 修订**：为避免同一进程内的多应用实例（集成测试各自数据库 schema）互相污染，并把共享状态边界收敛到应用入口，已改为由 `AppState` 或服务状态对象持有，通过构造器 `with_*` 注入；领域服务单独构造时默认创建私有实例。仍在进程内、多实例之间不共享；跨实例一致的限流仍需数据库或外部协调组件。
+
+| 状态 | 当前归属 | 说明 |
+| --- | --- | --- |
+| `Sha256MemoryCache`（原 `GLOBAL_MEMORY`） | `AppState::sha256_memory` / `Sha256MtimeCache::with_memory_cache` | 同一应用实例内共享内存摘要缓存；不同应用实例隔离 |
+| `DUMMY`（`crates/cratestack-platform/src/admin/user.rs`） | `LazyLock<String>` 进程常量 | 时序攻击防护用的固定 dummy 哈希，仍全进程一致 |
+| `ChunkUploadSharedState`（原 `COMPLETING` 与 `MANIFEST_LOCK`） | `AppState::chunk_upload_state` / `ChunkUploadService::with_shared_state` | 保护同一上传会话的并发提交与 `manifest.json` 读改写 |
+| `RustupUploadSharedState`（原 `COMPLETING`） | `AppState::rustup_upload_state` / `RustupMultiVolumeUploadService::with_shared_state` | rustup 多卷上传完成集合 |
+| `RustupDownloadLimiter`（原 `DOWNLOAD_SEMAPHORES`） | `AppState::rustup_download_limiter` / `RustupSyncTaskService::with_download_limiter` | 按 `rustup_download.max_concurrent_downloads` 的值缓存信号量；同一并发上限在应用实例内共享一份配额，配置改值后新上限立即对新任务生效（旧上限的在途任务做完为止） |
+| `ProxyRuntime`（原 `limiter` / `active_paths` / `revalidation_queue` / `presets`） | `AppState::proxy_runtime` | 领域服务通过注入共享同一实例；另包含 `probe_cache` 与共享 HTTP 客户端池 |
+| `LEASE_OWNER`（`crates/cratestack-platform/src/job/lifecycle.rs`） | `LazyLock<String>` 进程常量 | 进程租约身份，测试用 `with_lease_owner` 隔离 |
+| 各文件的 `REGEX` | `LazyLock` / `OnceLock` 常量 | 编译期常量正则的惰性缓存，无状态 |
 
 ### 5. 依赖重复的处置边界
 
@@ -129,7 +143,7 @@ Web 框架生态的 `utoipa`，违反依赖方向（`cratestack-api → cratesta
 - 正：OpenAPI 组件全部由 DTO 派生（含 platform / 请求 DTO），新增字段只改一处，契约变更会由集成测试显式暴露。
 - 正：进程级单例的保留理由有据可查，新人不会误把它们当作待清理的技术债。
 - 负：本地扫描与分片上传的生命周期仍与骨架并行存在两套写法，改动进度语义时需同时看两处。
-- 负：`cratestack-platform` 新增 `utoipa` 依赖（2026-12-20 起），不再保持领域层完全零接口工具依赖。
+- 负：`utoipa` 仅在启用 `openapi` feature 的构建中存在（2026-12-27 起）；打开该 feature 时领域 crate 仍会编译 `utoipa` 派生，领域层模型因此保留 schema 相关代码。
 
 ## 参考
 

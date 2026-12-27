@@ -21,7 +21,6 @@ use crate::bundle::{
     is_valid_version_source, normalize_optional,
 };
 use crate::registry::{DEFAULT_REGISTRY_CODE, normalize_registry_code};
-use utoipa::ToSchema;
 
 /// 单个任务允许的 registry 数量上限。
 pub const MAX_REGISTRY_COUNT: usize = 50;
@@ -37,7 +36,8 @@ pub const ARTIFACT_KIND_MANIFEST: i32 = 2;
 pub const EXPORT_MANIFEST_CONTENT_TYPE: &str = "application/json";
 
 /// 创建 Cargo 仓库导出任务的请求。
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CreateCargoExportTaskRequest {
     /// 单个 registry 编码，为空时使用 `hosted`。
@@ -85,7 +85,8 @@ pub struct NormalizedCargoExportRequest {
 }
 
 /// 导出任务产物描述。
-#[derive(ToSchema, Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct CargoExportArtifact {
     /// 产物类型 code，1 registry zip，2 集合 manifest。
@@ -103,7 +104,8 @@ pub struct CargoExportArtifact {
 }
 
 /// 导出任务结果，写入 `job.result_json`。
-#[derive(ToSchema, Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct CargoExportTaskResult {
     /// 主产物相对路径。

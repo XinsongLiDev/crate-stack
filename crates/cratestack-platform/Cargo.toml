@@ -7,6 +7,10 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+default = []
+openapi = ["dep:utoipa"]
+
 [dependencies]
 cratestack-common.workspace = true
 cratestack-config.workspace = true
@@ -31,7 +35,7 @@ futures-util = "0.3"
 argon2 = "0.6"
 cookie = "0.18"
 moka = { version = "0.12", features = ["sync"] }
-utoipa.workspace = true
+utoipa = { workspace = true, optional = true }
 dunce.workspace = true
 
 [dev-dependencies]

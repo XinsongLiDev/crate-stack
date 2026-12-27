@@ -5,7 +5,6 @@
 use chrono::{DateTime, Utc};
 use cratestack_common::{AppError, ErrorCode};
 use serde::{Deserialize, Serialize};
-use utoipa::ToSchema;
 
 /// 订阅名称最大长度。
 pub const NAME_MAX_LEN: usize = 128;
@@ -132,7 +131,8 @@ impl WebhookDeliveryStatus {
 }
 
 /// 创建订阅请求。
-#[derive(Clone, Deserialize, ToSchema)]
+#[derive(Clone, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CreateWebhookRequest {
     /// 订阅名称。
@@ -166,7 +166,8 @@ impl std::fmt::Debug for CreateWebhookRequest {
 }
 
 /// 更新订阅请求；`secret` 省略表示保持原值。
-#[derive(Clone, Deserialize, ToSchema)]
+#[derive(Clone, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct UpdateWebhookRequest {
     /// 订阅名称。
@@ -205,7 +206,8 @@ fn default_enabled() -> bool {
 }
 
 /// 订阅视图；响应中密钥一律掩码。
-#[derive(Debug, Clone, Serialize, ToSchema)]
+#[derive(Debug, Clone, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct WebhookEndpointView {
     /// 主键 ID。
@@ -246,7 +248,8 @@ impl WebhookEndpointView {
 }
 
 /// 投递记录视图。
-#[derive(Debug, Clone, Serialize, ToSchema)]
+#[derive(Debug, Clone, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct WebhookDeliveryView {
     /// 主键 ID。

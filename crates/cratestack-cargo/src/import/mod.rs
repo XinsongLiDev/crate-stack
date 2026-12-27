@@ -44,7 +44,6 @@ mod persist;
 
 use archive::*;
 use persist::*;
-use utoipa::ToSchema;
 
 /// 导入制品来源：命令行上传。
 pub const ARTIFACT_SOURCE_CLI_UPLOAD: i32 = 2;
@@ -80,7 +79,8 @@ const SKIP_NOT_CRATE_FILE: &str = "不是 .crate 文件，已跳过";
 const SKIP_FILE_NAME_MISMATCH: &str = "文件名与 crate 包元数据不一致，已跳过";
 
 /// 导入时被跳过的元数据条目（manifest 声明但缺少文件）。
-#[derive(ToSchema, Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct CargoImportMetadataOnlyEntry {
     /// registry 编码。
@@ -96,7 +96,8 @@ pub struct CargoImportMetadataOnlyEntry {
 }
 
 /// 导入后缺失的依赖。
-#[derive(ToSchema, Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct CargoImportMissingDependency {
     /// registry 编码。
@@ -118,7 +119,8 @@ pub struct CargoImportMissingDependency {
 }
 
 /// 导入后无法自动判定的依赖。
-#[derive(ToSchema, Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct CargoImportUnresolvedDependency {
     /// registry 编码。
@@ -142,7 +144,8 @@ pub struct CargoImportUnresolvedDependency {
 }
 
 /// 导入完整性报告。
-#[derive(ToSchema, Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct CargoImportCompletenessReport {
     /// registry 编码。
@@ -167,7 +170,8 @@ pub struct CargoImportCompletenessReport {
 ///
 /// 默认（`cargo.import.allow_partial = true`）单条条目的结构性问题不会中断整包导入，
 /// 而是记录在此列表中随响应返回，便于前端逐条展示。
-#[derive(ToSchema, Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct CargoImportSkippedEntry {
     /// 包内条目路径。
@@ -181,7 +185,8 @@ pub struct CargoImportSkippedEntry {
 }
 
 /// 仓库包导入结果。
-#[derive(ToSchema, Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct ArtifactImportResponse {
     /// 新增 crate 版本数。
@@ -197,7 +202,8 @@ pub struct ArtifactImportResponse {
 }
 
 /// 集合包中单个 registry 的导入结果。
-#[derive(ToSchema, Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct CargoRepositoryImportSetEntryResult {
     /// registry 编码。
@@ -215,7 +221,8 @@ pub struct CargoRepositoryImportSetEntryResult {
 }
 
 /// 多 registry 集合包导入结果。
-#[derive(ToSchema, Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct CargoRepositoryImportSetResponse {
     /// 逐 registry 的导入结果，顺序与集合清单一致。
