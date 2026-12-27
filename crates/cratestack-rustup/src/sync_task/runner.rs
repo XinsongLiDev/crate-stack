@@ -770,6 +770,8 @@ impl RustupSyncTaskService {
                     Duration::from_secs(2),
                 );
             }
+            // 取消/暂停后由计数刷新推进任务终态，必须登记脏标记。
+            self.dirty.mark(task_id);
             return;
         }
         let outcome = self.execute_file_download(&file, &task, run_token).await;
@@ -801,6 +803,7 @@ impl RustupSyncTaskService {
                         Duration::from_secs(2),
                     );
                 }
+                self.dirty.mark(task_id);
                 return;
             }
             let message = describe_error(&error);

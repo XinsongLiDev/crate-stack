@@ -505,13 +505,30 @@ fn plan_package_files<'a>(
     for row in existing {
         by_url.entry(row.upstream_url.as_str()).or_insert(row);
     }
-    // 保序去重：`seen` 判重，`inserts`/`updates` 保持 manifest 中的原始顺序。
+    // 同一 upstream_url 可能被多个 target 共享（例如 rust-docs 的多平台条目都指向
+    // 同一个 x86_64 文档包）。保留能由文件名校验出自身 target 的 canonical 条目，
+    // 其余共享项仅作为别名，避免把 canonical 行记录成无关平台而选不中。
+    let mut chosen: HashMap<&str, usize> = HashMap::with_capacity(files.len());
     let mut seen: HashSet<&str> = HashSet::with_capacity(files.len());
+    for (index, file) in files.iter().enumerate() {
+        seen.insert(file.upstream_url.as_str());
+        match chosen.get(file.upstream_url.as_str()) {
+            None => {
+                chosen.insert(file.upstream_url.as_str(), index);
+            }
+            Some(&current) if !is_canonical_package_file(&files[current]) => {
+                if is_canonical_package_file(file) {
+                    chosen.insert(file.upstream_url.as_str(), index);
+                }
+            }
+            Some(_) => {}
+        }
+    }
     let mut inserts: Vec<&RustupManifestFile> = Vec::new();
     let mut updates: Vec<(&rustup_package_file::Model, &RustupManifestFile)> =
         Vec::with_capacity(files.len());
-    for file in files {
-        if !seen.insert(file.upstream_url.as_str()) {
+    for (index, file) in files.iter().enumerate() {
+        if chosen.get(file.upstream_url.as_str()).copied() != Some(index) {
             continue;
         }
         match by_url.get(file.upstream_url.as_str()) {
@@ -529,6 +546,12 @@ fn plan_package_files<'a>(
         updates,
         stale,
     }
+}
+
+/// 判断 manifest 条目是否为文件名包含自身平台 triple 的 canonical 条目。
+fn is_canonical_package_file(file: &RustupManifestFile) -> bool {
+    let target = file.target_triple.trim();
+    !target.is_empty() && target != "*" && file.file_name.contains(target)
 }
 
 async fn merge_package_file<C>(
@@ -1123,6 +1146,22 @@ mod tests {
         assert_eq!(plan.updates[0].0.id, 1);
         // 下游没有任何已下线文件：b.tar.gz 仍在新 manifest 中。
         assert!(plan.stale.is_empty());
+    }
+
+    #[test]
+    fn plan_package_files_prefers_canonical_shared_url_entry() {
+        let mut alias = sample_file(
+            "https://static.rust-lang.org/dist/rust-docs-1.99.0-x86_64-unknown-linux-gnu.tar.xz",
+            true,
+        );
+        alias.package_name = "rust-docs".to_owned();
+        alias.target_triple = "armv7-unknown-linux-gnueabihf".to_owned();
+        let mut canonical = alias.clone();
+        canonical.target_triple = "x86_64-unknown-linux-gnu".to_owned();
+        let files = vec![alias, canonical];
+        let plan = plan_package_files(&[], &files);
+        assert_eq!(plan.inserts.len(), 1);
+        assert_eq!(plan.inserts[0].target_triple, "x86_64-unknown-linux-gnu");
     }
 
     #[test]

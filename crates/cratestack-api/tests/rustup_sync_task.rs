@@ -2214,6 +2214,14 @@ async fn startup_recovery_requeues_running_sync_task() {
         true,
     );
     let paused_task = paused.insert(&database).await.expect("插入暂停请求任务");
+    let canceling = insert(
+        "run-token-canceling",
+        cratestack_rustup::TASK_STATUS_CANCELING,
+        false,
+    );
+    let mut canceling = canceling;
+    canceling.stop_requested = Set(true);
+    let canceling_task = canceling.insert(&database).await.expect("插入取消中任务");
 
     let service = cratestack_rustup::RustupSyncTaskService::new(
         database.clone(),
@@ -2231,6 +2239,12 @@ async fn startup_recovery_requeues_running_sync_task() {
             .any(|(task_id, _)| *task_id == paused_task.id),
         "pause_requested 的任务不应被恢复重投"
     );
+    assert!(
+        !recovered
+            .iter()
+            .any(|(task_id, _)| *task_id == canceling_task.id),
+        "取消中的任务不应被恢复重投"
+    );
 
     let row = rustup_sync_task::Entity::find_by_id(task.id)
         .one(&database)
@@ -2245,6 +2259,15 @@ async fn startup_recovery_requeues_running_sync_task() {
         .expect("查询任务")
         .expect("任务存在");
     assert_eq!(paused_row.status, cratestack_rustup::TASK_STATUS_RUNNING);
+    let canceling_row = rustup_sync_task::Entity::find_by_id(canceling_task.id)
+        .one(&database)
+        .await
+        .expect("查询取消中任务")
+        .expect("取消中任务存在");
+    assert_eq!(
+        canceling_row.status,
+        cratestack_rustup::TASK_STATUS_CANCELED
+    );
 
     // 旧 run_token 的中断写回不得改动已经退回 Pending 的任务。
     let changed = service

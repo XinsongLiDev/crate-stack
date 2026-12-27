@@ -74,6 +74,29 @@ impl RustupSyncTaskService {
         let lookback = chrono::Duration::from_std(Duration::from_millis(lookback_ms))
             .unwrap_or_else(|_| chrono::Duration::days(1));
         let threshold = cratestack_common::time::now().fixed_offset() - lookback;
+        // 先收敛停机时已请求停止/取消但尚未推进终态的任务（CANCELING/STOPPING），
+        // 它们是正常的用户请求，不应重投队列。
+        let stopping_tasks = rustup_sync_task::Entity::find()
+            .filter(
+                rustup_sync_task::Column::Status
+                    .is_in([TASK_STATUS_STOPPING, TASK_STATUS_CANCELING]),
+            )
+            .filter(rustup_sync_task::Column::CreatedAt.gte(threshold))
+            .order_by_asc(rustup_sync_task::Column::Id)
+            .limit(10_000)
+            .all(&self.db)
+            .await
+            .map_err(map_db_error)?;
+        for task in stopping_tasks {
+            let run_token = task.jobrunr_job_id.clone().unwrap_or_default();
+            self.reset_active_files(task.id, &run_token).await?;
+            self.refresh_task_counters(task.id).await?;
+            tracing::info!(
+                task_id = task.id,
+                status = task.status,
+                "启动恢复已推进停止/取消中的 rustup 同步任务终态"
+            );
+        }
         let tasks = rustup_sync_task::Entity::find()
             .filter(
                 rustup_sync_task::Column::Status.is_in([TASK_STATUS_PENDING, TASK_STATUS_RUNNING]),
