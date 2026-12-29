@@ -7,7 +7,7 @@
 //! - 在单事务内写入快照、包文件与目标矩阵，并按变化情况重置为待下载；
 //! - 最后重算快照文件计数。
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use cratestack_common::{AppError, ErrorCode};
@@ -40,7 +40,7 @@ use crate::registry::{
     PACKAGE_FILE_STATUS_DOWNLOADED, PACKAGE_FILE_STATUS_FAILED, RUSTUP_CONTENT_TYPE,
     SNAPSHOT_STATUS_SUCCESS,
 };
-use crate::version::normalize_version;
+use crate::version::{is_exact_version, normalize_version};
 use cratestack_platform::proxy::support::rustup_dist_path;
 /// 快照文件计数的聚合结果；空结果集下聚合列返回 NULL，故全部用 Option 承接。
 #[derive(Debug, Default, FromQueryResult)]
@@ -671,11 +671,21 @@ where
 }
 
 struct CachedManifestCandidate {
+    requested_version: String,
     version: String,
     version_key: String,
     manifest: RustupManifest,
     manifest_relative: String,
     cached_files: HashMap<String, (String, i64)>,
+}
+
+/// manifest 身份优先级：精确版本清单优先于滚动 channel，再优先于日期化 channel。
+fn manifest_identity_priority(identity: &ManifestIdentity) -> u8 {
+    match identity {
+        ManifestIdentity::Version(_) => 0,
+        ManifestIdentity::Channel(_) => 1,
+        ManifestIdentity::Dated { .. } => 2,
+    }
 }
 
 fn scan_cached_manifests(
@@ -688,18 +698,19 @@ fn scan_cached_manifests(
         return Ok(Vec::new());
     }
     let manifests = collect_manifests(&dist_root, DIST_MANIFEST_SCAN_DEPTH)?;
-    let mut candidates = Vec::new();
+    // 同一解析版本可能同时存在精确版本、滚动与日期化 manifest；按优先级和路径稳定去重，
+    // 避免一次扫描重复创建同一版本的快照。
+    let mut candidates: BTreeMap<String, (u8, String, CachedManifestCandidate)> = BTreeMap::new();
     for path in manifests {
         let Some(relative_to_dist) =
             cratestack_infra::storage_relative_slash_path(&path, &dist_root)
         else {
             continue;
         };
-        let Some(ManifestIdentity::Version(identity_version)) =
-            identity_from_path(&relative_to_dist)
-        else {
+        let Some(identity) = identity_from_path(&relative_to_dist) else {
             continue;
         };
+        let requested_version = normalize_identity(&identity.to_string());
         let Some(manifest_relative) = cratestack_infra::storage_relative_slash_path(&path, &root)
         else {
             continue;
@@ -711,7 +722,7 @@ fn scan_cached_manifests(
                 continue;
             }
         };
-        let manifest = match parse_manifest(&text, Some(&identity_version)) {
+        let manifest = match parse_manifest(&text, Some(&requested_version)) {
             Ok(manifest) => manifest,
             Err(error) => {
                 tracing::debug!(path = %path.display(), %error, "解析本地缓存的 rustup manifest 失败");
@@ -721,10 +732,20 @@ fn scan_cached_manifests(
         let Ok(version) = normalize_version(&manifest.version) else {
             continue;
         };
-        if version != identity_version {
+        let valid_identity = match &identity {
+            ManifestIdentity::Version(identity_version) => version == *identity_version,
+            ManifestIdentity::Channel(_) | ManifestIdentity::Dated { .. } => {
+                is_exact_version(&version)
+            }
+        };
+        if !valid_identity {
             continue;
         }
-        let version_key = normalize_identity(&version);
+        let version_key = if identity.is_dated() {
+            requested_version.clone()
+        } else {
+            normalize_identity(&version)
+        };
         if existing_versions.contains(&version_key) || existing_versions.contains(&version) {
             continue;
         }
@@ -755,18 +776,38 @@ fn scan_cached_manifests(
             // 状态为成功但下载数为 0 的伪快照；等客户端实际缓存包文件后再导入。
             continue;
         }
-        candidates.push(CachedManifestCandidate {
+        let priority = manifest_identity_priority(&identity);
+        let replace = match candidates.get(&version) {
+            Some((current_priority, current_relative, _)) => {
+                priority < *current_priority
+                    || (priority == *current_priority && manifest_relative < *current_relative)
+            }
+            None => true,
+        };
+        if !replace {
+            continue;
+        }
+        let candidate = CachedManifestCandidate {
+            requested_version,
             version,
             version_key,
             manifest,
             manifest_relative,
             cached_files,
-        });
+        };
+        candidates.insert(
+            candidate.version.clone(),
+            (priority, candidate.manifest_relative.clone(), candidate),
+        );
     }
-    Ok(candidates)
+    Ok(candidates
+        .into_values()
+        .map(|(_, _, candidate)| candidate)
+        .collect())
 }
 
-/// 把本地缓存的精确版本 manifest 导入为可选快照，并把已缓存的包文件标为已下载。
+/// 把本地缓存的 manifest（精确版本、滚动 channel 与日期化 channel）导入为可选快照，
+/// 并把已缓存的包文件标为已下载。
 ///
 /// 只处理没有既有快照记录的版本，已有快照仍由同步任务维护选择范围。
 pub async fn import_cached_snapshots(
@@ -803,7 +844,7 @@ pub async fn import_cached_snapshots(
                 }
                 persist_in_transaction(
                     txn,
-                    &candidate.version,
+                    &candidate.requested_version,
                     &candidate.version,
                     &candidate.version_key,
                     &candidate.manifest,
@@ -1268,5 +1309,104 @@ mod tests {
         assert_eq!(normalize_hash(Some(" ABC ")), Some("abc".to_owned()));
         assert_eq!(normalize_hash(Some("   ")), None);
         assert_eq!(normalize_hash(None), None);
+    }
+
+    const SCAN_MANIFEST: &str = concat!(
+        "[pkg.rust]\nversion = \"1.88.0\"\ndate = \"2025-04-17\"\n",
+        "[pkg.rust.target.x86_64-unknown-linux-gnu]\navailable = true\n",
+        "xz_url = \"https://static.rust-lang.org/dist/2025-04-17/rustc-1.88.0-x86_64-unknown-linux-gnu.tar.xz\"\n",
+        "xz_hash = \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"\n",
+        "xz_size = 5\n",
+        "[pkg.rust-src]\nversion = \"1.88.0\"\n",
+        "[pkg.rust-src.target.\"*\"]\navailable = true\n",
+        "xz_url = \"https://static.rust-lang.org/dist/2025-04-17/rust-src-1.88.0.tar.xz\"\n",
+        "xz_hash = \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"\n",
+        "xz_size = 7\n"
+    );
+    const SCAN_RUST_SRC_URL: &str =
+        "https://static.rust-lang.org/dist/2025-04-17/rust-src-1.88.0.tar.xz";
+
+    fn scan_storage() -> (std::path::PathBuf, LocalStorage) {
+        let root =
+            std::env::temp_dir().join(format!("cratestack-rustup-scan-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let storage = LocalStorage::new(&root, false);
+        (root, storage)
+    }
+
+    fn write_scan_manifest(root: &std::path::Path, manifest_relative: &str, cache_package: bool) {
+        let dist_root = root.join(DIST_CACHE_ROOT).join(DIST_DIRECTORY);
+        let manifest_path = dist_root.join(manifest_relative);
+        std::fs::create_dir_all(manifest_path.parent().unwrap()).unwrap();
+        std::fs::write(&manifest_path, SCAN_MANIFEST).unwrap();
+        if cache_package {
+            let package_path = root
+                .join(DIST_CACHE_ROOT)
+                .join(dist_cache_path(SCAN_RUST_SRC_URL));
+            std::fs::create_dir_all(package_path.parent().unwrap()).unwrap();
+            std::fs::write(&package_path, b"rustsrc").unwrap();
+        }
+    }
+
+    #[test]
+    fn scan_cached_manifests_supports_channel_dated_and_exact_paths() {
+        for (manifest_relative, expected_requested, expected_key) in [
+            ("channel-rust-stable.toml", "stable", "1.88.0"),
+            (
+                "2025-04-17/channel-rust-stable.toml",
+                "stable-2025-04-17",
+                "stable-2025-04-17",
+            ),
+            ("channel-rust-1.88.0.toml", "1.88.0", "1.88.0"),
+        ] {
+            let (root, storage) = scan_storage();
+            write_scan_manifest(&root, manifest_relative, true);
+            let candidates =
+                scan_cached_manifests(&storage, &HashSet::new()).expect("扫描 manifest");
+            assert_eq!(candidates.len(), 1, "{manifest_relative}");
+            let candidate = &candidates[0];
+            assert_eq!(candidate.requested_version, expected_requested);
+            assert_eq!(candidate.version, "1.88.0");
+            assert_eq!(candidate.version_key, expected_key);
+            assert_eq!(candidate.cached_files.len(), 1);
+            assert!(candidate.cached_files.contains_key(SCAN_RUST_SRC_URL));
+            let _ = std::fs::remove_dir_all(&root);
+        }
+    }
+
+    #[test]
+    fn scan_cached_manifests_skips_without_cached_packages() {
+        let (root, storage) = scan_storage();
+        write_scan_manifest(&root, "channel-rust-stable.toml", false);
+        let candidates = scan_cached_manifests(&storage, &HashSet::new()).expect("扫描 manifest");
+        assert!(candidates.is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn scan_cached_manifests_prefers_exact_manifest_over_channel() {
+        let (root, storage) = scan_storage();
+        for relative in [
+            "channel-rust-stable.toml",
+            "channel-rust-1.88.0.toml",
+            "2025-04-17/channel-rust-stable.toml",
+        ] {
+            write_scan_manifest(&root, relative, true);
+        }
+        let candidates = scan_cached_manifests(&storage, &HashSet::new()).expect("扫描 manifest");
+        assert_eq!(candidates.len(), 1);
+        assert_eq!(candidates[0].requested_version, "1.88.0");
+        assert_eq!(candidates[0].version_key, "1.88.0");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn scan_cached_manifests_skips_existing_version() {
+        let (root, storage) = scan_storage();
+        write_scan_manifest(&root, "channel-rust-stable.toml", true);
+        let existing = HashSet::from(["1.88.0".to_owned()]);
+        let candidates = scan_cached_manifests(&storage, &existing).expect("扫描 manifest");
+        assert!(candidates.is_empty());
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

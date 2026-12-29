@@ -470,6 +470,104 @@ xz_hash = \"{}\"\nxz_size = 128\n",
     assert_eq!(body["data"]["alreadyCachedCount"], json!(1));
 }
 
+/// 写入本地缓存的 rust-src 与 1.88.0 manifest，返回包文件相对路径。
+fn write_cached_rust_src_manifest(root: &std::path::Path, manifest_relative: &str) -> String {
+    let version = "1.88.0";
+    let payload = b"cached-rust-src";
+    let file_name = format!("rust-src-{version}.tar.xz");
+    let relative = format!("rustup/dist-cache/dist/2025-04-17/{file_name}");
+    let package_path = root.join(&relative);
+    std::fs::create_dir_all(package_path.parent().expect("缓存目录")).expect("创建缓存目录失败");
+    std::fs::write(&package_path, payload).expect("写入缓存文件失败");
+    let manifest = format!(
+        "date = \"2025-04-17\"\n\
+[pkg.rust]\nversion = \"{version}\"\n\
+[pkg.rust.target.x86_64-unknown-linux-gnu]\navailable = true\n\
+xz_url = \"https://static.rust-lang.org/dist/2025-04-17/rustc-{version}-x86_64-unknown-linux-gnu.tar.xz\"\n\
+xz_hash = \"{}\"\nxz_size = 5\n\
+[pkg.rust-src]\nversion = \"{version}\"\n\
+[pkg.rust-src.target.\"*\"]\navailable = true\n\
+xz_url = \"https://static.rust-lang.org/dist/2025-04-17/{file_name}\"\n\
+xz_hash = \"{}\"\nxz_size = {}\n",
+        "a".repeat(64),
+        "b".repeat(64),
+        payload.len()
+    );
+    let manifest_path = root.join("rustup/dist-cache/dist").join(manifest_relative);
+    std::fs::create_dir_all(manifest_path.parent().expect("manifest 目录"))
+        .expect("创建 manifest 目录失败");
+    std::fs::write(&manifest_path, manifest).expect("写入 manifest 失败");
+    relative
+}
+
+#[tokio::test]
+async fn imports_cached_rolling_manifest_with_rust_src() {
+    let Some((state, _database, root)) = prepare().await else {
+        return;
+    };
+    let relative = write_cached_rust_src_manifest(&root, "channel-rust-stable.toml");
+    let server = server(state);
+    let response = server.get("/api/rustup/snapshots").await;
+    response.assert_status_ok();
+    let body: Value = response.json();
+    assert_eq!(body["data"]["total"], json!(1));
+    let snapshot = &body["data"]["items"][0];
+    assert_eq!(snapshot["requestedVersion"], json!("stable"));
+    assert_eq!(snapshot["version"], json!("1.88.0"));
+    assert_eq!(snapshot["syncMode"], json!(2));
+    assert_eq!(snapshot["status"], json!(3));
+    assert_eq!(snapshot["totalFiles"], json!(1));
+    assert_eq!(snapshot["downloadedFiles"], json!(1));
+    let snapshot_id = snapshot["id"].as_i64().expect("快照 ID");
+
+    let response = server
+        .get(&format!("/api/rustup/snapshots/{snapshot_id}/files"))
+        .await;
+    response.assert_status_ok();
+    let body: Value = response.json();
+    assert_eq!(body["data"]["page"]["total"], json!(2));
+    assert_eq!(body["data"]["summary"]["selectedFiles"], json!(1));
+    assert_eq!(body["data"]["summary"]["cachedFiles"], json!(1));
+    let items = body["data"]["page"]["items"]
+        .as_array()
+        .expect("items 数组");
+    let rust_src = items
+        .iter()
+        .find(|item| item["packageName"] == json!("rust-src"))
+        .expect("rust-src 包文件");
+    assert_eq!(rust_src["selected"], json!(true));
+    assert_eq!(rust_src["status"], json!(3));
+    assert_eq!(rust_src["storagePath"], json!(relative));
+    assert_eq!(rust_src["cacheState"], json!(1));
+
+    let response = server
+        .post(&format!(
+            "/api/rustup/snapshots/{snapshot_id}/supplement/preview"
+        ))
+        .json(&json!({}))
+        .await;
+    response.assert_status_ok();
+    let body: Value = response.json();
+    assert_eq!(body["data"]["existingFileCount"], json!(1));
+    assert_eq!(body["data"]["alreadyCachedCount"], json!(1));
+}
+
+#[tokio::test]
+async fn imports_cached_dated_manifest_with_dated_identity() {
+    let Some((state, _database, root)) = prepare().await else {
+        return;
+    };
+    write_cached_rust_src_manifest(&root, "2025-04-17/channel-rust-stable.toml");
+    let response = server(state).get("/api/rustup/snapshots").await;
+    response.assert_status_ok();
+    let body: Value = response.json();
+    assert_eq!(body["data"]["total"], json!(1));
+    let snapshot = &body["data"]["items"][0];
+    assert_eq!(snapshot["requestedVersion"], json!("stable-2025-04-17"));
+    assert_eq!(snapshot["version"], json!("1.88.0"));
+    assert_eq!(snapshot["status"], json!(3));
+}
+
 #[tokio::test]
 async fn matrix_returns_full_axis_and_filtered_entries() {
     let Some((state, database, root)) = prepare().await else {
