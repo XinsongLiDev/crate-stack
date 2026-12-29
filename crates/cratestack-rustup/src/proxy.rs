@@ -26,6 +26,7 @@ use crate::path::{
     manifest_path_for, normalize_proxy_path,
 };
 use crate::registry::RustupArtifactRegistryService;
+use crate::snapshot_sync::import_cached_snapshots;
 use crate::version::normalize_version;
 
 /// rustup 仓库编码。
@@ -338,6 +339,19 @@ impl RustupProxyService {
         )?
         .with_upstream_path(upstream);
         let result = self.fetcher.fetch_object(&request, &endpoints).await?;
+        let imported = import_cached_snapshots(&self.db, &self.storage).await?;
+        let registered = result.domain_registration_required || imported > 0;
+        if result.domain_registration_required {
+            self.fetcher
+                .metadata()
+                .mark_domain_registered(
+                    request.namespace,
+                    &request.repository_code,
+                    &request.cache_key(),
+                    true,
+                )
+                .await;
+        }
         let source_file = self.storage.resolve(&result.stored.relative_path)?;
         let target_directory = source_file
             .parent()
@@ -364,7 +378,7 @@ impl RustupProxyService {
             },
             content_type: RUSTUP_MEDIA_TYPE.to_owned(),
             etag: None,
-            registered: false,
+            registered,
         })
     }
 

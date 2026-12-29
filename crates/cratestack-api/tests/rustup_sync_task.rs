@@ -2576,6 +2576,203 @@ async fn snapshot_supplement_preview_and_pull_missing() {
     assert!(clippy_path.is_file(), "失败快照补齐后应恢复缓存文件");
 }
 
+/// 真实代理拉取 manifest 与包文件后，快照页应立即可见并可继续补拉缺失文件。
+#[tokio::test]
+async fn proxy_manifest_and_cached_rust_src_appear_in_snapshots_and_pull_missing() {
+    let Some((state, database, root)) = prepare().await else {
+        return;
+    };
+    let version = "1.88.0";
+    let rust_payload = b"proxy-snapshot-rust".to_vec();
+    let rust_src_payload = b"proxy-snapshot-rust-src".to_vec();
+    let rustfmt_payload = b"proxy-snapshot-rustfmt".to_vec();
+    let rust_stub = rust_payload.clone();
+    let rust_src_stub = rust_src_payload.clone();
+    let rustfmt_stub = rustfmt_payload.clone();
+    let root_url = upstream_with(move |base| {
+        let manifest = format!(
+            "date = \"2025-04-17\"\n\
+[pkg.rust]\nversion = \"{version}\"\n\
+[pkg.rust.target.x86_64-unknown-linux-gnu]\navailable = true\n\
+xz_url = \"{base}/dist/2025-04-17/rustc-{version}-x86_64-unknown-linux-gnu.tar.xz\"\n\
+xz_hash = \"{}\"\n\
+xz_size = {}\n\
+[pkg.rust-src]\nversion = \"{version}\"\n\
+[pkg.rust-src.target.x86_64-unknown-linux-gnu]\navailable = true\n\
+xz_url = \"{base}/dist/2025-04-17/rust-src-{version}-x86_64-unknown-linux-gnu.tar.xz\"\n\
+xz_hash = \"{}\"\n\
+xz_size = {}\n\
+[pkg.rustfmt]\nversion = \"{version}\"\n\
+[pkg.rustfmt.target.x86_64-unknown-linux-gnu]\navailable = true\n\
+xz_url = \"{base}/dist/2025-04-17/rustfmt-{version}-x86_64-unknown-linux-gnu.tar.xz\"\n\
+xz_hash = \"{}\"\n\
+xz_size = {}\n",
+            sha256_hex(&rust_stub),
+            rust_stub.len(),
+            sha256_hex(&rust_src_stub),
+            rust_src_stub.len(),
+            sha256_hex(&rustfmt_stub),
+            rustfmt_stub.len(),
+        );
+        let rust = rust_stub.clone();
+        let rust_src = rust_src_stub.clone();
+        let rustfmt = rustfmt_stub.clone();
+        move |path: String| {
+            if path == "dist/channel-rust-1.88.0.toml" {
+                (200, manifest.clone().into_bytes())
+            } else if path.ends_with(&format!("rustc-{version}-x86_64-unknown-linux-gnu.tar.xz")) {
+                (200, rust.clone())
+            } else if path.ends_with(&format!(
+                "rust-src-{version}-x86_64-unknown-linux-gnu.tar.xz"
+            )) {
+                (200, rust_src.clone())
+            } else if path.ends_with(&format!(
+                "rustfmt-{version}-x86_64-unknown-linux-gnu.tar.xz"
+            )) {
+                (200, rustfmt.clone())
+            } else {
+                (404, Vec::new())
+            }
+        }
+    })
+    .await;
+    let proxy_id = seed_rustup_proxy(&database, &root_url).await;
+    let server = server(Arc::clone(&state));
+
+    // 先预热快照列表缓存为空，并模拟用户只通过代理缓存了 rust-src 的场景。
+    let initial = server.get("/api/rustup/snapshots").await;
+    initial.assert_status_ok();
+    assert_eq!(initial.json::<Value>()["data"]["total"], json!(0));
+    let rust_src_response = server
+        .get(&format!(
+            "/api/rustup/dist/2025-04-17/rust-src-{version}-x86_64-unknown-linux-gnu.tar.xz"
+        ))
+        .await;
+    rust_src_response.assert_status_ok();
+
+    let manifest_response = server
+        .get("/api/rustup/dist/channel-rust-1.88.0.toml")
+        .await;
+    manifest_response.assert_status_ok();
+    let manifest_text = manifest_response.text();
+    assert!(
+        manifest_text.contains("/api/rustup/dist/2025-04-17/"),
+        "manifest 应重写为本地下载地址：{manifest_text}"
+    );
+
+    // 代理 manifest 拉取后无需等待检索缓存过期，立即能看到快照和已缓存文件。
+    let listed = server.get("/api/rustup/snapshots").await;
+    listed.assert_status_ok();
+    let body: Value = listed.json();
+    assert_eq!(body["data"]["total"], json!(1));
+    let snapshot = body["data"]["items"]
+        .as_array()
+        .expect("快照列表")
+        .iter()
+        .find(|item| item["version"] == json!(version))
+        .expect("代理 manifest 应自动生成快照");
+    assert_eq!(snapshot["totalFiles"], json!(1));
+    assert_eq!(snapshot["downloadedFiles"], json!(1));
+    let snapshot_id = snapshot["id"].as_i64().expect("快照 ID");
+
+    let discovery = server
+        .get(&format!(
+            "/api/rustup/cache/discovery?snapshotId={snapshot_id}&page=1&size=20"
+        ))
+        .await;
+    discovery.assert_status_ok();
+    let discovery: Value = discovery.json();
+    assert_eq!(discovery["data"]["summary"]["totalEntries"], json!(3));
+    assert_eq!(discovery["data"]["summary"]["cachedEntries"], json!(1));
+    let discovery_items = discovery["data"]["page"]["items"]
+        .as_array()
+        .expect("发现条目");
+    let rust_src_item = discovery_items
+        .iter()
+        .find(|item| item["packageName"] == json!("rust-src"))
+        .expect("rust-src 发现条目");
+    assert_eq!(rust_src_item["cached"], json!(true));
+
+    // manifest 已存在时再通过代理下载 rust 包文件，应关联到同一快照并刷新计数。
+    let rust_response = server
+        .get(&format!(
+            "/api/rustup/dist/2025-04-17/rustc-{version}-x86_64-unknown-linux-gnu.tar.xz"
+        ))
+        .await;
+    rust_response.assert_status_ok();
+    let after_file = server.get("/api/rustup/snapshots").await;
+    after_file.assert_status_ok();
+    let body: Value = after_file.json();
+    let snapshot = body["data"]["items"]
+        .as_array()
+        .expect("快照列表")
+        .iter()
+        .find(|item| item["id"] == json!(snapshot_id))
+        .expect("下载 rust 后快照仍存在");
+    assert_eq!(snapshot["downloadedFiles"], json!(2));
+    assert_eq!(snapshot["totalFiles"], json!(2));
+
+    let discovery = server
+        .get(&format!(
+            "/api/rustup/cache/discovery?snapshotId={snapshot_id}&page=1&size=20"
+        ))
+        .await;
+    discovery.assert_status_ok();
+    assert_eq!(
+        discovery.json::<Value>()["data"]["summary"]["cachedEntries"],
+        json!(2)
+    );
+
+    let preview = server
+        .post(&format!(
+            "/api/rustup/snapshots/{snapshot_id}/supplement/preview"
+        ))
+        .json(&json!({ "mode": 3 }))
+        .await;
+    preview.assert_status_ok();
+    let preview: Value = preview.json();
+    assert_eq!(preview["data"]["existingFileCount"], json!(2));
+    assert_eq!(preview["data"]["newFileCount"], json!(1));
+    assert_eq!(preview["data"]["alreadyCachedCount"], json!(2));
+    assert_eq!(
+        preview["data"]["estimatedDownloadBytes"],
+        json!(rustfmt_payload.len() as i64)
+    );
+
+    let supplement = server
+        .post(&format!("/api/rustup/snapshots/{snapshot_id}/supplement"))
+        .json(&json!({
+            "mode": 3,
+            "proxySelectionMode": 2,
+            "proxyRepositoryIds": [proxy_id]
+        }))
+        .await;
+    supplement.assert_status_ok();
+    let task_id = supplement.json::<Value>()["data"]["id"]
+        .as_i64()
+        .expect("补拉任务 ID");
+    let finished = wait_for_status(&server, task_id, &[6, 7, 8]).await;
+    assert_eq!(
+        finished["data"]["status"].as_i64(),
+        Some(6),
+        "代理导入快照应可继续补拉：{finished}"
+    );
+    let rustfmt_path = root.join(format!(
+        "rustup/dist-cache/dist/2025-04-17/rustfmt-{version}-x86_64-unknown-linux-gnu.tar.xz"
+    ));
+    assert_eq!(
+        std::fs::read(&rustfmt_path).expect("读取补拉后的 rustfmt 包"),
+        rustfmt_payload
+    );
+    let files = server
+        .get(&format!("/api/rustup/snapshots/{snapshot_id}/files"))
+        .await;
+    files.assert_status_ok();
+    let files: Value = files.json();
+    assert_eq!(files["data"]["summary"]["selectedFiles"], json!(3));
+    assert_eq!(files["data"]["summary"]["cachedFiles"], json!(3));
+}
+
 /// 带主机闭包与交叉目标的完整平台 manifest。
 fn manifest_with_platforms() -> String {
     let mut text = String::from("[pkg.rust]\nversion = \"1.79.0\"\ndate = \"2024-06-13\"\n");

@@ -189,6 +189,7 @@ impl RustupArtifactRegistryService {
         let now = cratestack_common::time::now().fixed_offset();
         let changed = row.storage_path.as_deref() != Some(storage_path.as_str())
             || row.size_bytes != size_bytes
+            || !row.selected
             || row
                 .sha256
                 .as_deref()
@@ -203,6 +204,7 @@ impl RustupArtifactRegistryService {
         active.storage_path = Set(Some(storage_path.clone()));
         active.sha256 = Set(Some(stored.sha256.to_ascii_lowercase()));
         active.size_bytes = Set(size_bytes);
+        active.selected = Set(true);
         active.status = Set(PACKAGE_FILE_STATUS_DOWNLOADED);
         active.error_message = Set(None);
         active.updated_at = Set(now);
@@ -210,6 +212,7 @@ impl RustupArtifactRegistryService {
         row.storage_path = Some(storage_path);
         row.sha256 = Some(stored.sha256.to_ascii_lowercase());
         row.size_bytes = size_bytes;
+        row.selected = true;
         row.status = PACKAGE_FILE_STATUS_DOWNLOADED;
         row.error_message = None;
         Ok(Some(row))

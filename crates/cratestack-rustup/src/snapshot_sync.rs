@@ -771,11 +771,6 @@ fn scan_cached_manifests(
             let actual_size = i64::try_from(metadata.len()).unwrap_or(0);
             cached_files.insert(file.upstream_url.clone(), (relative, actual_size));
         }
-        if cached_files.is_empty() {
-            // 只有 manifest、没有任何可用包文件缓存时不生成空快照，避免出现
-            // 状态为成功但下载数为 0 的伪快照；等客户端实际缓存包文件后再导入。
-            continue;
-        }
         let priority = manifest_identity_priority(&identity);
         let replace = match candidates.get(&version) {
             Some((current_priority, current_relative, _)) => {
@@ -1375,11 +1370,14 @@ mod tests {
     }
 
     #[test]
-    fn scan_cached_manifests_skips_without_cached_packages() {
+    fn scan_cached_manifests_returns_manifest_only_candidate() {
         let (root, storage) = scan_storage();
         write_scan_manifest(&root, "channel-rust-stable.toml", false);
         let candidates = scan_cached_manifests(&storage, &HashSet::new()).expect("扫描 manifest");
-        assert!(candidates.is_empty());
+        assert_eq!(candidates.len(), 1);
+        assert_eq!(candidates[0].requested_version, "stable");
+        assert_eq!(candidates[0].version, "1.88.0");
+        assert!(candidates[0].cached_files.is_empty());
         let _ = std::fs::remove_dir_all(&root);
     }
 

@@ -402,7 +402,7 @@ async fn imports_cached_manifest_version_into_snapshots() {
     std::fs::create_dir_all(manifest_path.parent().expect("manifest 目录"))
         .expect("创建 manifest 目录失败");
     std::fs::write(&manifest_path, manifest).expect("写入 manifest 失败");
-    // 只有 manifest、没有任何包文件缓存的版本不应生成空快照。
+    // 只有 manifest、没有任何包文件缓存的版本也应生成快照，供缓存页补拉补下。
     let manifest_only_version = "1.82.0";
     let manifest_only = format!(
         "date = \"2024-10-17\"\n\
@@ -420,8 +420,12 @@ xz_hash = \"{}\"\nxz_size = 128\n",
     let response = server(state.clone()).get("/api/rustup/snapshots").await;
     response.assert_status_ok();
     let body: Value = response.json();
-    assert_eq!(body["data"]["total"], json!(1));
-    let snapshot = &body["data"]["items"][0];
+    assert_eq!(body["data"]["total"], json!(2));
+    let items = body["data"]["items"].as_array().expect("快照列表");
+    let snapshot = items
+        .iter()
+        .find(|item| item["version"] == json!(version))
+        .expect("含缓存文件的快照");
     assert_eq!(snapshot["version"], json!(version));
     assert_eq!(snapshot["syncMode"], json!(2));
     assert_eq!(snapshot["status"], json!(3));
@@ -430,6 +434,16 @@ xz_hash = \"{}\"\nxz_size = 128\n",
     assert_eq!(snapshot["totalBytes"], json!(payload.len() as i64));
     assert_eq!(snapshot["downloadedBytes"], json!(payload.len() as i64));
     let snapshot_id = snapshot["id"].as_i64().expect("快照 ID");
+    let manifest_only_snapshot = items
+        .iter()
+        .find(|item| item["version"] == json!(manifest_only_version))
+        .expect("仅 manifest 的快照");
+    assert_eq!(manifest_only_snapshot["status"], json!(3));
+    assert_eq!(manifest_only_snapshot["totalFiles"], json!(1));
+    assert_eq!(manifest_only_snapshot["downloadedFiles"], json!(0));
+    let manifest_only_snapshot_id = manifest_only_snapshot["id"]
+        .as_i64()
+        .expect("仅 manifest 快照 ID");
 
     let response = server(state.clone())
         .get(&format!("/api/rustup/snapshots/{snapshot_id}/files"))
@@ -457,7 +471,7 @@ xz_hash = \"{}\"\nxz_size = 128\n",
         .expect("rustfmt 包文件");
     assert_eq!(rustfmt["selected"], json!(false));
 
-    let response = server(state)
+    let response = server(state.clone())
         .post(&format!(
             "/api/rustup/snapshots/{snapshot_id}/supplement/preview"
         ))
@@ -468,6 +482,18 @@ xz_hash = \"{}\"\nxz_size = 128\n",
     assert_eq!(body["data"]["existingFileCount"], json!(1));
     assert_eq!(body["data"]["newFileCount"], json!(1));
     assert_eq!(body["data"]["alreadyCachedCount"], json!(1));
+
+    let response = server(state.clone())
+        .post(&format!(
+            "/api/rustup/snapshots/{manifest_only_snapshot_id}/supplement/preview"
+        ))
+        .json(&json!({"mode": 3}))
+        .await;
+    response.assert_status_ok();
+    let body: Value = response.json();
+    assert_eq!(body["data"]["existingFileCount"], json!(1));
+    assert_eq!(body["data"]["alreadyCachedCount"], json!(0));
+    assert_eq!(body["data"]["estimatedDownloadBytes"], json!(128));
 }
 
 /// 写入本地缓存的 rust-src 与 1.88.0 manifest，返回包文件相对路径。
