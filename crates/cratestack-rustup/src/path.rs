@@ -171,6 +171,17 @@ impl ManifestIdentity {
     }
 }
 
+/// manifest 身份优先级：数值越小越优先，精确版本 > 滚动 channel > 日期化 channel；
+/// 无法识别身份时排在最后。本地 manifest 扫描的各个入口共用这一份规则。
+pub fn manifest_identity_priority(identity: Option<&ManifestIdentity>) -> u8 {
+    match identity {
+        Some(ManifestIdentity::Version(_)) => 0,
+        Some(ManifestIdentity::Channel(_)) => 1,
+        Some(ManifestIdentity::Dated { .. }) => 2,
+        None => 3,
+    }
+}
+
 impl std::fmt::Display for ManifestIdentity {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -407,6 +418,23 @@ mod tests {
         assert_eq!(
             manifest_path_for(&identity),
             "2024-01-01/channel-rust-stable.toml"
+        );
+    }
+
+    #[test]
+    fn manifest_identity_priority_orders_exact_channel_dated() {
+        let exact = parse_identity("1.88.0").expect("解析精确版本");
+        let channel = parse_identity("stable").expect("解析滚动 channel");
+        let dated = parse_identity("stable-2025-04-17").expect("解析日期化 channel");
+        assert_eq!(manifest_identity_priority(Some(&exact)), 0);
+        assert_eq!(manifest_identity_priority(Some(&channel)), 1);
+        assert_eq!(manifest_identity_priority(Some(&dated)), 2);
+        assert_eq!(manifest_identity_priority(None), 3);
+        assert!(
+            manifest_identity_priority(Some(&exact)) < manifest_identity_priority(Some(&channel))
+        );
+        assert!(
+            manifest_identity_priority(Some(&channel)) < manifest_identity_priority(Some(&dated))
         );
     }
 

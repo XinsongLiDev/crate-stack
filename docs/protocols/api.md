@@ -581,7 +581,7 @@ Cargo 客户端看到的 `{version}` 只是协议侧占位名）。
 
 `GET /api/rustup/cache/discovery?snapshotId=&keyword=&version=&platform=&component=&fileType=&cached=&page=1&size=20`
 
-- 解析本地已缓存 manifest（扫描 `rustup/dist-cache/dist`，排除 `client-manifests` 目录），返回清单声明的全部文件条目；无需先创建同步任务即可检索并拉取。未缓存任何 manifest 时返回空列表。
+- 解析本地已缓存 manifest（扫描 `rustup/dist-cache/dist`，排除 `client-manifests` 目录），返回清单声明的全部文件条目；无需先创建同步任务即可检索并拉取。未缓存任何 manifest 时返回空列表。同一缓存文件被多个 manifest 声明时，按精确版本 > 滚动 channel > 日期化 channel 的优先级选择来源（与快照列表扫描共用 `crates/cratestack-rustup/src/path.rs` 的 `manifest_identity_priority`）。
 - `snapshotId` 指定时改为以该快照的 `rustup_package_file` 作为发现数据源（不依赖本地 manifest 扫描），返回该快照声明的文件与缓存命中信息；缓存命中同时识别 `storage_path` 记录与按 `upstream_url` 推导的客户端缓存路径，命中 `proxy_cache_entry` 时 `cacheSource = 2` 并返回对应 `cacheEntryId`。同时给出 `snapshotId` 与 `keyword` 等筛选时先按快照数据源再应用筛选。
 - 响应 `RustupCacheDiscoveryPageView`：`{page: {items, page, size, total, hasNext}, summary: {totalEntries, cachedEntries, cachedBytes}}`，`summary` 统计筛选前的全部数据源文件（指定 `snapshotId` 时为该快照的全部快照包文件）。
 - 条目视图 `RustupCacheDiscoveryEntryView`：`manifestStoragePath, manifestVersion, releaseDate, packageName, componentKind, hostTriple, targetTriple, fileName, upstreamUrl, sha256, sizeBytes, available, fileType, fileTypeLabel, cached, cachedSizeBytes, storagePath, cacheSource, cacheEntryId, downloadUrl, pullUrl`。

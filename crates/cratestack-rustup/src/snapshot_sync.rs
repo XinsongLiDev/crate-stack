@@ -33,7 +33,7 @@ use crate::manifest::{
 };
 use crate::path::{
     DIST_CACHE_ROOT, DIST_DIRECTORY, ManifestIdentity, dist_cache_path, identity_from_path,
-    manifest_path_for, normalize_identity, parse_identity,
+    manifest_identity_priority, manifest_path_for, normalize_identity, parse_identity,
 };
 use crate::proxy::RUSTUP_REPOSITORY_CODE;
 use crate::registry::{
@@ -679,15 +679,6 @@ struct CachedManifestCandidate {
     cached_files: HashMap<String, (String, i64)>,
 }
 
-/// manifest 身份优先级：精确版本清单优先于滚动 channel，再优先于日期化 channel。
-fn manifest_identity_priority(identity: &ManifestIdentity) -> u8 {
-    match identity {
-        ManifestIdentity::Version(_) => 0,
-        ManifestIdentity::Channel(_) => 1,
-        ManifestIdentity::Dated { .. } => 2,
-    }
-}
-
 fn scan_cached_manifests(
     storage: &LocalStorage,
     existing_versions: &HashSet<String>,
@@ -771,7 +762,7 @@ fn scan_cached_manifests(
             let actual_size = i64::try_from(metadata.len()).unwrap_or(0);
             cached_files.insert(file.upstream_url.clone(), (relative, actual_size));
         }
-        let priority = manifest_identity_priority(&identity);
+        let priority = manifest_identity_priority(Some(&identity));
         let replace = match candidates.get(&version) {
             Some((current_priority, current_relative, _)) => {
                 priority < *current_priority
@@ -1395,6 +1386,26 @@ mod tests {
         assert_eq!(candidates.len(), 1);
         assert_eq!(candidates[0].requested_version, "1.88.0");
         assert_eq!(candidates[0].version_key, "1.88.0");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn scan_cached_manifests_prefers_channel_over_dated() {
+        let (root, storage) = scan_storage();
+        for relative in [
+            "channel-rust-stable.toml",
+            "2025-04-17/channel-rust-stable.toml",
+        ] {
+            write_scan_manifest(&root, relative, true);
+        }
+        let candidates = scan_cached_manifests(&storage, &HashSet::new()).expect("扫描 manifest");
+        assert_eq!(candidates.len(), 1);
+        assert_eq!(candidates[0].requested_version, "stable");
+        assert_eq!(candidates[0].version_key, "1.88.0");
+        assert_eq!(
+            candidates[0].manifest_relative,
+            format!("{DIST_CACHE_ROOT}/{DIST_DIRECTORY}/channel-rust-stable.toml")
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 

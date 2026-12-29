@@ -12,8 +12,8 @@ use crate::manifest::{
     DIST_MANIFEST_SCAN_DEPTH, RustupManifestFile, collect_manifests, parse_manifest,
 };
 use crate::path::{
-    DIST_CACHE_ROOT, DIST_DIRECTORY, ManifestIdentity, dist_cache_path, identity_from_path,
-    strip_dist_prefix,
+    DIST_CACHE_ROOT, DIST_DIRECTORY, dist_cache_path, identity_from_path,
+    manifest_identity_priority, strip_dist_prefix,
 };
 
 /// 文件类型：manifest。
@@ -163,14 +163,8 @@ pub fn scan_local_manifests(storage_root: &Path) -> Result<LocalManifestScan, Ap
             .map(|value| i64::try_from(value.as_millis()).unwrap_or(i64::MAX))
             .unwrap_or(0);
         let identity = identity_from_path(&relative_to_dist);
-        let (identity_text, priority) = match &identity {
-            Some(ManifestIdentity::Version(version)) => (Some(version.clone()), 0_u8),
-            Some(ManifestIdentity::Dated { channel, date }) => {
-                (Some(format!("{channel}-{date}")), 1_u8)
-            }
-            Some(ManifestIdentity::Channel(channel)) => (Some(channel.clone()), 2_u8),
-            None => (None, 3_u8),
-        };
+        let identity_text = identity.as_ref().map(ToString::to_string);
+        let priority = manifest_identity_priority(identity.as_ref());
         let parsed = match std::fs::read_to_string(&manifest_path) {
             Ok(text) => match parse_manifest(&text, None) {
                 Ok(parsed) => Some(parsed),
@@ -288,5 +282,96 @@ pub fn dist_relative_path(storage_path: &str) -> Option<String> {
         None
     } else {
         Some(relative.to_owned())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use super::*;
+
+    const SCAN_MANIFEST: &str = concat!(
+        "[pkg.rust]\nversion = \"1.88.0\"\ndate = \"2025-04-17\"\n",
+        "[pkg.rust.target.x86_64-unknown-linux-gnu]\navailable = true\n",
+        "xz_url = \"https://static.rust-lang.org/dist/2025-04-17/rustc-1.88.0-x86_64-unknown-linux-gnu.tar.xz\"\n",
+        "xz_hash = \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"\n",
+        "xz_size = 1234\n"
+    );
+
+    fn scan_storage() -> std::path::PathBuf {
+        let root = std::env::temp_dir().join(format!(
+            "cratestack-rustup-discovery-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&root).expect("创建测试存储目录");
+        root
+    }
+
+    fn write_manifest(root: &Path, relative: &str) {
+        let dist_root = root.join(DIST_CACHE_ROOT).join(DIST_DIRECTORY);
+        let manifest_path = dist_root.join(relative);
+        std::fs::create_dir_all(manifest_path.parent().expect("manifest 父目录"))
+            .expect("创建 manifest 目录");
+        std::fs::write(&manifest_path, SCAN_MANIFEST).expect("写入 manifest");
+    }
+
+    fn priorities_by_identity(scan: &LocalManifestScan) -> BTreeMap<String, u8> {
+        scan.manifests
+            .iter()
+            .map(|manifest| {
+                (
+                    manifest.identity.clone().expect("manifest 身份"),
+                    manifest.priority,
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn scan_local_manifests_prefers_exact_over_channel_and_dated() {
+        let root = scan_storage();
+        for relative in [
+            "channel-rust-1.88.0.toml",
+            "channel-rust-stable.toml",
+            "2025-04-17/channel-rust-stable.toml",
+        ] {
+            write_manifest(&root, relative);
+        }
+        let scan = scan_local_manifests(&root).expect("扫描本地 manifest");
+        assert_eq!(
+            priorities_by_identity(&scan),
+            BTreeMap::from([
+                ("1.88.0".to_owned(), 0),
+                ("stable".to_owned(), 1),
+                ("stable-2025-04-17".to_owned(), 2),
+            ])
+        );
+        assert_eq!(scan.files.len(), 1);
+        let file = scan.files.values().next().expect("缓存文件");
+        assert_eq!(
+            file.manifest_storage_path,
+            format!("{DIST_CACHE_ROOT}/{DIST_DIRECTORY}/channel-rust-1.88.0.toml")
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn scan_local_manifests_prefers_channel_over_dated() {
+        let root = scan_storage();
+        for relative in [
+            "channel-rust-stable.toml",
+            "2025-04-17/channel-rust-stable.toml",
+        ] {
+            write_manifest(&root, relative);
+        }
+        let scan = scan_local_manifests(&root).expect("扫描本地 manifest");
+        assert_eq!(scan.files.len(), 1);
+        let file = scan.files.values().next().expect("缓存文件");
+        assert_eq!(
+            file.manifest_storage_path,
+            format!("{DIST_CACHE_ROOT}/{DIST_DIRECTORY}/channel-rust-stable.toml")
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
