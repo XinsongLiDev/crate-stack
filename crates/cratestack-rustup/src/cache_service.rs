@@ -15,12 +15,13 @@ use cratestack_common::{
 use cratestack_config::Config;
 use cratestack_infra::entity::{proxy_cache_entry, rustup_package_file, rustup_snapshot};
 use cratestack_infra::storage::LocalStorage;
+use cratestack_infra::storage_relative_slash_path;
 use cratestack_platform::proxy::{
     ProxyCacheCleanupReport, ProxyCacheCleanupService, ProxyCacheEntryState,
     ProxyCacheMetadataService, ProxyCacheNamespace, ProxyRuntime, is_rustup_bootstrap_file,
     normalize_path_key,
 };
-use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, QueryOrder};
+use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, QueryOrder, QuerySelect};
 use serde::{Deserialize, Serialize};
 
 use crate::cache_discovery::{
@@ -28,11 +29,10 @@ use crate::cache_discovery::{
     dist_relative_path, file_type_label, file_type_of, normalize_storage_key, pull_url_for,
     scan_local_manifests,
 };
-use crate::path::{DIST_CACHE_ROOT, dist_cache_path, identity_from_path};
+use crate::manifest::{DIST_MANIFEST_SCAN_DEPTH, collect_manifests};
+use crate::path::{DIST_CACHE_ROOT, DIST_DIRECTORY, dist_cache_path, identity_from_path};
 use crate::registry::PACKAGE_FILE_STATUS_DOWNLOADED;
-use crate::snapshot_scope::{
-    CACHE_STATE_VERIFIED, cached_size_of, evaluate_file_cache, snapshot_file_cache_paths,
-};
+use crate::snapshot_scope::snapshot_file_cache_paths;
 
 /// 缓存来源：代理缓存表。
 pub const CACHE_SOURCE_PROXY: i32 = 1;
@@ -171,11 +171,15 @@ impl RustupCacheEntryView {
     }
 
     fn source_priority(&self) -> u8 {
-        match self.source {
-            CACHE_SOURCE_SNAPSHOT_FILE => 3,
-            CACHE_SOURCE_PROXY => 2,
-            _ => 1,
-        }
+        source_priority_for(self.source)
+    }
+}
+
+fn source_priority_for(source: i32) -> u8 {
+    match source {
+        CACHE_SOURCE_SNAPSHOT_FILE => 3,
+        CACHE_SOURCE_PROXY => 2,
+        _ => 1,
     }
 }
 
@@ -522,8 +526,7 @@ impl RustupCacheService {
 
     /// 统计 rustup 缓存总量（统一缓存视图，按存储路径去重）。
     pub async fn summary(&self) -> Result<RustupCacheSummaryView, AppError> {
-        let (entries, _) = self.load_merged_entries().await?;
-        Ok(summary_of(&entries))
+        self.load_summary().await
     }
 
     /// 基于本地已缓存 manifest 的发现视图，支持检索已声明文件并直接拉取。
@@ -534,27 +537,30 @@ impl RustupCacheService {
         validate_file_type(query.file_type)?;
         let size = clamp_page_size(query.size);
         let page = query.page.max(1);
-        let (entries, scan) = self.load_merged_entries().await?;
-        let mut entry_index: HashMap<String, (i32, i64)> = HashMap::new();
-        for entry in &entries {
-            if entry.source == CACHE_SOURCE_LOCAL_MANIFEST {
-                continue;
-            }
-            entry_index.insert(
-                normalize_storage_key(&entry.storage_path),
-                (entry.source, entry.id),
-            );
-        }
         let mut items: Vec<RustupCacheDiscoveryEntryView> = match query.snapshot_id {
-            Some(snapshot_id) => {
-                self.snapshot_discovery_items(snapshot_id, &entry_index)
-                    .await?
+            Some(snapshot_id) => self.snapshot_discovery_items(snapshot_id).await?,
+            None => {
+                let root = self.storage.root();
+                let scan = tokio::task::spawn_blocking(move || scan_local_manifests(&root))
+                    .await
+                    .map_err(|error| {
+                        tracing::error!(%error, "扫描 rustup 本地 manifest 失败");
+                        AppError::with_message(
+                            ErrorCode::InternalError,
+                            "扫描 rustup 本地 manifest 失败",
+                        )
+                    })??;
+                if scan.files.is_empty() {
+                    Vec::new()
+                } else {
+                    let allowed: HashSet<String> = scan.files.keys().cloned().collect();
+                    let entry_index = self.load_discovery_entry_index(Some(&allowed)).await?;
+                    scan.files
+                        .values()
+                        .map(|file| discovery_entry(file, &entry_index))
+                        .collect()
+                }
             }
-            None => scan
-                .files
-                .values()
-                .map(|file| discovery_entry(file, &entry_index))
-                .collect(),
         };
         let summary = RustupCacheDiscoverySummaryView {
             total_entries: u64::try_from(items.len()).unwrap_or(u64::MAX),
@@ -590,13 +596,19 @@ impl RustupCacheService {
 
     async fn snapshot_storage_paths(&self, snapshot_id: i64) -> Result<HashSet<String>, AppError> {
         let rows = rustup_package_file::Entity::find()
+            .select_only()
+            .column(rustup_package_file::Column::StoragePath)
+            .column(rustup_package_file::Column::UpstreamUrl)
             .filter(rustup_package_file::Column::SnapshotId.eq(snapshot_id))
+            .into_tuple::<(Option<String>, String)>()
             .all(&self.db)
             .await
             .map_err(map_db_error)?;
         Ok(rows
-            .iter()
-            .flat_map(snapshot_file_cache_paths)
+            .into_iter()
+            .flat_map(|(storage_path, upstream_url)| {
+                snapshot_file_cache_paths_from_parts(storage_path.as_deref(), &upstream_url)
+            })
             .map(|path| normalize_storage_key(&path))
             .filter(|key| !key.is_empty())
             .collect())
@@ -605,7 +617,6 @@ impl RustupCacheService {
     async fn snapshot_discovery_items(
         &self,
         snapshot_id: i64,
-        entry_index: &HashMap<String, (i32, i64)>,
     ) -> Result<Vec<RustupCacheDiscoveryEntryView>, AppError> {
         let snapshot = rustup_snapshot::Entity::find_by_id(snapshot_id)
             .one(&self.db)
@@ -617,12 +628,21 @@ impl RustupCacheService {
             .all(&self.db)
             .await
             .map_err(map_db_error)?;
+        if files.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut allowed = HashSet::new();
+        for row in &files {
+            for path in snapshot_file_cache_paths(row) {
+                allowed.insert(normalize_storage_key(&path));
+            }
+        }
+        let entry_index = self.load_discovery_entry_index(Some(&allowed)).await?;
         let storage = self.storage.clone();
-        let index = entry_index.clone();
         tokio::task::spawn_blocking(move || {
             files
                 .iter()
-                .map(|row| snapshot_discovery_entry(row, &snapshot, &storage, &index))
+                .map(|row| snapshot_discovery_entry(row, &snapshot, &storage, &entry_index))
                 .collect()
         })
         .await
@@ -630,6 +650,65 @@ impl RustupCacheService {
             tracing::error!(%error, "构造快照缓存发现视图失败");
             AppError::with_message(ErrorCode::InternalError, "构造快照缓存发现视图失败")
         })
+    }
+
+    /// 只加载发现视图需要的路径索引列，并在数据库侧按状态过滤快照包文件。
+    async fn load_discovery_entry_index(
+        &self,
+        allowed: Option<&HashSet<String>>,
+    ) -> Result<HashMap<String, (i32, i64)>, AppError> {
+        if allowed.is_some_and(HashSet::is_empty) {
+            return Ok(HashMap::new());
+        }
+        let proxy_rows = proxy_cache_entry::Entity::find()
+            .select_only()
+            .column(proxy_cache_entry::Column::Id)
+            .column(proxy_cache_entry::Column::StoragePath)
+            .filter(proxy_cache_entry::Column::Namespace.is_in(namespace_codes()))
+            .order_by_desc(proxy_cache_entry::Column::LastAccessAt)
+            .order_by_desc(proxy_cache_entry::Column::Id)
+            .into_tuple::<(i64, String)>()
+            .all(&self.db)
+            .await
+            .map_err(map_db_error)?;
+        let package_rows = rustup_package_file::Entity::find()
+            .select_only()
+            .column(rustup_package_file::Column::Id)
+            .column(rustup_package_file::Column::StoragePath)
+            .filter(rustup_package_file::Column::Status.eq(PACKAGE_FILE_STATUS_DOWNLOADED))
+            .filter(rustup_package_file::Column::StoragePath.is_not_null())
+            .into_tuple::<(i64, Option<String>)>()
+            .all(&self.db)
+            .await
+            .map_err(map_db_error)?;
+        let mut index: HashMap<String, (i32, i64)> =
+            HashMap::with_capacity(proxy_rows.len().saturating_add(package_rows.len()));
+        for (id, storage_path) in proxy_rows {
+            let key = normalize_storage_key(&storage_path);
+            if allowed.is_some_and(|keys| !keys.contains(&key)) {
+                continue;
+            }
+            index.entry(key).or_insert((CACHE_SOURCE_PROXY, id));
+        }
+        for (id, storage_path) in package_rows {
+            let Some(storage_path) = storage_path
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+            else {
+                continue;
+            };
+            let key = normalize_storage_key(storage_path);
+            if allowed.is_some_and(|keys| !keys.contains(&key)) {
+                continue;
+            }
+            // 快照包文件优先级高于代理缓存；同一优先级仍保留先出现的条目。
+            if matches!(index.get(&key), Some((CACHE_SOURCE_SNAPSHOT_FILE, _))) {
+                continue;
+            }
+            index.insert(key, (CACHE_SOURCE_SNAPSHOT_FILE, id));
+        }
+        Ok(index)
     }
 
     /// 解析统一缓存条目的下载文件；source=1 代理缓存、2 快照包文件。
@@ -749,6 +828,77 @@ impl RustupCacheService {
         })
     }
 
+    /// 汇总计数只读取必要列和 manifest 元数据，不构造完整条目视图。
+    async fn load_summary(&self) -> Result<RustupCacheSummaryView, AppError> {
+        let proxy_rows = proxy_cache_entry::Entity::find()
+            .select_only()
+            .column(proxy_cache_entry::Column::Id)
+            .column(proxy_cache_entry::Column::StoragePath)
+            .column(proxy_cache_entry::Column::SizeBytes)
+            .filter(proxy_cache_entry::Column::Namespace.is_in(namespace_codes()))
+            .order_by_desc(proxy_cache_entry::Column::LastAccessAt)
+            .order_by_desc(proxy_cache_entry::Column::Id)
+            .into_tuple::<(i64, String, i64)>()
+            .all(&self.db)
+            .await
+            .map_err(map_db_error)?;
+        let package_rows = rustup_package_file::Entity::find()
+            .select_only()
+            .column(rustup_package_file::Column::Id)
+            .column(rustup_package_file::Column::StoragePath)
+            .column(rustup_package_file::Column::SizeBytes)
+            .filter(rustup_package_file::Column::Status.eq(PACKAGE_FILE_STATUS_DOWNLOADED))
+            .filter(rustup_package_file::Column::StoragePath.is_not_null())
+            .into_tuple::<(i64, Option<String>, i64)>()
+            .all(&self.db)
+            .await
+            .map_err(map_db_error)?;
+        let root = self.storage.root();
+        let local_manifests =
+            tokio::task::spawn_blocking(move || scan_local_manifest_metadata(&root))
+                .await
+                .map_err(|error| {
+                    tracing::error!(%error, "扫描 rustup 本地 manifest 失败");
+                    AppError::with_message(
+                        ErrorCode::InternalError,
+                        "扫描 rustup 本地 manifest 失败",
+                    )
+                })??;
+        let mut summary = SummaryAccumulator::new();
+        for (storage_path, size_bytes) in local_manifests {
+            if local_manifest_identity(&storage_path).is_none() {
+                continue;
+            }
+            summary.insert(
+                merged_entry_key(&storage_path, CACHE_SOURCE_LOCAL_MANIFEST, 0),
+                source_priority_for(CACHE_SOURCE_LOCAL_MANIFEST),
+                size_bytes,
+            );
+        }
+        for (id, storage_path, size_bytes) in proxy_rows {
+            summary.insert(
+                merged_entry_key(&storage_path, CACHE_SOURCE_PROXY, id),
+                source_priority_for(CACHE_SOURCE_PROXY),
+                size_bytes,
+            );
+        }
+        for (id, storage_path, size_bytes) in package_rows {
+            let Some(storage_path) = storage_path
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+            else {
+                continue;
+            };
+            summary.insert(
+                merged_entry_key(storage_path, CACHE_SOURCE_SNAPSHOT_FILE, id),
+                source_priority_for(CACHE_SOURCE_SNAPSHOT_FILE),
+                size_bytes,
+            );
+        }
+        Ok(summary.finish())
+    }
+
     async fn load_merged_entries(
         &self,
     ) -> Result<(Vec<RustupCacheEntryView>, LocalManifestScan), AppError> {
@@ -763,14 +913,24 @@ impl RustupCacheService {
             .all(&self.db)
             .await
             .map_err(map_db_error)?;
-        let snapshots = rustup_snapshot::Entity::find()
-            .all(&self.db)
-            .await
-            .map_err(map_db_error)?;
-        let snapshot_versions: HashMap<i64, String> = snapshots
-            .into_iter()
-            .map(|snapshot| (snapshot.id, snapshot.version))
-            .collect();
+        let mut snapshot_ids: Vec<i64> = package_rows.iter().map(|row| row.snapshot_id).collect();
+        snapshot_ids.sort_unstable();
+        snapshot_ids.dedup();
+        let snapshot_versions: HashMap<i64, String> = if snapshot_ids.is_empty() {
+            HashMap::new()
+        } else {
+            rustup_snapshot::Entity::find()
+                .select_only()
+                .column(rustup_snapshot::Column::Id)
+                .column(rustup_snapshot::Column::Version)
+                .filter(rustup_snapshot::Column::Id.is_in(snapshot_ids))
+                .into_tuple::<(i64, String)>()
+                .all(&self.db)
+                .await
+                .map_err(map_db_error)?
+                .into_iter()
+                .collect()
+        };
         let root = self.storage.root();
         let scan = tokio::task::spawn_blocking(move || scan_local_manifests(&root))
             .await
@@ -779,7 +939,8 @@ impl RustupCacheService {
                 AppError::with_message(ErrorCode::InternalError, "扫描 rustup 本地 manifest 失败")
             })??;
         let scan_files = &scan.files;
-        let mut package_semantic: HashMap<String, &rustup_package_file::Model> = HashMap::new();
+        let mut package_semantic: HashMap<String, &rustup_package_file::Model> =
+            HashMap::with_capacity(package_rows.len());
         for row in &package_rows {
             for path in snapshot_file_cache_paths(row) {
                 let key = normalize_storage_key(&path);
@@ -788,46 +949,41 @@ impl RustupCacheService {
                 }
             }
         }
-        let mut merged: HashMap<String, RustupCacheEntryView> = HashMap::new();
-        {
-            let mut insert = |entry: RustupCacheEntryView| {
-                let key = normalize_storage_key(&entry.storage_path);
-                let key = if key.is_empty() {
-                    format!("__entry:{}:{}", entry.source, entry.id)
-                } else {
-                    key
-                };
-                let replace = match merged.get(&key) {
-                    Some(existing) => entry.source_priority() > existing.source_priority(),
-                    None => true,
-                };
-                if replace {
-                    merged.insert(key, entry);
-                }
+        let mut merged: HashMap<String, RustupCacheEntryView> = HashMap::with_capacity(
+            scan.manifests
+                .len()
+                .saturating_add(proxy_rows.len())
+                .saturating_add(package_rows.len()),
+        );
+        for manifest in &scan.manifests {
+            if let Some(entry) = local_manifest_entry(manifest) {
+                let key = merged_entry_key(&entry.storage_path, entry.source, entry.id);
+                insert_merged_entry(&mut merged, key, entry);
+            }
+        }
+        for model in &proxy_rows {
+            let normalized = normalize_storage_key(&model.storage_path);
+            let mut view = RustupCacheEntryView::from_model(model);
+            if let Some(file) = scan_files.get(&normalized) {
+                enrich_proxy_view(&mut view, file);
+            }
+            if let Some(row) = package_semantic.get(&normalized) {
+                enrich_proxy_from_package(&mut view, row, &snapshot_versions);
+            }
+            let key = if normalized.is_empty() {
+                format!("__entry:{}:{}", CACHE_SOURCE_PROXY, model.id)
+            } else {
+                normalized
             };
-            for manifest in &scan.manifests {
-                if let Some(entry) = local_manifest_entry(manifest) {
-                    insert(entry);
-                }
+            insert_merged_entry(&mut merged, key, view);
+        }
+        for row in &package_rows {
+            if row.status != PACKAGE_FILE_STATUS_DOWNLOADED {
+                continue;
             }
-            for model in &proxy_rows {
-                let mut view = RustupCacheEntryView::from_model(model);
-                if let Some(file) = scan_files.get(&normalize_storage_key(&model.storage_path)) {
-                    enrich_proxy_view(&mut view, file);
-                }
-                if let Some(row) = package_semantic.get(&normalize_storage_key(&model.storage_path))
-                {
-                    enrich_proxy_from_package(&mut view, row, &snapshot_versions);
-                }
-                insert(view);
-            }
-            for row in &package_rows {
-                if row.status != PACKAGE_FILE_STATUS_DOWNLOADED {
-                    continue;
-                }
-                if let Some(entry) = snapshot_package_entry(row, &snapshot_versions) {
-                    insert(entry);
-                }
+            if let Some(entry) = snapshot_package_entry(row, &snapshot_versions) {
+                let key = merged_entry_key(&entry.storage_path, entry.source, entry.id);
+                insert_merged_entry(&mut merged, key, entry);
             }
         }
         let entries = merged.into_values().collect();
@@ -1005,6 +1161,154 @@ fn summary_of(entries: &[RustupCacheEntryView]) -> RustupCacheSummaryView {
     }
 }
 
+/// 按合并优先级累计去重后的条目数与字节数，同优先级保留先入者。
+struct SummaryAccumulator {
+    entries: HashMap<String, (u8, i64)>,
+}
+
+impl SummaryAccumulator {
+    fn new() -> Self {
+        Self {
+            entries: HashMap::new(),
+        }
+    }
+
+    fn insert(&mut self, key: String, priority: u8, size_bytes: i64) {
+        if self
+            .entries
+            .get(&key)
+            .is_some_and(|(existing, _)| *existing >= priority)
+        {
+            return;
+        }
+        self.entries.insert(key, (priority, size_bytes));
+    }
+
+    fn finish(self) -> RustupCacheSummaryView {
+        RustupCacheSummaryView {
+            total_entries: u64::try_from(self.entries.len()).unwrap_or(u64::MAX),
+            total_bytes: self.entries.values().fold(0_i64, |total, (_, size_bytes)| {
+                total.saturating_add((*size_bytes).max(0))
+            }),
+        }
+    }
+}
+
+fn merged_entry_key(storage_path: &str, source: i32, id: i64) -> String {
+    let key = normalize_storage_key(storage_path);
+    if key.is_empty() {
+        format!("__entry:{source}:{id}")
+    } else {
+        key
+    }
+}
+
+fn insert_merged_entry(
+    merged: &mut HashMap<String, RustupCacheEntryView>,
+    key: String,
+    entry: RustupCacheEntryView,
+) {
+    let replace = match merged.get(&key) {
+        Some(existing) => entry.source_priority() > existing.source_priority(),
+        None => true,
+    };
+    if replace {
+        merged.insert(key, entry);
+    }
+}
+
+/// 校验本地 manifest 是否能进入统一视图，并返回协议相对路径与缓存键。
+fn local_manifest_identity(storage_path: &str) -> Option<(String, String)> {
+    let relative = dist_relative_path(storage_path)?;
+    let cache_key = storage_path
+        .strip_prefix(DIST_CACHE_ROOT)
+        .unwrap_or(storage_path)
+        .trim_start_matches('/')
+        .to_owned();
+    dist_pull_url_for_cache_key(&cache_key)?;
+    Some((relative, cache_key))
+}
+
+/// 只扫描本地 manifest 的存储路径与字节数，跳过解析与逐文件缓存检查。
+fn scan_local_manifest_metadata(storage_root: &Path) -> Result<Vec<(String, i64)>, AppError> {
+    let dist_root = storage_root.join(DIST_CACHE_ROOT).join(DIST_DIRECTORY);
+    if !dist_root.is_dir() {
+        return Ok(Vec::new());
+    }
+    let manifests = collect_manifests(&dist_root, DIST_MANIFEST_SCAN_DEPTH)?;
+    let mut found = Vec::new();
+    for manifest_path in manifests {
+        if storage_relative_slash_path(&manifest_path, &dist_root).is_none() {
+            continue;
+        }
+        let Some(storage_path) = storage_relative_slash_path(&manifest_path, storage_root) else {
+            continue;
+        };
+        let metadata = match std::fs::metadata(&manifest_path) {
+            Ok(metadata) => metadata,
+            Err(error) => {
+                tracing::debug!(path = %manifest_path.display(), %error, "读取本地 manifest 元数据失败");
+                continue;
+            }
+        };
+        found.push((
+            storage_path,
+            i64::try_from(metadata.len()).unwrap_or(i64::MAX),
+        ));
+    }
+    found.sort_by(|left, right| left.0.cmp(&right.0));
+    Ok(found)
+}
+
+/// 与 snapshot_scope::snapshot_file_cache_paths 保持一致，供投影查询复用。
+fn snapshot_file_cache_paths_from_parts(
+    storage_path: Option<&str>,
+    upstream_url: &str,
+) -> Vec<String> {
+    let mut paths = Vec::new();
+    if let Some(storage_path) = storage_path
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        && let Ok(normalized) = normalize_relative_slash_path(storage_path)
+    {
+        paths.push(normalized);
+    }
+    let upstream = upstream_url.trim();
+    if !upstream.is_empty() {
+        let derived = format!("{}/{}", DIST_CACHE_ROOT, dist_cache_path(upstream));
+        if !paths.iter().any(|path| path == &derived) {
+            paths.push(derived);
+        }
+    }
+    paths
+}
+
+/// 一次元数据读取同时判定缓存命中状态与本地大小。
+fn verified_cached_size(
+    storage: &LocalStorage,
+    cache_paths: &[String],
+    expected_size: i64,
+) -> Option<i64> {
+    let expected = u64::try_from(expected_size.max(0)).unwrap_or(0);
+    for relative in cache_paths {
+        let Ok(resolved) = storage.resolve(Path::new(relative)) else {
+            continue;
+        };
+        let Ok(metadata) = std::fs::metadata(&resolved) else {
+            continue;
+        };
+        if !metadata.is_file() {
+            continue;
+        }
+        let actual = metadata.len();
+        if expected > 0 && actual != expected {
+            return None;
+        }
+        return Some(i64::try_from(actual).ok().unwrap_or(0));
+    }
+    None
+}
+
 fn entry_order(left: &RustupCacheEntryView, right: &RustupCacheEntryView) -> std::cmp::Ordering {
     right
         .last_access_at
@@ -1158,13 +1462,8 @@ fn local_manifest_entry(
     manifest: &crate::cache_discovery::ScannedManifest,
 ) -> Option<RustupCacheEntryView> {
     let storage_path = manifest.storage_path.as_str();
-    let relative = dist_relative_path(storage_path)?;
+    let (relative, cache_key) = local_manifest_identity(storage_path)?;
     let encoded: String = url::form_urlencoded::byte_serialize(relative.as_bytes()).collect();
-    let cache_key = storage_path
-        .strip_prefix(DIST_CACHE_ROOT)
-        .unwrap_or(storage_path)
-        .trim_start_matches('/')
-        .to_owned();
     let pull_url = dist_pull_url_for_cache_key(&cache_key)?;
     let namespace = ProxyCacheNamespace::RustupManifest.code();
     let timestamp = millis_to_datetime(manifest.modified_millis);
@@ -1394,7 +1693,8 @@ fn snapshot_discovery_entry(
     entry_index: &HashMap<String, (i32, i64)>,
 ) -> RustupCacheDiscoveryEntryView {
     let fallback_path = dist_cache_path(&row.upstream_url);
-    let cache_paths = snapshot_file_cache_paths(row);
+    let cache_paths =
+        snapshot_file_cache_paths_from_parts(row.storage_path.as_deref(), &row.upstream_url);
     let storage_path = cache_paths
         .first()
         .cloned()
@@ -1409,12 +1709,8 @@ fn snapshot_discovery_entry(
     } else {
         derived_key
     };
-    let cached = evaluate_file_cache(storage, row) == CACHE_STATE_VERIFIED;
-    let cached_size_bytes = if cached {
-        Some(cached_size_of(storage, row))
-    } else {
-        None
-    };
+    let cached_size_bytes = verified_cached_size(storage, &cache_paths, row.size_bytes);
+    let cached = cached_size_bytes.is_some();
     let cache = if cached {
         cache_paths
             .iter()
@@ -1508,7 +1804,631 @@ pub fn state_label(code: i32) -> Option<&'static str> {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use cratestack_config::Config;
+    use cratestack_infra::storage::LocalStorage;
+    use cratestack_platform::proxy::ProxyCacheNamespace;
+    use sea_orm::ActiveModelTrait;
+    use sea_orm::ActiveValue::Set;
+
     use super::*;
+
+    static TEST_DIR_SEQ: AtomicU64 = AtomicU64::new(0);
+
+    const TEST_MANIFEST: &str = concat!(
+        "[pkg.rust]\nversion = \"1.88.0\"\ndate = \"2025-04-17\"\n",
+        "[pkg.rust.target.x86_64-unknown-linux-gnu]\navailable = true\n",
+        "xz_url = \"https://static.rust-lang.org/dist/2025-04-17/rustc-1.88.0-x86_64-unknown-linux-gnu.tar.xz\"\n",
+        "xz_hash = \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"\n",
+        "xz_size = 1234\n"
+    );
+
+    struct TestWorkspace(PathBuf);
+
+    impl Drop for TestWorkspace {
+        fn drop(&mut self) {
+            if let Err(error) = std::fs::remove_dir_all(&self.0) {
+                tracing::debug!(%error, "清理 rustup 缓存测试目录失败");
+            }
+        }
+    }
+
+    struct TestEnv {
+        service: RustupCacheService,
+        db: DatabaseConnection,
+        root: PathBuf,
+        _workspace: TestWorkspace,
+    }
+
+    async fn prepare_env() -> TestEnv {
+        let seq = TEST_DIR_SEQ.fetch_add(1, Ordering::SeqCst);
+        let root = std::env::temp_dir().join(format!(
+            "cratestack-rustup-cache-{}-{seq}",
+            std::process::id()
+        ));
+        let workspace = TestWorkspace(root.clone());
+        let storage_root = root.join("storage");
+        let database_path = root.join("cratestack.db");
+        let mut config = Config::default();
+        config.database.url = format!("sqlite://{}", database_path.display());
+        config.database.max_connections = 4;
+        config.storage.root = storage_root.clone();
+        let db = cratestack_infra::connect(&config)
+            .await
+            .expect("SQLite 连接必须成功");
+        cratestack_infra::run_migrations(&db)
+            .await
+            .expect("SQLite 迁移必须成功");
+        let storage = LocalStorage::new(&storage_root, false);
+        let service = RustupCacheService::new(db.clone(), config, storage);
+        TestEnv {
+            service,
+            db,
+            root,
+            _workspace: workspace,
+        }
+    }
+
+    fn write_storage_file(root: &Path, relative: &str, bytes: &[u8]) -> PathBuf {
+        let path = root.join("storage").join(relative);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).expect("创建测试存储目录失败");
+        }
+        std::fs::write(&path, bytes).expect("写入测试缓存文件失败");
+        path
+    }
+
+    async fn insert_proxy_row(
+        db: &DatabaseConnection,
+        namespace: i32,
+        repository_code: &str,
+        cache_key: &str,
+        storage_path: &str,
+        size_bytes: i64,
+        last_access_at: i64,
+    ) -> i64 {
+        let model = proxy_cache_entry::ActiveModel {
+            namespace: Set(namespace),
+            repository_code: Set(repository_code.to_owned()),
+            cache_key: Set(cache_key.to_owned()),
+            storage_path: Set(storage_path.to_owned()),
+            size_bytes: Set(size_bytes),
+            sha256: Set("a".repeat(64)),
+            state: Set(ProxyCacheEntryState::Ready.code()),
+            verified: Set(true),
+            domain_registered: Set(false),
+            file_modified_at: Set(last_access_at),
+            fetched_at: Set(last_access_at),
+            last_validated_at: Set(last_access_at),
+            last_access_at: Set(last_access_at),
+            expires_at: Set(last_access_at),
+            created_at: Set(last_access_at),
+            updated_at: Set(last_access_at),
+            ..Default::default()
+        };
+        model.insert(db).await.expect("插入代理缓存行失败").id
+    }
+
+    async fn insert_snapshot(db: &DatabaseConnection, version: &str) -> i64 {
+        let now = chrono::Utc::now().fixed_offset();
+        let manifest_path =
+            format!("{DIST_CACHE_ROOT}/{DIST_DIRECTORY}/channel-rust-{version}.toml");
+        let model = rustup_snapshot::ActiveModel {
+            requested_version: Set(Some(version.to_owned())),
+            version: Set(version.to_owned()),
+            version_key: Set(Some(version.to_owned())),
+            channel: Set("version".to_owned()),
+            release_date: Set(Some("2025-06-01".to_owned())),
+            sync_mode: Set(0),
+            status: Set(0),
+            release_status: Set(None),
+            total_files: Set(0),
+            downloaded_files: Set(0),
+            failed_files: Set(0),
+            total_bytes: Set(0),
+            downloaded_bytes: Set(0),
+            manifest_path: Set(Some(manifest_path)),
+            error_message: Set(None),
+            created_at: Set(now),
+            updated_at: Set(now),
+            ..Default::default()
+        };
+        model.insert(db).await.expect("插入 rustup 快照失败").id
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn insert_package_row(
+        db: &DatabaseConnection,
+        snapshot_id: i64,
+        package_name: &str,
+        file_name: &str,
+        upstream_url: &str,
+        storage_path: &str,
+        size_bytes: i64,
+        updated_at_millis: i64,
+    ) -> i64 {
+        let timestamp = millis_to_datetime(updated_at_millis).fixed_offset();
+        let model = rustup_package_file::ActiveModel {
+            snapshot_id: Set(snapshot_id),
+            package_name: Set(package_name.to_owned()),
+            component_kind: Set(package_name.to_owned()),
+            host_triple: Set(Some("x86_64-unknown-linux-gnu".to_owned())),
+            target_triple: Set(None),
+            file_name: Set(file_name.to_owned()),
+            upstream_url: Set(upstream_url.to_owned()),
+            storage_path: Set(Some(storage_path.to_owned())),
+            sha256: Set(Some("b".repeat(64))),
+            size_bytes: Set(size_bytes),
+            available: Set(true),
+            selected: Set(true),
+            status: Set(PACKAGE_FILE_STATUS_DOWNLOADED),
+            retry_count: Set(0),
+            error_message: Set(None),
+            created_at: Set(timestamp.to_owned()),
+            updated_at: Set(timestamp),
+            ..Default::default()
+        };
+        model.insert(db).await.expect("插入快照包文件失败").id
+    }
+
+    #[tokio::test]
+    async fn list_pagination_filter_and_summary_keep_dedup_and_refresh_semantics() {
+        let env = prepare_env().await;
+        let manifest_rel = format!("{DIST_CACHE_ROOT}/{DIST_DIRECTORY}/channel-rust-1.88.0.toml");
+        let archive_rel = format!(
+            "{DIST_CACHE_ROOT}/{DIST_DIRECTORY}/2025-04-17/rustc-1.88.0-x86_64-unknown-linux-gnu.tar.xz"
+        );
+        let manifest_path = write_storage_file(&env.root, &manifest_rel, TEST_MANIFEST.as_bytes());
+        let archive_path = write_storage_file(&env.root, &archive_rel, &[b'x'; 1234]);
+        assert!(archive_path.is_file());
+        let manifest_size = i64::try_from(
+            std::fs::metadata(&manifest_path)
+                .expect("读取测试 manifest 元数据失败")
+                .len(),
+        )
+        .expect("manifest 字节数必须可转换为 i64");
+
+        let manifest_proxy_id = insert_proxy_row(
+            &env.db,
+            ProxyCacheNamespace::RustupManifest.code(),
+            "rustup-rsproxy",
+            "dist/channel-rust-1.88.0.toml",
+            &manifest_rel,
+            50,
+            3000,
+        )
+        .await;
+        let _dist_proxy_id = insert_proxy_row(
+            &env.db,
+            ProxyCacheNamespace::RustupDist.code(),
+            "rustup-rsproxy",
+            "dist/2025-04-17/rustc-1.88.0-x86_64-unknown-linux-gnu.tar.xz",
+            &archive_rel,
+            1234,
+            1500,
+        )
+        .await;
+        let update_proxy_id = insert_proxy_row(
+            &env.db,
+            ProxyCacheNamespace::RustupUpdate.code(),
+            "rustup-rsproxy",
+            "dist/channel-rust-nightly.toml",
+            "rustup/update-cache/dist/channel-rust-nightly.toml",
+            30,
+            2000,
+        )
+        .await;
+        let _cargo_proxy_id = insert_proxy_row(
+            &env.db,
+            ProxyCacheNamespace::CargoCrate.code(),
+            "crates-io",
+            "cargo/demo/1.0.0",
+            "cargo/proxy-cache/cargo/demo/1.0.0",
+            999,
+            9000,
+        )
+        .await;
+        let snapshot_id = insert_snapshot(&env.db, "1.88.0").await;
+        let package_id = insert_package_row(
+            &env.db,
+            snapshot_id,
+            "rustc",
+            "rustc-1.88.0-x86_64-unknown-linux-gnu.tar.xz",
+            "https://static.rust-lang.org/dist/2025-04-17/rustc-1.88.0-x86_64-unknown-linux-gnu.tar.xz",
+            &archive_rel,
+            1234,
+            1000,
+        )
+        .await;
+
+        let summary = env.service.summary().await.expect("查询 summary 失败");
+        assert_eq!(summary.total_entries, 3, "manifest、归档与 update 各计一条");
+        assert_eq!(summary.total_bytes, 50 + 1234 + 30);
+
+        let page1 = env
+            .service
+            .list(&RustupCacheQuery {
+                page: 1,
+                size: 1,
+                ..Default::default()
+            })
+            .await
+            .expect("查询第 1 页失败");
+        assert_eq!(page1.page.total, 3);
+        assert!(page1.page.has_next);
+        assert_eq!(page1.page.items.len(), 1);
+        assert_eq!(page1.page.items[0].id, manifest_proxy_id);
+        assert_eq!(page1.page.items[0].source, CACHE_SOURCE_PROXY);
+        assert_eq!(
+            page1.page.items[0].size_bytes, 50,
+            "代理缓存优先于本地 manifest"
+        );
+        assert_eq!(page1.summary.total_entries, 3);
+        assert_eq!(page1.summary.total_bytes, 50 + 1234 + 30);
+
+        let page2 = env
+            .service
+            .list(&RustupCacheQuery {
+                page: 2,
+                size: 1,
+                ..Default::default()
+            })
+            .await
+            .expect("查询第 2 页失败");
+        assert_eq!(page2.page.items.len(), 1);
+        assert_eq!(page2.page.items[0].id, update_proxy_id);
+        assert!(page2.page.has_next);
+
+        let page3 = env
+            .service
+            .list(&RustupCacheQuery {
+                page: 3,
+                size: 1,
+                ..Default::default()
+            })
+            .await
+            .expect("查询第 3 页失败");
+        assert_eq!(page3.page.items.len(), 1);
+        assert_eq!(page3.page.items[0].id, package_id);
+        assert_eq!(page3.page.items[0].source, CACHE_SOURCE_SNAPSHOT_FILE);
+        assert_eq!(page3.page.items[0].size_bytes, 1234);
+        assert!(!page3.page.has_next);
+
+        let filtered = env
+            .service
+            .list(&RustupCacheQuery {
+                source: Some(CACHE_SOURCE_SNAPSHOT_FILE),
+                page: 1,
+                size: 10,
+                ..Default::default()
+            })
+            .await
+            .expect("按来源过滤失败");
+        assert_eq!(filtered.page.total, 1);
+        assert_eq!(filtered.page.items[0].id, package_id);
+        assert_eq!(filtered.summary.total_entries, 3);
+        assert_eq!(filtered.summary.total_bytes, 50 + 1234 + 30);
+
+        let filtered = env
+            .service
+            .list(&RustupCacheQuery {
+                namespace: Some(ProxyCacheNamespace::RustupUpdate.code()),
+                keyword: Some("nightly".to_owned()),
+                page: 1,
+                size: 10,
+                ..Default::default()
+            })
+            .await
+            .expect("按命名空间与关键字过滤失败");
+        assert_eq!(filtered.page.total, 1);
+        assert_eq!(filtered.page.items[0].id, update_proxy_id);
+
+        proxy_cache_entry::Entity::delete_by_id(manifest_proxy_id)
+            .exec(&env.db)
+            .await
+            .expect("删除代理 manifest 行失败");
+        let summary_after_delete = env.service.summary().await.expect("刷新 summary 失败");
+        assert_eq!(summary_after_delete.total_entries, 3);
+        assert_eq!(
+            summary_after_delete.total_bytes,
+            manifest_size + 1234 + 30,
+            "删除代理行后应立即改用本地 manifest 文件大小"
+        );
+        let local = env
+            .service
+            .list(&RustupCacheQuery {
+                keyword: Some("channel-rust-1.88.0".to_owned()),
+                page: 1,
+                size: 10,
+                ..Default::default()
+            })
+            .await
+            .expect("查询本地 manifest 条目失败");
+        assert_eq!(local.page.total, 1);
+        assert_eq!(local.page.items[0].source, CACHE_SOURCE_LOCAL_MANIFEST);
+        assert_eq!(local.page.items[0].size_bytes, manifest_size);
+
+        let update = proxy_cache_entry::ActiveModel {
+            id: Set(update_proxy_id),
+            size_bytes: Set(77),
+            ..Default::default()
+        };
+        update.update(&env.db).await.expect("更新代理行大小失败");
+        let summary_after_update = env.service.summary().await.expect("刷新 summary 失败");
+        assert_eq!(summary_after_update.total_entries, 3);
+        assert_eq!(summary_after_update.total_bytes, manifest_size + 1234 + 77);
+        let refreshed = env
+            .service
+            .list(&RustupCacheQuery {
+                keyword: Some("nightly".to_owned()),
+                page: 1,
+                size: 10,
+                ..Default::default()
+            })
+            .await
+            .expect("查询更新后的代理条目失败");
+        assert_eq!(refreshed.page.items[0].size_bytes, 77);
+    }
+
+    #[tokio::test]
+    async fn discovery_tracks_local_manifest_file_changes_without_stale_cache() {
+        let env = prepare_env().await;
+        let manifest_rel = format!("{DIST_CACHE_ROOT}/{DIST_DIRECTORY}/channel-rust-1.88.0.toml");
+        let archive_rel = format!(
+            "{DIST_CACHE_ROOT}/{DIST_DIRECTORY}/2025-04-17/rustc-1.88.0-x86_64-unknown-linux-gnu.tar.xz"
+        );
+        write_storage_file(&env.root, &manifest_rel, TEST_MANIFEST.as_bytes());
+
+        let query = RustupCacheDiscoveryQuery {
+            page: 1,
+            size: 10,
+            ..Default::default()
+        };
+        let initial = env
+            .service
+            .discovery(&query)
+            .await
+            .expect("查询本地 manifest 发现失败");
+        assert_eq!(initial.page.total, 1);
+        assert_eq!(initial.summary.total_entries, 1);
+        assert_eq!(initial.summary.cached_entries, 0);
+        assert_eq!(initial.summary.cached_bytes, 0);
+        let item = &initial.page.items[0];
+        assert_eq!(item.manifest_version, "1.88.0");
+        assert_eq!(item.storage_path, archive_rel);
+        assert!(!item.cached);
+        assert_eq!(item.cached_size_bytes, None);
+        assert_eq!(item.cache_source, None);
+        assert_eq!(item.cache_entry_id, None);
+        assert_eq!(item.download_url, item.pull_url);
+
+        let proxy_id = insert_proxy_row(
+            &env.db,
+            ProxyCacheNamespace::RustupDist.code(),
+            "rustup-rsproxy",
+            "dist/2025-04-17/rustc-1.88.0-x86_64-unknown-linux-gnu.tar.xz",
+            &archive_rel,
+            1234,
+            1000,
+        )
+        .await;
+        let archive_path = write_storage_file(&env.root, &archive_rel, &[b'x'; 1234]);
+
+        let cached = env
+            .service
+            .discovery(&query)
+            .await
+            .expect("查询已缓存发现条目失败");
+        assert_eq!(cached.page.total, 1);
+        assert_eq!(cached.summary.cached_entries, 1);
+        assert_eq!(cached.summary.cached_bytes, 1234);
+        let item = &cached.page.items[0];
+        assert!(item.cached);
+        assert_eq!(item.cached_size_bytes, Some(1234));
+        assert_eq!(item.cache_source, Some(CACHE_SOURCE_PROXY));
+        assert_eq!(item.cache_entry_id, Some(proxy_id));
+        assert_eq!(
+            item.download_url,
+            cache_entry_download_url(CACHE_SOURCE_PROXY, proxy_id)
+        );
+
+        std::fs::remove_file(&archive_path).expect("删除测试归档失败");
+        let removed = env
+            .service
+            .discovery(&query)
+            .await
+            .expect("查询删除归档后的发现条目失败");
+        assert_eq!(removed.summary.cached_entries, 0);
+        assert_eq!(removed.summary.cached_bytes, 0);
+        assert!(!removed.page.items[0].cached);
+        assert_eq!(removed.page.items[0].cached_size_bytes, None);
+
+        write_storage_file(&env.root, &archive_rel, &[b'x'; 10]);
+        let mismatched = env
+            .service
+            .discovery(&query)
+            .await
+            .expect("查询大小不匹配的发现条目失败");
+        // 本地 manifest 发现只检查文件存在性并上报实际字节数，不按 xz_size 校验。
+        assert_eq!(mismatched.summary.cached_entries, 1);
+        assert_eq!(mismatched.summary.cached_bytes, 10);
+        assert!(mismatched.page.items[0].cached);
+        assert_eq!(mismatched.page.items[0].cached_size_bytes, Some(10));
+
+        write_storage_file(&env.root, &archive_rel, &[b'x'; 1234]);
+        let restored = env
+            .service
+            .discovery(&query)
+            .await
+            .expect("查询恢复后的发现条目失败");
+        assert_eq!(restored.summary.cached_entries, 1);
+        assert_eq!(restored.summary.cached_bytes, 1234);
+        assert!(restored.page.items[0].cached);
+        assert_eq!(restored.page.items[0].cached_size_bytes, Some(1234));
+
+        let filtered = env
+            .service
+            .discovery(&RustupCacheDiscoveryQuery {
+                cached: Some(false),
+                page: 1,
+                size: 10,
+                ..Default::default()
+            })
+            .await
+            .expect("按未缓存过滤发现条目失败");
+        assert_eq!(filtered.page.total, 0);
+        assert_eq!(filtered.summary.cached_entries, 1);
+    }
+
+    #[tokio::test]
+    async fn snapshot_discovery_returns_paginated_verified_snapshot_files() {
+        let env = prepare_env().await;
+        let snapshot_id = insert_snapshot(&env.db, "1.90.0").await;
+        let rustc_rel = format!(
+            "{DIST_CACHE_ROOT}/{DIST_DIRECTORY}/2025-04-17/rustc-1.90.0-x86_64-unknown-linux-gnu.tar.xz"
+        );
+        let cargo_rel = format!(
+            "{DIST_CACHE_ROOT}/{DIST_DIRECTORY}/2025-06-01/cargo-1.90.0-x86_64-unknown-linux-gnu.tar.xz"
+        );
+        let rustc_id = insert_package_row(
+            &env.db,
+            snapshot_id,
+            "rustc",
+            "rustc-1.90.0-x86_64-unknown-linux-gnu.tar.xz",
+            "https://static.rust-lang.org/dist/2025-04-17/rustc-1.90.0-x86_64-unknown-linux-gnu.tar.xz",
+            &rustc_rel,
+            1234,
+            1000,
+        )
+        .await;
+        let _cargo_id = insert_package_row(
+            &env.db,
+            snapshot_id,
+            "cargo",
+            "cargo-1.90.0-x86_64-unknown-linux-gnu.tar.xz",
+            "https://static.rust-lang.org/dist/2025-06-01/cargo-1.90.0-x86_64-unknown-linux-gnu.tar.xz",
+            &cargo_rel,
+            500,
+            1000,
+        )
+        .await;
+        let rustc_path = write_storage_file(&env.root, &rustc_rel, &[b'x'; 1234]);
+
+        let page1 = env
+            .service
+            .discovery(&RustupCacheDiscoveryQuery {
+                snapshot_id: Some(snapshot_id),
+                page: 1,
+                size: 1,
+                ..Default::default()
+            })
+            .await
+            .expect("查询快照发现第 1 页失败");
+        assert_eq!(page1.page.total, 2);
+        assert!(page1.page.has_next);
+        assert_eq!(page1.summary.total_entries, 2);
+        assert_eq!(page1.summary.cached_entries, 1);
+        assert_eq!(page1.summary.cached_bytes, 1234);
+        let item = &page1.page.items[0];
+        assert_eq!(item.manifest_version, "1.90.0");
+        assert_eq!(
+            item.manifest_storage_path,
+            format!("{DIST_CACHE_ROOT}/{DIST_DIRECTORY}/channel-rust-1.90.0.toml")
+        );
+        assert_eq!(item.storage_path, rustc_rel);
+        assert!(item.cached);
+        assert_eq!(item.cached_size_bytes, Some(1234));
+        assert_eq!(item.cache_source, Some(CACHE_SOURCE_SNAPSHOT_FILE));
+        assert_eq!(item.cache_entry_id, Some(rustc_id));
+
+        let page2 = env
+            .service
+            .discovery(&RustupCacheDiscoveryQuery {
+                snapshot_id: Some(snapshot_id),
+                page: 2,
+                size: 1,
+                ..Default::default()
+            })
+            .await
+            .expect("查询快照发现第 2 页失败");
+        assert_eq!(page2.page.items.len(), 1);
+        assert!(!page2.page.has_next);
+        let item = &page2.page.items[0];
+        assert_eq!(item.storage_path, cargo_rel);
+        assert_eq!(item.package_name, "cargo");
+        assert!(!item.cached);
+        assert_eq!(item.cached_size_bytes, None);
+        assert_eq!(item.cache_source, None);
+        assert_eq!(item.cache_entry_id, None);
+
+        let filtered = env
+            .service
+            .discovery(&RustupCacheDiscoveryQuery {
+                snapshot_id: Some(snapshot_id),
+                component: Some("cargo".to_owned()),
+                page: 1,
+                size: 10,
+                ..Default::default()
+            })
+            .await
+            .expect("按组件过滤快照发现失败");
+        assert_eq!(filtered.page.total, 1);
+        assert_eq!(filtered.page.items[0].package_name, "cargo");
+        assert!(!filtered.page.items[0].cached);
+        assert_eq!(filtered.page.items[0].cache_entry_id, None);
+        assert_eq!(filtered.summary.total_entries, 2);
+
+        let cached_filter = env
+            .service
+            .discovery(&RustupCacheDiscoveryQuery {
+                snapshot_id: Some(snapshot_id),
+                cached: Some(true),
+                page: 1,
+                size: 10,
+                ..Default::default()
+            })
+            .await
+            .expect("按已缓存过滤快照发现失败");
+        assert_eq!(cached_filter.page.total, 1);
+        assert_eq!(cached_filter.page.items[0].cache_entry_id, Some(rustc_id));
+
+        std::fs::remove_file(&rustc_path).expect("删除快照测试归档失败");
+        let removed = env
+            .service
+            .discovery(&RustupCacheDiscoveryQuery {
+                snapshot_id: Some(snapshot_id),
+                page: 1,
+                size: 10,
+                ..Default::default()
+            })
+            .await
+            .expect("查询删除归档后的快照发现失败");
+        assert_eq!(removed.summary.cached_entries, 0);
+        assert_eq!(removed.summary.cached_bytes, 0);
+        assert!(!removed.page.items[0].cached);
+        assert_eq!(removed.page.items[0].cache_source, None);
+
+        write_storage_file(&env.root, &rustc_rel, &[b'x'; 1234]);
+        let restored = env
+            .service
+            .discovery(&RustupCacheDiscoveryQuery {
+                snapshot_id: Some(snapshot_id),
+                page: 1,
+                size: 10,
+                ..Default::default()
+            })
+            .await
+            .expect("查询恢复后的快照发现失败");
+        assert_eq!(restored.summary.cached_entries, 1);
+        assert_eq!(restored.summary.cached_bytes, 1234);
+        assert!(restored.page.items[0].cached);
+        assert_eq!(
+            restored.page.items[0].cache_source,
+            Some(CACHE_SOURCE_SNAPSHOT_FILE)
+        );
+    }
 
     fn sample_entry(id: i64, path: &str, size: i64) -> proxy_cache_entry::Model {
         proxy_cache_entry::Model {
