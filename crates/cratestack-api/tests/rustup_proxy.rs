@@ -157,6 +157,46 @@ async fn dist_manifest_is_rewritten_to_local_dist_server() {
     assert!(!text.contains("static.rust-lang.org"));
 }
 
+/// 回源缓存并重写的 manifest 必须像 dist/update 普通文件一样登记为代理缓存制品。
+#[tokio::test]
+async fn dist_manifest_is_cached_and_registered_as_artifact() {
+    let Some((state, database, _root)) = prepare().await else {
+        return;
+    };
+    let body = manifest_text();
+    let root = upstream(move |path| {
+        if path == "dist/channel-rust-stable.toml" {
+            (200, body.clone().into_bytes())
+        } else {
+            (404, Vec::new())
+        }
+    })
+    .await;
+    seed_rustup_proxy(&database, "rustup-official", Some(&root), None).await;
+
+    let response = server(state)
+        .get("/api/rustup/dist/channel-rust-stable.toml")
+        .await;
+    response.assert_status_ok();
+
+    let storage_path = "rustup/dist-cache/dist/channel-rust-stable.toml";
+    let entry = proxy_cache_entry::Entity::find()
+        .filter(proxy_cache_entry::Column::StoragePath.eq(storage_path))
+        .one(&database)
+        .await
+        .expect("查询代理缓存失败");
+    assert!(entry.is_some(), "manifest 应写入代理缓存元数据");
+    let artifact_row = artifact::Entity::find()
+        .filter(artifact::Column::StoragePath.eq(storage_path))
+        .one(&database)
+        .await
+        .expect("查询制品失败");
+    let artifact_row = artifact_row.expect("manifest 应登记为代理缓存制品");
+    assert_eq!(artifact_row.kind, 2);
+    assert_eq!(artifact_row.source, 3);
+    assert_eq!(artifact_row.file_name, "channel-rust-stable.toml");
+}
+
 /// 显式配置 `proxy.rustup.client_dist_server` 时优先使用它重写客户端地址。
 #[tokio::test]
 async fn client_dist_server_overrides_inferred_address() {

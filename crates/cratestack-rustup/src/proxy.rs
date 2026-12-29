@@ -342,6 +342,11 @@ impl RustupProxyService {
         let imported = import_cached_snapshots(&self.db, &self.storage).await?;
         let registered = result.domain_registration_required || imported > 0;
         if result.domain_registration_required {
+            // 与 dist/update 下载路径一致：manifest 本身也属于代理缓存制品，
+            // 需登记 artifact 并尝试关联到快照包文件，再标记领域已登记。
+            self.registry
+                .register_proxy_cached(&cache_path, &result.stored)
+                .await?;
             self.fetcher
                 .metadata()
                 .mark_domain_registered(
