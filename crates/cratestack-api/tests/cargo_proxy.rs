@@ -67,6 +67,20 @@ async fn wait_for_registered_version(
     panic!("后台代理登记超时: {registry}/{crate_name}@{crate_version_text}");
 }
 
+/// 等待检索接口观察到后台登记结果，验证后台缓存失效回调已生效。
+async fn wait_for_search_total(server: &TestServer, path: &str) {
+    for _ in 0..200 {
+        let response = server.get(path).await;
+        response.assert_status_ok();
+        let body: Value = response.json();
+        if body["meta"]["total"] == 1 {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    panic!("后台登记后检索缓存未失效: {path}");
+}
+
 /// 启动上游桩服务并返回根地址。
 async fn upstream<F>(handler: F) -> String
 where
@@ -258,6 +272,20 @@ async fn proxy_download_caches_crate_and_registers_version() {
     let crates_url = format!("{root}/api/v1/crates");
     seed_proxy(&database, repository_id, "mirror", None, Some(&crates_url)).await;
 
+    // 先预热本地检索与代理检索缓存，确认后台登记成功后会主动失效。
+    let warmed = server(state.clone())
+        .get("/api/cargo/hosted/proxy-api/api/v1/crates?q=demo")
+        .await;
+    warmed.assert_status_ok();
+    let body: Value = warmed.json();
+    assert_eq!(body["meta"]["total"], 0);
+    let warmed = server(state.clone())
+        .get("/api/cargo/hosted/api/v1/crates?q=demo")
+        .await;
+    warmed.assert_status_ok();
+    let body: Value = warmed.json();
+    assert_eq!(body["meta"]["total"], 0);
+
     let response = server(state.clone())
         .get("/api/cargo/hosted/proxy-api/v1/crates/demo/1.0.0/download")
         .await;
@@ -273,11 +301,23 @@ async fn proxy_download_caches_crate_and_registers_version() {
 
     // 回源响应不等待登记；后台任务完成后普通下载路径与代理检索都能看到。
     wait_for_registered_version(&database, "hosted", "demo", "1.0.0").await;
+    wait_for_search_total(
+        &server(state.clone()),
+        "/api/cargo/hosted/proxy-api/api/v1/crates?q=demo",
+    )
+    .await;
     let download = server(state.clone())
         .get("/api/cargo/hosted/api/v1/crates/demo/1.0.0/download")
         .await;
     download.assert_status_ok();
     assert_eq!(download.as_bytes().to_vec(), archive);
+
+    let local_search = server(state.clone())
+        .get("/api/cargo/hosted/api/v1/crates?q=demo")
+        .await;
+    local_search.assert_status_ok();
+    let body: Value = local_search.json();
+    assert_eq!(body["meta"]["total"], 1);
 
     let search = server(state)
         .get("/api/cargo/hosted/proxy-api/api/v1/crates?q=demo")
@@ -286,6 +326,66 @@ async fn proxy_download_caches_crate_and_registers_version() {
     let body: Value = search.json();
     assert_eq!(body["crates"][0]["name"], "demo");
     assert_eq!(body["meta"]["total"], 1);
+}
+
+#[tokio::test]
+async fn merged_download_fallback_registers_and_invalidates_caches() {
+    let Some((state, database)) = prepare().await else {
+        return;
+    };
+    let archive = crate_archive("demo", "1.0.0");
+    let served = archive.clone();
+    let root = upstream(move |path| {
+        if path == "api/v1/crates/demo/1.0.0/download" {
+            (200, served.clone())
+        } else {
+            (404, Vec::new())
+        }
+    })
+    .await;
+    let repository_id = seed_repository(&database, "hosted").await;
+    let crates_url = format!("{root}/api/v1/crates");
+    seed_proxy(&database, repository_id, "mirror", None, Some(&crates_url)).await;
+
+    // 预热本地检索与代理检索缓存，确认走普通下载回源时也会在后台登记后失效。
+    let warmed = server(state.clone())
+        .get("/api/cargo/hosted/api/v1/crates?q=demo")
+        .await;
+    warmed.assert_status_ok();
+    let body: Value = warmed.json();
+    assert_eq!(body["meta"]["total"], 0);
+    let warmed = server(state.clone())
+        .get("/api/cargo/hosted/proxy-api/api/v1/crates?q=demo")
+        .await;
+    warmed.assert_status_ok();
+    let body: Value = warmed.json();
+    assert_eq!(body["meta"]["total"], 0);
+
+    let response = server(state.clone())
+        .get("/api/cargo/hosted/api/v1/crates/demo/1.0.0/download")
+        .await;
+    response.assert_status_ok();
+    assert_eq!(response.as_bytes().to_vec(), archive);
+
+    wait_for_registered_version(&database, "hosted", "demo", "1.0.0").await;
+    wait_for_search_total(
+        &server(state.clone()),
+        "/api/cargo/hosted/proxy-api/api/v1/crates?q=demo",
+    )
+    .await;
+
+    let local_search = server(state.clone())
+        .get("/api/cargo/hosted/api/v1/crates?q=demo")
+        .await;
+    local_search.assert_status_ok();
+    let body: Value = local_search.json();
+    assert_eq!(body["meta"]["total"], 1);
+
+    let download = server(state)
+        .get("/api/cargo/hosted/api/v1/crates/demo/1.0.0/download")
+        .await;
+    download.assert_status_ok();
+    assert_eq!(download.as_bytes().to_vec(), archive);
 }
 
 #[tokio::test]

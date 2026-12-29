@@ -174,9 +174,6 @@ pub(super) async fn download(
                 .await
             {
                 Ok(file) => {
-                    if file.registered {
-                        crate::search_cache::invalidate_cargo(&state);
-                    }
                     crate_file_response(
                         file.path,
                         file.file_name,
@@ -229,9 +226,6 @@ pub(super) async fn proxy_download(
         .await
     {
         Ok(file) => {
-            if file.registered {
-                crate::search_cache::invalidate_cargo(&state);
-            }
             crate_file_response(
                 file.path,
                 file.file_name,
