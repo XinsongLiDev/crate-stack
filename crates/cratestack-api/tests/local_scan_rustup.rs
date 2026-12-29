@@ -234,6 +234,11 @@ async fn storage_reconcile_creates_snapshot_and_promotes_channel() {
     assert_eq!(snapshots.len(), 1);
     let snapshot = &snapshots[0];
     assert_eq!(snapshot.version, "1.79.0");
+    assert_eq!(
+        snapshot.requested_version.as_deref(),
+        Some("stable-2024-06-13")
+    );
+    assert_eq!(snapshot.version_key.as_deref(), Some("stable-2024-06-13"));
     assert_eq!(snapshot.channel, "stable");
     assert_eq!(snapshot.total_files, 1);
     assert_eq!(snapshot.downloaded_files, 1);

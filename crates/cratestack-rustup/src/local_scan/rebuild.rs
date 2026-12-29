@@ -85,15 +85,23 @@ impl RustupLocalScanService {
             .and_then(|value| value.to_str())
             .unwrap_or_default()
             .to_owned();
-        let version = file_name
+        let file_version = file_name
             .trim_start_matches("channel-rust-")
             .trim_end_matches(".toml")
             .to_owned();
+        let identity = identity_from_path(relative)
+            .unwrap_or_else(|| ManifestIdentity::Version(normalize_identity(&file_version)));
+        let requested = normalize_identity(&identity.to_string());
+        let channel = match &identity {
+            ManifestIdentity::Channel(channel) => channel.clone(),
+            ManifestIdentity::Dated { channel, .. } => channel.clone(),
+            ManifestIdentity::Version(version) => version.clone(),
+        };
         sink.increment_scanned();
         let text = read_text_file(file).await?;
-        let manifest = parse_manifest(&text, Some(version.as_str()))?;
+        let manifest = parse_manifest(&text, Some(file_version.as_str()))?;
         let actual_version = manifest.version.clone();
-        let version_key = snapshot_identity(Some(version.as_str()), actual_version.as_str());
+        let version_key = snapshot_identity(Some(requested.as_str()), actual_version.as_str());
         let existing = self.find_snapshot_by_version_key(&version_key).await?;
         let Some(snapshot) = existing else {
             if dry_run {
@@ -107,10 +115,10 @@ impl RustupLocalScanService {
             }
             let now = cratestack_common::time::now().fixed_offset();
             let inserted = rustup_snapshot::ActiveModel {
-                requested_version: Set(Some(version.clone())),
+                requested_version: Set(Some(requested.clone())),
                 version: Set(actual_version.clone()),
                 version_key: Set(Some(version_key.clone())),
-                channel: Set(version.clone()),
+                channel: Set(channel),
                 release_date: Set(manifest.release_date.clone()),
                 sync_mode: Set(SNAPSHOT_MODE_METADATA),
                 status: Set(SNAPSHOT_STATUS_SUCCESS),
