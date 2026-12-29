@@ -84,6 +84,36 @@ async fn persist_in_transaction<C: ConnectionTrait>(
             order.push(snapshot.version.clone());
         }
     }
+    // 多卷包的首卷携带快照元数据，后续卷只有 blob 与继承的包文件/矩阵记录。
+    // 这些记录引用的快照已在首卷落库，需按键补齐，否则后续卷会跳过更新与计数刷新。
+    let mut missing_snapshot_versions: BTreeSet<String> = BTreeSet::new();
+    for item in &plan.package_files {
+        if !snapshot_ids.contains_key(&item.snapshot_version) {
+            missing_snapshot_versions.insert(item.snapshot_version.clone());
+        }
+    }
+    for record in &plan.matrix {
+        if !snapshot_ids.contains_key(&record.snapshot_version) {
+            missing_snapshot_versions.insert(record.snapshot_version.clone());
+        }
+    }
+    for version in missing_snapshot_versions {
+        let version_key = snapshot_identity(None, &version);
+        let existing = rustup_snapshot::Entity::find()
+            .filter(
+                sea_orm::Condition::any()
+                    .add(rustup_snapshot::Column::VersionKey.eq(version_key))
+                    .add(rustup_snapshot::Column::Version.eq(version.clone())),
+            )
+            .order_by(rustup_snapshot::Column::Id, sea_orm::Order::Asc)
+            .one(txn)
+            .await
+            .map_err(map_db_error)?;
+        if let Some(model) = existing {
+            snapshot_ids.insert(version.clone(), model.id);
+            order.push(version);
+        }
+    }
     let mut stats: BTreeMap<String, ImportStats> = BTreeMap::new();
     // 整批预取既有包文件、矩阵行与制品摘要，避免逐条查询（N+1）。
     let mut existing_files = preload_package_files(txn, &plan.package_files, &snapshot_ids).await?;

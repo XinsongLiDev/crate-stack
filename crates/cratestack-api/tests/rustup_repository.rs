@@ -15,7 +15,9 @@ use std::sync::Arc;
 use axum_test::TestServer;
 use axum_test::multipart::{MultipartForm, Part};
 use cratestack_api::AppState;
-use cratestack_infra::entity::{rustup_channel_pointer, rustup_package_file, rustup_snapshot};
+use cratestack_infra::entity::{
+    artifact, rustup_channel_pointer, rustup_package_file, rustup_snapshot,
+};
 use sea_orm::{ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, Set};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -651,6 +653,122 @@ async fn multi_volume_export_and_upload_session_round_trip() {
     let body: Value = missing.json();
     assert_eq!(body["code"], "40402");
 }
+/// 多卷导入的后续卷只含 blob 与继承的包文件记录，必须按既有快照补齐引用，
+/// 否则 blob 落盘后包文件仍停留在 PENDING 且不会登记制品。
+#[tokio::test]
+async fn multi_volume_import_updates_package_file_from_headless_volume() {
+    let Some((state, database, root)) = prepare().await else {
+        return;
+    };
+    let package_len = 65 * 1024 * 1024;
+    let package = vec![0_u8; package_len];
+    seed_snapshot_with_package(&database, &root, "1.81.0", package.clone()).await;
+    let server = server(Arc::clone(&state));
+
+    let exported = server
+        .get("/api/rustup-repositories/rustup/export-multivolume?maxVolumeSizeBytes=67108864")
+        .await;
+    exported.assert_status_ok();
+    let body: Value = exported.json();
+    assert_eq!(body["code"], "OK");
+    assert_eq!(body["data"]["totalVolumes"], json!(2));
+    let manifest_name = body["data"]["manifestFileName"]
+        .as_str()
+        .expect("清单文件名")
+        .to_owned();
+    let volume_names: Vec<String> = body["data"]["volumeFileNames"]
+        .as_array()
+        .expect("分卷文件名数组")
+        .iter()
+        .map(|value| value.as_str().expect("分卷文件名").to_owned())
+        .collect();
+
+    let manifest_response = server
+        .get(&format!(
+            "/api/rustup-repositories/rustup/exports/{manifest_name}"
+        ))
+        .await;
+    manifest_response.assert_status_ok();
+    let manifest: Value =
+        serde_json::from_slice(manifest_response.as_bytes()).expect("解析多卷清单失败");
+    assert_eq!(manifest["totalVolumes"], json!(2));
+
+    let created = server
+        .post("/api/rustup-repositories/rustup/import-multivolume-sessions")
+        .json(&json!({ "manifest": manifest }))
+        .await;
+    created.assert_status_ok();
+    let body: Value = created.json();
+    let upload_id = body["data"]["uploadId"]
+        .as_str()
+        .expect("上传会话 ID")
+        .to_owned();
+
+    for (index, volume_name) in volume_names.iter().enumerate() {
+        let volume_response = server
+            .get(&format!(
+                "/api/rustup-repositories/rustup/exports/{volume_name}"
+            ))
+            .await;
+        volume_response.assert_status_ok();
+        let volume = volume_response.as_bytes().to_vec();
+        let form = MultipartForm::new()
+            .add_part("file", Part::bytes(volume).file_name(volume_name.clone()));
+        let uploaded = server
+            .post(&format!(
+                "/api/rustup-repositories/rustup/import-multivolume-sessions/{upload_id}/volumes/{index}"
+            ))
+            .multipart(form)
+            .await;
+        uploaded.assert_status_ok();
+    }
+
+    clear_snapshots(&database).await;
+
+    let completed = server
+        .post(&format!(
+            "/api/rustup-repositories/rustup/import-multivolume-sessions/{upload_id}/complete"
+        ))
+        .await;
+    completed.assert_status_ok();
+    let body: Value = completed.json();
+    let job_id = body["data"]["id"].as_i64().expect("缺少导入任务 ID");
+    let results = wait_rustup_import_job(&server, job_id).await;
+    assert_eq!(results[0]["version"], "1.81.0");
+    assert_eq!(
+        results[0]["importedFiles"],
+        json!(1),
+        "后续卷的包 blob 必须计入导入文件数: {results:?}"
+    );
+
+    let rows = rustup_snapshot::Entity::find()
+        .all(&database)
+        .await
+        .expect("查询快照失败");
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].version, "1.81.0");
+    assert_eq!(rows[0].total_files, 1);
+    assert_eq!(rows[0].downloaded_files, 1);
+    assert_eq!(rows[0].downloaded_bytes, package_len as i64);
+
+    let files = rustup_package_file::Entity::find()
+        .all(&database)
+        .await
+        .expect("查询包文件失败");
+    assert_eq!(files.len(), 1);
+    assert_eq!(files[0].status, 3, "后续卷导入后包文件应为已下载");
+    assert!(files[0].storage_path.is_some());
+
+    let artifacts = artifact::Entity::find()
+        .filter(artifact::Column::FileName.eq("rustc-1.81.0-x86_64.tar.xz"))
+        .all(&database)
+        .await
+        .expect("查询制品失败");
+    assert_eq!(artifacts.len(), 1, "后续卷导入必须登记包文件制品");
+    assert_eq!(artifacts[0].kind, 2);
+    assert_eq!(artifacts[0].source, 4);
+}
+
 /// 多卷导出的单卷上限只能走查询参数：请求体只接受选择字段。
 #[tokio::test]
 async fn multi_volume_export_takes_volume_limit_from_query() {
