@@ -364,21 +364,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue';
-import { useI18n } from 'vue-i18n';
-import { ElMessage, ElMessageBox } from 'element-plus';
 import PanelHeading from '@/components/PanelHeading.vue';
-import {
-  downloadRustupCacheFile,
-  fetchAllRustupSnapshots,
-  fetchRustupCache,
-  fetchRustupCacheDiscovery,
-  fetchRustupCatalog,
-  fetchRustupSyncVersionOptions,
-  pullRustupCache,
-  trimRustupCache
-} from '@/api/rustup';
-import { fetchProxyRepositories } from '@/api/proxyRepository';
 import {
   ProxyCacheNamespaceOptions,
   RustupCacheFileTypeOptions,
@@ -387,420 +373,67 @@ import {
   tagTypeOf,
   textOf
 } from '@/api/enums';
-import type {
-  ProxyRepositoryResponse,
-  RustupCacheDiscoveryEntry,
-  RustupCacheEntry,
-  RustupSnapshotResponse,
-  TrimRustupCacheResponse
-} from '@/api/types';
-import { useAppStore } from '@/store/app';
 import { formatBytes, formatDateTime } from '@/utils/format';
-import {
-  collectComponentOptions,
-  collectPlatformOptions,
-  mergeCacheVersionOptions,
-  type CacheVersionOption
-} from './rustupCacheFilterOptions';
+import { useRustupCachePage } from './useRustupCachePage';
 
 defineOptions({ name: 'RustupCachePage' });
 
 /** 只列出 rustup 相关的三个命名空间：4 dist、5 update、6 manifest。 */
 const namespaceOptions = ProxyCacheNamespaceOptions.filter((item) => [4, 5, 6].includes(Number(item.code)));
-/** 代理仓库分页拉取的单页大小。 */
-const PROXY_PAGE_SIZE = 100;
-/** 代理仓库翻页上限，防御后端 total 异常。 */
-const MAX_PROXY_PAGES = 50;
 
-const { t } = useI18n();
-const appStore = useAppStore();
-
-const activeTab = ref<string>('entries');
-const entriesAdvancedOpen = ref<string[]>([]);
-const discoveryAdvancedOpen = ref<string[]>([]);
-const loading = ref(false);
-const trimming = ref(false);
-/** 裁剪前的字段级校验提示，紧邻裁剪操作区展示。 */
-const trimError = ref('');
-const rows = ref<RustupCacheEntry[]>([]);
-const total = ref(0);
-const page = ref(1);
-const size = ref(20);
-const summary = reactive({ totalEntries: 0, totalBytes: 0 });
-const selectedIds = ref<number[]>([]);
-const lastTrim = ref<TrimRustupCacheResponse | null>(null);
-const proxyOptions = ref<ProxyRepositoryResponse[]>([]);
-const proxyLoading = ref(false);
-let proxyLoaded = false;
-const optionLoading = ref(false);
-let optionLoaded = false;
-const versionOptions = ref<CacheVersionOption[]>([]);
-const platformOptions = ref<string[]>([]);
-const componentOptions = ref<string[]>([]);
-const snapshotOptions = ref<RustupSnapshotResponse[]>([]);
-const pullingCache = ref(false);
-
-const discoveryLoading = ref(false);
-const discoveryRows = ref<RustupCacheDiscoveryEntry[]>([]);
-const discoveryTotal = ref(0);
-const discoveryPage = ref(1);
-const discoverySize = ref(20);
-const discoverySummary = reactive({ totalEntries: 0, cachedEntries: 0, cachedBytes: 0 });
-let discoveryLoaded = false;
-
-const downloadingKey = ref<string | null>(null);
-
-const query = reactive<{
-  keyword?: string;
-  source?: number;
-  namespace?: number;
-  proxyRepositoryId?: number;
-  version?: string;
-  platform?: string;
-  component?: string;
-  fileType?: number;
-  snapshotId?: number;
-}>({});
-
-const discoveryQuery = reactive<{
-  keyword?: string;
-  version?: string;
-  platform?: string;
-  component?: string;
-  fileType?: number;
-  cached?: boolean;
-  snapshotId?: number;
-}>({});
-
-/** 当前筛选来源不是代理缓存时，按筛选条件裁剪没有意义。 */
-const trimFilterDisabled = computed(() => query.source !== undefined && query.source !== 1);
-
-/** 加载缓存列表。 */
-async function load(): Promise<void> {
-  loading.value = true;
-  try {
-    const result = await fetchRustupCache({
-      keyword: query.keyword || undefined,
-      snapshotId: query.snapshotId,
-      source: query.source,
-      namespace: query.namespace,
-      proxyRepositoryId: query.proxyRepositoryId,
-      version: query.version || undefined,
-      platform: query.platform || undefined,
-      component: query.component || undefined,
-      fileType: query.fileType,
-      page: page.value,
-      size: size.value
-    });
-    rows.value = result.page?.items ?? [];
-    total.value = Number(result.page?.total ?? 0);
-    summary.totalEntries = Number(result.summary?.totalEntries ?? 0);
-    summary.totalBytes = Number(result.summary?.totalBytes ?? 0);
-  } finally {
-    loading.value = false;
-  }
-}
-
-/** 重新查询缓存列表。 */
-function search(): void {
-  page.value = 1;
-  void load();
-}
-
-/** 重置缓存筛选条件。 */
-function reset(): void {
-  query.keyword = undefined;
-  query.source = undefined;
-  query.namespace = undefined;
-  query.proxyRepositoryId = undefined;
-  query.version = undefined;
-  query.platform = undefined;
-  query.component = undefined;
-  query.fileType = undefined;
-  query.snapshotId = undefined;
-  lastTrim.value = null;
-  search();
-}
-
-/** 每页条数变化时回到第一页。 */
-function onEntrySizeChange(): void {
-  page.value = 1;
-  void load();
-}
-
-/** 仅代理缓存条目（source = 1）参与裁剪。 */
-function isTrimmable(row: RustupCacheEntry): boolean {
-  return row.source === 1;
-}
-
-/** 表格勾选变化，只保留代理缓存条目 ID。 */
-function onSelectionChange(items: RustupCacheEntry[]): void {
-  selectedIds.value = items.filter(isTrimmable).map((item) => item.id);
-}
-
-/** 缓存条目下载按钮的加载键。 */
-function entryKey(row: RustupCacheEntry): string {
-  return `${row.source}:${row.id}`;
-}
-
-/** 发现条目下载按钮的加载键。 */
-function discoveryKey(row: RustupCacheDiscoveryEntry): string {
-  return `${row.manifestStoragePath}:${row.storagePath}`;
-}
-
-/** 加载来源代理候选，用于按代理筛选。 */
-async function loadProxyOptions(): Promise<void> {
-  if (proxyLoaded || proxyLoading.value) {
-    return;
-  }
-  proxyLoading.value = true;
-  const collected: ProxyRepositoryResponse[] = [];
-  try {
-    for (let current = 1; current <= MAX_PROXY_PAGES; current += 1) {
-      const result = await fetchProxyRepositories(current, PROXY_PAGE_SIZE);
-      const items = result.items ?? [];
-      collected.push(...items);
-      if (items.length < PROXY_PAGE_SIZE || collected.length >= Number(result.total ?? 0)) {
-        break;
-      }
-    }
-    proxyLoaded = true;
-  } finally {
-    proxyOptions.value = collected;
-    proxyLoading.value = false;
-  }
-}
-
-/** 加载版本、平台与组件候选项，全部来自服务端已有数据。 */
-async function loadFilterOptions(): Promise<void> {
-  if (optionLoaded || optionLoading.value) {
-    return;
-  }
-  optionLoading.value = true;
-  try {
-    const [catalogResult, snapshotResult, versionResult] = await Promise.allSettled([
-      fetchRustupCatalog(),
-      fetchAllRustupSnapshots(),
-      fetchRustupSyncVersionOptions()
-    ]);
-    const releaseOptions = versionResult.status === 'fulfilled' ? versionResult.value : [];
-    const snapshotVersions =
-      snapshotResult.status === 'fulfilled'
-        ? snapshotResult.value
-            .map((item) => item.version)
-            .filter((value): value is string => typeof value === 'string' && value.trim().length > 0)
-        : [];
-    versionOptions.value = mergeCacheVersionOptions(releaseOptions, snapshotVersions);
-    if (snapshotResult.status === 'fulfilled') {
-      snapshotOptions.value = snapshotResult.value;
-    }
-    const catalog = catalogResult.status === 'fulfilled' ? catalogResult.value : null;
-    platformOptions.value = collectPlatformOptions(catalog);
-    componentOptions.value = collectComponentOptions(catalog);
-    optionLoaded = [catalogResult, snapshotResult, versionResult].some((result) => result.status === 'fulfilled');
-  } finally {
-    optionLoading.value = false;
-  }
-}
-
-/** 执行裁剪并刷新列表。 */
-async function runTrim(payload: { entryIds?: number[]; dryRun: boolean; byFilter?: boolean }): Promise<void> {
-  if (!payload.byFilter && !(payload.entryIds ?? []).length) {
-    trimError.value = t('rustup.cache.selectRequired');
-    return;
-  }
-  trimError.value = '';
-  if (!payload.byFilter && !payload.dryRun) {
-    await ElMessageBox.confirm(
-      t('rustup.cache.deleteConfirm', { count: (payload.entryIds ?? []).length }),
-      t('rustup.cache.deleteTitle'),
-      { type: 'warning' }
-    );
-  }
-  trimming.value = true;
-  try {
-    lastTrim.value = await trimRustupCache({
-      entryIds: payload.byFilter ? undefined : payload.entryIds,
-      proxyRepositoryId: payload.byFilter ? query.proxyRepositoryId : undefined,
-      namespace: payload.byFilter ? query.namespace : undefined,
-      dryRun: payload.dryRun
-    });
-    ElMessage.success(lastTrim.value.dryRun ? t('rustup.cache.dryRunDone') : t('rustup.cache.trimDone'));
-    if (!lastTrim.value.dryRun) {
-      selectedIds.value = [];
-      await load();
-    }
-  } finally {
-    trimming.value = false;
-  }
-}
-
-/** 裁剪勾选条目。 */
-function trimSelected(dryRun: boolean): Promise<void> {
-  return runTrim({ entryIds: selectedIds.value, dryRun });
-}
-
-/** 处理裁剪下拉菜单动作。 */
-function handleTrimCommand(command: string): void {
-  if (command === 'dryRunSelected') {
-    void trimSelected(true);
-    return;
-  }
-  if (command === 'deleteSelected') {
-    void trimSelected(false);
-    return;
-  }
-  void trimByFilter();
-}
-
-/** 按当前筛选条件裁剪代理缓存。 */
-function trimByFilter(): Promise<void> | void {
-  if (trimFilterDisabled.value) {
-    trimError.value = t('rustup.cache.trimFilterDisabledHint');
-    return;
-  }
-  trimError.value = '';
-  return runTrim({ dryRun: false, byFilter: true });
-}
-
-/** 删除单条代理缓存。 */
-function trimOne(row: RustupCacheEntry): Promise<void> | void {
-  if (!isTrimmable(row)) {
-    trimError.value = t('rustup.cache.trimFilterDisabledHint');
-    return;
-  }
-  trimError.value = '';
-  return runTrim({ entryIds: [row.id], dryRun: false });
-}
-
-/** 下载缓存条目。 */
-async function downloadEntry(row: RustupCacheEntry): Promise<void> {
-  const key = entryKey(row);
-  downloadingKey.value = key;
-  const fallbackName = row.fileName || row.cacheKey.split('/').pop() || 'rustup-cache-file';
-  try {
-    await downloadRustupCacheFile(row.downloadUrl, fallbackName);
-  } catch {
-    // saveDownload 已对失败做统一提示。
-  } finally {
-    if (downloadingKey.value === key) {
-      downloadingKey.value = null;
-    }
-  }
-}
-
-/** 加载清单发现列表。 */
-async function loadDiscovery(): Promise<void> {
-  discoveryLoading.value = true;
-  try {
-    const result = await fetchRustupCacheDiscovery({
-      keyword: discoveryQuery.keyword || undefined,
-      snapshotId: discoveryQuery.snapshotId,
-      version: discoveryQuery.version || undefined,
-      platform: discoveryQuery.platform || undefined,
-      component: discoveryQuery.component || undefined,
-      fileType: discoveryQuery.fileType,
-      cached: discoveryQuery.cached,
-      page: discoveryPage.value,
-      size: discoverySize.value
-    });
-    discoveryRows.value = result.page?.items ?? [];
-    discoveryTotal.value = Number(result.page?.total ?? 0);
-    discoverySummary.totalEntries = Number(result.summary?.totalEntries ?? 0);
-    discoverySummary.cachedEntries = Number(result.summary?.cachedEntries ?? 0);
-    discoverySummary.cachedBytes = Number(result.summary?.cachedBytes ?? 0);
-    discoveryLoaded = true;
-  } finally {
-    discoveryLoading.value = false;
-  }
-}
-
-/** 重新查询清单发现。 */
-function searchDiscovery(): void {
-  discoveryPage.value = 1;
-  void loadDiscovery();
-}
-
-/** 重置清单发现筛选条件。 */
-function resetDiscovery(): void {
-  discoveryQuery.keyword = undefined;
-  discoveryQuery.version = undefined;
-  discoveryQuery.platform = undefined;
-  discoveryQuery.component = undefined;
-  discoveryQuery.fileType = undefined;
-  discoveryQuery.cached = undefined;
-  discoveryQuery.snapshotId = undefined;
-  searchDiscovery();
-}
-
-/** 清单发现每页条数变化时回到第一页。 */
-function onDiscoverySizeChange(): void {
-  discoveryPage.value = 1;
-  void loadDiscovery();
-}
-
-/** 切换页签时按需加载清单发现。 */
-function onTabChange(name: string | number): void {
-  if (String(name) === 'discovery' && !discoveryLoaded) {
-    void loadDiscovery();
-  }
-}
-
-/** 刷新当前页签。 */
-function refreshActive(): void {
-  if (activeTab.value === 'discovery') {
-    void loadDiscovery();
-  } else {
-    void load();
-  }
-}
-
-/** 下载发现条目；未缓存条目拉取成功后刷新本地缓存状态。 */
-async function downloadDiscoveryRow(row: RustupCacheDiscoveryEntry): Promise<void> {
-  const key = discoveryKey(row);
-  downloadingKey.value = key;
-  let succeeded = false;
-  try {
-    await downloadRustupCacheFile(row.downloadUrl, row.fileName);
-    succeeded = true;
-  } catch {
-    // saveDownload 已对失败做统一提示。
-  } finally {
-    if (downloadingKey.value === key) {
-      downloadingKey.value = null;
-    }
-  }
-  if (succeeded && !row.cached) {
-    await loadDiscovery();
-  }
-}
-
-/** 快照下拉显示版本与 ID。 */
-function snapshotLabel(item: RustupSnapshotResponse): string {
-  return `${item.version || '-'} (#${item.id})`;
-}
-
-/** 按快照当前范围在服务端补齐缺失缓存。 */
-async function pullMissingCache(): Promise<void> {
-  if (!discoveryQuery.snapshotId || pullingCache.value) {
-    return;
-  }
-  pullingCache.value = true;
-  try {
-    const task = await pullRustupCache({
-      snapshotId: discoveryQuery.snapshotId,
-      packageName: discoveryQuery.keyword || undefined,
-      componentKind: discoveryQuery.component || undefined,
-      hostTriple: discoveryQuery.platform || undefined,
-      targetTriple: discoveryQuery.platform || undefined
-    });
-    ElMessage.success(t('rustup.cache.serverPullCreated', { id: task.id }));
-  } finally {
-    pullingCache.value = false;
-  }
-}
-
-onMounted(async () => {
-  await Promise.all([load(), loadProxyOptions(), loadFilterOptions()]);
-});
+const {
+  t,
+  appStore,
+  activeTab,
+  entriesAdvancedOpen,
+  discoveryAdvancedOpen,
+  downloadingKey,
+  snapshotLabel,
+  onTabChange,
+  refreshActive,
+  proxyOptions,
+  proxyLoading,
+  optionLoading,
+  versionOptions,
+  platformOptions,
+  componentOptions,
+  snapshotOptions,
+  loading,
+  trimming,
+  trimError,
+  rows,
+  total,
+  page,
+  size,
+  summary,
+  selectedIds,
+  lastTrim,
+  query,
+  trimFilterDisabled,
+  load,
+  search,
+  reset,
+  onEntrySizeChange,
+  isTrimmable,
+  onSelectionChange,
+  entryKey,
+  handleTrimCommand,
+  trimOne,
+  downloadEntry,
+  discoveryLoading,
+  discoveryRows,
+  discoveryTotal,
+  discoveryPage,
+  discoverySize,
+  discoverySummary,
+  discoveryQuery,
+  pullingCache,
+  loadDiscovery,
+  searchDiscovery,
+  resetDiscovery,
+  onDiscoverySizeChange,
+  discoveryKey,
+  downloadDiscoveryRow,
+  pullMissingCache
+} = useRustupCachePage();
 </script>

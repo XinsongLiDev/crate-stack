@@ -584,7 +584,6 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue';
 import { useAppStore } from '@/store/app';
 import PanelHeading from '@/components/PanelHeading.vue';
 import FilePicker from '@/components/FilePicker.vue';
@@ -599,23 +598,11 @@ import {
   textOf
 } from '@/api/enums';
 import { formatBytes, formatDateTime } from '@/utils/format';
-import { useRustupTransfer } from './useRustupTransfer';
+import { useRustupTransferPage } from './useRustupTransferPage';
 
 defineOptions({ name: 'RustupTransferPage' });
 
 const appStore = useAppStore();
-const supplementVisible = ref(false);
-const supplementSnapshotId = ref<number | null>(null);
-const exportAdvancedOpen = ref(false);
-
-/** 打开导入结果快照的补拉对话框。 */
-function openSupplement(snapshotId: number | null | undefined): void {
-  if (!snapshotId) {
-    return;
-  }
-  supplementSnapshotId.value = snapshotId;
-  supplementVisible.value = true;
-}
 
 const {
   t,
@@ -704,40 +691,12 @@ const {
   cancelVolumeUpload,
   importTaskRunning,
   completeSession,
-} = useRustupTransfer();
-
-/** 多卷导出结果中的卷文件列表。 */
-const volumeArtifacts = computed(() => (volumeResult.value?.volumeFileNames ?? []).map((name) => ({ name })));
-
-/** 导出动作执行中：避免同时触发多个导出请求。 */
-const exportActionBusy = computed(
-  () => prechecking.value || exporting.value || exportingSelection.value || voluming.value || taskCreating.value
-);
-
-/** 导出更多动作；创建任务成功后切到任务跟踪页签。 */
-watch(activeTab, () => {
-  formError.value = '';
-});
-
-async function handleExportCommand(command: string): Promise<void> {
-  if (command === 'task') {
-    const previousTaskId = exportTaskId.value;
-    await createExportTask();
-    if (exportTaskId.value && exportTaskId.value !== previousTaskId) {
-      activeTab.value = 'task';
-    }
-    return;
-  }
-  if (command === 'precheck') {
-    await runPrecheck();
-    return;
-  }
-  if (command === 'multi') {
-    await exportMultiVolume();
-    return;
-  }
-  if (command === 'direct') {
-    await exportDirect();
-  }
-}
+  supplementVisible,
+  supplementSnapshotId,
+  openSupplement,
+  exportAdvancedOpen,
+  volumeArtifacts,
+  exportActionBusy,
+  handleExportCommand
+} = useRustupTransferPage();
 </script>
