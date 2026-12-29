@@ -65,6 +65,83 @@ fn sha256_hex(bytes: &[u8]) -> String {
     hex::encode(hasher.finalize())
 }
 
+/// 下载导出目录下的单个文件。
+async fn download_export_file(server: &TestServer, file_name: &str) -> Vec<u8> {
+    let response = server
+        .get(&format!(
+            "/api/rustup-repositories/rustup/exports/{file_name}"
+        ))
+        .await;
+    response.assert_status_ok();
+    response.as_bytes().to_vec()
+}
+
+/// 导出多卷包并取回清单字节与全部分卷（文件名、内容）。
+async fn export_multi_volume_parts(
+    server: &TestServer,
+    query: &str,
+) -> (Value, Vec<u8>, Vec<(String, Vec<u8>)>) {
+    let path = if query.is_empty() {
+        "/api/rustup-repositories/rustup/export-multivolume".to_owned()
+    } else {
+        format!("/api/rustup-repositories/rustup/export-multivolume?{query}")
+    };
+    let exported = server.get(&path).await;
+    exported.assert_status_ok();
+    let body: Value = exported.json();
+    let manifest_name = body["data"]["manifestFileName"]
+        .as_str()
+        .expect("清单文件名")
+        .to_owned();
+    let manifest = download_export_file(server, &manifest_name).await;
+    let mut volumes = Vec::new();
+    for name in body["data"]["volumeFileNames"]
+        .as_array()
+        .expect("分卷文件名数组")
+    {
+        let name = name.as_str().expect("分卷文件名").to_owned();
+        let bytes = download_export_file(server, &name).await;
+        volumes.push((name, bytes));
+    }
+    (body, manifest, volumes)
+}
+
+/// 构造多卷直传 multipart 表单。
+fn multi_volume_form(manifest: &[u8], volumes: Vec<(String, Vec<u8>)>) -> MultipartForm {
+    let mut form = MultipartForm::new().add_part(
+        "manifest",
+        Part::bytes(manifest.to_vec()).file_name("manifest.json"),
+    );
+    for (name, bytes) in volumes {
+        form = form.add_part("volumes", Part::bytes(bytes).file_name(name));
+    }
+    form
+}
+
+/// 构造仅用于匹配阶段校验的多卷清单（内容无需是合法 tar）。
+fn synthetic_multi_volume_manifest(volumes: &[(&str, &[u8])]) -> Vec<u8> {
+    let entries: Vec<Value> = volumes
+        .iter()
+        .enumerate()
+        .map(|(index, (name, bytes))| {
+            json!({
+                "volumeIndex": index,
+                "fileName": name,
+                "sizeBytes": bytes.len(),
+                "sha256": sha256_hex(bytes),
+            })
+        })
+        .collect();
+    serde_json::to_vec(&json!({
+        "format": "cratestack-rustup-repository-v2-multivolume",
+        "version": 1,
+        "totalVolumes": volumes.len(),
+        "maxVolumeSizeBytes": 67108864,
+        "volumes": entries,
+    }))
+    .expect("序列化多卷清单失败")
+}
+
 /// 写入包文件与 dist manifest，并插入快照与包文件记录，返回快照 ID。
 async fn seed_snapshot(
     database: &DatabaseConnection,
@@ -1055,4 +1132,231 @@ async fn importing_stale_bundle_keeps_newer_channel_pointer() {
         .expect("旧版本快照应被导入");
     assert_eq!(stale.promoted_channel, None, "旧快照不应记录为 stable");
     assert_eq!(stale.release_status, Some(3), "旧快照应回到 ready 状态");
+}
+
+/// 直传多卷保持原精确文件名可成功，改名后也能按内容 SHA-256 匹配成功且统计不变。
+#[tokio::test]
+async fn import_multi_volume_direct_upload_accepts_exact_and_renamed_volume() {
+    let Some((state, database, root)) = prepare().await else {
+        return;
+    };
+    seed_snapshot(&database, &root, "1.82.0").await;
+    let server = server(Arc::clone(&state));
+    let (exported, manifest, volumes) = export_multi_volume_parts(&server, "").await;
+    assert_eq!(exported["data"]["totalVolumes"], json!(1));
+    assert_eq!(volumes.len(), 1);
+    let exact_name = volumes[0].0.clone();
+    let volume_bytes = volumes[0].1.clone();
+
+    clear_snapshots(&database).await;
+    let form = multi_volume_form(&manifest, vec![(exact_name, volume_bytes.clone())]);
+    let imported = server
+        .post("/api/rustup-repositories/rustup/import-multivolume")
+        .multipart(form)
+        .await;
+    imported.assert_status_ok();
+    let body: Value = imported.json();
+    assert_eq!(body["code"], "OK");
+    assert_eq!(body["data"][0]["version"], "1.82.0");
+    assert_eq!(body["data"][0]["importedFiles"], json!(1));
+
+    clear_snapshots(&database).await;
+    let form = multi_volume_form(&manifest, vec![("volume-0.tar".to_owned(), volume_bytes)]);
+    let imported = server
+        .post("/api/rustup-repositories/rustup/import-multivolume")
+        .multipart(form)
+        .await;
+    imported.assert_status_ok();
+    let body: Value = imported.json();
+    assert_eq!(body["code"], "OK");
+    assert_eq!(body["data"][0]["version"], "1.82.0");
+    assert_eq!(body["data"][0]["importedFiles"], json!(1));
+    let rows = rustup_snapshot::Entity::find()
+        .all(&database)
+        .await
+        .expect("查询快照失败");
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].version, "1.82.0");
+}
+
+/// 两卷包改名后：按上传顺序可成功；逆序上传时按内容 SHA-256 仍可成功。
+#[tokio::test]
+async fn import_multi_volume_direct_upload_matches_renamed_multi_volume_by_order_and_sha() {
+    let Some((state, database, root)) = prepare().await else {
+        return;
+    };
+    let package_len = 65 * 1024 * 1024;
+    seed_snapshot_with_package(&database, &root, "1.83.0", vec![0_u8; package_len]).await;
+    let server = server(Arc::clone(&state));
+    let (exported, manifest, volumes) =
+        export_multi_volume_parts(&server, "maxVolumeSizeBytes=67108864").await;
+    assert_eq!(exported["data"]["totalVolumes"], json!(2));
+    assert_eq!(volumes.len(), 2);
+
+    clear_snapshots(&database).await;
+    let ordered: Vec<(String, Vec<u8>)> = volumes
+        .iter()
+        .enumerate()
+        .map(|(index, (_, bytes))| (format!("ordered-{index}.tar"), bytes.clone()))
+        .collect();
+    let form = multi_volume_form(&manifest, ordered);
+    let imported = server
+        .post("/api/rustup-repositories/rustup/import-multivolume")
+        .multipart(form)
+        .await;
+    imported.assert_status_ok();
+    let body: Value = imported.json();
+    assert_eq!(body["code"], "OK");
+    assert_eq!(body["data"][0]["version"], "1.83.0");
+    assert_eq!(body["data"][0]["importedFiles"], json!(1));
+
+    clear_snapshots(&database).await;
+    let reversed: Vec<(String, Vec<u8>)> = volumes
+        .iter()
+        .rev()
+        .enumerate()
+        .map(|(index, (_, bytes))| (format!("reversed-{index}.tar"), bytes.clone()))
+        .collect();
+    let form = multi_volume_form(&manifest, reversed);
+    let imported = server
+        .post("/api/rustup-repositories/rustup/import-multivolume")
+        .multipart(form)
+        .await;
+    imported.assert_status_ok();
+    let body: Value = imported.json();
+    assert_eq!(body["code"], "OK");
+    assert_eq!(body["data"][0]["version"], "1.83.0");
+    assert_eq!(body["data"][0]["importedFiles"], json!(1));
+    let rows = rustup_snapshot::Entity::find()
+        .all(&database)
+        .await
+        .expect("查询快照失败");
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].version, "1.83.0");
+}
+
+/// 直传多卷的拒绝路径：摘要命中多候选、重复上传、内容不符与缺卷。
+#[tokio::test]
+async fn import_multi_volume_direct_upload_rejects_conflicts_duplicates_and_missing() {
+    let Some((state, _database, _root)) = prepare().await else {
+        return;
+    };
+    let server = server(state);
+
+    // 同一摘要命中两个未占用候选分卷。
+    let manifest = synthetic_multi_volume_manifest(&[("vol-a.tar", b"aaa"), ("vol-b.tar", b"aaa")]);
+    let form = multi_volume_form(
+        &manifest,
+        vec![
+            ("renamed-a.tar".to_owned(), b"aaa".to_vec()),
+            ("renamed-b.tar".to_owned(), b"bbb".to_vec()),
+        ],
+    );
+    let response = server
+        .post("/api/rustup-repositories/rustup/import-multivolume")
+        .multipart(form)
+        .await;
+    response.assert_status_bad_request();
+    let body: Value = response.json();
+    assert_eq!(body["code"], "40003");
+    assert!(
+        body["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("命中多个候选分卷"),
+        "错误信息应说明多候选冲突: {body}"
+    );
+
+    // 重复上传同一内容（即使改名或同名）必须拒绝，不能重复占用。
+    let manifest = synthetic_multi_volume_manifest(&[("vol-a.tar", b"aaa"), ("vol-b.tar", b"bbb")]);
+    let form = multi_volume_form(
+        &manifest,
+        vec![
+            ("dup.tar".to_owned(), b"aaa".to_vec()),
+            ("dup.tar".to_owned(), b"aaa".to_vec()),
+        ],
+    );
+    let response = server
+        .post("/api/rustup-repositories/rustup/import-multivolume")
+        .multipart(form)
+        .await;
+    response.assert_status_bad_request();
+    let body: Value = response.json();
+    assert_eq!(body["code"], "40003");
+    assert!(
+        body["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("重复上传分卷内容"),
+        "错误信息应说明重复上传: {body}"
+    );
+
+    // 精确文件名重复上传也必须拒绝。
+    let manifest = synthetic_multi_volume_manifest(&[("vol-a.tar", b"aaa"), ("vol-b.tar", b"bbb")]);
+    let form = multi_volume_form(
+        &manifest,
+        vec![
+            ("vol-a.tar".to_owned(), b"aaa".to_vec()),
+            ("vol-a.tar".to_owned(), b"bbb".to_vec()),
+        ],
+    );
+    let response = server
+        .post("/api/rustup-repositories/rustup/import-multivolume")
+        .multipart(form)
+        .await;
+    response.assert_status_bad_request();
+    let body: Value = response.json();
+    assert_eq!(body["code"], "40003");
+    assert!(
+        body["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("重复上传分卷"),
+        "错误信息应说明重复上传分卷: {body}"
+    );
+
+    // 摘要与大小均不符，顺序兜底也必须严格校验并拒绝。
+    let manifest = synthetic_multi_volume_manifest(&[("vol-a.tar", b"aaa"), ("vol-b.tar", b"bbb")]);
+    let form = multi_volume_form(
+        &manifest,
+        vec![
+            ("renamed-a.tar".to_owned(), b"ccc".to_vec()),
+            ("renamed-b.tar".to_owned(), b"ddd".to_vec()),
+        ],
+    );
+    let response = server
+        .post("/api/rustup-repositories/rustup/import-multivolume")
+        .multipart(form)
+        .await;
+    response.assert_status_bad_request();
+    let body: Value = response.json();
+    assert_eq!(body["code"], "40003");
+    assert!(
+        body["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("内容与清单不匹配"),
+        "错误信息应说明内容不匹配: {body}"
+    );
+
+    // 少于清单声明的卷数属于缺卷，返回 40004。
+    let manifest = synthetic_multi_volume_manifest(&[("vol-a.tar", b"aaa"), ("vol-b.tar", b"bbb")]);
+    let form = multi_volume_form(
+        &manifest,
+        vec![("renamed-a.tar".to_owned(), b"aaa".to_vec())],
+    );
+    let response = server
+        .post("/api/rustup-repositories/rustup/import-multivolume")
+        .multipart(form)
+        .await;
+    response.assert_status_bad_request();
+    let body: Value = response.json();
+    assert_eq!(body["code"], "40004");
+    assert!(
+        body["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("缺少清单声明的分卷"),
+        "错误信息应说明缺卷: {body}"
+    );
 }

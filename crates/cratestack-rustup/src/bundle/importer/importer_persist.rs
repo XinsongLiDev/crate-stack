@@ -965,6 +965,166 @@ fn validate_multi_volume_plans(plans: &[ImportPlan]) -> Result<(), AppError> {
     Ok(())
 }
 
+/// 将上传的分卷映射为清单顺序的本地路径。
+///
+/// 兼容旧客户端对分卷文件名的严格要求，同时支持改名上传：
+/// 1. 优先按上传文件 basename 与清单 `volumes[].fileName` 精确匹配；
+/// 2. 未精确匹配时按内容 SHA-256 匹配清单中唯一未占用的分卷，摘要命中多个候选直接拒绝；
+/// 3. 仍无法匹配时，按上传顺序与剩余分卷的 `volumeIndex` 升序一一配对，并严格校验大小与 SHA-256。
+///
+/// 任何分卷最多被占用一次，缺少清单声明的分卷返回 `40004`。
+fn resolve_multi_volume_paths(
+    manifest: &RustupRepositoryV2MultiVolumeManifest,
+    volume_paths: &[(String, PathBuf)],
+    verify_volumes: bool,
+) -> Result<Vec<PathBuf>, AppError> {
+    let total = manifest.volumes.len();
+    let mut slots: Vec<Option<usize>> = vec![None; total];
+    let mut occupied = vec![false; total];
+    let mut matched = vec![false; volume_paths.len()];
+    let mut digests: Vec<Option<(i64, String)>> = vec![None; volume_paths.len()];
+    let mut by_name: HashMap<&str, usize> = HashMap::with_capacity(total);
+    for (position, volume) in manifest.volumes.iter().enumerate() {
+        by_name.insert(volume.file_name.trim(), position);
+    }
+    // 1. 精确 basename 匹配优先，保持既有客户端的匹配结果不变。
+    for (upload_index, (raw_name, _)) in volume_paths.iter().enumerate() {
+        let name = raw_name.trim();
+        let Some(&position) = by_name.get(name) else {
+            continue;
+        };
+        if occupied[position] {
+            return Err(AppError::with_message(
+                ErrorCode::CargoExportFileNameInvalid,
+                format!("rustup 仓库多卷重复上传分卷: {name}"),
+            ));
+        }
+        occupied[position] = true;
+        slots[position] = Some(upload_index);
+        matched[upload_index] = true;
+    }
+    // 2. 按内容摘要匹配唯一未占用的分卷。
+    for (upload_index, (raw_name, path)) in volume_paths.iter().enumerate() {
+        if matched[upload_index] {
+            continue;
+        }
+        let name = raw_name.trim();
+        let digest = file_digest(path)?;
+        let mut candidates = manifest
+            .volumes
+            .iter()
+            .enumerate()
+            .filter(|(position, volume)| {
+                !occupied[*position] && volume.sha256.trim().eq_ignore_ascii_case(digest.1.as_str())
+            })
+            .map(|(position, _)| position);
+        match (candidates.next(), candidates.next()) {
+            (Some(position), None) => {
+                let expected = &manifest.volumes[position];
+                if digest.0 != expected.size_bytes {
+                    return Err(AppError::with_message(
+                        ErrorCode::CargoExportFileNameInvalid,
+                        format!("rustup 仓库多卷大小与清单不一致: {name}"),
+                    ));
+                }
+                occupied[position] = true;
+                slots[position] = Some(upload_index);
+                matched[upload_index] = true;
+            }
+            (Some(_), Some(_)) => {
+                return Err(AppError::with_message(
+                    ErrorCode::CargoExportFileNameInvalid,
+                    format!("rustup 仓库多卷内容摘要命中多个候选分卷: {name}"),
+                ));
+            }
+            (None, _) => {
+                if manifest
+                    .volumes
+                    .iter()
+                    .enumerate()
+                    .any(|(position, volume)| {
+                        occupied[position]
+                            && volume.sha256.trim().eq_ignore_ascii_case(digest.1.as_str())
+                    })
+                {
+                    return Err(AppError::with_message(
+                        ErrorCode::CargoExportFileNameInvalid,
+                        format!("rustup 仓库多卷重复上传分卷内容: {name}"),
+                    ));
+                }
+            }
+        }
+        digests[upload_index] = Some(digest);
+    }
+    // 3. 上传顺序兜底：按 volumeIndex 升序配对剩余分卷，并做严格校验避免误匹配。
+    let mut remaining_volumes: Vec<usize> =
+        (0..total).filter(|position| !occupied[*position]).collect();
+    remaining_volumes.sort_by_key(|position| manifest.volumes[*position].volume_index);
+    let remaining_uploads: Vec<usize> = (0..volume_paths.len())
+        .filter(|upload_index| !matched[*upload_index])
+        .collect();
+    if remaining_uploads.len() != remaining_volumes.len() {
+        return Err(AppError::new(ErrorCode::CargoExportFileNameInvalid));
+    }
+    for (upload_index, position) in remaining_uploads.into_iter().zip(remaining_volumes) {
+        if occupied[position] {
+            return Err(AppError::with_message(
+                ErrorCode::CargoExportFileNameInvalid,
+                "rustup 仓库多卷重复占用分卷",
+            ));
+        }
+        let name = volume_paths[upload_index].0.trim();
+        let digest = match digests[upload_index].take() {
+            Some(value) => value,
+            None => file_digest(&volume_paths[upload_index].1)?,
+        };
+        let expected = &manifest.volumes[position];
+        if digest.0 != expected.size_bytes || !digest.1.eq_ignore_ascii_case(expected.sha256.trim())
+        {
+            return Err(AppError::with_message(
+                ErrorCode::CargoExportFileNameInvalid,
+                format!("rustup 仓库多卷内容与清单不匹配: {name}"),
+            ));
+        }
+        occupied[position] = true;
+        slots[position] = Some(upload_index);
+        digests[upload_index] = Some(digest);
+    }
+    let mut ordered = Vec::with_capacity(total);
+    let mut missing = Vec::new();
+    for (position, volume) in manifest.volumes.iter().enumerate() {
+        let Some(upload_index) = slots[position] else {
+            missing.push(volume.file_name.trim().to_owned());
+            continue;
+        };
+        let (raw_name, path) = &volume_paths[upload_index];
+        if verify_volumes {
+            let digest = match digests[upload_index].take() {
+                Some(value) => value,
+                None => file_digest(path)?,
+            };
+            if digest.0 != volume.size_bytes || !digest.1.eq_ignore_ascii_case(volume.sha256.trim())
+            {
+                return Err(AppError::with_message(
+                    ErrorCode::CargoExportFileNameInvalid,
+                    format!(
+                        "rustup 仓库多卷大小或 SHA-256 校验失败: {}",
+                        raw_name.trim()
+                    ),
+                ));
+            }
+        }
+        ordered.push(path.to_path_buf());
+    }
+    if !missing.is_empty() {
+        return Err(AppError::with_message(
+            ErrorCode::CargoRepositoryZipMissingEntry,
+            format!("rustup 仓库多卷缺少清单声明的分卷: {}", missing.join(", ")),
+        ));
+    }
+    Ok(ordered)
+}
+
 /// 解析多卷包。
 ///
 /// `verify_volumes` 为 true 时逐卷重算大小与 SHA-256，用于外部上传的分卷；
@@ -980,10 +1140,27 @@ pub(super) fn import_multi_volume_sync(
     let manifest: RustupRepositoryV2MultiVolumeManifest = serde_json::from_slice(&bytes)
         .map_err(|error| AppError::new(ErrorCode::CargoExportFileNameInvalid).with_source(error))?;
     validate_multi_volume_manifest(&manifest)?;
-    if usize::try_from(manifest.total_volumes).ok() != Some(volume_paths.len()) {
-        return Err(AppError::new(ErrorCode::CargoExportFileNameInvalid));
+    let expected_total = usize::try_from(manifest.total_volumes).ok();
+    if expected_total != Some(volume_paths.len()) {
+        if expected_total.is_some_and(|total| volume_paths.len() < total) {
+            return Err(AppError::with_message(
+                ErrorCode::CargoRepositoryZipMissingEntry,
+                format!(
+                    "rustup 仓库多卷缺少清单声明的分卷: 期望 {} 卷，实际 {} 卷",
+                    manifest.total_volumes,
+                    volume_paths.len()
+                ),
+            ));
+        }
+        return Err(AppError::with_message(
+            ErrorCode::CargoExportFileNameInvalid,
+            format!(
+                "rustup 仓库多卷数量超出清单声明: 期望 {} 卷，实际 {} 卷",
+                manifest.total_volumes,
+                volume_paths.len()
+            ),
+        ));
     }
-    let mut by_name: BTreeMap<String, &Path> = BTreeMap::new();
     for (name, path) in volume_paths {
         if !path.is_file() {
             return Err(AppError::new(ErrorCode::CargoRepositoryZipMissingEntry));
@@ -995,33 +1172,8 @@ pub(super) fn import_multi_volume_sync(
                 "rustup 仓库多卷文件名不合法",
             ));
         }
-        if by_name.insert(trimmed.to_owned(), path.as_path()).is_some() {
-            return Err(AppError::new(ErrorCode::CargoOwnerLast));
-        }
     }
-    let mut ordered: Vec<PathBuf> = Vec::new();
-    for volume in &manifest.volumes {
-        let name = volume.file_name.trim();
-        if name.is_empty() {
-            return Err(AppError::with_message(
-                ErrorCode::CargoExportFileNameInvalid,
-                "rustup 仓库多卷 manifest 条目不合法",
-            ));
-        }
-        let Some(path) = by_name.get(name) else {
-            return Err(AppError::new(ErrorCode::CargoRepositoryZipMissingEntry));
-        };
-        if verify_volumes {
-            let (size, sha256) = file_digest(path)?;
-            if size != volume.size_bytes {
-                return Err(AppError::new(ErrorCode::CargoExportFileNameInvalid));
-            }
-            if !sha256.eq_ignore_ascii_case(volume.sha256.trim()) {
-                return Err(AppError::new(ErrorCode::CargoExportFileNameInvalid));
-            }
-        }
-        ordered.push(path.to_path_buf());
-    }
+    let ordered = resolve_multi_volume_paths(&manifest, volume_paths, verify_volumes)?;
     // 首卷写头部，后续卷只有 blob：把首卷得到的 blob 索引继续传给后续卷。
     let mut plans = Vec::new();
     let mut inherited: Option<BTreeMap<String, BlobTarget>> = None;

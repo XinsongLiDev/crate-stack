@@ -600,7 +600,7 @@ async fn import_bundle(
     operation_id = "importRustupRepositoryMultivolume",
     tag = "rustup 仓库包",
     summary = "一次性导入 rustup 仓库多卷离线包",
-    description = "`files` 可重复上传全部卷；校验卷清单一致性后合并导入。",
+    description = "`manifest` 上传多卷清单，`volumes` 可重复上传全部分卷；分卷优先按 basename 精确匹配清单 `fileName`，未匹配时按内容 SHA-256 匹配唯一未占用分卷，最后按上传顺序与剩余 `volumeIndex` 配对并严格校验大小与 SHA-256。",
     params(("repository_code" = String, Path, description = "rustup 仓库编码")),
     request_body(content = inline(MultipartFilesBody), description = "全部卷 tar 文件", content_type = "multipart/form-data"),
     responses(ApiArray<RustupSnapshotImportResponse>)
@@ -635,7 +635,8 @@ async fn import_multi_volume(
             Some("volumes") => {
                 let file_name = field.file_name().unwrap_or_default().to_owned();
                 let name = safe_volume_file_name(&file_name, volume_paths.len());
-                let path = directory.join(&name);
+                // 暂存名使用上传序号，避免多个同名分卷互相覆盖；匹配仍使用客户端 basename。
+                let path = directory.join(format!("upload-{}.tar", volume_paths.len()));
                 match stream_field_to_file(field, &path).await {
                     Ok(_) => volume_paths.push((name, path)),
                     Err(error) => {
