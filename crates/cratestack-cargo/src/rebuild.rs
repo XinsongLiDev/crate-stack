@@ -628,7 +628,10 @@ fn collect_recursive(root: &Path, out: &mut Vec<PathBuf>) {
         if path.is_dir() {
             collect_recursive(&path, out);
         } else if path.is_file()
-            && path.extension().and_then(|value| value.to_str()) == Some("crate")
+            && path
+                .extension()
+                .and_then(|value| value.to_str())
+                .is_some_and(|value| value.eq_ignore_ascii_case("crate"))
         {
             out.push(path);
         }

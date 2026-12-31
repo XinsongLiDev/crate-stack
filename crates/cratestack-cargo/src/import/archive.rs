@@ -414,8 +414,34 @@ pub(super) fn extract_crates<R: Read + Seek>(
     skipped: &mut Vec<CargoImportSkippedEntry>,
     strict: bool,
 ) -> Result<Vec<PreparedCrate>, AppError> {
-    let mut archive = ZipArchive::new(reader).map_err(zip_error)?;
     let mut prepared = Vec::new();
+    match extract_crates_inner(
+        storage,
+        reader,
+        parsed,
+        registry,
+        skipped,
+        strict,
+        &mut prepared,
+    ) {
+        Ok(()) => Ok(prepared),
+        Err(error) => {
+            cleanup_owned_files(storage, &prepared);
+            Err(error)
+        }
+    }
+}
+
+fn extract_crates_inner<R: Read + Seek>(
+    storage: &LocalStorage,
+    reader: R,
+    parsed: &ParsedBundle,
+    registry: &str,
+    skipped: &mut Vec<CargoImportSkippedEntry>,
+    strict: bool,
+    prepared: &mut Vec<PreparedCrate>,
+) -> Result<(), AppError> {
+    let mut archive = ZipArchive::new(reader).map_err(zip_error)?;
     let mut seen: BTreeSet<String> = BTreeSet::new();
     for entry in &parsed.entries {
         if entry.path == MANIFEST_ENTRY || entry.path == CHECKSUMS_ENTRY {
@@ -511,12 +537,18 @@ pub(super) fn extract_crates<R: Read + Seek>(
         ) {
             Ok(value) => value,
             Err(error) => {
+                let checksum_mismatch = error.code() == ErrorCode::ProxyUpstreamInvalid;
                 let error = map_verify_error(error);
                 if strict {
                     return Err(error);
                 }
                 tracing::warn!(path = %entry.path, error = %error.message(), "Cargo 导入跳过摘要或大小校验失败的条目");
-                push_skipped(skipped, &entry.path, Some(declared), SKIP_CHECKSUM_MISMATCH);
+                let reason = if checksum_mismatch {
+                    SKIP_CHECKSUM_MISMATCH
+                } else {
+                    SKIP_ENTRY_READ
+                };
+                push_skipped(skipped, &entry.path, Some(declared), reason);
                 continue;
             }
         };
@@ -569,5 +601,5 @@ pub(super) fn extract_crates<R: Read + Seek>(
             new_artifact: true,
         });
     }
-    Ok(prepared)
+    Ok(())
 }

@@ -67,6 +67,8 @@ const SKIP_COMPRESSION_INVALID: &str = "crate 条目未使用 STORED 存放，�
 const SKIP_DUPLICATE_ENTRY: &str = "包内存在重复的 crate 条目，已跳过";
 /// 跳过原因：checksums.sha256 与 manifest 记录不一致或缺失。
 const SKIP_CHECKSUM_MISMATCH: &str = "checksums.sha256 与 manifest 记录的 SHA-256 不一致或缺失";
+/// 跳过原因：读取 crate 条目时发生 IO/解压错误，SHA-256 校验未完成。
+const SKIP_ENTRY_READ: &str = "读取 crate 条目失败，SHA-256 校验未完成";
 /// 跳过原因：crate 包内 Cargo.toml 无法解析。
 const SKIP_METADATA_UNREADABLE: &str = "crate 包内 Cargo.toml 无法解析，已跳过";
 /// 跳过原因：crate 包元数据与 manifest 声明不一致。
@@ -480,18 +482,18 @@ impl CargoRepositoryImportService {
         let mut prepared: Vec<PreparedCrate> = Vec::new();
         let mut skipped_entries: Vec<CargoImportSkippedEntry> = Vec::new();
         let strict = !self.config.allow_partial;
-        for (position, path) in volume_paths.into_iter().enumerate() {
+        let mut failure: Option<AppError> = None;
+        'volumes: for (position, path) in volume_paths.into_iter().enumerate() {
             let index = i32::try_from(position)
                 .unwrap_or(i32::MAX)
                 .saturating_add(1);
-            let expected = manifest
-                .volumes
-                .get(position)
-                .cloned()
-                .ok_or_else(|| AppError::new(ErrorCode::CargoExportFileNameInvalid))?;
+            let Some(expected) = manifest.volumes.get(position).cloned() else {
+                failure = Some(AppError::new(ErrorCode::CargoExportFileNameInvalid));
+                break 'volumes;
+            };
             let storage = self.storage.clone();
             let registry_clone = registry.clone();
-            let (parsed, extracted, skipped) = tokio::task::spawn_blocking(move || {
+            let task = tokio::task::spawn_blocking(move || {
                 verify_volume_file(&path, &expected, index)?;
                 let parsed = open_bundle(&path)?;
                 if parsed.manifest.format != CARGO_REPOSITORY_V2_FORMAT {
@@ -512,16 +514,43 @@ impl CargoRepositoryImportService {
                 )?;
                 Ok::<_, AppError>((parsed, extracted, skipped))
             })
-            .await
-            .map_err(join_error)??;
-            for entry in parsed.manifest.crates {
-                crates_by_path.entry(entry.path.clone()).or_insert(entry);
-            }
-            for (path, sha256) in parsed.checksums {
-                checksums.entry(path).or_insert(sha256);
-            }
+            .await;
+            let (parsed, extracted, skipped) = match task {
+                Ok(Ok(value)) => value,
+                Ok(Err(error)) => {
+                    failure = Some(error);
+                    break 'volumes;
+                }
+                Err(error) => {
+                    failure = Some(join_error(error));
+                    break 'volumes;
+                }
+            };
             prepared.extend(extracted);
             skipped_entries.extend(skipped);
+            for entry in parsed.manifest.crates {
+                if crates_by_path.contains_key(&entry.path) {
+                    failure = Some(AppError::with_message(
+                        ErrorCode::CargoExportFileNameInvalid,
+                        format!("多个卷的清单包含重复条目: {}", entry.path),
+                    ));
+                    break 'volumes;
+                }
+                crates_by_path.insert(entry.path.clone(), entry);
+            }
+            for (path, sha256) in parsed.checksums {
+                if checksums.insert(path.clone(), sha256).is_some() {
+                    failure = Some(AppError::with_message(
+                        ErrorCode::CargoExportFileNameInvalid,
+                        format!("多个卷的校验和文件包含重复条目: {path}"),
+                    ));
+                    break 'volumes;
+                }
+            }
+        }
+        if let Some(error) = failure {
+            cleanup_owned_files(&self.storage, &prepared);
+            return Err(error);
         }
         merged.crates = crates_by_path.values().cloned().collect();
         let parsed = ParsedBundle {
@@ -591,20 +620,18 @@ impl CargoRepositoryImportService {
             .map_err(join_error)?
         };
         self.ensure_capacity(declared_bytes).await?;
+        let source_paths = files
+            .iter()
+            .map(|(_, path)| path.clone())
+            .collect::<Vec<_>>();
         let (prepared, skipped_entries) = {
             let storage = self.storage.clone();
             let registry = registry.clone();
             let strict = !self.config.allow_partial;
             tokio::task::spawn_blocking(move || {
                 let mut skipped = Vec::new();
-                let prepared = prepare_crates_from_paths(
-                    &storage,
-                    &registry,
-                    files,
-                    &mut skipped,
-                    strict,
-                    !preserve_sources,
-                )?;
+                let prepared =
+                    prepare_crates_from_paths(&storage, &registry, files, &mut skipped, strict)?;
                 Ok::<_, AppError>((prepared, skipped))
             })
             .await
@@ -629,8 +656,18 @@ impl CargoRepositoryImportService {
             checksums: BTreeMap::new(),
             entries: Vec::new(),
         };
-        self.import_prepared(parsed, prepared, skipped_entries, registry_code)
-            .await
+        let response = self
+            .import_prepared(parsed, prepared, skipped_entries, registry_code)
+            .await?;
+        if !preserve_sources {
+            let _ = tokio::task::spawn_blocking(move || {
+                for path in source_paths {
+                    remove_uploaded_file(&path);
+                }
+            })
+            .await;
+        }
+        Ok(response)
     }
 
     /// 从磁盘上的一组产物导入多 registry 集合包。

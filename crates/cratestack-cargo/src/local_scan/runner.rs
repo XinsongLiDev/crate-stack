@@ -475,7 +475,7 @@ impl LocalScanService {
         file: &Path,
         file_name: &str,
     ) -> Result<ImportOutcome, AppError> {
-        if !file_name.ends_with(".crate") {
+        if !file_name.to_ascii_lowercase().ends_with(".crate") {
             return Err(AppError::new(ErrorCode::CargoExportFileNameInvalid));
         }
         let service = CargoRepositoryImportService::new(

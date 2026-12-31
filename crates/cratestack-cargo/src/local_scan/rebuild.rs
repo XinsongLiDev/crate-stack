@@ -1,6 +1,15 @@
 //! rebuild 子模块。
 
+use sea_orm::TransactionError;
+
 use super::*;
+
+fn map_txn_error(error: TransactionError<AppError>) -> AppError {
+    match error {
+        TransactionError::Connection(error) => map_db_error(error),
+        TransactionError::Transaction(error) => error,
+    }
+}
 
 impl LocalScanService {
     /// 元数据重建主流程。
@@ -366,21 +375,35 @@ impl LocalScanService {
             );
             return Ok(());
         }
-        if artifact.kind == ARTIFACT_KIND_CARGO_CRATE
-            && let Some(normalized) = stored_relative
-        {
-            let registry = infer_registry_code(normalized, DEFAULT_REGISTRY);
-            VersionEntity::delete_many()
-                .filter(VersionColumn::StoragePath.eq(normalized))
-                .filter(VersionColumn::RegistryCode.eq(registry.as_str()))
-                .exec(&self.db)
-                .await
-                .map_err(map_db_error)?;
-        }
-        ArtifactEntity::delete_by_id(artifact.id)
-            .exec(&self.db)
-            .await
-            .map_err(map_db_error)?;
+        let artifact_id = artifact.id;
+        let version_scope = (artifact.kind == ARTIFACT_KIND_CARGO_CRATE)
+            .then(|| {
+                stored_relative.map(|normalized| {
+                    let normalized = normalized.to_owned();
+                    let registry = infer_registry_code(&normalized, DEFAULT_REGISTRY);
+                    (normalized, registry)
+                })
+            })
+            .flatten();
+        transaction_write(&self.db, move |txn| {
+            Box::pin(async move {
+                if let Some((normalized, registry)) = version_scope {
+                    VersionEntity::delete_many()
+                        .filter(VersionColumn::StoragePath.eq(normalized))
+                        .filter(VersionColumn::RegistryCode.eq(registry))
+                        .exec(txn)
+                        .await
+                        .map_err(map_db_error)?;
+                }
+                ArtifactEntity::delete_by_id(artifact_id)
+                    .exec(txn)
+                    .await
+                    .map_err(map_db_error)?;
+                Ok::<(), AppError>(())
+            })
+        })
+        .await
+        .map_err(map_txn_error)?;
         accumulator.record_deleted(
             relative.to_owned(),
             LocalScanFileType::MetadataRecord,

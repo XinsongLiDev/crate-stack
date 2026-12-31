@@ -2,6 +2,42 @@
 
 use super::*;
 
+use std::io::Read;
+
+use sha2::Digest;
+
+/// 边读取边计算 SHA-256，用于核对写出到 zip 的 crate 字节与清单一致。
+struct HashingReader<R> {
+    inner: R,
+    hasher: sha2::Sha256,
+    bytes: u64,
+}
+
+impl<R> HashingReader<R> {
+    fn new(inner: R) -> Self {
+        Self {
+            inner,
+            hasher: <sha2::Sha256 as sha2::Digest>::new(),
+            bytes: 0,
+        }
+    }
+
+    fn finish(self) -> (u64, String) {
+        (self.bytes, hex::encode(self.hasher.finalize()))
+    }
+}
+
+impl<R: Read> Read for HashingReader<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let read = self.inner.read(buf)?;
+        if read > 0 {
+            self.hasher.update(&buf[..read]);
+            self.bytes = self.bytes.saturating_add(read as u64);
+        }
+        Ok(read)
+    }
+}
+
 pub(super) fn prepare_entries_with(
     storage: &LocalStorage,
     versions: &[crate_version::Model],
@@ -128,8 +164,22 @@ pub(super) fn write_bundle_inner(
         let options = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
         zip.start_file(entry.entry_path.clone(), options)
             .map_err(zip_error)?;
-        let mut source = std::fs::File::open(&entry.source_path).map_err(io_error)?;
+        let source = std::fs::File::open(&entry.source_path).map_err(io_error)?;
+        let mut source = HashingReader::new(source);
         std::io::copy(&mut source, &mut zip).map_err(io_error)?;
+        let (written_bytes, written_sha256) = source.finish();
+        let expected_bytes = u64::try_from(entry.crate_entry.size_bytes).unwrap_or(u64::MAX);
+        if written_bytes != expected_bytes
+            || !entry
+                .crate_entry
+                .sha256
+                .eq_ignore_ascii_case(&written_sha256)
+        {
+            return Err(AppError::with_message(
+                ErrorCode::CargoRepositoryExportFileCorrupted,
+                format!("crate 文件在导出校验后发生变化: {}", entry.entry_path),
+            ));
+        }
     }
     let hashing = zip.finish().map_err(zip_error)?;
     let (file, size_bytes, sha256, trusted) = hashing.finish();

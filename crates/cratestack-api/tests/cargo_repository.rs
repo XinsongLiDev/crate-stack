@@ -32,6 +32,20 @@ async fn prepare() -> Option<(Arc<AppState>, DatabaseConnection, PathBuf)> {
     Some((env.state, env.database, env.root))
 }
 
+/// 以严格导入配置（`cargo.import.allow_partial = false`）准备环境。
+async fn prepare_strict() -> Option<(Arc<AppState>, DatabaseConnection, PathBuf)> {
+    let env = common::prepare_with(
+        common::EnvOptions::new("跳过 Cargo 严格导入集成测试", "cratestack_strict_it"),
+        |config| {
+            config.export_capacity.min_free_bytes = 0;
+            config.import_capacity.min_free_bytes = 0;
+            config.cargo.import.allow_partial = false;
+        },
+    )
+    .await?;
+    Some((env.state, env.database, env.root))
+}
+
 /// 构造一个合法的 `.crate` 包（gzip + tar，内含 `{name}-{version}/Cargo.toml`）。
 fn crate_archive(name: &str, version: &str) -> Vec<u8> {
     crate_archive_with_padding(name, version, 0)
@@ -454,6 +468,69 @@ async fn import_skips_corrupted_entry_and_keeps_others() {
         "内容被篡改应按摘要不符跳过: {}",
         entries[0]["reason"]
     );
+}
+
+/// 严格导入在后续条目失败时，应清理本次已解压落盘的前序条目文件。
+#[tokio::test]
+async fn strict_import_cleans_files_extracted_before_failure() {
+    let Some((state, database, root)) = prepare_strict().await else {
+        return;
+    };
+    let alpha = crate_archive("alpha", "0.1.0");
+    let beta = crate_archive("beta", "0.2.0");
+    let server = server(state);
+    let form = MultipartForm::new()
+        .add_part(
+            "files",
+            Part::bytes(alpha.clone()).file_name("alpha-0.1.0.crate"),
+        )
+        .add_part(
+            "files",
+            Part::bytes(beta.clone()).file_name("beta-0.2.0.crate"),
+        );
+    let packed = server
+        .post("/api/cargo-repositories/packed/bundles/pack")
+        .multipart(form)
+        .await;
+    packed.assert_status_ok();
+    let mut bytes = packed.as_bytes().to_vec();
+
+    // 破坏 beta，让 alpha 先通过并落盘，随后 beta 触发严格模式失败。
+    let offset = bytes
+        .windows(beta.len())
+        .position(|window| window == beta.as_slice())
+        .expect("打包结果中应包含 beta 原始内容");
+    bytes[offset + beta.len() / 2] ^= 0xff;
+
+    let form = MultipartForm::new().add_part("file", Part::bytes(bytes).file_name("broken.zip"));
+    let imported = server
+        .post("/api/cargo-repositories/strict/import")
+        .multipart(form)
+        .await;
+    assert!(
+        !imported.status_code().is_success(),
+        "严格导入损坏包不应成功: {}",
+        imported.text()
+    );
+
+    let imports_root = root.join("cargo/strict/imports");
+    let leftover: Vec<_> = match std::fs::read_dir(&imports_root) {
+        Ok(entries) => entries
+            .filter_map(Result::ok)
+            .map(|entry| entry.path())
+            .collect(),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(error) => panic!("读取导入目录失败: {error}"),
+    };
+    assert!(
+        leftover.is_empty(),
+        "严格导入失败后不得遗留已解压文件: {leftover:?}"
+    );
+    let count = crate_version::Entity::find()
+        .count(&database)
+        .await
+        .expect("统计版本失败");
+    assert_eq!(count, 0, "严格导入失败不得登记任何版本");
 }
 
 /// 全部文件都不是 .crate 时逐个跳过，结果为空包。

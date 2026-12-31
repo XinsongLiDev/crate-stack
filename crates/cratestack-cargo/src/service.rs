@@ -4,7 +4,9 @@
 //! 构造索引行，按 registry 输出顺序排序，生成正文与 ETag，并在进程内缓存 5 秒。
 //! 上游代理索引合并通过 `ProxyIndexProvider` 注入，未接入时只返回本地索引。
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
+use std::future::Future;
+use std::sync::Arc;
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -106,6 +108,8 @@ pub struct CargoIndexService<P: ProxyIndexProvider> {
     /// 发布年龄治理策略的稳定短摘要，参与索引缓存键。
     governance_fingerprint: String,
     cache: Mutex<IndexCache>,
+    /// 正在生成索引的缓存键 -> 完成通知，用于合并并发 miss。
+    inflight: Mutex<HashMap<String, Arc<tokio::sync::Notify>>>,
     clock: Clock,
 }
 
@@ -123,6 +127,7 @@ impl<P: ProxyIndexProvider> CargoIndexService<P> {
             release_age_filter,
             governance_fingerprint,
             cache: Mutex::new(IndexCache::default()),
+            inflight: Mutex::new(HashMap::new()),
             clock: Clock::system(),
         }
     }
@@ -182,25 +187,93 @@ impl<P: ProxyIndexProvider> CargoIndexService<P> {
         let crate_name = CargoIndexPath::crate_name_from_path(index_path)?;
         let normalized_path = CargoIndexPath::to_index_path(&crate_name)?;
         let cache_key = self.cache_key(&registry, &normalized_path);
-        let now = self.clock.now();
+        self.load_or_compute(cache_key, || async {
+            let now = self.clock.now();
+            let versions = self.hosted_versions(&registry, &crate_name).await?;
+            // 关闭合并时完全跳过上游，避免代理索引绕过 `cargo.merge.proxy-index-enabled`。
+            let upstream = self
+                .read_upstream_index(&registry, &normalized_path, !versions.is_empty())
+                .await?;
+            build_snapshot_with(
+                &versions,
+                upstream.as_ref(),
+                now,
+                Some(&self.release_age_filter),
+            )
+        })
+        .await
+    }
 
-        if let Some(snapshot) = self.cached(&cache_key, now) {
-            return Ok(snapshot);
+    /// 命中缓存则直接返回；未命中时同一缓存键只允许一个调用方生成索引，
+    /// 其余调用方等待其结果，失败后由等待者重新竞争生成。
+    async fn load_or_compute<F, Fut>(
+        &self,
+        cache_key: String,
+        load: F,
+    ) -> Result<CargoIndexSnapshot, AppError>
+    where
+        F: Fn() -> Fut,
+        Fut: Future<Output = Result<CargoIndexSnapshot, AppError>>,
+    {
+        loop {
+            let now = self.clock.now();
+            if let Some(snapshot) = self.cached(&cache_key, now) {
+                return Ok(snapshot);
+            }
+
+            let flight = {
+                let mut inflight = self
+                    .inflight
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                if let Some(snapshot) = self.cached(&cache_key, self.clock.now()) {
+                    return Ok(snapshot);
+                }
+                if let Some(notify) = inflight.get(&cache_key).cloned() {
+                    IndexFlight::Waiter(notify)
+                } else {
+                    let notify = Arc::new(tokio::sync::Notify::new());
+                    inflight.insert(cache_key.clone(), notify.clone());
+                    IndexFlight::Leader(IndexFlightGuard {
+                        service: self,
+                        key: cache_key.clone(),
+                        notify,
+                    })
+                }
+            };
+
+            match flight {
+                IndexFlight::Leader(guard) => {
+                    let generated_at = self.clock.now();
+                    let result = load().await;
+                    if let Ok(snapshot) = &result {
+                        self.store(cache_key.clone(), snapshot.clone(), generated_at);
+                    }
+                    drop(guard);
+                    return result;
+                }
+                IndexFlight::Waiter(notify) => {
+                    let notified = notify.notified();
+                    tokio::pin!(notified);
+                    notified.as_mut().enable();
+                    if let Some(snapshot) = self.cached(&cache_key, self.clock.now()) {
+                        return Ok(snapshot);
+                    }
+                    let still_inflight = {
+                        let inflight = self
+                            .inflight
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner());
+                        inflight
+                            .get(&cache_key)
+                            .is_some_and(|current| Arc::ptr_eq(current, &notify))
+                    };
+                    if still_inflight {
+                        notified.await;
+                    }
+                }
+            }
         }
-
-        let versions = self.hosted_versions(&registry, &crate_name).await?;
-        // 关闭合并时完全跳过上游，避免代理索引绕过 `cargo.merge.proxy-index-enabled`。
-        let upstream = self
-            .read_upstream_index(&registry, &normalized_path, !versions.is_empty())
-            .await?;
-        let snapshot = build_snapshot_with(
-            &versions,
-            upstream.as_ref(),
-            now,
-            Some(&self.release_age_filter),
-        )?;
-        self.store(cache_key, snapshot.clone(), now);
-        Ok(snapshot)
     }
 
     async fn read_upstream_index(
@@ -388,6 +461,43 @@ impl<P: ProxyIndexProvider> CargoIndexService<P> {
             },
         );
         cache.bytes += size;
+    }
+}
+
+/// 并发 miss 时的角色：领导者负责生成，等待者等待同键生成结果。
+enum IndexFlight<'a, P: ProxyIndexProvider> {
+    Leader(IndexFlightGuard<'a, P>),
+    Waiter(Arc<tokio::sync::Notify>),
+}
+
+/// 领导者守卫：无论成功、失败还是任务被取消，都移除进行中标记并唤醒等待者。
+struct IndexFlightGuard<'a, P: ProxyIndexProvider> {
+    service: &'a CargoIndexService<P>,
+    key: String,
+    notify: Arc<tokio::sync::Notify>,
+}
+
+impl<P: ProxyIndexProvider> Drop for IndexFlightGuard<'_, P> {
+    fn drop(&mut self) {
+        let removed = {
+            let mut inflight = self
+                .service
+                .inflight
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if inflight
+                .get(&self.key)
+                .is_some_and(|current| Arc::ptr_eq(current, &self.notify))
+            {
+                inflight.remove(&self.key);
+                true
+            } else {
+                false
+            }
+        };
+        if removed {
+            self.notify.notify_waiters();
+        }
     }
 }
 
@@ -892,5 +1002,35 @@ mod tests {
             .await
             .expect_err("本地无版本时上游错误必须返回");
         assert_eq!(error.code(), ErrorCode::ProxyUpstreamError);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn concurrent_misses_share_one_generation() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let service = Arc::new(CargoIndexService::new(
+            DatabaseConnection::default(),
+            NoProxyIndex,
+        ));
+        let calls = Arc::new(AtomicUsize::new(0));
+        let mut handles = Vec::new();
+        for _ in 0..4 {
+            let service = Arc::clone(&service);
+            let calls = Arc::clone(&calls);
+            handles.push(tokio::spawn(async move {
+                service
+                    .load_or_compute("hosted:test:de/mo/demo".to_owned(), || async {
+                        calls.fetch_add(1, Ordering::SeqCst);
+                        tokio::time::sleep(Duration::from_millis(20)).await;
+                        Ok(snapshot("line"))
+                    })
+                    .await
+            }));
+        }
+        for handle in handles {
+            let result = handle.await.expect("并发任务不应 panic");
+            assert_eq!(result.expect("应生成索引").body, "line");
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), 1, "同一缓存键只能生成一次");
     }
 }

@@ -257,9 +257,10 @@ impl CargoSearchService {
         } else {
             SearchScope::Local
         };
+        let normalized_query = normalize_keyword(query);
         let key = cache_key(&[
             Some(registry.clone()),
-            key_part(query),
+            key_part(normalized_query.as_deref()),
             Some(limit.to_string()),
             Some(scope.cache_tag().to_owned()),
         ]);
@@ -267,7 +268,7 @@ impl CargoSearchService {
             return Ok((*cached).clone());
         }
         let response = self
-            .search_from_database(&registry, query, limit, scope)
+            .search_from_database(&registry, normalized_query.as_deref(), limit, scope)
             .await?;
         self.cargo_search_cache
             .put(&key, Arc::new(response.clone()));
@@ -283,16 +284,22 @@ impl CargoSearchService {
     ) -> Result<CargoSearchResponse, AppError> {
         let registry = normalize_registry_code(registry_code)?;
         let limit = normalize_limit(per_page, 10, 100);
+        let normalized_query = normalize_keyword(query);
         let key = cache_key(&[
             Some(registry.clone()),
-            key_part(query),
+            key_part(normalized_query.as_deref()),
             Some(limit.to_string()),
         ]);
         if let Some(cached) = self.cargo_proxy_search_cache.get(&key) {
             return Ok((*cached).clone());
         }
         let response = self
-            .search_from_database(&registry, query, limit, SearchScope::ProxyCache)
+            .search_from_database(
+                &registry,
+                normalized_query.as_deref(),
+                limit,
+                SearchScope::ProxyCache,
+            )
             .await?;
         self.cargo_proxy_search_cache
             .put(&key, Arc::new(response.clone()));
@@ -309,9 +316,14 @@ impl CargoSearchService {
     ) -> Result<PageResult<CrateVersionView>, AppError> {
         let safe_page = normalize_page(page);
         let safe_size = normalize_size(size);
+        let normalized_keyword = normalize_keyword(keyword);
+        let normalized_registry = registry_code
+            .filter(|value| !value.trim().is_empty())
+            .map(normalize_registry_code)
+            .transpose()?;
         let key = cache_key(&[
-            key_part(registry_code),
-            key_part(keyword),
+            key_part(normalized_registry.as_deref()),
+            key_part(normalized_keyword.as_deref()),
             Some(safe_page.to_string()),
             Some(safe_size.to_string()),
         ]);
@@ -319,7 +331,12 @@ impl CargoSearchService {
             return Ok((*cached).clone());
         }
         let response = self
-            .search_versions_from_database(registry_code, keyword, safe_page, safe_size)
+            .search_versions_from_database(
+                normalized_registry.as_deref(),
+                normalized_keyword.as_deref(),
+                safe_page,
+                safe_size,
+            )
             .await?;
         self.crate_versions_cache
             .put(&key, Arc::new(response.clone()));

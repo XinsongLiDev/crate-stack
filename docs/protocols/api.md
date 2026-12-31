@@ -110,6 +110,8 @@ Cargo 客户端看到的 `{version}` 只是协议侧占位名）。
   `CargoBundlePackTaskResult`，包含 `relativePath`、`fileName`、`sizeBytes`、`crateCount`、
   `skippedCount`、`skippedFiles`，产物通过 `GET /api/cargo-repositories/bundles/pack-tasks/{jobId}/download` 下载。
 - 重复与冲突语义：同一 registry 下 crate 名称与版本相同且 SHA-256 一致记为 `skipped`（不新增制品与版本，删除暂存副本）；版本相同但 SHA-256 不同记为 `conflicts`（保留本地已有版本，并在 `skippedEntries` 追加 `reason = SKIP_CONTENT_CONFLICT` 的条目）。准备阶段的文件名不符、元数据不可读等跳过也计入 `skipped`。并发写入触发唯一键冲突时按数据库现状重新归类并重试，最多 3 轮；失败批次只清理本轮未入库的文件，已提交批次不回滚也不删除文件。
+- 严格导入（`cargo.import.allow_partial = false`）在解包、读取条目或校验阶段遇到任何错误都会终止整个请求，不再产生 `skippedEntries`；失败前已经解包到 `imports/` 的未入库文件会全部清理，不会残留。非严格模式跳过条目的 `reason` 区分摘要不一致（`checksums.sha256 与 manifest 记录的 SHA-256 不一致或缺失`）与读取/解压失败（`读取 crate 条目失败，SHA-256 校验未完成`）。
+- 多卷 Cargo 离线包导入会合并各卷清单：同一相对路径重复出现或同一文件在校验和中重复声明时返回 `400` + `40003`，并清理本次已解包但未入库的文件；任意一卷读取、校验或解包失败同样先清理本轮新文件再返回原始错误码。
 - Web 导入页的散装 crate 支持选择单个目录：浏览器递归给出目录下全部文件，前端过滤出 `.crate` 并按 `webkitRelativePath` 排序后提交；其余文件被忽略并在页面提示。冲突数与跳过明细由导入任务结果 `ArtifactImportResponse` 返回。
 - 任务查询与下载只接受对应任务类型，类型不符返回 `400 CARGO_CRATE_IMPORT_TASK_TYPE_INVALID` /
   `400 CARGO_BUNDLE_PACK_TASK_TYPE_INVALID`；任务不存在返回 `404`；任务未成功返回 `409`。

@@ -18,6 +18,7 @@ use cratestack_infra::entity::crate_version::{
 };
 use cratestack_infra::storage::{ExportCapacityGuard, ExportCapacityLease, LocalStorage};
 
+use crate::index::CargoIndexPath;
 use crate::registry::normalize_registry_code;
 
 /// 导出包元数据的预留字节数（清单与校验和条目）。
@@ -222,7 +223,10 @@ pub fn normalize_selection(
     selection: CargoRepositoryExportSelection,
 ) -> Result<CargoRepositoryExportSelection, AppError> {
     let registry_code = normalize_registry_code(selection.registry_code.as_deref().unwrap_or(""))?;
-    let package_name = normalize_optional(selection.package_name.as_deref());
+    let package_name = match normalize_optional(selection.package_name.as_deref()) {
+        Some(name) => Some(CargoIndexPath::parse_crate_name(&name)?),
+        None => None,
+    };
     let package_version = normalize_optional(selection.package_version.as_deref());
     if let Some(source) = selection.source
         && !is_valid_version_source(source)
@@ -352,6 +356,34 @@ pub fn plan_volume_groups(entries: &[BundleEntry], max_volume_size_bytes: i64) -
         groups.push(current);
     }
     groups
+}
+
+/// 估算单卷 zip 的写出字节数（元数据预留 + 条目字节 + zip 条目开销）。
+fn estimated_bundle_bytes(entries: &[BundleEntry]) -> i64 {
+    entries
+        .iter()
+        .fold(EXPORT_METADATA_RESERVE_BYTES, |total, entry| {
+            total
+                .saturating_add(entry.crate_entry.size_bytes)
+                .saturating_add(ZIP_ENTRY_OVERHEAD_BYTES)
+        })
+}
+
+/// 估算多卷导出的总字节数；每卷都带完整的清单与校验和条目预留。
+fn estimated_multi_volume_bytes(entries: &[BundleEntry], max_volume_size_bytes: i64) -> i64 {
+    plan_volume_groups(entries, max_volume_size_bytes)
+        .iter()
+        .fold(0_i64, |total, group| {
+            let mut volume_bytes = EXPORT_METADATA_RESERVE_BYTES;
+            for index in group {
+                if let Some(entry) = entries.get(*index) {
+                    volume_bytes = volume_bytes
+                        .saturating_add(entry.crate_entry.size_bytes)
+                        .saturating_add(ZIP_ENTRY_OVERHEAD_BYTES);
+                }
+            }
+            total.saturating_add(volume_bytes)
+        })
 }
 
 /// 计算文件 SHA-256 与字节数。
@@ -496,11 +528,7 @@ impl CargoRepositoryExportService {
                 "所有匹配的 Cargo crate 文件均缺失，无法生成导出包",
             ));
         }
-        let estimated_bytes = entries
-            .iter()
-            .fold(EXPORT_METADATA_RESERVE_BYTES, |total, entry| {
-                total.saturating_add(entry.crate_entry.size_bytes)
-            });
+        let estimated_bytes = estimated_bundle_bytes(&entries);
         let lease = self.acquire_capacity(estimated_bytes).await?;
         let file_name = bundle_file_name(&registry_code, cratestack_common::time::now());
         let relative_path = format!("exports/{file_name}");
@@ -590,11 +618,7 @@ impl CargoRepositoryExportService {
                 "导出的 crate 数量超出范围",
             )
         })?;
-        let estimated_bytes = entries
-            .iter()
-            .fold(EXPORT_METADATA_RESERVE_BYTES, |total, entry| {
-                total.saturating_add(entry.crate_entry.size_bytes)
-            });
+        let estimated_bytes = estimated_multi_volume_bytes(&entries, max_volume_size_bytes);
         let lease = self.acquire_capacity(estimated_bytes).await?;
         let prefix = bundle_prefix(&registry_code, cratestack_common::time::now());
         let storage = self.storage.clone();
@@ -729,6 +753,22 @@ mod tests {
     }
 
     #[test]
+    fn selection_package_name_is_normalized_to_lowercase() {
+        let selection = normalize_selection(CargoRepositoryExportSelection {
+            package_name: Some("  Serde_JSON  ".to_owned()),
+            ..Default::default()
+        })
+        .expect("crate 名模板应合法");
+        assert_eq!(selection.package_name.as_deref(), Some("serde_json"));
+
+        let invalid = normalize_selection(CargoRepositoryExportSelection {
+            package_name: Some("../escape".to_owned()),
+            ..Default::default()
+        });
+        assert!(invalid.is_err(), "非法 crate 名必须被拒绝");
+    }
+
+    #[test]
     fn unknown_source_is_rejected() {
         let selection = CargoRepositoryExportSelection {
             source: Some(9),
@@ -771,6 +811,59 @@ mod tests {
         let entries = vec![entry("huge", 128 * 1024 * 1024), entry("small", 1024)];
         let groups = plan_volume_groups(&entries, 64 * 1024 * 1024);
         assert_eq!(groups, vec![vec![0], vec![1]]);
+    }
+
+    #[test]
+    fn multi_volume_estimate_counts_metadata_for_each_volume() {
+        let entry_size = 40 * 1024 * 1024;
+        let entries = vec![entry("alpha", entry_size), entry("beta", entry_size)];
+        let single_volume = estimated_bundle_bytes(&entries);
+        assert_eq!(
+            single_volume,
+            EXPORT_METADATA_RESERVE_BYTES + 2 * entry_size + 2 * ZIP_ENTRY_OVERHEAD_BYTES
+        );
+
+        let max_volume_size = 64 * 1024 * 1024;
+        let multi_volume = estimated_multi_volume_bytes(&entries, max_volume_size);
+        assert_eq!(
+            multi_volume,
+            2 * (EXPORT_METADATA_RESERVE_BYTES + entry_size + ZIP_ENTRY_OVERHEAD_BYTES),
+            "每个分卷都要预留清单与校验和空间"
+        );
+        assert!(multi_volume > single_volume);
+    }
+
+    #[test]
+    fn write_bundle_rejects_source_changed_after_validation() {
+        let work_dir = std::env::temp_dir().join(format!(
+            "cratestack-bundle-changed-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&work_dir).expect("创建临时目录失败");
+        let file_name = "demo-1.0.0.crate".to_owned();
+        let source = work_dir.join(&file_name);
+        std::fs::write(&source, b"validated bytes").expect("写入源文件失败");
+        let entries = vec![BundleEntry {
+            source_path: source,
+            entry_path: expected_bundle_path("demo", "1.0.0", &file_name),
+            crate_entry: CargoRepositoryBundleCrate {
+                path: expected_bundle_path("demo", "1.0.0", &file_name),
+                name: "demo".to_owned(),
+                version: "1.0.0".to_owned(),
+                file_name,
+                size_bytes: 15,
+                // 校验时记录的是另一份内容的摘要，模拟校验后源文件被替换。
+                sha256: "0".repeat(64),
+                yanked: false,
+                published_at: None,
+            },
+        }];
+        let bundle_path = work_dir.join("bundle.zip");
+        let error = write_bundle_inner(&bundle_path, "hosted", &entries)
+            .expect_err("源文件与校验摘要不一致必须失败");
+        assert_eq!(error.code(), ErrorCode::CargoRepositoryExportFileCorrupted);
+
+        std::fs::remove_dir_all(&work_dir).expect("清理临时目录失败");
     }
 
     #[test]

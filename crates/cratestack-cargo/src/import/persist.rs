@@ -14,7 +14,6 @@ pub(super) fn prepare_crates_from_paths(
     files: Vec<(String, PathBuf)>,
     skipped: &mut Vec<CargoImportSkippedEntry>,
     strict: bool,
-    remove_sources: bool,
 ) -> Result<Vec<PreparedCrate>, AppError> {
     let mut prepared = Vec::new();
     let mut identities: BTreeSet<String> = BTreeSet::new();
@@ -26,9 +25,6 @@ pub(super) fn prepare_crates_from_paths(
                 return Err(error);
             }
             push_skipped(skipped, &original_name, None, SKIP_NOT_CRATE_FILE);
-            if remove_sources {
-                remove_uploaded_file(&uploaded_path);
-            }
             continue;
         }
         // 摘要只算一次：这里既用于清单比对，也直接交给存储层，避免落盘时再整读一遍。
@@ -43,9 +39,6 @@ pub(super) fn prepare_crates_from_paths(
                 }
                 tracing::warn!(file = %original_name, error = %error.message(), "Cargo 散装导入跳过元数据不可读的文件");
                 push_skipped(skipped, &original_name, None, SKIP_METADATA_UNREADABLE);
-                if remove_sources {
-                    remove_uploaded_file(&uploaded_path);
-                }
                 continue;
             }
         };
@@ -63,9 +56,6 @@ pub(super) fn prepare_crates_from_paths(
                 return Err(error);
             }
             push_skipped(skipped, &original_name, None, SKIP_FILE_NAME_MISMATCH);
-            if remove_sources {
-                remove_uploaded_file(&uploaded_path);
-            }
             continue;
         }
         let identity = format!("{}\u{0}{}", metadata.name, metadata.version);
@@ -81,9 +71,6 @@ pub(super) fn prepare_crates_from_paths(
                 return Err(error);
             }
             push_skipped(skipped, &original_name, None, SKIP_DUPLICATE_ENTRY);
-            if remove_sources {
-                remove_uploaded_file(&uploaded_path);
-            }
             continue;
         }
         let declared = CargoRepositoryBundleCrate {
@@ -107,9 +94,6 @@ pub(super) fn prepare_crates_from_paths(
             Some(&digest),
             None,
         )?;
-        if remove_sources {
-            remove_uploaded_file(&uploaded_path);
-        }
         prepared.push(PreparedCrate {
             version_key: version_key(registry, &declared.name, &declared.version),
             declared,

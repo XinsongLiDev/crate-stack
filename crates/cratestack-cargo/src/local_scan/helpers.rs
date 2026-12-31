@@ -62,11 +62,11 @@ pub(super) async fn count_crate_files(root: PathBuf) -> i64 {
 pub(super) fn collect_crate_files(root: &Path, out: &mut Vec<PathBuf>) {
     let mut files = Vec::new();
     collect_files(root, &mut files);
-    out.extend(
-        files
-            .into_iter()
-            .filter(|path| path.extension().and_then(|value| value.to_str()) == Some("crate")),
-    );
+    out.extend(files.into_iter().filter(|path| {
+        path.extension()
+            .and_then(|value| value.to_str())
+            .is_some_and(|value| value.eq_ignore_ascii_case("crate"))
+    }));
 }
 
 /// 校验路径位于根目录内。
