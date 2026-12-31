@@ -1,0 +1,527 @@
+# English comment mirror of config/default.toml.
+# CrateStack default configuration example.
+# Every configurable item lists: default / allowed values / recommended value; byte sizes support adaptive units (see the [logging] section).
+# Load order: built-in defaults → external config file (--config > CRATESTACK_CONFIG > this file) → CRATESTACK_ environment variables (__ denotes nesting) → command-line overrides (--host/--port/--mode), see docs/protocols/config.md.
+# In production, override sensitive items through CRATESTACK_ environment variables; never write tokens or passwords into this file.
+
+[server]
+# Listen address. Default "0.0.0.0"; allowed "0.0.0.0" (all interfaces), "127.0.0.1" (loopback only) or a specific IP.
+# Recommendation: use "0.0.0.0" for containers/production behind a reverse proxy or firewall; use "127.0.0.1" for purely local debugging.
+# Environment variable: CRATESTACK_SERVER__HOST; command line: --host
+host = "0.0.0.0"
+# Listen port. Default 8080; allowed 1..=65535 (0 fails validation at startup).
+# Recommendation: keep 8080; use different ports to distinguish multiple instances. Environment variable: CRATESTACK_SERVER__PORT; command line: --port
+port = 8080
+# External base URL used to generate download links. Default unset (null); allowed any valid HTTP(S) URL.
+# Recommendation: set explicitly when deployed behind a reverse proxy and download links must be externally reachable, e.g. "https://repo.example.com".
+# Environment variable: CRATESTACK_SERVER__PUBLIC_BASE_URL
+# public_base_url = "http://localhost:8080"
+# Global request body limit. Default 8589934592 (8 GiB); allowed a byte count or an adaptive unit (e.g. "8GiB").
+# Recommendation: keep the default; note that routes such as Cargo publish have stricter limits of their own (see crates/cratestack-cargo/src/publish/mod.rs).
+# Environment variable: CRATESTACK_SERVER__REQUEST_BODY_LIMIT_BYTES
+request_body_limit_bytes = 8589934592
+# Whether to trust X-Forwarded-* headers. Default true; allowed true/false.
+# Recommendation: keep true behind a trusted reverse proxy; set false when the service is exposed directly to the public internet to prevent source spoofing.
+forward_headers = true
+# Graceful shutdown total budget (ms). Default 30000 (30 seconds); allowed any positive number.
+# The first half cancels background maintenance loops and job queue workers; the second half waits for in-flight requests; timeout forces exit.
+# Recommendation: keep 30000 so that existing requests can complete after SIGTERM.
+shutdown_timeout_ms = 30000
+# Maximum processing time for a single request (ms). Default 30000; allowed a positive number, 0 means unlimited.
+# Recommendation: keep 30000; admin endpoints for large file import/export may be raised or set to 0.
+# Environment variable: CRATESTACK_SERVER__REQUEST_TIMEOUT_MS
+request_timeout_ms = 30000
+# Whether to serve the embedded Web admin UI. Default true; allowed true/false.
+# Frontend artifacts are compiled into the binary; when true the process serves the admin UI and API directly under the site root, with no extra static server needed.
+# Recommendation: keep true; set false only if you need API only, or already serve web/dist through a reverse proxy.
+# Environment variable: CRATESTACK_SERVER__EMBED_WEB
+embed_web = true
+
+# Cross-Origin Resource Sharing (CORS). Disabled by default; production must use an explicit allowlist, `*` is forbidden.
+# allowed_origins: default [] (no CORS layer); allowed a list of complete http(s) origins.
+# Recommendation: when browsers need cross-origin access, list exact origins such as [`https://repo.example.com`]; keep empty otherwise.
+# Environment variable: CRATESTACK_SERVER__CORS__ALLOWED_ORIGINS (comma-separated, e.g. `https://a.example,https://b.example`).
+[server.cors]
+allowed_origins = []
+
+# File logging: files are split by calendar day; when a day exceeds the size limit, numbered shards are appended; blank days are not archived.
+# Byte size keys (max_file_size / max_total_size) support adaptive units: a bare number is bytes,
+# KiB/MiB/GiB/TiB scale by 1024, KB/MB/GB/TB scale by 1000, decimals are supported (e.g. 1.5GiB), 0 means unlimited.
+[logging]
+# Whether to enable file logging. Default true; allowed true/false (when false no directory is created and no cleanup task is started).
+# Recommendation: keep true in production. Environment variable: CRATESTACK_LOGGING__FILE_ENABLED
+file_enabled = true
+# Whether to output to the console (stdout). Default true; independent of file_enabled, any combination is allowed,
+# and when both are false no logs are emitted at all.
+# Recommendation: keep true in containers/foreground runs so docker logs can be viewed directly. Environment variable: CRATESTACK_LOGGING__CONSOLE_ENABLED
+console_enabled = true
+# Output format. Default "plain" (plain text, easy for humans to read); allowed "json" (structured, easy for log platforms to parse).
+# Only "plain" / "json" are accepted, ignoring case and surrounding whitespace; an invalid value fails at startup.
+# Recommendation: plain for local development, json when feeding a log platform. Environment variable: CRATESTACK_LOGGING__FORMAT
+format = "plain"
+# Time zone for timestamps and file dates. Default "Asia/Shanghai" (Beijing time UTC+08:00);
+# allowed an IANA time zone name (e.g. "America/New_York"), "UTC", "local" (host local time), or a fixed offset ±HH:MM/±HHMM (e.g. "+08:00").
+# An empty string is equivalent to local; an invalid value fails at startup. Recommendation: keep "Asia/Shanghai".
+# Environment variable: CRATESTACK_LOGGING__TIMEZONE
+timezone = "Asia/Shanghai"
+# Log directory. Default "./logs"; allowed any writable path (relative paths are based on the process working directory).
+# Recommendation: keep "./logs", or point it at a dedicated log disk. Environment variable: CRATESTACK_LOGGING__DIRECTORY
+directory = "./logs"
+# Maximum size of a single log file. Default "50MiB"; allowed an adaptive unit or a byte count, 0 means no size-based rolling.
+# Recommendation: keep "50MiB" (once the day limit is reached the sequence number increases; a single log record is never split). Environment variable: CRATESTACK_LOGGING__MAX_FILE_SIZE
+max_file_size = "50MiB"
+# Days before an archive expires. Default 15; allowed a non-negative integer, 0 means no compression.
+# Recommendation: keep 15 (files older than that and non-empty are packed as .gz, empty files are deleted). Environment variable: CRATESTACK_LOGGING__ARCHIVE_AFTER_DAYS
+archive_after_days = 15
+# Total log size limit. Default "1GiB"; allowed an adaptive unit or a byte count, 0 means no total-size cleanup.
+# Recommendation: keep "1GiB" (when exceeded, the oldest files are deleted by modification time ascending, .gz first on ties, active files are skipped).
+# Environment variable: CRATESTACK_LOGGING__MAX_TOTAL_SIZE
+max_total_size = "1GiB"
+# Archive and cleanup check interval (ms). Default 3600000 (1 hour); allowed a positive number (0 fails validation at startup).
+# Recommendation: keep 3600000. Environment variable: CRATESTACK_LOGGING__CLEANUP_INTERVAL_MS
+cleanup_interval_ms = 3600000
+
+[database]
+# Database connection URL. Default "sqlite://data/cratestack.db" (a local single-file SQLite database, works out of the box with no database component).
+# Allowed schemes: postgres://, sqlite:, sqlite://; any other scheme fails at startup.
+# Recommendation: keep the default SQLite for single-node and intranet deployments; use PostgreSQL for multi-instance or high-concurrency deployments (inject the password via environment variables, never write it into this file).
+# Environment variable: CRATESTACK_DATABASE__URL
+url = "sqlite://data/cratestack.db"
+# External database credentials (optional). Empty means use the userinfo in url; non-empty overrides the inline value.
+# External values are automatically percent-encoded per RFC 3986 userinfo rules, so passwords containing @ : / # ? or spaces need no manual escaping.
+# Only applies to postgres://; setting it on sqlite: fails at startup.
+# Environment variable: CRATESTACK_DATABASE__USERNAME
+# username = "cratestack"
+# Environment variable: CRATESTACK_DATABASE__PASSWORD
+# password = "cratestack"
+# Maximum connection pool size. Default 20; allowed a positive number (0 fails validation at startup).
+# Recommendation: 4 to 8 for SQLite (single-file writes are serialized, a larger pool only increases lock contention); keep 20 for PostgreSQL.
+# Environment variable: CRATESTACK_DATABASE__MAX_CONNECTIONS
+max_connections = 20
+# Minimum connection pool size. Default 8; allowed a non-negative integer not greater than max_connections.
+# Recommendation: keep 8; under SQLite it is forced to 1 during connection setup. Environment variable: CRATESTACK_DATABASE__MIN_CONNECTIONS
+min_connections = 8
+# Connection acquire timeout (ms). Default 3000; allowed a positive number, also used as SQLite busy_timeout.
+# Recommendation: keep 3000. Environment variable: CRATESTACK_DATABASE__ACQUIRE_TIMEOUT_MS
+acquire_timeout_ms = 3000
+
+[storage]
+# Storage root directory. Default "./data"; allowed any writable path (relative paths are based on the process working directory).
+# Recommendation: keep "./data" and mount it on a dedicated disk; only relative paths are stored in the database.
+root = "./data"
+# Whether to execute fsync after writing a file. Default false; allowed true/false.
+# Recommendation: keep false (favor performance); set true if even power-failure data loss is unacceptable.
+fsync = false
+# In-process cache TTL for storage-usage snapshots (ms). Default 60000; allowed a non-negative integer, 0 means recompute on every request.
+# Applies to deep scan results (GET /api/system/storage?scan=true) and the deduplicated storage byte aggregate on the dashboard
+# (storageBytes of GET /api/dashboard, a four-table UNION ALL full scan); each holds its own snapshot.
+# Recommendation: keep 60000; enumerating data/ in full takes seconds when it reaches tens of GB, and the cache lets polls share one result.
+# Environment variable: CRATESTACK_STORAGE__USAGE_CACHE_TTL_MS
+usage_cache_ttl_ms = 60000
+
+[deployment]
+# Deployment mode. Default "auto"; allowed auto/intranet/internet/mixed (stable protocol values 1/2/3/4).
+# auto is probed at startup and then frozen; intranet is a hard boundary that forcibly disables all outbound network access.
+# Recommendation: explicitly specify "intranet" or "internet" in production; use "auto" when the boundary is unclear.
+# Environment variable: CRATESTACK_DEPLOYMENT__MODE
+mode = "auto"
+# Offline lock. Default false; allowed true/false (true forbids all outbound network requests).
+# Recommendation: keep false ("intranet" mode sets it to true automatically). Environment variable: CRATESTACK_DEPLOYMENT__OFFLINE_LOCK
+offline_lock = false
+# Whether to allow direct single-artifact HTTP upload via Cargo publish (PUT /api/cargo/{registry}/api/v1/crates/new).
+# Default true; allowed true/false (forced off in intranet mode). Offline package import and local scans are not affected by this switch.
+direct_upload_enabled = true
+# Whether to allow online synchronization of rustup data. Default true; allowed true/false (forced off in intranet mode).
+# Recommendation: keep true; in offline environments set false and use offline package import.
+online_rustup_enabled = true
+# Whether to allow fetching Cargo proxy content from upstream. Default true; allowed true/false (forced off in intranet mode).
+# Recommendation: keep true.
+cargo_proxy_fetch_enabled = true
+# Whether to enable network environment probing. Default true; allowed true/false (forced off in intranet mode).
+# Recommendation: keep true; auto mode requires it, otherwise the environment cannot be determined.
+network_probe_enabled = true
+# Timeout for a single network probe (ms). Default 2000; allowed a positive number, 0 falls back to 5000.
+# Recommendation: keep 2000.
+probe_timeout_ms = 2000
+# Probe result cache duration (ms). Default 300000 (5 minutes); allowed a non-negative number, 0 means re-evaluate every time.
+# Recommendation: keep 300000.
+probe_cache_ttl_ms = 300000
+
+[cargo.auth]
+# Whether Cargo clients must carry a token. Default false; allowed true/false.
+# Recommendation: set true in production. Environment variable: CRATESTACK_CARGO__AUTH__ENABLED
+enabled = false
+# Login URL returned to Cargo clients when authentication fails. Default "" (empty); allowed a URL.
+# Recommendation: when auth is enabled, set it to the actual login page URL (written into the WWW-Authenticate header). Environment variable: CRATESTACK_CARGO__AUTH__LOGIN_URL
+login_url = ""
+# Whether successful authentication refreshes the token last-used time. Default true; allowed true/false.
+# Recommendation: keep true, makes it easier to audit active tokens.
+update_last_used_time = true
+# Whether authentication failures return a detailed reason. Default false; allowed true/false.
+# Recommendation: keep false (avoids leaking internal information).
+verbose_error = false
+
+[cargo.import]
+# Whether to skip an abnormal entry (missing entry, checksum failure, corrupt metadata, duplicate name) and continue. Default true.
+# Allowed true/false; when false, any abnormal entry aborts the whole package import and rolls back.
+# Recommendation: keep true; skipped entries are listed one by one in the import response field skippedEntries.
+allow_partial = true
+# Number of entries per write batch. Default 100; allowed a positive number (0 fails validation at startup).
+# Recommendation: keep 100; large package imports may raise it to 500~1000 for throughput.
+batch_size = 100
+
+[cargo.merge]
+# Whether to merge the upstream proxy index into the local sparse index. Default true; allowed true/false.
+# Recommendation: keep true. Environment variable: CRATESTACK_CARGO__MERGE__PROXY_INDEX_ENABLED
+proxy_index_enabled = true
+# Maximum allowed bytes for a single proxy index file. Default 8388608 (8 MiB); allowed a positive number, 0 falls back to 8388608.
+# Recommendation: keep 8388608.
+proxy_index_max_bytes = 8388608
+# Whether to prefer the local index when the version already exists locally. Default true; allowed true/false.
+# When enabled, waits at most proxy_index_local_wait_ms milliseconds for the upstream index; on timeout returns the local index first and refreshes in the background.
+# Environment variable: CRATESTACK_CARGO__MERGE__PROXY_INDEX_LOCAL_FIRST
+proxy_index_local_first = true
+# Budget (ms) for waiting on the upstream index during local-first merge. Default 400; allowed a non-negative integer, 0 means do not wait and refresh in the background.
+# Environment variable: CRATESTACK_CARGO__MERGE__PROXY_INDEX_LOCAL_WAIT_MS
+proxy_index_local_wait_ms = 400
+
+[cargo.governance]
+# Whether to filter out versions published too recently in the upstream index. Default false; allowed true/false.
+# Recommendation: set true in production to keep freshly published upstream versions out of the intranet. Environment variable: CRATESTACK_CARGO__GOVERNANCE__RELEASE_AGE_ENABLED
+release_age_enabled = false
+# Minimum release age for upstream versions (minutes). Default 1440 (24 hours); allowed a positive number, 0 fails validation at startup when filtering is enabled.
+# Recommendation: keep 1440; raise to 4320 (3 days) if compliance requires it. Environment variable: CRATESTACK_CARGO__GOVERNANCE__RELEASE_AGE_MIN_MINUTES
+release_age_min_minutes = 1440
+# Crate names exempt from release age filtering, comma-separated. Default [] (empty); allowed a list of crate names.
+# Recommendation: only exempt manually reviewed internal dependencies. Environment variable: CRATESTACK_CARGO__GOVERNANCE__RELEASE_AGE_EXEMPT_CRATES
+release_age_exempt_crates = []
+# Whether to filter by SPDX license at publish time. Default false; allowed true/false.
+# Recommendation: for controlled repositories set true and list the allowlist in license_allowed. Environment variable: CRATESTACK_CARGO__GOVERNANCE__LICENSE_FILTER_ENABLED
+license_filter_enabled = false
+# Allowed SPDX license identifiers, WITH exceptions are supported, e.g. "Apache-2.0 WITH LLVM-exception".
+# Default empty; when filtering is enabled it must be non-empty, otherwise startup fails. Environment variable: CRATESTACK_CARGO__GOVERNANCE__LICENSE_ALLOWED (comma-separated)
+license_allowed = []
+# Handling policy when the license is missing or the SPDX expression cannot be parsed. Default "deny"; allowed "allow"/"deny".
+# Recommendation: keep "deny". Environment variable: CRATESTACK_CARGO__GOVERNANCE__LICENSE_UNKNOWN_POLICY
+license_unknown_policy = "deny"
+# Crate names exempt from license filtering (lowercase comparison). Default empty. Environment variable: CRATESTACK_CARGO__GOVERNANCE__LICENSE_EXEMPT_CRATES (comma-separated)
+license_exempt_crates = []
+
+[chunk_upload]
+# Idle expiry time for chunk upload sessions (ms). Default 86400000 (24 hours); allowed a positive number (0 fails validation at startup).
+# Recommendation: keep 86400000; may be raised when large uploads are frequent and the network is unstable.
+session_ttl_ms = 86400000
+# Interval for cleaning up expired sessions (ms). Default 900000 (15 minutes); allowed a positive number (0 fails validation at startup).
+# Recommendation: keep 900000.
+cleanup_delay_ms = 900000
+# Default chunk size (bytes) when chunkSize is not explicitly given when creating a session. Default 67108864 (64 MiB).
+# Allowed 1048576 (1 MiB) to 536870912 (512 MiB); the frontend splits files by this value, both ends must agree.
+default_chunk_size = 67108864
+# Dedicated timeout for large requests (ms). Default 300000 (5 minutes); 0 means unlimited.
+# Applies to /api/chunk-uploads/**, /api/rustup-repositories/**,
+# /api/cargo-repositories/** and /api/repositories/**; these four prefixes bypass the global timeout and
+# are timed by this value alone, while other endpoints still use server.request_timeout_ms.
+# Note /api/local-scans/** also bypasses the global timeout, but does **not** stack this value: a synchronous inbox scan,
+# metadata rebuild, or storage reconciliation may span hours on large repositories, and any fixed budget would kill it; when
+# controllable duration is needed, use the background job endpoint POST /api/local-scans/tasks.
+# On weak networks a 64 MiB chunk or a GiB-scale offline package import can far exceed 30 seconds, hence configured separately from the global timeout.
+request_timeout_ms = 300000
+
+[local_scan]
+# Whether to enable scheduled import directory scanning. Default false; allowed true/false.
+# Recommendation: set true only when there is a landing import directory.
+enabled = false
+# Maximum processing time for a synchronous scan request (ms). Default 1800000 (30 minutes); allowed a non-negative number, 0 means unlimited.
+# Only applies to synchronous endpoints (/api/local-scans/import-inbox, /rebuild-metadata, /storage-reconcile), returns 408 on timeout; asynchronous jobs are not bounded by this value.
+# Recommendation: keep 1800000; when a large repository exceeds it, use the asynchronous job endpoint POST /api/local-scans/tasks.
+sync_request_timeout_ms = 1800000
+# Import inbox root directory. Default "" (empty, uses {storage.root}/import-inbox); allowed an absolute path.
+# Recommendation: keep empty to use the default subdirectory.
+import_inbox_root = ""
+# Scheduled scan interval (ms). Default 3600000 (1 hour); allowed a positive number (0 fails validation at startup).
+# Recommendation: keep 3600000.
+fixed_delay_ms = 3600000
+# File stability quiet period (ms). Default 3000; allowed a non-negative number.
+# Recommendation: keep 3000 (a file is considered completely written only after no changes during the quiet period).
+stable_quiet_period_ms = 3000
+# Maximum files processed per scan. Default -1 (unlimited); allowed -1 or a non-negative integer (0 falls back to 200).
+# Recommendation: keep -1; set a concrete value when large batches land, to smooth load.
+max_files_per_run = -1
+# Scan lease TTL (ms). Default 86400000 (24 hours); allowed a positive number (0 fails validation at startup).
+# Recommendation: keep 86400000.
+lease_ttl_ms = 86400000
+# SHA-256 parallelism. Default -1 (automatic); allowed -1 or 1..=32 (any other value including 0 fails validation at startup).
+# Recommendation: keep -1.
+sha256_parallelism = -1
+# Whether to enable the SHA-256 mtime cache. Default true; allowed true/false.
+# Recommendation: keep true (unchanged files skip recomputation).
+sha256_mtime_cache_enabled = true
+# Metadata rebuild batch size. Default 500; allowed a positive number (0 falls back to 500).
+# Recommendation: keep 500.
+batch_update_size = 500
+
+[search]
+# Upper bound on entries per namespace in the search cache. Default 512; allowed a positive integer (0 fails validation at startup).
+# Recommendation: keep 512; for high-cardinality searches raise it for more hits, at the cost of more resident memory.
+# Environment variable: `CRATESTACK_SEARCH__CACHE_MAX_ENTRIES`
+cache_max_entries = 512
+
+[metrics]
+# Host metrics (CPU, memory, disk, load) sample interval, in milliseconds. Default 5000;
+# allowed an integer of 200 or more (less than 200 fails validation at startup, because sysinfo CPU
+# usage depends on the difference between two samples, an interval that short gives meaningless readings).
+# Recommendation: keep 5000; a finer utilization curve may use 1000, but every sample reads
+# /proc/meminfo and enumerates all mount points, so too low adds observable overhead.
+# Environment variable: `CRATESTACK_METRICS__SAMPLE_INTERVAL_MS`
+sample_interval_ms = 5000
+
+[rustup_release_sync]
+# Whether to enable scheduled synchronization of the official release version catalog. Default false; allowed true/false.
+# Recommendation: set true for networked mirror deployments; keep false in offline environments and use offline package import.
+enabled = false
+# Official release announcement page URL (also the probe target in auto mode). Default "https://blog.rust-lang.org/releases/";
+# allowed a URL, an empty string falls back to the default.
+# Recommendation: keep the default, or replace it with an internally reachable mirror address.
+official_releases_url = "https://blog.rust-lang.org/releases/"
+# Fixed delay for scheduled sync (ms). Default 43200000 (12 hours); allowed a positive number (0 fails validation at startup).
+# Recommendation: keep 43200000.
+fixed_delay_ms = 43200000
+# Delay of the first sync after startup (ms). Default 60000 (1 minute); allowed a non-negative number.
+# Recommendation: keep 60000.
+initial_delay_ms = 60000
+# Whether to use the bundled catalog as a fallback when the official catalog is unreachable or the database is empty. Default true; allowed true/false.
+# Recommendation: keep true.
+bundled_fallback_enabled = true
+# Bundled catalog resource path (used for the source field display). Default "rustup/bundled-release-versions.json";
+# allowed a path, an empty string falls back to the default.
+# Recommendation: keep the default (the content is compiled into the binary).
+bundled_catalog_path = "rustup/bundled-release-versions.json"
+
+[rustup_download]
+# Global maximum concurrent downloads. Default 12; allowed an integer, non-positive values fall back to 4.
+# Recommendation: keep 12; may be raised with ample upstream bandwidth, keep within 12 on weak networks or SQLite deployments.
+max_concurrent_downloads = 12
+
+[rustup_sync]
+# Delay before batch-refreshing job statistics after file jobs settle (ms). Default 2000; allowed a positive number, 0 falls back to 2000.
+# Recommendation: keep 2000; may be raised when sync jobs are very dense to reduce database pressure.
+counter_refresh_delay_ms = 2000
+
+[admin.auth]
+# Whether to enable admin authentication. Default false; allowed true/false.
+# Recommendation: set true in production (when enabled at least one credential must be configured: superuser or user list, otherwise startup fails).
+enabled = false
+# Superuser name. Default "" (empty); allowed any non-empty string.
+# Recommendation: keep empty, inject via environment variable CRATESTACK_ADMIN__AUTH__USERNAME.
+username = ""
+# Superuser password. Default "" (empty); allowed any non-empty string, never write it into a repository config file.
+# Recommendation: keep empty, inject via environment variable CRATESTACK_ADMIN__AUTH__PASSWORD.
+password = ""
+# Additional user list, format [{ username, password, role }], role is one of SUPER_ADMIN / OPERATOR / VIEWER.
+# Default [] (empty); allowed any number, usernames (including the superuser) must not repeat.
+# Recommendation: assign OPERATOR for daily operations, VIEWER for read-only queries, and reserve the superuser for import/export and config changes.
+users = []
+# Session cookie name. Default "cratestack_admin"; allowed a valid cookie name.
+# Recommendation: keep the default.
+cookie_name = "cratestack_admin"
+# Session token signing secret. Default "" (empty); required when auth is enabled and at least 32 bytes, never write it into a repository config file.
+# Recommendation: inject an independent random value via environment variable CRATESTACK_ADMIN__AUTH__SESSION_SECRET; rotating it invalidates all old sessions.
+session_secret = ""
+# Session lifetime (ms). Default 43200000 (12 hours); allowed a positive number.
+# Recommendation: keep 43200000.
+session_ttl_ms = 43200000
+# Whether the cookie is sent over HTTPS only (Secure flag). Default false; allowed true/false.
+# Recommendation: set true when the whole site runs over HTTPS.
+cookie_secure = false
+# Whether authentication failures return a detailed reason. Default false; allowed true/false.
+# Recommendation: keep false.
+verbose_error = false
+
+# Proxy concurrency limits: global max defaults to 128 (non-positive falls back to 128); cargo / rustup inherit max when absent or 0.
+# Recommendation: configure only max=128; lower the corresponding endpoint separately only when that upstream is clearly slower.
+[proxy.concurrency]
+max = 128
+# cargo = 128
+# rustup = 128
+# Overall timeout for waiting on a download concurrency slot (ms), default 30000; 0 falls back to 30000.
+acquire_timeout_ms = 30000
+
+# Default Cargo upstream addresses, used for the default proxy repository on first startup.
+# upstream_index: default "https://rsproxy.cn/index/" (sparse index root).
+# upstream_crates: default "https://rsproxy.cn/api/v1/crates" (crate download root).
+# Recommendation: keep the defaults in mainland China environments; replace with internal mirror addresses when available (both endpoints must be provided together).
+[proxy.cargo]
+upstream_index = "https://rsproxy.cn/index/"
+upstream_crates = "https://rsproxy.cn/api/v1/crates"
+
+# Default rustup upstream addresses: dist_server is the dist root, update_root is the update root (both are upstream origin roots).
+# Defaults are "https://rsproxy.cn" and "https://rsproxy.cn/rustup" respectively.
+# Recommendation: keep the defaults in mainland China environments; replace them as a pair when an internal mirror is available.
+# client_dist_server: client manifest rewrite prefix, empty by default (not explicitly configured).
+# Values: empty, or a site root URL starting with http(s)://, must not end with /dist.
+# Recommendation: set explicitly for intranet deployments to a client-reachable mirror address, e.g. "https://mirror.intra.example.com";
+#       when empty it falls back in order to server.public_base_url, request header inference, http://localhost:{server.port}/api/rustup.
+[proxy.rustup]
+dist_server = "https://rsproxy.cn"
+update_root = "https://rsproxy.cn/rustup"
+client_dist_server = ""
+
+[proxy.fetch]
+endpoint_plan_cache_ttl_ms = 20000
+# Whether to enable parallel racing (hedging) for index and small-text origin fetches. Default true; allowed true/false.
+# When enabled, the first endpoint in health order is requested first; if it has not completed after hedge_delay_ms, the next endpoint is started in parallel, and the first success wins.
+# Environment variable: CRATESTACK_PROXY__FETCH__HEDGE_ENABLED
+hedge_enabled = true
+# Delay before starting the backup endpoint during parallel racing (ms). Default 400; allowed a non-negative integer, 0 starts them simultaneously.
+# Environment variable: CRATESTACK_PROXY__FETCH__HEDGE_DELAY_MS
+hedge_delay_ms = 400
+
+# Proxy cache TTL and capacity, time in milliseconds.
+# cargo_index_ttl_ms: default 1800000 (30 minutes, Cargo index freshness).
+# cargo_index_stale_ttl_ms: default 3600000 (1 hour, index stale-usable period).
+# rustup_manifest_ttl_ms: default 300000 (5 minutes, dist manifest freshness).
+# rustup_manifest_stale_ttl_ms: default 3600000 (1 hour, manifest stale-usable period).
+# rustup_update_ttl_ms: default 1800000 (30 minutes, update channel freshness).
+# rustup_update_stale_ttl_ms: default 86400000 (24 hours, update channel stale-usable period).
+# generic_ttl_ms: default 300000 (5 minutes, generic response freshness).
+# generic_stale_ttl_ms: default 3600000 (1 hour, generic response stale-usable period).
+# cleanup_delay_ms: default 3600000 (1 hour, expired cache cleanup period).
+# expired_retention_ms: default 2592000000 (30 days, retention of normal cache entries since last access).
+# orphan_retention_ms: default 2592000000 (30 days, orphan cache file retention).
+# tmp_retention_ms: default 86400000 (24 hours, temporary file retention).
+# max_total_bytes: default 0 (no capacity limit); recommended to set according to disk planning, e.g. "50GiB" must be given as a byte count.
+# eviction_target_percent: default 90; allowed 1..=100 (when over limit, evict down to this level; other values fail at startup).
+# max_text_bytes: default 16777216 (16 MiB, per-text cache limit).
+# last_access_update_interval_ms: default 600000 (10 minutes, batch persistence interval for last access time).
+# stale_while_revalidate: default true (serve stale content first, then refresh asynchronously).
+# swr_max_concurrency: default 64 (must be greater than 0, clamped to 1..=1024 at runtime).
+# swr_queue_capacity: default 512 (must be greater than 0; when the queue is full, stale content is returned directly).
+# Recommendation: keep all of the above at their defaults; only set max_total_bytes explicitly according to disk capacity.
+[proxy.cache]
+cargo_index_ttl_ms = 1800000
+cargo_index_stale_ttl_ms = 3600000
+rustup_manifest_ttl_ms = 300000
+rustup_manifest_stale_ttl_ms = 3600000
+rustup_update_ttl_ms = 1800000
+rustup_update_stale_ttl_ms = 86400000
+generic_ttl_ms = 300000
+generic_stale_ttl_ms = 3600000
+cleanup_delay_ms = 3600000
+expired_retention_ms = 2592000000
+orphan_retention_ms = 2592000000
+tmp_retention_ms = 86400000
+max_total_bytes = 0
+eviction_target_percent = 90
+max_text_bytes = 16777216
+last_access_update_interval_ms = 600000
+stale_while_revalidate = true
+swr_max_concurrency = 64
+swr_queue_capacity = 512
+
+# Proxy endpoint health and circuit breaking, used to dynamically order candidate endpoints at runtime.
+# enabled: default true (enables health ordering and circuit breaking; when false the original binding order is kept).
+# failure_threshold: default 3 (after this many consecutive failures the breaker opens; must be greater than 0).
+# cooldown_ms: default 30000 (breaker cooldown in ms; on expiry it becomes HalfOpen and allows one probe; must be greater than 0).
+# probe_interval_ms: default 30000 (minimum probe interval in ms while Open; must be greater than 0).
+# ewma_alpha: default 0.3 (EWMA latency smoothing factor, in (0.0, 1.0]).
+# not_found_ttl_ms: default 300000 (404 negative cache in ms for the same endpoint and path; 0 disables).
+# slow_source_min_bytes_per_second: default 32768 (minimum average throughput for slow-source protection, bytes/second; 0 disables).
+# slow_source_window_ms: default 30000 (slow-source protection statistics window in ms; must be greater than 0 when slow-source protection is enabled).
+# slow_source_initial_window_ms: default 10000 (first slow-source decision window in ms, reduces waiting on bad sources; 0 or greater than the statistics window uses the statistics window).
+# Recommendation: keep all of the above at their defaults.
+[proxy.health]
+enabled = true
+failure_threshold = 3
+cooldown_ms = 30000
+probe_interval_ms = 30000
+ewma_alpha = 0.3
+not_found_ttl_ms = 300000
+slow_source_min_bytes_per_second = 32768
+slow_source_window_ms = 30000
+slow_source_initial_window_ms = 10000
+
+# Proxy mirror presets: when the external TOML file exists, it completely replaces the 13 compiled-in presets.
+# external_path: default "config/proxy-upstream-presets.toml", must not be empty; relative paths are based on the working directory.
+# Recommendation: keep the default; to customize mirrors, copy config/proxy-upstream-presets.example.toml and edit it.
+[proxy.presets]
+external_path = "config/proxy-upstream-presets.toml"
+
+# Export file retention policy, time in milliseconds.
+# ttl_ms: default 604800000 (7 days, retention of export packages and multi-volume manifests).
+# cleanup_delay_ms: default 3600000 (1 hour, cleanup period, must be greater than 0).
+# max_total_bytes: default 0 (clean up by TTL only, no volume limit); must not be negative.
+# Recommendation: keep the defaults; set max_total_bytes explicitly when export volume is large.
+[export_retention]
+ttl_ms = 604800000
+cleanup_delay_ms = 3600000
+max_total_bytes = 0
+
+# Heavy export capacity protection: estimated output size multiplied by the safety factor must still leave min_free_bytes available.
+# min_free_bytes: default 10737418240 (10 GiB), must not be negative.
+# safety_factor: default 1.2 (must be finite and greater than 0; invalid values fail at startup, non-positive values at runtime fall back to 1.0).
+# max_concurrent_jobs: default 1 (0 falls back to 1, number of in-process concurrent export permits).
+# Recommendation: keep the defaults; when disk space is tight, lower min_free_bytes to 2~5 GiB, raising concurrency is not recommended.
+[export_capacity]
+min_free_bytes = 10737418240
+safety_factor = 1.2
+max_concurrent_jobs = 1
+
+# Retention policy for import temporary and staging files.
+# ttl_ms: default 86400000 (24 hours, staging file retention).
+# cleanup_delay_ms: default 3600000 (1 hour, cleanup period, must be greater than 0).
+# Recommendation: keep the defaults.
+[import_staging]
+ttl_ms = 86400000
+cleanup_delay_ms = 3600000
+
+# Pre-import disk capacity check: estimated write size × safety_factor + min_free_bytes must fit.
+# enabled: default true (when disabled, large package imports are no longer rejected early and only report an error when the write fails).
+# min_free_bytes: default 0 (free space that must remain after import completes; must not be negative).
+# safety_factor: default 3.0 (must be finite and greater than 0; invalid values fail at startup). Package bodies are compressed,
+#                what lands on disk is the decompressed blob, with measured expansion of 1.5~5 times, so 3.0 is used as a conservative estimate.
+[import_capacity]
+enabled = true
+min_free_bytes = 0
+safety_factor = 3.0
+
+# In-process job queue executor.
+# enabled: default true (when disabled no queue is created; the submission entry marks jobs as failed and returns 50301, no longer calling tokio::spawn directly;
+#         without a queue there is no concurrency limit and no startup recovery, requiring external scheduling or manual resubmission).
+# worker_count: default 4 (must be greater than 0, in-process concurrency limit).
+# queue_capacity: default 1024 (must be greater than 0, pending queue length).
+# retry_count: default 1 (retry count after a business failure; the first execution does not count).
+# retry_backoff_ms: default 5000 (exponential backoff base; the n-th retry waits base×2^(n-1), capped at 64 times).
+# lease_ttl_ms: default 300000 (job lease; running jobs with an expired lease return to pending on startup recovery).
+# recover_pending_on_startup: default true (on startup, reclaim expired leases and redeliver Pending jobs left within the window).
+# recover_lookback_ms: default 86400000 (24 hours, startup recovery window, must be greater than 0).
+# Recommendation: keep the defaults; when jobs are mostly CPU-intensive, worker_count should be close to the CPU core count.
+[job_queue]
+enabled = true
+worker_count = 4
+queue_capacity = 1024
+retry_count = 1
+retry_backoff_ms = 5000
+lease_ttl_ms = 300000
+recover_pending_on_startup = true
+recover_lookback_ms = 86400000
+
+# Webhook event subscription and delivery.
+# enabled: default true; allowed true/false. When disabled, events are still enqueued (written to webhook_delivery), but the delivery loop does not start.
+# Recommendation: keep true. Environment variable: CRATESTACK_WEBHOOK__ENABLED
+# dispatch_delay_ms: default 5000 (delivery loop scan interval, ms, must be greater than 0).
+# Recommendation: 5000; may be reduced to 1000 for high-concurrency publishing. Environment variable: CRATESTACK_WEBHOOK__DISPATCH_DELAY_MS
+# timeout_ms: default 10000 (single HTTP delivery timeout, ms, must be greater than 0).
+# Recommendation: keep 10000. Environment variable: CRATESTACK_WEBHOOK__TIMEOUT_MS
+# max_attempts: default 5 (maximum attempts per delivery including the first, must be greater than 0).
+# Recommendation: 5; may be raised to 8 when the peer is unreliable. Environment variable: CRATESTACK_WEBHOOK__MAX_ATTEMPTS
+# retry_backoff_ms: default 30000 (failure retry backoff base, ms; after the attempt-th failure waits retry_backoff_ms × 2^(attempt-1), single cap 86400000 ms).
+# Recommendation: keep 30000. Environment variable: CRATESTACK_WEBHOOK__RETRY_BACKOFF_MS
+# delivery_retention_ms: default 2592000000 (retention of terminal delivery records Succeeded/Failed, ms, 0 means no cleanup).
+# Recommendation: keep 30 days. Environment variable: CRATESTACK_WEBHOOK__DELIVERY_RETENTION_MS
+[webhook]
+enabled = true
+dispatch_delay_ms = 5000
+timeout_ms = 10000
+max_attempts = 5
+retry_backoff_ms = 30000
+delivery_retention_ms = 2592000000

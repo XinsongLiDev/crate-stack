@@ -1,0 +1,25 @@
+# External proxy mirror preset file example (English mirror of config/proxy-upstream-presets.example.toml).
+# Copy this file to config/proxy-upstream-presets.toml to take effect; when the file exists it completely replaces
+# the 13 built-in presets in crates/cratestack-platform/src/proxy/preset.rs.
+# Constraints: id must be unique; hosts must be non-empty; all four Cargo and rustup endpoints must be provided, empty strings are not allowed.
+# The template placeholder {origin} is replaced at discovery time with the normalized mirror source address.
+
+[[presets]]
+id = "internal"
+name = "Internal mirror"
+hosts = ["mirror.internal.example"]
+cargo_index_url = "{origin}/crates.io-index/"
+cargo_crates_url = "{origin}/api/v1/crates"
+rustup_dist_url = "{origin}/rustup"
+rustup_update_url = "{origin}/rustup/rustup"
+warnings = ["The internal mirror is maintained by operations; update this file when the address changes"]
+
+[[presets]]
+id = "rsproxy-mirror"
+name = "RsProxy internal copy"
+hosts = ["rsproxy.internal.example", "mirror.rsproxy.internal.example"]
+cargo_index_url = "{origin}/index/"
+cargo_crates_url = "{origin}/api/v1/crates"
+rustup_dist_url = "{origin}"
+rustup_update_url = "{origin}/rustup"
+warnings = []

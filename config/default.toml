@@ -1,4 +1,4 @@
-# CrateStack 默认配置示例。
+# CrateStack 默认配置示例（英文注释版：config/default.en.toml）。
 # 每个可配置项均给出：默认 / 可选 / 推荐；字节大小支持自适应单位（见 [logging] 说明）。
 # 加载顺序：内置默认值 → 外部配置文件（--config > CRATESTACK_CONFIG > 本文件）→ CRATESTACK_ 环境变量（__ 表示层级）→ 命令行覆盖（--host/--port/--mode），见 docs/protocols/config.md。
 # 生产环境请通过 CRATESTACK_ 环境变量覆盖敏感项，禁止把 token、密码写入本文件。

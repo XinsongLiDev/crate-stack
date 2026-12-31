@@ -8,6 +8,7 @@ Enterprise-grade Rust dependency repository platform providing a private Cargo r
 - Server: axum 0.8 + tokio 1 + SeaORM 2, SQLite by default, PostgreSQL optional
 - Admin UI: [web/](web/), Vue 3.5 + TypeScript + Vite + Element Plus
 - Documentation entry: [docs/en/README.md](docs/en/README.md)
+- Configuration sample: [config/default.toml](config/default.toml) (English annotated version: [config/default.en.toml](config/default.en.toml))
 - Collaboration guidelines: [AGENTS.md](AGENTS.md), [web/AGENTS.md](web/AGENTS.md)
 
 ## Capability domains

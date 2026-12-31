@@ -8,6 +8,7 @@
 - 服务端：axum 0.8 + tokio 1 + SeaORM 2，默认 SQLite，可选 PostgreSQL
 - 管理端：[web/](web/)，Vue 3.5 + TypeScript + Vite + Element Plus
 - 文档入口：[docs/README.md](docs/README.md)
+- 配置样例：[config/default.toml](config/default.toml)（英文注释版：[config/default.en.toml](config/default.en.toml)）
 - 协作规范：[AGENTS.md](AGENTS.md)、[web/AGENTS.md](web/AGENTS.md)
 
 ## 能力域

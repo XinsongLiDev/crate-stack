@@ -1,4 +1,4 @@
-# 代理镜像预设外部文件示例。
+# 代理镜像预设外部文件示例（英文注释版：config/proxy-upstream-presets.example.en.toml）。
 # 把本文件复制为 config/proxy-upstream-presets.toml 后生效；文件存在时整体替换
 # crates/cratestack-platform/src/proxy/preset.rs 的 13 条内置预设。
 # 约束：id 唯一；hosts 非空；Cargo 与 rustup 四个端点必须同时提供，不允许为空串。

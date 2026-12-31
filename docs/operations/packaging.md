@@ -114,7 +114,9 @@ dist/
   cratestack-{version}-{target}/
     cratestack-server                     # 可执行文件（Windows 为 cratestack-server.exe）
     config/default.toml            # 默认配置
+    config/default.en.toml         # 英文注释默认配置
     config/proxy-upstream-presets.example.toml
+    config/proxy-upstream-presets.example.en.toml
     migrations/                    # PostgreSQL 迁移
     migrations/sqlite/             # SQLite 迁移
     docs/                          # 文档快照

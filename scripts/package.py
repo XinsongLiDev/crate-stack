@@ -142,9 +142,14 @@ def prepare_payload(binary: Path, triple: str, pkg_dir: Path, version: str, sha:
     target_binary.chmod(0o755)
 
     shutil.copy2(ROOT / "config" / "default.toml", pkg_dir / "config" / "default.toml")
+    shutil.copy2(ROOT / "config" / "default.en.toml", pkg_dir / "config" / "default.en.toml")
     shutil.copy2(
         ROOT / "config" / "proxy-upstream-presets.example.toml",
         pkg_dir / "config" / "proxy-upstream-presets.example.toml",
+    )
+    shutil.copy2(
+        ROOT / "config" / "proxy-upstream-presets.example.en.toml",
+        pkg_dir / "config" / "proxy-upstream-presets.example.en.toml",
     )
     copy_sql("migrations/*.sql", pkg_dir / "migrations")
     copy_sql("migrations/sqlite/*.sql", pkg_dir / "migrations" / "sqlite")

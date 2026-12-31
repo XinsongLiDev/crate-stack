@@ -113,7 +113,9 @@ dist/
   cratestack-{version}-{target}/
     cratestack-server                     # Executable (cratestack-server.exe on Windows)
     config/default.toml            # Default configuration
+    config/default.en.toml         # English annotated default configuration
     config/proxy-upstream-presets.example.toml
+    config/proxy-upstream-presets.example.en.toml
     migrations/                    # PostgreSQL migrations
     migrations/sqlite/             # SQLite migrations
     docs/                          # Documentation snapshot
