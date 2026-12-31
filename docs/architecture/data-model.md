@@ -342,7 +342,7 @@ rustup 工具链版本快照表。
 - `version_key`：快照唯一身份
 - `channel`：channel 名称
 - `release_date`：发布日期
-- `sync_mode`：同步模式 code
+- `sync_mode`：同步模式 code（`1` 元数据、`2` 部分、`3` 完整）；后续同步只允许按 `max(已有模式, 请求模式)` 升级，元数据同步或部分同步不会把完整快照降级
 - `status`：快照状态 code
 - `release_status`：发布状态 code
 - `promoted_channel`：已提升到的内网 channel

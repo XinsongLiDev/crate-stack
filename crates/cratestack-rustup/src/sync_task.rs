@@ -507,7 +507,7 @@ pub struct RustupSyncTaskLiveView {
     ///
     /// 内联展开：`PageResult<T>` 是泛型外壳，不内联会生成带类型参数的组件名
     /// （`PageResult_RustupSyncTaskFileView`），与其余分页响应的结构不一致。
-    #[schema(inline)]
+    #[cfg_attr(feature = "openapi", schema(inline))]
     pub files: PageResult<RustupSyncTaskFileView>,
     /// 进度百分比。
     pub progress_percent: i32,

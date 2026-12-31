@@ -12,6 +12,37 @@ pub(super) struct TempDownload {
     pub relative: PathBuf,
 }
 
+/// 把运行令牌规范成安全的单级目录名，只保留 ASCII 字母数字、`-` 与 `_`。
+/// 不允许 `.`，避免 `..` 之类的令牌形成路径穿越。
+fn temp_run_token(run_token: &str) -> String {
+    let token: String = run_token
+        .chars()
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_') {
+                ch
+            } else {
+                '_'
+            }
+        })
+        .take(64)
+        .collect();
+    if token.is_empty() {
+        "run".to_owned()
+    } else {
+        token
+    }
+}
+
+/// 任务不存在、运行令牌变化或任务已暂停/终止时，下载失败不应算作上游故障。
+fn is_task_interruption(error: &AppError) -> bool {
+    matches!(
+        error.code(),
+        ErrorCode::ArtifactFileNotFound
+            | ErrorCode::CargoRepositoryExportFileCorrupted
+            | ErrorCode::ArtifactDuplicate
+    )
+}
+
 impl RustupSyncTaskService {
     pub(super) async fn execute_file_download(
         &self,
@@ -46,8 +77,11 @@ impl RustupSyncTaskService {
             .with_probe_cache(self.runtime.probe_cache())
             .require_online_rustup_allowed()
             .await?;
+        // 暂存路径必须包含运行令牌：暂停后恢复会产生新的 run_token，旧 worker
+        // 仍可能在写旧文件；按令牌隔离目录可避免旧 worker 覆盖新 run 的 .part。
         let temp_relative = PathBuf::from(DOWNLOAD_TMP_ROOT)
             .join(task.id.to_string())
+            .join(temp_run_token(run_token))
             .join(format!("{}.part", file.id));
         let temp_path = self.storage.resolve(&temp_relative)?;
         if let Some(parent) = temp_path.parent() {
@@ -149,6 +183,21 @@ impl RustupSyncTaskService {
                             .await;
                     }
                     Err(error) => {
+                        // 暂停、取消或 run_token 变化时，download_via_proxy 会把该错误
+                        // 原样冒泡；先确认任务是否仍在本次运行，避免把它记成上游失败、
+                        // 增加 retry_count 并继续换端点重试，甚至触发代理熔断。
+                        if let Err(interruption) =
+                            self.ensure_task_still_running(task.id, run_token).await
+                            && is_task_interruption(&interruption)
+                        {
+                            tracing::debug!(
+                                task_id = task.id,
+                                file_task_id = file.id,
+                                code = interruption.code().as_code(),
+                                "rustup 同步任务已暂停、取消或运行令牌变化，停止当前文件下载"
+                            );
+                            return Err(interruption);
+                        }
                         let slow_source = cratestack_platform::proxy::is_slow_source_error(&error);
                         self.health.record_failure_with_slow_source(
                             &key,
@@ -401,6 +450,11 @@ impl RustupSyncTaskService {
         tokio::fs::rename(&temp.absolute, target)
             .await
             .map_err(io_error)?;
+        // 运行令牌目录可能仍包含同批次其它 .part；目录为空时顺手清理，
+        // 非空时 remove_dir 失败不影响已经成功的缓存落盘。
+        if let Some(parent) = temp.absolute.parent() {
+            let _ = tokio::fs::remove_dir(parent).await;
+        }
         StoredObject::new(target_relative, stored.size, stored.sha256)
     }
 
@@ -869,5 +923,32 @@ impl RustupSyncTaskService {
             return Err(AppError::new(ErrorCode::ArtifactDuplicate));
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn temp_run_token_sanitizes_path_and_limits_length() {
+        assert_eq!(temp_run_token("abc-123_x"), "abc-123_x");
+        assert_eq!(temp_run_token("../../run token"), "______run_token");
+        assert_eq!(temp_run_token(""), "run");
+        assert_eq!(temp_run_token(&"a".repeat(100)).len(), 64);
+    }
+
+    #[test]
+    fn task_interruptions_are_not_upstream_failures() {
+        for code in [
+            ErrorCode::ArtifactFileNotFound,
+            ErrorCode::CargoRepositoryExportFileCorrupted,
+            ErrorCode::ArtifactDuplicate,
+        ] {
+            assert!(is_task_interruption(&AppError::new(code)));
+        }
+        assert!(!is_task_interruption(&AppError::new(
+            ErrorCode::ProxyUpstreamError
+        )));
     }
 }

@@ -488,6 +488,7 @@ async fn create_metadata_task_syncs_snapshot() {
     let snapshot: Value = snapshot.json();
     assert_eq!(snapshot["data"]["version"].as_str(), Some("1.79.0"));
     assert_eq!(snapshot["data"]["totalFiles"].as_i64(), Some(1));
+    assert_eq!(snapshot["data"]["syncMode"].as_i64(), Some(1));
 }
 
 #[tokio::test]
@@ -761,6 +762,38 @@ async fn full_mode_downloads_files_to_dist_cache() {
     assert!(cached.is_file(), "缓存文件应存在：{}", cached.display());
     let bytes = std::fs::read(&cached).expect("读取缓存文件");
     assert_eq!(bytes, payload);
+
+    // 同一版本后续的元数据同步任务不能把 FULL 快照降级，否则本地扫描会取消 selected
+    // 并可能把缺少的包文件误判为已同步完成。
+    let response = create_task(
+        &server,
+        json!({
+            "version": "stable",
+            "mode": 1,
+            "proxySelectionMode": 2,
+            "proxyRepositoryIds": [proxy_id]
+        }),
+    )
+    .await;
+    response.assert_status_ok();
+    let metadata_task_id = response.json::<Value>()["data"]["id"]
+        .as_i64()
+        .expect("元数据任务 ID");
+    let metadata_task = wait_for_status(&server, metadata_task_id, &[6, 7, 8]).await;
+    assert_eq!(
+        metadata_task["data"]["status"].as_i64(),
+        Some(6),
+        "元数据任务应成功：{metadata_task}"
+    );
+    let snapshot_id = metadata_task["data"]["snapshotId"]
+        .as_i64()
+        .expect("快照 ID");
+    let snapshot = server
+        .get(&format!("/api/rustup/snapshots/{snapshot_id}"))
+        .await;
+    snapshot.assert_status_ok();
+    let snapshot: Value = snapshot.json();
+    assert_eq!(snapshot["data"]["syncMode"].as_i64(), Some(3));
 }
 
 /// 任务完成后补拉额外组件：沿用源解析版本与代理、合并既有范围并复用已缓存文件。
@@ -1904,11 +1937,23 @@ async fn interrupted_response_keeps_partial_file() {
         "任务应部分失败：{task}"
     );
     let temp = root.join("tmp/rustup-download").join(task_id.to_string());
-    let mut entries = tokio::fs::read_dir(&temp).await.expect("暂存目录应存在");
+    let mut pending = vec![temp];
     let mut found = false;
-    while let Some(entry) = entries.next_entry().await.expect("读取暂存目录失败") {
-        if entry.file_name().to_string_lossy().ends_with(".part") {
-            found = true;
+    while let Some(directory) = pending.pop() {
+        let mut entries = tokio::fs::read_dir(&directory)
+            .await
+            .expect("暂存目录应存在");
+        while let Some(entry) = entries.next_entry().await.expect("读取暂存目录失败") {
+            if entry
+                .file_type()
+                .await
+                .expect("读取暂存项类型失败")
+                .is_dir()
+            {
+                pending.push(entry.path());
+            } else if entry.file_name().to_string_lossy().ends_with(".part") {
+                found = true;
+            }
         }
     }
     assert!(found, "校验失败时应保留临时文件以便续传");

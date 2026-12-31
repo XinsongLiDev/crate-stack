@@ -17,7 +17,7 @@ use cratestack_infra::storage::LocalStorage;
 use cratestack_infra::transaction_write;
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, ConnectionTrait, DatabaseConnection, DbErr, EntityTrait,
-    PaginatorTrait, QueryFilter, QueryOrder, Set,
+    PaginatorTrait, QueryFilter, QueryOrder, Set, TryInsertResult,
 };
 use serde::{Deserialize, Serialize};
 
@@ -167,7 +167,11 @@ impl RustupChannelService {
         snapshot_id: i64,
         request: PromoteRustupChannelRequest,
     ) -> Result<RustupChannelPointerView, AppError> {
-        self.promote_inner(snapshot_id, request, false).await
+        self.promote_inner(snapshot_id, request, false, false)
+            .await?
+            .ok_or_else(|| {
+                AppError::with_message(ErrorCode::InternalError, "显式提升 channel 未生成指针")
+            })
     }
 
     /// 提升实现。
@@ -179,7 +183,8 @@ impl RustupChannelService {
         snapshot_id: i64,
         request: PromoteRustupChannelRequest,
         skip_if_current: bool,
-    ) -> Result<RustupChannelPointerView, AppError> {
+        require_newer: bool,
+    ) -> Result<Option<RustupChannelPointerView>, AppError> {
         let scope_kind = normalize_scope_kind(request.scope_kind)?;
         let channel = normalize_channel(&request.channel)?;
         let description = normalize_description(request.description.as_deref())?;
@@ -200,7 +205,7 @@ impl RustupChannelService {
             && pointer.snapshot_id == snapshot.id
             && pointer.scope_kind == scope_kind
         {
-            return Ok(RustupChannelPointerView::from_model(&pointer));
+            return Ok(Some(RustupChannelPointerView::from_model(&pointer)));
         }
         // 繁重工作（逐文件读取并计算 SHA-256、生成范围 manifest）在写事务外完成，
         // 避免 SQLite 唯一写锁被按分钟占用，拖垮同步下载等并发写者。
@@ -220,18 +225,38 @@ impl RustupChannelService {
                                 "rustup 快照不存在",
                             )
                         })?;
-                let existing = rustup_channel_pointer::Entity::find()
-                    .filter(rustup_channel_pointer::Column::Channel.eq(channel.as_str()))
-                    .one(txn)
-                    .await
-                    .map_err(map_db_error)?;
+                // 锁定已有 channel 指针，让并发提升在同一行上串行比较版本；
+                // 首次创建时没有可锁的行，后续用 UNIQUE 冲突的 do_nothing 路径重查。
+                let existing = with_row_lock(
+                    rustup_channel_pointer::Entity::find()
+                        .filter(rustup_channel_pointer::Column::Channel.eq(channel.as_str())),
+                    backend,
+                )
+                .one(txn)
+                .await
+                .map_err(map_db_error)?;
                 if skip_if_current
                     && let Some(pointer) = existing.as_ref()
                     && pointer.status == POINTER_STATUS_PROMOTED
                     && pointer.snapshot_id == snapshot.id
                     && pointer.scope_kind == scope_kind
                 {
-                    return Ok(RustupChannelPointerView::from_model(pointer));
+                    return Ok(Some(RustupChannelPointerView::from_model(pointer)));
+                }
+                // 自动提升必须在写事务内比较版本，避免两个导入事务都在事务外看到旧指针后，
+                // 较旧版本最后提交覆盖较新 channel。
+                if require_newer
+                    && let Some(pointer) = existing.as_ref()
+                    && pointer.status == POINTER_STATUS_PROMOTED
+                    && !version_is_newer(&snapshot.version, &pointer.version)
+                {
+                    tracing::info!(
+                        channel = %channel,
+                        current_version = %pointer.version,
+                        imported_version = %snapshot.version,
+                        "目标 channel 已有同版本或更新版本，跳过自动提升"
+                    );
+                    return Ok(None);
                 }
                 // 事务内只做轻量重查：确认预校验之后没有启动同步任务，并且包文件清单
                 // 与校验时完全一致。磁盘哈希不在事务内重复执行。
@@ -259,22 +284,82 @@ impl RustupChannelService {
                         active.updated_at = Set(now);
                         active.update(txn).await.map_err(map_db_error)?
                     }
-                    None => rustup_channel_pointer::ActiveModel {
-                        channel: Set(channel.clone()),
-                        version: Set(snapshot.version.clone()),
-                        snapshot_id: Set(snapshot.id),
-                        status: Set(POINTER_STATUS_PROMOTED),
-                        manifest_path: Set(manifest_path.clone()),
-                        scope_kind: Set(scope_kind),
-                        scope_file_count: Set(scope_file_count),
-                        description: Set(description.clone()),
-                        created_at: Set(now),
-                        updated_at: Set(now),
-                        ..Default::default()
+                    None => {
+                        let inserted = rustup_channel_pointer::Entity::insert(
+                            rustup_channel_pointer::ActiveModel {
+                                channel: Set(channel.clone()),
+                                version: Set(snapshot.version.clone()),
+                                snapshot_id: Set(snapshot.id),
+                                status: Set(POINTER_STATUS_PROMOTED),
+                                manifest_path: Set(manifest_path.clone()),
+                                scope_kind: Set(scope_kind),
+                                scope_file_count: Set(scope_file_count),
+                                description: Set(description.clone()),
+                                created_at: Set(now),
+                                updated_at: Set(now),
+                                ..Default::default()
+                            },
+                        )
+                        .try_insert()
+                        .exec(txn)
+                        .await
+                        .map_err(map_db_error)?;
+                        let current = rustup_channel_pointer::Entity::find()
+                            .filter(rustup_channel_pointer::Column::Channel.eq(channel.as_str()))
+                            .one(txn)
+                            .await
+                            .map_err(map_db_error)?
+                            .ok_or_else(|| {
+                                AppError::with_message(
+                                    ErrorCode::InternalError,
+                                    "rustup channel 指针写入后未找到",
+                                )
+                            })?;
+                        match inserted {
+                            TryInsertResult::Inserted(_) => current,
+                            TryInsertResult::Empty => {
+                                return Err(AppError::with_message(
+                                    ErrorCode::InternalError,
+                                    "rustup channel 指针未执行写入",
+                                ));
+                            }
+                            TryInsertResult::Conflicted => {
+                                // 并发首次创建已经提交：在锁外重查后仍需重新执行版本比较。
+                                if skip_if_current
+                                    && current.status == POINTER_STATUS_PROMOTED
+                                    && current.snapshot_id == snapshot.id
+                                    && current.scope_kind == scope_kind
+                                {
+                                    return Ok(Some(RustupChannelPointerView::from_model(
+                                        &current,
+                                    )));
+                                }
+                                if require_newer
+                                    && current.status == POINTER_STATUS_PROMOTED
+                                    && !version_is_newer(&snapshot.version, &current.version)
+                                {
+                                    tracing::info!(
+                                        channel = %channel,
+                                        current_version = %current.version,
+                                        imported_version = %snapshot.version,
+                                        "目标 channel 已有同版本或更新版本，跳过自动提升"
+                                    );
+                                    return Ok(None);
+                                }
+                                let mut active: rustup_channel_pointer::ActiveModel =
+                                    current.into();
+                                active.version = Set(snapshot.version.clone());
+                                active.snapshot_id = Set(snapshot.id);
+                                active.status = Set(POINTER_STATUS_PROMOTED);
+                                active.manifest_path = Set(manifest_path.clone());
+                                active.scope_kind = Set(scope_kind);
+                                active.scope_file_count = Set(scope_file_count);
+                                active.description = Set(description.clone());
+                                active.updated_at = Set(now);
+                                active.update(txn).await.map_err(map_db_error)?
+                            }
+                        }
                     }
-                    .insert(txn)
-                    .await
-                    .map_err(map_db_error)?,
                 };
                 clear_previous_promoted(txn, &channel, snapshot.id, now).await?;
                 let mut active: rustup_snapshot::ActiveModel = snapshot.into();
@@ -282,7 +367,7 @@ impl RustupChannelService {
                 active.release_status = Set(Some(POINTER_STATUS_PROMOTED));
                 active.updated_at = Set(now);
                 active.update(txn).await.map_err(map_db_error)?;
-                Ok(RustupChannelPointerView::from_model(&pointer))
+                Ok(Some(RustupChannelPointerView::from_model(&pointer)))
             })
         })
         .await
@@ -322,9 +407,7 @@ impl RustupChannelService {
             description: Some("导入后自动提升".to_owned()),
             scope_kind: None,
         };
-        self.promote_inner(snapshot_id, request, true)
-            .await
-            .map(Some)
+        self.promote_inner(snapshot_id, request, true, true).await
     }
 
     /// 查询已提升的 channel 指针。

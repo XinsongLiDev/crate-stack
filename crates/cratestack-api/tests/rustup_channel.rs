@@ -417,6 +417,49 @@ async fn promoting_second_snapshot_replaces_pointer() {
 }
 
 #[tokio::test]
+async fn concurrent_first_promotions_keep_single_pointer() {
+    let Some((state, database, root)) = prepare().await else {
+        return;
+    };
+    let first = seed_snapshot(&database, &root, 3, 3, "1.79.0").await;
+    let second = seed_snapshot(&database, &root, 3, 3, "1.80.0").await;
+    let server = server(state);
+    let first_path = format!("/api/rustup/channels/{first}/promote");
+    let second_path = format!("/api/rustup/channels/{second}/promote");
+    let (first_response, second_response) = tokio::join!(
+        server
+            .post(&first_path)
+            .json(&json!({ "channel": "stable" })),
+        server
+            .post(&second_path)
+            .json(&json!({ "channel": "stable" }))
+    );
+    first_response.assert_status_ok();
+    second_response.assert_status_ok();
+
+    let pointers = rustup_channel_pointer::Entity::find()
+        .all(&database)
+        .await
+        .expect("查询指针失败");
+    assert_eq!(pointers.len(), 1);
+    let winner = pointers[0].snapshot_id;
+    assert!(winner == first || winner == second);
+    let winner_snapshot = rustup_snapshot::Entity::find_by_id(winner)
+        .one(&database)
+        .await
+        .expect("查询快照失败")
+        .expect("快照存在");
+    assert_eq!(winner_snapshot.promoted_channel.as_deref(), Some("stable"));
+    let loser = if winner == first { second } else { first };
+    let loser_snapshot = rustup_snapshot::Entity::find_by_id(loser)
+        .one(&database)
+        .await
+        .expect("查询快照失败")
+        .expect("快照存在");
+    assert_eq!(loser_snapshot.promoted_channel, None);
+}
+
+#[tokio::test]
 async fn promote_requires_admin_login_when_enabled() {
     let Some((state, database, root)) = prepare().await else {
         return;

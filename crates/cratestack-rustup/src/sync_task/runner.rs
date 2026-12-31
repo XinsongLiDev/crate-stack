@@ -191,7 +191,9 @@ impl RustupSyncTaskService {
             .collect();
         let request = RustupSnapshotSyncRequest {
             version: task.requested_version.clone(),
-            mode: Some(SNAPSHOT_MODE_METADATA),
+            // 任务类型可能是元数据、选中范围或完整同步；新建快照必须保留任务声明的模式，
+            // 否则 FULL 任务会被降级为 METADATA，后续本地扫描会误取消 selected 文件。
+            mode: Some(task.sync_mode),
             // update-root 由任务编排在文件下载阶段并发预缓存，元数据阶段只拉清单。
             include_rustup: false,
             host_triples: read_string_list(task.host_triples_json.as_deref())?,

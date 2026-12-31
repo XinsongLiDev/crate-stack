@@ -340,7 +340,9 @@ async fn persist_in_transaction(
                 version_key: Set(Some(version_key.to_owned())),
                 channel: Set(SNAPSHOT_CHANNEL_VERSION.to_owned()),
                 release_date: Set(manifest.release_date.clone()),
-                sync_mode: Set(mode),
+                // 同一版本的清单可以被不同任务重复同步；快照模式只能升不能降，
+                // 避免 metadata 任务覆盖 FULL/SELECTED 快照的已选范围语义。
+                sync_mode: Set(row.sync_mode.max(mode)),
                 total_bytes: Set(total_bytes),
                 manifest_path: Set(Some(manifest_relative.to_owned())),
                 error_message: Set(None),
@@ -386,6 +388,7 @@ async fn persist_in_transaction(
                         })?;
                     let update = rustup_snapshot::ActiveModel {
                         id: Set(row.id),
+                        sync_mode: Set(row.sync_mode.max(mode)),
                         total_bytes: Set(total_bytes),
                         manifest_path: Set(Some(manifest_relative.to_owned())),
                         error_message: Set(None),
