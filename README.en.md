@@ -77,3 +77,7 @@ npx vue-tsc --noEmit
 ## Release packages
 
 Supports 6 targets in total: Linux (glibc / musl, x86_64 and aarch64) and Windows (GNU, x64 and ARM64). They can be produced with `tools/build.py` or `scripts/package.sh` / `scripts/package.ps1` together with `.github/workflows/release.yml`; see [docs/en/operations/packaging.md](docs/en/operations/packaging.md) and [tools/README.en.md](tools/README.en.md) for details.
+
+## License
+
+This project is licensed under the [MIT License](LICENSE).

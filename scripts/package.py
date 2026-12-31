@@ -46,6 +46,7 @@ FRESHNESS_ROOTS = (
     "migrations",
     "README.md",
     "README.en.md",
+    "LICENSE",
 )
 FORBIDDEN_SUFFIXES = (".pem", ".key")
 FORBIDDEN_NAMES = ("local.toml", ".env")
@@ -150,6 +151,7 @@ def prepare_payload(binary: Path, triple: str, pkg_dir: Path, version: str, sha:
     shutil.copytree(ROOT / "docs", pkg_dir / "docs", dirs_exist_ok=True)
     shutil.copy2(ROOT / "README.md", pkg_dir / "README.md")
     shutil.copy2(ROOT / "README.en.md", pkg_dir / "README.en.md")
+    shutil.copy2(ROOT / "LICENSE", pkg_dir / "LICENSE")
 
     version_file = pkg_dir / "VERSION"
     with version_file.open("w", encoding="utf-8", newline="\n") as handle:

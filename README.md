@@ -77,3 +77,7 @@ npx vue-tsc --noEmit
 ## 发行包
 
 支持 Linux（glibc / musl，x86_64 与 aarch64）与 Windows（GNU，x64 与 ARM64）共 6 个目标。可用 `tools/build.py` 或 `scripts/package.sh` / `scripts/package.ps1` 配合 `.github/workflows/release.yml` 产出，详见 [docs/operations/packaging.md](docs/operations/packaging.md) 与 [tools/README.md](tools/README.md)。
+
+## 许可证
+
+本项目基于 [MIT 许可证](LICENSE) 开源。

@@ -120,6 +120,7 @@ dist/
     docs/                          # 文档快照
     README.md
     README.en.md
+    LICENSE                        # MIT 许可证
     VERSION                        # 版本号、目标三元组与 git sha
   cratestack-{version}-{target}.tar.gz   # Linux
   cratestack-{version}-{target}.zip      # Windows

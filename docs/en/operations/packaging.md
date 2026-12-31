@@ -119,6 +119,7 @@ dist/
     docs/                          # Documentation snapshot
     README.md
     README.en.md
+    LICENSE                        # MIT License
     VERSION                        # Version, target triple, and git sha
   cratestack-{version}-{target}.tar.gz   # Linux
   cratestack-{version}-{target}.zip      # Windows
