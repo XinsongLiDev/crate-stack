@@ -30,7 +30,7 @@ use crate::registry::{ARTIFACT_KIND_RUSTUP_FILE, SNAPSHOT_STATUS_SUCCESS};
 use crate::snapshot_scope::{
     CACHE_SOURCE_DIST, CACHE_SOURCE_METADATA, CACHE_SOURCE_PROXY, CACHE_STATE_FAILED,
     CACHE_STATE_MISMATCHED, CACHE_STATE_MISSING, CACHE_STATE_UNKNOWN, CACHE_STATE_VERIFIED,
-    evaluate_file_cache, snapshot_file_cache_paths,
+    snapshot_file_cache_paths,
 };
 
 /// 指针状态：已发现，尚未就绪。
@@ -482,28 +482,25 @@ impl RustupSnapshotService {
         }
 
         let storage = self.storage.clone();
-        let files_for_cache = rows.clone();
-        let candidates_for_cache = candidate_paths.clone();
+        let files_for_cache: Vec<(i64, Vec<String>, i64, i32)> = rows
+            .iter()
+            .map(|file| {
+                (
+                    file.id,
+                    candidate_paths.get(&file.id).cloned().unwrap_or_default(),
+                    file.size_bytes,
+                    file.status,
+                )
+            })
+            .collect();
         let cache_info = tokio::task::spawn_blocking(move || {
             files_for_cache
-                .iter()
-                .map(|file| {
-                    let state = evaluate_file_cache(&storage, file);
-                    let actual_size = candidates_for_cache
-                        .get(&file.id)
-                        .into_iter()
-                        .flatten()
-                        .find_map(|path| {
-                            let normalized = normalize_relative_slash_path(path).ok()?;
-                            storage
-                                .resolve(Path::new(&normalized))
-                                .ok()
-                                .and_then(|path| std::fs::metadata(path).ok())
-                                .filter(|metadata| metadata.is_file())
-                                .and_then(|metadata| i64::try_from(metadata.len()).ok())
-                        })
-                        .unwrap_or(0);
-                    (file.id, (state, actual_size))
+                .into_iter()
+                .map(|(id, paths, size_bytes, status)| {
+                    let state_size = crate::snapshot_scope::probe_file_cache_paths(
+                        &storage, &paths, size_bytes, status,
+                    );
+                    (id, state_size)
                 })
                 .collect::<HashMap<i64, (i32, i64)>>()
         })

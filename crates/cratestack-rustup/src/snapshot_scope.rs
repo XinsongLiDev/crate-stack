@@ -4,7 +4,7 @@
 //! 补齐缓存只针对该范围，不再依赖每次覆盖 `rustup_package_file.selected` 推断范围。
 
 use std::collections::BTreeSet;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use cratestack_common::{AppError, ErrorCode, normalize_relative_slash_path};
 use cratestack_infra::entity::rustup_package_file;
@@ -371,20 +371,39 @@ pub fn snapshot_file_cache_paths(file: &rustup_package_file::Model) -> Vec<Strin
     paths
 }
 
-/// 查找快照包文件在磁盘上的缓存副本，优先使用记录路径，其次回退到 upstream_url 推导路径。
-fn locate_cached_file(
+/// 按候选缓存路径与期望大小评估缓存状态，并返回一次读取得到的实际字节数。
+pub fn probe_file_cache_paths(
     storage: &cratestack_infra::storage::LocalStorage,
-    file: &rustup_package_file::Model,
-) -> Option<PathBuf> {
-    snapshot_file_cache_paths(file)
-        .into_iter()
-        .find_map(|relative| {
-            let resolved = storage.resolve(Path::new(&relative)).ok()?;
-            match std::fs::metadata(&resolved) {
-                Ok(metadata) if metadata.is_file() => Some(resolved),
-                _ => None,
-            }
-        })
+    paths: &[String],
+    expected_size_bytes: i64,
+    status: i32,
+) -> (i32, i64) {
+    for relative in paths {
+        let Ok(resolved) = storage.resolve(Path::new(relative)) else {
+            continue;
+        };
+        let Ok(metadata) = std::fs::metadata(&resolved) else {
+            continue;
+        };
+        if !metadata.is_file() {
+            continue;
+        }
+        let actual = metadata.len();
+        let reported = i64::try_from(actual).unwrap_or(i64::MAX);
+        let expected = u64::try_from(expected_size_bytes.max(0)).unwrap_or(0);
+        let state = if expected > 0 && actual != expected {
+            CACHE_STATE_MISMATCHED
+        } else {
+            CACHE_STATE_VERIFIED
+        };
+        return (state, reported);
+    }
+    let failed = status == crate::registry::PACKAGE_FILE_STATUS_FAILED;
+    if failed {
+        (CACHE_STATE_FAILED, 0)
+    } else {
+        (CACHE_STATE_MISSING, 0)
+    }
 }
 
 /// 按存储文件大小与记录状态评估单个快照包文件的缓存状态。
@@ -392,23 +411,8 @@ pub fn evaluate_file_cache(
     storage: &cratestack_infra::storage::LocalStorage,
     file: &rustup_package_file::Model,
 ) -> i32 {
-    let failed = file.status == crate::registry::PACKAGE_FILE_STATUS_FAILED;
-    if let Some(resolved) = locate_cached_file(storage, file) {
-        let actual = std::fs::metadata(&resolved)
-            .map(|meta| meta.len())
-            .unwrap_or(0);
-        let expected = u64::try_from(file.size_bytes.max(0)).unwrap_or(0);
-        return if expected > 0 && actual != expected {
-            CACHE_STATE_MISMATCHED
-        } else {
-            CACHE_STATE_VERIFIED
-        };
-    }
-    if failed {
-        CACHE_STATE_FAILED
-    } else {
-        CACHE_STATE_MISSING
-    }
+    let paths = snapshot_file_cache_paths(file);
+    probe_file_cache_paths(storage, &paths, file.size_bytes, file.status).0
 }
 
 /// 返回缓存状态对应的实际字节数（仅校验通过返回）。
@@ -416,13 +420,13 @@ pub fn cached_size_of(
     storage: &cratestack_infra::storage::LocalStorage,
     file: &rustup_package_file::Model,
 ) -> i64 {
-    if evaluate_file_cache(storage, file) != CACHE_STATE_VERIFIED {
-        return 0;
+    let paths = snapshot_file_cache_paths(file);
+    let (state, size) = probe_file_cache_paths(storage, &paths, file.size_bytes, file.status);
+    if state == CACHE_STATE_VERIFIED {
+        size
+    } else {
+        0
     }
-    locate_cached_file(storage, file)
-        .and_then(|path| std::fs::metadata(path).ok())
-        .and_then(|metadata| i64::try_from(metadata.len()).ok())
-        .unwrap_or(0)
 }
 
 /// 按显式范围选出当前快照应纳入的可用文件下标。
