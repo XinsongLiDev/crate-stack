@@ -316,6 +316,7 @@ describe('补拉源回填纯函数', () => {
         pauseRequested: null,
         stopRequested: null,
         errorMessage: null,
+        availableActions: [],
         createdAt: '2026-01-01T00:00:00Z',
         updatedAt: '2026-01-01T00:00:00Z'
       },

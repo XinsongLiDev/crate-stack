@@ -260,6 +260,8 @@ export interface RustupSyncTaskResponse {
   pauseRequested: boolean | null;
   stopRequested: boolean | null;
   errorMessage: string | null;
+  /** 服务端下发的当前可用动作 code 列表。 */
+  availableActions: number[];
   createdAt: string;
   updatedAt: string;
 }

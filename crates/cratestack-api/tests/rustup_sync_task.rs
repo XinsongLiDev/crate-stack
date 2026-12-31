@@ -584,6 +584,10 @@ async fn list_and_live_views_expose_task_state() {
     let list: Value = list.json();
     assert_eq!(list["data"]["total"].as_i64(), Some(1));
     assert_eq!(list["data"]["items"][0]["id"].as_i64(), Some(task_id));
+    assert_eq!(
+        list["data"]["items"][0]["availableActions"][0].as_i64(),
+        Some(6)
+    );
 
     let files = server
         .get(&format!("/api/rustup/sync-tasks/{task_id}/files"))
@@ -611,6 +615,10 @@ async fn list_and_live_views_expose_task_state() {
     live.assert_status_ok();
     let live: Value = live.json();
     assert_eq!(live["data"]["task"]["status"].as_i64(), Some(6));
+    assert_eq!(
+        live["data"]["task"]["availableActions"][0].as_i64(),
+        Some(6)
+    );
     assert_eq!(live["data"]["progressPercent"].as_i64(), Some(100));
     assert_eq!(
         live["data"]["proxyRepositoryIds"][0].as_i64(),

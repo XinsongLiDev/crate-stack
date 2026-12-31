@@ -59,11 +59,11 @@
           <template #default="{ row }">
             <div class="row-actions">
               <el-button link type="primary" @click="openLive(row)">{{ t('rustup.sync.live') }}</el-button>
-              <el-button v-if="canPause(row)" link type="primary" @click="control(row, 'pause')">{{ t('rustup.sync.pause') }}</el-button>
-              <el-button v-else-if="canResume(row)" link type="primary" @click="control(row, 'resume')">{{ t('rustup.sync.resume') }}</el-button>
-              <el-button v-else-if="isActive(row)" link type="warning" @click="control(row, 'stop')">{{ t('rustup.sync.stop') }}</el-button>
+              <el-button v-if="hasAction(row, ACTION_PAUSE)" link type="primary" @click="control(row, 'pause')">{{ t('rustup.sync.pause') }}</el-button>
+              <el-button v-else-if="hasAction(row, ACTION_RESUME)" link type="primary" @click="control(row, 'resume')">{{ t('rustup.sync.resume') }}</el-button>
+              <el-button v-else-if="hasAction(row, ACTION_STOP)" link type="warning" @click="control(row, 'stop')">{{ t('rustup.sync.stop') }}</el-button>
               <el-button v-else-if="canSupplement(row)" link type="primary" @click="openSupplement(row)">{{ t('rustup.sync.supplement') }}</el-button>
-              <el-dropdown v-if="isActive(row) && (canPause(row) || canResume(row))" trigger="click" @command="(command) => handleRowCommand(row, command)">
+              <el-dropdown v-if="hasAction(row, ACTION_STOP) && (hasAction(row, ACTION_PAUSE) || hasAction(row, ACTION_RESUME))" trigger="click" @command="(command) => handleRowCommand(row, command)">
                 <el-button link type="primary">
                   {{ t('common.more') }}
                   <el-icon class="ml-1"><ArrowDown /></el-icon>
@@ -74,7 +74,7 @@
                   </el-dropdown-menu>
                 </template>
               </el-dropdown>
-              <el-button link type="danger" @click="remove(row)">{{ t('common.delete') }}</el-button>
+              <el-button v-if="hasAction(row, ACTION_DELETE)" link type="danger" @click="remove(row)">{{ t('common.delete') }}</el-button>
             </div>
           </template>
         </el-table-column>
@@ -152,19 +152,14 @@ function percentOf(row: RustupSyncTaskResponse): number {
   return rustupTaskProgressPercent(row);
 }
 
-/** 是否处于活动状态。 */
-function isActive(row: RustupSyncTaskResponse): boolean {
-  return [1, 2, 3, 4, 10].includes(Number(row.status));
-}
+const ACTION_PAUSE = 1;
+const ACTION_RESUME = 2;
+const ACTION_STOP = 3;
+const ACTION_DELETE = 6;
 
-/** 是否可暂停。 */
-function canPause(row: RustupSyncTaskResponse): boolean {
-  return Number(row.status) === 2;
-}
-
-/** 是否可恢复。 */
-function canResume(row: RustupSyncTaskResponse): boolean {
-  return Number(row.status) === 3;
+/** 服务端是否声明了该动作。 */
+function hasAction(row: RustupSyncTaskResponse, action: number): boolean {
+  return Array.isArray(row.availableActions) && row.availableActions.includes(action);
 }
 
 /** 是否可补拉：只有已结束且已解析出版本的任务可以追加范围。 */

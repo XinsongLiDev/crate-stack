@@ -363,6 +363,8 @@ pub struct RustupSyncTaskView {
     pub stop_requested: bool,
     /// 错误摘要。
     pub error_message: Option<String>,
+    /// 当前可用动作 code 列表。
+    pub available_actions: Vec<i32>,
     /// 创建时间。
     pub created_at: DateTime<FixedOffset>,
     /// 更新时间。
@@ -392,6 +394,7 @@ impl RustupSyncTaskView {
             pause_requested: model.pause_requested,
             stop_requested: model.stop_requested,
             error_message: model.error_message.clone(),
+            available_actions: available_actions(model.status, model.failed_files),
             created_at: model.created_at,
             updated_at: model.updated_at,
         }
@@ -1371,6 +1374,41 @@ mod dirty_counter_tests {
         assert!(second.is_empty());
         assert_eq!(second.take(), Vec::<i64>::new());
         assert_eq!(first.take(), vec![1]);
+    }
+}
+
+#[cfg(test)]
+mod available_actions_tests {
+    use super::{
+        ACTION_CANCEL, ACTION_DELETE, ACTION_PAUSE, ACTION_RESUME, ACTION_RETRY_FAILED,
+        ACTION_STOP, available_actions,
+    };
+
+    #[test]
+    fn task_actions_follow_status_and_failed_files() {
+        assert_eq!(
+            available_actions(2, 0),
+            vec![ACTION_PAUSE, ACTION_STOP, ACTION_CANCEL, ACTION_DELETE]
+        );
+        assert_eq!(
+            available_actions(2, 1),
+            vec![
+                ACTION_PAUSE,
+                ACTION_STOP,
+                ACTION_CANCEL,
+                ACTION_DELETE,
+                ACTION_RETRY_FAILED
+            ]
+        );
+        assert_eq!(
+            available_actions(3, 0),
+            vec![ACTION_RESUME, ACTION_STOP, ACTION_CANCEL, ACTION_DELETE]
+        );
+        assert_eq!(available_actions(6, 0), vec![ACTION_DELETE]);
+        assert_eq!(
+            available_actions(8, 0),
+            vec![ACTION_RETRY_FAILED, ACTION_DELETE]
+        );
     }
 }
 
