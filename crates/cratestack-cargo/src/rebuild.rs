@@ -106,7 +106,39 @@ impl ArtifactIndex {
     }
 }
 
+/// 重建期间复用的版本索引：按 (crate, 版本) 与 semver 键查找，避免逐文件查库。
+#[derive(Debug, Default)]
+struct VersionIndex {
+    exact: HashMap<(String, String), crate_version::Model>,
+    semantic: HashMap<(String, String), crate_version::Model>,
+}
+
+impl VersionIndex {
+    fn put(&mut self, record: &crate_version::Model) {
+        self.exact.insert(
+            (record.crate_name.clone(), record.crate_version.clone()),
+            record.clone(),
+        );
+        if let Some(key) = record.semver_key.as_ref() {
+            self.semantic
+                .insert((record.crate_name.clone(), key.clone()), record.clone());
+        }
+    }
+
+    fn get(&self, crate_name: &str, crate_version: &str) -> Option<&crate_version::Model> {
+        if let Some(record) = self
+            .exact
+            .get(&(crate_name.to_owned(), crate_version.to_owned()))
+        {
+            return Some(record);
+        }
+        let key = uniqueness_key(crate_version).ok()?;
+        self.semantic.get(&(crate_name.to_owned(), key))
+    }
+}
+
 /// 磁盘上的 crate 文件信息。
+#[derive(Clone)]
 struct DiskCrate {
     metadata: CrateMetadata,
     file_name: String,
@@ -136,6 +168,8 @@ impl CargoIndexRebuildService {
         let mut stats = CargoIndexRebuildStats::default();
         // 整表预取制品索引：重建逐文件/逐版本处理，命中内存索引可省掉每行一次查询。
         let mut artifacts = self.load_artifact_index().await?;
+        let mut versions = self.load_version_index(&registry).await?;
+        let mut disk_cache: HashMap<String, DiskCrate> = HashMap::new();
 
         let storage = self.storage.clone();
         let scan_registry = registry.clone();
@@ -147,7 +181,14 @@ impl CargoIndexRebuildService {
         for relative in files {
             stats.scanned_file_count += 1;
             if let Err(error) = self
-                .ingest_file(&registry, &relative, &mut stats, &mut artifacts)
+                .ingest_file(
+                    &registry,
+                    &relative,
+                    &mut stats,
+                    &mut artifacts,
+                    &mut versions,
+                    &mut disk_cache,
+                )
                 .await
             {
                 tracing::warn!(
@@ -161,7 +202,7 @@ impl CargoIndexRebuildService {
         }
 
         let valid = self
-            .validate_and_prune(&registry, &mut stats, &mut artifacts)
+            .validate_and_prune(&registry, &mut stats, &mut artifacts, &disk_cache)
             .await?;
 
         let mut groups: BTreeMap<String, Vec<crate_version::Model>> = BTreeMap::new();
@@ -212,6 +253,8 @@ impl CargoIndexRebuildService {
         relative: &str,
         stats: &mut CargoIndexRebuildStats,
         artifacts: &mut ArtifactIndex,
+        versions: &mut VersionIndex,
+        disk_cache: &mut HashMap<String, DiskCrate>,
     ) -> Result<(), AppError> {
         if infer_registry_code(relative, DEFAULT_REGISTRY_CODE) != registry {
             stats.skipped_file_count += 1;
@@ -223,10 +266,13 @@ impl CargoIndexRebuildService {
             .await
             .map_err(join_error)??;
         let crate_name = CargoIndexPath::parse_crate_name(&disk.metadata.name)?;
+        if let Ok(normalized) = normalize_relative_slash_path(relative) {
+            disk_cache.insert(normalized, disk.clone());
+        }
         let artifact = self
             .upsert_artifact(&crate_name, relative, &disk, artifacts)
             .await?;
-        self.upsert_version(registry, &crate_name, &disk, &artifact, stats)
+        self.upsert_version(registry, &crate_name, &disk, &artifact, stats, versions)
             .await
     }
 
@@ -242,6 +288,20 @@ impl CargoIndexRebuildService {
         let mut index = ArtifactIndex::default();
         for row in rows {
             index.by_sha256.insert(row.sha256.to_ascii_lowercase(), row);
+        }
+        Ok(index)
+    }
+
+    /// 预取指定 registry 的版本记录并按 crate 名与版本建索引。
+    async fn load_version_index(&self, registry: &str) -> Result<VersionIndex, AppError> {
+        let rows = VersionEntity::find()
+            .filter(VersionColumn::RegistryCode.eq(registry))
+            .all(&self.db)
+            .await
+            .map_err(map_db_error)?;
+        let mut index = VersionIndex::default();
+        for row in rows {
+            index.put(&row);
         }
         Ok(index)
     }
@@ -320,10 +380,9 @@ impl CargoIndexRebuildService {
         disk: &DiskCrate,
         artifact: &artifact::Model,
         stats: &mut CargoIndexRebuildStats,
+        versions: &mut VersionIndex,
     ) -> Result<(), AppError> {
-        let existing = self
-            .find_version(registry, crate_name, &disk.metadata.version)
-            .await?;
+        let existing = versions.get(crate_name, &disk.metadata.version).cloned();
         if let Some(record) = existing.as_ref()
             && !record.sha256.eq_ignore_ascii_case(&artifact.sha256)
             && version_storage_usable(&self.storage, &record.storage_path, &record.sha256)
@@ -337,7 +396,8 @@ impl CargoIndexRebuildService {
             None => {
                 let active =
                     version_active_model(registry, crate_name, disk, artifact, source, now, None)?;
-                active.insert(&self.db).await.map_err(map_db_error)?;
+                let inserted = active.insert(&self.db).await.map_err(map_db_error)?;
+                versions.put(&inserted);
                 stats.registered_version_count += 1;
             }
             Some(record) => {
@@ -352,7 +412,8 @@ impl CargoIndexRebuildService {
                 )?;
                 preserve_usage(&mut active, &record);
                 if refresh_differs(&record, &active) {
-                    active.update(&self.db).await.map_err(map_db_error)?;
+                    let updated = active.update(&self.db).await.map_err(map_db_error)?;
+                    versions.put(&updated);
                     stats.refreshed_version_count += 1;
                 } else {
                     stats.skipped_file_count += 1;
@@ -368,6 +429,7 @@ impl CargoIndexRebuildService {
         registry: &str,
         stats: &mut CargoIndexRebuildStats,
         artifacts: &mut ArtifactIndex,
+        disk_cache: &HashMap<String, DiskCrate>,
     ) -> Result<Vec<crate_version::Model>, AppError> {
         let rows = VersionEntity::find()
             .filter(VersionColumn::RegistryCode.eq(registry))
@@ -384,7 +446,7 @@ impl CargoIndexRebuildService {
             // 只有确认文件不可用（Ok(false)）才修剪版本；IO、路径或数据库暂态错误
             // 必须中止本次重建，避免把临时读取失败误当成数据损坏并删除版本记录。
             let usable = self
-                .validate_version(registry, &row, artifacts)
+                .validate_version(registry, &row, artifacts, disk_cache)
                 .await
                 .map_err(|error| {
                     tracing::warn!(version = %row.id, %error, "校验 crate 版本失败，中止索引重建");
@@ -407,33 +469,38 @@ impl CargoIndexRebuildService {
         registry: &str,
         row: &crate_version::Model,
         artifacts: &mut ArtifactIndex,
+        disk_cache: &HashMap<String, DiskCrate>,
     ) -> Result<bool, AppError> {
         let relative = row.storage_path.trim().to_owned();
         if relative.is_empty() {
             return Ok(false);
         }
-        let storage = self.storage.clone();
-        let exists = tokio::task::spawn_blocking(move || -> Result<bool, AppError> {
-            let normalized = normalize_relative_slash_path(&relative).map_err(|error| {
-                AppError::with_message(
-                    ErrorCode::CargoExportFileNameInvalid,
-                    format!("crate 存储路径不合法: {error}"),
-                )
-                .with_source(error)
-            })?;
-            let path = storage.resolve(Path::new(&normalized))?;
-            Ok(path.is_file())
-        })
-        .await
-        .map_err(join_error)??;
-        if !exists {
-            return Ok(false);
-        }
-        let storage = self.storage.clone();
-        let relative_owned = row.storage_path.trim().to_owned();
-        let disk = tokio::task::spawn_blocking(move || read_disk_crate(&storage, &relative_owned))
+        let normalized = normalize_relative_slash_path(&relative).map_err(|error| {
+            AppError::with_message(
+                ErrorCode::CargoExportFileNameInvalid,
+                format!("crate 存储路径不合法: {error}"),
+            )
+            .with_source(error)
+        })?;
+        let disk = if let Some(cached) = disk_cache.get(&normalized).cloned() {
+            cached
+        } else {
+            let storage = self.storage.clone();
+            let exists = tokio::task::spawn_blocking(move || -> Result<bool, AppError> {
+                let path = storage.resolve(Path::new(&normalized))?;
+                Ok(path.is_file())
+            })
             .await
             .map_err(join_error)??;
+            if !exists {
+                return Ok(false);
+            }
+            let storage = self.storage.clone();
+            let relative_owned = row.storage_path.trim().to_owned();
+            tokio::task::spawn_blocking(move || read_disk_crate(&storage, &relative_owned))
+                .await
+                .map_err(join_error)??
+        };
         let crate_name = CargoIndexPath::parse_crate_name(&disk.metadata.name)?;
         if crate_name != row.crate_name || disk.metadata.version != row.crate_version {
             return Ok(false);
@@ -469,37 +536,6 @@ impl CargoIndexRebuildService {
             .await
             .map_err(map_db_error)?;
         Ok(())
-    }
-
-    /// 按 registry、crate 名与版本查找版本记录（包含代理缓存）。
-    async fn find_version(
-        &self,
-        registry: &str,
-        crate_name: &str,
-        crate_version: &str,
-    ) -> Result<Option<crate_version::Model>, AppError> {
-        let exact = VersionEntity::find()
-            .filter(VersionColumn::RegistryCode.eq(registry))
-            .filter(VersionColumn::CrateName.eq(crate_name))
-            .filter(VersionColumn::CrateVersion.eq(crate_version))
-            .order_by_asc(VersionColumn::Id)
-            .one(&self.db)
-            .await
-            .map_err(map_db_error)?;
-        if exact.is_some() {
-            return Ok(exact);
-        }
-        let Ok(key) = uniqueness_key(crate_version) else {
-            return Ok(None);
-        };
-        VersionEntity::find()
-            .filter(VersionColumn::RegistryCode.eq(registry))
-            .filter(VersionColumn::CrateName.eq(crate_name))
-            .filter(VersionColumn::SemverKey.eq(key))
-            .order_by_asc(VersionColumn::Id)
-            .one(&self.db)
-            .await
-            .map_err(map_db_error)
     }
 }
 
