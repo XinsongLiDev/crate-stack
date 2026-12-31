@@ -342,6 +342,8 @@ verbose_error = false
 max = 128
 # cargo = 128
 # rustup = 128
+# 等待下载并发名额的整体超时（毫秒），默认 30000；0 回退 30000。
+acquire_timeout_ms = 30000
 
 # 默认 Cargo 上游地址，用于首次启动的默认代理仓库。
 # upstream_index：默认 "https://rsproxy.cn/index/"（sparse index 根地址）。
