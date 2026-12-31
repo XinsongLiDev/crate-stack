@@ -25,6 +25,9 @@ pub fn current_request_id() -> RequestId {
 /// 提取器拒绝响应的最大可读长度；Axum 的拒绝文本很短，超过说明不是提取器拒绝。
 const REJECTION_BODY_LIMIT: usize = 64 * 1024;
 
+/// 提取器拒绝细节写入响应消息时的最大字符数。
+const REJECTION_DETAIL_MAX_CHARS: usize = 256;
+
 /// 把 Axum 提取器（`Json` / `Query` / `Path` 等）的纯文本拒绝统一成项目错误模型。
 ///
 /// 业务处理器大量直接使用 `Json<T>`、`Query<T>`、`Path<T>`，其拒绝响应默认是
@@ -54,7 +57,7 @@ pub async fn normalize_extractor_rejections(req: Request, next: Next) -> Respons
         }
     };
     let detail = String::from_utf8_lossy(&bytes).trim().to_owned();
-    let message = rejection_message(parts.status);
+    let message = rejection_message(parts.status, &detail);
     tracing::warn!(
         status = parts.status.as_u16(),
         path = %path,
@@ -65,10 +68,10 @@ pub async fn normalize_extractor_rejections(req: Request, next: Next) -> Respons
         let body = cratestack_cargo::CargoErrorResponse::new(message);
         return (parts.status, axum::Json(body)).into_response();
     }
-    crate::error::render(&AppError::with_message(
-        ErrorCode::ValidationFailed,
-        message,
-    ))
+    crate::error::render_with_status(
+        &AppError::with_message(ErrorCode::ValidationFailed, message),
+        parts.status,
+    )
 }
 
 /// 判断状态码是否可能来自请求提取器拒绝。
@@ -94,14 +97,20 @@ fn is_cargo_native_path(path: &str) -> bool {
     !normalized.ends_with("/versions") && !normalized.ends_with("/indexes/rebuild")
 }
 
-/// 将提取器拒绝状态码转成稳定的中文提示。
-fn rejection_message(status: StatusCode) -> &'static str {
-    match status {
+/// 将提取器拒绝状态码转成稳定的中文提示，并附带受长度限制的 serde 细节。
+fn rejection_message(status: StatusCode, detail: &str) -> String {
+    let base = match status {
         StatusCode::PAYLOAD_TOO_LARGE => "请求体超过大小限制",
         StatusCode::UNSUPPORTED_MEDIA_TYPE => "请求体媒体类型不受支持",
         StatusCode::UNPROCESSABLE_ENTITY => "请求体字段无法解析",
         _ => "请求参数无法解析",
+    };
+    let detail = detail.trim();
+    if detail.is_empty() {
+        return base.to_owned();
     }
+    let snippet: String = detail.chars().take(REJECTION_DETAIL_MAX_CHARS).collect();
+    format!("{base}: {snippet}")
 }
 
 /// 请求链路 ID 中间件层。

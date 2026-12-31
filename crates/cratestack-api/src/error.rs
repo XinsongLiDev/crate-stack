@@ -49,8 +49,15 @@ impl IntoResponse for ApiError {
 
 /// 渲染统一错误响应。
 pub fn render(error: &AppError) -> Response {
-    let request_id = current_request_id();
     let status = StatusCode::from_u16(error.status()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+    render_with_status(error, status)
+}
+
+/// 使用指定状态码渲染统一错误响应。
+///
+/// 用于保留提取器拒绝等场景的原始 4xx 状态码（如 422），同时复用统一错误体与 requestId。
+pub fn render_with_status(error: &AppError, status: StatusCode) -> Response {
+    let request_id = current_request_id();
 
     if let Some(source) = std::error::Error::source(error) {
         tracing::error!(

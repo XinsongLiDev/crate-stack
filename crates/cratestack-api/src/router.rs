@@ -375,7 +375,7 @@ mod tests {
             .post("/api/test/payload")
             .json(&serde_json::json!({}))
             .await;
-        response.assert_status_bad_request();
+        response.assert_status(axum::http::StatusCode::UNPROCESSABLE_ENTITY);
         let body: serde_json::Value = response.json();
         assert_eq!(body["code"], "40008");
         assert!(
