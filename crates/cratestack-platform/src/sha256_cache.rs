@@ -16,7 +16,7 @@ use std::time::UNIX_EPOCH;
 
 use moka::policy::EvictionPolicy;
 use moka::sync::Cache;
-use sea_orm::sea_query::OnConflict;
+use sea_orm::sea_query::{Expr, OnConflict};
 use sea_orm::{
     ColumnTrait, DatabaseConnection, DbErr, EntityTrait, QueryFilter, QueryOrder, QuerySelect, Set,
 };
@@ -40,6 +40,8 @@ pub const CACHE_TTL_MS: i64 = 30 * 24 * 60 * 60 * 1000;
 pub const CACHE_CLEANUP_DELAY_MS: i64 = 24 * 60 * 60 * 1000;
 /// 单次清理批次大小，避免一次读取/删除全部过期记录。
 const SHA256_CLEANUP_BATCH: u64 = 500;
+/// 命中缓存时回写访问时间的最小间隔，避免每次读取都写数据库。
+const CACHE_TOUCH_INTERVAL_MS: i64 = 60 * 60 * 1000;
 
 /// 探测缓存条目。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -47,6 +49,7 @@ struct CachedDigest {
     mtime: i64,
     size_bytes: i64,
     sha256: String,
+    last_accessed_at: i64,
 }
 
 /// 构建按最近最少使用策略淘汰的内存缓存。
@@ -283,6 +286,8 @@ impl Sha256MtimeCache {
             && cached.mtime == mtime
             && cached.size_bytes == size_bytes
         {
+            self.touch_last_accessed(&db_key, &memory_key, &cached)
+                .await;
             return Ok(Some(cached.sha256));
         }
         // 缓存读取属于尽力而为：数据库锁冲突或不可用时放弃缓存命中，不影响摘要计算。
@@ -304,11 +309,40 @@ impl Sha256MtimeCache {
             mtime: row.mtime,
             size_bytes: row.size_bytes,
             sha256: row.sha256,
+            last_accessed_at: row.last_accessed_at,
         };
         let matched = cached.mtime == mtime && cached.size_bytes == size_bytes;
         let sha256 = cached.sha256.clone();
-        self.memory_put(memory_key, cached);
-        if matched { Ok(Some(sha256)) } else { Ok(None) }
+        self.memory_put(memory_key.clone(), cached.clone());
+        if matched {
+            self.touch_last_accessed(&db_key, &memory_key, &cached)
+                .await;
+            Ok(Some(sha256))
+        } else {
+            Ok(None)
+        }
+    }
+
+    /// 缓存命中时刷新持久化访问时间，避免仍被频繁使用的文件在 30 天后被判过期。
+    /// 刷新属于尽力而为：失败只告警，不影响调用方使用摘要。
+    async fn touch_last_accessed(&self, db_key: &str, memory_key: &str, cached: &CachedDigest) {
+        let now = self.clock.now().timestamp_millis();
+        if now.saturating_sub(cached.last_accessed_at) < CACHE_TOUCH_INTERVAL_MS {
+            return;
+        }
+        let updated = Sha256CacheEntity::update_many()
+            .col_expr(Column::LastAccessedAt, Expr::value(now))
+            .filter(Column::FilePath.eq(db_key))
+            .filter(Column::LastAccessedAt.lt(now - CACHE_TOUCH_INTERVAL_MS))
+            .exec(&self.db)
+            .await;
+        if let Err(error) = updated {
+            tracing::warn!(error = %error, "SHA-256 缓存访问时间刷新失败，已跳过");
+            return;
+        }
+        let mut refreshed = cached.clone();
+        refreshed.last_accessed_at = now;
+        self.memory_put(memory_key.to_owned(), refreshed);
     }
 
     /// 写入或更新 mtime 缓存。
@@ -353,6 +387,7 @@ impl Sha256MtimeCache {
                 mtime,
                 size_bytes,
                 sha256: sha256.to_owned(),
+                last_accessed_at: now,
             },
         );
         Ok(())
@@ -467,6 +502,7 @@ mod tests {
                     mtime: index as i64,
                     size_bytes: 1,
                     sha256: format!("{index:064x}"),
+                    last_accessed_at: 0,
                 },
             );
         }
@@ -486,6 +522,7 @@ mod tests {
                     mtime: index as i64,
                     size_bytes: 1,
                     sha256: format!("{index:064x}"),
+                    last_accessed_at: 0,
                 },
             );
         }
@@ -497,6 +534,7 @@ mod tests {
                 mtime: MEMORY_CACHE_CAPACITY as i64,
                 size_bytes: 1,
                 sha256: format!("{:064x}", MEMORY_CACHE_CAPACITY),
+                last_accessed_at: 0,
             },
         );
         cache.run_pending_tasks();

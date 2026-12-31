@@ -181,7 +181,7 @@ impl LocalStorage {
         let tmp_dir = self.resolve(Path::new(TMP_DIR))?;
         fs::create_dir_all(&tmp_dir).map_err(|error| io_error(&tmp_dir, error))?;
         let tmp = create_temp_file(&tmp_dir)?;
-        copy_and_move(tmp, &target, &mut file, size)?;
+        copy_and_move(tmp, &target, &mut file, size, self.fsync)?;
         StoredObject::new(relative_path, size, sha256)
     }
 
@@ -238,6 +238,7 @@ fn copy_and_move(
     target: &Path,
     reader: &mut File,
     size: u64,
+    fsync: bool,
 ) -> Result<(), AppError> {
     let tmp_path = tmp.path().to_path_buf();
     let (file, temp_path) = tmp.into_parts();
@@ -251,7 +252,14 @@ fn copy_and_move(
         ));
     }
     writer.flush().map_err(|error| io_error(&tmp_path, error))?;
-    drop(writer);
+    let file = writer
+        .into_inner()
+        .map_err(|error| io_error(&tmp_path, error.into_error()))?;
+    if fsync {
+        file.sync_all()
+            .map_err(|error| io_error(&tmp_path, error))?;
+    }
+    drop(file);
     move_into_place(temp_path, target)
 }
 

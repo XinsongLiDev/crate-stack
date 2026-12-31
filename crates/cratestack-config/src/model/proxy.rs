@@ -108,7 +108,7 @@ impl Default for ProxyHealthConfig {
     }
 }
 
-/// 代理并发上限。
+/// 代理并发上限与等待超时。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ProxyConcurrencyConfig {
@@ -118,6 +118,8 @@ pub struct ProxyConcurrencyConfig {
     pub cargo: Option<u32>,
     /// rustup 端点并发上限，缺省继承 `max`。
     pub rustup: Option<u32>,
+    /// 等待下载并发名额的超时（毫秒），默认 30000；0 回退 30000。
+    pub acquire_timeout_ms: u64,
 }
 
 impl Default for ProxyConcurrencyConfig {
@@ -126,6 +128,7 @@ impl Default for ProxyConcurrencyConfig {
             max: 128,
             cargo: None,
             rustup: None,
+            acquire_timeout_ms: 30_000,
         }
     }
 }
@@ -144,6 +147,16 @@ impl ProxyConcurrencyConfig {
     /// rustup 并发上限，未配置时继承全局上限。
     pub fn effective_rustup(&self) -> u32 {
         positive(self.rustup).unwrap_or_else(|| self.effective_max())
+    }
+
+    /// 等待下载并发名额的超时，0 回退 30000 毫秒。
+    pub fn effective_acquire_timeout(&self) -> std::time::Duration {
+        let millis = if self.acquire_timeout_ms == 0 {
+            30_000
+        } else {
+            self.acquire_timeout_ms
+        };
+        std::time::Duration::from_millis(millis)
     }
 }
 

@@ -175,6 +175,10 @@ mod tests {
         assert_eq!(config.proxy.concurrency.effective_max(), 128);
         assert_eq!(config.proxy.concurrency.effective_cargo(), 128);
         assert_eq!(config.proxy.concurrency.effective_rustup(), 128);
+        assert_eq!(
+            config.proxy.concurrency.effective_acquire_timeout(),
+            std::time::Duration::from_secs(30)
+        );
         assert_eq!(config.proxy.fetch.endpoint_plan_cache_ttl_ms, 20_000);
         assert!(config.proxy.fetch.hedge_enabled);
         assert_eq!(config.proxy.fetch.hedge_delay_ms, 400);
@@ -241,6 +245,7 @@ mod tests {
             max: 16,
             cargo: Some(4),
             rustup: None,
+            acquire_timeout_ms: 5_000,
         };
         assert_eq!(config.effective_cargo(), 4);
         assert_eq!(config.effective_rustup(), 16);
@@ -249,6 +254,7 @@ mod tests {
             max: 0,
             cargo: Some(0),
             rustup: Some(0),
+            acquire_timeout_ms: 0,
         };
         assert_eq!(zero.effective_cargo(), 128);
         assert_eq!(zero.effective_rustup(), 128);

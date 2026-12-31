@@ -6,6 +6,7 @@
 //! 单独构造服务或测试可直接使用 [`ProbeCache::new`] 得到隔离实例。
 
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use chrono::{DateTime, Utc};
@@ -21,12 +22,24 @@ pub struct ProbeCache {
     entries: Mutex<HashMap<String, NetworkEnvironmentView>>,
     refreshing: Mutex<HashSet<String>>,
     flights: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    generation: AtomicU64,
 }
 
 impl ProbeCache {
     /// 构造一份独立的缓存，不与进程级共享。
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// 清空缓存并推进代数：在途刷新用旧代数键回写后不会被新读取命中。
+    pub fn invalidate(&self) {
+        lock(&self.entries).clear();
+        self.generation.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// 当前失效代数，供缓存键纳入，避免旧键的在途结果污染失效后的读取。
+    pub fn generation(&self) -> u64 {
+        self.generation.load(Ordering::SeqCst)
     }
 
     /// 读取仍在有效期内的缓存结果。

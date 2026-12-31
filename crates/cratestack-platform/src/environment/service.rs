@@ -242,7 +242,7 @@ impl EnvironmentService {
             .as_deref()
             .unwrap_or_default();
         format!(
-            "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
+            "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
             deployment.mode.code(),
             deployment.offline_lock,
             deployment.direct_upload_enabled,
@@ -265,6 +265,11 @@ impl EnvironmentService {
                 .unwrap_or_default(),
             dist_server,
             update_root,
+            self.config
+                .rustup_release_sync
+                .effective_official_releases_url()
+                .trim(),
+            self.probe_cache.generation(),
         )
     }
     /// 真实执行一次探测。
@@ -379,7 +384,15 @@ impl EnvironmentService {
         for url in self.additional_probe_urls() {
             probes.push((url.clone(), Some(url)));
         }
-        for (label, root, kind) in self.probe_targets().await {
+        let targets = match self.probe_targets().await {
+            Ok(targets) => targets,
+            Err(error) => {
+                tracing::warn!(error = %error, "读取启用的代理仓库探测目标失败，按未知环境处理");
+                reasons.push("读取代理仓库探测目标失败，按未知内网安全策略处理".to_owned());
+                return NetworkEnvironment::Unknown;
+            }
+        };
+        for (label, root, kind) in targets {
             if ensure_capability_allowed(&self.config, kind).is_err() {
                 probes.push((label, None));
                 continue;
@@ -440,15 +453,16 @@ impl EnvironmentService {
     }
 
     /// 收集探测目标：优先取已启用的代理仓库端点，缺失时回退到配置里的默认上游。
-    async fn probe_targets(&self) -> Vec<(String, String, ProxyEndpointKind)> {
+    async fn probe_targets(
+        &self,
+    ) -> Result<Vec<(String, String, ProxyEndpointKind)>, sea_orm::DbErr> {
         let mut targets = Vec::new();
         let mut seen = HashSet::new();
         if let Some(database) = self.database.as_ref() {
             let proxies = proxy_repository::Entity::find()
                 .filter(proxy_repository::Column::Enabled.eq(true))
                 .all(database)
-                .await
-                .unwrap_or_default();
+                .await?;
             for proxy in proxies {
                 let protocols = ProxyProtocolSet::parse(&proxy.protocol_types);
                 let kinds = protocols
@@ -497,7 +511,7 @@ impl EnvironmentService {
                 }
             }
         }
-        targets
+        Ok(targets)
     }
 }
 

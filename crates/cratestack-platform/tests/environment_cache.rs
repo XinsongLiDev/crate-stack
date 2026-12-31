@@ -111,6 +111,51 @@ async fn warm_up_writes_cache_before_first_read() {
 }
 
 #[tokio::test]
+async fn invalidating_probe_cache_forces_fresh_detection() {
+    let (clock, now) = test_clock();
+    let cache = Arc::new(ProbeCache::new());
+    let service = EnvironmentService::new(offline_probe_config(300_000))
+        .with_probe_cache(Arc::clone(&cache))
+        .with_clock(clock);
+    let first = service.current_environment().await;
+    advance_clock(&now, 1);
+    let cached = service.current_environment().await;
+    assert_eq!(cached.detected_at, first.detected_at, "TTL 内应命中缓存");
+    cache.invalidate();
+    assert_eq!(cache.generation(), 1, "失效应推进代数");
+    let refreshed = service.current_environment().await;
+    assert!(
+        refreshed.detected_at > first.detected_at,
+        "失效后应重新探测"
+    );
+}
+
+#[tokio::test]
+async fn probe_cache_key_separates_official_release_url() {
+    let (clock, now) = test_clock();
+    let cache = Arc::new(ProbeCache::new());
+    let mut first_config = offline_probe_config(300_000);
+    first_config.rustup_release_sync.official_releases_url =
+        "https://releases.example.invalid/one/".to_owned();
+    let mut second_config = first_config.clone();
+    second_config.rustup_release_sync.official_releases_url =
+        "https://releases.example.invalid/two/".to_owned();
+    let first_service = EnvironmentService::new(first_config)
+        .with_probe_cache(Arc::clone(&cache))
+        .with_clock(clock.clone());
+    let first = first_service.current_environment().await;
+    advance_clock(&now, 1);
+    let second_service = EnvironmentService::new(second_config)
+        .with_probe_cache(Arc::clone(&cache))
+        .with_clock(clock);
+    let second = second_service.current_environment().await;
+    assert!(
+        second.detected_at > first.detected_at,
+        "官方发布目录不同应使用不同的缓存键"
+    );
+}
+
+#[tokio::test]
 async fn concurrent_probes_share_single_flight() {
     let service = service(offline_probe_config(300_000));
     let (a, b) = tokio::join!(service.current_environment(), service.current_environment());

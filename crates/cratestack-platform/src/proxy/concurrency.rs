@@ -5,6 +5,7 @@
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use cratestack_common::{AppError, ErrorCode};
 use cratestack_config::Config;
@@ -21,6 +22,7 @@ pub struct ProxyDownloadConcurrencyLimiter {
     cargo: Arc<Semaphore>,
     rustup: Arc<Semaphore>,
     limits: Mutex<HashMap<String, Arc<ProxyDownloadConcurrencyLimit>>>,
+    acquire_timeout: Duration,
 }
 
 impl std::fmt::Debug for ProxyDownloadConcurrencyLimiter {
@@ -34,8 +36,13 @@ impl std::fmt::Debug for ProxyDownloadConcurrencyLimiter {
 }
 
 impl ProxyDownloadConcurrencyLimiter {
-    /// 构造限流器。
+    /// 构造限流器，等待名额默认 30 秒超时。
     pub fn new(cargo: u32, rustup: u32) -> Self {
+        Self::with_acquire_timeout(cargo, rustup, Duration::from_secs(30))
+    }
+
+    /// 构造限流器并指定等待名额的超时。
+    pub fn with_acquire_timeout(cargo: u32, rustup: u32, acquire_timeout: Duration) -> Self {
         Self {
             cargo: Arc::new(Semaphore::new(
                 usize::try_from(cargo.max(1)).unwrap_or(usize::MAX),
@@ -44,15 +51,17 @@ impl ProxyDownloadConcurrencyLimiter {
                 usize::try_from(rustup.max(1)).unwrap_or(usize::MAX),
             )),
             limits: Mutex::new(HashMap::new()),
+            acquire_timeout,
         }
     }
 
     /// 按配置构造限流器。
     pub fn from_config(config: &Config) -> Self {
         let concurrency = &config.proxy.concurrency;
-        Self::new(
+        Self::with_acquire_timeout(
             concurrency.effective_cargo(),
             concurrency.effective_rustup(),
+            concurrency.effective_acquire_timeout(),
         )
     }
 
@@ -60,8 +69,22 @@ impl ProxyDownloadConcurrencyLimiter {
     ///
     /// 申请时不在等待任一名额的同时持有另一个名额：拿到全局名额后若单端点已满，
     /// 先释放全局名额再等待单端点名额；单端点名额到手后若全局已满，先释放单端点
-    /// 名额再等待全局名额。取消时也不会残留许可。
+    /// 名额再等待全局名额。取消时也不会残留许可。整个等待过程超过
+    /// `acquire_timeout` 时返回 `40801`，不会泄漏任何名额。
     pub async fn acquire(
+        &self,
+        endpoint: &EffectiveProxyEndpoint,
+    ) -> Result<ProxyDownloadPermit, AppError> {
+        match tokio::time::timeout(self.acquire_timeout, self.acquire_inner(endpoint)).await {
+            Ok(result) => result,
+            Err(_) => Err(AppError::with_message(
+                ErrorCode::RequestTimeout,
+                "等待代理下载并发名额超时",
+            )),
+        }
+    }
+
+    async fn acquire_inner(
         &self,
         endpoint: &EffectiveProxyEndpoint,
     ) -> Result<ProxyDownloadPermit, AppError> {
@@ -514,6 +537,28 @@ mod tests {
         drop(guard);
         assert!(!active.contains("cargo/proxy-cache/hosted/a/1.crate"));
         assert!(active.is_empty());
+    }
+
+    #[tokio::test]
+    async fn acquire_times_out_without_leaking_permits() {
+        let limiter =
+            ProxyDownloadConcurrencyLimiter::with_acquire_timeout(4, 4, Duration::from_millis(50));
+        let endpoint = endpoint(Some(1));
+        let key = limiter_key(&endpoint);
+        let first = limiter.acquire(&endpoint).await.expect("first permit");
+        let error = match limiter.acquire(&endpoint).await {
+            Ok(_permit) => panic!("等待超过超时必须失败"),
+            Err(error) => error,
+        };
+        assert_eq!(error.code(), ErrorCode::RequestTimeout);
+        assert_eq!(limiter.active_requests(&key), 1);
+        assert_eq!(limiter.cargo.available_permits(), 3);
+        drop(first);
+        assert_eq!(limiter.active_requests(&key), 0);
+        assert_eq!(limiter.cargo.available_permits(), 4);
+        let second = limiter.acquire(&endpoint).await.expect("释放后可取得名额");
+        drop(second);
+        assert_eq!(limiter.active_requests(&key), 0);
     }
 
     #[test]

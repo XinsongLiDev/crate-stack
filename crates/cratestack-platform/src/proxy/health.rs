@@ -454,7 +454,7 @@ impl ProxyHealthRegistry {
         health.state = CircuitState::Closed;
         health.open_until = None;
         health.current_cooldown_ms = 0;
-        health.probe_in_flight = false;
+        // 探测位只能由持有对应序号的 AdmissionGuard 在 Drop 时释放。
     }
 
     /// 记录一次失败：累加连续失败，达到阈值或 HalfOpen 探测失败时熔断。
@@ -483,7 +483,6 @@ impl ProxyHealthRegistry {
         }
         health.last_failure_at = Some(now);
         health.last_failure_category = Some(category);
-        health.probe_in_flight = false;
         match health.state {
             CircuitState::HalfOpen => {
                 // 探测失败：重新 Open，并延长冷却（封顶 MAX_COOLDOWN_MULTIPLIER 倍）。
@@ -880,6 +879,40 @@ mod tests {
         assert!(
             registry.admit_at(key, after_cooldown).is_some(),
             "404 完成后守卫 Drop 必须释放探测位"
+        );
+    }
+
+    #[test]
+    fn stale_completion_does_not_clear_newer_probe_slot() {
+        let registry = ProxyHealthRegistry::from_config(&ProxyHealthConfig {
+            failure_threshold: 1,
+            cooldown_ms: 1,
+            probe_interval_ms: 0,
+            ..Default::default()
+        });
+        let key = "id:1";
+        let start = Instant::now();
+        registry.record_failure_at(key, 50203, start);
+        let first_at = start + Duration::from_millis(2);
+        let stale_probe = registry.admit_at(key, first_at).expect("第一次探测");
+        registry.record_failure_at(key, 50203, first_at);
+        let second_at = first_at + Duration::from_millis(2);
+        let new_probe = registry.admit_at(key, second_at).expect("第二次探测");
+        registry.record_success_metrics_at(key, Duration::from_millis(5), 0, second_at);
+        let entries = registry.entries.lock().expect("health entries");
+        assert!(entries[key].probe_in_flight, "旧请求成功不得清除新探测位");
+        assert_eq!(entries[key].probe_sequence, 2);
+        drop(entries);
+        drop(stale_probe);
+        let entries = registry.entries.lock().expect("health entries");
+        assert!(entries[key].probe_in_flight, "旧守卫 Drop 不得清理新探测位");
+        assert_eq!(entries[key].probe_sequence, 2);
+        drop(entries);
+        drop(new_probe);
+        let entries = registry.entries.lock().expect("health entries");
+        assert!(
+            !entries[key].probe_in_flight,
+            "持有新序号的守卫 Drop 后释放探测位"
         );
     }
 

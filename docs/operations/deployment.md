@@ -193,7 +193,7 @@ curl -s -b /tmp/cratestack.cookie http://cratestack.example.com/api/system/metri
 
 磁盘剩余空间低于 `export_capacity.min_free_bytes` 时，导出任务必须拒绝创建并返回明确错误码。
 
-代理下载并发由 `proxy.concurrency` 控制：`cargo` / `rustup` 两个通道各自限额，缺省继承 `max`（默认 128）；单个代理仓库还受端点 `maxConcurrentDownloads` 约束。取名额的顺序固定为**先全局能力信号量、后单代理名额**，等待全局名额时不会占用任何单代理配额；等待名额被取消时已取得的许可随 future 释放，并返回 `50005`。限流器是进程级单例，多实例部署时每个实例各有一份配额。
+代理下载并发由 `proxy.concurrency` 控制：`cargo` / `rustup` 两个通道各自限额，缺省继承 `max`（默认 128）；单个代理仓库还受端点 `maxConcurrentDownloads` 约束。取名额的顺序固定为**先全局能力信号量、后单代理名额**，等待全局名额时不会占用任何单代理配额；等待名额被取消时已取得的许可随 future 释放，并返回 `50005`；等待总时长超过 `acquire_timeout_ms`（默认 30000）同样释放等待状态并返回 `40801`。限流器是进程级单例，多实例部署时每个实例各有一份配额。
 
 ## rustup 拉取预检与缓存裁剪
 

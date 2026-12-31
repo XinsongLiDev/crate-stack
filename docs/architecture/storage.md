@@ -128,7 +128,7 @@ data/
 - 路径一律使用 `/` 分隔（相对路径字符串），禁止写入 Windows 反斜杠；新代码在存储边界优先使用 `StorageRelativePath` 表达相对路径。
 - 数据库只保存相对路径，禁止保存绝对路径。
 - SHA-256 mtime 缓存同样以相对存储根的 `/` 路径作为持久化键；内存键附带存储根前缀，隔离同一进程内的多个存储实例。
-- SHA-256 mtime 缓存过期清理按每批 500 条循环删除 `last_accessed_at` 早于 30 天截止点的记录，只失效被删除条目的进程内缓存键，不再清空整个内存缓存。
+- SHA-256 mtime 缓存过期清理按每批 500 条循环删除 `last_accessed_at` 早于 30 天截止点的记录，只失效被删除条目的进程内缓存键，不再清空整个内存缓存；命中缓存会按小时节流刷新 `last_accessed_at`，避免仍在使用的文件被当作过期记录清理。
 - 删除文件必须先确认没有其他元数据引用同一 `storage_path`。
 - 同一内容按 SHA-256 去重时，只允许在 `artifact` 表登记一次（唯一索引 `uk_artifact_kind_sha256`）。
 - 重型导出（Cargo 仓库包、rustup 单卷/多卷包）在写文件前必须取得 `ExportCapacityGuard` 租约：并发许可由 `export_capacity.max_concurrent_jobs` 限制，空间校验要求可用空间不小于 `预计字节数 × safety_factor + min_free_bytes + 已预留字节数`，不满足分别返回 `40902` 与 `40903`。
@@ -149,7 +149,7 @@ data/
 
 `StoredObject { relative_path, size, sha256 }` 中 `sha256` 为小写十六进制，`relative_path` 为存储根下的相对路径（不保存绝对路径）。
 `cratestack_infra::storage::storage_relative_slash_path(path, root)` 把绝对文件路径映射为存储根下的 `/` 相对路径（校验越界、非法段与非 UTF-8，失败返回 `None`）；`paths_equal(left, right)` 按平台语义比较两个路径（绝对化、`path_clean::clean` 后经 `simplify_platform_path` 简化：Windows 下 `dunce::simplified` 安全去 verbatim 前缀、`\\?\UNC\` 归一为 `\\` 并忽略大小写）。需要从 DB 读取 `storage_path` 或从磁盘路径回写数据库的模块都必须先经过这两个 helper 归一，不得直接拼接或保存原始绝对路径。
-写入失败会删除临时文件，不留半成品。`fsync = true` 时在重命名前 `sync_all`；跨设备回退路径的暂存文件总在 rename 前 `sync_all`。`collect_files` / `collect_files_with_depth` 遍历失败时不静默丢弃：每个失败条目输出一条 `warn` 日志并跳过，最后再输出一条带 `skipped` 计数的 `warn` 汇总。
+写入失败会删除临时文件，不留半成品。`fsync = true` 时在重命名前 `sync_all`（包括复用已知摘要的 `save_file_verified` 路径）；跨设备回退路径的暂存文件总在 rename 前 `sync_all`。`collect_files` / `collect_files_with_depth` 遍历失败时不静默丢弃：每个失败条目输出一条 `warn` 日志并跳过，最后再输出一条带 `skipped` 计数的 `warn` 汇总。
 
 ### 摘要与缓冲
 

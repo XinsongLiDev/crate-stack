@@ -100,6 +100,7 @@ impl ProxyRuntime {
     /// 仓库、绑定或代理仓库配置变化后使端点计划缓存失效。
     pub fn invalidate_endpoint_plans(&self) {
         self.endpoint_plans.invalidate();
+        self.probe_cache.invalidate();
     }
 
     /// 活跃缓存路径集合。

@@ -7,6 +7,7 @@
 use std::fs::{self, File, FileTimes, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, SyncSender};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -76,6 +77,9 @@ impl tracing_subscriber::fmt::time::FormatTime for ConfiguredTimer {
 }
 
 type BoxedLayer = Box<dyn tracing_subscriber::Layer<Registry> + Send + Sync>;
+
+/// 压缩日志临时文件序号，避免同进程内并发压缩使用同一路径。
+static TEMP_FILE_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 /// 文件通道专用的字段格式器。
 ///
@@ -381,8 +385,13 @@ impl AsyncFileWriterGuard<'_> {
         while let Some(offset) = self.buffer[start..].iter().position(|byte| *byte == b'\n') {
             let end = start + offset + 1;
             let line = self.buffer[start..end].to_vec();
+            let result = self.writer.enqueue(line);
             start = end;
-            self.writer.enqueue(line)?;
+            if let Err(error) = result {
+                // 失败行同样移出缓冲，避免下一次 write 重复入队此前已成功入队的行。
+                self.buffer.drain(..start);
+                return Err(error);
+            }
         }
         if start > 0 {
             self.buffer.drain(..start);
@@ -432,7 +441,6 @@ impl RotatingFileWriter {
     }
 
     fn rotate_to(&mut self, date: NaiveDate, sequence: u32) -> io::Result<()> {
-        self.file.take();
         maintain(
             &self.directory,
             self.archive_after_days,
@@ -441,7 +449,9 @@ impl RotatingFileWriter {
             Some(&self.active_path),
         )?;
         let path = log_path(&self.directory, date, sequence, false);
-        self.file = Some(open_log_file(&path)?);
+        // 先打开新文件再替换句柄；维护或打开失败时旧文件句柄保持可用，文件日志不会永久失效。
+        let file = open_log_file(&path)?;
+        self.file = Some(file);
         self.date = date;
         self.sequence = sequence;
         self.active_path = path;
@@ -516,6 +526,36 @@ fn is_log_file(name: &str) -> bool {
     parse_log_date(name).is_some() && (name.ends_with(".log") || is_compressed(name))
 }
 
+/// 取指定日期最新的未压缩日志路径，作为活跃文件的兜底保护对象。
+fn active_log_path(directory: &Path, date: NaiveDate) -> Option<PathBuf> {
+    let prefix = format!("cratestack-{date}");
+    let mut best: Option<(u32, PathBuf)> = None;
+    for entry in fs::read_dir(directory).ok()?.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let Some(rest) = name.strip_prefix(&prefix) else {
+            continue;
+        };
+        let sequence = if rest == ".log" {
+            0
+        } else {
+            let Some(middle) = rest
+                .strip_prefix('.')
+                .and_then(|value| value.strip_suffix(".log"))
+            else {
+                continue;
+            };
+            match middle.parse::<u32>() {
+                Ok(sequence) => sequence,
+                Err(_) => continue,
+            }
+        };
+        if best.as_ref().is_none_or(|(current, _)| sequence > *current) {
+            best = Some((sequence, entry.path()));
+        }
+    }
+    best.map(|(_, path)| path)
+}
+
 fn modified(path: &Path) -> SystemTime {
     fs::metadata(path)
         .and_then(|meta| meta.modified())
@@ -555,21 +595,42 @@ pub fn compress_expired(
         if target.exists() {
             continue;
         }
-        if fs::metadata(&source)?.len() == 0 {
+        let source_metadata = match fs::metadata(&source) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error),
+        };
+        if source_metadata.len() == 0 {
             if let Err(error) = fs::remove_file(&source) {
                 tracing::warn!(path = %source.display(), error = %error, "清理空日志文件失败");
             }
             continue;
         }
-        let mut input = File::open(&source)?;
-        let output = File::create(&target)?;
-        let mut encoder = GzEncoder::new(output, Compression::default());
-        io::copy(&mut input, &mut encoder)?;
-        encoder.finish()?;
+        // 先写入同目录唯一临时文件，完成后再原子重命名，避免并发压缩相互截断或留下半截 .gz。
+        let temp = directory.join(format!(
+            ".{name}.gz.tmp-{}-{}",
+            std::process::id(),
+            TEMP_FILE_SEQUENCE.fetch_add(1, Ordering::Relaxed)
+        ));
+        let compressed = (|| -> io::Result<()> {
+            let mut input = File::open(&source)?;
+            let output = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&temp)?;
+            let mut encoder = GzEncoder::new(output, Compression::default());
+            io::copy(&mut input, &mut encoder)?;
+            encoder.finish()?;
+            Ok(())
+        })();
+        if let Err(error) = compressed {
+            let _ = fs::remove_file(&temp);
+            return Err(error);
+        }
         let modified = modified(&source)
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default();
-        if let Err(error) = File::open(&target).and_then(|file| {
+        if let Err(error) = File::open(&temp).and_then(|file| {
             file.set_times(
                 FileTimes::new()
                     .set_accessed(UNIX_EPOCH + modified)
@@ -578,7 +639,18 @@ pub fn compress_expired(
         }) {
             tracing::warn!(path = %target.display(), error = %error, "设置压缩日志文件时间失败");
         }
-        fs::remove_file(&source)?;
+        if let Err(error) = fs::rename(&temp, &target) {
+            let _ = fs::remove_file(&temp);
+            if target.exists() {
+                continue;
+            }
+            return Err(error);
+        }
+        match fs::remove_file(&source) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
         count += 1;
     }
     Ok(count)
@@ -639,8 +711,11 @@ pub fn maintain(
     if !directory.exists() {
         return Ok(0);
     }
+    let active_path = active
+        .map(Path::to_path_buf)
+        .or_else(|| active_log_path(directory, today));
     let compressed = compress_expired(directory, archive_after_days, today)?;
-    let removed = enforce_total_limit(directory, max_total_size, active)?;
+    let removed = enforce_total_limit(directory, max_total_size, active_path.as_deref())?;
     Ok(compressed + removed)
 }
 
@@ -790,6 +865,12 @@ mod tests {
         assert!(!old.exists());
         assert!(dir.path().join("cratestack-2026-01-01.log.gz").exists());
         assert!(recent.exists());
+        let leftover: Vec<String> = fs::read_dir(dir.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|name| name.contains(".tmp-"))
+            .collect();
+        assert!(leftover.is_empty(), "压缩不得留下临时文件: {leftover:?}");
     }
 
     #[test]
@@ -874,6 +955,55 @@ mod tests {
         assert_eq!(
             fs::read(log_path(dir.path(), today, 1, false)).unwrap(),
             b"abcdefgh"
+        );
+    }
+
+    #[test]
+    fn rotate_failure_keeps_existing_file_handle() {
+        let dir = setup();
+        let config = LoggingConfig {
+            directory: dir.path().to_path_buf(),
+            max_file_size: cratestack_config::ByteSize::from_bytes(8),
+            ..LoggingConfig::default()
+        };
+        let mut writer = RotatingFileWriter::new(&config).unwrap();
+        writer.write_all(b"12345678").unwrap();
+        let today = today_in_zone(&config.timezone);
+        let next = log_path(dir.path(), today, 1, false);
+        fs::create_dir(&next).unwrap();
+        assert!(writer.write_all(b"abcdefgh").is_err());
+        writer.flush().unwrap();
+        assert_eq!(
+            fs::read(log_path(dir.path(), today, 0, false)).unwrap(),
+            b"12345678"
+        );
+        fs::remove_dir(&next).unwrap();
+        writer.write_all(b"abcdefgh").unwrap();
+        writer.flush().unwrap();
+        assert_eq!(fs::read(next).unwrap(), b"abcdefgh");
+    }
+
+    #[test]
+    fn maintain_protects_latest_log_when_active_is_unknown() {
+        let dir = setup();
+        let today = NaiveDate::from_ymd_opt(2026, 12, 7).unwrap();
+        let older = log_path(dir.path(), today, 0, false);
+        let active = log_path(dir.path(), today, 1, false);
+        fs::write(&older, vec![b'x'; 10]).unwrap();
+        fs::write(&active, vec![b'y'; 10]).unwrap();
+        File::open(&older)
+            .unwrap()
+            .set_times(FileTimes::new().set_modified(UNIX_EPOCH + Duration::from_secs(1)))
+            .unwrap();
+        File::open(&active)
+            .unwrap()
+            .set_times(FileTimes::new().set_modified(UNIX_EPOCH + Duration::from_secs(2)))
+            .unwrap();
+        maintain(dir.path(), 0, 5, today, None).unwrap();
+        assert!(!older.exists(), "旧日志应按总量限制清理");
+        assert!(
+            active.exists(),
+            "当日最新日志在未显式传入 active 时应受保护"
         );
     }
 
@@ -1043,5 +1173,25 @@ mod tests {
             .expect_err("队列已满应拒绝");
         assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
         assert_eq!(writer.dropped.load(std::sync::atomic::Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn flush_lines_does_not_requeue_after_queue_full() {
+        let (sender, receiver) = mpsc::sync_channel::<Vec<u8>>(2);
+        let writer = AsyncFileWriter {
+            sender: Some(sender),
+            dropped: std::sync::atomic::AtomicU64::new(0),
+            worker: None,
+        };
+        let mut guard = tracing_subscriber::fmt::MakeWriter::make_writer(&writer);
+        let error = guard
+            .write_all(b"one\ntwo\nthree\nfour\n")
+            .expect_err("队列满时应返回错误");
+        assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+        assert_eq!(receiver.try_recv().unwrap(), b"one\n".to_vec());
+        assert_eq!(receiver.try_recv().unwrap(), b"two\n".to_vec());
+        assert!(receiver.try_recv().is_err(), "已入队行不得重复入队");
+        guard.flush().unwrap();
+        assert_eq!(receiver.try_recv().unwrap(), b"four\n".to_vec());
     }
 }

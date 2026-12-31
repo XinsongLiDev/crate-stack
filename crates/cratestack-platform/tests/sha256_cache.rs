@@ -230,6 +230,43 @@ async fn sha256_cache_skips_files_outside_storage_root() {
     let _ = std::fs::remove_file(&outside);
 }
 
+#[tokio::test]
+async fn cache_hit_refreshes_last_accessed_at_and_survives_cleanup() {
+    let Some((database, root)) = prepare().await else {
+        return;
+    };
+    let file = root.join("active.crate");
+    write_file(&file, b"active");
+    let seed = Sha256MtimeCache::new(database.clone(), &LocalScanConfig::default())
+        .with_storage_root(root.clone());
+    let digest = seed.sha256(&file, true).await.expect("写入缓存");
+    let row = Sha256CacheEntity::find()
+        .filter(sha256_mtime_cache::Column::FilePath.eq("active.crate"))
+        .one(&database)
+        .await
+        .expect("查询缓存")
+        .expect("缓存行应存在");
+    let mut stale: sha256_mtime_cache::ActiveModel = row.into();
+    stale.last_accessed_at = Set(TEST_NOW_MS - CACHE_TTL_MS + 1);
+    stale.update(&database).await.expect("回拨访问时间");
+
+    let clock = cratestack_common::time::Clock::new(|| {
+        DateTime::from_timestamp_millis(TEST_NOW_MS).expect("固定毫秒时间戳必须可转换")
+    });
+    let service = Sha256MtimeCache::new(database.clone(), &LocalScanConfig::default())
+        .with_storage_root(root.clone())
+        .with_clock(clock);
+    let hit = service.sha256(&file, true).await.expect("缓存命中");
+    assert_eq!(hit, digest);
+    let rows = all_rows(&database).await;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].last_accessed_at, TEST_NOW_MS);
+
+    let removed = service.cleanup_expired().await.expect("清理过期缓存");
+    assert_eq!(removed, 0, "活跃命中应刷新访问时间，不能按 30 天过期清理");
+    assert_eq!(cache_rows(&all_rows(&database).await), 1);
+}
+
 #[test]
 fn local() {
     assert_eq!(parallelism_for(-1, 8), 7);
