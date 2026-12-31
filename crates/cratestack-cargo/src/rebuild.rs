@@ -381,13 +381,15 @@ impl CargoIndexRebuildService {
         let mut valid = Vec::new();
         for row in rows {
             stats.validated_version_count += 1;
-            let usable = match self.validate_version(registry, &row, artifacts).await {
-                Ok(value) => value,
-                Err(error) => {
-                    tracing::warn!(version = %row.id, error = %error, "校验 crate 版本失败");
-                    false
-                }
-            };
+            // 只有确认文件不可用（Ok(false)）才修剪版本；IO、路径或数据库暂态错误
+            // 必须中止本次重建，避免把临时读取失败误当成数据损坏并删除版本记录。
+            let usable = self
+                .validate_version(registry, &row, artifacts)
+                .await
+                .map_err(|error| {
+                    tracing::warn!(version = %row.id, %error, "校验 crate 版本失败，中止索引重建");
+                    error
+                })?;
             if usable {
                 valid.push(row);
             } else {
@@ -558,6 +560,8 @@ fn preserve_usage(active: &mut crate_version::ActiveModel, existing: &crate_vers
     active.downloads = Set(existing.downloads);
     active.last_downloaded_at = Set(existing.last_downloaded_at);
     active.published_at = Set(existing.published_at);
+    // yanked 是用户侧状态，磁盘文件没有该信息，重建时不得复活已撤回版本。
+    active.yanked = Set(existing.yanked);
 }
 
 /// 判断刷新后的字段是否有变化。
@@ -593,6 +597,7 @@ fn refresh_differs(existing: &crate_version::Model, active: &crate_version::Acti
         || changed_text(&active.sha256, &existing.sha256)
         || changed_text(&active.file_name, &existing.file_name)
         || changed_text(&active.storage_path, &existing.storage_path)
+        || matches!(&active.yanked, Set(next) if *next != existing.yanked)
         || matches!(&active.source, Set(next) if *next != existing.source)
 }
 
@@ -955,6 +960,62 @@ fn map_db_error(error: sea_orm::DbErr) -> AppError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn version_model(yanked: bool) -> crate_version::Model {
+        crate_version::Model {
+            id: 1,
+            registry_code: DEFAULT_REGISTRY_CODE.to_owned(),
+            crate_name: "serde".to_owned(),
+            crate_display_name: Some("serde".to_owned()),
+            crate_version: "1.0.0".to_owned(),
+            semver_key: Some("1.0.0".to_owned()),
+            dependencies_json: "[]".to_owned(),
+            features_json: "{}".to_owned(),
+            features2_json: None,
+            links: None,
+            rust_version: None,
+            description: None,
+            license: None,
+            license_file: None,
+            readme: None,
+            documentation: None,
+            homepage: None,
+            repository: None,
+            keywords_json: None,
+            categories_json: None,
+            publisher: None,
+            downloads: 0,
+            last_downloaded_at: None,
+            published_at: None,
+            yanked,
+            size_bytes: 10,
+            sha256: "0".repeat(64),
+            file_name: "serde-1.0.0.crate".to_owned(),
+            storage_path: "cargo/hosted/serde-1.0.0.crate".to_owned(),
+            source: 1,
+            created_at: cratestack_common::time::now().fixed_offset(),
+            updated_at: cratestack_common::time::now().fixed_offset(),
+        }
+    }
+
+    #[test]
+    fn preserve_usage_keeps_yanked_state() {
+        let existing = version_model(true);
+        let mut active = crate_version::ActiveModel::from(existing.clone());
+        active.yanked = Set(false);
+        preserve_usage(&mut active, &existing);
+        assert!(matches!(active.yanked, Set(true)));
+    }
+
+    #[test]
+    fn refresh_differs_detects_yanked_change() {
+        let existing = version_model(false);
+        let mut active = crate_version::ActiveModel::from(existing.clone());
+        active.yanked = Set(true);
+        assert!(refresh_differs(&existing, &active));
+        active.yanked = Set(false);
+        assert!(!refresh_differs(&existing, &active));
+    }
 
     #[test]
     fn infers_registry_from_storage_path() {

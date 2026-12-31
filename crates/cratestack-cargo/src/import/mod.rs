@@ -691,6 +691,27 @@ impl CargoRepositoryImportService {
         registry_code: &str,
     ) -> Result<ArtifactImportResponse, AppError> {
         let registry = resolve_registry(registry_code, &parsed.manifest)?;
+        let imported_paths: BTreeSet<String> = prepared
+            .iter()
+            .map(|item| item.declared.path.clone())
+            .collect();
+        let missing = missing_manifest_crates(&parsed.manifest, &imported_paths);
+        if !missing.is_empty() && !self.config.allow_partial {
+            // 严格模式在写入任何批次前拒绝缺条目导入，并清理准备阶段落盘的新文件，
+            // 避免先提交部分版本、随后才因缺失条目报错。
+            cleanup_owned_files(&self.storage, &prepared);
+            return Err(AppError::with_message(
+                ErrorCode::CargoRepositoryZipMissingEntry,
+                format!(
+                    "Cargo 仓库 zip 缺少 manifest 声明的 crate 条目: {}",
+                    missing
+                        .iter()
+                        .map(|item| item.path.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
+            ));
+        }
         let mut artifacts = self.preload_artifacts(&parsed).await?;
         let mut versions = self.preload_versions(&registry, &parsed).await?;
 
@@ -707,11 +728,9 @@ impl CargoRepositoryImportService {
         let mut skipped = i64::try_from(skipped_entries.len()).unwrap_or(i64::MAX);
         let mut conflicts = 0_i64;
         let mut pending: Vec<PreparedCrate> = Vec::new();
-        let mut imported_paths: BTreeSet<String> = BTreeSet::new();
 
         for mut item in prepared {
             processed += 1;
-            imported_paths.insert(item.declared.path.clone());
             if let Some(existing_sha) = versions.get(&item.version_key) {
                 if existing_sha.eq_ignore_ascii_case(&item.sha256) {
                     skipped += 1;
@@ -768,27 +787,6 @@ impl CargoRepositoryImportService {
             conflicts += batch_conflicts;
         }
         self.report_progress(processed, total);
-
-        let missing: Vec<CargoRepositoryBundleCrate> = parsed
-            .manifest
-            .crates
-            .iter()
-            .filter(|item| !imported_paths.contains(&item.path))
-            .cloned()
-            .collect();
-        if !missing.is_empty() && !self.config.allow_partial {
-            return Err(AppError::with_message(
-                ErrorCode::CargoRepositoryZipMissingEntry,
-                format!(
-                    "Cargo 仓库 zip 缺少 manifest 声明的 crate 条目: {}",
-                    missing
-                        .iter()
-                        .map(|item| item.path.as_str())
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                ),
-            ));
-        }
 
         let completeness = self
             .analyze_completeness(&parsed.manifest, &registry, &missing)
@@ -1148,6 +1146,19 @@ impl CargoRepositoryImportService {
     }
 }
 
+/// 计算 manifest 中未被本次导入覆盖的 crate 条目。
+fn missing_manifest_crates(
+    manifest: &CargoRepositoryBundleManifest,
+    imported_paths: &BTreeSet<String>,
+) -> Vec<CargoRepositoryBundleCrate> {
+    manifest
+        .crates
+        .iter()
+        .filter(|item| !imported_paths.contains(&item.path))
+        .cloned()
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1227,5 +1238,40 @@ mod tests {
         let key = version_key("hosted", "Demo-Crate", "1.0.0+build.1");
         assert_eq!(key, "hosted\u{0}demo-crate\u{0}1.0.0");
         assert_eq!(version_registry(&key), "hosted");
+    }
+
+    #[test]
+    fn missing_manifest_crates_reports_uncovered_entries() {
+        let manifest = CargoRepositoryBundleManifest {
+            format: CARGO_REPOSITORY_V2_FORMAT.to_owned(),
+            repository_code: "hosted".to_owned(),
+            created_at: cratestack_common::time::now().fixed_offset(),
+            crates: vec![
+                CargoRepositoryBundleCrate {
+                    path: "crates/demo/1.0.0/demo-1.0.0.crate".to_owned(),
+                    name: "demo".to_owned(),
+                    version: "1.0.0".to_owned(),
+                    file_name: "demo-1.0.0.crate".to_owned(),
+                    size_bytes: 10,
+                    sha256: "a".repeat(64),
+                    yanked: false,
+                    published_at: None,
+                },
+                CargoRepositoryBundleCrate {
+                    path: "crates/demo/2.0.0/demo-2.0.0.crate".to_owned(),
+                    name: "demo".to_owned(),
+                    version: "2.0.0".to_owned(),
+                    file_name: "demo-2.0.0.crate".to_owned(),
+                    size_bytes: 10,
+                    sha256: "b".repeat(64),
+                    yanked: false,
+                    published_at: None,
+                },
+            ],
+        };
+        let imported = BTreeSet::from(["crates/demo/1.0.0/demo-1.0.0.crate".to_owned()]);
+        let missing = missing_manifest_crates(&manifest, &imported);
+        assert_eq!(missing.len(), 1);
+        assert_eq!(missing[0].path, "crates/demo/2.0.0/demo-2.0.0.crate");
     }
 }

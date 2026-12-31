@@ -128,7 +128,7 @@ pub struct CreateChunkUploadRequest {
     /// registry 编码，可选。
     pub registry_code: Option<String>,
     /// rustup 版本选择，仓库级离线包场景为空。
-    #[schema(value_type = Option<Object>)]
+    #[cfg_attr(feature = "openapi", schema(value_type = Option<Object>))]
     pub selection: Option<serde_json::Value>,
 }
 
@@ -633,6 +633,17 @@ impl ChunkUploadService {
             .import_bundle_from_path(merged.clone(), &registry_code)
             .await;
 
+        // 导入失败时保留分片与合并包，允许调用方用同一会话重试 complete；
+        // 只有导入成功并落盘完成标记后才清理临时文件。
+        let response = import_result?;
+        let storage = self.storage.clone();
+        let mut completed = manifest.clone();
+        completed.completed = true;
+        completed.updated_at = cratestack_common::time::now();
+        tokio::task::spawn_blocking(move || write_manifest(&storage, &completed))
+            .await
+            .map_err(join_error)??;
+
         let storage = self.storage.clone();
         let upload_id = manifest.upload_id.clone();
         let cleanup_upload_id = manifest.upload_id.clone();
@@ -649,15 +660,6 @@ impl ChunkUploadService {
         {
             tracing::warn!(upload_id = %cleanup_upload_id, error = %cleanup, "清理合并包任务失败");
         }
-
-        let response = import_result?;
-        let storage = self.storage.clone();
-        let mut completed = manifest.clone();
-        completed.completed = true;
-        completed.updated_at = cratestack_common::time::now();
-        tokio::task::spawn_blocking(move || write_manifest(&storage, &completed))
-            .await
-            .map_err(join_error)??;
 
         Ok(CompleteChunkUploadResponse {
             upload_id: manifest.upload_id,
