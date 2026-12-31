@@ -249,7 +249,8 @@ Cookie：`{cookie_name}=v2.{expires_at}.{subject}.{credential_version}.{hex(role
 | `/api/dashboard`、`/api/system` | 411 | 411 |
 
 「只读方法」是 `GET` / `HEAD` / `OPTIONS`。求级别时先判 `SUPER_ADMIN_PATTERNS` 与 `SUPER_ADMIN_CARGO_PATTERNS`，
-再判 `ANONYMOUS_PATTERNS` 与 Web 静态资源，剩余路径 `GET` 等要求 `VIEWER`、其余要求 `OPERATOR`。
+再判对所有方法放行的 `ANONYMOUS_PATTERNS`、仅对只读方法放行的 `ANONYMOUS_READ_PATTERNS` 与 Web 静态资源；
+剩余路径 `GET` 等要求 `VIEWER`、其余要求 `OPERATOR`。快照前缀下的写接口（删除、补拉、补全与预览）不属于匿名路径。
 `SUPER_ADMIN_PATTERNS` 只保留 `USER_*` / `ROLE_*` 覆盖的账号与角色管理路径（两者都不在 `OPERATOR_SCOPE` 内）；
 仓库、代理源、导入导出、分片上传与 Webhook 属运维范围，由权限集合判定，`operator` 与持有对应写权限的
 自定义角色都能操作。
@@ -257,7 +258,8 @@ Cookie：`{cookie_name}=v2.{expires_at}.{subject}.{credential_version}.{hex(role
 | 模式集合 | 路径 |
 | --- | --- |
 | `ALWAYS_PUBLIC_PATTERNS` | `/api/admin/session` |
-| `ANONYMOUS_PATTERNS` | `/api/health`、`/api/cargo/**`、`/api/rustup/dist/**`、`/api/rustup/update/**`、`/api/rustup/snapshots/**` |
+| `ANONYMOUS_PATTERNS`（所有方法） | `/api/health`、`/api/health/ready`、`/api/admin/session`、`/api/cargo/**` |
+| `ANONYMOUS_READ_PATTERNS`（仅 GET/HEAD/OPTIONS） | `/api/rustup/dist/**`、`/api/rustup/update/**`、`/api/rustup/snapshots/**` |
 | `SUPER_ADMIN_PATTERNS` | `/api/admin/users/**`、`/api/admin/roles/**` |
 | `SUPER_ADMIN_CARGO_PATTERNS` | `/api/cargo/*/versions`、`/api/cargo/*/indexes/rebuild` |
 

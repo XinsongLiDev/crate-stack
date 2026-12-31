@@ -28,12 +28,19 @@ use crate::error::render;
 use crate::path_match::matches_path;
 use crate::permission::required_permission;
 
-/// 匿名可访问的路径：cargo 检索、rustup 检索、健康检查与会话状态。
+/// 所有方法均匿名可访问的路径：cargo 协议（由 Cargo token 自行保护）、健康检查与会话状态。
 const ANONYMOUS_PATTERNS: &[&str] = &[
     "/api/health",
     "/api/health/ready",
     "/api/admin/session",
     "/api/cargo/**",
+];
+
+/// 仅只读方法（GET/HEAD/OPTIONS）匿名可访问的路径：rustup 分发与快照查询。
+///
+/// 同前缀下的写接口（例如快照删除、补拉、补全与预览）必须走管理端认证与
+/// `RustupWrite` 权限校验，不能因为路径前缀命中而匿名放行。
+const ANONYMOUS_READ_PATTERNS: &[&str] = &[
     "/api/rustup/dist/**",
     "/api/rustup/update/**",
     "/api/rustup/snapshots/**",
@@ -70,8 +77,8 @@ fn is_web_ui(path: &str) -> bool {
     !(path == "/api" || path.starts_with("/api/"))
 }
 
-/// 判断路径是否匿名可访问（忽略方法）。
-pub fn is_public(path: &str) -> bool {
+/// 判断指定方法的路径是否匿名可访问。
+pub fn is_public(method: &Method, path: &str) -> bool {
     if is_web_ui(path) {
         return true;
     }
@@ -84,14 +91,21 @@ pub fn is_public(path: &str) -> bool {
     if requires_super_admin(path) {
         return false;
     }
-    ANONYMOUS_PATTERNS
+    if ANONYMOUS_PATTERNS
         .iter()
         .any(|pattern| matches_path(pattern, path))
+    {
+        return true;
+    }
+    is_read_method(method)
+        && ANONYMOUS_READ_PATTERNS
+            .iter()
+            .any(|pattern| matches_path(pattern, path))
 }
 
 /// 判断路径是否需要管理端认证（至少 VIEWER）。
-pub fn is_protected(path: &str) -> bool {
-    !is_public(path)
+pub fn is_protected(method: &Method, path: &str) -> bool {
+    !is_public(method, path)
 }
 
 /// 判断是否为只读方法。
@@ -101,7 +115,7 @@ fn is_read_method(method: &Method) -> bool {
 
 /// 求指定请求所需的访问级别。
 pub fn required_level(method: &Method, path: &str) -> AccessLevel {
-    if is_public(path) {
+    if is_public(method, path) {
         return AccessLevel::Anonymous;
     }
     if requires_super_admin(path) {
@@ -224,21 +238,38 @@ mod tests {
 
     #[test]
     fn cargo_and_rustup_search_stay_public() {
-        assert!(is_public("/api/cargo/hosted/api/v1/crates"));
-        assert!(is_public("/api/cargo/hosted/api/v1/crates/new"));
-        assert!(is_public("/api/cargo/hosted/se/rd/serde"));
-        assert!(is_public("/api/rustup/dist/channel-rust-stable.toml"));
+        assert!(is_public(&Method::GET, "/api/cargo/hosted/api/v1/crates"));
         assert!(is_public(
+            &Method::POST,
+            "/api/cargo/hosted/api/v1/crates/new"
+        ));
+        assert!(is_public(&Method::GET, "/api/cargo/hosted/se/rd/serde"));
+        assert!(is_public(
+            &Method::GET,
+            "/api/rustup/dist/channel-rust-stable.toml"
+        ));
+        assert!(is_public(
+            &Method::GET,
             "/api/rustup/update/1.84.0/x86_64-unknown-linux-gnu"
         ));
-        assert!(is_public("/api/rustup/snapshots"));
-        assert!(is_public("/api/rustup/snapshots/12/files"));
-        assert!(is_public("/api/health"));
-        assert!(is_public("/api/health/ready"));
-        assert!(is_public("/api/admin/session"));
+        assert!(is_public(&Method::GET, "/api/rustup/snapshots"));
+        assert!(is_public(&Method::GET, "/api/rustup/snapshots/12/files"));
+        assert!(is_public(&Method::GET, "/api/health"));
+        assert!(is_public(&Method::GET, "/api/health/ready"));
+        assert!(is_public(&Method::POST, "/api/admin/session"));
         assert_eq!(
             required_level(&Method::POST, "/api/cargo/hosted/api/v1/crates/new"),
             AccessLevel::Anonymous
+        );
+        // 快照前缀下的写操作不能因前缀匿名；必须走管理员认证与 RustupWrite 权限。
+        assert!(!is_public(&Method::POST, "/api/rustup/snapshots"));
+        assert_eq!(
+            required_level(&Method::DELETE, "/api/rustup/snapshots/12"),
+            AccessLevel::Operator
+        );
+        assert_eq!(
+            required_level(&Method::POST, "/api/rustup/snapshots/12/supplement/preview"),
+            AccessLevel::Operator
         );
     }
 
@@ -259,7 +290,7 @@ mod tests {
                 AccessLevel::Anonymous,
                 "{path} 应匿名可访问"
             );
-            assert!(!is_protected(path), "{path} 不应要求认证");
+            assert!(!is_protected(&Method::GET, path), "{path} 不应要求认证");
         }
         // 接口不受影响：/api 与 /api/ 都不算静态资源。
         assert_eq!(required_level(&Method::GET, "/api"), AccessLevel::Viewer);
@@ -367,17 +398,28 @@ mod tests {
 
     #[test]
     fn protected_prefixes_cover_admin_routes() {
-        assert!(is_protected("/api/repositories"));
-        assert!(is_protected("/api/repositories/1/config"));
-        assert!(is_protected("/api/dashboard"));
-        assert!(is_protected("/api/jobs/12"));
-        assert!(is_protected("/api/cargo/hosted/versions"));
-        assert!(is_protected("/api/cargo/hosted/indexes/rebuild"));
-        assert!(is_protected("/api/webhooks"));
-        assert!(is_protected("/api/webhooks/1/deliveries"));
-        assert!(!is_protected("/api/health"));
-        assert!(!is_protected("/api/admin/session"));
-        assert!(!is_protected("/api/cargo/hosted/api/v1/crates/new"));
-        assert!(!is_protected("/api/rustup/snapshots"));
+        assert!(is_protected(&Method::GET, "/api/repositories"));
+        assert!(is_protected(&Method::GET, "/api/repositories/1/config"));
+        assert!(is_protected(&Method::GET, "/api/dashboard"));
+        assert!(is_protected(&Method::GET, "/api/jobs/12"));
+        assert!(is_protected(&Method::POST, "/api/cargo/hosted/versions"));
+        assert!(is_protected(
+            &Method::POST,
+            "/api/cargo/hosted/indexes/rebuild"
+        ));
+        assert!(is_protected(&Method::GET, "/api/webhooks"));
+        assert!(is_protected(&Method::GET, "/api/webhooks/1/deliveries"));
+        assert!(!is_protected(&Method::GET, "/api/health"));
+        assert!(!is_protected(&Method::POST, "/api/admin/session"));
+        assert!(!is_protected(
+            &Method::POST,
+            "/api/cargo/hosted/api/v1/crates/new"
+        ));
+        assert!(!is_protected(&Method::GET, "/api/rustup/snapshots"));
+        assert!(is_protected(&Method::DELETE, "/api/rustup/snapshots/12"));
+        assert!(is_protected(
+            &Method::POST,
+            "/api/rustup/snapshots/12/supplement"
+        ));
     }
 }

@@ -76,6 +76,25 @@ async fn anonymous_reaches_only_search_endpoints() {
 
     server.get("/api/rustup/snapshots").await.assert_status_ok();
 
+    // 快照前缀下的写接口必须登录；匿名只能读取列表/详情。
+    for (method, path) in [
+        ("DELETE", "/api/rustup/snapshots/999999"),
+        ("POST", "/api/rustup/snapshots/999999/supplement"),
+        ("POST", "/api/rustup/snapshots/999999/pull-missing"),
+    ] {
+        let response = match method {
+            "DELETE" => server.delete(path).await,
+            _ => server.post(path).await,
+        };
+        assert_eq!(
+            response.status_code().as_u16(),
+            401,
+            "匿名 {method} {path} 应要求登录"
+        );
+        let body: Value = response.json();
+        assert_eq!(body["code"], "40101", "匿名 {method} {path}");
+    }
+
     for path in [
         "/api/dashboard",
         "/api/jobs",
