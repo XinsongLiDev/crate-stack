@@ -1,5 +1,7 @@
 # CrateStack
 
+[English](README.en.md)
+
 企业级 Rust 依赖仓库平台，提供私有 Cargo registry、rustup 镜像、上游代理、离线导入导出与运维管理能力。
 
 - 工具链：Rust 2024 edition，要求 `rustc >= 1.94`，`rust-toolchain.toml` 固定 `1.99.0`

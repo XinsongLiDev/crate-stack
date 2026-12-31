@@ -104,15 +104,15 @@ cratestack-server → cratestack-config
 ## 10. 文档规范
 
 - `docs/` 是唯一事实来源；代码与文档不一致时，同一修改内必须同步，禁止只改代码。
-- 文档必须中文正文，代码标识符、路径、配置键保持原文。
-- 每篇文档开头必须有「本文档回答什么」段落。
+- 文档以中文正文为源（`docs/`、`README.md`、`web/README.md`、`tools/README.md`），英文镜像位于 `docs/en/`、`README.en.md`、`web/README.en.md`、`tools/README.en.md`；代码标识符、路径、配置键保持原文；事实变更时同一修改内同步中英两份。
+- 每篇文档开头必须有「本文档回答什么」段落（英文镜像为 `What this document answers`）。
 - 涉及路径、配置键、错误码、枚举值必须给出**精确值**，禁止「大概」「若干」。
 - 新增或修改公共协议、目录结构、导入导出格式、兼容性决策时，必须同步：
   1. 对应 `docs/protocols/` 或 `docs/architecture/` 文档
   2. 影响面较大时新增 `docs/decisions/NNNN-标题.md` ADR
 - 文档中的命令必须可直接复制执行，且与仓库当前结构一致。
 - 禁止在文档中写入真实密钥、token、生产地址与个人绝对路径。
-- 文档索引维护在 `docs/README.md`，新增文档必须登记。
+- 文档索引维护在 `docs/README.md`（英文镜像 `docs/en/README.md`），新增文档必须登记。
 
 ## 11. Git 提交规则
 

@@ -1,5 +1,7 @@
 # Web 管理端
 
+[English](README.en.md)
+
 ## 本文档回答什么
 CrateStack 的 Web 管理后台，技术栈 Vue 3.5 + TypeScript 6 + Vite 8 + Element Plus 2.14 + Pinia 4 + Vue Router 5 + axios 1.21 + vue-i18n 11 + UnoCSS 66（工具 dayjs、nprogress、@vueuse/core），覆盖后端全部管理接口：Cargo 仓库与协议调试、Rustup 快照/同步/通道、仓库与代理配置、导入导出、任务中心、本地扫描、Webhook 订阅、运行监控（`/system/metrics`：CPU / 内存 / 磁盘 / 负载 / QPS / 错误率 / 耗时）与系统运行状态，运行要求 Node 22.12+ 或 24。
 

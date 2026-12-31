@@ -1,0 +1,28 @@
+# 0010 Admin Login Rate Limiting and Login Audit
+
+What this document answers: The rate-limiting policy, lock semantics, and structured login audit trade-offs for the admin login endpoint.
+
+- Status: Accepted | Date: 2026-12-17 | Updated: 2026-12-31 (added IP fallback rate limiting, concurrent reservation, and login field length limits)
+- Related: [../protocols/auth.md](../protocols/auth.md), [../protocols/errors.md](../protocols/errors.md), [0007-numeric-error-codes.md](0007-numeric-error-codes.md)
+
+## Background
+
+The admin login endpoint `POST /api/admin/session` previously verified credentials directly, with no failure rate limiting, lockout, or login audit; on wrong passwords, configured accounts used constant-time comparison and database accounts used a fixed dummy digest, but attackers could still retry indefinitely, and successful or failed logins left only ordinary business logs, with no way to retrieve or alert on them by event field.
+
+## Decision
+
+1. **Two-dimensional rate limiting**: the primary key is `client_ip + username.trim().to_ascii_lowercase()`, and the same key is locked for 5 minutes after 5 consecutive failures within 15 minutes; a client-IP-only dimension is also maintained, locking for 5 minutes after 20 cumulative failures across usernames within 15 minutes, preventing random username rotation from bypassing the primary key. A successful login clears the primary count and lock; the cumulative IP failure count is cleared only when the window or lock period expires.
+2. **Progressive delay**: after the n-th failure for the same primary key, the next attempt is delayed by `min(100ms × 2^(n-1), 2000ms)`, with n starting at 1; the IP fallback dimension only handles locking without adding progressive delay, avoiding one account's failures affecting other users behind the same egress IP.
+3. **Lockout returns an independent error code**: add `42902 AdminLoginRateLimited` (HTTP 429, default message "登录失败次数过多，请稍后再试"). During the lock period it rejects even correct passwords, with a `Retry-After` response header and a message containing the remaining seconds. `42901 CargoPublishConcurrencyLimit` is not reused, nor is the lock disguised as `40101` credential error, so clients and monitoring can distinguish them.
+4. **IP comes from TCP connection info**: the production service uses `Router::into_make_service_with_connect_info::<SocketAddr>()` to inject `ConnectInfo<SocketAddr>`. `X-Forwarded-For` is not trusted, to prevent attackers from forging the source to bypass rate limiting or lock others out; missing connection info is recorded as `unknown`.
+5. **In-process memory implementation and concurrent reservation**: rate-limit state lives in the shared `AdminLoginLimiter` on `AppState`, with a primary key cap of 4096 and an IP key cap of 1024; when full, expired entries are cleared first, then the oldest entry with no in-flight attempt is evicted. Check and reservation happen within the same lock, in-flight login attempts count toward the current failure quota, and concurrent requests cannot cross the threshold simultaneously; on request cancellation or internal error, a guard releases the reservation without recording a failure. State is not shared across instances and resets on restart; for global rate limiting across multiple instances, add it at the reverse proxy or gateway layer.
+6. **Structured audit uses tracing**: login success, failure, and rate limiting each write a structured log, with target `cratestack::admin::audit`, fixed event fields `event = "admin_login"`, `outcome` (`success` / `failure` / `locked`), `username`, `client_ip`, `subject` (`database` / `config` / `disabled`), `reason` (`validation_failed` / `invalid_credentials` / `internal_error`), `request_id`, with `retry_after_secs` added when rate limited. **No field ever records the password**.
+7. **Count only genuine credential failures**: only `40101 AdminUnauthorized` counts as a failure; `40008 ValidationFailed` such as empty username or empty password and internal errors do not count as failures, but still write failure audit logs.
+8. **No configuration items or audit tables for now**: rate-limit thresholds use code constants for now, audit uses the existing tracing logging system for now, adding no database tables or synchronous DB write overhead; if configuration tuning or centralized audit queries are needed later, evaluate configurability and audit storage then.
+9. **Login field length limits**: `username` after trimming leading and trailing whitespace is at most 128 Unicode characters, and `password` is at most 1024 bytes; validation runs before rate-limit reservation, and exceeding the limit returns `40008` without consuming a failure count, avoiding overly long inputs slowing down hash verification.
+
+## Consequences
+
+- When multiple users behind the same egress IP share NAT, a single username failure locks only that primary key; but after 20 cumulative failures across usernames the entire IP is locked for 5 minutes, which may affect other legitimate users behind that egress IP; split by real source IP at the gateway layer when allowed.
+- When deployed behind multiple instances without gateway rate limiting, attackers can rotate instances to bypass part of the limits; this is a known boundary of this decision. During the lock period, legitimate logins for that IP + username are rejected for 5 minutes, and must wait for the lock to expire or log in from another source.
+- `/api/admin/session` is still allowed under the anonymous contract; rate limiting and audit execute inside the login handler, without changing the path rules of the authentication middleware.
