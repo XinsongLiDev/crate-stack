@@ -4,9 +4,10 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 
 use axum::extract::Request;
-use axum::http::HeaderName;
-use axum::response::Response;
-use cratestack_common::{REQUEST_ID_HEADER, RequestId};
+use axum::http::{HeaderName, StatusCode, header};
+use axum::middleware::Next;
+use axum::response::{IntoResponse, Response};
+use cratestack_common::{AppError, ErrorCode, REQUEST_ID_HEADER, RequestId};
 use tower::{Layer, Service};
 
 tokio::task_local! {
@@ -19,6 +20,88 @@ pub fn current_request_id() -> RequestId {
     CURRENT_REQUEST_ID
         .try_with(Clone::clone)
         .unwrap_or_else(|_| RequestId::generate())
+}
+
+/// 提取器拒绝响应的最大可读长度；Axum 的拒绝文本很短，超过说明不是提取器拒绝。
+const REJECTION_BODY_LIMIT: usize = 64 * 1024;
+
+/// 把 Axum 提取器（`Json` / `Query` / `Path` 等）的纯文本拒绝统一成项目错误模型。
+///
+/// 业务处理器大量直接使用 `Json<T>`、`Query<T>`、`Path<T>`，其拒绝响应默认是
+/// `text/plain` 且不带 `requestId`。这里在请求链路 ID 作用域内按状态码与媒体类型识别
+/// 这类响应：管理端接口改成统一 `ApiResult` JSON 错误体，Cargo 协议接口改成
+/// `{"errors":[{"detail":"..."}]}` 原生错误体。
+pub async fn normalize_extractor_rejections(req: Request, next: Next) -> Response {
+    let path = req.uri().path().to_owned();
+    let response = next.run(req).await;
+    if !path.starts_with("/api/") || !is_extractor_rejection_status(response.status()) {
+        return response;
+    }
+    let is_plain_text = response
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value.starts_with("text/plain"));
+    if !is_plain_text {
+        return response;
+    }
+    let (parts, body) = response.into_parts();
+    let bytes = match axum::body::to_bytes(body, REJECTION_BODY_LIMIT).await {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            tracing::warn!(%error, path = %path, "读取提取器拒绝响应失败");
+            return crate::error::internal_error_response();
+        }
+    };
+    let detail = String::from_utf8_lossy(&bytes).trim().to_owned();
+    let message = rejection_message(parts.status);
+    tracing::warn!(
+        status = parts.status.as_u16(),
+        path = %path,
+        detail = %detail,
+        "请求参数提取失败"
+    );
+    if is_cargo_native_path(&path) {
+        let body = cratestack_cargo::CargoErrorResponse::new(message);
+        return (parts.status, axum::Json(body)).into_response();
+    }
+    crate::error::render(&AppError::with_message(
+        ErrorCode::ValidationFailed,
+        message,
+    ))
+}
+
+/// 判断状态码是否可能来自请求提取器拒绝。
+fn is_extractor_rejection_status(status: StatusCode) -> bool {
+    matches!(
+        status,
+        StatusCode::BAD_REQUEST
+            | StatusCode::PAYLOAD_TOO_LARGE
+            | StatusCode::UNSUPPORTED_MEDIA_TYPE
+            | StatusCode::UNPROCESSABLE_ENTITY
+    )
+}
+
+/// 判断路径是否属于需要 Cargo 原生错误体的协议端点。
+///
+/// `/api/cargo/{registry}/versions` 与 `/api/cargo/{registry}/indexes/rebuild` 是
+/// 挂在同一前缀下的管理端接口，仍使用统一 `ApiResult` 错误体。
+fn is_cargo_native_path(path: &str) -> bool {
+    if !path.starts_with("/api/cargo/") {
+        return false;
+    }
+    let normalized = path.trim_end_matches('/');
+    !normalized.ends_with("/versions") && !normalized.ends_with("/indexes/rebuild")
+}
+
+/// 将提取器拒绝状态码转成稳定的中文提示。
+fn rejection_message(status: StatusCode) -> &'static str {
+    match status {
+        StatusCode::PAYLOAD_TOO_LARGE => "请求体超过大小限制",
+        StatusCode::UNSUPPORTED_MEDIA_TYPE => "请求体媒体类型不受支持",
+        StatusCode::UNPROCESSABLE_ENTITY => "请求体字段无法解析",
+        _ => "请求参数无法解析",
+    }
 }
 
 /// 请求链路 ID 中间件层。

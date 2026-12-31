@@ -46,9 +46,10 @@ const CARGO_PROTOCOL_PREFIX: &str = "/api/cargo/";
 
 /// 全局单请求超时跳过的路径前缀。
 ///
-/// 前四个前缀由 `chunk_upload.request_timeout_ms` 单独计时，`/api/local-scans`
-/// 由 `local_scan.sync_request_timeout_ms` 单独计时，公开代理/协议前缀与元数据预检
-/// 交由代理端点自身的超时兜底。
+/// `/api/chunk-uploads`、`/api/rustup-repositories`、`/api/cargo-repositories`、
+/// `/api/repositories` 与 `/api/cargo/` 由 `chunk_upload.request_timeout_ms` 单独计时，
+/// `/api/local-scans` 由 `local_scan.sync_request_timeout_ms` 单独计时，公开代理前缀与
+/// 元数据预检交由代理端点自身的超时兜底。
 pub const GLOBAL_TIMEOUT_EXCLUDED_PREFIXES: [&str; 9] = [
     CHUNK_UPLOAD_PREFIX,
     RUSTUP_UPLOAD_PREFIX,
@@ -100,7 +101,7 @@ pub fn build_routes(state: Arc<AppState>) -> Router {
     let upload_timeout = upload_timeout_layer(&state);
     // Cargo 原生协议路由单独套 Cargo token 认证，与管理端会话 Cookie 完全分离。
     // 发布端点按 Cargo 协议约束单独放开请求体上限：元数据 1 MiB + crate 256 MiB。
-    let cargo = routes::cargo::routes()
+    let mut cargo = routes::cargo::routes()
         .layer(DefaultBodyLimit::max(
             usize::try_from(MAX_METADATA_BYTES + MAX_CRATE_BYTES + 8).unwrap_or(usize::MAX),
         ))
@@ -108,6 +109,11 @@ pub fn build_routes(state: Arc<AppState>) -> Router {
             Arc::clone(&state),
             crate::cargo_auth::cargo_auth,
         ));
+    // `/api/cargo/**` 被全局超时跳过，冷缓存回源大文件仍需请求预算约束，沿用分片上传的
+    // `chunk_upload.request_timeout_ms`（默认 300 秒，0 表示不限制）。
+    if let Some(timeout) = upload_timeout.clone() {
+        cargo = cargo.layer(timeout);
+    }
     // Cargo 仓库离线包导入与打包需要大请求体，按配置覆盖 axum 默认的 2 MiB 上限。
     // 与 rustup 上传同理必须叠加专用超时，否则全局跳过该前缀后长请求无任何超时。
     let mut cargo_repository = routes::cargo_repository::routes().layer(
@@ -224,6 +230,9 @@ pub fn with_configured_layers(
         Some(layer) => router.layer(layer),
         None => router,
     };
+    let router = router.layer(axum::middleware::from_fn(
+        crate::middleware::normalize_extractor_rejections,
+    ));
     let router = router.layer(CatchPanicLayer::custom(|_| {
         error::internal_error_response()
     }));
@@ -307,6 +316,18 @@ pub fn with_admin_auth(router: Router, auth: AdminAuth) -> Router {
 mod tests {
     use super::*;
 
+    #[derive(serde::Deserialize)]
+    struct RequiredPayload {
+        #[allow(dead_code)]
+        name: String,
+    }
+
+    async fn required_payload_handler(
+        axum::Json(_payload): axum::Json<RequiredPayload>,
+    ) -> &'static str {
+        "ok"
+    }
+
     async fn slow_scan_handler() -> &'static str {
         tokio::time::sleep(Duration::from_millis(300)).await;
         "late"
@@ -340,5 +361,45 @@ mod tests {
         config.local_scan.sync_request_timeout_ms = 0;
         let state = AppState::new(config);
         assert!(local_scan_timeout_layer(&state).is_none());
+    }
+
+    #[tokio::test]
+    async fn extractor_rejections_use_unified_error_body() {
+        let app = Router::new().route(
+            "/api/test/payload",
+            axum::routing::post(required_payload_handler),
+        );
+        let server =
+            axum_test::TestServer::new(with_common_layers(app)).expect("测试服务器应可创建");
+        let response = server
+            .post("/api/test/payload")
+            .json(&serde_json::json!({}))
+            .await;
+        response.assert_status_bad_request();
+        let body: serde_json::Value = response.json();
+        assert_eq!(body["code"], "40008");
+        assert!(
+            body["requestId"]
+                .as_str()
+                .is_some_and(|value| !value.is_empty())
+        );
+    }
+
+    #[tokio::test]
+    async fn cargo_extractor_rejections_use_native_error_body() {
+        let app = Router::new().route(
+            "/api/cargo/demo/api/v1/crates/new",
+            axum::routing::post(required_payload_handler),
+        );
+        let server =
+            axum_test::TestServer::new(with_common_layers(app)).expect("测试服务器应可创建");
+        let response = server
+            .post("/api/cargo/demo/api/v1/crates/new")
+            .json(&serde_json::json!({}))
+            .await;
+        response.assert_status(axum::http::StatusCode::UNPROCESSABLE_ENTITY);
+        let body: serde_json::Value = response.json();
+        assert!(body["errors"][0]["detail"].is_string());
+        assert!(body.get("code").is_none());
     }
 }

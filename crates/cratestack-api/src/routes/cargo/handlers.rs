@@ -404,10 +404,6 @@ pub(super) async fn publish(
     if let Err(error) = ensure_direct_upload_allowed(&state).await {
         return cargo_error(error);
     }
-    let _publish_permit = match state.try_cargo_publish_permit() {
-        Some(permit) => permit,
-        None => return cargo_error(AppError::new(ErrorCode::CargoPublishConcurrencyLimit)),
-    };
     let database = match state.require_database() {
         Ok(database) => database.clone(),
         Err(error) => return cargo_error(error),
@@ -440,10 +436,16 @@ pub(super) async fn publish(
     let published_crate = event_name
         .as_deref()
         .and_then(|name| cratestack_cargo::CargoIndexPath::parse_crate_name(name).ok());
-    match service
+    // 并发许可只覆盖发布事务本身：读取请求体与投递 Webhook 不占用数据库连接配额。
+    let publish_permit = match state.try_cargo_publish_permit() {
+        Some(permit) => permit,
+        None => return cargo_error(AppError::new(ErrorCode::CargoPublishConcurrencyLimit)),
+    };
+    let published = service
         .publish(&registry_code, payload, login.as_deref())
-        .await
-    {
+        .await;
+    drop(publish_permit);
+    match published {
         Ok(response) => {
             if let (Some(index), Some(crate_name)) =
                 (state.cargo_index(), published_crate.as_deref())
