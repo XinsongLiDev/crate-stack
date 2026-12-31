@@ -6,10 +6,8 @@
 
 ## 规则
 
-- 枚举在 JSON、数据库、跨服务传输中**一律使用稳定 `int code`**，禁止持久化或传输枚举名称。
-- 已发布的 code 不可修改、不可复用；废弃枚举保留 code 并标注废弃。
-- Rust 侧使用 `#[repr(i32)]` 枚举 + `TryFrom<i32>`，转换失败返回 `AppError`。
-- 数据库列使用 `INTEGER`，不使用 PG enum 类型。
+- 枚举在 JSON、数据库、跨服务传输中**一律使用稳定 `int code`**，禁止持久化或传输枚举名称；已发布的 code 不可修改、不可复用，废弃枚举保留 code 并标注废弃。
+- Rust 侧使用 `#[repr(i32)]` 枚举并提供 `from_code(i32)` 解析（未知值返回 `None` 或 `AppError`）；数据库列使用 `INTEGER`，不使用 PG enum 类型。
 
 ## 取值表
 
@@ -20,16 +18,10 @@
 | `AccessLevel` | ANONYMOUS=0, VIEWER=1, OPERATOR=2, SUPER_ADMIN=3 |
 | `AdminRole` | SUPER_ADMIN=1, OPERATOR=2, VIEWER=3 |
 
-- `AccessLevel` 是「请求需要多高权限」与「当前账号拥有多高权限」的统一刻度，数值越大权限越高，
-  比较用 `allows`（拥有级别 ≥ 需要级别）。级别只决定**页面入口**与前端菜单裁剪。
-- `AdminRole` 是配置文件里 `users[].role` 的取值，映射到内置角色编码
-  `super_admin` / `operator` / `viewer`；数据库中的角色以 `admin_role.code` 为准，可以是任意自定义编码。
+- `AccessLevel` 是「请求需要多高权限」与「当前账号拥有多高权限」的统一刻度，数值越大权限越高，比较用 `allows`（拥有级别 ≥ 需要级别），级别只决定**页面入口**与前端菜单裁剪。
+- `AdminRole` 是配置文件 `users[].role` 的取值，映射到内置角色编码 `super_admin` / `operator` / `viewer`；数据库角色以 `admin_role.code` 为准，可以是任意自定义编码。
 
-`Permission` 不是落库枚举，而是由稳定 int code 组成的权限目录，按域分段：
-100 仓库与代理、200 Cargo、300 Rustup、400 运维、500 配置与集成、600 用户与角色；
-新增权限只能在对应域末位追加，禁止插入中间或复用已废弃编号。
-完整 code 表、`categoryCode` 分组、内置角色权限集合与「路径 → 权限」映射见
-[auth.md](auth.md) 第 2 节。
+`Permission` 不是落库枚举，而是由稳定 int code 组成的权限目录，按域分段：100 仓库与代理、200 Cargo、300 Rustup、400 运维、500 配置与集成、600 用户与角色；新增权限只能在对应域末位追加，禁止插入中间或复用已废弃编号。完整 code 表、`categoryCode` 分组、内置角色权限集合与「路径 → 权限」映射见 [auth.md](auth.md) 第 2 节。
 
 ### 仓库与制品
 
@@ -100,13 +92,11 @@
 | `WebhookEventType` | CRATE_PUBLISHED=1, CRATE_YANKED=2, CRATE_UNYANKED=3, OWNER_ADDED=4, OWNER_REMOVED=5 |
 | `WebhookDeliveryStatus` | PENDING=1, DELIVERING=2, SUCCEEDED=3, FAILED=4 |
 
-`WebhookEventType` 的协议名称（`X-CrateStack-Event` 请求头取值）依次为 `crate.published`、`crate.yanked`、
-`crate.unyanked`、`owner.added`、`owner.removed`；数字 code 用于数据库 `webhook_delivery.event_type`
-与订阅的 `events` 数组，协议名称仅出现在 HTTP 头，两者不可互换。
+`WebhookEventType` 的协议名称（`X-CrateStack-Event` 请求头取值）依次为 `crate.published`、`crate.yanked`、`crate.unyanked`、`owner.added`、`owner.removed`；数字 code 用于数据库 `webhook_delivery.event_type` 与订阅的 `events` 数组，协议名称仅出现在 HTTP 头，两者不可互换。
 
 ## 新增枚举流程
 
 1. 在本文档登记名称与 code。
-2. 在 `cratestack-common/src/enums/` 增加 `#[repr(i32)]` 定义与 `TryFrom<i32>`。
+2. 在对应 crate 的协议模块增加 `#[repr(i32)]` 定义与 `from_code` 解析（管理端级别/角色/权限在 `crates/cratestack-common/src/auth.rs` 与 `permission.rs`，业务枚举在各自域 crate）。
 3. 数据库列使用 `INTEGER`，迁移脚本只加列不加约束枚举。
 4. 若属于破坏性变更，必须新增 ADR。
