@@ -21,6 +21,14 @@
 | 导入导出 | Cargo 仓库包、rustup 快照包的多卷导入导出 |
 | 运维管理 | 任务队列、本地扫描、仪表盘、系统环境探测 |
 
+## 项目背景与维护说明
+
+ 2022 年开始接触 Rust 后，一直觉得本地和内网环境下的开发体验不够友好。尤其是多人协作时，工具链、第三方依赖和索引同步往往各搞一套，缺少统一方案；现有工具大多偏向 Cargo 仓库管理，对 rustup 工具链和内网场景的支持都比较有限，因此我开始开发这个项目。
+
+项目在 2025 年先实现过一版 Java 版本，但体验不够理想；现在借助 AI 完成了向 Rust 的全面迁移。目前大部分功能已经稳定，欢迎大家提交 Issue、PR 或参与共建。由于平时上班无法开发，我只能利用下班时间维护，响应和改动会比较慢，感谢理解。
+
+> 说明：项目中的 `tools/` 与 Python 脚本首次运行需要自行准备代理访问外网，用于下载并缓存依赖；依赖缓存到本地后，后续执行不再需要代理。
+
 ## 快速开始
 
 ~~~bash
@@ -78,6 +86,14 @@ npx vue-tsc --noEmit
 ## 发行包
 
 支持 Linux（glibc / musl，x86_64 与 aarch64）与 Windows（GNU，x64 与 ARM64）共 6 个目标。可用 `tools/build.py` 或 `scripts/package.sh` / `scripts/package.ps1` 配合 `.github/workflows/release.yml` 产出，详见 [docs/operations/packaging.md](docs/operations/packaging.md) 与 [tools/README.md](tools/README.md)。
+
+## 支持项目
+
+说句实在话，本人只是个穷「吗喽」，背着房贷，快吃不起饭了，Token 也快烧不动了。如果你觉得 CrateStack 对你有帮助，欢迎扫码请作者喝杯咖啡；也欢迎直接提 Issue 或 PR 一起完善项目，感谢每一份支持！
+
+| 微信支付 | 支付宝 |
+| :---: | :---: |
+| <img src="docs/assets/donation/wechat-pay.png" alt="微信支付收款码" width="260" /> | <img src="docs/assets/donation/alipay.jpg" alt="支付宝收款码" width="260" /> |
 
 ## 许可证
 

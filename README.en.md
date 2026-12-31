@@ -21,6 +21,14 @@ Enterprise-grade Rust dependency repository platform providing a private Cargo r
 | Import/export | Multi-volume import/export of Cargo repository bundles and rustup snapshot bundles |
 | Operations management | Task queue, local scanning, dashboard, system environment probing |
 
+## Background and maintenance notes
+
+CrateStack grew out of a pain point I have long experienced: since I first touched Rust in 2022, I have found local and intranet development support far from friendly. Especially when multiple developers work together, toolchains, third-party dependencies, and index synchronization tend to be set up separately, with no unified solution; existing tools mostly focus on Cargo registry management and offer limited support for rustup toolchains and intranet scenarios. That is why I started this project.
+
+The project first had a Java implementation in 2025, but the experience was not good enough; this year I migrated the whole project to Rust with the help of AI. Most features are stable now, and issues, PRs, and contributions are welcome. Since I cannot develop during my day job, I only have time after work, so responses and changes may be slow; thank you for your understanding.
+
+> Note: the `tools/` directory and Python scripts require your own proxy for the first run to download and cache external dependencies; once cached locally, later runs do not need the proxy.
+
 ## Quick start
 
 ~~~bash
@@ -78,6 +86,14 @@ npx vue-tsc --noEmit
 ## Release packages
 
 Supports 6 targets in total: Linux (glibc / musl, x86_64 and aarch64) and Windows (GNU, x64 and ARM64). They can be produced with `tools/build.py` or `scripts/package.sh` / `scripts/package.ps1` together with `.github/workflows/release.yml`; see [docs/en/operations/packaging.md](docs/en/operations/packaging.md) and [tools/README.en.md](tools/README.en.md) for details.
+
+## Supporting the project
+
+To be honest, I am just a broke "monkey" with a mortgage, barely able to afford meals, and my token budget is running out too. If CrateStack helps you, you are welcome to scan the QR code below and buy the author a coffee; issues and PRs are just as welcome. Thank you for every bit of support!
+
+| WeChat Pay | Alipay |
+| :---: | :---: |
+| <img src="docs/assets/donation/wechat-pay.png" alt="WeChat Pay QR code" width="260" /> | <img src="docs/assets/donation/alipay.jpg" alt="Alipay QR code" width="260" /> |
 
 ## License
 
