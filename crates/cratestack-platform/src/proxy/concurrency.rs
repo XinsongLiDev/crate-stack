@@ -3,7 +3,7 @@
 //! 每个代理端点（按协议类型、端点类型与上游根隔离）有可调整的并发上限，
 //! 全进程再按 Cargo 与 rustup 两类能力各持有一个公平信号量。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -226,14 +226,24 @@ fn endpoint_max_concurrency(endpoint: &EffectiveProxyEndpoint) -> usize {
     }
 }
 
-/// 进程内正在下载的缓存路径集合。
+/// 进程内正在下载与正在清理的缓存路径。
 ///
-/// 清理任务据此跳过正在写入的
-/// 缓存文件，避免删掉即将被回源结果替换的中间文件。
+/// 清理任务在删除文件前先取得路径的独占删除权，下载端登记活跃路径时若遇到
+/// 正在删除的同路径会等待其结束，避免删掉刚回源落盘的新文件或写到已删除路径。
 #[derive(Debug, Default)]
 pub struct ActiveCachePaths {
+    /// 活跃下载与删除中的路径状态。
+    inner: Mutex<ActiveCacheState>,
+    /// 删除权释放时唤醒等待登记的下载。
+    notify: Notify,
+}
+
+#[derive(Debug, Default)]
+struct ActiveCacheState {
     /// 每个规范化路径当前持有守卫的数量；同一路径的并发下载不会互相清除保护。
-    inner: Mutex<std::collections::HashMap<String, usize>>,
+    active: HashMap<String, usize>,
+    /// 正在被清理删除的路径。
+    deleting: HashSet<String>,
 }
 
 impl ActiveCachePaths {
@@ -246,12 +256,55 @@ impl ActiveCachePaths {
     pub fn insert(self: &Arc<Self>, key: &str) -> ActiveCachePathGuard {
         let normalized = super::cache::normalize_path_key(key).unwrap_or_default();
         if !normalized.is_empty() {
-            *self.lock().entry(normalized.clone()).or_insert(0) += 1;
+            *self.lock().active.entry(normalized.clone()).or_insert(0) += 1;
         }
         ActiveCachePathGuard {
             owner: Arc::clone(self),
             key: normalized,
         }
+    }
+
+    /// 登记一个活跃路径；若同路径正在被清理删除则等待删除结束。
+    pub async fn mark_active(self: &Arc<Self>, key: &str) -> ActiveCachePathGuard {
+        let normalized = super::cache::normalize_path_key(key).unwrap_or_default();
+        if normalized.is_empty() {
+            return ActiveCachePathGuard {
+                owner: Arc::clone(self),
+                key: normalized,
+            };
+        }
+        loop {
+            let notified = self.notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            {
+                let mut state = self.lock();
+                if !state.deleting.contains(&normalized) {
+                    *state.active.entry(normalized.clone()).or_insert(0) += 1;
+                    return ActiveCachePathGuard {
+                        owner: Arc::clone(self),
+                        key: normalized,
+                    };
+                }
+            }
+            notified.await;
+        }
+    }
+
+    /// 尝试取得路径的独占删除权；已有活跃下载或另一清理任务时返回 None。
+    pub fn try_claim_deletion(self: &Arc<Self>, key: &str) -> Option<ActiveCacheDeletionGuard> {
+        let normalized = super::cache::normalize_path_key(key).ok()?;
+        if normalized.is_empty() {
+            return None;
+        }
+        let mut state = self.lock();
+        if state.active.contains_key(&normalized) || !state.deleting.insert(normalized.clone()) {
+            return None;
+        }
+        Some(ActiveCacheDeletionGuard {
+            owner: Arc::clone(self),
+            key: normalized,
+        })
     }
 
     /// 按缓存键移除一份登记。
@@ -266,20 +319,20 @@ impl ActiveCachePaths {
     /// 判断该相对路径是否正在下载。
     pub fn contains(&self, key: &str) -> bool {
         super::cache::normalize_path_key(key)
-            .is_ok_and(|normalized| self.lock().contains_key(&normalized))
+            .is_ok_and(|normalized| self.lock().active.contains_key(&normalized))
     }
 
     /// 当前登记数量（按路径去重）。
     pub fn len(&self) -> usize {
-        self.lock().len()
+        self.lock().active.len()
     }
 
     fn release(&self, normalized: &str) {
         let mut guard = self.lock();
-        if let Some(count) = guard.get_mut(normalized) {
+        if let Some(count) = guard.active.get_mut(normalized) {
             *count -= 1;
             if *count == 0 {
-                guard.remove(normalized);
+                guard.active.remove(normalized);
             }
         }
     }
@@ -289,7 +342,7 @@ impl ActiveCachePaths {
         self.len() == 0
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, std::collections::HashMap<String, usize>> {
+    fn lock(&self) -> std::sync::MutexGuard<'_, ActiveCacheState> {
         match self.inner.lock() {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
@@ -310,6 +363,23 @@ impl Drop for ActiveCachePathGuard {
             return;
         }
         self.owner.release(&self.key);
+    }
+}
+
+/// 清理任务的路径独占删除权，Drop 时释放并唤醒等待登记的下载。
+#[derive(Debug)]
+pub struct ActiveCacheDeletionGuard {
+    owner: Arc<ActiveCachePaths>,
+    key: String,
+}
+
+impl Drop for ActiveCacheDeletionGuard {
+    fn drop(&mut self) {
+        {
+            let mut state = self.owner.lock();
+            state.deleting.remove(&self.key);
+        }
+        self.owner.notify.notify_waiters();
     }
 }
 
@@ -560,6 +630,43 @@ mod tests {
         assert_eq!(active.len(), 1);
         drop(guard);
         assert!(!active.contains("cargo/proxy-cache/hosted/a/1.crate"));
+        assert!(active.is_empty());
+    }
+
+    #[tokio::test]
+    async fn deletion_claim_blocks_new_active_paths_until_released() {
+        let active = Arc::new(ActiveCachePaths::new());
+        let guard = active.insert("cargo/proxy-cache/hosted/a/1.crate");
+        assert!(
+            active
+                .try_claim_deletion("cargo/proxy-cache/hosted/a/1.crate")
+                .is_none()
+        );
+        drop(guard);
+
+        let deletion = active
+            .try_claim_deletion("cargo/proxy-cache/hosted/a/1.crate")
+            .expect("无活跃下载时必须能取得删除权");
+        assert!(
+            active
+                .try_claim_deletion("cargo/proxy-cache/hosted/a/1.crate")
+                .is_none()
+        );
+
+        let waiter = {
+            let active = Arc::clone(&active);
+            tokio::spawn(async move {
+                let _guard = active
+                    .mark_active("cargo/proxy-cache/hosted/a/1.crate")
+                    .await;
+                42
+            })
+        };
+        tokio::task::yield_now().await;
+        assert!(!waiter.is_finished(), "删除期间新下载必须等待");
+        assert!(active.is_empty());
+        drop(deletion);
+        assert_eq!(waiter.await.expect("等待任务不应 panic"), 42);
         assert!(active.is_empty());
     }
 

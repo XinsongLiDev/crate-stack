@@ -137,3 +137,64 @@ async fn find_propagates_database_error_instead_of_reporting_a_miss() {
 
     let _ = std::fs::remove_dir_all(root.parent().expect("临时目录"));
 }
+
+/// 清理按旧快照条件删除时必须匹配当前元数据，不能删掉并发刷新后的条目。
+#[tokio::test]
+async fn conditional_delete_rejects_stale_snapshot() {
+    let (config, database, root) = prepare().await;
+    let storage = LocalStorage::new(&root, false);
+    let service = ProxyCacheMetadataService::new(
+        database.clone(),
+        storage.clone(),
+        config.proxy.cache.last_access_update_interval_ms,
+    );
+    let request = request();
+    let relative = request.cache_relative_path();
+    let full = storage.resolve(&relative).expect("解析缓存路径失败");
+    std::fs::create_dir_all(full.parent().expect("缓存父目录")).expect("创建缓存目录失败");
+    std::fs::write(&full, b"crate-bytes").expect("写入缓存文件失败");
+    let stored =
+        StoredObject::new(&relative, 11u64, "ab".repeat(32)).expect("构造 StoredObject 失败");
+    service
+        .record_ready(&request, &stored, None::<&UpstreamMetadata>, 1_800_000)
+        .await;
+    let stale = cratestack_infra::entity::proxy_cache_entry::Entity::find()
+        .one(&database)
+        .await
+        .expect("查询缓存条目失败")
+        .expect("缓存条目必须存在");
+    database
+        .execute_unprepared("UPDATE proxy_cache_entry SET last_access_at = last_access_at + 1")
+        .await
+        .expect("模拟并发刷新条目");
+    let fresh = cratestack_infra::entity::proxy_cache_entry::Entity::find()
+        .one(&database)
+        .await
+        .expect("查询缓存条目失败")
+        .expect("缓存条目必须存在");
+    assert!(
+        !service.delete_if_matches(&stale).await,
+        "陈旧快照不得删除条目"
+    );
+    assert_eq!(
+        cratestack_infra::entity::proxy_cache_entry::Entity::find()
+            .one(&database)
+            .await
+            .expect("查询缓存条目失败")
+            .map(|row| row.last_access_at),
+        Some(stale.last_access_at + 1),
+        "刷新后的条目必须保留"
+    );
+    assert!(
+        service.delete_if_matches(&fresh).await,
+        "匹配当前条目时删除成功"
+    );
+    assert!(
+        cratestack_infra::entity::proxy_cache_entry::Entity::find()
+            .one(&database)
+            .await
+            .expect("查询缓存条目失败")
+            .is_none()
+    );
+    let _ = std::fs::remove_dir_all(root.parent().expect("临时目录"));
+}

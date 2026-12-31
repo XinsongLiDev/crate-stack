@@ -130,6 +130,7 @@ data/
 - SHA-256 mtime 缓存同样以相对存储根的 `/` 路径作为持久化键；内存键附带存储根前缀，隔离同一进程内的多个存储实例。
 - SHA-256 mtime 缓存过期清理按每批 500 条循环删除 `last_accessed_at` 早于 30 天截止点的记录，只失效被删除条目的进程内缓存键，不再清空整个内存缓存；命中缓存会按小时节流刷新 `last_accessed_at`，避免仍在使用的文件被当作过期记录清理。
 - 删除文件必须先确认没有其他元数据引用同一 `storage_path`。
+- 代理缓存清理删除文件前先取得路径独占删除权并等待活跃下载结束，下载端登记活跃路径时若同路径正在清理则等待；元数据删除按 `id/updated_at/last_access_at/state/size_bytes` 条件匹配，陈旧清理快照不会删掉并发刷新后的条目，只有条件删除成功后才移除文件。
 - 同一内容按 SHA-256 去重时，只允许在 `artifact` 表登记一次（唯一索引 `uk_artifact_kind_sha256`）。
 - 重型导出（Cargo 仓库包、rustup 单卷/多卷包）在写文件前必须取得 `ExportCapacityGuard` 租约：并发许可由 `export_capacity.max_concurrent_jobs` 限制，空间校验要求可用空间不小于 `预计字节数 × safety_factor + min_free_bytes + 已预留字节数`，不满足分别返回 `40902` 与 `40903`。
 

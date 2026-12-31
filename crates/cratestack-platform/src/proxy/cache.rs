@@ -260,6 +260,25 @@ impl ProxyCacheMetadataService {
         }
     }
 
+    /// 仅当条目在读取后未被其它请求更新时删除，避免清理用陈旧快照删掉新写入的条目。
+    pub async fn delete_if_matches(&self, entry: &proxy_cache_entry::Model) -> bool {
+        let result = proxy_cache_entry::Entity::delete_many()
+            .filter(proxy_cache_entry::Column::Id.eq(entry.id))
+            .filter(proxy_cache_entry::Column::UpdatedAt.eq(entry.updated_at))
+            .filter(proxy_cache_entry::Column::LastAccessAt.eq(entry.last_access_at))
+            .filter(proxy_cache_entry::Column::State.eq(entry.state))
+            .filter(proxy_cache_entry::Column::SizeBytes.eq(entry.size_bytes))
+            .exec(&self.db)
+            .await;
+        match result {
+            Ok(outcome) => outcome.rows_affected == 1,
+            Err(error) => {
+                tracing::warn!(error = %error, id = entry.id, "条件删除代理缓存条目失败");
+                false
+            }
+        }
+    }
+
     /// 列出全部缓存条目，供清理任务遍历。
     pub async fn find_all(&self) -> Result<Vec<proxy_cache_entry::Model>, AppError> {
         proxy_cache_entry::Entity::find()

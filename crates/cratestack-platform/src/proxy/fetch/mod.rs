@@ -117,7 +117,7 @@ impl ProxyFetcher {
     ) -> Result<ProxyFetchResult, AppError> {
         let policy = request.policy(&self.config.proxy.cache);
         let relative = request.cache_relative_path();
-        let _active = self.mark_active(request);
+        let _active = self.mark_active(request).await;
         let cached = self.cached_file(&relative).await;
         let intranet = self.is_intranet().await;
         let endpoints = usable_endpoints(endpoints);
@@ -193,9 +193,10 @@ impl ProxyFetcher {
             .await
     }
 
-    /// 登记活跃缓存路径，供清理任务跳过正在写入的文件。
-    fn mark_active(&self, request: &ProxyCacheRequest) -> ActiveCachePathGuard {
-        self.runtime.active_paths().insert(&request.cache_key())
+    /// 登记活跃缓存路径；若清理任务正在删除同路径则等待其结束。
+    async fn mark_active(&self, request: &ProxyCacheRequest) -> ActiveCachePathGuard {
+        let active = self.runtime.active_paths();
+        active.mark_active(&request.cache_key()).await
     }
 
     /// 拉取上游文本，超过上限直接报错。

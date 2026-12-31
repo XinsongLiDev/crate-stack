@@ -299,6 +299,9 @@ impl ProxyCacheCleanupService {
             if modified >= cutoff {
                 continue;
             }
+            let Some(_deletion) = self.active_paths.try_claim_deletion(&relative) else {
+                continue;
+            };
             let size = remove_file(&absolute).await;
             report.orphan_files += 1;
             report.bytes_freed += size;
@@ -376,16 +379,20 @@ impl ProxyCacheCleanupService {
             self.metadata.delete(entry).await;
             return false;
         };
-        if self.active_paths.contains(&normalized)
-            || is_rustup_bootstrap_file(&normalized)
-            || referenced.contains(&normalized)
-        {
+        if is_rustup_bootstrap_file(&normalized) || referenced.contains(&normalized) {
+            return false;
+        }
+        // 与下载端互斥：删除期间新的同名下载会等待，避免删掉刚回源的新文件。
+        let Some(_deletion) = self.active_paths.try_claim_deletion(&normalized) else {
+            return false;
+        };
+        // 清理列表可能来自较早的读取；条目在期间被刷新时必须放弃，不能按旧快照删文件。
+        if !self.metadata.delete_if_matches(entry).await {
             return false;
         }
         let size = remove_file(&absolute).await;
         report.bytes_freed += size;
         tracing::debug!(id = entry.id, path = %normalized, reason, "删除代理缓存条目");
-        self.metadata.delete(entry).await;
         true
     }
 
