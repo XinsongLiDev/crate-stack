@@ -11,6 +11,7 @@ fn server(state: Arc<AppState>) -> TestServer {
 
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use axum::Router;
@@ -794,6 +795,135 @@ async fn full_mode_downloads_files_to_dist_cache() {
     snapshot.assert_status_ok();
     let snapshot: Value = snapshot.json();
     assert_eq!(snapshot["data"]["syncMode"].as_i64(), Some(3));
+}
+
+/// 同一版本重新同步时，批量合并必须更新变更包的元数据并重置其下载状态，
+/// 未变化包保持原样。
+#[tokio::test]
+async fn metadata_resync_updates_changed_package_files_in_batch() {
+    let Some((state, database, _root)) = prepare().await else {
+        return;
+    };
+    let first_rust = b"resync-rust-v1".to_vec();
+    let second_rust = b"resync-rust-v2-with-more-bytes".to_vec();
+    let rustfmt_payload = b"resync-rustfmt-v1".to_vec();
+    let first_rust_hash = sha256_hex(&first_rust);
+    let second_rust_hash = sha256_hex(&second_rust);
+    let second_rust_len = second_rust.len() as i64;
+    let calls = Arc::new(AtomicUsize::new(0));
+    let calls_for_handler = Arc::clone(&calls);
+    let root_url = upstream_with(move |base| {
+        let first = manifest_with_components(
+            &base,
+            &first_rust,
+            &[("rustfmt", rustfmt_payload.as_slice())],
+        );
+        let second = manifest_with_components(
+            &base,
+            &second_rust,
+            &[("rustfmt", rustfmt_payload.as_slice())],
+        );
+        move |path: String| {
+            if path == "dist/channel-rust-stable.toml" {
+                let index = calls_for_handler.fetch_add(1, Ordering::SeqCst);
+                let body = if index == 0 { &first } else { &second };
+                (200, body.clone().into_bytes())
+            } else {
+                (404, Vec::new())
+            }
+        }
+    })
+    .await;
+    let proxy_id = seed_rustup_proxy(&database, &root_url).await;
+    let server = server(Arc::clone(&state));
+
+    let created = create_task(
+        &server,
+        json!({
+            "version": "stable",
+            "mode": 1,
+            "proxySelectionMode": 2,
+            "proxyRepositoryIds": [proxy_id]
+        }),
+    )
+    .await;
+    created.assert_status_ok();
+    let first_task_id = created.json::<Value>()["data"]["id"]
+        .as_i64()
+        .expect("任务 ID");
+    let first_task = wait_for_status(&server, first_task_id, &[6, 7, 8]).await;
+    assert_eq!(first_task["data"]["status"].as_i64(), Some(6));
+    let snapshot_id = first_task["data"]["snapshotId"].as_i64().expect("快照 ID");
+
+    let rows = rustup_package_file::Entity::find()
+        .filter(rustup_package_file::Column::SnapshotId.eq(snapshot_id))
+        .all(&database)
+        .await
+        .expect("查询包文件失败");
+    let rust_row = rows
+        .iter()
+        .find(|row| row.package_name == "rust")
+        .expect("rust 包");
+    let rustfmt_row = rows
+        .iter()
+        .find(|row| row.package_name == "rustfmt")
+        .expect("rustfmt 包");
+    assert_eq!(rust_row.sha256.as_deref(), Some(first_rust_hash.as_str()));
+
+    let stale = rustup_package_file::ActiveModel {
+        id: Set(rust_row.id),
+        storage_path: Set(Some("stale/path".to_owned())),
+        status: Set(3),
+        retry_count: Set(2),
+        error_message: Set(Some("stale".to_owned())),
+        ..Default::default()
+    };
+    stale.update(&database).await.expect("写入陈旧下载状态失败");
+
+    let created = create_task(
+        &server,
+        json!({
+            "version": "stable",
+            "mode": 1,
+            "proxySelectionMode": 2,
+            "proxyRepositoryIds": [proxy_id]
+        }),
+    )
+    .await;
+    created.assert_status_ok();
+    let second_task_id = created.json::<Value>()["data"]["id"]
+        .as_i64()
+        .expect("任务 ID");
+    let second_task = wait_for_status(&server, second_task_id, &[6, 7, 8]).await;
+    assert_eq!(
+        second_task["data"]["status"].as_i64(),
+        Some(6),
+        "第二次元数据任务应成功：{second_task}"
+    );
+
+    let updated_rust = rustup_package_file::Entity::find_by_id(rust_row.id)
+        .one(&database)
+        .await
+        .expect("查询 rust 包失败")
+        .expect("rust 包应存在");
+    assert_eq!(
+        updated_rust.sha256.as_deref(),
+        Some(second_rust_hash.as_str())
+    );
+    assert_eq!(updated_rust.size_bytes, second_rust_len);
+    assert_eq!(updated_rust.status, 1);
+    assert_eq!(updated_rust.storage_path, None);
+    assert_eq!(updated_rust.retry_count, 0);
+    assert_eq!(updated_rust.error_message, None);
+
+    let untouched_rustfmt = rustup_package_file::Entity::find_by_id(rustfmt_row.id)
+        .one(&database)
+        .await
+        .expect("查询 rustfmt 包失败")
+        .expect("rustfmt 包应存在");
+    assert_eq!(untouched_rustfmt.sha256, rustfmt_row.sha256);
+    assert_eq!(untouched_rustfmt.size_bytes, rustfmt_row.size_bytes);
+    assert_eq!(untouched_rustfmt.updated_at, rustfmt_row.updated_at);
 }
 
 /// 任务完成后补拉额外组件：沿用源解析版本与代理、合并既有范围并复用已缓存文件。

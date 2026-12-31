@@ -24,7 +24,7 @@ use cratestack_platform::proxy::{
 use sea_orm::sea_query::Expr;
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, ConnectionTrait, DatabaseConnection, DatabaseTransaction,
-    EntityTrait, FromQueryResult, QueryFilter, Set, Statement,
+    DbBackend, EntityTrait, FromQueryResult, QueryFilter, Set, Statement, Value,
 };
 
 use crate::digest::normalize_hash;
@@ -532,10 +532,14 @@ where
     if !plan.inserts.is_empty() {
         changed = true;
     }
+    let mut updates: Vec<PackageFileUpdate> = Vec::with_capacity(plan.updates.len());
     for (row, file) in &plan.updates {
-        if merge_package_file(db, row, file, now).await? {
-            changed = true;
+        if let Some(update) = plan_package_file_update(row, file) {
+            updates.push(update);
         }
+    }
+    if batch_merge_package_files(db, &updates, now).await? {
+        changed = true;
     }
     // 新文件分块批量插入：一个 manifest 可含数百到数千个文件条目。
     for chunk in pending.chunks(SNAPSHOT_ROW_CHUNK) {
@@ -560,8 +564,8 @@ where
 
 /// 一次 manifest 合并相对既有快照的差异计划。
 ///
-/// 规划阶段只做纯内存计算（`by_url`/`seen` 各一次遍历），写入阶段再逐条落库：
-/// 去重与匹配都是 O(1) 哈希查找，整体复杂度 O(n + m)，不再是 O(n²)。
+/// 规划阶段只做纯内存计算（`by_url`/`seen` 各一次遍历），写入阶段按内容是否变化
+/// 分组后以 CASE 批量落库：去重与匹配都是 O(1) 哈希查找，整体复杂度 O(n + m)。
 struct PackageFilePlan<'a> {
     /// 需要新增的文件，顺序与 manifest 中出现顺序一致。
     inserts: Vec<&'a RustupManifestFile>,
@@ -631,15 +635,23 @@ fn is_canonical_package_file(file: &RustupManifestFile) -> bool {
     !target.is_empty() && target != "*" && file.file_name.contains(target)
 }
 
-async fn merge_package_file<C>(
-    db: &C,
+struct PackageFileUpdate {
+    id: i64,
+    package_name: String,
+    component_kind: String,
+    host_triple: String,
+    target_triple: String,
+    file_name: String,
+    available: bool,
+    sha256: Option<String>,
+    size_bytes: i64,
+    content_changed: bool,
+}
+
+fn plan_package_file_update(
     existing: &rustup_package_file::Model,
     incoming: &RustupManifestFile,
-    now: chrono::DateTime<chrono::FixedOffset>,
-) -> Result<bool, AppError>
-where
-    C: ConnectionTrait,
-{
+) -> Option<PackageFileUpdate> {
     let incoming_sha = normalize_hash(incoming.sha256.as_deref());
     let existing_sha = normalize_hash(existing.sha256.as_deref());
     let size_known = incoming.size_bytes > 0;
@@ -653,30 +665,178 @@ where
         || content_changed
         || existing.available != incoming.available;
     if !metadata_changed {
+        return None;
+    }
+    Some(PackageFileUpdate {
+        id: existing.id,
+        package_name: incoming.package_name.clone(),
+        component_kind: incoming.component_kind.clone(),
+        host_triple: incoming.host_triple.clone(),
+        target_triple: incoming.target_triple.clone(),
+        file_name: incoming.file_name.clone(),
+        available: incoming.available,
+        sha256: incoming_sha,
+        size_bytes: if size_known {
+            incoming.size_bytes
+        } else {
+            existing.size_bytes
+        },
+        content_changed,
+    })
+}
+
+const PACKAGE_FILE_UPDATE_CHUNK: usize = 200;
+
+fn bind_sql_value<T: Into<Value>>(
+    values: &mut Vec<Value>,
+    backend: DbBackend,
+    index: &mut usize,
+    value: T,
+) -> String {
+    *index += 1;
+    values.push(value.into());
+    placeholder_of(backend, *index)
+}
+
+fn case_clause<T, F>(
+    values: &mut Vec<Value>,
+    backend: DbBackend,
+    index: &mut usize,
+    column: &str,
+    rows: &[&PackageFileUpdate],
+    value_of: F,
+) -> String
+where
+    T: Into<Value>,
+    F: Fn(&PackageFileUpdate) -> T,
+{
+    let mut clause = format!("{column} = CASE id");
+    for row in rows {
+        let id_placeholder = bind_sql_value(values, backend, index, row.id);
+        let value_placeholder = bind_sql_value(values, backend, index, value_of(row));
+        clause.push_str(&format!(" WHEN {id_placeholder} THEN {value_placeholder}"));
+    }
+    clause.push_str(&format!(" ELSE {column} END"));
+    clause
+}
+
+/// 分块以 CASE 批量合并已有包文件行；内容变化的行同时重置下载状态。
+async fn batch_merge_package_files<C>(
+    db: &C,
+    updates: &[PackageFileUpdate],
+    now: chrono::DateTime<chrono::FixedOffset>,
+) -> Result<bool, AppError>
+where
+    C: ConnectionTrait,
+{
+    if updates.is_empty() {
         return Ok(false);
     }
-    let mut active = rustup_package_file::ActiveModel {
-        id: Set(existing.id),
-        package_name: Set(incoming.package_name.clone()),
-        component_kind: Set(incoming.component_kind.clone()),
-        host_triple: Set(Some(incoming.host_triple.clone())),
-        target_triple: Set(Some(incoming.target_triple.clone())),
-        file_name: Set(incoming.file_name.clone()),
-        available: Set(incoming.available),
-        updated_at: Set(now),
-        ..Default::default()
-    };
-    if size_known {
-        active.size_bytes = Set(incoming.size_bytes);
+    let backend = db.get_database_backend();
+    let reset: Vec<&PackageFileUpdate> = updates
+        .iter()
+        .filter(|update| update.content_changed)
+        .collect();
+    let preserve: Vec<&PackageFileUpdate> = updates
+        .iter()
+        .filter(|update| !update.content_changed)
+        .collect();
+    for (rows, clear_download_state) in [(&reset, true), (&preserve, false)] {
+        for chunk in rows.chunks(PACKAGE_FILE_UPDATE_CHUNK) {
+            let mut values: Vec<Value> = Vec::new();
+            let mut index = 0usize;
+            let mut assignments = vec![
+                case_clause(
+                    &mut values,
+                    backend,
+                    &mut index,
+                    "package_name",
+                    chunk,
+                    |row| row.package_name.clone(),
+                ),
+                case_clause(
+                    &mut values,
+                    backend,
+                    &mut index,
+                    "component_kind",
+                    chunk,
+                    |row| row.component_kind.clone(),
+                ),
+                case_clause(
+                    &mut values,
+                    backend,
+                    &mut index,
+                    "host_triple",
+                    chunk,
+                    |row| row.host_triple.clone(),
+                ),
+                case_clause(
+                    &mut values,
+                    backend,
+                    &mut index,
+                    "target_triple",
+                    chunk,
+                    |row| row.target_triple.clone(),
+                ),
+                case_clause(
+                    &mut values,
+                    backend,
+                    &mut index,
+                    "file_name",
+                    chunk,
+                    |row| row.file_name.clone(),
+                ),
+                case_clause(
+                    &mut values,
+                    backend,
+                    &mut index,
+                    "available",
+                    chunk,
+                    |row| row.available,
+                ),
+                case_clause(&mut values, backend, &mut index, "sha256", chunk, |row| {
+                    row.sha256.clone()
+                }),
+                case_clause(
+                    &mut values,
+                    backend,
+                    &mut index,
+                    "size_bytes",
+                    chunk,
+                    |row| row.size_bytes,
+                ),
+            ];
+            let now_placeholder = bind_sql_value(&mut values, backend, &mut index, now);
+            assignments.push(format!("updated_at = {now_placeholder}"));
+            if clear_download_state {
+                let status_placeholder = bind_sql_value(
+                    &mut values,
+                    backend,
+                    &mut index,
+                    PACKAGE_FILE_STATUS_PENDING,
+                );
+                assignments.push("storage_path = NULL".to_owned());
+                assignments.push(format!("status = {status_placeholder}"));
+                assignments.push("retry_count = 0".to_owned());
+                assignments.push("error_message = NULL".to_owned());
+            }
+            let mut sql = format!(
+                "UPDATE rustup_package_file SET {} WHERE id IN (",
+                assignments.join(", ")
+            );
+            for (position, row) in chunk.iter().enumerate() {
+                if position > 0 {
+                    sql.push(',');
+                }
+                let id_placeholder = bind_sql_value(&mut values, backend, &mut index, row.id);
+                sql.push_str(&id_placeholder);
+            }
+            sql.push(')');
+            db.execute_raw(Statement::from_sql_and_values(backend, sql, values))
+                .await
+                .map_err(map_db_error)?;
+        }
     }
-    active.sha256 = Set(incoming_sha.clone());
-    if content_changed {
-        active.storage_path = Set(None);
-        active.status = Set(PACKAGE_FILE_STATUS_PENDING);
-        active.retry_count = Set(0);
-        active.error_message = Set(None);
-    }
-    active.update(db).await.map_err(map_db_error)?;
     Ok(true)
 }
 
@@ -1300,6 +1460,23 @@ mod tests {
         assert_eq!(plan.updates.len(), 1);
         // 已下线的行不重复下线；丢失的可用行才需要更新。
         assert_eq!(plan.stale, vec![2]);
+    }
+
+    #[test]
+    fn plan_package_file_update_tracks_content_changes() {
+        let existing = sample_row(1, "https://static.rust-lang.org/dist/a.tar.gz", true);
+        let incoming = sample_file("https://static.rust-lang.org/dist/a.tar.gz", true);
+        let update = plan_package_file_update(&existing, &incoming).expect("metadata changed");
+        assert!(update.content_changed);
+        assert_eq!(update.id, 1);
+        assert_eq!(update.size_bytes, 1024);
+        assert!(update.sha256.is_some());
+
+        let mut unchanged = incoming.clone();
+        unchanged.sha256 = None;
+        unchanged.size_bytes = 0;
+        unchanged.file_name = existing.file_name.clone();
+        assert!(plan_package_file_update(&existing, &unchanged).is_none());
     }
 
     fn sample_entry(component: &str, available: bool) -> RustupManifestMatrixEntry {
