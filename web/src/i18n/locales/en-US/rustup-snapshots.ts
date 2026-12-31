@@ -47,5 +47,11 @@ export default {
   'rustup.snapshots.confirmDelete': 'Delete snapshot {version}? Its files will be removed as well.',
   'rustup.snapshots.deleteTitle': 'Delete snapshot',
   'rustup.snapshots.deleted': 'Deleted {count} files',
-  'rustup.snapshots.channelRequired': 'Select or enter a channel'
+  'rustup.snapshots.channelRequired': 'Select or enter a channel',
+  'rustup.snapshots.listLoadFailed': 'Failed to load snapshots',
+  'rustup.snapshots.filesLoadFailed': 'Failed to load snapshot files',
+  'rustup.snapshots.matrixLoadFailed': 'Failed to load target matrix',
+  'rustup.snapshots.detailLoadFailed': 'Failed to load snapshot detail',
+  'rustup.snapshots.promoteFailed': 'Failed to promote snapshot channel',
+  'rustup.snapshots.deleteFailed': 'Failed to delete snapshot',
 };

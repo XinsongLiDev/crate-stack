@@ -1,7 +1,8 @@
 import axios, { AxiosHeaders, type AxiosRequestConfig, type AxiosResponse } from 'axios';
 import { ElMessage } from 'element-plus';
 import { translate } from '@/i18n';
-import type { ApiResult, PageResult } from './types';
+import { isApiResult } from './apiResult';
+import type { PageResult } from './types';
 
 /** 后端问题详情响应（RFC 7807）。 */
 export interface ProblemDetail {
@@ -80,13 +81,19 @@ service.interceptors.response.use(
     if (body instanceof Blob || body instanceof ArrayBuffer) {
       return response;
     }
-    if (body && typeof body === 'object' && 'code' in body && 'data' in body) {
-      const result = body as ApiResult<unknown>;
+    if (isApiResult(body)) {
+      const result = body;
       if (result.code && result.code !== 'OK') {
         ElMessage.error(result.message || translate('common.requestFailed'));
-        return Promise.reject(new Error(result.message || result.code));
+        const failure = new Error(result.message || result.code) as Error & {
+          code?: string;
+          requestId?: string;
+        };
+        failure.code = result.code;
+        failure.requestId = result.requestId;
+        return Promise.reject(failure);
       }
-      return result.data;
+      return result.data ?? undefined;
     }
     return body;
   },
@@ -154,7 +161,20 @@ export function extractProblem(error: unknown): { code?: string; requestId?: str
       message: extractErrorMessage(payload, '')
     };
   }
-  return { message: (error as Error)?.message || '' };
+  const direct = error as { code?: string; requestId?: string; message?: string } | undefined;
+  return {
+    code: typeof direct?.code === 'string' ? direct.code : undefined,
+    requestId: typeof direct?.requestId === 'string' ? direct.requestId : undefined,
+    message: direct?.message || ''
+  };
+}
+
+/** 格式化错误提示：始终保底文案，有错误码或追踪号时一并展示，便于排障。 */
+export function formatProblem(error: unknown, fallback: string): string {
+  const problem = extractProblem(error);
+  const message = problem.message || fallback;
+  const details = [problem.code, problem.requestId].filter(Boolean).join(' / ');
+  return details ? `${message} (${details})` : message;
 }
 
 /** GET 请求。 */

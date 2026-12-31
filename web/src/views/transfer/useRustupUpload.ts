@@ -7,6 +7,7 @@
 import { computed } from 'vue';
 import { useIntervalFn } from '@vueuse/core';
 import { ElMessage } from 'element-plus';
+import { formatProblem } from '@/api/http';
 import {
   completeRustupImportSession,
   createRustupImportSession,
@@ -70,8 +71,14 @@ export function useRustupUpload(t: I18nT, state: RustupTransferState) {
   let importPollingInFlight = false;
   /** 当前正在轮询的导入任务 id，0 表示没有。 */
   let importPollingJobId = 0;
+  /** 连续轮询失败次数；偶发网络抖动不应永久停止轮询。 */
+  let importPollingFailures = 0;
+  const MAX_POLL_FAILURES = 5;
+  /** 续传记录刷新序号，防止切换仓库后旧响应覆盖新记录。 */
+  let resumeSequence = 0;
 
   async function refreshResumeRecord(): Promise<void> {
+    const sequence = ++resumeSequence;
     resumeRecord.value = null;
     resumeUploadedVolumes.value = [];
     resumeStale.value = false;
@@ -85,8 +92,14 @@ export function useRustupUpload(t: I18nT, state: RustupTransferState) {
     resumeRecord.value = record;
     try {
       const state = await fetchRustupImportSessionState(repositoryCode.value, record.uploadId);
+      if (sequence !== resumeSequence) {
+        return;
+      }
       resumeUploadedVolumes.value = state.uploadedVolumes;
     } catch {
+      if (sequence !== resumeSequence) {
+        return;
+      }
       // 会话已导入完成、被过期清理或仓库不匹配，记录不再可用。
       resumeStale.value = true;
       resumeUploadedVolumes.value = [];
@@ -161,6 +174,8 @@ export function useRustupUpload(t: I18nT, state: RustupTransferState) {
       uploadedVolumes.value = session.uploadedVolumes ?? [];
       rememberSession(session.uploadId);
       ElMessage.success(t('transfer.rustup.msg.sessionCreated'));
+    } catch (error) {
+      formError.value = formatProblem(error, t('transfer.rustup.msg.sessionCreateFailed'));
     } finally {
       sessionCreating.value = false;
     }
@@ -180,6 +195,8 @@ export function useRustupUpload(t: I18nT, state: RustupTransferState) {
       sessionManifest.value = session.manifest ?? null;
       rememberSession(session.uploadId);
       ElMessage.success(t('transfer.rustup.msg.sessionResumed'));
+    } catch (error) {
+      formError.value = formatProblem(error, t('transfer.rustup.msg.sessionResumeFailed'));
     } finally {
       sessionResuming.value = false;
     }
@@ -332,11 +349,10 @@ export function useRustupUpload(t: I18nT, state: RustupTransferState) {
       volumeUploadHint.value = '';
       ElMessage.success(t('transfer.rustup.msg.volumesUploaded'));
     } catch (error) {
-      const message = (error as Error)?.message ?? t('transfer.rustup.msg.volumesUploadFailed');
+      const message = formatProblem(error, t('transfer.rustup.msg.volumesUploadFailed'));
       volumeUploadHintType.value = 'warning';
       volumeUploadHint.value = message;
       ElMessage.error(message);
-      throw error;
     } finally {
       uploadingVolumes.value = false;
       volumeUploadAbort = null;
@@ -371,6 +387,7 @@ export function useRustupUpload(t: I18nT, state: RustupTransferState) {
 
   /** 会话导入任务到达终态后收尾：清理会话与本地续传记录。 */
   function finishSessionImport(success: boolean): void {
+    importPollingFailures = 0;
     // 导入已结束，服务端会话目录随之删除，本地记录同步清理。
     if (repositoryCode.value) {
       clearUploadResume(rustupUploadResumeScope(repositoryCode.value));
@@ -405,8 +422,13 @@ export function useRustupUpload(t: I18nT, state: RustupTransferState) {
         stopImportPolling();
         finishSessionImport(false);
       }
-    } catch {
-      stopImportPolling();
+      importPollingFailures = 0;
+    } catch (error) {
+      importPollingFailures += 1;
+      if (importPollingFailures >= MAX_POLL_FAILURES) {
+        stopImportPolling();
+        formError.value = formatProblem(error, t('transfer.rustup.msg.importPollingFailed'));
+      }
     }
   }
 
@@ -427,6 +449,7 @@ export function useRustupUpload(t: I18nT, state: RustupTransferState) {
   /** 启动导入任务轮询。 */
   function startImportPolling(jobId: number): void {
     importPollingJobId = jobId;
+    importPollingFailures = 0;
     importTimer.resume();
   }
 
@@ -442,6 +465,10 @@ export function useRustupUpload(t: I18nT, state: RustupTransferState) {
    * 大包导入耗时可达十几分钟，不能同步等待响应。
    */
   async function completeSession(): Promise<void> {
+    if (completing.value || importTaskRunning.value) {
+      return;
+    }
+    formError.value = '';
     completing.value = true;
     try {
       const task = await completeRustupImportSession(repositoryCode.value, sessionId.value);
@@ -450,6 +477,8 @@ export function useRustupUpload(t: I18nT, state: RustupTransferState) {
       stopImportPolling();
       startImportPolling(task.id);
       ElMessage.success(t('transfer.rustup.msg.importTaskCreated', { id: task.id }));
+    } catch (error) {
+      formError.value = formatProblem(error, t('transfer.rustup.msg.importSubmitFailed'));
     } finally {
       completing.value = false;
     }

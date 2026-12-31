@@ -4,6 +4,7 @@
 import { computed, reactive, ref, type Ref } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { ElMessage, ElMessageBox } from 'element-plus';
+import { formatProblem } from '@/api/http';
 import { downloadRustupCacheFile, fetchRustupCache, trimRustupCache } from '@/api/rustup';
 import type { RustupCacheEntry, TrimRustupCacheResponse } from '@/api/types';
 import {
@@ -22,6 +23,7 @@ export type RustupCacheDownloadingKey = Ref<string | null>;
 export function useRustupCacheEntries(downloadingKey: RustupCacheDownloadingKey) {
   const { t } = useI18n();
   const loading = ref(false);
+  const loadError = ref('');
   const trimming = ref(false);
   /** 裁剪前的字段级校验提示，紧邻裁剪操作区展示。 */
   const trimError = ref('');
@@ -33,21 +35,34 @@ export function useRustupCacheEntries(downloadingKey: RustupCacheDownloadingKey)
   const selectedIds = ref<number[]>([]);
   const lastTrim = ref<TrimRustupCacheResponse | null>(null);
   const query = reactive<CacheListFilter>({});
+  /** 列表加载请求序号，避免旧响应覆盖新筛选结果。 */
+  let loadSequence = 0;
 
   /** 当前筛选来源不是代理缓存时，按筛选条件裁剪没有意义。 */
   const trimFilterDisabled = computed(() => isTrimFilterDisabled(query.source));
 
   /** 加载缓存列表。 */
   async function load(): Promise<void> {
+    const sequence = ++loadSequence;
+    loadError.value = '';
     loading.value = true;
     try {
       const result = await fetchRustupCache(buildCacheListQuery(query, page.value, size.value));
+      if (sequence !== loadSequence) {
+        return;
+      }
       rows.value = result.page?.items ?? [];
       total.value = Number(result.page?.total ?? 0);
       summary.totalEntries = Number(result.summary?.totalEntries ?? 0);
       summary.totalBytes = Number(result.summary?.totalBytes ?? 0);
+    } catch (error) {
+      if (sequence === loadSequence) {
+        loadError.value = formatProblem(error, t('rustup.cache.listLoadFailed'));
+      }
     } finally {
-      loading.value = false;
+      if (sequence === loadSequence) {
+        loading.value = false;
+      }
     }
   }
 
@@ -101,11 +116,15 @@ export function useRustupCacheEntries(downloadingKey: RustupCacheDownloadingKey)
     }
     trimError.value = '';
     if (!payload.byFilter && !payload.dryRun) {
-      await ElMessageBox.confirm(
-        t('rustup.cache.deleteConfirm', { count: (payload.entryIds ?? []).length }),
-        t('rustup.cache.deleteTitle'),
-        { type: 'warning' }
-      );
+      try {
+        await ElMessageBox.confirm(
+          t('rustup.cache.deleteConfirm', { count: (payload.entryIds ?? []).length }),
+          t('rustup.cache.deleteTitle'),
+          { type: 'warning' }
+        );
+      } catch {
+        return;
+      }
     }
     trimming.value = true;
     try {
@@ -120,6 +139,8 @@ export function useRustupCacheEntries(downloadingKey: RustupCacheDownloadingKey)
         selectedIds.value = [];
         await load();
       }
+    } catch (error) {
+      trimError.value = formatProblem(error, t('rustup.cache.trimFailed'));
     } finally {
       trimming.value = false;
     }
@@ -181,6 +202,7 @@ export function useRustupCacheEntries(downloadingKey: RustupCacheDownloadingKey)
 
   return {
     loading,
+    loadError,
     trimming,
     trimError,
     rows,

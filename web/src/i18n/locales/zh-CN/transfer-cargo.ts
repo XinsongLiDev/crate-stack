@@ -142,5 +142,13 @@ export default {
   'transfer.cargo.task.downloadUnavailable': '任务完成后才能下载导出包',
   'transfer.cargo.pack.selectFilesHint': '请先选择要打包的 .crate 文件或目录',
   'transfer.cargo.pack.busyHint': '正在打包，请等待当前任务结束后再试',
-  'transfer.cargo.pack.taskFinished': '打包任务已结束，无需刷新'
+  'transfer.cargo.pack.taskFinished': '打包任务已结束，无需刷新',
+  'transfer.cargo.msg.downloadFailed': '下载失败',
+  'transfer.cargo.msg.repositoryLoadFailed': '加载仓库列表失败',
+  'transfer.cargo.msg.exportFailed': '导出失败',
+  'transfer.cargo.msg.taskCreateFailed': '创建导出任务失败',
+  'transfer.cargo.msg.taskRefreshFailed': '刷新导出任务失败',
+  'transfer.cargo.msg.packTaskCreateFailed': '创建打包任务失败',
+  'transfer.cargo.msg.packTaskRefreshFailed': '刷新打包任务失败',
+  'transfer.cargo.msg.packFailed': '打包失败',
 };

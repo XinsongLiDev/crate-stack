@@ -142,5 +142,13 @@ export default {
   'transfer.cargo.task.downloadUnavailable': 'The export bundle can be downloaded after the task completes',
   'transfer.cargo.pack.selectFilesHint': 'Select .crate files or a directory to pack first',
   'transfer.cargo.pack.busyHint': 'Packing is in progress; try again after it finishes',
-  'transfer.cargo.pack.taskFinished': 'The pack task has finished and no longer needs refresh'
+  'transfer.cargo.pack.taskFinished': 'The pack task has finished and no longer needs refresh',
+  'transfer.cargo.msg.downloadFailed': 'Download failed',
+  'transfer.cargo.msg.repositoryLoadFailed': 'Failed to load repositories',
+  'transfer.cargo.msg.exportFailed': 'Export failed',
+  'transfer.cargo.msg.taskCreateFailed': 'Failed to create export task',
+  'transfer.cargo.msg.taskRefreshFailed': 'Failed to refresh export task',
+  'transfer.cargo.msg.packTaskCreateFailed': 'Failed to create pack task',
+  'transfer.cargo.msg.packTaskRefreshFailed': 'Failed to refresh pack task',
+  'transfer.cargo.msg.packFailed': 'Packing failed',
 };

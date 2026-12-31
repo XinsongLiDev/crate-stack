@@ -71,5 +71,9 @@ export default {
   'rustup.cache.allSnapshots': '全部快照',
   'rustup.cache.serverPull': '服务端补齐当前范围缓存',
   'rustup.cache.serverPullSnapshotRequired': '请先选择快照，服务端按该快照当前范围补齐缺失缓存',
-  'rustup.cache.serverPullCreated': '已创建补齐缓存任务 #{id}'
+  'rustup.cache.serverPullCreated': '已创建补齐缓存任务 #{id}',
+  'rustup.cache.listLoadFailed': '加载缓存列表失败',
+  'rustup.cache.trimFailed': '裁剪缓存失败',
+  'rustup.cache.discoveryLoadFailed': '加载清单发现失败',
+  'rustup.cache.pullMissingFailed': '创建补齐缓存任务失败'
 };

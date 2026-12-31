@@ -8,7 +8,7 @@
       >
         <span class="field-inline">
           <span class="field-label">{{ t('transfer.cargo.repository') }}</span>
-          <el-select v-model="registryCode" filterable allow-create :placeholder="t('transfer.cargo.repositoryPlaceholder')" class="w-[240px]">
+          <el-select v-model="registryCode" filterable :placeholder="t('transfer.cargo.repositoryPlaceholder')" class="w-[240px]">
             <el-option
               v-for="item in cargoRepositories"
               :key="item.code"
@@ -540,6 +540,8 @@ const appStore = useAppStore();
 
 watch(activeTab, () => {
   formError.value = '';
+  importResult.value = null;
+  setImportResult.value = null;
 });
 
 const packActionLabel = computed(() =>

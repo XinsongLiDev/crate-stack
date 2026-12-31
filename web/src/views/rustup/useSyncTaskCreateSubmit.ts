@@ -6,6 +6,7 @@
 import { ref, type ComputedRef, type Ref } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { ElMessage } from 'element-plus';
+import { formatProblem } from '@/api/http';
 import {
   checkRustupMetadata,
   createRustupSyncTask,
@@ -17,6 +18,7 @@ import type {
   CreateRustupSyncRequest,
   RustupGroupResponse,
   RustupMetadataCheckResponse,
+  RustupPlatformResponse,
   RustupSnapshotSupplementPreviewView
 } from '@/api/types';
 import { resolveComponentScope } from './componentScope';
@@ -41,6 +43,10 @@ export interface UseSyncTaskCreateSubmitOptions {
   componentScope: Ref<string>;
   componentGroups: Ref<RustupGroupResponse[]>;
   platformScope: ComputedRef<PlatformScope>;
+  /** 当前已选平台列表。 */
+  platformSelection: Ref<string[]>;
+  /** 当前版本平台目录候选，用于校验已选平台未被静默丢弃。 */
+  getPlatformOptions: () => RustupPlatformResponse[];
   supplementMode: ComputedRef<boolean>;
   isSnapshotSupplement: ComputedRef<boolean>;
   sourceSnapshotId: () => number | null | undefined;
@@ -58,6 +64,8 @@ export function useSyncTaskCreateSubmit(options: UseSyncTaskCreateSubmitOptions)
 
   /** 提交中状态：避免重复创建任务。 */
   const creating = ref(false);
+  /** 预检或创建失败时在对话框内展示的完整错误。 */
+  const submitError = ref('');
   /** 字段级校验提示：代理仓库、组件范围与平台目录；就近展示在对应表单项下方。 */
   const proxyRepositoriesError = ref('');
   const componentScopeError = ref('');
@@ -68,16 +76,24 @@ export function useSyncTaskCreateSubmit(options: UseSyncTaskCreateSubmitOptions)
   /** 快照补拉范围预检结果。 */
   const snapshotPreview = ref<RustupSnapshotSupplementPreviewView | null>(null);
   const snapshotPreviewing = ref(false);
+  /** 预检请求序号：重置或重复点击时丢弃过期响应。 */
+  let precheckSequence = 0;
+  let snapshotPreviewSequence = 0;
 
   /** 清空所有字段级校验提示。 */
   function clearValidationErrors(): void {
     proxyRepositoriesError.value = '';
     componentScopeError.value = '';
     platformCatalogError.value = '';
+    submitError.value = '';
   }
 
   /** 重置预检结果与字段级校验提示。 */
   function resetSubmission(): void {
+    precheckSequence += 1;
+    snapshotPreviewSequence += 1;
+    prechecking.value = false;
+    snapshotPreviewing.value = false;
     precheck.value = null;
     snapshotPreview.value = null;
     clearValidationErrors();
@@ -91,6 +107,11 @@ export function useSyncTaskCreateSubmit(options: UseSyncTaskCreateSubmitOptions)
     }
     if (!isPlatformCatalogReady(options.getPlatformCatalogState())) {
       platformCatalogError.value = t('rustup.sync.platformCatalogRequired');
+      return false;
+    }
+    const optionTriples = new Set(options.getPlatformOptions().map((item) => item.triple));
+    if (options.platformSelection.value.some((triple) => !optionTriples.has(triple))) {
+      platformCatalogError.value = t('rustup.sync.platformSelectionInvalid');
       return false;
     }
     platformCatalogError.value = '';
@@ -108,16 +129,27 @@ export function useSyncTaskCreateSubmit(options: UseSyncTaskCreateSubmitOptions)
       return;
     }
     proxyRepositoriesError.value = '';
+    submitError.value = '';
+    const sequence = ++precheckSequence;
     prechecking.value = true;
     try {
-      precheck.value = await checkRustupMetadata({
+      const result = await checkRustupMetadata({
         ...(options.supplementMode.value ? {} : { channel: form.channel }),
         version: form.version || undefined,
         proxySelectionMode: form.proxySelectionMode,
         proxyRepositoryIds: form.proxySelectionMode === 2 ? form.proxyRepositoryIds : []
       });
+      if (sequence === precheckSequence) {
+        precheck.value = result;
+      }
+    } catch (error) {
+      if (sequence === precheckSequence) {
+        submitError.value = formatProblem(error, t('rustup.sync.precheckRequestFailed'));
+      }
     } finally {
-      prechecking.value = false;
+      if (sequence === precheckSequence) {
+        prechecking.value = false;
+      }
     }
   }
 
@@ -133,22 +165,37 @@ export function useSyncTaskCreateSubmit(options: UseSyncTaskCreateSubmitOptions)
       return;
     }
     componentScopeError.value = '';
+    submitError.value = '';
     if (!ensurePlatformCatalogReady()) {
       return;
     }
+    const sequence = ++snapshotPreviewSequence;
     snapshotPreviewing.value = true;
     try {
-      snapshotPreview.value = await previewRustupSnapshotSupplement(
+      const result = await previewRustupSnapshotSupplement(
         snapshotId,
         buildSupplementRequest(form, platformScope.value, components)
       );
+      if (sequence === snapshotPreviewSequence) {
+        snapshotPreview.value = result;
+      }
+    } catch (error) {
+      if (sequence === snapshotPreviewSequence) {
+        submitError.value = formatProblem(error, t('rustup.sync.snapshotPreviewFailed'));
+      }
     } finally {
-      snapshotPreviewing.value = false;
+      if (sequence === snapshotPreviewSequence) {
+        snapshotPreviewing.value = false;
+      }
     }
   }
 
   /** 创建同步任务或补拉任务。 */
   async function submitCreate(): Promise<void> {
+    if (creating.value) {
+      return;
+    }
+    submitError.value = '';
     const proxyInvalid = !isProxySelectionValid(form);
     proxyRepositoriesError.value = proxyInvalid ? t('rustup.sync.proxyRepositoriesRequired') : '';
     // 组件组未加载时不能把空数组当默认值提交，否则会被后端解释为“全部组件”。
@@ -196,6 +243,8 @@ export function useSyncTaskCreateSubmit(options: UseSyncTaskCreateSubmitOptions)
       options.onClose();
       ElMessage.success(t('rustup.sync.taskCreated', { id: task.id }));
       options.onCreated();
+    } catch (error) {
+      submitError.value = formatProblem(error, t('rustup.sync.actionFailed'));
     } finally {
       creating.value = false;
     }
@@ -203,6 +252,7 @@ export function useSyncTaskCreateSubmit(options: UseSyncTaskCreateSubmitOptions)
 
   return {
     creating,
+    submitError,
     proxyRepositoriesError,
     componentScopeError,
     platformCatalogError,

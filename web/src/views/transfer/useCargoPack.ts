@@ -4,6 +4,7 @@
  * 负责待打包文件 / 目录的选择与过滤、本地打包的跳过报告，以及后台打包任务的创建、刷新与下载。
  */
 import { ElMessage } from 'element-plus';
+import { formatProblem } from '@/api/http';
 import {
   createCargoBundlePackTask,
   downloadCargoBundlePackTask,
@@ -15,6 +16,7 @@ import type { CargoTransferState, I18nT } from './cargoTransferState';
 export function useCargoPack(t: I18nT, state: CargoTransferState) {
   const {
     registryCode,
+    formError,
     packing,
     packingTask,
     packTask,
@@ -56,10 +58,13 @@ export function useCargoPack(t: I18nT, state: CargoTransferState) {
 
   /** 后台打包：文件暂存后立即返回任务号，产物从任务行下载。 */
   async function packInBackground(): Promise<void> {
+    formError.value = '';
     packingTask.value = true;
     try {
       packTask.value = await createCargoBundlePackTask(registryCode.value, packFiles.value);
       ElMessage.success(t('transfer.cargo.pack.taskCreated', { id: packTask.value.id }));
+    } catch (error) {
+      formError.value = formatProblem(error, t('transfer.cargo.msg.packTaskCreateFailed'));
     } finally {
       packingTask.value = false;
     }
@@ -70,7 +75,11 @@ export function useCargoPack(t: I18nT, state: CargoTransferState) {
     if (!packTask.value) {
       return;
     }
-    packTask.value = await fetchCargoBundlePackTask(packTask.value.id);
+    try {
+      packTask.value = await fetchCargoBundlePackTask(packTask.value.id);
+    } catch (error) {
+      formError.value = formatProblem(error, t('transfer.cargo.msg.packTaskRefreshFailed'));
+    }
   }
 
   /** 下载后台打包产物，文件名取任务结果。 */
@@ -80,11 +89,16 @@ export function useCargoPack(t: I18nT, state: CargoTransferState) {
       return;
     }
     const fileName = packTaskResultOf(row)?.fileName || `cargo-export-${row.id}.zip`;
-    await downloadCargoBundlePackTask(row.id, fileName);
+    try {
+      await downloadCargoBundlePackTask(row.id, fileName);
+    } catch (error) {
+      formError.value = formatProblem(error, t('transfer.cargo.msg.downloadFailed'));
+    }
   }
 
   /** 打包本地 crate；服务端跳过的文件在结果区列出。 */
   async function pack(): Promise<void> {
+    formError.value = '';
     packing.value = true;
     packReport.value = null;
     try {
@@ -95,6 +109,8 @@ export function useCargoPack(t: I18nT, state: CargoTransferState) {
       } else {
         ElMessage.success(t('transfer.cargo.msg.packed'));
       }
+    } catch (error) {
+      formError.value = formatProblem(error, t('transfer.cargo.msg.packFailed'));
     } finally {
       packing.value = false;
     }

@@ -71,5 +71,9 @@ export default {
   'rustup.cache.allSnapshots': 'All snapshots',
   'rustup.cache.serverPull': 'Pull missing cache for scope',
   'rustup.cache.serverPullSnapshotRequired': 'Select a snapshot first; the server pulls missing cache files in its current scope',
-  'rustup.cache.serverPullCreated': 'Cache supplement task #{id} created'
+  'rustup.cache.serverPullCreated': 'Cache supplement task #{id} created',
+  'rustup.cache.listLoadFailed': 'Failed to load cache entries',
+  'rustup.cache.trimFailed': 'Failed to trim cache',
+  'rustup.cache.discoveryLoadFailed': 'Failed to load cache discovery',
+  'rustup.cache.pullMissingFailed': 'Failed to create cache supplement task'
 };

@@ -29,6 +29,8 @@ export interface DownloadRequest {
   fallbackName: string;
   /** 下载成功后拿到响应头的回调；用于读取打包接口的 x-pack-skipped-* 等自定义头。 */
   onResponse?: (headers: Headers) => void;
+  /** Blob 兜底路径的总超时（毫秒）；省略时使用 config.timeout，仍省略则不限总时长。 */
+  timeoutMs?: number;
   config?: AxiosRequestConfig;
 }
 
@@ -320,8 +322,9 @@ async function saveDownloadAsBlob(request: DownloadRequest): Promise<void> {
     data: request.formData ?? request.data,
     responseType: 'blob',
     withCredentials: true,
-    timeout: 120000,
     ...config,
+    // Blob 路径整包进内存，默认不设总超时，避免大文件被 120 秒硬中断。
+    timeout: request.timeoutMs ?? config?.timeout ?? 0,
     headers: { ...headers, ...(config?.headers as Record<string, string> | undefined) }
   });
   const disposition = response.headers?.['content-disposition'] as string | undefined;

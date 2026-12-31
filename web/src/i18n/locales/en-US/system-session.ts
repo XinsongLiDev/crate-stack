@@ -6,6 +6,7 @@ export default {
   'system.session.statusTitle': 'Session status',
   'system.session.statusHint': 'Current auth switch, account and permission overview.',
   'system.session.refresh': 'Refresh status',
+  'system.session.loadFailed': 'Failed to load session state; check the server connection and retry',
   'system.session.authSwitch': 'Authentication',
   'system.session.enabled': 'On',
   'system.session.disabled': 'Off',

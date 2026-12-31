@@ -13,5 +13,11 @@ export default {
   'platformPicker.noMatch': 'No matching platforms',
   'platformPicker.done': 'Done',
   'platformPicker.placeholder': 'No platform selected, meaning no platform filter',
-  'platformPicker.clearEmpty': 'No platforms selected'
+  'platformPicker.clearEmpty': 'No platforms selected',
+  'platformPicker.quickLinuxGnu': 'Linux x86_64 (gnu)',
+  'platformPicker.quickLinuxMusl': 'Linux x86_64 (musl)',
+  'platformPicker.quickLinuxAarch64': 'Linux aarch64 (gnu)',
+  'platformPicker.quickWindowsMsvc': 'Windows x86_64 (msvc)',
+  'platformPicker.quickMacosX64': 'macOS x86_64',
+  'platformPicker.quickMacosAarch64': 'macOS aarch64'
 };

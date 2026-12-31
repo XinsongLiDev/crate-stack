@@ -6,6 +6,7 @@ export default {
   'system.session.statusTitle': '会话状态',
   'system.session.statusHint': '当前认证开关、账号与权限概览。',
   'system.session.refresh': '刷新状态',
+  'system.session.loadFailed': '会话状态加载失败，请检查服务端连接后重试',
   'system.session.authSwitch': '认证开关',
   'system.session.enabled': '已开启',
   'system.session.disabled': '已关闭',

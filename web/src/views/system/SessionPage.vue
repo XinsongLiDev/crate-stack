@@ -6,6 +6,15 @@
         :title="t('system.session.title')"
         :description="t('system.session.description')"
       />
+      <el-alert
+        v-if="session.loadError"
+        type="error"
+        :closable="false"
+        show-icon
+        :title="t('system.session.loadFailed')"
+        :description="session.loadError"
+        class="result-block"
+      />
       <el-tabs v-model="activeTab" class="page-tabs">
         <el-tab-pane :label="t('system.session.tabStatus')" name="status">
           <div class="section-bar">
@@ -131,6 +140,8 @@ async function refresh(): Promise<void> {
   loading.value = true;
   try {
     await session.load();
+  } catch {
+    // 错误已写入 session.loadError 并由页面告警展示。
   } finally {
     loading.value = false;
   }

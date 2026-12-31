@@ -47,5 +47,11 @@ export default {
   'rustup.snapshots.confirmDelete': '确认删除快照 {version}？关联文件将一并移除。',
   'rustup.snapshots.deleteTitle': '删除快照',
   'rustup.snapshots.deleted': '已删除 {count} 个文件',
-  'rustup.snapshots.channelRequired': '请选择或填写通道'
+  'rustup.snapshots.channelRequired': '请选择或填写通道',
+  'rustup.snapshots.listLoadFailed': '加载快照列表失败',
+  'rustup.snapshots.filesLoadFailed': '加载快照文件失败',
+  'rustup.snapshots.matrixLoadFailed': '加载平台矩阵失败',
+  'rustup.snapshots.detailLoadFailed': '加载快照详情失败',
+  'rustup.snapshots.promoteFailed': '提升快照通道失败',
+  'rustup.snapshots.deleteFailed': '删除快照失败',
 };

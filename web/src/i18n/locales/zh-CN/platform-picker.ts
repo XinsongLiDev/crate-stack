@@ -13,5 +13,11 @@ export default {
   'platformPicker.noMatch': '没有匹配的平台',
   'platformPicker.done': '完成',
   'platformPicker.placeholder': '未选择平台，表示不按平台过滤',
-  'platformPicker.clearEmpty': '尚未选择平台'
+  'platformPicker.clearEmpty': '尚未选择平台',
+  'platformPicker.quickLinuxGnu': 'Linux x86_64 (gnu)',
+  'platformPicker.quickLinuxMusl': 'Linux x86_64 (musl)',
+  'platformPicker.quickLinuxAarch64': 'Linux aarch64 (gnu)',
+  'platformPicker.quickWindowsMsvc': 'Windows x86_64 (msvc)',
+  'platformPicker.quickMacosX64': 'macOS x86_64',
+  'platformPicker.quickMacosAarch64': 'macOS aarch64'
 };

@@ -1,6 +1,7 @@
 <template>
   <el-drawer :model-value="modelValue" :title="liveTitle" :size="appStore.mobile ? '100%' : '72%'" @update:model-value="onVisibleChange" @closed="stopPolling">
     <template v-if="live">
+      <el-alert v-if="liveError" class="result-block" type="error" :closable="false" show-icon :title="liveError" />
       <div class="metric-grid">
         <div class="metric-card">
           <div class="metric-label">{{ t('common.status') }}</div>
@@ -69,10 +70,10 @@
       </el-descriptions>
 
       <div class="toolbar-actions mt-3">
-        <el-select v-model="fileStatus" clearable :placeholder="t('rustup.sync.allFileStatuses')" class="w-[170px]" @change="loadLive">
+        <el-select v-model="fileStatus" clearable :placeholder="t('rustup.sync.allFileStatuses')" class="w-[170px]" @change="onFileStatusChange">
           <el-option v-for="item in RustupSyncFileStatusOptions" :key="item.code" :label="textOf(item)" :value="item.code" />
         </el-select>
-        <el-button :icon="'Refresh'" @click="loadLive">{{ t('common.refresh') }}</el-button>
+        <el-button :icon="'Refresh'" @click="refreshLive">{{ t('common.refresh') }}</el-button>
       </div>
 
       <el-table :data="live.files?.items ?? []" border stripe size="small">
@@ -113,6 +114,7 @@ import { computed, ref, watch } from 'vue';
 import { useIntervalFn } from '@vueuse/core';
 import { ElMessage } from 'element-plus';
 import { useI18n } from 'vue-i18n';
+import { formatProblem } from '@/api/http';
 import { controlRustupSyncTask, fetchRustupSyncTaskLive, type RustupSyncTaskAction } from '@/api/rustup';
 import {
   RustupSyncFileStatusOptions,
@@ -148,10 +150,15 @@ const { t } = useI18n();
 const appStore = useAppStore();
 
 const live = ref<RustupSyncTaskLiveResponse | null>(null);
+const liveError = ref('');
+const actionLoading = ref(false);
 const filePage = ref(1);
 const fileSize = ref(20);
 const fileStatus = ref<number | undefined>(undefined);
 let pollingInFlight = false;
+let pollingFailures = 0;
+let liveSequence = 0;
+const MAX_POLL_FAILURES = 5;
 
 const liveTitle = computed(() => (live.value ? t('rustup.sync.liveTitleWithId', { id: live.value.task.id }) : t('rustup.sync.liveTitle')));
 
@@ -171,11 +178,34 @@ async function loadLive(): Promise<void> {
   if (!live.value) {
     return;
   }
-  live.value = await fetchRustupSyncTaskLive(live.value.task.id, {
-    filePage: filePage.value,
-    fileSize: fileSize.value,
-    fileStatus: fileStatus.value
-  });
+  const sequence = ++liveSequence;
+  liveError.value = '';
+  try {
+    const next = await fetchRustupSyncTaskLive(live.value.task.id, {
+      filePage: filePage.value,
+      fileSize: fileSize.value,
+      fileStatus: fileStatus.value
+    });
+    if (sequence === liveSequence) {
+      live.value = next;
+    }
+  } catch (error) {
+    if (sequence === liveSequence) {
+      liveError.value = formatProblem(error, t('rustup.sync.liveLoadFailed'));
+    }
+    throw error;
+  }
+}
+
+/** 手动刷新实时视图。 */
+function refreshLive(): void {
+  void loadLive().catch(() => undefined);
+}
+
+/** 文件状态筛选变化时回到第一页。 */
+function onFileStatusChange(): void {
+  filePage.value = 1;
+  refreshLive();
 }
 
 /** 轮询定时器：作用域销毁时由 useIntervalFn 自动清理。 */
@@ -186,7 +216,15 @@ const pollingTimer = useIntervalFn(() => {
   if (props.modelValue) {
     pollingInFlight = true;
     loadLive()
-      .catch(() => stopPolling())
+      .then(() => {
+        pollingFailures = 0;
+      })
+      .catch(() => {
+        pollingFailures += 1;
+        if (pollingFailures >= MAX_POLL_FAILURES) {
+          stopPolling();
+        }
+      })
       .finally(() => {
         pollingInFlight = false;
       });
@@ -195,6 +233,7 @@ const pollingTimer = useIntervalFn(() => {
 
 /** 启动轮询。 */
 function startPolling(): void {
+  pollingFailures = 0;
   pollingTimer.resume();
 }
 
@@ -210,11 +249,22 @@ function onVisibleChange(value: boolean): void {
 
 /** 执行控制动作。 */
 async function control(row: RustupSyncTaskResponse, action: RustupSyncTaskAction): Promise<void> {
-  const result = await controlRustupSyncTask(row.id, action);
-  ElMessage.success(result.message || t('rustup.sync.actionSubmitted'));
-  emit('changed');
-  if (props.modelValue && live.value) {
-    await loadLive();
+  if (actionLoading.value) {
+    return;
+  }
+  actionLoading.value = true;
+  liveError.value = '';
+  try {
+    const result = await controlRustupSyncTask(row.id, action);
+    ElMessage.success(result.message || t('rustup.sync.actionSubmitted'));
+    emit('changed');
+    if (props.modelValue && live.value) {
+      await loadLive();
+    }
+  } catch (error) {
+    liveError.value = formatProblem(error, t('rustup.sync.actionFailed'));
+  } finally {
+    actionLoading.value = false;
   }
 }
 
@@ -226,7 +276,7 @@ watch(
     }
     filePage.value = 1;
     live.value = { task: props.row } as RustupSyncTaskLiveResponse;
-    await loadLive();
+    await loadLive().catch(() => undefined);
     startPolling();
   }
 );

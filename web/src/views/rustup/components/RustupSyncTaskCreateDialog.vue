@@ -30,6 +30,8 @@
       class="mb-3"
       :title="t('rustup.sync.supplementSourceLoadFailed')"
     />
+    <el-alert v-if="openError" type="error" :closable="false" show-icon class="mb-3" :title="openError" />
+    <el-alert v-if="submitError" type="error" :closable="false" show-icon class="mb-3" :title="submitError" />
     <el-form :model="form" label-width="auto">
       <el-form-item v-if="!supplementMode" :label="t('rustup.sync.channel')">
         <el-select v-model="form.channel" class="w-full">
@@ -293,6 +295,7 @@ const emit = defineEmits<{
 const {
   t,
   creating,
+  submitError,
   proxyRepositoriesError,
   componentScopeError,
   platformCatalogError,
@@ -300,6 +303,7 @@ const {
   supplementMode,
   supplementLoading,
   supplementLoadError,
+  openError,
   sourceSyncMode,
   snapshotPreview,
   snapshotPreviewing,

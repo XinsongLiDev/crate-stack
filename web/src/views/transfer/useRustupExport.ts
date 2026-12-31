@@ -5,7 +5,7 @@
  */
 import { useIntervalFn } from '@vueuse/core';
 import { ElMessage } from 'element-plus';
-import { extractProblem } from '@/api/http';
+import { formatProblem } from '@/api/http';
 import {
   createRustupMultiVolumeExport,
   downloadRustupExportFile,
@@ -56,6 +56,10 @@ export function useRustupExport(
   } = state;
 
   let taskPollingInFlight = false;
+  let taskPollingFailures = 0;
+  const MAX_POLL_FAILURES = 5;
+  /** 导出任务查询序号，防止旧任务响应覆盖新任务。 */
+  let taskRefreshSequence = 0;
 
   /** 指定版本模式下必须至少选一个版本。 */
   function ensureVersionsSelected(): boolean {
@@ -113,8 +117,8 @@ export function useRustupExport(
         maxVolumeSizeBytes: currentMaxVolumeSizeBytes()
       });
     } catch (error) {
-      const problem = extractProblem(error);
-      ElMessage.error(`${problem.message || t('transfer.rustup.msg.precheckFailed')}${problem.code ? ` (${problem.code}${problem.requestId ? ` / ${problem.requestId}` : ''})` : ''}`);
+      formError.value = formatProblem(error, t('transfer.rustup.msg.precheckFailed'));
+      ElMessage.error(formError.value);
     } finally {
       prechecking.value = false;
     }
@@ -135,6 +139,8 @@ export function useRustupExport(
     exporting.value = true;
     try {
       await exportRustupBundle(repositoryCode.value, exportSelection.downloadedOnly ?? true);
+    } catch (error) {
+      formError.value = formatProblem(error, t('transfer.rustup.msg.exportDirectFailed'));
     } finally {
       exporting.value = false;
     }
@@ -154,8 +160,8 @@ export function useRustupExport(
     try {
       await exportRustupBundleBySelection(repositoryCode.value, currentSelection(), `${repositoryCode.value}-rustup-repository.tar`);
     } catch (error) {
-      const problem = extractProblem(error);
-      ElMessage.error(`${problem.message || t('transfer.rustup.msg.exportBySelectionFailed')}${problem.code ? ` (${problem.code}${problem.requestId ? ` / ${problem.requestId}` : ''})` : ''}`);
+      formError.value = formatProblem(error, t('transfer.rustup.msg.exportBySelectionFailed'));
+      ElMessage.error(formError.value);
     } finally {
       exportingSelection.value = false;
     }
@@ -178,6 +184,8 @@ export function useRustupExport(
         maxVolumeSizeBytes: currentMaxVolumeSizeBytes()
       });
       ElMessage.success(t('transfer.rustup.msg.volumesBuilt', { n: volumeResult.value.totalVolumes }));
+    } catch (error) {
+      formError.value = formatProblem(error, t('transfer.rustup.msg.multiVolumeFailed'));
     } finally {
       voluming.value = false;
     }
@@ -185,7 +193,11 @@ export function useRustupExport(
 
   /** 下载多卷导出产物。 */
   async function downloadExportFile(fileName: string): Promise<void> {
-    await downloadRustupExportFile(repositoryCode.value, fileName);
+    try {
+      await downloadRustupExportFile(repositoryCode.value, fileName);
+    } catch (error) {
+      formError.value = formatProblem(error, t('transfer.rustup.msg.downloadFailed'));
+    }
   }
 
   /** 解析任务结果中的产物列表。 */
@@ -218,16 +230,29 @@ export function useRustupExport(
       return;
     }
     taskLoading.value = true;
+    const sequence = ++taskRefreshSequence;
     try {
       const task = await fetchRustupExportTask(Number(exportTaskId.value));
+      if (sequence !== taskRefreshSequence) {
+        return;
+      }
       applyTask(task);
+    } catch (error) {
+      if (sequence === taskRefreshSequence) {
+        formError.value = formatProblem(error, t('transfer.rustup.msg.taskQueryFailed'));
+      }
     } finally {
-      taskLoading.value = false;
+      if (sequence === taskRefreshSequence) {
+        taskLoading.value = false;
+      }
     }
   }
 
   /** 创建导出任务。 */
   async function createExportTask(): Promise<void> {
+    if (taskCreating.value) {
+      return;
+    }
     formError.value = '';
     if (!repositoryCode.value) {
       formError.value = t('transfer.rustup.msg.selectRepository');
@@ -246,6 +271,8 @@ export function useRustupExport(
       applyTask(task);
       startTaskPolling();
       ElMessage.success(t('transfer.rustup.msg.taskCreated', { id: task.id }));
+    } catch (error) {
+      formError.value = formatProblem(error, t('transfer.rustup.msg.taskCreateFailed'));
     } finally {
       taskCreating.value = false;
     }
@@ -257,8 +284,20 @@ export function useRustupExport(
     if (!task) {
       return;
     }
-    const result = task.resultJson ? (JSON.parse(task.resultJson) as RustupExportTaskResult) : null;
-    await downloadRustupExportTask(task.id, result?.fileName ?? `rustup-export-${task.id}.tar`);
+    let result: RustupExportTaskResult | null = null;
+    if (task.resultJson) {
+      try {
+        result = JSON.parse(task.resultJson) as RustupExportTaskResult;
+      } catch {
+        formError.value = t('transfer.rustup.msg.taskResultInvalid');
+        return;
+      }
+    }
+    try {
+      await downloadRustupExportTask(task.id, result?.fileName ?? `rustup-export-${task.id}.tar`);
+    } catch (error) {
+      formError.value = formatProblem(error, t('transfer.rustup.msg.downloadFailed'));
+    }
   }
 
   /** 下载导出任务中的单个制品。 */
@@ -267,7 +306,11 @@ export function useRustupExport(
     if (!task) {
       return;
     }
-    await downloadRustupExportArtifact(task.id, fileName);
+    try {
+      await downloadRustupExportArtifact(task.id, fileName);
+    } catch (error) {
+      formError.value = formatProblem(error, t('transfer.rustup.msg.downloadFailed'));
+    }
   }
 
   /** 任务轮询定时器：作用域销毁时由 useIntervalFn 自动清理。 */
@@ -283,8 +326,13 @@ export function useRustupExport(
     try {
       const task = await fetchRustupExportTask(Number(exportTaskId.value));
       applyTask(task);
-    } catch {
-      stopTaskPolling();
+      taskPollingFailures = 0;
+    } catch (error) {
+      taskPollingFailures += 1;
+      if (taskPollingFailures >= MAX_POLL_FAILURES) {
+        stopTaskPolling();
+        formError.value = formatProblem(error, t('transfer.rustup.msg.taskQueryFailed'));
+      }
     } finally {
       taskPollingInFlight = false;
     }
@@ -295,6 +343,7 @@ export function useRustupExport(
     if (!taskAutoRefresh.value) {
       return;
     }
+    taskPollingFailures = 0;
     taskTimer.resume();
   }
 

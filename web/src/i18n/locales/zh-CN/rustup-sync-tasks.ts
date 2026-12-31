@@ -100,4 +100,12 @@ export default {
   'rustup.sync.supplementSubmit': '创建补拉任务',
   'rustup.sync.supplementCreated': '已创建补拉任务 #{id}',
   'rustup.sync.actionUnavailable': '当前任务状态不支持该操作',
+  'rustup.sync.precheckRequestFailed': '元数据预检请求失败',
+  'rustup.sync.snapshotPreviewFailed': '快照补拉预检失败',
+  'rustup.sync.versionLoadFailed': '加载版本目录失败',
+  'rustup.sync.platformSelectionInvalid': '已选平台不在当前版本平台目录中，请重新选择',
+  'rustup.sync.actionFailed': '任务操作失败',
+  'rustup.sync.listLoadFailed': '加载同步任务列表失败',
+  'rustup.sync.deleteFailed': '删除同步任务失败',
+  'rustup.sync.liveLoadFailed': '加载任务详情失败',
 };

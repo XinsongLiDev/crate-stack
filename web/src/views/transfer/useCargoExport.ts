@@ -4,6 +4,7 @@
  * 负责仓库列表加载、离线包导出、导出任务创建 / 刷新 / 下载与制品下载。
  */
 import { ElMessage } from 'element-plus';
+import { formatProblem } from '@/api/http';
 import {
   createCargoExportTask,
   downloadCargoExportArtifact,
@@ -34,14 +35,22 @@ export function useCargoExport(t: I18nT, state: CargoTransferState) {
 
   /** 下载导出任务中的单个制品。 */
   async function downloadArtifact(row: JobResponse, fileName: string): Promise<void> {
-    await downloadCargoExportArtifact(row.id, fileName);
+    try {
+      await downloadCargoExportArtifact(row.id, fileName);
+    } catch (error) {
+      formError.value = formatProblem(error, t('transfer.cargo.msg.downloadFailed'));
+    }
   }
 
   /** 加载 Cargo 仓库列表。 */
   async function loadRepositories(): Promise<void> {
-    const result = await fetchRepositories(1, 100);
-    cargoRepositories.value = (result.items ?? []).filter((item) => Number(item.kind) === 1);
-    registryCode.value = registryCode.value || cargoRepositories.value[0]?.code || '';
+    try {
+      const result = await fetchRepositories(1, 100);
+      cargoRepositories.value = (result.items ?? []).filter((item) => Number(item.kind) === 1);
+      registryCode.value = registryCode.value || cargoRepositories.value[0]?.code || '';
+    } catch (error) {
+      formError.value = formatProblem(error, t('transfer.cargo.msg.repositoryLoadFailed'));
+    }
   }
 
   /** 导出仓库包。 */
@@ -63,6 +72,8 @@ export function useCargoExport(t: I18nT, state: CargoTransferState) {
         },
         'cargo-repository.zip'
       );
+    } catch (error) {
+      formError.value = formatProblem(error, t('transfer.cargo.msg.exportFailed'));
     } finally {
       exporting.value = false;
     }
@@ -85,6 +96,8 @@ export function useCargoExport(t: I18nT, state: CargoTransferState) {
       });
       taskRows.value = [job, ...taskRows.value];
       ElMessage.success(t('transfer.cargo.msg.taskCreated', { id: job.id }));
+    } catch (error) {
+      formError.value = formatProblem(error, t('transfer.cargo.msg.taskCreateFailed'));
     } finally {
       creatingTask.value = false;
     }
@@ -92,10 +105,14 @@ export function useCargoExport(t: I18nT, state: CargoTransferState) {
 
   /** 刷新单个任务。 */
   async function refreshTask(row: JobResponse): Promise<void> {
-    const updated = await fetchCargoExportTask(row.id);
-    const index = taskRows.value.findIndex((item) => item.id === row.id);
-    if (index >= 0) {
-      taskRows.value[index] = updated;
+    try {
+      const updated = await fetchCargoExportTask(row.id);
+      const index = taskRows.value.findIndex((item) => item.id === row.id);
+      if (index >= 0) {
+        taskRows.value[index] = updated;
+      }
+    } catch (error) {
+      formError.value = formatProblem(error, t('transfer.cargo.msg.taskRefreshFailed'));
     }
   }
 
@@ -114,7 +131,11 @@ export function useCargoExport(t: I18nT, state: CargoTransferState) {
   /** 下载导出任务主产物：单卷为 zip，多卷为卷清单 json，文件名以任务结果为准。 */
   async function downloadTask(row: JobResponse): Promise<void> {
     const fileName = taskResultOf(row)?.fileName || `cargo-export-${row.id}.zip`;
-    await downloadCargoExportTask(row.id, fileName);
+    try {
+      await downloadCargoExportTask(row.id, fileName);
+    } catch (error) {
+      formError.value = formatProblem(error, t('transfer.cargo.msg.downloadFailed'));
+    }
   }
 
   return {

@@ -1,6 +1,8 @@
 import { defineStore } from 'pinia';
 import { computed, ref } from 'vue';
 import { fetchAdminSession, loginAdminSession, logoutAdminSession } from '@/api/session';
+import { extractProblem } from '@/api/http';
+import { translate } from '@/i18n';
 import type { AdminSessionRequest, AdminSessionResponse } from '@/api/types';
 
 /** 访问级别：0 匿名、1 只读、2 运维、3 超级用户，与后端 AccessLevel 一致。 */
@@ -19,9 +21,12 @@ export const LEVEL_SUPER_ADMIN = 3;
  * 「路径 + 方法」映射出的业务权限，因此页面内的按钮用 can() 判断。
  */
 export const useSessionStore = defineStore('session', () => {
-  const enabled = ref(false);
+  // 加载完成前按认证开启、匿名级别处理，避免接口失败时误落到超级用户。
+  const enabled = ref(true);
   const authenticated = ref(false);
   const loaded = ref(false);
+  const loadError = ref<string | null>(null);
+  const loadState = ref<'idle' | 'loading' | 'ready' | 'error'>('idle');
   const username = ref<string | null>(null);
   const role = ref('ANONYMOUS');
   const roleCode = ref('anonymous');
@@ -65,10 +70,25 @@ export const useSessionStore = defineStore('session', () => {
 
   /** 加载会话状态。 */
   async function load(): Promise<void> {
+    loadState.value = 'loading';
+    loadError.value = null;
     try {
       apply(await fetchAdminSession());
-    } finally {
       loaded.value = true;
+      loadState.value = 'ready';
+    } catch (error) {
+      // 拉取失败时清除旧会话，禁止沿用可能已过期的等级与权限。
+      enabled.value = true;
+      authenticated.value = false;
+      username.value = null;
+      role.value = 'ANONYMOUS';
+      roleCode.value = 'anonymous';
+      level.value = LEVEL_ANONYMOUS;
+      permissions.value = [];
+      loaded.value = false;
+      loadError.value = extractProblem(error).message || translate('system.session.loadFailed');
+      loadState.value = 'error';
+      throw error;
     }
   }
 
@@ -95,6 +115,8 @@ export const useSessionStore = defineStore('session', () => {
     enabled,
     authenticated,
     loaded,
+    loadError,
+    loadState,
     username,
     role,
     roleCode,

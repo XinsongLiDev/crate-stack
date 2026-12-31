@@ -8,7 +8,7 @@
       >
         <span class="field-inline">
           <span class="field-label">{{ t('transfer.rustup.currentRepository') }}</span>
-          <el-select v-model="repositoryCode" filterable allow-create :placeholder="t('transfer.rustup.repositoryPlaceholder')" class="w-[240px]">
+          <el-select v-model="repositoryCode" filterable :placeholder="t('transfer.rustup.repositoryPlaceholder')" class="w-[240px]">
             <el-option
               v-for="item in rustupRepositories"
               :key="item.code"
@@ -29,6 +29,7 @@
             </div>
           </div>
           <el-alert v-if="formError" type="error" :closable="false" show-icon :title="formError" class="result-block" />
+          <el-alert v-if="versionsError" type="warning" :closable="false" show-icon :title="versionsError" class="result-block" />
           <el-form :inline="true" label-width="auto" class="query-form">
             <el-form-item :label="t('transfer.rustup.export.mode')">
               <el-select v-model="exportSelection.mode" class="w-[180px]">
@@ -284,6 +285,7 @@
             </div>
           </div>
           <el-alert v-if="formError" type="error" :closable="false" show-icon :title="formError" class="result-block" />
+          <el-alert v-if="versionsError" type="warning" :closable="false" show-icon :title="versionsError" class="result-block" />
           <el-form :inline="true" label-width="auto" class="query-form">
             <el-form-item :label="t('transfer.rustup.import.mode')">
               <el-select v-model="importMode" class="w-[180px]">
@@ -657,6 +659,7 @@ const {
   promoteChannels,
   versionOptions,
   versionsLoading,
+  versionsError,
   importMode,
   importVersions,
   importSource,

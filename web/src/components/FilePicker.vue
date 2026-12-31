@@ -51,6 +51,8 @@ function pick(): void {
 function onChange(event: Event): void {
   const target = event.target as HTMLInputElement;
   emit('change', Array.from(target.files ?? []));
+  // 清空原生值，保证连续选择同一个文件时仍会触发 change。
+  target.value = '';
 }
 
 /** 清空选择。 */

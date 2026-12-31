@@ -13,6 +13,7 @@ import { ElMessage } from 'element-plus';
 import { useI18n } from 'vue-i18n';
 import { importRustupBundle, importRustupMultiVolumeBundle } from '@/api/rustupBundle';
 import { fetchRepositories } from '@/api/repository';
+import { formatProblem } from '@/api/http';
 import { fetchNetworkEnvironment } from '@/api/dashboard';
 import { createRustupTransferState } from './rustupTransferState';
 import { useRustupTransferCatalog } from './useRustupTransferCatalog';
@@ -33,6 +34,7 @@ export function useRustupTransfer() {
     promoteChannelOptions,
     versionOptions,
     versionsLoading,
+    versionsError,
     loadCatalog,
     loadVersions,
     resolveComponentGroups
@@ -130,9 +132,13 @@ export function useRustupTransfer() {
 
   /** 加载 Rustup 仓库列表。 */
   async function loadRepositories(): Promise<void> {
-    const result = await fetchRepositories(1, 100);
-    rustupRepositories.value = (result.items ?? []).filter((item) => Number(item.kind) === 2);
-    repositoryCode.value = repositoryCode.value || rustupRepositories.value[0]?.code || '';
+    try {
+      const result = await fetchRepositories(1, 100);
+      rustupRepositories.value = (result.items ?? []).filter((item) => Number(item.kind) === 2);
+      repositoryCode.value = repositoryCode.value || rustupRepositories.value[0]?.code || '';
+    } catch (error) {
+      formError.value = formatProblem(error, t('transfer.rustup.msg.repositoryLoadFailed'));
+    }
   }
 
   /** 选择单文件。 */
@@ -156,9 +162,12 @@ export function useRustupTransfer() {
       return;
     }
     importing.value = true;
+    formError.value = '';
     try {
       importResults.value = await importRustupBundle(repositoryCode.value, singleFile.value, currentImportSelection());
       ElMessage.success(t('transfer.rustup.msg.imported'));
+    } catch (error) {
+      formError.value = formatProblem(error, t('transfer.rustup.msg.importFailed'));
     } finally {
       importing.value = false;
     }
@@ -170,6 +179,7 @@ export function useRustupTransfer() {
       return;
     }
     multiImporting.value = true;
+    formError.value = '';
     try {
       importResults.value = await importRustupMultiVolumeBundle(
         repositoryCode.value,
@@ -178,6 +188,8 @@ export function useRustupTransfer() {
         currentImportSelection()
       );
       ElMessage.success(t('transfer.rustup.msg.multiImported'));
+    } catch (error) {
+      formError.value = formatProblem(error, t('transfer.rustup.msg.importFailed'));
     } finally {
       multiImporting.value = false;
     }
@@ -261,6 +273,7 @@ export function useRustupTransfer() {
     promoteChannels,
     versionOptions,
     versionsLoading,
+    versionsError,
     importMode,
     importVersions,
     importSource,

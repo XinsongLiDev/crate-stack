@@ -4,6 +4,7 @@
 import { reactive, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { ElMessage } from 'element-plus';
+import { formatProblem } from '@/api/http';
 import { downloadRustupCacheFile, fetchRustupCacheDiscovery, pullRustupCache } from '@/api/rustup';
 import type { RustupCacheDiscoveryEntry } from '@/api/types';
 import { buildCacheDiscoveryQuery, discoveryEntryKey, type CacheDiscoveryFilter } from './rustupCacheView';
@@ -12,6 +13,7 @@ import type { RustupCacheDownloadingKey } from './useRustupCacheEntries';
 export function useRustupCacheDiscovery(downloadingKey: RustupCacheDownloadingKey) {
   const { t } = useI18n();
   const discoveryLoading = ref(false);
+  const discoveryError = ref('');
   const discoveryRows = ref<RustupCacheDiscoveryEntry[]>([]);
   const discoveryTotal = ref(0);
   const discoveryPage = ref(1);
@@ -20,6 +22,7 @@ export function useRustupCacheDiscovery(downloadingKey: RustupCacheDownloadingKe
   const discoveryQuery = reactive<CacheDiscoveryFilter>({});
   const pullingCache = ref(false);
   let discoveryLoaded = false;
+  let discoverySequence = 0;
 
   /** 清单发现是否已成功加载过。 */
   function isDiscoveryLoaded(): boolean {
@@ -28,19 +31,30 @@ export function useRustupCacheDiscovery(downloadingKey: RustupCacheDownloadingKe
 
   /** 加载清单发现列表。 */
   async function loadDiscovery(): Promise<void> {
+    const sequence = ++discoverySequence;
+    discoveryError.value = '';
     discoveryLoading.value = true;
     try {
       const result = await fetchRustupCacheDiscovery(
         buildCacheDiscoveryQuery(discoveryQuery, discoveryPage.value, discoverySize.value)
       );
+      if (sequence !== discoverySequence) {
+        return;
+      }
       discoveryRows.value = result.page?.items ?? [];
       discoveryTotal.value = Number(result.page?.total ?? 0);
       discoverySummary.totalEntries = Number(result.summary?.totalEntries ?? 0);
       discoverySummary.cachedEntries = Number(result.summary?.cachedEntries ?? 0);
       discoverySummary.cachedBytes = Number(result.summary?.cachedBytes ?? 0);
       discoveryLoaded = true;
+    } catch (error) {
+      if (sequence === discoverySequence) {
+        discoveryError.value = formatProblem(error, t('rustup.cache.discoveryLoadFailed'));
+      }
     } finally {
-      discoveryLoading.value = false;
+      if (sequence === discoverySequence) {
+        discoveryLoading.value = false;
+      }
     }
   }
 
@@ -108,6 +122,8 @@ export function useRustupCacheDiscovery(downloadingKey: RustupCacheDownloadingKe
         targetTriple: discoveryQuery.platform || undefined
       });
       ElMessage.success(t('rustup.cache.serverPullCreated', { id: task.id }));
+    } catch (error) {
+      discoveryError.value = formatProblem(error, t('rustup.cache.pullMissingFailed'));
     } finally {
       pullingCache.value = false;
     }
@@ -115,6 +131,7 @@ export function useRustupCacheDiscovery(downloadingKey: RustupCacheDownloadingKe
 
   return {
     discoveryLoading,
+    discoveryError,
     discoveryRows,
     discoveryTotal,
     discoveryPage,

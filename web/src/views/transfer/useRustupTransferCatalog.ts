@@ -6,6 +6,7 @@
 import { computed, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { fetchAllRustupSnapshots, fetchRustupCatalog } from '@/api/rustup';
+import { formatProblem } from '@/api/http';
 import type { RustupPlatformResponse } from '@/api/types';
 
 /** 导出 / 导入任务轮询间隔（毫秒）。 */
@@ -99,6 +100,8 @@ export function useRustupTransferCatalog() {
   const versionOptions = ref<{ version: string; hint: string }[]>([]);
   /** 版本候选是否正在加载。 */
   const versionsLoading = ref(false);
+  /** 版本候选加载失败信息。 */
+  const versionsError = ref('');
 
   /**
    * 加载已同步版本候选。
@@ -108,6 +111,7 @@ export function useRustupTransferCatalog() {
    */
   async function loadVersions(): Promise<void> {
     versionsLoading.value = true;
+    versionsError.value = '';
     try {
       const snapshots = await fetchAllRustupSnapshots();
       const seen = new Set<string>();
@@ -132,8 +136,9 @@ export function useRustupTransferCatalog() {
       });
       options.sort((left, right) => right.version.localeCompare(left.version, 'en', { numeric: true }));
       versionOptions.value = options;
-    } catch {
+    } catch (error) {
       versionOptions.value = [];
+      versionsError.value = formatProblem(error, t('transfer.rustup.msg.versionLoadFailed'));
     } finally {
       versionsLoading.value = false;
     }
@@ -147,6 +152,7 @@ export function useRustupTransferCatalog() {
     promoteChannelOptions,
     versionOptions,
     versionsLoading,
+    versionsError,
     loadCatalog,
     loadVersions,
     resolveComponentGroups

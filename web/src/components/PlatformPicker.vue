@@ -154,14 +154,14 @@ const emit = defineEmits<{ (event: 'update:modelValue', value: string[]): void }
 /** 触发条上最多平铺几个标签，超出折叠为「+N」。 */
 const TAG_VISIBLE_LIMIT = 3;
 
-/** 常用平台快捷项：离线导出最常见的几类目标。 */
-const QUICK_PICKS: { label: string; triple: string }[] = [
-  { label: 'Linux x86_64 (gnu)', triple: 'x86_64-unknown-linux-gnu' },
-  { label: 'Linux x86_64 (musl)', triple: 'x86_64-unknown-linux-musl' },
-  { label: 'Linux aarch64 (gnu)', triple: 'aarch64-unknown-linux-gnu' },
-  { label: 'Windows x86_64 (msvc)', triple: 'x86_64-pc-windows-msvc' },
-  { label: 'macOS x86_64', triple: 'x86_64-apple-darwin' },
-  { label: 'macOS aarch64', triple: 'aarch64-apple-darwin' }
+/** 常用平台快捷项：离线导出最常见的几类目标，展示文案走语言包。 */
+const QUICK_PICKS: { labelKey: string; triple: string }[] = [
+  { labelKey: 'platformPicker.quickLinuxGnu', triple: 'x86_64-unknown-linux-gnu' },
+  { labelKey: 'platformPicker.quickLinuxMusl', triple: 'x86_64-unknown-linux-musl' },
+  { labelKey: 'platformPicker.quickLinuxAarch64', triple: 'aarch64-unknown-linux-gnu' },
+  { labelKey: 'platformPicker.quickWindowsMsvc', triple: 'x86_64-pc-windows-msvc' },
+  { labelKey: 'platformPicker.quickMacosX64', triple: 'x86_64-apple-darwin' },
+  { labelKey: 'platformPicker.quickMacosAarch64', triple: 'aarch64-apple-darwin' }
 ];
 
 type OptionKind = 'system' | 'arch' | 'leaf';
@@ -304,7 +304,12 @@ function countOf(data: CascaderOption): string {
   return pair.selected + '/' + pair.total;
 }
 
-const quickPicks = computed(() => QUICK_PICKS.filter((item) => platformIndex.value.has(item.triple)));
+const quickPicks = computed(() =>
+  QUICK_PICKS.filter((item) => platformIndex.value.has(item.triple)).map((item) => ({
+    triple: item.triple,
+    label: t(item.labelKey)
+  }))
+);
 
 function describe(data: CascaderOption): string {
   const item = platformOf(data);

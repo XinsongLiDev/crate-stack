@@ -7,6 +7,7 @@
 import { computed, reactive, ref, watch } from 'vue';
 import { ElMessage } from 'element-plus';
 import { useI18n } from 'vue-i18n';
+import { formatProblem } from '@/api/http';
 import {
   fetchRustupSnapshot,
   fetchRustupSyncTaskLive
@@ -55,6 +56,8 @@ export function useSyncTaskCreateDialog(options: UseSyncTaskCreateDialogOptions)
   /** 补拉源任务读取状态。 */
   const supplementLoading = ref(false);
   const supplementLoadError = ref(false);
+  /** 非补拉模式打开对话框时的加载失败信息。 */
+  const openError = ref('');
   /** 补拉源任务的同步模式，用于锁定下拉范围。 */
   const sourceSyncMode = ref<number | null>(null);
   /** 平台选择：单一列表只选一次，提交时按版本平台目录角色拆分为 Host 与 Target。 */
@@ -110,6 +113,8 @@ export function useSyncTaskCreateDialog(options: UseSyncTaskCreateDialogOptions)
     componentScope,
     componentGroups,
     platformScope,
+    platformSelection,
+    getPlatformOptions: () => platformOptions.value,
     supplementMode,
     isSnapshotSupplement,
     sourceSnapshotId: () => props.sourceSnapshotId,
@@ -122,6 +127,7 @@ export function useSyncTaskCreateDialog(options: UseSyncTaskCreateDialogOptions)
   });
   const {
     creating,
+    submitError,
     proxyRepositoriesError,
     componentScopeError,
     platformCatalogError,
@@ -187,6 +193,7 @@ export function useSyncTaskCreateDialog(options: UseSyncTaskCreateDialogOptions)
     sourceSyncMode.value = null;
     supplementLoading.value = false;
     supplementLoadError.value = false;
+    openError.value = '';
     resetVersionPlatforms();
     resetSubmission();
   }
@@ -227,6 +234,7 @@ export function useSyncTaskCreateDialog(options: UseSyncTaskCreateDialogOptions)
   /** 打开对话框时按需加载候选；补拉模式读取源任务后回填。 */
   async function openDialog(): Promise<void> {
     const sequence = ++openSequence;
+    openError.value = '';
     clearValidationErrors();
     const isSnapshot = Boolean(props.sourceSnapshotId);
     const isTaskSupplement = !isSnapshot && Boolean(props.sourceTaskId);
@@ -296,8 +304,15 @@ export function useSyncTaskCreateDialog(options: UseSyncTaskCreateDialogOptions)
       }
       return;
     }
-    await loadVersions();
-    await catalogPromise;
+    try {
+      await loadVersions();
+      await catalogPromise;
+    } catch (error) {
+      if (sequence === openSequence) {
+        openError.value = formatProblem(error, t('rustup.sync.versionLoadFailed'));
+      }
+      return;
+    }
     if (sequence === openSequence) {
       await loadVersionPlatforms();
     }
@@ -398,6 +413,7 @@ export function useSyncTaskCreateDialog(options: UseSyncTaskCreateDialogOptions)
   return {
     t,
     creating,
+    submitError,
     proxyRepositoriesError,
     componentScopeError,
     platformCatalogError,
@@ -405,6 +421,7 @@ export function useSyncTaskCreateDialog(options: UseSyncTaskCreateDialogOptions)
     supplementMode,
     supplementLoading,
     supplementLoadError,
+    openError,
     sourceSyncMode,
     snapshotPreview,
     snapshotPreviewing,

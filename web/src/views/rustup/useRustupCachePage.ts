@@ -47,7 +47,11 @@ export function useRustupCachePage() {
   }
 
   onMounted(async () => {
-    await Promise.all([entries.load(), options.loadProxyOptions(), options.loadFilterOptions()]);
+    await Promise.all([
+      entries.load(),
+      options.loadProxyOptions().catch(() => undefined),
+      options.loadFilterOptions().catch(() => undefined)
+    ]);
   });
 
   return {

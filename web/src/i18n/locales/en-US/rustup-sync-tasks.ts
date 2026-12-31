@@ -100,4 +100,12 @@ export default {
   'rustup.sync.supplementSubmit': 'Create supplement task',
   'rustup.sync.supplementCreated': 'Supplement task #{id} created',
   'rustup.sync.actionUnavailable': 'The current task status does not allow this action',
+  'rustup.sync.precheckRequestFailed': 'Metadata precheck request failed',
+  'rustup.sync.snapshotPreviewFailed': 'Snapshot supplement preview failed',
+  'rustup.sync.versionLoadFailed': 'Failed to load version catalog',
+  'rustup.sync.platformSelectionInvalid': 'The selected platforms are not in the current version platform catalog; select again',
+  'rustup.sync.actionFailed': 'Task operation failed',
+  'rustup.sync.listLoadFailed': 'Failed to load sync tasks',
+  'rustup.sync.deleteFailed': 'Failed to delete sync task',
+  'rustup.sync.liveLoadFailed': 'Failed to load task details',
 };

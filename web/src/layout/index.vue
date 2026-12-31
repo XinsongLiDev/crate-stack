@@ -84,7 +84,7 @@ useEventListener(window, 'resize', resizeHandler);
 onMounted(() => {
   // 语言已在 main.ts 之前落到 i18n，主题已在挂载前应用；系统深色监听由
   // preference store 里的 usePreferredDark 负责，这里只管布局本身。
-  if (!session.loaded) {
+  if (!session.loaded && session.loadState === 'idle') {
     session.load().catch(() => undefined);
   }
 });

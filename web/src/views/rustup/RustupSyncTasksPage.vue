@@ -25,6 +25,8 @@
         <el-button type="primary" :icon="'Search'" :loading="loading" @click="search">{{ t('common.search') }}</el-button>
         <el-button :icon="'RefreshLeft'" @click="resetFilter">{{ t('common.reset') }}</el-button>
       </div>
+      <el-alert v-if="listError" class="result-block" type="error" :closable="false" show-icon :title="listError" />
+      <el-alert v-if="actionError" class="result-block" type="error" :closable="false" show-icon :title="actionError" />
 
       <el-table v-loading="loading" class="result-block" :data="rows" border stripe @row-dblclick="openLive">
         <el-table-column prop="id" label="ID" width="80" />
@@ -86,7 +88,7 @@
           :page-sizes="[10, 20, 50]"
           layout="total, sizes, prev, pager, next"
           @current-change="load"
-          @size-change="load"
+          @size-change="onSizeChange"
         />
       </div>
     </el-card>
@@ -101,6 +103,7 @@
 import { onMounted, ref } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { useI18n } from 'vue-i18n';
+import { formatProblem } from '@/api/http';
 import PanelHeading from '@/components/PanelHeading.vue';
 import {
   controlRustupSyncTask,
@@ -129,6 +132,9 @@ const { t } = useI18n();
 const appStore = useAppStore();
 
 const loading = ref(false);
+const listError = ref('');
+const actionError = ref('');
+const actionLoading = ref(false);
 const rows = ref<RustupSyncTaskResponse[]>([]);
 const total = ref(0);
 const page = ref(1);
@@ -168,14 +174,23 @@ function canSupplement(row: RustupSyncTaskResponse): boolean {
 
 /** 加载任务列表。 */
 async function load(): Promise<void> {
+  listError.value = '';
   loading.value = true;
   try {
     const result = await fetchRustupSyncTasks({ status: statusFilter.value, page: page.value, size: size.value });
     rows.value = result.items ?? [];
     total.value = Number(result.total ?? 0);
+  } catch (error) {
+    listError.value = formatProblem(error, t('rustup.sync.listLoadFailed'));
   } finally {
     loading.value = false;
   }
+}
+
+/** 每页条数变化时回到第一页。 */
+function onSizeChange(): void {
+  page.value = 1;
+  void load();
 }
 
 /** 重新查询。 */
@@ -216,9 +231,20 @@ function supplementFromLive(row: RustupSyncTaskResponse): void {
 
 /** 执行控制动作。 */
 async function control(row: RustupSyncTaskResponse, action: RustupSyncTaskAction): Promise<void> {
-  const result = await controlRustupSyncTask(row.id, action);
-  ElMessage.success(result.message || t('rustup.sync.actionSubmitted'));
-  await load();
+  if (actionLoading.value) {
+    return;
+  }
+  actionError.value = '';
+  actionLoading.value = true;
+  try {
+    const result = await controlRustupSyncTask(row.id, action);
+    ElMessage.success(result.message || t('rustup.sync.actionSubmitted'));
+    await load();
+  } catch (error) {
+    actionError.value = formatProblem(error, t('rustup.sync.actionFailed'));
+  } finally {
+    actionLoading.value = false;
+  }
 }
 
 /** 处理行内更多菜单动作。 */
@@ -231,10 +257,25 @@ function handleRowCommand(row: RustupSyncTaskResponse, command: string | number 
 
 /** 删除任务。 */
 async function remove(row: RustupSyncTaskResponse): Promise<void> {
-  await ElMessageBox.confirm(t('rustup.sync.deleteConfirm', { id: row.id }), t('rustup.sync.deleteTitle'), { type: 'warning' });
-  await deleteRustupSyncTask(row.id, true);
-  ElMessage.success(t('rustup.sync.deleted'));
-  await load();
+  if (actionLoading.value) {
+    return;
+  }
+  actionError.value = '';
+  try {
+    await ElMessageBox.confirm(t('rustup.sync.deleteConfirm', { id: row.id }), t('rustup.sync.deleteTitle'), { type: 'warning' });
+  } catch {
+    return;
+  }
+  actionLoading.value = true;
+  try {
+    await deleteRustupSyncTask(row.id, true);
+    ElMessage.success(t('rustup.sync.deleted'));
+    await load();
+  } catch (error) {
+    actionError.value = formatProblem(error, t('rustup.sync.deleteFailed'));
+  } finally {
+    actionLoading.value = false;
+  }
 }
 
 onMounted(load);

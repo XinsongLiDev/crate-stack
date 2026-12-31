@@ -22,6 +22,8 @@
         <el-button type="primary" :icon="'Search'" :loading="loading" @click="search">{{ t('common.search') }}</el-button>
         <el-button :icon="'RefreshLeft'" @click="resetSearch">{{ t('common.reset') }}</el-button>
       </div>
+      <el-alert v-if="listError" class="result-block" type="error" :closable="false" show-icon :title="listError" />
+      <el-alert v-if="actionError" class="result-block" type="error" :closable="false" show-icon :title="actionError" />
 
       <el-table v-loading="loading" class="result-block" :data="rows" border stripe @row-dblclick="openDetail">
         <el-table-column prop="version" :label="t('rustup.snapshots.column.version')" min-width="140" />
@@ -83,7 +85,7 @@
           :page-sizes="[10, 20, 50]"
           layout="total, sizes, prev, pager, next"
           @current-change="load"
-          @size-change="load"
+          @size-change="onSizeChange"
         />
       </div>
     </el-card>
@@ -91,6 +93,7 @@
     <el-drawer v-model="detailVisible" :title="detailTitle" :size="appStore.mobile ? '100%' : '70%'">
       <el-tabs v-model="activeTab">
         <el-tab-pane :label="t('rustup.snapshots.tab.files')" name="files">
+          <el-alert v-if="detailError" class="result-block" type="error" :closable="false" show-icon :title="detailError" />
           <el-alert
             v-if="fileSummary"
             class="result-block"
@@ -241,6 +244,7 @@
 import { computed, nextTick, onMounted, reactive, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { ElMessage, ElMessageBox, type FormInstance, type FormRules } from 'element-plus';
+import { formatProblem } from '@/api/http';
 import PanelHeading from '@/components/PanelHeading.vue';
 import RustupSyncTaskCreateDialog from './components/RustupSyncTaskCreateDialog.vue';
 import {
@@ -279,6 +283,9 @@ const { t } = useI18n();
 const appStore = useAppStore();
 
 const loading = ref(false);
+const listError = ref('');
+const detailError = ref('');
+const actionError = ref('');
 const keyword = ref('');
 const rows = ref<RustupSnapshotResponse[]>([]);
 const total = ref(0);
@@ -318,6 +325,9 @@ const channelNames = ['stable', 'beta', 'nightly'];
 
 const supplementVisible = ref(false);
 const supplementSnapshotId = ref<number | null>(null);
+let loadSequence = 0;
+let filesSequence = 0;
+let matrixSequence = 0;
 
 const detailTitle = computed(() =>
   current.value
@@ -391,14 +401,31 @@ function filePercent(row: RustupSnapshotResponse): number {
 
 /** 加载快照列表。 */
 async function load(): Promise<void> {
+  const sequence = ++loadSequence;
+  listError.value = '';
   loading.value = true;
   try {
     const result = await fetchRustupSnapshots({ keyword: keyword.value || undefined, page: page.value, size: size.value });
+    if (sequence !== loadSequence) {
+      return;
+    }
     rows.value = result.items ?? [];
     total.value = Number(result.total ?? 0);
+  } catch (error) {
+    if (sequence === loadSequence) {
+      listError.value = formatProblem(error, t('rustup.snapshots.listLoadFailed'));
+    }
   } finally {
-    loading.value = false;
+    if (sequence === loadSequence) {
+      loading.value = false;
+    }
   }
+}
+
+/** 每页条数变化时回到第一页。 */
+function onSizeChange(): void {
+  page.value = 1;
+  void load();
 }
 
 /** 重新查询。 */
@@ -430,6 +457,8 @@ async function loadFiles(): Promise<void> {
   if (!current.value) {
     return;
   }
+  const sequence = ++filesSequence;
+  detailError.value = '';
   fileLoading.value = true;
   try {
     const result = await fetchRustupSnapshotFiles(current.value.id, {
@@ -439,11 +468,20 @@ async function loadFiles(): Promise<void> {
       selected: fileFilter.selected ?? undefined,
       cacheState: fileFilter.cacheState ?? undefined
     });
+    if (sequence !== filesSequence || !current.value) {
+      return;
+    }
     files.value = result.page.items ?? [];
     fileTotal.value = Number(result.page.total ?? 0);
     fileSummary.value = result.summary;
+  } catch (error) {
+    if (sequence === filesSequence) {
+      detailError.value = formatProblem(error, t('rustup.snapshots.filesLoadFailed'));
+    }
   } finally {
-    fileLoading.value = false;
+    if (sequence === filesSequence) {
+      fileLoading.value = false;
+    }
   }
 }
 
@@ -480,16 +518,27 @@ async function loadMatrix(): Promise<void> {
   if (!current.value) {
     return;
   }
+  const sequence = ++matrixSequence;
   matrixLoading.value = true;
   try {
     matrix.value = await fetchRustupSnapshotMatrix(current.value.id, { page: matrixPage.value, size: matrixSize.value });
+    if (sequence !== matrixSequence) {
+      return;
+    }
+  } catch (error) {
+    if (sequence === matrixSequence) {
+      detailError.value = formatProblem(error, t('rustup.snapshots.matrixLoadFailed'));
+    }
   } finally {
-    matrixLoading.value = false;
+    if (sequence === matrixSequence) {
+      matrixLoading.value = false;
+    }
   }
 }
 
 /** 打开详情抽屉。 */
 async function openDetail(row: RustupSnapshotResponse): Promise<void> {
+  detailError.value = '';
   current.value = row;
   detailVisible.value = true;
   activeTab.value = 'files';
@@ -498,13 +547,17 @@ async function openDetail(row: RustupSnapshotResponse): Promise<void> {
   fileFilter.selected = null;
   fileFilter.cacheState = null;
   matrixPage.value = 1;
-  const [snapshot] = await Promise.all([
-    fetchRustupSnapshot(row.id).catch(() => row),
-    loadFiles(),
-    loadMatrix(),
-    fetchRustupSnapshotOptions(row.id).then((data) => (options.value = data))
-  ]);
-  current.value = snapshot ?? row;
+  try {
+    const [snapshot] = await Promise.all([
+      fetchRustupSnapshot(row.id).catch(() => row),
+      loadFiles(),
+      loadMatrix(),
+      fetchRustupSnapshotOptions(row.id).then((data) => (options.value = data))
+    ]);
+    current.value = snapshot ?? row;
+  } catch (error) {
+    detailError.value = formatProblem(error, t('rustup.snapshots.detailLoadFailed'));
+  }
 }
 
 /** 打开提升通道对话框。 */
@@ -526,12 +579,15 @@ async function submitPromote(): Promise<void> {
   if (!valid) {
     return;
   }
+  actionError.value = '';
   promoting.value = true;
   try {
     await promoteRustupChannel(current.value.id, { ...promoteForm });
     promoteVisible.value = false;
     ElMessage.success(t('rustup.snapshots.promoted'));
     await load();
+  } catch (error) {
+    actionError.value = formatProblem(error, t('rustup.snapshots.promoteFailed'));
   } finally {
     promoting.value = false;
   }
@@ -539,13 +595,24 @@ async function submitPromote(): Promise<void> {
 
 /** 删除快照。 */
 async function remove(row: RustupSnapshotResponse): Promise<void> {
-  await ElMessageBox.confirm(t('rustup.snapshots.confirmDelete', { version: row.version }), t('rustup.snapshots.deleteTitle'), {
-    type: 'warning'
-  });
-  const result = await deleteRustupSnapshot(row.id);
-  ElMessage.success(t('rustup.snapshots.deleted', { count: result.deletedFiles ?? 0 }));
-  await load();
+  actionError.value = '';
+  try {
+    await ElMessageBox.confirm(t('rustup.snapshots.confirmDelete', { version: row.version }), t('rustup.snapshots.deleteTitle'), {
+      type: 'warning'
+    });
+  } catch {
+    return;
+  }
+  try {
+    const result = await deleteRustupSnapshot(row.id);
+    ElMessage.success(t('rustup.snapshots.deleted', { count: result.deletedFiles ?? 0 }));
+    await load();
+  } catch (error) {
+    actionError.value = formatProblem(error, t('rustup.snapshots.deleteFailed'));
+  }
 }
 
-onMounted(load);
+onMounted(() => {
+  void load();
+});
 </script>

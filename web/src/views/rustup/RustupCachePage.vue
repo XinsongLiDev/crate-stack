@@ -132,6 +132,7 @@
               })
             "
           />
+          <el-alert v-if="loadError" class="result-block" type="error" :closable="false" show-icon :title="loadError" />
 
           <el-table
             v-loading="loading"
@@ -299,6 +300,8 @@
             <el-button :icon="'RefreshLeft'" @click="resetDiscovery">{{ t('common.reset') }}</el-button>
           </div>
 
+          <el-alert v-if="discoveryError" class="result-block" type="error" :closable="false" show-icon :title="discoveryError" />
+
           <el-table v-loading="discoveryLoading" class="result-block" :data="discoveryRows" border stripe>
             <el-table-column :label="t('rustup.cache.manifestVersion')" width="140">
               <template #default="{ row }">{{ row.manifestVersion }}</template>
@@ -399,6 +402,7 @@ const {
   componentOptions,
   snapshotOptions,
   loading,
+  loadError,
   trimming,
   trimError,
   rows,
@@ -421,6 +425,7 @@ const {
   trimOne,
   downloadEntry,
   discoveryLoading,
+  discoveryError,
   discoveryRows,
   discoveryTotal,
   discoveryPage,
