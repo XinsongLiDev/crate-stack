@@ -71,7 +71,7 @@ async fn unknown_route_returns_unified_404() {
     response.assert_status_not_found();
 
     let body: serde_json::Value = response.json();
-    assert_eq!(body["code"], "40402");
+    assert_eq!(body["code"], "40403");
     assert!(body.get("data").is_none());
     assert!(
         response

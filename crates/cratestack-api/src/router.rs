@@ -13,8 +13,8 @@ use cratestack_cargo::{MAX_CRATE_BYTES, MAX_METADATA_BYTES};
 use cratestack_platform::AdminAuth;
 use tower_http::catch_panic::CatchPanicLayer;
 use tower_http::cors::{AllowHeaders, AllowMethods, AllowOrigin, CorsLayer};
-use tower_http::trace::{DefaultMakeSpan, DefaultOnResponse, TraceLayer};
-use tracing::Level;
+use tower_http::trace::{DefaultOnResponse, MakeSpan, TraceLayer};
+use tracing::{Level, Span};
 
 use crate::auth::AdminAuthLayer;
 use crate::error;
@@ -243,10 +243,33 @@ pub fn with_configured_layers(
     router
         .layer(
             TraceLayer::new_for_http()
-                .make_span_with(DefaultMakeSpan::new().level(Level::INFO))
+                .make_span_with(RequestIdMakeSpan)
                 .on_response(DefaultOnResponse::new().level(Level::INFO)),
         )
         .layer(RequestIdLayer)
+}
+
+/// 访问日志 span：复用请求链路 ID 中间件写入的 `RequestId` 扩展。
+///
+/// 该层必须位于 `RequestIdLayer` 之内，扩展尚未写入时退化为空值 `-`。
+#[derive(Debug, Clone, Copy, Default)]
+struct RequestIdMakeSpan;
+
+impl<B> MakeSpan<B> for RequestIdMakeSpan {
+    fn make_span(&mut self, request: &axum::http::Request<B>) -> Span {
+        let request_id = request
+            .extensions()
+            .get::<cratestack_common::RequestId>()
+            .map(cratestack_common::RequestId::as_str)
+            .unwrap_or("-");
+        tracing::info_span!(
+            "http",
+            method = %request.method(),
+            uri = %request.uri(),
+            version = ?request.version(),
+            request_id = %request_id
+        )
+    }
 }
 
 /// 按配置构造 CORS 层；白名单为空时不启用。

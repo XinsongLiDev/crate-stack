@@ -143,7 +143,7 @@ async fn custom_role_scopes_a_database_user() {
         .await;
     assert_eq!(denied.status_code().as_u16(), 403, "缺少写权限应拒绝");
     let body: Value = denied.json();
-    assert_eq!(body["code"], "40301");
+    assert_eq!(body["code"], "40303");
 
     // 缺 UserRead：用户管理接口拒绝。
     let denied = server

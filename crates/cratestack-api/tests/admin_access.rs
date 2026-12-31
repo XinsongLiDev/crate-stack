@@ -138,7 +138,7 @@ async fn viewer_can_read_but_not_write() {
         .await;
     assert_eq!(denied.status_code().as_u16(), 403);
     let body: Value = denied.json();
-    assert_eq!(body["code"], "40301");
+    assert_eq!(body["code"], "40303");
 }
 
 #[tokio::test]
@@ -191,7 +191,7 @@ async fn operator_can_operate_but_not_configure() {
             "{path} 仅超级用户可见"
         );
         let body: Value = response.json();
-        assert_eq!(body["code"], "40301");
+        assert_eq!(body["code"], "40303");
     }
 }
 

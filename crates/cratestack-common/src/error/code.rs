@@ -1,10 +1,10 @@
 //! 稳定错误码目录。
 //!
-//! 对外协议只有 37 个 5 位稳定数值码（前 3 位 = 默认 HTTP 状态，后 2 位 = 同状态内语义序号），
+//! 对外协议只有 39 个 5 位稳定数值码（前 3 位 = 默认 HTTP 状态，后 2 位 = 同状态内语义序号），
 //! 与 `docs/protocols/errors.md` 的表一一对应。每个数值码对应且仅对应一个 `ErrorCode` 变体；
 //! 历史英文大写错误码已按语义合并并删除，新增代码直接使用下表的规范变体。
 //!
-//! 37 个规范变体（变体名 → 数值码，语义取默认消息）：
+//! 39 个规范变体（变体名 → 数值码，语义取默认消息）：
 //! - `CargoOwnerLast` → `40001`：不能删除 crate 的最后一个 owner
 //! - `DefaultProxyBindingDeleteDenied` → `40002`：默认代理绑定由系统自动维护，不允许删除，请改为禁用
 //! - `CargoExportFileNameInvalid` → `40003`：Cargo 导出产物文件名不合法
@@ -16,8 +16,10 @@
 //! - `AdminUnauthorized` → `40101`：管理端凭据缺失或无效
 //! - `CargoOwnerForbidden` → `40301`：当前用户无权修改 Cargo owner
 //! - `CargoAuthInvalid` → `40302`：Cargo token 无效或用户已禁用
+//! - `AdminForbidden` → `40303`：当前账号权限不足
 //! - `CargoIndexPathMismatch` → `40401`：Cargo index 路径与 crate 名称不匹配
 //! - `ArtifactFileNotFound` → `40402`：制品文件不存在
+//! - `RouteNotFound` → `40403`：请求的接口不存在
 //! - `HttpMethodNotAllowed` → `40501`：请求方法不支持
 //! - `RequestTimeout` → `40801`：请求处理超时
 //! - `ArtifactDuplicate` → `40901`：制品已存在
@@ -122,8 +124,10 @@ error_codes! {
         40101 => AdminUnauthorized (401, "管理端凭据缺失或无效"),
         40301 => CargoOwnerForbidden (403, "当前用户无权修改 Cargo owner"),
         40302 => CargoAuthInvalid (403, "Cargo token 无效或用户已禁用"),
+        40303 => AdminForbidden (403, "当前账号权限不足"),
         40401 => CargoIndexPathMismatch (404, "Cargo index 路径与 crate 名称不匹配"),
         40402 => ArtifactFileNotFound (404, "制品文件不存在"),
+        40403 => RouteNotFound (404, "请求的接口不存在"),
         40501 => HttpMethodNotAllowed (405, "请求方法不支持"),
         40801 => RequestTimeout (408, "请求处理超时"),
         40901 => ArtifactDuplicate (409, "制品已存在"),
@@ -196,8 +200,8 @@ mod tests {
     }
 
     #[test]
-    fn catalog_has_37_codes() {
-        assert_eq!(ErrorCode::ALL.len(), 37);
+    fn catalog_has_39_codes() {
+        assert_eq!(ErrorCode::ALL.len(), 39);
     }
 
     #[test]
@@ -213,7 +217,7 @@ mod tests {
         }
         codes.sort_unstable();
         codes.dedup();
-        assert_eq!(codes.len(), 37);
+        assert_eq!(codes.len(), 39);
     }
 
     #[test]

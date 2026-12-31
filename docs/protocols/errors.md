@@ -17,8 +17,10 @@
 | 40101 | UNAUTHORIZED | 管理端凭据缺失或无效 |
 | 40301 | FORBIDDEN | 当前用户无权修改 Cargo owner |
 | 40302 | FORBIDDEN | Cargo token 无效或用户已禁用 |
+| 40303 | FORBIDDEN | 当前账号权限不足 |
 | 40401 | NOT FOUND | Cargo index 路径与 crate 名称不匹配 |
 | 40402 | NOT FOUND | 制品文件不存在 |
+| 40403 | NOT FOUND | 请求的接口不存在 |
 | 40501 | METHOD NOT ALLOWED | 请求方法不支持 |
 | 40801 | REQUEST TIMEOUT | 请求处理超时 |
 | 40901 | CONFLICT | 制品已存在 |
@@ -47,8 +49,8 @@
 ## 约束
 
 - 数值码为 5 位十进制：前 3 位等于默认 HTTP 状态码，后 2 位为同一状态内的语义序号。数值码与默认 HTTP 状态发布后不可复用。
-- 原英文大写错误码已按语义合并为 35 个数值码，并在后续新增就绪检查与登录限流错误码后共 37 个；`ErrorCode` 枚举只保留 37 个规范变体，一个变体对应一个数值码；Rust 侧不再保留历史别名。
+- 原英文大写错误码已按语义合并为 35 个数值码，并在后续新增就绪检查、登录限流、管理端权限不足与未知路由错误码后共 39 个；`ErrorCode` 枚举只保留 39 个规范变体，一个变体对应一个数值码；Rust 侧不再保留历史别名。
 - 具体错误细节通过 `AppError::with_message` 保留自定义消息；默认消息仅作兜底，客户端应优先展示响应中的 `message`。
-- Rust 侧由 `crates/cratestack-common/src/error/code.rs` 的 `error_codes!` 规范变体表生成 `ErrorCode` 枚举、`ALL`、`as_code()`、`status()`、`default_message()` 与 `from_code()`：表内声明 37 个变体的数值码、HTTP 状态与默认消息；`ALL` 顺序与上表行序一致，`from_code(code)` 返回唯一对应变体。
+- Rust 侧由 `crates/cratestack-common/src/error/code.rs` 的 `error_codes!` 规范变体表生成 `ErrorCode` 枚举、`ALL`、`as_code()`、`status()`、`default_message()` 与 `from_code()`：表内声明 39 个变体的数值码、HTTP 状态与默认消息；`ALL` 顺序与上表行序一致，`from_code(code)` 返回唯一对应变体。
 - `tests::catalog_matches_documentation` 在编译期 `include_str!` 本文件并逐行核对数值码、HTTP 状态与默认消息，代码与本表不一致会直接测试失败。
 - HTTP 状态默认值由本表决定，与数值码前三位一致。

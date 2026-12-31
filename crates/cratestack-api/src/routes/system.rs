@@ -387,7 +387,7 @@ fn map_log_read_error(error: std::io::Error) -> ApiError {
     operation_id = "listSystemLogs",
     tag = "系统",
     summary = "列出运行日志文件",
-    description = "读取 logging.directory 下的日志文件清单（cratestack-YYYY-MM-DD[.N].log 与压缩归档 .log.gz），按修改时间倒序。仅允许超级用户访问。",
+    description = "读取 logging.directory 下的日志文件清单（cratestack-YYYY-MM-DD[.N].log 与压缩归档 .log.gz），按修改时间倒序。需要 SystemRead 权限（只读及以上）。",
     responses(ApiOk<SystemLogFilesView>)
 )]
 async fn list_logs(
@@ -421,10 +421,10 @@ async fn list_logs(
     operation_id = "readSystemLog",
     tag = "系统",
     summary = "读取运行日志尾部",
-    description = "返回指定日志文件的尾部内容；压缩归档先解压再截取。maxBytes 默认 65536，上限 1048576。文件名必须是日志目录下的 cratestack-*.log 或 cratestack-*.log.gz，越界名称直接拒绝。仅允许超级用户访问。",
+    description = "返回指定日志文件的尾部内容；压缩归档先解压再截取。maxBytes 默认 65536，上限 1048576。文件名必须是日志目录下的 cratestack-*.log 或 cratestack-*.log.gz，越界名称直接拒绝。需要 SystemRead 权限（只读及以上）。",
     params(
-        ("file_name" = i64, Path, description = "日志文件名，例如 cratestack-2026-12-07.log"),
-        ("maxBytes" = Option<i64>, Query, description = "读取的最大字节数，默认 65536，上限 1048576")
+        ("file_name" = String, Path, description = "日志文件名，例如 cratestack-2026-12-07.log"),
+        ("maxBytes" = Option<u64>, Query, description = "读取的最大字节数，默认 65536，上限 1048576")
     ),
     responses(ApiOk<SystemLogTailView>)
 )]

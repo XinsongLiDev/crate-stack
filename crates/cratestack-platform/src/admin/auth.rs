@@ -507,11 +507,11 @@ impl AdminAuth {
     pub fn forbidden_permission(&self, permission: cratestack_common::Permission) -> AppError {
         if self.verbose_error() {
             AppError::with_message(
-                ErrorCode::CargoOwnerForbidden,
+                ErrorCode::AdminForbidden,
                 format!("当前账号权限不足，该操作需要 {}", permission.name()),
             )
         } else {
-            AppError::new(ErrorCode::CargoOwnerForbidden)
+            AppError::new(ErrorCode::AdminForbidden)
         }
     }
 
@@ -528,11 +528,11 @@ impl AdminAuth {
     pub fn forbidden(&self, required: AccessLevel) -> AppError {
         if self.verbose_error() {
             AppError::with_message(
-                ErrorCode::CargoOwnerForbidden,
+                ErrorCode::AdminForbidden,
                 format!("当前账号权限不足，该操作需要 {}", required.name()),
             )
         } else {
-            AppError::new(ErrorCode::CargoOwnerForbidden)
+            AppError::new(ErrorCode::AdminForbidden)
         }
     }
 }
@@ -854,7 +854,7 @@ mod tests {
         assert_eq!(auth.forbidden(AccessLevel::Operator).status(), 403);
         assert_eq!(
             auth.forbidden(AccessLevel::Operator).message(),
-            ErrorCode::CargoOwnerForbidden.default_message()
+            ErrorCode::AdminForbidden.default_message()
         );
         let mut verbose = config(true);
         verbose.verbose_error = true;

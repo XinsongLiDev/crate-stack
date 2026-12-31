@@ -661,7 +661,7 @@ Web 管理端的构建产物在**编译期**打进 `cratestack-server`（`crates
 | `GET /` | `index.html`，`Content-Type: text/html; charset=utf-8`，`Cache-Control: no-cache` |
 | `GET /assets/**` | 带内容哈希的前端资源，`Cache-Control: public, max-age=31536000, immutable` |
 | `GET /{前端路由}` | 单页应用回退到 `index.html`（如 `/system/api-docs`） |
-| `GET /api/**` 未命中 | 不回退，仍返回统一 JSON 404（`40402`） |
+| `GET /api/**` 未命中 | 不回退，仍返回统一 JSON 404（`40403`） |
 | `GET /swagger-ui/**` 未命中 | 不回退，返回 404 |
 
 静态资源带强 `ETag`（内容 SHA-256），`If-None-Match` 命中时返回 `304`。回退规则见

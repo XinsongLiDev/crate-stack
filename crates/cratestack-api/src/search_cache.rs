@@ -33,10 +33,10 @@ impl CargoProxyCacheInvalidator {
 }
 
 impl cratestack_cargo::proxy::CargoCacheInvalidator for CargoProxyCacheInvalidator {
-    fn invalidate_cargo(&self, _registry: &str, _crate_name: &str) {
+    fn invalidate_cargo(&self, registry: &str, crate_name: &str) {
         self.caches.invalidate_cargo();
         if let Some(index) = self.cargo_index.as_ref() {
-            index.invalidate_all();
+            index.invalidate_crate(registry, crate_name);
         }
     }
 }

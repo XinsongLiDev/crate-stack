@@ -230,9 +230,9 @@ Cookie：`{cookie_name}=v2.{expires_at}.{subject}.{credential_version}.{hex(role
 
 1. 未认证：`ALWAYS_PUBLIC_PATTERNS`（`/api/admin/session`）与 `ANONYMOUS_PATTERNS` 放行，其余 `401`。
 2. 已认证：先按 `required_level(method, path)` 求最低级别（只读方法 `VIEWER`、写方法 `OPERATOR`，
-   命中 `SUPER_ADMIN_PATTERNS` 则是 `SUPER_ADMIN`），`principal.level().allows(required)` 为假即 `403` + `40301`。
+   命中 `SUPER_ADMIN_PATTERNS` 则是 `SUPER_ADMIN`），`principal.level().allows(required)` 为假即 `403` + `40303`。
 3. 级别通过后，若 `required_permission(method, path)` 返回 `Some(p)`，而权限集合不含 `p`，同样 `403` +
-   `40301`（消息「当前账号权限不足」）。两个条件都满足才放行，因此超级用户级别的账号
+   `40303`（消息「当前账号权限不足」；`40301` 仅用于 Cargo owner 修改被拒）。两个条件都满足才放行，因此超级用户级别的账号
    也必须真正持有该权限，级别不能绕过权限判定。
 4. 未登记权限的路径只看第 2 步的级别。
 

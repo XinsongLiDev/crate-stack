@@ -52,6 +52,8 @@ struct Inner {
     proxy_runtime: Arc<ProxyRuntime>,
     /// 管理端登录失败限流器，按客户端 IP 与用户名计数。
     admin_login_limiter: Arc<cratestack_platform::AdminLoginLimiter>,
+    /// 无效 Cargo token 负缓存，避免重复断言无效凭据时反复查库。
+    cargo_token_negative_cache: Arc<crate::cargo_auth::CargoTokenNegativeCache>,
     started_at: chrono::DateTime<chrono::Utc>,
     database: Option<DatabaseConnection>,
     storage: LocalStorage,
@@ -152,6 +154,9 @@ impl AppState {
             inner: Arc::new(Inner {
                 config: Arc::new(config),
                 admin_login_limiter: Arc::new(cratestack_platform::AdminLoginLimiter::new()),
+                cargo_token_negative_cache: Arc::new(
+                    crate::cargo_auth::CargoTokenNegativeCache::new(),
+                ),
                 started_at: cratestack_common::time::now(),
                 database,
                 storage,
@@ -218,6 +223,13 @@ impl AppState {
     /// 管理端登录失败限流器。
     pub fn admin_login_limiter(&self) -> &Arc<cratestack_platform::AdminLoginLimiter> {
         &self.inner.admin_login_limiter
+    }
+
+    /// 无效 Cargo token 负缓存。
+    pub(crate) fn cargo_token_negative_cache(
+        &self,
+    ) -> &Arc<crate::cargo_auth::CargoTokenNegativeCache> {
+        &self.inner.cargo_token_negative_cache
     }
 
     /// 进程启动时间。

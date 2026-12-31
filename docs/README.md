@@ -3,7 +3,7 @@
 本目录是 CrateStack 的唯一事实来源。代码、配置、接口契约与运维约束必须与这里保持一致；
 发现不一致时，先修文档或同步修改，不允许只改代码。
 
-`docs/` 下共 27 篇文档（本索引除外）。**每篇只写一处事实**：同类内容只在一个文件里维护，其它文件用链接指向它，避免改一处漏三处。
+`docs/` 下共 28 篇文档（本索引除外）。**每篇只写一处事实**：同类内容只在一个文件里维护，其它文件用链接指向它，避免改一处漏三处。
 
 ## 阅读顺序
 
@@ -17,7 +17,7 @@
 6. [protocols/http.md](protocols/http.md) —— 统一响应、分页、requestId、上传下载与 Cargo 兼容格式
 7. [protocols/api.md](protocols/api.md) —— 各业务域的接口实现约定，以及 OpenAPI / Swagger UI 的维护方式
 8. [protocols/auth.md](protocols/auth.md) —— 管理端登录、角色、权限目录与「路径 → 权限」放行规则
-9. [protocols/errors.md](protocols/errors.md) —— 37 个稳定数值错误码
+9. [protocols/errors.md](protocols/errors.md) —— 39 个稳定数值错误码
 10. [protocols/enums.md](protocols/enums.md) —— 稳定 int 枚举协议
 11. [protocols/config.md](protocols/config.md) —— 配置项、加载顺序与约束
 12. [operations/deployment.md](operations/deployment.md) —— 部署模式、启动检查、运行指标与故障排查
@@ -37,10 +37,11 @@
 24. [decisions/0012-rustup-snapshot-supplement-scope.md](decisions/0012-rustup-snapshot-supplement-scope.md) —— rustup 快照补拉、缓存补齐与显式范围模型
 25. [decisions/0013-rustup-version-platform-catalog.md](decisions/0013-rustup-version-platform-catalog.md) —— rustup 版本化平台目录、范围校验与单一平台选择器
 26. [decisions/0014-cratestack-branding.md](decisions/0014-cratestack-branding.md) —— CrateStack 品牌命名、全量技术标识迁移与多分辨率图标
+27. [decisions/0015-admin-forbidden-and-route-not-found-codes.md](decisions/0015-admin-forbidden-and-route-not-found-codes.md) —— 管理端权限不足与未知路由独立错误码
 
 补充评审记录：
 
-27. [development/web-layout-review.md](development/web-layout-review.md) —— Web 管理端布局优化与五维评审记录（视觉一致性、响应式、可访问性、性能、评审门禁）
+28. [development/web-layout-review.md](development/web-layout-review.md) —— Web 管理端布局优化与五维评审记录（视觉一致性、响应式、可访问性、性能、评审门禁）
 
 不在本目录、但同属事实来源的两篇：
 

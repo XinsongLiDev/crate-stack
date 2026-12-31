@@ -106,7 +106,7 @@ async fn api_and_swagger_prefixes_do_not_fall_back() {
     let api = server.get("/api/unknown").await;
     api.assert_status_not_found();
     let body: serde_json::Value = api.json();
-    assert_eq!(body["code"], "40402");
+    assert_eq!(body["code"], "40403");
 
     let swagger = server.get("/swagger-ui/not-exists.js").await;
     swagger.assert_status_not_found();
