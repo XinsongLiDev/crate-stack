@@ -662,10 +662,11 @@ impl RustupSyncTaskService {
             .as_deref()
             .map(str::trim)
             .filter(|value| !value.is_empty());
+        let request_file_ids: HashSet<i64> = request.file_ids.iter().copied().collect();
         let candidate_files: Vec<rustup_package_file::Model> = files
             .iter()
             .filter(|file| scope_ids.contains(&file.id))
-            .filter(|file| request.file_ids.is_empty() || request.file_ids.contains(&file.id))
+            .filter(|file| request.file_ids.is_empty() || request_file_ids.contains(&file.id))
             .filter(|file| {
                 package_name.is_none_or(|value| file.package_name.eq_ignore_ascii_case(value))
             })

@@ -32,7 +32,7 @@ use cratestack_platform::repository::DEFAULT_RUSTUP_REPOSITORY_CODE;
 use sea_orm::sea_query::Expr;
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, PaginatorTrait, QueryFilter,
-    QueryOrder, QuerySelect, Set,
+    QueryOrder, Set,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -129,7 +129,7 @@ const INCLUDE_PRIORITY_STEP: i32 = 10;
 /// 错误摘要最大长度。
 const ERROR_MESSAGE_MAX_LEN: usize = 1_000;
 /// 下载临时目录。
-const DOWNLOAD_TMP_ROOT: &str = "tmp/rustup-download";
+pub(crate) const DOWNLOAD_TMP_ROOT: &str = "tmp/rustup-download";
 /// 进度落库间隔字节数，8 MiB。
 const PROGRESS_UPDATE_BYTES: u64 = 8 * 1024 * 1024;
 /// 进度落库间隔时间。

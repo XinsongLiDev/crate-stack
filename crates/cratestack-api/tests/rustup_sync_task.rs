@@ -2207,8 +2207,12 @@ async fn stale_running_file_is_requeued_but_fresh_and_paused_are_kept() {
         .expect("暂停文件存在");
     assert_eq!(
         paused_row.status,
-        cratestack_rustup::FILE_STATUS_RUNNING,
-        "暂停中的任务不应被回收重投"
+        cratestack_rustup::FILE_STATUS_PAUSED,
+        "暂停中的任务中陈旧文件应收敛为暂停态而不是重投"
+    );
+    assert!(
+        paused_row.updated_at > old,
+        "暂停任务中回收的陈旧文件应刷新更新时间"
     );
 }
 

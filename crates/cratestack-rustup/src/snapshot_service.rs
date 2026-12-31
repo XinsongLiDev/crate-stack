@@ -15,7 +15,7 @@ use cratestack_common::{
 };
 use cratestack_infra::entity::{
     artifact, proxy_cache_entry, rustup_channel_pointer, rustup_package_file, rustup_snapshot,
-    rustup_sync_task, rustup_sync_task_file, rustup_target_matrix,
+    rustup_snapshot_scope, rustup_sync_task, rustup_sync_task_file, rustup_target_matrix,
 };
 use cratestack_infra::storage::LocalStorage;
 use cratestack_infra::transaction_write;
@@ -756,7 +756,7 @@ impl RustupSnapshotService {
                 let mut deleted_task_files = 0i32;
                 if !task_ids.is_empty() {
                     deleted_task_files = rustup_sync_task_file::Entity::delete_many()
-                        .filter(rustup_sync_task_file::Column::TaskId.is_in(task_ids))
+                        .filter(rustup_sync_task_file::Column::TaskId.is_in(task_ids.clone()))
                         .exec(txn)
                         .await
                         .map_err(map_db_error)?
@@ -793,18 +793,23 @@ impl RustupSnapshotService {
                     .await
                     .map_err(map_db_error)?;
                 if force {
-                    for pointer in pointers {
-                        rustup_channel_pointer::Entity::delete_by_id(pointer.id)
-                            .exec(txn)
-                            .await
-                            .map_err(map_db_error)?;
-                    }
+                    rustup_channel_pointer::Entity::delete_many()
+                        .filter(rustup_channel_pointer::Column::SnapshotId.eq(snapshot_id))
+                        .exec(txn)
+                        .await
+                        .map_err(map_db_error)?;
                 }
+                rustup_snapshot_scope::Entity::delete_many()
+                    .filter(rustup_snapshot_scope::Column::SnapshotId.eq(snapshot_id))
+                    .exec(txn)
+                    .await
+                    .map_err(map_db_error)?;
                 Ok(DeletePlan {
                     version: snapshot.version,
                     storage_paths,
                     deleted_tasks,
                     deleted_task_files,
+                    task_ids,
                 })
             })
         })
@@ -812,7 +817,7 @@ impl RustupSnapshotService {
         .map_err(map_txn_error)?;
         let storage = self.storage.clone();
         let (deleted_files, deleted_bytes) = tokio::task::spawn_blocking(move || {
-            remove_snapshot_files(&storage, &plan.storage_paths)
+            remove_snapshot_files(&storage, &plan.storage_paths, &plan.task_ids)
         })
         .await
         .map_err(join_error)?;
@@ -944,9 +949,14 @@ struct DeletePlan {
     storage_paths: Vec<String>,
     deleted_tasks: i32,
     deleted_task_files: i32,
+    task_ids: Vec<i64>,
 }
 
-fn remove_snapshot_files(storage: &LocalStorage, storage_paths: &[String]) -> (i32, i64) {
+fn remove_snapshot_files(
+    storage: &LocalStorage,
+    storage_paths: &[String],
+    task_ids: &[i64],
+) -> (i32, i64) {
     let mut deleted_files = 0i32;
     let mut deleted_bytes = 0i64;
     for relative in storage_paths {
@@ -973,6 +983,26 @@ fn remove_snapshot_files(storage: &LocalStorage, storage_paths: &[String]) -> (i
         deleted_files += 1;
         if let Err(error) = std::fs::remove_file(&path) {
             tracing::warn!(path = %path.display(), error = %error, "删除 rustup 快照物理文件失败");
+        }
+    }
+    for task_id in task_ids {
+        let tmp_dir = storage
+            .root()
+            .join(crate::sync_task::DOWNLOAD_TMP_ROOT)
+            .join(task_id.to_string());
+        match std::fs::remove_dir_all(&tmp_dir) {
+            Ok(()) => {
+                tracing::debug!(path = %tmp_dir.display(), task_id, "清理 rustup 下载临时目录");
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                tracing::warn!(
+                    path = %tmp_dir.display(),
+                    task_id,
+                    error = %error,
+                    "清理 rustup 下载临时目录失败"
+                );
+            }
         }
     }
     (deleted_files, deleted_bytes)

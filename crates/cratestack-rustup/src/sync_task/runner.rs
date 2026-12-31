@@ -3,7 +3,20 @@
 use super::*;
 use crate::channel_scope::{ScopeFile, select_file_indices};
 use crate::update_root::RustupUpdateRootSyncService;
+use sea_orm::QuerySelect;
 use std::collections::HashSet;
+
+/// 延迟重调度/回收的最大尝试次数与退避上限，避免数据库持续故障时无限派生后台任务。
+const DELAYED_RETRY_MAX_ATTEMPTS: u32 = 8;
+const DELAYED_RETRY_MAX_DELAY_MS: u64 = 30_000;
+
+fn next_delayed_retry_delay(delay: Duration) -> Duration {
+    let next_ms = u64::try_from(delay.as_millis())
+        .unwrap_or(DELAYED_RETRY_MAX_DELAY_MS)
+        .saturating_mul(2)
+        .min(DELAYED_RETRY_MAX_DELAY_MS);
+    Duration::from_millis(next_ms)
+}
 
 fn parse_i64_list(raw: &str) -> Result<Vec<i64>, AppError> {
     serde_json::from_str(raw)
@@ -82,8 +95,12 @@ impl RustupSyncTaskService {
         }
         if task.sync_mode == SNAPSHOT_MODE_METADATA {
             if task.include_rustup {
-                self.mark_running_phase(task_id, TASK_PHASE_UPDATE_ROOT, run_token)
-                    .await?;
+                if !self
+                    .mark_running_phase(task_id, TASK_PHASE_UPDATE_ROOT, run_token)
+                    .await?
+                {
+                    return Ok(());
+                }
                 self.prefetch_update_root(&task).await?;
                 let current = self.require_task(task_id).await?;
                 if current.pause_requested || current.stop_requested {
@@ -94,14 +111,22 @@ impl RustupSyncTaskService {
             self.finish_task(task_id, run_token).await?;
             return Ok(());
         }
-        self.mark_running_phase(task_id, TASK_PHASE_PLANNING, run_token)
-            .await?;
+        if !self
+            .mark_running_phase(task_id, TASK_PHASE_PLANNING, run_token)
+            .await?
+        {
+            return Ok(());
+        }
         self.plan_files(task_id, run_token).await?;
         if task.include_rustup {
             // update-root 预缓存与 dist 文件下载并发执行，任务阶段单独标记，
             // 期间即使 dist 文件全部结束也不能直接判定终态（预缓存仍可能失败）。
-            self.mark_running_phase(task_id, TASK_PHASE_UPDATE_ROOT, run_token)
-                .await?;
+            if !self
+                .mark_running_phase(task_id, TASK_PHASE_UPDATE_ROOT, run_token)
+                .await?
+            {
+                return Ok(());
+            }
             self.enqueue_pending_files(task_id, run_token).await?;
             let current = self.require_task(task_id).await?;
             if !is_current_run(&current, run_token) {
@@ -112,11 +137,19 @@ impl RustupSyncTaskService {
                 return Ok(());
             }
             self.prefetch_update_root(&current).await?;
-            self.mark_running_phase(task_id, TASK_PHASE_DOWNLOADING, run_token)
-                .await?;
+            if !self
+                .mark_running_phase(task_id, TASK_PHASE_DOWNLOADING, run_token)
+                .await?
+            {
+                return Ok(());
+            }
         } else {
-            self.mark_running_phase(task_id, TASK_PHASE_DOWNLOADING, run_token)
-                .await?;
+            if !self
+                .mark_running_phase(task_id, TASK_PHASE_DOWNLOADING, run_token)
+                .await?
+            {
+                return Ok(());
+            }
             self.enqueue_pending_files(task_id, run_token).await?;
         }
         self.refresh_task_counters(task_id).await?;
@@ -343,13 +376,17 @@ impl RustupSyncTaskService {
                             .map_err(map_db_error)?;
                     }
                 }
-                let existing: Vec<i64> = rustup_sync_task_file::Entity::find()
+                let existing: HashSet<i64> = rustup_sync_task_file::Entity::find()
+                    .select_only()
+                    .column(rustup_sync_task_file::Column::Id)
+                    .column(rustup_sync_task_file::Column::RustupPackageFileId)
                     .filter(rustup_sync_task_file::Column::TaskId.eq(task_id))
+                    .into_tuple::<(i64, i64)>()
                     .all(txn)
                     .await
                     .map_err(map_db_error)?
                     .into_iter()
-                    .map(|row| row.rustup_package_file_id)
+                    .map(|(_, rustup_package_file_id)| rustup_package_file_id)
                     .collect();
                 let now = cratestack_common::time::now().fixed_offset();
                 // 先收集再分块批量插入：全量同步一次可能规划上万条文件，
@@ -519,8 +556,8 @@ impl RustupSyncTaskService {
         let semaphore = self.download_limiter.semaphore(limit);
         let available = semaphore.available_permits();
         if available == 0 {
-            // 其他任务占满进程级并发时，稍后重试派发，避免排队文件长期无人领取。
-            self.schedule_dispatch_later(task_id, run_token, Duration::from_millis(500));
+            // 其他任务占满进程级并发时等待许可释放后再派发，避免固定间隔轮询。
+            self.schedule_dispatch_when_permit(task_id, run_token, semaphore);
             return Ok(());
         }
         // 多取一些候选：并发派发时某些行可能已被其他调用领取，避免本轮空闲许可被浪费。
@@ -560,7 +597,52 @@ impl RustupSyncTaskService {
         Ok(())
     }
 
+    fn schedule_dispatch_when_permit(
+        &self,
+        task_id: i64,
+        run_token: &str,
+        semaphore: std::sync::Arc<tokio::sync::Semaphore>,
+    ) {
+        let service = self.clone();
+        let run_token = run_token.to_owned();
+        match tokio::runtime::Handle::try_current() {
+            Ok(handle) => {
+                handle.spawn(async move {
+                    let Ok(permit) = semaphore.acquire_owned().await else {
+                        return;
+                    };
+                    drop(permit);
+                    if let Err(error) = service.dispatch_queued_files(task_id, &run_token).await {
+                        tracing::warn!(
+                            task_id,
+                            error = %error,
+                            "等待并发名额后派发 rustup 队列文件失败，稍后重试"
+                        );
+                        service.schedule_dispatch_later(
+                            task_id,
+                            &run_token,
+                            Duration::from_millis(500),
+                        );
+                    }
+                });
+            }
+            Err(_) => {
+                self.schedule_dispatch_later(task_id, &run_token, Duration::from_millis(500));
+            }
+        }
+    }
+
     pub(super) fn schedule_dispatch_later(&self, task_id: i64, run_token: &str, delay: Duration) {
+        self.schedule_dispatch_later_attempt(task_id, run_token, delay, 1);
+    }
+
+    fn schedule_dispatch_later_attempt(
+        &self,
+        task_id: i64,
+        run_token: &str,
+        delay: Duration,
+        attempt: u32,
+    ) {
         let service = self.clone();
         let run_token = run_token.to_owned();
         match tokio::runtime::Handle::try_current() {
@@ -568,15 +650,27 @@ impl RustupSyncTaskService {
                 handle.spawn(async move {
                     tokio::time::sleep(delay).await;
                     if let Err(error) = service.dispatch_queued_files(task_id, &run_token).await {
+                        if attempt >= DELAYED_RETRY_MAX_ATTEMPTS {
+                            tracing::error!(
+                                task_id,
+                                attempt,
+                                error = %error,
+                                "延迟派发 rustup 队列文件多次失败，放弃本次重试"
+                            );
+                            return;
+                        }
                         tracing::warn!(
                             task_id,
+                            attempt,
                             error = %error,
                             "延迟派发 rustup 队列文件失败，稍后重试"
                         );
-                        service.schedule_dispatch_later(
+                        let next_delay = next_delayed_retry_delay(delay);
+                        service.schedule_dispatch_later_attempt(
                             task_id,
                             &run_token,
-                            Duration::from_secs(2),
+                            next_delay,
+                            attempt + 1,
                         );
                     }
                 });
@@ -614,11 +708,28 @@ impl RustupSyncTaskService {
 
     /// 数据库错误时延迟把已领取的 RUNNING 文件退回 QUEUED 并重新派发。
     fn requeue_claimed_file_later(&self, task_id: i64, file_task_id: i64, run_token: String) {
+        self.requeue_claimed_file_later_attempt(
+            task_id,
+            file_task_id,
+            run_token,
+            Duration::from_secs(2),
+            1,
+        );
+    }
+
+    fn requeue_claimed_file_later_attempt(
+        &self,
+        task_id: i64,
+        file_task_id: i64,
+        run_token: String,
+        delay: Duration,
+        attempt: u32,
+    ) {
         let service = self.clone();
         match tokio::runtime::Handle::try_current() {
             Ok(handle) => {
                 handle.spawn(async move {
-                    tokio::time::sleep(Duration::from_secs(2)).await;
+                    tokio::time::sleep(delay).await;
                     let result = rustup_sync_task_file::Entity::update_many()
                         .col_expr(
                             rustup_sync_task_file::Column::Status,
@@ -651,13 +762,31 @@ impl RustupSyncTaskService {
                             }
                         }
                         Err(error) => {
+                            if attempt >= DELAYED_RETRY_MAX_ATTEMPTS {
+                                tracing::error!(
+                                    file_task_id,
+                                    task_id,
+                                    attempt,
+                                    error = %error,
+                                    "退回 rustup RUNNING 文件多次失败，放弃本次重试"
+                                );
+                                return;
+                            }
                             tracing::warn!(
                                 file_task_id,
                                 task_id,
+                                attempt,
                                 error = %error,
                                 "退回 rustup RUNNING 文件失败，稍后重试"
                             );
-                            service.requeue_claimed_file_later(task_id, file_task_id, run_token);
+                            let next_delay = next_delayed_retry_delay(delay);
+                            service.requeue_claimed_file_later_attempt(
+                                task_id,
+                                file_task_id,
+                                run_token,
+                                next_delay,
+                                attempt + 1,
+                            );
                         }
                     }
                 });
@@ -672,18 +801,44 @@ impl RustupSyncTaskService {
     }
 
     fn pause_running_file_later(&self, file_task_id: i64, run_token: String, delay: Duration) {
+        self.pause_running_file_later_attempt(file_task_id, run_token, delay, 1);
+    }
+
+    fn pause_running_file_later_attempt(
+        &self,
+        file_task_id: i64,
+        run_token: String,
+        delay: Duration,
+        attempt: u32,
+    ) {
         let service = self.clone();
         match tokio::runtime::Handle::try_current() {
             Ok(handle) => {
                 handle.spawn(async move {
                     tokio::time::sleep(delay).await;
                     if let Err(error) = service.pause_running_file(file_task_id, &run_token).await {
+                        if attempt >= DELAYED_RETRY_MAX_ATTEMPTS {
+                            tracing::error!(
+                                file_task_id,
+                                attempt,
+                                error = %error,
+                                "暂停 rustup 运行中文件多次失败，放弃本次重试"
+                            );
+                            return;
+                        }
                         tracing::warn!(
                             file_task_id,
+                            attempt,
                             error = %error,
                             "暂停 rustup 运行中文件失败，稍后重试"
                         );
-                        service.pause_running_file_later(file_task_id, run_token, delay);
+                        let next_delay = next_delayed_retry_delay(delay);
+                        service.pause_running_file_later_attempt(
+                            file_task_id,
+                            run_token,
+                            next_delay,
+                            attempt + 1,
+                        );
                     }
                 });
             }
@@ -691,6 +846,61 @@ impl RustupSyncTaskService {
                 tracing::warn!(
                     file_task_id,
                     "缺少 tokio 运行时，无法暂停 rustup 运行中文件"
+                );
+            }
+        }
+    }
+
+    /// 失败状态写库持续失败时做有界退避重试，耗尽后保留 RUNNING 交给周期回收。
+    fn fail_file_later(
+        &self,
+        file_task_id: i64,
+        proxy_repository_id: Option<i64>,
+        message: String,
+        run_token: String,
+        delay: Duration,
+        attempt: u32,
+    ) {
+        let service = self.clone();
+        match tokio::runtime::Handle::try_current() {
+            Ok(handle) => {
+                handle.spawn(async move {
+                    tokio::time::sleep(delay).await;
+                    if let Err(error) = service
+                        .fail_file(file_task_id, proxy_repository_id, &message, &run_token)
+                        .await
+                    {
+                        if attempt >= DELAYED_RETRY_MAX_ATTEMPTS {
+                            tracing::error!(
+                                file_task_id,
+                                attempt,
+                                error = %error,
+                                "写入 rustup 文件失败状态多次失败，保留 RUNNING 等待回收"
+                            );
+                            return;
+                        }
+                        tracing::warn!(
+                            file_task_id,
+                            attempt,
+                            error = %error,
+                            "写入 rustup 文件失败状态失败，稍后重试"
+                        );
+                        let next_delay = next_delayed_retry_delay(delay);
+                        service.fail_file_later(
+                            file_task_id,
+                            proxy_repository_id,
+                            message,
+                            run_token,
+                            next_delay,
+                            attempt + 1,
+                        );
+                    }
+                });
+            }
+            Err(_) => {
+                tracing::warn!(
+                    file_task_id,
+                    "缺少 tokio 运行时，无法重试写入 rustup 文件失败状态"
                 );
             }
         }
@@ -828,11 +1038,19 @@ impl RustupSyncTaskService {
                 .fail_file(file_task_id, last_proxy, &message, run_token)
                 .await
             {
-                tracing::error!(
+                tracing::warn!(
                     file_task_id,
                     task_id,
                     error = %fail_error,
-                    "写入 rustup 文件失败状态失败，已保留 RUNNING 等待回收"
+                    "写入 rustup 文件失败状态失败，稍后延迟重试"
+                );
+                self.fail_file_later(
+                    file_task_id,
+                    last_proxy,
+                    message,
+                    run_token.to_owned(),
+                    Duration::from_secs(2),
+                    1,
                 );
             }
         }

@@ -109,57 +109,63 @@ impl RustupSyncTaskService {
         let cutoff = cratestack_common::time::now().fixed_offset()
             - chrono::TimeDelta::milliseconds(stale_after_ms.max(0));
         let tasks = rustup_sync_task::Entity::find()
-            .filter(rustup_sync_task::Column::Status.eq(TASK_STATUS_RUNNING))
+            .filter(rustup_sync_task::Column::Status.is_in([
+                TASK_STATUS_RUNNING,
+                TASK_STATUS_PAUSED,
+                TASK_STATUS_STOPPING,
+                TASK_STATUS_CANCELING,
+            ]))
             .all(&self.db)
             .await
             .map_err(map_db_error)?;
         let mut recovered = 0usize;
         for task in tasks {
-            if task.pause_requested || task.stop_requested {
-                continue;
-            }
             let Some(run_token) = task.jobrunr_job_id.clone() else {
                 continue;
             };
-            let stale_files = rustup_sync_task_file::Entity::find()
+            let requeue =
+                task.status == TASK_STATUS_RUNNING && !task.pause_requested && !task.stop_requested;
+            let target_status = if requeue {
+                FILE_STATUS_QUEUED
+            } else {
+                FILE_STATUS_PAUSED
+            };
+            let result = rustup_sync_task_file::Entity::update_many()
+                .col_expr(
+                    rustup_sync_task_file::Column::Status,
+                    Expr::value(target_status),
+                )
+                .col_expr(
+                    rustup_sync_task_file::Column::UpdatedAt,
+                    Expr::value(cratestack_common::time::now().fixed_offset()),
+                )
                 .filter(rustup_sync_task_file::Column::TaskId.eq(task.id))
                 .filter(rustup_sync_task_file::Column::RunToken.eq(run_token.as_str()))
                 .filter(rustup_sync_task_file::Column::Status.eq(FILE_STATUS_RUNNING))
                 .filter(rustup_sync_task_file::Column::UpdatedAt.lt(cutoff))
-                .all(&self.db)
+                .exec(&self.db)
                 .await
                 .map_err(map_db_error)?;
-            let mut task_recovered = 0usize;
-            for file in stale_files {
-                let result = rustup_sync_task_file::Entity::update_many()
-                    .col_expr(
-                        rustup_sync_task_file::Column::Status,
-                        Expr::value(FILE_STATUS_QUEUED),
-                    )
-                    .col_expr(
-                        rustup_sync_task_file::Column::UpdatedAt,
-                        Expr::value(cratestack_common::time::now().fixed_offset()),
-                    )
-                    .filter(rustup_sync_task_file::Column::Id.eq(file.id))
-                    .filter(rustup_sync_task_file::Column::RunToken.eq(run_token.as_str()))
-                    .filter(rustup_sync_task_file::Column::Status.eq(FILE_STATUS_RUNNING))
-                    .filter(rustup_sync_task_file::Column::UpdatedAt.lt(cutoff))
-                    .exec(&self.db)
-                    .await
-                    .map_err(map_db_error)?;
-                if result.rows_affected == 1 {
-                    tracing::warn!(
-                        task_id = task.id,
-                        file_task_id = file.id,
-                        "回收长时间未更新的 rustup 下载文件并重新排队"
-                    );
-                    recovered += 1;
-                    task_recovered += 1;
-                }
+            let changed = usize::try_from(result.rows_affected).unwrap_or(usize::MAX);
+            if changed == 0 {
+                continue;
             }
-            if task_recovered > 0
-                && let Err(error) = self.dispatch_queued_files(task.id, &run_token).await
-            {
+            if !requeue {
+                tracing::warn!(
+                    task_id = task.id,
+                    files = changed,
+                    status = task.status,
+                    "回收暂停或停止任务中长时间未更新的 rustup 文件为暂停态"
+                );
+                continue;
+            }
+            tracing::warn!(
+                task_id = task.id,
+                files = changed,
+                "回收长时间未更新的 rustup 下载文件并重新排队"
+            );
+            recovered = recovered.saturating_add(changed);
+            if let Err(error) = self.dispatch_queued_files(task.id, &run_token).await {
                 tracing::warn!(
                     task_id = task.id,
                     error = %error,
@@ -334,8 +340,8 @@ impl RustupSyncTaskService {
         task_id: i64,
         phase: i32,
         run_token: &str,
-    ) -> Result<(), AppError> {
-        rustup_sync_task::Entity::update_many()
+    ) -> Result<bool, AppError> {
+        let result = rustup_sync_task::Entity::update_many()
             .col_expr(rustup_sync_task::Column::Phase, Expr::value(phase))
             .col_expr(
                 rustup_sync_task::Column::Status,
@@ -353,7 +359,7 @@ impl RustupSyncTaskService {
             .exec(&self.db)
             .await
             .map_err(map_db_error)?;
-        Ok(())
+        Ok(result.rows_affected == 1)
     }
 
     pub(super) async fn finish_task(&self, task_id: i64, run_token: &str) -> Result<(), AppError> {
@@ -549,6 +555,10 @@ impl RustupSyncTaskService {
                 return Ok(());
             }
         };
+        let token_condition = match task.jobrunr_job_id.as_deref() {
+            Some(token) => rustup_sync_task::Column::JobrunrJobId.eq(token),
+            None => rustup_sync_task::Column::JobrunrJobId.is_null(),
+        };
         rustup_sync_task::Entity::update_many()
             .col_expr(
                 rustup_sync_task::Column::TotalFiles,
@@ -579,6 +589,7 @@ impl RustupSyncTaskService {
                 Expr::value(cratestack_common::time::now().fixed_offset()),
             )
             .filter(rustup_sync_task::Column::Id.eq(task_id))
+            .filter(token_condition)
             .exec(&self.db)
             .await
             .map_err(map_db_error)?;
@@ -613,6 +624,10 @@ impl RustupSyncTaskService {
             } else {
                 TASK_STATUS_STOPPED
             };
+            let token_condition = match task.jobrunr_job_id.as_deref() {
+                Some(token) => rustup_sync_task::Column::JobrunrJobId.eq(token),
+                None => rustup_sync_task::Column::JobrunrJobId.is_null(),
+            };
             rustup_sync_task::Entity::update_many()
                 .col_expr(rustup_sync_task::Column::Status, Expr::value(target))
                 .col_expr(
@@ -621,6 +636,7 @@ impl RustupSyncTaskService {
                 )
                 .col_expr(rustup_sync_task::Column::UpdatedAt, Expr::value(now))
                 .filter(rustup_sync_task::Column::Id.eq(task.id))
+                .filter(token_condition)
                 .filter(rustup_sync_task::Column::StopRequested.eq(true))
                 .filter(rustup_sync_task::Column::Status.is_in([
                     TASK_STATUS_RUNNING,
@@ -634,6 +650,10 @@ impl RustupSyncTaskService {
             return Ok(());
         }
         if task.pause_requested && running == 0 {
+            let token_condition = match task.jobrunr_job_id.as_deref() {
+                Some(token) => rustup_sync_task::Column::JobrunrJobId.eq(token),
+                None => rustup_sync_task::Column::JobrunrJobId.is_null(),
+            };
             rustup_sync_task::Entity::update_many()
                 .col_expr(
                     rustup_sync_task::Column::Status,
@@ -641,6 +661,7 @@ impl RustupSyncTaskService {
                 )
                 .col_expr(rustup_sync_task::Column::UpdatedAt, Expr::value(now))
                 .filter(rustup_sync_task::Column::Id.eq(task.id))
+                .filter(token_condition)
                 .filter(rustup_sync_task::Column::PauseRequested.eq(true))
                 .filter(rustup_sync_task::Column::Status.is_in([
                     TASK_STATUS_RUNNING,
@@ -669,6 +690,10 @@ impl RustupSyncTaskService {
                     Some("存在下载失败文件，请查看文件任务明细"),
                 )
             };
+            let token_condition = match task.jobrunr_job_id.as_deref() {
+                Some(token) => rustup_sync_task::Column::JobrunrJobId.eq(token),
+                None => rustup_sync_task::Column::JobrunrJobId.is_null(),
+            };
             rustup_sync_task::Entity::update_many()
                 .col_expr(rustup_sync_task::Column::Status, Expr::value(target))
                 .col_expr(
@@ -681,6 +706,7 @@ impl RustupSyncTaskService {
                 )
                 .col_expr(rustup_sync_task::Column::UpdatedAt, Expr::value(now))
                 .filter(rustup_sync_task::Column::Id.eq(task.id))
+                .filter(token_condition)
                 .filter(rustup_sync_task::Column::PauseRequested.eq(false))
                 .filter(rustup_sync_task::Column::StopRequested.eq(false))
                 .filter(

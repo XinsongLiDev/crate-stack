@@ -16,9 +16,9 @@ use axum_test::TestServer;
 use cratestack_api::AppState;
 use cratestack_infra::entity::{
     proxy_cache_entry, rustup_channel_pointer, rustup_package_file, rustup_snapshot,
-    rustup_target_matrix,
+    rustup_snapshot_scope, rustup_sync_task, rustup_target_matrix,
 };
-use sea_orm::{ActiveModelTrait, DatabaseConnection, Set};
+use sea_orm::{ActiveModelTrait, DatabaseConnection, EntityTrait, Set};
 use serde_json::{Value, json};
 
 /// 准备集成测试环境。
@@ -644,6 +644,47 @@ async fn delete_removes_metadata_and_files() {
     let snapshot_id = seed_snapshot(&database, &root, "1.79.0", 3).await;
     let package_path = root.join("rustup/dist-cache/1.79.0/rustc-1.79.0-x86_64.tar.xz");
     assert!(package_path.exists());
+    let now = cratestack_common::time::now().fixed_offset();
+    rustup_snapshot_scope::ActiveModel {
+        snapshot_id: Set(snapshot_id),
+        sync_mode: Set(3),
+        host_triples: Set("[]".to_owned()),
+        target_triples: Set("[]".to_owned()),
+        components: Set("[]".to_owned()),
+        include_rustup: Set(false),
+        last_task_id: Set(None),
+        scope_updated_at: Set(now),
+    }
+    .insert(&database)
+    .await
+    .expect("插入快照范围");
+    let task = rustup_sync_task::ActiveModel {
+        snapshot_id: Set(Some(snapshot_id)),
+        requested_version: Set("1.79.0".to_owned()),
+        sync_mode: Set(3),
+        include_rustup: Set(false),
+        status: Set(cratestack_rustup::TASK_STATUS_SUCCESS),
+        phase: Set(cratestack_rustup::TASK_PHASE_COMPLETED),
+        proxy_selection_mode: Set(2),
+        total_files: Set(0),
+        finished_files: Set(0),
+        failed_files: Set(0),
+        skipped_files: Set(0),
+        total_bytes: Set(0),
+        downloaded_bytes: Set(0),
+        pause_requested: Set(false),
+        stop_requested: Set(false),
+        preserve_selected: Set(false),
+        created_at: Set(now),
+        updated_at: Set(now),
+        ..Default::default()
+    }
+    .insert(&database)
+    .await
+    .expect("插入同步任务");
+    let task_tmp = root.join(format!("tmp/rustup-download/{}", task.id));
+    std::fs::create_dir_all(&task_tmp).expect("创建任务临时目录");
+    std::fs::write(task_tmp.join("part.bin"), b"partial").expect("写入临时文件");
     let server = server(state);
     let response = server
         .delete(&format!("/api/rustup/snapshots/{snapshot_id}"))
@@ -654,6 +695,15 @@ async fn delete_removes_metadata_and_files() {
     assert_eq!(body["data"]["deletedFiles"], json!(1));
     assert_eq!(body["data"]["deletedBytes"], json!(17));
     assert!(!package_path.exists());
+    assert!(
+        !task_tmp.exists(),
+        "删除快照应清理对应同步任务的临时下载目录"
+    );
+    let scope = rustup_snapshot_scope::Entity::find_by_id(snapshot_id)
+        .one(&database)
+        .await
+        .expect("查询快照范围");
+    assert!(scope.is_none(), "删除快照应同步清理快照范围");
 
     let detail = server
         .get(&format!("/api/rustup/snapshots/{snapshot_id}"))
