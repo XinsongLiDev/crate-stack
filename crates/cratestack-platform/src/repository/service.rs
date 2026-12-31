@@ -8,6 +8,8 @@ use std::sync::Arc;
 
 use chrono::Utc;
 use cratestack_common::{AppError, ErrorCode, PageResult, normalize_page, normalize_size};
+use cratestack_infra::db::error::is_unique_violation;
+use cratestack_infra::db::with_row_lock;
 use cratestack_infra::entity::{proxy_repository, repository, repository_proxy_binding};
 use cratestack_infra::transaction_write;
 use sea_orm::{
@@ -132,7 +134,6 @@ impl RepositoryService {
 
         let members = request.proxy_members;
         let normalized = normalize_members(&members)?;
-        let validated = self.validate_members(kind, &normalized).await?;
 
         let now = cratestack_common::time::now().fixed_offset();
         let active = repository::ActiveModel {
@@ -145,10 +146,12 @@ impl RepositoryService {
             updated_at: Set(now),
             ..Default::default()
         };
+        let service = self.clone();
 
         let repository_id = transaction_write(&self.db, move |txn| {
             Box::pin(async move {
                 let model = active.insert(txn).await.map_err(map_db_error)?;
+                let validated = service.validate_members(kind, &normalized, txn).await?;
                 insert_members(txn, model.id, &validated, now).await?;
                 Ok::<i64, AppError>(model.id)
             })
@@ -181,7 +184,7 @@ impl RepositoryService {
 
         let members = request.proxy_members;
         let normalized = normalize_members(&members)?;
-        let validated = self.validate_members(kind, &normalized).await?;
+        let service = self.clone();
 
         let now = cratestack_common::time::now().fixed_offset();
         transaction_write(&self.db, move |txn| {
@@ -194,6 +197,7 @@ impl RepositoryService {
                 active.updated_at = Set(now);
                 active.update(txn).await.map_err(map_db_error)?;
 
+                let validated = service.validate_members(kind, &normalized, txn).await?;
                 repository_proxy_binding::Entity::delete_many()
                     .filter(repository_proxy_binding::Column::RepositoryId.eq(repository_id))
                     .exec(txn)
@@ -266,10 +270,11 @@ impl RepositoryService {
     }
 
     /// 校验代理成员：去重、存在性与协议匹配。
-    async fn validate_members(
+    async fn validate_members<C: ConnectionTrait>(
         &self,
         kind: RepositoryKind,
         members: &[NormalizedMember],
+        txn: &C,
     ) -> Result<Vec<NormalizedMember>, AppError> {
         let mut seen = HashSet::with_capacity(members.len());
         for member in members {
@@ -284,11 +289,13 @@ impl RepositoryService {
             return Ok(Vec::new());
         }
         let ids: Vec<i64> = members.iter().map(|m| m.proxy_repository_id).collect();
-        let rows = proxy_repository::Entity::find()
-            .filter(proxy_repository::Column::Id.is_in(ids))
-            .all(&self.db)
-            .await
-            .map_err(map_db_error)?;
+        let rows = with_row_lock(
+            proxy_repository::Entity::find().filter(proxy_repository::Column::Id.is_in(ids)),
+            txn.get_database_backend(),
+        )
+        .all(txn)
+        .await
+        .map_err(map_db_error)?;
         let found: HashMap<i64, String> = rows
             .into_iter()
             .map(|row| (row.id, row.protocol_types))
@@ -516,6 +523,10 @@ fn map_txn_error(error: TransactionError<AppError>) -> AppError {
 
 /// 将数据库错误映射为统一内部错误，保留诊断信息用于日志。
 fn map_db_error(error: DbErr) -> AppError {
+    if is_unique_violation(&error) {
+        tracing::warn!(error = %error, "数据库唯一约束冲突");
+        return AppError::with_message(ErrorCode::ArtifactDuplicate, "仓库配置已存在");
+    }
     tracing::error!(error = %error, "数据库操作失败");
     AppError::new(ErrorCode::InternalError).with_source(error)
 }

@@ -232,7 +232,8 @@ fn endpoint_max_concurrency(endpoint: &EffectiveProxyEndpoint) -> usize {
 /// 缓存文件，避免删掉即将被回源结果替换的中间文件。
 #[derive(Debug, Default)]
 pub struct ActiveCachePaths {
-    inner: Mutex<std::collections::HashSet<String>>,
+    /// 每个规范化路径当前持有守卫的数量；同一路径的并发下载不会互相清除保护。
+    inner: Mutex<std::collections::HashMap<String, usize>>,
 }
 
 impl ActiveCachePaths {
@@ -245,7 +246,7 @@ impl ActiveCachePaths {
     pub fn insert(self: &Arc<Self>, key: &str) -> ActiveCachePathGuard {
         let normalized = super::cache::normalize_path_key(key).unwrap_or_default();
         if !normalized.is_empty() {
-            self.lock().insert(normalized.clone());
+            *self.lock().entry(normalized.clone()).or_insert(0) += 1;
         }
         ActiveCachePathGuard {
             owner: Arc::clone(self),
@@ -253,24 +254,34 @@ impl ActiveCachePaths {
         }
     }
 
-    /// 按缓存键移除登记。
+    /// 按缓存键移除一份登记。
     pub fn remove(&self, key: &str) {
         let normalized = super::cache::normalize_path_key(key).unwrap_or_default();
         if normalized.is_empty() {
             return;
         }
-        self.lock().remove(&normalized);
+        self.release(&normalized);
     }
 
     /// 判断该相对路径是否正在下载。
     pub fn contains(&self, key: &str) -> bool {
         super::cache::normalize_path_key(key)
-            .is_ok_and(|normalized| self.lock().contains(&normalized))
+            .is_ok_and(|normalized| self.lock().contains_key(&normalized))
     }
 
-    /// 当前登记数量。
+    /// 当前登记数量（按路径去重）。
     pub fn len(&self) -> usize {
         self.lock().len()
+    }
+
+    fn release(&self, normalized: &str) {
+        let mut guard = self.lock();
+        if let Some(count) = guard.get_mut(normalized) {
+            *count -= 1;
+            if *count == 0 {
+                guard.remove(normalized);
+            }
+        }
     }
 
     /// 是否没有活跃下载。
@@ -278,7 +289,7 @@ impl ActiveCachePaths {
         self.len() == 0
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, std::collections::HashSet<String>> {
+    fn lock(&self) -> std::sync::MutexGuard<'_, std::collections::HashMap<String, usize>> {
         match self.inner.lock() {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
@@ -298,7 +309,7 @@ impl Drop for ActiveCachePathGuard {
         if self.key.is_empty() {
             return;
         }
-        self.owner.lock().remove(&self.key);
+        self.owner.release(&self.key);
     }
 }
 
@@ -525,6 +536,19 @@ mod tests {
         assert_ne!(health_key(&crate_endpoint), health_key(&other_root));
         assert_ne!(limiter_key(&index), limiter_key(&crate_endpoint));
         assert_ne!(limiter_key(&crate_endpoint), limiter_key(&other_root));
+    }
+
+    #[test]
+    fn active_paths_keep_protection_until_last_guard_drops() {
+        let active = Arc::new(ActiveCachePaths::new());
+        let first = active.insert("cargo/proxy-cache/hosted/a/1.crate");
+        let second = active.insert("./cargo//proxy-cache/hosted/a/1.crate");
+        assert_eq!(active.len(), 1);
+        drop(first);
+        assert!(active.contains("cargo/proxy-cache/hosted/a/1.crate"));
+        drop(second);
+        assert!(!active.contains("cargo/proxy-cache/hosted/a/1.crate"));
+        assert!(active.is_empty());
     }
 
     #[test]

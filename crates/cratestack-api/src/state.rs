@@ -77,6 +77,8 @@ struct Inner {
     webhook_subscriptions: Arc<WebhookSubscriptionCache>,
     /// 存储占用扫描结果缓存，避免每次轮询都全量遍历磁盘。
     storage_usage_cache: Arc<StorageUsageCache>,
+    /// 低 IO 存储占用结果缓存，避免每次轮询都执行聚合 SQL 与 statvfs。
+    storage_usage_fast_cache: Arc<StorageUsageCache>,
     /// 仪表盘去重存储字节缓存，与深度扫描各持一份快照。
     dashboard_storage_bytes_cache: Arc<SnapshotCache<i64>>,
     /// rustup dist 完整性索引，进程内共享一份，避免每次请求都重新扫描 dist 目录。
@@ -135,6 +137,7 @@ impl AppState {
         let search_max_entries = config.search.cache_max_entries;
         let usage_cache_ttl_ms = config.storage.usage_cache_ttl_ms;
         let storage_usage_cache = StorageUsageCache::with_ttl_millis(usage_cache_ttl_ms);
+        let storage_usage_fast_cache = StorageUsageCache::with_ttl_millis(usage_cache_ttl_ms);
         let dashboard_storage_bytes_cache = SnapshotCache::with_ttl_millis(usage_cache_ttl_ms);
         let cargo_publish_permits = Arc::new(Semaphore::new(cargo_publish_permit_count(&config)));
         let rustup_integrity_resolver =
@@ -199,6 +202,7 @@ impl AppState {
                 ),
                 webhook_subscriptions: WebhookSubscriptionCache::new(),
                 storage_usage_cache: Arc::new(storage_usage_cache),
+                storage_usage_fast_cache: Arc::new(storage_usage_fast_cache),
                 dashboard_storage_bytes_cache: Arc::new(dashboard_storage_bytes_cache),
                 rustup_integrity_resolver,
                 proxy_health,
@@ -397,6 +401,11 @@ impl AppState {
     /// 存储占用扫描结果缓存。
     pub fn storage_usage_cache(&self) -> &Arc<StorageUsageCache> {
         &self.inner.storage_usage_cache
+    }
+
+    /// 低 IO 存储占用结果缓存，与深度扫描缓存分开保存。
+    pub fn storage_usage_fast_cache(&self) -> &Arc<StorageUsageCache> {
+        &self.inner.storage_usage_fast_cache
     }
 
     /// 仪表盘去重存储字节缓存，有效期同 `[storage].usage_cache_ttl_ms`。

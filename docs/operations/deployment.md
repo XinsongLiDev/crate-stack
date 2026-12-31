@@ -186,7 +186,7 @@ curl -s -b /tmp/cratestack.cookie http://cratestack.example.com/api/system/metri
 | 资源 | 控制手段 |
 | --- | --- |
 | 导出产物 | `export_retention.ttl_ms` + `export_capacity` 三重保护（最小剩余空间、安全系数、并发数） |
-| 代理缓存 | `proxy.cache.cleanup_delay_ms` 周期任务：`orphan_retention_ms` 过期淘汰、`max_total_bytes` + `eviction_target_percent` 容量淘汰、孤儿文件回收（`rustup/update-cache/dist/**`、`client-manifests` 与正在下载的路径受保护） |
+| 代理缓存 | `proxy.cache.cleanup_delay_ms` 周期任务：`expired_retention_ms` 过期淘汰、`max_total_bytes` + `eviction_target_percent` 容量淘汰、`orphan_retention_ms` 孤儿文件回收（`rustup/update-cache/dist/**`、`client-manifests` 与正在下载的路径受保护） |
 | 导入暂存 | `import_staging.ttl_ms` |
 | 分片上传 | `chunk_upload.session_ttl_ms` |
 | 临时文件 | `proxy.cache.tmp_retention_ms`（`tmp/` 内 `upload-` 前缀超过保留期删除） |

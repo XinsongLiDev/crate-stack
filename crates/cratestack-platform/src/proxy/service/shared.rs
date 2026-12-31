@@ -125,6 +125,10 @@ pub(super) fn map_txn_error(error: TransactionError<AppError>) -> AppError {
 
 /// 将数据库错误映射为统一内部错误，保留诊断信息用于日志。
 pub(super) fn map_db_error(error: DbErr) -> AppError {
+    if cratestack_infra::db::error::is_unique_violation(&error) {
+        tracing::warn!(error = %error, "代理仓库数据库唯一约束冲突");
+        return AppError::with_message(ErrorCode::ArtifactDuplicate, "代理仓库配置已存在");
+    }
     tracing::error!(error = %error, "数据库操作失败");
     AppError::new(ErrorCode::InternalError).with_source(error)
 }

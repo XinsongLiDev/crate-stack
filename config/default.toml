@@ -383,7 +383,8 @@ hedge_delay_ms = 400
 # generic_ttl_ms：默认 300000（5 分钟，通用响应新鲜期）。
 # generic_stale_ttl_ms：默认 3600000（1 小时，通用响应陈旧可用期）。
 # cleanup_delay_ms：默认 3600000（1 小时，过期缓存清理周期）。
-# orphan_retention_ms：默认 2592000000（30 天，孤儿缓存保留期）。
+# expired_retention_ms：默认 2592000000（30 天，正常缓存条目自最后访问起的保留期）。
+# orphan_retention_ms：默认 2592000000（30 天，孤儿缓存文件保留期）。
 # tmp_retention_ms：默认 86400000（24 小时，临时文件保留期）。
 # max_total_bytes：默认 0（不限制容量）；推荐按磁盘规划设置，例如 "50GiB" 需用字节数。
 # eviction_target_percent：默认 90；可选 1..=100（超限时淘汰到该水位，其他值启动失败）。
@@ -403,6 +404,7 @@ rustup_update_stale_ttl_ms = 86400000
 generic_ttl_ms = 300000
 generic_stale_ttl_ms = 3600000
 cleanup_delay_ms = 3600000
+expired_retention_ms = 2592000000
 orphan_retention_ms = 2592000000
 tmp_retention_ms = 86400000
 max_total_bytes = 0

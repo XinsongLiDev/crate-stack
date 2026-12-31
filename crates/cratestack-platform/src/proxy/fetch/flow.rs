@@ -92,6 +92,8 @@ impl ProxyFetcher {
             .runtime
             .revalidation_queue()
             .submit(flight_key(request), async move {
+                // 后台重新验证同样可能写缓存文件，需在运行期间登记活跃路径。
+                let _active = fetcher.mark_active(&task_request);
                 let borrowed = endpoints.iter().collect::<Vec<_>>();
                 if let Err(error) = fetcher
                     .revalidate(&task_request, &borrowed, owned_entry.as_ref(), policy)

@@ -177,7 +177,7 @@ impl ProxyCacheCleanupService {
         now: i64,
         report: &mut ProxyCacheCleanupReport,
     ) {
-        let retention = i64::try_from(self.config.orphan_retention_ms).unwrap_or(i64::MAX);
+        let retention = i64::try_from(self.config.expired_retention_ms).unwrap_or(i64::MAX);
         if retention <= 0 {
             return;
         }

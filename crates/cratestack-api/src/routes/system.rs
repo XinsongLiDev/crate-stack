@@ -247,10 +247,10 @@ pub struct StorageUsageQuery {
     operation_id = "getSystemStorage",
     tag = "系统",
     summary = "查询本地存储占用",
-    description = "默认走低 IO 路径（mode=fast）：只做一次 statvfs 取存储根目录所在文件系统的总容量、已用与可用字节，再用一条聚合 SQL 取各一级目录的登记字节，全程不遍历磁盘，开销恒定。需要磁盘真实占用时带 scan=true 走深度扫描（mode=scan）：递归遍历 cargo、rustup、exports、imports、import-inbox、tmp 与日志目录，按文件系统元数据累加真实字节数与文件数，并给出「实际字节 − 登记字节」的未登记差额。返回的 storageRoot 与 entries[].path 均为绝对路径。单个目录遍历有预算上限，超限时 truncated 为 true。深度扫描结果按 [storage].usage_cache_ttl_ms 缓存，命中时 cached 为 true，durationMs 与 scannedAt 仍是上次真实扫描的值；带 refresh=true 可绕过缓存重新扫描。",
+    description = "默认走低 IO 路径（mode=fast）：只做一次 statvfs 取存储根目录所在文件系统的总容量、已用与可用字节，再用一条聚合 SQL 取各一级目录的登记字节，全程不遍历磁盘。需要磁盘真实占用时带 scan=true 走深度扫描（mode=scan）：递归遍历 cargo、rustup、exports、imports、import-inbox、tmp 与日志目录，按文件系统元数据累加真实字节数与文件数，并给出「实际字节 − 登记字节」的未登记差额。返回的 storageRoot 与 entries[].path 均为绝对路径。单个目录遍历有预算上限，超限时 truncated 为 true。快照结果按 [storage].usage_cache_ttl_ms 缓存，命中时 cached 为 true，durationMs 与 scannedAt 仍是上次真实统计的值；带 refresh=true 可绕过缓存重新统计。",
     params(
         ("scan" = Option<bool>, Query, description = "为 true 时递归遍历目录树统计真实占用，缺省 false 只读文件系统容量与登记字节"),
-        ("refresh" = Option<bool>, Query, description = "深度扫描时强制重新扫描，忽略缓存，缺省 false")
+        ("refresh" = Option<bool>, Query, description = "强制跳过缓存重新统计，缺省 false")
     ),
     responses(ApiOk<StorageUsageView>)
 )]
@@ -260,25 +260,30 @@ async fn storage_usage(
 ) -> Result<Json<ApiResult<StorageUsageView>>, ApiError> {
     let service =
         StorageUsageService::new(state.config().clone(), state.require_database()?.clone());
-    let view = if query.scan.unwrap_or(false) {
-        let cache = state.storage_usage_cache();
-        let force = query.refresh.unwrap_or(false);
-        match if force { None } else { cache.get() } {
-            Some(cached) => {
-                let mut view = (*cached).clone();
-                // 命中缓存时不重新遍历磁盘：durationMs 仍是生成该快照的真实耗时，
-                // cached 标明这次响应没有发生扫描。
-                view.cached = true;
-                view
-            }
-            None => {
-                let view = service.snapshot().await.map_err(ApiError::from)?;
-                cache.put(&view);
-                view
-            }
-        }
+    let deep = query.scan.unwrap_or(false);
+    let cache = if deep {
+        state.storage_usage_cache()
     } else {
-        service.snapshot_fast().await.map_err(ApiError::from)?
+        state.storage_usage_fast_cache()
+    };
+    let force = query.refresh.unwrap_or(false);
+    let view = match if force { None } else { cache.get() } {
+        Some(cached) => {
+            let mut view = (*cached).clone();
+            // 命中缓存时不重新扫描：durationMs 仍是生成该快照的真实耗时，
+            // cached 标明这次响应没有发生扫描。
+            view.cached = true;
+            view
+        }
+        None => {
+            let view = if deep {
+                service.snapshot().await.map_err(ApiError::from)?
+            } else {
+                service.snapshot_fast().await.map_err(ApiError::from)?
+            };
+            cache.put(&view);
+            view
+        }
     };
     Ok(Json(ApiResult::ok(
         view,

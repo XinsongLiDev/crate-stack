@@ -214,6 +214,9 @@ pub struct ProxyCacheConfig {
     pub generic_ttl_ms: u64,
     pub generic_stale_ttl_ms: u64,
     pub cleanup_delay_ms: u64,
+    /// 正常缓存条目自最后访问起的保留期，超过后由清理任务删除。
+    pub expired_retention_ms: u64,
+    /// 孤儿文件（无数据库条目引用的缓存文件）的保留期。
     pub orphan_retention_ms: u64,
     pub tmp_retention_ms: u64,
     /// 缓存总容量上限，0 表示不限制。
@@ -239,6 +242,7 @@ impl Default for ProxyCacheConfig {
             generic_ttl_ms: 300_000,
             generic_stale_ttl_ms: 3_600_000,
             cleanup_delay_ms: 3_600_000,
+            expired_retention_ms: 2_592_000_000,
             orphan_retention_ms: 2_592_000_000,
             tmp_retention_ms: 86_400_000,
             max_total_bytes: 0,

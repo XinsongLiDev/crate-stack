@@ -145,7 +145,7 @@ acquire_timeout_ms = 3000
 [storage]
 root = "./data"
 fsync = false
-usage_cache_ttl_ms = 60000    # 深度扫描结果与仪表盘存储字节聚合的缓存，0 表示每次都重新计算
+usage_cache_ttl_ms = 60000    # 存储占用快照（fast/深度）与仪表盘存储字节聚合的缓存，0 表示每次都重新计算
 
 [deployment]
 mode = "auto"                 # auto | intranet | internet | mixed
@@ -260,7 +260,8 @@ rustup_update_stale_ttl_ms = 86400000
 generic_ttl_ms = 300000
 generic_stale_ttl_ms = 3600000
 cleanup_delay_ms = 3600000
-orphan_retention_ms = 2592000000
+expired_retention_ms = 2592000000   # 正常缓存条目自最后访问起的保留期
+orphan_retention_ms = 2592000000    # 孤儿缓存文件保留期
 tmp_retention_ms = 86400000
 max_total_bytes = 0           # 0 表示不限制
 eviction_target_percent = 90
@@ -334,7 +335,7 @@ retry_backoff_ms = 30000
 | `[server.cors]` | `CorsConfig` | 已实现；`allowed_origins` 为空时不套 CORS 层，禁止通配符 `*` |
 | `[logging]` | `LoggingConfig` | 已实现，文件滚动 + 每日归档 + 过期压缩 + 总量清理，见下文约束 |
 | `[database]` | `DatabaseConfig` | 已实现，后端由 `url` scheme 决定：`postgres://` / `sqlite:` / `sqlite://`；账号可写进 `url`，也可用 `username` / `password` 外置 |
-| `[storage]` | `StorageConfig` | 已实现；`usage_cache_ttl_ms` 控制 `GET /api/system/storage?scan=true` 深度扫描结果缓存与 `GET /api/dashboard` 的 `storageBytes` 聚合缓存，默认 60000，0 表示不缓存；缺省低 IO 模式不读也不写缓存 |
+| `[storage]` | `StorageConfig` | 已实现；`usage_cache_ttl_ms` 控制 `GET /api/system/storage` 快照（低 IO 与深度扫描各自独立缓存）与 `GET /api/dashboard` 的 `storageBytes` 聚合缓存，默认 60000，0 表示不缓存 |
 | `[deployment]` | `DeploymentConfig` | 已实现，含 intranet 硬边界规整 |
 | `[admin.auth]` | `AdminAuthConfig` | 已实现 |
 | `[cargo.auth]` | `CargoAuthConfig` | 已实现 |
@@ -391,7 +392,7 @@ retry_backoff_ms = 30000
 - `cargo.governance.license_filter_enabled = true` 时，发布请求在写入存储前按 `Cargo.toml` 的 `package.license` 做 SPDX 表达式判定：使用 `spdx` 库按 crates.io 兼容规则（`ParseMode::LAX`）解析并校验 SPDX 许可证/例外标识符，`OR` 分支任一命中允许清单即通过，`AND` 分支每一段都必须命中，`WITH` 例外只缩小匹配范围（允许清单中不带例外的条目对任意例外放行，带例外的条目必须精确匹配）；`GPL-3.0+` 等别名按 SPDX 规范归一为对应的 or-later 标识符后再与允许清单匹配。`license_allowed` 每项可写成 `Apache-2.0` 或 `Apache-2.0 WITH LLVM-exception`；`license_exempt_crates` 中的名称按小写归一化后整 crate 豁免。`package.license` 缺失或表达式无法解析时按 `license_unknown_policy` 处理（`allow` 放行、`deny` 拒绝）。被拒绝的发布返回 HTTP 422 与错误码 `42201`，不落盘、不入库。该开关默认关闭，关闭时发布行为与关闭前完全一致。环境变量 `CRATESTACK_CARGO__GOVERNANCE__LICENSE_FILTER_ENABLED` / `CRATESTACK_CARGO__GOVERNANCE__LICENSE_ALLOWED` / `CRATESTACK_CARGO__GOVERNANCE__LICENSE_UNKNOWN_POLICY` / `CRATESTACK_CARGO__GOVERNANCE__LICENSE_EXEMPT_CRATES` 可覆盖。
 - `[search].cache_max_entries` 为每个类型化检索缓存实例（每个业务命名空间一个 `SearchCache<T>` 实例）的条目上限，默认 512，必须大于 0；环境变量 `CRATESTACK_SEARCH__CACHE_MAX_ENTRIES` 可覆盖。该值替代原先硬编码的 `SEARCH_CACHE_MAXIMUM_SIZE`，仅影响进程内容量，不改变 TTL（30 秒）与淘汰策略（LRU，由 `moka` 实现）；当前值及缓存总条目数可在 `GET /api/system/memory` 的 `searchCacheMaxEntries` / `searchCacheEntries` 字段观察。
 - `[storage].usage_cache_ttl_ms` 作用于两类进程内快照，默认 60000（毫秒），0 表示每次都重新计算。
-  - `GET /api/system/storage?scan=true` 的深度扫描结果：全量遍历 `data/` 在 rustup 镜像达到数十 GB 时需要数秒，缓存让轮询与多标签页共用同一份结果，命中时 `cached` 为 `true`，`durationMs` 与 `scannedAt` 仍是上次真实扫描的值；带 `refresh=true` 查询参数会强制重扫并刷新缓存。该值对缺省的低 IO 模式无效——低 IO 模式只做一次 `statvfs` 加一条聚合 SQL，开销与 `data/` 规模无关，既不读也不写这份缓存。
+  - `GET /api/system/storage` 的结果：低 IO 快照（缺省）与深度扫描快照（`scan=true`）各自持有独立缓存，避免互相覆盖。低 IO 只做一次 `statvfs` 加一条聚合 SQL，缓存避免每次轮询重复全表聚合；深度扫描全量遍历 `data/` 在 rustup 镜像达到数十 GB 时需要数秒，缓存让轮询与多标签页共用同一份结果。命中时 `cached` 为 `true`，`durationMs` 与 `scannedAt` 仍是上次真实统计的值；带 `refresh=true` 查询参数会强制重算并刷新当前模式的缓存。
   - `GET /api/dashboard` 的 `storageBytes`：该字段对 `artifact`、`crate_version`、`rustup_package_file`、`proxy_cache_entry` 四张登记表做 `UNION ALL` 再按 `storage_path` 去重求和，属全表扫描，因此按同一有效期缓存。命中缓存时响应里没有额外标志，只保证数值在有效期内不变。
   - 两处各持一个缓存实例，互不覆盖。环境变量 `CRATESTACK_STORAGE__USAGE_CACHE_TTL_MS` 可覆盖。
 - `[metrics].sample_interval_ms` 为 `GET /api/system/metrics` 的主机指标后台采样周期，默认 5000，单位毫秒，最小 200（低于 200 启动即失败：sysinfo 的 CPU 使用率是两次采样差值，间隔过短读数无意义）。采样在 `tokio::task::spawn_blocking` 中执行，每次会读取 `/proc/meminfo` 一类系统文件并枚举全部挂载点，因此不建议调到 1000 以下。环境变量 `CRATESTACK_METRICS__SAMPLE_INTERVAL_MS` 可覆盖。请求侧指标（QPS、错误率、耗时）由中间件实时累加，不受该配置影响。

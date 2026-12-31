@@ -171,7 +171,7 @@ data/
 
 ## 占用统计
 
-`GET /api/system/storage` 有两种口径：**文件系统实际使用**（Unix `statvfs` / Windows `GetDiskFreeSpaceExW`）与**数据库登记字节**（聚合 SQL）。默认走低 IO 路径 `mode = "fast"`，只做一次文件系统容量探测加一条聚合 SQL 加七个 `is_dir()` 判断，开销与 `data/` 规模无关；只有显式 `scan=true` 才递归遍历目录树得到真实字节（`mode = "scan"`）。
+`GET /api/system/storage` 有两种口径：**文件系统实际使用**（Unix `statvfs` / Windows `GetDiskFreeSpaceExW`）与**数据库登记字节**（聚合 SQL）。默认走低 IO 路径 `mode = "fast"`，只做一次文件系统容量探测加一条聚合 SQL 加七个 `is_dir()` 判断，开销与 `data/` 规模无关，并按 `[storage].usage_cache_ttl_ms` 缓存快照；只有显式 `scan=true` 才递归遍历目录树得到真实字节（`mode = "scan"`）。
 
 `cratestack-infra::storage::usage` 提供按目录树的真实占用统计，`cratestack-infra::storage::capacity::filesystem_space` 提供所在文件系统的容量读数；两者都是**阻塞 IO**，必须在 `spawn_blocking` 中调用。低 IO 模式只用到后者。
 
@@ -188,4 +188,4 @@ data/
 
 `cratestack_platform::storage_usage` 在扫描前对三个入口路径（`storage.root`、收件箱、日志目录）各做一次 `absolutize`：优先 `dunce::canonicalize`，失败（目录未创建、权限不足）退回 `std::path::absolute`，两者都失败时原样保留。随后经 `cratestack_infra::simplify_platform_path` 统一平台形式：`dunce::simplified` 在安全且不超过 260 字符时去掉 `\\?\` 盘符前缀，`\\?\UNC\` 按策略归一为 `\\`。Windows 上以大小写不敏感方式比较路径前缀，避免已创建与未创建目录因路径形式不同被误判为根目录外。规范化后的根目录同时用于 `external` 判断与路径展示，因此响应里的 `storageRoot` 与 `entries[].path` 恒为绝对路径，符号链接配置也不会让根目录内的条目被误判为「根目录外」。
 
-`StorageUsageCache` 是**深度扫描**结果的进程内单条目缓存（内部是泛型 `SnapshotCache<StorageUsageView>`，记录 `Arc<StorageUsageView>` 与写入时刻），有效期来自 `[storage].usage_cache_ttl_ms`（默认 `60000`，`0` 表示禁用）。同一份 `[storage].usage_cache_ttl_ms` 还供仪表盘的 `storageBytes` 聚合使用——该字段对四张登记表 `UNION ALL` 后按 `storage_path` 去重求和，是全表扫描，因此 `AppState` 另外持有一个 `SnapshotCache<i64>`，两个实例互不覆盖。缓存挂在 `AppState::storage_usage_cache()`，与 `SearchCache` 同样按应用实例隔离，集成测试各自 schema 互不干扰。命中时返回上一次真实扫描结果，`duration_ms` 与 `scanned_at` 保留原值（能看出这份数据是什么时候扫的），接口层命中时把 `cached` 置为 `true`、不再遍历磁盘；`scan=true&refresh=true` 触发重新扫描并覆盖缓存，`invalidate()` 供后续写入路径主动失效。低 IO 模式（缺省、无 `scan`）既不读也不写这份缓存，因此轮询不会因为缓存过期而触发磁盘遍历。
+`StorageUsageCache` 是存储占用快照的进程内单条目缓存（内部是泛型 `SnapshotCache<StorageUsageView>`，记录 `Arc<StorageUsageView>` 与写入时刻），有效期来自 `[storage].usage_cache_ttl_ms`（默认 `60000`，`0` 表示禁用）。`AppState` 同时持有深度扫描缓存（`storage_usage_cache()`）与低 IO 缓存（`storage_usage_fast_cache()`），两个实例互不覆盖：低 IO 缓存避免每次轮询重复执行聚合 SQL 与 `statvfs`，深度缓存避免重复遍历磁盘。同一份 `[storage].usage_cache_ttl_ms` 还供仪表盘的 `storageBytes` 聚合使用——该字段对四张登记表 `UNION ALL` 后按 `storage_path` 去重求和，是全表扫描，因此 `AppState` 另外持有一个 `SnapshotCache<i64>`，三个实例互不覆盖。缓存与 `SearchCache` 同样按应用实例隔离，集成测试各自 schema 互不干扰。命中时返回上一次真实统计结果，`duration_ms` 与 `scanned_at` 保留原值（能看出这份数据是什么时候统计的），接口层命中时把 `cached` 置为 `true`、不再访问磁盘或数据库；`refresh=true` 触发重新统计并覆盖当前模式的缓存，`invalidate()` 供后续写入路径主动失效。

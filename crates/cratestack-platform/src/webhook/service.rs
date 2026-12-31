@@ -815,6 +815,10 @@ fn lease_duration(timeout: Duration) -> chrono::Duration {
 
 /// 把数据库错误转换成统一错误：日志保留底层错误与操作名，对外只暴露操作名。
 fn map_db_error(operation: &'static str, error: DbErr) -> AppError {
+    if cratestack_infra::db::error::is_unique_violation(&error) {
+        tracing::warn!(error = %error, operation, "Webhook 数据库唯一约束冲突");
+        return AppError::with_message(ErrorCode::ArtifactDuplicate, "Webhook 配置已存在");
+    }
     tracing::error!(error = %error, operation, "Webhook 数据库操作失败");
     AppError::with_message(ErrorCode::InternalError, format!("Webhook {operation}失败"))
         .with_source(error)

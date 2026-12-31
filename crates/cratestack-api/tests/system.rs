@@ -483,11 +483,15 @@ async fn storage_usage_serves_cached_scan_until_refresh() {
         first_scanned_at
     );
 
-    // 低 IO 模式不读这份缓存，仍然只报登记值。
+    // 低 IO 模式读自己的缓存，首次仍只报登记值，且不读取深度扫描缓存。
     let fast: Value = server.get("/api/system/storage").await.json();
     assert_eq!(fast["data"]["mode"], "fast");
     assert_eq!(fast["data"]["cached"], false);
     assert_eq!(fast["data"]["totalBytes"], 0);
+    let fast_cached: Value = server.get("/api/system/storage").await.json();
+    assert_eq!(fast_cached["data"]["cached"], true);
+    let fast_refreshed: Value = server.get("/api/system/storage?refresh=true").await.json();
+    assert_eq!(fast_refreshed["data"]["cached"], false);
 
     // refresh=true 强制重新扫描，新文件被计入。
     let refreshed: Value = server

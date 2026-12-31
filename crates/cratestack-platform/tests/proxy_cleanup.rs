@@ -102,6 +102,7 @@ async fn seed_entry(
 
 fn config() -> cratestack_config::ProxyCacheConfig {
     cratestack_config::ProxyCacheConfig {
+        expired_retention_ms: 3_600_000,
         orphan_retention_ms: 3_600_000,
         tmp_retention_ms: 3_600_000,
         max_total_bytes: 0,
