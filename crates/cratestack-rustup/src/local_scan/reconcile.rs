@@ -91,15 +91,6 @@ impl RustupLocalScanService {
         for snapshot in snapshots {
             sink.increment_scanned();
             let item_path = format!("rustup_snapshot/{}", snapshot.id);
-            if snapshot.status == SNAPSHOT_STATUS_RUNNING {
-                sink.record_skipped(
-                    &item_path,
-                    RustupScanFileType::MetadataRecord,
-                    1,
-                    "快照正在同步，跳过统计刷新以保留同步状态",
-                );
-                continue;
-            }
             let rows = grouped.get(&snapshot.id).cloned().unwrap_or_default();
             let mut selection_changed = false;
             let metadata_scope = snapshot.sync_mode == SNAPSHOT_MODE_METADATA;

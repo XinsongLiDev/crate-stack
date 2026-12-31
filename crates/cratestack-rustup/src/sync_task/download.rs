@@ -450,11 +450,6 @@ impl RustupSyncTaskService {
         tokio::fs::rename(&temp.absolute, target)
             .await
             .map_err(io_error)?;
-        // 运行令牌目录可能仍包含同批次其它 .part；目录为空时顺手清理，
-        // 非空时 remove_dir 失败不影响已经成功的缓存落盘。
-        if let Some(parent) = temp.absolute.parent() {
-            let _ = tokio::fs::remove_dir(parent).await;
-        }
         StoredObject::new(target_relative, stored.size, stored.sha256)
     }
 

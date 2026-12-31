@@ -385,6 +385,23 @@ impl RustupSyncTaskService {
             .await
             .map_err(map_db_error)?;
         if result.rows_affected == 1 {
+            let temp_dir = self
+                .storage
+                .root()
+                .join(DOWNLOAD_TMP_ROOT)
+                .join(task_id.to_string());
+            if let Err(error) =
+                tokio::task::spawn_blocking(move || match std::fs::remove_dir_all(&temp_dir) {
+                    Ok(()) => {}
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) => {
+                        tracing::warn!(task_id, error = %error, "清理 rustup 任务临时目录失败");
+                    }
+                })
+                .await
+            {
+                tracing::warn!(task_id, error = %error, "清理 rustup 任务临时目录任务失败");
+            }
             self.sync_job(task_id, Some("任务已完成")).await?;
         }
         Ok(())
@@ -559,7 +576,7 @@ impl RustupSyncTaskService {
             Some(token) => rustup_sync_task::Column::JobrunrJobId.eq(token),
             None => rustup_sync_task::Column::JobrunrJobId.is_null(),
         };
-        rustup_sync_task::Entity::update_many()
+        let result = rustup_sync_task::Entity::update_many()
             .col_expr(
                 rustup_sync_task::Column::TotalFiles,
                 Expr::value(counters.total),
@@ -593,6 +610,11 @@ impl RustupSyncTaskService {
             .exec(&self.db)
             .await
             .map_err(map_db_error)?;
+        // 计数更新未命中说明任务已被删除或 run_token 已变化，
+        // 不能再用旧快照推进终态。
+        if result.rows_affected == 0 {
+            return Ok(());
+        }
         self.advance_terminal_status(&task, &counters).await?;
         if let Some(snapshot_id) = task.snapshot_id
             && let Err(error) = self.registry().refresh_snapshot_counters(snapshot_id).await

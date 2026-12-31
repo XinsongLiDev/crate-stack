@@ -37,11 +37,12 @@ pub fn routes() -> DocumentedRoutes {
 }
 
 fn service(state: &AppState) -> Result<RustupChannelService, ApiError> {
-    Ok(RustupChannelService::new(
-        state.require_database()?.clone(),
-        state.storage().clone(),
-        state.config().clone(),
-    ))
+    let db = state.require_database()?.clone();
+    let cache = state.sha256_cache(&db);
+    Ok(
+        RustupChannelService::new(db, state.storage().clone(), state.config().clone())
+            .with_sha256_cache(cache),
+    )
 }
 
 /// 分页列出指针：`GET /api/rustup/channels`。

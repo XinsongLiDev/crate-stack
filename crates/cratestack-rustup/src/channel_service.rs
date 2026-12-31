@@ -100,6 +100,8 @@ pub struct RustupChannelService {
     db: DatabaseConnection,
     storage: LocalStorage,
     config: cratestack_config::Config,
+    /// 可选的共享 SHA-256 mtime 缓存，用于提升时复用未变化文件的摘要。
+    sha256_cache: Option<cratestack_platform::Sha256MtimeCache>,
 }
 
 impl RustupChannelService {
@@ -113,7 +115,14 @@ impl RustupChannelService {
             db,
             storage,
             config,
+            sha256_cache: None,
         }
+    }
+
+    /// 注入共享 SHA-256 缓存；未注入时提升流程逐文件重算摘要。
+    pub fn with_sha256_cache(mut self, cache: cratestack_platform::Sha256MtimeCache) -> Self {
+        self.sha256_cache = Some(cache);
+        self
     }
 
     /// 构造仅用于提升的轻量服务。
@@ -125,6 +134,7 @@ impl RustupChannelService {
             db,
             storage,
             config: cratestack_config::Config::default(),
+            sha256_cache: None,
         }
     }
 
@@ -209,8 +219,14 @@ impl RustupChannelService {
         }
         // 繁重工作（逐文件读取并计算 SHA-256、生成范围 manifest）在写事务外完成，
         // 避免 SQLite 唯一写锁被按分钟占用，拖垮同步下载等并发写者。
-        let prepared =
-            prepare_snapshot_ready(&self.storage, &self.db, &snapshot, scope_kind).await?;
+        let prepared = prepare_snapshot_ready(
+            &self.storage,
+            &self.db,
+            &snapshot,
+            scope_kind,
+            self.sha256_cache.as_ref(),
+        )
+        .await?;
         let backend = self.db.get_database_backend();
         transaction_write(&self.db, move |txn| {
             Box::pin(async move {
@@ -847,6 +863,7 @@ async fn prepare_snapshot_ready(
     db: &DatabaseConnection,
     snapshot: &rustup_snapshot::Model,
     scope_kind: i32,
+    sha256_cache: Option<&cratestack_platform::Sha256MtimeCache>,
 ) -> Result<PreparedSnapshot, AppError> {
     let metadata = inspect_snapshot_ready(db, snapshot, scope_kind).await?;
     let manifest_path = metadata.manifest_path.clone().ok_or_else(|| {
@@ -875,7 +892,7 @@ async fn prepare_snapshot_ready(
             "快照 manifest 文件不存在，无法提升",
         ));
     }
-    verify_snapshot_files(storage, &metadata.expectations).await?;
+    verify_snapshot_files(storage, &metadata.expectations, sha256_cache).await?;
     let published_manifest_path = if scope_kind == CHANNEL_SCOPE_SELECTED {
         Some(
             write_scoped_manifest(storage, &manifest_path, snapshot.id, &metadata.expectations)
@@ -894,7 +911,45 @@ async fn prepare_snapshot_ready(
 async fn verify_snapshot_files(
     storage: &LocalStorage,
     expectations: &[PackageFileExpectation],
+    sha256_cache: Option<&cratestack_platform::Sha256MtimeCache>,
 ) -> Result<(), AppError> {
+    if let Some(cache) = sha256_cache {
+        for expectation in expectations {
+            let storage_for_verify = storage.clone();
+            let expectation_for_prepare = expectation.clone();
+            let (path, expected) = tokio::task::spawn_blocking(move || {
+                verify_package_file_prepare(&storage_for_verify, &expectation_for_prepare)
+            })
+            .await
+            .map_err(join_error)?
+            .map_err(|error| {
+                AppError::with_message(
+                    error.code(),
+                    format!("包文件 {}: {}", expectation.file_name, error.message()),
+                )
+            })?;
+            let actual = cache.sha256(&path, true).await.map_err(|error| {
+                AppError::with_message(
+                    ErrorCode::ArtifactDuplicate,
+                    format!(
+                        "包文件 {}: rustup 快照不完整：无法计算包文件 SHA-256",
+                        expectation.file_name
+                    ),
+                )
+                .with_source(error)
+            })?;
+            if !actual.eq_ignore_ascii_case(&expected) {
+                return Err(AppError::with_message(
+                    ErrorCode::ArtifactDuplicate,
+                    format!(
+                        "包文件 {}: rustup 快照不完整：包文件 SHA-256 与清单不一致",
+                        expectation.file_name
+                    ),
+                ));
+            }
+        }
+        return Ok(());
+    }
     let storage_for_verify = storage.clone();
     let expectations = expectations.to_vec();
     tokio::task::spawn_blocking(move || {
@@ -1037,10 +1092,10 @@ fn map_txn_error(error: sea_orm::TransactionError<AppError>) -> AppError {
 /// 校验包文件的大小与摘要，供提升前一致性检查使用。
 ///
 /// 该函数执行阻塞文件 IO，必须在 `spawn_blocking` 中调用。
-fn verify_package_file(
+fn verify_package_file_prepare(
     storage: &LocalStorage,
     file: &PackageFileExpectation,
-) -> Result<(), AppError> {
+) -> Result<(PathBuf, String), AppError> {
     if file.status != PACKAGE_FILE_STATUS_DOWNLOADED {
         return Err(AppError::with_message(
             ErrorCode::ArtifactDuplicate,
@@ -1105,13 +1160,21 @@ fn verify_package_file(
             "rustup 快照不完整：包文件大小与清单不一致",
         ));
     }
+    Ok((path, expected.to_owned()))
+}
+
+fn verify_package_file(
+    storage: &LocalStorage,
+    file: &PackageFileExpectation,
+) -> Result<(), AppError> {
+    let (path, expected) = verify_package_file_prepare(storage, file)?;
     let actual = sha256_file(&path).map_err(|_| {
         AppError::with_message(
             ErrorCode::ArtifactDuplicate,
             "rustup 快照不完整：无法计算包文件 SHA-256",
         )
     })?;
-    if !actual.eq_ignore_ascii_case(expected) {
+    if !actual.eq_ignore_ascii_case(&expected) {
         return Err(AppError::with_message(
             ErrorCode::ArtifactDuplicate,
             "rustup 快照不完整：包文件 SHA-256 与清单不一致",

@@ -103,8 +103,6 @@ const PACKAGE_FILE_STATUS_DOWNLOADED: i32 = 3;
 const PACKAGE_FILE_STATUS_FAILED: i32 = 4;
 /// 快照状态：待下载。
 const SNAPSHOT_STATUS_PENDING: i32 = 1;
-/// 快照状态：同步中。
-const SNAPSHOT_STATUS_RUNNING: i32 = 2;
 /// 快照状态：成功。
 const SNAPSHOT_STATUS_SUCCESS: i32 = 3;
 /// 快照状态：失败。
