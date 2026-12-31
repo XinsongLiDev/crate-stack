@@ -615,7 +615,20 @@ impl RustupSyncTaskService {
         if result.rows_affected == 0 {
             return Ok(());
         }
-        self.advance_terminal_status(&task, &counters).await?;
+        // 计数写入成功不代表任务快照仍是最新：等待计数聚合或更新的间隙里，
+        // 任务可能已被暂停/停止，或被另一次运行接管。重新读取并按最新
+        // run_token 与状态推进终态，避免用旧快照做决定。
+        let fresh = rustup_sync_task::Entity::find_by_id(task_id)
+            .one(&self.db)
+            .await
+            .map_err(map_db_error)?;
+        let Some(fresh) = fresh else {
+            return Ok(());
+        };
+        if fresh.jobrunr_job_id != task.jobrunr_job_id {
+            return Ok(());
+        }
+        self.advance_terminal_status(&fresh, &counters).await?;
         if let Some(snapshot_id) = task.snapshot_id
             && let Err(error) = self.registry().refresh_snapshot_counters(snapshot_id).await
         {
@@ -735,6 +748,7 @@ impl RustupSyncTaskService {
                     rustup_sync_task::Column::Status
                         .is_in([TASK_STATUS_PENDING, TASK_STATUS_RUNNING]),
                 )
+                .filter(rustup_sync_task::Column::Phase.ne(TASK_PHASE_UPDATE_ROOT))
                 .exec(&self.db)
                 .await
                 .map_err(map_db_error)?;
