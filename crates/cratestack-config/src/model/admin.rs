@@ -16,6 +16,8 @@ pub struct WebhookConfig {
     pub max_attempts: u32,
     /// 失败重试指数退避基数，默认 30000 ms；第 attempt 次失败后等待基数 × 2^(attempt-1) 毫秒，单次上限 86400000 ms。
     pub retry_backoff_ms: u64,
+    /// 终态投递记录（Succeeded/Failed）保留时长，默认 30 天，0 表示不清理。
+    pub delivery_retention_ms: u64,
 }
 
 impl Default for WebhookConfig {
@@ -26,6 +28,7 @@ impl Default for WebhookConfig {
             timeout_ms: 10_000,
             max_attempts: 5,
             retry_backoff_ms: 30_000,
+            delivery_retention_ms: 30 * 24 * 60 * 60 * 1000,
         }
     }
 }

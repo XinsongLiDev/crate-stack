@@ -877,7 +877,7 @@ rustup 快照/同步/导出/缓存、系统指标、存储用量与 Webhook。�
 - 命中缓存的多个订阅一次性 `insert_many` 批量写入 `webhook_delivery`，不再逐条往返；批量写入失败只记 `warn` 并放弃该次入队，业务响应不受影响。启用订阅超过 500 条时按 `id` 升序截断，超出部分不接收事件并记 `warn`。
 - 投递循环每 `[webhook] dispatch_delay_ms` 扫描一次，单轮至多抢占 32 条：以一条原子 `UPDATE ... RETURNING` 把 `status = PENDING` 且 `next_retry_at <= now`，或 `status = DELIVERING` 且租约为空或 `lease_expires_at < now` 的记录置为 `DELIVERING` 并写入租约 `lease_expires_at = now + timeout_ms + 30000ms`（PostgreSQL 子查询带 `FOR UPDATE SKIP LOCKED`，SQLite 用 `UPDATE ... WHERE id IN (SELECT ... LIMIT n)`）；同一轮内并发投递，并发上限 8，订阅端点一次 `is_in` 批量预取，不再逐条查表。单个请求结束用 `WHERE id = ? AND status = DELIVERING` 的条件更新落地，租约已失效的更新不生效并记 `warn`：成功置 `SUCCEEDED`；非 2xx 或请求异常时 `attempts + 1 >= max_attempts` 置 `FAILED`，否则回到 `PENDING` 且 `next_retry_at = now + min(retry_backoff_ms × 2^(attempts-1), 86400000)` 毫秒（指数退避，上限 24 小时）。
 - 每次投递的请求头：`Content-Type: application/json`、`X-CrateStack-Event`（协议名，如 `crate.published`）、`X-CrateStack-Delivery`（记录 id）、`X-CrateStack-Timestamp`（Unix 秒）、`X-CrateStack-Signature: sha256=<hex>`，签名为 `HMAC-SHA256(secret, timestamp + "." + body)`，与 kellnr / GitHub 风格一致，接收端应按同样方式重算并做常量时间比较。
-- 订阅被删除时对应投递记录一并作废；订阅被停用时记录保留但置 `FAILED`，恢复启用后新事件才会重新入队。
+- 订阅被删除时在同一事务中删除其全部投递记录；订阅被停用时记录保留但置 `FAILED`（原因“订阅已停用”），恢复启用时这些记录在同一事务中恢复为 `PENDING`、`attempts` 清零并重新投递，其它永久失败记录不受影响。
 - `[webhook] enabled = false` 只关闭投递循环，管理端接口与事件入队照常工作。
 
 ## SystemEnvironmentController

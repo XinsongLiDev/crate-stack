@@ -549,11 +549,14 @@ pub fn spawn_webhook_dispatch(
         )
         .with_subscriptions(std::sync::Arc::clone(state.webhook_subscriptions()));
     let delay = std::time::Duration::from_millis(config.webhook.effective_dispatch_delay_ms());
+    let retention_ms = config.webhook.delivery_retention_ms;
+    let cleanup_every = (3_600_000u64 / config.webhook.effective_dispatch_delay_ms().max(1)).max(1);
     Some(tokio::spawn(async move {
         let mut ticker = new_ticker(delay);
         if !wait_first_tick(&mut ticker, &cancel).await {
             return;
         }
+        let mut elapsed_ticks: u64 = 0;
         loop {
             tokio::select! {
                 _ = cancel.cancelled() => return,
@@ -563,6 +566,16 @@ pub fn spawn_webhook_dispatch(
                 Ok(0) => {}
                 Ok(count) => tracing::info!(count, "Webhook 投递完成"),
                 Err(error) => tracing::warn!(%error, "Webhook 投递失败，将在下一周期重试"),
+            }
+            elapsed_ticks = elapsed_ticks.saturating_add(1);
+            if elapsed_ticks.is_multiple_of(cleanup_every) {
+                match service.cleanup_expired_deliveries(retention_ms).await {
+                    Ok(removed) if removed > 0 => {
+                        tracing::info!(removed, "已清理过期的 Webhook 投递记录");
+                    }
+                    Ok(_) => {}
+                    Err(error) => tracing::warn!(%error, "清理 Webhook 投递记录失败"),
+                }
             }
         }
     }))

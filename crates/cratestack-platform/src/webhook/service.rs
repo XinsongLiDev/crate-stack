@@ -21,7 +21,7 @@ use sea_orm::DatabaseBackend;
 use sea_orm::sea_query::{Expr, Value};
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, DatabaseConnection, DbErr, EntityTrait, FromQueryResult,
-    PaginatorTrait, QueryFilter, QueryOrder, QuerySelect, Set, Statement,
+    PaginatorTrait, QueryFilter, QueryOrder, QuerySelect, Set, Statement, TransactionError,
 };
 
 use super::cache::{EndpointRule, WebhookSubscriptionCache};
@@ -59,6 +59,8 @@ pub const DELIVERY_CONCURRENCY: usize = 8;
 /// 进程崩溃或网络卡住时，租约到期后其他 worker 才能重新抢占，
 /// 宽限时间避免正常但慢的投递被并发重复抢走。
 const LEASE_GRACE_MS: i64 = 30_000;
+/// 订阅停用导致投递被终止时写入的失败原因，重新启用时据此恢复入队。
+const DISABLED_REASON: &str = "订阅已停用";
 
 /// 构造共享 HTTP 客户端；失败返回 None 并记录错误。
 ///
@@ -220,6 +222,7 @@ impl WebhookService {
         request: UpdateWebhookRequest,
     ) -> Result<WebhookEndpointView, AppError> {
         let existing = self.require_endpoint(endpoint_id).await?;
+        let requeue_disabled = !existing.enabled && request.enabled;
         let name = normalize_name(&request.name)?;
         let url = normalize_url(&request.url)?;
         let events = normalize_events(&request.events)?;
@@ -230,20 +233,59 @@ impl WebhookService {
             None => None,
         };
 
+        let now = self.clock.now().fixed_offset();
         let mut active: webhook_endpoint::ActiveModel = existing.into();
         active.name = Set(name);
         active.url = Set(url);
         active.events_json = Set(encode_events(&events));
         active.enabled = Set(request.enabled);
         active.description = Set(description);
-        active.updated_at = Set(self.clock.now().fixed_offset());
+        active.updated_at = Set(now);
         if let Some(secret) = secret {
             active.secret = Set(secret);
         }
-        let model = active
-            .update(&self.db)
-            .await
-            .map_err(|error| map_db_error("更新订阅", error))?;
+        let model = transaction_write(&self.db, move |txn| {
+            Box::pin(async move {
+                let model = active
+                    .update(txn)
+                    .await
+                    .map_err(|error| map_db_error("更新订阅", error))?;
+                if requeue_disabled {
+                    webhook_delivery::Entity::update_many()
+                        .col_expr(
+                            webhook_delivery::Column::Status,
+                            Expr::value(WebhookDeliveryStatus::Pending.code()),
+                        )
+                        .col_expr(webhook_delivery::Column::Attempts, Expr::value(0))
+                        .col_expr(
+                            webhook_delivery::Column::LastError,
+                            Expr::value(None::<String>),
+                        )
+                        .col_expr(
+                            webhook_delivery::Column::ResponseStatus,
+                            Expr::value(None::<i32>),
+                        )
+                        .col_expr(webhook_delivery::Column::NextRetryAt, Expr::value(now))
+                        .col_expr(webhook_delivery::Column::UpdatedAt, Expr::value(now))
+                        .col_expr(
+                            webhook_delivery::Column::LeaseExpiresAt,
+                            Expr::value(None::<DateTime<FixedOffset>>),
+                        )
+                        .filter(webhook_delivery::Column::EndpointId.eq(model.id))
+                        .filter(
+                            webhook_delivery::Column::Status
+                                .eq(WebhookDeliveryStatus::Failed.code()),
+                        )
+                        .filter(webhook_delivery::Column::LastError.eq(DISABLED_REASON))
+                        .exec(txn)
+                        .await
+                        .map_err(|error| map_db_error("恢复停用期间失败的投递", error))?;
+                }
+                Ok::<_, AppError>(model)
+            })
+        })
+        .await
+        .map_err(|error| map_txn_error("更新订阅", error))?;
         self.subscriptions.invalidate();
         Ok(WebhookEndpointView::from_model(&model))
     }
@@ -251,17 +293,50 @@ impl WebhookService {
     /// 删除订阅，同时删除其投递记录。
     pub async fn delete(&self, endpoint_id: i64) -> Result<(), AppError> {
         self.require_endpoint(endpoint_id).await?;
-        webhook_delivery::Entity::delete_many()
-            .filter(webhook_delivery::Column::EndpointId.eq(endpoint_id))
-            .exec(&self.db)
-            .await
-            .map_err(|error| map_db_error("删除订阅的投递记录", error))?;
-        webhook_endpoint::Entity::delete_by_id(endpoint_id)
-            .exec(&self.db)
-            .await
-            .map_err(|error| map_db_error("删除订阅", error))?;
+        transaction_write(&self.db, move |txn| {
+            Box::pin(async move {
+                webhook_delivery::Entity::delete_many()
+                    .filter(webhook_delivery::Column::EndpointId.eq(endpoint_id))
+                    .exec(txn)
+                    .await
+                    .map_err(|error| map_db_error("删除订阅的投递记录", error))?;
+                webhook_endpoint::Entity::delete_by_id(endpoint_id)
+                    .exec(txn)
+                    .await
+                    .map_err(|error| map_db_error("删除订阅", error))?;
+                Ok::<_, AppError>(())
+            })
+        })
+        .await
+        .map_err(|error| map_txn_error("删除订阅", error))?;
         self.subscriptions.invalidate();
         Ok(())
+    }
+
+    /// 清理超过保留期的终态投递记录，返回删除条数。
+    ///
+    /// 只删除 `Succeeded` / `Failed`，`Pending` 与 `Delivering` 永不清理。
+    pub async fn cleanup_expired_deliveries(&self, retention_ms: u64) -> Result<u64, AppError> {
+        if retention_ms == 0 {
+            return Ok(0);
+        }
+        let retention = i64::try_from(retention_ms).unwrap_or(i64::MAX);
+        let cutoff = self
+            .clock
+            .now()
+            .checked_sub_signed(chrono::Duration::milliseconds(retention))
+            .map(|value| value.fixed_offset())
+            .unwrap_or(chrono::DateTime::<Utc>::MIN_UTC.fixed_offset());
+        let result = webhook_delivery::Entity::delete_many()
+            .filter(webhook_delivery::Column::Status.is_in([
+                WebhookDeliveryStatus::Succeeded.code(),
+                WebhookDeliveryStatus::Failed.code(),
+            ]))
+            .filter(webhook_delivery::Column::UpdatedAt.lt(cutoff))
+            .exec(&self.db)
+            .await
+            .map_err(|error| map_db_error("清理过期投递记录", error))?;
+        Ok(result.rows_affected)
     }
 
     /// 分页列出某个订阅的投递记录，按 ID 倒序。
@@ -502,7 +577,7 @@ impl WebhookService {
             self.finish(
                 delivery,
                 WebhookDeliveryStatus::Failed,
-                Some("订阅已停用"),
+                Some(DISABLED_REASON),
                 None,
             )
             .await?;
@@ -822,6 +897,14 @@ fn map_db_error(operation: &'static str, error: DbErr) -> AppError {
     tracing::error!(error = %error, operation, "Webhook 数据库操作失败");
     AppError::with_message(ErrorCode::InternalError, format!("Webhook {operation}失败"))
         .with_source(error)
+}
+
+/// 把写事务错误映射为统一错误：连接错误走数据库映射，事务内业务错误原样返回。
+fn map_txn_error(operation: &'static str, error: TransactionError<AppError>) -> AppError {
+    match error {
+        TransactionError::Connection(error) => map_db_error(operation, error),
+        TransactionError::Transaction(error) => error,
+    }
 }
 
 #[cfg(test)]

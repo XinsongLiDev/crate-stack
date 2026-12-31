@@ -280,3 +280,121 @@ async fn webhook_delivery_retries_then_fails() {
         .len();
     assert_eq!(requests, 2, "应实际发起两次投递");
 }
+
+/// 订阅停用后失败的投递在重新启用时恢复为待投递。
+#[tokio::test]
+async fn webhook_reenable_requeues_disabled_deliveries() {
+    let Some(env) = prepare().await else {
+        return;
+    };
+    let (url, captured) = sink(200).await;
+    let server = common::server(Arc::clone(&env.state));
+    let body = create_body(&url, "0123456789abcdef", vec![1]);
+    let created: Value = server.post("/api/webhooks").json(&body).await.json();
+    assert_eq!(created["code"], "OK");
+
+    let service = cratestack_platform::WebhookService::new(env.database.clone());
+    let event = cratestack_platform::WebhookEvent::new(
+        cratestack_platform::WebhookEventType::CratePublished,
+        "hosted:demo:1.0.0",
+        json!({ "crate": "demo", "version": "1.0.0" }),
+    )
+    .expect("事件必须可构造");
+    assert_eq!(service.enqueue(event).await, 1);
+
+    let disabled = json!({
+        "name": "测试订阅",
+        "url": url,
+        "events": [1],
+        "enabled": false
+    });
+    let updated: Value = server.patch("/api/webhooks/1").json(&disabled).await.json();
+    assert_eq!(updated["code"], "OK");
+    assert_eq!(service.dispatch_pending().await.expect("停用分支应完成"), 0);
+    let deliveries: Value = server.get("/api/webhooks/1/deliveries").await.json();
+    assert_eq!(deliveries["data"]["items"][0]["status"], 4);
+    assert_eq!(deliveries["data"]["items"][0]["lastError"], "订阅已停用");
+
+    let enabled = json!({
+        "name": "测试订阅",
+        "url": url,
+        "events": [1],
+        "enabled": true
+    });
+    let updated: Value = server.patch("/api/webhooks/1").json(&enabled).await.json();
+    assert_eq!(updated["code"], "OK");
+    let deliveries: Value = server.get("/api/webhooks/1/deliveries").await.json();
+    assert_eq!(deliveries["data"]["items"][0]["status"], 1);
+    assert_eq!(deliveries["data"]["items"][0]["attempts"], 0);
+    assert!(deliveries["data"]["items"][0]["lastError"].is_null());
+
+    assert_eq!(
+        service.dispatch_pending().await.expect("重新启用后应投递"),
+        1
+    );
+    let deliveries: Value = server.get("/api/webhooks/1/deliveries").await.json();
+    assert_eq!(deliveries["data"]["items"][0]["status"], 3);
+    assert_eq!(
+        captured
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .len(),
+        1
+    );
+}
+
+/// 过期清理只删除终态记录，保留待投递记录。
+#[tokio::test]
+async fn webhook_cleanup_expired_deliveries_keeps_pending() {
+    let Some(env) = prepare().await else {
+        return;
+    };
+    let (url, _captured) = sink(200).await;
+    let server = common::server(Arc::clone(&env.state));
+    let body = create_body(&url, "0123456789abcdef", vec![1]);
+    let created: Value = server.post("/api/webhooks").json(&body).await.json();
+    assert_eq!(created["code"], "OK");
+
+    let now = Arc::new(Mutex::new(Utc::now()));
+    let clock = Clock::new({
+        let now = Arc::clone(&now);
+        move || now.lock().expect("测试时钟锁不可用").to_owned()
+    });
+    let service = cratestack_platform::WebhookService::new(env.database.clone()).with_clock(clock);
+    let event = cratestack_platform::WebhookEvent::new(
+        cratestack_platform::WebhookEventType::CratePublished,
+        "hosted:demo:1.0.0",
+        json!({ "crate": "demo", "version": "1.0.0" }),
+    )
+    .expect("事件必须可构造");
+    assert_eq!(service.enqueue(event).await, 1);
+    assert_eq!(service.dispatch_pending().await.expect("首次投递应成功"), 1);
+
+    *now.lock().expect("测试时钟锁不可用") += chrono::Duration::milliseconds(1);
+    let pending = cratestack_platform::WebhookEvent::new(
+        cratestack_platform::WebhookEventType::CratePublished,
+        "hosted:demo:2.0.0",
+        json!({ "crate": "demo", "version": "2.0.0" }),
+    )
+    .expect("事件必须可构造");
+    assert_eq!(service.enqueue(pending).await, 1);
+
+    *now.lock().expect("测试时钟锁不可用") += chrono::Duration::milliseconds(1_000);
+    assert_eq!(
+        service
+            .cleanup_expired_deliveries(500)
+            .await
+            .expect("清理应成功"),
+        1
+    );
+    let deliveries: Value = server.get("/api/webhooks/1/deliveries").await.json();
+    assert_eq!(deliveries["data"]["total"], 1);
+    assert_eq!(deliveries["data"]["items"][0]["status"], 1);
+    assert_eq!(
+        service
+            .cleanup_expired_deliveries(0)
+            .await
+            .expect("0 表示不清理"),
+        0
+    );
+}
