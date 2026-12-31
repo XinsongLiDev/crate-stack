@@ -14,7 +14,7 @@ use axum::response::{IntoResponse, Response};
 use cratestack_common::{ApiResult, AppError, ErrorCode};
 use cratestack_platform::{
     AdminAuth, AdminRoleService, AdminSessionRequest, AdminSessionService, AdminSessionView,
-    AdminUserService, LoginThrottleDecision,
+    AdminUserService, LoginAttemptStart, validate_login_fields,
 };
 use utoipa_axum::routes;
 
@@ -93,7 +93,7 @@ async fn status(
     operation_id = "adminSessionLogin",
     tag = "管理端",
     summary = "登录管理端",
-    description = "使用配置或数据库中的账号口令（username + password）换取会话；成功后响应携带 `Set-Cookie`；同一 IP 与用户名连续失败 5 次后锁定并返回 429/42902。",
+    description = "使用配置或数据库中的账号口令（username + password）换取会话；成功后响应携带 `Set-Cookie`；同一 IP 与用户名连续失败 5 次、或同一 IP 跨用户名累计失败 20 次后锁定并返回 429/42902。",
     request_body = AdminSessionRequest,
     responses(ApiOk<AdminSessionView>)
 )]
@@ -112,9 +112,24 @@ async fn login(
         .to_owned();
     let auth_enabled = state.config().admin.auth.enabled;
     let limiter = Arc::clone(state.admin_login_limiter());
+    if let Err(error) = validate_login_fields(&request) {
+        tracing::warn!(
+            target: "cratestack::admin::audit",
+            event = "admin_login",
+            outcome = "failure",
+            username = %audit_username,
+            client_ip = %client_ip,
+            reason = login_failure_reason(error.code()),
+            request_id = %request_id,
+            "管理端登录失败"
+        );
+        return Err(ApiError::from(error));
+    }
+    let mut attempt = None;
+    let mut delay = std::time::Duration::ZERO;
     if auth_enabled {
-        match limiter.check(&client_ip, &audit_username, std::time::Instant::now()) {
-            LoginThrottleDecision::Locked { retry_after } => {
+        match limiter.begin(&client_ip, &audit_username, std::time::Instant::now()) {
+            LoginAttemptStart::Locked { retry_after } => {
                 let seconds = retry_after.as_secs().max(1);
                 tracing::warn!(
                     target: "cratestack::admin::audit",
@@ -136,18 +151,33 @@ async fn login(
                 }
                 return Ok(response);
             }
-            LoginThrottleDecision::Allowed { delay } if !delay.is_zero() => {
-                tokio::time::sleep(delay).await;
+            LoginAttemptStart::Allowed {
+                attempt: reserved,
+                delay: wait,
+            } => {
+                attempt = Some(reserved);
+                delay = wait;
             }
-            LoginThrottleDecision::Allowed { .. } => {}
         }
+    }
+    if !delay.is_zero() {
+        tokio::time::sleep(delay).await;
     }
     let service = service(&state);
     let login = match service.login(&request).await {
-        Ok(login) => login,
+        Ok(login) => {
+            if let Some(attempt) = attempt.take() {
+                attempt.record_success();
+            }
+            login
+        }
         Err(error) => {
-            if auth_enabled && error.code() == ErrorCode::AdminUnauthorized {
-                limiter.record_failure(&client_ip, &audit_username, std::time::Instant::now());
+            if let Some(attempt) = attempt.take() {
+                if error.code() == ErrorCode::AdminUnauthorized {
+                    attempt.record_failure(std::time::Instant::now());
+                } else {
+                    drop(attempt);
+                }
             }
             tracing::warn!(
                 target: "cratestack::admin::audit",
@@ -162,9 +192,6 @@ async fn login(
             return Err(ApiError::from(error));
         }
     };
-    if auth_enabled {
-        limiter.record_success(&client_ip, &audit_username);
-    }
     tracing::info!(
         target: "cratestack::admin::audit",
         event = "admin_login",

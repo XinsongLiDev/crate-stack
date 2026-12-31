@@ -11,8 +11,11 @@ pub use role::{
     AdminRoleCreateRequest, AdminRoleService, AdminRoleUpdateRequest, AdminRoleView,
     parse_permissions,
 };
-pub use service::{AdminLogin, AdminSessionRequest, AdminSessionService, AdminSessionView};
-pub use throttle::{AdminLoginLimiter, LoginThrottleDecision, LoginThrottlePolicy};
+pub use service::{
+    ADMIN_LOGIN_PASSWORD_MAX_BYTES, ADMIN_LOGIN_USERNAME_MAX_CHARS, AdminLogin,
+    AdminSessionRequest, AdminSessionService, AdminSessionView, validate_login_fields,
+};
+pub use throttle::{AdminLoginLimiter, LoginAttempt, LoginAttemptStart, LoginThrottlePolicy};
 pub use user::{
     AdminSessionSubject, AdminUserCreateRequest, AdminUserCredential, AdminUserService,
     AdminUserUpdateRequest, AdminUserView, hash_password, verify_password,

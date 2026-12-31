@@ -93,6 +93,45 @@ impl AdminSessionRequest {
     }
 }
 
+/// 登录用户名允许的最大字符数（按 Unicode 字符计）。
+pub const ADMIN_LOGIN_USERNAME_MAX_CHARS: usize = 128;
+/// 登录口令允许的最大字节数。
+pub const ADMIN_LOGIN_PASSWORD_MAX_BYTES: usize = 1024;
+
+/// 校验并提取登录字段。
+///
+/// `username` 会去除首尾空白；空用户名、空口令与超长输入返回 `40008 ValidationFailed`。
+pub fn validate_login_fields(request: &AdminSessionRequest) -> Result<(&str, &str), AppError> {
+    let username = request
+        .username
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| {
+            AppError::with_message(ErrorCode::ValidationFailed, "管理端用户名不能为空")
+        })?;
+    if username.chars().count() > ADMIN_LOGIN_USERNAME_MAX_CHARS {
+        return Err(AppError::with_message(
+            ErrorCode::ValidationFailed,
+            format!("管理端用户名不能超过 {ADMIN_LOGIN_USERNAME_MAX_CHARS} 个字符"),
+        ));
+    }
+    let password = request.password.as_deref().unwrap_or_default();
+    if password.is_empty() {
+        return Err(AppError::with_message(
+            ErrorCode::ValidationFailed,
+            "管理端口令不能为空",
+        ));
+    }
+    if password.len() > ADMIN_LOGIN_PASSWORD_MAX_BYTES {
+        return Err(AppError::with_message(
+            ErrorCode::ValidationFailed,
+            format!("管理端口令不能超过 {ADMIN_LOGIN_PASSWORD_MAX_BYTES} 字节"),
+        ));
+    }
+    Ok((username, password))
+}
+
 /// 登录结果：会话视图 + 需要写入 Cookie 的令牌。
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -146,25 +185,7 @@ impl AdminSessionService {
     ///
     /// 认证关闭时直接返回已认证视图且不签发会话令牌。
     pub async fn login(&self, request: &AdminSessionRequest) -> Result<AdminLogin, AppError> {
-        let username = request
-            .username
-            .as_deref()
-            .map(str::trim)
-            .filter(|value| !value.is_empty());
-        let password = request.password.as_deref().unwrap_or_default();
-
-        let Some(username) = username else {
-            return Err(AppError::with_message(
-                ErrorCode::ValidationFailed,
-                "管理端用户名不能为空",
-            ));
-        };
-        if password.is_empty() {
-            return Err(AppError::with_message(
-                ErrorCode::ValidationFailed,
-                "管理端口令不能为空",
-            ));
-        }
+        let (username, password) = validate_login_fields(request)?;
 
         if !self.auth.enabled() {
             let principal = AdminPrincipal::new("local", AdminRole::SuperAdmin);
@@ -295,6 +316,33 @@ mod tests {
             .expect_err("缺少口令应被拒绝");
         assert_eq!(error.code(), ErrorCode::ValidationFailed);
         assert_eq!(error.message(), "管理端口令不能为空");
+    }
+
+    #[test]
+    fn validate_login_fields_rejects_oversized_credentials() {
+        let username = "u".repeat(ADMIN_LOGIN_USERNAME_MAX_CHARS + 1);
+        let error = validate_login_fields(&AdminSessionRequest::with_password(username, "s3cret"))
+            .expect_err("超长用户名应被拒绝");
+        assert_eq!(error.code(), ErrorCode::ValidationFailed);
+        assert_eq!(
+            error.message(),
+            format!(
+                "管理端用户名不能超过 {} 个字符",
+                ADMIN_LOGIN_USERNAME_MAX_CHARS
+            )
+        );
+        let password = "p".repeat(ADMIN_LOGIN_PASSWORD_MAX_BYTES + 1);
+        let error = validate_login_fields(&AdminSessionRequest::with_password("root", password))
+            .expect_err("超长口令应被拒绝");
+        assert_eq!(error.code(), ErrorCode::ValidationFailed);
+        assert_eq!(
+            error.message(),
+            format!("管理端口令不能超过 {} 字节", ADMIN_LOGIN_PASSWORD_MAX_BYTES)
+        );
+        let request = AdminSessionRequest::with_password(" root ", "s3cret");
+        let (username, password) = validate_login_fields(&request).expect("合法凭据应通过");
+        assert_eq!(username, "root");
+        assert_eq!(password, "s3cret");
     }
 
     #[tokio::test]

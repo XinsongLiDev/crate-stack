@@ -316,3 +316,81 @@ async fn login_failures_are_locked_per_ip_and_username() {
         .await;
     other_user.assert_status_ok();
 }
+
+#[tokio::test]
+async fn login_rejects_oversized_credentials_before_throttling() {
+    let Some(env) = common::prepare_with(
+        common::EnvOptions::new("跳过登录输入校验测试", "cratestack_admin_login_input_it"),
+        |config| {
+            apply_roles(config);
+        },
+    )
+    .await
+    else {
+        return;
+    };
+    let server = server_with_ip(Arc::clone(&env.state), [192, 0, 2, 20]);
+    let oversized_username = "u".repeat(129);
+    for _ in 0..6 {
+        let response = server
+            .post("/api/admin/session")
+            .json(&serde_json::json!({ "username": oversized_username, "password": "wrong-pass" }))
+            .await;
+        assert_eq!(response.status_code().as_u16(), 400);
+        let body: Value = response.json();
+        assert_eq!(body["code"], "40008");
+    }
+    let oversized_password = "p".repeat(1025);
+    for _ in 0..6 {
+        let response = server
+            .post("/api/admin/session")
+            .json(&serde_json::json!({ "username": "root", "password": oversized_password }))
+            .await;
+        assert_eq!(response.status_code().as_u16(), 400);
+        let body: Value = response.json();
+        assert_eq!(body["code"], "40008");
+    }
+    let allowed = server
+        .post("/api/admin/session")
+        .json(&serde_json::json!({ "username": "guest", "password": "guest-pass" }))
+        .await;
+    allowed.assert_status_ok();
+}
+
+#[tokio::test]
+async fn login_ip_backstop_locks_username_rotation() {
+    let Some(env) = common::prepare_with(
+        common::EnvOptions::new("跳过登录 IP 兜底限流测试", "cratestack_admin_login_ip_it"),
+        |config| {
+            apply_roles(config);
+        },
+    )
+    .await
+    else {
+        return;
+    };
+    let server = server_with_ip(Arc::clone(&env.state), [192, 0, 2, 30]);
+    for index in 0..20 {
+        let username = format!("rotating-{index}");
+        let response = server
+            .post("/api/admin/session")
+            .json(&serde_json::json!({ "username": username, "password": "wrong-pass" }))
+            .await;
+        assert_eq!(
+            response.status_code().as_u16(),
+            401,
+            "第 {} 次未知用户登录应返回 401",
+            index + 1
+        );
+        let body: Value = response.json();
+        assert_eq!(body["code"], "40101");
+    }
+    let locked = server
+        .post("/api/admin/session")
+        .json(&serde_json::json!({ "username": "guest", "password": "guest-pass" }))
+        .await;
+    assert_eq!(locked.status_code().as_u16(), 429);
+    assert!(locked.headers().get("retry-after").is_some());
+    let body: Value = locked.json();
+    assert_eq!(body["code"], "42902");
+}
