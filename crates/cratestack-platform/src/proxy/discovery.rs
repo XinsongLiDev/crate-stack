@@ -319,11 +319,9 @@ pub fn origin_of(parsed: &Url) -> String {
 
 /// 去掉大小写不敏感的 sparse+ 前缀。
 fn strip_sparse_prefix(raw: &str) -> &str {
-    if raw.len() >= 7 && raw[..7].eq_ignore_ascii_case("sparse+") {
-        &raw[7..]
-    } else {
-        raw
-    }
+    raw.get(..7)
+        .filter(|prefix| prefix.eq_ignore_ascii_case("sparse+"))
+        .map_or(raw, |_| &raw[7..])
 }
 
 /// 剥离已知端点后缀。
@@ -382,6 +380,16 @@ mod tests {
                 .as_deref(),
             Some("https://mirrors.tuna.tsinghua.edu.cn")
         );
+    }
+
+    #[test]
+    fn sparse_prefix_strips_without_splitting_utf8() {
+        assert_eq!(strip_sparse_prefix("中文前缀"), "中文前缀");
+        assert_eq!(
+            strip_sparse_prefix("SPARSE+https://mirror.local/index"),
+            "https://mirror.local/index"
+        );
+        assert_eq!(strip_sparse_prefix("sparse+"), "");
     }
 
     #[test]

@@ -7,12 +7,15 @@ use argon2::{
     password_hash::{PasswordHasher, PasswordVerifier, phc::PasswordHash},
 };
 use chrono::{DateTime, FixedOffset};
-use cratestack_common::{AppError, ErrorCode, PageResult};
+use cratestack_common::{AppError, ErrorCode, PageResult, builtin_role};
 use cratestack_infra::db::error::is_unique_violation;
+use cratestack_infra::db::with_row_lock;
+use cratestack_infra::entity::admin_role;
 use cratestack_infra::entity::admin_user::{ActiveModel, Column, Entity};
+use cratestack_infra::transaction_write;
 use sea_orm::{
-    ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, PaginatorTrait, QueryFilter,
-    QueryOrder, Set,
+    ActiveModelTrait, ColumnTrait, ConnectionTrait, DatabaseConnection, DatabaseTransaction,
+    EntityTrait, PaginatorTrait, QueryFilter, QueryOrder, Set, TransactionError,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -228,31 +231,44 @@ impl AdminUserService {
         let display_name =
             normalize_optional(request.display_name.as_deref(), DISPLAY_NAME_MAX_LEN)?;
         let description = normalize_optional(request.description.as_deref(), DESCRIPTION_MAX_LEN)?;
-        let role_code = self.normalize_role_code(&request.role_code).await?;
-        if self.find(&username).await?.is_some() {
-            return Err(AppError::new(ErrorCode::ArtifactDuplicate));
-        }
         let password_hash = hash_password(password).await?;
-        let now = cratestack_common::time::now().fixed_offset();
-        let active = ActiveModel {
-            username: Set(username.clone()),
-            password_hash: Set(password_hash),
-            display_name: Set(display_name),
-            role_code: Set(role_code.clone()),
-            enabled: Set(request.enabled),
-            description: Set(description),
-            credential_version: Set(1),
-            created_at: Set(now),
-            updated_at: Set(now),
-            ..Default::default()
-        };
-        let row = active.insert(&self.db).await.map_err(|error| {
-            if is_unique_violation(&error) {
-                AppError::new(ErrorCode::ArtifactDuplicate)
-            } else {
-                map_db_error(error)
-            }
-        })?;
+        let role_code_raw = request.role_code.clone();
+        let enabled = request.enabled;
+        let row = transaction_write(&self.db, move |txn| {
+            Box::pin(async move {
+                let role_code = lock_role_code(txn, &role_code_raw).await?;
+                let existing = Entity::find()
+                    .filter(Column::Username.eq(username.clone()))
+                    .one(txn)
+                    .await
+                    .map_err(map_db_error)?;
+                if existing.is_some() {
+                    return Err(AppError::new(ErrorCode::ArtifactDuplicate));
+                }
+                let now = cratestack_common::time::now().fixed_offset();
+                let active = ActiveModel {
+                    username: Set(username),
+                    password_hash: Set(password_hash),
+                    display_name: Set(display_name),
+                    role_code: Set(role_code),
+                    enabled: Set(enabled),
+                    description: Set(description),
+                    credential_version: Set(1),
+                    created_at: Set(now),
+                    updated_at: Set(now),
+                    ..Default::default()
+                };
+                active.insert(txn).await.map_err(|error| {
+                    if is_unique_violation(&error) {
+                        AppError::new(ErrorCode::ArtifactDuplicate)
+                    } else {
+                        map_db_error(error)
+                    }
+                })
+            })
+        })
+        .await
+        .map_err(map_txn_error)?;
         let names = self.role_names().await?;
         Ok(view_of(row, &names))
     }
@@ -263,62 +279,96 @@ impl AdminUserService {
         username: &str,
         request: &AdminUserUpdateRequest,
     ) -> Result<AdminUserView, AppError> {
-        let row = self
-            .find(username)
-            .await?
-            .ok_or_else(|| AppError::new(ErrorCode::ArtifactFileNotFound))?;
-        let mut active: ActiveModel = row.clone().into();
-        if let Some(password) = request.password.as_deref() {
-            let password = normalize_password(password)?;
-            active.password_hash = Set(hash_password(password).await?);
-            active.credential_version = Set(row.credential_version.saturating_add(1));
-        }
-        if let Some(display_name) = request.display_name.as_deref() {
-            active.display_name = Set(normalize_optional(
-                Some(display_name),
-                DISPLAY_NAME_MAX_LEN,
-            )?);
-        }
-        if let Some(description) = request.description.as_deref() {
-            active.description = Set(normalize_optional(Some(description), DESCRIPTION_MAX_LEN)?);
-        }
-        if let Some(role_code) = request.role_code.as_deref() {
-            active.role_code = Set(self.normalize_role_code(role_code).await?);
-        }
-        if let Some(enabled) = request.enabled {
-            active.enabled = Set(enabled);
-        }
-        let next_role = request
-            .role_code
-            .as_deref()
-            .unwrap_or(row.role_code.as_str());
-        let next_enabled = request.enabled.unwrap_or(row.enabled);
-        let loses_super = row.role_code == "super_admin"
-            && row.enabled
-            && (next_role != "super_admin" || !next_enabled);
-        if loses_super {
-            self.ensure_super_admin_remains(Some(row.id)).await?;
-        }
-        active.updated_at = Set(cratestack_common::time::now().fixed_offset());
-        let row = active.update(&self.db).await.map_err(map_db_error)?;
+        let username = username.trim().to_ascii_lowercase();
+        let password_hash = match request.password.as_deref() {
+            Some(password) => Some(hash_password(normalize_password(password)?).await?),
+            None => None,
+        };
+        let display_name = match request.display_name.as_deref() {
+            Some(value) => Some(normalize_optional(Some(value), DISPLAY_NAME_MAX_LEN)?),
+            None => None,
+        };
+        let description = match request.description.as_deref() {
+            Some(value) => Some(normalize_optional(Some(value), DESCRIPTION_MAX_LEN)?),
+            None => None,
+        };
+        let role_code_raw = request.role_code.clone();
+        let enabled = request.enabled;
+        let row = transaction_write(&self.db, move |txn| {
+            Box::pin(async move {
+                lock_enabled_super_admins(txn).await?;
+                let row = with_row_lock(
+                    Entity::find().filter(Column::Username.eq(username.clone())),
+                    txn.get_database_backend(),
+                )
+                .one(txn)
+                .await
+                .map_err(map_db_error)?
+                .ok_or_else(|| AppError::new(ErrorCode::ArtifactFileNotFound))?;
+                let mut active: ActiveModel = row.clone().into();
+                if let Some(hash) = password_hash {
+                    active.password_hash = Set(hash);
+                    active.credential_version = Set(row.credential_version.saturating_add(1));
+                }
+                if let Some(display_name) = display_name {
+                    active.display_name = Set(display_name);
+                }
+                if let Some(description) = description {
+                    active.description = Set(description);
+                }
+                let next_role = match role_code_raw.as_deref() {
+                    Some(raw) => Some(lock_role_code(txn, raw).await?),
+                    None => None,
+                };
+                if let Some(role_code) = next_role.as_deref() {
+                    active.role_code = Set(role_code.to_owned());
+                }
+                if let Some(enabled) = enabled {
+                    active.enabled = Set(enabled);
+                }
+                let next_role = next_role.as_deref().unwrap_or(row.role_code.as_str());
+                let next_enabled = enabled.unwrap_or(row.enabled);
+                let loses_super = row.role_code == "super_admin"
+                    && row.enabled
+                    && (next_role != "super_admin" || !next_enabled);
+                if loses_super {
+                    ensure_super_admin_remains(txn, Some(row.id)).await?;
+                }
+                active.updated_at = Set(cratestack_common::time::now().fixed_offset());
+                active.update(txn).await.map_err(map_db_error)
+            })
+        })
+        .await
+        .map_err(map_txn_error)?;
         let names = self.role_names().await?;
         Ok(view_of(row, &names))
     }
 
     /// 删除用户；不允许删除最后一个启用的超级用户。
     pub async fn delete(&self, username: &str) -> Result<(), AppError> {
-        let row = self
-            .find(username)
-            .await?
-            .ok_or_else(|| AppError::new(ErrorCode::ArtifactFileNotFound))?;
-        if row.role_code == "super_admin" && row.enabled {
-            self.ensure_super_admin_remains(Some(row.id)).await?;
-        }
-        Entity::delete_many()
-            .filter(Column::Id.eq(row.id))
-            .exec(&self.db)
-            .await
-            .map_err(map_db_error)?;
+        let username = username.trim().to_ascii_lowercase();
+        transaction_write(&self.db, move |txn| {
+            Box::pin(async move {
+                lock_enabled_super_admins(txn).await?;
+                let row = Entity::find()
+                    .filter(Column::Username.eq(username.clone()))
+                    .one(txn)
+                    .await
+                    .map_err(map_db_error)?
+                    .ok_or_else(|| AppError::new(ErrorCode::ArtifactFileNotFound))?;
+                if row.role_code == "super_admin" && row.enabled {
+                    ensure_super_admin_remains(txn, Some(row.id)).await?;
+                }
+                Entity::delete_many()
+                    .filter(Column::Id.eq(row.id))
+                    .exec(txn)
+                    .await
+                    .map_err(map_db_error)?;
+                Ok::<(), AppError>(())
+            })
+        })
+        .await
+        .map_err(map_txn_error)?;
         Ok(())
     }
 
@@ -378,40 +428,6 @@ impl AdminUserService {
         Ok(())
     }
 
-    /// 校验角色编码存在。
-    async fn normalize_role_code(&self, raw: &str) -> Result<String, AppError> {
-        let code = raw.trim().to_ascii_lowercase();
-        if code.is_empty() {
-            return Err(AppError::with_message(
-                ErrorCode::ValidationFailed,
-                "角色编码不能为空",
-            ));
-        }
-        let roles = AdminRoleService::new(self.db.clone());
-        if !roles.exists(&code).await? {
-            return Err(AppError::new(ErrorCode::ArtifactFileNotFound));
-        }
-        Ok(code)
-    }
-
-    /// 确保除 exclude 之外仍至少有一个启用的超级用户。
-    async fn ensure_super_admin_remains(&self, exclude: Option<i64>) -> Result<(), AppError> {
-        let mut query = Entity::find()
-            .filter(Column::RoleCode.eq("super_admin"))
-            .filter(Column::Enabled.eq(true));
-        if let Some(id) = exclude {
-            query = query.filter(Column::Id.ne(id));
-        }
-        let remaining = query.count(&self.db).await.map_err(map_db_error)?;
-        if remaining < MIN_SUPER_ADMINS {
-            return Err(AppError::with_message(
-                ErrorCode::ValidationFailed,
-                "系统必须保留至少一个启用的超级用户",
-            ));
-        }
-        Ok(())
-    }
-
     /// 角色编码到名称的映射。
     async fn role_names(&self) -> Result<HashMap<String, String>, AppError> {
         let roles = AdminRoleService::new(self.db.clone()).list().await?;
@@ -419,6 +435,74 @@ impl AdminUserService {
             .into_iter()
             .map(|role| (role.code, role.name))
             .collect())
+    }
+}
+
+/// 锁定目标角色行并校验角色存在；内置角色允许数据库行缺失。
+async fn lock_role_code(txn: &DatabaseTransaction, raw: &str) -> Result<String, AppError> {
+    let code = raw.trim().to_ascii_lowercase();
+    if code.is_empty() {
+        return Err(AppError::with_message(
+            ErrorCode::ValidationFailed,
+            "角色编码不能为空",
+        ));
+    }
+    if builtin_role(&code).is_none() {
+        let exists = with_row_lock(
+            admin_role::Entity::find().filter(admin_role::Column::Code.eq(code.clone())),
+            txn.get_database_backend(),
+        )
+        .one(txn)
+        .await
+        .map_err(map_db_error)?;
+        if exists.is_none() {
+            return Err(AppError::new(ErrorCode::ArtifactFileNotFound));
+        }
+    }
+    Ok(code)
+}
+
+/// 锁定全部启用的超级用户行，串行化最后一个超级用户的判定与变更。
+async fn lock_enabled_super_admins(txn: &DatabaseTransaction) -> Result<(), AppError> {
+    with_row_lock(
+        Entity::find()
+            .filter(Column::RoleCode.eq("super_admin"))
+            .filter(Column::Enabled.eq(true))
+            .order_by_asc(Column::Id),
+        txn.get_database_backend(),
+    )
+    .all(txn)
+    .await
+    .map_err(map_db_error)?;
+    Ok(())
+}
+
+/// 确保除 exclude 之外仍至少有一个启用的超级用户；调用前必须已锁定相关行。
+async fn ensure_super_admin_remains(
+    txn: &DatabaseTransaction,
+    exclude: Option<i64>,
+) -> Result<(), AppError> {
+    let mut query = Entity::find()
+        .filter(Column::RoleCode.eq("super_admin"))
+        .filter(Column::Enabled.eq(true));
+    if let Some(id) = exclude {
+        query = query.filter(Column::Id.ne(id));
+    }
+    let remaining = query.count(txn).await.map_err(map_db_error)?;
+    if remaining < MIN_SUPER_ADMINS {
+        return Err(AppError::with_message(
+            ErrorCode::ValidationFailed,
+            "系统必须保留至少一个启用的超级用户",
+        ));
+    }
+    Ok(())
+}
+
+/// 将事务错误拆解为业务错误或数据库错误。
+fn map_txn_error(error: TransactionError<AppError>) -> AppError {
+    match error {
+        TransactionError::Connection(err) => map_db_error(err),
+        TransactionError::Transaction(err) => err,
     }
 }
 

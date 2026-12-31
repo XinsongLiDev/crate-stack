@@ -10,11 +10,13 @@ use cratestack_common::{
     fallback_permissions,
 };
 use cratestack_infra::db::error::is_unique_violation;
+use cratestack_infra::db::with_row_lock;
 use cratestack_infra::entity::admin_role::{ActiveModel, Column, Entity};
 use cratestack_infra::entity::admin_user;
+use cratestack_infra::transaction_write;
 use sea_orm::{
-    ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, PaginatorTrait, QueryFilter,
-    QueryOrder, Set,
+    ActiveModelTrait, ColumnTrait, ConnectionTrait, DatabaseConnection, EntityTrait,
+    PaginatorTrait, QueryFilter, QueryOrder, Set, TransactionError,
 };
 use serde::{Deserialize, Serialize};
 
@@ -247,32 +249,44 @@ impl AdminRoleService {
 
     /// 删除角色；内置角色与仍被用户引用的角色不可删除。
     pub async fn delete(&self, code: &str) -> Result<(), AppError> {
-        let row = self
-            .find(code)
-            .await?
-            .ok_or_else(|| AppError::new(ErrorCode::ArtifactFileNotFound))?;
-        if row.builtin {
-            return Err(AppError::with_message(
-                ErrorCode::DefaultProxyBindingDeleteDenied,
-                "内置角色不可删除",
-            ));
-        }
-        let used = admin_user::Entity::find()
-            .filter(admin_user::Column::RoleCode.eq(row.code.clone()))
-            .count(&self.db)
-            .await
-            .map_err(map_db_error)?;
-        if used > 0 {
-            return Err(AppError::with_message(
-                ErrorCode::ArtifactDuplicate,
-                format!("角色仍被 {used} 个管理端用户引用"),
-            ));
-        }
-        Entity::delete_many()
-            .filter(Column::Code.eq(row.code))
-            .exec(&self.db)
-            .await
-            .map_err(map_db_error)?;
+        let code = code.trim().to_ascii_lowercase();
+        transaction_write(&self.db, move |txn| {
+            Box::pin(async move {
+                let row = with_row_lock(
+                    Entity::find().filter(Column::Code.eq(code.clone())),
+                    txn.get_database_backend(),
+                )
+                .one(txn)
+                .await
+                .map_err(map_db_error)?
+                .ok_or_else(|| AppError::new(ErrorCode::ArtifactFileNotFound))?;
+                if row.builtin {
+                    return Err(AppError::with_message(
+                        ErrorCode::DefaultProxyBindingDeleteDenied,
+                        "内置角色不可删除",
+                    ));
+                }
+                let used = admin_user::Entity::find()
+                    .filter(admin_user::Column::RoleCode.eq(row.code.clone()))
+                    .count(txn)
+                    .await
+                    .map_err(map_db_error)?;
+                if used > 0 {
+                    return Err(AppError::with_message(
+                        ErrorCode::ArtifactDuplicate,
+                        format!("角色仍被 {used} 个管理端用户引用"),
+                    ));
+                }
+                Entity::delete_many()
+                    .filter(Column::Code.eq(row.code))
+                    .exec(txn)
+                    .await
+                    .map_err(map_db_error)?;
+                Ok::<(), AppError>(())
+            })
+        })
+        .await
+        .map_err(map_txn_error)?;
         Ok(())
     }
 
@@ -282,6 +296,14 @@ impl AdminRoleService {
             return Ok(true);
         }
         Ok(self.find(code).await?.is_some())
+    }
+}
+
+/// 将事务错误拆解为业务错误或数据库错误。
+fn map_txn_error(error: TransactionError<AppError>) -> AppError {
+    match error {
+        TransactionError::Connection(err) => map_db_error(err),
+        TransactionError::Transaction(err) => err,
     }
 }
 

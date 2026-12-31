@@ -11,12 +11,23 @@ pub(super) fn resolve_scan_root(
     request: &LocalScanRequest,
     default_root: &Path,
 ) -> Result<PathBuf, AppError> {
-    match request.root_path.as_deref() {
-        Some(value) if !value.trim().is_empty() => {
-            std::path::absolute(Path::new(value.trim())).map_err(io_error)
+    let default_root = std::path::absolute(default_root).map_err(io_error)?;
+    if let Some(value) = request.root_path.as_deref()
+        && !value.trim().is_empty()
+    {
+        let requested = std::path::absolute(Path::new(value.trim())).map_err(io_error)?;
+        if !paths_equal(&requested, &default_root) {
+            return Err(AppError::with_message(
+                ErrorCode::DefaultProxyBindingDeleteDenied,
+                format!(
+                    "rootPath 必须与 import_inbox_root 一致：服务端解析为 {}，请求传入 {}",
+                    default_root.display(),
+                    requested.display()
+                ),
+            ));
         }
-        _ => std::path::absolute(default_root).map_err(io_error),
     }
+    Ok(default_root)
 }
 
 /// 创建收件箱目录结构。

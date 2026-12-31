@@ -562,6 +562,21 @@ async fn rebuild_metadata_rejects_foreign_storage_root() {
 }
 
 #[tokio::test]
+async fn import_inbox_rejects_foreign_root() {
+    let Some((state, _database, _root)) = prepare().await else {
+        return;
+    };
+    let server = server(Arc::clone(&state));
+    let response = server
+        .post("/api/local-scans/import-inbox")
+        .json(&json!({ "rootPath": "/tmp", "dryRun": true }))
+        .await;
+    assert_eq!(response.status_code().as_u16(), 400);
+    let body: Value = response.json();
+    assert_eq!(body["code"], "40002");
+}
+
+#[tokio::test]
 async fn rebuild_metadata_reports_missing_records() {
     let Some((state, database, _root)) = prepare().await else {
         return;
