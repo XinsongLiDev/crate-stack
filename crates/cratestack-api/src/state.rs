@@ -69,6 +69,8 @@ struct Inner {
     rustup_snapshots_search_cache: Arc<RustupSnapshotsSearchCache>,
     rustup_package_files_search_cache: Arc<RustupPackageFilesSearchCache>,
     rustup_matrix_search_cache: Arc<RustupMatrixSearchCache>,
+    /// rustup 快照列表扫描 dist-cache 的节流门，跨请求共享。
+    rustup_snapshot_import_gate: Arc<cratestack_rustup::RustupSnapshotImportGate>,
     metrics: Arc<crate::metrics::MetricsRegistry>,
     rustup_dirty_counters: Arc<cratestack_rustup::DirtyCounterTasks>,
     /// rustup 版本平台目录 manifest 缓存，平台接口与任务范围校验共享。
@@ -195,6 +197,9 @@ impl AppState {
                     SEARCH_CACHE_TTL,
                     search_max_entries,
                 )),
+                rustup_snapshot_import_gate: Arc::new(
+                    cratestack_rustup::RustupSnapshotImportGate::new(),
+                ),
                 metrics: Arc::new(crate::metrics::MetricsRegistry::new()),
                 rustup_dirty_counters: Arc::new(cratestack_rustup::DirtyCounterTasks::new()),
                 rustup_version_platforms_cache: Arc::new(
@@ -366,6 +371,11 @@ impl AppState {
     /// rustup 工具链矩阵检索缓存。
     pub fn rustup_matrix_search_cache(&self) -> &Arc<RustupMatrixSearchCache> {
         &self.inner.rustup_matrix_search_cache
+    }
+
+    /// rustup 快照列表扫描节流门。
+    pub fn rustup_snapshot_import_gate(&self) -> &Arc<cratestack_rustup::RustupSnapshotImportGate> {
+        &self.inner.rustup_snapshot_import_gate
     }
 
     /// 全部检索缓存当前条目总数。

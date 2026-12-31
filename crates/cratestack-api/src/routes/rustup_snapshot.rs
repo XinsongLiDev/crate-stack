@@ -91,7 +91,8 @@ fn service(state: &AppState) -> Result<RustupSnapshotService, ApiError> {
         std::sync::Arc::clone(state.rustup_snapshots_search_cache()),
         std::sync::Arc::clone(state.rustup_package_files_search_cache()),
         std::sync::Arc::clone(state.rustup_matrix_search_cache()),
-    ))
+    )
+    .with_import_scan_gate(std::sync::Arc::clone(state.rustup_snapshot_import_gate())))
 }
 
 /// 分页查询快照：GET /api/rustup/snapshots。

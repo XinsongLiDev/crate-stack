@@ -9,6 +9,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use cratestack_common::{AppError, ErrorCode};
 use cratestack_config::Config;
@@ -63,6 +64,56 @@ const SNAPSHOT_ROW_CHUNK: usize = 500;
 pub const SNAPSHOT_MODE_SELECTED: i32 = 2;
 /// 快照模式：全量下载。
 pub const SNAPSHOT_MODE_FULL: i32 = 3;
+
+/// 快照列表缓存失效后再次扫描 dist-cache 的最小间隔（毫秒）。
+pub const RUSTUP_SNAPSHOT_IMPORT_INTERVAL_MS: u64 = 5_000;
+
+/// 快照列表 cache miss 时扫描 dist-cache 的进程内节流门。
+///
+/// `list` 在缓存过期后会触发 `import_cached_snapshots`；多个并发请求或多个
+/// 关键词/分页 key 同时 miss 时，只允许一个扫描执行，其余复用已导入数据库的结果。
+#[derive(Debug, Default)]
+pub struct RustupSnapshotImportGate {
+    last_scan_ms: AtomicU64,
+    scan_lock: tokio::sync::Mutex<()>,
+}
+
+impl RustupSnapshotImportGate {
+    /// 构造空节流门。
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    fn is_due(&self, now_ms: u64, interval_ms: u64) -> bool {
+        let last = self.last_scan_ms.load(Ordering::Acquire);
+        now_ms.saturating_sub(last) >= interval_ms
+    }
+}
+
+fn wall_clock_millis() -> u64 {
+    u64::try_from(chrono::Utc::now().timestamp_millis()).unwrap_or(0)
+}
+
+/// 节流执行 `import_cached_snapshots`：窗口内直接返回 0，窗口外串行扫描。
+///
+/// 扫描失败也推进时间窗，避免磁盘或数据库故障时每个请求都重复扫盘。
+pub async fn import_cached_snapshots_throttled(
+    db: &DatabaseConnection,
+    storage: &LocalStorage,
+    gate: &RustupSnapshotImportGate,
+) -> Result<usize, AppError> {
+    let now_ms = wall_clock_millis();
+    if !gate.is_due(now_ms, RUSTUP_SNAPSHOT_IMPORT_INTERVAL_MS) {
+        return Ok(0);
+    }
+    let _guard = gate.scan_lock.lock().await;
+    let now_ms = wall_clock_millis();
+    if !gate.is_due(now_ms, RUSTUP_SNAPSHOT_IMPORT_INTERVAL_MS) {
+        return Ok(0);
+    }
+    gate.last_scan_ms.store(now_ms, Ordering::Release);
+    import_cached_snapshots(db, storage).await
+}
 /// 快照状态：待下载。
 pub const SNAPSHOT_STATUS_PENDING: i32 = 1;
 /// 发布状态：已发现。
@@ -1443,5 +1494,14 @@ mod tests {
         let candidates = scan_cached_manifests(&storage, &existing).expect("扫描 manifest");
         assert!(candidates.is_empty());
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn import_gate_respects_scan_interval() {
+        let gate = RustupSnapshotImportGate::new();
+        assert!(gate.is_due(10_000, 5_000));
+        gate.last_scan_ms.store(10_000, Ordering::Release);
+        assert!(!gate.is_due(14_999, 5_000));
+        assert!(gate.is_due(15_000, 5_000));
     }
 }

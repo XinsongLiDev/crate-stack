@@ -297,6 +297,7 @@ pub struct RustupSnapshotService {
     snapshots_cache: Arc<SearchCache<PageResult<RustupSnapshotView>>>,
     package_files_cache: Arc<SearchCache<RustupSnapshotFilesPageView>>,
     matrix_cache: Arc<SearchCache<RustupMatrixView>>,
+    import_scan_gate: Arc<crate::snapshot_sync::RustupSnapshotImportGate>,
 }
 
 impl RustupSnapshotService {
@@ -314,7 +315,17 @@ impl RustupSnapshotService {
             snapshots_cache,
             package_files_cache,
             matrix_cache,
+            import_scan_gate: Arc::new(crate::snapshot_sync::RustupSnapshotImportGate::new()),
         }
+    }
+
+    /// 注入进程内共享的快照扫描节流门。
+    pub fn with_import_scan_gate(
+        mut self,
+        gate: Arc<crate::snapshot_sync::RustupSnapshotImportGate>,
+    ) -> Self {
+        self.import_scan_gate = gate;
+        self
     }
 
     /// 分页查询快照，按创建时间倒序。
@@ -334,7 +345,12 @@ impl RustupSnapshotService {
         if let Some(cached) = self.snapshots_cache.get(&key) {
             return Ok((*cached).clone());
         }
-        crate::snapshot_sync::import_cached_snapshots(&self.db, &self.storage).await?;
+        crate::snapshot_sync::import_cached_snapshots_throttled(
+            &self.db,
+            &self.storage,
+            &self.import_scan_gate,
+        )
+        .await?;
         let response = self.list_from_database(keyword, page, size).await?;
         self.snapshots_cache.put(&key, Arc::new(response.clone()));
         Ok(response)
