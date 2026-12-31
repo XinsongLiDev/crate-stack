@@ -296,6 +296,18 @@ async fn download_supports_range_requests() {
     response.assert_status(axum::http::StatusCode::PARTIAL_CONTENT);
     assert_eq!(response.as_bytes().as_ref(), b"2345");
     response.assert_header("content-range", "bytes 2-5/10");
+    for header in ["bytes=5-1", "bytes=0-1,3-4", "items=0-1"] {
+        let response = server
+            .get("/api/cargo/hosted/api/v1/crates/cfg-if/1.0.0/download")
+            .add_header("range", header)
+            .await;
+        response.assert_status_ok();
+        assert_eq!(response.as_bytes().as_ref(), content);
+        assert!(
+            response.headers().get("content-range").is_none(),
+            "忽略 Range 时不得返回 Content-Range: {header}"
+        );
+    }
     let _ = std::fs::remove_dir_all(&root);
 }
 

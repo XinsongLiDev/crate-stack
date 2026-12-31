@@ -96,9 +96,10 @@ pub async fn build_file_response(
     let range = range_header(headers).filter(|_value| if_range_matches(headers, &response));
     match range {
         None => full_response(response).await,
-        Some(value) => match parse_range(value, response.size) {
-            Ok(range) => partial_response(response, range).await,
-            Err(_) => Ok(range_not_satisfiable(&response)),
+        Some(value) => match resolve_range(value, response.size) {
+            RangeResolution::Satisfiable(range) => partial_response(response, range).await,
+            RangeResolution::Unsatisfiable => Ok(range_not_satisfiable(&response)),
+            RangeResolution::Ignore => full_response(response).await,
         },
     }
 }
@@ -258,20 +259,42 @@ impl ByteRange {
     }
 }
 
-/// 解析单段 `Range` 头；多段与非法输入返回错误（对应 416）。
-pub fn parse_range(header_value: &str, size: u64) -> Result<ByteRange, AppError> {
-    if size == 0 {
-        return Err(range_invalid());
+/// `Range` 头的处理结果。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RangeResolution {
+    /// 单段且可满足，返回 `206`。
+    Satisfiable(ByteRange),
+    /// 语法合法但无法满足，返回 `416` 与 `Content-Range: bytes */<size>`。
+    Unsatisfiable,
+    /// 非法、未知单位或多段，按 RFC 9110 忽略 `Range` 返回完整内容。
+    Ignore,
+}
+
+/// 解析单段 `Range` 头并区分可满足、不可满足与应忽略三种结果。
+///
+/// 语法错误、未知单位与多段范围一律忽略（RFC 9110 允许服务端忽略 `Range`），
+/// 只有语法合法但全部区间落在文件范围外时返回 `Unsatisfiable`。
+pub fn resolve_range(header_value: &str, size: u64) -> RangeResolution {
+    let Some(max_ranges) = NonZeroUsize::new(1) else {
+        return RangeResolution::Ignore;
+    };
+    let Ok(parsed) = parse_range_header_with_max_ranges(header_value.trim(), max_ranges) else {
+        return RangeResolution::Ignore;
+    };
+    match parsed.validate(size) {
+        Ok(ranges) if ranges.len() == 1 => {
+            let range = &ranges[0];
+            RangeResolution::Satisfiable(ByteRange {
+                start: *range.start(),
+                end: *range.end(),
+            })
+        }
+        Ok(_) => RangeResolution::Ignore,
+        Err(http_range_header::RangeUnsatisfiableError::Unsatisfiable) => {
+            RangeResolution::Unsatisfiable
+        }
+        Err(_) => RangeResolution::Ignore,
     }
-    let max_ranges = NonZeroUsize::new(1).ok_or_else(range_invalid)?;
-    let ranges = parse_range_header_with_max_ranges(header_value.trim(), max_ranges)
-        .and_then(|parsed| parsed.validate(size))
-        .map_err(|_| range_invalid())?;
-    let range = ranges.first().ok_or_else(range_invalid)?;
-    Ok(ByteRange {
-        start: *range.start(),
-        end: *range.end(),
-    })
 }
 
 /// 条件请求是否命中。
@@ -396,46 +419,63 @@ fn io_error(error: std::io::Error) -> AppError {
     AppError::new(ErrorCode::ArtifactFileNotFound)
 }
 
-fn range_invalid() -> AppError {
-    AppError::new(ErrorCode::HttpRangeNotSatisfiable)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn parses_closed_range() {
-        let range = parse_range("bytes=0-9", 100).expect("应解析成功");
+        let range = resolve_range("bytes=0-9", 100);
+        let RangeResolution::Satisfiable(range) = range else {
+            panic!("应解析成功: {range:?}");
+        };
         assert_eq!(range, ByteRange { start: 0, end: 9 });
         assert_eq!(range.length(), 10);
     }
 
     #[test]
     fn parses_suffix_range() {
-        let range = parse_range("bytes=-10", 100).expect("应解析成功");
+        let range = resolve_range("bytes=-10", 100);
+        let RangeResolution::Satisfiable(range) = range else {
+            panic!("应解析成功: {range:?}");
+        };
         assert_eq!(range, ByteRange { start: 90, end: 99 });
     }
 
     #[test]
     fn clamps_end_beyond_size() {
-        let range = parse_range("bytes=90-200", 100).expect("应解析成功");
+        let RangeResolution::Satisfiable(range) = resolve_range("bytes=90-200", 100) else {
+            panic!("应解析成功");
+        };
         assert_eq!(range.end, 99);
     }
 
     #[test]
     fn clamps_suffix_larger_than_file() {
-        let range = parse_range("bytes=-200", 100).expect("应解析成功");
+        let RangeResolution::Satisfiable(range) = resolve_range("bytes=-200", 100) else {
+            panic!("应解析成功");
+        };
         assert_eq!(range, ByteRange { start: 0, end: 99 });
-        assert!(parse_range("bytes=-0", 100).is_err());
+        assert_eq!(
+            resolve_range("bytes=-0", 100),
+            RangeResolution::Unsatisfiable
+        );
     }
 
     #[test]
-    fn rejects_multi_range_and_out_of_bounds() {
-        assert!(parse_range("bytes=0-1,3-4", 100).is_err());
-        assert!(parse_range("bytes=100-200", 100).is_err());
-        assert!(parse_range("bytes=5-1", 100).is_err());
-        assert!(parse_range("items=0-1", 100).is_err());
+    fn ignores_malformed_and_multi_range_but_rejects_unsatisfiable() {
+        assert_eq!(resolve_range("bytes=0-1,3-4", 100), RangeResolution::Ignore);
+        assert_eq!(
+            resolve_range("bytes=100-200", 100),
+            RangeResolution::Unsatisfiable
+        );
+        assert_eq!(resolve_range("bytes=5-1", 100), RangeResolution::Ignore);
+        assert_eq!(resolve_range("items=0-1", 100), RangeResolution::Ignore);
+        assert_eq!(resolve_range("bytes=abc", 100), RangeResolution::Ignore);
+        assert_eq!(
+            resolve_range("bytes=0-0", 0),
+            RangeResolution::Unsatisfiable
+        );
     }
 
     #[test]

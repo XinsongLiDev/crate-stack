@@ -32,7 +32,9 @@ pub use background::{
 };
 pub use cargo_auth::{CargoUser, cargo_auth};
 pub use error::{ApiError, render as render_error};
-pub use file_response::{ByteRange, FileResponse, build_file_response, parse_range};
+pub use file_response::{
+    ByteRange, FileResponse, RangeResolution, build_file_response, resolve_range,
+};
 pub use job_handlers::{recover_pending, register_handlers};
 pub use local_scan_support::build_service as build_local_scan_service;
 pub use metrics::{MetricsLayer, MetricsRegistry, SystemMetricsView};

@@ -59,7 +59,7 @@
 
 - 直接返回二进制流，不使用统一 JSON 包装。
 - 必须设置 `Content-Length`、`ETag`（内容 SHA-256）、`Last-Modified`。
-- 大文件必须支持 `Range` 请求，返回 `206` 与 `Content-Range`；不支持的场景返回 `416`。
+- 大文件必须支持单段 `Range` 请求，返回 `206` 与 `Content-Range`；语法合法但区间全部超出文件范围时返回 `416` 与 `Content-Range: bytes */<size>`。非 `bytes` 单位、语法非法或一次请求多段区间按 RFC 9110 忽略 `Range`，返回完整内容 `200`。
 - 支持 `If-None-Match` / `If-Modified-Since` 协商缓存，命中返回 `304`。
 - 下载失败（文件缺失等）仍返回统一 JSON 错误体。
 
