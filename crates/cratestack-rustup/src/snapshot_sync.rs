@@ -646,6 +646,8 @@ where
         .all(db)
         .await
         .map_err(map_db_error)?;
+    // 同一缓存路径与大小可一次批量更新，避免逐文件一次往返。
+    let mut groups: BTreeMap<(String, i64), Vec<i64>> = BTreeMap::new();
     for row in rows {
         let Some((storage_path, size_bytes)) = cached_files.get(&row.upstream_url) else {
             continue;
@@ -657,18 +659,39 @@ where
         {
             continue;
         }
-        let active = rustup_package_file::ActiveModel {
-            id: Set(row.id),
-            selected: Set(true),
-            status: Set(PACKAGE_FILE_STATUS_DOWNLOADED),
-            storage_path: Set(Some(storage_path.clone())),
-            size_bytes: Set(*size_bytes),
-            retry_count: Set(0),
-            error_message: Set(None),
-            updated_at: Set(now),
-            ..Default::default()
-        };
-        active.update(db).await.map_err(map_db_error)?;
+        groups
+            .entry((storage_path.clone(), *size_bytes))
+            .or_default()
+            .push(row.id);
+    }
+    for ((storage_path, size_bytes), ids) in groups {
+        for chunk in ids.chunks(SNAPSHOT_ROW_CHUNK) {
+            rustup_package_file::Entity::update_many()
+                .col_expr(rustup_package_file::Column::Selected, Expr::value(true))
+                .col_expr(
+                    rustup_package_file::Column::Status,
+                    Expr::value(PACKAGE_FILE_STATUS_DOWNLOADED),
+                )
+                .col_expr(
+                    rustup_package_file::Column::StoragePath,
+                    Expr::value(Some(storage_path.clone())),
+                )
+                .col_expr(
+                    rustup_package_file::Column::SizeBytes,
+                    Expr::value(size_bytes),
+                )
+                .col_expr(rustup_package_file::Column::RetryCount, Expr::value(0))
+                .col_expr(
+                    rustup_package_file::Column::ErrorMessage,
+                    Expr::value(Option::<String>::None),
+                )
+                .col_expr(rustup_package_file::Column::UpdatedAt, Expr::value(now))
+                .filter(rustup_package_file::Column::SnapshotId.eq(snapshot_id))
+                .filter(rustup_package_file::Column::Id.is_in(chunk.to_vec()))
+                .exec(db)
+                .await
+                .map_err(map_db_error)?;
+        }
     }
     Ok(())
 }

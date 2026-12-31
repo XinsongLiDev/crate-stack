@@ -3,24 +3,11 @@
 //! 刷新快照统计、恢复 rolling channel 指针，并对账正式存储中的制品文件。
 
 use super::*;
-use sea_orm::sea_query::Expr;
+use cratestack_infra::db::placeholder_of;
+use sea_orm::sea_query::{Condition, Expr};
+use sea_orm::{ConnectionTrait, DbBackend, FromQueryResult, QuerySelect, Statement, Value};
 
 use crate::channel_scope::CHANNEL_SCOPE_SELECTED;
-
-/// 本地扫描元数据快照：计算需要同步的 `selected` 标记差异。
-fn metadata_selection_diff(rows: &[&rustup_package_file::Model]) -> (Vec<i64>, Vec<i64>) {
-    let mut select = Vec::new();
-    let mut unselect = Vec::new();
-    for row in rows {
-        let desired = row.status == PACKAGE_FILE_STATUS_DOWNLOADED;
-        if desired && !row.selected {
-            select.push(row.id);
-        } else if !desired && row.selected {
-            unselect.push(row.id);
-        }
-    }
-    (select, unselect)
-}
 
 /// 分块批量写入包文件的 `selected` 标记。
 async fn set_snapshot_selected(
@@ -40,6 +27,209 @@ async fn set_snapshot_selected(
             );
         }
         update.exec(db).await.map_err(map_db_error)?;
+    }
+    Ok(())
+}
+
+/// 单个快照的可用文件聚合；包含全部文件与已选中文件两套统计。
+#[derive(Debug, FromQueryResult)]
+struct SnapshotFileAggregate {
+    snapshot_id: i64,
+    total_files: Option<i64>,
+    downloaded_files: Option<i64>,
+    failed_files: Option<i64>,
+    total_bytes: Option<i64>,
+    downloaded_bytes: Option<i64>,
+    selected_files: Option<i64>,
+    selected_downloaded_files: Option<i64>,
+    selected_failed_files: Option<i64>,
+    selected_total_bytes: Option<i64>,
+    selected_downloaded_bytes: Option<i64>,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct SnapshotStats {
+    total_files: i64,
+    downloaded_files: i64,
+    failed_files: i64,
+    total_bytes: i64,
+    downloaded_bytes: i64,
+    selected_files: i64,
+    selected_downloaded_files: i64,
+    selected_failed_files: i64,
+    selected_total_bytes: i64,
+    selected_downloaded_bytes: i64,
+}
+
+impl From<SnapshotFileAggregate> for SnapshotStats {
+    fn from(value: SnapshotFileAggregate) -> Self {
+        Self {
+            total_files: value.total_files.unwrap_or_default(),
+            downloaded_files: value.downloaded_files.unwrap_or_default(),
+            failed_files: value.failed_files.unwrap_or_default(),
+            total_bytes: value.total_bytes.unwrap_or_default(),
+            downloaded_bytes: value.downloaded_bytes.unwrap_or_default(),
+            selected_files: value.selected_files.unwrap_or_default(),
+            selected_downloaded_files: value.selected_downloaded_files.unwrap_or_default(),
+            selected_failed_files: value.selected_failed_files.unwrap_or_default(),
+            selected_total_bytes: value.selected_total_bytes.unwrap_or_default(),
+            selected_downloaded_bytes: value.selected_downloaded_bytes.unwrap_or_default(),
+        }
+    }
+}
+
+/// 一次 SQL 聚合取回全部快照的统计，避免把包文件整表载入内存。
+async fn load_snapshot_file_aggregates(
+    db: &DatabaseConnection,
+) -> Result<HashMap<i64, SnapshotStats>, AppError> {
+    let backend = db.get_database_backend();
+    let sql = format!(
+        "SELECT snapshot_id, \
+         COUNT(*) AS total_files, \
+         SUM(CASE WHEN status = {downloaded} THEN 1 ELSE 0 END) AS downloaded_files, \
+         SUM(CASE WHEN status = {failed} THEN 1 ELSE 0 END) AS failed_files, \
+         CAST(COALESCE(SUM(size_bytes), 0) AS BIGINT) AS total_bytes, \
+         CAST(COALESCE(SUM(CASE WHEN status = {downloaded} THEN size_bytes ELSE 0 END), 0) AS BIGINT) AS downloaded_bytes, \
+         SUM(CASE WHEN selected = TRUE THEN 1 ELSE 0 END) AS selected_files, \
+         SUM(CASE WHEN selected = TRUE AND status = {downloaded} THEN 1 ELSE 0 END) AS selected_downloaded_files, \
+         SUM(CASE WHEN selected = TRUE AND status = {failed} THEN 1 ELSE 0 END) AS selected_failed_files, \
+         CAST(COALESCE(SUM(CASE WHEN selected = TRUE THEN size_bytes ELSE 0 END), 0) AS BIGINT) AS selected_total_bytes, \
+         CAST(COALESCE(SUM(CASE WHEN selected = TRUE AND status = {downloaded} THEN size_bytes ELSE 0 END), 0) AS BIGINT) AS selected_downloaded_bytes \
+         FROM rustup_package_file WHERE available = TRUE GROUP BY snapshot_id",
+        downloaded = PACKAGE_FILE_STATUS_DOWNLOADED,
+        failed = PACKAGE_FILE_STATUS_FAILED,
+    );
+    let rows = SnapshotFileAggregate::find_by_statement(Statement::from_sql_and_values(
+        backend,
+        sql,
+        Vec::new(),
+    ))
+    .all(db)
+    .await
+    .map_err(map_db_error)?;
+    Ok(rows
+        .into_iter()
+        .map(|row| (row.snapshot_id, SnapshotStats::from(row)))
+        .collect())
+}
+
+#[derive(Debug, Clone, Copy)]
+struct SnapshotCountersUpdate {
+    id: i64,
+    total_files: i64,
+    downloaded_files: i64,
+    failed_files: i64,
+    downloaded_bytes: i64,
+    total_bytes: i64,
+    status: i32,
+}
+
+fn bind_value<T: Into<Value>>(
+    values: &mut Vec<Value>,
+    backend: DbBackend,
+    index: &mut usize,
+    value: T,
+) -> String {
+    *index += 1;
+    values.push(value.into());
+    placeholder_of(backend, *index)
+}
+
+fn build_case_clause<T, F>(
+    values: &mut Vec<Value>,
+    backend: DbBackend,
+    index: &mut usize,
+    column: &str,
+    rows: &[SnapshotCountersUpdate],
+    value_of: F,
+) -> String
+where
+    T: Into<Value>,
+    F: Fn(&SnapshotCountersUpdate) -> T,
+{
+    let mut clause = format!("{column} = CASE id");
+    for row in rows {
+        let id_placeholder = bind_value(values, backend, index, row.id);
+        let value_placeholder = bind_value(values, backend, index, value_of(row));
+        clause.push_str(&format!(" WHEN {id_placeholder} THEN {value_placeholder}"));
+    }
+    clause.push_str(&format!(" ELSE {column} END"));
+    clause
+}
+
+const SNAPSHOT_COUNTER_UPDATE_CHUNK: usize = 50;
+
+/// 分块以 CASE 批量写回快照统计，把逐快照 UPDATE 合并为少量语句。
+async fn batch_update_snapshot_counters(
+    db: &DatabaseConnection,
+    updates: &[SnapshotCountersUpdate],
+    now: chrono::DateTime<chrono::FixedOffset>,
+) -> Result<(), AppError> {
+    let backend = db.get_database_backend();
+    for chunk in updates.chunks(SNAPSHOT_COUNTER_UPDATE_CHUNK) {
+        let mut values: Vec<Value> = Vec::new();
+        let mut index = 0usize;
+        let columns = [
+            build_case_clause(
+                &mut values,
+                backend,
+                &mut index,
+                "total_files",
+                chunk,
+                |row| row.total_files,
+            ),
+            build_case_clause(
+                &mut values,
+                backend,
+                &mut index,
+                "downloaded_files",
+                chunk,
+                |row| row.downloaded_files,
+            ),
+            build_case_clause(
+                &mut values,
+                backend,
+                &mut index,
+                "failed_files",
+                chunk,
+                |row| row.failed_files,
+            ),
+            build_case_clause(
+                &mut values,
+                backend,
+                &mut index,
+                "downloaded_bytes",
+                chunk,
+                |row| row.downloaded_bytes,
+            ),
+            build_case_clause(
+                &mut values,
+                backend,
+                &mut index,
+                "total_bytes",
+                chunk,
+                |row| row.total_bytes,
+            ),
+            build_case_clause(&mut values, backend, &mut index, "status", chunk, |row| {
+                row.status
+            }),
+        ];
+        let now_placeholder = bind_value(&mut values, backend, &mut index, now);
+        let mut sql = format!(
+            "UPDATE rustup_snapshot SET {}, updated_at = {now_placeholder} WHERE id IN (",
+            columns.join(", ")
+        );
+        for (position, row) in chunk.iter().enumerate() {
+            if position > 0 {
+                sql.push(',');
+            }
+            let id_placeholder = bind_value(&mut values, backend, &mut index, row.id);
+            sql.push_str(&id_placeholder);
+        }
+        sql.push(')');
+        db.execute_raw(Statement::from_sql_and_values(backend, sql, values))
+            .await
+            .map_err(map_db_error)?;
     }
     Ok(())
 }
@@ -77,69 +267,103 @@ impl RustupLocalScanService {
         if snapshots.is_empty() {
             return Ok(());
         }
-        let ids: Vec<i64> = snapshots.iter().map(|row| row.id).collect();
-        let files = FileEntity::find()
-            .filter(FileColumn::Available.eq(true))
-            .filter(FileColumn::SnapshotId.is_in(ids))
-            .all(&self.db)
-            .await
-            .map_err(map_db_error)?;
-        let mut grouped: HashMap<i64, Vec<&rustup_package_file::Model>> = HashMap::new();
-        for file in &files {
-            grouped.entry(file.snapshot_id).or_default().push(file);
+        let aggregates = load_snapshot_file_aggregates(&self.db).await?;
+        let metadata_ids: Vec<i64> = snapshots
+            .iter()
+            .filter(|row| row.sync_mode == SNAPSHOT_MODE_METADATA)
+            .map(|row| row.id)
+            .collect();
+        // 只读取与目标 selected 标记不一致的元数据快照文件，不再全量载入文件行。
+        let mismatches = if !metadata_ids.is_empty() {
+            FileEntity::find()
+                .select_only()
+                .column(FileColumn::Id)
+                .column(FileColumn::SnapshotId)
+                .column(FileColumn::Status)
+                .filter(FileColumn::Available.eq(true))
+                .filter(FileColumn::SnapshotId.is_in(metadata_ids.clone()))
+                .filter(
+                    Condition::any()
+                        .add(
+                            Condition::all()
+                                .add(FileColumn::Selected.eq(false))
+                                .add(FileColumn::Status.eq(PACKAGE_FILE_STATUS_DOWNLOADED)),
+                        )
+                        .add(
+                            Condition::all()
+                                .add(FileColumn::Selected.eq(true))
+                                .add(FileColumn::Status.ne(PACKAGE_FILE_STATUS_DOWNLOADED)),
+                        ),
+                )
+                .into_tuple::<(i64, i64, i32)>()
+                .all(&self.db)
+                .await
+                .map_err(map_db_error)?
+        } else {
+            Vec::new()
+        };
+        let mut select_ids: Vec<i64> = Vec::new();
+        let mut unselect_ids: Vec<i64> = Vec::new();
+        let mut selection_changed_snapshots: HashSet<i64> = HashSet::new();
+        for (id, snapshot_id, status) in mismatches {
+            selection_changed_snapshots.insert(snapshot_id);
+            if status == PACKAGE_FILE_STATUS_DOWNLOADED {
+                select_ids.push(id);
+            } else {
+                unselect_ids.push(id);
+            }
         }
+        if !dry_run {
+            if !select_ids.is_empty() {
+                set_snapshot_selected(&self.db, &select_ids, true).await?;
+            }
+            if !unselect_ids.is_empty() {
+                set_snapshot_selected(&self.db, &unselect_ids, false).await?;
+            }
+        }
+        let mut updates: Vec<SnapshotCountersUpdate> = Vec::new();
         for snapshot in snapshots {
             sink.increment_scanned();
             let item_path = format!("rustup_snapshot/{}", snapshot.id);
-            let rows = grouped.get(&snapshot.id).cloned().unwrap_or_default();
-            let mut selection_changed = false;
+            let stats = aggregates.get(&snapshot.id).copied().unwrap_or_default();
+            let selection_changed = selection_changed_snapshots.contains(&snapshot.id);
             let metadata_scope = snapshot.sync_mode == SNAPSHOT_MODE_METADATA;
-            if metadata_scope {
-                let (select_ids, unselect_ids) = metadata_selection_diff(&rows);
-                if !select_ids.is_empty() || !unselect_ids.is_empty() {
-                    selection_changed = true;
-                    if !dry_run {
-                        set_snapshot_selected(&self.db, &select_ids, true).await?;
-                        set_snapshot_selected(&self.db, &unselect_ids, false).await?;
+            let (total_files, downloaded_files, failed_files, total_bytes, downloaded_bytes) =
+                if metadata_scope {
+                    if stats.downloaded_files > 0 {
+                        (
+                            stats.downloaded_files,
+                            stats.downloaded_files,
+                            0,
+                            stats.downloaded_bytes,
+                            stats.downloaded_bytes,
+                        )
+                    } else {
+                        (
+                            stats.total_files,
+                            stats.downloaded_files,
+                            stats.failed_files,
+                            stats.total_bytes,
+                            stats.downloaded_bytes,
+                        )
                     }
-                }
-            }
-            let active_rows: Vec<&rustup_package_file::Model> = if metadata_scope {
-                let discovered: Vec<&rustup_package_file::Model> = rows
-                    .iter()
-                    .copied()
-                    .filter(|row| row.status == PACKAGE_FILE_STATUS_DOWNLOADED)
-                    .collect();
-                if discovered.is_empty() {
-                    rows.clone()
+                } else if stats.selected_files > 0 {
+                    (
+                        stats.selected_files,
+                        stats.selected_downloaded_files,
+                        stats.selected_failed_files,
+                        stats.selected_total_bytes,
+                        stats.selected_downloaded_bytes,
+                    )
                 } else {
-                    discovered
-                }
-            } else if rows.iter().any(|row| row.selected) {
-                rows.iter().copied().filter(|row| row.selected).collect()
-            } else {
-                rows.clone()
-            };
-            let total_files = i64::try_from(active_rows.len())
-                .map_err(|_| AppError::new(ErrorCode::InternalError))?;
-            let downloaded_count = active_rows
-                .iter()
-                .filter(|row| row.status == PACKAGE_FILE_STATUS_DOWNLOADED)
-                .count();
-            let downloaded_files = i64::try_from(downloaded_count)
-                .map_err(|_| AppError::new(ErrorCode::InternalError))?;
-            let failed_count = active_rows
-                .iter()
-                .filter(|row| row.status == PACKAGE_FILE_STATUS_FAILED)
-                .count();
-            let failed_files =
-                i64::try_from(failed_count).map_err(|_| AppError::new(ErrorCode::InternalError))?;
-            let total_bytes: i64 = active_rows.iter().map(|row| row.size_bytes).sum();
-            let downloaded_bytes: i64 = active_rows
-                .iter()
-                .filter(|row| row.status == PACKAGE_FILE_STATUS_DOWNLOADED)
-                .map(|row| row.size_bytes)
-                .sum();
+                    (
+                        stats.total_files,
+                        stats.downloaded_files,
+                        stats.failed_files,
+                        stats.total_bytes,
+                        stats.downloaded_bytes,
+                    )
+                };
             let status = resolve_snapshot_status(total_files, downloaded_files, failed_files);
             let changed = snapshot.total_files != total_files
                 || snapshot.downloaded_files != downloaded_files
@@ -158,18 +382,15 @@ impl RustupLocalScanService {
                 continue;
             }
             if !dry_run {
-                let model = rustup_snapshot::ActiveModel {
-                    id: Set(snapshot.id),
-                    total_files: Set(total_files),
-                    downloaded_files: Set(downloaded_files),
-                    failed_files: Set(failed_files),
-                    downloaded_bytes: Set(downloaded_bytes),
-                    total_bytes: Set(total_bytes),
-                    status: Set(status),
-                    updated_at: Set(cratestack_common::time::now().fixed_offset()),
-                    ..Default::default()
-                };
-                model.update(&self.db).await.map_err(map_db_error)?;
+                updates.push(SnapshotCountersUpdate {
+                    id: snapshot.id,
+                    total_files,
+                    downloaded_files,
+                    failed_files,
+                    downloaded_bytes,
+                    total_bytes,
+                    status,
+                });
             }
             let message = if dry_run && selection_changed {
                 "预检: 将按本地已发现文件同步快照选中范围并刷新统计和状态"
@@ -181,6 +402,14 @@ impl RustupLocalScanService {
                 "已刷新 rustup 快照统计和状态"
             };
             sink.record_imported(&item_path, RustupScanFileType::MetadataRecord, 1, message);
+        }
+        if !dry_run && !updates.is_empty() {
+            batch_update_snapshot_counters(
+                &self.db,
+                &updates,
+                cratestack_common::time::now().fixed_offset(),
+            )
+            .await?;
         }
         Ok(())
     }
