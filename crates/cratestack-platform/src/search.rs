@@ -147,6 +147,23 @@ where
         self.cache.run_pending_tasks();
     }
 
+    /// 失效键以指定前缀开头的条目。
+    ///
+    /// 检索缓存条目上限为数百条，按业务维度（如 registry）精确清理可避免
+    /// 一次写入让所有命名空间的无关查询同时回源。
+    pub fn invalidate_prefix(&self, prefix: &str) {
+        let keys: Vec<String> = self
+            .cache
+            .iter()
+            .filter(|(key, _)| key.starts_with(prefix))
+            .map(|(key, _)| key.as_ref().clone())
+            .collect();
+        for key in keys {
+            self.cache.invalidate(&key);
+        }
+        self.cache.run_pending_tasks();
+    }
+
     /// 当前条目数（会先处理待生效的过期与淘汰任务）。
     pub fn len(&self) -> usize {
         self.cache.run_pending_tasks();
@@ -223,5 +240,17 @@ mod tests {
         assert!(cache.len() <= 2);
         assert!(cache.get("a").is_none());
         assert!(cache.get("c").is_some());
+    }
+
+    #[test]
+    fn invalidate_prefix_removes_only_matching_entries() {
+        let cache: SearchCache<i64> = SearchCache::new();
+        cache.put("hosted|alpha", Arc::new(1i64));
+        cache.put("hosted|beta", Arc::new(2i64));
+        cache.put("mirror|alpha", Arc::new(3i64));
+        cache.invalidate_prefix("hosted|");
+        assert!(cache.get("hosted|alpha").is_none());
+        assert!(cache.get("hosted|beta").is_none());
+        assert_eq!(cache.get("mirror|alpha").map(|value| *value), Some(3));
     }
 }

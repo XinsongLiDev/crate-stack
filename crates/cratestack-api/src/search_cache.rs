@@ -8,7 +8,7 @@ use std::sync::Arc;
 use cratestack_cargo::search::{CargoSearchResponse, CrateVersionView};
 use cratestack_common::PageResult;
 use cratestack_platform::ArtifactView;
-use cratestack_platform::search::SearchCache;
+use cratestack_platform::search::{NULL_PART, SearchCache};
 use cratestack_rustup::snapshot_service::{
     RustupMatrixView, RustupSnapshotFilesPageView, RustupSnapshotView,
 };
@@ -34,7 +34,7 @@ impl CargoProxyCacheInvalidator {
 
 impl cratestack_cargo::proxy::CargoCacheInvalidator for CargoProxyCacheInvalidator {
     fn invalidate_cargo(&self, registry: &str, crate_name: &str) {
-        self.caches.invalidate_cargo();
+        self.caches.invalidate_cargo_registry(registry);
         if let Some(index) = self.cargo_index.as_ref() {
             index.invalidate_crate(registry, crate_name);
         }
@@ -69,11 +69,17 @@ impl SearchCacheInvalidator {
         }
     }
 
-    /// Cargo 写入后失效：本地检索、代理检索、版本列表与制品目录。
-    pub(crate) fn invalidate_cargo(&self) {
-        self.cargo_search.invalidate_all();
-        self.cargo_proxy_search.invalidate_all();
-        self.crate_versions.invalidate_all();
+    /// Cargo 写入后按 registry 失效本地检索、代理检索与版本列表。
+    ///
+    /// 制品目录检索键不含 registry，无法按 registry 精确清理，仍全量失效。
+    pub(crate) fn invalidate_cargo_registry(&self, registry: &str) {
+        let prefix = registry_cache_prefix(registry);
+        self.cargo_search.invalidate_prefix(&prefix);
+        self.cargo_proxy_search.invalidate_prefix(&prefix);
+        self.crate_versions.invalidate_prefix(&prefix);
+        // 未指定 registry 的版本列表会包含该 registry 的版本，必须同步失效。
+        self.crate_versions
+            .invalidate_prefix(&format!("{NULL_PART}|"));
         self.artifacts.invalidate_all();
     }
 
@@ -106,10 +112,18 @@ impl SearchCacheInvalidator {
     }
 }
 
-/// Cargo 写入后失效：本地检索、代理检索、版本列表、制品目录与稀疏索引缓存。
-pub(crate) fn invalidate_cargo(state: &AppState) {
-    SearchCacheInvalidator::from_state(state).invalidate_cargo();
-    invalidate_cargo_index(state);
+/// 归一化检索缓存键中使用的 registry 首段。
+fn registry_cache_prefix(registry: &str) -> String {
+    let normalized = cratestack_cargo::normalize_registry_code(registry)
+        .unwrap_or_else(|_| registry.trim().to_ascii_lowercase());
+    format!("{normalized}|")
+}
+
+/// Cargo 写入后按 registry 失效检索缓存。
+///
+/// 调用方按影响面自行失效 sparse index（发布与 yank 可只清对应 crate）。
+pub(crate) fn invalidate_cargo(state: &AppState, registry: &str) {
+    SearchCacheInvalidator::from_state(state).invalidate_cargo_registry(registry);
 }
 
 /// 失效 sparse index 缓存：导入/重建后 5 秒 TTL 内仍可能返回旧版本，必须同步清除。

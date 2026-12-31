@@ -60,9 +60,18 @@ async fn seed_artifact(database: &DatabaseConnection, name: &str) -> i64 {
 
 /// 直接写库登记一条 crate 版本（绕过 API）。
 async fn seed_crate_version(database: &DatabaseConnection, crate_name: &str) -> i64 {
+    seed_crate_version_in(database, "hosted", crate_name).await
+}
+
+/// 在指定 registry 直接写库登记一条 crate 版本（绕过 API）。
+async fn seed_crate_version_in(
+    database: &DatabaseConnection,
+    registry: &str,
+    crate_name: &str,
+) -> i64 {
     let now = cratestack_common::time::now().fixed_offset();
     crate_version::Entity::insert(crate_version::ActiveModel {
-        registry_code: Set("hosted".to_owned()),
+        registry_code: Set(registry.to_owned()),
         crate_name: Set(crate_name.to_owned()),
         crate_display_name: Set(Some(crate_name.to_owned())),
         crate_version: Set("1.0.0".to_owned()),
@@ -78,7 +87,7 @@ async fn seed_crate_version(database: &DatabaseConnection, crate_name: &str) -> 
         sha256: Set("b".repeat(64)),
         file_name: Set(format!("{crate_name}-1.0.0.crate")),
         storage_path: Set(format!(
-            "cargo/hosted/hosted/{crate_name}/1.0.0/{crate_name}-1.0.0.crate"
+            "cargo/{registry}/hosted/{crate_name}/1.0.0/{crate_name}-1.0.0.crate"
         )),
         source: Set(1),
         created_at: Set(now),
@@ -229,6 +238,45 @@ async fn yank_invalidates_version_list() {
     after.assert_status_ok();
     let body: Value = after.json();
     assert_eq!(body["data"]["items"][0]["yanked"], json!(true));
+}
+
+#[tokio::test]
+async fn yank_only_invalidates_affected_registry_cache() {
+    let Some((state, database, _root)) = prepare().await else {
+        return;
+    };
+    seed_crate_version_in(&database, "hosted", "alpha").await;
+    seed_crate_version_in(&database, "mirror", "delta").await;
+    let server = server(Arc::clone(&state));
+
+    let hosted = server.get("/api/cargo/hosted/versions").await;
+    hosted.assert_status_ok();
+    let body: Value = hosted.json();
+    assert_eq!(body["data"]["total"], json!(1));
+
+    let mirror = server.get("/api/cargo/mirror/versions").await;
+    mirror.assert_status_ok();
+    let body: Value = mirror.json();
+    assert_eq!(body["data"]["total"], json!(1));
+
+    // 绕过 API 写入 mirror：缓存未失效前查询仍返回旧总数。
+    seed_crate_version_in(&database, "mirror", "beta").await;
+
+    let yanked = server
+        .delete("/api/cargo/hosted/api/v1/crates/alpha/1.0.0/yank")
+        .await;
+    yanked.assert_status_ok();
+
+    let hosted = server.get("/api/cargo/hosted/versions").await;
+    hosted.assert_status_ok();
+    let body: Value = hosted.json();
+    assert_eq!(body["data"]["items"][0]["yanked"], json!(true));
+
+    // mirror 的检索缓存与本次写入无关，不应被连带清空。
+    let mirror = server.get("/api/cargo/mirror/versions").await;
+    mirror.assert_status_ok();
+    let body: Value = mirror.json();
+    assert_eq!(body["data"]["total"], json!(1));
 }
 
 #[tokio::test]

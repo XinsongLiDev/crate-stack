@@ -452,7 +452,7 @@ pub(super) async fn publish(
             {
                 index.invalidate_crate(&registry_code, crate_name);
             }
-            crate::search_cache::invalidate_cargo(&state);
+            crate::search_cache::invalidate_cargo(&state, &registry_code);
             if let (Some(name), Some(version)) = (event_name, event_version) {
                 let event_key = format!("{registry_code}:{name}:{version}");
                 let payload = serde_json::json!({
@@ -835,7 +835,7 @@ pub(super) async fn rebuild_index(
     if let Some(index) = state.cargo_index() {
         index.invalidate(&response.registry_code);
     }
-    crate::search_cache::invalidate_cargo(&state);
+    crate::search_cache::invalidate_cargo(&state, &response.registry_code);
     Ok(Json(ApiResult::ok(
         response,
         current_request_id().into_string(),
@@ -864,7 +864,7 @@ pub(super) async fn set_yanked(
     if let Some(index) = state.cargo_index() {
         index.invalidate_crate(&registry_code, &crate_name);
     }
-    crate::search_cache::invalidate_cargo(&state);
+    crate::search_cache::invalidate_cargo(&state, &registry_code);
     let event_type = if yanked {
         cratestack_platform::WebhookEventType::CrateYanked
     } else {
