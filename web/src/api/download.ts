@@ -142,12 +142,14 @@ function formatOffset(bytes: number): string {
 /** 探测远端文件大小与 ETag：只取第一个字节，避免为了续传把整包拉一遍。 */
 async function probeRemote(
   url: string,
-  headers: Record<string, string>
+  headers: Record<string, string>,
+  signal?: AbortSignal
 ): Promise<{ etag: string | null; totalBytes?: number }> {
   const response = await fetch(url, {
     method: 'GET',
     headers: { ...headers, Range: 'bytes=0-0' },
-    credentials: 'include'
+    credentials: 'include',
+    signal
   });
   // 探测失败不阻塞下载：退回从头传输即可。
   if (!response.ok && response.status !== 206) {
@@ -199,35 +201,43 @@ export async function saveDownload(request: DownloadRequest): Promise<void> {
 
   let remote: { etag: string | null; totalBytes?: number } = { etag: null };
   let resumeFrom = 0;
-  if (resumable) {
-    remote = await probeRemote(url, headers);
-    const existing = await handle.getFile?.().catch(() => undefined);
-    // 优先取上次中断留下的记录：它带着当时的 ETag，能确认远端文件没变。
-    const record = remote.etag ? loadDownloadResume(url) : null;
-    if (
-      record &&
-      record.etag === remote.etag &&
-      record.totalBytes === remote.totalBytes &&
-      existing &&
-      existing.size === record.receivedBytes
-    ) {
-      resumeFrom = record.receivedBytes;
-      ElMessage.info(translate('common.download.incomplete', { offset: formatOffset(resumeFrom) }));
-      progress(resumeFrom, record.totalBytes);
-    } else if (
-      // 没有记录时只接受「本地半截文件」这一证据，且必须能确认远端总长。
-      existing &&
-      remote.etag &&
-      remote.totalBytes !== undefined &&
-      existing.size > 0 &&
-      existing.size < remote.totalBytes
-    ) {
-      resumeFrom = existing.size;
-      progress(resumeFrom, remote.totalBytes);
-    }
-  }
-
   try {
+    if (resumable) {
+      try {
+        remote = await probeRemote(url, headers, controller.signal);
+      } catch (error) {
+        if (controller.signal.aborted || isCancelled(error)) {
+          throw error;
+        }
+        // 探测失败不阻塞下载：退回从头传输即可。
+        remote = { etag: null };
+      }
+      const existing = await handle.getFile?.().catch(() => undefined);
+      // 优先取上次中断留下的记录：它带着当时的 ETag，能确认远端文件没变。
+      const record = remote.etag ? loadDownloadResume(url) : null;
+      if (
+        record &&
+        record.etag === remote.etag &&
+        record.totalBytes === remote.totalBytes &&
+        existing &&
+        existing.size === record.receivedBytes
+      ) {
+        resumeFrom = record.receivedBytes;
+        ElMessage.info(translate('common.download.incomplete', { offset: formatOffset(resumeFrom) }));
+        progress(resumeFrom, record.totalBytes);
+      } else if (
+        // 没有记录时只接受「本地半截文件」这一证据，且必须能确认远端总长。
+        existing &&
+        remote.etag &&
+        remote.totalBytes !== undefined &&
+        existing.size > 0 &&
+        existing.size < remote.totalBytes
+      ) {
+        resumeFrom = existing.size;
+        progress(resumeFrom, remote.totalBytes);
+      }
+    }
+
     for (let attempt = 0; ; attempt += 1) {
       try {
         const rangeHeaders = resumeFrom > 0 && remote.etag ? { ...headers, 'If-Range': remote.etag } : headers;

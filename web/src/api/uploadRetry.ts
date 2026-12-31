@@ -102,24 +102,58 @@ export async function retryChunk<T>(
  * 用固定数量的 worker 并发处理一组任务。
  *
  * 共享游标而不是按批切分：某个分片重试变慢时其他 worker 会继续取后面的分片，
- * 不会因为一批里最慢的那个拖住整批。
+ * 不会因为一批里最慢的那个拖住整批。任一任务失败后会中止共享信号，
+ * 其余 worker 不再取新任务或继续退避重试，最终抛出第一个失败原因。
  */
 export async function runConcurrently<T>(
   items: T[],
   concurrency: number,
-  worker: (item: T) => Promise<void>
+  worker: (item: T, signal: AbortSignal) => Promise<void>,
+  signal?: AbortSignal
 ): Promise<void> {
+  if (!items.length) {
+    return;
+  }
   const width = Math.max(1, Math.min(concurrency, items.length || 1));
+  const controller = new AbortController();
+  const onAbort = () => controller.abort(signal?.reason);
+  if (signal?.aborted) {
+    controller.abort(signal.reason);
+  } else {
+    signal?.addEventListener('abort', onAbort, { once: true });
+  }
   let cursor = 0;
+  let firstError: unknown;
   const run = async (): Promise<void> => {
     for (;;) {
+      if (controller.signal.aborted) {
+        return;
+      }
       const offset = cursor;
       cursor += 1;
       if (offset >= items.length) {
         return;
       }
-      await worker(items[offset]);
+      try {
+        await worker(items[offset], controller.signal);
+      } catch (error) {
+        if (firstError === undefined && !controller.signal.aborted) {
+          firstError = error;
+          controller.abort(error);
+        }
+        return;
+      }
     }
   };
-  await Promise.all(Array.from({ length: width }, () => run()));
+  try {
+    await Promise.all(Array.from({ length: width }, () => run()));
+  } finally {
+    signal?.removeEventListener('abort', onAbort);
+  }
+  if (signal?.aborted) {
+    throw new DOMException(translate('common.canceledUpload'), 'AbortError');
+  }
+  if (firstError !== undefined) {
+    throw firstError;
+  }
 }

@@ -177,6 +177,7 @@ export function useRustupUpload(t: I18nT, state: RustupTransferState) {
       const session = await fetchRustupImportSession(repositoryCode.value, resumeUploadId.value);
       sessionId.value = session.uploadId;
       uploadedVolumes.value = session.uploadedVolumes ?? [];
+      sessionManifest.value = session.manifest ?? null;
       rememberSession(session.uploadId);
       ElMessage.success(t('transfer.rustup.msg.sessionResumed'));
     } finally {
@@ -208,7 +209,7 @@ export function useRustupUpload(t: I18nT, state: RustupTransferState) {
   function onVolumeFiles(files: File[]): void {
     const order = sessionManifest.value?.volumes ?? [];
     if (order.length) {
-      const rank = new Map(order.map((volume, index) => [volume.fileName, index]));
+      const rank = new Map(order.map((volume) => [volume.fileName, volume.volumeIndex]));
       volumeFiles.value = [...files].sort(
         (left, right) => (rank.get(left.name) ?? Number.MAX_SAFE_INTEGER) - (rank.get(right.name) ?? Number.MAX_SAFE_INTEGER)
       );
@@ -234,7 +235,52 @@ export function useRustupUpload(t: I18nT, state: RustupTransferState) {
       return;
     }
     const files = volumeFiles.value;
-    const totalBytes = files.reduce((sum, file) => sum + file.size, 0);
+    const manifest = sessionManifest.value;
+    if (!manifest || !manifest.volumes.length) {
+      const message = t('transfer.rustup.msg.sessionManifestUnavailable');
+      volumeUploadHintType.value = 'warning';
+      volumeUploadHint.value = message;
+      ElMessage.error(message);
+      return;
+    }
+    const manifestByName = new Map(manifest.volumes.map((volume) => [volume.fileName, volume]));
+    const alreadyUploaded = new Set(uploadedVolumes.value);
+    const plannedVolumes = new Set<number>();
+    const plan: Array<{ file: File; volumeIndex: number }> = [];
+    for (const file of files) {
+      const metadata = manifestByName.get(file.name);
+      if (!metadata) {
+        const message = t('transfer.rustup.msg.volumeNotInManifest', { file: file.name });
+        volumeUploadHintType.value = 'warning';
+        volumeUploadHint.value = message;
+        ElMessage.error(message);
+        return;
+      }
+      if (metadata.sizeBytes !== file.size) {
+        const message = t('common.upload.volumeMismatch', {
+          manifest: metadata.sizeBytes,
+          file: file.size
+        });
+        volumeUploadHintType.value = 'warning';
+        volumeUploadHint.value = message;
+        ElMessage.error(message);
+        return;
+      }
+      if (alreadyUploaded.has(metadata.volumeIndex) || plannedVolumes.has(metadata.volumeIndex)) {
+        continue;
+      }
+      plannedVolumes.add(metadata.volumeIndex);
+      plan.push({ file, volumeIndex: metadata.volumeIndex });
+    }
+    if (!plan.length) {
+      const message = t('transfer.rustup.msg.noPendingVolumes');
+      volumeUploadHintType.value = 'info';
+      volumeUploadHint.value = message;
+      ElMessage.info(message);
+      return;
+    }
+    plan.sort((left, right) => left.volumeIndex - right.volumeIndex);
+    const totalBytes = plan.reduce((sum, item) => sum + item.file.size, 0);
     let finishedBytes = 0;
     uploadingVolumes.value = true;
     volumeUploadPercent.value = 0;
@@ -242,13 +288,15 @@ export function useRustupUpload(t: I18nT, state: RustupTransferState) {
     const controller = new AbortController();
     volumeUploadAbort = controller;
     try {
-      for (let index = 0; index < files.length; index += 1) {
-        const file = files[index];
+      for (const { file, volumeIndex } of plan) {
         const base = finishedBytes;
         if (shouldChunkVolume(file)) {
-          const session = await uploadRustupVolumeInChunks(repositoryCode.value, sessionId.value, index, file, {
+          const session = await uploadRustupVolumeInChunks(repositoryCode.value, sessionId.value, volumeIndex, file, {
             signal: controller.signal,
-            onVolumeComplete: () => rememberSession(sessionId.value),
+            onVolumeComplete: (completed) => {
+              uploadedVolumes.value = completed.uploadedVolumes ?? uploadedVolumes.value;
+              rememberSession(sessionId.value);
+            },
             onProgress: (uploadedBytes) => {
               volumeUploadPercent.value =
                 totalBytes > 0 ? Math.round(((base + uploadedBytes) / totalBytes) * 100) : 0;
@@ -256,7 +304,7 @@ export function useRustupUpload(t: I18nT, state: RustupTransferState) {
             onRetry: (chunkIndex, attempt) => {
               volumeUploadHintType.value = 'warning';
               volumeUploadHint.value = t('transfer.rustup.msg.chunkRetry', {
-                volume: index + 1,
+                volume: volumeIndex + 1,
                 chunk: chunkIndex + 1,
                 attempt
               });
@@ -266,9 +314,15 @@ export function useRustupUpload(t: I18nT, state: RustupTransferState) {
         } else {
           if (file.size > AUTO_CHUNK_UPLOAD_THRESHOLD) {
             volumeUploadHintType.value = 'warning';
-            volumeUploadHint.value = t('transfer.rustup.msg.directTooLarge', { volume: index + 1 });
+            volumeUploadHint.value = t('transfer.rustup.msg.directTooLarge', { volume: volumeIndex + 1 });
           }
-          const session = await uploadRustupImportVolume(repositoryCode.value, sessionId.value, index, file);
+          const session = await uploadRustupImportVolume(
+            repositoryCode.value,
+            sessionId.value,
+            volumeIndex,
+            file,
+            controller.signal
+          );
           uploadedVolumes.value = session.uploadedVolumes ?? uploadedVolumes.value;
           rememberSession(sessionId.value);
         }

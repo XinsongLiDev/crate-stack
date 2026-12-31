@@ -259,6 +259,7 @@ impl RustupMultiVolumeUploadService {
             Ok(RustupMultiVolumeUploadSessionResponse {
                 upload_id,
                 uploaded_volumes: uploaded,
+                manifest,
             })
         })
         .await

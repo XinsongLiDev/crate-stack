@@ -57,6 +57,10 @@ export function useCargoImport(t: I18nT, state: CargoTransferState) {
     willUseChunkUpload
   } = state;
 
+  /** 当前续传会话对应的文件名；仅当用户仍选中该文件时才复用 uploadId。 */
+  let lastSessionUploadId = '';
+  let lastSessionFileName: string | null = null;
+
   /** 读取本仓库的续传记录并向服务端确认会话是否仍然有效。 */
   async function refreshResumeRecord(): Promise<void> {
     resumeRecord.value = null;
@@ -93,6 +97,8 @@ export function useCargoImport(t: I18nT, state: CargoTransferState) {
       return;
     }
     resumeUploadId.value = resumeRecord.value.uploadId;
+    lastSessionUploadId = resumeRecord.value.uploadId;
+    lastSessionFileName = resumeRecord.value.fileName ?? null;
     importMode.value = 'chunk';
     ElMessage.info(t('transfer.cargo.msg.filled'));
   }
@@ -109,7 +115,19 @@ export function useCargoImport(t: I18nT, state: CargoTransferState) {
 
   /** 选择导入文件：重置上一轮的上传进度与提示。 */
   function onImportFile(files: File[]): void {
-    selectedFile.value = files[0] ?? null;
+    const selected = files[0] ?? null;
+    if (
+      selected &&
+      resumeUploadId.value &&
+      resumeUploadId.value === lastSessionUploadId &&
+      lastSessionFileName &&
+      selected.name !== lastSessionFileName
+    ) {
+      resumeUploadId.value = '';
+      lastSessionUploadId = '';
+      lastSessionFileName = null;
+    }
+    selectedFile.value = selected;
     uploadPercent.value = 0;
     uploadHint.value = '';
     importJob.value = null;
@@ -300,8 +318,8 @@ export function useCargoImport(t: I18nT, state: CargoTransferState) {
     uploadHint.value = '';
     const controller = new AbortController();
     uploadAbort.value = controller;
-    const sha256 = await computeFileSha256(file);
     try {
+      const sha256 = await computeFileSha256(file, controller.signal);
       importJob.value = await uploadFileInChunks(
         file,
         {
@@ -324,6 +342,8 @@ export function useCargoImport(t: I18nT, state: CargoTransferState) {
               });
             }
             resumeUploadId.value = session.uploadId;
+            lastSessionUploadId = session.uploadId;
+            lastSessionFileName = session.fileName;
           },
           onProgress: (uploadedBytes, totalBytes) => {
             uploadPercent.value = totalBytes > 0 ? Math.round((uploadedBytes / totalBytes) * 100) : 0;
@@ -342,6 +362,9 @@ export function useCargoImport(t: I18nT, state: CargoTransferState) {
       resumeRecord.value = null;
       resumeProgress.value = null;
       resumeStale.value = false;
+      resumeUploadId.value = '';
+      lastSessionUploadId = '';
+      lastSessionFileName = null;
       ElMessage.success(t('transfer.cargo.msg.chunkQueued', { id: importJob.value.id }));
     } catch (error) {
       const message = (error as Error)?.message ?? t('transfer.cargo.msg.chunkFailed');

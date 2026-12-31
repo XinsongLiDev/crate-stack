@@ -42,13 +42,15 @@ export function uploadRustupImportVolume(
   repositoryCode: string,
   uploadId: string,
   volumeIndex: number,
-  file: File
+  file: File,
+  signal?: AbortSignal
 ): Promise<RustupMultiVolumeUploadSessionResponse> {
   const form = new FormData();
   form.append('file', file);
   return upload<RustupMultiVolumeUploadSessionResponse>(
     `/rustup-repositories/${repositoryCode}/import-multivolume-sessions/${uploadId}/volumes/${volumeIndex}`,
-    form
+    form,
+    { signal }
   );
 }
 
@@ -102,7 +104,7 @@ export async function uploadRustupVolumeInChunks(
       pending.push(index);
     }
   }
-  await runConcurrently(pending, options.concurrency ?? DEFAULT_UPLOAD_CONCURRENCY, async (index) => {
+  await runConcurrently(pending, options.concurrency ?? DEFAULT_UPLOAD_CONCURRENCY, async (index, signal) => {
     const start = index * chunkSize;
     const blob = file.slice(start, Math.min(start + chunkSize, file.size));
     await retryChunk(
@@ -115,14 +117,14 @@ export async function uploadRustupVolumeInChunks(
           index,
           blob,
           `${file.name}.part${index}`,
-          options.signal
+          signal
         );
       },
-      options
+      { ...options, signal }
     );
     uploadedBytes += blob.size;
     options.onProgress?.(uploadedBytes, file.size);
-  });
+  }, options.signal);
   const session = await completeRustupVolumeChunks(repositoryCode, uploadId, volumeIndex, options.signal);
   options.onVolumeComplete?.(session, volumeIndex);
   return session;
@@ -190,6 +192,8 @@ export interface RustupImportSessionState {
   uploadId: string;
   /** 已上传并合并就位的卷索引（升序）。 */
   uploadedVolumes: number[];
+  /** 服务端会话绑定的清单。 */
+  manifest: RustupMultiVolumeManifest;
 }
 
 /** 查询多卷导入会话的当前状态（用于续传前展示已传卷）。 */
@@ -199,7 +203,8 @@ export function fetchRustupImportSessionState(
 ): Promise<RustupImportSessionState> {
   return fetchRustupImportSession(repositoryCode, uploadId).then((session) => ({
     uploadId: session.uploadId,
-    uploadedVolumes: session.uploadedVolumes ?? []
+    uploadedVolumes: session.uploadedVolumes ?? [],
+    manifest: session.manifest
   }));
 }
 

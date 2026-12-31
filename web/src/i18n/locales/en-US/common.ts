@@ -92,6 +92,7 @@ export default {
   'common.upload.chunkHttp': 'Chunk {index} upload failed (HTTP {status}): {detail}',
   'common.upload.chunkFailed': 'Chunk {index} upload failed: {detail}',
   'common.upload.resumeMismatch': 'The resumed file size does not match the upload session',
+  'common.upload.resumeFileMismatch': 'The resumed file name does not match the upload session',
   'common.upload.volumeMismatch': 'Volume size does not match the import session manifest: manifest {manifest} bytes, selected file {file} bytes',
   'common.kicker.releases': 'Releases',
   'common.kicker.snapshots': 'Snapshots',

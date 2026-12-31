@@ -2,13 +2,17 @@ import { get, post, upload } from './http';
 import { DEFAULT_UPLOAD_CONCURRENCY, retryChunk, runConcurrently } from './uploadRetry';
 import type { ChunkUploadSessionResponse, CreateChunkUploadRequest, JobResponse } from './types';
 import { translate } from '@/i18n';
+import { Sha256 } from '@/utils/sha256';
 
 /** 兜底分片大小 64 MiB，与服务端 `[chunk_upload] default_chunk_size` 默认值一致。
  * 正常流程以会话返回的 `chunkSize` 为准，这里只用于服务端未返回时的退路。 */
 export const DEFAULT_CHUNK_SIZE = 64 * 1024 * 1024;
 
-/** 浏览器计算 SHA-256 的内存上限：超过该值不整包读取，交给服务端校验。 */
+/** 浏览器 WebCrypto 整包计算 SHA-256 的上限；超过后改用分片增量摘要。 */
 export const SHA256_MAX_BYTES = 64 * 1024 * 1024;
+
+/** 大文件增量摘要每次读取的字节数。 */
+export const SHA256_READ_CHUNK_BYTES = 4 * 1024 * 1024;
 
 /** 自动启用分片上传的文件大小阈值 64 MiB：更小的包单次上传更快，更大的必须能断点续传。 */
 export const AUTO_CHUNK_UPLOAD_THRESHOLD = 64 * 1024 * 1024;
@@ -79,23 +83,38 @@ export function completeChunkUpload(uploadId: string, signal?: AbortSignal): Pro
 /**
  * 计算文件 SHA-256。
  *
- * 浏览器 Web Crypto 不支持流式摘要：整包读入内存的上限为 {@link SHA256_MAX_BYTES}
- * （64 MiB，与单个分片上限一致），更大的文件直接返回 undefined，交给服务端按
- * 「无摘要」会话处理（服务端仅在请求带摘要时校验合并结果），避免大文件整包入内存。
+ * 小文件优先使用 Web Crypto 整包摘要；超过 {@link SHA256_MAX_BYTES}（64 MiB）时
+ * 按 {@link SHA256_READ_CHUNK_BYTES} 分片读取并更新纯 TypeScript 增量摘要，
+ * 每片后让出事件循环，避免大文件整包入内存或长时间阻塞界面。
  */
-export async function computeFileSha256(file: File): Promise<string | undefined> {
-  if (file.size > SHA256_MAX_BYTES) {
-    return undefined;
-  }
+export async function computeFileSha256(file: File, signal?: AbortSignal): Promise<string | undefined> {
+  const ensureActive = () => {
+    if (signal?.aborted) {
+      throw new DOMException(translate('common.canceledUpload'), 'AbortError');
+    }
+  };
+  ensureActive();
   const subtle = globalThis.crypto?.subtle;
-  if (!subtle) {
-    return undefined;
+  if (file.size <= SHA256_MAX_BYTES && subtle) {
+    const buffer = await file.arrayBuffer();
+    ensureActive();
+    const digest = await subtle.digest('SHA-256', buffer);
+    ensureActive();
+    return Array.from(new Uint8Array(digest))
+      .map((byte) => byte.toString(16).padStart(2, '0'))
+      .join('');
   }
-  const buffer = await file.arrayBuffer();
-  const digest = await subtle.digest('SHA-256', buffer);
-  return Array.from(new Uint8Array(digest))
-    .map((byte) => byte.toString(16).padStart(2, '0'))
-    .join('');
+  const hasher = new Sha256();
+  for (let offset = 0; offset < file.size; offset += SHA256_READ_CHUNK_BYTES) {
+    ensureActive();
+    const slice = file.slice(offset, Math.min(offset + SHA256_READ_CHUNK_BYTES, file.size));
+    hasher.update(new Uint8Array(await slice.arrayBuffer()));
+    ensureActive();
+    if (offset + SHA256_READ_CHUNK_BYTES < file.size) {
+      await new Promise<void>((resolve) => window.setTimeout(resolve, 0));
+    }
+  }
+  return hasher.digestHex();
 }
 
 /** 分片上传选项。 */
@@ -153,6 +172,9 @@ export async function uploadFileInChunks(
   if (session.totalSize && session.totalSize !== file.size) {
     throw new Error(translate('common.upload.resumeMismatch'));
   }
+  if (session.fileName && session.fileName !== file.name) {
+    throw new Error(translate('common.upload.resumeFileMismatch'));
+  }
   options.onSession?.(session);
   const chunkSize = session.chunkSize || options.chunkSize || DEFAULT_CHUNK_SIZE;
   const uploaded = new Set(session.uploadedChunks ?? []);
@@ -166,18 +188,18 @@ export async function uploadFileInChunks(
     }
   }
   // 已经全部上传过（例如上次上传完成后中断），直接进入合并。
-  await runConcurrently(pending, options.concurrency ?? DEFAULT_UPLOAD_CONCURRENCY, async (index) => {
+  await runConcurrently(pending, options.concurrency ?? DEFAULT_UPLOAD_CONCURRENCY, async (index, signal) => {
     const start = index * chunkSize;
     const blob = file.slice(start, Math.min(start + chunkSize, file.size));
     await retryChunk(
       index,
       async () => {
-        await uploadChunk(session.uploadId, index, blob, `${file.name}.part${index}`, options.signal);
+        await uploadChunk(session.uploadId, index, blob, `${file.name}.part${index}`, signal);
       },
-      options
+      { ...options, signal }
     );
     uploadedBytes += blob.size;
     options.onProgress?.(uploadedBytes, file.size);
-  });
+  }, options.signal);
   return completeChunkUpload(session.uploadId, options.signal);
 }

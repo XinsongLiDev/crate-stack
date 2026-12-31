@@ -375,7 +375,7 @@ pub struct RustupSnapshotBundleMatrixEntry {
 }
 
 /// 多卷清单。
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct RustupRepositoryV2MultiVolumeManifest {
@@ -499,6 +499,8 @@ pub struct RustupMultiVolumeUploadSessionResponse {
     pub upload_id: String,
     /// 已上传卷序号。
     pub uploaded_volumes: Vec<i32>,
+    /// 会话绑定的多卷清单，供断点续传恢复卷序号映射。
+    pub manifest: RustupRepositoryV2MultiVolumeManifest,
 }
 
 /// 单个分卷的分片上传进度。

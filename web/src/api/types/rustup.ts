@@ -389,6 +389,8 @@ export interface RustupMultiVolumeManifest {
 export interface RustupMultiVolumeUploadSessionResponse {
   uploadId: string;
   uploadedVolumes: number[];
+  /** 会话绑定的完整清单，断点续传时用于恢复卷序号映射。 */
+  manifest: RustupMultiVolumeManifest;
 }
 
 /** 单卷分片上传进度，用于断点续传。 */

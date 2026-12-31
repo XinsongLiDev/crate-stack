@@ -80,6 +80,7 @@ pub(super) fn create_session_files(
     Ok(RustupMultiVolumeUploadSessionResponse {
         upload_id,
         uploaded_volumes,
+        manifest: manifest.clone(),
     })
 }
 
@@ -185,6 +186,7 @@ pub(super) fn commit_volume(
     Ok(RustupMultiVolumeUploadSessionResponse {
         upload_id: upload_id.to_owned(),
         uploaded_volumes,
+        manifest: manifest.clone(),
     })
 }
 
@@ -215,6 +217,7 @@ pub(super) fn store_volume_chunk(
     Ok(RustupMultiVolumeUploadSessionResponse {
         upload_id: upload_id.to_owned(),
         uploaded_volumes,
+        manifest,
     })
 }
 
@@ -359,6 +362,7 @@ pub(super) fn discard_volume_chunks(
     Ok(RustupMultiVolumeUploadSessionResponse {
         upload_id: upload_id.to_owned(),
         uploaded_volumes,
+        manifest,
     })
 }
 

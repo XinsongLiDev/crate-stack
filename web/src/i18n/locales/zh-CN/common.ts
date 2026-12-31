@@ -92,6 +92,7 @@ export default {
   'common.upload.chunkHttp': '第 {index} 个分片上传失败（HTTP {status}）：{detail}',
   'common.upload.chunkFailed': '第 {index} 个分片上传失败：{detail}',
   'common.upload.resumeMismatch': '续传文件大小与上传会话不一致',
+  'common.upload.resumeFileMismatch': '续传文件名称与上传会话不一致',
   'common.upload.volumeMismatch': '分卷大小与上传会话清单不一致：清单 {manifest} 字节，所选文件 {file} 字节',
   'common.kicker.releases': '版本',
   'common.kicker.snapshots': '快照',
