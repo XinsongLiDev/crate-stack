@@ -89,7 +89,9 @@ export function useCargoTransfer() {
     exportBundle,
     createTask,
     refreshTask,
-    downloadTask
+    downloadTask,
+    exportCatalog,
+    taskCatalog
   } = useCargoExport(t, state);
 
   const {
@@ -187,6 +189,8 @@ export function useCargoTransfer() {
     createTask,
     refreshTask,
     downloadTask,
+    exportCatalog,
+    taskCatalog,
     useResumeRecord,
     dismissResumeRecord,
     onImportFile,

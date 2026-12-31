@@ -4,6 +4,7 @@
  * 负责仓库列表加载、离线包导出、导出任务创建 / 刷新 / 下载与制品下载。
  */
 import { ElMessage } from 'element-plus';
+import { watch } from 'vue';
 import { formatProblem } from '@/api/http';
 import {
   createCargoExportTask,
@@ -15,6 +16,7 @@ import {
 import { fetchRepositories } from '@/api/repository';
 import type { CargoExportArtifact, CargoExportTaskResult, JobResponse } from '@/api/types';
 import type { CargoTransferState, I18nT } from './cargoTransferState';
+import { createCargoPackageCatalog } from './useCargoPackageCatalog';
 
 export function useCargoExport(t: I18nT, state: CargoTransferState) {
   const {
@@ -27,6 +29,20 @@ export function useCargoExport(t: I18nT, state: CargoTransferState) {
     taskForm,
     taskRows
   } = state;
+
+  const exportCatalog = createCargoPackageCatalog(registryCode, () => exportForm.packageName, t);
+  const taskCatalog = createCargoPackageCatalog(registryCode, () => taskForm.packageName, t);
+
+  watch(registryCode, () => {
+    exportForm.packageName = '';
+    exportForm.packageVersion = '';
+    taskForm.packageName = '';
+    taskForm.packageVersion = '';
+    exportCatalog.reset();
+    taskCatalog.reset();
+    void exportCatalog.loadPackages('');
+    void taskCatalog.loadPackages('');
+  });
 
   /** 解析导出任务结果中的产物列表。 */
   function artifactsOf(row: JobResponse): CargoExportArtifact[] {
@@ -145,6 +161,8 @@ export function useCargoExport(t: I18nT, state: CargoTransferState) {
     exportBundle,
     createTask,
     refreshTask,
-    downloadTask
+    downloadTask,
+    exportCatalog,
+    taskCatalog
   };
 }

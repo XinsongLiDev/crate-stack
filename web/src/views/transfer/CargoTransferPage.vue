@@ -32,12 +32,36 @@
             </div>
           </div>
           <el-alert v-if="formError" type="error" :closable="false" show-icon :title="formError" class="result-block" />
+          <el-alert v-if="exportCatalogError" type="error" :closable="false" show-icon :title="exportCatalogError" class="result-block" />
           <el-form :inline="true" label-width="auto" class="query-form">
             <el-form-item :label="t('transfer.cargo.field.packageName')">
-              <el-input v-model="exportForm.packageName" :placeholder="t('transfer.cargo.field.packageNamePlaceholder')" class="w-[220px]" />
+              <el-select
+                v-model="exportForm.packageName"
+                filterable
+                remote
+                clearable
+                :remote-method="loadExportPackages"
+                :loading="exportPackageLoading"
+                :placeholder="t('transfer.cargo.field.packageNamePlaceholder')"
+                :no-match-text="t('transfer.cargo.msg.crateOptionsEmpty')"
+                class="w-[220px]"
+              >
+                <el-option v-for="name in exportPackageOptions" :key="name" :label="name" :value="name" />
+              </el-select>
             </el-form-item>
             <el-form-item :label="t('transfer.cargo.field.version')">
-              <el-input v-model="exportForm.packageVersion" :placeholder="t('transfer.cargo.field.optionalVersion')" class="w-[160px]" />
+              <el-select
+                v-model="exportForm.packageVersion"
+                filterable
+                clearable
+                :disabled="!exportForm.packageName"
+                :loading="exportVersionLoading"
+                :placeholder="exportForm.packageName ? t('transfer.cargo.field.versionPlaceholder') : t('transfer.cargo.field.versionSelectFirst')"
+                :no-match-text="t('transfer.cargo.msg.versionOptionsEmpty')"
+                class="w-[160px]"
+              >
+                <el-option v-for="version in exportVersionOptions" :key="version" :label="version" :value="version" />
+              </el-select>
             </el-form-item>
             <el-form-item :label="t('transfer.cargo.field.source')">
               <el-select v-model="exportForm.source" clearable :placeholder="t('common.all')" class="w-[160px]">
@@ -61,12 +85,36 @@
             </div>
           </div>
           <el-alert v-if="formError" type="error" :closable="false" show-icon :title="formError" class="result-block" />
+          <el-alert v-if="taskCatalogError" type="error" :closable="false" show-icon :title="taskCatalogError" class="result-block" />
           <el-form :inline="true" label-width="auto" class="query-form">
             <el-form-item :label="t('transfer.cargo.field.packageName')">
-              <el-input v-model="taskForm.packageName" :placeholder="t('transfer.cargo.field.packageNamePlaceholder')" class="w-[220px]" />
+              <el-select
+                v-model="taskForm.packageName"
+                filterable
+                remote
+                clearable
+                :remote-method="loadTaskPackages"
+                :loading="taskPackageLoading"
+                :placeholder="t('transfer.cargo.field.packageNamePlaceholder')"
+                :no-match-text="t('transfer.cargo.msg.crateOptionsEmpty')"
+                class="w-[220px]"
+              >
+                <el-option v-for="name in taskPackageOptions" :key="name" :label="name" :value="name" />
+              </el-select>
             </el-form-item>
             <el-form-item :label="t('transfer.cargo.field.version')">
-              <el-input v-model="taskForm.packageVersion" :placeholder="t('transfer.cargo.field.optionalVersion')" class="w-[160px]" />
+              <el-select
+                v-model="taskForm.packageVersion"
+                filterable
+                clearable
+                :disabled="!taskForm.packageName"
+                :loading="taskVersionLoading"
+                :placeholder="taskForm.packageName ? t('transfer.cargo.field.versionPlaceholder') : t('transfer.cargo.field.versionSelectFirst')"
+                :no-match-text="t('transfer.cargo.msg.versionOptionsEmpty')"
+                class="w-[160px]"
+              >
+                <el-option v-for="version in taskVersionOptions" :key="version" :label="version" :value="version" />
+              </el-select>
             </el-form-item>
             <el-form-item :label="t('transfer.cargo.field.maxVolume')">
               <el-input-number v-model="taskForm.maxVolumeSizeMb" :min="0" :max="102400" :step="64" controls-position="right" class="w-[160px]" />
@@ -512,6 +560,8 @@ const {
   createTask,
   refreshTask,
   downloadTask,
+  exportCatalog,
+  taskCatalog,
   useResumeRecord,
   dismissResumeRecord,
   onImportFile,
@@ -535,6 +585,23 @@ const {
   downloadPackTask,
   pack
 } = useCargoTransfer();
+
+const {
+  packageOptions: exportPackageOptions,
+  versionOptions: exportVersionOptions,
+  packageLoading: exportPackageLoading,
+  versionLoading: exportVersionLoading,
+  error: exportCatalogError,
+  loadPackages: loadExportPackages
+} = exportCatalog;
+const {
+  packageOptions: taskPackageOptions,
+  versionOptions: taskVersionOptions,
+  packageLoading: taskPackageLoading,
+  versionLoading: taskVersionLoading,
+  error: taskCatalogError,
+  loadPackages: loadTaskPackages
+} = taskCatalog;
 
 const appStore = useAppStore();
 

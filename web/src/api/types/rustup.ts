@@ -268,16 +268,16 @@ export interface RustupSyncTaskResponse {
 export interface RustupSyncTaskFileResponse {
   id: number;
   taskId: number;
-  snapshotId: number | null;
-  rustupPackageFileId: number | null;
+  snapshotId: number;
+  rustupPackageFileId: number;
   status: number;
-  upstreamUrl: string | null;
-  cachePath: string | null;
+  upstreamUrl: string;
+  cachePath: string;
   tempPath: string | null;
   expectedSha256: string | null;
-  expectedSizeBytes: number | null;
-  downloadedBytes: number | null;
-  retryCount: number | null;
+  expectedSizeBytes: number;
+  downloadedBytes: number;
+  retryCount: number;
   lastProxyRepositoryId: number | null;
   lastError: string | null;
   createdAt: string;
@@ -306,7 +306,7 @@ export interface RustupSyncTaskLiveResponse {
   availableActions: number[];
   fileCounts: RustupSyncTaskFileCountsResponse;
   files: PageResult<RustupSyncTaskFileResponse>;
-  progressPercent: number | null;
+  progressPercent: number;
   serverTime: string;
 }
 
@@ -618,6 +618,7 @@ export interface TrimRustupCacheResponse {
 /** Rustup 同步任务请求。 */
 export interface CreateRustupSyncRequest {
   channel?: string;
+  /** 兼容旧请求的单个目标平台；新代码使用 targetTriples。 */
   target?: string;
   version?: string;
   mode?: number;

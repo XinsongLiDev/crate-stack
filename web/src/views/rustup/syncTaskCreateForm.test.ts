@@ -335,7 +335,7 @@ describe('补拉源回填纯函数', () => {
         skipped: 0
       },
       files: { items: [], page: 1, size: 1, total: 0, hasNext: false },
-      progressPercent: null,
+      progressPercent: 0,
       serverTime: '2026-01-01T00:00:00Z',
       ...patch
     };
