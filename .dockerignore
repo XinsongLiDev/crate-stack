@@ -16,7 +16,6 @@ tools/zig-linux/
 tools/llvm-mingw-linux/
 tools/mingw-posix-linux/
 tools/7zip-linux/
-CODE_ANALYSIS.md
 *.crate
 *.log
 tools/.zig-cache/
