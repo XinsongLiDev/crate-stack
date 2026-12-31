@@ -509,7 +509,7 @@ fn map_db_error(operation: &'static str, error: sea_orm::DbErr) -> AppError {
 pub fn normalize_path_key(value: &str) -> Result<String, AppError> {
     normalize_relative_slash_path(value.trim()).map_err(|error| {
         AppError::with_message(
-            ErrorCode::CargoExportFileNameInvalid,
+            ErrorCode::ValidationFailed,
             format!("存储相对路径不合法: {error}"),
         )
         .with_source(error)

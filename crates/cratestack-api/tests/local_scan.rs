@@ -558,7 +558,7 @@ async fn rebuild_metadata_rejects_foreign_storage_root() {
         .await;
     assert_eq!(response.status_code().as_u16(), 400);
     let body: Value = response.json();
-    assert_eq!(body["code"], "40002");
+    assert_eq!(body["code"], "40008");
 }
 
 #[tokio::test]
@@ -573,7 +573,7 @@ async fn import_inbox_rejects_foreign_root() {
         .await;
     assert_eq!(response.status_code().as_u16(), 400);
     let body: Value = response.json();
-    assert_eq!(body["code"], "40002");
+    assert_eq!(body["code"], "40008");
 }
 
 #[tokio::test]
@@ -699,7 +699,7 @@ async fn scan_task_requires_type_and_rejects_unknown() {
     let missing_job = server.get("/api/local-scans/tasks/999999").await;
     assert_eq!(missing_job.status_code().as_u16(), 404);
     let body: Value = missing_job.json();
-    assert_eq!(body["code"], "40402");
+    assert_eq!(body["code"], "40404");
 }
 
 #[tokio::test]

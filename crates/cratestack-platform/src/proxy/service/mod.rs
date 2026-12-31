@@ -237,7 +237,7 @@ impl ProxyService {
     pub async fn delete(&self, proxy_repository_id: i64) -> Result<(), AppError> {
         let existing = self.require_proxy(proxy_repository_id).await?;
         if shared::is_default_proxy(&existing.code) {
-            return Err(AppError::new(ErrorCode::DefaultProxyBindingDeleteDenied));
+            return Err(AppError::new(ErrorCode::OperationNotAllowed));
         }
         transaction_write(&self.db, move |txn| {
             Box::pin(async move {
@@ -427,7 +427,7 @@ impl ProxyService {
         });
         if lost {
             return Err(AppError::with_message(
-                ErrorCode::CargoRepositoryExportFileCorrupted,
+                ErrorCode::ResourceInUse,
                 "代理协议变更会使现有本地仓库绑定失效",
             ));
         }
@@ -443,9 +443,7 @@ impl ProxyService {
             .one(&self.db)
             .await
             .map_err(map_db_error)?
-            .ok_or_else(|| {
-                AppError::with_message(ErrorCode::ArtifactFileNotFound, "代理仓库不存在")
-            })
+            .ok_or_else(|| AppError::with_message(ErrorCode::ResourceNotFound, "代理仓库不存在"))
     }
 
     /// 按 ID 读取本地仓库。
@@ -457,9 +455,7 @@ impl ProxyService {
             .one(&self.db)
             .await
             .map_err(map_db_error)?
-            .ok_or_else(|| {
-                AppError::with_message(ErrorCode::ArtifactFileNotFound, "本地仓库不存在")
-            })
+            .ok_or_else(|| AppError::with_message(ErrorCode::ResourceNotFound, "本地仓库不存在"))
     }
 
     /// 按 ID 读取绑定。
@@ -471,9 +467,7 @@ impl ProxyService {
             .one(&self.db)
             .await
             .map_err(map_db_error)?
-            .ok_or_else(|| {
-                AppError::with_message(ErrorCode::ArtifactFileNotFound, "代理绑定不存在")
-            })
+            .ok_or_else(|| AppError::with_message(ErrorCode::ResourceNotFound, "代理绑定不存在"))
     }
 
     /// 代理仓库编码唯一性校验。
@@ -485,7 +479,7 @@ impl ProxyService {
             .map_err(map_db_error)?;
         if found.is_some() {
             return Err(AppError::with_message(
-                ErrorCode::ArtifactDuplicate,
+                ErrorCode::ResourceDuplicate,
                 format!("代理仓库编码已存在: {code}"),
             ));
         }
@@ -506,7 +500,7 @@ impl ProxyService {
             .map_err(map_db_error)?;
         if found.is_some() {
             return Err(AppError::with_message(
-                ErrorCode::ArtifactDuplicate,
+                ErrorCode::ResourceDuplicate,
                 "代理绑定已存在",
             ));
         }

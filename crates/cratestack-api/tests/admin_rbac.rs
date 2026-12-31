@@ -159,7 +159,7 @@ async fn custom_role_scopes_a_database_user() {
         .await;
     assert_eq!(in_use.status_code().as_u16(), 409);
     let body: Value = in_use.json();
-    assert_eq!(body["code"], "40901");
+    assert_eq!(body["code"], "40909");
 
     // 停用用户后旧会话立即失效。
     server
@@ -181,7 +181,7 @@ async fn custom_role_scopes_a_database_user() {
         .await;
     assert_eq!(builtin.status_code().as_u16(), 400);
     let body: Value = builtin.json();
-    assert_eq!(body["code"], "40002");
+    assert_eq!(body["code"], "40009");
 }
 
 #[tokio::test]

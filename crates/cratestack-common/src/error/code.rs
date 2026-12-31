@@ -1,10 +1,10 @@
 //! 稳定错误码目录。
 //!
-//! 对外协议只有 39 个 5 位稳定数值码（前 3 位 = 默认 HTTP 状态，后 2 位 = 同状态内语义序号），
+//! 对外协议只有 43 个 5 位稳定数值码（前 3 位 = 默认 HTTP 状态，后 2 位 = 同状态内语义序号），
 //! 与 `docs/protocols/errors.md` 的表一一对应。每个数值码对应且仅对应一个 `ErrorCode` 变体；
 //! 历史英文大写错误码已按语义合并并删除，新增代码直接使用下表的规范变体。
 //!
-//! 39 个规范变体（变体名 → 数值码，语义取默认消息）：
+//! 43 个规范变体（变体名 → 数值码，语义取默认消息）：
 //! - `CargoOwnerLast` → `40001`：不能删除 crate 的最后一个 owner
 //! - `DefaultProxyBindingDeleteDenied` → `40002`：默认代理绑定由系统自动维护，不允许删除，请改为禁用
 //! - `CargoExportFileNameInvalid` → `40003`：Cargo 导出产物文件名不合法
@@ -13,6 +13,7 @@
 //! - `CargoExportRegistryLimitExceeded` → `40006`：Cargo 导出 registry 数量超限
 //! - `RustupRepositoryV2FeatureUnsupported` → `40007`：rustup v2 包特性不受支持
 //! - `ValidationFailed` → `40008`：请求参数校验失败
+//! - `OperationNotAllowed` → `40009`：当前操作不被允许
 //! - `AdminUnauthorized` → `40101`：管理端凭据缺失或无效
 //! - `CargoOwnerForbidden` → `40301`：当前用户无权修改 Cargo owner
 //! - `CargoAuthInvalid` → `40302`：Cargo token 无效或用户已禁用
@@ -20,6 +21,7 @@
 //! - `CargoIndexPathMismatch` → `40401`：Cargo index 路径与 crate 名称不匹配
 //! - `ArtifactFileNotFound` → `40402`：制品文件不存在
 //! - `RouteNotFound` → `40403`：请求的接口不存在
+//! - `ResourceNotFound` → `40404`：资源不存在
 //! - `HttpMethodNotAllowed` → `40501`：请求方法不支持
 //! - `RequestTimeout` → `40801`：请求处理超时
 //! - `ArtifactDuplicate` → `40901`：制品已存在
@@ -29,6 +31,8 @@
 //! - `CargoRepositoryExportFileCorrupted` → `40905`：Cargo 导出源文件已损坏
 //! - `CargoRepositoryExportFileMissing` → `40906`：Cargo 导出源文件缺失
 //! - `RustupSyncTaskRequired` → `40907`：rustup 二进制下载必须通过 /api/rustup/sync-tasks 创建后台任务
+//! - `ResourceDuplicate` → `40908`：资源已存在
+//! - `ResourceInUse` → `40909`：资源仍被其他配置引用
 //! - `HttpRangeNotSatisfiable` → `41601`：请求的文件 Range 无法满足
 //! - `CrateLicenseDenied` → `42201`：crate 许可证不被允许
 //! - `LocalScanCrateMetadataInvalid` → `42202`：本地扫描发现的 crate 元数据无效
@@ -121,6 +125,7 @@ error_codes! {
         40006 => CargoExportRegistryLimitExceeded (400, "Cargo 导出 registry 数量超限"),
         40007 => RustupRepositoryV2FeatureUnsupported (400, "rustup v2 包特性不受支持"),
         40008 => ValidationFailed (400, "请求参数校验失败"),
+        40009 => OperationNotAllowed (400, "当前操作不被允许"),
         40101 => AdminUnauthorized (401, "管理端凭据缺失或无效"),
         40301 => CargoOwnerForbidden (403, "当前用户无权修改 Cargo owner"),
         40302 => CargoAuthInvalid (403, "Cargo token 无效或用户已禁用"),
@@ -128,6 +133,7 @@ error_codes! {
         40401 => CargoIndexPathMismatch (404, "Cargo index 路径与 crate 名称不匹配"),
         40402 => ArtifactFileNotFound (404, "制品文件不存在"),
         40403 => RouteNotFound (404, "请求的接口不存在"),
+        40404 => ResourceNotFound (404, "资源不存在"),
         40501 => HttpMethodNotAllowed (405, "请求方法不支持"),
         40801 => RequestTimeout (408, "请求处理超时"),
         40901 => ArtifactDuplicate (409, "制品已存在"),
@@ -137,6 +143,8 @@ error_codes! {
         40905 => CargoRepositoryExportFileCorrupted (409, "Cargo 导出源文件已损坏"),
         40906 => CargoRepositoryExportFileMissing (409, "Cargo 导出源文件缺失"),
         40907 => RustupSyncTaskRequired (409, "rustup 二进制下载必须通过 /api/rustup/sync-tasks 创建后台任务"),
+        40908 => ResourceDuplicate (409, "资源已存在"),
+        40909 => ResourceInUse (409, "资源仍被其他配置引用"),
         41601 => HttpRangeNotSatisfiable (416, "请求的文件 Range 无法满足"),
         42201 => CrateLicenseDenied (422, "crate 许可证不被允许"),
         42202 => LocalScanCrateMetadataInvalid (422, "本地扫描发现的 crate 元数据无效"),
@@ -200,8 +208,8 @@ mod tests {
     }
 
     #[test]
-    fn catalog_has_39_codes() {
-        assert_eq!(ErrorCode::ALL.len(), 39);
+    fn catalog_has_43_codes() {
+        assert_eq!(ErrorCode::ALL.len(), 43);
     }
 
     #[test]
@@ -217,7 +225,7 @@ mod tests {
         }
         codes.sort_unstable();
         codes.dedup();
-        assert_eq!(codes.len(), 39);
+        assert_eq!(codes.len(), 43);
     }
 
     #[test]

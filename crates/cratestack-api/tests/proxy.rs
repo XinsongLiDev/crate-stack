@@ -173,7 +173,7 @@ async fn create_duplicate_code_is_rejected() {
     // PROXY_REPOSITORY_CODE_EXISTS 为 409。
     response.assert_status_conflict();
     let body: Value = response.json();
-    assert_eq!(body["code"], "40901");
+    assert_eq!(body["code"], "40908");
 }
 
 #[tokio::test]
@@ -194,10 +194,10 @@ async fn update_protocol_conflicts_with_binding() {
             "enabled": true
         }))
         .await;
-    // PROXY_REPOSITORY_PROTOCOL_MISMATCH 为 409。
+    // 代理仓库仍被本地仓库绑定引用，返回 409 资源占用。
     response.assert_status_conflict();
     let body: Value = response.json();
-    assert_eq!(body["code"], "40905");
+    assert_eq!(body["code"], "40909");
 }
 
 #[tokio::test]
@@ -401,7 +401,7 @@ async fn delete_default_proxy_is_denied() {
         .await;
     response.assert_status_bad_request();
     let body: Value = response.json();
-    assert_eq!(body["code"], "40002");
+    assert_eq!(body["code"], "40009");
 }
 
 #[tokio::test]

@@ -111,7 +111,7 @@ impl LocalScanService {
             let requested = std::path::absolute(Path::new(requested.trim())).map_err(io_error)?;
             if !paths_equal(&requested, &configured) {
                 return Err(AppError::with_message(
-                    ErrorCode::DefaultProxyBindingDeleteDenied,
+                    ErrorCode::ValidationFailed,
                     format!(
                         "rootPath 必须与 storage.root 一致：服务端解析为 {}，请求传入 {}",
                         display_path(&configured),

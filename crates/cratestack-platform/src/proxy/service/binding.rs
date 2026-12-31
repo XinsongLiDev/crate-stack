@@ -63,7 +63,7 @@ impl ProxyService {
         let proxy = self.require_proxy(request.proxy_repository_id).await?;
         if !supports_repository(&proxy, repository.kind) {
             return Err(AppError::with_message(
-                ErrorCode::CargoRepositoryExportFileCorrupted,
+                ErrorCode::ValidationFailed,
                 "本地仓库与代理仓库的协议类型不匹配",
             ));
         }

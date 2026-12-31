@@ -120,7 +120,7 @@ impl AdminRoleService {
         self.find(code)
             .await?
             .map(view_of)
-            .ok_or_else(|| AppError::new(ErrorCode::ArtifactFileNotFound))
+            .ok_or_else(|| AppError::new(ErrorCode::ResourceNotFound))
     }
 
     /// 按编码查找角色行，不存在返回 None。
@@ -183,7 +183,7 @@ impl AdminRoleService {
         let level = normalize_level(request.level)?;
         let permissions = parse_permissions(&request.permissions)?;
         if self.find(&code).await?.is_some() {
-            return Err(AppError::new(ErrorCode::ArtifactDuplicate));
+            return Err(AppError::new(ErrorCode::ResourceDuplicate));
         }
         let now = cratestack_common::time::now().fixed_offset();
         let active = ActiveModel {
@@ -199,7 +199,7 @@ impl AdminRoleService {
         };
         let row = active.insert(&self.db).await.map_err(|error| {
             if is_unique_violation(&error) {
-                AppError::new(ErrorCode::ArtifactDuplicate)
+                AppError::new(ErrorCode::ResourceDuplicate)
             } else {
                 map_db_error(error)
             }
@@ -216,7 +216,7 @@ impl AdminRoleService {
         let row = self
             .find(code)
             .await?
-            .ok_or_else(|| AppError::new(ErrorCode::ArtifactFileNotFound))?;
+            .ok_or_else(|| AppError::new(ErrorCode::ResourceNotFound))?;
         let mut active: ActiveModel = row.clone().into();
         if let Some(name) = request.name.as_deref() {
             active.name = Set(normalize_name(name)?);
@@ -227,7 +227,7 @@ impl AdminRoleService {
         if let Some(level) = request.level {
             if row.builtin && level != row.level {
                 return Err(AppError::with_message(
-                    ErrorCode::DefaultProxyBindingDeleteDenied,
+                    ErrorCode::OperationNotAllowed,
                     "内置角色的访问级别不可修改",
                 ));
             }
@@ -236,7 +236,7 @@ impl AdminRoleService {
         if let Some(codes) = request.permissions.as_deref() {
             if row.code == "super_admin" {
                 return Err(AppError::with_message(
-                    ErrorCode::DefaultProxyBindingDeleteDenied,
+                    ErrorCode::OperationNotAllowed,
                     "超级用户角色的权限不可裁剪",
                 ));
             }
@@ -259,10 +259,10 @@ impl AdminRoleService {
                 .one(txn)
                 .await
                 .map_err(map_db_error)?
-                .ok_or_else(|| AppError::new(ErrorCode::ArtifactFileNotFound))?;
+                .ok_or_else(|| AppError::new(ErrorCode::ResourceNotFound))?;
                 if row.builtin {
                     return Err(AppError::with_message(
-                        ErrorCode::DefaultProxyBindingDeleteDenied,
+                        ErrorCode::OperationNotAllowed,
                         "内置角色不可删除",
                     ));
                 }
@@ -273,7 +273,7 @@ impl AdminRoleService {
                     .map_err(map_db_error)?;
                 if used > 0 {
                     return Err(AppError::with_message(
-                        ErrorCode::ArtifactDuplicate,
+                        ErrorCode::ResourceInUse,
                         format!("角色仍被 {used} 个管理端用户引用"),
                     ));
                 }
@@ -348,7 +348,7 @@ pub fn parse_permissions(codes: &[i32]) -> Result<PermissionSet, AppError> {
     let mut set = PermissionSet::empty();
     for code in codes {
         let permission = Permission::from_code(*code)
-            .ok_or_else(|| AppError::new(ErrorCode::CargoExportFileNameInvalid))?;
+            .ok_or_else(|| AppError::new(ErrorCode::ValidationFailed))?;
         set.insert(permission);
     }
     Ok(set)

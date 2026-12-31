@@ -220,7 +220,7 @@ async fn unknown_job_returns_not_found() {
     let response = server(test_config(), database).get("/api/jobs/999").await;
     assert_eq!(response.status_code().as_u16(), 404);
     let body: Value = response.json();
-    assert_eq!(body["code"], "40402");
+    assert_eq!(body["code"], "40404");
 }
 
 #[tokio::test]
@@ -417,7 +417,7 @@ async fn create_rustup_sync_requires_online_rustup() {
         .await;
     response.assert_status_bad_request();
     let body: Value = response.json();
-    assert_eq!(body["code"].as_str(), Some("40002"));
+    assert_eq!(body["code"].as_str(), Some("40009"));
 }
 
 #[tokio::test]

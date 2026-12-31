@@ -203,7 +203,7 @@ impl AdminUserService {
         let row = self
             .find(username)
             .await?
-            .ok_or_else(|| AppError::new(ErrorCode::ArtifactFileNotFound))?;
+            .ok_or_else(|| AppError::new(ErrorCode::ResourceNotFound))?;
         let names = self.role_names().await?;
         Ok(view_of(row, &names))
     }
@@ -243,7 +243,7 @@ impl AdminUserService {
                     .await
                     .map_err(map_db_error)?;
                 if existing.is_some() {
-                    return Err(AppError::new(ErrorCode::ArtifactDuplicate));
+                    return Err(AppError::new(ErrorCode::ResourceDuplicate));
                 }
                 let now = cratestack_common::time::now().fixed_offset();
                 let active = ActiveModel {
@@ -260,7 +260,7 @@ impl AdminUserService {
                 };
                 active.insert(txn).await.map_err(|error| {
                     if is_unique_violation(&error) {
-                        AppError::new(ErrorCode::ArtifactDuplicate)
+                        AppError::new(ErrorCode::ResourceDuplicate)
                     } else {
                         map_db_error(error)
                     }
@@ -304,7 +304,7 @@ impl AdminUserService {
                 .one(txn)
                 .await
                 .map_err(map_db_error)?
-                .ok_or_else(|| AppError::new(ErrorCode::ArtifactFileNotFound))?;
+                .ok_or_else(|| AppError::new(ErrorCode::ResourceNotFound))?;
                 let mut active: ActiveModel = row.clone().into();
                 if let Some(hash) = password_hash {
                     active.password_hash = Set(hash);
@@ -355,7 +355,7 @@ impl AdminUserService {
                     .one(txn)
                     .await
                     .map_err(map_db_error)?
-                    .ok_or_else(|| AppError::new(ErrorCode::ArtifactFileNotFound))?;
+                    .ok_or_else(|| AppError::new(ErrorCode::ResourceNotFound))?;
                 if row.role_code == "super_admin" && row.enabled {
                     ensure_super_admin_remains(txn, Some(row.id)).await?;
                 }
@@ -456,7 +456,7 @@ async fn lock_role_code(txn: &DatabaseTransaction, raw: &str) -> Result<String, 
         .await
         .map_err(map_db_error)?;
         if exists.is_none() {
-            return Err(AppError::new(ErrorCode::ArtifactFileNotFound));
+            return Err(AppError::new(ErrorCode::ResourceNotFound));
         }
     }
     Ok(code)

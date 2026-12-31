@@ -87,7 +87,7 @@ impl WebhookEventType {
             .find(|item| item.code() == code)
             .ok_or_else(|| {
                 AppError::with_message(
-                    ErrorCode::CargoExportFileNameInvalid,
+                    ErrorCode::ValidationFailed,
                     format!("未知 Webhook 事件类型 code: {code}"),
                 )
             })
@@ -363,25 +363,25 @@ pub fn normalize_url(raw: &str) -> Result<String, AppError> {
     let url = raw.trim();
     if url.is_empty() || url.len() > URL_MAX_LEN {
         return Err(AppError::with_message(
-            ErrorCode::CargoExportFileNameInvalid,
+            ErrorCode::ValidationFailed,
             format!("回调地址必须为 1-{URL_MAX_LEN} 个字符的绝对 http(s) URL"),
         ));
     }
     let parsed = url::Url::parse(url).map_err(|error| {
         AppError::with_message(
-            ErrorCode::CargoExportFileNameInvalid,
+            ErrorCode::ValidationFailed,
             format!("回调地址不合法: {error}"),
         )
     })?;
     if !matches!(parsed.scheme(), "http" | "https") {
         return Err(AppError::with_message(
-            ErrorCode::CargoExportFileNameInvalid,
+            ErrorCode::ValidationFailed,
             "回调地址必须以 http:// 或 https:// 开头",
         ));
     }
     if parsed.host_str().is_none() {
         return Err(AppError::with_message(
-            ErrorCode::CargoExportFileNameInvalid,
+            ErrorCode::ValidationFailed,
             "回调地址缺少主机名",
         ));
     }
@@ -393,7 +393,7 @@ pub fn normalize_secret(raw: &str) -> Result<String, AppError> {
     let secret = raw.trim();
     if secret.len() < SECRET_MIN_LEN || secret.len() > SECRET_MAX_LEN {
         return Err(AppError::with_message(
-            ErrorCode::CargoExportFileNameInvalid,
+            ErrorCode::ValidationFailed,
             format!("签名密钥必须为 {SECRET_MIN_LEN}-{SECRET_MAX_LEN} 个字符"),
         ));
     }
@@ -418,13 +418,13 @@ pub fn normalize_description(raw: Option<&str>) -> Result<Option<String>, AppErr
 pub fn normalize_events(events: &[i32]) -> Result<Vec<i32>, AppError> {
     if events.is_empty() {
         return Err(AppError::with_message(
-            ErrorCode::CargoExportFileNameInvalid,
+            ErrorCode::ValidationFailed,
             "至少需要订阅一个事件类型",
         ));
     }
     if events.len() > EVENTS_MAX {
         return Err(AppError::with_message(
-            ErrorCode::CargoExportFileNameInvalid,
+            ErrorCode::ValidationFailed,
             format!("单个订阅最多可订阅 {EVENTS_MAX} 个事件类型"),
         ));
     }

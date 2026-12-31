@@ -103,7 +103,7 @@ async fn create_duplicate_code_is_rejected() {
     // REPOSITORY_CODE_EXISTS 为 409。
     response.assert_status_conflict();
     let body: Value = response.json();
-    assert_eq!(body["code"], "40901");
+    assert_eq!(body["code"], "40908");
     assert!(body.get("data").is_none());
 }
 
@@ -123,7 +123,7 @@ async fn create_with_invalid_code_is_rejected() {
         .await;
     response.assert_status_bad_request();
     let body: Value = response.json();
-    assert_eq!(body["code"], "40003");
+    assert_eq!(body["code"], "40008");
 }
 
 #[tokio::test]
@@ -155,7 +155,7 @@ async fn update_kind_is_immutable() {
         .await;
     response.assert_status_bad_request();
     let body: Value = response.json();
-    assert_eq!(body["code"], "40002");
+    assert_eq!(body["code"], "40009");
 }
 
 #[tokio::test]
@@ -181,7 +181,7 @@ async fn delete_default_repository_is_denied() {
         .await;
     response.assert_status_bad_request();
     let body: Value = response.json();
-    assert_eq!(body["code"], "40002");
+    assert_eq!(body["code"], "40009");
 }
 
 #[tokio::test]
@@ -192,7 +192,7 @@ async fn unknown_repository_returns_not_found() {
     let response = server(state).get("/api/repositories/999999/config").await;
     response.assert_status_not_found();
     let body: Value = response.json();
-    assert_eq!(body["code"], "40402");
+    assert_eq!(body["code"], "40404");
     assert_eq!(body["message"], "本地仓库不存在");
 }
 
@@ -275,7 +275,7 @@ async fn proxy_member_protocol_mismatch_is_rejected() {
         .await;
     response.assert_status_bad_request();
     let body: Value = response.json();
-    assert_eq!(body["code"], "40003");
+    assert_eq!(body["code"], "40008");
 }
 
 #[tokio::test]
@@ -298,7 +298,7 @@ async fn missing_proxy_member_is_rejected() {
     // PROXY_REPOSITORY_NOT_FOUND 为 404。
     response.assert_status_not_found();
     let body: Value = response.json();
-    assert_eq!(body["code"], "40402");
+    assert_eq!(body["code"], "40404");
 }
 
 #[tokio::test]

@@ -110,7 +110,7 @@ impl JobLifecycle {
             .one(&self.db)
             .await
             .map_err(map_db_error)?
-            .ok_or_else(|| AppError::new(ErrorCode::ArtifactFileNotFound))
+            .ok_or_else(|| AppError::new(ErrorCode::ResourceNotFound))
     }
 
     /// 领取任务：把等待中任务原子地切换到运行中，累加一次尝试并写入租约到期时间。

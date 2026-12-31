@@ -18,7 +18,7 @@ pub(super) fn resolve_scan_root(
         let requested = std::path::absolute(Path::new(value.trim())).map_err(io_error)?;
         if !paths_equal(&requested, &default_root) {
             return Err(AppError::with_message(
-                ErrorCode::DefaultProxyBindingDeleteDenied,
+                ErrorCode::ValidationFailed,
                 format!(
                     "rootPath 必须与 import_inbox_root 一致：服务端解析为 {}，请求传入 {}",
                     default_root.display(),

@@ -79,7 +79,7 @@ impl UpstreamDiscovery {
     pub async fn discover(&self, raw_url: &str) -> Result<ProxyUpstreamDiscoveryView, AppError> {
         let base_url = normalize_base_url(raw_url)?;
         let parsed = Url::parse(&base_url).map_err(|_| {
-            AppError::with_message(ErrorCode::CargoExportFileNameInvalid, "代理上游 URL 不合法")
+            AppError::with_message(ErrorCode::ValidationFailed, "代理上游 URL 不合法")
         })?;
         let host = parsed.host_str().unwrap_or_default().to_ascii_lowercase();
         let origin = origin_of(&parsed);
@@ -353,7 +353,7 @@ fn strip_trailing_slashes(path: &str) -> String {
 
 /// 构造上游地址非法错误。
 fn invalid_upstream<T>(_: T) -> AppError {
-    AppError::with_message(ErrorCode::CargoExportFileNameInvalid, "代理上游 URL 不合法")
+    AppError::with_message(ErrorCode::ValidationFailed, "代理上游 URL 不合法")
 }
 
 #[cfg(test)]

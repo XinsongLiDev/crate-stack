@@ -224,13 +224,13 @@ pub fn validate_http_proxy_url(raw: Option<&str>) -> Result<(), AppError> {
         || parsed.host_str().unwrap_or_default().is_empty()
     {
         return Err(AppError::with_message(
-            ErrorCode::CargoExportFileNameInvalid,
+            ErrorCode::ValidationFailed,
             "HTTP 代理地址必须使用 http/https 且包含主机",
         ));
     }
     if !parsed.username().is_empty() && parsed.password().is_none() {
         return Err(AppError::with_message(
-            ErrorCode::CargoExportFileNameInvalid,
+            ErrorCode::ValidationFailed,
             "HTTP 代理认证信息必须使用 username:password 格式",
         ));
     }
@@ -257,7 +257,7 @@ pub fn preserve_masked_credentials(
     }
     let Some(existing_url) = normalize(existing) else {
         return Err(AppError::with_message(
-            ErrorCode::CargoExportFileNameInvalid,
+            ErrorCode::ValidationFailed,
             "代理地址中的凭据掩码无法与当前配置匹配，请重新输入凭据",
         ));
     };
@@ -266,7 +266,7 @@ pub fn preserve_masked_credentials(
     let existing_pass = existing_parsed.password().unwrap_or_default().to_owned();
     if existing_user.is_empty() && existing_pass.is_empty() {
         return Err(AppError::with_message(
-            ErrorCode::CargoExportFileNameInvalid,
+            ErrorCode::ValidationFailed,
             "代理地址中的凭据掩码无法与当前配置匹配，请重新输入凭据",
         ));
     }
@@ -283,25 +283,16 @@ pub fn preserve_masked_credentials(
     let decode = |value: &str| percent_decode_str(value).decode_utf8_lossy().into_owned();
     let mut target = parsed;
     target.set_username(&decode(&final_user)).map_err(|()| {
-        AppError::with_message(
-            ErrorCode::CargoExportFileNameInvalid,
-            "HTTP 代理地址格式不合法",
-        )
+        AppError::with_message(ErrorCode::ValidationFailed, "HTTP 代理地址格式不合法")
     })?;
     let decoded_password = decode(&final_pass);
     if decoded_password.is_empty() {
         target.set_password(None).map_err(|()| {
-            AppError::with_message(
-                ErrorCode::CargoExportFileNameInvalid,
-                "HTTP 代理地址格式不合法",
-            )
+            AppError::with_message(ErrorCode::ValidationFailed, "HTTP 代理地址格式不合法")
         })?;
     } else {
         target.set_password(Some(&decoded_password)).map_err(|()| {
-            AppError::with_message(
-                ErrorCode::CargoExportFileNameInvalid,
-                "HTTP 代理地址格式不合法",
-            )
+            AppError::with_message(ErrorCode::ValidationFailed, "HTTP 代理地址格式不合法")
         })?;
     }
     Ok(Some(strip_root_slash_if_bare(&target)))
@@ -342,8 +333,7 @@ pub fn endpoint_upstream_root(
 
 /// 拼接上游请求地址：根地址保持不变，相对路径逐段编码并限制在根路径之下。
 pub fn build_upstream_uri(root: &str, relative: &str) -> Result<String, AppError> {
-    let invalid =
-        || AppError::with_message(ErrorCode::CargoExportFileNameInvalid, "上游地址不合法");
+    let invalid = || AppError::with_message(ErrorCode::ValidationFailed, "上游地址不合法");
     let mut parsed = Url::parse(root.trim()).map_err(|_| invalid())?;
     if parsed.cannot_be_a_base() {
         return Err(invalid());
@@ -423,7 +413,7 @@ pub fn ensure_capability_allowed(config: &Config, kind: ProxyEndpointKind) -> Re
         ProxyProtocolType::Rustup => {
             if !config.deployment.online_rustup_enabled {
                 return Err(AppError::with_message(
-                    ErrorCode::DefaultProxyBindingDeleteDenied,
+                    ErrorCode::OperationNotAllowed,
                     "当前部署模式禁止在线 rustup 同步或下载，请通过离线包导入",
                 ));
             }
@@ -431,7 +421,7 @@ pub fn ensure_capability_allowed(config: &Config, kind: ProxyEndpointKind) -> Re
         ProxyProtocolType::Cargo => {
             if !config.deployment.cargo_proxy_fetch_enabled {
                 return Err(AppError::with_message(
-                    ErrorCode::DefaultProxyBindingDeleteDenied,
+                    ErrorCode::OperationNotAllowed,
                     "当前部署模式禁止从上游拉取缺失缓存，请先导入离线包",
                 ));
             }
@@ -486,12 +476,8 @@ fn parse_http_url(raw: &str) -> Result<Url, AppError> {
     } else {
         format!("http://{trimmed}")
     };
-    Url::parse(&candidate).map_err(|_| {
-        AppError::with_message(
-            ErrorCode::CargoExportFileNameInvalid,
-            "HTTP 代理地址格式不合法",
-        )
-    })
+    Url::parse(&candidate)
+        .map_err(|_| AppError::with_message(ErrorCode::ValidationFailed, "HTTP 代理地址格式不合法"))
 }
 
 /// 判断 Cargo 下载根地址是否为 API 形式。

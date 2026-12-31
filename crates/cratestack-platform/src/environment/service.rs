@@ -311,7 +311,7 @@ impl EnvironmentService {
     pub async fn require_direct_upload_allowed(&self) -> Result<(), AppError> {
         if !self.current_environment().await.direct_upload_allowed {
             return Err(AppError::with_message(
-                ErrorCode::DefaultProxyBindingDeleteDenied,
+                ErrorCode::OperationNotAllowed,
                 "当前部署模式禁止直传单个制品文件，请使用离线包导入",
             ));
         }
@@ -322,7 +322,7 @@ impl EnvironmentService {
     pub async fn require_online_rustup_allowed(&self) -> Result<(), AppError> {
         if !self.current_environment().await.online_rustup_allowed {
             return Err(AppError::with_message(
-                ErrorCode::DefaultProxyBindingDeleteDenied,
+                ErrorCode::OperationNotAllowed,
                 "当前部署模式禁止在线 rustup 同步或下载，请通过离线包导入",
             ));
         }
@@ -333,7 +333,7 @@ impl EnvironmentService {
     pub async fn require_cargo_proxy_fetch_allowed(&self) -> Result<(), AppError> {
         if !self.current_environment().await.cargo_proxy_fetch_allowed {
             return Err(AppError::with_message(
-                ErrorCode::DefaultProxyBindingDeleteDenied,
+                ErrorCode::OperationNotAllowed,
                 "当前部署模式禁止从上游拉取缺失缓存，请先导入离线包",
             ));
         }

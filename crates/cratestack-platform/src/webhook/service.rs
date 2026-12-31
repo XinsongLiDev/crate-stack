@@ -753,7 +753,7 @@ impl WebhookService {
             .await
             .map_err(|error| map_db_error("读取订阅", error))?
             .ok_or_else(|| {
-                AppError::with_message(ErrorCode::ArtifactFileNotFound, "Webhook 订阅不存在")
+                AppError::with_message(ErrorCode::ResourceNotFound, "Webhook 订阅不存在")
             })
     }
 
@@ -771,7 +771,7 @@ impl WebhookService {
             .is_some()
         {
             return Err(AppError::with_message(
-                ErrorCode::ArtifactDuplicate,
+                ErrorCode::ResourceDuplicate,
                 format!("回调地址已存在: {url}"),
             ));
         }
@@ -892,7 +892,7 @@ fn lease_duration(timeout: Duration) -> chrono::Duration {
 fn map_db_error(operation: &'static str, error: DbErr) -> AppError {
     if cratestack_infra::db::error::is_unique_violation(&error) {
         tracing::warn!(error = %error, operation, "Webhook 数据库唯一约束冲突");
-        return AppError::with_message(ErrorCode::ArtifactDuplicate, "Webhook 配置已存在");
+        return AppError::with_message(ErrorCode::ResourceDuplicate, "Webhook 配置已存在");
     }
     tracing::error!(error = %error, operation, "Webhook 数据库操作失败");
     AppError::with_message(ErrorCode::InternalError, format!("Webhook {operation}失败"))

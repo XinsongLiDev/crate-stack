@@ -136,19 +136,19 @@ async fn webhook_rejects_invalid_input() {
     let response = server.post("/api/webhooks").json(&bad_url).await;
     assert_eq!(response.status_code(), 400);
     let body: Value = response.json();
-    assert_eq!(body["code"], "40003");
+    assert_eq!(body["code"], "40008");
 
     let bad_secret = create_body("https://example.com/hook", "short", vec![1]);
     let response = server.post("/api/webhooks").json(&bad_secret).await;
     assert_eq!(response.status_code(), 400);
     let body: Value = response.json();
-    assert_eq!(body["code"], "40003");
+    assert_eq!(body["code"], "40008");
 
     let bad_event = create_body("https://example.com/hook", "0123456789abcdef", vec![99]);
     let response = server.post("/api/webhooks").json(&bad_event).await;
     assert_eq!(response.status_code(), 400);
     let body: Value = response.json();
-    assert_eq!(body["code"], "40003");
+    assert_eq!(body["code"], "40008");
 
     let ok_body = create_body("https://example.com/hook", "0123456789abcdef", vec![1]);
     let created = server.post("/api/webhooks").json(&ok_body).await;
@@ -158,7 +158,7 @@ async fn webhook_rejects_invalid_input() {
     let response = server.post("/api/webhooks").json(&duplicate).await;
     assert_eq!(response.status_code(), 409);
     let body: Value = response.json();
-    assert_eq!(body["code"], "40901");
+    assert_eq!(body["code"], "40908");
 }
 
 /// 投递成功：请求头与 HMAC 签名必须正确。

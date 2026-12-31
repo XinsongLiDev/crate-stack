@@ -173,11 +173,17 @@ impl RepositoryService {
         let existing = self.require_repository(repository_id).await?;
         let kind = RepositoryKind::from_code(request.kind)?;
         if existing.kind != kind.code() {
-            return Err(AppError::new(ErrorCode::DefaultProxyBindingDeleteDenied));
+            return Err(AppError::with_message(
+                ErrorCode::OperationNotAllowed,
+                "仓库类型不可修改",
+            ));
         }
         let code = normalize_code(&request.code)?;
         if code != existing.code {
-            return Err(AppError::new(ErrorCode::DefaultProxyBindingDeleteDenied));
+            return Err(AppError::with_message(
+                ErrorCode::OperationNotAllowed,
+                "仓库编码不可修改",
+            ));
         }
         let name = normalize_name(&request.name)?;
         let description = normalize_description(request.description.as_deref())?;
@@ -219,7 +225,10 @@ impl RepositoryService {
     pub async fn delete_config(&self, repository_id: i64) -> Result<(), AppError> {
         let existing = self.require_repository(repository_id).await?;
         if is_default_repository(&existing.code) {
-            return Err(AppError::new(ErrorCode::DefaultProxyBindingDeleteDenied));
+            return Err(AppError::with_message(
+                ErrorCode::OperationNotAllowed,
+                "默认仓库受保护，不允许删除",
+            ));
         }
 
         transaction_write(&self.db, move |txn| {
@@ -248,9 +257,7 @@ impl RepositoryService {
             .one(&self.db)
             .await
             .map_err(map_db_error)?
-            .ok_or_else(|| {
-                AppError::with_message(ErrorCode::ArtifactFileNotFound, "本地仓库不存在")
-            })
+            .ok_or_else(|| AppError::with_message(ErrorCode::ResourceNotFound, "本地仓库不存在"))
     }
 
     /// 编码唯一性校验。
@@ -262,7 +269,7 @@ impl RepositoryService {
             .map_err(map_db_error)?;
         if found.is_some() {
             return Err(AppError::with_message(
-                ErrorCode::ArtifactDuplicate,
+                ErrorCode::ResourceDuplicate,
                 format!("仓库编码已存在: {code}"),
             ));
         }
@@ -280,7 +287,7 @@ impl RepositoryService {
         for member in members {
             if !seen.insert(member.proxy_repository_id) {
                 return Err(AppError::with_message(
-                    ErrorCode::CargoOwnerLast,
+                    ErrorCode::ValidationFailed,
                     format!("代理成员重复: {}", member.proxy_repository_id),
                 ));
             }
@@ -303,14 +310,14 @@ impl RepositoryService {
         for member in members {
             let Some(protocol_types) = found.get(&member.proxy_repository_id) else {
                 return Err(AppError::with_message(
-                    ErrorCode::ArtifactFileNotFound,
+                    ErrorCode::ResourceNotFound,
                     "代理仓库不存在",
                 ));
             };
             let protocols = ProxyProtocolSet::parse(protocol_types);
             if !protocols.contains(kind.protocol()) {
                 return Err(AppError::with_message(
-                    ErrorCode::CargoExportFileNameInvalid,
+                    ErrorCode::ValidationFailed,
                     format!(
                         "代理仓库协议不匹配: {} 期望 {} 实际 {}",
                         member.proxy_repository_id,
@@ -525,7 +532,7 @@ fn map_txn_error(error: TransactionError<AppError>) -> AppError {
 fn map_db_error(error: DbErr) -> AppError {
     if is_unique_violation(&error) {
         tracing::warn!(error = %error, "数据库唯一约束冲突");
-        return AppError::with_message(ErrorCode::ArtifactDuplicate, "仓库配置已存在");
+        return AppError::with_message(ErrorCode::ResourceDuplicate, "仓库配置已存在");
     }
     tracing::error!(error = %error, "数据库操作失败");
     AppError::new(ErrorCode::InternalError).with_source(error)

@@ -514,7 +514,7 @@ async fn create_task_requires_online_rustup() {
     let response = create_task(&server(locked), json!({ "version": "stable" })).await;
     response.assert_status_bad_request();
     let body: Value = response.json();
-    assert_eq!(body["code"].as_str(), Some("40002"));
+    assert_eq!(body["code"].as_str(), Some("40009"));
 }
 
 #[tokio::test]

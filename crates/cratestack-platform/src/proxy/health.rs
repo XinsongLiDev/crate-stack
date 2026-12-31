@@ -405,6 +405,7 @@ impl ProxyHealthRegistry {
             cratestack_common::ErrorCode::ArtifactFileNotFound
                 | cratestack_common::ErrorCode::CargoRepositoryZipMissingEntry
                 | cratestack_common::ErrorCode::CargoExportFileNameInvalid
+                | cratestack_common::ErrorCode::ValidationFailed
         ) {
             return;
         }

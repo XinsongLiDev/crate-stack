@@ -259,14 +259,14 @@ pub fn normalize_code(raw: &str) -> Result<String, AppError> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return Err(AppError::with_message(
-            ErrorCode::CargoExportFileNameInvalid,
+            ErrorCode::ValidationFailed,
             "编码不能为空",
         ));
     }
     let lowered = trimmed.to_ascii_lowercase();
     if lowered.len() > CODE_MAX_LEN {
         return Err(AppError::with_message(
-            ErrorCode::CargoExportFileNameInvalid,
+            ErrorCode::ValidationFailed,
             format!("编码长度不能超过 {CODE_MAX_LEN}"),
         ));
     }
@@ -275,7 +275,7 @@ pub fn normalize_code(raw: &str) -> Result<String, AppError> {
         .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'_' | b'-'));
     if !valid {
         return Err(AppError::with_message(
-            ErrorCode::CargoExportFileNameInvalid,
+            ErrorCode::ValidationFailed,
             "编码只能包含字母、数字、下划线和连字符",
         ));
     }

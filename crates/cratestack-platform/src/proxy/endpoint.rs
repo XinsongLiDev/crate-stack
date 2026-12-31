@@ -239,7 +239,7 @@ impl ProxyCacheNamespace {
             5 => Ok(Self::RustupUpdate),
             6 => Ok(Self::RustupManifest),
             _ => Err(AppError::with_message(
-                ErrorCode::CargoExportFileNameInvalid,
+                ErrorCode::ValidationFailed,
                 format!("未知代理缓存命名空间 code: {code}"),
             )),
         }
@@ -504,7 +504,7 @@ fn ttl(value: u64) -> u64 {
 fn normalize_relative(path: &Path) -> Result<PathBuf, AppError> {
     validate_relative_path(path).map_err(|error| {
         AppError::with_message(
-            ErrorCode::CargoExportFileNameInvalid,
+            ErrorCode::ValidationFailed,
             format!("代理缓存路径不合法: {error}"),
         )
         .with_source(error)
@@ -619,7 +619,7 @@ mod tests {
             None,
         )
         .expect_err("must reject");
-        assert_eq!(error.code(), ErrorCode::CargoExportFileNameInvalid);
+        assert_eq!(error.code(), ErrorCode::ValidationFailed);
     }
 
     #[test]
@@ -638,11 +638,7 @@ mod tests {
                 None,
             )
             .expect_err("应拒绝 Windows 不安全路径");
-            assert_eq!(
-                error.code(),
-                ErrorCode::CargoExportFileNameInvalid,
-                "{path}"
-            );
+            assert_eq!(error.code(), ErrorCode::ValidationFailed, "{path}");
         }
     }
 
