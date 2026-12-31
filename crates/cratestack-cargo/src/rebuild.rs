@@ -16,9 +16,8 @@ use cratestack_infra::entity::crate_version::{
     self, Column as VersionColumn, Entity as VersionEntity,
 };
 use cratestack_infra::{LocalStorage, storage_relative_slash_path};
-use sea_orm::{
-    ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, QueryOrder, Set,
-};
+use sea_orm::sea_query::OnConflict;
+use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, QueryOrder, Set};
 
 use crate::index::CargoIndexPath;
 use crate::line::to_index_line;
@@ -32,6 +31,8 @@ pub const DEFAULT_REGISTRY_CODE: &str = "hosted";
 pub const ARTIFACT_KIND_CARGO_CRATE: i32 = 1;
 /// crate 文件内容类型。
 pub const CRATE_CONTENT_TYPE: &str = "application/gzip";
+/// 重建批量写入的单批行数。
+const REBUILD_WRITE_CHUNK: usize = 200;
 /// 版本来源：代理缓存。
 pub const SOURCE_PROXY_CACHE: i32 = 4;
 
@@ -138,12 +139,33 @@ impl VersionIndex {
 }
 
 /// 磁盘上的 crate 文件信息。
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 struct DiskCrate {
     metadata: CrateMetadata,
     file_name: String,
     size_bytes: i64,
     sha256: String,
+}
+
+/// 重建期间累积的制品与版本写入，按唯一键去重后分批 upsert。
+#[derive(Debug, Default)]
+struct PendingWrites {
+    /// 待写入制品，以 sha256 小写值为键，避免同一批次内重复冲突。
+    artifacts: HashMap<String, artifact::ActiveModel>,
+    /// 待写入版本，按 registry 内 crate 名与 SemVer 唯一键去重。
+    versions: Vec<crate_version::ActiveModel>,
+    /// 已登记待写入的版本唯一键。
+    version_keys: std::collections::HashSet<(String, String)>,
+}
+
+/// 单次重建的内存状态：统计、预取索引、磁盘缓存与待写入批次。
+#[derive(Debug, Default)]
+struct RebuildState {
+    stats: CargoIndexRebuildStats,
+    artifacts: ArtifactIndex,
+    versions: VersionIndex,
+    disk_cache: HashMap<String, DiskCrate>,
+    writes: PendingWrites,
 }
 
 /// 索引重建服务。
@@ -165,11 +187,12 @@ impl CargoIndexRebuildService {
         registry_code: &str,
     ) -> Result<CargoIndexRebuildResponse, AppError> {
         let registry = normalize_registry_code(registry_code)?;
-        let mut stats = CargoIndexRebuildStats::default();
         // 整表预取制品索引：重建逐文件/逐版本处理，命中内存索引可省掉每行一次查询。
-        let mut artifacts = self.load_artifact_index().await?;
-        let mut versions = self.load_version_index(&registry).await?;
-        let mut disk_cache: HashMap<String, DiskCrate> = HashMap::new();
+        let mut state = RebuildState {
+            artifacts: self.load_artifact_index().await?,
+            versions: self.load_version_index(&registry).await?,
+            ..Default::default()
+        };
 
         let storage = self.storage.clone();
         let scan_registry = registry.clone();
@@ -179,31 +202,25 @@ impl CargoIndexRebuildService {
                 .map_err(join_error)??;
 
         for relative in files {
-            stats.scanned_file_count += 1;
-            if let Err(error) = self
-                .ingest_file(
-                    &registry,
-                    &relative,
-                    &mut stats,
-                    &mut artifacts,
-                    &mut versions,
-                    &mut disk_cache,
-                )
-                .await
-            {
+            state.stats.scanned_file_count += 1;
+            if let Err(error) = self.ingest_file(&registry, &relative, &mut state).await {
                 tracing::warn!(
                     registry = %registry,
                     path = %relative,
                     error = %error,
                     "扫描 crate 文件失败"
                 );
-                stats.failed_file_count += 1;
+                state.stats.failed_file_count += 1;
             }
         }
 
-        let valid = self
-            .validate_and_prune(&registry, &mut stats, &mut artifacts, &disk_cache)
-            .await?;
+        // 先把扫描到的制品与版本批量落库，再读取版本表做校验与修剪。
+        self.flush_writes(&mut state.writes).await?;
+
+        let valid = self.validate_and_prune(&registry, &mut state).await?;
+        // 校验阶段可能再次刷新制品记录，落库后再生成物理索引。
+        self.flush_writes(&mut state.writes).await?;
+        let stats = state.stats;
 
         let mut groups: BTreeMap<String, Vec<crate_version::Model>> = BTreeMap::new();
         for version in valid {
@@ -251,13 +268,10 @@ impl CargoIndexRebuildService {
         &self,
         registry: &str,
         relative: &str,
-        stats: &mut CargoIndexRebuildStats,
-        artifacts: &mut ArtifactIndex,
-        versions: &mut VersionIndex,
-        disk_cache: &mut HashMap<String, DiskCrate>,
+        state: &mut RebuildState,
     ) -> Result<(), AppError> {
         if infer_registry_code(relative, DEFAULT_REGISTRY_CODE) != registry {
-            stats.skipped_file_count += 1;
+            state.stats.skipped_file_count += 1;
             return Ok(());
         }
         let storage = self.storage.clone();
@@ -267,13 +281,16 @@ impl CargoIndexRebuildService {
             .map_err(join_error)??;
         let crate_name = CargoIndexPath::parse_crate_name(&disk.metadata.name)?;
         if let Ok(normalized) = normalize_relative_slash_path(relative) {
-            disk_cache.insert(normalized, disk.clone());
+            state.disk_cache.insert(normalized, disk.clone());
         }
-        let artifact = self
-            .upsert_artifact(&crate_name, relative, &disk, artifacts)
-            .await?;
-        self.upsert_version(registry, &crate_name, &disk, &artifact, stats, versions)
-            .await
+        let artifact = self.upsert_artifact(
+            &crate_name,
+            relative,
+            &disk,
+            &mut state.artifacts,
+            &mut state.writes,
+        )?;
+        self.upsert_version(registry, &crate_name, &disk, &artifact, state)
     }
 
     /// 预取全部 Cargo crate 制品，按 sha256 建索引。
@@ -307,12 +324,14 @@ impl CargoIndexRebuildService {
     }
 
     /// 按 (kind, sha256) 写入或更新制品记录，命中内存索引时不查库。
-    async fn upsert_artifact(
+    /// 按 (kind, sha256) 写入或更新制品记录，命中内存索引时不查库。
+    fn upsert_artifact(
         &self,
         crate_name: &str,
         relative: &str,
         disk: &DiskCrate,
         artifacts: &mut ArtifactIndex,
+        writes: &mut PendingWrites,
     ) -> Result<artifact::Model, AppError> {
         let source = infer_artifact_source(relative);
         let existing = artifacts.get(&disk.sha256).cloned();
@@ -325,21 +344,25 @@ impl CargoIndexRebuildService {
         };
         let record = match existing {
             None => {
-                let active = artifact::ActiveModel {
-                    kind: Set(ARTIFACT_KIND_CARGO_CRATE),
-                    source: Set(source),
-                    package_name: Set(Some(crate_name.to_owned())),
-                    package_version: Set(Some(disk.metadata.version.clone())),
-                    file_name: Set(disk.file_name.clone()),
-                    storage_path: Set(storage_path),
-                    size_bytes: Set(disk.size_bytes),
-                    sha256: Set(disk.sha256.clone()),
-                    content_type: Set(Some(CRATE_CONTENT_TYPE.to_owned())),
-                    created_at: Set(now),
-                    updated_at: Set(now),
-                    ..Default::default()
+                let record = artifact::Model {
+                    id: 0,
+                    kind: ARTIFACT_KIND_CARGO_CRATE,
+                    source,
+                    package_name: Some(crate_name.to_owned()),
+                    package_version: Some(disk.metadata.version.clone()),
+                    file_name: disk.file_name.clone(),
+                    storage_path: storage_path.clone(),
+                    size_bytes: disk.size_bytes,
+                    sha256: disk.sha256.clone(),
+                    content_type: Some(CRATE_CONTENT_TYPE.to_owned()),
+                    created_at: now,
+                    updated_at: now,
                 };
-                active.insert(&self.db).await.map_err(map_db_error)?
+                writes.artifacts.insert(
+                    disk.sha256.to_ascii_lowercase(),
+                    artifact_active_model(&record, false),
+                );
+                record
             }
             Some(record) => {
                 let changed = record.package_name.as_deref() != Some(crate_name)
@@ -347,24 +370,30 @@ impl CargoIndexRebuildService {
                     || record.file_name != disk.file_name
                     || record.storage_path != storage_path
                     || record.size_bytes != disk.size_bytes
-                    || record.content_type.as_deref() != Some(CRATE_CONTENT_TYPE);
+                    || record.content_type.as_deref() != Some(CRATE_CONTENT_TYPE)
+                    || record.source != source;
                 if !changed {
                     record
                 } else {
-                    let active = artifact::ActiveModel {
-                        id: Set(record.id),
-                        source: Set(source),
-                        package_name: Set(Some(crate_name.to_owned())),
-                        package_version: Set(Some(disk.metadata.version.clone())),
-                        file_name: Set(disk.file_name.clone()),
-                        storage_path: Set(storage_path),
-                        size_bytes: Set(disk.size_bytes),
-                        sha256: Set(disk.sha256.clone()),
-                        content_type: Set(Some(CRATE_CONTENT_TYPE.to_owned())),
-                        updated_at: Set(now),
-                        ..Default::default()
+                    let updated = artifact::Model {
+                        id: record.id,
+                        kind: ARTIFACT_KIND_CARGO_CRATE,
+                        source,
+                        package_name: Some(crate_name.to_owned()),
+                        package_version: Some(disk.metadata.version.clone()),
+                        file_name: disk.file_name.clone(),
+                        storage_path: storage_path.clone(),
+                        size_bytes: disk.size_bytes,
+                        sha256: disk.sha256.clone(),
+                        content_type: Some(CRATE_CONTENT_TYPE.to_owned()),
+                        created_at: record.created_at,
+                        updated_at: now,
                     };
-                    active.update(&self.db).await.map_err(map_db_error)?
+                    writes.artifacts.insert(
+                        disk.sha256.to_ascii_lowercase(),
+                        artifact_active_model(&updated, updated.id > 0),
+                    );
+                    updated
                 }
             }
         };
@@ -373,15 +402,28 @@ impl CargoIndexRebuildService {
     }
 
     /// 按磁盘文件写入或刷新版本记录。
-    async fn upsert_version(
+    fn upsert_version(
         &self,
         registry: &str,
         crate_name: &str,
         disk: &DiskCrate,
         artifact: &artifact::Model,
-        stats: &mut CargoIndexRebuildStats,
-        versions: &mut VersionIndex,
+        state: &mut RebuildState,
     ) -> Result<(), AppError> {
+        let RebuildState {
+            stats,
+            versions,
+            writes,
+            ..
+        } = state;
+        let pending_key = (
+            crate_name.to_owned(),
+            uniqueness_key(&disk.metadata.version)?,
+        );
+        if writes.version_keys.contains(&pending_key) {
+            stats.skipped_file_count += 1;
+            return Ok(());
+        }
         let existing = versions.get(crate_name, &disk.metadata.version).cloned();
         if let Some(record) = existing.as_ref()
             && !record.sha256.eq_ignore_ascii_case(&artifact.sha256)
@@ -396,24 +438,17 @@ impl CargoIndexRebuildService {
             None => {
                 let active =
                     version_active_model(registry, crate_name, disk, artifact, source, now, None)?;
-                let inserted = active.insert(&self.db).await.map_err(map_db_error)?;
-                versions.put(&inserted);
+                writes.versions.push(active);
+                writes.version_keys.insert(pending_key);
                 stats.registered_version_count += 1;
             }
             Some(record) => {
-                let mut active = version_active_model(
-                    registry,
-                    crate_name,
-                    disk,
-                    artifact,
-                    source,
-                    now,
-                    Some(record.id),
-                )?;
+                let mut active =
+                    version_active_model(registry, crate_name, disk, artifact, source, now, None)?;
                 preserve_usage(&mut active, &record);
                 if refresh_differs(&record, &active) {
-                    let updated = active.update(&self.db).await.map_err(map_db_error)?;
-                    versions.put(&updated);
+                    writes.versions.push(active);
+                    writes.version_keys.insert(pending_key);
                     stats.refreshed_version_count += 1;
                 } else {
                     stats.skipped_file_count += 1;
@@ -423,13 +458,15 @@ impl CargoIndexRebuildService {
         Ok(())
     }
 
+    /// 将累积的制品与版本写入按唯一键分批 upsert。
+    async fn flush_writes(&self, writes: &mut PendingWrites) -> Result<(), AppError> {
+        flush_pending_writes(&self.db, writes).await
+    }
     /// 校验并修剪不可用版本，返回可用版本。
     async fn validate_and_prune(
         &self,
         registry: &str,
-        stats: &mut CargoIndexRebuildStats,
-        artifacts: &mut ArtifactIndex,
-        disk_cache: &HashMap<String, DiskCrate>,
+        state: &mut RebuildState,
     ) -> Result<Vec<crate_version::Model>, AppError> {
         let rows = VersionEntity::find()
             .filter(VersionColumn::RegistryCode.eq(registry))
@@ -442,11 +479,11 @@ impl CargoIndexRebuildService {
 
         let mut valid = Vec::new();
         for row in rows {
-            stats.validated_version_count += 1;
+            state.stats.validated_version_count += 1;
             // 只有确认文件不可用（Ok(false)）才修剪版本；IO、路径或数据库暂态错误
             // 必须中止本次重建，避免把临时读取失败误当成数据损坏并删除版本记录。
             let usable = self
-                .validate_version(registry, &row, artifacts, disk_cache)
+                .validate_version(registry, &row, state)
                 .await
                 .map_err(|error| {
                     tracing::warn!(version = %row.id, %error, "校验 crate 版本失败，中止索引重建");
@@ -455,9 +492,9 @@ impl CargoIndexRebuildService {
             if usable {
                 valid.push(row);
             } else {
-                stats.invalid_version_count += 1;
+                state.stats.invalid_version_count += 1;
                 self.prune(&row).await?;
-                stats.pruned_version_count += 1;
+                state.stats.pruned_version_count += 1;
             }
         }
         Ok(valid)
@@ -468,8 +505,7 @@ impl CargoIndexRebuildService {
         &self,
         registry: &str,
         row: &crate_version::Model,
-        artifacts: &mut ArtifactIndex,
-        disk_cache: &HashMap<String, DiskCrate>,
+        state: &mut RebuildState,
     ) -> Result<bool, AppError> {
         let relative = row.storage_path.trim().to_owned();
         if relative.is_empty() {
@@ -482,7 +518,7 @@ impl CargoIndexRebuildService {
             )
             .with_source(error)
         })?;
-        let disk = if let Some(cached) = disk_cache.get(&normalized).cloned() {
+        let disk = if let Some(cached) = state.disk_cache.get(&normalized).cloned() {
             cached
         } else {
             let storage = self.storage.clone();
@@ -505,26 +541,23 @@ impl CargoIndexRebuildService {
         if crate_name != row.crate_name || disk.metadata.version != row.crate_version {
             return Ok(false);
         }
-        let artifact = self
-            .upsert_artifact(&crate_name, &row.storage_path, &disk, artifacts)
-            .await?;
+        let artifact = self.upsert_artifact(
+            &crate_name,
+            &row.storage_path,
+            &disk,
+            &mut state.artifacts,
+            &mut state.writes,
+        )?;
         // `row` 已经是 crate_version 记录，其 source 值就是版本来源枚举，
         // 不能再按 artifact -> version 的映射二次转换，否则 CLI 上传(3)
         // 会被误映射为代理缓存(4)，导致重建后版本从稀疏索引与下载接口消失。
         let source = row.source;
         let now = cratestack_common::time::now().fixed_offset();
-        let mut active = version_active_model(
-            registry,
-            &crate_name,
-            &disk,
-            &artifact,
-            source,
-            now,
-            Some(row.id),
-        )?;
+        let mut active =
+            version_active_model(registry, &crate_name, &disk, &artifact, source, now, None)?;
         preserve_usage(&mut active, row);
         if refresh_differs(row, &active) {
-            active.update(&self.db).await.map_err(map_db_error)?;
+            state.writes.versions.push(active);
         }
         Ok(true)
     }
@@ -537,6 +570,105 @@ impl CargoIndexRebuildService {
             .map_err(map_db_error)?;
         Ok(())
     }
+}
+
+/// 把制品记录转换为 ActiveModel；新制品不显式写入主键。
+fn artifact_active_model(record: &artifact::Model, with_id: bool) -> artifact::ActiveModel {
+    artifact::ActiveModel {
+        id: if with_id {
+            Set(record.id)
+        } else {
+            sea_orm::ActiveValue::NotSet
+        },
+        kind: Set(record.kind),
+        source: Set(record.source),
+        package_name: Set(record.package_name.clone()),
+        package_version: Set(record.package_version.clone()),
+        file_name: Set(record.file_name.clone()),
+        storage_path: Set(record.storage_path.clone()),
+        size_bytes: Set(record.size_bytes),
+        sha256: Set(record.sha256.clone()),
+        content_type: Set(record.content_type.clone()),
+        created_at: Set(record.created_at),
+        updated_at: Set(record.updated_at),
+    }
+}
+
+/// 将累积写入按唯一键分批 upsert。
+///
+/// 版本只更新磁盘派生字段，保留发布者、下载统计、上游发布时间与 yanked 等使用侧状态。
+async fn flush_pending_writes(
+    db: &DatabaseConnection,
+    writes: &mut PendingWrites,
+) -> Result<(), AppError> {
+    if !writes.artifacts.is_empty() {
+        let actives: Vec<artifact::ActiveModel> =
+            writes.artifacts.drain().map(|(_, row)| row).collect();
+        for chunk in actives.chunks(REBUILD_WRITE_CHUNK) {
+            ArtifactEntity::insert_many(chunk.to_vec())
+                .on_conflict(
+                    OnConflict::columns([ArtifactColumn::Kind, ArtifactColumn::Sha256])
+                        .update_columns([
+                            ArtifactColumn::Source,
+                            ArtifactColumn::PackageName,
+                            ArtifactColumn::PackageVersion,
+                            ArtifactColumn::FileName,
+                            ArtifactColumn::StoragePath,
+                            ArtifactColumn::SizeBytes,
+                            ArtifactColumn::ContentType,
+                            ArtifactColumn::UpdatedAt,
+                        ])
+                        .to_owned(),
+                )
+                .exec_without_returning(db)
+                .await
+                .map_err(map_db_error)?;
+        }
+    }
+    if !writes.versions.is_empty() {
+        let actives = std::mem::take(&mut writes.versions);
+        for chunk in actives.chunks(REBUILD_WRITE_CHUNK) {
+            VersionEntity::insert_many(chunk.to_vec())
+                .on_conflict(
+                    OnConflict::columns([
+                        VersionColumn::RegistryCode,
+                        VersionColumn::CrateName,
+                        VersionColumn::SemverKey,
+                    ])
+                    .update_columns([
+                        VersionColumn::CrateDisplayName,
+                        VersionColumn::CrateVersion,
+                        VersionColumn::SemverKey,
+                        VersionColumn::DependenciesJson,
+                        VersionColumn::FeaturesJson,
+                        VersionColumn::Features2Json,
+                        VersionColumn::Links,
+                        VersionColumn::RustVersion,
+                        VersionColumn::Description,
+                        VersionColumn::License,
+                        VersionColumn::LicenseFile,
+                        VersionColumn::Readme,
+                        VersionColumn::Documentation,
+                        VersionColumn::Homepage,
+                        VersionColumn::Repository,
+                        VersionColumn::KeywordsJson,
+                        VersionColumn::CategoriesJson,
+                        VersionColumn::SizeBytes,
+                        VersionColumn::Sha256,
+                        VersionColumn::FileName,
+                        VersionColumn::StoragePath,
+                        VersionColumn::Source,
+                        VersionColumn::UpdatedAt,
+                    ])
+                    .to_owned(),
+                )
+                .exec_without_returning(db)
+                .await
+                .map_err(map_db_error)?;
+        }
+    }
+    writes.version_keys.clear();
+    Ok(())
 }
 
 /// 构造版本 ActiveModel。

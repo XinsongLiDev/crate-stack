@@ -280,6 +280,14 @@ async fn rebuild_preserves_publisher_and_download_counts() {
             crate_version::Column::LastDownloadedAt,
             sea_orm::sea_query::Expr::value(Some(now)),
         )
+        .col_expr(
+            crate_version::Column::Yanked,
+            sea_orm::sea_query::Expr::value(true),
+        )
+        .col_expr(
+            crate_version::Column::PublishedAt,
+            sea_orm::sea_query::Expr::value(Some(now)),
+        )
         .filter(crate_version::Column::CrateName.eq("demo"))
         .exec(&database)
         .await
@@ -303,6 +311,8 @@ async fn rebuild_preserves_publisher_and_download_counts() {
         record.last_downloaded_at.is_some(),
         "重建不得清空最近下载时间"
     );
+    assert!(record.yanked, "重建不得复活已撤回版本");
+    assert!(record.published_at.is_some(), "重建不得清空上游发布时间");
 }
 
 #[tokio::test]
