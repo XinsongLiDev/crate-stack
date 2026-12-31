@@ -101,16 +101,20 @@ WAL 的 checkpoint 抖动。该规整在配置加载阶段完成后由 `cratesta
 | 目录 | `migrations/*.sql` | `migrations/sqlite/*.sql` |
 | 记录表 | `cratestack_schema_migrations(version PK, file_name, applied_at TIMESTAMPTZ)` | 同结构，`applied_at TEXT` |
 | 时间默认值 | `DEFAULT now()` | 无默认值，由应用写入 RFC3339 文本 |
-| 语句执行 | 整文件一次 `execute_unprepared` | 按 `;` 拆分后逐条执行 |
-| 事务 | 每个文件一个事务 | 每个文件一个事务 |
+| 语句执行 | 按顶层 `;` 拆分后逐条执行 | 按顶层 `;` 拆分后逐条执行 |
+| 事务 | 每个文件一个事务，事务内先取 `pg_advisory_xact_lock(7583492751)` 并复查版本 | 每个文件一个事务 |
 
 约束：
 
 - 两个目录的版本号（文件名 `_` 前段）必须完全一致；缺任一份启动即失败，
   错误信息 `迁移版本不一致: 缺少 ...`。新增迁移必须同时提交两份。
 - `CRATESTACK_MIGRATIONS_DIR` 覆盖迁移根目录；SQLite 会在其下追加 `sqlite` 子目录。
-- SQLite 驱动一次只接受一条语句，拆分按顶层 `;` 进行；因此迁移文件禁止写入含 `;` 的字符串字面量、
-  `BEGIN ... END` 触发器体或 `CREATE TRIGGER` 以外需要分号块的结构。
+- 迁移语句按顶层 `;` 拆分：忽略单/双引号字面量、`--` 行注释、可嵌套的 `/* */` 块注释与
+  `$$` / `$tag$` 美元引用体中的分号；SQLite `CREATE TRIGGER ... BEGIN ... END` 体内分号仍不支持，
+  迁移文件避免使用该结构。
+- PostgreSQL 多实例同时启动时，每个迁移事务先取事务级 advisory lock 并复查
+  `cratestack_schema_migrations` 是否已记录该版本，已记录则回滚跳过，避免重复执行与主键冲突。
+- 迁移目录枚举与版本对齐校验通过 `spawn_blocking` 执行，不在异步线程上直接做同步文件 IO。
 - 迁移文件头部注释必须写明「由 docs/architecture/data-model.md 机械生成」，禁止手改生产库结构。
 - SQLite 的迁移固定跑在一条一次性连接上，结束后立即关闭该连接（`crates/cratestack-infra/src/db/migrate.rs` 的
   `run_sqlite_migrations_in`）。原因：sqlx-sqlite 0.9 在 prepare 时缓存列元数据，若在同一连接上执行过

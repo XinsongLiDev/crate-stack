@@ -24,9 +24,18 @@ pub const DEFAULT_MIGRATIONS_DIR: &str = "migrations";
 /// SQLite 迁移文件相对迁移根目录的子目录名。
 pub const SQLITE_MIGRATIONS_SUBDIR: &str = "sqlite";
 
+/// 迁移互斥的 PostgreSQL 事务级 advisory lock 键。
+///
+/// 多个实例同时首次启动时，每个迁移事务都先取该锁再检查版本是否已应用，
+/// 避免重复执行与 `cratestack_schema_migrations` 主键冲突。
+const MIGRATION_ADVISORY_LOCK_KEY: i64 = 7_583_492_751;
+
 /// 执行全部未应用的迁移。
 pub async fn run_migrations(db: &DatabaseConnection) -> Result<usize, InfraError> {
-    run_migrations_in(db, &migrations_dir()).await
+    let dir = tokio::task::spawn_blocking(migrations_dir)
+        .await
+        .map_err(|err| InfraError::Migration(format!("解析迁移目录失败: {err}")))?;
+    run_migrations_in(db, &dir).await
 }
 
 /// 在指定迁移根目录执行全部未应用的迁移，返回本次应用的数量。
@@ -65,15 +74,20 @@ async fn run_sqlite_migrations_in(
 /// 迁移执行的公共实现，调用方已经决定在哪个连接上执行。
 async fn run_migrations_with(db: &DatabaseConnection, dir: &Path) -> Result<usize, InfraError> {
     let backend = db.get_database_backend();
-    let directory = backend_dir(backend, dir);
-    verify_versions_align(dir)?;
+    let root = dir.to_path_buf();
+    let mut pending = tokio::task::spawn_blocking(move || {
+        verify_versions_align(&root)?;
+        let directory = backend_dir(backend, &root);
+        collect_migrations(&directory)
+    })
+    .await
+    .map_err(|err| InfraError::Migration(format!("读取迁移目录失败: {err}")))??;
 
     db.execute_unprepared(&create_table_statement(backend))
         .await
         .map_err(|err| InfraError::Migration(err.to_string()))?;
 
     let applied = applied_versions(db).await?;
-    let mut pending = collect_migrations(&directory)?;
     pending.sort_by(|left, right| left.0.cmp(&right.0));
 
     let mut count = 0;
@@ -86,6 +100,25 @@ async fn run_migrations_with(db: &DatabaseConnection, dir: &Path) -> Result<usiz
             .begin()
             .await
             .map_err(|err| InfraError::Migration(err.to_string()))?;
+
+        if backend == DbBackend::Postgres {
+            transaction
+                .query_one_raw(Statement::from_string(
+                    backend,
+                    format!("SELECT pg_advisory_xact_lock({MIGRATION_ADVISORY_LOCK_KEY})"),
+                ))
+                .await
+                .map_err(|err| {
+                    InfraError::Migration(format!("获取迁移互斥锁失败 ({file_name}): {err}"))
+                })?;
+        }
+        if migration_already_applied(&transaction, backend, &version).await? {
+            transaction
+                .rollback()
+                .await
+                .map_err(|err| InfraError::Migration(err.to_string()))?;
+            continue;
+        }
 
         for statement in split_statements(&sql) {
             transaction
@@ -181,38 +214,123 @@ fn record_statement(backend: DbBackend, version: &str, file_name: &str) -> State
 pub fn split_statements(sql: &str) -> Vec<String> {
     let mut statements = Vec::new();
     let mut current = String::new();
-    let mut chars = sql.chars().peekable();
+    let chars: Vec<char> = sql.chars().collect();
+    let mut index = 0usize;
     let mut in_single = false;
     let mut in_double = false;
     let mut in_line_comment = false;
+    let mut block_comment_depth = 0usize;
+    let mut dollar_tag: Option<Vec<char>> = None;
 
-    while let Some(ch) = chars.next() {
+    while index < chars.len() {
+        let ch = chars[index];
+        if let Some(tag) = dollar_tag.as_ref() {
+            if chars[index..].starts_with(tag.as_slice()) {
+                current.extend(chars[index..index + tag.len()].iter());
+                index += tag.len();
+                dollar_tag = None;
+                continue;
+            }
+            current.push(ch);
+            index += 1;
+            continue;
+        }
         if in_line_comment {
             current.push(ch);
+            index += 1;
             if ch == '\n' {
                 in_line_comment = false;
             }
             continue;
         }
-        match ch {
-            '-' if !in_single && !in_double && chars.peek() == Some(&'-') => {
+        if block_comment_depth > 0 {
+            let next = chars.get(index + 1).copied();
+            if ch == '/' && next == Some('*') {
+                block_comment_depth += 1;
                 current.push(ch);
-                current.push(chars.next().unwrap_or('-'));
-                in_line_comment = true;
+                current.push('*');
+                index += 2;
+                continue;
             }
-            '\'' if !in_double => {
-                in_single = !in_single;
+            if ch == '*' && next == Some('/') {
+                block_comment_depth -= 1;
                 current.push(ch);
+                current.push('/');
+                index += 2;
+                continue;
             }
-            '"' if !in_single => {
-                in_double = !in_double;
-                current.push(ch);
-            }
-            ';' if !in_single && !in_double => {
-                push_statement(&mut statements, &mut current);
-            }
-            _ => current.push(ch),
+            current.push(ch);
+            index += 1;
+            continue;
         }
+        if in_single {
+            current.push(ch);
+            index += 1;
+            if ch == '\'' {
+                if chars.get(index) == Some(&'\'') {
+                    current.push('\'');
+                    index += 1;
+                } else {
+                    in_single = false;
+                }
+            }
+            continue;
+        }
+        if in_double {
+            current.push(ch);
+            index += 1;
+            if ch == '"' {
+                if chars.get(index) == Some(&'"') {
+                    current.push('"');
+                    index += 1;
+                } else {
+                    in_double = false;
+                }
+            }
+            continue;
+        }
+        let next = chars.get(index + 1).copied();
+        if ch == '-' && next == Some('-') {
+            current.push('-');
+            current.push('-');
+            index += 2;
+            in_line_comment = true;
+            continue;
+        }
+        if ch == '/' && next == Some('*') {
+            current.push('/');
+            current.push('*');
+            index += 2;
+            block_comment_depth = 1;
+            continue;
+        }
+        if ch == '\'' {
+            current.push(ch);
+            in_single = true;
+            index += 1;
+            continue;
+        }
+        if ch == '"' {
+            current.push(ch);
+            in_double = true;
+            index += 1;
+            continue;
+        }
+        if ch == '$'
+            && let Some((tag, end)) = dollar_quote_tag(&chars, index)
+        {
+            current.extend(chars[index..=end].iter());
+            index = end + 1;
+            dollar_tag = Some(tag);
+            continue;
+        }
+        if ch == ';' {
+            push_statement(&mut statements, &mut current);
+            index += 1;
+            continue;
+        }
+        current.push(ch);
+        index += 1;
     }
     push_statement(&mut statements, &mut current);
 
@@ -235,6 +353,16 @@ fn push_statement(statements: &mut Vec<String>, current: &mut String) {
 fn strip_leading_comments(text: &str) -> &str {
     let mut rest = text;
     loop {
+        rest = rest.trim_start();
+        if rest.starts_with("/*") {
+            match skip_block_comment(rest) {
+                Some(after) => {
+                    rest = after.trim_start();
+                    continue;
+                }
+                None => return "",
+            }
+        }
         let line_end = rest.find('\n').unwrap_or(rest.len());
         let (line, next) = rest.split_at(line_end);
         let line = line.trim();
@@ -247,6 +375,57 @@ fn strip_leading_comments(text: &str) -> &str {
         }
         return rest;
     }
+}
+
+/// 识别 `$tag$` 形式的分隔符，返回标签（含两侧 `$`）和结束位置（字符下标）。
+fn dollar_quote_tag(chars: &[char], start: usize) -> Option<(Vec<char>, usize)> {
+    if chars.get(start) != Some(&'$') {
+        return None;
+    }
+    let mut end = start + 1;
+    while end < chars.len() && (chars[end].is_ascii_alphanumeric() || chars[end] == '_') {
+        end += 1;
+    }
+    if chars.get(end) != Some(&'$') {
+        return None;
+    }
+    if end > start + 1 {
+        let first = chars[start + 1];
+        if !(first.is_ascii_alphabetic() || first == '_') {
+            return None;
+        }
+    }
+    Some((chars[start..=end].to_vec(), end))
+}
+
+/// 跳过从当前位置开始的嵌套块注释，返回注释结束后的切片。
+fn skip_block_comment(text: &str) -> Option<&str> {
+    let chars: Vec<(usize, char)> = text.char_indices().collect();
+    let mut depth = 0usize;
+    let mut index = 0usize;
+    while index < chars.len() {
+        let ch = chars[index].1;
+        let next = chars.get(index + 1).map(|(_, value)| *value);
+        if ch == '/' && next == Some('*') {
+            depth += 1;
+            index += 2;
+            continue;
+        }
+        if ch == '*' && next == Some('/') {
+            depth = depth.checked_sub(1)?;
+            index += 2;
+            if depth == 0 {
+                let byte_index = chars
+                    .get(index)
+                    .map(|(value, _)| *value)
+                    .unwrap_or(text.len());
+                return Some(&text[byte_index..]);
+            }
+            continue;
+        }
+        index += 1;
+    }
+    None
 }
 
 /// 校验 PostgreSQL 与 SQLite 两份迁移的版本号完全一致。
@@ -338,6 +517,29 @@ async fn applied_versions(db: &DatabaseConnection) -> Result<Vec<String>, InfraE
                 .map_err(|err| InfraError::Migration(err.to_string()))
         })
         .collect()
+}
+
+async fn migration_already_applied<C>(
+    conn: &C,
+    backend: DbBackend,
+    version: &str,
+) -> Result<bool, InfraError>
+where
+    C: ConnectionTrait,
+{
+    let statement = Statement::from_sql_and_values(
+        backend,
+        format!(
+            "SELECT version FROM {MIGRATION_TABLE} WHERE version = {}",
+            placeholder_of(backend, 1)
+        ),
+        [version.to_owned().into()],
+    );
+    let row = conn
+        .query_one_raw(statement)
+        .await
+        .map_err(|err| InfraError::Migration(err.to_string()))?;
+    Ok(row.is_some())
 }
 
 /// 读取目录内全部 `.sql` 文件，返回 (版本号, 文件名, SQL 内容)。
@@ -466,5 +668,33 @@ mod tests {
             create_table_statement(DbBackend::Sqlite).contains("applied_at TEXT NOT NULL"),
             "SQLite 记录表时间是 TEXT"
         );
+    }
+
+    #[test]
+    fn block_comments_do_not_split_statements() {
+        let sql = "CREATE TABLE a (id INTEGER);\n/* ; 块注释 ; /* 嵌套 ; */ 仍在内 ; */\nCREATE INDEX i ON a (id);";
+        let statements = split_statements(sql);
+        assert_eq!(statements.len(), 2, "实际: {statements:?}");
+        assert!(statements[1].starts_with("CREATE INDEX i"));
+    }
+
+    #[test]
+    fn dollar_quoted_bodies_are_preserved() {
+        let sql = "CREATE FUNCTION f() RETURNS void AS $$ BEGIN PERFORM 1; END; $$ LANGUAGE plpgsql;\nSELECT 1;";
+        let statements = split_statements(sql);
+        assert_eq!(statements.len(), 2, "实际: {statements:?}");
+        assert!(
+            statements[0].contains("PERFORM 1; END;"),
+            "实际: {statements:?}"
+        );
+        assert_eq!(statements[1], "SELECT 1");
+    }
+
+    #[test]
+    fn tagged_dollar_quotes_are_preserved() {
+        let sql = "SELECT $body$ a; $body$, 'b;c'; SELECT 2;";
+        let statements = split_statements(sql);
+        assert_eq!(statements.len(), 2, "实际: {statements:?}");
+        assert!(statements[0].contains("$body$ a; $body$"));
     }
 }
