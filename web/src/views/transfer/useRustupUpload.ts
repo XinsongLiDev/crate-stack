@@ -31,6 +31,7 @@ import {
   saveUploadResume
 } from '@/utils/uploadResume';
 import { TASK_POLL_INTERVAL } from './useRustupTransferCatalog';
+import { orderVolumeFilesByManifest, planRustupVolumeUpload } from './rustupVolumePlan';
 import type { I18nT, RustupTransferState } from './rustupTransferState';
 
 export function useRustupUpload(t: I18nT, state: RustupTransferState) {
@@ -224,15 +225,7 @@ export function useRustupUpload(t: I18nT, state: RustupTransferState) {
 
   /** 选择卷文件；已解析清单时按清单顺序排列，避免手工选目录顺序不一致。 */
   function onVolumeFiles(files: File[]): void {
-    const order = sessionManifest.value?.volumes ?? [];
-    if (order.length) {
-      const rank = new Map(order.map((volume) => [volume.fileName, volume.volumeIndex]));
-      volumeFiles.value = [...files].sort(
-        (left, right) => (rank.get(left.name) ?? Number.MAX_SAFE_INTEGER) - (rank.get(right.name) ?? Number.MAX_SAFE_INTEGER)
-      );
-      return;
-    }
-    volumeFiles.value = files;
+    volumeFiles.value = orderVolumeFilesByManifest(files, sessionManifest.value);
   }
 
   /** 该卷是否走分片上传。 */
@@ -260,35 +253,22 @@ export function useRustupUpload(t: I18nT, state: RustupTransferState) {
       ElMessage.error(message);
       return;
     }
-    const manifestByName = new Map(manifest.volumes.map((volume) => [volume.fileName, volume]));
-    const alreadyUploaded = new Set(uploadedVolumes.value);
-    const plannedVolumes = new Set<number>();
-    const plan: Array<{ file: File; volumeIndex: number }> = [];
-    for (const file of files) {
-      const metadata = manifestByName.get(file.name);
-      if (!metadata) {
-        const message = t('transfer.rustup.msg.volumeNotInManifest', { file: file.name });
-        volumeUploadHintType.value = 'warning';
-        volumeUploadHint.value = message;
-        ElMessage.error(message);
-        return;
-      }
-      if (metadata.sizeBytes !== file.size) {
-        const message = t('common.upload.volumeMismatch', {
-          manifest: metadata.sizeBytes,
-          file: file.size
-        });
-        volumeUploadHintType.value = 'warning';
-        volumeUploadHint.value = message;
-        ElMessage.error(message);
-        return;
-      }
-      if (alreadyUploaded.has(metadata.volumeIndex) || plannedVolumes.has(metadata.volumeIndex)) {
-        continue;
-      }
-      plannedVolumes.add(metadata.volumeIndex);
-      plan.push({ file, volumeIndex: metadata.volumeIndex });
+    const planResult = planRustupVolumeUpload(manifest, files, uploadedVolumes.value);
+    if ('error' in planResult) {
+      const error = planResult.error;
+      const message =
+        error.kind === 'notInManifest'
+          ? t('transfer.rustup.msg.volumeNotInManifest', { file: error.fileName })
+          : t('common.upload.volumeMismatch', {
+              manifest: error.expectedSize,
+              file: error.actualSize
+            });
+      volumeUploadHintType.value = 'warning';
+      volumeUploadHint.value = message;
+      ElMessage.error(message);
+      return;
     }
+    const plan = planResult.plan;
     if (!plan.length) {
       const message = t('transfer.rustup.msg.noPendingVolumes');
       volumeUploadHintType.value = 'info';
