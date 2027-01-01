@@ -86,7 +86,17 @@ jobs:
         with:
           toolchain: 1.99.0
       - uses: Swatinem/rust-cache@v2
-      - run: cargo test --workspace --locked
+      - name: Run workspace tests
+        shell: pwsh
+        run: |
+          cargo test --workspace --locked 2>&1 | Tee-Object -FilePath test-output.txt
+          $status = $LASTEXITCODE
+          if ($status -ne 0) {
+            $tail = (Get-Content test-output.txt | Select-Object -Last 140 | Out-String)
+            $tail = $tail.Replace('%', '%25').Replace("`r", '').Replace("`n", '%0A')
+            Write-Output "::error title=Windows workspace tests failed::$tail"
+            exit $status
+          }
         env:
           CRATESTACK_TEST_BACKEND: sqlite
           CRATESTACK_MIGRATIONS_DIR: ${{ github.workspace }}/migrations
