@@ -743,7 +743,10 @@ impl LeaseHeartbeat {
                     .await
                 {
                     Ok(true) => {}
-                    Ok(false) => break,
+                    // 处理器可能在首次心跳之后才完成 claim 并写入租约；
+                    // 此时续租返回 false 只代表尚未进入 Running，不能停止心跳。
+                    // 心跳的生命周期由处理器完成或队列取消控制。
+                    Ok(false) => {}
                     Err(error) => {
                         tracing::warn!(job_id, %error, "任务租约续期失败");
                     }

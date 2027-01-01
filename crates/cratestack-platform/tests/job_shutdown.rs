@@ -210,6 +210,9 @@ async fn running_job_renews_lease_with_owner() {
         let lifecycle = heartbeat_lifecycle.clone();
         let release = Arc::clone(&handler_release);
         Box::pin(async move {
+            // 模拟处理器初始化耗时：心跳已启动但处理器尚未 claim，
+            // 续租查询会看到 Pending，不能因此永久退出心跳。
+            tokio::time::sleep(Duration::from_millis(250)).await;
             if lifecycle
                 .claim(task.job_id, 5, Some(Duration::from_millis(300)))
                 .await?
