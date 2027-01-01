@@ -125,7 +125,7 @@ rustup 官方发布版本目录表。
 ## rustup_snapshot（19 列，3 索引）
 
 rustup 工具链版本快照表。
-列（19）：`id`、`requested_version`（用户请求版本）、`version`（精确 Rust 工具链版本）、`version_key`（快照唯一身份）、`channel`（channel 名称）、`release_date`（发布日期）、`sync_mode`（同步模式 code：`1` 元数据、`2` 部分、`3` 完整；后续同步只允许按 `max(已有模式, 请求模式)` 升级，元数据同步或部分同步不会把完整快照降级）、`status`（快照状态 code）、`release_status`（发布状态 code）、`promoted_channel`（已提升到的内网 channel）、`total_files`（有效同步范围的文件总数；存在 `available = true` 且 `selected = true` 的包文件时只统计选中行，否则统计全部 available 行）、`downloaded_files`（有效同步范围内已下载文件数）、`failed_files`（有效同步范围内失败文件数；大于 0 时快照 `status = 4`（FAILED））、`total_bytes`（有效同步范围的总字节数）、`downloaded_bytes`（有效同步范围的已下载字节数）、`manifest_path`（manifest 存储相对路径）、`error_message`（失败原因）、`created_at`、`updated_at`。
+列（19）：`id`、`requested_version`（用户请求版本）、`version`（精确 Rust 工具链版本）、`version_key`（快照唯一身份）、`channel`（channel 名称）、`release_date`（发布日期）、`sync_mode`（同步模式 code：`1` 元数据、`2` 部分、`3` 完整；后续同步只允许按 `max(已有模式, 请求模式)` 升级，元数据同步或部分同步不会把完整快照降级）、`status`（快照状态 code）、`release_status`（发布状态 code）、`promoted_channel`（已提升到的内网 channel）、`total_files`（有效同步范围的文件总数；存在 `available = true` 且 `selected = true` 的包文件时只统计选中行，否则统计全部 available 行）、`downloaded_files`（有效同步范围内已下载文件数）、`failed_files`（有效同步范围内失败文件数；大于 0 时快照 `status = 4`（FAILED），无失败但仍有未下载文件时 `status = 1`（PENDING），全部下载完成才为 `status = 3`（SUCCESS））、`total_bytes`（有效同步范围的总字节数）、`downloaded_bytes`（有效同步范围的已下载字节数）、`manifest_path`（manifest 存储相对路径）、`error_message`（失败原因）、`created_at`、`updated_at`。
 索引（3）：`uk_rustup_snapshot_version_key`（UNIQUE `version_key`）、`idx_rustup_snapshot_version`（INDEX `version`）、`idx_rustup_snapshot_status_created_at`（INDEX `status,created_at`）。
 
 ## rustup_snapshot_scope（8 列，0 索引）

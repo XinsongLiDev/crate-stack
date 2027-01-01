@@ -13,6 +13,8 @@ use sea_orm::{
     Set, TransactionError,
 };
 
+use crate::snapshot_sync::SNAPSHOT_STATUS_PENDING;
+
 /// artifact 类型：rustup 文件。
 pub const ARTIFACT_KIND_RUSTUP_FILE: i32 = 2;
 /// artifact 来源：代理缓存。
@@ -33,6 +35,20 @@ pub const SNAPSHOT_STATUS_FAILED: i32 = 4;
 pub const RELEASE_STATUS_READY: i32 = 3;
 /// 部分文件下载失败时的提示。
 pub const PARTIAL_FAILURE_MESSAGE: &str = "部分 rustup 文件下载失败，请查看文件明细";
+
+/// 由文件总数、已下载数与失败数推导快照状态。
+///
+/// 只要仍有文件未下载且没有失败项，快照必须保持待下载状态；
+/// 只有全部选中文件下载完成才能标记为成功，避免同步过程中短暂误报成功。
+pub(crate) fn resolve_snapshot_status(total: i64, downloaded: i64, failed: i64) -> i32 {
+    if failed > 0 {
+        SNAPSHOT_STATUS_FAILED
+    } else if downloaded < total {
+        SNAPSHOT_STATUS_PENDING
+    } else {
+        SNAPSHOT_STATUS_SUCCESS
+    }
+}
 
 /// rustup 制品登记服务。
 #[derive(Debug, Clone)]
@@ -263,11 +279,7 @@ impl RustupArtifactRegistryService {
                     }
                 }
                 let now = cratestack_common::time::now().fixed_offset();
-                let status = if failed_files > 0 {
-                    SNAPSHOT_STATUS_FAILED
-                } else {
-                    SNAPSHOT_STATUS_SUCCESS
-                };
+                let status = resolve_snapshot_status(total_files, downloaded_files, failed_files);
                 let mut active = rustup_snapshot::ActiveModel {
                     id: Set(snapshot.id),
                     total_files: Set(total_files),
@@ -284,7 +296,7 @@ impl RustupArtifactRegistryService {
                     updated_at: Set(now),
                     ..Default::default()
                 };
-                if failed_files == 0 && downloaded_files > 0 {
+                if status == SNAPSHOT_STATUS_SUCCESS && downloaded_files > 0 {
                     active.release_status = Set(Some(RELEASE_STATUS_READY));
                 }
                 active.update(txn).await.map_err(map_db_error)?;
@@ -339,5 +351,13 @@ mod tests {
             slash_path(std::path::Path::new("rustup/dist-cache/dist/a.toml")),
             "rustup/dist-cache/dist/a.toml"
         );
+    }
+
+    #[test]
+    fn snapshot_status_waits_for_all_downloads() {
+        assert_eq!(resolve_snapshot_status(2, 1, 0), SNAPSHOT_STATUS_PENDING);
+        assert_eq!(resolve_snapshot_status(2, 2, 0), SNAPSHOT_STATUS_SUCCESS);
+        assert_eq!(resolve_snapshot_status(2, 1, 1), SNAPSHOT_STATUS_FAILED);
+        assert_eq!(resolve_snapshot_status(0, 0, 0), SNAPSHOT_STATUS_SUCCESS);
     }
 }
