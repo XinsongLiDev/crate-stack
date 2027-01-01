@@ -132,7 +132,13 @@ jobs:
           CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
           CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER: rust-lld
           CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: rust-lld
-        run: cargo build --release --locked -p cratestack-server --target ${{ matrix.target }}
+        run: |
+          if [ "${{ matrix.target }}" = "aarch64-unknown-linux-musl" ]; then
+            # 宿主 musl-tools 只有 x86_64 C 工具链；aarch64 musl 的 C 依赖改用仓库内置 zig 交叉工具链。
+            python3 tools/build.py --target ${{ matrix.target }} --no-package
+          else
+            cargo build --release --locked -p cratestack-server --target ${{ matrix.target }}
+          fi
       - name: 打包
         run: scripts/package.sh ${{ matrix.target }}
       - uses: actions/upload-artifact@v6
@@ -173,7 +179,14 @@ jobs:
       - run: npm ci --prefix web
       - run: npm run build --prefix web
       - name: 构建
-        run: cargo build --release --locked -p cratestack-server --target ${{ matrix.target }}
+        shell: pwsh
+        run: |
+          if ("${{ matrix.target }}" -eq "aarch64-pc-windows-gnullvm") {
+            # runner 自带 LLVM 缺少 MinGW 头文件；ARM64 的 C 依赖改用仓库内置 llvm-mingw 工具链。
+            python tools/build.py --target ${{ matrix.target }} --no-package
+          } else {
+            cargo build --release --locked -p cratestack-server --target ${{ matrix.target }}
+          }
       - name: 打包
         shell: pwsh
         run: ./scripts/package.ps1 ${{ matrix.target }}

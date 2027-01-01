@@ -85,7 +85,7 @@ python3 tools/build.py --all                        # Build and package all targ
 ```
 
 Windows (PowerShell): `.\tools\build.ps1 -Target x86_64-pc-windows-gnu` or `.\tools\build.ps1 -All`.
-Tool versions, sha256, host override rules, and full usage are in [../../../tools/README.en.md](../../../tools/README.en.md). CI (`.github/workflows/release.yml`) still uses each platform runner's native toolchains and does not rely on bootstrap downloads.
+Tool versions, sha256, host override rules, and full usage are in [../../../tools/README.en.md](../../../tools/README.en.md). CI (`.github/workflows/release.yml`) invokes `tools/build.py` for `aarch64-unknown-linux-musl` and `aarch64-pc-windows-gnullvm`, which automatically bootstrap `zig` / `llvm-mingw`; the other targets use each platform runner's native toolchains.
 
 ## Memory Allocator Strategy
 
@@ -170,8 +170,8 @@ The repository has two workflows with identical quality-gate commands:
 | --- | --- | --- | --- |
 | `check` | `ubuntu-24.04` + `postgres:17` service | — | Frontend typecheck / unit tests / build / bundle budget / style and i18n checks, formatting, clippy, full PostgreSQL tests |
 | `sqlite` | `ubuntu-24.04` | — | Full SQLite tests (`CRATESTACK_TEST_BACKEND=sqlite`, each case uses an independent temporary database file) |
-| `build-linux` | `ubuntu-24.04` | 4 Linux targets | Install `gcc-aarch64-linux-gnu` and `musl-tools`; `npm ci` + `npm run build` before `cargo build` |
-| `build-windows` | `windows-2022` | `x86_64-pc-windows-gnu`, `aarch64-pc-windows-gnullvm` | Install Python 3.12 (needed by the packaging script); use the runner's bundled MinGW-w64 and LLVM; `npm ci` + `npm run build` before `cargo build` |
+| `build-linux` | `ubuntu-24.04` | 4 Linux targets | Install `gcc-aarch64-linux-gnu` and `musl-tools`; `aarch64-unknown-linux-musl` uses `tools/build.py` to auto-download `zig` for C dependencies; `npm ci` + `npm run build` before `cargo build` |
+| `build-windows` | `windows-2022` | `x86_64-pc-windows-gnu`, `aarch64-pc-windows-gnullvm` | Install Python 3.12 (needed by the packaging script); `x86_64-pc-windows-gnu` uses the runner's bundled MinGW-w64 and `aarch64-pc-windows-gnullvm` uses `tools/build.py` to auto-download `llvm-mingw`; `npm ci` + `npm run build` before `cargo build` |
 | `publish` | `ubuntu-24.04` | — | Aggregate artifacts, recompute `SHA256SUMS`, publish the Release |
 
 Verification job contents: 0. Frontend quality gate (`npm ci --prefix web`, `npm run typecheck --prefix web`, `npm run test --prefix web` (Vitest), `npm run build --prefix web`, `npm run check:bundle --prefix web` (entry `< 500 KiB`, any chunk `< 1000 KiB`, total entry static dependencies `< 1600 KiB` and gzip `< 500 KiB`), `npm run check:styles --prefix web`, `node scripts/check-i18n-keys.mjs`); 1. `cargo fmt --all --check`; 2. `cargo clippy --workspace --all-targets -- -D warnings`; 3. `cargo test --workspace`: the `check` job runs the PostgreSQL service container and the `sqlite` job runs full SQLite tests; both jobs set `CRATESTACK_TEST_REQUIRE_DB=1`, so tests must fail rather than skip when the database is unavailable or migrations fail.
