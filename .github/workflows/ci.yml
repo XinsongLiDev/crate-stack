@@ -92,16 +92,29 @@ jobs:
           cargo test --workspace --locked --no-fail-fast 2>&1 | Tee-Object -FilePath test-output.txt
           $status = $LASTEXITCODE
           if ($status -ne 0) {
-            $marks = Select-String -Path test-output.txt -Pattern 'FAILED|panicked at|assertion|left:|right:|Error:' | ForEach-Object { $_.Line }
-            $tail = ($marks | Select-Object -Last 80) -join "`n"
-            if ([string]::IsNullOrWhiteSpace($tail)) {
-              $tail = (Get-Content test-output.txt | Select-Object -Last 60) -join "`n"
+            $lines = Get-Content test-output.txt
+            $blocks = New-Object System.Collections.Generic.List[string]
+            for ($i = 0; $i -lt $lines.Count; $i++) {
+              if ($lines[$i] -match 'test result: FAILED|process didn.t exit successfully|STATUS_|has overflowed its stack|error: test failed|error: 1 target failed|panicked at') {
+                $start = [Math]::Max(0, $i - 35)
+                $end = [Math]::Min($lines.Count - 1, $i + 3)
+                $blocks.Add((($lines[$start..$end]) -join "`n"))
+                $i = $end
+              }
             }
-            if ($tail.Length -gt 3500) {
-              $tail = $tail.Substring($tail.Length - 3500)
+            if ($blocks.Count -eq 0) {
+              $blocks.Add(((Get-Content test-output.txt | Select-Object -Last 60) -join "`n"))
             }
-            $tail = $tail.Replace('%', '%25').Replace("`r", '').Replace("`n", '%0A')
-            Write-Output "::error title=Windows workspace tests failed::$tail"
+            $index = 1
+            foreach ($block in ($blocks | Select-Object -First 8)) {
+              $text = $block
+              if ($text.Length -gt 3200) {
+                $text = $text.Substring($text.Length - 3200)
+              }
+              $text = $text.Replace('%', '%25').Replace("`r", '').Replace("`n", '%0A')
+              Write-Output "::error title=Windows tests failed (block $index/8)::$text"
+              $index++
+            }
             exit $status
           }
         env:
