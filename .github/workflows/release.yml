@@ -12,6 +12,9 @@ on:
 env:
   CARGO_TERM_COLOR: always
 
+permissions:
+  contents: read
+
 jobs:
   # 质量门：格式化、clippy、全量测试（PostgreSQL 17 service 容器）。
   check:
@@ -28,13 +31,13 @@ jobs:
           --health-cmd pg_isready --health-interval 10s
           --health-timeout 5s --health-retries 5
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: 1.99.0
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           node-version: 22
           cache: npm
@@ -59,7 +62,7 @@ jobs:
   sqlite:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: 1.99.0
@@ -74,7 +77,7 @@ jobs:
   windows:
     runs-on: windows-2022
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: 1.99.0
@@ -104,7 +107,7 @@ jobs:
             linker: rust-lld
             musl: "1"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: 1.99.0
@@ -117,7 +120,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y gcc-aarch64-linux-gnu musl-tools
       # 前端产物在编译期由 crates/cratestack-api/build.rs 打进二进制，必须在 cargo build 之前生成。
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           node-version: 22
           cache: npm
@@ -132,7 +135,7 @@ jobs:
         run: cargo build --release --locked -p cratestack-server --target ${{ matrix.target }}
       - name: 打包
         run: scripts/package.sh ${{ matrix.target }}
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: dist-${{ matrix.target }}
           path: dist/*.tar.gz
@@ -149,9 +152,9 @@ jobs:
           - target: x86_64-pc-windows-gnu
           - target: aarch64-pc-windows-gnullvm
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       # 打包脚本 scripts/package.py 需要 Python 3.9+ 标准库。
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
       - uses: dtolnay/rust-toolchain@master
@@ -162,7 +165,7 @@ jobs:
         with:
           key: ${{ matrix.target }}
       # 前端产物在编译期由 crates/cratestack-api/build.rs 打进二进制，必须在 cargo build 之前生成。
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           node-version: 22
           cache: npm
@@ -174,7 +177,7 @@ jobs:
       - name: 打包
         shell: pwsh
         run: ./scripts/package.ps1 ${{ matrix.target }}
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: dist-${{ matrix.target }}
           path: dist/*.zip
@@ -183,9 +186,11 @@ jobs:
   publish:
     needs: [build-linux, build-windows]
     runs-on: ubuntu-24.04
+    permissions:
+      contents: write
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v7
         with:
           path: dist
           merge-multiple: true
@@ -194,7 +199,7 @@ jobs:
           cd dist
           sha256sum $(ls -1 *.tar.gz *.zip | sort) > SHA256SUMS
           cat SHA256SUMS
-      - uses: softprops/action-gh-release@v2
+      - uses: softprops/action-gh-release@v3.1.1
         with:
           files: |
             dist/*.tar.gz
