@@ -41,6 +41,7 @@ logs/
 
 # IDE
 .idea/
+.openidea/
 .vscode/
 *.iml
 
