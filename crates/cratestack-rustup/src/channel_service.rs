@@ -316,7 +316,7 @@ impl RustupChannelService {
                                 ..Default::default()
                             },
                         )
-                        .try_insert()
+                        .on_conflict_do_nothing_on([rustup_channel_pointer::Column::Channel])
                         .exec(txn)
                         .await
                         .map_err(map_db_error)?;
