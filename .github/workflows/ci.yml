@@ -89,10 +89,17 @@ jobs:
       - name: Run workspace tests
         shell: pwsh
         run: |
-          cargo test --workspace --locked 2>&1 | Tee-Object -FilePath test-output.txt
+          cargo test --workspace --locked --no-fail-fast 2>&1 | Tee-Object -FilePath test-output.txt
           $status = $LASTEXITCODE
           if ($status -ne 0) {
-            $tail = (Get-Content test-output.txt | Select-Object -Last 140 | Out-String)
+            $marks = Select-String -Path test-output.txt -Pattern 'FAILED|panicked at|assertion|left:|right:|Error:' | ForEach-Object { $_.Line }
+            $tail = ($marks | Select-Object -Last 80) -join "`n"
+            if ([string]::IsNullOrWhiteSpace($tail)) {
+              $tail = (Get-Content test-output.txt | Select-Object -Last 60) -join "`n"
+            }
+            if ($tail.Length -gt 3500) {
+              $tail = $tail.Substring($tail.Length - 3500)
+            }
             $tail = $tail.Replace('%', '%25').Replace("`r", '').Replace("`n", '%0A')
             Write-Output "::error title=Windows workspace tests failed::$tail"
             exit $status
@@ -101,3 +108,9 @@ jobs:
           CRATESTACK_TEST_BACKEND: sqlite
           CRATESTACK_MIGRATIONS_DIR: ${{ github.workspace }}/migrations
           CRATESTACK_TEST_REQUIRE_DB: "1"
+      - name: Upload Windows test output
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-test-output
+          path: test-output.txt
