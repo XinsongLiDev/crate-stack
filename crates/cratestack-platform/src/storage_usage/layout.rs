@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use cratestack_infra::{FilesystemSpace, filesystem_space, simplify_platform_path};
+use cratestack_infra::{FilesystemSpace, filesystem_space, path_is_within, simplify_platform_path};
 
 use super::{
     CARGO_DIRECTORY, EXPORT_DIRECTORY, IMPORT_DIRECTORY, INBOX_DIRECTORY, LOGS_KEY,
@@ -56,7 +56,7 @@ pub(super) fn inspect_layout(root: &Path, inbox: &Path, logs: &Path) -> Director
         if seen.iter().any(|existing| existing == &path) {
             continue;
         }
-        let external = !path_is_within(&path, &root);
+        let external = !path_is_within(&root, &path);
         let exists = path.is_dir();
         seen.push(path.clone());
         dirs.push(LayoutDir {
@@ -99,23 +99,76 @@ pub(super) fn display_path(path: &Path) -> String {
 /// 不因路径规范化中断。最后经 `simplify_platform_path` 统一平台形式（`dunce::simplified`
 /// 加 `\\?\UNC\` 策略归一），非 Windows 为 no-op。
 pub(super) fn absolutize(path: &Path) -> PathBuf {
-    let resolved = match dunce::canonicalize(path) {
-        Ok(resolved) => resolved,
-        Err(_) => std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf()),
-    };
+    if let Ok(resolved) = dunce::canonicalize(path) {
+        return simplify_platform_path(&resolved);
+    }
+    let absolute = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    let resolved = canonicalize_with_missing_tail(&absolute).unwrap_or(absolute);
     simplify_platform_path(&resolved)
 }
 
-/// 判断 `path` 是否位于 `root` 下（Windows 盘符与目录大小写不敏感）。
-fn path_is_within(path: &Path, root: &Path) -> bool {
-    #[cfg(windows)]
-    {
-        let path = path.to_string_lossy().to_ascii_lowercase();
-        let root = root.to_string_lossy().to_ascii_lowercase();
-        return Path::new(&path).starts_with(Path::new(&root));
+/// 对尚未创建的路径，规范化最近的已存在祖先并拼接缺失的尾部。
+///
+/// 这样 Windows 的 8.3 短名、符号链接与大小写别名会在根目录与子目录上得到
+/// 一致的解析结果，避免 `root` 已规范化而 `logs` 等未创建目录仍保留别名，
+/// 导致 `external` 误判。
+fn canonicalize_with_missing_tail(path: &Path) -> Option<PathBuf> {
+    let mut suffix: Vec<&std::ffi::OsStr> = Vec::new();
+    let mut current = path;
+    loop {
+        if let Ok(mut resolved) = dunce::canonicalize(current) {
+            for part in suffix.iter().rev() {
+                resolved.push(part);
+            }
+            return Some(resolved);
+        }
+        let name = current.file_name()?;
+        suffix.push(name);
+        current = current.parent()?;
     }
-    #[cfg(not(windows))]
-    {
-        path.starts_with(root)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_root(label: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!(
+            "cratestack-layout-{label}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|value| value.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&root).expect("创建测试目录失败");
+        root
+    }
+
+    #[test]
+    fn absolutize_resolves_existing_ancestor_for_missing_path() {
+        let root = temp_root("absolutize");
+        let canonical_root =
+            simplify_platform_path(&dunce::canonicalize(&root).expect("规范化测试根目录失败"));
+        let missing = root.join("logs").join("nested");
+        assert_eq!(
+            absolutize(&missing),
+            canonical_root.join("logs").join("nested")
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn inspect_layout_marks_missing_log_dir_inside_root() {
+        let root = temp_root("layout");
+        let layout = inspect_layout(&root, &root.join("import-inbox"), &root.join("logs"));
+        let logs = layout
+            .dirs
+            .iter()
+            .find(|entry| entry.key == LOGS_KEY)
+            .expect("缺少 logs 条目");
+        assert!(!logs.exists);
+        assert!(!logs.external);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

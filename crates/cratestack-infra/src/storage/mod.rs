@@ -518,7 +518,7 @@ fn verify_no_symlink_escape(root: &Path, target: &Path) -> Result<(), AppError> 
 ///
 /// 使用与 `storage_relative_slash_path` 相同的跨平台分量比较，避免 Windows
 /// 上的 verbatim 前缀与盘符大小写导致 `Path::starts_with` 误判。
-fn path_is_within(root: &Path, path: &Path) -> bool {
+pub fn path_is_within(root: &Path, path: &Path) -> bool {
     let (Some(root), Some(path)) = (absolute_for_compare(root), absolute_for_compare(path)) else {
         return false;
     };
