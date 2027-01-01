@@ -434,7 +434,31 @@ fn absolute_for_compare(path: &Path) -> Option<PathBuf> {
     } else {
         std::env::current_dir().ok()?.join(path)
     };
-    Some(simplify_platform_path(&normalize(&base)))
+    let normalized = normalize(&base);
+    #[cfg(windows)]
+    {
+        return Some(comparison_platform_path(&normalized));
+    }
+    #[cfg(not(windows))]
+    {
+        Some(normalized)
+    }
+}
+
+/// 比较路径时去掉 Windows verbatim 前缀，不依赖路径长度。
+///
+/// `dunce::simplified` 只会在路径长度安全时去掉 `\\\\?\\`；长路径在比较时
+/// 仍带前缀，会与普通形式的 `root` 被误判为不同位置，因此比较前统一剥离。
+#[cfg(windows)]
+fn comparison_platform_path(path: &Path) -> PathBuf {
+    let text = path.to_string_lossy();
+    if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+        return normalize(Path::new(&format!(r"\\{rest}")));
+    }
+    if let Some(rest) = text.strip_prefix(r"\\?\") {
+        return normalize(Path::new(rest));
+    }
+    path.to_path_buf()
 }
 
 /// 把路径统一为便于跨平台比较的简化形式，不访问文件系统。
@@ -787,13 +811,18 @@ mod tests {
     fn rejects_windows_unsafe_storage_paths_cross_platform() {
         let root = temp_root("windows-unsafe");
         let storage = LocalStorage::new(&root, false);
-        for relative in [
+        let mut unsafe_paths = vec![
             "cargo/con/index",
             "cargo/aux/file.txt",
             "cargo/tail./a",
             "cargo/a:b",
-            "cargo\\hosted\\a",
-        ] {
+        ];
+        // Windows 上反斜杠是原生分隔符，会先被 Path 解析为多段并在 StorageRelativePath
+        // 中归一为 `/`；非 Windows 上它属于单个路径段里的非法字符。
+        if cfg!(not(windows)) {
+            unsafe_paths.push("cargo\\hosted\\a");
+        }
+        for relative in unsafe_paths {
             let error = storage
                 .resolve(Path::new(relative))
                 .expect_err("应拒绝 Windows 不安全路径");
@@ -802,6 +831,13 @@ mod tests {
                 ErrorCode::CargoExportFileNameInvalid,
                 "{relative}"
             );
+        }
+        #[cfg(windows)]
+        {
+            let resolved = storage
+                .resolve(Path::new("cargo\\hosted\\a"))
+                .expect("Windows 原生分隔符路径应可解析");
+            assert!(resolved.ends_with(Path::new("cargo").join("hosted").join("a")));
         }
         let _ = fs::remove_dir_all(&root);
     }
@@ -904,6 +940,23 @@ mod tests {
             b"long-path-payload"
         );
         storage.remove(&relative).expect("删除长路径失败");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn paths_equal_ignores_verbatim_prefix_for_long_windows_paths() {
+        let root = temp_root("compare-long");
+        let mut relative = PathBuf::from("cargo").join("hosted");
+        for _ in 0..16 {
+            relative.push("segment-abcdefghij");
+        }
+        relative.push("payload.bin");
+        let normal = root.join(&relative);
+        let verbatim = io_path(&normal);
+        assert!(normal.to_string_lossy().len() > 240);
+        assert!(verbatim.to_string_lossy().starts_with(r"\\?\"));
+        assert!(paths_equal(&normal, &verbatim));
         let _ = fs::remove_dir_all(&root);
     }
 

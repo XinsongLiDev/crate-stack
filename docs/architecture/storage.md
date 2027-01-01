@@ -6,10 +6,10 @@
 
 ## 根与解析
 
-- 根目录由配置 `storage.root` 指定，默认 `./data`。`LocalStorage::new` 把相对根按当前工作目录绝对化并调用 `path-clean 1.0.1` 的 `path_clean::clean()` 做纯词法归一（不访问文件系统）；Windows 下比较时先用 `dunce::simplified` 在路径可安全表达且不超过 260 字符时去掉 verbatim 前缀，`\\?\UNC\` 由 `simplify_platform_path` 归一为 `\\`，且大小写不敏感。
-- 所有相对路径相对于存储根解析：`StorageRelativePath::from_path` 校验并归一为 `/` 分隔相对路径，`to_path(&root)` 按当前平台分隔符拼接并做词法归一。解析前先做跨平台路径段校验，再确认结果落在根目录内；绝对路径、`..` 段、符号链接逃逸或非法路径段返回 `40003`（400）。数据库只保存归一后的 `/` 相对路径；Windows 上新增写入的缓存/存储路径即为小写，Linux 写入的历史记录按原大小写保留。
+- 根目录由配置 `storage.root` 指定，默认 `./data`。`LocalStorage::new` 把相对根按当前工作目录绝对化并调用 `path-clean 1.0.1` 的 `path_clean::clean()` 做纯词法归一（不访问文件系统）；Windows 下路径相等与包含判断统一经 `comparison_platform_path` 无条件剥离 `\\?\` 前缀（`\\?\UNC\` 归一为 `\\`），不受路径长度限制，且大小写不敏感；`simplify_platform_path` 保留给展示与其他调用方，只在 `dunce::simplified` 判定可安全表达且不超过 260 字符时去前缀。
+- 所有相对路径相对于存储根解析：`StorageRelativePath::from_path` 校验并归一为 `/` 分隔相对路径，`to_path(&root)` 按当前平台分隔符拼接并做词法归一。解析前先做跨平台路径段校验，再确认结果落在根目录内；绝对路径、`..` 段、符号链接逃逸或非法路径段返回 `40003`（400）。Windows 上 `Path` 中的反斜杠按原生分隔符拆段后归一为 `/` 并接受，非 Windows 上反斜杠是非法路径段字符而被拒绝。数据库只保存归一后的 `/` 相对路径；Windows 上新增写入的缓存/存储路径即为小写，Linux 写入的历史记录按原大小写保留。
 - Windows 上相对路径普通路径段在构造 `StorageRelativePath` 时统一转小写（`normalize_platform_relative_path` / `normalize_platform_slash_path`），避免大小写不敏感文件系统出现同一文件多个缓存键/存储别名；非 Windows 保留原始大小写。代理缓存请求的 `cache_path` 与 `cache_key()` 在 Windows 上同样小写，但 `upstream_path` 与重写后的客户端 URL 始终保留上游原始大小写（rustup dist 用 `dist_relative_path` 生成 URL、`dist_cache_path` 生成缓存键）。
-- Windows 实际文件系统访问统一经 `io_path`：简化后的绝对路径长度超过 `240` 时，盘符路径转为 `\\?\<盘符与路径>`，UNC 路径转为 `\\?\UNC\<服务器与共享>`；符号链接逃逸检查对 `io_path` 结果调用 `dunce::canonicalize`，再按平台大小写不敏感的分量比较（`path_is_within`）确认仍在根目录内。
+- Windows 实际文件系统访问统一经 `io_path`：简化后的绝对路径长度超过 `240` 时，盘符路径转为 `\\?\<盘符与路径>`，UNC 路径转为 `\\?\UNC\<服务器与共享>`；符号链接逃逸检查对 `io_path` 结果调用 `dunce::canonicalize`，再按平台大小写不敏感的分量比较（`path_is_within`，比较时剥离长度无关的 verbatim 前缀）确认仍在根目录内。
 - 临时目录固定为 `<root>/tmp`，跨设备移动时先写 tmp 再原子重命名：rename 返回 `CrossesDevices` 时改为在目标目录内建唯一暂存名（`upload-staging-<pid>-<nanos>[-<序号>].tmp`）复制内容并 `sync_all`，再 rename 到目标并删除源临时文件，目标路径不会出现半成品。临时文件一律用 `create_new(true)` 创建（重名时追加序号重试，最多 32 次），绝不截断已有文件。大小或 SHA-256 不一致返回 `50201`（502），源文件不是普通文件返回 `40003`（400）。
 
 ## 目录结构
@@ -109,7 +109,7 @@ data/
 | `save_file(rel, source)` / `save_file_verified(rel, source, known, sha256)` | 复制本地普通文件，边拷贝边算摘要；源不是普通文件返回 `40003`；verified 版本校验期望摘要，`known` 给出已算好的 `FileDigest` 时复用，不再重复读源文件 |
 | `exists(&Path)` / `remove(&Path)` | 判断存在、删除；删除不存在视为成功 |
 
-`StoredObject { relative_path, size, sha256 }` 中 `sha256` 为小写十六进制，`relative_path` 为存储根下的相对路径（不保存绝对路径）。`cratestack_infra::storage::storage_relative_slash_path(path, root)` 把绝对文件路径映射为存储根下的 `/` 相对路径（校验越界、非法段与非 UTF-8，失败返回 `None`）；`paths_equal(left, right)` 按平台语义比较两个路径（绝对化、`path_clean::clean` 后经 `simplify_platform_path` 简化：Windows 下 `dunce::simplified` 安全去 verbatim 前缀、`\\?\UNC\` 归一为 `\\` 并忽略大小写）。从 DB 读取 `storage_path` 或从磁盘路径回写数据库的模块都必须先经过这两个 helper 归一，不得直接拼接或保存原始绝对路径。写入失败会删除临时文件，不留半成品。`fsync = true` 时在重命名前 `sync_all`（包括复用已知摘要的 `save_file_verified` 路径）；跨设备回退路径的暂存文件总在 rename 前 `sync_all`。`collect_files` / `collect_files_with_depth` 遍历失败时不静默丢弃：每个失败条目输出一条 `warn` 日志并跳过，最后再输出一条带 `skipped` 计数的 `warn` 汇总。
+`StoredObject { relative_path, size, sha256 }` 中 `sha256` 为小写十六进制，`relative_path` 为存储根下的相对路径（不保存绝对路径）。`cratestack_infra::storage::storage_relative_slash_path(path, root)` 把绝对文件路径映射为存储根下的 `/` 相对路径（校验越界、非法段与非 UTF-8，失败返回 `None`）；`paths_equal(left, right)` 按平台语义比较两个路径（绝对化、`path_clean::clean` 后经 `comparison_platform_path` 归一：Windows 下无论路径长短都去掉 `\\?\` 前缀、`\\?\UNC\` 归一为 `\\` 并忽略大小写）。从 DB 读取 `storage_path` 或从磁盘路径回写数据库的模块都必须先经过这两个 helper 归一，不得直接拼接或保存原始绝对路径。写入失败会删除临时文件，不留半成品。`fsync = true` 时在重命名前 `sync_all`（包括复用已知摘要的 `save_file_verified` 路径）；跨设备回退路径的暂存文件总在 rename 前 `sync_all`。`collect_files` / `collect_files_with_depth` 遍历失败时不静默丢弃：每个失败条目输出一条 `warn` 日志并跳过，最后再输出一条带 `skipped` 计数的 `warn` 汇总。
 
 `cratestack-infra::storage::digest` 是仓库内唯一的「读文件算摘要」实现，其余 crate 的 `file_digest` / `sha256_file` 一律委托到这里：`digest_file(&Path) -> FileDigest` 顺序读一遍同时得到 `size` 与 `sha256`；`sha256_file(&Path) -> String` 只取 `sha256`；`HashingWriter<W: Write>` 包装写入器边写边统计 `size` 与 `sha256`（`finish()` 交还内层写入器与统计结果，刷盘与 fsync 由调用方决定）；`copy_with_digest(reader, writer)` 按 `DIGEST_BUFFER_SIZE`（1 MiB）搬运并算摘要，返回 `(writer, size, sha256)`；`copy_stream(reader, writer)` 同上但不算摘要，用于「摘要已由调用方算好」的纯搬运。缓冲统一 `DIGEST_BUFFER_SIZE = 1 MiB`，`storage/mod.rs` 的写缓冲 `WRITE_BUFFER_SIZE` 取同一量级；不用 `std::io::copy` 的默认 8 KiB 缓冲（大文件下系统调用次数放大两个数量级）。`AppState::storage()` 暴露按配置构造的 `LocalStorage`，业务域禁止自行拼接存储路径。
 
