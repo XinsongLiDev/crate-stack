@@ -630,7 +630,7 @@ pub fn compress_expired(
         let modified = modified(&source)
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default();
-        if let Err(error) = File::open(&temp).and_then(|file| {
+        if let Err(error) = OpenOptions::new().write(true).open(&temp).and_then(|file| {
             file.set_times(
                 FileTimes::new()
                     .set_accessed(UNIX_EPOCH + modified)
@@ -882,7 +882,9 @@ mod tests {
             let path = log_path(dir.path(), base, i, compressed);
             fs::write(&path, vec![b'x'; 10]).unwrap();
             let time = UNIX_EPOCH + Duration::from_secs(u64::from(i));
-            File::open(&path)
+            OpenOptions::new()
+                .write(true)
+                .open(&path)
                 .unwrap()
                 .set_times(FileTimes::new().set_modified(time))
                 .unwrap();
@@ -991,11 +993,15 @@ mod tests {
         let active = log_path(dir.path(), today, 1, false);
         fs::write(&older, vec![b'x'; 10]).unwrap();
         fs::write(&active, vec![b'y'; 10]).unwrap();
-        File::open(&older)
+        OpenOptions::new()
+            .write(true)
+            .open(&older)
             .unwrap()
             .set_times(FileTimes::new().set_modified(UNIX_EPOCH + Duration::from_secs(1)))
             .unwrap();
-        File::open(&active)
+        OpenOptions::new()
+            .write(true)
+            .open(&active)
             .unwrap()
             .set_times(FileTimes::new().set_modified(UNIX_EPOCH + Duration::from_secs(2)))
             .unwrap();
