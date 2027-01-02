@@ -5,16 +5,19 @@
 //! 管理端认证在其后，失败时同样携带 requestId。
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use axum::Router;
 use axum::extract::DefaultBodyLimit;
+use axum::extract::Request;
+use axum::http::{Method, StatusCode};
+use axum::middleware::Next;
+use axum::response::Response;
 use cratestack_cargo::{MAX_CRATE_BYTES, MAX_METADATA_BYTES};
 use cratestack_platform::AdminAuth;
 use tower_http::catch_panic::CatchPanicLayer;
 use tower_http::cors::{AllowHeaders, AllowMethods, AllowOrigin, CorsLayer};
-use tower_http::trace::{DefaultOnResponse, MakeSpan, TraceLayer};
-use tracing::{Level, Span};
+use tracing::Instrument as _;
 
 use crate::auth::AdminAuthLayer;
 use crate::error;
@@ -61,6 +64,12 @@ pub const GLOBAL_TIMEOUT_EXCLUDED_PREFIXES: [&str; 9] = [
     RUSTUP_METADATA_CHECK_PATH,
     CARGO_PROTOCOL_PREFIX,
 ];
+
+/// 成功只读请求也不记录的耗时阈值（毫秒）。
+///
+/// 静态资源、会话检查与轮询 GET 即使成功也频繁发生；只有超过该阈值的慢请求
+/// 才值得写入访问日志，供定位慢接口使用。
+const ACCESS_LOG_SLOW_THRESHOLD_MS: u64 = 3_000;
 
 /// 保证该状态的后台任务处理器已注册。
 ///
@@ -241,35 +250,66 @@ pub fn with_configured_layers(
         None => router,
     };
     router
-        .layer(
-            TraceLayer::new_for_http()
-                .make_span_with(RequestIdMakeSpan)
-                .on_response(DefaultOnResponse::new().level(Level::INFO)),
-        )
+        .layer(axum::middleware::from_fn(access_log))
         .layer(RequestIdLayer)
 }
 
-/// 访问日志 span：复用请求链路 ID 中间件写入的 `RequestId` 扩展。
+/// 判断一条已完成的请求是否需要写访问日志。
 ///
-/// 该层必须位于 `RequestIdLayer` 之内，扩展尚未写入时退化为空值 `-`。
-#[derive(Debug, Clone, Copy, Default)]
-struct RequestIdMakeSpan;
-
-impl<B> MakeSpan<B> for RequestIdMakeSpan {
-    fn make_span(&mut self, request: &axum::http::Request<B>) -> Span {
-        let request_id = request
-            .extensions()
-            .get::<cratestack_common::RequestId>()
-            .map(cratestack_common::RequestId::as_str)
-            .unwrap_or("-");
-        tracing::info_span!(
-            "http",
-            method = %request.method(),
-            uri = %request.uri(),
-            version = ?request.version(),
-            request_id = %request_id
-        )
+/// - 4xx/5xx 失败请求始终记录，便于排查异常；
+/// - 成功写请求（非 `GET`/`HEAD`/`OPTIONS`）记录，保留操作轨迹；
+/// - 成功只读请求默认静默，只记录耗时达到阈值的慢请求。
+fn should_log_access(method: &Method, status: StatusCode, latency_ms: u64) -> bool {
+    if status.is_client_error() || status.is_server_error() {
+        return true;
     }
+    !matches!(method, &Method::GET | &Method::HEAD | &Method::OPTIONS)
+        || latency_ms >= ACCESS_LOG_SLOW_THRESHOLD_MS
+}
+
+/// 访问日志中间件：复用请求链路 ID 并按下发规则仅记录有价值的请求。
+///
+/// 必须位于 `RequestIdLayer` 之内，扩展尚未写入时退化为空值 `-`。
+async fn access_log(request: Request, next: Next) -> Response {
+    let method = request.method().clone();
+    let uri = request.uri().clone();
+    let version = request.version();
+    let request_id = request
+        .extensions()
+        .get::<cratestack_common::RequestId>()
+        .map(cratestack_common::RequestId::as_str)
+        .unwrap_or("-")
+        .to_owned();
+    let span = tracing::info_span!(
+        "http",
+        method = %method,
+        uri = %uri,
+        version = ?version,
+        request_id = %request_id
+    );
+    let started = Instant::now();
+    let response = next.run(request).instrument(span.clone()).await;
+    let latency_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+    let status = response.status();
+    if should_log_access(&method, status, latency_ms) {
+        let _entered = span.enter();
+        if status.is_client_error() || status.is_server_error() {
+            tracing::warn!(
+                status = status.as_u16(),
+                latency_ms,
+                request_id = %request_id,
+                "请求处理完成"
+            );
+        } else {
+            tracing::info!(
+                status = status.as_u16(),
+                latency_ms,
+                request_id = %request_id,
+                "请求处理完成"
+            );
+        }
+    }
+    response
 }
 
 /// 按配置构造 CORS 层；白名单为空时不启用。
@@ -384,6 +424,37 @@ mod tests {
         config.local_scan.sync_request_timeout_ms = 0;
         let state = AppState::new(config);
         assert!(local_scan_timeout_layer(&state).is_none());
+    }
+
+    #[test]
+    fn access_log_skips_successful_reads_and_keeps_failures_writes_and_slow_reads() {
+        assert!(!should_log_access(&Method::GET, StatusCode::OK, 10));
+        assert!(!should_log_access(
+            &Method::GET,
+            StatusCode::NOT_MODIFIED,
+            10
+        ));
+        assert!(!should_log_access(&Method::GET, StatusCode::OK, 2_999));
+        assert!(!should_log_access(&Method::HEAD, StatusCode::OK, 10));
+        assert!(!should_log_access(
+            &Method::OPTIONS,
+            StatusCode::NO_CONTENT,
+            10
+        ));
+
+        assert!(should_log_access(&Method::GET, StatusCode::OK, 3_000));
+        assert!(should_log_access(&Method::POST, StatusCode::OK, 10));
+        assert!(should_log_access(
+            &Method::DELETE,
+            StatusCode::NO_CONTENT,
+            10
+        ));
+        assert!(should_log_access(&Method::GET, StatusCode::NOT_FOUND, 1));
+        assert!(should_log_access(
+            &Method::GET,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            1
+        ));
     }
 
     #[tokio::test]

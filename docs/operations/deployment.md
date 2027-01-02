@@ -195,7 +195,7 @@ curl -sSI http://127.0.0.1:18090/api/rustup/dist/channel-rust-stable.toml
 ## 日志
 
 - 输出格式由 `[logging].format` 控制：`plain`（默认，纯文本）或 `json`（结构化 JSON，字段至少含 `timestamp`、`level`、`target`、`request_id`、`message`），同时作用于 stdout 与文件日志，可由 `CRATESTACK_LOGGING__FORMAT` 覆盖。
-- 每个请求输出一条访问日志（`tower_http::trace::TraceLayer`，`INFO` 级别），含 `method`、`uri`、`status`、`latency`；请求超过 `server.request_timeout_ms` 时返回 `408` + `40801` 并输出 `warn` 级别日志「请求处理超时」。
+- 访问日志按需输出：4xx/5xx 失败请求与成功写请求（非 `GET`/`HEAD`/`OPTIONS`）记录一条日志，成功只读请求仅在耗时达到 3000 毫秒时记录；成功的静态资源、会话检查与轮询 `GET` 默认不写日志。日志含 `method`、`uri`、`status`、`latency_ms` 与 `request_id`，失败请求为 `WARN`，其余为 `INFO`；请求超过 `server.request_timeout_ms` 时返回 `408` + `40801` 并输出 `warn` 级别日志「请求处理超时」。
 - 时间戳与文件日期时区由 `[logging].timezone` 控制，默认 `Asia/Shanghai`（北京时间，UTC+08:00），可由 `CRATESTACK_LOGGING__TIMEZONE` 覆盖；支持 IANA 时区名（自动处理夏令时）、`UTC`、`local` 与固定偏移 `±HH:MM` / `±HHMM`。时间戳输出带偏移的 RFC 3339，文件按配置时区的自然日切分。
 - 文件日志与滚动由 `[logging]` 配置段控制，默认写入 `./logs/cratestack-YYYY-MM-DD[.N].log`：单文件超过 `max_file_size`（默认 50MiB）时滚动序号，跨天生成新文件；超过 `archive_after_days`（默认 15 天）的非空日志打包为 `.gz` 并保留原修改时间，空文件不归档；目录总量超过 `max_total_size`（默认 1GiB）时按时间升序删除最旧文件、同刻优先删除压缩包。`file_enabled = false` 可关闭文件日志，`console_enabled`（默认 `true`）控制是否同时输出到 stdout，两者相互独立、可任意组合，都为 `false` 时不输出任何日志。stdout 通道保留 ANSI 颜色（`NO_COLOR` 环境变量可关闭），文件通道始终为纯文本；`GET /api/system/logs/{file_name}` 直接按 UTF-8 有损解码返回。`cleanup_interval_ms`（默认 1 小时）必须在 0 以上。文件日志采用独立后台线程异步写盘：tracing 事件在调用线程上只做格式化并按行入队（有界队列 16384 行，写满时丢弃并计数并记一条 `warn`），写盘、滚动与每批 flush 由 `cratestack-log-writer` 线程完成，不阻塞 async 线程；进程退出前释放全部前端句柄后写线程会把余下缓冲 flush 落盘。字节配置支持自适应单位，详见 [../protocols/config.md](../protocols/config.md)。
 - 禁止输出 token、密码、Cookie 原文；敏感字段统一脱敏为 `***`。

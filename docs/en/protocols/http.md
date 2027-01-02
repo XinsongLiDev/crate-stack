@@ -49,6 +49,7 @@ Failure responses use the same structure; the HTTP status is the error code's de
 - The ID is injected into the response body `requestId` and the response header `X-Request-Id`, and written into the `tracing` span for log correlation; it is present in all unified JSON responses, including authentication failures, rate limiting, and parse failures.
 - Requests rejected by `Json` / `Query` / `Path` extractors are converted to the project error model: admin endpoints return a unified `ApiResult` (error code `40008`, preserving the original 4xx status such as 400/413/415/422, with `requestId` matching the header); Cargo protocol endpoints return native `{"errors":[{"detail":"..."}]}` and preserve the original status; Axum's plain-text 400/415/422 responses are no longer exposed directly.
 - Middleware order: requestId → access log → CORS → authentication → routing.
+- Access logs are emitted on demand: 4xx/5xx failures and successful write requests (non-`GET`/`HEAD`/`OPTIONS`) each emit one log line; successful read-only requests are logged only when latency reaches 3000 milliseconds, so successful static assets, session checks, and polling `GET` requests no longer flood the log. Log fields include `method`, `uri`, `status`, `latency_ms`, and `request_id`.
 - CORS is disabled by default; when browser cross-origin access is needed, configure an explicit origin allowlist in `[server.cors].allowed_origins` (see [config.md](config.md)); wildcards and permissive configurations are forbidden.
 
 ## File downloads

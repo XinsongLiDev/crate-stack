@@ -49,6 +49,7 @@
 - 该 ID 注入响应体 `requestId` 与响应头 `X-Request-Id`，写入 `tracing` span 供日志关联；在认证失败、限流、解析失败等所有统一 JSON 响应中携带。
 - `Json` / `Query` / `Path` 等提取器拒绝的请求统一转换为项目错误模型：管理端接口返回统一 `ApiResult`（错误码 `40008`，保留原始 4xx 状态码如 400/413/415/422，`requestId` 与响应头一致）；Cargo 协议接口返回原生 `{"errors":[{"detail":"..."}]}` 并保留原始状态码；不再直接暴露 Axum 纯文本 400/415/422 响应。
 - 中间件顺序：requestId → 访问日志 → CORS → 认证 → 路由。
+- 访问日志按需输出：4xx/5xx 失败请求与成功写请求（非 `GET`/`HEAD`/`OPTIONS`）记录一条日志，成功只读请求仅在耗时达到 3000 毫秒时记录；成功的静态资源、会话检查与轮询 `GET` 不写入，避免日志膨胀。日志字段含 `method`、`uri`、`status`、`latency_ms` 与 `request_id`。
 - CORS 默认关闭；需要浏览器跨域时在 `[server.cors].allowed_origins` 显式配置来源白名单（见 [config.md](config.md)），禁止通配符或 permissive 配置。
 
 ## 文件下载
