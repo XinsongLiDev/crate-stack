@@ -155,9 +155,10 @@ mod tests {
         assert!(config.logging.file_enabled);
         assert!(config.logging.console_enabled);
         assert_eq!(config.database.url, "sqlite://data/cratestack.db");
-        assert_eq!(config.database.max_connections, 20);
-        assert_eq!(config.database.min_connections, 8);
+        assert_eq!(config.database.max_connections, 8);
+        assert_eq!(config.database.min_connections, 1);
         assert_eq!(config.database.acquire_timeout_ms, 3_000);
+        assert_eq!(config.local_scan.sha256_parallelism, 4);
         assert_eq!(config.storage.root, PathBuf::from("./data"));
         assert!(!config.storage.fsync);
         assert_eq!(config.deployment.mode, DeploymentMode::Auto);

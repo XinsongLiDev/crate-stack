@@ -94,13 +94,13 @@ url = "sqlite://data/cratestack.db"
 # username = "cratestack"
 # Environment variable: CRATESTACK_DATABASE__PASSWORD
 # password = "cratestack"
-# Maximum connection pool size. Default 20; allowed a positive number (0 fails validation at startup).
-# Recommendation: 4 to 8 for SQLite (single-file writes are serialized, a larger pool only increases lock contention); keep 20 for PostgreSQL.
+# Maximum connection pool size. Default 8; allowed a positive number (0 fails validation at startup).
+# Recommendation: keep 4 to 8 for SQLite (single-file writes are serialized, a larger pool only increases lock contention); set 20 for PostgreSQL with multiple instances or high concurrency.
 # Environment variable: CRATESTACK_DATABASE__MAX_CONNECTIONS
-max_connections = 20
-# Minimum connection pool size. Default 8; allowed a non-negative integer not greater than max_connections.
-# Recommendation: keep 8; under SQLite it is forced to 1 during connection setup. Environment variable: CRATESTACK_DATABASE__MIN_CONNECTIONS
-min_connections = 8
+max_connections = 8
+# Minimum connection pool size. Default 1; allowed a non-negative integer not greater than max_connections.
+# Recommendation: keep 1 for SQLite (forced to 1 during connection setup); set 8 for PostgreSQL. Environment variable: CRATESTACK_DATABASE__MIN_CONNECTIONS
+min_connections = 1
 # Connection acquire timeout (ms). Default 3000; allowed a positive number, also used as SQLite busy_timeout.
 # Recommendation: keep 3000. Environment variable: CRATESTACK_DATABASE__ACQUIRE_TIMEOUT_MS
 acquire_timeout_ms = 3000
@@ -250,9 +250,9 @@ max_files_per_run = -1
 # Scan lease TTL (ms). Default 86400000 (24 hours); allowed a positive number (0 fails validation at startup).
 # Recommendation: keep 86400000.
 lease_ttl_ms = 86400000
-# SHA-256 parallelism. Default -1 (automatic); allowed -1 or 1..=32 (any other value including 0 fails validation at startup).
-# Recommendation: keep -1.
-sha256_parallelism = -1
+# SHA-256 parallelism. Default 4 (bounds concurrent hashing and blocking threads to control peak memory); allowed -1 (automatic, derived from CPU cores) or 1..=32 (any other value including 0 fails validation at startup).
+# Recommendation: keep 4; on high-core hosts -1 may expand blocking threads and resident memory, so monitor the process.
+sha256_parallelism = 4
 # Whether to enable the SHA-256 mtime cache. Default true; allowed true/false.
 # Recommendation: keep true (unchanged files skip recomputation).
 sha256_mtime_cache_enabled = true

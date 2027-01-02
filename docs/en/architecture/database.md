@@ -45,8 +45,8 @@ There are two mutually exclusive ways to write the account: **inline** `url = "p
 | `database.url` | `postgres://` connection string (userinfo may be omitted) | `sqlite://<path>` |
 | `database.username` | Optional, external username, overrides the inline value in `url` | Not supported; startup fails if set |
 | `database.password` | Optional, external password, overrides the inline value in `url` | Not supported; startup fails if set |
-| `database.max_connections` | Connection pool upper limit, default 20 | Connection pool upper limit, default 20; 4 to 8 recommended |
-| `database.min_connections` | Default 8 | Forced to normalize to 1 |
+| `database.max_connections` | Connection pool upper limit, default config 8; 20 recommended for PostgreSQL | Connection pool upper limit, default config 8; 4 to 8 recommended |
+| `database.min_connections` | Default config 1; 8 recommended for PostgreSQL | Forced to normalize to 1 |
 | `database.acquire_timeout_ms` | Connection acquisition timeout, default 3000 | Connection acquisition timeout, default 3000, also used as `busy_timeout` |
 | `search_path` | Fixed `public` | Not set (SQLite has no schema concept) |
 | Logging | `sqlx_logging(false)` | `sqlx_logging(false)` |

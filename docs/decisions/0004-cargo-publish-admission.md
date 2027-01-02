@@ -8,11 +8,11 @@
 ## 背景
 
 - 同一 crate 不同版本并发发布：`uk_crate_version_registry_name_semver` 唯一索引保证版本唯一；concurrent owner 登记与 artifact 登记均以 `ON CONFLICT DO NOTHING` 幂等处理重复 sha256。
-- 1w+ 并发提交：每个 publish 需多次数据库往返（认证、权限、查重、事务写入）与两次阻塞线程池任务（解压 Cargo.toml、落盘 SHA-256），而数据库连接池默认 20 条连接、获取超时 3 秒；无准入控制时第 21 个并发请求起排队，超时后返回 500。批量发布还会使 registry 级索引缓存反复整体失效，命中率坍塌。
+- 1w+ 并发提交：每个 publish 需多次数据库往返（认证、权限、查重、事务写入）与两次阻塞线程池任务（解压 Cargo.toml、落盘 SHA-256），而数据库连接池默认配置 8 条连接（PostgreSQL 推荐 20）、获取超时 3 秒；无准入控制时第 9 个并发请求起排队，超时后返回 500。批量发布还会使 registry 级索引缓存反复整体失效，命中率坍塌。
 
 ## 决策
 
-1. 进程级准入：`AppState` 持有 `Arc<Semaphore>`，许可数为 `database.max_connections` 的 60%（向下取整，至少 1；默认 20 连接时为 12）；publish handler 在解析请求体前尝试获取许可，获取不到立即返回 HTTP 429 与错误码 `42901`。
+1. 进程级准入：`AppState` 持有 `Arc<Semaphore>`，许可数为 `database.max_connections` 的 60%（向下取整，至少 1；默认 8 连接时为 4，PostgreSQL 推荐 20 连接时为 12）；publish handler 在解析请求体前尝试获取许可，获取不到立即返回 HTTP 429 与错误码 `42901`。
 2. 闸门为进程级，多实例部署各自独立计数；不引入分布式限流组件。
 3. sparse index 缓存按 crate 精确失效：`invalidate_crate(registry, crate)` 只删除 `{registry}:{index_path}` 条目；publish 与 yank 走精确失效，只有索引重建仍全量失效。
 4. `42901`（HTTP 429）为稳定错误码，同步 `docs/protocols/errors.md` 与 `crates/cratestack-common/src/error/code.rs` 的目录测试。

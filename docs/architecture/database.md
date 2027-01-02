@@ -45,8 +45,8 @@ SQLite 通过 `bundled` 静态编译，构建与运行都不依赖系统 `libsql
 | `database.url` | `postgres://` 连接串（可省略 userinfo） | `sqlite://<路径>` |
 | `database.username` | 可选，外置用户名，覆盖 `url` 内联值 | 不支持，设置后启动即失败 |
 | `database.password` | 可选，外置口令，覆盖 `url` 内联值 | 不支持，设置后启动即失败 |
-| `database.max_connections` | 连接池上限，默认 20 | 连接池上限，默认 20；建议 4 到 8 |
-| `database.min_connections` | 默认 8 | 强制规整为 1 |
+| `database.max_connections` | 连接池上限，默认配置 8；PostgreSQL 建议 20 | 连接池上限，默认配置 8；建议 4 到 8 |
+| `database.min_connections` | 默认配置 1；PostgreSQL 建议 8 | 强制规整为 1 |
 | `database.acquire_timeout_ms` | 取连接超时，默认 3000 | 取连接超时，默认 3000，同时作为 `busy_timeout` |
 | `search_path` | 固定 `public` | 不设置（SQLite 无 schema 概念） |
 | 日志 | `sqlx_logging(false)` | `sqlx_logging(false)` |

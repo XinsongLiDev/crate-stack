@@ -160,7 +160,7 @@ pub struct LocalScanConfig {
     pub max_files_per_run: i64,
     /// 扫描租约有效期，默认 86400000 ms（24 小时）。
     pub lease_ttl_ms: u64,
-    /// SHA-256 并行度，-1 表示自动，默认 -1。
+    /// SHA-256 并行度，-1 表示自动，默认 4。
     pub sha256_parallelism: i64,
     /// 是否启用 SHA-256 的 mtime 缓存，默认 true。
     pub sha256_mtime_cache_enabled: bool,
@@ -178,7 +178,7 @@ impl Default for LocalScanConfig {
             stable_quiet_period_ms: 3_000,
             max_files_per_run: -1,
             lease_ttl_ms: 86_400_000,
-            sha256_parallelism: -1,
+            sha256_parallelism: 4,
             sha256_mtime_cache_enabled: true,
             batch_update_size: 500,
         }

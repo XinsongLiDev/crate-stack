@@ -93,13 +93,13 @@ url = "sqlite://data/cratestack.db"
 # username = "cratestack"
 # 环境变量：CRATESTACK_DATABASE__PASSWORD
 # password = "cratestack"
-# 连接池最大连接数。默认 20；可选正数（0 会在启动时校验失败）。
-# 推荐：SQLite 用 4 到 8（单文件写入串行，池子过大只会增加锁竞争）；PostgreSQL 保持 20。
+# 连接池最大连接数。默认 8；可选正数（0 会在启动时校验失败）。
+# 推荐：SQLite 保持 4 到 8（单文件写入串行，池子过大只会增加锁竞争）；PostgreSQL 多实例或高并发部署设为 20。
 # 环境变量：CRATESTACK_DATABASE__MAX_CONNECTIONS
-max_connections = 20
-# 连接池最小连接数。默认 8；可选非负整数且不得大于 max_connections。
-# 推荐：保持 8；SQLite 下连接阶段强制规整为 1。环境变量：CRATESTACK_DATABASE__MIN_CONNECTIONS
-min_connections = 8
+max_connections = 8
+# 连接池最小连接数。默认 1；可选非负整数且不得大于 max_connections。
+# 推荐：SQLite 保持 1（连接阶段会强制规整为 1）；PostgreSQL 可设为 8。环境变量：CRATESTACK_DATABASE__MIN_CONNECTIONS
+min_connections = 1
 # 获取连接超时（毫秒）。默认 3000；可选正数，同时作为 SQLite 的 busy_timeout。
 # 推荐：保持 3000。环境变量：CRATESTACK_DATABASE__ACQUIRE_TIMEOUT_MS
 acquire_timeout_ms = 3000
@@ -249,9 +249,9 @@ max_files_per_run = -1
 # 扫描租约有效期（毫秒）。默认 86400000（24 小时）；可选正数（0 会在启动时校验失败）。
 # 推荐：保持 86400000。
 lease_ttl_ms = 86400000
-# SHA-256 并行度。默认 -1（自动）；可选 -1 或 1..=32（其他值含 0 会在启动时校验失败）。
-# 推荐：保持 -1。
-sha256_parallelism = -1
+# SHA-256 并行度。默认 4（限制并发哈希与阻塞线程数，控制峰值内存）；可选 -1（自动，按 CPU 核数推导）或 1..=32（其他值含 0 会在启动时校验失败）。
+# 推荐：保持 4；高核数主机设为 -1 可能放大阻塞线程与内存常驻，需配合运行监控。
+sha256_parallelism = 4
 # 是否启用 SHA-256 的 mtime 缓存。默认 true；可选 true/false。
 # 推荐：保持 true（未变更文件跳过重复计算）。
 sha256_mtime_cache_enabled = true

@@ -397,8 +397,8 @@ impl Default for DatabaseConfig {
             url: "sqlite://data/cratestack.db".to_owned(),
             username: None,
             password: None,
-            max_connections: 20,
-            min_connections: 8,
+            max_connections: 8,
+            min_connections: 1,
             acquire_timeout_ms: 3_000,
         }
     }
