@@ -267,6 +267,140 @@ async fn cache_hit_refreshes_last_accessed_at_and_survives_cleanup() {
     assert_eq!(cache_rows(&all_rows(&database).await), 1);
 }
 
+#[tokio::test]
+async fn index_files_by_sha256_batches_cache_writes_and_refreshes_access() {
+    let Some((database, root)) = prepare().await else {
+        return;
+    };
+    let config = LocalScanConfig {
+        sha256_parallelism: 4,
+        ..Default::default()
+    };
+    let service = Sha256MtimeCache::new(database.clone(), &config).with_storage_root(root.clone());
+    let mut files = Vec::new();
+    for index in 0..12 {
+        let file = root.join(format!("batch-{index}.crate"));
+        write_file(&file, format!("batch-content-{index}").as_bytes());
+        files.push(file);
+    }
+    let first = service
+        .index_files_by_sha256(&files, true)
+        .await
+        .expect("批量写入缓存");
+    assert_eq!(first.len(), 12);
+    assert_eq!(cache_rows(&all_rows(&database).await), 12);
+
+    // 回拨全部访问时间，并篡改 batch-0 的摘要但保持 mtime/size 不变。
+    let old_access = TEST_NOW_MS - 2 * 60 * 60 * 1000;
+    for row in all_rows(&database).await {
+        let mut active: sha256_mtime_cache::ActiveModel = row.into();
+        active.last_accessed_at = Set(old_access);
+        active.update(&database).await.expect("回拨访问时间");
+    }
+    let row = Sha256CacheEntity::find()
+        .filter(sha256_mtime_cache::Column::FilePath.eq("batch-0.crate"))
+        .one(&database)
+        .await
+        .expect("查询缓存")
+        .expect("batch-0 缓存行");
+    let mut tampered: sha256_mtime_cache::ActiveModel = row.into();
+    tampered.sha256 = Set("d".repeat(64));
+    tampered.last_accessed_at = Set(old_access);
+    tampered.update(&database).await.expect("篡改 batch-0 摘要");
+
+    let clock = cratestack_common::time::Clock::new(|| {
+        DateTime::from_timestamp_millis(TEST_NOW_MS).expect("固定毫秒时间戳必须可转换")
+    });
+    let fresh = Sha256MtimeCache::new(database.clone(), &config)
+        .with_storage_root(root.clone())
+        .with_clock(clock);
+    let reused = fresh
+        .index_files_by_sha256(&files, false)
+        .await
+        .expect("批量命中数据库缓存");
+    assert_eq!(reused.len(), 12);
+    assert_eq!(
+        reused.get(&"d".repeat(64)),
+        Some(&files[0]),
+        "内存为空时应复用数据库缓存摘要"
+    );
+    let rows = all_rows(&database).await;
+    assert_eq!(rows.len(), 12, "dry-run 命中不应写入新缓存行");
+    assert!(
+        rows.iter().all(|row| row.last_accessed_at == TEST_NOW_MS),
+        "批量命中应按批刷新全部访问时间"
+    );
+    let tampered_row = rows
+        .iter()
+        .find(|row| row.file_path == "batch-0.crate")
+        .expect("batch-0 缓存行");
+    assert_eq!(
+        tampered_row.sha256,
+        "d".repeat(64),
+        "dry-run 不应覆盖缓存中的摘要"
+    );
+}
+
+#[tokio::test]
+async fn index_files_by_sha256_dry_run_does_not_write_cache() {
+    let Some((database, root)) = prepare().await else {
+        return;
+    };
+    let config = LocalScanConfig {
+        sha256_parallelism: 4,
+        ..Default::default()
+    };
+    let service = Sha256MtimeCache::new(database.clone(), &config).with_storage_root(root.clone());
+    let mut files = Vec::new();
+    for index in 0..12 {
+        let file = root.join(format!("dry-batch-{index}.crate"));
+        write_file(&file, format!("dry-content-{index}").as_bytes());
+        files.push(file);
+    }
+    let index = service
+        .index_files_by_sha256(&files, false)
+        .await
+        .expect("批量预检索引");
+    assert_eq!(index.len(), 12);
+    assert_eq!(cache_rows(&all_rows(&database).await), 0);
+
+    service
+        .index_files_by_sha256(&files, true)
+        .await
+        .expect("批量正式索引");
+    assert_eq!(cache_rows(&all_rows(&database).await), 12);
+}
+
+#[tokio::test]
+async fn index_files_by_sha256_deduplicates_cache_rows_for_repeated_paths() {
+    let Some((database, root)) = prepare().await else {
+        return;
+    };
+    let config = LocalScanConfig {
+        sha256_parallelism: 4,
+        ..Default::default()
+    };
+    let service = Sha256MtimeCache::new(database.clone(), &config).with_storage_root(root.clone());
+    let mut files = Vec::new();
+    for index in 0..10 {
+        let file = root.join(format!("repeat-{index}.crate"));
+        write_file(&file, format!("repeat-content-{index}").as_bytes());
+        files.push(file);
+    }
+    files.push(files[0].clone());
+    files.push(files[1].clone());
+    let index = service
+        .index_files_by_sha256(&files, true)
+        .await
+        .expect("重复路径批量索引");
+    assert_eq!(index.len(), 10);
+    assert_eq!(
+        cache_rows(&all_rows(&database).await),
+        10,
+        "重复路径不能产生重复缓存行或 upsert 冲突"
+    );
+}
+
 #[test]
 fn local() {
     assert_eq!(parallelism_for(-1, 8), 7);

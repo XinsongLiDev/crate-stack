@@ -2,7 +2,8 @@
 //!
 //! `Sha256ComputeService`：本地扫描需要反复计算文件摘要，命中
 //! `sha256_mtime_cache` 中「mtime + size 都未变」的记录时直接复用旧摘要，避免
-//! 重复读盘；同时提供并行索引能力，把「路径 → 摘要」的映射计算分摊到多个阻塞线程。
+//! 重复读盘；批量索引使用固定数量的阻塞 worker 计算摘要，并按批合并缓存读写与
+//! 访问时间刷新，避免逐文件 `spawn_blocking` 抖动阻塞线程池。
 //!
 //! 语义约定：
 //! - 预检（dryRun）路径必须传 `write_cache = false`，不得污染缓存；
@@ -12,6 +13,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::UNIX_EPOCH;
 
 use moka::policy::EvictionPolicy;
@@ -42,6 +44,12 @@ pub const CACHE_CLEANUP_DELAY_MS: i64 = 24 * 60 * 60 * 1000;
 const SHA256_CLEANUP_BATCH: u64 = 500;
 /// 命中缓存时回写访问时间的最小间隔，避免每次读取都写数据库。
 const CACHE_TOUCH_INTERVAL_MS: i64 = 60 * 60 * 1000;
+/// 批量读取缓存键的单批数量。
+const CACHE_READ_BATCH: usize = 500;
+/// 批量刷新访问时间的单批数量。
+const CACHE_TOUCH_BATCH: usize = 500;
+/// 批量 upsert 缓存的单批行数；每行 5 个绑定参数，控制在旧版 SQLite 999 参数上限内。
+const CACHE_WRITE_BATCH: usize = 100;
 
 /// 探测缓存条目。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -50,6 +58,45 @@ struct CachedDigest {
     size_bytes: i64,
     sha256: String,
     last_accessed_at: i64,
+}
+
+#[derive(Debug, Clone, Default)]
+struct FileProbe {
+    keys: Option<(String, String)>,
+    signature: Option<(i64, i64)>,
+    memory_digest: Option<String>,
+    touch: Option<CachedDigest>,
+}
+
+#[derive(Debug)]
+struct ProbeTask {
+    index: usize,
+    path: PathBuf,
+    db_key: String,
+    memory_key: String,
+}
+
+#[derive(Debug, Default)]
+struct ProbeFields {
+    signature: Option<(i64, i64)>,
+    memory_digest: Option<String>,
+    touch: Option<CachedDigest>,
+}
+
+#[derive(Debug)]
+struct TouchTarget {
+    db_key: String,
+    memory_key: String,
+    cached: CachedDigest,
+}
+
+#[derive(Debug)]
+struct CacheWrite {
+    db_key: String,
+    memory_key: String,
+    mtime: i64,
+    size_bytes: i64,
+    sha256: String,
 }
 
 /// 构建按最近最少使用策略淘汰的内存缓存。
@@ -197,37 +244,307 @@ impl Sha256MtimeCache {
         files: &[PathBuf],
         write_cache: bool,
     ) -> Result<HashMap<String, PathBuf>, AppError> {
-        let parallelism = self.resolve_parallelism();
-        if parallelism <= 1 || files.len() < PARALLEL_MIN_FILES {
-            let mut index = HashMap::with_capacity(files.len());
-            for file in files {
-                let digest = self.sha256(file, write_cache).await?;
-                index.entry(digest).or_insert_with(|| file.clone());
+        if files.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let now = self.clock.now().timestamp_millis();
+        let probes = self.probe_files(files, now).await?;
+
+        let mut digests: Vec<Option<String>> = vec![None; files.len()];
+        let mut touch_targets: Vec<TouchTarget> = Vec::new();
+        let mut lookup_keys: Vec<String> = Vec::new();
+        for (index, probe) in probes.iter().enumerate() {
+            if let Some(digest) = &probe.memory_digest {
+                digests[index] = Some(digest.clone());
             }
-            return Ok(index);
+            let Some((db_key, memory_key)) = &probe.keys else {
+                continue;
+            };
+            if let Some(cached) = &probe.touch {
+                touch_targets.push(TouchTarget {
+                    db_key: db_key.clone(),
+                    memory_key: memory_key.clone(),
+                    cached: cached.clone(),
+                });
+            }
+            if probe.signature.is_some() && digests[index].is_none() {
+                lookup_keys.push(db_key.clone());
+            }
         }
-        let semaphore = Arc::new(tokio::sync::Semaphore::new(parallelism));
-        let mut handles = Vec::with_capacity(files.len());
-        for file in files {
-            let file = file.clone();
-            let service = self.clone();
-            let permit_source = Arc::clone(&semaphore);
-            handles.push(tokio::spawn(async move {
-                let permit = permit_source
-                    .acquire_owned()
-                    .await
-                    .map_err(|_| AppError::new(ErrorCode::InternalError))?;
-                let digest = service.sha256(&file, write_cache).await?;
-                drop(permit);
-                Ok::<String, AppError>(digest)
-            }));
+
+        if !lookup_keys.is_empty() {
+            lookup_keys.sort();
+            lookup_keys.dedup();
+            let cached_rows = self.load_cache_rows(&lookup_keys).await;
+            for (index, probe) in probes.iter().enumerate() {
+                if digests[index].is_some() {
+                    continue;
+                }
+                let Some((db_key, memory_key)) = &probe.keys else {
+                    continue;
+                };
+                let Some((mtime, size_bytes)) = probe.signature else {
+                    continue;
+                };
+                let Some(cached) = cached_rows.get(db_key).cloned() else {
+                    continue;
+                };
+                let matched = cached.mtime == mtime && cached.size_bytes == size_bytes;
+                self.memory_put(memory_key.clone(), cached.clone());
+                if matched {
+                    digests[index] = Some(cached.sha256.clone());
+                    if now.saturating_sub(cached.last_accessed_at) >= CACHE_TOUCH_INTERVAL_MS {
+                        touch_targets.push(TouchTarget {
+                            db_key: db_key.clone(),
+                            memory_key: memory_key.clone(),
+                            cached,
+                        });
+                    }
+                }
+            }
         }
+
+        let mut miss_indices = Vec::new();
+        let mut miss_paths = Vec::new();
+        for (index, digest) in digests.iter().enumerate() {
+            if digest.is_none() {
+                miss_indices.push(index);
+                miss_paths.push(files[index].clone());
+            }
+        }
+        if !miss_paths.is_empty() {
+            let computed = hash_files_in_workers(&miss_paths, self.resolve_parallelism()).await?;
+            for (miss_index, digest) in miss_indices.iter().copied().zip(computed) {
+                digests[miss_index] = Some(digest);
+            }
+        }
+
+        if !touch_targets.is_empty() {
+            self.touch_last_accessed_batch(touch_targets, now).await;
+        }
+
+        if write_cache && self.enabled {
+            let mut cache_writes: HashMap<String, CacheWrite> = HashMap::new();
+            for &index in &miss_indices {
+                let Some(digest) = digests[index].as_deref() else {
+                    continue;
+                };
+                let Some((db_key, memory_key)) = probes[index].keys.as_ref() else {
+                    continue;
+                };
+                let Some((mtime, size_bytes)) = probes[index].signature else {
+                    continue;
+                };
+                cache_writes
+                    .entry(db_key.clone())
+                    .or_insert_with(|| CacheWrite {
+                        db_key: db_key.clone(),
+                        memory_key: memory_key.clone(),
+                        mtime,
+                        size_bytes,
+                        sha256: digest.to_owned(),
+                    });
+            }
+            if !cache_writes.is_empty() {
+                let mut writes: Vec<CacheWrite> = cache_writes.into_values().collect();
+                writes.sort_by(|left, right| left.db_key.cmp(&right.db_key));
+                self.write_cache_rows(&writes, now).await;
+            }
+        }
+
         let mut index = HashMap::with_capacity(files.len());
-        for (file, handle) in files.iter().zip(handles) {
-            let digest = handle.await.map_err(join_error)??;
-            index.entry(digest).or_insert_with(|| file.clone());
+        for (file_index, file) in files.iter().enumerate() {
+            let Some(digest) = digests[file_index].as_deref() else {
+                return Err(AppError::new(ErrorCode::InternalError));
+            };
+            index
+                .entry(digest.to_owned())
+                .or_insert_with(|| file.clone());
         }
         Ok(index)
+    }
+
+    async fn probe_files(&self, files: &[PathBuf], now: i64) -> Result<Vec<FileProbe>, AppError> {
+        let mut probes = vec![FileProbe::default(); files.len()];
+        if !self.enabled {
+            return Ok(probes);
+        }
+        let mut tasks = Vec::new();
+        for (index, file) in files.iter().enumerate() {
+            if let Some((db_key, memory_key)) = self.cache_keys(file) {
+                tasks.push(ProbeTask {
+                    index,
+                    path: file.clone(),
+                    db_key,
+                    memory_key,
+                });
+            }
+        }
+        if tasks.is_empty() {
+            return Ok(probes);
+        }
+        let worker_count = self.resolve_parallelism().min(tasks.len()).max(1);
+        let tasks = Arc::new(tasks);
+        let next = Arc::new(AtomicUsize::new(0));
+        let memory = self.memory.clone();
+        let mut handles = Vec::with_capacity(worker_count);
+        for _ in 0..worker_count {
+            let tasks = Arc::clone(&tasks);
+            let next = Arc::clone(&next);
+            let memory = memory.clone();
+            handles.push(tokio::task::spawn_blocking(move || {
+                let mut outcomes = Vec::new();
+                loop {
+                    let task_index = next.fetch_add(1, Ordering::Relaxed);
+                    if task_index >= tasks.len() {
+                        break;
+                    }
+                    let task = &tasks[task_index];
+                    let fields = probe_file(&memory, &task.path, &task.memory_key, now);
+                    outcomes.push((
+                        task.index,
+                        task.db_key.clone(),
+                        task.memory_key.clone(),
+                        fields,
+                    ));
+                }
+                outcomes
+            }));
+        }
+        type ProbeSlot = Option<(String, String, Result<ProbeFields, AppError>)>;
+        let mut slots: Vec<ProbeSlot> = (0..files.len()).map(|_| None).collect();
+        let mut join_failure: Option<AppError> = None;
+        for handle in handles {
+            match handle.await {
+                Ok(outcomes) => {
+                    for (index, db_key, memory_key, fields) in outcomes {
+                        slots[index] = Some((db_key, memory_key, fields));
+                    }
+                }
+                Err(error) => {
+                    if join_failure.is_none() {
+                        join_failure = Some(join_error(error));
+                    }
+                }
+            }
+        }
+        if let Some(error) = join_failure {
+            return Err(error);
+        }
+        for (index, slot) in slots.into_iter().enumerate() {
+            let Some((db_key, memory_key, fields)) = slot else {
+                continue;
+            };
+            let fields = fields?;
+            probes[index] = FileProbe {
+                keys: Some((db_key, memory_key)),
+                signature: fields.signature,
+                memory_digest: fields.memory_digest,
+                touch: fields.touch,
+            };
+        }
+        Ok(probes)
+    }
+
+    async fn load_cache_rows(&self, keys: &[String]) -> HashMap<String, CachedDigest> {
+        let mut cached_rows = HashMap::new();
+        for chunk in keys.chunks(CACHE_READ_BATCH) {
+            let queried = Sha256CacheEntity::find()
+                .filter(Column::FilePath.is_in(chunk.to_vec()))
+                .all(&self.db)
+                .await;
+            match queried {
+                Ok(rows) => {
+                    for row in rows {
+                        cached_rows.insert(
+                            row.file_path.clone(),
+                            CachedDigest {
+                                mtime: row.mtime,
+                                size_bytes: row.size_bytes,
+                                sha256: row.sha256,
+                                last_accessed_at: row.last_accessed_at,
+                            },
+                        );
+                    }
+                }
+                Err(error) => {
+                    tracing::warn!(error = %error, "SHA-256 缓存读取失败，跳过缓存命中");
+                }
+            }
+        }
+        cached_rows
+    }
+
+    async fn touch_last_accessed_batch(&self, targets: Vec<TouchTarget>, now: i64) {
+        let mut by_key: HashMap<String, TouchTarget> = HashMap::new();
+        for target in targets {
+            by_key.entry(target.db_key.clone()).or_insert(target);
+        }
+        let mut targets: Vec<TouchTarget> = by_key.into_values().collect();
+        targets.sort_by(|left, right| left.db_key.cmp(&right.db_key));
+        let cutoff = now - CACHE_TOUCH_INTERVAL_MS;
+        for chunk in targets.chunks(CACHE_TOUCH_BATCH) {
+            let keys: Vec<String> = chunk.iter().map(|target| target.db_key.clone()).collect();
+            let updated = Sha256CacheEntity::update_many()
+                .col_expr(Column::LastAccessedAt, Expr::value(now))
+                .filter(Column::FilePath.is_in(keys))
+                .filter(Column::LastAccessedAt.lt(cutoff))
+                .exec(&self.db)
+                .await;
+            if let Err(error) = updated {
+                tracing::warn!(error = %error, "SHA-256 缓存访问时间刷新失败，已跳过");
+                continue;
+            }
+            for target in chunk {
+                let mut refreshed = target.cached.clone();
+                refreshed.last_accessed_at = now;
+                self.memory_put(target.memory_key.clone(), refreshed);
+            }
+        }
+    }
+
+    async fn write_cache_rows(&self, writes: &[CacheWrite], now: i64) {
+        for chunk in writes.chunks(CACHE_WRITE_BATCH) {
+            let models: Vec<sha256_mtime_cache::ActiveModel> = chunk
+                .iter()
+                .map(|write| sha256_mtime_cache::ActiveModel {
+                    file_path: Set(write.db_key.clone()),
+                    mtime: Set(write.mtime),
+                    size_bytes: Set(write.size_bytes),
+                    sha256: Set(write.sha256.clone()),
+                    last_accessed_at: Set(now),
+                    ..Default::default()
+                })
+                .collect();
+            let written = Sha256CacheEntity::insert_many(models)
+                .on_conflict(
+                    OnConflict::column(Column::FilePath)
+                        .update_columns([
+                            Column::Mtime,
+                            Column::SizeBytes,
+                            Column::Sha256,
+                            Column::LastAccessedAt,
+                        ])
+                        .to_owned(),
+                )
+                .exec(&self.db)
+                .await;
+            if let Err(error) = written {
+                tracing::warn!(error = %error, "SHA-256 缓存写入失败，已跳过");
+                continue;
+            }
+            for write in chunk {
+                self.memory_put(
+                    write.memory_key.clone(),
+                    CachedDigest {
+                        mtime: write.mtime,
+                        size_bytes: write.size_bytes,
+                        sha256: write.sha256.clone(),
+                        last_accessed_at: now,
+                    },
+                );
+            }
+        }
     }
 
     /// 清理过期缓存记录，返回删除行数。
@@ -460,6 +777,91 @@ async fn compute_sha256(path: &Path) -> Result<String, AppError> {
 /// 同步计算摘要，复用存储层的统一 1 MiB 顺序读取实现。
 fn digest_of(path: &Path) -> Result<String, AppError> {
     cratestack_infra::storage::sha256_file(path)
+}
+
+fn probe_file(
+    memory: &Sha256MemoryCache,
+    path: &Path,
+    memory_key: &str,
+    now: i64,
+) -> Result<ProbeFields, AppError> {
+    let Some((mtime, size_bytes)) = file_signature(path)? else {
+        return Ok(ProbeFields::default());
+    };
+    let mut fields = ProbeFields {
+        signature: Some((mtime, size_bytes)),
+        ..Default::default()
+    };
+    if let Some(cached) = memory.get(memory_key)
+        && cached.mtime == mtime
+        && cached.size_bytes == size_bytes
+    {
+        if now.saturating_sub(cached.last_accessed_at) >= CACHE_TOUCH_INTERVAL_MS {
+            fields.touch = Some(cached.clone());
+        }
+        fields.memory_digest = Some(cached.sha256.clone());
+    }
+    Ok(fields)
+}
+
+/// 用固定数量的阻塞 worker 批量计算摘要；大文件由共享游标动态分配，避免单任务分区倾斜。
+async fn hash_files_in_workers(
+    paths: &[PathBuf],
+    parallelism: usize,
+) -> Result<Vec<String>, AppError> {
+    if paths.is_empty() {
+        return Ok(Vec::new());
+    }
+    let worker_count = if parallelism <= 1 || paths.len() < PARALLEL_MIN_FILES {
+        1
+    } else {
+        parallelism.min(paths.len()).max(1)
+    };
+    let shared_paths = Arc::new(paths.to_vec());
+    let next = Arc::new(AtomicUsize::new(0));
+    let mut handles = Vec::with_capacity(worker_count);
+    for _ in 0..worker_count {
+        let shared_paths = Arc::clone(&shared_paths);
+        let next = Arc::clone(&next);
+        handles.push(tokio::task::spawn_blocking(move || {
+            let mut results = Vec::new();
+            loop {
+                let index = next.fetch_add(1, Ordering::Relaxed);
+                if index >= shared_paths.len() {
+                    break;
+                }
+                let digest = digest_of(&shared_paths[index]);
+                results.push((index, digest));
+            }
+            results
+        }));
+    }
+    let mut results: Vec<Option<Result<String, AppError>>> =
+        (0..paths.len()).map(|_| None).collect();
+    let mut join_failure: Option<AppError> = None;
+    for handle in handles {
+        match handle.await {
+            Ok(worker_results) => {
+                for (index, digest) in worker_results {
+                    results[index] = Some(digest);
+                }
+            }
+            Err(error) => {
+                if join_failure.is_none() {
+                    join_failure = Some(join_error(error));
+                }
+            }
+        }
+    }
+    if let Some(error) = join_failure {
+        return Err(error);
+    }
+    let mut digests = Vec::with_capacity(paths.len());
+    for result in results {
+        let result = result.ok_or_else(|| AppError::new(ErrorCode::InternalError))?;
+        digests.push(result?);
+    }
+    Ok(digests)
 }
 
 fn io_error(error: std::io::Error) -> AppError {

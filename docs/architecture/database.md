@@ -96,7 +96,7 @@ SQLite 建连时固定设置：
 - 写事务内禁止调用会经其它连接写库的辅助服务（如 `Sha256MtimeCache::sha256(write_cache=true)`、Webhook 投递）：SQLite 单写者下外层 `BEGIN IMMEDIATE` 持锁时，内层连接会等到 `busy_timeout` 后退回 `database is locked`（SQLite 5/517），属于同进程自锁。需要读盘算摘要的复用判定在事务外预计算（如 rustup 导入的 `precompute_reusable_digests`）。
 - 写事务内禁止大文件完整性校验、逐文件读盘算 SHA-256 或生成大 manifest 等耗时 I/O：SQLite 唯一写锁会被长时间占用，其它连接在 `busy_timeout` 后报 `database is locked`。这类校验必须在事务外完成，事务内只做短查询、指纹复核与指针写入（`crates/cratestack-rustup/src/channel_service.rs` 的 `prepare_snapshot_ready` / `inspect_snapshot_ready`）。
 - rustup 同步任务的读写路径对 SQLite 繁忙错误做退避重试（`retry_database_busy`，默认 60 次、200ms 起指数退避封顶 2s）；下载进度写入遇到繁忙只记录告警并跳过本次进度，不中断下载；失败状态与包文件状态在同一写事务内更新，避免半更新或永久 `RUNNING` 的孤儿文件；后台统计刷新循环每 30 个周期回收超过 5 分钟未更新的 `RUNNING` 文件重排，启动恢复仍会重置所有 `RUNNING` 任务。
-- `Sha256MtimeCache` 采用单条 upsert 写缓存，读/写数据库失败时降级为 `warn`（读取按未命中、写入跳过），不影响摘要计算结果；持久化键为相对 `storage.root` 的 `/` 路径，构造时通过 `with_storage_root` 注入根目录，内存键附带根目录前缀以隔离多存储实例；历史版本写入的绝对路径记录不再命中，会按未命中重新计算并 upsert 为相对路径。Webhook 抢占在 SQLite 下通过 `transaction_write` 等待写锁，PostgreSQL 保持 `FOR UPDATE SKIP LOCKED`。
+- `Sha256MtimeCache` 单文件 `sha256` 采用单条 upsert 写缓存；批量索引 `index_files_by_sha256` 使用固定数量阻塞 worker 处理整批文件，数据库缓存读取、访问时间刷新与 upsert 分别按 500、500、100 条分批（键去重后再写入）。读/写数据库失败时降级为 `warn`（读取按未命中、写入跳过），不影响摘要计算结果；持久化键为相对 `storage.root` 的 `/` 路径，构造时通过 `with_storage_root` 注入根目录，内存键附带根目录前缀以隔离多存储实例；历史版本写入的绝对路径记录不再命中，会按未命中重新计算并 upsert 为相对路径。Webhook 抢占在 SQLite 下通过 `transaction_write` 等待写锁，PostgreSQL 保持 `FOR UPDATE SKIP LOCKED`。
 - 聚合查询必须显式 `CAST(COALESCE(SUM(...), 0) AS BIGINT)`：PostgreSQL 的 `SUM(bigint)` 返回 `NUMERIC`，不 `CAST` 会在 `i64` 解码处失败；布尔与时间列由实体层统一表达，业务代码不感知后端差异，禁止按后端分支写业务逻辑。
 
 ## 限制
