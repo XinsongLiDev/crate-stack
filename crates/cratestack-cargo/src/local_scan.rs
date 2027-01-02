@@ -25,7 +25,7 @@ use cratestack_infra::entity::local_scan_lease::{
 use cratestack_infra::{LocalStorage, paths_equal, storage_relative_slash_path, transaction_write};
 use cratestack_platform::job::{JobLifecycle, JobQueue, JobStatus, JobTask, JobType, JobView};
 use cratestack_platform::local_scan::{RustupScanDelegate, RustupScanFileType, RustupScanSink};
-use cratestack_platform::sha256_cache::Sha256MtimeCache;
+use cratestack_platform::sha256_cache::{IndexedFileDigest, Sha256MtimeCache};
 use sea_orm::sea_query::Expr;
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, Condition, DatabaseConnection, EntityTrait, QueryFilter,

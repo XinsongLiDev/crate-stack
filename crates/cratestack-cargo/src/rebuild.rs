@@ -165,6 +165,7 @@ struct RebuildState {
     artifacts: ArtifactIndex,
     versions: VersionIndex,
     disk_cache: HashMap<String, DiskCrate>,
+    file_digests: HashMap<String, (String, i64)>,
     writes: PendingWrites,
 }
 
@@ -186,11 +187,29 @@ impl CargoIndexRebuildService {
         &self,
         registry_code: &str,
     ) -> Result<CargoIndexRebuildResponse, AppError> {
+        self.rebuild_inner(registry_code, None).await
+    }
+
+    /// 使用本地扫描已确认的逐文件摘要重建索引，避免再次读取全部 crate 文件计算 SHA-256。
+    pub(crate) async fn rebuild_with_file_digests(
+        &self,
+        registry_code: &str,
+        file_digests: &HashMap<String, (String, i64)>,
+    ) -> Result<CargoIndexRebuildResponse, AppError> {
+        self.rebuild_inner(registry_code, Some(file_digests)).await
+    }
+
+    async fn rebuild_inner(
+        &self,
+        registry_code: &str,
+        file_digests: Option<&HashMap<String, (String, i64)>>,
+    ) -> Result<CargoIndexRebuildResponse, AppError> {
         let registry = normalize_registry_code(registry_code)?;
         // 整表预取制品索引：重建逐文件/逐版本处理，命中内存索引可省掉每行一次查询。
         let mut state = RebuildState {
             artifacts: self.load_artifact_index().await?,
             versions: self.load_version_index(&registry).await?,
+            file_digests: file_digests.cloned().unwrap_or_default(),
             ..Default::default()
         };
 
@@ -276,9 +295,16 @@ impl CargoIndexRebuildService {
         }
         let storage = self.storage.clone();
         let relative_owned = relative.to_owned();
-        let disk = tokio::task::spawn_blocking(move || read_disk_crate(&storage, &relative_owned))
-            .await
-            .map_err(join_error)??;
+        let normalized = normalize_relative_slash_path(relative).ok();
+        let precomputed = normalized
+            .as_deref()
+            .and_then(|value| state.file_digests.get(value))
+            .cloned();
+        let disk = tokio::task::spawn_blocking(move || {
+            read_disk_crate(&storage, &relative_owned, precomputed.as_ref())
+        })
+        .await
+        .map_err(join_error)??;
         let crate_name = CargoIndexPath::parse_crate_name(&disk.metadata.name)?;
         if let Ok(normalized) = normalize_relative_slash_path(relative) {
             state.disk_cache.insert(normalized, disk.clone());
@@ -410,27 +436,37 @@ impl CargoIndexRebuildService {
         artifact: &artifact::Model,
         state: &mut RebuildState,
     ) -> Result<(), AppError> {
-        let RebuildState {
-            stats,
-            versions,
-            writes,
-            ..
-        } = state;
         let pending_key = (
             crate_name.to_owned(),
             uniqueness_key(&disk.metadata.version)?,
         );
+        let existing = state
+            .versions
+            .get(crate_name, &disk.metadata.version)
+            .cloned();
+        let known_record_sha = existing.as_ref().and_then(|record| {
+            let key = normalize_relative_slash_path(&record.storage_path).ok()?;
+            state
+                .file_digests
+                .get(&key)
+                .map(|(sha256, _)| sha256.clone())
+        });
+        let RebuildState { stats, writes, .. } = state;
         if writes.version_keys.contains(&pending_key) {
             stats.skipped_file_count += 1;
             return Ok(());
         }
-        let existing = versions.get(crate_name, &disk.metadata.version).cloned();
         if let Some(record) = existing.as_ref()
             && !record.sha256.eq_ignore_ascii_case(&artifact.sha256)
-            && version_storage_usable(&self.storage, &record.storage_path, &record.sha256)
         {
-            stats.skipped_file_count += 1;
-            return Ok(());
+            let usable = match known_record_sha.as_deref() {
+                Some(sha256) => sha256.eq_ignore_ascii_case(&record.sha256),
+                None => version_storage_usable(&self.storage, &record.storage_path, &record.sha256),
+            };
+            if usable {
+                stats.skipped_file_count += 1;
+                return Ok(());
+            }
         }
         let source = to_crate_version_source(artifact.source);
         let now = cratestack_common::time::now().fixed_offset();
@@ -521,21 +557,27 @@ impl CargoIndexRebuildService {
         let disk = if let Some(cached) = state.disk_cache.get(&normalized).cloned() {
             cached
         } else {
-            let storage = self.storage.clone();
-            let exists = tokio::task::spawn_blocking(move || -> Result<bool, AppError> {
-                let path = storage.resolve(Path::new(&normalized))?;
-                Ok(path.is_file())
-            })
-            .await
-            .map_err(join_error)??;
-            if !exists {
-                return Ok(false);
+            let precomputed = state.file_digests.get(&normalized).cloned();
+            if precomputed.is_none() {
+                let storage = self.storage.clone();
+                let expected = normalized.clone();
+                let exists = tokio::task::spawn_blocking(move || -> Result<bool, AppError> {
+                    let path = storage.resolve(Path::new(&expected))?;
+                    Ok(path.is_file())
+                })
+                .await
+                .map_err(join_error)??;
+                if !exists {
+                    return Ok(false);
+                }
             }
             let storage = self.storage.clone();
             let relative_owned = row.storage_path.trim().to_owned();
-            tokio::task::spawn_blocking(move || read_disk_crate(&storage, &relative_owned))
-                .await
-                .map_err(join_error)??
+            tokio::task::spawn_blocking(move || {
+                read_disk_crate(&storage, &relative_owned, precomputed.as_ref())
+            })
+            .await
+            .map_err(join_error)??
         };
         let crate_name = CargoIndexPath::parse_crate_name(&disk.metadata.name)?;
         if crate_name != row.crate_name || disk.metadata.version != row.crate_version {
@@ -826,7 +868,11 @@ fn scan_roots(registry: &str) -> Vec<PathBuf> {
 }
 
 /// 读取磁盘 crate 文件的元数据、大小与摘要。
-fn read_disk_crate(storage: &LocalStorage, relative: &str) -> Result<DiskCrate, AppError> {
+fn read_disk_crate(
+    storage: &LocalStorage,
+    relative: &str,
+    precomputed: Option<&(String, i64)>,
+) -> Result<DiskCrate, AppError> {
     let normalized = normalize_relative_slash_path(relative).map_err(|error| {
         AppError::with_message(
             ErrorCode::CargoExportFileNameInvalid,
@@ -836,9 +882,14 @@ fn read_disk_crate(storage: &LocalStorage, relative: &str) -> Result<DiskCrate, 
     })?;
     let path = storage.resolve(Path::new(&normalized))?;
     let metadata = manifest::read_metadata(&path)?;
-    let size_bytes = i64::try_from(std::fs::metadata(&path).map_err(io_error)?.len())
-        .map_err(|_| AppError::new(ErrorCode::InternalError))?;
-    let sha256 = sha256_file(&path)?;
+    let (sha256, size_bytes) = match precomputed {
+        Some((sha256, size_bytes)) => (sha256.clone(), *size_bytes),
+        None => {
+            let size_bytes = i64::try_from(std::fs::metadata(&path).map_err(io_error)?.len())
+                .map_err(|_| AppError::new(ErrorCode::InternalError))?;
+            (sha256_file(&path)?, size_bytes)
+        }
+    };
     let file_name = path
         .file_name()
         .and_then(|value| value.to_str())
@@ -1131,6 +1182,58 @@ fn map_db_error(error: sea_orm::DbErr) -> AppError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Write as _;
+
+    fn test_crate_archive(name: &str, version: &str) -> Vec<u8> {
+        let manifest = format!("[package]\nname = \"{name}\"\nversion = \"{version}\"\n");
+        let mut tar_bytes = Vec::new();
+        {
+            let mut builder = tar::Builder::new(&mut tar_bytes);
+            let mut header = tar::Header::new_gnu();
+            header.set_size(manifest.len() as u64);
+            header.set_mode(0o644);
+            header.set_cksum();
+            builder
+                .append_data(
+                    &mut header,
+                    format!("{name}-{version}/Cargo.toml"),
+                    manifest.as_bytes(),
+                )
+                .expect("写入 tar 失败");
+            builder.finish().expect("结束 tar 失败");
+        }
+        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        encoder.write_all(&tar_bytes).expect("写入 gzip 失败");
+        encoder.finish().expect("结束 gzip 失败")
+    }
+
+    #[test]
+    fn read_disk_crate_reuses_precomputed_digest_and_size() {
+        let root = std::env::temp_dir().join(format!(
+            "cratestack-rebuild-digest-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let relative = "cargo/hosted/hosted/demo/0.1.0/demo-0.1.0.crate";
+        let path = root.join(relative);
+        std::fs::create_dir_all(path.parent().expect("crate 目录存在")).expect("创建目录失败");
+        std::fs::write(&path, test_crate_archive("demo", "0.1.0")).expect("写入 crate 失败");
+        let storage = LocalStorage::new(&root, false);
+        let precomputed = ("f".repeat(64), 1234_i64);
+
+        let reused = read_disk_crate(&storage, relative, Some(&precomputed)).expect("读取失败");
+        assert_eq!(reused.metadata.name, "demo");
+        assert_eq!(reused.metadata.version, "0.1.0");
+        assert_eq!(reused.sha256, precomputed.0);
+        assert_eq!(reused.size_bytes, precomputed.1);
+
+        let computed = read_disk_crate(&storage, relative, None).expect("读取失败");
+        assert_ne!(computed.sha256, precomputed.0);
+        assert_eq!(
+            computed.size_bytes,
+            i64::try_from(std::fs::metadata(&path).expect("元数据").len()).expect("大小")
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     fn version_model(yanked: bool) -> crate_version::Model {
         crate_version::Model {

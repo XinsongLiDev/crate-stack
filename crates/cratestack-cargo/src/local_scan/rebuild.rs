@@ -36,7 +36,7 @@ impl LocalScanService {
         let response = accumulator.finish();
         if !request.dry_run() {
             let registries = self.affected_registries(&storage_root).await?;
-            self.refresh_indexes(&registries).await;
+            self.refresh_indexes(&registries, Some(&index)).await;
         }
         Ok(response)
     }
@@ -73,7 +73,7 @@ impl LocalScanService {
             Some(&index),
         )
         .await?;
-        self.reconcile_cargo_storage(&storage_root, &mut accumulator)
+        self.reconcile_cargo_storage(&storage_root, &mut accumulator, Some(&index))
             .await?;
         if let Some(delegate) = self.rustup.as_ref() {
             delegate
@@ -90,7 +90,7 @@ impl LocalScanService {
         let response = accumulator.finish();
         if !request.dry_run() {
             let registries = self.affected_registries(&storage_root).await?;
-            self.refresh_indexes(&registries).await;
+            self.refresh_indexes(&registries, Some(&index)).await;
         }
         Ok(response)
     }
@@ -262,8 +262,13 @@ impl LocalScanService {
             return Ok(());
         };
         let write_cache = !accumulator.dry_run;
-        let sha256 = self.sha256.sha256(path, write_cache).await?;
-        let size_bytes = file_size(path).await;
+        let (sha256, size_bytes) = match index.and_then(|value| value.find_digest_by_path(path)) {
+            Some((sha256, size_bytes)) => (sha256.to_owned(), size_bytes),
+            None => (
+                self.sha256.sha256(path, write_cache).await?,
+                file_size(path).await,
+            ),
+        };
         let file_name = path
             .file_name()
             .and_then(|value| value.to_str())
@@ -500,7 +505,7 @@ impl LocalScanService {
         })
         .await
         .map_err(|error| AppError::new(ErrorCode::InternalError).with_source(error))?;
-        let digests = self.sha256.index_files_by_sha256(&files, !dry_run).await?;
+        let digests = self.sha256.index_file_digests(&files, !dry_run).await?;
         Ok(LocalFileIndex::from_digests(digests))
     }
 
@@ -509,6 +514,7 @@ impl LocalScanService {
         &self,
         storage_root: &Path,
         accumulator: &mut LocalScanAccumulator,
+        index: Option<&LocalFileIndex>,
     ) -> Result<(), AppError> {
         let cargo_root = storage_root.join("cargo");
         if !path_is_dir(&cargo_root).await {
@@ -536,7 +542,7 @@ impl LocalScanService {
                 }
             };
             if let Err(error) = self
-                .reconcile_cargo_crate(&file, &relative, accumulator)
+                .reconcile_cargo_crate(&file, &relative, accumulator, index)
                 .await
             {
                 accumulator.record_failed(relative, LocalScanFileType::CargoCrate, error.message());
@@ -551,10 +557,16 @@ impl LocalScanService {
         file: &Path,
         relative: &str,
         accumulator: &mut LocalScanAccumulator,
+        index: Option<&LocalFileIndex>,
     ) -> Result<(), AppError> {
         let write_cache = !accumulator.dry_run;
-        let sha256 = self.sha256.sha256(file, write_cache).await?;
-        let size_bytes = file_size(file).await;
+        let (sha256, size_bytes) = match index.and_then(|value| value.find_digest_by_path(file)) {
+            Some((sha256, size_bytes)) => (sha256.to_owned(), size_bytes),
+            None => (
+                self.sha256.sha256(file, write_cache).await?,
+                file_size(file).await,
+            ),
+        };
         let existing = ArtifactEntity::find()
             .filter(ArtifactColumn::Kind.eq(ARTIFACT_KIND_CARGO_CRATE))
             .filter(ArtifactColumn::Sha256.eq(sha256.as_str()))

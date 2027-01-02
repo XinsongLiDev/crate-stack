@@ -183,7 +183,7 @@ impl LocalScanService {
         }
         let response = accumulator.finish();
         if !dry_run {
-            self.refresh_indexes(&touched).await;
+            self.refresh_indexes(&touched, None).await;
         }
         Ok(response)
     }
@@ -520,7 +520,11 @@ impl LocalScanService {
     }
 
     /// 刷新受影响的 Cargo 索引。
-    pub(super) async fn refresh_indexes(&self, registries: &[String]) {
+    pub(super) async fn refresh_indexes(
+        &self,
+        registries: &[String],
+        index: Option<&LocalFileIndex>,
+    ) {
         let mut unique: Vec<String> = Vec::new();
         for code in registries {
             let trimmed = code.trim();
@@ -529,12 +533,20 @@ impl LocalScanService {
             }
             unique.push(trimmed.to_owned());
         }
+        let precomputed = index.map(|value| {
+            let root = storage_root_path(&self.storage).unwrap_or_else(|_| self.storage.root());
+            value.relative_digests(&root)
+        });
         for registry in unique {
             let service = crate::rebuild::CargoIndexRebuildService::new(
                 self.db.clone(),
                 self.storage.clone(),
             );
-            if let Err(error) = service.rebuild(&registry).await {
+            let outcome = match precomputed.as_ref() {
+                Some(digests) => service.rebuild_with_file_digests(&registry, digests).await,
+                None => service.rebuild(&registry).await,
+            };
+            if let Err(error) = outcome {
                 tracing::warn!(error = %error.message(), registry, "本地扫描后刷新索引失败");
             }
         }

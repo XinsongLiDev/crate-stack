@@ -154,6 +154,36 @@ async fn index_files_by_sha256_keeps_first_for_duplicates() {
 }
 
 #[tokio::test]
+async fn index_file_digests_preserves_paths_sizes_and_duplicate_contents() {
+    let Some((database, root)) = prepare().await else {
+        return;
+    };
+    let service = Sha256MtimeCache::new(database.clone(), &LocalScanConfig::default())
+        .with_storage_root(root.clone());
+    let first = root.join("first.crate");
+    let second = root.join("second.crate");
+    let duplicate = root.join("duplicate.crate");
+    write_file(&first, b"same-content");
+    write_file(&second, b"other");
+    write_file(&duplicate, b"same-content");
+    let files = vec![first.clone(), second.clone(), duplicate.clone()];
+
+    let entries = service
+        .index_file_digests(&files, false)
+        .await
+        .expect("批量摘要");
+
+    assert_eq!(entries.len(), 3);
+    assert_eq!(entries[0].path, first);
+    assert_eq!(entries[1].path, second);
+    assert_eq!(entries[2].path, duplicate);
+    assert_eq!(entries[0].size_bytes, 12);
+    assert_eq!(entries[1].size_bytes, 5);
+    assert_eq!(entries[0].sha256, entries[2].sha256);
+    assert_ne!(entries[0].sha256, entries[1].sha256);
+}
+
+#[tokio::test]
 async fn cleanup_expired_removes_old_rows() {
     let Some((database, root)) = prepare().await else {
         return;

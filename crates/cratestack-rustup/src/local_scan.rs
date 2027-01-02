@@ -172,18 +172,20 @@ impl RustupLocalScanService {
         })
         .await
         .map_err(join_error)?;
-        let digests = self.sha256.index_files_by_sha256(&files, !dry_run).await?;
+        let digests = self.sha256.index_file_digests(&files, !dry_run).await?;
         let mut index = StorageIndex::default();
-        for (sha256, file) in digests {
-            if let Some(name) = file.file_name().and_then(|value| value.to_str()) {
+        for entry in digests {
+            if let Some(name) = entry.path.file_name().and_then(|value| value.to_str()) {
                 index
                     .by_file_name
                     .entry(name.to_owned())
                     .or_default()
-                    .push(file.clone());
+                    .push(entry.path.clone());
             }
-            index.by_path.insert(file.clone(), sha256.clone());
-            index.by_sha256.insert(sha256, file);
+            index
+                .by_path
+                .insert(entry.path.clone(), entry.sha256.clone());
+            index.by_sha256.entry(entry.sha256).or_insert(entry.path);
         }
         Ok(index)
     }

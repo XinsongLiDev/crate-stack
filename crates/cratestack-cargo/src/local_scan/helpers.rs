@@ -270,24 +270,50 @@ pub(super) async fn find_crate_version(
 pub(super) struct LocalFileIndex {
     by_sha256: HashMap<String, PathBuf>,
     by_file_name: HashMap<String, Vec<PathBuf>>,
+    by_path: HashMap<PathBuf, (String, i64)>,
 }
 
 impl LocalFileIndex {
-    /// 由 `sha256 -> 路径` 映射反建文件名索引。
-    pub(super) fn from_digests(digests: HashMap<String, PathBuf>) -> Self {
+    /// 由逐文件摘要结果建立摘要、文件名与路径索引。
+    pub(super) fn from_digests(digests: Vec<IndexedFileDigest>) -> Self {
+        let mut by_sha256 = HashMap::with_capacity(digests.len());
         let mut by_file_name: HashMap<String, Vec<PathBuf>> = HashMap::new();
-        for file in digests.values() {
-            if let Some(name) = file.file_name().and_then(|value| value.to_str()) {
+        let mut by_path = HashMap::with_capacity(digests.len());
+        for entry in digests {
+            by_sha256
+                .entry(entry.sha256.clone())
+                .or_insert_with(|| entry.path.clone());
+            by_path.insert(entry.path.clone(), (entry.sha256, entry.size_bytes));
+            if let Some(name) = entry.path.file_name().and_then(|value| value.to_str()) {
                 by_file_name
                     .entry(name.to_owned())
                     .or_default()
-                    .push(file.clone());
+                    .push(entry.path);
             }
         }
         Self {
-            by_sha256: digests,
+            by_sha256,
             by_file_name,
+            by_path,
         }
+    }
+
+    /// 按路径读取已计算的摘要与大小，避免扫描阶段重复计算。
+    pub(super) fn find_digest_by_path(&self, path: &Path) -> Option<(&str, i64)> {
+        self.by_path
+            .get(path)
+            .map(|(sha256, size_bytes)| (sha256.as_str(), *size_bytes))
+    }
+
+    /// 将路径索引转换为相对存储根目录的摘要映射，供 Cargo 索引重建复用。
+    pub(super) fn relative_digests(&self, storage_root: &Path) -> HashMap<String, (String, i64)> {
+        self.by_path
+            .iter()
+            .filter_map(|(path, (sha256, size_bytes))| {
+                storage_relative_slash_path(path, storage_root)
+                    .map(|relative| (relative, (sha256.clone(), *size_bytes)))
+            })
+            .collect()
     }
 
     /// 按摘要查找文件。

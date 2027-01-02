@@ -99,6 +99,17 @@ struct CacheWrite {
     sha256: String,
 }
 
+/// 批量索引返回的单文件摘要与大小。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IndexedFileDigest {
+    /// 文件路径。
+    pub path: PathBuf,
+    /// 文件字节数。
+    pub size_bytes: i64,
+    /// 文件 SHA-256（小写十六进制）。
+    pub sha256: String,
+}
+
 /// 构建按最近最少使用策略淘汰的内存缓存。
 fn memory_cache(capacity: u64) -> Cache<String, CachedDigest> {
     Cache::builder()
@@ -238,19 +249,23 @@ impl Sha256MtimeCache {
         Ok(digest)
     }
 
-    /// 批量计算摘要，返回 `sha256 -> 路径` 映射；重复摘要保留输入顺序中的第一个。
-    pub async fn index_files_by_sha256(
+    /// 批量计算摘要与大小，返回按输入顺序排列的逐文件结果。
+    pub async fn index_file_digests(
         &self,
         files: &[PathBuf],
         write_cache: bool,
-    ) -> Result<HashMap<String, PathBuf>, AppError> {
+    ) -> Result<Vec<IndexedFileDigest>, AppError> {
         if files.is_empty() {
-            return Ok(HashMap::new());
+            return Ok(Vec::new());
         }
         let now = self.clock.now().timestamp_millis();
         let probes = self.probe_files(files, now).await?;
 
         let mut digests: Vec<Option<String>> = vec![None; files.len()];
+        let mut sizes: Vec<Option<i64>> = probes
+            .iter()
+            .map(|probe| probe.signature.map(|(_, size_bytes)| size_bytes))
+            .collect();
         let mut touch_targets: Vec<TouchTarget> = Vec::new();
         let mut lookup_keys: Vec<String> = Vec::new();
         for (index, probe) in probes.iter().enumerate() {
@@ -314,8 +329,9 @@ impl Sha256MtimeCache {
         }
         if !miss_paths.is_empty() {
             let computed = hash_files_in_workers(&miss_paths, self.resolve_parallelism()).await?;
-            for (miss_index, digest) in miss_indices.iter().copied().zip(computed) {
+            for (miss_index, (digest, size_bytes)) in miss_indices.iter().copied().zip(computed) {
                 digests[miss_index] = Some(digest);
+                sizes[miss_index] = Some(size_bytes);
             }
         }
 
@@ -352,14 +368,30 @@ impl Sha256MtimeCache {
             }
         }
 
-        let mut index = HashMap::with_capacity(files.len());
+        let mut index = Vec::with_capacity(files.len());
         for (file_index, file) in files.iter().enumerate() {
-            let Some(digest) = digests[file_index].as_deref() else {
+            let Some(digest) = digests[file_index].take() else {
                 return Err(AppError::new(ErrorCode::InternalError));
             };
-            index
-                .entry(digest.to_owned())
-                .or_insert_with(|| file.clone());
+            index.push(IndexedFileDigest {
+                path: file.clone(),
+                size_bytes: sizes[file_index].unwrap_or(0),
+                sha256: digest,
+            });
+        }
+        Ok(index)
+    }
+
+    /// 批量计算摘要，返回 `sha256 -> 路径` 映射；重复摘要保留输入顺序中的第一个。
+    pub async fn index_files_by_sha256(
+        &self,
+        files: &[PathBuf],
+        write_cache: bool,
+    ) -> Result<HashMap<String, PathBuf>, AppError> {
+        let digests = self.index_file_digests(files, write_cache).await?;
+        let mut index = HashMap::with_capacity(digests.len());
+        for entry in digests {
+            index.entry(entry.sha256).or_insert(entry.path);
         }
         Ok(index)
     }
@@ -808,7 +840,7 @@ fn probe_file(
 async fn hash_files_in_workers(
     paths: &[PathBuf],
     parallelism: usize,
-) -> Result<Vec<String>, AppError> {
+) -> Result<Vec<(String, i64)>, AppError> {
     if paths.is_empty() {
         return Ok(Vec::new());
     }
@@ -830,13 +862,13 @@ async fn hash_files_in_workers(
                 if index >= shared_paths.len() {
                     break;
                 }
-                let digest = digest_of(&shared_paths[index]);
+                let digest = digest_and_size(&shared_paths[index]);
                 results.push((index, digest));
             }
             results
         }));
     }
-    let mut results: Vec<Option<Result<String, AppError>>> =
+    let mut results: Vec<Option<Result<(String, i64), AppError>>> =
         (0..paths.len()).map(|_| None).collect();
     let mut join_failure: Option<AppError> = None;
     for handle in handles {
@@ -862,6 +894,16 @@ async fn hash_files_in_workers(
         digests.push(result?);
     }
     Ok(digests)
+}
+
+/// 在阻塞 worker 内计算摘要并附带文件大小；大小读取失败不影响摘要结果。
+fn digest_and_size(path: &Path) -> Result<(String, i64), AppError> {
+    let digest = digest_of(path)?;
+    let size_bytes = std::fs::metadata(path)
+        .ok()
+        .and_then(|metadata| i64::try_from(metadata.len()).ok())
+        .unwrap_or(0);
+    Ok((digest, size_bytes))
 }
 
 fn io_error(error: std::io::Error) -> AppError {
